@@ -42,6 +42,9 @@ import type {
   TokenStatsSource,
   TokenStatsTotals,
 } from "@/lib/types";
+/* 账本段名由**建柱方**（`usage-ledger`）定义 —— 拆柱时复用同一对常量，别在这里再写一遍字面量。
+   ⚠️ 方向只能是「charts → ledger」：`usage-ledger` 不 import 本模块，否则成环。 */
+import { LEDGER_CLIENT_SEGMENT, LEDGER_GATEWAY_SEGMENT } from "@/lib/usage-ledger";
 
 /** 四视图标识（与原型 `tabs` 一一对应）。 */
 export type UsageView = "trend" | "models" | "sessions" | "credits";
@@ -452,6 +455,68 @@ export function hourAxisLabel(key: string): string {
 }
 
 /**
+ * 逐小时的**明细行**（「今天」窗口下把柱状图拆到小时之后，用户要能逐小时读数）。
+ *
+ * ## 为什么从 `columns` 反推而不是重新取数
+ *
+ * 柱状图只能回答「哪一小时高」，回答不了「这一小时到底多少 token / 多少次请求」，
+ * 而悬停 tooltip 是一次性的、也复制不走。明细表若自己再算一遍，就可能与柱高对不上 ——
+ * 所以这里**只拆图里已有的那根柱**（`columns` 是 `ledgerDailySeries` 的产物）：
+ * 表里每一行的数，恒等于图上那一柱的段高。
+ *
+ * ## 诚实边界
+ *
+ * - 不是小时列（窗口不是「今天」，或这一小时没有可用的小时桶）⇒ 返回空数组，
+ *   渲染层不画表 —— 拿日桶冒充小时是编数据；
+ * - 请求数**只在该本账真有这个数时**给：客户端来自会话日志条目，
+ *   网关来自落库的 `requests`；缺了就 `null`（渲染 `—`），不写 0。
+ */
+export interface HourlyRow {
+  key: string;
+  /** 轴用短标签 `09:00–10:00`。 */
+  label: string;
+  client: number;
+  gateway: number;
+  total: number;
+  /** 客户端请求数；`null` = 这本账不记这个数。 */
+  clientRequests: number | null;
+  /** 网关请求数；`null` = 这本账不记这个数。 */
+  gatewayRequests: number | null;
+}
+
+export function hourlyUsageRows(input: {
+  window: UsageWindow;
+  /** 已建好的柱（`ledgerDailySeries` 的输出）。 */
+  columns: readonly DailyModelColumn[];
+  clientRequests?: ReadonlyMap<string, number> | null;
+  gatewayRequests?: ReadonlyMap<string, number> | null;
+}): HourlyRow[] {
+  if (input.window.kind !== "today") return [];
+  /* 只要有一列不是 `YYYY-MM-DD-HH`，就说明这一屏画的其实是日柱（后端没给小时桶）——
+     此时绝不能把它按小时列出来。 */
+  if (input.columns.length === 0) return [];
+  if (!input.columns.every((column) => column.day.length > 10)) return [];
+
+  return input.columns.map((column) => {
+    let client = 0;
+    let gateway = 0;
+    for (const segment of column.segments) {
+      if (segment.name === LEDGER_CLIENT_SEGMENT) client += segment.value;
+      else if (segment.name === LEDGER_GATEWAY_SEGMENT) gateway += segment.value;
+    }
+    return {
+      key: column.day,
+      label: hourAxisLabel(column.day),
+      client,
+      gateway,
+      total: client + gateway,
+      clientRequests: input.clientRequests?.get(column.day) ?? null,
+      gatewayRequests: input.gatewayRequests?.get(column.day) ?? null,
+    };
+  });
+}
+
+/**
  * 趋势 · **网关**逐日柱（与主堆叠柱同窗对齐；复用 {@link StackedDailyBar} 渲染）。
  *
  * ## 为什么不并进主堆叠柱（`dailyModelSeries`）
@@ -564,6 +629,11 @@ export function mergeGatewayTrends(
         current.input += point.input;
         current.output += point.output;
         current.total += point.total;
+        /* 请求数**逐项**合并：任一侧没这个字段就保持 `undefined`（不补 0）。 */
+        current.requests =
+          current.requests == null || point.requests == null
+            ? undefined
+            : current.requests + point.requests;
         current.truncated = current.truncated || point.truncated;
       }
     }
@@ -625,9 +695,20 @@ function alignSeries(series: TokenStatsGroup[], days: TokenStatsGroup[]): number
  * 代价是「一个模型都没出现在 `dailyByModel`」时环形图为空 ——
  * 那种情况下堆叠柱同样没有分段，两图**自洽**（原型断言两处都等于 `modelDays.length`）。
  */
+/**
+ * 模型：占比 + 迷你趋势线（契约 3 / 7）。
+ *
+ * ★ **「今天」窗口必须与柱状图同口径**：`dailyModelSeries` 在「今天」下拆到小时
+ * （`dailyHoursByModel`），环形与排行若仍按日求和，就会出现「柱是 24 根小时柱、
+ * 环形却是整天的量」——两个数字对不上，用户只会认为其中一个是错的。
+ * 所以这里同样优先取小时桶；缺小时桶时（老后端）才回落到逐日。
+ */
 export function modelSlices(source: TokenStatsSource, window: UsageWindow): ModelSlice[] {
-  const days = lastDays(source.daily, window);
-  const dailyByModel = source.dailyByModel ?? {};
+  const hourly = window.kind === "today" && Array.isArray(source.dailyHours);
+  const days = hourly
+    ? elapsedHourPoints(source.dailyHours ?? [])
+    : lastDays(source.daily, window);
+  const dailyByModel = (hourly ? source.dailyHoursByModel : source.dailyByModel) ?? {};
   const slices: ModelSlice[] = Object.keys(dailyByModel).map((name) => {
     const series = dailyByModel[name];
     const spark = days.length > 0 ? alignSeries(series, days) : [];

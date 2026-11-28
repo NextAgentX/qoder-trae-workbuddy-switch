@@ -124,6 +124,12 @@ export interface GatewayTrendPoint {
   input: number;
   output: number;
   total: number;
+  /**
+   * 该桶的请求条数 —— **只有今日逐小时桶带**（`token_daily::gateway_token_trend`
+   * 从环形日志逐条数出来）。逐日桶没有这个字段：`token_daily` 的日落库只存 token。
+   * 缺省（`undefined`）= 不知道，渲染 `—`；**不是 0**。
+   */
+  requests?: number;
   /** 当日网关日志可能被裁 ⇒ 该日 `total` 只是**下界**（见 {@link AccountTokenTodayResponse} 边界 3）。 */
   truncated: boolean;
 }

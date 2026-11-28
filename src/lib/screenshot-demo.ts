@@ -703,7 +703,40 @@ function demoTokenSource(source: TokenStatsSource["source"], scale: number): Tok
     );
   }
   const now = Date.now();
-  return { source, summary, models, projects, sessions, daily, dailyByModel, hours, filesScanned: source === "workbuddy" ? 63 : source === "codebuddy-ide" ? 17 : 41, parseErrors: 0, coverageStartAt: now - 13 * 86_400_000, coverageEndAt: now };
+  /* 今日逐小时（`YYYY-MM-DD-HH`）：演示站「用量 → 趋势 → 今天」要有数据可看。
+     后端早就按小时下发（`token_stats.rs` 的 `dailyHours`），演示缺它就会让小时视图
+     在演示里整块消失。轮廓做成「上午低、午后高、傍晚回落」，让形状本身可读。 */
+  const todayKey = localDate(0);
+  const currentHour = new Date().getHours();
+  const hourWave = [0.35, 0.62, 0.9, 1.15, 0.8, 0.45, 1.25, 1.05, 0.6, 0.4, 0.75, 1.1];
+  const dailyHours = Array.from({ length: currentHour + 1 }, (_, hour) => {
+    const wave = hourWave[hour % hourWave.length] * scale;
+    /* 记录数按「每条日志条目 1.2–3 万 token」反推 —— 演示数字必须自洽：
+       给 2M token 配 3 条记录，会让人以为统计口径坏了。 */
+    const tokens = Math.round(2_100_000 * wave);
+    return demoTokenGroup(
+      `${todayKey}-${String(hour).padStart(2, "0")}`,
+      tokens,
+      Math.round(140_000 * wave),
+      Math.round(1_820_000 * wave),
+      Math.round(26_000 * wave),
+      Math.max(1, Math.round(tokens / 22_000)),
+    );
+  });
+  const dailyHoursByModel: Record<string, TokenStatsGroup[]> = {};
+  for (const [name, share] of [["deepseek-v4-flash", 0.62], ["kimi-k3-1", 0.24], ["glm-5.2", 0.14]] as const) {
+    dailyHoursByModel[name] = dailyHours.map((row) =>
+      demoTokenGroup(
+        row.key,
+        Math.round(row.input * share),
+        Math.round(row.output * share),
+        Math.round(row.cacheRead * share),
+        Math.round(row.cacheWrite * share),
+        Math.max(0, Math.round(row.records * share)),
+      ),
+    );
+  }
+  return { source, summary, models, projects, sessions, daily, dailyByModel, hours, dailyHours, dailyHoursByModel, filesScanned: source === "workbuddy" ? 63 : source === "codebuddy-ide" ? 17 : 41, parseErrors: 0, coverageStartAt: now - 13 * 86_400_000, coverageEndAt: now };
 }
 
 function demoTokenStatistics(days?: number): TokenStatistics {
@@ -1116,6 +1149,18 @@ function demoGatewayTokenTrend(): GatewayTokenTrend {
     retentionDays: 90,
     days,
     total: days.reduce((sum, point) => sum + point.total, 0),
+    /* ★ 今日逐小时（`hourly`）—— 缺了它，「今天」窗口在演示里只剩日柱，
+       而真实后端的 `gateway_token_trend` 是带小时桶的（见 `token_daily.rs`）。
+       `requests` 与后端同口径：一条网关日志 = 一次请求。 */
+    hourly: demoTodayHourly(1).map((point) => ({
+      key: point.key,
+      input: point.input,
+      output: point.output,
+      total: point.total,
+      requests: point.requests,
+      truncated: false,
+    })),
+    hourlyFromHour: 8,
   };
 }
 
@@ -1218,7 +1263,48 @@ function demoGatewayUsageDim(): GatewayUsageDim {
         keysPartial: index === 0,
       };
     }),
+    /* ★ 今日逐小时：演示站必须给，否则「用量 → 趋势 → 今天」在演示里退化成日柱，
+       而真实后端早就按小时下发了 —— 看起来像小时视图没做。 */
+    dailyHours: demoTodayHourly(0),
+    hourlyFromHour: 8,
+    hourlyPartial: false,
   };
+}
+
+/**
+ * 演示：**今日**逐小时桶（`YYYY-MM-DD-HH`）。
+ *
+ * 覆盖三条真实形态：上午才有量、午休空档、下午拉起（用户看小时图正是为了看这种形状）。
+ * `fromHour` 之前的小时不生成 —— 那是「还没记录」，补 0 会被读成「那会儿没用」。
+ */
+function demoTodayHourly(offset: number): Array<{
+  key: string;
+  input: number;
+  output: number;
+  total: number;
+  requests: number;
+  credit: number;
+}> {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const lastHour = now.getHours();
+  /* 每小时的总量（从 8 点起）：刻意做出「稀疏上午 → 午休 → 下午高峰」的轮廓。 */
+  const perHour = [4_200, 9_600, 14_800, 11_300, 18_600, 0, 0, 22_400, 27_900, 19_200, 31_500, 24_800, 12_100];
+  return perHour
+    .map((total, index) => ({ total: total * offset, hour: 8 + index }))
+    .filter((point) => point.hour <= lastHour)
+    .map((point) => {
+      const input = Math.round(point.total * 0.88);
+      return {
+        key: `${date}-${pad(point.hour)}`,
+        input,
+        output: point.total - input,
+        total: point.total,
+        requests: Math.max(0, Math.round(point.total / 148)),
+        credit: Math.round((point.total / 34_000) * 1000) / 1000,
+      };
+    });
 }
 
 /**

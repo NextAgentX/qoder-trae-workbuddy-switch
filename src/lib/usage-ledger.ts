@@ -293,9 +293,20 @@ export function clientModelTotals(
   source: TokenStatsSource,
   window: UsageWindow,
 ): { name: string; tokens: number; requests: number }[] {
+  /* ★ 与 `modelSlices` / `dailyModelSeries` 同口径：「今天」下拆到小时。
+     用日桶算「今天」会把当天**所有**小时都算进来（含还没到的时段昨天没有、但今天
+     其余时段有），且与同页的逐小时柱对不上。 */
+  const hourly = window.kind === "today" && Array.isArray(source.dailyHours);
   const keys = usageWindowKeys(window);
-  const inWindow = new Set(keys);
-  return Object.entries(source.dailyByModel ?? {})
+  const inWindow = new Set(
+    hourly
+      ? Array.from({ length: new Date().getHours() + 1 }, (_, hour) =>
+          `${keys[0]}-${String(hour).padStart(2, "0")}`,
+        )
+      : keys,
+  );
+  const byModel = (hourly ? source.dailyHoursByModel : source.dailyByModel) ?? {};
+  return Object.entries(byModel)
     .map(([name, points]) => {
       let tokens = 0;
       let requests = 0;
@@ -452,10 +463,41 @@ export function mergeDims(list: (GatewayUsageDim | null)[]): GatewayUsageDim | n
     }
   }
 
+  /* ★ 今日逐小时桶必须一起合并：漏了它，「合并全部作用域 + 今天」会静默退回逐日柱 ——
+     而两个区域各自都有小时数据，用户看到的是「切了合并就没了小时」。 */
+  const byHour = new Map<string, NonNullable<GatewayUsageDim["dailyHours"]>[number]>();
+  for (const dim of present) {
+    for (const point of dim.dailyHours ?? []) {
+      const current = byHour.get(point.key);
+      if (!current) {
+        byHour.set(point.key, { ...point });
+        continue;
+      }
+      current.input += point.input;
+      current.output += point.output;
+      current.total += point.total;
+      current.requests += point.requests;
+      current.credit += point.credit;
+    }
+  }
+  const hourlyFromHours = present.map((dim) => dim.hourlyFromHour);
+  /* 任一侧缺小时桶（老后端 / 日志被裁）⇒ 合并后也**不能**声称小时可用：
+     缺的那一侧在这个窗口里没有逐小时记录，补 0 就是把「未观测」画成「没用量」。 */
+  const hourlyComplete = hourlyFromHours.every((hour) => hour != null);
+
   return {
     date: present[0].date,
     retentionDays: present[0].retentionDays,
     days: [...byDay.values()].sort((left, right) => left.key.localeCompare(right.key)),
+    dailyHours: byHour.size
+      ? [...byHour.values()].sort((left, right) => left.key.localeCompare(right.key))
+      : undefined,
+    /* 起点取两侧**更晚**的那个：更早的小时只有一侧有记录，合并值必然偏小 ——
+       与 `mergeGatewayTrends` 的 `Math.max` 同一条口径（宁可少画，也不画偏小的柱）。 */
+    hourlyFromHour: hourlyComplete
+      ? Math.max(...hourlyFromHours.map((hour) => hour ?? 0))
+      : null,
+    hourlyPartial: present.some((dim) => dim.hourlyPartial === true) || !hourlyComplete,
   };
 }
 

@@ -381,6 +381,12 @@ export const en = {
   "wbStats.usage.trend.heatmapDesc": "Brighter = busier (relative intensity, not absolute)",
   "wbStats.usage.trend.heatmapAria": "Usage intensity heatmap for 7 weekdays × 24 hours",
   "wbStats.usage.trend.totalSegment": "Total",
+  // Hourly detail table (the bar chart split into hours for "today")
+  "wbStats.usage.hourly.colHour": "Hour",
+  // Request counts are split per book: merging them would invent a third number.
+  "wbStats.usage.hourly.colClientRequests": "Client requests",
+  "wbStats.usage.hourly.colGatewayRequests": "Gateway requests",
+  "wbStats.usage.hourly.note": "Only hours that have started are listed; a dash means that hour has no record — it is not zero.",
   "wbStats.usage.trend.gatewaySegment": "Gateway",
 
   // "Count gateway" toggle on the usage page (keys referenced by `src/lib/usage-gateway.ts`).

@@ -21,6 +21,8 @@ import { Info } from "lucide-react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { showsClient, showsGateway, type UsageLedger } from "@/lib/usage-ledger";
+import type { HourlyRow } from "@/lib/usage-charts";
 
 import { compactTokens, exactTokens, formatCredits } from "./format";
 
@@ -474,6 +476,112 @@ export function CreditLedgerTable({
         </table>
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * **逐小时明细表**（「今天」窗口 + 小时柱时的表视图）。
+ *
+ * ## 为什么必须有这张表
+ *
+ * 柱状图只回答「哪一小时高」：具体多少 token、多少次请求、两本账各占多少，
+ * 全靠悬停 tooltip —— 那是一次性的、选中不了也复制不走。用户要「看具体小时消耗」
+ * 时，图上能做的只有反复悬停。所以把它做成 `ChartFrame` 的**表视图**
+ *（同一份数据的两种形态，不是第二个「看起来能切」的控件）。
+ *
+ * ## 三条诚实规则
+ *
+ * 1. 某本账**这一小时没有记录** ⇒ 该格 `—`，不写 0（未记录 ≠ 没用量）；
+ * 2. 请求数只有该本账确实记这个数时才给（客户端 = 会话日志条目，网关 = 落库 `requests`）；
+ * 3. `ledger` 档决定**显示哪几列**：只看客户端时不出现网关列（空列会被读成「网关为 0」）。
+ */
+export function HourlyLedgerTable({
+  rows,
+  ledger,
+  unit = "tokens",
+}: {
+  rows: readonly HourlyRow[];
+  ledger: UsageLedger;
+  unit?: "tokens" | "credits";
+}) {
+  const t = useT();
+  const format = unit === "credits" ? formatCredits : compactTokens;
+  const showClient = showsClient(ledger);
+  const showGateway = showsGateway(ledger);
+  const unitColumn =
+    unit === "credits" ? t("wbStats.usage.credits.col") : t("wbStats.usage.models.colTokens");
+  const max = Math.max(1, ...rows.map((row) => row.total));
+
+  return (
+    <div className="min-w-0 overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="border-b text-[11px] text-muted-foreground">
+            <th className="px-1 py-2 text-left font-medium">{t("wbStats.usage.hourly.colHour")}</th>
+            <th className="w-[26%] px-3 py-2 text-left font-medium">
+              {t("wbStats.usage.models.colDist")}
+            </th>
+            {showClient ? (
+              <th className="px-3 py-2 text-right font-medium" style={{ color: LEDGER_CLIENT_COLOR }}>
+                {t("wbStats.usage.ledger.client")}
+              </th>
+            ) : null}
+            {showGateway ? (
+              <th className="px-3 py-2 text-right font-medium" style={{ color: LEDGER_GATEWAY_COLOR }}>
+                {t("wbStats.usage.ledger.gateway")}
+              </th>
+            ) : null}
+            <th className="px-3 py-2 text-right font-medium">{unitColumn}</th>
+            {showClient ? (
+              <th className="px-3 py-2 text-right font-medium">{t("wbStats.usage.hourly.colClientRequests")}</th>
+            ) : null}
+            {showGateway ? (
+              <th className="px-1 py-2 text-right font-medium">{t("wbStats.usage.hourly.colGatewayRequests")}</th>
+            ) : null}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            /* 请求数**按账本拆成两条**（与 Token 两列同形）：两本都看时把两侧相加
+               会造出一个「既不是客户端也不是网关」的第三个数，而它们本就会重叠。 */
+            const clientRequests = showClient ? row.clientRequests : null;
+            const gatewayRequests = showGateway ? row.gatewayRequests : null;
+            return (
+              <tr key={row.key} className="border-b border-border/40 last:border-0">
+                <td className="whitespace-nowrap px-1 py-2 tabular-nums">{row.label}</td>
+                <td className="px-3 py-2">
+                  <DistBar value={row.total} max={max} color={LEDGER_CLIENT_COLOR} />
+                </td>
+                {showClient ? (
+                  <td className="px-3 py-2 text-right tabular-nums">
+                    {row.client > 0 ? format(row.client) : "—"}
+                  </td>
+                ) : null}
+                {showGateway ? (
+                  <td className="px-3 py-2 text-right tabular-nums">
+                    {row.gateway > 0 ? format(row.gateway) : "—"}
+                  </td>
+                ) : null}
+                <td className="px-3 py-2 text-right font-medium tabular-nums">
+                  {row.total > 0 ? format(row.total) : "—"}
+                </td>
+                {showClient ? (
+                  <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
+                    {clientRequests == null ? "—" : exactTokens(clientRequests)}
+                  </td>
+                ) : null}
+                {showGateway ? (
+                  <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
+                    {gatewayRequests == null ? "—" : exactTokens(gatewayRequests)}
+                  </td>
+                ) : null}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="px-1 pt-2 text-[11.5px] text-muted-foreground">{t("wbStats.usage.hourly.note")}</p>
+    </div>
   );
 }
 

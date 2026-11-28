@@ -1755,7 +1755,7 @@ pub fn gateway_token_trend(region: Region) -> Value {
         .sum();
     let date = local_date_string(now_ms()).unwrap_or_default();
     let hourly = load_gateway_usage_day(&date).and_then(|rows| {
-        let mut buckets: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        let mut buckets: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
         for row in parse_gateway_rows(&rows)
             .into_iter()
             .filter(|row| row.region == region.as_str() && row.day == date)
@@ -1767,6 +1767,8 @@ pub fn gateway_token_trend(region: Region) -> Value {
             let bucket = buckets.entry(key).or_default();
             bucket.0 = bucket.0.saturating_add(row.input);
             bucket.1 = bucket.1.saturating_add(row.output);
+            // 一条网关日志 = 一次请求 ⇒ 逐小时请求数就是该桶的行数。
+            bucket.2 = bucket.2.saturating_add(1);
         }
         if buckets.is_empty() {
             return None;
@@ -1774,8 +1776,13 @@ pub fn gateway_token_trend(region: Region) -> Value {
         let from_hour = buckets.keys().next()
             .and_then(|key| key.rsplit('-').next())
             .and_then(|hour| hour.parse::<u8>().ok());
-        let points = buckets.into_iter().map(|(key, (input, output))| json!({
-            "key": key, "input": input, "output": output, "total": input.saturating_add(output), "truncated": false
+        let points = buckets.into_iter().map(|(key, (input, output, requests))| json!({
+            "key": key,
+            "input": input,
+            "output": output,
+            "total": input.saturating_add(output),
+            "requests": requests,
+            "truncated": false
         })).collect::<Vec<Value>>();
         Some((points, from_hour))
     });

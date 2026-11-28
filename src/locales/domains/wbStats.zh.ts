@@ -410,6 +410,12 @@ export const zh = {
   "wbStats.usage.trend.heatmapDesc": "越亮 = 该时段越忙（相对强度，非绝对量）",
   "wbStats.usage.trend.heatmapAria": "一周七天 × 24 小时的使用强度热力图",
   "wbStats.usage.trend.totalSegment": "合计",
+  // 逐小时明细表（「今天」窗口下把柱状图拆到小时之后，用户要能逐小时读数）
+  "wbStats.usage.hourly.colHour": "时段",
+  /* 请求数**按账本分列**：两本账各记各的，合成一列会造出第三个数。 */
+  "wbStats.usage.hourly.colClientRequests": "客户端请求",
+  "wbStats.usage.hourly.colGatewayRequests": "网关请求",
+  "wbStats.usage.hourly.note": "只列已开始的小时；某格「—」表示这一小时没有记录，不是 0。",
   // 网关逐日图（**独立小图**，不并进主堆叠柱 —— 见 TokenStatsPage 文件头「为什么」）。
   "wbStats.usage.trend.gatewaySegment": "网关",
 

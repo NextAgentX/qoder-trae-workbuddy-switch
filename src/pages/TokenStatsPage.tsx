@@ -67,7 +67,7 @@ import { SlowLoadHint } from "@/components/slow-load-hint";
 import { ChartFrame } from "@/components/usage/chart-frame";
 import { CumulativeArea } from "@/components/usage/cumulative-area";
 import { compactTokens, exactTokens } from "@/components/usage/format";
-import { CoverageStrip, GatewaySourceTables, LEDGER_CLIENT_COLOR, LEDGER_GATEWAY_COLOR, LedgerModelTable } from "@/components/usage/ledger-parts";
+import { CoverageStrip, GatewaySourceTables, LEDGER_CLIENT_COLOR, LEDGER_GATEWAY_COLOR, HourlyLedgerTable, LedgerModelTable } from "@/components/usage/ledger-parts";
 import { ModelDonut } from "@/components/usage/model-donut";
 import { ModelRanking } from "@/components/usage/model-ranking";
 import { ReconcileSheet } from "@/components/usage/reconcile-sheet";
@@ -99,6 +99,7 @@ import {
   calendarWindowKeys,
   heatmapMatrix,
   hourAxisLabel,
+  hourlyUsageRows,
   mergeGatewayTrends,
   mergeSources,
   modelSlices,
@@ -220,7 +221,14 @@ function TrendView({
       if (hourlyAvailable) {
         const date = todayKey();
         const lastHour = new Date().getHours();
-        const hours = Array.from({ length: lastHour + 1 }, (_, hour) => {
+        /* ★ 轴左端取**各账本观测起点的最早那个**：只网关一本时，`hourlyFromHour` 之前
+           根本没有逐小时记录（环形日志已滚出）—— 从 0 点画起会多出一排 0 值柱，
+           把「未记录」画成「那会儿没用」。客户端那本从 00:00 起就有真实桶，故起点是 0；
+           两本都看时同样从 0 起（客户端撑住了左边）。 */
+        const gatewayFromHour = gatewayTrend?.hourlyFromHour ?? 0;
+        const fromHour = ledger === "gateway" ? Math.min(gatewayFromHour, lastHour) : 0;
+        const hours = Array.from({ length: lastHour - fromHour + 1 }, (_, offset) => {
+          const hour = fromHour + offset;
           const key = `${date}-${String(hour).padStart(2, "0")}`;
           return { key, total: 0 };
         });
@@ -240,10 +248,33 @@ function TrendView({
         labelOf: (key) => key.slice(5).replace("-", "/"),
       });
     },
-    [keys, clientDaily, gatewayDaily, clientHours, gatewayHours, ledger, hourlyAvailable],
+    [keys, clientDaily, gatewayDaily, clientHours, gatewayHours, gatewayTrend?.hourlyFromHour, ledger, hourlyAvailable],
   );
 
   const sumOf = (map: Map<string, number>) => keys.reduce((sum, key) => sum + (map.get(key) ?? 0), 0);
+  /* 逐小时明细的请求数：客户端取会话日志条目数，网关取落库的 `requests`。
+     ⚠️ 只在「今天」窗口下有意义（其余窗口的键是日期，对不上小时键），由 `hourlyUsageRows` 自己拦。 */
+  const clientHourRequests = useMemo(
+    () => new Map((source.dailyHours ?? []).map((point) => [point.key, point.records])),
+    [source.dailyHours],
+  );
+  const gatewayHourRequests = useMemo(
+    () => new Map((gatewayTrend?.hourly ?? []).flatMap((point) =>
+      point.requests == null ? [] : [[point.key, point.requests] as const],
+    )),
+    [gatewayTrend],
+  );
+  /* 明细表：**只拆图里已有的那根柱**（见 `hourlyUsageRows` 文件头）。 */
+  const hourlyRows = useMemo(
+    () =>
+      hourlyUsageRows({
+        window: viewWindow,
+        columns,
+        clientRequests: hourlyAvailable ? clientHourRequests : null,
+        gatewayRequests: hourlyAvailable ? gatewayHourRequests : null,
+      }),
+    [viewWindow, columns, hourlyAvailable, clientHourRequests, gatewayHourRequests],
+  );
   const clientTokens = sumOf(clientDaily);
   const gatewayTokens = sumOf(gatewayDaily);
   const windowRecon = recon && keys.includes(recon.window.date) ? recon : null;
@@ -421,6 +452,11 @@ function TrendView({
           title={t(hourlyAvailable ? "wbStats.usage.trend.hourStackedTitle" : "wbStats.usage.trend.stackedTitle")}
           caption={t("wbStats.usage.trend.ledgerCaption")}
           ariaLabel={t("wbStats.usage.trend.stackedAria")}
+          /* ★ 逐小时明细走 `ChartFrame` 的**表视图**：同一份数据的两种形态。
+             用户要「看具体小时消耗」时，只靠悬停 tooltip 是读不到、也复制不走的。 */
+          tableFallback={
+            hourlyRows.length > 0 ? <HourlyLedgerTable rows={hourlyRows} ledger={ledger} /> : undefined
+          }
         >
           <StackedDailyBar columns={columns} palette={[LEDGER_CLIENT_COLOR, LEDGER_GATEWAY_COLOR]} />
         </ChartFrame>
