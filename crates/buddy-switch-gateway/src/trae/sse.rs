@@ -620,8 +620,10 @@ pub async fn stream_convert(
             Err(error) => {
                 /* 上游中途断流：不是「模型说完了」，必须让客户端收到**可重试**的错误。
                 ★ issue #129：这里记 **502** 而不是 `0` —— `(code, message)` 的 `code`
-                会进 `classify_solo`，`0` 落到 `TraeErrKind::None`（= 不冷却、对外 400），
-                断流就被记成「调用方的参数错」。502 才是它的真实语义（5xx / 熔断域）。 */
+                会进 `classify_solo`，`0` 落到 `TraeErrKind::None`（= 不冷却）。
+                断流的真实语义是链路故障（5xx / 熔断域），必须从源头就带上 502，
+                不能指望下游的 `outward_status` 兜底：那条兜底只在文案也认不出类别时
+                生效，一旦断流文案里撞上分类关键词，语义就会被抢走。 */
                 if outcome.error.is_none() {
                     outcome.error = Some((502, format!("上游连接中断：{error}")));
                 }

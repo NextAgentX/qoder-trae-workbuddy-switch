@@ -102,7 +102,15 @@ pub enum TraeErrKind {
 /// 因此这里把内部类别**收敛**成三种对外形状（口径与 WorkBuddy 侧
 /// [`crate::failover::client_error`] 一致，两处不许分家）。
 pub fn client_error_of(code: i64, message: &str) -> crate::failover::ClientError {
-    let kind = classify_solo(code, message);
+    client_error_of_kind(classify_solo(code, message))
+}
+
+/// [`TraeErrKind`] → **对外**错误形状（[`client_error_of`] 的分类后半段）。
+///
+/// 单独抽出来，是为了让**已经分好类**的调用方（流式收尾、请求日志）不必
+/// 再拿 `(code, message)` 重算一遍 —— 重算时如果丢了 `message`，结果就会和
+/// 真正发给客户端的那条不一致。
+fn client_error_of_kind(kind: TraeErrKind) -> crate::failover::ClientError {
     let event = match kind {
         // 额度/限流/会话失效/凭据被拒 ⇒ 统一 429：对客户端都是「这个号不行了，换一个」。
         // ★ `SessionDead` 也走 429 而不是 401 —— 见 issue #129 §5.2 改动 2。
@@ -131,11 +139,18 @@ pub fn client_error_of(code: i64, message: &str) -> crate::failover::ClientError
 /// 与 [`client_error_of`] 同源，只多一条：`code == 0` 表示「上游没给错误码」
 /// （典型是空事件流），它不可能是调用方参数错，只能按链路故障报 502 —— 否则
 /// `classify_solo(0, …)` 落到 `None` ⇒ 400，客户端会当成终态不再重试。
+///
+/// ★ `message` **必须走 [`classify_solo`]**，不能再退化成 `client_error_of(code, "")`：
+/// 那样只有 `code` 参与判读，文案兜底分支（如 `must be a json schema` ⇒ `BadRequest`、
+/// `quota` ⇒ `SoftRate`）全部失效，同一个失败在 HTTP 响应与请求日志里会给出两个
+/// 不同状态码（4027 文案 + `code=0` 时响应 400、日志却记 502）。
 pub fn outward_status(code: i64, message: &str) -> u16 {
-    if code == 0 {
-        return 502;
+    match classify_solo(code, message) {
+        // code 0 且文案也认不出类别：上游没给任何可用信号（典型是空事件流），
+        // 按链路故障报 502，否则客户端会当成终态不再重试。
+        TraeErrKind::None if code == 0 => 502,
+        kind => client_error_of_kind(kind).status,
     }
-    client_error_of(code, message).status
 }
 
 impl TraeErrKind {
@@ -216,9 +231,7 @@ pub fn classify_solo(code: i64, message: &str) -> TraeErrKind {
     // ★ 调用方请求体非法：工具定义不是 `type: object` 的 JSON Schema。
     //   换号重发同一个请求体必然复现，因此既不能当限流（会诱导客户端无限重试），
     //   也不能冷却账号（账号没错）。文案兜底是防上游换码，`4027` 才是稳定判据。
-    if code == 4027
-        || lower.contains("must be a json schema")
-        || lower.contains("tool call failed")
+    if code == 4027 || lower.contains("must be a json schema") || lower.contains("tool call failed")
     {
         return TraeErrKind::BadRequest;
     }
@@ -1594,5 +1607,34 @@ mod tests {
             assert!(!kind.is_permanent(), "{kind:?} 不该是永久");
         }
         assert!(TraeErrKind::SessionDead.is_permanent());
+    }
+
+    /// `outward_status` 必须与 [`client_error_of`] **同一口径**，只额外兜住
+    /// 「上游没给任何可用信号」这一种情况。
+    ///
+    /// 回归防线：它曾经写成 `if code == 0 { 502 } else { client_error_of(code, …) }`，
+    /// 等于让 `code == 0` **跳过全部文案判读**。于是「`code` 缺失但文案明确」的
+    /// 上游错误会在两条出口上给出两个状态码 —— 响应码由文案判成 400，请求日志
+    /// 却记 502（`settle` 曾经真的传空串），排障时看到的就是「日志说网关挂了、
+    /// 客户端说参数错」。
+    #[test]
+    fn outward_status_shares_the_classification_with_client_error_of() {
+        // ① 有 code：与 client_error_of 逐条一致。
+        for (code, message) in [(4027, ""), (1005, ""), (4008, ""), (500, ""), (400, "")] {
+            assert_eq!(
+                outward_status(code, message),
+                client_error_of(code, message).status,
+                "code={code} 必须与 client_error_of 同源"
+            );
+        }
+        // ② code 缺失但文案能定位：必须按文案判，不得一律 502。
+        assert_eq!(
+            outward_status(0, "tool call failed: tools.0.function.parameters must be a JSON Schema of type object"),
+            400,
+            "4027 文案必须判成调用方参数错（不可重试的 400），不能因为 code=0 就兜成 502"
+        );
+        // ③ code 缺失且文案认不出：这才是空事件流的真实语义，按链路故障报 502。
+        assert_eq!(outward_status(0, "上游返回空事件流"), 502);
+        assert_eq!(outward_status(0, ""), 502);
     }
 }

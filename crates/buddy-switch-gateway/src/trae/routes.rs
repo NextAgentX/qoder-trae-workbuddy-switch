@@ -1796,7 +1796,7 @@ async fn settle(
     Qoder 侧早就是按错误帧回填 429/502 的，这里对齐它。 */
     let status = error
         .as_ref()
-        .map(|(code, _)| super::pool::outward_status(*code, ""))
+        .map(|(code, detail)| super::pool::outward_status(*code, detail))
         .unwrap_or(200);
     state
         .record_request(
