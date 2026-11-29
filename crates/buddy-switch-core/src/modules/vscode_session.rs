@@ -415,16 +415,15 @@ fn time_to_ms(value: Option<&Value>) -> i64 {
     }
 }
 
-/// 会话是否含正文：会话目录的 `index.json` 有非空 `messages`，或磁盘 `messages/` 下有文件。
+/// 索引条目里是否已带非空 `messages`（hasHistory 的第一级判据）。
 ///
-/// ⚠️ 判据要**两条都看**：只有索引没落盘消息文件（或反之）在真实数据里都出现过，
-/// 只看一条会把「有正文」误报成「空会话」。
-fn conversation_has_history(ws_dir: &Path, conversation_id: &str) -> bool {
-    conversation_has_history_with(ws_dir, conversation_id, &mut |dir: &Path| {
-        std::fs::read_dir(dir)
-            .map(|entries| entries.flatten().any(|entry| entry.path().is_file()))
-            .unwrap_or(false)
-    })
+/// 抽出来是为了让**列表路径**与 [`conversation_has_history`] 共用同一份判据：
+/// 两处各写一遍的话，将来只改一处就会出现「列表说有、复制说没有」的静默分歧。
+fn conversation_has_indexed_messages(conversation: &Value) -> bool {
+    conversation
+        .get("messages")
+        .and_then(Value::as_array)
+        .is_some_and(|messages| !messages.is_empty())
 }
 
 /// [`conversation_has_history`] 的本体，**消息目录探测**由调用方注入（issue #243）。
@@ -442,16 +441,24 @@ fn conversation_has_history(ws_dir: &Path, conversation_id: &str) -> bool {
 /// 2. 需要落到磁盘时，由调用方传入一个**共享的探测缓存** —— 列表路径上
 ///    一次 `read_dir` 建出「哪些会话目录下有消息文件」的集合，之后 O(1) 查询；
 ///    其余调用方传闭包，行为与旧实现逐字一致。
-/// 索引条目里是否已带非空 `messages`（hasHistory 的第一级判据）。
 ///
-/// 抽出来是为了让**列表路径**与 [`conversation_has_history`] 共用同一份判据：
-/// 两处各写一遍的话，将来只改一处就会出现「列表说有、复制说没有」的静默分歧。
-fn conversation_has_indexed_messages(conversation: &Value) -> bool {
-    conversation
-        .get("messages")
-        .and_then(Value::as_array)
-        .is_some_and(|messages| !messages.is_empty())
+/// ## 为什么只在测试里编译
+///
+/// issue #243 之后，**生产路径已不再调用**这一对：列表侧走
+/// `conversation_has_indexed_messages` + `conversations_with_message_files`
+/// 的预扫集合，判据仍是同一份（`has_history_checks_both_the_index_and_the_disk`
+/// 钉着它）。留着生产符号只会让 `-D warnings` 的 `dead_code` 把整条测试链判红
+/// —— 那是「函数没人调」的事实，不是要补的接线。
+#[cfg(test)]
+fn conversation_has_history(ws_dir: &Path, conversation_id: &str) -> bool {
+    conversation_has_history_with(ws_dir, conversation_id, &mut |dir: &Path| {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.flatten().any(|entry| entry.path().is_file()))
+            .unwrap_or(false)
+    })
 }
+
+#[cfg(test)]
 fn conversation_has_history_with<F>(ws_dir: &Path, conversation_id: &str, probe: &mut F) -> bool
 where
     F: FnMut(&Path) -> bool,
