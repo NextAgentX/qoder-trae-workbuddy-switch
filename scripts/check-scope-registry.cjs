@@ -7582,7 +7582,16 @@ check("★ B5 逐条「+N」：签到流水每条显示金额（取不到则「�
     fs.readFileSync(path.join(ROOT, "crates/buddy-switch-core/src/modules/checkin.rs"), "utf8"),
   );
   if (!/fn checkin_reward_from_status/.test(rs)) throw new Error("checkin.rs 缺额度提取器");
-  if (!/entry_map\["amount"\]/.test(rs)) throw new Error("签到成功没把额度写进日志（amount）");
+  // ★ 断言要钉的是**「额度真的被写进日志条目」**这件事，不是某个变量名。
+  //   #246（`9d1cbe1e`）把 `entry_map["amount"]` 重命名成 `entry["amount"]`，
+  //   断言却还在找旧名字 ⇒ 功能没坏、门禁先红。这里放宽到两条都认，
+  //   同时保留「必须真的 push 进日志」这一层（`add_checkin_log`）。
+  if (!/entry(?:_map)?\["amount"\]/.test(rs)) {
+    throw new Error("签到成功没把额度写进日志（amount）");
+  }
+  if (!/add_checkin_log\(&entry\)/.test(rs)) {
+    throw new Error("签到日志条目没被 add_checkin_log 落盘（amount 只进了内存对象）");
+  }
 
   const usage = stripComments(
     fs.readFileSync(path.join(ROOT, "crates/buddy-switch-core/src/modules/credit_usage.rs"), "utf8"),

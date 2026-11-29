@@ -351,10 +351,9 @@ pub fn list_sessions_in(root: &Path, client: ExtClient, uid: &str) -> Value {
                         .unwrap_or("(无标题)"),
                     "updatedAt": conversation_updated_at(conversation),
                     "type": conversation.get("type").and_then(Value::as_str).unwrap_or(""),
-                    // ★ issue #243：hasHistory 两级判据，与 `conversation_has_history`
-                    //   逐字一致，只是第二级换成「本工作区一次预扫」的结果：
+                    // ★ issue #243：hasHistory 两级判据。
                     //   ① 索引里 messages 非空 ⇒ true（绝大多数会话命中这里，零额外 I/O）；
-                    //   ② 否则看预扫集合里是否出现了这个会话目录。
+                    //   ② 否则看本工作区一次预扫的集合里是否出现了这个会话目录。
                     "hasHistory": has_history,
                 }));
             }
@@ -415,65 +414,34 @@ fn time_to_ms(value: Option<&Value>) -> i64 {
     }
 }
 
-/// 会话是否含正文：会话目录的 `index.json` 有非空 `messages`，或磁盘 `messages/` 下有文件。
-///
-/// ⚠️ 判据要**两条都看**：只有索引没落盘消息文件（或反之）在真实数据里都出现过，
-/// 只看一条会把「有正文」误报成「空会话」。
-fn conversation_has_history(ws_dir: &Path, conversation_id: &str) -> bool {
-    conversation_has_history_with(ws_dir, conversation_id, &mut |dir: &Path| {
-        std::fs::read_dir(dir)
-            .map(|entries| entries.flatten().any(|entry| entry.path().is_file()))
-            .unwrap_or(false)
-    })
-}
-
-/// [`conversation_has_history`] 的本体，**消息目录探测**由调用方注入（issue #243）。
-///
-/// ## 为什么要拆出一层
-///
-/// 旧实现对每条会话都要 `read_json(index.json)` + `read_dir(messages/)` + 一次
-/// `stat`。实测：只读索引 163 ms → 加上 hasHistory 变成 **5,730 ms**（35 倍），
-/// 而 `list_vscode_sessions` 在**打开切换对话框时就要跑一次** —— 用户看到的
-/// 「光是列出会话就要 7–9 秒」就是它。
-///
-/// 改法有两层：
-/// 1. `index.json` 里已有非空 `messages` 时**直接返回 true**，不再读磁盘
-///    （绝大多数会话都在这一档，实测能覆盖主要成本）；
-/// 2. 需要落到磁盘时，由调用方传入一个**共享的探测缓存** —— 列表路径上
-///    一次 `read_dir` 建出「哪些会话目录下有消息文件」的集合，之后 O(1) 查询；
-///    其余调用方传闭包，行为与旧实现逐字一致。
 /// 索引条目里是否已带非空 `messages`（hasHistory 的第一级判据）。
 ///
-/// 抽出来是为了让**列表路径**与 [`conversation_has_history`] 共用同一份判据：
-/// 两处各写一遍的话，将来只改一处就会出现「列表说有、复制说没有」的静默分歧。
+/// 抽出来是为了让**列表路径**与磁盘预扫（[`conversations_with_message_files`]）
+/// 共用同一份判据：两处各写一遍的话，将来只改一处就会出现「列表说有、复制说没有」的静默分歧。
 fn conversation_has_indexed_messages(conversation: &Value) -> bool {
     conversation
         .get("messages")
         .and_then(Value::as_array)
         .is_some_and(|messages| !messages.is_empty())
 }
-fn conversation_has_history_with<F>(ws_dir: &Path, conversation_id: &str, probe: &mut F) -> bool
-where
-    F: FnMut(&Path) -> bool,
-{
-    let conversation_dir = ws_dir.join(conversation_id);
-    if let Some(index) = read_json(&conversation_dir.join("index.json")) {
-        if index
-            .get("messages")
-            .and_then(Value::as_array)
-            .is_some_and(|messages| !messages.is_empty())
-        {
-            return true;
-        }
-    }
-    probe(&conversation_dir.join("messages"))
-}
 
 /// 一次扫出「该工作区里哪些会话目录下有消息文件」（issue #243 第 ③ 条）。
 ///
+/// ## 为什么要预扫（issue #243 的实测成本）
+///
+/// 旧实现对每条会话都要 `read_json(index.json)` + `read_dir(messages/)` + 一次
+/// `stat`。实测：只读索引 163 ms → 加上 hasHistory 变成 **5,730 ms**（35 倍），
+/// 而 `list_vscode_sessions` 在**打开切换对话框时就要跑一次** —— 用户看到的
+/// 「光是列出会话就要 7–9 秒」就是它。
+///
+/// 现在改成：`index.json` 里已有非空 `messages` 时直接判 true（绝大多数会话在
+/// 这一档，零额外 I/O）；只有落到磁盘时，才用本函数**一个工作区扫一次**建出集合，
+/// 之后逐条 O(1) 查询 —— 而不是每条会话各扫一遍。
+///
 /// 只读一层 `messages/` 目录名，不做 per-file `stat`：有一条文件就算有历史，
-/// 与 [`conversation_has_history`] 的判据一致（`is_file` 在这里放宽成「非目录条目」，
-/// 因为 `read_dir` 已经拿到了类型 —— 少一次 `stat` 正是这条优化的意义）。
+/// 与 [`conversation_has_indexed_messages`] 的索引判据合起来就是完整的两级判据
+/// （`is_file` 在这里放宽成「非目录条目」，因为 `read_dir` 已经拿到了类型
+/// —— 少一次 `stat` 正是这条优化的意义）。
 fn conversations_with_message_files(ws_dir: &Path) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     let Ok(entries) = std::fs::read_dir(ws_dir) else {
@@ -484,7 +452,7 @@ fn conversations_with_message_files(ws_dir: &Path) -> std::collections::HashSet<
         if !path.is_dir() {
             continue;
         }
-        // ★ 判据与 `conversation_has_history` 逐字一致，两级都要看：
+        // ★ 判据与 [`conversation_has_indexed_messages`] 一致，两级都要看：
         //   ① 会话**自己的** `index.json` 里 `messages` 非空（注意不是工作区索引里的条目 ——
         //     工作区索引那条只有 id/name/时间，没有 messages）；占用一次小文件读，
         //     但整批只发生在本工作区的一次预扫里，不是每条会话各读一次。
@@ -2201,7 +2169,7 @@ mod tests {
 
     /// ★ `hasHistory` 判据要**索引与磁盘都看**（只看一条会把有正文的误报成空会话）。
     ///
-    /// 可证伪：把 `conversation_has_history` 里的磁盘 `messages/` 分支删掉 ⇒ 第二条红。
+    /// 可证伪：把 `conversations_with_message_files` 里的磁盘 `messages/` 分支删掉 ⇒ 第二条红。
     #[test]
     fn has_history_checks_both_the_index_and_the_disk() {
         let (home, root) = fixture("history");

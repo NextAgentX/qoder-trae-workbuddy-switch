@@ -1883,6 +1883,12 @@ mod tests {
         panic!("{needle} 的花括号不配平");
     }
 
+    /// ★ 全部条目失败时**不得**留下空的目标工作区目录。
+    ///
+    /// 这条测试此前丢了 `#[test]`（连着 issue #108 那次两处 `#[test]` 一并被误删），
+    /// 于是它既没跑、又被 `-D warnings` 的 `dead_code` 判红 —— 整条 Rust 测试链
+    /// 从 2026-11-27 起一直红着，看不出是哪条断言坏了。补回属性后它重新生效。
+    #[test]
     fn all_failed_items_leave_no_target_directory() {
         let fixture = Fixture::new("no-empty-dir");
         seed_source(&fixture); // 仅 seed 源；目标工作区不存在
