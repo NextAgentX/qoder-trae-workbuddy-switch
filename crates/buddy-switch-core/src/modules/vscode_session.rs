@@ -427,6 +427,17 @@ fn conversation_has_indexed_messages(conversation: &Value) -> bool {
 
 /// 一次扫出「该工作区里哪些会话目录下有消息文件」（issue #243 第 ③ 条）。
 ///
+/// ## 为什么要预扫（issue #243 的实测成本）
+///
+/// 旧实现对每条会话都要 `read_json(index.json)` + `read_dir(messages/)` + 一次
+/// `stat`。实测：只读索引 163 ms → 加上 hasHistory 变成 **5,730 ms**（35 倍），
+/// 而 `list_vscode_sessions` 在**打开切换对话框时就要跑一次** —— 用户看到的
+/// 「光是列出会话就要 7–9 秒」就是它。
+///
+/// 现在改成：`index.json` 里已有非空 `messages` 时直接判 true（绝大多数会话在
+/// 这一档，零额外 I/O）；只有落到磁盘时，才用本函数**一个工作区扫一次**建出集合，
+/// 之后逐条 O(1) 查询 —— 而不是每条会话各扫一遍。
+///
 /// 只读一层 `messages/` 目录名，不做 per-file `stat`：有一条文件就算有历史，
 /// 与 [`conversation_has_indexed_messages`] 的索引判据合起来就是完整的两级判据
 /// （`is_file` 在这里放宽成「非目录条目」，因为 `read_dir` 已经拿到了类型
