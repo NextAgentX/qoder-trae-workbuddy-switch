@@ -33,7 +33,7 @@ describe("describeTraeCooldown —— 冷却态三态映射（#108）", () => {
     expect(planLimit?.tone).toBe("warning");
     expect(planLimit?.hintKey).toBe("trae.comp.card.cooldown.hint.planLimit");
 
-    for (const type of ["SoftRate", "Server", "Client", "BusinessError", "NotFound"]) {
+    for (const type of ["SoftRate", "Server", "Client", "BusinessError", "NotFound", "BadRequest"]) {
       const display = describeTraeCooldown(type);
       expect(display?.tone).toBe("warning");
       expect(display?.labelKey).toBe("trae.comp.card.chip.cooling");

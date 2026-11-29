@@ -22,6 +22,7 @@
  * | `AuthRejected` | 401/403 但**没有**作废标记（token 过期，可自愈） | 等保活刷新，60 秒后重试 |
  * | `PlanLimit` | 套餐额度用尽 | 等额度重置或换号 |
  * | `SoftRate` / `Server` / `Client` / `BusinessError` / `NotFound` | 限流 / 上游抖动 | 等冷却结束 |
+ * | `BadRequest` | **调用方**请求体非法（工具定义不是 JSON Schema 的 `type: object`，上游 `4027`） | 改请求体；换号无用，也不会写冷却 |
  */
 
 import type { TranslationKey } from "@/locales/zh";

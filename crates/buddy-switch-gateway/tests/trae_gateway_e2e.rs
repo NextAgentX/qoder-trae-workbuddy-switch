@@ -136,6 +136,8 @@ enum Behavior {
     Http429,
     /// 200 + 流内 `event:error`（套餐额度用尽）。
     StreamError,
+    /// 200 + 流内 `event:error`（`4027` 工具定义不是 JSON Schema 的 `type: object`）。
+    StreamBadRequest,
     /// 只对指定 jwt 返回 401，其余正常——用于验证换号重试。
     FailForJwt(String),
 }
@@ -168,6 +170,14 @@ async fn mock_upstream(State(behavior): State<Behavior>, headers: HeaderMap) -> 
         }
         Behavior::StreamError => {
             let body = "id:1\nevent:error\ndata:{\"code\":1005,\"message\":\"plan limit\"}\n\n";
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from(body.to_string()))
+                .expect("构造 mock 响应")
+        }
+        Behavior::StreamBadRequest => {
+            let body = "id:1\nevent:error\ndata:{\"code\":4027,\"message\":\"tool call failed: tools.0.function.parameters must be a JSON Schema of type object\"}\n\n";
             Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "text/event-stream")
@@ -647,10 +657,12 @@ async fn stream_error_event_is_surfaced_and_cools_the_account() {
         .await
         .expect("路由调用");
 
+    // ★ 对外状态码由 `client_error_of` 决定（不再恒为 502）：
+    //   1005 是套餐额度用尽，归 `PlanLimit` ⇒ 429 `rate_limit_error`（客户端可重试）。
     assert_eq!(
         response.status(),
-        StatusCode::BAD_GATEWAY,
-        "业务错误码 1005（套餐额度）无对应 HTTP 语义，统一报 502"
+        StatusCode::TOO_MANY_REQUESTS,
+        "1005（套餐额度）对外是 429，客户端才会换号重试"
     );
 
     // `event:error` 的 1005 必须被识别成 PlanLimit，而不是被当成普通业务码。
@@ -658,6 +670,48 @@ async fn stream_error_event_is_surfaced_and_cools_the_account() {
     assert_eq!(
         file["cooldowns"]["uid-a"]["type"], "PlanLimit",
         "1005 必须归类为 PlanLimit（否则额度耗尽的账号会在 10 分钟后被反复重试）\n{file}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// ★ 4027（工具定义不是 `type: object` 的 JSON Schema）是**调用方**的错。
+///
+/// 回归防线：改造前它落进 `Business` 兜底档 → `client_error_of` 归成 `SoftRate`
+/// ⇒ 对外 **429「账号不可用…网关已尝试其它账号」**。客户端把 429 当可重试，于是
+/// 拿着同一个坏 schema 无限重试，用户看到的是「发什么都 429」；同时该账号还会被
+/// 冷 5 分钟（`cooldown_of(Business)`），把假象放大成「全池不可用」。
+///
+/// 正确形状：400 `invalid_request_error`（不可重试）+ **不写冷却**。
+#[tokio::test]
+async fn stream_bad_request_is_a_caller_error_and_never_cools_the_account() {
+    let _guard = guard();
+    let home = isolated_home("streambad", &[("uid-a", "jwt-a")]);
+    let (state, key) = gateway_for(Behavior::StreamBadRequest).await;
+
+    let response = router(state)
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":false}"#,
+        ))
+        .await
+        .expect("路由调用");
+
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "工具 schema 非法是调用方的错：必须 400，不得伪装成 429/502"
+    );
+    let text = body_text(response).await;
+    assert!(
+        text.contains("4027") || text.contains("BadRequest"),
+        "错误码要能定位到这类失败\n{text}"
+    );
+
+    // 账号没有错 ⇒ 冷却文件里不得出现它。
+    let file = cooldowns(&home);
+    assert!(
+        file["cooldowns"].get("uid-a").is_none(),
+        "调用方参数错不得冷却账号\n{file}"
     );
     let _ = std::fs::remove_dir_all(&home);
 }
