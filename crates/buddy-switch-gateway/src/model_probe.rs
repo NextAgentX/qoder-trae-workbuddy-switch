@@ -647,11 +647,13 @@ pub fn probe_state_of_trae(kind: TraeErrKind) -> ProbeState {
         TraeErrKind::SessionDead | TraeErrKind::AuthRejected => ProbeState::AuthDead,
         // 404：该账号看不到 / 不支持这个模型。
         TraeErrKind::NotFound => ProbeState::ModelUnavailable,
-        // 5xx / 4xx / 业务码 / 「不归因于账号」（如 code 0 断流、4001 模型配置为空）：
-        // 中性归「上游异常」—— 都不是限流。
-        TraeErrKind::Server | TraeErrKind::Client | TraeErrKind::Business | TraeErrKind::None => {
-            ProbeState::UpstreamError
-        }
+        // 5xx / 4xx / 业务码 / 「不归因于账号」（如 code 0 断流、4001 模型配置为空、
+        // 4027 工具 schema 非法）：中性归「上游异常」—— 都不是限流，也都不是账号的错。
+        TraeErrKind::Server
+        | TraeErrKind::Client
+        | TraeErrKind::BadRequest
+        | TraeErrKind::Business
+        | TraeErrKind::None => ProbeState::UpstreamError,
     }
 }
 
@@ -2035,6 +2037,7 @@ mod tests {
             TraeErrKind::NotFound,
             TraeErrKind::Server,
             TraeErrKind::Client,
+            TraeErrKind::BadRequest,
             TraeErrKind::Business,
             TraeErrKind::None,
         ] {

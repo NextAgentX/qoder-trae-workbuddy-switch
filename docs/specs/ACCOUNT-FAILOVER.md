@@ -29,7 +29,7 @@
 |:--|:--|:--|:--|:--|
 | `SoftRate` / `HardCredit` / `SessionDead` / `AuthRejected` | 429 | `rate_limit_error` | `RATE_LIMIT` | 是 |
 | `Server` / `Timeout` / 上游断流 | 502 | `api_error` | `SERVER` | 是 |
-| `ModelBlocked` / `NotFound` / `Client` | 400 | `invalid_request_error` | `INVALID_REQUEST` | 否 |
+| `ModelBlocked` / `NotFound` / `Client` / `BadRequest` | 400 | `invalid_request_error` | `INVALID_REQUEST` | 否 |
 
 三条硬约束（改文案前必读）：
 
@@ -37,6 +37,20 @@
 2. **不许**出现配额类短语（余额 / 配额 / 积分 / `quota` / `insufficient` /
    `out of credit` / `balance` / `exhausted`）—— 它们会把归类抢成不可重试的 `QUOTA`；
 3. **不许**把 401/403 形状发到流中途 —— `AUTH` 是一次终态，UI 还会渲染成「密钥无效」。
+
+### 调用方参数错**不得**伪装成账号故障（`TraeErrKind::BadRequest`）
+
+Trae 的 `4027` 是「工具定义不是 `type: object` 的 JSON Schema」：
+`tool call failed: tools.N.function.parameters must be a JSON Schema of type object`。
+这是**请求体**的错 —— 换账号重发同一个请求体必然复现，冷却账号也毫无意义。
+
+改造前它落进 `TraeErrKind::Business` 兜底档 ⇒ `client_error_of` 归成 `SoftRate` ⇒ 对外
+**429 `rate_limit_error`「账号不可用…网关已尝试其它账号」**。客户端把 429 当可重试，
+于是拿着同一个坏 schema 无限重试，表现为「发什么都 429」；同时 `cooldown_of(Business)`
+会把好账号冷 5 分钟，把假象放大成「全池不可用」。
+
+现在归 `BadRequest`：对外 400 `invalid_request_error`（不可重试），冷却秒数 `0`
+（= 不写冷却，并清掉该账号残留的旧判定），换号循环遇到它立即中止。
 
 上游原文（含 `6004` / `12153` / 账号名）**只进日志与账号池**，不进对外文案。
 Qoder 侧额外把原文放进错误帧的非标准字段 `error.upstream`（客户端忽略），

@@ -1062,7 +1062,9 @@ async fn stream_chat(
             None => break,
             Some(AttemptResult::Failed { failure, .. }) => {
                 let terminal = matches!(failure.status, 401 | 402 | 403 | 429)
-                    || failure.code == "upstream_unreachable";
+                    || failure.code == "upstream_unreachable"
+                    // ★ 调用方请求体非法（4027 工具 schema）：换号重发同一个请求体必然复现。
+                    || failure.code == TraeErrKind::BadRequest.as_str();
                 last = Some(failure);
                 if terminal {
                     break;
@@ -1244,7 +1246,14 @@ async fn aggregate_payload(
             }
             (_, Some((code, message))) => {
                 // 流内错误：冷却该账号 → 换下一个账号整轮重来（响应头还没发）。
-                last = Some(record_stream_error(state, &account, code, &message, variant).await);
+                let failure = record_stream_error(state, &account, code, &message, variant).await;
+                // ★ 例外：`BadRequest`（4027 工具 schema 非法）换号也救不回来 ——
+                //   请求体在整轮里是同一个，继续换号只会把每个账号都试一遍。
+                let terminal = failure.code == TraeErrKind::BadRequest.as_str();
+                last = Some(failure);
+                if terminal {
+                    break;
+                }
             }
             _ => {
                 // 既没有 payload 也没有错误：上游给了个空流。按 5xx 处理并换号。
@@ -1787,7 +1796,7 @@ async fn settle(
     Qoder 侧早就是按错误帧回填 429/502 的，这里对齐它。 */
     let status = error
         .as_ref()
-        .map(|(code, _)| super::pool::client_error_of(*code, "").status)
+        .map(|(code, detail)| super::pool::outward_status(*code, detail))
         .unwrap_or(200);
     state
         .record_request(
@@ -1832,8 +1841,11 @@ async fn record_stream_error(
             .apply_error(&account.uid, kind, &message);
     }
     *state.last_error.write().await = Some(message.clone());
+    // ★ 对外状态码必须由 `client_error_of` 定，不能一律 502：
+    //   `BadRequest`（4027 工具 schema 非法）是**调用方**的错，必须报 400 且不可重试；
+    //   恒写 502 会让客户端把它当「上游抖动」继续重试同一个坏请求体。
     UpstreamFailure {
-        status: 502,
+        status: super::pool::outward_status(code, detail),
         code: kind.as_str().to_string(),
         message,
     }

@@ -67,6 +67,22 @@ pub enum TraeErrKind {
     Server,
     /// 上游 4xx。
     Client,
+    /// **调用方**请求体非法（工具定义不合 JSON Schema 等），换号与冷却都没有意义。
+    ///
+    /// ## 为什么必须与 [`TraeErrKind::Business`] 分开
+    ///
+    /// Trae 用 `4027` 报「工具定义不是 `type: object` 的 JSON Schema」：
+    /// `tool call failed: tools.N.function.parameters must be a JSON Schema of type object`。
+    /// 这是**请求体**的问题 —— 换一个账号重发同一个请求体，仍然会拿到同一个 `4027`。
+    ///
+    /// 改造前它落进 `Business` 兜底档 ⇒ `client_error_of` 归成 `SoftRate` ⇒ 对外
+    /// **429 `rate_limit_error`「账号不可用…网关已尝试其它账号」**。客户端把 429 当
+    /// 可重试，于是拿着同一个坏 schema 无限重试，用户看到的是「发什么都 429」；
+    /// 同时 `cooldown_of(Business)` 还会把好账号冷 5 分钟，把假象放大成「全池不可用」。
+    ///
+    /// 本档处置：对外 400 `invalid_request_error`（**不可重试**，契约见
+    /// `docs/specs/ACCOUNT-FAILOVER.md` §2），并且**不写冷却** —— 账号本身没有错。
+    BadRequest,
     /// 业务错误码。
     Business,
 }
@@ -86,7 +102,15 @@ pub enum TraeErrKind {
 /// 因此这里把内部类别**收敛**成三种对外形状（口径与 WorkBuddy 侧
 /// [`crate::failover::client_error`] 一致，两处不许分家）。
 pub fn client_error_of(code: i64, message: &str) -> crate::failover::ClientError {
-    let kind = classify_solo(code, message);
+    client_error_of_kind(classify_solo(code, message))
+}
+
+/// [`TraeErrKind`] → **对外**错误形状（[`client_error_of`] 的分类后半段）。
+///
+/// 单独抽出来，是为了让**已经分好类**的调用方（流式收尾、请求日志）不必
+/// 再拿 `(code, message)` 重算一遍 —— 重算时如果丢了 `message`，结果就会和
+/// 真正发给客户端的那条不一致。
+fn client_error_of_kind(kind: TraeErrKind) -> crate::failover::ClientError {
     let event = match kind {
         // 额度/限流/会话失效/凭据被拒 ⇒ 统一 429：对客户端都是「这个号不行了，换一个」。
         // ★ `SessionDead` 也走 429 而不是 401 —— 见 issue #129 §5.2 改动 2。
@@ -100,9 +124,33 @@ pub fn client_error_of(code: i64, message: &str) -> crate::failover::ClientError
             model_scoped: false,
         },
         TraeErrKind::Server => UpstreamEvent::Server,
-        TraeErrKind::NotFound | TraeErrKind::Client | TraeErrKind::None => UpstreamEvent::Client,
+        // ★ `BadRequest` 与 `Client` 同档：**调用方**的请求体有问题，换号救不回来。
+        //   落到 400 `invalid_request_error`（不可重试）才对，绝不能伪装成 429。
+        TraeErrKind::BadRequest
+        | TraeErrKind::NotFound
+        | TraeErrKind::Client
+        | TraeErrKind::None => UpstreamEvent::Client,
     };
     crate::failover::client_error(&event, "", "")
+}
+
+/// 流内错误 → **对外** HTTP 状态码。
+///
+/// 与 [`client_error_of`] 同源，只多一条：`code == 0` 表示「上游没给错误码」
+/// （典型是空事件流），它不可能是调用方参数错，只能按链路故障报 502 —— 否则
+/// `classify_solo(0, …)` 落到 `None` ⇒ 400，客户端会当成终态不再重试。
+///
+/// ★ `message` **必须走 [`classify_solo`]**，不能再退化成 `client_error_of(code, "")`：
+/// 那样只有 `code` 参与判读，文案兜底分支（如 `must be a json schema` ⇒ `BadRequest`、
+/// `quota` ⇒ `SoftRate`）全部失效，同一个失败在 HTTP 响应与请求日志里会给出两个
+/// 不同状态码（4027 文案 + `code=0` 时响应 400、日志却记 502）。
+pub fn outward_status(code: i64, message: &str) -> u16 {
+    match classify_solo(code, message) {
+        // code 0 且文案也认不出类别：上游没给任何可用信号（典型是空事件流），
+        // 按链路故障报 502，否则客户端会当成终态不再重试。
+        TraeErrKind::None if code == 0 => 502,
+        kind => client_error_of_kind(kind).status,
+    }
 }
 
 impl TraeErrKind {
@@ -117,6 +165,7 @@ impl TraeErrKind {
             TraeErrKind::NotFound => "NotFound",
             TraeErrKind::Server => "Server",
             TraeErrKind::Client => "Client",
+            TraeErrKind::BadRequest => "BadRequest",
             TraeErrKind::Business => "BusinessError",
         }
     }
@@ -178,6 +227,13 @@ pub fn classify_solo(code: i64, message: &str) -> TraeErrKind {
     // 模型配置为空是**模型**问题而非账号问题，冷却账号没有意义。
     if code == 4001 || lower.contains("model config is empty") {
         return TraeErrKind::None;
+    }
+    // ★ 调用方请求体非法：工具定义不是 `type: object` 的 JSON Schema。
+    //   换号重发同一个请求体必然复现，因此既不能当限流（会诱导客户端无限重试），
+    //   也不能冷却账号（账号没错）。文案兜底是防上游换码，`4027` 才是稳定判据。
+    if code == 4027 || lower.contains("must be a json schema") || lower.contains("tool call failed")
+    {
+        return TraeErrKind::BadRequest;
     }
     if code == 4008
         || lower.contains("quota")
@@ -564,6 +620,10 @@ impl TraePool {
     ///
     /// `TraeErrKind::None` 不落盘（既不加冷却也不清冷却）——它是「与账号无关」的
     /// 失败，写进去只会污染状态。
+    ///
+    /// ★ `TraeErrKind::BadRequest` **要走完流程**：它的冷却秒数是 0，落到
+    /// `save_cooldown_with_credential_for` 会命中「0 = 清掉旧记录」分支。调用方参数
+    /// 错不该新增冷却，但顺手清掉该账号此前残留的判定是安全的（账号本身没错）。
     pub fn apply_error(&mut self, uid: &str, kind: TraeErrKind, reason: &str) -> bool {
         if matches!(kind, TraeErrKind::None) {
             return false;
@@ -948,6 +1008,9 @@ fn cooldown_of(kind: TraeErrKind) -> (&'static str, i64) {
         TraeErrKind::NotFound => ("NotFound", 60),
         TraeErrKind::Server => ("Server", 600),
         TraeErrKind::Client => ("Client", 600),
+        // 0 秒 = 不冷却：`save_cooldown_with_credential_for` 见到 0 会**删掉**旧记录，
+        // 于是调用方参数错既不加冷却，还能顺手清掉该账号此前残留的判定。
+        TraeErrKind::BadRequest => ("BadRequest", 0),
         TraeErrKind::Business => ("BusinessError", 300),
     }
 }
@@ -1132,6 +1195,19 @@ mod tests {
         // 4001 是模型配置问题，不该冷却账号。
         assert_eq!(classify_solo(4001, ""), TraeErrKind::None);
         assert_eq!(classify_solo(0, "model config is empty"), TraeErrKind::None);
+        // ★ 4027 是**调用方**请求体非法（工具定义不是 type: object 的 JSON Schema），
+        //   既不是限流也不是账号问题：归 `BadRequest`，对外 400 且不冷却。
+        //   回归防线：它曾落进 `Business` 兜底档 → `SoftRate` → 对外 429「账号不可用」，
+        //   于是客户端拿着同一个坏 schema 无限重试，表现为「发什么都 429」。
+        assert_eq!(classify_solo(4027, ""), TraeErrKind::BadRequest);
+        assert_eq!(
+            classify_solo(
+                0,
+                "tool call failed: tools.0.function.parameters must be a JSON Schema of type object"
+            ),
+            TraeErrKind::BadRequest,
+            "文案兜底：上游换码时仍要认得出这类失败"
+        );
         // 4008 是限流，短冷却。
         assert_eq!(classify_solo(4008, ""), TraeErrKind::SoftRate);
         assert_eq!(classify_solo(0, "Quota exceeded"), TraeErrKind::SoftRate);
@@ -1515,6 +1591,8 @@ mod tests {
         assert_eq!(cooldown_of(TraeErrKind::SessionDead), ("SessionDead", -1));
         assert_eq!(cooldown_of(TraeErrKind::PlanLimit).1, 43_200);
         assert_eq!(cooldown_of(TraeErrKind::SoftRate).1, 60);
+        // ★ 调用方参数错：0 秒 ⇒ 不冷却（并且会顺手清掉该账号的旧判定）。
+        assert_eq!(cooldown_of(TraeErrKind::BadRequest), ("BadRequest", 0));
         // 永久禁用只属于会话失效。
         for kind in [
             TraeErrKind::PlanLimit,
@@ -1522,11 +1600,41 @@ mod tests {
             TraeErrKind::NotFound,
             TraeErrKind::Server,
             TraeErrKind::Client,
+            TraeErrKind::BadRequest,
             TraeErrKind::Business,
             TraeErrKind::None,
         ] {
             assert!(!kind.is_permanent(), "{kind:?} 不该是永久");
         }
         assert!(TraeErrKind::SessionDead.is_permanent());
+    }
+
+    /// `outward_status` 必须与 [`client_error_of`] **同一口径**，只额外兜住
+    /// 「上游没给任何可用信号」这一种情况。
+    ///
+    /// 回归防线：它曾经写成 `if code == 0 { 502 } else { client_error_of(code, …) }`，
+    /// 等于让 `code == 0` **跳过全部文案判读**。于是「`code` 缺失但文案明确」的
+    /// 上游错误会在两条出口上给出两个状态码 —— 响应码由文案判成 400，请求日志
+    /// 却记 502（`settle` 曾经真的传空串），排障时看到的就是「日志说网关挂了、
+    /// 客户端说参数错」。
+    #[test]
+    fn outward_status_shares_the_classification_with_client_error_of() {
+        // ① 有 code：与 client_error_of 逐条一致。
+        for (code, message) in [(4027, ""), (1005, ""), (4008, ""), (500, ""), (400, "")] {
+            assert_eq!(
+                outward_status(code, message),
+                client_error_of(code, message).status,
+                "code={code} 必须与 client_error_of 同源"
+            );
+        }
+        // ② code 缺失但文案能定位：必须按文案判，不得一律 502。
+        assert_eq!(
+            outward_status(0, "tool call failed: tools.0.function.parameters must be a JSON Schema of type object"),
+            400,
+            "4027 文案必须判成调用方参数错（不可重试的 400），不能因为 code=0 就兜成 502"
+        );
+        // ③ code 缺失且文案认不出：这才是空事件流的真实语义，按链路故障报 502。
+        assert_eq!(outward_status(0, "上游返回空事件流"), 502);
+        assert_eq!(outward_status(0, ""), 502);
     }
 }
