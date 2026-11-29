@@ -407,7 +407,6 @@ mod tests {
         assert!(!cleaned.contains("To give feedback"));
     }
 
-    #[test]
     /// ★ 回归 issue #241：Trae 3.4.24 的身份句必须被改写。
     ///
     /// 上游渠道校验按**逐字**匹配判定「不是官方客户端」，命中即 400 + `11-128`。
@@ -448,6 +447,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn codex_instruction_gains_tool_word() {
         let cleaned = sanitize_text(
             "You are a coding agent running in the Codex CLI, a terminal-based coding assistant.",
