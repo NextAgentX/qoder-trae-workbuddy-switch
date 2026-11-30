@@ -1222,10 +1222,11 @@ async fn responses_large_prefix_preserves_cache_identity_and_usage() {
 }
 
 /// Trae explicitly marked this request as having no prompt-cache pool. Its
-/// zero cache counter is therefore unobserved, not a measured miss, and must
-/// stay absent at both the Responses API boundary and the gateway log.
+/// zero cache counter is therefore unobserved, not a measured miss. The gateway
+/// log keeps `null` to preserve that distinction, while the Responses wire must
+/// publish an integer because strict clients deserialize `cached_tokens` as i64.
 #[tokio::test]
-async fn responses_no_cache_pool_does_not_publish_measured_zero() {
+async fn responses_no_cache_pool_uses_zero_on_wire_but_keeps_log_unobserved() {
     let _guard = guard();
     let home = isolated_home("responses-no-cache-pool", &[("uid-no-pool", "jwt-no-pool")]);
     let upstream = axum::Router::new().route(
@@ -1268,9 +1269,8 @@ async fn responses_no_cache_pool_does_not_publish_measured_zero() {
         serde_json::from_str(&text).unwrap_or_else(|_| panic!("expected JSON response: {text}"));
     assert_eq!(value["usage"]["input_tokens"], 200);
     assert_eq!(
-        value["usage"]["input_tokens_details"]["cached_tokens"],
-        serde_json::Value::Null,
-        "no pool means no measured cache zero"
+        value["usage"]["input_tokens_details"]["cached_tokens"], 0,
+        "Responses wire must use an integer even when no cache pool was observed"
     );
 
     let log_text = std::fs::read_to_string(
