@@ -416,6 +416,23 @@ impl QoderApiKeyStore {
     pub fn list(&self) -> Vec<Value> {
         self.load().iter().map(QoderApiKeyRecord::masked).collect()
     }
+
+    /// 吊销前的**防自锁**检查：吊销这一把后是否还剩至少一把可用。
+    ///
+    /// 鉴权会拒绝已吊销的 Key，所以吊销最后一把 = 所有客户端立即失效。
+    /// 放在命令层调用（`revoke` 本身无条件可用，见 WB 侧同名方法的说明）。
+    pub fn would_lock_out(&self, id: &str) -> bool {
+        let records = self.load();
+        let target_is_live = records
+            .iter()
+            .any(|record| record.id == id && record.revoked_at.is_none());
+        if !target_is_live {
+            return false;
+        }
+        !records
+            .iter()
+            .any(|record| record.id != id && record.revoked_at.is_none())
+    }
 }
 
 #[cfg(test)]

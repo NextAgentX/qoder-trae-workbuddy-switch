@@ -534,6 +534,21 @@ impl TraeApiKeyStore {
     pub fn list(&self) -> Vec<TraeApiKeyRecord> {
         self.load()
     }
+
+    /// 吊销前的**防自锁**检查：吊销这一把后是否还剩至少一把可用。
+    /// 见 WB 侧同名方法的完整说明。
+    pub fn would_lock_out(&self, id: &str) -> bool {
+        let records = self.load();
+        let target_is_live = records
+            .iter()
+            .any(|record| record.id == id && record.revoked_at.is_none());
+        if !target_is_live {
+            return false;
+        }
+        !records
+            .iter()
+            .any(|record| record.id != id && record.revoked_at.is_none())
+    }
 }
 
 /// 两条通道共用：`list` 的响应形状（**消除形状漂移**，见 `handlers.rs` 单点构造原则）。

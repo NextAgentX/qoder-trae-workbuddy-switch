@@ -2813,6 +2813,32 @@ export interface GatewayLogEntry {
    * 一次「账号在流中途挂掉」在日志页会显示成**成功的 200 请求**。
    */
   error?: string | null;
+  /**
+   * ★ 本轮**换号链**：每次尝试的账号 / uid / 上游状态 / 原因。
+   *
+   * - `[]` = 本次零换号（第一次就成功）；
+   * - `undefined` = 升级前写入的老条目。
+   *
+   * 与 `error` 的分工：`error` 只在失败时非空，而 `attempts` **成功请求也有** ——
+   * 「这次为什么走了三个号才成」此前在日志里完全查不到。
+   */
+  attempts?: GatewayLogAttempt[];
+  /**
+   * ★ 选号**原因**（`kept_session_account` / `initial_selection` …）。
+   *
+   * `null`/`undefined` = 未开启 `BUDDY_SWITCH_DIAG_SESSION_ROUTING`（默认关闭）。
+   * 开启后与 `attempts` 配合，能回答「为什么是它、为什么不是别的号」。
+   */
+  selectionReason?: string | null;
+}
+
+/** 换号链的一环（与后端 `error::UpstreamAttempt` 的 `to_value` 同源）。 */
+export interface GatewayLogAttempt {
+  account: string;
+  uid: string;
+  /** 上游 HTTP 状态（`0` = 传输层错误 / 未发出请求）。 */
+  status: number;
+  reason: string;
 }
 
 // ── P7 全局备份：导入预览 / 结果 / 自动备份（与后端 `backup.rs` 同源）─────────────

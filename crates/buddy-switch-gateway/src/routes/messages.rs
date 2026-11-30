@@ -213,6 +213,10 @@ pub async fn messages_for_region(
                     stream: true,
                     // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
                     error: None,
+                    // ★ 换号链（空 = 零换号）；成功请求也记。
+                    attempts: Vec::new(),
+                    // ★ 选号原因（诊断开启时才会被填）。
+                    selection_reason: None,
                 }
                 .to_value(),
             );
@@ -245,6 +249,10 @@ pub async fn messages_for_region(
                     credit: 0.0,
                     stream: wants_stream,
                     error: Some(error),
+                    // ★ 换号链（空 = 零换号）；成功请求也记。
+                    attempts: Vec::new(),
+                    // ★ 选号原因（诊断开启时才会被填）。
+                    selection_reason: None,
                 }
                 .to_value(),
             );
@@ -256,7 +264,14 @@ pub async fn messages_for_region(
             account,
             uid,
             fallback,
+            attempts,
+            selection_reason,
         }) => {
+            // ★ 换号链与选号原因带进日志（成功请求此前不可见）。
+            let log_attempts: Vec<_> = attempts
+                .iter()
+                .map(crate::error::UpstreamAttempt::to_value)
+                .collect();
             // ★ 降级后记**实际使用的模型**（账本与日志同口径，见 chat 路由的同名注释）。
             let model = fallback
                 .as_ref()
@@ -297,6 +312,10 @@ pub async fn messages_for_region(
                         stream: true,
                         // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
                         error: None,
+                        // ★ 换号链；成功请求也记。
+                        attempts: log_attempts.clone(),
+                        // ★ 选号原因（诊断开启时才会被填）。
+                        selection_reason: selection_reason.clone(),
                     },
                     started,
                     &uid,
@@ -361,6 +380,10 @@ pub async fn messages_for_region(
                             stream: false,
                             // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
                             error: None,
+                            // ★ 换号链（空 = 零换号）；成功请求也记。
+                            attempts: Vec::new(),
+                            // ★ 选号原因（诊断开启时才会被填）。
+                            selection_reason: None,
                         }
                         .to_value(),
                     );
@@ -420,6 +443,10 @@ pub async fn messages_for_region(
                         stream: false,
                         // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
                         error: None,
+                        // ★ 换号链；成功请求也记。
+                        attempts: log_attempts,
+                        // ★ 选号原因（诊断开启时才会被填）。
+                        selection_reason,
                     }
                     .to_value(),
                 );

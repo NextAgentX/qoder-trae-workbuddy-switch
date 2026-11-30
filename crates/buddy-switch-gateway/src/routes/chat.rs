@@ -247,6 +247,10 @@ pub async fn chat_for_region(
                     stream: true,
                     // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
                     error: None,
+                    // ★ 换号链（空 = 零换号）；成功请求也记。
+                    attempts: Vec::new(),
+                    // ★ 选号原因（诊断开启时才会被填）。
+                    selection_reason: None,
                 }
                 .to_value(),
             );
@@ -279,6 +283,10 @@ pub async fn chat_for_region(
                     credit: 0.0,
                     stream: wants_stream,
                     error: Some(error),
+                    // ★ 换号链（空 = 零换号）；成功请求也记。
+                    attempts: Vec::new(),
+                    // ★ 选号原因（诊断开启时才会被填）。
+                    selection_reason: None,
                 }
                 .to_value(),
             );
@@ -290,7 +298,14 @@ pub async fn chat_for_region(
             account,
             uid,
             fallback,
+            attempts,
+            selection_reason,
         }) => {
+            // ★ 换号链与选号原因带进日志：成功请求此前看不到「试了谁 / 为什么是它」。
+            let log_attempts: Vec<_> = attempts
+                .iter()
+                .map(crate::error::UpstreamAttempt::to_value)
+                .collect();
             // ★ 降级后**实际使用的模型**：账本与日志都记它。
             //   记客户端请求的 origin 会让用量页的模型维度骗人 ——
             //   「claude 名下记着 glm 的消耗」是账本最不该犯的错。
@@ -337,6 +352,10 @@ pub async fn chat_for_region(
                         stream: true,
                         // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
                         error: None,
+                        // ★ 换号链；成功请求也记。
+                        attempts: log_attempts.clone(),
+                        // ★ 选号原因（诊断开启时才会被填）。
+                        selection_reason: selection_reason.clone(),
                     },
                     started,
                     &uid,
@@ -450,6 +469,10 @@ pub async fn chat_for_region(
                         stream: false,
                         // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
                         error: None,
+                        // ★ 换号链；成功请求也记。
+                        attempts: log_attempts,
+                        // ★ 选号原因（诊断开启时才会被填）。
+                        selection_reason,
                     }
                     .to_value(),
                 );
@@ -566,6 +589,10 @@ async fn envelope_error_response(
             stream: false,
             // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
             error: None,
+            // ★ 换号链（空 = 零换号）；成功请求也记。
+            attempts: Vec::new(),
+            // ★ 选号原因（诊断开启时才会被填）。
+            selection_reason: None,
         }
         .to_value(),
     );

@@ -469,6 +469,21 @@ impl UnifiedApiKeyStore {
         self.load()
     }
 
+    /// 吊销前的**防自锁**检查：吊销这一把后是否还剩至少一把可用。
+    /// 见 WB 侧同名方法的完整说明。
+    pub fn would_lock_out(&self, id: &str) -> bool {
+        let records = self.load();
+        let target_is_live = records
+            .iter()
+            .any(|record| record.id == id && record.revoked_at.is_none());
+        if !target_is_live {
+            return false;
+        }
+        !records
+            .iter()
+            .any(|record| record.id != id && record.revoked_at.is_none())
+    }
+
     /// 存储文件路径（测试与诊断用）。
     pub fn path(&self) -> &std::path::Path {
         &self.path

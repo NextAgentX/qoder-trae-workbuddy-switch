@@ -363,7 +363,14 @@ fn to_upstream_request_impl(body: &Value, allow_images: bool) -> Value {
                                     .get("tool_use_id")
                                     .cloned()
                                     .unwrap_or_else(|| json!(""));
-                                let content = tool_result_to_text(block.get("content"));
+                                let mut content = tool_result_to_text(block.get("content"));
+                                // ★ `is_error` 在 OpenAI 的 `role:"tool"` 上没有对应字段，
+                                //   直接丢会让模型把「工具执行失败」当成「工具返回了这个结果」。
+                                //   与本模块「丢图必须留痕」同一纪律：**在文本里写明**。
+                                //   只在 `true` 时加前缀，`false`/缺省保持原文不变（零回归）。
+                                if block.get("is_error").and_then(Value::as_bool) == Some(true) {
+                                    content = format!("[tool_error] {content}");
+                                }
                                 tool_results.push(json!({
                                     "role": "tool",
                                     "tool_call_id": tool_call_id,
@@ -1368,6 +1375,71 @@ mod tests {
         assert_eq!(messages[2]["role"], "tool");
         assert_eq!(messages[2]["tool_call_id"], "toolu_1");
         assert_eq!(messages[2]["content"], "sunny");
+    }
+
+    /// `tool_result.is_error` 在 OpenAI 的 `role:"tool"` 上没有对应字段。
+    /// 丢掉它会让模型把「工具执行失败」误读成「工具返回了这个结果」。
+    /// ⇒ 只在 `true` 时给 content 加 `[tool_error]` 前缀留痕。
+    #[test]
+    fn tool_result_is_error_is_marked_in_content() {
+        let anthropic = json!({
+            "model": "m",
+            "max_tokens": 10,
+            "messages": [
+                {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1",
+                     "content": "permission denied", "is_error": true}
+                ]}
+            ]
+        });
+        let upstream = to_upstream_request(&anthropic);
+        let tool_message = upstream["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .expect("应有 role:tool 消息");
+        assert_eq!(tool_message["content"], "[tool_error] permission denied");
+    }
+
+    /// 阴性对照：`is_error` 为 `false` 或**缺省**时，content 必须逐字不变。
+    /// 这条钉住「零回归」——绝大多数 tool_result 不是错误。
+    #[test]
+    fn tool_result_without_is_error_keeps_content_verbatim() {
+        for extra in [json!({}), json!({"is_error": false})] {
+            let mut block = json!({
+                "type": "tool_result", "tool_use_id": "toolu_1", "content": "sunny"
+            });
+            if let Value::Object(map) = &mut block {
+                for (key, value) in extra.as_object().unwrap() {
+                    map.insert(key.clone(), value.clone());
+                }
+            }
+            let anthropic = json!({
+                "model": "m",
+                "max_tokens": 10,
+                "messages": [
+                    {"role": "assistant", "content": [
+                        {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {}}
+                    ]},
+                    {"role": "user", "content": [block]}
+                ]
+            });
+            let upstream = to_upstream_request(&anthropic);
+            let tool_message = upstream["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|message| message["role"] == "tool")
+                .expect("应有 role:tool 消息");
+            assert_eq!(
+                tool_message["content"], "sunny",
+                "is_error 非 true 时不得改动 content"
+            );
+        }
     }
 
     /// 同一条 user 消息里既有工具结果又有文本块时，文本必须排在结果**之后**。

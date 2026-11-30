@@ -429,7 +429,11 @@ fn proxy_paths_of(slot_key: &str) -> Vec<&'static str> {
 // 公开命令面（四通道共用；两宿主**原样返回**这些 `Value`，不得各包一层）
 // ---------------------------------------------------------------------------
 
-/// `list_client_settings_slots`：列出 6 个槽位（未安装者 `installed: false` **仍在列表**）。
+/// `list_client_settings_slots`：列出 [`CLIENT_SLOTS`] 里的槽位（未安装者 `installed: false` **仍在列表**）。
+///
+/// 注意槽位分两张表：本命令只返回 [`CLIENT_SLOTS`]（VS Code 系客户端的**代理设置**槽位，
+/// 每区域一个）。CLI 系与 Trae hooks 的槽位在 [`HOOK_FILE_SLOTS`]，由 hook 安装链路单独消费
+/// —— 两张表的语义不同，**不要合并计数**（见 [`HOOK_FILE_SLOTS`] 的「为什么与 CLIENT_SLOTS 分开」）。
 ///
 /// ⚠️ 刻意**不做进程探测**：这里要跑 `tasklist`（慢），而列表只回答「有没有这个文件」。
 /// 运行态由 [`read_settings`] / [`patch_settings`] 按需给出。

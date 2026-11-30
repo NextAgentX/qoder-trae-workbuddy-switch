@@ -753,6 +753,25 @@ impl ApiKeyStore {
         self.save(&records)
     }
 
+    /// 吊销前的**防自锁**检查：吊销这一把后，是否还剩至少一把可用。
+    ///
+    /// 鉴权路径拒绝已吊销的 Key（见 [`Self::verify`]），所以吊销最后一把 =
+    /// 所有客户端立即 401。这层检查**刻意不放进 [`Self::revoke`]**：
+    /// 后者是库层原语，测试、批量清理、内部迁移都依赖它无条件工作；
+    /// 「别把自己锁在门外」是**管理面命令**的职责。调用方在 `revoke` 之前先问这一句。
+    pub fn would_lock_out(&self, id: &str) -> bool {
+        let records = self.load();
+        let target_is_live = records
+            .iter()
+            .any(|record| record.id == id && record.revoked_at.is_none());
+        if !target_is_live {
+            return false;
+        }
+        !records
+            .iter()
+            .any(|record| record.id != id && record.revoked_at.is_none())
+    }
+
     /// 更新策略（配额 + 账号范围）。**不动** id / hash / 吊销态。
     ///
     /// 已吊销的 Key 也允许改策略：恢复后新策略生效（用户常「先改好再恢复」）。
@@ -1214,6 +1233,33 @@ mod tests {
         let store = temp_store();
         assert_eq!(store.revoke("missing"), Err("API Key 不存在".to_string()));
         assert_eq!(store.delete("missing"), Err("API Key 不存在".to_string()));
+    }
+
+    /// 防自锁检查：`would_lock_out` 只在「这一把是仅存的启用 Key」时为真。
+    ///
+    /// 它**不阻止** `revoke` 本身（库层原语无条件可用），只供管理面命令先问一句。
+    #[test]
+    fn would_lock_out_only_for_the_last_live_key() {
+        let store = temp_store();
+        let (first, _) = store.create("first".to_string(), Region::Cn);
+        let (second, _) = store.create("second".to_string(), Region::Global);
+
+        // 两把都启用 ⇒ 吊销任意一把都不会锁死。
+        assert!(!store.would_lock_out(&first.id));
+        assert!(!store.would_lock_out(&second.id));
+
+        // 吊销一把后，另一把就成了「最后一把」。
+        store.revoke(&first.id).unwrap();
+        assert!(
+            store.would_lock_out(&second.id),
+            "仅剩一把启用 Key 时应判为会锁死"
+        );
+        // 已吊销的那把再问一次不算（它本来就不提供访问）。
+        assert!(!store.would_lock_out(&first.id));
+
+        // 恢复后又不锁死了 —— 检查看的是**当前**启用集合。
+        store.restore(&first.id).unwrap();
+        assert!(!store.would_lock_out(&second.id));
     }
 
     #[test]

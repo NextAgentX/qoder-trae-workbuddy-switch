@@ -122,6 +122,20 @@ pub struct RequestMeta {
     /// 流中失败沿用 `crate::failover` 的内部摘要，保留上游真实原因，
     /// 便于与对外收敛的可重试文案区分。
     pub error: Option<String>,
+    /// ★ 本轮的**换号链**：每次都记「试了谁、什么结果、为什么」。
+    ///
+    /// 为什么进日志：一次请求经历 A→B→C 三次换号后，此前日志只剩最后一条，
+    /// 中间过程全丢 —— 用户报「总走同一个号」时只能猜。`attempts` 与错误信封里的
+    /// 同名数组同源（`relay.rs` 的 `attempts`），但**成功请求也记**（信封只在失败时有）。
+    ///
+    /// 空数组 = 零换号（一次成功）。老日志条目没有这个键。
+    pub attempts: Vec<Value>,
+    /// ★ 选号**原因**：为什么选中这个号（`kept_session_account` / `initial_selection` …）。
+    ///
+    /// 仅在 `BUDDY_SWITCH_DIAG_SESSION_ROUTING=1` 时非空（见 `relay.rs` 的
+    /// `SessionRouteDiag`）—— 默认关闭，避免给每条日志加字段。
+    /// `None` = 未启用诊断 / 老条目。
+    pub selection_reason: Option<String>,
 }
 
 impl RequestMeta {
@@ -153,6 +167,10 @@ impl RequestMeta {
             // 发流前 / 流中失败摘要（`null` = 正常结束 / 老条目）。
             //   与 `keyId` 同一纪律：**键固定存在、无值写 `null`**。
             "error": self.error,
+            // ★ 换号链（空数组 = 零换号）。成功请求也有，这是它与错误信封的区别。
+            "attempts": self.attempts,
+            // ★ 选号原因（`null` = 未启用诊断 / 老条目）。
+            "selectionReason": self.selection_reason,
         })
     }
 }
@@ -499,6 +517,10 @@ mod tests {
             stream: false,
             // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
             error: None,
+            // ★ 换号链（空 = 零换号）；成功请求也记。
+            attempts: Vec::new(),
+            // ★ 选号原因（诊断开启时才会被填）。
+            selection_reason: None,
         };
 
         let value = meta.to_value();
@@ -545,8 +567,50 @@ mod tests {
                 "keyScope",
                 // ★ issue #129：流中途失败摘要。
                 "error",
+                // ★ 换号链（空数组 = 零换号）与选号原因（`null` = 未开诊断）。
+                //   加这两个键的动因：成功请求的「试了谁 / 为什么是它」此前完全不可见。
+                "attempts",
+                "selectionReason",
             ]),
             "键集合变了就要同步前端 GatewayLogEntry 与 token_daily 的读法"
+        );
+    }
+
+    /// `attempts` / `selectionReason` 的**空态形状**：成功且零换号时必须是
+    /// `[]` 与 `null`，不是「键不存在」——前端据此区分「零换号」与「老条目」。
+    #[test]
+    fn attempts_and_selection_reason_serialize_with_stable_shape() {
+        let value = streaming_template().to_value();
+        assert_eq!(
+            value["attempts"],
+            json!([]),
+            "零换号要写空数组（不是省略键）"
+        );
+        assert!(
+            value["selectionReason"].is_null(),
+            "未开诊断时写 null（与「老条目缺键」区分）"
+        );
+    }
+
+    /// 有一环换号时，`attempts` 要原样透出四个字段（与错误信封同源）。
+    #[test]
+    fn attempts_carry_the_chain_verbatim() {
+        let mut template = streaming_template();
+        template.attempts = vec![json!({
+            "account": "二号",
+            "uid": "uid-2",
+            "status": 401,
+            "reason": "401 后已刷新凭证，重试同一账号：令牌已更新（…cdef）"
+        })];
+        let value = template.to_value();
+        assert_eq!(value["attempts"][0]["uid"], "uid-2");
+        assert_eq!(value["attempts"][0]["status"], 401);
+        assert!(
+            value["attempts"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("刷新"),
+            "刷新留痕必须进日志"
         );
     }
 
@@ -575,6 +639,10 @@ mod tests {
             stream: true,
             // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
             error: None,
+            // ★ 换号链（空 = 零换号）；成功请求也记。
+            attempts: Vec::new(),
+            // ★ 选号原因（诊断开启时才会被填）。
+            selection_reason: None,
         }
     }
 

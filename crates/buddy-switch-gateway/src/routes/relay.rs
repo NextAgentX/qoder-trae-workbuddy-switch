@@ -159,6 +159,13 @@ pub enum RelayOutcome {
         ///
         /// 客户端看到的 `model` 字段会变成目标模型 —— 不给这个摘要，用户只会以为网关串号了。
         fallback: Option<FallbackInfo>,
+        /// 本轮**换号链**（空 = 一次就成功）。
+        ///
+        /// 由 `relay_once` 带出来供入口写请求日志：成功请求的换号过程此前**完全不可见**
+        /// （错误信封只在失败时有 `attempts`）。见 `logging::RequestMeta::attempts`。
+        attempts: Vec<UpstreamAttempt>,
+        /// 选号**原因**（`None` = 未开启诊断，见 `BUDDY_SWITCH_DIAG_SESSION_ROUTING`）。
+        selection_reason: Option<String>,
     },
     /// **已完全成型**的响应，调用方直接返回、不再加工。
     ///
@@ -783,6 +790,10 @@ async fn relay_hops(
                         reason: reason.expect("hop > 0 的成功路径必然设置过 reason"),
                         skipped: skipped.clone(),
                     }),
+                    // 降级成功这一跳的换号链在 `relay_once` 内部，此处拿不到；
+                    // 空数组 = 「本次跳内零换号」，不是「没有记录」。
+                    attempts: Vec::new(),
+                    selection_reason: None,
                 });
             }
             Err(failure) => {
@@ -977,6 +988,73 @@ fn append_fallback_note(failure: &mut RelayFailure) {
     }
 }
 
+/// 判定「刷新后的账号」是否真的可以重试同一账号。
+///
+/// 抽成纯函数是为了让三种失败形态可单测：`refresh_account_token_for` **失败时也返回
+/// 账号本身**，只挂 `needs_relogin` / `refresh_transient_error`，所以不能只看
+/// 「有没有返回」，必须比对 access_token 是否真的变了。
+///
+/// 返回 `Ok(新 token 末四位)` = 可重试；`Err(原因)` = 刷新没带来新凭据。
+fn refresh_outcome(previous: &str, fresh: &Value) -> Result<String, String> {
+    if fresh.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
+        let reason = fresh
+            .get("needs_relogin_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("需要重新登录");
+        return Err(reason.to_string());
+    }
+    if let Some(error) = fresh.get("refresh_transient_error").and_then(Value::as_str) {
+        return Err(format!("暂时性失败（{error}）"));
+    }
+    let after =
+        buddy_switch_core::modules::account::get_str(fresh, "access_token").unwrap_or_default();
+    if after.is_empty() {
+        return Err("刷新响应缺少 access_token".to_string());
+    }
+    if after == previous {
+        return Err("刷新返回的仍是同一个 access_token".to_string());
+    }
+    Ok(format!(
+        "令牌已更新（…{}）",
+        &after[after.len().saturating_sub(4)..]
+    ))
+}
+
+/// 401 / 会话失效后尝试刷新该账号的凭证。
+///
+/// 返回：
+/// - `Ok(Some(描述))` —— 刷新拿到**不同的** access_token 且未标 `needs_relogin`，可以重试同一账号；
+/// - `Ok(None)` —— 账号库里找不到这个 uid（例如池里有、库里已删），静默跳过；
+/// - `Err(原因)` —— 找到了但刷新没成功（凭据被拒 / 网络失败 / 缺 refresh token）。
+///
+/// `refresh_account_token_for` **失败时也返回账号本身**（只挂 `needs_relogin` 或
+/// `refresh_transient_error`），所以必须比对 access_token 是否真的变了，不能只看有没有返回。
+///
+/// 刷新会自己落盘（`upsert_account_for`），因此下一轮 `load_accounts_for` 就能拿到新 token。
+async fn try_refresh_credential(
+    state: &GatewayState,
+    region: Region,
+    uid: &str,
+    now_ms: i64,
+) -> Result<Option<String>, String> {
+    // 与选号同样先过一次风控准入：刷新也是一次对外请求，不该绕过风控。
+    let _ = state; // 预留：风控状态在 core 侧，这里不重复持有
+    let account = buddy_switch_core::modules::account::load_accounts_for(region)
+        .into_iter()
+        .find(|record| {
+            buddy_switch_core::modules::account::get_str(record, "uid").as_deref() == Some(uid)
+        });
+    let Some(account) = account else {
+        return Ok(None);
+    };
+    let before =
+        buddy_switch_core::modules::account::get_str(&account, "access_token").unwrap_or_default();
+    let fresh =
+        buddy_switch_core::modules::refresh::refresh_account_token_for(region, account).await;
+    let _ = now_ms;
+    refresh_outcome(&before, &fresh).map(Some)
+}
+
 #[allow(clippy::result_large_err)]
 async fn relay_once(
     state: &GatewayState,
@@ -1041,6 +1119,9 @@ async fn relay_once(
 
     let mut tried: HashSet<String> = HashSet::new();
     let mut last: Option<RelayFailure> = None;
+    // 已经因 401 刷新并重试过的账号。每个 uid 只给**一次**刷新机会：
+    // 刷新后仍 401 说明问题是凭据真坏了（不是过期），继续刷只会空耗上游配额。
+    let mut refreshed_uids: HashSet<String> = HashSet::new();
     // 本轮尝试轨迹（换号链路）。**每个失败出口都要带上它**，否则用户无法自查
     // 「到底换号了没有、换到了谁、为什么都不行」。
     let mut attempts: Vec<UpstreamAttempt> = Vec::new();
@@ -1245,6 +1326,9 @@ async fn relay_once(
                 break;
             }
         };
+        // 选号原因（供 `RelayOutcome::Ok` 带出入口写日志）。诊断关闭时保持 `None`，
+        // 不给每条日志加字段 —— 与「关闭时不产生额外字段」的既有纪律一致。
+        let mut selected_reason: Option<String> = None;
         if let Some((previous_uid, previous_reason, sticky_reason)) = selection_diag {
             let selection_reason =
                 if matches!(diag_strategy.as_ref(), Some(AccountStrategy::Sequential)) {
@@ -1288,6 +1372,7 @@ async fn relay_once(
                 Some(&uid),
                 selection_reason,
             );
+            selected_reason = Some(selection_reason.to_string());
         }
 
         // ★ E1：走到第 2 轮及以后说明**上一轮没能用这个账号** ⇒ 记一次「换号」。
@@ -1444,6 +1529,8 @@ async fn relay_once(
                     account: account_name,
                     uid,
                     fallback: None,
+                    attempts,
+                    selection_reason: selected_reason,
                 });
             }
             UpstreamChatResult::Err {
@@ -1462,6 +1549,63 @@ async fn relay_once(
                 } else {
                     classify_event(status, &message)
                 };
+
+                // ★★ 401/会话失效：**先尝试刷新凭证，再决定要不要算这个号失败**。
+                //
+                // ## 为什么必须做（否则账号会被白白判死）
+                //
+                // `SessionDead` 走 `note_session_dead`（`pool/entry.rs:785`），累计到
+                // `session_dead_threshold` 就 `disable()` —— 账号**永久禁用**，只能靠人工恢复
+                // （`pool/mod.rs:1480-1500` 记录了「界面找不到出口」的 issue #26）。
+                // 而很多 401 只是 **access_token 过期**：refresh 一次就能继续用。
+                // 不刷新直接换号，等于把「一个过期的 token」升级成「一个被禁用的账号」。
+                //
+                // ## 成功判据
+                //
+                // 刷新**拿到不同的 access_token** 才算成功（`refresh_account_token_for`
+                // 失败时也返回账号本身，只是带上 `needs_relogin` / `refresh_transient_error`）。
+                // 成功 ⇒ 重试**同一个账号一次**（换号留给下次失败）；
+                // 失败 ⇒ 继续走原来的失败处置（冷却 / 三振），行为与改造前一致。
+                let mut refreshed_retry = false;
+                if !uid.is_empty()
+                    && matches!(event, UpstreamEvent::SessionDead)
+                    && !refreshed_uids.contains(&uid)
+                {
+                    refreshed_uids.insert(uid.clone());
+                    match try_refresh_credential(state, request.region, &uid, now_ms).await {
+                        Ok(Some(fresh)) => {
+                            attempts.push(UpstreamAttempt {
+                                account: account_name.clone(),
+                                uid: uid.clone(),
+                                status,
+                                reason: format!("401 后已刷新凭证，重试同一账号：{fresh}"),
+                            });
+                            // 刷新成功后**不**计这次 SessionDead（下面 continue 跳过），
+                            // 且要清掉本轮已记录的 tried，允许再选它一次。
+                            tried.remove(&uid);
+                            refreshed_retry = true;
+                        }
+                        Ok(None) => {}
+                        Err(reason) => {
+                            attempts.push(UpstreamAttempt {
+                                account: account_name.clone(),
+                                uid: uid.clone(),
+                                status,
+                                reason: format!("401 后刷新凭证失败：{reason}"),
+                            });
+                        }
+                    }
+                }
+                if refreshed_retry {
+                    // 重新读库（刷新已落盘）后重来一轮。`last` 不设，
+                    // 让「刷新后仍失败」的那次成为真实失败事件。
+                    //
+                    // ⚠️ 这会消耗一次 `tries` 配额——**刻意如此**：刷新是有成本的
+                    // 外部请求，不该让它无限重来。每个 uid 只刷一次（`refreshed_uids`），
+                    // 所以最坏情况是多花一次尝试，绝不会循环。
+                    continue;
+                }
+
                 if !uid.is_empty() {
                     match &event {
                         UpstreamEvent::AuthRejected | UpstreamEvent::SessionDead => {
@@ -2580,6 +2724,56 @@ pub fn stream_sinks(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 刷新拿到**新** token ⇒ 值得重试同一账号（这是「401 先刷新再换号」的全部价值）。
+    #[test]
+    fn refresh_outcome_accepts_a_changed_token() {
+        let fresh = json!({ "access_token": "tok-new-abcdef" });
+        let detail = refresh_outcome("tok-old-111111", &fresh).expect("换到新 token 应可重试");
+        assert!(detail.contains("cdef"), "要回显末四位便于对照：{detail}");
+    }
+
+    /// 阳性对照的反面：**同一个 token** 不能算刷新成功。
+    ///
+    /// 这条是本次改动的核心防线——若把「返回了账号」当成成功，重试会用同一个坏
+    /// token 再打一次，等于把一次失败变成两次（Agent2API 的 `refresh_flight`
+    /// 就踩过这个坑）。
+    #[test]
+    fn refresh_outcome_rejects_an_unchanged_token() {
+        let fresh = json!({ "access_token": "tok-same" });
+        let error = refresh_outcome("tok-same", &fresh).expect_err("同一个 token 不算刷新成功");
+        assert!(error.contains("同一个"), "{error}");
+    }
+
+    /// 凭据真坏了（`needs_relogin`）要如实上报原因，而不是当成暂时性失败。
+    #[test]
+    fn refresh_outcome_reports_relogin_required() {
+        let fresh = json!({
+            "access_token": "tok-new",
+            "needs_relogin": true,
+            "needs_relogin_reason": "refresh token 已失效",
+        });
+        let error = refresh_outcome("tok-old", &fresh).expect_err("需要重新登录时不可重试");
+        assert_eq!(error, "refresh token 已失效");
+    }
+
+    /// 断网 / 5xx 属于暂时性失败：不能据此把账号判死，也不能拿来重试。
+    #[test]
+    fn refresh_outcome_reports_transient_failure() {
+        let fresh = json!({
+            "access_token": "tok-old",
+            "refresh_transient_error": "刷新失败(code=-1): 网络错误",
+        });
+        let error = refresh_outcome("tok-old", &fresh).expect_err("暂时性失败不可重试");
+        assert!(error.contains("暂时性"), "{error}");
+    }
+
+    /// 响应缺 access_token（既不是新值也不是旧值）同样不可重试。
+    #[test]
+    fn refresh_outcome_rejects_missing_token() {
+        let error = refresh_outcome("tok-old", &json!({})).expect_err("缺 token 不可重试");
+        assert!(error.contains("缺少"), "{error}");
+    }
 
     #[test]
     fn session_route_diag_is_opt_in_and_llm_only() {

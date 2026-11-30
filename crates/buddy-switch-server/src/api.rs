@@ -4106,6 +4106,13 @@ async fn api_gateway_save_key_plaintext(Json(body): Json<Value>) -> Response {
 async fn api_gateway_revoke_key(Json(body): Json<Value>) -> Response {
     let state = crate::gateway_host::shared_state();
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    if state.keys.would_lock_out(id) {
+        return json_err(
+            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                .to_string(),
+            StatusCode::BAD_REQUEST,
+        );
+    }
     match state.keys.revoke(id) {
         Ok(()) => json_ok(json!({ "ok": true })),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
@@ -5553,6 +5560,13 @@ async fn api_trae_revoke_api_key(Json(body): Json<Value>) -> Response {
         return json_err("缺少 id".to_string(), StatusCode::BAD_REQUEST);
     }
     let state = crate::trae_gateway_host::shared_state();
+    if state.key_store.would_lock_out(id) {
+        return json_err(
+            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                .to_string(),
+            StatusCode::BAD_REQUEST,
+        );
+    }
     match state.key_store.revoke(id) {
         Ok(()) => json_ok(json!({ "ok": true })),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
@@ -8446,7 +8460,15 @@ async fn api_unified_gateway_save_key_plaintext(Json(body): Json<Value>) -> Resp
 /// POST /api/unified-gateway/keys/revoke —— 吊销（置标记，**可逆**）。
 async fn api_unified_gateway_revoke_key(Json(body): Json<Value>) -> Response {
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-    match crate::unified_gateway_host::shared_state().keys.revoke(id) {
+    let shared = crate::unified_gateway_host::shared_state();
+    if shared.keys.would_lock_out(id) {
+        return json_err(
+            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                .to_string(),
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    match shared.keys.revoke(id) {
         Ok(()) => json_ok(json!({ "ok": true })),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }
@@ -9215,6 +9237,13 @@ async fn api_qoder_revoke_api_key(Json(body): Json<Value>) -> Response {
         return json_err("缺少 id".to_string(), StatusCode::BAD_REQUEST);
     }
     let state = crate::qoder_gateway_host::shared_state();
+    if state.key_store.would_lock_out(id) {
+        return json_err(
+            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                .to_string(),
+            StatusCode::BAD_REQUEST,
+        );
+    }
     match state.key_store.revoke(id) {
         Ok(()) => json_ok(json!({ "ok": true })),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),

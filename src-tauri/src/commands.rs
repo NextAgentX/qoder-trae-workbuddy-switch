@@ -3155,10 +3155,18 @@ pub async fn save_api_key_plaintext(id: String, plaintext: String) -> Result<Val
 #[tauri::command]
 pub async fn revoke_api_key(id: String) -> Result<Value, String> {
     let state = gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || state.keys.revoke(&id))
-        .await
-        .map_err(|error| format!("吊销 Key 失败: {error}"))?
-        .map(|()| json!({ "ok": true }))
+    tauri::async_runtime::spawn_blocking(move || {
+        if state.keys.would_lock_out(&id) {
+            return Err(
+                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                    .to_string(),
+            );
+        }
+        state.keys.revoke(&id)
+    })
+    .await
+    .map_err(|error| format!("吊销 Key 失败: {error}"))?
+    .map(|()| json!({ "ok": true }))
 }
 
 /// POST /api/gateway/keys/restore —— 撤销吊销（清 `revoked_at`，Key 重新可用）。
@@ -4724,10 +4732,18 @@ pub async fn revoke_trae_api_key(id: String) -> Result<Value, String> {
         return Err("缺少 id".to_string());
     }
     let state = trae_gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || state.key_store.revoke(&id))
-        .await
-        .map_err(|error| format!("吊销 Key 失败: {error}"))?
-        .map(|()| json!({ "ok": true }))
+    tauri::async_runtime::spawn_blocking(move || {
+        if state.key_store.would_lock_out(&id) {
+            return Err(
+                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                    .to_string(),
+            );
+        }
+        state.key_store.revoke(&id)
+    })
+    .await
+    .map_err(|error| format!("吊销 Key 失败: {error}"))?
+    .map(|()| json!({ "ok": true }))
 }
 
 /// POST /api/trae/gateway/keys/policy —— 更新某把 Trae Key 的策略（issue #76）。
@@ -5587,10 +5603,18 @@ pub async fn save_unified_api_key_plaintext(
 #[tauri::command]
 pub async fn revoke_unified_api_key(id: String) -> Result<Value, String> {
     let state = unified_gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || state.keys.revoke(&id))
-        .await
-        .map_err(|error| format!("吊销统一密钥失败: {error}"))?
-        .map(|()| json!({ "ok": true }))
+    tauri::async_runtime::spawn_blocking(move || {
+        if state.keys.would_lock_out(&id) {
+            return Err(
+                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                    .to_string(),
+            );
+        }
+        state.keys.revoke(&id)
+    })
+    .await
+    .map_err(|error| format!("吊销统一密钥失败: {error}"))?
+    .map(|()| json!({ "ok": true }))
 }
 
 /// POST /api/unified-gateway/keys/policy —— 更新某把统一 Key 的策略（issue #76）。
@@ -6257,10 +6281,18 @@ pub async fn revoke_qoder_api_key(id: String) -> Result<Value, String> {
         return Err("缺少 id".to_string());
     }
     let state = qoder_gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || state.key_store.revoke(&id))
-        .await
-        .map_err(|error| format!("吊销 Key 失败: {error}"))?
-        .map(|()| json!({ "ok": true }))
+    tauri::async_runtime::spawn_blocking(move || {
+        if state.key_store.would_lock_out(&id) {
+            return Err(
+                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                    .to_string(),
+            );
+        }
+        state.key_store.revoke(&id)
+    })
+    .await
+    .map_err(|error| format!("吊销 Key 失败: {error}"))?
+    .map(|()| json!({ "ok": true }))
 }
 
 /// POST /api/qoder/gateway/keys/policy —— 更新某把 Qoder Key 的策略（issue #76）。

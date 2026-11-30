@@ -439,7 +439,27 @@ impl GatewayState {
         //   `www.workbuddy.ai` 直连可用、经本地代理被掐断 TLS，表现为「只有开代理才能用」。
         //   与 Qoder / Trae 同一条纪律（它们硬编码 `.no_proxy()`）；WB 用配置项，
         //   给「只有代理能到上游」的网络留逃生口。
-        let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(600));
+        // ★ 出站客户端的**超时纪律**与 Qoder / Trae 统一（`qoder/mod.rs:87-96`、
+        //   `trae/mod.rs:560-570`）：**只设 `connect_timeout` + `read_timeout`，
+        //   不设总超时**。
+        //
+        //   改造前这里是一个 `timeout(600s)` 总超时 —— 四种完全不同的故障
+        //   （连不上 / 等不到响应头 / 流卡住 / 非流式读不完）共用一把尺子，
+        //   而且它会在正常的长回答上触发：SSE 的合法时长由模型输出长度决定。
+        //
+        //   - `connect_timeout`：TCP/TLS 建连。10 秒与 Qoder / Trae 同值。
+        //   - `read_timeout`：**两次读之间的间隔**上限（不是总时长）。300 秒足够覆盖
+        //     「上游思考很久才吐第一个字节」，又能在真卡死时兜底。
+        //   - 流式另有 `relay::stream_idle_timeout`（默认 60s，可用
+        //     `BUDDY_SWITCH_STREAM_IDLE_TIMEOUT_SECS` 调）在**字节流**层面兜底，
+        //     比 `read_timeout` 更细 —— 两者分工：前者管「chunk 之间」，后者管「读调用之间」。
+        //
+        //   ⚠️ `read_timeout` 必须**不小于**流式 idle 的期望值，否则它会在
+        //   idle 闸门之前先触发、让错误分类走错分支（表现为「超时」而非「流卡住」）。
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(300))
+            .pool_max_idle_per_host(20);
         if !config.upstream_via_proxy {
             builder = builder.no_proxy();
         }
