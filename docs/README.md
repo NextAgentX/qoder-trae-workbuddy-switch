@@ -143,6 +143,7 @@
 | [`reference-changexbc-workbuddy-switch.md`](history/reference-changexbc-workbuddy-switch.md) | 外部同产品实现的调研记录 |
 | [`reference-workbuddy-manager.md`](history/reference-workbuddy-manager.md) | 外部同栈项目的调研记录 |
 | [`reference-agent2api-2026-11-28.md`](history/reference-agent2api-2026-11-28.md) | 外部同类网关 `aimod-cc/Agent2API` 的调研 + **20 条迭代需求**（P0 安全 5 / P1 能力 7 / P2 工程 8），含 3 条明确否决项；**§9 是 11-30 逐条复查**：5 条前提证伪、8 条缩水、7 条成立、**6 条已修**，**排期看 §9.2 不看 §4** |
+| [`reference-dsh-connect-2026-11-30.md`](history/reference-dsh-connect-2026-11-30.md) | 四个 DSH 插件（`dsh-connect-{sensenova,trae,loomy,doubao}`）的对照调研：**外部三通道的账号治理缺口**（无冷却/并发闸/风控码识别）+ 两条取证缺陷（小浣熊轮换 token 不落盘、balance 裸域）；含 **8 条被推翻的误判**（§5.1）与 **10 条否决项**，**排期看 §7 建议总表** |
 | [`CLEANUP-2026-10-13.md`](history/CLEANUP-2026-10-13.md) | 上一轮工作区清理报告（含当时的引用扫描证据） |
 | [openrouter-docs-2026-11-16/](history/openrouter-docs-2026-11-16/) | 2026-11-16 抓取的 OpenRouter 官方文档快照（外部资料，非本仓设计依据） |
 | [`deepseek-codex-cache-research-2026-11-17.md`](history/deepseek-codex-cache-research-2026-11-17.md) | Codex 经 Buddy/Trae 使用 DeepSeek 时缓存 0% 的官方语义、统计口径与源码边界调研 |
