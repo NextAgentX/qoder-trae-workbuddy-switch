@@ -70,7 +70,9 @@ fn env_candidates() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     #[cfg(target_os = "macos")]
     {
-        paths.push(PathBuf::from("/Applications/Loomy.app/Contents/Resources/.env.prod"));
+        paths.push(PathBuf::from(
+            "/Applications/Loomy.app/Contents/Resources/.env.prod",
+        ));
         if let Some(home) = dirs::home_dir() {
             paths.push(home.join("Applications/Loomy.app/Contents/Resources/.env.prod"));
         }
@@ -158,8 +160,7 @@ fn decrypt_env(raw: &str) -> Result<HashMap<String, String>, String> {
     let tag = &bytes[SALT_LEN + IV_LEN..SALT_LEN + IV_LEN + TAG_LEN];
     let data = &bytes[SALT_LEN + IV_LEN + TAG_LEN..];
     // Node `scryptSync` 的默认参数：N=16384（log_n=14）、r=8、p=1。
-    let params = scrypt::Params::new(14, 8, 1, 32)
-        .map_err(|_| "scrypt 参数无效".to_string())?;
+    let params = scrypt::Params::new(14, 8, 1, 32).map_err(|_| "scrypt 参数无效".to_string())?;
     let mut key = [0u8; 32];
     scrypt::scrypt(ENV_PASSPHRASE.as_bytes(), salt, &params, &mut key)
         .map_err(|_| "scrypt 派生失败".to_string())?;
@@ -169,8 +170,7 @@ fn decrypt_env(raw: &str) -> Result<HashMap<String, String>, String> {
     let plaintext = cipher
         .decrypt(Nonce::from_slice(iv), sealed.as_ref())
         .map_err(|_| "客户端配置解密失败（版本可能已变）".to_string())?;
-    let text = String::from_utf8(plaintext)
-        .map_err(|_| "客户端配置不是 UTF-8".to_string())?;
+    let text = String::from_utf8(plaintext).map_err(|_| "客户端配置不是 UTF-8".to_string())?;
     Ok(parse_dotenv(&text))
 }
 
@@ -198,8 +198,7 @@ fn parse_dotenv(text: &str) -> HashMap<String, String> {
 fn escape_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for byte in path.bytes() {
-        let keep = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/');
+        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/');
         if keep {
             out.push(byte as char);
         } else {
@@ -327,13 +326,11 @@ fn xfyun_base(app_id: &str) -> Value {
 }
 
 /// 发一条签名请求并剥信封：成功时返回 `data`，失败时返回可读原因。
-async fn request_account(
-    config: &XfyunConfig,
-    path: &str,
-    body: &Value,
-) -> Result<Value, String> {
+async fn request_account(config: &XfyunConfig, path: &str, body: &Value) -> Result<Value, String> {
     let body_text = serde_json::to_string(body).map_err(|error| error.to_string())?;
-    let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+    let date = chrono::Utc::now()
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string();
     let nonce = uuid::Uuid::new_v4().to_string();
     let content_type = "application/json";
     let body_md5 = md5_b64(&body_text);
@@ -345,11 +342,7 @@ async fn request_account(
         .build()
         .map_err(|error| format!("创建账号请求客户端失败：{error}"))?;
     let response = client
-        .post(format!(
-            "{}{}",
-            config.base_url.trim_end_matches('/'),
-            path
-        ))
+        .post(format!("{}{}", config.base_url.trim_end_matches('/'), path))
         .header(
             "authorization",
             format!("account {}:{}", config.access_key_id, signature),
@@ -427,8 +420,14 @@ mod tests {
         let env = parse_dotenv(
             "LOOMY_XFYUN_APP_ID=app-1\n# comment\nlower=skip\nVITE_XFYUN_BASE_URL=https://example\n\nEMPTY=\n",
         );
-        assert_eq!(env.get("LOOMY_XFYUN_APP_ID").map(String::as_str), Some("app-1"));
-        assert_eq!(env.get("VITE_XFYUN_BASE_URL").map(String::as_str), Some("https://example"));
+        assert_eq!(
+            env.get("LOOMY_XFYUN_APP_ID").map(String::as_str),
+            Some("app-1")
+        );
+        assert_eq!(
+            env.get("VITE_XFYUN_BASE_URL").map(String::as_str),
+            Some("https://example")
+        );
         assert_eq!(env.get("EMPTY").map(String::as_str), Some(""));
         assert!(env.get("lower").is_none());
     }
@@ -436,7 +435,10 @@ mod tests {
     #[test]
     fn plain_dotenv_passes_through_decrypt() {
         let env = decrypt_env("LOOMY_XFYUN_APP_ID=app-2").unwrap();
-        assert_eq!(env.get("LOOMY_XFYUN_APP_ID").map(String::as_str), Some("app-2"));
+        assert_eq!(
+            env.get("LOOMY_XFYUN_APP_ID").map(String::as_str),
+            Some("app-2")
+        );
     }
 
     #[test]
@@ -450,7 +452,10 @@ mod tests {
         let mut env = HashMap::new();
         env.insert("LOOMY_XFYUN_BASE_URL".to_string(), "https://a".to_string());
         env.insert("LOOMY_XFYUN_ACCESS_KEY_ID".to_string(), "id".to_string());
-        env.insert("LOOMY_XFYUN_ACCESS_KEY_SECRET".to_string(), "sk".to_string());
+        env.insert(
+            "LOOMY_XFYUN_ACCESS_KEY_SECRET".to_string(),
+            "sk".to_string(),
+        );
         assert!(config_from_env(&env).is_none(), "缺 app_id 必须失败");
         env.insert("LOOMY_XFYUN_APP_ID".to_string(), "app".to_string());
         let config = config_from_env(&env).unwrap();
@@ -469,7 +474,10 @@ mod tests {
 
     #[test]
     fn path_escaping_keeps_slashes_and_encodes_the_rest() {
-        assert_eq!(escape_path("/login/phone/sendMsgCode"), "/login/phone/sendMsgCode");
+        assert_eq!(
+            escape_path("/login/phone/sendMsgCode"),
+            "/login/phone/sendMsgCode"
+        );
         assert_eq!(escape_path("/a b/c"), "/a%20b/c");
         assert_eq!(escape_path("/a(b)"), "/a%28b%29");
     }
@@ -488,7 +496,10 @@ mod tests {
     fn env_candidates_are_absolute_and_named_dotenv_prod() {
         for path in env_candidates() {
             assert!(path.is_absolute(), "候选必须是绝对路径：{}", path.display());
-            assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(".env.prod"));
+            assert_eq!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some(".env.prod")
+            );
         }
     }
 }

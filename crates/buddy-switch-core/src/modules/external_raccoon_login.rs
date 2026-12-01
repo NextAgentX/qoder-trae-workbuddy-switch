@@ -57,7 +57,8 @@ use super::external_credits;
 /// 授权页主机（官方网页）。
 pub const AUTHORIZE_ORIGIN: &str = "https://xiaohuanxiong.com";
 /// 换码端点（网关 web-auth 族）。
-const EXCHANGE_URL: &str = "https://xiaohuanxiong.com/api/web/auth/v1/login_with_authorization_code";
+const EXCHANGE_URL: &str =
+    "https://xiaohuanxiong.com/api/web/auth/v1/login_with_authorization_code";
 /// 授权页路径。
 const AUTHORIZE_PATH: &str = "/authorize";
 /// 接收器回调路径——由官方页面固定。
@@ -100,7 +101,10 @@ fn prune_sessions() {
     let now = chrono::Utc::now().timestamp_millis();
     let mut guard = sessions().lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_, session| {
-        let pending = matches!(*session.outcome.lock().unwrap_or_else(|e| e.into_inner()), Outcome::Pending);
+        let pending = matches!(
+            *session.outcome.lock().unwrap_or_else(|e| e.into_inner()),
+            Outcome::Pending
+        );
         pending || now - session.created_ms < SESSION_KEEP_MS
     });
 }
@@ -352,8 +356,8 @@ fn validate(request: &Request, authority: &str, state: &str) -> Result<String, &
     if request.target.contains('#') {
         return Err("path");
     }
-    let url = reqwest::Url::parse(&format!("http://{authority}{}", request.target))
-        .map_err(|_| "url")?;
+    let url =
+        reqwest::Url::parse(&format!("http://{authority}{}", request.target)).map_err(|_| "url")?;
     if url.path() != CALLBACK_PATH {
         return Err("path");
     }
@@ -378,13 +382,9 @@ fn validate(request: &Request, authority: &str, state: &str) -> Result<String, &
     }
     let received_state = received_state.ok_or("keys")?;
     let code = code.ok_or("keys")?;
-    let lexically_valid = received_state.len() == 64
-        && received_state
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit());
-    if !lexically_valid
-        || !constant_time_eq(received_state.as_bytes(), state.as_bytes())
-    {
+    let lexically_valid =
+        received_state.len() == 64 && received_state.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !lexically_valid || !constant_time_eq(received_state.as_bytes(), state.as_bytes()) {
         return Err("state");
     }
     if code.is_empty() || code.len() > MAX_CODE_LEN || code.chars().any(char::is_control) {
@@ -449,14 +449,11 @@ async fn exchange(code: &str) -> Result<Credential, String> {
     if status == reqwest::StatusCode::UNAUTHORIZED {
         return Err("小浣熊登录态已失效，请重新发起网页登录".into());
     }
-    let envelope_code = body
-        .get("code")
-        .and_then(Value::as_i64)
-        .or_else(|| {
-            body.get("code")
-                .and_then(Value::as_str)
-                .and_then(|text| text.trim().parse().ok())
-        });
+    let envelope_code = body.get("code").and_then(Value::as_i64).or_else(|| {
+        body.get("code")
+            .and_then(Value::as_str)
+            .and_then(|text| text.trim().parse().ok())
+    });
     if envelope_code == Some(CODE_NOT_FOUND) {
         return Err("授权码已失效或已被使用，请重新发起网页登录".into());
     }
@@ -483,7 +480,12 @@ async fn exchange(code: &str) -> Result<Credential, String> {
         .filter(|token| !token.is_empty())
         .map(str::to_string);
     let is_iam = jwt_claims(&access)
-        .and_then(|claims| claims.get("iss").and_then(Value::as_str).map(str::to_string))
+        .and_then(|claims| {
+            claims
+                .get("iss")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .is_some_and(|issuer| issuer.ends_with("/iam"));
     if is_iam {
         if !iam_token_is_valid(&access) {
@@ -749,13 +751,17 @@ mod tests {
         let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
         let token = format!("header.{encoded}.signature");
         let claims = jwt_claims(&token).expect("载荷必须可解");
-        assert_eq!(claims.get("iss").and_then(Value::as_str), Some("xiaohuanxiong.com/iam"));
+        assert_eq!(
+            claims.get("iss").and_then(Value::as_str),
+            Some("xiaohuanxiong.com/iam")
+        );
         assert!(iam_token_is_valid(&token));
     }
 
     #[test]
     fn iam_token_rejects_wrong_issuer_or_expired() {
-        let wrong = serde_json::json!({"iss": "evil.example/iam", "sub": "u", "exp": 4_000_000_000_i64});
+        let wrong =
+            serde_json::json!({"iss": "evil.example/iam", "sub": "u", "exp": 4_000_000_000_i64});
         let expired = serde_json::json!({"iss": "xiaohuanxiong.com/iam", "sub": "u", "exp": 1_i64});
         let no_sub = serde_json::json!({"iss": "xiaohuanxiong.com/iam", "sub": "  ", "exp": 4_000_000_000_i64});
         for claims in [wrong, expired, no_sub] {
@@ -773,7 +779,10 @@ mod tests {
             extract_nickname(&serde_json::json!({"nickname": "响应里的名字"}), &token).as_deref(),
             Some("响应里的名字")
         );
-        assert_eq!(extract_nickname(&serde_json::json!({}), &token).as_deref(), Some("小明"));
+        assert_eq!(
+            extract_nickname(&serde_json::json!({}), &token).as_deref(),
+            Some("小明")
+        );
         assert_eq!(extract_nickname(&serde_json::json!({}), "not-a-jwt"), None);
     }
 
@@ -793,8 +802,12 @@ mod tests {
         });
 
         // ① 坏 Host：400，且接收器**继续等**（不 settle）。
-        let mut bad = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
-        let request = format!("GET /auth/callback?code=c&state={STATE} HTTP/1.1\r\nHost: evil.example\r\n\r\n");
+        let mut bad = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let request = format!(
+            "GET /auth/callback?code=c&state={STATE} HTTP/1.1\r\nHost: evil.example\r\n\r\n"
+        );
         bad.write_all(request.as_bytes()).await.unwrap();
         let mut buf = [0u8; 512];
         let read = bad.read(&mut buf).await.unwrap();
@@ -803,8 +816,12 @@ mod tests {
         assert!(head.contains("rejected: host"), "{head}");
 
         // ② 合法回调：200 + `authorized`，任务带出 code。
-        let mut good = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
-        let request = format!("GET /auth/callback?code=ac-9&state={STATE} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let mut good = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let request = format!(
+            "GET /auth/callback?code=ac-9&state={STATE} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        );
         good.write_all(request.as_bytes()).await.unwrap();
         let read = good.read(&mut buf).await.unwrap();
         let head = String::from_utf8_lossy(&buf[..read]);

@@ -1773,17 +1773,24 @@ pub fn gateway_token_trend(region: Region) -> Value {
         if buckets.is_empty() {
             return None;
         }
-        let from_hour = buckets.keys().next()
+        let from_hour = buckets
+            .keys()
+            .next()
             .and_then(|key| key.rsplit('-').next())
             .and_then(|hour| hour.parse::<u8>().ok());
-        let points = buckets.into_iter().map(|(key, (input, output, requests))| json!({
-            "key": key,
-            "input": input,
-            "output": output,
-            "total": input.saturating_add(output),
-            "requests": requests,
-            "truncated": false
-        })).collect::<Vec<Value>>();
+        let points = buckets
+            .into_iter()
+            .map(|(key, (input, output, requests))| {
+                json!({
+                    "key": key,
+                    "input": input,
+                    "output": output,
+                    "total": input.saturating_add(output),
+                    "requests": requests,
+                    "truncated": false
+                })
+            })
+            .collect::<Vec<Value>>();
         Some((points, from_hour))
     });
     let mut result = json!({

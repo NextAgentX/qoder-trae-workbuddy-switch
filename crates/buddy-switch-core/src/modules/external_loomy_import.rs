@@ -74,9 +74,10 @@ pub fn candidates() -> Vec<PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn windows_app_data(home: &Option<PathBuf>) -> Option<PathBuf> {
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|home| home.join("AppData").join("Roaming")))
+    std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
+        home.as_ref()
+            .map(|home| home.join("AppData").join("Roaming"))
+    })
 }
 
 /// 从候选路径里找到并导入第一份可用登录态。
@@ -146,8 +147,7 @@ fn import_from_path(path: &std::path::Path) -> Result<ParsedSession, String> {
 }
 
 fn parse_session_document(text: &str) -> Result<ParsedSession, String> {
-    let value: Value =
-        serde_json::from_str(text).map_err(|_| "不是合法的 JSON".to_string())?;
+    let value: Value = serde_json::from_str(text).map_err(|_| "不是合法的 JSON".to_string())?;
     let session = value
         .get("session")
         .and_then(Value::as_str)
@@ -220,7 +220,10 @@ mod tests {
     fn candidates_are_absolute_and_named_auth_session() {
         for path in candidates() {
             assert!(path.is_absolute(), "候选必须是绝对路径：{}", path.display());
-            assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(FILE_NAME));
+            assert_eq!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some(FILE_NAME)
+            );
         }
     }
 
