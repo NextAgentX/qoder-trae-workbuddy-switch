@@ -599,6 +599,18 @@ pub async fn run_jwt_refresh_cycle() -> Value {
     for spec in variant::all_specs() {
         let target = spec.variant;
         let accounts = account::load_accounts_for(target);
+        // ★ 冷却表：终态失效（`SessionDead`）的账号**不再重试**。
+        //
+        // 这张表就是「失败要可见 + 失败要止损」的唯一落点：
+        // - 写入在 `refresh_jwt_for` 判定 `terminal` 时（见那里的注释）；
+        // - 读取在这里 —— 否则每轮排程都会对一枚已死的 refresh_token 再打
+        //   3 个变体请求，日志被同一条错误刷屏，还多消耗一次风控配额。
+        //
+        // `matches_credential` 是**自证**条件：重新登录 / 重新导入会换掉 JWT，
+        // 其 `exp` 随之变化 ⇒ 旧判定自动失效、账号自动回到可重试状态。
+        // 不需要任何「清除冷却」的额外调用点。
+        let cooldowns: crate::modules::trae::credits::CooldownsFile =
+            store::read_json(&paths::cooldowns_file_for(target));
         let active_client_user = crate::modules::trae::profile::extract_local_jwt_for(target)
             .ok()
             .map(|(user_id, _)| user_id);
@@ -617,6 +629,20 @@ pub async fn run_jwt_refresh_cycle() -> Value {
                 skipped += 1;
                 results.push(json!({ "userId": user_id, "result": "active_client" }));
                 continue;
+            }
+            // 终态失效（refresh_token 已死）⇒ 跳过并如实报出原因。
+            // 这不是「什么都不做」：卡片上会有明确的「需重新登录」，用户知道该动手了。
+            let credential_exp = crate::modules::trae::jwt::parse(&raw.jwt).exp_timestamp;
+            if let Some(entry) = cooldowns.cooldowns.get(&user_id) {
+                if entry.error_type == "SessionDead" && entry.matches_credential(credential_exp) {
+                    skipped += 1;
+                    results.push(json!({
+                        "userId": user_id,
+                        "result": "needs_relogin",
+                        "error": entry.reason,
+                    }));
+                    continue;
+                }
             }
             if !account::needs_jwt_refresh(raw) {
                 skipped += 1;

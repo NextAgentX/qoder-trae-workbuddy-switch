@@ -1850,6 +1850,10 @@ async fn perform_login(
         cooldown.as_ref(),
         false,
         None,
+        // 刚登录完的账号还没落 `device_bindings`（那一步在写账号库时做），
+        // 这里如实报 `false` —— 界面因此不会对「刚登录」的新账号误报「需重建绑定」，
+        // 它下一次从账号库读出来的视图就带着真实绑定了。
+        false,
     ))
 }
 

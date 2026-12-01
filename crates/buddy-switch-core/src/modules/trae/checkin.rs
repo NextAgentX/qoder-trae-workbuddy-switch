@@ -806,6 +806,8 @@ mod tests {
             None,
             checked_today,
             None,
+            // 测试夹具不关心设备绑定：传 `true` 让视图与「已绑定」的线上常见形态一致。
+            true,
         )
     }
 

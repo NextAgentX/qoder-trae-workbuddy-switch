@@ -459,6 +459,17 @@ export interface TraeAccount {
    */
   cooldownSince: number | null;
   hasRefreshToken: boolean;
+  /**
+   * 该账号是否绑定了「登录 / 导入时那台设备」（后端 `AccountsFile::device_bindings`）。
+   *
+   * `false` **不阻断任何功能**，但它是一个可观测的隐患：续期会回落「当前活跃
+   * 目录那一条」设备私钥，私钥与账号当初用的那台对不上时，上游回
+   * `20403 / 20405`（设备不匹配）—— 那是不可自动恢复的。
+   *
+   * 界面据此给一句「重新导入可重建设备绑定」的提示。本字段引入前导入的旧账号
+   * 普遍是 `false`。
+   */
+  deviceBound: boolean;
   jwtAutoRefresh: boolean;
   addedAt: string | null;
   updatedAt: string | null;

@@ -324,6 +324,10 @@ pub fn account_view(
     cooldown: Option<&crate::modules::trae::credits::CooldownEntry>,
     checked_today: bool,
     latest_credits: Option<i64>,
+    // 该账号是否绑定了「登录/导入时那台设备」（见 `AccountsFile::device_bindings`）。
+    // 传 `false` 表示**无绑定** —— 续期会回落「活跃目录那一条」设备私钥，
+    // 私钥对不上时上游回 20403/20405。界面只据此给提示，不阻断任何操作。
+    device_bound: bool,
 ) -> Value {
     let info = jwt::parse(&account.jwt);
     let has_refresh_token = account
@@ -377,6 +381,15 @@ pub fn account_view(
         // 区分开 —— 只给 reason 原文会让用户误判为后者（issue #108 §P1-A）。
         "cooldownSince": active_cooldown.and_then(|entry| entry.judged_at),
         "hasRefreshToken": has_refresh_token,
+        // ★ 该账号是否绑定了「登录/导入时那台设备」（`AccountsFile::device_bindings`）。
+        //
+        // `false` 不阻断任何功能，但它是一个**可观测的隐患**：续期时会回落
+        // 「当前活跃目录那一条」设备私钥（日志留痕），而私钥与账号当初用的那台
+        // 不一致时，上游会回 `20403 / 20405`（设备不匹配）——那也是不可自动恢复的。
+        //
+        // 界面据此给一句「重新导入可重建设备绑定」的提示，比让用户等到某次
+        // 续期突然失败再排查要好得多。旧账号（本字段引入前导入的）普遍是 `false`。
+        "deviceBound": device_bound,
         "jwtAutoRefresh": needs_refresh,
         "addedAt": account.added_at,
         "updatedAt": account.updated_at,
@@ -454,6 +467,7 @@ pub fn list_account_views_for(variant: TraeVariant) -> Vec<Value> {
                 cooldowns.cooldowns.get(&uid),
                 checked_user_ids.contains(&uid),
                 latest_credits,
+                accounts.device_bindings.contains_key(&uid),
             ))
         })
         .collect()
@@ -1185,6 +1199,22 @@ pub(crate) struct RefreshExchangeError {
     pub(crate) server_rejected: bool,
     /// 是否属于「上游判定请求参数无效」（协议/形状问题，不是凭据问题）。
     pub(crate) invalid_param: bool,
+    /// ★ 是否属于「refresh_token 本身已彻底失效」——**重试永远不会成功**。
+    ///
+    /// ## 为什么必须与 `invalid_param` / 瞬时失败分开
+    ///
+    /// 上游对「这枚 refresh_token 不认」回的是火山信封
+    /// `code=20101/040012: Token 无效：refresh token is invalid`。它不是
+    /// 「参数形状错」（`10101/040004`），也不是网络抖动 —— 它是**凭据被判死**。
+    ///
+    /// 改造前它落进「协议级失败、继续探测」那一支，最终被
+    /// [`refresh_error_message`] 映射成「刷新暂时失败，可稍后重试」。后果是
+    /// 后台每轮重试同一条死凭据、**永远失败**，而用户只会在某天发现账号不能用了
+    /// （实测：两个账号各失败 26 / 23 次、0 成功，界面上零提示）。
+    ///
+    /// ⇒ 这一位为真时，调用方必须：① 停止重试；② 落一条**终态**冷却记录；
+    /// ③ 让界面显示「需重新登录」。
+    pub(crate) terminal: bool,
 }
 
 impl RefreshExchangeError {
@@ -1193,6 +1223,7 @@ impl RefreshExchangeError {
             message: message.into(),
             server_rejected: false,
             invalid_param: false,
+            terminal: false,
         }
     }
 
@@ -1202,6 +1233,20 @@ impl RefreshExchangeError {
     /// 字段名还是**未替换的占位符**，所以只能靠码判定，不能靠文案。
     fn params_invalid(code: &str, standard: &str) -> bool {
         code == "10101" || standard == "040004"
+    }
+
+    /// 火山信封里「refresh_token 已失效」的码：`Code=20101` 与 `StandardCode=040012`。
+    ///
+    /// ## 判据必须是**码**，不能是文案
+    ///
+    /// 上游的 `Message` 是英文自由文本（`Token 无效：refresh token is invalid`），
+    /// 措辞会漂；而 `StandardCode=040012` 是稳定的机器码。两者都收是为了容忍
+    /// 只回其一的形态（与 [`Self::params_invalid`] 同一取舍）。
+    ///
+    /// ⚠️ 反例（**不要**把这些也判成终态）：`20403` / `20405` 是**设备凭证**
+    /// 不匹配，换对私钥就可能成功 —— 那是可恢复的，按可重试处理。
+    fn token_revoked(code: &str, standard: &str) -> bool {
+        code == "20101" || standard == "040012"
     }
 }
 
@@ -1527,6 +1572,14 @@ pub(crate) async fn exchange_token_for(
                 if error.server_rejected {
                     return Err(error);
                 }
+                // ★ refresh_token 已失效 ⇒ **立即采纳，不再探测其余变体**。
+                //
+                // 判据是「上游说这枚 token 不认」，与走哪条签名路径 / 哪个
+                // ClientID 无关 —— 再换三个变体只会对上游多打三次注定失败的
+                // 请求（实测这会让日志被同一条错误刷屏，也增加了触发风控的机会）。
+                if error.terminal {
+                    return Err(error);
+                }
                 // 签名路径一并进错误消息：20405 的首要排查项就是「签名原文里的路径
                 // 与请求 URL 的路径是否匹配」，不给出来用户只能靠猜。
                 errors.push(if plan.sign_path.is_empty() {
@@ -1553,13 +1606,21 @@ pub(crate) async fn exchange_token_for(
             .as_ref()
             .map(|error| error.server_rejected)
             .unwrap_or(false),
-        invalid_param: last_error.map(|error| error.invalid_param).unwrap_or(false),
+        invalid_param: last_error
+            .as_ref()
+            .map(|error| error.invalid_param)
+            .unwrap_or(false),
+        terminal: last_error
+            .as_ref()
+            .map(|error| error.terminal)
+            .unwrap_or(false),
     })
 }
 
 /// 把刷新失败映射成**可操作**的用户文案（纯函数，可单测）。
 ///
-/// 三态映射（与 [`RefreshExchangeError`] 的字段一一对应）：
+/// 四态映射（与 [`RefreshExchangeError`] 的字段一一对应）：
+/// - 「refresh_token 已失效」⇒ **终态**，重新登录才有效（重试没有意义）；
 /// - 「凭据已失效」 ⇒ 重新登录（重试没有意义）；
 /// - 「上游判参数无效」 ⇒ **请求形状**不对（协议变更/字段缺失），重试同样没有意义，
 ///   必须让用户看到「这不是等一下就好」；
@@ -1567,8 +1628,17 @@ pub(crate) async fn exchange_token_for(
 ///
 /// 2026-10-22 的缺陷正是把第二种混进第三种：`10101/040004` 被当成「暂时失败」，
 /// 后台每轮重试同一条死配置、日志又不留痕，用户只看到卡片上「凭据已过期」。
+/// 2026-12-01 再次踩到同型缺陷：`20101/040012`（refresh_token 已失效）也被当成
+/// 「暂时失败」，两个账号各空转 26 / 23 轮而界面零提示。
 pub(crate) fn refresh_error_message(error: &RefreshExchangeError) -> String {
-    if error.server_rejected {
+    if error.terminal {
+        // ★ 文案必须点明「重试无用、要重新登录」：这条会被后台循环与账号卡片
+        //   同时消费，写成「暂时失败」会让用户一直等一个不会到来的恢复。
+        format!(
+            "refresh_token 已失效（{}）—— 重试无效，请重新登录该账号",
+            error.message
+        )
+    } else if error.server_rejected {
         format!("凭据已失效，请重新登录该账号（{}）", error.message)
     } else if error.invalid_param {
         format!(
@@ -1631,10 +1701,13 @@ async fn try_refresh_variant(
                 .unwrap_or_default();
             // ★ `10101/040004` = 「参数无效」⇒ 请求**形状**问题，不是凭据问题。
             //   必须与网络抖动分开：它重试一万次也不会成功（2026-10-22 缺陷）。
+            // ★ `20101/040012` = 「refresh_token 已失效」⇒ **终态**，重试同样无用
+            //   （改造前被当成「暂时失败」，后台空转 26 轮而界面无声）。
             return Err(RefreshExchangeError {
                 message: format!("code={code}/{standard}: {message}"),
                 server_rejected: false,
                 invalid_param: RefreshExchangeError::params_invalid(&code, &standard),
+                terminal: RefreshExchangeError::token_revoked(&code, &standard),
             });
         }
     }
@@ -1649,6 +1722,7 @@ async fn try_refresh_variant(
                 message: format!("code={code}: {message}"),
                 server_rejected: true,
                 invalid_param: false,
+                terminal: false,
             });
         }
     }
@@ -1940,6 +2014,28 @@ pub async fn refresh_jwt_for(variant: TraeVariant, user_id: &str) -> Result<Stri
                     code,
                     error.message.clone(),
                 );
+                // ★ refresh_token 已彻底失效 ⇒ 落一条**终态**冷却记录。
+                //
+                // 这一步是「失败要可见」的落点：`account_view` 读冷却表决定卡片是否
+                // 显示「需重新登录」，而 `run_jwt_refresh_cycle` 读同一张表决定
+                // 「这一轮还要不要试」。
+                //
+                // 用 `SessionDead` 而不是新造一个类型：它本来就是「会话彻底失效、
+                // `until = -1` 永久」的语义，且**已带凭据指纹**（`credential_exp`）——
+                // 重新登录换成新 JWT 后 `exp` 变了，这条判定自动失效，无需任何
+                // 调用点配合。新造类型会让 `account_view` / 签到过滤 / 网关路由
+                // 三处都要各加一个分支。
+                if error.terminal {
+                    let credential_exp = jwt::parse(&account.jwt).exp_timestamp;
+                    crate::modules::trae::credits::save_cooldown_with_credential_for(
+                        variant,
+                        user_id,
+                        "SessionDead",
+                        -1,
+                        &refresh_error_message(&error),
+                        credential_exp,
+                    );
+                }
                 return Err(refresh_error_message(&error));
             }
         };
@@ -2297,7 +2393,9 @@ mod tests {
             updated_at: None,
             remark: None,
         };
-        let view = account_view(&account, "42", None, None, None, None, None, false, None);
+        let view = account_view(
+            &account, "42", None, None, None, None, None, false, None, true,
+        );
         assert_eq!(
             view["jwtExpTimestamp"].as_i64(),
             Some(1_800_000_000_000),
@@ -2326,6 +2424,7 @@ mod tests {
             None,
             true,
             Some(30),
+            true,
         );
         // 线上形态必须是 camelCase —— 前端 TS 类型按此定义。
         for key in [
@@ -2541,6 +2640,7 @@ mod tests {
             Some(&expired),
             false,
             None,
+            true,
         );
         // 已过期的冷却不能继续显示为「冷却中」，否则 UI 会永久禁用账号操作。
         assert!(view.get("cooldownType").unwrap().is_null());
@@ -2564,6 +2664,7 @@ mod tests {
             Some(&active),
             false,
             None,
+            true,
         );
         assert_eq!(
             view.get("cooldownType").unwrap().as_str(),
@@ -2623,6 +2724,7 @@ mod tests {
             Some(&dead),
             false,
             None,
+            true,
         );
         assert!(
             view.get("cooldownType").unwrap().is_null(),
@@ -2645,6 +2747,7 @@ mod tests {
             Some(&same),
             false,
             None,
+            true,
         );
         assert_eq!(
             view.get("cooldownType").unwrap().as_str(),
@@ -2667,6 +2770,7 @@ mod tests {
             Some(&legacy),
             false,
             None,
+            true,
         );
         assert_eq!(
             view.get("cooldownType").unwrap().as_str(),
@@ -2686,12 +2790,16 @@ mod tests {
             remark: None,
         };
         // 没有 refresh_token：即便 JWT 无法解析也不该提示「可自动刷新」
-        let view = account_view(&account, "u", None, None, None, None, None, false, None);
+        let view = account_view(
+            &account, "u", None, None, None, None, None, false, None, true,
+        );
         assert_eq!(view.get("hasRefreshToken").unwrap().as_bool(), Some(false));
         assert_eq!(view.get("jwtAutoRefresh").unwrap().as_bool(), Some(false));
 
         account.refresh_token = Some("rt".into());
-        let view = account_view(&account, "u", None, None, None, None, None, false, None);
+        let view = account_view(
+            &account, "u", None, None, None, None, None, false, None, true,
+        );
         assert_eq!(view.get("hasRefreshToken").unwrap().as_bool(), Some(true));
         assert_eq!(view.get("jwtAutoRefresh").unwrap().as_bool(), Some(true));
     }
@@ -2730,7 +2838,7 @@ mod tests {
     /// - 卡片标记与判据**各写一份**（本仓库最常见的漂移）⇒ 第二条循环断言红。
     #[test]
     fn needs_jwt_refresh_is_the_single_predicate_for_window_and_token() {
-        let cases: [(RawAccount, bool, &str); 5] = [
+        let cases: [(RawAccount, bool, &str); 6] = [
             (
                 account_with(&jwt_expiring_in_hours("u", 1), Some("rt")),
                 true,
@@ -2742,9 +2850,17 @@ mod tests {
                 "23h（窗口内）",
             ),
             (
-                account_with(&jwt_expiring_in_hours("u", 25), Some("rt")),
+                account_with(&jwt_expiring_in_hours("u", 71), Some("rt")),
+                true,
+                "71h（窗口内：2026-12-01 起窗口由 24h 前移到 72h）",
+            ),
+            (
+                // ★ 边界另一侧：73h 在 72h 窗口**外**，不白打上游。
+                //   这条与上一条一起把窗口钉死在 (71h, 73h] 之间 —— 改成别的值
+                //   （例如退回 24h）会让上面 71h 那条立刻变红。
+                account_with(&jwt_expiring_in_hours("u", 73), Some("rt")),
                 false,
-                "25h（窗口外，不白打上游）",
+                "73h（窗口外，不白打上游）",
             ),
             (
                 account_with(&jwt_expiring_in_hours("u", 1), None),
@@ -2766,7 +2882,9 @@ mod tests {
             );
             // ★ 卡片标记必须与判据**同源**：界面说「可以自动续期」的账号，
             // 正是后台真的会去换的那一批。
-            let view = account_view(account, "u", None, None, None, None, None, false, None);
+            let view = account_view(
+                account, "u", None, None, None, None, None, false, None, true,
+            );
             assert_eq!(
                 view.get("jwtAutoRefresh").unwrap().as_bool(),
                 Some(*expected),
@@ -3276,6 +3394,7 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
             message: "code=1001: invalid refresh token".into(),
             server_rejected: true,
             invalid_param: false,
+            terminal: false,
         };
         let transport = RefreshExchangeError::transport("请求失败: connection reset");
         assert!(rejected.server_rejected);
@@ -3294,6 +3413,23 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
         // 20403/20405 是设备相关错误码，**不**归到「参数无效」。
         assert!(!RefreshExchangeError::params_invalid("20403", ""));
         assert!(!RefreshExchangeError::params_invalid("0", "0"));
+
+        // ★ 终态判据：`20101/040012` = refresh_token 已失效 ⇒ 终态。
+        //
+        // 真机实测（2026-12-01）：两个账号各失败 26 / 23 轮，日志里 49 条全部是
+        // `code=20101/040012: Token 无效：refresh token is invalid`。改造前它落进
+        // 「协议级失败、继续探测」那一支，最终被映射成「暂时失败，可稍后重试」，
+        // 于是后台永远重试、界面永远沉默。
+        assert!(RefreshExchangeError::token_revoked("20101", "040012"));
+        assert!(RefreshExchangeError::token_revoked("20101", ""));
+        assert!(RefreshExchangeError::token_revoked("", "040012"));
+        // ⚠️ 设备类错误码**不是**终态：换对私钥就可能成功，必须保持可重试。
+        //    这条断言是「不要把可恢复的错也判死」的护栏。
+        assert!(!RefreshExchangeError::token_revoked("20403", ""));
+        assert!(!RefreshExchangeError::token_revoked("", "20405"));
+        // 参数无效与终态是两件不同的事（都不可重试，但用户动作不同）。
+        assert!(!RefreshExchangeError::token_revoked("10101", "040004"));
+        assert!(!RefreshExchangeError::params_invalid("20101", "040012"));
     }
 
     /// ★ 三种失败 → 三种用户动作；尤其是「参数无效」**不得**说成「稍后重试」。
@@ -3306,6 +3442,7 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
             message: "code=1001: invalid".into(),
             server_rejected: true,
             invalid_param: false,
+            terminal: false,
         };
         let message = refresh_error_message(&rejected);
         assert!(message.contains("凭据已失效"), "{message}");
@@ -3315,6 +3452,7 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
             message: "code=10101/040004: 无效参数".into(),
             server_rejected: false,
             invalid_param: true,
+            terminal: false,
         };
         let message = refresh_error_message(&invalid);
         assert!(message.contains("拒绝续期请求的参数"), "{message}");
@@ -3327,6 +3465,110 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
         assert!(message.contains("暂时失败"), "{message}");
         assert!(message.contains("稍后重试"), "{message}");
         assert!(!message.contains("凭据已失效"), "{message}");
+
+        // ★ 终态（refresh_token 已失效）的文案必须点明「重试无效 + 重新登录」。
+        //
+        // 可证伪性：把 `terminal` 分支删掉 ⇒ 它会落进 transport 那一支，
+        // 输出「暂时失败，可稍后重试」，下面两条断言立刻变红 —— 那正是
+        // 2026-12-01 实测到的缺陷（两个账号空转 26 轮、界面零提示）。
+        let terminal = RefreshExchangeError {
+            message: "code=20101/040012: Token 无效：refresh token is invalid".into(),
+            server_rejected: false,
+            invalid_param: false,
+            terminal: true,
+        };
+        let message = refresh_error_message(&terminal);
+        assert!(message.contains("refresh_token 已失效"), "{message}");
+        assert!(message.contains("重新登录"), "{message}");
+        assert!(message.contains("重试无效"), "{message}");
+        assert!(
+            !message.contains("稍后重试"),
+            "终态不得引导用户「等一下」: {message}"
+        );
+    }
+
+    /// ★ 终态失效必须**一路走到卡片**：终态 → 落 `SessionDead` 冷却 → 卡片显示
+    /// 「需重新登录」；换成新凭据后自动消失。
+    ///
+    /// ## 这条测试钉的是哪件事
+    ///
+    /// 2026-12-01 实测：两个账号的 refresh_token 被上游判死（`20101/040012`），
+    /// 各失败 26 / 23 轮、**0 成功**，而界面上没有任何提示 —— 因为失败被归成
+    /// 「暂时失败」，从未落到冷却表。用户只能自己某天发现账号不能用了。
+    ///
+    /// 改造后 `refresh_jwt_for` 在 `terminal` 时写一条 `SessionDead`（`until = -1`
+    /// ⇒ 9_999_999_999）并带**凭据指纹**。本测试用同样的形状构造那条记录，断言
+    /// 卡片确实把它读成「需重新登录」。
+    ///
+    /// 可证伪性：若 `account_view` 的冷却过滤条件被放宽/收紧到看不见这条记录，
+    /// 第一条断言立刻变红；若指纹机制失效，第二条（换凭据后应消失）会红。
+    #[test]
+    fn terminal_refresh_failure_surfaces_as_need_relogin_on_the_card() {
+        let old_exp = 1_700_000_000_i64;
+        let account = account_with(&jwt_with_exp("u", old_exp), Some("rt"));
+
+        // `save_cooldown_with_credential_for(.., "SessionDead", -1, ..)` 写出的形状：
+        // `until = 9_999_999_999`（-1 的语义，见 credits.rs）、`credential_exp = Some(旧 exp)`。
+        let dead = crate::modules::trae::credits::CooldownEntry {
+            error_type: "SessionDead".into(),
+            until: 9_999_999_999,
+            reason:
+                "refresh_token 已失效（code=20101/040012: Token 无效）—— 重试无效，请重新登录该账号"
+                    .into(),
+            error_count: 0,
+            credential_exp: Some(old_exp),
+            judged_at: Some(chrono::Local::now().timestamp()),
+        };
+
+        // ① 同一份凭据 ⇒ 卡片必须显示「需重新登录」。
+        let view = account_view(
+            &account,
+            "u",
+            None,
+            None,
+            None,
+            None,
+            Some(&dead),
+            false,
+            None,
+            true,
+        );
+        assert_eq!(
+            view.get("cooldownType").and_then(Value::as_str),
+            Some("SessionDead"),
+            "终态失效必须在卡片上显示为需重新登录: {view}"
+        );
+        assert!(
+            view.get("cooldownReason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains("重新登录")),
+            "原因文案必须引导重新登录: {view}"
+        );
+        // 永久冷却：`until` 是 9999999999，远大于当下。
+        assert_eq!(
+            view.get("cooldownUntil").and_then(Value::as_i64),
+            Some(9_999_999_999)
+        );
+
+        // ② 重新登录换成新凭据（exp 变了）⇒ 这条判定必须自动失效。
+        //    否则「重登也修不好」——那正是 issue #108 P0-A 的缺陷形态。
+        let renewed = account_with(&jwt_with_exp("u", 1_800_000_000), Some("rt2"));
+        let view = account_view(
+            &renewed,
+            "u",
+            None,
+            None,
+            None,
+            None,
+            Some(&dead),
+            false,
+            None,
+            true,
+        );
+        assert!(
+            view.get("cooldownType").is_none() || view["cooldownType"].is_null(),
+            "换新凭据后不得再显示需重新登录: {view}"
+        );
     }
 
     /// 刷新后 uid 不一致必须**拒绝写回**（否则会把 A 的凭据写进 B 的记录）。
