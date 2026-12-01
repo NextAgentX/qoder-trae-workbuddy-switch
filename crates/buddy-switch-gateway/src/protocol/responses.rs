@@ -1342,7 +1342,14 @@ pub(crate) fn build_responses_usage(
     }
 
     let mut input_details = serde_json::Map::new();
-    input_details.insert("cached_tokens".to_string(), json!(cached_tokens));
+    // Responses 的 `input_tokens_details.cached_tokens` 是严格整数：对象出现时
+    // 该字段不能为 `null`。上游“未观测”与“明确 0”的区分只保留在账本层；
+    // 对外 wire 必须用 0 兜底，否则 Codex 会在 `response.completed` 解析时报
+    // `invalid type: null, expected i64` 并丢弃整条已完成响应。
+    input_details.insert(
+        "cached_tokens".to_string(),
+        json!(cached_tokens.unwrap_or(0)),
+    );
 
     let mut output_details = serde_json::Map::new();
     output_details.insert(
@@ -3104,22 +3111,24 @@ mod tests {
         assert_eq!(usage["output_tokens_details"]["reasoning_tokens"], 80);
     }
 
-    /// 验证 Responses usage 能兼容厂商自定义的缓存命中与思考字段。
+    /// 验证 Responses 出口不会泄漏账本层的「未观测」空值。
     #[test]
-    fn build_responses_usage_distinguishes_missing_cache_from_measured_zero() {
+    fn build_responses_usage_uses_zero_for_missing_cache_on_wire() {
         let absent = build_responses_usage(
             Some(&json!({
                 "prompt_tokens": 200,
                 "completion_tokens": 2,
-                "total_tokens": 202
+                "total_tokens": 202,
+                "prompt_tokens_details": {
+                    "cached_tokens": null
+                }
             })),
             200,
             2,
         );
         assert_eq!(
-            absent["input_tokens_details"]["cached_tokens"],
-            Value::Null,
-            "missing cache observation must not become a measured zero"
+            absent["input_tokens_details"]["cached_tokens"], 0,
+            "strict Responses clients require an integer even when cache state was not observed"
         );
 
         let measured_zero = build_responses_usage(
@@ -3174,6 +3183,58 @@ mod tests {
         assert_eq!(usage["output_tokens"], 10);
         assert_eq!(usage["input_tokens_details"]["cached_tokens"], 800);
         assert_eq!(usage["output_tokens_details"]["reasoning_tokens"], 5);
+    }
+
+    /// 回归：上游把未观测缓存写成 `null` 时，`response.completed.usage` 仍须满足
+    /// Codex 的严格整数反序列化，否则整条已完成响应会被客户端丢弃。
+    #[tokio::test]
+    async fn stream_completed_usage_is_strict_integer_compatible_when_cache_missing() {
+        #[derive(serde::Deserialize)]
+        struct StrictInputDetails {
+            cached_tokens: i64,
+            #[serde(default)]
+            cache_write_tokens: i64,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct StrictOutputDetails {
+            reasoning_tokens: i64,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct StrictUsage {
+            input_tokens: i64,
+            input_tokens_details: Option<StrictInputDetails>,
+            output_tokens: i64,
+            output_tokens_details: Option<StrictOutputDetails>,
+            total_tokens: i64,
+        }
+
+        let input = vec![
+            chunk("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"),
+            chunk(
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":15,\"completion_tokens\":71,\"total_tokens\":86,\"prompt_tokens_details\":{\"cached_tokens\":null}}}\n\n",
+            ),
+        ];
+        let stream = ResponsesSseStream::new(
+            futures_util::stream::iter(input),
+            "deepseek-v4.1-flash".to_string(),
+            empty_custom(),
+        );
+        let events = collect_events(stream).await;
+        let completed = events.last().expect("must have response.completed");
+        let usage = completed["response"]["usage"].clone();
+
+        let parsed: StrictUsage =
+            serde_json::from_value(usage).expect("Codex-compatible completed usage");
+        assert_eq!(parsed.input_tokens, 15);
+        assert_eq!(parsed.output_tokens, 71);
+        assert_eq!(parsed.total_tokens, 86);
+        let input_details = parsed.input_tokens_details.unwrap();
+        assert_eq!(input_details.cached_tokens, 0);
+        assert_eq!(input_details.cache_write_tokens, 0);
+        let output_details = parsed.output_tokens_details.unwrap();
+        assert_eq!(output_details.reasoning_tokens, 0);
     }
 
     /// 验证在默认 1.5MB 预算下，超过原 256KB 的 500KB 历史对话完全保留不被裁剪。
