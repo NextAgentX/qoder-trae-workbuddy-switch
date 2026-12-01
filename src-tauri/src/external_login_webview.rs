@@ -357,14 +357,12 @@ fn cookie_header_for<R: Runtime>(
 /// `destroy()` 不触发 `CloseRequested`，不会自己把自己拦住。
 fn install_close_harvest<R: Runtime>(window: &WebviewWindow<R>, provider: Provider) {
     let handle = window.clone();
-    let label = window.label().to_string();
     window.on_window_event(move |event| {
         let WindowEvent::CloseRequested { api, .. } = event else {
             return;
         };
         api.prevent_close();
         let handle = handle.clone();
-        let label = label.clone();
         tauri::async_runtime::spawn(async move {
             if let Some((header, names)) = harvest_window_handle(&handle, provider).await {
                 stage(provider, header, names);
