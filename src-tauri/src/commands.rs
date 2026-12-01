@@ -2220,6 +2220,90 @@ pub fn cancel_external_credit_login(login_id: String) -> Value {
     buddy_switch_core::modules::external_raccoon_login::cancel(&login_id)
 }
 
+/// 在**应用内浏览器**打开外部平台的登录页（豆包网页版登录）。
+///
+/// 与 [`auth_webview::open`] 的差别：那个窗口只是承载授权页（关窗即销毁），
+/// 这个窗口承载**网页会话**——关窗前必须先收割 Cookie（见 `external_login_webview`）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn external_login_webview_open(
+    app: tauri::AppHandle,
+    provider: String,
+) -> Result<Value, String> {
+    crate::external_login_webview::open(&app, &provider)
+}
+
+/// 关闭外部平台的登录窗（幂等）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn external_login_webview_close(app: tauri::AppHandle, label: String) -> Result<Value, String> {
+    crate::external_login_webview::close(&app, &label)
+}
+
+/// 收割登录窗里的会话 Cookie 并写进账号库（凭据不经过前端）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn external_login_webview_harvest(
+    app: tauri::AppHandle,
+    provider: String,
+) -> Result<Value, String> {
+    crate::external_login_webview::harvest_and_store(&app, &provider).await
+}
+
+/// 外部平台的登录能力描述（前端据此渲染抽屉里的方式）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn external_login_describe(provider: String) -> Result<Value, String> {
+    let provider = buddy_switch_core::modules::external_login::Provider::parse(&provider)
+        .ok_or("暂不支持该积分来源")?;
+    Ok(buddy_switch_core::modules::external_login::describe(
+        provider,
+    ))
+}
+
+/// 从本机豆包桌面客户端**只读**导入登录态（cookie 库解密）。
+#[tauri::command]
+pub fn import_external_credit_doubao() -> Value {
+    buddy_switch_core::modules::external_doubao_import::import()
+}
+
+/// 导出外部平台账号（含凭据，给「换机 / 备份」用；webui 通道用这条）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn export_external_credit_accounts(
+    provider: Option<String>,
+    account_ids: Option<Vec<String>>,
+) -> Result<Value, String> {
+    buddy_switch_core::modules::external_accounts_backup::export_accounts(
+        provider.as_deref(),
+        account_ids.as_deref().unwrap_or(&[]),
+    )
+}
+
+/// 导出外部平台账号到指定路径（含凭据，**不经过前端**）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn export_external_credit_accounts_to_path(
+    provider: Option<String>,
+    account_ids: Option<Vec<String>>,
+    path: String,
+) -> Result<Value, String> {
+    buddy_switch_core::modules::external_accounts_backup::export_accounts_to_path(
+        provider.as_deref(),
+        account_ids.as_deref().unwrap_or(&[]),
+        &path,
+    )
+}
+
+/// 预览外部平台账号备份文件（**不回显凭据**）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn preview_import_external_credit_accounts(file_text: String) -> Result<Value, String> {
+    buddy_switch_core::modules::external_accounts_backup::preview_import(&file_text)
+}
+
+/// 导入外部平台账号备份文件（按文件内索引勾选）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn import_external_credit_accounts(
+    file_text: String,
+    indices: Vec<usize>,
+) -> Result<Value, String> {
+    buddy_switch_core::modules::external_accounts_backup::import_accounts(&file_text, &indices)
+}
+
 /// 从本机 Loomy 桌面客户端只读导入登录态（「没装客户端」是 `imported:false`，不是错误）。
 #[tauri::command]
 pub fn import_external_credit_loomy() -> Value {

@@ -1,6 +1,6 @@
 # 第三方积分来源
 
-> 状态：现行 · 2026-12-01 · 三家余额查询、OpenAI / Anthropic / Responses 本机网关及五入口共享 UI 规范已实现；豆包图片/视频/音乐生成接口已接入；**三家登录方式已补齐**（小浣熊网页授权 / Loomy 本机导入 / 豆包登录页+粘贴，见「登录方式」）
+> 状态：现行 · 2026-12-01 · 三家余额查询、OpenAI / Anthropic / Responses 本机网关及五入口共享 UI 规范已实现；豆包图片/视频/音乐生成接口已接入；**三家登录方式已补齐**（网页登录授权 / 从本机导入 / 导入备份文件，见「登录方式」）
 
 ## 目标与边界
 
@@ -16,34 +16,118 @@ Loomy 通过消费客户端使用的 OpenAI 兼容模型服务转发；小浣熊
 
 ## 登录方式
 
-三家平台按各自能力提供不同的凭据入口（账号页「添加账号」对话框内）：
+三家平台在账号页「添加账号」抽屉里提供**三种方式**（与 WorkBuddy / Trae / Qoder
+同名同义）：**网页登录授权**、**从本机导入**、**导入备份文件**。三种方式的**底层形态
+完全不同**，不要试图用一条流程统一：
 
-- **商汤小浣熊：网页登录授权（推荐）**。应用在本机回环**随机端口**起一次性接收器，
-  在系统浏览器打开官方授权页 `https://xiaohuanxiong.com/authorize`
-  （`login_source=desktop`、`desktop_callback=loopback`、`redirect` 指向本机 `/auth/callback`、
-  `state` 为 64 位十六进制）。用户在网页里登录并同意后，服务端按 `redirect` 把**一次性**
-  `authorization_code` 投回本机；换码在 Rust 侧完成后**直接写入账号库——凭据不经过前端**。
-  接收器规则（缺一不可）：只收 `GET`、`Host` 自等、源地址回环、`Origin` 在场须同名、
-  `Sec-Fetch-Dest` 在场须 `document`、路径恰为 `/auth/callback` 且 query 键只允许
-  `code`/`state` 各一次、`state` 常量时间比对、`code` 非空且无控制字符；
-  回调一次性：收下后接收器立即关闭（端口释放），后续投递直接连接失败。换码成功门与官方一致：IAM 型令牌校验 `iss/sub/exp`，
-  非 IAM 型必须带 refresh token，否则拒收（不留到期即死的半对凭据）。
-  `state`/`code` 绝不出现在响应体、日志或错误文案里。
-- **Loomy（讯飞）：本机导入 + 短信验证码登录**。两条路径：
-  ① 从本机桌面客户端**只读**导入 `auth-session.json`（`{session, userid, phone}`），按平台候选路径探测；
-  **只读、不回写、不刷新**；文件缺失或损坏返回可读原因与已探测的路径清单，`imported:false` 不是错误。
-  ② 短信验证码登录：账号平面 `account.xfinfr.com` 的 `/login/phone/sendMsgCode` →
-  `/login/phone/checkCode`，请求用 HMAC-SHA1 签名（`authorization: account <ak>:<sig>`，
-  签名串九行、含 body 的 base64(md5)）；签名凭证是客户端自己的资源，**运行时**从安装包
-  `.env.prod` 解密（`LOOMYENC1:` = scrypt 派生密钥 + AES-256-GCM），只在内存里用，
-  不内置副本、不落盘、不进日志。因此短信登录要求本机装了 Loomy 桌面端，
-  但**不要求客户端已登录**。发码有 60 秒冷却；会话有效期 14 天（与官方一致）。
-- **豆包：打开登录页后粘贴 Cookie**。豆包桌面客户端的 cookie 库在运行时被客户端**独占锁定**，
-  无法自动读取；应用也**不引入**浏览器调试端口自动抓取（隐藏 Chromium + 调试端口是新的
-  本机攻击面，且 Windows 专属）。按钮只负责打开 `https://www.doubao.com/chat/`，
-  用户登录后从开发者工具复制任意请求的 `Cookie` 头粘贴。
+| 平台 | 网页登录授权 | 从本机导入 | 导入备份文件 |
+|:---|:---|:---|:---|
+| 豆包 | 应用内浏览器登录网页版 → 收割 Cookie | 桌面客户端 cookie 库（只读） | ✅ |
+| Loomy | 手机号 + 短信验证码（账号平面） | 桌面客户端 `auth-session.json`（只读） | ✅ |
+| 商汤小浣熊 | 官方 browser-authorize + 本机 loopback 回调 | 桌面客户端登录态（走授权页） | ✅ |
 
-账号经上述入口添加，凭据保存在本机 `~/.buddy-switch/external_credit_accounts.json`，使用核心配置模块的私有目录与原子写入。读取列表接口不会返回凭据。单账号失败时保留最后一次成功余额并显示错误，不把失败伪装成 0。
+### 豆包：网页登录取 Cookie（**没有第三方 OAuth**）
+
+豆包**确实**有官方 OAuth（`accounts.doubao.com/open-apis/authen/v1/authorize`），
+但那是**开放平台 OpenAPI 体系**（需 ISV 资质、建应用、后台配 `redirect_uri`），
+换到的 `user_access_token` 与 `www.doubao.com/alice/*` 的鉴权域**不同**——
+没有任何来源显示它能直接调网页端额度接口。
+
+而网页端登录态是**passport cookie jar**（`sessionid` / `sessionid_ss` / `sid_guard` /
+`passport_auth_status` 等），本仓的余额端点
+`POST /alice/ug/campaign/v3/detail/` 就是吃 `Cookie` 头的。
+
+⇒ 豆包的「OAuth 授权」= **在应用内浏览器里登录网页版 → 收割 Cookie**。
+
+- 登录发生在**应用内窗口**（`external_login_webview`），用户不跳出应用；
+  窗口**每次登录新建**（cookie store 是进程级共享的，复用窗口会让「登 B 顶掉 A」）；
+  Windows 每窗口一份 WebView2 数据目录，其它平台用 `incognito`。
+- 收割**只保留白名单 cookie**：身份类（`sessionid` / `sessionid_ss` / `sid_guard` /
+  `sid_tt` / `uid_tt` / `passport_auth_status` / `passport_csrf_token`）+
+  **设备指纹类**（`ttwid` / `msToken` / `s_v_web_id` / `odin_tt`）。
+  设备类**必须一起带上**：社区实测缺 `ttwid` 时豆包风控会拒。
+- 关窗前**先收割再销毁**（`cookies()` 在 Windows 上于同步上下文会死锁，
+  必须 async + `spawn_blocking`）；凭据**不经过前端**。
+
+### 豆包：从本机客户端导入（Chromium `v10` + DPAPI）
+
+客户端运行时 cookie 库被**独占锁定** ⇒ 先**复制**到临时文件再读（只读复制，
+不碰原库），文件位置两代布局都试：`Default/Network/Cookies`（Chromium 113+）
+与 `Default/Cookies`。
+
+解密复用本仓已有的通用实现 `vscode_cn_inject::decrypt_electron_safe_storage`
+（DPAPI / Keychain / secret-tool 三条平台分支与 `v10` 布局**收敛在一处**）：
+
+- Windows：密钥取自同 profile 根目录 `Local State` → `os_crypt.encrypted_key`
+  （`DPAPI` 前缀 + DPAPI 密文）⇒ 32B 密钥；cookie 密文是
+  `[前缀 3B "v10"][nonce 12B][AES-256-GCM]`。
+
+★ **Chrome 130+ 的域绑定 cookie**：解密出的明文**不是**原值，而是
+`[SHA-256(host_key) 前 32 字节][真正的值]`。不剥掉这 32 字节，拿到的就是一段
+二进制前缀 + 值 —— 发给上游会被判为无效凭据，而错误文案完全指不到真因。
+剥除判据**可证伪**：前缀**等于** `sha256(host_key)` 前 32 字节才剥；
+**不等于**说明是老版 Chromium（明文即原值），原样返回 —— **绝不无条件剥前 32 字节**
+（那会把老布局的 cookie 砍掉开头，变成看着像随机串的坏凭据）。
+
+实测（Windows / 豆包客户端 147.0.7727.149）：成功读出 14 枚 cookie
+（身份 7 + 设备 4 + CSRF 2 等），余额端点返回 `remaining=1400`。
+
+### Loomy：短信验证码（account 族凭据）
+
+Loomy 有**两族**凭据，不能混：
+
+- **account session**（`account.xfinfr.com` 签发，14 天）：桌面端
+  `auth-session.json` 的 `session`，打 `loomyad.xunfei.cn/api/v1`（**本仓在用**）；
+- **web session**（`loomy.xunfei.cn` 的 `loomy_web_session` cookie）：打
+  `loomy.xunfei.cn/web/api/*`，**另一族凭据**。
+
+⇒ Loomy 的「网页登录」必须走**短信验证码**（account 族），不能去收割
+`loomy_web_session` —— 那是另一族凭据，拿它打本仓余额端点必然 401。
+
+- 账号平面 `/login/phone/sendMsgCode` → `/login/phone/checkCode`，HMAC-SHA1 九行签名；
+  签名凭证**运行时**从客户端 `.env.prod` 解密（`LOOMYENC1:` = scrypt + AES-256-GCM），
+  只在内存里用，不内置副本、不落盘、不进日志。
+- 发码有 60 秒冷却；会话有效期 14 天（与官方一致，**无 refresh**）。
+
+### 小浣熊：官方 browser-authorize + 本机 loopback
+
+本机回环**随机端口**起一次性接收器，打开官方授权页 `https://xiaohuanxiong.com/authorize`
+（`login_source=desktop`、`desktop_callback=loopback`、`redirect` 指向本机
+`/auth/callback`、`state` 为 64 位十六进制）。用户在网页里登录并同意后，服务端按
+`redirect` 把**一次性** `authorization_code` 投回本机；换码在 Rust 侧完成后
+**直接写入账号库——凭据不经过前端**。
+
+接收器规则（缺一不可）：只收 `GET`、`Host` 自等、源地址回环、`Origin` 在场须同名、
+`Sec-Fetch-Dest` 在场须 `document`、路径恰为 `/auth/callback` 且 query 键只允许
+`code`/`state` 各一次、`state` 常量时间比对、`code` 非空且无控制字符；
+回调一次性：收下后接收器立即关闭（端口释放）。换码成功门与官方一致：IAM 型令牌校验
+`iss/sub/exp`，非 IAM 型必须带 refresh token，否则拒收（不留到期即死的半对凭据）。
+`state`/`code` 绝不出现在响应体、日志或错误文案里。
+
+★ 授权页现在在**应用内浏览器**打开（用户 2026-12-01 的明确要求），失败自动退回
+系统浏览器——授权页照常能完成。
+
+### 导入 / 导出备份文件
+
+外部平台的账号与凭据可以导出成 JSON 备份文件（**换机 / 备份**用），
+也可以把这份文件再导入回来。
+
+- 文件形状是**带信封的 JSON 对象**（**不是**裸数组——裸数组是三个主平台的形状，
+  两者故意不同，互相导入时立刻能被 `kind` 校验挡住）：
+  `{ kind: "buddy-switch-external-accounts", formatVersion: 1, appVersion, exportedAt, accounts: [...] }`。
+- 每个 account 记录：`provider` / `name` / `credential` / `refreshCredential`。
+- ★ 文件**含凭据**（与主平台的 `accounts_export` 同语义：那是「给自己 / 换机」的
+  产物，不是「给他人」）。导出对话框顶部有醒目告警；**导出与导入的凭据全程在
+  Rust 侧**（桌面端走 `export-to-path`，凭据不经过渲染层）。
+- 导入**预览不回显凭据**，只给名称、平台与「是否带凭据」；**不支持的平台**
+  如实标出而**不静默丢弃**（丢弃会让用户以为「文件里没有这个账号」）。
+- 导入按**同 provider + 同凭据**去重：命中既有账号就**更新名称**（不新增）。
+  判据用凭据而**不是** id——文件里的 id 是导出那台机器的本地 id，换机后毫无意义；
+  用 id 去重会让「换机导入」凭空多出 N 个副本。
+
+账号经上述入口添加，凭据保存在本机 `~/.buddy-switch/external_credit_accounts.json`，
+使用核心配置模块的私有目录与原子写入。读取列表接口不会返回凭据。单账号失败时保留
+最后一次成功余额并显示错误，不把失败伪装成 0。
 
 用量页在上游余额刷新成功时记录本机余额快照（保存在浏览器本地存储，按平台和账号隔离）。快照差值只表示两次采样之间的余额变化，不代表上游逐笔消费，也不推算历史消耗。设置页可为每个平台独立配置余额自动刷新间隔与低余额提示阈值，阈值为 0 时关闭提醒。
 

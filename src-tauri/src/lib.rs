@@ -4,6 +4,11 @@ mod commands;
 // ⚠️ 与 `qoder_web` 同款：不加 `#[cfg(desktop)]`（命令名写进无条件编译的
 //    `generate_handler!`）；「仅桌面端」由 server 侧路由给结构化拒绝。
 mod auth_webview;
+// 外部平台（豆包 / Loomy / 小浣熊）的**应用内登录窗** + Cookie 收割。
+// ⚠️ **不加 `#[cfg(desktop)]`**：命令名写进了下面无条件编译的 `generate_handler!`，
+//    加了 cfg 会让非桌面目标的构建直接找不到模块。真正的「仅桌面端可用」判定在
+//    **能力层**（headless 宿主走 server 路由，返回结构化拒绝）。
+mod external_login_webview;
 mod gateway;
 // Qoder 网关（第三个平台，默认 57895）：独立端口，不与另三个 merge（axum 同路径 merge 会 panic）。
 mod qoder_gateway;
@@ -661,6 +666,15 @@ pub fn run() {
             commands::start_external_credit_login,
             commands::poll_external_credit_login,
             commands::cancel_external_credit_login,
+            commands::external_login_webview_open,
+            commands::external_login_webview_close,
+            commands::external_login_webview_harvest,
+            commands::external_login_describe,
+            commands::import_external_credit_doubao,
+            commands::export_external_credit_accounts,
+            commands::export_external_credit_accounts_to_path,
+            commands::preview_import_external_credit_accounts,
+            commands::import_external_credit_accounts,
             commands::import_external_credit_loomy,
             commands::send_external_credit_loomy_code,
             commands::verify_external_credit_loomy_code,

@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, Coins, Download, ExternalLink, Globe, KeyRound, Loader2, Plus, RefreshCw, Trash2, Users } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, Coins, Download, ExternalLink, FileDown, Globe, KeyRound, Loader2, Plus, RefreshCw, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 
 import { AddAccountDrawer } from "@/components/add-account-drawer";
+import {
+  ExternalExportAccountsDialog,
+  ExternalImportAccountsDialog,
+} from "@/components/external-accounts-dialogs";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { type ToolbarOption } from "@/components/account-toolbar";
@@ -16,7 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import * as api from "@/lib/api";
-import { openInSystemBrowser } from "@/lib/auth-open";
+import { openInSystemBrowser, closeAuthPage, openAuthPage } from "@/lib/auth-open";
 import { formatCredits } from "@/components/usage/format";
 import { useT } from "@/lib/i18n";
 import { useSlowLoading } from "@/lib/use-slow-loading";
@@ -57,6 +61,14 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   /* 网页登录 / 本机导入的进行中状态与一次性登录 id（取消时按它关接收器）。 */
   const [loginBusy, setLoginBusy] = useState<api.ExternalCreditProvider | null>(null);
   const [pendingLoginId, setPendingLoginId] = useState<string | null>(null);
+  /* 应用内登录窗（豆包网页登录 / 小浣熊授权页）：窗口开着时前端显示一个
+     「我已登录」按钮，点它收割 Cookie。 */
+  const [loginWindowOpen, setLoginWindowOpen] = useState(false);
+  const [loginWindowLabel, setLoginWindowLabel] = useState<string | null>(null);
+  /* 导入备份文件对话框。 */
+  const [backupImportOpen, setBackupImportOpen] = useState(false);
+  /* 导出备份文件对话框。 */
+  const [backupExportOpen, setBackupExportOpen] = useState(false);
   /* Loomy 短信验证码登录（发码 → 校验）。 */
   const [loomySmsOpen, setLoomySmsOpen] = useState(false);
   const [loomyPhone, setLoomyPhone] = useState("");
@@ -151,33 +163,12 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     try {
       const started = await api.startExternalCreditLogin();
       setPendingLoginId(started.loginId);
-      await openInSystemBrowser(started.authorizeUrl);
-      /* 后端 5 分钟过期；多留 20 秒余量。超过还没终态（后端任务异常）就按失败收尾，
-         不让界面永远停在「等待授权」。 */
-      const deadline = Date.now() + (started.expiresIn + 20) * 1000;
-      for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        if (Date.now() > deadline) {
-          setPendingLoginId(null);
-          toast.error(t("externalPlatforms.login.failed"));
-          break;
-        }
-        const status = await api.pollExternalCreditLogin(started.loginId);
-        if (status.status === "pending") continue;
-        setPendingLoginId(null);
-        if (status.status === "done") {
-          toast.success(t("externalPlatforms.login.done"));
-          setAddOpen(false);
-          await finishLogin();
-        } else if (status.status !== "canceled") {
-          toast.error(
-            (status.status === "failed" || status.status === "expired") && status.error
-              ? status.error
-              : t("externalPlatforms.login.failed"),
-          );
-        }
-        break;
-      }
+      /* ★ 授权页在**应用内浏览器**打开（用户 2026-12-01 的明确要求）：
+         登录不跳出应用。开窗失败会自动退回系统浏览器 —— 授权页照常能完成。 */
+      void closeAuthPage(loginWindowLabel);
+      const label = await openAuthPage("external-raccoon", started.authorizeUrl);
+      setLoginWindowLabel(label);
+      await waitRaccoonLogin(started.loginId);
     } catch (cause) {
       setPendingLoginId(null);
       toast.error(api.asError(cause) || t("externalPlatforms.login.failed"));
@@ -209,6 +200,140 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   /** 豆包：客户端 cookie 库被独占锁住，只能「打开登录页 → 粘贴 Cookie」。 */
   const onOpenDoubaoLogin = () => {
     void openInSystemBrowser("https://www.doubao.com/chat/");
+  };
+
+  /* ---------------------------------------------------------------------
+     三种添加方式（网页登录 / 从本机导入 / 导入备份文件）
+     --------------------------------------------------------------------- */
+
+  /**
+   * 「网页登录授权」—— **按平台分流**到三条**形态完全不同**的链路：
+   *
+   * - 豆包（`webviewCookie`）：开**应用内浏览器**登录网页版 → 收割 Cookie。
+   *   豆包没有面向第三方的 OAuth（官方 OAuth 是开放平台 OpenAPI 体系，
+   *   与 `www.doubao.com/alice/*` 不是同一个鉴权域），所以「网页登录取 Cookie」
+   *   是唯一可行路径。
+   * - 小浣熊（`nativeFlow`）：官方 browser-authorize + 本机 loopback 回调，
+   *   凭据在 Rust 侧换码；**这次改成在应用内浏览器打开授权页**。
+   * - Loomy（`nativeFlow`）：短信验证码换 account session（凭据不经过浏览器）。
+   */
+  const onPlatformLogin = async () => {
+    if (loginBusy) return;
+    setLoginBusy(provider);
+    try {
+      const description = await api.externalLoginDescribe(provider);
+      if (description.loginKind === "webviewCookie") {
+        // 豆包：应用内浏览器 → 用户登录 → 点「我已登录」收割。
+        const opened = await api.externalLoginWebviewOpen(provider);
+        setLoginWindowLabel(opened.label);
+        setLoginWindowOpen(true);
+        return;
+      }
+      if (provider === "raccoon") {
+        // 小浣熊：官方授权页（本机 loopback 接回调）。
+        const started = await api.startExternalCreditLogin();
+        setPendingLoginId(started.loginId);
+        /* ★ 授权页在**应用内浏览器**打开（用户 2026-12-01 的明确要求）：
+           登录不跳出应用。失败自动退回系统浏览器 —— 授权页照常能完成。 */
+        void closeAuthPage(loginWindowLabel);
+        const label = await openAuthPage("external-raccoon", started.authorizeUrl);
+        setLoginWindowLabel(label);
+        await waitRaccoonLogin(started.loginId);
+        return;
+      }
+      // Loomy：短信验证码（展开验证码表单）。
+      setAddOpen(true);
+      setLoomySmsOpen(true);
+    } catch (cause) {
+      toast.error(api.asError(cause) || t("externalPlatforms.login.failed"));
+    } finally {
+      setLoginBusy(null);
+    }
+  };
+
+  /** 小浣熊：轮询授权结果（与既有实现同一条链路）。 */
+  const waitRaccoonLogin = async (loginId: string) => {
+    const deadline = Date.now() + 5 * 60 * 1000 + 20_000;
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (Date.now() > deadline) {
+        setPendingLoginId(null);
+        toast.error(t("externalPlatforms.login.failed"));
+        break;
+      }
+      const status = await api.pollExternalCreditLogin(loginId);
+      if (status.status === "pending") continue;
+      setPendingLoginId(null);
+      if (status.status === "done") {
+        toast.success(t("externalPlatforms.login.done"));
+        setAddOpen(false);
+        await finishLogin();
+      } else if (status.status !== "canceled") {
+        toast.error(
+          (status.status === "failed" || status.status === "expired") && status.error
+            ? status.error
+            : t("externalPlatforms.login.failed"),
+        );
+      }
+      break;
+    }
+  };
+
+  /** 「从本机导入」——按平台分流到各自只读导入实现。 */
+  const onImportFromLocal = async () => {
+    if (loginBusy) return;
+    setLoginBusy(provider);
+    try {
+      if (provider === "doubao") {
+        // 豆包：读本机客户端的 cookie 库（Chromium v10 + DPAPI，只读）。
+        const result = await api.importExternalCreditDoubao();
+        if (result.imported) {
+          toast.success(t("externalPlatforms.login.done"));
+          await finishLogin();
+        } else {
+          toast.error(result.problem || t("externalPlatforms.login.failed"));
+        }
+        return;
+      }
+      if (provider === "loomy") {
+        const result = await api.importExternalCreditLoomy();
+        if (result.imported) {
+          toast.success(t("externalPlatforms.login.done"));
+          await finishLogin();
+        } else {
+          toast.error(result.problem || t("externalPlatforms.login.failed"));
+        }
+        return;
+      }
+      // 小浣熊：桌面客户端的登录态（与「网页登录授权」同一条链路，
+      // 但走的是**已经登录过的客户端**）。
+      const started = await api.startExternalCreditLogin();
+      setPendingLoginId(started.loginId);
+      void closeAuthPage(loginWindowLabel);
+      const label = await openAuthPage("external-raccoon", started.authorizeUrl);
+      setLoginWindowLabel(label);
+      await waitRaccoonLogin(started.loginId);
+    } catch (cause) {
+      toast.error(api.asError(cause) || t("externalPlatforms.login.failed"));
+    } finally {
+      setLoginBusy(null);
+    }
+  };
+
+  /** 豆包：用户说「我已在应用内浏览器里登录好了」⇒ 收割 Cookie 并入库。 */
+  const onHarvestWebviewLogin = async () => {
+    if (loginBusy) return;
+    setLoginBusy(provider);
+    try {
+      await api.externalLoginWebviewHarvest(provider);
+      toast.success(t("externalPlatforms.login.done"));
+      setLoginWindowOpen(false);
+      await finishLogin();
+    } catch (cause) {
+      toast.error(api.asError(cause) || t("externalPlatforms.login.failed"));
+    } finally {
+      setLoginBusy(null);
+    }
   };
 
   /* 发码冷却倒计时（服务端也会拦，这里只挡连点）。 */
@@ -422,15 +547,20 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   const dialogs = (
     <>
       {/* 第一步：与 WorkBuddy / Qoder 同一个抽屉壳（`AddAccountDrawer`）。
-          外部平台只有「手动填凭据」这一种真实方式 ⇒ `ways={[]}` + `extraOptions` 注入一张卡；
-          不渲染 OAuth / 从本机导入 / 导入备份 —— 那三条在外部平台没有后端命令，
-          摆出来就是点下去必然失败的假控件。 */}
+          外部平台现在**三种方式都有真实后端命令**（网页登录 / 从本机导入 /
+          导入备份文件），所以基础三张卡直接给 `ways` 全出：
+          - `oauth`：平台自己的授权流程（豆包=网页登录收割 Cookie，
+            小浣熊=browser-authorize+loopback，Loomy=短信验证码）；
+          - `local`：从本机客户端只读导入（豆包 cookie 库 / Loomy auth-session.json）；
+          - `backup`：导入本仓导出的账号备份文件。
+          「粘贴凭据」那张卡仍作为**兜底**注入（extraOptions）——
+          它的存在让「上游都不行」的用户还有一条路。 */}
       <AddAccountDrawer
         open={addDrawerOpen}
         onOpenChange={setAddDrawerOpen}
         scopeLabel={providerLabel(provider, t)}
         installed
-        ways={[]}
+        ways={["oauth", "local", "backup"]}
         extraOptions={[{
           key: "credential",
           icon: KeyRound,
@@ -438,7 +568,11 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           desc: t("externalPlatforms.accounts.drawer.credentialDesc"),
           onClick: () => setAddOpen(true),
         }]}
-        onPick={() => undefined}
+        onPick={(way) => {
+          if (way === "oauth") void onPlatformLogin();
+          else if (way === "local") void onImportFromLocal();
+          else setBackupImportOpen(true);
+        }}
         /* 第二段「更多操作」：WorkBuddy 把平台级开关放进同一抽屉（用户 2026-10-12 的明确要求），
            外部平台此前只在设置页有这两项 —— 同一种能力两个入口位置不一致。
            这里只放**真实存在**的本机设置：自动刷新（开/关）与低余额提醒（开/关）。
@@ -481,6 +615,17 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
             ),
           },
           {
+            key: "export-backup",
+            icon: FileDown,
+            label: t("externalPlatforms.export.title"),
+            hint: t("externalPlatforms.export.hint"),
+            disabled: accounts.length === 0,
+            onClick: () => {
+              setAddDrawerOpen(false);
+              setBackupExportOpen(true);
+            },
+          },
+          {
             key: "refresh",
             icon: RefreshCw,
             label: t("wbStats.externalCredit.refresh"),
@@ -504,6 +649,60 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           notInstalled: t("shared.addDrawer.notInstalled"),
           moreTools: t("shared.addDrawer.moreTools"),
         }}
+      />
+
+      {/* 应用内登录窗的「我已登录」面板。
+          豆包的登录发生在**另一个窗口**（应用内浏览器）里，这个面板只负责
+          「告诉用户去那边登录完了没」+「点一下收割」。
+          ⚠️ 收割动作在**后端**完成（凭据不经过前端）。 */}
+      <Dialog open={loginWindowOpen} onOpenChange={(open) => {
+        if (!open) {
+          setLoginWindowOpen(false);
+          setLoginWindowLabel(null);
+        }
+      }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("externalPlatforms.login.inAppTitle")}</DialogTitle>
+            <DialogDescription>{t("externalPlatforms.login.inAppDesc")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {t("externalPlatforms.login.inAppHint")}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => {
+              setLoginWindowOpen(false);
+              setLoginWindowLabel(null);
+            }} disabled={loginBusy !== null}>
+              {t("externalPlatforms.login.inAppCancel")}
+            </Button>
+            <Button onClick={() => void onHarvestWebviewLogin()} disabled={loginBusy !== null}>
+              {loginBusy !== null ? <Loader2 className="animate-spin" /> : <CheckCircle2 />}
+              {t("externalPlatforms.login.inAppHarvest")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 导入 / 导出备份文件（凭据全程在 Rust 侧，不经过前端）。 */}
+      <ExternalImportAccountsDialog
+        open={backupImportOpen}
+        onOpenChange={setBackupImportOpen}
+        onImported={(result) => {
+          toast.success(t("externalPlatforms.import.done", {
+            imported: result.imported,
+            skipped: result.skipped,
+          }));
+          void reload();
+        }}
+      />
+      <ExternalExportAccountsDialog
+        open={backupExportOpen}
+        onOpenChange={setBackupExportOpen}
+        accounts={accounts}
+        onExported={(count) => toast.success(t("externalPlatforms.export.done", { count }))}
       />
 
       {/* 第二步：填凭据的具体表单（保持原有字段与校验）。 */}

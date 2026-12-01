@@ -22,22 +22,22 @@ const RACCOON_REFRESH: &str = "https://xiaohuanxiong.com/api/web/auth/v1/refresh
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Account {
-    id: String,
-    provider: String,
-    name: String,
+pub(crate) struct Account {
+    pub(crate) id: String,
+    pub(crate) provider: String,
+    pub(crate) name: String,
     #[serde(default)]
-    credential: String,
+    pub(crate) credential: String,
     #[serde(default)]
-    refresh_credential: String,
+    pub(crate) refresh_credential: String,
     #[serde(default)]
-    remaining: Option<f64>,
+    pub(crate) remaining: Option<f64>,
     #[serde(default)]
-    daily_remaining: Option<f64>,
+    pub(crate) daily_remaining: Option<f64>,
     #[serde(default)]
-    updated_at: Option<i64>,
+    pub(crate) updated_at: Option<i64>,
     #[serde(default)]
-    last_error: Option<String>,
+    pub(crate) last_error: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -212,6 +212,81 @@ pub fn add_account(
 
 pub fn remove_account(account_id: &str) -> Result<Value, String> {
     remove_account_for(account_id, None)
+}
+
+/// 导出用：返回**含凭据**的账号记录（`provider` / `name` / `credential` / `refreshCredential`）。
+///
+/// 这是「给自己 / 换机」的产物（与主平台的 `accounts_export` 同语义）。
+/// 凭据形状由 [`super::external_accounts_backup`] 独占定义，导出与导入**共用**它，
+/// 免得「导出用 A 的形状、导入认 B 的形状」这种漂移。
+pub(crate) fn export_records(
+    provider: Option<&str>,
+    account_ids: &[String],
+) -> Result<Vec<Value>, String> {
+    let store = load_store()?;
+    Ok(store
+        .accounts
+        .iter()
+        .filter(|account| provider.is_none_or(|provider| account.provider == provider))
+        .filter(|account| account_ids.is_empty() || account_ids.iter().any(|id| id == &account.id))
+        .map(super::external_accounts_backup::export_record)
+        .collect())
+}
+
+/// 按「同 provider + 同凭据」 upsert 一条账号。
+///
+/// 返回 `true` = 新增，`false` = 命中既有记录（只更新名称，不重复添加）。
+///
+/// ## 为什么按凭据而不是按 id 去重
+///
+/// 导入文件里的 `id` 是**导出那台机器的本地 id**，换机后毫无意义；
+/// 凭据才是账号真正的身份。用 id 去重会导致「换机导入 = 凭空多出 N 个副本」。
+pub(crate) fn upsert_account(
+    provider: &str,
+    name: &str,
+    credential: &str,
+    refresh_credential: &str,
+) -> Result<bool, String> {
+    let provider = provider.trim().to_ascii_lowercase();
+    provider_label(&provider).ok_or("暂不支持该积分来源")?;
+    let credential = credential.trim();
+    if credential.is_empty() {
+        return Err("凭据不能为空".into());
+    }
+    let _guard = lock_store();
+    let mut store = load_store()?;
+    if let Some(existing) = store
+        .accounts
+        .iter_mut()
+        .find(|account| account.provider == provider && account.credential == credential)
+    {
+        // 命中既有账号：只更新名称（用户可能在新机器上改过名字）。
+        // 凭据相同 ⇒ 不动余额快照，下一次刷新自然会覆盖。
+        let trimmed = name.trim();
+        if !trimmed.is_empty() && trimmed != existing.name {
+            existing.name = trimmed.to_string();
+            save_store(&store)?;
+        }
+        return Ok(false);
+    }
+    let label = provider_label(&provider).unwrap_or_default();
+    store.accounts.push(Account {
+        id: uuid::Uuid::new_v4().to_string(),
+        provider,
+        name: if name.trim().is_empty() {
+            label.to_string()
+        } else {
+            name.trim().to_string()
+        },
+        credential: credential.to_string(),
+        refresh_credential: refresh_credential.trim().to_string(),
+        remaining: None,
+        daily_remaining: None,
+        updated_at: None,
+        last_error: None,
+    });
+    save_store(&store)?;
+    Ok(true)
 }
 
 pub fn remove_account_for(account_id: &str, provider: Option<&str>) -> Result<Value, String> {

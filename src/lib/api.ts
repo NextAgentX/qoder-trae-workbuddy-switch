@@ -478,6 +478,18 @@ const ROUTES: Record<string, Route> = {
   import_external_credit_loomy: { method: "POST", path: "/api/external-credits/loomy/import" },
   send_external_credit_loomy_code: { method: "POST", path: "/api/external-credits/loomy/sms/send" },
   verify_external_credit_loomy_code: { method: "POST", path: "/api/external-credits/loomy/sms/verify" },
+  // 外部平台登录能力 / 应用内登录窗 / 备份导入导出。
+  // ⚠️ `login/webview/*` 三条**仅桌面端**：headless 形态没有 Webview，
+  //    server 侧同名路由返回结构化拒绝（不影响豆包「从本机导入」等其它路径）。
+  external_login_describe: { method: "GET", path: "/api/external-credits/login/describe" },
+  external_login_webview_open: { method: "POST", path: "/api/external-credits/login/webview/open" },
+  external_login_webview_close: { method: "POST", path: "/api/external-credits/login/webview/close" },
+  external_login_webview_harvest: { method: "POST", path: "/api/external-credits/login/webview/harvest" },
+  import_external_credit_doubao: { method: "POST", path: "/api/external-credits/doubao/import" },
+  export_external_credit_accounts: { method: "POST", path: "/api/external-credits/accounts/export" },
+  export_external_credit_accounts_to_path: { method: "POST", path: "/api/external-credits/accounts/export-to-path" },
+  preview_import_external_credit_accounts: { method: "POST", path: "/api/external-credits/accounts/import/preview" },
+  import_external_credit_accounts: { method: "POST", path: "/api/external-credits/accounts/import" },
   get_token_statistics: { method: "GET", path: "/api/token-stats" },
   checkin: { method: "POST", path: "/api/checkin" },
   checkin_all: { method: "POST", path: "/api/checkin/all" },
@@ -2322,6 +2334,141 @@ export function verifyExternalCreditLoomyCode(input: {
   msgid: string;
 }): Promise<{ id?: string; name?: string }> {
   return call("verify_external_credit_loomy_code", input);
+}
+
+// ---------------------------------------------------------------------------
+// 外部平台的登录方式（网页登录 / 从本机导入 / 导入备份文件）
+// ---------------------------------------------------------------------------
+
+/**
+ * 平台登录形态。
+ *
+ * - `webviewCookie`：内置浏览器登录 → **收割 Cookie**（豆包；它没有第三方 OAuth）；
+ * - `nativeFlow`：平台自己的授权流程，凭据**不经过**浏览器窗口
+ *   （小浣熊 = browser-authorize + loopback；Loomy = 短信验证码）。
+ */
+export type ExternalLoginKind = "webviewCookie" | "nativeFlow";
+
+/** 平台的登录能力描述（**不含**任何凭据）。 */
+export interface ExternalLoginDescription {
+  provider: ExternalCreditProvider;
+  label: string;
+  loginKind: ExternalLoginKind;
+  /** 内置浏览器要打开的地址（`null` = 由后端在发起时生成，如小浣熊）。 */
+  loginUrl: string | null;
+  cookieDomain: string;
+  cookieCount: number;
+}
+
+export function externalLoginDescribe(
+  provider: ExternalCreditProvider,
+): Promise<ExternalLoginDescription> {
+  return call<ExternalLoginDescription>("external_login_describe", { provider });
+}
+
+/** 在**应用内浏览器**打开某平台的登录页。 */
+export function externalLoginWebviewOpen(
+  provider: ExternalCreditProvider,
+): Promise<{ opened: boolean; url: string; label: string; provider: string }> {
+  return call("external_login_webview_open", { provider });
+}
+
+/** 关闭应用内登录窗（幂等）。 */
+export function externalLoginWebviewClose(
+  label: string,
+): Promise<{ closed: boolean; label: string }> {
+  return call("external_login_webview_close", { label });
+}
+
+/**
+ * 收割登录窗里的会话 Cookie 并写进账号库（凭据**不经过前端**）。
+ *
+ * 前端在「用户说登录完了」时调它。
+ */
+export function externalLoginWebviewHarvest(
+  provider: ExternalCreditProvider,
+): Promise<{ id?: string }> {
+  return call("external_login_webview_harvest", { provider });
+}
+
+/** 从本机豆包桌面客户端**只读**导入登录态。 */
+export interface ExternalCreditDoubaoImport {
+  imported: boolean;
+  accountId?: string;
+  name?: string;
+  path?: string;
+  problem?: string;
+  candidates?: string[];
+}
+
+export function importExternalCreditDoubao(): Promise<ExternalCreditDoubaoImport> {
+  return call("import_external_credit_doubao");
+}
+
+/** 外部平台账号备份文件（**含凭据** —— 这是「换机 / 给自己」的文件）。 */
+export interface ExternalAccountsBackup {
+  kind: string;
+  formatVersion: number;
+  appVersion: string;
+  exportedAt: string;
+  accounts: Array<{
+    provider: string;
+    name: string;
+    credential: string;
+    refreshCredential: string;
+  }>;
+}
+
+export function exportExternalCreditAccounts(
+  provider?: ExternalCreditProvider,
+  accountIds?: string[],
+): Promise<ExternalAccountsBackup> {
+  return call("export_external_credit_accounts", {
+    ...(provider ? { provider } : {}),
+    ...(accountIds ? { accountIds } : {}),
+  });
+}
+
+/**
+ * 导出外部平台账号到指定路径（桌面端保存对话框产物）。
+ *
+ * ★ 凭据**不经过前端**：由后端直接写文件。
+ */
+export function exportExternalCreditAccountsToPath(
+  path: string,
+  provider?: ExternalCreditProvider,
+  accountIds?: string[],
+): Promise<{ path: string; count: number }> {
+  return call("export_external_credit_accounts_to_path", {
+    path,
+    ...(provider ? { provider } : {}),
+    ...(accountIds ? { accountIds } : {}),
+  });
+}
+
+/** 导入预览（**不含凭据**）。 */
+export interface ExternalImportPreviewAccount {
+  index: number;
+  provider: string;
+  supported: boolean;
+  name?: string;
+  hasCredential: boolean;
+  hasRefreshCredential: boolean;
+}
+
+export function previewImportExternalCreditAccounts(fileText: string): Promise<{
+  accounts: ExternalImportPreviewAccount[];
+  total: number;
+}> {
+  return call("preview_import_external_credit_accounts", { fileText });
+}
+
+/** 导入选中的记录（按文件内索引）。 */
+export function importExternalCreditAccounts(
+  fileText: string,
+  indices: number[],
+): Promise<{ imported: number; skipped: number; overwritten: number }> {
+  return call("import_external_credit_accounts", { fileText, indices });
 }
 
 export interface ExternalGatewayStatus {

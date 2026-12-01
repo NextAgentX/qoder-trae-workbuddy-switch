@@ -369,6 +369,44 @@ fn api_routes() -> Router {
             "/api/external-credits/loomy/sms/verify",
             post(api_external_credit_loomy_sms_verify),
         )
+        // ---- 外部平台的登录能力 / 应用内登录窗 / 备份导入导出 ----
+        .route(
+            "/api/external-credits/login/describe",
+            get(api_external_login_describe),
+        )
+        .route(
+            "/api/external-credits/doubao/import",
+            post(api_external_credit_doubao_import),
+        )
+        .route(
+            "/api/external-credits/accounts/export",
+            post(api_external_credit_accounts_export),
+        )
+        .route(
+            "/api/external-credits/accounts/export-to-path",
+            post(api_external_credit_accounts_export_to_path),
+        )
+        .route(
+            "/api/external-credits/accounts/import/preview",
+            post(api_external_credit_accounts_import_preview),
+        )
+        .route(
+            "/api/external-credits/accounts/import",
+            post(api_external_credit_accounts_import),
+        )
+        // ---- 应用内登录窗（**仅桌面端**：没有 Webview 就没法采集网页会话）----
+        .route(
+            "/api/external-credits/login/webview/open",
+            post(api_external_login_webview_desktop_only),
+        )
+        .route(
+            "/api/external-credits/login/webview/close",
+            post(api_external_login_webview_desktop_only),
+        )
+        .route(
+            "/api/external-credits/login/webview/harvest",
+            post(api_external_login_webview_desktop_only),
+        )
         .route(
             "/api/external-gateway/status",
             get(api_external_gateway_status),
@@ -3535,12 +3573,16 @@ async fn api_external_credit_raccoon_authorize_start() -> Response {
 
 async fn api_external_credit_raccoon_authorize_status(RawQuery(query): RawQuery) -> Response {
     let login_id = query_value(query.as_deref(), "loginId").unwrap_or_default();
-    json_ok(buddy_switch_core::modules::external_raccoon_login::poll(&login_id))
+    json_ok(buddy_switch_core::modules::external_raccoon_login::poll(
+        &login_id,
+    ))
 }
 
 async fn api_external_credit_raccoon_authorize_cancel(Json(body): Json<Value>) -> Response {
     let login_id = body.get("loginId").and_then(Value::as_str).unwrap_or("");
-    json_ok(buddy_switch_core::modules::external_raccoon_login::cancel(login_id))
+    json_ok(buddy_switch_core::modules::external_raccoon_login::cancel(
+        login_id,
+    ))
 }
 
 /// 从本机 Loomy 桌面客户端只读导入登录态（「没装客户端」是 `imported:false`，不是错误）。
@@ -3565,6 +3607,112 @@ async fn api_external_credit_loomy_sms_verify(Json(body): Json<Value>) -> Respon
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }
+}
+
+/// 外部平台的登录能力描述（前端据此渲染抽屉里的方式）。
+async fn api_external_login_describe(RawQuery(query): RawQuery) -> Response {
+    let provider = query_value(query.as_deref(), "provider").unwrap_or_default();
+    let Some(provider) = buddy_switch_core::modules::external_login::Provider::parse(&provider)
+    else {
+        return json_err("暂不支持该积分来源".to_string(), StatusCode::BAD_REQUEST);
+    };
+    json_ok(buddy_switch_core::modules::external_login::describe(
+        provider,
+    ))
+}
+
+/// 从本机豆包桌面客户端**只读**导入登录态。
+///
+/// 「没装客户端」是 `imported:false`（**不是**错误），前端据此给可执行的原因。
+async fn api_external_credit_doubao_import() -> Response {
+    json_ok(buddy_switch_core::modules::external_doubao_import::import())
+}
+
+/// 导出外部平台账号（含凭据，给「换机 / 备份」用）。
+async fn api_external_credit_accounts_export(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str);
+    let account_ids: Vec<String> = body
+        .get("accountIds")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    match buddy_switch_core::modules::external_accounts_backup::export_accounts(
+        provider,
+        &account_ids,
+    ) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// 导出外部平台账号到指定路径（含凭据，**凭据不经过前端**）。
+async fn api_external_credit_accounts_export_to_path(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str);
+    let account_ids: Vec<String> = body
+        .get("accountIds")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let path = body.get("path").and_then(Value::as_str).unwrap_or("");
+    if path.trim().is_empty() {
+        return json_err("缺少导出路径".to_string(), StatusCode::BAD_REQUEST);
+    }
+    match buddy_switch_core::modules::external_accounts_backup::export_accounts_to_path(
+        provider,
+        &account_ids,
+        path,
+    ) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// 预览外部平台账号备份文件（**不回显凭据**）。
+async fn api_external_credit_accounts_import_preview(Json(body): Json<Value>) -> Response {
+    let file_text = body.get("fileText").and_then(Value::as_str).unwrap_or("");
+    match buddy_switch_core::modules::external_accounts_backup::preview_import(file_text) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// 导入外部平台账号备份文件（按文件内索引勾选）。
+async fn api_external_credit_accounts_import(Json(body): Json<Value>) -> Response {
+    let file_text = body.get("fileText").and_then(Value::as_str).unwrap_or("");
+    let indices: Vec<usize> = body
+        .get("indices")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|value| value.as_u64().map(|number| number as usize))
+                .collect()
+        })
+        .unwrap_or_default();
+    match buddy_switch_core::modules::external_accounts_backup::import_accounts(file_text, &indices)
+    {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// 应用内登录窗 + Cookie 收割是**宿主能力**（headless 形态没有 `Webview`）。
+///
+/// 与 Qoder 逐包的拒绝不同，这里的拒绝**不影响别的登录路径**：
+/// 豆包还可以用「从本机导入」，小浣熊 / Loomy 的授权流程也不经过这个窗口。
+/// 所以文案要引导用户「改用别的登录方式」，而不是「该功能不可用」。
+async fn api_external_login_webview_desktop_only() -> Response {
+    json_err(
+        "应用内登录窗需要桌面版：当前运行的是一体化服务端/命令行形态，没有内嵌浏览器。豆包仍可用「从本机导入」读取桌面客户端的登录态，小浣熊与 Loomy 的授权流程也不受影响。".to_string(),
+        StatusCode::BAD_REQUEST,
+    )
 }
 
 async fn api_external_gateway_status(RawQuery(query): RawQuery) -> Response {
