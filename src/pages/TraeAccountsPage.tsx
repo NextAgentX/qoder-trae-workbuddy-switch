@@ -1699,6 +1699,14 @@ export default function TraeAccountsPage() {
                 ? `${detail.cooldownType}${detail.cooldownUntil ? ` · ${shortTime(detail.cooldownUntil)}` : ""}`
                 : t("trae.comp.card.detail.none"),
             },
+            /* 设备绑定：无绑定时续期会回落「活跃目录那一条」私钥，对不上就 20403/20405。
+               这条**不是错误**，只是把隐患说出来，并给出可执行的出口（重新导入）。 */
+            {
+              label: t("trae.comp.card.detail.deviceBound"),
+              value: detail.deviceBound
+                ? t("trae.comp.card.detail.deviceBound.yes")
+                : t("trae.comp.card.detail.deviceBound.no"),
+            },
           ],
         },
         {
