@@ -121,11 +121,126 @@ fn refresh_result_status(fresh: &Value) -> &'static str {
     }
 }
 
+/// 单账号刷新的**串行闸门**（2026-12-01 事故后加）。
+///
+/// ## 为什么必须有它（真实事故）
+///
+/// 上游的 refresh_token 是**一次性轮换**的：刷一次，旧的那枚立即被判
+/// `invalid_grant: refresh token revoked`。而本应用有**多条**会刷新同一个账号的路径
+/// ——启动状态、每日保活、额度查询遇 401、手动刷新。它们之间**没有任何互斥**：
+/// [`crate::modules::risk_control::admit_platform_request`] 只做「最小间隔」限速，
+/// 间隔一到第二路照样拿到许可。
+///
+/// 于是两路可能几乎同时拿着**同一枚旧 rt** 去刷：
+///
+/// ```text
+/// A: POST refresh(rt_old) → 成功，上游把 rt_old 换成 rt_new
+/// B: POST refresh(rt_old) → 上游判定「已用过的 rt 又被使用」⇒ 整族吊销
+/// ```
+///
+/// 真正的杀伤来自第二点：B 不但自己失败，还会**把 A 刚拿到的 rt_new 一起作废**
+/// （reuse detection 的作用域是令牌族）。结果是账号彻底不可用、只能重新登录。
+///
+/// ## 闸门怎么工作
+///
+/// 按 `region + 账号身份` 取一把异步互斥量：同一账号同一时刻**只有一个**刷新在飞。
+/// 后来的那一路会等它做完，然后**重读账号库**拿到已经轮换过的 rt_new（见
+/// [`freshest_account`]），于是它做的是**一次合法的轮换**，而不是复用旧令牌。
+///
+/// ⚠️ 闸门只是把「同一进程内的并发」收敛掉。**跨进程**（官方客户端自己也在轮换同一
+/// 枚令牌）仍然会互相踩 —— 那种情况只能靠「以客户端为准、重新导入」来解决，
+/// 不是本闸门能覆盖的，见 `docs/specs/` 中关于客户端登录态回捕的说明。
+static ACCOUNT_REFRESH_GATES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::OnceLock::new();
+
+/// 账号在账号库里的**稳定身份**（优先 `id`，回落 `uid`）。
+///
+/// 刷新、闸门、重读三处必须用同一个键，否则闸门形同虚设（A 用 id 加锁、
+/// B 用 uid 加锁 ⇒ 两把不同的锁）。
+fn account_identity(account: &Value) -> String {
+    let id = account
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !id.is_empty() {
+        return id.to_string();
+    }
+    account
+        .get("uid")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+/// 取该账号的刷新闸门（不存在则创建）。
+fn refresh_gate(region: Region, identity: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let map = ACCOUNT_REFRESH_GATES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let key = format!("{}:{}", region.as_str(), identity);
+    let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .entry(key)
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// 令牌指纹：只用于**日志关联**，不可反推原文。
+///
+/// 取 `sha256` 前 8 个十六进制字符 —— 同一枚令牌在两条日志里指纹相同，
+/// 不同令牌几乎必然不同，足够回答「这次用的是不是刚轮换掉的那一枚」。
+fn token_fingerprint(token: &str) -> String {
+    if token.trim().is_empty() {
+        return "<empty>".to_string();
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(token.as_bytes());
+    digest[..4].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 重读账号库里**最新**的那条记录（拿不到就退回调用方给的快照）。
+///
+/// ★ 这是本修复的另一半：`refresh_account_token_for` 的 `account` 参数是调用方
+/// 早先读出来的**快照**。若在它读到快照之后、真正发请求之前，另一条路径已经把
+/// 令牌轮换掉了，那么快照里的 `refresh_token` 就是**已作废的那一枚** —— 拿它去刷
+/// 必然触发上游的 reuse detection，把新令牌一起弄死。
+///
+/// 所以必须在**拿到闸门之后**重读一次。
+///
+/// 解 at-rest 信封的活交给调用方（本函数只负责「读最新」）——
+/// `try_unlock` 可能要拉起客户端取钥，不该在两条路径上各做一遍。
+fn freshest_account(region: Region, snapshot: &Value) -> Value {
+    let identity = account_identity(snapshot);
+    if identity.is_empty() {
+        return snapshot.clone();
+    }
+    load_accounts_for(region)
+        .into_iter()
+        .find(|candidate| account_identity(candidate) == identity)
+        .unwrap_or_else(|| snapshot.clone())
+}
+
 /// 刷新单账号 token（POST `{billing_base}/v2/plugin/auth/token/refresh`），成功则落盘并返回新账号。
 ///
 /// 刷新失败按「暂时性 / 凭据被拒」分流（见 [`apply_refresh_failure`]）：只有后者
 /// 给账号标记 needs_relogin，避免网络抖动把健康账号判死、徽章一挂一整天（issue #171）。
-pub async fn refresh_account_token_for(region: Region, mut account: Value) -> Value {
+///
+/// ## 串行与重读（2026-12-01）
+///
+/// 进入临界区前先按账号取[闸门](ACCOUNT_REFRESH_GATES)，拿到后用
+/// [`freshest_account`] 重读最新凭据。两者缺一不可：只重读不串行，两路仍会读到
+/// 同一枚旧令牌；只串行不重读，等待者醒来后照旧用自己快照里的旧令牌。
+pub async fn refresh_account_token_for(region: Region, account: Value) -> Value {
+    // 闸门键取**调用方快照**里的身份（此刻账号库可能还没写入该账号）。
+    let identity = account_identity(&account);
+    let gate = refresh_gate(region, &identity);
+    let _serialized = gate.lock().await;
+
+    // ★ 拿到闸门后重读：等待期间别人可能已经轮换过令牌。
+    let mut account = freshest_account(region, &account);
+
     // ★ 先解锁再判空：信封是**对象**，`as_str()` 取不到值。不先解锁就会把
     //   「已加密」当成「缺少 refresh token」——用户照着「去补导入」查也查不出东西
     //   （东西一直都在，只是解不开）。
@@ -155,6 +270,12 @@ pub async fn refresh_account_token_for(region: Region, mut account: Value) -> Va
         return account;
     }
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
+    // 供「凭据被拒」日志使用：`uid` 借用了 `account`，而下面要可变借用它。
+    let uid_owned = if uid.is_empty() {
+        "<no-uid>".to_string()
+    } else {
+        uid.to_string()
+    };
     let _risk_permit = match crate::modules::risk_control::admit_platform_request(
         "workbuddy",
         region.as_str(),
@@ -204,6 +325,26 @@ pub async fn refresh_account_token_for(region: Region, mut account: Value) -> Va
             .and_then(|v| v.as_str())
             .unwrap_or("未知错误");
         let transient = !apply_refresh_failure(&mut account, code, message);
+        // ★ 凭据被拒时必须留痕（2026-12-01 事故）：
+        //
+        // 那次事故里 6 个账号同时被上游判 `invalid_grant: refresh token revoked`，
+        // 但**没有任何日志记下「这次用的是哪一枚令牌」**，于是无法回答那个唯一有用的
+        // 问题：是我们自己拿旧令牌复用（reuse detection），还是官方客户端在另一处
+        // 轮换掉了它？
+        //
+        // 现在把**指纹**打出来（`sha256` 前 8 位，不可反推原文）。下次再发生，
+        // 只要比对「本次指纹」与「该账号上一次成功轮换后的指纹」，就能立刻定性：
+        // 相同 ⇒ 我们复用了已作废的令牌；不同 ⇒ 是外部（客户端 / 上游）吊销。
+        if !transient {
+            eprintln!(
+                "[refresh] 凭据被拒 region={} account={} code={code} rt_fp={} at_fp={} msg={}",
+                region.as_str(),
+                uid_owned,
+                token_fingerprint(&rt),
+                token_fingerprint(previous_access_token.as_deref().unwrap_or("")),
+                message.chars().take(120).collect::<String>(),
+            );
+        }
         // 失败详情只挂返回值：落盘副本先摘掉临时字段；仍要 upsert，否则
         // `try_unlock` 解出的明文白解了（见函数头注释）。暂时性分支不动标记语义。
         let mut on_disk = account.clone();
@@ -703,5 +844,139 @@ mod tests {
         let mut mixed = json!({ "needs_relogin": true });
         mixed["refresh_transient_error"] = json!("刷新暂时失败");
         assert_eq!(refresh_result_status(&mixed), "transient");
+    }
+
+    // ---------------------------------------------------------------------
+    // 2026-12-01 事故后加：并发刷新不得复用已轮换的 refresh_token
+    // ---------------------------------------------------------------------
+
+    /// 闸门身份：优先 `id`，回落 `uid`；两处必须取到同一个键。
+    ///
+    /// 可证伪：若这里改成只看 `uid`，`id` 与 `uid` 混用时会各拿一把锁
+    /// （A 用 id 加锁、B 用 uid 加锁）⇒ 并发照样发生，事故原样复现。
+    #[test]
+    fn account_identity_prefers_id_then_uid() {
+        assert_eq!(
+            account_identity(&json!({"id": "acc-1", "uid": "u-1"})),
+            "acc-1"
+        );
+        // 没有 id ⇒ 回落 uid（老记录 / 手工构造的记录）
+        assert_eq!(account_identity(&json!({"uid": "u-1"})), "u-1");
+        // 空 id 不得当成身份
+        assert_eq!(account_identity(&json!({"id": "  ", "uid": "u-2"})), "u-2");
+        assert_eq!(account_identity(&json!({})), "");
+    }
+
+    /// 同一账号必须共用**同一把**锁；不同账号必须互不相干。
+    ///
+    /// 这是「并发刷新」这条事故链的第一环：如果同一账号拿到两把不同的锁，
+    /// 后面的「重读最新令牌」也不会发生，两路仍会各拿旧令牌去刷。
+    #[tokio::test]
+    async fn refresh_gate_serializes_the_same_account_only() {
+        let first = refresh_gate(Region::Cn, "acct-gate-1");
+        let second = refresh_gate(Region::Cn, "acct-gate-1");
+        let other = refresh_gate(Region::Cn, "acct-gate-2");
+
+        let held = first.lock().await;
+        // 同一身份 ⇒ 已上锁，拿不到。
+        assert!(
+            second.try_lock().is_err(),
+            "同一账号的两次刷新必须串行（否则会用同一枚旧 refresh_token）"
+        );
+        // 不同身份 ⇒ 不受影响（串行只针对单账号，不能把全库刷新拖成一条队）。
+        assert!(other.try_lock().is_ok(), "不同账号不该互相阻塞");
+
+        drop(held);
+        assert!(second.try_lock().is_ok(), "释放后必须立刻可再取");
+    }
+
+    /// ★ 核心不变式：刷新时必须用**账号库里的最新令牌**，而不是调用方的旧快照。
+    ///
+    /// 构造：库里是 `rt-NEW`，调用方快照是 `rt-OLD`（模拟「读快照之后、发请求之前
+    /// 另一条路径已轮换」）。可证伪：若 `freshest_account` 改回直接用快照，
+    /// 这条断言立刻红 —— 而那正是把 6 个账号刷死的那一步。
+    #[test]
+    fn freshest_account_prefers_store_over_stale_snapshot() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-freshest-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create isolated home");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        // 库里是最新的一枚
+        upsert_account_for(
+            Region::Cn,
+            &json!({
+                "id": "acc-fresh",
+                "uid": "u-fresh",
+                "access_token": "AT-NEW",
+                "refresh_token": "RT-NEW",
+            }),
+        )
+        .expect("seed account");
+
+        // 调用方手里是刷新前的旧快照
+        let stale = json!({
+            "id": "acc-fresh",
+            "uid": "u-fresh",
+            "access_token": "AT-OLD",
+            "refresh_token": "RT-OLD",
+        });
+
+        let picked = freshest_account(Region::Cn, &stale);
+        assert_eq!(
+            picked["refresh_token"], "RT-NEW",
+            "必须用账号库里的最新 refresh_token（用旧的就是 reuse detection 的触发条件）"
+        );
+        assert_eq!(picked["access_token"], "AT-NEW");
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 库里没有这条记录时退回快照（新导入 / 尚未落盘的账号仍能刷新）。
+    #[test]
+    fn freshest_account_falls_back_to_snapshot_when_absent() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-freshest-miss-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create isolated home");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let snapshot = json!({"id": "acc-absent", "refresh_token": "RT-ONLY"});
+        let picked = freshest_account(Region::Cn, &snapshot);
+        assert_eq!(picked["refresh_token"], "RT-ONLY");
+
+        // 身份为空的记录同样原样返回（不能把空串当键去匹配任意账号）。
+        let anonymous = json!({"refresh_token": "RT-ANON"});
+        assert_eq!(
+            freshest_account(Region::Cn, &anonymous)["refresh_token"],
+            "RT-ANON"
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 令牌指纹：稳定、定长、不可反推；空令牌有独立标记。
+    ///
+    /// 它存在的意义只有一个 —— 让「这次用的是哪一枚令牌」在日志里可比对。
+    #[test]
+    fn token_fingerprint_is_stable_short_and_not_the_token_itself() {
+        let a = token_fingerprint("refresh-token-A");
+        let b = token_fingerprint("refresh-token-A");
+        let c = token_fingerprint("refresh-token-B");
+        assert_eq!(a, b, "同一枚令牌的指纹必须稳定");
+        assert_ne!(a, c, "不同令牌的指纹必须不同");
+        assert_eq!(a.len(), 8, "指纹应是 8 个十六进制字符");
+        assert!(a.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert!(
+            !a.contains("refresh"),
+            "指纹不得包含原文片段（否则等于把凭据写进日志）"
+        );
+        assert_eq!(token_fingerprint(""), "<empty>");
+        assert_eq!(token_fingerprint("   "), "<empty>");
     }
 }
