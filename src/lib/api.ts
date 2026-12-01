@@ -472,6 +472,12 @@ const ROUTES: Record<string, Route> = {
   remove_external_credit_provider_account: { method: "POST", path: "/api/external-credits/accounts/provider/remove" },
   refresh_external_credits: { method: "POST", path: "/api/external-credits/refresh" },
   refresh_external_credit_provider: { method: "POST", path: "/api/external-credits/refresh/provider" },
+  start_external_credit_login: { method: "POST", path: "/api/external-credits/raccoon/authorize/start" },
+  poll_external_credit_login: { method: "GET", path: "/api/external-credits/raccoon/authorize/status" },
+  cancel_external_credit_login: { method: "POST", path: "/api/external-credits/raccoon/authorize/cancel" },
+  import_external_credit_loomy: { method: "POST", path: "/api/external-credits/loomy/import" },
+  send_external_credit_loomy_code: { method: "POST", path: "/api/external-credits/loomy/sms/send" },
+  verify_external_credit_loomy_code: { method: "POST", path: "/api/external-credits/loomy/sms/verify" },
   get_token_statistics: { method: "GET", path: "/api/token-stats" },
   checkin: { method: "POST", path: "/api/checkin" },
   checkin_all: { method: "POST", path: "/api/checkin/all" },
@@ -2256,6 +2262,66 @@ export function refreshExternalCreditProvider(
   provider: ExternalCreditProvider,
 ): Promise<{ accounts: ExternalCreditAccount[] }> {
   return call("refresh_external_credit_provider", { provider });
+}
+
+/** 小浣熊网页登录授权：起本机一次性接收器，返回要打开的授权页。 */
+export interface ExternalCreditLoginStart {
+  loginId: string;
+  authorizeUrl: string;
+  port: number;
+  expiresIn: number;
+}
+
+export type ExternalCreditLoginStatus =
+  | { status: "pending" }
+  | { status: "done"; accountId?: string }
+  | { status: "failed"; error?: string }
+  | { status: "canceled" }
+  | { status: "expired"; error?: string }
+  | { status: "unknown" };
+
+export function startExternalCreditLogin(): Promise<ExternalCreditLoginStart> {
+  return call("start_external_credit_login");
+}
+
+export function pollExternalCreditLogin(loginId: string): Promise<ExternalCreditLoginStatus> {
+  return call("poll_external_credit_login", { loginId });
+}
+
+export function cancelExternalCreditLogin(loginId: string): Promise<{ ok: boolean }> {
+  return call("cancel_external_credit_login", { loginId });
+}
+
+/** 从本机 Loomy 桌面客户端只读导入登录态。 */
+export interface ExternalCreditLoomyImport {
+  imported: boolean;
+  accountId?: string;
+  name?: string;
+  path?: string;
+  problem?: string;
+  candidates?: string[];
+}
+
+export function importExternalCreditLoomy(): Promise<ExternalCreditLoomyImport> {
+  return call("import_external_credit_loomy");
+}
+
+/** Loomy 短信验证码登录（发码 → 校验 → 落库）。 */
+export interface ExternalCreditLoomySmsSend {
+  msgid: string;
+  cooldownMs: number;
+}
+
+export function sendExternalCreditLoomyCode(phone: string): Promise<ExternalCreditLoomySmsSend> {
+  return call("send_external_credit_loomy_code", { phone });
+}
+
+export function verifyExternalCreditLoomyCode(input: {
+  phone: string;
+  code: string;
+  msgid: string;
+}): Promise<{ id?: string; name?: string }> {
+  return call("verify_external_credit_loomy_code", input);
 }
 
 export interface ExternalGatewayStatus {

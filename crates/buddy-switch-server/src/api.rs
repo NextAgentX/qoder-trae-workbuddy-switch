@@ -346,6 +346,30 @@ fn api_routes() -> Router {
             post(api_external_credit_provider_refresh),
         )
         .route(
+            "/api/external-credits/raccoon/authorize/start",
+            post(api_external_credit_raccoon_authorize_start),
+        )
+        .route(
+            "/api/external-credits/raccoon/authorize/status",
+            get(api_external_credit_raccoon_authorize_status),
+        )
+        .route(
+            "/api/external-credits/raccoon/authorize/cancel",
+            post(api_external_credit_raccoon_authorize_cancel),
+        )
+        .route(
+            "/api/external-credits/loomy/import",
+            post(api_external_credit_loomy_import),
+        )
+        .route(
+            "/api/external-credits/loomy/sms/send",
+            post(api_external_credit_loomy_sms_send),
+        )
+        .route(
+            "/api/external-credits/loomy/sms/verify",
+            post(api_external_credit_loomy_sms_verify),
+        )
+        .route(
             "/api/external-gateway/status",
             get(api_external_gateway_status),
         )
@@ -3496,6 +3520,48 @@ async fn api_external_credit_refresh() -> Response {
 async fn api_external_credit_provider_refresh(Json(body): Json<Value>) -> Response {
     let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
     match buddy_switch_core::modules::external_credits::refresh_provider(Some(provider)).await {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// 小浣熊网页登录授权：起本机一次性接收器并把授权页 URL 交回前端。
+async fn api_external_credit_raccoon_authorize_start() -> Response {
+    match buddy_switch_core::modules::external_raccoon_login::start().await {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_credit_raccoon_authorize_status(RawQuery(query): RawQuery) -> Response {
+    let login_id = query_value(query.as_deref(), "loginId").unwrap_or_default();
+    json_ok(buddy_switch_core::modules::external_raccoon_login::poll(&login_id))
+}
+
+async fn api_external_credit_raccoon_authorize_cancel(Json(body): Json<Value>) -> Response {
+    let login_id = body.get("loginId").and_then(Value::as_str).unwrap_or("");
+    json_ok(buddy_switch_core::modules::external_raccoon_login::cancel(login_id))
+}
+
+/// 从本机 Loomy 桌面客户端只读导入登录态（「没装客户端」是 `imported:false`，不是错误）。
+async fn api_external_credit_loomy_import() -> Response {
+    json_ok(buddy_switch_core::modules::external_loomy_import::import())
+}
+
+/// Loomy 短信验证码：发码（签名凭证运行时取自本机客户端的 `.env.prod`）。
+async fn api_external_credit_loomy_sms_send(Json(body): Json<Value>) -> Response {
+    let phone = body.get("phone").and_then(Value::as_str).unwrap_or("");
+    match buddy_switch_core::modules::external_loomy_login::send_code(phone).await {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_credit_loomy_sms_verify(Json(body): Json<Value>) -> Response {
+    let phone = body.get("phone").and_then(Value::as_str).unwrap_or("");
+    let code = body.get("code").and_then(Value::as_str).unwrap_or("");
+    let msgid = body.get("msgid").and_then(Value::as_str).unwrap_or("");
+    match buddy_switch_core::modules::external_loomy_login::verify_code(phone, code, msgid).await {
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }

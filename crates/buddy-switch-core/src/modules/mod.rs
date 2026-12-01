@@ -49,6 +49,9 @@ pub mod error_code;
 pub mod export_import;
 /// 豆包 / Loomy / 商汤小浣熊的独立积分来源（不进入可切换产品注册表）。
 pub mod external_credits;
+pub mod external_loomy_import;
+pub mod external_loomy_login;
+pub mod external_raccoon_login;
 pub mod identity;
 pub mod proxy_kpi_view;
 pub mod reconcile;

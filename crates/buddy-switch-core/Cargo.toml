@@ -45,6 +45,11 @@ urlencoding = "2"
 # + AES-128-CBC（key=iv=会话密钥，复用上面的 `aes` / `cbc`）。签名算法与官方客户端
 # 逐字节对齐（自定义 base64 变体 + 排序紧凑 JSON + 五行 md5），见该模块头。
 md-5 = "0.10"
+# Loomy 短信登录：账号平面的 HMAC-SHA1 请求签名（`authorization: account <ak>:<sig>`），
+# 以及解密客户端 `.env.prod`（scrypt 派生密钥 + AES-256-GCM）用的 scrypt 参数。
+# 两者都与官方客户端逐字节一致；`hmac` 本就在 Cargo.lock 里（transitive），只提为直接依赖。
+hmac = "0.12"
+scrypt = "0.11"
 rsa = "0.9"
 # `OsRng`：RSA PKCS#1 v1.5 的随机填充源（rsa 的 `encrypt` 需要一个密码学随机数发生器）。
 rand_core = { version = "0.6", features = ["getrandom"] }

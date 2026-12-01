@@ -2204,6 +2204,43 @@ pub async fn refresh_external_credit_provider(provider: String) -> Result<Value,
     external_credits::refresh_provider(Some(&provider)).await
 }
 
+/// 小浣熊网页登录授权：起本机一次性接收器，返回 `authorizeUrl` 供前端打开系统浏览器。
+#[tauri::command]
+pub async fn start_external_credit_login() -> Result<Value, String> {
+    buddy_switch_core::modules::external_raccoon_login::start().await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn poll_external_credit_login(login_id: String) -> Value {
+    buddy_switch_core::modules::external_raccoon_login::poll(&login_id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn cancel_external_credit_login(login_id: String) -> Value {
+    buddy_switch_core::modules::external_raccoon_login::cancel(&login_id)
+}
+
+/// 从本机 Loomy 桌面客户端只读导入登录态（「没装客户端」是 `imported:false`，不是错误）。
+#[tauri::command]
+pub fn import_external_credit_loomy() -> Value {
+    buddy_switch_core::modules::external_loomy_import::import()
+}
+
+/// Loomy 短信验证码：发码 / 校验（签名凭证运行时取自本机客户端的 `.env.prod`）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn send_external_credit_loomy_code(phone: String) -> Result<Value, String> {
+    buddy_switch_core::modules::external_loomy_login::send_code(&phone).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn verify_external_credit_loomy_code(
+    phone: String,
+    code: String,
+    msgid: String,
+) -> Result<Value, String> {
+    buddy_switch_core::modules::external_loomy_login::verify_code(&phone, &code, &msgid).await
+}
+
 #[tauri::command]
 pub fn get_external_gateway_status(provider: String) -> Result<Value, String> {
     let provider = buddy_switch_gateway::external::Provider::parse(&provider)?;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, Coins, KeyRound, Loader2, Plus, RefreshCw, Trash2, Users } from "lucide-react";
+import { AlertCircle, AlertTriangle, Coins, Download, ExternalLink, Globe, KeyRound, Loader2, Plus, RefreshCw, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 
 import { AddAccountDrawer } from "@/components/add-account-drawer";
@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import * as api from "@/lib/api";
+import { openInSystemBrowser } from "@/lib/auth-open";
 import { formatCredits } from "@/components/usage/format";
 import { useT } from "@/lib/i18n";
 import { useSlowLoading } from "@/lib/use-slow-loading";
@@ -53,6 +54,16 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   const [group, setGroup] = useState("none");
   const [view, setView] = useState<AccountViewMode>("card");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  /* 网页登录 / 本机导入的进行中状态与一次性登录 id（取消时按它关接收器）。 */
+  const [loginBusy, setLoginBusy] = useState<api.ExternalCreditProvider | null>(null);
+  const [pendingLoginId, setPendingLoginId] = useState<string | null>(null);
+  /* Loomy 短信验证码登录（发码 → 校验）。 */
+  const [loomySmsOpen, setLoomySmsOpen] = useState(false);
+  const [loomyPhone, setLoomyPhone] = useState("");
+  const [loomyCode, setLoomyCode] = useState("");
+  const [loomyMsgid, setLoomyMsgid] = useState("");
+  const [loomyCooldown, setLoomyCooldown] = useState(0);
+  const [sendingCode, setSendingCode] = useState(false);
 
   useEffect(() => {
     if (lockedProvider) setProvider(lockedProvider);
@@ -116,6 +127,133 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
       toast.error(api.asError(cause) || t("wbStats.externalCredit.saveFailed"));
     } finally {
       setAdding(false);
+    }
+  };
+
+  const finishLogin = useCallback(async () => {
+    try {
+      const refreshed = lockedProvider
+        ? await api.refreshExternalCreditProvider(lockedProvider)
+        : await api.refreshExternalCredits();
+      const nextAccounts = refreshed.accounts ?? [];
+      setAccounts(nextAccounts);
+      onAccountsChange?.(nextAccounts);
+    } catch {
+      // 余额刷新失败不影响「账号已添加」这个事实：退回到只重列账号。
+      await reload();
+    }
+  }, [lockedProvider, onAccountsChange, reload]);
+
+  /** 小浣熊：网页登录授权（官方桌面客户端的链路，本机 loopback 接回调，凭据不经过前端）。 */
+  const onRaccoonWebLogin = async () => {
+    if (loginBusy) return;
+    setLoginBusy("raccoon");
+    try {
+      const started = await api.startExternalCreditLogin();
+      setPendingLoginId(started.loginId);
+      await openInSystemBrowser(started.authorizeUrl);
+      /* 后端 5 分钟过期；多留 20 秒余量。超过还没终态（后端任务异常）就按失败收尾，
+         不让界面永远停在「等待授权」。 */
+      const deadline = Date.now() + (started.expiresIn + 20) * 1000;
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (Date.now() > deadline) {
+          setPendingLoginId(null);
+          toast.error(t("externalPlatforms.login.failed"));
+          break;
+        }
+        const status = await api.pollExternalCreditLogin(started.loginId);
+        if (status.status === "pending") continue;
+        setPendingLoginId(null);
+        if (status.status === "done") {
+          toast.success(t("externalPlatforms.login.done"));
+          setAddOpen(false);
+          await finishLogin();
+        } else if (status.status !== "canceled") {
+          toast.error(
+            (status.status === "failed" || status.status === "expired") && status.error
+              ? status.error
+              : t("externalPlatforms.login.failed"),
+          );
+        }
+        break;
+      }
+    } catch (cause) {
+      setPendingLoginId(null);
+      toast.error(api.asError(cause) || t("externalPlatforms.login.failed"));
+    } finally {
+      setLoginBusy(null);
+    }
+  };
+
+  /** Loomy：读本机桌面客户端的 `auth-session.json`（只读，不写客户端文件）。 */
+  const onLoomyImport = async () => {
+    if (loginBusy) return;
+    setLoginBusy("loomy");
+    try {
+      const result = await api.importExternalCreditLoomy();
+      if (result.imported) {
+        toast.success(t("externalPlatforms.login.done"));
+        setAddOpen(false);
+        await finishLogin();
+      } else {
+        toast.error(result.problem || t("externalPlatforms.login.failed"));
+      }
+    } catch (cause) {
+      toast.error(api.asError(cause) || t("externalPlatforms.login.failed"));
+    } finally {
+      setLoginBusy(null);
+    }
+  };
+
+  /** 豆包：客户端 cookie 库被独占锁住，只能「打开登录页 → 粘贴 Cookie」。 */
+  const onOpenDoubaoLogin = () => {
+    void openInSystemBrowser("https://www.doubao.com/chat/");
+  };
+
+  /* 发码冷却倒计时（服务端也会拦，这里只挡连点）。 */
+  useEffect(() => {
+    if (loomyCooldown <= 0) return;
+    const timer = window.setTimeout(() => setLoomyCooldown((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [loomyCooldown]);
+
+  const onSendLoomyCode = async () => {
+    if (sendingCode || loomyCooldown > 0) return;
+    setSendingCode(true);
+    try {
+      const result = await api.sendExternalCreditLoomyCode(loomyPhone.trim());
+      setLoomyMsgid(result.msgid);
+      setLoomyCooldown(Math.max(1, Math.round((result.cooldownMs || 60_000) / 1000)));
+      toast.success(t("externalPlatforms.login.codeSent"));
+    } catch (cause) {
+      toast.error(api.asError(cause) || t("externalPlatforms.login.failed"));
+    } finally {
+      setSendingCode(false);
+    }
+  };
+
+  const onLoomySmsLogin = async () => {
+    if (loginBusy) return;
+    setLoginBusy("loomy");
+    try {
+      await api.verifyExternalCreditLoomyCode({
+        phone: loomyPhone.trim(),
+        code: loomyCode.trim(),
+        msgid: loomyMsgid,
+      });
+      toast.success(t("externalPlatforms.login.done"));
+      setAddOpen(false);
+      setLoomySmsOpen(false);
+      setLoomyPhone("");
+      setLoomyCode("");
+      setLoomyMsgid("");
+      setLoomyCooldown(0);
+      await finishLogin();
+    } catch (cause) {
+      toast.error(api.asError(cause) || t("externalPlatforms.login.failed"));
+    } finally {
+      setLoginBusy(null);
     }
   };
 
@@ -369,7 +507,16 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
       />
 
       {/* 第二步：填凭据的具体表单（保持原有字段与校验）。 */}
-      <Dialog open={addOpen} onOpenChange={(open) => !adding && setAddOpen(open)}>
+      <Dialog open={addOpen} onOpenChange={(open) => {
+        if (adding) return;
+        if (!open && pendingLoginId) {
+          // 关窗即取消：接收器不等满 5 分钟，下一次登录可以立刻重开。
+          void api.cancelExternalCreditLogin(pendingLoginId);
+          setPendingLoginId(null);
+          setLoginBusy(null);
+        }
+        setAddOpen(open);
+      }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("wbStats.externalCredit.add")}</DialogTitle>
@@ -377,6 +524,53 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           </DialogHeader>
           <div className="space-y-4">
             {lockedProvider ? null : <div className="space-y-1.5"><Label>{t("wbStats.externalCredit.provider")}</Label><Select value={provider} onValueChange={(value) => setProvider(value as api.ExternalCreditProvider)}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{PROVIDERS.map((item) => <SelectItem key={item} value={item}>{providerLabel(item, t)}</SelectItem>)}</SelectContent></Select></div>}
+            {provider === "raccoon" ? (
+              <div className="space-y-2 rounded-lg border border-border/60 bg-muted/30 p-3">
+                <p className="text-xs text-muted-foreground">{t("externalPlatforms.login.raccoonHint")}</p>
+                <Button type="button" variant="outline" size="sm" className="w-full" disabled={loginBusy !== null} onClick={() => void onRaccoonWebLogin()}>
+                  {loginBusy === "raccoon" ? <Loader2 className="animate-spin" /> : <Globe />}
+                  {loginBusy === "raccoon" ? t("externalPlatforms.login.raccoonWaiting") : t("externalPlatforms.login.raccoon")}
+                </Button>
+              </div>
+            ) : null}
+            {provider === "loomy" ? (
+              <div className="space-y-2 rounded-lg border border-border/60 bg-muted/30 p-3">
+                <p className="text-xs text-muted-foreground">{t("externalPlatforms.login.loomyHint")}</p>
+                <Button type="button" variant="outline" size="sm" className="w-full" disabled={loginBusy !== null} onClick={() => void onLoomyImport()}>
+                  {loginBusy === "loomy" ? <Loader2 className="animate-spin" /> : <Download />}
+                  {t("externalPlatforms.login.loomy")}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className="w-full" onClick={() => setLoomySmsOpen((open) => !open)}>
+                  {loomySmsOpen ? t("externalPlatforms.login.hideSms") : t("externalPlatforms.login.loomySms")}
+                </Button>
+                {loomySmsOpen ? (
+                  <div className="space-y-2">
+                    <p className="text-xs text-muted-foreground">{t("externalPlatforms.login.loomySmsHint")}</p>
+                    <Input value={loomyPhone} onChange={(event) => setLoomyPhone(event.target.value)} placeholder={t("externalPlatforms.login.phone")} inputMode="numeric" autoComplete="tel" />
+                    <div className="flex gap-2">
+                      <Input value={loomyCode} onChange={(event) => setLoomyCode(event.target.value)} placeholder={t("externalPlatforms.login.code")} inputMode="numeric" autoComplete="one-time-code" />
+                      <Button type="button" variant="outline" size="sm" className="shrink-0" disabled={sendingCode || loomyCooldown > 0 || loomyPhone.trim().length === 0} onClick={() => void onSendLoomyCode()}>
+                        {sendingCode ? <Loader2 className="animate-spin" /> : null}
+                        {loomyCooldown > 0 ? t("externalPlatforms.login.resendIn", { seconds: loomyCooldown }) : t("externalPlatforms.login.sendCode")}
+                      </Button>
+                    </div>
+                    <Button type="button" size="sm" className="w-full" disabled={loginBusy !== null || !loomyMsgid || loomyCode.trim().length === 0} onClick={() => void onLoomySmsLogin()}>
+                      {loginBusy === "loomy" ? <Loader2 className="animate-spin" /> : <KeyRound />}
+                      {t("externalPlatforms.login.submitSms")}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {provider === "doubao" ? (
+              <div className="space-y-2 rounded-lg border border-border/60 bg-muted/30 p-3">
+                <p className="text-xs text-muted-foreground">{t("externalPlatforms.login.doubaoHint")}</p>
+                <Button type="button" variant="outline" size="sm" className="w-full" onClick={onOpenDoubaoLogin}>
+                  <ExternalLink />
+                  {t("externalPlatforms.login.doubaoOpen")}
+                </Button>
+              </div>
+            ) : null}
             <div className="space-y-1.5"><Label htmlFor="external-credit-name">{t("wbStats.externalCredit.name")}</Label><Input id="external-credit-name" value={name} onChange={(event) => setName(event.target.value)} placeholder={t("wbStats.externalCredit.namePlaceholder")} /></div>
             <div className="space-y-1.5"><Label htmlFor="external-credit-credential">{t("wbStats.externalCredit.credential")}</Label><Input id="external-credit-credential" type="password" autoComplete="off" value={credential} onChange={(event) => setCredential(event.target.value)} placeholder={t(("wbStats.externalCredit.credentialPlaceholder." + provider) as TranslationKey)} /></div>
             {provider === "raccoon" ? <div className="space-y-1.5"><Label htmlFor="external-credit-refresh">{t("wbStats.externalCredit.refreshCredential")}</Label><Input id="external-credit-refresh" type="password" autoComplete="off" value={refreshCredential} onChange={(event) => setRefreshCredential(event.target.value)} placeholder={t("wbStats.externalCredit.refreshCredentialPlaceholder")} /></div> : null}
