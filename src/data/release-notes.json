@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.31919",
+  "version": "2026.12.31947",
   "sections": [
     {
       "title": "WorkBuddy：已删除账号不会再复活",
@@ -10,9 +10,9 @@
       ]
     },
     {
-      "title": "跨平台检查",
+      "title": "macOS / Linux：修复桌面打包阻断",
       "items": [
-        "Trae 与 Qoder 的刷新链路在目标账号已不存在时会返回错误，不会通过刷新操作重新创建账号；本次无需修改这两个平台。"
+        "将 @tauri-apps/api 约束到与 Rust Tauri runtime 同为 2.12.x 的版本，避免构建器因跨 minor 版本不匹配而拒绝生成桌面安装包。"
       ]
     }
   ],
