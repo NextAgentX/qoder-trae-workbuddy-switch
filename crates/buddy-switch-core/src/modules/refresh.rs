@@ -687,6 +687,9 @@ mod tests {
             "refresh_token": {"$wbEncrypted": 1, "envelope": "r"},
             "refreshExpiresAt": 1_795_431_563_919_i64,
         });
+        // 账号需先存在于账号库中：刷新只更新已有记录，不复活已删除账号。
+        crate::modules::account::save_accounts_for(Region::Cn, std::slice::from_ref(&encrypted))
+            .expect("seed a1");
         let fresh = refresh_account_token_for(Region::Cn, encrypted).await;
         assert_eq!(
             fresh["needs_relogin"],
@@ -727,6 +730,11 @@ mod tests {
                 .contains("加密信封"),
             "账号库里存的原因也必须是信封文案，否则界面仍显示旧文案：{}",
             saved_a1["needs_relogin_reason"]
+        );
+        // 4) 未在账号库中（如刷新期间已被用户删除）的 a2 不得被刷新写回复活。
+        assert!(
+            !saved.iter().any(|a| a["id"] == json!("a2")),
+            "不在账号库中的 a2 不得被刷新写回复活"
         );
 
         drop(guard);
