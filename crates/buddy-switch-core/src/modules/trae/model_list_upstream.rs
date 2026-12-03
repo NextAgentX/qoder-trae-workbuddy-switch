@@ -1,4 +1,5 @@
 //! 直连上游取 Trae 模型清单（issue #173）。
+
 //!
 //! ## 为什么需要第二条来源
 //!
@@ -40,6 +41,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -94,6 +96,108 @@ const INTERNAL_CONFIGS: [&str; 4] = [
     "input_optimization",
 ];
 
+/// Trae web billing endpoint. Unlike the IDE capability endpoint, every model
+/// carries `consumption_rate`, time-window discounts, and free campaigns.
+const WEB_MODELS_BASE_CN: &str = "https://www.trae.cn";
+const WEB_MODELS_PATH: &str = "/api/remote/v1/models";
+const WEB_BILLING_FUNCTIONS: [&str; 4] = [
+    "solo_agent_remote",
+    "solo_work_remote",
+    "solo_design_remote",
+    "solo_agent",
+];
+
+fn billing_catalog_from_response(response: &Value) -> BTreeMap<String, ClientModel> {
+    let items = response
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| response.as_array());
+    let Some(items) = items else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for item in items {
+        let Some(name) = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let features = item
+            .get("features")
+            .and_then(Value::as_str)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .or_else(|| item.get("features").cloned());
+        if let Some(mut billing) =
+            crate::modules::trae::model_list::parse_billing_features(features.as_ref())
+        {
+            billing.name = name.to_string();
+            billing.display_name = item
+                .get("display_name")
+                .and_then(Value::as_str)
+                .unwrap_or(name)
+                .to_string();
+            out.insert(name.to_string(), billing);
+        }
+    }
+    out
+}
+
+async fn fetch_web_billing_catalog(
+    jwt_value: &str,
+) -> Result<BTreeMap<String, ClientModel>, String> {
+    let url = format!(
+        "{WEB_MODELS_BASE_CN}{WEB_MODELS_PATH}?functions={}&show_custom_model=true",
+        WEB_BILLING_FUNCTIONS.join(",")
+    );
+    let request = crate::modules::trae::credits::trae_http_client()
+        .get(url)
+        .header("authorization", jwt::authorization_header(jwt_value))
+        .header("accept", "application/json")
+        .header("user-agent", "TraeClient/TTNet");
+    let response = request.send().await.map_err(|error| {
+        let app = crate::modules::net::transport_error(&error);
+        format!("连接网页计费清单失败: {}", app.text())
+    })?;
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    if status != 200 {
+        return Err(format!(
+            "网页计费清单返回 HTTP {status}: {}",
+            truncate(&text, 200)
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&text)
+        .map_err(|_| format!("网页计费清单非 JSON: {}", truncate(&text, 200)))?;
+    let catalog = billing_catalog_from_response(&parsed);
+    if catalog.is_empty() {
+        return Err("网页计费清单没有可识别模型".to_string());
+    }
+    Ok(catalog)
+}
+
+fn merge_billing_catalog(models: &mut [ClientModel], billing: BTreeMap<String, ClientModel>) {
+    for model in models {
+        let Some(rate) = billing.get(&model.name).or_else(|| {
+            billing
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&model.name))
+                .map(|(_, model)| model)
+        }) else {
+            continue;
+        };
+        model.credits_rate = rate.credits_rate;
+        model.discount_rate = rate.discount_rate;
+        model.discount_before_rate = rate.discount_before_rate;
+        model.discount_percent = rate.discount_percent;
+        model.discount_time_windows = rate.discount_time_windows.clone();
+        model.discount_time_zone = rate.discount_time_zone.clone();
+        model.free_campaign = rate.free_campaign;
+        model.free_activity_id = rate.free_activity_id.clone();
+    }
+}
 /// 该变体是否支持直连（当前只有国内版有实测证据）。
 pub fn is_supported(variant: TraeVariant) -> bool {
     matches!(
@@ -111,6 +215,40 @@ pub fn cache_file_for(variant: TraeVariant) -> PathBuf {
     ))
 }
 
+/// Billing failures remain visible beside a successful capability catalog.
+///
+/// The two upstream endpoints own different data. A billing outage must not
+/// turn a valid capability list into an empty "missing" response, but the UI
+/// still needs an explicit reason when rates could not be merged.
+static BILLING_WARNINGS: OnceLock<std::sync::Mutex<BTreeMap<String, Arc<str>>>> = OnceLock::new();
+
+fn billing_warning_slot() -> &'static std::sync::Mutex<BTreeMap<String, Arc<str>>> {
+    BILLING_WARNINGS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+}
+
+fn set_billing_warning(variant: TraeVariant, warning: Option<String>) {
+    let Ok(mut warnings) = billing_warning_slot().lock() else {
+        return;
+    };
+    match warning {
+        Some(warning) => {
+            warnings.insert(variant.as_str().to_string(), Arc::<str>::from(warning));
+        }
+        None => {
+            warnings.remove(variant.as_str());
+        }
+    }
+}
+
+/// Warning for a successful capability fetch whose billing merge failed.
+pub fn billing_warning(variant: TraeVariant) -> Option<String> {
+    billing_warning_slot().lock().ok().and_then(|warnings| {
+        warnings
+            .get(variant.as_str())
+            .map(|warning| warning.to_string())
+    })
+}
+
 /// 落盘的缓存：**原文照存**，读的时候再解析。
 ///
 /// 为什么不存解析结果：`ClientModel` 的字段会随版本增删，存成结构体后旧缓存会在
@@ -118,7 +256,6 @@ pub fn cache_file_for(variant: TraeVariant) -> PathBuf {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CacheFile {
-    #[serde(default)]
     fetched_at_ms: i64,
     #[serde(default)]
     response: Value,
@@ -285,6 +422,13 @@ fn model_of(config: &Value) -> Option<ClientModel> {
         context_window_max: None,
         prompt_max_tokens: None,
         credits_rate: None,
+        discount_rate: None,
+        discount_before_rate: None,
+        discount_percent: None,
+        discount_time_windows: Vec::new(),
+        discount_time_zone: None,
+        free_campaign: false,
+        free_activity_id: None,
         efforts,
         default_effort,
         thinking,
@@ -366,10 +510,21 @@ pub async fn refresh(variant: TraeVariant) -> Result<Vec<ClientModel>, String> {
         }
     }
 
-    let models = parse_detail_params(&parsed);
+    let mut models = parse_detail_params(&parsed);
     if models.is_empty() {
         return Err("上游返回了 0 个可见模型（响应结构可能变了）".to_string());
     }
+    // Capability metadata comes from the IDE endpoint; billing metadata comes
+    // from the web endpoint. Merge by model name so neither source overwrites
+    // the facts owned by the other. Billing failure is explicit but non-fatal.
+    let billing_warning = match fetch_web_billing_catalog(&account.jwt).await {
+        Ok(catalog) => {
+            merge_billing_catalog(&mut models, catalog);
+            None
+        }
+        Err(error) => Some(format!("网页计费字段未合并：{error}")),
+    };
+    set_billing_warning(variant, billing_warning.clone());
     // 落盘失败不影响本次结果：缓存是加速手段。
     let _ = write_cache(variant, &parsed);
     Ok(models)
@@ -430,6 +585,66 @@ fn truncate(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
 
+    /// Regression for #262: the web billing response is a separate source, and
+    /// merging it must populate rates/free status while preserving IDE
+    /// capability fields from `batch_get_detail_param`.
+    #[test]
+    fn billing_catalog_merges_by_model_name_without_losing_capabilities() {
+        let web = serde_json::json!({
+            "data": [
+                {
+                    "name": "deepseek-v4.1-flash",
+                    "features": r#"{
+                        "consumption_rate":{"data":{"rate":0.12}},
+                        "activity_discount":{
+                            "consumption_rate":0.06,
+                            "before_consumption_rate":0.12,
+                            "discount":"50%",
+                            "time_windows":["00:00-08:00","23:00-24:00"],
+                            "time_zone":"Asia/Shanghai"
+                        }
+                    }"#
+                },
+                {
+                    "name": "Kuka-T",
+                    "features": {
+                        "consumption_rate":{"data":{"rate":0.2}},
+                        "activity_free":{"enable":true,"rate":0,"activity_id":"Kuka-T_2026_12"}
+                    }
+                }
+            ]
+        });
+        let billing = billing_catalog_from_response(&web);
+        assert_eq!(billing["deepseek-v4.1-flash"].credits_rate, Some(0.06));
+        assert_eq!(
+            billing["deepseek-v4.1-flash"].discount_before_rate,
+            Some(0.12)
+        );
+        assert_eq!(billing["deepseek-v4.1-flash"].discount_percent, Some(50.0));
+        assert_eq!(
+            billing["deepseek-v4.1-flash"].discount_time_windows,
+            vec!["00:00-08:00", "23:00-24:00"]
+        );
+        assert_eq!(billing["Kuka-T"].credits_rate, Some(0.0));
+        assert!(billing["Kuka-T"].free_campaign);
+
+        let mut capability = parse_detail_params(&fixture());
+        let flash = capability
+            .iter_mut()
+            .find(|model| model.name == "deepseek-v4.1-flash")
+            .expect("fixture has deepseek");
+        flash.efforts = vec!["low".into(), "high".into()];
+        flash.thinking = ThinkingSupport::Supported;
+        merge_billing_catalog(&mut capability, billing);
+        let flash = capability
+            .iter()
+            .find(|model| model.name == "deepseek-v4.1-flash")
+            .expect("merged flash");
+        assert_eq!(flash.credits_rate, Some(0.06));
+        assert_eq!(flash.efforts, vec!["low", "high"]);
+        assert_eq!(flash.thinking, ThinkingSupport::Supported);
+        assert_eq!(flash.context_window, Some(200000));
+    }
     /// issue #173 的真实形状（截取）：可见条目 + 隐藏条目 + 内部功能 + 自定义路由。
     fn fixture() -> Value {
         serde_json::json!({

@@ -214,7 +214,7 @@ function AutoCheckinCard() {
             </SettingsFieldRow>
             <SettingsFieldRow
               label={t("wbSettings.checkin.lazyLabel")}
-              description={t("wbSettings.unit.hours")}
+              description={t("wbSettings.checkin.lazyDesc")}
               htmlFor="ac-lazy"
               operational
             >
@@ -420,7 +420,7 @@ function AutoRotateCard() {
 
             <SettingsFieldRow
               label={t("wbSettings.rotate.intervalLabel")}
-              description={t("wbSettings.unit.minutes")}
+              description={t("wbSettings.rotate.intervalDesc")}
               htmlFor="ar-interval"
               operational
             >
@@ -436,7 +436,7 @@ function AutoRotateCard() {
             </SettingsFieldRow>
             <SettingsFieldRow
               label={t("wbSettings.rotate.cooldownLabel")}
-              description={t("wbSettings.unit.minutes")}
+              description={t("wbSettings.rotate.cooldownDesc")}
               htmlFor="ar-cooldown"
               operational
             >
@@ -452,7 +452,7 @@ function AutoRotateCard() {
             </SettingsFieldRow>
             <SettingsFieldRow
               label={t("wbSettings.rotate.gapLabel")}
-              description={t("wbSettings.unit.hours")}
+              description={t("wbSettings.rotate.gapDesc")}
               htmlFor="ar-gap"
               operational
             >
@@ -468,7 +468,7 @@ function AutoRotateCard() {
             </SettingsFieldRow>
             <SettingsFieldRow
               label={t("wbSettings.rotate.urgencyLabel")}
-              description={t("wbSettings.unit.hours")}
+              description={t("wbSettings.rotate.urgencyDesc")}
               htmlFor="ar-urgency"
               operational
             >
@@ -484,7 +484,7 @@ function AutoRotateCard() {
             </SettingsFieldRow>
             <SettingsFieldRow
               label={t("wbSettings.rotate.guardLabel")}
-              description={t("wbSettings.unit.minutes")}
+              description={t("wbSettings.rotate.guardDesc")}
               htmlFor="ar-guard"
               operational
             >
@@ -1485,7 +1485,7 @@ function ScheduleCard() {
  * ## 这里不放什么
  *
  * 应用框架级设置（语言 / 外观 / 快捷键 / 启动 / 授权 / 更新 / 作用域可见性 / 积分自动
- * 刷新）的唯一入口是顶栏 ⚙「应用设置」抽屉。网关开关 / 监听 / 端口 / 请求日志的唯一
+ * 刷新）的唯一入口是顶栏 ⚙「全局设置」抽屉。网关开关 / 监听 / 端口 / 请求日志的唯一
  * 入口是「网关」工作台。两边此前各有一份副本，同一个开关在三个地方各出现一次 ——
  * 已删除，用户不用再猜「改哪个才生效」。
  *
@@ -1540,9 +1540,11 @@ export default function SettingsPage() {
           此前这里是 `max-w-5xl`(1024px) + `px-4 py-6`，比原型窄 216px、留白也更紧。*/}
       <header className="mb-5 flex items-start gap-4">
         <div className="min-w-0">
-          <h1 className="text-[28px] font-[640] tracking-[-0.02em]">{t("wbSettings.page.title")}</h1>
+          <h1 className="text-[28px] font-[640] tracking-[-0.02em]">
+            {t("settings.page.title", { scope: scopeLabel(t, scope) })}
+          </h1>
           <p className="mt-1.5 text-[12.5px] text-muted-foreground">
-            {t("pageHead.settings", { scope: scopeLabel(t, scope) })}
+            {t("pageHead.settings")}
           </p>
         </div>
         <div className="grow" />

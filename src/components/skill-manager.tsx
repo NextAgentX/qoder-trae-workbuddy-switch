@@ -45,7 +45,7 @@ import { cn } from "@/lib/utils";
  *
  * ## 形态与 `ClientSettingsDialog` 同构
  *
- * **受控 Dialog**（`open` / `onOpenChange`，由顶栏 ⚙「应用设置」抽屉里的入口驱动）：**懒挂载**，
+ * **受控 Dialog**（`open` / `onOpenChange`，由顶栏 ⚙「全局设置」抽屉里的入口驱动）：**懒挂载**，
  * 不开就不取数（清单要读盘 + 解析 frontmatter，常驻挂载会让每次启动都白付一次 IPC）。
  *
  * ## 门禁（PRD §10.4）

@@ -63,7 +63,7 @@ export const en = {
   "topbar.refreshDoneDesc": "{scope}: accounts and status updated",
   "topbar.refreshFailed": "Refresh failed",
   "topbar.theme": "Switch theme",
-  "topbar.appMenu": "App settings",
+  "topbar.appMenu": "Global settings",
 
   // ---- Page-head scope subtitles (redesign §3.2) ----
   // Read-only: the only scope switcher lives in the top bar (region is part of L1 scope).
@@ -73,7 +73,8 @@ export const en = {
   "pageHead.accounts.pending": "{scope} · {n} accounts · {m} need action",
   "pageHead.usage": "{scope} · Token and credit stats in one workbench",
   "pageHead.gateway": "{scope} · Expose the account pool as OpenAI / Anthropic compatible APIs",
-  "pageHead.settings": "{scope} · Grouped by topic instead of one long scroll",
+  "settings.page.title": "{scope} scope settings",
+  "pageHead.settings": "Grouped by topic instead of one long scroll",
   "pageHead.sessions": "{scope} · One session with a copy in each account — who lags, who diverged, sync to whom",
 
   // ---- Platform capability labels (overview "Capabilities" card; from `Capability` in registry) ----

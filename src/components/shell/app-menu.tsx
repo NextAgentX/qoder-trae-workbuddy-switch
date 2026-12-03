@@ -22,11 +22,11 @@ import {
 import { cn } from "@/lib/utils";
 
 /**
- * 顶栏应用级入口（L0）—— ⚙ **应用设置抽屉**。
+ * 顶栏应用级入口（L0）—— ⚙ **全局设置抽屉**。
  *
  * ## 形态由原型决定：抽屉，不是下拉菜单
  *
- * 原型点 `#app-settings-btn` 走的是 `openDrawer(body, "应用设置")`
+ * 原型点 `#app-settings-btn` 走的是 `openDrawer(body, "全局设置")`
  *（`buddy-switch-prototype.html:4455-4461`）—— 右侧抽屉。本组件此前是
  * `DropdownMenu` + 四个 Dialog，同一个入口两套交互；现在收回原型的形态：
  * 齿轮 = 抽屉触发器（唯一真值在 `AppSettingsDrawer`）。

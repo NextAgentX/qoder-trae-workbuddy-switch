@@ -2,6 +2,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::time::Instant;
 
 use buddy_switch_core::modules::{app_prefs, checkin, update};
 use serde_json::Value;
@@ -29,6 +31,21 @@ static CHECKIN_BUSY: AtomicBool = AtomicBool::new(false);
 static TOOLTIP_GENERATION: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "macos")]
 static DOCK_ICON_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static MAIN_WINDOW_RESTORE_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static DOCK_VISIBILITY_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static LAST_DOCK_SHOW_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+#[cfg(target_os = "macos")]
+const DOCK_SHOW_HIDE_GUARD: Duration = Duration::from_millis(1100);
+// AppKit starts a normal app with a visible Dock icon and Regular activation policy.
+#[cfg(target_os = "macos")]
+static DOCK_VISIBLE: AtomicBool = AtomicBool::new(true);
+#[cfg(target_os = "macos")]
+static DOCK_ICON_VISIBLE: AtomicBool = AtomicBool::new(true);
+#[cfg(target_os = "macos")]
+static REGULAR_ACTIVATION_POLICY: AtomicBool = AtomicBool::new(true);
 
 pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     let menu = build_tray_menu(app)?;
@@ -115,6 +132,8 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
             return;
         }
         api.prevent_close();
+        #[cfg(target_os = "macos")]
+        invalidate_pending_window_restore();
         let _ = window.hide();
         apply_dock_visible(window.app_handle(), false);
         emit_main_window_visible(window.app_handle(), false);
@@ -179,12 +198,7 @@ fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
     apply_dock_visible(app, true);
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-    emit_main_window_visible(app, true);
+    show_window_after_activation(app);
 }
 
 #[cfg_attr(
@@ -195,17 +209,52 @@ fn apply_dock_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
     #[cfg(target_os = "macos")]
     {
         use tauri::ActivationPolicy;
+        let previous_intent = DOCK_VISIBLE.swap(visible, Ordering::AcqRel);
+        let generation = if previous_intent != visible {
+            DOCK_VISIBILITY_GENERATION.fetch_add(1, Ordering::AcqRel) + 1
+        } else {
+            DOCK_VISIBILITY_GENERATION.load(Ordering::Acquire)
+        };
+        if previous_intent != visible && !visible {
+            invalidate_pending_dock_restore();
+            invalidate_pending_window_restore();
+        }
+
         let policy = if visible {
             ActivationPolicy::Regular
         } else {
             ActivationPolicy::Accessory
         };
-        let _ = app.set_dock_visibility(visible);
-        let _ = app.set_activation_policy(policy);
-        if visible {
+
+        // Track each accepted system change independently. If one API call fails,
+        // a later request with the same intent retries only the unapplied change.
+        let mut dock_changed = false;
+        if DOCK_ICON_VISIBLE.load(Ordering::Acquire) != visible {
+            if visible {
+                if app.set_dock_visibility(true).is_ok() {
+                    DOCK_ICON_VISIBLE.store(true, Ordering::Release);
+                    *LAST_DOCK_SHOW_AT
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+                    dock_changed = true;
+                }
+            } else if let Some(delay) = dock_hide_delay() {
+                schedule_dock_hide(app, generation, delay);
+            } else if app.set_dock_visibility(false).is_ok() {
+                DOCK_ICON_VISIBLE.store(false, Ordering::Release);
+                dock_changed = true;
+            }
+        }
+        let policy_changed = REGULAR_ACTIVATION_POLICY.load(Ordering::Acquire) != visible
+            && app.set_activation_policy(policy).is_ok();
+        if policy_changed {
+            REGULAR_ACTIVATION_POLICY.store(visible, Ordering::Release);
+        }
+
+        if visible && (dock_changed || policy_changed) {
             restore_macos_dock_icon(app);
-        } else {
-            DOCK_ICON_GENERATION.fetch_add(1, Ordering::AcqRel);
+        } else if !visible {
+            invalidate_pending_dock_restore();
         }
     }
     #[cfg(target_os = "windows")]
@@ -214,6 +263,40 @@ fn apply_dock_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
             let _ = window.set_skip_taskbar(!visible);
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn dock_hide_delay() -> Option<Duration> {
+    let last_show = *LAST_DOCK_SHOW_AT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    last_show.and_then(|last_show| {
+        let remaining = DOCK_SHOW_HIDE_GUARD.saturating_sub(last_show.elapsed());
+        (!remaining.is_zero()).then_some(remaining)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_dock_hide<R: Runtime>(app: &AppHandle<R>, generation: u64, delay: Duration) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        if DOCK_VISIBILITY_GENERATION.load(Ordering::Acquire) != generation
+            || DOCK_VISIBLE.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let app_for_main = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if DOCK_VISIBILITY_GENERATION.load(Ordering::Acquire) == generation
+                && !DOCK_VISIBLE.load(Ordering::Acquire)
+                && DOCK_ICON_VISIBLE.load(Ordering::Acquire)
+                && app_for_main.set_dock_visibility(false).is_ok()
+            {
+                DOCK_ICON_VISIBLE.store(false, Ordering::Release);
+            }
+        });
+    });
 }
 
 /// Re-apply the Dock icon after returning to Regular.
@@ -233,7 +316,7 @@ fn restore_macos_dock_icon<R: Runtime>(app: &AppHandle<R>) {
     apply_macos_app_icon();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
         if DOCK_ICON_GENERATION.load(Ordering::Acquire) != generation {
             return;
         }
@@ -243,6 +326,78 @@ fn restore_macos_dock_icon<R: Runtime>(app: &AppHandle<R>) {
             }
         });
     });
+}
+
+#[cfg(target_os = "macos")]
+fn invalidate_pending_dock_restore() {
+    DOCK_ICON_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(target_os = "macos")]
+fn invalidate_pending_window_restore() {
+    MAIN_WINDOW_RESTORE_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+fn show_window_now<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let show_succeeded = window.show().is_ok();
+        let unminimize_succeeded = window.unminimize().is_ok();
+        let _ = window.set_focus();
+        emit_main_window_visible(
+            app,
+            show_succeeded && unminimize_succeeded && matches!(window.is_visible(), Ok(true)),
+        );
+    } else {
+        emit_main_window_visible(app, false);
+    }
+}
+
+fn show_window_after_activation<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "macos")]
+    {
+        let generation = MAIN_WINDOW_RESTORE_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            if MAIN_WINDOW_RESTORE_GENERATION.load(Ordering::Acquire) != generation
+                || !DOCK_VISIBLE.load(Ordering::Acquire)
+            {
+                return;
+            }
+            let app_for_main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if MAIN_WINDOW_RESTORE_GENERATION.load(Ordering::Acquire) == generation
+                    && DOCK_VISIBLE.load(Ordering::Acquire)
+                {
+                    show_window_now(&app_for_main);
+                }
+            });
+
+            // Stage Manager can defer the first show while the app is changing
+            // activation policy. Retry once if the native window still reports hidden.
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            if MAIN_WINDOW_RESTORE_GENERATION.load(Ordering::Acquire) != generation
+                || !DOCK_VISIBLE.load(Ordering::Acquire)
+            {
+                return;
+            }
+            let app_for_retry = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if MAIN_WINDOW_RESTORE_GENERATION.load(Ordering::Acquire) != generation
+                    || !DOCK_VISIBLE.load(Ordering::Acquire)
+                {
+                    return;
+                }
+                if let Some(window) = app_for_retry.get_webview_window(MAIN_WINDOW_LABEL) {
+                    if !matches!(window.is_visible(), Ok(true)) {
+                        show_window_now(&app_for_retry);
+                    }
+                }
+            });
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    show_window_now(app);
 }
 
 #[cfg(target_os = "macos")]
@@ -315,12 +470,16 @@ fn enter_lightweight<R: Runtime>(app: &AppHandle<R>) {
             return;
         }
     }
+    #[cfg(target_os = "macos")]
+    invalidate_pending_window_restore();
     apply_dock_visible(app, false);
     LIGHTWEIGHT_MODE.store(true, Ordering::Release);
     refresh_tray_menu(app);
 }
 
 fn exit_lightweight<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "macos")]
+    invalidate_pending_window_restore();
     // Regular / dock first so a from_config window is not created while Accessory.
     apply_dock_visible(app, true);
     if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
@@ -347,14 +506,9 @@ fn exit_lightweight<R: Runtime>(app: &AppHandle<R>) {
     }
     // Window exists now: Windows skip_taskbar was a no-op before recreate.
     apply_dock_visible(app, true);
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-    emit_main_window_visible(app, true);
     LIGHTWEIGHT_MODE.store(false, Ordering::Release);
     refresh_tray_menu(app);
+    show_window_after_activation(app);
 }
 
 /// 托盘「会话悬浮窗」：翻转悬浮窗可见性，并重建菜单让勾选态跟随真实状态。

@@ -261,6 +261,46 @@ export function normalizeTraeGatewayLogs(raw: unknown): TraeGatewayLogEntry[] {
 // 别在这里再建第二份，两侧文案会各自漂移。
 
 /**
+ * `get_trae_gateway_models` can carry per-model catalog facts that are not
+ * part of the bare OpenAI model object. Keep the existing id/name contract and
+ * expose known fields only when their types are valid.
+ */
+export function normalizeTraeGatewayModelDetails(
+  raw: unknown,
+): Map<string, { creditsRate: number | null; context: { dev: number | null; max: number | null } | null }> {
+  const out = new Map<string, { creditsRate: number | null; context: { dev: number | null; max: number | null } | null }>();
+  const record = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  if (!Array.isArray(record.data)) return out;
+  for (const item of record.data) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.id !== "string" || !row.id) continue;
+    const creditsRate =
+      typeof row.credits_rate === "number" && Number.isFinite(row.credits_rate)
+        ? row.credits_rate
+        : typeof row.creditsRate === "number" && Number.isFinite(row.creditsRate)
+          ? row.creditsRate
+          : null;
+    const chosen =
+      typeof row.context_length === "number" && Number.isFinite(row.context_length)
+        ? row.context_length
+        : null;
+    const context = {
+      dev:
+        typeof row.context_length_default === "number" && Number.isFinite(row.context_length_default)
+          ? row.context_length_default
+          : chosen,
+      max:
+        typeof row.context_length_max === "number" && Number.isFinite(row.context_length_max)
+          ? row.context_length_max
+          : null,
+    };
+    out.set(row.id, { creditsRate, context });
+  }
+  return out;
+}
+
+/**
  * 归一化 `get_trae_gateway_models` 的返回 → 降级链下拉要的 `{id, name}` 列表。
  *
  * Trae 的 `/v1/models` 只给 `id`（给人看的 `displayName` 在**客户端目录**

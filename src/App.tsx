@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ElementType } from "react";
-import { BrowserRouter, HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
+import { BrowserRouter, HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowUp, Coffee, GitBranch, LayoutDashboard, MessagesSquare, Monitor, PanelLeftClose, PanelLeftOpen, Server, Settings, User } from "lucide-react";
 import { toast } from "sonner";
 
@@ -92,8 +92,8 @@ const ExternalSessionsPage = lazy(() => import("@/pages/ExternalProviderPage").t
 /* P0 收敛清单第 1 项：`Product` 的类型定义**已搬进注册表**，这里改为 import。
    （原来 App.tsx 里有一份局部 `type Product`，两处重复 —— 现在只剩一处。） */
 import { DESTINATION_CAPABILITY, type Destination, DESTINATIONS, destinationOfLegacyPath, hasCapability, platformDescriptor, type Product, platformOfPath } from "@/lib/platforms/registry";
-import { parseScope, type Scope, scopeOf, scopeParts, writeLastScope } from "@/lib/scope";
-import { useScope } from "@/lib/use-scope";
+import { parseScope, readLastScope, type Scope, scopeOf, scopeParts, writeLastScope } from "@/lib/scope";
+import { isScopeUnified, normalizeRegion, useScope } from "@/lib/use-scope";
 import { useTraeVariant } from "@/lib/use-trae-variant";
 import { useCreditAutoRefresh } from "@/lib/use-credit-auto-refresh";
 import { useWorkbuddyStatusRefresh } from "@/lib/use-workbuddy-status-refresh";
@@ -272,6 +272,28 @@ function ScopedDestination() {
   /* `key` 让切换平台/目的地时**重新挂载**：外部平台三家共用同一个 `ExternalProviderPage`，
      不换 key 会保留上一家的账号、余额、网关状态与用量快照（切换后闪一下别家的数据）。 */
   return <Page key={`${scope}:${rawDest}`} />;
+}
+
+/** 根路由启动目标：优先回到仍可见的上次作用域，否则进入首个可见作用域。 */
+function HomeRedirect() {
+  const visibleScopes = useVisibleScopes((state) => state.visibleScopes);
+  const [searchParams] = useSearchParams();
+  const explicitRegion = normalizeRegion(searchParams.get("region"));
+  let rememberedScope: Scope | null = null;
+  if (isScopeUnified()) {
+    try {
+      rememberedScope = readLastScope(window.localStorage);
+    } catch {
+      // localStorage 不可用时按可见作用域的稳定注册顺序启动。
+    }
+  }
+  const initialScope = explicitRegion
+    ? scopeOf("workbuddy", explicitRegion)
+    : rememberedScope && visibleScopes.includes(rememberedScope)
+      ? rememberedScope
+      : visibleScopes[0] ?? "wb-cn";
+
+  return <Navigate to={`/s/${initialScope}/accounts`} replace />;
 }
 
 /**
@@ -970,7 +992,7 @@ function Layout() {
 
   return (
     <div className="flex h-screen min-h-0 flex-col overflow-hidden bg-background">
-      {/* ══ 顶部应用栏（L0/L1）：作用域 + 运行态 + 搜索 + 刷新 + 主题 + 应用设置 ══ */}
+      {/* ══ 顶部应用栏（L0/L1）：作用域 + 运行态 + 搜索 + 刷新 + 主题 + 全局设置 ══ */}
       <TopBar
         scope={scope}
         statuses={statuses}
@@ -1140,6 +1162,8 @@ export default function App() {
     <TooltipProvider delayDuration={250}>
       <Router>
         <Routes>
+          {/* 根路径没有显式作用域：回到可见的上次作用域，避免只显示 Qoder 时落到 WorkBuddy。 */}
+          <Route path="/" element={<HomeRedirect />} />
           <Route element={<Layout />}>
             {/* P2：作用域路由 —— `/s/{scope}/{dest}`（如 `/s/wb-global/accounts`）。
                 ⚠️ 与下面的旧路由**并存**：旧路由不删 ⇒ 旧书签与外部链接继续可达（P2 验收项）。 */}
@@ -1149,7 +1173,6 @@ export default function App() {
                 把聚合塞进去会红；而它本来也不是一个 dest（dest 是单作用域内的页面）。 */}
             <Route path="/aggregate" element={<AggregateAccountsPage />} />
             <Route path="/overview" element={<OverviewPage />} />
-            <Route path="/" element={<AccountsPage />} />
             <Route path="/credit-stats" element={<UsagePage defaultTab="credits" />} />
             <Route path="/token-stats" element={<UsagePage />} />
             <Route path="/api-service" element={<ApiServicePage />} />

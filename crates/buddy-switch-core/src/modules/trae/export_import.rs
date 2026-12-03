@@ -29,6 +29,8 @@ pub struct ImportResult {
     pub imported: usize,
     /// 未导入的数量（缺 jwt / 索引越界）。
     pub skipped: usize,
+    /// 因已有设备绑定而保护本地凭据、未执行覆盖的数量（也计入 `skipped`）。
+    pub protected: usize,
     /// 其中覆盖了同 uid 本地账号的数量。
     pub overwritten: usize,
 }
@@ -106,13 +108,29 @@ enum MergeOutcome {
     Overwritten,
     /// 缺少 jwt，跳过。
     Skipped,
+    /// 账号已绑定设备，导入凭据可能来自不同设备，保留本地账号。
+    Protected,
+}
+
+/// 判断两条记录是否仍携带同一组可续期凭据。
+///
+/// JWT 前缀差异不代表凭据变化；refresh token 则必须逐字一致（去除首尾空白后）。
+fn same_credentials(left: &RawAccount, right: &RawAccount) -> bool {
+    crate::modules::trae::jwt::normalize(&left.jwt)
+        == crate::modules::trae::jwt::normalize(&right.jwt)
+        && left.refresh_token.as_deref().map(str::trim)
+            == right.refresh_token.as_deref().map(str::trim)
 }
 
 /// 纯函数：把一条导入记录合并进账号列表。
 ///
 /// 按 uid 去重：同 uid 覆盖（以导入记录为准）；无法确定 uid 时按追加处理——
 /// Trae 的 uid 可从 JWT 现算，追加后 `entries()` 仍能解析出归属，不会变成孤儿记录。
-fn merge_import_record(accounts: &mut Vec<RawAccount>, item: &Value) -> MergeOutcome {
+fn merge_import_record(
+    accounts: &mut Vec<RawAccount>,
+    item: &Value,
+    device_bindings: &std::collections::HashMap<String, String>,
+) -> MergeOutcome {
     if record_jwt(item).is_none() {
         return MergeOutcome::Skipped;
     }
@@ -128,6 +146,13 @@ fn merge_import_record(accounts: &mut Vec<RawAccount>, item: &Value) -> MergeOut
             .iter_mut()
             .find(|record| account::resolve_user_id(record) == incoming_uid)
         {
+            // 设备绑定属于当前会话。文件不携带可信设备身份；若它要替换已绑定账号的
+            // JWT/refresh token，不能猜这是同一会话续期还是另一台设备的新会话。
+            // 保留本地记录，要求用户通过 OAuth 明确建立新绑定。
+            if device_bindings.contains_key(&incoming_uid) && !same_credentials(existing, &incoming)
+            {
+                return MergeOutcome::Protected;
+            }
             let mut replaced = incoming;
             // 导入记录缺 UserID 时保留本地值：分组、设备映射、积分历史都按 uid 索引，
             // 抹掉这个键会让它们全部断链。
@@ -171,18 +196,39 @@ pub fn merge_import_records(
     text: &str,
     indexes: &[usize],
 ) -> Result<ImportResult, String> {
+    merge_import_records_with_device_bindings(
+        accounts,
+        text,
+        indexes,
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// 合并导入记录，并保护已有设备绑定所对应的凭据。
+///
+/// `device_bindings` 只在持久化导入入口使用；无绑定的账号仍按原有覆盖规则处理。
+pub(crate) fn merge_import_records_with_device_bindings(
+    accounts: &mut Vec<RawAccount>,
+    text: &str,
+    indexes: &[usize],
+    device_bindings: &std::collections::HashMap<String, String>,
+) -> Result<ImportResult, String> {
     let array = parse_accounts_json(text)?;
     let mut result = ImportResult::default();
     for &index in indexes {
         match array.get(index) {
             None => result.skipped += 1,
-            Some(item) => match merge_import_record(accounts, item) {
+            Some(item) => match merge_import_record(accounts, item, device_bindings) {
                 MergeOutcome::Appended => result.imported += 1,
                 MergeOutcome::Overwritten => {
                     result.imported += 1;
                     result.overwritten += 1;
                 }
                 MergeOutcome::Skipped => result.skipped += 1,
+                MergeOutcome::Protected => {
+                    result.skipped += 1;
+                    result.protected += 1;
+                }
             },
         }
     }
@@ -203,19 +249,11 @@ pub fn import_accounts_for(
     text: &str,
     indexes: &[usize],
 ) -> Result<ImportResult, String> {
-    let mut file = account::load_accounts_for(variant);
-    let result = merge_import_records(&mut file.accounts, text, indexes)?;
-    // ★ 必须**整体**回存 `file`，不得字面重建 `AccountsFile { accounts: file.accounts }`。
-    //
-    // 两层理由：
-    // 1. 冗余 —— `merge_import_records` 已**就地**改了 `file.accounts`，重建不改变任何行为；
-    // 2. 危险 —— `save_accounts_for` 序列化的是**整个** `AccountsFile`，所以一旦该结构
-    //    新增第二个容器键，字面重建就会把那个键**静默清空**：用户只是导入一份 JSON，
-    //    另一份数据却没了，且没有任何报错。
-    //    这不是假想风险：同族的 `GroupsFile`（`account.rs`）已经是 `groups` + `membership`
-    //    双键结构，`AccountsFile` 目前单键只是**当前**状态，不是承诺。
-    account::save_accounts_for(variant, &file).map_err(|e| format!("保存账号库失败：{e}"))?;
-    Ok(result)
+    account::mutate_accounts_for(variant, |file| {
+        let bindings = file.device_bindings.clone();
+        merge_import_records_with_device_bindings(&mut file.accounts, text, indexes, &bindings)
+    })
+    .map_err(|e| format!("导入账号库失败：{e}"))
 }
 
 /// 纯函数：从账号列表中挑出 userId 命中的完整记录（含 JWT）。

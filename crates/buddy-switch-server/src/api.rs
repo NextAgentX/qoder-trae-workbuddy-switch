@@ -3890,7 +3890,15 @@ async fn api_refresh_token(Json(body): Json<Value>) -> Response {
     let Some(acc) = account::find_account_for(region, id) else {
         return json_err("账号不存在".to_string(), StatusCode::BAD_REQUEST);
     };
-    json_ok(refresh::refresh_account_token_for(region, acc).await)
+    let fresh = refresh::refresh_account_token_for(region, acc).await;
+    if let Some(error) = fresh
+        .get("refreshStoreError")
+        .or_else(|| fresh.get("refresh_store_error"))
+        .and_then(Value::as_str)
+    {
+        return json_err(error.to_string(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    json_ok(fresh)
 }
 
 // ---------------------------------------------------------------------------

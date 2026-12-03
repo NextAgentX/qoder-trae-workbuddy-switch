@@ -8,8 +8,11 @@
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 
+#[cfg(test)]
+use crate::modules::account::upsert_account_for;
 use crate::modules::account::{
-    build_auth_headers, envelope_refresh_error, load_accounts_for, upsert_account_for,
+    build_auth_headers, envelope_refresh_error, load_accounts_for,
+    update_refresh_result_if_unchanged_for,
 };
 use crate::modules::config::{
     http_request, load_checkin_config, norm_ts, now_ms, RunFlagGuard, WORKBUDDY_API_PREFIX,
@@ -222,6 +225,15 @@ fn freshest_account(region: Region, snapshot: &Value) -> Value {
         .unwrap_or_else(|| snapshot.clone())
 }
 
+fn persist_refresh_result(region: Region, account: &mut Value, expected: &Value, on_disk: &Value) {
+    if let Some(object) = account.as_object_mut() {
+        object.remove("refresh_store_error");
+    }
+    if let Err(error) = update_refresh_result_if_unchanged_for(region, expected, on_disk) {
+        account["refresh_store_error"] = json!(format!("刷新结果未能保存到账号库：{error}"));
+    }
+}
+
 /// 刷新单账号 token（POST `{billing_base}/v2/plugin/auth/token/refresh`），成功则落盘并返回新账号。
 ///
 /// 刷新失败按「暂时性 / 凭据被拒」分流（见 [`apply_refresh_failure`]）：只有后者
@@ -240,13 +252,14 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
 
     // ★ 拿到闸门后重读：等待期间别人可能已经轮换过令牌。
     let mut account = freshest_account(region, &account);
+    let refresh_snapshot = account.clone();
 
     // ★ 先解锁再判空：信封是**对象**，`as_str()` 取不到值。不先解锁就会把
     //   「已加密」当成「缺少 refresh token」——用户照着「去补导入」查也查不出东西
     //   （东西一直都在，只是解不开）。
     //
     //   解锁本身**不落盘**（见 `at_rest::unlock_account_for`）；明文能保住，是因为
-    //   下面每条返回路径都会 `upsert_account_for(region, &account)`，而 `account`
+    //   下面每条返回路径都会尝试将刷新结果更新到现有账号记录，而 `account`
     //   此刻已经是解锁后的值 —— 所以网络刷新失败也不会把解出来的明文丢掉。
     account = try_unlock(region, account);
     let previous_access_token = account
@@ -266,7 +279,8 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
         //   见 `account::envelope_refresh_error`。
         account["needs_relogin_reason"] = json!(envelope_refresh_error(&account)
             .unwrap_or_else(|| "缺少 refresh token，无法刷新，需重新登录".to_string()));
-        let _ = upsert_account_for(region, &account);
+        let on_disk = account.clone();
+        persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
         return account;
     }
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
@@ -354,7 +368,7 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
                 .unwrap()
                 .remove("refresh_transient_error");
         }
-        let _ = upsert_account_for(region, &on_disk);
+        persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
         return account;
     }
 
@@ -367,7 +381,8 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
     let Some(new_at) = new_at else {
         account["needs_relogin"] = json!(true);
         account["needs_relogin_reason"] = json!("刷新响应缺少 accessToken");
-        let _ = upsert_account_for(region, &account);
+        let on_disk = account.clone();
+        persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
         return account;
     };
 
@@ -414,11 +429,12 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
     map.remove("needs_relogin_reason");
     // 成功时顺手清掉返回值上的临时字段，防止调用方复用返回值落盘时残留。
     map.remove("refresh_transient_error");
-    let _ = upsert_account_for(region, &account);
+    let on_disk = account.clone();
+    persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
     // Windows 不执行 apiKeyHelper；当前 CLI 账号刷新后同步 settings env。
     // 同步失败不阻断 WorkBuddy 保活；状态接口会根据 settings 与账号库是否
     // 一致显示“待同步”，避免把认证配置错误混入账号数据。
-    if cfg!(windows) {
+    if cfg!(windows) && account.get("refresh_store_error").is_none() {
         let _ = crate::modules::codebuddy_cli::sync_windows_env_for_account(
             &account,
             previous_access_token.as_deref(),
@@ -488,6 +504,7 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
             continue;
         }
         // 同 `refresh_account_token_for`：先解锁，再判「有没有 refresh token」。
+        let stored_snapshot = acc.clone();
         acc = try_unlock(region, acc);
         if acc
             .get("refresh_token")
@@ -513,11 +530,22 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
             if !already_flagged {
                 acc["needs_relogin"] = json!(true);
                 acc["needs_relogin_reason"] = json!(reason.clone());
-                let _ = upsert_account_for(region, &acc);
+                if let Err(error) =
+                    update_refresh_result_if_unchanged_for(region, &stored_snapshot, &acc)
+                {
+                    acc["refresh_store_error"] =
+                        json!(format!("刷新状态未能保存到账号库：{error}"));
+                }
             }
+            let store_error = acc
+                .get("refresh_store_error")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             results.push(json!({
                 "email": crate::modules::account::account_display_name(&acc),
-                "status": if already_flagged {
+                "status": if store_error.is_some() {
+                    "storage_error"
+                } else if already_flagged {
                     "skipped"
                 } else if envelope.is_some() {
                     "envelope_rt"
@@ -526,7 +554,7 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
                 },
                 // 带上原因：排程日志里只看到 `envelope_rt` 是没法排障的，
                 // 且这条与上面 `failed` 分支的字段形状保持一致。
-                "error": reason,
+                "error": store_error.unwrap_or(reason),
             }));
             continue;
         }
@@ -538,10 +566,16 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
             .and_then(|v| v.as_str())
             .map(str::to_string);
         let failed = fresh.get("needs_relogin").and_then(|v| v.as_bool()) == Some(true);
+        let store_error = fresh
+            .get("refresh_store_error")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         results.push(json!({
             "email": crate::modules::account::account_display_name(&fresh),
-            "status": refresh_result_status(&fresh),
-            "error": if let Some(reason) = transient {
+            "status": if store_error.is_some() { "storage_error" } else { refresh_result_status(&fresh) },
+            "error": if let Some(reason) = store_error {
+                Some(reason)
+            } else if let Some(reason) = transient {
                 Some(reason)
             } else if failed {
                 fresh.get("needs_relogin_reason").and_then(|v| v.as_str()).map(|s| s.to_string())

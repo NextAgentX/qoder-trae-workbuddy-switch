@@ -480,6 +480,16 @@ pub async fn run_activity_cycle_for(region: Region) -> Value {
         first = false;
 
         let acc = ensure_fresh_token_for(region, account.clone(), &checkin_cfg).await;
+        if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
+            items.push(json!({
+                "email": account_display_name(&acc),
+                "reported": 0,
+                "streakDays": Value::Null,
+                "status": "storage_error",
+                "error": error,
+            }));
+            continue;
+        }
         let uid = acc
             .get("uid")
             .and_then(Value::as_str)

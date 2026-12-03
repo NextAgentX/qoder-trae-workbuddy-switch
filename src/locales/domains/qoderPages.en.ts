@@ -320,7 +320,6 @@ export const en = {
   "qoder.page.overview.pending.action": "Go to accounts",
 
   // ---- Settings ----
-  "qoder.page.settings.title": "Settings",
   // ---- Settings · Network (per-pack outbound proxy, issue #111) ----
   "qoder.page.settings.proxy.group": "Per-pack outbound proxy",
   "qoder.page.settings.proxy.cn": "China proxy",

@@ -442,7 +442,33 @@ export function TraeModelList({
             }}
             creditsColumn={{
               header: t("shared.gateway.models.colCredits"),
-              render: (row) => <CreditsCell rate={ability.get(row.id)?.creditsRate ?? null} />,
+              render: (row) => {
+                const model = ability.get(row.id);
+                const discount =
+                  model?.discountPercent && model.discountPercent > 0
+                    ? t("shared.gateway.models.creditsDiscount", {
+                        percent: model.discountPercent,
+                      })
+                    : model?.discountRate != null
+                      ? t("shared.gateway.models.creditsPromotion")
+                      : null;
+                const free =
+                  model?.freeCampaign === true ||
+                  (model?.creditsRate === 0 && model?.discountRate === 0);
+                return (
+                  <CreditsCell
+                    rate={model?.creditsRate ?? active?.gatewayCredits?.get(row.id) ?? null}
+                    free={free}
+                    extra={
+                      discount && !free ? (
+                        <span className="rounded bg-warning/15 px-1 py-0.5 text-warning">
+                          {discount}
+                        </span>
+                      ) : null
+                    }
+                  />
+                );
+              },
             }}
           />
           {/* 计数 = available && !disabled，与出口 ① 同源。

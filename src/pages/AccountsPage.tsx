@@ -658,7 +658,7 @@ function RegionPanel({ region }: { region: Region }) {
    *
    * 连续删多个时每条 toast 各自独立（`showUndoToast` 内部**不传固定 id**）。
    */
-  function offerUndo(keys: readonly string[], description?: string) {
+  function offerUndo(keys: readonly string[], description?: string, suppressedUids: readonly string[] = []) {
     showUndoToast({
       title: keys.length === 1 ? t("undo.deletedTitle") : t("undo.batchTitle", { n: keys.length }),
       description,
@@ -674,6 +674,8 @@ function RegionPanel({ region }: { region: Region }) {
             if (!firstError) firstError = e;
           }
         }
+        for (const uid of suppressedUids) autoImportSuppressedUids.current.delete(uid);
+        autoImportTriedUids.current.clear();
         await reconcileAccounts(region);
         if (firstError) throw firstError;
       },
@@ -693,6 +695,7 @@ function RegionPanel({ region }: { region: Region }) {
       for (const a of targets) {
         try {
           await deleteAccountStore(a.id, region);
+          if (a.uid) autoImportSuppressedUids.current.add(a.uid);
           deleted.push(a);
         } catch {
           failed += 1;
@@ -704,6 +707,7 @@ function RegionPanel({ region }: { region: Region }) {
         offerUndo(
           deleted.map((a) => a.id),
           deleted.length === 1 ? accountUndoLabel(deleted[0]) : undefined,
+          deleted.map((a) => a.uid).filter((uid): uid is string => Boolean(uid)),
         );
       }
     } finally {
@@ -836,12 +840,22 @@ function RegionPanel({ region }: { region: Region }) {
    * 导入失败则 uid 已入账，同样不会变成重试循环。
    */
   const autoImportTriedUids = useRef<Set<string>>(new Set());
+  /**
+   * Deleted WorkBuddy accounts whose local client still has the live session.
+   *
+   * A plain soft delete is not enough: the mount-time auto import below sees that
+   * same session and adds it back. Remember the suppressed UID for this app
+   * session so refresh / navigation cannot immediately undo the deletion. An
+   * explicit import, or an Undo, clears the tombstone and remains authoritative.
+   */
+  const autoImportSuppressedUids = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (loading) return;
     const current = status?.current;
     if (!current) return;
     const uid = current.uid;
     if (!uid) return;
+    if (autoImportSuppressedUids.current.has(uid)) return;
     /* ★ 两种触发情形（issue #246 第 4 条）：
      *
      * ① 客户端登录的账号**还不在账号库**里 —— 原逻辑，没有它就等于没同步；
@@ -1073,8 +1087,10 @@ function RegionPanel({ region }: { region: Region }) {
     setDeleteTarget(null);
     try {
       await deleteAccountStore(a.id, region);
+      // Keep the still-logged-in client session from auto-importing this row again.
+      if (a.uid) autoImportSuppressedUids.current.add(a.uid);
       // 软删除成功 ⇒ 弹「已删除 · 撤销」（撤销走 account_restore，与回收站同一命令）。
-      offerUndo([a.id], accountUndoLabel(a));
+      offerUndo([a.id], accountUndoLabel(a), a.uid ? [a.uid] : []);
     } catch (e) {
       toast.error(t("wbAccounts.toast.deleteFail"), { description: api.asError(e) });
     }

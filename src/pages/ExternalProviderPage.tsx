@@ -255,10 +255,11 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   const totalBalance = accounts.reduce((sum, account) => sum + (account.remaining ?? 0), 0);
   const hasBalance = accounts.some((account) => account.remaining != null);
   const accountShortcut = <Button size="sm" variant="outline" onClick={() => navigate(`/s/${scope}/accounts`)}>{t("nav.accounts")}</Button>;
-  const pageTitle = destination === "accounts" ? t("nav.accounts")
-    : destination === "usage" ? t("nav.usage")
-      : destination === "gateway" ? t("nav.apiService")
-        : destination === "settings" ? t("nav.settings") : t("nav.overview");
+  const pageTitle = destination === "settings"
+    ? t("settings.page.title", { scope: scopeLabel(t, scope) })
+    : destination === "accounts" ? t("nav.accounts")
+      : destination === "usage" ? t("nav.usage")
+        : destination === "gateway" ? t("nav.apiService") : t("nav.overview");
 
   const header = (
     <header className="mb-5 flex items-start gap-4">
@@ -269,7 +270,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
             : destination === "accounts" ? t("pageHead.accounts", { scope: scopeLabel(t, scope), n: accounts.length })
               : destination === "usage" ? t("externalPlatforms.pageHead.usage", { scope: scopeLabel(t, scope), provider: productName })
                 : destination === "gateway" ? t("pageHead.gateway", { scope: scopeLabel(t, scope) })
-                  : t("pageHead.settings", { scope: scopeLabel(t, scope) })}
+                  : t("pageHead.settings")}
         </p>
       </div>
       <div className="grow" />

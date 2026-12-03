@@ -426,17 +426,66 @@ pub async fn responses_for_region(
                     relay::record_ledger(&state, &uid, &model, credit, tokens, key.as_deref())
                         .await;
                 }
-                let object = to_response_object(&accumulator, &model, &responses_custom);
-                if let (Some(response_id), Some(output)) = (
-                    object.get("id").and_then(serde_json::Value::as_str),
-                    object.get("output").and_then(serde_json::Value::as_array),
+                let mut object = to_response_object(&accumulator, &model, &responses_custom);
+                let Some(response_id) = object.get("id").and_then(serde_json::Value::as_str) else {
+                    return openai_error(crate::error::GatewayError::Internal(
+                        "Responses 上游响应缺少 ID，无法保存续接状态".into(),
+                    ));
+                };
+                let Some(output) = object.get("output").and_then(serde_json::Value::as_array)
+                else {
+                    return openai_error(crate::error::GatewayError::Internal(
+                        "Responses 上游响应缺少 output，无法保存续接状态".into(),
+                    ));
+                };
+                if let Err(message) = crate::protocol::responses::remember_response_state(
+                    &response_scope,
+                    response_id,
+                    &response_transcript,
+                    output,
                 ) {
-                    crate::protocol::responses::remember_response_state(
-                        &response_scope,
-                        response_id,
-                        &response_transcript,
-                        output,
+                    // No `response.completed` has been sent yet, so retain the
+                    // generated body (rather than converting it into an error)
+                    // and attach a machine-readable continuation warning. Log
+                    // the same warning under status 200, because generation and
+                    // billing succeeded; only the cache write failed.
+                    let warning = message.clone();
+                    if let Some(object) = object.as_object_mut() {
+                        object.insert(
+                            "x_buddy_switch_continuation_warning".to_string(),
+                            serde_json::Value::String(warning.clone()),
+                        );
+                    }
+                    state.log.record(
+                        RequestMeta {
+                            endpoint: "/v1/responses",
+                            key_id: key.as_deref().map(|actor| actor.key_id.clone()),
+                            key_scope: key.as_deref().map(|actor| actor.scope),
+                            method: "POST",
+                            region,
+                            account,
+                            account_uid: uid,
+                            model,
+                            status: 200,
+                            latency_ms: header_at_ms,
+                            total_ms: started.elapsed().as_millis() as i64,
+                            prompt_tokens: accumulator.prompt_tokens.unwrap_or(0),
+                            completion_tokens: accumulator.completion_tokens.unwrap_or(0),
+                            cached_tokens: accumulator
+                                .raw_usage
+                                .as_ref()
+                                .and_then(crate::protocol::usage_tap::cached_tokens_from_usage),
+                            credit: accumulator.credit.unwrap_or(0.0),
+                            stream: false,
+                            error: Some(format!(
+                                "Responses continuation state was not saved: {warning}"
+                            )),
+                            attempts: log_attempts,
+                            selection_reason,
+                        }
+                        .to_value(),
                     );
+                    return json_response(StatusCode::OK, object);
                 }
                 state.log.record(
                     RequestMeta {

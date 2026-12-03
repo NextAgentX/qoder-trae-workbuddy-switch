@@ -363,6 +363,17 @@ pub async fn depart_travel_for_account(account: &Value) -> Value {
     let acc = ensure_fresh_token(account.clone(), &cfg).await;
     let uid = acc.get("uid").and_then(Value::as_str).map(String::from);
     let uid_ref = uid.as_deref();
+    if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
+        return depart_result(
+            &acc,
+            uid_ref,
+            false,
+            false,
+            Some("refresh_store_error"),
+            None,
+            error,
+        );
+    }
 
     let config = fetch_travel_config(&acc).await;
     if config.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -663,6 +674,12 @@ async fn claim_travel_for_account(account: &Value, prior: &Value) -> Value {
     let mut result = prior.clone();
     let cfg = load_checkin_config();
     let acc = ensure_fresh_token(account.clone(), &cfg).await;
+    if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
+        result["ok"] = json!(false);
+        result["skip"] = json!("refresh_store_error");
+        result["message"] = json!(error);
+        return result;
+    }
 
     let status = fetch_travel_status(&acc).await;
     if status.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -744,6 +761,17 @@ async fn sync_account_for_dispatch(account: &Value, prior: Option<&Value>) -> Va
     let acc = ensure_fresh_token(account.clone(), &cfg).await;
     let uid = acc.get("uid").and_then(Value::as_str).map(String::from);
     let uid_ref = uid.as_deref();
+    if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
+        return depart_result(
+            &acc,
+            uid_ref,
+            false,
+            false,
+            Some("refresh_store_error"),
+            None,
+            error,
+        );
+    }
 
     let status = fetch_travel_status(&acc).await;
     if status.get("ok").and_then(Value::as_bool) != Some(true) {

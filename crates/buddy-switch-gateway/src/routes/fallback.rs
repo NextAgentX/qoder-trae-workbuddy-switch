@@ -39,6 +39,14 @@ use crate::disabled_models::DisabledModels;
 use crate::model_fallback::{self, Trigger};
 use crate::routes::relay::{apply_fallback_headers, FallbackInfo};
 
+#[derive(Clone, Copy)]
+struct SuppressFallback;
+
+/// Mark a locally generated response that must not trigger another paid upstream attempt.
+pub fn suppress_fallback(response: &mut Response) {
+    response.extensions_mut().insert(SuppressFallback);
+}
+
 /// 一次请求的降级 hop 序列。
 pub struct FallbackLoop {
     scope: Scope,
@@ -167,6 +175,9 @@ impl FallbackLoop {
     /// 1. 状态码能映射到一个触发条件（5xx ⇒ 服务端故障，429 ⇒ 限流）；
     /// 2. 该触发条件在**用户配的白名单**里。
     pub fn can_fallback(&self, response: &Response) -> Option<Trigger> {
+        if response.extensions().get::<SuppressFallback>().is_some() {
+            return None;
+        }
         let trigger = trigger_of_status(response.status())?;
         self.triggers.contains(&trigger).then_some(trigger)
     }

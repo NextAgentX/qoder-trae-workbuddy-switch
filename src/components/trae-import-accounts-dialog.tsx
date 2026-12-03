@@ -22,7 +22,7 @@ interface Props {
   /** 导入到哪个产品线的账号库（两条线的账号库分家）。 */
   variant: TraeVariantId;
   /** 导入完成后回调（参数为导入结果计数）。 */
-  onImported?: (result: { imported: number; skipped: number; overwritten: number }) => void;
+  onImported?: (result: { imported: number; skipped: number; protected: number; overwritten: number }) => void;
 }
 
 /** 导入预览账号展示名（脱敏展示：名字 / UID）。 */

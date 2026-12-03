@@ -134,44 +134,10 @@ pub fn merge_legacy_cn_into_region() -> Result<MergeReport, String> {
             )
         })?;
 
-    // 目标库原本是否存在 —— 决定"要不要备份"的一半条件。
-    let target_existed = std::fs::read_to_string(&target_accounts_path).is_ok();
-    let mut target: AccountsFile = account::load_accounts_for(TraeVariant::TraeWork);
-
     let mut report = MergeReport {
         legacy_accounts: legacy.accounts.len(),
         ..Default::default()
     };
-
-    // ---- 账号：只增不改 ----
-    for record in &legacy.accounts {
-        let uid = account::resolve_user_id(record);
-        let already = !uid.is_empty()
-            && target
-                .accounts
-                .iter()
-                .any(|existing| account::resolve_user_id(existing) == uid);
-        if already {
-            report.accounts_kept += 1;
-            continue;
-        }
-        target.accounts.push(record.clone());
-        report.accounts_added += 1;
-    }
-
-    // ---- 设备绑定：并集，目标优先 ----
-    // 绑定是**本机绑定**：同一个 uid 在两条产品线上各有一份，语义上"这个账号在这条
-    // 线上用的设备"。并进区域库时目标已有值就保留目标值（目标＝国内 TraeWork，
-    // 是用户实际在用的那条线）。
-    for (uid, device_id) in &legacy.device_bindings {
-        if target.device_bindings.contains_key(uid) {
-            continue;
-        }
-        target
-            .device_bindings
-            .insert(uid.clone(), device_id.clone());
-        report.bindings_added += 1;
-    }
 
     // ---- 分组与成员关系：按名字去重，保留目标的 id ----
     let legacy_groups: GroupsFile = std::fs::read_to_string(&legacy_groups_path)
@@ -225,22 +191,62 @@ pub fn merge_legacy_cn_into_region() -> Result<MergeReport, String> {
         report.membership_added += 1;
     }
 
+    let group_changes = report.groups_added > 0 || report.membership_added > 0;
+    let group_report = report;
+
+    // 账号并集合并和回写在同一把跨进程锁内完成，避免先读快照再写整本库时
+    // 覆盖迁移期间新增的账号或更新后的认证凭据。
+    report = account::mutate_accounts_for_region(TraeRegion::Cn, |target| {
+        let before = target.clone();
+
+        // ---- 账号：只增不改 ----
+        let mut merged = group_report.clone();
+        for record in &legacy.accounts {
+            let uid = account::resolve_user_id(record);
+            let already = !uid.is_empty()
+                && target
+                    .accounts
+                    .iter()
+                    .any(|existing| account::resolve_user_id(existing) == uid);
+            if already {
+                merged.accounts_kept += 1;
+                continue;
+            }
+            target.accounts.push(record.clone());
+            merged.accounts_added += 1;
+        }
+
+        // ---- 设备绑定：并集，目标优先 ----
+        // 绑定是**本机绑定**：同一个 uid 在两条产品线上各有一份，语义上"这个账号在这条
+        // 线上用的设备"。并进区域库时目标已有值就保留目标值（目标＝国内 TraeWork，
+        // 是用户实际在用的那条线）。
+        for (uid, device_id) in &legacy.device_bindings {
+            if target.device_bindings.contains_key(uid) {
+                continue;
+            }
+            target
+                .device_bindings
+                .insert(uid.clone(), device_id.clone());
+            merged.bindings_added += 1;
+        }
+
+        let accounts_changed = target != &before;
+        let target_existed = std::fs::read_to_string(&target_accounts_path).is_ok();
+        if target_existed && (accounts_changed || group_changes) {
+            match write_backup(&target_accounts_path, &target_groups_path) {
+                Ok(path) => merged.backup = Some(path),
+                Err(_) => merged.backup_failed = true,
+            }
+        }
+
+        Ok(merged)
+    })
+    .map_err(|e| format!("写入 CN 账号库失败：{e}"))?;
+
     if report.is_noop() {
         return Ok(report);
     }
 
-    // ---- 备份（仅当目标原本存在且确实要改写）----
-    if target_existed {
-        match write_backup(&target_accounts_path, &target_groups_path) {
-            Ok(path) => report.backup = Some(path),
-            Err(_) => report.backup_failed = true,
-        }
-    }
-
-    // 写回走**区域版**接口：它内部用 `paths::accounts_file_for_region(Cn)`，
-    // 与迁移的读取目标同源，避免这里再拼一次路径（拼错会写进另一本库）。
-    account::save_accounts_for_region(TraeRegion::Cn, &target)
-        .map_err(|e| format!("写入 CN 账号库失败：{e}"))?;
     if report.groups_added > 0 || report.membership_added > 0 {
         account::save_groups_for(TraeVariant::TraeWork, &target_groups)
             .map_err(|e| format!("写入 CN 分组文件失败：{e}"))?;

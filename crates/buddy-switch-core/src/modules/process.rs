@@ -1742,30 +1742,55 @@ pub fn close_workbuddy(timeout_secs: i64) -> Result<(), String> {
 
 /// 按 region 关闭 WorkBuddy。
 pub fn close_workbuddy_for(region: Region, timeout_secs: i64) -> Result<(), String> {
+    close_workbuddy_for_with_reason(region, timeout_secs, "direct-call")
+}
+
+/// 带调用来源审计地关闭 WorkBuddy，便于区分主动切换与意外关闭（issue #197）。
+pub(crate) fn close_workbuddy_for_with_reason(
+    region: Region,
+    timeout_secs: i64,
+    source: &'static str,
+) -> Result<(), String> {
+    crate::modules::runtime_log::info(
+        "process",
+        format!(
+            "WorkBuddy 关闭请求：source={source} region={} timeout={timeout_secs}s",
+            region.as_str()
+        ),
+    );
+
     #[cfg(target_os = "windows")]
-    {
-        close_workbuddy_windows_for(region, timeout_secs)
-    }
+    let result = close_workbuddy_windows_for(region, timeout_secs);
     #[cfg(target_os = "macos")]
-    {
-        close_workbuddy_macos_for(region, timeout_secs)
-    }
+    let result = close_workbuddy_macos_for(region, timeout_secs);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = region;
+    let result = {
         if !is_workbuddy_running_for(region) {
-            return Ok(());
+            Ok(())
+        } else {
+            let _ = run_cmd_timeout("pkill", &["-15", "-f", "workbuddy"], 10);
+            if wait_process_gone_for(region, (timeout_secs.min(5)) as f64) {
+                Ok(())
+            } else {
+                let _ = run_cmd_timeout("pkill", &["-9", "-f", "workbuddy"], 10);
+                if wait_process_gone_for(region, timeout_secs as f64) {
+                    Ok(())
+                } else {
+                    Err("WorkBuddy 进程无法关闭，请手动结束 workbuddy 进程".to_string())
+                }
+            }
         }
-        let _ = run_cmd_timeout("pkill", &["-15", "-f", "workbuddy"], 10);
-        if wait_process_gone_for(region, (timeout_secs.min(5)) as f64) {
-            return Ok(());
-        }
-        let _ = run_cmd_timeout("pkill", &["-9", "-f", "workbuddy"], 10);
-        if wait_process_gone_for(region, timeout_secs as f64) {
-            return Ok(());
-        }
-        return Err("WorkBuddy 进程无法关闭，请手动结束 workbuddy 进程".to_string());
-    }
+    };
+
+    crate::modules::runtime_log::info(
+        "process",
+        format!(
+            "WorkBuddy 关闭结果：source={source} region={} result={}",
+            region.as_str(),
+            if result.is_ok() { "ok" } else { "error" }
+        ),
+    );
+    result
 }
 
 /// 先对目标 PID `taskkill /PID /T`（无 /F），超时再 `/F`；按 PID 等待，不按名称子串。

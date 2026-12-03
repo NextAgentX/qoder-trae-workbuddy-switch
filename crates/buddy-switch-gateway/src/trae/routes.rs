@@ -957,21 +957,44 @@ pub async fn responses_for_variant(
                     // Responses 形状实现（两条上游共用 `to_response_object_from`）。
                     let accumulator =
                         crate::protocol::openai::CompletionAccumulator::from_response(&payload);
-                    let object = crate::protocol::responses::to_response_object(
+                    let mut object = crate::protocol::responses::to_response_object(
                         &accumulator,
                         &hop_model,
                         responses_custom.as_ref(),
                     );
-                    if let (Some(response_id), Some(output)) = (
-                        object.get("id").and_then(Value::as_str),
-                        object.get("output").and_then(Value::as_array),
-                    ) {
-                        crate::protocol::responses::remember_response_state(
-                            &response_state_scope,
-                            response_id,
-                            &response_transcript,
-                            output,
+                    let Some(response_id) = object.get("id").and_then(Value::as_str) else {
+                        let mut response = openai_error(
+                            StatusCode::BAD_GATEWAY,
+                            "response_state_unavailable",
+                            "Responses 上游响应缺少 ID，无法保存续接状态",
                         );
+                        crate::routes::fallback::suppress_fallback(&mut response);
+                        return response;
+                    };
+                    let Some(output) = object.get("output").and_then(Value::as_array) else {
+                        let mut response = openai_error(
+                            StatusCode::BAD_GATEWAY,
+                            "response_state_unavailable",
+                            "Responses 上游响应缺少 output，无法保存续接状态",
+                        );
+                        crate::routes::fallback::suppress_fallback(&mut response);
+                        return response;
+                    };
+                    if let Err(message) = crate::protocol::responses::remember_response_state(
+                        &response_state_scope,
+                        response_id,
+                        &response_transcript,
+                        output,
+                    ) {
+                        // Generation succeeded; only continuation persistence
+                        // failed. Preserve the model output and surface the
+                        // lost continuation in an additive warning field.
+                        if let Some(record) = object.as_object_mut() {
+                            record.insert(
+                                "x_buddy_switch_continuation_warning".to_string(),
+                                Value::String(message),
+                            );
+                        }
                     }
                     json_response(StatusCode::OK, object)
                 }

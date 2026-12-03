@@ -61,7 +61,7 @@ export const zh = {
   "topbar.refreshDoneDesc": "{scope} 的账号与状态已更新",
   "topbar.refreshFailed": "刷新失败",
   "topbar.theme": "切换主题",
-  "topbar.appMenu": "应用设置",
+  "topbar.appMenu": "全局设置",
 
   // ---- 页头作用域副标题（redesign §3.2：页头统一「作用域 · 说明」+ 右侧 scope-chip）----
   // ⚠️ 只读展示：切作用域的唯一入口在顶栏，页内不放区域切换器（区域已并入 L1 作用域）。
@@ -71,7 +71,8 @@ export const zh = {
   "pageHead.accounts.pending": "{scope} · {n} 个账号 · {m} 个需处理",
   "pageHead.usage": "{scope} · Token 与积分统计合并到一个工作台",
   "pageHead.gateway": "{scope} · 把账号池暴露为 OpenAI / Anthropic 兼容接口",
-  "pageHead.settings": "{scope} · 按主题分区，不再是一屏长滚动",
+  "settings.page.title": "{scope}作用域设置",
+  "pageHead.settings": "按主题分区，不再是一屏长滚动",
   "pageHead.sessions": "{scope} · 同一份会话在各账号里的副本 —— 谁落后、谁分叉、同步给谁",
 
   // ---- 平台能力标签（概览「能力」卡；取值来自注册表 `Capability`）----
@@ -126,7 +127,7 @@ export const zh = {
   "undo.undone": "已恢复",
   "undo.failedTitle": "撤销失败",
 
-  // ---- 应用级设置（设置页「通用」分区 + 顶栏 ⚙「应用设置」抽屉，同一份实现两种外壳）----
+  // ---- 应用级设置（设置页「通用」分区 + 顶栏 ⚙「全局设置」抽屉，同一份实现两种外壳）----
   "appSettings.drawer.more": "更多入口",
 
   "appSettings.appearance.title": "外观",

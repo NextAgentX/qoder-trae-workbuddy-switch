@@ -295,6 +295,19 @@ pub fn models_response_for(
                 continue;
             };
             crate::trae::effort::annotate_model_entry(entry, &id, &list);
+            // Keep the existing OpenAI-compatible fields additive: clients ignore
+            // the underscore alias, while the management UI reads `credits_rate`
+            // from the exact source model rather than inferring it from context.
+            let source = list
+                .groups
+                .iter()
+                .flat_map(|group| group.models.iter())
+                .find(|model| model.name == id);
+            if let Some(rate) = source.and_then(|model| model.credits_rate) {
+                if let Some(record) = entry.as_object_mut() {
+                    record.insert("credits_rate".to_string(), serde_json::json!(rate));
+                }
+            }
         }
     }
     response
@@ -615,15 +628,7 @@ pub fn prepare_llm_chat_body(
     };
 
     normalize_messages(object);
-    // Derive session IDs from the incoming conversation prefix before history trimming.
-    // Trimming may remove the first user turn and otherwise change the IDs on later turns.
     let identity_source = conversation_identity_source(object);
-    if let Some(messages) = object.get("messages").cloned() {
-        object.insert(
-            "messages".into(),
-            crate::protocol::responses::trim_chat_messages(&messages),
-        );
-    }
     normalize_tool_choice(object);
     normalize_tools(object);
 
@@ -1736,6 +1741,14 @@ mod tests {
             // issue #65 的能力字段：网关对外清单暂不声明它们（管理面直接读客户端清单），
             // 这里只需给夹具一个合法值。
             credits_rate: None,
+            discount_rate: None,
+            discount_before_rate: None,
+            discount_percent: None,
+            discount_time_windows: Vec::new(),
+            discount_time_zone: None,
+            free_campaign: false,
+            free_activity_id: None,
+
             efforts: Vec::new(),
             default_effort: None,
             thinking: buddy_switch_core::modules::trae::model_list::ThinkingSupport::Unknown,

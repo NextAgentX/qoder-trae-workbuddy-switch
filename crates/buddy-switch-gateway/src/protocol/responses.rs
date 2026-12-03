@@ -333,8 +333,7 @@ pub fn to_upstream_request(body: &Value) -> Value {
         }
     }
     if let Some(input) = body.get("input") {
-        let trimmed = trim_input_history(input);
-        input_to_messages(&trimmed, &mut messages);
+        input_to_messages(input, &mut messages);
     }
     out.insert("messages".to_string(), Value::Array(messages));
 
@@ -410,222 +409,17 @@ pub fn to_upstream_request(body: &Value) -> Value {
     Value::Object(out)
 }
 
-/// 上游模型窗口普遍 ≥ 200k tokens；原 256 KiB 仅折合约 50k~60k tokens，
-/// 现代编程 Agent（尤其是多步骤工具调用、长历史）极易在数轮内触发裁剪导致上下文丢失。
-/// 默认上限提升至 1.5 MiB（≈380k tokens），同时支持通过环境变量覆盖。
-pub const DEFAULT_MAX_INPUT_HISTORY_BYTES: usize = 1536 * 1024;
-
-/// 环境变量覆盖：设为正整数自定义字节上限；设为 0 表示完全禁用裁剪（全量透传）。
-pub const MAX_INPUT_HISTORY_BYTES_ENV: &str = "BUDDY_SWITCH_MAX_INPUT_BYTES";
-
-/// 解析输入历史预算（字节数）：
-/// - 未设置或空字符串：回退默认 1.5 MiB (`DEFAULT_MAX_INPUT_HISTORY_BYTES`)；
-/// - 设为 `0`：禁用裁剪，返回 `None`；
-/// - 设为合法的正整数：返回指定的字节上限；
-/// - 设为非法值：打印警告并回退默认值。
-pub(crate) fn max_input_history_bytes() -> Option<usize> {
-    match std::env::var(MAX_INPUT_HISTORY_BYTES_ENV) {
-        Ok(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Some(DEFAULT_MAX_INPUT_HISTORY_BYTES);
-            }
-            match trimmed.parse::<usize>() {
-                Ok(0) => None,
-                Ok(bytes) => Some(bytes),
-                Err(err) => {
-                    eprintln!(
-                        "[gateway] 环境变量 {MAX_INPUT_HISTORY_BYTES_ENV}={trimmed:?} 无效（{err}），回退默认 {DEFAULT_MAX_INPUT_HISTORY_BYTES} 字节"
-                    );
-                    Some(DEFAULT_MAX_INPUT_HISTORY_BYTES)
-                }
-            }
-        }
-        Err(_) => Some(DEFAULT_MAX_INPUT_HISTORY_BYTES),
-    }
-}
-
-/// Split an oversized turn into removable units. A batch of parallel function
-/// calls stays with all of its matching outputs, so trimming cannot leave a
-/// dangling call/result pair in the transcript.
-fn activity_units(items: &[Value], group: &[usize]) -> Vec<Vec<usize>> {
-    let mut units = Vec::new();
-    let mut cursor = 0;
-    while cursor < group.len() {
-        let index = group[cursor];
-        let call_ids_of = |item: &Value| -> Vec<String> {
-            if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                return item
-                    .get("call_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .into_iter()
-                    .collect();
-            }
-            if item.get("role").and_then(Value::as_str) == Some("assistant") {
-                return item
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|call| call.get("id").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect();
-            }
-            Vec::new()
-        };
-        let initial_call_ids = call_ids_of(&items[index]);
-        if initial_call_ids.is_empty() {
-            units.push(vec![index]);
-            cursor += 1;
-            continue;
-        }
-
-        let start = cursor;
-        let mut call_ids: HashSet<String> = initial_call_ids.into_iter().collect();
-        cursor += 1;
-        while cursor < group.len() {
-            if items[group[cursor]].get("type").and_then(Value::as_str) != Some("function_call") {
-                break;
-            }
-            call_ids.extend(call_ids_of(&items[group[cursor]]));
-            cursor += 1;
-        }
-
-        let mut outputs = HashSet::new();
-        while cursor < group.len() && outputs.len() < call_ids.len() {
-            let item = &items[group[cursor]];
-            let output_id =
-                if item.get("type").and_then(Value::as_str) == Some("function_call_output") {
-                    item.get("call_id").and_then(Value::as_str)
-                } else if item.get("role").and_then(Value::as_str) == Some("tool") {
-                    item.get("tool_call_id").and_then(Value::as_str)
-                } else {
-                    None
-                };
-            if let Some(call_id) = output_id.filter(|call_id| call_ids.contains(*call_id)) {
-                outputs.insert(call_id.to_string());
-            }
-            cursor += 1;
-        }
-        // An incomplete call batch is kept atomic. If it does not fit, the
-        // suffix selector drops the whole batch instead of emitting half of it.
-        units.push(group[start..cursor].to_vec());
-    }
-    units
-}
-
-fn trim_input_history(input: &Value) -> Value {
-    let Some(items) = input.as_array() else {
-        return input.clone();
-    };
-    let Some(budget_bytes) = max_input_history_bytes() else {
-        return input.clone();
-    };
-    let encoded_size = |item: &Value| serde_json::to_vec(item).map_or(0, |bytes| bytes.len());
-    let total_size: usize = items.iter().map(encoded_size).sum();
-    if total_size <= budget_bytes {
-        return input.clone();
-    }
-
-    // Keep system/developer items outside the removable user-turn groups.
-    let is_instruction = |item: &Value| {
-        let role = item.get("role").and_then(Value::as_str).unwrap_or_default();
-        role == "system" || role == "developer"
-    };
-    let mut instruction_indices = HashSet::new();
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        if is_instruction(item) {
-            instruction_indices.insert(index);
-            continue;
-        }
-        let item_type = item.get("type").and_then(Value::as_str);
-        let starts_user_turn = matches!(item_type, Some("message") | None)
-            && item.get("role").and_then(Value::as_str) == Some("user");
-        if starts_user_turn || groups.is_empty() {
-            groups.push(Vec::new());
-        }
-        groups.last_mut().expect("group was created").push(index);
-    }
-
-    let mut keep = instruction_indices;
-    let mut used_bytes: usize = keep.iter().map(|index| encoded_size(&items[*index])).sum();
-    for (group_index, group) in groups.iter().enumerate().rev() {
-        let group_bytes: usize = group.iter().map(|index| encoded_size(&items[*index])).sum();
-        if used_bytes.saturating_add(group_bytes) <= budget_bytes {
-            used_bytes = used_bytes.saturating_add(group_bytes);
-            keep.extend(group.iter().copied());
-            continue;
-        }
-
-        if group_index + 1 == groups.len() {
-            // Keep the latest user prompt intact. Long tool-heavy tasks can
-            // contain many tool cycles without another user message; retain a
-            // recent suffix of complete cycles rather than letting that turn
-            // grow without bound.
-            let latest_user = group.iter().copied().find(|index| {
-                matches!(
-                    items[*index].get("type").and_then(Value::as_str),
-                    Some("message") | None
-                ) && items[*index].get("role").and_then(Value::as_str) == Some("user")
-            });
-            if let Some(index) = latest_user {
-                keep.insert(index);
-                used_bytes = used_bytes.saturating_add(encoded_size(&items[index]));
-            }
-            let activity: Vec<usize> = group
-                .iter()
-                .copied()
-                .filter(|index| Some(*index) != latest_user)
-                .collect();
-            for unit in activity_units(items, &activity).iter().rev() {
-                let unit_bytes: usize = unit.iter().map(|index| encoded_size(&items[*index])).sum();
-                if used_bytes.saturating_add(unit_bytes) > budget_bytes {
-                    break;
-                }
-                used_bytes = used_bytes.saturating_add(unit_bytes);
-                keep.extend(unit.iter().copied());
-            }
-            continue;
-        }
-
-        // Keep a contiguous suffix of complete turns; older turns cannot leapfrog a skipped one.
-        break;
-    }
-
-    let kept: Vec<Value> = items
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| keep.contains(index))
-        .map(|(_, item)| item.clone())
-        .collect();
-    let kept_bytes: usize = kept.iter().map(encoded_size).sum();
-    eprintln!(
-        "[gateway] Responses history trimmed: input_bytes={total_size} kept_bytes={kept_bytes} removed_items={} budget_bytes={budget_bytes}",
-        items.len().saturating_sub(kept.len())
-    );
-    Value::Array(kept)
-}
-
-/// Apply the shared history policy to a Chat Completions `messages` array.
-pub(crate) fn trim_chat_messages(messages: &Value) -> Value {
-    trim_input_history(messages)
-}
-
 const RESPONSE_STATE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const DEFAULT_MAX_RESPONSE_STATE_BYTES: usize = 2 * 1024 * 1024;
-
 fn max_response_state_bytes() -> usize {
-    max_input_history_bytes()
-        .unwrap_or(DEFAULT_MAX_INPUT_HISTORY_BYTES)
-        .max(DEFAULT_MAX_RESPONSE_STATE_BYTES)
+    MAX_RESPONSE_SESSION_MEMORY_BYTES.saturating_sub(RESPONSE_STATE_ENTRY_OVERHEAD_BYTES)
+        / RESPONSE_STATE_MEMORY_FACTOR
 }
 // Serialized JSON is smaller than its in-memory serde_json representation. Use a
 // conservative estimate for admission and eviction so the registry has a useful
 // process-level memory ceiling without retaining full allocator-specific objects.
 const RESPONSE_STATE_MEMORY_FACTOR: usize = 4;
 const RESPONSE_STATE_ENTRY_OVERHEAD_BYTES: usize = 1024;
+const RESPONSE_STATE_VALUE_OVERHEAD_BYTES: usize = 64;
 const MAX_RESPONSE_STATE_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 const MAX_RESPONSE_STATE_ENTRIES: usize = 1024;
 const MAX_RESPONSE_SCOPE_MEMORY_BYTES: usize = 64 * 1024 * 1024;
@@ -654,9 +448,10 @@ fn response_states() -> &'static Mutex<HashMap<ResponseStateKey, ResponseStateEn
     RESPONSE_STATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn estimated_state_memory_bytes(serialized_bytes: usize) -> usize {
+fn estimated_state_memory_bytes(serialized_bytes: usize, value_count: usize) -> usize {
     serialized_bytes
         .saturating_mul(RESPONSE_STATE_MEMORY_FACTOR)
+        .saturating_add(value_count.saturating_mul(RESPONSE_STATE_VALUE_OVERHEAD_BYTES))
         .saturating_add(RESPONSE_STATE_ENTRY_OVERHEAD_BYTES)
 }
 
@@ -865,8 +660,16 @@ pub fn prepare_request_with_state(
         (Vec::new(), requested_fingerprint.map(str::to_string))
     };
     transcript.extend(current_input);
-    let bounded = trim_input_history(&Value::Array(transcript));
-    let transcript = bounded.as_array().cloned().unwrap_or_default();
+
+    let entry_limit_bytes = max_response_state_bytes();
+    let (_serialized_bytes, estimated_memory_bytes) =
+        estimate_response_state_memory(&transcript, entry_limit_bytes);
+    if estimated_memory_bytes > MAX_RESPONSE_SESSION_MEMORY_BYTES {
+        return Err(format!(
+            "Expanded Responses conversation exceeds the {} MiB continuation-state session memory budget; request was not sent",
+            MAX_RESPONSE_SESSION_MEMORY_BYTES / (1024 * 1024)
+        ));
+    }
 
     let mut prepared = body.clone();
     if previous_id.is_some() {
@@ -881,42 +684,74 @@ pub fn prepare_request_with_state(
     ))
 }
 
-/// Keep response state volatile, scoped, expiring, and bounded by count/history size.
+fn response_state_value_count(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .map(response_state_value_count)
+            .fold(1usize, usize::saturating_add),
+        Value::Object(object) => object
+            .values()
+            .map(response_state_value_count)
+            .fold(1usize, usize::saturating_add),
+        _ => 1,
+    }
+}
+
+fn estimate_response_state_memory(
+    messages: &[Value],
+    serialization_limit: usize,
+) -> (usize, usize) {
+    let mut serialized_bytes = 0usize;
+    let mut value_count = 0usize;
+    for item in messages {
+        let item_bytes = serde_json::to_vec(item).map_or_else(
+            |_| serialization_limit.saturating_add(1),
+            |bytes| bytes.len(),
+        );
+        serialized_bytes = serialized_bytes.saturating_add(item_bytes);
+        value_count = value_count.saturating_add(response_state_value_count(item));
+    }
+    (
+        serialized_bytes,
+        estimated_state_memory_bytes(serialized_bytes, value_count),
+    )
+}
+
+/// Keep response state volatile, scoped, expiring, and bounded by count and memory quotas.
 pub fn remember_response_state(
     scope: &str,
     response_id: &str,
     transcript: &[Value],
     output: &[Value],
-) {
+) -> Result<(), String> {
     if response_id.is_empty() {
-        return;
+        return Err("无法保存 Responses continuation state：响应 ID 为空".into());
     }
     let mut messages = transcript.to_vec();
     messages.extend(output.iter().cloned());
-    let bounded = trim_input_history(&Value::Array(messages));
-    let Some(transcript) = bounded.as_array() else {
-        return;
-    };
     let entry_limit_bytes = max_response_state_bytes();
-    let serialized_bytes: usize = transcript
-        .iter()
-        .map(|item| serde_json::to_vec(item).map_or(entry_limit_bytes + 1, |bytes| bytes.len()))
-        .fold(0usize, usize::saturating_add);
-    if serialized_bytes > entry_limit_bytes {
+    let (serialized_bytes, estimated_memory_bytes) =
+        estimate_response_state_memory(&messages, entry_limit_bytes);
+    if estimated_memory_bytes > MAX_RESPONSE_SESSION_MEMORY_BYTES {
         let rejected = RESPONSE_STATE_REJECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
         let states = response_states()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         eprintln!(
-            "[gateway] Responses state not stored: reason=entry_too_large transcript_bytes={serialized_bytes} entry_limit_bytes={entry_limit_bytes} entries={} estimated_bytes={} rejected_total={rejected}",
+            "[gateway] Responses state not stored: reason=entry_too_large transcript_bytes={serialized_bytes} estimated_entry_bytes={estimated_memory_bytes} entry_memory_limit_bytes={} entries={} estimated_bytes={} rejected_total={rejected}",
+            MAX_RESPONSE_SESSION_MEMORY_BYTES,
             states.len(),
             state_memory_bytes(&states),
         );
-        return;
+        return Err(format!(
+            "The upstream generation completed, but its full Responses continuation state exceeds the {} MiB per-session memory budget. No continuation state was saved; avoid automatically retrying this turn to prevent duplicate generation.",
+            MAX_RESPONSE_SESSION_MEMORY_BYTES / (1024 * 1024)
+        ));
     }
     let entry = ResponseStateEntry {
-        transcript: transcript.clone(),
-        estimated_memory_bytes: estimated_state_memory_bytes(serialized_bytes),
+        transcript: messages,
+        estimated_memory_bytes,
         updated_at: Instant::now(),
     };
     let mut states = response_states()
@@ -1009,6 +844,7 @@ pub fn remember_response_state(
     }
     states.insert(key, entry);
     log_state_insert_snapshot(&states);
+    Ok(())
 }
 
 /// Stable client session identity shared by Responses gateway adapters.
@@ -2119,7 +1955,26 @@ impl<S> ResponsesSseStream<S> {
                     .and_then(Value::as_array)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                remember_response_state(scope, &self.response_id, transcript, output);
+                if let Err(message) =
+                    remember_response_state(scope, &self.response_id, transcript, output)
+                {
+                    // The upstream generation is already complete. Losing a
+                    // continuation cache must not erase the answer that was
+                    // streamed and consumed by the client. Keep the response
+                    // completed and expose the lost continuation as a warning.
+                    eprintln!(
+                        "[gateway] Responses continuation state not stored for {}: {}",
+                        self.response_id, message
+                    );
+                    if message.contains("upstream generation completed") {
+                        if let Some(object) = response.as_object_mut() {
+                            object.insert(
+                                "x_buddy_switch_continuation_warning".to_string(),
+                                Value::String(message),
+                            );
+                        }
+                    }
+                }
             }
         }
         self.push_event(
@@ -2259,7 +2114,8 @@ mod tests {
             &response_id,
             std::slice::from_ref(&prior_input),
             std::slice::from_ref(&prior_output),
-        );
+        )
+        .expect("small response state should fit in the configured budget");
 
         let (prepared, transcript, _) = prepare_request_with_state(
             &json!({"previous_response_id": response_id, "input": "next"}),
@@ -2291,7 +2147,8 @@ mod tests {
             &response_id,
             std::slice::from_ref(&input),
             std::slice::from_ref(&output),
-        );
+        )
+        .expect("small response state should fit in the configured budget");
 
         let (_, _, continued_scope) = prepare_request_with_state(
             &json!({"previous_response_id": response_id, "input": "next"}),
@@ -2312,7 +2169,8 @@ mod tests {
             &response_id,
             std::slice::from_ref(&input),
             std::slice::from_ref(&output),
-        );
+        )
+        .expect("small response state should fit in the configured budget");
 
         let session_a = state_scope_for_session(&base_scope, Some("agent-session-a"));
         let (_, _, bound_scope) = prepare_request_with_state(
@@ -2374,6 +2232,40 @@ mod tests {
         .is_err());
     }
 
+    #[tokio::test]
+    async fn completed_stream_keeps_generated_text_when_state_cannot_be_stored() {
+        let scope = format!("state-chain-too-large:{}", uuid::Uuid::new_v4());
+        let transcript = vec![json!({
+            "type": "message",
+            "role": "user",
+            "content": "x".repeat(MAX_RESPONSE_SESSION_MEMORY_BYTES / RESPONSE_STATE_MEMORY_FACTOR + 1024)
+        })];
+        let stream = ResponsesSseStream::new(
+            futures_util::stream::iter(vec![
+                chunk("data: {\"choices\":[{\"delta\":{\"content\":\"generated answer\"},\"finish_reason\":\"stop\"}] }\n\n"),
+                chunk("data: [DONE]\n\n"),
+            ]),
+            "m".to_string(),
+            empty_custom(),
+        )
+        .with_state_chain(scope, transcript);
+        let events = collect_events(stream).await;
+        let completed = events
+            .iter()
+            .find(|event| event["type"] == "response.completed")
+            .expect("an already generated answer must still complete");
+        assert_eq!(
+            completed["response"]["output"][0]["content"][0]["text"],
+            "generated answer"
+        );
+        assert!(completed["response"]["x_buddy_switch_continuation_warning"]
+            .as_str()
+            .is_some_and(|message| message.contains("No continuation state was saved")));
+        assert!(
+            !events.iter().any(|event| event["type"] == "error"),
+            "continuation cache failure must not replace an already completed model answer"
+        );
+    }
     #[test]
     fn upstream_request_translates_input_and_instructions() {
         let body = json!({
@@ -3235,104 +3127,5 @@ mod tests {
         assert_eq!(input_details.cache_write_tokens, 0);
         let output_details = parsed.output_tokens_details.unwrap();
         assert_eq!(output_details.reasoning_tokens, 0);
-    }
-
-    /// 验证在默认 1.5MB 预算下，超过原 256KB 的 500KB 历史对话完全保留不被裁剪。
-    #[test]
-    fn trim_input_history_keeps_500kb_under_default_1_5mb_budget() {
-        let padding = "A".repeat(250 * 1024);
-        let items = json!([
-            {"role": "system", "content": "You are a helpful assistant."},
-            {"role": "user", "content": padding},
-            {"role": "assistant", "content": "I received 250KB."},
-            {"role": "user", "content": "What is 1+1?"}
-        ]);
-        let trimmed = trim_input_history(&items);
-        assert_eq!(trimmed, items, "500KB 历史在新 1.5MB 默认预算下不应被截断");
-    }
-
-    /// 验证超过 1.5MB 默认上限的超长对话仍会按 turn 保留最新 prompt 与 system 进行安全修剪。
-    #[test]
-    fn trim_input_history_trims_when_exceeding_default_budget() {
-        let big_padding = "B".repeat(600 * 1024);
-        let items = json!([
-            {"role": "system", "content": "System prompt"},
-            {"role": "user", "content": big_padding.clone()},
-            {"role": "assistant", "content": "turn 1 done"},
-            {"role": "user", "content": big_padding.clone()},
-            {"role": "assistant", "content": "turn 2 done"},
-            {"role": "user", "content": big_padding},
-            {"role": "assistant", "content": "turn 3 done"},
-            {"role": "user", "content": "latest user question"}
-        ]);
-        let trimmed = trim_input_history(&items);
-        let trimmed_arr = trimmed.as_array().expect("array");
-        assert!(
-            trimmed_arr.len() < items.as_array().unwrap().len(),
-            "超限应发生裁剪"
-        );
-        assert_eq!(
-            trimmed_arr.last().unwrap()["content"],
-            "latest user question"
-        );
-        assert_eq!(trimmed_arr.first().unwrap()["content"], "System prompt");
-    }
-
-    /// 验证环境变量 BUDDY_SWITCH_MAX_INPUT_BYTES 覆盖自定义阈值生效。
-    #[test]
-    fn trim_input_history_respects_custom_env_budget() {
-        struct EnvGuard(&'static str, Option<String>);
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                match &self.1 {
-                    Some(v) => std::env::set_var(self.0, v),
-                    None => std::env::remove_var(self.0),
-                }
-            }
-        }
-        let old = std::env::var(MAX_INPUT_HISTORY_BYTES_ENV).ok();
-        let _guard = EnvGuard(MAX_INPUT_HISTORY_BYTES_ENV, old);
-
-        std::env::set_var(MAX_INPUT_HISTORY_BYTES_ENV, "200");
-        let items = json!([
-            {"role": "system", "content": "System"},
-            {"role": "user", "content": "First long prompt with some padding: 123456789012345678901234567890"},
-            {"role": "assistant", "content": "First reply with some padding: 123456789012345678901234567890"},
-            {"role": "user", "content": "Latest question"}
-        ]);
-        let trimmed = trim_input_history(&items);
-        let trimmed_arr = trimmed.as_array().expect("array");
-        assert!(trimmed_arr.len() < items.as_array().unwrap().len());
-        assert_eq!(trimmed_arr.last().unwrap()["content"], "Latest question");
-    }
-
-    /// 验证环境变量 BUDDY_SWITCH_MAX_INPUT_BYTES=0 时完全禁用裁剪（超大输入全量透传）。
-    #[test]
-    fn trim_input_history_disabled_when_env_zero() {
-        struct EnvGuard(&'static str, Option<String>);
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                match &self.1 {
-                    Some(v) => std::env::set_var(self.0, v),
-                    None => std::env::remove_var(self.0),
-                }
-            }
-        }
-        let old = std::env::var(MAX_INPUT_HISTORY_BYTES_ENV).ok();
-        let _guard = EnvGuard(MAX_INPUT_HISTORY_BYTES_ENV, old);
-
-        std::env::set_var(MAX_INPUT_HISTORY_BYTES_ENV, "0");
-        let big_padding = "X".repeat(800 * 1024);
-        let items = json!([
-            {"role": "system", "content": "System"},
-            {"role": "user", "content": big_padding.clone()},
-            {"role": "assistant", "content": big_padding.clone()},
-            {"role": "user", "content": big_padding}
-        ]);
-        let trimmed = trim_input_history(&items);
-        assert_eq!(
-            trimmed, items,
-            "环境变量设为 0 时应完全禁用裁剪（全量保留）"
-        );
     }
 }

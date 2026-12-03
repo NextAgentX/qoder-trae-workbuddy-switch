@@ -330,7 +330,6 @@ export const zh = {
   "qoder.page.overview.pending.action": "去账号页",
 
   // ---- 设置 ----
-  "qoder.page.settings.title": "设置",
   // ---- 设置 · 网络（逐包出站代理，issue #111 收尾）----
   "qoder.page.settings.proxy.group": "逐包取数出站代理",
   "qoder.page.settings.proxy.cn": "国内版代理",

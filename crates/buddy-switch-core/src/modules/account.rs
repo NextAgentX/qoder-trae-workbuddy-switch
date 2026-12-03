@@ -4,8 +4,10 @@
 //! `account_display_name` / `account_meta`。
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::{Error, ErrorKind};
+use std::path::{Path, PathBuf};
 
 use crate::modules::config::{atomic_write, now_ms};
 use crate::modules::product::{scope_of_wb_region, Scope};
@@ -13,6 +15,9 @@ use crate::modules::region::{
     accounts_file_for, accounts_trash_file_for, region_of, region_spec, Region,
 };
 
+/// Lenient reader kept for diagnostics and tests. Production account reads use
+/// `load_accounts_checked_locked` so malformed JSON can never become an empty
+/// list that a later write silently replaces.
 pub(crate) fn load_accounts_from_path(path: &Path) -> Vec<Value> {
     if let Ok(text) = std::fs::read_to_string(path) {
         if let Ok(Value::Array(accounts)) = serde_json::from_str::<Value>(&text) {
@@ -22,12 +27,309 @@ pub(crate) fn load_accounts_from_path(path: &Path) -> Vec<Value> {
     vec![]
 }
 
-fn save_accounts_to_path(path: &Path, accounts: &[Value]) -> std::io::Result<()> {
+fn write_accounts_unlocked(path: &Path, accounts: &[Value]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let content = serde_json::to_string_pretty(accounts).unwrap_or_default();
+    let content = serde_json::to_string_pretty(accounts)
+        .map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
     atomic_write(path, &content)
+}
+
+fn accounts_lock_path(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{name}.lock"))
+}
+
+fn with_account_file_locks<T>(
+    paths: &[&Path],
+    operation: impl FnOnce() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut lock_paths: Vec<PathBuf> = paths.iter().map(|path| accounts_lock_path(path)).collect();
+    lock_paths.sort();
+    lock_paths.dedup();
+
+    let mut locks = Vec::with_capacity(lock_paths.len());
+    for lock_path in lock_paths {
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options.open(lock_path)?;
+        lock.lock()?;
+        locks.push(lock);
+    }
+
+    operation()
+}
+
+fn nonempty_field<'a>(account: &'a Value, key: &str) -> Option<&'a str> {
+    account
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn refreshed_at(account: &Value) -> Option<i64> {
+    account
+        .get("refreshedAt")
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            account
+                .get("refreshedAt")
+                .and_then(Value::as_u64)
+                .and_then(|v| i64::try_from(v).ok())
+        })
+}
+
+fn merge_local_account_fields(winner: &mut Value, loser: &Value) {
+    let Some(winner) = winner.as_object_mut() else {
+        return;
+    };
+    let Some(loser) = loser.as_object() else {
+        return;
+    };
+    for key in ["createdAt", "remark", "groupName", "lastUsedAt"] {
+        if !winner.contains_key(key) {
+            if let Some(value) = loser.get(key) {
+                winner.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+}
+
+fn same_credential_snapshot(left: &Value, right: &Value) -> bool {
+    [
+        "access_token",
+        "refresh_token",
+        "expiresAt",
+        "refreshExpiresAt",
+        "auth_raw",
+    ]
+    .iter()
+    .all(|key| left.get(*key) == right.get(*key))
+}
+
+fn duplicate_winner_index(group: &[Value]) -> Option<usize> {
+    if group.len() <= 1 {
+        return Some(0);
+    }
+
+    // Distinct stable IDs represent separate account rows, including an explicit
+    // KeepBoth import. UID alone must not erase that user-selected distinction.
+    let stable_ids: HashSet<&str> = group
+        .iter()
+        .filter_map(|account| nonempty_field(account, "id"))
+        .collect();
+    if stable_ids.len() > 1 {
+        return None;
+    }
+
+    let latest = group.iter().filter_map(refreshed_at).max();
+    let candidates: Vec<usize> = group
+        .iter()
+        .enumerate()
+        .filter_map(|(index, account)| {
+            (latest.is_none() || refreshed_at(account) == latest).then_some(index)
+        })
+        .collect();
+    let first = *candidates.first()?;
+    candidates
+        .iter()
+        .all(|index| same_credential_snapshot(&group[first], &group[*index]))
+        .then_some(first)
+}
+
+/// Normalize the CN account store when credential freshness is unambiguous.
+/// Conflicting duplicates without a unique refreshedAt winner are kept intact
+/// so migration never discards a credential based only on array order.
+fn normalize_workbuddy_accounts(accounts: &[Value]) -> Vec<Value> {
+    enum Entry {
+        Plain(Value),
+        UidGroup(usize),
+    }
+
+    let mut entries = Vec::with_capacity(accounts.len());
+    let mut uid_group_indexes = HashMap::<String, usize>::new();
+    let mut groups = Vec::<Vec<Value>>::new();
+    for account in accounts {
+        let Some(uid) = nonempty_field(account, "uid") else {
+            entries.push(Entry::Plain(account.clone()));
+            continue;
+        };
+
+        if let Some(index) = uid_group_indexes.get(uid).copied() {
+            groups[index].push(account.clone());
+        } else {
+            let index = groups.len();
+            uid_group_indexes.insert(uid.to_string(), index);
+            groups.push(vec![account.clone()]);
+            entries.push(Entry::UidGroup(index));
+        }
+    }
+
+    let mut normalized = Vec::with_capacity(accounts.len());
+    for entry in entries {
+        match entry {
+            Entry::Plain(account) => normalized.push(account),
+            Entry::UidGroup(index) => {
+                let group = &groups[index];
+                let Some(winner_index) = duplicate_winner_index(group) else {
+                    let mut retained_ids = HashSet::new();
+                    for account in group {
+                        let mut account = account.clone();
+                        if let Some(id) = nonempty_field(&account, "id").map(str::to_owned) {
+                            if !retained_ids.insert(id) {
+                                if let Some(object) = account.as_object_mut() {
+                                    object.insert(
+                                        "id".to_string(),
+                                        Value::String(uuid::Uuid::new_v4().to_string()),
+                                    );
+                                }
+                            }
+                        }
+                        normalized.push(account);
+                    }
+                    continue;
+                };
+                let mut winner = group[winner_index].clone();
+                for (loser_index, loser) in group.iter().enumerate() {
+                    if loser_index != winner_index {
+                        merge_local_account_fields(&mut winner, loser);
+                    }
+                }
+                if let Some(stable_id) = group
+                    .iter()
+                    .find_map(|account| nonempty_field(account, "id"))
+                {
+                    if let Some(object) = winner.as_object_mut() {
+                        object.insert("id".to_string(), Value::String(stable_id.to_string()));
+                    }
+                }
+                normalized.push(winner);
+            }
+        }
+    }
+
+    for account in &mut normalized {
+        if nonempty_field(account, "id").is_none() {
+            if let Some(object) = account.as_object_mut() {
+                object.insert(
+                    "id".to_string(),
+                    Value::String(uuid::Uuid::new_v4().to_string()),
+                );
+            }
+        }
+    }
+    normalized
+}
+
+fn read_accounts_strict(path: &Path) -> std::io::Result<(Vec<Value>, Option<Vec<u8>>)> {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
+        Err(error) => return Err(error),
+    };
+    let text =
+        std::str::from_utf8(&raw).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
+    let value: Value =
+        serde_json::from_str(text).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
+    let Value::Array(accounts) = value else {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "账号库顶层必须是 JSON 数组",
+        ));
+    };
+    Ok((accounts, Some(raw)))
+}
+
+fn backup_accounts_before_migration(path: &Path, raw: &[u8]) -> std::io::Result<()> {
+    let text =
+        std::str::from_utf8(raw).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
+    let backup_dir = crate::modules::config::backup_dir();
+    crate::modules::config::ensure_private_dir(&backup_dir)?;
+    let name = format!(
+        "accounts-cn-uid-migration-{}-{}.json",
+        now_ms(),
+        uuid::Uuid::new_v4()
+    );
+    let backup_path = backup_dir.join(name);
+    atomic_write(&backup_path, text).map_err(|error| {
+        Error::new(
+            error.kind(),
+            format!("迁移前备份账号库 {} 失败: {error}", path.display()),
+        )
+    })
+}
+
+fn load_accounts_checked_locked(region: Region, path: &Path) -> std::io::Result<Vec<Value>> {
+    let (accounts, raw) = read_accounts_strict(path)?;
+    if region != Region::Cn {
+        return Ok(accounts);
+    }
+    let normalized = normalize_workbuddy_accounts(&accounts);
+    if normalized != accounts {
+        let raw = raw
+            .as_deref()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "缺少待迁移账号库的原始内容"))?;
+        backup_accounts_before_migration(path, raw)?;
+        write_accounts_unlocked(path, &normalized)?;
+    }
+    Ok(normalized)
+}
+
+fn mutate_accounts_locked<T>(
+    region: Region,
+    path: &Path,
+    operation: impl FnOnce(&mut Vec<Value>) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    with_account_file_locks(&[path], || {
+        let mut accounts = load_accounts_checked_locked(region, path)?;
+        let original = accounts.clone();
+        let result = operation(&mut accounts)?;
+        if region == Region::Cn {
+            accounts = normalize_workbuddy_accounts(&accounts);
+        }
+        if accounts != original {
+            write_accounts_unlocked(path, &accounts)?;
+        }
+        Ok(result)
+    })
+}
+
+fn replace_accounts_locked(region: Region, path: &Path, accounts: &[Value]) -> std::io::Result<()> {
+    with_account_file_locks(&[path], || {
+        // Validate/migrate the existing file before accepting a replacement.
+        // A malformed or un-backupable store must remain available for recovery.
+        let _ = load_accounts_checked_locked(region, path)?;
+        let replacement = if region == Region::Cn {
+            normalize_workbuddy_accounts(accounts)
+        } else {
+            accounts.to_vec()
+        };
+        write_accounts_unlocked(path, &replacement)
+    })
+}
+
+#[cfg(test)]
+fn save_accounts_to_path(path: &Path, accounts: &[Value]) -> std::io::Result<()> {
+    let region = Region::all()
+        .iter()
+        .copied()
+        .find(|region| accounts_file_for(*region) == path);
+    if let Some(region) = region {
+        return replace_accounts_locked(region, path, accounts);
+    }
+    with_account_file_locks(&[path], || {
+        let _ = read_accounts_strict(path)?;
+        write_accounts_unlocked(path, accounts)
+    })
 }
 
 /// ★ 账号匹配的**唯一谓词出口**：`id` **或** `uid` 命中即算命中（P5 §2.5 第 (3) 条）。
@@ -68,7 +370,9 @@ pub fn load_accounts() -> Vec<Value> {
 
 /// 按 region 读取账号库；文件缺失或损坏返回空列表。
 pub fn load_accounts_for(region: Region) -> Vec<Value> {
-    load_accounts_from_path(&accounts_file_for(region))
+    let path = accounts_file_for(region);
+    with_account_file_locks(&[&path], || load_accounts_checked_locked(region, &path))
+        .unwrap_or_else(|_| load_accounts_from_path(&path))
 }
 
 /// 写回 CN 账号库（原子写），保持原 JSON 数组结构。
@@ -78,7 +382,16 @@ pub fn save_accounts(accounts: &[Value]) -> std::io::Result<()> {
 
 /// 按 region 写回账号库（原子写）。
 pub fn save_accounts_for(region: Region, accounts: &[Value]) -> std::io::Result<()> {
-    save_accounts_to_path(&accounts_file_for(region), accounts)
+    replace_accounts_locked(region, &accounts_file_for(region), accounts)
+}
+
+/// Apply an account-list mutation while holding its cross-process lock from the
+/// fresh read through the atomic write. Use this for merge-style operations.
+pub fn mutate_accounts_for<T>(
+    region: Region,
+    operation: impl FnOnce(&mut Vec<Value>) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    mutate_accounts_locked(region, &accounts_file_for(region), operation)
 }
 
 /// 按 id 或 uid 在 CN 账号库查找账号。
@@ -419,6 +732,9 @@ fn identity_email(account: &Value) -> Option<String> {
     Some(email.to_ascii_lowercase())
 }
 
+fn collected_has_identity(account: &Value) -> bool {
+    get_str(account, "uid").is_some() || identity_email(account).is_some()
+}
 /// 该记录是否持有**未过期的明文** `access_token`（OAuth 扫码所得、或我方 refresh 写入的形态）。
 ///
 /// 缺 `expiresAt` 时按**有效**处理：不能因为少一个字段就把明文凭据让给信封。
@@ -439,7 +755,18 @@ fn has_unexpired_plain_token(acc: &Value) -> bool {
 ///
 /// 非空 UID 始终优先；仅当新账号没有 UID 时，才使用真实邮箱兜底。
 /// 命中已有身份时保留本地 id，避免调用方持有的账号引用失效。
-pub fn upsert_collected_account(accounts: &mut Vec<Value>, mut collected: Value) -> Value {
+pub fn upsert_collected_account(
+    accounts: &mut Vec<Value>,
+    collected: Value,
+) -> Result<Value, String> {
+    upsert_collected_account_for(Region::Cn, accounts, collected)
+}
+
+pub fn upsert_collected_account_for(
+    region: Region,
+    accounts: &mut Vec<Value>,
+    mut collected: Value,
+) -> Result<Value, String> {
     let collected_uid = get_str(&collected, "uid");
     let collected_email = identity_email(&collected);
     let matches_identity = |existing: &Value| {
@@ -457,7 +784,54 @@ pub fn upsert_collected_account(accounts: &mut Vec<Value>, mut collected: Value)
         .filter_map(|(index, existing)| matches_identity(existing).then_some(index))
         .collect();
 
-    if let Some(&first_index) = matching_indexes.first() {
+    // Auto-import must not silently defeat a successful soft delete while the
+    // official client still holds that account's login session. An account in
+    // the trash is only reintroduced by the explicit restore path.
+    if matching_indexes.is_empty() && collected_has_identity(&collected) {
+        let trash = load_trash_for(region);
+        let matching_trash: Vec<usize> = trash
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| matches_identity(&entry.account).then_some(index))
+            .collect();
+        if !matching_trash.is_empty() {
+            // KeepTrash as the source of truth; refreshing a tombstone must not
+            // rewrite the trash entry or create a duplicate live account.
+            return Err("账号已在回收站中；如要重新启用，请从回收站恢复或显式重新添加".to_string());
+        }
+    }
+
+    let matching_index = match matching_indexes.as_slice() {
+        [] => None,
+        [index] => Some(*index),
+        _ => {
+            let collected_id = nonempty_field(&collected, "id").ok_or_else(|| {
+                "发现多个同 UID 账号记录，且本次采集没有稳定账号 ID；为避免覆盖 KeepBoth 账号，请先明确选择要更新的记录。".to_string()
+            })?;
+            let id_matches: Vec<usize> = matching_indexes
+                .iter()
+                .copied()
+                .filter(|index| nonempty_field(&accounts[*index], "id") == Some(collected_id))
+                .collect();
+            match id_matches.as_slice() {
+                [index] => Some(*index),
+                [] => {
+                    return Err(
+                        "发现多个同 UID 账号记录，但采集账号 ID 无法唯一匹配；未修改账号库。"
+                            .into(),
+                    );
+                }
+                _ => {
+                    return Err(
+                        "发现多个同 UID 账号记录共用同一稳定 ID；未修改账号库，请先修复重复 ID。"
+                            .into(),
+                    );
+                }
+            }
+        }
+    };
+
+    if let Some(first_index) = matching_index {
         let existing = &accounts[first_index];
 
         // ── 加密信封的两条保护（WorkBuddy 5.6 起）────────────────────────────
@@ -469,7 +843,7 @@ pub fn upsert_collected_account(accounts: &mut Vec<Value>, mut collected: Value)
         // 命中时**整体保留**已有记录、本次采集全部丢弃：本次采集只比它多了信封，
         // 而 id / createdAt / remark / 明文凭据都只在已有记录里。
         if is_envelope(&collected, "access_token") && has_unexpired_plain_token(existing) {
-            return existing.clone();
+            return Ok(existing.clone());
         }
         // 展示字段兜底：新采集是信封时保留已有记录的明文展示值 ——
         // 昵称信封我方解不开，用信封覆盖明文等于把名字丢掉。
@@ -481,8 +855,8 @@ pub fn upsert_collected_account(accounts: &mut Vec<Value>, mut collected: Value)
             }
         }
 
-        if let Some(existing_id) = existing.get("id").cloned() {
-            collected["id"] = existing_id;
+        if let Some(existing_id) = nonempty_field(existing, "id").map(str::to_owned) {
+            collected["id"] = Value::String(existing_id);
         }
         if get_str(&collected, "uid").is_none() {
             if let Some(existing_uid) = existing.get("uid").cloned() {
@@ -506,15 +880,13 @@ pub fn upsert_collected_account(accounts: &mut Vec<Value>, mut collected: Value)
             }
         }
 
-        for index in matching_indexes.into_iter().rev() {
-            accounts.remove(index);
-        }
-        accounts.insert(first_index.min(accounts.len()), collected.clone());
+        // 只更新唯一选中的行。相同 UID 的其它行可能是用户明确保留的 KeepBoth 账号。
+        accounts[first_index] = collected.clone();
     } else {
         accounts.push(collected.clone());
     }
 
-    collected
+    Ok(collected)
 }
 
 /// 使用统一身份规则保存采集到的账号（CN）。
@@ -524,10 +896,10 @@ pub fn save_collected_account(collected: Value) -> std::io::Result<Value> {
 
 /// 按 region 使用统一身份规则保存采集到的账号。
 pub fn save_collected_account_for(region: Region, collected: Value) -> std::io::Result<Value> {
-    let mut accounts = load_accounts_for(region);
-    let saved = upsert_collected_account(&mut accounts, collected);
-    save_accounts_for(region, &accounts)?;
-    Ok(saved)
+    mutate_accounts_locked(region, &accounts_file_for(region), |accounts| {
+        upsert_collected_account_for(region, accounts, collected)
+            .map_err(|error| Error::new(ErrorKind::InvalidData, error))
+    })
 }
 
 /// 按 id 覆盖写入 CN 账号库（不存在则追加）。对照 server.py `_upsert_account`。
@@ -537,20 +909,126 @@ pub fn upsert_account(updated: &Value) -> std::io::Result<()> {
 
 /// 按 region 覆盖写入账号库（不存在则追加）。
 pub fn upsert_account_for(region: Region, updated: &Value) -> std::io::Result<()> {
-    let mut accounts = load_accounts_for(region);
-    let id = updated.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let mut replaced = false;
-    for a in accounts.iter_mut() {
-        if a.get("id").and_then(|v| v.as_str()) == Some(id) {
-            *a = updated.clone();
-            replaced = true;
-            break;
+    mutate_accounts_locked(region, &accounts_file_for(region), |accounts| {
+        if !replace_matching_account(accounts, updated) {
+            accounts.push(updated.clone());
         }
+        Ok(())
+    })
+}
+
+/// Update an account only if it is still active. Refresh persistence uses this
+/// so a refresh that finishes after deletion cannot resurrect the account.
+pub fn update_existing_account_for(region: Region, updated: &Value) -> std::io::Result<()> {
+    mutate_accounts_locked(region, &accounts_file_for(region), |accounts| {
+        if replace_matching_account(accounts, updated) {
+            Ok(())
+        } else {
+            Err(Error::new(
+                ErrorKind::NotFound,
+                "账号已从活动账号库移除，拒绝重新加入",
+            ))
+        }
+    })
+}
+
+/// Persist only refresh-owned fields when the account still has the exact credential
+/// version used by the request. Concurrent imports, edits, deletes, or re-adds win.
+pub fn update_refresh_result_if_unchanged_for(
+    region: Region,
+    expected: &Value,
+    updated: &Value,
+) -> std::io::Result<()> {
+    let expected_id = nonempty_field(expected, "id").map(str::to_owned);
+    let expected_uid = nonempty_field(expected, "uid").map(str::to_owned);
+    if expected_id.is_none() && expected_uid.is_none() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "刷新账号缺少稳定 ID 与 UID",
+        ));
     }
-    if !replaced {
-        accounts.push(updated.clone());
+
+    mutate_accounts_for(region, |accounts| {
+        let index = if let Some(id) = expected_id.as_deref() {
+            accounts
+                .iter()
+                .position(|current| nonempty_field(current, "id") == Some(id))
+        } else {
+            expected_uid.as_deref().and_then(|uid| {
+                accounts
+                    .iter()
+                    .position(|current| nonempty_field(current, "uid") == Some(uid))
+            })
+        }
+        .ok_or_else(|| Error::new(ErrorKind::NotFound, "账号已从活动账号库移除"))?;
+
+        let current = &accounts[index];
+        let version_fields = [
+            "uid",
+            "access_token",
+            "refresh_token",
+            "expiresAt",
+            "refreshExpiresAt",
+            "refreshedAt",
+        ];
+        if version_fields
+            .iter()
+            .any(|field| current.get(*field) != expected.get(*field))
+        {
+            return Err(Error::new(
+                ErrorKind::WouldBlock,
+                "账号凭据已在刷新期间更新，已丢弃过期刷新结果",
+            ));
+        }
+
+        let current = accounts[index]
+            .as_object_mut()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "账号记录不是对象"))?;
+        for field in [
+            "access_token",
+            "refresh_token",
+            "expiresAt",
+            "refreshExpiresAt",
+            "refreshedAt",
+            "needs_relogin",
+            "needs_relogin_reason",
+        ] {
+            if let Some(value) = updated.get(field) {
+                current.insert(field.to_string(), value.clone());
+            } else {
+                current.remove(field);
+            }
+        }
+        Ok(())
+    })
+}
+
+fn replace_matching_account(accounts: &mut [Value], updated: &Value) -> bool {
+    let id = nonempty_field(updated, "id");
+    let uid = nonempty_field(updated, "uid");
+    let existing_index = id
+        .and_then(|id| {
+            accounts
+                .iter()
+                .position(|existing| nonempty_field(existing, "id") == Some(id))
+        })
+        .or_else(|| {
+            uid.and_then(|uid| {
+                accounts
+                    .iter()
+                    .position(|existing| nonempty_field(existing, "uid") == Some(uid))
+            })
+        });
+
+    let Some(index) = existing_index else {
+        return false;
+    };
+    let stable_id = nonempty_field(&accounts[index], "id").map(str::to_owned);
+    accounts[index] = updated.clone();
+    if let Some(stable_id) = stable_id {
+        accounts[index]["id"] = Value::String(stable_id);
     }
-    save_accounts_for(region, &accounts)
+    true
 }
 
 /// 该账号是否**只有加密信封凭据**（`access_token` 是信封对象）。
@@ -1230,27 +1708,28 @@ mod tests {
     fn same_nickname_with_different_uids_is_retained() {
         let mut accounts = vec![account("old", Some("uid-1"), "同名", Some("同名"))];
         let saved =
-            upsert_collected_account(&mut accounts, account("new", Some("uid-2"), "同名", None));
+            upsert_collected_account(&mut accounts, account("new", Some("uid-2"), "同名", None))
+                .expect("不同 UID 应作为新账号保存");
 
         assert_eq!(accounts.len(), 2);
         assert_eq!(saved["id"], "new");
     }
 
     #[test]
-    fn same_uid_refresh_preserves_local_id_and_removes_duplicates() {
+    fn same_uid_collect_without_stable_id_preserves_keep_both_records() {
         let mut accounts = vec![
             account("stable", Some("uid-1"), "旧名称", Some("old@example.com")),
             account("duplicate", Some("uid-1"), "重复记录", None),
         ];
-        let saved = upsert_collected_account(
+        let before = accounts.clone();
+        let error = upsert_collected_account(
             &mut accounts,
             account("generated", Some("uid-1"), "新名称", None),
-        );
+        )
+        .expect_err("多个稳定账号 ID 不能只按 UID 猜测目标记录");
 
-        assert_eq!(accounts.len(), 1);
-        assert_eq!(saved["id"], "stable");
-        assert_eq!(saved["nickname"], "新名称");
-        assert_eq!(saved["access_token"], "token-generated");
+        assert!(error.contains("多个同 UID"));
+        assert_eq!(accounts, before, "歧义时必须保持全部账号原样");
     }
 
     // ── 加密信封（WorkBuddy 5.6）：凭据出路与「不得覆盖未过期明文」────────────
@@ -1400,7 +1879,8 @@ mod tests {
                 "access_token": envelope("a"),
                 "refresh_token": envelope("r"),
             }),
-        );
+        )
+        .expect("唯一 UID 应成功合并");
 
         assert_eq!(accounts.len(), 1);
         assert_eq!(saved["access_token"], "plain-token");
@@ -1422,7 +1902,8 @@ mod tests {
         let saved = upsert_collected_account(
             &mut accounts,
             json!({"uid": "uid-1", "access_token": envelope("a")}),
-        );
+        )
+        .expect("唯一 UID 应成功合并");
 
         assert_eq!(accounts.len(), 1);
         assert!(
@@ -1442,7 +1923,8 @@ mod tests {
         let saved = upsert_collected_account(
             &mut accounts,
             json!({"uid": "uid-1", "access_token": envelope("a")}),
-        );
+        )
+        .expect("唯一 UID 应成功合并");
 
         assert!(is_envelope(&saved, "access_token"));
     }
@@ -1460,7 +1942,8 @@ mod tests {
                 "access_token": "fresh-plain",
                 "expiresAt": in_a_day(),
             }),
-        );
+        )
+        .expect("唯一 UID 应成功合并");
 
         assert_eq!(accounts.len(), 1);
         assert_eq!(saved["access_token"], "fresh-plain");
@@ -1491,7 +1974,8 @@ mod tests {
                 "enterpriseName": envelope("ent"),
                 "access_token": envelope("a"),
             }),
-        );
+        )
+        .expect("唯一 UID 应成功合并");
 
         assert!(
             is_envelope(&saved, "access_token"),
@@ -1513,7 +1997,8 @@ mod tests {
         upsert_collected_account(
             &mut accounts,
             account("new", Some("uid-2"), "账号二", Some("shared@example.com")),
-        );
+        )
+        .expect("不同 UID 应作为新账号保存");
 
         assert_eq!(accounts.len(), 2);
     }
@@ -1524,7 +2009,8 @@ mod tests {
         let saved = upsert_collected_account(
             &mut accounts,
             account("generated", None, "新名称", Some("USER@example.com")),
-        );
+        )
+        .expect("唯一邮箱应匹配已有账号");
 
         assert_eq!(accounts.len(), 1);
         assert_eq!(saved["id"], "stable");
@@ -1534,7 +2020,8 @@ mod tests {
     #[test]
     fn legacy_synthetic_email_does_not_merge_accounts() {
         let mut accounts = vec![account("old", None, "同名", Some("同名"))];
-        upsert_collected_account(&mut accounts, account("new", None, "同名", Some("同名")));
+        upsert_collected_account(&mut accounts, account("new", None, "同名", Some("同名")))
+            .expect("占位邮箱不得合并账号");
 
         assert_eq!(accounts.len(), 2);
     }
@@ -1553,11 +2040,13 @@ mod tests {
         upsert_collected_account(
             &mut accounts,
             account("account-1", Some("uid-1"), "同名用户", None),
-        );
+        )
+        .expect("首个账号应保存");
         upsert_collected_account(
             &mut accounts,
             account("account-2", Some("uid-2"), "同名用户", None),
-        );
+        )
+        .expect("不同 UID 应保存为独立账号");
         save_accounts_for(Region::Cn, &accounts).expect("same-name accounts should persist");
 
         let persisted = load_accounts_for(Region::Cn);
@@ -1774,6 +2263,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A soft-deleted account stays deleted even when the official client still
+    /// reports the same session to the automatic local-import path.
+    #[test]
+    fn collected_import_refuses_to_resurrect_a_trashed_account() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-trash-tombstone-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp home");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let original = account("stable", Some("uid-trash"), "已删除账号", None);
+        save_accounts_for(Region::Cn, std::slice::from_ref(&original)).expect("seed account");
+        delete_account_for(Region::Cn, "stable").expect("soft delete");
+        assert!(load_accounts_for(Region::Cn).is_empty());
+        assert_eq!(load_trash_for(Region::Cn).len(), 1);
+
+        let mut live = load_accounts_for(Region::Cn);
+        let result = upsert_collected_account_for(
+            Region::Cn,
+            &mut live,
+            account("new-id", Some("uid-trash"), "客户端仍登录", None),
+        );
+        assert!(
+            result.is_err(),
+            "importLocal must not undo a user's deletion"
+        );
+        assert!(live.is_empty(), "trash must remain the only copy");
+        assert_eq!(load_trash_for(Region::Cn).len(), 1);
+
+        // Explicit restore remains the user-controlled path back to live.
+        restore_account_for(Region::Cn, "stable").expect("explicit restore");
+        assert_eq!(load_accounts_for(Region::Cn).len(), 1);
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     /// 两版账号库必须落到**不同文件**（PRD D2 头号硬约束）。
     ///
     /// `region.rs` 只断言了两个 `accounts_filename` 常量不同，但**常量不同 ≠
@@ -1838,7 +2364,8 @@ mod tests {
         upsert_collected_account(
             &mut accounts,
             account("generated", Some("uid-1"), "新名称", None),
-        );
+        )
+        .expect("唯一 UID 应保留本地备注");
 
         assert_eq!(accounts.len(), 1);
         assert_eq!(
@@ -2049,6 +2576,16 @@ fn save_trash_to_path(path: &Path, entries: &[TrashEntry]) -> std::io::Result<()
     atomic_write(path, &content)
 }
 
+fn load_trash_checked_locked(path: &Path) -> std::io::Result<Vec<TrashEntry>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    serde_json::from_str::<Vec<TrashEntry>>(&text)
+        .map_err(|error| Error::new(ErrorKind::InvalidData, error))
+}
+
 /// 留存策略（**纯函数**，可单测）：清过期条目 + 裁上限（先到先出）。
 ///
 /// 返回被清理的条数。上限裁剪按 `deleted_at` 升序删最旧的 —— 回收站**含凭据**，
@@ -2070,28 +2607,36 @@ pub fn sweep_trash_entries(entries: &mut Vec<TrashEntry>, now: i64) -> usize {
 pub fn trash_account_for(region: Region, key: &str) -> Result<(), String> {
     let live_path = accounts_file_for(region);
     let trash_path = accounts_trash_file_for(region);
-    let mut accounts = load_accounts_from_path(&live_path);
-    let Some(index) = accounts
-        .iter()
-        .position(|account| resolve_account_key(account, key))
-    else {
-        return Err("账号不存在".to_string());
-    };
-    let account = accounts.remove(index);
+    with_account_file_locks(&[&live_path, &trash_path], || {
+        let mut accounts = load_accounts_checked_locked(region, &live_path)?;
+        let mut trash = load_trash_checked_locked(&trash_path)?;
+        let Some(index) = accounts
+            .iter()
+            .position(|account| resolve_account_key(account, key))
+        else {
+            return Ok(Err("账号不存在".to_string()));
+        };
+        let account = accounts.remove(index);
+        if region == Region::Cn {
+            accounts = normalize_workbuddy_accounts(&accounts);
+        }
 
-    let now = now_ms();
-    let mut trash = load_trash_from_path(&trash_path);
-    trash.push(TrashEntry {
-        account,
-        deleted_at: now,
-        expires_at: now + TRASH_RETENTION_MS,
-        origin_scope: scope_of_wb_region(region),
-    });
-    sweep_trash_entries(&mut trash, now);
+        let now = now_ms();
+        trash.push(TrashEntry {
+            account,
+            deleted_at: now,
+            expires_at: now + TRASH_RETENTION_MS,
+            origin_scope: scope_of_wb_region(region),
+        });
+        sweep_trash_entries(&mut trash, now);
 
-    save_accounts_to_path(&live_path, &accounts).map_err(|error| error.to_string())?;
-    save_trash_to_path(&trash_path, &trash).map_err(|error| error.to_string())?;
-    Ok(())
+        // Write the recoverable copy first. If the live-store replacement fails,
+        // the account remains available in at least one of the two files.
+        save_trash_to_path(&trash_path, &trash)?;
+        write_accounts_unlocked(&live_path, &accounts)?;
+        Ok(Ok(()))
+    })
+    .map_err(|error| error.to_string())?
 }
 
 /// 恢复：把账号从回收站**移回** live（谓词 `id` **或** `uid`）。
@@ -2100,25 +2645,32 @@ pub fn trash_account_for(region: Region, key: &str) -> Result<(), String> {
 pub fn restore_account_for(region: Region, key: &str) -> Result<(), String> {
     let live_path = accounts_file_for(region);
     let trash_path = accounts_trash_file_for(region);
-    let mut trash = load_trash_from_path(&trash_path);
-    let Some(index) = trash
-        .iter()
-        .position(|entry| resolve_account_key(&entry.account, key))
-    else {
-        return Err("回收站中没有该账号".to_string());
-    };
-    let mut accounts = load_accounts_from_path(&live_path);
-    if accounts
-        .iter()
-        .any(|account| resolve_account_key(account, key))
-    {
-        return Err("账号库中已存在该账号，无法恢复".to_string());
-    }
-    let entry = trash.remove(index);
-    accounts.push(entry.account);
-    save_accounts_to_path(&live_path, &accounts).map_err(|error| error.to_string())?;
-    save_trash_to_path(&trash_path, &trash).map_err(|error| error.to_string())?;
-    Ok(())
+    with_account_file_locks(&[&live_path, &trash_path], || {
+        let mut accounts = load_accounts_checked_locked(region, &live_path)?;
+        let mut trash = load_trash_checked_locked(&trash_path)?;
+        let Some(index) = trash
+            .iter()
+            .position(|entry| resolve_account_key(&entry.account, key))
+        else {
+            return Ok(Err("回收站中没有该账号".to_string()));
+        };
+        if accounts
+            .iter()
+            .any(|account| resolve_account_key(account, key))
+        {
+            return Ok(Err("账号库中已存在该账号，无法恢复".to_string()));
+        }
+        let entry = trash.remove(index);
+        accounts.push(entry.account);
+        if region == Region::Cn {
+            accounts = normalize_workbuddy_accounts(&accounts);
+        }
+        // Keep the active copy before removing the recoverable trash entry.
+        write_accounts_unlocked(&live_path, &accounts)?;
+        save_trash_to_path(&trash_path, &trash)?;
+        Ok(Ok(()))
+    })
+    .map_err(|error| error.to_string())?
 }
 
 /// 永久删除（**唯一不可逆步**）：从回收站真删。
@@ -2127,40 +2679,51 @@ pub fn restore_account_for(region: Region, key: &str) -> Result<(), String> {
 /// 无需额外处理（区别于 Trae 侧需另删登录态快照目录）。前端必须走 danger 二次确认。
 pub fn purge_account_for(region: Region, key: &str) -> Result<(), String> {
     let trash_path = accounts_trash_file_for(region);
-    let mut trash = load_trash_from_path(&trash_path);
-    let before = trash.len();
-    trash.retain(|entry| !resolve_account_key(&entry.account, key));
-    if trash.len() == before {
-        return Err("回收站中没有该账号".to_string());
-    }
-    save_trash_to_path(&trash_path, &trash).map_err(|error| error.to_string())?;
-    Ok(())
+    with_account_file_locks(&[&trash_path], || {
+        let mut trash = load_trash_checked_locked(&trash_path)?;
+        let before = trash.len();
+        trash.retain(|entry| !resolve_account_key(&entry.account, key));
+        if trash.len() == before {
+            return Ok(Err("回收站中没有该账号".to_string()));
+        }
+        save_trash_to_path(&trash_path, &trash)?;
+        Ok(Ok(()))
+    })
+    .map_err(|error| error.to_string())?
 }
 
 /// 读取某 region 的回收站（文件缺失 / 损坏 ⇒ 空表）。
 pub fn load_trash_for(region: Region) -> Vec<TrashEntry> {
-    load_trash_from_path(&accounts_trash_file_for(region))
+    let path = accounts_trash_file_for(region);
+    with_account_file_locks(&[&path], || load_trash_checked_locked(&path))
+        .unwrap_or_else(|_| load_trash_from_path(&path))
 }
 
 /// 清空某 region 的回收站，返回删除条数（**不可逆**）。
 pub fn clear_trash_for(region: Region) -> usize {
     let trash_path = accounts_trash_file_for(region);
-    let before = load_trash_from_path(&trash_path).len();
-    if before > 0 {
-        let _ = save_trash_to_path(&trash_path, &[]);
-    }
-    before
+    with_account_file_locks(&[&trash_path], || {
+        let before = load_trash_checked_locked(&trash_path)?.len();
+        if before > 0 {
+            save_trash_to_path(&trash_path, &[])?;
+        }
+        Ok(before)
+    })
+    .unwrap_or_default()
 }
 
 /// 留存清理（单 region）：清过期 + 裁上限。返回被清理条数。
 pub fn sweep_trash_for(region: Region, now: i64) -> usize {
     let trash_path = accounts_trash_file_for(region);
-    let mut trash = load_trash_from_path(&trash_path);
-    let removed = sweep_trash_entries(&mut trash, now);
-    if removed > 0 {
-        let _ = save_trash_to_path(&trash_path, &trash);
-    }
-    removed
+    with_account_file_locks(&[&trash_path], || {
+        let mut trash = load_trash_checked_locked(&trash_path)?;
+        let removed = sweep_trash_entries(&mut trash, now);
+        if removed > 0 {
+            save_trash_to_path(&trash_path, &trash)?;
+        }
+        Ok(removed)
+    })
+    .unwrap_or_default()
 }
 
 /// 全部 WB region 的回收站留存清理（`StartupMaintenance` 调用，§2.7 留存策略）。
@@ -2227,29 +2790,28 @@ fn set_remark_in_path(
     account_id: &str,
     remark: Option<&str>,
 ) -> Result<Value, String> {
-    let mut accounts = load_accounts_from_path(path);
-    // 走**统一谓词**（`id` 或 `uid`）—— 与删除 / 查找同源，避免三处各写一份条件而漂移。
-    let Some(index) = accounts
-        .iter()
-        .position(|account| resolve_account_key(account, account_id))
-    else {
-        return Err("账号不存在".to_string());
-    };
-
-    let record = accounts[index]
-        .as_object_mut()
-        .ok_or_else(|| "账号记录格式异常".to_string())?;
-    match remark.map(str::trim).filter(|text| !text.is_empty()) {
-        Some(text) => {
-            record.insert("remark".to_string(), json!(text));
+    let updated = mutate_accounts_locked(region, path, |accounts| {
+        let Some(index) = accounts
+            .iter()
+            .position(|account| resolve_account_key(account, account_id))
+        else {
+            return Ok(None);
+        };
+        let record = accounts[index]
+            .as_object_mut()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "账号记录格式异常"))?;
+        match remark.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(text) => {
+                record.insert("remark".to_string(), json!(text));
+            }
+            None => {
+                record.remove("remark");
+            }
         }
-        None => {
-            record.remove("remark");
-        }
-    }
-
-    let updated = accounts[index].clone();
-    save_accounts_to_path(path, &accounts).map_err(|error| error.to_string())?;
+        Ok(Some(accounts[index].clone()))
+    })
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "账号不存在".to_string())?;
     Ok(account_meta_for(region, &updated))
 }
 
@@ -2278,29 +2840,28 @@ fn set_group_in_path(
     account_id: &str,
     group: Option<&str>,
 ) -> Result<Value, String> {
-    let mut accounts = load_accounts_from_path(path);
-    // 走**统一谓词**（`id` 或 `uid`）—— 与删除 / 查找 / 备注同源。
-    let Some(index) = accounts
-        .iter()
-        .position(|account| resolve_account_key(account, account_id))
-    else {
-        return Err("账号不存在".to_string());
-    };
-
-    let record = accounts[index]
-        .as_object_mut()
-        .ok_or_else(|| "账号记录格式异常".to_string())?;
-    match group.map(str::trim).filter(|text| !text.is_empty()) {
-        Some(text) => {
-            record.insert("groupName".to_string(), json!(text));
+    let updated = mutate_accounts_locked(region, path, |accounts| {
+        let Some(index) = accounts
+            .iter()
+            .position(|account| resolve_account_key(account, account_id))
+        else {
+            return Ok(None);
+        };
+        let record = accounts[index]
+            .as_object_mut()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "账号记录格式异常"))?;
+        match group.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(text) => {
+                record.insert("groupName".to_string(), json!(text));
+            }
+            None => {
+                record.remove("groupName");
+            }
         }
-        None => {
-            record.remove("groupName");
-        }
-    }
-
-    let updated = accounts[index].clone();
-    save_accounts_to_path(path, &accounts).map_err(|error| error.to_string())?;
+        Ok(Some(accounts[index].clone()))
+    })
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "账号不存在".to_string())?;
     Ok(account_meta_for(region, &updated))
 }
 
@@ -2333,21 +2894,21 @@ pub fn set_account_group(account_id: &str, group: Option<&str>) -> Result<Value,
 /// `refresh.rs` 的 `account["refreshedAt"] = json!(now_ms())`。**刻意不是 ISO-8601 字符串**：
 /// 前端 `types.ts` 把这一族声明为 `number | null`，字符串化会破坏比较与格式化。
 fn touch_last_used_in_path(region: Region, path: &Path, account_id: &str) -> Result<Value, String> {
-    let mut accounts = load_accounts_from_path(path);
-    let Some(index) = accounts
-        .iter()
-        .position(|account| resolve_account_key(account, account_id))
-    else {
-        return Err("账号不存在".to_string());
-    };
-
-    let record = accounts[index]
-        .as_object_mut()
-        .ok_or_else(|| "账号记录格式异常".to_string())?;
-    record.insert("lastUsedAt".to_string(), json!(now_ms()));
-
-    let updated = accounts[index].clone();
-    save_accounts_to_path(path, &accounts).map_err(|error| error.to_string())?;
+    let updated = mutate_accounts_locked(region, path, |accounts| {
+        let Some(index) = accounts
+            .iter()
+            .position(|account| resolve_account_key(account, account_id))
+        else {
+            return Ok(None);
+        };
+        let record = accounts[index]
+            .as_object_mut()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "账号记录格式异常"))?;
+        record.insert("lastUsedAt".to_string(), json!(now_ms()));
+        Ok(Some(accounts[index].clone()))
+    })
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "账号不存在".to_string())?;
     Ok(account_meta_for(region, &updated))
 }
 

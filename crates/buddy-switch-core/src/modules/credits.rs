@@ -523,6 +523,12 @@ pub async fn authenticated_post_for(
     }
     let config = load_checkin_config();
     let working_account = ensure_fresh_token_for(region, account.clone(), &config).await;
+    if let Some(error) = working_account
+        .get("refresh_store_error")
+        .and_then(Value::as_str)
+    {
+        return json!({"code": -3, "reason": "refresh_store_error", "message": error});
+    }
     post_with_account(region, &working_account, url, body).await
 }
 
@@ -698,6 +704,19 @@ async fn retry_new_response_if_unauthorized(
 async fn fetch_new_resource_responses(region: Region, account: &Value) -> NewResourceResponses {
     let config = load_checkin_config();
     let working_account = ensure_fresh_token_for(region, account.clone(), &config).await;
+    if let Some(error) = working_account
+        .get("refresh_store_error")
+        .and_then(Value::as_str)
+    {
+        let error = json!({"code": -3, "reason": "refresh_store_error", "message": error});
+        return NewResourceResponses {
+            account: working_account,
+            summary: error.clone(),
+            paid: error.clone(),
+            free: error,
+            refresh_attempted: true,
+        };
+    }
     let summary_url = new_resource_url_for(region, &working_account, RESOURCE_SUMMARY_PATH);
     let paid_url = new_resource_url_for(region, &working_account, RESOURCE_PAID_PACKAGES_PATH);
     let free_url = new_resource_url_for(region, &working_account, RESOURCE_FREE_PACKAGES_PATH);
@@ -733,6 +752,16 @@ async fn fetch_new_resource_responses(region: Region, account: &Value) -> NewRes
         };
     }
     let refreshed = refresh_account_token_for(region, working_account).await;
+    if let Some(error) = refreshed.get("refresh_store_error").and_then(Value::as_str) {
+        let error = json!({"code": -3, "reason": "refresh_store_error", "message": error});
+        return NewResourceResponses {
+            account: refreshed,
+            summary: error.clone(),
+            paid: error.clone(),
+            free: error,
+            refresh_attempted: true,
+        };
+    }
     let (summary, paid, free) = tokio::join!(
         retry_new_response_if_unauthorized(region, &refreshed, summary, &summary_url, summary_body),
         retry_new_response_if_unauthorized(region, &refreshed, paid, &paid_url, paid_body),
@@ -1049,6 +1078,19 @@ pub async fn get_credit_expiry_for(region: Region, account: &Value) -> Value {
     let account_id = account.get("id").cloned().unwrap_or(Value::Null);
     let now = now_ms();
     let responses = fetch_new_resource_responses(region, account).await;
+    if let Some(error) = responses
+        .account
+        .get("refresh_store_error")
+        .and_then(Value::as_str)
+    {
+        return json!({
+            "ok": false,
+            "accountId": account.get("id").cloned().unwrap_or(Value::Null),
+            "accountName": account_display_name(account),
+            "reason": "refresh_store_error",
+            "error": error,
+        });
+    }
     if let Some(resources) =
         normalized_new_resources(&responses.summary, &responses.paid, &responses.free, now)
     {
@@ -1084,6 +1126,18 @@ pub async fn get_credit_expiry_for(region: Region, account: &Value) -> Value {
         // 新接口没有触发过 401 刷新时，仍保留旧接口原有的一次重试能力；
         // 若新接口已刷新过，则禁止这里再次刷新，保证一次查询最多一次 401 refresh。
         fallback_account = refresh_account_token_for(region, fallback_account).await;
+        if let Some(error) = fallback_account
+            .get("refresh_store_error")
+            .and_then(Value::as_str)
+        {
+            return json!({
+                "ok": false,
+                "accountId": account_id,
+                "accountName": account_display_name(account),
+                "reason": "refresh_store_error",
+                "error": error,
+            });
+        }
         response = fetch_legacy_user_resource_for(region, &fallback_account).await;
     }
     if is_success(&response) && has_resource_accounts(&response) {

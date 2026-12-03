@@ -283,6 +283,11 @@ pub async fn checkin_account_for(region: Region, account: &Value) -> Value {
     };
     let cfg = load_checkin_config();
     let acc = ensure_fresh_token_for(region, account.clone(), &cfg).await;
+    if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
+        let error = error.to_string();
+        record_account_outcome(&acc, "error", Some(error.clone()), None);
+        return json!({"result": "error", "error": error});
+    }
     let status = get_checkin_status_for(region, &acc).await;
     match decide_from_status(&status) {
         // ★ 回归 #246：`already` 也必须落一行日志。

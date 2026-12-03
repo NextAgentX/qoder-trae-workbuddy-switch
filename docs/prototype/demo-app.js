@@ -4358,7 +4358,7 @@ function viewSettings() {
   const scopeKind = SETTINGS_SCOPE[group.id] || "global";
   return `<div class="page">
     <div class="page-head">
-      <div><h1>设置</h1><p>${scopeLabel(state.scope)} · 按主题分区，不再是一屏长滚动</p></div>
+      <div><h1>${scopeLabel(state.scope)}作用域设置</h1><p>按主题分区，不再是一屏长滚动</p></div>
       <div class="grow"></div>
       <span class="scope-chip">${p.mark}${scopeLabel(state.scope)}</span>
     </div>
@@ -5988,7 +5988,7 @@ function updStageHtml() {
   if (state.update.stage === "error") {
     return `<div class="upd-alert bad" role="alert" data-upd-error>
       <div class="upd-alert-h">${ICON.warn}<b>检查更新失败</b></div>
-      <p class="upd-alert-p">无法连接更新源（GitHub Releases 不可达）。若本机需要代理，可在「应用设置 → 更新代理」里填写后重试；也可以直接打开下载页手动安装。</p>
+      <p class="upd-alert-p">无法连接更新源（GitHub Releases 不可达）。若本机需要代理，可在「全局设置 → 更新代理」里填写后重试；也可以直接打开下载页手动安装。</p>
     </div>`;
   }
   return "";
@@ -7298,7 +7298,7 @@ document.addEventListener("click", (e) => {
       renderContent();
       break;
     }
-    /* 两个入口（侧栏版本行 / 应用设置抽屉）都收敛到 checkUpdate()。先收抽屉：
+    /* 两个入口（侧栏版本行 / 全局设置抽屉）都收敛到 checkUpdate()。先收抽屉：
        否则弹窗关掉后底下还压着一层抽屉，用户会以为「关错了东西」。 */
     case "check-update": stop(); closeDrawer(); checkUpdate(); break;
     /* 桌面悬浮窗（§3.16 / D21）：**只读** —— 点击只做"回到原会话"，没有任何写操作。 */
@@ -7944,7 +7944,7 @@ $("#app-settings-btn").addEventListener("click", () => {
       <div class="lab"><b>当前版本</b><span>v${esc(APP_UPDATE.current)} · ${APP_UPDATE.hasUpdate ? `有新版本 v${esc(APP_UPDATE.latest)}` : "已是最新"}</span></div>
       <button class="btn sm${APP_UPDATE.hasUpdate ? " primary" : ""}" data-act="check-update">${APP_UPDATE.hasUpdate ? "查看更新内容" : "检查更新"}</button>
     </div>
-  </div>`, "应用设置");
+  </div>`, "全局设置");
 });
 /* 卡片「更多」菜单是 fixed 浮层：页面一滚动它就和锚点脱开了 —— 直接收起，
    比「跟着乱飘 / 悬在半空」好。捕获阶段监听，`#content` 自己的滚动也能收到。 */

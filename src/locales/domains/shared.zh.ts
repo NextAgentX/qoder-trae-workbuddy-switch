@@ -154,6 +154,9 @@ export const zh = {
   "shared.gateway.models.creditsFree": "免费",
   "shared.gateway.models.creditsNone": "上游未提供积分倍率",
   "shared.gateway.models.creditsHint": "倍率：按基准价的多少倍计费，不是金额",
+  "shared.gateway.models.creditsDiscount": "限时 {percent}% 优惠",
+  "shared.gateway.models.creditsPromotion": "限时优惠",
+
   /* ★ issue #101：图片输入能力（三态）。
      「未声明」≠「不支持」—— 上游清单（Trae / Qoder 根本没有这个字段）没说时，
      客户端按自己的配置处理，网关**不替它断言**。三态文案必须分开，否则用户会以为

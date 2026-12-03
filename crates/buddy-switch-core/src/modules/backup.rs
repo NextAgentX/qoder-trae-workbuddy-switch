@@ -46,10 +46,12 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::modules::backup_sections::{backup_sections, SectionCounts};
+use crate::modules::backup_sections::{
+    backup_sections, merge_workbuddy_accounts_transactionally, SectionCounts,
+};
 use crate::modules::config;
 use crate::modules::export_import::ConflictPolicy;
-use crate::modules::product::Scope;
+use crate::modules::product::{Product, Scope};
 use crate::modules::update;
 
 /// 备份文件类型标识；导入前先校验（防误导入任意 JSON）。
@@ -495,6 +497,15 @@ pub fn import_backup(
                     continue;
                 };
                 if !wanted_section(selection, &scope_key, spec.id) {
+                    continue;
+                }
+                if spec.id == "accounts" && scope.product() == Product::Workbuddy {
+                    let section =
+                        merge_workbuddy_accounts_transactionally(scope, incoming, policy)?;
+                    counts.added += section.added;
+                    counts.overwritten += section.overwritten;
+                    counts.skipped += section.skipped;
+                    counts.conflicts += section.conflicts;
                     continue;
                 }
                 let mut local = (spec.read)(scope)?;

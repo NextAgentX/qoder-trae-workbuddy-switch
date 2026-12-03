@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::modules::account;
 use crate::modules::auth_file;
-use crate::modules::process::{close_workbuddy_for, launch_workbuddy_for};
+use crate::modules::process::launch_workbuddy_for;
 use crate::modules::region::Region;
 use crate::modules::session;
 
@@ -213,7 +213,7 @@ pub fn switch_account_cross_with_sync(
             Err(error) => progress(&format!("回捕客户端登录态失败（不阻断切换）：{error}")),
         }
         progress("正在关闭 WorkBuddy…");
-        close_workbuddy_for(region, 20)?;
+        crate::modules::process::close_workbuddy_for_with_reason(region, 20, "account-switch")?;
         let recovery = session::recover_linked_sessions_for(region)?;
         if let Some(issue) = recovery["needsRecovery"]
             .as_array()

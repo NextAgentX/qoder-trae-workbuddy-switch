@@ -96,6 +96,41 @@ fn protocol_error(protocol: Protocol, status: StatusCode, code: &str, message: &
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn record_response_state_outcome(
+    state: &QoderGatewayState,
+    region: QoderRegion,
+    model: &str,
+    uid: &str,
+    started: Instant,
+    status: u16,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cached_tokens: Option<u64>,
+    credits: f64,
+    error: Option<String>,
+    key: Option<&crate::apikey::KeyActor>,
+) {
+    state
+        .record_request(
+            "chat",
+            region,
+            model,
+            status,
+            uid,
+            started.elapsed().as_millis() as i64,
+            false,
+            prompt_tokens as i64,
+            completion_tokens as i64,
+            cached_tokens,
+            credits,
+            error,
+            key.map(|actor| actor.key_id.as_str()),
+            key.map(|actor| actor.scope),
+        )
+        .await;
+}
+
 fn with_retry_after(mut response: Response, seconds: Option<i64>) -> Response {
     if let Some(seconds) = seconds {
         response.headers_mut().insert(
@@ -590,7 +625,7 @@ pub async fn chat_for_region_once(
     // 限额护栏（三条，`0` = 关闭）：一次请求取一次配置快照，循环里不再读锁。
     let quota_limits = config.quota_limits();
     // 非 OpenAI 入口先转成 OpenAI chat 形态（中继内部只认一份形态）。
-    let mut openai_payload = match protocol {
+    let openai_payload = match protocol {
         Protocol::OpenAi => parsed.clone(),
         // ★ Qoder 上游只读 message content 里的结构化 `image_url` parts ⇒
         // Anthropic 的 `image` block 必须转成多模态 part，不能只取文本
@@ -599,16 +634,7 @@ pub async fn chat_for_region_once(
         Protocol::Anthropic => crate::protocol::anthropic::to_upstream_request_with_images(&parsed),
         Protocol::Responses => payload::responses_to_chat(&parsed),
     };
-    // Resolve identity before history trimming can drop the first user turn.
     let sticky_key = payload::sticky_identity_for_request(&parsed, &headers, &openai_payload);
-    if let Some(messages) = openai_payload.get("messages").cloned() {
-        if let Some(object) = openai_payload.as_object_mut() {
-            object.insert(
-                "messages".into(),
-                crate::protocol::responses::trim_chat_messages(&messages),
-            );
-        }
-    }
     let wants_stream = payload::wants_stream(&parsed);
     let catalog = state.catalog_for(region).await;
 
@@ -1540,24 +1566,26 @@ async fn aggregate_relay(
             buddy_switch_core::modules::config::now_ms(),
         );
     }
-    state
-        .record_request(
-            "chat",
-            region,
-            model,
-            log_status,
-            uid,
-            started.elapsed().as_millis() as i64,
-            false,
-            prompt_tokens as i64,
-            completion_tokens as i64,
-            cached_tokens,
-            credits,
-            log_error,
-            key.as_ref().map(|actor| actor.key_id.as_str()),
-            key.as_ref().map(|actor| actor.scope),
-        )
-        .await;
+    if !matches!(protocol, Protocol::Responses) || aggregated.upstream_error.is_some() {
+        state
+            .record_request(
+                "chat",
+                region,
+                model,
+                log_status,
+                uid,
+                started.elapsed().as_millis() as i64,
+                false,
+                prompt_tokens as i64,
+                completion_tokens as i64,
+                cached_tokens,
+                credits,
+                log_error,
+                key.as_ref().map(|actor| actor.key_id.as_str()),
+                key.as_ref().map(|actor| actor.scope),
+            )
+            .await;
+    }
 
     if let Some(error) = &aggregated.upstream_error {
         // 信封层排队（403 + `10605` / `isQueued`）：报 429 + 明确「不是账号问题」。
@@ -1592,18 +1620,111 @@ async fn aggregate_relay(
                 },
                 model,
             );
-            if let (Some((scope, transcript)), Some(response_id), Some(output)) = (
-                response_state_chain.as_ref(),
-                object.get("id").and_then(Value::as_str),
-                object.get("output").and_then(Value::as_array),
-            ) {
-                crate::protocol::responses::remember_response_state(
+            if let Some((scope, transcript)) = response_state_chain.as_ref() {
+                let Some(response_id) = object.get("id").and_then(Value::as_str) else {
+                    let message = "Responses 上游响应缺少 ID，无法保存续接状态";
+                    record_response_state_outcome(
+                        &state,
+                        region,
+                        model,
+                        uid,
+                        started,
+                        StatusCode::BAD_GATEWAY.as_u16(),
+                        prompt_tokens,
+                        completion_tokens,
+                        cached_tokens,
+                        credits,
+                        Some(message.to_string()),
+                        key.as_deref(),
+                    )
+                    .await;
+                    let mut response = protocol_error(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        "response_state_unavailable",
+                        message,
+                    );
+                    crate::routes::fallback::suppress_fallback(&mut response);
+                    return response;
+                };
+                let Some(output) = object.get("output").and_then(Value::as_array) else {
+                    let message = "Responses 上游响应缺少 output，无法保存续接状态";
+                    record_response_state_outcome(
+                        &state,
+                        region,
+                        model,
+                        uid,
+                        started,
+                        StatusCode::BAD_GATEWAY.as_u16(),
+                        prompt_tokens,
+                        completion_tokens,
+                        cached_tokens,
+                        credits,
+                        Some(message.to_string()),
+                        key.as_deref(),
+                    )
+                    .await;
+                    let mut response = protocol_error(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        "response_state_unavailable",
+                        message,
+                    );
+                    crate::routes::fallback::suppress_fallback(&mut response);
+                    return response;
+                };
+                let continuation_warning = crate::protocol::responses::remember_response_state(
                     scope,
                     response_id,
                     transcript,
                     output,
-                );
+                )
+                .err();
+                if let Some(message) = continuation_warning.as_ref() {
+                    // The upstream answer is already complete. Preserve it and
+                    // report that only continuation state was unavailable.
+                    let mut object = object;
+                    if let Some(record) = object.as_object_mut() {
+                        record.insert(
+                            "x_buddy_switch_continuation_warning".to_string(),
+                            Value::String(message.clone()),
+                        );
+                    }
+                    record_response_state_outcome(
+                        &state,
+                        region,
+                        model,
+                        uid,
+                        started,
+                        StatusCode::OK.as_u16(),
+                        prompt_tokens,
+                        completion_tokens,
+                        cached_tokens,
+                        credits,
+                        Some(format!(
+                            "Responses continuation state was not saved: {message}"
+                        )),
+                        key.as_deref(),
+                    )
+                    .await;
+                    return axum::Json(object).into_response();
+                }
             }
+            record_response_state_outcome(
+                &state,
+                region,
+                model,
+                uid,
+                started,
+                StatusCode::OK.as_u16(),
+                prompt_tokens,
+                completion_tokens,
+                cached_tokens,
+                credits,
+                None,
+                key.as_deref(),
+            )
+            .await;
             axum::Json(object).into_response()
         }
         Protocol::OpenAi => axum::Json(chat()).into_response(),

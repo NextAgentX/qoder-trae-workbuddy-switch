@@ -8,13 +8,55 @@ import type { RiskControlSettings } from "@/lib/types";
 
 type NumericKey = Exclude<keyof RiskControlSettings, "enabled">;
 
-const FIELDS: { key: NumericKey; label: string; min: number; max: number; unit: string }[] = [
-  { key: "requests_per_minute", label: "请求速率上限", min: 0, max: 600, unit: "次/分钟，0 关闭" },
-  { key: "max_in_flight_per_account", label: "单账号并发", min: 1, max: 256, unit: "个请求" },
-  { key: "max_in_flight_global", label: "平台总并发", min: 1, max: 256, unit: "个请求" },
-  { key: "min_account_gap_ms", label: "账号最小请求间隔", min: 0, max: 3600000, unit: "毫秒" },
-  { key: "max_transient_attempts", label: "临时故障最大重试次数", min: 0, max: 10, unit: "次，仅安全重试" },
-  { key: "fallback_cooldown_secs", label: "限流默认冷却", min: 1, max: 2592000, unit: "秒" },
+const FIELDS: { key: NumericKey; label: string; description: string; min: number; max: number; unit: string }[] = [
+  {
+    key: "requests_per_minute",
+    label: "请求速率上限",
+    description: "同一平台和区域内，单个账号每分钟最多获准发起的请求数；0 不限制速率。",
+    min: 0,
+    max: 600,
+    unit: "次/分钟",
+  },
+  {
+    key: "max_in_flight_per_account",
+    label: "单账号并发",
+    description: "同一账号可同时执行的请求数上限。",
+    min: 1,
+    max: 256,
+    unit: "个请求",
+  },
+  {
+    key: "max_in_flight_global",
+    label: "平台区域总并发",
+    description: "同一平台和区域内，所有账号合计可同时执行的请求数上限。",
+    min: 1,
+    max: 256,
+    unit: "个请求",
+  },
+  {
+    key: "min_account_gap_ms",
+    label: "账号最小请求间隔",
+    description: "同一账号两次获准请求之间至少等待的时间；0 不限制间隔。",
+    min: 0,
+    max: 3600000,
+    unit: "毫秒",
+  },
+  {
+    key: "max_transient_attempts",
+    label: "Qoder 临时故障额外重试次数",
+    description: "查询模型时，连接错误或 408/425/5xx 可改试候选主机的额外次数；拒绝、限流和额度不足不会重试。",
+    min: 0,
+    max: 10,
+    unit: "次",
+  },
+  {
+    key: "fallback_cooldown_secs",
+    label: "限流默认冷却",
+    description: "上游限流但没有有效恢复时间时，对该账号采用的冷却时长；有有效恢复时间时优先使用上游值。",
+    min: 1,
+    max: 2592000,
+    unit: "秒",
+  },
 ];
 
 export function RiskControlsForm({
@@ -66,7 +108,7 @@ export function RiskControlsForm({
           />
         </label>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {FIELDS.map(({ key, label, min, max, unit }) => (
+          {FIELDS.map(({ key, label, description, min, max, unit }) => (
             <label key={key} className="space-y-1 text-xs">
               <span className="font-medium">{label}</span>
               <Input
@@ -79,7 +121,8 @@ export function RiskControlsForm({
                 disabled={!draft.enabled || saving}
                 onChange={(event) => setDraft((current) => ({ ...current, [key]: Number(event.target.value) }))}
               />
-              <span className="text-muted-foreground">{unit} · 范围 {min}–{max}</span>
+              <span className="block text-muted-foreground">{description}</span>
+              <span className="block text-muted-foreground">单位：{unit} · 允许范围：{min}–{max}</span>
             </label>
           ))}
         </div>

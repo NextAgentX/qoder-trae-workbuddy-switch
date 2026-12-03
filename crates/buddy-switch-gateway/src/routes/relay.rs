@@ -996,6 +996,9 @@ fn append_fallback_note(failure: &mut RelayFailure) {
 ///
 /// 返回 `Ok(新 token 末四位)` = 可重试；`Err(原因)` = 刷新没带来新凭据。
 fn refresh_outcome(previous: &str, fresh: &Value) -> Result<String, String> {
+    if let Some(error) = fresh.get("refresh_store_error").and_then(Value::as_str) {
+        return Err(error.to_string());
+    }
     if fresh.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
         let reason = fresh
             .get("needs_relogin_reason")

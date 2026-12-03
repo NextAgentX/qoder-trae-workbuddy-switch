@@ -145,6 +145,9 @@ export const en = {
   "shared.gateway.models.creditsFree": "Free",
   "shared.gateway.models.creditsNone": "Upstream provides no credit multiplier",
   "shared.gateway.models.creditsHint": "Multiplier of the base price, not an amount",
+  "shared.gateway.models.creditsDiscount": "{percent}% off",
+  "shared.gateway.models.creditsPromotion": "Promotional rate",
+
   "shared.gateway.models.upstreamAvailable": "Available",
   "shared.gateway.models.upstreamUnavailable": "Unavailable",
   "shared.gateway.models.exposed": "Exposed",

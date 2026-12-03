@@ -559,7 +559,9 @@ fn sync_unify_batch_workbuddy(
         .collect::<Vec<_>>();
     let mut closed = Vec::new();
     for variant in restart_variants {
-        if let Err(error) = process::close_workbuddy_for(variant.region(), 20) {
+        if let Err(error) =
+            process::close_workbuddy_for_with_reason(variant.region(), 20, "session-group-restart")
+        {
             let reopen_errors = reopen_workbuddy_variants(&closed);
             let suffix = if reopen_errors.is_empty() {
                 String::new()

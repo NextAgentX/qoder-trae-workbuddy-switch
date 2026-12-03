@@ -4020,7 +4020,7 @@ export function traeImportAccounts(
   fileText: string,
   indexes: number[],
   variant?: TraeVariantId | null,
-): Promise<{ imported: number; skipped: number; overwritten: number; accounts: TraeAccount[] }> {
+): Promise<{ imported: number; skipped: number; protected: number; overwritten: number; accounts: TraeAccount[] }> {
   // P5 T03：改调参数化命令 `accounts_import`（按区域折叠 `variant`）。旧命令保留为别名。
   return call("accounts_import", {
     scope: scopeOf("trae", traeRegionOf(variant ?? "cn")),

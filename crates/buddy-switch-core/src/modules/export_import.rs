@@ -214,6 +214,14 @@ pub fn merge_import_records(
     indexes: &[usize],
 ) -> Result<ImportResult, String> {
     let array = parse_accounts_json(text)?;
+    Ok(merge_import_array(accounts, &array, indexes))
+}
+
+fn merge_import_array(
+    accounts: &mut Vec<Value>,
+    array: &[Value],
+    indexes: &[usize],
+) -> ImportResult {
     let mut result = ImportResult::default();
     for &index in indexes {
         match array.get(index) {
@@ -237,7 +245,7 @@ pub fn merge_import_records(
             },
         }
     }
-    Ok(result)
+    result
 }
 
 /// 导入（CN）：读账号库 → 合并 → 写回，返回计数。
@@ -251,10 +259,11 @@ pub fn import_accounts_for(
     text: &str,
     indexes: &[usize],
 ) -> Result<ImportResult, String> {
-    let mut accounts = account::load_accounts_for(region);
-    let result = merge_import_records(&mut accounts, text, indexes)?;
-    account::save_accounts_for(region, &accounts).map_err(|e| format!("保存账号库失败：{e}"))?;
-    Ok(result)
+    let array = parse_accounts_json(text)?;
+    account::mutate_accounts_for(region, |accounts| {
+        Ok(merge_import_array(accounts, &array, indexes))
+    })
+    .map_err(|e| format!("保存账号库失败：{e}"))
 }
 
 /// 纯函数：从账号列表中挑出 id 命中的完整记录（含 token）。

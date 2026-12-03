@@ -1386,6 +1386,12 @@ pub async fn authed_json_request_for(
     if status == 401 && has_refresh {
         let refreshed =
             crate::modules::refresh::refresh_account_token_for(region, account.clone()).await;
+        if let Some(error) = refreshed.get("refresh_store_error").and_then(Value::as_str) {
+            return (
+                500,
+                json!({"code": -3, "reason": "refresh_store_error", "message": error}),
+            );
+        }
         let mut headers = crate::modules::account::build_auth_headers(&refreshed);
         for (k, v) in extra_headers {
             headers.insert(k.clone(), v.clone());

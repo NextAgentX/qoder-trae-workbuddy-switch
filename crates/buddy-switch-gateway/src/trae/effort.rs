@@ -332,6 +332,14 @@ mod tests {
             context_window_max: None,
             prompt_max_tokens: None,
             credits_rate: None,
+            discount_rate: None,
+            discount_before_rate: None,
+            discount_percent: None,
+            discount_time_windows: Vec::new(),
+            discount_time_zone: None,
+            free_campaign: false,
+            free_activity_id: None,
+
             efforts: efforts.iter().map(|value| value.to_string()).collect(),
             default_effort: default.map(str::to_string),
             thinking: if efforts.is_empty() {

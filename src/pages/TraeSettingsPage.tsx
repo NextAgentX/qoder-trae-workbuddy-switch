@@ -1009,9 +1009,11 @@ export default function TraeSettingsPage() {
           区域切换已上移到顶栏的 `ScopeSelector`（L1 作用域），页内不再有区域选择器。 */}
       <header className="mb-5 flex items-start gap-4">
         <div className="min-w-0">
-          <h1 className="text-[28px] font-[640] tracking-[-0.02em]">{t("trae.page.settings.title")}</h1>
+          <h1 className="text-[28px] font-[640] tracking-[-0.02em]">
+            {t("settings.page.title", { scope: scopeLabel(t, scope) })}
+          </h1>
           <p className="mt-1.5 text-[12.5px] text-muted-foreground">
-            {t("pageHead.settings", { scope: scopeLabel(t, scope) })}
+            {t("pageHead.settings")}
           </p>
         </div>
         <div className="grow" />

@@ -1017,6 +1017,9 @@ export interface TraeModelSource {
    * 数字来自官方模型目录，逐模型不同（不是统一 1M）；未取到为 `null`。
    */
   gatewayContexts?: Record<string, { dev: number | null; max: number | null }> | null;
+  /** Per-model rates exposed by the gateway catalog (fallback when the client
+   * cache lacks billing metadata). */
+  gatewayCredits?: Map<string, number | null> | null;
   /**
    * 该程序位下**网关对外清单**的模型 id（`get_trae_gateway_models(variant)`）。
    *
@@ -1061,6 +1064,18 @@ export interface TraeClientModel {
    * 这是**倍率**不是金额：`0.2` = 基准价的 0.2 倍。实测取值 0.06～1.83。
    */
   creditsRate?: number | null;
+  /** Discounted or campaign rate currently charged by the upstream web catalog. */
+  discountRate?: number | null;
+  /** Rate before the active discount. */
+  discountBeforeRate?: number | null;
+  /** Upstream discount percentage (for example 50). */
+  discountPercent?: number | null;
+  /** Time windows where the discount applies, copied verbatim. */
+  discountTimeWindows?: string[];
+  discountTimeZone?: string | null;
+  /** True for an active measured-free campaign; `rate: 0` remains meaningful. */
+  freeCampaign?: boolean;
+  freeActivityId?: string | null;
   /** 支持的思考档位（`reasoning_effort_config.options`，上游原词表，保序）。 */
   efforts?: string[];
   /** 默认档位（`reasoning_effort_config.default_level`）。 */

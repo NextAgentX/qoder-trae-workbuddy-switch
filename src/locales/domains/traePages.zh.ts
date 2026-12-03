@@ -154,6 +154,7 @@ export const zh = {
   "trae.page.accounts.exportedCount": "已导出 {count} 个账号",
   "trae.page.accounts.importDone": "导入完成",
   "trae.page.accounts.importSummary": "新增 {added} · 覆盖 {overwritten} · 跳过 {skipped}",
+  "trae.page.accounts.importProtected": "设备绑定保护了 {count} 个账号；请通过 OAuth 重新授权后再更新凭据",
   "trae.page.accounts.deleteTitle": "删除账号",
   "trae.page.accounts.deleteBody": "确定删除账号「{name}」？登录态快照会保留，可在「设置 → 登录态快照」中单独清理。删除后可在回收站恢复。",
   "trae.page.accounts.cancel": "取消",
@@ -196,7 +197,6 @@ export const zh = {
   // =====================================================================
   // TraeSettingsPage.tsx —— 「设置」页
   // =====================================================================
-  "trae.page.settings.title": "设置",
   "trae.page.settings.loadFailed": "无法读取 Trae 配置",
   "trae.page.settings.cancel": "取消",
   "trae.page.settings.refresh": "刷新",

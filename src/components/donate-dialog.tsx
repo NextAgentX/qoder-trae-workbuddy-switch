@@ -47,7 +47,7 @@ const IFDIAN_URL = "https://ifdian.net/a/NextAgentX";
  *
  * ## 受控形态
  *
- * `open` / `onOpenChange` 由调用方驱动（顶栏 ⚙「应用设置」抽屉里的入口 / 侧栏底部入口）；
+ * `open` / `onOpenChange` 由调用方驱动（顶栏 ⚙「全局设置」抽屉里的入口 / 侧栏底部入口）；
  * 本组件**不自带触发按钮**（与 `SkillManagerDialog` / `ClientSettingsDialog` 同构）。
  */
 export function DonateDialog({

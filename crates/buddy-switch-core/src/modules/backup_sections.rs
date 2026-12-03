@@ -222,6 +222,29 @@ fn merge_accounts(local: &mut Value, incoming: &Value, policy: ConflictPolicy) -
     counts
 }
 
+/// Merge WorkBuddy backup accounts under the same file lock used for the read
+/// and write, so a concurrent refresh or account import cannot be overwritten.
+pub(crate) fn merge_workbuddy_accounts_transactionally(
+    scope: Scope,
+    incoming: &Value,
+    policy: ConflictPolicy,
+) -> Result<SectionCounts, String> {
+    let region = require_wb_region(scope)?;
+    let items = incoming.as_array().cloned().unwrap_or_default();
+    account::mutate_accounts_for(region, |accounts| {
+        let mut counts = SectionCounts::default();
+        for item in &items {
+            match merge_import_record(accounts, item, policy, TokenPolicy::Allow) {
+                MergeOutcome::Appended | MergeOutcome::KeptBoth => counts.added += 1,
+                MergeOutcome::Overwritten => counts.overwritten += 1,
+                MergeOutcome::KeptLocal | MergeOutcome::Skipped => counts.skipped += 1,
+            }
+        }
+        Ok(counts)
+    })
+    .map_err(|error| format!("保存账号库失败：{error}"))
+}
+
 /// 合并「对象型」分区（配置 / 网关）：按 [`ConflictPolicy`] 逐**顶层键**合并。
 ///
 /// - 本地没有的键 ⇒ 新增（`added`）；

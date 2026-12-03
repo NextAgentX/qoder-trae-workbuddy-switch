@@ -2602,12 +2602,16 @@ export default function TraeAccountsPage() {
         onOpenChange={setImportOpen}
         variant={variant}
         onImported={(result) => {
+          const summary = t("trae.page.accounts.importSummary", {
+            added: result.imported,
+            overwritten: result.overwritten,
+            skipped: result.skipped,
+          });
+          const protectedNotice = result.protected > 0
+            ? t("trae.page.accounts.importProtected", { count: result.protected })
+            : "";
           toast.success(t("trae.page.accounts.importDone"), {
-            description: t("trae.page.accounts.importSummary", {
-              added: result.imported,
-              overwritten: result.overwritten,
-              skipped: result.skipped,
-            }),
+            description: [summary, protectedNotice].filter(Boolean).join(" · "),
           });
           void loadAll();
         }}

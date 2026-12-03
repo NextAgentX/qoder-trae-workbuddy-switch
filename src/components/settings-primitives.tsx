@@ -49,7 +49,7 @@ interface SettingsGroupProps {
   /**
    * 版式变体。
    * - `card`（默认）：`<section class="card">` + `.card-head` —— 设置页用。
-   * - `plain`：`.dsec` + `h4` —— 顶栏 ⚙「应用设置」抽屉用。
+   * - `plain`：`.dsec` + `h4` —— 顶栏 ⚙「全局设置」抽屉用。
    *
    * ★ 用参数而不是各写一份组件：这两个出口的**内容完全相同**，只是外壳不同；
    * 复制一份必然漂移（本模块存在的理由）。

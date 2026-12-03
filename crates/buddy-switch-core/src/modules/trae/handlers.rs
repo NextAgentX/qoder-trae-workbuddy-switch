@@ -341,6 +341,7 @@ pub fn import_accounts_for(
     Ok(json!({
         "imported": result.imported,
         "skipped": result.skipped,
+        "protected": result.protected,
         "overwritten": result.overwritten,
         "accounts": account::list_account_views_for(variant),
     }))

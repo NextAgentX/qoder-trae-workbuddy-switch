@@ -140,6 +140,7 @@ export const en = {
   "trae.page.accounts.exportedCount": "Exported {count} accounts",
   "trae.page.accounts.importDone": "Import finished",
   "trae.page.accounts.importSummary": "Added {added} · overwritten {overwritten} · skipped {skipped}",
+  "trae.page.accounts.importProtected": "Device binding protected {count} account(s); use OAuth to reauthorize before updating credentials",
   "trae.page.accounts.deleteTitle": "Delete account",
   "trae.page.accounts.deleteBody": "Delete the account “{name}”? Its sign-in snapshot is kept and can be cleaned up separately under Settings → Sign-in snapshots. You can restore it from the recycle bin.",
   "trae.page.accounts.cancel": "Cancel",
@@ -181,7 +182,6 @@ export const en = {
   // =====================================================================
   // TraeSettingsPage.tsx — Settings page
   // =====================================================================
-  "trae.page.settings.title": "Settings",
   "trae.page.settings.loadFailed": "Cannot read Trae settings",
   "trae.page.settings.cancel": "Cancel",
   "trae.page.settings.refresh": "Refresh",

@@ -96,6 +96,28 @@ pub struct ClientModel {
     /// ★ issue #65：上游一直下发这个字段，此前解析时被丢弃 ⇒ 界面查「这个模型多少积分」
     /// 只能回客户端看。`None` = 该条目没下发（实测 `assistant` 分组整组都没有）。
     pub credits_rate: Option<f64>,
+    /// Active time-window or membership discount from the web billing catalog.
+    /// Values are copied from the upstream activity data; `None` means no
+    /// discount was declared and must remain distinct from a measured `0`.
+    #[serde(default)]
+    pub discount_rate: Option<f64>,
+    /// Original rate before an active discount; `None` when no discount exists.
+    #[serde(default)]
+    pub discount_before_rate: Option<f64>,
+    /// Human-facing discount percentage supplied by upstream (for example 50).
+    #[serde(default)]
+    pub discount_percent: Option<f64>,
+    /// Upstream activity time windows, kept verbatim for the model table.
+    #[serde(default)]
+    pub discount_time_windows: Vec<String>,
+    #[serde(default)]
+    pub discount_time_zone: Option<String>,
+    /// Active limited-free campaign. A campaign with rate 0 is a real measured
+    /// value and therefore differs from the absence of billing metadata.
+    #[serde(default)]
+    pub free_campaign: bool,
+    #[serde(default)]
+    pub free_activity_id: Option<String>,
     /// 支持的思考档位（`reasoning_effort_config.options`，保序照抄上游词表）。
     ///
     /// ★ 空数组有**两种成因**，界面文案必须区分（见 `efforts_supported`）：
@@ -238,14 +260,11 @@ fn state_db_candidates(root: &Path) -> [PathBuf; 2] {
 pub fn read_client_model_list(variant: TraeVariant) -> ClientModelList {
     let now = now_ms();
     if let Some(models) = super::model_list_upstream::fresh_models(variant, now) {
-        return ClientModelList::from_upstream(
-            variant,
-            models,
-            now,
-            "清单来自直连上游（不是客户端缓存）".to_string(),
-        );
+        let note = super::model_list_upstream::billing_warning(variant)
+            .map(|warning| format!("能力清单来自直连上游；{warning}"))
+            .unwrap_or_else(|| "清单来自直连上游（不是客户端缓存）".to_string());
+        return ClientModelList::from_upstream(variant, models, now, note);
     }
-
     let dirs = candidate_dirs(variant);
     if dirs.is_empty() {
         // headless 部署的典型形态：没有客户端目录，但用户点过一次「从上游拉取」。
@@ -549,12 +568,111 @@ fn parse_model(value: &Value) -> Option<ClientModel> {
             .and_then(|rate| rate.get("data"))
             .and_then(|data| data.get("rate"))
             .and_then(as_f64),
+        discount_rate: None,
+        discount_before_rate: None,
+        discount_percent: None,
+        discount_time_windows: Vec::new(),
+        discount_time_zone: None,
+        free_campaign: false,
+        free_activity_id: None,
         efforts,
         default_effort,
         thinking,
     })
 }
 
+/// Parse the billing section of the web-format Trae model catalog.
+///
+/// The IDE `batch_get_detail_param` response does not contain these fields.
+/// Keeping the parser a pure function lets the live refresher merge the second
+/// upstream response without letting tests depend on network or credentials.
+pub fn parse_billing_features(features: Option<&Value>) -> Option<ClientModel> {
+    let features = features?;
+    let consumption = features.get("consumption_rate")?.get("data");
+    let base = consumption
+        .and_then(|data| data.get("rate"))
+        .and_then(as_f64);
+    let discount = features
+        .get("activity_discount")
+        .or_else(|| features.get("activityDiscount"));
+    let discount_rate = discount
+        .and_then(|data| data.get("consumption_rate"))
+        .and_then(as_f64)
+        .or_else(|| {
+            discount
+                .and_then(|data| data.get("discount_rate"))
+                .and_then(as_f64)
+        });
+    let free = features
+        .get("activity_free")
+        .or_else(|| features.get("activityFree"));
+    let free_campaign = free
+        .and_then(|data| data.get("enable"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let free_rate = free.and_then(|data| data.get("rate")).and_then(as_f64);
+    let display_rate = if free_campaign && free_rate == Some(0.0) {
+        Some(0.0)
+    } else {
+        discount_rate.or(base)
+    };
+    return Some(ClientModel {
+        name: String::new(),
+        display_name: String::new(),
+        model_type: String::new(),
+        multimodal: false,
+        is_default: false,
+        is_preset: false,
+        is_new: false,
+        is_beta: false,
+        is_bypass: false,
+        context_window: None,
+        context_window_max: None,
+        prompt_max_tokens: None,
+        credits_rate: display_rate,
+        discount_rate,
+        discount_before_rate: discount
+            .and_then(|data| data.get("before_consumption_rate"))
+            .and_then(as_f64),
+        discount_percent: discount
+            .and_then(|data| data.get("discount"))
+            .and_then(as_f64)
+            .or_else(|| {
+                discount
+                    .and_then(|data| data.get("discount"))
+                    .and_then(Value::as_str)
+                    .and_then(|text| text.trim_end_matches('%').trim().parse::<f64>().ok())
+                    .filter(|value| value.is_finite())
+            })
+            .or_else(|| {
+                discount
+                    .and_then(|data| data.get("discount_percent"))
+                    .and_then(as_f64)
+            }),
+        discount_time_windows: discount
+            .and_then(|data| data.get("time_windows"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        discount_time_zone: discount
+            .and_then(|data| data.get("time_zone"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        free_campaign,
+        free_activity_id: free
+            .and_then(|data| data.get("activity_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        efforts: Vec::new(),
+        default_effort: None,
+        thinking: ThinkingSupport::Unknown,
+    });
+}
 /// 解析 `reasoning_effort_config` → `(可选档位, 默认档, 声明状态)`。
 ///
 /// 三种实测形态（2026-10-21）：

@@ -92,21 +92,11 @@ pub async fn chat_for_region(
     let started = Instant::now();
     let mut region = region;
 
-    let mut parsed = match parse_body(&body) {
+    let parsed = match parse_body(&body) {
         Ok(value) => value,
         Err(error) => return openai_error(error),
     };
-    // Resolve a content fallback against the original messages before trimming can
-    // remove the first user turn and make later requests look like another session.
     let session_key = session_headers::session_key_or_content_identity(&parsed, &headers, &parsed);
-    let mut history_trimmed = false;
-    if let Some(messages) = parsed.get("messages").cloned() {
-        let trimmed = crate::protocol::responses::trim_chat_messages(&messages);
-        history_trimmed = trimmed != messages;
-        if let Some(object) = parsed.as_object_mut() {
-            object.insert("messages".into(), trimmed);
-        }
-    }
     let requested_model = parsed
         .get("model")
         .and_then(|value| value.as_str())
@@ -156,14 +146,7 @@ pub async fn chat_for_region(
         }
     }
 
-    // Keep the original bytes on the common path; only serialize after the shared
-    // history policy actually changed `messages`.
-    let raw_source = if history_trimmed {
-        serde_json::to_string(&parsed)
-            .unwrap_or_else(|_| String::from_utf8_lossy(&body).into_owned())
-    } else {
-        String::from_utf8_lossy(&body).into_owned()
-    };
+    let raw_source = String::from_utf8_lossy(&body).into_owned();
     let raw = if model == requested_model {
         raw_source
     } else {
@@ -485,54 +468,6 @@ pub async fn chat_for_region(
             }
             resp
         }
-    }
-}
-
-#[cfg(test)]
-mod session_identity_tests {
-    use super::*;
-    use serde_json::json;
-
-    /// 环境变量是进程级全局状态：用守卫保证用例结束后恢复原值。
-    struct EnvGuard(&'static str, Option<String>);
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.1 {
-                Some(value) => std::env::set_var(self.0, value),
-                None => std::env::remove_var(self.0),
-            }
-        }
-    }
-
-    #[test]
-    fn content_identity_is_captured_before_history_trimming() {
-        let old = std::env::var(crate::protocol::responses::MAX_INPUT_HISTORY_BYTES_ENV).ok();
-        let _guard = EnvGuard(crate::protocol::responses::MAX_INPUT_HISTORY_BYTES_ENV, old);
-        // 用一个小预算把「首轮 user 会被裁掉」变成确定事实，避免依赖默认预算大小。
-        std::env::set_var(
-            crate::protocol::responses::MAX_INPUT_HISTORY_BYTES_ENV,
-            "4096",
-        );
-
-        let body = json!({
-            "messages": [
-                {"role": "developer", "content": "Project identity"},
-                {"role": "user", "content": "The first request"},
-                {"role": "assistant", "content": "First response"},
-                {"role": "user", "content": "large follow up ".repeat(2_000)}
-            ]
-        });
-        let headers = HeaderMap::new();
-        let captured = session_headers::session_key_or_content_identity(&body, &headers, &body);
-        let trimmed = crate::protocol::responses::trim_chat_messages(&body["messages"]);
-
-        assert_eq!(captured, session_headers::chat_content_identity(&body));
-        assert_ne!(
-            captured,
-            session_headers::chat_content_identity(&json!({"messages": trimmed})),
-            "the old first user turn is removed by the configured history budget"
-        );
     }
 }
 

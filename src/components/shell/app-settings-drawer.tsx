@@ -7,14 +7,14 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { useT } from "@/lib/i18n";
 
 /**
- * 顶栏 ⚙「应用设置」抽屉 —— 逐值对齐原型 `openDrawer(...)` 的齿轮分支
+ * 顶栏 ⚙「全局设置」抽屉 —— 逐值对齐原型 `openDrawer(...)` 的齿轮分支
  *（`buddy-switch-prototype.html:4455-4461`、样式 `demo.css:476-491`）。
  *
  * ## 为什么必须是**抽屉**（而不是下拉菜单）
  *
- * 原型点 `#app-settings-btn` 是 `openDrawer(body, "应用设置")` —— **右侧抽屉**。
+ * 原型点 `#app-settings-btn` 是 `openDrawer(body, "全局设置")` —— **右侧抽屉**。
  * 本仓此前用的是 `DropdownMenu` + 四个 Dialog，形态与原型不同（同一个入口，两套交互）。
- * 本组件把它收回原型的形态：点齿轮 ⇒ 抽屉从右侧推入，标题「应用设置」。
+ * 本组件把它收回原型的形态：点齿轮 ⇒ 抽屉从右侧推入，标题「全局设置」。
  *
  * ## 为什么正文是 `.dsec` + `.srow`（不是卡片）
  *

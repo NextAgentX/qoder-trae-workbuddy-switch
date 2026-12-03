@@ -326,7 +326,12 @@ pub async fn run_cat_cycle_for_with(
             break;
         }
         let acc = ensure_fresh_token_for(region, account.clone(), &checkin_cfg).await;
-        let mut result = process_account(io, region, &acc).await;
+        let mut result = if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str)
+        {
+            json!({"result": "error", "reason": "refresh_store_error", "error": error})
+        } else {
+            process_account(io, region, &acc).await
+        };
         result["email"] = json!(account_display_name(&acc));
         items.push(result);
     }

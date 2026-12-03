@@ -54,6 +54,7 @@ import {
   DEFAULT_TRAE_GATEWAY_CONFIG,
   normalizeTraeGatewayConfig,
   normalizeTraeGatewayLogs,
+  normalizeTraeGatewayModelDetails,
   normalizeTraeGatewayStatus,
   toTraeGatewayConfigRaw,
 } from "@/lib/trae-gateway";
@@ -200,11 +201,13 @@ export default function TraeApiServicePage() {
       api.getTraeGatewayLogs(),
       ...programs.map(async (program) => {
         const gateway = await api.getTraeGatewayModels(program.variant);
+        const details = normalizeTraeGatewayModelDetails(gateway);
         return {
           data: await api.getTraeClientModels(program.variant),
           gatewayNames: readModelNames(gateway),
           // 逐模型上下文：官方目录的 dev/max（不是统一 1M），表里直接显示。
           gatewayContexts: readModelContexts(gateway),
+          gatewayCredits: new Map([...details].map(([id, item]) => [id, item.creditsRate])),
         };
       }),
     ]);
@@ -216,6 +219,7 @@ export default function TraeApiServicePage() {
         data: perProgram[index]?.data ?? null,
         gatewayNames: perProgram[index]?.gatewayNames ?? null,
         gatewayContexts: perProgram[index]?.gatewayContexts ?? null,
+        gatewayCredits: perProgram[index]?.gatewayCredits ?? null,
       })),
       logs: normalizeTraeGatewayLogs(logsRaw),
     };
