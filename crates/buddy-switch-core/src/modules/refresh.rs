@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 
 use crate::modules::account::{
-    build_auth_headers, envelope_refresh_error, load_accounts_for, upsert_account_for,
+    build_auth_headers, envelope_refresh_error, load_accounts_for, update_existing_account_for,
 };
 use crate::modules::config::{
     http_request, load_checkin_config, norm_ts, now_ms, RunFlagGuard, WORKBUDDY_API_PREFIX,
@@ -266,7 +266,7 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
         //   见 `account::envelope_refresh_error`。
         account["needs_relogin_reason"] = json!(envelope_refresh_error(&account)
             .unwrap_or_else(|| "缺少 refresh token，无法刷新，需重新登录".to_string()));
-        let _ = upsert_account_for(region, &account);
+        let _ = update_existing_account_for(region, &account);
         return account;
     }
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
@@ -354,7 +354,7 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
                 .unwrap()
                 .remove("refresh_transient_error");
         }
-        let _ = upsert_account_for(region, &on_disk);
+        let _ = update_existing_account_for(region, &on_disk);
         return account;
     }
 
@@ -367,7 +367,7 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
     let Some(new_at) = new_at else {
         account["needs_relogin"] = json!(true);
         account["needs_relogin_reason"] = json!("刷新响应缺少 accessToken");
-        let _ = upsert_account_for(region, &account);
+        let _ = update_existing_account_for(region, &account);
         return account;
     };
 
@@ -414,7 +414,7 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
     map.remove("needs_relogin_reason");
     // 成功时顺手清掉返回值上的临时字段，防止调用方复用返回值落盘时残留。
     map.remove("refresh_transient_error");
-    let _ = upsert_account_for(region, &account);
+    let _ = update_existing_account_for(region, &account);
     // Windows 不执行 apiKeyHelper；当前 CLI 账号刷新后同步 settings env。
     // 同步失败不阻断 WorkBuddy 保活；状态接口会根据 settings 与账号库是否
     // 一致显示“待同步”，避免把认证配置错误混入账号数据。
@@ -513,7 +513,7 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
             if !already_flagged {
                 acc["needs_relogin"] = json!(true);
                 acc["needs_relogin_reason"] = json!(reason.clone());
-                let _ = upsert_account_for(region, &acc);
+                let _ = update_existing_account_for(region, &acc);
             }
             results.push(json!({
                 "email": crate::modules::account::account_display_name(&acc),
@@ -905,7 +905,7 @@ mod tests {
         let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
 
         // 库里是最新的一枚
-        upsert_account_for(
+        crate::modules::account::upsert_account_for(
             Region::Cn,
             &json!({
                 "id": "acc-fresh",

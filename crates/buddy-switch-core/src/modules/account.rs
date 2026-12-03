@@ -553,6 +553,27 @@ pub fn upsert_account_for(region: Region, updated: &Value) -> std::io::Result<()
     save_accounts_for(region, &accounts)
 }
 
+/// 按 region 更新**已存在**的账号记录；若账号已被删除（库中找不到同 id），
+/// 静默跳过并返回 `Ok(false)`，**绝不**重新 push 复活。
+///
+/// 供刷新令牌 / 标记 `needs_relogin` 等只改已有记录状态的路径使用：
+/// 避免后台或并发刷新在用户删除账号后写回，把已删除的账号重新写回账号库。
+pub fn update_existing_account_for(region: Region, updated: &Value) -> std::io::Result<bool> {
+    let mut accounts = load_accounts_for(region);
+    let id = updated.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if id.is_empty() {
+        return Ok(false);
+    }
+    for a in accounts.iter_mut() {
+        if a.get("id").and_then(|v| v.as_str()) == Some(id) {
+            *a = updated.clone();
+            save_accounts_for(region, &accounts)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// 该账号是否**只有加密信封凭据**（`access_token` 是信封对象）。
 ///
 /// 返回 `Some(可读文案)` 表示「这个账号不能用于需要账号身份的请求」，调用方应

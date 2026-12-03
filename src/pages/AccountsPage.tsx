@@ -99,7 +99,7 @@ import { cn } from "@/lib/utils";
 import { useDocumentVisible } from "@/lib/use-document-visible";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { useScope } from "@/lib/use-scope";
-import { useAccountsStore } from "@/stores/accounts";
+import { isAutoImportSuppressed, useAccountsStore } from "@/stores/accounts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import type { Translate } from "@/lib/i18n";
@@ -112,6 +112,12 @@ import {
 import { formatAbsoluteTime } from "@/lib/catalog-source";
 import { showUndoToast } from "@/lib/undo-toast";
 import { packIsExpired, toDetailPacks, type CreditPackTexts } from "@/lib/credit-packs";
+
+/** 按 region 记录本会话已尝试过自动导入的 uid，避免切换页面卸载重挂载后反复自动导回。 */
+const autoImportTriedUidsByRegion: Record<Region, Set<string>> = {
+  cn: new Set(),
+  global: new Set(),
+};
 
 /**
  * 资源包明细的**文案层**（WorkBuddy 词条域）。
@@ -835,7 +841,6 @@ function RegionPanel({ region }: { region: Region }) {
    * 导入成功后 `accounts` 里就有该 uid，`accounts.some(...)` 自然成立，不会重复调用；
    * 导入失败则 uid 已入账，同样不会变成重试循环。
    */
-  const autoImportTriedUids = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (loading) return;
     const current = status?.current;
@@ -854,14 +859,17 @@ function RegionPanel({ region }: { region: Region }) {
      * 在客户端里换人时 uid 对不上，这里直接不触发。这与「回捕」是同一条判据。
      */
     const inStore = accounts.some((a) => isWorkbuddyCurrent(a, current));
+    // 用户主动删除过的账号绝不再由页面自动导回（手动点「从本机导入」不受限）。
+    if (!inStore && isAutoImportSuppressed(region, uid)) return;
     /* `creditMap` 的键是账号 **id**（不是 uid），所以先按 uid 找到那条记录。 */
     const storedAccount = accounts.find((a) => isWorkbuddyCurrent(a, current));
     const currentUidRevoked =
       storedAccount !== undefined &&
       creditMap[storedAccount.id]?.reason === SESSION_REVOKED_REASON;
     if (inStore && !currentUidRevoked) return;
-    if (autoImportTriedUids.current.has(uid)) return;
-    autoImportTriedUids.current.add(uid);
+    const triedUids = autoImportTriedUidsByRegion[region];
+    if (triedUids.has(uid)) return;
+    triedUids.add(uid);
     void importLocalStore(region)
       .then(() => void reconcileAccounts(region))
       .catch(() => {
