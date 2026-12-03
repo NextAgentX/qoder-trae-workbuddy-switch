@@ -1024,7 +1024,7 @@ fn mark_session_revoked(region: Region, account: &Value) {
     };
     stored["needs_relogin"] = json!(true);
     stored["needs_relogin_reason"] = json!(reason);
-    let _ = crate::modules::account::upsert_account_for(region, &stored);
+    let _ = crate::modules::account::update_existing_account_for(region, &stored);
 }
 
 /// 失败结果的**机器可读**原因：登录会话已被服务端吊销（refresh token 失效）。

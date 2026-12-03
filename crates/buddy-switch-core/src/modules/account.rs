@@ -2586,6 +2586,31 @@ fn load_trash_checked_locked(path: &Path) -> std::io::Result<Vec<TrashEntry>> {
         .map_err(|error| Error::new(ErrorKind::InvalidData, error))
 }
 
+/// Load the trash file for a mutation. A malformed file is quarantined before
+/// the caller writes a fresh valid trash file, so the live account store stays
+/// untouched and the original bytes remain available for diagnosis.
+fn load_trash_for_mutation(path: &Path) -> std::io::Result<Vec<TrashEntry>> {
+    match load_trash_checked_locked(path) {
+        Ok(entries) => Ok(entries),
+        Err(error) if error.kind() == ErrorKind::InvalidData => {
+            let file_name = path.file_name().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::InvalidInput,
+                    "回收站路径缺少文件名，无法隔离损坏文件",
+                )
+            })?;
+            let quarantine = path.with_file_name(format!(
+                "{}.corrupt-{}",
+                file_name.to_string_lossy(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::rename(path, quarantine)?;
+            Ok(Vec::new())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// 留存策略（**纯函数**，可单测）：清过期条目 + 裁上限（先到先出）。
 ///
 /// 返回被清理的条数。上限裁剪按 `deleted_at` 升序删最旧的 —— 回收站**含凭据**，
@@ -2609,7 +2634,7 @@ pub fn trash_account_for(region: Region, key: &str) -> Result<(), String> {
     let trash_path = accounts_trash_file_for(region);
     with_account_file_locks(&[&live_path, &trash_path], || {
         let mut accounts = load_accounts_checked_locked(region, &live_path)?;
-        let mut trash = load_trash_checked_locked(&trash_path)?;
+        let mut trash = load_trash_for_mutation(&trash_path)?;
         let Some(index) = accounts
             .iter()
             .position(|account| resolve_account_key(account, key))

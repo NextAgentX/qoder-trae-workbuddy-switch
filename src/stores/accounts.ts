@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import * as api from "@/lib/api";
+import { isWorkbuddyCurrent } from "@/lib/account-current";
 import type { AccountMeta, AppStatus, CreditExpiry, Region } from "@/lib/types";
 
 /** 单个 region 的账号/状态/积分切片。CN 的切片与既有顶层字段同形，便于兼容既有调用方。 */
@@ -28,6 +29,52 @@ function emptySlice(): RegionSlice {
 /** In-flight credit fetches per region, shared so a remount does not start a second round. */
 const creditInflight: Record<Region, Set<string>> = { cn: new Set(), global: new Set() };
 const statusInflight: Partial<Record<Region, Promise<AppStatus>>> = {};
+
+const AUTO_IMPORT_SUPPRESSED_PREFIX = "buddy-switch.auto-import-suppressed.";
+
+function readSuppressedUids(region: Region): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(`${AUTO_IMPORT_SUPPRESSED_PREFIX}${region}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === "string" && item.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeSuppressedUids(region: Region, uids: Set<string>): void {
+  try {
+    const key = `${AUTO_IMPORT_SUPPRESSED_PREFIX}${region}`;
+    if (uids.size === 0) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify([...uids]));
+    }
+  } catch {
+    // 隐私模式或存储不可用时静默降级
+  }
+}
+
+export function isAutoImportSuppressed(region: Region, uid: string): boolean {
+  return readSuppressedUids(region).has(uid);
+}
+
+export function suppressAutoImport(region: Region, uid: string): void {
+  if (!uid) return;
+  const uids = readSuppressedUids(region);
+  uids.add(uid);
+  writeSuppressedUids(region, uids);
+}
+
+export function unsuppressAutoImport(region: Region, uid: string): void {
+  if (!uid) return;
+  const uids = readSuppressedUids(region);
+  if (uids.delete(uid)) {
+    writeSuppressedUids(region, uids);
+  }
+}
 
 function fetchStatus(region: Region): Promise<AppStatus> {
   const existing = statusInflight[region];
@@ -173,7 +220,14 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
   },
 
   async deleteAccount(id, region = "cn") {
+    const sliceBefore = selectRegionSlice(get(), region);
+    const target = sliceBefore.accounts.find((a) => a.id === id);
     await api.deleteAccount(id, region);
+    if (target?.uid) suppressAutoImport(region, target.uid);
+    if (target?.id) suppressAutoImport(region, target.id);
+    if (target && sliceBefore.status?.current?.uid && isWorkbuddyCurrent(target, sliceBefore.status.current)) {
+      suppressAutoImport(region, sliceBefore.status.current.uid);
+    }
     creditInflight[region].delete(id);
     set((s) => {
       const slice = selectRegionSlice(s, region);
@@ -199,6 +253,8 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
 
   async importLocal(region = "cn") {
     const res = await api.importLocal(region);
+    if (res.account?.uid) unsuppressAutoImport(region, res.account.uid);
+    if (res.account?.id) unsuppressAutoImport(region, res.account.id);
     await get().reconcileAccounts(region);
     return res.account;
   },
