@@ -1732,6 +1732,83 @@ mod tests {
         assert_eq!(accounts, before, "歧义时必须保持全部账号原样");
     }
 
+    #[test]
+    fn cn_empty_id_duplicates_migrate_to_latest_and_refresh_in_place() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-cn-uid-migration-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create isolated home");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+        let path = accounts_file_for(Region::Cn);
+        std::fs::create_dir_all(path.parent().expect("account store parent"))
+            .expect("create account store");
+
+        let damaged = vec![
+            json!({
+                "id": "", "uid": "uid-cli", "access_token": "old-access",
+                "refresh_token": "old-refresh", "refreshedAt": 100,
+            }),
+            json!({
+                "id": "", "uid": "uid-cli", "access_token": "latest-access",
+                "refresh_token": "latest-refresh", "refreshedAt": 200,
+            }),
+        ];
+        let original = serde_json::to_vec_pretty(&damaged).expect("serialize damaged fixture");
+        std::fs::write(&path, &original).expect("write damaged account store");
+
+        let accounts = load_accounts_for(Region::Cn);
+        assert_eq!(accounts.len(), 1, "重复的空 ID 账号应在首次读取时归并");
+        assert_eq!(accounts[0]["access_token"], "latest-access");
+        assert_eq!(accounts[0]["refresh_token"], "latest-refresh");
+        let stable_id = accounts[0]["id"]
+            .as_str()
+            .expect("migration assigns stable id");
+        uuid::Uuid::parse_str(stable_id).expect("migration assigns a UUID");
+
+        let saved: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).expect("read store"))
+            .expect("parse migrated store");
+        assert_eq!(saved, accounts, "迁移结果必须持久化");
+        let backups: Vec<_> = std::fs::read_dir(crate::modules::config::backup_dir())
+            .expect("read migration backups")
+            .map(|entry| entry.expect("backup entry").path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("accounts-cn-uid-migration-"))
+            })
+            .collect();
+        assert!(
+            backups
+                .iter()
+                .any(|backup| { std::fs::read(backup).is_ok_and(|bytes| bytes == original) }),
+            "迁移前必须保留原始账号库备份"
+        );
+
+        let expected_id = stable_id.to_string();
+        mutate_accounts_for(Region::Cn, |accounts| {
+            upsert_collected_account_for(
+                Region::Cn,
+                accounts,
+                json!({
+                    "id": "", "uid": "uid-cli", "access_token": "next-access",
+                    "refresh_token": "next-refresh", "refreshedAt": 300,
+                }),
+            )
+            .map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
+            Ok(())
+        })
+        .expect("subsequent refresh updates migrated account");
+
+        let refreshed = load_accounts_for(Region::Cn);
+        assert_eq!(refreshed.len(), 1, "后续刷新不得再次追加同 UID 账号");
+        assert_eq!(refreshed[0]["id"], expected_id, "刷新不得改变稳定 ID");
+        assert_eq!(refreshed[0]["access_token"], "next-access");
+
+        drop(guard);
+        std::fs::remove_dir_all(&dir).expect("remove isolated home");
+    }
+
     // ── 加密信封（WorkBuddy 5.6）：凭据出路与「不得覆盖未过期明文」────────────
 
     /// 加密信封的构造器（客户端把 `accessToken` / `nickname` 存成的形态）。

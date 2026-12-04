@@ -672,9 +672,24 @@ fn cloudide_from_plain(plain: &str, variant: TraeVariant) -> Result<CloudideAuth
         host: opt_string(&parsed, "host").unwrap_or_default(),
         user_region: opt_string(&parsed, "userRegion"),
         user_id: opt_string(&parsed, "userId"),
-        expired_at: parsed.get("expiredAt").and_then(|value| value.as_i64()),
+        expired_at: parsed.get("expiredAt").and_then(expired_at_timestamp),
         account: opt_string(&parsed, "account"),
     })
+}
+
+/// Trae 客户端的读路径使用 `Date.parse(expiredAt)`，写回时采用 ISO-8601。
+/// 读取历史快照时兼容旧版 epoch 秒数字和数字字符串。
+fn expired_at_timestamp(value: &Value) -> Option<i64> {
+    if let Some(timestamp) = value.as_i64() {
+        return Some(timestamp);
+    }
+    let text = value.as_str()?;
+    if let Ok(timestamp) = text.parse::<i64>() {
+        return Some(timestamp);
+    }
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|datetime| datetime.timestamp())
 }
 
 // ---------------------------------------------------------------------------
@@ -862,7 +877,12 @@ pub(crate) fn patch_cloudide_credentials_in_dir(
         object.remove("refreshToken");
     }
     if let Some(exp) = jwt::parse(authorization).exp_timestamp {
-        object.insert("expiredAt".into(), Value::Number(exp.into()));
+        if let Some(expired_at) = chrono::DateTime::from_timestamp(exp, 0) {
+            object.insert(
+                "expiredAt".into(),
+                Value::String(expired_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            );
+        }
     }
     let sealed = tc_encrypt(
         &serde_json::to_string(&value).map_err(|e| format!("Trae 登录态 JSON 无法编码: {e}"))?,
@@ -1815,6 +1835,53 @@ mod tests {
         assert!(debug.contains("https://api.trae.cn"));
         assert_eq!(info.user_id.as_deref(), Some("123"));
         assert_eq!(info.expired_at, Some(100));
+    }
+
+    #[test]
+    fn cloudide_expiration_round_trips_as_client_parseable_iso_timestamp() {
+        let dir = tempfile::tempdir().expect("temporary user data directory");
+        let user_id = "9000000000000001";
+        let expiration = 1_800_000_000_i64;
+        let storage_path = storage_path_in_dir(dir.path());
+        std::fs::create_dir_all(storage_path.parent().expect("storage parent"))
+            .expect("create storage parent");
+        let mut storage = Map::new();
+        storage.insert(
+            CLOUDIDE_KEY.to_string(),
+            json!(synthetic_cloudide_envelope(user_id, expiration)),
+        );
+        std::fs::write(
+            &storage_path,
+            serde_json::to_vec(&Value::Object(storage)).unwrap(),
+        )
+        .expect("write storage fixture");
+
+        let authorization = format!("Cloud-IDE-JWT {}", bare_jwt(user_id, expiration));
+        patch_cloudide_credentials_in_dir(
+            dir.path(),
+            TraeVariant::TraeWork,
+            &authorization,
+            Some("next-refresh"),
+        )
+        .expect("patch refreshed credentials");
+
+        let patched: Value =
+            serde_json::from_slice(&std::fs::read(&storage_path).unwrap()).unwrap();
+        let patched = patched.as_object().expect("patched storage object");
+        let plain = decrypt_storage_key(patched, CLOUDIDE_KEY, TcMode::Aes).unwrap();
+        let value: Value = serde_json::from_str(&plain).unwrap();
+        let expired_at = value["expiredAt"]
+            .as_str()
+            .expect("expiredAt must be a Date.parse-compatible ISO string");
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(expired_at)
+                .unwrap()
+                .timestamp(),
+            expiration
+        );
+        let parsed = cloudide_from_plain(&plain, TraeVariant::TraeWork).unwrap();
+        assert_eq!(parsed.expired_at, Some(expiration));
+        assert_eq!(parsed.refresh_token, "next-refresh");
     }
 
     /// 信封缺 `publicKeyPEM` ⇒ 结构化错误，**不推导、不静默**。

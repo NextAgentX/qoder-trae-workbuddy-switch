@@ -2085,7 +2085,7 @@ fn ensure_refreshed_uid_matches(expected: &str, actual: Option<&str>) -> Result<
 /// 两条同时成立才算：
 /// 1. **有 `refresh_token`** —— 没有它就没有可换的东西（代理抓取 / 手动粘贴得到的账号
 ///    只能重新登录），这一条同时回答了「能不能续期」；
-/// 2. **JWT 剩余有效期 ≤ [`TRAE_JWT_WARN_HOURS`]（24h），或解析不出 `exp`**。
+/// 2. **JWT 剩余有效期 ≤ [`TRAE_JWT_WARN_HOURS`]，或解析不出 `exp`**。
 ///
 /// ## ⚠️ 「解析不出 `exp`」按**需要续期**处理（不是「不用管」）
 ///
@@ -3007,14 +3007,14 @@ mod tests {
     /// ★ 续期判据：**窗口内 + 有 refresh_token** 才算「需要续期」，且它与卡片标记同源。
     ///
     /// 可证伪性（逐条都有对应的错法）：
-    /// - 把 `<=` 写成 `<` 或拿掉窗口判断 ⇒ 「24h 内」/「25h 外」两条里必有一条红；
+    /// - 把 `<=` 写成 `<` 或拿掉窗口判断 ⇒ 窗口边界两条里必有一条红；
     /// - 漏掉 `has_refresh_token` ⇒ 「无 refresh_token」那条红（会去换一个换不了的东西）；
     /// - 把「解析不出 exp」当**不需要**续期（`.unwrap_or(false)`）⇒ 最后一条红
     ///   （凭据会在没人管的情况下过期）；
     /// - 卡片标记与判据**各写一份**（本仓库最常见的漂移）⇒ 第二条循环断言红。
     #[test]
     fn needs_jwt_refresh_is_the_single_predicate_for_window_and_token() {
-        let cases: [(RawAccount, bool, &str); 6] = [
+        let cases: [(RawAccount, bool, &str); 7] = [
             (
                 account_with(&jwt_expiring_in_hours("u", 1), Some("rt")),
                 true,
@@ -3026,17 +3026,20 @@ mod tests {
                 "23h（窗口内）",
             ),
             (
-                account_with(&jwt_expiring_in_hours("u", 71), Some("rt")),
+                account_with(&jwt_expiring_in_hours("u", 113), Some("rt")),
                 true,
-                "71h（窗口内：2026-12-01 起窗口由 24h 前移到 72h）",
+                "113h（仍早于 Trae 客户端约 112h 的本地刷新红线）",
             ),
             (
-                // ★ 边界另一侧：73h 在 72h 窗口**外**，不白打上游。
-                //   这条与上一条一起把窗口钉死在 (71h, 73h] 之间 —— 改成别的值
-                //   （例如退回 24h）会让上面 71h 那条立刻变红。
-                account_with(&jwt_expiring_in_hours("u", 73), Some("rt")),
+                account_with(&jwt_expiring_in_hours("u", 167), Some("rt")),
+                true,
+                "167h（新续期窗口内）",
+            ),
+            (
+                // ★ 边界另一侧：169h 在 168h 窗口外，不白打上游。
+                account_with(&jwt_expiring_in_hours("u", 169), Some("rt")),
                 false,
-                "73h（窗口外，不白打上游）",
+                "169h（新窗口外，不白打上游）",
             ),
             (
                 account_with(&jwt_expiring_in_hours("u", 1), None),
