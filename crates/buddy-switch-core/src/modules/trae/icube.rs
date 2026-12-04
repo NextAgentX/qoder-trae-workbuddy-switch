@@ -1867,7 +1867,8 @@ mod tests {
 
         let patched: Value =
             serde_json::from_slice(&std::fs::read(&storage_path).unwrap()).unwrap();
-        let plain = decrypt_storage_key(&patched, CLOUDIDE_KEY, TcMode::Aes).unwrap();
+        let patched = patched.as_object().expect("patched storage object");
+        let plain = decrypt_storage_key(patched, CLOUDIDE_KEY, TcMode::Aes).unwrap();
         let value: Value = serde_json::from_str(&plain).unwrap();
         let expired_at = value["expiredAt"]
             .as_str()
