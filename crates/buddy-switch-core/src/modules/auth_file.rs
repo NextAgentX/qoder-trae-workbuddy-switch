@@ -357,7 +357,26 @@ pub fn write_account_to_auth_file_for(region: Region, acc: &Value) -> Result<(),
     if written_token != expect_token {
         return Err("认证文件写后校验失败，未写入目标账号".to_string());
     }
+    retire_logout_marker(&path);
     Ok(())
+}
+
+fn logout_marker_path(auth_path: &std::path::Path) -> PathBuf {
+    let mut os = auth_path.as_os_str().to_os_string();
+    os.push(".logged-out");
+    PathBuf::from(os)
+}
+
+fn retire_logout_marker(auth_path: &std::path::Path) {
+    let marker_path = logout_marker_path(auth_path);
+    if let Err(e) = std::fs::remove_file(&marker_path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!(
+                "[auth] 清理客户端登出标记失败（不阻塞切换） {}: {e}",
+                marker_path.display()
+            );
+        }
+    }
 }
 
 fn setdefault(map: &mut Map<String, Value>, key: &str, value: Value) {
@@ -923,6 +942,69 @@ mod tests {
             "nickname 也应解锁：{}",
             saved["nickname"]
         );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ★ 回归 #264：写入认证文件成功后，自动清理客户端留下的 `.logged-out` 标记。
+    #[test]
+    fn write_back_retires_logout_marker() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-logout-marker-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let path = auth_file_path_for(Region::Cn);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("create auth dir");
+        let marker = logout_marker_path(&path);
+        std::fs::write(&marker, "00000000-0000-0000-0000-000000000000").expect("seed marker");
+        assert!(marker.exists(), "前置登出标记应存在");
+
+        let acc = json!({
+            "id": "a-1",
+            "uid": "u-1",
+            "nickname": "小明",
+            "domain": "www.codebuddy.cn",
+            "access_token": "target-at",
+            "refresh_token": "target-rt",
+        });
+        write_account_to_auth_file_for(Region::Cn, &acc).expect("写入认证文件应成功");
+        assert!(!marker.exists(), "写回认证文件后必须清理 .logged-out 标记");
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ★ 回归 #264：`.logged-out` 清理失败（例如遇到目录或权限问题）不得阻塞写入成功。
+    #[test]
+    fn write_back_ignores_logout_marker_removal_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-logout-marker-err-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let path = auth_file_path_for(Region::Cn);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("create auth dir");
+        // 将标记路径建为目录，使 remove_file 在各平台均返回非 NotFound 错误。
+        let marker = logout_marker_path(&path);
+        std::fs::create_dir_all(&marker).expect("seed dir as marker");
+
+        let acc = json!({
+            "id": "a-1",
+            "uid": "u-1",
+            "nickname": "小明",
+            "domain": "www.codebuddy.cn",
+            "access_token": "target-at",
+            "refresh_token": "target-rt",
+        });
+        write_account_to_auth_file_for(Region::Cn, &acc)
+            .expect("标记清理失败时不得阻塞认证文件写入");
+        assert!(read_auth_file_for(Region::Cn).is_some());
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
