@@ -1850,8 +1850,11 @@ mod tests {
             CLOUDIDE_KEY.to_string(),
             json!(synthetic_cloudide_envelope(user_id, expiration)),
         );
-        std::fs::write(&storage_path, serde_json::to_vec(&Value::Object(storage)).unwrap())
-            .expect("write storage fixture");
+        std::fs::write(
+            &storage_path,
+            serde_json::to_vec(&Value::Object(storage)).unwrap(),
+        )
+        .expect("write storage fixture");
 
         let authorization = format!("Cloud-IDE-JWT {}", bare_jwt(user_id, expiration));
         patch_cloudide_credentials_in_dir(
