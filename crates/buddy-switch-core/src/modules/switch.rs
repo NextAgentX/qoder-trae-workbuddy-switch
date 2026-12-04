@@ -193,6 +193,12 @@ pub fn switch_account_cross_with_sync(
     progress("开始切换账号…");
     let acc = account::find_account_for(region, account_id)
         .ok_or_else(|| format!("账号不存在: {account_id}"))?;
+    if acc.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
+        return Err(
+            "该账号 refresh 已被服务端吊销，自动刷新无法恢复，请重新登录或使用『从本机导入』覆盖"
+                .to_string(),
+        );
+    }
     let backup = auth_file::backup_auth_file_for(region);
 
     let mut copy_report: Option<Value> = None;
@@ -401,5 +407,44 @@ mod tests {
         // proving that requires distinct CN/Global fixture stores, while a found
         // account would write the real auth file. That boundary belongs to an
         // isolated HOME integration test.
+    }
+
+    /// ★ 回归 #264：目标账号 `needs_relogin=true` 时提前中断切换，不写入认证文件。
+    #[test]
+    fn switch_account_rejects_needs_relogin_without_writing_auth_file() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-relogin-guard-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("创建隔离目录");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+        let region = Region::Cn;
+
+        account::save_collected_account_for(
+            region,
+            json!({
+                "id": "acct-revoked",
+                "uid": "uid-revoked",
+                "access_token": "revoked-at",
+                "refresh_token": "revoked-rt",
+                "domain": "www.codebuddy.cn",
+                "needs_relogin": true,
+                "needs_relogin_reason": "invalid_grant",
+            }),
+        )
+        .expect("铺设失效账号");
+
+        let error = switch_account_for(region, None, "acct-revoked", false, &[]).unwrap_err();
+        assert_eq!(
+            error,
+            "该账号 refresh 已被服务端吊销，自动刷新无法恢复，请重新登录或使用『从本机导入』覆盖"
+        );
+        assert!(
+            !auth_file::auth_file_path_for(region).exists(),
+            "needs_relogin=true 时不得写入认证文件"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
