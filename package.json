@@ -2,7 +2,7 @@
   "name": "buddy-switch-rust",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
-  "version": "2026.12.31947",
+  "version": "2026.12.40920",
   "type": "module",
   "scripts": {
     "dev": "vite",
