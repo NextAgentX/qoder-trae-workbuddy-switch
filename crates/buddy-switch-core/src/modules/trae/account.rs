@@ -2085,7 +2085,7 @@ fn ensure_refreshed_uid_matches(expected: &str, actual: Option<&str>) -> Result<
 /// 两条同时成立才算：
 /// 1. **有 `refresh_token`** —— 没有它就没有可换的东西（代理抓取 / 手动粘贴得到的账号
 ///    只能重新登录），这一条同时回答了「能不能续期」；
-/// 2. **JWT 剩余有效期 ≤ [`TRAE_JWT_WARN_HOURS`]（24h），或解析不出 `exp`**。
+/// 2. **JWT 剩余有效期 ≤ [`TRAE_JWT_WARN_HOURS`]，或解析不出 `exp`**。
 ///
 /// ## ⚠️ 「解析不出 `exp`」按**需要续期**处理（不是「不用管」）
 ///

@@ -123,6 +123,18 @@ export function scopeFromLegacy(pathname: string, region: string | null | undefi
   return scopeOf(product, r);
 }
 
+/** 选择根路由启动作用域；旧 region 只优先映射到仍可见的 WorkBuddy scope。 */
+export function selectHomeScope(
+  explicitRegion: Region | null,
+  rememberedScope: Scope | null,
+  visibleScopes: readonly Scope[],
+): Scope {
+  const legacyScope = explicitRegion ? scopeOf("workbuddy", explicitRegion) : null;
+  if (legacyScope && visibleScopes.includes(legacyScope)) return legacyScope;
+  if (rememberedScope && visibleScopes.includes(rememberedScope)) return rememberedScope;
+  return visibleScopes[0] ?? "wb-cn";
+}
+
 /* ────────────────────────────────────────────────────────────────
  * 「上次作用域」的持久化（P1 接线，P0 只提供纯函数）
  *

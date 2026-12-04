@@ -92,7 +92,7 @@ const ExternalSessionsPage = lazy(() => import("@/pages/ExternalProviderPage").t
 /* P0 收敛清单第 1 项：`Product` 的类型定义**已搬进注册表**，这里改为 import。
    （原来 App.tsx 里有一份局部 `type Product`，两处重复 —— 现在只剩一处。） */
 import { DESTINATION_CAPABILITY, type Destination, DESTINATIONS, destinationOfLegacyPath, hasCapability, platformDescriptor, type Product, platformOfPath } from "@/lib/platforms/registry";
-import { parseScope, readLastScope, type Scope, scopeOf, scopeParts, writeLastScope } from "@/lib/scope";
+import { parseScope, readLastScope, type Scope, scopeOf, scopeParts, selectHomeScope, writeLastScope } from "@/lib/scope";
 import { isScopeUnified, normalizeRegion, useScope } from "@/lib/use-scope";
 import { useTraeVariant } from "@/lib/use-trae-variant";
 import { useCreditAutoRefresh } from "@/lib/use-credit-auto-refresh";
@@ -287,11 +287,7 @@ function HomeRedirect() {
       // localStorage 不可用时按可见作用域的稳定注册顺序启动。
     }
   }
-  const initialScope = explicitRegion
-    ? scopeOf("workbuddy", explicitRegion)
-    : rememberedScope && visibleScopes.includes(rememberedScope)
-      ? rememberedScope
-      : visibleScopes[0] ?? "wb-cn";
+  const initialScope = selectHomeScope(explicitRegion, rememberedScope, visibleScopes);
 
   return <Navigate to={`/s/${initialScope}/accounts`} replace />;
 }
