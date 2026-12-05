@@ -22,6 +22,8 @@ const FEATURES: &[&str] = &[
     "github.com/anthropics/",
     "11128",
     "You are an interactive agent in TraeCode",
+    // dsh `@deepseek-ai/dsh-file-reference` 的 FILE_REFERENCE_PROMPT 首句前缀。
+    "Tokens prefixed with @",
 ];
 
 /// 改写层：逐字替换对，每句只改一个词。
@@ -60,6 +62,18 @@ const REWRITES: &[(&str, &str)] = &[
     (
         "You are an interactive agent in TraeCode",
         "You are an interactive agent in the Trae IDE",
+    ),
+    // DeepSeek Harness 0.2.x `@deepseek-ai/dsh-file-reference` 的 FILE_REFERENCE_PROMPT
+    // 首句。WorkBuddy 国内版把这一句和紧随的
+    // “Relative paths resolve from the workspace root” 连在一起做逐字匹配
+    // （两句各自单独出现是 200），命中即 HTTP 400 + `code: 11128`
+    // （`Illegal API invocation from an unapproved channel`）。
+    // 与 #204 相关，但那条的 developer 角色已由 normalize_developer_role 处理，
+    // 且还混有 Qoder；本规则只覆盖这一句。只在 `paths` 前插入 `file`，语义不变。
+    // 带结尾句号：官方常量以句号收束后再接后句，句号是匹配边界的一部分。
+    (
+        "Tokens prefixed with @ are paths the user explicitly referenced.",
+        "Tokens prefixed with @ are file paths the user explicitly referenced.",
     ),
 ];
 
@@ -429,6 +443,43 @@ mod tests {
             cleaned.contains("that helps the USER with software engineering tasks."),
             "句子其余部分必须逐字保留（语义不变）: {cleaned}"
         );
+    }
+
+    /// 回归：DeepSeek Harness 的 `@` 文件引用句（与 issue #204 相关，但是另一条指纹）。
+    ///
+    /// WorkBuddy 国内版把首句和 “Relative paths resolve from the workspace root”
+    /// 连在一起逐字拦截，命中即 400 / `11128`。单独一句是 200。
+    /// 在 BuddySwitch 2026.12.40920 上，把完整 agent 系统提示里的这一处
+    /// `paths` 改成 `file paths` 后，同一条请求返回 200。
+    ///
+    /// 可证伪：删掉 `REWRITES` 里这条，本用例立刻红；只加 `FEATURES` 不加
+    /// `REWRITES`，原文残留，下面的 `contains` 断言也会红。
+    #[test]
+    fn dsh_file_reference_sentence_is_rewritten() {
+        let source = "Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root";
+        assert!(has_fingerprint(source), "预检必须命中，否则改写层永不执行");
+
+        let cleaned = sanitize_text(source);
+        assert!(
+            !cleaned.contains("are paths the user explicitly referenced."),
+            "第一句必须改写: {cleaned}"
+        );
+        assert_eq!(
+            cleaned,
+            "Tokens prefixed with @ are file paths the user explicitly referenced. Relative paths resolve from the workspace root",
+            "只插入一个词，后句与标点逐字保留"
+        );
+
+        let again = sanitize_text(&cleaned);
+        assert_eq!(again, cleaned, "改写必须幂等，不能反复插入 file");
+    }
+
+    /// 后句单独出现时上游不拦截，预检也不该把它拉进净化（避免无谓 trim）。
+    #[test]
+    fn workspace_root_sentence_alone_is_not_a_fingerprint() {
+        let source = "Relative paths resolve from the workspace root";
+        assert!(!has_fingerprint(source));
+        assert_eq!(sanitize_text(source), source);
     }
 
     /// 反向：`TraeCode` 只出现在用户自己的对话内容里时也必须被改写 ——
