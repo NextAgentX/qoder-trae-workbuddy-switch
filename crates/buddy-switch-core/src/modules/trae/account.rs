@@ -2087,6 +2087,14 @@ fn ensure_refreshed_uid_matches(expected: &str, actual: Option<&str>) -> Result<
 ///    只能重新登录），这一条同时回答了「能不能续期」；
 /// 2. **JWT 剩余有效期 ≤ [`TRAE_JWT_WARN_HOURS`]，或解析不出 `exp`**。
 ///
+/// ## ★ 窗口必须同时盖住 refresh_token 的**闲置寿命**（issue #270）
+///
+/// refresh_token 有两条独立时钟：JWT 的 336h 剩余寿命，和上游对**长期未使用**的
+/// refresh_token 约 7 天的作废线。判据只跟着前者走，就等于「每轮换一次 JWT 才
+/// touch 一次 refresh_token」—— 而轮换节奏（窗口 240h ⇒ 96h 一次）必须**短于**闲置
+/// 作废线，否则账号会在两次续期之间自己死掉（2026-12-07 实测 4/7 个账号同时
+/// `20101/040012`）。窗口取值与实测依据见 [`TRAE_JWT_WARN_HOURS`] 的注释。
+///
 /// ## ⚠️ 「解析不出 `exp`」按**需要续期**处理（不是「不用管」）
 ///
 /// 拿不到到期时间**不等于**凭据还有效。按「不用续期」处理，会让这类账号一直躺在
@@ -3014,7 +3022,7 @@ mod tests {
     /// - 卡片标记与判据**各写一份**（本仓库最常见的漂移）⇒ 第二条循环断言红。
     #[test]
     fn needs_jwt_refresh_is_the_single_predicate_for_window_and_token() {
-        let cases: [(RawAccount, bool, &str); 7] = [
+        let cases: [(RawAccount, bool, &str); 8] = [
             (
                 account_with(&jwt_expiring_in_hours("u", 1), Some("rt")),
                 true,
@@ -3033,13 +3041,18 @@ mod tests {
             (
                 account_with(&jwt_expiring_in_hours("u", 167), Some("rt")),
                 true,
-                "167h（新续期窗口内）",
+                "167h（窗口内）",
             ),
             (
-                // ★ 边界另一侧：169h 在 168h 窗口外，不白打上游。
-                account_with(&jwt_expiring_in_hours("u", 169), Some("rt")),
+                account_with(&jwt_expiring_in_hours("u", 239), Some("rt")),
+                true,
+                "239h（240h 窗口内 ⇒ 距上次轮换约 97h）",
+            ),
+            (
+                // ★ 边界另一侧：241h 在 240h 窗口外，不白打上游。
+                account_with(&jwt_expiring_in_hours("u", 241), Some("rt")),
                 false,
-                "169h（新窗口外，不白打上游）",
+                "241h（窗口外，不白打上游）",
             ),
             (
                 account_with(&jwt_expiring_in_hours("u", 1), None),

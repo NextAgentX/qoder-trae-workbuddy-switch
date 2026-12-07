@@ -1034,7 +1034,22 @@ function RegionPanel({ region }: { region: Region }) {
       }
       toast.success(t("wbAccounts.toast.imported"), { description: accountDisplayName(acc) });
     } catch (e) {
-      toast.error(t("wbAccounts.toast.importFail"), { description: api.asError(e) });
+      const detail = api.asError(e);
+      /* ★ issue #271：自动导入被「账号已在回收站中」挡住时，后端只回一句文字，
+         而回收站入口是工具栏上一枚图标 —— 用户找不到它，只会觉得「这个号再也加不回来」。
+         把入口直接放进提示里（sonner action），一句话就能拉回正确路径。
+         判据用后端文案里的「回收站」：那是唯一会走到这里的原因，且文案与 scope 无关。 */
+      if (detail.includes("回收站")) {
+        toast.error(t("wbAccounts.toast.importFail"), {
+          description: detail,
+          action: {
+            label: t("recycleBin.title"),
+            onClick: () => setRecycleOpen(true),
+          },
+        });
+      } else {
+        toast.error(t("wbAccounts.toast.importFail"), { description: detail });
+      }
     } finally {
       setImporting(false);
     }

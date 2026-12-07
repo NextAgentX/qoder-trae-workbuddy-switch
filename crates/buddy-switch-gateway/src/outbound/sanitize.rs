@@ -103,6 +103,20 @@ fn harness_identity_re() -> &'static Regex {
     })
 }
 
+/// 身份句改写目标：把 `an interactive agent` 补成 `an interactive coding agent`。
+const ZCODE_IDENTITY_REPLACEMENT: &str = "You are ZCode, an interactive coding agent";
+
+/// `(?i)you are zcode, an interactive agent` —— ZCode 客户端身份句（issue #248）。
+///
+/// Qoder（国际版）对这条身份句做逐字匹配，命中即整单拒绝（`Qoder 国际版拒客户端访问`）：
+/// 客户端本身没坏、账号也没坏，只是「不是官方客户端」。与
+/// [`harness_identity_re`] 同款处理 —— 大小写不敏感匹配、只改这一处措辞
+/// （`an interactive agent` → `an interactive coding agent`），语义不变。
+fn zcode_identity_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)you are zcode, an interactive agent").expect("静态正则合法"))
+}
+
 /// `(?i)x-anthropic-billing-header:[^;\n]*;?\s*` —— 键值形态整段删除。
 fn header_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -134,6 +148,7 @@ pub fn has_fingerprint(text: &str) -> bool {
     FEATURES.iter().any(|feature| text.contains(feature))
         || bare_header_re().is_match(text)
         || harness_identity_re().is_match(text)
+        || zcode_identity_re().is_match(text)
 }
 
 /// 单段文本净化：预检不中直接返回原串。
@@ -152,6 +167,12 @@ pub fn sanitize_text(text: &str) -> String {
     if harness_identity_re().is_match(&out) {
         out = harness_identity_re()
             .replace_all(&out, HARNESS_IDENTITY_REPLACEMENT)
+            .into_owned();
+    }
+
+    if zcode_identity_re().is_match(&out) {
+        out = zcode_identity_re()
+            .replace_all(&out, ZCODE_IDENTITY_REPLACEMENT)
             .into_owned();
     }
 
@@ -331,6 +352,34 @@ mod tests {
         assert!(!has_fingerprint(
             "You are an AI agent powered by DeepSeek-Harness."
         ));
+    }
+
+    /// 回归（issue #248）：Qoder（国际版）对 ZCode 的身份句做逐字匹配，
+    /// 命中即拒（「通过客户端调用会被拒，网页调用不会」）。
+    ///
+    /// 可证伪：去掉 [`zcode_identity_re`] 的 `(?i)` ⇒ 全小写那条残留原文；
+    /// 从 [`has_fingerprint`] / [`sanitize_text`] 里摘掉该正则 ⇒ 三条都红。
+    #[test]
+    fn zcode_identity_line_is_rewritten_in_any_case() {
+        for source in [
+            "You are ZCode, an interactive agent.",
+            "you are zcode, an interactive agent\n\nYou are a coding agent.",
+        ] {
+            let cleaned = sanitize_text(source);
+            assert!(
+                !cleaned
+                    .to_lowercase()
+                    .contains("you are zcode, an interactive agent"),
+                "改写后不得残留可被逐字匹配的原文: {cleaned}"
+            );
+        }
+        // 只改这一处措辞，标点与其余内容逐字保留。
+        assert_eq!(
+            sanitize_text("You are ZCode, an interactive agent."),
+            "You are ZCode, an interactive coding agent."
+        );
+        // 预检同源：大小写不敏感，否则预检不中时改写永不执行。
+        assert!(has_fingerprint("YOU ARE ZCODE, AN INTERACTIVE AGENT"));
     }
 
     /// 护栏：`FEATURES` 预检与 `REWRITES` 规则必须成对。

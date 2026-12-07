@@ -778,9 +778,17 @@ pub async fn chat_for_region_once(
                 }
             }
         }
+        // ★ issue #248：出站指纹脱敏 —— 与 WorkBuddy / Trae 侧**同一张表**
+        // （`outbound::sanitize`）。Qoder 国际版对「不是官方客户端」的身份句
+        // （`You are ZCode, an interactive agent` / `You are an AI agent powered by
+        // DeepSeek Harness`）同样做逐字匹配并整单拒绝，而本模块此前**完全没接**这一步：
+        // 账号、设备头、额度都正常，客户端却每次都被拒。脱敏表默认开（与 WB 侧
+        // `sanitize_fingerprints` 默认 true 同判据），故这里不额外加开关 ——
+        // 多一个只对 Qoder 生效的开关只会让「同一句为什么这个通道能过」变复杂。
+        sanitize_outbound_body(&mut body_value);
+
         Ok(cosy::qoder_encode(body_value.to_string().as_bytes()))
     };
-
     /* ★ issue #72：本次是否走结构化工具历史，以及「已知不被接受」的记忆。
     记忆命中 ⇒ 直接文本模式，不再每次先撞一次 400（见 `qoder::degrade`）。 */
     let mut structured = api::structured_tool_history_for(&openai_payload, &meta, region);
@@ -1735,6 +1743,31 @@ async fn aggregate_relay(
     }
 }
 
+/// 出站指纹脱敏（issue #248）：改写 `messages[]` 与 `prompt` 里「不是官方客户端」
+/// 的模板句，返回是否改写过。
+///
+/// 与 WorkBuddy / Trae 侧**同一张表**（[`crate::outbound::sanitize`]），判定口径只有
+/// 一处：任何产品线的出站正文都该在发送边界过一遍这张表，否则「同一句在 A 通道能过、
+/// 在 B 通道被拒」会变成一张靠用户报障才能发现的差异表。
+///
+/// 只动**已知指纹串**（身份句 / 裸 `11128` / billing header），普通内容逐字保留。
+fn sanitize_outbound_body(body: &mut Value) -> bool {
+    let mut changed = false;
+    if let Some(Value::Array(messages)) = body.get_mut("messages") {
+        changed = crate::outbound::sanitize_messages(messages);
+    }
+    // `prompt` 是同一段最新用户文本的副本（服务端高亮用），漏掉它等于原文又从
+    // 另一个字段漏出去。
+    if let Some(Value::String(prompt)) = body.get_mut("prompt") {
+        let cleaned = crate::outbound::sanitize_text(prompt);
+        if cleaned != *prompt {
+            *prompt = cleaned;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// 聚合结果 → `chat.completion`（OpenAI / Anthropic 两个出口共用的一份形状）。
 fn chat_completion_of(
     aggregated: &sse::AggregatedChat,
@@ -1778,6 +1811,45 @@ fn chat_completion_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// issue #248：Qoder 出站正文必须和 WB / Trae 走**同一张**脱敏表。
+    ///
+    /// 可证伪：把 [`sanitize_outbound_body`] 里对 `messages` 的处理删掉 ⇒
+    /// 第一段断言红（身份句原样出站，上游整单拒绝）；只处理 `messages` 不处理
+    /// `prompt` ⇒ 第二段红（原文从副本字段漏出）。
+    #[test]
+    fn outbound_body_is_sanitized_like_other_products() {
+        let mut body = serde_json::json!({
+            "messages": [
+                {"role": "system", "content": "You are ZCode, an interactive agent.\n\nBe brief."},
+                {"role": "user", "content": "hi"},
+            ],
+            "prompt": "You are an AI agent powered by DeepSeek Harness.",
+        });
+        assert!(sanitize_outbound_body(&mut body));
+
+        let system = body["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            !system
+                .to_lowercase()
+                .contains("you are zcode, an interactive agent"),
+            "身份句必须被改写: {system}"
+        );
+        assert!(system.ends_with("Be brief."), "其余内容逐字保留: {system}");
+        let prompt = body["prompt"].as_str().unwrap();
+        assert!(
+            !prompt
+                .to_lowercase()
+                .contains("powered by deepseek harness"),
+            "prompt 副本同样要改写: {prompt}"
+        );
+        assert_eq!(body["messages"][1]["content"], "hi", "普通内容不得改动");
+
+        // 无指纹时不动，且返回 false（便于调用点做「本轮是否改写过」的诊断）。
+        let mut clean = serde_json::json!({"messages": [{"role": "user", "content": "hi"}]});
+        assert!(!sanitize_outbound_body(&mut clean));
+        assert_eq!(clean["messages"][0]["content"], "hi");
+    }
 
     /// `usage_credits`：取 `credits`，缺失回落 `original_credits`；非法值一律 0。
     ///
