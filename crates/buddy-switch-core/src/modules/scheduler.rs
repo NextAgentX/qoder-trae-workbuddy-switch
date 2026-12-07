@@ -242,6 +242,17 @@ pub async fn run_startup_maintenance() {
     if wb_swept + trae_swept > 0 {
         eprintln!("[回收站] 启动清扫过期条目: WorkBuddy {wb_swept} / Trae {trae_swept}");
     }
+    // ★ issue #270：历史「续期凭据已死」冷却记录的**一次性类型迁移**。
+    //
+    // 必须在这里、且在下面的 `startup_tasks` 之前：卡片、签到计划、刷新循环读的都是
+    // 这张冷却表，迁移若晚于它们，这一轮仍会按旧类型（`SessionDead`）把账号当「会话
+    // 已死」处理，或者被积分探测成功直接清掉（「假绿」）。
+    //
+    // 幂等：只改类型仍为 `SessionDead` 且原因文案是续期终态的记录，第二遍返回 0。
+    let migrated = super::trae::credits::migrate_legacy_refresh_dead_cooldowns();
+    if migrated > 0 {
+        eprintln!("[Trae] 冷却记录类型迁移（SessionDead → RefreshDead）: {migrated} 条");
+    }
     let cfg = schedule::load_schedule_config();
     for task in startup_tasks(&cfg) {
         let _ = run_scheduled_task(task).await;
