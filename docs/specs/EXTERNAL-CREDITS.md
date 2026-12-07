@@ -23,7 +23,7 @@ Loomy 通过消费客户端使用的 OpenAI 兼容模型服务转发；小浣熊
 | 平台 | 网页登录授权 | 从本机导入 | 导入备份文件 |
 |:---|:---|:---|:---|
 | 豆包 | 应用内浏览器登录网页版 → 收割 Cookie | 桌面客户端 cookie 库（只读） | ✅ |
-| Loomy | 手机号 + 短信验证码（账号平面） | 桌面客户端 `auth-session.json`（只读） | ✅ |
+| Loomy | 手机号 + 短信验证码（账号平面） | 桌面客户端登录态（v1 `auth-session.json` / v2 加密缓存，只读） | ✅ |
 | 商汤小浣熊 | 官方 browser-authorize + 本机 loopback 回调 | 桌面客户端登录态（走授权页） | ✅ |
 
 ### 豆包：网页登录取 Cookie（**没有第三方 OAuth**）
@@ -88,6 +88,14 @@ Loomy 有**两族**凭据，不能混：
   签名凭证**运行时**从客户端 `.env.prod` 解密（`LOOMYENC1:` = scrypt + AES-256-GCM），
   只在内存里用，不内置副本、不落盘、不进日志。
 - 发码有 60 秒冷却；会话有效期 14 天（与官方一致，**无 refresh**）。
+- **从本机导入按两代客户端布局探测**（只读：不回写、不刷新、不删除客户端文件）：
+  - v1：`auth-session.json` 的 `session`；
+  - v2（`loomy-desktop-v2` 2.x）：`<userData>/Cache/official-models/session.enc`，
+    Electron `safeStorage` 加密（macOS 钥匙串服务 `Loomy Safe Storage`，首次读取需在
+    系统弹窗中允许访问）。解密后的 `value.session` 与 `value.baseUrl`
+    （必须为 `https://loomyad.xunfei.cn/api/v1`）即本仓使用的模型服务凭据；
+    `value.expiresAt` 已过期时拒绝导入并提示先打开客户端刷新。该凭据不会被本仓刷新，
+    过期后需在客户端刷新后重新导入。
 
 ### 小浣熊：官方 browser-authorize + 本机 loopback
 
