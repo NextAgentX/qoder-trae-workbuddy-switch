@@ -119,6 +119,8 @@ export const zh = {
   // ---- 冷却态 → 用户动作（唯一口径，见 src/lib/trae-cooldown.ts） ----
   "trae.comp.card.cooldown.hint.sessionDead":
     "上游已作废这个会话（12153）。请重新登录；凭据换新后这条标记会自动消失，也可在菜单里「解除冷却」",
+  "trae.comp.card.cooldown.hint.refreshDead":
+    "续期凭据（refresh_token）已被上游作废，无法再自动换新 JWT —— 请重新登录。JWT 到期前签到与网关仍可用，但到期后账号会停用",
   "trae.comp.card.cooldown.hint.authRejected":
     "上游拒了这份 access token，但没有作废会话 —— 多半是过期，保活刷新一轮就会自己恢复（约 60 秒）",
   "trae.comp.card.cooldown.hint.planLimit": "套餐额度已用尽，等额度重置或换一个账号",

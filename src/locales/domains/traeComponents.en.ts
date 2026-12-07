@@ -83,6 +83,8 @@ export const en = {
   // ---- Cooldown state → user action (single source, see src/lib/trae-cooldown.ts) ----
   "trae.comp.card.cooldown.hint.sessionDead":
     "The upstream invalidated this session (12153). Sign in again; the marker clears itself once the credential changes. You can also use \"Clear cooldown\" in the menu.",
+  "trae.comp.card.cooldown.hint.refreshDead":
+    "The upstream invalidated the refresh token, so the JWT can no longer be renewed — sign in again. Check-in and the gateway keep working until the JWT expires; the account stops working after that.",
   "trae.comp.card.cooldown.hint.authRejected":
     "The upstream rejected this access token but did not invalidate the session — usually expiry. The keep-alive refresh recovers it in about 60 seconds.",
   "trae.comp.card.cooldown.hint.planLimit": "Plan quota exhausted. Wait for the reset or use another account.",

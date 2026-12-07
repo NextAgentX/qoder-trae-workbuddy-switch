@@ -318,11 +318,19 @@ pub fn plan(
             )
         })
         .filter(|(uid, _)| {
-            // 冷却中（且未到期）的账号跳过。SessionDead 的 until 恒大于 now，即永久跳过。
+            // 冷却中（且未到期）的账号跳过。`SessionDead` 的 until 恒大于 now，即永久跳过。
+            //
+            // ★ `RefreshDead` 例外（issue #270）：它说的是「续期凭据死了」，而这一轮签到
+            // 用的是**还活着的 JWT**。把它算成冷却，等于让一个本来还能签到的账号白白
+            // 空跑好几天 —— 卡片上已经有「需重新登录」提示该动手了，这里不必再拦。
             cooldowns
                 .cooldowns
                 .get(uid)
-                .map(|entry| !(entry.until > now && !entry.error_type.is_empty()))
+                .map(|entry| {
+                    !(entry.until > now
+                        && !entry.error_type.is_empty()
+                        && entry.error_type != crate::modules::trae::credits::REFRESH_DEAD)
+                })
                 .unwrap_or(true)
         })
         .collect();
@@ -1276,6 +1284,72 @@ mod tests {
             credits::load_summary_for(work).total_ok,
             0,
             "Trae Work 不该读到 Trae CN 的摘要"
+        );
+    }
+
+    /// ★ issue #270 附记：`RefreshDead` **不得**把还能签到的账号挡在队列外。
+    ///
+    /// 这条冷却说的是「续期凭据死了」，而签到用的是**还活着的 JWT**。
+    /// 判据若照旧「任何 until > now 都跳过」，一个本来还能签好几天的账号会白躺。
+    ///
+    /// 可证伪：把 `plan` 的冷却过滤改回 `!(until > now && !error_type.is_empty())`
+    /// ⇒ 第一条断言（`RefreshDead` 仍在队列里）立刻红。
+    #[test]
+    fn plan_keeps_refresh_dead_but_drops_session_dead() {
+        let dead_rt = "u-refresh-dead";
+        let dead_session = "u-session-dead";
+        let (mut cooldowns, remaining) = empty_context();
+        cooldowns.cooldowns.insert(
+            dead_rt.to_string(),
+            credits::CooldownEntry {
+                error_type: credits::REFRESH_DEAD.into(),
+                until: 9_999_999_999,
+                reason: "refresh_token 已失效（code=20101/040012）".into(),
+                error_count: 0,
+                credential_exp: None,
+                judged_at: None,
+            },
+        );
+        cooldowns.cooldowns.insert(
+            dead_session.to_string(),
+            credits::CooldownEntry {
+                error_type: "SessionDead".into(),
+                until: 9_999_999_999,
+                reason: "12153 session dead".into(),
+                error_count: 0,
+                credential_exp: None,
+                judged_at: None,
+            },
+        );
+
+        let accounts = vec![
+            (dead_rt.to_string(), raw(dead_rt, &valid_jwt(dead_rt))),
+            (
+                dead_session.to_string(),
+                raw(dead_session, &valid_jwt(dead_session)),
+            ),
+        ];
+        let views = vec![
+            view_for(dead_rt, &valid_jwt(dead_rt), false),
+            view_for(dead_session, &valid_jwt(dead_session), false),
+        ];
+        let options = CheckinOptions {
+            variant: TraeVariant::default(),
+            scope: Scope::All,
+            ..Default::default()
+        };
+        let planned: Vec<String> = plan(accounts, &views, &cooldowns, &remaining, &options)
+            .into_iter()
+            .map(|(uid, _)| uid)
+            .collect();
+
+        assert!(
+            planned.contains(&dead_rt.to_string()),
+            "续期凭据失效不等于会话失效：JWT 未过期就该照常签到，实际队列={planned:?}"
+        );
+        assert!(
+            !planned.contains(&dead_session.to_string()),
+            "真会话作废必须跳过（claim 必然 401），实际队列={planned:?}"
         );
     }
 

@@ -115,6 +115,7 @@ export const zh = {
   "trae.page.accounts.toolbar.statusBucket.notCheckedIn": "今日未签到",
   "trae.page.accounts.toolbar.statusBucket.expired": "凭据过期",
   "trae.page.accounts.toolbar.statusBucket.cooling": "冷却中",
+  "trae.page.accounts.toolbar.statusBucket.needRelogin": "需重新登录",
   "trae.page.accounts.toolbar.programBucket.unbound": "未绑定程序位",
   "trae.page.accounts.toolbar.groupBucket.default": "未分组",
   // P4 表格列头

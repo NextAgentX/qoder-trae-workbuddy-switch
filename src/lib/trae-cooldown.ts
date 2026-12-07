@@ -19,6 +19,7 @@
  * | `type` | 含义 | 下一步 |
  * |:--|:--|:--|
  * | `SessionDead` | 上游**真的**作废了会话（`12153`） | 重新登录；凭据换新后标记会自动消失 |
+ * | `RefreshDead` | 上游作废了**续期凭据**（`20101/040012`），JWT 还没死（issue #270） | 重新登录；到期前签到/网关仍可用 |
  * | `AuthRejected` | 401/403 但**没有**作废标记（token 过期，可自愈） | 等保活刷新，60 秒后重试 |
  * | `PlanLimit` | 套餐额度用尽 | 等额度重置或换号 |
  * | `SoftRate` / `Server` / `Client` / `BusinessError` / `NotFound` | 限流 / 上游抖动 | 等冷却结束 |
@@ -29,6 +30,14 @@ import type { TranslationKey } from "@/locales/zh";
 
 /** 徽标色调：`destructive` = 需要人工介入，`warning` = 会自己好。 */
 export type TraeCooldownTone = "destructive" | "warning";
+
+/**
+ * 续期凭据被上游作废的类型值（后端 `credits::REFRESH_DEAD`）。
+ *
+ * 它存在**冷却表**里只是为了「失败可见 + 不再重试」，语义上**不是冷却**：
+ * 清掉它既不能让 `refresh_token` 复活，也不该让菜单出现「解除冷却」这个假出口。
+ */
+export const TRAE_REFRESH_DEAD = "RefreshDead";
 
 export interface TraeCooldownDisplay {
   /** 徽标词条 key（三个界面共用，不再各自写文案）。 */
@@ -53,6 +62,16 @@ export function describeTraeCooldown(
         labelKey: "trae.comp.card.chip.needRelogin",
         tone: "destructive",
         hintKey: "trae.comp.card.cooldown.hint.sessionDead",
+      };
+    /* ★ issue #270：续期凭据（refresh_token）被上游作废 —— 与「会话作废」分开说。
+       说起来都是「重新登录」，但两者真正坏掉的东西不同：这里 JWT 还没死，签到与
+       网关在 `exp` 之前都还能用。把它们混成一档，就会重演「积分探测成功 → 标记被清
+       → 卡片变绿 → 到期突然掉线」。 */
+    case TRAE_REFRESH_DEAD:
+      return {
+        labelKey: "trae.comp.card.chip.needRelogin",
+        tone: "destructive",
+        hintKey: "trae.comp.card.cooldown.hint.refreshDead",
       };
     case "AuthRejected":
       return {
@@ -98,10 +117,13 @@ export function cooldownAgeKey(
 }
 
 /**
- * 该冷却是否**需要人动手**（`SessionDead`）——聚合页/侧栏的「待处理」用它。
+ * 该冷却是否**需要人动手**（`SessionDead` / `RefreshDead`）——聚合页/侧栏的「待处理」用它。
+ *
+ * 两者都是终态：前者会话被作废，后者续期凭据被作废（issue #270）。都不会自己好，
+ * 所以都该计入「待处理」。
  *
  * 其余档位会自己到期，把它们算进「待处理」会让那个数字永远不为 0，用户很快学会无视它。
  */
 export function cooldownNeedsAttention(type: string | null | undefined): boolean {
-  return type === "SessionDead";
+  return type === "SessionDead" || type === TRAE_REFRESH_DEAD;
 }

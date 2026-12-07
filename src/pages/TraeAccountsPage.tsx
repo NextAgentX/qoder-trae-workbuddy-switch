@@ -90,7 +90,7 @@ import {
 } from "@/lib/schedule-config";
 import { traeVariantLabel } from "@/lib/trae-types";
 import { traeProgramsFor } from "@/lib/trae-programs";
-import { describeTraeCooldown } from "@/lib/trae-cooldown";
+import { cooldownNeedsAttention, describeTraeCooldown } from "@/lib/trae-cooldown";
 import {
   TRAE_VARIANT_FALLBACK,
   loadTraeVariantLogins,
@@ -1469,7 +1469,13 @@ export default function TraeAccountsPage() {
         }
         if (key === "status") {
           // 状态集**各平台自备**（决策 #8）：Trae 有「冷却」等独有状态，不强行与 WB 统一。
-          if (account.cooldownType) return t("trae.page.accounts.toolbar.statusBucket.cooling");
+          if (account.cooldownType) {
+            /* 终态（`SessionDead` / `RefreshDead`）不是「冷却」—— 它们不会自己到期。
+               混进「冷却中」会让用户以为等一等就好（issue #108 §P1-A 的同一条根因）。 */
+            return cooldownNeedsAttention(account.cooldownType)
+              ? t("trae.page.accounts.toolbar.statusBucket.needRelogin")
+              : t("trae.page.accounts.toolbar.statusBucket.cooling");
+          }
           if (account.jwtStatus === "expired") return t("trae.page.accounts.toolbar.statusBucket.expired");
           if (!account.checkedToday) return t("trae.page.accounts.toolbar.statusBucket.notCheckedIn");
           return t("trae.page.accounts.toolbar.statusBucket.normal");

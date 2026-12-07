@@ -1113,6 +1113,9 @@ pub async fn refresh_all_remaining() -> usize {
 /// 判据是「这份凭据刚刚成功访问了上游」—— 一个独立的**正向事实**，不是对
 /// 「账号库变没变」的推断（后者已被 WorkBuddy 侧论证为不可靠）。
 /// issue #108 §P0-C：排除 `SessionDead` 会让永久记录没有任何自愈路径。
+///
+/// ★ 唯一例外是 [`REFRESH_DEAD`]（issue #270）：它说的是「续期凭据死了」，
+/// 而积分探测只证明当前 JWT 有效，对「还能不能换新」零信息 —— 判据见 [`should_thaw`]。
 pub async fn refresh_all_remaining_for(variant: TraeVariant) -> usize {
     let accounts = crate::modules::trae::account::entries_for(variant);
     let mut remaining = load_remaining_for(variant);
@@ -1184,22 +1187,33 @@ pub async fn refresh_all_remaining_for(variant: TraeVariant) -> usize {
     succeeded
 }
 
-/// 自动解冻的判据（**唯一实现**，issue #108 §P0-C）。
+/// 自动解冻的判据（**唯一实现**，issue #108 §P0-C / issue #270 附记）。
 ///
-/// 语义：**这份凭据刚刚成功访问了上游**（取积分成功）⇒ 会话可用 ⇒ 冷却应当清除，
-/// `SessionDead` 也不例外。
+/// 语义：**这份凭据刚刚成功访问了上游**（取积分成功）⇒ 会话可用 ⇒ 冷却应当清除。
 ///
-/// 改造前这里显式排除 `SessionDead`，理由是「积分正常不代表会话可用」。该理由在
-/// 凭据未更新时也站不住 —— `calc_remaining_credits` 用同一个 JWT 打上游，它能成功
-/// 就证明这份凭据有效。而排除的后果是**闭环死锁**：
-/// `SessionDead` ⇒ `disabled` ⇒ 不路由（`note_success` 断掉）⇒ 签到跳过
-/// （`clear_cooldown_for` 轮不到）⇒ 只剩人工「解除冷却」一条路，重启也没用。
+/// ## `RefreshDead` 例外（issue #270 附记）
+///
+/// `RefreshDead`（续期凭据被上游作废）**不在**可解冻之列：积分能拉下来只证明这份
+/// JWT 有效，**不能**证明 `refresh_token` 还能换新。清了它等于「JWT 到期前假装一切
+/// 正常」，到期那天账号直接消失 —— 那正是 issue #270 报的「假绿」。
+///
+/// 这与「可用性」不冲突：`RefreshDead` 本身不会让账号 `disabled`，也不会让签到跳过
+/// （见 `checkin::plan` 与 `trae::pool`），只是保留「需重新登录」这条真实状态。
+/// 而 `SessionDead`（12153 真会话作废）仍然可解冻 —— 它的解冻依据是「用同一份 JWT
+/// 成功访问过上游」，证的就是它自己。
 pub(crate) fn should_thaw(credits: f64, entry: Option<&CooldownEntry>) -> bool {
     credits > 0.0
         && entry
-            .map(|entry| !entry.error_type.is_empty())
+            .map(|entry| !entry.error_type.is_empty() && entry.error_type != REFRESH_DEAD)
             .unwrap_or(false)
 }
+
+/// 续期凭据被上游作废（`20101 / 040012`）时写入的冷却类型。
+///
+/// 与 `SessionDead` 的区别：后者的 JWT 也废了，前者在 `exp` 之前照常可用。
+/// 本仓只有一个写入点（`account::refresh_jwt_for` 的 `terminal` 分支），
+/// 读取点在 `should_thaw` / 签到计划 / 刷新循环 / 网关账号池。
+pub const REFRESH_DEAD: &str = "RefreshDead";
 
 // ---------------------------------------------------------------------------
 // 冷却
@@ -1746,6 +1760,35 @@ mod tests {
             ..dead.clone()
         };
         assert!(!should_thaw(1.0, Some(&empty)));
+    }
+
+    /// ★★ issue #270 附记：`RefreshDead` **不得**被「积分拉到了」洗白。
+    ///
+    /// 积分探测用的是同一份 JWT，它成功只证明「现在这份 access token 有效」，
+    /// 对「refresh_token 还能不能换新」零信息。清掉这条记录 = 卡片的「需重新登录」
+    /// 消失、JWT 到期那天账号突然不可用 —— 就是报障里的「假绿」。
+    ///
+    /// 可证伪：把 `should_thaw` 里 `entry.error_type != REFRESH_DEAD` 删掉 ⇒ 本用例红。
+    #[test]
+    fn thaw_does_not_clear_refresh_dead() {
+        let refresh_dead = CooldownEntry {
+            error_type: REFRESH_DEAD.into(),
+            until: 9_999_999_999,
+            reason: "refresh_token 已失效（code=20101/040012）".into(),
+            error_count: 0,
+            credential_exp: Some(1_700_000_000),
+            judged_at: None,
+        };
+        assert!(
+            !should_thaw(12.5, Some(&refresh_dead)),
+            "积分能拉到 ≠ refresh_token 能续期，终态判定不得被清掉"
+        );
+        // 反向对照：同一份「积分成功」对 SessionDead 仍应解冻（它不是同一个缺陷）。
+        let session_dead = CooldownEntry {
+            error_type: "SessionDead".into(),
+            ..refresh_dead.clone()
+        };
+        assert!(should_thaw(12.5, Some(&session_dead)));
     }
 
     /// ★★ issue #108 §P0-A：凭据指纹必须**双向**成立。

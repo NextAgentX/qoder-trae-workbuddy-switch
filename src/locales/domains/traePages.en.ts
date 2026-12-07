@@ -103,6 +103,7 @@ export const en = {
   "trae.page.accounts.toolbar.statusBucket.notCheckedIn": "Not checked in today",
   "trae.page.accounts.toolbar.statusBucket.expired": "Credential expired",
   "trae.page.accounts.toolbar.statusBucket.cooling": "Cooling down",
+  "trae.page.accounts.toolbar.statusBucket.needRelogin": "Sign-in required",
   "trae.page.accounts.toolbar.programBucket.unbound": "No program bound",
   "trae.page.accounts.toolbar.groupBucket.default": "Ungrouped",
   // P4 table headers

@@ -633,9 +633,17 @@ pub async fn run_jwt_refresh_cycle() -> Value {
             }
             // 终态失效（refresh_token 已死）⇒ 跳过并如实报出原因。
             // 这不是「什么都不做」：卡片上会有明确的「需重新登录」，用户知道该动手了。
+            //
+            // 两种终态都要止损：`SessionDead`（会话被作废）与 `RefreshDead`
+            // （续期凭据被作废，issue #270）。后者尤其重要 —— 它的 JWT 可能还有几天
+            // 寿命，不拦着就会每轮拿一枚已死的 refresh_token 去撞上游。
             let credential_exp = crate::modules::trae::jwt::parse(&raw.jwt).exp_timestamp;
             if let Some(entry) = cooldowns.cooldowns.get(&user_id) {
-                if entry.error_type == "SessionDead" && entry.matches_credential(credential_exp) {
+                let terminal = matches!(
+                    entry.error_type.as_str(),
+                    "SessionDead" | crate::modules::trae::credits::REFRESH_DEAD
+                );
+                if terminal && entry.matches_credential(credential_exp) {
                     skipped += 1;
                     results.push(json!({
                         "userId": user_id,

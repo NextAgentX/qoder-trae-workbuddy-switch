@@ -2184,17 +2184,28 @@ pub async fn refresh_jwt_for(variant: TraeVariant, user_id: &str) -> Result<Stri
                 // 显示「需重新登录」，而 `run_jwt_refresh_cycle` 读同一张表决定
                 // 「这一轮还要不要试」。
                 //
-                // 用 `SessionDead` 而不是新造一个类型：它本来就是「会话彻底失效、
-                // `until = -1` 永久」的语义，且**已带凭据指纹**（`credential_exp`）——
-                // 重新登录换成新 JWT 后 `exp` 变了，这条判定自动失效，无需任何
-                // 调用点配合。新造类型会让 `account_view` / 签到过滤 / 网关路由
-                // 三处都要各加一个分支。
+                // ## 为什么是 `RefreshDead` 而不是 `SessionDead`（issue #270 附记）
+                //
+                // 这里原来复用 `SessionDead`，理由是「`until = -1` 的语义一样，新造类型
+                // 要三处各加分支」。但两者证明的东西不同：
+                //
+                // - `SessionDead` = **会话**被上游作废（12153）—— 现在这份 JWT 也废了；
+                // - `RefreshDead` = **续期凭据**被作废（20101/040012）—— 这份 JWT 在
+                //   `exp` 之前照常可用，签到、走网关都还能用几天。
+                //
+                // 复用造成的后果（现场证据见 issue #270）：积分探测成功 → `should_thaw`
+                // 把这条终态记录**当证据清掉** → 卡片上「需重新登录」消失，可实际上
+                // refresh_token 已经死了、到期后必然掉线。用户看到的是绿的，直到某天
+                // 突然不可用 —— 比一直红着坏得多。
+                //
+                // 拆开之后：`should_thaw` 明确不认 `RefreshDead`（JWT 能用 ≠ 能续期），
+                // 而可用性语义（不禁用路由、照常签到）由各消费点按类型放行。
                 if error.terminal {
                     let credential_exp = jwt::parse(&account.jwt).exp_timestamp;
                     crate::modules::trae::credits::save_cooldown_with_credential_for(
                         variant,
                         user_id,
-                        "SessionDead",
+                        crate::modules::trae::credits::REFRESH_DEAD,
                         -1,
                         &refresh_error_message(&error),
                         credential_exp,
@@ -3679,7 +3690,7 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
         );
     }
 
-    /// ★ 终态失效必须**一路走到卡片**：终态 → 落 `SessionDead` 冷却 → 卡片显示
+    /// ★ 终态失效必须**一路走到卡片**：终态 → 落 `RefreshDead` 冷却 → 卡片显示
     /// 「需重新登录」；换成新凭据后自动消失。
     ///
     /// ## 这条测试钉的是哪件事
@@ -3688,9 +3699,13 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
     /// 各失败 26 / 23 轮、**0 成功**，而界面上没有任何提示 —— 因为失败被归成
     /// 「暂时失败」，从未落到冷却表。用户只能自己某天发现账号不能用了。
     ///
-    /// 改造后 `refresh_jwt_for` 在 `terminal` 时写一条 `SessionDead`（`until = -1`
+    /// 改造后 `refresh_jwt_for` 在 `terminal` 时写一条 `RefreshDead`（`until = -1`
     /// ⇒ 9_999_999_999）并带**凭据指纹**。本测试用同样的形状构造那条记录，断言
     /// 卡片确实把它读成「需重新登录」。
+    ///
+    /// ★ issue #270 附记：类型从 `SessionDead` 改成 `RefreshDead` —— 记录的是
+    /// 「续期凭据死了」，不是「会话死了」。两者在卡片上都是「需重新登录」，
+    /// 但可用性不同：`RefreshDead` 不禁止签到、不摘出网关账号池。
     ///
     /// 可证伪性：若 `account_view` 的冷却过滤条件被放宽/收紧到看不见这条记录，
     /// 第一条断言立刻变红；若指纹机制失效，第二条（换凭据后应消失）会红。
@@ -3699,10 +3714,10 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
         let old_exp = 1_700_000_000_i64;
         let account = account_with(&jwt_with_exp("u", old_exp), Some("rt"));
 
-        // `save_cooldown_with_credential_for(.., "SessionDead", -1, ..)` 写出的形状：
+        // `save_cooldown_with_credential_for(.., REFRESH_DEAD, -1, ..)` 写出的形状：
         // `until = 9_999_999_999`（-1 的语义，见 credits.rs）、`credential_exp = Some(旧 exp)`。
         let dead = crate::modules::trae::credits::CooldownEntry {
-            error_type: "SessionDead".into(),
+            error_type: crate::modules::trae::credits::REFRESH_DEAD.into(),
             until: 9_999_999_999,
             reason:
                 "refresh_token 已失效（code=20101/040012: Token 无效）—— 重试无效，请重新登录该账号"
@@ -3727,7 +3742,7 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
         );
         assert_eq!(
             view.get("cooldownType").and_then(Value::as_str),
-            Some("SessionDead"),
+            Some(crate::modules::trae::credits::REFRESH_DEAD),
             "终态失效必须在卡片上显示为需重新登录: {view}"
         );
         assert!(

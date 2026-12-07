@@ -464,13 +464,23 @@ impl TraePool {
                     disabled: cooldown
                         .map(|entry| entry.error_type == "SessionDead")
                         .unwrap_or(false),
-                    cooldown_until: cooldown.map(|entry| entry.until).unwrap_or(0),
+                    // ★ issue #270：`RefreshDead` 是「续期凭据死了」，**不是**「现在别打
+                    // 上游」—— 这份 JWT 在 `exp` 之前照常可用，网关没理由放弃它。
+                    // 因此既不派 `disabled`（只认 `SessionDead`），也不把 until 带进来：
+                    // 否则 `until = 9999999999` 会被共用选号内核当成永久冷却，
+                    // 界面说「可用」、网关永远不选它（与 issue #108 同一类不一致）。
+                    cooldown_until: cooldown
+                        .filter(|entry| entry.error_type != credits::REFRESH_DEAD)
+                        .map(|entry| entry.until)
+                        .unwrap_or(0),
                     cooldown_reason: cooldown
                         .map(|entry| entry.reason.clone())
                         .unwrap_or_default(),
                     cool_kind: cooldown.and_then(|entry| match entry.error_type.as_str() {
                         // 会话失效已由 `disabled` 表达为终态，再标冷却会重复计数。
                         "SessionDead" => None,
+                        // 续期凭据失效不影响本轮请求（JWT 还有效），不能算冷却。
+                        credits::REFRESH_DEAD => None,
                         // 套餐额度用尽：强试必然再失败且浪费一次上游调用 ⇒ 硬冷却。
                         "PlanLimit" => Some(CoolKind::Hard),
                         // 限流 / 4xx / 5xx：值得再试一次 ⇒ 软冷却。

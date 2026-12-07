@@ -13,7 +13,11 @@ import { compactTokens } from "@/components/usage/format";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AVATAR_TEXT_CLASS, accountInitials, avatarTone } from "@/components/account-card";
 import { displayText } from "@/lib/display-text";
-import { cooldownAgeKey, describeTraeCooldown } from "@/lib/trae-cooldown";
+import {
+  TRAE_REFRESH_DEAD,
+  cooldownAgeKey,
+  describeTraeCooldown,
+} from "@/lib/trae-cooldown";
 import { EXPIRY_TIP_MAX_HEIGHT, summarizeExpiring } from "@/lib/credit-expiry";
 import { formatAbsoluteTime, formatRelativeTime } from "@/lib/catalog-source";
 import { useT, type Translate } from "@/lib/i18n";
@@ -720,7 +724,10 @@ export function TraeAccountCard({
             <CircleCheck />{t("trae.comp.card.menu.checkin")}
           </DropdownMenuItem>
         )}
-        {account.cooldownType && (
+        {/* ★ issue #270：`RefreshDead` 不提供「解除冷却」—— 清掉它不会让
+            refresh_token 复活，只会让卡片先变绿、下一轮排程再变红。
+            真出口是重新登录（卡片上的红色徽标已说明）。 */}
+        {account.cooldownType && account.cooldownType !== TRAE_REFRESH_DEAD && (
           <DropdownMenuItem disabled={featuresDisabled || thawing} onSelect={() => onClearCooldown(account)}>
             <CircleSlash />{t("trae.comp.card.menu.thaw")}
           </DropdownMenuItem>
