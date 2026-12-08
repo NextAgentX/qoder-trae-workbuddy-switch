@@ -19,12 +19,10 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
 use buddy_switch_core::modules::product::scope_of_trae_region;
-use buddy_switch_core::modules::trae::model_list::ClientModelList;
+use buddy_switch_core::modules::trae::model_list::{filter_by_plan, ClientModelList};
 use buddy_switch_core::modules::trae::variant::TraeVariant;
 
-use super::{
-    function_for, TRAE_APP_ID, TRAE_DEFAULT_MODEL, TRAE_IDE_VERSION, TRAE_IDE_VERSION_CODE,
-};
+use super::{function_for, ide_version, ide_version_code, TRAE_APP_ID, TRAE_DEFAULT_MODEL};
 
 /// 模型名映射：`模型名 → (config_name, model_name)`。
 ///
@@ -163,6 +161,21 @@ fn max_mode_window(variant: Option<TraeVariant>, model: &str) -> Option<(i64, i6
     (max > dev).then_some((dev, max))
 }
 
+/// Max 请求侧的 `model_name`：把派生结果的 `__dev` 换成 `__max`。
+///
+/// 复用 [`model_config`] 的别名 / 大小写归一，只在后缀上做一次替换 ——
+/// 这样历史别名（`deepseek-v4-flash` → `deepseek_v4_flash__dev`）也能正确得到
+/// `deepseek_v4_flash__max`，而不是拼成 `deepseek-v4-flash__max`。
+///
+/// ⚠️ 与 `/v1/models` 的**影子条目无关**：清单里仍只有一条记录（issue #53 二版）。
+fn max_model_name(model: &str) -> String {
+    let (_, dev) = model_config(model);
+    match dev.strip_suffix("__dev") {
+        Some(base) => format!("{base}__max"),
+        None => format!("{dev}__max"),
+    }
+}
+
 /// 一条 `/v1/models` 条目。
 ///
 /// `max_mode` 是**说明字段**（OpenAI 兼容客户端会忽略未知字段）：
@@ -256,7 +269,8 @@ pub fn models_response_filtered(
 /// 发请求，其中 **11 条（来自 `solo_coder` 等分组）宣传了但一律 `4001` 调不动**。
 /// 那是同一句「看得见、调不动」，只是发生在另一批模型上。
 ///
-/// ⇒ 现在只取 `function_for(variant)` 对应的**那一个分组**。
+/// ⇒ 现在只取 `function_for(variant)` 对应的**那一个分组**；该分组缺失时**不列并集**，
+/// 回落到静态兜底清单并打告警（fail-closed，见函数体与 [`servable_entries`]）。
 ///
 /// ## ★ 出口 ① 的禁用过滤（P11）
 ///
@@ -274,10 +288,43 @@ pub fn models_response_for(
     disabled: &BTreeSet<String>,
     max_mode: bool,
 ) -> Value {
-    let list = buddy_switch_core::modules::trae::model_list::read_client_model_list(variant);
+    let mut list = buddy_switch_core::modules::trae::model_list::read_client_model_list(variant);
     if list.groups.is_empty() {
         return models_response_filtered(disabled, Some(variant), max_mode);
     }
+    // ★ fail-closed（issue #154 A01 / 决策 D1）：清单读到了，但**没有本程序位需要的那一组**
+    //   —— 典型原因是客户端的清单键属于另一条产品线（选键已在 core 侧按 function 修正，
+    //   这里兜住「上游改名 / 版本漂移」）。
+    //   此时不得把其它分组当成本变体可用（那些模型在 `function` 白名单下会 4001），
+    //   而是回落到静态兜底清单，并留一行可诊断的告警。
+    let function = function_for(variant);
+    if !list
+        .groups
+        .iter()
+        .any(|group| group.function == function && !group.models.is_empty())
+    {
+        eprintln!(
+            "[trae-gateway] 模型清单缺少 `{function}` 分组（variant={}，source={}，present={:?}）：\
+             /v1/models 回落到静态兜底，避免列出本变体调不动的模型",
+            variant.as_str(),
+            list.source,
+            list.groups
+                .iter()
+                .map(|group| group.function.as_str())
+                .collect::<Vec<_>>()
+        );
+        return models_response_filtered(disabled, Some(variant), max_mode);
+    }
+
+    // ★ issue #154 B01：套餐过滤接到模型列表出口。`plan_filter` 配置默认关，
+    // 关闭时 apply_plan_filter 原样返回（不克隆、不过滤），出口与改造前逐字一致。
+    let (plan_filter_enabled, plan_identity) = plan_filter_settings();
+    apply_plan_filter(
+        &mut list,
+        variant,
+        plan_filter_enabled,
+        plan_identity.as_deref(),
+    );
 
     let mut response = models_response_from(
         servable_entries(&list, variant),
@@ -285,46 +332,121 @@ pub fn models_response_for(
         Some(variant),
         max_mode,
     );
-    /* ★ issue #127：把**模型自己声明的思考档位**一起透出来。
-    此前 `/v1/models` 只有 `context_length` / `max_mode` 这类字段，客户端不知道
-    某个模型支持哪些档 ⇒ 只能瞎填 `reasoning_effort`，或者干脆不敢填。
-    只用**客户端清单里真有**的数据，没声明就整个键省略（写 `[]` 会被读成「支持 0 个档」）。 */
-    if let Some(data) = response.get_mut("data").and_then(Value::as_array_mut) {
-        for entry in data.iter_mut() {
-            let Some(id) = entry.get("id").and_then(Value::as_str).map(str::to_string) else {
-                continue;
-            };
-            crate::trae::effort::annotate_model_entry(entry, &id, &list);
-            // Keep the existing OpenAI-compatible fields additive: clients ignore
-            // the underscore alias, while the management UI reads `credits_rate`
-            // from the exact source model rather than inferring it from context.
-            let source = list
-                .groups
-                .iter()
-                .flat_map(|group| group.models.iter())
-                .find(|model| model.name == id);
-            if let Some(rate) = source.and_then(|model| model.credits_rate) {
-                if let Some(record) = entry.as_object_mut() {
-                    record.insert("credits_rate".to_string(), serde_json::json!(rate));
-                }
+    // ★ issue #154 C02：档位宣传与注入同源开关；关闭时不写 `reasoning_effort` 档位对象。
+    let advertise_efforts = crate::trae::effort::injection_enabled();
+    annotate_response_entries(&mut response, &list, advertise_efforts);
+    response
+}
+
+/// 把套餐过滤应用到 `/v1/models` 出口的**当前 function 分组**（issue #154 B01）。
+///
+/// 仅当 `plan_filter_enabled` 为真时调用 core 的 [`filter_by_plan`]（保序、fail-open）。
+/// 开关默认关（`TraeGatewayConfig.plan_filter` 默认 `false`）：关闭时直接返回，
+/// 不做任何克隆 / 过滤，保证默认出口与改造前逐字一致。
+///
+/// 只过滤本变体服务的那个 function 分组（与 [`servable_entries`] 同源），其它分组不动。
+fn apply_plan_filter(
+    list: &mut ClientModelList,
+    variant: TraeVariant,
+    plan_filter_enabled: bool,
+    plan_identity: Option<&[i64]>,
+) {
+    if !plan_filter_enabled {
+        return;
+    }
+    let function = function_for(variant);
+    let Some(group) = list
+        .groups
+        .iter_mut()
+        .find(|group| group.function == function)
+    else {
+        return;
+    };
+    let models = std::mem::take(&mut group.models);
+    group.models = filter_by_plan(models, plan_identity);
+}
+
+/// 读取套餐过滤开关与账号套餐标识（issue #154 B01）。
+///
+/// `plan_filter` 默认关；关闭时不读取套餐身份。开启后，账号套餐标识本应来自
+/// `ide_user_ent_usage` 权益接口 —— 该响应结构尚未经真实企业账号探针确认
+/// （见 `docs/history/trae-plugin-audit-2026-12-07.md` §B01），在来源接通前返回 `None`，
+/// 由 [`filter_by_plan`] 对 `None` fail-open（不剔除任何模型），绝不把「读不到权益」
+/// 当成 Free 套餐误杀。这里不写死任何未验证 host、也不发起网络请求。
+fn plan_filter_settings() -> (bool, Option<Vec<i64>>) {
+    let state = <crate::trae::TraeGateway as crate::GatewayProduct>::shared_state();
+    let enabled = state
+        .config
+        .try_read()
+        .map(|config| config.plan_filter)
+        .unwrap_or(false);
+    if !enabled {
+        return (false, None);
+    }
+    // TODO(issue #154 B01): 接通 ide_user_ent_usage 权益快照（探针实测字段后），
+    // 当前账号套餐身份来源未验证，按 fail-open 传 None。
+    (true, None)
+}
+
+/// 给 `/v1/models` 响应的每个条目补客户端清单里的附加字段（issue #127 / #154 C02/C04）。
+///
+/// - `reasoning_effort` 档位宣传受 `advertise_efforts` 控制（与注入同源，关闭不宣传）；
+/// - `credits_rate` 从精确来源模型透传（管理面据此读倍率，不做推断）；
+/// - `enterprise_builtin`：`config_source == 2` 时只挂标记（C04），**不做过滤 / 直连**。
+fn annotate_response_entries(
+    response: &mut Value,
+    list: &ClientModelList,
+    advertise_efforts: bool,
+) {
+    let Some(data) = response.get_mut("data").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for entry in data.iter_mut() {
+        let Some(id) = entry.get("id").and_then(Value::as_str).map(str::to_string) else {
+            continue;
+        };
+        crate::trae::effort::annotate_model_entry(entry, &id, list, advertise_efforts);
+        // Keep the existing OpenAI-compatible fields additive: clients ignore
+        // the underscore alias, while the management UI reads `credits_rate`
+        // from the exact source model rather than inferring it from context.
+        let source = list
+            .groups
+            .iter()
+            .flat_map(|group| group.models.iter())
+            .find(|model| model.name == id);
+        if let Some(rate) = source.and_then(|model| model.credits_rate) {
+            if let Some(record) = entry.as_object_mut() {
+                record.insert("credits_rate".to_string(), serde_json::json!(rate));
+            }
+        }
+        // ★ issue #154 C04：config_source=2 只挂企业内置 flag，不过滤、不直连。
+        if source.is_some_and(|model| model.is_enterprise_builtin()) {
+            if let Some(record) = entry.as_object_mut() {
+                record.insert("enterprise_builtin".to_string(), Value::Bool(true));
             }
         }
     }
-    response
 }
 
 /// 取**本变体真能调**的模型：该程序位 `function` 对应的那个分组。
 ///
-/// 分组缺失时回落**全分组并集**（改造前的口径）：客户端版本变动 / 上游给分组改名时，
-/// 宁可多列（老行为），也不要因为一个分组名对不上就把整张清单清空 ——
-/// 「列模型」是开箱能力，不能因为清单结构漂移而失效。
+/// ## ★ 分组缺失 ⇒ **返回空**，由出口回落静态兜底（issue #154 A01 / 决策 D1）
+///
+/// 改造前这里返回**全分组并集**（「宁可多列，也不要清空」）。实测代价是：本机
+/// TraeMerged 读到的是 TraeWork 的 `solo_work_lite` 清单（选键 bug），目标分组
+/// `chat_v3` 不存在 ⇒ 列出 35 条并集，其中 18 条在 `chat_v3` 下 `4001` 调不动。
+///
+/// 「列了却调不动」比「少列几条」更坏 —— 客户端会真的去调用它们。因此现在：
+/// - 分组存在 ⇒ 只列该组；
+/// - 分组缺失 ⇒ 返回空，[`models_response_for`] 据此回落到**静态兜底清单**并打告警
+///   （见该函数的说明），不把不认识的分组当成可用模型。
 fn servable_entries(
     list: &ClientModelList,
     variant: TraeVariant,
 ) -> Vec<(&str, Option<i64>, Option<i64>)> {
     let function = function_for(variant);
     let Some(group) = list.groups.iter().find(|group| group.function == function) else {
-        return dedupe_entries(list);
+        return Vec::new();
     };
 
     // 分组内仍可能重名（上游偶有重复），同样保序去重。
@@ -346,28 +468,6 @@ fn servable_entries(
             )
         })
         .collect()
-}
-
-/// 把客户端清单展平成 `(模型名, 默认窗口, 上限窗口)`，并**按出现顺序去重**。
-///
-/// 去重是必需的：同一个模型会在多个 function 分组里重复出现（本机实测
-/// `solo_work_lite` 与 `solo_work_remote` 内容完全相同）。
-/// **保序**（而不是排序）是为了让 `/v1/models` 的顺序与客户端里看到的一致。
-fn dedupe_entries(list: &ClientModelList) -> Vec<(&str, Option<i64>, Option<i64>)> {
-    let mut seen = std::collections::HashSet::new();
-    let mut entries: Vec<(&str, Option<i64>, Option<i64>)> = Vec::new();
-    for group in &list.groups {
-        for model in &group.models {
-            if seen.insert(model.name.as_str()) {
-                entries.push((
-                    model.name.as_str(),
-                    model.context_window,
-                    model.context_window_max,
-                ));
-            }
-        }
-    }
-    entries
 }
 
 /// 把 `(模型名, 默认窗口, 上限窗口)` 组装成 OpenAI `/v1/models` 形状。
@@ -603,6 +703,97 @@ pub fn wants_stream(body: &Value) -> bool {
     body.get("stream").and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// 一条请求应注入的**条目级预算**（issue #154 A02）。
+///
+/// 三个字段全部来自客户端清单里「本程序位 `function` 分组下、同名条目」：
+/// `max_tokens`（回复上限）、`prompt_max_tokens`（预算上限）、
+/// `context_window_max`（Max 声明窗口）。
+///
+/// 取不到 / 条目不存在 ⇒ [`entry_budget_for`] 返回 `None`，调用方**显式降级**
+/// 到历史值 `168000` —— 绝不把「没读到」当成「上游没有预算」而发 `null`。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraeEntryBudget {
+    /// 该条目所属的 `function`（诊断用；应与 `function_for(variant)` 相同）。
+    pub function: &'static str,
+    /// 上游 `config_name`（由模型名派生，与 [`model_config`] 同源）。
+    pub config_name: String,
+    /// 上游 `model_name`（`…__dev` / `…__max`）。
+    pub model_name: String,
+    /// 该条目的回复上限（`max_tokens`）；`None` = 未声明，不注入。
+    pub max_tokens: Option<i64>,
+    /// 该条目的预算上限（`prompt_max_tokens`）；`None` = 未声明，回落 168000。
+    pub prompt_max_tokens: Option<i64>,
+    /// 该条目声明的上限上下文窗口（`context_window_max`），供 Max 语义使用。
+    pub max_window: Option<i64>,
+    /// 清单来源（`client-cache` / `upstream` / `missing`），只用于诊断。
+    pub source: String,
+}
+
+/// 按 `variant + model` 从客户端清单取条目预算；读不到返回 `None`。
+///
+/// ⚠️ **同步**读 SQLite（`state.vscdb`）。异步上下文里必须放到 `spawn_blocking`，
+/// 否则会卡住 tokio worker（本仓既有 `read_client_model_list` 也是同步的）。
+///
+/// ## 为什么只认「本程序位的那一组」
+///
+/// 同名模型在不同 `function` 下预算不同（实测 chat_v3 deepseek 为
+/// `64000 / 936000`，solo_work_lite 为 `32000 / 168000`）—— 跨组取数会让
+/// 「按条目发」变成「按另一条产品线的口径发」，比不发更危险。
+pub fn entry_budget_for(variant: TraeVariant, model: &str) -> Option<TraeEntryBudget> {
+    let model = model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let list = buddy_switch_core::modules::trae::model_list::read_client_model_list(variant);
+    let function = function_for(variant);
+    let entry = list
+        .groups
+        .iter()
+        .find(|group| group.function == function)?
+        .models
+        .iter()
+        .find(|candidate| candidate.name == model)?;
+    let (config_name, model_name) = model_config(model);
+    Some(TraeEntryBudget {
+        function,
+        config_name,
+        model_name,
+        max_tokens: entry.max_tokens,
+        prompt_max_tokens: entry.prompt_max_tokens,
+        max_window: entry.context_window_max,
+        source: list.source.clone(),
+    })
+}
+
+/// 取请求体里的模型名（原始字节版本；解析失败回落 `default_model`）。
+///
+/// 路由层需要在 `prepare_*` 之前拿到模型名去查预算，但它手上只有 `&[u8]`。
+pub fn requested_model(body: &[u8], default_model: &str) -> String {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| default_model.to_string())
+}
+
+/// 一次改写的可选策略（默认 = 历史行为）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PrepareOptions {
+    /// Max Mode 总开关（目录里 `max > dev` 的模型才真正生效）。
+    pub max_mode: bool,
+    /// 条目预算注入（灰度，见 [`prepare_llm_chat_body_with_options`]）。
+    pub budget_inject: bool,
+    /// Max Mode 的**请求侧改写**（issue #154 A02）：`model_name` 切 `__max`
+    /// 并注入 `user_message_context`。独立开关，默认关（上游形态未验证）。
+    pub max_mode_wire: bool,
+}
+
 /// 改写为 `llm_utils_chat` 请求体。
 ///
 /// `variant` 决定 `function`（**按程序位分家**，见 [`super::function_for`]）——
@@ -619,6 +810,55 @@ pub fn prepare_llm_chat_body(
     machine_id: &str,
     max_mode: bool,
 ) -> Vec<u8> {
+    prepare_llm_chat_body_with_options(
+        src,
+        variant,
+        default_model,
+        uid,
+        device_id,
+        machine_id,
+        PrepareOptions {
+            max_mode,
+            budget_inject: false,
+            max_mode_wire: false,
+        },
+        None,
+    )
+}
+
+/// 同上，但可注入**条目级预算**与 Max 请求侧改写（issue #154 A02）。
+///
+/// 两个开关都关闭时与 [`prepare_llm_chat_body`] 逐字等价：
+/// `prompt_max_tokens` 固定 168000、不注入 `max_tokens`、`model_name` 用 `__dev`。
+///
+/// ## 预算注入规则（仅在 `budget_inject` 时生效）
+///
+/// - `prompt_max_tokens`：条目值；条目未声明 ⇒ 回落 168000（历史值）。
+/// - `max_tokens`：条目值；客户端入站也给了就**取较小者**（短请求不该被放大）；
+///   条目未声明且入站也没有 ⇒ 不发（别猜）。
+///
+/// ## Max 请求侧（`max_mode_wire` + 目录判定为 Max）
+///
+/// `model_name` 切 `__max`，并注入
+/// `user_message_context.model_info.prompt_max_tokens = 窗口上限 - 回复预算`。
+/// 与 `/v1/models` 的 **`<id>-max` 影子条目无关**（issue #53 二版明确不恢复）。
+///
+/// ⚠️ `936000 / 64000`、`__max`、`user_message_context` 三项都只在数据库 / 插件
+/// 文档里可证，**未经真机验证**（历史真机只验证过 168000；1M 被 4001 拒）。
+/// 因此各自由灰度开关控制，默认关。
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_llm_chat_body_with_options(
+    src: &[u8],
+    variant: TraeVariant,
+    default_model: &str,
+    uid: &str,
+    device_id: &str,
+    machine_id: &str,
+    options: PrepareOptions,
+    budget: Option<&TraeEntryBudget>,
+) -> Vec<u8> {
+    let max_mode = options.max_mode;
+    let budget_enabled = options.budget_inject;
     let mut body: Value = match serde_json::from_slice(src) {
         Ok(value) => value,
         Err(_) => return src.to_vec(),
@@ -627,9 +867,9 @@ pub fn prepare_llm_chat_body(
         return src.to_vec();
     };
 
-    normalize_messages(object);
+    let tools_suppressed = normalize_tool_choice(object);
+    normalize_messages(object, tools_suppressed);
     let identity_source = conversation_identity_source(object);
-    normalize_tool_choice(object);
     normalize_tools(object);
 
     let model = object
@@ -640,14 +880,17 @@ pub fn prepare_llm_chat_body(
         .unwrap_or(default_model)
         .to_string();
     // ★ Max Mode（issue #53 三版）：策略层开关，**不是**模型名的一部分。
-    //   是否注入取决于**官方目录**里该模型的 `max > dev`（逐模型，不写死 1M）；
-    //   模型名原样派生 `config_name` / `model_name`。
+    //   是否注入取决于**官方目录**里该模型的 `max > dev`（逐模型，不写死 1M）。
+    //   ★ issue #154 A02 / 决策 D3：请求侧 `__max` + `user_message_context` 走
+    //   **独立开关**（[`PrepareOptions::max_mode_wire`]）；清单侧**不**恢复
+    //   `<id>-max` 影子条目（issue #53 二版明确反对影子条目）。
     let max_mode = max_mode && max_mode_window(Some(variant), &model).is_some();
-    let (config_name, model_name) = model_config(&model);
+    let max_mode_wire = max_mode && options.max_mode_wire;
+    let (config_name, mut model_name) = model_config(&model);
 
     // 固定字段：覆盖客户端可能传来的同名值（上游只认这一套）。
     object.insert("config_name".into(), json!(config_name));
-    object.insert("model_name".into(), json!(model_name));
+    object.insert("model_name".into(), json!(model_name.clone()));
     // 上游只支持流式；`stream:false` 由本网关本地聚合。
     object.insert("stream".into(), json!(true));
     object.insert("function".into(), json!(function_for(variant)));
@@ -670,16 +913,76 @@ pub fn prepare_llm_chat_body(
     object.insert("machine_id".into(), json!(machine_id));
     object.insert("project_id".into(), json!(derive_id("proj:")));
     object.insert("workspace_id".into(), json!("e04cdd"));
-    // `prompt_max_tokens` 固定 168000 —— 即使 Max Mode 也一样。
-    //
-    // 实测矩阵（参考实现 2026-09-26 真机）：`is_max_mode:true` + `168000` → 200；
-    // 省略该字段 → `4001`（上游必填）；填 1M → `4001`（上游拒绝 1M 值）。
-    // 而 `is_max_mode:true` + 168000 时，实测 180051 prompt_tokens 的请求仍是 200
-    // —— 该字段**不钳制**实际上下文，1M 窗口由上游内部决策。
-    object.insert("prompt_max_tokens".into(), json!(168_000));
+    /* ★ issue #154 A02：预算按**条目**发（灰度开关，默认关）。
+    历史口径：`prompt_max_tokens` 固定 168000 —— 实测（参考实现 2026-09-26 真机）
+    `is_max_mode:true` + 168000 → 200；省略该字段 → `4001`（上游必填）；
+    填 1M → `4001`（上游拒绝 1M 值）；且 168000 **不钳制**实际上下文。
+
+    但客户端清单里每个条目都自带 `max_tokens` / `prompt_max_tokens`
+    （实测 chat_v3 deepseek = 64000 / 936000，solo_work_lite = 32000 / 168000）——
+    那才是该模型该用的值。开关关闭 / 没读到条目时**逐字保持 168000**，
+    避免用未验证的数字替换已真机验证过的值。 */
+    if budget_enabled {
+        if let Some(budget) = budget {
+            // 入站 `max_tokens` 与条目值取较小者：客户端要更短就随它，不放大。
+            let inbound = object
+                .get("max_tokens")
+                .and_then(Value::as_i64)
+                .filter(|value| *value > 0);
+            match (inbound, budget.max_tokens) {
+                (Some(inbound), Some(entry)) => {
+                    object.insert("max_tokens".into(), json!(inbound.min(entry)));
+                }
+                (Some(inbound), None) => {
+                    object.insert("max_tokens".into(), json!(inbound));
+                }
+                (None, Some(entry)) => {
+                    object.insert("max_tokens".into(), json!(entry));
+                }
+                // 两边都没有 ⇒ 不发，别猜。
+                (None, None) => {}
+            }
+        }
+    }
+    let prompt_max_tokens = budget
+        .filter(|_| budget_enabled)
+        .and_then(|budget| budget.prompt_max_tokens)
+        .unwrap_or(168_000);
+    object.insert("prompt_max_tokens".into(), json!(prompt_max_tokens));
+
+    /* ★ issue #154 A02：Max 请求侧（独立开关）。
+    `__max` 与 `user_message_context` 必须**成对**出现：拿不到「窗口 − 回复预算」
+    就保留 `__dev`（半套改写比不改更危险，上游形态未验证）。
+    窗口优先取条目 `context_window_max`，其次官方目录的 `max`；
+    两者都没有、或根本没有回复预算 ⇒ 不切换、不注入。 */
+    if max_mode_wire {
+        let window = budget
+            .and_then(|budget| budget.max_window)
+            .or_else(|| max_mode_window(Some(variant), &model).map(|(_, max)| max));
+        let reply = object.get("max_tokens").and_then(Value::as_i64);
+        match (window, reply) {
+            (Some(window), Some(reply)) => {
+                model_name = max_model_name(&model);
+                object.insert("model_name".into(), json!(model_name.clone()));
+                object.insert(
+                    "user_message_context".into(),
+                    json!({
+                        "model_info": {
+                            "model_name": model_name,
+                            "prompt_max_tokens": (window - reply).max(0),
+                        }
+                    }),
+                );
+            }
+            _ => eprintln!(
+                "[trae-gateway] max_mode_wire 已开启但缺少窗口或回复预算（model={model}）：\
+                 保留 __dev，不注入 user_message_context"
+            ),
+        }
+    }
     object.insert("mode".into(), json!("FunctionCall"));
-    object.insert("ide_version".into(), json!(TRAE_IDE_VERSION));
-    object.insert("ide_version_code".into(), json!(TRAE_IDE_VERSION_CODE));
+    object.insert("ide_version".into(), json!(ide_version()));
+    object.insert("ide_version_code".into(), json!(ide_version_code()));
     object.insert("app_id".into(), json!(TRAE_APP_ID));
     object.insert("package_type".into(), json!("stable_cn"));
     if max_mode {
@@ -697,12 +1000,28 @@ pub fn prepare_llm_chat_body(
     serde_json::to_vec(&body).unwrap_or_else(|_| src.to_vec())
 }
 
-/// 消息数组的三处改写：`content` 转数组、`tool_calls` 转 `function_call`、
-/// 丢掉没有函数名的空 tool_call。
-fn normalize_messages(object: &mut Map<String, Value>) {
+/// 空工具结果的占位文本（插件实测：空 `content` 会被上游 `4027` 拒，补一句即可）。
+const EMPTY_TOOL_RESULT: &str = "(no output)";
+
+/// 工具结果里的图片被搬到下一轮 user 后，原位留下的说明文本。
+const TOOL_IMAGE_FOLLOWS: &str = "(the result's image follows)";
+
+/// 消息数组归一化（issue #154 B03 第一批）。
+///
+/// 做五件事（顺序有依赖）：
+/// 1. `content` 字符串 → 数组；assistant 的 `tool_calls` → `function_call`，丢无名调用；
+/// 2. `tool_choice: none` 时把历史 call / result **转成文本**（上游不收没有 `tools` 的
+///    tool 角色消息，summary 请求会 `4027`）；
+/// 3. **孤儿工具结果**（找不到对应 call）随 call 一起丢弃 —— 留下就是 `11148`；
+/// 4. 空工具结果补 [`EMPTY_TOOL_RESULT`]；
+/// 5. 工具结果里的**图片**搬到下一轮 user（原位留 [`TOOL_IMAGE_FOLLOWS`]）——
+///    上游只接受 user 消息里的图片，留在 tool 结果里会 `4027` 或直接丢图。
+fn normalize_messages(object: &mut Map<String, Value>, tools_suppressed: bool) {
     let Some(messages) = object.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
     };
+    // ① 逐条规范化 + 收集「仍然活着」的 call id（无名调用被丢弃，其 id 不进集合）。
+    let mut live_calls: std::collections::HashSet<String> = std::collections::HashSet::new();
     for message in messages.iter_mut() {
         let Some(message) = message.as_object_mut() else {
             continue;
@@ -710,23 +1029,44 @@ fn normalize_messages(object: &mut Map<String, Value>) {
 
         if message.get("role").and_then(Value::as_str) == Some("assistant") {
             if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
-                let kept: Vec<Value> = calls
-                    .iter_mut()
-                    .filter_map(|call| {
-                        let call = call.as_object_mut()?;
-                        if let Some(function) = call.remove("function") {
-                            call.insert("function_call".into(), function);
-                        }
-                        // 没有函数名的 tool_call 是上游会拒绝的脏数据，直接丢弃。
-                        let named = call
-                            .get("function_call")
-                            .and_then(|function| function.get("name"))
+                let mut kept: Vec<Value> = Vec::with_capacity(calls.len());
+                for call in calls.iter_mut() {
+                    let Some(call) = call.as_object_mut() else {
+                        continue;
+                    };
+                    if let Some(mut function) = call.remove("function") {
+                        // ★ issue #154 B03 第二批：调用侧工具名统一小写，与定义侧
+                        //    （normalize_tools）、tool 结果消息的 name 用同一套规则，
+                        //    保证「声明 Read / 历史调 Read / 结果只写 read」能对上。
+                        if let Some(name) = function
+                            .get("name")
                             .and_then(Value::as_str)
-                            .map(|name| !name.trim().is_empty())
-                            .unwrap_or(false);
-                        named.then(|| Value::Object(call.clone()))
-                    })
-                    .collect();
+                            .map(str::to_lowercase)
+                        {
+                            function["name"] = Value::String(name);
+                        }
+                        call.insert("function_call".into(), function);
+                    }
+                    // 没有函数名的 tool_call 是上游会拒绝的脏数据，直接丢弃。
+                    let named = call
+                        .get("function_call")
+                        .and_then(|function| function.get("name"))
+                        .and_then(Value::as_str)
+                        .map(|name| !name.trim().is_empty())
+                        .unwrap_or(false);
+                    if !named {
+                        continue;
+                    }
+                    if let Some(id) = call
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                    {
+                        live_calls.insert(id.to_string());
+                    }
+                    kept.push(Value::Object(call.clone()));
+                }
                 if kept.is_empty() {
                     message.remove("tool_calls");
                 } else {
@@ -740,12 +1080,322 @@ fn normalize_messages(object: &mut Map<String, Value>) {
             message.insert("content".into(), json!([{ "type": "text", "text": text }]));
         }
     }
+
+    // ② `tool_choice: none`：历史 call / result 全部转文本（必须在丢弃孤儿之前 ——
+    //    转完就不存在 tool 角色，孤儿判定自然不适用）。
+    if tools_suppressed {
+        rewrite_tool_history_as_text(messages);
+        // ★ issue #154 B03 第二批：none 路径已无 tool 角色与 tool_calls，
+        //    相邻同角色消息（例如多条被转成 user 文本的 tool 结果）同样可以合并。
+        merge_adjacent_same_role_messages(messages);
+        return;
+    }
+
+    // ③④⑤ 过滤孤儿、补空结果、搬图片。
+    let mut out: Vec<Value> = Vec::with_capacity(messages.len());
+    let mut pending_images: Vec<Value> = Vec::new();
+    for mut message in std::mem::take(messages) {
+        let is_tool = message.get("role").and_then(Value::as_str) == Some("tool");
+        if !is_tool && !pending_images.is_empty() {
+            out.push(json!({ "role": "user", "content": pending_images }));
+            pending_images = Vec::new();
+        }
+
+        if is_tool {
+            // ★ issue #154 B03 第二批：tool 结果消息自带的 `name` 同样归一到小写，
+            //    与定义侧 / 调用侧保持同一套规则（结果只写 `read` 也能对上 `Read`）。
+            if let Some(name) = message
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_lowercase)
+            {
+                message["name"] = Value::String(name);
+            }
+            let call_id = message
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            // 没带 `tool_call_id` 的结果无从判定归属，保守保留（宁可上游报，也不误删）。
+            let orphan = !call_id.is_empty() && !live_calls.contains(call_id);
+            if orphan {
+                // 没有对应 call 的结果是 `11148` 的直接来源：连结果一起丢。
+                continue;
+            }
+            out.push(normalize_tool_result(message, &mut pending_images));
+        } else {
+            out.push(message);
+        }
+    }
+    if !pending_images.is_empty() {
+        out.push(json!({ "role": "user", "content": pending_images }));
+    }
+    // ★ issue #154 B03 第二批：先把并行 tool 结果收紧到对应 assistant 之后，
+    //    再合并相邻同角色消息（顺序不能反：重排会把被 tool 批次隔开的 user 凑到一起）。
+    reorder_parallel_tool_results(&mut out);
+    merge_adjacent_same_role_messages(&mut out);
+    *messages = out;
+}
+
+/// 相邻同角色消息合并（issue #154 B03 第二批）。
+///
+/// 为什么只合并「两条都不带 `tool_calls`、且都不是 `tool` 角色」的消息：
+/// - 带 `tool_calls` 的 assistant 与后续 `role:"tool"` 结果是 call/result 配对，
+///   合并会把多个 call 与结果搅进一条消息，上游序列校验（`11148`）直接判死；
+/// - `role:"tool"` 消息本身就是结果，参与合并会破坏 `tool_call_id` 配对。
+/// 合并方式：content 块数组按顺序拼接；保留首条消息的其余字段（如 `name`）。
+fn merge_adjacent_same_role_messages(messages: &mut Vec<Value>) {
+    if messages.len() < 2 {
+        return;
+    }
+    let mut merged: Vec<Value> = Vec::with_capacity(messages.len());
+    for message in std::mem::take(messages) {
+        // 只有「可合并形态」的消息才参与：对象、非 tool 角色、无非空 tool_calls。
+        let mergeable = |value: &Value| -> bool {
+            let Some(object) = value.as_object() else {
+                return false;
+            };
+            let role = object.get("role").and_then(Value::as_str);
+            role.is_some_and(|role| role != "tool")
+                && object
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_none_or(|calls| calls.is_empty())
+        };
+        if mergeable(&message) {
+            if let Some(previous) = merged.last_mut() {
+                if mergeable(previous)
+                    && previous.get("role").and_then(Value::as_str)
+                        == message.get("role").and_then(Value::as_str)
+                {
+                    if let (Some(previous_blocks), Some(next_blocks)) =
+                        (content_blocks(previous), content_blocks(&message))
+                    {
+                        if let Some(previous_object) = previous.as_object_mut() {
+                            let mut blocks = previous_blocks;
+                            blocks.extend(next_blocks);
+                            previous_object.insert("content".into(), Value::Array(blocks));
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        merged.push(message);
+    }
+    *messages = merged;
+}
+
+/// 取消息 content 的块数组：字符串归一为单块、`null`/缺失视为空；
+/// 其它未知形态返回 `None`（不合并，避免把无法无损拼接的内容丢掉）。
+fn content_blocks(message: &Value) -> Option<Vec<Value>> {
+    match message.get("content") {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(blocks)) => Some(blocks.clone()),
+        Some(Value::String(text)) => Some(vec![json!({ "type": "text", "text": text })]),
+        Some(_) => None,
+    }
+}
+
+/// 并行 tool 结果收紧（issue #154 B03 第二批）。
+///
+/// assistant 一次发出 N 个 `tool_calls` 时，对应的 `role:"tool"` 结果必须**紧接在
+/// 该 assistant 之后、按 call 顺序连续排列**；客户端若把别的消息插在中间，把这些
+/// 消息挪到整批结果之后。缺失的 result **不补造**（孤儿丢弃是上一轮已做的逻辑，
+/// 见 [`normalize_messages`] ③）。
+fn reorder_parallel_tool_results(messages: &mut Vec<Value>) {
+    let mut index = 0usize;
+    while index < messages.len() {
+        let Some(call_ids) = assistant_call_ids(&messages[index]) else {
+            index += 1;
+            continue;
+        };
+        let id_set: std::collections::HashSet<&str> = call_ids.iter().map(String::as_str).collect();
+        // 收集属于本批 call 的 tool 结果（可能散落在后续任意位置），摘下并记录顺序。
+        let mut found: Vec<(String, Value)> = Vec::new();
+        let mut cursor = index + 1;
+        while cursor < messages.len() {
+            let is_tool = messages[cursor].get("role").and_then(Value::as_str) == Some("tool");
+            if is_tool {
+                // 先取 owned String，避免 `messages.remove` 时仍借用 messages[cursor]。
+                let call_id = messages[cursor]
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
+                if let Some(call_id) = call_id {
+                    if id_set.contains(call_id.as_str()) {
+                        let message = messages.remove(cursor);
+                        found.push((call_id, message));
+                        // 删除后后续元素前移，cursor 不递增。
+                        continue;
+                    }
+                }
+            }
+            cursor += 1;
+        }
+        if !found.is_empty() {
+            let mut by_id: std::collections::HashMap<String, Value> = found.into_iter().collect();
+            // 按 assistant.tool_calls 的声明顺序排回；缺失的 id 自然缺席，不补造。
+            let ordered: Vec<Value> = call_ids.iter().filter_map(|id| by_id.remove(id)).collect();
+            for (offset, message) in ordered.into_iter().enumerate() {
+                messages.insert(index + 1 + offset, message);
+            }
+        }
+        // 跳过 assistant 本身；紧随其后的 tool 消息不是 assistant，下一轮自动跳过。
+        index += 1;
+    }
+}
+
+/// 取一条 assistant 消息里非空 `tool_calls` 的 call id（按声明顺序）；
+/// 非 assistant / 无 tool_calls / 全无名时返回 `None`。
+fn assistant_call_ids(message: &Value) -> Option<Vec<String>> {
+    let object = message.as_object()?;
+    if object.get("role").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let calls = object.get("tool_calls").and_then(Value::as_array)?;
+    if calls.is_empty() {
+        return None;
+    }
+    let ids = calls
+        .iter()
+        .filter_map(|call| call.get("id").and_then(Value::as_str).map(str::trim))
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    (!ids.is_empty()).then_some(ids)
+}
+
+/// `tool_choice: none` 的历史改写：assistant call → 文本；tool 结果 → user 文本。
+fn rewrite_tool_history_as_text(messages: &mut [Value]) {
+    for message in messages.iter_mut() {
+        let Some(message) = message.as_object_mut() else {
+            continue;
+        };
+        match message.get("role").and_then(Value::as_str) {
+            Some("assistant") => {
+                let Some(calls) = message.remove("tool_calls") else {
+                    continue;
+                };
+                let mut text = String::new();
+                if let Some(list) = calls.as_array() {
+                    for call in list {
+                        let function = call.get("function_call").or_else(|| call.get("function"));
+                        let name = function
+                            .and_then(|f| f.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let args = function
+                            .and_then(|f| f.get("arguments"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        text.push_str(&format!("[tool_call] {name}({args})\n"));
+                    }
+                }
+                if !text.is_empty() {
+                    push_text_block(message, text.trim_end());
+                }
+            }
+            Some("tool") => {
+                message.insert("role".into(), json!("user"));
+                message.remove("tool_call_id");
+                let text = content_text_of(message);
+                let text = if text.is_empty() {
+                    EMPTY_TOOL_RESULT.to_string()
+                } else {
+                    text
+                };
+                message.insert(
+                    "content".into(),
+                    json!([{ "type": "text", "text": format!("[tool_result] {text}") }]),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 取一条消息的纯文本内容（数组里所有非空 `text` 拼接）。
+fn content_text_of(message: &Map<String, Value>) -> String {
+    match message.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .filter(|text| !text.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// 给消息追加一段文本 block（已有 `content` 数组或字符串都归一成数组）。
+fn push_text_block(message: &mut Map<String, Value>, text: &str) {
+    let mut blocks = match message.remove("content") {
+        Some(Value::Array(blocks)) => blocks,
+        Some(Value::String(text)) if !text.is_empty() => {
+            vec![json!({ "type": "text", "text": text })]
+        }
+        _ => Vec::new(),
+    };
+    blocks.push(json!({ "type": "text", "text": text }));
+    message.insert("content".into(), Value::Array(blocks));
+}
+
+/// 工具结果归一：图片搬到 `pending_images`、空结果补占位文本。
+fn normalize_tool_result(mut message: Value, pending_images: &mut Vec<Value>) -> Value {
+    let Some(object) = message.as_object_mut() else {
+        return message;
+    };
+    let blocks = match object.remove("content") {
+        Some(Value::Array(blocks)) => blocks,
+        Some(Value::String(text)) => vec![json!({ "type": "text", "text": text })],
+        _ => Vec::new(),
+    };
+
+    let mut kept: Vec<Value> = Vec::new();
+    let mut has_text = false;
+    let mut moved_image = false;
+    for block in blocks {
+        let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(kind, "image" | "image_url" | "input_image") {
+            pending_images.push(block);
+            moved_image = true;
+            continue;
+        }
+        if block
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            has_text = true;
+            kept.push(block);
+        } else if block.get("text").is_some() {
+            // 空文本块直接丢，避免「空白 + 占位」并存让上游按空白处理。
+            continue;
+        } else {
+            kept.push(block);
+        }
+    }
+    if !has_text {
+        kept.push(json!({ "type": "text", "text": EMPTY_TOOL_RESULT }));
+    }
+    if moved_image {
+        kept.push(json!({ "type": "text", "text": TOOL_IMAGE_FOLLOWS }));
+    }
+    object.insert("content".into(), Value::Array(kept));
+    message
 }
 
 /// `tool_choice` 归一化：上游只认 `auto` / `required` / 具体函数名 / 缺省。
-fn normalize_tool_choice(object: &mut Map<String, Value>) {
+///
+/// 返回 `true` 表示本请求**禁用了工具**（`none`）—— 调用方据此把历史 call / result
+/// 转成文本（见 [`normalize_messages`]），否则上游会因「没有 tools 却有 tool 角色」`4027`。
+fn normalize_tool_choice(object: &mut Map<String, Value>) -> bool {
     let Some(choice) = object.remove("tool_choice") else {
-        return;
+        return false;
     };
     let suppress = |object: &mut Map<String, Value>| {
         object.remove("tools");
@@ -753,10 +1403,15 @@ fn normalize_tool_choice(object: &mut Map<String, Value>) {
     };
     match choice {
         Value::String(text) => {
-            if text.trim().eq_ignore_ascii_case("none") {
+            let trimmed = text.trim();
+            if trimmed.eq_ignore_ascii_case("none") {
                 suppress(object);
+                true
             } else {
-                object.insert("tool_choice".into(), Value::String(text));
+                // ★ issue #154 B03 第二批：字符串形态可能是 auto/required 关键字，
+                //    也可能直接指到具体函数名；非 none 一律 trim + 小写归一。
+                object.insert("tool_choice".into(), Value::String(trimmed.to_lowercase()));
+                false
             }
         }
         Value::Object(map) => {
@@ -766,9 +1421,13 @@ fn normalize_tool_choice(object: &mut Map<String, Value>) {
                 .map(str::to_lowercase)
                 .unwrap_or_default();
             match kind.as_str() {
-                "none" => suppress(object),
+                "none" => {
+                    suppress(object);
+                    true
+                }
                 "auto" | "required" => {
                     object.insert("tool_choice".into(), Value::String(kind));
+                    false
                 }
                 "function" => {
                     let name = map
@@ -779,17 +1438,20 @@ fn normalize_tool_choice(object: &mut Map<String, Value>) {
                         .map(str::trim)
                         .filter(|value| !value.is_empty())
                         .unwrap_or("auto")
-                        .to_string();
+                        .to_lowercase();
+                    // ★ issue #154 B03 第二批：指到具体函数时与定义/调用侧统一小写。
                     object.insert("tool_choice".into(), Value::String(name));
+                    false
                 }
-                _ => {}
+                _ => false,
             }
         }
-        _ => {}
+        _ => false,
     }
 }
 
-/// `tools` 归一化：`parameters` 对象 → JSON 字符串；无函数名的条目丢弃。
+/// `tools` 归一化：函数名小写；`parameters` 经 Kimi 兼容重写后 → JSON 字符串；
+/// 无函数名的条目丢弃。
 fn normalize_tools(object: &mut Map<String, Value>) {
     let Some(raw) = object.get_mut("tools") else {
         return;
@@ -809,11 +1471,22 @@ fn normalize_tools(object: &mut Map<String, Value>) {
         let Some(function) = tool.get_mut("function").and_then(Value::as_object_mut) else {
             continue;
         };
-        if let Some(parameters) = function.get("parameters") {
-            if parameters.is_object() {
-                if let Ok(text) = serde_json::to_string(parameters) {
-                    function.insert("parameters".into(), Value::String(text));
-                }
+        // ★ issue #154 B03 第二批：工具定义侧名称统一小写（顺序不动，只改值），
+        //    与历史调用 tool_calls、tool 结果 name、tool_choice 用同一套归一规则。
+        if let Some(name) = function
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_lowercase)
+        {
+            function.insert("name".into(), Value::String(name));
+        }
+        // ★ issue #154 B03 第二批：Kimi 只接受改写后的 JSON Schema（本地 $ref 内联、
+        //    单支 anyOf/oneOf 塌陷、enum 补 type、丢 $schema）；重写幂等且保语义。
+        if let Some(parameters) = function.get_mut("parameters") {
+            let warnings = rewrite_parameters_for_kimi(parameters);
+            for warning in warnings {
+                // 不把标记塞进发给上游的 schema；只在网关日志留可读原因，避免静默吞掉。
+                eprintln!("[trae-gateway] tools[].function.parameters 存在无法安全重写的结构，保留原样：{warning}");
             }
         }
         kept.push(item.clone());
@@ -822,6 +1495,172 @@ fn normalize_tools(object: &mut Map<String, Value>) {
         object.remove("tools");
     } else {
         *raw = Value::Array(kept);
+    }
+}
+
+/// Kimi 对 `parameters` JSON Schema 的兼容重写（issue #154 B03 第二批）。
+///
+/// 处理四件事（全部幂等、不改变语义）：
+/// 1. 本地 `$ref`（`#/$defs/X`、`#/definitions/X`）内联；嵌套引用递归展开，
+///    遇到环（active 栈里已存在的 ref）停止内联并**保留原 `$ref`**；
+/// 2. `anyOf`/`oneOf` 只有一支时塌陷成该支（多支属复杂结构，保留并告警）；
+/// 3. `enum` 缺 `type` 时按首个枚举值的 JSON 类型补 `type`；
+/// 4. 丢掉根节点的 `$schema` 元键。
+///
+/// 入参可以是对象或 JSON 字符串（客户端两种形态都有）；字符串解析失败 / 非对象时
+/// 原样返回。返回的 `Vec<String>` 是「无法安全处理」的可读原因，调用方写日志，
+/// 不静默吞掉，也不把内部标记塞进发给上游的 schema。
+fn rewrite_parameters_for_kimi(parameters: &mut Value) -> Vec<String> {
+    let mut schema = match parameters {
+        Value::Object(_) => parameters.clone(),
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(parsed) if parsed.is_object() => parsed,
+            _ => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+
+    // `$schema` 只在根节点有意义；Kimi 对该元键可能直接拒绝。
+    if let Some(root) = schema.as_object_mut() {
+        root.remove("$schema");
+    }
+
+    let mut warnings = Vec::new();
+    let mut active_refs = Vec::new();
+    let root = schema.clone();
+    rewrite_schema_node(&mut schema, &root, &mut active_refs, &mut warnings);
+
+    let Ok(text) = serde_json::to_string(&schema) else {
+        // 理论上不会失败（schema 本身来自 JSON）；失败时保守保留原 parameters。
+        return Vec::new();
+    };
+    *parameters = Value::String(text);
+    warnings
+}
+
+/// 递归重写一个 JSON Schema 节点；`root` 是整份 parameters（本地 `$ref` 的解析根），
+/// `active_refs` 记录当前正在内联的 ref 链用于环检测。
+fn rewrite_schema_node(
+    node: &mut Value,
+    root: &Value,
+    active_refs: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
+    let Some(object) = node.as_object_mut() else {
+        return;
+    };
+
+    // ① 本地 $ref 内联。
+    if let Some(reference) = object
+        .get("$ref")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    {
+        if let Some(target) = resolve_local_schema_ref(root, &reference) {
+            if active_refs.contains(&reference) {
+                // 环：停止内联，保留原 $ref（语义不丢；Kimi 若仍拒由上游报错，不静默改写）。
+                warnings.push(format!("检测到循环 $ref {reference}，保留原引用不内联"));
+            } else {
+                active_refs.push(reference.clone());
+                let mut inlined = target;
+                rewrite_schema_node(&mut inlined, root, active_refs, warnings);
+                active_refs.pop();
+                // 合并 $ref 同级键（draft 2020-12 允许 sibling 覆盖），避免丢掉描述等约束。
+                if let Some(inlined_object) = inlined.as_object_mut() {
+                    for (key, value) in object.iter() {
+                        if key != "$ref" {
+                            inlined_object.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                *node = inlined;
+                return;
+            }
+        } else {
+            // 外部引用 / 本地路径缺失：不支持内联，保留原样并留可读原因。
+            warnings.push(format!(
+                "$ref {reference} 无法在本地 schema 中解析，保留原样"
+            ));
+        }
+    }
+
+    // ② 单支 anyOf / oneOf 塌陷；多支是复杂结构，保留并告警（不猜测语义）。
+    for keyword in ["anyOf", "oneOf"] {
+        let single_branch = object
+            .get(keyword)
+            .and_then(Value::as_array)
+            .filter(|branches| branches.len() == 1)
+            .map(|branches| branches[0].clone());
+        if let Some(branch) = single_branch {
+            if branch.is_object() {
+                let mut merged = branch;
+                if let Some(merged_object) = merged.as_object_mut() {
+                    for (key, value) in object.iter() {
+                        if key != keyword {
+                            merged_object.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                rewrite_schema_node(&mut merged, root, active_refs, warnings);
+                *node = merged;
+                return;
+            }
+            warnings.push(format!(
+                "{keyword} 唯一分支不是对象，无法安全塌陷，保留原样"
+            ));
+        } else if let Some(branches) = object.get(keyword).and_then(Value::as_array) {
+            if branches.len() > 1 {
+                warnings.push(format!(
+                    "{keyword} 含 {} 个分支，属复杂结构，保留原样不塌陷",
+                    branches.len()
+                ));
+            }
+        }
+    }
+
+    // ③ enum 缺 type：按首个枚举值的 JSON 类型补 type（已有 type 时不覆盖）。
+    if let Some(enum_values) = object.get("enum").and_then(Value::as_array) {
+        if !enum_values.is_empty() && object.get("type").is_none() {
+            if let Some(kind) = json_type_name(&enum_values[0]) {
+                object.insert("type".into(), Value::String(kind.to_string()));
+            }
+        }
+    }
+
+    // ④ 递归子节点（properties / items / $defs / additionalProperties / 多支 anyOf 内的分支…）。
+    for (_, child) in object.iter_mut() {
+        rewrite_schema_node(child, root, active_refs, warnings);
+    }
+}
+
+/// 解析本地片段引用（`#`、`#/`、`#/$defs/X`、`#/definitions/X`）；外部引用返回 `None`。
+fn resolve_local_schema_ref(root: &Value, reference: &str) -> Option<Value> {
+    if reference == "#" || reference == "#/" {
+        return Some(root.clone());
+    }
+    let path = reference.strip_prefix("#/")?;
+    let mut current = root;
+    for segment in path.split('/') {
+        // JSON Pointer 转义：`~1` → `/`、`~0` → `~`（顺序不能反）。
+        let segment = segment.replace("~1", "/").replace("~0", "~");
+        current = current.get(&segment)?;
+    }
+    Some(current.clone())
+}
+
+/// serde_json 值 → JSON Schema 类型名（用于 enum 补 type）。
+fn json_type_name(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::Null => Some("null"),
+        Value::Bool(_) => Some("boolean"),
+        Value::Number(number) => Some(if number.is_i64() || number.is_u64() {
+            "integer"
+        } else {
+            "number"
+        }),
+        Value::String(_) => Some("string"),
+        Value::Array(_) => Some("array"),
+        Value::Object(_) => Some("object"),
     }
 }
 
@@ -1179,6 +2018,126 @@ mod tests {
         assert_eq!(parsed["type"], "object");
     }
 
+    // -----------------------------------------------------------------------
+    // 工具链兼容（issue #154 B03 第一批）
+    // -----------------------------------------------------------------------
+
+    /// 一条 `assistant(call_1)` + 若干 tool 结果的最小历史。
+    fn tool_history(results: Value) -> Value {
+        json!({
+            "model": "glm-5.3",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "bash", "arguments": "{\"cmd\":\"ls\"}"}
+                    }]
+                },
+                results
+            ]
+        })
+    }
+
+    /// ★★ 护栏（B03）：空 tool result 必须补 `(no output)`（上游对空内容回 `4027`）。
+    #[test]
+    fn empty_tool_result_gets_no_output_placeholder() {
+        let out = prepared(tool_history(
+            json!({"role": "tool", "tool_call_id": "call_1", "content": ""}),
+        ));
+        assert_eq!(out["messages"][1]["content"][0]["text"], "(no output)");
+
+        // 只含空文本块 / 缺 content 同样算空。
+        let out = prepared(tool_history(
+            json!({"role": "tool", "tool_call_id": "call_1", "content": [{"type": "text", "text": "  "}]}),
+        ));
+        assert_eq!(out["messages"][1]["content"][0]["text"], "(no output)");
+    }
+
+    /// ★★ 护栏（B03）：孤儿 tool result 必须随 call 一起丢（留下就是 `11148`）。
+    #[test]
+    fn orphan_tool_result_is_dropped_with_its_call() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"id": "call_1", "function": {"name": "bash", "arguments": "{}"}}]
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+                // 这个 id 没有对应的 call（例如被上面的无名过滤丢掉 / 客户端截断）
+                {"role": "tool", "tool_call_id": "call_ghost", "content": "ghost"}
+            ]
+        }));
+        let messages = out["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2, "孤儿结果不应留在请求里：{messages:?}");
+        assert_eq!(messages[1]["tool_call_id"], "call_1");
+    }
+
+    /// ★★ 护栏（B03）：工具结果里的图片搬到下一轮 user，原位留说明文本。
+    #[test]
+    fn tool_result_image_moves_into_a_following_user_message() {
+        let out = prepared(tool_history(json!({
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": [
+                {"type": "text", "text": "截了一张图"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}
+            ]
+        })));
+        let messages = out["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3, "必须多出一条 user 承载图片");
+        let tool_blocks = messages[1]["content"].as_array().unwrap();
+        assert_eq!(tool_blocks[0]["text"], "截了一张图");
+        assert_eq!(tool_blocks[1]["text"], "(the result's image follows)");
+        assert!(
+            !tool_blocks.iter().any(|block| block["type"] == "image_url"),
+            "图片不得留在 tool 结果里"
+        );
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(messages[2]["content"][0]["type"], "image_url");
+    }
+
+    /// ★★ 护栏（B03）：`tool_choice: none` 时历史 call / result 转成文本，
+    /// 不能留下 tool 角色（summary 请求会 `4027`）。
+    #[test]
+    fn tool_choice_none_rewrites_history_into_text() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "tool_choice": "none",
+            "tools": [{"type": "function", "function": {"name": "bash"}}],
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"id": "call_1", "function": {"name": "bash", "arguments": "{}"}}]
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": "done"}
+            ]
+        }));
+        let messages = out["messages"].as_array().unwrap();
+        assert!(out.get("tools").is_none());
+        assert!(out.get("tool_choice").is_none());
+        assert!(
+            messages[0].get("tool_calls").is_none(),
+            "历史调用必须转文本，不得留在 tool_calls 里"
+        );
+        let assistant_text = messages[0]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            assistant_text.contains("[tool_call] bash"),
+            "{assistant_text}"
+        );
+        assert_eq!(messages[1]["role"], "user", "tool 结果必须改成 user 文本");
+        assert!(messages[1]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[tool_result] done"));
+        assert!(messages[1].get("tool_call_id").is_none());
+    }
+
     #[test]
     fn tool_choice_none_suppresses_tools() {
         let out = prepared(json!({
@@ -1201,6 +2160,479 @@ mod tests {
         assert_eq!(out["tool_choice"], "read_file");
     }
 
+    // -----------------------------------------------------------------------
+    // 工具链兼容（issue #154 B03 第二批）：同角色合并 / 并行结果连续 /
+    // 工具名大小写归一 / Kimi schema 重写
+    // -----------------------------------------------------------------------
+
+    /// ★★ 护栏（B03）：相邻同角色消息必须合并成一条，content 块按顺序拼接。
+    /// 不合并时上游会连续收到两条 user（部分模型直接拒绝）。
+    #[test]
+    fn adjacent_same_role_messages_merge_content_in_order() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "messages": [
+                {"role": "user", "content": "第一段"},
+                {"role": "user", "content": "第二段"}
+            ]
+        }));
+        let messages = out["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1, "两条相邻 user 必须合并：{messages:?}");
+        let blocks = messages[0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["text"], "第一段");
+        assert_eq!(blocks[1]["text"], "第二段");
+    }
+
+    /// ★★ 护栏（B03）：带 `tool_calls` 的 assistant 与 `role:"tool"` 消息
+    /// 绝不参与合并（合并会打乱 call/result 配对，触发 11148）；
+    /// 只有两条都不带 tool_calls、且都不是 tool 角色时才合并。
+    #[test]
+    fn merge_keeps_tool_calls_assistant_and_tool_messages_separate() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "messages": [
+                {"role": "user", "content": "跑工具"},
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"id": "c1", "function": {"name": "bash", "arguments": "{}"}}]
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+                {"role": "assistant", "content": "补充一"},
+                {"role": "assistant", "content": "补充二"}
+            ]
+        }));
+        let messages = out["messages"].as_array().unwrap();
+        // user / assistant(call) / tool / assistant(合并后) = 4 条。
+        assert_eq!(messages.len(), 4, "工具配对消息不得被合并：{messages:?}");
+        assert_eq!(messages[1]["role"], "assistant");
+        assert!(messages[1].get("tool_calls").is_some(), "call 必须保留");
+        assert_eq!(messages[2]["role"], "tool");
+        assert_eq!(messages[2]["tool_call_id"], "c1");
+        assert_eq!(messages[3]["role"], "assistant");
+        let texts: Vec<&str> = messages[3]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["补充一", "补充二"],
+            "无 call 的相邻 assistant 应合并"
+        );
+    }
+
+    /// 不同角色即使相邻也不得合并（system 与 user 是两条语义）。
+    #[test]
+    fn merge_keeps_different_roles_separate() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "messages": [
+                {"role": "system", "content": "你是助手"},
+                {"role": "user", "content": "你好"}
+            ]
+        }));
+        assert_eq!(out["messages"].as_array().unwrap().len(), 2);
+    }
+
+    /// `tool_choice: none` 路径：tool 结果被转成 user 文本后，相邻 user 也要合并。
+    #[test]
+    fn tool_choice_none_merges_converted_tool_results_into_one_user() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "tool_choice": "none",
+            "tools": [{"type": "function", "function": {"name": "bash"}}],
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"id": "c1", "function": {"name": "bash", "arguments": "{}"}}]
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "结果一"},
+                {"role": "tool", "tool_call_id": "c1", "content": "结果二"}
+            ]
+        }));
+        let messages = out["messages"].as_array().unwrap();
+        assert_eq!(
+            messages.len(),
+            2,
+            "assistant 文本 + 合并后的 user：{messages:?}"
+        );
+        assert_eq!(messages[0]["role"], "assistant");
+        assert_eq!(messages[1]["role"], "user");
+        // 合并是 content 块拼接：两条 tool 结果各成一个文本块，需拼起来断言。
+        let text = messages[1]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("结果一") && text.contains("结果二"), "{text}");
+    }
+
+    /// ★★ 护栏（B03）：并行 N 个 call 的 N 条 tool 结果必须紧接 assistant、
+    /// 按 call 顺序连续排列；插在中间的别的消息被挪到整批结果之后。
+    #[test]
+    fn parallel_tool_results_group_right_after_assistant_in_call_order() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "bash", "arguments": "{}"}},
+                        {"id": "c2", "function": {"name": "read", "arguments": "{}"}}
+                    ]
+                },
+                {"role": "user", "content": "客户端插话"},
+                {"role": "tool", "tool_call_id": "c2", "content": "第二个结果"},
+                {"role": "tool", "tool_call_id": "c1", "content": "第一个结果"}
+            ]
+        }));
+        let messages = out["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            vec!["assistant", "tool", "tool", "user"],
+            "{roles:?}"
+        );
+        assert_eq!(messages[1]["tool_call_id"], "c1", "必须按 call 声明顺序");
+        assert_eq!(messages[2]["tool_call_id"], "c2");
+        assert_eq!(messages[3]["role"], "user", "插话被挪到批次之后");
+    }
+
+    /// 缺失的 tool result 不补造：只有 c1 有结果时不得凭空生成 c2。
+    #[test]
+    fn parallel_tool_results_missing_result_is_not_fabricated() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "bash", "arguments": "{}"}},
+                        {"id": "c2", "function": {"name": "read", "arguments": "{}"}}
+                    ]
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "ok"}
+            ]
+        }));
+        let messages = out["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2, "不得补造 c2 结果：{messages:?}");
+        assert_eq!(messages[1]["tool_call_id"], "c1");
+    }
+
+    /// 本来就连续且有序的并行批次不得被重排改坏。
+    #[test]
+    fn parallel_tool_results_already_contiguous_are_unchanged() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "bash", "arguments": "{}"}},
+                        {"id": "c2", "function": {"name": "read", "arguments": "{}"}}
+                    ]
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "a"},
+                {"role": "tool", "tool_call_id": "c2", "content": "b"}
+            ]
+        }));
+        let messages = out["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["tool_call_id"], "c1");
+        assert_eq!(messages[2]["tool_call_id"], "c2");
+    }
+
+    /// 结果散落在后一条 assistant 之后时，也要被拉回所属批次（其它消息整体后移）。
+    #[test]
+    fn parallel_tool_results_pulled_from_after_later_assistant() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "bash", "arguments": "{}"}},
+                        {"id": "c2", "function": {"name": "read", "arguments": "{}"}}
+                    ]
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "a"},
+                {"role": "assistant", "content": "中间的纯文本回复"},
+                {"role": "tool", "tool_call_id": "c2", "content": "b"}
+            ]
+        }));
+        let messages = out["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            vec!["assistant", "tool", "tool", "assistant"],
+            "{roles:?}"
+        );
+        assert_eq!(messages[1]["tool_call_id"], "c1");
+        assert_eq!(messages[2]["tool_call_id"], "c2");
+    }
+
+    /// ★★ 护栏（B03）：定义侧 `Read`、历史调用 `Read`、tool 结果 `name:"Read"`、
+    /// `tool_choice` 指 `Read` 四种写法必须统一成小写 `read` 并能互相对上。
+    #[test]
+    fn tool_names_lowercased_across_definition_call_result_and_choice() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "tools": [{
+                "type": "function",
+                "function": {"name": "Read", "parameters": {"type": "object"}}
+            }],
+            "tool_choice": {"type": "function", "function": {"name": "Read"}},
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"id": "c1", "function": {"name": "Read", "arguments": "{}"}}]
+                },
+                {"role": "tool", "tool_call_id": "c1", "name": "Read", "content": "ok"}
+            ]
+        }));
+        assert_eq!(out["tools"][0]["function"]["name"], "read");
+        assert_eq!(out["tool_choice"], "read");
+        assert_eq!(
+            out["messages"][0]["tool_calls"][0]["function_call"]["name"],
+            "read"
+        );
+        assert_eq!(out["messages"][1]["name"], "read");
+    }
+
+    /// 归一只改值，不得改变用户可见工具名列表的顺序。
+    #[test]
+    fn tool_name_normalization_preserves_declaration_order() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "tools": [
+                {"type": "function", "function": {"name": "Read"}},
+                {"type": "function", "function": {"name": "Bash"}},
+                {"type": "function", "function": {"name": "Write"}}
+            ],
+            "messages": []
+        }));
+        let names: Vec<&str> = out["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["read", "bash", "write"]);
+    }
+
+    /// 字符串形态的 `tool_choice` 直接指函数名时同样归一（关键字也顺带小写）。
+    #[test]
+    fn tool_choice_string_function_name_is_lowercased() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "tool_choice": "Read",
+            "messages": []
+        }));
+        assert_eq!(out["tool_choice"], "read");
+
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "tool_choice": "AUTO",
+            "messages": []
+        }));
+        assert_eq!(out["tool_choice"], "auto");
+    }
+
+    /// ★★ 护栏（B03）：Kimi schema 本地 `$ref` 必须内联，根 `$schema` 元键丢弃。
+    #[test]
+    fn kimi_schema_inlines_local_refs_and_drops_schema_meta() {
+        let mut parameters = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "$defs": {"X": {"type": "string"}},
+            "properties": {"x": {"$ref": "#/$defs/X"}}
+        });
+        let warnings = rewrite_parameters_for_kimi(&mut parameters);
+        assert!(warnings.is_empty(), "正常内联不应产生告警：{warnings:?}");
+        let schema: Value = serde_json::from_str(parameters.as_str().unwrap()).unwrap();
+        assert!(schema.get("$schema").is_none(), "$schema 必须丢弃");
+        assert_eq!(
+            schema["properties"]["x"]["type"], "string",
+            "$ref 必须被内联"
+        );
+    }
+
+    /// `#/definitions/X` 旧式本地引用同样内联。
+    #[test]
+    fn kimi_schema_inlines_definitions_style_refs() {
+        let mut parameters = json!({
+            "type": "object",
+            "definitions": {"X": {"type": "integer"}},
+            "properties": {"x": {"$ref": "#/definitions/X"}}
+        });
+        rewrite_parameters_for_kimi(&mut parameters);
+        let schema: Value = serde_json::from_str(parameters.as_str().unwrap()).unwrap();
+        assert_eq!(schema["properties"]["x"]["type"], "integer");
+    }
+
+    /// 嵌套引用一层套一层可递归展开；遇到环停止内联并保留原 `$ref`，且有可读告警。
+    #[test]
+    fn kimi_schema_nested_refs_inline_and_cycle_is_kept_with_warning() {
+        let mut parameters = json!({
+            "type": "object",
+            "$defs": {
+                "A": {"$ref": "#/$defs/B"},
+                "B": {"$ref": "#/$defs/A"}
+            },
+            "properties": {"a": {"$ref": "#/$defs/A"}}
+        });
+        let warnings = rewrite_parameters_for_kimi(&mut parameters);
+        assert!(
+            warnings.iter().any(|w| w.contains("循环")),
+            "环必须留下可读告警：{warnings:?}"
+        );
+        let text = parameters.as_str().unwrap();
+        assert!(
+            text.contains("$ref"),
+            "环上的原 $ref 必须保留，不得静默吞掉"
+        );
+        // 能正常返回即证明没有无限递归 / 栈溢出。
+        let schema: Value = serde_json::from_str(text).unwrap();
+        assert!(schema["properties"]["a"].get("$ref").is_some());
+    }
+
+    /// 单支 `anyOf` / `oneOf` 塌陷成该支；同级描述等键保留。
+    #[test]
+    fn kimi_schema_collapses_single_branch_anyof_and_oneof() {
+        let mut any_of = json!({
+            "description": "d",
+            "anyOf": [{"type": "string"}]
+        });
+        rewrite_parameters_for_kimi(&mut any_of);
+        let schema: Value = serde_json::from_str(any_of.as_str().unwrap()).unwrap();
+        assert_eq!(schema["type"], "string");
+        assert_eq!(schema["description"], "d", "同级约束不得丢失");
+        assert!(schema.get("anyOf").is_none());
+
+        let mut one_of = json!({"oneOf": [{"type": "integer"}]});
+        rewrite_parameters_for_kimi(&mut one_of);
+        let schema: Value = serde_json::from_str(one_of.as_str().unwrap()).unwrap();
+        assert_eq!(schema["type"], "integer");
+    }
+
+    /// `enum` 缺 `type` 时按首个枚举值的 JSON 类型补；已有 `type` 不覆盖。
+    #[test]
+    fn kimi_schema_infers_enum_type_from_first_value() {
+        let cases = [
+            (json!({"enum": ["a", "b"]}), "string"),
+            (json!({"enum": [1, 2]}), "integer"),
+            (json!({"enum": [1.5, 2.5]}), "number"),
+            (json!({"enum": [true, false]}), "boolean"),
+            (json!({"enum": [null]}), "null"),
+        ];
+        for (mut schema, expected) in cases {
+            rewrite_parameters_for_kimi(&mut schema);
+            let parsed: Value = serde_json::from_str(schema.as_str().unwrap()).unwrap();
+            assert_eq!(parsed["type"], expected, "enum={schema}");
+        }
+        // 已有 type 时不得覆盖。
+        let mut typed = json!({"type": "number", "enum": [1, 2]});
+        rewrite_parameters_for_kimi(&mut typed);
+        let parsed: Value = serde_json::from_str(typed.as_str().unwrap()).unwrap();
+        assert_eq!(parsed["type"], "number");
+    }
+
+    /// 重写必须幂等：对已重写结果再跑一遍，输出逐字不变。
+    #[test]
+    fn kimi_schema_rewrite_is_idempotent() {
+        let original = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "$defs": {"X": {"type": "string", "enum": ["a"]}},
+            "properties": {
+                "x": {"$ref": "#/$defs/X"},
+                "y": {"anyOf": [{"type": "integer"}]},
+                "z": {"enum": [true]}
+            }
+        });
+        let mut first = original.clone();
+        rewrite_parameters_for_kimi(&mut first);
+        let once = first.as_str().unwrap().to_string();
+
+        let mut second = Value::String(once.clone());
+        rewrite_parameters_for_kimi(&mut second);
+        let twice = second.as_str().unwrap().to_string();
+        assert_eq!(once, twice, "第二次重写结果必须与第一次一致");
+    }
+
+    /// 多支 `anyOf` 属复杂结构：保持原样并给出告警，不猜测塌陷。
+    #[test]
+    fn kimi_schema_keeps_complex_anyof_and_reports_warning() {
+        let mut parameters = json!({"anyOf": [{"type": "string"}, {"type": "null"}]});
+        let warnings = rewrite_parameters_for_kimi(&mut parameters);
+        assert!(warnings.iter().any(|w| w.contains("anyOf")));
+        let schema: Value = serde_json::from_str(parameters.as_str().unwrap()).unwrap();
+        assert_eq!(
+            schema["anyOf"].as_array().unwrap().len(),
+            2,
+            "多支 anyOf 不得塌陷"
+        );
+    }
+
+    /// parameters 本身是 JSON 字符串时也要能解析并重写。
+    #[test]
+    fn kimi_schema_handles_string_parameters() {
+        let mut parameters = Value::String(
+            serde_json::to_string(&json!({
+                "type": "object",
+                "$defs": {"X": {"type": "string"}},
+                "properties": {"x": {"$ref": "#/$defs/X"}}
+            }))
+            .unwrap(),
+        );
+        rewrite_parameters_for_kimi(&mut parameters);
+        let schema: Value = serde_json::from_str(parameters.as_str().unwrap()).unwrap();
+        assert_eq!(schema["properties"]["x"]["type"], "string");
+    }
+
+    /// 端到端：经 `prepare_llm_chat_body` 后，tools.parameters 是重写后的 JSON 字符串。
+    #[test]
+    fn kimi_schema_rewrite_runs_through_prepare() {
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "Read",
+                    "parameters": {
+                        "type": "object",
+                        "$defs": {"X": {"type": "string"}},
+                        "properties": {"x": {"$ref": "#/$defs/X"}}
+                    }
+                }
+            }],
+            "messages": []
+        }));
+        let parameters = out["tools"][0]["function"]["parameters"]
+            .as_str()
+            .expect("parameters 必须是 JSON 字符串");
+        let schema: Value = serde_json::from_str(parameters).unwrap();
+        assert_eq!(schema["properties"]["x"]["type"], "string");
+        assert_eq!(out["tools"][0]["function"]["name"], "read");
+    }
+
     #[test]
     fn required_fields_are_always_injected_and_stream_is_forced() {
         let out = prepared(json!({
@@ -1213,8 +2645,9 @@ mod tests {
         assert_eq!(out["stream"], true);
         assert_eq!(out["function"], function_for(TraeVariant::TraeWork));
         assert_eq!(out["app_id"], TRAE_APP_ID);
-        assert_eq!(out["ide_version"], TRAE_IDE_VERSION);
-        assert_eq!(out["ide_version_code"], TRAE_IDE_VERSION_CODE);
+        // ★ issue #154 C03：断言「发出去的」取值（带环境变量覆盖），而不是常量默认值。
+        assert_eq!(out["ide_version"], ide_version());
+        assert_eq!(out["ide_version_code"], ide_version_code());
         assert_eq!(out["workspace_id"], "e04cdd");
         assert_eq!(out["mode"], "FunctionCall");
         assert_eq!(out["user_id"], "u1");
@@ -1534,40 +2967,193 @@ mod tests {
         assert!(body.get("is_max_mode").is_none());
     }
 
-    /// ★ 去重必须**保序**（不是排序）：同一模型在多个 function 分组里重复出现，
-    /// 但 `/v1/models` 不该列出重复项，且顺序要与客户端里看到的一致。
-    #[test]
-    fn dedupe_entries_keeps_first_occurrence_order() {
-        let list = ClientModelList {
-            variant: "trae_work".into(),
-            variant_label: "TraeWork CN".into(),
+    // -----------------------------------------------------------------------
+    // 条目预算（issue #154 A02：按客户端清单里该模型的条目发，而不是死值）
+    // -----------------------------------------------------------------------
+
+    fn budget(max: Option<i64>, prompt: Option<i64>) -> TraeEntryBudget {
+        TraeEntryBudget {
+            function: TRAE_FUNCTION_CHAT_V3,
+            config_name: "deepseek-v4.1-pro".into(),
+            model_name: "deepseek-v4.1-pro__dev".into(),
+            max_tokens: max,
+            prompt_max_tokens: prompt,
+            max_window: Some(1_000_000),
             source: "client-cache".into(),
-            read_at: 0,
-            data_dir: None,
-            uid: None,
-            groups: vec![
-                ClientModelGroup {
-                    function: "a".into(),
-                    models: vec![client_model("m1", Some(1)), client_model("m2", None)],
-                },
-                ClientModelGroup {
-                    function: "b".into(),
-                    models: vec![client_model("m2", Some(2)), client_model("m3", None)],
-                },
-            ],
-            note: None,
+        }
+    }
+
+    fn prepare_with(raw: &[u8], enabled: bool, budget: Option<&TraeEntryBudget>) -> Value {
+        prepare_with_options(
+            raw,
+            PrepareOptions {
+                max_mode: false,
+                budget_inject: enabled,
+                max_mode_wire: false,
+            },
+            budget,
+        )
+    }
+
+    fn prepare_with_options(
+        raw: &[u8],
+        options: PrepareOptions,
+        budget: Option<&TraeEntryBudget>,
+    ) -> Value {
+        serde_json::from_slice(&prepare_llm_chat_body_with_options(
+            raw,
+            TraeVariant::TraeMerged,
+            "default",
+            "uid",
+            "device",
+            "machine",
+            options,
+            budget,
+        ))
+        .expect("合法 JSON")
+    }
+
+    /// ★★ 护栏（A02）：开关打开 + 有条目 ⇒ 按条目发 `max_tokens / prompt_max_tokens`。
+    ///
+    /// 反例（改坏会红）：继续发死值 168000 且不带 max_tokens ⇒ 与客户端口径不一致。
+    #[test]
+    fn prepare_body_uses_entry_budget_when_enabled() {
+        let body = prepare_with(
+            br#"{"model":"deepseek-v4.1-pro","messages":[]}"#,
+            true,
+            Some(&budget(Some(64_000), Some(936_000))),
+        );
+        assert_eq!(body["max_tokens"], 64_000);
+        assert_eq!(body["prompt_max_tokens"], 936_000);
+        // 预算只影响数值，function 仍按程序位派生。
+        assert_eq!(body["function"], "chat_v3");
+        assert_eq!(body["model_name"], "deepseek-v4.1-pro__dev");
+    }
+
+    /// ★ 开关关 / 没读到条目 ⇒ 逐字保持历史 168000，且不凭空发 `max_tokens`。
+    #[test]
+    fn prepare_body_falls_back_to_168000_without_entry_budget() {
+        let raw = br#"{"model":"deepseek-v4.1-pro","messages":[]}"#;
+        // ① 开关关（灰度默认）：即使传了条目也不得生效。
+        let off = prepare_with(raw, false, Some(&budget(Some(64_000), Some(936_000))));
+        assert_eq!(off["prompt_max_tokens"], 168_000);
+        assert!(
+            off.get("max_tokens").is_none(),
+            "开关关闭时不得注入 max_tokens"
+        );
+        // ② 开关开但读不到条目（直连清单 / 静态兜底）：同样回落 168000。
+        let missing = prepare_with(raw, true, None);
+        assert_eq!(missing["prompt_max_tokens"], 168_000);
+        assert!(
+            missing.get("max_tokens").is_none(),
+            "无条目时不得凭空发 max_tokens"
+        );
+    }
+
+    /// ★ 条目未声明 `prompt_max_tokens` ⇒ 该项回落 168000；`max_tokens` 仍按条目。
+    #[test]
+    fn prepare_body_keeps_168000_when_entry_lacks_prompt_budget() {
+        let body = prepare_with(
+            br#"{"model":"deepseek-v4.1-pro","messages":[]}"#,
+            true,
+            Some(&budget(Some(32_000), None)),
+        );
+        assert_eq!(body["max_tokens"], 32_000);
+        assert_eq!(body["prompt_max_tokens"], 168_000);
+    }
+
+    /// ★ 入站 `max_tokens` 与条目值取**较小者**：短请求不被放大，大请求按条目封顶。
+    #[test]
+    fn prepare_body_clamps_inbound_max_tokens_to_entry() {
+        let smaller = prepare_with(
+            br#"{"model":"deepseek-v4.1-pro","max_tokens":4096,"messages":[]}"#,
+            true,
+            Some(&budget(Some(64_000), Some(936_000))),
+        );
+        assert_eq!(smaller["max_tokens"], 4_096);
+
+        let larger = prepare_with(
+            br#"{"model":"deepseek-v4.1-pro","max_tokens":999999,"messages":[]}"#,
+            true,
+            Some(&budget(Some(64_000), Some(936_000))),
+        );
+        assert_eq!(larger["max_tokens"], 64_000);
+    }
+
+    /// ★★ 护栏（A02 / 决策 D3）：Max 请求侧改写是**独立开关**，且只对目录
+    /// 「`max > dev`」的模型生效；清单侧不产生 `-max` 影子条目。
+    #[test]
+    fn prepare_body_rewrites_max_wire_only_when_switched_on() {
+        catalog::install_for_test(
+            TraeVariant::TraeMerged,
+            vec![("deepseek-v4.1-pro", Some(116_000), Some(1_000_000))],
+        );
+        let raw = br#"{"model":"deepseek-v4.1-pro","messages":[]}"#;
+        let b = budget(Some(64_000), Some(936_000));
+        let options = |wire: bool| PrepareOptions {
+            max_mode: true,
+            budget_inject: true,
+            max_mode_wire: wire,
         };
 
-        let entries = dedupe_entries(&list);
+        // 关：维持 `__dev`，不补 user_message_context。
+        let off = prepare_with_options(raw, options(false), Some(&b));
+        assert_eq!(off["model_name"], "deepseek-v4.1-pro__dev");
+        assert!(off.get("user_message_context").is_none());
+
+        // 开：`__max` + `window - max_tokens`。
+        let on = prepare_with_options(raw, options(true), Some(&b));
+        assert_eq!(on["model_name"], "deepseek-v4.1-pro__max");
+        assert_eq!(on["is_max_mode"], true);
         assert_eq!(
-            entries.iter().map(|(name, ..)| *name).collect::<Vec<_>>(),
-            vec!["m1", "m2", "m3"],
-            "重复的 m2 只能出现一次，且位置保持在首次出现处"
+            on["user_message_context"]["model_info"]["prompt_max_tokens"], 936_000,
+            "1_000_000 − 64_000"
+        );
+
+        // 半套不成立：`__max` 与 `user_message_context` 必须成对 —— 拿不到回复预算
+        // （预算注入关、入站也没给 `max_tokens`）时保留 `__dev`。
+        let half = prepare_with_options(
+            raw,
+            PrepareOptions {
+                max_mode: true,
+                budget_inject: false,
+                max_mode_wire: true,
+            },
+            None,
+        );
+        assert_eq!(half["model_name"], "deepseek-v4.1-pro__dev");
+        assert!(half.get("user_message_context").is_none());
+
+        // 目录不支持 Max（无 max 档）⇒ 即使开关全开也不改写。
+        let plain = prepare_with_options(
+            br#"{"model":"kimi-k2.6","messages":[]}"#,
+            options(true),
+            None,
+        );
+        assert_eq!(plain["model_name"], "kimi-k2.6__dev");
+        assert!(plain.get("user_message_context").is_none());
+    }
+
+    /// 历史别名也要正确得到 `__max`（复用 `model_config` 的归一）。
+    #[test]
+    fn max_model_name_reuses_alias_mapping() {
+        assert_eq!(
+            max_model_name("deepseek-v4.1-pro"),
+            "deepseek-v4.1-pro__max"
         );
         assert_eq!(
-            entries[1].1, None,
-            "保留**首次**出现那份的上下文窗口（m2 首次出现时没有窗口）"
+            max_model_name("deepseek-v4-flash"),
+            "deepseek_v4_flash__max",
+            "别名派生出的下划线形态必须原样保留"
         );
+    }
+
+    /// 取请求体模型名：解析失败 / 缺键都回落默认值（路由层查预算用）。
+    #[test]
+    fn requested_model_reads_body_and_falls_back() {
+        assert_eq!(requested_model(br#"{"model":" glm-5.3 "}"#, "d"), "glm-5.3");
+        assert_eq!(requested_model(br#"{"messages":[]}"#, "d"), "d");
+        assert_eq!(requested_model(b"not json", "d"), "d");
     }
 
     /// ★★ 护栏：`function` **按程序位分家，不按区域**（issue #4 的核心修复）。
@@ -1628,7 +3214,7 @@ mod tests {
 
     /// ★★ 护栏：`/v1/models` **只列本 function 分组里的模型**。
     ///
-    /// 反例（改坏会红）：回到 `dedupe_entries`（全分组并集）⇒ 本机实测 TraeWork 会列出
+    /// 反例（改坏会红）：改回「全分组并集」⇒ 本机实测 TraeWork 会列出
     /// 27 条，其中 11 条（`solo_coder` 等分组）**宣传了但 4001 调不动** ——
     /// 正是 issue #4 那句「看得见、调不动」，只是换了一批模型。
     #[test]
@@ -1675,18 +3261,17 @@ mod tests {
             vec!["glm-5.3-flash", "qwen3.8-flash"]
         );
 
-        // ★ 回落：分组缺失（客户端改名 / 版本变动）⇒ 退回全分组并集，**绝不清空**。
+        // ★ fail-closed（issue #154 A01 / 决策 D1）：分组缺失（客户端改名 / 版本变动）
+        //   ⇒ 返回空，由 `models_response_for` 回落**静态兜底**。
+        //   绝不返回全分组并集：本机实测 TraeMerged 因此列出 35 条，其中 18 条
+        //   在 `chat_v3` 下 `4001` 调不动 —— 「列了却调不动」比「少列」更坏。
         let renamed = list(vec![
             group("solo_work_lite_v2", &["glm-5.3"]),
             group("solo_coder", &["Doubao-Seed-Code"]),
         ]);
-        assert_eq!(
-            servable_entries(&renamed, TraeVariant::TraeWork)
-                .iter()
-                .map(|(name, ..)| *name)
-                .collect::<Vec<_>>(),
-            vec!["glm-5.3", "Doubao-Seed-Code"],
-            "分组名对不上时宁可多列（老行为），也不能把清单清空"
+        assert!(
+            servable_entries(&renamed, TraeVariant::TraeWork).is_empty(),
+            "分组名对不上时返回空（交给静态兜底），不得回落全并集"
         );
 
         // ★ 第三方路由条目（`provider` 非空 / `custom_model_id` 有值）**必须被剔除**：
@@ -1738,6 +3323,7 @@ mod tests {
             context_window,
             context_window_max: None,
             prompt_max_tokens: None,
+            max_tokens: None,
             // issue #65 的能力字段：网关对外清单暂不声明它们（管理面直接读客户端清单），
             // 这里只需给夹具一个合法值。
             credits_rate: None,
@@ -1752,6 +3338,155 @@ mod tests {
             efforts: Vec::new(),
             default_effort: None,
             thinking: buddy_switch_core::modules::trae::model_list::ThinkingSupport::Unknown,
+            // issue #154 C04：证据字段，夹具默认「上游未下发」。
+            config_source: None,
+            // issue #154 B01/B02：core `ClientModel` 新增的上下文/状态/展示字段，
+            // 测试夹具统一给默认值（生产代码不依赖它们）。
+            context_window_tokens: None,
+            status: None,
+            usage: None,
+            is_custom_model: false,
+            provider: None,
+            display_contact_config: None,
         }
+    }
+
+    /// 构造单分组客户端清单（B01 出口过滤测试用）。
+    fn plan_test_list(function: &str, models: Vec<ClientModel>) -> ClientModelList {
+        ClientModelList {
+            variant: "trae_work".into(),
+            variant_label: "TraeWork CN".into(),
+            source: "client-cache".into(),
+            read_at: 0,
+            data_dir: None,
+            uid: None,
+            groups: vec![ClientModelGroup {
+                function: function.into(),
+                models,
+            }],
+            note: None,
+        }
+    }
+
+    /// 带套餐身份声明的模型夹具（走 `display_contact_config.access.data.identity_list`）。
+    fn model_with_identity(name: &str, identities: &[i64]) -> ClientModel {
+        let mut model = client_model(name, None);
+        model.display_contact_config = Some(serde_json::json!({
+            "access": { "data": { "identity_list": identities } }
+        }));
+        model
+    }
+
+    /// ★ issue #154 B01：`plan_filter` 默认关时，出口过滤函数必须原样返回（逐字一致）。
+    #[test]
+    fn apply_plan_filter_disabled_leaves_list_untouched() {
+        let mut list = plan_test_list(
+            "solo_work_lite",
+            vec![
+                model_with_identity("pro", &[2]),
+                model_with_identity("ultra", &[3]),
+            ],
+        );
+        apply_plan_filter(&mut list, TraeVariant::TraeWork, false, Some(&[0]));
+        assert_eq!(list.groups[0].models.len(), 2, "开关关闭时不得过滤任何模型");
+    }
+
+    /// ★ issue #154 B01：开启且有套餐身份时，命中保留、无声明 fail-open 保留、不匹配剔除。
+    #[test]
+    fn apply_plan_filter_enabled_filters_target_group_by_identity() {
+        let mut list = plan_test_list(
+            "solo_work_lite",
+            vec![
+                model_with_identity("pro", &[2]),
+                model_with_identity("ultra", &[3]),
+                client_model("unmarked", None),
+            ],
+        );
+        apply_plan_filter(&mut list, TraeVariant::TraeWork, true, Some(&[2]));
+        let names: Vec<&str> = list.groups[0]
+            .models
+            .iter()
+            .map(|model| model.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["pro", "unmarked"]);
+    }
+
+    /// ★ issue #154 B01：权益身份读不到（`None`）时 fail-open，绝不把读取失败当 Free 误杀。
+    #[test]
+    fn apply_plan_filter_enabled_none_identity_fails_open() {
+        let mut list = plan_test_list(
+            "solo_work_lite",
+            vec![
+                model_with_identity("pro", &[2]),
+                model_with_identity("ultra", &[3]),
+            ],
+        );
+        apply_plan_filter(&mut list, TraeVariant::TraeWork, true, None);
+        assert_eq!(list.groups[0].models.len(), 2, "身份来源未接通时全部保留");
+    }
+
+    /// ★ issue #154 B01：只过滤本变体服务的 function 分组，其它分组原样不动。
+    #[test]
+    fn apply_plan_filter_only_target_function_group() {
+        let mut list = ClientModelList {
+            variant: "trae_work".into(),
+            variant_label: "TraeWork CN".into(),
+            source: "client-cache".into(),
+            read_at: 0,
+            data_dir: None,
+            uid: None,
+            groups: vec![
+                ClientModelGroup {
+                    function: "solo_work_lite".into(),
+                    models: vec![model_with_identity("work-pro", &[2])],
+                },
+                ClientModelGroup {
+                    function: "solo_coder".into(),
+                    models: vec![model_with_identity("coder-ultra", &[3])],
+                },
+            ],
+            note: None,
+        };
+        apply_plan_filter(&mut list, TraeVariant::TraeWork, true, Some(&[2]));
+        assert_eq!(list.groups[0].models.len(), 1, "目标组按套餐过滤");
+        assert_eq!(list.groups[1].models.len(), 1, "非目标组不被触碰");
+    }
+
+    /// ★ issue #154 C02/C04：出口标注在开关关闭时不宣传档位；`config_source=2` 只挂 flag。
+    #[test]
+    fn annotate_response_entries_gate_effort_and_attach_enterprise_flag() {
+        let mut effort_model = client_model("effort-model", None);
+        effort_model.efforts = vec!["light".to_string(), "high".to_string()];
+        effort_model.default_effort = Some("high".to_string());
+        effort_model.thinking =
+            buddy_switch_core::modules::trae::model_list::ThinkingSupport::Supported;
+        let mut enterprise_model = client_model("ent-model", None);
+        enterprise_model.config_source = Some(2);
+
+        let list = plan_test_list("chat_v3", vec![effort_model, enterprise_model]);
+
+        // 开关关闭：不写 reasoning_effort 档位对象；thinking 保留；企业 flag 照挂。
+        let mut off = serde_json::json!({
+            "data": [{"id": "effort-model"}, {"id": "ent-model"}]
+        });
+        annotate_response_entries(&mut off, &list, false);
+        assert!(
+            off["data"][0].get("reasoning_effort").is_none(),
+            "关闭时 /v1/models 不得宣传档位"
+        );
+        assert_eq!(off["data"][0]["thinking"], "supported");
+        assert_eq!(
+            off["data"][1]["enterprise_builtin"], true,
+            "config_source=2 只挂 flag"
+        );
+
+        // 开关开启：档位对象照常透出。
+        let mut on = serde_json::json!({ "data": [{"id": "effort-model"}] });
+        annotate_response_entries(&mut on, &list, true);
+        assert_eq!(
+            on["data"][0]["reasoning_effort"]["options"],
+            serde_json::json!(["light", "high"])
+        );
+        assert_eq!(on["data"][0]["reasoning_effort"]["default"], "high");
     }
 }

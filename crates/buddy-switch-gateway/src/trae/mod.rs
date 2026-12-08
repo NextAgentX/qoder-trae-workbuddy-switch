@@ -30,10 +30,13 @@ pub mod capture;
 pub mod catalog;
 /// 思考档位（`reasoning_effort`）的映射与注入 —— issue #127（默认关，见模块头）。
 pub mod effort;
+mod host;
 pub mod payload;
 pub mod pool;
 pub mod routes;
 pub mod sse;
+/// 文本形态工具调用标签的解析（issue #154 B03 第二批）。
+mod text_tools;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -86,8 +89,23 @@ pub const TRAE_LLM_CHAT_PATH: &str = "/api/agent/v3/llm_utils_chat";
 pub const TRAE_APP_ID: &str = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8";
 
 /// IDE 版本号与版本码，随上游校验字段一同下发。
-pub const TRAE_IDE_VERSION: &str = "0.1.50";
-pub const TRAE_IDE_VERSION_CODE: &str = "20260811";
+///
+/// ★ issue #154 C03：字面量单点定义在 `buddy_switch_core::modules::trae::versions`，
+/// 这里只做别名；**真正发请求**时用 [`ide_version`] / [`ide_version_code`]
+/// （带环境变量覆盖）。默认值保持改造前的 `0.1.50` / `20260811`。
+pub const TRAE_IDE_VERSION: &str = buddy_switch_core::modules::trae::versions::DEFAULT_IDE_VERSION;
+pub const TRAE_IDE_VERSION_CODE: &str =
+    buddy_switch_core::modules::trae::versions::DEFAULT_IDE_VERSION_CODE;
+
+/// 出站用 IDE 版本（可被 `BUDDY_SWITCH_TRAE_IDE_VERSION` 覆盖）。
+pub fn ide_version() -> String {
+    buddy_switch_core::modules::trae::versions::ide_version()
+}
+
+/// 出站用 IDE 版本码（可被 `BUDDY_SWITCH_TRAE_IDE_VERSION_CODE` 覆盖）。
+pub fn ide_version_code() -> String {
+    buddy_switch_core::modules::trae::versions::ide_version_code()
+}
 
 /// `function` 字段取值 —— **按程序位分家**（2026-09-30 实测，issue #4「看得见、调不动」）。
 ///
@@ -120,8 +138,9 @@ pub const TRAE_IDE_VERSION_CODE: &str = "20260811";
 /// ⚠️ **国际版两个程序位从未对真实上游跑通过**（本机无可用国际凭据），
 /// 这里按**程序**派生（`TraeWork` 家族 → `solo_work_lite`、TraeCode 家族 → `chat_v3`），
 /// 与「产品线不改变端点、region 才改变端点」的既有结论同向 —— 但**未实测**。
-pub const TRAE_FUNCTION_SOLO_WORK: &str = "solo_work_lite";
-pub const TRAE_FUNCTION_CHAT_V3: &str = "chat_v3";
+pub const TRAE_FUNCTION_SOLO_WORK: &str =
+    buddy_switch_core::modules::trae::variant::FUNCTION_SOLO_WORK;
+pub const TRAE_FUNCTION_CHAT_V3: &str = buddy_switch_core::modules::trae::variant::FUNCTION_CHAT_V3;
 
 /// 取该程序位该用的 `function`（见 [`TRAE_FUNCTION_SOLO_WORK`] 的实测表）。
 ///
@@ -136,13 +155,7 @@ pub const TRAE_FUNCTION_CHAT_V3: &str = "chat_v3";
 /// CN 那一格有实测依据（`Trae CN` 本体）；国际那格与其余国际程序位一样**未实测**，
 /// 按同一判据（程序家族）派生 —— 与「产品线不改变端点、region 才改变端点」同向。
 pub fn function_for(variant: TraeVariant) -> &'static str {
-    match variant {
-        TraeVariant::TraeWork | TraeVariant::Global => TRAE_FUNCTION_SOLO_WORK,
-        TraeVariant::Trae
-        | TraeVariant::GlobalTraeCode
-        | TraeVariant::TraeMerged
-        | TraeVariant::GlobalTraeMerged => TRAE_FUNCTION_CHAT_V3,
-    }
+    variant.function()
 }
 
 /// Trae 程序位 → 通用 [`Region`]（P11 禁用存储按 region 分家，与 WorkBuddy 侧同一把键）。
@@ -252,6 +265,40 @@ pub struct TraeGatewayConfig {
     /// 「Max Mode 万一加价 / 拖慢，先按默认窗口用」的场景。与原型里的开关同义。
     #[serde(alias = "maxMode")]
     pub max_mode: bool,
+    /// **条目预算注入**（issue #154 A02，灰度开关，默认 `false`）。
+    ///
+    /// 打开后：请求体 `max_tokens` / `prompt_max_tokens` 取自客户端清单里
+    /// **本程序位分组下该模型**的条目（实测 chat_v3 deepseek = `64000 / 936000`，
+    /// solo_work_lite = `32000 / 168000`）；条目缺失 / 开关关闭时**回落 168000**
+    /// （历史真机验证过的唯一值）。
+    ///
+    /// 为什么默认关：条目值尚未真机验证（历史真机只验证过 168000，1M 曾被 4001 拒）。
+    ///
+    /// ## 开启顺序（两步，别一次全开）
+    ///
+    /// 1. **先只开本字段**：`api_gateway.json` 写 `"budget_inject": true` 后重启网关，
+    ///    用**低频请求**做探针（看是否 200 / 是否出现 `prompt_cache_pool_record`）；
+    ///    此时 `max_mode_wire` 仍为 `false`，出问题的只能是「按条目发预算」这一半。
+    /// 2. `__max` / `user_message_context` 真机验证通过后，再单独打开
+    ///    [`TraeGatewayConfig::max_mode_wire`]。
+    ///
+    /// 未开启时管理面 `status.warnings` 会显式说明「A02 未启用、cache 0 可能仍在」
+    /// （见 [`capability_warnings`]）—— 默认关但不静默。
+    #[serde(alias = "budgetInject")]
+    pub budget_inject: bool,
+    /// **Max Mode 请求侧改写**（issue #154 A02，独立灰度开关，默认 `false`）。
+    ///
+    /// 打开后，对「目录里 `max > dev` 且 Max Mode 生效」的模型：`model_name` 用
+    /// `…__max`，并补 `user_message_context.model_info.prompt_max_tokens`
+    /// （= 条目声明窗口 − 回复预算）。
+    ///
+    /// 与 `max_mode` 是**两层**开关：`max_mode` 决定「这个概念是否生效」，
+    /// 本字段决定「是否按插件契约改写请求体」。不恢复 `<id>-max` 清单影子条目。
+    ///
+    /// 开启前提：`budget_inject` 探针通过（见该字段的「开启顺序」）。两者同时打开会让
+    /// 「预算值不对」与「Max 形态不对」无法归因。
+    #[serde(alias = "maxModeWire")]
+    pub max_mode_wire: bool,
     /// **账号故障时自动切换**（issue #129，默认 `false`）：流中途的账号级失败不再
     /// 被「补终止标记」伪装成成功，而是先发**可重试**错误帧（含 `HTTP <status>`），
     /// 并给失败账号写冷却、解绑粘性 —— 客户端整步重跑时必然落到另一个号。
@@ -259,6 +306,53 @@ pub struct TraeGatewayConfig {
     /// 与 WorkBuddy 网关的 `GatewayConfig::auto_failover` 同名同义，便于三处对齐。
     #[serde(alias = "autoFailover")]
     pub auto_failover: bool,
+    /// **会话过期是否对外报 401**（issue #154 D5，默认 `false`）。
+    ///
+    /// 默认关闭时维持现状：`1001` / `20101` 仍报 **429 + `relogin_required: true`**，
+    /// 客户端按「可重试 + 需重登」处理即可。打开后改为 401 `authentication_error`，
+    /// 语义更准，但会改变既有客户端的错误分支 —— 所以**只作为开关提供**，
+    /// 由使用方确认自己的客户端能识别 401 后再开。
+    #[serde(alias = "auth401")]
+    pub auth_401: bool,
+    /// **套餐级模型判定**（issue #154 D7，默认 `false`）。
+    ///
+    /// 打开后：流内 `1005` **且**错误里带 `extra.plan`（或文案命中套餐关键词）时，
+    /// 判定为「该模型不在本账号套餐内」→ 对外 **403 `permission_error`**，
+    /// 并对「账号 + 模型」写 **6 小时**冷却（账号本身继续可用）。
+    ///
+    /// 默认关闭时维持现状：一律按 [`TraeErrKind::PlanLimit`] 处理（429 + 账号级 12h）。
+    /// 为什么默认关：`extra.plan` 的字段名/取值尚未在真机上收齐样本，
+    /// 贸然切 403 可能把「真的额度耗尽」误判成「模型不在套餐」。
+    #[serde(alias = "planLimitModelScope")]
+    pub plan_limit_model_scope: bool,
+    /// **按套餐过滤模型清单**（issue #154 D9，默认 `false`）。
+    ///
+    /// 打开后：`/v1/models` 只声明「当前可用账号的套餐里包含」的模型。
+    /// 默认关闭 —— 套餐归属数据尚未真机验证，过滤早了会把可用模型藏起来。
+    /// 本字段目前只落盘、参与状态展示，**不改清单输出**（待证据齐备再接线）。
+    #[serde(alias = "planFilter")]
+    pub plan_filter: bool,
+    /// **商业结算回读探针**（issue #154 A03，kill switch，默认 `false`）。
+    ///
+    /// 打开后：流式请求结束后**后台**（不阻塞 SSE、不阻塞落日志）向
+    /// [`TraeGatewayConfig::session_usage_base_url`] 指向的
+    /// `/api/v1/commercial/get_session_usage` 发一次 2s 超时的补读，按会话基线取
+    /// `cache_read_token` / `cache_creation_token` 增量；失败 / 超时 / 无基线时
+    /// **保持 unknown**，绝不补 0。
+    ///
+    /// 为什么默认关且 host 可配：审计 §A03 确认本仓从未接入该端点，参考插件的
+    /// 商业结算 host 也未公开（国际版可能永远没有）。因此这里只提供**可插拔探针**：
+    /// 不写死任何 host，`session_usage_base_url` 为空时即使开关为 true 也不发请求。
+    /// 真机验证出可用 host 与请求/响应形状后，再打开开关。
+    #[serde(alias = "sessionUsageReadback")]
+    pub session_usage_readback: bool,
+    /// 结算回读探针的**可插拔基址**（不含路径；默认空串 = 不发请求）。
+    ///
+    /// 例如 `https://api.trae.cn`；探针固定追加
+    /// `/api/v1/commercial/get_session_usage`。**不写死默认 host**：该端点的可用
+    /// 主机尚未在本仓真机验证（见 [`TraeGatewayConfig::session_usage_readback`]）。
+    #[serde(alias = "sessionUsageBaseUrl")]
+    pub session_usage_base_url: String,
 }
 
 /// 进程内 Trae 网关当前的 Max Mode 开关（给**命令面**等拿不到 `TraeGatewayState` 的地方用）。
@@ -282,7 +376,15 @@ impl Default for TraeGatewayConfig {
             sticky_ttl_ms: 30 * 60 * 1000,
             capture_enabled: false,
             max_mode: true,
+            budget_inject: false,
+            max_mode_wire: false,
             auto_failover: false,
+            auth_401: false,
+            plan_limit_model_scope: false,
+            plan_filter: false,
+            // A03 结算回读：kill switch 默认关，且不内置任何 host。
+            session_usage_readback: false,
+            session_usage_base_url: String::new(),
         }
     }
 }
@@ -354,6 +456,20 @@ pub fn body_limit_bytes(max_body_mb: usize) -> usize {
 // 运行状态
 // ---------------------------------------------------------------------------
 
+/// 单个会话的**商业结算累计基线**（issue #154 A03 结算回读）。
+///
+/// 参考插件的 `get_session_usage` 按会话返回**累计**缓存量，一轮报的是相对上次读取的
+/// 增量。网关在内存里按会话键保存上一次成功读取的累计值；首轮只播种基线、不产出增量
+/// （无法确认返回里是否只含本轮 prompt/reply），累计值回退（会话重置 / 换号）时重新播种。
+/// 基线**只在成功读取后更新**：超时 / 非 2xx / 解析失败一律保留旧基线，下一轮重试。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionUsageBaseline {
+    /// 上次成功读取的累计缓存读 token（`extra_info.cache_read_token`）。
+    pub cache_read: u64,
+    /// 上次成功读取的累计缓存写 token（`cache_creation_token` 等候选键）。
+    pub cache_creation: u64,
+}
+
 /// 可 `Arc` 共享的 Trae 网关状态。
 #[derive(Clone)]
 pub struct TraeGatewayState {
@@ -405,6 +521,11 @@ pub struct TraeGatewayState {
     /// 真实 Trae 需要有效 JWT，而鉴权、换号、SSE 转换这三块逻辑恰恰最需要端到端验证。
     /// 生产代码从不改写它，因此对外行为与写死常量完全一致。
     pub upstream: String,
+    /// A03 结算回读的**按会话累计基线**（键 = 会话稳定标识，见 `routes::spawn_*`）。
+    ///
+    /// 仅在 `session_usage_readback=true` 且配置了 base_url 时被后台任务读写；
+    /// 默认关闭时它永远为空，不产生任何出站请求。
+    pub session_usage_baselines: Arc<Mutex<HashMap<String, SessionUsageBaseline>>>,
 }
 
 impl TraeGatewayState {
@@ -439,6 +560,7 @@ impl TraeGatewayState {
             http: build_http_client(),
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
             upstream: TRAE_AGENT_HOST.to_string(),
+            session_usage_baselines: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -456,6 +578,27 @@ impl TraeGatewayState {
             .try_read()
             .map(|config| config.max_mode)
             .unwrap_or(true)
+    }
+
+    /// 条目预算注入是否开启（**同步**，供出站改写使用）。
+    ///
+    /// 与 [`TraeGatewayState::max_mode_now`] 相反，这里拿不到读锁时按**关闭**处理：
+    /// 预算是灰度能力，宁可退回已验证的 168000，也不要在锁竞争时发未验证的值。
+    pub fn budget_inject_now(&self) -> bool {
+        self.config
+            .try_read()
+            .map(|config| config.budget_inject)
+            .unwrap_or(false)
+    }
+
+    /// Max 请求侧改写（`__max` + `user_message_context`）是否开启（**同步**）。
+    ///
+    /// 拿不到读锁时按**关闭**处理（未验证的上游形态，宁可退回 `__dev`）。
+    pub fn max_mode_wire_now(&self) -> bool {
+        self.config
+            .try_read()
+            .map(|config| config.max_mode_wire)
+            .unwrap_or(false)
     }
 
     /// 查询会话粘性绑定（已过期视为无绑定）。
@@ -514,8 +657,21 @@ impl TraeGatewayState {
         prompt_tokens: u64,
         completion_tokens: u64,
         // ★ issue #154：命中上游前缀缓存的输入 token（`prompt_tokens` 的子集；
-        //   `None` = 上游没报，`Some(0)` = 上游明确报 0）。进日志后账本按账号 / 模型 / 密钥分桶。
+        //   `None` = 上游没报，`Some(0)` = 不可能（0 已按 D8 降级成 None，见 `CacheState`）。
+        //   进日志后账本按账号 / 模型 / 密钥分桶。
         cached_tokens: Option<u64>,
+        // 缓存观测三态（`unknown` / `miss` / `hit`，见 `sse::CacheState`）。
+        // 与 `cached_tokens` 分开：`null` 只说明「没有数值」，三态说明「为什么没有」。
+        cache_state: &'static str,
+        // ★ B05：上游 `credit`/`credits`/`extra_credits` 里报的本次消耗积分
+        //   （`None` = 上游没报）。只透传原值，不做任何折算。
+        credit: Option<f64>,
+        // ★ A03：本次请求写入前缀缓存的输入 token（`None` = 上游没报 / 0 被降级为未知）。
+        //   进日志键 `cacheCreationTokens`，账本 v4 据此累计 `cache_creation`。
+        cache_creation: Option<u64>,
+        // ★ A03：本次缓存观测是否为「未知」（无 cache 字段 / 0 占位 / 结算失败）。
+        //   进日志键 `cacheUnknown`；账本 v4 据此统计未观测请求数与观测分母。
+        cache_unknown: bool,
         error: Option<String>,
         variant: TraeVariant,
         // ★ issue #76：调用方的 Key id（`None` = 无 Key 的调用 / 老条目）。
@@ -537,6 +693,11 @@ impl TraeGatewayState {
             "promptTokens": prompt_tokens,
             "completionTokens": completion_tokens,
             "cachedTokens": cached_tokens,
+            "cacheState": cache_state,
+            "credit": credit,
+            // ★ A03：缓存写入量 + 未知标记（账本 v4 读取；老日志缺键按未观测处理）。
+            "cacheCreationTokens": cache_creation,
+            "cacheUnknown": cache_unknown,
             "stream": stream,
             "error": error,
             // 归属产品线：Token 统计页据此出「变体范围条」（筛选维度）。
@@ -621,6 +782,11 @@ pub struct TraeGatewayStatusView {
     pub last_error: Option<String>,
     /// API Key 的脱敏展示（`sk-trae-abcd…`）。
     pub api_key_prefix: String,
+    /// 能力灰度未启用 / 未验证时的**可读告警**（见 [`capability_warnings`]）。
+    ///
+    /// 为什么要有这个字段：`budget_inject` / `max_mode_wire` 默认关（未真机验证），
+    /// 但「默认关」不能等于「静默失效」—— 管理面必须能看出「A02 没开、cache 0 可能还在」。
+    pub warnings: Vec<String>,
     /// 账号池摘要。
     /// 池五态计数（形状与 WorkBuddy 侧 `GatewayStatusView::pools` 同源）。
     pub pool: PoolSummary,
@@ -641,8 +807,73 @@ impl TraeGatewayStatusView {
             total_requests: 0,
             last_error: None,
             api_key_prefix: String::new(),
+            warnings: Vec::new(),
             pool: PoolSummary::default(),
         }
+    }
+}
+
+/// 能力灰度未启用 / 未验证时的可读告警（管理面 `status.warnings`）。
+///
+/// ## 为什么必须有（决策：默认关但不静默）
+///
+/// `budget_inject` / `max_mode_wire` 默认 `false`，线上行为与改造前逐字一致 ——
+/// 这是刻意的灰度。但「默认关」不能变成「没人知道它没开」：
+/// - `budget_inject=false` ⇒ 请求仍按历史 `168000` 发，上游 prompt cache 仍可能报 0，
+///   A03 只是把那些 0 判成「未知」而不是命中 ⇒ 页面上的命中率会长期缺数据；
+/// - `max_mode_wire=false` ⇒ 仍发 `__dev` + `is_max_mode`，不切 `__max`、不注入
+///   `user_message_context`（issue #154 A02 的另一半）。
+///
+/// 因此对**受影响的产品线**（合并版 `TraeMerged` 家族）逐条输出「没开什么、为什么、
+/// 开启顺序」。探针顺序写进文案：先低频只开 `budget_inject`，`__max` 真机验证后再开
+/// `max_mode_wire` —— 两次都用未验证值会让「哪一半出问题」无法归因。
+pub fn capability_warnings(config: &TraeGatewayConfig, variant: TraeVariant) -> Vec<String> {
+    let merged = matches!(
+        variant,
+        TraeVariant::TraeMerged | TraeVariant::GlobalTraeMerged
+    );
+    if !merged {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    if !config.budget_inject {
+        warnings.push(
+            "A02 条目预算未启用（api_gateway.json 的 budget_inject=false）：请求仍按历史 168000 \
+             发送，上游 prompt cache 仍可能报 0 命中（A03 只会记成「未知」，不会当成未命中）。\
+             开启顺序：先用低频请求**只**打开 budget_inject 做探针；max_mode_wire 等 __max \
+             真机验证后再单独打开。"
+                .to_string(),
+        );
+    } else if !config.max_mode_wire {
+        warnings.push(
+            "A02 预算已启用、Max 请求侧改写未启用（max_mode_wire=false）：仍发 __dev + \
+             is_max_mode，不切 __max、不注入 user_message_context。__max 真机验证通过后再\
+             单独打开 max_mode_wire。"
+                .to_string(),
+        );
+    }
+    warnings
+}
+
+/// 每个变体只在**首次**把能力告警写到 stderr（`status` 会被前端轮询，不能每次都刷）。
+fn warn_capability_gaps_once(variant: TraeVariant, warnings: &[String]) {
+    static WARNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<TraeVariant>>> =
+        std::sync::OnceLock::new();
+    if warnings.is_empty() {
+        return;
+    }
+    let seen = WARNED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let Ok(mut seen) = seen.lock() else {
+        return;
+    };
+    if !seen.insert(variant) {
+        return;
+    }
+    for warning in warnings {
+        eprintln!(
+            "[trae-gateway] 能力告警（variant={}）：{warning}",
+            variant.as_str()
+        );
     }
 }
 
@@ -704,6 +935,9 @@ pub async fn status_view(
     view.running = running;
     view.addr = addr;
     view.version = version.to_string();
+    // ★ 默认关不等于静默失效：受影响产品线在这里显式说明「A02 没开 / cache 0 可能还在」。
+    view.warnings = capability_warnings(&config, variant);
+    warn_capability_gaps_once(variant, &view.warnings);
     view.total_requests = state.total_requests.load(Ordering::Relaxed);
     view.last_error = state.last_error.read().await.clone();
     // 最近一把未吊销 Key 的前缀（缺省空串；明文不可复原，故只给前缀）。
@@ -937,7 +1171,16 @@ mod tests {
             "sticky_ttl_ms",
             "capture_enabled",
             "max_mode",
+            "budget_inject",
+            "max_mode_wire",
             "auto_failover",
+            // issue #154 D5 / D7 / D9：三个默认关闭的对外语义开关。
+            "auth_401",
+            "plan_limit_model_scope",
+            "plan_filter",
+            // issue #154 A03：结算回读探针（kill switch 默认关 + 可插拔 host）。
+            "session_usage_readback",
+            "session_usage_base_url",
         ]
         .into_iter()
         .collect();
@@ -972,6 +1215,15 @@ mod tests {
         // 会话粘性默认 30 分钟，与 WorkBuddy 网关保持一致（同一管理面不该有两种默认）。
         assert_eq!(config.sticky_ttl_ms, 30 * 60 * 1000);
         assert!(config.preferred_uid.is_empty(), "默认不指定账号");
+        // ★ A03：结算回读探针默认关，且不内置 host（不写死上游）。
+        assert!(
+            !config.session_usage_readback,
+            "结算回读 kill switch 默认关闭"
+        );
+        assert!(
+            config.session_usage_base_url.is_empty(),
+            "默认不内置结算 host，由使用方显式配置"
+        );
     }
 
     #[test]
@@ -1060,6 +1312,7 @@ mod tests {
             "total_requests",
             "last_error",
             "api_key_prefix",
+            "warnings",
             "pool",
         ]
         .into_iter()
@@ -1068,5 +1321,56 @@ mod tests {
         // 不得出现 camelCase 键。
         assert!(!value.as_object().unwrap().contains_key("baseUrl"));
         assert!(!value.as_object().unwrap().contains_key("apiKey"));
+    }
+
+    /// ★★ 护栏（决策：默认关但不静默）：两个灰度开关关着时，合并版产品线必须
+    /// 拿到**可读告警**（含「A02 未启用」与开启顺序），而不是悄悄按旧值跑。
+    #[test]
+    fn capability_warnings_surface_disabled_a02_for_merged_variants() {
+        let default = TraeGatewayConfig::default();
+        let warnings = capability_warnings(&default, TraeVariant::TraeMerged);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("budget_inject=false"),
+            "{}",
+            warnings[0]
+        );
+        assert!(warnings[0].contains("168000"), "{}", warnings[0]);
+        assert!(
+            warnings[0].contains("低频"),
+            "必须写明探针顺序：{}",
+            warnings[0]
+        );
+        assert!(
+            warnings[0].contains("max_mode_wire"),
+            "必须提示下一半开关：{}",
+            warnings[0]
+        );
+
+        // 非合并产品线不读 chat_v3 条目预算，不该打扰。
+        assert!(capability_warnings(&default, TraeVariant::TraeWork).is_empty());
+        assert!(capability_warnings(&default, TraeVariant::Trae).is_empty());
+
+        // 只开预算：提示 Max 请求侧还没开（`__max` 未验证）。
+        let budget_only = TraeGatewayConfig {
+            budget_inject: true,
+            ..Default::default()
+        };
+        let warnings = capability_warnings(&budget_only, TraeVariant::TraeMerged);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("max_mode_wire=false"),
+            "{}",
+            warnings[0]
+        );
+        assert!(warnings[0].contains("__max"), "{}", warnings[0]);
+
+        // 全开：没有可说的话（不再产生噪声）。
+        let full = TraeGatewayConfig {
+            budget_inject: true,
+            max_mode_wire: true,
+            ..Default::default()
+        };
+        assert!(capability_warnings(&full, TraeVariant::TraeMerged).is_empty());
     }
 }

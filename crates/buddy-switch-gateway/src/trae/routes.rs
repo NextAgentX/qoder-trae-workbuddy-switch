@@ -21,7 +21,7 @@
 //! 流内失败也写回冷却，是为了让**下一轮**请求自动避开这个账号——否则每次都要先撞墙。
 
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, RawQuery, Request, State};
@@ -42,10 +42,15 @@ use crate::sticky;
 
 use super::capture::Capture;
 use super::payload;
-use super::pool::{classify_http, classify_solo, PickedTraeAccount, TraeErrKind, TraePool};
+use super::pool::{
+    classify_http, classify_solo_with_plan, PickedTraeAccount, TraeErrKind, TraePool,
+};
 use super::sse::{self, TokenUsage};
+
+/// issue #154 D7：模型不在套餐内时，只罚该账号的这个模型 6 小时。
+const PLAN_MODEL_COOLDOWN_SECS: i64 = 6 * 3600;
 use super::{
-    now_secs, TraeGatewayState, TRAE_APP_ID, TRAE_IDE_VERSION, TRAE_IDE_VERSION_CODE,
+    ide_version, ide_version_code, now_secs, SessionUsageBaseline, TraeGatewayState, TRAE_APP_ID,
     TRAE_LLM_CHAT_PATH,
 };
 
@@ -1086,8 +1091,11 @@ async fn stream_chat(
             Some(AttemptResult::Failed { failure, .. }) => {
                 let terminal = matches!(failure.status, 401 | 402 | 403 | 429)
                     || failure.code == "upstream_unreachable"
-                    // ★ 调用方请求体非法（4027 工具 schema）：换号重发同一个请求体必然复现。
-                    || failure.code == TraeErrKind::BadRequest.as_str();
+                    // ★ 调用方请求体非法（4027 工具 schema / 11148 工具历史）/
+                    //   模型不在套餐（403）：换号重发同一个请求必然复现。
+                    || failure.code == TraeErrKind::BadRequest.as_str()
+                    || failure.code == TraeErrKind::ToolHistory.as_str()
+                    || failure.code == TraeErrKind::PlanLimitModel.as_str();
                 last = Some(failure);
                 if terminal {
                     break;
@@ -1103,8 +1111,15 @@ async fn stream_chat(
                 let task_state = state.clone();
                 let task_model = model.to_string();
                 let task_chat_id = chat_id.to_string();
+                // issue #154 D5 / D7：对外错误策略 —— 在 spawn 前取一次快照。
+                let policy = {
+                    let config = state.config.read().await;
+                    super::pool::ClientPolicy::of(&config)
+                };
                 // ★ issue #76：Key 要进 `tokio::spawn`（'static）⇒ 先 clone 一份。
                 let task_key = key.cloned();
+                // ★ A03：会话键同样要进 spawn（'static），供后台结算回读按会话建基线。
+                let task_session_key = sticky_key.map(str::to_string);
                 tokio::spawn(async move {
                     let _risk_permit = risk_permit;
                     let outcome = sse::stream_convert(
@@ -1113,6 +1128,7 @@ async fn stream_chat(
                         &task_chat_id,
                         &task_model,
                         capture.as_ref(),
+                        policy,
                     )
                     .await;
                     settle(
@@ -1127,6 +1143,7 @@ async fn stream_chat(
                         variant,
                         task_key.as_ref().map(|actor| actor.key_id.as_str()),
                         task_key.as_ref().map(|actor| actor.scope),
+                        task_session_key.as_deref(),
                     )
                     .await;
                     /* ★ issue #76：按密钥 token 记账 —— 挂在**流结束**这个同一时点
@@ -1263,16 +1280,23 @@ async fn aggregate_payload(
                     variant,
                     key.map(|actor| actor.key_id.as_str()),
                     key.map(|actor| actor.scope),
+                    sticky_key,
                 )
                 .await;
                 return Ok(payload);
             }
-            (_, Some((code, message))) => {
+            (_, Some(failure)) => {
                 // 流内错误：冷却该账号 → 换下一个账号整轮重来（响应头还没发）。
-                let failure = record_stream_error(state, &account, code, &message, variant).await;
-                // ★ 例外：`BadRequest`（4027 工具 schema 非法）换号也救不回来 ——
-                //   请求体在整轮里是同一个，继续换号只会把每个账号都试一遍。
-                let terminal = failure.code == TraeErrKind::BadRequest.as_str();
+                let failure = record_stream_error(state, &account, &failure, model, variant).await;
+                // ★ 例外：`BadRequest`（4027 工具 schema 非法）/ `ToolHistory`（11148）/
+                //   `PlanLimitModel`（模型不在套餐）换号都救不回来 —— 请求体与模型在
+                //   整轮里是同一个，继续换号只会把每个账号都试一遍。
+                let terminal = [
+                    TraeErrKind::BadRequest.as_str(),
+                    TraeErrKind::ToolHistory.as_str(),
+                    TraeErrKind::PlanLimitModel.as_str(),
+                ]
+                .contains(&failure.code.as_str());
                 last = Some(failure);
                 if terminal {
                     break;
@@ -1280,9 +1304,12 @@ async fn aggregate_payload(
             }
             _ => {
                 // 既没有 payload 也没有错误：上游给了个空流。按 5xx 处理并换号。
-                last = Some(
-                    record_stream_error(state, &account, 0, "上游返回空事件流", variant).await,
-                );
+                let empty = sse::SoloFailure {
+                    code: 0,
+                    message: "上游返回空事件流".to_string(),
+                    plan: None,
+                };
+                last = Some(record_stream_error(state, &account, &empty, model, variant).await);
             }
         }
     }
@@ -1502,6 +1529,8 @@ async fn attempt_once(
     // 先读粘性（**不持 pools 锁**）：两把锁不嵌套 —— 既不延长池的持锁时间，
     // 也避免日后有人以相反顺序取锁造成死锁。
     let sticky_uid = state.sticky_uid(sticky_key).await;
+    // issue #154 D7：模型级冷却要按**本次请求的模型**判定。
+    let request_model = payload::requested_model(body, default_model);
 
     let picked = {
         let mut pools = state.pools.lock().await;
@@ -1526,7 +1555,7 @@ async fn attempt_once(
         // 两者都不可用时 `pick_with_preference` 会自行回落到自动择优，绝不拒绝服务。
         let preferred = resolve_preference(preferred_uid, sticky_uid.as_deref());
         // 白名单：由调用方展开后传入（分组展开只在 `scope_groups` 非空时读一次文件）。
-        pool.pick(now_secs(), tried, preferred, allowed)
+        pool.pick_for_model(now_secs(), tried, preferred, allowed, &request_model)
     }?;
     tried.insert(picked.uid.clone());
 
@@ -1672,14 +1701,32 @@ pub(crate) async fn chat_once_for_account(
     body: &[u8],
     capture: Option<&Capture>,
 ) -> Result<reqwest::Response, (u16, String)> {
-    let converted = payload::prepare_llm_chat_body(
+    // ★ issue #154 A02：按「本程序位分组下该模型」的条目取预算（灰度开关）。
+    //   读 `state.vscdb` 是同步 IO，必须扔到 blocking 线程池；读不到就是 None，
+    //   改写侧会显式回落到 168000（不会把「没读到」当成「没有预算」）。
+    let budget_enabled = state.budget_inject_now();
+    let budget = if budget_enabled {
+        let requested = payload::requested_model(body, default_model);
+        tokio::task::spawn_blocking(move || payload::entry_budget_for(variant, &requested))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let converted = payload::prepare_llm_chat_body_with_options(
         body,
         variant,
         default_model,
         &account.uid,
         &account.device_id,
         &account.machine_id,
-        state.max_mode_now(),
+        payload::PrepareOptions {
+            max_mode: state.max_mode_now(),
+            budget_inject: budget_enabled,
+            max_mode_wire: state.max_mode_wire_now(),
+        },
+        budget.as_ref(),
     );
     // 抓取（诊断旁路）：此时改写已完成、尚未发出 —— 请求对就在这一刻落盘。
     if let Some(capture) = capture {
@@ -1717,9 +1764,9 @@ async fn send_llm_chat(
         .header("x-ide-token", &account.jwt)
         .header("x-app-id", TRAE_APP_ID)
         .header("x-app-version", "default")
-        .header("x-app-version-code", TRAE_IDE_VERSION_CODE)
-        .header("x-ide-version", TRAE_IDE_VERSION)
-        .header("x-ide-version-code", TRAE_IDE_VERSION_CODE)
+        .header("x-app-version-code", ide_version_code())
+        .header("x-ide-version", ide_version())
+        .header("x-ide-version-code", ide_version_code())
         .header("x-ide-version-type", "stable")
         .header("x-device-type", "windows")
         .header("x-device-brand", "CREFG-XX")
@@ -1733,7 +1780,7 @@ async fn send_llm_chat(
         .header("x-lscbd-aid", "787976")
         .header("x-lscbd-platform", "windows")
         .header("x-ss-dp", "787976")
-        .header("app-version", TRAE_IDE_VERSION)
+        .header("app-version", ide_version())
         .header("x-custom-trace-id", &trace_id[..16])
         .header(
             "x-flow-traceparent",
@@ -1772,7 +1819,7 @@ async fn settle(
     model: &str,
     stream: bool,
     started: Instant,
-    error: Option<(i64, String)>,
+    error: Option<sse::SoloFailure>,
     usage: TokenUsage,
     endpoint: &'static str,
     variant: TraeVariant,
@@ -1780,20 +1827,38 @@ async fn settle(
     key_id: Option<&str>,
     // ★ 归属台账（统一网关转发来的请求带的是网关的 Key）。
     key_scope: Option<&'static str>,
+    // ★ A03：会话稳定标识（粘性键），供结算回读探针按会话维护基线；None = 无会话，跳过。
+    session_key: Option<&str>,
 ) {
     let latency_ms = started.elapsed().as_millis() as i64;
+    let policy = super::pool::ClientPolicy::of(&*state.config.read().await);
 
-    let message = error.as_ref().map(|(code, detail)| {
+    let message = error.as_ref().map(|failure| {
         format!(
-            "账号「{}」流内错误（code={code}）：{}",
+            "账号「{}」流内错误（code={}）：{}",
             account.name,
-            preview(detail, 200)
+            failure.code,
+            preview(&failure.message, 200)
         )
     });
 
-    if let Some((code, detail)) = &error {
-        let kind = classify_solo(*code, detail);
-        if kind != TraeErrKind::None {
+    if let Some(failure) = &error {
+        let kind = classify_solo_with_plan(
+            failure.code,
+            &failure.message,
+            failure.plan.as_deref(),
+            policy.plan_model_scope,
+        );
+        if kind == TraeErrKind::PlanLimitModel {
+            // issue #154 D7：只罚「这个账号 + 这个模型」，账号本身继续可用。
+            state
+                .pools
+                .lock()
+                .await
+                .entry(variant)
+                .or_insert_with(|| TraePool::for_variant(variant))
+                .limit_model(&account.uid, model, now_secs() + PLAN_MODEL_COOLDOWN_SECS);
+        } else if kind != TraeErrKind::None {
             let reason = message.clone().unwrap_or_default();
             state
                 .pools
@@ -1819,8 +1884,19 @@ async fn settle(
     Qoder 侧早就是按错误帧回填 429/502 的，这里对齐它。 */
     let status = error
         .as_ref()
-        .map(|(code, detail)| super::pool::outward_status(*code, detail))
+        .map(|failure| {
+            // 与流内错误帧同源：类别 → 状态码，`code == 0` 认不出时按 502。
+            super::pool::outward_status_plan(
+                failure.code,
+                &failure.message,
+                failure.plan.as_deref(),
+                policy,
+            )
+        })
         .unwrap_or(200);
+    // ★ A03：读命中未知且本轮也没有缓存写入量 ⇒ 整笔缓存观测为 unknown（不是 miss）。
+    let cache_unknown =
+        usage.cache_state() == sse::CacheState::Unknown && usage.cache_creation.is_none();
     state
         .record_request(
             endpoint,
@@ -1832,29 +1908,53 @@ async fn settle(
             usage.prompt,
             usage.completion,
             usage.cached,
+            usage.cache_state().as_str(),
+            usage.credit,
+            usage.cache_creation,
+            cache_unknown,
             message,
             variant,
             key_id,
             key_scope,
         )
         .await;
+
+    // ★ A03：结算回读探针（默认关）。后台 spawn、不 await：流式收尾与日志落盘都不被
+    // 2s 超时拖住；失败只保留 unknown 与旧基线，绝不补 0。
+    spawn_session_usage_readback(state, account, session_key);
 }
 
 /// 流内错误 → 写回冷却 + 构造可重试的失败。
 async fn record_stream_error(
     state: &TraeGatewayState,
     account: &PickedTraeAccount,
-    code: i64,
-    detail: &str,
+    failure: &sse::SoloFailure,
+    model: &str,
     variant: TraeVariant,
 ) -> UpstreamFailure {
-    let kind = classify_solo(code, detail);
+    let code = failure.code;
+    let policy = super::pool::ClientPolicy::of(&*state.config.read().await);
+    let kind = classify_solo_with_plan(
+        code,
+        &failure.message,
+        failure.plan.as_deref(),
+        policy.plan_model_scope,
+    );
     let message = format!(
         "账号「{}」流内错误（code={code}）：{}",
         account.name,
-        preview(detail, 200)
+        preview(&failure.message, 200)
     );
-    if kind != TraeErrKind::None {
+    if kind == TraeErrKind::PlanLimitModel {
+        // issue #154 D7：模型级 6h，不冷却账号。
+        state
+            .pools
+            .lock()
+            .await
+            .entry(variant)
+            .or_insert_with(|| TraePool::for_variant(variant))
+            .limit_model(&account.uid, model, now_secs() + PLAN_MODEL_COOLDOWN_SECS);
+    } else if kind != TraeErrKind::None {
         state
             .pools
             .lock()
@@ -1868,7 +1968,7 @@ async fn record_stream_error(
     //   `BadRequest`（4027 工具 schema 非法）是**调用方**的错，必须报 400 且不可重试；
     //   恒写 502 会让客户端把它当「上游抖动」继续重试同一个坏请求体。
     UpstreamFailure {
-        status: super::pool::outward_status(code, detail),
+        status: super::pool::status_of_kind(kind, code, policy),
         code: kind.as_str().to_string(),
         message,
     }
@@ -1897,12 +1997,231 @@ async fn settle_failure(
             0,
             0,
             None,
+            // 失败请求没有可信用量 ⇒ 缓存「未观测」，不是 miss。
+            "unknown",
+            None,
+            // A03：失败请求无缓存写入量，显式标 unknown。
+            None,
+            true,
             Some(failure.message.clone()),
             variant,
             key_id,
             key_scope,
         )
         .await;
+}
+
+// ---------------------------------------------------------------------------
+// A03 商业结算回读探针（可插拔、默认关、后台、2s 超时、按会话基线取增量）
+// ---------------------------------------------------------------------------
+
+/// 参考插件商业结算端点的**路径**（host 不写死，由配置 `session_usage_base_url` 提供）。
+const SESSION_USAGE_PATH: &str = "/api/v1/commercial/get_session_usage";
+/// 结算回读硬超时：流式结束后后台补读，最多等 2s，绝不阻塞 SSE 收尾与落日志。
+const SESSION_USAGE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 一次结算读取的累计缓存量（解析自 `extra_info`，字段名按审计 §A03）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SessionUsageSample {
+    cache_read: u64,
+    cache_creation: u64,
+}
+
+/// 相对会话基线的增量结果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SessionUsageDelta {
+    /// 本轮缓存读增量；`None` = 首轮播种 / 累计回退重置，**不可当作 0**。
+    cache_read: Option<u64>,
+    /// 本轮缓存写增量；同上。
+    cache_creation: Option<u64>,
+    /// 本次是否只是播种基线（首轮或累计回退重置）。
+    seeded: bool,
+}
+
+/// 拼接探针 URL：base 为空 → `None`；去掉尾部 `/` 后追加固定路径。**不写死 host**。
+fn session_usage_endpoint(base_url: &str) -> Option<String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    Some(format!("{base}{SESSION_USAGE_PATH}"))
+}
+
+/// 从结算响应 JSON 解析累计缓存量。
+///
+/// 审计 §A03：参考插件读 `extra_info.cache_read_token`；写量候选
+/// `extra_info.cache_creation_token` / `cache_creation_input_tokens`，顶层也容忍同名键。
+/// 两个量都缺失 ⇒ `None`（响应形状不对 / 尚未结算），调用方保持 unknown，不补 0。
+fn parse_session_usage_sample(value: &Value) -> Option<SessionUsageSample> {
+    let extra = value.get("extra_info").unwrap_or(value);
+    let read = [
+        "cache_read_token",
+        "cache_read_input_tokens",
+        "cached_tokens",
+    ]
+    .iter()
+    .find_map(|key| extra.get(*key).and_then(Value::as_u64));
+    let creation = [
+        "cache_creation_token",
+        "cache_creation_input_tokens",
+        "cache_creation_tokens",
+    ]
+    .iter()
+    .find_map(|key| extra.get(*key).and_then(Value::as_u64));
+    if read.is_none() && creation.is_none() {
+        return None;
+    }
+    Some(SessionUsageSample {
+        cache_read: read.unwrap_or(0),
+        cache_creation: creation.unwrap_or(0),
+    })
+}
+
+/// 把已收到的 HTTP 响应（状态码 + 原始响应体）映射成结算样本。
+///
+/// **纯函数、不触网**：HTTP 传输（发送 / 2s 超时 / 读 body）留在 [`fetch_session_usage`]，
+/// 状态码与响应体的判定全部收敛到这里，单测用合成状态码与 JSON 文本覆盖，
+/// 不依赖 loopback 端口（本机 mock server + reqwest 在 Windows 上易因代理 / RST 抖动）。
+///
+/// - 非 2xx：直接报 HTTP 状态（优先于 body 解析，非 JSON 错误体也能给出状态）；
+/// - 2xx 但 body 不是合法 JSON：报解析失败；
+/// - 2xx 且 JSON 合法但缺 cache 字段：报「缺少 cache 字段」（调用方保持 unknown，不补 0）。
+fn session_usage_from_response(
+    status: StatusCode,
+    body: &str,
+) -> Result<SessionUsageSample, String> {
+    if !status.is_success() {
+        return Err(format!("结算回读 HTTP {status}"));
+    }
+    let value: Value =
+        serde_json::from_str(body).map_err(|error| format!("结算回读响应解析失败：{error}"))?;
+    parse_session_usage_sample(&value).ok_or_else(|| "结算回读响应缺少 cache 字段".to_string())
+}
+
+/// 按会话基线取增量（纯函数，单测覆盖）。
+///
+/// - 无基线（首轮）：只播种，返回 `seeded=true`、增量 `None` —— 无法确认返回里是否只含
+///   本轮 prompt/reply，绝不把累计值直接当本轮值（审计 §A03「首轮无基线」边界）；
+/// - 累计单调不减：逐字段饱和相减；
+/// - 累计回退（会话重置 / 换号 / 上游清零）：重新播种，增量 `None`，避免下溢成巨值。
+fn session_usage_delta(
+    baseline: Option<&SessionUsageBaseline>,
+    sample: &SessionUsageSample,
+) -> SessionUsageDelta {
+    let Some(prev) = baseline else {
+        return SessionUsageDelta {
+            cache_read: None,
+            cache_creation: None,
+            seeded: true,
+        };
+    };
+    if sample.cache_read < prev.cache_read || sample.cache_creation < prev.cache_creation {
+        return SessionUsageDelta {
+            cache_read: None,
+            cache_creation: None,
+            seeded: true,
+        };
+    }
+    SessionUsageDelta {
+        cache_read: Some(sample.cache_read.saturating_sub(prev.cache_read)),
+        cache_creation: Some(sample.cache_creation.saturating_sub(prev.cache_creation)),
+        seeded: false,
+    }
+}
+
+/// 发一次结算补读（2s 超时）。超时 / 非 2xx / 解析失败都返回 `Err`，调用方保持 unknown。
+async fn fetch_session_usage(
+    http: &reqwest::Client,
+    url: &str,
+    jwt: &str,
+    session_id: &str,
+) -> Result<SessionUsageSample, String> {
+    let send = http
+        .post(url)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-ide-token", jwt)
+        .header("x-app-id", TRAE_APP_ID)
+        .json(&json!({ "session_id": session_id }))
+        .send();
+    let response = tokio::time::timeout(SESSION_USAGE_TIMEOUT, send)
+        .await
+        .map_err(|_| "结算回读超时（2s）".to_string())?
+        .map_err(|error| format!("结算回读请求失败：{error}"))?;
+    let status = response.status();
+    // 先读成文本再交给纯函数：非 2xx 错误体未必是 JSON，纯函数按状态码优先报错。
+    let body = response
+        .text()
+        .await
+        .map_err(|error| format!("结算回读响应读取失败：{error}"))?;
+    session_usage_from_response(status, &body)
+}
+
+/// 流式结束后的**后台**结算补读：本函数同步 spawn、**不 await**，不阻塞 SSE 收尾与落日志。
+///
+/// 触发条件全部满足才 spawn：开关开、base_url 非空、有会话键、账号有 jwt。
+/// 任何失败只 eprintln 诊断并保留旧基线（下一轮重试），**不写 0、不改已落日志**。
+fn spawn_session_usage_readback(
+    state: &TraeGatewayState,
+    account: &PickedTraeAccount,
+    session_key: Option<&str>,
+) {
+    let (enabled, base_url) = state
+        .config
+        .try_read()
+        .map(|config| {
+            (
+                config.session_usage_readback,
+                config.session_usage_base_url.clone(),
+            )
+        })
+        .unwrap_or((false, String::new()));
+    if !enabled {
+        return;
+    }
+    let Some(url) = session_usage_endpoint(&base_url) else {
+        return;
+    };
+    let Some(session_id) = session_key.map(str::trim).filter(|value| !value.is_empty()) else {
+        return;
+    };
+    if account.jwt.trim().is_empty() {
+        return;
+    }
+
+    let state = state.clone();
+    let jwt = account.jwt.clone();
+    let session_id = session_id.to_string();
+    tokio::spawn(async move {
+        match fetch_session_usage(&state.http, &url, &jwt, &session_id).await {
+            Ok(sample) => {
+                let mut baselines = state.session_usage_baselines.lock().await;
+                let previous = baselines.get(&session_id).copied();
+                let delta = session_usage_delta(previous.as_ref(), &sample);
+                // 成功读取后才更新基线（首轮播种 / 增量都落本次累计值）。
+                baselines.insert(
+                    session_id.clone(),
+                    SessionUsageBaseline {
+                        cache_read: sample.cache_read,
+                        cache_creation: sample.cache_creation,
+                    },
+                );
+                if !delta.seeded {
+                    if let (Some(read), Some(creation)) = (delta.cache_read, delta.cache_creation) {
+                        if read > 0 || creation > 0 {
+                            eprintln!(
+                                "[trae-gateway] A03 结算增量 session={session_id} read={read} \
+                                 creation={creation}"
+                            );
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                // 失败保持 unknown：不更新基线、不补 0，下一轮用旧基线重试。
+                eprintln!("[trae-gateway] A03 结算回读失败（session={session_id}）：{error}");
+            }
+        }
+    });
 }
 
 /// 池里挑不出账号时的失败：带上**逐账号原因**，且**文案必须点名用户当前所在的区域**。
@@ -2764,5 +3083,146 @@ mod tests {
                 Err((status, detail)) => println!("[FAIL] {name:34} HTTP {status} | {detail}"),
             }
         }
+    }
+
+    // ---- A03 商业结算回读探针（可插拔 / 默认关 / 2s 超时 / 基线增量 / 失败 unknown）----
+
+    #[test]
+    fn session_usage_endpoint_appends_path_without_hardcoded_host() {
+        assert_eq!(
+            session_usage_endpoint("https://api.trae.cn/"),
+            Some("https://api.trae.cn/api/v1/commercial/get_session_usage".to_string())
+        );
+        assert_eq!(session_usage_endpoint("   "), None);
+        assert_eq!(session_usage_endpoint(""), None);
+        // 不写死 host：base 完全由配置给（本机 mock / 未来真机 host 都走同一拼接）。
+        assert_eq!(
+            session_usage_endpoint("http://127.0.0.1:57894"),
+            Some("http://127.0.0.1:57894/api/v1/commercial/get_session_usage".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_session_usage_sample_reads_extra_info_and_aliases() {
+        let sample = parse_session_usage_sample(&json!({
+            "extra_info": {"cache_read_token": 1200, "cache_creation_token": 320}
+        }))
+        .expect("extra_info 形状");
+        assert_eq!(sample.cache_read, 1200);
+        assert_eq!(sample.cache_creation, 320);
+
+        let alias = parse_session_usage_sample(&json!({
+            "cache_read_input_tokens": 10,
+            "cache_creation_input_tokens": 4
+        }))
+        .expect("顶层别名");
+        assert_eq!(alias.cache_read, 10);
+        assert_eq!(alias.cache_creation, 4);
+
+        // 两个字段都缺 ⇒ None（响应未结算 / 形状不对），调用方保持 unknown，不补 0。
+        assert_eq!(parse_session_usage_sample(&json!({"extra_info": {}})), None);
+        assert_eq!(parse_session_usage_sample(&json!({})), None);
+    }
+
+    #[test]
+    fn session_usage_delta_seeds_first_round_and_takes_increment() {
+        let sample = SessionUsageSample {
+            cache_read: 1000,
+            cache_creation: 100,
+        };
+        // 首轮无基线：只播种，增量 None（无法确认返回只含本轮，绝不把累计值当本轮值）。
+        let first = session_usage_delta(None, &sample);
+        assert!(first.seeded);
+        assert_eq!(first.cache_read, None);
+        assert_eq!(first.cache_creation, None);
+
+        // 第二轮累计增长 ⇒ 逐字段增量。
+        let baseline = SessionUsageBaseline {
+            cache_read: 1000,
+            cache_creation: 100,
+        };
+        let second = session_usage_delta(
+            Some(&baseline),
+            &SessionUsageSample {
+                cache_read: 1400,
+                cache_creation: 160,
+            },
+        );
+        assert!(!second.seeded);
+        assert_eq!(second.cache_read, Some(400));
+        assert_eq!(second.cache_creation, Some(60));
+
+        // 累计不变 ⇒ 0 增量（已观测，不是 unknown）。
+        let unchanged = session_usage_delta(Some(&baseline), &sample);
+        assert_eq!(unchanged.cache_read, Some(0));
+        assert_eq!(unchanged.cache_creation, Some(0));
+    }
+
+    #[test]
+    fn session_usage_delta_reseeds_when_cumulative_decreases() {
+        let baseline = SessionUsageBaseline {
+            cache_read: 5000,
+            cache_creation: 500,
+        };
+        // 累计回退（会话重置 / 换号 / 上游清零）⇒ 重新播种，绝不饱和相减成巨值。
+        let reset = session_usage_delta(
+            Some(&baseline),
+            &SessionUsageSample {
+                cache_read: 100,
+                cache_creation: 10,
+            },
+        );
+        assert!(reset.seeded);
+        assert_eq!(reset.cache_read, None);
+        assert_eq!(reset.cache_creation, None);
+    }
+
+    #[test]
+    fn session_usage_timeout_is_two_seconds() {
+        assert_eq!(SESSION_USAGE_TIMEOUT, Duration::from_secs(2));
+    }
+
+    // 注：HTTP 传输（发送 / 2s 超时 / 读 body）是薄封装，超时阈值由
+    // `session_usage_timeout_is_two_seconds` 钉死；响应判定全部走纯函数
+    // `session_usage_from_response`，不再用 loopback mock server（Windows 上
+    // reqwest 经系统代理 / 连接 RST 会让端口用例稳定抖动）。
+
+    #[test]
+    fn session_usage_from_response_parses_2xx_body() {
+        let sample = session_usage_from_response(
+            StatusCode::OK,
+            r#"{"extra_info":{"cache_read_token":777,"cache_creation_token":88}}"#,
+        )
+        .expect("200 + 合法 cache 字段必须解析成功");
+        assert_eq!(sample.cache_read, 777);
+        assert_eq!(sample.cache_creation, 88);
+
+        // 顶层别名也认（不依赖 extra_info 包裹）。
+        let alias = session_usage_from_response(
+            StatusCode::OK,
+            r#"{"cache_read_input_tokens":10,"cache_creation_input_tokens":4}"#,
+        )
+        .unwrap();
+        assert_eq!(alias.cache_read, 10);
+        assert_eq!(alias.cache_creation, 4);
+    }
+
+    #[test]
+    fn session_usage_from_response_rejects_non_2xx_before_body() {
+        // 非 2xx 优先报状态码：即使 body 是非法 JSON 也不走到解析错误。
+        let error = session_usage_from_response(StatusCode::TOO_MANY_REQUESTS, "not-json")
+            .expect_err("429 必须失败");
+        assert!(error.contains("HTTP 429"), "{error}");
+    }
+
+    #[test]
+    fn session_usage_from_response_rejects_bad_json_and_missing_fields() {
+        let bad_json = session_usage_from_response(StatusCode::OK, "not-json")
+            .expect_err("非法 JSON 必须失败");
+        assert!(bad_json.contains("解析失败"), "{bad_json}");
+
+        let missing = session_usage_from_response(StatusCode::OK, r#"{"extra_info":{}}"#)
+            .expect_err("缺 cache 字段必须失败（保持 unknown，不补 0）");
+        assert!(missing.contains("缺少 cache 字段"), "{missing}");
     }
 }

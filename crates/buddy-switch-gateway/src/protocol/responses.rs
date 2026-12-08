@@ -1178,14 +1178,11 @@ pub(crate) fn build_responses_usage(
     }
 
     let mut input_details = serde_json::Map::new();
-    // Responses 的 `input_tokens_details.cached_tokens` 是严格整数：对象出现时
-    // 该字段不能为 `null`。上游“未观测”与“明确 0”的区分只保留在账本层；
-    // 对外 wire 必须用 0 兜底，否则 Codex 会在 `response.completed` 解析时报
-    // `invalid type: null, expected i64` 并丢弃整条已完成响应。
-    input_details.insert(
-        "cached_tokens".to_string(),
-        json!(cached_tokens.unwrap_or(0)),
-    );
+    // B05：上游「未观测」缓存时**不写** `cached_tokens`（保持 unknown），
+    // 不补 0 —— 补 0 等于把「不知道」伪装成「没命中」。
+    if let Some(cached) = cached_tokens {
+        input_details.insert("cached_tokens".to_string(), json!(cached));
+    }
 
     let mut output_details = serde_json::Map::new();
     output_details.insert(
@@ -3003,9 +3000,9 @@ mod tests {
         assert_eq!(usage["output_tokens_details"]["reasoning_tokens"], 80);
     }
 
-    /// 验证 Responses 出口不会泄漏账本层的「未观测」空值。
+    /// B05：未知缓存**不补 0**（键省略），明确 0 保持 0。
     #[test]
-    fn build_responses_usage_uses_zero_for_missing_cache_on_wire() {
+    fn build_responses_usage_omits_unknown_cache_on_wire() {
         let absent = build_responses_usage(
             Some(&json!({
                 "prompt_tokens": 200,
@@ -3018,9 +3015,11 @@ mod tests {
             200,
             2,
         );
-        assert_eq!(
-            absent["input_tokens_details"]["cached_tokens"], 0,
-            "strict Responses clients require an integer even when cache state was not observed"
+        assert!(
+            absent["input_tokens_details"]
+                .get("cached_tokens")
+                .is_none(),
+            "unknown cache state must stay unknown, not 0"
         );
 
         let measured_zero = build_responses_usage(
@@ -3080,10 +3079,13 @@ mod tests {
     /// 回归：上游把未观测缓存写成 `null` 时，`response.completed.usage` 仍须满足
     /// Codex 的严格整数反序列化，否则整条已完成响应会被客户端丢弃。
     #[tokio::test]
-    async fn stream_completed_usage_is_strict_integer_compatible_when_cache_missing() {
+    /// B05：未知缓存时 `cached_tokens` 键**省略**，响应仍可被严格客户端解析。
+    ///
+    /// 注意：真实 Codex 是否容忍该键缺失**尚未验证**（见 R3 报告未验证项）。
+    async fn stream_completed_usage_omits_unknown_cache_details() {
         #[derive(serde::Deserialize)]
         struct StrictInputDetails {
-            cached_tokens: i64,
+            cached_tokens: Option<i64>,
             #[serde(default)]
             cache_write_tokens: i64,
         }
@@ -3123,7 +3125,10 @@ mod tests {
         assert_eq!(parsed.output_tokens, 71);
         assert_eq!(parsed.total_tokens, 86);
         let input_details = parsed.input_tokens_details.unwrap();
-        assert_eq!(input_details.cached_tokens, 0);
+        assert!(
+            input_details.cached_tokens.is_none(),
+            "未知缓存不得补 0（B05）"
+        );
         assert_eq!(input_details.cache_write_tokens, 0);
         let output_details = parsed.output_tokens_details.unwrap();
         assert_eq!(output_details.reasoning_tokens, 0);

@@ -129,21 +129,90 @@ pub fn map_effort(requested: &str, declared: &[String]) -> Option<String> {
         .map(|(_, effort)| effort.clone())
 }
 
-/// 该模型在客户端清单里声明的档位（第一个非空声明的分组为准）。
+/// 条目级映射：在 [`map_effort`] 的强度序回退之前，优先采用该模型**自己声明的默认档**。
 ///
-/// 为什么取「第一个非空」而不是合并全部分组：同一模型会在多个 function 分组里出现，
-/// 而档位是**按 (function, 模型) 下发**的 —— 合并会把别的程序位的档位混进来，
-/// 变成「看得见、用不了」（与 `servable_entries` 的处理同源）。
-pub fn declared_efforts(variant: TraeVariant, model: &str) -> Vec<String> {
-    let list = read_client_model_list(variant);
-    for group in &list.groups {
-        for entry in &group.models {
-            if entry.name == model && !entry.efforts.is_empty() {
-                return entry.efforts.clone();
+/// 背景（issue #154 C02）：OpenAI 客户端常发 `medium`，而本机实测 Trae 词表只有
+/// `light / high / extra_high`（没有 `medium`），且大量 `["light","high"]` 模型的
+/// `default_level` 是 `high`。纯强度序「取不高于请求档的最高档」会把 `medium` 一律降到
+/// `light`，与该条目自身的默认档相悖（审计原话「medium 按条目声明，不要一律降 light」）。
+///
+/// 规则：
+/// 1. 精确命中声明（大小写不敏感）⇒ 返回声明写法；
+/// 2. 请求档为 `medium`、且条目声明了落在 options 内的 `default_effort` ⇒ 用该默认档
+///    （**按条目声明**，不同模型可得到不同结果）；
+/// 3. 其余情况（含 medium 但条目无可用默认档）走 [`map_effort`] 强度序回退，
+///    `low/high/xhigh/max` 的既有行为不变。
+pub fn map_effort_for_entry(
+    requested: &str,
+    declared: &[String],
+    default_effort: Option<&str>,
+) -> Option<String> {
+    let requested_trimmed = requested.trim();
+    if requested_trimmed.is_empty() || declared.is_empty() {
+        return None;
+    }
+    if let Some(exact) = declared
+        .iter()
+        .find(|effort| effort.eq_ignore_ascii_case(requested_trimmed))
+    {
+        return Some(exact.clone());
+    }
+    if requested_trimmed.eq_ignore_ascii_case("medium") {
+        if let Some(default_effort) = default_effort
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if let Some(declared_default) = declared
+                .iter()
+                .find(|effort| effort.eq_ignore_ascii_case(default_effort))
+            {
+                return Some(declared_default.clone());
             }
         }
     }
-    Vec::new()
+    map_effort(requested_trimmed, declared)
+}
+
+/// 该模型在客户端清单里声明的档位与默认档（优先取当前 function 分组的条目）。
+///
+/// 为什么取「第一个非空」而不是合并全部分组：同一模型会在多个 function 分组里出现，
+/// 而档位是**按 (function, 模型) 下发**的 —— 合并会把别的程序位的档位混进来，
+/// 变成「看得见、用不了」（与 `payload::servable_entries` 的处理同源）。
+///
+/// 第一遍优先匹配 [`TraeVariant::function`] 对应的程序位分组（与 `/v1/models` 出口同源，
+/// 做到「按条目」取本程序位的声明）；该分组没有非空声明时，第二遍跨分组兜底，
+/// 保留改造前「第一个非空分组」的行为。
+pub fn declared_effort_entry(
+    variant: TraeVariant,
+    model: &str,
+) -> Option<(Vec<String>, Option<String>)> {
+    let list = read_client_model_list(variant);
+    let primary_function = variant.function();
+    for group in &list.groups {
+        if group.function != primary_function {
+            continue;
+        }
+        for entry in &group.models {
+            if entry.name == model && !entry.efforts.is_empty() {
+                return Some((entry.efforts.clone(), entry.default_effort.clone()));
+            }
+        }
+    }
+    for group in &list.groups {
+        for entry in &group.models {
+            if entry.name == model && !entry.efforts.is_empty() {
+                return Some((entry.efforts.clone(), entry.default_effort.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// 该模型在客户端清单里声明的档位（[`declared_effort_entry`] 的档位部分）。
+pub fn declared_efforts(variant: TraeVariant, model: &str) -> Vec<String> {
+    declared_effort_entry(variant, model)
+        .map(|(efforts, _)| efforts)
+        .unwrap_or_default()
 }
 
 /// 按开关把档位注入请求体（**只加不减**）。
@@ -161,21 +230,34 @@ pub fn inject_effort_level(
     if !injection_enabled() {
         return None;
     }
-    let declared = declared_efforts(variant, model);
-    inject_effort_level_with(object, &declared, true)
+    // 按条目取本程序位声明的档位与默认档（issue #154 C02：medium 按条目默认档映射）。
+    let (declared, default_effort) = declared_effort_entry(variant, model)?;
+    inject_effort_level_with_entry(object, &declared, default_effort.as_deref(), true)
 }
 
 /// [`inject_effort_level`] 的纯函数内核（`enabled` 显式传入 ⇒ 可单测）。
+///
+/// 不带条目默认档，`medium` 走纯强度序回退（保留改造前行为，供既有单测钉死）。
 pub fn inject_effort_level_with(
     object: &mut Map<String, Value>,
     declared: &[String],
+    enabled: bool,
+) -> Option<String> {
+    inject_effort_level_with_entry(object, declared, None, enabled)
+}
+
+/// 带条目默认档的注入内核：`default_effort` 参与 [`map_effort_for_entry`] 的 medium 映射。
+pub fn inject_effort_level_with_entry(
+    object: &mut Map<String, Value>,
+    declared: &[String],
+    default_effort: Option<&str>,
     enabled: bool,
 ) -> Option<String> {
     if !enabled {
         return None;
     }
     let requested = object.get("reasoning_effort").and_then(Value::as_str)?;
-    let chosen = map_effort(requested, declared)?;
+    let chosen = map_effort_for_entry(requested, declared, default_effort)?;
 
     let slot = object
         .entry("model_info")
@@ -198,10 +280,15 @@ pub fn inject_effort_level_with(
 ///   `ThinkingSupport` 同义，**未下发 ≠ 不支持**）；
 /// - `reasoning_effort`：`{ "options": [...], "default": "high" }`，声明为空时**整个键省略**
 ///   （不写 `[]`，那会被客户端读成「支持 0 个档位」）。
+///
+/// `advertise_efforts` 与注入开关同源（issue #154 C02）：**关闭时不写 `reasoning_effort`
+/// 档位对象**，避免「`/v1/models` 看得见档位、请求却不注入」的半开状态。`thinking` 是
+/// 能力声明而非档位，仍照常写出（纯加法，OpenAI 客户端忽略未知键）。
 pub fn annotate_model_entry(
     entry: &mut Value,
     model: &str,
     list: &buddy_switch_core::modules::trae::model_list::ClientModelList,
+    advertise_efforts: bool,
 ) {
     let mut found: Option<(&Vec<String>, Option<&String>, &str)> = None;
     for group in &list.groups {
@@ -236,7 +323,8 @@ pub fn annotate_model_entry(
         return;
     };
     object.insert("thinking".to_string(), Value::String(thinking.to_string()));
-    if !efforts.is_empty() {
+    // 开关关闭时不宣传档位（C02）：`reasoning_effort` 整个键省略，`thinking` 保留。
+    if advertise_efforts && !efforts.is_empty() {
         let mut spec = Map::new();
         spec.insert(
             "options".to_string(),
@@ -331,6 +419,7 @@ mod tests {
             context_window: None,
             context_window_max: None,
             prompt_max_tokens: None,
+            max_tokens: None,
             credits_rate: None,
             discount_rate: None,
             discount_before_rate: None,
@@ -347,6 +436,15 @@ mod tests {
             } else {
                 ThinkingSupport::Supported
             },
+            // issue #154 C04：证据字段，测试构造默认「上游未下发」。
+            config_source: None,
+            // issue #154 B01/B02：core ClientModel 新增字段，测试夹具统一给默认值。
+            context_window_tokens: None,
+            status: None,
+            usage: None,
+            is_custom_model: false,
+            provider: None,
+            display_contact_config: None,
         }
     }
 
@@ -378,7 +476,7 @@ mod tests {
             Some("high"),
         )]);
         let mut entry = serde_json::json!({ "id": "glm-5.3" });
-        annotate_model_entry(&mut entry, "glm-5.3", &list);
+        annotate_model_entry(&mut entry, "glm-5.3", &list, true);
         assert_eq!(entry["thinking"], "supported");
         assert_eq!(
             entry["reasoning_effort"]["options"],
@@ -392,12 +490,90 @@ mod tests {
     fn annotate_omits_options_when_nothing_declared() {
         let list = list_of(vec![client_model("seed-evolving", &[], None)]);
         let mut entry = serde_json::json!({ "id": "seed-evolving" });
-        annotate_model_entry(&mut entry, "seed-evolving", &list);
+        annotate_model_entry(&mut entry, "seed-evolving", &list, true);
         assert_eq!(
             entry["thinking"], "unknown",
             "未下发必须是 unknown，不是 unsupported"
         );
         assert!(entry.get("reasoning_effort").is_none());
+    }
+
+    /// ★ issue #154 C02：注入开关关闭时 `/v1/models` **不输出档位字段**，
+    /// 但 `thinking` 能力声明保留（纯加法）。
+    #[test]
+    fn annotate_without_advertise_omits_reasoning_effort_but_keeps_thinking() {
+        let list = list_of(vec![client_model(
+            "glm-5.3",
+            &["light", "high"],
+            Some("high"),
+        )]);
+        let mut entry = serde_json::json!({ "id": "glm-5.3" });
+        annotate_model_entry(&mut entry, "glm-5.3", &list, false);
+        assert_eq!(entry["thinking"], "supported", "能力声明仍可保留");
+        assert!(
+            entry.get("reasoning_effort").is_none(),
+            "开关关闭时不得宣传 reasoning_effort 档位（避免看得见、配了不生效）"
+        );
+    }
+
+    /// ★ issue #154 C02：声明里精确有 `medium` 时原样保留（大小写以声明为准）。
+    #[test]
+    fn medium_exact_declared_preserved() {
+        let options = declared(&["light", "medium", "high"]);
+        assert_eq!(
+            map_effort_for_entry("medium", &options, Some("high")),
+            Some("medium".into())
+        );
+        assert_eq!(
+            map_effort_for_entry("MEDIUM", &options, Some("high")),
+            Some("medium".into())
+        );
+    }
+
+    /// ★ issue #154 C02：请求 `medium` 但声明无 medium 时，优先用**该条目自己的默认档**，
+    /// 不再一律降到 `light`（本机 `["light","high"]` 模型默认多为 `high`）。
+    #[test]
+    fn medium_without_declaration_uses_entry_default() {
+        let options = declared(&["light", "high"]);
+        assert_eq!(
+            map_effort_for_entry("medium", &options, Some("high")),
+            Some("high".into()),
+            "条目默认 high ⇒ medium 映射到 high，而不是 rank 最近邻的 light"
+        );
+        // 默认档不在 options 内（脏数据）⇒ 不采用，回退强度序。
+        assert_eq!(
+            map_effort_for_entry("medium", &options, Some("extra_high")),
+            Some("light".into()),
+            "默认档未在声明列表里 ⇒ 回退 rank 最近邻（light）"
+        );
+        // 条目没有默认档 ⇒ 回退纯强度序（保留改造前行为）。
+        assert_eq!(
+            map_effort_for_entry("medium", &options, None),
+            Some("light".into())
+        );
+    }
+
+    /// 注入内核带上条目默认档时，`medium` 走条目默认映射并写入 `model_info`。
+    #[test]
+    fn injection_with_entry_default_maps_medium_to_default() {
+        let options = declared(&["light", "high"]);
+        let mut object: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "model": "glm-5.3",
+            "reasoning_effort": "medium"
+        }))
+        .unwrap();
+        let chosen = inject_effort_level_with_entry(&mut object, &options, Some("high"), true);
+        assert_eq!(chosen.as_deref(), Some("high"));
+        assert_eq!(object["model_info"]["reasoning_effort_level"], "high");
+
+        // enabled=false 时即使带默认档也一个字节不改。
+        let mut off: Map<String, Value> =
+            serde_json::from_value(serde_json::json!({ "reasoning_effort": "medium" })).unwrap();
+        assert_eq!(
+            inject_effort_level_with_entry(&mut off, &options, Some("high"), false),
+            None
+        );
+        assert!(off.get("model_info").is_none());
     }
 
     /// 注入：只加 `model_info.reasoning_effort_level`，顶层字段与已有子键都不动。

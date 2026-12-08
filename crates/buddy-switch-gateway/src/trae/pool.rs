@@ -83,6 +83,23 @@ pub enum TraeErrKind {
     /// 本档处置：对外 400 `invalid_request_error`（**不可重试**，契约见
     /// `docs/specs/ACCOUNT-FAILOVER.md` §2），并且**不写冷却** —— 账号本身没有错。
     BadRequest,
+    /// 会话过期（`1001` / `20101`，issue #154 D5）。
+    ///
+    /// 对外**默认仍是 429**（与其它「这个号不行了」同口径，见 issue #129），
+    /// 但会带 `relogin_required` 标记，让用户知道该重新登录而不是等冷却。
+    /// 只有 `api_gateway.json` 显式打开 `auth_401` 时才对外改报 401 —— 401 在客户端
+    /// 是**终态**（`AUTH`，渲染成「API 密钥无效」），对 `TraeMerged` 的多号池是错误语义。
+    AuthExpired,
+    /// 工具历史非法（`11148`，issue #154 D6）。
+    ///
+    /// 上游报「tool result / tool_call 对不上」—— 这类请求换号重发必然复现，
+    /// 所以对外 400 `tool_history_invalid`（不可重试）、**不冷却账号**。
+    ToolHistory,
+    /// 模型不在当前套餐内（`1005` + `extra.plan`，issue #154 D7）。
+    ///
+    /// 开关 `plan_limit_model_scope` 打开后才可达：对外 403，**账号不冷却**，
+    /// 只把该账号的**这个模型**罚 6 小时（模型级冷却，见 `model_cooldowns`）。
+    PlanLimitModel,
     /// 业务错误码。
     Business,
 }
@@ -102,7 +119,75 @@ pub enum TraeErrKind {
 /// 因此这里把内部类别**收敛**成三种对外形状（口径与 WorkBuddy 侧
 /// [`crate::failover::client_error`] 一致，两处不许分家）。
 pub fn client_error_of(code: i64, message: &str) -> crate::failover::ClientError {
-    client_error_of_kind(classify_solo(code, message))
+    client_error_of_with(code, message, false)
+}
+
+/// 带**对外策略**的版本（issue #154 D5）：`auth_401 = true` 时把会话过期改报 401。
+///
+/// 默认 `false`（见 [`client_error_of`]）—— 401 在客户端是终态，多号池应保持 429 可重试。
+pub fn client_error_of_with(
+    code: i64,
+    message: &str,
+    auth_401: bool,
+) -> crate::failover::ClientError {
+    client_error_of_kind(classify_solo(code, message), auth_401)
+}
+
+/// 对外错误策略（issue #154 D5 / D7）。
+///
+/// 两个开关都来自 `api_gateway.json`，**默认全关**；在入口处取一次快照，
+/// 让「HTTP 状态码」「流内错误帧」「请求日志」三处用同一份策略 —— 否则同一个失败
+/// 会出现「响应 403、日志记 429」这类自相矛盾。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientPolicy {
+    /// 会话过期是否对外报 401（默认 `false` ⇒ 维持 429 + `relogin_required`）。
+    pub auth_401: bool,
+    /// 是否按 `extra.plan` 把 `1005` 判成「模型不在套餐」（默认 `false`）。
+    pub plan_model_scope: bool,
+}
+
+impl ClientPolicy {
+    /// 从网关配置取快照。
+    pub fn of(config: &super::TraeGatewayConfig) -> Self {
+        Self {
+            auth_401: config.auth_401,
+            plan_model_scope: config.plan_limit_model_scope,
+        }
+    }
+}
+
+/// 带**完整策略**的对外错误（`plan` 是上游 `extra.plan` 的原始证据）。
+pub fn client_error_of_plan(
+    code: i64,
+    message: &str,
+    plan: Option<&str>,
+    policy: ClientPolicy,
+) -> crate::failover::ClientError {
+    let kind = classify_solo_with_plan(code, message, plan, policy.plan_model_scope);
+    client_error_of_kind(kind, policy.auth_401)
+}
+
+/// 带**完整策略**的对外状态码（口径同 [`outward_status`]：`code == 0` 且认不出 ⇒ 502）。
+pub fn outward_status_plan(
+    code: i64,
+    message: &str,
+    plan: Option<&str>,
+    policy: ClientPolicy,
+) -> u16 {
+    status_of_kind(
+        classify_solo_with_plan(code, message, plan, policy.plan_model_scope),
+        code,
+        policy,
+    )
+}
+
+/// 已经分好类时的状态码换算（流式收尾用：类别只算一次）。
+pub fn status_of_kind(kind: TraeErrKind, code: i64, policy: ClientPolicy) -> u16 {
+    if kind == TraeErrKind::None && code == 0 {
+        // 上游没给任何可用信号（典型是空事件流）⇒ 链路故障，让客户端可重试。
+        return 502;
+    }
+    client_error_of_kind(kind, policy.auth_401).status
 }
 
 /// [`TraeErrKind`] → **对外**错误形状（[`client_error_of`] 的分类后半段）。
@@ -110,26 +195,49 @@ pub fn client_error_of(code: i64, message: &str) -> crate::failover::ClientError
 /// 单独抽出来，是为了让**已经分好类**的调用方（流式收尾、请求日志）不必
 /// 再拿 `(code, message)` 重算一遍 —— 重算时如果丢了 `message`，结果就会和
 /// 真正发给客户端的那条不一致。
-fn client_error_of_kind(kind: TraeErrKind) -> crate::failover::ClientError {
+fn client_error_of_kind(kind: TraeErrKind, auth_401: bool) -> crate::failover::ClientError {
+    // ★ 会话过期 + 显式开关：改报 401，并在文案里写明「需重新登录」。
+    if auth_401 && kind == TraeErrKind::AuthExpired {
+        return crate::failover::ClientError {
+            status: 401,
+            kind: "authentication_error",
+            message: "上游拒绝了凭据：HTTP 401（需重新登录 Trae 客户端 relogin_required）"
+                .to_string(),
+        };
+    }
+    // ★ 模型不在套餐内：403 权限域，**不可重试**（换号也没用，要换模型或升级套餐）。
+    if kind == TraeErrKind::PlanLimitModel {
+        return crate::failover::ClientError {
+            status: 403,
+            kind: "permission_error",
+            message: "该模型不在当前账号的套餐内：HTTP 403".to_string(),
+        };
+    }
     let event = match kind {
-        // 额度/限流/会话失效/凭据被拒 ⇒ 统一 429：对客户端都是「这个号不行了，换一个」。
+        // 额度/限流/会话失效/凭据被拒/会话过期 ⇒ 统一 429：
+        // 对客户端都是「这个号不行了，换一个」。
         // ★ `SessionDead` 也走 429 而不是 401 —— 见 issue #129 §5.2 改动 2。
         TraeErrKind::PlanLimit
         | TraeErrKind::SoftRate
         | TraeErrKind::SessionDead
         | TraeErrKind::AuthRejected
+        | TraeErrKind::AuthExpired
         // 未知业务码：换号也可能救（`should_rotate` 对它为真），给可重试更安全。
         | TraeErrKind::Business => UpstreamEvent::SoftRate {
             reset_at_ms: None,
             model_scoped: false,
         },
         TraeErrKind::Server => UpstreamEvent::Server,
-        // ★ `BadRequest` 与 `Client` 同档：**调用方**的请求体有问题，换号救不回来。
-        //   落到 400 `invalid_request_error`（不可重试）才对，绝不能伪装成 429。
+        // ★ `BadRequest` / `ToolHistory` 与 `Client` 同档：**调用方**的请求体有问题，
+        //   换号救不回来。落到 400 `invalid_request_error`（不可重试）才对，
+        //   绝不能伪装成 429。
         TraeErrKind::BadRequest
+        | TraeErrKind::ToolHistory
         | TraeErrKind::NotFound
         | TraeErrKind::Client
         | TraeErrKind::None => UpstreamEvent::Client,
+        // 上面已提前返回。
+        TraeErrKind::PlanLimitModel => UpstreamEvent::Client,
     };
     crate::failover::client_error(&event, "", "")
 }
@@ -145,11 +253,16 @@ fn client_error_of_kind(kind: TraeErrKind) -> crate::failover::ClientError {
 /// `quota` ⇒ `SoftRate`）全部失效，同一个失败在 HTTP 响应与请求日志里会给出两个
 /// 不同状态码（4027 文案 + `code=0` 时响应 400、日志却记 502）。
 pub fn outward_status(code: i64, message: &str) -> u16 {
+    outward_status_with(code, message, false)
+}
+
+/// 带对外策略的版本（issue #154 D5）：`auth_401 = true` 时会话过期报 401。
+pub fn outward_status_with(code: i64, message: &str, auth_401: bool) -> u16 {
     match classify_solo(code, message) {
         // code 0 且文案也认不出类别：上游没给任何可用信号（典型是空事件流），
         // 按链路故障报 502，否则客户端会当成终态不再重试。
         TraeErrKind::None if code == 0 => 502,
-        kind => client_error_of_kind(kind).status,
+        kind => client_error_of_kind(kind, auth_401).status,
     }
 }
 
@@ -166,8 +279,17 @@ impl TraeErrKind {
             TraeErrKind::Server => "Server",
             TraeErrKind::Client => "Client",
             TraeErrKind::BadRequest => "BadRequest",
+            TraeErrKind::AuthExpired => "AuthExpired",
+            // 对外 `error.code` 用的就是这个名字：客户端/前端按它显示「工具历史非法」。
+            TraeErrKind::ToolHistory => "tool_history_invalid",
+            TraeErrKind::PlanLimitModel => "PlanLimitModel",
             TraeErrKind::Business => "BusinessError",
         }
+    }
+
+    /// 是否需要在对外错误里带 `relogin_required` 标记（issue #154 D5）。
+    pub fn relogin_required(self) -> bool {
+        matches!(self, TraeErrKind::AuthExpired)
     }
 
     /// 是否永久禁用该账号（只有会话失效如此）。
@@ -221,6 +343,23 @@ pub fn classify_solo(code: i64, message: &str) -> TraeErrKind {
         return TraeErrKind::SessionDead;
     }
     let lower = message.to_lowercase();
+    // ★ issue #154 D5：会话过期（不是「作废」）—— 浅冷却 + `relogin_required` 标记。
+    //   文案兜底只认明确措辞，避免把 `login rate limit` 之类误判成过期。
+    if code == 1001
+        || code == 20101
+        || lower.contains("token expired")
+        || lower.contains("session expired")
+    {
+        return TraeErrKind::AuthExpired;
+    }
+    // ★ issue #154 D6：工具历史非法（tool call / result 对不上）。换号救不回来。
+    if code == 11148
+        || lower.contains("tool history")
+        || lower.contains("tool_history")
+        || lower.contains("tool result not found")
+    {
+        return TraeErrKind::ToolHistory;
+    }
     if code == 1005 || lower.contains("plan") {
         return TraeErrKind::PlanLimit;
     }
@@ -253,8 +392,228 @@ pub fn classify_solo(code: i64, message: &str) -> TraeErrKind {
         value if (400..500).contains(&value) => TraeErrKind::Client,
         value if (500..600).contains(&value) => TraeErrKind::Server,
         0 => TraeErrKind::None,
+        // 4245（企业 console 不可聊 → consumer 回退）默认仍落此兜底档；开关打开后由
+        // [`enterprise_4245_consumer_fallback`] 在 routes 侧独立接管，见该函数文档。
         _ => TraeErrKind::Business,
     }
+}
+
+/// 带 `extra.plan` 的分类（issue #154 D7）。
+///
+/// 只有「`1005` 类套餐错误 + 上游明确给了 `extra.plan` + 开关打开」才升级为
+/// [`TraeErrKind::PlanLimitModel`]（403 + 模型级 6h）。任一条件缺失都保持原判 ——
+/// 没有 `plan` 证据时，`1005` 仍可能是**整号**额度用尽，只罚模型会漏掉死号。
+pub fn classify_solo_with_plan(
+    code: i64,
+    message: &str,
+    plan: Option<&str>,
+    model_scope: bool,
+) -> TraeErrKind {
+    let kind = classify_solo(code, message);
+    if kind == TraeErrKind::PlanLimit
+        && model_scope
+        && plan.is_some_and(|plan| !plan.trim().is_empty())
+    {
+        return TraeErrKind::PlanLimitModel;
+    }
+    kind
+}
+
+// ===========================================================================
+// B04（docs/history/trae-plugin-audit-2026-12-07.md §B04）：上游业务码 4245
+// 「企业 console 不能聊 → 回退 consumer」的**分类层**。
+//
+// 为什么是独立类别而不是给 [`TraeErrKind`] 加变体
+// ------------------------------------------------
+// 本任务约束「只改 pool.rs」。`TraeErrKind` 在仓库里有多处**穷尽 match、无通配臂**：
+//   - 本文件 `client_error_of_kind` / `as_str` / `cooldown_of`；
+//   - `crates/buddy-switch-gateway/src/model_probe.rs` 的 `probe_state_of_trae`
+//     （约 636–665 行，`match kind { ... }` 无 `_` 臂）。
+// 新增枚举变体会让这些 match 全部编译失败，而改 model_probe.rs 超出本轮范围。
+// 因此这里用**独立类型** [`EnterpriseConsoleFallback`] 承载 4245，不碰 `TraeErrKind`。
+// 日后若决定并入 `TraeErrKind`，必须同步给上述所有穷尽 match（至少 model_probe.rs）补臂。
+//
+// 默认关闭（env 开关）
+// --------------------
+// `BUDDY_SWITCH_TRAE_4245_CONSUMER_FALLBACK` 取 `1/on/true/yes`（trim + ASCII 小写）才开启，
+// 默认 off。**off 时 [`classify_enterprise_4245`] 恒返回 `None`**，routes 侧继续走
+// `classify_solo_with_plan`：4245 不命中任何显式分支，落到 `TraeErrKind::Business`
+// （`cooldown_of(Business) = ("BusinessError", 300)`），与改造前**逐字一致**。
+// 开关只决定「分类器是否识别 4245」；真正的跨池 consumer 重放还要 routes 侧钩子
+// （见 [`EnterpriseConsoleFallback`] 文档），本轮不改 routes.rs。
+//
+// 不猜上游报文
+// ------------
+// 本机没有 4245 的真实响应样本（是否 `code=4245`、message 文案、是否带 model/plan 字段
+// 均未知）。因此识别**只认稳定数字码 `code == 4245`**，`message` 保留入参但显式忽略，
+// 不做文案猜测；也**绝不写死任何企业 host**（回退目标由 routes 侧从现有
+// [`TraeVariant`] / 区域与配置派生）。
+// ===========================================================================
+
+/// 打开 4245 → consumer 回退分类的环境变量（默认关，理由见上方模块注释）。
+pub const ENV_ENTERPRISE_4245_CONSUMER_FALLBACK: &str = "BUDDY_SWITCH_TRAE_4245_CONSUMER_FALLBACK";
+
+/// B04 记录的上游业务码：企业 console 不可聊（真机报文形态待验证，见上方模块注释）。
+pub const ENTERPRISE_CONSOLE_UNAVAILABLE_CODE: i64 = 4245;
+
+/// 4245 归出的**独立错误类别**（不并入 [`TraeErrKind`]，理由见上方模块注释）。
+///
+/// 目前只有一个语义：**该账号/变体走的是企业 console，当前不能聊，应回退到 consumer 池**。
+///
+/// # routes 侧需要的钩子（本轮**不改 routes.rs**，仅在此固化契约）
+///
+/// pool.rs 只提供「可复算的分类 + 冷却契约 + 单测」。要让 consumer 回退真正闭环，
+/// `crates/buddy-switch-gateway/src/trae/routes.rs` 还需要以下钩子（行号以 2026-12-07
+/// 并行 WIP 为准，后续可能移动，按函数名定位）：
+///
+/// 1. **分类点（两处，与 `classify_solo_with_plan` 并列调用）**
+///    - `settle`（流式收尾，约 1816 行；分类在约 1846 行）：在现有
+///      `let kind = classify_solo_with_plan(...)` 之后再调
+///      [`enterprise_4245_consumer_fallback`]。命中 `Some` 时：
+///      - **不要**走 `apply_error(.., TraeErrKind::Business, ..)` 的 300s 账号冷却
+///        （[`enterprise_4245_cooldown_pair`] 给出 0 秒契约）；
+///      - 可把 `UpstreamFailure.code` 标成 [`EnterpriseConsoleFallback::as_str`]
+///        （`UpstreamFailure` 是 routes 私有结构，pool.rs 无法直接构造）。
+///    - `record_stream_error`（流内失败构造 `UpstreamFailure`，约 1928 行；分类约 1937 行）：
+///      同样并列调用；命中时 `status_of_kind` 仍可按原 `kind` 给对外状态，
+///      但 `code` 应带上本类别稳定串，供轮换循环识别。
+///    - `settle_failure`（非流式失败日志，约 1978 行）**仅落日志**，不分类、不冷却，无需改动。
+///
+/// 2. **轮换循环的跨池重放分支（在现有 terminal 判定**之前**）**
+///    - 流式预检循环 `stream_chat`（约 1046 行；`AttemptResult::Failed` 与 terminal
+///      判定在约 1091–1102 行）；
+///    - 非流式循环 `aggregate_payload`（约 1214 行；预检 terminal 约 1249–1257 行，
+///      流内失败 terminal 名单约 1294–1299 行）。
+///    命中本类别时，**不要**像 `BadRequest` / `ToolHistory` / `PlanLimitModel` 那样
+///    `break`，也不要只在同一 `variant` 池内换号；而应：
+///    - 从 `state.pools`（`HashMap<TraeVariant, TraePool>`）中选**另一个 consumer 变体池**
+///      重放同一请求体；目标变体由现有 [`TraeVariant`] / 区域与网关配置派生
+///      （例如企业 console 变体 → 对应 consumer/国际变体），**禁止在 pool.rs/routes.rs
+///      写死企业 host 或域名**；
+///    - 重放前按 consumer 变体改写 `model` / function 名等变体相关字段（沿用现有
+///      payload 适配层，不新增硬编码）；
+///    - 每个请求**最多一次**跨池跳变（带 `consumer_fallback_attempted` 哨兵），
+///      防止企业 ↔ consumer 之间来回跳变形成循环；跳变后仍失败则按普通失败收尾。
+///
+/// 3. **SSE 首字节时序（流式透明重放的硬约束）**
+///    - `stream_chat` 在 `AttemptResult::Ok` 后立即 `tokio::spawn(sse::stream_convert …)`
+///      并把 `rx` 交给 `sse_response`（约 1123–1182 行），首字节发出后无法透明重放；
+///      流中途的 4245 只会在 `settle` 里被事后分类。
+///    - 因此流式 consumer 回退必须在**首事件之前**判定：放在 `attempt_once`
+///      （约 1517 行）/ `chat_once_for_account`（约 1696 行）的出站阶段，或在
+///      `sse::stream_convert`（`crates/buddy-switch-gateway/src/trae/sse.rs`）里缓冲
+///      首个错误帧再决定。后者需要改 `sse.rs`，**超出本轮「只改 pool.rs」范围**，
+///      需另开任务。非流式 `aggregate_payload` 在响应头发出前即可重放，闭环成本最低。
+///
+/// 4. **若日后把本类别并入 [`TraeErrKind`]**：必须同步给 `model_probe.rs` 的
+///    `probe_state_of_trae` 穷尽 match，以及本文件 `client_error_of_kind` / `as_str` /
+///    `cooldown_of` 补臂；在那之前保持独立类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnterpriseConsoleFallback {
+    /// 企业 console 不可聊 → 回退到 consumer 变体池。
+    ConsumerFallback,
+}
+
+impl EnterpriseConsoleFallback {
+    /// 稳定类别串（可进 `UpstreamFailure.code` / 日志 / 前端识别）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EnterpriseConsoleFallback::ConsumerFallback => "enterprise_console_consumer_fallback",
+        }
+    }
+
+    /// 是否需要 routes 侧执行 consumer 跨池回退。
+    pub fn needs_consumer_fallback(self) -> bool {
+        matches!(self, EnterpriseConsoleFallback::ConsumerFallback)
+    }
+}
+
+/// 读取 env 开关（`1/on/true/yes`，trim + ASCII 小写；默认关）。
+///
+/// 布尔解析与 `effort::injection_enabled`（`crates/buddy-switch-gateway/src/trae/effort.rs`）
+/// 同形。
+pub fn enterprise_4245_consumer_fallback_enabled() -> bool {
+    enterprise_4245_enabled_from(
+        std::env::var(ENV_ENTERPRISE_4245_CONSUMER_FALLBACK)
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// 纯函数版开关解析，便于单测：`None` / 空串 / 非真值一律 `false`。
+pub fn enterprise_4245_enabled_from(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+/// 4245 分类核心（纯函数，不读 env）。
+///
+/// - `enabled == false`：恒返回 `None`（默认关，行为与改造前一致）；
+/// - `enabled == true` 且 `code == 4245`：返回 [`EnterpriseConsoleFallback::ConsumerFallback`]；
+/// - 其余 code（含 4244 / 4246 / 0 / 1005 等）一律 `None`。
+///
+/// `message` **保留但显式忽略**：本机无 4245 真机报文样本，不猜文案、不做子串匹配；
+/// 待样本到位后若确有稳定文案特征，再在本函数内以「code 优先 + 文案佐证」的方式扩展。
+pub fn classify_enterprise_4245(
+    code: i64,
+    message: &str,
+    enabled: bool,
+) -> Option<EnterpriseConsoleFallback> {
+    // 显式忽略 message：见函数文档（无样本，不猜上游语义）。
+    let _ = message;
+    if enabled && code == ENTERPRISE_CONSOLE_UNAVAILABLE_CODE {
+        Some(EnterpriseConsoleFallback::ConsumerFallback)
+    } else {
+        None
+    }
+}
+
+/// 读 env 的便捷入口：开关打开且 `code == 4245` 时返回类别，否则 `None`。
+///
+/// routes 侧在 `settle` / `record_stream_error` 与 `classify_solo_with_plan` 并列调用即可；
+/// 分类结果只代表「该走 consumer 回退」，**不直接触发任何冷却或换池动作**（钩子见
+/// [`EnterpriseConsoleFallback`] 文档）。
+pub fn enterprise_4245_consumer_fallback(
+    code: i64,
+    message: &str,
+) -> Option<EnterpriseConsoleFallback> {
+    classify_enterprise_4245(code, message, enterprise_4245_consumer_fallback_enabled())
+}
+
+/// 4245 的冷却契约：**账号级 0 秒、不做模型级冷却**。
+///
+/// 返回 `(落盘类型名, 冷却秒数)`，形状与 [`cooldown_of`] 对齐，便于 routes 侧在需要时
+/// 复用 `apply_error` / `save_cooldown` 通道。
+///
+/// ## 为什么是 0 秒（不做账号级冷却）
+///
+/// 4245 的语义是「**企业 console 这条产品线当前不能聊，应回退 consumer**」，它既不是
+/// 凭据失效（区别于 401 / `12153` 的 [`TraeErrKind::AuthRejected`] /
+/// [`TraeErrKind::SessionDead`]），也不是该账号在所有模型上额度耗尽（区别于 `1005` 的
+/// [`TraeErrKind::PlanLimit`]）。对账号写冷却会：
+/// 1. 误伤该账号在**其他模型 / consumer 变体**上的可用性（企业 console 不可聊 ≠ 账号坏了）；
+/// 2. 冷却本身**无法触发跨池回退**——回退必须由 routes 轮换循环显式跳变到另一个
+///    consumer 变体池（见 [`EnterpriseConsoleFallback`] 文档第 2 点）。
+///
+/// 因此 0 秒。在 `apply_error` → `save_cooldown_with_credential_for` 路径里，0 秒等价于
+/// 「**不新增冷却，并清掉该账号此前残留的同类型记录**」（与 [`TraeErrKind::BadRequest`]、
+/// [`TraeErrKind::ToolHistory`] 同机制，见 [`cooldown_of`]）。**不要**复用
+/// `cooldown_of(TraeErrKind::Business)` 的 300 秒——那会把「企业 console 不可用」误判成
+/// 账号业务错误并冷 5 分钟，且同样不会触发 consumer 回退。
+///
+/// ## 为什么暂不做模型级冷却
+///
+/// 模型级冷却依赖稳定的「账号 + 模型」键：[`TraePool::limit_model`] 对空 `model` 直接
+/// `return`，且只在 `model_cooldowns` 里按模型落盘。但 4245 真机报文（是否带 `model` /
+/// `extra.plan`、是否绑定特定模型）**本机无样本**；在没有证据证明 4245 绑定某个模型前，
+/// 写模型级 6h 冷却属于无证据猜测，可能把该账号在其他模型上的正常服务误罚。
+///
+/// 待真机样本证明「4245 稳定绑定某模型」后，可再评估「**模型级短冷却 + 跨池 consumer
+/// 回退**」的组合；在此之前保持 0 秒、不写模型冷却。
+pub fn enterprise_4245_cooldown_pair() -> (&'static str, i64) {
+    ("EnterpriseConsole", 0)
 }
 
 /// 池中一个账号的可路由视图。
@@ -272,6 +631,12 @@ pub struct TraePoolEntry {
     pub disabled: bool,
     pub cooldown_until: i64,
     pub cooldown_reason: String,
+    /// **模型级**冷却（issue #154 D7）：`model → until(毫秒)`。
+    ///
+    /// 与账号级冷却分开：套餐限的是「这个模型」，整号仍能用别的模型 ——
+    /// 用账号级 6h 会把一个好号白关半天。持久化在冷却文件的 `model_cooldowns` 键
+    /// （见 [`credits::save_model_cooldown_for`]），池每次重建时按 uid 继承。
+    pub model_cooldowns: std::collections::HashMap<String, i64>,
     /// 冷却类别（供共用选号内核判定「硬冷却不兜底」）。
     ///
     /// 由冷却文件的 `type` 映射：`PlanLimit`（套餐额度用尽）⇒ `Hard`，
@@ -476,6 +841,18 @@ impl TraePool {
                     cooldown_reason: cooldown
                         .map(|entry| entry.reason.clone())
                         .unwrap_or_default(),
+                    // 模型级冷却按 uid 从冷却文件继承；**落盘是 Unix 秒**，
+                    // 池内统一用毫秒（见 `model_cool_expiry_ms`）⇒ 这里换算一次。
+                    model_cooldowns: cooldowns
+                        .model_cooldowns
+                        .get(&uid)
+                        .map(|models| {
+                            models
+                                .iter()
+                                .map(|(model, until)| (model.clone(), until.saturating_mul(1000)))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                     cool_kind: cooldown.and_then(|entry| match entry.error_type.as_str() {
                         // 会话失效已由 `disabled` 表达为终态，再标冷却会重复计数。
                         "SessionDead" => None,
@@ -498,6 +875,13 @@ impl TraePool {
 
         // 继承历史选号序号（见本函数开头的说明）。
         self.pick_seq = inherit_order(&mut self.entries, &previous_order);
+
+        // 惰性清理已过期的模型级冷却：冷却文件只增不清，不在这里修剪的话，
+        // 每次 `sync_for` 都会把早已解冻的模型再读回来（只是不会拦住选号）。
+        let now_ms = buddy_switch_core::modules::config::now_ms();
+        for entry in &mut self.entries {
+            entry.prune_model_cooldowns(now_ms);
+        }
 
         self.entries.len()
     }
@@ -551,6 +935,22 @@ impl TraePool {
         //   分组已由调用方展开成 uid（Trae 的分组是 `groupId`，池不认识分组概念）。
         allowed: Option<&HashSet<String>>,
     ) -> Option<PickedTraeAccount> {
+        self.pick_for_model(now, tried, preferred_uid, allowed, "")
+    }
+
+    /// 带**模型**的选号（issue #154 D7）：模型级冷却要按本次请求的模型判定。
+    ///
+    /// 为什么单独开一个方法而不改 [`Self::pick`] 的签名：调用点里绝大多数是
+    /// 「不看模型」的场景（状态页、诊断、测试），加必填参数只会制造噪声；
+    /// 只有真正发请求的那一处需要模型维度。
+    pub fn pick_for_model(
+        &mut self,
+        now: i64,
+        tried: &HashSet<String>,
+        preferred_uid: Option<&str>,
+        allowed: Option<&HashSet<String>>,
+        model: &str,
+    ) -> Option<PickedTraeAccount> {
         // 共用内核按 `BTreeMap<uid, E>` 组织候选；池本身用 `Vec`（沿用账号库顺序，
         // 供展示层直接遍历），故这里临时构造一份候选表。
         // 条目只有几十个，clone 的代价可忽略，换来的是**选号算法只有一份实现**。
@@ -573,7 +973,7 @@ impl TraePool {
         let (mode, preferred_uid) = crate::pool::parse_preferred(preferred_uid);
         let input = crate::pool::PickInput {
             realm: None,
-            model: "",
+            model,
             tried,
             excluded: &excluded,
             allowed,
@@ -601,6 +1001,24 @@ impl TraePool {
         }
 
         self.account_for(&uid)
+    }
+
+    /// 把「这个账号 + 这个模型」罚到 `until`（Unix 秒），并**落盘**（跨请求保留）。
+    ///
+    /// issue #154 D7：套餐限额通常只限某个模型 —— 只罚模型，不关整号。
+    /// 写入与账号级冷却共用一份冷却文件（`model_cooldowns` 键），
+    /// 因此签到页「解除冷却」会一并清掉它（见 `credits::clear_cooldown_for`）。
+    pub fn limit_model(&mut self, uid: &str, model: &str, until: i64) {
+        let model = model.trim();
+        if model.is_empty() || until <= 0 {
+            return;
+        }
+        credits::save_model_cooldown_for(self.variant, uid, model, until);
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.uid == uid) {
+            entry
+                .model_cooldowns
+                .insert(model.to_string(), until.saturating_mul(1000));
+        }
     }
 
     /// 按 **uid 直取**单个账号的出站凭据（**不选号、不写池**）。
@@ -947,16 +1365,26 @@ impl PoolEntryLike for TraePoolEntry {
         self.cool_kind == Some(CoolKind::Hard) && now_ms < self.cool_expiry_ms()
     }
 
-    fn healthy_for_request(&self, now_ms: i64, _model: &str) -> bool {
-        // Trae 没有模型级冷却，模型维度忽略。
+    fn healthy_for_request(&self, now_ms: i64, model: &str) -> bool {
         // 账号级判据复用既有的 `rejection` —— 它是「为什么不可路由」的**唯一来源**，
         // 展示层（诊断/状态列表）与选号必须共用同一套条件，否则会出现
         // 「界面说可用、选号却跳过」这类不报错的不一致。
-        self.rejection(now_ms / 1000).is_none()
+        // ★ 模型级：命中未到期的模型冷却同样不可用（issue #154 D7）。
+        self.rejection(now_ms / 1000).is_none() && self.model_cool_expiry_ms(model) <= now_ms
     }
 
-    /// Trae 无模型级冷却 ⇒ 空操作。
-    fn prune_model_cooldowns(&mut self, _now_ms: i64) {}
+    /// 模型级冷却的解冻时刻（毫秒）。字段为空模型时返回 `0`（只看账号维度）。
+    fn model_cool_expiry_ms(&self, model: &str) -> i64 {
+        if model.is_empty() {
+            return 0;
+        }
+        self.model_cooldowns.get(model).copied().unwrap_or(0)
+    }
+
+    /// 惰性清理已过期的模型级冷却。
+    fn prune_model_cooldowns(&mut self, now_ms: i64) {
+        self.model_cooldowns.retain(|_, until| *until > now_ms);
+    }
 
     /// Trae 无实测成本账本 ⇒ `0.0`（分层恒为 `Unknown`）。
     fn cost_per_1k(&self, _now_ms: i64, _model: &str, _ttl_ms: i64) -> f64 {
@@ -1021,6 +1449,12 @@ fn cooldown_of(kind: TraeErrKind) -> (&'static str, i64) {
         // 0 秒 = 不冷却：`save_cooldown_with_credential_for` 见到 0 会**删掉**旧记录，
         // 于是调用方参数错既不加冷却，还能顺手清掉该账号此前残留的判定。
         TraeErrKind::BadRequest => ("BadRequest", 0),
+        // 会话过期：浅冷却 60s（多试几个号），对外仍是 429 + `relogin_required`。
+        TraeErrKind::AuthExpired => ("AuthExpired", 60),
+        // 工具历史非法：调用方的错，0 秒 ⇒ 不冷却（并清掉残留判定）。
+        TraeErrKind::ToolHistory => ("tool_history_invalid", 0),
+        // 模型不在套餐内：账号没错 ⇒ 不冷却，改由模型级 6h（`limit_model`）。
+        TraeErrKind::PlanLimitModel => ("PlanLimitModel", 0),
         TraeErrKind::Business => ("BusinessError", 300),
     }
 }
@@ -1041,6 +1475,7 @@ mod tests {
             disabled: false,
             cooldown_until: 0,
             cooldown_reason: String::new(),
+            model_cooldowns: std::collections::HashMap::new(),
             cool_kind: None,
             last_used_ms: 0,
             used_seq: 0,
@@ -1241,6 +1676,150 @@ mod tests {
         assert_eq!(
             classify_solo(1005, "plan limit exceeded"),
             TraeErrKind::PlanLimit
+        );
+    }
+
+    /// ★★ 护栏（D5）：会话过期**默认仍是 429 + `relogin_required`**，
+    /// 只有显式打开 `auth_401` 才改报 401（401 在客户端是终态，多号池应保持可重试）。
+    #[test]
+    fn session_expiry_stays_429_with_relogin_flag_until_switch_is_on() {
+        let kind = classify_solo(1001, "");
+        assert_eq!(kind, TraeErrKind::AuthExpired);
+        assert_eq!(classify_solo(20101, ""), TraeErrKind::AuthExpired);
+        assert_eq!(
+            classify_solo(0, "token expired, please login again"),
+            TraeErrKind::AuthExpired
+        );
+        assert!(kind.relogin_required(), "前端要靠这个标记提示重新登录");
+        assert!(!TraeErrKind::PlanLimit.relogin_required());
+        assert!(!TraeErrKind::ToolHistory.relogin_required());
+
+        let off = ClientPolicy::default();
+        assert_eq!(outward_status_plan(1001, "", None, off), 429);
+        assert_eq!(client_error_of_plan(1001, "", None, off).status, 429);
+        assert_eq!(
+            outward_status(1001, ""),
+            429,
+            "旧入口（无策略）也必须保持 429"
+        );
+
+        let on = ClientPolicy {
+            auth_401: true,
+            plan_model_scope: false,
+        };
+        assert_eq!(outward_status_plan(1001, "", None, on), 401);
+        let error = client_error_of_plan(1001, "", None, on);
+        assert_eq!(error.status, 401);
+        assert_eq!(error.kind, "authentication_error");
+        assert!(
+            error.message.contains("relogin_required"),
+            "{}",
+            error.message
+        );
+        // 浅冷却：会话过期靠换号就能救，不能按永久档处理。
+        assert_eq!(cooldown_of(TraeErrKind::AuthExpired), ("AuthExpired", 60));
+    }
+
+    /// ★★ 护栏（D6）：`11148` 工具历史非法 ⇒ 400 `tool_history_invalid`、**不冷却账号**。
+    #[test]
+    fn invalid_tool_history_is_a_client_error_and_never_cools_the_account() {
+        assert_eq!(classify_solo(11148, ""), TraeErrKind::ToolHistory);
+        assert_eq!(
+            classify_solo(0, "tool history is inconsistent"),
+            TraeErrKind::ToolHistory,
+            "文案兜底：上游换码时仍要认得出"
+        );
+        assert_eq!(TraeErrKind::ToolHistory.as_str(), "tool_history_invalid");
+        assert_eq!(outward_status(11148, ""), 400);
+        assert_eq!(
+            outward_status_plan(11148, "", None, ClientPolicy::default()),
+            400
+        );
+        assert_eq!(cooldown_of(TraeErrKind::ToolHistory).1, 0, "0 秒 = 不冷却");
+    }
+
+    /// ★★ 护栏（D7）：`1005` 只有**同时**满足「有 `extra.plan` 证据 + 开关打开」
+    /// 才升级为模型级 403；否则维持整号套餐限额（429、12h）。
+    #[test]
+    fn plan_evidence_only_upgrades_model_scope_when_switch_is_on() {
+        // ① 没有 plan 证据：即使开关打开，也不能把整号限额误判成模型级。
+        assert_eq!(
+            classify_solo_with_plan(1005, "plan limit", None, true),
+            TraeErrKind::PlanLimit
+        );
+        // ② 有证据但开关关（默认）：维持整号限额。
+        assert_eq!(
+            classify_solo_with_plan(1005, "plan limit", Some("free"), false),
+            TraeErrKind::PlanLimit
+        );
+        // ③ 空白 plan 不算证据。
+        assert_eq!(
+            classify_solo_with_plan(1005, "plan limit", Some("   "), true),
+            TraeErrKind::PlanLimit
+        );
+        // ④ 证据 + 开关：模型级。
+        let kind = classify_solo_with_plan(1005, "plan limit", Some("free"), true);
+        assert_eq!(kind, TraeErrKind::PlanLimitModel);
+
+        let on = ClientPolicy {
+            auth_401: false,
+            plan_model_scope: true,
+        };
+        assert_eq!(
+            outward_status_plan(1005, "plan limit", Some("free"), on),
+            403
+        );
+        let error = client_error_of_plan(1005, "plan limit", Some("free"), on);
+        assert_eq!(error.status, 403);
+        assert_eq!(error.kind, "permission_error");
+        // 关闭时口径与改造前一致。
+        assert_eq!(
+            outward_status_plan(1005, "plan limit", Some("free"), ClientPolicy::default()),
+            429
+        );
+        // 账号本身不冷却（模型级冷却另走 `limit_model`）。
+        assert_eq!(cooldown_of(TraeErrKind::PlanLimitModel).1, 0);
+        assert_eq!(cooldown_of(TraeErrKind::PlanLimit).1, 43_200);
+    }
+
+    /// ★★ 护栏（D7）：模型级冷却只挡**那一个**模型，同账号的其它模型照常选中。
+    ///
+    /// ★ 已知降级（与账号级冷却同源，见 `pick_with_preference` 的「全冷却兜底」）：
+    /// 当**所有**账号的该模型都在冷却时，选号内核会强试「最早解冻者」而不是直接失败。
+    /// 这里显式断言该行为，避免日后把它当成 bug 顺手改掉（改了会让「全冷却」落到
+    /// `no_healthy_account`，与账号级语义分家）。
+    #[test]
+    fn model_cooldown_only_blocks_the_penalised_model() {
+        let now = 1_000_000;
+        let mut pool = pool_with(vec![
+            entry("a", Some(999.0), Some(now + 100_000)),
+            entry("b", Some(999.0), Some(now + 200_000)),
+        ]);
+        // 直接改内存（不走 `limit_model`：那条路会写真实冷却文件，单测不该落盘）。
+        pool.entries[0]
+            .model_cooldowns
+            .insert("glm-5.3".to_string(), (now + 6 * 3600) * 1000);
+
+        assert_eq!(
+            pool.pick_for_model(now, &HashSet::new(), None, None, "glm-5.3")
+                .map(|picked| picked.uid),
+            Some("b".to_string()),
+            "被罚的那个账号+模型不得再选中"
+        );
+        assert_eq!(
+            pool.pick_for_model(now, &HashSet::new(), None, None, "deepseek-v3")
+                .map(|picked| picked.uid),
+            Some("a".to_string()),
+            "同账号的其它模型照常可用（a 的积分到期更早，优先级更高）"
+        );
+        // 空模型（不看模型的调用点）不受模型级冷却影响。
+        assert!(pool.pick(now, &HashSet::new(), None, None).is_some());
+
+        // 解冻后恢复可选。
+        assert_eq!(
+            pool.pick_for_model(now + 6 * 3600 + 1, &HashSet::new(), None, None, "glm-5.3")
+                .map(|picked| picked.uid),
+            Some("a".to_string())
         );
     }
 
@@ -1646,5 +2225,84 @@ mod tests {
         // ③ code 缺失且文案认不出：这才是空事件流的真实语义，按链路故障报 502。
         assert_eq!(outward_status(0, "上游返回空事件流"), 502);
         assert_eq!(outward_status(0, ""), 502);
+    }
+
+    // -----------------------------------------------------------------------
+    // B04：4245 → consumer 回退分类（默认关 + 独立类别 + 0 冷却契约）
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn enterprise_4245_classifier_defaults_off_and_matches_only_the_code() {
+        // ① 开关纯函数：默认关，真值只认 1/on/true/yes（trim + 小写）。
+        assert!(!enterprise_4245_enabled_from(None));
+        assert!(!enterprise_4245_enabled_from(Some("")));
+        assert!(!enterprise_4245_enabled_from(Some("0")));
+        assert!(!enterprise_4245_enabled_from(Some("off")));
+        assert!(!enterprise_4245_enabled_from(Some("false")));
+        assert!(!enterprise_4245_enabled_from(Some("no")));
+        for on in ["1", "on", "true", "yes", "  ON  ", "True"] {
+            assert!(enterprise_4245_enabled_from(Some(on)), "应识别真值: {on:?}");
+        }
+
+        // ② 默认关：即使 code=4245 也返回 None（行为与改造前一致，落 Business）。
+        assert_eq!(classify_enterprise_4245(4245, "", false), None);
+        assert_eq!(
+            classify_enterprise_4245(4245, "企业 console 不可用", false),
+            None
+        );
+
+        // ③ 开启后只认稳定数字码 4245，且不看 message（无样本不猜文案）。
+        assert_eq!(
+            classify_enterprise_4245(4245, "", true),
+            Some(EnterpriseConsoleFallback::ConsumerFallback)
+        );
+        assert_eq!(
+            classify_enterprise_4245(4245, "任意文案都不影响识别", true),
+            Some(EnterpriseConsoleFallback::ConsumerFallback)
+        );
+        for code in [0, 1005, 4008, 4244, 4246, 500] {
+            assert_eq!(
+                classify_enterprise_4245(code, "", true),
+                None,
+                "code={code} 不应被当成 4245"
+            );
+        }
+    }
+
+    #[test]
+    fn enterprise_4245_cooldown_is_zero_and_requires_consumer_fallback() {
+        // 类别稳定串与回退语义。
+        let cat = EnterpriseConsoleFallback::ConsumerFallback;
+        assert_eq!(cat.as_str(), "enterprise_console_consumer_fallback");
+        assert!(cat.needs_consumer_fallback());
+
+        // 冷却契约：账号级 0 秒、不做模型级冷却；不得复用 Business 的 300s。
+        assert_eq!(enterprise_4245_cooldown_pair(), ("EnterpriseConsole", 0));
+        assert_eq!(cooldown_of(TraeErrKind::Business).1, 300);
+        assert_ne!(
+            enterprise_4245_cooldown_pair().1,
+            cooldown_of(TraeErrKind::Business).1
+        );
+    }
+
+    #[test]
+    fn enterprise_4245_env_switch_wires_through_the_convenience_entry() {
+        // 便捷入口读 env：set 真值 → 识别；置假/移除 → None。测试结束恢复原值。
+        const KEY: &str = ENV_ENTERPRISE_4245_CONSUMER_FALLBACK;
+        let saved = std::env::var(KEY).ok();
+        // edition 2021：测试进程内 set_var 安全；本用例独占该 env 键，无并行竞争。
+        std::env::set_var(KEY, "1");
+        assert_eq!(
+            enterprise_4245_consumer_fallback(4245, ""),
+            Some(EnterpriseConsoleFallback::ConsumerFallback)
+        );
+        std::env::set_var(KEY, "off");
+        assert_eq!(enterprise_4245_consumer_fallback(4245, ""), None);
+        std::env::remove_var(KEY);
+        assert_eq!(enterprise_4245_consumer_fallback(4245, ""), None);
+        match saved {
+            Some(v) => std::env::set_var(KEY, v),
+            None => std::env::remove_var(KEY),
+        }
     }
 }

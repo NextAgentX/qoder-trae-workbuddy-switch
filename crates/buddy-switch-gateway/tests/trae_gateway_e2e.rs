@@ -1164,10 +1164,23 @@ async fn responses_large_prefix_preserves_cache_identity_and_usage() {
     }
 
     assert_eq!(usages[0]["input_tokens"], 200_000);
-    assert_eq!(usages[0]["input_tokens_details"]["cached_tokens"], 0);
+    // B05：上游没报缓存 ⇒ 保持 unknown，**不补 0**（键省略）。
+    assert!(
+        usages[0]["input_tokens_details"]
+            .get("cached_tokens")
+            .is_none(),
+        "unknown cache must stay unknown: {}",
+        usages[0]["input_tokens_details"]
+    );
     assert_eq!(usages[1]["input_tokens"], 200_000);
     assert_eq!(usages[1]["input_tokens_details"]["cached_tokens"], 180_000);
-    assert_eq!(usages[2]["input_tokens_details"]["cached_tokens"], 0);
+    assert!(
+        usages[2]["input_tokens_details"]
+            .get("cached_tokens")
+            .is_none(),
+        "a different prefix is still an unobserved cache state: {}",
+        usages[2]["input_tokens_details"]
+    );
 
     let captured = probe.requests.lock().expect("lock probe records").clone();
     assert_eq!(
@@ -1222,11 +1235,10 @@ async fn responses_large_prefix_preserves_cache_identity_and_usage() {
 }
 
 /// Trae explicitly marked this request as having no prompt-cache pool. Its
-/// zero cache counter is therefore unobserved, not a measured miss. The gateway
-/// log keeps `null` to preserve that distinction, while the Responses wire must
-/// publish an integer because strict clients deserialize `cached_tokens` as i64.
+/// zero cache counter is therefore unobserved, not a measured miss. B05：日志与
+/// Responses wire **都保持 unknown**（`cached_tokens` 键省略，不补 0）。
 #[tokio::test]
-async fn responses_no_cache_pool_uses_zero_on_wire_but_keeps_log_unobserved() {
+async fn responses_no_cache_pool_keeps_cache_unknown_on_wire_and_log() {
     let _guard = guard();
     let home = isolated_home("responses-no-cache-pool", &[("uid-no-pool", "jwt-no-pool")]);
     let upstream = axum::Router::new().route(
@@ -1268,9 +1280,11 @@ async fn responses_no_cache_pool_uses_zero_on_wire_but_keeps_log_unobserved() {
     let value: serde_json::Value =
         serde_json::from_str(&text).unwrap_or_else(|_| panic!("expected JSON response: {text}"));
     assert_eq!(value["usage"]["input_tokens"], 200);
-    assert_eq!(
-        value["usage"]["input_tokens_details"]["cached_tokens"], 0,
-        "Responses wire must use an integer even when no cache pool was observed"
+    assert!(
+        value["usage"]["input_tokens_details"]
+            .get("cached_tokens")
+            .is_none(),
+        "unknown cache state must stay unknown on the Responses wire (B05)"
     );
 
     let log_text = std::fs::read_to_string(

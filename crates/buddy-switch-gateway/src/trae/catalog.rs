@@ -28,29 +28,69 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use buddy_switch_core::modules::trae::{account, device, paths, variant::TraeVariant};
+use buddy_switch_core::modules::trae::{
+    account, device, model_list_upstream::TRAE_DETAIL_FUNCTIONS, paths, variant::TraeVariant,
+};
 
-use super::{TRAE_APP_ID, TRAE_IDE_VERSION, TRAE_IDE_VERSION_CODE};
+use super::{ide_version, ide_version_code, TRAE_APP_ID};
 
 /// 上游目录接口（客户端模型选择器用的那一支）。
 pub const CATALOG_ENDPOINT: &str =
     "https://api5-normal.mchost.guru/api/ide/v1/batch_get_detail_param";
 
-/// 目录缓存有效期：24 小时（与「模型清单来源」里 `cached` 的语义一致）。
+/// 目录缓存有效期默认值：24 小时（**改造前原值，保持不变**）。
+///
+/// ★ issue #154 B02：插件是 5 分钟，但本仓从未真机对照过官方目录新鲜度，
+/// 故**不顺手改默认**；需要调整走环境变量 [`ENV_CATALOG_TTL_MS`]。
 pub const CATALOG_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// 目录缓存 TTL 环境变量（毫秒）。`0`/空/非法/负数 ⇒ 回落 [`CATALOG_TTL_MS`]。
+pub const ENV_CATALOG_TTL_MS: &str = "BUDDY_SWITCH_TRAE_CATALOG_TTL_MS";
+
+/// 解析 TTL 环境变量：空 / 空白 / 非正整数 / 非法 ⇒ 回落 `default`。
+fn parse_ttl_ms(raw: Option<&str>, default: i64) -> i64 {
+    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return default;
+    };
+    match text.parse::<i64>() {
+        Ok(value) if value > 0 => value,
+        _ => default,
+    }
+}
+
+/// 本次生效的目录缓存 TTL（可被 [`ENV_CATALOG_TTL_MS`] 覆盖，默认 24h）。
+fn catalog_ttl_ms() -> i64 {
+    parse_ttl_ms(
+        std::env::var(ENV_CATALOG_TTL_MS).ok().as_deref(),
+        CATALOG_TTL_MS,
+    )
+}
 
 /// 一次请求最多试几个账号（与参考实现一致）。
 const MAX_ACCOUNTS: usize = 3;
 
-/// 单个模型的上下文口径（**只留声明所需的两个数**）。
+/// 单个模型在**某个 function 视图**下的上下文口径（★ issue #154 C05：按 function 收口）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogEntry {
+    /// 所属 function 视图（`chat_v3` / `solo_work_lite` …）。
+    ///
+    /// 旧磁盘缓存（改造前只有 `id/dev/max`）反序列化时缺省为空串，会落进 `""` 桶、
+    /// 不会被任何 function 查询命中，下次同步自动重建 —— 不报错、不串号。
+    #[serde(default)]
+    pub function: String,
     /// 上游 `config_name`（= 客户端清单里的模型名）。
     pub id: String,
     /// `context_window_tokens.dev`：`__dev` 通道实际窗口。
     pub dev: Option<i64>,
     /// `context_window_tokens.max`：Max Mode 上限（可能不存在）。
     pub max: Option<i64>,
+    /// 是否有「可放宽到 `max`」的**实测证据**（审计 §C05 称 WIDENED）。
+    ///
+    /// 生产解析（[`parse`]）恒为 `false`：本仓没有真机 WIDENED 样本，`max > dev` 只是
+    /// 上游声明的 Max 上限，不等于「该模型在 `__dev` 通道能服务超过 dev」。证据不足时
+    /// 保守用 `dev`；测试构造（[`install_for_test`]）可显式置 `true` 验证查询/透出逻辑。
+    #[serde(default)]
+    pub widened: bool,
 }
 
 /// 一个程序位的目录快照。
@@ -60,17 +100,31 @@ pub struct ModelCatalog {
     pub entries: Vec<CatalogEntry>,
 }
 
-impl ModelCatalog {
-    fn into_map(self) -> HashMap<String, (Option<i64>, Option<i64>)> {
-        self.entries
-            .into_iter()
-            .map(|entry| (entry.id.to_lowercase(), (entry.dev, entry.max)))
-            .collect()
-    }
+/// 进程内缓存：variant region key → （function 小写 → （模型名小写 → 口径））。
+///
+/// ★ issue #154 C05：同一模型名在不同 function 下的 `dev/max` **分开存**，
+/// 不再跨 function 取最大值合并（旧实现把 chat_v3 deepseek 的 116k 被 solo_agent 的
+/// 200k 覆盖，导致客户端按 200k 压缩、实际 116k 就 400）。
+type CatalogMap = HashMap<String, HashMap<String, CatalogWindow>>;
+
+/// 单个模型在某 function 下的内存口径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CatalogWindow {
+    dev: Option<i64>,
+    max: Option<i64>,
+    widened: bool,
 }
 
-/// 进程内缓存：variant key → （模型名小写 → (dev, max)）。
-type CatalogMap = HashMap<String, (Option<i64>, Option<i64>)>;
+/// 按 function 查询的返回值（数据层新 API；是否透出到 `/v1/models` 由 `payload.rs` 决定）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextWindow {
+    /// 命中的 function 视图（回显查询入参的 trim 形式）。
+    pub function: String,
+    pub dev: Option<i64>,
+    pub max: Option<i64>,
+    /// 是否有 WIDENED 证据；`false` 时消费方应保守只用 `dev`。
+    pub widened: bool,
+}
 
 static MEMORY: OnceLock<Mutex<HashMap<String, Arc<CatalogMap>>>> = OnceLock::new();
 
@@ -102,8 +156,23 @@ fn load_file(variant: TraeVariant) -> Option<ModelCatalog> {
 }
 
 /// 把一份目录装进进程内缓存（同步函数，供 `context_for` 热路径用）。
+///
+/// ★ issue #154 C05：按 `function → model` 两层建图，同名模型在不同 function 下互不覆盖。
 fn install(variant: TraeVariant, catalog: &ModelCatalog) {
-    let map: Arc<CatalogMap> = Arc::new(catalog.clone().into_map());
+    let mut map: CatalogMap = HashMap::new();
+    for entry in &catalog.entries {
+        map.entry(entry.function.to_lowercase())
+            .or_default()
+            .insert(
+                entry.id.to_lowercase(),
+                CatalogWindow {
+                    dev: entry.dev,
+                    max: entry.max,
+                    widened: entry.widened,
+                },
+            );
+    }
+    let map: Arc<CatalogMap> = Arc::new(map);
     if let Ok(mut guard) = memory().lock() {
         guard.insert(key(variant), map);
     }
@@ -116,10 +185,8 @@ fn loaded() -> &'static Mutex<HashSet<String>> {
     LOADED.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// 某个模型的 `(dev, max)`（**同步**，供出站注入与清单构造使用）。
-///
-/// 首次调用才会读磁盘；之后走进程内缓存。目录尚未同步 ⇒ `None`（调用方回落默认窗口）。
-pub fn context_for(variant: TraeVariant, model: &str) -> Option<(Option<i64>, Option<i64>)> {
+/// 首次调用时从磁盘装载（只装一次；测试可用 [`install_for_test`] 直接覆盖）。
+fn ensure_loaded(variant: TraeVariant) {
     let key = key(variant);
     let first = loaded()
         .lock()
@@ -130,16 +197,59 @@ pub fn context_for(variant: TraeVariant, model: &str) -> Option<(Option<i64>, Op
             install(variant, &catalog);
         }
     }
+}
+
+/// 按 **function 维度**查某个模型的上下文口径（★ issue #154 C05 新数据层 API）。
+///
+/// 同一模型名在不同 function 下分别存储、互不污染；目录尚未同步 / 该 function 下无此模型
+/// ⇒ `None`（调用方回落客户端清单窗口或兜底常量，不猜数字）。
+pub fn context_for_function(
+    variant: TraeVariant,
+    function: &str,
+    model: &str,
+) -> Option<ContextWindow> {
+    ensure_loaded(variant);
     let guard = memory().lock().ok()?;
-    let map = guard.get(&key)?;
-    map.get(&model.trim().to_lowercase()).copied()
+    let map = guard.get(&key(variant))?;
+    let bucket = map.get(&function.trim().to_lowercase())?;
+    let window = bucket.get(&model.trim().to_lowercase())?;
+    Some(ContextWindow {
+        function: function.trim().to_string(),
+        dev: window.dev,
+        max: window.max,
+        widened: window.widened,
+    })
+}
+
+/// 某个模型的 `(dev, max)`（**同步**，供出站注入与清单构造使用）。
+///
+/// ## ★ issue #154 C05：旧签名的保守兼容包装
+///
+/// `payload.rs`（不在本轮可改范围）仍以 `context_for(variant, model)` 两参调用并解构
+/// `(dev, max)`。这里按变体的**主 function**（[`TraeVariant::function`]：TraeWork→
+/// `solo_work_lite`、TraeCode 家族→`chat_v3`）收口查询，**不再跨 function 合并**。
+///
+/// 「用 dev 还是 max」按证据（审计 §C05 的 WIDENED 口径）：
+/// - 只有 `widened = true`（明确有实测可放宽证据）才把 `max` 作为第二档透出；
+/// - 否则第二档**回落到 `dev`**，使消费方 `max > dev` 判定不成立 ⇒ 不注入 Max、
+///   不放大窗口。本仓无 WIDENED 真机样本，生产 [`parse`] 恒为 `false`，故默认保守用 dev。
+///
+/// 目录尚未同步 ⇒ `None`（调用方回落默认窗口）。
+pub fn context_for(variant: TraeVariant, model: &str) -> Option<(Option<i64>, Option<i64>)> {
+    let window = context_for_function(variant, variant.function(), model)?;
+    let effective_max = if window.widened {
+        window.max
+    } else {
+        window.dev
+    };
+    Some((window.dev, effective_max))
 }
 
 /// 目录是否「够新」（没有文件 / 解析失败 / 过期都算旧）。
 pub fn is_fresh(variant: TraeVariant) -> bool {
     load_file(variant)
         .map(|catalog| {
-            buddy_switch_core::modules::config::now_ms() - catalog.fetched_at < CATALOG_TTL_MS
+            buddy_switch_core::modules::config::now_ms() - catalog.fetched_at < catalog_ttl_ms()
         })
         .unwrap_or(false)
 }
@@ -208,10 +318,10 @@ async fn request_catalog(variant: TraeVariant) -> Result<String, String> {
         .build()
         .map_err(|error| error.to_string())?;
     let body = json!({
-        "functions": [
-            "builder", "builder_v3", "chat_v3", "code_reviewer",
-            "code_review_summary", "refactor", "solo_agent"
-        ],
+        // ★ issue #154 B02：从 7 个扩到审计全集 14 个（与 core 直连清单共用单点常量，
+        //   顺序即定义顺序，单测钉住）；覆盖 solo_work_lite / solo_coder / solo_agent_lite /
+        //   solo_design* 等此前缺失的 SOLO 视图。
+        "functions": TRAE_DETAIL_FUNCTIONS,
         "agent_type": "solo_agent",
         "current_config_info": { "config_name": "", "is_custom_model": false },
         "mode_type": 0,
@@ -230,15 +340,15 @@ async fn request_catalog(variant: TraeVariant) -> Result<String, String> {
             .header("User-Agent", "TraeClient/TTNet")
             .header("x-app-id", TRAE_APP_ID)
             .header("x-app-version", "default")
-            .header("x-app-version-code", TRAE_IDE_VERSION_CODE)
+            .header("x-app-version-code", ide_version_code())
             .header("x-bridge-transport", "aha")
             .header("x-device-brand", "CREFG-XX")
             .header("x-device-cpu", "Intel")
             .header("x-device-id", &device_id)
             .header("x-device-type", "windows")
             .header("x-ide-token", &jwt)
-            .header("x-ide-version", TRAE_IDE_VERSION)
-            .header("x-ide-version-code", TRAE_IDE_VERSION_CODE)
+            .header("x-ide-version", ide_version())
+            .header("x-ide-version-code", ide_version_code())
             .header("x-ide-version-type", "stable")
             .header("x-lgw-req-sdk-type", "3")
             .header("x-machine-id", &machine_id)
@@ -246,7 +356,7 @@ async fn request_catalog(variant: TraeVariant) -> Result<String, String> {
             .header("package-type", "stable_cn")
             .header("x-lscbd-aid", "787976")
             .header("x-lscbd-platform", "windows")
-            .header("app-version", TRAE_IDE_VERSION)
+            .header("app-version", ide_version())
             .header("x-ss-dp", "787976")
             .json(&body)
             .send()
@@ -273,11 +383,18 @@ async fn request_catalog(variant: TraeVariant) -> Result<String, String> {
 
 /// 解析 `batch_get_detail_param` 响应。
 ///
-/// 每个模型会在多个 `function` 视图里重复出现，且数值可能不同（`chat_v3` 的 `dev` 是
-/// 116k、`solo_agent` 是 200k）。我们只关心「这个模型最多能装多少」⇒ 逐字段取
-/// **最大值**，避免被某个子系统视图（`summary` / `fast_apply` 等）拉低。
+/// ## ★ issue #154 C05：按 function 维度存，**不跨 function 合并**
 ///
-/// 只保留 `id / dev / max`：这份缓存要长期落盘，不复制展示名与倍率（那是清单的事）。
+/// 同一模型会在多个 `function` 视图里重复出现且数值可能不同（`chat_v3` 的 `dev` 是
+/// 116k、`solo_agent` 是 200k）。旧实现按模型名跨 function 取最大值，把 chat_v3 deepseek
+/// 报成 200k（实际 116k）⇒ 客户端按错窗口压缩。现在以 `(function, model)` 为键分别留存，
+/// 同一 function 内同名重复才防御性取较大值。
+///
+/// `widened` 在生产解析中恒为 `false`：本仓没有真机 WIDENED 样本，`max > dev` 只是上游
+/// 声明的 Max 上限，不等于 `__dev` 通道可放宽（审计 §C05）。保守用 `dev`，证据齐备后再在
+/// 解析层置位。
+///
+/// 只保留 `function / id / dev / max / widened`：这份缓存要长期落盘，不复制展示名与倍率。
 pub fn parse(text: &str) -> Result<ModelCatalog, String> {
     let root: Value = serde_json::from_str(text).map_err(|error| format!("解析失败: {error}"))?;
     let configs = root
@@ -285,8 +402,15 @@ pub fn parse(text: &str) -> Result<ModelCatalog, String> {
         .and_then(Value::as_array)
         .ok_or_else(|| "响应缺少 function_configs".to_string())?;
 
-    let mut merged: HashMap<String, CatalogEntry> = HashMap::new();
+    let mut merged: HashMap<(String, String), CatalogEntry> = HashMap::new();
     for config in configs {
+        let function = config
+            .get("function")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("unknown")
+            .to_string();
         let Some(items) = config.get("config_info_list").and_then(Value::as_array) else {
             continue;
         };
@@ -306,20 +430,22 @@ pub fn parse(text: &str) -> Result<ModelCatalog, String> {
             if dev.is_none() && max.is_none() {
                 continue;
             }
-            let entry = merged
-                .entry(id.to_lowercase())
-                .or_insert_with(|| CatalogEntry {
-                    id: id.to_string(),
-                    dev: None,
-                    max: None,
-                });
+            let dedup_key = (function.to_lowercase(), id.to_lowercase());
+            let entry = merged.entry(dedup_key).or_insert_with(|| CatalogEntry {
+                function: function.clone(),
+                id: id.to_string(),
+                dev: None,
+                max: None,
+                widened: false,
+            });
+            // 仅同一 function 内的重复条目取较大值；绝不跨 function 合并。
             entry.dev = pick_larger(entry.dev, dev);
             entry.max = pick_larger(entry.max, max);
         }
     }
 
     let mut entries: Vec<CatalogEntry> = merged.into_values().collect();
-    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    entries.sort_by(|a, b| a.function.cmp(&b.function).then_with(|| a.id.cmp(&b.id)));
     Ok(ModelCatalog {
         fetched_at: buddy_switch_core::modules::config::now_ms(),
         entries,
@@ -345,19 +471,27 @@ fn pick_larger(current: Option<i64>, next: Option<i64>) -> Option<i64> {
 }
 
 /// 测试用：把一份目录直接装进进程内缓存（不联网、不落盘）。
+///
+/// 签名保持 `(id, dev, max)` 三参不变（`payload.rs` 单测在用）。条目装进该变体的
+/// **主 function 桶**（[`TraeVariant::function`]），使旧两参 [`context_for`] 能命中；
+/// 测试显式给出 `max > dev` 即视为「有证据的放宽」⇒ `widened = true`（生产 [`parse`]
+/// 不走这里，仍保守为 `false`）。
 #[cfg(test)]
 pub(crate) fn install_for_test(
     variant: TraeVariant,
     entries: Vec<(&str, Option<i64>, Option<i64>)>,
 ) {
+    let function = variant.function().to_string();
     let catalog = ModelCatalog {
         fetched_at: buddy_switch_core::modules::config::now_ms(),
         entries: entries
             .into_iter()
             .map(|(id, dev, max)| CatalogEntry {
+                function: function.clone(),
                 id: id.to_string(),
                 dev,
                 max,
+                widened: matches!((dev, max), (Some(d), Some(m)) if m > d),
             })
             .collect(),
     };
@@ -388,32 +522,70 @@ mod tests {
       ]
     }"#;
 
-    /// 逐字段取最大值：`glm-5.3` 的 dev 在 `chat_v3` 里是 116k、`solo_agent` 里是 200k
-    /// ⇒ 取 200k；max 保持 1M。
+    /// 内存全局态按 region 共享；本模块内的查询测试用这把锁串行，避免互相覆盖。
+    /// （验收命令 `cargo test ... trae::catalog` 只跑本模块；全量 `--lib` 时 payload 测试
+    /// 也按既有 install-then-query 约定工作。）
+    static MEMORY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 取测试锁；若前一个用例在持锁时 panic 导致锁中毒，恢复其内部数据继续跑，
+    /// 避免一个用例 panic 级联成后续全部 PoisonError（仅测试代码）。
+    fn test_memory_lock() -> std::sync::MutexGuard<'static, ()> {
+        MEMORY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// ★ issue #154 C05：同一模型在不同 function 下**分别留存**，不再跨 function 取最大。
     #[test]
-    fn parse_keeps_per_model_max_and_the_larger_dev() {
+    fn parse_keeps_context_per_function_without_cross_pollution() {
         let catalog = parse(FIXTURE).expect("fixture 必须可解析");
-        let by_id: HashMap<&str, &CatalogEntry> = catalog
+        let glm: Vec<&CatalogEntry> = catalog
             .entries
             .iter()
-            .map(|entry| (entry.id.as_str(), entry))
+            .filter(|entry| entry.id == "glm-5.3")
             .collect();
+        assert_eq!(glm.len(), 2, "chat_v3 与 solo_agent 各一条，不得合并");
+        let chat = glm
+            .iter()
+            .find(|entry| entry.function == "chat_v3")
+            .unwrap();
+        let solo = glm
+            .iter()
+            .find(|entry| entry.function == "solo_agent")
+            .unwrap();
+        assert_eq!(chat.dev, Some(116_000));
+        assert_eq!(chat.max, Some(1_000_000));
+        assert_eq!(solo.dev, Some(200_000));
+        assert_eq!(solo.max, Some(1_000_000));
 
-        let glm = by_id.get("glm-5.3").expect("glm-5.3 必须在册");
-        assert_eq!(glm.dev, Some(200_000));
-        assert_eq!(glm.max, Some(1_000_000));
+        // 上限不是统一 1M：MiMo 981504、Doubao 与 dev 相同。
+        let mimo = catalog
+            .entries
+            .iter()
+            .find(|e| e.id == "mimo-v2.6-pro")
+            .unwrap();
+        assert_eq!(mimo.max, Some(981_504));
+        let doubao = catalog
+            .entries
+            .iter()
+            .find(|e| e.id == "Doubao-Seed-2.1-Turbo")
+            .unwrap();
+        assert_eq!(doubao.max, Some(256_000));
 
-        // 上限**不是**统一 1M：MiMo 是 981504，Doubao Turbo 与 dev 相同。
-        assert_eq!(by_id["mimo-v2.6-pro"].max, Some(981_504));
-        assert_eq!(by_id["Doubao-Seed-2.1-Turbo"].max, Some(256_000));
+        // 没有 max 的模型只有 dev；自定义条目被剔除；内部小视图按所属 function 入册。
+        let kimi = catalog
+            .entries
+            .iter()
+            .find(|e| e.id == "kimi-k2.7-code")
+            .unwrap();
+        assert_eq!(kimi.max, None);
+        assert!(!catalog.entries.iter().any(|e| e.id == "custom_model_1m"));
+        let summary = catalog.entries.iter().find(|e| e.id == "summary").unwrap();
+        assert_eq!(summary.function, "chat_v3");
+        assert_eq!(summary.dev, Some(256_000));
 
-        // 没有 max 的模型只有 dev；自定义条目被剔除。
-        assert_eq!(by_id["kimi-k2.7-code"].max, None);
-        assert!(!by_id.contains_key("custom_model_1m"));
-
-        // 内部小视图（summary）也会入册（同名字的模型会取大值），但不影响对外清单 ——
-        // 清单以客户端清单的 id 为准，这里只是上下文查找表。
-        assert_eq!(by_id["summary"].dev, Some(256_000));
+        // 生产解析一律不置 widened（无真机 WIDENED 证据，保守用 dev）。
+        assert!(catalog.entries.iter().all(|e| !e.widened));
     }
 
     /// 数字字符串也要认（上游偶有 `"1000000"` 这种形态）。
@@ -432,5 +604,171 @@ mod tests {
     fn parse_rejects_unexpected_shape() {
         assert!(parse(r#"{"ok":true}"#).is_err());
         assert!(parse("not json").is_err());
+    }
+
+    /// 测试辅助：直接往内存装某个 function 桶（绕过 `install_for_test` 的变体主 function 约束）。
+    fn install_function_entries(
+        variant: TraeVariant,
+        function: &str,
+        entries: Vec<(&str, Option<i64>, Option<i64>, bool)>,
+    ) {
+        let catalog = ModelCatalog {
+            fetched_at: 0,
+            entries: entries
+                .into_iter()
+                .map(|(id, dev, max, widened)| CatalogEntry {
+                    function: function.to_string(),
+                    id: id.to_string(),
+                    dev,
+                    max,
+                    widened,
+                })
+                .collect(),
+        };
+        install(variant, &catalog);
+        if let Ok(mut set) = loaded().lock() {
+            set.insert(key(variant));
+        }
+    }
+
+    /// 测试辅助：**一次**安装多个 function 桶（模拟生产 `sync` 的全量快照）。
+    ///
+    /// 注意：生产 [`install`] 是按 region **整图替换**（`guard.insert(key, map)`），
+    /// 若分多次调用 `install_function_entries`，后一次会把前一次的 function 桶抹掉。
+    /// 要在同一 region 下同时保留多个 function，必须像这样在**同一个 catalog** 里一次装入。
+    fn install_multi_function(
+        variant: TraeVariant,
+        entries: Vec<(&str, &str, Option<i64>, Option<i64>, bool)>,
+    ) {
+        let catalog = ModelCatalog {
+            fetched_at: 0,
+            entries: entries
+                .into_iter()
+                .map(|(function, id, dev, max, widened)| CatalogEntry {
+                    function: function.to_string(),
+                    id: id.to_string(),
+                    dev,
+                    max,
+                    widened,
+                })
+                .collect(),
+        };
+        install(variant, &catalog);
+        if let Ok(mut set) = loaded().lock() {
+            set.insert(key(variant));
+        }
+    }
+    /// ★ issue #154 C05：`context_for_function` 按 function 隔离；大小写/空白归一；
+    /// 不存在的 function 不跨桶兜底。
+    #[test]
+    fn context_for_function_isolates_functions() {
+        let _guard = test_memory_lock();
+        let variant = TraeVariant::Trae; // 主 function = chat_v3
+                                         // 两个 function 必须在同一次 install 里装入：生产 `install` 按 region 整图替换，
+                                         // 分两次装会让后一次抹掉前一次的桶。
+        install_multi_function(
+            variant,
+            vec![
+                ("chat_v3", "glm", Some(116_000), Some(1_000_000), false),
+                ("solo_agent", "glm", Some(200_000), Some(1_000_000), false),
+            ],
+        );
+
+        let chat = context_for_function(variant, "chat_v3", "glm").expect("chat_v3 命中");
+        assert_eq!(chat.dev, Some(116_000));
+        let solo = context_for_function(variant, "solo_agent", "glm").expect("solo_agent 命中");
+        assert_eq!(solo.dev, Some(200_000));
+
+        // 归一化：function/model 大小写与首尾空白不影响命中。
+        assert!(context_for_function(variant, " CHAT_V3 ", " GLM ").is_some());
+        // 不存在的 function ⇒ None（不跨 function 兜底）。
+        assert!(context_for_function(variant, "solo_work_lite", "glm").is_none());
+    }
+
+    /// ★ issue #154 C05：旧两参 `context_for` 走变体主 function；非 WIDENED 时第二档
+    /// 保守回落 `dev`，不把 `max` 放大给 payload；有 WIDENED 证据才给 `max`。
+    #[test]
+    fn context_for_legacy_wrapper_conservative_until_widened() {
+        let _guard = test_memory_lock();
+        let variant = TraeVariant::Trae; // 主 function = chat_v3
+
+        // 生产形态：max>dev 但 widened=false（无证据）⇒ 两档都给 dev，payload 的 max>dev 不成立。
+        install_function_entries(
+            variant,
+            "chat_v3",
+            vec![("glm", Some(116_000), Some(1_000_000), false)],
+        );
+        assert_eq!(
+            context_for(variant, "glm"),
+            Some((Some(116_000), Some(116_000)))
+        );
+
+        // 有 WIDENED 证据 ⇒ 第二档才给 max。
+        install_function_entries(
+            variant,
+            "chat_v3",
+            vec![("glm", Some(116_000), Some(1_000_000), true)],
+        );
+        assert_eq!(
+            context_for(variant, "glm"),
+            Some((Some(116_000), Some(1_000_000)))
+        );
+    }
+
+    /// ★ issue #154 C05：旧两参 `context_for` 只查变体主 function，不跨 function 借窗口。
+    #[test]
+    fn context_for_legacy_does_not_borrow_other_function() {
+        let _guard = test_memory_lock();
+        let variant = TraeVariant::Trae; // 主 function = chat_v3
+                                         // 只装 solo_agent 桶（chat_v3 缺失）⇒ 即使同名模型在 solo_agent 有 200k，也返回 None。
+        install_function_entries(
+            variant,
+            "solo_agent",
+            vec![("glm", Some(200_000), Some(1_000_000), true)],
+        );
+        assert!(context_for(variant, "glm").is_none());
+    }
+
+    /// ★ issue #154 B02：catalog 请求的 function 全集钉死 14 个、顺序稳定、无重复。
+    #[test]
+    fn functions_list_has_14_pinned() {
+        assert_eq!(TRAE_DETAIL_FUNCTIONS.len(), 14);
+        let expected = [
+            "builder",
+            "builder_v3",
+            "chat_v3",
+            "code_reviewer",
+            "code_review_summary",
+            "refactor",
+            "solo_agent",
+            "solo_work_lite",
+            "solo_coder",
+            "solo_agent_lite",
+            "solo_work_remote",
+            "solo_design_lite",
+            "solo_design_remote",
+            "agent",
+        ];
+        assert_eq!(TRAE_DETAIL_FUNCTIONS, expected);
+        let mut seen = std::collections::BTreeSet::new();
+        for function in TRAE_DETAIL_FUNCTIONS {
+            assert!(seen.insert(*function), "function 重复：{function}");
+        }
+    }
+
+    /// ★ issue #154 B02：catalog TTL 环境变量解析，0/空/非法回落 24h 默认；合法值采用。
+    #[test]
+    fn ttl_parser_falls_back_to_default() {
+        for bad in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("0"),
+            Some("-1"),
+            Some("nope"),
+        ] {
+            assert_eq!(parse_ttl_ms(bad, CATALOG_TTL_MS), CATALOG_TTL_MS);
+        }
+        assert_eq!(parse_ttl_ms(Some("60000"), CATALOG_TTL_MS), 60_000);
     }
 }

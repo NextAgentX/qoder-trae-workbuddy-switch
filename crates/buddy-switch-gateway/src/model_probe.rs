@@ -644,14 +644,21 @@ pub fn probe_state_of_trae(kind: TraeErrKind) -> ProbeState {
         // ★ issue #108：此前 401 一律进 SessionDead，因此这里只有一条分支；
         // 现在分类拆开了，**两条都必须映射**，否则 `AuthRejected` 会掉进
         // `UpstreamError`，把「去重新登录」误报成「上游抖动」。
-        TraeErrKind::SessionDead | TraeErrKind::AuthRejected => ProbeState::AuthDead,
+        TraeErrKind::SessionDead
+        | TraeErrKind::AuthRejected
+        // 会话过期（issue #154 D5）：同样「去重新登录一次」。
+        | TraeErrKind::AuthExpired => ProbeState::AuthDead,
+        // 模型不在套餐内（issue #154 D7）：该账号看不到这个模型。
+        TraeErrKind::PlanLimitModel => ProbeState::ModelUnavailable,
         // 404：该账号看不到 / 不支持这个模型。
         TraeErrKind::NotFound => ProbeState::ModelUnavailable,
         // 5xx / 4xx / 业务码 / 「不归因于账号」（如 code 0 断流、4001 模型配置为空、
-        // 4027 工具 schema 非法）：中性归「上游异常」—— 都不是限流，也都不是账号的错。
+        // 4027 工具 schema 非法、11148 工具历史非法）：中性归「上游异常」——
+        // 都不是限流，也都不是账号的错。
         TraeErrKind::Server
         | TraeErrKind::Client
         | TraeErrKind::BadRequest
+        | TraeErrKind::ToolHistory
         | TraeErrKind::Business
         | TraeErrKind::None => ProbeState::UpstreamError,
     }
@@ -1667,6 +1674,8 @@ async fn probe_cell_trae(
         // ★ HTTP 2xx **不代表成功**：Trae 上游把业务错误放在 SSE 的 `event:error` 里。
         //   读一次（`max_tokens: 1` ⇒ 极短）只为取出该事件；正文**立刻丢弃**（不聚合、不落账本）。
         let (_payload, error, _usage) = trae_sse::aggregate(response, "", model, None).await;
+        // 探测只需要 `(code, message)`：`plan` 是 D7 套餐判定用的，单格探测不区分。
+        let error = error.map(|failure| (failure.code, failure.message));
         Ok::<(u16, Option<(i64, String)>), (u16, String)>((status, error))
     })
     .await;
