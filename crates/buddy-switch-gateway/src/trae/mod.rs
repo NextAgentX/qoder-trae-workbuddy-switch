@@ -30,6 +30,13 @@ pub mod capture;
 pub mod catalog;
 /// 思考档位（`reasoning_effort`）的映射与注入 —— issue #127（默认关，见模块头）。
 pub mod effort;
+/// Trae 出站 agent host 的区域选路（issue #154 C01；kill switch 默认关）。
+///
+/// ⚠️ 选路表先落仓库、**调用点尚未接线**（模块头：真机验证前不启用）。接线前
+/// `-D warnings`（CI 的 `dead_code`）会把整块判成未使用并挡下发布，故这里显式豁免；
+/// 一旦 `routes` / `pool` 真正调用 `host::select_agent_host`，**这行必须删掉** ——
+/// 届时豁免会掩盖真正的死代码。
+#[allow(dead_code)]
 mod host;
 pub mod payload;
 pub mod pool;
