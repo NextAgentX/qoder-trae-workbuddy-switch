@@ -175,6 +175,17 @@ Anthropic 系客户端**自己会拼 `/v1/messages`**；给它带 `/v1` 的地�
     清单里 `max_mode: true` 表示这条已开 Max。
   - 目录拉不到（无账号 / 网络）⇒ 按客户端清单的默认窗口声明，**不猜数字**。
   - 基名即可（`glm-5.3`、统一入口 `trae-cn/glm-5.3`），不用加后缀、不用另选一条。
+  - **A02 条目预算与 Max 请求侧改写是两级灰度开关**（`~/.buddy-switch/trae/api_gateway.json`，默认都 `false`）：
+
+    ```json
+    { "budget_inject": true, "max_mode_wire": false }
+    ```
+
+    开启顺序（别一次全开）：① 先用**低频请求只开 `budget_inject`**，观察是否 200、是否出现
+    `prompt_cache_pool_record`；② `__max` 与 `user_message_context` 真机验证通过后，再单独打开
+    `max_mode_wire`。两级同时开会让「预算值不对」与「Max 形态不对」无法归因。
+    两个开关都关时行为与改造前逐字一致；合并版（`TraeMerged`）的 `GET /status` 会在 `warnings`
+    里明确写出「A02 未启用、上游 prompt cache 的 0 命中可能仍在」—— 默认关，但不静默。
 
 ### 2.5 流式
 
