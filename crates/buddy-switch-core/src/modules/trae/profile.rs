@@ -2469,10 +2469,7 @@ fn refresh_token_is_dead(variant: TraeVariant, user_id: &str) -> bool {
 /// - 活动目录只在**确实登录着该账号**时才写 —— 不能把元数据写到别的账号头上。
 /// - 客户端正在运行时文件可能被它内存里的旧值覆盖 ⇒ 返回 `clientRunning`，
 ///   由前端提示「重启客户端后生效」。
-pub fn extend_local_availability_for(
-    variant: TraeVariant,
-    user_id: &str,
-) -> Result<Value, String> {
+pub fn extend_local_availability_for(variant: TraeVariant, user_id: &str) -> Result<Value, String> {
     let user_id = user_id.trim();
     if user_id.is_empty() {
         return Err("缺少 userId".into());

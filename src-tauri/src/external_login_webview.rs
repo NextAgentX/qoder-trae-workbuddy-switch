@@ -122,7 +122,12 @@ fn prune_profiles(root: &std::path::Path) {
         let stale = entry
             .metadata()
             .and_then(|meta| meta.modified())
-            .map(|modified| modified.elapsed().map(|age| age > PROFILE_TTL).unwrap_or(false))
+            .map(|modified| {
+                modified
+                    .elapsed()
+                    .map(|age| age > PROFILE_TTL)
+                    .unwrap_or(false)
+            })
             .unwrap_or(false);
         if stale {
             // 失败无所谓：下一次开窗还会来清。

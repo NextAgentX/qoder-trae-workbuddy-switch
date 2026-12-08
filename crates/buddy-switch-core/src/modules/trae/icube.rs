@@ -2495,10 +2495,7 @@ mod tests {
         assert_eq!(value["token"].as_str(), Some(token.as_str()));
         assert_eq!(value["refreshToken"].as_str(), Some("rt-274"));
         // expiredAt 必须等于 JWT 的真实 exp（秒级 RFC3339），不能超过。
-        assert_eq!(
-            value["expiredAt"].as_str(),
-            Some("2033-05-18T03:33:20Z")
-        );
+        assert_eq!(value["expiredAt"].as_str(), Some("2033-05-18T03:33:20Z"));
         // tokenReleaseAt 必须改写为「现在」。
         assert_eq!(
             value["tokenReleaseAt"].as_str(),
@@ -2511,8 +2508,8 @@ mod tests {
     fn token_release_metadata_rejects_an_expired_jwt() {
         let exp = 1_600_000_000i64;
         let mut value = serde_json::json!({ "token": bare_jwt("u-274", exp) });
-        let error = apply_token_release_metadata(&mut value, exp + 1)
-            .expect_err("已过期的 JWT 必须拒绝");
+        let error =
+            apply_token_release_metadata(&mut value, exp + 1).expect_err("已过期的 JWT 必须拒绝");
         assert!(error.contains("到期"), "错误文案要说清只能重登：{error}");
         // 拒绝时不得改任何字段。
         assert!(value.get("expiredAt").is_none());

@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(TRAE_JWT_WARN_HOURS, 240.0);
         const JWT_LIFETIME_HOURS: f64 = 336.0; // 14 天
         const REFRESH_TOKEN_IDLE_DEAD_HOURS: f64 = 192.0; // 实测约 8 天
-        // 1) 窗口必须早于 JWT 到期（否则换票时 JWT 已经死了）。
+                                                          // 1) 窗口必须早于 JWT 到期（否则换票时 JWT 已经死了）。
         assert!(TRAE_JWT_WARN_HOURS < JWT_LIFETIME_HOURS);
         // 2) 窗口必须晚于「JWT 寿命 − rt 闲置线」，否则会在 rt 还健康时就把它闲置死。
         assert!(TRAE_JWT_WARN_HOURS > JWT_LIFETIME_HOURS - REFRESH_TOKEN_IDLE_DEAD_HOURS);
