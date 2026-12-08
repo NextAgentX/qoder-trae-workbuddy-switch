@@ -127,6 +127,8 @@ pub mod store;
 pub(crate) mod test_support;
 pub mod token_stats;
 pub mod variant;
+/// 客户端版本常量的**单点定义**与环境变量覆盖（issue #154 C03）。
+pub mod versions;
 
 /// Trae 上游：签到与积分接口基址（**CN 默认值**）。
 ///
@@ -208,7 +210,10 @@ pub const TRAE_PAGE_PLATFORM_CODE: &str = "IDE_PC";
 pub const TRAE_OAUTH_APP_ID: &str = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8";
 
 /// 签到与状态接口共用的客户端身份版本号。
-pub const TRAE_APP_VERSION: &str = "0.1.45";
+///
+/// ★ issue #154 C03：值单点定义在 [`versions::DEFAULT_APP_VERSION`]，本常量只是别名；
+/// 真正发出请求时用 [`versions::app_version`]（可被环境变量覆盖）。
+pub const TRAE_APP_VERSION: &str = versions::DEFAULT_APP_VERSION;
 
 /// 历史记录保留天数（签到明细 / 每日快照）。
 pub const TRAE_HISTORY_KEEP_DAYS: i64 = 90;

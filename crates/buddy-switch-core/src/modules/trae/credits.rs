@@ -24,7 +24,8 @@ use crate::modules::trae::jwt;
 use crate::modules::trae::paths;
 use crate::modules::trae::store;
 use crate::modules::trae::variant::TraeVariant;
-use crate::modules::trae::{TRAE_APP_VERSION, TRAE_ENTITLEMENT_PATH};
+use crate::modules::trae::versions;
+use crate::modules::trae::TRAE_ENTITLEMENT_PATH;
 
 // ---------------------------------------------------------------------------
 // HTTP
@@ -134,7 +135,8 @@ pub fn build_headers(jwt_value: &str, device: &DeviceEntry) -> HashMap<String, S
     headers.insert("x-request-id".into(), uuid::Uuid::new_v4().to_string());
     headers.insert("x-lscbd-aid".into(), TRAE_MARKET_AID.into());
     headers.insert("x-lscbd-platform".into(), platform_tag().into());
-    headers.insert("app-version".into(), TRAE_APP_VERSION.into());
+    // ★ issue #154 C03：版本号走单点定义（可被环境变量覆盖），不再本文件写死字面量。
+    headers.insert("app-version".into(), versions::app_version());
     headers.insert("x-tt-trace-id".into(), trace_id());
     headers.insert(
         "vscode-sessionid".into(),
@@ -588,6 +590,13 @@ impl CooldownEntry {
 pub struct CooldownsFile {
     #[serde(default)]
     pub cooldowns: HashMap<String, CooldownEntry>,
+    /// **模型级**冷却（issue #154 D7）：`uid → (model → until(Unix 秒))`。
+    ///
+    /// 为什么放在同一个文件：冷却本来就是「这个号什么时候能再用」的一份台账，
+    /// 模型级只是多一个维度；独立文件会让「解除账号冷却」漏掉模型维度。
+    /// 空表不落盘（`skip_serializing_if`）：没有模型冷却时文件与改造前逐字一致。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_cooldowns: HashMap<String, HashMap<String, i64>>,
     #[serde(default)]
     pub updated_at: Option<String>,
 }
@@ -1279,6 +1288,42 @@ pub fn save_cooldown(user_id: &str, error_type: &str, cooldown_seconds: i64, rea
 ///
 /// **必须分家**：冷却表的 `error_count` 是累积状态，两条产品线共用会让
 /// 一条线的失败计数把另一条线的账号「顶」进冷却。
+/// 写入**模型级**冷却（issue #154 D7）：只罚「这个账号 + 这个模型」。
+///
+/// `until` 是 Unix 秒。与账号级冷却共用同一份文件，但**互不覆盖**：
+/// 账号级冷却改 `cooldowns`，这里只改 `model_cooldowns`。
+///
+/// 语义边界（为什么不做成「账号级 6h」）：套餐限额往往只限某个模型，
+/// 把整号关半天会让好号在其它模型上白白闲置。
+pub fn save_model_cooldown_for(variant: TraeVariant, user_id: &str, model: &str, until: i64) {
+    let model = model.trim();
+    if user_id.trim().is_empty() || model.is_empty() || until <= 0 {
+        return;
+    }
+    let mut file = load_cooldowns_for(variant);
+    let now = chrono::Local::now().timestamp();
+    let entry = file.model_cooldowns.entry(user_id.to_string()).or_default();
+    if until <= now {
+        entry.remove(model);
+    } else {
+        entry.insert(model.to_string(), until);
+    }
+    if entry.is_empty() {
+        file.model_cooldowns.remove(user_id);
+    }
+    file.updated_at = Some(store::now_iso());
+    let _ = store::write_json(&paths::cooldowns_file_for(variant), &file);
+}
+
+/// 清掉某账号的**全部**模型级冷却（解除账号冷却 / 换凭据时调用）。
+pub fn clear_model_cooldowns_for(variant: TraeVariant, user_id: &str) {
+    let mut file = load_cooldowns_for(variant);
+    if file.model_cooldowns.remove(user_id).is_some() {
+        file.updated_at = Some(store::now_iso());
+        let _ = store::write_json(&paths::cooldowns_file_for(variant), &file);
+    }
+}
+
 pub fn save_cooldown_for(
     variant: TraeVariant,
     user_id: &str,
@@ -1426,7 +1471,10 @@ pub fn clear_cooldown(user_id: &str) -> Result<(), String> {
 /// 清除某账号的冷却（按变体分家；手动或签到成功后调用）。
 pub fn clear_cooldown_for(variant: TraeVariant, user_id: &str) -> Result<(), String> {
     let mut file = load_cooldowns_for(variant);
-    if file.cooldowns.remove(user_id).is_some() {
+    // ★ 解除冷却必须连**模型级**一起清：否则用户点「解除」后，账号显示可用，
+    //   但某个模型仍被 6h 罚着 —— 「界面说能选、请求却绕开」的不一致。
+    let removed_models = file.model_cooldowns.remove(user_id).is_some();
+    if file.cooldowns.remove(user_id).is_some() || removed_models {
         file.updated_at = Some(store::now_iso());
         store::write_json(&paths::cooldowns_file_for(variant), &file)?;
     }
@@ -1445,8 +1493,11 @@ pub fn clear_all_cooldowns() -> Result<usize, String> {
 pub fn clear_all_cooldowns_for(variant: TraeVariant) -> Result<usize, String> {
     let mut file = load_cooldowns_for(variant);
     let count = file.cooldowns.len();
-    if count > 0 {
+    let had_models = !file.model_cooldowns.is_empty();
+    if count > 0 || had_models {
         file.cooldowns.clear();
+        // 一键恢复必须连模型级一起清，否则「全部解冻」之后仍有模型被罚着。
+        file.model_cooldowns.clear();
         file.updated_at = Some(store::now_iso());
         store::write_json(&paths::cooldowns_file_for(variant), &file)?;
     }

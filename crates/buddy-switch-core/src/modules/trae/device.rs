@@ -290,6 +290,44 @@ pub fn oauth_login_machine_for(variant: TraeVariant) -> OAuthLoginMachine {
     machine
 }
 
+// ---------------------------------------------------------------------------
+// 签到设备优先级（issue #154 B06）：客户端同账号设备优先，派生设备兜底
+// ---------------------------------------------------------------------------
+
+/// 客户端 `iCubeAuthInfo://icube-dc:<id>` 设备 ID 的固定长度（15 位十进制）。
+///
+/// 审计 §B06 与参考插件行为：客户端设备号是 **15 位纯数字**。严格校验是为了
+/// 拒绝把账号库里残留的旧随机串 / 其它形态 ID 当成「客户端同源设备」发出去——
+/// 上游对 `x-device-id` 与设备凭证的一致性有校验，脏值只会触发 9074（设备被拒）。
+pub const CLIENT_DEVICE_ID_LEN: usize = 15;
+
+/// 判断一个设备 ID 是否为客户端 `storage.json` 里的合法 `icube-dc` 设备号。
+///
+/// 只认 15 位 ASCII 数字；空串、含字母/符号、长度不符一律 `false`。
+/// 调用方必须按 `uid` 查**同一账号**的绑定后再调用本函数，本函数本身不做账号匹配。
+pub fn is_client_device_id(device_id: &str) -> bool {
+    let device_id = device_id.trim();
+    device_id.len() == CLIENT_DEVICE_ID_LEN && device_id.chars().all(|c| c.is_ascii_digit())
+}
+
+/// 用客户端同账号设备号构造签到请求设备条目（**不落盘**）。
+///
+/// - `device_id` 覆盖为客户端 `icube-dc` 号（签到请求里上游强校验的 `x-device-id`）；
+/// - `market_user_id` / `session_id` 仍按 `uid` 确定性派生：客户端 `storage.json`
+///   只提供设备号，没有这两个请求头值，发空串会让请求头形态残缺。
+///
+/// 返回 `None` 表示入参不是合法 15 位设备号，调用方必须回落 [`derive`]，
+/// **绝不能**用别的账号的设备号顶替（同账号匹配由调用方按 `uid` 查绑定保证）。
+pub fn client_device_entry(uid: &str, client_device_id: &str) -> Option<DeviceEntry> {
+    let client_device_id = client_device_id.trim();
+    if !is_client_device_id(client_device_id) {
+        return None;
+    }
+    let mut entry = derive(uid);
+    entry.device_id = client_device_id.to_string();
+    Some(entry)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,5 +618,42 @@ mod tests {
             let reloaded: OAuthLoginMachine = store::read_json(&path);
             assert_eq!(reloaded, healed, "自愈结果必须落盘");
         });
+    }
+
+    // -----------------------------------------------------------------------
+    // issue #154 B06：客户端同账号设备号校验与条目构造
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn client_device_id_accepts_exact_15_digits_only() {
+        assert!(is_client_device_id("123456789012345"));
+        // 允许首尾空白（账号库读出来可能带换行/空格）。
+        assert!(is_client_device_id("  123456789012345\n"));
+        // 14 / 16 位、含字母、空串都不是合法 icube-dc 设备号。
+        assert!(!is_client_device_id("12345678901234"));
+        assert!(!is_client_device_id("1234567890123456"));
+        assert!(!is_client_device_id("12345678901234a"));
+        assert!(!is_client_device_id(""));
+        assert!(!is_client_device_id("abcdefghijklmno"));
+    }
+
+    #[test]
+    fn client_device_entry_overrides_device_id_but_keeps_derived_headers() {
+        let entry =
+            client_device_entry("user-a", "987654321098765").expect("合法 15 位设备号应构造成功");
+        assert_eq!(entry.device_id, "987654321098765");
+        // 其余请求头仍按 uid 确定性派生，且与 derive(uid) 一致（不发空值）。
+        let derived = derive("user-a");
+        assert_eq!(entry.market_user_id, derived.market_user_id);
+        assert_eq!(entry.session_id, derived.session_id);
+        assert_eq!(entry.gen, DEVICE_GEN);
+    }
+
+    #[test]
+    fn client_device_entry_rejects_invalid_id_and_never_guesses() {
+        // 非法设备号返回 None，由调用方回落 derive；这里绝不产出一个半残条目。
+        assert!(client_device_entry("user-a", "not-a-device").is_none());
+        assert!(client_device_entry("user-a", "123").is_none());
+        assert!(client_device_entry("user-a", "").is_none());
     }
 }

@@ -22,6 +22,10 @@
 //! 上游对每日签到的发放存在额度/限频约束，把「快过期的账号」排在前面能最大化
 //! 有效积分留存。过期时间相同的按剩余积分降序，无过期信息的排最后。
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::modules::trae::account::{self, Scope};
@@ -77,9 +81,10 @@ pub struct AccountOutcome {
     pub code: Option<i64>,
     /// 文案。
     pub message: String,
-    /// 动作：`claim_ok` / `skip_already` / `fail`。
+    /// 动作：`claim_ok` / `skip_already` / `ineligible` / `fail`。
     pub action: &'static str,
-    /// 签到后可得的积分额度（来自状态预检）。
+    /// 签到后可得的积分额度（生效值：claim 的 `extra_credits` 优先，其次 `credits`，
+    /// 最后回落到状态预检）。
     pub credits: Option<i64>,
     /// 本次新增积分。
     pub delta: i64,
@@ -87,6 +92,26 @@ pub struct AccountOutcome {
     pub error_type: Option<String>,
     /// 冷却截止时间戳（失败时）。
     pub cooldown_until: Option<i64>,
+    /// ★ issue #154 B06 三态：
+    /// - `claimed`：本次 claim 成功且**读回** `checked_in=true`（真新签）；
+    /// - `done`：当日终态「今日已签」（9095 / 预检已签 / 缓存命中 / 本次 claimed）；
+    /// - `ineligible`：当日终态「不可签」（9074 设备被拒 / code=0 但状态未翻转）；
+    /// - `failed`：非终态临时失败（网络 / 5xx / 401 等，可重试或走冷却）。
+    pub state: String,
+    /// 本次请求使用的设备来源：`client`（客户端同账号 icube-dc 设备）/ `derived`（派生兜底）。
+    pub device_source: Option<String>,
+    /// claim 响应里的 `extra_credits` 原始值（与 `claim_credits` 同时留痕，互不覆盖）。
+    pub extra_credits: Option<i64>,
+    /// claim 响应里的标准 `credits` 原始值（生效积分见 [`AccountOutcome::credits`]）。
+    pub claim_credits: Option<i64>,
+    /// 上游原始业务码（诊断用；`code` 同值保留，这里显式表达「未被本地分类覆盖」）。
+    pub upstream_code: Option<i64>,
+    /// 上游原始 message（诊断用；本地中文结论另放 [`AccountOutcome::message`]）。
+    pub upstream_message: Option<String>,
+    /// 命中当日终态缓存时的记录时间戳（ISO 本地时间）；非缓存路径为 `None`。
+    pub terminal_at: Option<String>,
+    /// 是否来自当日终态缓存（`true` 时本轮**没有**发任何上游请求）。
+    pub cached: bool,
 }
 
 /// 批量签到汇总。
@@ -119,6 +144,15 @@ fn outcome_json(outcome: &AccountOutcome) -> Value {
         "delta": outcome.delta,
         "errorType": outcome.error_type,
         "cooldownUntil": outcome.cooldown_until,
+        // ★ issue #154 B06：三态 / 设备来源 / 积分双字段 / 上游原始诊断 / 终态缓存时间戳。
+        "state": outcome.state,
+        "deviceSource": outcome.device_source,
+        "extraCredits": outcome.extra_credits,
+        "claimCredits": outcome.claim_credits,
+        "upstreamCode": outcome.upstream_code,
+        "upstreamMessage": outcome.upstream_message,
+        "terminalAt": outcome.terminal_at,
+        "cached": outcome.cached,
     })
 }
 
@@ -188,15 +222,107 @@ async fn probe_status(jwt_value: &str, device_entry: &device::DeviceEntry) -> St
 
 /// 单次 claim 调用的结果。
 struct ClaimResult {
+    /// 仅表示「claim 请求在协议/业务码层面被接受」（`code == Some(0)`）。
+    /// ★ B06：**这不等于签到成功**——必须再读回 status 且 `checked_in == true`。
     ok: bool,
     code: Option<i64>,
     message: String,
     http_status: u16,
+    /// claim 响应里的标准 `credits`（原始留痕）。
+    credits: Option<i64>,
+    /// claim 响应里的 `extra_credits`（原始留痕，生效时优先于 `credits`）。
+    extra_credits: Option<i64>,
+}
+
+/// claim 请求体：对齐客户端插件，固定带 `req_source: 1`（issue #154 B06）。
+///
+/// 为什么不能复用 `credits::post_json`：它把 body 硬编码为 `"{}"`，而 `credits.rs`
+/// 本轮不在可改文件范围内；这里只复用同一个 no_proxy 客户端、请求头构造与风控准入，
+/// body 由本函数给出。
+fn claim_request_body() -> Value {
+    json!({ "req_source": 1 })
+}
+
+/// 从 claim 响应体里同时解析 `credits` 与 `extra_credits`（两者都留痕，互不覆盖）。
+///
+/// 兼容顶层与 `data` 嵌套两种形态，数值接受 JSON number 或数字字符串。
+/// 返回 `(标准 credits, extra_credits)`；生效优先级由调用方决定（extra 优先）。
+fn claim_credit_fields(body: &Value) -> (Option<i64>, Option<i64>) {
+    let lenient_i64 = |value: &Value| -> Option<i64> {
+        match value {
+            Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+            Value::String(s) => s.trim().parse::<i64>().ok(),
+            _ => None,
+        }
+    };
+    let pick = |key: &str| -> Option<i64> {
+        body.get(key).and_then(lenient_i64).or_else(|| {
+            body.get("data")
+                .and_then(|d| d.get(key))
+                .and_then(lenient_i64)
+        })
+    };
+    (pick("credits"), pick("extra_credits"))
+}
+
+/// 发送 claim 请求（body 带 `req_source: 1`），复用 credits 模块的客户端/请求头/风控。
+///
+/// 与 `credits::post_json_for` 同构，唯一差异是 body 可注入；风控准入与响应记录保持一致，
+/// 避免绕过风控统计。
+async fn claim_post_json(
+    variant: TraeVariant,
+    jwt_value: &str,
+    device_entry: &device::DeviceEntry,
+) -> (u16, String) {
+    let uid = jwt::user_id_of(jwt_value).unwrap_or_default();
+    if uid.is_empty() {
+        return (0, "账号 JWT 中缺少 user id".to_string());
+    }
+    let region_key = variant.region().as_str();
+    let _risk_permit = match crate::modules::risk_control::admit_platform_request(
+        "trae", region_key, &uid,
+    )
+    .await
+    {
+        Ok(permit) => permit,
+        Err(error) => return (429, format!("风控准入拦截：{error}")),
+    };
+
+    let base = super::endpoints_for(variant).account_base;
+    let url = format!("{base}{TRAE_CHECKIN_PATH}");
+    let body = claim_request_body().to_string();
+    let mut request = credits::trae_http_client().post(&url).body(body);
+    for (key, value) in credits::build_headers(jwt_value, device_entry) {
+        request = request.header(key, value);
+    }
+
+    match request.send().await {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let text = response.text().await.unwrap_or_default();
+            let _ = crate::modules::risk_control::record_platform_response(
+                "trae",
+                region_key,
+                &uid,
+                i64::from(status),
+                text.chars().take(200).collect(),
+            );
+            (status, text)
+        }
+        Err(error) => (0, crate::modules::net::transport_error(&error).to_wire()),
+    }
 }
 
 /// 调签到接口。
-async fn claim(jwt_value: &str, device_entry: &device::DeviceEntry) -> ClaimResult {
-    let (status, body) = credits::post_json(TRAE_CHECKIN_PATH, jwt_value, device_entry).await;
+///
+/// `code == 0` 只代表上游受理了 claim 请求；**最终成功以 claim 后读回的
+/// `checked_in == true` 为准**（见 [`run_checkin`]），本函数不做该判定。
+async fn claim(
+    variant: TraeVariant,
+    jwt_value: &str,
+    device_entry: &device::DeviceEntry,
+) -> ClaimResult {
+    let (status, body) = claim_post_json(variant, jwt_value, device_entry).await;
     if status == 0 {
         // 网络层失败：`code = None`，调用方据此判定「可重试」。
         return ClaimResult {
@@ -204,6 +330,8 @@ async fn claim(jwt_value: &str, device_entry: &device::DeviceEntry) -> ClaimResu
             code: None,
             message: body,
             http_status: 0,
+            credits: None,
+            extra_credits: None,
         };
     }
     match serde_json::from_str::<Value>(&body) {
@@ -214,11 +342,14 @@ async fn claim(jwt_value: &str, device_entry: &device::DeviceEntry) -> ClaimResu
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("HTTP {status}"));
+            let (credits, extra_credits) = claim_credit_fields(&parsed);
             ClaimResult {
                 ok: code == Some(0),
                 code,
                 message,
                 http_status: status,
+                credits,
+                extra_credits,
             }
         }
         Err(_) => ClaimResult {
@@ -227,6 +358,8 @@ async fn claim(jwt_value: &str, device_entry: &device::DeviceEntry) -> ClaimResu
             message: format!("HTTP {status}: 非 JSON 响应: {}", snippet(&body)),
             // 非 JSON 响应视为业务失败（`code = Some(-1)`），避免被当成网络错误反复重试。
             http_status: status,
+            credits: None,
+            extra_credits: None,
         },
     }
 }
@@ -234,19 +367,20 @@ async fn claim(jwt_value: &str, device_entry: &device::DeviceEntry) -> ClaimResu
 /// 对单账号执行签到；仅**网络层**异常按 `retry` 重试（业务失败不重试）。
 ///
 /// 业务失败重试是有害的：像「套餐额度限制」「会话失效」这类结果不会因为重试而改变，
-/// 反而会成倍增加上游请求，触发风控。
+/// 反而会成倍增加上游请求，触发风控。9095/9074 等业务码同样不会进入重试循环。
 async fn claim_with_retry(
+    variant: TraeVariant,
     jwt_value: &str,
     device_entry: &device::DeviceEntry,
     retry: u32,
 ) -> ClaimResult {
-    let mut last = claim(jwt_value, device_entry).await;
+    let mut last = claim(variant, jwt_value, device_entry).await;
     let mut attempt = 0;
     // 只有「网络层失败」（http_status == 0 且无业务码）才继续重试。
     while !last.ok && last.code.is_none() && last.http_status == 0 && attempt < retry {
         attempt += 1;
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        last = claim(jwt_value, device_entry).await;
+        last = claim(variant, jwt_value, device_entry).await;
     }
     last
 }
@@ -254,6 +388,251 @@ async fn claim_with_retry(
 /// 截断响应体用于错误文案。
 fn snippet(body: &str) -> String {
     body.chars().take(200).collect()
+}
+
+// ---------------------------------------------------------------------------
+// ★ issue #154 B06：签到三态常量与纯分类
+// ---------------------------------------------------------------------------
+
+/// 上游业务码：今日已签到（当日终态 `done`，不再 claim）。
+const CHECKIN_CODE_ALREADY: i64 = 9095;
+/// 上游业务码：设备被拒（当日终态 `ineligible`，不再重试，避免叠加风控）。
+const CHECKIN_CODE_DEVICE_REJECTED: i64 = 9074;
+
+/// 终态：今日已签（成功侧）。
+const TERMINAL_DONE: &str = "done";
+/// 终态：当日不可签（失败侧，不允许对外报成功）。
+const TERMINAL_INELIGIBLE: &str = "ineligible";
+
+/// 设备来源：客户端 `storage.json` 同源的同账号 `icube-dc` 设备。
+const DEVICE_SOURCE_CLIENT: &str = "client";
+/// 设备来源：`device::derive(uid)` 确定性派生兜底。
+const DEVICE_SOURCE_DERIVED: &str = "derived";
+
+/// claim 业务结果 + claim 后读回状态 → 三态分类（纯函数，便于单测）。
+///
+/// 为什么 `code == 0` 不算成功：上游 claim 接口在「请求被受理」时就可能回 0，
+/// 但签到状态未必翻转（设备/风控/幂等冲突等）。只有读回 `checked_in == true`
+/// 才是真成功；`code=0` 但 `checked_in=false` 必须判 `ineligible`，绝不允许假成功。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ClaimTerminal {
+    /// 当日终态（done / ineligible），应落盘并在同日第二次调用时短路。
+    Persist,
+    /// 非终态（临时失败 / 读回未知），不落当日终态，下次可重试。
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClaimDecision {
+    /// `claimed` / `done` / `ineligible` / `failed`。
+    state: &'static str,
+    /// 对外 action：`claim_ok` / `skip_already` / `ineligible` / `fail`。
+    action: &'static str,
+    ok: bool,
+    terminal: ClaimTerminal,
+    error_type: Option<&'static str>,
+}
+
+fn classify_claim_business(code: Option<i64>, post_checked_in: Option<bool>) -> ClaimDecision {
+    match code {
+        // 9095 = 今日已签：当日终态 done，沿用 skip_already 语义（前端渲染为「已签」）。
+        Some(CHECKIN_CODE_ALREADY) => ClaimDecision {
+            state: TERMINAL_DONE,
+            action: "skip_already",
+            ok: true,
+            terminal: ClaimTerminal::Persist,
+            error_type: None,
+        },
+        // 9074 = 设备被拒：当日终态 ineligible，不再 claim / 不重试，避免叠加风控。
+        Some(CHECKIN_CODE_DEVICE_REJECTED) => ClaimDecision {
+            state: TERMINAL_INELIGIBLE,
+            action: "ineligible",
+            ok: false,
+            terminal: ClaimTerminal::Persist,
+            error_type: Some("CheckinDeviceRejected"),
+        },
+        // code=0：必须看读回的 checked_in。
+        Some(0) => match post_checked_in {
+            Some(true) => ClaimDecision {
+                state: "claimed",
+                action: "claim_ok",
+                ok: true,
+                terminal: ClaimTerminal::Persist,
+                error_type: None,
+            },
+            // 明确未翻转 → 当日 ineligible 终态（保留上游原始 code/message 供诊断）。
+            Some(false) => ClaimDecision {
+                state: TERMINAL_INELIGIBLE,
+                action: "ineligible",
+                ok: false,
+                terminal: ClaimTerminal::Persist,
+                error_type: Some("CheckinNotFlipped"),
+            },
+            // 读回失败/缺失：无法证实成功，对外仍报失败（不造假），但不写当日终态，
+            // 避免把「状态接口临时不可用」误锁成全天不可签。
+            None => ClaimDecision {
+                state: TERMINAL_INELIGIBLE,
+                action: "ineligible",
+                ok: false,
+                terminal: ClaimTerminal::None,
+                error_type: Some("CheckinReadbackUnverified"),
+            },
+        },
+        // 其它业务码 / 网络失败：走既有失败分类与冷却，非当日终态。
+        _ => ClaimDecision {
+            state: "failed",
+            action: "fail",
+            ok: false,
+            terminal: ClaimTerminal::None,
+            error_type: None,
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ★ issue #154 B06：当日终态落盘（最小 JSON，与其它 trae 状态文件同目录）
+// ---------------------------------------------------------------------------
+
+/// 当日终态记录（`done` / `ineligible`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TerminalRecord {
+    /// `done` / `ineligible`。
+    state: String,
+    /// 上游原始业务码（9095 / 9074 / 0），诊断用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<i64>,
+    /// 上游原始 message。
+    #[serde(default)]
+    message: String,
+    /// 设备来源 `client` / `derived`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_source: Option<String>,
+    /// 生效积分（若有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credits: Option<i64>,
+    /// claim 响应的 extra_credits 原始值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extra_credits: Option<i64>,
+    /// 终态细分原因：`9095` / `9074` / `status_not_flipped` / `precheck_checked_in` / `claimed`。
+    #[serde(default)]
+    reason: String,
+    /// 记录时刻（ISO 本地时间），第二次调用原样回传。
+    recorded_at: String,
+}
+
+/// 当日终态文件：`date` 为本地日期 `YYYY-MM-DD`，跨日整体视为空（TTL = 本地自然日）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct CheckinTerminalFile {
+    #[serde(default)]
+    date: String,
+    /// `uid -> 当日终态`。
+    #[serde(default)]
+    terminals: HashMap<String, TerminalRecord>,
+}
+
+/// 终态文件路径：复用 `checkin_ledger` 的区域/变体后缀（`checkin_ledger[.global].json`），
+/// 只替换文件名主干，保证与其它 trae 状态文件同目录、同分家规则。
+///
+/// 为什么在 checkin.rs 本地派生而不是改 `paths.rs`：`paths.rs` 本轮不在可改文件范围内；
+/// 用台账路径 `with_file_name` 换主干可零重复地继承变体/区域命名规则。
+fn checkin_terminal_file_for(variant: TraeVariant) -> PathBuf {
+    let ledger = paths::checkin_ledger_file_for(variant);
+    let file_name = ledger
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("checkin_ledger.json");
+    let terminal_name = file_name.replacen("checkin_ledger", "checkin_terminal", 1);
+    ledger.with_file_name(terminal_name)
+}
+
+/// 读取当日终态文件；`date` 不是今天（本地日期）时按空文件处理（跨日自动重置，不删旧文件）。
+fn load_terminal_file(variant: TraeVariant) -> CheckinTerminalFile {
+    let file: CheckinTerminalFile = store::read_json(&checkin_terminal_file_for(variant));
+    if file.date == store::today() {
+        file
+    } else {
+        CheckinTerminalFile::default()
+    }
+}
+
+/// 写入/覆盖某账号当日终态（先按今天读，跨日则丢弃旧记录重建）。
+fn save_terminal(variant: TraeVariant, uid: &str, record: TerminalRecord) {
+    let mut file = load_terminal_file(variant);
+    file.date = store::today();
+    file.terminals.insert(uid.to_string(), record);
+    let _ = store::write_json(&checkin_terminal_file_for(variant), &file);
+}
+
+/// 命中当日终态缓存时构造返回结果；未命中（或跨日）返回 `None`。
+///
+/// 缓存结果 `cached=true`、`terminal_at=recorded_at`，且本轮不发任何上游请求。
+fn cached_terminal_outcome(variant: TraeVariant, uid: &str, name: &str) -> Option<AccountOutcome> {
+    let file = load_terminal_file(variant);
+    let record = file.terminals.get(uid)?;
+    let is_done = record.state == TERMINAL_DONE;
+    let (action, error_type) = if is_done {
+        ("skip_already", None)
+    } else {
+        let error_type = if record.reason == "9074" {
+            "CheckinDeviceRejected"
+        } else {
+            "CheckinNotFlipped"
+        };
+        ("ineligible", Some(error_type.to_string()))
+    };
+    Some(AccountOutcome {
+        user_id: uid.to_string(),
+        name: name.to_string(),
+        ok: is_done,
+        code: record.code,
+        message: record.message.clone(),
+        action,
+        state: record.state.clone(),
+        credits: record.credits,
+        delta: 0,
+        error_type,
+        cooldown_until: None,
+        device_source: record.device_source.clone(),
+        extra_credits: record.extra_credits,
+        claim_credits: None,
+        upstream_code: record.code,
+        upstream_message: Some(record.message.clone()),
+        terminal_at: Some(record.recorded_at.clone()),
+        cached: true,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// ★ issue #154 B06：设备优先级（客户端同账号设备 > derive 兜底）
+// ---------------------------------------------------------------------------
+
+/// 解析签到设备：优先客户端 `storage.json` 同源的**同一账号** `icube-dc` 设备，
+/// 读不到再退回 [`device::ensure_for_variant`]（确定性派生 + device_map 持久化）。
+///
+/// 同账号匹配：只查 `AccountsFile.device_bindings[uid]`（登录/导入时从客户端
+/// `iCubeAuthInfo://icube-dc:<id>` 按 uid 落键）。**绝不**扫描/借用其它 uid 的绑定，
+/// 也不盲取机器级 `storage.json` 里的第一个 `icube-dc` 键——那可能属于别的账号。
+///
+/// 返回 `(设备条目, 来源)`；派生兜底落盘失败时返回 `Err`（沿用旧行为：该账号本轮跳过）。
+fn resolve_checkin_device(
+    variant: TraeVariant,
+    uid: &str,
+) -> Result<(device::DeviceEntry, &'static str), String> {
+    if let Some(bound) = account::load_accounts_for(variant).device_bindings.get(uid) {
+        if let Some(entry) = device::client_device_entry(uid, bound) {
+            return Ok((entry, DEVICE_SOURCE_CLIENT));
+        }
+        // 绑定存在但形态非法（旧数据/非 15 位数字）：不拿脏值发请求，回落派生并留痕。
+        store::append_log(
+            &paths::checkin_log_file_for(variant),
+            &format!(
+                "签到设备优先级：账号 {uid} 的客户端绑定设备号形态非法（{} 位），回落派生设备",
+                bound.trim().len()
+            ),
+        );
+    }
+    let entry = device::ensure_for_variant(variant, uid)?;
+    Ok((entry, DEVICE_SOURCE_DERIVED))
 }
 
 /// 组装本次要处理的账号列表（范围过滤 → 跳过条件 → 冷却过滤 → 紧迫度排序）。
@@ -419,8 +798,41 @@ where
             }
         }
 
-        let device_entry = match device::ensure_for_variant(variant, uid) {
-            Ok(entry) => entry,
+        // ★ issue #154 B06：当日终态缓存优先于一切上游请求。
+        // 同一账号当天已落 `done`（9095/预检已签/本次成功）或 `ineligible`
+        // （9074 设备被拒 / code=0 但状态未翻转）时，第二次调用直接返回上次终态与时间戳，
+        // **不发 probe/claim**；跨日由 `load_terminal_file` 按本地日期自动失效。
+        if let Some(cached) = cached_terminal_outcome(variant, uid, &raw.name) {
+            let is_done = cached.ok;
+            on_event(&json!({
+                "type": "account",
+                "index": index + 1,
+                "userId": uid,
+                "name": raw.name,
+                "status": if is_done { "already" } else { "fail" },
+                "state": cached.state,
+                "cached": true,
+                "terminalAt": cached.terminal_at,
+                "code": cached.code,
+                "message": cached.message,
+                "credits": cached.credits,
+                "delta": if cached.delta != 0 { json!(cached.delta) } else { Value::Null },
+                "errorType": cached.error_type,
+                "cooldownUntil": cached.cooldown_until,
+                "deviceSource": cached.device_source,
+            }));
+            if is_done {
+                report.already += 1;
+            } else {
+                report.failed += 1;
+            }
+            report.results.push(cached);
+            continue;
+        }
+
+        // 设备优先级（B06）：客户端同一账号 icube-dc 设备 > device::derive 兜底。
+        let (device_entry, device_source) = match resolve_checkin_device(variant, uid) {
+            Ok(pair) => pair,
             Err(error) => {
                 let outcome = AccountOutcome {
                     user_id: uid.clone(),
@@ -429,10 +841,18 @@ where
                     code: None,
                     message: format!("设备标识生成失败: {error}"),
                     action: "fail",
+                    state: "failed".to_string(),
                     credits: None,
                     delta: 0,
                     error_type: None,
                     cooldown_until: None,
+                    device_source: None,
+                    extra_credits: None,
+                    claim_credits: None,
+                    upstream_code: None,
+                    upstream_message: None,
+                    terminal_at: None,
+                    cached: false,
                 };
                 on_event(&json!({
                     "type": "account",
@@ -440,6 +860,7 @@ where
                     "userId": uid,
                     "name": raw.name,
                     "status": "fail",
+                    "state": "failed",
                     "message": outcome.message,
                 }));
                 report.failed += 1;
@@ -473,12 +894,36 @@ where
             // 记台账：上游已经签过，也算「今日已签到」——下一轮 `skip_checked_in`
             // 应当跳过它，而不是再探一次。
             let _ = credits::mark_checked_in_for(variant, uid);
+            let recorded_at = store::now_iso();
+            let message = if probe.message.is_empty() {
+                "已签到".to_string()
+            } else {
+                probe.message.clone()
+            };
+            // B06：预检已签也是当日 done 终态，落盘后同日第二次调用直接短路。
+            save_terminal(
+                variant,
+                uid,
+                TerminalRecord {
+                    state: TERMINAL_DONE.to_string(),
+                    code: probe.code,
+                    message: message.clone(),
+                    device_source: Some(device_source.to_string()),
+                    credits: credits_value,
+                    extra_credits: None,
+                    reason: "precheck_checked_in".to_string(),
+                    recorded_at: recorded_at.clone(),
+                },
+            );
             on_event(&json!({
                 "type": "account",
                 "index": index + 1,
                 "userId": uid,
                 "name": raw.name,
                 "status": "already",
+                "state": TERMINAL_DONE,
+                "deviceSource": device_source,
+                "terminalAt": recorded_at,
                 "credits": credits_value,
             }));
             report.results.push(AccountOutcome {
@@ -486,85 +931,377 @@ where
                 name: raw.name.clone(),
                 ok: true,
                 code: Some(0),
-                message: if probe.message.is_empty() {
-                    "已签到".into()
-                } else {
-                    probe.message.clone()
-                },
+                message,
                 action: "skip_already",
+                state: TERMINAL_DONE.to_string(),
                 credits: credits_value,
                 delta: 0,
                 error_type: None,
                 cooldown_until: None,
+                device_source: Some(device_source.to_string()),
+                extra_credits: None,
+                claim_credits: None,
+                upstream_code: probe.code,
+                upstream_message: Some(probe.message.clone()),
+                terminal_at: Some(recorded_at),
+                cached: false,
             });
             continue;
         }
 
-        let result = claim_with_retry(&raw.jwt, &device_entry, options.retry).await;
+        let result = claim_with_retry(variant, &raw.jwt, &device_entry, options.retry).await;
 
+        // ★ B06 红线：code=0 只代表 claim 被受理，必须再读回 status，
+        // 只有 checked_in == true 才算成功；9095/9074 等业务码无需读回。
+        // 注意 `checked_in` 本身已是 `Option<bool>`（读回失败为 None），不要再包 Some。
+        let post_checked_in = if result.code == Some(0) {
+            probe_status(&raw.jwt, &device_entry).await.checked_in
+        } else {
+            None
+        };
+        let decision = classify_claim_business(result.code, post_checked_in);
+
+        // 9095：今日已签 → done 当日终态，不再 claim（沿用 skip_already 成功侧语义）。
+        if decision.action == "skip_already" {
+            let credits_value = result.extra_credits.or(result.credits).or(probe.credits);
+            if let Some(credits_value) = credits_value {
+                let _ = credits::append_history_for(variant, uid, credits_value, 0);
+            }
+            report.already += 1;
+            let _ = credits::mark_checked_in_for(variant, uid);
+            let recorded_at = store::now_iso();
+            let message = if result.message.is_empty() {
+                "今日已签到（9095）".to_string()
+            } else {
+                result.message.clone()
+            };
+            save_terminal(
+                variant,
+                uid,
+                TerminalRecord {
+                    state: TERMINAL_DONE.to_string(),
+                    code: Some(CHECKIN_CODE_ALREADY),
+                    message: message.clone(),
+                    device_source: Some(device_source.to_string()),
+                    credits: credits_value,
+                    extra_credits: result.extra_credits,
+                    reason: "9095".to_string(),
+                    recorded_at: recorded_at.clone(),
+                },
+            );
+            on_event(&json!({
+                "type": "account",
+                "index": index + 1,
+                "userId": uid,
+                "name": raw.name,
+                "status": "already",
+                "state": TERMINAL_DONE,
+                "deviceSource": device_source,
+                "terminalAt": recorded_at,
+                "code": CHECKIN_CODE_ALREADY,
+                "message": message,
+                "credits": credits_value,
+                "delta": Value::Null,
+            }));
+            report.results.push(AccountOutcome {
+                user_id: uid.clone(),
+                name: raw.name.clone(),
+                ok: true,
+                code: Some(CHECKIN_CODE_ALREADY),
+                message,
+                action: "skip_already",
+                state: TERMINAL_DONE.to_string(),
+                credits: credits_value,
+                delta: 0,
+                error_type: None,
+                cooldown_until: None,
+                device_source: Some(device_source.to_string()),
+                extra_credits: result.extra_credits,
+                claim_credits: result.credits,
+                upstream_code: Some(CHECKIN_CODE_ALREADY),
+                upstream_message: Some(result.message.clone()),
+                terminal_at: Some(recorded_at),
+                cached: false,
+            });
+            continue;
+        }
+
+        // 9074：设备被拒 → ineligible 当日终态，不重试，避免叠加风控。
+        //
+        // 为什么只写当日终态文件、不再额外写 EOD 冷却：终态缓存（循环开头的
+        // `cached_terminal_outcome`）就是当日唯一权威短路——第二轮该账号进入循环后
+        // 会在发任何请求前命中缓存并原样返回时间戳。若再写一条 EOD 冷却，反而会被
+        // `plan` 的冷却过滤在循环外挡掉，缓存结果无法回传给调用方。
+        if decision.error_type == Some("CheckinDeviceRejected") {
+            let upstream = if result.message.is_empty() {
+                "无上游文案".to_string()
+            } else {
+                result.message.clone()
+            };
+            let message = format!(
+                "设备被上游拒绝（9074）：{upstream}。当日不再重试；请确认使用客户端同一账号的 15 位设备后，次日再试。"
+            );
+            let recorded_at = store::now_iso();
+            save_terminal(
+                variant,
+                uid,
+                TerminalRecord {
+                    state: TERMINAL_INELIGIBLE.to_string(),
+                    code: Some(CHECKIN_CODE_DEVICE_REJECTED),
+                    message: message.clone(),
+                    device_source: Some(device_source.to_string()),
+                    credits: None,
+                    extra_credits: result.extra_credits,
+                    reason: "9074".to_string(),
+                    recorded_at: recorded_at.clone(),
+                },
+            );
+            report.failed += 1;
+            on_event(&json!({
+                "type": "account",
+                "index": index + 1,
+                "userId": uid,
+                "name": raw.name,
+                "status": "fail",
+                "state": TERMINAL_INELIGIBLE,
+                "deviceSource": device_source,
+                "terminalAt": recorded_at,
+                "code": CHECKIN_CODE_DEVICE_REJECTED,
+                "message": message,
+                "errorType": "CheckinDeviceRejected",
+                "cooldownUntil": Value::Null,
+            }));
+            report.results.push(AccountOutcome {
+                user_id: uid.clone(),
+                name: raw.name.clone(),
+                ok: false,
+                code: Some(CHECKIN_CODE_DEVICE_REJECTED),
+                message,
+                action: "ineligible",
+                state: TERMINAL_INELIGIBLE.to_string(),
+                credits: None,
+                delta: 0,
+                error_type: Some("CheckinDeviceRejected".to_string()),
+                cooldown_until: None,
+                device_source: Some(device_source.to_string()),
+                extra_credits: result.extra_credits,
+                claim_credits: result.credits,
+                upstream_code: Some(CHECKIN_CODE_DEVICE_REJECTED),
+                upstream_message: Some(result.message.clone()),
+                terminal_at: Some(recorded_at),
+                cached: false,
+            });
+            continue;
+        }
+
+        // code=0 但读回未翻转 / 读回未知：绝不报成功（B06 假成功红线）。
+        if decision.action == "ineligible" {
+            let definitive = post_checked_in == Some(false);
+            let error_type = if definitive {
+                "CheckinNotFlipped"
+            } else {
+                "CheckinReadbackUnverified"
+            };
+            let upstream = if result.message.is_empty() {
+                "（空）".to_string()
+            } else {
+                result.message.clone()
+            };
+            let message = if definitive {
+                format!(
+                    "claim 返回 code=0 但签到状态未翻转（checked_in=false），按未成功处理；上游 message: {upstream}"
+                )
+            } else {
+                format!(
+                    "claim 返回 code=0 但签到状态读回失败/缺失，无法确认成功，按未成功处理（不重复 claim）；上游 message: {upstream}"
+                )
+            };
+            let effective_credits = result.extra_credits.or(result.credits).or(probe.credits);
+            // 仅「明确未翻转」（checked_in=false）落当日 ineligible 终态；
+            // 读回未知（None，状态接口临时故障）不落盘，下次运行可重试，避免误锁全天。
+            let terminal_at = if definitive {
+                let recorded_at = store::now_iso();
+                save_terminal(
+                    variant,
+                    uid,
+                    TerminalRecord {
+                        state: TERMINAL_INELIGIBLE.to_string(),
+                        code: Some(0),
+                        message: message.clone(),
+                        device_source: Some(device_source.to_string()),
+                        credits: effective_credits,
+                        extra_credits: result.extra_credits,
+                        reason: "status_not_flipped".to_string(),
+                        recorded_at: recorded_at.clone(),
+                    },
+                );
+                Some(recorded_at)
+            } else {
+                None
+            };
+            report.failed += 1;
+            on_event(&json!({
+                "type": "account",
+                "index": index + 1,
+                "userId": uid,
+                "name": raw.name,
+                "status": "fail",
+                "state": TERMINAL_INELIGIBLE,
+                "deviceSource": device_source,
+                "code": result.code,
+                "message": message,
+                "errorType": error_type,
+                "cooldownUntil": Value::Null,
+            }));
+            report.results.push(AccountOutcome {
+                user_id: uid.clone(),
+                name: raw.name.clone(),
+                ok: false,
+                code: result.code,
+                message,
+                action: "ineligible",
+                state: TERMINAL_INELIGIBLE.to_string(),
+                credits: effective_credits,
+                delta: 0,
+                error_type: Some(error_type.to_string()),
+                cooldown_until: None,
+                device_source: Some(device_source.to_string()),
+                extra_credits: result.extra_credits,
+                claim_credits: result.credits,
+                upstream_code: result.code,
+                upstream_message: Some(result.message.clone()),
+                terminal_at,
+                cached: false,
+            });
+            continue;
+        }
+
+        // 真成功：code=0 且读回 checked_in=true（decision.action == "claim_ok"）。
+        if decision.action == "claim_ok" {
+            let effective_credits = result.extra_credits.or(result.credits).or(probe.credits);
+            credits::clear_cooldown_for(variant, uid).ok();
+            // 记台账（与积分是否已知无关）：「今天这个账号签过了」是确定事实，
+            // 否则下一轮会被 skip_checked_in 漏掉、重复发一次 claim。
+            credits::mark_checked_in_for(variant, uid).ok();
+            if let Some(credits_value) = effective_credits {
+                let _ = credits::append_history_for(variant, uid, credits_value, credits_value);
+            }
+            let recorded_at = store::now_iso();
+            save_terminal(
+                variant,
+                uid,
+                TerminalRecord {
+                    state: TERMINAL_DONE.to_string(),
+                    code: Some(0),
+                    message: result.message.clone(),
+                    device_source: Some(device_source.to_string()),
+                    credits: effective_credits,
+                    extra_credits: result.extra_credits,
+                    reason: "claimed".to_string(),
+                    recorded_at: recorded_at.clone(),
+                },
+            );
+            report.total_ok += 1;
+            on_event(&json!({
+                "type": "account",
+                "index": index + 1,
+                "userId": uid,
+                "name": raw.name,
+                "status": "success",
+                "state": "claimed",
+                "deviceSource": device_source,
+                "terminalAt": recorded_at,
+                "code": result.code,
+                "message": result.message,
+                "credits": effective_credits,
+                "delta": if let Some(value) = effective_credits {
+                    json!(value)
+                } else {
+                    Value::Null
+                },
+                "errorType": Value::Null,
+                "cooldownUntil": Value::Null,
+            }));
+            report.results.push(AccountOutcome {
+                user_id: uid.clone(),
+                name: raw.name.clone(),
+                ok: true,
+                code: result.code,
+                message: result.message.clone(),
+                action: "claim_ok",
+                state: "claimed".to_string(),
+                credits: effective_credits,
+                delta: effective_credits.unwrap_or(0),
+                error_type: None,
+                cooldown_until: None,
+                device_source: Some(device_source.to_string()),
+                extra_credits: result.extra_credits,
+                claim_credits: result.credits,
+                upstream_code: result.code,
+                upstream_message: Some(result.message.clone()),
+                terminal_at: Some(recorded_at),
+                cached: false,
+            });
+            continue;
+        }
+
+        // 其余：网络失败 / 其它业务码 → 既有失败分类与冷却（非当日终态，下次可重试）。
         let mut outcome = AccountOutcome {
             user_id: uid.clone(),
             name: raw.name.clone(),
-            ok: result.ok,
+            ok: false,
             code: result.code,
             message: result.message.clone(),
-            action: if result.ok { "claim_ok" } else { "fail" },
+            action: "fail",
+            state: "failed".to_string(),
             credits: None,
             delta: 0,
             error_type: None,
             cooldown_until: None,
+            device_source: Some(device_source.to_string()),
+            extra_credits: result.extra_credits,
+            claim_credits: result.credits,
+            upstream_code: result.code,
+            upstream_message: Some(result.message.clone()),
+            terminal_at: None,
+            cached: false,
         };
-
-        if result.ok {
-            credits::clear_cooldown_for(variant, uid).ok();
-            // 记台账（与积分是否已知无关）：`probe.credits` 缺失时不会写积分明细，
-            // 但「今天这个账号签过了」是确定的事实，必须落账，否则它会在下一轮
-            // 被 `skip_checked_in` 漏掉、重复发一次 claim。
-            credits::mark_checked_in_for(variant, uid).ok();
-            // 预检返回的 credits 就是本次签到可得的额度，无需再次请求状态接口算差值。
-            if let Some(credits_value) = probe.credits {
-                outcome.credits = Some(credits_value);
-                outcome.delta = credits_value;
-                let _ = credits::append_history_for(variant, uid, credits_value, credits_value);
-            }
-            report.total_ok += 1;
-        } else {
-            // ★ issue #108：分类必须带 body（作废标记优先于状态码），
-            //   并记下「这次判定所依据的 JWT `exp`」，让凭据更新后该记录自动失效。
-            let (error_type, cooldown_seconds) =
-                credits::classify_error(result.http_status, result.code, &result.message);
-            if error_type != "Unknown" {
-                let credential_exp = crate::modules::trae::jwt::parse(&raw.jwt).exp_timestamp;
-                credits::save_cooldown_with_credential_for(
-                    variant,
-                    uid,
-                    error_type,
-                    cooldown_seconds,
-                    &result.message,
-                    credential_exp,
-                );
-                let entry: Option<CooldownEntry> = credits::load_cooldowns_for(variant)
-                    .cooldowns
-                    .get(uid)
-                    .cloned();
-                outcome.error_type = Some(error_type.to_string());
-                outcome.cooldown_until = entry.map(|entry| entry.until);
-            }
-            report.failed += 1;
+        // ★ issue #108：分类必须带 body（作废标记优先于状态码），
+        //   并记下「这次判定所依据的 JWT `exp`」，让凭据更新后该记录自动失效。
+        let (error_type, cooldown_seconds) =
+            credits::classify_error(result.http_status, result.code, &result.message);
+        if error_type != "Unknown" {
+            let credential_exp = jwt::parse(&raw.jwt).exp_timestamp;
+            credits::save_cooldown_with_credential_for(
+                variant,
+                uid,
+                error_type,
+                cooldown_seconds,
+                &result.message,
+                credential_exp,
+            );
+            let entry: Option<CooldownEntry> = credits::load_cooldowns_for(variant)
+                .cooldowns
+                .get(uid)
+                .cloned();
+            outcome.error_type = Some(error_type.to_string());
+            outcome.cooldown_until = entry.map(|entry| entry.until);
         }
-
+        report.failed += 1;
         on_event(&json!({
             "type": "account",
             "index": index + 1,
             "userId": uid,
             "name": raw.name,
-            "status": if result.ok { "success" } else { "fail" },
+            "status": "fail",
+            "state": "failed",
             "code": result.code,
             "message": result.message,
             "credits": outcome.credits,
             "delta": if outcome.delta != 0 { json!(outcome.delta) } else { Value::Null },
             "errorType": outcome.error_type,
             "cooldownUntil": outcome.cooldown_until,
+            "deviceSource": outcome.device_source,
         }));
         report.results.push(outcome);
     }
@@ -1131,6 +1868,8 @@ mod tests {
             code: Some(1005),
             message: "计划额度限制".into(),
             http_status: 200,
+            credits: None,
+            extra_credits: None,
         };
         assert!(result.code.is_some());
         // 判据与 claim_with_retry 的循环条件一致
@@ -1145,6 +1884,8 @@ mod tests {
             code: None,
             message: "connection refused".into(),
             http_status: 0,
+            credits: None,
+            extra_credits: None,
         };
         let would_retry = !result.ok && result.code.is_none() && result.http_status == 0;
         assert!(would_retry, "纯网络失败应可重试");
@@ -1165,10 +1906,18 @@ mod tests {
             code: Some(0),
             message: "ok".into(),
             action: "claim_ok",
+            state: "claimed".into(),
             credits: Some(50),
             delta: 50,
             error_type: None,
             cooldown_until: None,
+            device_source: Some("derived".into()),
+            extra_credits: None,
+            claim_credits: None,
+            upstream_code: Some(0),
+            upstream_message: Some("ok".into()),
+            terminal_at: None,
+            cached: false,
         });
         let value = report_json(&report);
         for key in [
@@ -1193,10 +1942,18 @@ mod tests {
             code: Some(0),
             message: String::new(),
             action: "skip_already",
+            state: "done".into(),
             credits: Some(10),
             delta: 0,
             error_type: None,
             cooldown_until: None,
+            device_source: None,
+            extra_credits: None,
+            claim_credits: None,
+            upstream_code: None,
+            upstream_message: None,
+            terminal_at: None,
+            cached: false,
         };
         assert_eq!(
             outcome_json(&outcome).get("delta").unwrap().as_i64(),
@@ -1419,5 +2176,309 @@ mod tests {
             work_planned.is_empty(),
             "Trae Work 库没有这个分组，不应解析出任何账号"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // ★ issue #154 B06：签到三态 / 当日终态 / 设备优先级 / 积分与请求体
+    // -----------------------------------------------------------------------
+
+    fn sample_terminal(
+        state: &str,
+        reason: &str,
+        code: Option<i64>,
+        message: &str,
+    ) -> TerminalRecord {
+        TerminalRecord {
+            state: state.to_string(),
+            code,
+            message: message.to_string(),
+            device_source: Some(DEVICE_SOURCE_CLIENT.to_string()),
+            credits: None,
+            extra_credits: None,
+            reason: reason.to_string(),
+            recorded_at: "2026-12-07T10:00:00+08:00".to_string(),
+        }
+    }
+
+    /// 隔离 HOME 并返回守卫（守卫必须活到测试结束）。
+    fn isolated_home(
+        tag: &str,
+    ) -> (
+        std::path::PathBuf,
+        crate::modules::config::HomeOverrideGuard,
+    ) {
+        let dir =
+            std::env::temp_dir().join(format!("trae-checkin-b06-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+        (dir, guard)
+    }
+
+    #[test]
+    fn classify_code_zero_without_status_flip_is_ineligible() {
+        // 核心红线：claim 回 code=0，但读回 checked_in=false ⇒ ineligible，绝不能报成功。
+        let decision = classify_claim_business(Some(0), Some(false));
+        assert_eq!(decision.state, TERMINAL_INELIGIBLE);
+        assert_eq!(decision.action, "ineligible");
+        assert!(!decision.ok);
+        assert_eq!(decision.terminal, ClaimTerminal::Persist);
+        assert_eq!(decision.error_type, Some("CheckinNotFlipped"));
+    }
+
+    #[test]
+    fn classify_code_zero_with_readback_true_is_claimed() {
+        let decision = classify_claim_business(Some(0), Some(true));
+        assert_eq!(decision.state, "claimed");
+        assert_eq!(decision.action, "claim_ok");
+        assert!(decision.ok);
+        assert_eq!(decision.terminal, ClaimTerminal::Persist);
+    }
+
+    #[test]
+    fn classify_9095_is_done_terminal() {
+        // 9095 = 今日已签 ⇒ done（成功侧终态），不再 claim。
+        let decision = classify_claim_business(Some(9095), None);
+        assert_eq!(decision.state, TERMINAL_DONE);
+        assert_eq!(decision.action, "skip_already");
+        assert!(decision.ok);
+        assert_eq!(decision.terminal, ClaimTerminal::Persist);
+        assert_eq!(decision.error_type, None);
+    }
+
+    #[test]
+    fn classify_9074_is_ineligible_terminal() {
+        // 9074 = 设备被拒 ⇒ ineligible（失败侧当日终态），不重试。
+        let decision = classify_claim_business(Some(9074), None);
+        assert_eq!(decision.state, TERMINAL_INELIGIBLE);
+        assert_eq!(decision.action, "ineligible");
+        assert!(!decision.ok);
+        assert_eq!(decision.terminal, ClaimTerminal::Persist);
+        assert_eq!(decision.error_type, Some("CheckinDeviceRejected"));
+    }
+
+    #[test]
+    fn classify_code_zero_readback_unknown_is_non_persistent_failure() {
+        // 读回失败/缺失：对外仍失败（不造假），但不写当日终态，避免把临时故障锁全天。
+        let decision = classify_claim_business(Some(0), None);
+        assert!(!decision.ok);
+        assert_eq!(decision.action, "ineligible");
+        assert_eq!(decision.terminal, ClaimTerminal::None);
+        assert_eq!(decision.error_type, Some("CheckinReadbackUnverified"));
+    }
+
+    #[test]
+    fn classify_other_business_code_is_failed_non_terminal() {
+        let decision = classify_claim_business(Some(1005), None);
+        assert_eq!(decision.state, "failed");
+        assert_eq!(decision.action, "fail");
+        assert!(!decision.ok);
+        assert_eq!(decision.terminal, ClaimTerminal::None);
+    }
+
+    #[test]
+    fn terminal_store_roundtrip_and_cross_day_reset() {
+        let (_dir, _guard) = isolated_home("terminal");
+        let variant = TraeVariant::default();
+
+        save_terminal(
+            variant,
+            "u1",
+            sample_terminal(TERMINAL_DONE, "9095", Some(9095), "今日已签"),
+        );
+        let loaded = load_terminal_file(variant);
+        assert_eq!(loaded.date, store::today());
+        assert_eq!(loaded.terminals.get("u1").unwrap().state, TERMINAL_DONE);
+
+        // 缓存命中：done ⇒ ok=true / skip_already / cached=true / 原样回传时间戳。
+        let cached =
+            cached_terminal_outcome(variant, "u1", "账号一").expect("当日 done 应命中缓存");
+        assert!(cached.cached);
+        assert!(cached.ok);
+        assert_eq!(cached.action, "skip_already");
+        assert_eq!(cached.state, TERMINAL_DONE);
+        assert_eq!(
+            cached.terminal_at.as_deref(),
+            Some("2026-12-07T10:00:00+08:00")
+        );
+        assert_eq!(cached.code, Some(9095));
+
+        // ineligible（9074）缓存：ok=false / ineligible / 可区分错误类型。
+        save_terminal(
+            variant,
+            "u2",
+            sample_terminal(TERMINAL_INELIGIBLE, "9074", Some(9074), "设备被拒"),
+        );
+        let rejected = cached_terminal_outcome(variant, "u2", "账号二").expect("9074 应命中缓存");
+        assert!(!rejected.ok);
+        assert_eq!(rejected.action, "ineligible");
+        assert_eq!(rejected.state, TERMINAL_INELIGIBLE);
+        assert_eq!(
+            rejected.error_type.as_deref(),
+            Some("CheckinDeviceRejected")
+        );
+        assert!(rejected.cached);
+
+        // 跨日重置：文件日期是昨天 ⇒ 读路径视为空，缓存不命中（TTL=本地自然日）。
+        let old = CheckinTerminalFile {
+            date: "2000-01-01".to_string(),
+            terminals: std::collections::HashMap::from([(
+                "u1".to_string(),
+                sample_terminal(TERMINAL_DONE, "9095", Some(9095), "旧"),
+            )]),
+        };
+        let _ = store::write_json(&checkin_terminal_file_for(variant), &old);
+        assert!(load_terminal_file(variant).terminals.is_empty());
+        assert!(cached_terminal_outcome(variant, "u1", "账号一").is_none());
+    }
+
+    #[test]
+    fn terminal_9095_second_call_returns_cached_done_without_upstream() {
+        // 「9095 → done 且第二次不再请求」：第二次调用在缓存层直接拿到终态与时间戳。
+        // run_checkin 的缓存短路位于 probe/claim 之前（见主循环），命中即无任何上游请求。
+        let (_dir, _guard) = isolated_home("9095");
+        let variant = TraeVariant::default();
+        save_terminal(
+            variant,
+            "u9095",
+            sample_terminal(TERMINAL_DONE, "9095", Some(9095), "今日已签到"),
+        );
+        let first = cached_terminal_outcome(variant, "u9095", "n").unwrap();
+        let second = cached_terminal_outcome(variant, "u9095", "n").unwrap();
+        assert_eq!(first.terminal_at, second.terminal_at, "时间戳应原样保留");
+        assert!(second.cached);
+        assert_eq!(second.state, TERMINAL_DONE);
+        assert_eq!(second.action, "skip_already");
+    }
+
+    #[test]
+    fn terminal_9074_is_ineligible_and_business_code_does_not_retry() {
+        // 「9074 → ineligible 且当日不重试」：分类为持久终态，且 claim_with_retry
+        // 的重试条件（code.is_none()）对有业务码的 9074 不成立。
+        let (_dir, _guard) = isolated_home("9074");
+        let variant = TraeVariant::default();
+        let decision = classify_claim_business(Some(9074), None);
+        assert_eq!(decision.terminal, ClaimTerminal::Persist);
+        assert!(!decision.ok);
+
+        save_terminal(
+            variant,
+            "u9074",
+            sample_terminal(TERMINAL_INELIGIBLE, "9074", Some(9074), "设备被拒"),
+        );
+        let cached = cached_terminal_outcome(variant, "u9074", "n").unwrap();
+        assert_eq!(cached.state, TERMINAL_INELIGIBLE);
+        assert_eq!(cached.error_type.as_deref(), Some("CheckinDeviceRejected"));
+        assert!(cached.cached);
+
+        // 与 claim_with_retry 循环条件一致：有 code 的业务失败绝不重试。
+        let result = ClaimResult {
+            ok: false,
+            code: Some(9074),
+            message: "device rejected".into(),
+            http_status: 200,
+            credits: None,
+            extra_credits: None,
+        };
+        let would_retry = !result.ok && result.code.is_none() && result.http_status == 0;
+        assert!(!would_retry, "9074 是业务终态，不得进入网络重试循环");
+    }
+
+    #[test]
+    fn device_priority_prefers_same_account_client_binding() {
+        let (_dir, _guard) = isolated_home("dev-client");
+        let variant = TraeVariant::default();
+        let uid = "u-client";
+        let mut accounts = account::AccountsFile::default();
+        accounts.accounts.push(raw(uid, &valid_jwt(uid)));
+        accounts
+            .device_bindings
+            .insert(uid.to_string(), "987654321098765".to_string());
+        let _ = store::write_json(&paths::accounts_file_for(variant), &accounts);
+
+        let (entry, source) = resolve_checkin_device(variant, uid).expect("应解析出设备");
+        assert_eq!(source, DEVICE_SOURCE_CLIENT);
+        assert_eq!(entry.device_id, "987654321098765");
+    }
+
+    #[test]
+    fn device_priority_falls_back_to_derived_without_binding() {
+        let (_dir, _guard) = isolated_home("dev-derived");
+        let variant = TraeVariant::default();
+        let uid = "u-derived";
+        // 无账号库 / 无绑定 ⇒ 回落 device::derive（ensure_for_variant 会落 device_map）。
+        let (entry, source) = resolve_checkin_device(variant, uid).expect("派生兜底应成功");
+        assert_eq!(source, DEVICE_SOURCE_DERIVED);
+        assert_eq!(entry.device_id.len(), 15);
+        assert!(entry.device_id.chars().all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn device_priority_never_uses_another_accounts_binding() {
+        let (_dir, _guard) = isolated_home("dev-other");
+        let variant = TraeVariant::default();
+        let target = "u-target";
+        let other = "u-other";
+        let mut accounts = account::AccountsFile::default();
+        accounts.accounts.push(raw(target, &valid_jwt(target)));
+        // 只有「别的账号」的客户端设备绑定；target 自己没有绑定。
+        accounts
+            .device_bindings
+            .insert(other.to_string(), "111111111111111".to_string());
+        let _ = store::write_json(&paths::accounts_file_for(variant), &accounts);
+
+        let (entry, source) = resolve_checkin_device(variant, target).expect("应回落派生");
+        assert_eq!(source, DEVICE_SOURCE_DERIVED);
+        assert_ne!(
+            entry.device_id, "111111111111111",
+            "绝不能借用其它账号的客户端设备"
+        );
+    }
+
+    #[test]
+    fn device_priority_invalid_client_binding_falls_back_to_derived() {
+        let (_dir, _guard) = isolated_home("dev-invalid");
+        let variant = TraeVariant::default();
+        let uid = "u-bad";
+        let mut accounts = account::AccountsFile::default();
+        accounts.accounts.push(raw(uid, &valid_jwt(uid)));
+        // 形态非法（非 15 位数字）：不得当作客户端设备发出，回落派生。
+        accounts
+            .device_bindings
+            .insert(uid.to_string(), "legacy-random-id".to_string());
+        let _ = store::write_json(&paths::accounts_file_for(variant), &accounts);
+
+        let (entry, source) = resolve_checkin_device(variant, uid).expect("应回落派生");
+        assert_eq!(source, DEVICE_SOURCE_DERIVED);
+        assert_ne!(entry.device_id, "legacy-random-id");
+    }
+
+    #[test]
+    fn claim_credit_fields_keep_both_and_extra_wins() {
+        // 顶层：extra_credits 与 credits 同时解析、互不覆盖。
+        let body = json!({ "code": 0, "credits": 10, "extra_credits": 25 });
+        let (credits, extra) = claim_credit_fields(&body);
+        assert_eq!(credits, Some(10));
+        assert_eq!(extra, Some(25));
+        // 生效优先级：extra 优先。
+        let effective = extra.or(credits);
+        assert_eq!(effective, Some(25));
+
+        // data 嵌套 + 数字字符串也能解析。
+        let nested = json!({ "code": 0, "data": { "credits": "7", "extra_credits": "30" } });
+        let (c2, e2) = claim_credit_fields(&nested);
+        assert_eq!(c2, Some(7));
+        assert_eq!(e2, Some(30));
+
+        // 只有标准 credits 时 extra 为 None。
+        let only_std = json!({ "code": 0, "credits": 3 });
+        let (c3, e3) = claim_credit_fields(&only_std);
+        assert_eq!(c3, Some(3));
+        assert_eq!(e3, None);
+    }
+
+    #[test]
+    fn claim_request_body_contains_req_source_one() {
+        assert_eq!(claim_request_body()["req_source"], 1);
     }
 }

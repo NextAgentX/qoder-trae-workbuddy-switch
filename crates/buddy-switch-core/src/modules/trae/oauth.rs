@@ -337,6 +337,12 @@ struct CallbackInfo {
     host: Option<String>,
     /// 用户区域。
     user_region: Option<String>,
+    /// 上游声明的 `AIRegion`（issue #154 C01，**仅证据采集**）。
+    ///
+    /// 审计（`docs/history/trae-plugin-audit-2026-12-07.md` §C01）称插件用它在 Global 内
+    /// 再选 US/SG 主机；本仓**没有**对应的主机证据，因此这里只把回调里出现的值原样记下来，
+    /// **不参与任何选路**（不写死 `coreva-coresg` 之类未验证主机）。
+    air_region: Option<String>,
     /// CSRF 回调值。
     login_trace_id: Option<String>,
     /// 用户 ID。
@@ -377,6 +383,8 @@ fn parse_callback(params: &HashMap<String, String>) -> Result<CallbackInfo, Stri
     let mut info = CallbackInfo {
         host: param(params, &["host"]),
         user_region: param(params, &["userRegion", "user_region"]),
+        // ★ issue #154 C01：只记录，不选路（主机证据未齐备）。
+        air_region: param(params, &["AIRegion", "airRegion", "air_region"]),
         login_trace_id: param(params, &["loginTraceID", "login_trace_id"]),
         refresh_token: extract_refresh_token(params),
         ..Default::default()
@@ -421,6 +429,16 @@ fn parse_callback(params: &HashMap<String, String>) -> Result<CallbackInfo, Stri
         .and_then(|value| value.as_str())
         .map(str::to_string)
         .or_else(|| param(params, &["avatar"]));
+    // ★ issue #154 C01：`AIRegion` 也可能只在 userInfo 里（顶层参数优先）。
+    if info.air_region.is_none() {
+        info.air_region = user_info
+            .get("AIRegion")
+            .or_else(|| user_info.get("airRegion"))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+    }
 
     Ok(info)
 }
@@ -1821,6 +1839,14 @@ async fn perform_login(
             raw.name
         ),
     );
+    // ★ issue #154 C01：回调里若带 `AIRegion`，**如实留痕**（区域标识不是凭据，可安全落日志）。
+    //   本轮不据此选路：US/SG 的 host 证据未齐备（不得写死未验证主机）。
+    if let Some(air_region) = callback.air_region.as_deref() {
+        store::append_log(
+            &crate::modules::trae::paths::checkin_log_file_for(variant),
+            &format!("OAuth 回调 AIRegion={air_region}（仅记录，未用于选路）"),
+        );
+    }
 
     // 视图必须走 `account_view` 单点构造（两套形态的转换只允许发生在那儿）。
     //
@@ -1838,7 +1864,7 @@ async fn perform_login(
         .get(&uid)
         .cloned();
     let device_id = device::derive(&uid).device_id;
-    Ok(account::account_view(
+    let mut view = account::account_view(
         &raw,
         &uid,
         None,
@@ -1852,7 +1878,14 @@ async fn perform_login(
         // 这里如实报 `false` —— 界面因此不会对「刚登录」的新账号误报「需重建绑定」，
         // 它下一次从账号库读出来的视图就带着真实绑定了。
         false,
-    ))
+    );
+    // ★ issue #154 C01：把上游声明的 `AIRegion` 作为**状态字段**透出（有才加，没有不加）。
+    //   只是证据：前端可据此显示「上游区域」，选路仍全部走大区端点表。
+    if let (Some(air_region), Some(object)) = (callback.air_region.as_deref(), view.as_object_mut())
+    {
+        object.insert("airRegion".into(), serde_json::json!(air_region));
+    }
+    Ok(view)
 }
 
 /// 记录一次会话的终态（成功 / 失败）。
@@ -2807,6 +2840,42 @@ mod tests {
         assert_eq!(info.display_name.as_deref(), Some("小明"));
         assert_eq!(info.avatar.as_deref(), Some("https://x/a.png"));
         assert_eq!(info.refresh_token, None);
+    }
+
+    /// ★ issue #154 C01：`AIRegion` 顶层参数 / `userInfo` 内都要能读到，**且只做证据**。
+    ///
+    /// 本轮不据此选路（US/SG 主机证据未齐备 ⇒ 不得写死未验证 host）：
+    /// 解析结果只进日志与登录返回的 `airRegion` 字段。
+    #[test]
+    fn parse_callback_records_air_region_without_using_it_for_routing() {
+        // ① 顶层参数（三种写法都认）。
+        for key in ["AIRegion", "airRegion", "air_region"] {
+            let mut params = HashMap::new();
+            params.insert("authCodeInfo".into(), r#"{"AuthCode":"ac"}"#.into());
+            params.insert(key.into(), " SG ".into());
+            let info = parse_callback(&params).unwrap();
+            assert_eq!(info.air_region.as_deref(), Some("SG"), "key={key}");
+        }
+
+        // ② 只在 userInfo 里给。
+        let mut params = HashMap::new();
+        params.insert("authCodeInfo".into(), r#"{"AuthCode":"ac"}"#.into());
+        params.insert(
+            "userInfo".into(),
+            r#"{"UserID":"u1","AIRegion":"US"}"#.into(),
+        );
+        let info = parse_callback(&params).unwrap();
+        assert_eq!(info.air_region.as_deref(), Some("US"));
+
+        // ③ 顶层优先于 userInfo（回调自己声明的更可信）。
+        params.insert("AIRegion".into(), "SG".into());
+        let info = parse_callback(&params).unwrap();
+        assert_eq!(info.air_region.as_deref(), Some("SG"));
+
+        // ④ 没给 ⇒ None（不编造区域）。
+        let mut params = HashMap::new();
+        params.insert("authCodeInfo".into(), r#"{"AuthCode":"ac"}"#.into());
+        assert_eq!(parse_callback(&params).unwrap().air_region, None);
     }
 
     /// ★ `authCodeInfo` 解不开时必须**报错**，不得吞掉变成「没有凭据」。
