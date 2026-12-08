@@ -116,6 +116,12 @@
 
 use std::path::PathBuf;
 
+/// TraeWork 家族的上游 `function` 白名单名（实测：`Trae Work` = `solo_work_lite`）。
+pub const FUNCTION_SOLO_WORK: &str = "solo_work_lite";
+
+/// TraeCode 家族的上游 `function` 白名单名（实测：`Trae CN` = `chat_v3`）。
+pub const FUNCTION_CHAT_V3: &str = "chat_v3";
+
 /// Trae 产品线变体。
 ///
 /// 命名依据是客户端 `product.json` 的 `nameAlias`：`TRAE SOLO CN` 自称 `TraeWork CN`，
@@ -292,6 +298,28 @@ impl TraeVariant {
         }
     }
 
+    /// 本程序位该用的上游 `function` 名（上游按它做白名单）。
+    ///
+    /// 判据是**程序家族**而不是区域：`TraeWork` / `Global` 都是 TraeWork 客户端，
+    /// `Trae` / `GlobalTraeCode` / `TraeMerged` / `GlobalTraeMerged` 都是 TraeCode 家族。
+    /// 写死一个 `function` 会让另一条产品线的模型全部 `4001 param is invalid`。
+    ///
+    /// ★ 与模型清单联动的**唯一权威**：`model_list::read_key_from_db` 选键时按它判断
+    /// 「这份缓存里有没有本程序位的分组」；网关 `trae::function_for` 逐字委托到本方法
+    /// （两处各写一份会静默漂移，症状正是「清单列了却调不动」）。
+    ///
+    /// ⚠️ 国际版程序位与 `Global` 一样**未实测**（本机无可用国际凭据），
+    /// 按同一「程序家族」判据派生。
+    pub fn function(self) -> &'static str {
+        match self {
+            TraeVariant::TraeWork | TraeVariant::Global => FUNCTION_SOLO_WORK,
+            TraeVariant::Trae
+            | TraeVariant::GlobalTraeCode
+            | TraeVariant::TraeMerged
+            | TraeVariant::GlobalTraeMerged => FUNCTION_CHAT_V3,
+        }
+    }
+
     /// 从字符串解析变体。大小写不敏感，接受若干常见别名。
     ///
     /// 接受 `TRAE SOLO CN` / `TRAE SOLO` 这类**目录名**，因为用户可能直接从
@@ -370,6 +398,75 @@ impl TraeVariant {
     /// 本机实测两台客户端的 `iCubeApp.authConfig` 逐字相同，也印证了这一点。
     pub fn oauth_line(self) -> OAuthLine {
         OAuthLine::from_package_type(variant_spec(self).package_type)
+    }
+}
+
+/// Trae 登录回调 `AIRegion` 的稳定取值（issue #154 C01）。
+///
+/// 它与 [`TraeRegion`]（本项目**持久化轴**：`Cn` / `Global`）**正交**：`AIRegion` 是上游在
+/// Global 内部再细分的**接入区域**（US / SG），由 OAuth 回调带回（见
+/// [`super::oauth::CallbackInfo::air_region`]：顶层参数优先、其次 `userInfo`，本仓只做证据）。
+/// 本枚举只负责把回调字符串解析成稳定值；**出站 agent host 选路集中在网关
+/// `buddy_switch_gateway::trae::host` 查表**，core 不做选路、也不登记 US/SG 专属主机。
+///
+/// ## 解析纪律
+///
+/// - 大小写不敏感，容忍常见别名（`usa` / `united states` / `sgp` / `singapore` 等）；
+/// - **认不出的取值返回 `None`**：不猜成 US/SG，也不猜成 CN。调用方对 `None`
+///   （未知 / 缺失 / 空串）一律保持现状（CN host），与「未真机验证前不启用」的灰度策略一致。
+///
+/// ## 为什么只有 `Cn` / `Us` / `Sg` 三个取值
+///
+/// 审计（`docs/history/trae-plugin-audit-2026-12-07.md` §C01）记录第三方插件按 `AIRegion`
+/// 在 Global 内选 `coreva-normal.trae.ai`（US）/ `coresg-normal.trae.ai`（SG），但这两台
+/// 主机**本仓从未登记、也未对真实上游跑通**，因此这里只建模区域标识，**不把未验证主机名
+/// 写进任何表**。显式 `Cn` 用于回调明确声明国内；「缺失时回落 CN」是网关选择层的策略，
+/// 不依赖本枚举（`None` 与 `Some(Cn)` 在选路层同向）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AirRegion {
+    /// 中国大陆（回调显式声明 `CN` 时）。
+    Cn,
+    /// 美国（插件侧对应**未登记**的 `coreva-normal.trae.ai`）。
+    Us,
+    /// 新加坡（插件侧对应**未登记**的 `coresg-normal.trae.ai`）。
+    Sg,
+}
+
+impl AirRegion {
+    /// 从回调 `AIRegion` 字符串解析；大小写 / 别名容错，未知或空串返回 `None`。
+    ///
+    /// 别名只收**常见写法 / 观测形态**的词（国家码、英文名、常见云区域码）；认不出的一律
+    /// `None`，不做宽松子串猜测，避免把一个拼错的区域静默归到 US/SG。
+    /// 匹配前会去掉空白与分隔符（`-` / `_` 等），因此 `us-east-1`、`united states`
+    /// 这类写法也能命中。
+    pub fn parse(s: &str) -> Option<AirRegion> {
+        let compact: String = s
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if compact.is_empty() {
+            return None;
+        }
+        match compact.as_str() {
+            "cn" | "china" | "chn" | "cnnorth" => Some(AirRegion::Cn),
+            "us" | "usa" | "unitedstates" | "useast" | "useast1" | "uswest" | "uscentral" => {
+                Some(AirRegion::Us)
+            }
+            "sg" | "sgp" | "singapore" | "sgcentral" | "apsoutheast1" => Some(AirRegion::Sg),
+            _ => None,
+        }
+    }
+
+    /// 稳定标识（日志 / 序列化；与 serde 的 lowercase 形态一致）。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AirRegion::Cn => "cn",
+            AirRegion::Us => "us",
+            AirRegion::Sg => "sg",
+        }
     }
 }
 
@@ -1446,5 +1543,76 @@ mod tests {
         let mut stripped = *spec;
         stripped.global_endpoints = None;
         assert!(stripped.endpoints(true).is_none());
+    }
+
+    /// ★ issue #154 C01：`AIRegion` 解析必须大小写 / 别名容错，且**未知返回 `None`**
+    /// （不猜成 US/SG/CN）。网关选路层据此对未知 / 缺失保持 CN 现状。
+    #[test]
+    fn air_region_parse_is_case_and_alias_tolerant() {
+        // ① US：大小写、国家码、英文名、常见云区域码都认。
+        for raw in [
+            "US",
+            "us",
+            "Us",
+            "USA",
+            "usa",
+            "United States",
+            "united states",
+            "us-east-1",
+            "US-West",
+            "us-central",
+        ] {
+            assert_eq!(
+                AirRegion::parse(raw),
+                Some(AirRegion::Us),
+                "US 解析失败: {raw:?}"
+            );
+        }
+        // ② SG：大小写、国家码、英文名、常见云区域码都认。
+        for raw in [
+            "SG",
+            "sg",
+            "Sg",
+            "SGP",
+            "sgp",
+            "Singapore",
+            "singapore",
+            "ap-southeast-1",
+            "SG-Central",
+        ] {
+            assert_eq!(
+                AirRegion::parse(raw),
+                Some(AirRegion::Sg),
+                "SG 解析失败: {raw:?}"
+            );
+        }
+        // ③ CN：显式国内标识也能解析（选路层对它与缺失同向回落 CN）。
+        for raw in ["CN", "cn", "China", "CHN", "cn-north"] {
+            assert_eq!(
+                AirRegion::parse(raw),
+                Some(AirRegion::Cn),
+                "CN 解析失败: {raw:?}"
+            );
+        }
+        // ④ 未知 / 缺失 / 空串：一律 None，绝不硬猜。
+        for raw in [
+            "",
+            "   ",
+            "XX",
+            "eu-west-1",
+            "coreva-normal",
+            "coresg-normal",
+            "JP",
+        ] {
+            assert_eq!(
+                AirRegion::parse(raw),
+                None,
+                "未知区域必须返回 None: {raw:?}"
+            );
+        }
+        // ⑤ as_str 往返稳定（与 serde lowercase 形态一致）。
+        for region in [AirRegion::Cn, AirRegion::Us, AirRegion::Sg] {
+            assert_eq!(AirRegion::parse(region.as_str()), Some(region));
+        }
     }
 }

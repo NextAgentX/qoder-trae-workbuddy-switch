@@ -39,7 +39,7 @@
 //! 更新方式：取一份新的客户端包，看 `resources/app/package.json` 里的版本与
 //! `x-ide-version-code` 对应的构建号，再改这两个常量（有回归测试钉死取值，改了会红）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -49,10 +49,12 @@ use serde_json::Value;
 use crate::modules::trae::account;
 use crate::modules::trae::device;
 use crate::modules::trae::jwt;
-use crate::modules::trae::model_list::{ClientModel, ThinkingSupport};
+use crate::modules::trae::model_list::{
+    parse_context_window_tokens, ClientModel, ClientModelGroup, ThinkingSupport,
+};
 use crate::modules::trae::paths;
 use crate::modules::trae::variant::TraeVariant;
-use crate::modules::trae::{store, TRAE_OAUTH_APP_ID};
+use crate::modules::trae::{store, versions, TRAE_OAUTH_APP_ID};
 
 /// 清单来源：直连上游。界面按它选文案（与 [`super::model_list::SOURCE_CLIENT_CACHE`] 区分）。
 pub const SOURCE_UPSTREAM: &str = "upstream";
@@ -70,20 +72,74 @@ const DETAIL_PARAM_PATH: &str = "/api/ide/v1/batch_get_detail_param";
 /// 缓存文件名（放在 `~/.buddy-switch/trae/` 下，按变体分家）。
 const CACHE_FILE: &str = "model_list_upstream.json";
 
-/// 缓存新鲜期：6 小时。
+/// 缓存新鲜期默认值：6 小时（**改造前原值，保持不变**）。
 ///
 /// 上游清单一天也变不了几次，但**过期不等于不能用** —— 超过这个时长后
 /// [`super::model_list`] 会**优先读客户端缓存**（更新的那份），只有当客户端也读不到时
 /// 才拿这份过期的顶上（并在 `note` 里注明是哪天抓的）。
-const CACHE_TTL_MS: i64 = 6 * 3600 * 1000;
+///
+/// ★ issue #154 B02：插件是 5 分钟，但本仓**从未真机对照**过直连清单的新鲜度，
+/// 故**不顺手改默认**；需要调整走环境变量 [`ENV_MODEL_LIST_TTL_MS`]。
+const DEFAULT_CACHE_TTL_MS: i64 = 6 * 3600 * 1000;
 
-/// 抓包时的 IDE 版本（**闸门**，见模块头）。
-const IDE_VERSION: &str = "3.4.4";
-/// 抓包时的 IDE 版本码（**闸门**，见模块头）。
-const IDE_VERSION_CODE: &str = "20260924";
+/// 直连清单缓存 TTL 环境变量（毫秒）。
+///
+/// `0` / 空 / 纯空白 / 非法 / 负数 ⇒ 回落 [`DEFAULT_CACHE_TTL_MS`]（`0` 视为「未配置」，
+/// **不**表示永不过期，避免写错环境变量导致缓存永不刷新）。
+pub const ENV_MODEL_LIST_TTL_MS: &str = "BUDDY_SWITCH_TRAE_MODEL_LIST_TTL_MS";
 
-/// 只请求 `chat_v3` —— 实测返回 59 条，已含界面需要的全部分组。
-const FUNCTIONS: [&str; 1] = ["chat_v3"];
+/// 解析 TTL 环境变量：空 / 空白 / 非正整数 / 非法 ⇒ 回落 `default`。
+fn parse_ttl_ms(raw: Option<&str>, default: i64) -> i64 {
+    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return default;
+    };
+    match text.parse::<i64>() {
+        Ok(value) if value > 0 => value,
+        _ => default,
+    }
+}
+
+/// 本次生效的直连清单缓存 TTL（可被 [`ENV_MODEL_LIST_TTL_MS`] 覆盖，默认 6h）。
+fn cache_ttl_ms() -> i64 {
+    parse_ttl_ms(
+        std::env::var(ENV_MODEL_LIST_TTL_MS).ok().as_deref(),
+        DEFAULT_CACHE_TTL_MS,
+    )
+}
+
+// 抓包时的 IDE 版本 / 版本码（**闸门**，见模块头）。
+// ★ issue #154 C03：字面量单点定义在 `super::versions`；真正发请求时用
+//   `versions::list_ide_version()` / `versions::list_ide_version_code()`（可被环境变量覆盖）。
+
+/// 一次 `batch_get_detail_param` 要问的**全部 function**（★ issue #154 B02）。
+///
+/// 来源：审计 `docs/history/trae-plugin-audit-2026-12-07.md` §B02 与本机 5 个清单键的
+/// 实测分组（审计 §2 表，194–195 行）：
+/// - IDE 下划线键：`builder / builder_v3 / chat_v3 / code_reviewer / code_review_summary /
+///   refactor / solo_agent`；
+/// - SOLO 冒号键：`solo_work_lite / solo_coder / solo_agent_lite / solo_work_remote /
+///   solo_design_lite / solo_design_remote / agent`。
+///
+/// 去重后正好 **14 个**（`solo_agent` 两键都有，只列一次）。
+///
+/// **顺序即请求 / 聚合顺序**：先 IDE 后 SOLO，稳定可测（见
+/// `functions_list_is_pinned_to_audit_set`）。网关 `trae::catalog` 复用同一份，避免两处漂移。
+pub const TRAE_DETAIL_FUNCTIONS: &[&str] = &[
+    "builder",
+    "builder_v3",
+    "chat_v3",
+    "code_reviewer",
+    "code_review_summary",
+    "refactor",
+    "solo_agent",
+    "solo_work_lite",
+    "solo_coder",
+    "solo_agent_lite",
+    "solo_work_remote",
+    "solo_design_lite",
+    "solo_design_remote",
+    "agent",
+];
 
 /// 不是「模型」的配置项：摘要是节点功能、fast_apply 是补丁生成、标题生成与输入优化同理。
 ///
@@ -249,6 +305,40 @@ pub fn billing_warning(variant: TraeVariant) -> Option<String> {
     })
 }
 
+/// ★ issue #154 B02：本次直连抓取「没读到可用模型、沿用了上一份缓存」的显式说明。
+///
+/// 与 [`billing_warning`] 同机制（进程内、按变体），但语义不同：空列表保留旧缓存不是
+/// 失败，却必须在管理面 `note` 里可见（红线：默认行为不得静默）。由 `refresh` 在
+/// 「上游返回空但本地有旧缓存」时写入，`model_list` 组装 `ClientModelList.note` 时读出。
+static FETCH_WARNINGS: OnceLock<std::sync::Mutex<BTreeMap<String, Arc<str>>>> = OnceLock::new();
+
+fn fetch_warning_slot() -> &'static std::sync::Mutex<BTreeMap<String, Arc<str>>> {
+    FETCH_WARNINGS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+}
+
+fn set_fetch_warning(variant: TraeVariant, warning: Option<String>) {
+    let Ok(mut warnings) = fetch_warning_slot().lock() else {
+        return;
+    };
+    match warning {
+        Some(warning) => {
+            warnings.insert(variant.as_str().to_string(), Arc::<str>::from(warning));
+        }
+        None => {
+            warnings.remove(variant.as_str());
+        }
+    }
+}
+
+/// 本次抓取沿用旧缓存的说明（`None` = 本次抓到了新数据 / 从未抓取）。
+pub fn fetch_warning(variant: TraeVariant) -> Option<String> {
+    fetch_warning_slot().lock().ok().and_then(|warnings| {
+        warnings
+            .get(variant.as_str())
+            .map(|warning| warning.to_string())
+    })
+}
+
 /// 落盘的缓存：**原文照存**，读的时候再解析。
 ///
 /// 为什么不存解析结果：`ClientModel` 的字段会随版本增删，存成结构体后旧缓存会在
@@ -288,7 +378,7 @@ pub fn read_cache(variant: TraeVariant) -> Option<(i64, Value)> {
 /// 新鲜的解析结果；没有缓存或已过期 ⇒ `None`。
 pub fn fresh_models(variant: TraeVariant, now_ms: i64) -> Option<Vec<ClientModel>> {
     let (fetched_at, response) = read_cache(variant)?;
-    if now_ms.saturating_sub(fetched_at) > CACHE_TTL_MS {
+    if now_ms.saturating_sub(fetched_at) > cache_ttl_ms() {
         return None;
     }
     let models = parse_detail_params(&response);
@@ -322,26 +412,62 @@ pub fn stale_models(variant: TraeVariant) -> Option<(i64, Vec<ClientModel>)> {
 /// 与 `state.vscdb` 那份清单相比，**没有** `multimodal` / `is_vl` / `credits_rate`。
 /// ⇒ 这些字段一律留默认值（`false` / `None`），界面按「未下发」呈现，
 /// 而不是拿人形默认值冒充上游声明。
-pub fn parse_detail_params(response: &Value) -> Vec<ClientModel> {
-    let Some(configs) = response
-        .get("function_configs")
-        .and_then(Value::as_array)
-        .and_then(|configs| configs.first())
-        .and_then(|first| first.get("config_info_list"))
-        .and_then(Value::as_array)
-    else {
+/// 把上游响应按 **function 分组**聚合（★ issue #154 B02：不再只取第一个 function）。
+///
+/// 遍历 `function_configs` 的**全部** function 视图，分组顺序即上游返回顺序（稳定）；
+/// 同一 function 内按 `config_name` 去重（保留第一条）。空分组丢弃。
+pub fn parse_detail_groups(response: &Value) -> Vec<ClientModelGroup> {
+    let Some(configs) = response.get("function_configs").and_then(Value::as_array) else {
         return Vec::new();
     };
 
-    let mut models: Vec<ClientModel> = Vec::new();
+    let mut groups: Vec<ClientModelGroup> = Vec::new();
     for config in configs {
-        if let Some(model) = model_of(config) {
+        let function = config
+            .get("function")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("unknown")
+            .to_string();
+        let Some(items) = config.get("config_info_list").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut models: Vec<ClientModel> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for item in items {
+            let Some(model) = model_of(item) else {
+                continue;
+            };
+            // 同一 function 内重名保留第一条（上游顺序即优先级）。
+            if !seen.insert(model.name.clone()) {
+                continue;
+            }
             models.push(model);
         }
+        if models.is_empty() {
+            continue;
+        }
+        groups.push(ClientModelGroup { function, models });
     }
-    // 上游顺序即优先级；仅去掉重名（同一 config_name 重复出现时**保留第一条**）。
-    let mut seen = BTreeMap::new();
-    models.retain(|model| seen.insert(model.name.clone(), ()).is_none());
+    groups
+}
+
+/// 把上游响应解析成客户端清单同形的 [`ClientModel`]（跨 function 拍平、按名去重）。
+///
+/// 保留旧签名供缓存读取 / `refresh` / 既有单测使用；需要 function 分组用
+/// [`parse_detail_groups`]。跨 function 同名时保留**最先出现**的那条（不做数值合并，
+/// 避免把不同 function 视图的上下文/预算混在一起 —— 那正是 C05 要修的跨 function 污染）。
+pub fn parse_detail_params(response: &Value) -> Vec<ClientModel> {
+    let mut models: Vec<ClientModel> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for group in parse_detail_groups(response) {
+        for model in group.models {
+            if seen.insert(model.name.clone()) {
+                models.push(model);
+            }
+        }
+    }
     models
 }
 
@@ -402,6 +528,11 @@ fn model_of(config: &Value) -> Option<ClientModel> {
         ThinkingSupport::Supported
     };
 
+    // ★ issue #154 B01：`context_window_tokens` 在 IDE 接口里是 `{dev,max}` 对象
+    //   （旧夹具里也可能是裸整数）；解析后同时回填 `context_window(_max)` 与新字段。
+    let context_tokens = parse_context_window_tokens(config.get("context_window_tokens"));
+    let provider = optional_string_field(config, "provider");
+
     Some(ClientModel {
         name: name.to_string(),
         display_name,
@@ -418,9 +549,14 @@ fn model_of(config: &Value) -> Option<ClientModel> {
         is_new: false,
         is_beta: false,
         is_bypass: false,
-        context_window: config.get("context_window_tokens").and_then(Value::as_i64),
-        context_window_max: None,
+        // `context_window_tokens` 为对象时取 `dev`（`__dev` 通道实际窗口）；
+        // 裸整数形态由解析器归一成 `dev`。`max` 进 `context_window_max` 与新字段。
+        context_window: context_tokens.as_ref().and_then(|tokens| tokens.dev),
+        context_window_max: context_tokens.as_ref().and_then(|tokens| tokens.max),
+        context_window_tokens: context_tokens,
         prompt_max_tokens: None,
+        // 这份上游响应不带预算字段（实测），留给网关按「无条目 → 168000」降级。
+        max_tokens: None,
         credits_rate: None,
         discount_rate: None,
         discount_before_rate: None,
@@ -432,7 +568,28 @@ fn model_of(config: &Value) -> Option<ClientModel> {
         efforts,
         default_effort,
         thinking,
+        // ★ issue #154 C04：只采集证据，不参与过滤（企业语义未验证）。
+        config_source: config.get("config_source").and_then(Value::as_i64),
+        // ★ issue #154 B01：只解析、不启用过滤（套餐过滤 `filter_by_plan` 未接线）。
+        status: config.get("status").and_then(Value::as_bool),
+        usage: optional_string_field(config, "usage"),
+        is_custom_model: config
+            .get("is_custom_model")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        provider,
+        display_contact_config: config.get("display_contact_config").cloned(),
     })
+}
+
+/// 取可选字符串字段；缺失 / 非字符串 / 纯空白 ⇒ `None`。
+fn optional_string_field(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /* ══════════════════════ 请求（opt-in）══════════════════════ */
@@ -469,7 +626,9 @@ pub async fn refresh(variant: TraeVariant) -> Result<Vec<ClientModel>, String> {
 
     let headers = build_headers(&account.jwt, &device_entry.device_id, &machine_id);
     let url = format!("{IDE_BASE_CN}{DETAIL_PARAM_PATH}");
-    let body = serde_json::json!({ "functions": FUNCTIONS });
+    // ★ issue #154 B02：一次批量问审计全集 14 个 function（端点本身是 batch 接口，
+    //   网关 `trae::catalog` 也用同一数组）；解析侧 `parse_detail_groups` 逐 function 聚合。
+    let body = serde_json::json!({ "functions": TRAE_DETAIL_FUNCTIONS });
 
     let mut request = crate::modules::trae::credits::trae_http_client()
         .post(&url)
@@ -512,8 +671,36 @@ pub async fn refresh(variant: TraeVariant) -> Result<Vec<ClientModel>, String> {
 
     let mut models = parse_detail_params(&parsed);
     if models.is_empty() {
-        return Err("上游返回了 0 个可见模型（响应结构可能变了）".to_string());
+        // ★ issue #154 B02：上游返回空 / 解析不出模型 ⇒ **不覆盖**本地缓存文件，
+        // 读上一份原文缓存解析出旧模型：有则保留并经 `fetch_warning` 显式标注「本次未读到」，
+        // 返回 Ok(旧模型)（server 侧随后 `read_client_model_list` 仍能读到旧缓存）；
+        // 连旧缓存都没有才报错（此时确实无数据，不是「保留」）。
+        let previous = read_cache(variant).and_then(|(_, raw)| {
+            let old = parse_detail_params(&raw);
+            (!old.is_empty()).then_some(old)
+        });
+        match previous {
+            Some(old) => {
+                set_fetch_warning(
+                    variant,
+                    Some(
+                        "本次上游返回 0 个可见模型，已保留上一份缓存（未覆盖本地缓存文件）"
+                            .to_string(),
+                    ),
+                );
+                return Ok(old);
+            }
+            None => {
+                set_fetch_warning(variant, None);
+                return Err(
+                    "上游返回了 0 个可见模型（响应结构可能变了），且本地没有可保留的上一份缓存"
+                        .to_string(),
+                );
+            }
+        }
     }
+    // 本次确实读到新模型 ⇒ 清掉上一轮的「沿用旧缓存」告警。
+    set_fetch_warning(variant, None);
     // Capability metadata comes from the IDE endpoint; billing metadata comes
     // from the web endpoint. Merge by model name so neither source overwrites
     // the facts owned by the other. Billing failure is explicit but non-fatal.
@@ -528,6 +715,47 @@ pub async fn refresh(variant: TraeVariant) -> Result<Vec<ClientModel>, String> {
     // 落盘失败不影响本次结果：缓存是加速手段。
     let _ = write_cache(variant, &parsed);
     Ok(models)
+}
+
+/// 本次抓取与上一份缓存的合并结论（★ issue #154 B02，**纯函数**、无网络/文件，便于单测）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct FetchMerge {
+    /// 最终应采用的模型：新数据非空时为新数据；否则为上一份。
+    pub models: Vec<ClientModel>,
+    /// 本次是否「没读到可用模型」而沿用了上一份缓存。
+    pub stale: bool,
+    /// 显式说明（`stale = true` 时非空）；供界面 / 返回值透出，不只打日志。
+    pub note: Option<String>,
+}
+
+/// 合并「本次抓取」与「上一份缓存」。
+///
+/// - `fetched` 非空 ⇒ 采用新数据，`stale = false`；
+/// - `fetched` 为空且 `previous` 非空 ⇒ 保留上一份，`stale = true` 并给可读 note；
+/// - 两者都空 ⇒ 空结果、`stale = false`（本来就没有，不算「保留」）。
+pub fn merge_fetch_with_previous(
+    fetched: Option<Vec<ClientModel>>,
+    previous: Option<Vec<ClientModel>>,
+) -> FetchMerge {
+    match fetched {
+        Some(models) if !models.is_empty() => FetchMerge {
+            models,
+            stale: false,
+            note: None,
+        },
+        _ => match previous {
+            Some(previous) if !previous.is_empty() => FetchMerge {
+                models: previous,
+                stale: true,
+                note: Some("本次上游未返回可见模型，已保留上一份缓存".to_string()),
+            },
+            _ => FetchMerge {
+                models: Vec::new(),
+                stale: false,
+                note: None,
+            },
+        },
+    }
 }
 
 /// 构造请求头。
@@ -548,7 +776,10 @@ fn build_headers(jwt_value: &str, device_id: &str, machine_id: &str) -> Vec<(Str
         ("x-agent-host-type".into(), "0".into()),
         ("x-app-id".into(), TRAE_OAUTH_APP_ID.into()),
         ("x-app-version".into(), "default".into()),
-        ("x-app-version-code".into(), IDE_VERSION_CODE.into()),
+        (
+            "x-app-version-code".into(),
+            versions::list_ide_version_code(),
+        ),
         ("x-bridge-transport".into(), "aha".into()),
         // 每次请求唯一：上游用它做链路去重，复用同值会被判重复请求。
         (
@@ -560,8 +791,11 @@ fn build_headers(jwt_value: &str, device_id: &str, machine_id: &str) -> Vec<(Str
         ("x-device-id".into(), device_id.to_string()),
         ("x-device-type".into(), "mac".into()),
         ("x-ide-token".into(), token),
-        ("x-ide-version".into(), IDE_VERSION.into()),
-        ("x-ide-version-code".into(), IDE_VERSION_CODE.into()),
+        ("x-ide-version".into(), versions::list_ide_version()),
+        (
+            "x-ide-version-code".into(),
+            versions::list_ide_version_code(),
+        ),
         ("x-ide-version-type".into(), "stable".into()),
         ("x-lgw-req-sdk-type".into(), "3".into()),
         ("x-machine-id".into(), machine_id.to_string()),
@@ -746,8 +980,205 @@ mod tests {
 
     #[test]
     fn version_constants_are_pinned() {
-        // 改了这两个常量必须是有意的（客户端升级后重新抓包），不是顺手美化。
-        assert_eq!(IDE_VERSION, "3.4.4");
-        assert_eq!(IDE_VERSION_CODE, "20260924");
+        // 改了默认值必须是有意的（客户端升级后重新抓包），不是顺手美化。
+        // ★ issue #154 C03：断言移到 `versions`（单点定义），这里只确认本模块用的是那一份。
+        assert_eq!(versions::DEFAULT_LIST_IDE_VERSION, "3.4.4");
+        assert_eq!(versions::DEFAULT_LIST_IDE_VERSION_CODE, "20260924");
+    }
+
+    /// ★ issue #154 B02：function 全集必须对得上审计的 14 个，且顺序稳定（定义顺序即输出顺序）。
+    #[test]
+    fn functions_list_is_pinned_to_audit_set() {
+        assert_eq!(TRAE_DETAIL_FUNCTIONS.len(), 14);
+        let expected = [
+            "builder",
+            "builder_v3",
+            "chat_v3",
+            "code_reviewer",
+            "code_review_summary",
+            "refactor",
+            "solo_agent",
+            "solo_work_lite",
+            "solo_coder",
+            "solo_agent_lite",
+            "solo_work_remote",
+            "solo_design_lite",
+            "solo_design_remote",
+            "agent",
+        ];
+        assert_eq!(TRAE_DETAIL_FUNCTIONS, expected);
+        let mut seen = std::collections::BTreeSet::new();
+        for function in TRAE_DETAIL_FUNCTIONS {
+            assert!(seen.insert(*function), "function 不得重复：{function}");
+        }
+        for required in [
+            "solo_work_lite",
+            "solo_coder",
+            "solo_agent_lite",
+            "solo_design_lite",
+            "solo_design_remote",
+            "builder_v3",
+            "chat_v3",
+            "code_reviewer",
+            "code_review_summary",
+            "refactor",
+            "solo_agent",
+        ] {
+            assert!(
+                TRAE_DETAIL_FUNCTIONS.contains(&required),
+                "审计点名项缺失：{required}"
+            );
+        }
+    }
+
+    /// 两个 function 视图的最小夹具（chat_v3 + solo_work_lite，同名模型数值不同）。
+    fn multi_function_fixture() -> Value {
+        serde_json::json!({
+            "function_configs": [
+                {"function": "chat_v3", "config_info_list": [
+                    {"config_name": "deepseek", "context_window_tokens": {"dev": 116000, "max": 1000000}},
+                    {"config_name": "glm", "context_window_tokens": {"dev": 200000}}
+                ]},
+                {"function": "solo_work_lite", "config_info_list": [
+                    {"config_name": "solo-model", "context_window_tokens": {"dev": 168000}},
+                    {"config_name": "deepseek", "context_window_tokens": {"dev": 32000}}
+                ]}
+            ]
+        })
+    }
+
+    /// ★ issue #154 B02：解析必须遍历**全部** function_configs，不能再 `.first()` 只取一个。
+    #[test]
+    fn parse_detail_groups_aggregates_all_functions_not_first() {
+        let groups = parse_detail_groups(&multi_function_fixture());
+        assert_eq!(groups.len(), 2, "两个 function 都要聚合");
+        assert_eq!(groups[0].function, "chat_v3");
+        assert_eq!(
+            groups[0]
+                .models
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["deepseek", "glm"]
+        );
+        assert_eq!(groups[1].function, "solo_work_lite");
+        assert_eq!(
+            groups[1]
+                .models
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["solo-model", "deepseek"]
+        );
+    }
+
+    /// 拍平成 `Vec<ClientModel>` 时跨 function 同名保留首现，**不做数值合并**（防 C05 污染）。
+    #[test]
+    fn parse_detail_params_flattens_and_keeps_first_across_functions() {
+        let models = parse_detail_params(&multi_function_fixture());
+        let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, vec!["deepseek", "glm", "solo-model"]);
+        let deepseek = models
+            .iter()
+            .find(|m| m.name == "deepseek")
+            .expect("deepseek 在册");
+        assert_eq!(
+            deepseek.context_window,
+            Some(116_000),
+            "保留 chat_v3 首现 dev，不被 solo_work_lite 的 32000 覆盖"
+        );
+    }
+
+    fn model_a() -> Vec<ClientModel> {
+        parse_detail_params(&serde_json::json!({
+            "function_configs": [{"function": "chat_v3", "config_info_list": [
+                {"config_name": "A", "context_window_tokens": {"dev": 1000}}
+            ]}]
+        }))
+    }
+
+    /// ★ issue #154 B02：先读到 A，再遇到空（None 或空 Vec）⇒ 仍返回 A 且 `stale=true`、带 note。
+    #[test]
+    fn merge_fetch_keeps_previous_and_marks_stale_on_empty() {
+        let previous = model_a();
+        for fetched in [None, Some(Vec::new())] {
+            let merged = merge_fetch_with_previous(fetched, Some(previous.clone()));
+            assert!(merged.stale, "本次为空必须标 stale");
+            assert_eq!(merged.models.len(), 1);
+            assert_eq!(merged.models[0].name, "A");
+            assert!(merged.note.is_some(), "必须给显式 note，不能只打日志");
+        }
+    }
+
+    /// 本次抓到非空新数据 ⇒ 用新数据、`stale=false`。
+    #[test]
+    fn merge_fetch_uses_new_when_non_empty() {
+        let fresh = model_a();
+        let old = parse_detail_params(&serde_json::json!({
+            "function_configs": [{"function": "chat_v3", "config_info_list": [
+                {"config_name": "OLD", "context_window_tokens": {"dev": 1}}
+            ]}]
+        }));
+        let merged = merge_fetch_with_previous(Some(fresh), Some(old));
+        assert!(!merged.stale);
+        assert_eq!(merged.models[0].name, "A");
+        assert!(merged.note.is_none());
+    }
+
+    /// 新旧都空 ⇒ 空结果且不算 stale（本来就没有，谈不上「保留」）。
+    #[test]
+    fn merge_fetch_empty_both_not_stale() {
+        let merged = merge_fetch_with_previous(None, None);
+        assert!(!merged.stale);
+        assert!(merged.models.is_empty());
+        assert!(merged.note.is_none());
+    }
+
+    /// ★ issue #154 B02：TTL 环境变量 0/空/非法/负数回落默认；合法正值采用。
+    #[test]
+    fn parse_ttl_ms_falls_back_on_invalid() {
+        let default = 6 * 3600 * 1000;
+        for bad in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("0"),
+            Some("-5"),
+            Some("abc"),
+        ] {
+            assert_eq!(parse_ttl_ms(bad, default), default, "{bad:?} 应回落默认");
+        }
+        assert_eq!(parse_ttl_ms(Some("60000"), default), 60_000);
+        assert_eq!(parse_ttl_ms(Some("  120000 "), default), 120_000);
+    }
+
+    /// ★ issue #154 B01：直连条目也要解析对象形态上下文与 status/usage/custom/provider/contact。
+    #[test]
+    fn model_of_reads_b01_fields_and_object_context() {
+        let response = serde_json::json!({
+            "function_configs": [{"function": "chat_v3", "config_info_list": [{
+                "config_name": "deepseek",
+                "context_window_tokens": {"dev": 116000, "max": 1000000},
+                "status": true,
+                "usage": "chat_completion",
+                "is_custom_model": false,
+                "provider": "",
+                "display_contact_config": {"access": {"data": {"identity_list": [2]}}}
+            }]}]
+        });
+        let model = &parse_detail_params(&response)[0];
+        assert_eq!(model.context_window, Some(116_000));
+        assert_eq!(model.context_window_max, Some(1_000_000));
+        assert_eq!(
+            model.context_window_tokens.as_ref().unwrap().dev,
+            Some(116_000)
+        );
+        assert_eq!(model.status, Some(true));
+        assert_eq!(model.usage.as_deref(), Some("chat_completion"));
+        assert!(!model.is_custom_model);
+        assert_eq!(
+            model.display_contact_config.as_ref().unwrap()["access"]["data"]["identity_list"][0],
+            2
+        );
     }
 }

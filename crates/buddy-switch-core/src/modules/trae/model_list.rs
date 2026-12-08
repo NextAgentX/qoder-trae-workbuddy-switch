@@ -90,7 +90,15 @@ pub struct ClientModel {
     /// 因此消费方（Trae 网关的 `/v1/models`）必须有兜底，不能只依赖本字段。
     pub context_window_max: Option<i64>,
     /// 单次回复上限（`prompt_max_tokens`），取不到为 `None`。
+    ///
+    /// ⚠️ 名字容易误读：它**不是**「输入提示词上限」，而是上游给该条目声明的
+    /// 回复/预算上限（实测 chat_v3 deepseek = 936000，solo_work_lite = 168000）。
     pub prompt_max_tokens: Option<i64>,
+    /// 请求体 `max_tokens` 应取的值（上游 `max_tokens`，如 chat_v3 的 `64000`）。
+    ///
+    /// ★ issue #154 A02：插件客户端调该模型时会带 `max_tokens`，本仓此前**从不解析、
+    /// 也不注入** ⇒ 全部落服务端默认。`None` = 该条目没声明（此时不注入，别猜）。
+    pub max_tokens: Option<i64>,
     /// 积分倍率（`features.consumption_rate.data.rate`，如 `0.2` = 基准价的 0.2 倍）。
     ///
     /// ★ issue #65：上游一直下发这个字段，此前解析时被丢弃 ⇒ 界面查「这个模型多少积分」
@@ -135,6 +143,89 @@ pub struct ClientModel {
     /// 混为一谈会让 TraeWork 侧（实测 `solo_work_lite` 22 条只有 1 条带档位）看着像
     /// 「全都不支持思考」，而真相是「这条程序位的清单里没这项能力」。
     pub thinking: ThinkingSupport,
+    /// 上游的 `config_source`（issue #154 C04，**仅证据采集**）。
+    ///
+    /// 审计与插件 README 声称 `config_source = 2` 表示「企业 seat 内置模型」，
+    /// 但本仓**没有企业账号、也没有真实样本**验证过这个取值语义。
+    /// 因此这里只把它**原样解析出来**（`None` = 上游没下发 / 不是数字），
+    /// 不做任何过滤决策 —— 判定逻辑等真机证据齐备后再接线（见
+    /// `docs/history/trae-plugin-audit-2026-12-07.md` §C04）。
+    #[serde(default)]
+    pub config_source: Option<i64>,
+    /// `context_window_tokens.dev/max` 两档（★ issue #154 B01）。
+    ///
+    /// chat_v3 等 IDE 条目用的是**对象形态** `context_window_tokens: {dev, max}`
+    /// （实测 116k/1M），而 solo 系列用 `context_window_size.default/max`。
+    /// 本字段原样留存对象两档；与 [`ClientModel::context_window`] 的取舍见
+    /// [`ClientModel::effective_context_window`]。
+    #[serde(default)]
+    pub context_window_tokens: Option<ContextWindowTokens>,
+    /// 上游条目状态（`status`，如 `false` = 不可用）。**只解析、不参与过滤**（本轮不接线）。
+    #[serde(default)]
+    pub status: Option<bool>,
+    /// 上游用途（`usage`，如 `chat_completion`）。**只解析、不参与过滤**。
+    #[serde(default)]
+    pub usage: Option<String>,
+    /// 是否用户自建模型槽（上游 `is_custom_model`）；缺失为 `false`（布尔缺省即 false，
+    /// 不是「未知」——「未知」只用于 Option 数值/字符串）。
+    #[serde(default)]
+    pub is_custom_model: bool,
+    /// 第三方/自定义路由提供方（上游 `provider`，如 `openrouter`）；缺失为 `None`。
+    /// [`ClientModel::is_bypass`] 已据 `provider` 非空派生，本字段保留原值供展示/后续过滤。
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// 套餐标识原始配置（上游 `display_contact_config`），**原样留存**。
+    ///
+    /// 套餐 `identity_list` 位于 `access.data.identity_list`（审计 §B01）。本仓无企业账号
+    /// 样本、真实取值（Free 0/Pro 1/…）未验证，故只解析不启用；套餐过滤见纯函数
+    /// [`filter_by_plan`]（当前**无调用点**，`plan_filter` 开关保持默认关）。
+    #[serde(default)]
+    pub display_contact_config: Option<Value>,
+}
+
+/// `context_window_tokens` 的 `dev` / `max` 两档（chat_v3 等 IDE 条目形态）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextWindowTokens {
+    /// `__dev` 通道实际可用窗口（保守口径，见网关 `trae::catalog` 的 C05 收口）。
+    pub dev: Option<i64>,
+    /// Max Mode 声明上限（可能不存在）。
+    pub max: Option<i64>,
+}
+
+impl ClientModel {
+    /// 生效的默认上下文窗口（`dev` 档）。
+    ///
+    /// ★ issue #154 B01「两者都读到时的取舍规则」：
+    /// 1. 优先 `context_window_tokens.dev` —— chat_v3 等新 IDE 形态（审计 §B01 明确
+    ///    chat_v3 用 `context_window_tokens` 而非 `context_window_size`）；
+    /// 2. 否则回落到 [`ClientModel::context_window`]（`context_window_size.default`，
+    ///    兼容 solo 系列）；
+    /// 3. 两者都没有 ⇒ `None`（**不许用 0 代替「未知」**）。
+    pub fn effective_context_window(&self) -> Option<i64> {
+        self.context_window_tokens
+            .as_ref()
+            .and_then(|tokens| tokens.dev)
+            .or(self.context_window)
+    }
+
+    /// 生效的上限窗口（`max` 档）：优先 `context_window_tokens.max`，
+    /// 否则 [`ClientModel::context_window_max`]（`context_window_size.max`）。
+    pub fn effective_context_window_max(&self) -> Option<i64> {
+        self.context_window_tokens
+            .as_ref()
+            .and_then(|tokens| tokens.max)
+            .or(self.context_window_max)
+    }
+
+    /// 是否企业 seat 内置模型（上游 `config_source == 2`，插件声明、**未在真实企业 seat 验证**）。
+    ///
+    /// ★ issue #154 C04：本轮**只挂标记**，不据此过滤、也不做企业 console 直连 / 4245 回退
+    /// （后者需真机账号抓包，见 `docs/history/trae-plugin-audit-2026-12-07.md` §C04）。
+    /// `config_source = 3`（个人自定义槽）同样不在此标记，本轮也不按它过滤。
+    pub fn is_enterprise_builtin(&self) -> bool {
+        self.config_source == Some(2)
+    }
 }
 
 /// 思考档位的声明状态。
@@ -223,6 +314,82 @@ impl ClientModelList {
     }
 }
 
+/// 按套餐标识过滤模型（★ issue #154 B01，**只写函数 + 单测，不接线到任何调用点**）。
+///
+/// ## 保守语义（读不到不误杀）
+/// - `plan_identity = None`（读不到套餐，例如本仓无企业账号样本）⇒ **原样返回全部**；
+/// - `plan_identity = Some([])`（读到空套餐，视为无有效标识）⇒ 同样原样返回，避免误杀；
+/// - `Some(ids)`：仅当模型 `display_contact_config.access.data.identity_list`
+///   （兼容顶层 `identity_list`）里**至少有一个套餐标识命中 `ids`** 时保留。
+///   - 模型**完全没有**可解析的 `identity_list`（缺失 / 空 / 脏）⇒ **保留**（fail-open）：
+///     本仓无企业账号样本、该 schema 未真机验证，把「没声明套餐」的模型直接删掉属于误杀；
+///     等真机样本确认 `identity_list` 到底是「白名单」还是「可访问集合」后再收紧。
+///
+/// ## 为什么当前不接线
+///
+/// 真实套餐取值来自 `ide_user_ent_usage`（审计 §B01：Free 0 / Pro 1 / Pro+ 2 / Ultra 3 /
+/// Trial 4 / Lite 5 / Express 100），本仓**没有企业账号样本**验证字段位置与取值。
+/// 因此 `TraeGatewayConfig.plan_filter` 开关保持默认 `false`、保持未启用；本函数仅作为
+/// 可单测的纯逻辑就位，接线必须等真机证据齐备。
+pub fn filter_by_plan(models: Vec<ClientModel>, plan_identity: Option<&[i64]>) -> Vec<ClientModel> {
+    let Some(plan) = plan_identity else {
+        return models;
+    };
+    if plan.is_empty() {
+        return models;
+    }
+    models
+        .into_iter()
+        .filter(|model| model_allowed_by_plan(model, plan))
+        .collect()
+}
+
+/// 单条模型是否允许进入给定套餐；无套餐声明时保守保留（见 [`filter_by_plan`] 文档）。
+fn model_allowed_by_plan(model: &ClientModel, plan: &[i64]) -> bool {
+    let identities = plan_identities_of(model);
+    if identities.is_empty() {
+        return true;
+    }
+    identities.iter().any(|id| plan.contains(id))
+}
+
+/// 从 `display_contact_config` 抽取套餐标识（i64）。
+///
+/// 主路径 `access.data.identity_list`（审计 §B01）；兼容顶层 `identity_list`。
+/// 列表元素可能是数字，也可能是 `{"identity":2}` / `{"id":2}` / `{"plan_identity":2}`
+/// 这类对象（真实形状未验证，故对常见键名都容忍）。
+fn plan_identities_of(model: &ClientModel) -> Vec<i64> {
+    let Some(config) = &model.display_contact_config else {
+        return Vec::new();
+    };
+    let mut lists: Vec<&[Value]> = Vec::new();
+    if let Some(list) = config
+        .pointer("/access/data/identity_list")
+        .and_then(Value::as_array)
+    {
+        lists.push(list.as_slice());
+    }
+    if let Some(list) = config.get("identity_list").and_then(Value::as_array) {
+        lists.push(list.as_slice());
+    }
+    let mut out = Vec::new();
+    for list in lists {
+        for item in list {
+            if let Some(number) = as_i64(item) {
+                out.push(number);
+            } else if let Some(object) = item.as_object() {
+                for key in ["identity", "id", "plan_identity", "plan_id"] {
+                    if let Some(number) = object.get(key).and_then(as_i64) {
+                        out.push(number);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 该变体「客户端此刻在用的」userData 目录候选（去重，**只读、不建目录**）。
 ///
 /// 顺序：先「装着登录态的那个目录」（与 uid 同源），再按活跃度补上其余存在候选。
@@ -260,9 +427,13 @@ fn state_db_candidates(root: &Path) -> [PathBuf; 2] {
 pub fn read_client_model_list(variant: TraeVariant) -> ClientModelList {
     let now = now_ms();
     if let Some(models) = super::model_list_upstream::fresh_models(variant, now) {
-        let note = super::model_list_upstream::billing_warning(variant)
+        let mut note = super::model_list_upstream::billing_warning(variant)
             .map(|warning| format!("能力清单来自直连上游；{warning}"))
             .unwrap_or_else(|| "清单来自直连上游（不是客户端缓存）".to_string());
+        // ★ issue #154 B02：空列表沿用旧缓存时，refresh 写入的 stale 说明必须在 note 可见。
+        if let Some(fetch_note) = super::model_list_upstream::fetch_warning(variant) {
+            note = format!("{note}；{fetch_note}");
+        }
         return ClientModelList::from_upstream(variant, models, now, note);
     }
     let dirs = candidate_dirs(variant);
@@ -338,12 +509,12 @@ fn stale_upstream_models(variant: TraeVariant, now: i64) -> Option<ClientModelLi
     } else {
         format!("约 {hours} 小时前")
     };
-    Some(ClientModelList::from_upstream(
-        variant,
-        models,
-        now,
-        format!("客户端缓存不可用，展示的是 {age}从上游直连抓取的清单"),
-    ))
+    let mut note = format!("客户端缓存不可用，展示的是 {age}从上游直连抓取的清单");
+    // ★ issue #154 B02：过期兜底路径同样要让「本次沿用旧缓存」可见。
+    if let Some(fetch_note) = super::model_list_upstream::fetch_warning(variant) {
+        note = format!("{note}；{fetch_note}");
+    }
+    Some(ClientModelList::from_upstream(variant, models, now, note))
 }
 
 /// 从**指定** userData 目录读清单。
@@ -364,7 +535,7 @@ fn read_dir_model_list(
     else {
         return Ok(None);
     };
-    let Some(hit) = read_key_from_db(&db, prefer_uid)? else {
+    let Some(hit) = read_key_from_db(&db, variant, prefer_uid)? else {
         return Ok(None);
     };
     let groups = parse_groups(&hit.value);
@@ -405,6 +576,21 @@ struct KeyHit {
 
 /// 从 `state.vscdb` 读模型清单键。
 ///
+/// 多条命中时先按 `prefer_uid` 圈定**同一个账号**的缓存，再在其中优先「内容里含本程序位
+/// `function` 分组」的那条，其次该账号的第一条 —— **绝不跨 uid 选键**。
+///
+/// ## ★ 为什么绝不跨 uid（issue #154 A01 / 决策「选键不串号」）
+///
+/// 跨账号选键会把**别的账号的清单**当成本账号可用模型：不同账号的 `function` 白名单、
+/// 套餐、模型集合都可能不同，出口列出的名字在本账号下会 `4001`；更糟的是请求归属
+/// 与缓存口径会错位（账本按 uid 分桶，读的是别人的清单）。
+/// 因此 `prefer_uid` 给了就一定只在同 uid 内选：同 uid 没有目标分组 ⇒ 回退**同 uid 第一条**，
+/// 由出口（`servable_entries`）fail-closed 成静态兜底并告警；同 uid 一条清单都没有 ⇒
+/// 返回 `None`（宁可读不到，也不借别人的）。
+///
+/// `prefer_uid` 为 `None`（拿不到登录 uid）时才退化为「任意键」—— 此时没有可判定的归属，
+/// 只能按内容匹配，否则整条读取路径会静默失效。
+///
 /// ## 为什么用 `substr` 而不是 `LIKE`
 ///
 /// 键后缀是 `AI.agent.model.model_list_map` —— 里面的 `_` 在 **`LIKE` 里是通配符**
@@ -412,8 +598,26 @@ struct KeyHit {
 /// `AI.agent.model.modelXlistYmap` 这类键，进而由 [`uid_from_key`] 解析出**错误的 uid**。
 /// `substr(key, -length(?1)) = ?1` 是**字面**比较，没有模式语义 —— 这才是「以该后缀结尾」。
 ///
-/// 多条命中时优先 `prefer_uid` 对应的那条，否则取第一条。
-fn read_key_from_db(db: &Path, prefer_uid: Option<&str>) -> Result<Option<KeyHit>, String> {
+/// ## ★ 为什么同 uid 内「分组匹配」优先（issue #154 A01）
+///
+/// 同一个用户可能同时存有 TraeWork（键分隔符 `:`）与 TraeCode（`_`）**两份清单**，
+/// 两份的 `function` 分组不同（`solo_work_lite` vs `chat_v3`）。原来的顺序是
+/// 「`prefer_uid` 命中哪条算哪条，否则第一条」，而 `prefer_uid` 只解析 uid、**不看内容**：
+/// 本机实测 5 个键里冒号 SOLO 键的 rowid 在前，于是 `TraeMerged` 会读到
+/// `solo_work_lite` 那份清单 ⇒ 目标分组缺失 ⇒ 网关出口回落到**全并集**
+/// （修复前 35 条，其中 18 条在 `chat_v3` 下 `4001` 调不动）。
+///
+/// 选键只看**内容有没有目标分组**，不看分隔符：分隔符按产品线分家是既成事实，
+/// 硬编码任一个都会让另一半静默读不到（见模块头）。
+///
+/// 同 uid 内一份都不含目标分组时回退该 uid 第一条（仍要能读）—— 客户端版本变动 /
+/// 上游改名时，「读不到」比「读到别的分组」更没有用；出口侧（`servable_entries`）
+/// 负责 fail-closed。
+fn read_key_from_db(
+    db: &Path,
+    variant: TraeVariant,
+    prefer_uid: Option<&str>,
+) -> Result<Option<KeyHit>, String> {
     let conn =
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| format!("打开 state.vscdb 失败: {error}"))?;
@@ -445,14 +649,36 @@ fn read_key_from_db(db: &Path, prefer_uid: Option<&str>) -> Result<Option<KeyHit
     }
 
     let key_count = hits.len();
-    let chosen = match prefer_uid {
+    let function = variant.function();
+    // ① 先按 uid 圈定候选：**绝不跨账号选键**（见函数文档）。
+    let scoped: Vec<&(String, String)> = match prefer_uid {
         Some(uid) => hits
             .iter()
-            .find(|(key, _)| key_belongs_to_uid(key, uid))
-            .or_else(|| hits.first()),
-        None => hits.first(),
+            .filter(|(key, _)| key_belongs_to_uid(key, uid))
+            .collect(),
+        None => hits.iter().collect(),
     };
-    let Some((key, value)) = chosen else {
+    if scoped.is_empty() {
+        // 指定 uid 在库里没有清单（还没登录过 / 刚换号）：宁可「读不到」，
+        // 也不拿别的账号的清单冒充 —— 出口会走静态兜底并告警。
+        return Ok(None);
+    }
+    // ② 同 uid 内优先「内容里含本程序位 function 分组」的键（顺序即 rowid 顺序）。
+    let mut candidates: Vec<&(String, String)> = scoped
+        .iter()
+        .copied()
+        .filter(|(_, value)| {
+            parse_groups(value)
+                .iter()
+                .any(|group| group.function == function)
+        })
+        .collect();
+    if candidates.is_empty() {
+        // 同 uid 内没有任何一份含目标分组：回退该 uid 的第一条，让读取本身可用；
+        // 出口侧（`servable_entries`）负责 fail-closed。
+        candidates = scoped;
+    }
+    let Some((key, value)) = candidates.first().copied() else {
         return Ok(None);
     };
 
@@ -536,6 +762,11 @@ fn parse_model(value: &Value) -> Option<ClientModel> {
 
     let (efforts, default_effort, thinking) = parse_thinking(value.get("reasoning_effort_config"));
 
+    // ★ issue #154 B01：chat_v3 用对象形态 `context_window_tokens.{dev,max}`；
+    //   与 solo 系列的 `context_window_size` 并存，二者取舍见 `effective_context_window`。
+    let context_window_tokens = parse_context_window_tokens(value.get("context_window_tokens"));
+    let provider = optional_string_field(value, "provider");
+
     Some(ClientModel {
         name,
         display_name,
@@ -558,7 +789,13 @@ fn parse_model(value: &Value) -> Option<ClientModel> {
             .get("context_window_size")
             .and_then(|size| size.get("max"))
             .and_then(as_i64),
+        // ★ issue #154 B01：对象形态两档原样留存（chat_v3）；不覆盖上面的
+        //   `context_window`（solo 系列 `context_window_size.default` 读法保留）。
+        context_window_tokens,
         prompt_max_tokens: value.get("prompt_max_tokens").and_then(as_i64),
+        // ★ issue #154 A02：上游随清单下发 `max_tokens`（chat_v3 deepseek = 64000，
+        //   solo_work_lite = 32000）；此前被丢弃 ⇒ 网关只能发死值或不发。
+        max_tokens: value.get("max_tokens").and_then(as_i64),
         // ★ issue #65：这两项一直随清单下发，此前被丢弃 ⇒ 界面只能显示名字与窗口。
         //   实测（2026-10-21 Trae CN `state.vscdb`）：
         //   `features.consumption_rate.data.rate` = 0.06～1.83；`assistant` 分组整组没有。
@@ -578,7 +815,139 @@ fn parse_model(value: &Value) -> Option<ClientModel> {
         efforts,
         default_effort,
         thinking,
+        // ★ issue #154 C04：只采集证据，不参与过滤（语义未验证）。
+        config_source: value.get("config_source").and_then(as_i64),
+        // ★ issue #154 B01：以下字段只解析、不启用过滤（套餐过滤见 `filter_by_plan`，未接线）。
+        status: value.get("status").and_then(Value::as_bool),
+        usage: optional_string_field(value, "usage"),
+        is_custom_model: bool_field(value, "is_custom_model"),
+        provider,
+        // ★ issue #154 B01/C04：除原始 `display_contact_config` 外，兼容本机实测的
+        //   `features.access.data.identity_list` 套餐路径（见 [`parse_contact_config`]）。
+        display_contact_config: parse_contact_config(value),
     })
+}
+
+/// 归一化套餐 / 企业访问配置（issue #154 B01 / C04）。
+///
+/// 真实客户端缓存（2026-12-07 本机 Trae CN / TRAE SOLO CN 只读实测）里，套餐身份列表挂在
+/// `features.access.data.identity_list`（int 数组，全量条目都有），而审计写的
+/// `display_contact_config.access.data.identity_list` 在本机**全部为空**；后者在插件
+/// README / 其他客户端版本可能存在。两条路径都要兼容：
+///
+/// - 原始 `display_contact_config` 对象的**全部键原样保留**（管理面诊断仍看原文）；
+/// - 当 `features.access.data.identity_list` 非空、而原始配置里没有可解析的
+///   `access.data.identity_list` 时，把它并入 `access.data.identity_list`，供
+///   [`plan_identities_of`] 统一抽取（display 路径优先、features 补集、去重保序）；
+/// - 两者都没有 ⇒ `None`（不造空壳，保持「未下发」与「空数组」的区别）。
+fn parse_contact_config(value: &Value) -> Option<Value> {
+    let feature_ids: Vec<i64> = value
+        .pointer("/features/access/data/identity_list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(as_i64)
+        .collect();
+    if feature_ids.is_empty() {
+        return value.get("display_contact_config").cloned();
+    }
+
+    let mut config = match value.get("display_contact_config") {
+        Some(existing @ Value::Object(_)) => existing.clone(),
+        _ => serde_json::Map::new().into(),
+    };
+
+    // 合并既有 display 路径与 features 路径的身份标识，去重保序。
+    let mut merged: Vec<i64> = Vec::new();
+    if let Some(existing) = config
+        .pointer("/access/data/identity_list")
+        .and_then(Value::as_array)
+    {
+        for item in existing {
+            if let Some(id) = as_i64(item) {
+                if !merged.contains(&id) {
+                    merged.push(id);
+                }
+            }
+        }
+    }
+    for id in feature_ids {
+        if !merged.contains(&id) {
+            merged.push(id);
+        }
+    }
+
+    let Some(object) = config.as_object_mut() else {
+        return Some(config);
+    };
+    let access = object
+        .entry("access")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(access_obj) = access.as_object_mut() {
+        let data = access_obj
+            .entry("data")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(data_obj) = data.as_object_mut() {
+            data_obj.insert(
+                "identity_list".to_string(),
+                Value::Array(merged.into_iter().map(Value::from).collect()),
+            );
+        }
+    }
+    Some(config)
+}
+
+/// 解析企业自定义超参（上游 `enterprise_custom_hyper_params`，issue #154 C04）。
+///
+/// 该字段仅在直连 `batch_get_detail_param` 响应里出现（本仓无企业 seat 样本、语义未验证），
+/// 这里只做**原样取值**（不解析内部结构、不发起出站请求），供后续企业链路接线。
+pub fn enterprise_custom_hyper_params(value: &Value) -> Option<&Value> {
+    value.get("enterprise_custom_hyper_params")
+}
+
+/// 解析企业模型明细列表（上游 `model_detail_list`，issue #154 C04）。
+///
+/// 原样返回数组元素；缺失 / 非数组 ⇒ 空 `Vec`（不造壳）。
+pub fn model_detail_list(value: &Value) -> Vec<Value> {
+    value
+        .get("model_detail_list")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// 解析 `context_window_tokens`：兼容对象 `{dev,max}` 与裸数字/数字字符串（旧夹具形态）。
+///
+/// 对象两档都缺失时返回 `None`（不要造一个全 `None` 的壳）；裸值按 `dev` 处理
+/// （历史上上游曾直接给整数窗口）。
+pub fn parse_context_window_tokens(value: Option<&Value>) -> Option<ContextWindowTokens> {
+    let value = value?;
+    match value {
+        Value::Object(_) => {
+            let dev = value.get("dev").and_then(as_i64);
+            let max = value.get("max").and_then(as_i64);
+            if dev.is_none() && max.is_none() {
+                None
+            } else {
+                Some(ContextWindowTokens { dev, max })
+            }
+        }
+        Value::Number(_) | Value::String(_) => as_i64(value).map(|dev| ContextWindowTokens {
+            dev: Some(dev),
+            max: None,
+        }),
+        _ => None,
+    }
+}
+
+/// 取可选字符串字段；缺失 / 非字符串 / 纯空白 ⇒ `None`（区别于「空串」）。
+fn optional_string_field(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// Parse the billing section of the web-format Trae model catalog.
@@ -629,6 +998,7 @@ pub fn parse_billing_features(features: Option<&Value>) -> Option<ClientModel> {
         context_window: None,
         context_window_max: None,
         prompt_max_tokens: None,
+        max_tokens: None,
         credits_rate: display_rate,
         discount_rate,
         discount_before_rate: discount
@@ -671,6 +1041,14 @@ pub fn parse_billing_features(features: Option<&Value>) -> Option<ClientModel> {
         efforts: Vec::new(),
         default_effort: None,
         thinking: ThinkingSupport::Unknown,
+        config_source: None,
+        // ★ issue #154 B01：网页计费条目不含这些 IDE 清单字段，一律回落「未知」默认。
+        context_window_tokens: None,
+        status: None,
+        usage: None,
+        is_custom_model: false,
+        provider: None,
+        display_contact_config: None,
     });
 }
 /// 解析 `reasoning_effort_config` → `(可选档位, 默认档, 声明状态)`。
@@ -905,6 +1283,99 @@ mod tests {
         cleanup(&root);
     }
 
+    /// ★ 护栏（issue #154 A01）：同一个用户的 TraeWork / TraeCode 两份缓存并存时，
+    /// 选键必须按**内容里的 function 分组**，而不是 rowid 先后。
+    ///
+    /// 修复前：冒号 `solo_work_lite` 键（rowid 在前）会被 `TraeMerged` 选中 ⇒ 目标分组
+    /// `chat_v3` 缺失 ⇒ 网关出口回落全并集 ⇒ 18 条模型「列了却 4001」。
+    #[test]
+    fn select_key_prefers_the_cache_holding_the_variant_function() {
+        let work = r#"{"solo_work_lite":[{"name":"work-model"}]}"#;
+        let code = r#"{"chat_v3":[{"name":"code-model"}]}"#;
+        let work_key = format!("9000000000000001:{MODEL_LIST_KEY_SUFFIX}");
+        let code_key = format!("9000000000000002_{MODEL_LIST_KEY_SUFFIX}");
+
+        // ① 冒号 SOLO 键 rowid 在前：TraeMerged 仍必须选到 chat_v3 那份。
+        let root = temp_user_data(&[(work_key.as_str(), work), (code_key.as_str(), code)]);
+        let list = read_dir_model_list(&root, TraeVariant::TraeMerged, None)
+            .expect("读库不该失败")
+            .expect("应当读到清单");
+        assert_eq!(list.groups[0].function, "chat_v3");
+        assert_eq!(list.groups[0].models[0].name, "code-model");
+        cleanup(&root);
+
+        // ② 反过来插入（下划线在前）：TraeWork 仍必须选到 solo_work_lite 那份。
+        let root = temp_user_data(&[(code_key.as_str(), code), (work_key.as_str(), work)]);
+        let list = read_dir_model_list(&root, TraeVariant::TraeWork, None)
+            .expect("读库不该失败")
+            .expect("应当读到清单");
+        assert_eq!(list.groups[0].function, "solo_work_lite");
+        assert_eq!(list.groups[0].models[0].name, "work-model");
+        cleanup(&root);
+    }
+
+    /// ★ `prefer_uid` 仍要在**含目标分组**的候选里生效：不能为了选 function 而串号。
+    #[test]
+    fn select_key_applies_prefer_uid_within_function_candidates() {
+        let code_a = r#"{"chat_v3":[{"name":"model-a"}]}"#;
+        let code_b = r#"{"chat_v3":[{"name":"model-b"}]}"#;
+        let key_a = format!("9100000000000001_{MODEL_LIST_KEY_SUFFIX}");
+        let key_b = format!("9100000000000002_{MODEL_LIST_KEY_SUFFIX}");
+        let root = temp_user_data(&[(key_a.as_str(), code_a), (key_b.as_str(), code_b)]);
+        let list = read_dir_model_list(&root, TraeVariant::TraeMerged, Some("9100000000000002"))
+            .expect("读库不该失败")
+            .expect("应当读到清单");
+        assert_eq!(list.groups[0].models[0].name, "model-b");
+        assert_eq!(list.uid.as_deref(), Some("9100000000000002"));
+        cleanup(&root);
+    }
+
+    /// ★★ 护栏（issue #154 A01 / 决策「选键不串号」）：**绝不跨 uid** 选键。
+    ///
+    /// 构造「别人的 uid 有 `chat_v3`、当前 uid 只有 `solo_work_lite`」的局面：
+    /// - 当前 uid 内没有目标分组 ⇒ 只能回退**同 uid** 第一条（`solo_work_lite`），
+    ///   之后由出口 fail-closed 走静态兜底；
+    /// - 绝不能因为「别人那份内容更匹配」就跨过去读别人的清单。
+    ///
+    /// 反例（改坏会红）：先按 function 全局筛候选、再找 `prefer_uid` ⇒ 会选中别的 uid。
+    #[test]
+    fn select_key_never_crosses_uid_even_when_other_uid_matches_function() {
+        let other_code = r#"{"chat_v3":[{"name":"other-uid-model"}]}"#;
+        let mine_work = r#"{"solo_work_lite":[{"name":"my-model"}]}"#;
+        // 别人的键 rowid 在前，且内容正好是 TraeMerged 要的 chat_v3。
+        let other_key = format!("9200000000000002_{MODEL_LIST_KEY_SUFFIX}");
+        let my_key = format!("9200000000000001:{MODEL_LIST_KEY_SUFFIX}");
+        let root = temp_user_data(&[
+            (other_key.as_str(), other_code),
+            (my_key.as_str(), mine_work),
+        ]);
+
+        let list = read_dir_model_list(&root, TraeVariant::TraeMerged, Some("9200000000000001"))
+            .expect("读库不该失败")
+            .expect("同 uid 有清单就必须读到它");
+        assert_eq!(
+            list.uid.as_deref(),
+            Some("9200000000000001"),
+            "必须仍属于当前 uid，不能读到别人的缓存"
+        );
+        assert_eq!(
+            list.groups[0].function, "solo_work_lite",
+            "同 uid 内没有目标分组时回退该 uid 的第一条（再由出口 fail-closed）"
+        );
+        assert_eq!(list.groups[0].models[0].name, "my-model");
+        cleanup(&root);
+
+        // 当前 uid 在库里一条清单都没有 ⇒ `None`（宁可读不到，也不借别人的）。
+        let root = temp_user_data(&[(other_key.as_str(), other_code)]);
+        assert!(
+            read_dir_model_list(&root, TraeVariant::TraeMerged, Some("9200000000000001"))
+                .expect("读库不该失败")
+                .is_none(),
+            "不得跨 uid 回退到别人的清单"
+        );
+        cleanup(&root);
+    }
+
     /// 「读不到」是**正常状态**（`Ok(None)`），不是错误 —— 上层据此继续试别的候选目录。
     #[test]
     fn absent_key_or_db_yields_none_not_error() {
@@ -967,6 +1438,44 @@ mod tests {
         );
         assert!(!models[2].is_bypass, "provider 全空白 ⇒ 不是 bypass");
         assert!(!models[3].is_bypass, "两者都空 ⇒ 正常条目");
+    }
+
+    /// ★ issue #154 A02：`max_tokens` 必须解析（此前被丢弃 ⇒ 网关只能发死值）。
+    #[test]
+    fn parse_model_reads_max_tokens() {
+        let raw = r#"{"chat_v3":[
+            {"name":"deepseek-v4.1-pro","max_tokens":64000,"prompt_max_tokens":936000},
+            {"name":"no-budget"},
+            {"name":"string-budget","max_tokens":"32000"}
+        ]}"#;
+        let groups = parse_groups(raw);
+        let models = &groups[0].models;
+        assert_eq!(models[0].max_tokens, Some(64_000));
+        assert_eq!(models[0].prompt_max_tokens, Some(936_000));
+        assert_eq!(models[1].max_tokens, None, "未声明 ⇒ None（不是 0）");
+        assert_eq!(models[2].max_tokens, Some(32_000), "数字字符串同样认");
+    }
+
+    /// ★ issue #154 C04：`config_source` 只做**证据采集**（原样解析、不参与过滤）。
+    ///
+    /// 审计称 `2` = 企业 seat 内置模型，但本仓无企业账号、无样本验证 ⇒ 解析出来即可，
+    /// 任何「按 config_source 过滤」的判定必须等真机证据（见审计 §C04）。
+    #[test]
+    fn parse_model_reads_config_source_as_evidence_only() {
+        let raw = r#"{"chat_v3":[
+            {"name":"enterprise-builtin","config_source":2},
+            {"name":"string-source","config_source":"2"},
+            {"name":"no-source"},
+            {"name":"bad-source","config_source":"enterprise"}
+        ]}"#;
+        let groups = parse_groups(raw);
+        let models = &groups[0].models;
+        assert_eq!(models[0].config_source, Some(2));
+        assert_eq!(models[1].config_source, Some(2), "数字字符串同样认");
+        assert_eq!(models[2].config_source, None, "未下发 ⇒ None（不是 0）");
+        assert_eq!(models[3].config_source, None, "脏值 ⇒ None");
+        // 关键：解析出来**不影响**是否被当第三方路由过滤（本轮不接线语义）。
+        assert!(!models[0].is_bypass);
     }
 
     /// ★ 护栏：脏值一律归一，**绝不让非字符串传到展示层**（本仓踩过 React 白屏）。
@@ -1057,5 +1566,250 @@ mod tests {
             {"support_thinking":true,"options":["low"],"default_level":"max"}}]}"#;
         let groups = parse_groups(raw);
         assert!(groups[0].models[0].default_effort.is_none());
+    }
+
+    /// 测试辅助：把多分组 JSON 拍平成模型列表。
+    fn models_from_raw(raw: &str) -> Vec<ClientModel> {
+        parse_groups(raw)
+            .into_iter()
+            .flat_map(|group| group.models)
+            .collect()
+    }
+
+    /// ★ issue #154 B01：`context_window_tokens` 对象两档（chat_v3 形态）必须解析；
+    /// 裸数字（旧夹具）与全 null 对象也要容错。
+    #[test]
+    fn parse_model_reads_context_window_tokens_object() {
+        let raw = r#"{"chat_v3":[
+            {"name":"deepseek","context_window_tokens":{"dev":116000,"max":1000000}},
+            {"name":"legacy-int","context_window_tokens":200000},
+            {"name":"empty-obj","context_window_tokens":{"dev":null,"max":null}}
+        ]}"#;
+        let models = models_from_raw(raw);
+        assert_eq!(
+            models[0].context_window_tokens.as_ref().unwrap().dev,
+            Some(116_000)
+        );
+        assert_eq!(
+            models[0].context_window_tokens.as_ref().unwrap().max,
+            Some(1_000_000)
+        );
+        assert_eq!(
+            models[1].context_window_tokens.as_ref().unwrap().dev,
+            Some(200_000)
+        );
+        assert!(
+            models[2].context_window_tokens.is_none(),
+            "两档都缺 ⇒ None，不造空壳"
+        );
+    }
+
+    /// ★ issue #154 B01：`context_window_size`（solo）与 `context_window_tokens`（chat_v3）
+    /// 两者都读到时的取舍：`tokens.dev/max` 优先，缺失回落 `context_window(_max)`，
+    /// 都没有则 `None`（不许用 0 代替未知）。
+    #[test]
+    fn effective_context_window_prefers_tokens_over_size() {
+        let both = models_from_raw(
+            r#"{"g":[{"name":"m",
+            "context_window_size":{"default":256000,"max":512000},
+            "context_window_tokens":{"dev":116000,"max":1000000}}]}"#,
+        );
+        let model = &both[0];
+        assert_eq!(
+            model.context_window,
+            Some(256_000),
+            "原始 size 读法保留（兼容 solo）"
+        );
+        assert_eq!(
+            model.effective_context_window(),
+            Some(116_000),
+            "tokens.dev 优先"
+        );
+        assert_eq!(
+            model.effective_context_window_max(),
+            Some(1_000_000),
+            "tokens.max 优先"
+        );
+
+        let solo = models_from_raw(
+            r#"{"g":[{"name":"s","context_window_size":{"default":168000,"max":null}}]}"#,
+        );
+        assert_eq!(solo[0].effective_context_window(), Some(168_000));
+        assert_eq!(solo[0].effective_context_window_max(), None);
+
+        let none = models_from_raw(r#"{"g":[{"name":"n"}]}"#);
+        assert_eq!(none[0].effective_context_window(), None);
+        assert_eq!(none[0].effective_context_window_max(), None);
+    }
+
+    /// ★ issue #154 B01：`status / usage / is_custom_model / provider / display_contact_config`
+    /// 全部解析；缺失一律 `None`/`false`。
+    #[test]
+    fn parse_model_reads_b01_status_usage_custom_provider_contact() {
+        let raw = r#"{"chat_v3":[{
+            "name":"ent","status":false,"usage":"chat_completion",
+            "is_custom_model":true,"provider":"openrouter",
+            "display_contact_config":{"access":{"data":{"identity_list":[2,3]}}}
+        }]}"#;
+        let model = &models_from_raw(raw)[0];
+        assert_eq!(model.status, Some(false));
+        assert_eq!(model.usage.as_deref(), Some("chat_completion"));
+        assert!(model.is_custom_model);
+        assert_eq!(model.provider.as_deref(), Some("openrouter"));
+        assert_eq!(plan_identities_of(model), vec![2, 3]);
+
+        let missing = &models_from_raw(r#"{"g":[{"name":"x"}]}"#)[0];
+        assert_eq!(missing.status, None);
+        assert_eq!(missing.usage, None);
+        assert!(!missing.is_custom_model);
+        assert_eq!(missing.provider, None);
+        assert!(missing.display_contact_config.is_none());
+    }
+
+    /// ★ issue #154 B01：读不到套餐（`None`）或空切片 ⇒ 原样返回全部，绝不误杀。
+    #[test]
+    fn filter_by_plan_none_and_empty_return_all() {
+        let models = models_from_raw(
+            r#"{"g":[
+                {"name":"a","display_contact_config":{"access":{"data":{"identity_list":[2]}}}},
+                {"name":"b"}
+            ]}"#,
+        );
+        assert_eq!(filter_by_plan(models.clone(), None).len(), 2);
+        assert_eq!(filter_by_plan(models, Some(&[])).len(), 2);
+    }
+
+    /// ★ issue #154 B01：有套餐时按 `identity_list` 过滤；命中保留、无声明 fail-open 保留、
+    /// 明确不匹配的剔除。
+    #[test]
+    fn filter_by_plan_some_keeps_matching_and_unmarked_drops_nonmatching() {
+        let models = models_from_raw(
+            r#"{"g":[
+            {"name":"pro","display_contact_config":{"access":{"data":{"identity_list":[2]}}}},
+            {"name":"ultra","display_contact_config":{"access":{"data":{"identity_list":[3]}}}},
+            {"name":"free","display_contact_config":{"access":{"data":{"identity_list":[0]}}}},
+            {"name":"unmarked"}
+        ]}"#,
+        );
+        let kept = filter_by_plan(models, Some(&[2]));
+        let names: Vec<&str> = kept.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["pro", "unmarked"],
+            "命中套餐保留；无 identity_list 的未声明条目 fail-open；不匹配的 [3]/[0] 剔除"
+        );
+    }
+
+    /// `identity_list` 元素为对象（`{"identity":5}`）或放在顶层时也要能抽取。
+    #[test]
+    fn filter_by_plan_parses_object_identity_and_top_level_list() {
+        let models = models_from_raw(
+            r#"{"g":[
+            {"name":"obj","display_contact_config":{"access":{"data":{"identity_list":[{"identity":5}]}}}},
+            {"name":"toplevel","display_contact_config":{"identity_list":[100]}}
+        ]}"#,
+        );
+        let lite = filter_by_plan(models.clone(), Some(&[5]));
+        assert_eq!(
+            lite.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            vec!["obj"]
+        );
+        let express = filter_by_plan(models, Some(&[100]));
+        assert_eq!(
+            express.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            vec!["toplevel"]
+        );
+    }
+
+    /// 脏 `identity_list`（字符串/未知对象键）解析不出标识 ⇒ 保守保留，不误杀。
+    #[test]
+    fn filter_by_plan_malformed_identity_list_fails_open() {
+        let models = models_from_raw(
+            r#"{"g":[{"name":"dirty","display_contact_config":
+                {"access":{"data":{"identity_list":["x",{"foo":1}]}}}}]}"#,
+        );
+        let kept = filter_by_plan(models, Some(&[2]));
+        assert_eq!(kept.len(), 1, "解析不出任何套餐标识 ⇒ 保守保留");
+    }
+
+    /// ★ issue #154 C04：`config_source=2` 只挂「企业内置」标记，**不参与过滤**；
+    /// 1/3/缺失都不是企业内置。
+    #[test]
+    fn enterprise_builtin_flag_only_for_config_source_2() {
+        let models = models_from_raw(
+            r#"{"g":[
+                {"name":"ent","config_source":2},
+                {"name":"personal","config_source":3},
+                {"name":"builtin","config_source":1},
+                {"name":"missing"}
+            ]}"#,
+        );
+        assert!(models[0].is_enterprise_builtin());
+        assert!(!models[1].is_enterprise_builtin());
+        assert!(!models[2].is_enterprise_builtin());
+        assert!(!models[3].is_enterprise_builtin());
+
+        // 只挂 flag：套餐过滤不得因 config_source 剔除企业内置模型（无 identity 声明 ⇒ fail-open）。
+        let kept = filter_by_plan(models, Some(&[0]));
+        assert_eq!(kept.len(), 4, "config_source=2 只挂标记，不参与套餐过滤");
+    }
+
+    /// ★ issue #154 B01/C04：本机真实形态 `features.access.data.identity_list` 必须被解析，
+    /// 并能喂给 `filter_by_plan`（审计写的 display_contact_config 路径在本机为空）。
+    #[test]
+    fn parse_model_reads_features_access_identity_list() {
+        let models = models_from_raw(
+            r#"{"g":[{
+                "name":"real",
+                "features":{"access":{"data":{"identity_list":[0,5,1,2,3,100]}}}
+            }]}"#,
+        );
+        let model = &models[0];
+        assert_eq!(plan_identities_of(model), vec![0, 5, 1, 2, 3, 100]);
+        assert!(
+            model.display_contact_config.is_some(),
+            "归一化后统一落到 display_contact_config 供抽取/诊断"
+        );
+
+        let kept_free = filter_by_plan(models.clone(), Some(&[0]));
+        assert_eq!(kept_free.len(), 1, "Free(0) 命中该模型的 identity_list");
+        let kept_other = filter_by_plan(models, Some(&[999]));
+        assert_eq!(
+            kept_other.len(),
+            0,
+            "有明确 identity_list 且与账号套餐无交集 ⇒ 剔除（不是 fail-open）"
+        );
+    }
+
+    /// display 路径与 features 路径同时存在时：display 优先、features 补集、去重保序，
+    /// 且原始 `display_contact_config` 的其它键原样保留。
+    #[test]
+    fn parse_contact_config_merges_display_and_features_identity_lists() {
+        let models = models_from_raw(
+            r#"{"g":[{
+                "name":"both",
+                "display_contact_config":{"access":{"data":{"identity_list":[2]}},"keep":true},
+                "features":{"access":{"data":{"identity_list":[3,2]}}}
+            }]}"#,
+        );
+        let model = &models[0];
+        assert_eq!(plan_identities_of(model), vec![2, 3]);
+        let dcc = model.display_contact_config.as_ref().unwrap();
+        assert_eq!(dcc["keep"], true, "原始 display_contact_config 其它键保留");
+    }
+
+    /// ★ issue #154 C04 schema：企业字段原样解析（不校验内部结构、不发起请求）。
+    #[test]
+    fn enterprise_schema_extractors_preserve_raw_fields() {
+        let value = serde_json::json!({
+            "enterprise_custom_hyper_params": {"foo": 1},
+            "model_detail_list": [{"model_name": "m", "max_tokens": 1000}]
+        });
+        assert_eq!(enterprise_custom_hyper_params(&value).unwrap()["foo"], 1);
+        assert_eq!(model_detail_list(&value).len(), 1);
+
+        let empty = serde_json::json!({});
+        assert!(enterprise_custom_hyper_params(&empty).is_none());
+        assert!(model_detail_list(&empty).is_empty());
     }
 }
