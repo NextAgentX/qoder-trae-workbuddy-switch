@@ -720,6 +720,23 @@ export default function TraeApiServicePage() {
                     <p className="mt-1 break-words text-xs text-destructive">{status.lastError}</p>
                   </div>
                 )}
+
+                {/* ★ 能力灰度告警（后端 `warnings`）：默认关也要让人看见「A02 未启用、
+                    cache 0 可能仍在」以及两步开启顺序 —— 文案由后端给，避免中英两套漂移。 */}
+                {(status?.warnings?.length ?? 0) > 0 && (
+                  <div className="border-t border-border/60 px-5 py-3">
+                    <ul className="space-y-1">
+                      {status?.warnings?.map((warning) => (
+                        <li
+                          key={warning}
+                          className="break-words text-xs text-amber-600 dark:text-amber-500"
+                        >
+                          {warning}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </Card>
 
               {/* ---- 接入地址 ---- */}

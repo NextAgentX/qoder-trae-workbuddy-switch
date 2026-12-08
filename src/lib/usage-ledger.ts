@@ -31,6 +31,41 @@ import type {
 } from "@/lib/types";
 import { usageWindowKeys, type UsageWindow } from "@/lib/usage-window";
 
+/**
+ * A03 账本 v4 新增的维度字段（后端 `gateway_ledger` 已下发；`types.ts` 的
+ * `GatewayDimEntry` 类型同步前在本适配层本地扩展）。字段全部可选：老后端 / 老测试
+ * 夹具缺省即按 0 或回退口径处理，绝不因缺字段而崩。
+ */
+type LedgerDimEntry = GatewayDimEntry & {
+  /** 命中率观测分母：只含可判定缓存样本的输入 token（v4 显式下发）。 */
+  cacheObservedInput?: number;
+  /** 缓存写入 token 合计（v4）。 */
+  cacheCreation?: number;
+  /** 缓存观测为未知的请求数（v4）。 */
+  cacheUnknown?: number;
+};
+
+/**
+ * 命中率分母的唯一取值顺序（A03 前端分母口径同步）：
+ * 1. 后端 v4 显式 `cacheObservedInput`（最准：未观测请求的输入已被剔除）；
+ * 2. `mergeDims` 合并两个 region 时算出的 `observedInput`；
+ * 3. 回退整桶 `input`（单 region 老后端，保持升级前行为）。
+ *
+ * 仅在该条目有缓存观测（`cacheObserved` 或 `cached != null`）时调用。
+ */
+function observedDenominator(entry: GatewayDimEntry): number {
+  const extended = entry as LedgerDimEntry;
+  return extended.cacheObservedInput ?? entry.observedInput ?? entry.input;
+}
+
+function cacheCreationOf(entry: GatewayDimEntry): number {
+  return (entry as LedgerDimEntry).cacheCreation ?? 0;
+}
+
+function cacheUnknownOf(entry: GatewayDimEntry): number {
+  return (entry as LedgerDimEntry).cacheUnknown ?? 0;
+}
+
 /** 账本三态（与参数条的分段控件一一对应）。 */
 export type UsageLedger = "all" | "client" | "gateway";
 
@@ -78,6 +113,8 @@ export function dimTotals(
           input: 0,
           observedInput: 0,
           cached: 0,
+          cacheCreation: 0,
+          cacheUnknown: 0,
           observed: false,
           requests: 0,
           failed: 0,
@@ -87,10 +124,14 @@ export function dimTotals(
       current.input += entry.input;
       const observed = entry.cacheObserved ?? entry.cached != null;
       if (observed) {
-        current.observedInput += entry.input;
+        // A03：分母优先用后端 v4 显式观测分母；未观测请求的输入不进命中率分母。
+        current.observedInput += observedDenominator(entry);
         current.cached += entry.cached ?? 0;
+        current.cacheCreation += cacheCreationOf(entry);
         current.observed = true;
       }
+      // 未知请求数是「未观测」的计数，与是否观测无关，逐笔累计。
+      current.cacheUnknown += cacheUnknownOf(entry);
       current.requests += entry.requests;
       current.credit += entry.credit;
       map.set(key, current);
@@ -113,6 +154,10 @@ export interface DimTotal {
   observed: boolean;
   /** 命中上游前缀缓存的输入 token 合计（`input` 的子集；0 = 窗口内没观测到）。 */
   cached: number;
+  /** 缓存写入 token 合计（A03 账本 v4；0 = 上游没报写入量）。 */
+  cacheCreation: number;
+  /** 缓存观测为未知的请求数合计（A03 账本 v4；与 `observed` 互补）。 */
+  cacheUnknown: number;
   requests: number;
   failed: number;
   credit: number;
@@ -134,12 +179,25 @@ export interface DimTotal {
 export function gatewayCacheHit(
   dim: GatewayUsageDim | null,
   window: UsageWindow,
-): { hitRate: number | null; input: number; cached: number; observed: boolean } {
-  const empty = { hitRate: null, input: 0, cached: 0, observed: false };
+): {
+  hitRate: number | null;
+  input: number;
+  cached: number;
+  cacheCreation: number;
+  observed: boolean;
+} {
+  const empty = {
+    hitRate: null,
+    input: 0,
+    cached: 0,
+    cacheCreation: 0,
+    observed: false,
+  };
   if (!dim) return empty;
   const inWindow = windowKeySet(window);
   let input = 0;
   let cached = 0;
+  let cacheCreation = 0;
   let observed = false;
   for (const day of dim.days) {
     if (!inWindow.has(day.key)) continue;
@@ -150,18 +208,20 @@ export function gatewayCacheHit(
     for (const entry of day.models) {
       const hasObservation = entry.cacheObserved ?? entry.cached != null;
       if (hasObservation) {
-        input += entry.input;
+        // A03：分母优先取后端 v4 显式观测分母（未观测请求的输入已剔除）。
+        input += observedDenominator(entry);
         cached += entry.cached ?? 0;
+        cacheCreation += cacheCreationOf(entry);
         observed = true;
       }
     }
   }
-  if (input === 0) return { ...empty, observed };
+  if (input === 0) return { ...empty, observed, cacheCreation };
   /* ★ 一条命中数据都没有时**必须**给 null：此时 `cached` 恒为 0，
      直接除会得到「0% 命中」—— 与「确实全 miss」在界面上无法区分，
      而那两句提示会把用户送去查一个并不存在的缓存问题（issue #154 的教训）。 */
-  if (!observed) return { hitRate: null, input, cached: 0, observed };
-  return { hitRate: cached / input, input, cached, observed };
+  if (!observed) return { hitRate: null, input, cached: 0, cacheCreation, observed };
+  return { hitRate: cached / input, input, cached, cacheCreation, observed };
 }
 /** 模型维度（`models[]` 的键）。 */
 export const modelKey = (entry: GatewayDimEntry) => entry.model;
@@ -414,7 +474,7 @@ export function mergeDims(list: (GatewayUsageDim | null)[]): GatewayUsageDim | n
 
   const byDay = new Map<string, GatewayUsageDim["days"][number]>();
   const mergeEntries = (
-    target: GatewayDimEntry[],
+    target: LedgerDimEntry[],
     incoming: GatewayDimEntry[],
     keyOf: (entry: GatewayDimEntry) => string | undefined,
   ) => {
@@ -423,8 +483,9 @@ export function mergeDims(list: (GatewayUsageDim | null)[]): GatewayUsageDim | n
       const key = keyOf(entry);
       const current = index.get(key);
       if (!current) {
-        target.push({ ...entry });
-        index.set(key, target[target.length - 1]);
+        const copy: LedgerDimEntry = { ...entry };
+        target.push(copy);
+        index.set(key, copy);
         continue;
       }
       current.input += entry.input;
@@ -433,6 +494,32 @@ export function mergeDims(list: (GatewayUsageDim | null)[]): GatewayUsageDim | n
       current.requests += entry.requests;
       current.failed += entry.failed;
       current.credit += entry.credit;
+      /* ★ issue #154 A03：缓存字段必须一起合并，否则 `region=all` 时只保留第一个
+         region 的命中量 —— 命中率会随合并顺序变化（数越小越像「缓存坏了」）。
+         `null` 表示「该侧未观测」：两侧都未观测才是未知，只要一侧有数值就按 0 累加。 */
+      const left = current.cached;
+      const right = entry.cached;
+      const leftObserved = left != null || current.cacheObserved === true;
+      const rightObserved = right != null || entry.cacheObserved === true;
+      /* 观测分母（A03）：优先用两侧各自的 v4 显式 `cacheObservedInput`，其次合并层
+         `observedInput`，最后回退该侧 input；未观测侧不进分母。
+         注意 `current.input` 此刻已含 `entry.input`，回退左侧时要减掉右侧。 */
+      const leftDenom = leftObserved
+        ? (current.cacheObservedInput ??
+          current.observedInput ??
+          (current.input - entry.input))
+        : 0;
+      const rightDenom = rightObserved
+        ? ((entry as LedgerDimEntry).cacheObservedInput ??
+          entry.observedInput ??
+          entry.input)
+        : 0;
+      current.observedInput = leftDenom + rightDenom;
+      current.cacheObservedInput = leftDenom + rightDenom;
+      current.cached = left == null && right == null ? null : (left ?? 0) + (right ?? 0);
+      current.cacheObserved = leftObserved || rightObserved;
+      current.cacheCreation = (current.cacheCreation ?? 0) + cacheCreationOf(entry);
+      current.cacheUnknown = (current.cacheUnknown ?? 0) + cacheUnknownOf(entry);
     }
   };
 

@@ -183,6 +183,13 @@ export interface GatewayDimEntry {
    */
   cached?: number | null;
   /**
+   * 该条目里**可判定缓存样本**的输入侧合计（命中率分母）。
+   *
+   * 只有 `mergeDims` 合并两个 region 时会写：合并后 `input` 是两侧全量，但未观测的
+   * 一侧不能进分母。单 region 数据没有这个字段，消费方回退 `input`。
+   */
+  observedInput?: number;
+  /**
    * 后端是否至少有一笔可判定的缓存样本（包含明确 0）。
    * 缺省只为兼容旧账本；新账本用它区分「全部未观测」与「已测得 0%」。
    */

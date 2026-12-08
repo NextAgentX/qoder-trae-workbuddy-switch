@@ -41,6 +41,12 @@ export const DEFAULT_TRAE_GATEWAY_CONFIG: TraeGatewayConfig = {
   maxMode: true,
   // ★ issue #129：账号故障时自动切换，**默认关闭**（与 Rust 默认同口径）。
   autoFailover: false,
+  // ★ issue #154：五个默认关闭的灰度/语义开关，必须完整往返（见 `captureEnabled` 注释）。
+  budgetInject: false,
+  maxModeWire: false,
+  auth401: false,
+  planLimitModelScope: false,
+  planFilter: false,
 };
 
 function asString(value: unknown): string | undefined {
@@ -102,6 +108,22 @@ export function normalizeTraeGatewayConfig(raw: unknown): TraeGatewayConfig {
     autoFailover:
       asBoolean(read("autoFailover", "auto_failover")) ??
       DEFAULT_TRAE_GATEWAY_CONFIG.autoFailover,
+    // ★ issue #154：缺键 ⇒ `false`（老配置 / 老后端），与「默认关闭」一致；
+    //   但仍必须读回来，否则保存时整份覆盖会把用户手开的开关静默打回默认。
+    budgetInject:
+      asBoolean(read("budgetInject", "budget_inject")) ??
+      DEFAULT_TRAE_GATEWAY_CONFIG.budgetInject,
+    maxModeWire:
+      asBoolean(read("maxModeWire", "max_mode_wire")) ??
+      DEFAULT_TRAE_GATEWAY_CONFIG.maxModeWire,
+    auth401:
+      asBoolean(read("auth401", "auth_401")) ?? DEFAULT_TRAE_GATEWAY_CONFIG.auth401,
+    planLimitModelScope:
+      asBoolean(read("planLimitModelScope", "plan_limit_model_scope")) ??
+      DEFAULT_TRAE_GATEWAY_CONFIG.planLimitModelScope,
+    planFilter:
+      asBoolean(read("planFilter", "plan_filter")) ??
+      DEFAULT_TRAE_GATEWAY_CONFIG.planFilter,
   };
 }
 
@@ -128,6 +150,12 @@ export function toTraeGatewayConfigRaw(config: TraeGatewayConfig): TraeGatewayCo
     capture_enabled: config.captureEnabled,
     max_mode: config.maxMode,
     auto_failover: config.autoFailover,
+    // ★ issue #154：整份覆盖保存 ⇒ 漏写任何一个键都等于把它静默打回默认。
+    budget_inject: config.budgetInject,
+    max_mode_wire: config.maxModeWire,
+    auth_401: config.auth401,
+    plan_limit_model_scope: config.planLimitModelScope,
+    plan_filter: config.planFilter,
   };
 }
 
@@ -207,6 +235,9 @@ export function normalizeTraeGatewayStatus(raw: unknown): TraeGatewayStatus | nu
     totalRequests: asNumber(pick(record, "totalRequests", "total_requests")) ?? 0,
     lastError: asString(pick(record, "lastError", "last_error")) ?? null,
     apiKeyPrefix: asString(pick(record, "apiKeyPrefix", "api_key_prefix")) ?? "",
+    warnings: Array.isArray(record.warnings)
+      ? record.warnings.filter((item): item is string => typeof item === "string")
+      : [],
     pool: normalizePool(record.pool),
     accounts,
     diagnose,

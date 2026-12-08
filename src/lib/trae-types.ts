@@ -857,6 +857,19 @@ export interface TraeGatewayConfigRaw {
   max_mode: boolean;
   /** ★ issue #129：账号故障时自动切换（默认 `false`）。 */
   auto_failover: boolean;
+  /**
+   * ★ issue #154 A02：条目预算注入（灰度，默认 `false`）。
+   * 与 `capture_enabled` 同理 —— 无界面开关，但**必须**在读写两端往返。
+   */
+  budget_inject: boolean;
+  /** ★ issue #154 A02：`__max` 请求侧改写（灰度，默认 `false`）。 */
+  max_mode_wire: boolean;
+  /** ★ issue #154 D5：会话过期是否对外报 401（默认 `false` ⇒ 维持 429）。 */
+  auth_401: boolean;
+  /** ★ issue #154 D7：`1005` + `extra.plan` 是否判成「模型不在套餐」（默认 `false`）。 */
+  plan_limit_model_scope: boolean;
+  /** ★ issue #154 D9：按套餐过滤模型清单（默认 `false`，当前未接线）。 */
+  plan_filter: boolean;
 }
 
 /** 归一化后的网关配置（前端统一用 camelCase）。 */
@@ -886,6 +899,16 @@ export interface TraeGatewayConfig {
    * ⇒ 客户端整步重跑时必然落到另一个号。
    */
   autoFailover: boolean;
+  /** ★ issue #154 A02：条目预算注入（灰度，默认关；无界面开关，只在配置里往返）。 */
+  budgetInject: boolean;
+  /** ★ issue #154 A02：`__max` 请求侧改写（灰度，默认关）。 */
+  maxModeWire: boolean;
+  /** ★ issue #154 D5：会话过期报 401（默认关 ⇒ 维持 429 + `relogin_required`）。 */
+  auth401: boolean;
+  /** ★ issue #154 D7：套餐级模型判定（默认关 ⇒ `1005` 仍按整号限额处理）。 */
+  planLimitModelScope: boolean;
+  /** ★ issue #154 D9：按套餐过滤清单（默认关，当前未接线）。 */
+  planFilter: boolean;
 }
 
 /** 账号池摘要（`pool` 字段）。 */
@@ -916,6 +939,13 @@ export interface TraeGatewayStatus {
   lastError: string | null;
   /** API Key 脱敏展示（`sk-trae-0123…cdef`），**不含**可用明文。 */
   apiKeyPrefix: string;
+  /**
+   * 能力灰度未启用 / 未验证时的可读告警（后端 `warnings`，已归一为空数组）。
+   *
+   * 典型内容：`budget_inject=false` 时说明「A02 未启用、cache 0 可能仍在」及开启顺序。
+   * **默认关不等于静默失效** —— 这一栏就是让用户看得见的那只眼睛。
+   */
+  warnings: string[];
   pool: TraeGatewayPoolSummary;
   accounts: TraeGatewayAccountStatus[];
   /** 逐账号「为什么不能路由」的可读串。 */

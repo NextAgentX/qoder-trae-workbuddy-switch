@@ -46,7 +46,7 @@ const built = await build({
 });
 const code = built.outputFiles[0].text;
 const mod = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
-const { gatewayCacheHit, dimTotals, modelKey } = mod;
+const { gatewayCacheHit, dimTotals, modelKey, mergeDims } = mod;
 
 let failed = 0;
 let passed = 0;
@@ -212,6 +212,26 @@ check("dim=null ⇒ 空结果，不抛异常", () => {
   const hit = gatewayCacheHit(null, allWindow);
   eq(hit.hitRate, null);
   eq(hit.observed, false);
+});
+
+/* ── ⑧ 合并两个 region：缓存字段必须一起合并，未观测侧不进分母 ────── */
+check("mergeDims 合并 cached / observedInput（region=all 不得只留一侧）", () => {
+  const cn = {
+    days: [
+      dayOf(TODAY, {
+        models: [entry({ model: "m", input: 1000, cached: 400, cacheObserved: true })],
+      }),
+    ],
+  };
+  const global = {
+    days: [dayOf(TODAY, { models: [entry({ model: "m", input: 1000, cached: null })] })],
+  };
+  const merged = mergeDims([cn, global]);
+  const row = merged.days[0].models[0];
+  eq(row.cached, 400, "未观测侧按 0 累加，不得丢掉已观测的命中量");
+  eq(row.cacheObserved, true, "任一侧观测到即为已观测");
+  eq(row.observedInput, 1000, "未观测的 1000 input 不得进命中率分母");
+  near(gatewayCacheHit(merged, allWindow).hitRate, 0.4, "400 / 1000");
 });
 
 console.log(`\n[check-cache-hit] ${passed} passed / ${failed} failed`);

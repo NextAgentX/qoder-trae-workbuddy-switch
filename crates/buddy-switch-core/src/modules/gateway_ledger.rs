@@ -59,7 +59,13 @@ pub const LEDGER_MAX_DAYS: usize = 400;
 /// v2（2026-10-28）：`DayRecord` 新增 `keys` 维度 + `keysPartial`（用量页「按密钥看用量」
 /// 的正确数据源）。旧文件缺这两个字段 ⇒ `serde(default)` 读成空，由 `record` 的
 /// **播种轮**（`seed_keys`）把当天已有用量整窗补一次，其余日期由前端披露「无该维度」。
-pub const LEDGER_VERSION: u32 = 3;
+///
+/// v4（2026-12-07，issue #154 A03）：`DimBucket` 新增 `cache_creation`（缓存写入 token）、
+/// `cache_unknown`（缓存观测为未知的请求数）、`cache_observed_input`（**观测分母**：
+/// 可判定缓存样本的输入 token 合计）。`credit` 已在 v3 工作树中落桶。旧文件缺列 ⇒
+/// `serde(default)` 读成 0；历史日在 `dim_groups` 输出时按 `cache_observed` 回退到
+/// `input`，保持升级前的命中率分母口径。
+pub const LEDGER_VERSION: u32 = 4;
 
 /// 缺省日志保留条数（与两条网关 `log_keep` 的缺省值一致）。
 const DEFAULT_LOG_KEEP: usize = 200;
@@ -195,6 +201,20 @@ struct DimBucket {
     failed: u64,
     #[serde(default)]
     credit: f64,
+    /// 缓存**写入** token 合计（`cache_creation_input_tokens`，输入侧子集；v4）。
+    #[serde(default)]
+    cache_creation: u64,
+    /// 缓存观测为「未知」的请求数（无 cache 字段 / 0 占位 / 结算失败；v4）。
+    ///
+    /// 与 `cache_observed` 互补：`requests - cache_unknown` 才是可判定缓存状态的请求数。
+    #[serde(default)]
+    cache_unknown: u64,
+    /// **观测分母**：可判定缓存样本（hit/miss）请求的输入 token 合计（v4）。
+    ///
+    /// 命中率 = `cached / cache_observed_input`；未观测请求的输入**不进分母**，
+    /// 避免把「上游没报」算成「0% 命中」。老账本缺列时为 0，输出层回退 `input`。
+    #[serde(default)]
+    cache_observed_input: u64,
 }
 
 impl DimBucket {
@@ -211,6 +231,11 @@ impl DimBucket {
         self.requests = self.requests.saturating_add(other.requests);
         self.failed = self.failed.saturating_add(other.failed);
         self.credit += other.credit;
+        self.cache_creation = self.cache_creation.saturating_add(other.cache_creation);
+        self.cache_unknown = self.cache_unknown.saturating_add(other.cache_unknown);
+        self.cache_observed_input = self
+            .cache_observed_input
+            .saturating_add(other.cache_observed_input);
     }
 
     /// `Correct` 语义：逐字段取大（两个读数都只是当日的**子集**，相加会双计）。
@@ -224,6 +249,9 @@ impl DimBucket {
         if other.credit > self.credit {
             self.credit = other.credit;
         }
+        self.cache_creation = self.cache_creation.max(other.cache_creation);
+        self.cache_unknown = self.cache_unknown.max(other.cache_unknown);
+        self.cache_observed_input = self.cache_observed_input.max(other.cache_observed_input);
     }
 }
 
@@ -404,6 +432,11 @@ struct Row {
     /// 命中上游前缀缓存的输入 token（`input` 的子集）。`None` 表示证据不足，
     /// **不是**明确 0；`Some(0)` 才是可计入命中率的实测 miss。
     cached: Option<u64>,
+    /// 缓存写入 token（`cacheCreationTokens`；`None` = 上游没报）。
+    cache_creation: Option<u64>,
+    /// 本笔是否有可判定的缓存观测（`cacheState` 为 hit/miss，或日志带 `cachedTokens`）。
+    /// `false` = 未知（无字段 / 0 占位 / 结算失败），计入 `cache_unknown`。
+    cache_observed: bool,
     credit: f64,
 }
 
@@ -516,6 +549,18 @@ fn parse_rows(product: LedgerProduct, entries: &[Value]) -> Vec<Row> {
                 // ★ issue #154：原值（`promptTokens` 的子集），不做减法 —— 减法只在
                 //   Anthropic 出口的协议换算里做。缺字段 / 老条目 = 0 = 没观测到。
                 cached: value.get("cachedTokens").and_then(number_u64),
+                // ★ A03：缓存写入量（新日志键 `cacheCreationTokens`；老条目缺列 = None）。
+                cache_creation: value.get("cacheCreationTokens").and_then(number_u64),
+                // ★ A03：可判定观测 = 新日志的 hit/miss 三态，或老日志带 `cachedTokens`
+                //   （含显式 0）。`unknown` / 缺字段 ⇒ false，计入 `cache_unknown`。
+                cache_observed: matches!(
+                    value.get("cacheState").and_then(Value::as_str),
+                    Some("hit") | Some("miss")
+                ) || value.get("cachedTokens").and_then(number_u64).is_some()
+                    || value
+                        .get("cacheCreationTokens")
+                        .and_then(number_u64)
+                        .is_some(),
                 credit: row_credit(value),
             })
         })
@@ -571,9 +616,19 @@ fn bucket_rows(
         let bucket = out.entry(key_of(row)).or_default();
         bucket.input = bucket.input.saturating_add(row.input);
         bucket.output = bucket.output.saturating_add(row.output);
-        if let Some(cached) = row.cached {
-            bucket.cached = bucket.cached.saturating_add(cached);
+        if row.cache_observed {
+            // 观测分母只累计可判定缓存样本的输入 token；未观测请求不进分母。
+            bucket.cache_observed_input = bucket.cache_observed_input.saturating_add(row.input);
+            if let Some(cached) = row.cached {
+                bucket.cached = bucket.cached.saturating_add(cached);
+            }
+            if let Some(creation) = row.cache_creation {
+                bucket.cache_creation = bucket.cache_creation.saturating_add(creation);
+            }
             bucket.cache_observed = true;
+        } else {
+            // 未知请求单独计数：命中率分母（前端）= requests - cache_unknown 的口径来源。
+            bucket.cache_unknown = bucket.cache_unknown.saturating_add(1);
         }
         bucket.requests = bucket.requests.saturating_add(1);
         if row.status >= 400 {
@@ -604,9 +659,19 @@ fn bucket_hour_rows(
         let bucket = out.entry(hour).or_default();
         bucket.input = bucket.input.saturating_add(row.input);
         bucket.output = bucket.output.saturating_add(row.output);
-        if let Some(cached) = row.cached {
-            bucket.cached = bucket.cached.saturating_add(cached);
+        if row.cache_observed {
+            // 观测分母只累计可判定缓存样本的输入 token；未观测请求不进分母。
+            bucket.cache_observed_input = bucket.cache_observed_input.saturating_add(row.input);
+            if let Some(cached) = row.cached {
+                bucket.cached = bucket.cached.saturating_add(cached);
+            }
+            if let Some(creation) = row.cache_creation {
+                bucket.cache_creation = bucket.cache_creation.saturating_add(creation);
+            }
             bucket.cache_observed = true;
+        } else {
+            // 未知请求单独计数：命中率分母（前端）= requests - cache_unknown 的口径来源。
+            bucket.cache_unknown = bucket.cache_unknown.saturating_add(1);
         }
         bucket.requests = bucket.requests.saturating_add(1);
         if row.status >= 400 {
@@ -768,6 +833,10 @@ pub fn record(product: LedgerProduct, scope: LedgerScope) -> Value {
         "total": today.total.total(),
         "requests": today.total.requests,
         "credit": round3(today.total.credit),
+        // ★ A03：今日缓存写入 / 未知请求 / 观测分母（与 dim_groups 同口径）。
+        "cacheCreation": today.total.cache_creation,
+        "cacheUnknown": today.total.cache_unknown,
+        "cacheObservedInput": today.total.cache_observed_input,
         "hourlyFromHour": today.hourly_from_hour,
         "hourlyPartial": today.hourly_partial,
     })
@@ -896,6 +965,15 @@ fn dim_groups(map: &BTreeMap<String, DimBucket>, key_name: &str) -> Vec<Value> {
         .iter()
         .map(|(key, bucket)| {
             let total = bucket.total();
+            // ★ A03 观测分母：v4 新桶严格只含可判定样本的输入；v3 历史桶缺列（0）但
+            // `cache_observed=true` 时回退整桶 input，保持升级前前端旧口径。
+            let cache_observed_input = if bucket.cache_observed_input > 0 {
+                bucket.cache_observed_input
+            } else if bucket.cache_observed {
+                bucket.input
+            } else {
+                0
+            };
             (
                 total,
                 json!({
@@ -908,6 +986,10 @@ fn dim_groups(map: &BTreeMap<String, DimBucket>, key_name: &str) -> Vec<Value> {
                     —— 与 `token_daily::dim_groups` 逐字同形，前端一套判据即可。 */
                     "cached": bucket.cache_observed.then_some(bucket.cached),
                     "cacheObserved": bucket.cache_observed,
+                    // ★ A03：缓存写入量 / 未知请求数 / 命中率观测分母（v4）。
+                    "cacheCreation": bucket.cache_creation,
+                    "cacheUnknown": bucket.cache_unknown,
+                    "cacheObservedInput": cache_observed_input,
                     "requests": bucket.requests,
                     "failed": bucket.failed,
                     "credit": round3(bucket.credit),
@@ -1024,6 +1106,8 @@ mod tests {
                 input: 10,
                 output: 2,
                 cached: Some(9),
+                cache_creation: None,
+                cache_observed: true,
                 credit: 0.5,
             },
             Row {
@@ -1038,6 +1122,8 @@ mod tests {
                 input: 7,
                 output: 1,
                 cached: Some(0),
+                cache_creation: None,
+                cache_observed: true,
                 credit: 0.0,
             },
         ];
@@ -1052,7 +1138,11 @@ mod tests {
                 cache_observed: true,
                 requests: 2,
                 failed: 1,
-                credit: 0.5
+                credit: 0.5,
+                // 两行都可判定观测 ⇒ 观测分母 = 10 + 7 = 17；无写入量、无未知请求。
+                cache_creation: 0,
+                cache_unknown: 0,
+                cache_observed_input: 17,
             }
         );
         let sum = |map: &BTreeMap<String, DimBucket>| {
@@ -1093,6 +1183,8 @@ mod tests {
             input: 10,
             output: 2,
             cached: Some(0),
+            cache_creation: None,
+            cache_observed: true,
             credit: 0.0,
         }];
         let first = round(&rows, LedgerScope::Cn, &day, None, None);
@@ -1126,6 +1218,8 @@ mod tests {
             input,
             output: 0,
             cached: Some(0),
+            cache_creation: None,
+            cache_observed: true,
             credit: 0.0,
         };
         let first = round(&[row(ts_early, 100)], LedgerScope::Cn, &day, None, None);
@@ -1218,6 +1312,9 @@ mod tests {
                 requests: 2,
                 failed: 1,
                 credit: 0.125,
+                cache_creation: 0,
+                cache_unknown: 0,
+                cache_observed_input: 10,
             },
         );
         map.insert(
@@ -1230,6 +1327,9 @@ mod tests {
                 requests: 7,
                 failed: 0,
                 credit: 0.0,
+                cache_creation: 0,
+                cache_unknown: 0,
+                cache_observed_input: 100,
             },
         );
         let rows = dim_groups(&map, "model");
@@ -1240,5 +1340,156 @@ mod tests {
         assert_eq!(rows[1]["failed"], 1);
         // 浮点必须收敛到三位（否则前端会显示 0.12500000000000003 这类值）。
         assert_eq!(rows[1]["credit"], 0.125);
+    }
+
+    // ---- A03 账本 v4：cache_creation / cache_unknown / 观测分母 ----
+
+    #[test]
+    fn ledger_version_is_v4() {
+        assert_eq!(LEDGER_VERSION, 4, "A03 起账本 schema 升到 v4");
+    }
+
+    #[test]
+    fn v4_bucket_separates_observed_denominator_from_unknown_requests() {
+        let day = local_date_string(at_today(10)).unwrap();
+        let rows = vec![
+            Row {
+                ts: at_today(9),
+                day: day.clone(),
+                scope: LedgerScope::Cn,
+                account: "u".into(),
+                model: "m".into(),
+                endpoint: "/e".into(),
+                key: "k".into(),
+                status: 200,
+                input: 100,
+                output: 10,
+                cached: Some(40),
+                cache_creation: Some(12),
+                cache_observed: true,
+                credit: 0.0,
+            },
+            Row {
+                ts: at_today(10),
+                day: day.clone(),
+                scope: LedgerScope::Cn,
+                account: "u".into(),
+                model: "m".into(),
+                endpoint: "/e".into(),
+                key: "k".into(),
+                status: 200,
+                input: 50,
+                output: 5,
+                cached: Some(0),
+                cache_creation: None,
+                cache_observed: true,
+                credit: 0.0,
+            },
+            Row {
+                ts: at_today(11),
+                day: day.clone(),
+                scope: LedgerScope::Cn,
+                account: "u".into(),
+                model: "m".into(),
+                endpoint: "/e".into(),
+                key: "k".into(),
+                status: 200,
+                input: 30,
+                output: 3,
+                cached: None,
+                cache_creation: None,
+                cache_observed: false,
+                credit: 0.0,
+            },
+        ];
+        let buckets = bucket_rows(&rows, LedgerScope::Cn, &day, None, |_| "m".to_string());
+        let bucket = buckets.get("m").expect("模型桶");
+        assert_eq!(bucket.requests, 3);
+        assert_eq!(bucket.input, 180);
+        assert_eq!(bucket.cached, 40);
+        assert_eq!(bucket.cache_creation, 12);
+        assert_eq!(bucket.cache_unknown, 1, "第三笔未知观测单独计数");
+        assert_eq!(
+            bucket.cache_observed_input, 150,
+            "观测分母只含 hit(100)+miss(50)，未知的 30 不进分母"
+        );
+        assert!(bucket.cache_observed);
+    }
+
+    #[test]
+    fn v4_dim_groups_emit_creation_unknown_and_denominator_with_legacy_fallback() {
+        let mut map: BTreeMap<String, DimBucket> = BTreeMap::new();
+        map.insert(
+            "new".into(),
+            DimBucket {
+                input: 200,
+                output: 20,
+                cached: 80,
+                cache_observed: true,
+                requests: 4,
+                failed: 0,
+                credit: 0.0,
+                cache_creation: 16,
+                cache_unknown: 1,
+                cache_observed_input: 160,
+            },
+        );
+        // v3 历史桶：有观测标记但没有观测分母列（0）⇒ 回退整桶 input。
+        map.insert(
+            "legacy".into(),
+            DimBucket {
+                input: 90,
+                output: 9,
+                cached: 10,
+                cache_observed: true,
+                requests: 2,
+                failed: 0,
+                credit: 0.0,
+                ..Default::default()
+            },
+        );
+        // 完全未观测桶：分母 0；cache_unknown 由聚合器对未观测请求显式累加，
+        // 这里按聚合产物构造（dim_groups 只序列化该计数，不从 requests 反推）。
+        map.insert(
+            "unknown".into(),
+            DimBucket {
+                input: 30,
+                output: 3,
+                cache_observed: false,
+                requests: 1,
+                cache_unknown: 1,
+                ..Default::default()
+            },
+        );
+        let rows = dim_groups(&map, "model");
+        let find = |key: &str| rows.iter().find(|value| value["model"] == key).expect(key);
+        let new = find("new");
+        assert_eq!(new["cacheCreation"], 16);
+        assert_eq!(new["cacheUnknown"], 1);
+        assert_eq!(new["cacheObservedInput"], 160);
+        let legacy = find("legacy");
+        assert_eq!(legacy["cacheObservedInput"], 90, "历史桶回退整桶 input");
+        assert_eq!(legacy["cacheCreation"], 0);
+        let unknown = find("unknown");
+        assert_eq!(unknown["cacheObservedInput"], 0);
+        assert_eq!(unknown["cacheUnknown"], 1);
+    }
+
+    #[test]
+    fn parse_rows_reads_cache_creation_and_unknown_state() {
+        let entries = vec![
+            json!({"ts": at_today(9), "variant": "trae_cn", "model": "m", "promptTokens": 100,
+                   "cachedTokens": 40, "cacheState": "hit", "cacheCreationTokens": 12}),
+            json!({"ts": at_today(10), "variant": "trae_cn", "model": "m", "promptTokens": 50,
+                   "cacheState": "miss"}),
+            json!({"ts": at_today(11), "variant": "trae_cn", "model": "m", "promptTokens": 30,
+                   "cacheState": "unknown"}),
+        ];
+        let rows = parse_rows(LedgerProduct::Trae, &entries);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].cache_creation, Some(12));
+        assert!(rows[0].cache_observed);
+        assert!(rows[1].cache_observed, "显式 miss 也是可判定观测");
+        assert!(!rows[2].cache_observed, "unknown 状态 = 未观测");
     }
 }

@@ -2907,6 +2907,12 @@ function demoTraeGatewayConfig(): TraeGatewayConfigRaw {
     max_mode: true,
     // ★ issue #129：与真实默认一致（关）。
     auto_failover: false,
+    // ★ issue #154：五个灰度/语义开关，演示站按真实默认全关。
+    budget_inject: false,
+    max_mode_wire: false,
+    auth_401: false,
+    plan_limit_model_scope: false,
+    plan_filter: false,
   };
 }
 
@@ -2917,6 +2923,8 @@ function demoTraeGatewayStatus(): unknown {
     base_url: "http://127.0.0.1:57894", bind_addr: "127.0.0.1", port: 57894,
     allow_non_loopback: false, version: "2026.9.17", total_requests: 137,
     last_error: null, api_key_prefix: "sk-trae-9f2c",
+    // 演示位是 TraeWork：不读 `chat_v3` 条目预算，故没有 A02 灰度告警。
+    warnings: [],
     pool: { total: 3, available: 1, cooling: 1, disabled: 1, expired: 0, zero_credits: 0, total_credits: 192.5 },
     accounts: [
       { uid: "7481920", name: t("shared.demo.trae.name.jackey"), status: "available", credits: 120, creditsExpireAt: Math.floor(futureAt(26) / 1000), cooling: false, cooldownUntil: null, cooldownReason: null, disabled: false, deviceIdMasked: "a1b2…9f0e" },
