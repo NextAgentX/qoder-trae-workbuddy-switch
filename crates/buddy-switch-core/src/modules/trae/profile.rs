@@ -2398,24 +2398,138 @@ fn prepare_target_snapshot_credentials(
         .expired_at
         .or_else(|| jwt::parse(&snapshot.token).exp_timestamp)
         .unwrap_or(0);
-    if db_exp <= snapshot_exp {
-        return Ok(());
+    let mut credentials_patched = false;
+    if db_exp > snapshot_exp {
+        let db_uid = jwt::user_id_of(&account.jwt);
+        if db_uid.as_deref() != Some(user_id) {
+            return Err(
+                "账号库中的更新凭据无法确认属于目标账号；为保护当前登录态，已取消切换。".into(),
+            );
+        }
+        backup_storage_before_write(snapshot_dir, variant)
+            .map_err(|error| format!("更新目标快照前留档失败，切换已取消：{error}"))?;
+        icube::patch_cloudide_credentials_in_dir(
+            snapshot_dir,
+            variant,
+            &account.jwt,
+            account.refresh_token.as_deref(),
+        )
+        .map_err(|error| format!("账号库凭据较新，但更新目标快照失败，切换已取消：{error}"))?;
+        credentials_patched = true;
     }
-    let db_uid = jwt::user_id_of(&account.jwt);
-    if db_uid.as_deref() != Some(user_id) {
-        return Err(
-            "账号库中的更新凭据无法确认属于目标账号；为保护当前登录态，已取消切换。".into(),
-        );
+
+    /* ★ issue #274：`refresh_token` 已死的号，**切换过去也必须能用**。
+    客户端判「要不要换票」看的是信封里的 `tokenReleaseAt`（上次签发时刻）：
+    `(expiredAt - tokenReleaseAt) / 3 > 剩余期` ⇒ NEED_REFRESH。本仓换票链路对
+    `RefreshDead` 必然失败（401），客户端随即清登录态 —— 用户看到「切过去就掉登录」。
+    把 `tokenReleaseAt` 改写成现在，让客户端以 VALID_TOKEN 用完 JWT 的真实剩余期；
+    硬天花板仍是 JWT exp（见 `icube::extend_token_release_in_dir`）。
+    刚补过凭据时也要写：`expiredAt` 被推后会让「全期」变大，旧 `tokenReleaseAt`
+    反而更容易触发 NEED_REFRESH。
+    失败只记日志：元数据是「锦上添花」，不能反过来挡切换。 */
+    if credentials_patched || refresh_token_is_dead(variant, user_id) {
+        if let Err(error) = icube::extend_token_release_in_dir(snapshot_dir, variant) {
+            crate::modules::runtime_log::warn(
+                "trae-switch",
+                format!("账号 {user_id} 的 tokenReleaseAt 续写失败（不影响切换）：{error}"),
+            );
+        }
     }
-    backup_storage_before_write(snapshot_dir, variant)
-        .map_err(|error| format!("更新目标快照前留档失败，切换已取消：{error}"))?;
-    icube::patch_cloudide_credentials_in_dir(
-        snapshot_dir,
-        variant,
-        &account.jwt,
-        account.refresh_token.as_deref(),
-    )
-    .map_err(|error| format!("账号库凭据较新，但更新目标快照失败，切换已取消：{error}"))
+    Ok(())
+}
+
+/// 该账号的 `refresh_token` 是否已被上游判死（`RefreshDead`）。
+///
+/// 只认**仍然对当前凭据生效**的判定：换过票 / 重新登录后 `exp` 变了，
+/// 旧判定必须自动失效（[`credits::CooldownEntry::matches_credential`]）。
+fn refresh_token_is_dead(variant: TraeVariant, user_id: &str) -> bool {
+    let Some(account) = account::find_for(variant, user_id) else {
+        return false;
+    };
+    let current_exp = jwt::parse(&account.jwt).exp_timestamp;
+    crate::modules::trae::credits::load_cooldowns_for(variant)
+        .cooldowns
+        .get(user_id)
+        .is_some_and(|entry| {
+            entry.error_type == crate::modules::trae::credits::REFRESH_DEAD
+                && entry.matches_credential(current_exp)
+        })
+}
+
+/// 一键「延长本机可用期」（issue #274）。
+///
+/// 把账号槽位（下次切换要恢复的那份）与**当前正在使用**的活动登录目录里的
+/// cloudide 信封 `tokenReleaseAt` 改写成现在，让客户端在 JWT 到期前不再尝试换票。
+///
+/// ## 边界
+///
+/// - **只延长到 JWT 的真实 `exp`**：不会伪造更长的有效期（理由见
+///   [`icube::extend_token_release_in_dir`]）。
+/// - **JWT 已过期** ⇒ 直接报错并给出到期时刻：这时候唯一出路是重新登录。
+/// - 活动目录只在**确实登录着该账号**时才写 —— 不能把元数据写到别的账号头上。
+/// - 客户端正在运行时文件可能被它内存里的旧值覆盖 ⇒ 返回 `clientRunning`，
+///   由前端提示「重启客户端后生效」。
+pub fn extend_local_availability_for(
+    variant: TraeVariant,
+    user_id: &str,
+) -> Result<Value, String> {
+    let user_id = user_id.trim();
+    if user_id.is_empty() {
+        return Err("缺少 userId".into());
+    }
+    let account = account::find_for(variant, user_id)
+        .ok_or_else(|| format!("账号 {user_id} 不在当前 Trae 账号库里"))?;
+    let exp = jwt::parse(&account.jwt)
+        .exp_timestamp
+        .ok_or_else(|| "该账号的 JWT 没有可解析的到期时间，无法延长本机可用期".to_string())?;
+    let now = chrono::Utc::now().timestamp();
+    if exp <= now {
+        let at = chrono::DateTime::from_timestamp(exp, 0)
+            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .unwrap_or_else(|| exp.to_string());
+        return Err(format!(
+            "该账号的 JWT 已于 {at} 到期，本机可用期无法延长，只能重新登录"
+        ));
+    }
+
+    let mut patched: Vec<&str> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+
+    if let Some(slot) = paths::profile_dir_for(variant, user_id) {
+        if slot.is_dir() && client_login_uid_in(&slot, variant).as_deref() == Some(user_id) {
+            match icube::extend_token_release_in_dir(&slot, variant) {
+                Ok(_) => patched.push("slot"),
+                Err(error) => problems.push(format!("账号槽位：{error}")),
+            }
+        }
+    }
+
+    if let Some(live) = snapshot_data_dir_for(variant) {
+        if live.is_dir() && client_login_uid_in(&live, variant).as_deref() == Some(user_id) {
+            match icube::extend_token_release_in_dir(&live, variant) {
+                Ok(_) => patched.push("active"),
+                Err(error) => problems.push(format!("当前登录目录：{error}")),
+            }
+        }
+    }
+
+    if patched.is_empty() {
+        let detail = if problems.is_empty() {
+            "没有找到该账号的本地登录目录。先在 Trae 客户端里切换到该账号一次，或重新保存登录态后再试。".to_string()
+        } else {
+            problems.join("；")
+        };
+        return Err(format!("延长本机可用期失败：{detail}"));
+    }
+
+    let client_running = platform::is_running_for(variant);
+    Ok(json!({
+        "userId": user_id,
+        "jwtExpTimestamp": exp.saturating_mul(1000),
+        "patched": patched,
+        "clientRunning": client_running,
+        "problems": problems,
+    }))
 }
 
 /// 目标快照的登录态是否**明确**已过期。

@@ -60,6 +60,9 @@ export const en = {
   "trae.comp.card.chip.toolsInUse": "{n} tools in use",
   "trae.comp.card.chip.expired": "Credentials expired",
   "trae.comp.card.chip.needRelogin": "Needs re-login",
+  /* Issue #274: refresh token dead but JWT alive — show the real local deadline. */
+  "trae.comp.card.chip.refreshDeadUntil": "No token renewal · usable until {time}",
+  "trae.comp.card.chip.refreshDeadUsable": "No token renewal · locally usable",
   "trae.comp.card.chip.expiring": "Closest expiry in {days} days · {amount} credits",
   /* Under an hour the badge speaks in minutes, so the last hour keeps moving. */
   "trae.comp.card.chip.expiringMinutes": "Closest expiry in {minutes} min · {amount} credits",
@@ -85,6 +88,9 @@ export const en = {
     "The upstream invalidated this session (12153). Sign in again; the marker clears itself once the credential changes. You can also use \"Clear cooldown\" in the menu.",
   "trae.comp.card.cooldown.hint.refreshDead":
     "The upstream invalidated the refresh token, so the JWT can no longer be renewed — sign in again. Check-in and the gateway keep working until the JWT expires; the account stops working after that.",
+  "trae.comp.card.cooldown.hint.refreshDeadUsable":
+    "The refresh token was invalidated, but the JWT is still valid: the local client keeps working until it expires. Sign in again before then, or use \"Extend local availability\" so the client stops trying to renew early.",
+  "trae.comp.card.cooldown.refreshDeadUntil": "Locally usable until {time} (JWT expiry is the hard limit)",
   "trae.comp.card.cooldown.hint.authRejected":
     "The upstream rejected this access token but did not invalidate the session — usually expiry. The keep-alive refresh recovers it in about 60 seconds.",
   "trae.comp.card.cooldown.hint.planLimit": "Plan quota exhausted. Wait for the reset or use another account.",
@@ -112,6 +118,7 @@ export const en = {
   "trae.comp.card.selectAria": "Select account {name}",
   "trae.comp.card.menu.save": "Save login state",
   "trae.comp.card.menu.refreshJwt": "Refresh JWT",
+  "trae.comp.card.menu.extendAvailability": "Extend local availability",
   "trae.comp.card.menu.refreshCredits": "Refresh credits",
   "trae.comp.card.menu.checkin": "Check in manually",
   "trae.comp.card.menu.thaw": "Clear cooldown",
@@ -132,6 +139,8 @@ export const en = {
   "trae.comp.card.action.saveTip": "Save the client's current login state under this account (used to restore when switching); the client will be closed and reopened first",
   "trae.comp.card.action.saveNoLogin": "This account is not signed in on any Trae client — sign in on the client first, then save",
   "trae.comp.card.action.refreshJwtTip": "Exchange the refresh token for a new JWT",
+  "trae.comp.card.action.extendAvailabilityTip":
+    "Token renewal is dead but the JWT is still valid: rewrite the local validity metadata to \"now\" so the client stops trying to renew (the JWT expiry remains the hard limit)",
   "trae.comp.card.action.refreshCreditsTip": "Re-query credits for this account only — no need to select all accounts and refresh in bulk",
   "trae.comp.card.footer.updatedTip": "Last time this account was updated in the local account library",
 

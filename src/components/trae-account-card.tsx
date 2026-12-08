@@ -1,4 +1,4 @@
-import { Check, CircleCheck, CircleSlash, Coins, Ellipsis, Info, KeyRound, Loader2, RefreshCw, Save, StickyNote, Trash2 } from "lucide-react";
+import { Check, CircleCheck, CircleSlash, Coins, Ellipsis, Info, KeyRound, Loader2, RefreshCw, Save, StickyNote, TimerReset, Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -226,6 +226,14 @@ interface Props {
   onSaveLogin: (account: TraeAccount) => void;
   onRefreshJwt: (account: TraeAccount) => void;
   onClearCooldown: (account: TraeAccount) => void;
+  /**
+   * 「延长本机可用期」（issue #274）。
+   *
+   * 只在 `RefreshDead` 且 JWT 未过期时给入口：这时换票已不可能，但客户端
+   * 在 JWT `exp` 之前仍可用 —— 一键把信封的 `tokenReleaseAt` 续写到「现在」，
+   * 客户端就不会在剩余期不足 1/3 时去换票并把自己踢下线。
+   */
+  onExtendAvailability?: (account: TraeAccount) => void;
   onDelete: (account: TraeAccount) => void;
   /** 是否被勾选（批量操作）。 */
   selected?: boolean;
@@ -283,6 +291,7 @@ export function TraeAccountCard({
   onSaveLogin,
   onRefreshJwt,
   onClearCooldown,
+  onExtendAvailability,
   onDelete,
   selected = false,
   onToggleSelect,
@@ -342,11 +351,20 @@ export function TraeAccountCard({
   // ★ issue #108 §P1-A：冷却态的**展示口径**收在 `lib/trae-cooldown.ts` 一处。
   //   卡片 / 表格 / 聚合页共用同一份映射，不再各自从 `cooldownType` 现推语义
   //   （改造前三处给出三种说法：需重新登录 / 冷却中 / 视为正常）。
-  const cooldownDisplay = describeTraeCooldown(account.cooldownType);
+  const cooldownDisplay = describeTraeCooldown(account.cooldownType, {
+    jwtStatus: account.jwtStatus,
+    jwtExpTimestamp: account.jwtExpTimestamp,
+  });
   const cooldownAge = cooldownAgeKey(account.cooldownSince);
   const cooldownTip = cooldownDisplay
     ? [
         account.cooldownType,
+        // ★ issue #274：RefreshDead 的徽标已带短截止时间，tooltip 给完整时刻。
+        cooldownDisplay.until
+          ? t("trae.comp.card.cooldown.refreshDeadUntil", {
+              time: formatAbsoluteTime(cooldownDisplay.until),
+            })
+          : "",
         account.cooldownUntil
           ? t("trae.comp.card.cooldown.until", { time: shortTime(account.cooldownUntil) })
           : "",
@@ -381,7 +399,7 @@ export function TraeAccountCard({
         className={chipClass}
         title={cooldownTip || undefined}
       >
-        {t(cooldownDisplay.labelKey)}
+        {t(cooldownDisplay.labelKey, cooldownDisplay.labelParams)}
       </Badge>
     ) : checkedToday ? (
       <Badge variant="success" className={chipClass}>
@@ -698,6 +716,20 @@ export function TraeAccountCard({
         {account.hasRefreshToken && (
           <DropdownMenuItem disabled={featuresDisabled || refreshingJwt} onSelect={() => onRefreshJwt(account)} title={t("trae.comp.card.action.refreshJwtTip")}>
             <KeyRound />{t("trae.comp.card.menu.refreshJwt")}
+          </DropdownMenuItem>
+        )}
+        {/* ★ issue #274：换票已死、JWT 未过期 —— 给一个**真能延长**的出口。
+            这不是「刷新 JWT」（那条必然 401），只续写本机信封的 tokenReleaseAt，
+            让客户端别在剩余期不足 1/3 时自己去换票并把自己踢下线。 */}
+        {onExtendAvailability
+          && account.cooldownType === TRAE_REFRESH_DEAD
+          && account.jwtStatus !== "expired" && (
+          <DropdownMenuItem
+            disabled={featuresDisabled}
+            onSelect={() => onExtendAvailability(account)}
+            title={t("trae.comp.card.action.extendAvailabilityTip")}
+          >
+            <TimerReset />{t("trae.comp.card.menu.extendAvailability")}
           </DropdownMenuItem>
         )}
         {/* ★ issue #44：菜单里**真的**要有「刷新积分」，卡片上的提示才不是空口指路。

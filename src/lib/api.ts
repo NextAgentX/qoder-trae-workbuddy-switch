@@ -646,6 +646,7 @@ const ROUTES: Record<string, Route> = {
   trae_checkin: { method: "POST", path: "/api/trae/checkin" },
   trae_refresh_credits: { method: "POST", path: "/api/trae/credits/refresh" },
   trae_refresh_jwt: { method: "POST", path: "/api/trae/refresh-jwt" },
+  trae_extend_local_availability: { method: "POST", path: "/api/trae/extend-local-availability" },
   trae_clear_cooldown: { method: "POST", path: "/api/trae/cooldown/clear" },
   trae_merge_legacy_regions: { method: "POST", path: "/api/trae/legacy-merge" },
   trae_switch_account: { method: "POST", path: "/api/trae/switch" },
@@ -2387,7 +2388,7 @@ export function externalLoginWebviewClose(
  */
 export function externalLoginWebviewHarvest(
   provider: ExternalCreditProvider,
-): Promise<{ id?: string }> {
+): Promise<{ accountId?: string; created?: boolean }> {
   return call("external_login_webview_harvest", { provider });
 }
 
@@ -2399,6 +2400,12 @@ export interface ExternalCreditDoubaoImport {
   path?: string;
   problem?: string;
   candidates?: string[];
+  /** `true` = 新建；`false` = 命中同凭据的既有账号（只更新名称）。 */
+  created?: boolean;
+  /** 读得到余额时直接带回，UI 无需再刷一次。 */
+  remaining?: number | null;
+  /** 非致命提示：入库成功但暂时验不了余额（如断网）。 */
+  warning?: string | null;
 }
 
 export function importExternalCreditDoubao(): Promise<ExternalCreditDoubaoImport> {
@@ -4073,6 +4080,25 @@ export function traeRefreshJwt(
   variant?: TraeVariantId | null,
 ): Promise<{ userId: string; jwt: string; jwtExpHours: number | null; accounts: TraeAccount[] }> {
   return call("trae_refresh_jwt", { userId, variant: variant ?? null });
+}
+
+/**
+ * 一键「延长本机可用期」（issue #274）。
+ *
+ * 只改写本机 cloudide 信封的 `tokenReleaseAt`（+ 校正 `expiredAt`），不动凭据；
+ * 硬天花板是 JWT 的 `exp` —— 返回的 `jwtExpTimestamp` 就是真实截止时间。
+ */
+export function traeExtendLocalAvailability(
+  userId: string,
+  variant?: TraeVariantId | null,
+): Promise<{
+  userId: string;
+  jwtExpTimestamp: number;
+  patched: ("slot" | "active")[];
+  clientRunning: boolean;
+  problems: string[];
+}> {
+  return call("trae_extend_local_availability", { userId, variant: variant ?? null });
 }
 
 /** 清除冷却（不传 userId 即清除该产品线全部）。 */

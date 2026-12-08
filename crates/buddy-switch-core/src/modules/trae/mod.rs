@@ -323,6 +323,29 @@ mod tests {
         );
     }
 
+    /// 续期窗口必须落在「(JWT 寿命 − refresh_token 闲置寿命, JWT 寿命)」之间。
+    ///
+    /// issue #275 把 24h 调成 240h：24h 窗口意味着「JWT 只剩 1 天」才换票，
+    /// 一旦应用当晚没开机就再没有重试机会；而 240h（10 天）在 14 天的 JWT 上
+    /// 留出 4 天余量，轮换节奏约 4 天，远小于 8 天的 rt 闲置作废线。
+    /// 这条断言钉死的是**产品决策**：后人想改回 24h，必须同时解释这两个时钟。
+    #[test]
+    fn jwt_refresh_window_keeps_both_clocks_safe() {
+        assert_eq!(TRAE_JWT_WARN_HOURS, 240.0);
+        const JWT_LIFETIME_HOURS: f64 = 336.0; // 14 天
+        const REFRESH_TOKEN_IDLE_DEAD_HOURS: f64 = 192.0; // 实测约 8 天
+        // 1) 窗口必须早于 JWT 到期（否则换票时 JWT 已经死了）。
+        assert!(TRAE_JWT_WARN_HOURS < JWT_LIFETIME_HOURS);
+        // 2) 窗口必须晚于「JWT 寿命 − rt 闲置线」，否则会在 rt 还健康时就把它闲置死。
+        assert!(TRAE_JWT_WARN_HOURS > JWT_LIFETIME_HOURS - REFRESH_TOKEN_IDLE_DEAD_HOURS);
+        // 3) 轮换间隔 = JWT 寿命 − 窗口，必须明显小于 rt 闲置线。
+        let rotation_hours = JWT_LIFETIME_HOURS - TRAE_JWT_WARN_HOURS;
+        assert!(
+            rotation_hours < REFRESH_TOKEN_IDLE_DEAD_HOURS,
+            "轮换间隔 {rotation_hours}h 必须小于 rt 闲置作废线"
+        );
+    }
+
     /// 签到侧常量与变体表**逐字相同**（本轮零改动的证据）。
     #[test]
     fn checkin_constants_stay_aligned_with_variant_table() {

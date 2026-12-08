@@ -103,60 +103,139 @@ pub fn profile_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// 找到第一个**存在**的 cookie 库（返回 profile 根目录与库文件路径）。
+/// 找到**最近写入**的 cookie 库（返回 profile 根目录与库文件路径）。
+///
+/// ## 为什么要比 mtime，而不是「第一个存在的」
+///
+/// 豆包客户端可能留下多份 profile（`User Data` / `User Data 2` / Roaming 下的旧目录）。
+/// 「第一个存在的」很可能是一份**早已不用的旧库** —— 里面还躺着上一个账号的
+/// `sessionid`，导入后表现为「登录的是 A，工具里却是 B」（issue #273）。
+/// cookie 库的 mtime 直接反映「最近一次登录/续期写在哪份库」，是这里唯一可靠的判据。
 fn find_cookie_db() -> Option<(PathBuf, PathBuf)> {
+    let mut best: Option<(std::time::SystemTime, PathBuf, PathBuf)> = None;
     for root in profile_roots() {
         for relative in COOKIE_DB_RELATIVE {
             let db = root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if db.is_file() {
-                return Some((root.clone(), db));
+            if !db.is_file() {
+                continue;
+            }
+            let modified = std::fs::metadata(&db)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            if best
+                .as_ref()
+                .is_none_or(|(current, _, _)| modified > *current)
+            {
+                best = Some((modified, root.clone(), db));
             }
         }
     }
-    None
+    best.map(|(_, root, db)| (root, db))
 }
 
-/// 从本机豆包客户端导入登录态。
+/// 从本机豆包客户端导入登录态（**不验证余额**的兼容入口）。
+///
+/// 生产路径请用 [`import_verified`]：它会在落库前真打一次余额端点，
+/// 把「读到旧会话 / 别的账号」挡在库外（issue #273）。
 ///
 /// 返回 `{ imported, accountId?, name?, problem?, candidates }`。
 /// 「没装客户端」是 `imported:false`，**不是**错误。
 pub fn import() -> Value {
-    let candidates: Vec<String> = profile_roots()
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect();
+    let candidates = candidates();
     let Some((root, db)) = find_cookie_db() else {
-        return json!({
-            "imported": false,
-            "problem": "没有找到豆包桌面客户端的登录态。请先打开豆包客户端登录一次，或改用「网页登录授权」。",
-            "candidates": candidates,
-        });
+        return missing_install(candidates);
     };
     match read_cookies(&root, &db) {
-        Ok(cookie_header) => match external_credits::add_account(
-            "doubao",
-            "豆包（本机客户端）",
-            &cookie_header,
-            None,
-        ) {
-            Ok(value) => json!({
-                "imported": true,
-                "accountId": value.get("id").cloned().unwrap_or(Value::Null),
-                "name": "豆包（本机客户端）",
-                "path": db.display().to_string(),
-            }),
-            Err(problem) => json!({
-                "imported": false,
-                "problem": format!("找到登录态但写入账号库失败：{problem}"),
-                "path": db.display().to_string(),
-                "candidates": candidates,
-            }),
-        },
-        Err(problem) => json!({
+        Ok(cookie_header) => store_import(&db, &cookie_header, None, None),
+        Err(problem) => read_failure(&db, problem, candidates),
+    }
+}
+
+/// 从本机豆包客户端导入登录态，并**先验证**这枚凭据真能读出余额。
+///
+/// ## 为什么必须验证（issue #273）
+///
+/// cookie 库里会同时存在**已过期**、**别的 host/path 下**、**上一个账号**的
+/// `sessionid`。仅按「同名的第一条」拼出来的 Cookie 头，可能指向一个已经失效
+/// 或根本不是当前登录的会话。落库前打一次余额端点：
+///
+/// - 读得出 ⇒ 入库（返回 `remaining`，UI 立刻有数）；
+/// - 明确被判「登录态失效」⇒ **不入库**，给出可操作的原因；
+/// - 网络 / 上游临时故障 ⇒ 仍然入库，但带 `warning` —— 不能因为断网把用户挡在门外。
+pub async fn import_verified() -> Value {
+    let candidates = candidates();
+    let Some((root, db)) = find_cookie_db() else {
+        return missing_install(candidates);
+    };
+    let cookie_header = match read_cookies(&root, &db) {
+        Ok(cookie_header) => cookie_header,
+        Err(problem) => return read_failure(&db, problem, candidates),
+    };
+    match external_credits::probe_doubao_credential(&cookie_header).await {
+        Ok(remaining) => store_import(&db, &cookie_header, Some(remaining), None),
+        Err(error) if external_credits::is_credential_rejected(&error) => json!({
             "imported": false,
-            "problem": format!("{}：{problem}", db.display()),
+            "problem": "从本机客户端读到的登录态已失效（cookie 库里可能残留着上一个账号或已过期的会话）。\
+                        请先在豆包客户端里确认登录的是要用的账号（必要时退出重登），再点一次「从本机导入」；\
+                        也可以改用「网页登录授权」。",
             "path": db.display().to_string(),
             "candidates": candidates,
+        }),
+        Err(error) => store_import(
+            &db,
+            &cookie_header,
+            None,
+            Some(format!("已导入，但暂时无法验证余额：{error}")),
+        ),
+    }
+}
+
+fn candidates() -> Vec<String> {
+    profile_roots()
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
+fn missing_install(candidates: Vec<String>) -> Value {
+    json!({
+        "imported": false,
+        "problem": "没有找到豆包桌面客户端的登录态。请先打开豆包客户端登录一次，或改用「网页登录授权」。",
+        "candidates": candidates,
+    })
+}
+
+fn read_failure(db: &Path, problem: String, candidates: Vec<String>) -> Value {
+    json!({
+        "imported": false,
+        "problem": format!("{}：{problem}", db.display()),
+        "path": db.display().to_string(),
+        "candidates": candidates,
+    })
+}
+
+/// 写入账号库并组装返回值。同名凭据走 upsert（重复导入不会多出一条）。
+fn store_import(
+    db: &Path,
+    cookie_header: &str,
+    remaining: Option<f64>,
+    warning: Option<String>,
+) -> Value {
+    const NAME: &str = "豆包（本机客户端）";
+    match external_credits::upsert_account_entry("doubao", NAME, cookie_header, "") {
+        Ok((id, created)) => json!({
+            "imported": true,
+            "accountId": id,
+            "name": NAME,
+            "created": created,
+            "remaining": remaining,
+            "warning": warning,
+            "path": db.display().to_string(),
+        }),
+        Err(problem) => json!({
+            "imported": false,
+            "problem": format!("找到登录态但写入账号库失败：{problem}"),
+            "path": db.display().to_string(),
         }),
     }
 }
@@ -186,6 +265,16 @@ fn copy_to_temp(db: &Path) -> Result<PathBuf, String> {
 }
 
 /// 从 cookie 库的**副本**里读出需要的 cookie。
+///
+/// ## 排序 / 过滤为什么是正确性的一部分（issue #273）
+///
+/// 同一个 cookie 名会在库里出现**多行**：不同 host（`.doubao.com` 与
+/// `www.doubao.com`）、不同 path、上一个账号遗留的行、以及已过期的行。原先的
+/// `SELECT … FROM cookies` 没有 `ORDER BY`，`seen` 取到的是**任意一行** ——
+/// 很可能正是那条过期/别人的 `sessionid`，导入后表现为「账号不对」。
+///
+/// 现在按「最近访问时间」降序（浏览器也是把最近用的那份当作当前会话），
+/// 并在 SQL 层剔掉已过期的行（`expires_utc` 为 0 表示会话 cookie）。
 fn read_cookies_from_copy(root: &Path, copy: &Path) -> Result<String, String> {
     let connection = rusqlite::Connection::open_with_flags(
         copy,
@@ -194,12 +283,31 @@ fn read_cookies_from_copy(root: &Path, copy: &Path) -> Result<String, String> {
     .map_err(|error| format!("打开 cookie 库失败：{error}"))?;
     let keep = Provider::Doubao.cookie_keep();
     let domain = Provider::Doubao.cookie_domain();
-    let mut statement = connection
-        .prepare("SELECT host_key, name, value, encrypted_value FROM cookies")
-        .map_err(|error| format!("读取 cookie 表失败：{error}"))?;
-    let mut rows = statement
-        .query([])
-        .map_err(|error| format!("查询 cookie 失败：{error}"))?;
+    // Chromium 的 expires_utc 是「1601-01-01 起的微秒」。0 = 会话 cookie（不过期）。
+    let now_micros = (chrono::Utc::now().timestamp_millis() + 11_644_473_600_000) * 1000;
+    const ORDERED: &str = "SELECT host_key, name, value, encrypted_value FROM cookies \
+                           WHERE expires_utc = 0 OR expires_utc > ?1 \
+                           ORDER BY last_access_utc DESC, creation_utc DESC, length(host_key) DESC";
+    const PLAIN: &str = "SELECT host_key, name, value, encrypted_value FROM cookies";
+    // 老版本 Chromium / 非标准库可能没有这些列：退回无排序查询，至少还能读。
+    let (mut statement, ordered) = match connection.prepare(ORDERED) {
+        Ok(statement) => (statement, true),
+        Err(_) => (
+            connection
+                .prepare(PLAIN)
+                .map_err(|error| format!("读取 cookie 表失败：{error}"))?,
+            false,
+        ),
+    };
+    let mut rows = if ordered {
+        statement
+            .query([now_micros])
+            .map_err(|error| format!("查询 cookie 失败：{error}"))?
+    } else {
+        statement
+            .query([])
+            .map_err(|error| format!("查询 cookie 失败：{error}"))?
+    };
     let mut pairs: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     while let Some(row) = rows
@@ -217,7 +325,9 @@ fn read_cookies_from_copy(root: &Path, copy: &Path) -> Result<String, String> {
             continue;
         }
         if seen.contains(&name) {
-            continue; // 同名多 path 只取第一条，避免头部重复
+            // 同名多 host/path：SQL 已按 last_access_utc 降序 ⇒ 这里保留的是
+            // **最近真正用过**的那一条（旧实现取到的是任意一行，可能已过期）。
+            continue;
         }
         // 明文值优先（旧版 Chromium 不加密）；否则解密。
         let value: String = row.get(2).unwrap_or_default();

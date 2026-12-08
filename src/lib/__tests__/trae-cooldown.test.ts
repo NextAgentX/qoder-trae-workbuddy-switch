@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  TRAE_REFRESH_DEAD,
   cooldownAgeKey,
   cooldownNeedsAttention,
   describeTraeCooldown,
+  formatCooldownUntil,
 } from "@/lib/trae-cooldown";
 
 describe("describeTraeCooldown —— 冷却态三态映射（#108）", () => {
@@ -46,6 +48,55 @@ describe("describeTraeCooldown —— 冷却态三态映射（#108）", () => {
     expect(describeTraeCooldown("SomeFutureType")?.hintKey).toBe(
       "trae.comp.card.cooldown.hint.transient",
     );
+  });
+});
+
+describe("RefreshDead 的语义分级（#274）", () => {
+  const now = Date.now();
+  const exp = now + 6 * 24 * 60 * 60 * 1000; // 6 天后
+
+  it("JWT 未过期：warning + 「可用至 {time}」，不再喊「需重新登录」", () => {
+    const display = describeTraeCooldown(TRAE_REFRESH_DEAD, {
+      jwtStatus: "ok",
+      jwtExpTimestamp: exp,
+    });
+    expect(display?.tone).toBe("warning");
+    expect(display?.labelKey).toBe("trae.comp.card.chip.refreshDeadUntil");
+    expect(display?.until).toBe(exp);
+    expect(display?.labelParams?.time).toBe(formatCooldownUntil(exp));
+    expect(display?.hintKey).toBe("trae.comp.card.cooldown.hint.refreshDeadUsable");
+  });
+
+  it("JWT 未过期但拿不到 exp：仍然不说「需重新登录」，给不带时间的可用文案", () => {
+    const display = describeTraeCooldown(TRAE_REFRESH_DEAD, {
+      jwtStatus: "warn",
+      jwtExpTimestamp: null,
+    });
+    expect(display?.tone).toBe("warning");
+    expect(display?.labelKey).toBe("trae.comp.card.chip.refreshDeadUsable");
+    expect(display?.until).toBeUndefined();
+  });
+
+  it("JWT 已过期：退回 destructive「需重新登录」（这时确实只能重登）", () => {
+    const display = describeTraeCooldown(TRAE_REFRESH_DEAD, {
+      jwtStatus: "expired",
+      jwtExpTimestamp: exp,
+    });
+    expect(display?.tone).toBe("destructive");
+    expect(display?.labelKey).toBe("trae.comp.card.chip.needRelogin");
+  });
+
+  it("没有上下文时保持旧口径（调用方没传 ≠ 推断为可用）", () => {
+    const display = describeTraeCooldown(TRAE_REFRESH_DEAD);
+    expect(display?.tone).toBe("destructive");
+    expect(display?.labelKey).toBe("trae.comp.card.chip.needRelogin");
+  });
+
+  it("formatCooldownUntil 是本地时区的 MM-DD HH:mm，非法值返回空串", () => {
+    const ts = new Date(2026, 11, 13, 8, 5).getTime();
+    expect(formatCooldownUntil(ts)).toBe("12-13 08:05");
+    expect(formatCooldownUntil(null)).toBe("");
+    expect(formatCooldownUntil(Number.NaN)).toBe("");
   });
 });
 
@@ -103,9 +154,11 @@ describe("cooldownAgeKey —— 判定新旧（#108 反复重登）", () => {
   });
 });
 
-describe("cooldownNeedsAttention —— 「待处理」只认 SessionDead", () => {
-  it("只有 SessionDead 需要人动手", () => {
+describe("cooldownNeedsAttention —— 「待处理」只认终态", () => {
+  it("只有 SessionDead / RefreshDead 需要人动手", () => {
     expect(cooldownNeedsAttention("SessionDead")).toBe(true);
+    // #270：续期凭据被作废同样是终态，不会自己好。
+    expect(cooldownNeedsAttention(TRAE_REFRESH_DEAD)).toBe(true);
   });
 
   it("会自己到期的档位不算待处理，缺省值也不算", () => {

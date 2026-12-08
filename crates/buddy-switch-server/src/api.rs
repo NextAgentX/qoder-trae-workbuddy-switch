@@ -657,6 +657,10 @@ fn api_routes() -> Router {
         .route("/api/trae/logs", get(api_trae_logs))
         .route("/api/trae/credits/refresh", post(api_trae_refresh_credits))
         .route("/api/trae/refresh-jwt", post(api_trae_refresh_jwt))
+        .route(
+            "/api/trae/extend-local-availability",
+            post(api_trae_extend_local_availability),
+        )
         .route("/api/trae/cooldown/clear", post(api_trae_clear_cooldown))
         .route("/api/trae/legacy-merge", post(api_trae_legacy_merge))
         .route("/api/trae/profiles", get(api_trae_profiles))
@@ -5466,6 +5470,19 @@ async fn api_trae_refresh_jwt(Json(body): Json<Value>) -> Response {
     }
     let variant = parse_trae_variant(body.get("variant").and_then(Value::as_str));
     match trae::handlers::refresh_jwt_for(variant, user_id).await {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// 一键延长本机可用期（issue #274）：只改本机信封元数据，不换凭据。
+async fn api_trae_extend_local_availability(Json(body): Json<Value>) -> Response {
+    let user_id = body.get("userId").and_then(Value::as_str).unwrap_or("");
+    if user_id.is_empty() {
+        return json_err("缺少 userId".to_string(), StatusCode::BAD_REQUEST);
+    }
+    let variant = parse_trae_variant(body.get("variant").and_then(Value::as_str));
+    match trae::handlers::extend_local_availability_for(variant, user_id) {
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }

@@ -27,6 +27,9 @@ export const zh = {
   // 保存的目标只能是「该账号此刻登录着的程序位」；一个都没有时如实报错，不静默跳过。
   "trae.page.accounts.saveLoginNoProgram": "该账号当前没有登录在任何 Trae 客户端上，无法保存登录态",
   "trae.page.accounts.actionRefreshJwt": "刷新 JWT",
+  "trae.page.accounts.actionExtendAvailability": "延长本机可用期",
+  "trae.page.accounts.extendAvailabilityDone": "本机可用期已延长至 {time}",
+  "trae.page.accounts.extendAvailabilityRestart": "Trae 客户端正在运行：重启客户端后生效",
   "trae.page.accounts.actionThaw": "解除冷却",
   "trae.page.accounts.actionDelete": "删除账号",
   // P4：最小批量条的动作标签（走 actionDone / actionFailed 组合）。

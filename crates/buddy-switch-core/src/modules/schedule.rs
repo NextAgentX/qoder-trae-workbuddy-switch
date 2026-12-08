@@ -330,8 +330,11 @@ pub struct ScheduleConfig {
 ///   ⇒ 默认关闭等于**界面承诺了一件事、后台从不兑现**：账号静默过期、网关调用突然 401，
 ///   而用户看到的只是「怎么又要手动刷新」（这正是本轮修复的缺陷）。
 ///
-/// 时点取 09:00/21:00：告警窗口是 24h（[`crate::modules::trae::TRAE_JWT_WARN_HOURS`]），
-/// 一天两次检查 ⇒ 账号进入窗口后最迟约 12h 内被处理，仍留半天余量；
+/// 时点取 09:00/21:00：告警窗口是 240h / 10 天（[`crate::modules::trae::TRAE_JWT_WARN_HOURS`]，
+/// issue #275 由 24h 调宽）。这个值不是拍脑袋：`refresh_token` **闲置 8 天**即失效，
+/// 而 JWT 有效期 14 天 —— 窗口必须落在 (14−8, 14) 天之间，否则要么换得太早（rt 被闲置死），
+/// 要么换得太晚（JWT 已过期）。取 10 天 ⇒ 剩 10 天时进入窗口，一天两次检查最迟 12h 内处理，
+/// 换票后重新计时 ⇒ 实际约每 4 天换一次，远小于 8 天。
 /// 应用没开在那个时点由**启动补跑**兜住（见 `scheduler::STARTUP_TASKS`）。
 /// 用户可用 `trae_jwt_refresh_enabled = false` 关掉。
 pub fn default_schedule() -> ScheduleConfig {

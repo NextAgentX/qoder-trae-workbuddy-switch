@@ -247,6 +247,18 @@ pub(crate) fn upsert_account(
     credential: &str,
     refresh_credential: &str,
 ) -> Result<bool, String> {
+    upsert_account_entry(provider, name, credential, refresh_credential).map(|(_, created)| created)
+}
+
+/// [`upsert_account`] 的详细形态：额外返回账号 id（调用方要拿它做后续操作）。
+///
+/// 从 `src-tauri` 的登录收割路径也要调用 ⇒ `pub`（跨 crate）。
+pub fn upsert_account_entry(
+    provider: &str,
+    name: &str,
+    credential: &str,
+    refresh_credential: &str,
+) -> Result<(String, bool), String> {
     let provider = provider.trim().to_ascii_lowercase();
     provider_label(&provider).ok_or("暂不支持该积分来源")?;
     let credential = credential.trim();
@@ -262,16 +274,18 @@ pub(crate) fn upsert_account(
     {
         // 命中既有账号：只更新名称（用户可能在新机器上改过名字）。
         // 凭据相同 ⇒ 不动余额快照，下一次刷新自然会覆盖。
+        let id = existing.id.clone();
         let trimmed = name.trim();
         if !trimmed.is_empty() && trimmed != existing.name {
             existing.name = trimmed.to_string();
             save_store(&store)?;
         }
-        return Ok(false);
+        return Ok((id, false));
     }
     let label = provider_label(&provider).unwrap_or_default();
+    let id = uuid::Uuid::new_v4().to_string();
     store.accounts.push(Account {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: id.clone(),
         provider,
         name: if name.trim().is_empty() {
             label.to_string()
@@ -286,7 +300,7 @@ pub(crate) fn upsert_account(
         last_error: None,
     });
     save_store(&store)?;
-    Ok(true)
+    Ok((id, true))
 }
 
 pub fn remove_account_for(account_id: &str, provider: Option<&str>) -> Result<Value, String> {
@@ -479,6 +493,41 @@ async fn fetch_doubao(client: &Client, account: &Account) -> Result<Balance, Str
         daily_remaining: None,
         unit: "额度",
     })
+}
+
+/// 只验证一枚豆包凭据能不能读出余额（**不写库**）。
+///
+/// 给「从本机导入」「网页登录收割」在落库前做一次校验用：读到的可能是
+/// **过期**或**别人**的 cookie（见 `external_doubao_import` 的 `ORDER BY` 说明），
+/// 不验证就入库，用户会看到一条永远读不出余额的「豆包（本机客户端）」。
+pub async fn probe_doubao_credential(credential: &str) -> Result<f64, String> {
+    let client = Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("创建积分查询客户端失败：{error}"))?;
+    let account = Account {
+        id: String::new(),
+        provider: "doubao".to_string(),
+        name: String::new(),
+        credential: credential.to_string(),
+        refresh_credential: String::new(),
+        remaining: None,
+        daily_remaining: None,
+        updated_at: None,
+        last_error: None,
+    };
+    fetch_doubao(&client, &account)
+        .await
+        .map(|balance| balance.remaining)
+}
+
+/// 该错误是否属于「凭据本身被拒」，而不是网络 / 上游临时故障。
+///
+/// 只用于决定**要不要落库**：凭据被拒 ⇒ 不落库并说清原因；
+/// 网络故障 ⇒ 落库但把警告带回前端（不能让一次断网把用户挡在门外）。
+pub fn is_credential_rejected(error: &str) -> bool {
+    error.contains("登录凭据已失效") || error.contains("登录态已失效")
 }
 
 async fn fetch_loomy(client: &Client, account: &Account) -> Result<Balance, String> {

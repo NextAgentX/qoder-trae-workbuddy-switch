@@ -288,7 +288,14 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
         // 豆包：读本机客户端的 cookie 库（Chromium v10 + DPAPI，只读）。
         const result = await api.importExternalCreditDoubao();
         if (result.imported) {
-          toast.success(t("externalPlatforms.login.done"));
+          /* ★ issue #273：入库前已用余额接口验过这枚 cookie。
+             验不了（断网/上游抖动）仍然入库，但必须把「还没验证」说出来，
+             否则用户会以为数字是可信的。 */
+          if (result.warning) {
+            toast.warning(result.warning);
+          } else {
+            toast.success(t("externalPlatforms.login.done"));
+          }
           await finishLogin();
         } else {
           toast.error(result.problem || t("externalPlatforms.login.failed"));

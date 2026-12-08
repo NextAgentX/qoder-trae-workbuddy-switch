@@ -993,6 +993,32 @@ export default function TraeAccountsPage() {
   }
 
   /**
+   * 「延长本机可用期」（issue #274）—— 只续写本机信封的 `tokenReleaseAt`。
+   *
+   * 与 `refreshJwt` 的区别必须说清：换票（refresh_token）已经死了，点「刷新 JWT」
+   * 只会再吃一次 401；这里做的是让客户端**别再尝试换票**，把 JWT 的真实剩余期用完。
+   * 所以成功文案要给出**真实截止时间**，客户端仍在跑时提示重启生效。
+   */
+  function extendAvailability(account: TraeAccount) {
+    void run(
+      `extend-${account.userId}`,
+      "trae.page.accounts.actionExtendAvailability",
+      () => api.traeExtendLocalAvailability(account.userId, variant),
+      undefined,
+      undefined,
+      (result) => ({
+        level: result.problems.length > 0 ? "warning" : "success",
+        message: t("trae.page.accounts.extendAvailabilityDone", {
+          time: formatAbsoluteTime(result.jwtExpTimestamp),
+        }),
+        description: result.clientRunning
+          ? t("trae.page.accounts.extendAvailabilityRestart")
+          : undefined,
+      }),
+    );
+  }
+
+  /**
    * 单账号刷新积分（issue #44）。
    *
    * 此前卡片上的提示让用户「点右上角菜单『刷新积分』」，而菜单里没有该项；唯一能刷的路径是
@@ -1564,7 +1590,10 @@ export default function TraeAccountsPage() {
   /** Trae 状态徽标（表格用；与卡片同一套语义，只是排布不同）。 */
   function renderStatusBadges(account: TraeAccount) {
     const jwt = jwtBadge(account.jwtStatus, account.jwtExpHours, t);
-    const cooldownDisplay = describeTraeCooldown(account.cooldownType);
+    const cooldownDisplay = describeTraeCooldown(account.cooldownType, {
+      jwtStatus: account.jwtStatus,
+      jwtExpTimestamp: account.jwtExpTimestamp,
+    });
     return (
       <div className="flex flex-wrap items-center gap-1">
         <Badge
@@ -1575,14 +1604,15 @@ export default function TraeAccountsPage() {
         </Badge>
         {/* ★ issue #108 §P1-A：与卡片共用同一份映射（`lib/trae-cooldown.ts`）。
             改造前这里把 `SessionDead` 也写成「冷却中」，于是同一个账号在卡片上说
-            「需重新登录」、在表格上说「等它自己好」—— 两个界面给出互斥的动作指引。 */}
+            「需重新登录」、在表格上说「等它自己好」—— 两个界面给出互斥的动作指引。
+            ★ issue #274：传 JWT 上下文 ⇒ `RefreshDead` 显示「可用至 …」而不是只喊重登。 */}
         {cooldownDisplay && (
           <Badge
             variant={cooldownDisplay.tone}
             className="rounded-md px-1.5 py-0 text-[11px] font-medium"
             title={t(cooldownDisplay.hintKey)}
           >
-            {t(cooldownDisplay.labelKey)}
+            {t(cooldownDisplay.labelKey, cooldownDisplay.labelParams)}
           </Badge>
         )}
         <Badge variant={jwt.variant} className={cn("rounded-md px-1.5 py-0 text-[11px] font-medium", jwt.className)}>
@@ -2385,6 +2415,7 @@ export default function TraeAccountsPage() {
                                  不要静默什么都不做（那正是本次要修的毛病）。 */
                               onSaveLogin={saveLogin}
                               onRefreshJwt={refreshJwt}
+                              onExtendAvailability={extendAvailability}
                               onClearCooldown={clearCooldown}
                               onDelete={requestDelete}
                             />

@@ -898,6 +898,100 @@ pub(crate) fn patch_cloudide_credentials_in_dir(
     store::atomic_write_text(&path, &serialized)
 }
 
+/// 只重写 cloudide 信封的**有效期元数据**：`expiredAt` 校正为 JWT 的 `exp`，
+/// `tokenReleaseAt` 改写为「现在」。
+///
+/// ## 为什么需要它（issue #274）
+///
+/// Trae 客户端判断「要不要换票」的口径（逆向 `main.js`）是：
+///
+/// ```text
+/// remaining = Date.parse(expiredAt) - now
+/// full      = Date.parse(expiredAt) - Date.parse(tokenReleaseAt)
+/// full / 3 > remaining  ⇒  NEED_REFRESH
+/// ```
+///
+/// `tokenReleaseAt` 是**上次签发时刻**。本仓的
+/// [`patch_cloudide_credentials_in_dir`] 只更新 `token` / `refreshToken` / `expiredAt`，
+/// 不碰 `tokenReleaseAt` —— 于是「剩余期 < 全期的 1/3」时客户端仍会去换票。
+/// 对 `refresh_token` 已死的号（`RefreshDead`），这一步必然 401，
+/// 客户端随即清登录态 ⇒ 用户看到「明明还有几天却要重新登录」。
+///
+/// 把 `tokenReleaseAt` 改写成现在 ⇒ `full` 缩成「真实剩余期」，
+/// `full / 3 < remaining` 恒成立（只要剩余 > 0）⇒ 客户端走 `VALID_TOKEN`，
+/// 直到 JWT **真正**到期。
+///
+/// ## 硬天花板
+///
+/// 本函数**不会**把 `expiredAt` 写超过 JWT 的 `exp` —— 那只会让客户端在 JWT
+/// 失效后继续发请求（401 → 清登录态），把「还能用几天」变成「立刻掉线」。
+/// 返回写回的 `exp`（Unix 秒），供调用方展示真实截止时间。
+pub(crate) fn extend_token_release_in_dir(
+    dir: &std::path::Path,
+    variant: TraeVariant,
+) -> Result<i64, String> {
+    let mut snapshot = load_storage_from_dir(dir, variant).map_err(|e| e.user_message(variant))?;
+    let plain = decrypt_storage_key(&snapshot.object, CLOUDIDE_KEY, TcMode::Aes)
+        .map_err(|e| e.user_message(variant))?;
+    let mut value: Value =
+        serde_json::from_str(&plain).map_err(|e| format!("Trae 登录态 JSON 无法解析: {e}"))?;
+    let now = chrono::Utc::now().timestamp();
+    let exp = apply_token_release_metadata(&mut value, now)?;
+    let sealed = tc_encrypt(
+        &serde_json::to_string(&value).map_err(|e| format!("Trae 登录态 JSON 无法编码: {e}"))?,
+        TcMode::Aes,
+    )
+    .map_err(|e| e.user_message(variant))?;
+    snapshot
+        .object
+        .insert(CLOUDIDE_KEY.to_string(), Value::String(sealed));
+    let path = storage_path_in_dir(dir);
+    let serialized = serde_json::to_string_pretty(&Value::Object(snapshot.object))
+        .map_err(|e| format!("storage.json 无法编码: {e}"))?;
+    store::atomic_write_text(&path, &serialized)?;
+    Ok(exp)
+}
+
+/// 纯函数：把 cloudide 信封 JSON 的 `tokenReleaseAt` 改写为 `now`，`expiredAt` 校正为
+/// JWT 的 `exp`；返回 `exp`（Unix 秒）。
+///
+/// 单独拆出来是为了**可测**：本函数只碰内存里的 JSON，不依赖文件系统与 `tc` 信封。
+fn apply_token_release_metadata(value: &mut Value, now: i64) -> Result<i64, String> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "Trae 登录态内容不是 JSON 对象".to_string())?;
+    let token = object
+        .get("token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Trae 登录态里没有 token，无法延长本机可用期".to_string())?;
+    let exp = jwt::parse(token)
+        .exp_timestamp
+        .ok_or_else(|| "Trae 登录态里的 JWT 没有可解析的到期时间，无法延长".to_string())?;
+    if exp <= now {
+        let expired_at = chrono::DateTime::from_timestamp(exp, 0)
+            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .unwrap_or_else(|| exp.to_string());
+        return Err(format!(
+            "该账号的 JWT 已于 {expired_at} 到期，本机可用期无法延长，只能重新登录"
+        ));
+    }
+    let Some(expired_at) = chrono::DateTime::from_timestamp(exp, 0) else {
+        return Err("JWT 到期时间超出可表示范围".to_string());
+    };
+    object.insert(
+        "expiredAt".into(),
+        Value::String(expired_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+    );
+    let Some(released_at) = chrono::DateTime::from_timestamp(now, 0) else {
+        return Err("当前时间超出可表示范围".to_string());
+    };
+    object.insert(
+        "tokenReleaseAt".into(),
+        Value::String(released_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+    );
+    Ok(exp)
+}
+
 /// 按**指定 `deviceId`** 取设备凭证（refresh 路径）。
 ///
 /// ## 为什么需要它（而不是复用 [`device_credential_for`]）
@@ -2380,6 +2474,58 @@ mod tests {
             Some(grid.cells[0].name.to_string()),
             "对照：select_data_dir_for 仍取最近活跃的那个（首位）"
         );
+    }
+
+    /// issue #274：`tokenReleaseAt` 改写只动元数据，不动 token / refreshToken；
+    /// `expiredAt` 校正为 JWT 的真实 `exp`（不越过它）。
+    #[test]
+    fn token_release_metadata_rewrite_keeps_the_token_and_respects_exp() {
+        let exp = 2_000_000_000i64; // 2033-05-18
+        let now = exp - 6 * 24 * 3600;
+        let token = bare_jwt("u-274", exp);
+        let mut value = serde_json::json!({
+            "token": token,
+            "refreshToken": "rt-274",
+            "expiredAt": exp - 3600,
+            "tokenReleaseAt": "2026-01-01T00:00:00Z",
+            "userId": "u-274",
+        });
+        let returned = apply_token_release_metadata(&mut value, now).unwrap();
+        assert_eq!(returned, exp);
+        assert_eq!(value["token"].as_str(), Some(token.as_str()));
+        assert_eq!(value["refreshToken"].as_str(), Some("rt-274"));
+        // expiredAt 必须等于 JWT 的真实 exp（秒级 RFC3339），不能超过。
+        assert_eq!(
+            value["expiredAt"].as_str(),
+            Some("2033-05-18T03:33:20Z")
+        );
+        // tokenReleaseAt 必须改写为「现在」。
+        assert_eq!(
+            value["tokenReleaseAt"].as_str(),
+            Some("2033-05-12T03:33:20Z")
+        );
+    }
+
+    /// JWT 已经过期时不得「续命」—— 只能重新登录（返回可读的到期时刻）。
+    #[test]
+    fn token_release_metadata_rejects_an_expired_jwt() {
+        let exp = 1_600_000_000i64;
+        let mut value = serde_json::json!({ "token": bare_jwt("u-274", exp) });
+        let error = apply_token_release_metadata(&mut value, exp + 1)
+            .expect_err("已过期的 JWT 必须拒绝");
+        assert!(error.contains("到期"), "错误文案要说清只能重登：{error}");
+        // 拒绝时不得改任何字段。
+        assert!(value.get("expiredAt").is_none());
+        assert!(value.get("tokenReleaseAt").is_none());
+    }
+
+    /// 没有 token / token 解析不出 exp ⇒ 拒绝，而不是写一个假时间。
+    #[test]
+    fn token_release_metadata_requires_a_parsable_token() {
+        let mut no_token = serde_json::json!({ "refreshToken": "rt" });
+        assert!(apply_token_release_metadata(&mut no_token, 1).is_err());
+        let mut garbage = serde_json::json!({ "token": "not-a-jwt" });
+        assert!(apply_token_release_metadata(&mut garbage, 1).is_err());
     }
 
     /// 没有任何候选目录装着登录态 ⇒ `None`（调用方据此回落到别的来源）。

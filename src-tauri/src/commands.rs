@@ -2224,8 +2224,13 @@ pub fn cancel_external_credit_login(login_id: String) -> Value {
 ///
 /// 与 [`auth_webview::open`] 的差别：那个窗口只是承载授权页（关窗即销毁），
 /// 这个窗口承载**网页会话**——关窗前必须先收割 Cookie（见 `external_login_webview`）。
+///
+/// ⚠️ **必须是 async command**（issue #273）：同步命令跑在主线程上，而
+/// `WebviewWindowBuilder::build()` + 独立的 `data_directory` 要走一遍 WebView2
+/// 环境初始化（首次可达数秒）。在主线程里等它 ⇒ 整个应用冻住、登录窗也弹不出来 ——
+/// 用户看到的就是「点登录就卡死」。与 `auth_webview_open` 保持同一形态。
 #[tauri::command(rename_all = "camelCase")]
-pub fn external_login_webview_open(
+pub async fn external_login_webview_open(
     app: tauri::AppHandle,
     provider: String,
 ) -> Result<Value, String> {
@@ -2257,10 +2262,13 @@ pub fn external_login_describe(provider: String) -> Result<Value, String> {
     ))
 }
 
-/// 从本机豆包桌面客户端**只读**导入登录态（cookie 库解密）。
+/// 从本机豆包桌面客户端**只读**导入登录态（cookie 库解密 + 余额校验）。
+///
+/// ⚠️ async：落库前要真打一次余额端点（issue #273 —— 读到的可能是过期/别人的
+/// `sessionid`，不验证就会得到一条永远读不出余额的账号）。
 #[tauri::command]
-pub fn import_external_credit_doubao() -> Value {
-    buddy_switch_core::modules::external_doubao_import::import()
+pub async fn import_external_credit_doubao() -> Value {
+    buddy_switch_core::modules::external_doubao_import::import_verified().await
 }
 
 /// 导出外部平台账号（含凭据，给「换机 / 备份」用；webui 通道用这条）。
@@ -4485,6 +4493,18 @@ pub async fn trae_refresh_credits(
 pub async fn trae_refresh_jwt(user_id: String, variant: Option<String>) -> Result<Value, String> {
     let variant = parse_trae_variant(variant.as_deref());
     trae::handlers::refresh_jwt_for(variant, &user_id).await
+}
+
+/// POST /api/trae/extend-local-availability —— 一键延长本机可用期（issue #274）。
+///
+/// 只改写本机信封的 `tokenReleaseAt` / `expiredAt`，不动凭据；JWT 到期即硬天花板。
+#[tauri::command(rename_all = "camelCase")]
+pub fn trae_extend_local_availability(
+    user_id: String,
+    variant: Option<String>,
+) -> Result<Value, String> {
+    let variant = parse_trae_variant(variant.as_deref());
+    trae::handlers::extend_local_availability_for(variant, &user_id)
 }
 
 /// POST /api/trae/cooldown/clear —— 清除冷却（单个或全部）。

@@ -91,6 +91,9 @@ export const zh = {
   "trae.comp.card.chip.toolsInUse": "使用中 {n} 个工具",
   "trae.comp.card.chip.expired": "凭据已过期",
   "trae.comp.card.chip.needRelogin": "需重新登录",
+  // issue #274：RefreshDead（换票失效）但 JWT 未过期 —— 用「可用至」替代「需重新登录」。
+  "trae.comp.card.chip.refreshDeadUntil": "换票失效 · 可用至 {time}",
+  "trae.comp.card.chip.refreshDeadUsable": "换票失效 · 本机仍可用",
   // 「最近到期 {days}天 · {amount} 积分」—— 天数与金额都取**最快到期的那一批**。
   // 不把窗口总量和某一批的天数拼在一起：那是两批积分，怎么拼都有半句假话。
   "trae.comp.card.chip.expiring": "最近到期 {days}天 · {amount} 积分",
@@ -121,6 +124,11 @@ export const zh = {
     "上游已作废这个会话（12153）。请重新登录；凭据换新后这条标记会自动消失，也可在菜单里「解除冷却」",
   "trae.comp.card.cooldown.hint.refreshDead":
     "续期凭据（refresh_token）已被上游作废，无法再自动换新 JWT —— 请重新登录。JWT 到期前签到与网关仍可用，但到期后账号会停用",
+  // issue #274：RefreshDead 但 JWT 还没过期 —— 徽标要说「本机还能用到什么时候」，
+  // 不再是那句会让人以为「现在就废了」的「需重新登录」。
+  "trae.comp.card.cooldown.hint.refreshDeadUsable":
+    "续期凭据已被上游作废，但 JWT 还没过期：本机客户端在此之前照常可用。到期前重新登录即可；也可用菜单里的「延长本机可用期」让客户端不再提前换票",
+  "trae.comp.card.cooldown.refreshDeadUntil": "本机可用至 {time}（JWT 到期即硬上限）",
   "trae.comp.card.cooldown.hint.authRejected":
     "上游拒了这份 access token，但没有作废会话 —— 多半是过期，保活刷新一轮就会自己恢复（约 60 秒）",
   "trae.comp.card.cooldown.hint.planLimit": "套餐额度已用尽，等额度重置或换一个账号",
@@ -151,6 +159,7 @@ export const zh = {
   "trae.comp.card.selectAria": "选择账号 {name}",
   "trae.comp.card.menu.save": "保存登录态",
   "trae.comp.card.menu.refreshJwt": "刷新 JWT",
+  "trae.comp.card.menu.extendAvailability": "延长本机可用期",
   "trae.comp.card.menu.refreshCredits": "刷新积分",
   "trae.comp.card.menu.checkin": "手动签到",
   "trae.comp.card.menu.thaw": "解除冷却",
@@ -177,6 +186,8 @@ export const zh = {
   // 所以就地禁用并说明，别让用户点了再吃一句看不懂的拒绝。
   "trae.comp.card.action.saveNoLogin": "该账号当前没有登录在任何 Trae 客户端上 —— 先在客户端里登录它，再保存",
   "trae.comp.card.action.refreshJwtTip": "用 refresh token 换一份新的 JWT",
+  "trae.comp.card.action.extendAvailabilityTip":
+    "换票已失效，但 JWT 还没过期：把本机登录态的有效期元数据续写到「现在」，让客户端别再尝试换票（上限仍是 JWT 的真实到期时间）",
   // issue #44：这条说明挂在两个入口上（积分提示行的按钮 / 菜单项）—— 要写清「只动这一个账号」，
   // 否则用户仍会以为必须全选账号才能刷。
   "trae.comp.card.action.refreshCreditsTip": "只重新查询该账号的剩余积分，不必全选账号批量刷新",

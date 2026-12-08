@@ -182,7 +182,7 @@ pub const TASKS: &[TaskSpec] = &[ /* … */ ];
 
 **第一类 · 概念独有（约 18 条，无 `scope` 化语义）**：
 
-`get_trae_env` · `get_trae_variants` · `get_trae_capabilities` · `get_trae_profiles` · `get_trae_settings` · `save_trae_settings` · `trae_oauth_cancel` · `trae_group_op` · `trae_refresh_jwt` · `trae_clear_cooldown` · `trae_merge_legacy_regions` · `trae_save_login` · `trae_backup_profile` · `trae_restore_profile` · `trae_delete_profile` · `trae_reset_device` · `get_trae_client_models` · `trae_launch_client`
+`get_trae_env` · `get_trae_variants` · `get_trae_capabilities` · `get_trae_profiles` · `get_trae_settings` · `save_trae_settings` · `trae_oauth_cancel` · `trae_group_op` · `trae_refresh_jwt` · `trae_extend_local_availability` · `trae_clear_cooldown` · `trae_merge_legacy_regions` · `trae_save_login` · `trae_backup_profile` · `trae_restore_profile` · `trae_delete_profile` · `trae_reset_device` · `get_trae_client_models` · `trae_launch_client`
 
 > ⚠️ **诚实边界（PLAN §2.4，必须写进验收）**：这 ~18 条**概念 Trae 独有**（profiles / device / jwt / cooldown / group / legacy-merge / variants / capabilities / env / client-models / save-login / oauth-cancel…），**没有 `scope` 化语义** —— 硬套 `trae_xxx(scope)` 只会把平台名藏进参数，是**假收敛**。**保留 `trae_*` 前缀**就是它们的正确形态。
 

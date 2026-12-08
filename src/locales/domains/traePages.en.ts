@@ -19,6 +19,9 @@ export const en = {
   "trae.page.accounts.actionSaveLogin": "Save sign-in state",
   "trae.page.accounts.saveLoginNoProgram": "This account is not signed in on any Trae client, so its sign-in state cannot be saved",
   "trae.page.accounts.actionRefreshJwt": "Refresh JWT",
+  "trae.page.accounts.actionExtendAvailability": "Extend local availability",
+  "trae.page.accounts.extendAvailabilityDone": "Local availability extended to {time}",
+  "trae.page.accounts.extendAvailabilityRestart": "The Trae client is running: restart it for the change to take effect",
   "trae.page.accounts.actionThaw": "Clear cooldown",
   "trae.page.accounts.actionDelete": "Delete account",
   // P4: labels for the minimal batch bar (composed via actionDone / actionFailed).

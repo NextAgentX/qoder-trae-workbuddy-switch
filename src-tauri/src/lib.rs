@@ -824,6 +824,7 @@ pub fn run() {
             commands::trae_checkin,
             commands::trae_refresh_credits,
             commands::trae_refresh_jwt,
+            commands::trae_extend_local_availability,
             commands::trae_clear_cooldown,
             commands::trae_switch_account,
             // Qoder（第三个平台）—— 6 条命令，全部参数化 `scope`。

@@ -566,6 +566,15 @@ pub async fn refresh_jwt_for(variant: TraeVariant, user_id: &str) -> Result<Valu
     }))
 }
 
+/// 一键「延长本机可用期」（issue #274）。
+///
+/// 只改写本机 cloudide 信封的有效期元数据（`tokenReleaseAt`），不动凭据本身；
+/// 硬天花板仍是 JWT 的 `exp`。语义与边界见
+/// [`profile::extend_local_availability_for`]。
+pub fn extend_local_availability_for(variant: TraeVariant, user_id: &str) -> Result<Value, String> {
+    profile::extend_local_availability_for(variant, user_id)
+}
+
 /// 自动续期一轮的运行标志：同一时刻只允许一轮。
 ///
 /// 为什么要它：续期是**换 token** 的操作，而 `refresh_jwt_for` 会用**最新的** refresh_token

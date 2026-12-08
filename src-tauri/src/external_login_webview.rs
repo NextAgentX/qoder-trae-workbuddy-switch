@@ -101,6 +101,36 @@ fn login_label(provider: Provider) -> String {
     )
 }
 
+/// 登录窗数据目录的保留期：超过即清（与 `auth_webview` 同口径）。
+///
+/// 每次登录都是一个独立 WebView2 环境（≈10MB/次），不清会无限膨胀；而
+/// 「关窗即删」在 Windows 上大概率失败（子进程还持有句柄），按时间清理更可靠。
+#[cfg(target_os = "windows")]
+const PROFILE_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// 清理过期的登录窗数据目录（每次开窗顺手跑一次，IO 很轻）。
+#[cfg(target_os = "windows")]
+fn prune_profiles(root: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .map(|modified| modified.elapsed().map(|age| age > PROFILE_TTL).unwrap_or(false))
+            .unwrap_or(false);
+        if stale {
+            // 失败无所谓：下一次开窗还会来清。
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
 /// 打开某个平台的**应用内登录窗**。
 ///
 /// 返回 `{ opened, url, label }` —— 调用方必须保存 `label`，
@@ -130,7 +160,9 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, provider_raw: &str) -> Result<Value,
         // 拿不到目录就只能退回共享 profile —— 那正是「多账号互相覆盖」的旧症状。
         match app.path().app_data_dir() {
             Ok(dir) => {
-                let profile = dir.join("external-login-profiles").join(&label);
+                let profiles = dir.join("external-login-profiles");
+                prune_profiles(&profiles);
+                let profile = profiles.join(&label);
                 if let Err(error) = std::fs::create_dir_all(&profile) {
                     buddy_switch_core::modules::runtime_log::warn(
                         "external-login",
@@ -248,13 +280,38 @@ pub async fn harvest_and_store<R: Runtime>(
     if header.trim().is_empty() {
         return Err(format!("{}：没有读到登录态。", provider.label()));
     }
+    /* ★ issue #273：落库前先验一次余额。
+    豆包登录页在「还没真正登录完」时也会下发匿名 cookie；不验证就入库，
+    用户会得到一条永远读不出余额的账号。只在**凭据被拒**时拦截；
+    网络故障仍然入库（不能因为断网把用户挡在门外）。 */
+    if provider == Provider::Doubao {
+        match buddy_switch_core::modules::external_credits::probe_doubao_credential(&header).await {
+            Ok(_) => {}
+            Err(error)
+                if buddy_switch_core::modules::external_credits::is_credential_rejected(&error) =>
+            {
+                return Err(format!(
+                    "{}：读到了登录态，但它读不出余额（可能还没真正登录完成）。请确认页面已进入登录状态后再点「我已登录」。",
+                    provider.label()
+                ))
+            }
+            Err(_) => {}
+        }
+    }
     // 凭据只在这一刻进入 core 的写库路径；返回值里只有账号 id。
-    buddy_switch_core::modules::external_credits::add_account(
+    // ★ 同名凭据走 upsert：同一账号重复登录不会在列表里堆出多条「（网页登录）」。
+    let (account_id, created) = buddy_switch_core::modules::external_credits::upsert_account_entry(
         provider.as_str(),
         &format!("{}（网页登录）", provider.label()),
         &header,
-        None,
-    )
+        "",
+    )?;
+    Ok(json!({
+        "accountId": account_id,
+        "created": created,
+        "provider": provider.as_str(),
+        "name": format!("{}（网页登录）", provider.label()),
+    }))
 }
 
 /// 找当前该平台的登录窗 label（**最新**的那一个）。
