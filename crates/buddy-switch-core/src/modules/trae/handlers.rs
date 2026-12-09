@@ -813,12 +813,25 @@ pub fn parse_switch_options(params: &Value) -> Result<SwitchOptions, String> {
 
 /// 重置 Trae 客户端设备标识（6 层；默认变体，兼容壳）。
 pub fn reset_device() -> Result<Value, String> {
-    platform::reset_device_identity()
+    reset_device_for(TraeVariant::default())
 }
 
 /// 重置 Trae 客户端设备标识（6 层；按变体分家）。
+///
+/// ★ P2-7：设备被重置 ⇒ 当日签到**终态**必须一起清。9074「设备被拒」写下的当日终态
+/// 会让 `checkin::cached_terminal_outcome` 把该账号一整天短路，不清就等于「重置了也
+/// 重试不了」。清的是本变体全部 uid 的终态（界面重置本来就是变体级、没有 uid 维度），
+/// best-effort：写盘失败不影响设备标识已经改完的事实。
 pub fn reset_device_for(variant: TraeVariant) -> Result<Value, String> {
-    platform::reset_device_identity_for(variant)
+    // 清终态放在**重置动作之前**且不看重置成败：用户点「重置设备」表达的意图就是
+    // 「让这台设备重新试一次」，客户端文件被占用导致个别层 skip 时更该允许重试
+    // （真被拒就再写一次终态，代价为零）。
+    let cleared = checkin::clear_all_terminals_for(variant);
+    let mut value = platform::reset_device_identity_for(variant)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("checkinTerminalsCleared".to_string(), json!(cleared));
+    }
+    Ok(value)
 }
 
 // ---------------------------------------------------------------------------

@@ -15,6 +15,9 @@ use super::config::{atomic_write, ensure_private_dir, store_dir};
 const FILE_NAME: &str = "external_credit_accounts.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const DOUBAO_DETAIL: &str = "https://www.doubao.com/alice/ug/campaign/v3/detail/";
+/// 豆包凭据被拒（HTTP 401/403/302 或业务码 710012001）时的统一文案。
+/// `is_credential_rejected` 靠其中「登录凭据已失效」子串识别，决定**不落库**。
+const DOUBAO_CREDENTIAL_INVALID_MESSAGE: &str = "豆包登录凭据已失效，请重新添加 Cookie";
 const LOOMY_RECORDS: &str =
     "https://loomyad.xunfei.cn/api/v1/points/records?pageNo=1&pageSize=1&recordType=all";
 const RACCOON_BALANCE: &str = "https://xiaohuanxiong.com/api/web/points/v1/balance";
@@ -444,6 +447,21 @@ async fn body_json(response: reqwest::Response, provider: &str) -> Result<Value,
     Ok(body)
 }
 
+/// 豆包探测中属于「凭据本身被拒」的 HTTP 状态：401 未授权、403 禁止、302 跳登录。
+///
+/// 302 来自 [`reqwest::redirect::Policy::none()`]（见 [`probe_doubao_credential`] 与
+/// [`refresh_provider`] 构建的 client），不会被自动跟随，因此能以状态码形式出现。
+/// 其余状态不在此列：200 交给业务码判定，5xx / 连接错误仍按临时网络故障处理。
+///
+/// ★ P2-8：旧实现只判 401，403/302 会落到 [`body_json`] 被当成「非 JSON / 请求失败」，
+/// 进而被当网络故障入库，用户看不到「重新添加 Cookie」的明确提示。
+fn doubao_credential_rejected_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::FOUND
+    )
+}
+
 async fn fetch_doubao(client: &Client, account: &Account) -> Result<Balance, String> {
     let mut url = reqwest::Url::parse(DOUBAO_DETAIL).map_err(|error| error.to_string())?;
     for (key, value) in [
@@ -475,13 +493,15 @@ async fn fetch_doubao(client: &Client, account: &Account) -> Result<Balance, Str
         .header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DoubaoDesktop/2.32.6 Chrome/147.0.7727.149 Safari/537.36")
         .json(&json!({"campaign_group_code":"pc_incentive_task_mvp_v3"}))
         .send().await.map_err(|error| format!("豆包请求失败：{error}"))?;
-    if response.status() == StatusCode::UNAUTHORIZED {
-        return Err("豆包登录凭据已失效，请重新添加 Cookie".into());
+    // ★ P2-8：401 / 403 / 302 都判凭据失效（302 由 redirect::none 原样返回，豆包登录
+    //   过期常跳登录页），不再落到 body_json 被当成非 JSON / 网络故障。
+    if doubao_credential_rejected_status(response.status()) {
+        return Err(DOUBAO_CREDENTIAL_INVALID_MESSAGE.to_string());
     }
     let body = body_json(response, "豆包").await?;
     let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
     if code == 710012001 {
-        return Err("豆包登录凭据已失效，请重新添加 Cookie".into());
+        return Err(DOUBAO_CREDENTIAL_INVALID_MESSAGE.to_string());
     }
     if code != 0 {
         return Err(format!("豆包接口返回异常（code {code}）"));
@@ -665,4 +685,60 @@ fn strip_header_prefix<'a>(raw: &'a str, header_name: &str) -> &'a str {
         .filter(|(name, _)| name.trim().eq_ignore_ascii_case(header_name))
         .map(|(_, value)| value.trim())
         .unwrap_or(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ★ P2-8：豆包探测的 **401 / 403 / 302** 三种响应都必须判为凭据失效。
+    /// 旧实现只认 401，403/302 会落到 `body_json` 被当成「非 JSON / 网络故障」入库。
+    #[test]
+    fn doubao_401_403_302_are_credential_rejected() {
+        for status in [
+            StatusCode::UNAUTHORIZED, // 401
+            StatusCode::FORBIDDEN,    // 403
+            StatusCode::FOUND,        // 302（redirect::Policy::none() 原样返回，不跟随）
+        ] {
+            assert!(
+                doubao_credential_rejected_status(status),
+                "HTTP {status} 必须判为豆包凭据失效"
+            );
+        }
+    }
+
+    /// 200 / 404 / 5xx 不在状态码层判凭据失效：200 交给业务码（如 710012001），
+    /// 5xx / 连接错误仍按临时网络故障处理，不能把一次服务端抖动误判成 Cookie 过期。
+    #[test]
+    fn doubao_other_statuses_are_not_credential_rejected() {
+        for status in [
+            StatusCode::OK,
+            StatusCode::NOT_FOUND,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+        ] {
+            assert!(
+                !doubao_credential_rejected_status(status),
+                "HTTP {status} 不应在状态码层判凭据失效"
+            );
+        }
+    }
+
+    /// 三种状态产出的错误文案都必须被 [`is_credential_rejected`] 识别（决定**不落库**、
+    /// 提示重新添加 Cookie）；而旧的网络/解析故障文案不得被误判为凭据失效。
+    #[test]
+    fn doubao_credential_message_is_classified_as_rejected() {
+        for status in [401u16, 403, 302] {
+            assert!(
+                is_credential_rejected(DOUBAO_CREDENTIAL_INVALID_MESSAGE),
+                "HTTP {status} 对应的凭据错误必须被 is_credential_rejected 识别"
+            );
+        }
+        // 反例：网络 / 非 JSON 故障文案保持「非凭据」分类（旧 302 会走到的那条路径）。
+        assert!(!is_credential_rejected("豆包 请求失败（HTTP 500）"));
+        assert!(!is_credential_rejected("豆包 返回非 JSON 响应（HTTP 302）"));
+        assert!(!is_credential_rejected(
+            "豆包请求失败：connection reset by peer"
+        ));
+    }
 }

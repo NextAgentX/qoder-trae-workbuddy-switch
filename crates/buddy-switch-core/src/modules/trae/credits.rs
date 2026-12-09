@@ -1478,6 +1478,9 @@ pub fn clear_cooldown_for(variant: TraeVariant, user_id: &str) -> Result<(), Str
         file.updated_at = Some(store::now_iso());
         store::write_json(&paths::cooldowns_file_for(variant), &file)?;
     }
+    // ★ P2-7：手动解除冷却是用户明确的重试入口，连当日签到终态（如 9074 设备被拒）
+    //   一起清，否则终态缓存仍会把该账号当日签到短路。best-effort，不影响冷却清除结果。
+    let _ = crate::modules::trae::checkin::clear_terminal_for(variant, user_id);
     Ok(())
 }
 
@@ -1501,6 +1504,8 @@ pub fn clear_all_cooldowns_for(variant: TraeVariant) -> Result<usize, String> {
         file.updated_at = Some(store::now_iso());
         store::write_json(&paths::cooldowns_file_for(variant), &file)?;
     }
+    // ★ P2-7：一键解除冷却同时清该变体全部账号的当日签到终态（范围限定在本变体）。
+    let _ = crate::modules::trae::checkin::clear_all_terminals_for(variant);
     Ok(count)
 }
 

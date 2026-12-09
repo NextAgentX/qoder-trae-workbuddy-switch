@@ -602,6 +602,39 @@ fn cached_terminal_outcome(variant: TraeVariant, uid: &str, name: &str) -> Optio
     })
 }
 
+/// 清除某账号的当日签到终态（**设备重置 / 手动解除冷却**等用户明确动作调用）。
+///
+/// 只删该 uid 的记录；文件里其它账号与跨日旧记录不动。文件不存在 / 无该 uid ⇒ 幂等
+/// no-op（不建空文件，与状态文件「空表不落盘」纪律一致）。返回是否真的删掉一条。
+///
+/// ★ P2-7：9074（设备被拒）等当日终态会让 [`cached_terminal_outcome`] 全天短路，
+/// 用户在「重置设备」或「解除冷却」后必须能重试，故这些既有显式入口要连终态一起清。
+/// 清除**只挂在这些入口上**，不在读取 / 刷新路径自动触发（现有默认行为不变）。
+pub fn clear_terminal_for(variant: TraeVariant, uid: &str) -> bool {
+    let mut file = load_terminal_file(variant);
+    let removed = file.terminals.remove(uid).is_some();
+    if removed {
+        file.date = store::today();
+        let _ = store::write_json(&checkin_terminal_file_for(variant), &file);
+    }
+    removed
+}
+
+/// 清除某变体**全部账号**的当日签到终态（一键解除冷却时调用），返回删除条数。
+///
+/// 范围限定在变体内，与 [`credits::clear_all_cooldowns_for`] 的分家纪律一致：
+/// 清 TraeWork 的终态不该顺手解冻 TraeMerged。
+pub fn clear_all_terminals_for(variant: TraeVariant) -> usize {
+    let mut file = load_terminal_file(variant);
+    let count = file.terminals.len();
+    if count > 0 {
+        file.terminals.clear();
+        file.date = store::today();
+        let _ = store::write_json(&checkin_terminal_file_for(variant), &file);
+    }
+    count
+}
+
 // ---------------------------------------------------------------------------
 // ★ issue #154 B06：设备优先级（客户端同账号设备 > derive 兜底）
 // ---------------------------------------------------------------------------
@@ -2382,6 +2415,79 @@ mod tests {
         };
         let would_retry = !result.ok && result.code.is_none() && result.http_status == 0;
         assert!(!would_retry, "9074 是业务终态，不得进入网络重试循环");
+    }
+
+    /// ★ P2-7：9074（设备被拒）当日终态 → 用户执行「重置设备」→ 终态被清、缓存不再短路，
+    /// 重试可继续。清除必须挂在既有的显式 reset 入口上，而不是读取路径自动触发。
+    #[test]
+    fn terminal_9074_cleared_by_device_reset_allows_retry() {
+        let (_dir, _guard) = isolated_home("reset-9074");
+        let variant = TraeVariant::default();
+        let uid = "u-reset-9074";
+        save_terminal(
+            variant,
+            uid,
+            sample_terminal(TERMINAL_INELIGIBLE, "9074", Some(9074), "设备被拒"),
+        );
+        // 重置前：9074 终态命中缓存，当日签到被短路。
+        assert!(
+            cached_terminal_outcome(variant, uid, "n").is_some(),
+            "前置：9074 终态应被缓存命中"
+        );
+
+        // 用户在「重置设备」入口执行 reset（device::reset_for_variant）。
+        device::reset_for_variant(variant, uid).expect("设备重置不应失败");
+
+        // 终态文件里该 uid 已被清除（即使设备映射本就无记录，终态也要清）。
+        assert!(
+            load_terminal_file(variant).terminals.get(uid).is_none(),
+            "设备重置必须清掉该账号的当日签到终态"
+        );
+        // 缓存不再命中 ⇒ 下一轮签到不会被当日终态短路，可重试。
+        assert!(
+            cached_terminal_outcome(variant, uid, "n").is_none(),
+            "重置后 9074 终态缓存必须失效，允许重试"
+        );
+    }
+
+    /// ★ P2-7：手动「解除冷却」（单账号 / 一键全部）也要连当日签到终态一起清，
+    /// 且单账号清除不得误伤其它账号；一键清除限定在本变体内。
+    #[test]
+    fn terminal_cleared_by_manual_cooldown_release() {
+        let (_dir, _guard) = isolated_home("clear-cooldown");
+        let variant = TraeVariant::default();
+        let u1 = "u-cd-1";
+        let u2 = "u-cd-2";
+        save_terminal(
+            variant,
+            u1,
+            sample_terminal(TERMINAL_INELIGIBLE, "9074", Some(9074), "设备被拒"),
+        );
+        save_terminal(
+            variant,
+            u2,
+            sample_terminal(TERMINAL_DONE, "9095", Some(9095), "今日已签"),
+        );
+        assert!(cached_terminal_outcome(variant, u1, "n").is_some());
+        assert!(cached_terminal_outcome(variant, u2, "n").is_some());
+
+        // 单账号解除冷却 ⇒ 只清该账号终态，其它账号不动。
+        credits::clear_cooldown_for(variant, u1).expect("解除冷却不应失败");
+        assert!(load_terminal_file(variant).terminals.get(u1).is_none());
+        assert!(
+            load_terminal_file(variant).terminals.get(u2).is_some(),
+            "单账号解除不得误伤其它账号终态"
+        );
+        assert!(cached_terminal_outcome(variant, u1, "n").is_none());
+        assert!(cached_terminal_outcome(variant, u2, "n").is_some());
+
+        // 一键全部解除 ⇒ 清该变体全部账号终态。
+        credits::clear_all_cooldowns_for(variant).expect("全部解除不应失败");
+        assert!(
+            load_terminal_file(variant).terminals.is_empty(),
+            "一键解除冷却应清空本变体全部当日终态"
+        );
+        assert!(cached_terminal_outcome(variant, u2, "n").is_none());
     }
 
     #[test]

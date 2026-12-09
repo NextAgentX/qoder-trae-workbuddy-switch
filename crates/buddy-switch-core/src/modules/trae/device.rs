@@ -223,6 +223,11 @@ pub fn reset_for_variant(variant: TraeVariant, user_id: &str) -> Result<bool, St
     if removed {
         save_map_for(variant, &map)?;
     }
+    // ★ P2-7：设备重置是用户明确的「换设备重试」入口，连当日签到终态（如 9074 设备被拒）
+    //   一起清，否则终态缓存会让重置后的重试仍被 `cached_terminal_outcome` 短路。
+    //   终态清除是 best-effort：写盘失败不阻断设备映射重置（与签到终态落盘同纪律）。
+    //   不依赖 `removed`：即使设备映射本就无记录，用户显式点了重置也应清终态。
+    let _ = super::checkin::clear_terminal_for(variant, user_id);
     Ok(removed)
 }
 
