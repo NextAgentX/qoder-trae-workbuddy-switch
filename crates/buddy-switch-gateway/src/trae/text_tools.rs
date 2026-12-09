@@ -3,10 +3,50 @@
 //! GLM / Kimi / Qwen 把调用写在正文里，OpenAI 客户端只认 `tool_calls`。
 //! 本模块负责把三种闭合结构还原成结构化调用；解析不出来就原样当正文（不吞内容）。
 
+use std::env;
+
 use serde_json::{Map, Value};
 
 /// 三种标签的开头（不含结尾的 `>` / `=`，因为可能带属性）。
 pub(crate) const MARKERS: [&str; 3] = ["<tool_call", "<function_calls", "<function="];
+
+/// 已知会把工具调用写进**正文文本标签**的模型家族（模块头）。
+///
+/// - GLM：`<tool_call>…</tool_call>`（智谱 GLM 系列，如 `glm-5.3`）；
+/// - Kimi：`<function=name>{…}`（月之暗面 Kimi / Moonshot 系列）；
+/// - Qwen：`<function=…>` 同类文本标签（通义千问 Qwen 系列）；
+/// - Anthropic 风格：`<function_calls><invoke …/></function_calls>`（Claude 系列）。
+///
+/// 仅按模型 id 的小写子串匹配，覆盖 `glm-5.3` / `GLM-4.6` / `kimi-k2.7-code` /
+/// `qwen3.8-max` / `claude-sonnet-4-5` 等写法。**清单依据**：这些家族的上游提示词
+/// 会把工具调用以 XML 风格标签拼进 `content`；其它家族（DeepSeek / Doubao / GPT 等）
+/// 走结构化 `tool_calls`，默认不扫，避免把正文里的示例标签误判成调用。
+/// 清单是保守的人工判断，可用环境变量强制覆盖（见 [`text_tool_scan_enabled`]）。
+pub(crate) fn known_text_tool_model(model: &str) -> bool {
+    let id = model.to_ascii_lowercase();
+    ["glm", "kimi", "moonshot", "qwen", "claude", "anthropic"]
+        .iter()
+        .any(|needle| id.contains(needle))
+}
+
+/// 模型/环境开关门控：`BUDDY_SWITCH_TRAE_TEXT_TOOL_SCAN=1` 强制开、`=0` 强制关；
+/// 未设置（或取到无法识别的值）时按 [`known_text_tool_model`] 的默认语义
+/// （已知家族开、其它关）。
+pub(crate) fn text_tool_scan_enabled(model: &str) -> bool {
+    scan_enabled_with(
+        model,
+        env::var("BUDDY_SWITCH_TRAE_TEXT_TOOL_SCAN").ok().as_deref(),
+    )
+}
+
+/// 纯函数版本，便于单测显式传入 env（避免并行测试竞争进程环境变量）。
+fn scan_enabled_with(model: &str, env_value: Option<&str>) -> bool {
+    match env_value.map(str::trim) {
+        Some("1") | Some("true") | Some("yes") | Some("on") => true,
+        Some("0") | Some("false") | Some("no") | Some("off") => false,
+        _ => known_text_tool_model(model),
+    }
+}
 
 /// 一轮扫描的结果：可以安全下发的正文 + 解析出的完整调用。
 #[derive(Debug, Default, PartialEq)]
@@ -22,6 +62,8 @@ pub(crate) struct TextToolScanner {
     held: String,
     /// 已解析调用数（用于给没有 id 的调用编一个稳定 id）。
     seq: u64,
+    /// P2-6：当前是否处在未闭合的 ``` 围栏代码块内（跨帧保持）。
+    in_fence: bool,
 }
 
 impl TextToolScanner {
@@ -32,9 +74,54 @@ impl TextToolScanner {
         let mut out = TextToolChunk::default();
 
         loop {
+            // P2-6：围栏代码块（```）整体原样透传，块内的 `<tool_call>` / `<function=…>`
+            // 等示例文本不得解析成调用。跨帧未闭合时由 `self.in_fence` 保持状态。
+            if self.in_fence {
+                if let Some(close) = buffer.find("```") {
+                    out.text.push_str(&buffer[..close + 3]);
+                    buffer = buffer[close + 3..].to_string();
+                    self.in_fence = false;
+                    continue;
+                }
+                // 围栏尚未闭合：当前缓冲整体原样下发，等下一帧续写闭合符。
+                // 末尾 1~2 个连续反引号先扣住 —— 闭合围栏也可能被网络分片切成
+                // 「``」+「`」，先发掉的话闭合符就永远拼不齐，围栏会一直「开着」。
+                let cut = buffer.len() - backticks_to_hold(&buffer);
+                out.text.push_str(&buffer[..cut]);
+                self.held = buffer[cut..].to_string();
+                return out;
+            }
+
+            // 不在围栏内：最早的围栏开块与最早的标签，谁靠前先处理谁。
+            let fence_pos = buffer.find("```");
+            let marker = earliest_marker(&buffer);
+            let fence_first = match (fence_pos, marker) {
+                (Some(fp), Some((mp, _))) => fp <= mp,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if fence_first {
+                let fp = fence_pos.expect("fence_first 蕴含 fence_pos 为 Some");
+                // 开块之前没有标签（否则会走标签分支），前缀原样输出。
+                out.text.push_str(&buffer[..fp]);
+                if let Some(relative_close) = buffer[fp + 3..].find("```") {
+                    let end = fp + 3 + relative_close + 3;
+                    out.text.push_str(&buffer[fp..end]);
+                    buffer = buffer[end..].to_string();
+                    continue;
+                }
+                // 开块后暂无闭合：开块及已有内容原样下发，进入围栏状态等下一帧。
+                // 末尾 1~2 个反引号同样扣住（闭合围栏可能被分片切成「``」+「`」）。
+                let cut = (buffer.len() - backticks_to_hold(&buffer)).max(fp);
+                out.text.push_str(&buffer[fp..cut]);
+                self.held = buffer[cut..].to_string();
+                self.in_fence = true;
+                return out;
+            }
+
             let Some((start, marker)) = earliest_marker(&buffer) else {
-                // 没有标签：只扣住「可能是标签前缀」的尾巴。
-                let keep = partial_marker_tail(&buffer);
+                // 没有标签：只扣住「可能是标签前缀 / 围栏开块前缀」的尾巴。
+                let keep = partial_marker_tail(&buffer).max(partial_fence_tail(&buffer));
                 let cut = buffer.len() - keep;
                 out.text.push_str(&buffer[..cut]);
                 self.held = buffer[cut..].to_string();
@@ -47,6 +134,11 @@ impl TextToolScanner {
                 self.held = rest;
                 return out;
             };
+            if calls.is_empty() {
+                // P2-6：解析不到任何调用（如空 `<function_calls></function_calls>`）：
+                // 把原始标签段按正文返回，绝不吞内容。
+                out.text.push_str(&rest[..consumed]);
+            }
             for mut call in calls {
                 self.seq += 1;
                 if call
@@ -116,6 +208,38 @@ fn partial_marker_tail(buffer: &str) -> usize {
         }
     }
     keep
+}
+
+/// 末尾连续反引号数（最多 2）：可能是 ``` 围栏开块被网络分片切成 1~2 个反引号，
+/// 先扣住等下一帧拼齐，避免把开块当普通正文发出去。
+fn partial_fence_tail(buffer: &str) -> usize {
+    let mut run = 0;
+    for byte in buffer.bytes().rev() {
+        if byte == b'`' {
+            run += 1;
+        } else {
+            break;
+        }
+    }
+    run.min(2)
+}
+
+/// 已在围栏内 / 刚开块时，末尾需要先扣住的反引号数（0..=2）。
+///
+/// 围栏符 ` ``` ` 同样可能被网络分片切开：先发掉尾部 1~2 个反引号，闭合符就永远拼不齐，
+/// 围栏会一直「开着」，后面的 `<tool_call>` 全被当示例文本。末尾本来就是完整一块
+/// ` ``` ` 时返回 0（那是围栏符本身，交给开块 / 闭块分支处理）。
+fn backticks_to_hold(buffer: &str) -> usize {
+    let trailing = buffer
+        .bytes()
+        .rev()
+        .take_while(|byte| *byte == b'`')
+        .count();
+    if trailing >= 3 {
+        0
+    } else {
+        trailing
+    }
 }
 
 /// 按种类分派解析；`None` = 还没闭合（扣住等下一帧）。
@@ -331,6 +455,13 @@ fn function_arguments(body: &str) -> String {
 
 /// Anthropic：`<function_calls>` 里包 0..N 个 `<invoke name="x">`。
 fn parse_anthropic(rest: &str) -> Option<(usize, Vec<Value>)> {
+    let head_end = rest.find('>')?;
+    let head = &rest[..head_end];
+    // 自闭合 `<function_calls/>`（或带属性的 `<function_calls />`）：没有 invoke，
+    // 返回空调用，由 feed 把整段原文按正文保留（不吞内容）。
+    if head.trim_end().ends_with('/') {
+        return Some((head_end + 1, Vec::new()));
+    }
     let close_block = concat!("</", "function_calls>");
     let end = rest.find(close_block)?;
     let block = &rest[..end];
@@ -543,5 +674,147 @@ mod tests {
         let tail = scanner.finish();
         assert_eq!(tail.text, "<tool_ca");
         assert!(tail.calls.is_empty());
+    }
+
+    /// P2-6：``` 围栏代码块里的 `<tool_call>` 示例必须原样保留，不得解析成调用。
+    #[test]
+    fn fenced_code_block_tags_are_preserved_verbatim() {
+        let input = concat!(
+            "示例：\n",
+            "```python\n",
+            "<tool_call>bash<arg_key>cmd</arg_key><arg_value>ls</arg_value></tool_call>\n",
+            "```\n",
+            "结束"
+        );
+        let chunk = scan(input);
+        assert!(
+            chunk.calls.is_empty(),
+            "围栏内标签不得解析为调用: {:?}",
+            chunk.calls
+        );
+        assert_eq!(chunk.text, input, "围栏块必须整体原样保留");
+        assert!(chunk.text.contains("<tool_call>"));
+        assert!(chunk.text.contains("```python"));
+    }
+
+    /// P2-6：围栏跨帧未闭合时状态保持，闭合后仍原样拼接、不解析。
+    #[test]
+    fn fenced_code_block_survives_cross_frame_split() {
+        let mut scanner = TextToolScanner::default();
+        let first = scanner.feed(
+            "```python\n<tool_call>bash<arg_key>cmd</arg_key><arg_value>ls</arg_value></tool_call>\n",
+        );
+        assert!(first.calls.is_empty());
+        assert!(first.text.contains("<tool_call>"));
+        let second = scanner.feed("```\n尾部");
+        assert!(second.calls.is_empty());
+        let mut joined = first.text;
+        joined.push_str(&second.text);
+        assert!(joined.contains("<tool_call>"));
+        assert!(joined.contains("```"));
+        assert!(joined.contains("尾部"));
+    }
+
+    /// P2-6：闭合围栏被分片切成「``」+「`」时，扣住反引号拼齐后必须真正闭合围栏 ——
+    /// 否则闭合符被当正文发掉，围栏一直「开着」，之后的标签都会漏解析。
+    #[test]
+    fn closing_fence_split_across_frames_still_closes() {
+        let mut scanner = TextToolScanner::default();
+        let first = scanner.feed("```\n<tool_call>x</tool_call>\n``");
+        assert!(first.calls.is_empty(), "围栏内不得解析: {:?}", first.calls);
+        // 末尾的反引号被扣住，不能在「还没拼齐」时就发出去。
+        assert!(
+            !first.text.ends_with("``"),
+            "尾部 `` 必须扣住: {:?}",
+            first.text
+        );
+        let second = scanner.feed("`\n");
+        assert!(second.calls.is_empty());
+        let third = scanner
+            .feed("<tool_call>bash<arg_key>c</arg_key><arg_value>ls</arg_value></tool_call>");
+        assert_eq!(
+            third.calls.len(),
+            1,
+            "围栏已闭合，之后的标签必须正常解析: {:?}",
+            third.text
+        );
+        let mut joined = first.text;
+        joined.push_str(&second.text);
+        joined.push_str(&third.text);
+        assert!(joined.contains("```"), "闭合围栏必须完整出现在正文里");
+    }
+
+    /// P2-6：空 `<function_calls></function_calls>` 解析不到 invoke 时必须按正文返回，
+    /// 不能把整段吞成空串。
+    #[test]
+    fn empty_function_calls_block_does_not_swallow_body() {
+        let input = "前文<function_calls></function_calls>后文";
+        let chunk = scan(input);
+        assert!(chunk.calls.is_empty());
+        assert_eq!(
+            chunk.text, input,
+            "空 function_calls 块必须原样保留，不能吞正文"
+        );
+    }
+
+    /// P2-6：自闭合 `<function_calls/>` 同样原样保留。
+    #[test]
+    fn self_closing_function_calls_block_is_preserved() {
+        let input = "前文<function_calls/>后文";
+        let chunk = scan(input);
+        assert!(chunk.calls.is_empty());
+        assert_eq!(chunk.text, input);
+    }
+
+    /// P2-6：已知会输出文本标签的模型家族默认开启扫描。
+    #[test]
+    fn model_gate_known_families_default_on() {
+        for model in [
+            "glm-5.3",
+            "GLM-4.6",
+            "kimi-k2.7-code",
+            "moonshot-v1-8k",
+            "qwen3.8-max",
+            "claude-sonnet-4-5",
+            "anthropic/claude-3-opus",
+        ] {
+            assert!(known_text_tool_model(model), "{model} 应判为已知家族");
+            assert!(
+                scan_enabled_with(model, None),
+                "{model} 无 env 时应默认开启"
+            );
+        }
+    }
+
+    /// P2-6：其它模型（结构化 tool_calls 家族）默认关闭，避免正文示例被误判。
+    #[test]
+    fn model_gate_unknown_families_default_off() {
+        for model in [
+            "m",
+            "deepseek-v4.1-flash",
+            "Doubao-Seed-2.1-Turbo",
+            "gpt-4o",
+            "",
+        ] {
+            assert!(!known_text_tool_model(model), "{model} 不应判为已知家族");
+            assert!(
+                !scan_enabled_with(model, None),
+                "{model} 无 env 时应默认关闭"
+            );
+        }
+    }
+
+    /// P2-6：环境变量可强制覆盖模型默认；无法识别的值回落模型默认。
+    #[test]
+    fn env_override_forces_text_tool_scan_gate() {
+        assert!(scan_enabled_with("m", Some("1")));
+        assert!(scan_enabled_with("m", Some("true")));
+        assert!(scan_enabled_with("m", Some("on")));
+        assert!(!scan_enabled_with("glm-5.3", Some("0")));
+        assert!(!scan_enabled_with("glm-5.3", Some("false")));
+        assert!(!scan_enabled_with("glm-5.3", Some("off")));
+        // 无法识别的 env 值不强制，回落模型默认。
+        assert!(scan_enabled_with("glm-5.3", Some("maybe")));
+        assert!(!scan_enabled_with("m", Some("maybe")));
     }
 }

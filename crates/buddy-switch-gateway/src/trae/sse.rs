@@ -290,6 +290,9 @@ pub struct SoloEvent {
     /// 上游 `extra.plan`（issue #154 D7）：有它才能把 `1005` 判成「**模型**不在套餐内」。
     /// 兼容 `extra.plan` 是字符串或 `{name|plan_name|type}` 对象两种形态。
     pub error_plan: Option<String>,
+    /// P2-5：上游是否只发了裸 `data: [DONE]`（无命名 `done` 事件）。
+    /// 由 [`SoloParser`] 识别，[`emit`] 据此置 `saw_done` 并补发唯一归一化 `[DONE]`。
+    pub(crate) bare_done: bool,
 }
 
 /// 增量 SSE 解析器：跨 chunk 保留未完成的行与未结束的事件。
@@ -361,7 +364,14 @@ impl SoloParser {
     fn build_event(&mut self) -> SoloEvent {
         let event = std::mem::take(&mut self.event);
         let data = std::mem::take(&mut self.data);
-        parse_event(&event, &data)
+        let mut parsed = parse_event(&event, &data);
+        // P2-5：裸 `data: [DONE]`（允许前后空白）是上游的正常收尾信号。
+        // 归一到独立事件名，避免落入正文臂被当成普通文本。
+        if data.trim() == "[DONE]" {
+            parsed.bare_done = true;
+            parsed.event = "bare_done".to_string();
+        }
+        parsed
     }
 }
 
@@ -422,16 +432,29 @@ fn split_inline_reasoning(text: &str) -> Option<(String, String)> {
     Some((content, reasoning.to_string()))
 }
 
-/// 思考去重闸门（issue #154 B05）。
+/// 思考去重闸门（issue #154 B05 / P2-4）。
 ///
-/// 两种上游行为都要吃：**累计重发**（每帧把「到目前为止的全部思考」再发一遍 ⇒
-/// 只发新增后缀）与**整帧重放**（同一段重复发 ⇒ 一个字节都不再发）。
+/// 两种上游行为都要吃：
+/// 1. **累计重发**：每帧把「到目前为止的全部思考」再发一遍 ⇒ 只发新增后缀；
+/// 2. **增量帧完全重复**：与紧邻的上一帧逐字节相同 ⇒ 一个字节都不再发。
 ///
-/// 判据只看内容前缀，不看帧序号：序号在各产品线上并不稳定，而前缀判断是幂等的。
-/// 只保留最近 8KB 用于比对，避免长思考把内存线性撑大。
+/// # 为什么不能用 `incoming.starts_with(emitted)` / `emitted.contains(incoming)`
+///
+/// - 旧实现把 `emitted` 截断成「最近 8KB」，截断后它不再是完整前缀，
+///   `starts_with` 恒假 ⇒ 累计帧整段重发（8KB 窗口与完整前缀判据互相打架）；
+/// - `contains` 会把「历史上出现过、但本帧是新增量」的短词（如 `world`）误吞。
+///
+/// 因此维护三个量：
+/// - `emitted_len`：逻辑上已下发的**总字节数**（不随窗口截断，累计帧据此定位后缀）；
+/// - `tail`：已下发内容最近 [`Self::WINDOW`] 字节（char 边界安全），校验累计重叠段；
+/// - `last_frame`：紧邻上一帧原文（按窗口截断），只用于「完全重复增量帧」判定。
+///
+/// 内存恒定在约 2×WINDOW（`tail` + `last_frame`），不随思考长度线性增长。
 #[derive(Debug, Default)]
 struct ReasoningGate {
-    emitted: String,
+    emitted_len: usize,
+    tail: String,
+    last_frame: String,
 }
 
 impl ReasoningGate {
@@ -442,31 +465,78 @@ impl ReasoningGate {
         if incoming.is_empty() {
             return String::new();
         }
-        // ① 累计重发：新内容以已发内容为前缀 ⇒ 只发尾巴。
-        if incoming.len() >= self.emitted.len() && incoming.starts_with(&self.emitted) {
-            let tail = incoming[self.emitted.len()..].to_string();
-            self.push(incoming);
-            return tail;
+        // ① 累计重发：incoming 以已发内容为前缀（用保留的 tail 校验重叠段）。
+        if self.is_cumulative(incoming) {
+            // is_cumulative 已确认 emitted_len 是 incoming 的 char 边界。
+            let suffix = incoming[self.emitted_len..].to_string();
+            self.remember_cumulative(incoming);
+            return suffix;
         }
-        // ② 整帧重放 / 与已发内容重叠 ⇒ 视为重复。
-        if self.emitted.ends_with(incoming) || self.emitted.contains(incoming) {
+        // ② 增量帧完全重复：只跳过与「紧邻上一帧」逐字节相等的帧。
+        if incoming == self.last_frame {
             return String::new();
         }
-        // ③ 新内容（上游重开一段思考）：照发。
-        self.push(incoming);
+        // ③ 新的增量内容（上游重开一段思考 / 历史词再次出现）：照发并追加。
+        self.remember_incremental(incoming);
         incoming.to_string()
     }
 
-    fn push(&mut self, text: &str) {
-        self.emitted.push_str(text);
-        if self.emitted.len() > Self::WINDOW {
-            let mut cut = self.emitted.len() - Self::WINDOW;
-            while cut < self.emitted.len() && !self.emitted.is_char_boundary(cut) {
+    /// 判断 `incoming` 是否为「已发累计内容 + 新增后缀」。
+    ///
+    /// 不依赖完整前缀（窗口外的旧字节已丢弃）：只校验 `incoming` 中结束于
+    /// `emitted_len` 的那段重叠字节等于保留的 `tail`。`emitted_len` 必须落在
+    /// `incoming` 的 char 边界上，否则保守按增量处理（避免切片 panic / 错切多字节字符）。
+    fn is_cumulative(&self, incoming: &str) -> bool {
+        if incoming.len() < self.emitted_len {
+            return false;
+        }
+        if !incoming.is_char_boundary(self.emitted_len) {
+            return false;
+        }
+        if self.tail.is_empty() {
+            // 首帧（emitted_len == 0）天然是累计起点。
+            return self.emitted_len == 0;
+        }
+        let overlap = self.tail.len().min(self.emitted_len);
+        let start = self.emitted_len - overlap;
+        incoming
+            .get(start..self.emitted_len)
+            .map_or(false, |segment| segment == self.tail)
+    }
+
+    /// 累计帧：`incoming` 本身就是完整累计文本，直接刷新长度与窗口。
+    fn remember_cumulative(&mut self, incoming: &str) {
+        self.emitted_len = incoming.len();
+        let windowed = window_tail(incoming, Self::WINDOW);
+        self.tail = windowed.clone();
+        self.last_frame = windowed;
+    }
+
+    /// 增量帧：把本帧追加到逻辑流末尾，`emitted_len` 累加，`tail` 滚动截断。
+    fn remember_incremental(&mut self, incoming: &str) {
+        self.emitted_len = self.emitted_len.saturating_add(incoming.len());
+        self.tail.push_str(incoming);
+        if self.tail.len() > Self::WINDOW {
+            let mut cut = self.tail.len() - Self::WINDOW;
+            while cut < self.tail.len() && !self.tail.is_char_boundary(cut) {
                 cut += 1;
             }
-            self.emitted = self.emitted[cut..].to_string();
+            self.tail = self.tail[cut..].to_string();
         }
+        self.last_frame = window_tail(incoming, Self::WINDOW);
     }
+}
+
+/// 取字符串末尾最多 `window` 字节，并把切点回退到 char 边界（不切断 UTF-8 字符）。
+fn window_tail(text: &str, window: usize) -> String {
+    if text.len() <= window {
+        return text.to_string();
+    }
+    let mut cut = text.len() - window;
+    while cut < text.len() && !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    text[cut..].to_string()
 }
 
 /// 把 `(event, data)` 解析为 [`SoloEvent`]。
@@ -896,6 +966,11 @@ struct StreamState {
     tool_pending: Vec<Value>,
     reasoning: ReasoningGate,
     text_tools: super::text_tools::TextToolScanner,
+    /// P2-6：本请求是否允许扫描正文里的文本工具标签。
+    ///
+    /// 流开始时按「请求声明了 tools（`tools`/`functions` 非空且 `tool_choice` 非 `none`）
+    /// 且模型/环境开关允许」计算；`false` 时正文原样透传，不做标签解析。
+    text_tool_scan: bool,
 }
 
 impl StreamState {
@@ -914,6 +989,44 @@ impl StreamState {
     }
 }
 
+/// P2-6：请求体是否声明了可用工具（`tools` / `functions` 非空，且 `tool_choice` 非 `none`）。
+///
+/// 供调用方（routes 流式入口）在流开始时计算 [`StreamState::text_tool_scan`]：
+/// 只有「请求确实带了工具」时，才值得把正文里的文本标签还原成调用。
+pub(crate) fn request_declares_tools(body: &Value) -> bool {
+    let has_tools = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .map_or(false, |tools| !tools.is_empty())
+        || body
+            .get("functions")
+            .and_then(Value::as_array)
+            .map_or(false, |functions| !functions.is_empty());
+    if !has_tools {
+        return false;
+    }
+    let Some(choice) = body.get("tool_choice") else {
+        return true;
+    };
+    // 字符串形式："none" 明确不要工具（OpenAI / 多数兼容协议）。
+    if let Some(choice) = choice.as_str() {
+        return !choice.eq_ignore_ascii_case("none");
+    }
+    // 对象形式（Anthropic 风格 {"type":"none"}）。
+    if let Some(kind) = choice.get("type").and_then(Value::as_str) {
+        return !kind.eq_ignore_ascii_case("none");
+    }
+    true
+}
+
+/// P2-6：综合「请求声明工具」与「模型/环境开关」决定是否扫描正文文本标签。
+///
+/// 两个条件必须同时成立：调用方先按原始请求体算出 [`request_declares_tools`]，
+/// 再与模型 / env 门控（[`super::text_tools::text_tool_scan_enabled`]）取 AND。
+pub(crate) fn text_tool_scan_with(declares_tools: bool, model: &str) -> bool {
+    declares_tools && super::text_tools::text_tool_scan_enabled(model)
+}
+
 /// 把上游响应体流式转换为 OpenAI SSE，逐块送入 `sender`。
 ///
 /// **总是**以 `data: [DONE]` 收尾（除非发送端已被对端丢弃），保证客户端不会悬挂。
@@ -929,12 +1042,17 @@ pub async fn stream_convert(
     // 对外错误策略（issue #154 D5 / D7）：会话过期是否报 401、`1005` 是否按 `extra.plan`
     // 判成模型级。默认全关（保持 429 与整号限额）。
     policy: super::pool::ClientPolicy,
+    // ★ P2-6：原始请求体是否声明了可用工具（`routes` 用 [`request_declares_tools`] 算好）。
+    // 未声明 ⇒ 正文里的 `<tool_call>` 之类只是文本，不还原成调用。
+    declares_tools: bool,
 ) -> StreamOutcome {
     let mut parser = SoloParser::new();
     let mut outcome = StreamOutcome::default();
     let mut cache_pool_assigned: Option<bool> = None;
     // ★ issue #172 / #154：跨帧状态（用量、工具累加、思考去重、文本标签扫描）。
     let mut state = StreamState::default();
+    // P2-6：两个条件同时成立才扫 —— 请求声明了 tools，且模型/环境开关允许。
+    state.text_tool_scan = text_tool_scan_with(declares_tools, model);
     let mut stream = response.bytes_stream();
 
     while let Some(item) = stream.next().await {
@@ -1088,9 +1206,14 @@ async fn emit(
     match event.event.as_str() {
         "output" | "thought" | "content" | "message" | "delta" | "" => {
             let mut delta = Map::new();
-            // ★ issue #154 B03：正文里的文本工具标签先扫描 —— 能还原成调用的就不当正文发。
+            // P2-6：仅在门控开启、且不是 thought 事件时扫描正文文本标签。
+            // thought 事件的文本在 parse_event 里被塞进 response，必须按事件类型排除；
+            // reasoning_content 抽出的思考只进 state.reasoning，本就不进 scanner。
+            let scan_text_tools =
+                state.text_tool_scan && event.event != "thought" && !event.response.is_empty();
             let mut content = String::new();
-            if !event.response.is_empty() {
+            if scan_text_tools {
+                // ★ issue #154 B03：正文里的文本工具标签先扫描 —— 能还原成调用的就不当正文发。
                 let scanned = state.text_tools.feed(&event.response);
                 content.push_str(&scanned.text);
                 if !scanned.calls.is_empty() {
@@ -1098,6 +1221,9 @@ async fn emit(
                     let deltas = state.tools.streaming_deltas(&value);
                     state.tool_pending.extend(deltas);
                 }
+            } else if !event.response.is_empty() {
+                // 未声明工具 / 模型不允许 / thought 事件：正文原样透传，不做标签解析。
+                content.push_str(&event.response);
             }
             if !content.is_empty() {
                 delta.insert("content".into(), json!(content));
@@ -1138,9 +1264,13 @@ async fn emit(
             }
             Ok(())
         }
-        "done" | "turn_completion" => {
+        "done" | "turn_completion" | "bare_done" => {
             // ★ issue #154 A02：`done` 先到、`turn_completion` 后到时，后者只是收尾确认。
             //   再发一帧会用 `stop` 覆盖 `done` 的 `length`（触顶被客户读成正常结束）。
+            // ★ P2-5：`bare_done`（上游只发裸 `data: [DONE]`、全程无命名 done）走同一条
+            //   收尾：flush 扣着的半截标签 / 待发调用，补一帧 `finish_reason`（缺省 `stop`），
+            //   再发一个归一化 `data: [DONE]`。这样「完整回答 + 裸 DONE」既有正常收尾，
+            //   也不会在 EOF 被 `mark_truncated` 追加 502。
             if outcome.saw_done {
                 return Ok(());
             }
@@ -1252,6 +1382,8 @@ pub async fn aggregate(
     chat_id: &str,
     model: &str,
     capture: Option<&super::capture::Capture>,
+    // ★ P2-6：原始请求体是否声明了可用工具；未声明则不把正文里的文本标签当调用。
+    declares_tools: bool,
 ) -> (Option<Value>, Option<SoloFailure>, TokenUsage) {
     let mut parser = SoloParser::new();
     let mut content = String::new();
@@ -1348,14 +1480,17 @@ pub async fn aggregate(
         );
     }
 
-    // ★ issue #154 B03：正文里的文本工具标签 → 结构化调用（非流式一次性扫描即可）。
-    let mut scanner = super::text_tools::TextToolScanner::default();
-    let scanned = scanner.feed(&content);
-    let tail = scanner.finish();
-    if !scanned.calls.is_empty() {
-        tools.absorb_all(&Value::Array(scanned.calls));
+    // ★ issue #154 B03 / P2-6：正文里的文本工具标签 → 结构化调用（非流式一次性扫描）。
+    // 两个条件同时成立才扫：请求声明了 tools（否则标签只是文本），且模型/环境开关允许。
+    if text_tool_scan_with(declares_tools, model) {
+        let mut scanner = super::text_tools::TextToolScanner::default();
+        let scanned = scanner.feed(&content);
+        let tail = scanner.finish();
+        if !scanned.calls.is_empty() {
+            tools.absorb_all(&Value::Array(scanned.calls));
+        }
+        content = format!("{}{}", scanned.text, tail.text);
     }
-    content = format!("{}{}", scanned.text, tail.text);
 
     // ★ issue #154 B03：`length` 截断 ⇒ 丢弃残缺调用（截断本身是可解释的结束，
     //   不像「流在半路断掉」那样必须 502 —— 那条在流式路径由 `mark_truncated` 管）。
@@ -2316,5 +2451,356 @@ mod tests {
             "length",
             &ToolCallAccumulator::default()
         ));
+    }
+
+    // ===== P2-4：ReasoningGate 累计帧 / 增量帧去重 =====
+
+    #[test]
+    fn reasoning_gate_cumulative_frames_emit_only_new_suffix() {
+        let mut gate = ReasoningGate::default();
+        assert_eq!(gate.take("A"), "A");
+        assert_eq!(gate.take("AB"), "B");
+        assert_eq!(gate.take("ABC"), "C");
+        // 重复累计帧：再发一次完整 ABC ⇒ 空串，不得整段重发。
+        assert_eq!(gate.take("ABC"), "");
+    }
+
+    #[test]
+    fn reasoning_gate_exact_duplicate_incremental_frame_skipped() {
+        let mut gate = ReasoningGate::default();
+        assert_eq!(gate.take("x"), "x");
+        assert_eq!(gate.take("x"), "", "连续完全相同的增量帧第二帧必须跳过");
+
+        // 经过增量帧后，紧邻上一帧的完全重复仍要跳过（走 last_frame 分支）。
+        let mut gate2 = ReasoningGate::default();
+        assert_eq!(gate2.take("hello world"), "hello world");
+        assert_eq!(gate2.take(" again"), " again");
+        assert_eq!(gate2.take(" again"), "", "与上一帧完全相等的增量帧跳过");
+    }
+
+    #[test]
+    fn reasoning_gate_incremental_not_swallowed_by_history_contains() {
+        let mut gate = ReasoningGate::default();
+        assert_eq!(gate.take("hello world"), "hello world");
+        assert_eq!(gate.take(" again"), " again");
+        // "world" 历史上出现过，但与上一帧不同 ⇒ 必须作为新增量下发（不能被 contains 吞）。
+        assert_eq!(gate.take("world"), "world");
+    }
+
+    #[test]
+    fn reasoning_gate_large_cumulative_window_only_sends_suffix() {
+        let mut gate = ReasoningGate::default();
+        let base = "a".repeat(10_000);
+        assert_eq!(gate.take(&base), base);
+        let extended = format!("{base}{}", "b".repeat(500));
+        let emitted = gate.take(&extended);
+        assert_eq!(emitted, "b".repeat(500), "10KB→10.5KB 只发 ~0.5KB 新增后缀");
+        assert!(
+            gate.tail.len() <= ReasoningGate::WINDOW,
+            "tail 不得超过窗口"
+        );
+        assert!(
+            gate.last_frame.len() <= ReasoningGate::WINDOW,
+            "last_frame 不得超过窗口"
+        );
+        // 重复累计帧仍然为空。
+        assert_eq!(gate.take(&extended), "");
+    }
+
+    #[test]
+    fn reasoning_gate_multibyte_char_at_window_boundary_does_not_panic() {
+        let mut gate = ReasoningGate::default();
+        let base = "思".repeat(4000); // 12000 字节 > 8KB，窗口切点会落在多字节字符中间
+        assert_eq!(gate.take(&base), base);
+        let extended = format!("{base}{}", "考".repeat(100));
+        let emitted = gate.take(&extended);
+        assert_eq!(emitted, "考".repeat(100));
+        assert!(gate.tail.is_char_boundary(gate.tail.len()));
+    }
+
+    // ===== P2-5：裸 data: [DONE] 计入 saw_done =====
+
+    #[test]
+    fn parser_detects_bare_done_marker() {
+        for raw in ["data: [DONE]\n\n", "data:[DONE]\n\n", "data:  [DONE]  \n\n"] {
+            let mut parser = SoloParser::new();
+            let events = parser.feed(raw.as_bytes());
+            assert_eq!(events.len(), 1, "raw={raw:?}");
+            assert!(events[0].bare_done, "raw={raw:?}");
+            assert_eq!(events[0].event, "bare_done");
+        }
+    }
+
+    #[test]
+    fn parser_does_not_flag_json_data_as_bare_done() {
+        let mut parser = SoloParser::new();
+        let events = parser.feed(b"event:output\ndata:{\"response\":\"x\"}\n\n");
+        assert_eq!(events.len(), 1);
+        assert!(!events[0].bare_done);
+        assert_eq!(events[0].response, "x");
+    }
+
+    #[tokio::test]
+    async fn bare_done_marker_sets_saw_done_and_emits_single_done() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = StreamState::default();
+        let mut outcome = StreamOutcome::default();
+        let events = [
+            parse_event("output", r#"{"response":"完整回答"}"#),
+            SoloEvent {
+                event: "bare_done".to_string(),
+                bare_done: true,
+                ..Default::default()
+            },
+        ];
+        for event in &events {
+            emit(
+                event,
+                tx.clone(),
+                "id",
+                "glm-5.3",
+                &mut state,
+                &mut outcome,
+                None,
+                crate::trae::pool::ClientPolicy::default(),
+            )
+            .await
+            .unwrap();
+        }
+        drop(tx);
+        let mut lines = Vec::new();
+        while let Some(item) = rx.recv().await {
+            lines.push(String::from_utf8(item.unwrap().to_vec()).unwrap());
+        }
+        assert!(outcome.saw_done);
+        assert!(outcome.error.is_none());
+        let done_count = lines
+            .iter()
+            .filter(|line| *line == "data: [DONE]\n\n")
+            .count();
+        assert_eq!(done_count, 1, "裸 [DONE] 收尾对外恰好一个 DONE: {lines:?}");
+        assert!(lines.iter().any(|line| line.contains("完整回答")));
+        // 裸 [DONE] 走与命名 done 相同的收尾：必须补一帧带 finish_reason 的 chunk，
+        // 否则客户端拿不到结束原因（只有 [DONE]）。
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(r#""finish_reason":"stop""#)),
+            "裸 [DONE] 必须补 finish_reason 收尾帧: {lines:?}"
+        );
+        // saw_done=true 时 EOF 截断判定不得记 502。
+        mark_truncated(&mut outcome);
+        assert!(outcome.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn bare_done_after_named_done_does_not_emit_second_done() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = StreamState::default();
+        let mut outcome = StreamOutcome::default();
+        let named = parse_event("done", r#"{"finish_reason":"stop"}"#);
+        let bare = SoloEvent {
+            event: "bare_done".to_string(),
+            bare_done: true,
+            ..Default::default()
+        };
+        emit(
+            &named,
+            tx.clone(),
+            "id",
+            "m",
+            &mut state,
+            &mut outcome,
+            None,
+            crate::trae::pool::ClientPolicy::default(),
+        )
+        .await
+        .unwrap();
+        emit(
+            &bare,
+            tx.clone(),
+            "id",
+            "m",
+            &mut state,
+            &mut outcome,
+            None,
+            crate::trae::pool::ClientPolicy::default(),
+        )
+        .await
+        .unwrap();
+        drop(tx);
+        let mut lines = Vec::new();
+        while let Some(item) = rx.recv().await {
+            lines.push(String::from_utf8(item.unwrap().to_vec()).unwrap());
+        }
+        let done_count = lines
+            .iter()
+            .filter(|line| *line == "data: [DONE]\n\n")
+            .count();
+        assert_eq!(
+            done_count, 1,
+            "命名 done 已发过 DONE，裸 [DONE] 不得重复: {lines:?}"
+        );
+        assert!(outcome.saw_done);
+    }
+
+    // ===== P2-6：文本标签扫描门控 =====
+
+    #[test]
+    fn request_declares_tools_gate() {
+        let tools = json!({"tools":[{"type":"function","function":{"name":"f"}}]});
+        assert!(request_declares_tools(&tools));
+        let functions = json!({"functions":[{"name":"f"}]});
+        assert!(request_declares_tools(&functions));
+        let empty_tools = json!({"tools":[]});
+        assert!(!request_declares_tools(&empty_tools));
+        let none_string = json!({"tools":[{"type":"function"}],"tool_choice":"none"});
+        assert!(!request_declares_tools(&none_string));
+        let none_object = json!({"tools":[{"type":"function"}],"tool_choice":{"type":"none"}});
+        assert!(!request_declares_tools(&none_object));
+        let auto = json!({"tools":[{"type":"function"}],"tool_choice":"auto"});
+        assert!(request_declares_tools(&auto));
+        let no_choice = json!({"tools":[{"type":"function"}]});
+        assert!(request_declares_tools(&no_choice));
+        let no_tools = json!({"messages":[]});
+        assert!(!request_declares_tools(&no_tools));
+    }
+
+    #[test]
+    fn text_tool_scan_with_combines_model_and_tools() {
+        // 未知模型即使声明了 tools 也默认不扫。
+        assert!(!text_tool_scan_with(true, "m"));
+        // 已知模型 + 声明 tools ⇒ 扫。
+        assert!(text_tool_scan_with(true, "glm-5.3"));
+        // 已知模型但未声明 tools ⇒ 不扫。
+        assert!(!text_tool_scan_with(false, "glm-5.3"));
+        // 模型门控单独生效（请求声明了 tools 也要模型认）。
+        assert!(text_tool_scan_with(true, "qwen3.8-max"));
+        assert!(!text_tool_scan_with(true, "deepseek-v4.1-flash"));
+        // 端到端组合：请求体 → 是否声明 → 综合门控。
+        let with_tools = json!({"tools":[{}]});
+        let without_tools = json!({"messages":[]});
+        assert!(text_tool_scan_with(
+            request_declares_tools(&with_tools),
+            "glm-5.3"
+        ));
+        assert!(!text_tool_scan_with(
+            request_declares_tools(&without_tools),
+            "glm-5.3"
+        ));
+    }
+
+    #[tokio::test]
+    async fn text_tool_scan_disabled_passes_body_verbatim() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = StreamState::default();
+        state.text_tool_scan = false; // 未声明工具 / 模型不允许
+        let mut outcome = StreamOutcome::default();
+        let event = parse_event(
+            "output",
+            r#"{"response":"示例 <tool_call>bash<arg_key>cmd</arg_key><arg_value>ls</arg_value></tool_call>"}"#,
+        );
+        emit(
+            &event,
+            tx.clone(),
+            "id",
+            "m",
+            &mut state,
+            &mut outcome,
+            None,
+            crate::trae::pool::ClientPolicy::default(),
+        )
+        .await
+        .unwrap();
+        drop(tx);
+        let mut joined = String::new();
+        while let Some(item) = rx.recv().await {
+            joined.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
+        }
+        assert!(
+            joined.contains("<tool_call>"),
+            "关闭扫描时标签必须原样透传: {joined}"
+        );
+        assert!(
+            !joined.contains("tool_calls"),
+            "不得解析成工具调用 delta: {joined}"
+        );
+    }
+
+    #[tokio::test]
+    async fn text_tool_scan_enabled_parses_tag_into_tool_calls() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = StreamState::default();
+        state.text_tool_scan = true;
+        let mut outcome = StreamOutcome::default();
+        let event = parse_event(
+            "output",
+            r#"{"response":"调用 <tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call> 完"}"#,
+        );
+        emit(
+            &event,
+            tx.clone(),
+            "id",
+            "glm-5.3",
+            &mut state,
+            &mut outcome,
+            None,
+            crate::trae::pool::ClientPolicy::default(),
+        )
+        .await
+        .unwrap();
+        drop(tx);
+        let mut joined = String::new();
+        while let Some(item) = rx.recv().await {
+            joined.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
+        }
+        assert!(
+            joined.contains("\"tool_calls\""),
+            "应产出 tool_calls delta: {joined}"
+        );
+        assert!(joined.contains("bash"));
+        assert!(
+            !joined.contains("<tool_call>"),
+            "标签不应留在正文: {joined}"
+        );
+    }
+
+    #[tokio::test]
+    async fn thought_event_tags_are_not_scanned() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = StreamState::default();
+        state.text_tool_scan = true; // 即使门控开启
+        let mut outcome = StreamOutcome::default();
+        // thought 事件：parse_event 会把 object.thought 塞进 response。
+        let event = parse_event(
+            "thought",
+            r#"{"thought":"思考 <tool_call>bash<arg_key>c</arg_key><arg_value>x</arg_value></tool_call>"}"#,
+        );
+        assert_eq!(event.event, "thought");
+        emit(
+            &event,
+            tx.clone(),
+            "id",
+            "glm-5.3",
+            &mut state,
+            &mut outcome,
+            None,
+            crate::trae::pool::ClientPolicy::default(),
+        )
+        .await
+        .unwrap();
+        drop(tx);
+        let mut joined = String::new();
+        while let Some(item) = rx.recv().await {
+            joined.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
+        }
+        assert!(
+            !joined.contains("tool_calls"),
+            "thought 事件里的标签不得转调用: {joined}"
+        );
+        assert!(
+            joined.contains("<tool_call>"),
+            "thought 正文应原样透传: {joined}"
+        );
     }
 }

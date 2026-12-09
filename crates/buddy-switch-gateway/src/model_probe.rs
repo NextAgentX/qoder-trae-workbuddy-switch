@@ -1673,7 +1673,8 @@ async fn probe_cell_trae(
         let status = response.status().as_u16();
         // ★ HTTP 2xx **不代表成功**：Trae 上游把业务错误放在 SSE 的 `event:error` 里。
         //   读一次（`max_tokens: 1` ⇒ 极短）只为取出该事件；正文**立刻丢弃**（不聚合、不落账本）。
-        let (_payload, error, _usage) = trae_sse::aggregate(response, "", model, None).await;
+        // ★ P2-6：探测请求体不带 tools ⇒ `declares_tools = false`，正文文本原样，不做标签还原。
+        let (_payload, error, _usage) = trae_sse::aggregate(response, "", model, None, false).await;
         // 探测只需要 `(code, message)`：`plan` 是 D7 套餐判定用的，单格探测不区分。
         let error = error.map(|failure| (failure.code, failure.message));
         Ok::<(u16, Option<(i64, String)>), (u16, String)>((status, error))

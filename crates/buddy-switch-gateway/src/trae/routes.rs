@@ -1071,6 +1071,10 @@ async fn stream_chat(
 ) -> Response {
     // ★ issue #76：允许名单整轮算一次，选号与失败兜底共用（理由见 `attempt_once`）。
     let allowed = key.and_then(|actor| allowed_uids_for(&actor.policy, variant));
+    // ★ P2-6：原始请求体是否声明了可用工具 —— 整轮算一次（请求体整轮不变）。
+    // 解析失败按「未声明」处理：宁可把正文原样透传，也不擅自把文本改成工具调用。
+    let declares_tools = serde_json::from_slice::<serde_json::Value>(body)
+        .map_or(false, |body| sse::request_declares_tools(&body));
     let mut tried: HashSet<String> = HashSet::new();
     let mut last: Option<UpstreamFailure> = None;
 
@@ -1129,6 +1133,7 @@ async fn stream_chat(
                         &task_model,
                         capture.as_ref(),
                         policy,
+                        declares_tools,
                     )
                     .await;
                     settle(
@@ -1229,6 +1234,9 @@ async fn aggregate_payload(
     // ★ issue #76：本密钥的允许名单，**整轮算一次** —— 选号与失败兜底都要用同一份
     //   （兜底文案必须按名单口径说事实，否则用户会被指去修名单外的账号）。
     let allowed = key.and_then(|actor| allowed_uids_for(&actor.policy, variant));
+    // ★ P2-6：同流式路径 —— 原始请求体是否声明了工具，决定正文文本标签是否还原。
+    let declares_tools = serde_json::from_slice::<serde_json::Value>(body)
+        .map_or(false, |body| sse::request_declares_tools(&body));
     let mut tried: HashSet<String> = HashSet::new();
     let mut last: Option<UpstreamFailure> = None;
 
@@ -1264,7 +1272,7 @@ async fn aggregate_payload(
         };
 
         let (payload, error, usage) =
-            sse::aggregate(response, chat_id, model, capture.as_ref()).await;
+            sse::aggregate(response, chat_id, model, capture.as_ref(), declares_tools).await;
 
         match (payload, error) {
             (Some(payload), None) => {

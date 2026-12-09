@@ -1178,11 +1178,12 @@ pub(crate) fn build_responses_usage(
     }
 
     let mut input_details = serde_json::Map::new();
-    // B05：上游「未观测」缓存时**不写** `cached_tokens`（保持 unknown），
-    // 不补 0 —— 补 0 等于把「不知道」伪装成「没命中」。
-    if let Some(cached) = cached_tokens {
-        input_details.insert("cached_tokens".to_string(), json!(cached));
-    }
+    // Codex 侧对 `input_tokens_details.cached_tokens` 是**严格 i64 解析**：缺键会让整条
+    // `response.completed` 被客户端丢弃。因此这里**永远写整数**：上游明确报了就透传，
+    // 未知 / None 一律兜底 `0`。「未知缓存」的三态语义仍由账本日志（`cacheState` /
+    // 日志里的 `cachedTokens: null`）承担，不在 Responses usage 里表达。
+    let cached = cached_tokens.unwrap_or(0);
+    input_details.insert("cached_tokens".to_string(), json!(cached));
 
     let mut output_details = serde_json::Map::new();
     output_details.insert(
@@ -3000,10 +3001,11 @@ mod tests {
         assert_eq!(usage["output_tokens_details"]["reasoning_tokens"], 80);
     }
 
-    /// B05：未知缓存**不补 0**（键省略），明确 0 保持 0。
+    /// P1-2：`cached_tokens` **永远是整数**——未知（`null` / 缺字段）兜底 0，
+    /// 明确观测到的 0 也保持 0。「未知」三态由账本日志承担，不在 Responses usage 表达。
     #[test]
-    fn build_responses_usage_omits_unknown_cache_on_wire() {
-        let absent = build_responses_usage(
+    fn build_responses_usage_always_emits_integer_cached_tokens() {
+        let unknown = build_responses_usage(
             Some(&json!({
                 "prompt_tokens": 200,
                 "completion_tokens": 2,
@@ -3015,11 +3017,9 @@ mod tests {
             200,
             2,
         );
-        assert!(
-            absent["input_tokens_details"]
-                .get("cached_tokens")
-                .is_none(),
-            "unknown cache state must stay unknown, not 0"
+        assert_eq!(
+            unknown["input_tokens_details"]["cached_tokens"], 0,
+            "未知缓存必须兜底成整数 0（Codex 严格 i64 解析不接受缺键）"
         );
 
         let measured_zero = build_responses_usage(
@@ -3036,6 +3036,64 @@ mod tests {
             measured_zero["input_tokens_details"]["cached_tokens"], 0,
             "an explicit observed zero must remain zero"
         );
+
+        // 完全没有 usage 原始对象时也必须给 0，而不是缺键。
+        let no_raw = build_responses_usage(None, 10, 3);
+        assert_eq!(no_raw["input_tokens_details"]["cached_tokens"], 0);
+    }
+
+    /// P1-2：Codex 侧用**不可选** `cached_tokens: i64` 严格反序列化 usage：
+    /// 未知缓存产出 0 时必须解析成功；上游明确报非 0 时原样透传。
+    #[test]
+    fn build_responses_usage_strict_codex_cached_tokens_integer() {
+        #[derive(serde::Deserialize)]
+        struct StrictInputDetails {
+            cached_tokens: i64,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct StrictUsage {
+            input_tokens: i64,
+            input_tokens_details: StrictInputDetails,
+            output_tokens: i64,
+            total_tokens: i64,
+        }
+
+        // ① 上游未观测缓存（null）⇒ 网关兜底 0，严格结构体解析成功且值为 0。
+        let unknown = build_responses_usage(
+            Some(&json!({
+                "prompt_tokens": 200,
+                "completion_tokens": 2,
+                "total_tokens": 202,
+                "prompt_tokens_details": { "cached_tokens": null }
+            })),
+            200,
+            2,
+        );
+        let parsed_unknown: StrictUsage =
+            serde_json::from_value(unknown).expect("Codex 严格 i64 结构体必须能解析兜底 0");
+        assert_eq!(parsed_unknown.input_tokens, 200);
+        assert_eq!(parsed_unknown.output_tokens, 2);
+        assert_eq!(parsed_unknown.total_tokens, 202);
+        assert_eq!(parsed_unknown.input_tokens_details.cached_tokens, 0);
+
+        // ② 上游明确报非 0 ⇒ 透传原值，不被兜底覆盖。
+        let hit = build_responses_usage(
+            Some(&json!({
+                "prompt_tokens": 1500,
+                "completion_tokens": 200,
+                "total_tokens": 1700,
+                "prompt_tokens_details": { "cached_tokens": 1200 }
+            })),
+            1500,
+            200,
+        );
+        let parsed_hit: StrictUsage =
+            serde_json::from_value(hit).expect("Codex 严格 i64 结构体必须能解析命中值");
+        assert_eq!(parsed_hit.input_tokens, 1500);
+        assert_eq!(parsed_hit.output_tokens, 200);
+        assert_eq!(parsed_hit.total_tokens, 1700);
+        assert_eq!(parsed_hit.input_tokens_details.cached_tokens, 1200);
     }
 
     #[test]
@@ -3076,16 +3134,14 @@ mod tests {
         assert_eq!(usage["output_tokens_details"]["reasoning_tokens"], 5);
     }
 
-    /// 回归：上游把未观测缓存写成 `null` 时，`response.completed.usage` 仍须满足
-    /// Codex 的严格整数反序列化，否则整条已完成响应会被客户端丢弃。
+    /// 回归（P1-2）：上游把未观测缓存写成 `null` 时，`response.completed.usage` 仍须满足
+    /// Codex 的严格整数反序列化（`cached_tokens: i64` 不可选），否则整条已完成响应会被
+    /// 客户端丢弃。网关在 Responses usage 里恒给整数 0 兜底。
     #[tokio::test]
-    /// B05：未知缓存时 `cached_tokens` 键**省略**，响应仍可被严格客户端解析。
-    ///
-    /// 注意：真实 Codex 是否容忍该键缺失**尚未验证**（见 R3 报告未验证项）。
-    async fn stream_completed_usage_omits_unknown_cache_details() {
+    async fn stream_completed_usage_strict_codex_parses_zero_cached_tokens() {
         #[derive(serde::Deserialize)]
         struct StrictInputDetails {
-            cached_tokens: Option<i64>,
+            cached_tokens: i64,
             #[serde(default)]
             cache_write_tokens: i64,
         }
@@ -3125,9 +3181,9 @@ mod tests {
         assert_eq!(parsed.output_tokens, 71);
         assert_eq!(parsed.total_tokens, 86);
         let input_details = parsed.input_tokens_details.unwrap();
-        assert!(
-            input_details.cached_tokens.is_none(),
-            "未知缓存不得补 0（B05）"
+        assert_eq!(
+            input_details.cached_tokens, 0,
+            "未知缓存必须兜底成整数 0，满足 Codex 严格 i64 解析"
         );
         assert_eq!(input_details.cache_write_tokens, 0);
         let output_details = parsed.output_tokens_details.unwrap();
