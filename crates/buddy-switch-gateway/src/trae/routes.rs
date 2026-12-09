@@ -267,17 +267,18 @@ pub async fn models(
         .get(scope_of_trae_region(variant.region()))
         .clone();
     let fallback = disabled.clone();
-    // ★ 官方模型目录（逐模型 `dev/max`）：过期就先同步一次；失败**静默**沿用旧缓存，
-    //   绝不让「目录拉不到」变成「列模型失败」。
+    // 2. 尝试读取官方清单目录及直连上游缓存
+    buddy_switch_core::modules::trae::model_list_upstream::ensure_fresh(variant).await;
     super::catalog::ensure_fresh(variant).await;
     let max_mode = state.max_mode_now();
-    // `models_response_for` 自己**不失败**（读不到就回落静态清单），所以这里的
-    // `JoinError` 只可能是运行时正在关闭 —— 用（过滤后的）静态清单兜底，别让「列模型」挂掉。
+    // `models_response_for` 自己**不失败**（读不到就返回空表 `data: []`），所以这里的
+    // `JoinError` 只可能是运行时正在关闭 —— 返回空清单。
     let body = tokio::task::spawn_blocking(move || {
         payload::models_response_for(variant, &disabled, max_mode)
     })
     .await
-    .unwrap_or_else(|_| payload::models_response_filtered(&fallback, Some(variant), max_mode));
+    .unwrap_or_else(|_| payload::empty_models_response());
+    let _ = fallback;
     json_response(StatusCode::OK, body)
 }
 
@@ -1075,11 +1076,16 @@ async fn stream_chat(
     // 解析失败按「未声明」处理：宁可把正文原样透传，也不擅自把文本改成工具调用。
     let declares_tools = serde_json::from_slice::<serde_json::Value>(body)
         .map_or(false, |body| sse::request_declares_tools(&body));
+    let candidates = resolve_candidate_functions(state, variant, model).await;
+    let mut fn_idx = 0usize;
     let mut tried: HashSet<String> = HashSet::new();
     let mut last: Option<UpstreamFailure> = None;
+    let mut rotate_attempts = 0usize;
 
-    for _ in 0..max_rotate {
-        match attempt_once(
+    while rotate_attempts < max_rotate {
+        let active_fn = candidates[fn_idx].clone();
+        let has_more_functions = fn_idx + 1 < candidates.len();
+        match attempt_once_for_function(
             state,
             body,
             default_model,
@@ -1088,11 +1094,20 @@ async fn stream_chat(
             sticky_key,
             variant,
             allowed.as_ref(),
+            Some(active_fn.as_str()),
+            has_more_functions,
         )
         .await
         {
             None => break,
+            Some(AttemptResult::FunctionMismatch { account }) => {
+                tried.remove(&account.uid);
+                state.forget_function_for(variant, model, &active_fn).await;
+                fn_idx += 1;
+                continue;
+            }
             Some(AttemptResult::Failed { failure, .. }) => {
+                rotate_attempts += 1;
                 let terminal = matches!(failure.status, 401 | 402 | 403 | 429)
                     || failure.code == "upstream_unreachable"
                     // ★ 调用方请求体非法（4027 工具 schema / 11148 工具历史）/
@@ -1111,9 +1126,25 @@ async fn stream_chat(
                 capture,
                 risk_permit,
             }) => {
+                let (prefix, upstream_stream): (Vec<Bytes>, sse::UpstreamByteStream) =
+                    if has_more_functions {
+                        match sse::peek_function_mismatch(response, capture.as_ref()).await {
+                            sse::PeekedFirstFrame::FunctionMismatch(_) => {
+                                drop(risk_permit);
+                                tried.remove(&account.uid);
+                                state.forget_function_for(variant, model, &active_fn).await;
+                                fn_idx += 1;
+                                continue;
+                            }
+                            sse::PeekedFirstFrame::Ready { prefix, stream } => (prefix, stream),
+                        }
+                    } else {
+                        (Vec::new(), Box::pin(response.bytes_stream()))
+                    };
                 let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
                 let task_state = state.clone();
                 let task_model = model.to_string();
+                let task_active_fn = active_fn.clone();
                 let task_chat_id = chat_id.to_string();
                 // issue #154 D5 / D7：对外错误策略 —— 在 spawn 前取一次快照。
                 let policy = {
@@ -1126,8 +1157,9 @@ async fn stream_chat(
                 let task_session_key = sticky_key.map(str::to_string);
                 tokio::spawn(async move {
                     let _risk_permit = risk_permit;
-                    let outcome = sse::stream_convert(
-                        response,
+                    let outcome = sse::stream_convert_from_parts(
+                        prefix,
+                        upstream_stream,
                         tx,
                         &task_chat_id,
                         &task_model,
@@ -1136,6 +1168,11 @@ async fn stream_chat(
                         declares_tools,
                     )
                     .await;
+                    if outcome.error.is_none() {
+                        task_state
+                            .remember_function_for(variant, &task_model, &task_active_fn)
+                            .await;
+                    }
                     settle(
                         &task_state,
                         &account,
@@ -1237,11 +1274,16 @@ async fn aggregate_payload(
     // ★ P2-6：同流式路径 —— 原始请求体是否声明了工具，决定正文文本标签是否还原。
     let declares_tools = serde_json::from_slice::<serde_json::Value>(body)
         .map_or(false, |body| sse::request_declares_tools(&body));
+    let candidates = resolve_candidate_functions(state, variant, model).await;
+    let mut fn_idx = 0usize;
     let mut tried: HashSet<String> = HashSet::new();
     let mut last: Option<UpstreamFailure> = None;
+    let mut rotate_attempts = 0usize;
 
-    for _ in 0..max_rotate {
-        let (account, response, capture, _risk_permit) = match attempt_once(
+    while rotate_attempts < max_rotate {
+        let active_fn = candidates[fn_idx].clone();
+        let has_more_functions = fn_idx + 1 < candidates.len();
+        let (account, response, capture, _risk_permit) = match attempt_once_for_function(
             state,
             body,
             default_model,
@@ -1250,11 +1292,20 @@ async fn aggregate_payload(
             sticky_key,
             variant,
             allowed.as_ref(),
+            Some(active_fn.as_str()),
+            has_more_functions,
         )
         .await
         {
             None => break,
+            Some(AttemptResult::FunctionMismatch { account }) => {
+                tried.remove(&account.uid);
+                state.forget_function_for(variant, model, &active_fn).await;
+                fn_idx += 1;
+                continue;
+            }
             Some(AttemptResult::Failed { failure, .. }) => {
+                rotate_attempts += 1;
                 let terminal = matches!(failure.status, 401 | 402 | 403 | 429)
                     || failure.code == "upstream_unreachable";
                 last = Some(failure);
@@ -1276,6 +1327,9 @@ async fn aggregate_payload(
 
         match (payload, error) {
             (Some(payload), None) => {
+                state
+                    .remember_function_for(variant, model, &active_fn)
+                    .await;
                 settle(
                     state,
                     &account,
@@ -1293,7 +1347,15 @@ async fn aggregate_payload(
                 .await;
                 return Ok(payload);
             }
+            (_, Some(failure)) if matches!(failure.code, 4001 | 4023) && has_more_functions => {
+                // `function` 白名单不匹配：不惩罚该账号，直接切下一个候选 `function` 重试。
+                tried.remove(&account.uid);
+                state.forget_function_for(variant, model, &active_fn).await;
+                fn_idx += 1;
+                continue;
+            }
             (_, Some(failure)) => {
+                rotate_attempts += 1;
                 // 流内错误：冷却该账号 → 换下一个账号整轮重来（响应头还没发）。
                 let failure = record_stream_error(state, &account, &failure, model, variant).await;
                 // ★ 例外：`BadRequest`（4027 工具 schema 非法）/ `ToolHistory`（11148）/
@@ -1311,6 +1373,7 @@ async fn aggregate_payload(
                 }
             }
             _ => {
+                rotate_attempts += 1;
                 // 既没有 payload 也没有错误：上游给了个空流。按 5xx 处理并换号。
                 let empty = sse::SoloFailure {
                     code: 0,
@@ -1446,6 +1509,45 @@ fn resolve_preference<'a>(explicit_uid: &'a str, sticky_uid: Option<&'a str>) ->
     }
 }
 
+/// 解析本次调用的候选 `function` 优先级列表：运行期缓存命中排最前，其次清单优先级链，末位兜底变体主组。
+async fn resolve_candidate_functions(
+    state: &TraeGatewayState,
+    variant: TraeVariant,
+    model: &str,
+) -> Vec<String> {
+    let cached = state.cached_function_for(variant, model).await;
+    let model_owned = model.to_string();
+    let list_candidates = tokio::task::spawn_blocking(move || {
+        payload::candidate_functions_for(variant, &model_owned)
+    })
+    .await
+    .unwrap_or_else(|_| vec![super::function_for(variant).to_string()]);
+    let mut out = Vec::new();
+    if let Some(hit) = cached.filter(|s| !s.trim().is_empty()) {
+        out.push(hit);
+    }
+    for candidate in list_candidates {
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&candidate))
+        {
+            out.push(candidate);
+        }
+    }
+    if out.is_empty() {
+        out.push(super::function_for(variant).to_string());
+    }
+    out
+}
+
+fn is_http_function_mismatch(status: u16, detail: &str) -> bool {
+    if status != 400 {
+        return false;
+    }
+    let lower = detail.to_ascii_lowercase();
+    detail.contains("4001") || detail.contains("4023") || lower.contains("model is unknown")
+}
+
 /// 一次出站尝试的结果。
 enum AttemptResult {
     /// 上游返回 2xx（响应体尚未读取）。
@@ -1458,6 +1560,8 @@ enum AttemptResult {
         /// 在整个响应体被消费完之前保留并发额度。
         risk_permit: buddy_switch_core::modules::risk_control::RiskPermit,
     },
+    /// 当前 `function` 不支持该模型（且仍有候选 `function` 可回退；账号未受惩罚）。
+    FunctionMismatch { account: PickedTraeAccount },
     /// 出站失败：已分类、已写回冷却文件。
     Failed {
         #[allow(dead_code)]
@@ -1522,7 +1626,7 @@ fn record_key_tokens(
 ///
 /// 返回 `None` 表示**已经挑不出新账号**（不是失败，是没得试了）。
 #[allow(clippy::too_many_arguments)]
-async fn attempt_once(
+async fn attempt_once_for_function(
     state: &TraeGatewayState,
     body: &Bytes,
     default_model: &str,
@@ -1530,9 +1634,9 @@ async fn attempt_once(
     preferred_uid: &str,
     sticky_key: Option<&str>,
     variant: TraeVariant,
-    // ★ issue #76：本密钥的允许名单（`None` = 不过白名单）。由调用方算好传进来 ——
-    //   失败兜底（`no_account_failure_sync`）也要用它，两处必须同一份。
     allowed: Option<&HashSet<String>>,
+    function_override: Option<&str>,
+    has_more_functions: bool,
 ) -> Option<AttemptResult> {
     // 先读粘性（**不持 pools 锁**）：两把锁不嵌套 —— 既不延长池的持锁时间，
     // 也避免日后有人以相反顺序取锁造成死锁。
@@ -1597,13 +1701,14 @@ async fn attempt_once(
         None
     };
 
-    match chat_once_for_account(
+    match chat_once_for_account_with_function(
         state,
         &picked,
         variant,
         default_model,
         body,
         capture.as_ref(),
+        function_override,
     )
     .await
     {
@@ -1616,6 +1721,12 @@ async fn attempt_once(
                 capture,
                 risk_permit,
             })
+        }
+        Err((status, detail))
+            if has_more_functions && is_http_function_mismatch(status, &detail) =>
+        {
+            drop(risk_permit);
+            Some(AttemptResult::FunctionMismatch { account: picked })
         }
         Err((status, detail)) => {
             let kind = classify_http(status, &detail);
@@ -1709,20 +1820,42 @@ pub(crate) async fn chat_once_for_account(
     body: &[u8],
     capture: Option<&Capture>,
 ) -> Result<reqwest::Response, (u16, String)> {
-    // ★ issue #154 A02：按「本程序位分组下该模型」的条目取预算（灰度开关）。
-    //   读 `state.vscdb` 是同步 IO，必须扔到 blocking 线程池；读不到就是 None，
-    //   改写侧会显式回落到 168000（不会把「没读到」当成「没有预算」）。
+    chat_once_for_account_with_function(state, account, variant, default_model, body, capture, None)
+        .await
+}
+
+pub(crate) async fn chat_once_for_account_with_function(
+    state: &TraeGatewayState,
+    account: &PickedTraeAccount,
+    variant: TraeVariant,
+    default_model: &str,
+    body: &[u8],
+    capture: Option<&Capture>,
+    function_override: Option<&str>,
+) -> Result<reqwest::Response, (u16, String)> {
+    let requested = payload::requested_model(body, default_model);
+    let resolved_fn = match function_override.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(explicit) => explicit.to_string(),
+        None => resolve_candidate_functions(state, variant, &requested)
+            .await
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| super::function_for(variant).to_string()),
+    };
     let budget_enabled = state.budget_inject_now();
     let budget = if budget_enabled {
-        let requested = payload::requested_model(body, default_model);
-        tokio::task::spawn_blocking(move || payload::entry_budget_for(variant, &requested))
-            .await
-            .ok()
-            .flatten()
+        let req_model = requested.clone();
+        let req_fn = resolved_fn.clone();
+        tokio::task::spawn_blocking(move || {
+            payload::entry_budget_for_function(variant, &req_model, &req_fn)
+        })
+        .await
+        .ok()
+        .flatten()
     } else {
         None
     };
-    let converted = payload::prepare_llm_chat_body_with_options(
+    let converted = payload::prepare_llm_chat_body_for_function(
         body,
         variant,
         default_model,
@@ -1735,6 +1868,7 @@ pub(crate) async fn chat_once_for_account(
             max_mode_wire: state.max_mode_wire_now(),
         },
         budget.as_ref(),
+        Some(&resolved_fn),
     );
     // 抓取（诊断旁路）：此时改写已完成、尚未发出 —— 请求对就在这一刻落盘。
     if let Some(capture) = capture {

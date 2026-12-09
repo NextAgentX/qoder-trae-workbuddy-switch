@@ -32,7 +32,7 @@ use buddy_switch_core::modules::trae::{
     account, device, model_list_upstream::TRAE_DETAIL_FUNCTIONS, paths, variant::TraeVariant,
 };
 
-use super::{ide_version, ide_version_code, TRAE_APP_ID};
+use super::TRAE_APP_ID;
 
 /// 上游目录接口（客户端模型选择器用的那一支）。
 pub const CATALOG_ENDPOINT: &str =
@@ -245,6 +245,31 @@ pub fn context_for(variant: TraeVariant, model: &str) -> Option<(Option<i64>, Op
     Some((window.dev, effective_max))
 }
 
+/// 按 function 查收口后的 `(dev, max)`（与 [`context_for`] 同口径，但不限于主 function）。
+pub fn context_for_function_gated(
+    variant: TraeVariant,
+    function: &str,
+    model: &str,
+) -> Option<(Option<i64>, Option<i64>)> {
+    let window = context_for_function(variant, function, model)?;
+    let effective_max = if window.widened {
+        window.max
+    } else {
+        window.dev
+    };
+    Some((window.dev, effective_max))
+}
+
+/// 按 function 查**原始** `(dev, max)`（不看 `widened`，仅用于请求侧 `is_max_mode` 判定）。
+pub fn context_raw_for_function(
+    variant: TraeVariant,
+    function: &str,
+    model: &str,
+) -> Option<(Option<i64>, Option<i64>)> {
+    let window = context_for_function(variant, function, model)?;
+    Some((window.dev, window.max))
+}
+
 /// 某个模型的**原始** `(dev, max)`（**不收口**，完全不看 `widened`）。
 ///
 /// ## ★ P1-1：raw 与 gated 的边界（务必先读）
@@ -277,9 +302,61 @@ pub fn is_fresh(variant: TraeVariant) -> bool {
         .unwrap_or(false)
 }
 
-/// 过期才同步；失败**静默**（保留旧缓存）。多处并发调用时只有一处真的发请求。
+/// 从 `model_list_upstream` 的直连缓存提取 `(function, id, dev, max)` 安装到目录缓存，
+/// 避免向 `batch_get_detail_param` 重复打一次网络请求。
+pub fn sync_from_upstream_cache(variant: TraeVariant) -> bool {
+    let now = buddy_switch_core::modules::config::now_ms();
+    let groups = buddy_switch_core::modules::trae::model_list_upstream::fresh_groups(variant, now)
+        .or_else(|| {
+            buddy_switch_core::modules::trae::model_list_upstream::stale_groups(variant)
+                .map(|(_, groups)| groups)
+        });
+    let Some(groups) = groups else {
+        return false;
+    };
+    let mut entries = Vec::new();
+    for group in groups {
+        for model in group.models {
+            let dev = model.effective_context_window();
+            let max = model.effective_context_window_max();
+            if dev.is_none() && max.is_none() {
+                continue;
+            }
+            entries.push(CatalogEntry {
+                function: group.function.clone(),
+                id: model.name,
+                dev,
+                max,
+                widened: false,
+            });
+        }
+    }
+    if entries.is_empty() {
+        return false;
+    }
+    let catalog = ModelCatalog {
+        fetched_at: now,
+        entries,
+    };
+    if let Some(parent) = cache_file(variant).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&catalog) {
+        let _ = buddy_switch_core::modules::config::atomic_write(&cache_file(variant), &json);
+    }
+    install(variant, &catalog);
+    if let Ok(mut set) = loaded().lock() {
+        set.insert(key(variant));
+    }
+    true
+}
+
+/// 过期才同步；失败**静默**（保留旧缓存）。优先复用 `model_list_upstream` 直连缓存/同步，避免重复请求。
 pub async fn ensure_fresh(variant: TraeVariant) {
     if is_fresh(variant) {
+        return;
+    }
+    if sync_from_upstream_cache(variant) && is_fresh(variant) {
         return;
     }
     let key = key(variant);
@@ -289,6 +366,15 @@ pub async fn ensure_fresh(variant: TraeVariant) {
         };
         if !set.insert(key.clone()) {
             return; // 已有请求在飞
+        }
+    }
+    if buddy_switch_core::modules::trae::model_list_upstream::is_supported(variant) {
+        buddy_switch_core::modules::trae::model_list_upstream::ensure_fresh(variant).await;
+        if sync_from_upstream_cache(variant) {
+            if let Ok(mut set) = syncing().lock() {
+                set.remove(&key);
+            }
+            return;
         }
     }
     let _ = sync(variant).await;
@@ -356,6 +442,8 @@ async fn request_catalog(variant: TraeVariant) -> Result<String, String> {
 
     let mut last = String::new();
     for (jwt, device_id, machine_id) in candidates {
+        let req_ver = buddy_switch_core::modules::trae::versions::list_ide_version();
+        let req_code = buddy_switch_core::modules::trae::versions::list_ide_version_code();
         let response = client
             .post(CATALOG_ENDPOINT)
             .header("Content-Type", "application/json")
@@ -363,15 +451,15 @@ async fn request_catalog(variant: TraeVariant) -> Result<String, String> {
             .header("User-Agent", "TraeClient/TTNet")
             .header("x-app-id", TRAE_APP_ID)
             .header("x-app-version", "default")
-            .header("x-app-version-code", ide_version_code())
+            .header("x-app-version-code", &req_code)
             .header("x-bridge-transport", "aha")
             .header("x-device-brand", "CREFG-XX")
             .header("x-device-cpu", "Intel")
             .header("x-device-id", &device_id)
             .header("x-device-type", "windows")
             .header("x-ide-token", &jwt)
-            .header("x-ide-version", ide_version())
-            .header("x-ide-version-code", ide_version_code())
+            .header("x-ide-version", &req_ver)
+            .header("x-ide-version-code", &req_code)
             .header("x-ide-version-type", "stable")
             .header("x-lgw-req-sdk-type", "3")
             .header("x-machine-id", &machine_id)
@@ -379,7 +467,7 @@ async fn request_catalog(variant: TraeVariant) -> Result<String, String> {
             .header("package-type", "stable_cn")
             .header("x-lscbd-aid", "787976")
             .header("x-lscbd-platform", "windows")
-            .header("app-version", ide_version())
+            .header("app-version", &req_ver)
             .header("x-ss-dp", "787976")
             .json(&body)
             .send()
@@ -837,5 +925,53 @@ mod tests {
             assert_eq!(parse_ttl_ms(bad, CATALOG_TTL_MS), CATALOG_TTL_MS);
         }
         assert_eq!(parse_ttl_ms(Some("60000"), CATALOG_TTL_MS), 60_000);
+    }
+
+    #[test]
+    fn sync_from_upstream_cache_populates_per_function_windows() {
+        let _guard = test_memory_lock();
+        let home = std::env::temp_dir().join(format!(
+            "trae-catalog-sync-{}-{}",
+            std::process::id(),
+            buddy_switch_core::modules::config::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".buddy-switch").join("trae")).unwrap();
+        let previous = std::env::var_os("BUDDY_SWITCH_HOME");
+        std::env::set_var("BUDDY_SWITCH_HOME", &home);
+        let variant = TraeVariant::TraeMerged;
+        let _ = buddy_switch_core::modules::trae::model_list_upstream::write_cache(
+            variant,
+            &serde_json::json!({
+                "function_configs": [
+                    {
+                        "function": "chat_v3",
+                        "config_info_list": [
+                            {"config_name": "glm-5.3", "context_window_tokens": {"dev": 116000, "max": 1000000}}
+                        ]
+                    },
+                    {
+                        "function": "solo_agent",
+                        "config_info_list": [
+                            {"config_name": "new-agent-model", "context_window_tokens": {"dev": 200000, "max": 500000}}
+                        ]
+                    }
+                ]
+            }),
+        );
+
+        assert!(sync_from_upstream_cache(variant));
+        let chat = context_for_function(variant, "chat_v3", "glm-5.3").expect("chat_v3 window");
+        assert_eq!(chat.dev, Some(116_000));
+        let agent =
+            context_for_function(variant, "solo_agent", "new-agent-model").expect("solo_agent");
+        assert_eq!(agent.dev, Some(200_000));
+        assert_eq!(agent.max, Some(500_000));
+
+        match previous {
+            Some(v) => std::env::set_var("BUDDY_SWITCH_HOME", v),
+            None => std::env::remove_var("BUDDY_SWITCH_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

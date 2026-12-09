@@ -319,7 +319,9 @@ export default function TraeApiServicePage() {
       try {
         const data = await api.refreshTraeClientModels(target);
         if (data.source === "upstream") {
-          const count = data.groups.reduce((sum, group) => sum + group.models.length, 0);
+          const count =
+            data.servableNames?.length ??
+            data.groups.reduce((sum, group) => sum + group.models.length, 0);
           toast.success(t("trae.gateway.models.fetchUpstreamDone", { n: count }), {
             id: toastId,
           });

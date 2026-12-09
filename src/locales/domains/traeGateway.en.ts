@@ -9,9 +9,9 @@ export const en = {
   // gateway/trae-model-list.tsx —— model list
   // =====================================================================
   "trae.gateway.models.summary": "{count} total · default {model}",
-  "trae.gateway.models.note": "This list is read from the Trae client's local cache (pushed by upstream), so it follows the client's refresh; the exposed list (/v1/models) follows the API key's owned client, and the two clients differ.",
+  "trae.gateway.models.note": "Lists only chat-capable models servable by the gateway (synced from direct upstream or local client cache); click \"Fetch from upstream\" anytime to pull the latest list with a pooled credential.",
   "trae.gateway.models.empty": "No model data yet.",
-  "trae.gateway.models.emptyDesc": "This is empty when the client has not started, is not signed in, or has not fetched a list yet; after refreshing the client's model list, click \"Reload\".",
+  "trae.gateway.models.emptyDesc": "No servable models have been loaded from upstream or the local client cache yet; click \"Fetch from upstream\" or sign in to Trae once and click \"Reload\".",
   "trae.gateway.models.refresh": "Reload",
   "trae.gateway.models.scanning": "Reading…",
   "trae.gateway.models.program": "Select target client",

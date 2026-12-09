@@ -19,7 +19,9 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
 use buddy_switch_core::modules::product::scope_of_trae_region;
-use buddy_switch_core::modules::trae::model_list::{filter_by_plan, ClientModelList};
+use buddy_switch_core::modules::trae::model_list::{
+    candidate_functions_for_model, filter_by_plan, servable_models_of, ClientModelList,
+};
 use buddy_switch_core::modules::trae::variant::TraeVariant;
 
 use super::{function_for, ide_version, ide_version_code, TRAE_APP_ID, TRAE_DEFAULT_MODEL};
@@ -161,10 +163,14 @@ const DEFAULT_CONTEXT_LENGTH: i64 = 131_072;
 /// 目录拉不到 ⇒ `None`（调用方不注入、不切 `__max`），**不猜数字**。
 ///
 /// 该模型的 Max Mode 口径 `(dev, max)`；不支持 / 目录缺失 ⇒ `None`。
-fn max_mode_window(variant: Option<TraeVariant>, model: &str) -> Option<(i64, i64)> {
+fn max_mode_window_for_function(
+    variant: Option<TraeVariant>,
+    function: &str,
+    model: &str,
+) -> Option<(i64, i64)> {
     let variant = variant?;
     // 请求侧唯一允许突破保守口径的地方：取目录原始 (dev, max)，不被 widened 收口。
-    let (dev, max) = crate::trae::catalog::context_raw_for(variant, model)?;
+    let (dev, max) = crate::trae::catalog::context_raw_for_function(variant, function, model)?;
     let dev = dev?;
     let max = max?;
     (max > dev).then_some((dev, max))
@@ -223,9 +229,12 @@ fn model_entry(
     value
 }
 
-/// `/v1/models` 的响应体（**静态兜底清单**）。
-///
-/// 只在客户端清单读不到时才被用到，见 [`models_response_for`]。
+/// 空清单响应体（上游未同步且本地无客户端缓存时返回空表，不再输出过时静态表）。
+pub fn empty_models_response() -> Value {
+    json!({ "object": "list", "data": [] })
+}
+
+/// `/v1/models` 的响应体（**静态兜底清单**，仅留作单测与兼容导出；真实出口不再使用）。
 pub fn models_response() -> Value {
     models_response_from(
         MODEL_NAMES
@@ -238,7 +247,7 @@ pub fn models_response() -> Value {
     )
 }
 
-/// 静态兜底清单 + **禁用过滤**（出口 ① 的兜底分支也必须过滤 —— 否则 runtime 关闭瞬间会漏出被禁模型）。
+/// 静态兜底清单 + **禁用过滤**（仅兼容保留，不再作为 `/v1/models` 未加载兜底）。
 pub fn models_response_filtered(
     disabled: &BTreeSet<String>,
     variant: Option<TraeVariant>,
@@ -255,43 +264,8 @@ pub fn models_response_filtered(
     )
 }
 
-/// `/v1/models` 的响应体 —— **按变体读客户端（上游下发）的清单**，读不到回落静态。
-///
-/// ## 为什么对外清单也要跟着客户端走（issue #4）
-///
-/// Trae 的模型清单由服务端下发，客户端拉取后落在 `state.vscdb`
-/// （见 `buddy_switch_core::modules::trae::model_list`）。网关对外暴露的清单
-/// **必须与客户端里那份一致** —— 否则用户照着 `/v1/models` 列出的名字去调用，
-/// 很可能传的是上游根本不认的旧名（本仓实测：静态清单里的 `deepseek-v4-flash`
-/// 在客户端里早已是 `deepseek-v4.1-flash`，而 `sagitta` / `aquila` **根本不存在**）。
-///
-/// ## 为什么读不到要**回落**而不是报错
-///
-/// 客户端没启动过 / 没登录时读不到清单。此时报错会让 OpenAI 客户端连「列模型」
-/// 都失败（开箱即空）；回落静态清单至少保证**可用**，代价是名字可能过时。
-/// 两者相权取回落 —— 与「网关不因管理面缺数据而拒绝服务」的既有取向一致。
-///
-/// ## ⚠️ 只列**本变体真能调**的模型（2026-09-30 实测修正）
-///
-/// 上游按 `function` 做白名单（见 [`super::function_for`]）。改造前列的是该产品线
-/// **全部分组的并集** —— 本机实测 TraeWork 并集 27 条，而网关只会用 `solo_work_lite`
-/// 发请求，其中 **11 条（来自 `solo_coder` 等分组）宣传了但一律 `4001` 调不动**。
-/// 那是同一句「看得见、调不动」，只是发生在另一批模型上。
-///
-/// ⇒ 现在只取 `function_for(variant)` 对应的**那一个分组**；该分组缺失时**不列并集**，
-/// 回落到静态兜底清单并打告警（fail-closed，见函数体与 [`servable_entries`]）。
-///
-/// ## ★ 出口 ① 的禁用过滤（P11）
-///
-/// `disabled` 是该变体所在 region 的禁用集合（唯一判断点在 [`crate::disabled_models::is_disabled`]）。
-/// 被禁用的模型**不出现**；`available`（= 该模型 ∈ 本 function 分组）已由 [`servable_entries`]
-/// （或静态兜底清单）保证。两条来源都要过滤 —— 禁用是用户偏好，与清单来源无关。
-///
-/// ## ★ Max Mode 不再产生影子条目（issue #53 二版）
-///
-/// 支持 Max Mode 的模型只有**一条**记录，`context_length` 直接声明 1M（或上游
-/// `context_window_size.max`）。不再有 `<模型>-max`，因此禁用 / 粘性 / 冷却 / 探测
-/// 都回归「一个模型一个名字」，不需要按基名特判。
+/// `/v1/models` 的响应体 —— 按可对话 `function` 优先级链暴露真实可服务模型；
+/// 拿不到任何可用模型时返回空列表 `data: []`（不再吐出过时静态表）。
 pub fn models_response_for(
     variant: TraeVariant,
     disabled: &BTreeSet<String>,
@@ -299,34 +273,9 @@ pub fn models_response_for(
 ) -> Value {
     let mut list = buddy_switch_core::modules::trae::model_list::read_client_model_list(variant);
     if list.groups.is_empty() {
-        return models_response_filtered(disabled, Some(variant), max_mode);
-    }
-    // ★ fail-closed（issue #154 A01 / 决策 D1）：清单读到了，但**没有本程序位需要的那一组**
-    //   —— 典型原因是客户端的清单键属于另一条产品线（选键已在 core 侧按 function 修正，
-    //   这里兜住「上游改名 / 版本漂移」）。
-    //   此时不得把其它分组当成本变体可用（那些模型在 `function` 白名单下会 4001），
-    //   而是回落到静态兜底清单，并留一行可诊断的告警。
-    let function = function_for(variant);
-    if !list
-        .groups
-        .iter()
-        .any(|group| group.function == function && !group.models.is_empty())
-    {
-        eprintln!(
-            "[trae-gateway] 模型清单缺少 `{function}` 分组（variant={}，source={}，present={:?}）：\
-             /v1/models 回落到静态兜底，避免列出本变体调不动的模型",
-            variant.as_str(),
-            list.source,
-            list.groups
-                .iter()
-                .map(|group| group.function.as_str())
-                .collect::<Vec<_>>()
-        );
-        return models_response_filtered(disabled, Some(variant), max_mode);
+        return empty_models_response();
     }
 
-    // ★ issue #154 B01：套餐过滤接到模型列表出口。`plan_filter` 配置默认关，
-    // 关闭时 apply_plan_filter 原样返回（不克隆、不过滤），出口与改造前逐字一致。
     let (plan_filter_enabled, plan_identity) = plan_filter_settings();
     apply_plan_filter(
         &mut list,
@@ -335,25 +284,29 @@ pub fn models_response_for(
         plan_identity.as_deref(),
     );
 
-    let mut response = models_response_from(
-        servable_entries(&list, variant),
-        Some(disabled),
-        Some(variant),
-        max_mode,
-    );
+    let entries = servable_entries(&list, variant);
+    if entries.is_empty() {
+        eprintln!(
+            "[trae-gateway] 模型清单没有可服务的对话分组或可用条目（variant={}，source={}，present={:?}）：返回空清单",
+            variant.as_str(),
+            list.source,
+            list.groups
+                .iter()
+                .map(|group| group.function.as_str())
+                .collect::<Vec<_>>()
+        );
+        return empty_models_response();
+    }
+
+    let mut response =
+        models_response_from_functions(entries, Some(disabled), Some(variant), max_mode);
     // ★ issue #154 C02：档位宣传与注入同源开关；关闭时不写 `reasoning_effort` 档位对象。
     let advertise_efforts = crate::trae::effort::injection_enabled();
-    annotate_response_entries(&mut response, &list, advertise_efforts);
+    annotate_response_entries_for_variant(&mut response, &list, Some(variant), advertise_efforts);
     response
 }
 
-/// 把套餐过滤应用到 `/v1/models` 出口的**当前 function 分组**（issue #154 B01）。
-///
-/// 仅当 `plan_filter_enabled` 为真时调用 core 的 [`filter_by_plan`]（保序、fail-open）。
-/// 开关默认关（`TraeGatewayConfig.plan_filter` 默认 `false`）：关闭时直接返回，
-/// 不做任何克隆 / 过滤，保证默认出口与改造前逐字一致。
-///
-/// 只过滤本变体服务的那个 function 分组（与 [`servable_entries`] 同源），其它分组不动。
+/// 把套餐过滤应用到 `/v1/models` 出口的所有可对话 `function` 分组（issue #154 B01）。
 fn apply_plan_filter(
     list: &mut ClientModelList,
     variant: TraeVariant,
@@ -363,16 +316,16 @@ fn apply_plan_filter(
     if !plan_filter_enabled {
         return;
     }
-    let function = function_for(variant);
-    let Some(group) = list
-        .groups
-        .iter_mut()
-        .find(|group| group.function == function)
-    else {
-        return;
-    };
-    let models = std::mem::take(&mut group.models);
-    group.models = filter_by_plan(models, plan_identity);
+    let chat_fns = variant.chat_functions();
+    for group in &mut list.groups {
+        if chat_fns
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(&group.function))
+        {
+            let models = std::mem::take(&mut group.models);
+            group.models = filter_by_plan(models, plan_identity);
+        }
+    }
 }
 
 /// 读取套餐过滤开关与账号套餐标识（issue #154 B01）。
@@ -402,27 +355,44 @@ fn plan_filter_settings() -> (bool, Option<Vec<i64>>) {
 /// - `reasoning_effort` 档位宣传受 `advertise_efforts` 控制（与注入同源，关闭不宣传）；
 /// - `credits_rate` 从精确来源模型透传（管理面据此读倍率，不做推断）；
 /// - `enterprise_builtin`：`config_source == 2` 时只挂标记（C04），**不做过滤 / 直连**。
+#[cfg(test)]
 fn annotate_response_entries(
     response: &mut Value,
     list: &ClientModelList,
     advertise_efforts: bool,
 ) {
+    annotate_response_entries_for_variant(response, list, None, advertise_efforts);
+}
+
+fn annotate_response_entries_for_variant(
+    response: &mut Value,
+    list: &ClientModelList,
+    variant: Option<TraeVariant>,
+    advertise_efforts: bool,
+) {
     let Some(data) = response.get_mut("data").and_then(Value::as_array_mut) else {
         return;
     };
+    let prioritized = variant.map(|v| servable_models_of(&list.groups, v));
     for entry in data.iter_mut() {
         let Some(id) = entry.get("id").and_then(Value::as_str).map(str::to_string) else {
             continue;
         };
         crate::trae::effort::annotate_model_entry(entry, &id, list, advertise_efforts);
-        // Keep the existing OpenAI-compatible fields additive: clients ignore
-        // the underscore alias, while the management UI reads `credits_rate`
-        // from the exact source model rather than inferring it from context.
-        let source = list
-            .groups
-            .iter()
-            .flat_map(|group| group.models.iter())
-            .find(|model| model.name == id);
+        let source = prioritized
+            .as_ref()
+            .and_then(|models| {
+                models
+                    .iter()
+                    .find(|(_, model)| model.name == id)
+                    .map(|(_, model)| *model)
+            })
+            .or_else(|| {
+                list.groups
+                    .iter()
+                    .flat_map(|group| group.models.iter())
+                    .find(|model| model.name == id)
+            });
         if let Some(rate) = source.and_then(|model| model.credits_rate) {
             if let Some(record) = entry.as_object_mut() {
                 record.insert("credits_rate".to_string(), serde_json::json!(rate));
@@ -437,65 +407,41 @@ fn annotate_response_entries(
     }
 }
 
-/// 取**本变体真能调**的模型：该程序位 `function` 对应的那个分组。
-///
-/// ## ★ 分组缺失 ⇒ **返回空**，由出口回落静态兜底（issue #154 A01 / 决策 D1）
-///
-/// 改造前这里返回**全分组并集**（「宁可多列，也不要清空」）。实测代价是：本机
-/// TraeMerged 读到的是 TraeWork 的 `solo_work_lite` 清单（选键 bug），目标分组
-/// `chat_v3` 不存在 ⇒ 列出 35 条并集，其中 18 条在 `chat_v3` 下 `4001` 调不动。
-///
-/// 「列了却调不动」比「少列几条」更坏 —— 客户端会真的去调用它们。因此现在：
-/// - 分组存在 ⇒ 只列该组；
-/// - 分组缺失 ⇒ 返回空，[`models_response_for`] 据此回落到**静态兜底清单**并打告警
-///   （见该函数的说明），不把不认识的分组当成可用模型。
+/// 按变体可对话 `function` 优先级链解析**可由网关对外服务的条目**，返回
+/// `(模型名, 命中 function, 默认窗口, 上限窗口)`。
 fn servable_entries(
     list: &ClientModelList,
     variant: TraeVariant,
-) -> Vec<(&str, Option<i64>, Option<i64>)> {
-    let function = function_for(variant);
-    let Some(group) = list.groups.iter().find(|group| group.function == function) else {
-        return Vec::new();
-    };
-
-    // 分组内仍可能重名（上游偶有重复），同样保序去重。
-    // 另外**剔除第三方 / 自定义路由条目**：网关发的是 `config_name` / `model_name`
-    // 这套字段，对它们无效 —— 本机实测 `openrouter//stealth/ox-alpha`
-    // （`provider = "openrouter"`，就在 `solo_work_lite` 分组里）被上游
-    // `4001 param is invalid` 拒。列出来就是又一个「看得见、调不动」。
-    let mut seen = std::collections::HashSet::new();
-    group
-        .models
-        .iter()
-        .filter(|model| !model.is_bypass)
-        .filter(|model| seen.insert(model.name.as_str()))
-        .map(|model| {
+) -> Vec<(&str, &'static str, Option<i64>, Option<i64>)> {
+    servable_models_of(&list.groups, variant)
+        .into_iter()
+        .map(|(function, model)| {
             (
                 model.name.as_str(),
-                model.context_window,
-                model.context_window_max,
+                function,
+                model.effective_context_window(),
+                model.effective_context_window_max(),
             )
         })
         .collect()
 }
 
-/// 把 `(模型名, 默认窗口, 上限窗口)` 组装成 OpenAI `/v1/models` 形状。
-///
-/// ## `context_length` 的口径（**一个模型一条记录**）
-///
-/// 只认官方目录的**收口**值（[`crate::trae::catalog::context_for`]）：
-/// - 目录明确有放宽证据（`widened=true`）且 `max > dev` ⇒ 声明 `max`；
-/// - 否则声明 `dev`（`__dev` 通道实际窗口）；目录缺失 ⇒ 客户端清单的 **dev** / 兜底常量，**不猜**。
-///
-/// ★ P1-1：条目里的第三元（客户端清单的 `context_window_max`，上游原始 max，可到 1M）
-/// **一律不用于声明**——否则客户端会按 1M 算压缩阈值，`__dev` 通道在 dev 处就越界。
-/// 原始 max 只用于请求侧 `is_max_mode`（见 [`max_mode_window`]）。
-///
-/// `max_mode` 字段供客户端做角标，不影响解析。
-///
-/// 禁用过滤也在这里做（三处各过滤一遍必然漂移）。
 fn models_response_from(
     entries: Vec<(&str, Option<i64>, Option<i64>)>,
+    disabled: Option<&BTreeSet<String>>,
+    variant: Option<TraeVariant>,
+    max_mode: bool,
+) -> Value {
+    let default_fn = variant.map(TraeVariant::function).unwrap_or("");
+    let mapped = entries
+        .into_iter()
+        .map(|(name, def, max)| (name, default_fn, def, max))
+        .collect();
+    models_response_from_functions(mapped, disabled, variant, max_mode)
+}
+
+fn models_response_from_functions(
+    entries: Vec<(&str, &'static str, Option<i64>, Option<i64>)>,
     disabled: Option<&BTreeSet<String>>,
     variant: Option<TraeVariant>,
     max_mode: bool,
@@ -505,17 +451,13 @@ fn models_response_from(
     // 图片能力按**变体所属作用域**取（同区域两条程序位共用一份偏好，与禁用同一口径）。
     let scope = variant.map(|variant| scope_of_trae_region(variant.region()));
     let mut data: Vec<Value> = Vec::with_capacity(entries.len());
-    for (name, default_window, _max_window) in entries {
+    for (name, function, default_window, _max_window) in entries {
         if !allowed(name) {
             continue;
         }
-        // 两档原值：默认档（dev）目录优先、客户端清单兜底；**上限档只认目录收口值**。
-        //
-        // ★ P1-1：客户端清单里的 `context_window_max` 是上游**原始** max（可到 1M），
-        //   绝不能在 `/v1/models` 抬成可见上限 —— 客户端按 1M 算压缩阈值、`__dev`
-        //   通道在 dev 处就越界，上游直接 400。原始 max 只用于请求侧 `is_max_mode`
-        //   （见 [`max_mode_window`]）。目录未同步 / `widened=false` ⇒ 不声明上限档。
-        let catalog = variant.and_then(|variant| crate::trae::catalog::context_for(variant, name));
+        let catalog = variant.and_then(|variant| {
+            crate::trae::catalog::context_for_function_gated(variant, function, name)
+        });
         let dev = catalog
             .and_then(|(dev, _)| dev)
             .or(default_window)
@@ -752,23 +694,76 @@ pub struct TraeEntryBudget {
 /// 同名模型在不同 `function` 下预算不同（实测 chat_v3 deepseek 为
 /// `64000 / 936000`，solo_work_lite 为 `32000 / 168000`）—— 跨组取数会让
 /// 「按条目发」变成「按另一条产品线的口径发」，比不发更危险。
+/// 解析某个模型在当前变体下的候选对话 `function` 列表（按优先级去重）。
+///
+/// 清单为空或未命中时仍附带 `function_for(variant)` 作为历史别名/自定义调用兜底。
+pub fn candidate_functions_for(variant: TraeVariant, model: &str) -> Vec<String> {
+    let trimmed = model.trim();
+    let list = buddy_switch_core::modules::trae::model_list::read_client_model_list(variant);
+    let mut out: Vec<String> = candidate_functions_for_model(&list.groups, variant, trimmed)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let default_fn = function_for(variant);
+    if !out
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(default_fn))
+    {
+        out.push(default_fn.to_string());
+    }
+    out
+}
+
+/// 按 `variant + model`（自动选择优先级最高的可用 `function`）从客户端清单取条目预算。
 pub fn entry_budget_for(variant: TraeVariant, model: &str) -> Option<TraeEntryBudget> {
     let model = model.trim();
     if model.is_empty() {
         return None;
     }
     let list = buddy_switch_core::modules::trae::model_list::read_client_model_list(variant);
-    let function = function_for(variant);
+    let primary_fn = candidate_functions_for_model(&list.groups, variant, model)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| function_for(variant));
+    entry_budget_in_list(&list, variant, model, primary_fn)
+}
+
+/// 按显式指定 `function` 从客户端清单取条目预算。
+pub fn entry_budget_for_function(
+    variant: TraeVariant,
+    model: &str,
+    function: &str,
+) -> Option<TraeEntryBudget> {
+    let model = model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let list = buddy_switch_core::modules::trae::model_list::read_client_model_list(variant);
+    entry_budget_in_list(&list, variant, model, function)
+}
+
+fn entry_budget_in_list(
+    list: &ClientModelList,
+    variant: TraeVariant,
+    model: &str,
+    function: &str,
+) -> Option<TraeEntryBudget> {
+    let canonical_fn = variant
+        .chat_functions()
+        .iter()
+        .copied()
+        .find(|candidate| candidate.eq_ignore_ascii_case(function))
+        .unwrap_or_else(|| function_for(variant));
     let entry = list
         .groups
         .iter()
-        .find(|group| group.function == function)?
+        .find(|group| group.function.eq_ignore_ascii_case(function))?
         .models
         .iter()
         .find(|candidate| candidate.name == model)?;
     let (config_name, model_name) = model_config(model);
     Some(TraeEntryBudget {
-        function,
+        function: canonical_fn,
         config_name,
         model_name,
         max_tokens: entry.max_tokens,
@@ -870,8 +865,37 @@ pub fn prepare_llm_chat_body_with_options(
     options: PrepareOptions,
     budget: Option<&TraeEntryBudget>,
 ) -> Vec<u8> {
+    prepare_llm_chat_body_for_function(
+        src,
+        variant,
+        default_model,
+        uid,
+        device_id,
+        machine_id,
+        options,
+        budget,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_llm_chat_body_for_function(
+    src: &[u8],
+    variant: TraeVariant,
+    default_model: &str,
+    uid: &str,
+    device_id: &str,
+    machine_id: &str,
+    options: PrepareOptions,
+    budget: Option<&TraeEntryBudget>,
+    function_override: Option<&str>,
+) -> Vec<u8> {
     let max_mode = options.max_mode;
     let budget_enabled = options.budget_inject;
+    let effective_function = function_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| function_for(variant));
     let mut body: Value = match serde_json::from_slice(src) {
         Ok(value) => value,
         Err(_) => return src.to_vec(),
@@ -892,12 +916,8 @@ pub fn prepare_llm_chat_body_with_options(
         .filter(|value| !value.is_empty())
         .unwrap_or(default_model)
         .to_string();
-    // ★ Max Mode（issue #53 三版）：策略层开关，**不是**模型名的一部分。
-    //   是否注入取决于**官方目录**里该模型的 `max > dev`（逐模型，不写死 1M）。
-    //   ★ issue #154 A02 / 决策 D3：请求侧 `__max` + `user_message_context` 走
-    //   **独立开关**（[`PrepareOptions::max_mode_wire`]）；清单侧**不**恢复
-    //   `<id>-max` 影子条目（issue #53 二版明确反对影子条目）。
-    let max_mode = max_mode && max_mode_window(Some(variant), &model).is_some();
+    let max_mode = max_mode
+        && max_mode_window_for_function(Some(variant), effective_function, &model).is_some();
     let max_mode_wire = max_mode && options.max_mode_wire;
     let (config_name, mut model_name) = model_config(&model);
 
@@ -906,7 +926,7 @@ pub fn prepare_llm_chat_body_with_options(
     object.insert("model_name".into(), json!(model_name.clone()));
     // 上游只支持流式；`stream:false` 由本网关本地聚合。
     object.insert("stream".into(), json!(true));
-    object.insert("function".into(), json!(function_for(variant)));
+    object.insert("function".into(), json!(effective_function));
     // 会话三 ID：按「对话内容 + 账号」稳定派生（对话复用），取不到指纹才随机。
     // 同一对话的多次请求（含多轮追加历史）派生出相同的 ID，
     // 上游侧得以做路由亲和与提示词缓存；不同对话互不串号。
@@ -969,9 +989,10 @@ pub fn prepare_llm_chat_body_with_options(
     窗口优先取条目 `context_window_max`，其次官方目录的 `max`；
     两者都没有、或根本没有回复预算 ⇒ 不切换、不注入。 */
     if max_mode_wire {
-        let window = budget
-            .and_then(|budget| budget.max_window)
-            .or_else(|| max_mode_window(Some(variant), &model).map(|(_, max)| max));
+        let window = budget.and_then(|budget| budget.max_window).or_else(|| {
+            max_mode_window_for_function(Some(variant), effective_function, &model)
+                .map(|(_, max)| max)
+        });
         let reply = object.get("max_tokens").and_then(Value::as_i64);
         match (window, reply) {
             (Some(window), Some(reply)) => {
@@ -3377,7 +3398,7 @@ mod tests {
     /// 27 条，其中 11 条（`solo_coder` 等分组）**宣传了但 4001 调不动** ——
     /// 正是 issue #4 那句「看得见、调不动」，只是换了一批模型。
     #[test]
-    fn servable_entries_lists_only_the_function_group() {
+    fn servable_entries_lists_chat_chain_and_filters_unavailable() {
         let list = |groups: Vec<ClientModelGroup>| ClientModelList {
             variant: "trae_work".into(),
             variant_label: "TraeWork CN".into(),
@@ -3386,6 +3407,7 @@ mod tests {
             data_dir: None,
             uid: None,
             groups,
+            servable_names: Vec::new(),
             note: None,
         };
         let group = |function: &str, names: &[&str]| ClientModelGroup {
@@ -3393,21 +3415,27 @@ mod tests {
             models: names.iter().map(|name| client_model(name, None)).collect(),
         };
 
-        // TraeWork：只取 `solo_work_lite`，`solo_coder` 里的那条**不得**出现。
+        // TraeWork: walks chat priority chain (solo_work_lite -> solo_agent -> solo_coder ...).
         let work = list(vec![
             group("solo_work_lite", &["glm-5.3", "deepseek-v4.1-flash"]),
             group("solo_coder", &["Doubao-Seed-Code"]),
+            group("code_reviewer", &["code-review-judge"]),
         ]);
         assert_eq!(
             servable_entries(&work, TraeVariant::TraeWork)
                 .iter()
-                .map(|(name, ..)| *name)
+                .map(|(name, func, ..)| (*name, *func))
                 .collect::<Vec<_>>(),
-            vec!["glm-5.3", "deepseek-v4.1-flash"]
+            vec![
+                ("glm-5.3", "solo_work_lite"),
+                ("deepseek-v4.1-flash", "solo_work_lite"),
+                ("Doubao-Seed-Code", "solo_coder"),
+            ]
         );
 
-        // TraeCode：只取 `chat_v3`，`refactor` 那批内部模型**不得**出现。
+        // TraeCode: chat_v3 takes priority over solo_agent; non-chat groups stay excluded.
         let code = list(vec![
+            group("solo_agent", &["agent-only", "glm-5.3-flash"]),
             group("chat_v3", &["glm-5.3-flash", "qwen3.8-flash"]),
             group("refactor", &["refactor_scoper"]),
             group("code_reviewer", &["code-review-judge"]),
@@ -3415,44 +3443,51 @@ mod tests {
         assert_eq!(
             servable_entries(&code, TraeVariant::Trae)
                 .iter()
-                .map(|(name, ..)| *name)
+                .map(|(name, func, ..)| (*name, *func))
                 .collect::<Vec<_>>(),
-            vec!["glm-5.3-flash", "qwen3.8-flash"]
+            vec![
+                ("glm-5.3-flash", "chat_v3"),
+                ("qwen3.8-flash", "chat_v3"),
+                ("agent-only", "solo_agent"),
+            ]
         );
 
-        // ★ fail-closed（issue #154 A01 / 决策 D1）：分组缺失（客户端改名 / 版本变动）
-        //   ⇒ 返回空，由 `models_response_for` 回落**静态兜底**。
-        //   绝不返回全分组并集：本机实测 TraeMerged 因此列出 35 条，其中 18 条
-        //   在 `chat_v3` 下 `4001` 调不动 —— 「列了却调不动」比「少列」更坏。
-        let renamed = list(vec![
-            group("solo_work_lite_v2", &["glm-5.3"]),
-            group("solo_coder", &["Doubao-Seed-Code"]),
+        // Only non-chat / unrecognized groups => returns empty (never leaks non-chat models).
+        let non_chat_only = list(vec![
+            group("refactor", &["refactor_scoper"]),
+            group("code_reviewer", &["code-review-judge"]),
         ]);
-        assert!(
-            servable_entries(&renamed, TraeVariant::TraeWork).is_empty(),
-            "分组名对不上时返回空（交给静态兜底），不得回落全并集"
-        );
+        assert!(servable_entries(&non_chat_only, TraeVariant::TraeWork).is_empty());
 
-        // ★ 第三方路由条目（`provider` 非空 / `custom_model_id` 有值）**必须被剔除**：
-        //   实测 `openrouter//stealth/ox-alpha` 就在 `solo_work_lite` 分组里，
-        //   但被上游 `4001` 拒 —— 列出来就是又一个「看得见、调不动」。
-        let bypass = list(vec![ClientModelGroup {
+        // Filters offline / invisible / config_switch off / non-chat usage / custom / bypass.
+        let mut offline = client_model("offline-model", None);
+        offline.status = Some(false);
+        let mut switch_off = client_model("switch-off", None);
+        switch_off.config_switch_off = true;
+        let mut custom = client_model("custom-model", None);
+        custom.is_custom_model = true;
+        let mut embedding = client_model("embed-model", None);
+        embedding.usage = Some("embedding".to_string());
+        let filtered = list(vec![ClientModelGroup {
             function: "solo_work_lite".into(),
             models: vec![
                 client_model("glm-5.3", None),
                 client_model_with("openrouter//stealth/ox-alpha", None, true),
+                offline,
+                switch_off,
+                custom,
+                embedding,
             ],
         }]);
         assert_eq!(
-            servable_entries(&bypass, TraeVariant::TraeWork)
+            servable_entries(&filtered, TraeVariant::TraeWork)
                 .iter()
                 .map(|(name, ..)| *name)
                 .collect::<Vec<_>>(),
             vec!["glm-5.3"],
-            "第三方路由条目不得进对外清单"
         );
 
-        // 分组内重名同样保序去重。
+        // Deduplicates within same group while preserving order.
         let dup = list(vec![group("chat_v3", &["a", "b", "a"])]);
         assert_eq!(
             servable_entries(&dup, TraeVariant::Trae)
@@ -3461,6 +3496,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["a", "b"]
         );
+    }
+
+    #[test]
+    fn empty_models_response_has_empty_data_without_stale_static_fallback() {
+        let empty = empty_models_response();
+        assert_eq!(empty["object"], "list");
+        let data = empty["data"].as_array().unwrap();
+        assert!(data.is_empty());
+        assert!(empty.to_string().contains("[]"));
+
+        // Verify non-chat-only list produces zero servable entries (no static fallback leak).
+        let non_chat_list = ClientModelList {
+            variant: "trae_merged".into(),
+            variant_label: "Trae CN".into(),
+            source: "client-cache".into(),
+            read_at: 0,
+            data_dir: None,
+            uid: None,
+            groups: vec![ClientModelGroup {
+                function: "refactor".into(),
+                models: vec![client_model("internal-refactor", None)],
+            }],
+            servable_names: Vec::new(),
+            note: None,
+        };
+        assert!(servable_entries(&non_chat_list, TraeVariant::TraeMerged).is_empty());
     }
 
     fn client_model(name: &str, context_window: Option<i64>) -> ClientModel {
@@ -3507,6 +3568,8 @@ mod tests {
             is_custom_model: false,
             provider: None,
             display_contact_config: None,
+            is_invisible: false,
+            config_switch_off: false,
         }
     }
 
@@ -3523,6 +3586,7 @@ mod tests {
                 function: function.into(),
                 models,
             }],
+            servable_names: Vec::new(),
             note: None,
         }
     }
@@ -3584,7 +3648,7 @@ mod tests {
         assert_eq!(list.groups[0].models.len(), 2, "身份来源未接通时全部保留");
     }
 
-    /// ★ issue #154 B01：只过滤本变体服务的 function 分组，其它分组原样不动。
+    /// ★ issue #154 B01：过滤所有可对话 `function` 分组，非对话组（`refactor`）原样不动。
     #[test]
     fn apply_plan_filter_only_target_function_group() {
         let mut list = ClientModelList {
@@ -3600,15 +3664,16 @@ mod tests {
                     models: vec![model_with_identity("work-pro", &[2])],
                 },
                 ClientModelGroup {
-                    function: "solo_coder".into(),
-                    models: vec![model_with_identity("coder-ultra", &[3])],
+                    function: "refactor".into(),
+                    models: vec![model_with_identity("refactor-ultra", &[3])],
                 },
             ],
+            servable_names: Vec::new(),
             note: None,
         };
         apply_plan_filter(&mut list, TraeVariant::TraeWork, true, Some(&[2]));
-        assert_eq!(list.groups[0].models.len(), 1, "目标组按套餐过滤");
-        assert_eq!(list.groups[1].models.len(), 1, "非目标组不被触碰");
+        assert_eq!(list.groups[0].models.len(), 1, "目标对话组按套餐过滤");
+        assert_eq!(list.groups[1].models.len(), 1, "非对话组不被触碰");
     }
 
     /// ★ issue #154 C02/C04：出口标注在开关关闭时不宣传档位；`config_source=2` 只挂 flag。

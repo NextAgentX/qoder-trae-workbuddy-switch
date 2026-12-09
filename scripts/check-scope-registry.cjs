@@ -2538,16 +2538,16 @@ check("★ P11 四组合可区分：上游状态列只看 available、网关暴�
   return "上游=available · 暴露=disabled · 两列独立 · 每行 1 可点区 · 过 displayText";
 });
 
-check("★ P11 WB 不渲染「上游状态」列、Trae 渲染（决策 #3）", () => {
+check("★ P11 WB 与 Trae 均不渲染「上游状态」列（只展示网关可服务模型）", () => {
   const wb = readCode(WB_MODEL_LIST);
   const trae = readCode(TRAE_MODEL_LIST);
   if (!/showUpstream=\{false\}/.test(wb)) {
     throw new Error("WB 未关闭「上游状态」列 —— 它恒为「可用」，是纯噪音（§3.4 规则 1 / 决策 #3）");
   }
-  if (!/showUpstream=\{true\}/.test(trae)) {
-    throw new Error("Trae 未开启「上游状态」列 —— 它有 `servable` 判据，该列有信息量");
+  if (!/showUpstream=\{false\}/.test(trae)) {
+    throw new Error("Trae 未关闭「上游状态」列 —— 仅展示网关可服务模型时该列恒为「可用」，应隐藏");
   }
-  return "WB showUpstream=false · Trae showUpstream=true";
+  return "WB showUpstream=false · Trae showUpstream=false";
 });
 
 check("★ P11「两个出口同时生效」说明必须出现（否则禁用是假开关，删说明即变红）", () => {

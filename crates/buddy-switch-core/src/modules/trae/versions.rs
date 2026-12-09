@@ -28,13 +28,15 @@
 //! 用法：真正发请求的调用点用 [`ide_version`] / [`list_ide_version`] /
 //! [`app_version`] 等**函数**（带覆盖），`DEFAULT_*` 常量只给「展示/断言默认值」用。
 
+use std::sync::OnceLock;
+
 /// 网关 chat / catalog 的 IDE 版本（`x-ide-version`、`app-version`、请求体 `ide_version`）。
 pub const DEFAULT_IDE_VERSION: &str = "0.1.50";
 /// 与 [`DEFAULT_IDE_VERSION`] 配套的版本号（`x-app-version-code`、`x-ide-version-code`）。
 pub const DEFAULT_IDE_VERSION_CODE: &str = "20260811";
-/// 清单拉取（`model_list_upstream`）用的 IDE 版本 —— **与网关不同口径，保持现状**。
+/// 清单拉取（`model_list_upstream`）用的默认 IDE 版本。
 pub const DEFAULT_LIST_IDE_VERSION: &str = "3.4.4";
-/// 清单拉取用的版本号。
+/// 清单拉取用的默认版本号。
 pub const DEFAULT_LIST_IDE_VERSION_CODE: &str = "20260924";
 /// 签到 / 额度接口的 `app-version`。
 pub const DEFAULT_APP_VERSION: &str = "0.1.45";
@@ -49,6 +51,84 @@ pub const ENV_LIST_IDE_VERSION: &str = "BUDDY_SWITCH_TRAE_LIST_IDE_VERSION";
 pub const ENV_LIST_IDE_VERSION_CODE: &str = "BUDDY_SWITCH_TRAE_LIST_IDE_VERSION_CODE";
 /// 环境变量名：签到 / 额度的 `app-version`。
 pub const ENV_APP_VERSION: &str = "BUDDY_SWITCH_TRAE_APP_VERSION";
+
+/// Parse `"3.4.4"` / `"v3.5.0-beta.1"` into `(major, minor, patch)`.
+pub(crate) fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim();
+    let trimmed = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let core = trimmed.split(['-', '+']).next()?.trim();
+    let mut parts = core.split('.');
+    let maj = parts.next()?.parse::<u64>().ok()?;
+    let min = parts.next()?.parse::<u64>().ok()?;
+    let pat = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((maj, min, pat))
+}
+
+/// Parse an 8-digit `YYYYMMDD` code (plausible date range `20200101..=20991231`).
+pub(crate) fn parse_yyyymmdd(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 8 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year: u32 = trimmed[0..4].parse().ok()?;
+    let month: u32 = trimmed[4..6].parse().ok()?;
+    let day: u32 = trimmed[6..8].parse().ok()?;
+    if !(2020..=2099).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    trimmed.parse::<u32>().ok()
+}
+
+/// Resolve `x-ide-version` with precedence: `ENV > detected local (>= default) > default`.
+///
+/// Anti-downgrade guard: a locally detected version on a different numbering stream
+/// (e.g. `0.1.69` launcher version or `1.107.1` Electron base) or older than `3.4.4`
+/// never replaces `DEFAULT_LIST_IDE_VERSION`.
+pub(crate) fn resolve_list_ide_version(env: Option<&str>, detected: Option<&str>) -> String {
+    if let Some(value) = env.map(str::trim).filter(|s| !s.is_empty()) {
+        return value.to_string();
+    }
+    let default_tuple = parse_semver_tuple(DEFAULT_LIST_IDE_VERSION).expect("valid default semver");
+    if let Some(candidate) = detected.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(tuple) = parse_semver_tuple(candidate) {
+            if tuple >= default_tuple {
+                return candidate
+                    .strip_prefix('v')
+                    .or_else(|| candidate.strip_prefix('V'))
+                    .unwrap_or(candidate)
+                    .to_string();
+            }
+        }
+    }
+    DEFAULT_LIST_IDE_VERSION.to_string()
+}
+
+/// Resolve `x-ide-version-code` with precedence: `ENV > detected local (>= default) > default`.
+pub(crate) fn resolve_list_ide_version_code(env: Option<&str>, detected: Option<&str>) -> String {
+    if let Some(value) = env.map(str::trim).filter(|s| !s.is_empty()) {
+        return value.to_string();
+    }
+    let default_code = parse_yyyymmdd(DEFAULT_LIST_IDE_VERSION_CODE).expect("valid default code");
+    if let Some(candidate) = detected.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(code) = parse_yyyymmdd(candidate) {
+            if code >= default_code {
+                return candidate.to_string();
+            }
+        }
+    }
+    DEFAULT_LIST_IDE_VERSION_CODE.to_string()
+}
+
+fn detected_local() -> &'static (Option<String>, Option<String>) {
+    static DETECTED: OnceLock<(Option<String>, Option<String>)> = OnceLock::new();
+    DETECTED.get_or_init(super::platform::detected_cn_client_versions)
+}
 
 /// 读环境变量覆盖，空值 / 纯空白回落默认值。
 fn env_or(name: &str, fallback: &'static str) -> String {
@@ -68,14 +148,18 @@ pub fn ide_version_code() -> String {
     env_or(ENV_IDE_VERSION_CODE, DEFAULT_IDE_VERSION_CODE)
 }
 
-/// 清单拉取的出站 IDE 版本（可被 [`ENV_LIST_IDE_VERSION`] 覆盖）。
+/// 清单拉取的出站 IDE 版本（优先级：环境变量 > 本机客户端探测 >= 默认值 > 默认值）。
 pub fn list_ide_version() -> String {
-    env_or(ENV_LIST_IDE_VERSION, DEFAULT_LIST_IDE_VERSION)
+    let env = std::env::var(ENV_LIST_IDE_VERSION).ok();
+    let (detected_ver, _) = detected_local();
+    resolve_list_ide_version(env.as_deref(), detected_ver.as_deref())
 }
 
-/// 清单拉取的出站 IDE 版本号（可被 [`ENV_LIST_IDE_VERSION_CODE`] 覆盖）。
+/// 清单拉取的出站 IDE 版本号（优先级：环境变量 > 本机客户端探测 >= 默认值 > 默认值）。
 pub fn list_ide_version_code() -> String {
-    env_or(ENV_LIST_IDE_VERSION_CODE, DEFAULT_LIST_IDE_VERSION_CODE)
+    let env = std::env::var(ENV_LIST_IDE_VERSION_CODE).ok();
+    let (_, detected_code) = detected_local();
+    resolve_list_ide_version_code(env.as_deref(), detected_code.as_deref())
 }
 
 /// 签到 / 额度的 `app-version`（可被 [`ENV_APP_VERSION`] 覆盖）。
@@ -87,7 +171,6 @@ pub fn app_version() -> String {
 mod tests {
     use super::*;
 
-    /// 默认值必须**逐字**等于改造前各处写死的字面量 —— 本轮只收敛、不改行为。
     #[test]
     fn defaults_match_the_pre_refactor_literals() {
         assert_eq!(DEFAULT_IDE_VERSION, "0.1.50");
@@ -97,17 +180,32 @@ mod tests {
         assert_eq!(DEFAULT_APP_VERSION, "0.1.45");
     }
 
-    /// 没有环境变量时，取值函数返回默认值（测试进程内未设置这些变量）。
     #[test]
     fn getters_fall_back_to_defaults_without_env() {
         assert_eq!(ide_version(), DEFAULT_IDE_VERSION);
         assert_eq!(ide_version_code(), DEFAULT_IDE_VERSION_CODE);
-        assert_eq!(list_ide_version(), DEFAULT_LIST_IDE_VERSION);
-        assert_eq!(list_ide_version_code(), DEFAULT_LIST_IDE_VERSION_CODE);
+        assert_eq!(
+            resolve_list_ide_version(None, None),
+            DEFAULT_LIST_IDE_VERSION
+        );
+        assert_eq!(
+            resolve_list_ide_version_code(None, None),
+            DEFAULT_LIST_IDE_VERSION_CODE
+        );
+        // On machines with a newer local client installed, list_ide_version* must never downgrade.
+        let active_ver = list_ide_version();
+        assert!(
+            parse_semver_tuple(&active_ver).unwrap()
+                >= parse_semver_tuple(DEFAULT_LIST_IDE_VERSION).unwrap()
+        );
+        let active_code = list_ide_version_code();
+        assert!(
+            parse_yyyymmdd(&active_code).unwrap()
+                >= parse_yyyymmdd(DEFAULT_LIST_IDE_VERSION_CODE).unwrap()
+        );
         assert_eq!(app_version(), DEFAULT_APP_VERSION);
     }
 
-    /// ★ 空值 / 空白不得把请求头发成空串（环境变量写错是最容易发生的事故）。
     #[test]
     fn blank_env_value_falls_back_instead_of_sending() {
         let name = "BUDDY_SWITCH_TRAE_TEST_BLANK";
@@ -118,5 +216,39 @@ mod tests {
         std::env::set_var(name, " custom ");
         assert_eq!(env_or(name, "fallback"), "custom", "去首尾空白后采用");
         std::env::remove_var(name);
+    }
+
+    #[test]
+    fn resolver_enforces_priority_and_anti_downgrade_guard() {
+        // ENV beats detected and default (even custom strings for experimentation).
+        assert_eq!(
+            resolve_list_ide_version(Some(" 3.9.0 "), Some("3.6.0")),
+            "3.9.0"
+        );
+        assert_eq!(
+            resolve_list_ide_version_code(Some("20270101"), Some("20261201")),
+            "20270101"
+        );
+        // Valid newer detected client upgrades the default cleanly.
+        assert_eq!(resolve_list_ide_version(None, Some("v3.6.2")), "3.6.2");
+        assert_eq!(
+            resolve_list_ide_version_code(Some("   "), Some("20261201")),
+            "20261201"
+        );
+        // Anti-downgrade: older stream / Electron version / malformed strings never downgrade.
+        for low in ["0.1.69", "1.107.1", "3.4.3", "not-a-semver", "2.3.87413.1"] {
+            assert_eq!(
+                resolve_list_ide_version(None, Some(low)),
+                DEFAULT_LIST_IDE_VERSION,
+                "{low} must not downgrade {DEFAULT_LIST_IDE_VERSION}"
+            );
+        }
+        for bad_code in ["20260811", "20260923", "2026-12-01", "12345", "99999999"] {
+            assert_eq!(
+                resolve_list_ide_version_code(None, Some(bad_code)),
+                DEFAULT_LIST_IDE_VERSION_CODE,
+                "{bad_code} must not downgrade {DEFAULT_LIST_IDE_VERSION_CODE}"
+            );
+        }
     }
 }

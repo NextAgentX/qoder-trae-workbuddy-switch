@@ -445,6 +445,8 @@ mod tests {
             is_custom_model: false,
             provider: None,
             display_contact_config: None,
+            is_invisible: false,
+            config_switch_off: false,
         }
     }
 
@@ -463,6 +465,7 @@ mod tests {
                 function: "chat_v3".into(),
                 models,
             }],
+            servable_names: Vec::new(),
             note: None,
         }
     }

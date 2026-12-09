@@ -4757,6 +4757,9 @@ pub async fn trae_gateway_status(app: tauri::AppHandle, variant: Option<String>)
 /// 2 区域 ⇒ 最多 4 次同步开库。同步执行会阻塞主线程（issue #48）。
 #[tauri::command]
 pub async fn get_trae_gateway_models(variant: Option<String>) -> Value {
+    let resolved = parse_trae_variant(variant.as_deref());
+    trae::model_list_upstream::ensure_fresh(resolved).await;
+    buddy_switch_gateway::trae::catalog::ensure_fresh(resolved).await;
     match tauri::async_runtime::spawn_blocking(move || build_trae_gateway_models(variant)).await {
         Ok(value) => value,
         Err(error) => json!({ "error": format!("读取模型清单失败: {error}") }),
@@ -4801,6 +4804,8 @@ fn build_trae_gateway_models(variant: Option<String>) -> Value {
 /// `async` + `spawn_blocking`：同 [`get_trae_gateway_models`]（开 SQLite + 解析大 JSON）。
 #[tauri::command]
 pub async fn get_trae_client_models(variant: Option<String>) -> Value {
+    let resolved = parse_trae_variant(variant.as_deref());
+    trae::model_list_upstream::ensure_fresh(resolved).await;
     match tauri::async_runtime::spawn_blocking(move || build_trae_client_models(variant)).await {
         Ok(value) => value,
         Err(error) => json!({
@@ -4836,6 +4841,7 @@ pub async fn refresh_trae_client_models(variant: Option<String>) -> Value {
             "note": error,
         });
     }
+    buddy_switch_gateway::trae::catalog::sync_from_upstream_cache(variant);
     match tauri::async_runtime::spawn_blocking(move || {
         build_trae_client_models(Some(variant.as_str().to_string()))
     })

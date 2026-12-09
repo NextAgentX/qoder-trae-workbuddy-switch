@@ -122,6 +122,30 @@ pub const FUNCTION_SOLO_WORK: &str = "solo_work_lite";
 /// TraeCode 家族的上游 `function` 白名单名（实测：`Trae CN` = `chat_v3`）。
 pub const FUNCTION_CHAT_V3: &str = "chat_v3";
 
+/// 合并版 / TraeCode 家族的可对话 `function` 优先级链。
+///
+/// 主组 `chat_v3` 排最前；若新模型只下发在 `solo_*` / `builder*` 对话组里，按此顺序同步与回退。
+pub const CHAT_FUNCTIONS_MERGED: &[&str] = &[
+    "chat_v3",
+    "solo_work_lite",
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_coder",
+    "builder_v3",
+    "builder",
+];
+
+/// TraeWork / SOLO 家族的可对话 `function` 优先级链。
+pub const CHAT_FUNCTIONS_WORK: &[&str] = &[
+    "solo_work_lite",
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_coder",
+    "chat_v3",
+    "builder_v3",
+    "builder",
+];
+
 /// Trae 产品线变体。
 ///
 /// 命名依据是客户端 `product.json` 的 `nameAlias`：`TRAE SOLO CN` 自称 `TraeWork CN`，
@@ -317,6 +341,17 @@ impl TraeVariant {
             | TraeVariant::GlobalTraeCode
             | TraeVariant::TraeMerged
             | TraeVariant::GlobalTraeMerged => FUNCTION_CHAT_V3,
+        }
+    }
+
+    /// 该变体可对话的 `function` 分组优先级链（主组在最前）。
+    pub const fn chat_functions(self) -> &'static [&'static str] {
+        match self {
+            TraeVariant::TraeWork | TraeVariant::Global => CHAT_FUNCTIONS_WORK,
+            TraeVariant::Trae
+            | TraeVariant::GlobalTraeCode
+            | TraeVariant::TraeMerged
+            | TraeVariant::GlobalTraeMerged => CHAT_FUNCTIONS_MERGED,
         }
     }
 

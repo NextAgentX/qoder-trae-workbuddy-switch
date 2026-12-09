@@ -1333,78 +1333,89 @@ async fn models_ids(app: &axum::Router, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// ★ Max Mode 的对外表现（issue #53 三版）：清单里**一个模型只有一条记录**，
-/// 不再有 `<模型>-max` 影子条目；窗口数字来自官方目录（本用例没有目录缓存 ⇒
-/// 回落到客户端清单，只验「不虚报、不产生影子 id」这两条硬约束）。
-///
-/// 目录驱动的数字口径由 `payload` 的单测钉住（`catalog_decides_per_model_window_...`）。
+fn seed_upstream_fixture(variant: TraeVariant, response: serde_json::Value) {
+    buddy_switch_core::modules::trae::model_list_upstream::write_cache(variant, &response)
+        .expect("写入直连上游模型缓存夹具");
+}
+
 #[tokio::test]
 async fn max_mode_has_no_shadow_ids() {
     let _guard = guard();
+    let variant = TraeVariant::default();
     let home = isolated_home("max-mode", &[("uid-mm", "jwt-mm")]);
-    let key = create_key(&home, TraeVariant::default());
+    seed_upstream_fixture(
+        variant,
+        serde_json::json!({
+            "function_configs": [
+                {
+                    "function": "solo_work_lite",
+                    "config_info_list": [
+                        {"config_name": "glm-5.3", "status": true, "usage": "chat_completion"},
+                        {"config_name": "qwen3.8-max", "status": true, "usage": "chat_completion"}
+                    ]
+                }
+            ]
+        }),
+    );
+    let key = create_key(&home, variant);
     let app = router(TraeGatewayState::new(TraeGatewayConfig::default()));
 
     let body = models_json(&app, &key).await;
     let rows = body["data"].as_array().expect("data 应为数组");
     let ids: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
 
-    assert!(
-        ids.contains(&"glm-5.3"),
-        "静态兜底清单必须有 glm-5.3：{ids:?}"
-    );
+    assert!(ids.contains(&"glm-5.3"), "清单应有 glm-5.3：{ids:?}");
     assert!(
         !ids.iter()
             .any(|id| id.ends_with("-max") && *id != "qwen3.8-max"),
         "不得出现 `-max` 影子条目：{ids:?}"
     );
     let glm = rows.iter().find(|row| row["id"] == "glm-5.3").unwrap();
-    // CI 里没有 Trae 客户端库 ⇒ 走静态兜底（窗口 = 兜底常量）；本地有客户端时是 200k。
-    // 这里只要求「必须是正数、不能是 null」—— 具体数字由目录/客户端决定，不是本用例的判据。
     assert!(
         glm["context_length"].as_i64().unwrap_or(0) > 0,
-        "没有目录时也要给出一个正数窗口，不能是 0/null：{glm:?}"
+        "窗口必须为正数：{glm:?}"
     );
 
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// ★★ P11 **路由级**端到端：被禁用的模型**真的**不在 `/v1/models`，且**真的**被调用拒绝（403）。
-///
-/// # 为什么必须有这一条（T04 #5）
-///
-/// 门禁里的 P11 断言是**源码结构**扫描（证明「代码在正确位置调用了 `is_disabled`」），
-/// 证明不了「跑起来确实生效」——若把过滤接到错的集合 / 错的 region，源码断言仍会绿。
-/// 本条用**真实路由 + 真实鉴权 + 真实禁用存储**证明：出口① **真的少一条**、
-/// 出口② **真的回 403 `model_disabled`**。这是「假开关」的最终裁判。
-///
-/// ⚠️ 禁用存储是**进程级全局**（[`buddy_switch_gateway::disabled_models::shared`]）——
-/// 与两个出口读的是同一份。用例结束时复位，且整支文件用 `guard()` 串行化。
 #[tokio::test]
 async fn p11_disabled_model_is_hidden_from_models_and_rejected_on_call() {
     let _guard = guard();
     let variant = TraeVariant::default();
     let home = isolated_home("p11-disable", &[("uid-p11", "jwt-p11")]);
+    seed_upstream_fixture(
+        variant,
+        serde_json::json!({
+            "function_configs": [
+                {
+                    "function": "solo_work_lite",
+                    "config_info_list": [
+                        {"config_name": "glm-5.3", "status": true, "usage": "chat_completion"},
+                        {"config_name": "deepseek-v4.1-flash", "status": true, "usage": "chat_completion"},
+                        {"config_name": "retired-offline", "status": false, "usage": "chat_completion"}
+                    ]
+                }
+            ]
+        }),
+    );
     let key = create_key(&home, variant);
     let state = TraeGatewayState::new(TraeGatewayConfig::default());
     let app = router(state);
 
-    // 隔离 home 读不到客户端 `state.vscdb` ⇒ `/v1/models` 回落**静态兜底清单**。
-    // 目标模型必须在那份清单里，否则「少一条」无从谈起。
     let target = "glm-5.3";
-    assert!(
-        buddy_switch_gateway::trae::payload::MODEL_NAMES.contains(&target),
-        "断言前提：目标模型必须在静态兜底清单里"
-    );
-
     let region = buddy_switch_core::modules::product::scope_of_trae_region(variant.region());
     let store = buddy_switch_gateway::disabled_models::shared();
 
-    // 基线：未禁用 ⇒ 出现在 /v1/models。
+    // 基线：未禁用 ⇒ 出现在 /v1/models（且已下线的 retired-offline 不出现）。
     let before = models_ids(&app, &key).await;
     assert!(
         before.iter().any(|id| id == target),
         "未禁用时应出现在 /v1/models：{before:?}"
+    );
+    assert!(
+        !before.iter().any(|id| id == "retired-offline"),
+        "status: false 已下线模型不得出现在 /v1/models：{before:?}"
     );
 
     // 禁用该模型（写进**进程内唯一**的禁用存储 —— 与两个出口读的是同一份）。
@@ -1419,8 +1430,6 @@ async fn p11_disabled_model_is_hidden_from_models_and_rejected_on_call() {
         !after.iter().any(|id| id == target),
         "禁用后不应出现在 /v1/models：{after:?}"
     );
-    // Max Mode 是**策略**（`is_max_mode` 注入），不再产生影子条目 ⇒ 一个模型一条记录，
-    // 禁用后正好少一条。
     assert_eq!(after.len() + 1, before.len(), "禁用后应正好少一条");
 
     // 出口②：硬调用真的回 403 `model_disabled`（在触达上游之前就拒）。
@@ -1432,19 +1441,12 @@ async fn p11_disabled_model_is_hidden_from_models_and_rejected_on_call() {
         ))
         .await
         .expect("请求应完成");
-    assert_eq!(
-        response.status(),
-        StatusCode::FORBIDDEN,
-        "被禁模型的调用应 403（而不是放行 / 笼统 4xx）"
-    );
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let text = body_text(response).await;
-    assert!(
-        text.contains("model_disabled"),
-        "错误类别应为 `model_disabled`：{text}"
-    );
-    assert!(text.contains("被禁用"), "文案必须说明「被禁用」：{text}");
+    assert!(text.contains("model_disabled"), "{text}");
+    assert!(text.contains("被禁用"), "{text}");
 
-    // ★ 大小写变体也必须被拒（T04 #2 的绕过链在**路由级**也堵上）。
+    // 大小写变体也必须被拒。
     let response = app
         .clone()
         .oneshot(chat_request(
@@ -1453,16 +1455,174 @@ async fn p11_disabled_model_is_hidden_from_models_and_rejected_on_call() {
         ))
         .await
         .expect("请求应完成");
-    assert_eq!(
-        response.status(),
-        StatusCode::FORBIDDEN,
-        "大写变体的调用也必须 403（否则禁用被绕过）"
-    );
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    // 清理：禁用存储是**进程级全局**（同进程其余用例会读到它）。
     {
         let mut lock = store.write().await;
         lock.set(region, target, false);
     }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn empty_catalog_returns_empty_list_without_stale_fallback() {
+    let _guard = guard();
+    let prev_appdata = std::env::var_os("APPDATA");
+    let prev_localappdata = std::env::var_os("LOCALAPPDATA");
+    let home = isolated_home("empty-models", &[("uid-empty", "jwt-empty")]);
+    std::env::set_var("APPDATA", &home);
+    std::env::set_var("LOCALAPPDATA", &home);
+
+    // Use GlobalTraeMerged so no CN network auto-sync can fire in any environment.
+    let key = create_key(&home, TraeVariant::GlobalTraeMerged);
+    let app = router(TraeGatewayState::new(TraeGatewayConfig::default()));
+    let body = models_json(&app, &key).await;
+    let rows = body["data"].as_array().expect("data 应为数组");
+    assert!(
+        rows.is_empty(),
+        "未加载上游或客户端缓存时必须返回空表，不得退回 9 月过时静态表：{rows:?}"
+    );
+
+    match prev_appdata {
+        Some(v) => std::env::set_var("APPDATA", v),
+        None => std::env::remove_var("APPDATA"),
+    }
+    match prev_localappdata {
+        Some(v) => std::env::set_var("LOCALAPPDATA", v),
+        None => std::env::remove_var("LOCALAPPDATA"),
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn cross_function_4001_retries_fallback_function_and_caches_for_stream_and_aggregate() {
+    let _guard = guard();
+    let variant = TraeVariant::TraeMerged;
+    let home = isolated_home("fn-fallback", &[("uid-fn", "jwt-fn")]);
+    // Model appears in both chat_v3 (priority 1) and solo_agent (priority 3);
+    // mock upstream rejects chat_v3 with SSE event:error 4001 after metadata, accepts solo_agent.
+    seed_upstream_fixture(
+        variant,
+        serde_json::json!({
+            "function_configs": [
+                {
+                    "function": "chat_v3",
+                    "config_info_list": [
+                        {"config_name": "Dual-Group-Model", "status": true, "usage": "chat_completion"}
+                    ]
+                },
+                {
+                    "function": "solo_agent",
+                    "config_info_list": [
+                        {"config_name": "Dual-Group-Model", "status": true, "usage": "chat_completion"}
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let seen_functions: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_ref = seen_functions.clone();
+    let mock_app = axum::Router::new().route(
+        "/api/agent/v3/llm_utils_chat",
+        post(move |body: Bytes| {
+            let seen = seen_ref.clone();
+            async move {
+                let payload: serde_json::Value =
+                    serde_json::from_slice(&body).expect("upstream body JSON");
+                let func = payload["function"].as_str().unwrap_or("").to_string();
+                seen.lock().unwrap().push(func.clone());
+                let sse = if func == "chat_v3" {
+                    "id:0\nevent:metadata\ndata:{\"trace\":\"m\"}\n\n\
+                     id:1\nevent:error\ndata:{\"code\":4001,\"message\":\"param is invalid\"}\n\n"
+                } else {
+                    "id:0\nevent:metadata\ndata:{\"trace\":\"ok\"}\n\n\
+                     id:1\nevent:output\ndata:{\"response\":\"fn-ok\"}\n\n\
+                     id:2\nevent:done\ndata:{\"finish_reason\":\"stop\"}}\n\n"
+                };
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse.to_string()))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let key = create_key(&home, variant);
+    let mut state = TraeGatewayState::new(TraeGatewayConfig::default());
+    state.upstream = upstream_url.clone();
+    let app = router(state);
+
+    // 1. Streaming request: chat_v3 returns metadata + error(4001) -> peek intercepts before headers -> retries solo_agent.
+    let stream_resp = app
+        .clone()
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model":"Dual-Group-Model","stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+        ))
+        .await
+        .expect("streaming request completes");
+    assert_eq!(stream_resp.status(), StatusCode::OK);
+    let stream_text = body_text(stream_resp).await;
+    assert!(
+        stream_text.contains("fn-ok"),
+        "流式首帧 4001 应无感切换至 solo_agent：{stream_text}"
+    );
+
+    // Give background settle task a brief moment to cache solo_agent in resolved_functions.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // 2. Follow-up non-streaming request: must hit solo_agent directly from runtime cache!
+    let agg_resp = app
+        .clone()
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model":"Dual-Group-Model","stream":false,"messages":[{"role":"user","content":"hi2"}]}"#,
+        ))
+        .await
+        .expect("non-streaming request completes");
+    assert_eq!(agg_resp.status(), StatusCode::OK);
+    let agg_json: serde_json::Value = serde_json::from_str(&body_text(agg_resp).await).unwrap();
+    assert_eq!(agg_json["choices"][0]["message"]["content"], "fn-ok");
+
+    let calls = seen_functions.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        vec!["chat_v3", "solo_agent", "solo_agent"],
+        "第一次走 chat_v3 4001 -> 回退 solo_agent；第二次直奔缓存的 solo_agent"
+    );
+    assert_eq!(
+        cooldowns(&home),
+        serde_json::json!({}),
+        "function 不匹配重试不得惩罚账号进入冷却"
+    );
+
+    // 3. Fresh state (uncached): non-streaming request also retries 4001 -> solo_agent cleanly.
+    seen_functions.lock().unwrap().clear();
+    let mut state2 = TraeGatewayState::new(TraeGatewayConfig::default());
+    state2.upstream = upstream_url;
+    let app2 = router(state2);
+    let fresh_agg = app2
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model":"Dual-Group-Model","stream":false,"messages":[{"role":"user","content":"hi3"}]}"#,
+        ))
+        .await
+        .expect("fresh non-streaming request completes");
+    assert_eq!(fresh_agg.status(), StatusCode::OK);
+    let fresh_json: serde_json::Value = serde_json::from_str(&body_text(fresh_agg).await).unwrap();
+    assert_eq!(fresh_json["choices"][0]["message"]["content"], "fn-ok");
+    assert_eq!(
+        *seen_functions.lock().unwrap(),
+        vec!["chat_v3".to_string(), "solo_agent".to_string()],
+        "非流式冷启动也应先试 chat_v3 再无感切 solo_agent"
+    );
+    assert_eq!(cooldowns(&home), serde_json::json!({}));
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -39,9 +39,9 @@
 //! 更新方式：取一份新的客户端包，看 `resources/app/package.json` 里的版本与
 //! `x-ide-version-code` 对应的构建号，再改这两个常量（有回归测试钉死取值，改了会红）。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -530,8 +530,16 @@ fn model_of(config: &Value) -> Option<ClientModel> {
     //   （旧夹具里也可能是裸整数）；解析后同时回填 `context_window(_max)` 与新字段。
     let context_tokens = parse_context_window_tokens(config.get("context_window_tokens"));
     let provider = optional_string_field(config, "provider");
+    let custom_model_id = optional_string_field(config, "custom_model_id");
+    let is_bypass = provider.is_some() || custom_model_id.is_some();
+    let is_invisible = config
+        .get("is_invisible_to_user")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let config_switch_off =
+        crate::modules::trae::model_list::config_switch_disabled(config.get("config_switch"));
 
-    Some(ClientModel {
+    let model = ClientModel {
         name: name.to_string(),
         display_name,
         // 上游这份条目没有 `model_type`；不猜 `chat_model`。
@@ -546,7 +554,7 @@ fn model_of(config: &Value) -> Option<ClientModel> {
         is_preset: true,
         is_new: false,
         is_beta: false,
-        is_bypass: false,
+        is_bypass,
         // `context_window_tokens` 为对象时取 `dev`（`__dev` 通道实际窗口）；
         // 裸整数形态由解析器归一成 `dev`。`max` 进 `context_window_max` 与新字段。
         context_window: context_tokens.as_ref().and_then(|tokens| tokens.dev),
@@ -566,9 +574,7 @@ fn model_of(config: &Value) -> Option<ClientModel> {
         efforts,
         default_effort,
         thinking,
-        // ★ issue #154 C04：只采集证据，不参与过滤（企业语义未验证）。
         config_source: config.get("config_source").and_then(Value::as_i64),
-        // ★ issue #154 B01：只解析、不启用过滤（套餐过滤 `filter_by_plan` 未接线）。
         status: config.get("status").and_then(Value::as_bool),
         usage: optional_string_field(config, "usage"),
         is_custom_model: config
@@ -577,7 +583,10 @@ fn model_of(config: &Value) -> Option<ClientModel> {
             .unwrap_or(false),
         provider,
         display_contact_config: config.get("display_contact_config").cloned(),
-    })
+        is_invisible,
+        config_switch_off,
+    };
+    model.is_gateway_servable().then_some(model)
 }
 
 /// 取可选字符串字段；缺失 / 非字符串 / 纯空白 ⇒ `None`。
@@ -591,6 +600,56 @@ fn optional_string_field(value: &Value, key: &str) -> Option<String> {
 }
 
 /* ══════════════════════ 请求（opt-in）══════════════════════ */
+
+/// 单飞后台同步状态：避免多个入口同时发现过期并并发打上游。
+static SYNCING_REGIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+struct SyncSlotGuard {
+    region_key: String,
+}
+
+impl Drop for SyncSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = SYNCING_REGIONS
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+        {
+            set.remove(&self.region_key);
+        }
+    }
+}
+
+/// TTL 过期且有可用凭据时单飞刷新一次 CN 上游清单；失败/无凭据静默跳过，由调用方回落本地缓存。
+pub async fn ensure_fresh(variant: TraeVariant) {
+    if !is_supported(variant) {
+        return;
+    }
+    let now = crate::modules::config::now_ms();
+    if fresh_groups(variant, now).is_some() {
+        return;
+    }
+    let has_cred = account::load_accounts_for(variant)
+        .accounts
+        .iter()
+        .any(|record| !jwt::normalize(&record.jwt).is_empty());
+    if !has_cred {
+        return;
+    }
+    let region_key = variant.region().as_str().to_string();
+    {
+        let Ok(mut set) = SYNCING_REGIONS
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+        else {
+            return;
+        };
+        if !set.insert(region_key.clone()) {
+            return;
+        }
+    }
+    let _guard = SyncSlotGuard { region_key };
+    let _ = refresh(variant).await;
+}
 
 /// 用**账号池里的第一条有效 JWT** 打一次上游并落盘缓存。
 ///
@@ -1178,5 +1237,30 @@ mod tests {
             model.display_contact_config.as_ref().unwrap()["access"]["data"]["identity_list"][0],
             2
         );
+    }
+
+    #[test]
+    fn parse_detail_groups_filters_offline_switch_usage_and_custom_slots() {
+        let response = serde_json::json!({
+            "function_configs": [{
+                "function": "chat_v3",
+                "config_info_list": [
+                    {"config_name": "ok-chat", "status": true, "usage": "chat_completion"},
+                    {"config_name": "ok-omitted"},
+                    {"config_name": "offline", "status": false, "usage": "chat_completion"},
+                    {"config_name": "invisible", "is_invisible_to_user": true},
+                    {"config_name": "switch-off", "config_switch": false},
+                    {"config_name": "switch-obj-off", "config_switch": {"enable": false}},
+                    {"config_name": "non-chat", "usage": "embedding"},
+                    {"config_name": "custom-flag", "is_custom_model": true},
+                    {"config_name": "bypass-provider", "provider": "openrouter"},
+                    {"config_name": "custom-slot", "config_source": 3}
+                ]
+            }]
+        });
+        let groups = parse_detail_groups(&response);
+        assert_eq!(groups.len(), 1);
+        let names: Vec<&str> = groups[0].models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, vec!["ok-chat", "ok-omitted"]);
     }
 }

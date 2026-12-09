@@ -162,45 +162,63 @@ export function TraeModelList({
     [active],
   );
 
-  /* 行 = 客户端全分组清单（去重）+ 上游事实（available）+ 用户偏好（disabled）。
-     顺带产出 `ability`：id → 该模型在**本程序位**那份条目里的能力字段（档位 / 倍率）。
-
-     ★ 为什么分组要**按「服务组优先」排序**：同一模型会在多个分组重复出现，而
-       `reasoning_effort_config` / `consumption_rate` 是**按 (function, 模型) 下发**的
-       —— 实测同一台机器上 `solo_work_lite` 22 条只有 1 条带档位，`chat_v3` 却有 15 条。
-       若按字典序去重（改造前），用户看到的档位可能来自**另一个程序位**的分组，显示出来
-       就是「看得见、用不了」—— 本仓最忌讳的那类假信息。服务组排最前 ⇒ 去重时它的数据胜出。 */
+  /* 行 = 仅展示网关可服务的对话模型（与 `/v1/models` 禁用前集合 1:1 对齐）。
+     按变体对话 `function` 优先级排序分组，确保同名模型的档位 / 倍率来自胜出分组。 */
   const { rows, ability } = useMemo(() => {
     const groups = data?.groups ?? [];
-    const isServed = (models: TraeClientModel[]): boolean => {
-      if (!servableNames) return false;
-      const names = new Set(models.filter((model) => !model.isBypass).map((model) => model.name));
-      if (names.size !== servableNames.size) return false;
-      for (const name of servableNames) if (!names.has(name)) return false;
-      return true;
+    const priority: readonly string[] =
+      active?.variant === "trae_work" || active?.variant === "global"
+        ? [
+            "solo_work_lite",
+            "solo_agent",
+            "solo_agent_lite",
+            "solo_coder",
+            "chat_v3",
+            "builder_v3",
+            "builder",
+          ]
+        : [
+            "chat_v3",
+            "solo_work_lite",
+            "solo_agent",
+            "solo_agent_lite",
+            "solo_coder",
+            "builder_v3",
+            "builder",
+          ];
+    const rankOf = (fnName: string): number => {
+      const idx = priority.findIndex((p) => p.toLowerCase() === fnName.toLowerCase());
+      return idx === -1 ? priority.length : idx;
     };
-    // 稳定排序：服务组在前，其余保持后端给的顺序（不改展示序）。
     const ordered = groups
-      .map((group, index) => ({ group, index, served: isServed(group.models) ? 0 : 1 }))
-      .sort((a, b) => a.served - b.served || a.index - b.index)
+      .map((group, index) => ({ group, index, rank: rankOf(group.function) }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
       .map((item) => item.group);
+
+    // 仅展示可服务模型（禁用过滤前，确保被禁用模型仍留在表格中可恢复）。
+    const servableIdSet: Set<string> | null = Array.isArray(data?.servableNames)
+      ? new Set(data.servableNames)
+      : servableNames
+        ? new Set([...servableNames, ...disabledSet])
+        : null;
 
     const seen = new Set<string>();
     const out: GatewayModelRow[] = [];
     const byId = new Map<string, TraeClientModel>();
     for (const group of ordered) {
       for (const model of group.models) {
+        if (model.isBypass) continue;
         // 白屏防线：`name` / `displayName` 运行时可能是对象，过 `displayText` 收敛。
         const id = displayText(model.name) ?? "";
         if (!id || seen.has(id)) continue;
+        if (servableIdSet !== null && !servableIdSet.has(id)) continue;
         seen.add(id);
         byId.set(id, model);
         out.push({
           id,
           name: displayText(model.displayName) ?? id,
           scope,
-          // 上游状态：∈ 网关对外清单即可服务；清单未取到（null）时不谎称「不可用」。
-          available: servableNames ? servableNames.has(model.name) : true,
+          available: true,
           disabled: disabledSet.has(id),
           // 本地按开关选档：点开关立刻变，不等后端重取。
           context_window: (() => {
@@ -335,6 +353,22 @@ export function TraeModelList({
         <span className="text-xs text-muted-foreground">
           {t("trae.gateway.models.summary", { count: total, model: defaultModel })}
         </span>
+        {onFetchUpstream && active ? (
+          <DemoAction className="ml-auto">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={refreshing || busy || fetchingUpstream}
+              title={t("trae.gateway.models.fetchUpstreamHint")}
+              onClick={() => void onFetchUpstream(active.variant)}
+            >
+              {fetchingUpstream ? <Loader2 className="animate-spin" /> : <CloudDownload />}
+              {fetchingUpstream
+                ? t("trae.gateway.models.fetchUpstreamBusy")
+                : t("trae.gateway.models.fetchUpstream")}
+            </Button>
+          </DemoAction>
+        ) : null}
       </div>
 
       <p className="mb-3 text-xs text-muted-foreground">{t("trae.gateway.models.note")}</p>
@@ -409,12 +443,12 @@ export function TraeModelList({
         />
       ) : (
         <>
-          {/* Trae **渲染「上游状态」列**（有 `servable` 判据）⇒ showUpstream={true}。 */}
+          {/* 表格仅保留可服务对话模型，与 WorkBuddy / Qoder 一致关闭冗余「上游状态」列。 */}
           <ModelTable
             rows={rows}
             pendingId={pendingId}
             onToggleDisabled={(row, disabled) => void onToggleDisabled(row, disabled)}
-            showUpstream={true}
+            showUpstream={false}
             labels={labels}
             imageColumn={imageColumn}
             /* ★ issue #65：档位 / 倍率都来自**客户端清单**（网关不参与解析）。
