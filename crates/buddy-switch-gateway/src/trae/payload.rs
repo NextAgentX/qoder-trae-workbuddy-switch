@@ -1034,17 +1034,11 @@ fn normalize_messages(object: &mut Map<String, Value>, tools_suppressed: bool) {
                     let Some(call) = call.as_object_mut() else {
                         continue;
                     };
-                    if let Some(mut function) = call.remove("function") {
-                        // ★ issue #154 B03 第二批：调用侧工具名统一小写，与定义侧
-                        //    （normalize_tools）、tool 结果消息的 name 用同一套规则，
-                        //    保证「声明 Read / 历史调 Read / 结果只写 read」能对上。
-                        if let Some(name) = function
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .map(str::to_lowercase)
-                        {
-                            function["name"] = Value::String(name);
-                        }
+                    if let Some(function) = call.remove("function") {
+                        // ★ #276：调用侧工具名**逐字保留**原大小写，不做任何归一小写 ——
+                        //    上游把模型回传的名字原样带回客户端，客户端按声明时的大小写校验
+                        //    （`Skill` / `ToolSearch` / `Read`），改小写就报
+                        //    `Tool's name X is not available in given tool list`。
                         call.insert("function_call".into(), function);
                     }
                     // 没有函数名的 tool_call 是上游会拒绝的脏数据，直接丢弃。
@@ -1094,7 +1088,7 @@ fn normalize_messages(object: &mut Map<String, Value>, tools_suppressed: bool) {
     // ③④⑤ 过滤孤儿、补空结果、搬图片。
     let mut out: Vec<Value> = Vec::with_capacity(messages.len());
     let mut pending_images: Vec<Value> = Vec::new();
-    for mut message in std::mem::take(messages) {
+    for message in std::mem::take(messages) {
         let is_tool = message.get("role").and_then(Value::as_str) == Some("tool");
         if !is_tool && !pending_images.is_empty() {
             out.push(json!({ "role": "user", "content": pending_images }));
@@ -1102,15 +1096,7 @@ fn normalize_messages(object: &mut Map<String, Value>, tools_suppressed: bool) {
         }
 
         if is_tool {
-            // ★ issue #154 B03 第二批：tool 结果消息自带的 `name` 同样归一到小写，
-            //    与定义侧 / 调用侧保持同一套规则（结果只写 `read` 也能对上 `Read`）。
-            if let Some(name) = message
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_lowercase)
-            {
-                message["name"] = Value::String(name);
-            }
+            // ★ #276：tool 结果消息自带的 `name` 同样**逐字保留**（不要归一小写）。
             let call_id = message
                 .get("tool_call_id")
                 .and_then(Value::as_str)
@@ -1408,9 +1394,16 @@ fn normalize_tool_choice(object: &mut Map<String, Value>) -> bool {
                 suppress(object);
                 true
             } else {
-                // ★ issue #154 B03 第二批：字符串形态可能是 auto/required 关键字，
-                //    也可能直接指到具体函数名；非 none 一律 trim + 小写归一。
-                object.insert("tool_choice".into(), Value::String(trimmed.to_lowercase()));
+                // ★ #276：只有 `auto` / `required` 这类**关键字**才 casefold；
+                //    其余一律视为具体函数名，大小写必须原样保留，否则客户端匹配不到。
+                let normalized = if trimmed.eq_ignore_ascii_case("auto") {
+                    "auto"
+                } else if trimmed.eq_ignore_ascii_case("required") {
+                    "required"
+                } else {
+                    trimmed
+                };
+                object.insert("tool_choice".into(), Value::String(normalized.to_string()));
                 false
             }
         }
@@ -1437,10 +1430,9 @@ fn normalize_tool_choice(object: &mut Map<String, Value>) -> bool {
                         .or_else(|| map.get("name").and_then(Value::as_str))
                         .map(str::trim)
                         .filter(|value| !value.is_empty())
-                        .unwrap_or("auto")
-                        .to_lowercase();
-                    // ★ issue #154 B03 第二批：指到具体函数时与定义/调用侧统一小写。
-                    object.insert("tool_choice".into(), Value::String(name));
+                        .unwrap_or("auto");
+                    // ★ #276：指到具体函数时大小写原样保留（缺名才回落关键字 auto）。
+                    object.insert("tool_choice".into(), Value::String(name.to_string()));
                     false
                 }
                 _ => false,
@@ -1450,7 +1442,7 @@ fn normalize_tool_choice(object: &mut Map<String, Value>) -> bool {
     }
 }
 
-/// `tools` 归一化：函数名小写；`parameters` 经 Kimi 兼容重写后 → JSON 字符串；
+/// `tools` 归一化：函数名**逐字保留**；`parameters` 经 Kimi 兼容重写后 → JSON 字符串；
 /// 无函数名的条目丢弃。
 fn normalize_tools(object: &mut Map<String, Value>) {
     let Some(raw) = object.get_mut("tools") else {
@@ -1471,15 +1463,8 @@ fn normalize_tools(object: &mut Map<String, Value>) {
         let Some(function) = tool.get_mut("function").and_then(Value::as_object_mut) else {
             continue;
         };
-        // ★ issue #154 B03 第二批：工具定义侧名称统一小写（顺序不动，只改值），
-        //    与历史调用 tool_calls、tool 结果 name、tool_choice 用同一套归一规则。
-        if let Some(name) = function
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::to_lowercase)
-        {
-            function.insert("name".into(), Value::String(name));
-        }
+        // ★ #276：工具定义侧名称**逐字保留**（顺序、大小写都不动）—— 客户端按原始
+        //    大小写校验模型回传的调用名，改小写会让 `Skill` / `ToolSearch` 全部失效。
         // ★ issue #154 B03 第二批：Kimi 只接受改写后的 JSON Schema（本地 $ref 内联、
         //    单支 anyOf/oneOf 塌陷、enum 补 type、丢 $schema）；重写幂等且保语义。
         if let Some(parameters) = function.get_mut("parameters") {
@@ -2387,36 +2372,50 @@ mod tests {
         assert_eq!(messages[2]["tool_call_id"], "c2");
     }
 
-    /// ★★ 护栏（B03）：定义侧 `Read`、历史调用 `Read`、tool 结果 `name:"Read"`、
-    /// `tool_choice` 指 `Read` 四种写法必须统一成小写 `read` 并能互相对上。
+    /// ★★ 护栏（#276）：定义侧 `Skill` / `ToolSearch` / `Read` / `TodoWrite`、历史调用、
+    /// tool 结果 `name`、`tool_choice` 指具体函数 —— 四处的工具名必须**逐字保留大小写**。
+    ///
+    /// 客户端按原始大小写校验上游回传的 `tool_calls[].name`；网关一旦改成小写，
+    /// 客户端就报 `Tool's name X is not available in given tool list`，模型反复重试
+    /// 后被打成 429（#276 现场）。**不得**用「统一小写」换兼容。
     #[test]
-    fn tool_names_lowercased_across_definition_call_result_and_choice() {
+    fn tool_names_preserve_case_across_definition_call_result_and_choice() {
         let out = prepared(json!({
             "model": "glm-5.3",
-            "tools": [{
-                "type": "function",
-                "function": {"name": "Read", "parameters": {"type": "object"}}
-            }],
+            "tools": [
+                {"type": "function", "function": {"name": "Skill", "parameters": {"type": "object"}}},
+                {"type": "function", "function": {"name": "ToolSearch", "parameters": {"type": "object"}}},
+                {"type": "function", "function": {"name": "Read", "parameters": {"type": "object"}}},
+                {"type": "function", "function": {"name": "TodoWrite", "parameters": {"type": "object"}}}
+            ],
             "tool_choice": {"type": "function", "function": {"name": "Read"}},
             "messages": [
                 {
                     "role": "assistant",
                     "content": null,
-                    "tool_calls": [{"id": "c1", "function": {"name": "Read", "arguments": "{}"}}]
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "Skill", "arguments": "{}"}}
+                    ]
                 },
-                {"role": "tool", "tool_call_id": "c1", "name": "Read", "content": "ok"}
+                {"role": "tool", "tool_call_id": "c1", "name": "Skill", "content": "ok"}
             ]
         }));
-        assert_eq!(out["tools"][0]["function"]["name"], "read");
-        assert_eq!(out["tool_choice"], "read");
+        let names: Vec<&str> = out["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Skill", "ToolSearch", "Read", "TodoWrite"]);
+        assert_eq!(out["tool_choice"], "Read");
         assert_eq!(
             out["messages"][0]["tool_calls"][0]["function_call"]["name"],
-            "read"
+            "Skill"
         );
-        assert_eq!(out["messages"][1]["name"], "read");
+        assert_eq!(out["messages"][1]["name"], "Skill");
     }
 
-    /// 归一只改值，不得改变用户可见工具名列表的顺序。
+    /// 归一不得改变用户可见工具名列表的顺序，也不得改变大小写（#276）。
     #[test]
     fn tool_name_normalization_preserves_declaration_order() {
         let out = prepared(json!({
@@ -2434,18 +2433,19 @@ mod tests {
             .iter()
             .map(|tool| tool["function"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, vec!["read", "bash", "write"]);
+        assert_eq!(names, vec!["Read", "Bash", "Write"]);
     }
 
-    /// 字符串形态的 `tool_choice` 直接指函数名时同样归一（关键字也顺带小写）。
+    /// 字符串形态的 `tool_choice`：关键字（auto/required/none）大小写不敏感、归一成小写；
+    /// 直接指函数名时**保留原大小写**（#276）。
     #[test]
-    fn tool_choice_string_function_name_is_lowercased() {
+    fn tool_choice_string_keeps_function_name_case_but_normalizes_keywords() {
         let out = prepared(json!({
             "model": "glm-5.3",
             "tool_choice": "Read",
             "messages": []
         }));
-        assert_eq!(out["tool_choice"], "read");
+        assert_eq!(out["tool_choice"], "Read");
 
         let out = prepared(json!({
             "model": "glm-5.3",
@@ -2453,6 +2453,13 @@ mod tests {
             "messages": []
         }));
         assert_eq!(out["tool_choice"], "auto");
+
+        let out = prepared(json!({
+            "model": "glm-5.3",
+            "tool_choice": "Required",
+            "messages": []
+        }));
+        assert_eq!(out["tool_choice"], "required");
     }
 
     /// ★★ 护栏（B03）：Kimi schema 本地 `$ref` 必须内联，根 `$schema` 元键丢弃。
@@ -2630,7 +2637,7 @@ mod tests {
             .expect("parameters 必须是 JSON 字符串");
         let schema: Value = serde_json::from_str(parameters).unwrap();
         assert_eq!(schema["properties"]["x"]["type"], "string");
-        assert_eq!(out["tools"][0]["function"]["name"], "read");
+        assert_eq!(out["tools"][0]["function"]["name"], "Read");
     }
 
     #[test]
