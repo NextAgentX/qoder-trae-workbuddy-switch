@@ -168,6 +168,11 @@ fn masked_account(account: &str) -> String {
 fn read_store(path: &Path) -> Result<HealthStore, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
+            // 空文件 = 上次写盘前进程被杀（原子写理论上不会留下这种形态，但别让它
+            // 把台账永久锁死）；非空但解析失败才是「真损坏」，必须拒绝覆盖。
+            if text.trim().is_empty() {
+                return Ok(HealthStore::default());
+            }
             serde_json::from_str(&text).map_err(|error| format!("解析凭据台账失败: {error}"))
         }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(HealthStore::default()),
@@ -664,6 +669,25 @@ mod tests {
         let account = &summary["accounts"][0];
         assert_eq!(account["externalRevocations"], 1);
         assert_eq!(account["accountId"], "uid-4");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn empty_store_is_treated_as_new() {
+        let path = temp_path("empty");
+        std::fs::write(&path, b"").unwrap();
+        record_refresh_success_at(
+            &path,
+            "workbuddy",
+            "cn",
+            "uid-6",
+            Some("old66666"),
+            Some("new66666"),
+            1_000,
+        )
+        .expect("空文件应视为新台账，而不是损坏");
+        let summary = summary_at(&path, "workbuddy", Some("cn"), 7, 2_000).unwrap();
+        assert_eq!(summary["totals"]["refreshes"], 1);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
