@@ -146,16 +146,25 @@ const DEFAULT_CONTEXT_LENGTH: i64 = 131_072;
 /// 各模型的上限并不相同：实测 `glm-5.3` 是 200k→1M，`mimo-v2.6-pro` 是 200k→981504，
 /// `Doubao-Seed-2.1-Turbo` 上限与默认相同（256k）。任何「统一 1M」的假设都会虚报窗口。
 ///
-/// ## 判定规则
+/// ## ★ P1-1：请求侧判定用 **raw**，与 `/v1/models` 可见窗口解耦
 ///
-/// 目录里 `max > dev` ⇒ 该模型**支持** Max Mode：请求时注入 `is_max_mode`，
-/// `/v1/models` 声明 `max`；否则声明 `dev`（`__dev` 通道实际窗口）。
-/// 目录拉不到 ⇒ 回落到客户端清单的 `default`，**不猜数字**。
+/// 本函数只服务**请求侧** `is_max_mode` 判定（以及灰度 `max_mode_wire` 的
+/// `prompt_max_tokens` 计算），因此走 [`crate::trae::catalog::context_raw_for`]：
+/// 只要目录里真实的 `max > dev` 就认为该模型具备 Max Mode 通道，**不看 `widened`**
+/// （生产 [`crate::trae::catalog::parse`] 恒置 `widened=false`，但 `max>dev` 是上游
+/// 明确声明的 Max 上限，足以驱动请求侧注入）。
+///
+/// `/v1/models` 的对外可见窗口**不经过这里**：[`models_response_from`] 继续用收口的
+/// [`crate::trae::catalog::context_for`]，`widened=false` 时只声明 `dev`，绝不把 raw
+/// `max`（可能 1M）漏给客户端。两条口径不得混用。
+///
+/// 目录拉不到 ⇒ `None`（调用方不注入、不切 `__max`），**不猜数字**。
 ///
 /// 该模型的 Max Mode 口径 `(dev, max)`；不支持 / 目录缺失 ⇒ `None`。
 fn max_mode_window(variant: Option<TraeVariant>, model: &str) -> Option<(i64, i64)> {
     let variant = variant?;
-    let (dev, max) = crate::trae::catalog::context_for(variant, model)?;
+    // 请求侧唯一允许突破保守口径的地方：取目录原始 (dev, max)，不被 widened 收口。
+    let (dev, max) = crate::trae::catalog::context_raw_for(variant, model)?;
     let dev = dev?;
     let max = max?;
     (max > dev).then_some((dev, max))
@@ -474,10 +483,13 @@ fn servable_entries(
 ///
 /// ## `context_length` 的口径（**一个模型一条记录**）
 ///
-/// 优先用官方目录的逐模型数字（[`max_mode_window`]）：
-/// - 支持 Max Mode（`max > dev`）⇒ 声明 `max`（请求时会注入 `is_max_mode`）；
-/// - 否则声明 `dev`（`__dev` 通道实际窗口）；
-/// - 目录缺失 ⇒ 客户端清单给的窗口 / 兜底常量，**不猜**。
+/// 只认官方目录的**收口**值（[`crate::trae::catalog::context_for`]）：
+/// - 目录明确有放宽证据（`widened=true`）且 `max > dev` ⇒ 声明 `max`；
+/// - 否则声明 `dev`（`__dev` 通道实际窗口）；目录缺失 ⇒ 客户端清单的 **dev** / 兜底常量，**不猜**。
+///
+/// ★ P1-1：条目里的第三元（客户端清单的 `context_window_max`，上游原始 max，可到 1M）
+/// **一律不用于声明**——否则客户端会按 1M 算压缩阈值，`__dev` 通道在 dev 处就越界。
+/// 原始 max 只用于请求侧 `is_max_mode`（见 [`max_mode_window`]）。
 ///
 /// `max_mode` 字段供客户端做角标，不影响解析。
 ///
@@ -493,21 +505,22 @@ fn models_response_from(
     // 图片能力按**变体所属作用域**取（同区域两条程序位共用一份偏好，与禁用同一口径）。
     let scope = variant.map(|variant| scope_of_trae_region(variant.region()));
     let mut data: Vec<Value> = Vec::with_capacity(entries.len());
-    for (name, default_window, max_window) in entries {
+    for (name, default_window, _max_window) in entries {
         if !allowed(name) {
             continue;
         }
-        // 两档原值：目录优先，客户端清单兜底；`max` 只在确实大于 `dev` 时才算「有上限档」。
+        // 两档原值：默认档（dev）目录优先、客户端清单兜底；**上限档只认目录收口值**。
+        //
+        // ★ P1-1：客户端清单里的 `context_window_max` 是上游**原始** max（可到 1M），
+        //   绝不能在 `/v1/models` 抬成可见上限 —— 客户端按 1M 算压缩阈值、`__dev`
+        //   通道在 dev 处就越界，上游直接 400。原始 max 只用于请求侧 `is_max_mode`
+        //   （见 [`max_mode_window`]）。目录未同步 / `widened=false` ⇒ 不声明上限档。
         let catalog = variant.and_then(|variant| crate::trae::catalog::context_for(variant, name));
         let dev = catalog
             .and_then(|(dev, _)| dev)
             .or(default_window)
-            .or(max_window)
             .unwrap_or(DEFAULT_CONTEXT_LENGTH);
-        let max = catalog
-            .and_then(|(_, max)| max)
-            .filter(|max| *max > dev)
-            .or(max_window.filter(|max| *max > dev));
+        let max = catalog.and_then(|(_, max)| max).filter(|max| *max > dev);
         // 开关开着才声明 max 并标 max_mode；关掉就按 dev（实际通道窗口）声明。
         let context_length = if max_mode { max.unwrap_or(dev) } else { dev };
         let max_mode_flag = max_mode && max.is_some();
@@ -2972,6 +2985,145 @@ mod tests {
         // 目录里没有的模型：不注入。
         let body = prepare(br#"{"model":"kimi-k2.6","messages":[{"role":"user","content":"hi"}]}"#);
         assert!(body.get("is_max_mode").is_none());
+    }
+
+    /// ★★ P1-1 回归：**生产 `catalog::parse` 路径**构造「raw `max>dev` 但 `widened=false`」
+    /// 组合（`install_for_test` 会按 `max>dev` 自动置 `widened=true`，构造不出该组合）。
+    ///
+    /// 钉住两条口径解耦：
+    /// 1. **请求侧**用 raw：总开关开、`max_mode_wire` 关时，deepseek 请求体仍注入
+    ///    `is_max_mode=true`，但模型名保持 `__dev`、不注入 `user_message_context`；
+    /// 2. **`/v1/models` 侧**保持保守：gated `context_for` 在 `widened=false` 时只给 `dev`，
+    ///    `context_length == dev`、`max_mode == false`、`context_length_max` 不得抬成 1M；
+    /// 3. `max_mode_wire` 打开时才切 `__max`，`prompt_max_tokens = raw max − 回复预算`。
+    #[test]
+    fn production_parse_widened_false_drives_request_raw_but_models_stays_gated() {
+        // 上游目录 JSON：deepseek 条目 dev < max；生产 parse 恒置 widened=false。
+        const FIXTURE: &str = r#"{
+          "function_configs": [{
+            "function": "chat_v3",
+            "config_info_list": [{
+              "config_name": "deepseek-v4.1-flash",
+              "context_window_tokens": { "dev": 120000, "max": 1000000 }
+            }]
+          }]
+        }"#;
+        let catalog = catalog::parse(FIXTURE).expect("生产 parse 必须可解析");
+        assert_eq!(catalog.entries.len(), 1);
+        assert!(
+            !catalog.entries[0].widened,
+            "生产 parse 不得自行置 widened（无真机 WIDENED 证据）"
+        );
+        catalog::install_parsed_for_test(TraeVariant::TraeMerged, &catalog);
+
+        let raw_request =
+            br#"{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}]}"#;
+
+        // ① 请求侧：总开关开、wire 关 ⇒ 注入 is_max_mode，但不切 __max / 不注入上下文。
+        let wire_off = prepare_with_options(
+            raw_request,
+            PrepareOptions {
+                max_mode: true,
+                budget_inject: false,
+                max_mode_wire: false,
+            },
+            None,
+        );
+        assert_eq!(wire_off["is_max_mode"], true, "raw max>dev 即应注入");
+        assert_eq!(wire_off["model_name"], "deepseek-v4.1-flash__dev");
+        assert!(
+            wire_off.get("user_message_context").is_none(),
+            "wire 关闭时不得注入 user_message_context"
+        );
+        assert_eq!(
+            wire_off["prompt_max_tokens"], 168_000,
+            "预算注入关 ⇒ 历史兜底值"
+        );
+
+        // ② /v1/models：gated 口径只声明 dev，绝不把 raw 1M 漏给客户端。
+        let models = models_response_from(
+            vec![("deepseek-v4.1-flash", Some(120_000), None)],
+            None,
+            Some(TraeVariant::TraeMerged),
+            true,
+        );
+        let row = models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "deepseek-v4.1-flash")
+            .expect("该模型应在清单中");
+        assert_eq!(
+            row["context_length"], 120_000,
+            "widened=false 时 /v1/models 只声明 dev（安全档 900k 不压缩 120k）"
+        );
+        assert_eq!(row["max_mode"], false, "gated 口径下不得标 max_mode");
+        assert!(
+            row["context_length_max"].is_null(),
+            "context_length_max 必须缺省/null，不得抬成 raw max=1M：{}",
+            row["context_length_max"]
+        );
+        assert_ne!(row["context_length"], 1_000_000);
+
+        // ③ wire 开：__max 后缀 + raw max − 回复预算（入站 max_tokens=64000）。
+        let wire_on = prepare_with_options(
+            br#"{"model":"deepseek-v4.1-flash","max_tokens":64000,"messages":[]}"#,
+            PrepareOptions {
+                max_mode: true,
+                budget_inject: false,
+                max_mode_wire: true,
+            },
+            None,
+        );
+        assert_eq!(wire_on["model_name"], "deepseek-v4.1-flash__max");
+        assert_eq!(wire_on["is_max_mode"], true);
+        assert_eq!(
+            wire_on["user_message_context"]["model_info"]["prompt_max_tokens"],
+            1_000_000 - 64_000,
+            "wire 打开时用 raw max 算 prompt_max_tokens"
+        );
+
+        // ④ 目录缺失的模型仍不猜：请求侧不注入，清单侧回落到条目窗口。
+        let unknown = prepare_with_options(
+            br#"{"model":"kimi-k2.6","messages":[]}"#,
+            PrepareOptions {
+                max_mode: true,
+                budget_inject: false,
+                max_mode_wire: false,
+            },
+            None,
+        );
+        assert!(unknown.get("is_max_mode").is_none());
+        let fallback = models_response_from(
+            vec![("kimi-k2.6", Some(200_000), None)],
+            None,
+            Some(TraeVariant::TraeMerged),
+            true,
+        );
+        let fallback_row = &fallback["data"][0];
+        assert_eq!(fallback_row["context_length"], 200_000);
+        assert_eq!(fallback_row["max_mode"], false);
+
+        // ⑤ ★ P1-1 生产清单路径：客户端清单条目自带上游 `context_window_max = 1M`
+        //    （`servable_entries` 会把第三元原样递进来）时，`/v1/models` 仍只声明 dev ——
+        //    目录里没有该模型（无放宽证据）⇒ 上限档必须缺省，绝不把 1M 抬成可见窗口。
+        let with_client_max = models_response_from(
+            vec![("kimi-k2.6", Some(200_000), Some(1_000_000))],
+            None,
+            Some(TraeVariant::TraeMerged),
+            true,
+        );
+        let client_max_row = &with_client_max["data"][0];
+        assert_eq!(
+            client_max_row["context_length"], 200_000,
+            "客户端清单的 raw max 不得抬成 context_length"
+        );
+        assert_eq!(client_max_row["max_mode"], false);
+        assert!(
+            client_max_row["context_length_max"].is_null(),
+            "客户端清单的 raw max 不得抬成 context_length_max：{}",
+            client_max_row["context_length_max"]
+        );
     }
 
     // -----------------------------------------------------------------------

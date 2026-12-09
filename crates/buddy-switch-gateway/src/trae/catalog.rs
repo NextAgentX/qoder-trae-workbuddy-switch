@@ -245,6 +245,29 @@ pub fn context_for(variant: TraeVariant, model: &str) -> Option<(Option<i64>, Op
     Some((window.dev, effective_max))
 }
 
+/// 某个模型的**原始** `(dev, max)`（**不收口**，完全不看 `widened`）。
+///
+/// ## ★ P1-1：raw 与 gated 的边界（务必先读）
+///
+/// 这是目录数据层**唯一**允许突破保守口径的访问器：它直接返回上游声明的
+/// `window.dev` / `window.max`，**不**因 `widened = false` 把 `max` 回落成 `dev`。
+///
+/// **唯一允许使用 raw 的地方是请求侧 `is_max_mode` 判定**
+/// （[`crate::trae::payload::max_mode_window`]）：上游目录明确声明 `max > dev`，
+/// 即说明该模型具备 Max Mode 通道，请求体据此注入 `is_max_mode`；灰度开关
+/// `max_mode_wire` 打开时再切 `__max` / 算 `prompt_max_tokens`。
+///
+/// **`/v1/models` 可见窗口必须继续走收口的 [`context_for`]**：生产 [`parse`] 恒置
+/// `widened = false`（本仓没有真机 WIDENED 证据），此时只向客户端声明 `dev`，
+/// 绝不能把 raw `max`（可能是 1M）漏给客户端 —— 否则客户端按 1M 压缩、实际
+/// `__dev` 通道在 dev 处就越界，上游直接 400。
+///
+/// 目录尚未同步 / 该变体主 function 下无此模型 ⇒ `None`（调用方回落默认窗口，不猜数字）。
+pub fn context_raw_for(variant: TraeVariant, model: &str) -> Option<(Option<i64>, Option<i64>)> {
+    let window = context_for_function(variant, variant.function(), model)?;
+    Some((window.dev, window.max))
+}
+
 /// 目录是否「够新」（没有文件 / 解析失败 / 过期都算旧）。
 pub fn is_fresh(variant: TraeVariant) -> bool {
     load_file(variant)
@@ -502,6 +525,19 @@ pub(crate) fn install_for_test(
     }
 }
 
+/// 测试用：把**生产 [`parse`] 产出的目录**原样装进进程内缓存（不联网、不落盘）。
+///
+/// 与 [`install_for_test`] 的区别：本辅助**不重算 `widened`**，完整保留 [`parse`]
+/// 置的 `false`，用于复现「raw `max > dev` 但无 WIDENED 证据」的生产组合
+/// （`install_for_test` 会按 `max > dev` 自动置 `widened = true`，构造不出该组合）。
+#[cfg(test)]
+pub(crate) fn install_parsed_for_test(variant: TraeVariant, catalog: &ModelCatalog) {
+    install(variant, catalog);
+    if let Ok(mut set) = loaded().lock() {
+        set.insert(key(variant));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,6 +749,37 @@ mod tests {
             context_for(variant, "glm"),
             Some((Some(116_000), Some(1_000_000)))
         );
+    }
+
+    /// ★ P1-1：`context_raw_for` 不收口 —— 生产形态（`max>dev` 但 `widened=false`）
+    /// 下仍返回真实 `(dev, max)`；而 gated 的 [`context_for`] 第二档回落 `dev`。
+    /// 两者的边界正是「请求侧判定用 raw、`/v1/models` 可见窗口用 gated」。
+    #[test]
+    fn context_raw_for_returns_real_max_even_without_widened_evidence() {
+        let _guard = test_memory_lock();
+        let variant = TraeVariant::Trae; // 主 function = chat_v3
+
+        // 生产 parse 形态：max>dev 但 widened=false（无真机 WIDENED 证据）。
+        install_function_entries(
+            variant,
+            "chat_v3",
+            vec![("deepseek", Some(120_000), Some(1_000_000), false)],
+        );
+
+        // raw：真实两档都透出，不看 widened。
+        assert_eq!(
+            context_raw_for(variant, "deepseek"),
+            Some((Some(120_000), Some(1_000_000)))
+        );
+        // gated：第二档保守回落 dev（/v1/models 不得把 1M 漏给客户端）。
+        assert_eq!(
+            context_for(variant, "deepseek"),
+            Some((Some(120_000), Some(120_000)))
+        );
+
+        // 目录缺失 ⇒ 两者都 None，不猜数字。
+        assert_eq!(context_raw_for(variant, "missing-model"), None);
+        assert_eq!(context_for(variant, "missing-model"), None);
     }
 
     /// ★ issue #154 C05：旧两参 `context_for` 只查变体主 function，不跨 function 借窗口。

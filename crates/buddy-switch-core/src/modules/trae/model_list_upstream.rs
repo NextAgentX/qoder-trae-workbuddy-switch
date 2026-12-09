@@ -375,27 +375,25 @@ pub fn read_cache(variant: TraeVariant) -> Option<(i64, Value)> {
     Some((cache.fetched_at_ms, cache.response))
 }
 
-/// 新鲜的解析结果；没有缓存或已过期 ⇒ `None`。
-pub fn fresh_models(variant: TraeVariant, now_ms: i64) -> Option<Vec<ClientModel>> {
+/// 新鲜的 **function 分组**解析结果；没有缓存 / 已过期 / 解析为空 ⇒ `None`。
+///
+/// ★ P2-3：直连出口必须保留上游真实分组（[`parse_detail_groups`]），不能再拍平成
+/// `Vec<ClientModel>` 后由 `ClientModelList::from_upstream` 硬塞一个 `chat_v3` 组 ——
+/// 那会让 TraeWork 变体找不到 `solo_work_lite` 组，并把 14 个 function 的模型混进同一组。
+pub fn fresh_groups(variant: TraeVariant, now_ms: i64) -> Option<Vec<ClientModelGroup>> {
     let (fetched_at, response) = read_cache(variant)?;
     if now_ms.saturating_sub(fetched_at) > cache_ttl_ms() {
         return None;
     }
-    let models = parse_detail_params(&response);
-    if models.is_empty() {
-        return None;
-    }
-    Some(models)
+    let groups = parse_detail_groups(&response);
+    (!groups.is_empty()).then_some(groups)
 }
 
-/// 过期的解析结果（客户端也读不到时的兜底），`None` = 从没抓过。
-pub fn stale_models(variant: TraeVariant) -> Option<(i64, Vec<ClientModel>)> {
+/// 过期的 **function 分组**解析结果（客户端也读不到时的兜底），`None` = 从没抓过。
+pub fn stale_groups(variant: TraeVariant) -> Option<(i64, Vec<ClientModelGroup>)> {
     let (fetched_at, response) = read_cache(variant)?;
-    let models = parse_detail_params(&response);
-    if models.is_empty() {
-        return None;
-    }
-    Some((fetched_at, models))
+    let groups = parse_detail_groups(&response);
+    (!groups.is_empty()).then_some((fetched_at, groups))
 }
 
 /* ══════════════════════ 解析（纯函数）══════════════════════ */

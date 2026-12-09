@@ -289,12 +289,14 @@ impl ClientModelList {
 
     /// 直连上游的来源出口（issue #173）：`source = upstream`。
     ///
-    /// **分组名固定 `chat_v3`**：直连路径只请求了这一个 function（实测它已含界面需要的
-    /// 全部可见模型），而上游响应里没有「本地客户端那套程序位分组」。编一个看起来像
-    /// `solo_work_lite` 的分组名就是造假 —— 界面按原样显示这个上游 function 名。
+    /// ★ P2-3：**保留上游真实 function 分组**（由
+    /// [`super::model_list_upstream::parse_detail_groups`] 解析），不再把全部 function
+    /// 拍平后硬塞一个 `chat_v3` 组。本变体主程序位分组按 [`TraeVariant::function`]
+    /// 归一命名（TraeWork→`solo_work_lite`、TraeMerged→`chat_v3`），其余 function
+    /// 原样保留；分组之间不合并，避免跨 function 泄漏（网关只取主 function 那一组）。
     fn from_upstream(
         variant: TraeVariant,
-        models: Vec<ClientModel>,
+        groups: Vec<ClientModelGroup>,
         read_at: i64,
         note: String,
     ) -> Self {
@@ -305,13 +307,33 @@ impl ClientModelList {
             read_at,
             data_dir: None,
             uid: None,
-            groups: vec![ClientModelGroup {
-                function: "chat_v3".to_string(),
-                models,
-            }],
+            groups: normalize_upstream_groups(variant, groups),
             note: Some(note),
         }
     }
+}
+
+/// 直连上游分组按变体归一：本变体主程序位分组统一用 [`TraeVariant::function`] 命名，
+/// 其余 function 原样保留（不改名、不合并、不跨组泄漏）。
+///
+/// 上游批量接口回显请求的 function 名，正常情况下主组名已与权威常量一致；这里只对
+/// 大小写漂移做归一（`eq_ignore_ascii_case` 命中即改写为权威字面量）。**绝不凭空造组**：
+/// 主组缺失时保持缺失，由网关出口 fail-closed 回落静态兜底，而不是像旧实现那样编一个
+/// `chat_v3` 组、把其它 function 的模型全装进去（那正是 P2-3 的跨组泄漏）。
+fn normalize_upstream_groups(
+    variant: TraeVariant,
+    groups: Vec<ClientModelGroup>,
+) -> Vec<ClientModelGroup> {
+    let primary = variant.function();
+    groups
+        .into_iter()
+        .map(|mut group| {
+            if group.function.eq_ignore_ascii_case(primary) {
+                group.function = primary.to_string();
+            }
+            group
+        })
+        .collect()
 }
 
 /// 按套餐标识过滤模型（★ issue #154 B01，**只写函数 + 单测，不接线到任何调用点**）。
@@ -426,7 +448,7 @@ fn state_db_candidates(root: &Path) -> [PathBuf; 2] {
 ///    文案里必须写明「抓取于何时」，否则用户会以为是当天的。
 pub fn read_client_model_list(variant: TraeVariant) -> ClientModelList {
     let now = now_ms();
-    if let Some(models) = super::model_list_upstream::fresh_models(variant, now) {
+    if let Some(groups) = super::model_list_upstream::fresh_groups(variant, now) {
         let mut note = super::model_list_upstream::billing_warning(variant)
             .map(|warning| format!("能力清单来自直连上游；{warning}"))
             .unwrap_or_else(|| "清单来自直连上游（不是客户端缓存）".to_string());
@@ -434,7 +456,7 @@ pub fn read_client_model_list(variant: TraeVariant) -> ClientModelList {
         if let Some(fetch_note) = super::model_list_upstream::fetch_warning(variant) {
             note = format!("{note}；{fetch_note}");
         }
-        return ClientModelList::from_upstream(variant, models, now, note);
+        return ClientModelList::from_upstream(variant, groups, now, note);
     }
     let dirs = candidate_dirs(variant);
     if dirs.is_empty() {
@@ -502,7 +524,7 @@ pub fn read_client_model_list(variant: TraeVariant) -> ClientModelList {
 
 /// 过期的直连缓存 → 清单（带「抓取于 N 小时前」的说明）；没有缓存 ⇒ `None`。
 fn stale_upstream_models(variant: TraeVariant, now: i64) -> Option<ClientModelList> {
-    let (fetched_at, models) = super::model_list_upstream::stale_models(variant)?;
+    let (fetched_at, groups) = super::model_list_upstream::stale_groups(variant)?;
     let hours = now.saturating_sub(fetched_at) / 3_600_000;
     let age = if hours <= 0 {
         "不到 1 小时前".to_string()
@@ -514,7 +536,7 @@ fn stale_upstream_models(variant: TraeVariant, now: i64) -> Option<ClientModelLi
     if let Some(fetch_note) = super::model_list_upstream::fetch_warning(variant) {
         note = format!("{note}；{fetch_note}");
     }
-    Some(ClientModelList::from_upstream(variant, models, now, note))
+    Some(ClientModelList::from_upstream(variant, groups, now, note))
 }
 
 /// 从**指定** userData 目录读清单。
@@ -1811,5 +1833,149 @@ mod tests {
         let empty = serde_json::json!({});
         assert!(enterprise_custom_hyper_params(&empty).is_none());
         assert!(model_detail_list(&empty).is_empty());
+    }
+
+    /// 三个 function 视图的上游夹具：同名/异名模型分属不同组，用于钉死「跨组不泄漏」。
+    fn upstream_multi_function_fixture() -> Value {
+        serde_json::json!({
+            "function_configs": [
+                {"function": "chat_v3", "config_info_list": [
+                    {"config_name": "chat-model", "context_window_tokens": {"dev": 116000}}
+                ]},
+                {"function": "solo_work_lite", "config_info_list": [
+                    {"config_name": "work-model", "context_window_tokens": {"dev": 168000}}
+                ]},
+                {"function": "builder", "config_info_list": [
+                    {"config_name": "builder-model", "context_window_tokens": {"dev": 128000}}
+                ]}
+            ]
+        })
+    }
+
+    fn group_model_names(list: &ClientModelList, function: &str) -> Vec<String> {
+        list.groups
+            .iter()
+            .find(|group| group.function == function)
+            .unwrap_or_else(|| panic!("缺少分组 {function}"))
+            .models
+            .iter()
+            .map(|model| model.name.clone())
+            .collect()
+    }
+
+    /// ★ P2-3：直连出口必须保留上游真实 function 分组，且各组模型互不串组
+    /// （旧实现把全部 function 拍平塞进一个硬编码 `chat_v3` 组，TraeWork 找不到
+    /// `solo_work_lite`，chat_v3 组里还混进 work/builder 模型）。
+    #[test]
+    fn from_upstream_preserves_groups_and_never_leaks_across_functions() {
+        let raw = upstream_multi_function_fixture();
+        let groups = super::super::model_list_upstream::parse_detail_groups(&raw);
+        assert_eq!(groups.len(), 3, "夹具应解析出 3 个 function 组");
+
+        // TraeWork：主程序位 = solo_work_lite。
+        let work = ClientModelList::from_upstream(
+            TraeVariant::TraeWork,
+            groups.clone(),
+            0,
+            "test".to_string(),
+        );
+        assert_eq!(
+            work.source,
+            super::super::model_list_upstream::SOURCE_UPSTREAM
+        );
+        assert_eq!(
+            work.groups
+                .iter()
+                .map(|g| g.function.as_str())
+                .collect::<Vec<_>>(),
+            vec!["chat_v3", "solo_work_lite", "builder"],
+            "分组顺序与上游一致，其余 function 原样保留"
+        );
+        assert_eq!(
+            group_model_names(&work, "solo_work_lite"),
+            vec!["work-model"]
+        );
+        assert_eq!(group_model_names(&work, "chat_v3"), vec!["chat-model"]);
+        assert_eq!(group_model_names(&work, "builder"), vec!["builder-model"]);
+        // 跨组不泄漏：solo_work_lite 组不得混入 chat_v3/builder 的模型，反之亦然。
+        assert!(
+            !group_model_names(&work, "solo_work_lite").contains(&"chat-model".to_string()),
+            "solo_work_lite 组不得泄漏 chat_v3 模型"
+        );
+        assert!(
+            !group_model_names(&work, "chat_v3").contains(&"work-model".to_string()),
+            "chat_v3 组不得泄漏 solo_work_lite 模型"
+        );
+        assert!(
+            work.groups
+                .iter()
+                .any(|g| g.function == "solo_work_lite" && g.models.len() == 1),
+            "TraeWork 必须有独立的 solo_work_lite 组，而不是只有一个 chat_v3 组"
+        );
+
+        // TraeMerged：主程序位 = chat_v3；solo_work_lite 等其它组仍原样保留。
+        let merged =
+            ClientModelList::from_upstream(TraeVariant::TraeMerged, groups, 0, "test".to_string());
+        assert_eq!(group_model_names(&merged, "chat_v3"), vec!["chat-model"]);
+        assert_eq!(
+            group_model_names(&merged, "solo_work_lite"),
+            vec!["work-model"]
+        );
+        assert_eq!(group_model_names(&merged, "builder"), vec!["builder-model"]);
+        assert!(
+            merged.groups.iter().any(|g| g.function == "solo_work_lite"),
+            "非主 function 组（solo_work_lite）必须原样保留，不得被改名/吞并"
+        );
+    }
+
+    /// ★ P2-3：变体主程序位分组按 [`TraeVariant::function`] 归一到权威字面量
+    /// （TraeWork→solo_work_lite、TraeMerged→chat_v3），大小写漂移也能纠正；
+    /// 非主组不被改名。
+    #[test]
+    fn from_upstream_maps_variant_primary_group_to_canonical_function() {
+        let work_raw = serde_json::json!({
+            "function_configs": [
+                {"function": "SOLO_WORK_LITE", "config_info_list": [
+                    {"config_name": "work-model"}
+                ]},
+                {"function": "builder", "config_info_list": [
+                    {"config_name": "builder-model"}
+                ]}
+            ]
+        });
+        let work_groups = super::super::model_list_upstream::parse_detail_groups(&work_raw);
+        let work = ClientModelList::from_upstream(
+            TraeVariant::TraeWork,
+            work_groups,
+            0,
+            "test".to_string(),
+        );
+        assert!(
+            work.groups.iter().any(|g| g.function == "solo_work_lite"),
+            "TraeWork 主组必须归一为 solo_work_lite"
+        );
+        assert!(
+            work.groups.iter().any(|g| g.function == "builder"),
+            "非主组 builder 原样保留（不做大小写归一）"
+        );
+
+        let merged_raw = serde_json::json!({
+            "function_configs": [
+                {"function": "CHAT_V3", "config_info_list": [
+                    {"config_name": "chat-model"}
+                ]}
+            ]
+        });
+        let merged_groups = super::super::model_list_upstream::parse_detail_groups(&merged_raw);
+        let merged = ClientModelList::from_upstream(
+            TraeVariant::TraeMerged,
+            merged_groups,
+            0,
+            "test".to_string(),
+        );
+        assert!(
+            merged.groups.iter().any(|g| g.function == "chat_v3"),
+            "TraeMerged 主组必须归一为 chat_v3"
+        );
     }
 }
