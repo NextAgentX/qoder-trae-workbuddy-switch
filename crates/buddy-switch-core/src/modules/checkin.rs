@@ -16,7 +16,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::modules::account::{
-    account_display_name, build_auth_headers, envelope_token_error, load_accounts_for,
+    account_display_name, automation_paused, build_auth_headers, envelope_token_error,
+    load_accounts_for,
 };
 use crate::modules::config::{
     add_checkin_log, http_request, load_checkin_config, load_checkin_logs, now_ms, RunFlagGuard,
@@ -405,6 +406,16 @@ pub async fn run_checkin_cycle_for(region: Region, _mode: CheckinCycleMode) -> V
     }
     let mut summary = json!({"status": "ok", "accounts": []});
     for acc in accounts {
+        // issue #259：账号被用户暂停自动任务时，**只有定时轮次**跳过它；
+        // 手动签到（`run_checkin_all_for`）仍照常执行 —— 用户主动点的按钮不该被开关拦住。
+        if automation_paused(&acc) {
+            summary["accounts"].as_array_mut().unwrap().push(json!({
+                "email": account_display_name(&acc),
+                "result": "paused",
+                "error": Value::Null,
+            }));
+            continue;
+        }
         let result = checkin_account_for(region, &acc).await;
         summary["accounts"].as_array_mut().unwrap().push(json!({
             "email": account_display_name(&acc),

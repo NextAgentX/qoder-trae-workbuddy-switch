@@ -15,6 +15,7 @@ use crate::modules::account::{
 use crate::modules::config::{
     http_request, load_checkin_config, norm_ts, now_ms, RunFlagGuard, WORKBUDDY_API_PREFIX,
 };
+use crate::modules::credential_health;
 use crate::modules::region::{region_spec, Region};
 
 // 保活运行标志按 region 独立：CN / Global 都会真正执行保活，若共用一个全局标志，
@@ -282,12 +283,14 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
         return account;
     }
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
-    // 供「凭据被拒」日志使用：`uid` 借用了 `account`，而下面要可变借用它。
+    // 供「凭据被拒」日志与凭据健康台账使用：`uid` 借用了 `account`，而下面要可变借用它。
     let uid_owned = if uid.is_empty() {
         "<no-uid>".to_string()
     } else {
         uid.to_string()
     };
+    // 刷新前这枚 refresh-token 的指纹：吊销时用它区分「复用旧令牌」与「外部作废」。
+    let rt_fp_before = token_fingerprint(&rt);
     let _risk_permit = match crate::modules::risk_control::admit_platform_request(
         "workbuddy",
         region.as_str(),
@@ -352,10 +355,34 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
                 "[refresh] 凭据被拒 region={} account={} code={code} rt_fp={} at_fp={} msg={}",
                 region.as_str(),
                 uid_owned,
-                token_fingerprint(&rt),
+                rt_fp_before,
                 token_fingerprint(previous_access_token.as_deref().unwrap_or("")),
                 message.chars().take(120).collect::<String>(),
             );
+            // ★ issue #259：把「刷新成功 → 被吊销」的时间线落到凭据台账。
+            //   台账只记账、不参与可用性判定；写入失败由模块自己吞掉并记运行日志。
+            if uid_owned != "<no-uid>" {
+                if let Some(insight) = credential_health::record_revocation(
+                    "workbuddy",
+                    region.as_str(),
+                    &uid_owned,
+                    Some(code),
+                    Some(&rt_fp_before),
+                    "refresh",
+                    message,
+                ) {
+                    if insight.within_hours(24) {
+                        let minutes = insight.ms_since_refresh.unwrap_or(0) / 60_000;
+                        crate::modules::runtime_log::warn(
+                            "credential",
+                            format!(
+                                "账号 {} 在刷新后 {} 分钟被上游吊销（判定：{}，code={code}）",
+                                uid_owned, minutes, insight.verdict
+                            ),
+                        );
+                    }
+                }
+            }
         }
         // 失败详情只挂返回值：落盘副本先摘掉临时字段；仍要 upsert，否则
         // `try_unlock` 解出的明文白解了（见函数头注释）。暂时性分支不动标记语义。
@@ -427,6 +454,34 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
     map.remove("needs_relogin_reason");
     // 成功时顺手清掉返回值上的临时字段，防止调用方复用返回值落盘时残留。
     map.remove("refresh_transient_error");
+    // ★ issue #259：刷新成功是「账号凭据已恢复」的最强证据 ——
+    //   1) 落一条 refreshOk 到凭据台账，供「刷新后多久被吊销」聚合；
+    //   2) 清掉该账号可能存在的持久化暂停，否则重登后仍会被旧暂停
+    //      挡在网关选号之外（表现是「重登了还说没有可用账号」）。
+    if uid_owned != "<no-uid>" {
+        let rt_fp_after = account
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .map(token_fingerprint)
+            .unwrap_or_default();
+        credential_health::record_refresh_success(
+            "workbuddy",
+            region.as_str(),
+            &uid_owned,
+            Some(&rt_fp_before),
+            Some(&rt_fp_after),
+        );
+        if let Err(error) = crate::modules::risk_control::recover_platform_account(
+            "workbuddy",
+            region.as_str(),
+            &uid_owned,
+        ) {
+            crate::modules::runtime_log::warn(
+                "credential",
+                format!("刷新成功后解除账号暂停失败（{uid_owned}）：{error}"),
+            );
+        }
+    }
     let on_disk = account.clone();
     persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
     // Windows 不执行 apiKeyHelper；当前 CLI 账号刷新后同步 settings env。
@@ -492,6 +547,17 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
     let total = accounts.len();
     let mut results: Vec<Value> = Vec::new();
     for mut acc in accounts {
+        // issue #259：账号级「暂停自动任务」只拦后台轮次，不拦手动刷新。
+        // ⚠️ 暂停期间不会保活，refresh-token 可能因闲置被上游作废 ——
+        // 界面文案必须如实说明，不能让用户以为「暂停后随时回来都还能用」。
+        if crate::modules::account::automation_paused(&acc) {
+            results.push(json!({
+                "email": crate::modules::account::account_display_name(&acc),
+                "status": "paused",
+                "error": Value::Null,
+            }));
+            continue;
+        }
         let exp = acc.get("expiresAt").and_then(|v| v.as_i64());
         let stale = keep_days <= 0
             || match exp {

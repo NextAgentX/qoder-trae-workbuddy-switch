@@ -440,6 +440,32 @@ export const zh = {
   //    此前这里写「WorkBuddy 分区的运行日志在网关页可见」—— 网关页显示的是
   //    **本工具的请求日志**，与客户端的运行日志不是一回事，照着找会白费功夫。
 
+  // ---- 设置页「日志」分区 · 凭据健康卡片（credential-health-card.tsx，issue #259）----
+  // 只覆盖 WorkBuddy；台账是本地旁路记录，不是审计库 —— 文案必须把这层边界说清。
+  "settings.credentialHealth.groupTitle": "凭据健康",
+  "settings.credentialHealth.intro":
+    "近 {days} 天每次刷新成功与被吊销的时间线（仅 WorkBuddy）。用来区分「刚换来的令牌被外部作废」与「我们复用了旧令牌」；只读本机台账，不触发任何上游请求。",
+  "settings.credentialHealth.rangeDays": "近 {days} 天",
+  "settings.credentialHealth.refresh": "刷新",
+  "settings.credentialHealth.loading": "正在读取凭据台账…",
+  "settings.credentialHealth.loadFail": "读取凭据台账失败",
+  "settings.credentialHealth.empty": "近 {days} 天没有刷新或吊销记录。",
+  "settings.credentialHealth.totals":
+    "账号 {accounts} · 刷新 {refreshes} · 吊销 {revocations} · 刷新后 24h 内 {within24h}",
+  "settings.credentialHealth.suspiciousHint":
+    "有 {count} 个账号出现「刚刷新就被吊销」—— 优先怀疑上游风控或多设备竞争，而不是本机令牌复用。",
+  "settings.credentialHealth.colAccount": "账号",
+  "settings.credentialHealth.colRefreshes": "刷新",
+  "settings.credentialHealth.colRevocations": "吊销",
+  "settings.credentialHealth.colWithin24h": "24h 内",
+  "settings.credentialHealth.colVerdict": "归因",
+  "settings.credentialHealth.colLast": "最近",
+  "settings.credentialHealth.verdictExternal": "外部吊销",
+  "settings.credentialHealth.verdictReuse": "疑似复用",
+  "settings.credentialHealth.verdictUnknown": "无法归因",
+  "settings.credentialHealth.lastRefresh": "刷新：{time}",
+  "settings.credentialHealth.lastRevoke": "吊销：{time}",
+
   // ---- 设置页「日志」分区 · 运行日志卡片（runtime-log-card.tsx）----
   // ⚠️ 这份是**本工具自己**的日志（网关起不来 / 切号失败 / panic）。
   //    与「网关请求日志」（JSON、面向统计）和「客户端日志」是三件不同的事 —— 文案里必须分清。

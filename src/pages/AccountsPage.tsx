@@ -1156,6 +1156,26 @@ function RegionPanel({ region }: { region: Region }) {
   }
 
   /**
+   * 暂停 / 恢复账号的**后台自动任务**（issue #259）。
+   *
+   * 只改账号库里的一个时间戳：后台签到 / 保活 / 余额轮询跳过该账号；
+   * 手动刷新与网关路由不受影响。成功后重拉账号列表让卡片徽标立即变化。
+   */
+  async function onToggleAutomation(a: AccountMeta) {
+    const paused = a.automationPausedAt == null;
+    try {
+      await api.setAccountAutomation(a.id, paused, region, paused ? t("wbAccounts.automation.reasonUser") : undefined);
+      toast.success(
+        paused ? t("wbAccounts.automation.pausedToast") : t("wbAccounts.automation.resumedToast"),
+        { description: accountDisplayName(a) },
+      );
+      await reconcileAccounts(region);
+    } catch (e) {
+      toast.error(t("wbAccounts.automation.failToast"), { description: api.asError(e) });
+    }
+  }
+
+  /**
    * 卡片菜单 /详情抽屉的「刷新 Token」（**单账号**）。
    *
    * ★ 2026-10-16 修复：原先只刷 token + `reconcileAccounts`，卡片上的**其余数据源一个都没动**
@@ -2371,6 +2391,8 @@ function RegionPanel({ region }: { region: Region }) {
               setExportTargets([row]);
               setExportOpen(true);
             }}
+            automationPaused={row.automationPausedAt != null}
+            onToggleAutomation={() => void onToggleAutomation(row)}
             onDelete={() => onDelete(row)}
           />
         )}
@@ -2608,6 +2630,7 @@ function RegionPanel({ region }: { region: Region }) {
                                 setExportTargets([target]);
                                 setExportOpen(true);
                               }}
+                              onToggleAutomation={onToggleAutomation}
                               todayCheckedIn={checkinMap[a.id]}
                               travelStatus={travelMap[a.id]}
                               todayTokens={a.uid ? tokenTodayMap.get(a.uid) : undefined}

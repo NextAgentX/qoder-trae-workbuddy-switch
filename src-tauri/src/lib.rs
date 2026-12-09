@@ -654,6 +654,7 @@ pub fn run() {
             commands::migrate_account_data,
             commands::set_account_remark,
             commands::set_account_group,
+            commands::set_account_automation,
             commands::get_switch_config,
             commands::save_switch_config,
             commands::open_permission_settings,
@@ -745,6 +746,8 @@ pub fn run() {
             commands::runtime_logs,
             commands::clear_runtime_logs,
             commands::open_runtime_logs_dir,
+            // 凭据健康台账（issue #259）：刷新成功 / 被吊销的聚合。
+            commands::credential_health_summary,
             // 前端 invoke 计时超阈值时的诊断上报（issue #80：卡死类报障需要「哪个命令慢」）。
             commands::report_slow_call,
             commands::get_launch_at_login_enabled,

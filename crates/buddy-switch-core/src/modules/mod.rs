@@ -84,6 +84,9 @@ pub mod gateway_namespace;
 pub mod gateway_ledger;
 /// 可配置的请求速率、并发与账号风险状态（按平台和区域隔离）。
 pub mod risk_control;
+// 凭据健康台账：刷新成功 / 被吊销的指纹与时间线 —— 回答「刷新后多久被吊销、
+// 是复用旧令牌还是外部作废」（issue #259）。只记账，不做治理动作。
+pub mod credential_health;
 pub mod rotate;
 // 本工具**自身**的运行日志（排查问题用）：按日纯文本 + 有界滚动 + 出站脱敏。
 // ⚠️ 与「网关请求日志」（JSON、面向统计）和「Trae 客户端日志」是三件不同的事，见模块头。

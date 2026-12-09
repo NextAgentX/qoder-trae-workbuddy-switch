@@ -9,10 +9,10 @@ use std::sync::Mutex;
 
 use buddy_switch_core::modules::{
     account, app_prefs, auth_file, backup, cache, capability, checkin, client_limits,
-    client_settings, codebuddy_cli, codebuddy_memory, config, credit_usage, credits, diagnostics,
-    export_import, external_credits, gateway_ledger, migrate, oauth, process, programs, qoder,
-    refresh, region::Region, region::RegionFilter, rotate, runtime_log, session, session_bundle,
-    skill, switch, token_daily, token_stats, trae, travel, update, vscode_session,
+    client_settings, codebuddy_cli, codebuddy_memory, config, credential_health, credit_usage,
+    credits, diagnostics, export_import, external_credits, gateway_ledger, migrate, oauth, process,
+    programs, qoder, refresh, region::Region, region::RegionFilter, rotate, runtime_log, session,
+    session_bundle, skill, switch, token_daily, token_stats, trae, travel, update, vscode_session,
 };
 use tauri::{Emitter, Manager};
 // P5 §2.5 第 (2) 条：capability **默认拒绝**。表数据只在 core（`product_spec`），本文件只查表。
@@ -1085,6 +1085,24 @@ pub fn set_account_group(
     }
     let region = parse_region(region.as_deref());
     account::set_account_group_for(region, &account_id, group.as_deref())
+}
+
+/// 暂停 / 恢复账号的**后台自动任务**（issue #259，字段级更新）。
+///
+/// 只改 `automationPausedAt` / `automationPausedReason`：自动签到、保活、余额轮询
+/// 在定时轮次里会跳过该账号；手动刷新 / 手动签到 / 网关路由不受影响。
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_account_automation(
+    account_id: String,
+    paused: bool,
+    reason: Option<String>,
+    region: Option<String>,
+) -> Result<Value, String> {
+    if account_id.trim().is_empty() {
+        return Err("缺少 accountId".to_string());
+    }
+    let region = parse_region(region.as_deref());
+    account::set_account_automation_for(region, &account_id, paused, reason.as_deref())
 }
 
 /// POST /api/oauth/start —— 发起 OAuth 扫码登录（按 region）。
@@ -2771,6 +2789,27 @@ pub async fn runtime_logs(
     tauri::async_runtime::spawn_blocking(move || runtime_log::read(&args))
         .await
         .map_err(|error| format!("读取运行日志失败: {error}"))
+}
+
+/// GET /api/credential-health —— 近 N 天「刷新成功 / 被吊销」的聚合（issue #259）。
+///
+/// `region` 缺省 / `all` = 跨区；`days` 1–90（缺省 7）。只读台账，不触发上游请求。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn credential_health_summary(
+    region: Option<String>,
+    days: Option<i64>,
+) -> Result<Value, String> {
+    let region = match region.as_deref() {
+        None | Some("") | Some("all") => None,
+        Some("global") => Some("global".to_string()),
+        Some(_) => Some("cn".to_string()),
+    };
+    let days = days.unwrap_or(7);
+    tauri::async_runtime::spawn_blocking(move || {
+        credential_health::summary("workbuddy", region.as_deref(), days)
+    })
+    .await
+    .map_err(|error| format!("读取凭据健康台账失败: {error}"))
 }
 
 /// POST /api/logs/runtime/clear —— 清空全部运行日志（**不可逆**）。

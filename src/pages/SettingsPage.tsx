@@ -39,6 +39,7 @@ import { BackupSection } from "@/components/settings/backup-section";
 import { CodebuddyCliCard } from "@/components/settings/codebuddy-cli-card";
 import { CacheSection } from "@/components/settings/cache-section";
 import { RuntimeLogCard } from "@/components/settings/runtime-log-card";
+import { CredentialHealthCard } from "@/components/settings/credential-health-card";
 // 时点表编辑器与 Trae 设置页**共用同一份实现**（校验规则属于规则，不属于版式）。
 import { TimesEditor } from "@/components/schedule-times-editor";
 import { Input } from "@/components/ui/input";
@@ -1615,8 +1616,13 @@ export default function SettingsPage() {
           {section === "logs" && (
             /* 运行日志（本工具自身）：此前这里只是个「本分区暂无运行日志」空占位，
                而宿主是 release GUI（无控制台）⇒ 用户拿不到任何可粘贴的诊断输出。
-               现在直接读写 `~/.buddy-switch/logs/runtime-*.log`。 */
-            <RuntimeLogCard />
+               现在直接读写 `~/.buddy-switch/logs/runtime-*.log`。
+               issue #259：先给「凭据健康」聚合（近 7/30 天刷新→吊销时间线），
+               再给原始运行日志 —— 用户先看结论，需要细节再往下翻。 */
+            <>
+              <CredentialHealthCard region={region} />
+              <RuntimeLogCard />
+            </>
           )}
 
           {section === "backup" && (

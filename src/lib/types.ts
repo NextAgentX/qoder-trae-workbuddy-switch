@@ -48,6 +48,14 @@ export interface AccountMeta {
    * 与 `remark` 同为**本地标注**：后端原样透传，未设置时为 `null` 或缺失。
    */
   groupName?: string | null;
+  /**
+   * 账号级「暂停自动任务」的起始时刻（epoch 毫秒）。缺失 / `null` = 未暂停。
+   *
+   * 只影响**后台**自动签到 / 保活 / 余额轮询；手动刷新、手动签到与网关路由不受影响。
+   */
+  automationPausedAt?: number | null;
+  /** 暂停原因（自由文本；恢复后后端删除该键）。 */
+  automationPausedReason?: string | null;
   /** 该账号所属版本（后端 region 化后返回；缺省视为 "cn"）。 */
   region?: Region;
 }
@@ -3046,4 +3054,50 @@ export interface RuntimeLogClearResult {
   ok: boolean;
   /** 实际删除的文件数。 */
   removed: number;
+}
+
+/**
+ * 凭据健康台账里的**单个账号**（issue #259）。
+ *
+ * `revokedWithin*` 只统计「距最近一次刷新成功不超过该窗口」的吊销 ——
+ * 这是区分「我们复用旧令牌」与「上游/别处把令牌作废」的关键时间线。
+ */
+export interface CredentialHealthAccount {
+  /** uid（后端只存 uid；界面用短标签展示）。 */
+  accountId: string;
+  /** 已脱敏的短标签（前 8 位 + …）。 */
+  accountLabel: string;
+  region: string;
+  refreshes: number;
+  revocations: number;
+  revokedWithin1h: number;
+  revokedWithin6h: number;
+  revokedWithin24h: number;
+  /** 被吊销的指纹 == 最近一次刷新**换来**的指纹。 */
+  externalRevocations: number;
+  /** 被吊销的指纹 == 最近一次刷新**用掉**的旧指纹。 */
+  reuseSuspected: number;
+  unknownVerdicts: number;
+  lastRefreshAt?: number | null;
+  lastRevokeAt?: number | null;
+  lastRevokeReason?: string | null;
+  lastEventAt: number;
+  suspectedExternal: boolean;
+}
+
+/** 近 N 天凭据健康聚合（`GET /api/credential-health`）。 */
+export interface CredentialHealthSummary {
+  ok: boolean;
+  error?: string;
+  windowDays: number;
+  generatedAt?: number;
+  accounts: CredentialHealthAccount[];
+  totals: {
+    accounts?: number;
+    refreshes?: number;
+    revocations?: number;
+    revokedWithin1h?: number;
+    revokedWithin6h?: number;
+    revokedWithin24h?: number;
+  };
 }

@@ -35,6 +35,7 @@ import type {
   CreateApiKeyResult,
   CreditExpiry,
   CreditStatistics,
+  CredentialHealthSummary,
   TokenStatistics,
   CopyResult,
   MigrateResult,
@@ -372,6 +373,7 @@ const ROUTES: Record<string, Route> = {
   delete_account: { method: "POST", path: "/api/delete" },
   set_account_remark: { method: "POST", path: "/api/account/remark" },
   set_account_group: { method: "POST", path: "/api/account/group" },
+  set_account_automation: { method: "POST", path: "/api/account/automation" },
   // 「今日 Token」按账号聚合（**只读**）：`region` / `force` 走 query ⇒ GET。
   get_account_token_today: { method: "GET", path: "/api/account/token-today" },
   // 网关**逐日**用量趋势（只读落库历史）：`region` 走 query ⇒ GET。
@@ -403,6 +405,7 @@ const ROUTES: Record<string, Route> = {
   // 运行日志（本工具自身，排查问题用）：读 / 清 / 开目录。
   runtime_logs: { method: "GET", path: "/api/logs/runtime" },
   clear_runtime_logs: { method: "POST", path: "/api/logs/runtime/clear" },
+  credential_health_summary: { method: "GET", path: "/api/credential-health" },
   open_runtime_logs_dir: { method: "POST", path: "/api/logs/open-dir" },
   // issue #80：前端 invoke 计时超阈值时的诊断上报（慢命令进运行日志）。
   report_slow_call: { method: "POST", path: "/api/logs/runtime/slow-call" },
@@ -1439,6 +1442,40 @@ export function setAccountGroup(
     group,
     region: region ?? "cn",
   }).then(normalizeAccountMeta);
+}
+
+/**
+ * 暂停 / 恢复账号的**后台自动任务**（issue #259，字段级更新）。
+ *
+ * 只影响定时轮次里的自动签到 / 保活 / 余额轮询；手动刷新、手动签到与网关路由不受影响。
+ * ⚠️ 暂停期间不会保活，refresh-token 可能因闲置被上游作废 —— 界面文案要如实说明。
+ */
+export function setAccountAutomation(
+  accountId: string,
+  paused: boolean,
+  region?: Region,
+  reason?: string,
+): Promise<AccountMeta> {
+  return call<AccountMeta>("set_account_automation", {
+    accountId,
+    paused,
+    region: region ?? "cn",
+    reason,
+  }).then(normalizeAccountMeta);
+}
+
+/**
+ * 近 N 天「刷新成功 / 被吊销」的聚合（issue #259，设置页「日志」分区）。
+ *
+ * `region` 传 `"all"` 表示跨区；只读本地台账，不触发任何上游请求。
+ */
+export function credentialHealth(
+  region?: Region | "all",
+  days = 7,
+): Promise<CredentialHealthSummary> {
+  const args: Record<string, unknown> = { days };
+  if (region) args.region = region;
+  return call<CredentialHealthSummary>("credential_health_summary", args);
 }
 
 /**

@@ -1620,6 +1620,18 @@ async fn relay_once(
                                 message.clone(),
                                 now_ms.max(0) as u64,
                             );
+                            // issue #259：网关侧看到 401/403/12153 时也落一条凭据台账。
+                            // 这里**没有** refresh-token 指纹（网关不读凭据库），
+                            // 台账会按「最近一次刷新」给出时间间隔，指纹归因留 `unknown`。
+                            buddy_switch_core::modules::credential_health::record_revocation(
+                                "workbuddy",
+                                request.region.as_str(),
+                                &uid,
+                                None,
+                                None,
+                                "gateway",
+                                &message,
+                            );
                         }
                         UpstreamEvent::SoftRate {
                             reset_at_ms,
@@ -1898,6 +1910,15 @@ pub async fn note_envelope_failure(
                 uid,
                 describe_event(event),
                 now_ms.max(0) as u64,
+            );
+            buddy_switch_core::modules::credential_health::record_revocation(
+                "workbuddy",
+                region.as_str(),
+                uid,
+                None,
+                None,
+                "gateway",
+                &describe_event(event),
             );
         }
         UpstreamEvent::SoftRate {

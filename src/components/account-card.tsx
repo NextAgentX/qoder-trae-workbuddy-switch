@@ -1,4 +1,4 @@
-import { Ban, Check, CircleCheck, Coins, Loader2, PlaneTakeoff, QrCode, RefreshCw } from "lucide-react";
+import { Ban, Check, CircleCheck, Coins, Loader2, Pause, PlaneTakeoff, QrCode, RefreshCw } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 // P0 · 程序位表（含「计划新增 / 尚未支持」态）—— 展示侧镜像，与后端 `programs.rs` 逐字对齐。
@@ -380,6 +380,8 @@ interface Props {
   doneKinds?: readonly AccountRefreshKind[];
   /** 「导出账号」（原型同位项）。页面侧弹导出对话框。 */
   onExport?: (a: AccountMeta) => void;
+  /** 暂停 / 恢复该账号的后台自动任务（issue #259，页面侧弹确认与调用）。 */
+  onToggleAutomation?: (a: AccountMeta) => void;
   /** 本平台真的能刷的项（缺省四项）；见 `RefreshMenuGroup` 的注释。 */
   refreshKinds?: readonly AccountRefreshKind[];
   onSwitch?: (a: AccountMeta) => void;
@@ -506,7 +508,7 @@ function ProductCurrentState({
   );
 }
 
-export function AccountCard({ account, onDelete, onCheckin, onRefresh, onRefreshPart, refreshingKinds, doneKinds, refreshKinds, onExport, onSwitch, todayCheckedIn, travelStatus, credit, creditLoading, creditPriority, workbuddyActive, codebuddyCliConfigured, codebuddyCliGatewayMode, codebuddyCliActive, codebuddyCliBusy, onSwitchCodebuddyCli, codebuddyCliLoading, codebuddyCnIdeAvailable, codebuddyCnIdeActive, codebuddyCnIdeBusy, codebuddyCnIdeLoading, onSwitchCodebuddyCnIde, vscodePluginAvailable, vscodePluginActive, vscodePluginBusy, vscodePluginLoading, onSwitchVscodePlugin, jetbrainsPluginAvailable, jetbrainsPluginActive, jetbrainsPluginBusy, jetbrainsPluginLoading, onSwitchJetbrainsPlugin, onGuidePlugin, onAddPlaintextAccount, onImportLocal, onGuideToSetting, selected = false, onToggleSelect, onOpenDetail, todayTokens, todayTokensTruncated = false, featuresDisabled = true }: Props) {
+export function AccountCard({ account, onDelete, onCheckin, onRefresh, onRefreshPart, refreshingKinds, doneKinds, refreshKinds, onExport, onToggleAutomation, onSwitch, todayCheckedIn, travelStatus, credit, creditLoading, creditPriority, workbuddyActive, codebuddyCliConfigured, codebuddyCliGatewayMode, codebuddyCliActive, codebuddyCliBusy, onSwitchCodebuddyCli, codebuddyCliLoading, codebuddyCnIdeAvailable, codebuddyCnIdeActive, codebuddyCnIdeBusy, codebuddyCnIdeLoading, onSwitchCodebuddyCnIde, vscodePluginAvailable, vscodePluginActive, vscodePluginBusy, vscodePluginLoading, onSwitchVscodePlugin, jetbrainsPluginAvailable, jetbrainsPluginActive, jetbrainsPluginBusy, jetbrainsPluginLoading, onSwitchJetbrainsPlugin, onGuidePlugin, onAddPlaintextAccount, onImportLocal, onGuideToSetting, selected = false, onToggleSelect, onOpenDetail, todayTokens, todayTokensTruncated = false, featuresDisabled = true }: Props) {
   const t = useT();
   /**
    * 兜底归一（第三道闸）。
@@ -780,6 +782,15 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
         </Badge>
       )}
       {statusChip}
+      {account.automationPausedAt != null && (
+        <Badge
+          variant="outline"
+          className={chipClass}
+          title={t("wbAccounts.card.automationPausedHint")}
+        >
+          <Pause /> {t("wbAccounts.card.automationPaused")}
+        </Badge>
+      )}
       {travelChip(travelStatus)}
       {expiringChip}
       {creditPriority && (
@@ -1106,6 +1117,8 @@ const workbuddyControl = workbuddyActive ? (
       needsRelogin={account.needsRelogin}
       onCheckin={onCheckin ? () => onCheckin(account) : undefined}
       onExport={onExport ? () => onExport(account) : undefined}
+      automationPaused={account.automationPausedAt != null}
+      onToggleAutomation={onToggleAutomation ? () => onToggleAutomation(account) : undefined}
       onDelete={() => onDelete(account)}
       featuresDisabled={featuresDisabled}
     />

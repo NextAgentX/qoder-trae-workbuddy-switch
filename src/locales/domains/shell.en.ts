@@ -429,6 +429,31 @@ export const en = {
   //    pointed users at the gateway page, which shows THIS tool's request log — a different thing.
 
   // ---- Settings "Logs" section · runtime log card (runtime-log-card.tsx) ----
+  // ---- Settings → Logs · credential health card (credential-health-card.tsx, issue #259) ----
+  "settings.credentialHealth.groupTitle": "Credential health",
+  "settings.credentialHealth.intro":
+    "Timeline of successful refreshes and revocations over the last {days} days (WorkBuddy only). Helps tell whether a freshly issued token was invalidated externally or an old token was reused. Reads the local ledger only; no upstream requests.",
+  "settings.credentialHealth.rangeDays": "Last {days} days",
+  "settings.credentialHealth.refresh": "Refresh",
+  "settings.credentialHealth.loading": "Reading credential ledger…",
+  "settings.credentialHealth.loadFail": "Failed to read credential ledger",
+  "settings.credentialHealth.empty": "No refreshes or revocations in the last {days} days.",
+  "settings.credentialHealth.totals":
+    "Accounts {accounts} · refreshes {refreshes} · revocations {revocations} · within 24h {within24h}",
+  "settings.credentialHealth.suspiciousHint":
+    "{count} account(s) were revoked shortly after a refresh — suspect upstream risk control or multi-device competition rather than local token reuse.",
+  "settings.credentialHealth.colAccount": "Account",
+  "settings.credentialHealth.colRefreshes": "Refreshes",
+  "settings.credentialHealth.colRevocations": "Revoked",
+  "settings.credentialHealth.colWithin24h": "Within 24h",
+  "settings.credentialHealth.colVerdict": "Verdict",
+  "settings.credentialHealth.colLast": "Latest",
+  "settings.credentialHealth.verdictExternal": "External",
+  "settings.credentialHealth.verdictReuse": "Reuse suspected",
+  "settings.credentialHealth.verdictUnknown": "Unknown",
+  "settings.credentialHealth.lastRefresh": "Refresh: {time}",
+  "settings.credentialHealth.lastRevoke": "Revoke: {time}",
+
   // ⚠️ This is THIS TOOL's own log (gateway startup, account switch, background tasks, panics).
   //    It is a different thing from the gateway request log (JSON, for statistics) and from the
   //    upstream client's log — the copy must keep them apart.

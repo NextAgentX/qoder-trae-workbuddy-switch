@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CircleCheck, Download, Ellipsis, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { Check, CircleCheck, Download, Ellipsis, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -49,6 +49,9 @@ export interface AccountMoreMenuProps {
   needsRelogin?: boolean;
   onCheckin?: () => void;
   onExport?: () => void;
+  /** 账号级「暂停自动任务」的当前态（issue #259）。 */
+  automationPaused?: boolean;
+  onToggleAutomation?: () => void;
   onDelete: () => void;
   /** 演示模式下把菜单整体禁用（与卡片一致）。 */
   featuresDisabled?: boolean;
@@ -68,6 +71,8 @@ export function AccountMoreMenu({
   needsRelogin,
   onCheckin,
   onExport,
+  automationPaused = false,
+  onToggleAutomation,
   onDelete,
   featuresDisabled = false,
   compact = false,
@@ -136,6 +141,16 @@ export function AccountMoreMenu({
           <DropdownMenuItem onSelect={onExport}>
             <Download />
             {t("shared.cardMenu.export")}
+          </DropdownMenuItem>
+        )}
+        {/* issue #259：账号级「暂停自动任务」——只停后台签到 / 保活 / 余额轮询，
+            手动刷新与网关路由仍照常。放在账号组末尾，避免与签到三态混在一起。 */}
+        {onToggleAutomation && (
+          <DropdownMenuItem disabled={featuresDisabled} onSelect={onToggleAutomation}>
+            {automationPaused ? <Play /> : <Pause />}
+            {automationPaused
+              ? t("wbAccounts.card.resumeAutomation")
+              : t("wbAccounts.card.pauseAutomation")}
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />

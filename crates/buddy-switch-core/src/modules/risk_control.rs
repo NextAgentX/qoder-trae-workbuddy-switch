@@ -415,6 +415,35 @@ fn platform_config_path(product: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// 该平台持久化风险状态的路径（`risk_control.json`，与网关配置同目录）。
+fn platform_state_path(product: &str) -> Result<PathBuf, String> {
+    Ok(platform_config_path(product)?.with_file_name("risk_control.json"))
+}
+
+/// 清除某平台/区域的持久化账号暂停（状态文件不存在时静默跳过，不凭空创建文件）。
+///
+/// ## 为什么需要它（issue #259）
+///
+/// 账号因 401 / 12153 被 `pause_account` 暂停后，只有界面上的「恢复」按钮能解。
+/// 但用户重新登录 / 刷新成功后，账号明明已经可用，却仍被旧暂停挡在选号之外 ——
+/// 表现是「重登了还是提示没有可用账号」。刷新成功是比任何人工按钮都强的证据，
+/// 因此由刷新链在本函数里自动解除暂停。
+///
+/// **状态文件不存在时直接返回**：桌面端默认关闭请求风控，此时不该为了「清一个
+/// 本来就不存在的暂停」凭空创建 `risk_control.json`。
+pub fn recover_platform_account(
+    product: &str,
+    region: &str,
+    account_id: &str,
+) -> Result<(), String> {
+    let path = platform_state_path(product)?;
+    if !path.exists() {
+        return Ok(());
+    }
+    let store = RiskStore::open_shared(path)?;
+    store.recover_account(&RiskScope::new(product, region)?, account_id)
+}
+
 fn shared_settings_path() -> PathBuf {
     crate::modules::config::store_dir().join("request_risk_settings.json")
 }
@@ -512,18 +541,7 @@ pub fn record_platform_response(
     if !platform_risk_settings(product, region)?.enabled {
         return Ok(());
     }
-    let state_path = match product {
-        "workbuddy" => {
-            crate::modules::region::gateway_config_file().with_file_name("risk_control.json")
-        }
-        "trae" => {
-            crate::modules::trae::paths::api_gateway_file().with_file_name("risk_control.json")
-        }
-        "qoder" => {
-            crate::modules::qoder::paths::gateway_config_file().with_file_name("risk_control.json")
-        }
-        _ => return Err("unknown risk-control product".into()),
-    };
+    let state_path = platform_state_path(product)?;
     let store = RiskStore::open_shared(state_path)?;
     let scope = RiskScope::new(product, region)?;
     let now = now_ms().max(0) as u64;

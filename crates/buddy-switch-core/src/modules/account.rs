@@ -95,7 +95,15 @@ fn merge_local_account_fields(winner: &mut Value, loser: &Value) {
     let Some(loser) = loser.as_object() else {
         return;
     };
-    for key in ["createdAt", "remark", "groupName", "lastUsedAt"] {
+    for key in [
+        "createdAt",
+        "remark",
+        "groupName",
+        "lastUsedAt",
+        // issue #259：账号级「暂停自动任务」同样是本地标注 —— 采集/合并时不能丢。
+        "automationPausedAt",
+        "automationPausedReason",
+    ] {
         if !winner.contains_key(key) {
             if let Some(value) = loser.get(key) {
                 winner.insert(key.to_string(), value.clone());
@@ -609,6 +617,11 @@ pub fn account_meta(acc: &Value) -> Value {
         // 与 `remark` 同为**本地标注**：采集/导入时**不会**出现在采集结果里，
         // 由 [`upsert_collected_account`] 保留、[`set_account_group_for`] 维护。
         "groupName": display_str(acc, "groupName"),
+        // issue #259：账号级「暂停自动任务」标记。**只影响后台自动签到 / 保活**，
+        // 不影响手动刷新与网关路由（用户仍可主动使用该账号）。
+        // 时间戳口径与 `createdAt` 一族一致（epoch 毫秒数字）。
+        "automationPausedAt": acc.get("automationPausedAt"),
+        "automationPausedReason": display_str(acc, "automationPausedReason"),
     })
 }
 
@@ -636,6 +649,21 @@ pub fn account_meta_for(region: Region, acc: &Value) -> Value {
         }
     }
     meta
+}
+
+/// 该账号是否被用户暂停了**后台自动任务**（自动签到 / 保活 / 积分轮询）。
+///
+/// ## 判据为什么是时间戳而不是布尔（issue #259）
+///
+/// 暂停不是一个瞬时开关，而是一段「从什么时候开始不管它」的事实。存 `automationPausedAt`
+/// （epoch 毫秒）既能回答「是否暂停」，也能在界面显示「已暂停 N 天」，还不需要再开一个
+/// 字段。**只认数字**：字符串 / null / 对象一律视为未暂停 —— 账号库是用户可编辑的文件，
+/// 脏值不能把账号静默变成「后台永不刷新」。
+pub fn automation_paused(account: &Value) -> bool {
+    account
+        .get("automationPausedAt")
+        .and_then(Value::as_i64)
+        .is_some()
 }
 
 /// 取非空字符串字段；空/缺失返回 None。
@@ -874,7 +902,14 @@ pub fn upsert_collected_account_for(
         // 同上：自定义分组与「最近使用」也是**本地标注**（采集结果里没有），
         // 不显式带回就会丢 —— UI 每次自动 `importLocal` 都会重采集同一 uid，
         // 丢掉分组 / 最近使用会让「自定义分组」与「最近使用」排序静默失效。
-        for key in ["groupName", "lastUsedAt"] {
+        // issue #259：`automationPausedAt/Reason` 同理 —— 自动导入不能把用户的
+        // 「暂停自动任务」悄悄恢复，否则开关只在两次 importLocal 之间有效。
+        for key in [
+            "groupName",
+            "lastUsedAt",
+            "automationPausedAt",
+            "automationPausedReason",
+        ] {
             if let Some(value) = existing.get(key).cloned() {
                 collected[key] = value;
             }
@@ -1208,6 +1243,37 @@ mod tests {
         assert_eq!(meta["needsReloginReason"], "刷新失败");
         assert!(meta.get("access_token").is_none(), "不得泄露 token");
         assert!(meta.get("refresh_token").is_none(), "不得泄露 token");
+    }
+
+    /// issue #259：账号级「暂停自动任务」的判据只认**数字时间戳**。
+    ///
+    /// 账号库是用户可编辑文件，`true` / `"yes"` / `null` 这类脏值不能被当成暂停 ——
+    /// 否则一个手滑就会让账号在后台**永不刷新**，而界面看不出原因。
+    #[test]
+    fn automation_paused_accepts_only_numeric_timestamp() {
+        assert!(!automation_paused(&json!({})));
+        assert!(!automation_paused(&json!({"automationPausedAt": null})));
+        assert!(!automation_paused(&json!({"automationPausedAt": true})));
+        assert!(!automation_paused(
+            &json!({"automationPausedAt": "2026-12-09"})
+        ));
+        assert!(automation_paused(
+            &json!({"automationPausedAt": 1_796_000_000_000i64})
+        ));
+    }
+
+    /// 脱敏 meta 必须带上暂停标记（前端据此渲染徽标与菜单文案）。
+    #[test]
+    fn account_meta_exposes_automation_pause() {
+        let meta = account_meta(&json!({
+            "id": "a1",
+            "automationPausedAt": 1_796_000_000_000i64,
+            "automationPausedReason": "用户手动暂停",
+            "refresh_token": "SECRET_REFRESH",
+        }));
+        assert_eq!(meta["automationPausedAt"], 1_796_000_000_000i64);
+        assert_eq!(meta["automationPausedReason"], "用户手动暂停");
+        assert!(meta.get("refresh_token").is_none());
     }
 
     /// 明文回落链的**优先级**（不碰磁盘的那几档）。
@@ -2452,6 +2518,42 @@ mod tests {
         );
     }
 
+    /// issue #259：重新扫码 / 自动导入不能把「暂停自动任务」悄悄清掉。
+    ///
+    /// 可证伪：删掉 `upsert_collected_account` 里 `automationPausedAt` 的保留逻辑，
+    /// 这条测试立刻变红。
+    #[test]
+    fn upsert_collected_account_keeps_automation_pause() {
+        let mut accounts = vec![json!({
+            "id": "stable",
+            "uid": "uid-1",
+            "nickname": "旧名称",
+            "access_token": "OLD",
+            "automationPausedAt": 1_796_000_000_000i64,
+            "automationPausedReason": "用户手动暂停",
+        })];
+        upsert_collected_account(
+            &mut accounts,
+            account("generated", Some("uid-1"), "新名称", None),
+        )
+        .expect("唯一 UID 应保留暂停标记");
+
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(
+            accounts[0]
+                .get("automationPausedAt")
+                .and_then(Value::as_i64),
+            Some(1_796_000_000_000i64),
+            "自动导入不得把用户暂停的账号重新变成自动任务目标"
+        );
+        assert_eq!(
+            accounts[0]
+                .get("automationPausedReason")
+                .and_then(Value::as_str),
+            Some("用户手动暂停")
+        );
+    }
+
     /// 字段级更新只动 remark，绝不碰 token。
     ///
     /// 这条钉住的是「脱敏 meta 不能拿来整条写回」这条红线：失败模式下
@@ -2979,6 +3081,79 @@ pub fn set_account_group_for(
 /// 设置 CN 账号自定义分组。
 pub fn set_account_group(account_id: &str, group: Option<&str>) -> Result<Value, String> {
     set_account_group_for(Region::Cn, account_id, group)
+}
+
+/// 就地设置账号级「暂停自动任务」标记（字段级更新），返回更新后的脱敏元数据。
+///
+/// ## 只动两个本地字段（issue #259）
+///
+/// 与 [`set_remark_in_path`] 同款：读原始记录、只改 `automationPausedAt` /
+/// `automationPausedReason`，绝不碰 token。暂停写 `now_ms()`（epoch 毫秒），恢复时
+/// **删除键**而不是写 `null` —— 账号库是用户可见文件，未暂停就不该多出字段。
+///
+/// 暂停只影响**后台自动任务**（自动签到 / 保活 / 积分轮询）；手动刷新、手动签到与
+/// 网关路由不受影响 —— 用户随时可以主动使用这个账号。
+fn set_automation_in_path(
+    region: Region,
+    path: &Path,
+    account_id: &str,
+    paused: bool,
+    reason: Option<&str>,
+) -> Result<Value, String> {
+    let updated = mutate_accounts_locked(region, path, |accounts| {
+        let Some(index) = accounts
+            .iter()
+            .position(|account| resolve_account_key(account, account_id))
+        else {
+            return Ok(None);
+        };
+        let record = accounts[index]
+            .as_object_mut()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "账号记录格式异常"))?;
+        if paused {
+            record.insert("automationPausedAt".to_string(), json!(now_ms()));
+            match reason.map(str::trim).filter(|text| !text.is_empty()) {
+                Some(text) => {
+                    record.insert("automationPausedReason".to_string(), json!(text));
+                }
+                None => {
+                    record.remove("automationPausedReason");
+                }
+            }
+        } else {
+            record.remove("automationPausedAt");
+            record.remove("automationPausedReason");
+        }
+        Ok(Some(accounts[index].clone()))
+    })
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "账号不存在".to_string())?;
+    Ok(account_meta_for(region, &updated))
+}
+
+/// 按 region 暂停 / 恢复账号的后台自动任务（按 id 或 uid 定位）。
+pub fn set_account_automation_for(
+    region: Region,
+    account_id: &str,
+    paused: bool,
+    reason: Option<&str>,
+) -> Result<Value, String> {
+    set_automation_in_path(
+        region,
+        &accounts_file_for(region),
+        account_id,
+        paused,
+        reason,
+    )
+}
+
+/// 设置 CN 账号的后台自动任务暂停标记。
+pub fn set_account_automation(
+    account_id: &str,
+    paused: bool,
+    reason: Option<&str>,
+) -> Result<Value, String> {
+    set_account_automation_for(Region::Cn, account_id, paused, reason)
 }
 
 /// 就地写入**最近使用**时间戳（字段级更新），返回更新后的脱敏元数据。

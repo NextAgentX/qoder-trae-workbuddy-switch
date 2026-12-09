@@ -93,6 +93,11 @@ impl CreditFetcher for CoreCreditFetcher {
     ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
         Box::pin(async move {
             match account::find_account_for(region, uid) {
+                // issue #259：账号被用户暂停自动任务时，后台余额轮询也一并停掉。
+                // 返回「未知」而不是 0 —— 既有的「绝不写假数据」约束不变。
+                Some(account) if account::automation_paused(&account) => {
+                    json!({"ok": false, "error": "automation paused"})
+                }
                 Some(account) => credits::get_credit_expiry_for(region, &account).await,
                 // 账号库已无该 uid：返回「未知」，绝不写假数据。
                 None => json!({"ok": false, "error": "account not found"}),

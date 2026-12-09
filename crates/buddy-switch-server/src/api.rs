@@ -37,6 +37,8 @@ use buddy_switch_core::modules::app_prefs;
 use buddy_switch_core::modules::proxy;
 // 运行日志（本工具自身，排查问题用）：读 / 清 / 开目录三件。桌面端有同名命令。
 use buddy_switch_core::modules::runtime_log;
+// 凭据健康台账（issue #259）：刷新成功 / 被吊销的时间线聚合。
+use buddy_switch_core::modules::credential_health;
 
 // P5 §2.5 第 (2) 条：capability **默认拒绝**。表数据只在 core（`product_spec`），本文件只查表。
 // ⚠️ 本文件在 `src-tauri/src/commands.rs` 有**同款**接线（刻意不去重，见共享知识）。
@@ -207,6 +209,7 @@ fn api_routes() -> Router {
         .route("/api/delete", post(api_delete))
         .route("/api/account/remark", post(api_set_account_remark))
         .route("/api/account/group", post(api_set_account_group))
+        .route("/api/account/automation", post(api_set_account_automation))
         .route("/api/account/token-today", get(api_account_token_today))
         .route("/api/account/token-trend", get(api_gateway_token_trend))
         .route("/api/account/usage-dim", get(api_gateway_usage_dim))
@@ -247,6 +250,7 @@ fn api_routes() -> Router {
         .route("/api/logs/runtime", get(api_runtime_logs))
         .route("/api/logs/runtime/clear", post(api_clear_runtime_logs))
         .route("/api/logs/runtime/slow-call", post(api_report_slow_call))
+        .route("/api/credential-health", get(api_credential_health))
         .route("/api/logs/open-dir", post(api_open_logs_dir))
         .route("/api/switch/progress", get(api_switch_progress))
         .route("/api/sessions", get(api_sessions))
@@ -2083,6 +2087,54 @@ async fn api_set_account_group(Json(body): Json<Value>) -> Response {
     match account::set_account_group_for(region, id, group) {
         Ok(meta) => json_ok(meta),
         Err(e) => json_err(e, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/account/automation —— 暂停 / 恢复账号的**后台自动任务**（issue #259）。
+///
+/// 只改 `automationPausedAt` / `automationPausedReason` 两个键（字段级更新）。
+/// `paused` 缺失或类型不对一律 400 —— 这个开关的默认值必须是「不改变现状」，
+/// 而不是把拼错的请求静默当成「恢复」。
+async fn api_set_account_automation(Json(body): Json<Value>) -> Response {
+    let region = parse_region(body.get("region").and_then(Value::as_str));
+    let id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    if id.trim().is_empty() {
+        return json_err("缺少 accountId".to_string(), StatusCode::BAD_REQUEST);
+    }
+    let Some(paused) = body.get("paused").and_then(Value::as_bool) else {
+        return json_err("缺少 paused（布尔）".to_string(), StatusCode::BAD_REQUEST);
+    };
+    let reason = body.get("reason").and_then(Value::as_str);
+    match account::set_account_automation_for(region, id, paused, reason) {
+        Ok(meta) => json_ok(meta),
+        Err(e) => json_err(e, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// GET /api/credential-health —— 近 N 天「刷新成功 / 被吊销」的聚合（issue #259）。
+///
+/// 参数：`region`（默认 cn；`all` 表示跨区）/ `days`（1–90，默认 7）。
+/// 聚合只读 `~/.buddy-switch/credential_health.json`，不触发任何上游请求。
+async fn api_credential_health(RawQuery(query): RawQuery) -> Response {
+    let read = |key: &str| query_value(query.as_deref(), key);
+    let region = match read("region").as_deref() {
+        Some("all") | Some("") | None => None,
+        Some(value) => Some(value.to_string()),
+    };
+    let days = read("days")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(7);
+    let region_for_task = region.clone();
+    match tokio::task::spawn_blocking(move || {
+        credential_health::summary("workbuddy", region_for_task.as_deref(), days)
+    })
+    .await
+    {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(
+            format!("读取凭据健康台账失败: {error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
     }
 }
 
