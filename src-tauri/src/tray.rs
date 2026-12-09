@@ -188,7 +188,7 @@ fn should_keep_tray_alive(code: Option<i32>) -> bool {
     code.is_none()
 }
 
-fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     // Recreate if the WebView is gone even when the flag is already false
     // (e.g. destroy() completed after a failed lightweight toggle).
     if LIGHTWEIGHT_MODE.load(Ordering::Acquire)
