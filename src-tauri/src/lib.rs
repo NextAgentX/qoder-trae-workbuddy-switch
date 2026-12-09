@@ -394,7 +394,23 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     apply_linux_render_workarounds();
 
-    let mut builder = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    // ★ 单实例锁必须排在**所有** plugin 之前：插件按注册顺序初始化，第二实例要在
+    //   托盘图标 / 网关 / 后台循环跑起来之前就被拦下（插件文档要求 register it first）。
+    //   第二实例由插件自己 `std::process::exit(0)`，永远到不了下面的 `.setup(...)`。
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // 系统自启（`--hidden`）不该把已有实例的窗口弹出来：开机时用户可能已手动开着一个。
+            if tray::is_silent_startup(&argv) {
+                return;
+            }
+            tray::show_main_window(app);
+        }));
+    }
+
+    builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
