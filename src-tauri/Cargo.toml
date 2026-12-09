@@ -42,8 +42,10 @@ tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2.7.2"
 
 # 系统自启（开机静默启动）：仅桌面目标支持（macOS / Windows / Linux）。
+# 单实例锁同理：该 crate 对移动端整体 `cfg` 掉，且第二实例必须在其余 setup 之前被拦下。
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

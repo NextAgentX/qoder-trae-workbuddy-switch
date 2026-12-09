@@ -2673,7 +2673,7 @@ pub async fn check_update(proxy: Option<String>, force: Option<bool>) -> Value {
 
 /// 启动当前应用的新进程并退出旧进程，用于更新安装完成后的立即重启。
 #[tauri::command]
-pub fn relaunch_app() -> Result<(), String> {
+pub fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
     let executable = std::env::current_exe().map_err(|e| format!("无法定位应用程序: {e}"))?;
     // 更新重启是普通启动路径；不要把系统自启专用参数带给新进程。
     let args = std::env::args_os().skip(1).filter(|arg| {
@@ -2686,6 +2686,11 @@ pub fn relaunch_app() -> Result<(), String> {
             true
         }
     });
+    // ★ 必须在 spawn **之前**放掉单实例锁：否则新进程会检测到本进程仍持有 mutex，
+    //   被判成第二实例、转发参数后立刻退出 ——「更新后重启」就变成「应用直接消失」。
+    //   `std::process::exit` 跳过 `cleanup_before_exit`，所以这里显式释放。
+    #[cfg(desktop)]
+    tauri_plugin_single_instance::destroy(&app);
     std::process::Command::new(executable)
         .args(args)
         .spawn()
