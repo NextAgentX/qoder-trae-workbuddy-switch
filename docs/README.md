@@ -44,7 +44,7 @@
 | 加新交互（先原型、后代码） | [`prototype/`](prototype/) → `index.html` 可直接打开 |
 | 账号页「客户端限流」怎么和网关「限流探测」联动（同一份数据 + 两处入口） | [`prototype/limit-link-proto.html`](prototype/limit-link-proto.html)（可点设计稿，**已落地**）+ [`prototype/verify-limit-link.mjs`](prototype/verify-limit-link.mjs)（34 条行为校验）+ [`specs/MODEL-LIMIT-PROBE-PLAN.md`](specs/MODEL-LIMIT-PROBE-PLAN.md) §5.9（口径） |
 | 想把「身份 / 账号生命周期 / 路由」并进一个运行时 | [`specs/UNIFIED-CONTROL-PLANE.md`](specs/UNIFIED-CONTROL-PLANE.md)（分层、七张表、配置仲裁、健康度路由、里程碑） |
-| 查这版改了什么 | [`releases/`](releases/)（最新：[`v2026.12.71407`](releases/v2026.12.71407.md)） |
+| 查这版改了什么 | [`releases/`](releases/)（最新：[`v2026.12.91456`](releases/v2026.12.91456.md)） |
 
 ---
 
