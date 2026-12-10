@@ -266,7 +266,6 @@ pub async fn models(
         .await
         .get(scope_of_trae_region(variant.region()))
         .clone();
-    let fallback = disabled.clone();
     // 2. 尝试读取官方清单目录及直连上游缓存
     buddy_switch_core::modules::trae::model_list_upstream::ensure_fresh(variant).await;
     super::catalog::ensure_fresh(variant).await;
@@ -278,7 +277,6 @@ pub async fn models(
     })
     .await
     .unwrap_or_else(|_| payload::empty_models_response());
-    let _ = fallback;
     json_response(StatusCode::OK, body)
 }
 
@@ -1510,18 +1508,43 @@ fn resolve_preference<'a>(explicit_uid: &'a str, sticky_uid: Option<&'a str>) ->
 }
 
 /// 解析本次调用的候选 `function` 优先级列表：运行期缓存命中排最前，其次清单优先级链，末位兜底变体主组。
+///
+/// 清单解析（SQLite / 缓存 JSON）的结果按 `(variant, model)` 短缓存
+/// [`super::CANDIDATE_FUNCTIONS_TTL_MS`]，避免每条聊天请求都读一遍模型清单。
 async fn resolve_candidate_functions(
     state: &TraeGatewayState,
     variant: TraeVariant,
     model: &str,
 ) -> Vec<String> {
     let cached = state.cached_function_for(variant, model).await;
-    let model_owned = model.to_string();
-    let list_candidates = tokio::task::spawn_blocking(move || {
-        payload::candidate_functions_for(variant, &model_owned)
-    })
-    .await
-    .unwrap_or_else(|_| vec![super::function_for(variant).to_string()]);
+    let cache_key = (variant, model.trim().to_ascii_lowercase());
+    let now = buddy_switch_core::modules::config::now_ms();
+    let cached_candidates = {
+        let guard = state.candidate_functions.read().await;
+        guard
+            .get(&cache_key)
+            .filter(|(computed_at, _)| {
+                now.saturating_sub(*computed_at) < super::CANDIDATE_FUNCTIONS_TTL_MS
+            })
+            .map(|(_, candidates)| candidates.clone())
+    };
+    let list_candidates = match cached_candidates {
+        Some(candidates) => candidates,
+        None => {
+            let model_owned = model.to_string();
+            let computed = tokio::task::spawn_blocking(move || {
+                payload::candidate_functions_for(variant, &model_owned)
+            })
+            .await
+            .unwrap_or_else(|_| vec![super::function_for(variant).to_string()]);
+            state
+                .candidate_functions
+                .write()
+                .await
+                .insert(cache_key, (now, computed.clone()));
+            computed
+        }
+    };
     let mut out = Vec::new();
     if let Some(hit) = cached.filter(|s| !s.trim().is_empty()) {
         out.push(hit);

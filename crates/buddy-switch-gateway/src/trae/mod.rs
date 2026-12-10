@@ -203,6 +203,13 @@ pub const DEFAULT_MAX_BODY_MB: usize = 64;
 /// 单轮最多换号次数。
 pub const DEFAULT_MAX_ROTATE: usize = 3;
 
+/// 候选 `function` 列表的运行期缓存有效期（5 分钟）。
+///
+/// 候选列表来自客户端模型清单（读 `state.vscdb` 或直连上游缓存 JSON），而每条聊天
+/// 请求都要解析一次候选。清单变化是低频事件，逐请求读盘纯属浪费；5 分钟足以避开
+/// 热路径 IO，又能在模型迁移分组后较快自愈。
+pub(crate) const CANDIDATE_FUNCTIONS_TTL_MS: i64 = 5 * 60 * 1000;
+
 // ---------------------------------------------------------------------------
 // 配置
 // ---------------------------------------------------------------------------
@@ -541,6 +548,11 @@ pub struct TraeGatewayState {
     /// 运行期按 `(variant, model_lower)` 记忆已实测通过的 `function` 分组，
     /// 避免每次请求都先试失败再回退。
     pub resolved_functions: Arc<RwLock<HashMap<(TraeVariant, String), String>>>,
+    /// 运行期候选 `function` 列表短缓存：`(variant, model_lower) → (计算时刻 ms, 候选)`。
+    ///
+    /// 模型清单读取（SQLite / 缓存 JSON）不在每条聊天请求的热路径上重复执行，
+    /// 详见 [`CANDIDATE_FUNCTIONS_TTL_MS`]。
+    pub candidate_functions: Arc<RwLock<HashMap<(TraeVariant, String), (i64, Vec<String>)>>>,
 }
 
 impl TraeGatewayState {
@@ -577,6 +589,7 @@ impl TraeGatewayState {
             upstream: TRAE_AGENT_HOST.to_string(),
             session_usage_baselines: Arc::new(Mutex::new(HashMap::new())),
             resolved_functions: Arc::new(RwLock::new(HashMap::new())),
+            candidate_functions: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
