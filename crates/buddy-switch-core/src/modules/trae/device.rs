@@ -297,6 +297,12 @@ pub fn oauth_login_machine_for(variant: TraeVariant) -> OAuthLoginMachine {
 
 // ---------------------------------------------------------------------------
 // 签到设备优先级（issue #154 B06）：客户端同账号设备优先，派生设备兜底
+//
+// ★ issue #282：`icube-dc` 是**机器级**设备号——同机多账号（OAuth 登录 / 客户端导入）
+// 会绑定成同一个值。它只对单账号成立「同账号设备」这一语义：一旦同变体内多个账号
+// 绑定值相同，就必须回落派生设备（逐账号不同），否则所有账号带同一个 `x-device-id`，
+// 上游按设备限签，只有一个账号能签到。判定与回落在 `checkin::resolve_checkin_device`，
+// 本节只负责历史契约与形态校验。
 // ---------------------------------------------------------------------------
 
 /// 客户端 `iCubeAuthInfo://icube-dc:<id>` 设备 ID 的固定长度（15 位十进制）。
@@ -323,6 +329,10 @@ pub fn is_client_device_id(device_id: &str) -> bool {
 ///
 /// 返回 `None` 表示入参不是合法 15 位设备号，调用方必须回落 [`derive`]，
 /// **绝不能**用别的账号的设备号顶替（同账号匹配由调用方按 `uid` 查绑定保证）。
+///
+/// ★ issue #282：本函数只做形态校验，**不知道**该设备号是否为机器级共享值。
+/// 若同变体内多个账号绑定同一设备号，调用方（`checkin::resolve_checkin_device`）
+/// 必须先判定共享并改走派生设备，不能直接把本函数结果当签到设备发出去。
 pub fn client_device_entry(uid: &str, client_device_id: &str) -> Option<DeviceEntry> {
     let client_device_id = client_device_id.trim();
     if !is_client_device_id(client_device_id) {

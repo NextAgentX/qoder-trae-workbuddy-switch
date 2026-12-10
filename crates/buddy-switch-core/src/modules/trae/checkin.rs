@@ -98,7 +98,8 @@ pub struct AccountOutcome {
     /// - `ineligible`：当日终态「不可签」（9074 设备被拒 / code=0 但状态未翻转）；
     /// - `failed`：非终态临时失败（网络 / 5xx / 401 等，可重试或走冷却）。
     pub state: String,
-    /// 本次请求使用的设备来源：`client`（客户端同账号 icube-dc 设备）/ `derived`（派生兜底）。
+    /// 本次请求使用的设备来源：`client`（客户端同账号 icube-dc 设备）/
+    /// `derived`（派生兜底，含「同机多账号共享机器级设备号」时的回落，见 issue #282）。
     pub device_source: Option<String>,
     /// claim 响应里的 `extra_credits` 原始值（与 `claim_credits` 同时留痕，互不覆盖）。
     pub extra_credits: Option<i64>,
@@ -174,7 +175,14 @@ struct StatusProbe {
 ///
 /// 预检失败**不阻断** claim：预检只是优化（避免重复 claim），
 /// 上游状态接口偶发不可用时若直接放弃，用户当天就签不上了。
-async fn probe_status(jwt_value: &str, device_entry: &device::DeviceEntry) -> StatusProbe {
+///
+/// ★ 必须按变体取端点（issue #282）：claim 走 [`super::endpoints_for`]，预检若用默认变体
+/// 就会把 Global 账号的请求打到 CN 主机，出现「预检/读回与 claim 不同源」的假失败。
+async fn probe_status(
+    variant: TraeVariant,
+    jwt_value: &str,
+    device_entry: &device::DeviceEntry,
+) -> StatusProbe {
     let uid = jwt::user_id_of(jwt_value).unwrap_or_default();
     if uid.is_empty() {
         return StatusProbe {
@@ -185,7 +193,9 @@ async fn probe_status(jwt_value: &str, device_entry: &device::DeviceEntry) -> St
             message: "无法从 JWT 解析 user id".into(),
         };
     }
-    match credits::post_json_parsed(TRAE_CHECKIN_STATUS_PATH, jwt_value, device_entry).await {
+    match credits::post_json_parsed_for(variant, TRAE_CHECKIN_STATUS_PATH, jwt_value, device_entry)
+        .await
+    {
         Ok((status, body)) => {
             let code = body.get("code").and_then(|v| v.as_i64());
             let checked_in = body.get("checked_in").and_then(|v| v.as_bool());
@@ -646,12 +656,45 @@ pub fn clear_all_terminals_for(variant: TraeVariant) -> usize {
 /// `iCubeAuthInfo://icube-dc:<id>` 按 uid 落键）。**绝不**扫描/借用其它 uid 的绑定，
 /// 也不盲取机器级 `storage.json` 里的第一个 `icube-dc` 键——那可能属于别的账号。
 ///
+/// ## ★ 共享机器级设备号必须回落派生（issue #282）
+///
+/// `icube-dc` 是**机器级**设备号：同一台机器上 OAuth 登录 / 从客户端导入的多个账号
+/// 会拿到同一个值。Windows 上它通常是 16/19 位，被 [`device::is_client_device_id`]
+/// 拒掉后自然回落派生；macOS 上实测是 15 位、形态合法，于是旧实现让同机所有账号
+/// 带同一个 `x-device-id` 发请求——上游按设备限签，只有第一个账号能签到成功，
+/// 其余账号拿不到积分。
+///
+/// 因此：绑定值若与**同一变体内其它 uid** 的绑定值相同，即判定为共享机器设备，
+/// **不使用**客户端设备，改走 [`device::ensure_for_variant`]（逐账号确定性派生、互不相同），
+/// 并落一条可诊断日志。绑定唯一且形态合法时维持原行为（客户端设备优先）；
+/// 单账号用户行为完全不变。只在本变体内比较——两条产品线的账号文件本来就分家。
+///
 /// 返回 `(设备条目, 来源)`；派生兜底落盘失败时返回 `Err`（沿用旧行为：该账号本轮跳过）。
 fn resolve_checkin_device(
     variant: TraeVariant,
     uid: &str,
 ) -> Result<(device::DeviceEntry, &'static str), String> {
-    if let Some(bound) = account::load_accounts_for(variant).device_bindings.get(uid) {
+    let accounts = account::load_accounts_for(variant);
+    if let Some(bound) = accounts.device_bindings.get(uid) {
+        let bound = bound.trim();
+        // 共享判定只对非空绑定有意义：空串既非法，也不该被当成「共享」。
+        if !bound.is_empty() {
+            let shared_peers = accounts
+                .device_bindings
+                .iter()
+                .filter(|(other_uid, other)| other_uid.as_str() != uid && other.trim() == bound)
+                .count();
+            if shared_peers > 0 {
+                let message = format!(
+                    "签到设备优先级：账号 {uid} 的客户端设备号 {} 被同变体其它 {shared_peers} 个账号共用\
+                     （机器级设备号），改用派生设备，避免多账号共用同一 x-device-id 被上游按设备限签",
+                    masked_device_id(bound)
+                );
+                store::append_log(&paths::checkin_log_file_for(variant), &message);
+                let entry = device::ensure_for_variant(variant, uid)?;
+                return Ok((entry, DEVICE_SOURCE_DERIVED));
+            }
+        }
         if let Some(entry) = device::client_device_entry(uid, bound) {
             return Ok((entry, DEVICE_SOURCE_CLIENT));
         }
@@ -660,12 +703,26 @@ fn resolve_checkin_device(
             &paths::checkin_log_file_for(variant),
             &format!(
                 "签到设备优先级：账号 {uid} 的客户端绑定设备号形态非法（{} 位），回落派生设备",
-                bound.trim().len()
+                bound.len()
             ),
         );
     }
     let entry = device::ensure_for_variant(variant, uid)?;
     Ok((entry, DEVICE_SOURCE_DERIVED))
+}
+
+/// 设备号脱敏（日志用）：保留首 3 / 尾 2 个字符，中间用 `***` 代替。
+///
+/// 签到日志会展示在前端「签到历史」里，不能把完整的机器级设备号写进去；
+/// 保留首尾足以让用户/维护者认出「是不是同一个号」，又不足以复现该值。
+fn masked_device_id(device_id: &str) -> String {
+    let chars: Vec<char> = device_id.chars().collect();
+    if chars.len() <= 5 {
+        return "***".to_string();
+    }
+    let head: String = chars[..3].iter().collect();
+    let tail: String = chars[chars.len() - 2..].iter().collect();
+    format!("{head}***{tail}")
 }
 
 /// 组装本次要处理的账号列表（范围过滤 → 跳过条件 → 冷却过滤 → 紧迫度排序）。
@@ -902,7 +959,7 @@ where
             }
         };
 
-        let probe = probe_status(&raw.jwt, &device_entry).await;
+        let probe = probe_status(variant, &raw.jwt, &device_entry).await;
 
         // 预检失败不阻断 claim，但必须留痕：预检失败往往先于签到失败出现，
         // 是排查「账号忽然签不上」的第一手线索（错误码在 claim 结果里看不到）。
@@ -988,7 +1045,9 @@ where
         // 只有 checked_in == true 才算成功；9095/9074 等业务码无需读回。
         // 注意 `checked_in` 本身已是 `Option<bool>`（读回失败为 None），不要再包 Some。
         let post_checked_in = if result.code == Some(0) {
-            probe_status(&raw.jwt, &device_entry).await.checked_in
+            probe_status(variant, &raw.jwt, &device_entry)
+                .await
+                .checked_in
         } else {
             None
         };
@@ -1467,7 +1526,7 @@ async fn status_entry_for(
             )
         }
     };
-    let probe = probe_status(&raw.jwt, &device_entry).await;
+    let probe = probe_status(variant, &raw.jwt, &device_entry).await;
     status_entry(
         probe.ok,
         probe.checked_in,
@@ -2557,6 +2616,65 @@ mod tests {
         let (entry, source) = resolve_checkin_device(variant, uid).expect("应回落派生");
         assert_eq!(source, DEVICE_SOURCE_DERIVED);
         assert_ne!(entry.device_id, "legacy-random-id");
+    }
+
+    /// ★ issue #282：同机多账号拿到的 `icube-dc` 是**同一个机器级设备号**（macOS 实测
+    /// 15 位、形态合法）。若照用，同机所有账号会带同一个 `x-device-id`，上游按设备限签
+    /// ⇒ 只有一个账号能签到。共享绑定必须回落派生设备（逐账号不同）。
+    #[test]
+    fn shared_client_device_binding_falls_back_to_derived_devices() {
+        let (_dir, _guard) = isolated_home("dev-shared");
+        let variant = TraeVariant::default();
+        let (u1, u2) = ("u-shared-1", "u-shared-2");
+        // 15 位纯数字：形态完全合法，正是 macOS 上的现场形态。
+        let shared = "246813579024681";
+        let mut accounts = account::AccountsFile::default();
+        accounts.accounts.push(raw(u1, &valid_jwt(u1)));
+        accounts.accounts.push(raw(u2, &valid_jwt(u2)));
+        accounts
+            .device_bindings
+            .insert(u1.to_string(), shared.to_string());
+        accounts
+            .device_bindings
+            .insert(u2.to_string(), shared.to_string());
+        let _ = store::write_json(&paths::accounts_file_for(variant), &accounts);
+
+        let (entry1, source1) = resolve_checkin_device(variant, u1).expect("应回落到派生设备");
+        let (entry2, source2) = resolve_checkin_device(variant, u2).expect("应回落到派生设备");
+
+        assert_eq!(
+            source1, DEVICE_SOURCE_DERIVED,
+            "共享设备号不得当客户端设备使用"
+        );
+        assert_eq!(source2, DEVICE_SOURCE_DERIVED);
+        assert_ne!(
+            entry1.device_id, shared,
+            "不得把共享机器级设备号发成 x-device-id"
+        );
+        assert_ne!(entry2.device_id, shared);
+        assert_ne!(
+            entry1.device_id, entry2.device_id,
+            "同一台机器的多个账号必须拿到互不相同的派生设备身份"
+        );
+    }
+
+    /// 绑定唯一（该变体内没有别的账号共享同一设备号）时，仍保持「客户端设备优先」。
+    #[test]
+    fn unique_client_device_binding_is_still_preferred() {
+        let (_dir, _guard) = isolated_home("dev-unique");
+        let variant = TraeVariant::default();
+        let uid = "u-unique";
+        let device_id = "864209753186420";
+        let mut accounts = account::AccountsFile::default();
+        accounts.accounts.push(raw(uid, &valid_jwt(uid)));
+        accounts
+            .device_bindings
+            .insert(uid.to_string(), device_id.to_string());
+        let _ = store::write_json(&paths::accounts_file_for(variant), &accounts);
+
+        let (entry, source) = resolve_checkin_device(variant, uid).expect("应解析出设备");
+        assert_eq!(source, DEVICE_SOURCE_CLIENT);
+        assert_eq!(entry.device_id, device_id);
     }
 
     #[test]
