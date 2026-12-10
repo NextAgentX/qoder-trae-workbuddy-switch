@@ -98,11 +98,11 @@ pub struct GatewayConfig {
     /// 400 而不是静默改名。详见 [`crate::model_route`]。
     #[serde(alias = "allowModelRegionPrefix")]
     pub allow_model_region_prefix: bool,
-    /// 请求体大小上限（MB，默认 8；`0` 视为未设置并回落默认）。
+    /// 请求体大小上限（MB，默认 64；`0` 视为未设置并回落默认）。
     ///
     /// 为什么需要它：axum 的 `DefaultBodyLimit` **默认只有 2MB**，大上下文（长代码文件、
     /// 长对话）会撞上一个**裸 413**，用户几乎无法自行定位原因。参考实现用
-    /// `server.max_body_mb`（默认 8）。
+    /// `server.max_body_mb`（默认 64）。
     ///
     /// **生效边界**：axum 的限制在 **router 构建期**固化，因此修改本项后**需重启网关**
     /// （不能像其它配置那样热生效）。
@@ -167,7 +167,12 @@ impl GatewayConfig {
     pub fn load() -> Self {
         let file = region::gateway_config_file();
         if let Ok(text) = std::fs::read_to_string(&file) {
-            if let Ok(config) = serde_json::from_str::<GatewayConfig>(&text) {
+            if let Ok(mut config) = serde_json::from_str::<GatewayConfig>(&text) {
+                // 存量用户文件里固化的旧默认 8 视为未设置，升级后自动获得新默认；
+                // 手工改过的其它值原样保留。
+                if config.max_body_mb == LEGACY_DEFAULT_MAX_BODY_MB {
+                    config.max_body_mb = DEFAULT_MAX_BODY_MB;
+                }
                 return config;
             }
         }
@@ -348,8 +353,15 @@ pub fn gateway_state_file() -> PathBuf {
     region::gateway_config_file().with_file_name("state.json")
 }
 
-/// 请求体上限的默认值（MB）。与参考实现的 `server.max_body_mb` 默认一致。
-pub const DEFAULT_MAX_BODY_MB: usize = 8;
+/// 请求体上限的默认值（MB）。
+///
+/// 2026-12（issue #281）由 8 提到 64：图片多的请求在 axum `DefaultBodyLimit`
+/// 阶段就被 413，8MB 太小。
+pub const DEFAULT_MAX_BODY_MB: usize = 64;
+
+/// 2026-12 之前的旧默认值（MB），**仅用于迁移判定**：存量配置文件里若仍是这个值，
+/// 视为用户没改过，加载时在内存中提升为 [`DEFAULT_MAX_BODY_MB`]（不主动写盘）。
+pub const LEGACY_DEFAULT_MAX_BODY_MB: usize = 8;
 
 /// 单请求体上限（MB）→ 字节数；`0` 视为未设置并回落默认。
 ///

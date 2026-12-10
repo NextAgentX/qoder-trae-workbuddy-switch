@@ -27,7 +27,8 @@ export const DEFAULT_TRAE_GATEWAY_CONFIG: TraeGatewayConfig = {
   allowNonLoopback: false,
   logKeep: 200,
   logBodies: false,
-  maxBodyMb: 8,
+  // 与 Rust `DEFAULT_MAX_BODY_MB` 对齐（2026-12 由 8 提到 64，issue #281）。
+  maxBodyMb: 64,
   // 与 Rust 侧 `TRAE_DEFAULT_MODEL` 同源（换名要一起改，否则「配置没加载出来」时会显示旧名）。
   defaultModel: "deepseek-v4.1-flash",
   maxRotate: 3,

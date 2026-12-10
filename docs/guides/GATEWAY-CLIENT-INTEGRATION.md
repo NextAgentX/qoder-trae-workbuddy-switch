@@ -47,7 +47,7 @@ WorkBuddy / Trae / Qoder 产品分区**彼此完全独立**：独立端口、独
 | API Key 前缀 | `sk-wb-` | `sk-trae-` | `sk-uni-` （Qoder 分区：`sk-qoder-`，见 §1.4） |
 | Key 落盘 | `~/.buddy-switch/gateway_keys.json` | `~/.buddy-switch/trae/api_gateway_keys.json` | `~/.buddy-switch/gateway_unified_keys.json` |
 | 网关配置落盘 | `~/.buddy-switch/gateway_config.json` | `~/.buddy-switch/trae/api_gateway.json` | `~/.buddy-switch/gateway_unified.json` |
-| 请求体上限 | 默认 8 MB（`max_body_mb`） | 同（`maxBodyMb`） | 同（`max_body_mb`） |
+| 请求体上限 | 默认 64 MB（`max_body_mb`） | 同（`maxBodyMb`） | 同（`max_body_mb`） |
 
 ### 1.1 三条必须记住的硬事实
 
@@ -234,7 +234,7 @@ Trae 分区：把端口换成 `57894`，且**认证头统一用 `Authorization: 
 | **`503` + `"type":"pool_busy"`** | 号**都健康**、凭据与余额正常，只是**在途并发占满**（旧版本这里错报成 401，会把人骗去重新登录） | 响应头已带 `Retry-After: 2`，等 2 秒重试即可。长期出现说明并发确实高：调高「每账号在途上限」或增加账号 |
 | **`402`** | 上游余额不足（网关按硬冷却处理，通常冷到次日 04:00） | 换号由网关自动处理；**全都余额不足**时才会把这个 402 透出来 —— 该去充值/换号了 |
 | `404` | 路径拼错，或当前运行的旧版网关尚不支持该端点 | 见 §2.3；升级网关后确认对应 `/v1` 路由可用 |
-| `413` | 请求体超过 `max_body_mb`（默认 8MB） | 调大后**重启网关**（该值在 router 构建期固化，不热生效） |
+| `413` | 请求体超过 `max_body_mb`（默认 64MB） | 调大后**重启网关**（该值在 router 构建期固化，不热生效） |
 | `429` | 上游限流 / Key 限流 | 换号由网关自动处理；持续 429 看「请求日志」与「客户端限流台账」 |
 | `502` | 上游错误 / 账号池无可用户 | 看「API 服务」页的诊断行（逐账号说明为什么不能路由） |
 | 连不上 | 网关开关没开 / 端口被占 | 看「API 服务」页的运行状态与实际监听地址 |

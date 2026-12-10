@@ -197,8 +197,8 @@ pub const TRAE_DEFAULT_MODEL: &str = "deepseek-v4.1-flash";
 /// 历史默认值：只用于**一次性迁移**（见 [`TRAE_DEFAULT_MODEL`] 的说明）。
 pub const LEGACY_DEFAULT_MODEL: &str = "deepseek-v4-flash";
 
-/// 单请求体上限默认值（MB）。与 WorkBuddy 网关保持一致。
-pub const DEFAULT_MAX_BODY_MB: usize = 8;
+/// 单请求体上限默认值（MB）。与 WorkBuddy 网关保持一致（2026-12 由 8 提到 64）。
+pub const DEFAULT_MAX_BODY_MB: usize = 64;
 
 /// 单轮最多换号次数。
 pub const DEFAULT_MAX_ROTATE: usize = 3;
@@ -403,6 +403,11 @@ impl TraeGatewayConfig {
         if let Ok(text) = std::fs::read_to_string(&file) {
             if let Ok(mut config) = serde_json::from_str::<TraeGatewayConfig>(&text) {
                 config.migrate_legacy_default_model();
+                // 存量用户文件里固化的旧默认 8 视为未设置，升级后自动获得新默认；
+                // 手工改过的其它值原样保留。
+                if config.max_body_mb == crate::state::LEGACY_DEFAULT_MAX_BODY_MB {
+                    config.max_body_mb = crate::state::DEFAULT_MAX_BODY_MB;
+                }
                 return config;
             }
         }

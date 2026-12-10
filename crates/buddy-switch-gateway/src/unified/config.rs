@@ -29,8 +29,8 @@ use buddy_switch_core::modules::gateway_namespace::{self, NamespaceSpec};
 /// 默认监听端口。`5789x` 一段的分配：57890 界面本体 · 57891 WB 网关 · **57892 本入口** ·
 /// 57893 hook · 57894 Trae 网关 · 57895 Qoder 网关；另有 8899 Trae 登录代理。
 pub const DEFAULT_UNIFIED_PORT: u16 = 57892;
-/// 请求体上限默认值（MB）—— 与 [`crate::state::GatewayConfig`] 同值。
-pub const DEFAULT_MAX_BODY_MB: usize = 8;
+/// 请求体上限默认值（MB）—— 与 [`crate::state::GatewayConfig`] 同值（2026-12 由 8 提到 64）。
+pub const DEFAULT_MAX_BODY_MB: usize = 64;
 /// 会话粘性默认有效期（30 分钟）。
 pub const DEFAULT_STICKY_TTL_MS: i64 = 30 * 60 * 1000;
 
@@ -104,7 +104,12 @@ impl UnifiedGatewayConfig {
     pub fn load() -> Self {
         let file = unified_config_file();
         if let Ok(text) = std::fs::read_to_string(&file) {
-            if let Ok(config) = serde_json::from_str::<UnifiedGatewayConfig>(&text) {
+            if let Ok(mut config) = serde_json::from_str::<UnifiedGatewayConfig>(&text) {
+                // 存量用户文件里固化的旧默认 8 视为未设置，升级后自动获得新默认；
+                // 手工改过的其它值原样保留。
+                if config.max_body_mb == crate::state::LEGACY_DEFAULT_MAX_BODY_MB {
+                    config.max_body_mb = crate::state::DEFAULT_MAX_BODY_MB;
+                }
                 return config;
             }
             // 损坏时**明确说一句**：否则用户改了文件却不生效，只能猜。

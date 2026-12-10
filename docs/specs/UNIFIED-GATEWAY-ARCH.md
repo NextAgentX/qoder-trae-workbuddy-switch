@@ -219,7 +219,7 @@ pub fn parse(id: &str) -> Option<NamespaceTarget> {
   "prompt_file": null,
   "sticky_ttl_ms": 1800000,
   "pool": {},
-  "max_body_mb": 8,
+  "max_body_mb": 64,
   "namespaces": ["wb-cn", "wb-global", "trae-cn", "trae-global"],
   "default_namespace": null
 }
@@ -430,7 +430,7 @@ Trae 侧已补齐 `/v1/responses`（入站 Responses → chat、出站 chat SSE 
 - **WB / Trae 是透传**：上游就是我们这套 OpenAI 方言，重建结构只会丢信息。`/v1/messages` 是例外 —— 上游是否吃 `content` 里的 parts **未实测**，所以默认丢。
 - **丢图必须留痕**：`/v1/messages` 丢弃时在该条 user 文本末尾追加 `[已移除 N 张图片：当前通道未启用图片转发]`；**纯图片消息**也会保留一条带该提示的 user 消息（否则模型连「用户发了东西」都不知道，只会顺着问题编）。
 - **开关**：`BUDDY_SWITCH_ANTHROPIC_FORWARD_IMAGES=1`（`on` / `true` / `yes`）让 WB / Trae 的 `/v1/messages` 改走带图分支。**先实测再开** —— 打开而上游不认，只是把「静默丢图」换成「上游 400」。
-- **入站体积**：请求体上限 `max_body_mb` 默认 `0` ⇒ 回落 8MB，且 `DefaultBodyLimit` 在 router 构建期固化（**改值要重启网关**）。它比上游 30MB 更早撞上：手机原图转 base64 轻易超 8MB。
+- **入站体积**：请求体上限 `max_body_mb` 默认 64MB（`0` 视为未设置，同样回落 64MB），且 `DefaultBodyLimit` 在 router 构建期固化（**改值要重启网关**）。注意 Qoder 上游仍为 30MB：请求体超过 30MB 会在**上游**失败，而不是在本地被 413 —— 64MB 的本地上限并不代表上游能吃下同样大的请求体。
 
 ### 4.5 思考档位（Trae 出口 · issue #127）
 
