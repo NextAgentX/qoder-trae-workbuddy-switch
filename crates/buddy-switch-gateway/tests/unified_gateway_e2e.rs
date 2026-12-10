@@ -326,7 +326,7 @@ async fn models_aggregates_every_enabled_namespace_with_a_reason_per_segment() {
     for (namespace, meta) in namespaces {
         let source = meta["source"].as_str().unwrap_or_default();
         assert!(
-            matches!(source, "live" | "cached" | "builtin"),
+            matches!(source, "live" | "cached" | "builtin" | "unavailable"),
             "{namespace} 的来源应是既有词汇表里的值，实际 {source}"
         );
         // ★ 恒非空契约：非实时（或读不到）必须有原因

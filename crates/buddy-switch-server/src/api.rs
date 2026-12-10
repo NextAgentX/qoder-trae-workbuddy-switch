@@ -5736,6 +5736,7 @@ async fn api_trae_gateway_models(RawQuery(query): RawQuery) -> Response {
             ))
             .clone()
     };
+    trae::model_list_upstream::ensure_fresh(variant).await;
     buddy_switch_gateway::trae::catalog::ensure_fresh(variant).await;
     let max_mode = buddy_switch_gateway::trae::TraeGateway::shared_state().max_mode_now();
     json_ok(buddy_switch_gateway::trae::payload::models_response_for(
@@ -5750,6 +5751,7 @@ async fn api_trae_gateway_models(RawQuery(query): RawQuery) -> Response {
 /// 因此随客户端刷新而变。`variant` 缺失 / 未知 → 默认变体（TraeWork）。
 async fn api_trae_client_models(RawQuery(query): RawQuery) -> Response {
     let variant = parse_trae_variant(query_value(query.as_deref(), "variant").as_deref());
+    trae::model_list_upstream::ensure_fresh(variant).await;
     json_ok(
         serde_json::to_value(trae::model_list::read_client_model_list(variant))
             .unwrap_or_else(|error| json!({ "source": "missing", "note": error.to_string() })),
@@ -5776,10 +5778,15 @@ async fn api_trae_refresh_client_models(Json(body): Json<Value>) -> Response {
     }
     let variant = parse_trae_variant(body.get("variant").and_then(Value::as_str));
     match trae::model_list_upstream::refresh(variant).await {
-        Ok(_) => json_ok(
-            serde_json::to_value(trae::model_list::read_client_model_list(variant))
-                .unwrap_or_else(|error| json!({ "source": "missing", "note": error.to_string() })),
-        ),
+        Ok(_) => {
+            buddy_switch_gateway::trae::catalog::sync_from_upstream_cache(variant);
+            json_ok(
+                serde_json::to_value(trae::model_list::read_client_model_list(variant))
+                    .unwrap_or_else(
+                        |error| json!({ "source": "missing", "note": error.to_string() }),
+                    ),
+            )
+        }
         // 抓取失败的**唯一出口**：把原因原样交给界面（含「缺请求头 / 版本过期」的提示），
         // 不把「上游没回」包装成「没有模型」。
         Err(error) => json_ok(json!({

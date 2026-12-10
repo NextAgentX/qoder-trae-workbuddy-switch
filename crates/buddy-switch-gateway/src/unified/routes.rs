@@ -749,12 +749,23 @@ async fn collect_namespace_models(
                 }
             }
             RelayTarget::Trae(variant) => {
+                if buddy_switch_core::modules::trae::model_list_upstream::is_supported(variant) {
+                    if refresh {
+                        let _ =
+                            buddy_switch_core::modules::trae::model_list_upstream::refresh(variant)
+                                .await;
+                    } else {
+                        buddy_switch_core::modules::trae::model_list_upstream::ensure_fresh(
+                            variant,
+                        )
+                        .await;
+                    }
+                    crate::trae::catalog::sync_from_upstream_cache(variant);
+                }
                 // 官方目录（逐模型 dev/max）：过期先同步；失败静默沿用旧缓存。
                 crate::trae::catalog::ensure_fresh(variant).await;
                 let list =
                     buddy_switch_core::modules::trae::model_list::read_client_model_list(variant);
-                // 客户端拉过清单 ⇒ 视作「实时」（它的新鲜度 = 客户端最后一次刷新）
-                let from_client = !list.groups.is_empty();
                 let max_mode = crate::trae::TraeGateway::shared_state().max_mode_now();
                 let models = crate::trae::payload::models_response_for(
                     variant,
@@ -767,18 +778,25 @@ async fn collect_namespace_models(
                 .and_then(|data| data.as_array())
                 .cloned()
                 .unwrap_or_default();
+                let (source, note) = if models.is_empty() {
+                    (
+                        "unavailable",
+                        Some(list.note.unwrap_or_else(|| {
+                            "暂无可用模型，请点击「从上游拉取」或启动一次 Trae 客户端".to_string()
+                        })),
+                    )
+                } else if list.source
+                    == buddy_switch_core::modules::trae::model_list_upstream::SOURCE_UPSTREAM
+                {
+                    ("live", list.note)
+                } else {
+                    ("cached", list.note)
+                };
                 NamespaceModels {
                     namespace: spec.id,
-                    source: if from_client { "live" } else { "builtin" },
+                    source,
                     fetched_at: Some(list.read_at),
-                    note: if from_client {
-                        None
-                    } else {
-                        Some(
-                            "客户端未拉取过模型清单（Trae 需至少启动过一次），展示的是静态兜底清单"
-                                .to_string(),
-                        )
-                    },
+                    note,
                     models,
                 }
             }

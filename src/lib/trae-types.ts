@@ -1006,6 +1006,8 @@ export interface TraeClientModelList {
   uid: string | null;
   /** 按 function 分组（`solo_work_lite` / `solo_coder` …；取值按产品线不同）。 */
   groups: TraeClientModelGroup[];
+  /** 网关按对话 `function` 优先级链实际可服务的模型 ID 列表（禁用过滤前）。 */
+  servableNames?: string[];
   /** 读不到的原因，或「客户端里存有多份缓存」这类提示。 */
   note: string | null;
 }

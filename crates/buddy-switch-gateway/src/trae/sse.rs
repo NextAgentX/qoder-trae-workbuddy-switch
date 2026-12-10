@@ -1027,6 +1027,95 @@ pub(crate) fn text_tool_scan_with(declares_tools: bool, model: &str) -> bool {
     declares_tools && super::text_tools::text_tool_scan_enabled(model)
 }
 
+pub type UpstreamByteStream =
+    std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, reqwest::Error>> + Send>>;
+
+/// 流式首帧窥探结果（用于在发送 HTTP 200 头前拦截 `4001` / `4023` function 不匹配）。
+pub enum PeekedFirstFrame {
+    FunctionMismatch(SoloFailure),
+    Ready {
+        prefix: Vec<Bytes>,
+        stream: UpstreamByteStream,
+    },
+}
+
+/// 在发送响应头前读取首个（或 metadata 后的第一个）SOLO SSE 事件；
+/// 若上游因 `function` 白名单拒绝（`4001` / `4023`），截获并交由上层切换下一个候选 `function`。
+pub async fn peek_function_mismatch(
+    response: reqwest::Response,
+    capture: Option<&super::capture::Capture>,
+) -> PeekedFirstFrame {
+    let mut stream: UpstreamByteStream = Box::pin(response.bytes_stream());
+    let mut parser = SoloParser::new();
+    let mut prefix: Vec<Bytes> = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut saw_metadata_only = false;
+
+    loop {
+        let wait = if saw_metadata_only {
+            std::time::Duration::from_secs(5)
+        } else {
+            std::time::Duration::from_secs(20)
+        };
+        let chunk = match tokio::time::timeout(wait, stream.next()).await {
+            Ok(Some(Ok(chunk))) => chunk,
+            Ok(None) => {
+                // Flush trailing frame without final blank line on clean EOF.
+                for event in parser.finish() {
+                    if event.event == "error" && matches!(event.error_code, Some(4001 | 4023)) {
+                        if let Some(capture) = capture {
+                            for item in &prefix {
+                                capture.append("_upstream_resp.ndjson", item);
+                            }
+                        }
+                        return PeekedFirstFrame::FunctionMismatch(SoloFailure {
+                            code: event.error_code.unwrap_or(4001),
+                            message: event.error_message,
+                            plan: event.error_plan,
+                        });
+                    }
+                    if event.event != "metadata" {
+                        break;
+                    }
+                }
+                return PeekedFirstFrame::Ready { prefix, stream };
+            }
+            _ => return PeekedFirstFrame::Ready { prefix, stream },
+        };
+        total_bytes = total_bytes.saturating_add(chunk.len());
+        prefix.push(chunk.clone());
+
+        let events = parser.feed(&chunk);
+        let mut saw_complete_non_meta = false;
+        for event in events {
+            match event.event.as_str() {
+                "metadata" => {
+                    saw_metadata_only = true;
+                }
+                "error" if matches!(event.error_code, Some(4001 | 4023)) => {
+                    if let Some(capture) = capture {
+                        for item in &prefix {
+                            capture.append("_upstream_resp.ndjson", item);
+                        }
+                    }
+                    return PeekedFirstFrame::FunctionMismatch(SoloFailure {
+                        code: event.error_code.unwrap_or(4001),
+                        message: event.error_message,
+                        plan: event.error_plan,
+                    });
+                }
+                _ => {
+                    saw_complete_non_meta = true;
+                    break;
+                }
+            }
+        }
+        if saw_complete_non_meta || prefix.len() >= 4 || total_bytes >= 64 * 1024 {
+            return PeekedFirstFrame::Ready { prefix, stream };
+        }
+    }
+}
+
 /// 把上游响应体流式转换为 OpenAI SSE，逐块送入 `sender`。
 ///
 /// **总是**以 `data: [DONE]` 收尾（除非发送端已被对端丢弃），保证客户端不会悬挂。
@@ -1046,6 +1135,30 @@ pub async fn stream_convert(
     // 未声明 ⇒ 正文里的 `<tool_call>` 之类只是文本，不还原成调用。
     declares_tools: bool,
 ) -> StreamOutcome {
+    stream_convert_from_parts(
+        Vec::new(),
+        Box::pin(response.bytes_stream()),
+        sender,
+        chat_id,
+        model,
+        capture,
+        policy,
+        declares_tools,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_convert_from_parts(
+    prefix: Vec<Bytes>,
+    stream: UpstreamByteStream,
+    sender: mpsc::Sender<Result<Bytes, io::Error>>,
+    chat_id: &str,
+    model: &str,
+    capture: Option<&super::capture::Capture>,
+    policy: super::pool::ClientPolicy,
+    declares_tools: bool,
+) -> StreamOutcome {
     let mut parser = SoloParser::new();
     let mut outcome = StreamOutcome::default();
     let mut cache_pool_assigned: Option<bool> = None;
@@ -1053,7 +1166,7 @@ pub async fn stream_convert(
     let mut state = StreamState::default();
     // P2-6：两个条件同时成立才扫 —— 请求声明了 tools，且模型/环境开关允许。
     state.text_tool_scan = text_tool_scan_with(declares_tools, model);
-    let mut stream = response.bytes_stream();
+    let mut stream = futures_util::stream::iter(prefix.into_iter().map(Ok)).chain(stream);
 
     while let Some(item) = stream.next().await {
         let chunk = match item {

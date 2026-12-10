@@ -181,6 +181,12 @@ pub struct ClientModel {
     /// [`filter_by_plan`]（当前**无调用点**，`plan_filter` 开关保持默认关）。
     #[serde(default)]
     pub display_contact_config: Option<Value>,
+    /// 上游 `is_invisible_to_user`（`true` = 对用户隐藏 / 不对外提供）。
+    #[serde(default)]
+    pub is_invisible: bool,
+    /// 上游 `config_switch` 显式关闭（`false` / `0` / `"off"` / `"disabled"` / `{"enable":false}`）。
+    #[serde(default)]
+    pub config_switch_off: bool,
 }
 
 /// `context_window_tokens` 的 `dev` / `max` 两档（chat_v3 等 IDE 条目形态）。
@@ -226,6 +232,140 @@ impl ClientModel {
     pub fn is_enterprise_builtin(&self) -> bool {
         self.config_source == Some(2)
     }
+
+    /// 该条目是否允许暴露到 OpenAI 兼容网关（`/v1/models` 及 UI 可用表）。
+    ///
+    /// 缺省字段按 fail-open 保留；**明确下线 / 非对话 / 自定义槽位**一律剔除：
+    /// - `is_invisible == true`（`is_invisible_to_user`）
+    /// - `status == Some(false)`（上游明确下线）
+    /// - `config_switch_off == true`（上游配置开关关闭）
+    /// - `usage` 非空且不等于 `"chat_completion"`（非对话模型）
+    /// - `is_bypass` / `is_custom_model` / `config_source == Some(3)`（自定义 / 第三方路由槽位）
+    pub fn is_gateway_servable(&self) -> bool {
+        if self.is_invisible || self.config_switch_off || self.is_bypass || self.is_custom_model {
+            return false;
+        }
+        if self.status == Some(false) {
+            return false;
+        }
+        if self.config_source == Some(3) {
+            return false;
+        }
+        if let Some(usage) = self
+            .usage
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !usage.eq_ignore_ascii_case("chat_completion") {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// 判断上游 `config_switch` 是否**显式关闭**（缺失 / null / 未知形态按 fail-open 返回 `false`）。
+pub(crate) fn config_switch_disabled(value: Option<&Value>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    match value {
+        Value::Null => false,
+        Value::Bool(enabled) => !enabled,
+        Value::Number(num) => num.as_i64() == Some(0) || num.as_f64() == Some(0.0),
+        Value::String(text) => matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "false" | "0" | "off" | "disabled"
+        ),
+        Value::Object(map) => {
+            map.get("enable")
+                .or_else(|| map.get("enabled"))
+                .and_then(Value::as_bool)
+                == Some(false)
+        }
+        _ => false,
+    }
+}
+
+/// 过滤分组内的不可服务条目，并丢弃清空后的空分组。
+pub(crate) fn filter_servable_groups(groups: Vec<ClientModelGroup>) -> Vec<ClientModelGroup> {
+    groups
+        .into_iter()
+        .filter_map(|mut group| {
+            group.models.retain(ClientModel::is_gateway_servable);
+            (!group.models.is_empty()).then_some(group)
+        })
+        .collect()
+}
+
+/// 按变体的对话 `function` 优先级链解析**可由网关对外服务的模型**（保序去重）。
+///
+/// 同名模型若在多个对话分组出现，优先命中优先级最高的分组（保留其上下文窗口、档位、倍率）。
+pub fn servable_models_of<'a>(
+    groups: &'a [ClientModelGroup],
+    variant: TraeVariant,
+) -> Vec<(&'static str, &'a ClientModel)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for &function in variant.chat_functions() {
+        for group in groups
+            .iter()
+            .filter(|group| group.function.eq_ignore_ascii_case(function))
+        {
+            for model in &group.models {
+                if model.is_gateway_servable() && seen.insert(model.name.as_str()) {
+                    out.push((function, model));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 查某模型在哪些对话 `function` 分组可用（按变体优先级排序，用于出站路由与 4001/4023 回退）。
+pub fn candidate_functions_for_model(
+    groups: &[ClientModelGroup],
+    variant: TraeVariant,
+    model: &str,
+) -> Vec<&'static str> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut exact = Vec::new();
+    let mut ci = Vec::new();
+    for &function in variant.chat_functions() {
+        let has_exact = groups
+            .iter()
+            .filter(|g| g.function.eq_ignore_ascii_case(function))
+            .flat_map(|g| g.models.iter())
+            .any(|m| m.is_gateway_servable() && m.name == trimmed);
+        if has_exact {
+            exact.push(function);
+            continue;
+        }
+        let has_ci = groups
+            .iter()
+            .filter(|g| g.function.eq_ignore_ascii_case(function))
+            .flat_map(|g| g.models.iter())
+            .any(|m| m.is_gateway_servable() && m.name.eq_ignore_ascii_case(trimmed));
+        if has_ci {
+            ci.push(function);
+        }
+    }
+    if !exact.is_empty() {
+        exact
+    } else {
+        ci
+    }
+}
+
+fn servable_names_of(groups: &[ClientModelGroup], variant: TraeVariant) -> Vec<String> {
+    servable_models_of(groups, variant)
+        .into_iter()
+        .map(|(_, model)| model.name.clone())
+        .collect()
 }
 
 /// 思考档位的声明状态。
@@ -268,6 +408,9 @@ pub struct ClientModelList {
     /// 命中的缓存键里的 uid（`<uid><分隔符>…` 的前缀）。
     pub uid: Option<String>,
     pub groups: Vec<ClientModelGroup>,
+    /// Pre-disabled servable model IDs derived via `servable_models_of(groups, variant)`.
+    #[serde(default)]
+    pub servable_names: Vec<String>,
     /// 读不到时说明原因；正常时也可能带「检测到多份缓存」这类提示。
     pub note: Option<String>,
 }
@@ -283,6 +426,7 @@ impl ClientModelList {
             data_dir: data_dir.map(|dir| dir.to_string_lossy().to_string()),
             uid: None,
             groups: Vec::new(),
+            servable_names: Vec::new(),
             note: Some(note.into()),
         }
     }
@@ -300,6 +444,8 @@ impl ClientModelList {
         read_at: i64,
         note: String,
     ) -> Self {
+        let groups = normalize_upstream_groups(variant, groups);
+        let servable_names = servable_names_of(&groups, variant);
         Self {
             variant: variant.as_str().to_string(),
             variant_label: variant.display_name().to_string(),
@@ -307,7 +453,8 @@ impl ClientModelList {
             read_at,
             data_dir: None,
             uid: None,
-            groups: normalize_upstream_groups(variant, groups),
+            groups,
+            servable_names,
             note: Some(note),
         }
     }
@@ -560,10 +707,12 @@ fn read_dir_model_list(
     let Some(hit) = read_key_from_db(&db, variant, prefer_uid)? else {
         return Ok(None);
     };
-    let groups = parse_groups(&hit.value);
+    let merged = merge_parsed_groups(&hit.values);
+    let groups = filter_servable_groups(merged);
     if groups.is_empty() {
         return Ok(None);
     }
+    let servable_names = servable_names_of(&groups, variant);
 
     let note = if hit.key_count > 1 {
         Some(format!(
@@ -583,8 +732,31 @@ fn read_dir_model_list(
         data_dir: Some(dir.to_string_lossy().to_string()),
         uid: hit.uid,
         groups,
+        servable_names,
         note,
     }))
+}
+
+/// 合并同一 uid 下多份键值（主组键排最前）里的 function 分组，按 function 名去重合并。
+fn merge_parsed_groups(values: &[String]) -> Vec<ClientModelGroup> {
+    let mut merged: Vec<ClientModelGroup> = Vec::new();
+    for raw in values {
+        for group in parse_groups(raw) {
+            if let Some(existing) = merged
+                .iter_mut()
+                .find(|g| g.function.eq_ignore_ascii_case(&group.function))
+            {
+                for model in group.models {
+                    if !existing.models.iter().any(|m| m.name == model.name) {
+                        existing.models.push(model);
+                    }
+                }
+            } else {
+                merged.push(group);
+            }
+        }
+    }
+    merged
 }
 
 /// 一次命中的结果。
@@ -593,7 +765,8 @@ struct KeyHit {
     uid: Option<String>,
     /// 命中的键总数（> 1 表示客户端里存了多份缓存）。
     key_count: usize,
-    value: String,
+    /// 同 uid 下的键内容（主 function 命中键排第一，其余同 uid 键随后合并）。
+    values: Vec<String>,
 }
 
 /// 从 `state.vscdb` 读模型清单键。
@@ -686,7 +859,7 @@ fn read_key_from_db(
         return Ok(None);
     }
     // ② 同 uid 内优先「内容里含本程序位 function 分组」的键（顺序即 rowid 顺序）。
-    let mut candidates: Vec<&(String, String)> = scoped
+    let candidates: Vec<&(String, String)> = scoped
         .iter()
         .copied()
         .filter(|(_, value)| {
@@ -695,19 +868,28 @@ fn read_key_from_db(
                 .any(|group| group.function == function)
         })
         .collect();
-    if candidates.is_empty() {
-        // 同 uid 内没有任何一份含目标分组：回退该 uid 的第一条，让读取本身可用；
-        // 出口侧（`servable_entries`）负责 fail-closed。
-        candidates = scoped;
-    }
-    let Some((key, value)) = candidates.first().copied() else {
+    let Some((winning_key, winning_value)) = candidates
+        .first()
+        .copied()
+        .or_else(|| scoped.first().copied())
+    else {
         return Ok(None);
     };
+    let winning_uid = uid_from_key(winning_key);
+    let mut values = vec![winning_value.clone()];
+    // 同 uid 下可能同时存有 `_`（IDE）与 `:`（SOLO）两份键，仅在同 uid 内合并，绝不跨 uid。
+    if let Some(ref uid) = winning_uid {
+        for (other_key, other_value) in &scoped {
+            if other_key != winning_key && key_belongs_to_uid(other_key, uid) {
+                values.push(other_value.clone());
+            }
+        }
+    }
 
     Ok(Some(KeyHit {
-        uid: uid_from_key(key),
+        uid: winning_uid,
         key_count,
-        value: value.clone(),
+        values,
     }))
 }
 
@@ -847,6 +1029,8 @@ fn parse_model(value: &Value) -> Option<ClientModel> {
         // ★ issue #154 B01/C04：除原始 `display_contact_config` 外，兼容本机实测的
         //   `features.access.data.identity_list` 套餐路径（见 [`parse_contact_config`]）。
         display_contact_config: parse_contact_config(value),
+        is_invisible: bool_field(value, "is_invisible_to_user"),
+        config_switch_off: config_switch_disabled(value.get("config_switch")),
     })
 }
 
@@ -1071,6 +1255,8 @@ pub fn parse_billing_features(features: Option<&Value>) -> Option<ClientModel> {
         is_custom_model: false,
         provider: None,
         display_contact_config: None,
+        is_invisible: false,
+        config_switch_off: false,
     });
 }
 /// 解析 `reasoning_effort_config` → `(可选档位, 默认档, 声明状态)`。
@@ -1977,5 +2163,72 @@ mod tests {
             merged.groups.iter().any(|g| g.function == "chat_v3"),
             "TraeMerged 主组必须归一为 chat_v3"
         );
+    }
+
+    #[test]
+    fn is_gateway_servable_filters_offline_nonchat_and_custom_slots() {
+        let raw = r#"{"chat_v3":[
+            {"name":"ok-explicit","status":true,"usage":"chat_completion","config_switch":true,"config_source":1},
+            {"name":"ok-omitted"},
+            {"name":"off-status","status":false,"usage":"chat_completion"},
+            {"name":"invisible","is_invisible_to_user":true,"usage":"chat_completion"},
+            {"name":"switch-bool","config_switch":false},
+            {"name":"switch-num","config_switch":0},
+            {"name":"switch-str","config_switch":"off"},
+            {"name":"switch-obj","config_switch":{"enable":false}},
+            {"name":"non-chat","usage":"embedding"},
+            {"name":"custom-flag","is_custom_model":true},
+            {"name":"provider-bypass","provider":"openrouter"},
+            {"name":"custom-slot","config_source":3}
+        ]}"#;
+        let parsed = parse_groups(raw);
+        let servable: Vec<&str> = parsed[0]
+            .models
+            .iter()
+            .filter(|m| m.is_gateway_servable())
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(servable, vec!["ok-explicit", "ok-omitted"]);
+
+        let key = format!("7100000000000001_{MODEL_LIST_KEY_SUFFIX}");
+        let root = temp_user_data(&[(key.as_str(), raw)]);
+        let loaded = read_dir_model_list(&root, TraeVariant::TraeMerged, Some("7100000000000001"))
+            .expect("读库不该失败")
+            .expect("应当读到清单");
+        let names: Vec<&str> = loaded.groups[0]
+            .models
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["ok-explicit", "ok-omitted"]);
+        assert_eq!(loaded.servable_names, vec!["ok-explicit", "ok-omitted"]);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn same_uid_merges_sibling_keys_without_crossing_uid() {
+        let solo_val = r#"{"solo_work_lite":[{"name":"solo-only"}]}"#;
+        let ide_val = r#"{"chat_v3":[{"name":"chat-only"}]}"#;
+        let other_val = r#"{"builder_v3":[{"name":"other-uid-model"}]}"#;
+        let my_solo_key = format!("8100000000000001:{MODEL_LIST_KEY_SUFFIX}");
+        let my_ide_key = format!("8100000000000001_{MODEL_LIST_KEY_SUFFIX}");
+        let other_key = format!("8100000000000002_{MODEL_LIST_KEY_SUFFIX}");
+        let root = temp_user_data(&[
+            (my_solo_key.as_str(), solo_val),
+            (my_ide_key.as_str(), ide_val),
+            (other_key.as_str(), other_val),
+        ]);
+
+        let list = read_dir_model_list(&root, TraeVariant::TraeMerged, Some("8100000000000001"))
+            .expect("读库不该失败")
+            .expect("应当读到清单");
+        assert_eq!(list.uid.as_deref(), Some("8100000000000001"));
+        assert!(list.groups.iter().any(|g| g.function == "chat_v3"));
+        assert!(list.groups.iter().any(|g| g.function == "solo_work_lite"));
+        assert!(!list.groups.iter().any(|g| g.function == "builder_v3"));
+        assert!(list.servable_names.contains(&"chat-only".to_string()));
+        assert!(list.servable_names.contains(&"solo-only".to_string()));
+        assert!(!list.servable_names.contains(&"other-uid-model".to_string()));
+        cleanup(&root);
     }
 }

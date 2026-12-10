@@ -533,6 +533,9 @@ pub struct TraeGatewayState {
     /// 仅在 `session_usage_readback=true` 且配置了 base_url 时被后台任务读写；
     /// 默认关闭时它永远为空，不产生任何出站请求。
     pub session_usage_baselines: Arc<Mutex<HashMap<String, SessionUsageBaseline>>>,
+    /// 运行期按 `(variant, model_lower)` 记忆已实测通过的 `function` 分组，
+    /// 避免每次请求都先试失败再回退。
+    pub resolved_functions: Arc<RwLock<HashMap<(TraeVariant, String), String>>>,
 }
 
 impl TraeGatewayState {
@@ -568,6 +571,33 @@ impl TraeGatewayState {
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
             upstream: TRAE_AGENT_HOST.to_string(),
             session_usage_baselines: Arc::new(Mutex::new(HashMap::new())),
+            resolved_functions: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub async fn cached_function_for(&self, variant: TraeVariant, model: &str) -> Option<String> {
+        let key = (variant, model.trim().to_ascii_lowercase());
+        self.resolved_functions.read().await.get(&key).cloned()
+    }
+
+    pub async fn remember_function_for(&self, variant: TraeVariant, model: &str, function: &str) {
+        let trimmed = model.trim();
+        let func = function.trim();
+        if trimmed.is_empty() || func.is_empty() {
+            return;
+        }
+        let key = (variant, trimmed.to_ascii_lowercase());
+        self.resolved_functions
+            .write()
+            .await
+            .insert(key, func.to_string());
+    }
+
+    pub async fn forget_function_for(&self, variant: TraeVariant, model: &str, function: &str) {
+        let key = (variant, model.trim().to_ascii_lowercase());
+        let mut guard = self.resolved_functions.write().await;
+        if guard.get(&key).is_some_and(|v| v == function) {
+            guard.remove(&key);
         }
     }
 
@@ -1035,6 +1065,15 @@ pub async fn spawn_listener(state: TraeGatewayState) -> anyhow::Result<GatewayHa
         )
     })?;
     let local = listener.local_addr().unwrap_or(addr);
+
+    // Fire-and-forget CN model list sync on gateway startup (TTL-bounded, silent if offline/no creds).
+    tokio::spawn(async {
+        buddy_switch_core::modules::trae::model_list_upstream::ensure_fresh(
+            TraeVariant::TraeMerged,
+        )
+        .await;
+        catalog::sync_from_upstream_cache(TraeVariant::TraeMerged);
+    });
 
     let app = router(state);
     let (tx, rx) = oneshot::channel::<()>();

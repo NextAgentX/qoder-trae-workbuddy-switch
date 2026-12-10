@@ -719,6 +719,71 @@ pub fn client_install_meta_for(variant: super::variant::TraeVariant) -> Option<C
     })
 }
 
+/// Read-only scan of locally installed CN Trae client manifests (`manifest.json` /
+/// `product.json`) to extract candidate `(ide_version, ide_version_code)` hints for
+/// upstream list headers. Returns raw strings; validation and anti-downgrade checks
+/// live in [`super::versions`].
+pub(crate) fn detected_cn_client_versions() -> (Option<String>, Option<String>) {
+    use super::variant::TraeVariant;
+
+    let relative_files: &[&[&str]] = &[
+        &["manifest.json"],
+        &["resources", "app", "product.json"],
+        &["Contents", "Resources", "manifest.json"],
+        &["Contents", "Resources", "app", "product.json"],
+    ];
+
+    let mut best_ver: Option<(u64, u64, u64, String)> = None;
+    let mut best_code: Option<(u32, String)> = None;
+
+    for variant in [
+        TraeVariant::TraeMerged,
+        TraeVariant::Trae,
+        TraeVariant::TraeWork,
+    ] {
+        let Some(exe) = detect_install_for(variant).exe else {
+            continue;
+        };
+        let Some(root) = exe.parent() else {
+            continue;
+        };
+        for rel in relative_files {
+            let path = rel.iter().fold(root.to_path_buf(), |acc, p| acc.join(p));
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            for key in ["ideVersion", "traeVersion", "version", "buildVersion"] {
+                if let Some(raw) = value.get(key).and_then(|v| v.as_str()) {
+                    let trimmed = raw.trim();
+                    if let Some((maj, min, pat)) = super::versions::parse_semver_tuple(trimmed) {
+                        let candidate = (maj, min, pat, trimmed.to_string());
+                        if best_ver.as_ref().is_none_or(|cur| {
+                            (candidate.0, candidate.1, candidate.2) > (cur.0, cur.1, cur.2)
+                        }) {
+                            best_ver = Some(candidate);
+                        }
+                    }
+                }
+            }
+            for key in ["ideVersionCode", "versionCode", "buildVersion"] {
+                if let Some(raw) = value.get(key).and_then(|v| v.as_str()) {
+                    let trimmed = raw.trim();
+                    if let Some(num) = super::versions::parse_yyyymmdd(trimmed) {
+                        if best_code.as_ref().is_none_or(|cur| num > cur.0) {
+                            best_code = Some((num, trimmed.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (best_ver.map(|v| v.3), best_code.map(|c| c.1))
+}
+
 /// 客户端在上游眼里的「系统信息」。
 ///
 /// 真机取值来自客户端的 `iCubeSystemInformationService`（`deviceModel` /

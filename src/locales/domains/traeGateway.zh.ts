@@ -19,9 +19,9 @@ export const zh = {
   // gateway/trae-model-list.tsx —— 模型清单
   // =====================================================================
   "trae.gateway.models.summary": "共 {count} 个 · 默认 {model}",
-  "trae.gateway.models.note": "清单读自 Trae 客户端的本地缓存（上游下发），客户端刷新后这里会跟着变；网关对外清单（/v1/models）按 API Key 的归属程序位取，两条程序位的内容不同。",
+  "trae.gateway.models.note": "清单仅展示网关可服务的对话模型（同步自直连上游或本地客户端缓存）；点「从上游拉取清单」可随时按账号凭据主动拉新。",
   "trae.gateway.models.empty": "暂无模型数据。",
-  "trae.gateway.models.emptyDesc": "客户端未启动 / 未登录 / 尚未拉取清单时这里为空；在客户端刷新模型列表后点「重新读取」即可。",
+  "trae.gateway.models.emptyDesc": "尚未从上游或本地客户端读取到可用模型；请点击「从上游拉取清单」，或在启动 Trae 客户端并登录后点「重新读取」。",
   "trae.gateway.models.refresh": "重新读取",
   "trae.gateway.models.scanning": "读取中…",
   "trae.gateway.models.program": "选择目标客户端",
