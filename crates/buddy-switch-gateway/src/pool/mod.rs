@@ -796,7 +796,9 @@ pub fn classify_event(status: u16, body: &str) -> UpstreamEvent {
     if status == 401 || status == 403 {
         return UpstreamEvent::AuthRejected;
     }
-    if status >= 500 {
+    // status == 0 表示传输层失败（如连接复位 / DNS / TLS 错误，未收到上游 HTTP 状态码），
+    // 不能落入 UpstreamEvent::Client 误判为「4xx 调用方错误（不换号）」。
+    if status == 0 || status >= 500 {
         return UpstreamEvent::Server;
     }
     UpstreamEvent::Client
@@ -2660,6 +2662,10 @@ mod tests {
         );
         assert_eq!(classify_event(404, "not found"), UpstreamEvent::NotFound);
         assert_eq!(classify_event(503, "boom"), UpstreamEvent::Server);
+        assert_eq!(
+            classify_event(0, "transport error: Connection reset by peer (os error 104)"),
+            UpstreamEvent::Server
+        );
         assert_eq!(classify_event(400, "bad"), UpstreamEvent::Client);
         // ★ issue #100：401/403 = **凭据被拒**，不是「调用方错误」。
         //   变异：删掉 classify_event 里那条 401/403 分支 ⇒ 下面两条红，
