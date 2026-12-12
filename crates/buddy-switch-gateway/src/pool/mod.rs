@@ -2663,7 +2663,10 @@ mod tests {
         assert_eq!(classify_event(404, "not found"), UpstreamEvent::NotFound);
         assert_eq!(classify_event(503, "boom"), UpstreamEvent::Server);
         assert_eq!(
-            classify_event(0, "transport error: Connection reset by peer (os error 104)"),
+            classify_event(
+                0,
+                "transport error: Connection reset by peer (os error 104)"
+            ),
             UpstreamEvent::Server
         );
         assert_eq!(classify_event(400, "bad"), UpstreamEvent::Client);
