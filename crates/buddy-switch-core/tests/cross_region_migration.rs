@@ -41,16 +41,14 @@ const CN_UID: &str = "uid-cn-src";
 const GLOBAL_UID: &str = "uid-global-dst";
 const CID: &str = "11111111-2222-3333-4444-555555555555";
 
-/// 认证文件相对 home 的平台结构（与 `auth_file` 独立编码，避免依赖被测函数自身）。
+/// 认证文件相对 home 的结构（5.13+）：CN `~/.workbuddy/auth/`、Global `~/.workbuddy-ai/auth/`。
 fn auth_rel(filename: &str) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    let dir = "AppData/Local/CodeBuddyExtension/Data/Public/auth";
-    #[cfg(target_os = "macos")]
-    let dir = "Library/Application Support/CodeBuddyExtension/Data/Public/auth";
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let dir = ".local/share/CodeBuddyExtension/Data/Public/auth";
-
-    Path::new(dir).join(filename)
+    let dir = if filename.contains("-ai.") {
+        ".workbuddy-ai"
+    } else {
+        ".workbuddy"
+    };
+    Path::new(dir).join("auth").join(filename)
 }
 
 fn unique_temp_dir(label: &str) -> PathBuf {

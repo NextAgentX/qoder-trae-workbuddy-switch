@@ -66,17 +66,15 @@ const CN_AUTH_BEFORE: &str = r#"{"account":{"uid":"preexisting-cn"},"auth":{"acc
 
 const GLOBAL_AUTH_BEFORE: &str = r#"{"account":{"uid":"preexisting-global"},"auth":{"accessToken":"GLOBAL_PRE","domain":"www.workbuddy.ai"},"marker":"GLOBAL_BEFORE"}"#;
 
-/// 认证文件相对 home 的平台结构（与 `auth_file::auth_candidates_for` 独立编码，
-/// 从而不依赖被测函数自身，保证断言可证伪）。
+/// 认证文件相对 home 的结构（5.13+）：CN `~/.workbuddy/auth/`、Global `~/.workbuddy-ai/auth/`。
+/// 与 `auth_file::auth_candidates_for` **独立编码**，保证断言可证伪。
 fn auth_rel(filename: &str) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    let dir = "AppData/Local/CodeBuddyExtension/Data/Public/auth";
-    #[cfg(target_os = "macos")]
-    let dir = "Library/Application Support/CodeBuddyExtension/Data/Public/auth";
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let dir = ".local/share/CodeBuddyExtension/Data/Public/auth";
-
-    Path::new(dir).join(filename)
+    let dir = if filename.contains("-ai.") {
+        ".workbuddy-ai"
+    } else {
+        ".workbuddy"
+    };
+    Path::new(dir).join("auth").join(filename)
 }
 
 fn unique_temp_dir(label: &str) -> PathBuf {

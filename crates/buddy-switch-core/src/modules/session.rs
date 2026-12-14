@@ -4686,18 +4686,17 @@ mod tests {
     /// 夹具必须把它写对，否则批量复制会因「源 uid 取不到」整批跳过。
     fn write_source_auth(home: &Path, region: Region, uid: &str) {
         // 与 `auth_file::auth_candidates_for` **独立编码**（不 import 被测路径，
-        // 保证「写错位置 ⇒ 测试红」是可证伪的）。
-        #[cfg(target_os = "windows")]
-        let dir = "AppData/Local/CodeBuddyExtension/Data/Public/auth";
-        #[cfg(target_os = "macos")]
-        let dir = "Library/Application Support/CodeBuddyExtension/Data/Public/auth";
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let dir = ".local/share/CodeBuddyExtension/Data/Public/auth";
+        // 保证「写错位置 ⇒ 测试红」是可证伪的）。5.13+ 结构为 `<configDir>/auth/<filename>`。
+        let config_dir = if region == Region::Cn {
+            ".workbuddy"
+        } else {
+            ".workbuddy-ai"
+        };
         let filename = match region {
             Region::Cn => "workbuddy-desktop.info",
             Region::Global => "workbuddy-desktop-ai.info",
         };
-        let path = home.join(dir).join(filename);
+        let path = home.join(config_dir).join("auth").join(filename);
         std::fs::create_dir_all(path.parent().expect("auth parent")).unwrap();
         std::fs::write(path, format!(r#"{{"account":{{"uid":"{uid}"}}}}"#)).unwrap();
     }

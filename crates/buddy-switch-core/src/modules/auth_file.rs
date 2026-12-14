@@ -32,24 +32,29 @@ pub fn auth_file_path_for(region: Region) -> PathBuf {
         })
 }
 
-/// region 认证文件探测候选（严格超集；第 0 项保证与既有主路径一致）。
-///
-/// CN 保留既有主路径为第 0 项（macOS `Library/Application Support/…`、
-/// Windows `AppData/Local/…`、Linux `.local/share/…`），其余仅为「主路径不存在
-/// 时的回退」，不改变既有命中结果。
+/// region 认证文件探测候选：第 0 项为 5.13+ 客户端真实读取的 `<configDir>/auth/<filename>`
+/// （configDir 即 [`session_data_dir`](super::session::session_data_dir)，CN `~/.workbuddy`、
+/// Global `~/.workbuddy-ai`），其后旧目录只作「迁移尚未发生时」的读回退。
 pub fn auth_candidates_for(region: Region) -> Vec<PathBuf> {
     let home = crate::modules::config::home_dir();
     let filename = region_spec(region).auth_filename;
+    let primary = super::session::session_data_dir(region)
+        .join("auth")
+        .join(filename);
 
     #[cfg(target_os = "macos")]
     {
-        vec![home.join(format!(
-            "Library/Application Support/CodeBuddyExtension/Data/Public/auth/{filename}"
-        ))]
+        vec![
+            primary,
+            home.join(format!(
+                "Library/Application Support/CodeBuddyExtension/Data/Public/auth/{filename}"
+            )),
+        ]
     }
     #[cfg(target_os = "windows")]
     {
         vec![
+            primary,
             home.join(format!(
                 "AppData/Local/CodeBuddyExtension/Data/Public/auth/{filename}"
             )),
@@ -61,6 +66,7 @@ pub fn auth_candidates_for(region: Region) -> Vec<PathBuf> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         vec![
+            primary,
             home.join(format!(
                 ".local/share/CodeBuddyExtension/Data/Public/auth/{filename}"
             )),
@@ -611,10 +617,7 @@ mod tests {
     fn auth_file_path_is_expected_location() {
         let p = auth_file_path();
         let s = p.to_string_lossy();
-        assert!(
-            s.contains("CodeBuddyExtension"),
-            "路径应包含 CodeBuddyExtension: {s}"
-        );
+        assert!(s.contains(".workbuddy"), "路径应为 <configDir>/auth/: {s}");
         assert!(
             s.ends_with("workbuddy-desktop.info"),
             "文件名应为 workbuddy-desktop.info: {s}"
@@ -648,11 +651,8 @@ mod tests {
             p.to_string_lossy().ends_with("workbuddy-desktop-ai.info"),
             "国际版文件名应为 workbuddy-desktop-ai.info: {p:?}"
         );
-        // CN 与 Global 目录相同、文件名不同。
-        assert_eq!(
-            auth_file_path_for(Region::Cn).parent(),
-            auth_file_path_for(Region::Global).parent()
-        );
+        // 5.13+ 两版配置目录也分开（`.workbuddy` / `.workbuddy-ai`）。
+        assert_ne!(auth_file_path_for(Region::Cn).parent(), p.parent());
     }
 
     #[test]
