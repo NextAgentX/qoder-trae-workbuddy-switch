@@ -60,9 +60,28 @@ pub fn region_app_stems(region: Region) -> &'static [&'static str] {
 /// （`D:\Program Files\WorkBuddyAI\WorkBuddyAI.exe`，而产物名是 `WorkBuddy AI`）。
 /// 同时保留有空格旧形态作为**超集**兼容，不改变「精确匹配、禁止子串」的语义。
 ///
-/// - CN：`WorkBuddy` / `CodeBuddy`（与 [`region_app_stems`] 相同，行为不变）。
+/// - CN：`WorkBuddy` / `WorkBuddy-app` / `CodeBuddy`。`WorkBuddy-app` 是
+///   5.13.1 起版本化安装布局（`versions\<ver>\WorkBuddy-app.exe`）的真实映像名：
+///   漏了它，`tasklist` 一条也匹配不到 ⇒ 关闭被当成「本来就没在跑」返回成功。
 /// - Global：`WorkBuddyAI` / `CodeBuddyAI` / `WorkBuddy AI` / `CodeBuddy AI`。
+///
+/// **仍然是精确匹配**：新增名字必须写进这张表，不能改成前缀/子串匹配 —— 后者会让
+/// `workbuddy-switch.exe` 这类同族第三方工具被误杀（见
+/// [`is_workbuddy_image_name_for`] 的护栏单测）。
 pub(crate) fn region_image_stems(region: Region) -> &'static [&'static str] {
+    match region {
+        Region::Cn => &["WorkBuddy", "WorkBuddy-app", "CodeBuddy"],
+        Region::Global => &["WorkBuddyAI", "CodeBuddyAI", "WorkBuddy AI", "CodeBuddy AI"],
+    }
+}
+
+/// 该 region **可作为启动目标**的映像名（安装根目录里的启动器）。
+///
+/// 与 [`region_image_stems`] 的差别只在 CN 的 `WorkBuddy-app`：它是 5.13.1
+/// 版本化目录（`versions\<ver>\WorkBuddy-app.exe`）里的主程序，**不是启动器**。
+/// 进程识别/关闭必须认它（issue #289），但启动仍应交给安装根目录的启动器 ——
+/// 启动器负责更新检查与单实例拉起，直接启动版本化 exe 会绕过这套流程。
+pub(crate) fn region_launch_stems(region: Region) -> &'static [&'static str] {
     match region {
         Region::Cn => &["WorkBuddy", "CodeBuddy"],
         Region::Global => &["WorkBuddyAI", "CodeBuddyAI", "WorkBuddy AI", "CodeBuddy AI"],
@@ -278,10 +297,10 @@ fn windows_fallback_exe_candidates_for(
             out.push(p);
         }
     };
-    // 每个安装目录推入该 region 的全部 App 映像（CN: WorkBuddy/CodeBuddy；
-    // Global: WorkBuddyAI/CodeBuddyAI 及有空格旧形态）。
+    // 每个安装目录推入该 region 的**启动器**映像（不含 `WorkBuddy-app`，理由见
+    // [`region_launch_stems`]）。
     let mut push_win_dir = |parts: &[&str]| {
-        for stem in region_image_stems(region) {
+        for stem in region_launch_stems(region) {
             let mut joined = parts.join("\\");
             joined.push('\\');
             joined.push_str(stem);
@@ -391,7 +410,7 @@ fn windows_process_snapshot() -> Option<Vec<WindowsSnapshotEntry>> {
                 entries.push(WindowsSnapshotEntry {
                     pid: entry.th32ProcessID,
                     image: {
-                        let raw: Vec<u16> = entry.szExeFile.iter().copied().collect();
+                        let raw: Vec<u16> = entry.szExeFile.to_vec();
                         let end = raw.iter().position(|unit| *unit == 0).unwrap_or(raw.len());
                         String::from_utf16_lossy(&raw[..end])
                     },
@@ -621,13 +640,19 @@ fn parse_windows_registry_path_lines(stdout: &str) -> Vec<PathBuf> {
     parse_windows_registry_path_lines_for(Region::Cn, stdout)
 }
 
-/// 路径最后一段必须是该 region 的 WorkBuddy/CodeBuddy 映像名（忽略 .exe）。
+/// 路径最后一段必须是该 region 的**启动器**映像名（忽略 .exe）。
+///
+/// 用 [`region_launch_stems`] 而非映像表：`WorkBuddy-app.exe` 能被识别、能关闭，
+/// 但不作为启动目标（见该函数的说明）。
+///
+/// 必须用 [`image_name_from_path_str`] 同时按 `\` 与 `/` 切分：`Path::file_name()`
+/// 在非 Windows 主机上不把 `\` 当分隔符，否则 Windows 路径的单测会在 Linux/macOS 上误红。
 fn is_workbuddy_exe_file_name_for(region: Region, path: &Path) -> bool {
-    let owned = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| image_name_from_path_str(&path.to_string_lossy()).to_string());
-    is_workbuddy_image_name_for(region, &owned)
+    let owned = image_name_from_path_str(&path.to_string_lossy()).to_string();
+    let stem = image_stem(&owned);
+    region_launch_stems(region)
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name))
 }
 
 /// CN exe 文件名判定（旧签名，仅供单测使用）。
@@ -678,18 +703,77 @@ fn windows_image_live_rows(image: &str) -> Option<Vec<WindowsProcessRow>> {
     Some(windows_rows_with_thread_counts(rows))
 }
 
-/// 精确映像名收集该 region 的 WorkBuddy/CodeBuddy PID，排除本工具、自身 PID 与 crashpad。
-/// 使用 [`region_image_stems`]（国际版无空格映像名 `WorkBuddyAI.exe`）。
+/// 收集该 region 的 WorkBuddy PID（排除本工具、自身 PID 与 crashpad）。
+///
+/// 数据源见 [`windows_workbuddy_process_rows_checked_for`]：线程快照优先，
+/// 失败才逐名 tasklist；映像名以 [`region_image_stems`] 为准（含 5.13.1 的
+/// `WorkBuddy-app.exe`）。
+///
+/// **仅供「显示/轮询判活」使用**：查询失败会降级为空表（= 未运行）。会先关闭进程
+/// 再写认证文件的路径必须调用 `checked_for`，见 [`close_workbuddy_windows_for`]。
 #[cfg(target_os = "windows")]
 fn windows_workbuddy_process_rows_for(region: Region) -> Vec<WindowsProcessRow> {
+    windows_workbuddy_process_rows_checked_for(region).unwrap_or_default()
+}
+
+/// 收集 WorkBuddy 进程行；**无法给出可信全量**时返回 `None`。
+///
+/// ## 为什么快照优先（2026-12-14，issue #289）
+///
+/// 旧实现按 [`region_image_stems`] 逐个跑 `tasklist /FI "IMAGENAME eq X.exe"`：
+/// 客户端一旦改名（5.13.1 的 `WorkBuddy-app.exe`），逐名查询必然一条不中，
+/// 关闭随后「成功」返回而进程原地不动。Toolhelp 快照一次枚举全部进程 + 线程数，
+/// 按映像名过滤，不再依赖「预先猜对每个文件名」，也不再多起 N 个子进程。
+///
+/// `None` 表示「快照失败，且 tasklist 没能把每个映像名都查成功」——部分成功同样
+/// 不可信：漏查的那个名字下可能正好藏着要关的进程。调用方（关闭/判活/写前守卫）
+/// 必须按各自的 fail-closed 语义处理，不能当成「没有进程」。
+#[cfg(target_os = "windows")]
+fn windows_workbuddy_process_rows_checked_for(region: Region) -> Option<Vec<WindowsProcessRow>> {
+    if let Some(entries) = windows_process_snapshot() {
+        return Some(windows_rows_from_snapshot_for(region, entries));
+    }
+
     let self_pid = std::process::id();
     let mut rows = Vec::new();
+    let mut all_queried = true;
     for stem in region_image_stems(region) {
-        rows.extend(windows_tasklist_image_rows(&format!("{stem}.exe")));
+        match windows_image_live_rows(&format!("{stem}.exe")) {
+            Some(live) => rows.extend(live),
+            None => all_queried = false,
+        }
     }
-    filter_windows_workbuddy_rows_for(region, &rows)
+    all_queried.then(|| {
+        filter_windows_workbuddy_rows_for(region, &rows)
+            .into_iter()
+            .filter(|r| r.pid != self_pid)
+            .collect()
+    })
+}
+
+/// 从 Toolhelp 快照筛出该 region 的 WorkBuddy 进程行（**纯函数**，便于单测钉住判定）。
+///
+/// 保留条件：不是自身 PID、线程数 > 0（排除内核残留 EPROCESS）、映像名精确命中
+/// [`region_image_stems`]。`exe_path` 留空 —— 快照不提供路径，需要路径的调用点
+/// （启动路径探测）另有自己的枚举。
+#[cfg(target_os = "windows")]
+fn windows_rows_from_snapshot_for(
+    region: Region,
+    entries: Vec<WindowsSnapshotEntry>,
+) -> Vec<WindowsProcessRow> {
+    let self_pid = std::process::id();
+    entries
         .into_iter()
-        .filter(|r| r.pid != self_pid)
+        .filter(|entry| {
+            entry.pid != self_pid
+                && entry.threads > 0
+                && is_workbuddy_image_name_for(region, &entry.image)
+        })
+        .map(|entry| WindowsProcessRow {
+            pid: entry.pid,
+            name: entry.image,
+            exe_path: None,
+        })
         .collect()
 }
 
@@ -807,8 +891,9 @@ const WINDOWS_PROCESS_SCRIPT: &str = "Get-Process -Name __PROCESS_NAMES__ -Error
 
 #[cfg(target_os = "windows")]
 fn windows_running_workbuddy_exe_for(region: Region) -> Option<PathBuf> {
-    // 逐个映像名加单引号，避免有空格的产品名形态被 PowerShell 拆成多个名字。
-    let names = region_image_stems(region)
+    // 只找**启动器**：进程可能跑在 `versions\<ver>\WorkBuddy-app.exe` 上，但启动
+    // 目标仍是根目录启动器（见 [`region_launch_stems`]）。
+    let names = region_launch_stems(region)
         .iter()
         .map(|stem| format!("'{stem}'"))
         .collect::<Vec<_>>()
@@ -874,8 +959,9 @@ $out | ForEach-Object { $_ }
 
 #[cfg(target_os = "windows")]
 fn windows_registry_exe_candidates_for(region: Region) -> Vec<PathBuf> {
-    // App Paths 键名 / InstallLocation 拼接用**可执行文件名**（国际版无空格）。
-    let exe_names = region_image_stems(region)
+    // App Paths 键名 / InstallLocation 拼接用**启动器可执行文件名**（国际版无空格；
+    // CN 不含版本化目录里的 `WorkBuddy-app.exe`）。
+    let exe_names = region_launch_stems(region)
         .iter()
         .map(|stem| format!("'{stem}.exe'"))
         .collect::<Vec<_>>()
@@ -1558,20 +1644,18 @@ pub fn is_workbuddy_running_for(region: Region) -> bool {
 
 /// Check before a session write. The linked-session batch invokes this for each
 /// selected pair, so use the same native process snapshot as the thread-count guard.
+///
+/// 与 [`close_workbuddy_for`] 共用 [`windows_workbuddy_process_rows_checked_for`]：
+/// 「守卫说在跑、关闭说没在跑」这种自相矛盾，正是 5.13.1 改名后切号失效的一半原因。
 pub(crate) fn is_workbuddy_running_for_session_write(region: Region) -> bool {
     #[cfg(target_os = "windows")]
     {
-        let self_pid = std::process::id();
-        return windows_process_snapshot().is_none_or(|entries| {
-            entries.iter().any(|entry| {
-                entry.pid != self_pid
-                    && entry.threads > 0
-                    && is_workbuddy_image_name_for(region, &entry.image)
-            })
-        });
+        windows_workbuddy_process_rows_checked_for(region).is_none_or(|rows| !rows.is_empty())
     }
     #[cfg(not(target_os = "windows"))]
-    is_workbuddy_running_for(region)
+    {
+        is_workbuddy_running_for(region)
+    }
 }
 
 /// 通用「某个**映像名**的客户端进程是否在运行」。
@@ -1794,9 +1878,15 @@ pub(crate) fn close_workbuddy_for_with_reason(
 }
 
 /// 先对目标 PID `taskkill /PID /T`（无 /F），超时再 `/F`；按 PID 等待，不按名称子串。
+///
+/// **fail-closed**：进程枚举不可信时直接返回错误，不写「关闭成功」——调用方随后
+/// 会覆盖认证文件，把「进程没关掉」当成「已关闭」正是 5.13.1 切号失效的一半。
 #[cfg(target_os = "windows")]
 fn close_workbuddy_windows_for(region: Region, timeout_secs: i64) -> Result<(), String> {
-    let rows = windows_workbuddy_process_rows_for(region);
+    let rows = windows_workbuddy_process_rows_checked_for(region).ok_or_else(|| {
+        "无法枚举 WorkBuddy 进程（线程快照与 tasklist 均失败），为避免在客户端仍运行时覆盖登录态，已中止本次切换"
+            .to_string()
+    })?;
     if rows.is_empty() {
         return Ok(());
     }
@@ -2080,18 +2170,116 @@ mod tests {
         assert!(is_workbuddy_image_name("workbuddy"));
         assert!(is_workbuddy_image_name("CodeBuddy.exe"));
         assert!(is_workbuddy_image_name("CODEBUDDY"));
+        // 5.13.1 起版本化布局的主进程（issue #289）：必须命中，否则关闭假成功。
+        assert!(is_workbuddy_image_name("WorkBuddy-app.exe"));
+        assert!(is_workbuddy_image_name("workbuddy-app"));
         assert!(!is_workbuddy_image_name("workbuddy-switch.exe"));
         assert!(!is_workbuddy_image_name("buddy-switch"));
         assert!(!is_workbuddy_image_name("WorkBuddy Helper.exe"));
         assert!(!is_workbuddy_image_name("MyWorkBuddy.exe"));
+        // 仍然禁止前缀/子串匹配：`WorkBuddy-app-old` 这类多段名不命中，
+        // 免得把「恰好以产品名开头」的第三方工具一并关掉。
+        assert!(!is_workbuddy_image_name("WorkBuddy-app-old.exe"));
+        assert!(!is_workbuddy_image_name("WorkBuddy-appx.exe"));
         assert!(is_workbuddy_exe_file_name(Path::new("WorkBuddy.exe")));
         assert!(is_workbuddy_exe_file_name(Path::new(
             r"D:\Users\Zhou\AppData\Local\Programs\WorkBuddy\WorkBuddy.exe"
         )));
+        // 5.13.1 的 `WorkBuddy-app.exe` 是版本化目录里的主程序，不是启动器：
+        // 进程识别要认（上一组断言），启动目标不认（否则会绕过根启动器的更新/单实例）。
+        assert!(!is_workbuddy_exe_file_name(Path::new(
+            r"D:\Program Files (x86)\WorkBuddy\versions\5.13.1\WorkBuddy-app.exe"
+        )));
+        assert!(!is_workbuddy_exe_file_name(Path::new("WorkBuddy-app.exe")));
         assert!(!is_workbuddy_exe_file_name(Path::new(
             "workbuddy-switch.exe"
         )));
         assert!(!is_workbuddy_exe_file_name(Path::new("Uninstall.exe")));
+    }
+
+    /// 启动器表与映像表只在 CN 的 `WorkBuddy-app` 上分叉。
+    #[test]
+    fn launch_stems_exclude_versioned_app() {
+        let cn = region_launch_stems(Region::Cn);
+        assert!(cn.contains(&"WorkBuddy"));
+        assert!(cn.contains(&"CodeBuddy"));
+        assert!(
+            !cn.contains(&"WorkBuddy-app"),
+            "版本化主程序不得作为启动目标: {cn:?}"
+        );
+        assert_eq!(
+            region_launch_stems(Region::Global),
+            region_image_stems(Region::Global),
+            "Global 没有版本化改名，两张表应一致"
+        );
+    }
+
+    /// 快照行筛选：只保留「精确映像名 + 线程数 > 0 + 非自身」的进程。
+    ///
+    /// 这条钉住 issue #289 的两个失败模式：`WorkBuddy-app.exe` 必须被收进来
+    /// （旧实现逐名 tasklist 查不到），0 线程内核残留必须被剔掉（关不掉也不算在跑）。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn snapshot_rows_keep_only_live_region_images() {
+        let self_pid = std::process::id();
+        let entries = vec![
+            WindowsSnapshotEntry {
+                pid: FAKE_PID_BASE + 1,
+                image: "WorkBuddy-app.exe".to_string(),
+                threads: 42,
+            },
+            WindowsSnapshotEntry {
+                pid: FAKE_PID_BASE + 2,
+                image: "WorkBuddy.exe".to_string(),
+                threads: 3,
+            },
+            // 0 线程内核残留：tasklist 会列出来，但关不掉，不能算「在运行」。
+            WindowsSnapshotEntry {
+                pid: FAKE_PID_BASE + 3,
+                image: "WorkBuddy-app.exe".to_string(),
+                threads: 0,
+            },
+            // 同族第三方工具与相似名：都不得命中。
+            WindowsSnapshotEntry {
+                pid: FAKE_PID_BASE + 4,
+                image: "workbuddy-switch.exe".to_string(),
+                threads: 5,
+            },
+            WindowsSnapshotEntry {
+                pid: FAKE_PID_BASE + 5,
+                image: "WorkBuddy Helper.exe".to_string(),
+                threads: 5,
+            },
+            // 自身进程：即使名字命中也要排除。
+            WindowsSnapshotEntry {
+                pid: self_pid,
+                image: "WorkBuddy.exe".to_string(),
+                threads: 8,
+            },
+        ];
+
+        let rows = windows_rows_from_snapshot_for(Region::Cn, entries);
+        let pids: Vec<u32> = rows.iter().map(|r| r.pid).collect();
+        assert_eq!(
+            pids,
+            vec![FAKE_PID_BASE + 1, FAKE_PID_BASE + 2],
+            "只保留存活的 CN 客户端进程: {rows:?}"
+        );
+        assert!(
+            rows.iter().all(|r| r.exe_path.is_none()),
+            "快照不提供 exe 路径"
+        );
+
+        // 国内版映像名不得被国际版收进来（跨版本误杀会关掉用户另一个客户端）。
+        let global_rows = windows_rows_from_snapshot_for(
+            Region::Global,
+            vec![WindowsSnapshotEntry {
+                pid: FAKE_PID_BASE + 6,
+                image: "WorkBuddy-app.exe".to_string(),
+                threads: 7,
+            }],
+        );
+        assert!(global_rows.is_empty(), "Global 不应命中 WorkBuddy-app");
     }
 
     #[test]
@@ -2582,8 +2770,17 @@ C:\\Users\\X\\Programs\\workbuddy-switch\\workbuddy-switch.exe
 
     #[test]
     fn region_image_stems_are_supersets_of_product_stems() {
-        // CN 两表完全一致（行为不变）；Global 映像表覆盖无空格 + 有空格两类形态。
-        assert_eq!(region_image_stems(Region::Cn), region_app_stems(Region::Cn));
+        // CN 映像表比产品表**多**一条 `WorkBuddy-app`（5.13.1 版本化安装布局的真实
+        // 映像名，见 issue #289）；产品表保持原样，故这里是超集而非相等。
+        let cn = region_image_stems(Region::Cn);
+        for product in region_app_stems(Region::Cn) {
+            assert!(cn.contains(product), "image stems must cover {product}");
+        }
+        assert!(
+            cn.contains(&"WorkBuddy-app"),
+            "5.13.1 的 WorkBuddy-app.exe 必须在映像表里: {cn:?}"
+        );
+        // Global 映像表覆盖无空格 + 有空格两类形态。
         let global = region_image_stems(Region::Global);
         for want in ["WorkBuddyAI", "CodeBuddyAI", "WorkBuddy AI", "CodeBuddy AI"] {
             assert!(global.contains(&want), "missing {want} in {global:?}");
@@ -2591,6 +2788,11 @@ C:\\Users\\X\\Programs\\workbuddy-switch\\workbuddy-switch.exe
         for product in region_app_stems(Region::Global) {
             assert!(global.contains(product), "image stems must cover {product}");
         }
+        // 国内版新增的映像名不得漏到国际版。
+        assert!(
+            !global.contains(&"WorkBuddy-app"),
+            "WorkBuddy-app 是 CN 专属: {global:?}"
+        );
     }
 
     #[cfg(target_os = "macos")]
