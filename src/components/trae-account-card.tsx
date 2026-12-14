@@ -413,7 +413,7 @@ export function TraeAccountCard({
 
   /**
    * 第 3 槽「最近到期 N天 · M 积分」—— 口径与 WorkBuddy / Qoder 卡片**同一实现**
-   * （`summarizeExpiring`）：天数与金额都取**最快到期的那一批**，
+   * （`summarizeExpiring`）：时间取最快到期那一批，金额取该批起 20 小时内的总和，
    * 逐批明细进 tooltip（一行一批、按到期时刻合并、**不带包名**、绝对时刻）。
    *
    * ⚠️ Trae 的 `expireAt` 是**秒**（后端直接透传上游 `expire_time`），WorkBuddy 是毫秒 ——

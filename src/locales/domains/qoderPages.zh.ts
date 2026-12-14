@@ -217,7 +217,7 @@ export const zh = {
   "qoder.page.accounts.chip.toolsInUse": "使用中 {n} 个工具",
   "qoder.page.accounts.metric.credits": "积分",
   // 到期徽章（issue #166）：黄=临期警告（7 天窗口，与 WB / Trae 同口径）。
-  // 只报**最快到期的那一批**：天数与该批金额同批；逐批明细（绝对时刻）在 tooltip。
+  // 时间取最快到期那一批，金额取该批到期起 20 小时内的总和；逐批明细（绝对时刻）在 tooltip。
   "qoder.page.accounts.metric.expiringChip": "最近到期 {days}天 · {amount} 积分",
   /* < 1 小时说分钟：与 `summarizeExpiring.soonestUnit` 同源；
      1 分钟以内向下取整到 0 分钟（刻意不设秒档）。 */
