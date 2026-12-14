@@ -5406,18 +5406,20 @@ check("★ P5-⑤ 程序位表驱动：4 个入口走 `find(table, id)`，无按
   return `4 入口走 find(table,id) · 无 id 硬编码 · ${ids.length} 程序位（${ids.join(",")}）· 单测在`;
 });
 
-check("★ P5 边界：WB 选号基线未动（expiry_urgency_weight=0.0 / deterministic=false）", () => {
+check("★ P5 边界：WB 选号基线未动（expiry_urgency_weight=50.0 / deterministic=false）", () => {
   /* 变异⑥（落点 = pool/mod.rs）：改 `PoolConfig::default()` 的任一字段 ⇒ 本条变红
-     （WB 选号结果会**静默**改变）。 */
+     （WB 选号结果会**静默**改变）。
+     ★ 2026-12-14 issue #286 有意把默认值从 0.0 调到 50.0（让临期紧迫度压过积分项）；
+       基线随之更新。任何再改动仍必须是有意识的，并同步 `pool/mod.rs` 的冻结单测。 */
   const pool = readCode(P5_POOL_MOD_RS);
-  if (!/expiry_urgency_weight:\s*0\.0/.test(pool)) {
+  if (!/expiry_urgency_weight:\s*50\.0/.test(pool)) {
     throw new Error("`expiry_urgency_weight` 默认被改（WB 选号会静默漂移）");
   }
   if (!/deterministic:\s*false/.test(pool)) throw new Error("`deterministic` 默认被改（WB 选号会静默漂移）");
   if (!/fn workbuddy_pick_policy_defaults_are_a_frozen_baseline/.test(pool)) {
     throw new Error("缺选号基线冻结单测");
   }
-  return "0.0 / false · 基线冻结单测在";
+  return "50.0 / false · 基线冻结单测在";
 });
 
 check("★ P5 边界：`BackgroundTask` 表登记 AutoBackup 且**两宿主**都有 spawn 分支", () => {
