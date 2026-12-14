@@ -200,10 +200,17 @@ pub(crate) fn run_cmd_timeout_full(
 
 fn image_stem(name: &str) -> &str {
     let name = name.trim();
-    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe") {
-        name[..name.len() - 4].trim()
-    } else {
-        name
+    if name.len() < 4 {
+        return name;
+    }
+    // ⚠️ 不能用 `&name[name.len() - 4..]` 直接切片：`.exe` 是 4 个 ASCII 字节，但名下
+    //    可能有多字节字符且**不以 `.exe` 结尾**（CJK 进程名、无扩展名的映像）⇒ 切在
+    //    半个字符上会 panic（实测 `"记事"`：`start byte index 2 is not a char boundary`）。
+    //    进程快照会遍历**全机**进程，这条路径不能再假设「名字总是 ASCII + .exe」。
+    //    `get` 在非字符边界返回 `None` ⇒ 原样返回；`suffix` 取到时边界必然合法。
+    match name.get(name.len() - 4..) {
+        Some(suffix) if suffix.eq_ignore_ascii_case(".exe") => name[..name.len() - 4].trim(),
+        _ => name,
     }
 }
 
@@ -2195,6 +2202,26 @@ mod tests {
             "workbuddy-switch.exe"
         )));
         assert!(!is_workbuddy_exe_file_name(Path::new("Uninstall.exe")));
+    }
+
+    /// 映像名可能含多字节字符（CJK 进程名、无扩展名的映像）：`image_stem` 只认
+    /// **字符边界**上的 `.exe` 后缀，遇到切不开的名字必须原样返回，不能 panic。
+    ///
+    /// 这条钉住的是「快照遍历全机进程」带来的新暴露面：名字不再只来自我们主动查询的
+    /// 那几个 `WorkBuddy*.exe`。旧实现 `&name[name.len() - 4..]` 在 `"记事"` 上直接
+    /// panic（`start byte index 2 is not a char boundary`）。
+    #[test]
+    fn image_stem_tolerates_multibyte_names() {
+        assert_eq!(image_stem("WorkBuddy-app.exe"), "WorkBuddy-app");
+        assert_eq!(image_stem(" 微信.exe "), "微信");
+        assert_eq!(image_stem("记事"), "记事");
+        assert_eq!(image_stem("微信输入法"), "微信输入法");
+        assert_eq!(image_stem("abc"), "abc");
+        assert_eq!(image_stem(""), "");
+        assert_eq!(image_stem(".exe"), "");
+        // 非 ASCII 名不得被误判成客户端映像。
+        assert!(!is_workbuddy_image_name("微信输入法"));
+        assert!(!is_workbuddy_image_name("记事"));
     }
 
     /// 启动器表与映像表只在 CN 的 `WorkBuddy-app` 上分叉。

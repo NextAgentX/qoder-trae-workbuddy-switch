@@ -1,6 +1,6 @@
 # 客户端进程判活：0 线程内核残留不得当作「在运行」
 
-> **状态**：现行 · 2026-11-17 落地
+> **状态**：现行 · 2026-11-17 落地 · 2026-12-14 增补（5.13.x 映像名 / 枚举顺序 / 启动表）
 > **适用范围**：Windows 平台的写前进程守卫与「关闭并继续」路径。
 > **代码依据**：`crates/buddy-switch-core/src/modules/process.rs`（共享判据）、
 > `modules/trae/platform.rs`、`modules/vscode_ext.rs`、`modules/jetbrains.rs`、
@@ -58,3 +58,32 @@
   0 线程判死、未知计数 fail-closed。
 - 可证伪：把 `threads > 0` 改成 `threads >= 0`，单测
   `zero_thread_rows_are_not_live` 立刻变红。
+
+## 增补：5.13.x 的映像名与枚举顺序（2026-12-14）
+
+WorkBuddy 5.13.1 起国内版主程序是 `versions\<ver>\WorkBuddy-app.exe`。此前
+CN 映像表只有 `WorkBuddy` / `CodeBuddy`，`tasklist` 逐名精确查询一条不中 ⇒
+关闭「成功」返回而进程原地不动，写前守卫也判为「未运行」，随后被单实例逻辑
+唤起旧窗口、不重载登录态（上游 #289）。
+
+- **映像表增补 `WorkBuddy-app`，仍是精确匹配**：不改前缀/子串，否则
+  `workbuddy-switch.exe` 这类同族工具会被误杀
+  （`workbuddy_image_name_is_exact_not_substring` 钉住）。
+- **枚举顺序改为「ToolHelp 快照优先、`tasklist` 逐名兜底」**：快照一次拿到全机
+  映像名 + 线程数，不再依赖「预先猜对每个文件名」。快照失败且**任一**映像名查询失败
+  ⇒ 返回 `None`（部分成功同样不可信）。
+- **关闭路径 fail-closed**：`None` 直接报错中止切换，不再把「没探到」当成
+  「没在运行」继续覆盖登录态。判活/展示仍是「查不到 ⇒ 在运行」，两者方向相反、
+  都偏安全。
+- **启动目标单独一张表 `region_launch_stems`**（CN 不含 `WorkBuddy-app`）：
+  版本化目录里的主程序**不是启动器**，直接启动它会绕过根启动器的更新检查与
+  单实例语义。识别、关闭、注册表/兜底候选各自只认自己那张表。
+
+## 增补：映像名解析不得 panic（2026-12-14）
+
+快照会遍历**全机**进程，映像名不再只来自我们主动查询的那几个 `WorkBuddy*.exe`。
+`image_stem` 旧实现用 `&name[name.len() - 4..]` 直接切片，遇到多字节字符且
+不以 `.exe` 结尾的名字会 panic（`"记事"` ⇒ `start byte index 2 is not a char boundary`）。
+现行实现用 `str::get` 取后缀，切在非字符边界时原样返回；`image_stem_tolerates_multibyte_names` 钉住。
+⚠️ `modules/codebuddy_cn_ide.rs` 与 `modules/vscode_ext.rs` 各有一份同名副本，
+输入目前都经过自身的映像名过滤，未受影响；将来若改为快照枚举，必须同步这段护栏。
