@@ -4,8 +4,11 @@ import { AlertTriangle, CloudOff, Coins, Copy, FolderOpen, Info, Loader2, PlugZa
 import { toast } from "sonner";
 
 import { ExternalCreditSources } from "@/components/external-credit-sources";
+import { DoubaoCheckinCard, DoubaoCheckinSettings, externalAccountStateLabel } from "@/components/external-doubao-checkin";
 import { SideSubnav, type SideSubnavItem } from "@/components/shell/side-subnav";
 import { GatewayShell } from "@/components/gateway/gateway-shell";
+import { GW_INDEPENDENT_SECTIONS_NO_PROXY, type GatewaySectionId, type GatewayType } from "@/components/gateway/gateway-subnav";
+import { UnifiedGatewayView, type UnifiedGatewaySection } from "@/components/gateway/unified-gateway-view";
 import { SettingsFieldRow, SettingsGroup } from "@/components/settings-primitives";
 import { ScopeChip, scopeLabel } from "@/components/scope-chip";
 import { CreditBalanceArea } from "@/components/usage/credit-balance-area";
@@ -49,15 +52,7 @@ function providerFromPath(path: string): api.ExternalCreditProvider | null {
 }
 
 type ExternalDestination = "overview" | "accounts" | "usage" | "gateway" | "settings";
-type ExternalGatewaySection = "overview" | "models" | "integration" | "requests";
 type ExternalSettingsSection = "refresh" | "data";
-
-const EXTERNAL_GATEWAY_SECTIONS: readonly SideSubnavItem<ExternalGatewaySection>[] = [
-  { id: "overview", labelKey: "externalPlatforms.gateway.tab.overview" },
-  { id: "models", labelKey: "externalPlatforms.gateway.tab.models" },
-  { id: "integration", labelKey: "externalPlatforms.gateway.tab.integration" },
-  { id: "requests", labelKey: "externalPlatforms.gateway.requestLog" },
-];
 
 const EXTERNAL_SETTINGS_SECTIONS: readonly SideSubnavItem<ExternalSettingsSection>[] = [
   { id: "refresh", labelKey: "externalPlatforms.settings.subnav.refresh" },
@@ -120,6 +115,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   const [gateway, setGateway] = useState<api.ExternalGatewayStatus | null>(null);
   const [gatewayLoading, setGatewayLoading] = useState(false);
   const [gatewayBusy, setGatewayBusy] = useState(false);
+  const [keyBusy, setKeyBusy] = useState(false);
   const [gatewayModels, setGatewayModels] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [requestUsage, setRequestUsage] = useState<Array<{ id: string; protocol: string; model: string; status: number; inputTokens?: number; outputTokens?: number; totalTokens?: number; completedAt: number }>>([]);
@@ -129,9 +125,23 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   const { busy: refreshBusy, run: runRefresh } = useRefreshAction();
   const productName = t(platformDescriptor(product).labelKey);
   const sectionParam = new URLSearchParams(location.search).get("section");
-  const gatewaySection: ExternalGatewaySection = sectionParam === "models" || sectionParam === "integration" || sectionParam === "requests" ? sectionParam : "overview";
+  /* 网关两个类型共用 ``?section=``：统一网关分区带 `u-` 前缀（与 WorkBuddy 同一套 id），
+     旧链接 `requests` / `integration` 做一次迁移，不让书签落到空页。 */
+  const gatewayType: GatewayType = sectionParam?.startsWith("u-") ? "unified" : "independent";
+  const gatewaySection: GatewaySectionId =
+    sectionParam === "requests" ? "logs"
+      : sectionParam === "integration" ? "overview"
+        : sectionParam === "keys" || sectionParam === "models" || sectionParam === "pool" || sectionParam === "logs"
+          || sectionParam === "u-overview" || sectionParam === "u-namespaces" || sectionParam === "u-keys" || sectionParam === "u-pool"
+          ? sectionParam
+          : "overview";
+  const unifiedSection: UnifiedGatewaySection = gatewaySection === "u-namespaces"
+    ? "namespaces"
+    : gatewaySection === "u-keys" ? "keys"
+      : gatewaySection === "u-pool" ? "pool" : "overview";
   const settingsSection: ExternalSettingsSection = sectionParam === "data" ? "data" : "refresh";
-  const navigateSection = (section: ExternalGatewaySection | ExternalSettingsSection) => navigate({ pathname: location.pathname, search: `?section=${section}` });
+  const navigateSection = (section: GatewaySectionId | ExternalSettingsSection) => navigate({ pathname: location.pathname, search: `?section=${section}` });
+  const goGatewayType = (next: GatewayType) => navigateSection(next === "unified" ? "u-overview" : "overview");
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -225,6 +235,20 @@ function ExternalProviderBody({ destination, provider }: { destination: External
     toast.success(t("externalPlatforms.settings.saved"));
   };
 
+  const rotateGatewayKey = async () => {
+    setKeyBusy(true);
+    setGatewayError("");
+    try {
+      const status = await api.rotateExternalGatewayKey(provider);
+      setGateway(status);
+      toast.success(t("externalPlatforms.gateway.keyRotated"));
+    } catch (cause) {
+      setGatewayError(api.asError(cause));
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
   const setGatewayRunning = async (running: boolean) => {
     setGatewayBusy(true);
     setGatewayError("");
@@ -290,12 +314,19 @@ function ExternalProviderBody({ destination, provider }: { destination: External
     content = (
       /* 与 WorkBuddy 网关页同一个骨架 `GatewayShell`：左侧「类型 + 子导航」栏、右侧内容区。 */
       <GatewayShell
-        type="independent"
-        section={gatewaySection as never}
-        sections={EXTERNAL_GATEWAY_SECTIONS as never}
-        onTypeChange={() => undefined}
-        onSelect={(id) => navigateSection(id as ExternalGatewaySection)}
+        type={gatewayType}
+        section={gatewaySection}
+        sections={gatewayType === "independent" ? GW_INDEPENDENT_SECTIONS_NO_PROXY : undefined}
+        onTypeChange={goGatewayType}
+        onSelect={navigateSection}
       >
+      {gatewayType === "unified" ? (
+        <UnifiedGatewayView
+          section={unifiedSection}
+          sampleModel={provider === "doubao" ? "doubao/doubao-pro" : undefined}
+          onGoSection={(next) => navigateSection(`u-${next}` as GatewaySectionId)}
+        />
+      ) : (
       <div className="space-y-4">
         {gatewayError ? <ExternalPageError message={gatewayError} onRetry={() => void refreshGateway()} /> : null}
         <Card className="gap-0 overflow-hidden py-0">
@@ -365,7 +396,8 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                 {gatewayLoading || modelsLoading ? <div className="space-y-2" aria-busy="true"><Skeleton className="h-8 w-56" /><Skeleton className="h-8 w-80" /></div> : gateway?.running ? gatewayModels.length ? <div className="flex flex-wrap gap-2">{gatewayModels.map((model) => <span key={model} className="rounded-md border bg-card px-2 py-1 font-mono text-xs">{model}</span>)}</div> : <EmptyState icon={PlugZap} title={t("externalPlatforms.gateway.noModels")} description={t("externalPlatforms.gateway.description")} /> : <EmptyState icon={PlugZap} title={t("externalPlatforms.gateway.startForModels")} description={t("externalPlatforms.gateway.modelsNote")} action={<Button size="sm" onClick={() => void setGatewayRunning(true)} disabled={gatewayBusy || !gateway}>{t("externalPlatforms.gateway.start")}</Button>} />}
               </div>
             ) : null}
-            {gatewaySection === "integration" ? (
+            {/* 接入说明并回概览（与 WorkBuddy 网关一致）。 */}
+            {gatewaySection === "overview" ? (
               <div className="space-y-3">
                 {gatewayLoading || modelsLoading ? <div className="space-y-2" aria-busy="true"><Skeleton className="h-4 w-48" /><Skeleton className="h-28 w-full" /></div> : gateway?.running ? <><div><h3 className="text-[13px] font-[550]">{t("externalPlatforms.gateway.integrationTitle")}</h3><p className="mt-0.5 text-[11.5px] text-muted-foreground">{t("externalPlatforms.gateway.integrationDescription")}</p></div><div className="space-y-2"><Label>{t("externalPlatforms.gateway.example")}</Label><pre className="overflow-x-auto rounded-lg border bg-muted/40 p-3 text-xs">{`curl ${gateway.baseUrl}/v1/chat/completions \\
   -H "Authorization: Bearer ${gateway.apiKey}" \\
@@ -382,7 +414,66 @@ function ExternalProviderBody({ destination, provider }: { destination: External
             ) : null}
             {/* 请求记录：WorkBuddy 网关概览有「请求日志」视图，外部平台此前只在用量页有，
                 网关页看不到 —— 这里补同一份账本视图（数据源 `getExternalGatewayUsage`）。 */}
-            {gatewaySection === "requests" ? (
+            {/* 密钥：外部网关是**单 Key** 模型（本机回环、一个 provider 一把）。
+                与 WorkBuddy 的多 Key 列表形态不同，但「复制 / 轮换 / 失效说明」同款。 */}
+            {gatewaySection === "keys" ? (
+              <div className="space-y-4">
+                <p className="text-[11.5px] text-muted-foreground">{t("externalPlatforms.gateway.keysNote")}</p>
+                {gatewayLoading && !gateway ? <div className="space-y-2" aria-busy="true"><Skeleton className="h-10 w-full" /><Skeleton className="h-10 w-2/3" /></div> : gateway ? (
+                  <div className="space-y-4">
+                    <div>
+                      <Label>{t("externalPlatforms.gateway.endpoint")}</Label>
+                      <div className="mt-1.5 flex items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2">
+                        <code className="min-w-0 flex-1 select-all break-all font-mono text-[12px]">{gateway.baseUrl}/v1</code>
+                        <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyEndpoint")} onClick={() => void copyText(`${gateway.baseUrl}/v1`, t("wbStats.gateway.baseUrlCopied"))}><Copy /></Button>
+                      </div>
+                    </div>
+                    <div>
+                      <Label>{t("externalPlatforms.gateway.apiKey")}</Label>
+                      <div className="mt-1.5 flex items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2">
+                        <code className="min-w-0 flex-1 select-all break-all font-mono text-[12px]">{gateway.apiKey}</code>
+                        <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyKey")} onClick={() => void copyText(gateway.apiKey)}><Copy /></Button>
+                        <Button size="sm" variant="outline" disabled={keyBusy} onClick={() => void rotateGatewayKey()}>
+                          {keyBusy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                          {t("externalPlatforms.gateway.rotateKey")}
+                        </Button>
+                      </div>
+                      <p className="mt-2 text-[11px] text-warning">{t("externalPlatforms.gateway.rotateNote")}</p>
+                    </div>
+                  </div>
+                ) : <EmptyState icon={PlugZap} title={t("externalPlatforms.gateway.statusUnavailable")} description={gatewayError || undefined} action={<Button size="sm" variant="outline" onClick={() => void refreshGateway()}>{t("wbStats.gateway.retry")}</Button>} />}
+              </div>
+            ) : null}
+            {/* 账号池：只读视图，账号治理统一在「账号」页做（避免两处各写一套启停/验证）。 */}
+            {gatewaySection === "pool" ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <p className="min-w-0 grow text-[11.5px] text-muted-foreground">{t("externalPlatforms.gateway.poolNote")}</p>
+                  {accountShortcut}
+                </div>
+                {accounts.length ? (
+                  <div className="divide-y rounded-lg border">
+                    {accounts.map((account) => {
+                      const stateLabel = externalAccountStateLabel(account);
+                      return (
+                        <div key={account.id} className="grid gap-2 px-3 py-2.5 text-xs sm:grid-cols-[1fr_auto_auto] sm:items-center">
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">{account.name || t(`wbStats.externalCredit.provider.${account.provider}` as TranslationKey)}</div>
+                            {account.error ? <div className="truncate text-[11px] text-destructive">{account.error}</div> : null}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {stateLabel ? <Badge variant="secondary" className="rounded-md">{t(stateLabel)}</Badge> : <Badge variant="success" className="rounded-md">{t("externalPlatforms.gateway.poolAvailable")}</Badge>}
+                            {account.enabled === false ? <Badge variant="outline" className="rounded-md">{t("externalPlatforms.accountState.disabled")}</Badge> : null}
+                          </div>
+                          <div className="tabular-nums text-muted-foreground">{account.remaining == null ? "—" : `${formatCredits(account.remaining)} ${account.unit ?? t("externalPlatforms.unit.credits")}`}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : <EmptyState icon={Users} title={t("externalPlatforms.gateway.poolEmpty")} description={t("externalPlatforms.gateway.poolEmptyHint")} action={accountShortcut} />}
+              </div>
+            ) : null}
+            {gatewaySection === "logs" ? (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center gap-3">
                   <p className="min-w-0 grow text-[11.5px] text-muted-foreground">{t("externalPlatforms.usage.requestsNote")}</p>
@@ -415,6 +506,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
           </div>
         </Card>
       </div>
+      )}
       </GatewayShell>
     );
   } else if (destination === "settings") {
@@ -437,6 +529,11 @@ function ExternalProviderBody({ destination, provider }: { destination: External
             <SettingsFieldRow htmlFor="external-low-balance" label={t("externalPlatforms.settings.lowBalance")} description={t("externalPlatforms.settings.lowBalanceHelp")}>
               <Input id="external-low-balance" className="h-8 w-full sm:w-[240px]" type="number" min="0" step="1" value={settings.lowBalanceThreshold} onChange={(event) => setSettings({ ...settings, lowBalanceThreshold: Math.max(0, Number(event.target.value) || 0) })} onBlur={() => { if (getExternalPlatformSettings(provider).lowBalanceThreshold !== settings.lowBalanceThreshold) updateSettings(settings); }} />
             </SettingsFieldRow>
+            {provider === "doubao" ? (
+              <SettingsFieldRow label={t("externalPlatforms.checkin.settingsLabel")} description={t("externalPlatforms.checkin.settingsHelp")}>
+                <DoubaoCheckinSettings />
+              </SettingsFieldRow>
+            ) : null}
           </SettingsGroup> : null}
           {settingsSection === "data" ? <SettingsGroup id="external-platform-account-info" title={t("externalPlatforms.settings.localDataTitle")}>
             <SettingsFieldRow label={t("externalPlatforms.settings.auth")}><span className="text-[12px] text-muted-foreground">{t(PROVIDER_DETAILS[provider].auth)}</span></SettingsFieldRow>
@@ -631,7 +728,8 @@ function ExternalProviderBody({ destination, provider }: { destination: External
         {/* 主区 + 侧栏：用原型 `.split`（`[data-split-layout]`，gap 22px、900px 转纵向），
             与网关 / 设置两页同一份版式，而不是各写一套 `lg:` 断点。 */}
         <div data-split-layout className="min-w-0">
-          <section className="min-w-0 flex-1">
+          <section className="min-w-0 flex-1 space-y-4">
+            {provider === "doubao" ? <DoubaoCheckinCard onAccountsChanged={() => void reload()} /> : null}
             <Card className="gap-0 overflow-hidden py-0">
               <div className="flex items-center gap-3 border-b border-border/60 px-5 py-3"><div className="min-w-0"><h2 className="text-sm font-semibold">{t("externalPlatforms.overview.trendTitle")}</h2><p className="mt-0.5 text-[11.5px] text-muted-foreground">{t("externalPlatforms.overview.trendNote")}</p></div><div className="grow" /><Button size="sm" variant="ghost" onClick={() => navigate(`/s/${scope}/usage`)}>{t("externalPlatforms.overview.viewUsage")}</Button></div>
               <div className="px-5 py-4">{trendPoints.length ? <CreditBalanceArea points={trendPoints} /> : <EmptyState icon={RefreshCw} title={t("externalPlatforms.overview.noTrend")} description={t("externalPlatforms.overview.noTrendDescription")} action={<Button size="sm" variant="outline" onClick={() => void runRefresh(refresh)} disabled={refreshing || loading}>{t("wbStats.externalCredit.refresh")}</Button>} />}</div>
@@ -642,7 +740,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
               <div className="flex items-center border-b border-border/60 px-5 py-3"><h2 className="text-sm font-semibold">{t("externalPlatforms.overview.accountsSummary")}</h2><div className="grow" /><Button size="sm" variant="ghost" onClick={() => navigate(`/s/${scope}/accounts`)}>{t("nav.accounts")}</Button></div>
               {loading ? <div className="space-y-2 p-3" aria-busy="true"><Skeleton className="h-8 w-full" /><Skeleton className="h-8 w-full" /></div> : accounts.length ? <div className="divide-y">{accounts.slice(0, 5).map((account) => <div key={account.id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs"><span className="flex min-w-0 items-center gap-2 truncate">{isLow(account) ? <AlertTriangle className="size-3.5 shrink-0 text-amber-500" /> : null}{account.name}</span><span className="shrink-0 tabular-nums font-medium">{account.remaining == null ? "—" : `${formatCredits(account.remaining)} ${account.unit ?? t(PROVIDER_DETAILS[provider].unit)}`}</span></div>)}</div> : <EmptyState icon={Users} title={t("wbStats.externalCredit.empty")} description={t("externalPlatforms.overview.description")} action={accountShortcut} />}
             </Card>
-            <Card className="gap-0 overflow-hidden py-0"><div className="border-b border-border/60 px-5 py-3"><h2 className="text-sm font-semibold">{t("externalPlatforms.overview.capabilities")}</h2></div><div className="flex flex-wrap gap-1.5 p-3">{[t("externalPlatforms.overview.capability.credits"), t("externalPlatforms.overview.capability.gateway"), t("externalPlatforms.overview.capability.requestLog")].map((label) => <span key={label} className="rounded-md border bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">{label}</span>)}</div></Card>
+            <Card className="gap-0 overflow-hidden py-0"><div className="border-b border-border/60 px-5 py-3"><h2 className="text-sm font-semibold">{t("externalPlatforms.overview.capabilities")}</h2></div><div className="flex flex-wrap gap-1.5 p-3">{[t("externalPlatforms.overview.capability.credits"), t("externalPlatforms.overview.capability.gateway"), t("externalPlatforms.overview.capability.requestLog"), ...(provider === "doubao" ? [t("externalPlatforms.overview.capability.checkin")] : [])].map((label) => <span key={label} className="rounded-md border bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">{label}</span>)}</div></Card>
           </aside>
         </div>
       </div>

@@ -349,6 +349,36 @@ fn api_routes() -> Router {
             "/api/external-credits/refresh/provider",
             post(api_external_credit_provider_refresh),
         )
+        // ---- 账号治理（启停 / 自动签到 / 人工验证恢复）----
+        .route(
+            "/api/external-credits/accounts/toggle",
+            post(api_external_credit_account_toggle),
+        )
+        .route(
+            "/api/external-credits/accounts/auto-checkin",
+            post(api_external_credit_account_auto_checkin),
+        )
+        .route(
+            "/api/external-credits/accounts/restored",
+            post(api_external_credit_account_restored),
+        )
+        .route(
+            "/api/external-credits/accounts/verify",
+            post(api_external_credit_account_verify),
+        )
+        // ---- 豆包每日签到 ----
+        .route(
+            "/api/external-credits/doubao/checkin",
+            get(api_external_doubao_checkin_status),
+        )
+        .route(
+            "/api/external-credits/doubao/checkin/run",
+            post(api_external_doubao_checkin_run),
+        )
+        .route(
+            "/api/external-credits/doubao/checkin/schedule",
+            post(api_external_doubao_checkin_schedule),
+        )
         .route(
             "/api/external-credits/raccoon/authorize/start",
             post(api_external_credit_raccoon_authorize_start),
@@ -430,6 +460,10 @@ fn api_routes() -> Router {
         .route(
             "/api/external-gateway/stop",
             post(api_external_gateway_stop),
+        )
+        .route(
+            "/api/external-gateway/rotate-key",
+            post(api_external_gateway_rotate_key),
         )
         .route("/api/token-stats", get(api_token_statistics))
         .route("/api/checkin", post(api_checkin))
@@ -3619,6 +3653,88 @@ async fn api_external_credit_provider_refresh(Json(body): Json<Value>) -> Respon
     }
 }
 
+async fn api_external_credit_account_toggle(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let account_id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    match buddy_switch_core::modules::external_credits::set_account_enabled(
+        provider, account_id, enabled,
+    ) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_credit_account_auto_checkin(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let account_id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    let enabled = body
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match buddy_switch_core::modules::external_credits::set_account_auto_checkin(
+        provider, account_id, enabled,
+    ) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// 用户点「我已人工验证」：账号进入单次试跑状态。
+async fn api_external_credit_account_restored(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let account_id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    match buddy_switch_core::modules::external_credits::mark_account_verification_restored(
+        provider, account_id,
+    ) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// 「试跑验证」：真打一次上游，成功才恢复 `ready`。
+async fn api_external_credit_account_verify(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let account_id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    match buddy_switch_core::modules::external_credits::verify_account(provider, account_id).await {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_GATEWAY),
+    }
+}
+
+async fn api_external_doubao_checkin_status() -> Response {
+    match buddy_switch_core::modules::external_doubao_checkin::snapshot() {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn api_external_doubao_checkin_run(Json(body): Json<Value>) -> Response {
+    let account_id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    let source = body
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("manual");
+    match buddy_switch_core::modules::external_doubao_checkin::checkin(account_id, source).await {
+        Ok(value) => json_ok(value),
+        // 签到失败是**业务状态**（已写进 attempt），不是 HTTP 错误；只有账号不存在 /
+        // 已停用这类调用方错误才走 400。
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_doubao_checkin_schedule(Json(body): Json<Value>) -> Response {
+    let enabled = body
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let time = body.get("time").and_then(Value::as_str);
+    match buddy_switch_core::modules::external_doubao_checkin::set_schedule(enabled, time) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
 /// 小浣熊网页登录授权：起本机一次性接收器并把授权页 URL 交回前端。
 async fn api_external_credit_raccoon_authorize_start() -> Response {
     match buddy_switch_core::modules::external_raccoon_login::start().await {
@@ -3825,6 +3941,22 @@ async fn api_external_gateway_stop(Json(body): Json<Value>) -> Response {
         Ok(provider) => {
             buddy_switch_gateway::external::runtime()
                 .stop(provider)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_gateway_rotate_key(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let result = match buddy_switch_gateway::external::Provider::parse(provider) {
+        Ok(provider) => {
+            buddy_switch_gateway::external::runtime()
+                .rotate_key(provider)
                 .await
         }
         Err(error) => Err(error),

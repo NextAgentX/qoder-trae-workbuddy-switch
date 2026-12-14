@@ -69,6 +69,8 @@ export interface AccountTableProps<T> {
    * 不传 ⇒ 不渲染该列（网关等无账号动作的表格不受影响）。
    */
   renderActions?: (row: T) => ReactNode;
+  /** 行尾动作列的无障碍表头（`renderActions` 存在时渲染）。 */
+  actionsLabel?: string;
 }
 
 export function AccountTable<T>({
@@ -86,6 +88,7 @@ export function AccountTable<T>({
   selectRowLabel,
   openRowLabel,
   renderActions,
+  actionsLabel,
 }: AccountTableProps<T>) {
   return (
     <div className="overflow-x-auto rounded-[12px] border border-border bg-card">
@@ -109,6 +112,7 @@ export function AccountTable<T>({
                 {column.header}
               </th>
             ))}
+            {renderActions ? <th scope="col" className="sticky top-0 z-[1] w-10 bg-card-2 px-2 py-2.5"><span className="sr-only">{actionsLabel}</span></th> : null}
           </tr>
         </thead>
         <tbody>

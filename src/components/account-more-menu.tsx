@@ -42,6 +42,8 @@ export interface AccountMoreMenuProps {
   refreshKinds?: readonly AccountRefreshKind[];
   /** 旧的单条刷新（仅在没有 `onRefreshPart` 时用）。 */
   onRefresh?: () => void;
+  /** 单条刷新的文案覆盖（外部平台刷的是余额，不是 Token）。 */
+  refreshLabel?: string;
   /** 今日签到状态：`true` 已签 / `false` 未签 / `undefined` 未知（未知 ⇒ 不显示签到行）。 */
   todayCheckedIn?: boolean;
   /** 凭据已过期（与 `needsRelogin` 一起决定「需先登录」态）。 */
@@ -66,6 +68,7 @@ export function AccountMoreMenu({
   doneKinds,
   refreshKinds,
   onRefresh,
+  refreshLabel,
   todayCheckedIn,
   expired,
   needsRelogin,
@@ -108,7 +111,7 @@ export function AccountMoreMenu({
           onRefresh && (
             <DropdownMenuItem disabled={featuresDisabled} onSelect={onRefresh}>
               <RefreshCw />
-              {t("wbAccounts.card.refreshToken")}
+              {refreshLabel ?? t("wbAccounts.card.refreshToken")}
             </DropdownMenuItem>
           )
         )}

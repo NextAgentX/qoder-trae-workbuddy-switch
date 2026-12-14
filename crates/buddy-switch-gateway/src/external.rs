@@ -95,6 +95,22 @@ pub fn api_key(provider: Provider) -> Result<String, String> {
     Ok(key)
 }
 
+/// 生成并落盘一把新的本地 Key（旧 Key 立即失效）。
+///
+/// 只写文件，不自动重启监听；运行中的网关由 [`Runtime::rotate_key`] 负责重启。
+pub fn rotate_api_key(provider: Provider) -> Result<String, String> {
+    config::ensure_private_dir(&config::store_dir())
+        .map_err(|e| format!("创建网关配置目录失败：{e}"))?;
+    let key = format!(
+        "sk-ext-{}-{}",
+        provider.key(),
+        uuid::Uuid::new_v4().simple()
+    );
+    config::atomic_write(&key_path(provider), &key)
+        .map_err(|e| format!("保存网关 API Key 失败：{e}"))?;
+    Ok(key)
+}
+
 pub async fn models_snapshot(provider: Provider) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -917,6 +933,63 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         )
             .into_response();
     }
+    // 统一网关转发时会带上该 Key 的账号白名单（逗号分隔的账号 id）；
+    // 直接访问外部网关时没有这个头 ⇒ 不受限。
+    const ACCOUNT_ALLOW_HEADER: &str = "x-buddy-account-allow";
+    let allowed: Option<std::collections::HashSet<&str>> =
+        headers.get(ACCOUNT_ALLOW_HEADER).map(|value| {
+            // 头存在但无法解码 / 为空 ⇒ 空集合 ⇒ 下面按 `account_forbidden`
+            // fail-closed，绝不因为「解析不出」退化成全池。
+            value
+                .to_str()
+                .unwrap_or("")
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .collect()
+        });
+    let accounts = accounts
+        .into_iter()
+        .filter(|account| {
+            allowed
+                .as_ref()
+                .map_or(true, |ids| ids.contains(account.id.as_str()))
+        })
+        .collect::<Vec<_>>();
+    if accounts.is_empty() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": {
+                    "message": "该 API Key 的可访问账号里没有当前平台的可用账号（统一网关的账号白名单是硬约束，不会回退全池）",
+                    "type": "account_forbidden"
+                }
+            })),
+        )
+            .into_response();
+    }
+    // 账号治理：停用 / 登录失效 / 待人工验证 / 限流冷却中的账号不参与选号。
+    // 参考实现（magpie-doubao-egg）的教训：把坏账号留在池里，请求会反复撞同一堵墙，
+    // 而用户只看到「空回复」。这里显式跳过，并在全不可用时给出可操作的提示。
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let total = accounts.len();
+    let accounts = accounts
+        .into_iter()
+        .filter(|account| external_credits::gateway_account_routable(account, now_ms))
+        .collect::<Vec<_>>();
+    if accounts.is_empty() {
+        let message = if state.provider == Provider::Doubao {
+            "所有豆包账号当前都不可用（需重新登录或到官网完成人工验证）；\
+             在「账号」里处理后可点「试跑验证」恢复"
+        } else {
+            "所有账号当前都不可用（已停用或登录失效）"
+        };
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":{"message":message,"type":"account_unavailable","total":total}})),
+        )
+            .into_response();
+    }
     let index = state.cursor.fetch_add(1, Ordering::Relaxed) % accounts.len();
     let ordered_accounts = accounts
         .iter()
@@ -939,7 +1012,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         }
         let mut last = upstream_error();
         for account in ordered_accounts {
-            let response = doubao_chat(&state, &account.credential, upstream_payload.clone()).await;
+            let response = doubao_chat(&state, account, upstream_payload.clone()).await;
             if response.status().is_success() || !retryable_status(response.status()) {
                 /* ⚠️ OpenAI 协议也要走 `adapt_doubao_response`：上游被强制 `stream=true`，
                 直接透传会让 `"stream": false` 的调用方收到 SSE 原文。
@@ -1405,7 +1478,12 @@ fn new_traceparent() -> String {
     )
 }
 
-async fn doubao_chat(state: &StateData, cookie: &str, payload: Value) -> Response {
+async fn doubao_chat(
+    state: &StateData,
+    account: &external_credits::GatewayAccount,
+    payload: Value,
+) -> Response {
+    let cookie = account.credential.as_str();
     let model = payload
         .get("model")
         .and_then(Value::as_str)
@@ -1566,8 +1644,130 @@ async fn doubao_chat(state: &StateData, cookie: &str, payload: Value) -> Respons
         Ok(response) => response,
         Err(_) => return upstream_error(),
     };
-    if !upstream.status().is_success() {
-        return (StatusCode::BAD_GATEWAY, Json(json!({"error":{"message":format!("豆包上游拒绝请求（HTTP {}）", upstream.status()),"type":"upstream_error"}}))).into_response();
+    let status = upstream.status();
+    let request_id = upstream
+        .headers()
+        .get("x-tt-logid")
+        .or_else(|| upstream.headers().get("x-request-id"))
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    if !status.is_success() {
+        let text = upstream.text().await.unwrap_or_default();
+        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let code = body.get("code").and_then(Value::as_i64);
+        let message = body
+            .get("message")
+            .or_else(|| body.get("msg"))
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("豆包上游拒绝请求（HTTP {status}）"));
+        // 账号状态机：把「这堵墙」写进账号库，下一次选号直接跳过它。
+        let (state, kind) = match (status, code) {
+            (StatusCode::TOO_MANY_REQUESTS, _) => ("rate_limited", "rate_limit_error"),
+            (_, Some(710022004)) => ("needs_verification", "account_verification_required"),
+            (_, Some(710012001)) => ("needs_login", "account_login_required"),
+            (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _) => {
+                ("needs_login", "account_login_required")
+            }
+            _ => ("ready", "upstream_error"),
+        };
+        if state != "ready" {
+            let _ = external_credits::mark_account_failure(
+                "doubao",
+                &account.id,
+                state,
+                code,
+                request_id.as_deref(),
+                &message,
+            );
+        }
+        let status = match kind {
+            "rate_limit_error" => StatusCode::TOO_MANY_REQUESTS,
+            "account_verification_required" => StatusCode::FORBIDDEN,
+            "account_login_required" => StatusCode::UNAUTHORIZED,
+            _ => StatusCode::BAD_GATEWAY,
+        };
+        return doubao_error(status, kind, &message, code, request_id.as_deref());
+    }
+
+    // ★ 关键缺口修复：豆包被风控时会返回 **HTTP 200 + JSON 错误体**
+    // （如 `{"code":710022004,"message":"..."}`）。旧实现把它当 SSE 流往下灌，
+    // 客户端只收到一条空回复，既看不到「需要人工验证」，账号也不会被降级。
+    let content_type = upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !content_type.contains("text/event-stream") {
+        let bytes = upstream.bytes().await.unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let code = body.get("code").and_then(Value::as_i64);
+        let message = body
+            .get("message")
+            .or_else(|| body.get("msg"))
+            .and_then(Value::as_str)
+            .unwrap_or("豆包上游返回了非 SSE 响应")
+            .to_string();
+        match code {
+            Some(710022004) => {
+                let _ = external_credits::mark_account_failure(
+                    "doubao",
+                    &account.id,
+                    "needs_verification",
+                    code,
+                    request_id.as_deref(),
+                    &message,
+                );
+                return doubao_error(
+                    StatusCode::FORBIDDEN,
+                    "account_verification_required",
+                    &message,
+                    code,
+                    request_id.as_deref(),
+                );
+            }
+            Some(710012001) => {
+                let _ = external_credits::mark_account_failure(
+                    "doubao",
+                    &account.id,
+                    "needs_login",
+                    code,
+                    request_id.as_deref(),
+                    &message,
+                );
+                return doubao_error(
+                    StatusCode::UNAUTHORIZED,
+                    "account_login_required",
+                    &message,
+                    code,
+                    request_id.as_deref(),
+                );
+            }
+            Some(code) if code != 0 => {
+                return doubao_error(
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_error",
+                    &message,
+                    Some(code),
+                    request_id.as_deref(),
+                );
+            }
+            _ => {
+                return doubao_error(
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_error",
+                    &message,
+                    code,
+                    request_id.as_deref(),
+                );
+            }
+        }
+    }
+    if account.state != "ready" || account.verification_restored {
+        let _ = external_credits::mark_account_success("doubao", &account.id);
     }
     let stream = upstream.bytes_stream();
     if wants_stream {
@@ -1887,6 +2087,34 @@ async fn upload_doubao_image(
     Ok(json!({"uri":file_uri,"cdnUrl":cdn_url,"name":filename,"format":extension}))
 }
 
+/// 豆包网关可以对外声明的**规范模型 id**（不含别名）。
+///
+/// 统一网关的 `/v1/models` 与管理面清单都读这一份，避免两处各写一张表。
+pub const DOUBAO_CHAT_MODELS: &[&str] = &[
+    "doubao",
+    "doubao-think",
+    "doubao-expert",
+    "doubao-auto",
+    "doubao-2.1-lite",
+    "doubao-2.1-pro",
+    "doubao-pro",
+    "deepseek-v4-flash",
+    "deepseek-v4-pro",
+    "kimi-k3",
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-fast",
+    "glm-5.3",
+    "glm-5.3-flash",
+];
+
+/// 某平台在统一网关里可列出的聊天模型（目前只有豆包接入统一入口）。
+pub fn chat_model_ids(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Doubao => DOUBAO_CHAT_MODELS,
+        Provider::Loomy | Provider::Raccoon => &[],
+    }
+}
+
 fn doubao_model_config(model: &str) -> Option<(Option<&'static str>, i32, i32)> {
     Some(match model {
         "doubao" | "doubao-fast" => (None, 0, 0),
@@ -1989,6 +2217,27 @@ fn upstream_error() -> Response {
         .into_response()
 }
 
+/// 豆包上游错误 → 协议层错误。
+///
+/// 带上 `code` 与 `requestId`：前者让前端能区分「人工验证 / 登录失效 / 限流」，
+/// 后者是用户找官方客服时唯一有用的线索（参考实现把它显示在账号卡片上）。
+fn doubao_error(
+    status: StatusCode,
+    kind: &str,
+    message: &str,
+    code: Option<i64>,
+    request_id: Option<&str>,
+) -> Response {
+    let mut error = json!({"message": message, "type": kind});
+    if let Some(code) = code {
+        error["code"] = json!(code);
+    }
+    if let Some(request_id) = request_id {
+        error["requestId"] = json!(request_id);
+    }
+    (status, Json(json!({"error": error}))).into_response()
+}
+
 fn authorized(state: &StateData, headers: &HeaderMap) -> bool {
     headers
         .get(header::AUTHORIZATION)
@@ -2059,6 +2308,26 @@ impl Runtime {
         let handle = self.handles.lock().unwrap().remove(provider.key());
         if let Some(handle) = handle {
             handle.shutdown().await;
+        }
+        self.status(provider)
+    }
+    /// 轮换本地 Key；网关正在运行时用新 Key 重启监听。
+    ///
+    /// 不重启会让「界面上的新 Key」与「实际监听用的旧 Key」分叉 ——
+    /// 用户复制新 Key 调不通，还以为网关坏了。
+    pub async fn rotate_key(&self, provider: Provider) -> Result<Value, String> {
+        rotate_api_key(provider)?;
+        let running = self.handles.lock().unwrap().contains_key(provider.key());
+        if running {
+            let handle = self.handles.lock().unwrap().remove(provider.key());
+            if let Some(handle) = handle {
+                handle.shutdown().await;
+            }
+            let handle = spawn_listener(provider, api_key(provider)?).await?;
+            self.handles
+                .lock()
+                .unwrap()
+                .insert(provider.key().to_string(), handle);
         }
         self.status(provider)
     }

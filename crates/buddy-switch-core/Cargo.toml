@@ -8,7 +8,14 @@ description = "buddy-switch 核心逻辑（账号/切换/会话/签到/更新）
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "socks"] }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }
+# 豆包签到的浏览器通道：本机 Chrome/Edge 以 `--remote-debugging-port` 起无头实例，
+# 再用 CDP（WebSocket）注入 Cookie、打开活动页、真实点击签到卡片并读回执。
+# 纯 HTTP 复现不了活动页的 `a_bogus` 签名（见 magpie-doubao-egg 的踩坑记录），
+# 故这里必须有一条 WebSocket 客户端；只连 127.0.0.1，不开 TLS 特性。
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "stream"] }
+futures-util = "0.3"
+# `process`：豆包签到要拉起本机 Edge/Chrome（CDP 无头浏览器），必须能 spawn 子进程。
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "process"] }
 uuid = { version = "1", features = ["v4"] }
 dirs = "5"
 chrono = "0.4"

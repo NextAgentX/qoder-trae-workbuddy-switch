@@ -107,6 +107,16 @@ fn spawn_background_loops() {
     for spec in TASKS {
         spawn_background_task(*spec);
     }
+    // 豆包每日签到：外部积分平台不是 `Product`，进不了上面的 `TASKS` 表；
+    // 用两宿主都调用的显式入口启动，并由 core 的
+    // `both_hosts_start_external_checkin_scheduler` 源码护栏守住（漏了会红）。
+    //
+    // ⚠️ 必须在 Tauri 的异步运行时上下文里调用：`ensure_scheduler` 内部用
+    // `tokio::spawn`，而 Tauri 的 `setup` 是同步主线程 —— 直接调用会 panic
+    // 「there is no reactor running」（2026-12-14 真机启动踩到）。
+    tauri::async_runtime::spawn(async move {
+        modules::external_doubao_checkin::ensure_scheduler();
+    });
 }
 
 /// 按注册表条目派生对应的后台循环。
@@ -699,11 +709,19 @@ pub fn run() {
             commands::remove_external_credit_provider_account,
             commands::refresh_external_credits,
             commands::refresh_external_credit_provider,
+            commands::set_external_credit_account_enabled,
+            commands::set_external_credit_account_auto_checkin,
+            commands::mark_external_credit_account_restored,
+            commands::verify_external_credit_account,
+            commands::get_external_doubao_checkin_status,
+            commands::run_external_doubao_checkin,
+            commands::set_external_doubao_checkin_schedule,
             commands::get_external_gateway_status,
             commands::get_external_gateway_models,
             commands::get_external_gateway_usage,
             commands::start_external_gateway,
             commands::stop_external_gateway,
+            commands::rotate_external_gateway_key,
             commands::get_token_statistics,
             commands::get_account_token_today,
             // 网关逐日用量趋势（只读 `token_daily` 90 天落库历史；两宿主同步）。

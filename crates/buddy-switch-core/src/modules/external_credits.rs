@@ -41,6 +41,69 @@ pub(crate) struct Account {
     pub(crate) updated_at: Option<i64>,
     #[serde(default)]
     pub(crate) last_error: Option<String>,
+
+    // ---- 账号治理（对齐 magpie-doubao-egg 的账号状态机） ----
+    /// 是否参与网关选号 / 自动签到。旧数据没有该字段 ⇒ 默认 `true`，
+    /// 不能因为升级把用户已有账号静默停用。
+    #[serde(default = "default_enabled")]
+    pub(crate) enabled: bool,
+    /// `ready` / `needs_login` / `needs_verification` / `rate_limited`。
+    /// 空串（旧数据）等价于 `ready`。
+    #[serde(default)]
+    pub(crate) state: String,
+    /// 最近一次上游业务码（如 710022004 人工验证、710012001 登录失效）。
+    #[serde(default)]
+    pub(crate) upstream_code: Option<i64>,
+    /// 最近一次失败时刻（毫秒）。`rate_limited` 用它做短冷却。
+    #[serde(default)]
+    pub(crate) failure_at: Option<i64>,
+    /// 上游返回的 request id，便于用户带着它去找官方客服。
+    #[serde(default)]
+    pub(crate) last_request_id: Option<String>,
+    /// 用户点过「我已人工验证」：允许账号**单次**试跑，成功后自动恢复 `ready`。
+    #[serde(default)]
+    pub(crate) verification_restored: bool,
+    /// 该账号是否参与每日自动签到（默认关：签到会替用户去领东西，必须显式打开）。
+    #[serde(default)]
+    pub(crate) auto_checkin: bool,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+impl Account {
+    /// 状态归一化：旧数据的空串按 `ready` 处理。
+    pub(crate) fn normalized_state(&self) -> &str {
+        if self.state.is_empty() {
+            "ready"
+        } else {
+            self.state.as_str()
+        }
+    }
+}
+
+/// 限流账号的短冷却：5 分钟。与「人工验证」不同，限流会自己恢复。
+pub const RATE_LIMIT_COOLDOWN_MS: i64 = 5 * 60 * 1000;
+
+/// 某个账号当前是否可被网关选中（供 gateway crate 使用）。
+///
+/// - 用户手动停用 ⇒ 永不选；
+/// - 登录失效 / 待人工验证 ⇒ 选它只会再撞一次同一堵墙（且豆包会把整个账号
+///   标成待验证），必须等用户处理；
+/// - 限流 ⇒ 冷却 5 分钟，超时自动放行。
+pub fn gateway_account_routable(account: &GatewayAccount, now_ms: i64) -> bool {
+    if !account.enabled {
+        return false;
+    }
+    match account.state.as_str() {
+        "needs_login" => false,
+        "needs_verification" => account.verification_restored,
+        "rate_limited" => account
+            .failure_at
+            .is_none_or(|at| now_ms.saturating_sub(at) >= RATE_LIMIT_COOLDOWN_MS),
+        _ => true,
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -58,6 +121,11 @@ pub struct GatewayAccount {
     pub name: String,
     pub credential: String,
     pub refresh_credential: String,
+    pub enabled: bool,
+    pub state: String,
+    pub failure_at: Option<i64>,
+    pub verification_restored: bool,
+    pub auto_checkin: bool,
 }
 
 /// Read credentials for one provider for the local gateway router.
@@ -71,12 +139,20 @@ pub fn gateway_accounts(provider: &str) -> Result<Vec<GatewayAccount>, String> {
         .accounts
         .into_iter()
         .filter(|account| account.provider == provider)
-        .map(|account| GatewayAccount {
-            id: account.id,
-            provider: account.provider,
-            name: account.name,
-            credential: account.credential,
-            refresh_credential: account.refresh_credential,
+        .map(|account| {
+            let state = account.normalized_state().to_string();
+            GatewayAccount {
+                id: account.id,
+                provider: account.provider,
+                name: account.name,
+                credential: account.credential,
+                refresh_credential: account.refresh_credential,
+                enabled: account.enabled,
+                state,
+                failure_at: account.failure_at,
+                verification_restored: account.verification_restored,
+                auto_checkin: account.auto_checkin,
+            }
         })
         .collect())
 }
@@ -146,6 +222,13 @@ pub fn list_accounts_for(provider: Option<&str>) -> Result<Value, String> {
             "unit": match account.provider.as_str() { "doubao" => "额度", _ => "积分" },
             "updatedAt": account.updated_at,
             "error": account.last_error,
+            "enabled": account.enabled,
+            "state": account.normalized_state(),
+            "upstreamCode": account.upstream_code,
+            "failureAt": account.failure_at,
+            "lastRequestId": account.last_request_id,
+            "verificationRestored": account.verification_restored,
+            "autoCheckin": account.auto_checkin,
         })).collect::<Vec<_>>(),
     }))
 }
@@ -207,6 +290,13 @@ pub fn add_account(
         daily_remaining: None,
         updated_at: None,
         last_error: None,
+        enabled: true,
+        state: String::new(),
+        upstream_code: None,
+        failure_at: None,
+        last_request_id: None,
+        verification_restored: false,
+        auto_checkin: false,
     };
     store.accounts.push(account);
     save_store(&store)?;
@@ -301,6 +391,13 @@ pub fn upsert_account_entry(
         daily_remaining: None,
         updated_at: None,
         last_error: None,
+        enabled: true,
+        state: String::new(),
+        upstream_code: None,
+        failure_at: None,
+        last_request_id: None,
+        verification_restored: false,
+        auto_checkin: false,
     });
     save_store(&store)?;
     Ok((id, true))
@@ -355,6 +452,17 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 account.daily_remaining = balance.daily_remaining;
                 account.updated_at = Some(Utc::now().timestamp_millis());
                 account.last_error = None;
+                // 余额能读出来 ⇒ 登录态是通的，可以解除 needs_login。
+                // ⚠️ 但**不能**因此解除 needs_verification：豆包的人机验证只作用于
+                // 聊天/领奖链路，余额接口照样能读（参考实现同样保留了这一区分）。
+                // 直接清零会让一条仍被风控的账号重新进池，下一条聊天立刻再撞一次。
+                if account.state != "needs_verification" {
+                    account.state = "ready".to_string();
+                    account.upstream_code = None;
+                    account.failure_at = None;
+                    account.last_request_id = None;
+                    account.verification_restored = false;
+                }
                 rows.push(json!({
                     "id": account.id,
                     "provider": account.provider,
@@ -364,9 +472,18 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     "dailyRemaining": balance.daily_remaining,
                     "unit": balance.unit,
                     "updatedAt": account.updated_at,
+                    "state": account.normalized_state(),
                 }));
             }
             Err(error) => {
+                // 豆包凭据被判失效时同步账号状态：网关此后不再选它，用户能看到
+                // 「重新登录」而不是一条只带错误文案的普通失败。
+                if account.provider == "doubao" && is_credential_rejected(&error) {
+                    account.state = "needs_login".to_string();
+                    account.upstream_code = Some(710012001);
+                    account.failure_at = Some(Utc::now().timestamp_millis());
+                    account.verification_restored = false;
+                }
                 account.last_error = Some(error.clone());
                 rows.push(json!({
                     "id": account.id,
@@ -377,6 +494,7 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     "dailyRemaining": account.daily_remaining,
                     "updatedAt": account.updated_at,
                     "error": error,
+                    "state": account.normalized_state(),
                 }));
             }
         }
@@ -402,6 +520,13 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 account.daily_remaining = refreshed.daily_remaining;
                 account.updated_at = refreshed.updated_at;
                 account.last_error = refreshed.last_error.clone();
+                // 治理字段同样按 id 合并：刷新成功会解除 needs_login，凭据失效会写入
+                // needs_login —— 只合并余额会让这两条状态在写盘时被静默丢掉。
+                account.state = refreshed.state.clone();
+                account.upstream_code = refreshed.upstream_code;
+                account.failure_at = refreshed.failure_at;
+                account.last_request_id = refreshed.last_request_id.clone();
+                account.verification_restored = refreshed.verification_restored;
             }
         }
         save_store(&latest)?;
@@ -536,6 +661,13 @@ pub async fn probe_doubao_credential(credential: &str) -> Result<f64, String> {
         daily_remaining: None,
         updated_at: None,
         last_error: None,
+        enabled: true,
+        state: String::new(),
+        upstream_code: None,
+        failure_at: None,
+        last_request_id: None,
+        verification_restored: false,
+        auto_checkin: false,
     };
     fetch_doubao(&client, &account)
         .await
@@ -685,6 +817,175 @@ fn strip_header_prefix<'a>(raw: &'a str, header_name: &str) -> &'a str {
         .filter(|(name, _)| name.trim().eq_ignore_ascii_case(header_name))
         .map(|(_, value)| value.trim())
         .unwrap_or(raw)
+}
+
+// ---------------------------------------------------------------------------
+// 账号治理：状态机 + 人工验证恢复 + 启停 / 自动签到开关
+//
+// 对齐 magpie-doubao-egg 的 `AccountState`：`needs_login` / `needs_verification`
+// 的账号**不再参与选号**，否则每次请求都会再撞一次同一堵墙；用户处理完后必须先
+// 「试跑验证」，成功才恢复 `ready`（参考实现用 `/alice/ug/campaign/v3/detail/`
+// 探一次，这里复用余额探测，代价更低）。
+// ---------------------------------------------------------------------------
+
+/// 上游业务码 → 账号状态。非豆包账号不写状态机。
+pub fn state_for_upstream_code(code: i64) -> Option<&'static str> {
+    match code {
+        // 豆包「需要人工验证」：账号被风控，任何请求都会继续失败，只能去官网过人机验证。
+        710022004 => Some("needs_verification"),
+        // 登录态失效：Cookie 过期 / 被踢。
+        710012001 => Some("needs_login"),
+        // 上游限流：短冷却后自动恢复。
+        429 => Some("rate_limited"),
+        _ => None,
+    }
+}
+
+fn find_account_mut<'a>(store: &'a mut Store, provider: &str, account_id: &str) -> Option<&'a mut Account> {
+    store
+        .accounts
+        .iter_mut()
+        .find(|account| account.provider == provider && account.id == account_id)
+}
+
+/// 记录一次上游失败（供网关在请求路径上调用）。
+pub fn mark_account_failure(
+    provider: &str,
+    account_id: &str,
+    state: &str,
+    code: Option<i64>,
+    request_id: Option<&str>,
+    message: &str,
+) -> Result<(), String> {
+    let provider = provider.trim().to_ascii_lowercase();
+    let _guard = lock_store();
+    let mut store = load_store()?;
+    let Some(account) = find_account_mut(&mut store, &provider, account_id) else {
+        return Ok(());
+    };
+    account.state = state.to_string();
+    account.upstream_code = code;
+    account.failure_at = Some(Utc::now().timestamp_millis());
+    account.last_request_id = request_id.map(str::to_string);
+    account.last_error = Some(message.to_string());
+    // 新的失败意味着上一次「我已验证」已经过期，必须重新试跑。
+    if state != "ready" {
+        account.verification_restored = false;
+    }
+    save_store(&store)
+}
+
+/// 一次成功请求后清空失败状态（`verification_restored` 也一并归位）。
+pub fn mark_account_success(provider: &str, account_id: &str) -> Result<(), String> {
+    let provider = provider.trim().to_ascii_lowercase();
+    let _guard = lock_store();
+    let mut store = load_store()?;
+    let Some(account) = find_account_mut(&mut store, &provider, account_id) else {
+        return Ok(());
+    };
+    if account.state.is_empty()
+        && account.upstream_code.is_none()
+        && account.last_error.is_none()
+        && !account.verification_restored
+    {
+        return Ok(());
+    }
+    account.state = "ready".to_string();
+    account.upstream_code = None;
+    account.failure_at = None;
+    account.last_request_id = None;
+    account.last_error = None;
+    account.verification_restored = false;
+    save_store(&store)
+}
+
+fn set_account_flag(
+    provider: &str,
+    account_id: &str,
+    mutate: impl FnOnce(&mut Account),
+) -> Result<Value, String> {
+    let provider = provider.trim().to_ascii_lowercase();
+    provider_label(&provider).ok_or("暂不支持该积分来源")?;
+    let _guard = lock_store();
+    let mut store = load_store()?;
+    let Some(account) = find_account_mut(&mut store, &provider, account_id) else {
+        return Err("第三方积分账号不存在".into());
+    };
+    mutate(account);
+    let row = json!({
+        "id": account.id,
+        "enabled": account.enabled,
+        "state": account.normalized_state(),
+        "autoCheckin": account.auto_checkin,
+        "verificationRestored": account.verification_restored,
+        "lastRequestId": account.last_request_id,
+    });
+    save_store(&store)?;
+    Ok(row)
+}
+
+/// 账号启停（停用后网关与自动签到都不再使用它）。
+pub fn set_account_enabled(provider: &str, account_id: &str, enabled: bool) -> Result<Value, String> {
+    set_account_flag(provider, account_id, |account| account.enabled = enabled)
+}
+
+/// 单账号「自动签到」开关。
+pub fn set_account_auto_checkin(
+    provider: &str,
+    account_id: &str,
+    enabled: bool,
+) -> Result<Value, String> {
+    set_account_flag(provider, account_id, |account| account.auto_checkin = enabled)
+}
+
+/// 用户点「我已人工验证」：允许账号**单次**试跑（不直接恢复 `ready`）。
+///
+/// 为什么不是直接恢复：人工验证是否真的通过只有上游知道。直接放回池里会让
+/// 一条坏账号继续吃掉请求；单次试跑成功后由 [`mark_account_success`] 自动转正。
+pub fn mark_account_verification_restored(
+    provider: &str,
+    account_id: &str,
+) -> Result<Value, String> {
+    set_account_flag(provider, account_id, |account| {
+        account.verification_restored = true;
+        account.state = "needs_verification".to_string();
+    })
+}
+
+/// 「试跑验证」：用余额探测确认账号是否真的恢复。
+///
+/// 成功 ⇒ `ready`（清空失败状态）；失败 ⇒ 原状态保留，并把错误写回账号。
+pub async fn verify_account(provider: &str, account_id: &str) -> Result<Value, String> {
+    let provider = provider.trim().to_ascii_lowercase();
+    provider_label(&provider).ok_or("暂不支持该积分来源")?;
+    let (name, credential) = {
+        let store = load_store()?;
+        let account = store
+            .accounts
+            .iter()
+            .find(|account| account.provider == provider && account.id == account_id)
+            .ok_or("第三方积分账号不存在")?;
+        (account.name.clone(), account.credential.clone())
+    };
+    let result = match provider.as_str() {
+        "doubao" => probe_doubao_credential(&credential).await.map(|_| ()),
+        _ => Ok(()),
+    };
+    match result {
+        Ok(()) => {
+            mark_account_success(&provider, account_id)?;
+            Ok(json!({"ok": true, "id": account_id, "name": name, "state": "ready"}))
+        }
+        Err(error) => {
+            let state = if is_credential_rejected(&error) {
+                "needs_login"
+            } else {
+                "needs_verification"
+            };
+            mark_account_failure(&provider, account_id, state, None, None, &error)?;
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]

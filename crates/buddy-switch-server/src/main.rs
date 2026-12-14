@@ -173,6 +173,12 @@ fn spawn_background_loops() {
     for spec in TASKS {
         spawn_background_task(*spec);
     }
+    // 外部积分平台（豆包）的每日签到**不在这张表里**：`TaskKind` 是「产品线 × 任务种类」，
+    // 而豆包不是客户端 `Product`（它是「积分来源」，没有 scope / 账号库参与切换）。
+    // 硬塞一个 Product 会污染 scope 体系；但「登记即执行」的教训仍然成立 ——
+    // 故保留一个**两宿主都调用**的显式入口，并由 core 的
+    // `both_hosts_start_external_checkin_scheduler` 源码护栏钉住（漏了会红）。
+    buddy_switch_core::modules::external_doubao_checkin::ensure_scheduler();
 }
 
 /// 按注册表条目派生对应的后台循环。

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, CheckCircle2, Coins, Download, ExternalLink, FileDown, Globe, KeyRound, Loader2, Plus, RefreshCw, Trash2, Users } from "lucide-react";
+import { AlertCircle, AlertTriangle, CalendarCheck, CheckCircle2, Download, ExternalLink, FileDown, Globe, KeyRound, Loader2, Plus, RefreshCw, ShieldCheck, Trash2, Users } from "lucide-react";
+import { AccountMoreMenu } from "@/components/account-more-menu";
+import { AVATAR_TEXT_CLASS, accountInitials, avatarTone } from "@/components/account-card";
 import { toast } from "sonner";
 
 import { AddAccountDrawer } from "@/components/add-account-drawer";
+import { ExternalAccountDetailDialog } from "@/components/external-account-detail-dialog";
 import {
   ExternalExportAccountsDialog,
   ExternalImportAccountsDialog,
@@ -22,11 +25,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import * as api from "@/lib/api";
 import { openInSystemBrowser, closeAuthPage, openAuthPage } from "@/lib/auth-open";
 import { formatCredits } from "@/components/usage/format";
+import { shouldOpenAccountDetail } from "@/lib/account-open-guard";
 import { useT } from "@/lib/i18n";
+import type { TranslationKey } from "@/locales/zh";
 import { useSlowLoading } from "@/lib/use-slow-loading";
 import { getExternalPlatformSettings, saveExternalPlatformSettings } from "@/lib/external-platforms";
 import { Switch } from "@/components/ui/switch";
-import type { TranslationKey } from "@/locales/zh";
+import { externalAccountStateLabel } from "@/components/external-doubao-checkin";
 import type { AccountViewMode } from "@/lib/account-list-view";
 
 const PROVIDERS: api.ExternalCreditProvider[] = ["doubao", "loomy", "raccoon"];
@@ -50,6 +55,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   const [addDrawerOpen, setAddDrawerOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<api.ExternalCreditAccount | null>(null);
+  const [detailTarget, setDetailTarget] = useState<api.ExternalCreditAccount | null>(null);
   const [removeTargets, setRemoveTargets] = useState<api.ExternalCreditAccount[]>([]);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState("");
@@ -113,6 +119,142 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   }, [lockedProvider, onAccountsChange, t]);
 
   useEffect(() => { void reload(); }, [reload]);
+
+  /* 豆包签到状态：账号页与概览卡读同一份快照，避免「卡片说已签、列表说未签」。
+     `accounts` 变化（添加 / 删除 / 刷新）后重读一次；非豆包平台不请求。 */
+  const [checkin, setCheckin] = useState<api.DoubaoCheckinSnapshot | null>(null);
+  const [checkinBusyId, setCheckinBusyId] = useState<string | null>(null);
+  const [checkinBatchBusy, setCheckinBatchBusy] = useState(false);
+  useEffect(() => {
+    if (!accounts.some((account) => account.provider === "doubao")) {
+      setCheckin(null);
+      return;
+    }
+    let alive = true;
+    void api.getDoubaoCheckinStatus()
+      .then((snapshot) => { if (alive) setCheckin(snapshot); })
+      .catch(() => { /* 签到状态不可读不影响账号列表本身 */ });
+    return () => { alive = false; };
+  }, [accounts]);
+  const checkinOf = (account: api.ExternalCreditAccount) =>
+    account.provider === "doubao"
+      ? checkin?.accounts.find((item) => item.id === account.id) ?? null
+      : null;
+
+  /* 账号治理（对齐 magpie-doubao-egg）：待人工验证的账号先「试跑验证」，
+     失败就保持隔离；启停开关直接写账号库，网关下一次选号即生效。 */
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [refreshingAccountId, setRefreshingAccountId] = useState<string | null>(null);
+  const verifyAccount = async (account: api.ExternalCreditAccount) => {
+    setVerifyingId(account.id);
+    try {
+      await api.verifyExternalAccount(account.provider, account.id);
+      toast.success(t("externalPlatforms.accountState.verified"));
+      await reload();
+    } catch (cause) {
+      toast.error(`${account.name}：${api.asError(cause)}`);
+      await reload();
+    } finally {
+      setVerifyingId(null);
+    }
+  };
+  const toggleAccount = async (account: api.ExternalCreditAccount) => {
+    setTogglingId(account.id);
+    try {
+      const enabled = !(account.enabled ?? true);
+      await api.setExternalAccountEnabled(account.provider, account.id, enabled);
+      toast.success(t(enabled ? "externalPlatforms.accountState.enabledToast" : "externalPlatforms.accountState.disabledToast"));
+      await reload();
+    } catch (cause) {
+      toast.error(api.asError(cause));
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const toggleAutoCheckin = async (account: api.ExternalCreditAccount) => {
+    try {
+      await api.setExternalAccountAutoCheckin(account.provider, account.id, !account.autoCheckin);
+      await reload();
+    } catch (cause) {
+      toast.error(api.asError(cause));
+    }
+  };
+
+  const onRefreshAccount = async (account: api.ExternalCreditAccount) => {
+    setRefreshingAccountId(account.id);
+    try {
+      const result = await api.refreshExternalCreditProvider(account.provider);
+      const next = result.accounts ?? [];
+      setAccounts(next);
+      onAccountsChange?.(next);
+      toast.success(t("wbStats.externalCredit.refreshed"));
+    } catch (cause) {
+      toast.error(api.asError(cause));
+    } finally {
+      setRefreshingAccountId(null);
+    }
+  };
+
+  /* 单账号签到：与概览卡同一条后端链路（真实浏览器点击 + 状态机）。
+     成功后重列账号（余额/状态可能变化），签到快照由 `accounts` 变化触发重读。 */
+  const onCheckinAccount = async (account: api.ExternalCreditAccount) => {
+    const attempt = checkinOf(account)?.attempt ?? null;
+    const source = attempt && ["pending", "abnormal", "failed", "error"].includes(attempt.status) ? "manualRetry" : "manual";
+    setCheckinBusyId(account.id);
+    try {
+      const result = await api.runDoubaoCheckin(account.id, source);
+      if (result.checkedInToday) {
+        toast.success(result.reward != null
+          ? t("externalPlatforms.checkin.claimedWithReward", { reward: result.reward })
+          : t("externalPlatforms.checkin.claimed"));
+      } else if (result.status === "pending") {
+        toast.message(t("externalPlatforms.checkin.pendingToast"));
+      } else {
+        toast.error(result.message || t("externalPlatforms.checkin.failedToast"));
+      }
+      await reload();
+    } catch (cause) {
+      toast.error(api.asError(cause));
+    } finally {
+      setCheckinBusyId(null);
+    }
+  };
+
+  /* 批量签到：只处理「豆包 + 启用 + 今天未签」的选中账号，串行执行
+     （后端每次会拉起一个浏览器，并发只会互相抢资源）。 */
+  const onBatchCheckin = async () => {
+    const targets = filteredAccounts.filter((account) =>
+      selectedIds.has(account.id)
+      && account.provider === "doubao"
+      && (account.enabled ?? true)
+      && account.state !== "needs_login"
+      && !checkinOf(account)?.checkedInToday
+    );
+    if (!targets.length) {
+      toast.message(t("externalPlatforms.checkin.noPending"));
+      return;
+    }
+    setCheckinBatchBusy(true);
+    let success = 0;
+    let failed = 0;
+    try {
+      for (const account of targets) {
+        try {
+          const result = await api.runDoubaoCheckin(account.id, "manual");
+          if (result.checkedInToday || result.status === "pending") success += 1;
+          else failed += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      toast.success(t("externalPlatforms.checkin.batchDone", { success, failed }));
+      await reload();
+    } finally {
+      setCheckinBatchBusy(false);
+    }
+  };
 
   const onAdd = async () => {
     if (!credential.trim() || adding) return;
@@ -455,13 +597,19 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   }, [accounts, query, sort]);
   const groups = useMemo(() => {
     if (group === "none") return [{ key: "all", label: "", accounts: filteredAccounts }];
-    const attention = filteredAccounts.filter((account) => account.error || (lowBalanceThreshold > 0 && account.remaining != null && account.remaining < lowBalanceThreshold));
+    const attention = filteredAccounts.filter((account) => {
+      const attempt = checkinOf(account)?.attempt;
+      return Boolean(account.error)
+        || ["needs_login", "needs_verification"].includes(account.state ?? "")
+        || Boolean(attempt && ["pending", "abnormal", "failed", "auth", "error"].includes(attempt.status))
+        || (lowBalanceThreshold > 0 && account.remaining != null && account.remaining < lowBalanceThreshold);
+    });
     const healthy = filteredAccounts.filter((account) => !attention.includes(account));
     return [
       { key: "attention", label: t("externalPlatforms.accounts.groupAttention"), accounts: attention },
       { key: "healthy", label: t("externalPlatforms.accounts.groupHealthy"), accounts: healthy },
     ].filter((bucket) => bucket.accounts.length > 0);
-  }, [filteredAccounts, group, lowBalanceThreshold, t]);
+  }, [filteredAccounts, group, lowBalanceThreshold, checkin, t]);
   const displayedIds = filteredAccounts.map((account) => account.id);
   const selectedCount = displayedIds.filter((id) => selectedIds.has(id)).length;
   const allSelected = displayedIds.length > 0 && selectedCount === displayedIds.length;
@@ -474,7 +622,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     { value: "none", label: t("externalPlatforms.accounts.groupNone") },
     { value: "attention", label: t("externalPlatforms.accounts.groupAttention") },
   ];
-  const toggleAccount = (id: string) => setSelectedIds((current) => {
+  const toggleAccountSelection = (id: string) => setSelectedIds((current) => {
     const next = new Set(current);
     if (next.has(id)) next.delete(id);
     else next.add(id);
@@ -504,11 +652,31 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     {
       key: "status",
       header: t("wbAccounts.table.status"),
-      render: (account) => account.error
-        ? <span className="inline-flex items-center gap-1 text-xs text-destructive"><AlertCircle className="size-3" />{account.error}</span>
-        : account.updatedAt
-          ? <span className="text-xs text-muted-foreground">{new Date(account.updatedAt).toLocaleString()}</span>
-          : <span className="text-xs text-muted-foreground">{t("wbStats.externalCredit.notLoaded")}</span>,
+      render: (account) => {
+        const stateLabel = externalAccountStateLabel(account);
+        const checkinAccount = checkinOf(account);
+        const checked = checkinAccount?.checkedInToday ?? false;
+        const attempt = checkinAccount?.attempt ?? null;
+        return (
+          <div className="flex min-w-0 flex-col gap-1">
+            {stateLabel ? (
+              <span className={`w-fit rounded-md border px-1.5 py-0.5 text-[10px] ${account.enabled === false || account.state === "needs_login" ? "border-destructive/30 bg-destructive/10 text-destructive" : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"}`}>
+                {t(stateLabel)}
+              </span>
+            ) : null}
+            {account.provider === "doubao" ? (
+              <span className={`w-fit rounded-md border px-1.5 py-0.5 text-[10px] ${checked ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-border bg-muted/40 text-muted-foreground"}`}>
+                {checked ? t("externalPlatforms.checkin.done") : attempt ? t(`externalPlatforms.checkin.status.${attempt.status}` as TranslationKey) : t("externalPlatforms.checkin.status.idle")}
+              </span>
+            ) : null}
+            {account.error
+              ? <span className="inline-flex items-center gap-1 text-xs text-destructive"><AlertCircle className="size-3" />{account.error}</span>
+              : account.updatedAt
+                ? <span className="text-xs text-muted-foreground">{new Date(account.updatedAt).toLocaleString()}</span>
+                : <span className="text-xs text-muted-foreground">{t("wbStats.externalCredit.notLoaded")}</span>}
+          </div>
+        );
+      },
     },
     {
       key: "remaining",
@@ -522,37 +690,189 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     },
   ];
 
+  const renderRowActions = (account: api.ExternalCreditAccount) => (
+    <AccountMoreMenu
+      accountName={account.name || providerLabel(account.provider, t)}
+      todayCheckedIn={account.provider === "doubao" ? checkinOf(account)?.checkedInToday ?? false : undefined}
+      needsRelogin={account.state === "needs_login"}
+      onRefresh={() => void onRefreshAccount(account)}
+      refreshLabel={t("externalPlatforms.checkin.refreshBalance")}
+      onCheckin={account.provider === "doubao" && (account.enabled ?? true) && !checkinBatchBusy ? () => void onCheckinAccount(account) : undefined}
+      onToggleAutomation={() => void toggleAutoCheckin(account)}
+      automationPaused={!account.autoCheckin}
+      onDelete={() => setRemoveTarget(account)}
+      compact
+    />
+  );
+
   const notices = error ? <div role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-xs text-destructive"><AlertCircle className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 flex-1">{error}</span><Button size="sm" variant="outline" onClick={() => void reload()} disabled={loading}>{t("wbStats.token.retry")}</Button></div> : null;
 
-  const renderAccountCard = (account: api.ExternalCreditAccount) => (
-    <div className="flex min-w-0 items-center gap-3 rounded-xl border bg-card px-3 py-3">
-      <Checkbox checked={selectedIds.has(account.id)} onCheckedChange={() => toggleAccount(account.id)} aria-label={`${t("externalPlatforms.accounts.selectAccount")} ${account.name}`} />
-      <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted"><Coins className="size-4 text-muted-foreground" /></div>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          <span className="font-medium">{account.name || providerLabel(account.provider, t)}</span>
-          <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{providerLabel(account.provider, t)}</span>
-          {lowBalanceThreshold > 0 && account.remaining != null && account.remaining < lowBalanceThreshold ? <span className="inline-flex items-center gap-1 text-xs text-warning"><AlertTriangle className="size-3" />{t("externalPlatforms.settings.lowBalance")}</span> : null}
+  const renderAccountCard = (account: api.ExternalCreditAccount) => {
+    const stateLabel = externalAccountStateLabel(account);
+    const checkinAccount = checkinOf(account);
+    const checked = checkinAccount?.checkedInToday ?? false;
+    const attempt = checkinAccount?.attempt ?? null;
+    const checking = checkinBusyId === account.id;
+    const refreshing = refreshingAccountId === account.id;
+    const enabled = account.enabled ?? true;
+    const canCheckin = account.provider === "doubao" && enabled && account.state !== "needs_login" && !checkinBatchBusy;
+    const stateTone = !enabled
+      ? "border-border bg-muted/40 text-muted-foreground"
+      : account.state === "needs_login"
+        ? "border-destructive/30 bg-destructive/10 text-destructive"
+        : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+    const checkinTone = checked
+      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+      : attempt && ["pending", "submitting", "abnormal"].includes(attempt.status)
+        ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+        : attempt && ["auth", "failed", "error"].includes(attempt.status)
+          ? "border-destructive/30 bg-destructive/10 text-destructive"
+          : "border-border bg-muted/40 text-muted-foreground";
+    const checkinLabel = checked
+      ? t("externalPlatforms.checkin.done")
+      : attempt
+        ? t(`externalPlatforms.checkin.status.${attempt.status}` as TranslationKey)
+        : t("externalPlatforms.checkin.status.idle");
+    return (
+      <article
+        className={`relative flex min-w-0 cursor-pointer flex-col gap-2.5 rounded-lg border border-border bg-card px-3.5 py-[13px] shadow-card transition-colors hover:border-primary/30 hover:bg-accent/20 ${enabled ? "" : "opacity-70"}`}
+        tabIndex={0}
+        role="article"
+        onClick={(event) => {
+          if (!shouldOpenAccountDetail(event)) return;
+          setDetailTarget(account);
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            setDetailTarget(account);
+          }
+        }}
+      >
+        <div className="flex min-w-0 items-start gap-2.5">
+          <Checkbox
+            checked={selectedIds.has(account.id)}
+            onCheckedChange={() => toggleAccountSelection(account.id)}
+            aria-label={`${t("externalPlatforms.accounts.selectAccount")} ${account.name}`}
+            className="mt-1"
+          />
+          <div className={`grid size-8 shrink-0 place-items-center rounded-[10px] text-[12.5px] font-[640] ${AVATAR_TEXT_CLASS} ${avatarTone(account.name || providerLabel(account.provider, t))}`}>
+            {accountInitials(account.name || providerLabel(account.provider, t))}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="truncate text-[13.5px] font-semibold text-foreground">{account.name || providerLabel(account.provider, t)}</span>
+              <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{providerLabel(account.provider, t)}</span>
+              {stateLabel ? <span className={`rounded-md border px-1.5 py-0.5 text-[10px] ${stateTone}`}>{t(stateLabel)}</span> : null}
+              {account.provider === "doubao" ? <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] ${checkinTone}`}><CalendarCheck className="size-3" />{checkinLabel}</span> : null}
+              {lowBalanceThreshold > 0 && account.remaining != null && account.remaining < lowBalanceThreshold ? <span className="inline-flex items-center gap-1 text-[10.5px] text-warning"><AlertTriangle className="size-3" />{t("externalPlatforms.settings.lowBalance")}</span> : null}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+              <span>{account.updatedAt ? `${t("wbStats.externalCredit.updatedAt")} ${new Date(account.updatedAt).toLocaleString()}` : t("wbStats.externalCredit.notLoaded")}</span>
+              {account.autoCheckin ? <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">{t("externalPlatforms.checkin.autoShort")}</span> : null}
+              {attempt?.continuousDays != null ? <span>{t("externalPlatforms.checkin.continuous", { n: attempt.continuousDays })}</span> : null}
+            </div>
+          </div>
         </div>
-        {account.error ? (
-          <p className="mt-1 truncate text-xs text-destructive" title={account.error}>{account.error}</p>
-        ) : (
-          <p className="mt-1 truncate text-[11px] text-muted-foreground">
-            {account.updatedAt ? `${t("wbStats.externalCredit.updatedAt")} ${new Date(account.updatedAt).toLocaleString()}` : t("wbStats.externalCredit.notLoaded")}
-            {account.dailyRemaining != null ? ` · ${t("wbStats.externalCredit.dailyRemaining")} ${formatCredits(account.dailyRemaining)}` : ""}
-          </p>
-        )}
-      </div>
-      <div className="shrink-0 text-right">
-        <div className="text-sm font-semibold tabular-nums">{account.remaining == null ? "—" : formatCredits(account.remaining)}</div>
-        <div className="text-[10px] text-muted-foreground">{account.unit ?? t("externalPlatforms.unit.credits")}</div>
-      </div>
-      <Button size="icon" variant="ghost" aria-label={`${t("wbStats.externalCredit.remove")} ${account.name}`} onClick={() => setRemoveTarget(account)}><Trash2 /></Button>
-    </div>
-  );
+
+        <div className="grid grid-cols-2 gap-2 rounded-md bg-muted/30 px-2.5 py-2 text-[11px] sm:grid-cols-4">
+          <div className="min-w-0">
+            <div className="text-[10px] text-muted-foreground">{t("externalPlatforms.overview.balance")}</div>
+            <div className="truncate text-[13px] font-semibold tabular-nums">{account.remaining == null ? "—" : formatCredits(account.remaining)}</div>
+            <div className="text-[9.5px] text-muted-foreground">{account.unit ?? t("externalPlatforms.unit.credits")}</div>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10px] text-muted-foreground">{t("wbStats.externalCredit.dailyRemaining")}</div>
+            <div className="truncate text-[13px] font-semibold tabular-nums">{account.dailyRemaining == null ? "—" : formatCredits(account.dailyRemaining)}</div>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10px] text-muted-foreground">{t("externalPlatforms.checkin.continuousMetric")}</div>
+            <div className="truncate text-[13px] font-semibold tabular-nums">{attempt?.continuousDays == null ? "—" : t("externalPlatforms.checkin.daysShort", { n: attempt.continuousDays })}</div>
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10px] text-muted-foreground">{t("externalPlatforms.checkin.rewardMetric")}</div>
+            <div className="truncate text-[13px] font-semibold tabular-nums">{attempt?.reward == null ? "—" : formatCredits(attempt.reward)}</div>
+          </div>
+        </div>
+
+        {account.error ? <p className="truncate text-[11px] text-destructive" title={account.error}>{account.error}</p> : null}
+
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {canCheckin ? (
+            <Button size="sm" variant={checked ? "ghost" : "secondary"} disabled={checking || checked} onClick={() => void onCheckinAccount(account)}>
+              {checking ? <Loader2 className="animate-spin" /> : <CalendarCheck />}
+              {checked ? t("externalPlatforms.checkin.done") : attempt && ["pending", "abnormal", "failed", "error"].includes(attempt.status) ? t("externalPlatforms.checkin.retry") : t("externalPlatforms.checkin.sign")}
+            </Button>
+          ) : null}
+          {account.state === "needs_verification" ? (
+            <Button size="sm" variant="outline" disabled={verifyingId === account.id} onClick={() => void verifyAccount(account)} title={t("externalPlatforms.accountState.verifyHelp")}>
+              {verifyingId === account.id ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
+              {t("externalPlatforms.accountState.verify")}
+            </Button>
+          ) : null}
+          <Button size="icon" variant="ghost" className="size-8" disabled={refreshing} aria-label={t("externalPlatforms.checkin.refresh")} title={t("externalPlatforms.checkin.refresh")} onClick={() => void onRefreshAccount(account)}>
+            {refreshing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+          </Button>
+          <div className="ml-auto flex items-center gap-1.5">
+            <span className="text-[10.5px] text-muted-foreground">{t("externalPlatforms.accountState.enabledLabel")}</span>
+            <Switch
+              checked={enabled}
+              disabled={togglingId === account.id}
+              onCheckedChange={() => void toggleAccount(account)}
+              aria-label={enabled ? t("externalPlatforms.accountState.disable") : t("externalPlatforms.accountState.enable")}
+            />
+            <AccountMoreMenu
+              accountName={account.name || providerLabel(account.provider, t)}
+              todayCheckedIn={account.provider === "doubao" ? checked : undefined}
+              needsRelogin={account.state === "needs_login"}
+              onRefresh={() => void onRefreshAccount(account)}
+              refreshLabel={t("externalPlatforms.checkin.refreshBalance")}
+              onCheckin={account.provider === "doubao" && enabled && !checking && !checkinBatchBusy ? () => void onCheckinAccount(account) : undefined}
+              onToggleAutomation={() => void toggleAutoCheckin(account)}
+              automationPaused={!account.autoCheckin}
+              onDelete={() => setRemoveTarget(account)}
+            />
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const detailAccount = detailTarget
+    ? accounts.find((account) => account.id === detailTarget.id) ?? detailTarget
+    : null;
+  const detailCheckin = detailAccount
+    ? checkin?.accounts.find((account) => account.id === detailAccount.id) ?? null
+    : null;
 
   const dialogs = (
     <>
+      <ExternalAccountDetailDialog
+        open={detailTarget !== null}
+        onOpenChange={(open) => !open && setDetailTarget(null)}
+        account={detailAccount}
+        checkin={detailCheckin}
+        records={checkin?.records ?? []}
+        refreshing={detailAccount ? refreshingAccountId === detailAccount.id : false}
+        checking={detailAccount ? checkinBusyId === detailAccount.id : false}
+        verifying={detailAccount ? verifyingId === detailAccount.id : false}
+        toggling={detailAccount ? togglingId === detailAccount.id : false}
+        onRefresh={() => detailAccount && void onRefreshAccount(detailAccount)}
+        onCheckin={detailAccount && detailAccount.provider === "doubao" && (detailAccount.enabled ?? true) && detailAccount.state !== "needs_login" && !checkinBatchBusy
+          ? () => void onCheckinAccount(detailAccount)
+          : undefined}
+        onVerify={detailAccount && detailAccount.state === "needs_verification"
+          ? () => void verifyAccount(detailAccount)
+          : undefined}
+        onToggleEnabled={() => detailAccount && void toggleAccount(detailAccount)}
+        onToggleAutoCheckin={() => detailAccount && void toggleAutoCheckin(detailAccount)}
+        onDelete={() => {
+          if (!detailAccount) return;
+          setDetailTarget(null);
+          setRemoveTarget(detailAccount);
+        }}
+      />
       {/* 第一步：与 WorkBuddy / Qoder 同一个抽屉壳（`AddAccountDrawer`）。
           外部平台现在**三种方式都有真实后端命令**（网页登录 / 从本机导入 /
           导入备份文件），所以基础三张卡直接给 `ways` 全出：
@@ -809,6 +1129,12 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     return (
       <>
         {notices ? <div className="mb-3">{notices}</div> : null}
+        {provider === "doubao" && checkin && !checkin.browser.available ? (
+          <div role="status" className="mb-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <span className="min-w-0 flex-1">{t("externalPlatforms.checkin.browserMissing")}</span>
+          </div>
+        ) : null}
         <AccountWorkbench<api.ExternalCreditAccount>
           query={query}
           onQueryChange={setQuery}
@@ -827,7 +1153,14 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           slow={slowLoading}
           onReload={() => void reload()}
           emptyState={null}
-          batch={{ selectedCount, busy: refreshing || removing, onRefresh: () => void onRefresh(), onDelete: openBatchRemove, onClear: () => setSelectedIds(new Set()) }}
+          batch={{
+            selectedCount,
+            busy: refreshing || removing || checkinBatchBusy || checkinBusyId !== null,
+            onCheckin: provider === "doubao" ? () => void onBatchCheckin() : undefined,
+            onRefresh: () => void onRefresh(),
+            onDelete: openBatchRemove,
+            onClear: () => setSelectedIds(new Set()),
+          }}
           listAriaLabel={sectionTitle}
           totalCount={accounts.length}
           visibleCount={filteredAccounts.length}
@@ -837,14 +1170,15 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           columns={columns}
           rowKey={(account) => account.id}
           selectedIds={selectedIds}
-          onToggleSelect={(account) => toggleAccount(account.id)}
+          onToggleSelect={(account) => toggleAccountSelection(account.id)}
           onToggleBucketAll={(items, checked) => setSelectedIds((current) => { const next = new Set(current); items.forEach((item) => checked ? next.add(item.id) : next.delete(item.id)); return next; })}
           bucketAllSelected={(items) => items.length > 0 && items.every((item) => selectedIds.has(item.id))}
           bucketSomeSelected={(items) => items.some((item) => selectedIds.has(item.id))}
-          onOpenRow={() => undefined}
+          onOpenRow={setDetailTarget}
           isRowCurrent={() => false}
           rowSelectLabel={(account) => `${t("externalPlatforms.accounts.selectAccount")} ${account.name}`}
-          rowOpenLabel={(account) => account.name}
+          rowOpenLabel={(account) => `${t("externalPlatforms.accounts.openDetail")} ${account.name}`}
+          renderActions={renderRowActions}
           renderCard={renderAccountCard}
           footer={<p className="text-[11px] text-muted-foreground">{accounts.length} {t("wbStats.externalCredit.title")}</p>}
         />

@@ -165,6 +165,7 @@ pub fn parse(id: &str) -> Option<NamespaceTarget> {
     TRAE_EXTRA.iter().find(|s| s.id == id).map(...)  // ② 扩展层：整段精确匹配（禁 starts_with）
 }
 ```
+> **2026-12-14 外部平台**：新增 `NamespaceTarget::External(&'static str)`（首个取值为 `"doubao"`），对应 `RelayTarget::External`；`NamespaceSpec.product` 改为独立的 `NamespaceProduct` 展示分组（含 `External`），**不新增 `Product` / `Scope`**，避免把没有区域作用域的外部平台塞进作用域体系。转发在 `unified::routes` 中完成认证、命名空间与配额校验后，发往该平台自己的本机网关；统一 Key 的账号白名单通过内部请求头下传，由外部网关在选号阶段硬过滤。响应 `usage` 会回写统一 Key 的 token 配额（流式在 SSE 结束时结算，转发字节不缓冲）。
 
 | 层 | 内容 | 新增平台/程序线时 |
 |:--|:--|:--|

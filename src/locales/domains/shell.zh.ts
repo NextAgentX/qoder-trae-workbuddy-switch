@@ -304,7 +304,7 @@ export const zh = {
   "unifiedGateway.guideAnthropic": "Anthropic 兼容",
   "unifiedGateway.guideBase": "Base URL：OpenAI 系 {openai} · Anthropic 系 {anthropic}（不带 /v1，客户端会自己拼）。",
   "unifiedGateway.guideModels": "模型名必须带命名空间前缀（如 {sample}）—— 从 /v1/models 自动发现拿到的就是这种形式。",
-  "unifiedGateway.guideResponses": "/v1/responses 三条产品线都支持（Trae / Qoder 侧由网关翻译成 chat）。",
+  "unifiedGateway.guideResponses": "/v1/responses 所有命名空间都支持（Trae / Qoder 侧由网关翻译成 chat）。",
   "unifiedGateway.guideKey": "一把统一密钥可同时授权多个命名空间 —— 见「密钥」分区。",
   /* ── 裸模型名 + 错误响应样例（原型 UNI_ERRORS 的 4 条）──
      每一条都**带出路**：只说「不支持」会让人反复试错。
@@ -339,7 +339,7 @@ export const zh = {
   "unifiedGateway.confirmOpen": "确认开放",
   "unifiedGateway.confirm": "确认",
   /* ── 账号池分区（跨平台只读汇总）──
-     ★ 统一网关**没有自己的池**：它按命名空间前缀分派到三条产品线各自的池。
+     ★ 统一网关**没有自己的池**：它按命名空间前缀分派到各平台自己的池。
      所以这一区的措辞一律是「汇总 / 只读」，**不要**写成「管理」。 */
   "unifiedGateway.pool.empty": "没有启用任何命名空间",
   "unifiedGateway.pool.emptyHint": "池是按命名空间分派的 —— 先在「命名空间」分区里勾一个。",
@@ -361,7 +361,7 @@ export const zh = {
   "unifiedGateway.pool.inFlightFullHint":
     "这些账号状态正常，只是并发额度占满（在途请求还没结束）—— 几秒后自动恢复；此刻对它们发请求会得到 503 pool_busy。",
   "unifiedGateway.pool.noAccount": "池里一个账号都没有 —— 去该平台的账号页添加后才能调通。",
-  "unifiedGateway.pool.note": "统一网关没有自己的账号池 —— 它按模型名的命名空间前缀分派到三条产品线各自的池：wb-* → WorkBuddy · trae-* / traework-* / traecode-* → Trae · qoder-* → Qoder。所以这里给的是跨平台的汇总视图；选号策略是按产品线设的，改它要回该平台自己的网关页。",
+  "unifiedGateway.pool.note": "统一网关没有自己的账号池 —— 它按模型名的命名空间前缀分派到各平台自己的池：wb-* → WorkBuddy · trae-* / traework-* / traecode-* → Trae · qoder-* → Qoder · doubao → 豆包。所以这里给的是跨平台的汇总视图；选号策略是按平台设的，改它要回该平台自己的网关页。",
   /* 命名空间行的「账号池」列：把池的归属与规模写在段内（同一池被多段共用时数字相同）。 */
   "unifiedGateway.nsPoolOf": "共 {total} 个 · 池 {target}",
   "unifiedGateway.pool.show": "看池",

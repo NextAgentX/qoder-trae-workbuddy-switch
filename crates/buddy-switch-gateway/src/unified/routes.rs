@@ -15,10 +15,13 @@
 //! 要等 P3 抽 `pub(crate) relay_*` —— 见 `docs/specs/UNIFIED-GATEWAY-ARCH.md` §7。
 
 use crate::GatewayProduct;
-use axum::body::Bytes;
+use async_stream::stream;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Json;
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use buddy_switch_core::modules::catalog::CatalogSource;
@@ -127,6 +130,17 @@ enum LlmEndpoint {
     Chat,
     Messages,
     Responses,
+}
+
+impl LlmEndpoint {
+    /// 本入口路径（与各产品线网关的路由同名）。
+    fn path(self) -> &'static str {
+        match self {
+            Self::Chat => "/v1/chat/completions",
+            Self::Messages => "/v1/messages",
+            Self::Responses => "/v1/responses",
+        }
+    }
 }
 
 /// `POST /v1/chat/completions`。
@@ -331,7 +345,292 @@ async fn relay_llm(
                 }
             }
         }
+        /* ★ 外部平台（豆包）：转发到它自己的本地网关。
+        统一入口不重复实现豆包的选号 / 签名 / SSE 解析 —— 那些只在
+        `external.rs` 里有一份；这里只做「认证 + 命名空间 + 配额」后转发。 */
+        RelayTarget::External(provider) => {
+            // 外部中继没有 `KeyActor` 记账钩子，请求数配额在这里判；
+            // token 配额仍由外部网关自己的请求日志统计（见 EXTERNAL-CREDITS）。
+            if let Some(message) =
+                actor.check_quota_and_count(buddy_switch_core::modules::config::now_ms())
+            {
+                return endpoint_error(
+                    endpoint,
+                    HttpError {
+                        status: StatusCode::TOO_MANY_REQUESTS,
+                        kind: "rate_limit_error",
+                        code: "key_quota_exceeded",
+                        message,
+                    },
+                );
+            }
+            let allowed = if matches!(actor.policy.scope_mode, crate::apikey::ScopeMode::Selected) {
+                if !actor.policy.scope_accounts.is_empty() {
+                    Some(actor.policy.scope_accounts.join(","))
+                } else if !actor.policy.scope_groups.is_empty() {
+                    // 外部平台账号没有 WorkBuddy 那种分组字段：白名单里只剩分组时
+                    // **不能**退化成「全池可用」。传空名单让外部网关按
+                    // `account_forbidden` fail-closed，与 Key 的「指定范围」语义一致。
+                    Some(String::new())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            forward_external(
+                provider,
+                endpoint,
+                &headers,
+                rewritten,
+                allowed,
+                Some(actor.clone()),
+            )
+            .await
+        }
     }
+}
+
+/// 把统一入口的请求转发给外部平台自己的本地网关。
+///
+/// - **不复制** Chat 协议：外部网关已经处理 OpenAI / Anthropic / Responses 三种入站；
+/// - 自动拉起：外部网关没启动时先 `runtime().start()`，失败给出可操作提示；
+/// - 流式：原样把上游 body 以 stream 返回，不做缓冲。
+async fn forward_external(
+    provider_id: &str,
+    endpoint: LlmEndpoint,
+    headers: &HeaderMap,
+    body: Bytes,
+    allowed_accounts: Option<String>,
+    actor: Option<std::sync::Arc<crate::apikey::KeyActor>>,
+) -> Response {
+    let provider = match crate::external::Provider::parse(provider_id) {
+        Ok(provider) => provider,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":{"message":format!("未知的外部平台：{provider_id}"),"type":"invalid_request_error"}})),
+            )
+                .into_response()
+        }
+    };
+    if let Err(error) = crate::external::runtime().start(provider).await {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": {
+                    "message": format!("豆包网关未就绪：{error}。请先在豆包「账号」里添加账号，或到「网关」页手动启动。"),
+                    "type": "account_unavailable",
+                }
+            })),
+        )
+            .into_response();
+    }
+    let key = match crate::external::api_key(provider) {
+        Ok(key) => key,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":{"message":error,"type":"server_error"}})),
+            )
+                .into_response()
+        }
+    };
+    let client = match reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":{"message":format!("创建转发客户端失败：{error}"),"type":"server_error"}})),
+            )
+                .into_response()
+        }
+    };
+    let url = format!("http://127.0.0.1:{}{}", provider.port(), endpoint.path());
+    let mut request = client.post(url).bearer_auth(key).body(body);
+    if let Some(allowed) = allowed_accounts {
+        request = request.header("x-buddy-account-allow", allowed);
+    }
+    for name in [
+        header::CONTENT_TYPE,
+        header::ACCEPT,
+        header::USER_AGENT,
+        HeaderName::from_static("anthropic-version"),
+        HeaderName::from_static("anthropic-beta"),
+        HeaderName::from_static("x-stainless-lang"),
+    ] {
+        if let Some(value) = headers.get(&name) {
+            request = request.header(name, value);
+        }
+    }
+    let upstream = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error":{"message":format!("转发到豆包网关失败：{error}"),"type":"upstream_error"}})),
+            )
+                .into_response()
+        }
+    };
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or(HeaderValue::from_static("application/json"));
+    let is_sse = content_type
+        .to_str()
+        .map(|value| value.contains("text/event-stream"))
+        .unwrap_or(false);
+
+    /* 统一 Key 的 token 配额要和 WB / Trae / Qoder 同口径：
+    非流式先取完 body 再回包（响应是 JSON；媒体生成不计 token，解析不到就不记）；
+    流式边转发边扫描 `usage`，**不缓冲整条 SSE**，客户端看到的字节不变。 */
+    let mut response = if is_sse {
+        let usage_actor = actor.clone();
+        let now = buddy_switch_core::modules::config::now_ms();
+        let mut upstream_stream = upstream.bytes_stream();
+        let stream = stream! {
+            let mut tail = String::new();
+            while let Some(item) = upstream_stream.next().await {
+                match item {
+                    Ok(chunk) => {
+                        if usage_actor.is_some() {
+                            tail.push_str(&String::from_utf8_lossy(&chunk));
+                            if tail.len() > 128 * 1024 {
+                                let keep_from = tail.len() - 64 * 1024;
+                                tail.drain(..keep_from);
+                            }
+                        }
+                        yield Ok::<Bytes, std::io::Error>(chunk);
+                    }
+                    Err(error) => {
+                        yield Err(std::io::Error::other(error));
+                        break;
+                    }
+                }
+            }
+            /* 流结束才记账：Anthropic 的 `message_start` 只有 input_tokens、
+               `message_delta` 只有 output_tokens，中途记会把一段当成总量。 */
+            if let Some(key) = usage_actor.as_ref() {
+                if let Some(total) = usage_total_from_sse_tail(&tail) {
+                    key.record_tokens(total, now);
+                }
+            }
+        };
+        Response::new(Body::from_stream(stream))
+    } else {
+        match upstream.bytes().await {
+            Ok(bytes) => {
+                if let Some(key) = actor.as_ref() {
+                    if let Some(total) = usage_total_from_json(&bytes) {
+                        key.record_tokens(
+                            total,
+                            buddy_switch_core::modules::config::now_ms(),
+                        );
+                    }
+                }
+                Response::new(Body::from(bytes))
+            }
+            Err(error) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error":{"message":format!("读取豆包网关响应失败：{error}"),"type":"upstream_error"}})),
+                )
+                    .into_response()
+            }
+        }
+    };
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, content_type);
+    response
+}
+
+/// 从 OpenAI / Anthropic / Responses 三种响应里取 `usage.total_tokens`。
+fn usage_total_from_json(bytes: &[u8]) -> Option<u64> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    usage_total_of(&value)
+}
+
+fn usage_total_of(value: &Value) -> Option<u64> {
+    let usage = value.get("usage")?;
+    if let Some(total) = usage.get("total_tokens").and_then(Value::as_u64) {
+        return Some(total);
+    }
+    let input = usage
+        .get("input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output = usage
+        .get("output_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    (input + output > 0).then_some(input + output)
+}
+
+/// SSE 里找 `usage` 的 token 用量。
+///
+/// 外层 `tail` 会跨 chunk 累积，因此一行被 TCP 拆开也能在下一块拼回来。
+/// **同一份 tail 里可能出现多段 usage**：OpenAI 在末帧给 `total_tokens`；
+/// Anthropic 在 `message_start` 给 `input_tokens`、在 `message_delta` 给
+/// `output_tokens`。这里分别取各字段的最大值，最后用「显式 total」或
+/// 「input + output」中的较大者 —— 中途记会把一段当成总量。
+fn usage_total_from_sse_tail(tail: &str) -> Option<u64> {
+    let mut explicit = 0u64;
+    let mut input = 0u64;
+    let mut output = 0u64;
+    for line in tail.lines() {
+        let Some(data) = line.trim_start().strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        let Some(usage) = value.get("usage").or_else(|| {
+            value
+                .get("message")
+                .and_then(|message| message.get("usage"))
+                .or_else(|| {
+                    value
+                        .get("response")
+                        .and_then(|response| response.get("usage"))
+                })
+        }) else {
+            continue;
+        };
+        explicit = explicit.max(
+            usage
+                .get("total_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        );
+        input = input.max(
+            usage
+                .get("input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        );
+        output = output.max(
+            usage
+                .get("output_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        );
+    }
+    let total = explicit.max(input.saturating_add(output));
+    (total > 0).then_some(total)
 }
 
 /// 从请求体取 `model`（解析失败 ⇒ 400 的**唯一实现**）。
@@ -836,6 +1135,34 @@ async fn collect_namespace_models(
                     models,
                 }
             }
+            RelayTarget::External(id) => {
+                let provider = crate::external::Provider::parse(id).ok();
+                let ids = provider.map(crate::external::chat_model_ids).unwrap_or(&[]);
+                let models = ids
+                    .iter()
+                    .map(|model| {
+                        json!({
+                            "id": format!("{}/{}", spec.id, model),
+                            "object": "model",
+                            "owned_by": id,
+                            "namespace": spec.id,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                NamespaceModels {
+                    namespace: spec.id,
+                    source: if models.is_empty() {
+                        "unavailable"
+                    } else {
+                        "builtin"
+                    },
+                    fetched_at: None,
+                    note: models
+                        .is_empty()
+                        .then(|| "该外部平台尚未接入统一网关".to_string()),
+                    models,
+                }
+            }
         });
     }
     collected
@@ -963,6 +1290,83 @@ mod tests {
         requested: &'a str,
     ) -> Result<(&'static gateway_namespace::NamespaceSpec, &'a str), HttpError> {
         guard_namespace(config, record, requested)
+    }
+
+    /// ★ 豆包：外部命名空间走同一套「在册 → 启用 → 授权」关卡。
+    #[test]
+    fn doubao_namespace_is_guarded_like_a_derived_namespace() {
+        let record = record_authorized(&["doubao"]);
+        let enabled = UnifiedGatewayConfig {
+            namespaces: vec!["doubao".into()],
+            ..Default::default()
+        };
+        let (spec, bare) = expect_guard(&enabled, &record, "doubao/doubao-pro")
+            .unwrap_or_else(|error| panic!("doubao 前缀应被接受：{}", error.message));
+        assert_eq!(spec.id, "doubao");
+        assert_eq!(bare, "doubao-pro");
+        assert_eq!(
+            gateway_namespace::relay_target_of(spec),
+            RelayTarget::External("doubao")
+        );
+
+        // 未启用 ⇒ 明确拒绝，不静默落到默认命名空间。
+        let disabled = UnifiedGatewayConfig::default();
+        let error = expect_guard(&disabled, &record, "doubao/doubao-pro")
+            .expect_err("未启用的外部命名空间必须被拒绝");
+        assert_eq!(error.code, "namespace_not_enabled");
+
+        // Key 未授权 ⇒ 403。
+        let unauthorized = record_authorized(&["wb-cn"]);
+        let error = expect_guard(&enabled, &unauthorized, "doubao/doubao-pro")
+            .expect_err("未授权的外部命名空间必须被拒绝");
+        assert_eq!(error.code, "namespace_forbidden");
+    }
+
+    /// 统一 Key 的 token 记账：OpenAI / Anthropic / Responses 三种 usage 都要取到。
+    #[test]
+    fn external_usage_parses_all_three_protocols() {
+        assert_eq!(
+            usage_total_from_json(br#"{"usage":{"total_tokens":42}}"#),
+            Some(42)
+        );
+        assert_eq!(
+            usage_total_from_json(br#"{"usage":{"input_tokens":11,"output_tokens":7}}"#),
+            Some(18)
+        );
+        assert_eq!(
+            usage_total_from_json(
+                br#"{"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":30}}"#
+            ),
+            Some(30)
+        );
+        assert_eq!(usage_total_from_json(br#"{"id":"no-usage"}"#), None);
+    }
+
+    /// SSE：OpenAI 末帧给 total；Anthropic 的 input 在 start、output 在 delta，
+    /// 必须按「两段最大值相加」而不是中途记第一段。
+    #[test]
+    fn external_usage_survives_split_sse_and_anthropic_two_phase_usage() {
+        let openai = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"usage\":{\"total_tokens\":42}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        assert_eq!(usage_total_from_sse_tail(openai), Some(42));
+
+        let anthropic = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":0}}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n"
+        );
+        assert_eq!(usage_total_from_sse_tail(anthropic), Some(18));
+        assert_eq!(
+            usage_total_from_sse_tail(
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}}\n\n"
+            ),
+            Some(7)
+        );
+        assert_eq!(usage_total_from_sse_tail("data: [DONE]\n\n"), None);
     }
 
     /// ★★ 安全审计 P2-9：`default_namespace` 必须是**能生效**的开关。

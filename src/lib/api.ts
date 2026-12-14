@@ -201,6 +201,7 @@ const DEMO_READ_COMMANDS = new Set([
   "get_credit_expiry", "get_credit_statistics", "get_auto_checkin_config",
   "get_external_credit_accounts",
   "get_external_credit_accounts_for_provider",
+  "get_external_doubao_checkin_status",
   "get_external_gateway_status",
   "get_external_gateway_models",
   "get_external_gateway_usage",
@@ -470,11 +471,20 @@ const ROUTES: Record<string, Route> = {
   get_external_gateway_usage: { method: "GET", path: "/api/external-gateway/usage" },
   start_external_gateway: { method: "POST", path: "/api/external-gateway/start" },
   stop_external_gateway: { method: "POST", path: "/api/external-gateway/stop" },
+  rotate_external_gateway_key: { method: "POST", path: "/api/external-gateway/rotate-key" },
   add_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/add" },
   remove_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/remove" },
   remove_external_credit_provider_account: { method: "POST", path: "/api/external-credits/accounts/provider/remove" },
   refresh_external_credits: { method: "POST", path: "/api/external-credits/refresh" },
   refresh_external_credit_provider: { method: "POST", path: "/api/external-credits/refresh/provider" },
+  // 账号治理 + 豆包每日签到（与 Tauri 命令同名，桌面端走 invoke、webui 走这里）
+  set_external_credit_account_enabled: { method: "POST", path: "/api/external-credits/accounts/toggle" },
+  set_external_credit_account_auto_checkin: { method: "POST", path: "/api/external-credits/accounts/auto-checkin" },
+  mark_external_credit_account_restored: { method: "POST", path: "/api/external-credits/accounts/restored" },
+  verify_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/verify" },
+  get_external_doubao_checkin_status: { method: "GET", path: "/api/external-credits/doubao/checkin" },
+  run_external_doubao_checkin: { method: "POST", path: "/api/external-credits/doubao/checkin/run" },
+  set_external_doubao_checkin_schedule: { method: "POST", path: "/api/external-credits/doubao/checkin/schedule" },
   start_external_credit_login: { method: "POST", path: "/api/external-credits/raccoon/authorize/start" },
   poll_external_credit_login: { method: "GET", path: "/api/external-credits/raccoon/authorize/status" },
   cancel_external_credit_login: { method: "POST", path: "/api/external-credits/raccoon/authorize/cancel" },
@@ -2265,6 +2275,15 @@ export interface ExternalCreditAccount {
   error: string | null;
   ok?: boolean;
   unit?: string;
+  /** 是否参与网关选号 / 自动签到。旧后端没有该字段时按 true 处理。 */
+  enabled?: boolean;
+  /** `ready` / `needs_login` / `needs_verification` / `rate_limited`。 */
+  state?: "ready" | "needs_login" | "needs_verification" | "rate_limited" | string;
+  upstreamCode?: number | null;
+  failureAt?: number | null;
+  lastRequestId?: string | null;
+  verificationRestored?: boolean;
+  autoCheckin?: boolean;
 }
 
 export async function getExternalCreditAccounts(): Promise<ExternalCreditAccount[]> {
@@ -2312,6 +2331,134 @@ export function refreshExternalCreditProvider(
   provider: ExternalCreditProvider,
 ): Promise<{ accounts: ExternalCreditAccount[] }> {
   return call("refresh_external_credit_provider", { provider });
+}
+
+// ---------------------------------------------------------------------------
+// 外部账号治理（启停 / 自动签到 / 人工验证恢复）+ 豆包每日签到
+// ---------------------------------------------------------------------------
+
+export interface ExternalAccountGovernance {
+  id: string;
+  enabled: boolean;
+  state: string;
+  autoCheckin: boolean;
+  verificationRestored: boolean;
+  lastRequestId: string | null;
+}
+
+/** 账号启停：停用后网关与自动签到都不再使用它。 */
+export function setExternalAccountEnabled(
+  provider: ExternalCreditProvider,
+  accountId: string,
+  enabled: boolean,
+): Promise<ExternalAccountGovernance> {
+  return call("set_external_credit_account_enabled", { provider, accountId, enabled });
+}
+
+/** 单账号「自动签到」开关（默认关，必须显式打开）。 */
+export function setExternalAccountAutoCheckin(
+  provider: ExternalCreditProvider,
+  accountId: string,
+  enabled: boolean,
+): Promise<ExternalAccountGovernance> {
+  return call("set_external_credit_account_auto_checkin", { provider, accountId, enabled });
+}
+
+/** 用户点「我已人工验证」：账号进入单次试跑状态（不直接放回池里）。 */
+export function markExternalAccountRestored(
+  provider: ExternalCreditProvider,
+  accountId: string,
+): Promise<ExternalAccountGovernance> {
+  return call("mark_external_credit_account_restored", { provider, accountId });
+}
+
+/** 「试跑验证」：真打一次上游，成功才恢复 `ready`。 */
+export function verifyExternalAccount(
+  provider: ExternalCreditProvider,
+  accountId: string,
+): Promise<{ ok: boolean; id: string; name: string; state: string }> {
+  return call("verify_external_credit_account", { provider, accountId });
+}
+
+export type DoubaoCheckinStatus =
+  | "submitting"
+  | "claimed"
+  | "done"
+  | "pending"
+  | "abnormal"
+  | "inactive"
+  | "ineligible"
+  | "failed"
+  | "auth"
+  | "unavailable"
+  | "error"
+  | "";
+
+export interface DoubaoCheckinAttempt {
+  day: string;
+  status: DoubaoCheckinStatus;
+  at: number;
+  claimedToday: boolean;
+  rechecks: number;
+  source: string;
+  message: string;
+  reward: number | null;
+  continuousDays: number | null;
+}
+
+export interface DoubaoCheckinAccount {
+  id: string;
+  name: string;
+  enabled: boolean;
+  state: string;
+  autoCheckin: boolean;
+  checkedInToday: boolean;
+  attempt: DoubaoCheckinAttempt | null;
+}
+
+export interface DoubaoCheckinRecord {
+  accountId: string;
+  accountName: string;
+  at: number;
+  day: string;
+  source: string;
+  status: DoubaoCheckinStatus;
+  message: string;
+  reward: number | null;
+}
+
+export interface DoubaoCheckinSnapshot {
+  provider: "doubao";
+  today: string;
+  now: number;
+  browser: { available: boolean; path: string | null };
+  scheduler: {
+    enabled: boolean;
+    time: string;
+    nextAt: number | null;
+    lastRunAt: number | null;
+  };
+  accounts: DoubaoCheckinAccount[];
+  records: DoubaoCheckinRecord[];
+}
+
+export function getDoubaoCheckinStatus(): Promise<DoubaoCheckinSnapshot> {
+  return call("get_external_doubao_checkin_status");
+}
+
+/** `source`：manual（签到）/ manualRetry（针对未确认结果手动重试）。 */
+export function runDoubaoCheckin(
+  accountId: string,
+  source: "manual" | "manualRetry" = "manual",
+): Promise<DoubaoCheckinAttempt & { id: string; name: string; checkedInToday: boolean }> {
+  return call("run_external_doubao_checkin", { accountId, source });
+}
+
+export function saveDoubaoCheckinSchedule(
+  enabled: boolean,
+  time?: string,
+): Promise<DoubaoCheckinSnapshot> {
+  return call("set_external_doubao_checkin_schedule", { enabled, ...(time ? { time } : {}) });
 }
 
 /** 小浣熊网页登录授权：起本机一次性接收器，返回要打开的授权页。 */
@@ -2541,6 +2688,11 @@ export function startExternalGateway(provider: ExternalCreditProvider): Promise<
 
 export function stopExternalGateway(provider: ExternalCreditProvider): Promise<ExternalGatewayStatus> {
   return call("stop_external_gateway", { provider });
+}
+
+/** 轮换外部网关的本地 Key；网关运行中会用新 Key 自动重启。 */
+export function rotateExternalGatewayKey(provider: ExternalCreditProvider): Promise<ExternalGatewayStatus> {
+  return call("rotate_external_gateway_key", { provider });
 }
 
 export function getTokenStatistics(days?: number, region?: RegionFilter): Promise<TokenStatistics> {

@@ -94,6 +94,8 @@ const NAMESPACE_META: readonly NamespaceMeta[] = [
      落到「其他」分组并显示原始 id（`metaOf` 的兜底），看起来像未知平台。 */
   { id: "qoder-cn", platform: "Qoder", client: "Qoder CN（桌面版）", defaultOn: true },
   { id: "qoder-global", platform: "Qoder", client: "Qoder（桌面版）", defaultOn: true },
+  /* 豆包（外部平台，2026-12-14 接入）：非默认启用，转发到豆包自己的本地网关。 */
+  { id: "doubao", platform: "豆包", client: "豆包 · 网页账号池", defaultOn: false },
 ];
 
 /** 一条展示记录：镜像表里有则用它的说明，没有（后端新增了平台而前端还没跟上）则**原样显示 id** —— 不隐藏。 */
@@ -183,6 +185,7 @@ export function UnifiedGatewayView({
   section,
   onGoSection,
   className,
+  sampleModel,
 }: {
   section: UnifiedGatewaySection;
   /**
@@ -191,8 +194,11 @@ export function UnifiedGatewayView({
    */
   onGoSection?: (next: UnifiedGatewaySection) => void;
   className?: string;
+  /** 接入示例里的模型名；外部平台页传自己的命名空间，避免示例指向 WorkBuddy。 */
+  sampleModel?: string;
 }) {
   const t = useT();
+  const sampleModelValue = sampleModel ?? SAMPLE_MODEL;
   const [snapshot, setSnapshot] = useState<api.UnifiedGatewaySnapshot | null>(null);
   const [keys, setKeys] = useState<api.UnifiedApiKeyView[]>([]);
   /** 首屏加载：**只在从来没有数据时**用骨架 —— 保存后重读不该把用户正看着的配置换成骨架。 */
@@ -418,8 +424,26 @@ export function UnifiedGatewayView({
       setSaving(true);
       try {
         const result = await api.saveUnifiedGatewayConfig(next);
-        setSnapshot({ ...snapshot, config: result.config, running: result.running, addr: result.addr });
+        // `snapshot.namespaces` 是**已启用**集合，勾选状态和模型预览都吃它；
+        // 保存响应只带 config，若不在这里同步，勾选/模型清单会停留在保存前的状态，
+        // 直到整页重载才恢复（本次豆包命名空间验收时实际踩到）。
+        const namespacesChanged =
+          JSON.stringify(result.config.namespaces) !== JSON.stringify(snapshot.namespaces);
+        setSnapshot({
+          ...snapshot,
+          config: result.config,
+          namespaces: result.config.namespaces,
+          running: result.running,
+          addr: result.addr,
+        });
         setPortDraft(String(result.config.port));
+        if (namespacesChanged) {
+          try {
+            setModels(await api.getUnifiedGatewayModels());
+          } catch {
+            // 配置已保存，模型预览失败不该把这次保存报成失败；下次 load 会重取。
+          }
+        }
       } catch (error) {
         toast.error(t("unifiedGateway.saveFailed"), { description: String(error) });
         // 失败 ⇒ 回滚显示值（不留下「看起来改了」的假象）
@@ -434,8 +458,18 @@ export function UnifiedGatewayView({
   const enabledIds = snapshot?.namespaces ?? [];
   const allIds = snapshot?.allNamespaces ?? NAMESPACE_META.map((item) => item.id);
   const visibleIds = useMemo(
-    () => (showMore ? allIds : allIds.filter((id) => metaOf(id).defaultOn)),
-    [allIds, showMore],
+    () =>
+      showMore
+        ? allIds
+        : allIds.filter(
+            (id) =>
+              metaOf(id).defaultOn
+              /* 外部平台不藏进「显示更多程序线」：它不是遗留程序线，而是新增的一类入口。
+                 后端仍保持 default_on=false（不静默启用），只是导航上要看得见。 */
+              || metaOf(id).platform === "豆包"
+              || enabledIds.includes(id),
+          ),
+    [allIds, enabledIds, showMore],
   );
   const platforms = useMemo(() => platformOrder(visibleIds), [visibleIds]);
   const activeKeyCount = keys.filter((key) => !key.revoked).length;
@@ -465,10 +499,10 @@ export function UnifiedGatewayView({
       ? `curl ${rootUrl}/v1/messages \\
   -H "x-api-key: $BUDDY_SWITCH_KEY" \\
   -H "anthropic-version: 2023-06-01" \\
-  -d '{"model":"${SAMPLE_MODEL}","max_tokens":256,"messages":[{"role":"user","content":"hi"}]}'`
+  -d '{"model":"${sampleModelValue}","max_tokens":256,"messages":[{"role":"user","content":"hi"}]}'`
       : `curl ${rootUrl}/v1/chat/completions \\
   -H "Authorization: Bearer $BUDDY_SWITCH_KEY" \\
-  -d '{"model":"${SAMPLE_MODEL}","messages":[{"role":"user","content":"hi"}]}'`;
+  -d '{"model":"${sampleModelValue}","messages":[{"role":"user","content":"hi"}]}'`;
 
   /** 勾选 / 取消一个命名空间。★ 守卫：**至少保留一个**（取消最后一条时给 toast 并还原）。 */
   function toggleNamespace(id: string, next: boolean) {
@@ -767,7 +801,7 @@ export function UnifiedGatewayView({
             {t("unifiedGateway.guideBase", { openai: baseUrl, anthropic: rootUrl })}
           </p>
           <p className="mt-1.5 text-[11.5px] leading-5 text-muted-foreground">
-            {t("unifiedGateway.guideModels", { sample: SAMPLE_MODEL })}
+            {t("unifiedGateway.guideModels", { sample: sampleModelValue })}
           </p>
           <p className="mt-1.5 text-[11.5px] leading-5 text-muted-foreground">
             {t("unifiedGateway.guideResponses")}

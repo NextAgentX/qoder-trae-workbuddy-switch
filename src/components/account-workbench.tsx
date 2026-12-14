@@ -346,6 +346,7 @@ export function AccountWorkbench<T>({
                       selectRowLabel={rowSelectLabel}
                       openRowLabel={rowOpenLabel}
                       renderActions={renderActions}
+                      actionsLabel={t("wbStats.table.actions")}
                     />
                   ) : (
                     /* 原型 `.grid.g3`（`:242-247`）：宽屏**恰好 3 列**、间距 12px，逐级降 2 / 1 列。

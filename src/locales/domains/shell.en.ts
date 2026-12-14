@@ -307,7 +307,7 @@ export const en = {
   "unifiedGateway.guideAnthropic": "Anthropic compatible",
   "unifiedGateway.guideBase": "Base URL: {openai} for OpenAI, {anthropic} for Anthropic (no /v1 — the client appends it).",
   "unifiedGateway.guideModels": "Model names must carry a namespace prefix (for example {sample}); that is exactly what /v1/models discovery returns.",
-  "unifiedGateway.guideResponses": "/v1/responses works on all three products (Trae and Qoder translate it to chat inside the gateway).",
+  "unifiedGateway.guideResponses": "/v1/responses works on every namespace (Trae and Qoder translate it to chat inside the gateway).",
   "unifiedGateway.guideKey": "One unified key can authorise several namespaces — see the Keys section.",
   "unifiedGateway.bareModel": "Bare model name",
   "unifiedGateway.bareModelHint": "A model name without a prefix is rejected, with the list of usable prefixes",
@@ -356,7 +356,7 @@ export const en = {
   "unifiedGateway.pool.inFlightFullHint":
     "These accounts are healthy but at their concurrency cap (earlier requests are still running). They recover on their own in seconds; a request right now would get 503 pool_busy.",
   "unifiedGateway.pool.noAccount": "Empty pool — add an account on the platform that owns it before it can serve.",
-  "unifiedGateway.pool.note": "The unified gateway has no pool of its own — it routes by the namespace prefix in the model name: wb-* to WorkBuddy, trae-* / traework-* / traecode-* to Trae, qoder-* to Qoder. This is a cross-platform summary; selection policy is per product line, so change it on the gateway page of that platform.",
+  "unifiedGateway.pool.note": "The unified gateway has no pool of its own — it routes by the namespace prefix in the model name: wb-* to WorkBuddy, trae-* / traework-* / traecode-* to Trae, qoder-* to Qoder, doubao to Doubao. This is a cross-platform summary; selection policy is per platform, so change it on the gateway page of that platform.",
   "unifiedGateway.nsPoolOf": "{total} total · pool {target}",
   "unifiedGateway.pool.show": "View pool",
   "unifiedGateway.pool.hide": "Hide pool",

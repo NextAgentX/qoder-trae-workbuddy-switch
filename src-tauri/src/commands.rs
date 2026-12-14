@@ -10,9 +10,10 @@ use std::sync::Mutex;
 use buddy_switch_core::modules::{
     account, app_prefs, auth_file, backup, cache, capability, checkin, client_limits,
     client_settings, codebuddy_cli, codebuddy_memory, config, credential_health, credit_usage,
-    credits, diagnostics, export_import, external_credits, gateway_ledger, migrate, oauth, process,
-    programs, qoder, refresh, region::Region, region::RegionFilter, rotate, runtime_log, session,
-    session_bundle, skill, switch, token_daily, token_stats, trae, travel, update, vscode_session,
+    credits, diagnostics, export_import, external_credits, external_doubao_checkin, gateway_ledger,
+    migrate, oauth, process, programs, qoder, refresh, region::Region, region::RegionFilter,
+    rotate, runtime_log, session, session_bundle, skill, switch, token_daily, token_stats, trae,
+    travel, update, vscode_session,
 };
 use tauri::{Emitter, Manager};
 // P5 §2.5 第 (2) 条：capability **默认拒绝**。表数据只在 core（`product_spec`），本文件只查表。
@@ -2222,6 +2223,68 @@ pub async fn refresh_external_credit_provider(provider: String) -> Result<Value,
     external_credits::refresh_provider(Some(&provider)).await
 }
 
+/// 账号启停：停用后网关与自动签到都不再使用它。
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_external_credit_account_enabled(
+    provider: String,
+    account_id: String,
+    enabled: bool,
+) -> Result<Value, String> {
+    external_credits::set_account_enabled(&provider, &account_id, enabled)
+}
+
+/// 单账号「自动签到」开关。
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_external_credit_account_auto_checkin(
+    provider: String,
+    account_id: String,
+    enabled: bool,
+) -> Result<Value, String> {
+    external_credits::set_account_auto_checkin(&provider, &account_id, enabled)
+}
+
+/// 用户点「我已人工验证」：账号进入单次试跑状态。
+#[tauri::command(rename_all = "camelCase")]
+pub fn mark_external_credit_account_restored(
+    provider: String,
+    account_id: String,
+) -> Result<Value, String> {
+    external_credits::mark_account_verification_restored(&provider, &account_id)
+}
+
+/// 「试跑验证」：真打一次上游，成功才恢复 `ready`。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn verify_external_credit_account(
+    provider: String,
+    account_id: String,
+) -> Result<Value, String> {
+    external_credits::verify_account(&provider, &account_id).await
+}
+
+/// 豆包签到面板快照（账号今日状态 / 排程 / 浏览器可用性）。
+#[tauri::command]
+pub fn get_external_doubao_checkin_status() -> Result<Value, String> {
+    external_doubao_checkin::snapshot()
+}
+
+/// 执行一次豆包签到（`source`：manual / manualRetry）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn run_external_doubao_checkin(
+    account_id: String,
+    source: Option<String>,
+) -> Result<Value, String> {
+    external_doubao_checkin::checkin(&account_id, source.as_deref().unwrap_or("manual")).await
+}
+
+/// 保存豆包签到排程。
+#[tauri::command]
+pub fn set_external_doubao_checkin_schedule(
+    enabled: bool,
+    time: Option<String>,
+) -> Result<Value, String> {
+    external_doubao_checkin::set_schedule(enabled, time.as_deref())
+}
+
 /// 小浣熊网页登录授权：起本机一次性接收器，返回 `authorizeUrl` 供前端打开系统浏览器。
 #[tauri::command]
 pub async fn start_external_credit_login() -> Result<Value, String> {
@@ -2382,6 +2445,14 @@ pub async fn stop_external_gateway(provider: String) -> Result<Value, String> {
     let provider = buddy_switch_gateway::external::Provider::parse(&provider)?;
     buddy_switch_gateway::external::runtime()
         .stop(provider)
+        .await
+}
+
+#[tauri::command]
+pub async fn rotate_external_gateway_key(provider: String) -> Result<Value, String> {
+    let provider = buddy_switch_gateway::external::Provider::parse(&provider)?;
+    buddy_switch_gateway::external::runtime()
+        .rotate_key(provider)
         .await
 }
 

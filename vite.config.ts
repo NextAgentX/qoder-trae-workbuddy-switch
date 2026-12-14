@@ -5,6 +5,9 @@ import path from "node:path";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
+// Windows 上 `host: false` 会让 Vite 只绑定 ::1，而 WebView2 访问 localhost 时
+// 可能走 IPv4，表现为窗口停在 about:blank。开发服务器固定 IPv4 回环地址。
+const devHost = host || "127.0.0.1";
 // GitHub Pages serves only the public demo from the repository subpath.
 // Normal WebUI and Tauri builds intentionally keep Vite's root base.
 //
@@ -59,7 +62,7 @@ export default defineConfig(async () => ({
   server: {
     port: 1420,
     strictPort: true,
-    host: host || false,
+    host: devHost,
     hmr: host
       ? {
           protocol: "ws",
@@ -69,7 +72,9 @@ export default defineConfig(async () => ({
       : undefined,
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // 工作区的 Rust target 在仓库根目录，`tauri dev` 编译时会持续写入；
+      // 不忽略会让 Vite 的 watcher 被数万文件拖死，页面停在 about:blank。
+      ignored: ["**/src-tauri/**", "**/target/**"],
     },
   },
 }));

@@ -3428,6 +3428,15 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "get_accounts": return { accounts: demoAccounts };
     case "get_external_credit_accounts": return { accounts: [] };
     case "get_external_credit_accounts_for_provider": return { accounts: [] };
+    case "get_external_doubao_checkin_status": return {
+      provider: "doubao",
+      today: "2026-12-14",
+      now: Date.now(),
+      browser: { available: true, path: null },
+      scheduler: { enabled: false, time: "09:30", nextAt: null, lastRunAt: null },
+      accounts: [],
+      records: [],
+    };
     case "get_external_gateway_status": {
       const provider = String(args?.provider ?? "doubao");
       const port = provider === "loomy" ? 57897 : provider === "raccoon" ? 57898 : 57896;

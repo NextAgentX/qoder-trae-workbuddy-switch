@@ -1,10 +1,10 @@
 # 第三方积分来源
 
-> 状态：现行 · 2026-12-01 · 三家余额查询、OpenAI / Anthropic / Responses 本机网关及五入口共享 UI 规范已实现；豆包图片/视频/音乐生成接口已接入；**三家登录方式已补齐**（网页登录授权 / 从本机导入 / 导入备份文件，见「登录方式」）
+> 状态：现行 · 2026-12-14 · 三家余额查询、OpenAI / Anthropic / Responses 本机网关及五入口共享 UI 规范已实现；豆包图片/视频/音乐生成接口已接入；三家登录方式已补齐（网页登录授权 / 从本机导入 / 导入备份文件，见「登录方式」）；**豆包每日签到、账号治理状态机、网关选号降级、账号卡片同构与详情、独立网关分区与统一网关 `doubao` 命名空间（含 token 配额回写）已接入**
 
 ## 目标与边界
 
-豆包、Loomy、商汤小浣熊各有独立平台路由和「概览 / 账号 / 用量 / 网关 / 设置」入口。页面复用应用统一的页头、`StatTiles`、账号空态与弹窗、用量 `Tabs`、`SettingsGroup` / `SettingsFieldRow` 及卡片布局。余额保留各服务自己的单位，不进入 WorkBuddy 积分统计。余额查询仅读取余额，不执行签到、登录或其他会改变账户状态的动作。
+豆包、Loomy、商汤小浣熊各有独立平台路由和「概览 / 账号 / 用量 / 网关 / 设置」入口。页面复用应用统一的页头、`StatTiles`、账号空态与弹窗、用量 `Tabs`、`SettingsGroup` / `SettingsFieldRow` 及卡片布局。余额保留各服务自己的单位，不进入 WorkBuddy 积分统计。余额查询仅读取余额，不执行签到、登录或其他会改变账户状态的动作；豆包签到是独立的显式功能，只在用户点击或启用排程后运行（见「豆包每日签到与账号治理」）。
 
 ## 本机直接代理
 
@@ -13,6 +13,16 @@
 Loomy 通过消费客户端使用的 OpenAI 兼容模型服务转发；小浣熊使用 `/api/web/llm/v2` 消费模型服务，并以实际 `model_catalog` 构建模型目录。豆包使用 DoubaoWork 私有 `/chat/completion` SSE 协议转成 OpenAI 聊天响应，模型映射对齐 Doubao2API 的开源注册表。Anthropic 与 Responses 请求使用本仓协议转换器转成 Chat Completions，再将上游 SSE 转回对应协议；三家流式文本响应均边收边转换。豆包支持 base64 data URL 和远程 HTTPS 图片输入，并通过 DoubaoWork 上传接口转成附件。远程图片只接受解析到公网 IP 的 HTTPS 域名，不跟随重定向，固定 DNS 解析地址避免重绑定，限制 PNG/JPEG/WebP 且最大 8 MiB；音频输入和工具调用暂不支持。媒体生成提供 `/v1/images/generations`（模型 `doubao-image`，每次一张）、`/v1/video/generations`（模型 `doubao-video`，同步等待上游异步任务完成）和 `/v1/audio/generations`（模型 `doubao-music`，生成音乐）。图片比例支持 `1:1`、`16:9`、`9:16`、`4:3`、`3:4`。图片、视频和音乐生成协议参考 Doubao2API 的 Apache-2.0 公开客户端流程，未复制其实现代码；生成能力仍基于豆包非官方消费客户端私有接口，可能随上游版本变化。
 
 请求仅在选中的账号返回错误状态或连接失败、且响应尚未开始时，按同一 provider 的账号池顺序重试；已开始发送的流绝不跨账号重放，以免重复消费。网关请求账本单独保存最近 500 条记录，记录 provider、协议、模型、HTTP 状态、完成时间及上游实际回报的 input/output tokens。上游未报告 token 用量时字段为空；该账本不代表平台扣点账单。它不接入现有 WorkBuddy / Trae / Qoder 网关账本。余额页仍另外呈现余额和本机采样差值，不把差值当作请求消费。
+
+## 网关页面与统一入口
+
+独立网关页面与 WorkBuddy / Trae / Qoder 共用 `GatewayShell`：左栏先选**类型**（独立网关 / 统一网关），再选**分区**。独立网关分区为概览、密钥、模型、账号池、请求日志（没有「请求代理」，因为该能力只覆盖 WorkBuddy 网关端口）。
+
+- **密钥**：外部网关是「一个平台一把本机 Key」的单 Key 模型，页面提供复制与轮换。轮换会立即写新 Key；监听中的网关会用新 Key 自动重启，避免「界面显示新 Key、实际仍认旧 Key」。旧 Key 失效后，客户端需要更新配置。
+- **账号池**：只读展示，账号启停 / 验证统一在「账号」页完成，避免两处各写一套治理逻辑。池内可用性与网关选号同源（`gateway_account_routable`）。
+- **请求日志**：读 `external_gateway_usage` 账本，与用量页同源。
+
+豆包同时以 `doubao` 命名空间接入**统一网关**：模型名使用 `doubao/<model>`，请求经统一 Key 鉴权、命名空间启用与授权校验后，转发到豆包自己的本机网关（不复制选号 / 签名 / SSE 解析）。统一 Key 的账号白名单会以内部请求头传给豆包网关，在选号阶段硬过滤（不在名单内的账号不会被使用，也不会回退全池）。该命名空间 `default_on = false` —— 外部平台有自己的端口和开关，不能因为升级就悄悄进入所有存量用户的统一入口。统一入口会检查请求数配额；响应里的 `usage`（OpenAI `total_tokens`、Anthropic `input_tokens + output_tokens`、Responses 同名字段）会回写统一 Key 的 token 配额，流式在 SSE 结束时结算，不缓冲转发字节。
 
 ## 登录方式
 
@@ -139,6 +149,25 @@ Loomy 有**两族**凭据，不能混：
 
 用量页在上游余额刷新成功时记录本机余额快照（保存在浏览器本地存储，按平台和账号隔离）。快照差值只表示两次采样之间的余额变化，不代表上游逐笔消费，也不推算历史消耗。设置页可为每个平台独立配置余额自动刷新间隔与低余额提示阈值，阈值为 0 时关闭提醒。
 
+## 豆包每日签到与账号治理
+
+豆包领取接口要求 `a_bogus` 签名，纯 HTTP 直领会被上游拒绝（参考实现 magpie-doubao-egg 亦已放弃该路径）。本仓因此采用**本机浏览器真实点击**：
+
+- core 的 `external_doubao_checkin` 先校验 Cookie 含非空 `sessionid` / `sessionid_ss`，再用 `/alice/user/launch` 与 `/alice/ug/campaign/*` 查询今日状态；协议已确认签到时直接记 `done`，不做多余点击。
+- 未确认时拉起本机 Edge / Chrome（`BUDDY_SWITCH_BROWSER` 可覆盖路径）的无头实例，临时 profile + CDP 注入 Cookie，打开 `https://www.doubao.com/pc/agent-explore`，由页面脚本点击 `[data-reward-code="daily_signin"]` 卡片，让页面 SDK 自己生成签名；回执从页面请求与卡片状态读取。
+- 状态机与参考实现对齐：`submitting → claimed → done`；点击成功但回执未确认记 `pending`，3 分钟后自动复查，复查 2 次仍未确认转 `abnormal`；另有 `inactive / ineligible / auth / unavailable / failed / error`。`claim_result` 1/2/3/4 分别映射成功 / 已签到 / 无资格 / 失败；业务码 `710022004` 为需人工验证、`710012001` 为登录失效。
+- 排程保存在 `{store_dir}/external_doubao_checkin.json`（默认 `09:30`，北京时间），两个宿主启动后都调用 `ensure_scheduler()`，每 25 秒 tick；自动签到只对显式开启 `autoCheckin` 的账号生效，每个账号每天最多自动尝试一次，避免反复拉起浏览器。
+- 签到结果最多保留 60 条，按账号的当日 attempt 保留 14 天。浏览器不可用时返回 `unavailable` 并在 UI 提示，不伪装成功。
+
+账号治理字段随账号库保存：`enabled / state / upstreamCode / failureAt / lastRequestId / verificationRestored / autoCheckin`。网关选号只使用 `enabled` 且可路由的账号：`needs_login` 直接跳过；`needs_verification` 仅在用户点过「我已验证」后允许单次试跑；`rate_limited` 冷却 5 分钟。上游 HTTP 200 但返回 JSON 错误体（而非 SSE）时同样识别业务码并写回状态，避免客户端收到空回复。账号卡片显示状态徽标，可启停账号；待人工验证的账号提供「试跑验证」，成功后才恢复 `ready`。全部账号不可用时网关返回 503 与可操作提示，而不是继续透传。
+
+账号卡片与 WorkBuddy 账号页同构：头像、状态 chips、四项指标（余额 / 今日剩余 / 连签 / 今日奖励）、页脚操作（签到、刷新、启停、更多菜单）。卡片、表格行与批量条共用同一套动作：
+
+- **签到**：单账号按钮按回执状态自动在「签到 / 重试」之间切换；选中多个豆包账号可批量串行签到（后端每次会拉起一个浏览器，不并发抢资源）。
+- **刷新**：单账号刷新只重读该平台余额；工具栏保留整页刷新。刷新成功不会清除 `needs_verification` —— 余额能读不代表聊天风控已解除（与参考实现同一区分）。
+- **更多菜单**：与 WorkBuddy 共用 `AccountMoreMenu`（签到三态、刷新、自动任务暂停、删除）；外部平台把「刷新 Token」文案覆盖为「刷新余额」。
+- **详情**：点卡片空白处或表格行打开 `ExternalAccountDetailDialog`（WorkBuddy 是 `AccountDetailDrawer`；外部平台没有套餐/程序线等长内容，用同语义弹窗收口）。详情里只读展示余额、今日剩余、连签、今日奖励、最近请求 ID、上游业务码、失败时间与最近签到记录，动作按钮与卡片同源。卡片与表格行共用 `shouldOpenAccountDetail` 判据，菜单/开关/按钮不会误开详情；表格的动作列由 `AccountTable` 的 `data-row-actions` 标记隔离。
+
 ## 数据来源
 
 | 服务 | 凭据 | 余额接口 / 字段 |
@@ -154,7 +183,8 @@ Loomy 有**两族**凭据，不能混：
 - 余额和模型上游仅访问代码中固定的 HTTPS 地址。为图片识别下载用户提交的 HTTPS URL 时，不发送账号凭据、不跟随重定向，只连接经校验并固定的公网 DNS 地址，限制图片类型和大小。
 - Cookie 与 token 不放入查询响应、错误文本或日志。请求设有 15 秒超时。
 - 401/403 和服务端业务错误显示重新登录或上游错误提示；余额字段缺失时不覆盖最近一次成功值。
-- 查询余额不会调用每日签到，也不会自动执行积分领取。
+- 网关按账号治理状态选号；豆包 200 + JSON 错误体、429、`710022004`、`710012001` 都会写回账号状态并返回可读错误，不把错误响应当成 SSE 透传。
+- 查询余额不会调用每日签到；签到只在手动触发或启用排程后运行，且不会代替用户完成人工验证。
 
 ## ZCode Start Plan
 
@@ -162,7 +192,8 @@ Issue #219 另提到「如果可以」自动领取 ZCode Start Plan。本应用�
 
 ## 参考实现
 
-- [AIcivilization/dsh-checkin-all](https://github.com/AIcivilization/dsh-checkin-all)：豆包凭据与小浣熊旧版 token/签到协议参考（MIT）。本功能只实现余额读取，不复制签到行为。
+- [AIcivilization/dsh-checkin-all](https://github.com/AIcivilization/dsh-checkin-all)：豆包凭据与小浣熊旧版 token/签到协议参考（MIT）。余额读取仍只读；签到另按下述浏览器路径实现。
+- [ksmord/magpie-doubao-egg](https://github.com/ksmord/magpie-doubao-egg)：豆包每日签到的浏览器点击、状态机、账号治理与选号规则参考。本仓按 Rust/Tauri 架构重写，未复制其 Node 实现。
 - [Patrick130306/loomy2api](https://github.com/Patrick130306/loomy2api)：Loomy session、积分字段与可用余额计算参考。只参考协议，不复制实现代码。
 - [wicm84266964/Buddy2api](https://github.com/wicm84266964/Buddy2api)：消费级客户端登录态、Loomy / 小浣熊通道及网关管理参考。
 - [7Crimson7/Agent2API](https://github.com/7Crimson7/Agent2API)：Loomy / 小浣熊的模型请求、模型清单、余额与请求报表参考。其 README 标注接口来自非官方客户端通信观察，可能随上游变化。
