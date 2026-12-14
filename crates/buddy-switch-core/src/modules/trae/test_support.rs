@@ -61,7 +61,12 @@ impl TempEnv {
     }
 
     /// 本次用例私有的「客户端 userData 父目录」（= 临时 `APPDATA`）。
-    #[cfg(windows)]
+    ///
+    /// ⚠️ **不要加 `#[cfg(windows)]`**：`platform::data_dir_base()` 在三个平台都**优先**
+    /// 读 `APPDATA`（见那里的注释），所以把 fixture 铺在这个目录下的用例在 macOS / Linux
+    /// 同样要能编译、能跑。2026-12 这里曾被加上 `cfg(windows)`，而 `trae/account.rs` 的
+    /// 四个调用点没有对应 cfg ⇒ Linux / macOS 上 `cargo test -p buddy-switch-core` 直接
+    /// `E0599`，整个测试 target 不可用（与 `empty()` 上方记录的是同一类回归）。
     pub(crate) fn appdata(&self) -> PathBuf {
         self.root.join("appdata")
     }
