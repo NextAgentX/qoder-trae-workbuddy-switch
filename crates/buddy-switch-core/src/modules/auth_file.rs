@@ -62,6 +62,20 @@ pub const AUTH_RELOCATED_SINCE: (u32, u32, u32) = (5, 13, 0);
 
 /// 客户端配置根：`WORKBUDDY_CONFIG_DIR`（非空即用）优先，否则 `~/.workbuddy`（CN）
 /// / `~/.workbuddy-ai`（Global）。对齐客户端 `getWorkbuddyRuntimeConfigDir()`。
+///
+/// ## 证据与已知边界（2026-12-14 核对本机 5.11.3 安装包的 `resources/app.asar`）
+///
+/// - 客户端确有该函数，且优先级与本函数逐字一致：
+///   `process.env.WORKBUDDY_CONFIG_DIR?.trim() || configDir || join(homedir(), ".workbuddy")`。
+///   CN 包里目录名硬编码为 `.workbuddy`；Global 包对应 `.workbuddy-ai`
+///   （本仓 [`crate::modules::session::session_data_dir`] 亦按此区分，来自真机观察）。
+/// - ⚠️ 客户端还有**另一个** `resolveWorkbuddyConfigDir()`：家目录名后会拼
+///   `WORKBUDDY_INSTANCE_NUMBER`（`~/.workbuddy-<n>`）。5.11.3 的认证落点走
+///   `sharedDataPath/auth/<id>.info`，与该函数无关；若 5.13 把认证挂到带实例后缀的根上，
+///   这里**不会**命中。多实例（`WORKBUDDY_INSTANCE_NUMBER`）场景需另开一条判定，
+///   现无真机证据，不臆造。
+/// - 5.13 的迁移状态机（`.migrated` / `already-migrated`）在 5.11.3 里**不存在**，
+///   只能在 5.13 真机上验证；本模块的 ②、④ 是对该行为的建模。
 pub fn config_root_for(region: Region) -> PathBuf {
     if let Ok(dir) = std::env::var("WORKBUDDY_CONFIG_DIR") {
         let dir = dir.trim();
