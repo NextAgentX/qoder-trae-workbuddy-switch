@@ -50,8 +50,8 @@ pub mod export_import;
 /// 豆包 / Loomy / 商汤小浣熊的独立积分来源（不进入可切换产品注册表）。
 pub mod external_accounts_backup;
 pub mod external_credits;
-pub mod external_doubao_import;
 pub mod external_doubao_checkin;
+pub mod external_doubao_import;
 pub mod external_login;
 pub mod external_loomy_import;
 pub mod external_loomy_login;

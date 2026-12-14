@@ -841,7 +841,11 @@ pub fn state_for_upstream_code(code: i64) -> Option<&'static str> {
     }
 }
 
-fn find_account_mut<'a>(store: &'a mut Store, provider: &str, account_id: &str) -> Option<&'a mut Account> {
+fn find_account_mut<'a>(
+    store: &'a mut Store,
+    provider: &str,
+    account_id: &str,
+) -> Option<&'a mut Account> {
     store
         .accounts
         .iter_mut()
@@ -925,7 +929,11 @@ fn set_account_flag(
 }
 
 /// 账号启停（停用后网关与自动签到都不再使用它）。
-pub fn set_account_enabled(provider: &str, account_id: &str, enabled: bool) -> Result<Value, String> {
+pub fn set_account_enabled(
+    provider: &str,
+    account_id: &str,
+    enabled: bool,
+) -> Result<Value, String> {
     set_account_flag(provider, account_id, |account| account.enabled = enabled)
 }
 
@@ -935,7 +943,9 @@ pub fn set_account_auto_checkin(
     account_id: &str,
     enabled: bool,
 ) -> Result<Value, String> {
-    set_account_flag(provider, account_id, |account| account.auto_checkin = enabled)
+    set_account_flag(provider, account_id, |account| {
+        account.auto_checkin = enabled
+    })
 }
 
 /// 用户点「我已人工验证」：允许账号**单次**试跑（不直接恢复 `ready`）。
