@@ -609,6 +609,11 @@ fn api_routes() -> Router {
             "/api/unified-gateway/keys/policy",
             post(api_unified_gateway_set_key_policy),
         )
+        // ★ 命名空间授权可改（此前冻结在创建那一刻 ⇒ 新启用命名空间后存量 Key 只能吊销重建）。
+        .route(
+            "/api/unified-gateway/keys/namespaces",
+            post(api_unified_gateway_update_key_authorization),
+        )
         .route(
             "/api/unified-gateway/keys/usage",
             get(api_unified_gateway_key_usage),
@@ -8964,6 +8969,38 @@ async fn api_unified_gateway_revoke_key(Json(body): Json<Value>) -> Response {
         );
     }
     match shared.keys.revoke(id) {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/unified-gateway/keys/namespaces —— 更新某把统一 Key 的命名空间授权。
+///
+/// ★ **只改命名空间授权**（`namespaces` / `bizNamespace`），不动策略 / 明文 / 吊销态。
+/// 校验与创建同一份（`UnifiedApiKeyStore::validate_authorization`）。
+async fn api_unified_gateway_update_key_authorization(Json(body): Json<Value>) -> Response {
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    let namespaces: Vec<String> = body
+        .get("namespaces")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    // 前端发 camelCase，手工调 API 的人可能发 snake_case ⇒ 两种都收（同 create handler）。
+    let biz_namespace = body
+        .get("bizNamespace")
+        .or_else(|| body.get("biz_namespace"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    match crate::unified_gateway_host::shared_state()
+        .keys
+        .update_authorization(id, namespaces, biz_namespace)
+    {
         Ok(()) => json_ok(json!({ "ok": true })),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }

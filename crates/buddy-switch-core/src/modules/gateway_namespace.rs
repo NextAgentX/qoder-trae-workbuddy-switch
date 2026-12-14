@@ -377,6 +377,37 @@ pub fn relay_target_of(spec: &NamespaceSpec) -> RelayTarget {
     }
 }
 
+/// 该命名空间**当前账号库里有几个账号**。
+///
+/// 与各产品线网关池读的是**同一批加载函数** ⇒ 「清单里列出来」「池里有账号」同源，
+/// 不会出现「列了却没账号」「有账号却没列」。
+///
+/// 读失败 / 文件缺失一律按 0 计：账号库读不出来时池里同样是空的，请求也路由不过去。
+/// 因此「0」的语义就是「这个命名空间此刻没有可用账号」—— 不是「没检测」。
+pub fn account_count(spec: &NamespaceSpec) -> usize {
+    match relay_target_of(spec) {
+        RelayTarget::Wb(region) => crate::modules::account::load_accounts_for(region).len(),
+        RelayTarget::Trae(variant) => {
+            crate::modules::trae::account::load_accounts_for_region(variant.region())
+                .accounts
+                .len()
+        }
+        RelayTarget::Qoder(region) => crate::modules::qoder::account::load_accounts_for(region)
+            .accounts
+            .len(),
+        RelayTarget::External(provider) => {
+            crate::modules::external_credits::gateway_accounts(provider)
+                .map(|rows| rows.len())
+                .unwrap_or(0)
+        }
+    }
+}
+
+/// 该命名空间是否有任何账号（[`account_count`] 的布尔形态）。
+pub fn has_accounts(spec: &NamespaceSpec) -> bool {
+    account_count(spec) > 0
+}
+
 /// 作用域的展示名文案键（派生层用）。
 fn scope_label_key(scope: Scope) -> &'static str {
     match scope {

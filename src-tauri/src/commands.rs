@@ -5882,6 +5882,30 @@ pub async fn revoke_unified_api_key(id: String) -> Result<Value, String> {
     .map(|()| json!({ "ok": true }))
 }
 
+/// POST /api/unified-gateway/keys/namespaces —— 更新某把统一 Key 的命名空间授权。
+///
+/// 与 `set_unified_key_policy` **分开两条命令**（两个维度：能访问哪些平台 vs 配额/账号范围）。
+/// 授权集不再冻结在创建那一刻 —— 新启用一个命名空间后，存量 Key 可原地补授权，
+/// 客户端无需换 Key 配置。
+///
+/// `async` + `spawn_blocking`：读 + 写密钥台账是文件 IO，不得占 IPC 主线程（issue #80）。
+#[tauri::command]
+pub async fn update_unified_api_key_authorization(
+    id: String,
+    namespaces: Vec<String>,
+    biz_namespace: Option<String>,
+) -> Result<Value, String> {
+    let state = unified_gateway::shared_state();
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .keys
+            .update_authorization(&id, namespaces, biz_namespace)
+    })
+    .await
+    .map_err(|error| format!("更新统一密钥命名空间授权失败: {error}"))?
+    .map(|()| json!({ "ok": true }))
+}
+
 /// POST /api/unified-gateway/keys/policy —— 更新某把统一 Key 的策略（issue #76）。
 ///
 /// ★ 不动命名空间授权（`namespaces` / `biz_namespace`）—— 与配额是两个维度。

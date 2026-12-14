@@ -136,15 +136,27 @@ pub mod admin {
     pub async fn config_payload(state: &UnifiedGatewayState) -> Value {
         let config = state.config_snapshot().await;
         let keys = state.keys.list();
+        // 每个在册命名空间**此刻有几个账号**（全部在册，不只是已启用）——
+        // 界面据此把「无账号」的命名空间标出来、不让勾选 / 不让授权给 Key。
+        let accounts: serde_json::Map<String, Value> = gateway_namespace::all_specs()
+            .iter()
+            .map(|spec| {
+                (
+                    spec.id.to_string(),
+                    json!(gateway_namespace::account_count(spec)),
+                )
+            })
+            .collect();
         json!({
             "config": config,
-            // 已启用项按**命名空间表顺序**（与配置文件里的书写顺序无关）
+            // **实际可用**的命名空间（已启用 ∩ 有账号），按命名空间表顺序。
             "namespaces": config
-                .enabled_namespaces()
+                .usable_namespaces()
                 .iter()
                 .map(|spec| spec.id)
                 .collect::<Vec<_>>(),
             "allNamespaces": super::config::known_ids(),
+            "namespaceAccounts": Value::Object(accounts),
             // 只给计数：明细走专门的 keys 命令（一个命令不承担两件事）
             "keys": {
                 "total": keys.len(),
@@ -249,7 +261,7 @@ pub mod admin {
         let specs = super::state::shared_state()
             .config_snapshot()
             .await
-            .enabled_namespaces();
+            .usable_namespaces();
         let mut pools: Vec<Value> = Vec::new();
         for group in group_pools(&specs) {
             pools.push(pool_of(&group).await);
@@ -530,7 +542,13 @@ mod tests {
         );
 
         let config = super::admin::config_payload(&state).await;
-        for field in ["config", "namespaces", "allNamespaces", "keys"] {
+        for field in [
+            "config",
+            "namespaces",
+            "allNamespaces",
+            "namespaceAccounts",
+            "keys",
+        ] {
             assert!(
                 config.get(field).is_some(),
                 "config 载荷缺字段 `{field}`（两处宿主与前端都按它取值）：{config}"
@@ -538,6 +556,18 @@ mod tests {
         }
         assert!(config["namespaces"].is_array());
         assert!(config["allNamespaces"].is_array());
+        assert!(
+            config["namespaceAccounts"].is_object(),
+            "namespaceAccounts 必须是 `{{ 命名空间 id → 账号数 }}` 对象：{config}"
+        );
+        // 每个在册命名空间都有一格计数（前端据此禁用无账号命名空间的勾选 / 授权）。
+        for id in config["allNamespaces"].as_array().unwrap() {
+            let id = id.as_str().unwrap();
+            assert!(
+                config["namespaceAccounts"][id].is_u64(),
+                "namespaceAccounts 缺 `{id}` 的计数：{config}"
+            );
+        }
         assert!(config["keys"]["total"].is_number());
         assert!(config["keys"]["active"].is_number());
         // ⚠️ 这两个字段**刻意不在共享载荷里**（各宿主自己补），

@@ -214,6 +214,25 @@ impl UnifiedGatewayConfig {
     pub fn is_enabled(&self, id: &str) -> bool {
         self.effective_namespaces().iter().any(|spec| spec.id == id)
     }
+
+    /// 本入口**实际可用**的命名空间 = 已启用 ∩ 账号库里至少有一个账号。
+    ///
+    /// ## 为什么列表 / 预览 / 池总览都要过这一刀
+    ///
+    /// 命名空间是「配置层的启用开关」，**不等于**「此刻能路由」—— 启用一个没有导入账号的
+    /// 命名空间（最常见的形态：默认启用集里 6 条，用户只登了一个平台），它仍会出现在
+    /// `/v1/models` 与池总览里，客户端会把它当成可用来源去刷新缓存
+    /// （真实踩到：`omp` 拉走一整段无账号命名空间，用户以为「新模型上线了」却调不动）。
+    ///
+    /// ⚠️ 只影响**对外可见性**（清单 / 预览 / 池总览）；请求路由仍以 [`Self::is_enabled`]
+    /// 为准，调用方会从目标产品线的池里拿到明确的「无可用账号」错误，不会被静默改路由。
+    /// 也**不改写配置**：`namespaces` 里仍保留用户的启用记录，导入账号后自动重新可见。
+    pub fn usable_namespaces(&self) -> Vec<&'static NamespaceSpec> {
+        self.enabled_namespaces()
+            .into_iter()
+            .filter(|spec| gateway_namespace::has_accounts(spec))
+            .collect()
+    }
 }
 
 /// 在册命名空间 id（用于错误文案，避免用户对着空白猜）。
