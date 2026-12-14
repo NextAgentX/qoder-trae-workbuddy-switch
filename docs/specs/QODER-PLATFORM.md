@@ -285,6 +285,26 @@ Qoder 上游跑文本模式时模型会**照学**，把调用写成标签塞进�
 | 限流探测（`ModelProbeCard`） | **不走**限额护栏 | 探测是诊断动作（一个极小的请求），被日限拦下会让「模型到底通不通」永远测不出来；它也不计入 G2/G4 的日用量。 |
 | 402 停放的**跨重启** | 落在 `gateway_usage.{region}.json` 的 `parked`，重启后仍生效 | 已做；这里只提醒「清掉这个文件 = 也清掉停放」。 |
 
+### 7.5.1 未计费回答的**提示**（不拒绝，2026-12-14 真机取证）
+
+上游对**清单外**的模型名不报错：照回 HTTP 200 + 正常正文，只把 `usage` 标成
+`billable=false / credits=0`。真机实测（Qoder 国际版，同一把统一网关 Key）：
+
+| 请求的 model | 上游表现 | 结论 |
+|:--|:--|:--|
+| 清单内 11 个 `qmodel_latest` 等 | 200，`billable=true`，`credits>0` | 正常计费 |
+| `doesnotexist` / `q37fmodel`（清单外） | 200，**`billable=false`，`credits=0`** | 多半没按该名字执行 |
+| `performance` / `gm51model`（清单外） | 200，**`billable=true`** | 旧别名仍计费 ⇒ **不能按「清单外」拒绝** |
+
+⇒ 判据与文案只有一处：`payload::usage_is_unbilled` / `payload::unbilled_hint`。
+**不改状态码、不改正文**：
+
+- 非流式：响应头 `x-buddy-switch-unbilled-model: <model>`（头值只能是可见 ASCII，
+  因此放模型名）+ 响应体顶层字段 `x_buddy_switch_unbilled_model`（可读文案）；
+- 流式：响应头在流开始时已经发出去了 ⇒ 只能改写**末帧**（带 `usage` 的那一帧）；
+  该帧经 Anthropic / Responses 转换会丢掉未知字段，那两条线仍以账本 `credits=0` 为准；
+- `billable` **缺失一律不判**（mock 与旧快照都不带该字段）：宁可少提示，不可凭空报警。
+
 ### 7.6 结构化工具历史的**启用面**（含 DeepSeek 族，issue #72，2026-10-21）
 
 `api::structured_tool_history_enabled` 的 auto 判据（未设 `QD_STRUCTURED_TOOL_HISTORY` 时）：

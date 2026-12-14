@@ -1385,6 +1385,9 @@ async fn stream_relay(
     //   ③ `UsageTapStream` **必须在 Anthropic 转换之前** —— 转换后帧是 Anthropic 事件，
     //      取不到 OpenAI 的 `usage` 字段。
     let allowed_tools_shared = allowed_tools.map(std::sync::Arc::new);
+    // ★ 流式同样给未计费提示：**响应头在流开始时就发出去了，事后改不了** ⇒
+    //   只能往**末帧（带 usage 的那一帧）**里加一个顶层字段（见 `UsageTapStream::with_unbilled_hint`）。
+    let unbilled_hint = payload::unbilled_hint(&stream_model, scope_of_qoder_region(region));
     let tapped = sse::UsageTapStream::new(
         sse::DsmlGuardStream::new(
             sse::LeakGuardStream::new(
@@ -1397,7 +1400,8 @@ async fn stream_relay(
         ),
         usage_slot.clone(),
         error_slot.clone(),
-    );
+    )
+    .with_unbilled_hint(unbilled_hint);
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(32);
     // ⚠️ 三个入口的协议转换都排在 `UsageTapStream` **之外** —— 转换后帧是 Anthropic 事件
     //    / Responses 事件，取不到 OpenAI 的 `usage` 字段。
@@ -1538,6 +1542,12 @@ async fn aggregate_relay(
 ) -> Response {
     let aggregated = sse::aggregate(response.bytes_stream(), allowed_tools.as_ref()).await;
     let usage = aggregated.usage.clone();
+    // ★ 未计费提示（2026-12-14 真机取证）：判据只有一处 —— `payload::usage_is_unbilled`；
+    //   文案也只有一处 —— `payload::unbilled_hint`。本函数只决定**贴到哪几个面**。
+    //   只加提示、**不改状态码**：上游对清单外模型名照回 200 + 正文，本仓无从区分
+    //   「免费档」与「没用上你要的模型」，只能把事实告诉客户端。
+    let unbilled_hint = payload::usage_is_unbilled(usage.as_ref())
+        .then(|| payload::unbilled_hint(model, scope_of_qoder_region(region)));
     let (prompt_tokens, completion_tokens, credits, cached_tokens) = match &usage {
         Some(usage) => {
             let (prompt, completion) = usage_counts(usage);
@@ -1628,6 +1638,8 @@ async fn aggregate_relay(
                 },
                 model,
             );
+            let mut object = object;
+            patch_unbilled_field(&mut object, unbilled_hint.as_deref());
             if let Some((scope, transcript)) = response_state_chain.as_ref() {
                 let Some(response_id) = object.get("id").and_then(Value::as_str) else {
                     let message = "Responses 上游响应缺少 ID，无法保存续接状态";
@@ -1715,7 +1727,11 @@ async fn aggregate_relay(
                         key.as_deref(),
                     )
                     .await;
-                    return axum::Json(object).into_response();
+                    return with_unbilled_header(
+                        axum::Json(object).into_response(),
+                        unbilled_hint.as_deref(),
+                        model,
+                    );
                 }
             }
             record_response_state_outcome(
@@ -1733,14 +1749,70 @@ async fn aggregate_relay(
                 key.as_deref(),
             )
             .await;
-            axum::Json(object).into_response()
+            with_unbilled_header(
+                axum::Json(object).into_response(),
+                unbilled_hint.as_deref(),
+                model,
+            )
         }
-        Protocol::OpenAi => axum::Json(chat()).into_response(),
+        Protocol::OpenAi => {
+            let mut body = chat();
+            patch_unbilled_field(&mut body, unbilled_hint.as_deref());
+            with_unbilled_header(
+                axum::Json(body).into_response(),
+                unbilled_hint.as_deref(),
+                model,
+            )
+        }
         Protocol::Anthropic => {
-            let message = crate::protocol::anthropic::message_from_response(&chat(), model);
-            axum::Json(message).into_response()
+            let mut message = crate::protocol::anthropic::message_from_response(&chat(), model);
+            patch_unbilled_field(&mut message, unbilled_hint.as_deref());
+            with_unbilled_header(
+                axum::Json(message).into_response(),
+                unbilled_hint.as_deref(),
+                model,
+            )
         }
     }
+}
+
+/// 上游这次回答**未计费**（`usage.billable == false`）时，往**非流式 JSON 对象**里加提示字段。
+///
+/// 判据与文案都在 [`payload`]（唯一判断点）；本函数只负责就地插入，**不改任何既有字段**：
+/// `choices` / `content` / `usage` 逐字不变（提示是**加**出来的旁路信息）。
+///
+/// 为什么必须**就地插在构造 JSON 的地方**（而不是响应建好后二次读 body）：
+/// 后者要把 `axum::Body` 整个读出来、`serde_json` 再序列化一遍，还得自己修
+/// `content-length` —— 任一步失败就会把正常正文弄丢（提示是加分项，不能因此改坏正文）。
+fn patch_unbilled_field(value: &mut Value, hint: Option<&str>) {
+    let Some(hint) = hint else {
+        return;
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            payload::UNBILLED_WARNING_FIELD.to_string(),
+            Value::String(hint.to_string()),
+        );
+    }
+}
+
+/// 未计费提示的**响应头**：给能读头的客户端（curl / 脚本 / 诊断）。
+///
+/// ⚠️ HTTP 头值只能是**可见 ASCII** —— 中文提示进不了头，所以头里放**模型名**（机器可读），
+/// 可读文案只进响应体字段（[`payload::UNBILLED_WARNING_FIELD`]）。模型名非常规时退回 `true`。
+///
+/// 与降级头同一纪律（`routes::relay::apply_fallback_headers`）：`insert` 而不是 `append`，
+/// 同一个头不该出现多次。
+fn with_unbilled_header(mut response: Response, hint: Option<&str>, model: &str) -> Response {
+    if hint.is_none() {
+        return response;
+    }
+    let value = axum::http::HeaderValue::from_str(model)
+        .unwrap_or_else(|_| axum::http::HeaderValue::from_static("true"));
+    response
+        .headers_mut()
+        .insert(payload::UNBILLED_WARNING_HEADER, value);
+    response
 }
 
 /// 出站指纹脱敏（issue #248）：改写 `messages[]` 与 `prompt` 里「不是官方客户端」

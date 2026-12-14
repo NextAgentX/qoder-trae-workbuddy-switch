@@ -208,7 +208,7 @@ pub fn disabled_message(scope: Scope, model: &str) -> String {
 /// ⚠️ 前端拼法在 `src/components/scope-chip.tsx::scopeLabel`；两处都要改时**同步**。
 /// 这里是后端**错误文案**的用词，不参与前端渲染，故不做过重的防漂移工装 ——
 /// 但六个取值必须一一列全（穷举 match，编译期兜住新增作用域）。
-fn scope_display(scope: Scope) -> &'static str {
+pub fn scope_display(scope: Scope) -> &'static str {
     match scope {
         Scope::WbCn => "WorkBuddy 国内版",
         Scope::WbGlobal => "WorkBuddy 国际版",
