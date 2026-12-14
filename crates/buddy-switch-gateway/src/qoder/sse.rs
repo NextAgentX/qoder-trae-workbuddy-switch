@@ -645,6 +645,8 @@ pub struct UsageTapStream<S> {
     inner: S,
     slot: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
     error_slot: std::sync::Arc<std::sync::Mutex<Option<UpstreamError>>>,
+    /// 未计费提示文案（`None` = 不加提示；见 [`Self::with_unbilled_hint`]）。
+    unbilled_hint: Option<String>,
 }
 
 impl<S> UsageTapStream<S> {
@@ -657,8 +659,60 @@ impl<S> UsageTapStream<S> {
             inner,
             slot,
             error_slot,
+            unbilled_hint: None,
         }
     }
+
+    /// ★ 带上「未计费」提示：只在**带 `usage` 且 `billable == false`** 的那一帧（末帧）里
+    /// 加一个顶层字段，**其余帧逐字透传**。
+    ///
+    /// ## 为什么只能改末帧
+    /// 响应头在流开始时就发出去了，事后改不了；而 `usage` 只出现在末帧 ⇒ 判定必须等末帧。
+    /// 判据与文案都来自 `payload`（唯一判断点），本层只负责**贴**。
+    ///
+    /// ## 为什么 Anthropic / Responses 入口看不到它
+    /// 本层按设计排在协议转换**之前**（转换后取不到 OpenAI 的 `usage`）⇒ 贴上去的顶层字段
+    /// 会被 Anthropic / Responses 转换层丢掉。那两条线仍然靠**响应头**（非流式）与
+    /// 账号账本（`credits = 0`）发现，不在本层假装覆盖。
+    pub fn with_unbilled_hint(mut self, hint: String) -> Self {
+        self.unbilled_hint = Some(hint);
+        self
+    }
+}
+
+/// 给**末帧**（带 `usage` 且 `billable == false`）加未计费提示；其余帧 / 解析失败一律原样返回。
+fn with_unbilled_field(frame: &Bytes, hint: &str) -> Bytes {
+    let Ok(text) = std::str::from_utf8(frame) else {
+        return frame.clone();
+    };
+    let Some(data) = text.strip_prefix("data: ") else {
+        return frame.clone();
+    };
+    let data = data.trim();
+    // 廉价前置过滤：绝大多数帧既不是 `[DONE]` 也不含 `billable` ⇒ 不做 JSON 解析。
+    if data == "[DONE]" || !data.contains("billable") {
+        return frame.clone();
+    }
+    let Ok(mut chunk) = serde_json::from_str::<Value>(data) else {
+        return frame.clone();
+    };
+    let unbilled = chunk
+        .get("usage")
+        .filter(|usage| !usage.is_null())
+        .and_then(|usage| usage.get("billable"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    let Some(object) = chunk.as_object_mut() else {
+        return frame.clone();
+    };
+    if !unbilled {
+        return frame.clone();
+    }
+    object.insert(
+        super::payload::UNBILLED_WARNING_FIELD.to_string(),
+        Value::String(hint.to_string()),
+    );
+    Bytes::from(format!("data: {chunk}\n\n"))
 }
 
 /// 从一帧下游数据里解析 `usage` / `error`（不含这两个键的帧直接跳过）。
@@ -724,6 +778,10 @@ where
         match Pin::new(&mut this.inner).poll_next(cx) {
             Poll::Ready(Some(Ok(frame))) => {
                 tap_frame(&frame, &this.slot, &this.error_slot);
+                let frame = match this.unbilled_hint.as_deref() {
+                    Some(hint) => with_unbilled_field(&frame, hint),
+                    None => frame,
+                };
                 Poll::Ready(Some(Ok(frame)))
             }
             other => other,
@@ -1869,6 +1927,37 @@ mod tests {
         assert!(text.contains("\"code\":429"), "{text}");
         assert!(text.contains("boom"), "{text}");
         assert!(text.trim_end().ends_with("data: [DONE]"), "{text}");
+    }
+
+    /// ★ 未计费提示只改**带 `usage` 且 `billable == false`** 的那一帧；其余帧逐字不动
+    /// （含 `[DONE]` / 计费帧 / 错误帧）。
+    ///
+    /// 可证伪：把判据放宽成「有 usage 就加」⇒ 第二条断言红（计费帧被改，客户端会以为
+    /// 每一发都没计费）；把 `[DONE]` 也放过 ⇒ 第三条红（流尾被塞 JSON，客户端解析报错）。
+    #[test]
+    fn unbilled_field_is_added_only_to_unbilled_usage_frames() {
+        let hint = "上游这次回答未计费";
+        let unbilled = Bytes::from("data: {\"choices\":[],\"usage\":{\"billable\":false}}\n\n");
+        let rewritten = with_unbilled_field(&unbilled, hint);
+        let text = String::from_utf8(rewritten.to_vec()).expect("仍是 UTF-8");
+        assert!(text.contains("x_buddy_switch_unbilled_model"), "{text}");
+        assert!(text.contains(hint), "{text}");
+        assert!(text.starts_with("data: "), "帧前缀必须保留: {text}");
+        assert!(text.ends_with("\n\n"), "帧分隔必须保留: {text}");
+
+        for frame in [
+            "data: {\"choices\":[],\"usage\":{\"billable\":true}}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1}}\n\n",
+            "data: [DONE]\n\n",
+            "data: {\"error\":{\"message\":\"boom\"}}\n\n",
+        ] {
+            let original = Bytes::from(frame);
+            assert_eq!(
+                with_unbilled_field(&original, hint),
+                original,
+                "不该被改写的帧: {frame}"
+            );
+        }
     }
 
     /// 聚合：content/reasoning/tool_calls 归并 + usage + finish_reason。

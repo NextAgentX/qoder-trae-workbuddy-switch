@@ -119,6 +119,9 @@ enum Behavior {
     Always400,
     /// 正常响应，但把每次的**解码后**请求体记下来（验证出站清洗用）。
     Record(Arc<Mutex<Vec<String>>>),
+    /// 正常正文 + 末帧 `usage.billable = false`（真机：清单外模型名被上游照回 200，
+    /// `credits` 恒为 0）——验证「未计费提示」而不改状态码、不改正文。
+    Unbilled,
 }
 
 /// 真机取证（2026-10-17，Qoder CN）里「编码体 + 漏 `?Encode=1`」时上游回的三行。
@@ -220,7 +223,7 @@ async fn mock_chat(
             request_count == 0
         }
         Behavior::Always429 => true,
-        Behavior::Normal | Behavior::NonEnvelopeError => false,
+        Behavior::Normal | Behavior::NonEnvelopeError | Behavior::Unbilled => false,
         // 已在上面单独处理（第一次回 400，之后放行 / 一直 400 / 只记录）。
         Behavior::RejectFirst(_)
         | Behavior::Always400
@@ -254,6 +257,13 @@ async fn mock_chat(
             .body(Body::from("missing cosy headers"))
             .expect("构造 mock 响应");
     }
+    // ★ 未计费变体：末帧 usage 带显式 `billable: false`（其余用例**不带**该字段 ⇒
+    //   判据「只看显式 false」不会被旧形态误触发）。
+    let usage_frame = if matches!(behavior, Behavior::Unbilled) {
+        json!({"prompt_tokens": 7, "completion_tokens": 9, "total_tokens": 16, "billable": false, "credits": 0.0})
+    } else {
+        json!({"prompt_tokens": 7, "completion_tokens": 9, "total_tokens": 16})
+    };
     let frames = format!(
         "{}{}{}{}",
         envelope(
@@ -261,7 +271,7 @@ async fn mock_chat(
         ),
         envelope(&json!({"choices": [{"delta": {"content": " 的回答"}}]})),
         envelope(
-            &json!({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 9, "total_tokens": 16}})
+            &json!({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": usage_frame})
         ),
         "data:{\"body\":\"[DONE]\"}\n",
     );
@@ -439,6 +449,115 @@ async fn chat_stream_relays_and_closes_with_done() {
     assert!(text.contains("来自 q1"), "{text}");
     assert!(text.contains(" 的回答"), "{text}");
     assert!(text.trim_end().ends_with("data: [DONE]"), "{text}");
+}
+
+/// ★ 未计费提示（非流式）：状态码仍 200、正文逐字不变，但**响应头 + 响应体字段**
+/// 都要说清「这次回答未计费，名字多半不在清单里」。
+///
+/// 真机取证（2026-12-14，Qoder 国际版）：`doesnotexist` / `q37fmodel` 这类清单外的名字
+/// 上游照回 200 + 正常正文，`usage.billable=false`、`credits=0`；而清单外但仍计费的旧别名
+/// （`performance` / `gm51model`）`billable=true` ⇒ **不能按「不在清单」拒绝**，只能提示。
+///
+/// 可证伪：删掉 `with_unbilled_warning` 的调用 ⇒ 头与字段都不存在 ⇒ 本用例红。
+#[tokio::test]
+async fn chat_non_stream_marks_unbilled_answer_without_changing_status_or_body() {
+    let _guard = guard();
+    let (state, key) = gateway_for("unbilled", &[("q1", "dt-1")], Behavior::Unbilled).await;
+    let response = router(state)
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model": "ultimate", "messages": [{"role": "user", "content": "hi"}]}"#,
+        ))
+        .await
+        .expect("请求");
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "未计费不是失败：状态码必须仍是 200"
+    );
+    // 头值只能是可见 ASCII ⇒ 头里是**模型名**（机器可读），可读文案在响应体字段里。
+    let header = response
+        .headers()
+        .get("x-buddy-switch-unbilled-model")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .expect("响应头必须带未计费提示");
+    assert_eq!(header, "ultimate", "{header}");
+    let body: Value = serde_json::from_str(&body_text(response).await).expect("响应体是 JSON");
+    let field = body["x_buddy_switch_unbilled_model"]
+        .as_str()
+        .expect("响应体必须带未计费提示字段");
+    assert!(field.contains("ultimate"), "{field}");
+    assert!(
+        field.contains("/v1/models"),
+        "提示必须给出自查出路: {field}"
+    );
+    // 正文逐字不变：提示是**额外信息**，不是替换。
+    assert_eq!(body["choices"][0]["message"]["content"], "来自 q1 的回答");
+    assert_eq!(body["object"], "chat.completion");
+}
+
+/// 对照组：**没有** `billable` 字段的旧形态 / 普通回答 ⇒ 一个提示都不许加。
+///
+/// 可证伪：把判据写成 `!= Some(true)`（即「没给 billable 也算未计费」）⇒ 本用例红。
+#[tokio::test]
+async fn chat_without_billable_field_gets_no_unbilled_warning() {
+    let _guard = guard();
+    let (state, key) = gateway_for("billed", &[("q1", "dt-1")], Behavior::Normal).await;
+    let response = router(state)
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model": "ultimate", "messages": [{"role": "user", "content": "hi"}]}"#,
+        ))
+        .await
+        .expect("请求");
+    assert!(response
+        .headers()
+        .get("x-buddy-switch-unbilled-model")
+        .is_none());
+    let body: Value = serde_json::from_str(&body_text(response).await).expect("响应体是 JSON");
+    assert!(body.get("x_buddy_switch_unbilled_model").is_none());
+}
+
+/// 流式：末帧（带 `usage` 的那一帧）加顶层字段；前面的内容帧逐字不变，`[DONE]` 仍在。
+#[tokio::test]
+async fn chat_stream_marks_unbilled_in_terminal_frame_only() {
+    let _guard = guard();
+    let (state, key) = gateway_for("unbilledstream", &[("q1", "dt-1")], Behavior::Unbilled).await;
+    let response = router(state)
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model": "ultimate", "stream": true, "messages": [{"role": "user", "content": "hi"}]}"#,
+        ))
+        .await
+        .expect("请求");
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = body_text(response).await;
+    assert!(text.contains("x_buddy_switch_unbilled_model"), "{text}");
+    assert!(text.contains("来自 q1"), "正文帧必须原样透传: {text}");
+    assert!(text.trim_end().ends_with("data: [DONE]"), "{text}");
+    // 只有**带 usage 的末帧**被改写：提示字段的次数必须正好一次。
+    assert_eq!(
+        text.matches("x_buddy_switch_unbilled_model").count(),
+        1,
+        "{text}"
+    );
+}
+
+/// 流式对照组：正常流不得出现提示字段。
+#[tokio::test]
+async fn chat_stream_without_billable_has_no_warning() {
+    let _guard = guard();
+    let (state, key) = gateway_for("billedstream", &[("q1", "dt-1")], Behavior::Normal).await;
+    let response = router(state)
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model": "ultimate", "stream": true, "messages": [{"role": "user", "content": "hi"}]}"#,
+        ))
+        .await
+        .expect("请求");
+    let text = body_text(response).await;
+    assert!(!text.contains("x_buddy_switch_unbilled_model"), "{text}");
 }
 
 /// issue #46：上游「HTTP 200 + 非信封错误帧」必须**浮出来**，不能再是「200 + 空补全」。

@@ -18,6 +18,41 @@ pub fn model_of(parsed: &Value, default_model: &str) -> String {
     default_model.to_string()
 }
 
+/// 上游这次回答**是不是「没有计费」** —— 唯一判据在 `usage` 里：
+///
+/// | `usage.billable` | 判定 | 依据 |
+/// |:--|:--|:--|
+/// | `true` | 计费 | 正常模型回答（真机 2026-12-14：`credits > 0`） |
+/// | `false` | **未计费** | 真机复现：清单外模型名（`doesnotexist` / `q37fmodel`）照回 200 + 正常正文，`credits` 恒为 0 |
+/// | 字段缺失 | 不判定 | 上游没给 ⇒ 不猜（本地 mock 与旧快照都不带这个字段） |
+///
+/// ⚠️ **只能当提示，不能当拒绝**：清单外但仍计费的旧别名真机存在
+/// （`performance` / `gm51model` 实测 `billable:true`）⇒ 按「不在本地清单」拒绝会误杀它们；
+/// 上游未计费的回答也可能是**真的免费档**，本仓无从区分 ⇒ 只把事实告诉客户端。
+pub fn usage_is_unbilled(usage: Option<&Value>) -> bool {
+    usage
+        .and_then(|usage| usage.get("billable"))
+        .and_then(Value::as_bool)
+        == Some(false)
+}
+
+/// 未计费回答的可读提示（**不改状态码**：仍是 200，客户端拿到的正文逐字不变）。
+///
+/// 必须给出「下一步看哪里」：名字多半来自 `GET /v1/models` 之外（拼错、漏了命名空间前缀、
+/// 或官方已下线的旧别名），而不是让用户对着一个「看起来正常」的回答猜。
+pub fn unbilled_hint(model: &str, scope: buddy_switch_core::modules::product::Scope) -> String {
+    format!(
+        "上游对模型 `{model}`（{}）的这次回答未计费（usage.billable=false，credits=0）。\
+         这通常说明该名字不在官方模型清单里：上游没有按它计费，可能并没有真的用到你要的模型。\
+         可用 id 见 `GET /v1/models`（统一网关需带命名空间前缀，如 `qoder-global/…`）",
+        crate::disabled_models::scope_display(scope),
+    )
+}
+
+/// 提示头 + 提示体字段的**名字**（三处出口与测试共用，避免拼错漂移）。
+pub const UNBILLED_WARNING_HEADER: &str = "x-buddy-switch-unbilled-model";
+pub const UNBILLED_WARNING_FIELD: &str = "x_buddy_switch_unbilled_model";
+
 /// 是否流式（OpenAI 语义：缺省 `false`；上游**恒**走流式，由聚合层本地折叠）。
 pub fn wants_stream(parsed: &Value) -> bool {
     parsed
@@ -417,6 +452,44 @@ mod tests {
         let catalog = [json!({"key": "legacy", "max_input_tokens": 128_000})];
         assert_eq!(selected_window(&catalog[0], true), Some(128_000));
         assert_eq!(selected_window(&catalog[0], false), Some(128_000));
+    }
+
+    /// ★ 未计费判据：**只看上游显式的 `billable: false`**；字段缺失一律不判。
+    ///
+    /// 可证伪：把 `== Some(false)` 改成 `!= Some(true)` ⇒ 第二条断言红
+    /// （上游没给 `billable` 的 mock / 旧快照会被误判成未计费，凭空多出警告）。
+    #[test]
+    fn unbilled_is_only_an_explicit_false() {
+        let explicit_false = serde_json::json!({"billable": false, "credits": 0.0});
+        assert!(usage_is_unbilled(Some(&explicit_false)));
+        assert!(usage_is_unbilled(Some(
+            &serde_json::json!({"billable": false})
+        )));
+
+        // 真机形态：正常模型回答恒为 `billable: true`。
+        let billed = serde_json::json!({"billable": true, "credits": 0.2323});
+        assert!(!usage_is_unbilled(Some(&billed)));
+
+        // 缺失 / 非法 / 完全没有 usage ⇒ 一律不判（不猜）。
+        assert!(!usage_is_unbilled(None));
+        assert!(!usage_is_unbilled(Some(
+            &serde_json::json!({"credits": 0.0})
+        )));
+        assert!(!usage_is_unbilled(Some(
+            &serde_json::json!({"billable": "false"})
+        )));
+    }
+
+    /// 提示文案必须点名**请求的模型**与**作用域**，并指出「去 `/v1/models` 核对名字」。
+    #[test]
+    fn unbilled_hint_names_model_scope_and_next_step() {
+        let hint = unbilled_hint(
+            "doesnotexist",
+            buddy_switch_core::modules::product::scope_of_qoder_region(QoderRegion::Global),
+        );
+        assert!(hint.contains("doesnotexist"), "{hint}");
+        assert!(hint.contains("Qoder 国际版"), "{hint}");
+        assert!(hint.contains("/v1/models"), "{hint}");
     }
 
     #[test]
