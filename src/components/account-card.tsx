@@ -694,10 +694,10 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
    * 「最近到期 {N分钟|N小时|N天} · {金额} 积分」——原型 `.acct-chips` 的第三条
    * （`demo-app.js` 的 `expiringChipText()`；徽章只在**最快那批**存在时渲染）。
    *
-   * ★ 2026-11-09 **口径修正**：徽章只报**最快到期的那一批** —— 天数与金额同批
-   * （`summarizeExpiring` 的 `soonestDays` / `soonestAmount`）。
-   * 此前「金额 = 全部临期之和」配「天数 = 最晚那一刻」会让徽章说成「2 天内过期」，
-   * 而实际上明天就有一批要作废。逐批明细（最快排第一、绝对时刻）放进 tooltip。
+   * ★ 口径：时间取**最快到期那一批**，金额取该批到期时刻起 20 小时内的总和
+   * （`summarizeExpiring` 的 `soonestUnit` / `soonestAmount`）。
+   * 不要退回「金额 = 全部临期之和」配「天数 = 最晚那一刻」——徽章会变成「2 天内过期」，
+   * 而实际上明天就有一批要作废。更晚的批次仍列在 tooltip 明细（最快排第一、绝对时刻）。
    * ★ 粒度（<1 小时用分钟、≤48 小时用小时）由 `remainingSpan` 唯一决定，
    *   卡片与账号表格列同源。1 分钟以内显示 0 分钟（刻意：不设秒档）。
    *

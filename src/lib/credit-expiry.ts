@@ -1,16 +1,20 @@
 /**
  * 「临期积分」的**唯一汇总口径** —— 账号卡片上那枚徽章 + 它的逐批悬浮列表都用它。
  *
- * ## 徽章只报**最快到期的那一批**
+ * ## 徽章：时间取**最快到期的那一批**，金额取**该批起 20 小时**内的总和
  *
- * 徽章文案是「最近到期 {days}天 · {amount} 积分」，两个数字**必须来自同一批**
- * （`batches[0]`）：天数 = 该批距今天数（向上取整、≥1），金额 = 该批剩余积分。
+ * 徽章文案是「最近到期 {N分钟|N小时|N天} · {amount} 积分」：
+ * 时间 = `batches[0]` 的剩余（用户要知道「最早哪天要动手」），
+ * 金额 = 从该批到期时刻起 {@link CHIP_AMOUNT_WINDOW_MS}（20 小时）内所有批次之和
+ * —— 一次发放被拆成多笔、集中在同一波作废的情况很常见，只报其中一笔会让人少看在即的损失。
  *
  * ⚠️ 不要退回「总量 + 最快天数」或「总量 + 最晚天数」这类混搭：
  *
  * - 「300 积分 1 天后过期」—— 300 里有 200 是后天到期的，假话（issue #44 的原始 bug）；
  * - 「300 积分 2 天内过期」—— 最晚那批是 2 天，但用户想知道的是「最早哪天要动手」，
  *   徽章被拉长成「还有 2 天」，会让人误以为不急。
+ *
+ * 20 小时是**有界的临近窗口**，不是 7 天总量：只把「这波一起要作废的」算进来。
  *
  * 窗口内的**总量**仍是真实有用的数（抽屉副文本「7 天内到期 X 积分」、聚合页 / 统计页
  * 的 `expiringSoonRemaining` 都读它），所以保留在 `total` 字段，只是**不进徽章**。
@@ -49,6 +53,12 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 /** 徽章在这个区间内用「小时」，超过才用「天」：≤ 48 小时。 */
 const HOUR_DISPLAY_LIMIT_MS = 48 * HOUR_MS;
+/**
+ * 徽章金额的汇总窗口：从**最快到期那批**的到期时刻起 20 小时（含等号）。
+ *
+ * 更晚的批次不进徽章金额，但仍列在 tooltip 明细里。三平台（WB / Trae / Qoder）同口径。
+ */
+const CHIP_AMOUNT_WINDOW_MS = 20 * HOUR_MS;
 
 /**
  * Trae 的临期窗口，**镜像后端** `trae/credits.rs::EXPIRING_SOON_SECS`（**7 天**）。
@@ -88,7 +98,10 @@ export interface ExpiringSummary {
   soonestHours: number;
   /** 最快那批距今分钟数，向下取整、可为 0 —— 仅 `soonestUnit === "minutes"` 时使用。 */
   soonestMinutes: number;
-  /** 最快那批（`batches[0]`）的剩余积分 —— 徽章的金额，与上面的数值同批。 */
+  /**
+   * 徽章金额：最快那批到期时刻起 {@link CHIP_AMOUNT_WINDOW_MS}（20 小时）内的剩余积分之和。
+   * 窗口内只有一批时即该批金额；更晚的批次仍进 {@link total} 与 {@link batches}。
+   */
   soonestAmount: number;
   /** 按到期时刻升序的逐批明细（最快的那批排第一）。 */
   batches: ExpiringBatch[];
@@ -146,12 +159,19 @@ export function summarizeExpiring(
   const total = batches.reduce((sum, batch) => sum + batch.amount, 0);
   if (total <= 0) return null;
 
-  /* 徽章只看最快那批：单位、数值、金额必须来自同一批（见模块头）。
+  /* 徽章的时间只看最快那批：单位与数值必须来自那一批（见模块头）。
      当前单位的数值直接取自 {@link remainingSpan}；其余单位的冗余字段为兼容现有
      调用方保留，不参与当前展示 —— 账号页表格的「积分到期」列也读它，两处判据
      分叉就会回到「徽章说 2 小时、表格说 1 天」的老样子。 */
   const soonest = batches[0];
   const span = remainingSpan(soonest.expireAt - now);
+  /* 金额 = 最快那批到期时刻起 20 小时窗口内的和。`batches` 已升序，越界即可停。 */
+  const windowEnd = soonest.expireAt + CHIP_AMOUNT_WINDOW_MS;
+  let soonestAmount = 0;
+  for (const batch of batches) {
+    if (batch.expireAt > windowEnd) break;
+    soonestAmount += batch.amount;
+  }
   return {
     total,
     soonestUnit: span.unit,
@@ -163,7 +183,7 @@ export function summarizeExpiring(
       span.unit === "minutes"
         ? span.value
         : Math.max(0, Math.floor((soonest.expireAt - now) / MINUTE_MS)),
-    soonestAmount: soonest.amount,
+    soonestAmount,
     batches,
   };
 }
