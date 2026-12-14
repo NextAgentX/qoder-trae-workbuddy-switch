@@ -305,22 +305,34 @@ async fn status_lists_only_the_authorized_namespaces() {
 /// ★ `/v1/models` 的聚合结构：**逐段**给出 source / fetched_at / note，且非实时必有原因。
 ///
 /// 断言**与数据无关**（不假设用户机器上有几个模型）：只钉结构与契约。
+///
+/// ★ 可见性口径（2026-12-15 起）：清单 = 已授权 ∩ 已启用 ∩ **账号库里有账号**。
+/// 本用例只给 `wb-cn` 播种一个账号，`trae-cn` 一个都没有 ⇒ 后者不得出现在清单里
+/// （真实踩到：启用但没登录的命名空间被 `omp` 刷进模型缓存，一个都调不动）。
 #[tokio::test]
 async fn models_aggregates_every_enabled_namespace_with_a_reason_per_segment() {
+    // `isolate_home()` 是进程级 OnceLock：先落 home，再把账号写进这份隔离库。
+    isolate_home();
+    buddy_switch_core::modules::account::save_accounts_for(
+        buddy_switch_core::modules::region::Region::Cn,
+        &[serde_json::json!({"id": "e2e-wb", "uid": "e2e-wb", "enabled": true})],
+    )
+    .expect("播种 WB 账号应成功");
+
     let (base, key, dir, handle) = start_gateway(&["wb-cn", "trae-cn"], None, |_| {}).await;
     let (status, body) = get(&base, "/v1/models", Some(&key)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["object"], "list");
 
-    // 只列已授权 ∩ 已启用 ⇒ 恰好这两段（顺序取命名空间表）
+    // 只列已授权 ∩ 已启用 ∩ 有账号 ⇒ 恰好 wb-cn（trae-cn 无账号被滤掉）
     let namespaces = body["namespaces"].as_object().expect("应有逐段来源表");
     // ⚠️ **不断言键序**：JSON 对象的成员顺序在语义上不保证（`serde_json` 默认按字典序存），
     //    断言它等于「表顺序」是在测实现细节。有意义的是**集合相等** + 下面 `data` 的顺序。
     let keys: BTreeSet<&str> = namespaces.keys().map(String::as_str).collect();
     assert_eq!(
         keys,
-        BTreeSet::from(["wb-cn", "trae-cn"]),
-        "应只列已授权 ∩ 已启用的两段"
+        BTreeSet::from(["wb-cn"]),
+        "只列已授权 ∩ 已启用 ∩ 有账号的段（trae-cn 无账号 ⇒ 不进清单）"
     );
 
     for (namespace, meta) in namespaces {
