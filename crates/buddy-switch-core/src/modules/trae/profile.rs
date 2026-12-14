@@ -279,6 +279,10 @@ pub struct LocalLogin {
     pub authorization: String,
     /// 与该 JWT 同一封 iCube 信封内的 refresh token（明文来源不存在时为 `None`）。
     pub refresh_token: Option<String>,
+    /// 服务端下发的昵称（信封里 `account.username`；明文来源没有这个信息）。
+    ///
+    /// 只用于「导入本机账号」新建记录时的展示名，**不影响**登录与续期。
+    pub nickname: Option<String>,
     /// 同一 `source_dir` 里的设备身份（`icube-dc` 键内嵌）；取不到为 `None`。
     pub device_id: Option<String>,
     /// 实际读取的那个 userData 目录（给用户自证「读的是哪个目录」）。
@@ -297,6 +301,7 @@ impl std::fmt::Debug for LocalLogin {
                 &self.refresh_token.as_ref().map(|_| "<redacted>"),
             )
             .field("device_id", &self.device_id)
+            .field("nickname", &self.nickname)
             .field("source_dir", &self.source_dir)
             .field("source", &self.source)
             .finish()
@@ -458,13 +463,12 @@ fn local_login_from_dir(data_dir: &Path, variant: TraeVariant) -> Result<LocalLo
     let source_dir = data_dir.to_path_buf();
 
     // ── 主来源：iCube 登录态副本（tc 信封；Trae Work 唯一可用的来源） ──────────
-    if let Some((user_id, authorization, refresh_token)) =
-        icube_login_candidate_from_dir(data_dir, variant)?
-    {
+    if let Some(candidate) = icube_login_candidate_from_dir(data_dir, variant)? {
         return Ok(LocalLogin {
-            user_id,
-            authorization,
-            refresh_token: Some(refresh_token),
+            user_id: candidate.user_id,
+            authorization: candidate.authorization,
+            refresh_token: Some(candidate.refresh_token),
+            nickname: candidate.nickname,
             device_id,
             source_dir,
             source: "iCube 登录态副本",
@@ -559,6 +563,8 @@ fn local_login_from_dir(data_dir: &Path, variant: TraeVariant) -> Result<LocalLo
         user_id: uid,
         authorization: crate::modules::trae::jwt::authorization_header(&token),
         refresh_token: None,
+        // 明文来源（日志 / 旧版存储）没有可信昵称：宁可留空，也不从日志里猜。
+        nickname: None,
         device_id,
         source_dir,
         source,
@@ -600,10 +606,21 @@ fn extract_local_jwt_from_dir(
 /// 优先用信封的 `expiredAt`（客户端自己算好的 epoch 秒，比解 JWT 直接）；
 /// 取不到时回落 JWT 的 `exp`；两者都没有时按「未知 = 可用」处理 ——
 /// 与明文兜底路径的既有口径一致（只拦 `exp > 0 && exp < now`）。
+/// iCube 信封给出的登录候选：uid / 完整请求头值 / refresh token / 昵称。
+///
+/// 用结构体而不是元组：四个字段里有三个是 `String`，元组顺序一旦写错
+/// （`authorization` 与 `refresh_token` 互换）编译照样通过，运行时才会炸。
+struct IcubeLoginCandidate {
+    user_id: String,
+    authorization: String,
+    refresh_token: String,
+    nickname: Option<String>,
+}
+
 fn icube_login_candidate_from_dir(
     data_dir: &Path,
     variant: TraeVariant,
-) -> Result<Option<(String, String, String)>, String> {
+) -> Result<Option<IcubeLoginCandidate>, String> {
     let Ok(info) = icube::cloudide_auth_info_from_dir(data_dir, variant) else {
         return Ok(None);
     };
@@ -626,7 +643,13 @@ fn icube_login_candidate_from_dir(
         .filter(|value| !value.is_empty())
         .or_else(|| jwt::user_id_of(&header_value))
         .ok_or_else(|| "在 iCube 登录态副本中找到凭据，但无法确定账号归属".to_string())?;
-    Ok(Some((uid, header_value, info.refresh_token)))
+    Ok(Some(IcubeLoginCandidate {
+        user_id: uid,
+        authorization: header_value,
+        refresh_token: info.refresh_token,
+        // 昵称只用于展示；解不出来不影响登录态可用性。
+        nickname: info.account.and_then(|account| account.username),
+    }))
 }
 
 /// 找不到凭据时，产出**可操作**的诊断信息（而不是一句笼统的"没找到"）。

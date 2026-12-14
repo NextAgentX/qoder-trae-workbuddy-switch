@@ -47,7 +47,7 @@
 | **C 覆盖不到业务请求（大概率）** | cc-switch 印证：改 base URL 只接管 **LLM 调用**，业务域硬编码（`PLAN §3.19.10 D`） | **D34：C 先行**（高频 LLM、零 CA 成本）；**H0 实测业务域是否也可配** |
 | **A 收益低但成本最高** | 本仓**签到/积分是它自己直接调上游**（`checkin.rs` / `credits.rs`）**不经过客户端** ⇒ 客户端侧业务请求只剩「点开看积分」这类**低频**操作（`DECISIONS D34`） | **A 后评估**（P12c 前重新判值不值得） |
 | **header casing** | 现成框架默认小写化 ⇒ `anthropic-version` 变 `Anthropic-Version` 就 **401**（cc-switch 踩过，`PLAN §3.19.10 D`） | **H4 实测**；必要时 `preserve_header_case` / 自研接收循环 |
-| **改 `PickPolicy` 默认值会静默改 WB 选号** | `PickPolicy` 默认 `expiry_urgency_weight=0.0` / `deterministic=false`（`pool/pick.rs:458,466`）是 **WorkBuddy 选号基线** | 代理链路若需不同值 ⇒ **走 `trae_pick_policy()`（`trae/pool.rs:502`）式显式覆写**，**不许改默认值** |
+| **改 `PickPolicy` 默认值会静默改 WB 选号** | `PickPolicy` 默认 `expiry_urgency_weight=50.0` / `deterministic=false` 是 **WorkBuddy 选号基线**（`50` 为 issue #286 的有意变更，此前 `0`） | 代理链路若需不同值 ⇒ **走 `trae_pick_policy()`（`trae/pool.rs`）式显式覆写**，**不许改默认值** |
 | **★ 引用字段张冠李戴** | 本仓已两次事故（`lastUsedAt` 张冠李戴、camelCase 假断言）；**本期又核出 PLAN 两处模块/函数名不准**（§1.7） | 逐字段核实（§1.7），引用按**实际**符号名 |
 
 ### 1.2 ★ Spike 假设清单（逐条可证伪 · 验证手段 · 作废判据）
@@ -140,7 +140,7 @@
 |:---|:---|:---|
 | §3.19.2 「`trae/icube.rs` 的 `device_proof_signature`」 | 实际函数名 = **`device_proof`**（`crates/buddy-switch-core/src/modules/trae/icube.rs:844`，P-256 ECDSA / P1363） | ⚠️ **函数名不准**；引用写 `device_proof` |
 | §3.19.6 / §3.19.8 「复用 `credits.rs` 的冷却机制」 | **冷却不在 `credits.rs`**（该文件只有 `post_with_account`，`credits.rs:388`）；冷却在 **`crates/buddy-switch-gateway/src/pool/mod.rs`**（`CoolKind::Hard/Soft`、`cooldown_until_tomorrow_4am`、`model_cooldowns`、429 软冷却基准 600s / 封顶 2h） | ⚠️ **模块归属不准**；引用写 `pool/mod.rs` |
-| §3.19.5 `PickPolicy` 默认 `expiry_urgency_weight=0` / `deterministic=false` | ✅ 确认（`pool/pick.rs:43,66`，默认值 `:458,466`） | 一致 |
+| §3.19.5 `PickPolicy` 默认 `expiry_urgency_weight=50` / `deterministic=false` | ✅ 确认（`pool/pick.rs` 的 `PickPolicy`，默认值在 `pool/mod.rs::PoolConfig::default`；`50` 为 issue #286 变更） | 一致 |
 | §3.19.5 `trae_pick_policy()` 式显式覆写 | ✅ 确认（`crates/buddy-switch-gateway/src/trae/pool.rs:502`） | 一致 |
 | §3.19.5 粘性 `StickyTable` | ✅ 确认（`crates/buddy-switch-gateway/src/sticky.rs:31`） | 一致 |
 | §3.19.8 代理用**账号凭据**（非网关 Key） | `ApiKeyRecord`（`types.ts:676`）/ `TraeApiKeyRecord`（`trae-types.ts:828`）是**网关 Key**，**代理不用它们** | 两套东西，别混 |

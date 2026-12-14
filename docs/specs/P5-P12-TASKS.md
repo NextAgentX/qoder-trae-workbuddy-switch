@@ -128,7 +128,7 @@ graph TD
 - 触碰 **117 条命令 + 99 条路由 + 门禁 + 全部既有测试**（最高风险期次）；
 - ⚠️ **`variant` 双义清理**：删旧字段有明确时点（P0 冻结 → P5 清退），漏改会静默；
 - ⚠️ 网关宿主泛化：`trae_gateway_host.rs:3` 注释指出两者**有意不复用** —— axum 对同一路径 `merge` 两个 router 会 **panic** ⇒ 泛化必须处理路径所有权，**不能简单合成一个结构体**；
-- ⚠️ `PickPolicy` 默认值（`expiry_urgency_weight=0` / `deterministic=false`）是 **WorkBuddy 选号基线**，改默认值会**静默改 WB 选号** ⇒ 只允许显式覆写（`trae_pick_policy()` 式）。
+- ⚠️ `PickPolicy` 默认值（`expiry_urgency_weight=50` / `deterministic=false`）是 **WorkBuddy 选号基线**，改默认值会**静默改 WB 选号** ⇒ 只允许有意识的变更（同步 `docs/specs/` + 护栏测试）与显式覆写（`trae_pick_policy()` 式）。`0 → 50` 见 issue #286。
 - **诚实边界**：48 条 Trae 命令**实测只有 10 条可安全参数化**（旧写「约 30」**已证伪**）—— 其余 **38 条不可参数化**：其中约 **18 条概念独有**（profiles / device / jwt / cooldown / group / legacy-merge / variants / capabilities / env / client-models / save-login / oauth-cancel…）**无可 scope 化语义**，另 **20 条「看着能参数化、实际不能」**（网关家族是死参数 / `token_stats` 语义打架 / 若干命令非同构 ⇒ 硬折叠会把平台名藏进参数）⇒ 保留平台命名空间；收益 ≈ **10/48（五分之一）**。**逐条理由见 `P5-ARCH.md` §2.3。**
 
 **回滚**：旧命令名保留为别名转发 ⇒ 命令面可回退；表驱动改动可回退到硬编码。

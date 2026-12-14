@@ -159,6 +159,16 @@ pub struct PoolEntry {
     pub credits: i64,
     /// 其中「快过期」的子集（四因子之一）。
     pub credits_expiring: i64,
+    /// 余额中**最近**的一笔到期时刻（epoch 毫秒；`None` = 未知）。
+    ///
+    /// 来自上游 `credit_result.soonestExpireAt`（只统计**仍有余额**的积分包）。
+    /// 它不进展示层，只喂 [`PoolEntryLike::expiry_urgency`] —— 「同样有余额，
+    /// 先烧快过期的那笔」。与 [`Self::credits_expiring`] 互补：
+    /// 后者回答「**已经**快过期的有多少」，本字段回答「**还有多久**到期」。
+    ///
+    /// 不持久化也能工作，但持久化能让重启后的第一次选号就带着紧迫度，
+    /// 不必等 30 分钟一轮的余额刷新。
+    pub soonest_expire_at_ms: Option<i64>,
     /// 最近一次余额刷新时刻（毫秒；`0` = 从未取过）。
     ///
     /// 由后台余额刷新循环维护（见 [`crate::credits_refresh`]）：`0` 表示从未取过，
@@ -271,6 +281,7 @@ impl PoolEntry {
             present_in_store: true,
             credits: 0,
             credits_expiring: 0,
+            soonest_expire_at_ms: None,
             credits_refreshed_ms: 0,
             success_count: 0,
             err_total: 0,
@@ -994,6 +1005,30 @@ impl crate::pool::entry_like::PoolEntryLike for PoolEntry {
         // WorkBuddy 的「快过期子集」由余额刷新（`credits_refresh`）写入，
         // 是一个**已算好的字段**，与调用时刻无关 —— 因此忽略 `now_ms`。
         self.credits_expiring
+    }
+
+    /// 覆写成**真实值**：WorkBuddy 有上游 `soonestExpireAt`，按「距到期的数量级」给紧迫度。
+    ///
+    /// 在此之前 WB 只靠 [`Self::expiring_credits`]（**已经**快过期的占比）表达紧迫，
+    /// 于是「7 天后到期的 100 分」与「7 小时后到期的 100 分」权重完全相同 ——
+    /// 上游明明给了 `soonestExpireAt`，却没人读（issue #286）。
+    ///
+    /// 与 Trae 共用 [`crate::pool::pick::expiry_urgency_ms`]：1 分钟 → ≈1.0、
+    /// 1 天 → ≈0.56、1 年 → ≈0.0。同一把尺子，避免「快过期」在两个产品线上
+    /// 权重尺度不同。权重由 `PoolConfig::expiry_urgency_weight` 提供。
+    fn expiry_urgency(&self, now_ms: i64) -> f64 {
+        if self.credits <= 0 {
+            return 0.0;
+        }
+        let Some(expire_ms) = self.soonest_expire_at_ms else {
+            return 0.0;
+        };
+        // 已过期不在这里加惩罚：那是刷新口径（`totalRemaining` 已剔除过期包）
+        // 与 `healthy_for_request` 的职责，重复扣分会让该账号被双重压制。
+        if expire_ms <= now_ms {
+            return 0.0;
+        }
+        crate::pool::pick::expiry_urgency_ms(expire_ms, now_ms)
     }
 
     fn success_ema(&self) -> f64 {

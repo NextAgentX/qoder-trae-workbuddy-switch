@@ -496,6 +496,28 @@ impl std::fmt::Debug for DeviceSecret {
     }
 }
 
+/// `icube.cloudide` 键里的账号资料（信封明文 `account` 字段**是对象**）。
+///
+/// ## 为什么单独建模
+///
+/// 历史实现把 `account` 声明成 `Option<String>` 并用只认字符串 / 数字的
+/// [`opt_string`] 取值。真机信封里它是**对象**（含 `username` / `avatar_url` /
+/// `nonPlainTextMobile` 等 16 个字段），于是整个对象在解析这一步就被**静默丢弃** ——
+/// 「导入本机账号」拿不到昵称，只能落一个 `账号{uid后 6 位}` 的机械名
+/// （issue #83 第②项）。
+///
+/// 只取界面真正要用的三项：昵称 / 头像 / 脱敏手机号。其余字段（区域、组织、
+/// 计费标记）与账号展示无关，不在这里建影子模型。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloudideAccountProfile {
+    /// 平台昵称（账号卡要显示的那个）。
+    pub username: Option<String>,
+    /// 头像地址。
+    pub avatar_url: Option<String>,
+    /// 脱敏手机号（形如 `1xx****xx`）。
+    pub mobile: Option<String>,
+}
+
 /// `icube.cloudide` 键解出的用户级凭据。
 ///
 /// 用于导入、诊断和更新已有快照里的凭据字段，不承担登录职责：
@@ -516,8 +538,8 @@ pub struct CloudideAuthInfo {
     pub user_id: Option<String>,
     /// access token 到期时间（epoch 秒）。
     pub expired_at: Option<i64>,
-    /// 账号标识（可选）。
-    pub account: Option<String>,
+    /// 服务端下发的账号资料（昵称 / 头像 / 脱敏手机号；可选）。
+    pub account: Option<CloudideAccountProfile>,
 }
 
 impl std::fmt::Debug for CloudideAuthInfo {
@@ -660,6 +682,33 @@ fn secret_from_plain(
     })
 }
 
+/// 取 `account` 字段（真机是对象，兼容历史字符串形态）。
+///
+/// 对象里的键名是 snake_case（`avatar_url` / `nonPlainTextMobile`），
+/// 但旧版 / 参考实现可能给 camelCase，两种都收 —— 少一个键不该让昵称丢掉。
+fn cloudide_account_from(value: &Value) -> Option<CloudideAccountProfile> {
+    // 兼容：早期 fixture / 第三方导出的信封里 `account` 是纯字符串。
+    if let Some(text) = value.as_str() {
+        let trimmed = text.trim();
+        return (!trimmed.is_empty()).then(|| CloudideAccountProfile {
+            username: Some(trimmed.to_string()),
+            ..Default::default()
+        });
+    }
+    value.as_object()?;
+    let profile = CloudideAccountProfile {
+        username: opt_string(value, "username"),
+        avatar_url: opt_string(value, "avatar_url").or_else(|| opt_string(value, "avatarUrl")),
+        mobile: opt_string(value, "nonPlainTextMobile"),
+    };
+    if profile.username.is_none() && profile.avatar_url.is_none() && profile.mobile.is_none() {
+        // 对象存在但三项都没有 ⇒ 与「没有 account」等价，别给调用方一个空壳。
+        None
+    } else {
+        Some(profile)
+    }
+}
+
 /// 明文 → [`CloudideAuthInfo`]。
 fn cloudide_from_plain(plain: &str, variant: TraeVariant) -> Result<CloudideAuthInfo, IcubeError> {
     let parsed = parse_plain(plain)?;
@@ -673,7 +722,7 @@ fn cloudide_from_plain(plain: &str, variant: TraeVariant) -> Result<CloudideAuth
         user_region: opt_string(&parsed, "userRegion"),
         user_id: opt_string(&parsed, "userId"),
         expired_at: parsed.get("expiredAt").and_then(expired_at_timestamp),
-        account: opt_string(&parsed, "account"),
+        account: parsed.get("account").and_then(cloudide_account_from),
     })
 }
 
@@ -1336,11 +1385,13 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEc5xtFi4XpzYjFuYwN0sBaUzcnrds\n\
     ///
     /// 键名与客户端写入的逐字一致（即 [`cloudide_from_plain`] 的解析目标），
     /// 取值形态按真机实测：`token` 裸 JWT、`refreshToken` 短串、
-    /// `host` 带 scheme 无尾斜杠、`expiredAt` 为 epoch 秒。
+    /// `host` 带 scheme 无尾斜杠、`expiredAt` 为 epoch 秒、**`account` 是对象**
+    /// （历史 fixture 写成字符串，恰好掩盖了「整个对象被丢弃」的缺陷 —— issue #83）。
     pub(crate) fn cloudide_plain(user_id: &str, exp: i64) -> String {
         let token = bare_jwt(user_id, exp);
+        let tail = &user_id[user_id.len().saturating_sub(4)..];
         format!(
-            r#"{{"token":"{token}","refreshToken":"rt-{user_id}","host":"https://api.trae.cn","userRegion":"cn","userId":"{user_id}","expiredAt":{exp},"account":"acc-{user_id}"}}"#
+            r#"{{"token":"{token}","refreshToken":"rt-{user_id}","host":"https://api.trae.cn","userRegion":"cn","userId":"{user_id}","expiredAt":{exp},"account":{{"username":"user-{user_id}","avatar_url":"https://example.invalid/{user_id}.png","nonPlainTextMobile":"1xx****{tail}"}}}}"#
         )
     }
 
@@ -1929,6 +1980,59 @@ mod tests {
         assert!(debug.contains("https://api.trae.cn"));
         assert_eq!(info.user_id.as_deref(), Some("123"));
         assert_eq!(info.expired_at, Some(100));
+    }
+
+    /// 真机信封里 `account` 是**对象**，不是字符串（issue #83 第②项）。
+    ///
+    /// 反例：改回 `opt_string(&parsed, "account")` ⇒ 这里解出 `None`，
+    /// 「导入本机账号」只能落 `账号{uid后 6 位}` 的机械名。
+    #[test]
+    fn cloudide_account_object_yields_username_and_profile() {
+        let info = cloudide_from_plain(
+            r#"{
+                "token":"a.b.c",
+                "refreshToken":"rt",
+                "userId":"9000000000000001",
+                "account":{
+                    "username":"Polaris¥",
+                    "avatar_url":"https://example.invalid/a.png",
+                    "nonPlainTextMobile":"190****3465"
+                }
+            }"#,
+            TraeVariant::Trae,
+        )
+        .unwrap();
+        let account = info.account.expect("account 对象必须被解析出来");
+        assert_eq!(account.username.as_deref(), Some("Polaris¥"));
+        assert_eq!(
+            account.avatar_url.as_deref(),
+            Some("https://example.invalid/a.png")
+        );
+        assert_eq!(account.mobile.as_deref(), Some("190****3465"));
+    }
+
+    /// 兼容旧形态：`account` 为字符串 / 缺失时不得把整条凭据判坏。
+    #[test]
+    fn cloudide_account_tolerates_string_and_missing_forms() {
+        let legacy = cloudide_from_plain(
+            r#"{"token":"a.b.c","refreshToken":"rt","account":"acc-1"}"#,
+            TraeVariant::Trae,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy
+                .account
+                .and_then(|account| account.username)
+                .as_deref(),
+            Some("acc-1")
+        );
+
+        let missing = cloudide_from_plain(
+            r#"{"token":"a.b.c","refreshToken":"rt"}"#,
+            TraeVariant::Trae,
+        )
+        .unwrap();
+        assert!(missing.account.is_none());
     }
 
     #[test]

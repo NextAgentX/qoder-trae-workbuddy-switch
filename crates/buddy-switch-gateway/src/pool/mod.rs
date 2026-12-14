@@ -158,9 +158,11 @@ pub struct PoolConfig {
     pub expiring_weight: f64,
     /// 「到期紧迫度」独立因子的权重。
     ///
-    /// 默认 `0.0` = 不启用 —— WorkBuddy 的紧迫度已由 `expiring_weight` 表达，
-    /// 引入该字段前后它的选号结果逐字一致。需要「按积分到期时间择优」的产品线
-    /// （如 Trae）在自己的策略里覆写，见 [`crate::pool::PickPolicy::expiry_urgency_weight`]。
+    /// 默认 `50.0`（2026-12-14 起；此前是 `0.0`）。`50.0` 是「必须压过积分项」
+    /// 推出来的量级：积分项上限 10.0、快过期占比项上限 8.0，而「1 分钟后到期 vs
+    /// 1 天后到期」的紧迫度差约 0.44 ⇒ 需要 ≳ 40 才能稳定压过。见 issue #286。
+    ///
+    /// 传给别的产品线时按各自语义覆写，见 [`crate::pool::PickPolicy::expiry_urgency_weight`]。
     pub expiry_urgency_weight: f64,
     /// 是否走严格择优（跳过加权抽签）。
     ///
@@ -296,7 +298,7 @@ impl Default for PoolConfig {
             soft_rate_ms: 600 * 1000,
             soft_rate_max_ms: entry::DEFAULT_SOFT_RATE_MAX_MS,
             expiring_weight: 8.0,
-            expiry_urgency_weight: 0.0,
+            expiry_urgency_weight: 50.0,
             deterministic: false,
             min_pick_gap_ms: 100,
             model_cost_ttl_ms: 6 * 60 * 60 * 1000,
@@ -812,6 +814,9 @@ struct PersistedEntry {
     nickname: String,
     credits: i64,
     credits_expiring: i64,
+    /// 最近到期时刻（epoch 毫秒）。`#[serde(default)]` 让旧池文件照常读入
+    /// （缺这个键 ⇒ `None` ⇒ 紧迫度为 0，行为与改造前一致）。
+    soonest_expire_at_ms: Option<i64>,
     credits_refreshed_ms: i64,
     disabled: bool,
     reason: String,
@@ -837,6 +842,7 @@ impl Default for PersistedEntry {
             nickname: String::new(),
             credits: 0,
             credits_expiring: 0,
+            soonest_expire_at_ms: None,
             credits_refreshed_ms: 0,
             disabled: false,
             reason: String::new(),
@@ -1136,12 +1142,36 @@ impl Pool {
     }
 
     /// 写入积分明细（`credits` 与「快过期」子集）。
+    ///
+    /// 不碰 `soonest_expire_at_ms`：只有拿到上游 `soonestExpireAt` 的调用方才该改写它
+    /// （见 [`Self::set_credits_with_expiry`]），旧调用点保持既有行为。
     pub fn set_credits(&mut self, uid: &str, credits: i64, expiring: i64) {
         let Some(entry) = self.entries.get_mut(uid) else {
             return;
         };
         entry.credits = credits.max(0);
         entry.credits_expiring = expiring.clamp(0, entry.credits);
+        self.dirty = true;
+    }
+
+    /// 写入积分明细**与最近到期时刻**（一次余额刷新的完整读数）。
+    ///
+    /// `soonest_expire_at_ms` 是 epoch 毫秒；`None` 表示这次读数没有到期信息
+    /// （上游未给 / 全部积分包已过期之外无可统计项），此时**清掉**旧值 ——
+    /// 让「过期信息消失」与「余额更新」保持同源，不留下上一轮的陈旧时刻。
+    pub fn set_credits_with_expiry(
+        &mut self,
+        uid: &str,
+        credits: i64,
+        expiring: i64,
+        soonest_expire_at_ms: Option<i64>,
+    ) {
+        let Some(entry) = self.entries.get_mut(uid) else {
+            return;
+        };
+        entry.credits = credits.max(0);
+        entry.credits_expiring = expiring.clamp(0, entry.credits);
+        entry.soonest_expire_at_ms = soonest_expire_at_ms.filter(|value| *value > 0);
         self.dirty = true;
     }
 
@@ -2467,6 +2497,7 @@ fn persist_of(entry: &PoolEntry) -> PersistedEntry {
         nickname: entry.nickname.clone(),
         credits: entry.credits,
         credits_expiring: entry.credits_expiring,
+        soonest_expire_at_ms: entry.soonest_expire_at_ms,
         credits_refreshed_ms: entry.credits_refreshed_ms,
         disabled: entry.disabled,
         reason: entry.reason.clone(),
@@ -2501,6 +2532,11 @@ fn restore_entry(entry: &mut PoolEntry, persisted: PersistedEntry, now_ms: i64) 
     }
     entry.credits = persisted.credits.max(0);
     entry.credits_expiring = persisted.credits_expiring.clamp(0, entry.credits);
+    // 已过去的到期时刻没有意义（该笔积分已被刷新口径剔除）⇒ 归零，别让紧迫度
+    // 拿一个陈旧时刻去算（`expiry_urgency_ms` 对过去值返回 0，这里顺手清干净）。
+    entry.soonest_expire_at_ms = persisted
+        .soonest_expire_at_ms
+        .filter(|value| *value > now_ms);
     entry.credits_refreshed_ms = persisted.credits_refreshed_ms;
     entry.disabled = persisted.disabled;
     entry.reason = persisted.reason;
@@ -2593,9 +2629,13 @@ mod tests {
     #[test]
     fn workbuddy_pick_policy_defaults_are_a_frozen_baseline() {
         let config = PoolConfig::default();
+        // ★ 2026-12-14（issue #286）**有意**把该值从 0.0 调到 50.0：
+        //   此前 WB 只靠 `expiring_weight`（已快过期的占比），「7 天后到期」与
+        //   「7 小时后到期」权重完全相同；上游 `soonestExpireAt` 一直是没人读的键。
+        //   50.0 的量级推导见字段文档。任何再改动都必须是有意识的，并同步本断言。
         assert_eq!(
-            config.expiry_urgency_weight, 0.0,
-            "WorkBuddy 基线：独立紧迫度因子默认必须为 0.0；Trae 须用 trae_pick_policy() 覆写，不得改默认值"
+            config.expiry_urgency_weight, 50.0,
+            "WorkBuddy 基线：临期紧迫度权重 = 50.0（压过积分项上限 10.0）"
         );
         assert!(
             !config.deterministic,
@@ -2606,7 +2646,7 @@ mod tests {
         let pool = Pool::new(PoolConfig::default());
         let policy = pool.policy();
         assert_eq!(
-            policy.expiry_urgency_weight, 0.0,
+            policy.expiry_urgency_weight, 50.0,
             "Pool::policy() 未把默认的 expiry_urgency_weight 透传"
         );
         assert!(

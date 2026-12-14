@@ -21,7 +21,7 @@ use crate::rng::Pcg32;
 pub struct PickPolicy {
     /// 快过期积分占比的权重（参考实现 `expiringWeight`）。
     pub expiring_weight: f64,
-    /// 「到期紧迫度」**独立因子**的权重（`0.0` = 不启用，WorkBuddy 默认如此）。
+    /// 「到期紧迫度」**独立因子**的权重（`0.0` = 不启用；WorkBuddy 默认 50.0）。
     ///
     /// ## 为什么要有这个因子（而不是复用 `expiring_weight`）
     ///
@@ -70,6 +70,32 @@ pub struct PickPolicy {
 pub const SHORTLIST_SIZE: usize = 5;
 /// 权重比较的浮点容差（判定「等权重」用）。
 const WEIGHT_EPSILON: f64 = 1e-9;
+
+/// 「距到期的数量级」→ 紧迫度 ∈ `[0,1]`（**跨产品线共用的唯一实现**）。
+///
+/// 线性映射（`1 - remaining/horizon`）无法区分「1 分钟后到期」与「1 天后到期」：
+/// 在一年尺度下两者的相对差不足 0.004，乘以任何合理权重都压不过积分项。
+/// 因此按数量级取对数：`1 分钟 → ≈1.0`、`1 天 → ≈0.56`、`1 年 → ≈0.0`。
+///
+/// `now_ms` 之前（已过期）返回 `0`：过期与否由刷新口径与
+/// `healthy_for_request` 判定，这里不重复扣分。
+///
+/// ★ 两个产品线必须用**同一条**曲线，否则「快过期」在两个池里权重尺度不同，
+/// 同一套权重常数就无法同时服务两边。WorkBuddy 的 `soonestExpireAt` 与 Trae 的
+/// `credits_expire_at` 都收敛到这里。
+pub(crate) fn expiry_urgency_ms(expire_ms: i64, now_ms: i64) -> f64 {
+    /// 对数映射的下界：低于此值一律按「立刻到期」处理。
+    const FLOOR_MS: f64 = 60_000.0;
+    /// 对数映射的上界（一年）。
+    const HORIZON_MS: f64 = 365.0 * 86_400_000.0;
+
+    if expire_ms <= now_ms {
+        return 0.0;
+    }
+    let remaining = ((expire_ms - now_ms) as f64).max(FLOOR_MS);
+    let span = HORIZON_MS.ln() - FLOOR_MS.ln();
+    (1.0 - (remaining.ln() - FLOOR_MS.ln()) / span).clamp(0.0, 1.0)
+}
 /// 加权抽签的定点缩放。
 const DRAW_SCALE: f64 = 1_000_000.0;
 
@@ -867,7 +893,8 @@ mod tests {
     fn policy() -> PickPolicy {
         PickPolicy {
             expiring_weight: 8.0,
-            // WorkBuddy 不启用独立紧迫度因子（它的紧迫度由 `expiring_weight` 表达）。
+            // 单测默认关掉独立紧迫度因子（入口用例各自显式打开），
+            // 生产默认是 50.0 —— 见 `PoolConfig::expiry_urgency_weight`（issue #286）。
             expiry_urgency_weight: 0.0,
             idle_weight_per_hour: 0.5,
             idle_weight_max: 5.0,
@@ -1377,6 +1404,36 @@ mod tests {
             (clamped - 20.5).abs() < 1e-9,
             "占比应钳到 1.0，实际 {clamped}"
         );
+    }
+
+    /// issue #286 的验收：积分更少但**到期更近**的账号必须压过积分更多的账号。
+    ///
+    /// 改造前两个号的权重完全相同（都靠积分项），「先用掉快过期的」这条语义在
+    /// WorkBuddy 上根本不存在 —— 上游 `soonestExpireAt` 一直是没人读的键。
+    #[test]
+    fn sooner_expiry_outranks_more_credits() {
+        let mut soon = base_entry("soon");
+        soon.credits = 100;
+        soon.soonest_expire_at_ms = Some(NOW + 3_600_000); // 1 小时后
+        let mut later = base_entry("later");
+        later.credits = 1000;
+        later.soonest_expire_at_ms = Some(NOW + 180 * 24 * 3_600_000); // 约半年后
+
+        let policy = PickPolicy {
+            expiry_urgency_weight: 50.0,
+            ..policy()
+        };
+        let soon_weight = weight_of(&soon, 1000, NOW, &policy);
+        let later_weight = weight_of(&later, 1000, NOW, &policy);
+        assert!(
+            soon_weight > later_weight,
+            "1 小时后到期的 100 分必须压过半年后到期的 1000 分：{soon_weight} vs {later_weight}"
+        );
+
+        // 无到期信息 = 中性，不得被当成「立刻到期」而优先选中。
+        let mut unknown = base_entry("unknown");
+        unknown.credits = 100;
+        assert_eq!(unknown.expiry_urgency(NOW), 0.0);
     }
 
     #[test]

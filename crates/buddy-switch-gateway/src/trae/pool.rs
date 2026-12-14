@@ -1292,16 +1292,13 @@ impl PoolEntryLike for TraePoolEntry {
     /// 都压不过积分项（上限 10.0），旧语义照样丢失。
     ///
     /// 因此按「距到期的**数量级**」取对数：`1 分钟 → ≈1.0`、`1 天 → ≈0.56`、
-    /// `1 年 → ≈0.0`。配合 `expiry_urgency_weight = 50.0`，「一分钟 vs 一天」的
-    /// 权重差约 20 分，稳稳压过积分差异。
+    /// `1 年 → ≈0.0`（曲线本体在 [`crate::pool::pick::expiry_urgency_ms`]，
+    /// 与 WorkBuddy 共用 —— 两边必须同一把尺子）。配合
+    /// `expiry_urgency_weight = 50.0`，「一分钟 vs 一天」的权重差约 20 分，
+    /// 稳稳压过积分差异。
     ///
     /// 无到期时间返回 `0`（对应旧语义「无到期时间的排在有到期时间的之后」）。
     fn expiry_urgency(&self, now_ms: i64) -> f64 {
-        /// 对数映射的下界：低于此值一律按「立刻到期」处理。
-        const FLOOR_MS: f64 = 60_000.0;
-        /// 对数映射的上界（一年）。
-        const HORIZON_MS: f64 = 365.0 * 86_400_000.0;
-
         let credits = self.credits.unwrap_or(0.0);
         let Some(expire_secs) = self.credits_expire_at else {
             return 0.0;
@@ -1310,14 +1307,7 @@ impl PoolEntryLike for TraePoolEntry {
             return 0.0;
         }
         // 字段单位是 Unix 秒，契约为毫秒 —— 在这里换算，不外泄到算法。
-        let expire_ms = expire_secs.saturating_mul(1000);
-        if expire_ms <= now_ms {
-            // 已过期由 `healthy_for_request` 拒绝，这里给 0 即可。
-            return 0.0;
-        }
-        let t = ((expire_ms - now_ms) as f64).max(FLOOR_MS);
-        let span = HORIZON_MS.ln() - FLOOR_MS.ln();
-        (1.0 - (t.ln() - FLOOR_MS.ln()) / span).clamp(0.0, 1.0)
+        crate::pool::pick::expiry_urgency_ms(expire_secs.saturating_mul(1000), now_ms)
     }
 
     /// Trae 侧没有成功率统计 ⇒ 返回中性 `0.0`（内核据此给中性权重 1.5）。

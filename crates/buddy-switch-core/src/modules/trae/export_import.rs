@@ -180,6 +180,13 @@ fn merge_import_record(
             if replaced.remark.is_none() {
                 replaced.remark = existing.remark.clone();
             }
+            // 展示名同样是「缺乏」语义：最低配的导入文件（只有 `UserID` + `jwt`，
+            // 第三方工具常这么导）没有 `name` 键，`#[serde(default)]` 给的是空串；
+            // `*existing = replaced` 会把昵称清空，卡片标题当场退化成
+            // `UID · <uid>`（issue #83 实测的「导出/导入会清空账号名」）。
+            if replaced.name.trim().is_empty() {
+                replaced.name = existing.name.clone();
+            }
             *existing = replaced;
             return MergeOutcome::Overwritten;
         }
@@ -440,6 +447,35 @@ mod tests {
         let text = r#"[{ "UserID": "u1", "jwt": "newer-jwt", "remark": "导入备注" }]"#;
         merge_import_records(&mut accounts, text, &[0]).unwrap();
         assert_eq!(accounts[0].remark.as_deref(), Some("导入备注"));
+    }
+
+    /// 导入文件不带**展示名**时，本地的昵称不得被抹成空串。
+    ///
+    /// 现场（issue #83）：第三方工具导出的最低配记录只有 `UserID` + `jwt`，
+    /// `name` 走 `#[serde(default)]` 变成 `""`，`*existing = replaced` 会让卡片标题
+    /// 从昵称退化成 `UID · <uid>` —— 用户只是导入一次账号，名字就没了。
+    ///
+    /// 与 `remark` / 时间戳同属「缺乏 ≠ 应当清空」。
+    #[test]
+    fn merge_keeps_local_name_when_import_record_lacks_it() {
+        let mut accounts = vec![raw("u1", "本地名", "old-jwt")];
+
+        // ① 缺 `name` ⇒ 保留本地昵称，其余字段照常覆盖。
+        let text = r#"[{ "UserID": "u1", "jwt": "new-jwt" }]"#;
+        let result = merge_import_records(&mut accounts, text, &[0]).unwrap();
+        assert_eq!(result.overwritten, 1);
+        assert_eq!(accounts[0].name, "本地名", "缺 name 不得清空本地昵称");
+        assert_eq!(accounts[0].jwt, "new-jwt", "凭据仍以导入值为准");
+
+        // ② 空白名同样按「缺乏」处理（不能把 `"   "` 落库成展示名）。
+        let text = r#"[{ "UserID": "u1", "name": "   ", "jwt": "newer-jwt" }]"#;
+        merge_import_records(&mut accounts, text, &[0]).unwrap();
+        assert_eq!(accounts[0].name, "本地名");
+
+        // ③ 导入文件**带** name ⇒ 以导入值为准（换机器搬账号时昵称要跟着走）。
+        let text = r#"[{ "UserID": "u1", "name": "导入名", "jwt": "newest-jwt" }]"#;
+        merge_import_records(&mut accounts, text, &[0]).unwrap();
+        assert_eq!(accounts[0].name, "导入名");
     }
 
     /// 导入文件不带时间戳时，本地的**已知值**不得被抹成 `null`。

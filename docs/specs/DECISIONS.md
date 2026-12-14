@@ -1024,6 +1024,32 @@ SIGKILL），而**本机复现不了**（Node 22 与 24 都是 2 秒通过，单
 
 ---
 
+### D60 WorkBuddy 选号启用「到期紧迫度」因子（`expiry_urgency_weight` 0 → 50） —— ✅ **已落地（2026-12-14，issue #286）**
+
+**背景**：选号内核早有 `expiry_urgency`（`[0,1]`）+ `expiry_urgency_weight`，但 WorkBuddy 侧
+权重恒为 `0`，注释写「WB 的紧迫度已由 `expiring_weight` 表达」。实际不行：
+`expiring_weight` 的输入是 `credits_expiring / credits`（**已经**被上游标为 `expiringSoon` 的占比），
+而 WB 的临期窗口是 7 天 —— 于是「7 天后到期」与「7 小时后到期」两个账号**权重完全相同**。
+上游 `credit_result.soonestExpireAt` 一直在返回，却没有任何代码读它。
+
+**结论**：
+
+- 把 `soonestExpireAt` 透传进池条目（`PoolEntry::soonest_expire_at_ms`，epoch 毫秒，随池文件持久化；
+  读数为空时**清掉**旧值，避免陈旧时刻继续影响选号）；
+- `PoolEntryLike::expiry_urgency` 用与 Trae **同一条**对数曲线（`pool::pick::expiry_urgency_ms`：
+  1 分钟 ≈1.0、1 天 ≈0.56、1 年 ≈0.0），已过期的时刻返回 `0`（不在选号侧重复惩罚）；
+- WB 默认 `expiry_urgency_weight = 50.0`。量级推导：积分项上限 10、快过期占比项上限 8，
+  「1 分钟 vs 1 天」紧迫度差 ≈0.44 ⇒ 权重需 ≳40 才能稳定压过积分差异。
+
+**代价与护栏**：
+
+- 这**违反**了 P5 时代的「`PickPolicy` 默认值冻结」约定 —— 因此按「有意识的基线变更」处理：
+  同步 `docs/specs/P5-ARCH.md` / `P12-ARCH.md` / `P5-P12-TASKS.md` / `GATEWAY-CLIENT-INTEGRATION.md`，
+  并把 `workbuddy_pick_policy_defaults_are_a_frozen_baseline` 的断言改成 `50.0`（再改必须解释）。
+- 只影响**同样有余额**的账号之间的排序；无到期信息 ⇒ 紧迫度 `0`，行为与改造前一致。
+
+---
+
 一句话总结这 28 条的内在一致性：
 
 > **数据域与视图分开（D1）、先做同构度高的（D2）、平台差异显式声明而不是靠判断（D12）、

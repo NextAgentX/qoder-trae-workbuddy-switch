@@ -721,6 +721,12 @@ pub fn import_local_for(variant: TraeVariant) -> Result<RawAccount, String> {
     let jwt_value = login.authorization;
     let device_id = login.device_id;
     let refresh_token = login.refresh_token;
+    // 服务端下发的昵称（信封 `account.username`）。取不到才是 `None` —— 那说明
+    // 这份登录态里本来就没有资料，只能沿用旧的机械兜底名。
+    let nickname = login
+        .nickname
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
 
     let imported_device_id = device_id
         .as_deref()
@@ -753,8 +759,14 @@ pub fn import_local_for(variant: TraeVariant) -> Result<RawAccount, String> {
                 existing.clone()
             }
             None => {
+                // 展示名优先用信封里的服务端昵称；没有才回落 `账号{uid后 6 位}`。
+                // **只在新建时用**：已存在账号的 `name` 可能是 OAuth 昵称或用户认得的
+                // 旧名，导入不该把它冲掉（与 `login_with_exchanged_tokens_for` 的
+                // 「传了昵称才覆盖」同一约定）。
                 let record = RawAccount {
-                    name: format!("账号{}", &uid[uid.len().saturating_sub(6)..]),
+                    name: nickname
+                        .clone()
+                        .unwrap_or_else(|| format!("账号{}", &uid[uid.len().saturating_sub(6)..])),
                     user_id: Some(uid.clone()),
                     jwt: jwt_value.clone(),
                     refresh_token: refresh_token.clone(),
@@ -4304,6 +4316,28 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
             stored.device_bindings.get(&uid).map(String::as_str),
             Some(bound),
             "绑定必须是**来源目录**那台设备（而不是活跃目录的设备）"
+        );
+    }
+
+    /// issue #83 ②：信封里的 `account.username` 必须成为新建账号的展示名。
+    ///
+    /// 反例：把 `CloudideAuthInfo.account` 当成字符串解析 ⇒ 解出 `None`，
+    /// 这里会得到 `账号{uid后 6 位}`，而夹具给的是 `user-{uid}`。
+    #[test]
+    fn import_local_for_uses_envelope_nickname_for_new_account() {
+        let env = crate::modules::trae::test_support::TempEnv::empty();
+        let fixtures = crate::modules::trae::icube::test_support::write_cloudide_only_user_data(
+            &env.appdata(),
+            chrono::Utc::now().timestamp() + 3600,
+        );
+        assert!(!fixtures.is_empty(), "前置：夹具必须铺出候选目录");
+
+        let record = import_local_for(TraeVariant::TraeWork).expect("导入必须成功");
+        let uid = resolve_user_id(&record);
+        assert_eq!(
+            record.name,
+            format!("user-{uid}"),
+            "展示名必须取信封里的 account.username"
         );
     }
 

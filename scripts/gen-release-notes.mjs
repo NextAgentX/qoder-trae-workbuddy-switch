@@ -320,6 +320,42 @@ function fallbackBody({ tag, prev, repo, reason }) {
 }
 
 /**
+ * 版本号 → 构建时间分量（`{ year, month, day, hour, minute }`）；不是版本形则 `null`。
+ *
+ * 形态是 `<YYYY>.<M>.<D><HH><MM>`（由 `scripts/stamp-version.mjs` 生成）：
+ * **「日」不补零**（补零会让 patch 段以 `0` 开头，semver 直接拒收），
+ * 「时 / 分」补零。于是 patch 段长度是 **5 或 6 位**，取决于当天是几号：
+ *
+ * ```text
+ * 2026.12.11643    day=1  → patch="1"+"1643"
+ * 2026.12.101643   day=10 → patch="10"+"1643"
+ * ```
+ *
+ * ⚠️ 不能只认 6 位（历史实现正是 `\d{2}\d{4}`）：每月 1–9 日构建的版本会被
+ * 静默拒收 —— `docs/releases/` 里有 18 篇这样的说明因此进不了应用内「更早的版本」，
+ * 发布时间也一并变成空（issue #284 第八节）。这类失败没有日志，只能靠这里收口。
+ *
+ * 若将来换成定长排布（issue #284 的方案 K / L），**只改这一个函数**即可。
+ */
+function parseVersionStamp(version) {
+  const match = String(version ?? "")
+    .trim()
+    .replace(/^v/, "")
+    .match(/^(\d{4})\.(\d{1,2})\.(\d{5,6})$/);
+  if (!match) return null;
+  const [, year, monthText, patch] = match;
+  /* patch 的长度唯一决定「日」的位数：5 位 ⇒ 1 位日，6 位 ⇒ 2 位日。 */
+  const dayDigits = patch.length - 4;
+  const month = Number.parseInt(monthText, 10);
+  const day = Number.parseInt(patch.slice(0, dayDigits), 10);
+  const hour = Number.parseInt(patch.slice(dayDigits, dayDigits + 2), 10);
+  const minute = Number.parseInt(patch.slice(dayDigits + 2), 10);
+  const inRange =
+    month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59;
+  return inRange ? { year, month, day, hour, minute } : null;
+}
+
+/**
  * 本次发布的 tag。
  *
  * 优先级：`--tag` > 形如 `v2026.10.171833` 的 `GITHUB_REF_NAME` > **`src-tauri/Cargo.toml`
@@ -332,7 +368,7 @@ function fallbackBody({ tag, prev, repo, reason }) {
 function resolveTag(opts) {
   if (opts.tag) return opts.tag;
   const fromEnv = process.env.GITHUB_REF_NAME || "";
-  if (/^v?\d{4}\.\d{1,2}\.\d{2}\d{4}$/.test(fromEnv.trim())) return fromEnv.trim();
+  if (parseVersionStamp(fromEnv)) return fromEnv.trim();
   const cargo = resolve(REPO_ROOT, "src-tauri/Cargo.toml");
   if (existsSync(cargo)) {
     const match = readFileSync(cargo, "utf8").match(/^version\s*=\s*"([^"]+)"/m);
@@ -402,14 +438,10 @@ function stripEmoji(text) {
  * —— 宁可不显示，也不编一个时间。
  */
 function publishedAtFromVersion(version) {
-  const m = String(version ?? "")
-    .trim()
-    .replace(/^v/, "")
-    .match(/^(\d{4})\.(\d{1,2})\.(\d{2})(\d{2})(\d{2})$/);
-  if (!m) return undefined;
-  const [, y, mo, d, hh, mm] = m;
+  const stamp = parseVersionStamp(version);
+  if (!stamp) return undefined;
   const pad = (v) => String(v).padStart(2, "0");
-  return `${y}-${pad(mo)}-${pad(d)}T${hh}:${mm}:00+08:00`;
+  return `${stamp.year}-${pad(stamp.month)}-${pad(stamp.day)}T${pad(stamp.hour)}:${pad(stamp.minute)}:00+08:00`;
 }
 
 /**
@@ -552,7 +584,7 @@ function historyFromDocs(currentTag) {
     if (!match) continue;
     const version = match[1];
     if (!version || version === current) continue;
-    if (!/^\d{4}\.\d{1,2}\.\d{2}\d{4}$/.test(version)) continue;
+    if (!parseVersionStamp(version)) continue;
     if (match[2] === "json") continue;
     if (compareVersionStrings(version, current) >= 0) continue;
     const parsed = parseHumanNotes(readFileSync(resolve(dir, file), "utf8"));

@@ -494,7 +494,7 @@ graph TD
 | R1 | **触碰 117 命令 + 99 路由 + 门禁 + 全部既有测试** | 任何一处漂移都是「构建全绿但某端静默失效」 | 门禁四条每任务后全绿；参数化**先门禁后命令面**；小步提交 |
 | R2 | **`variant` 双义清理漏改** | 静默读到 `undefined`（前端不报错） | 删除时点严格（前端新字段完全替代后才删）；加护栏测试 |
 | R3 | **网关宿主泛化撞 axum 同路径 merge panic** | 运行期直接崩 | 各平台各持 router + 不同挂载前缀 / 显式路径所有权；**不合并结构体** |
-| R4 | **`PickPolicy` 默认值被改** | **静默改 WorkBuddy 选号**（`expiry_urgency_weight=0` / `deterministic=false` 是 WB 基线） | 只允许显式覆写（`trae_pick_policy()` 式）；加护栏断言默认值不变 |
+| R4 | **`PickPolicy` 默认值被改** | **静默改 WorkBuddy 选号**（`expiry_urgency_weight=50` / `deterministic=false` 是 WB 基线） | 只允许**有意识的**基线变更（改默认值必须同步 `docs/specs/` + 护栏断言 + issue 记录）；其它产品线一律显式覆写（`trae_pick_policy()` 式）。★ 2026-12-14 因 issue #286 把默认值从 `0` 调到 `50`：WB 此前只有「已快过期占比」因子，`soonestExpireAt` 无人读取 |
 | R5 | **假收敛**：把概念独有 / 死参数命令硬套 scope | 把平台名藏进参数、或传了 scope 不改变行为，语义错 | 保留 `trae_*` 命名空间；**收益口径 = 实测 10/48**（不得再写「约 30 / 约三分之一 / 减半」） |
 | R6 | **别名转发破坏安全边界** | 旧命令「按本机活跃客户端推断」scope ⇒ 写错库 | 别名**硬编码自己的 scope**；**禁止** `detected_variant()` / `detect_data_dir()` 进写路径 |
 | R7 | **单 `Value` 参数命令形状错** | 桌面端报 `missing required key`（webui 正常） | 脚本第 7 条硬校验；前端 `{ <参数名>: {…} }` |
@@ -519,7 +519,7 @@ graph TD
 7. **参数化规模**：★ 实测 **10/48**（旧写「约 30」**已证伪**）；**不可参数化的 38 条**（18 条概念独有 + 20 条死参数 / 非同构，§2.3）**保留命名空间 / 不参数化**；旧命令保留别名 ⇒ 命令面可回退。**不得**出现「约 30 / 约三分之一 / 减半」表述。
 8. **`variant` 双义清理**：新代码**无**旧 `variant` 双义字段（`TraeVariantId` 已拆为 `TraeRegionId` + `TraeProgramId`）。
 9. **网关泛化后**：WB 网关（57891）与 Trae 网关（7864）**仍各自端口**；启动**不 panic**；两网关管理面各自独立。
-10. **`PickPolicy` 默认值不变**（`expiry_urgency_weight=0` / `deterministic=false`），Trae 仍走 `trae_pick_policy()` 覆写。
+10. **`PickPolicy` 默认值符合现行基线**（`expiry_urgency_weight=50` / `deterministic=false`；`0 → 50` 是 issue #286 的有意变更），Trae 仍走 `trae_pick_policy()` 覆写。
 11. **删除后账号出现在回收站且可恢复**：删除 N 条 ⇒ `account_trash_list(scope)` 返回 N 条；`account_restore` 后回到 live 且**凭据无损**；删除前后「live 数量 + trash 数量」**守恒**（不丢、不重）。
 12. **按 uid 批删不再静默空转**：用 `uid` 选批删 ⇒ 实际移入 trash 的条数 **== 选中条数**（**≠ 0**）；软删除 / 恢复 / 永久删除**共用同一 `id|uid` 谓词**（可 grep 断言 `delete_account_from_path` 已改用 `resolve_account_key`）。
 13. **永久删除需二次确认**：`account_purge` / `account_trash_clear` 走 danger 二次确认 Dialog；未确认**不执行**；purge 后**关联凭据 / 快照一并删除**（trash 记录与凭据文件都不在）。
@@ -552,7 +552,7 @@ graph TD
 - **不保留死代码**；**最小可提交单元要查跨文件依赖**。
 - **★ 沙箱内 `cargo test --workspace` 必失败**（build script 探测被挡，**非项目缺陷**）⇒ 全量测试用 `-p` **排除 `src-tauri`**。
 - **构建/测试一律用 Bash**；`cargo` 串行 `-j 1` + `CARGO_INCREMENTAL=0`。
-- **选号内核两线共用**（`pool/entry_like.rs::PoolEntryLike`）：`PickPolicy.expiry_urgency_weight`（默认 `0`）/ `deterministic`（默认 `false`）是 **WorkBuddy 行为基线**，改默认值会**静默**改它的选号；Trae 靠 `trae_pick_policy()` 覆写。
+- **选号内核两线共用**（`pool/entry_like.rs::PoolEntryLike`）：`PickPolicy.expiry_urgency_weight`（默认 `50`，issue #286 起；此前 `0`）/ `deterministic`（默认 `false`）是 **WorkBuddy 行为基线**，改默认值会**静默**改它的选号 ⇒ 必须是有意识的变更（同步文档 + 护栏测试）；Trae 靠 `trae_pick_policy()` 覆写。
 - **路径派生唯一规则**：字符串 → 枚举 → 查表，中间**不用原始字符串**。
 - **破坏性操作 = 软删除 + 回收站**：删除移入 `accounts.trash.<region>.json`（可恢复）；**永久删除（purge）是唯一不可逆步 ⇒ 二次确认**；软删除 / 恢复 / 永久删除**共用 `id|uid` 谓词**（否则按 uid 批删静默空转）；trash 路径经 enum→table 派生；留存 = 30 天 + 上限 200 条（启动维护 `sweep_trash_for`）；**软删除只搬账号记录、仅 purge 删凭据**（§2.7）。
 - **词汇**：`variant` 双义拆成 `region` / `program`；表里没有的词，代码里不许出现（VOCABULARY §7）。

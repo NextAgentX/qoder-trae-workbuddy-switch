@@ -652,7 +652,7 @@ Trae IDE 与 SOLO 桌面端**支持自定义模型**（国内版 v3.3.51 起灰�
    - ★ **中性降级**：拿不到的数据要表现得像「没有证据」，不是「证据指向坏结果」。无记录 ⇒ `success_ema` / `error_ema` 返回 `0.0`（返回 `1.0` 会让账号**永久选不上**）；无成本观测 ⇒ `CostTier::Unknown`；无在途 ⇒ `0`。
    - ★ **时间单位**：本 trait 全部时间入参是**毫秒**。内部用秒的实现**必须自己换算** —— 混用不报错，只会让冷却与紧迫度**静默错位**。
    - ★ `expiring_credits`（分批到期的绝对值）与 `expiry_urgency`（`[0,1]` 紧迫度）**别互相模拟**：把剩余时间塞进前者会被 `credits` 归一化抹平，语义静默丢失。
-4. **定义 `PickPolicy`**：**默认值就是 WorkBuddy 的行为基线**（`expiry_urgency_weight = 0`、`deterministic = false`）。新上游要靠**覆写自己的 policy**（照 `trae_pick_policy()`）来改选号偏好，**绝不改默认值** —— 改默认值会**静默改变 WorkBuddy 的选号行为**。
+4. **定义 `PickPolicy`**：**默认值就是 WorkBuddy 的行为基线**（`expiry_urgency_weight = 50`、`deterministic = false`；`0 → 50` 是 issue #286 的有意变更）。新上游要靠**覆写自己的 policy**（照 `trae_pick_policy()`）来改选号偏好，**绝不改默认值** —— 改默认值会**静默改变 WorkBuddy 的选号行为**。
 5. **实现上游 wire**：新上游的端点、认证、流式格式、错误码分类（`UpstreamErrorKind`）。若与现有协议不同，先在 `core/modules/upstream.rs` 里加分支，**别在 gateway 里另写一套轮换逻辑**。
 6. **协议转换**：如果上游不是 OpenAI chat 形状，在 `gateway/protocol/` 加转换模块；入站协议尽量复用现有的 `openai` / `anthropic` / `responses`。
 7. **新 `GatewayProduct` impl + 独立端口**：照 `WbGateway` / `TraeGateway` 写 `OWNED_PATHS` / `shared_state` / `is_enabled` / `router` / `spawn_listener`。
