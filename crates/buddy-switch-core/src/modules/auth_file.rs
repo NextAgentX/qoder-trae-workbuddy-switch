@@ -9,7 +9,7 @@
 //! region 不符，必须拒绝使用并返回结构化 [`RegionMismatch`]，且不发起任何上游请求。
 
 use serde_json::{json, Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::modules::account::{get_str, is_envelope, secret_value};
 use crate::modules::config::{atomic_write, backup_dir, now_ms, utc_iso};
@@ -17,12 +17,13 @@ use crate::modules::region::{region_of, region_spec, Region};
 
 pub use crate::modules::region::RegionMismatch;
 
-/// CN 认证文件路径（与改造前完全一致；等价于候选列表第 0 项）。
+/// CN 认证文件路径（等价于候选列表第 0 项）。
 pub fn auth_file_path() -> PathBuf {
     auth_file_path_for(Region::Cn)
 }
 
-/// region 认证文件主路径（候选列表第 0 项）。
+/// region 认证文件主路径：历来是候选列表第 0 项，而第 0 项自 5.13.0 起由
+/// [`resolve_auth_file_path_for`] 判定（新路径或旧路径，见其判定顺序）。
 pub fn auth_file_path_for(region: Region) -> PathBuf {
     auth_candidates_for(region)
         .into_iter()
@@ -32,12 +33,65 @@ pub fn auth_file_path_for(region: Region) -> PathBuf {
         })
 }
 
-/// region 认证文件探测候选（严格超集；第 0 项保证与既有主路径一致）。
+/// region 认证文件探测候选（第 0 项 = [`resolve_auth_file_path_for`] 的判定结果）。
 ///
-/// CN 保留既有主路径为第 0 项（macOS `Library/Application Support/…`、
-/// Windows `AppData/Local/…`、Linux `.local/share/…`），其余仅为「主路径不存在
-/// 时的回退」，不改变既有命中结果。
+/// 判定结果落在**新路径**时，列表只有它一项 —— 客户端 5.13.0+ 已把旧目录改成
+/// 「仅作迁移源」，再回退旧文件等于把客户端早已废弃的凭据读回来（典型的
+/// 「已登出账号复活」）。落在旧路径时保留原有的跨平台回退项，行为与改造前一致。
 pub fn auth_candidates_for(region: Region) -> Vec<PathBuf> {
+    let resolved = resolve_auth_file_path_for(region);
+    let mut out = vec![resolved.clone()];
+    if resolved != relocated_auth_file_path_for(region) {
+        for path in legacy_auth_candidates_for(region) {
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// 客户端从该版本起把认证根目录迁到 `<配置根>/auth`。
+///
+/// 5.12.3 及以下的 `getAuthSavePath()` 拼的是
+/// `join(sharedDataPath, "auth", "<id>.info")`，而 `sharedDataPath` 在
+/// `CodeBuddyExtension` 下；5.13.0 起改为
+/// `join(WORKBUDDY_CONFIG_DIR || ~/.workbuddy, "auth", "<id>.info")`，旧目录在
+/// 客户端代码里被更名为 legacy，只作**一次性**迁移源（完成后写 `.migrated`）。
+pub const AUTH_RELOCATED_SINCE: (u32, u32, u32) = (5, 13, 0);
+
+/// 客户端配置根：`WORKBUDDY_CONFIG_DIR`（非空即用）优先，否则 `~/.workbuddy`（CN）
+/// / `~/.workbuddy-ai`（Global）。对齐客户端 `getWorkbuddyRuntimeConfigDir()`。
+pub fn config_root_for(region: Region) -> PathBuf {
+    if let Ok(dir) = std::env::var("WORKBUDDY_CONFIG_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let name = match region {
+        Region::Cn => ".workbuddy",
+        Region::Global => ".workbuddy-ai",
+    };
+    crate::modules::config::home_dir().join(name)
+}
+
+/// 5.13.0 起的认证文件路径：`<配置根>/auth/<filename>`。
+pub fn relocated_auth_file_path_for(region: Region) -> PathBuf {
+    config_root_for(region)
+        .join("auth")
+        .join(region_spec(region).auth_filename)
+}
+
+/// 客户端迁移完成标记 `<认证文件>.migrated`（对齐 `getAuthMigrationMarkerPath()`）。
+fn migration_marker_path(auth_path: &Path) -> PathBuf {
+    let mut os = auth_path.as_os_str().to_os_string();
+    os.push(".migrated");
+    PathBuf::from(os)
+}
+
+/// 旧路径（5.12.3 及以下）的完整候选序列，顺序与改造前逐项一致。
+pub fn legacy_auth_candidates_for(region: Region) -> Vec<PathBuf> {
     let home = crate::modules::config::home_dir();
     let filename = region_spec(region).auth_filename;
 
@@ -68,6 +122,92 @@ pub fn auth_candidates_for(region: Region) -> Vec<PathBuf> {
                 ".config/CodeBuddyExtension/Data/Public/auth/{filename}"
             )),
         ]
+    }
+}
+
+/// 版本号是否 ≥ `want`（只比前三段；解析失败按「不满足」处理）。
+fn version_at_least(version: &str, want: (u32, u32, u32)) -> bool {
+    let mut parts = version.trim().split('.');
+    let (Some(major), Some(minor), Some(patch)) = (
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+    ) else {
+        return false;
+    };
+    (major, minor, patch) >= want
+}
+
+/// 已安装客户端是否 ≥ [`AUTH_RELOCATED_SINCE`]；版本不可知返回 `None`。
+///
+/// 版本来源按可靠性依次尝试（都只在「新旧路径都没有」时才会被问到）：
+/// 1. `<配置根>/last-launch.json` 的 `version`（客户端每次启动写入）
+/// 2. `<配置根>/startup-seed-version.json` 的 `appVersion`
+/// 3. [`crate::modules::identity::installed_app_version`]（当前仅 macOS 有实现）
+fn client_supports_relocated_auth(region: Region) -> Option<bool> {
+    let root = config_root_for(region);
+    for file in ["last-launch.json", "startup-seed-version.json"] {
+        let Ok(text) = std::fs::read_to_string(root.join(file)) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let version = value
+            .get("version")
+            .or_else(|| value.get("appVersion"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        if let Some(version) = version {
+            return Some(version_at_least(version, AUTH_RELOCATED_SINCE));
+        }
+    }
+    crate::modules::identity::installed_app_version(region)
+        .map(|(version, _bundle)| version_at_least(&version, AUTH_RELOCATED_SINCE))
+}
+
+/// 判定当前应使用的认证文件路径（**唯一判定点**，写入/读取/回捕/导入都取它）。
+///
+/// 判定顺序（①②③ 是文件系统探测，④ 才是版本兜底）：
+///
+/// 1. 新路径 `.info` 存在 ⇒ 新路径。这是 5.13.0+ 的正常态；新旧并存时也走这里，
+///    因为客户端已迁走，旧文件只是残留。对齐客户端 `hasAuthFileState()`，
+///    `<file>.logged-out`（用户在新路径上登出过）同样算「新路径已就位」。
+/// 2. 新路径 `.migrated` 存在 ⇒ 新路径。客户端 `resolveSettledState()` 见到标记即
+///    返回 `already-migrated`，**旧路径此后永不再被读取**。
+/// 3. 旧**主**路径 `.info` 存在 ⇒ 旧路径（≤ 5.12.3 的正常态，行为不变）。
+///    这里只认主路径：Roaming / `.config` 等回退项只用于**读取**兼容，5.12.3 客户端
+///    并不从它们读取，写到那里等于「切换显示成功但不生效」。
+/// 4. 两边都没有 ⇒ 按版本号决定默认落点；版本不可知时回退旧路径。
+///
+/// ## 已知边界：降级
+///
+/// 用户从 5.13.x 降回 5.12.3 时，新路径 `.info` 仍在 ⇒ ① 命中、写入落新路径，而
+/// 旧客户端只读旧路径。这是「迁移不可逆」的客户端行为，本项目不主动回写旧路径
+/// （回写会让两条路径的凭据分叉）；遇到降级场景需用户先重新登录一次，让 5.12.3
+/// 在旧主路径上重建认证文件。
+pub fn resolve_auth_file_path_for(region: Region) -> PathBuf {
+    let relocated = relocated_auth_file_path_for(region);
+    let legacy = legacy_auth_candidates_for(region);
+    let legacy_primary = legacy.first().cloned().unwrap_or_else(|| relocated.clone());
+
+    // ① 新路径文件已在（含新旧并存、含客户端登出标记）→ 新路径
+    if relocated.exists() || logout_marker_path(&relocated).exists() {
+        return relocated;
+    }
+    // ② 迁移标记在 → 新路径（旧路径已被客户端废弃）
+    if migration_marker_path(&relocated).exists() {
+        return relocated;
+    }
+    // ③ 旧主路径文件在 → 旧路径
+    if legacy_primary.exists() {
+        return legacy_primary;
+    }
+    // ④ 两边都没有 → 版本兜底
+    match client_supports_relocated_auth(region) {
+        Some(true) => relocated,
+        _ => legacy_primary,
     }
 }
 
@@ -607,18 +747,256 @@ mod tests {
         );
     }
 
+    /// 认证路径用例的隔离环境：home 与 `WORKBUDDY_CONFIG_DIR` 都指向临时目录。
+    ///
+    /// ## 为什么必须隔离
+    ///
+    /// `resolve_auth_file_path_for` 的 ①②③ 都是**真实文件系统探测**。开发机上
+    /// `~/.workbuddy/auth` 往往已经存在（5.13.1 迁完就有 `.migrated`），不隔离的话
+    /// 「只有旧文件 ⇒ 旧路径」这类断言会与 CI 得出相反结论。`_home` 持有的
+    /// `HomeOverrideGuard` 同时提供 `env_lock`，保证改环境变量期间没有别的用例并发。
+    ///
+    /// ## 为什么默认钉 5.12.3
+    ///
+    /// ④ 的最后一级兜底是 [`crate::modules::identity::installed_app_version`]，在
+    /// macOS 上读的是 `/Applications` 里真实安装的客户端。开发机装着 5.13 时，
+    /// 「两边都没有 ⇒ 旧路径」会被它翻成新路径。默认写入 5.12.3 的 `last-launch.json`
+    /// 让这类用例不依赖宿主机装了什么；需要 5.13 或 startup-seed 的用例自行覆盖。
+    struct AuthPathFixture {
+        _home: crate::modules::config::HomeOverrideGuard,
+        home: PathBuf,
+        config_dir: PathBuf,
+        previous_config_dir: Option<std::ffi::OsString>,
+    }
+
+    impl AuthPathFixture {
+        fn new(tag: &str) -> Self {
+            let home = std::env::temp_dir().join(format!(
+                "buddy-switch-auth-{tag}-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&home).expect("create isolated home");
+            let guard = crate::modules::config::HomeOverrideGuard::set(&home);
+            let previous_config_dir = std::env::var_os("WORKBUDDY_CONFIG_DIR");
+            let config_dir = home.join("wb-config");
+            std::env::set_var("WORKBUDDY_CONFIG_DIR", &config_dir);
+            let fx = Self {
+                _home: guard,
+                home,
+                config_dir,
+                previous_config_dir,
+            };
+            fx.write_version_file(
+                "last-launch.json",
+                r#"{"version":"5.12.3","build":"fixture"}"#,
+            );
+            fx
+        }
+
+        /// 5.13.0 起客户端读写的路径（由本 fixture 的配置根推导）。
+        fn relocated(&self, region: Region) -> PathBuf {
+            self.config_dir
+                .join("auth")
+                .join(region_spec(region).auth_filename)
+        }
+
+        /// 5.12.3 及以下的旧路径（候选第 0 项）。
+        fn legacy(&self, region: Region) -> PathBuf {
+            legacy_auth_candidates_for(region)
+                .into_iter()
+                .next()
+                .expect("legacy candidates must not be empty")
+        }
+
+        fn write(&self, path: &Path, body: &str) {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create parent dir");
+            }
+            std::fs::write(path, body).expect("write fixture file");
+        }
+
+        fn write_version_file(&self, file: &str, body: &str) {
+            self.write(&self.config_dir.join(file), body);
+        }
+
+        fn remove_version_file(&self, file: &str) {
+            match std::fs::remove_file(self.config_dir.join(file)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("remove {file}: {error}"),
+            }
+        }
+    }
+
+    impl Drop for AuthPathFixture {
+        fn drop(&mut self) {
+            match self.previous_config_dir.take() {
+                Some(value) => std::env::set_var("WORKBUDDY_CONFIG_DIR", value),
+                None => std::env::remove_var("WORKBUDDY_CONFIG_DIR"),
+            }
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    /// 旧路径的形态必须与改造前一致（macOS / Windows / Linux 三套）。
     #[test]
-    fn auth_file_path_is_expected_location() {
-        let p = auth_file_path();
+    fn legacy_auth_path_is_expected_location() {
+        let fx = AuthPathFixture::new("legacy");
+        let p = fx.legacy(Region::Cn);
         let s = p.to_string_lossy();
         assert!(
             s.contains("CodeBuddyExtension"),
-            "路径应包含 CodeBuddyExtension: {s}"
+            "旧路径应包含 CodeBuddyExtension: {s}"
         );
         assert!(
             s.ends_with("workbuddy-desktop.info"),
             "文件名应为 workbuddy-desktop.info: {s}"
         );
+        // 没有 5.13 目录、没有 `.migrated`、没有版本文件 ⇒ 仍然写旧路径（行为不变）。
+        assert_eq!(auth_file_path_for(Region::Cn), p);
+    }
+
+    /// 5.13.0+ 的正常态：新路径 `.info` 存在 ⇒ 新路径；新旧并存时也走新。
+    #[test]
+    fn resolve_prefers_relocated_when_both_exist() {
+        let fx = AuthPathFixture::new("both");
+        let legacy = fx.legacy(Region::Cn);
+        let relocated = fx.relocated(Region::Cn);
+        fx.write(&legacy, r#"{"auth":{"accessToken":"old"}}"#);
+        fx.write(&relocated, r#"{"auth":{"accessToken":"new"}}"#);
+
+        assert_eq!(
+            resolve_auth_file_path_for(Region::Cn),
+            relocated,
+            "新旧并存必须用新路径（旧文件只是迁移残留）"
+        );
+        assert_eq!(
+            auth_candidates_for(Region::Cn),
+            vec![relocated.clone()],
+            "新路径权威时不得回退旧文件"
+        );
+        assert_eq!(
+            auth_file_path_for(Region::Cn),
+            relocated,
+            "写入侧必须落到新路径"
+        );
+    }
+
+    /// `.migrated` 存在 ⇒ 旧路径永久废弃，即使旧文件还在。
+    #[test]
+    fn resolve_honours_migration_marker_over_legacy_file() {
+        let fx = AuthPathFixture::new("marker");
+        let legacy = fx.legacy(Region::Cn);
+        let relocated = fx.relocated(Region::Cn);
+        fx.write(&legacy, r#"{"auth":{"accessToken":"old"}}"#);
+        fx.write(
+            &migration_marker_path(&relocated),
+            r#"{"version":1,"result":"copied"}"#,
+        );
+
+        assert_eq!(resolve_auth_file_path_for(Region::Cn), relocated);
+        // ★ 这条钉住「已登出账号复活」：客户端见到 `.migrated` 就不再读旧文件，
+        // 我们再回退旧文件等于把废弃凭据读回来。
+        assert_eq!(auth_candidates_for(Region::Cn), vec![relocated]);
+    }
+
+    /// 只有旧文件、无标记、无版本信息 ⇒ 旧路径（≤ 5.12.3 用户行为不变）。
+    #[test]
+    fn resolve_keeps_legacy_for_old_clients() {
+        let fx = AuthPathFixture::new("oldclient");
+        let legacy = fx.legacy(Region::Cn);
+        fx.write(&legacy, r#"{"auth":{"accessToken":"old"}}"#);
+
+        assert_eq!(resolve_auth_file_path_for(Region::Cn), legacy);
+        // macOS 只有 1 个旧候选、Windows 2 个、Linux 2 个 —— 断言与平台表本身比较，
+        // 不能写死 `> 1`（CI 的 macos job 会跑 core lib 测试）。
+        assert_eq!(
+            auth_candidates_for(Region::Cn),
+            legacy_auth_candidates_for(Region::Cn),
+            "旧路径命中时候选序列应与改造前逐项一致（含平台回退项）"
+        );
+    }
+
+    /// ③ 只认旧**主**路径：只有 Roaming / `.config` 这类回退项残留时，不能被当成
+    /// 写入落点 —— 5.12.3 客户端不从那里读取，写进去就是「显示成功但不生效」。
+    #[test]
+    fn resolve_ignores_legacy_fallback_candidates_for_write() {
+        let fx = AuthPathFixture::new("legacy-fallback");
+        let legacy = legacy_auth_candidates_for(Region::Cn);
+        let Some(fallback) = legacy.get(1) else {
+            // macOS 没有回退项，这条断言不适用。
+            return;
+        };
+        fx.write(fallback, r#"{"auth":{"accessToken":"fallback"}}"#);
+
+        let primary = legacy.first().cloned().expect("primary");
+        assert_eq!(
+            resolve_auth_file_path_for(Region::Cn),
+            primary,
+            "回退项残留不得改变写入落点（应走 ④ 版本兜底回主路径）"
+        );
+        assert!(
+            auth_candidates_for(Region::Cn).contains(fallback),
+            "回退项仍应保留在读取候选里"
+        );
+    }
+
+    /// 客户端 `hasAuthFileState()` 把 `.info.logged-out` 也算「认证文件已就位」：
+    /// 用户在新路径登出后，旧文件仍在也不能回退，否则会读回已登出的凭据。
+    #[test]
+    fn resolve_treats_relocated_logout_marker_as_present() {
+        let fx = AuthPathFixture::new("relocated-logged-out");
+        let legacy = fx.legacy(Region::Cn);
+        let relocated = fx.relocated(Region::Cn);
+        fx.write(&legacy, r#"{"auth":{"accessToken":"old"}}"#);
+        fx.write(&logout_marker_path(&relocated), "");
+
+        assert_eq!(resolve_auth_file_path_for(Region::Cn), relocated);
+        assert_eq!(auth_candidates_for(Region::Cn), vec![relocated]);
+    }
+
+    /// 两边都没有 ⇒ 版本兜底：5.13.x 用新路径，5.12.x 用旧路径。
+    #[test]
+    fn resolve_falls_back_to_version_bootstrap() {
+        let fx = AuthPathFixture::new("bootstrap");
+        fx.write_version_file("last-launch.json", r#"{"version":"5.12.3","build":"abc"}"#);
+        assert_eq!(
+            resolve_auth_file_path_for(Region::Cn),
+            fx.legacy(Region::Cn),
+            "5.12.3 只认旧路径"
+        );
+
+        fx.write_version_file("last-launch.json", r#"{"version":"5.13.1","build":"abc"}"#);
+        assert_eq!(
+            resolve_auth_file_path_for(Region::Cn),
+            fx.relocated(Region::Cn),
+            "5.13.1 应落到新路径"
+        );
+    }
+
+    /// `last-launch.json` 缺字段时退到 `startup-seed-version.json` 的 `appVersion`。
+    #[test]
+    fn resolve_uses_startup_seed_version_when_last_launch_missing() {
+        let fx = AuthPathFixture::new("seed");
+        fx.remove_version_file("last-launch.json");
+        fx.write_version_file("startup-seed-version.json", r#"{"appVersion":"5.13.0"}"#);
+        assert_eq!(
+            resolve_auth_file_path_for(Region::Cn),
+            fx.relocated(Region::Cn)
+        );
+    }
+
+    /// 版本比较的边界：5.13.0 是迁移起点，5.12.x 一律不算。
+    #[test]
+    fn version_gate_recognises_5_13_0_boundary() {
+        assert!(version_at_least("5.13.0", AUTH_RELOCATED_SINCE));
+        assert!(version_at_least("5.13.1", AUTH_RELOCATED_SINCE));
+        assert!(version_at_least("5.14.0", AUTH_RELOCATED_SINCE));
+        assert!(version_at_least("6.0.0", AUTH_RELOCATED_SINCE));
+        assert!(!version_at_least("5.12.3", AUTH_RELOCATED_SINCE));
+        assert!(!version_at_least("5.9.3", AUTH_RELOCATED_SINCE));
+        assert!(!version_at_least("", AUTH_RELOCATED_SINCE));
+        assert!(!version_at_least("5.13", AUTH_RELOCATED_SINCE));
     }
 
     /// 三个取值入口必须给出同一个路径。
@@ -643,15 +1021,24 @@ mod tests {
 
     #[test]
     fn global_auth_path_uses_ai_filename() {
+        // 隔离环境（两边都没有 5.13 目录/标记/版本文件）⇒ 两个 region 都走旧路径，
+        // 目录相同、文件名不同。真实 home 上 CN 可能已迁到 `~/.workbuddy`，
+        // 直接读会让这条断言与「迁没迁过」耦合。
+        let fx = AuthPathFixture::new("global");
         let p = auth_file_path_for(Region::Global);
         assert!(
             p.to_string_lossy().ends_with("workbuddy-desktop-ai.info"),
             "国际版文件名应为 workbuddy-desktop-ai.info: {p:?}"
         );
-        // CN 与 Global 目录相同、文件名不同。
         assert_eq!(
             auth_file_path_for(Region::Cn).parent(),
-            auth_file_path_for(Region::Global).parent()
+            p.parent(),
+            "旧路径下两 region 同目录"
+        );
+        // 两个 region 共用同一个配置根，只有文件名不同。
+        assert_eq!(
+            fx.relocated(Region::Cn).parent(),
+            fx.relocated(Region::Global).parent()
         );
     }
 
