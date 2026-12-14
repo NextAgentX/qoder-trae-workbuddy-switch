@@ -146,3 +146,9 @@ Responses 的 `input` / `instructions` 先转换为 chat `messages`，只规范�
   （`Pool::apply_upstream_error` 的 `HardCredit` 分支返回 `false`）。
   这与 [`MODEL-FALLBACK.md`](MODEL-FALLBACK.md) 「402 不降级」**不矛盾**：
   降级是换**模型**（额度问题换模型仍 402），换号是换**账号**（别的号可能有钱）。
+- **本地失败不进账号治理**：`UpstreamErrorKind::Local`（UA/身份解析失败、HTTP 客户端
+  构造失败、调用方取消 —— 请求一个字节都没发出去，`status` 恒为 0）在 `relay` 里
+  **早退**：不冷却、不计失败、不解绑粘性、不换号，`event` 置空（不触发降级），
+  对外 502 / `type: "local"`。与 `status == 0` 的**传输层**失败（PR #285：按 `Server`
+  处置，冷却 + 熔断）分开 —— 否则一次本机代理配错会让池里的号逐个进熔断，
+  界面看起来像「上游全挂」。
