@@ -154,11 +154,11 @@ Trae        [✓] trae-cn          [✓] trae-global
 | 列 | 内容 |
 |:--|:--|
 | 名称 | 文本 |
-| **授权命名空间** | 若干 `Badge variant="secondary" className="rounded-md"`；**超过 3 个折叠成 `+N`**，`Tooltip` 展开全部 |
+| **授权命名空间** | 若干 `Badge variant="secondary" className="rounded-md"`；**超过 3 个折叠成 `+N`**，`Tooltip` 展开全部；**无账号**的标 `destructive` + title 说明（`namespaceAccounts[id] === 0`） |
 | 前缀 | `` `${prefix}••••••••${suffix}` ``（等宽小字，**不含省略号本身**） |
 | 创建时间 / 最后使用 | `formatDate`；未用过显示「从未使用」 |
 | 状态 | 启用 `Badge variant="success"` / 已吊销 `Badge variant="secondary"` |
-| 操作 | **三态**（见 5.4） |
+| 操作 | **三态**（见 5.4）+ 启用态多一个「授权」入口（原地改命名空间授权，`KeyNamespacesDialog`） |
 
 ### 5.2 新建 Dialog
 
@@ -184,7 +184,7 @@ Trae        [✓] trae-cn          [✓] trae-global
 
 | 当前态 | 出口 |
 |:--|:--|
-| 启用 | 「吊销」（单次确认 Dialog，轻） |
+| 启用 | 「授权」（打开 `KeyNamespacesDialog` 改命名空间授权，不换 Key）+ 「吊销」（单次确认 Dialog，轻） |
 | **已吊销** | **「恢复」+「删除」两个按钮，恢复在前** |
 
 ★ 「恢复」在前是硬约束：只留删除等于逼用户「删掉重建 + 改所有客户端配置」。恢复后判据看**行为**（`verify` 重新通过），不是看字段被清。
@@ -198,6 +198,7 @@ Trae        [✓] trae-cn          [✓] trae-global
 | 首次加载（`loading && !status`） | 页头常驻 + 主区 `<Skeleton>`（`h-[34px] w-[186px]` / `h-32` / `h-64`），**判据不是裸 `loading`** —— 手动刷新时保留旧内容，不把用户正看着的配置换成骨架 |
 | 统一网关未启用 | 卡 1 开关关 + 状态点灰；**卡 2 / 卡 3 仍可配置**（预配），卡 1 摘要条加一句「配置会保存，启用后生效」 |
 | 无统一密钥 | 卡 3 `EmptyState`（`KeyRound` 图标）+ 「创建密钥」出口 |
+| 命名空间无账号（`namespaceAccounts[id] === 0`） | 勾选列表里置灰 + 「无账号」徽标（`title` 说明去哪个平台登录/导入）；创建 / 编辑 Key 的对话框里同样置灰不可勾选；即使旧配置 / 旧授权里有它，也不进 `/v1/models` 与管理面预览、池总览 |
 | 命名空间清单缺失 | 卡 2 该行 `source = 内置` + 非空原因（见 §4.2） |
 | 保存失败 | `toast.error` + **不改内存态**（先落库再更新 ⇒ 行不会「假装切了」） |
 | 网关运行中被改监听/端口 | 保存后按既有行为重读状态；`lastError` 非空才渲染 |

@@ -414,6 +414,46 @@ impl UnifiedApiKeyStore {
         self.save(&records)
     }
 
+    /// 更新某把 Key 的**命名空间授权**（`namespaces` + `biz_namespace`）。
+    ///
+    /// ## 为什么单独一个入口（不并进 `update_policy`）
+    ///
+    /// 命名空间是「能访问哪些平台」，配额 / 账号范围是「能用多少、用哪些账号」——
+    /// 两个维度。并进去的后果：任何「只改配额」的调用都要连带回写一份命名空间，
+    /// 前端漏传就会**悄悄清空授权**（`update_policy` 的注释已经写明这个坑）。
+    ///
+    /// ## 为什么要能改（此前不能，只能吊销重建）
+    ///
+    /// 授权集在**创建时冻结**：之后给统一网关新启用一个命名空间（如 Qoder 接入后加
+    /// `qoder-global`），存量 Key 无法补授权 —— 客户端清单里永远刷不出那段，
+    /// 用户只能新建一把 Key 再改所有客户端配置。本方法让原 Key 原地扩权 / 缩权。
+    ///
+    /// 校验与创建**同一份**（[`Self::validate_authorization`]）：空集 / 不在册 /
+    /// 业务转发非 WB 或不在授权集内 一律拒绝，且**落盘前**校验（不留半改状态）。
+    /// 不改 id / hash / 明文 / 吊销态 / 策略。
+    pub fn update_authorization(
+        &self,
+        id: &str,
+        namespaces: Vec<String>,
+        biz_namespace: Option<String>,
+    ) -> Result<(), String> {
+        Self::validate_authorization(&namespaces, biz_namespace.as_deref())?;
+        let mut records = self.load();
+        let mut found = false;
+        for record in records.iter_mut() {
+            if record.id == id {
+                record.namespaces = namespaces;
+                record.biz_namespace = biz_namespace;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err("API Key 不存在".to_string());
+        }
+        self.save(&records)
+    }
+
     pub fn revoke(&self, id: &str) -> Result<(), String> {
         let mut records = self.load();
         if !records.iter().any(|record| record.id == id) {
@@ -557,6 +597,91 @@ mod tests {
             crate::apikey::QuotaVerdict::Ok,
             "老 Key 不得被限额"
         );
+    }
+
+    /// ★ 命名空间授权**可改**（此前冻结在创建那一刻 ⇒ 启用新命名空间后存量 Key 只能吊销重建）。
+    ///
+    /// 本用例钉三件事：① 原地扩权 / 缩权生效且**不动 hash / 明文 / 策略**；
+    /// ② 校验与创建同一份（空集 / 不在册 / 业务转发非 WB ⇒ 拒绝且**不落半改状态**）；
+    /// ③ 不存在的 id 报错。
+    #[test]
+    fn update_authorization_changes_namespaces_and_validates_before_writing() {
+        let (store, dir) = temp_store();
+        let (record, plaintext) = store
+            .create("k".into(), vec!["wb-cn".into()], Some("wb-cn".into()))
+            .unwrap();
+        store.save_plaintext(&record.id, &plaintext).unwrap();
+
+        // ① 扩权：加 qoder-global，业务转发保持不变
+        store
+            .update_authorization(
+                &record.id,
+                vec!["wb-cn".into(), "qoder-global".into()],
+                Some("wb-cn".into()),
+            )
+            .unwrap();
+        let after = store
+            .list()
+            .into_iter()
+            .find(|r| r.id == record.id)
+            .unwrap();
+        assert_eq!(
+            after.namespaces,
+            vec!["wb-cn".to_string(), "qoder-global".to_string()]
+        );
+        assert_eq!(after.biz_namespace, Some("wb-cn".to_string()));
+        assert_eq!(after.hash, record.hash, "hash 不得被动");
+        assert_eq!(after.plaintext, Some(plaintext.clone()), "明文不得被动");
+        assert!(
+            store.verify(&plaintext).is_some(),
+            "同一把明文必须仍然可用（客户端不用改配置）"
+        );
+
+        // 缩权：去掉 qoder-global 与业务转发
+        store
+            .update_authorization(&record.id, vec!["wb-cn".into()], None)
+            .unwrap();
+        let after = store
+            .list()
+            .into_iter()
+            .find(|r| r.id == record.id)
+            .unwrap();
+        assert_eq!(after.namespaces, vec!["wb-cn".to_string()]);
+        assert_eq!(after.biz_namespace, None);
+
+        // ② 非法授权集：拒绝，且原授权保持不变
+        for (namespaces, biz) in [
+            (vec![], None),
+            (vec!["wb-cnx".to_string()], None),
+            (vec!["wb-cn".to_string()], Some("wb-global".to_string())),
+            (
+                vec!["qoder-global".to_string()],
+                Some("qoder-global".to_string()),
+            ),
+        ] {
+            assert!(
+                store
+                    .update_authorization(&record.id, namespaces, biz)
+                    .is_err(),
+                "非法授权集必须被拒绝"
+            );
+        }
+        let after = store
+            .list()
+            .into_iter()
+            .find(|r| r.id == record.id)
+            .unwrap();
+        assert_eq!(
+            after.namespaces,
+            vec!["wb-cn".to_string()],
+            "被拒后不得半改"
+        );
+
+        // ③ 不存在的 id
+        assert!(store
+            .update_authorization("no-such-id", vec!["wb-cn".into()], None)
+            .is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// ★ `update_policy` **不得**碰命名空间授权 —— 两者是两个维度。

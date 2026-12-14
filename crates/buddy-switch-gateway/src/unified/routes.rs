@@ -94,8 +94,10 @@ pub async fn models(State(state): State<UnifiedGatewayState>, headers: HeaderMap
         Err(error) => return error,
     };
     let config = state.config_snapshot().await;
+    // ★ 只列**有账号**的命名空间（`usable_namespaces`）：启用一个无账号的命名空间仍会
+    //   让客户端把它当成可用来源刷进清单（见 `usable_namespaces` 文档）。
     let specs: Vec<&'static NamespaceSpec> = config
-        .enabled_namespaces()
+        .usable_namespaces()
         .into_iter()
         .filter(|spec| record.authorizes(spec.id))
         .collect();
@@ -915,7 +917,7 @@ fn enabled_prefixes(config: &UnifiedGatewayConfig) -> String {
 /// ⚠️ 监听端口上的 `/v1/models` **不走这条路**（`refresh = false`）：它给客户端用。
 pub async fn models_preview(refresh: bool) -> Value {
     let config = super::state::shared_state().config_snapshot().await;
-    let specs: Vec<&'static NamespaceSpec> = config.enabled_namespaces();
+    let specs: Vec<&'static NamespaceSpec> = config.usable_namespaces();
     let entries = collect_namespace_models(&specs, refresh).await;
     build_models_response(&entries)
 }

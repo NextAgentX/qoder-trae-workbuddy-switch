@@ -581,6 +581,7 @@ const ROUTES: Record<string, Route> = {
   save_unified_api_key_plaintext: { method: "POST", path: "/api/unified-gateway/keys/plaintext" },
   // ★ issue #76：统一网关密钥策略（配额 + 账号范围）与按密钥用量。
   set_unified_key_policy: { method: "POST", path: "/api/unified-gateway/keys/policy" },
+  update_unified_api_key_authorization: { method: "POST", path: "/api/unified-gateway/keys/namespaces" },
   unified_key_usage: { method: "GET", path: "/api/unified-gateway/keys/usage" },
   unified_key_usage_all: { method: "GET", path: "/api/unified-gateway/keys/usage-all" },
   restore_unified_api_key: { method: "POST", path: "/api/unified-gateway/keys/restore" },
@@ -3018,10 +3019,12 @@ export interface UnifiedGatewayConfigView {
 /** `GET /api/unified-gateway/config` 的响应：配置 + 运行状态 + 命名空间 + 密钥计数。 */
 export interface UnifiedGatewaySnapshot {
   config: UnifiedGatewayConfigView;
-  /** 已启用的命名空间（表顺序）。 */
+  /** **实际可用**的命名空间 = 已启用 ∩ 有账号（表顺序）。 */
   namespaces: string[];
   /** 全部在册的命名空间（含**未启用**的扩展层），供「按平台分组勾选」渲染。 */
   allNamespaces: string[];
+  /** 每个在册命名空间**此刻的账号数**（0 = 无账号 ⇒ 不列清单、不可授权、不可勾选）。 */
+  namespaceAccounts: Record<string, number>;
   running: boolean;
   addr: string | null;
   keys: { total: number; active: number };
@@ -3195,6 +3198,24 @@ export function saveUnifiedApiKeyPlaintext(
 /** ★ issue #76：更新某把统一 Key 的策略（完整策略，非补丁；**不动命名空间授权**）。 */
 export function setUnifiedKeyPolicy(id: string, policy: KeyPolicy): Promise<{ ok: boolean }> {
   return call("set_unified_key_policy", { id, policy });
+}
+
+/**
+ * 更新某把统一 Key 的**命名空间授权**（`namespaces` + 业务转发命名空间）。
+ *
+ * 与 `setUnifiedKeyPolicy` 分开：那是「能用多少、用哪些账号」，这是「能访问哪些平台」。
+ * 校验与创建同一份（空集 / 不在册 / 业务转发非 WB 或不在授权集内 ⇒ 后端报错不落盘）。
+ */
+export function updateUnifiedApiKeyAuthorization(
+  id: string,
+  namespaces: string[],
+  bizNamespace: string | null,
+): Promise<{ ok: boolean }> {
+  return call("update_unified_api_key_authorization", {
+    id,
+    namespaces,
+    bizNamespace,
+  });
 }
 
 /** ★ issue #76：读某把统一 Key 的用量快照。 */
