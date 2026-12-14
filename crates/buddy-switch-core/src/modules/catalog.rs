@@ -232,6 +232,8 @@ pub fn failure_reason(failure: &UpstreamFailure) -> String {
         // 探测结论里混成「服务端错误」会把人引向错误的方向。
         UpstreamErrorKind::Timeout => "上游请求超时（模型或链路太慢）".to_string(),
         UpstreamErrorKind::Client => "上游拒绝了请求".to_string(),
+        // 本地失败：一句话点明「请求根本没发出去」，别让人去查上游或账号。
+        UpstreamErrorKind::Local => "本地请求构造失败（请求未发出）".to_string(),
     }
 }
 

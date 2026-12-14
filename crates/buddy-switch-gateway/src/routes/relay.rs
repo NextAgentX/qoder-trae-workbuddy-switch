@@ -1541,6 +1541,45 @@ async fn relay_once(
                 status,
                 message,
             } => {
+                // ★★ **本地失败**（`UpstreamErrorKind::Local`，`status` 恒为 0）：
+                //   请求一个字节都没发出去 —— UA / 客户端身份解析失败、`client_for_account`
+                //   构造失败、调用方取消。这不是上游的错误，也不属于任何一个账号。
+                //
+                //   为什么必须在这里**早退**（而不是交给 `classify_event`）：
+                //   `classify_event` 只看得到 `status + body`，`status == 0` 与真正的
+                //   传输层失败（连接复位 / DNS / TLS）无法区分（PR #285 把 0 归为
+                //   `Server`，这是对的）。若把本地失败也按 `Server` 处置，一次「本机代理
+                //   配错了」会把池里的号**逐个送进熔断**，界面表现为「所有账号都被冷却、
+                //   上游全挂」—— 排查方向被彻底带偏。
+                //
+                //   处置：不冷却、不计失败、不解绑粘性、不换号（换号救不了本机配置），
+                //   直接按网关自身故障返回；`event: None` 保证也不触发模型降级。
+                if matches!(
+                    kind,
+                    buddy_switch_core::modules::upstream::UpstreamErrorKind::Local
+                ) {
+                    attempts.push(UpstreamAttempt {
+                        account: account_name.clone(),
+                        uid: uid.clone(),
+                        status,
+                        reason: "本地失败（请求未发出），不计入账号".to_string(),
+                    });
+                    return Err(RelayFailure {
+                        error: GatewayError::Upstream {
+                            kind,
+                            status,
+                            message: message.clone(),
+                            attempts: attempts.clone(),
+                        },
+                        account: account_name,
+                        uid,
+                        upstream_message: message,
+                        sanitized: request.sanitized,
+                        event: None,
+                        fallback: None,
+                    });
+                }
+
                 // ★ 传输层超时**不经过** `classify_event`（它只看得见 status + body，
                 //   而超时的 status 是 0、body 是描述文案）。用 `kind` 直判：
                 //   `UpstreamErrorKind::Timeout` 由 `reqwest::Error::is_timeout()` 产出。

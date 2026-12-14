@@ -259,6 +259,9 @@ impl GatewayError {
                 // 504 = 网关等待上游超时（语义最准；5xx 对客户端是「可重试」）。
                 UpstreamErrorKind::Timeout => 504,
                 UpstreamErrorKind::Client => 400,
+                // 本地失败（请求没发出去）：网关自身没配好 ⇒ 5xx。与 `Server` 同码，
+                // 但**不进**账号治理（见 `relay` 的早退分支）。
+                UpstreamErrorKind::Local => 502,
             },
             GatewayError::BadRequest(_) => 400,
             // 403 = 明确拒绝（凭据有效、请求合法，但该模型被用户禁用）。
@@ -309,6 +312,7 @@ impl GatewayError {
                 UpstreamErrorKind::Server => "server",
                 UpstreamErrorKind::Timeout => "timeout",
                 UpstreamErrorKind::Client => "client",
+                UpstreamErrorKind::Local => "local",
             },
             GatewayError::BadRequest(_) => "bad_request",
             GatewayError::ModelDisabled { .. } => "model_disabled",
@@ -688,6 +692,10 @@ mod tests {
         //   混进 502 会让客户端把它和「上游 5xx」当成同一件事（重试节奏不同）。
         assert_eq!(kind(UpstreamErrorKind::Timeout).status(), 504);
         assert_eq!(kind(UpstreamErrorKind::Client).status(), 400);
+        // 本地失败（请求没发出去）：对外 5xx 与 `Server` 同码，但 `type` 单独一档 ——
+        // 客户端读的是 `type`，据此区分「上游挂了」与「网关自己没配好」。
+        assert_eq!(kind(UpstreamErrorKind::Local).status(), 502);
+        assert_eq!(kind(UpstreamErrorKind::Local).type_name(), "local");
     }
 
     /// ★ 上下文超限必须能被客户端**认出来**：OpenAI 系客户端匹配

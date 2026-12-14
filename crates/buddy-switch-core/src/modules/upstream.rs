@@ -54,6 +54,15 @@ pub enum UpstreamErrorKind {
     Timeout,
     /// 其他客户端错误 → 400。
     Client,
+    /// **本地失败**：请求一个字节都没发出去就失败了。
+    ///
+    /// 三类来源（都带 `status: 0`）：UA / 客户端身份解析失败、
+    /// `client_for_account` 构造失败（代理配置非法等）、调用方取消（`signal`）。
+    ///
+    /// 与 [`Self::Server`] 分开的唯一理由是**归因**：这不是上游的错误，
+    /// 不能记在账号头上（冷却 / 熔断 / 禁用都会误伤），也不能算「这个号不行」。
+    /// 网关侧按 502 返回（网关自身没配好），与「上游 5xx」共用一个状态码但不进熔断。
+    Local,
 }
 
 impl UpstreamErrorKind {
@@ -67,6 +76,7 @@ impl UpstreamErrorKind {
             UpstreamErrorKind::Server => "server",
             UpstreamErrorKind::Timeout => "timeout",
             UpstreamErrorKind::Client => "client",
+            UpstreamErrorKind::Local => "local",
         }
     }
 }
@@ -470,9 +480,10 @@ impl UpstreamClient {
                 tokio::select! {
                     result = send => result,
                     _ = wait_for_cancel(receiver) => {
+                        // 调用方取消 ≠ 上游故障：同样按本地失败归因（见 `Local`）。
                         return UpstreamChatResult::Err {
                             status: 0,
-                            kind: UpstreamErrorKind::Server,
+                            kind: UpstreamErrorKind::Local,
                             message: "request aborted by caller".to_string(),
                         };
                     }
@@ -536,7 +547,7 @@ impl UpstreamClient {
             Err(message) => {
                 return UpstreamChatResult::Err {
                     status: 0,
-                    kind: UpstreamErrorKind::Server,
+                    kind: UpstreamErrorKind::Local,
                     message,
                 }
             }
@@ -548,7 +559,7 @@ impl UpstreamClient {
             Err(message) => {
                 return UpstreamChatResult::Err {
                     status: 0,
-                    kind: UpstreamErrorKind::Server,
+                    kind: UpstreamErrorKind::Local,
                     message,
                 }
             }
@@ -583,7 +594,7 @@ impl UpstreamClient {
             Err(message) => {
                 return UpstreamChatResult::Err {
                     status: 0,
-                    kind: UpstreamErrorKind::Server,
+                    kind: UpstreamErrorKind::Local,
                     message,
                 }
             }
@@ -604,7 +615,7 @@ impl UpstreamClient {
             Err(message) => {
                 return UpstreamChatResult::Err {
                     status: 0,
-                    kind: UpstreamErrorKind::Server,
+                    kind: UpstreamErrorKind::Local,
                     message,
                 }
             }
