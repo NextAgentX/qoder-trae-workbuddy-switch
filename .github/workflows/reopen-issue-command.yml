@@ -1,0 +1,136 @@
+name: reopen-issue-command
+
+# ★ issue #293：给「被维护者关掉的 issue」留一条自助重开路径。
+#
+# 为什么需要它：GitHub 的权限规则是「issue 作者只能重开**自己关的** issue」。本仓的
+# issue 基本都由维护者关，于是作者补充了新信息之后看不到 Reopen 按钮，只能 @ 人求
+# 人工处理。本 workflow 用仓库自带的 `GITHUB_TOKEN`（带 `issues: write`）代为重开，
+# 绕开的正是这条限制；`hint-on-close` 则负责「让人知道有这条命令」——否则只有本来就
+# 知道用法的人才会用。
+#
+# 两个 job 各吃一种事件，互不重叠：
+#   · reopen        —— `issue_comment.created`：已关闭 issue 下出现 `/reopen` 开头的评论 ⇒ 重开
+#   · hint-on-close —— `issues.closed`：issue 一关就回一条「怎么用 /reopen 重开」的提示
+#
+# ⚠️ `issue_comment` **只在默认分支（main）上存在本文件时才触发**：改动合进 main 之前，
+#    在任何分支上测不出效果（连 run 都不会产生）。
+#
+# ⚠️ 两个 job 的 `if:` 首行都判 `github.event_name`：本 workflow 同时被两种事件触发，
+#    而另一个事件的 payload 里没有 `comment` / `action` 这些字段。
+
+on:
+  issue_comment:
+    # 只认「新评论」。编辑旧评论是 `edited`，不会触发 —— 所以「把旧评论改成 /reopen」无效。
+    types: [created]
+  issues:
+    types: [closed]
+
+# 重开与回评论都只需要 issue 写权限；其余权限一律不申请。
+permissions:
+  issues: write
+
+jobs:
+  reopen:
+    name: Reopen issue on /reopen
+    # ★ 静态过滤全部放在 job 级 `if:`：不匹配的评论在 job 启动前就被丢掉，**不产生 run**。
+    #   放进 JS step 里判语义一样，但每条评论都会白起一个 runner。
+    #
+    # 三个条件：
+    #   · `pull_request == null` —— `issue_comment` 对 PR 评论同样触发（PR 在 API 语义上
+    #     也是一种 issue），这里必须把 PR 排除掉，否则 PR 里的 `/reopen` 会被误认；
+    #   · `state == 'closed'` —— 已 open 的 issue 重复 `/reopen` 不该有任何动作；
+    #   · `startsWith(...)` —— 正文**以** `/reopen` 开头（`/reopen 仍有问题` 算；
+    #     `请 /reopen` 这种出现在中间的**不算**；前面不能有空格或空行）。
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request == null &&
+      github.event.issue.state == 'closed' &&
+      startsWith(github.event.comment.body, '/reopen')
+    runs-on: ubuntu-latest
+    steps:
+      - name: 校验触发者身份
+        id: auth
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const comment = context.payload.comment;
+            const issueAuthor = context.payload.issue.user.login;
+
+            // ① 仓库作者 / 组织成员 / 协作者。
+            //    MEMBER 只在仓库归组织所有时出现（本仓目前挂在个人账号下，实际命中不到，
+            //    写进白名单是给将来转组织留的口子）。
+            const assoc = comment.author_association;
+            const repoTrusted = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc);
+
+            // ② 提 issue 者本人：issue 是被别人关的，也允许他自己要求重开。
+            const isIssueAuthor = comment.user.login === issueAuthor;
+
+            // ③ 兜底：association 判不到的人（关联关系报 NONE 但确实有写权限）再用权限
+            //    API 补一次。非协作者返回 404、权限不足返回 403，一律按无权限处理；
+            //    这一步只是加固，失败不该把 job 判红。
+            let hasWrite = false;
+            if (!repoTrusted && !isIssueAuthor) {
+              try {
+                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  username: comment.user.login,
+                });
+                hasWrite = ['admin', 'write', 'maintain'].includes(data.permission);
+              } catch (e) {
+                hasWrite = false;
+              }
+            }
+
+            const allowed = repoTrusted || isIssueAuthor || hasWrite;
+            core.info(
+              `actor=${comment.user.login} association=${assoc} issueAuthor=${issueAuthor} ` +
+                `hasWrite=${hasWrite} => allowed=${allowed}`,
+            );
+            core.setOutput('allowed', String(allowed));
+
+      - name: 重新打开 issue
+        if: steps.auth.outputs.allowed == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              state: 'open',
+              state_reason: 'reopened',
+            });
+            core.info(
+              `#${context.issue.number} 已由 ${context.payload.comment.user.login} 触发重开`,
+            );
+
+  hint-on-close:
+    name: Hint /reopen after close
+    # `issues` 事件本身只作用于 issue（PR 走 `pull_request` 事件），`pull_request == null`
+    # 是防御性写法；`action == 'closed'` 与上面的 `types: [closed]` 重叠，也是显式兜底 ——
+    # 将来 `types` 放宽时不会错发提示。
+    if: >-
+      github.event_name == 'issues' &&
+      github.event.action == 'closed' &&
+      github.event.issue.pull_request == null
+    runs-on: ubuntu-latest
+    steps:
+      - name: 回一条 /reopen 用法提示
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // 只发一句提示，不 @ 任何人：这条评论是「发现性兜底」，不是催办。
+            // 提示语里刻意不出现行首的 `/reopen`，避免被本 workflow 自己的
+            // `startsWith` 命中（GITHUB_TOKEN 产生的事件本来就不会再触发 workflow，
+            // 这里是双保险）。
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: [
+                '本 issue 已关闭。若后续补充了更多信息、发现修复不完整或问题依然存在，需要重新打开本 issue，',
+                '请在下方发表以 `/reopen` 开头的评论（例如单独一行 `/reopen`）。',
+                '该命令可由仓库作者、有写权限的协作者或本 issue 的提交者触发。',
+              ].join(''),
+            });
