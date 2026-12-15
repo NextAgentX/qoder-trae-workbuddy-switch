@@ -51,6 +51,7 @@ import { copyText } from "@/lib/clipboard";
 import { gatewayRootUrl } from "@/lib/gateway-url";
 import { formatDate } from "@/lib/format";
 import { useT } from "@/lib/i18n";
+import { retainedAuthorizations } from "@/lib/namespace-authorization";
 import {
   KeyPermissionDrawer,
   KeyRowDetail,
@@ -1686,6 +1687,10 @@ function CreateKeyDialog({
                       .filter((id) => metaOf(id).platform === platform)
                       .map((id) => {
                         const blocked = !hasAccounts(id);
+                        // 无账号但**已勾选**（编辑存量授权时会出现）：保持勾选 + 禁用 —— 授权不该被
+                        // 一次「保存」顺手抹掉，导入账号后自动恢复。无账号且未勾选：同样禁用
+                        // （勾了也不进清单，等于假开关）。
+                        const retained = blocked && selected.includes(id);
                         return (
                           <label
                             key={id}
@@ -1693,7 +1698,13 @@ function CreateKeyDialog({
                               "flex items-center gap-2 text-xs",
                               blocked ? "cursor-not-allowed opacity-60" : "cursor-pointer",
                             )}
-                            title={blocked ? t("unifiedGateway.nsNoAccount") : metaOf(id).client}
+                            title={
+                              retained
+                                ? t("unifiedGateway.nsNoAccountRetained")
+                                : blocked
+                                  ? t("unifiedGateway.nsNoAccount")
+                                  : metaOf(id).client
+                            }
                           >
                             <Checkbox
                               checked={selected.includes(id)}
@@ -1706,7 +1717,9 @@ function CreateKeyDialog({
                                 variant="outline"
                                 className="rounded-md whitespace-nowrap text-[10px]"
                               >
-                                {t("unifiedGateway.nsNoAccountBadge")}
+                                {retained
+                                  ? t("unifiedGateway.nsNoAccountRetainedBadge")
+                                  : t("unifiedGateway.nsNoAccountBadge")}
                               </Badge>
                             )}
                           </label>
@@ -1800,12 +1813,19 @@ function KeyNamespacesDialog({
   const [busy, setBusy] = useState(false);
 
   // ★ 每次打开都按「当前这把 Key 的授权」重置 —— 上一次编辑的残留会让「保存」意外扩权。
-  //   无账号的旧授权不勾出来（它已不生效），提交时同样会被滤掉。
+  //   无账号的旧授权**照原样勾上并禁用**：它此刻不生效（不进清单、路由不过去），但授权本身
+  //   不该被一次「顺手保存」悄悄抹掉 —— 导入账号后要能自动恢复。只丢**不在册**的 id：
+  //   后端 `validate_authorization` 对「不在册」一律拒绝，带着它连保存都过不去。
+  // ⚠️ `namespaces` 每次渲染都可能是新数组（父层 `?? []`）⇒ 用**内容签名**进依赖，
+  //    否则父层一次无关重渲染就会把用户正在改的勾选重置掉。
+  const knownIdsKey = namespaces.join("|");
   useEffect(() => {
     if (!open) return;
-    setSelected(initialNamespaces.filter(hasAccounts));
-    setBiz(initialBiz && hasAccounts(initialBiz) ? initialBiz : null);
-  }, [open, initialNamespaces, initialBiz, hasAccounts]);
+    const knownIds = knownIdsKey ? knownIdsKey.split("|") : [];
+    const known = retainedAuthorizations(initialNamespaces, knownIds);
+    setSelected(known);
+    setBiz(initialBiz && known.includes(initialBiz) ? initialBiz : null);
+  }, [open, initialNamespaces, initialBiz, knownIdsKey]);
 
   const bizOptions = selected.filter((id) => metaOf(id).platform === "WorkBuddy");
 
@@ -1847,6 +1867,10 @@ function KeyNamespacesDialog({
                       .filter((id) => metaOf(id).platform === platform)
                       .map((id) => {
                         const blocked = !hasAccounts(id);
+                        // 无账号但**已勾选**（编辑存量授权时会出现）：保持勾选 + 禁用 —— 授权不该被
+                        // 一次「保存」顺手抹掉，导入账号后自动恢复。无账号且未勾选：同样禁用
+                        // （勾了也不进清单，等于假开关）。
+                        const retained = blocked && selected.includes(id);
                         return (
                           <label
                             key={id}
@@ -1854,7 +1878,13 @@ function KeyNamespacesDialog({
                               "flex items-center gap-2 text-xs",
                               blocked ? "cursor-not-allowed opacity-60" : "cursor-pointer",
                             )}
-                            title={blocked ? t("unifiedGateway.nsNoAccount") : metaOf(id).client}
+                            title={
+                              retained
+                                ? t("unifiedGateway.nsNoAccountRetained")
+                                : blocked
+                                  ? t("unifiedGateway.nsNoAccount")
+                                  : metaOf(id).client
+                            }
                           >
                             <Checkbox
                               checked={selected.includes(id)}
@@ -1867,7 +1897,9 @@ function KeyNamespacesDialog({
                                 variant="outline"
                                 className="rounded-md whitespace-nowrap text-[10px]"
                               >
-                                {t("unifiedGateway.nsNoAccountBadge")}
+                                {retained
+                                  ? t("unifiedGateway.nsNoAccountRetainedBadge")
+                                  : t("unifiedGateway.nsNoAccountBadge")}
                               </Badge>
                             )}
                           </label>

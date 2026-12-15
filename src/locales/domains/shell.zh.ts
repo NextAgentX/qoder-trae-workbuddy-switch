@@ -397,6 +397,10 @@ export const zh = {
   "unifiedGateway.nsOff": "本网关已停用该命名空间，调用会返回 400",
   "unifiedGateway.nsNoAccount": "该命名空间没有账号：不列入清单、不可授权。先去对应平台导入 / 登录一个账号",
   "unifiedGateway.nsNoAccountBadge": "无账号",
+  /* 编辑授权时：无账号但**已经授权**的命名空间照原样保留（勾上 + 禁用），
+     避免一次「保存」把用户之前的授权悄悄缩掉；导入账号后自动恢复生效。 */
+  "unifiedGateway.nsNoAccountRetained": "该命名空间现在没有账号：授权原样保留（此刻不生效，导入 / 登录账号后自动恢复）",
+  "unifiedGateway.nsNoAccountRetainedBadge": "保留授权",
   "unifiedGateway.editNamespaces": "授权",
   "unifiedGateway.editNamespacesTitle": "编辑授权命名空间",
   "unifiedGateway.editNamespacesHint": "原地修改这把密钥能访问的平台，密钥本身不变（客户端无需改配置）。",

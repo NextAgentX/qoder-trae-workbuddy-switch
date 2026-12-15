@@ -386,6 +386,10 @@ export const en = {
   "unifiedGateway.nsOff": "Disabled on this gateway — calls return 400",
   "unifiedGateway.nsNoAccount": "This namespace has no accounts: it is not listed and cannot be authorized. Log in or import an account for that platform first",
   "unifiedGateway.nsNoAccountBadge": "No accounts",
+  /* Editing a key: a namespace with no accounts that is **already authorized** stays
+     checked but disabled, so a plain "Save" cannot silently shrink the authorization. */
+  "unifiedGateway.nsNoAccountRetained": "This namespace has no accounts right now: its authorization is kept as-is (inert, effective again once an account is imported)",
+  "unifiedGateway.nsNoAccountRetainedBadge": "Kept",
   "unifiedGateway.editNamespaces": "Authorize",
   "unifiedGateway.editNamespacesTitle": "Edit authorized namespaces",
   "unifiedGateway.editNamespacesHint": "Change which platforms this key can reach in place; the key itself stays the same (no client config change).",
