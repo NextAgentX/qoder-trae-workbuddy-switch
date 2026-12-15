@@ -146,7 +146,15 @@ pub fn import() -> Value {
         return missing_install(candidates);
     };
     match read_cookies(&root, &db) {
-        Ok(cookie_header) => store_import(&db, &cookie_header, None, None),
+        // 同步入口不 await 上游：先用占位名入库，之后刷新会回填真实用户名
+        // （见 `external_credits::refresh_provider`）。
+        Ok(cookie_header) => store_import(
+            &db,
+            &cookie_header,
+            external_credits::DOUBAO_LOCAL_PLACEHOLDER,
+            None,
+            None,
+        ),
         Err(problem) => read_failure(&db, problem, candidates),
     }
 }
@@ -172,7 +180,10 @@ pub async fn import_verified() -> Value {
         Err(problem) => return read_failure(&db, problem, candidates),
     };
     match external_credits::probe_doubao_credential(&cookie_header).await {
-        Ok(remaining) => store_import(&db, &cookie_header, Some(remaining), None),
+        Ok(remaining) => {
+            let name = doubao_display_name(&cookie_header).await;
+            store_import(&db, &cookie_header, &name, Some(remaining), None)
+        }
         Err(error) if external_credits::is_credential_rejected(&error) => json!({
             "imported": false,
             "problem": "从本机客户端读到的登录态已失效（cookie 库里可能残留着上一个账号或已过期的会话）。\
@@ -181,13 +192,24 @@ pub async fn import_verified() -> Value {
             "path": db.display().to_string(),
             "candidates": candidates,
         }),
-        Err(error) => store_import(
-            &db,
-            &cookie_header,
-            None,
-            Some(format!("已导入，但暂时无法验证余额：{error}")),
-        ),
+        Err(error) => {
+            let name = doubao_display_name(&cookie_header).await;
+            store_import(
+                &db,
+                &cookie_header,
+                &name,
+                None,
+                Some(format!("已导入，但暂时无法验证余额：{error}")),
+            )
+        }
     }
+}
+
+/// 落库用的显示名：优先上游用户名，读不到回落旧占位名（导入不能因为取不到名字失败）。
+async fn doubao_display_name(cookie_header: &str) -> String {
+    external_credits::fetch_doubao_username(cookie_header)
+        .await
+        .unwrap_or_else(|| external_credits::DOUBAO_LOCAL_PLACEHOLDER.to_string())
 }
 
 fn candidates() -> Vec<String> {
@@ -218,15 +240,15 @@ fn read_failure(db: &Path, problem: String, candidates: Vec<String>) -> Value {
 fn store_import(
     db: &Path,
     cookie_header: &str,
+    name: &str,
     remaining: Option<f64>,
     warning: Option<String>,
 ) -> Value {
-    const NAME: &str = "豆包（本机客户端）";
-    match external_credits::upsert_account_entry("doubao", NAME, cookie_header, "") {
+    match external_credits::upsert_account_entry("doubao", name, cookie_header, "") {
         Ok((id, created)) => json!({
             "imported": true,
             "accountId": id,
-            "name": NAME,
+            "name": name,
             "created": created,
             "remaining": remaining,
             "warning": warning,
@@ -433,15 +455,16 @@ mod tests {
 
     #[test]
     fn import_reports_missing_install_as_a_plain_state() {
-        // 走到「没找到」分支：不 panic、给出可读原因与候选清单。
-        let value = import();
-        if value.get("imported").and_then(Value::as_bool) != Some(true) {
-            assert!(value.get("problem").and_then(Value::as_str).is_some());
-            assert!(value
-                .get("candidates")
-                .and_then(Value::as_array)
-                .is_some_and(|list| !list.is_empty()));
-        }
+        // 只校验「没找到客户端」这一种返回形状：**不调 `import()`** ——
+        // 本机装了客户端时它会真的把登录态写进用户账号库（还会把显示名写回占位名），
+        // 测试不该有这种副作用。
+        let value = missing_install(candidates());
+        assert_eq!(value.get("imported").and_then(Value::as_bool), Some(false));
+        assert!(value.get("problem").and_then(Value::as_str).is_some());
+        assert!(value
+            .get("candidates")
+            .and_then(Value::as_array)
+            .is_some_and(|list| !list.is_empty()));
     }
 
     #[test]

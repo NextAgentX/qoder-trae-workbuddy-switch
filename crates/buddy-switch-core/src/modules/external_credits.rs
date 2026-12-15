@@ -18,6 +18,14 @@ const DOUBAO_DETAIL: &str = "https://www.doubao.com/alice/ug/campaign/v3/detail/
 /// 豆包凭据被拒（HTTP 401/403/302 或业务码 710012001）时的统一文案。
 /// `is_credential_rejected` 靠其中「登录凭据已失效」子串识别，决定**不落库**。
 const DOUBAO_CREDENTIAL_INVALID_MESSAGE: &str = "豆包登录凭据已失效，请重新添加 Cookie";
+/// 旧版「从本机客户端导入」写死的账号名。**只有恰好等于它的账号**才会被上游用户名
+/// 替换（见 [`is_doubao_placeholder_name`]）：用户自己改过的名字一律不动。
+pub const DOUBAO_LOCAL_PLACEHOLDER: &str = "豆包（本机客户端）";
+/// 旧版「网页登录」写死的账号名，回填口径同上。
+pub const DOUBAO_WEB_PLACEHOLDER: &str = "豆包（网页登录）";
+/// 豆包账号资料的 SSR 页面：会话有效时，首屏 HTML 内联的 `window._ROUTER_DATA`
+/// 里带着当前登录账号的 `name` / `screen_name` / 脱敏手机号。
+const DOUBAO_CHAT_URL: &str = "https://www.doubao.com/chat/";
 const LOOMY_RECORDS: &str =
     "https://loomyad.xunfei.cn/api/v1/points/records?pageNo=1&pageSize=1&recordType=all";
 const RACCOON_BALANCE: &str = "https://xiaohuanxiong.com/api/web/points/v1/balance";
@@ -607,6 +615,14 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
         if provider.is_some_and(|provider| account.provider != provider) {
             continue;
         }
+        // 存量账号（旧版导入）的显示名是写死的「豆包（本机客户端）/（网页登录）」。
+        // 刷新时顺手读一次上游用户名回填：只改占位名，用户自定义的名字不动；
+        // 读不到就保持原样（`fetch_doubao_username` 自己吞掉所有失败）。
+        if account.provider == "doubao" && is_doubao_placeholder_name(&account.name) {
+            if let Some(username) = fetch_doubao_username(&account.credential).await {
+                account.name = username;
+            }
+        }
         let result = match account.provider.as_str() {
             "doubao" => fetch_doubao(&client, account).await,
             "loomy" => fetch_loomy(&client, account).await,
@@ -690,6 +706,14 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 account.daily_remaining = refreshed.daily_remaining;
                 account.updated_at = refreshed.updated_at;
                 account.last_error = refreshed.last_error.clone();
+                // 显示名同理：刷新时可能刚把占位名换成上游用户名。只在「盘上仍是占位名、
+                // 本轮已拿到真名」时合并，免得把刷新期间用户/导入更新的名字盖回去。
+                if account.provider == "doubao"
+                    && is_doubao_placeholder_name(&account.name)
+                    && !is_doubao_placeholder_name(&refreshed.name)
+                {
+                    account.name = refreshed.name.clone();
+                }
                 // 治理字段同样按 id 合并：刷新成功会解除 needs_login，凭据失效会写入
                 // needs_login —— 只合并余额会让这两条状态在写盘时被静默丢掉。
                 account.state = refreshed.state.clone();
@@ -851,6 +875,75 @@ pub async fn probe_doubao_credential(credential: &str) -> Result<f64, String> {
 /// 网络故障 ⇒ 落库但把警告带回前端（不能让一次断网把用户挡在门外）。
 pub fn is_credential_rejected(error: &str) -> bool {
     error.contains("登录凭据已失效") || error.contains("登录态已失效")
+}
+
+/// 账号名是否仍是旧版写死的合成名（[`DOUBAO_LOCAL_PLACEHOLDER`] /
+/// [`DOUBAO_WEB_PLACEHOLDER`]）。
+///
+/// 只有这两种名字会被上游用户名回填：用户自己起的名字（哪怕也叫「豆包」）
+/// 不在替换范围内，避免升级时把人的命名改掉。
+pub fn is_doubao_placeholder_name(name: &str) -> bool {
+    name == DOUBAO_LOCAL_PLACEHOLDER || name == DOUBAO_WEB_PLACEHOLDER
+}
+
+/// 从豆包 `/chat/` 首屏 HTML 里取当前登录账号的用户名（**纯函数**，便于单测）。
+///
+/// 结构：`window._ROUTER_DATA` 的 JSON 中
+/// `loaderData.chat_layout.chat_layout.accountInfo.data` 是账号资料，
+/// 优先 `name`、回落 `screen_name`。取不到 / 为空 ⇒ `None`。
+fn parse_doubao_username(html: &str) -> Option<String> {
+    let anchor = html.find("window._ROUTER_DATA")?;
+    let rest = html.get(anchor..)?;
+    let json_start = rest.find('{')?;
+    // JSON 紧跟 `</script>`：从这里截断，别把后面的脚本一起喂给解析器。
+    let json_end = rest.find("</script>")?;
+    let raw = rest.get(json_start..json_end)?;
+    let data: Value = serde_json::from_str(raw.trim().trim_end_matches(';')).ok()?;
+    let profile = data.pointer("/loaderData/chat_layout/chat_layout/accountInfo/data")?;
+    for key in ["name", "screen_name"] {
+        let Some(candidate) = profile.get(key).and_then(Value::as_str) else {
+            continue;
+        };
+        // 控制字符会污染 Rust 日志与前端布局；用户名上限 64 字符够用。
+        let cleaned: String = candidate.chars().filter(|ch| !ch.is_control()).collect();
+        let cleaned = cleaned.trim();
+        if !cleaned.is_empty() {
+            return Some(cleaned.chars().take(64).collect());
+        }
+    }
+    None
+}
+
+/// 读豆包当前登录账号的用户名；**任何失败都返回 `None`**，绝不阻断导入 / 刷新。
+///
+/// 数据源是 `/chat/` 的 SSR 首屏（`window._ROUTER_DATA`），比单独找账号接口稳：
+/// passport / alice / samantha 的 user-info 接口对本应用都无权限（error_code 16 / 404）。
+pub async fn fetch_doubao_username(credential: &str) -> Option<String> {
+    if credential.trim().is_empty() {
+        return None;
+    }
+    let client = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let response = client
+        .get(DOUBAO_CHAT_URL)
+        .header(header::COOKIE, credential)
+        .header(
+            header::ACCEPT,
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
+        .header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DoubaoDesktop/2.36.15 Chrome/147.0.7727.149 Safari/537.36")
+        .send()
+        .await
+        .ok()?;
+    // 302 跳登录页由 `redirect::none()` 原样返回，不是 2xx ⇒ 直接放弃。
+    if !response.status().is_success() {
+        return None;
+    }
+    let html = response.text().await.ok()?;
+    parse_doubao_username(&html)
 }
 
 async fn fetch_loomy(client: &Client, account: &Account) -> Result<Balance, String> {
@@ -1172,6 +1265,40 @@ pub async fn verify_account(provider: &str, account_id: &str) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 豆包用户名来自 `/chat/` 的 SSR `window._ROUTER_DATA`；后面还有别的 `<script>`
+    /// 时必须只解析前一段 JSON。
+    #[test]
+    fn reads_doubao_username_from_router_data() {
+        let html = r#"<!doctype html><html><body>
+<script>window._ROUTER_DATA = {"loaderData":{"chat_layout":{"chat_layout":{"accountInfo":{"data":{"name":"Jack","screen_name":"jack","mobile":"151******11"}}}}}};</script>
+<script>console.log("after")</script></body></html>"#;
+        assert_eq!(parse_doubao_username(html).as_deref(), Some("Jack"));
+    }
+
+    /// `name` 为空时回落 `screen_name`；两者都没有 ⇒ `None`（调用方回落占位名）。
+    #[test]
+    fn doubao_username_falls_back_to_screen_name() {
+        let html = r#"<script>window._ROUTER_DATA = {"loaderData":{"chat_layout":{"chat_layout":{"accountInfo":{"data":{"name":"","screen_name":"jack"}}}}}};</script>"#;
+        assert_eq!(parse_doubao_username(html).as_deref(), Some("jack"));
+        assert_eq!(parse_doubao_username("<html>未登录</html>"), None);
+        assert_eq!(
+            parse_doubao_username(
+                r#"<script>window._ROUTER_DATA = {"loaderData":{"chat_layout":{}}};</script>"#
+            ),
+            None
+        );
+    }
+
+    /// 只回填旧版写死的两个合成名；用户自己起的名字一律不动。
+    #[test]
+    fn only_placeholder_names_are_backfilled() {
+        assert!(is_doubao_placeholder_name(DOUBAO_LOCAL_PLACEHOLDER));
+        assert!(is_doubao_placeholder_name(DOUBAO_WEB_PLACEHOLDER));
+        assert!(!is_doubao_placeholder_name("Jack"));
+        assert!(!is_doubao_placeholder_name("豆包"));
+        assert!(!is_doubao_placeholder_name("我的豆包账号"));
+    }
 
     /// ★ P2-8：豆包探测的 **401 / 403 / 302** 三种响应都必须判为凭据失效。
     /// 旧实现只认 401，403/302 会落到 `body_json` 被当成「非 JSON / 网络故障」入库。

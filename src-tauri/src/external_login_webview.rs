@@ -305,9 +305,19 @@ pub async fn harvest_and_store<R: Runtime>(
     }
     // 凭据只在这一刻进入 core 的写库路径；返回值里只有账号 id。
     // ★ 同名凭据走 upsert：同一账号重复登录不会在列表里堆出多条「（网页登录）」。
+    // 显示名：豆包优先用上游用户名（读不到回落旧占位名），其它平台沿用「（网页登录）」。
+    let display_name = if provider == Provider::Doubao {
+        buddy_switch_core::modules::external_credits::fetch_doubao_username(&header)
+            .await
+            .unwrap_or_else(|| {
+                buddy_switch_core::modules::external_credits::DOUBAO_WEB_PLACEHOLDER.to_string()
+            })
+    } else {
+        format!("{}（网页登录）", provider.label())
+    };
     let (account_id, created) = buddy_switch_core::modules::external_credits::upsert_account_entry(
         provider.as_str(),
-        &format!("{}（网页登录）", provider.label()),
+        &display_name,
         &header,
         "",
     )?;
@@ -315,7 +325,7 @@ pub async fn harvest_and_store<R: Runtime>(
         "accountId": account_id,
         "created": created,
         "provider": provider.as_str(),
-        "name": format!("{}（网页登录）", provider.label()),
+        "name": display_name,
     }))
 }
 

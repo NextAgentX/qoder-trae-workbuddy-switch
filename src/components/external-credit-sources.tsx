@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, AlertTriangle, CalendarCheck, CheckCircle2, Download, ExternalLink, FileDown, Globe, KeyRound, Loader2, Plus, RefreshCw, ShieldCheck, Trash2, Users } from "lucide-react";
 import { AccountMoreMenu } from "@/components/account-more-menu";
 import { AVATAR_TEXT_CLASS, accountInitials, avatarTone } from "@/components/account-card";
@@ -125,6 +125,34 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   }, [lockedProvider, onAccountsChange, t]);
 
   useEffect(() => { void reload(); }, [reload]);
+
+  /* 存量账号的显示名还是旧版写死的「豆包（本机客户端）/（网页登录）」——旧版导入
+     没读用户名。这里静默刷新一次豆包来源，由后端把占位名换成上游用户名；失败就
+     保持原样，不 toast、不阻塞列表。`sessionStorage` 保证每个会话最多试一次，
+     避免取不到名字的账号每次进页面都打一遍上游。 */
+  const usernameBackfillTried = useRef(false);
+  useEffect(() => {
+    if (usernameBackfillTried.current || loading) return;
+    const pending = accounts.some(
+      (account) =>
+        account.provider === "doubao" &&
+        (account.name.endsWith("（本机客户端）") || account.name.endsWith("（网页登录）")),
+    );
+    if (!pending) return;
+    usernameBackfillTried.current = true;
+    const key = "external-doubao-username-backfill-v1";
+    try {
+      if (window.sessionStorage.getItem(key)) return;
+      window.sessionStorage.setItem(key, "1");
+    } catch {
+      /* 隐私模式禁用 sessionStorage：照常尝试一次 */
+    }
+    /* 刷新接口只返回被刷新来源的行，直接 setAccounts 会把其它来源的账号挤掉，
+       所以改走整表 reload。 */
+    void api.refreshExternalCreditProvider("doubao")
+      .then(() => reload())
+      .catch(() => { /* 用户名回填失败不影响账号列表 */ });
+  }, [accounts, loading, reload]);
 
   /* 豆包签到状态：账号页与概览卡读同一份快照，避免「卡片说已签、列表说未签」。
      `accounts` 变化（添加 / 删除 / 刷新）后重读一次；非豆包平台不请求。 */
