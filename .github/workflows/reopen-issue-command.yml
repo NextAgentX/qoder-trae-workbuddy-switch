@@ -32,8 +32,10 @@ permissions:
 jobs:
   reopen:
     name: Reopen issue on /reopen
-    # ★ 静态过滤全部放在 job 级 `if:`：不匹配的评论在 job 启动前就被丢掉，**不产生 run**。
-    #   放进 JS step 里判语义一样，但每条评论都会白起一个 runner。
+    # ★ 静态过滤全部放在 job 级 `if:`：不匹配的评论在 job 启动前就被丢掉。注意它**不是**
+    #   一条 run 都不留 —— 2026-12-15 实测（#300）：非 `/reopen` 开头的评论仍会产生一条
+    #   run 记录，结论 `skipped`，但 job 从未启动 runner、不消耗 Actions 分钟。
+    #   放进 JS step 里判语义一样，只是每条评论都会真起一个 runner。
     #
     # 三个条件：
     #   · `pull_request == null` —— `issue_comment` 对 PR 评论同样触发（PR 在 API 语义上
