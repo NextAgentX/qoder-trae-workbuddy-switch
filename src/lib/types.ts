@@ -2336,6 +2336,13 @@ export interface GatewayPoolSummary {
   available: number;
   cooling: number;
   disabled: number;
+  /**
+   * **凭据已失效**（`needs_relogin`）的账号数（issue #297，互斥态）。
+   *
+   * 与 `disabled` 分开计：处置不同 —— 这个要重新登录，那个是池内治理禁用。
+   * 目前只有 WorkBuddy 侧产出；缺失时按 0（不渲染该格）。
+   */
+  needsRelogin?: number;
   expired: number;
   zeroCredits: number;
   totalCredits: number;
@@ -2371,7 +2378,7 @@ export interface GatewayPoolSummary {
 export interface GatewayPoolAccount {
   uid: string;
   name: string;
-  status: "available" | "cooling" | "disabled" | "expired" | "no_credits" | "excluded";
+  status: "available" | "cooling" | "disabled" | "needs_relogin" | "expired" | "no_credits" | "excluded";
   /** 剩余积分；`null` = 尚未刷新过（未知），显示为「—」。 */
   credits: number | null;
   cooldownReason?: string | null;
@@ -2393,6 +2400,11 @@ export interface GatewayPoolAccount {
   excluded?: boolean;
   /** 排除备注（为什么排除）。 */
   excludedNote?: string | null;
+  /**
+   * 凭据已失效（`needs_relogin`，issue #297）。与 `disabled` 分开：
+   * 这个要**重新登录**，那个是池内禁用；选号按它硬过滤。
+   */
+  needsRelogin?: boolean;
   /** 在途请求数（`null`/缺失 = 未上报）。 */
   inFlight?: number;
   /**

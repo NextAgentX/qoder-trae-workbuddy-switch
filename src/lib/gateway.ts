@@ -98,6 +98,13 @@ export const POOL_STATUS_LABELS: Record<
     },
     tone: "danger",
   },
+  // ★ 凭据失效（issue #297）：与「已禁用」分开 —— 出口是重新登录，不是池内启用。
+  needs_relogin: {
+    get label() {
+      return t("shared.poolStatus.needsRelogin");
+    },
+    tone: "danger",
+  },
   expired: {
     get label() {
       return t("shared.poolStatus.expired");
@@ -135,6 +142,8 @@ export function normalizeGatewayPoolSummary(raw: unknown): GatewayPoolSummary {
     disabled: asNumber(record.disabled) ?? 0,
     expired: asNumber(record.expired) ?? 0,
     zeroCredits: asNumber(record.zeroCredits) ?? asNumber(record.zero_credits) ?? 0,
+    // ★ 凭据失效（issue #297）：互斥态，必须从「可用」里扣掉并单列一格。
+    needsRelogin: asNumber(record.needsRelogin) ?? asNumber(record.needs_relogin) ?? 0,
     excluded: asNumber(record.excluded) ?? 0,
     // ★ 模型级冷却是**正交**计数（issue #88）：账号仍可用，只是某几个模型被 429 罚了。
     //   漏了这一行 ⇒ 后端数得再对，卡片也永远显示 0（WB 侧此前整格都没有）。
@@ -152,6 +161,7 @@ export function normalizeGatewayPoolAccounts(raw: unknown): GatewayPoolAccount[]
     "available",
     "cooling",
     "disabled",
+    "needs_relogin",
     "expired",
     "no_credits",
     "excluded",

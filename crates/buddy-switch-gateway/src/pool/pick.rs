@@ -386,6 +386,7 @@ fn entry_usable<E: PoolEntryLike>(
     //   对外表现为整区 401 `no_credential`。判据放在**唯一入口**这里，自动覆盖
     //   加权 / 抽签 / 积分择优 / 顺序 / 偏好 / 粘性。
     entry.present_in_store()
+        && !entry.needs_relogin()
         && entry.healthy_for_request(now_ms, model)
         && !in_flight_full(entry, policy, now_ms)
 }
@@ -786,6 +787,89 @@ pub fn pick_with_preference<E: PoolEntryLike>(
     pick(entries, pick_seq, policy, now_ms, input)
 }
 
+/// 会话粘性被「显著更临期」的候选打破的阈值（issue #286 S2）。
+///
+/// 取 `expiry_urgency` 的**差值**：紧迫度是 `[0,1]` 的对数刻度（见
+/// [`expiry_urgency_ms`]），0.25 ≈ 「1 年 vs 3 个月」或「3 个月 vs 2 周」这一级的差距。
+/// 太小吃不掉噪声（紧迫度随 `soonestExpireAt` 抖动），太大则粘性永远不被打破 ——
+/// 正是 issue #286 报的「临期优先形同虚设」。
+pub const SOFT_PREFERENCE_OVERRIDE_MARGIN: f64 = 0.25;
+
+/// 候选可用时返回它的到期紧迫度，不可用返回 `None`（判据与 [`pick`] 同源）。
+fn usable_urgency<E: PoolEntryLike>(
+    entries: &BTreeMap<String, E>,
+    policy: &PickPolicy,
+    now_ms: i64,
+    input: &PickInput<'_>,
+    uid: &str,
+) -> Option<f64> {
+    let usable = is_usable(
+        entries,
+        policy,
+        uid,
+        now_ms,
+        input.model,
+        input.excluded,
+        input.allowed,
+    );
+    if !usable || input.tried.contains(uid) {
+        return None;
+    }
+    // 域过滤与 `pick` 同一条：别的域（CN/Global）的号不参与比较。
+    if let Some(wanted) = input.realm {
+        if entries.get(uid).and_then(|entry| entry.realm()) != Some(wanted) {
+            return None;
+        }
+    }
+    Some(entries.get(uid)?.expiry_urgency(now_ms).clamp(0.0, 1.0))
+}
+
+/// **软偏好**选号：会话粘性用这一档 —— 粘住同一个号是优化，不是约束（issue #286 S2）。
+///
+/// ## 与 [`pick_with_preference`] 的分工
+///
+/// - `pick_with_preference`（硬偏好）= 用户显式「指定账号」。**不得**被任何权重推翻：
+///   他点的是「先用这个号」，看到请求跑到别的号上就是功能没做。
+/// - 本函数（软偏好）= 会话粘性。粘性的目的是「同一段对话尽量复用同一个号」（缓存、
+///   风控画像稳定），但当**另一个可用号显著更临期**时，继续粘着就等于把快过期的额度
+///   放到过期 —— 这正是 #286 里「粘性绕过权重、临期优先形同虚设」的成因。
+///
+/// 判据：存在另一个可用候选，其 `expiry_urgency` 比粘性号高出
+/// [`SOFT_PREFERENCE_OVERRIDE_MARGIN`] 时，放弃粘性走 [`pick`]（走完整的六因子权重）；
+/// 否则仍由 [`pick_with_preference`] 短路粘住。
+///
+/// ⚠️ 比较对象是**硬过滤后**的可用候选，不再叠 `pick` 的成本分层与短名单 ——
+/// 这是有意的近似：多一层模拟会把「粘不粘」变成一段难以复算的推理，而错判的代价
+/// 只是「这一次没粘住」，不是错误路由。
+pub fn pick_with_soft_preference<E: PoolEntryLike>(
+    entries: &mut BTreeMap<String, E>,
+    pick_seq: &mut u64,
+    policy: &PickPolicy,
+    now_ms: i64,
+    input: &PickInput<'_>,
+    preferred_uid: Option<&str>,
+) -> Option<String> {
+    let Some(uid) = preferred_uid else {
+        return pick(entries, pick_seq, policy, now_ms, input);
+    };
+    let Some(preferred_urgency) = usable_urgency(entries, policy, now_ms, input, uid) else {
+        // 粘性号不可用 ⇒ 与硬偏好同样的取向：回落自动择优。
+        return pick(entries, pick_seq, policy, now_ms, input);
+    };
+    let rival_is_urgent = {
+        let threshold = preferred_urgency + SOFT_PREFERENCE_OVERRIDE_MARGIN;
+        entries
+            .keys()
+            .filter(|other| other.as_str() != uid)
+            .filter_map(|other| usable_urgency(entries, policy, now_ms, input, other.as_str()))
+            .any(|urgency| urgency >= threshold)
+    };
+    if rival_is_urgent {
+        return pick(entries, pick_seq, policy, now_ms, input);
+    }
+    pick_with_preference(entries, pick_seq, policy, now_ms, input, preferred_uid)
+}
+
 /// 加权抽签：`wi = round(w * 1e6)`，下界 1；前缀累积首个命中者胜出。
 fn draw_weighted<'a>(items: &[&'a Candidate], rng: &mut Pcg32) -> Option<&'a Candidate> {
     if items.is_empty() {
@@ -845,6 +929,9 @@ fn pick_earliest_expiry<E: PoolEntryLike>(
                 || entry.is_disabled()
                 // 账号库里已没有 ⇒ 兜底也别挑它（与 `entry_usable` 同判据）。
                 || !entry.present_in_store()
+                // 凭据已失效 ⇒ 半开探针也别挑它（issue #297）：被吊销的 token
+                // 不会因为「等一会儿」恢复，探一次只会再烧一次上游调用。
+                || entry.needs_relogin()
                 || input.excluded.contains(entry.uid())
                 || !in_allowed(input, entry.uid())
             {
@@ -1841,6 +1928,187 @@ mod tests {
                 1
             ),
             None
+        );
+    }
+
+    /// ★ issue #297：凭据已失效（账号库 `needs_relogin`）的号**任何路径都不得被选中**。
+    ///
+    /// 这条钉住的是根因：账号库早就落了 `needs_relogin`，池却不认它 ⇒ 一个凭据
+    /// 被吊销的号在 60 秒浅冷却到期后又变回「可路由」，被选中必然再撞一次 401
+    /// （对外的 400 `client` 还会让客户端判为不可重试）。
+    ///
+    /// 反向对照（同样必红）：删掉 `entry_usable` 或 `pick_earliest_expiry` 里的
+    /// `needs_relogin` 判据 —— 前者让择优/粘性挑到失效号，后者让「池里只剩失效号」
+    /// 时仍拿它去做半开探针，症状与不修一模一样。
+    #[test]
+    fn needs_relogin_accounts_are_never_selected() {
+        let mut dead = base_entry("dead");
+        dead.needs_relogin = true;
+        let mut pool = pool_of(vec![dead.clone(), base_entry("good")]);
+        let mut seq = 0;
+        assert_eq!(
+            pick(
+                &mut pool,
+                &mut seq,
+                &policy(),
+                NOW,
+                None,
+                "",
+                &HashSet::new(),
+                1
+            ),
+            Some("good".to_string()),
+            "池里还有健康号时必须选健康的那个，而不是失效凭据"
+        );
+        assert_eq!(pool["dead"].used_seq, 0, "失效号不得被记为已使用");
+
+        // 粘性 / 偏好短路同样不认它（否则 `preferred` 就成了一条绕过硬过滤的口子）。
+        assert_eq!(
+            pick_with_preference(
+                &mut pool,
+                &mut seq,
+                &policy(),
+                NOW,
+                &PickInput::new(None, "", &HashSet::new(), 1),
+                Some("dead"),
+            ),
+            Some("good".to_string()),
+            "偏好命中失效号时必须退回择优，而不是照旧短路返回"
+        );
+
+        // 只剩失效号：择优与兜底都不给号 —— 宁可对外 401 让人去重新登录，
+        // 也不要拿一个必然 401 的凭据再烧一次上游调用。
+        let mut only_dead = pool_of(vec![dead]);
+        assert_eq!(
+            pick(
+                &mut only_dead,
+                &mut seq,
+                &policy(),
+                NOW,
+                None,
+                "",
+                &HashSet::new(),
+                1
+            ),
+            None,
+            "唯一候选是失效凭据时，兜底探针也必须放弃（`pick_earliest_expiry` 同判据）"
+        );
+    }
+
+    /// ★ issue #286 S2：软偏好（会话粘性）必须能被「显著更临期」的候选打破，
+    /// 而**硬偏好**（用户显式「指定账号」）不能被任何权重推翻。
+    ///
+    /// 反向对照：把 `pick_with_soft_preference` 换成 `pick_with_preference`（= 回到改造前
+    /// 的粘性短路）⇒ 首条断言变 `sticky`，正是 issue 报的「临期优先形同虚设」。
+    /// 第二条断言是它**不可反向使用**的护栏：改硬偏好也会让路 ⇒ 用户点「指定账号」
+    /// 却跑到别的号上，那是另一个功能事故。
+    #[test]
+    fn soft_preference_yields_to_a_significantly_more_urgent_account() {
+        // 粘性号：一年后到期（紧迫度 ≈ 0）
+        let mut sticky = base_entry("sticky");
+        sticky.credits = 100;
+        sticky.credits_refreshed_ms = NOW;
+        sticky.soonest_expire_at_ms = Some(NOW + 365 * 86_400_000);
+        // 竞争号：1 分钟后到期（紧迫度 ≈ 1.0）
+        let mut urgent = base_entry("urgent");
+        urgent.credits = 100;
+        urgent.credits_refreshed_ms = NOW;
+        urgent.soonest_expire_at_ms = Some(NOW + 60_000);
+
+        let mut policy = policy();
+        policy.deterministic = true;
+        policy.expiry_urgency_weight = 50.0;
+        let mut seq = 0;
+
+        let mut pool = pool_of(vec![sticky.clone(), urgent.clone()]);
+        assert_eq!(
+            pick_with_soft_preference(
+                &mut pool,
+                &mut seq,
+                &policy,
+                NOW,
+                &PickInput::new(None, "", &HashSet::new(), 1),
+                Some("sticky"),
+            ),
+            Some("urgent".to_string()),
+            "差 0.25 以上时必须让路，否则快过期的额度会被粘到过期"
+        );
+
+        // 阳性对照：同一组数据走**硬**偏好 ⇒ 纹丝不动。
+        let mut hard_pool = pool_of(vec![sticky, urgent]);
+        assert_eq!(
+            pick_with_preference(
+                &mut hard_pool,
+                &mut seq,
+                &policy,
+                NOW,
+                &PickInput::new(None, "", &HashSet::new(), 1),
+                Some("sticky"),
+            ),
+            Some("sticky".to_string()),
+            "用户显式指定的号不得被到期紧迫度推翻"
+        );
+    }
+
+    /// 紧迫度差**没到阈值**时仍要粘住 —— 否则粘性会退化成「每次都重新抽签」。
+    ///
+    /// 两个号都还有余额、到期日只差三倍（30 天 vs 10 天，紧迫度差 ≈0.08 < 0.25）。
+    #[test]
+    fn soft_preference_keeps_sticky_account_when_urgency_is_close() {
+        let mut sticky = base_entry("sticky");
+        sticky.credits = 100;
+        sticky.credits_refreshed_ms = NOW;
+        sticky.soonest_expire_at_ms = Some(NOW + 30 * 86_400_000);
+        let mut slightly_sooner = base_entry("sooner");
+        slightly_sooner.credits = 100;
+        slightly_sooner.credits_refreshed_ms = NOW;
+        slightly_sooner.soonest_expire_at_ms = Some(NOW + 10 * 86_400_000);
+
+        let mut policy = policy();
+        policy.deterministic = true;
+        policy.expiry_urgency_weight = 50.0;
+        let mut seq = 0;
+        let mut pool = pool_of(vec![sticky, slightly_sooner]);
+        assert_eq!(
+            pick_with_soft_preference(
+                &mut pool,
+                &mut seq,
+                &policy,
+                NOW,
+                &PickInput::new(None, "", &HashSet::new(), 1),
+                Some("sticky"),
+            ),
+            Some("sticky".to_string()),
+            "小差距不足以打破粘性（阈值 0.25 的意义就在这儿）"
+        );
+    }
+
+    /// 软偏好号**不可用**时与硬偏好同样回落 —— 粘性从不是「约束」。
+    ///
+    /// 这里用「凭据已失效」（issue #297）做不可用样本：零积分**不是**硬过滤
+    /// （余额为 0 只是权重最低，仍可被选中），拿它当反例会测到一个错误的假设。
+    #[test]
+    fn soft_preference_falls_back_when_the_sticky_account_is_unusable() {
+        let mut sticky = base_entry("sticky");
+        sticky.credits = 100;
+        sticky.credits_refreshed_ms = NOW;
+        sticky.needs_relogin = true;
+        let mut other = base_entry("other");
+        other.credits = 100;
+        other.credits_refreshed_ms = NOW;
+
+        let mut seq = 0;
+        let mut pool = pool_of(vec![sticky, other]);
+        assert_eq!(
+            pick_with_soft_preference(
+                &mut pool,
+                &mut seq,
+                &policy(),
+                NOW,
+                &PickInput::new(None, "", &HashSet::new(), 1),
+                Some("sticky"),
+            ),
+            Some("other".to_string())
         );
     }
 

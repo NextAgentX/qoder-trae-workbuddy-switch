@@ -408,10 +408,10 @@ fn response_error_text(response: &Value) -> String {
 /// - 其余 401/403 ⇒ 提示重新登录或从本机导入。
 fn unauthorized_user_message(revoked: bool) -> String {
     if revoked {
-        "该账号的登录会话已被服务端吊销（本地显示的到期时间不再可信）。下一步：在 WorkBuddy 客户端里确认登录同一账号后，用「从本机导入」覆盖该条目；或直接重新扫码登录。自动刷新无法恢复这种状态。"
+        "该账号的登录会话已被服务端吊销（本地显示的到期时间不再可信）。下一步：在 WorkBuddy 客户端里确认登录同一账号后，用「从客户端导入」覆盖该条目；或直接重新扫码登录。自动刷新无法恢复这种状态。"
             .to_string()
     } else {
-        "该账号的登录凭据被服务端拒绝。下一步：重新登录该账号，或用「从本机导入」覆盖成本机客户端当前的登录态。"
+        "该账号的登录凭据被服务端拒绝。下一步：重新登录该账号，或用「从客户端导入」覆盖成本机客户端当前的登录态。"
             .to_string()
     }
 }
@@ -1253,7 +1253,7 @@ mod tests {
             "不得回显上游英文标题: {error}"
         );
         assert!(
-            error.contains("重新登录") || error.contains("从本机导入"),
+            error.contains("重新登录") || error.contains("从客户端导入"),
             "必须给出下一步动作: {error}"
         );
     }

@@ -2702,6 +2702,106 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
+
+    // ── issue #44：失效的本机登录态不得覆盖账号库 ────────────────────────────
+
+    /// 过期判定只看本地能判死的三档；「不知道」（无 `expiresAt`）不得当失效。
+    #[test]
+    fn imported_credential_invalid_reason_reads_local_expiry_only() {
+        let now = now_ms();
+        // ① 访问令牌已过期，无刷新令牌 ⇒ 失效。
+        assert!(imported_credential_invalid_reason(
+            &json!({"expiresAt": an_hour_ago(), "access_token": "at"}),
+            now
+        )
+        .is_some());
+        // ② 访问令牌已过期、刷新令牌也在但同样已过期 ⇒ 失效。
+        assert!(imported_credential_invalid_reason(
+            &json!({
+                "expiresAt": an_hour_ago(),
+                "refresh_token": "rt",
+                "refreshExpiresAt": an_hour_ago(),
+            }),
+            now
+        )
+        .is_some());
+        // ③ 访问令牌过期、但刷新令牌与它的到期时间都还没到 ⇒ 有退路，不算失效。
+        assert_eq!(
+            imported_credential_invalid_reason(
+                &json!({
+                    "expiresAt": an_hour_ago(),
+                    "refresh_token": "rt",
+                    "refreshExpiresAt": in_a_day(),
+                }),
+                now
+            ),
+            None
+        );
+        // ④ 没有 expiresAt（不知道）⇒ 不当成失效。
+        assert_eq!(
+            imported_credential_invalid_reason(&json!({"access_token": "at"}), now),
+            None
+        );
+        // ⑤ 秒值（上游给秒）同样被正确量级归一：1e9 级别的「过期」应判过期。
+        let past_seconds = (now / 1000) - 3600;
+        assert!(
+            imported_credential_invalid_reason(
+                &json!({"expiresAt": past_seconds, "access_token": "at"}),
+                now
+            )
+            .is_some(),
+            "秒形态的过期时间也必须判过期"
+        );
+    }
+
+    /// 端到端：客户端里那份已过期 ⇒ `import_local_for` 拒绝且**不动账号库**（好账号原样在）。
+    #[test]
+    fn import_local_refuses_expired_client_credential_without_touching_store() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-import-expired-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        // 账号库里已有一条正常账号（旧实现下，它会连同 uid 一起被过期那笔覆盖掉）。
+        let good = json!({
+            "id": "a-good",
+            "uid": "u-good",
+            "nickname": "好账号",
+            "domain": "www.codebuddy.cn",
+            "access_token": "fresh-token",
+            "refresh_token": "fresh-refresh",
+            "expiresAt": in_a_day(),
+        });
+        save_accounts_for(Region::Cn, &[good]).expect("seed store");
+
+        // 客户端认证文件里是同一个 uid 的**过期**登录态，且没有刷新令牌。
+        let path = crate::modules::auth_file::auth_file_path_for(Region::Cn);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let auth = json!({
+            "uid": "u-good",
+            "nickname": "好账号",
+            "auth": { "accessToken": "stale-token" },
+            "expiresAt": an_hour_ago(),
+        });
+        std::fs::write(&path, auth.to_string()).expect("seed auth file");
+
+        let error = import_local_for(Region::Cn).unwrap_err();
+        assert!(error.contains("登录状态已失效"), "{error}");
+        assert!(error.contains("未写入账号库"), "{error}");
+
+        let after = load_accounts_for(Region::Cn);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0]["id"], "a-good");
+        assert_eq!(
+            after[0]["access_token"], "fresh-token",
+            "不得覆盖已有正常账号"
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3200,11 +3300,63 @@ pub fn import_local() -> Result<Value, String> {
 }
 
 /// 按 region 导入本机当前账号（从该 region 认证文件读取）。
+///
+/// ★ issue #44：**先判这份本机登录态是否已失效，失效就整次拒绝、不动账号库**。
+///
+/// 用户报障现场（issue #44，2026-12）：误点「从客户端导入」时，客户端里那份登录态
+/// 其实已经过期，而账号库里同 uid 的账号还是好的 —— 旧实现无条件按 uid 覆盖，
+/// 把好账号换成了过期记录，用户只能重新登录。这里补一道「只收有效凭据」的闸。
 pub fn import_local_for(region: Region) -> Result<Value, String> {
     let acc = crate::modules::auth_file::import_from_auth_file_for(region)
         .ok_or("未读取到本地 WorkBuddy 登录信息")?;
+    if let Some(reason) = imported_credential_invalid_reason(&acc, now_ms()) {
+        let name = account_display_name(&acc);
+        return Err(format!(
+            "识别到客户端账号「{name}」，但登录状态已失效（{reason}）—— 未写入账号库。请先在客户端重新登录后再导入。"
+        ));
+    }
     let saved = save_collected_account_for(region, acc).map_err(|e| e.to_string())?;
     Ok(account_meta_for(region, &saved))
+}
+
+/// 把 `expiresAt` 一族的秒 / 毫秒归一为毫秒（量级判据同 `qoder::refresh::expiry_ms`）。
+fn expiry_ms_of(value: Option<&Value>) -> Option<i64> {
+    let value = value?.as_i64()?;
+    Some(if value < 100_000_000_000 {
+        value.saturating_mul(1000)
+    } else {
+        value
+    })
+}
+
+/// 本机导入拿到的这份凭据是否**已经失效**（纯函数，可测）。
+///
+/// 判据只取「本地就能判死」的三档，**绝不猜**：
+///
+/// 1. `access_token` 的 `expiresAt` 已过，且**没有** `refresh_token` ⇒ 失效；
+/// 2. `access_token` 已过，且 `refreshExpiresAt` 也已过 ⇒ 失效（刷新令牌也死了）；
+/// 3. 其余（含 `expiresAt` 缺失 —— 不知道 ≠ 已失效）⇒ 不判失效，照常导入。
+///
+/// 服务端吊销（12153 之类）本地看不出来 —— 那属于在线校验的范畴，这里不越界；
+/// 只需要覆盖「用户点错时客户端那份早已过期」这一种报障形态。
+fn imported_credential_invalid_reason(acc: &Value, now: i64) -> Option<&'static str> {
+    let access_expired = expiry_ms_of(acc.get("expiresAt")).is_some_and(|at| at <= now);
+    if !access_expired {
+        return None;
+    }
+    let has_refresh = match acc.get("refresh_token") {
+        // 明文刷新令牌 —— 非空即算有退路；信封（对象）拿不到明文，也不判死。
+        Some(Value::String(token)) => !token.trim().is_empty(),
+        Some(Value::Object(map)) => map.contains_key("$wbEncrypted"),
+        _ => false,
+    };
+    if !has_refresh {
+        return Some("访问令牌已过期，且没有可用的刷新令牌");
+    }
+    if expiry_ms_of(acc.get("refreshExpiresAt")).is_some_and(|at| at <= now) {
+        return Some("访问令牌与刷新令牌均已过期");
+    }
+    None
 }
 
 // 手动添加账号（token 方式）已随 UI 入口「手动添加」一并下线；

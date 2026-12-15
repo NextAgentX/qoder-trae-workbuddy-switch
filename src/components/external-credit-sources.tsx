@@ -27,6 +27,7 @@ import { openInSystemBrowser, closeAuthPage, openAuthPage } from "@/lib/auth-ope
 import { formatCredits } from "@/components/usage/format";
 import { shouldOpenAccountDetail } from "@/lib/account-open-guard";
 import { useT } from "@/lib/i18n";
+import { scopeOf } from "@/lib/scope";
 import type { TranslationKey } from "@/locales/zh";
 import { useSlowLoading } from "@/lib/use-slow-loading";
 import { getExternalPlatformSettings, saveExternalPlatformSettings } from "@/lib/external-platforms";
@@ -886,6 +887,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
         open={addDrawerOpen}
         onOpenChange={setAddDrawerOpen}
         scopeLabel={providerLabel(provider, t)}
+        scope={scopeOf(provider, "cn")}
         installed
         ways={["oauth", "local", "backup"]}
         extraOptions={[{

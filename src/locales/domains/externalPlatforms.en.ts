@@ -151,7 +151,7 @@ export const en = {
   "externalPlatforms.login.raccoon": "Web sign-in (recommended)",
   "externalPlatforms.login.raccoonHint": "Sign in and consent in the browser; the app completes automatically with no token copying.",
   "externalPlatforms.login.raccoonWaiting": "Waiting for browser authorization…",
-  "externalPlatforms.login.loomy": "Import from local Loomy client",
+  "externalPlatforms.login.loomy": "Import from Loomy client",
   "externalPlatforms.login.loomyHint": "Reads the signed-in session from the Loomy desktop client; read-only, never modifies client files.",
   "externalPlatforms.login.doubaoOpen": "Open Doubao sign-in page",
   "externalPlatforms.login.doubaoHint": "After signing in, copy the Cookie header of any request from browser devtools and paste it into the field below.",

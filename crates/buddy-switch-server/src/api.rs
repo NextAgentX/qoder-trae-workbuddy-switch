@@ -1602,7 +1602,7 @@ async fn api_accounts_import_local(Json(body): Json<Value>) -> Response {
                 Ok(Ok(value)) => json_ok(value),
                 Ok(Err(error)) => json_err(error, StatusCode::BAD_REQUEST),
                 Err(error) => json_err(
-                    format!("导入本机账号失败: {error}"),
+                    format!("从客户端导入账号失败: {error}"),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
             }
@@ -3887,7 +3887,7 @@ async fn api_external_credit_accounts_import(Json(body): Json<Value>) -> Respons
 /// 所以文案要引导用户「改用别的登录方式」，而不是「该功能不可用」。
 async fn api_external_login_webview_desktop_only() -> Response {
     json_err(
-        "应用内登录窗需要桌面版：当前运行的是一体化服务端/命令行形态，没有内嵌浏览器。豆包仍可用「从本机导入」读取桌面客户端的登录态，小浣熊与 Loomy 的授权流程也不受影响。".to_string(),
+        "应用内登录窗需要桌面版：当前运行的是一体化服务端/命令行形态，没有内嵌浏览器。豆包仍可用「从客户端导入」读取桌面客户端的登录态，小浣熊与 Loomy 的授权流程也不受影响。".to_string(),
         StatusCode::BAD_REQUEST,
     )
 }
@@ -5426,7 +5426,7 @@ async fn api_trae_import_local(Json(body): Json<Value>) -> Response {
         Ok(Ok(value)) => json_ok(value),
         Ok(Err(error)) => json_err(error, StatusCode::BAD_REQUEST),
         Err(error) => json_err(
-            format!("导入本机账号失败: {error}"),
+            format!("从客户端导入账号失败: {error}"),
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
     }

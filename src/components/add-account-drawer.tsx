@@ -40,6 +40,7 @@ import type { LucideIcon } from "lucide-react";
 import { ArrowRight, Download, LogIn, TriangleAlert, Upload } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { ScopeMark } from "@/components/scope-chip";
 import { DemoAction } from "@/components/demo-action";
 import {
   Sheet,
@@ -48,6 +49,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { scopeParts, type Scope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
 
 export type AddAccountWay = "oauth" | "local" | "backup";
@@ -93,6 +95,11 @@ export interface AddAccountDrawerProps {
   onOpenChange: (open: boolean) => void;
   /** 作用域显示名（如「WorkBuddy 国际版」），用于副标题。 */
   scopeLabel: string;
+  /**
+   * 当前作用域 —— 「从客户端导入」卡改用**该作用域的官方应用图标**（issue #44），
+   * 不再用通用的上箭头 `Upload`。缺省时退回 `Upload`（保持既有调用方的行为）。
+   */
+  scope?: Scope;
   /** 当前作用域是否检测到客户端 —— 未检测到时禁用「从本机导入」并给提示。 */
   installed: boolean;
   onPick: (way: AddAccountWay) => void;
@@ -131,12 +138,15 @@ export interface AddAccountDrawerProps {
 /** 单个 `.opt` 可点卡（原型 `demo.css:509-519`）。 */
 function Option({
   icon: Icon,
+  iconNode,
   title,
   desc,
   disabled,
   onClick,
 }: {
-  icon: LucideIcon;
+  icon?: LucideIcon;
+  /** 直接给一个渲染好的图标节点（如 `ScopeMark`），与 `icon` 二选一。 */
+  iconNode?: ReactNode;
   title: string;
   desc: string;
   disabled?: boolean;
@@ -154,7 +164,7 @@ function Option({
     >
       {/* 32×32 / r9 / 底 --muted（原型 `.opt .ico`，`demo.css:515`） */}
       <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-muted text-muted-foreground">
-        <Icon className="size-4" aria-hidden="true" />
+        {iconNode ?? (Icon ? <Icon className="size-4" aria-hidden="true" /> : null)}
       </span>
       {/* `.t b` 12.5px/550 · `.t span` 11px muted（`demo.css:518-519`） */}
       <span className="min-w-0 flex-1">
@@ -219,6 +229,7 @@ export function AddAccountDrawer({
   open,
   onOpenChange,
   scopeLabel,
+  scope,
   installed,
   onPick,
   ways = ["oauth", "local", "backup"],
@@ -261,7 +272,16 @@ export function AddAccountDrawer({
               /* ⚠️ **不置灰**（issue #62）：禁用既不给原因也不给替代，用户只会看到
                  「点不动」。没装客户端时它仍然可点，由页面回一句「改用哪两条路」。 */
               <Option
-                icon={Upload}
+                icon={scope ? undefined : Upload}
+                iconNode={
+                  scope ? (
+                    <ScopeMark
+                      product={scopeParts(scope).product}
+                      size={16}
+                      className="rounded-[4px]"
+                    />
+                  ) : undefined
+                }
                 title={labels.localTitle}
                 desc={installed ? labels.localDesc : labels.notInstalled}
                 onClick={() => {

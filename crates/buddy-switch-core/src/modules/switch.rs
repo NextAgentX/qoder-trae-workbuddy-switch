@@ -195,7 +195,7 @@ pub fn switch_account_cross_with_sync(
         .ok_or_else(|| format!("账号不存在: {account_id}"))?;
     if acc.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
         return Err(
-            "该账号 refresh 已被服务端吊销，自动刷新无法恢复，请重新登录或使用『从本机导入』覆盖"
+            "该账号 refresh 已被服务端吊销，自动刷新无法恢复，请重新登录或使用『从客户端导入』覆盖"
                 .to_string(),
         );
     }
@@ -438,7 +438,7 @@ mod tests {
         let error = switch_account_for(region, None, "acct-revoked", false, &[]).unwrap_err();
         assert_eq!(
             error,
-            "该账号 refresh 已被服务端吊销，自动刷新无法恢复，请重新登录或使用『从本机导入』覆盖"
+            "该账号 refresh 已被服务端吊销，自动刷新无法恢复，请重新登录或使用『从客户端导入』覆盖"
         );
         assert!(
             !auth_file::auth_file_path_for(region).exists(),

@@ -2492,6 +2492,7 @@ export default function TraeAccountsPage() {
         open={addDrawerOpen}
         onOpenChange={setAddDrawerOpen}
         scopeLabel={scopeLabel(t, scope)}
+        scope={scope}
         installed={regionStatus?.installed ?? false}
         onPick={(way: AddAccountWay) => {
           /* 与 WorkBuddy 同构：先关抽屉，再进入对应流程。 */

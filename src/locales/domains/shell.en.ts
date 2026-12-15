@@ -347,6 +347,8 @@ export const en = {
   "unifiedGateway.pool.total": "{count} total",
   "unifiedGateway.pool.cooling": "{count} cooling",
   "unifiedGateway.pool.disabled": "{count} disabled",
+  // Credential dead (issue #297): the fix is signing in again on that account.
+  "unifiedGateway.pool.needsRelogin": "{count} need re-login",
   "unifiedGateway.pool.expired": "{count} expired",
   "unifiedGateway.pool.zeroCredits": "{count} zero-credit",
   "unifiedGateway.pool.modelCooling": "{count} model-cooling",
