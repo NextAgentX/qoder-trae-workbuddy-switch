@@ -58,6 +58,15 @@ pub trait PoolEntryLike {
         true
     }
 
+    /// 账号库里的凭据是否**已失效**（`needs_relogin`）。默认 `false`（没有这一维的产品线）。
+    ///
+    /// ★ 与 [`Self::present_in_store`] 同一条纪律：这是**硬过滤**，必须让自动选号、
+    /// 偏好/粘性短路、全冷却兜底探针三处用**同一个判据**。少接一处，症状就是
+    /// 「明明有别的号可用，却反复撞一个凭据已死的号，而且不报错」。
+    fn needs_relogin(&self) -> bool {
+        false
+    }
+
     /// 可用积分总量。
     fn credits(&self) -> i64;
 

@@ -1397,6 +1397,12 @@ export function UnifiedGatewayView({
                               {pool.disabled > 0 && (
                                 <span>{t("unifiedGateway.pool.disabled", { count: pool.disabled })}</span>
                               )}
+                              {/* 凭据失效（issue #297）：与「已禁用」分开点名 —— 处置是重新登录。 */}
+                              {(pool.needs_relogin ?? 0) > 0 && (
+                                <span className="text-destructive">
+                                  {t("unifiedGateway.pool.needsRelogin", { count: pool.needs_relogin ?? 0 })}
+                                </span>
+                              )}
                               {(pool.expired ?? 0) > 0 && (
                                 <span>{t("unifiedGateway.pool.expired", { count: pool.expired ?? 0 })}</span>
                               )}

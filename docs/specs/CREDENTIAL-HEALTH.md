@@ -1,6 +1,7 @@
 # 凭据健康台账（issue #259）
 
-> 状态：现行（2026-12-09）· WorkBuddy 已接入；Trae / Qoder 待接入
+> 状态：现行（2026-12-15）· WorkBuddy 已接入；Trae / Qoder 待接入
+> 2026-12-15：追加池侧硬过滤（`needs_relogin`，issue #297）—— 见「与账号可用性的边界」。
 
 ## 它解决什么
 
@@ -43,6 +44,24 @@
 唯一的联动是反向的：`refresh_account_token_for` 成功后调用
 `risk_control::recover_platform_account` 清掉该账号的持久化暂停 —— 刷新成功是
 「凭据已恢复」的最强证据，否则用户重登后仍会被旧暂停挡在网关选号之外。
+
+### 池侧硬过滤（issue #297，2026-12-15）
+
+账号库落的 `needs_relogin`（refresh token 被吊销 / 12153）过去**没有进池**：池只同步
+`uid / realm / nickname`，于是凭据已死的号在 60 秒浅冷却到期后又变回「可路由」，
+选它必再撞一次 401（对外还被导出成 400 `client`，客户端判为不可重试）。现在：
+
+| 环节 | 行为 | 落点 |
+|:--|:--|:--|
+| 同步 | 读账号 JSON 的 `needs_relogin` 写进池条目，**变化才标脏**（随池文件持久化） | `Pool::sync_accounts`、`PersistedEntry` |
+| 选号 | 失效号不进候选 —— 加权 / 抽签 / 积分择优 / 顺序 / 偏好 / 粘性用**同一个判据** | `pick::entry_usable`（经 `PoolEntryLike::needs_relogin`） |
+| 全冷却兜底 | 也不拿它做半开探针：被吊销的 token 不会「等一会儿」自愈 | `pick::pick_earliest_expiry` |
+| 摘要 | 单列一态 `needs_relogin`（与 `disabled` 分开）；不变量：`available + cooling + disabled + needs_relogin + expired + zero_credits + excluded == total` | `PoolSummary` |
+| 状态列表 / 池卡 | `status: "needs_relogin"` + `needsRelogin: true`，原因（如 12153）照常显示 | `Pool::status_list`、`account-pool-card.tsx` |
+| 对外错误 | 池耗尽文案点名「N 个凭据已失效（需重新登录）」；上游 401/403 对外 401 `session_dead` | `error.rs`、`routes/relay.rs` |
+
+重新登录后账号库清旗标，**下一次同步即恢复可用**，不需要「复活」这个动作。
+`disabled` 仍是网关侧终态（三振 / 人工），两者互斥且处置不同，不能合并显示。
 
 ## 账号级「暂停自动任务」
 

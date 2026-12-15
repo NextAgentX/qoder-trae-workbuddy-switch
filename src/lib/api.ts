@@ -3120,6 +3120,13 @@ export interface UnifiedGatewayPool {
   disabled: number;
   expired?: number;
   zero_credits?: number;
+  /**
+   * **凭据已失效（需重新登录）** 的账号数（互斥态，issue #297）。
+   *
+   * 只由 WB 池产出（Trae / Qoder 没有这个旗标 ⇒ 缺失按 0）。与 `disabled` 分开：
+   * 处置是「重新登录那个号」，不是「去池里点启用」。
+   */
+  needs_relogin?: number;
   total_credits?: number;
   /** Qoder 独有：此刻有模型级冷却的账号数（与账号级 `cooling` 正交）。 */
   model_cooling?: number;

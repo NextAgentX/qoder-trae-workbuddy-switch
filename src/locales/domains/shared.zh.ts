@@ -67,6 +67,8 @@ export const zh = {
   "shared.poolStatus.available": "可用",
   "shared.poolStatus.cooling": "冷却中",
   "shared.poolStatus.disabled": "会话失效",
+  // 凭据失效（issue #297）：出口是重新登录，与「会话失效 / 池内禁用」区分开。
+  "shared.poolStatus.needsRelogin": "需重新登录",
   "shared.poolStatus.expired": "积分过期",
   "shared.poolStatus.noCredits": "零积分",
   "shared.poolStatus.excluded": "已排除",
@@ -432,6 +434,7 @@ export const zh = {
     "这些账号状态正常，只是并发额度占满（在途请求还没结束）；几秒后自动恢复，无需任何操作。",
   "shared.gateway.pool.tile.cooling": "冷却中",
   "shared.gateway.pool.tile.disabled": "会话失效",
+  "shared.gateway.pool.tile.needsRelogin": "需重新登录",
   "shared.gateway.pool.tile.expired": "积分过期",
   "shared.gateway.pool.tile.zeroCredits": "零积分",
   "shared.gateway.pool.tile.excluded": "已排除",
@@ -924,11 +927,11 @@ export const zh = {
   "shared.addDrawer.scopeSuffix": "。选择一种方式添加账号。",
   "shared.addDrawer.oauthTitle": "OAuth 登录",
   "shared.addDrawer.oauthDesc": "打开官方授权页，用浏览器登录后自动导入",
-  "shared.addDrawer.localTitle": "从本机导入",
+  "shared.addDrawer.localTitle": "从客户端导入",
   "shared.addDrawer.localDesc": "读取当前客户端的登录态，把正在用的账号加进来",
   "shared.addDrawer.backupTitle": "导入备份文件",
   "shared.addDrawer.backupDesc": "从导出的 JSON 备份批量恢复账号",
-  "shared.addDrawer.notInstalled": "当前作用域未检测到客户端，「从本机导入」不可用。可先用 OAuth 登录。",
+  "shared.addDrawer.notInstalled": "当前作用域未检测到客户端，「从客户端导入」不可用。可先用 OAuth 登录。",
   // 「更多操作」= 原工具栏「⋯」菜单的分区标题。
   "shared.addDrawer.moreTools": "更多操作",
 
@@ -937,7 +940,7 @@ export const zh = {
   // =====================================================================
   // 混用会让用户以为**数据丢了**：明明是「被筛没了」，却显示「还没有账号」。
   "shared.list.empty.none": "还没有账号",
-  "shared.list.empty.noneDesc": "添加或从本机导入账号后，即可在这里管理。",
+  "shared.list.empty.noneDesc": "添加或从客户端导入账号后，即可在这里管理。",
   "shared.list.empty.filtered": "没有符合条件的账号",
   "shared.list.empty.filteredDesc": "换个关键词，或清除筛选后查看全部账号。",
   "shared.list.empty.clearFilters": "清除筛选",
@@ -986,7 +989,7 @@ export const zh = {
   "shared.srv.capOk.accounts": "账号库、凭据刷新、签到与积分",
   "shared.srv.capOk.gateway": "API 网关、密钥管理、请求日志",
   "shared.srv.capOk.context": "上下文档位：用内置默认值（不再向上游探测）",
-  "shared.srv.capOff.local": "从本机导入 —— 需要读客户端目录里的登录态",
+  "shared.srv.capOff.local": "从客户端导入 —— 需要读客户端目录里的登录态",
   "shared.srv.capOff.programs": "程序位切换 —— 要改客户端自己的配置",
   "shared.srv.capOff.usage": "客户端用量扫描 —— 数据源是客户端会话文件",
   "shared.srv.capOff.sessions": "会话浏览与复制 —— 同上",

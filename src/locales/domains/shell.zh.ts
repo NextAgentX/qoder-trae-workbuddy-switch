@@ -353,6 +353,8 @@ export const zh = {
   "unifiedGateway.pool.total": "共 {count} 个",
   "unifiedGateway.pool.cooling": "{count} 冷却中",
   "unifiedGateway.pool.disabled": "{count} 已禁用",
+  // 凭据失效（issue #297）：处置是「在那个号上重新登录」，不是去点启用。
+  "unifiedGateway.pool.needsRelogin": "{count} 需重新登录",
   "unifiedGateway.pool.expired": "{count} 已过期",
   "unifiedGateway.pool.zeroCredits": "{count} 零积分",
   "unifiedGateway.pool.modelCooling": "{count} 模型冷却",

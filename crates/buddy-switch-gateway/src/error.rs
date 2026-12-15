@@ -218,6 +218,14 @@ pub enum NoCredentialCause {
         /// 池快照会是「9 个号 / 0 禁用 / 0 冷却 / 0 零积分 / 0 排除」却说「0 个可用」，
         /// 唯一解释就藏在这个字段里。用户数了数自己的号，对不上那句话。
         model_cooling: usize,
+        /// 其中**凭据已失效**（需重新登录）的数量（互斥态，issue #297）。
+        ///
+        /// 与 `disabled` 分开数：处置方式完全不同 —— 禁用要等余额刷新或人工复活，
+        /// 凭据失效只要在那个号上重新登录。混进 `disabled` 会把用户引去点「启用」。
+        ///
+        /// 同样必须出现在事实句里，否则 WB 用户会看到「3 个号、0 禁用、0 冷却、
+        /// 0 零积分」却说「0 个可用」—— 与本枚举其余字段是同一个自相矛盾的坑。
+        needs_relogin: usize,
     },
     /// **密钥白名单内**一个号都不可用（issue #76）。
     ///
@@ -239,6 +247,8 @@ pub enum NoCredentialCause {
         in_flight_full: usize,
         /// 名单内「状态可用、但该模型有模型级冷却」的数量（正交计数，issue #106 §2.4）。
         model_cooling: usize,
+        /// 名单内**凭据已失效**（需重新登录）的数量（互斥态，issue #297）。
+        needs_relogin: usize,
     },
 }
 
@@ -509,6 +519,7 @@ fn no_credential_message(region: Region, cause: NoCredentialCause) -> String {
             excluded,
             in_flight_full,
             model_cooling,
+            needs_relogin,
         } => {
             // ★ 排除必须出现在事实句里（QA 复核指出）：否则「N 个号 / 0 禁用 / 0 冷却 /
             //   0 零积分」会与「0 个可用」自相矛盾，用户根本不知道该去取消排除。
@@ -547,13 +558,25 @@ fn no_credential_message(region: Region, cause: NoCredentialCause) -> String {
             } else {
                 ""
             };
+            // ★ issue #297：凭据失效同样是「池里有号、各项计数都为 0」的成因之一。
+            //   文案必须点名，并给出**唯一正确**的动作：在那个账号上重新登录。
+            let relogin_clause = if needs_relogin > 0 {
+                format!("、{needs_relogin} 个凭据已失效（需重新登录）")
+            } else {
+                String::new()
+            };
+            let relogin_hint = if needs_relogin > 0 {
+                "；凭据失效的号在该账号上重新登录后会自动恢复，无需删除重加"
+            } else {
+                ""
+            };
             format!(
                 "本机{name}账号库有 {total} 个账号，但此刻 0 个可用：\
                  {disabled} 个已禁用、{cooling} 个冷却中、{zero_credits} 个余额为 0\
-                 {excluded_clause}{in_flight_clause}{model_cooling_clause}。\
-                 重新登录 / 切换账号不会解除禁用、冷却与排除 —— \
+                 {relogin_clause}{excluded_clause}{in_flight_clause}{model_cooling_clause}。\
+                 换用别的账号不会解除禁用、冷却与排除 —— \
                  请在「网关 → 账号池」查看逐账号原因（禁用是终态，需余额刷新成功或人工复活\
-                 {excluded_hint}{in_flight_hint}{model_cooling_hint}）"
+                 {relogin_hint}{excluded_hint}{in_flight_hint}{model_cooling_hint}）"
             )
         }
         // ★ 名单口径（issue #76）：白名单生效时**必须**走这条，否则用户会拿着
@@ -567,6 +590,7 @@ fn no_credential_message(region: Region, cause: NoCredentialCause) -> String {
             excluded,
             in_flight_full,
             model_cooling,
+            needs_relogin,
         } => {
             let key_hint =
                 "请在「网关 → 密钥 → 权限」放宽这把 Key 的允许账号（或改成「全部账号」）";
@@ -601,12 +625,23 @@ fn no_credential_message(region: Region, cause: NoCredentialCause) -> String {
                 } else {
                     ""
                 };
+                // issue #297：名单内凭据失效同样要单独点名。
+                let relogin_clause = if needs_relogin > 0 {
+                    format!("、{needs_relogin} 个凭据已失效（需重新登录）")
+                } else {
+                    String::new()
+                };
+                let relogin_hint = if needs_relogin > 0 {
+                    "；凭据失效的号在该账号上重新登录后会自动恢复"
+                } else {
+                    ""
+                };
                 format!(
                     "本机{name}账号库有 {pool_total} 个账号，这把 API Key 的允许名单只覆盖其中 \
                      {allowed} 个，而这 {allowed} 个此刻都不可用：{disabled} 个已禁用、\
                      {cooling} 个冷却中、{zero_credits} 个余额为 0\
-                     {excluded_clause}{in_flight_clause}{model_cooling_clause}。名单外的账号不会被使用 —— \
-                     {key_hint}，或在「网关 → 账号池」恢复这几个账号{in_flight_hint}{model_cooling_hint}"
+                     {relogin_clause}{excluded_clause}{in_flight_clause}{model_cooling_clause}。名单外的账号不会被使用 —— \
+                     {key_hint}，或在「网关 → 账号池」恢复这几个账号{relogin_hint}{in_flight_hint}{model_cooling_hint}"
                 )
             }
         }
@@ -831,6 +866,7 @@ mod tests {
                 zero_credits: 0,
                 in_flight_full: 0,
                 model_cooling: 0,
+                needs_relogin: 0,
             },
             // 名单口径两种分支（issue #76）：覆盖到几个 / 一个都没覆盖。
             NoCredentialCause::ScopeEmpty {
@@ -842,6 +878,7 @@ mod tests {
                 zero_credits: 0,
                 in_flight_full: 0,
                 model_cooling: 0,
+                needs_relogin: 0,
             },
             NoCredentialCause::ScopeEmpty {
                 pool_total: 12,
@@ -852,6 +889,7 @@ mod tests {
                 zero_credits: 0,
                 in_flight_full: 0,
                 model_cooling: 0,
+                needs_relogin: 0,
             },
         ];
         let messages: Vec<String> = causes
@@ -899,6 +937,7 @@ mod tests {
                 zero_credits: 0,
                 in_flight_full: 0,
                 model_cooling: 0,
+                needs_relogin: 0,
             },
         };
         // ★ 对外契约：仍是 `no_credential` / 401 —— 客户端按类别名分流，不能多一个类别。
@@ -939,6 +978,7 @@ mod tests {
                 zero_credits: 0,
                 in_flight_full: 0,
                 model_cooling: 0,
+                needs_relogin: 0,
             },
         }
         .message();
@@ -967,6 +1007,7 @@ mod tests {
                 zero_credits: 0,
                 in_flight_full: 0,
                 model_cooling: 0,
+                needs_relogin: 0,
             },
         }
         .message();
@@ -977,6 +1018,43 @@ mod tests {
         assert!(
             !message.contains("请在桌面端登录该版本"),
             "「池里有号但全不可用」时不得再让人去桌面端登录（无效指引）：{message}"
+        );
+    }
+
+    /// ★ issue #297：凭据失效必须出现在事实句里，且提示要指向**正确的出口**
+    /// （重新登录那个号），而不是让人去找「启用」。
+    ///
+    /// 反向对照：删掉 `relogin_clause` ⇒ 首条断言红；文案回到
+    /// 「3 个号、0 禁用、0 冷却、0 零积分」却说「0 个可用」—— 正是本仓反复踩的自相矛盾。
+    #[test]
+    fn pool_exhausted_message_names_dead_credentials() {
+        let message = GatewayError::NoCredential {
+            region: Region::Cn,
+            cause: NoCredentialCause::PoolExhausted {
+                total: 3,
+                disabled: 0,
+                cooling: 0,
+                excluded: 0,
+                zero_credits: 0,
+                in_flight_full: 0,
+                model_cooling: 0,
+                needs_relogin: 2,
+            },
+        }
+        .message();
+
+        assert!(
+            message.contains("2 个凭据已失效"),
+            "凭据失效必须点名计数，否则「3 个号却 0 可用」数不出来：{message}"
+        );
+        assert!(
+            message.contains("重新登录"),
+            "提示必须给出可行动的出口（重新登录那个号）：{message}"
+        );
+        // 「重新登录」在这里是**解法**，不能同时被说成「没用」。
+        assert!(
+            !message.contains("重新登录 / 切换账号不会解除"),
+            "不得再把重新登录说成无效动作（与凭据失效的解法冲突）：{message}"
         );
     }
 
@@ -1037,6 +1115,7 @@ mod tests {
                 zero_credits: 0,
                 in_flight_full: 0,
                 model_cooling: 0,
+                needs_relogin: 0,
             },
         ] {
             let error = GatewayError::NoCredential {
@@ -1171,6 +1250,7 @@ mod tests {
                 excluded: 0,
                 in_flight_full: 0,
                 model_cooling: 9,
+                needs_relogin: 0,
             },
         }
         .message();
@@ -1194,6 +1274,7 @@ mod tests {
                 excluded: 0,
                 in_flight_full: 0,
                 model_cooling: 0,
+                needs_relogin: 0,
             },
         }
         .message();
