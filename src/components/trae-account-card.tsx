@@ -412,7 +412,7 @@ export function TraeAccountCard({
     );
 
   /**
-   * 第 3 槽「最近到期 N天 · M 积分」—— 口径与 WorkBuddy / Qoder 卡片**同一实现**
+   * 第 3 槽「最近到期 N天 · 此后 20 小时内共 M 积分」—— 口径与 WorkBuddy / Qoder 卡片**同一实现**
    * （`summarizeExpiring`）：时间取最快到期那一批，金额取该批起 20 小时内的总和，
    * 逐批明细进 tooltip（一行一批、按到期时刻合并、**不带包名**、绝对时刻）。
    *
@@ -645,7 +645,7 @@ export function TraeAccountCard({
      `display:flex; gap:14px; font-size:11.5px; color:var(--muted-fg)`，**不换行**、无下边距。
      Trae 的第二格是「今日 Token」（与 WorkBuddy 同形；无数据时整格不渲染）。
      ★ 2026-11-09：删除原「到期」格 —— 它显示 `creditsExpireAt`（仍有剩余的包里最早到期的
-       那一笔），与临期徽章「最近到期 N天 · M 积分」回答同一个问题，且没有窗口与批次说明，
+       那一笔），与临期徽章「最近到期 N天 · 此后 20 小时内共 M 积分」回答同一个问题，且没有窗口与批次说明，
        读起来像「这些积分全部在这天到期」。要看具体到期时刻，用徽章的悬浮列表（逐批绝对时刻）。
      第三格与原型一致：**无标签的相对时间**（`2 分钟前`），绝对时刻挂 `title`。 */
   /** 今日 Token 合计（客户端 + 网关；Trae 客户端档恒为 0）。 */

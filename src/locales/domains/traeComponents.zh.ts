@@ -94,14 +94,15 @@ export const zh = {
   // issue #274：RefreshDead（换票失效）但 JWT 未过期 —— 用「可用至」替代「需重新登录」。
   "trae.comp.card.chip.refreshDeadUntil": "换票失效 · 可用至 {time}",
   "trae.comp.card.chip.refreshDeadUsable": "换票失效 · 本机仍可用",
-  // 「最近到期 {days}天 · {amount} 积分」—— 时间取**最快到期那一批**，金额取该批起 20 小时内的总和。
+  // 「最近到期 {days}天 · 此后 20 小时内共 {amount} 积分」—— 时间取**最快到期那一批**，金额取该批起 20 小时内的总和。
+  // ★ 文案里的「此后 20 小时内共」是必须的：少了它，读者会把金额当成「第一批的金额」或「全部立刻作废」。
   // 不把 7 天窗口总量和某一批的天数拼在一起：那是两批积分，怎么拼都有半句假话。
-  "trae.comp.card.chip.expiring": "最近到期 {days}天 · {amount} 积分",
+  "trae.comp.card.chip.expiring": "最近到期 {days}天 · 此后 20 小时内共 {amount} 积分",
   /* < 1 小时说分钟：与 `summarizeExpiring.soonestUnit` 同源；
      1 分钟以内向下取整到 0 分钟（刻意不设秒档）。 */
-  "trae.comp.card.chip.expiringMinutes": "最近到期 {minutes}分钟 · {amount} 积分",
+  "trae.comp.card.chip.expiringMinutes": "最近到期 {minutes}分钟 · 此后 20 小时内共 {amount} 积分",
   /* ≤ 48 小时用小时：与 `summarizeExpiring.soonestUnit` 同源。 */
-  "trae.comp.card.chip.expiringHours": "最近到期 {hours}小时 · {amount} 积分",
+  "trae.comp.card.chip.expiringHours": "最近到期 {hours}小时 · 此后 20 小时内共 {amount} 积分",
   /* 徽章浮层的逐批明细 —— **与 WB / Qoder 同一形状**（一行一批、按到期时刻合并、不带包名）。
      金额前是**绝对时刻**（`YYYY-MM-DD HH:mm`），可与账号页 / 抽屉的日期直接对照。
      ★ 包名不是 Trae 的特色：WB 的 `CreditResource` 本来就有 `packageName`，只是从未放进

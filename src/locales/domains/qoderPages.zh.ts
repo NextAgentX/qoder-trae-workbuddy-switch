@@ -218,12 +218,12 @@ export const zh = {
   "qoder.page.accounts.metric.credits": "积分",
   // 到期徽章（issue #166）：黄=临期警告（7 天窗口，与 WB / Trae 同口径）。
   // 时间取最快到期那一批，金额取该批到期起 20 小时内的总和；逐批明细（绝对时刻）在 tooltip。
-  "qoder.page.accounts.metric.expiringChip": "最近到期 {days}天 · {amount} 积分",
+  "qoder.page.accounts.metric.expiringChip": "最近到期 {days}天 · 此后 20 小时内共 {amount} 积分",
   /* < 1 小时说分钟：与 `summarizeExpiring.soonestUnit` 同源；
      1 分钟以内向下取整到 0 分钟（刻意不设秒档）。 */
-  "qoder.page.accounts.metric.expiringChipMinutes": "最近到期 {minutes}分钟 · {amount} 积分",
+  "qoder.page.accounts.metric.expiringChipMinutes": "最近到期 {minutes}分钟 · 此后 20 小时内共 {amount} 积分",
   /* ≤ 48 小时用小时：与 `summarizeExpiring.soonestUnit` 同源。 */
-  "qoder.page.accounts.metric.expiringChipHours": "最近到期 {hours}小时 · {amount} 积分",
+  "qoder.page.accounts.metric.expiringChipHours": "最近到期 {hours}小时 · 此后 20 小时内共 {amount} 积分",
   "qoder.page.accounts.metric.expiringTipTitle": "按到期时间分批（共 {n} 批）",
   "qoder.page.accounts.metric.expiringTipLine": "{time} · {amount} 积分",
 

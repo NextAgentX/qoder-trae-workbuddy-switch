@@ -86,7 +86,7 @@ export function packSourceLabel(
  *
  * ## 与 WorkBuddy 的口径关系
  *
- * WB 卡的黄徽章（`最近到期 {N分钟|N小时|N天} · {金额} 积分`）用**后端 `expiringSoon`**；Qoder 的逐包响应里
+ * WB 卡的黄徽章（`最近到期 {N分钟|N小时|N天} · 此后 20 小时内共 {金额} 积分`）用**后端 `expiringSoon`**；Qoder 的逐包响应里
  * **没有这个标记**，所以这里用 `EXPIRING_SOON_MS`（7 天）自己判 —— 它是后端窗口的
  * 镜像常量，不是第二个口径（`packState()` 判每行状态用的就是它）。
  *

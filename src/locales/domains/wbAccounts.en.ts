@@ -100,11 +100,11 @@ export const en = {
   "wbAccounts.card.tokenExpired": "Credentials expired",
   "wbAccounts.card.priority": "Priority",
   "wbAccounts.card.priorityTip": "Recommended priority",
-  "wbAccounts.card.expiringChip": "Closest expiry in {days} days · {amount} credits",
+  "wbAccounts.card.expiringChip": "Closest expiry in {days} days · {amount} credits within the following 20 hrs",
   /* Under an hour the badge speaks in minutes, so the last hour keeps moving. */
-  "wbAccounts.card.expiringChipMinutes": "Closest expiry in {minutes} min · {amount} credits",
+  "wbAccounts.card.expiringChipMinutes": "Closest expiry in {minutes} min · {amount} credits within the following 20 hrs",
   /* Within 48 hours the badge speaks in hours, so 25h and 47h stay distinguishable. */
-  "wbAccounts.card.expiringChipHours": "Closest expiry in {hours} hrs · {amount} credits",
+  "wbAccounts.card.expiringChipHours": "Closest expiry in {hours} hrs · {amount} credits within the following 20 hrs",
   "wbAccounts.card.expiringTipTitle": "Expiring batches ({n})",
   /* One line per batch: absolute timestamp + that batch's amount (the badge already
      answers "how soon"; this list answers "which day"). */

@@ -63,11 +63,11 @@ export const en = {
   /* Issue #274: refresh token dead but JWT alive — show the real local deadline. */
   "trae.comp.card.chip.refreshDeadUntil": "No token renewal · usable until {time}",
   "trae.comp.card.chip.refreshDeadUsable": "No token renewal · locally usable",
-  "trae.comp.card.chip.expiring": "Closest expiry in {days} days · {amount} credits",
+  "trae.comp.card.chip.expiring": "Closest expiry in {days} days · {amount} credits within the following 20 hrs",
   /* Under an hour the badge speaks in minutes, so the last hour keeps moving. */
-  "trae.comp.card.chip.expiringMinutes": "Closest expiry in {minutes} min · {amount} credits",
+  "trae.comp.card.chip.expiringMinutes": "Closest expiry in {minutes} min · {amount} credits within the following 20 hrs",
   /* Within 48 hours the badge speaks in hours, so 25h and 47h stay distinguishable. */
-  "trae.comp.card.chip.expiringHours": "Closest expiry in {hours} hrs · {amount} credits",
+  "trae.comp.card.chip.expiringHours": "Closest expiry in {hours} hrs · {amount} credits within the following 20 hrs",
   /* Badge tooltip detail — same shape as WB / Qoder (one line per batch, merge by expiry,
      no package name; package names live in the drawer's pack table).
      Each line leads with an absolute timestamp, matching dates shown elsewhere. */

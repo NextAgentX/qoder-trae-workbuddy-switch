@@ -691,11 +691,12 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
   );
 
   /**
-   * 「最近到期 {N分钟|N小时|N天} · {金额} 积分」——原型 `.acct-chips` 的第三条
+   * 「最近到期 {N分钟|N小时|N天} · 此后 20 小时内共 {金额} 积分」——原型 `.acct-chips` 的第三条
    * （`demo-app.js` 的 `expiringChipText()`；徽章只在**最快那批**存在时渲染）。
    *
    * ★ 口径：时间取**最快到期那一批**，金额取该批到期时刻起 20 小时内的总和
-   * （`summarizeExpiring` 的 `soonestUnit` / `soonestAmount`）。
+   * （`summarizeExpiring` 的 `soonestUnit` / `soonestAmount`）。文案必须带
+   * 「此后 20 小时内共」——否则读者会把金额读成「时间那一档内全部作废」。
    * 不要退回「金额 = 全部临期之和」配「天数 = 最晚那一刻」——徽章会变成「2 天内过期」，
    * 而实际上明天就有一批要作废。更晚的批次仍列在 tooltip 明细（最快排第一、绝对时刻）。
    * ★ 粒度（<1 小时用分钟、≤48 小时用小时）由 `remainingSpan` 唯一决定，
