@@ -313,6 +313,10 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
         </div>
 
         <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto px-4 py-3.5" data-update-body>
+          {/* 说明态也摆支持卡：用户要求「还没点升级时就能看到」。位置与下载中一致 ——
+              都在版本说明上方，说明仍完整可读，只是整体下移。 */}
+          {stage === "available" && <SupportStrip />}
+
           {stage === "checking" && (
             <div className="flex items-center gap-2 rounded-md bg-muted/50 p-3 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" aria-hidden="true" />

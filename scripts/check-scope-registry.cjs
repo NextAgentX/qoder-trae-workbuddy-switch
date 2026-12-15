@@ -9280,14 +9280,14 @@ check("★ 升级前说明：`available` 态真的把版本说明渲染出来（
  *
  * 需求原话：「升级中下载弹窗可否加入这些变现元素」，第一版只做了一行文字入口，
  * 实际看下来**不够明显**。现在改成一张卡：两张收款码 + 爱发电 / Star 两个入口，
- * 只在下载中（纯死时间）与已就绪（好感峰值）出现。
+ * 在说明态、下载中（纯死时间）与已就绪（好感峰值）出现，位置都在版本说明上方。
  *
  * 关键约束不是「别放码」，而是「码只有一处画法」：升级弹窗的紧凑档与完整打赏弹窗
  * 共用 `DonateQrGrid`（`size` 档位不同，`object-contain` 永远不变）。二维码被
  * `object-cover` 裁掉定位角就扫不出来 —— 这类事故只在某一处复现，最难查。
  *
  * 变异锚：
- *   ① 把 `<SupportStrip />` 从 downloading / ready 任一处删掉 ⇒ 变红；
+ *   ① 把 `<SupportStrip />` 从 available / downloading / ready 任一处删掉 ⇒ 变红；
  *   ② 支持卡绕过 `DonateQrGrid` 自己 import 收款码图 ⇒ 变红（第二份实现）；
  *   ③ `DonateDialog` 不再用 `DonateQrGrid` ⇒ 变红（两处码会开始漂移）；
  *   ④ `DonateQrGrid` 里把 `object-contain` 改成 `object-cover` ⇒ 变红（码被裁）；
@@ -9302,6 +9302,10 @@ check("★ 升级弹窗：支持卡直接摆收款码，但只有一处渲染实
   /* 只在**正文区**里切片：`stage === "error"` 在 `meta` 计算里更早出现过一次，
      从文件头 indexOf 会切出空区间（本用例第一版就是这么假红的）。 */
   const body = dialog.slice(dialog.indexOf("data-update-body"));
+  const available = body.slice(
+    body.indexOf('stage === "available"'),
+    body.indexOf('stage === "checking"'),
+  );
   const downloading = body.slice(
     body.indexOf('stage === "downloading"'),
     body.indexOf('stage === "ready"'),
@@ -9310,14 +9314,25 @@ check("★ 升级弹窗：支持卡直接摆收款码，但只有一处渲染实
     body.indexOf('stage === "ready"'),
     body.indexOf('stage === "error"'),
   );
+  if (!available.includes("<SupportStrip")) {
+    throw new Error("说明态（还没点升级）没有支持卡");
+  }
   if (!downloading.includes("<SupportStrip")) {
     throw new Error("下载中（死时间）没有支持卡");
   }
   if (!ready.includes("<SupportStrip")) {
     throw new Error("已就绪（好感峰值）没有支持卡");
   }
-  if ((dialog.match(/<SupportStrip\b/g) || []).length !== 2) {
-    throw new Error("支持卡出现在了说明态 / 失败态，或重复出现 —— 只允许下载中与已就绪两处");
+  /* 位置判据：说明态的卡必须在版本说明**上方**（用户要求与下载中同一位置），
+     掉到说明下面就等于「读完才看到」，和需求相反。 */
+  if (
+    body.indexOf('stage === "available"') >
+    body.indexOf('stage !== "error" &&')
+  ) {
+    throw new Error("说明态的支持卡跑到版本说明下方了 —— 应在说明上方");
+  }
+  if ((dialog.match(/<SupportStrip\b/g) || []).length !== 3) {
+    throw new Error("支持卡出现在了失败态，或重复出现 —— 只允许说明态、下载中与已就绪三处");
   }
   if (!/<DonateQrGrid\b/.test(strip) || !/compact/.test(strip)) {
     throw new Error("支持卡没有用紧凑档 `DonateQrGrid` —— 收款码会没有可见的落点");
@@ -9341,7 +9356,7 @@ check("★ 升级弹窗：支持卡直接摆收款码，但只有一处渲染实
   if (!/wbSettings\.support\.badge/.test(strip)) {
     throw new Error("支持卡没有渲染「更新完全免费」徽标");
   }
-  return "下载中 + 已就绪 · 码直接可见 · 大小两档共用一个 DonateQrGrid";
+  return "说明 + 下载中 + 已就绪 · 码直接可见 · 大小两档共用一个 DonateQrGrid";
 });
 
 check("★ 版本说明只吃结构化纯文本（不解析 markdown、不 innerHTML 外部内容）", () => {
