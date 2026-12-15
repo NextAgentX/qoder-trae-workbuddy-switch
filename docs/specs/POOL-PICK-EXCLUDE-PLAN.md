@@ -732,8 +732,26 @@ A 被限流 → 换 B → 60 秒后 A 恢复。此时**仍然留在 B**（B 的 
 |:--|:--|
 | 算法 | `pool/pick.rs::PickMode::Sequential`（分层之后直接返回，`mark_selected` 共用） |
 | 哨兵 | `pool::PREFERRED_SEQUENTIAL = "__sequential__"` ↔ 前端 `SEQUENTIAL_OPTION` |
-| 策略枚举 | `account_strategy::AccountStrategy::Sequential`（serde 标签 `"sequential"`）；池为空时回落「跟随登录态」 |
+| 策略枚举 | `account_strategy::AccountStrategy::Sequential`（serde 标签 `"sequential"`，**未配置时的默认档**）；池为空时回落「跟随登录态」 |
 | 接线 | `routes/relay.rs::select_account`（`Sequential ⇒ (PickMode::Sequential, None)`，粘性不参与） |
 | 前端 | 三个网关页的 `autoOptions` 同一档 + `ApiServicePage` 的 `persist({kind:"sequential"})` 与读回 |
 | 门禁 | `check-scope-registry.cjs`：4 个哨兵逐字一致 · 三页 × 4 档 · union 含 `"sequential"` |
 | 测试 | `pick.rs`：粘住同一号 / 限流才换且恢复不抢回 / 吃 `tried` 与排除 |
+
+### 10.6 默认档位（2026-12-15）
+
+用户诉求：「账号池默认这个模式」。三条产品线统一为 —— **未配置时默认「顺序」**：
+
+| 产品线 | 落点 | 语义 |
+|:--|:--|:--|
+| WorkBuddy | `AccountStrategy` 的 `#[default]` = `Sequential` | `gateway_strategy.json` 无该 region 时走顺序档 |
+| Trae | `TraeGatewayConfig::default().preferred_uid = PREFERRED_SEQUENTIAL` | 新建配置即顺序档 |
+| Qoder | `QoderGatewayConfig::default().preferred_uid = PREFERRED_SEQUENTIAL` | 新建配置即顺序档 |
+
+两条边界：
+
+1. **只覆盖「没有选择」**：存量配置里**显式保存过**的值（含 `""` = 不指定）原样保留，
+   不做迁移 —— 空串既可能是历史默认值、也可能是用户主动选的「不指定」，无法区分，
+   静默改写等于覆盖用户选择。
+2. **池为空时语义不变**：顺序档与「跟随登录态」同义（见 `AccountSelector::select`），
+   所以 Docker / headless（没有账号池）的行为与改动前完全一致。

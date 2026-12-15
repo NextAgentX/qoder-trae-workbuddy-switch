@@ -129,6 +129,9 @@ pub struct QoderGatewayConfig {
     #[serde(alias = "maxRotate")]
     pub max_rotate: usize,
     /// 「指定账号」：优先消耗该 uid（不可用时**回落**自动择优，绝不拒绝服务）。
+    ///
+    /// 默认值是 [`crate::pool::PREFERRED_SEQUENTIAL`]（顺序：粘住一个号、限流才换），
+    /// 与 Trae / WorkBuddy 同一产品口径。空串仍是**显式**「不指定（自动择优）」。
     #[serde(alias = "preferredUid")]
     pub preferred_uid: String,
     /// 会话粘性存活时长（毫秒；`<= 0` 由 [`crate::StickyTable`] 归一为 30 分钟）。
@@ -190,7 +193,8 @@ impl Default for QoderGatewayConfig {
             max_body_mb: 0,
             default_model: String::new(),
             max_rotate: 3,
-            preferred_uid: String::new(),
+            // 「顺序」是产品默认档：粘住一个号、限流才换（复用上游前缀缓存）。
+            preferred_uid: crate::pool::PREFERRED_SEQUENTIAL.to_string(),
             sticky_ttl_ms: 30 * 60 * 1000,
             max_context: true,
             // 护栏**默认全关**：个人自用形态（一账号一主人），默认限额只会让用户
@@ -837,6 +841,11 @@ mod tests {
         );
         assert!(!config.allow_non_loopback);
         assert_eq!(config.log_keep, 200, "与另两条产品线同值");
+        assert_eq!(
+            config.preferred_uid,
+            crate::pool::PREFERRED_SEQUENTIAL,
+            "默认顺序：固定一个号、限流才换（复用上游前缀缓存）"
+        );
     }
 
     /// 路径所有权必须与既有产品线**重叠**（独立端口的前提；premise 变了要复核）。

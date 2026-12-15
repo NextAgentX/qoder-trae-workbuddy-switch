@@ -35,8 +35,9 @@ export const DEFAULT_QODER_GATEWAY_CONFIG: QoderGatewayConfig = {
   // 空串 = 由清单第一条兜底（不硬编码一个可能不存在的模型名）。
   defaultModel: "",
   maxRotate: 3,
-  // 空串 = 不指定账号（自动择优 / 会话粘性）。
-  preferredUid: "",
+  // 默认「顺序」（`__sequential__`，与 Rust `PREFERRED_SEQUENTIAL` 同值）：
+  // 粘住一个号、限流才换 —— 与 Trae / WorkBuddy 同一产品口径。
+  preferredUid: "__sequential__",
   stickyTtlMs: 30 * 60 * 1000,
   maxContext: true,
   // 护栏默认全关（与 Rust `QoderGatewayConfig::default` 同口径）。
@@ -269,6 +270,11 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+/** 字符串字段：**保留空串**（`preferredUid` 的空串 = 显式「不指定（自动择优）」）。 */
+function asPreservedString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
 function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -329,7 +335,7 @@ export function normalizeQoderGatewayConfig(raw: unknown): QoderGatewayConfig {
       asString(read("defaultModel", "default_model")) ?? DEFAULT_QODER_GATEWAY_CONFIG.defaultModel,
     maxRotate: asNumber(read("maxRotate", "max_rotate")) ?? DEFAULT_QODER_GATEWAY_CONFIG.maxRotate,
     preferredUid:
-      asString(read("preferredUid", "preferred_uid")) ??
+      asPreservedString(read("preferredUid", "preferred_uid")) ??
       DEFAULT_QODER_GATEWAY_CONFIG.preferredUid,
     stickyTtlMs:
       asNumber(read("stickyTtlMs", "sticky_ttl_ms")) ?? DEFAULT_QODER_GATEWAY_CONFIG.stickyTtlMs,

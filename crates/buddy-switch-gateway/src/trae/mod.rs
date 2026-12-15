@@ -248,6 +248,10 @@ pub struct TraeGatewayConfig {
     pub max_rotate: usize,
     /// 「指定账号」：优先消耗该 uid 的积分；空串表示不指定（自动择优）。
     ///
+    /// ★ 默认值是 [`crate::pool::PREFERRED_SEQUENTIAL`]（顺序：粘住一个号、限流才换）——
+    /// 未配置时不按权重每轮抽签，以复用上游前缀缓存。空串仍是**显式**「不指定」，
+    /// 不会被默认值覆盖（存量配置里已保存的空串同理）。
+    ///
     /// ★ 偏好是**优化而非约束**：该账号不可用（冷却 / 禁用 / 零积分 / 该模型被限流 /
     /// 已在本轮试过）时**回落**到自动择优，绝不因此拒绝服务。
     /// 判定与自动选号共用同一套可用性判据（`pool::entry_usable`），
@@ -386,7 +390,8 @@ impl Default for TraeGatewayConfig {
             max_body_mb: DEFAULT_MAX_BODY_MB,
             default_model: TRAE_DEFAULT_MODEL.to_string(),
             max_rotate: DEFAULT_MAX_ROTATE,
-            preferred_uid: String::new(),
+            // 「顺序」是产品默认档：粘住一个号、限流才换（复用上游前缀缓存）。
+            preferred_uid: crate::pool::PREFERRED_SEQUENTIAL.to_string(),
             sticky_ttl_ms: 30 * 60 * 1000,
             capture_enabled: false,
             max_mode: true,
@@ -1278,7 +1283,11 @@ mod tests {
         );
         // 会话粘性默认 30 分钟，与 WorkBuddy 网关保持一致（同一管理面不该有两种默认）。
         assert_eq!(config.sticky_ttl_ms, 30 * 60 * 1000);
-        assert!(config.preferred_uid.is_empty(), "默认不指定账号");
+        assert_eq!(
+            config.preferred_uid,
+            crate::pool::PREFERRED_SEQUENTIAL,
+            "默认顺序：固定一个号、限流才换（复用上游前缀缓存）"
+        );
         // ★ A03：结算回读探针默认关，且不内置 host（不写死上游）。
         assert!(
             !config.session_usage_readback,

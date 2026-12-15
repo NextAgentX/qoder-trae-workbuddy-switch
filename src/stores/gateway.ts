@@ -47,7 +47,9 @@ export const EMPTY_IMAGE_CAPS: Readonly<Record<string, boolean>> = Object.freeze
 function defaultStrategyView(region?: Region): AccountStrategyView {
   return {
     region,
-    strategy: { kind: "current" },
+    // ★ 未配置时的默认档 = 「顺序」（粘住一个号、限流才换）：
+    //   与后端 `AccountStrategy::default()` 同值，避免首帧闪一下「不指定」。
+    strategy: { kind: "sequential" },
     selected: null,
   };
 }

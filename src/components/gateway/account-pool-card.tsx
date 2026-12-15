@@ -319,7 +319,12 @@ export function AccountPoolCard({
   const options = autoOptions ?? [
     { value: AUTO_OPTION, label: t("shared.gateway.pool.preferredAuto") },
   ];
-  const preferredInPool = preferredUid !== "" && accounts.some((a) => a.uid === preferredUid);
+  // ★ 哨兵值（`__sequential__` / `__max_credits__` / …）不是账号 uid：它们已经由
+  //   `options` 承载。若不排除，下拉里会**多出一条**「已指定的账号（当前不在池中）」——
+  //   「顺序」成为默认档后，这条假项会默认出现在每个人的下拉里。
+  const preferredIsAccount =
+    preferredUid !== "" && !options.some((option) => option.value === preferredUid);
+  const preferredInPool = preferredIsAccount && accounts.some((a) => a.uid === preferredUid);
   // 「不指定」的取值是空串，但 Radix 不吃空串 value ⇒ 用哨兵值显示。
   const selectValue = preferredUid === "" ? AUTO_OPTION : preferredUid;
 
@@ -357,7 +362,7 @@ export function AccountPoolCard({
             ))}
             {/* 指定的账号已不在池中（被删除 / 换了产品线）：仍要显示出来，
                 否则 Select 找不到匹配项会显示成空白，用户以为「没指定」。 */}
-            {preferredUid !== "" && !preferredInPool && (
+            {preferredIsAccount && !preferredInPool && (
               <SelectItem value={preferredUid}>
                 {t("shared.gateway.pool.preferredMissing")}
               </SelectItem>

@@ -18,10 +18,11 @@ use crate::error::{GatewayError, NoCredentialCause};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AccountStrategy {
-    /// 默认：读该 region 认证文件指向的账号（跟随桌面端登录态）。
+    /// 读该 region 认证文件指向的账号（跟随桌面端登录态）。
     ///
-    /// `#[default]` 钉住「不配置时跟随登录态」—— 改成别的变体会静默改变选号行为。
-    #[default]
+    /// 这是「不指定（自动择优）」档：池非空时按权重选号（+ 会话粘性），池为空时
+    /// 退化为跟随登录态。**不是**未配置时的默认档 —— 默认是
+    /// [`AccountStrategy::Sequential`]（见该变体的说明）。
     Current,
     /// 固定账号：账号库按 id 选择。
     Pinned { account_id: String },
@@ -42,6 +43,10 @@ pub enum AccountStrategy {
     Random,
     /// 顺序：**粘住当前账号**，只有它不可用时才换下一个（issue #102）。
     ///
+    /// ★ **未配置时的默认档**（2026-12-15 起）：新装 / 从未保存过策略时用它，
+    /// 目的是复用上游前缀缓存、降低 token 消耗（与 `Random` 正好相反）。
+    /// 已显式保存过别的档位的用户**不受影响** —— 默认只覆盖「没有选择」的情形。
+    ///
     /// ## 为什么需要它（与 `Random` 的目的正好相反）
     ///
     /// `Random` 每轮都可能换号 ⇒ 同一段对话的上下文落在不同账号上，上游侧的
@@ -55,6 +60,7 @@ pub enum AccountStrategy {
     /// ## 硬约束同样一条不少
     ///
     /// 与 `Random` 一致：本档只决定「在合格候选里挑谁」，不改变「谁合格」。
+    #[default]
     Sequential,
 }
 
@@ -242,7 +248,7 @@ pub fn strategy_file() -> PathBuf {
     region::gateway_config_file().with_file_name("gateway_strategy.json")
 }
 
-/// 读取各 region 策略（缺失回落空表 → 各处默认 `current`）。
+/// 读取各 region 策略（缺失回落空表 → 各处默认 [`AccountStrategy::Sequential`]）。
 pub fn load_strategies() -> HashMap<Region, AccountStrategy> {
     let file = strategy_file();
     if let Ok(text) = std::fs::read_to_string(&file) {
@@ -280,6 +286,16 @@ mod tests {
 
         let empty: Vec<(f64, Value)> = Vec::new();
         assert!(select_max_credit_candidate(empty.into_iter()).is_none());
+    }
+
+    #[test]
+    fn default_strategy_is_sequential() {
+        // 未配置（`gateway_strategy.json` 里没有该 region）时默认「顺序」：
+        // 固定一个号、限流才换 —— 让同一段对话稳定落在一个账号上，复用上游前缀缓存。
+        assert!(
+            matches!(AccountStrategy::default(), AccountStrategy::Sequential),
+            "未配置策略时的默认档必须是顺序（sequential）"
+        );
     }
 
     #[test]

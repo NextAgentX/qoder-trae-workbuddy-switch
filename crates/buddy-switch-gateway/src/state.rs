@@ -541,7 +541,7 @@ impl GatewayState {
         self.config.read().await.clone()
     }
 
-    /// 某 region 当前生效的账号策略（缺省 `current`）。
+    /// 某 region 当前生效的账号策略（缺省 `sequential`：粘住一个号、限流才换）。
     pub async fn strategy_for(&self, region: Region) -> AccountStrategy {
         self.strategies
             .read()

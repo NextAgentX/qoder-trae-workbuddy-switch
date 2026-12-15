@@ -32,8 +32,9 @@ export const DEFAULT_TRAE_GATEWAY_CONFIG: TraeGatewayConfig = {
   // 与 Rust 侧 `TRAE_DEFAULT_MODEL` 同源（换名要一起改，否则「配置没加载出来」时会显示旧名）。
   defaultModel: "deepseek-v4.1-flash",
   maxRotate: 3,
-  // 空串 = 不指定账号（自动择优）。
-  preferredUid: "",
+  // 默认「顺序」（`__sequential__`，与 Rust `PREFERRED_SEQUENTIAL` 同值）：
+  // 粘住一个号、限流才换 —— 复用上游前缀缓存。空串仍是显式「不指定（自动择优）」。
+  preferredUid: "__sequential__",
   // 会话粘性：与 WorkBuddy 网关同默认值（30 分钟）。
   stickyTtlMs: 30 * 60 * 1000,
   // 抓取旁路默认关（会原样落盘对话正文，属敏感内容）。
@@ -52,6 +53,17 @@ export const DEFAULT_TRAE_GATEWAY_CONFIG: TraeGatewayConfig = {
 
 function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
+ * 字符串字段：**保留空串**。
+ *
+ * `preferredUid` 的空串是合法值（= 显式「不指定（自动择优）」），不能像其它字段那样
+ * 被 `asString` 折成 `undefined` —— 否则会落到「顺序」这个默认值上，界面显示与实际
+ * 选号行为不一致（后端仍然按空串走自动择优）。
+ */
+function asPreservedString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
 }
 
 function asNumber(value: unknown): number | undefined {
@@ -89,11 +101,10 @@ export function normalizeTraeGatewayConfig(raw: unknown): TraeGatewayConfig {
       DEFAULT_TRAE_GATEWAY_CONFIG.defaultModel,
     maxRotate:
       asNumber(read("maxRotate", "max_rotate")) ?? DEFAULT_TRAE_GATEWAY_CONFIG.maxRotate,
-    // 空串是**合法值**（= 不指定），因此 `asString` 对空串返回 undefined 时
-    // 这里必须回落到空串而不是某个「默认账号」—— 否则用户清空选择后会被写回一个
-    // 他并没有指定的账号。
+    // 空串是**合法值**（= 不指定），因此这里必须保留空串而不是回落「默认账号」——
+    // 否则用户清空选择后会被显示成一个他并没有指定的档位。
     preferredUid:
-      asString(read("preferredUid", "preferred_uid")) ??
+      asPreservedString(read("preferredUid", "preferred_uid")) ??
       DEFAULT_TRAE_GATEWAY_CONFIG.preferredUid,
     stickyTtlMs:
       asNumber(read("stickyTtlMs", "sticky_ttl_ms")) ??

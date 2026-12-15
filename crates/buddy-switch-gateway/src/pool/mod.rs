@@ -37,7 +37,7 @@ pub use gate::{GateBlock, GatePhase, ModelGate, ModelGates};
 pub use pick::{
     model_cooling_until, no_exclusions, parse_preferred, pick, pick_with_preference,
     pick_with_soft_preference, weight_of, weight_of_model, PickInput, PickMode, PickPolicy,
-    PREFERRED_AUTO, PREFERRED_MAX_CREDITS, PREFERRED_RANDOM, SHORTLIST_SIZE,
+    PREFERRED_AUTO, PREFERRED_MAX_CREDITS, PREFERRED_RANDOM, PREFERRED_SEQUENTIAL, SHORTLIST_SIZE,
     SOFT_PREFERENCE_OVERRIDE_MARGIN,
 };
 

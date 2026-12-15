@@ -962,7 +962,7 @@ function demoCatalog(region: Region): CatalogSnapshot {
 function demoStrategyMap(): AccountStrategyMap {
   const demoAccounts = withDemoNames(hydratedAccounts());
   return {
-    cn: { region: "cn", strategy: { kind: "current" }, selected: demoAccounts[0] },
+    cn: { region: "cn", strategy: { kind: "sequential" }, selected: demoAccounts[0] },
     global: { region: "global", strategy: { kind: "max_credits" }, selected: null, note: t("shared.demo.strategy.realtime") },
   };
 }
