@@ -34,18 +34,22 @@ jobs:
           python3 - <<'PY'
           import json, os
           all_platforms = [
-              # ★ mac 宿主标签只能写 macOS 26：`macos-15` 的 arm64 镜像已**分配不到
-              #   runner** —— job 在 **0 step** 内被判 `cancelled`（排队 15 分钟后超时），
-              #   v2026.12.152004 连续两次（首发 + 重跑）都因此丢掉 mac-arm64 产物。
-              #   改用 `macos-26`（与 `macos-latest` 同镜像，2026-02-26 GA、原生 arm64）。
-              #   ★ 旧记录（macOS 14 退役，2026-11-02）：标签写错/镜像下架时同样是 0 step
-              #   取消，唯一注解是 `The configuration '...' is not supported`。
-              #   新命名：**不带后缀 = arm64**，Intel 才加 `-intel`
+              # ★ mac 宿主标签：arm64 镜像**分配不到 runner** —— 自 2026-11 起 GitHub
+              #   托管 macOS arm64 持续容量不足，job 排队 **15 分钟**后直接判
+              #   `cancelled`（0 step、runner_id=0，注解 "The job was not acquired by
+              #   Runner of type hosted even after multiple attempts"）。
+              #   v2026.12.152004 / 152111 在 `macos-15`、`macos-26` 上连续三次因此
+              #   丢掉 mac-arm64 产物。⇒ mac-arm64 **改在 Intel 宿主上交叉编译**
+              #   （`--target aarch64-apple-darwin` 已在各构建步骤里传递），
+              #   产物仍是原生 arm64，只是编译机是 x64。
+              #   ★ 旧记录：macOS 14 已于 2026-11-02 退役（镜像下架同样是 0 step 取消）。
+              #   命名：**不带后缀 = arm64**，Intel 才加 `-intel`
               #     macos-26 / macos-latest → arm64      macos-15-intel / macos-26-intel → x64
-              #   ⇒ 两个 mac job 跑在**不同架构的宿主**上，cargo 缓存必须按架构分键。
+              #   ⇒ 两个 mac job 现在都跑在 Intel 宿主上（一个原生、一个交叉），
+              #   cargo 缓存仍按 job 名分键，不会互相污染。
               {
                   "name": "mac-arm64",
-                  "os": "macos-26",
+                  "os": "macos-15-intel",
                   "target": "aarch64-apple-darwin",
                   "cli_bin": "buddy-switch-darwin-arm64",
                   "platform_tag": "darwin-arm64",
