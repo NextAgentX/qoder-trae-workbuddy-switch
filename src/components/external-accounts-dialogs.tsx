@@ -271,11 +271,14 @@ export function ExternalExportAccountsDialog({
   open,
   onOpenChange,
   accounts,
+  initialSelectedIds,
   onExported,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   accounts: api.ExternalCreditAccount[];
+  /** 批量导出入口：预选账号 id；单账号 / 全量入口不传。 */
+  initialSelectedIds?: readonly string[];
   onExported?: (count: number) => void;
 }) {
   const t = useT();
@@ -287,12 +290,13 @@ export function ExternalExportAccountsDialog({
 
   useEffect(() => {
     if (open) {
-      setSelected(new Set());
+      const available = new Set(accounts.map((account) => account.id));
+      setSelected(new Set((initialSelectedIds ?? []).filter((id) => available.has(id))));
       setBusy(false);
       setError("");
       setSavedPath(null);
     }
-  }, [open]);
+  }, [open, accounts, initialSelectedIds]);
 
   const allSelected = accounts.length > 0 && selected.size === accounts.length;
 

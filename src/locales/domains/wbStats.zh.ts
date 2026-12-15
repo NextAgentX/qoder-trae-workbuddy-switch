@@ -28,7 +28,7 @@ export const zh = {
   "wbStats.externalCredit.refresh": "刷新余额",
   "wbStats.externalCredit.remove": "删除",
   "wbStats.externalCredit.removeTitle": "删除这个账号？",
-  "wbStats.externalCredit.removeDescription": "将从本机移除“{name}”及其保存的凭据。",
+  "wbStats.externalCredit.removeDescription": "将把“{name}”移入回收站，30 天内可恢复；凭据会保留到彻底删除。",
   "wbStats.externalCredit.added": "账号已添加",
   "wbStats.externalCredit.refreshed": "余额已刷新",
   "wbStats.externalCredit.removed": "账号已删除",

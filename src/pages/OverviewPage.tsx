@@ -15,12 +15,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatCredits } from "@/components/usage/format";
 import * as api from "@/lib/api";
 import { useT } from "@/lib/i18n";
-import type { TranslationKey } from "@/locales/zh";
 import { useOverviewMetrics } from "@/lib/overview-metrics";
 import {
+  CAPABILITY_LABEL_KEY,
   platformDescriptor,
   platformOfPath,
-  type Capability,
 } from "@/lib/platforms/registry";
 import { CORE_SCOPES, scopeOf, scopeParts, writeLastScope, type Scope } from "@/lib/scope";
 import { useVisibleScopes } from "@/lib/scope-visibility";
@@ -33,17 +32,6 @@ import { useAccountsStore } from "@/stores/accounts";
 
 /** Token 到期前的预警窗口：24 小时。 */
 const EXPIRY_WARN_MS = 24 * 60 * 60 * 1000;
-
-/** 能力 → 文案键（取值来自注册表 `Capability`；新增能力必须同时补词条）。 */
-const CAPABILITY_LABEL: Record<Capability, TranslationKey> = {
-  checkin: "capability.checkin",
-  travel: "capability.travel",
-  credits: "capability.credits",
-  oauth: "capability.oauth",
-  gateway: "capability.gateway",
-  autoRotate: "capability.autoRotate",
-  sessionCopy: "capability.sessionCopy",
-};
 
 interface PendingItem {
   key: string;
@@ -534,7 +522,7 @@ export default function OverviewPage() {
                   variant="outline"
                   className="border-primary/30 bg-primary/15 font-normal text-primary"
                 >
-                  {t(CAPABILITY_LABEL[cap])}
+                  {t(CAPABILITY_LABEL_KEY[cap])}
                 </Badge>
               ))}
             </div>

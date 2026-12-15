@@ -341,6 +341,23 @@ fn api_routes() -> Router {
             "/api/external-credits/accounts/provider/remove",
             post(api_external_credit_provider_account_remove),
         )
+        // ---- 回收站（软删除 / 恢复 / 彻底删除）----
+        .route(
+            "/api/external-credits/accounts/trash",
+            get(api_external_credit_trash),
+        )
+        .route(
+            "/api/external-credits/accounts/trash/restore",
+            post(api_external_credit_trash_restore),
+        )
+        .route(
+            "/api/external-credits/accounts/trash/purge",
+            post(api_external_credit_trash_purge),
+        )
+        .route(
+            "/api/external-credits/accounts/trash/clear",
+            post(api_external_credit_trash_clear),
+        )
         .route(
             "/api/external-credits/refresh",
             post(api_external_credit_refresh),
@@ -3638,6 +3655,40 @@ async fn api_external_credit_provider_account_remove(Json(body): Json<Value>) ->
     let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
     let id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
     match buddy_switch_core::modules::external_credits::remove_account_for(id, Some(provider)) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_credit_trash(RawQuery(query): RawQuery) -> Response {
+    let provider = query_value(query.as_deref(), "provider").unwrap_or_default();
+    match buddy_switch_core::modules::external_credits::list_trash(Some(&provider)) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_credit_trash_restore(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    match buddy_switch_core::modules::external_credits::restore_account(id, Some(provider)) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_credit_trash_purge(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    match buddy_switch_core::modules::external_credits::purge_account(id, Some(provider)) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_credit_trash_clear(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    match buddy_switch_core::modules::external_credits::clear_trash(Some(provider)) {
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }

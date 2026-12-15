@@ -475,6 +475,10 @@ const ROUTES: Record<string, Route> = {
   add_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/add" },
   remove_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/remove" },
   remove_external_credit_provider_account: { method: "POST", path: "/api/external-credits/accounts/provider/remove" },
+  get_external_credit_trash: { method: "GET", path: "/api/external-credits/accounts/trash" },
+  restore_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/trash/restore" },
+  purge_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/trash/purge" },
+  clear_external_credit_trash: { method: "POST", path: "/api/external-credits/accounts/trash/clear" },
   refresh_external_credits: { method: "POST", path: "/api/external-credits/refresh" },
   refresh_external_credit_provider: { method: "POST", path: "/api/external-credits/refresh/provider" },
   // 账号治理 + 豆包每日签到（与 Tauri 命令同名，桌面端走 invoke、webui 走这里）
@@ -2322,6 +2326,47 @@ export function removeExternalCreditProviderAccount(
   accountId: string,
 ): Promise<{ ok: boolean }> {
   return call("remove_external_credit_provider_account", { provider, accountId });
+}
+
+export interface ExternalTrashAccount {
+  id: string;
+  provider: ExternalCreditProvider;
+  name: string;
+  remaining: number | null;
+  unit: string;
+  deletedAt: number | null;
+  state: string;
+}
+
+/** 回收站列表（当前平台）。 */
+export async function getExternalCreditTrash(
+  provider: ExternalCreditProvider,
+): Promise<ExternalTrashAccount[]> {
+  if (demoModeEnabled) return [];
+  const result = await call<{ accounts: ExternalTrashAccount[] }>("get_external_credit_trash", {
+    provider,
+  });
+  return result.accounts ?? [];
+}
+
+export function restoreExternalCreditAccount(
+  provider: ExternalCreditProvider,
+  accountId: string,
+): Promise<{ ok: boolean }> {
+  return call("restore_external_credit_account", { provider, accountId });
+}
+
+export function purgeExternalCreditAccount(
+  provider: ExternalCreditProvider,
+  accountId: string,
+): Promise<{ ok: boolean }> {
+  return call("purge_external_credit_account", { provider, accountId });
+}
+
+export function clearExternalCreditTrash(
+  provider: ExternalCreditProvider,
+): Promise<{ ok: boolean; purged: number }> {
+  return call("clear_external_credit_trash", { provider });
 }
 
 export function refreshExternalCredits(): Promise<{ accounts: ExternalCreditAccount[] }> {

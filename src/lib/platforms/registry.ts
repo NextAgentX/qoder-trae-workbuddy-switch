@@ -199,26 +199,38 @@ export const PLATFORM_DESCRIPTORS: Record<Product, PlatformDescriptor> = {
     regions: ["cn", "global"],
     capabilities: ["checkin", "credits", "oauth", "gateway"],
   },
+  /**
+   * 豆包 / Loomy / 商汤小浣熊 —— 第三方积分来源（**没有可切换客户端**）。
+   *
+   * 能力与 WorkBuddy 页面结构对齐，但只声明**确实已落地**的四项：
+   * - `checkin`：豆包每日签到（Loomy / 小浣熊无签到活动）；
+   * - `credits`：余额与积分快照；
+   * - `oauth`：网页登录 / 本机客户端登录态导入；
+   * - `gateway`：本地 OpenAI 兼容网关（含统一网关命名空间）。
+   *
+   * 刻意**没有** `sessionCopy` / `travel` / `autoRotate`：它们依赖 WorkBuddy 客户端
+   * 的会话存储与程序位，外部平台没有等价物（与 `DESTINATION_CAPABILITY` 的门控一致）。
+   */
   doubao: {
     id: "doubao",
     labelKey: "product.doubao",
     home: "/s/doubao-cn/overview",
     regions: ["cn"],
-    capabilities: ["credits"],
+    capabilities: ["checkin", "credits", "oauth", "gateway"],
   },
   loomy: {
     id: "loomy",
     labelKey: "product.loomy",
     home: "/s/loomy-cn/overview",
     regions: ["cn"],
-    capabilities: ["credits"],
+    capabilities: ["credits", "oauth", "gateway"],
   },
   raccoon: {
     id: "raccoon",
     labelKey: "product.raccoon",
     home: "/s/raccoon-cn/overview",
     regions: ["cn"],
-    capabilities: ["credits"],
+    capabilities: ["credits", "oauth", "gateway"],
   },
 };
 
@@ -300,6 +312,23 @@ export function destinationPath(dest: Destination): string {
 export function platformDescriptor(product: Product): PlatformDescriptor {
   return PLATFORM_DESCRIPTORS[product];
 }
+
+/**
+ * 能力 → 文案键（取值来自 {@link Capability}）。
+ *
+ * 放在注册表而不是各页面：概览页与外部平台概览都要渲染同一组能力徽标，
+ * 两份表必然漂移（WorkBuddy 侧原先在 `OverviewPage.tsx` 内私有）。
+ * 新增能力时只改这里 + 词表，两个页面同时生效。
+ */
+export const CAPABILITY_LABEL_KEY: Record<Capability, TranslationKey> = {
+  checkin: "capability.checkin",
+  travel: "capability.travel",
+  credits: "capability.credits",
+  oauth: "capability.oauth",
+  gateway: "capability.gateway",
+  autoRotate: "capability.autoRotate",
+  sessionCopy: "capability.sessionCopy",
+};
 
 /**
  * 该平台是否具备某能力。

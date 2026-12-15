@@ -2214,6 +2214,32 @@ pub fn remove_external_credit_provider_account(
 }
 
 #[tauri::command]
+pub fn get_external_credit_trash(provider: String) -> Result<Value, String> {
+    external_credits::list_trash(Some(&provider))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn restore_external_credit_account(
+    provider: String,
+    account_id: String,
+) -> Result<Value, String> {
+    external_credits::restore_account(&account_id, Some(&provider))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn purge_external_credit_account(
+    provider: String,
+    account_id: String,
+) -> Result<Value, String> {
+    external_credits::purge_account(&account_id, Some(&provider))
+}
+
+#[tauri::command]
+pub fn clear_external_credit_trash(provider: String) -> Result<Value, String> {
+    external_credits::clear_trash(Some(&provider))
+}
+
+#[tauri::command]
 pub async fn refresh_external_credits() -> Result<Value, String> {
     external_credits::refresh_all().await
 }

@@ -3,13 +3,12 @@ import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { AVATAR_TEXT_CLASS, accountInitials, avatarTone } from "@/components/account-card";
 import { externalAccountStateLabel } from "@/components/external-doubao-checkin";
@@ -18,7 +17,7 @@ import * as api from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/zh";
 
-export interface ExternalAccountDetailDialogProps {
+export interface ExternalAccountDetailDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   account: api.ExternalCreditAccount | null;
@@ -38,12 +37,13 @@ export interface ExternalAccountDetailDialogProps {
 
 /**
  * 外部平台账号详情：与 WorkBuddy 的 `AccountDetailDrawer` 同一条交互 ——
- * **点卡片任意空白处打开**，抽屉/弹窗里只读展示账号事实，动作按钮与卡片同源。
+ * **点卡片任意空白处打开右侧抽屉**，抽屉里只读展示账号事实，动作按钮与卡片同源。
  *
- * 这里刻意用 Dialog 而不是 Drawer：外部平台账号没有 WorkBuddy 的套餐、程序线、
- * 分组等长内容，一屏能放下，弹窗比抽屉少一次侧滑。
+ * 2026-12-15 起从居中 Dialog 改为右侧 Sheet：WorkBuddy 账号页的详情是抽屉，
+ * 外部平台此前是弹窗，同一个「点账号看详情」动作两套形态。内容不变（含启停 /
+ * 自动签到开关），只换承载容器，因此不需要为外部平台另造一套详情信息架构。
  */
-export function ExternalAccountDetailDialog({
+export function ExternalAccountDetailDrawer({
   open,
   onOpenChange,
   account,
@@ -59,7 +59,7 @@ export function ExternalAccountDetailDialog({
   onToggleEnabled,
   onToggleAutoCheckin,
   onDelete,
-}: ExternalAccountDetailDialogProps) {
+}: ExternalAccountDetailDrawerProps) {
   const t = useT();
   if (!account) return null;
 
@@ -79,13 +79,14 @@ export function ExternalAccountDetailDialog({
       : t("externalPlatforms.checkin.status.idle");
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{t("externalPlatforms.accountDetail.title")}</DialogTitle>
-          <DialogDescription>{t("externalPlatforms.accountDetail.description", { name })}</DialogDescription>
-        </DialogHeader>
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent side="right" className="w-full sm:max-w-md">
+        <SheetHeader>
+          <SheetTitle>{t("externalPlatforms.accountDetail.title")}</SheetTitle>
+          <SheetDescription>{t("externalPlatforms.accountDetail.description", { name })}</SheetDescription>
+        </SheetHeader>
 
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
         <div className="space-y-4">
           <div className="flex min-w-0 items-center gap-3">
             <div className={`grid size-11 shrink-0 place-items-center rounded-[10px] text-sm font-[640] ${AVATAR_TEXT_CLASS} ${avatarTone(name)}`}>
@@ -226,8 +227,9 @@ export function ExternalAccountDetailDialog({
             </div>
           ) : null}
         </div>
+        </div>
 
-        <DialogFooter className="flex-wrap gap-2 sm:justify-between">
+        <div className="flex flex-wrap gap-2 border-t p-3 sm:justify-between">
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" disabled={refreshing} onClick={onRefresh}>
               {refreshing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
@@ -250,9 +252,9 @@ export function ExternalAccountDetailDialog({
             <Trash2 />
             {t("wbStats.externalCredit.remove")}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </div>
+      </SheetContent>
+    </Sheet>
   );
 }
 

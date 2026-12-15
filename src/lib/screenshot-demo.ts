@@ -3428,6 +3428,7 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "get_accounts": return { accounts: demoAccounts };
     case "get_external_credit_accounts": return { accounts: [] };
     case "get_external_credit_accounts_for_provider": return { accounts: [] };
+    case "get_external_credit_trash": return { accounts: [] };
     case "get_external_doubao_checkin_status": return {
       provider: "doubao",
       today: "2026-12-14",

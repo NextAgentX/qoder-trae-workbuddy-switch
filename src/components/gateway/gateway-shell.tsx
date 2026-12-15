@@ -49,16 +49,19 @@ interface Props {
   sections?: readonly SideSubnavItem<GatewaySectionId>[];
   onTypeChange: (next: GatewayType) => void;
   onSelect: (id: GatewaySectionId) => void;
+  /** 是否显示「独立 / 统一」类型切换。外部平台只有独立网关，传 `false`。 */
+  showTypes?: boolean;
   children: ReactNode;
 }
 
-export function GatewayShell({ type, section, sections, onTypeChange, onSelect, children }: Props) {
+export function GatewayShell({ type, section, sections, onTypeChange, onSelect, showTypes = true, children }: Props) {
   const t = useT();
   const items = sections ?? GW_SECTIONS[type];
   return (
     /* 方向 / 对齐 / 间距整组在 `index.css` 的 `[data-split-layout]`（原型 `.split`，含 900px 转纵向）。 */
     <div data-split-layout className="min-w-0">
       <div data-gateway-sidebar>
+        {showTypes ? (
         <div>
           <div className="px-0.5 pb-1.5 text-[10.5px] font-semibold tracking-[0.02em] text-muted-foreground">
             {t("gateway.type.label")}
@@ -71,6 +74,7 @@ export function GatewayShell({ type, section, sections, onTypeChange, onSelect, 
             ariaLabel={t("gateway.type.label")}
           />
         </div>
+        ) : null}
         <GatewaySubnav active={section} items={items} onSelect={onSelect} />
       </div>
       <div className="min-w-0 flex-1">{children}</div>

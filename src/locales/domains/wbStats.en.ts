@@ -23,7 +23,7 @@ export const en = {
   "wbStats.externalCredit.refresh": "Refresh balances",
   "wbStats.externalCredit.remove": "Remove",
   "wbStats.externalCredit.removeTitle": "Remove this account?",
-  "wbStats.externalCredit.removeDescription": "This removes “{name}” and its saved credential from this device.",
+  "wbStats.externalCredit.removeDescription": "“{name}” will be moved to the recycle bin for 30 days. Its credential is kept until it is permanently deleted.",
   "wbStats.externalCredit.added": "Account added",
   "wbStats.externalCredit.refreshed": "Balances refreshed",
   "wbStats.externalCredit.removed": "Account removed",
