@@ -34,19 +34,18 @@ jobs:
           python3 - <<'PY'
           import json, os
           all_platforms = [
-              # ★ mac 宿主标签只能写 macOS 15+：GitHub 已于 **2026-11-02 退役全部
-              #   macOS 14 镜像**（actions/runner-images#15226，Arm64 没有延期）。
-              #   保留 `macos-14` 的后果不是「跑旧系统」，而是 job 在 **0 step** 内被判
-              #   `cancelled`，唯一注解是
-              #     The configuration 'macos-14-arm64-us-default' is not supported
-              #   —— 读起来像标签拼错，实际是镜像下架（v2026.11.61209 / 61417 / 61459
-              #   三个 tag 连续因此丢掉 mac 产物）。
+              # ★ mac 宿主标签只能写 macOS 26：`macos-15` 的 arm64 镜像已**分配不到
+              #   runner** —— job 在 **0 step** 内被判 `cancelled`（排队 15 分钟后超时），
+              #   v2026.12.152004 连续两次（首发 + 重跑）都因此丢掉 mac-arm64 产物。
+              #   改用 `macos-26`（与 `macos-latest` 同镜像，2026-02-26 GA、原生 arm64）。
+              #   ★ 旧记录（macOS 14 退役，2026-11-02）：标签写错/镜像下架时同样是 0 step
+              #   取消，唯一注解是 `The configuration '...' is not supported`。
               #   新命名：**不带后缀 = arm64**，Intel 才加 `-intel`
-              #     macos-15 / macos-latest → arm64      macos-15-intel → x64
-              #   ⇒ 两个 mac job 现在跑在**不同架构的宿主**上，cargo 缓存必须按架构分键。
+              #     macos-26 / macos-latest → arm64      macos-15-intel / macos-26-intel → x64
+              #   ⇒ 两个 mac job 跑在**不同架构的宿主**上，cargo 缓存必须按架构分键。
               {
                   "name": "mac-arm64",
-                  "os": "macos-15",
+                  "os": "macos-26",
                   "target": "aarch64-apple-darwin",
                   "cli_bin": "buddy-switch-darwin-arm64",
                   "platform_tag": "darwin-arm64",
@@ -57,7 +56,7 @@ jobs:
                   "update_archive_name": "BuddySwitch-macos-aarch64.app.tar.gz",
               },
               {
-                  # 原生 Intel 宿主。**不要**图省事写 `macos-15` —— 那是 arm64，
+                  # 原生 Intel 宿主。**不要**图省事写 `macos-26` / `macos-15` —— 那是 arm64，
                   # 于是这个 job 变成在 arm64 上交叉编 x86_64（dmg / codesign 仍能跑通，
                   # 但编出来的本机可执行产物与宿主架构不符，收益为零、排错成本翻倍）。
                   "name": "mac-x64",
