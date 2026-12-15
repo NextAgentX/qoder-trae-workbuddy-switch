@@ -151,7 +151,7 @@ export const zh = {
   "externalPlatforms.login.raccoon": "网页登录授权（推荐）",
   "externalPlatforms.login.raccoonHint": "在浏览器里登录并同意后，本机自动完成，无需手动复制 token。",
   "externalPlatforms.login.raccoonWaiting": "等待浏览器授权…",
-  "externalPlatforms.login.loomy": "从本机 Loomy 客户端导入",
+  "externalPlatforms.login.loomy": "从 Loomy 客户端导入",
   "externalPlatforms.login.loomyHint": "读取 Loomy 桌面客户端已登录的会话；只读，不修改客户端文件。",
   "externalPlatforms.login.doubaoOpen": "打开豆包登录页",
   "externalPlatforms.login.doubaoHint": "登录后，从浏览器开发者工具复制任意请求的 Cookie，粘贴到下方凭据框。",

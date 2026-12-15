@@ -54,7 +54,7 @@ export const en = {
   "wbAccounts.empty.copyPath": "Copy path",
   "wbAccounts.empty.copyPathToast": "Path copied",
   "wbAccounts.empty.recheck": "Re-check",
-  "wbAccounts.empty.importLocal": "Import from this device",
+  "wbAccounts.empty.importLocal": "Import from the client",
 
   // ---- Current sign-in (not saved to the account library yet) ----
   "wbAccounts.currentLogin.title": "Signed in as {name}",
@@ -150,7 +150,7 @@ export const en = {
   "wbAccounts.card.waitingCredits": "Waiting for credit data…",
   "wbAccounts.card.creditFailed": "Failed to load credits",
   "wbAccounts.card.addPlaintextAccount": "Add via OAuth QR scan",
-  "wbAccounts.card.importLocal": "Re-import from this device",
+  "wbAccounts.card.importLocal": "Re-import from the client",
   "wbAccounts.card.creditPackFallback": "credit pack",
   "wbAccounts.card.setCurrent": "Set as current",
   "wbAccounts.card.switching": "Switching…",

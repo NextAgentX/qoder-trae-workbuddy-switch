@@ -176,7 +176,7 @@ pub async fn import_verified() -> Value {
         Err(error) if external_credits::is_credential_rejected(&error) => json!({
             "imported": false,
             "problem": "从本机客户端读到的登录态已失效（cookie 库里可能残留着上一个账号或已过期的会话）。\
-                        请先在豆包客户端里确认登录的是要用的账号（必要时退出重登），再点一次「从本机导入」；\
+                        请先在豆包客户端里确认登录的是要用的账号（必要时退出重登），再点一次「从客户端导入」；\
                         也可以改用「网页登录授权」。",
             "path": db.display().to_string(),
             "candidates": candidates,

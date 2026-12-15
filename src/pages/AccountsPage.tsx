@@ -2692,6 +2692,7 @@ function RegionPanel({ region }: { region: Region }) {
         open={addDrawerOpen}
         onOpenChange={setAddDrawerOpen}
         scopeLabel={scopeLabel(t, scopeOf("workbuddy", region))}
+        scope={scope}
         installed={presence !== "absent"}
         /* 无客户端时的第三条路（issue #62）：把另一台机器上的 auth 文件内容整段粘进来。 */
         extraOptions={

@@ -587,9 +587,15 @@ export default function QoderAccountsPage() {
         const detail = (outcome.problems ?? [])
           .map((problem) => `${problem.label}：${problem.detail ?? problem.state}`)
           .join("；");
-        if (detail) toast.message(t("qoder.page.accounts.import.none"), { description: detail });
+        /* ★ issue #44：读到了账号但登录态已失效（后端不覆盖账号库）⇒ 把这句原因说出来。 */
+        const failedDetail = (outcome.failed ?? []).map((item) => item.error).join("；");
+        if (failedDetail) toast.error(failedDetail);
+        else if (detail) toast.message(t("qoder.page.accounts.import.none"), { description: detail });
         else toast.message(t("qoder.page.accounts.import.none"));
       } else {
+        if ((outcome.failed ?? []).length > 0) {
+          toast.message((outcome.failed ?? []).map((item) => item.error).join("；"));
+        }
         toast.success(
           t("qoder.page.accounts.import.result", {
             imported: String(imported),
@@ -1577,6 +1583,7 @@ export default function QoderAccountsPage() {
         open={addDrawerOpen}
         onOpenChange={setAddDrawerOpen}
         scopeLabel={scopeLabel(t, scope)}
+        scope={scope}
         installed={localInstalled}
         /* 基础三张卡**全部已落地**：OAuth 设备授权（本轮新增）/ 从本机导入 / 导入备份。
            粘贴 PAT 走 extraOptions（它不属于原型的三种「添加方式」）。 */

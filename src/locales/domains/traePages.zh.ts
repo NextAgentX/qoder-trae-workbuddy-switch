@@ -79,9 +79,9 @@ export const zh = {
   "trae.page.accounts.checkinRetryFailed": "重试失败项",
 
   // ---- 导入本机账号 ----
-  "trae.page.accounts.importLocalDone": "已导入本机账号",
+  "trae.page.accounts.importLocalDone": "已从客户端导入账号",
   "trae.page.accounts.importLocalUid": "{name} · UID {uid}",
-  "trae.page.accounts.importLocalFailed": "导入本机账号失败",
+  "trae.page.accounts.importLocalFailed": "从客户端导入账号失败",
 
   // ---- 「添加与迁移账号」横幅 ----
   "trae.page.accounts.oauthLogin": "OAuth 网页登录",
@@ -185,13 +185,13 @@ export const zh = {
   "trae.page.accounts.emptyReasonNoSession": "客户端已安装，但当前无可用登录态",
   "trae.page.accounts.emptyReasonEncryptedLead": "客户端已登录，但凭据是加密存储的",
   "trae.page.accounts.emptyReasonEncryptedMid": "——Trae 1.107.x 起不再把明文 JWT 写入",
-  "trae.page.accounts.emptyReasonEncryptedTail": "，因此本机导入读不到它。这是**当前版本最常见**的原因。",
+  "trae.page.accounts.emptyReasonEncryptedTail": "，因此从客户端导入读不到它。这是**当前版本最常见**的原因。",
   "trae.page.accounts.emptyReasonEmpty": "账号库为空，且尚未通过网页登录或备份文件添加过账号",
   "trae.page.accounts.emptyRecommendLabel": "推荐做法：",
   "trae.page.accounts.emptyRecommendBody": "用「OAuth 网页登录」在浏览器里登录一次并授权。应用会自己接住回调，无需查找任何本地文件，也无需粘贴令牌——这是唯一不受加密存储影响的方式。",
   "trae.page.accounts.emptyRecheck": "重新检测",
   "trae.page.accounts.emptyImportHint": "仅适用于旧版客户端或凭据仍是明文的安装；1.107.x 起通常读不到",
-  "trae.page.accounts.emptyImportTry": "尝试从本机导入",
+  "trae.page.accounts.emptyImportTry": "尝试从客户端导入",
   "trae.page.accounts.emptyDetectedDir": "已探测的登录态目录：",
   "trae.page.accounts.emptyExpectedDir": "客户端数据目录（预期位置）：",
   "trae.page.accounts.emptyNoDataDir": "尚未探测到客户端数据目录",

@@ -69,9 +69,9 @@ export const en = {
   "trae.page.accounts.checkinRetryFailed": "Retry failed",
 
   // ---- Import local account ----
-  "trae.page.accounts.importLocalDone": "Local account imported",
+  "trae.page.accounts.importLocalDone": "Account imported from the client",
   "trae.page.accounts.importLocalUid": "{name} · UID {uid}",
-  "trae.page.accounts.importLocalFailed": "Failed to import local account",
+  "trae.page.accounts.importLocalFailed": "Failed to import account from the client",
 
   // ---- "Add & migrate accounts" banner ----
   "trae.page.accounts.oauthLogin": "OAuth web sign-in",
@@ -170,13 +170,13 @@ export const en = {
   "trae.page.accounts.emptyReasonNoSession": "The client is installed, but there is no usable sign-in state",
   "trae.page.accounts.emptyReasonEncryptedLead": "You are signed in to the client, but the credentials are stored encrypted",
   "trae.page.accounts.emptyReasonEncryptedMid": "— since Trae 1.107.x the plaintext JWT is no longer written to",
-  "trae.page.accounts.emptyReasonEncryptedTail": ", so importing from this machine cannot read it. This is the most common cause on current versions.",
+  "trae.page.accounts.emptyReasonEncryptedTail": ", so importing from the client cannot read it. This is the most common cause on current versions.",
   "trae.page.accounts.emptyReasonEmpty": "The account store is empty and no account has been added yet via web sign-in or a backup file",
   "trae.page.accounts.emptyRecommendLabel": "Recommended:",
   "trae.page.accounts.emptyRecommendBody": "Sign in and authorize once in your browser with “OAuth web sign-in”. The app catches the callback itself — no local file to hunt for and no token to paste. It is the only path unaffected by encrypted storage.",
   "trae.page.accounts.emptyRecheck": "Re-detect",
   "trae.page.accounts.emptyImportHint": "Only for older clients or installs that still keep credentials in plaintext; usually unreadable since 1.107.x",
-  "trae.page.accounts.emptyImportTry": "Try importing from this machine",
+  "trae.page.accounts.emptyImportTry": "Try importing from the client",
   "trae.page.accounts.emptyDetectedDir": "Detected sign-in directory:",
   "trae.page.accounts.emptyExpectedDir": "Client data directory (expected location):",
   "trae.page.accounts.emptyNoDataDir": "No client data directory detected yet",

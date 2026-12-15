@@ -549,7 +549,7 @@ pub async fn accounts_import_local(scope: String) -> Result<Value, String> {
                 account::import_local_for(region).map(|acc| json!({ "ok": true, "account": acc }))
             })
             .await
-            .map_err(|error| format!("导入本机账号失败: {error}"))?
+            .map_err(|error| format!("从客户端导入账号失败: {error}"))?
         }
         Product::Trae => {
             let variant = trae_variant_of_region(require_trae_region(scope)?);
@@ -557,7 +557,7 @@ pub async fn accounts_import_local(scope: String) -> Result<Value, String> {
                 trae::handlers::import_local_account_for(variant)
             })
             .await
-            .map_err(|error| format!("导入本机账号失败: {error}"))?
+            .map_err(|error| format!("从客户端导入账号失败: {error}"))?
         }
         Product::Qoder => qoder_scope_not_applicable(),
     }
@@ -567,7 +567,7 @@ pub async fn accounts_import_local(scope: String) -> Result<Value, String> {
 ///
 /// ## 为什么需要它
 ///
-/// 服务器 / 容器里没有客户端目录，「从本机导入」无从读起。让用户把另一台机器上
+/// 服务器 / 容器里没有客户端目录，「从客户端导入」无从读起。让用户把另一台机器上
 /// `auth/workbuddy-desktop-ai.info` 的内容整段粘过来，是与「浏览器授权」并列的
 /// 第二条**不需要客户端**的路。
 ///
@@ -1136,7 +1136,7 @@ pub async fn import_local(region: Option<String>) -> Result<Value, String> {
         account::import_local_for(region).map(|acc| json!({ "ok": true, "account": acc }))
     })
     .await
-    .map_err(|error| format!("导入本机账号失败: {error}"))?
+    .map_err(|error| format!("从客户端导入账号失败: {error}"))?
 }
 
 // ---------------------------------------------------------------------------
@@ -4476,7 +4476,7 @@ pub async fn trae_import_local_account(variant: Option<String>) -> Result<Value,
     let variant = parse_trae_variant(variant.as_deref());
     tauri::async_runtime::spawn_blocking(move || trae::handlers::import_local_account_for(variant))
         .await
-        .map_err(|error| format!("导入本机账号失败: {error}"))?
+        .map_err(|error| format!("从客户端导入账号失败: {error}"))?
 }
 
 /// POST /api/trae/oauth/start —— 发起 Trae OAuth 登录（开本地回调监听）。

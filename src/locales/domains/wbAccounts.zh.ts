@@ -62,7 +62,7 @@ export const zh = {
   "wbAccounts.empty.copyPath": "复制路径",
   "wbAccounts.empty.copyPathToast": "路径已复制",
   "wbAccounts.empty.recheck": "重新检测",
-  "wbAccounts.empty.importLocal": "从本机导入",
+  "wbAccounts.empty.importLocal": "从客户端导入",
 
   // ---- 当前登录账号（尚未保存进账号库） ----
   // 账号库为空 ≠ 没有登录态：客户端可能已登录、只是用户还没点过「从本机导入」。
@@ -188,7 +188,7 @@ export const zh = {
   "wbAccounts.card.waitingCredits": "等待积分数据…",
   "wbAccounts.card.creditFailed": "积分查询失败",
   "wbAccounts.card.addPlaintextAccount": "用 OAuth 扫码添加",
-  "wbAccounts.card.importLocal": "从本机导入覆盖",
+  "wbAccounts.card.importLocal": "从客户端导入覆盖",
   "wbAccounts.card.creditPackFallback": "积分包",
   "wbAccounts.card.setCurrent": "设为当前",
   "wbAccounts.card.switching": "切换中…",

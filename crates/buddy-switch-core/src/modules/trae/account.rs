@@ -1656,7 +1656,7 @@ fn resolve_refresh_secret(
                 &paths::checkin_log_file_for(variant),
                 &format!(
                     "设备凭证回落：账号无绑定 deviceId，改用【{}】当前目录的那一条\
-                     （续期若报 20403/20405，请重新导入本机账号以重建绑定）",
+                     （续期若报 20403/20405，请重新从客户端导入账号以重建绑定）",
                     variant.display_name()
                 ),
             );

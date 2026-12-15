@@ -19,7 +19,7 @@ export const zh = {
 
   "qoder.page.accounts.empty.title": "这个区域还没有 Qoder 账号",
   "qoder.page.accounts.empty.description":
-    "可以从本机已登录的 Qoder 客户端导入，或粘贴一个 PAT。",
+    "可以从已登录的 Qoder 客户端导入，或粘贴一个 PAT。",
   "qoder.page.accounts.empty.action": "添加账号",
   "qoder.page.accounts.empty.sources": "本机来源",
 
@@ -323,7 +323,7 @@ export const zh = {
   "qoder.page.overview.accounts.description": "按区域分家的两本账号库之一。",
   "qoder.page.overview.accounts.action": "去账号页",
   "qoder.page.overview.accounts.more": "另有 {n} 个",
-  "qoder.page.overview.accounts.empty": "这个区域还没有账号 —— 去账号页从本机导入或粘贴 PAT。",
+  "qoder.page.overview.accounts.empty": "这个区域还没有账号 —— 去账号页从客户端导入或粘贴 PAT。",
   "qoder.page.overview.pending.title": "用量与网关尚未落地",
   "qoder.page.overview.pending.description":
     "逐日 Token、额度与请求日志都来自网关；网关未接入前这里不摆空壳 KPI。",

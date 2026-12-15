@@ -466,6 +466,19 @@ pub fn import_from_local_for(region: QoderRegion) -> Result<Value, String> {
     let mut failed: Vec<Value> = Vec::new();
     for (account, kind) in &found {
         let uid = account.uid.clone();
+        // issue #44：本机这份凭据已过期（且没有刷新 / PAT 的退路）⇒ 不覆盖账号库。
+        // 否则用户误点「从客户端导入」时，好账号会被一条过期记录顶掉。
+        if let Some(reason) = local_credential_invalid_reason(account) {
+            failed.push(json!({
+                "uid": uid,
+                "kind": kind,
+                "error": format!(
+                    "识别到账号「{}」，但登录状态已失效（{reason}）—— 未写入账号库",
+                    account.nickname.clone().unwrap_or_else(|| uid.clone())
+                ),
+            }));
+            continue;
+        }
         match account::upsert_account_for(region, account.clone()) {
             Ok(account::UpsertOutcome::Added) => imported += 1,
             Ok(account::UpsertOutcome::Replaced) => updated += 1,
@@ -481,6 +494,42 @@ pub fn import_from_local_for(region: QoderRegion) -> Result<Value, String> {
         "problems": problems,
         "failed": failed,
     }))
+}
+
+/// `expires_at` 的秒 / 毫秒归一（判据同 `qoder::refresh::expiry_ms`）。
+fn expiry_ms(value: Option<i64>) -> Option<i64> {
+    value.map(|v| {
+        if v < 100_000_000_000 {
+            v.saturating_mul(1000)
+        } else {
+            v
+        }
+    })
+}
+
+/// 本机导入拿到的 Qoder 凭据是否**已经失效**（只看本地能判死的：访问令牌过期且没有退路）。
+///
+/// 判据与 WorkBuddy 侧 `account::imported_credential_invalid_reason` 对齐：
+/// 过期且**有**刷新令牌 / PAT 时不判死（那两条路还能换出新令牌）；
+/// 没有 `expires_at`（不知道）时也不判死 —— 「不知道」不是「已失效」。
+fn local_credential_invalid_reason(account: &RawAccount) -> Option<&'static str> {
+    let expired =
+        expiry_ms(account.expires_at).is_some_and(|at| at <= crate::modules::config::now_ms());
+    if !expired {
+        return None;
+    }
+    let has_refresh = account
+        .refresh_token
+        .as_deref()
+        .is_some_and(|token| !token.trim().is_empty());
+    let has_pat = account
+        .personal_token
+        .as_deref()
+        .is_some_and(|token| !token.trim().is_empty());
+    if has_refresh || has_pat {
+        return None;
+    }
+    Some("访问令牌已过期，且没有可用的刷新令牌")
 }
 
 /// 由 PAT 构造一条账号记录（**纯本地**，不访问上游）。
@@ -678,5 +727,27 @@ mod tests {
                 "state 取值非法：{source}"
             );
         }
+    }
+
+    /// ★ issue #44：本机凭据已过期且没有退路 ⇒ 不算可导入（不得覆盖账号库）。
+    #[test]
+    fn expired_local_credential_without_refresh_is_rejected() {
+        let now = crate::modules::config::now_ms();
+        let mut expired = account_from_record(
+            QoderRegion::Cn,
+            &json!({ "token": "dt-a", "user": { "id": "u1" } }),
+            SOURCE_CLI,
+        )
+        .unwrap();
+        expired.expires_at = Some(now - 3_600_000);
+        assert!(local_credential_invalid_reason(&expired).is_some());
+
+        // 有刷新令牌 ⇒ 有退路，不算失效。
+        expired.refresh_token = Some("drt-r".to_string());
+        assert_eq!(local_credential_invalid_reason(&expired), None);
+
+        // 没有 expires_at（不知道）⇒ 不判失效。
+        expired.expires_at = None;
+        assert_eq!(local_credential_invalid_reason(&expired), None);
     }
 }
