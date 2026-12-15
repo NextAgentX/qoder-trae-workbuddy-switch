@@ -249,6 +249,11 @@ export const en = {
   "wbSettings.update.errorProxyHint": "If this machine needs a proxy, set it in Global settings → Update proxy and retry; you can also open the download page and install manually.",
   "wbSettings.update.viewFullNotes": "View full release notes",
 
+  // ---- Support card inside the update dialog ----
+  "wbSettings.support.title": "Support Buddy Switch",
+  "wbSettings.support.badge": "Updates are free",
+  "wbSettings.support.desc": "Scan to buy the author a drink. Donating is optional and changes nothing.",
+
   // ---- Donate dialog ----
   "wbSettings.donate.trigger": "Buy the author a drink",
   "wbSettings.donate.title": "Support Buddy Switch",

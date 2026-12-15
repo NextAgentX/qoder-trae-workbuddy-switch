@@ -256,6 +256,11 @@ export const zh = {
   "wbSettings.update.errorProxyHint": "若本机需要代理，可在「全局设置 → 更新代理」里填写后重试；也可以直接打开下载页手动安装。",
   "wbSettings.update.viewFullNotes": "查看完整发布说明",
 
+  // ---- 升级弹窗里的支持卡（「更新完全免费」必须在前）----
+  "wbSettings.support.title": "支持 Buddy Switch",
+  "wbSettings.support.badge": "更新完全免费",
+  "wbSettings.support.desc": "扫码请作者喝杯饮料；不打赏也完全不影响使用。",
+
   // ---- 打赏弹框 ----
   "wbSettings.donate.trigger": "请作者喝杯饮料",
   "wbSettings.donate.title": "支持 Buddy Switch",
