@@ -36,7 +36,9 @@ magic(4) = b"BSWP" | version(1) | salt(16) | nonce(12) | cipher_len(4, LE) | cip
 magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | tag(16)
 ```
 
-- 主密钥 32B 随机，存于 `store_dir()/master.key`（POSIX 0600；Windows 靠 `%USERPROFILE%` ACL）；
+- 主密钥 32B 随机，存于 `store_dir()/master.key`：
+  - POSIX：`write_private_file` 落盘后收紧为 0600；
+  - Windows：`tighten_windows_dacl(path)` 在新建落盘后与既有文件读取后各收紧一次（升级前偏宽权限一并纠正）。实现走 `icacls <path> /inheritance:r /grant:r "<DOMAIN>\<USERNAME>:(F)"` 子进程退路：先取当前用户主体（`USERDOMAIN`/`USERNAME`），断开继承并只授予当前用户完全控制；主体取不到、`icacls` 非零退出或输出不含当前用户时**保守报错**，不静默忽略。纯 FFI（`OpenProcessToken`/`GetTokenInformation`/`SetEntriesInAclW`/`SetNamedSecurityInfoW`）位未采用，留作后续加固；
 - 主密钥文件损坏（长度 ≠ 32B）时**拒绝重建**：重建会让既有加密快照全部不可恢复，显式报 `CryptoBackupEncryptFailed`；
 - `open_local` 遇到非 `BSWL` 信封按旧明文 JSON 原样返回（兼容期）。
 
@@ -48,9 +50,15 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 { "frozenAt": "2026-12-16T08:00:00Z", "reason": "导出加密换机备份" }
 ```
 
-- 写入时机：加密备份**导出成功后**（导出失败不写标记、不产生半成品文件）；
-- 调度跳过：`scheduler::run_scheduled_task` 入口先查 `crypto_at_rest::is_migration_frozen()`，冻结时返回
-  `{ task, skipped: true, reason: "migration_frozen", frozenAt }`，不再执行刷新 / 签到；
+- 写入时机：加密备份**导出成功后**（导出失败不写标记、不产生半成品文件；冻结标记写入失败时回滚刚落盘的密封备份，不留半成品，见 §4.1）；
+- 统一判定入口：`crypto_at_rest::ensure_not_migration_frozen() -> Result<(), String>` —— 未冻结返回 `Ok(())`；冻结返回带 `crypto.migration.frozen` 码的 wire 错误（`AppError::to_wire` 格式，错误串内可检索错误码）。所有后台刷新 / 签到动作执行前统一走这个判定，不要各自读 `is_migration_frozen()`；
+- 调度路径（已接线）：`scheduler::run_scheduled_task` 入口先调 `ensure_not_migration_frozen()`，冻结时返回
+  `{ task, skipped: true, reason: "migration_frozen", frozenAt, error }`，不再执行刷新 / 签到；
+- **直连 refresh 路径（本 lane 未改，属 ws-b 权属，合并时接线）**：当前冻结闸门只在 scheduler，直连刷新可旁路。精确集成点如下，合并方在下列入口函数**第一行**加闸门：
+  1. `refresh::refresh_account_token_for(region, account)`（`crates/buddy-switch-core/src/modules/refresh.rs:246`）—— 手动刷新与保活的共同漏斗；
+  2. `refresh::ensure_fresh_token_for(region, account, cfg)`（`refresh.rs:505`）—— 签到 / 活动 / 猫 / 信用 / 旅行等上层模块都经此取新令牌；
+  3. 服务端直连入口 `api_refresh_token`（`crates/buddy-switch-server/src/api.rs:4234`，`POST /api/refresh-token`）与 Tauri 命令 `refresh_account_token`（`src-tauri/src/commands.rs:2802`）—— 若选择在 handler 层加闸，二者都要覆盖；页面手动刷新按钮经 TS `refreshAccountToken` → 上述 invoke / 路由，不另走链路。
+  接线方式：`crypto_at_rest::ensure_not_migration_frozen()?`；冻结时按既有错误 envelope 返回，不得静默放行；`run_keepalive_cycle_for`（`refresh.rs:537`）若被 scheduler 之外的直连调用，同样在入口加闸。
 - 解除：`clear_migration_frozen()` 删除标记；新机迁移完成后或旧机恢复时调用；
 - 损坏标记：不被当作冻结状态（`frozen=false`），`frozen_marker()` 带 `invalid=true` 供 UI 提示人工处置。
 
@@ -65,7 +73,8 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | `crypto_at_rest::seal_local(plaintext)` / `open_local(data)` | 本机主密钥密封 / 解开（兼容旧明文） |
 | `crypto_at_rest::load_or_create_master_key()` | 取主密钥；缺失生成落盘，损坏拒绝重建 |
 | `crypto_at_rest::mark_migration_frozen(reason)` / `clear_migration_frozen()` / `frozen_marker()` | 冻结标记读写与状态 |
-| `backup::export_encrypted_backup(selection, password)` | 导出 `.buddy-backup`，成功后写冻结标记 |
+| `crypto_at_rest::ensure_not_migration_frozen()` | 冻结闸门判定；未放行 `Ok(())`，冻结返回 `crypto.migration.frozen` 错误串 |
+| `backup::export_encrypted_backup(selection, password)` | 导出 `.buddy-backup`，成功后写冻结标记；标记失败回滚删除刚落盘的密封备份 |
 | `backup::preview_import_encrypted_backup(fileText, password, policy)` | 加密备份只读预览 |
 | `backup::import_encrypted_backup(fileText, password, policy, selection, onlyScopes)` | 加密备份事务导入 |
 | `backup::decrypt_backup_artifact(fileText, password)` | 解包（信封 / 旧明文兼容） |
@@ -97,7 +106,7 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 
 | ErrorCode | 线上码 | 触发场景 |
 |:--|:--|:--|
-| `CryptoBackupDecryptFailed` | `crypto.backup.decrypt_failed` | 口令错 / 密文篡改 / 信封格式损坏 / 版本不符 |
+| `CryptoBackupDecryptFailed` | `crypto.backup.decrypt_failed` | 口令错 / 密文篡改 / 信封格式损坏 / 版本不符；口令错与篡改不细分（见 §7.6） |
 | `CryptoBackupEncryptFailed` | `crypto.backup.encrypt_failed` | 空口令、主密钥损坏、读写 IO 失败 |
 | `CryptoMigrationFrozen` | `crypto.migration.frozen` | 冻结状态下后台刷新 / 签到被跳过（调度层透传） |
 
@@ -114,6 +123,8 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | 主密钥生成后二次读取一致 | `…::主密钥缺失时生成且二次读取一致` | 两次密钥相同 |
 | 冻结标记写入 / 判定 / 解除闭环 | `…::冻结标记写入清除与判定闭环` | 状态翻转正确 |
 | 损坏标记不被当作冻结 | `…::损坏的冻结标记不被当作冻结状态` | `invalid=true`，未冻结 |
+| 冻结闸门放行 / 拒绝 / 再放行 | `…::冻结闸门按状态放行或拒绝` | 未冻结放行；冻结错误串含 `crypto.migration.frozen`；解除后放行 |
+| Windows 主密钥 DACL 仅授予当前用户（`#[cfg(windows)]`） | `…::主密钥文件权限仅授予当前用户` | 文件可读回；`icacls` 输出列出当前用户主体 |
 | 加密备份往返 + 冻结 + 解除 | `backup::tests::encrypted_backup_roundtrip_and_freezes` | 导出可导入，冻结可解除 |
 | 加密备份错误口令拒绝 | `backup::tests::encrypted_backup_wrong_password_rejected` | 预览失败 |
 | 旧明文备份可读 | `backup::tests::legacy_plaintext_backup_still_readable` | 解包成功 |
@@ -134,3 +145,11 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 4. **前端页面未接线**：API 层（TS 函数 / 类型 / i18n / 演示态）已备，但备份页的加密导出面板、
    冻结横幅与解除按钮属 UI 后续工作；本 lane 不新增页面交互。
 5. **PBKDF2 轮次**：当前 600,000 轮；后续若改参数必须升信封版本号，旧版本仍可解密。
+6. **口令错 / 篡改不细分（F-3 评估结论）**：AES-256-GCM 认证失败时，攻击者不知道派生密钥，
+   口令错与密文篡改在密码学上表现为同一次 tag 校验失败，密文本身不泄露是哪一种；强行区分
+   需要额外通道（如口令强度试探、单独的篡改校验层），代价大于收益。当前策略：GCM 校验失败
+   统一归类 `WrongPassword`；解析层已单独拦截格式损坏（`MalformedEnvelope`）与版本不符，
+   错误码线上不变，仅细分 reason 的空间留待后续。
+7. **直连 refresh 闸门待合并接线**：`ensure_not_migration_frozen()` 已在 core 暴露并接入
+   scheduler；refresh.rs 属 ws-b 权属，本 lane 未改。合并时按 §3「直连 refresh 路径」列出的
+   精确入口补闸，接线后需回归：冻结态手动刷新被拒、解除后可刷新。

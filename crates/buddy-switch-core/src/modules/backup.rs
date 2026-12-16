@@ -665,8 +665,11 @@ pub fn export_encrypted_backup(
         .map_err(|error| format!("写入加密备份失败：{error}"))?;
 
     // F4：导出成功后冻结旧机后台刷新 / 签到，直至手动解除。
-    let marker =
-        crypto_at_rest::mark_migration_frozen("导出加密换机备份").map_err(map_crypto_error)?;
+    // F-5：冻结标记写入失败时**删掉刚落盘的密封备份**，不留半成品。
+    let marker = crypto_at_rest::mark_migration_frozen("导出加密换机备份").map_err(|error| {
+        let _ = std::fs::remove_file(&path);
+        map_crypto_error(error)
+    })?;
     let frozen_at = marker
         .get("frozenAt")
         .and_then(Value::as_str)

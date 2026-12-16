@@ -112,13 +112,14 @@ pub fn startup_tasks(cfg: &ScheduleConfig) -> Vec<ScheduleTask> {
 pub async fn run_scheduled_task(task: ScheduleTask) -> Value {
     // F4 · 迁移冻结：导出加密备份后，旧机后台刷新 / 签到一律跳过，直至手动解除冻结。
     // 冻结标记损坏时按未冻结处理（状态由 `migration_frozen_status` 暴露 invalid 提示）。
-    if crypto_at_rest::is_migration_frozen() {
+    if let Err(error) = crypto_at_rest::ensure_not_migration_frozen() {
         let marker = crypto_at_rest::frozen_marker();
         return json!({
             "task": task.as_str(),
             "skipped": true,
             "reason": "migration_frozen",
             "frozenAt": marker.get("frozenAt").cloned().unwrap_or(Value::Null),
+            "error": error,
         });
     }
     match task {

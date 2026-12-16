@@ -32,7 +32,7 @@
 //! - 主密钥文件损坏时拒绝生成新钥（否则旧快照全部不可恢复），显式报错；
 //! - 本模块不打印、不落盘任何口令 / 主密钥明文。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce, Tag};
@@ -262,13 +262,16 @@ fn read_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
     Ok(key)
 }
 
-/// 取本机主密钥：存在则读取；缺失则生成 32B 随机钥并原子落盘（0600）。
+/// 取本机主密钥：存在则读取；缺失则生成 32B 随机钥并原子落盘（0600 / Windows DACL）。
 ///
 /// ⚠️ 主密钥文件**损坏**时拒绝重建：重建会让此前全部加密快照不可恢复，必须人工处置。
+/// 既有文件权限偏宽（升级前落盘）也在这里被收紧一次。
 pub fn load_or_create_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
     let path = master_key_path();
     if path.exists() {
-        return read_master_key();
+        let key = read_master_key()?;
+        tighten_windows_dacl(&path)?;
+        return Ok(key);
     }
     let mut key = [0u8; MASTER_KEY_LEN];
     rand_core::OsRng.fill_bytes(&mut key);
@@ -276,7 +279,46 @@ pub fn load_or_create_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestE
         .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     config::atomic_write_bytes(&path, &key)
         .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    tighten_windows_dacl(&path)?;
     Ok(key)
+}
+
+/// Windows 下收紧文件 DACL：关闭继承，仅授予当前登录用户完全控制（对齐 POSIX 0600 语义）。
+///
+/// 非 Windows 为 no-op（权限由 0600 位承担）。主体取不到 / `icacls` 失败时**保守报错**，
+/// 不静默忽略权限放宽。
+#[cfg(windows)]
+fn tighten_windows_dacl(path: &Path) -> Result<(), CryptoAtRestError> {
+    use std::process::{Command, Stdio};
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    let username = std::env::var("USERNAME").unwrap_or_default();
+    if domain.is_empty() || username.is_empty() {
+        return Err(CryptoAtRestError::Io(
+            "无法解析当前用户主体，已拒绝放宽主密钥权限。".to_string(),
+        ));
+    }
+    let trustee = format!("{domain}\\{username}");
+    let status = Command::new("icacls")
+        .arg(path)
+        .arg("/inheritance:r")
+        .arg(format!("/grant:r:{trustee}:(F)"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    if !status.success() {
+        return Err(CryptoAtRestError::Io(format!(
+            "收紧主密钥 DACL 失败（icacls 退出码 {:?}）。",
+            status.code()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn tighten_windows_dacl(_path: &Path) -> Result<(), CryptoAtRestError> {
+    Ok(())
 }
 
 /// 本机信封：`plaintext` → `BSWL` 信封字节（主密钥直作 AES-256-GCM 密钥）。
@@ -394,6 +436,24 @@ pub fn migration_frozen_at() -> Option<DateTime<Utc>> {
 /// 是否处于迁移冻结状态（调度层据此跳过后台刷新 / 签到）。
 pub fn is_migration_frozen() -> bool {
     migration_frozen_at().is_some()
+}
+
+/// 迁移冻结闸门：后台刷新 / 签到等后台动作执行前调用。
+///
+/// 冻结状态返回带 `crypto.migration.frozen` 错误码的跨通道字符串，**不静默放行**；
+/// 未冻结返回 `Ok(())`。scheduler 与未来直连 `refresh` 路径统一走这个判定入口。
+pub fn ensure_not_migration_frozen() -> Result<(), String> {
+    if is_migration_frozen() {
+        let marker = frozen_marker();
+        let reason = marker.get("reason").and_then(Value::as_str).unwrap_or("");
+        Err(AppError::new(
+            ErrorCode::CryptoMigrationFrozen,
+            format!("迁移冻结中（{reason}）：后台刷新 / 签到已暂停，请先解除冻结。"),
+        )
+        .to_wire())
+    } else {
+        Ok(())
+    }
 }
 
 /// 供 UI 展示的冻结状态：`{ frozen, frozenAt, reason, invalid }`。
@@ -555,6 +615,63 @@ mod tests {
         assert!(!is_migration_frozen());
         let status = frozen_marker();
         assert_eq!(status.get("invalid").and_then(Value::as_bool), Some(true));
+
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// F-2：冻结闸门 `ensure_not_migration_frozen` 生命周期 —— 未冻结放行、冻结报错、
+    /// 解除后再次放行；错误串带 `crypto.migration.frozen` 码。
+    #[test]
+    fn 冻结闸门按状态放行或拒绝() {
+        let home = isolated_home("gate");
+        let _guard = config::HomeOverrideGuard::set(&home);
+
+        ensure_not_migration_frozen().expect("未冻结应放行");
+
+        mark_migration_frozen("导出加密换机备份").unwrap();
+        let blocked = ensure_not_migration_frozen().expect_err("冻结必须拒绝");
+        assert!(
+            blocked.contains("crypto.migration.frozen"),
+            "错误串须带冻结码：{blocked}"
+        );
+
+        clear_migration_frozen().unwrap();
+        ensure_not_migration_frozen().expect("解除后应放行");
+
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// F-1（仅 Windows）：主密钥落盘后 DACL 只授予当前用户，文件仍可读回。
+    #[cfg(windows)]
+    #[test]
+    fn 主密钥文件权限仅授予当前用户() {
+        use std::process::Command;
+        let home = isolated_home("dacl");
+        let _guard = config::HomeOverrideGuard::set(&home);
+
+        let first = load_or_create_master_key().unwrap();
+        let second = load_or_create_master_key().unwrap();
+        assert_eq!(first, second);
+
+        let bytes = std::fs::read(master_key_path()).unwrap();
+        assert_eq!(bytes.len(), MASTER_KEY_LEN);
+
+        let trustee = format!(
+            "{}\\\\{}",
+            std::env::var("USERDOMAIN").unwrap_or_default(),
+            std::env::var("USERNAME").unwrap_or_default()
+        );
+        let output = Command::new("icacls")
+            .arg(master_key_path())
+            .output()
+            .expect("查询主密钥 DACL");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(&trustee),
+            "DACL 应列出当前用户 {trustee}：{stdout}"
+        );
 
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
