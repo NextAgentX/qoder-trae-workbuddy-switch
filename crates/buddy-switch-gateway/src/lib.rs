@@ -45,6 +45,8 @@ pub mod protocol;
 pub mod proxy_kpi;
 /// Qoder 的 OpenAI / Anthropic 兼容网关（**平行第三套实现**，独立端口 57895）。
 pub mod qoder;
+/// MiniMax Code 网页版上游通道（feat/minimax-web · 独立端口 57896，默认关闭）。
+pub mod minimax;
 /// 三平台网关对共享风控准入与持久化状态的接线。
 pub mod risk_controls;
 pub mod rng;
