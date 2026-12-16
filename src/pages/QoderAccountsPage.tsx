@@ -131,7 +131,11 @@ import { useT } from "@/lib/i18n";
 import type { Translate } from "@/lib/i18n";
 import { platformDescriptor, platformOfPath } from "@/lib/platforms/registry";
 import { scopeOf, type Scope } from "@/lib/scope";
-import { buildHealthTimelineSection } from "@/lib/health-timeline";
+import {
+  buildFailureStateSection,
+  buildHealthTimelineSection,
+  classifyFailureState,
+} from "@/lib/health-timeline";
 import type { CredentialHealthTimelineEvent } from "@/lib/types";
 import { useScope } from "@/lib/use-scope";
 import { useMediaQuery } from "@/lib/use-media-query";
@@ -961,6 +965,15 @@ export default function QoderAccountsPage() {
   const healthTimelineSection: DetailSection | null = detail
     ? buildHealthTimelineSection(detailTimeline, t)
     : null;
+  // B3 · 失效四态徽章 + 下一步（Qoder 视图只下发过期时刻；吊销/网络态由时间线事件体现）。
+  const failureStateSection: DetailSection | null = detail
+    ? buildFailureStateSection(
+        classifyFailureState({
+          expired: detail.expiresAt != null && detail.expiresAt < Date.now(),
+        }),
+        t,
+      )
+    : null;
 
   /**
    * 抽屉的积分包：**有逐包就用逐包，没有就回落聚合行**（issue #111）。
@@ -1760,6 +1773,7 @@ export default function QoderAccountsPage() {
           detail
             ? [
                 { key: "account", title: t("qoder.page.accounts.drawer.info"), rows: detailRows },
+                ...(failureStateSection ? [failureStateSection] : []),
                 ...(healthTimelineSection ? [healthTimelineSection] : []),
               ]
             : []
