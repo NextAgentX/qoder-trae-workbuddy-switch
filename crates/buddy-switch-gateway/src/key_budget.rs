@@ -39,8 +39,8 @@ struct PersistedBudget {
     /// 本周期已花美元（月账）。
     #[serde(default)]
     spent_monthly_usd: f64,
-    /// 当前在途请求数（不跨重启持久化，见模块文档）。
-    #[serde(default)]
+    /// 当前在途请求数（**只在内存**，不跨重启持久化，见模块文档）。
+    #[serde(skip)]
     in_flight: u32,
     /// 日账周期起点（`%Y%m%d`）。
     #[serde(default)]
@@ -253,6 +253,33 @@ mod tests {
         let reopened = BudgetStore::new(path.clone());
         let snap2 = reopened.snapshot("k1", &policy());
         assert!((snap2.spent_today - 2.0).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn in_flight_is_in_memory_only_not_persisted_to_disk() {
+        let dir = std::env::temp_dir().join(format!("key-budget-inflight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let path = dir.join("key_budgets.json");
+
+        let store = BudgetStore::new(path.clone());
+        // 先记一笔花费触发落盘；在途计数只在内存，不写进这份文件。
+        store.record_cost("k1", 1.0);
+        store.acquire("k1");
+        store.acquire("k1");
+        let snap = store.snapshot("k1", &policy());
+        assert_eq!(snap.in_flight, 2, "在途计数在进程内必须可见");
+
+        // 落盘文件不得序列化在途字段（进程重启后在途请求本就随进程结束）。
+        let text = std::fs::read_to_string(&path).expect("read persisted file");
+        assert!(!text.contains("inFlight"), "在途字段不得写盘：{text}");
+        assert!(!text.contains("in_flight"), "在途字段不得写盘：{text}");
+
+        // 重新加载：在途回落 0，花费水位保留。
+        let reopened = BudgetStore::new(path.clone());
+        let snap2 = reopened.snapshot("k1", &policy());
+        assert_eq!(snap2.in_flight, 0, "重启后在途必须回落 0");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
