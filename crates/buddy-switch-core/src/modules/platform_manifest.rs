@@ -68,7 +68,7 @@ pub struct GatewayManifest {
 }
 
 /// 认证文件声明：上游信封类型与必备字段（A2 预检清单的数据源）。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthFileManifest {
     /// 信封类型标识（`workbuddy-session` / `trae-cloud-ide` / `qoder-cosy` …）。
