@@ -216,6 +216,11 @@ export const en = {
   "wbStats.routeObservability.ttftP95": "TTFB P95",
   "wbStats.routeObservability.cacheHitRate": "Cache hit rate",
   "wbStats.routeObservability.emptyHint": "No request samples yet. After requests arrive, success rate, latency and failover share are recomputed from the logs.",
+  "wbStats.routeDecision.title": "Selection reason",
+  "wbStats.routeDecision.chosen": "Chosen",
+  "wbStats.routeDecision.excluded": "Excluded",
+  "wbStats.routeDecision.weight": "weight",
+  "wbStats.routeDecision.noRecord": "No selection record for this request",
   // The old "account strategy" card was replaced by the **shared** account pool card
   // (the three strategy modes folded into its "preferred account" dropdown); only the
   // two save-result strings below are still referenced.

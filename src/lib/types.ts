@@ -2864,6 +2864,33 @@ export interface GatewayLogEntry {
    * 开启后与 `attempts` 配合，能回答「为什么是它、为什么不是别的号」。
    */
   selectionReason?: string | null;
+  /**
+   * ★ C2：本次请求的选号决策台账记录（`route_decisions.jsonl` 一行，按 traceId 对齐）。
+   *
+   * `null`/`undefined` = 该请求未带出决策记录（老条目 / 后端尚未写台账）。
+   * 用于请求详情回答「为什么是这个号 / 排除了谁」。
+   */
+  decision?: RouteDecisionRecord | null;
+}
+
+/** 选号决策台账里的一个候选（与后端 `route_recording::DecisionCandidate` 同源）。 */
+export interface RouteCandidate {
+  uid: string;
+  weight: number;
+  excluded: boolean;
+  reason: string | null;
+}
+
+/** 选号决策记录（`<home>/<scope>/route_decisions.jsonl` 的一行）。 */
+export interface RouteDecisionRecord {
+  traceId: string;
+  ts: number;
+  model: string;
+  policy: string;
+  sticky: boolean;
+  chosen: string | null;
+  candidates: RouteCandidate[];
+  failover: boolean;
 }
 
 /** 换号链的一环（与后端 `error::UpstreamAttempt` 的 `to_value` 同源）。 */

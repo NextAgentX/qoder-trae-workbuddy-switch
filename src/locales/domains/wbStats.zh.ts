@@ -236,6 +236,11 @@ export const zh = {
   "wbStats.routeObservability.ttftP95": "首字节 P95",
   "wbStats.routeObservability.cacheHitRate": "缓存命中率",
   "wbStats.routeObservability.emptyHint": "暂无请求样本；发出请求后，这里会由日志复算成功率、延迟与换号占比。",
+  "wbStats.routeDecision.title": "选号归因",
+  "wbStats.routeDecision.chosen": "选中",
+  "wbStats.routeDecision.excluded": "已排除",
+  "wbStats.routeDecision.weight": "权重",
+  "wbStats.routeDecision.noRecord": "该请求无选号记录",
   // 「账号策略」卡已被**两侧共用的账号池卡**取代（策略三档并入卡上的「指定账号」
   // 下拉），下列键随之作废并删除；保存结果的两条仍在使用。
   "wbStats.gateway.strategySaved": "策略已保存",
