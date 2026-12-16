@@ -3982,6 +3982,28 @@ pub async fn set_model_disabled(
     }))
 }
 
+/// GET /api/gateway/price-table —— 内置 + 用户覆写的全量 USD 单价表（C4）。
+///
+/// 读进程内唯一共享价格表（[`buddy_switch_gateway::state::shared_prices`]），
+/// 四个产品线此刻在用的那份；命令面与计费出口同源。
+#[tauri::command]
+pub fn get_price_table() -> Result<Value, String> {
+    let entries = buddy_switch_gateway::state::shared_prices().entries();
+    Ok(json!({ "entries": entries }))
+}
+
+/// POST /api/gateway/price-table —— 保存价格表（`entries: [...]`）。
+///
+/// 校验：模型名非空、三档单价 ≥ 0；原子写 `<home>/price_table.json`，同时热更新
+/// 进程内共享表（新请求按新价计费）。同名内置条目被覆写；未收录模型仍按 0 成本。
+#[tauri::command]
+pub fn save_price_table(
+    entries: Vec<buddy_switch_core::modules::pricing::PriceEntry>,
+) -> Result<Value, String> {
+    let saved = buddy_switch_gateway::state::save_price_table(entries)?;
+    Ok(json!({ "ok": true, "entries": saved }))
+}
+
 /* ══════════════════════ 模型降级链（P13）══════════════════════
 三个命令的分工：`get` 读视图、`save` 写配置、`preview` **纯计算**。
 

@@ -531,8 +531,8 @@ pub struct TraeGatewayState {
     pub key_usage: Arc<crate::key_usage::KeyUsageStore>,
     /// ★ C4：共享预算水位（与 WB / 其他镜像同一份 `key_budgets.json`），作用域键 `trae:{id}`。
     pub budget: Arc<crate::key_budget::BudgetStore>,
-    /// ★ C4：共享价格表，USD 计价口径与 WB 一致。
-    pub prices: Arc<buddy_switch_core::modules::pricing::PriceTable>,
+    /// ★ C4：共享价格表，USD 计价口径与 WB 一致（可热更新）。
+    pub prices: Arc<crate::state::SharedPrices>,
     /// 进程启动时刻（毫秒）。
     pub started_at: i64,
     /// 累计请求数。

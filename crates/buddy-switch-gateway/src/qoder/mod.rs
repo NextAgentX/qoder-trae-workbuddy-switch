@@ -294,8 +294,8 @@ pub struct QoderGatewayState {
     pub key_usage: Arc<crate::key_usage::KeyUsageStore>,
     /// ★ C4：共享预算水位，作用域键 `qoder:{id}`。
     pub budget: Arc<crate::key_budget::BudgetStore>,
-    /// ★ C4：共享价格表，USD 计价口径与 WB 一致。
-    pub prices: Arc<buddy_switch_core::modules::pricing::PriceTable>,
+    /// ★ C4：共享价格表，USD 计价口径与 WB 一致（可热更新）。
+    pub prices: Arc<crate::state::SharedPrices>,
     /// 模型清单缓存（区域级）。
     catalogs: Arc<RwLock<HashMap<QoderRegion, CachedCatalog>>>,
     pub started_at: i64,

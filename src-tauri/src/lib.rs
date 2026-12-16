@@ -837,6 +837,9 @@ pub fn run() {
             commands::save_account_strategy,
             commands::get_disabled_models,
             commands::set_model_disabled,
+            // C4 · 价格表读 / 存（原子落盘 + 进程内热更新）。
+            commands::get_price_table,
+            commands::save_price_table,
             // 模型降级链（P13）：读 / 存 / 预演。
             commands::get_model_fallback,
             commands::save_model_fallback,
