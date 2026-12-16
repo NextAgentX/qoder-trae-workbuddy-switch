@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 
 use buddy_switch_core::modules::catalog::CatalogSource;
 use buddy_switch_core::modules::gateway_namespace::{self, NamespaceSpec, RelayTarget};
+use buddy_switch_core::modules::route_decision::ModelFallback;
 
 use super::apikey::UnifiedApiKeyRecord;
 use super::config::{known_ids, UnifiedGatewayConfig};
@@ -250,10 +251,97 @@ async fn relay_llm(
         .with_client(record.client.clone()),
     );
 
-    // ④ 把 body 里的 `model` 改写成**裸名**（中继与「模型禁用」判定都用裸名；
-    //    留着前缀会让上游看到 `wb-cn/deepseek-…` 这种它不认识的模型名）
-    let rewritten = Bytes::from(crate::model_route::rewrite_body_model(&raw, bare));
+    // ④ D3：按绑定清单解析主备模型。`models[0]`=主、`models[1]`=备；
+    //    `model_plan=="backup"` 首选 `models[1]` 且不再二次回落；空清单 / null / default 保持现状。
+    let plan = plan_models(&record.models, &record.model_plan);
+    let first_bare = plan.primary.as_deref().unwrap_or(bare);
+    let first_body = Bytes::from(crate::model_route::rewrite_body_model(&raw, first_bare));
 
+    // 首次尝试（复用既有单次请求路径，不在此叠账号轮换循环）。
+    let mut response = dispatch_one(&headers, endpoint, spec, first_body, &actor).await;
+    let mut fallback: Option<ModelFallback> = None;
+
+    // ⑤ 可重试上游失败 ⇒ 有备用模型则仅回落一次（总尝试 ≤ 2）。
+    if let Some(backup_model) = plan.backup.as_ref() {
+        if should_fallback(&plan, response.status()) {
+            if let Ok((backup_spec, backup_bare)) =
+                guard_namespace(&config, &record, backup_model.as_str())
+            {
+                let backup_body =
+                    Bytes::from(crate::model_route::rewrite_body_model(&raw, backup_bare));
+                let backup_response =
+                    dispatch_one(&headers, endpoint, backup_spec, backup_body, &actor).await;
+                fallback = Some(ModelFallback {
+                    from: Some(first_bare.to_string()),
+                    to: backup_bare.to_string(),
+                    reason: fallback_reason(response.status()),
+                });
+                response = backup_response;
+            }
+        }
+    }
+
+    // ⑥ 回落可见：best-effort 写 unified 作用域决策台账（写失败不阻断请求）。
+    if let Some(fb) = fallback {
+        record_model_fallback(&record, fb);
+    }
+
+    response
+}
+
+/// D3：绑定清单的主备模型角色映射。
+struct PlanModels {
+    /// 首选发送的模型（清单条目原样；空 = 跟随请求模型）。
+    primary: Option<String>,
+    /// 可回落的备用模型；`None` = 不回落。
+    backup: Option<String>,
+}
+
+/// 按 `models` 有序白名单 + `model_plan` 解析主备角色。
+///
+/// - `model_plan == "backup"`：首选 `models[1]`，该失败不再二次回落；
+/// - 其余（`primary` / `default` / `null` / 空清单）：`models[0]` 为主、`models[1]` 为备，
+///   主备同名时不产生备用。
+fn plan_models(models: &[String], plan: &Option<String>) -> PlanModels {
+    if plan.as_deref() == Some("backup") {
+        let primary = models.get(1).cloned();
+        return PlanModels {
+            primary,
+            backup: None,
+        };
+    }
+    let primary = models.first().cloned();
+    let backup = models
+        .get(1)
+        .cloned()
+        .filter(|backup| primary.as_deref() != Some(backup.as_str()));
+    PlanModels { primary, backup }
+}
+
+/// 可重试的上游失败状态：429 / 500 / 502 / 503 / 504；不含 400/401/403/404 等请求 / 鉴权错误。
+fn retryable_status(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
+}
+
+/// 回落原因标签：HTTP 状态 ⇒ `status_<code>`。
+fn fallback_reason(status: StatusCode) -> String {
+    format!("status_{}", status.as_u16())
+}
+
+/// D3：判定首次响应是否触发一次回落 —— 有备用模型且状态可重试。
+/// 回落只发生一次（外层无循环），故总尝试 ≤ 2。
+fn should_fallback(plan: &PlanModels, first_status: StatusCode) -> bool {
+    plan.backup.is_some() && retryable_status(first_status)
+}
+
+/// 分派一次请求到目标产品线中继（统一入口不复制选号 / 换号 / 流式实现）。
+async fn dispatch_one(
+    headers: &HeaderMap,
+    endpoint: LlmEndpoint,
+    spec: &'static NamespaceSpec,
+    rewritten: Bytes,
+    actor: &std::sync::Arc<crate::apikey::KeyActor>,
+) -> Response {
     match gateway_namespace::relay_target_of(spec) {
         RelayTarget::Wb(region) => {
             use crate::routes::chat::PrefixPolicy::AlreadyResolved;
@@ -263,7 +351,7 @@ async fn relay_llm(
                     crate::routes::chat::chat_for_region(
                         wb,
                         region,
-                        headers,
+                        headers.clone(),
                         rewritten,
                         AlreadyResolved,
                         // ★ 统一网关的 Key 带进去：配额 / 白名单 / 记账全生效。
@@ -275,7 +363,7 @@ async fn relay_llm(
                     crate::routes::messages::messages_for_region(
                         wb,
                         region,
-                        headers,
+                        headers.clone(),
                         rewritten,
                         AlreadyResolved,
                         Some(actor.clone()),
@@ -286,7 +374,7 @@ async fn relay_llm(
                     crate::routes::responses::responses_for_region(
                         wb,
                         region,
-                        headers,
+                        headers.clone(),
                         rewritten,
                         AlreadyResolved,
                         Some(actor.clone()),
@@ -418,6 +506,31 @@ async fn relay_llm(
             )
             .await
         }
+    }
+}
+
+/// D3：把一次模型回落写进 unified 作用域决策台账（best-effort，失败只记日志）。
+fn record_model_fallback(record: &UnifiedApiKeyRecord, fb: ModelFallback) {
+    let home = buddy_switch_core::modules::config::home_dir();
+    let keep = buddy_switch_core::modules::route_decision::DEFAULT_ROUTE_LOG_KEEP;
+    let log = crate::route_recording::open_log(&home, "unified", keep);
+    let meta = crate::route_recording::SelectionRecord {
+        trace_id: String::new(),
+        ts: buddy_switch_core::modules::config::now_ms(),
+        model: fb.to.clone(),
+        policy: "model_fallback".to_string(),
+        sticky: false,
+        chosen: None,
+        failover: true,
+        client: record.client.clone(),
+        model_fallback: Some(fb),
+    };
+    if let Err(err) = crate::route_recording::record_selection(&log, meta, Vec::new()) {
+        buddy_switch_core::modules::runtime_log::log(
+            buddy_switch_core::modules::runtime_log::Level::Warn,
+            "route-recording",
+            &format!("写入统一网关回落台账失败：{err}"),
+        );
     }
 }
 
@@ -1963,5 +2076,75 @@ mod tests {
             assert_eq!(body["error"]["code"], "namespace_prefix_required", "{path}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// D3：绑定清单主备角色映射 —— `models[0]` 主、`models[1]` 备；
+    /// `backup` 方案首选 `models[1]` 且不再二次回落。
+    #[test]
+    fn plan_models_resolves_primary_backup_roles() {
+        let models = vec!["glm-5.3".to_string(), "deepseek-v4".to_string()];
+        let plan = plan_models(&models, &None);
+        assert_eq!(plan.primary.as_deref(), Some("glm-5.3"));
+        assert_eq!(plan.backup.as_deref(), Some("deepseek-v4"));
+
+        // backup 方案：首选 models[1]，备份为 None（不再二次回落）。
+        let backup = plan_models(&models, &Some("backup".to_string()));
+        assert_eq!(backup.primary.as_deref(), Some("deepseek-v4"));
+        assert!(backup.backup.is_none());
+
+        // 主备同名 ⇒ 不产生备用。
+        let same = plan_models(&["x".to_string(), "x".to_string()], &None);
+        assert!(same.backup.is_none());
+
+        // 空清单 ⇒ 跟随请求模型，不回落。
+        let empty = plan_models(&[], &None);
+        assert!(empty.primary.is_none() && empty.backup.is_none());
+    }
+
+    /// D3：可重试状态白名单；400/401/403/404 等请求 / 鉴权错误不触发回落。
+    #[test]
+    fn retryable_status_covers_only_transient_upstream() {
+        for code in [429, 500, 502, 503, 504] {
+            assert!(
+                retryable_status(StatusCode::from_u16(code).unwrap()),
+                "{code}"
+            );
+        }
+        for code in [400, 401, 403, 404] {
+            assert!(
+                !retryable_status(StatusCode::from_u16(code).unwrap()),
+                "{code}"
+            );
+        }
+    }
+
+    /// D3：回落判定 —— 无备份不回落；503 有备份回落；401 不回落；backup 方案不二次回落。
+    /// 回落只走一次分支（外层无循环），故总尝试 ≤ 2，backup 再失败也不会第 3 次出站。
+    #[test]
+    fn fallback_only_once_with_a_backup_on_retryable() {
+        let models = vec!["a".to_string(), "b".to_string()];
+        let primary_plan = plan_models(&models, &None);
+        assert!(should_fallback(
+            &primary_plan,
+            StatusCode::SERVICE_UNAVAILABLE
+        ));
+        assert!(!should_fallback(&primary_plan, StatusCode::UNAUTHORIZED));
+
+        let no_backup = plan_models(&["a".to_string()], &None);
+        assert!(!should_fallback(
+            &no_backup,
+            StatusCode::SERVICE_UNAVAILABLE
+        ));
+
+        let backup_plan = plan_models(&models, &Some("backup".to_string()));
+        assert!(!should_fallback(
+            &backup_plan,
+            StatusCode::SERVICE_UNAVAILABLE
+        ));
+
+        assert_eq!(
+            fallback_reason(StatusCode::SERVICE_UNAVAILABLE),
+            "status_503"
+        );
     }
 }

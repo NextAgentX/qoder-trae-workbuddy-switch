@@ -30,8 +30,9 @@
 
 - 路径：`~/.buddy-switch/<scope>/route_decisions.jsonl`；scope 段做路径穿越校验，非法回落 `default`。
 - 环形保留默认 `200` 条（设置键 `route_log_keep`）；超限只留最新 N 条，原子落盘。
-- 每行冻结字段：`traceId, ts, model, policy, sticky, chosen, candidates[{uid, weight, excluded, reason}], failover, client`。
+- 每行冻结字段：`traceId, ts, model, policy, sticky, chosen, candidates[{uid, weight, excluded, reason}], failover, client, modelFallback`。
   `client` 为可选接入客户端绑定（统一网关 Key 上的 `client`，如 `claude-code` / `dsh`），无绑定为 `null`；旧台账缺字段按 `null` 兼容读入。
+  `modelFallback` 为 D3 主备回落记录（`{ from, to, reason }`，`reason` 为 `status_<code>` 或 `transport`）；未回落为 `null`，`#[serde(default)]` 兼容旧台账。
 - 排除原因用机器可读码（`not_in_store / needs_relogin / unhealthy / cooling / in_flight_full /
   excluded / allowlist_excluded / no_model / realm_mismatch`），文案由前端按语言渲染。
 - 损坏行读取跳过，不影响整份台账；写前不做预检失败 0 写入。

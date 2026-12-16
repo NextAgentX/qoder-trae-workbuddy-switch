@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use buddy_switch_core::modules::route_decision::{
-    self, DecisionCandidate, RouteDecision, RouteDecisionLog,
+    self, DecisionCandidate, ModelFallback, RouteDecision, RouteDecisionLog,
 };
 
 use crate::pool::pick::weight_of_model;
@@ -33,6 +33,8 @@ pub struct SelectionRecord {
     pub failover: bool,
     /// 接入客户端绑定（统一网关 Key 的 `client`）；无绑定为 `None`。
     pub client: Option<String>,
+    /// D3：模型主备回落记录；未回落为 `None`。
+    pub model_fallback: Option<ModelFallback>,
 }
 
 /// 把池快照拼成候选快照：权重、是否排除、机器可读排除原因。
@@ -150,6 +152,7 @@ pub fn record_selection(
         candidates,
         failover: record.failover,
         client: record.client,
+        model_fallback: record.model_fallback,
     };
     log.append(decision)
 }
@@ -242,6 +245,7 @@ mod tests {
             chosen: Some("ok".into()),
             failover: false,
             client: None,
+            model_fallback: None,
         };
         record_selection(&log, record, candidates).expect("台账写入");
 
@@ -278,6 +282,7 @@ mod tests {
             chosen: Some("uid-1".into()),
             failover: false,
             client: Some("claude-code".into()),
+            model_fallback: None,
         };
         record_selection(&log, record, Vec::new()).expect("台账写入");
 

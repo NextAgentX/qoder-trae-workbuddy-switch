@@ -1411,6 +1411,7 @@ async fn relay_once(
                 chosen: Some(uid.clone()),
                 failover: !attempts.is_empty(),
                 client: request.client.clone(),
+                model_fallback: None,
             };
             let log = route_recording::open_log(&home, scope, keep);
             if let Err(err) = route_recording::record_selection(&log, record, candidates) {
