@@ -90,6 +90,10 @@ pub enum ErrorCode {
     ///
     /// 参数 `{target}`：目标 id。
     AgentWiringNotWired,
+    /// 方向 D · 客户端接入：目标客户端进程仍在运行，写入前守卫中止（0 写入），需先退出客户端。
+    ///
+    /// 参数 `{target}`：目标 id；`{process}`：检测到的进程映像名。
+    AgentWiringClientRunning,
     /// 加密备份解密失败：口令不正确 / 密文篡改 / 信封格式损坏（B4/F4）。
     CryptoBackupDecryptFailed,
     /// 加密备份 / 本机密封写入失败：空口令、主密钥损坏或读写 IO 错误（B4/F4）。
@@ -119,6 +123,7 @@ impl ErrorCode {
             ErrorCode::AgentWiringParseFailed => "agent.wiring.parse_failed",
             ErrorCode::AgentWiringWriteFailed => "agent.wiring.write_failed",
             ErrorCode::AgentWiringNotWired => "agent.wiring.not_wired",
+            ErrorCode::AgentWiringClientRunning => "agent.wiring.client_running",
             ErrorCode::CryptoBackupDecryptFailed => "crypto.backup.decrypt_failed",
             ErrorCode::CryptoBackupEncryptFailed => "crypto.backup.encrypt_failed",
             ErrorCode::CryptoMigrationFrozen => "crypto.migration.frozen",
@@ -142,6 +147,7 @@ impl ErrorCode {
             "agent.wiring.parse_failed" => Some(ErrorCode::AgentWiringParseFailed),
             "agent.wiring.write_failed" => Some(ErrorCode::AgentWiringWriteFailed),
             "agent.wiring.not_wired" => Some(ErrorCode::AgentWiringNotWired),
+            "agent.wiring.client_running" => Some(ErrorCode::AgentWiringClientRunning),
             "crypto.backup.decrypt_failed" => Some(ErrorCode::CryptoBackupDecryptFailed),
             "crypto.backup.encrypt_failed" => Some(ErrorCode::CryptoBackupEncryptFailed),
             "crypto.migration.frozen" => Some(ErrorCode::CryptoMigrationFrozen),

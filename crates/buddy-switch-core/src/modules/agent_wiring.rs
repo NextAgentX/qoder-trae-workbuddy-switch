@@ -41,6 +41,8 @@ use sha2::{Digest, Sha256};
 use super::backup::contains_credential_key;
 use super::config::{atomic_write, home_dir, utc_iso};
 use super::error_code::{AppError, ErrorCode};
+use super::process;
+use super::runtime_log;
 
 // ---------------------------------------------------------------------------
 // 目标规格表
@@ -79,6 +81,9 @@ pub struct AgentTargetSpec {
     pub path_rel: &'static [&'static str],
     /// 托管块在文件里的顶层键名（JSON / JSONC）或 provider 块名（TOML 仅作展示）。
     pub managed_block: &'static str,
+    /// 进程映像名（Windows 带 `.exe`；macOS/Linux 去后缀）。apply 前守卫据此判客户端是否在跑；
+    /// 空串表示本目标暂不做进程守卫。
+    pub process_image: &'static str,
 }
 
 /// 首批 4 个接入目标（冻结接口：id 不得改名）。
@@ -89,6 +94,7 @@ pub const TARGETS: &[AgentTargetSpec] = &[
         format: WiringFormat::Json,
         path_rel: &[".claude", "settings.json"],
         managed_block: "env",
+        process_image: "claude.exe",
     },
     AgentTargetSpec {
         id: "codex",
@@ -96,6 +102,7 @@ pub const TARGETS: &[AgentTargetSpec] = &[
         format: WiringFormat::Toml,
         path_rel: &[".codex", "config.toml"],
         managed_block: "model_providers.buddy-switch",
+        process_image: "codex.exe",
     },
     AgentTargetSpec {
         id: "opencode",
@@ -103,6 +110,7 @@ pub const TARGETS: &[AgentTargetSpec] = &[
         format: WiringFormat::Jsonc,
         path_rel: &[".config", "opencode", "opencode.jsonc"],
         managed_block: "provider",
+        process_image: "opencode.exe",
     },
     AgentTargetSpec {
         id: "dsh",
@@ -110,6 +118,7 @@ pub const TARGETS: &[AgentTargetSpec] = &[
         format: WiringFormat::Json,
         path_rel: &[".dsh", "profiles.json"],
         managed_block: "profiles",
+        process_image: "dsh.exe",
     },
 ];
 
@@ -123,6 +132,43 @@ pub fn spec_by_id(id: &str) -> Result<&'static AgentTargetSpec, String> {
         .with("target", id)
         .to_wire()
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试接缝：`Some(v)` 覆盖「进程是否在跑」探测；`None` 走真实探测。
+    /// 仅测试编译下存在，生产路径不读取该开关。
+    static GUARD_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_client_running_override(v: Option<bool>) {
+    GUARD_OVERRIDE.with(|o| o.set(v));
+}
+
+/// apply 前守卫：目标客户端进程是否在运行（映像名空串 ⇒ 不做进程守卫）。
+///
+/// 口径与 `process::is_image_running` 同源：探测失败保守视为在跑（fail-closed）。
+fn client_running(spec: &AgentTargetSpec) -> bool {
+    #[cfg(test)]
+    if let Some(v) = GUARD_OVERRIDE.with(|o| o.get()) {
+        return v;
+    }
+    !spec.process_image.is_empty() && process::is_image_running(spec.process_image)
+}
+
+/// 写入前拦截：客户端仍在运行 ⇒ 带 `client_running` 码中止，0 写入。
+fn guard_client_not_running(spec: &AgentTargetSpec) -> Result<(), String> {
+    if client_running(spec) {
+        return Err(AppError::new(
+            ErrorCode::AgentWiringClientRunning,
+            format!("客户端 {} 仍在运行，请先退出后再接入", spec.name),
+        )
+        .with("target", spec.id)
+        .with("process", spec.process_image)
+        .to_wire());
+    }
+    Ok(())
 }
 
 /// 接入所需的期望值（端点 / Key / 模型）。
@@ -579,6 +625,8 @@ pub fn apply(
     if existing.existed && matches!(spec.format, WiringFormat::Json | WiringFormat::Jsonc) {
         parse_json_text(spec, &existing.text, &path)?;
     }
+    // 运行中守卫：客户端仍在跑 ⇒ 中止，0 写入（与 ws-b 活跃进程检测同源）。
+    guard_client_not_running(spec)?;
     ensure_parent(&path)?;
 
     let desired_block = managed_value(spec, desired);
@@ -623,6 +671,11 @@ pub fn apply(
         return Err(reason);
     }
 
+    runtime_log::info(
+        "agent-wiring",
+        format!("apply 接入成功 target={}", spec.id),
+    );
+
     Ok(json!({
         "target": spec.id,
         "name": spec.name,
@@ -657,11 +710,14 @@ fn render_merged(
             Ok(merged)
         }
         WiringFormat::Json | WiringFormat::Jsonc => {
+            let render_rel = spec.path_rel.join("/");
+            let render_path = Path::new(&render_rel);
             let mut value: Value = if existing_text.trim().is_empty() {
                 json!({})
             } else {
-                let cleaned = strip_jsonc_comments(existing_text);
-                serde_json::from_str(&cleaned).unwrap_or(json!({}))
+                // 预检已在 apply 前解析过；这里二次解析失败按 parse-failed 上抛，
+                // 不再兜底成空对象（避免静默丢掉块外既有键值）。
+                parse_json_text(spec, existing_text, render_path)?
             };
             if let Some(obj) = value.as_object_mut() {
                 let mut block = obj
@@ -861,14 +917,39 @@ pub fn restore(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
         parse_json_text(spec, &existing.text, &path)?;
     }
 
+    // 还原前校验：仅受管态（wired / drifted）允许还原；未接入 / 解析失败明确拒绝。
+    let current = verify(target_id, base)?;
+    let status = current
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("not-wired");
+    match status {
+        "wired" | "drifted" => {}
+        "parse-failed" => {
+            return Err(AppError::new(
+                ErrorCode::AgentWiringParseFailed,
+                format!("配置文件解析失败，无法还原：{}", path.display()),
+            )
+            .with("path", path.to_string_lossy())
+            .to_wire());
+        }
+        _ => {
+            return Err(AppError::new(
+                ErrorCode::AgentWiringNotWired,
+                format!("目标 {} 尚未接入，无需还原", spec.name),
+            )
+            .with("target", spec.id)
+            .to_wire());
+        }
+    }
+
     let removed = match spec.format {
         WiringFormat::Toml => match extract_toml_block(&existing.text) {
             Some(span) => existing.text.replace(span, ""),
             None => existing.text.clone(),
         },
         WiringFormat::Json | WiringFormat::Jsonc => {
-            let cleaned = strip_jsonc_comments(&existing.text);
-            let mut value: Value = serde_json::from_str(&cleaned).unwrap_or(json!({}));
+            let mut value = parse_json_text(spec, &existing.text, &path)?;
             if let Some(obj) = value.as_object_mut() {
                 obj.remove(spec.managed_block);
             }
@@ -884,6 +965,11 @@ pub fn restore(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
         return Err(write_failed(&path, &error.to_string()));
     }
     clear_state(spec, base);
+
+    runtime_log::info(
+        "agent-wiring",
+        format!("restore 还原完成 target={}", spec.id),
+    );
 
     Ok(json!({
         "target": spec.id,
@@ -1062,6 +1148,7 @@ mod tests {
     /// 4 种格式各一条「写入 → 回读 → 还原」往返。
     #[test]
     fn round_trip_all_targets() {
+        set_client_running_override(Some(false));
         for spec in TARGETS {
             let home = temp_home();
             let base = Some(home.as_path());
@@ -1110,11 +1197,13 @@ mod tests {
 
             cleanup(&home);
         }
+        set_client_running_override(None);
     }
 
     /// 既有块外键值在接入后保留。
     #[test]
     fn preserves_foreign_keys_after_apply() {
+        set_client_running_override(Some(false));
         let home = temp_home();
         let base = Some(home.as_path());
         let spec = spec_by_id("claude-code").unwrap();
@@ -1137,6 +1226,7 @@ mod tests {
         );
         assert_eq!(value["env"]["ANTHROPIC_MODEL"], json!("wb-test-model"));
         cleanup(&home);
+        set_client_running_override(None);
     }
 
     /// 解析失败 ⇒ 0 写入（原文件字节不变）。
@@ -1160,6 +1250,7 @@ mod tests {
     /// 漂移场景：接入后手动改掉托管块 ⇒ verify 报 drifted。
     #[test]
     fn drift_is_detected_after_manual_edit() {
+        set_client_running_override(Some(false));
         let home = temp_home();
         let base = Some(home.as_path());
         let spec = spec_by_id("claude-code").unwrap();
@@ -1182,6 +1273,7 @@ mod tests {
             "漂移条目应指出被改的字段"
         );
         cleanup(&home);
+        set_client_running_override(None);
     }
 
     /// 测通分类：四类错误 + 成功。
@@ -1238,6 +1330,7 @@ mod tests {
     /// JSONC 注释在解析预检时被剥离，不影响合并。
     #[test]
     fn jsonc_comments_are_stripped_for_parsing() {
+        set_client_running_override(Some(false));
         let home = temp_home();
         let base = Some(home.as_path());
         let spec = spec_by_id("opencode").unwrap();
@@ -1251,5 +1344,77 @@ mod tests {
         assert_eq!(value["note"], json!("keep-me"));
         assert!(value["provider"].get("buddy-switch").is_some());
         cleanup(&home);
+        set_client_running_override(None);
+    }
+
+    /// 未接入目标拒绝还原（不把空操作当成成功）。
+    #[test]
+    fn restore_rejects_not_wired() {
+        let home = temp_home();
+        let base = Some(home.as_path());
+        let spec = spec_by_id("claude-code").unwrap();
+        let path = config_path(spec, base);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 只有块外既有键值，没有本工具托管块 / 状态记录。
+        std::fs::write(&path, json!({ "theme": "dark" }).to_string()).unwrap();
+
+        let result = restore(spec.id, base);
+        assert!(result.is_err(), "未接入目标必须拒绝还原");
+        assert!(
+            result.unwrap_err().contains("agent.wiring.not_wired"),
+            "错误码应为 not_wired"
+        );
+        cleanup(&home);
+    }
+
+    /// 配置解析失败时还原明确报错，不兜底清空。
+    #[test]
+    fn restore_rejects_parse_failed() {
+        let home = temp_home();
+        let base = Some(home.as_path());
+        let spec = spec_by_id("claude-code").unwrap();
+        let path = config_path(spec, base);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let corrupt = "{ \"env\": { \"ANTHROPIC_BASE_URL\": \"oops\" ";
+        std::fs::write(&path, corrupt).unwrap();
+
+        let result = restore(spec.id, base);
+        assert!(result.is_err());
+        assert!(
+            result.unwrap_err().contains("agent.wiring.parse_failed"),
+            "错误码应为 parse_failed"
+        );
+        cleanup(&home);
+    }
+
+    /// 守卫在客户端运行中时中止写入（错误码 client_running）。
+    #[test]
+    fn guard_rejects_when_client_running() {
+        set_client_running_override(Some(true));
+        let home = temp_home();
+        let base = Some(home.as_path());
+        let result = apply("codex", &desired(), base);
+        assert!(result.is_err(), "客户端运行中必须拒绝接入");
+        let err = result.unwrap_err();
+        assert!(err.contains("agent.wiring.client_running"));
+        assert!(err.contains("codex.exe"));
+        set_client_running_override(None);
+        cleanup(&home);
+    }
+
+    /// 每个目标都声明了进程映像名（守卫可判定）。
+    #[test]
+    fn process_image_declared_for_targets() {
+        let expected = [
+            ("claude-code", "claude.exe"),
+            ("codex", "codex.exe"),
+            ("opencode", "opencode.exe"),
+            ("dsh", "dsh.exe"),
+        ];
+        for (id, image) in expected {
+            let spec = spec_by_id(id).unwrap();
+            assert_eq!(spec.process_image, image, "{} 进程映像名", id);
+            assert!(!spec.process_image.is_empty());
+        }
     }
 }
