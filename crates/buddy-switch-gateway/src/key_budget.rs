@@ -206,6 +206,22 @@ impl BudgetStore {
     }
 }
 
+/// 无持久化水位的通道（trae / qoder / unified 尚未接预算台账）构造**同形空快照**：
+/// 花费 / 在途为 0，上限取策略配置；不臆造历史花费。
+///
+/// 与 [`BudgetStore::snapshot`] 输出同一套字段，前端按同一构件渲染。
+pub fn zero_snapshot(policy: &BudgetPolicy) -> BudgetSnapshot {
+    BudgetSnapshot {
+        spent_today: 0.0,
+        spent_this_month: 0.0,
+        remaining_daily: policy.daily_usd,
+        remaining_monthly: policy.monthly_usd,
+        daily_limit: policy.daily_usd,
+        monthly_limit: policy.monthly_usd,
+        in_flight: 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +301,37 @@ mod tests {
         entry.roll_period(&day, &month);
         assert_eq!(entry.spent_daily_usd, 2.0);
         assert_eq!(entry.spent_monthly_usd, 30.0);
+    }
+
+    #[test]
+    fn zero_snapshot_shares_same_field_shape_as_persisted_snapshot() {
+        let dir = std::env::temp_dir().join(format!("key-budget-shape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let store = BudgetStore::new(dir.join("key_budgets.json"));
+        store.record_cost("k1", 1.0);
+
+        let persisted = store.snapshot("k1", &policy());
+        let zero = zero_snapshot(&policy());
+
+        // 两通道（HTTP 持久化 / 镜像空台账）输出同一套字段，前端按同一构件渲染。
+        let persisted_value = serde_json::to_value(&persisted).unwrap();
+        let zero_value = serde_json::to_value(&zero).unwrap();
+        let persisted_keys: Vec<_> = persisted_value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        let zero_keys: Vec<_> = zero_value.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(persisted_keys, zero_keys);
+
+        // 空台账快照：花费 / 在途为 0，上限与策略一致。
+        assert_eq!(zero.spent_today, 0.0);
+        assert_eq!(zero.spent_this_month, 0.0);
+        assert_eq!(zero.in_flight, 0);
+        assert_eq!(zero.daily_limit, Some(5.0));
+        assert_eq!(zero.monthly_limit, Some(100.0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

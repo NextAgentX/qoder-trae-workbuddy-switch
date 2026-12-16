@@ -192,6 +192,29 @@ pub fn resolve_request_model(name: &str) -> String {
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+/// 进程内别名表记忆化：按文件修改时间命中缓存，避免每请求重读 + 重解析 JSON。
+/// 文件未变 ⇒ 复用内存副本；mtime 变化或缺失 ⇒ 回落重读。
+static ALIAS_CACHE: Mutex<Option<(SystemTime, Vec<ModelAlias>)>> = Mutex::new(None);
+
+pub fn load_aliases_cached(path: &Path) -> Vec<ModelAlias> {
+    let mtime = std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    let mut guard = ALIAS_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    match (&mtime, guard.as_ref()) {
+        (Some(mtime), Some((cached_mtime, aliases))) if cached_mtime == mtime => aliases.clone(),
+        _ => {
+            let aliases = load_aliases_from_file(path);
+            *guard = mtime.map(|time| (time, aliases.clone()));
+            aliases
+        }
+    }
+}
 
 /// 别名配置文件：`~/.buddy-switch/<scope>/model_aliases.json`，
 /// 形状 `{ "sonnet": "deepseek-v4-pro", "opus": "glm-5.2" }`。
@@ -519,6 +542,24 @@ mod tests {
         // 缺失文件 ⇒ 空表回落，不报错。
         let missing = dir.join("absent.json");
         assert!(load_aliases_from_file(&missing).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_alias_loader_reuses_copy_without_reread() {
+        let dir = std::env::temp_dir().join("bs-alias-cache-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("model_aliases.json");
+        std::fs::write(&file, r#"{ "sonnet": "deepseek-v4-pro" }"#).unwrap();
+
+        let first = load_aliases_cached(&file);
+        let second = load_aliases_cached(&file);
+        assert_eq!(first, second);
+        assert!(first.iter().any(|alias| alias.alias == "sonnet"));
+
+        // 缺失文件 ⇒ 缓存回落空表，不报错。
+        let missing = dir.join("absent.json");
+        assert!(load_aliases_cached(&missing).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

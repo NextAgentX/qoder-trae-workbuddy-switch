@@ -606,7 +606,7 @@ impl GatewayState {
     /// 禁用判断与思考档位在**别名解析之后**才生效，映射不改变既有准入闸。
     pub fn resolve_model_alias(&self, name: &str, region: Region) -> String {
         let aliases =
-            crate::model_route::load_aliases_from_file(&crate::model_route::alias_config_file());
+            crate::model_route::load_aliases_cached(&crate::model_route::alias_config_file());
         let known: HashSet<String> = self
             .catalogs
             .current(region)
