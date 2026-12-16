@@ -162,6 +162,8 @@ export const en = {
   "wbSettings.version.copiedToast": "Path copied",
   "wbSettings.version.uaLabel": "Global version UA version",
   "wbSettings.version.uaDesc": "Directory requests use WorkBuddyAI/<version> (no space)",
+  "wbSettings.version.verifiedRangeLabel": "Verified version range",
+  "wbSettings.version.verifiedRangeDesc": "The client versions tested with this tool; behavior outside the range may be unsupported.",
   "wbSettings.version.openDirLabel": "Open the account store folder",
   "wbSettings.version.cn": "CN version",
   "wbSettings.version.global": "Global version",
