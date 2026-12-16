@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 
 use buddy_switch_core::modules::{
-    account, app_prefs, auth_file, backup, cache, capability, checkin, client_limits,
+    account, agent_wiring, app_prefs, auth_file, backup, cache, capability, checkin, client_limits,
     client_settings, codebuddy_cli, codebuddy_memory, config, credential_health, credit_usage,
     credits, diagnostics, export_import, external_credits, external_doubao_checkin, gateway_ledger,
     migrate, oauth, process, programs, qoder, refresh, region::Region, region::RegionFilter,
@@ -1540,6 +1540,82 @@ pub async fn diff_client_settings(slot_a: String, slot_b: String) -> Result<Valu
     tauri::async_runtime::spawn_blocking(move || client_settings::diff_slots(&slot_a, &slot_b))
         .await
         .map_err(|error| format!("比对客户端设置失败: {error}"))?
+}
+
+// ---------------------------------------------------------------------------
+// 方向 D · 客户端接入闭环（Claude Code / Codex / OpenCode / DSH）
+// ---------------------------------------------------------------------------
+
+/// 从命令参数组装接入期望值；空串回落为空（core 侧按空值渲染）。
+fn wiring_desired(
+    base_url: Option<String>,
+    root_url: Option<String>,
+    key: Option<String>,
+    model: Option<String>,
+) -> agent_wiring::WiringDesired {
+    agent_wiring::WiringDesired {
+        base_url: base_url.unwrap_or_default(),
+        root_url: root_url.unwrap_or_default(),
+        key: key.unwrap_or_default(),
+        model: model.unwrap_or_default(),
+    }
+}
+
+/// GET /api/agent-wiring/status —— 首批目标的当前接入状态清单（漂移检测结果）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn agent_wiring_status() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| agent_wiring::list_targets(None))
+        .await
+        .map_err(|error| format!("读取接入状态失败: {error}"))?
+}
+
+/// POST /api/agent-wiring/plan —— 只读预检：算出接入后会改哪些字段，不写任何文件。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn agent_wiring_plan(
+    target: String,
+    base_url: Option<String>,
+    root_url: Option<String>,
+    key: Option<String>,
+    model: Option<String>,
+) -> Result<Value, String> {
+    let desired = wiring_desired(base_url, root_url, key, model);
+    tauri::async_runtime::spawn_blocking(move || agent_wiring::plan(&target, &desired, None))
+        .await
+        .map_err(|error| format!("接入预检失败: {error}"))?
+}
+
+/// POST /api/agent-wiring/apply —— 执行接入（先备份 → 写入 → 回读校验 → 失败回滚）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn agent_wiring_apply(
+    target: String,
+    base_url: Option<String>,
+    root_url: Option<String>,
+    key: Option<String>,
+    model: Option<String>,
+) -> Result<Value, String> {
+    let desired = wiring_desired(base_url, root_url, key, model);
+    tauri::async_runtime::spawn_blocking(move || agent_wiring::apply(&target, &desired, None))
+        .await
+        .map_err(|error| format!("写入接入配置失败: {error}"))?
+}
+
+/// POST /api/agent-wiring/restore —— 剔除本工具托管块，还原到接入前状态。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn agent_wiring_restore(target: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || agent_wiring::restore(&target, None))
+        .await
+        .map_err(|error| format!("还原接入配置失败: {error}"))?
+}
+
+/// POST /api/agent-wiring/test —— 一次极小补全探测，归类鉴权 / 配额 / 模型不存在 / 网关不可达。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn agent_wiring_test(
+    root_url: String,
+    key: String,
+    model: String,
+) -> Result<Value, String> {
+    let outcome = agent_wiring::run_probe(&root_url, &key, &model).await;
+    serde_json::to_value(outcome).map_err(|error| format!("序列化测通结果失败: {error}"))
 }
 
 /// POST /api/switch —— 切换账号（备份 → 关进程 → 复制会话 → 写认证 → 重启，按 region）。

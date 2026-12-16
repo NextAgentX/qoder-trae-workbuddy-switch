@@ -4,6 +4,9 @@ pub mod activity;
 // P15 · 外部 Agent 会话监听：`hook 事件 → 会话状态` 的纯状态机 —— 悬浮窗的**第二个数据源**
 // （第一个是 `companion.rs` 消费的自家切换进度）。**零周期任务**：过期靠读取时惰性判定。
 pub mod agent_watch;
+// 方向 D · 客户端接入闭环：Claude Code / Codex / OpenCode / DSH 的
+// plan / apply / verify / restore + 漂移检测 + 测通分类（只写本工具托管块）。
+pub mod agent_wiring;
 // P15 · hook 的本地接收端（只绑 127.0.0.1）+ 客户端 hook 调用的 `hook` 子命令。
 pub mod agent_hook_rx;
 // P15 · 往客户端 `settings.json` 装 / 卸本工具的 hook（复用 `client_settings` 的

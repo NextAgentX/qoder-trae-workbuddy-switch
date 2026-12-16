@@ -68,6 +68,22 @@ pub enum ErrorCode {
     ///
     /// 参数 `{path}`：目标文件路径。
     ClientSettingsWriteFailed,
+    /// 方向 D · 客户端接入：未知的接入目标 id（`claude-code` / `codex` / `opencode` / `dsh` 之外）。
+    ///
+    /// 参数 `{target}`：调用方传入的未知目标 id。
+    AgentWiringTargetUnknown,
+    /// 方向 D · 客户端接入：目标配置文件解析失败（损坏 / 非合法 JSON / JSONC），预检中止、0 写入。
+    ///
+    /// 参数 `{path}`：出问题的文件路径。
+    AgentWiringParseFailed,
+    /// 方向 D · 客户端接入：接入配置写入失败（回读校验不过 / 原子替换失败，已回滚）。
+    ///
+    /// 参数 `{path}`：目标文件路径。
+    AgentWiringWriteFailed,
+    /// 方向 D · 客户端接入：目标尚未接入（没有本工具写入的托管块 / 状态记录），无法还原或漂移比对。
+    ///
+    /// 参数 `{target}`：目标 id。
+    AgentWiringNotWired,
 }
 
 impl ErrorCode {
@@ -82,6 +98,10 @@ impl ErrorCode {
             ErrorCode::ClientSettingsProcessRunning => "client.settings.process_running",
             ErrorCode::ClientSettingsParseFailed => "client.settings.parse_failed",
             ErrorCode::ClientSettingsWriteFailed => "client.settings.write_failed",
+            ErrorCode::AgentWiringTargetUnknown => "agent.wiring.target_unknown",
+            ErrorCode::AgentWiringParseFailed => "agent.wiring.parse_failed",
+            ErrorCode::AgentWiringWriteFailed => "agent.wiring.write_failed",
+            ErrorCode::AgentWiringNotWired => "agent.wiring.not_wired",
         }
     }
 
@@ -96,6 +116,10 @@ impl ErrorCode {
             "client.settings.process_running" => Some(ErrorCode::ClientSettingsProcessRunning),
             "client.settings.parse_failed" => Some(ErrorCode::ClientSettingsParseFailed),
             "client.settings.write_failed" => Some(ErrorCode::ClientSettingsWriteFailed),
+            "agent.wiring.target_unknown" => Some(ErrorCode::AgentWiringTargetUnknown),
+            "agent.wiring.parse_failed" => Some(ErrorCode::AgentWiringParseFailed),
+            "agent.wiring.write_failed" => Some(ErrorCode::AgentWiringWriteFailed),
+            "agent.wiring.not_wired" => Some(ErrorCode::AgentWiringNotWired),
             _ => None,
         }
     }
