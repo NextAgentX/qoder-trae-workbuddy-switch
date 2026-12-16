@@ -256,6 +256,7 @@ export const zh = {
   "settings.subnav.diagnostics": "权限与诊断",
   "settings.subnav.logs": "日志",
   "settings.subnav.network": "网络",
+  "settings.subnav.plugins": "插件管理",
   "settings.subnav.backup": "备份与恢复",
 
   // ---- 网关工作台子导航（PLAN §3.9 / §3.20：7 项，两个产品线共用同一份表；Trae 侧去掉「请求代理」）----

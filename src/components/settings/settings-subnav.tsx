@@ -43,6 +43,7 @@ export type SettingsSubnavId =
   | "cli"
   | "diagnostics"
   | "logs"
+  | "plugins"
   | "backup";
 
 export type SettingsSubnavItem = SideSubnavItem<SettingsSubnavId>;
@@ -61,15 +62,17 @@ export const SETTINGS_SUBNAV: readonly SettingsSubnavItem[] = [
   { id: "cli", labelKey: "settings.subnav.cli" },
   { id: "diagnostics", labelKey: "settings.subnav.diagnostics" },
   { id: "logs", labelKey: "settings.subnav.logs" },
+  /* 插件目录是全局（本机）能力：内置 + 外部插件统一在这里管理启停 / 排序 / 信任裁决。 */
+  { id: "plugins", labelKey: "settings.subnav.plugins" },
   { id: "backup", labelKey: "settings.subnav.backup" },
 ];
 
 /** WorkBuddy：除 Qoder 专属的「网络」外全有内容。 */
 export const WB_SETTINGS_SECTIONS = SETTINGS_SUBNAV.filter((item) => item.id !== "network");
 
-/** Trae：「网络与代理」并进「客户端」（PLAN §3.9），且没有 CodeBuddy CLI。 */
+/** Trae：「网络与代理」并进「客户端」（PLAN §3.9），没有 CodeBuddy CLI，也不展示插件目录。 */
 export const TRAE_SETTINGS_SECTIONS = SETTINGS_SUBNAV.filter(
-  (item) => item.id !== "network" && item.id !== "cli",
+  (item) => item.id !== "network" && item.id !== "cli" && item.id !== "plugins",
 );
 
 /**
@@ -110,6 +113,7 @@ export const QODER_SETTINGS_SECTIONS = SETTINGS_SUBNAV.filter((item) =>
  * | cli | 全局 | CodeBuddy CLI 凭据只有一份（`~/.codebuddy/settings.json`） |
  * | diagnostics | 全局 | 诊断 / 权限是本机能力，与作用域无关 |
  * | logs | 全局 | 运行日志按本机存一份 |
+ * | plugins | 全局 | 插件目录 / 启停 / 排序是本机能力，无 scope 参数 |
  * | backup | 全局 | `save_auto_backup_config(config)` —— 无 scope 参数 |
  *
  * ★ 改这张表之前先按同一判据复核命令签名：**别凭界面观感归类** ——
@@ -124,6 +128,7 @@ export const SETTINGS_SCOPE: Record<SettingsSubnavId, "global" | "scoped"> = {
   cli: "global",
   diagnostics: "global",
   logs: "global",
+  plugins: "global",
   backup: "global",
 };
 
