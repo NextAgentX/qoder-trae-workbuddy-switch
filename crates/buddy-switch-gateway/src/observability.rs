@@ -35,6 +35,10 @@ pub struct RouteMetrics {
     pub total_p95_ms: Option<i64>,
     /// 缓存命中率（命中缓存输入 token / 可判定缓存状态的输入 token；无观测 `None`）。
     pub cache_hit_rate: Option<f64>,
+    /// 三桶累计 token：prompt（输入）/ completion（输出）/ cached（命中缓存的输入）。
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
 }
 
 /// 判断一条日志是否为成功请求：2xx 且没有失败摘要。
@@ -71,6 +75,10 @@ pub fn aggregate(entries: &[Value]) -> RouteMetrics {
     // 缓存命中口径：cachedTokens > 0 记命中；条目带缓存字段（含 0）才进分母。
     let mut cached_input: u64 = 0;
     let mut observed_input: u64 = 0;
+    // 三桶累计 token（prompt 输入 / completion 输出 / cached 命中缓存输入）。
+    let mut prompt_sum: u64 = 0;
+    let mut completion_sum: u64 = 0;
+    let mut cached_sum: u64 = 0;
 
     for entry in entries {
         if is_success(entry) {
@@ -89,11 +97,22 @@ pub fn aggregate(entries: &[Value]) -> RouteMetrics {
                 total.push(total_ms);
             }
         }
-        if let Some(cached) = entry.get("cachedTokens").and_then(Value::as_u64) {
-            let prompt = entry
-                .get("promptTokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
+        let prompt = entry
+            .get("promptTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let completion = entry
+            .get("completionTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cached = entry
+            .get("cachedTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        prompt_sum = prompt_sum.saturating_add(prompt);
+        completion_sum = completion_sum.saturating_add(completion);
+        cached_sum = cached_sum.saturating_add(cached);
+        if entry.get("cachedTokens").and_then(Value::as_u64).is_some() {
             cached_input = cached_input.saturating_add(cached);
             observed_input = observed_input.saturating_add(prompt.max(cached));
         }
@@ -130,6 +149,9 @@ pub fn aggregate(entries: &[Value]) -> RouteMetrics {
         ttft_avg_ms: ttft_avg,
         total_p95_ms: percentile(&total, 95.0),
         cache_hit_rate,
+        prompt_tokens: prompt_sum,
+        completion_tokens: completion_sum,
+        cached_tokens: cached_sum,
     }
 }
 
@@ -185,6 +207,10 @@ mod tests {
         assert_eq!(metrics.total_p95_ms, Some(400));
         // 缓存命中 = (40+20)/(100*4) = 0.15。
         assert!((metrics.cache_hit_rate.unwrap() - 0.15).abs() < 1e-9);
+        // 三桶累计：prompt 4×100，cached 40+20，completion 样本未填按 0。
+        assert_eq!(metrics.prompt_tokens, 400);
+        assert_eq!(metrics.cached_tokens, 60);
+        assert_eq!(metrics.completion_tokens, 0);
     }
 
     #[test]

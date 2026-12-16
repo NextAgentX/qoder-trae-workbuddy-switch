@@ -111,6 +111,7 @@ import type {
   VscodeCodebuddyPluginStatus,
   WbVariant,
 } from "./types";
+import type { RouteMetrics } from "./route-metrics";
 import { demoModeEnabled, demoUnavailableMessage } from "./demo-mode";
 import { displayText } from "./display-text";
 import { localizeCodedStrings, localizeError } from "./error-code";
@@ -222,6 +223,8 @@ const DEMO_READ_COMMANDS = new Set([
   "get_gateway_logs",
   // C2 · 选号决策台账（只读归因）：演示站返回空台账（无历史决策）。
   "route_decisions_recent",
+  // C3 · 路由观测看板聚合（只读）：演示站返回空样本聚合。
+  "route_metrics",
   // 限流探测的只读状态命令（probe_status）：演示站需返回未跑过（phase=idle）的快照。
   // `probe_ledger` 是**只读**台账（跨重启的实测结论）：演示站返回空表（从未探过）。
   // ⚠️ probe_start / probe_cancel 是**写**操作（会真发上游请求 / 置取消位），一律不进这里。
@@ -612,6 +615,7 @@ const ROUTES: Record<string, Route> = {
   clear_gateway_logs: { method: "POST", path: "/api/gateway/logs/clear" },
   // C2 · 选号决策台账（归因）：读最近 N 条；与 api.rs 路由、lib.rs 命令名三方一致。
   route_decisions_recent: { method: "GET", path: "/api/gateway/route-decisions" },
+  route_metrics: { method: "GET", path: "/api/gateway/route-metrics" },
   // 限流探测（账号 × 模型矩阵 · 一次性作业 + 轮询）：与 api.rs 路由、lib.rs 命令名三方一致。
   probe_start: { method: "POST", path: "/api/gateway/probe/start" },
   probe_status: { method: "GET", path: "/api/gateway/probe/status" },
@@ -3543,6 +3547,11 @@ export function getRouteDecisions(
   limit?: number,
 ): Promise<{ decisions: RouteDecisionRecord[] }> {
   return call("route_decisions_recent", { scope: scope ?? "", limit: limit ?? 200 });
+}
+
+/** 读路由观测看板聚合（成功率 / TTFT / 命中率 / 三桶 token，C3）。 */
+export function getRouteMetrics(): Promise<RouteMetrics> {
+  return call("route_metrics");
 }
 
 /**

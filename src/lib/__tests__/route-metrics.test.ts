@@ -54,6 +54,10 @@ describe("路由观测看板聚合（C3）", () => {
     expect(metrics.ttftP95Ms).toBe(40);
     expect(metrics.totalP95Ms).toBe(400);
     expect(metrics.cacheHitRate).toBeCloseTo(0.15);
+    // 三桶累计与后端 aggregate 同口径：prompt 4×100、cached 40+20、completion 样本填 0。
+    expect(metrics.promptTokens).toBe(400);
+    expect(metrics.cachedTokens).toBe(60);
+    expect(metrics.completionTokens).toBe(0);
   });
 
   it("带失败摘要的 200 不算成功", () => {

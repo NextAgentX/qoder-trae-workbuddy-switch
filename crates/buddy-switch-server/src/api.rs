@@ -589,6 +589,8 @@ fn api_routes() -> Router {
         .route("/api/gateway/logs/clear", post(api_gateway_clear_logs))
         // C2 · 选号决策台账（归因）：读最近 N 条决策记录（与 `commands.rs::route_decisions_recent` 一致）。
         .route("/api/gateway/route-decisions", get(api_gateway_route_decisions))
+        // C3 · 路由观测看板：从请求日志复算成功率 / TTFT / 命中率与三桶 token。
+        .route("/api/gateway/route-metrics", get(api_gateway_route_metrics))
         // 限流探测（账号 × 模型矩阵 · 一次性作业 + 轮询）：start 异步作业 / status 快照 / cancel。
         // 与 `src-tauri/src/commands.rs` 的 `probe_*` 命令、`src/lib/api.ts` 的 ROUTES 三方一致。
         .route("/api/gateway/probe/start", post(api_probe_start))
@@ -5012,6 +5014,16 @@ async fn api_gateway_route_decisions(RawQuery(query): RawQuery) -> Response {
         limit,
     );
     json_ok(json!({ "decisions": decisions }))
+}
+
+/// GET /api/gateway/route-metrics —— 从请求日志复算路由观测看板（C3 出口接线）。
+///
+/// 与前端 `aggregateRouteMetrics` 同口径：比率 / 分位数无样本时为 `null`，不回落 0。
+/// 三桶累计 token（prompt / completion / cached）一并回传，供看板展示命中率构成。
+async fn api_gateway_route_metrics() -> Response {
+    let state = crate::gateway_host::shared_state();
+    let metrics = buddy_switch_gateway::observability::aggregate(&state.log.list());
+    json_ok(serde_json::to_value(metrics).unwrap_or(Value::Null))
 }
 
 /// POST /api/gateway/probe/start —— 启动一轮「账号 × 模型」限流探测（异步作业）。

@@ -831,6 +831,7 @@ pub fn run() {
             commands::get_gateway_logs,
             commands::clear_gateway_logs,
             commands::route_decisions_recent,
+            commands::route_metrics,
             commands::probe_start,
             commands::probe_status,
             commands::probe_cancel,

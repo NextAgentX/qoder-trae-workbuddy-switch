@@ -3801,6 +3801,21 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "get_gateway_logs": return { logs: demoGatewayLogs() };
     // C2 · 选号决策台账（只读归因）：演示站无历史决策 ⇒ 空表（前端显示空态，不造假）。
     case "route_decisions_recent": return { decisions: [] };
+    case "route_metrics": return {
+      sampleCount: 0,
+      successCount: 0,
+      failoverCount: 0,
+      successRate: null,
+      failoverRate: null,
+      ttftP50Ms: null,
+      ttftP95Ms: null,
+      ttftAvgMs: null,
+      totalP95Ms: null,
+      cacheHitRate: null,
+      promptTokens: 0,
+      completionTokens: 0,
+      cachedTokens: 0,
+    };
     /* 限流探测**只读**状态：演示站从未跑过探测 ⇒ 如实返回 idle（与真机 `model_probe::status` 同形）。
        `probe_start` / `probe_cancel` 是写操作，不进 DEMO_READ_COMMANDS，由 DemoAction 统一拦截。 */
     case "probe_status": return { phase: "idle" };

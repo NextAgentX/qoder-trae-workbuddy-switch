@@ -4005,6 +4005,20 @@ pub async fn route_decisions_recent(scope: Option<String>, limit: Option<usize>)
     .unwrap_or_else(|_| json!({ "decisions": [] }))
 }
 
+/// GET /api/gateway/route-metrics —— 从请求日志复算路由观测看板（C3 出口接线）。
+///
+/// 与前端 `aggregateRouteMetrics` 同口径；无样本的比率 / 分位数为 `null`，不回落 0。
+#[tauri::command]
+pub async fn route_metrics() -> Value {
+    let state = gateway::shared_state();
+    tauri::async_runtime::spawn_blocking(move || {
+        let metrics = buddy_switch_gateway::observability::aggregate(&state.log.list());
+        serde_json::to_value(metrics).unwrap_or(Value::Null)
+    })
+    .await
+    .unwrap_or(Value::Null)
+}
+
 /// POST /api/gateway/logs/clear —— 清空日志。
 #[tauri::command]
 pub async fn clear_gateway_logs() -> Value {

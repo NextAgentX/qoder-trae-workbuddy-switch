@@ -20,6 +20,10 @@ export interface RouteMetrics {
   ttftAvgMs: number | null;
   totalP95Ms: number | null;
   cacheHitRate: number | null;
+  /** 三桶累计 token：prompt 输入 / completion 输出 / cached 命中缓存输入。 */
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
 }
 
 function isSuccess(entry: GatewayLogEntry): boolean {
@@ -46,6 +50,9 @@ export function aggregateRouteMetrics(entries: GatewayLogEntry[]): RouteMetrics 
   const total: number[] = [];
   let cachedInput = 0;
   let observedInput = 0;
+  let promptSum = 0;
+  let completionSum = 0;
+  let cachedSum = 0;
 
   for (const entry of entries) {
     if (isSuccess(entry)) success += 1;
@@ -57,9 +64,14 @@ export function aggregateRouteMetrics(entries: GatewayLogEntry[]): RouteMetrics 
     if (typeof entry.totalMs === "number" && entry.totalMs >= 0) {
       total.push(entry.totalMs);
     }
-    const cached = entry.cachedTokens ?? null;
-    if (cached != null) {
-      const prompt = entry.promptTokens ?? 0;
+    const prompt = entry.promptTokens ?? 0;
+    const completion = entry.completionTokens ?? 0;
+    const cached = entry.cachedTokens ?? 0;
+    promptSum += prompt;
+    completionSum += completion;
+    cachedSum += cached;
+    const cachedField = entry.cachedTokens ?? null;
+    if (cachedField != null) {
       cachedInput += cached;
       observedInput += Math.max(prompt, cached);
     }
@@ -90,6 +102,9 @@ export function aggregateRouteMetrics(entries: GatewayLogEntry[]): RouteMetrics 
     ttftAvgMs: ttftAvg,
     totalP95Ms: percentile(total, 95),
     cacheHitRate,
+    promptTokens: promptSum,
+    completionTokens: completionSum,
+    cachedTokens: cachedSum,
   };
 }
 
