@@ -77,7 +77,10 @@ Loomy 通过消费客户端使用的 OpenAI 兼容模型服务转发；小浣熊
 
 客户端运行时 cookie 库被**独占锁定** ⇒ 先**复制**到临时文件再读（只读复制，
 不碰原库），文件位置两代布局都试：`Default/Network/Cookies`（Chromium 113+）
-与 `Default/Cookies`。
+与 `Default/Cookies`。macOS 客户端（实测 2.40.x）的 Chromium profile 根目录就是
+`~/Library/Application Support/Doubao` 本身（cookie 库直接在其 `Default/` 下，
+不再套一层 `User Data`）；探测列表同时保留 `Doubao/User Data` 与
+`Doubao Desktop` 新旧路径，按 cookie 库 mtime 选最近写入的一份。
 
 解密复用本仓已有的通用实现 `vscode_cn_inject::decrypt_electron_safe_storage`
 （DPAPI / Keychain / secret-tool 三条平台分支与 `v10` 布局**收敛在一处**）：
