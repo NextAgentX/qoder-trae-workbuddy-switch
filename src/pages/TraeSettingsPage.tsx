@@ -36,6 +36,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CardContent } from "@/components/ui/card";
 import { SettingsFieldRow, SettingsGroup, SettingsRow } from "@/components/settings-primitives";
+import { verifiedRangeLabel } from "@/lib/platforms/compat";
 import {
   Dialog,
   DialogContent,
@@ -1073,6 +1074,15 @@ export default function TraeSettingsPage() {
               </Badge>
             </div>
           </SettingsRow>
+
+          <SettingsFieldRow
+            label={t("shared.versionRange.label")}
+            description={t("shared.versionRange.desc")}
+          >
+            <code className="rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground">
+              {verifiedRangeLabel("trae")}
+            </code>
+          </SettingsFieldRow>
 
           {/* 探测结果：同时装了两个 Trae 时，用户靠这块确认切换器管的是哪一个 */}
           {autoDetected && (env?.path || env?.dataDir) && (

@@ -6,6 +6,7 @@ import { QoderLocalSourceRow } from "@/components/qoder/qoder-local-source-row";
 import { TimesEditor } from "@/components/schedule-times-editor";
 import { BackupSection } from "@/components/settings/backup-section";
 import { SettingsFieldRow, SettingsGroup } from "@/components/settings-primitives";
+import { verifiedRangeLabel } from "@/lib/platforms/compat";
 import {
   parseSettingsSubnav,
   QODER_SETTINGS_SECTIONS,
@@ -273,6 +274,14 @@ export default function QoderSettingsPage() {
                   </div>
                 </div>
               </div>
+              <SettingsFieldRow
+                label={t("shared.versionRange.label")}
+                description={t("shared.versionRange.desc")}
+              >
+                <code className="rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                  {verifiedRangeLabel("qoder")}
+                </code>
+              </SettingsFieldRow>
               {error ? (
                 <div className="flex items-start gap-2.5 border-t px-4 py-3 text-[12px] text-destructive">
                   <ShieldAlert className="mt-0.5 size-4 shrink-0" />

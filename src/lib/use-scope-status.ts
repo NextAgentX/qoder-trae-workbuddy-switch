@@ -68,6 +68,11 @@ export interface ScopeStatus {
    * 菜单里**不渲染**该段，而不是用「0 个需处理」暗示「那边没事」。
    */
   attentionCount: number | null;
+  /**
+   * 探测到的**客户端版本号**（用于概览「超出已验证区间」待办）；
+   * 现有探测路径读不到时为 `null` —— 不知道就说不知道，不拿工具自身版本冒充。
+   */
+  clientVersion: string | null;
 }
 
 /** 四个作用域的状态表。 */
@@ -80,6 +85,7 @@ const UNKNOWN_STATUS: ScopeStatus = {
   loggedInName: null,
   accountCount: 0,
   attentionCount: null,
+  clientVersion: null,
 };
 
 /**
@@ -149,6 +155,7 @@ async function loadTraeScopeSnapshot(): Promise<TraeScopeSnapshot> {  const stat
 
   const build = (region: TraeRegionId, accountCount: number): ScopeStatus => {
     const entry = findRegionStatus(statuses, region);
+    const programVersion = entry?.programs.map((p) => p.version).find(Boolean) ?? null;
     return {
       installed: entry?.installed ?? false,
       running: entry?.running ?? false,
@@ -156,6 +163,8 @@ async function loadTraeScopeSnapshot(): Promise<TraeScopeSnapshot> {  const stat
       accountCount,
       // 本次只取了总数 ⇒ 「需处理」**未知**（不拿 0 冒充，见 `ScopeStatus.attentionCount`）。
       attentionCount: null,
+      // 区域级版本优先；读不到回落任一程序位探测到的版本（既有探测路径 `get_trae_variants`）。
+      clientVersion: entry?.version ?? programVersion,
     };
   };
 
@@ -216,6 +225,9 @@ async function loadQoderScopeSnapshot(): Promise<QoderScopeSnapshot> {
           !account.hasCredential ||
           (account.expiresAt != null && account.expiresAt <= now),
       ).length,
+      // 现有 Qoder 探测路径（账号库 / 程序位状态 / 本地来源）均不暴露已装客户端版本 ⇒
+      // 诚实置 null，不拿工具内置 COSY 版本冒充探测结果。
+      clientVersion: null,
     };
   };
   const [cn, global] = await Promise.all([build("qoder-cn"), build("qoder-global")]);
@@ -235,6 +247,7 @@ function workbuddyStatus(status: AppStatus | null, accounts: AccountMeta[]): Sco
     attentionCount: accounts.filter(
       (a) => a.needsRelogin || (a.expiresAt != null && a.expiresAt <= now),
     ).length,
+    clientVersion: status?.version ?? null,
   };
 }
 

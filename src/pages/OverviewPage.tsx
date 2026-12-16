@@ -318,7 +318,7 @@ export default function OverviewPage() {
     }
 
     /* A4：客户端版本超出已验证区间 ⇒ 一条可操作待办；版本探测不到 / 坏版本号不判越界。 */
-    const clientVersion = slice.status?.version ?? null;
+    const clientVersion = scopeStatus.clientVersion ?? slice.status?.version ?? null;
     if (compatStatus(product, clientVersion) === "outOfRange") {
       list.push({
         key: "versionOutOfRange",

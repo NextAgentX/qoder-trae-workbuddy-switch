@@ -12,6 +12,10 @@ import type {
   AutoBackupEntry,
   EncryptedBackupArtifact,
   MigrationFrozenStatus,
+  PluginCatalog,
+  PluginStateView,
+  PlatformManifestView,
+  CompatStatusResult,
   CacheCategoryId,
   CacheClearResult,
   CacheScanReport,
@@ -811,6 +815,13 @@ const ROUTES: Record<string, Route> = {
   // （`companion_*` 命令面依旧无任何写操作）。
   get_agent_hook_status: { method: "GET", path: "/api/agent-hooks/status" },
   set_agent_hook_enabled: { method: "POST", path: "/api/agent-hooks/enabled" },
+  // R3 · 插件目录 / 启停排序 / 平台 manifest 与兼容区间判定（无 scope）。
+  list_plugins: { method: "GET", path: "/api/plugins" },
+  set_plugin_enabled: { method: "POST", path: "/api/plugins/enable" },
+  set_plugin_order: { method: "POST", path: "/api/plugins/order" },
+  list_platform_manifests: { method: "GET", path: "/api/platforms" },
+  get_platform_manifest: { method: "GET", path: "/api/platforms/manifest" },
+  platform_compat_status: { method: "GET", path: "/api/platforms/compat" },
 };
 
 /**
@@ -1482,6 +1493,42 @@ export function migrationFrozenStatus(): Promise<MigrationFrozenStatus> {
 /** F4：手动解除迁移冻结（新机迁移完成后 / 旧机恢复时调用）。 */
 export function clearMigrationFrozen(): Promise<MigrationFrozenStatus> {
   return call<MigrationFrozenStatus>("clear_migration_frozen");
+}
+
+/** R3：插件目录（内置 + 外部扫描），逐条带运行期裁决与状态。 */
+export function listPlugins(): Promise<PluginCatalog> {
+  return call<PluginCatalog>("list_plugins");
+}
+
+/** R3：受控写 —— 显式启用 / 停用某个插件（外部插件必须在此显式启用）。 */
+export function setPluginEnabled(id: string, enabled: boolean): Promise<PluginStateView> {
+  return call<PluginStateView>("set_plugin_enabled", { id, enabled });
+}
+
+/** R3：受控写 —— 设置插件排序；未知 id 由后端归一化丢弃。 */
+export function setPluginOrder(ids: string[]): Promise<PluginStateView> {
+  return call<PluginStateView>("set_plugin_order", { ids });
+}
+
+/** R3：全部内置平台 manifest（叠加本地覆写）。 */
+export function listPlatformManifests(): Promise<PlatformManifestView[]> {
+  return call<PlatformManifestView[]>("list_platform_manifests");
+}
+
+/** R3：单个平台 manifest（叠加本地覆写）；未知 id 后端报错。 */
+export function getPlatformManifest(id: string): Promise<PlatformManifestView> {
+  return call<PlatformManifestView>("get_platform_manifest", { id });
+}
+
+/** R3：兼容区间判定（带覆写）；返回判定结论与已验证区间。 */
+export function platformCompatStatus(
+  id: string,
+  clientVersion?: string,
+): Promise<CompatStatusResult> {
+  return call<CompatStatusResult>("platform_compat_status", {
+    id,
+    clientVersion: clientVersion ?? null,
+  });
 }
 
 export function switchAccount(args: {
