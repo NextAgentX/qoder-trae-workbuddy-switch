@@ -54,6 +54,13 @@ import { formatDate } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { retainedAuthorizations } from "@/lib/namespace-authorization";
 import {
+  BINDING_CLIENT_IDS,
+  isValidBindingClient,
+  isValidModelPlan,
+  parseModelList,
+  wiringTargetMeta,
+} from "@/lib/agent-wiring";
+import {
   KeyPermissionDrawer,
   KeyRowDetail,
   KeyScopeChip,
@@ -577,9 +584,20 @@ export function UnifiedGatewayView({
     namespaces: string[],
     bizNamespace: string | null,
     customKey: string | null,
+    client: string | null,
+    modelPlan: string | null,
+    models: string[],
   ) {
     try {
-      const result = await api.createUnifiedApiKey(name, namespaces, bizNamespace, customKey);
+      const result = await api.createUnifiedApiKey(
+        name,
+        namespaces,
+        bizNamespace,
+        customKey,
+        client,
+        modelPlan,
+        models,
+      );
       if (result.ok === false) {
         // 失败时**不关对话框**：用户填的名称 / 授权集 / 自定义密钥都还在，改完可直接重试。
         toast.error(t("unifiedGateway.saveFailed"), { description: result.error });
@@ -1625,6 +1643,9 @@ function CreateKeyDialog({
     namespaces: string[],
     bizNamespace: string | null,
     customKey: string | null,
+    client: string | null,
+    modelPlan: string | null,
+    models: string[],
   ) => Promise<void>;
 }) {
   const t = useT();
@@ -1633,6 +1654,10 @@ function CreateKeyDialog({
   const [customKey, setCustomKey] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [biz, setBiz] = useState<string | null>(null);
+  /* D3 绑定：接入客户端 / 模型方案 / 模型清单（空 ⇒ 通用 Key、跟随默认、不限模型）。 */
+  const [client, setClient] = useState<string | null>(null);
+  const [plan, setPlan] = useState<string | null>(null);
+  const [modelsText, setModelsText] = useState("");
   const [busy, setBusy] = useState(false);
 
   // 每次打开都重置：上一次的残留选择会让「新建」意外继承旧授权
@@ -1642,6 +1667,9 @@ function CreateKeyDialog({
     setCustomKey("");
     setSelected([]);
     setBiz(null);
+    setClient(null);
+    setPlan(null);
+    setModelsText("");
   }, [open]);
 
   /** 业务转发候选 = **已勾选里属于 WorkBuddy 的那些**（Trae 业务域不可配）。 */
@@ -1656,6 +1684,9 @@ function CreateKeyDialog({
 
   async function submit() {
     if (selected.length === 0) return;
+    // 绑定口径与后端一致：客户端 / 方案在册；模型清单去空去重。非法则不提交（前端先拦一道）。
+    if (!isValidBindingClient(client) || !isValidModelPlan(plan)) return;
+    const models = parseModelList(modelsText);
     setBusy(true);
     try {
       await onConfirm(
@@ -1663,6 +1694,9 @@ function CreateKeyDialog({
         selected,
         biz,
         customKey.trim() || null,
+        client,
+        plan,
+        models,
       );
     } finally {
       setBusy(false);
@@ -1771,6 +1805,61 @@ function CreateKeyDialog({
               </SelectContent>
             </Select>
             <p className="text-[11.5px] text-muted-foreground">{t("unifiedGateway.bizHint")}</p>
+          </div>
+
+          {/* D3 绑定：接入客户端 / 模型方案 / 模型清单。空值 = 通用 Key、跟随默认、不限模型。 */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="unified-key-client">{t("shared.wiring.binding.client")}</Label>
+              <Select
+                value={client ?? "__none__"}
+                onValueChange={(value) => setClient(value === "__none__" ? null : value)}
+              >
+                <SelectTrigger id="unified-key-client" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">{t("shared.wiring.binding.clientNone")}</SelectItem>
+                  {BINDING_CLIENT_IDS.map((id) => (
+                    <SelectItem key={id} value={id}>
+                      {wiringTargetMeta(id)?.name ?? id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="unified-key-plan">{t("shared.wiring.binding.plan")}</Label>
+              <Select
+                value={plan ?? "__none__"}
+                onValueChange={(value) => setPlan(value === "__none__" ? null : value)}
+              >
+                <SelectTrigger id="unified-key-plan" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">{t("shared.wiring.binding.planDefault")}</SelectItem>
+                  <SelectItem value="primary">{t("shared.wiring.key.plan.primary")}</SelectItem>
+                  <SelectItem value="backup">{t("shared.wiring.key.plan.backup")}</SelectItem>
+                  <SelectItem value="default">{t("shared.wiring.key.plan.default")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="unified-key-models">{t("shared.wiring.binding.models")}</Label>
+            <Input
+              id="unified-key-models"
+              value={modelsText}
+              onChange={(event) => setModelsText(event.target.value)}
+              placeholder={t("shared.wiring.binding.modelsPlaceholder")}
+              spellCheck={false}
+              autoComplete="off"
+              className="font-mono"
+            />
+            <p className="text-[11.5px] leading-5 text-muted-foreground">
+              {t("shared.wiring.binding.modelsHint")}
+            </p>
           </div>
 
           {/* ★ 末尾「自定义密钥」：留空 ⇒ 按 `sk-uni-` 规则自动生成；填写 ⇒ 原样使用。 */}

@@ -22,6 +22,7 @@ import { useT } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/zh";
 import {
   WIRING_TARGETS,
+  modelPlanLabelKey,
   probeClassLabelKey,
   rootUrlOf,
   wiringStatusLabelKey,
@@ -65,7 +66,7 @@ function badgeVariant(status: WiringTargetStatus["status"]): "success" | "warnin
   }
 }
 
-type BusyAction = "plan" | "apply" | "restore" | "test" | null;
+type BusyAction = "plan" | "apply" | "restore" | "test" | "revoke" | null;
 
 export function AgentWiringGuide({
   baseUrl,
@@ -166,8 +167,8 @@ export function AgentWiringGuide({
     });
 
   const handleRevokeKey = (targetId: string, keyId: string) =>
-    void run(targetId, "restore", async () => {
-      if (!window.confirm(t("shared.wiring.restore.confirm"))) return;
+    void run(targetId, "revoke", async () => {
+      if (!window.confirm(t("shared.wiring.key.revokeConfirm"))) return;
       await revokeUnifiedApiKey(keyId);
       await refresh();
     });
@@ -212,27 +213,38 @@ export function AgentWiringGuide({
                 <p className="text-xs text-warning">{t("shared.wiring.drift.hint")}</p>
               )}
 
-              {activeBoundKeys.map((key) => (
-                <div key={key.id} className="flex flex-wrap items-center gap-2 text-xs">
-                  <Badge variant="secondary">
-                    {key.prefix}••••••••{key.suffix}
-                  </Badge>
-                  {key.modelPlan ? (
-                    <span className="text-muted-foreground">
-                      {t("shared.wiring.key.plan", { plan: key.modelPlan })}
-                    </span>
-                  ) : null}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-xs text-destructive"
-                    disabled={busyNow}
-                    onClick={() => handleRevokeKey(meta.id, key.id)}
-                  >
-                    {t("shared.wiring.key.revoke")}
-                  </Button>
-                </div>
-              ))}
+              {activeBoundKeys.map((key) => {
+                const planLabel = modelPlanLabelKey(key.modelPlan);
+                const revoking = currentBusy === "revoke";
+                return (
+                  <div key={key.id} className="flex flex-wrap items-center gap-2 text-xs">
+                    <Badge variant="secondary">
+                      {key.prefix}••••••••{key.suffix}
+                    </Badge>
+                    {planLabel ? (
+                      <Badge variant="outline" className="rounded-md">
+                        {tk(planLabel)}
+                      </Badge>
+                    ) : null}
+                    {/* 绑定模型清单：空 ⇒ 不限；按该 Key 绑定的 models 展示，不混入其他客户端。 */}
+                    {(key.models ?? []).map((model) => (
+                      <Badge key={model} variant="secondary" className="rounded-md font-mono">
+                        {model}
+                      </Badge>
+                    ))}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-xs text-destructive"
+                      disabled={revoking}
+                      onClick={() => handleRevokeKey(meta.id, key.id)}
+                    >
+                      {revoking && <Loader2 className="size-3.5 animate-spin" />}
+                      {t("shared.wiring.key.revoke")}
+                    </Button>
+                  </div>
+                );
+              })}
 
               {plan && (
                 <div className="flex flex-col gap-1 text-xs text-muted-foreground">
