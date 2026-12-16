@@ -3937,6 +3937,27 @@ function poolSection(g) {
     </p>`;
 }
 
+/* C3 · 路由观测看板：由请求日志复算（无样本显示「—」），与 React 侧 `route-metrics` 同口径。 */
+function routeDashboardHtml(logs) {
+  const sample = logs.length;
+  const ok = logs.filter((l) => l.status >= 200 && l.status < 300).length;
+  const failover = logs.filter((l) => Array.isArray(l.attempts) && l.attempts.length).length;
+  const ttft = logs.map((l) => l.ms).filter((n) => typeof n === "number" && n >= 0).sort((a, b) => a - b);
+  const p50 = ttft.length ? ttft[Math.round((ttft.length - 1) / 2)] : null;
+  const rate = (n) => (sample ? `${((n / sample) * 100).toFixed(1)}%` : "—");
+  const tiles = [
+    ["成功率", rate(ok)],
+    ["换号占比", rate(failover)],
+    ["首字节 P50", p50 == null ? "—" : `${p50}ms`],
+    ["样本数", sample ? String(sample) : "—"],
+  ];
+  return `<section class="card" style="margin-bottom:12px">
+    <div class="card-head"><h3>路由观测</h3><div class="grow"></div>
+      <span class="tiny muted">样本 ${sample}</span></div>
+    <div class="srow">${tiles.map(([k, v]) => `<div class="lab"><b>${v}</b><span>${k}</span></div>`).join("")}</div>
+  </section>`;
+}
+
 function viewGateway() {
   const g = GATEWAY[state.scope], p = curPlatform();
   /* ★ 网关页有**两个类型**（见 `GW_SECTIONS`）：独立网关 / 统一网关。
@@ -4062,11 +4083,9 @@ function viewGateway() {
     const creditOf = (l) => (platform === "qoder" ? l.credits : l.credit);
     const creditHint =
       "本次请求消耗的积分；0 表示上游未上报，不等于免费。逐条相加是请求口径，与「积分」页的余额口径可能不同（重试 / 多设备会重复计入）";
-    main = `<div class="tbl-wrap"><table class="tbl">
-      <thead><tr><th>时间</th>${showRegion ? "<th>版本</th>" : ""}<th>模型</th><th>上游账号</th><th>状态</th><th>耗时</th>${
-        showCredit ? `<th class="num" title="${creditHint}">积分</th>` : ""
-      }<th>Token</th></tr></thead>
-      <tbody>${g.logs.map((l) => `<tr>
+    const colCount = 5 + (showRegion ? 1 : 0) + (showCredit ? 1 : 0);
+    const rowsHtml = g.logs.map((l) => {
+      const row = `<tr>
         <td class="mono muted nowrap">${l.time}</td>${
           showRegion ? `<td>${esc(l.region || "—")}</td>` : ""
         }<td class="mono">${esc(l.model)}</td><td>${esc(l.account)}</td>
@@ -4074,7 +4093,23 @@ function viewGateway() {
         <td class="num">${l.ms} ms</td>${
           showCredit ? `<td class="num">${fmtLogCredit(creditOf(l))}</td>` : ""
         }<td class="num">${l.tokens ? fmt(l.tokens) : "—"}</td>
-      </tr>`).join("")}</tbody></table></div>`;
+      </tr>`;
+      if (!l.decision) return row;
+      const d = l.decision;
+      const chosen = d.candidates.find((c) => c.uid === d.chosen);
+      const excluded = d.candidates.filter((c) => c.excluded);
+      const detail = `<tr class="krow-detail-row"><td colspan="${colCount}">
+        <div class="tiny muted" style="margin-bottom:4px">选号归因</div>
+        <div>选中：<b>${chosen ? esc(chosen.uid) : "—"}</b>${chosen ? `（权重 ${chosen.weight}${d.sticky ? " · 粘性" : ""}）` : ""}</div>
+        ${excluded.map((c) => `<div>已排除：<code>${esc(c.uid)}</code> — ${esc(c.reason || "未参与本次选号")}</div>`).join("")}
+      </td></tr>`;
+      return row + detail;
+    }).join("");
+    main = `${routeDashboardHtml(g.logs)}<div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>时间</th>${showRegion ? "<th>版本</th>" : ""}<th>模型</th><th>上游账号</th><th>状态</th><th>耗时</th>${
+        showCredit ? `<th class="num" title="${creditHint}">积分</th>` : ""
+      }<th>Token</th></tr></thead>
+      <tbody>${rowsHtml}</tbody></table></div>`;
   }
 
   return `<div class="page">
