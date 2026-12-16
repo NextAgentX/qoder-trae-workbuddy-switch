@@ -110,9 +110,21 @@ export const zh = {
   "backup.encrypted.button": "导出加密备份…",
   "backup.encrypted.saved": "已导出加密备份：{path}",
   "backup.encrypted.error": "加密备份导出失败",
+  "backup.encrypted.weakHint": "口令强度不足：建议长度 ≥8 且混合字母与数字。",
+  "backup.encrypted.importPasswordLabel": "备份口令",
+  "backup.encrypted.importChoose": "选择加密备份文件",
+  "backup.encrypted.confirmCancel": "取消",
+  "backup.encrypted.confirmOk": "确认导出",
+  "backup.encrypted.strength.weak": "强度：弱",
+  "backup.encrypted.strength.medium": "强度：中",
+  "backup.encrypted.strength.strong": "强度：强",
+  "backup.encrypted.strength.very": "强度：很强",
 
   // ---- F4 · 迁移冻结状态 ----
   "backup.frozen.banner": "迁移冻结中：后台刷新与签到已暂停（{frozenAt}）。",
   "backup.frozen.unfreeze": "解除冻结",
   "backup.frozen.invalid": "冻结标记损坏，请人工处置后再继续。",
+  "backup.frozen.unfrozen": "已解除迁移冻结",
+  "backup.frozen.unfreezeTitle": "解除迁移冻结？",
+  "backup.frozen.unfreezeBody": "解除后后台刷新与签到将恢复；如本机仍是旧机，建议先在新机导入备份。",
 } as const;

@@ -55,6 +55,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { SettingsFieldRow, SettingsGroup } from "@/components/settings-primitives";
 import { BackupImportPreview, backupScopeLabel } from "@/components/settings/backup-import-preview";
+import { EncryptedBackupPanel } from "@/components/settings/encrypted-backup-panel";
 import * as api from "@/lib/api";
 import {
   APP_SETTINGS_STORAGE_KEYS,
@@ -461,6 +462,9 @@ export function BackupSection() {
 
   return (
     <>
+      {/* B4/F4：加密备份面板（换机迁移）+ 迁移冻结横幅置顶 */}
+      <EncryptedBackupPanel />
+
       {/* ══════════ 导出 ══════════ */}
       <SettingsGroup id="settings-backup-export" title={t("backup.export.title")}>
         <CardContent className="space-y-0 p-0">

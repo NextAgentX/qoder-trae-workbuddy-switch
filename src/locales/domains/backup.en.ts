@@ -111,9 +111,21 @@ export const en = {
   "backup.encrypted.button": "Export encrypted backup…",
   "backup.encrypted.saved": "Encrypted backup exported to: {path}",
   "backup.encrypted.error": "Failed to export the encrypted backup",
+  "backup.encrypted.weakHint": "Passphrase too weak: use at least 8 characters mixing letters and digits.",
+  "backup.encrypted.importPasswordLabel": "Backup passphrase",
+  "backup.encrypted.importChoose": "Choose encrypted backup file",
+  "backup.encrypted.confirmCancel": "Cancel",
+  "backup.encrypted.confirmOk": "Confirm export",
+  "backup.encrypted.strength.weak": "Strength: weak",
+  "backup.encrypted.strength.medium": "Strength: medium",
+  "backup.encrypted.strength.strong": "Strength: strong",
+  "backup.encrypted.strength.very": "Strength: very strong",
 
   // ---- F4 · Migration freeze state ----
   "backup.frozen.banner": "Migration frozen: background refresh and check-ins are paused ({frozenAt}).",
   "backup.frozen.unfreeze": "Unfreeze",
   "backup.frozen.invalid": "The freeze marker is corrupted; please resolve it manually before continuing.",
+  "backup.frozen.unfrozen": "Migration freeze removed",
+  "backup.frozen.unfreezeTitle": "Remove migration freeze?",
+  "backup.frozen.unfreezeBody": "Background refresh and check-ins resume after unfreezing. If this is still the old device, import the backup on the new device first.",
 };
