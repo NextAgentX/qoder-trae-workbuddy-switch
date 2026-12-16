@@ -435,23 +435,21 @@ fn build_spec(product: Product) -> ProductSpec {
         .scopes
         .iter()
         .map(|raw| {
-            Scope::parse(raw).unwrap_or_else(|_| {
-                panic!("manifest 作用域「{raw}」不是合法作用域")
-            })
+            Scope::parse(raw).unwrap_or_else(|_| panic!("manifest 作用域「{raw}」不是合法作用域"))
         })
         .collect();
     let capabilities = manifest
         .capabilities
         .iter()
         .map(|raw| {
-            Capability::parse(raw).unwrap_or_else(|| {
-                panic!("manifest 能力「{raw}」不是合法能力")
-            })
+            Capability::parse(raw).unwrap_or_else(|| panic!("manifest 能力「{raw}」不是合法能力"))
         })
         .collect();
     ProductSpec {
         id: product,
-        slug: manifest.slug.unwrap_or_else(|| product.as_str().to_string()),
+        slug: manifest
+            .slug
+            .unwrap_or_else(|| product.as_str().to_string()),
         dir_name: manifest.dir_name.unwrap_or_else(|| ".".to_string()),
         regions,
         capabilities,
@@ -824,8 +822,8 @@ mod tests {
     fn product_spec_derives_from_shared_manifest() {
         let root = crate::modules::platform_manifest::repo_root();
         for product in Product::all() {
-            let manifest = load_manifest(&root, product.as_str())
-                .unwrap_or_else(|error| panic!("{error}"));
+            let manifest =
+                load_manifest(&root, product.as_str()).unwrap_or_else(|error| panic!("{error}"));
             let spec = product_spec(product);
 
             assert_eq!(

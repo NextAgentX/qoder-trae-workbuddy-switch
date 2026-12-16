@@ -358,7 +358,10 @@ pub fn master_key_status() -> Value {
     } else if keyring_backend_load().is_ok() {
         (KeySource::Keyring, "")
     } else {
-        (KeySource::FileFallback, "系统钥匙串后端尚未接入，主密钥落盘为 0600/DACL 文件兜底。")
+        (
+            KeySource::FileFallback,
+            "系统钥匙串后端尚未接入，主密钥落盘为 0600/DACL 文件兜底。",
+        )
     };
     json!({
         "source": source.as_str(),
@@ -478,7 +481,8 @@ pub fn open_local(data: &[u8]) -> Result<Vec<u8>, CryptoAtRestError> {
 /// 写失败（密封失败 / 落盘失败 / 权限收紧失败）不落半成品：目标文件保持上一版内容。
 pub fn seal_file(path: &Path, plaintext: &[u8]) -> Result<(), CryptoAtRestError> {
     if let Some(parent) = path.parent() {
-        config::ensure_private_dir(parent).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+        config::ensure_private_dir(parent)
+            .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     }
     let sealed = seal_local(plaintext)?;
     config::atomic_write_bytes(path, &sealed)

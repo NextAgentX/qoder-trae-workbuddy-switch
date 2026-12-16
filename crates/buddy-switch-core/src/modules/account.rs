@@ -262,8 +262,8 @@ fn read_accounts_strict(path: &Path) -> std::io::Result<(Vec<Value>, Option<Vec<
     // 本机密封信封先解密；旧明文 JSON 原样读入（向后兼容迁移）。
     let plaintext = crate::modules::crypto_at_rest::open_file(path)
         .map_err(|error| Error::new(ErrorKind::InvalidData, error.to_string()))?;
-    let text =
-        std::str::from_utf8(&plaintext).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
+    let text = std::str::from_utf8(&plaintext)
+        .map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
     let value: Value =
         serde_json::from_str(text).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
     let Value::Array(accounts) = value else {
@@ -1850,8 +1850,8 @@ mod tests {
             .expect("migration assigns stable id");
         uuid::Uuid::parse_str(stable_id).expect("migration assigns a UUID");
 
-        let saved_plain = crate::modules::crypto_at_rest::open_file(&path)
-            .expect("密封账号库可读回");
+        let saved_plain =
+            crate::modules::crypto_at_rest::open_file(&path).expect("密封账号库可读回");
         let saved: Vec<Value> = serde_json::from_slice(&saved_plain).expect("parse migrated store");
         assert_eq!(saved, accounts, "迁移结果必须持久化");
         let backups: Vec<_> = std::fs::read_dir(crate::modules::config::backup_dir())
@@ -2637,8 +2637,14 @@ mod tests {
 
         let raw = std::fs::read(&path).expect("read sealed store");
         let on_disk = String::from_utf8_lossy(&raw);
-        assert!(!on_disk.contains("plain-at-secret"), "access_token 不得落明文");
-        assert!(!on_disk.contains("plain-rt-secret"), "refresh_token 不得落明文");
+        assert!(
+            !on_disk.contains("plain-at-secret"),
+            "access_token 不得落明文"
+        );
+        assert!(
+            !on_disk.contains("plain-rt-secret"),
+            "refresh_token 不得落明文"
+        );
         assert!(!on_disk.contains("sk-"), "`sk-` 前缀不得落明文");
         assert!(
             crate::modules::crypto_at_rest::is_local_sealed(&raw),
@@ -2646,7 +2652,10 @@ mod tests {
         );
         let status = crate::modules::crypto_at_rest::rest_store_status(&path);
         assert_eq!(status.get("sealed").and_then(Value::as_bool), Some(true));
-        assert_eq!(status.get("plaintext").and_then(Value::as_bool), Some(false));
+        assert_eq!(
+            status.get("plaintext").and_then(Value::as_bool),
+            Some(false)
+        );
 
         let loaded = load_accounts_for(Region::Cn);
         assert_eq!(loaded[0]["access_token"], "plain-at-secret");
@@ -2657,7 +2666,10 @@ mod tests {
         let legacy = load_accounts_for(Region::Cn);
         assert_eq!(legacy[0]["access_token"], "plain-at-secret");
         let legacy_status = crate::modules::crypto_at_rest::rest_store_status(&path);
-        assert_eq!(legacy_status.get("plaintext").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            legacy_status.get("plaintext").and_then(Value::as_bool),
+            Some(true)
+        );
 
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }

@@ -39,14 +39,10 @@ impl MiniMaxAction {
     /// 不可用原因（仓库内无证据时不臆造端点 / 凭据键）。
     pub fn unavailable_reason(self) -> &'static str {
         match self {
-            MiniMaxAction::Login => {
-                "上游登录链路与认证文件格式未在仓库内观测到，登录暂不实现"
-            }
+            MiniMaxAction::Login => "上游登录链路与认证文件格式未在仓库内观测到，登录暂不实现",
             MiniMaxAction::Checkin => "无签到活动证据，签到暂不实现",
             MiniMaxAction::Credits => "无额度查询端点证据，额度查询暂不实现",
-            MiniMaxAction::SwitchAccount => {
-                "账号库形态与切号协议未确认，切号暂不实现"
-            }
+            MiniMaxAction::SwitchAccount => "账号库形态与切号协议未确认，切号暂不实现",
         }
     }
 }

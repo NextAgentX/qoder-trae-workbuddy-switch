@@ -269,8 +269,14 @@ fn api_routes() -> Router {
         .route("/api/logs/runtime/clear", post(api_clear_runtime_logs))
         .route("/api/logs/runtime/slow-call", post(api_report_slow_call))
         .route("/api/credential-health", get(api_credential_health))
-        .route("/api/credential-health/timeline", get(api_credential_health_timeline))
-        .route("/api/credential-health/alerts", get(api_credential_health_alerts))
+        .route(
+            "/api/credential-health/timeline",
+            get(api_credential_health_timeline),
+        )
+        .route(
+            "/api/credential-health/alerts",
+            get(api_credential_health_alerts),
+        )
         .route("/api/logs/open-dir", post(api_open_logs_dir))
         .route("/api/switch/progress", get(api_switch_progress))
         .route("/api/sessions", get(api_sessions))
@@ -614,7 +620,10 @@ fn api_routes() -> Router {
         .route("/api/gateway/logs", get(api_gateway_logs))
         .route("/api/gateway/logs/clear", post(api_gateway_clear_logs))
         // C2 · 选号决策台账（归因）：读最近 N 条决策记录（与 `commands.rs::route_decisions_recent` 一致）。
-        .route("/api/gateway/route-decisions", get(api_gateway_route_decisions))
+        .route(
+            "/api/gateway/route-decisions",
+            get(api_gateway_route_decisions),
+        )
         // C3 · 路由观测看板：从请求日志复算成功率 / TTFT / 命中率与三桶 token。
         .route("/api/gateway/route-metrics", get(api_gateway_route_metrics))
         // 限流探测（账号 × 模型矩阵 · 一次性作业 + 轮询）：start 异步作业 / status 快照 / cancel。
@@ -2255,7 +2264,11 @@ async fn api_credential_health_timeline(RawQuery(query): RawQuery) -> Response {
     if account_id.is_empty() {
         return json_err("缺少 accountId".to_string(), StatusCode::BAD_REQUEST);
     }
-    json_ok(credential_health::timeline(&product, region.as_deref(), &account_id))
+    json_ok(credential_health::timeline(
+        &product,
+        region.as_deref(),
+        &account_id,
+    ))
 }
 
 /// GET /api/credential-health/alerts —— 近 `minutes` 分钟内又被吊销 / 吊销前预警的账号。
@@ -6405,7 +6418,11 @@ async fn api_trae_key_usage(RawQuery(query): RawQuery) -> Response {
         buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
     );
     // 与 WB `/keys/usage` 出口同形预算快照；读共享 `key_budgets.json` 的 trae 作用域键，无台账保持 0。
-    let budget = buddy_switch_gateway::state::mirror_budget_snapshot("trae", &id, &record.policy().budget_policy());
+    let budget = buddy_switch_gateway::state::mirror_budget_snapshot(
+        "trae",
+        &id,
+        &record.policy().budget_policy(),
+    );
     json_ok(json!({
         "ok": true,
         "keyId": id,
@@ -9319,15 +9336,17 @@ async fn api_unified_gateway_create_key(Json(body): Json<Value>) -> Response {
                 .collect()
         })
         .unwrap_or_default();
-    match crate::unified_gateway_host::shared_state().keys.create_with_binding(
-        name,
-        namespaces,
-        biz_namespace,
-        custom_key_from_body(&body),
-        client,
-        model_plan,
-        models,
-    ) {
+    match crate::unified_gateway_host::shared_state()
+        .keys
+        .create_with_binding(
+            name,
+            namespaces,
+            biz_namespace,
+            custom_key_from_body(&body),
+            client,
+            model_plan,
+            models,
+        ) {
         Ok((record, plaintext)) => {
             json_ok(json!({ "ok": true, "key": plaintext, "record": record.masked() }))
         }
@@ -9472,7 +9491,11 @@ async fn api_unified_gateway_key_usage_all() -> Response {
             buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
         );
         // 与 WB 出口同形预算快照；读共享 `key_budgets.json` 的 unified 作用域键，无台账保持 0。
-        let budget = buddy_switch_gateway::state::mirror_budget_snapshot("unified", &record.id, &policy.budget_policy());
+        let budget = buddy_switch_gateway::state::mirror_budget_snapshot(
+            "unified",
+            &record.id,
+            &policy.budget_policy(),
+        );
         rows.insert(
             record.id.clone(),
             json!({
@@ -9516,7 +9539,11 @@ async fn api_unified_gateway_key_usage(RawQuery(query): RawQuery) -> Response {
         buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
     );
     // 与 WB `/keys/usage` 出口同形预算快照；读共享 `key_budgets.json` 的 unified 作用域键，无台账保持 0。
-    let budget = buddy_switch_gateway::state::mirror_budget_snapshot("unified", &id, &policy.budget_policy());
+    let budget = buddy_switch_gateway::state::mirror_budget_snapshot(
+        "unified",
+        &id,
+        &policy.budget_policy(),
+    );
     json_ok(json!({
         "ok": true,
         "keyId": id,
@@ -10272,7 +10299,8 @@ async fn api_qoder_key_usage(RawQuery(query): RawQuery) -> Response {
         buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
     );
     // 与 WB `/keys/usage` 出口同形预算快照；读共享 `key_budgets.json` 的 qoder 作用域键，无台账保持 0。
-    let budget = buddy_switch_gateway::state::mirror_budget_snapshot("qoder", &id, &policy.budget_policy());
+    let budget =
+        buddy_switch_gateway::state::mirror_budget_snapshot("qoder", &id, &policy.budget_policy());
     json_ok(json!({
         "ok": true,
         "keyId": id,

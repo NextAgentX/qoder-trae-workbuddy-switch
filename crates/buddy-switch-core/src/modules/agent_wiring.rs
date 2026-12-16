@@ -671,10 +671,7 @@ pub fn apply(
         return Err(reason);
     }
 
-    runtime_log::info(
-        "agent-wiring",
-        format!("apply 接入成功 target={}", spec.id),
-    );
+    runtime_log::info("agent-wiring", format!("apply 接入成功 target={}", spec.id));
 
     Ok(json!({
         "target": spec.id,

@@ -5290,7 +5290,11 @@ pub async fn trae_key_usage(id: String) -> Result<Value, String> {
             QuotaVerdict::Exceeded { .. }
         );
         // 与 WB `/keys/usage` 出口同形预算快照；读共享 `key_budgets.json` 的 trae 作用域键，无台账保持 0。
-        let budget = buddy_switch_gateway::state::mirror_budget_snapshot("trae", &id, &record.policy().budget_policy());
+        let budget = buddy_switch_gateway::state::mirror_budget_snapshot(
+            "trae",
+            &id,
+            &record.policy().budget_policy(),
+        );
         Ok(json!({
             "ok": true,
             "keyId": id,
@@ -6203,8 +6207,11 @@ pub async fn unified_key_usage_all() -> Result<Value, String> {
                 buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
             );
             // 与 WB 出口同形预算快照；读共享 `key_budgets.json` 的 unified 作用域键，无台账保持 0。
-            let budget =
-                buddy_switch_gateway::state::mirror_budget_snapshot("unified", &record.id, &policy.budget_policy());
+            let budget = buddy_switch_gateway::state::mirror_budget_snapshot(
+                "unified",
+                &record.id,
+                &policy.budget_policy(),
+            );
             rows.insert(
                 record.id.clone(),
                 json!({
@@ -6256,7 +6263,11 @@ pub async fn unified_key_usage(id: String) -> Result<Value, String> {
             QuotaVerdict::Exceeded { .. }
         );
         // 与 WB `/keys/usage` 出口同形预算快照；读共享 `key_budgets.json` 的 unified 作用域键，无台账保持 0。
-        let budget = buddy_switch_gateway::state::mirror_budget_snapshot("unified", &id, &policy.budget_policy());
+        let budget = buddy_switch_gateway::state::mirror_budget_snapshot(
+            "unified",
+            &id,
+            &policy.budget_policy(),
+        );
         Ok(json!({
             "ok": true,
             "keyId": id,
@@ -6904,7 +6915,11 @@ pub async fn qoder_key_usage(id: String) -> Result<Value, String> {
             QuotaVerdict::Exceeded { .. }
         );
         // 与 WB `/keys/usage` 出口同形预算快照；读共享 `key_budgets.json` 的 qoder 作用域键，无台账保持 0。
-        let budget = buddy_switch_gateway::state::mirror_budget_snapshot("qoder", &id, &policy.budget_policy());
+        let budget = buddy_switch_gateway::state::mirror_budget_snapshot(
+            "qoder",
+            &id,
+            &policy.budget_policy(),
+        );
         Ok(json!({
             "ok": true,
             "keyId": id,

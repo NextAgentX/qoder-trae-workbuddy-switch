@@ -291,7 +291,9 @@ impl PluginRuntime {
         let mut seen = HashSet::new();
         self.state.order = ids
             .into_iter()
-            .filter(|id| !id.trim().is_empty() && known.contains(id.as_str()) && seen.insert(id.clone()))
+            .filter(|id| {
+                !id.trim().is_empty() && known.contains(id.as_str()) && seen.insert(id.clone())
+            })
             .collect();
         self.persist()
     }
@@ -312,10 +314,8 @@ impl PluginRuntime {
 
     /// 按状态文件顺序返回插件清单；状态里未列出的追加在后（清单原顺序）。
     pub fn ordered<'a>(&self, manifests: &'a [PluginManifest]) -> Vec<&'a PluginManifest> {
-        let by_id: HashMap<&str, &PluginManifest> = manifests
-            .iter()
-            .map(|m| (m.id.as_str(), m))
-            .collect();
+        let by_id: HashMap<&str, &PluginManifest> =
+            manifests.iter().map(|m| (m.id.as_str(), m)).collect();
         let mut out: Vec<&PluginManifest> = Vec::new();
         for id in &self.state.order {
             if let Some(manifest) = by_id.get(id.as_str()) {
@@ -338,8 +338,7 @@ impl PluginRuntime {
     fn persist(&self) -> Result<(), String> {
         let json = serde_json::to_string_pretty(&self.state)
             .map_err(|error| format!("序列化插件状态失败：{error}"))?;
-        atomic_write(&self.path, &json)
-            .map_err(|error| format!("写入插件状态文件失败：{error}"))
+        atomic_write(&self.path, &json).map_err(|error| format!("写入插件状态文件失败：{error}"))
     }
 }
 
@@ -347,7 +346,9 @@ impl PluginRuntime {
 fn normalize_state(mut state: PluginStateFile) -> PluginStateFile {
     state.enabled.retain(|id, _| !id.trim().is_empty());
     let mut seen = HashSet::new();
-    state.order.retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
+    state
+        .order
+        .retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
     state
 }
 ///
@@ -608,7 +609,9 @@ mod tests {
         );
 
         // 用户显式启用：状态落盘；但未信任 ⇒ 加载裁决仍拒绝（Untrusted）。
-        runtime.set_enabled(&manifest.id, true).expect("状态写入应成功");
+        runtime
+            .set_enabled(&manifest.id, true)
+            .expect("状态写入应成功");
         assert!(runtime.effective_enabled(&manifest));
         assert_eq!(
             runtime.load_decision(&manifest, None),
@@ -631,7 +634,9 @@ mod tests {
         let mut runtime = PluginRuntime::load(path);
         assert!(runtime.effective_enabled(&manifest));
 
-        runtime.set_enabled(&manifest.id, false).expect("状态写入应成功");
+        runtime
+            .set_enabled(&manifest.id, false)
+            .expect("状态写入应成功");
         assert!(!runtime.effective_enabled(&manifest));
         assert_eq!(
             runtime.load_decision(&manifest, None),
@@ -657,13 +662,21 @@ mod tests {
             .set_order(vec!["bravo".into(), "zzz".into(), "alpha".into()], &known)
             .expect("排序写入应成功");
 
-        let ordered: Vec<&str> = runtime.ordered(&manifests).iter().map(|m| m.id.as_str()).collect();
+        let ordered: Vec<&str> = runtime
+            .ordered(&manifests)
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
         assert_eq!(ordered, vec!["bravo", "alpha", "charlie"]);
         assert_eq!(runtime.state().order, vec!["bravo", "alpha"]);
 
         // 重开后顺序一致。
         let reopened = PluginRuntime::load(path);
-        let ordered: Vec<&str> = reopened.ordered(&manifests).iter().map(|m| m.id.as_str()).collect();
+        let ordered: Vec<&str> = reopened
+            .ordered(&manifests)
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
         assert_eq!(ordered, vec!["bravo", "alpha", "charlie"]);
     }
 

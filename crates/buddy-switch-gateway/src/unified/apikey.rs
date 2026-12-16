@@ -296,7 +296,15 @@ impl UnifiedApiKeyStore {
         namespaces: Vec<String>,
         biz_namespace: Option<String>,
     ) -> Result<(UnifiedApiKeyRecord, String), String> {
-        self.create_with_binding(name, namespaces, biz_namespace, None, None, None, Vec::new())
+        self.create_with_binding(
+            name,
+            namespaces,
+            biz_namespace,
+            None,
+            None,
+            None,
+            Vec::new(),
+        )
     }
 
     /// 自定义密钥的**创建前查重**（与另三条产品线同一规则）：`sha256(明文)` 不得与台账里
@@ -438,11 +446,7 @@ impl UnifiedApiKeyStore {
         model_plan: Option<String>,
         models: Vec<String>,
     ) -> Result<(), String> {
-        Self::validate_client_binding(
-            client.as_deref(),
-            model_plan.as_deref(),
-            &models,
-        )?;
+        Self::validate_client_binding(client.as_deref(), model_plan.as_deref(), &models)?;
         let mut records = self.load();
         let mut found = false;
         for record in records.iter_mut() {
@@ -1195,7 +1199,9 @@ mod tests {
                 Vec::new(),
             )
             .unwrap();
-        let _ = store.create("通用".into(), vec!["wb-cn".into()], None).unwrap();
+        let _ = store
+            .create("通用".into(), vec!["wb-cn".into()], None)
+            .unwrap();
 
         let claude: Vec<_> = store.list_for_client("claude-code").into_iter().collect();
         assert_eq!(claude.len(), 1);

@@ -222,16 +222,16 @@ pub fn apply_compat_override(
         }
         if let (Some(min), Some(max)) = (&min, &max) {
             if compare_versions(min, max) == Some(std::cmp::Ordering::Greater) {
-                return Err(ManifestError::new(
-                    &base.id,
-                    "覆写版本区间下界高于上界",
-                ));
+                return Err(ManifestError::new(&base.id, "覆写版本区间下界高于上界"));
             }
         }
         base.compat.versions = CompatVersions { min, max };
     }
 
-    if let Some(fingerprints) = compat.get("fingerprints").and_then(|value| value.as_array()) {
+    if let Some(fingerprints) = compat
+        .get("fingerprints")
+        .and_then(|value| value.as_array())
+    {
         let list: Vec<String> = fingerprints
             .iter()
             .map(|value| value.as_str().unwrap_or_default().to_string())
@@ -243,7 +243,10 @@ pub fn apply_compat_override(
     }
 
     if let Some(window) = compat.get("refreshWindow") {
-        let kind = window.get("kind").and_then(|value| value.as_str()).unwrap_or_default();
+        let kind = window
+            .get("kind")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
         if kind != "preset" && kind != "sliding" {
             return Err(ManifestError::new(
                 &base.id,
@@ -390,7 +393,11 @@ mod tests {
                 load_manifest(&repo_root(), id).unwrap_or_else(|error| panic!("{error}"));
             let spec = product_spec(product);
 
-            assert_eq!(manifest.slug.as_deref(), Some(spec.slug.as_str()), "{id} slug 漂移");
+            assert_eq!(
+                manifest.slug.as_deref(),
+                Some(spec.slug.as_str()),
+                "{id} slug 漂移"
+            );
             assert_eq!(
                 manifest.scopes,
                 spec.regions
@@ -510,7 +517,10 @@ mod tests {
         let wb = load_manifest(&repo_root(), "workbuddy").unwrap();
         assert_eq!(
             refresh_window_minutes("workbuddy"),
-            wb.compat.refresh_window.minutes.unwrap_or(DEFAULT_REFRESH_WINDOW_MINUTES)
+            wb.compat
+                .refresh_window
+                .minutes
+                .unwrap_or(DEFAULT_REFRESH_WINDOW_MINUTES)
         );
         // 未知平台不抛错，回落默认窗口。
         assert_eq!(
