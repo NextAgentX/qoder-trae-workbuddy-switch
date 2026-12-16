@@ -285,15 +285,142 @@ const KEY_STORE_ENV: &str = "BUDDY_SWITCH_KEY_STORE";
 
 /// 系统钥匙串后端接缝：读取已有主密钥。
 ///
-/// 当前平台尚未接入 OS 钥匙串（Windows 凭据管理器 / macOS 钥匙串 FFI），统一返回
-/// `Err` 触发文件兜底；接入后在这里返回钥材 / 未找到即可。
+/// Windows 走凭据管理器（`advapi32` 直接 FFI，见 [`wincred`]）；macOS / Linux 尚未接入，
+/// 统一返回 `Err` 触发文件兜底。未找到钥材返回 `Ok(None)`，不算后端故障。
 fn keyring_backend_load() -> Result<Option<[u8; MASTER_KEY_LEN]>, String> {
-    Err("系统钥匙串后端尚未接入，回落文件兜底".to_string())
+    #[cfg(windows)]
+    {
+        wincred::load()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("当前平台未接入系统钥匙串，回落文件兜底".to_string())
+    }
 }
 
 /// 系统钥匙串后端接缝：写入主密钥。失败由上层回落文件兜底。
-fn keyring_backend_save(_key: &[u8; MASTER_KEY_LEN]) -> Result<(), String> {
-    Err("系统钥匙串后端尚未接入，回落文件兜底".to_string())
+fn keyring_backend_save(key: &[u8; MASTER_KEY_LEN]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        wincred::save(key)
+    }
+    #[cfg(not(windows))]
+    {
+        Err("当前平台未接入系统钥匙串，回落文件兜底".to_string())
+    }
+}
+
+/// Windows 凭据管理器 FFI 后端（`advapi32`，不引入第三方 crate）。
+///
+/// 主密钥以 `CRED_TYPE_GENERIC` 条目落在本机凭据管理器，目标名 `buddy-switch/master-key`；
+/// 仅 `#[cfg(windows)]` 编译，macOS / Linux 走文件兜底并在 spec 注明边界。
+#[cfg(windows)]
+mod wincred {
+    use super::MASTER_KEY_LEN;
+
+    /// `CRED_TYPE_GENERIC`（凭据类型：通用凭据）。
+    const CRED_TYPE_GENERIC: u32 = 1;
+    /// `CRED_PERSIST_LOCAL_MACHINE`（仅本机持久化，不漫游域账号）。
+    const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+    /// 凭据条目目标名（命名空间前缀避免与其它应用撞名）。
+    const TARGET_NAME: &str = "buddy-switch/master-key";
+
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    /// `CREDENTIALW`（wincred.h）；字段顺序与宽字符指针对齐 ABI。
+    #[repr(C)]
+    struct CredentialW {
+        flags: u32,
+        credential_type: u32,
+        target_name: *mut u16,
+        comment: *mut u16,
+        last_written: FileTime,
+        blob_size: u32,
+        blob: *mut u8,
+        persist: u32,
+        attribute_count: u32,
+        attributes: *mut core::ffi::c_void,
+        target_alias: *mut u16,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn CredReadW(
+            target: *const u16,
+            credential_type: u32,
+            flags: u32,
+            credential: *mut *mut CredentialW,
+        ) -> i32;
+        fn CredWriteW(credential: *mut CredentialW, flags: u32) -> i32;
+        #[allow(dead_code)]
+        fn CredDeleteW(target: *const u16, credential_type: u32, flags: u32) -> i32;
+        fn CredFree(buffer: *mut core::ffi::c_void);
+    }
+
+    fn target_name_wide() -> Vec<u16> {
+        TARGET_NAME.encode_utf16().chain([0u16]).collect()
+    }
+
+    /// 读取主密钥；`Ok(None)` = 凭据管理器中尚无该条目（首次运行）。
+    pub fn load() -> Result<Option<[u8; MASTER_KEY_LEN]>, String> {
+        let name = target_name_wide();
+        let mut cred: *mut CredentialW = core::ptr::null_mut();
+        let ok = unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) };
+        if ok == 0 {
+            // 读失败（含 ERROR_NOT_FOUND 1168）一律视为未找到；上层回落文件兜底。
+            return Ok(None);
+        }
+        let result = unsafe {
+            if cred.is_null() || (*cred).blob_size != MASTER_KEY_LEN as u32 {
+                Err("钥匙串主密钥长度异常，已拒绝取用".to_string())
+            } else {
+                let mut key = [0u8; MASTER_KEY_LEN];
+                core::ptr::copy_nonoverlapping((*cred).blob, key.as_mut_ptr(), MASTER_KEY_LEN);
+                Ok(Some(key))
+            }
+        };
+        unsafe { CredFree(cred as *mut core::ffi::c_void) };
+        result
+    }
+
+    /// 写入主密钥到凭据管理器；`CredWriteW` 内部复制 blob，入参 vec 在调用期间存活。
+    pub fn save(key: &[u8; MASTER_KEY_LEN]) -> Result<(), String> {
+        let mut name = target_name_wide();
+        let mut blob = key.to_vec();
+        let mut credential = CredentialW {
+            flags: 0,
+            credential_type: CRED_TYPE_GENERIC,
+            target_name: name.as_mut_ptr(),
+            comment: core::ptr::null_mut(),
+            last_written: FileTime { low: 0, high: 0 },
+            blob_size: MASTER_KEY_LEN as u32,
+            blob: blob.as_mut_ptr(),
+            persist: CRED_PERSIST_LOCAL_MACHINE,
+            attribute_count: 0,
+            attributes: core::ptr::null_mut(),
+            target_alias: core::ptr::null_mut(),
+        };
+        let ok = unsafe { CredWriteW(&mut credential, 0) };
+        if ok == 0 {
+            return Err("写入 Windows 凭据管理器失败".to_string());
+        }
+        Ok(())
+    }
+
+    /// 删除主密钥凭据条目（测试清理用；生产路径不主动删钥匙串条目）。
+    #[allow(dead_code)]
+    pub fn clear() -> Result<(), String> {
+        let name = target_name_wide();
+        let ok = unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) };
+        if ok == 0 {
+            return Err("删除凭据条目失败".to_string());
+        }
+        Ok(())
+    }
 }
 
 /// 读取既有主密钥文件；字节长度不对判为 [`CryptoAtRestError::MasterKeyCorrupt`]。
@@ -355,13 +482,18 @@ pub fn master_key_status() -> Value {
     let forced_file = std::env::var(KEY_STORE_ENV).ok().as_deref() == Some("file");
     let (source, reason) = if forced_file {
         (KeySource::FileFallback, "已通过环境变量强制文件兜底。")
-    } else if keyring_backend_load().is_ok() {
-        (KeySource::Keyring, "")
     } else {
-        (
-            KeySource::FileFallback,
-            "系统钥匙串后端尚未接入，主密钥落盘为 0600/DACL 文件兜底。",
-        )
+        match keyring_backend_load() {
+            Ok(Some(_)) => (KeySource::Keyring, ""),
+            Ok(None) => (
+                KeySource::FileFallback,
+                "系统钥匙串尚无主密钥条目，当前使用主密钥文件兜底。",
+            ),
+            Err(_) => (
+                KeySource::FileFallback,
+                "当前平台未接入系统钥匙串，主密钥落盘为 0600/DACL 文件兜底。",
+            ),
+        }
     };
     json!({
         "source": source.as_str(),
@@ -497,6 +629,62 @@ pub fn seal_file(path: &Path, plaintext: &[u8]) -> Result<(), CryptoAtRestError>
 pub fn open_file(path: &Path) -> Result<Vec<u8>, CryptoAtRestError> {
     let raw = std::fs::read(path).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     open_local(&raw)
+}
+
+/// 受控读取落盘文件：区分「缺失」与「损坏」。
+///
+/// - `Ok(None)`：文件缺失 / 空文件（等价于空库，不是损坏）；
+/// - `Ok(Some(bytes))`：明文字节（旧明文原样放行，或解密封装后的明文）；
+/// - `Err`：信封损坏 / 篡改 / 主密钥不符（不回落明文猜测），调用方不得在损坏库上直接覆盖写。
+pub fn open_file_checked(path: &Path) -> Result<Option<Vec<u8>>, CryptoAtRestError> {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(CryptoAtRestError::Io(error.to_string())),
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let plaintext = open_local(&raw)?;
+    Ok(Some(plaintext))
+}
+
+/// 待迁移明文库在首次密封落盘前备份到 `backup_dir/`（迁移幂等：已密封 / 缺失不重复备份）。
+///
+/// 备份失败返回 [`CryptoAtRestError`]，调用方必须停止覆盖原文件；备份文件名带文件 stem、
+/// 毫秒时间戳与 uuid，避免并发写同一备份目录互相覆盖。
+pub fn backup_plaintext_if_pending(path: &Path) -> Result<(), CryptoAtRestError> {
+    let status = rest_store_status(path);
+    if status.get("plaintext").and_then(Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let raw = std::fs::read(path).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    let backup_dir = config::backup_dir();
+    config::ensure_private_dir(&backup_dir)
+        .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("store");
+    let name = format!(
+        "{}-seal-migration-{}-{}.json",
+        stem,
+        config::now_ms(),
+        uuid::Uuid::new_v4()
+    );
+    let backup_path = backup_dir.join(name);
+    config::atomic_write_bytes(&backup_path, &raw)
+        .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    Ok(())
+}
+
+/// 密封写库漏斗：先备份待迁移明文（幂等），再原子密封落盘并收紧目录私有权限。
+///
+/// 与 WB / Trae / Qoder 账号库同口径：备份 → 密封写 → 回读由 [`open_file_checked`] 在下次读取时完成；
+/// 密封写本身失败不落半成品（[`seal_file`] 内部临时文件 + rename）。
+pub fn seal_store_file(path: &Path, plaintext: &[u8]) -> Result<(), CryptoAtRestError> {
+    backup_plaintext_if_pending(path)?;
+    seal_file(path, plaintext)
 }
 
 /// 落盘文件的静态加密只读检测（供 UI / 迁移探针判断「已加密 / 明文待迁移 / 损坏」）。
@@ -707,11 +895,14 @@ mod tests {
     fn 主密钥缺失时生成且二次读取一致() {
         let home = isolated_home("master-key");
         let _guard = config::HomeOverrideGuard::set(&home);
+        // 测试走文件兜底，避免把随机测试密钥写进机器钥匙串。
+        std::env::set_var(KEY_STORE_ENV, "file");
 
         let first = load_or_create_master_key().unwrap();
         let second = load_or_create_master_key().unwrap();
         assert_eq!(first, second);
 
+        std::env::remove_var(KEY_STORE_ENV);
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -815,6 +1006,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// R3-3（仅 Windows）：凭据管理器目标条目真实写入 / 读回 / 删除往返；结束后清理测试条目，
+    /// 不污染主密钥。非 Windows 不编译此用例。
+    #[cfg(windows)]
+    #[test]
+    fn 钥匙串凭据条目写入读回并清理() {
+        let mut key = [0u8; MASTER_KEY_LEN];
+        key.copy_from_slice(b"0123456789abcdef0123456789abcdef");
+        wincred::save(&key).expect("写入凭据管理器");
+        let loaded = wincred::load()
+            .expect("读回凭据管理器")
+            .expect("条目应存在");
+        assert_eq!(loaded, key);
+        wincred::clear().expect("清理测试凭据条目");
+        assert!(wincred::load().expect("删除后读取").is_none());
+    }
+
     /// F-1（仅 Windows）：主密钥落盘后 DACL 只授予当前用户，文件仍可读回。
     #[cfg(windows)]
     #[test]
@@ -822,6 +1029,8 @@ mod tests {
         use std::process::Command;
         let home = isolated_home("dacl");
         let _guard = config::HomeOverrideGuard::set(&home);
+        // 本用例验证文件兜底路径的 DACL；强制文件兜底，避免机器钥匙串既有条目跳过写文件。
+        std::env::set_var(KEY_STORE_ENV, "file");
 
         let first = load_or_create_master_key().unwrap();
         let second = load_or_create_master_key().unwrap();
@@ -847,6 +1056,9 @@ mod tests {
             "DACL 应列出当前用户 {trustee}：{stdout}"
         );
 
+        std::env::remove_var(KEY_STORE_ENV);
+        // 测试不污染机器钥匙串：清掉可能同步写入的凭据条目。
+        let _ = wincred::clear();
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
     }

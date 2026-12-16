@@ -19,6 +19,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::modules::crypto_at_rest;
 use crate::modules::product::{scope_of_trae_region, Scope as PlatformScope};
 use crate::modules::trae::credits::CooldownsFile;
 use crate::modules::trae::icube::{self, ProofSigFormat};
@@ -150,8 +151,11 @@ pub fn load_accounts() -> AccountsFile {
 ///
 /// **两条产品线的账号库必须分开读**：它们的 `user_id` 空间不同、凭据形态不同，
 /// 混读的后果不是报错而是"看起来正常"—— 界面上会列出另一条产品线的账号。
+///
+/// 容错读：缺失 / 损坏 ⇒ 空库；写路径统一走 [`read_accounts_for_write`] 受控读，
+/// 不在损坏库上直接覆盖写（R2-7）。
 pub fn load_accounts_for(variant: TraeVariant) -> AccountsFile {
-    store::read_json(&paths::accounts_file_for(variant))
+    load_accounts_checked_for(variant).unwrap_or_default()
 }
 
 fn with_accounts_file_lock<T>(
@@ -179,14 +183,34 @@ fn with_accounts_file_lock<T>(
 }
 
 fn read_accounts_for_write(path: &Path) -> Result<AccountsFile, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AccountsFile::default());
-        }
-        Err(error) => return Err(format!("读取账号库失败: {error}")),
+    let Some(bytes) = crypto_at_rest::open_file_checked(path)
+        .map_err(|error| format!("读取账号库失败: {error}"))?
+    else {
+        return Ok(AccountsFile::default());
     };
     serde_json::from_slice(&bytes).map_err(|error| format!("解析账号库失败，已拒绝覆盖: {error}"))
+}
+
+/// 密封写账号库：先备份待迁移明文（幂等）→ 原子密封写 → 目录私有权限。
+fn write_accounts_sealed(path: &Path, accounts: &AccountsFile) -> Result<(), String> {
+    let bytes = serde_json::to_vec(accounts).map_err(|error| format!("序列化失败: {error}"))?;
+    crypto_at_rest::seal_store_file(path, &bytes).map_err(|error| error.to_string())
+}
+
+/// 受控读回收站：`Ok(空表)` = 缺失；`Err` = 损坏 / 篡改 / 解析失败。
+fn read_trash_checked(path: &Path) -> Result<Vec<TrashEntry>, String> {
+    let Some(bytes) = crypto_at_rest::open_file_checked(path)
+        .map_err(|error| format!("读取回收站失败: {error}"))?
+    else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_slice(&bytes).map_err(|error| format!("解析回收站失败: {error}"))
+}
+
+/// 密封写回收站：先备份待迁移明文（幂等）→ 原子密封写 → 目录私有权限。
+fn write_trash_sealed(path: &Path, entries: &[TrashEntry]) -> Result<(), String> {
+    let bytes = serde_json::to_vec(entries).map_err(|error| format!("序列化失败: {error}"))?;
+    crypto_at_rest::seal_store_file(path, &bytes).map_err(|error| error.to_string())
 }
 
 fn save_accounts_at(path: &Path, accounts: &AccountsFile) -> Result<(), String> {
@@ -223,7 +247,7 @@ fn save_accounts_at(path: &Path, accounts: &AccountsFile) -> Result<(), String> 
                 "账号 {uid} 的身份、认证凭据或设备绑定与当前账号库不同，已拒绝覆盖；请重新加载后重试"
             ));
         }
-        store::write_json(path, accounts)
+        write_accounts_sealed(path, accounts)
     })
 }
 
@@ -236,7 +260,7 @@ fn mutate_accounts_at<T>(
         let original = accounts.clone();
         let result = operation(&mut accounts)?;
         if accounts != original {
-            store::write_json(path, &accounts)?;
+            write_accounts_sealed(path, &accounts)?;
         }
         Ok(result)
     })
@@ -337,7 +361,7 @@ pub fn entries_for(variant: TraeVariant) -> Vec<(String, RawAccount)> {
 
 /// 读取某**区域**的账号库。
 pub fn load_accounts_for_region(region: super::region::TraeRegion) -> AccountsFile {
-    store::read_json(&paths::accounts_file_for_region(region))
+    read_accounts_for_write(&paths::accounts_file_for_region(region)).unwrap_or_default()
 }
 
 /// 写入某**区域**的账号库完整快照。
@@ -843,9 +867,9 @@ pub struct TrashEntry {
     pub group_id: Option<String>,
 }
 
-/// 读取某区域回收站（文件缺失 / 损坏 ⇒ 空表）。
+/// 读取某区域回收站（文件缺失 / 损坏 ⇒ 空表；受控读区分缺失与损坏，见 [`read_trash_checked`]）。
 pub fn load_trash_for_region(region: TraeRegion) -> Vec<TrashEntry> {
-    store::read_json(&paths::accounts_trash_file_for_region(region))
+    read_trash_checked(&paths::accounts_trash_file_for_region(region)).unwrap_or_default()
 }
 
 /// 留存策略（**纯函数**）：清过期 + 裁上限（先到先出）。返回清理条数。
@@ -895,7 +919,7 @@ pub fn trash_for_region(region: TraeRegion, user_id: &str) -> Result<(), String>
     });
     sweep_trash_entries(&mut trash, now);
 
-    store::write_json(&paths::accounts_trash_file_for_region(region), &trash)?;
+    write_trash_sealed(&paths::accounts_trash_file_for_region(region), &trash)?;
     store::write_json(&groups_path, &groups)?;
     Ok(())
 }
@@ -937,7 +961,7 @@ pub fn restore_for_region(region: TraeRegion, user_id: &str) -> Result<(), Strin
         groups.membership.insert(user_id.to_string(), group_id);
         store::write_json(&groups_path, &groups)?;
     }
-    store::write_json(&paths::accounts_trash_file_for_region(region), &trash)?;
+    write_trash_sealed(&paths::accounts_trash_file_for_region(region), &trash)?;
     Ok(())
 }
 
@@ -964,7 +988,7 @@ pub fn purge_for_region(region: TraeRegion, user_id: &str) -> Result<(), String>
     for dir in paths::profile_dirs_for_region(region, user_id) {
         let _ = std::fs::remove_dir_all(dir);
     }
-    store::write_json(&paths::accounts_trash_file_for_region(region), &trash)?;
+    write_trash_sealed(&paths::accounts_trash_file_for_region(region), &trash)?;
     Ok(())
 }
 
@@ -972,7 +996,7 @@ pub fn purge_for_region(region: TraeRegion, user_id: &str) -> Result<(), String>
 pub fn clear_trash_for_region(region: TraeRegion) -> usize {
     let before = load_trash_for_region(region).len();
     if before > 0 {
-        let _ = store::write_json(
+        let _ = write_trash_sealed(
             &paths::accounts_trash_file_for_region(region),
             &Vec::<TrashEntry>::new(),
         );
@@ -985,7 +1009,7 @@ pub fn sweep_trash_for_region(region: TraeRegion, now: i64) -> usize {
     let mut trash = load_trash_for_region(region);
     let removed = sweep_trash_entries(&mut trash, now);
     if removed > 0 {
-        let _ = store::write_json(&paths::accounts_trash_file_for_region(region), &trash);
+        let _ = write_trash_sealed(&paths::accounts_trash_file_for_region(region), &trash);
     }
     removed
 }
@@ -2725,8 +2749,9 @@ mod tests {
             assert!(find_for(variant, "u-1").expect("账号还在").remark.is_none());
             // ⚠️ 必须连引号一起匹配：uid 里出现 `remark` 子串（例如 "u-remark"）时，
             // 只匹配裸词会让这条断言**恒真、永不报警**。
-            let raw =
-                std::fs::read_to_string(paths::accounts_file_for(variant)).expect("读回账号库");
+            let plaintext = crypto_at_rest::open_file(&paths::accounts_file_for(variant))
+                .expect("解密封装读回账号库");
+            let raw = String::from_utf8_lossy(&plaintext);
             assert!(
                 !raw.contains("\"remark\""),
                 "清空后账号库不该再有 remark 键: {raw}"
@@ -4814,5 +4839,69 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
                 "永久删除不存在的条目必须报错"
             );
         });
+    }
+    /// R3-1 红线：Trae 账号库密封落盘，磁盘字节无明文 jwt / refresh token；回读还原；
+    /// 损坏密封库受控读报错；旧明文 JSON 仍可读入。
+    #[test]
+    fn trae_account_store_sealed_no_plaintext() {
+        use crate::modules::config::HomeOverrideGuard;
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-trae-seal-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("isolated home");
+        let _guard = HomeOverrideGuard::set(&dir);
+        let path = paths::accounts_file_for_region(TraeRegion::Cn);
+
+        let file = AccountsFile {
+            accounts: vec![RawAccount {
+                name: "n".into(),
+                user_id: Some("u1".into()),
+                jwt: "trae-jwt-secret".into(),
+                refresh_token: Some("trae-rt-secret".into()),
+                added_at: None,
+                updated_at: None,
+                remark: None,
+            }],
+            ..Default::default()
+        };
+        save_accounts_for_region(TraeRegion::Cn, &file).expect("seed accounts");
+
+        let raw = std::fs::read(&path).expect("read sealed store");
+        let on_disk = String::from_utf8_lossy(&raw);
+        assert!(!on_disk.contains("trae-jwt-secret"), "jwt 不得落明文");
+        assert!(
+            !on_disk.contains("trae-rt-secret"),
+            "refresh_token 不得落明文"
+        );
+        assert!(!on_disk.contains("sk-"), "`sk-` 前缀不得落明文");
+        assert!(
+            crate::modules::crypto_at_rest::is_local_sealed(&raw),
+            "应为 BSWL 本机密封信封"
+        );
+        let status = crate::modules::crypto_at_rest::rest_store_status(&path);
+        assert_eq!(
+            status.get("sealed").and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+
+        let loaded = load_accounts_for_region(TraeRegion::Cn);
+        assert_eq!(loaded.accounts[0].jwt, "trae-jwt-secret");
+
+        // 损坏密封库：受控读必须报错，不能回落成空库再被写回覆盖。
+        let mut tampered = raw.clone();
+        tampered[raw.len() - 1] ^= 0xff;
+        std::fs::write(&path, &tampered).unwrap();
+        assert!(
+            read_accounts_for_write(&path).is_err(),
+            "损坏密封库必须显式报错"
+        );
+
+        // 旧明文兼容：直接落明文 JSON 仍能读入。
+        std::fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+        let legacy = load_accounts_for_region(TraeRegion::Cn);
+        assert_eq!(legacy.accounts[0].jwt, "trae-jwt-secret");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
