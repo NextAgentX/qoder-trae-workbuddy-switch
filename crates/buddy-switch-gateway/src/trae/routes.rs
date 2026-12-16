@@ -1764,6 +1764,17 @@ async fn attempt_once_for_function(
                         detail.clone(),
                         now_ms,
                     );
+                    // B1：网关侧看到 401/403/12153 时落一条凭据台账（与 WB 中继同口径）。
+                    // 网关不读凭据库 ⇒ 无 refresh-token 指纹，指纹归因留 None；业务码在 detail 里。
+                    buddy_switch_core::modules::credential_health::record_revocation(
+                        "trae",
+                        region_key,
+                        &picked.uid,
+                        None,
+                        None,
+                        "gateway",
+                        &detail,
+                    );
                 }
                 TraeErrKind::SoftRate => {
                     let _ = crate::risk_controls::record_rate_limit(

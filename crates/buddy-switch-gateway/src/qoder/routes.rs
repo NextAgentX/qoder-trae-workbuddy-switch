@@ -1044,6 +1044,17 @@ pub async fn chat_for_region_once(
                         detail.clone(),
                         now_ms,
                     );
+                    // B1：网关侧看到 401/403/12153 时落一条凭据台账（与 WB 中继同口径）。
+                    // 网关不读凭据库 ⇒ 无 refresh-token 指纹，指纹归因留 None；业务码在 detail 里。
+                    buddy_switch_core::modules::credential_health::record_revocation(
+                        "qoder",
+                        region.as_str(),
+                        &uid,
+                        None,
+                        None,
+                        "gateway",
+                        &detail,
+                    );
                 }
                 // The Qoder pool below records 429 as a model-level cooldown.
                 // Do not also write a shared account-level Cooling state: it

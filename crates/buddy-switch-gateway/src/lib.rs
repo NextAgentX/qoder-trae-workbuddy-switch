@@ -41,6 +41,9 @@ pub mod model_probe;
 pub mod model_route;
 /// 单把 Key 的模型绑定判定（`models` 清单 / `model_plan` 归一；D3 / R2-1）。
 pub mod model_binding;
+/// B1 凭据失效事件写读往返测试（仅测试；生产调用点在 trae/qoder 中继与 WB relay）。
+#[cfg(test)]
+mod credential_event;
 pub mod outbound;
 pub mod pool;
 pub mod protocol;
