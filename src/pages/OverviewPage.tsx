@@ -29,6 +29,8 @@ import { useScope } from "@/lib/use-scope";
 import { useScopeStatus, type ScopeStatus } from "@/lib/use-scope-status";
 import { cn } from "@/lib/utils";
 import { useAccountsStore } from "@/stores/accounts";
+import { alertsForScope, doctorConcernItems } from "@/lib/overview-pending";
+import type { CredentialHealthAlert, DoctorCheckItem } from "@/lib/types";
 
 /** Token 到期前的预警窗口：24 小时。 */
 const EXPIRY_WARN_MS = 24 * 60 * 60 * 1000;
@@ -121,6 +123,10 @@ export default function OverviewPage() {
   const [checkinUnsupported, setCheckinUnsupported] = useState(false);
   /** 「一键签到」进行中（禁用按钮 + 图标转圈 —— 与账号页批量签到同一状态语言）。 */
   const [checkinBusy, setCheckinBusy] = useState(false);
+  /** A1 · doctor 体检项（仅 warn / fail 上概览待办）。 */
+  const [doctorItems, setDoctorItems] = useState<DoctorCheckItem[]>([]);
+  /** B5 · 近 24h 又被吊销 / 预警的账号（按当前作用域过滤）。 */
+  const [alerts, setAlerts] = useState<CredentialHealthAlert[]>([]);
   /**
    * 积分到期（与账号卡片**同一个来源** `creditMap`，不为这一行重复取数）。
    * ⚠️ 只认 `ok === true` 的条目：读失败（凭据是加密信封、解不开）时**不猜**它有没有积分要过期。
@@ -161,6 +167,27 @@ export default function OverviewPage() {
       cancelled = true;
     };
   }, [accountIdsKey, region]);
+
+  /* A1/B5 · 体检报告 + 吊销预警清单：只读本地台账；取不到不挂待办，不臆造。 */
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [report, alertResp] = await Promise.all([
+          api.doctorReport(),
+          api.credentialHealthAlerts(24 * 60),
+        ]);
+        if (cancelled) return;
+        setDoctorItems(report.items ?? []);
+        setAlerts(alertResp.alerts ?? []);
+      } catch {
+        /* 读不到体检 / 台账 ⇒ 对应待办不显示。 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [region]);
 
   /** 积分即将过期的账号（原型 `:2067`：「N 个账号的积分将在 5 天内过期」）。 */
   const expiringCredits = useMemo(() => {
@@ -350,6 +377,33 @@ export default function OverviewPage() {
         hint: t("wbOverview.pending.expiringCreditsHint", {
           amount: formatCredits(expiringCredits.amount),
         }),
+        action: { label: t("wbOverview.pending.action.handle"), to: accountsHref },
+      });
+    }
+
+    /* A1 · 体检警告 / 异常项（仅 warn / fail；ok / skip 不挂待办）。 */
+    const doctorConcerns = doctorConcernItems(doctorItems);
+    if (doctorConcerns.length > 0) {
+      const hasFail = doctorConcerns.some((item) => item.status === "fail");
+      list.push({
+        key: "doctor",
+        icon: AlertTriangle,
+        tone: hasFail ? "danger" : "warn",
+        title: t("wbOverview.pending.doctor", { count: doctorConcerns.length }),
+        hint: t("wbOverview.pending.doctorHint"),
+        action: { label: t("wbOverview.pending.action.settings"), to: settingsHref },
+      });
+    }
+
+    /* B5 · 近 24h 又被吊销 / 预警的账号（按当前作用域过滤）。 */
+    const scopeAlerts = alertsForScope(alerts, product, region);
+    if (scopeAlerts.length > 0) {
+      list.push({
+        key: "revoked",
+        icon: AlertTriangle,
+        tone: "danger",
+        title: t("wbOverview.pending.revoked", { count: scopeAlerts.length }),
+        hint: t("wbOverview.pending.revokedHint"),
         action: { label: t("wbOverview.pending.action.handle"), to: accountsHref },
       });
     }

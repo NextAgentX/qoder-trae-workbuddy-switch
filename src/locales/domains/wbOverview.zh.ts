@@ -24,6 +24,12 @@ export const zh = {
   "wbOverview.pending.notRunningHint": "账号切换需要客户端在运行状态。",
   "wbOverview.pending.noAccounts": "这个作用域还没有账号",
   "wbOverview.pending.noAccountsHint": "先添加一个账号才能使用。",
+  // A1 · 体检警告 / 异常项（仅 warn / fail 上概览，ok / skip 不挂待办）。
+  "wbOverview.pending.doctor": "{count} 项诊断需要关注",
+  "wbOverview.pending.doctorHint": "体检发现警告或异常项，打开诊断查看证据与下一步处理。",
+  // B5 · 近 24h 又被吊销 / 吊销前预警的账号。
+  "wbOverview.pending.revoked": "近 24h 被吊销 {count} 个账号",
+  "wbOverview.pending.revokedHint": "刚刷新又被吊销，可能是外部风控或多设备竞争，建议核对登录设备。",
   // 行内动作（原型 `.srow` 右侧按钮）：一律指向**承接该动作的目的地**，不做悬浮提示。
   "wbOverview.pending.action.handle": "去处理",
   "wbOverview.pending.action.settings": "去设置",

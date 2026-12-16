@@ -40,6 +40,7 @@ import { CodebuddyCliCard } from "@/components/settings/codebuddy-cli-card";
 import { CacheSection } from "@/components/settings/cache-section";
 import { RuntimeLogCard } from "@/components/settings/runtime-log-card";
 import { CredentialHealthCard } from "@/components/settings/credential-health-card";
+import { DoctorReportCard } from "@/components/settings/doctor-report-card";
 // 时点表编辑器与 Trae 设置页**共用同一份实现**（校验规则属于规则，不属于版式）。
 import { TimesEditor } from "@/components/schedule-times-editor";
 import { Input } from "@/components/ui/input";
@@ -1608,6 +1609,7 @@ export default function SettingsPage() {
 
           {section === "diagnostics" && (
             <>
+              <DoctorReportCard />
               <PermissionCheckCard />
               <DangerZoneCard />
             </>

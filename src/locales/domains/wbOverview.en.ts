@@ -25,6 +25,12 @@ export const en = {
   "wbOverview.pending.notRunningHint": "Switching accounts requires the client to be running.",
   "wbOverview.pending.noAccounts": "This scope has no accounts yet",
   "wbOverview.pending.noAccountsHint": "Add an account to get started.",
+  // A1 · diagnostic warnings / failures (warn / fail only; ok / skip do not surface here).
+  "wbOverview.pending.doctor": "{count} diagnostics need attention",
+  "wbOverview.pending.doctorHint": "The diagnostic report found warnings or failures. Open Diagnostics for evidence and next steps.",
+  // B5 · accounts revoked again within the last 24h / pre-revoke alerts.
+  "wbOverview.pending.revoked": "{count} accounts revoked in the last 24h",
+  "wbOverview.pending.revokedHint": "Revoked right after refresh. Likely external risk control or multi-device competition; review signed-in devices.",
   "wbOverview.pending.action.handle": "Fix",
   "wbOverview.pending.action.settings": "Open settings",
   "wbOverview.pending.action.addAccount": "Add account",
