@@ -68,6 +68,25 @@ pub fn token_fingerprint(token: &str) -> String {
     digest[..4].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// 从上游错误串里提取 HTTP 状态码；拿不到时返回 `None`。
+///
+/// 口径与网关侧一致：**只有真正拿到 HTTP status 的分支才透传 `Some(status)`**；
+/// 网络层失败、业务码拒绝（`code=…`）等没有 HTTP 状态的分支统一 `None`，
+/// 不伪造 `0` 充当状态码。错误串形态由各平台模块拼出（`HTTP 401 …` / `(HTTP 429)`），
+/// 这里按空白分词、取 `HTTP` 后的首个 100–599 数字。
+pub fn http_status_from_error(error: &str) -> Option<i64> {
+    let lower = error.to_ascii_lowercase();
+    let idx = lower.find("http")?;
+    let rest = &error[idx + "http".len()..];
+    let digits: String = rest
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let status: i64 = digits.parse().ok()?;
+    (100..=599).contains(&status).then_some(status)
+}
+
 /// 被吊销的令牌正是最近一次刷新换来的那一枚。
 pub const VERDICT_EXTERNAL: &str = "externalRevocation";
 /// 被吊销的令牌是最近一次刷新用掉的旧令牌 —— 本进程复用嫌疑。
@@ -667,6 +686,30 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(STORE_FILE)
+    }
+
+    #[test]
+    fn http_status_from_error_reads_status_or_none() {
+        // 各平台错误串形态：`HTTP 401 …` / `(HTTP 429)` / `HTTP 403 详情`。
+        assert_eq!(
+            http_status_from_error("刷新令牌失败: HTTP 401 凭据已失效"),
+            Some(401)
+        );
+        assert_eq!(
+            http_status_from_error("解析响应失败 (HTTP 429): 限流"),
+            Some(429)
+        );
+        assert_eq!(
+            http_status_from_error("PAT 交换失败: HTTP 403 禁止"),
+            Some(403)
+        );
+        // 业务码拒绝 / 网络层失败：没有 HTTP 状态 ⇒ None，不伪造 0。
+        assert_eq!(
+            http_status_from_error("code=12153: refresh_token 已失效"),
+            None
+        );
+        assert_eq!(http_status_from_error("请求失败: 无法连接到主机"), None);
+        assert_eq!(http_status_from_error(""), None);
     }
 
     #[test]
