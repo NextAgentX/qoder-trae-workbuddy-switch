@@ -2563,6 +2563,62 @@ mod tests {
         );
     }
 
+    /// ★★ issue #286 长序列复现：同号连续 117 次请求后上游 429 进入账号级冷却，
+    /// 选号必须回落其它可用号，而不是把 117 次全打在同一号直到 429。
+    ///
+    /// 硬约束（冷却 / 健康 / 在途）必须先于粘性偏好：粘性号不可用时，偏好直接让位，
+    /// 进入普通选号。可证伪：把 `is_usable` 的冷却判据拿掉，或让偏好硬返回冷却号 ⇒
+    /// 本用例第一次就选出 `a`，断言变红。
+    #[test]
+    fn long_sequence_429_falls_back_off_the_cooled_account() {
+        let policy = policy();
+        let mut seq = 0;
+        let mut entries = pool_of(vec![base_entry("a"), base_entry("b")]);
+        // 模拟上游 429：`a` 被打上账号级冷却（60s）。
+        entries
+            .get_mut("a")
+            .unwrap()
+            .cooldown_fixed(NOW, 60_000, "429 账号级限流");
+
+        let mut picked_a = 0;
+        for _ in 0..117 {
+            let tried = HashSet::new();
+            let excluded = HashSet::new();
+            let input = PickInput {
+                realm: None,
+                model: "m",
+                tried: &tried,
+                excluded: &excluded,
+                allowed: None,
+                mode: PickMode::Weighted,
+                seed: 5,
+            };
+            let picked = super::pick_with_preference(
+                &mut entries,
+                &mut seq,
+                &policy,
+                NOW,
+                &input,
+                Some("a"),
+            );
+            match picked.as_deref() {
+                Some("a") => picked_a += 1,
+                Some("b") => {}
+                other => panic!("长序列选号返回了未知账号 {other:?}"),
+            }
+            // 429 持续：每轮新请求后再次把 `a` 压回冷却，模拟真实长会话。
+            entries
+                .get_mut("a")
+                .unwrap()
+                .cooldown_fixed(NOW, 60_000, "429 账号级限流");
+        }
+
+        assert_eq!(
+            picked_a, 0,
+            "冷却中的账号在 117 次请求里一次都不该被选中；粘性偏好必须让位给冷却硬约束"
+        );
+    }
+
     /// 跨平台 / 跨域分流：限定 realm 时，别的域的账号不参与选号。
     #[test]
     fn realm_filter_excludes_other_platform_accounts() {
