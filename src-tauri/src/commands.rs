@@ -11,9 +11,9 @@ use buddy_switch_core::modules::{
     account, agent_wiring, app_prefs, auth_file, backup, cache, capability, checkin, client_limits,
     client_settings, codebuddy_cli, codebuddy_memory, config, credential_health, credit_usage,
     credits, diagnostics, export_import, external_credits, external_doubao_checkin, gateway_ledger,
-    health_check, migrate, oauth, process, programs, qoder, refresh, region::Region,
-    region::RegionFilter, rotate, runtime_log, session, session_bundle, skill, switch, token_daily,
-    token_stats, trae, travel, update, vscode_session,
+    health_check, migrate, oauth, platform_manifest, plugins, process, programs, qoder, refresh,
+    region::Region, region::RegionFilter, rotate, runtime_log, session, session_bundle, skill,
+    switch, token_daily, token_stats, trae, travel, update, vscode_session,
 };
 use tauri::{Emitter, Manager};
 // P5 §2.5 第 (2) 条：capability **默认拒绝**。表数据只在 core（`product_spec`），本文件只查表。
@@ -6987,4 +6987,70 @@ pub async fn clear_qoder_gateway_logs() -> Value {
     })
     .await
     .unwrap_or_else(|_| json!({ "ok": false }))
+}
+
+// ---------------------------------------------------------------------------
+// 插件目录 / 平台 manifest（R3 · 只读 + 受控写）
+// ---------------------------------------------------------------------------
+
+/// GET 等价：插件目录（内置 + 外部扫描），逐条带运行期裁决与启停 / 排序状态。
+#[tauri::command(rename_all = "camelCase")]
+pub fn list_plugins() -> Result<Value, String> {
+    let catalog = plugins::build_catalog(&config::store_dir());
+    serde_json::to_value(&catalog).map_err(|error| format!("序列化插件目录失败：{error}"))
+}
+
+/// POST 等价：受控写 —— 显式启用 / 停用某个插件。
+///
+/// 外部插件必须在此显式启用才进入加载裁决；停用覆写优先于清单出厂 `enabled`。
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_plugin_enabled(id: String, enabled: bool) -> Result<Value, String> {
+    let mut runtime = plugins::PluginRuntime::open(&config::store_dir());
+    runtime.set_enabled(&id, enabled)?;
+    serde_json::to_value(runtime.state()).map_err(|error| format!("序列化插件状态失败：{error}"))
+}
+
+/// POST 等价：受控写 —— 设置插件排序；未知 id 由 core 归一化丢弃。
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_plugin_order(ids: Vec<String>) -> Result<Value, String> {
+    let manifests = plugins::bundled_plugin_manifests();
+    let (external, _) = plugins::scan_external_manifests(&config::store_dir());
+    let known: Vec<&str> = manifests
+        .iter()
+        .map(|m| m.id.as_str())
+        .chain(external.iter().map(|m| m.id.as_str()))
+        .collect();
+    let mut runtime = plugins::PluginRuntime::open(&config::store_dir());
+    runtime.set_order(ids, &known)?;
+    serde_json::to_value(runtime.state()).map_err(|error| format!("序列化插件状态失败：{error}"))
+}
+
+/// GET 等价：全部内置平台 manifest（叠加本地覆写）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn list_platform_manifests() -> Result<Value, String> {
+    let store = config::store_dir();
+    let manifests: Vec<_> = platform_manifest::manifest_ids()
+        .iter()
+        .filter_map(|id| platform_manifest::manifest_with_override(&store, id).ok())
+        .collect();
+    serde_json::to_value(&manifests).map_err(|error| format!("序列化平台清单失败：{error}"))
+}
+
+/// GET 等价：单个平台 manifest（叠加本地覆写）；未知 id 报错。
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_platform_manifest(id: String) -> Result<Value, String> {
+    let manifest = platform_manifest::manifest_with_override(&config::store_dir(), &id)?;
+    serde_json::to_value(&manifest).map_err(|error| format!("序列化平台清单失败：{error}"))
+}
+
+/// GET 等价：兼容区间判定（带覆写）；返回判定结论与已验证区间。
+#[tauri::command(rename_all = "camelCase")]
+pub fn platform_compat_status(id: String, client_version: Option<String>) -> Result<Value, String> {
+    let store = config::store_dir();
+    let status = platform_manifest::compat_status_for(&store, &id, client_version.as_deref())?;
+    let manifest = platform_manifest::manifest_with_override(&store, &id)?;
+    Ok(json!({
+        "status": status,
+        "versions": manifest.compat.versions,
+    }))
 }
