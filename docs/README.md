@@ -46,6 +46,7 @@
 | 账号页「客户端限流」怎么和网关「限流探测」联动（同一份数据 + 两处入口） | [`prototype/limit-link-proto.html`](prototype/limit-link-proto.html)（可点设计稿，**已落地**）+ [`prototype/verify-limit-link.mjs`](prototype/verify-limit-link.mjs)（34 条行为校验）+ [`specs/MODEL-LIMIT-PROBE-PLAN.md`](specs/MODEL-LIMIT-PROBE-PLAN.md) §5.9（口径） |
 | 想把「身份 / 账号生命周期 / 路由」并进一个运行时 | [`specs/UNIFIED-CONTROL-PLANE.md`](specs/UNIFIED-CONTROL-PLANE.md)（分层、七张表、配置仲裁、健康度路由、里程碑） |
 | 查这版改了什么 | [`releases/`](releases/)（最新：[`v2026.12.161257`](releases/v2026.12.161257.md)） |
+| 想规划下一阶段迭代方向 / 看 GitHub 同类项目启发 | [`specs/NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md)（2026-12 方向稿） |
 
 ---
 
@@ -57,6 +58,7 @@
 
 | 文档 | 内容 | 状态 |
 |:--|:--|:--|
+| [`NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md) | 后续迭代方向（2026-12 完整方向稿 v3）：现状快照 + issue 需求聚类 + GitHub 竞品 / Qwitch 逐项对照 + 方向 A–G 任务与验收 + **代码落点 / 实施步骤 / 验收测试** + I1–I3 周级排表 + 并行工作流 + 风险登记 + 待拍板决策点 | 待拍板 · 2026-12-16 |
 | [`PLAN.md`](specs/PLAN.md) | 架构与交互重构总方案 v2.8（P0–P16 分期表、交互规范、Playbook） | 现行 · P0–P16 已落地 |
 | [`DECISIONS.md`](specs/DECISIONS.md) | 决策清单 D1–D46，逐条有结论 | 现行 · 已拍板 |
 | [`VOCABULARY.md`](specs/VOCABULARY.md) | 词汇表（P0 冻结）。**新代码只许用「新词汇」** | 现行 · 冻结 |
