@@ -54,6 +54,20 @@ const EVENT_RETENTION_DAYS: i64 = 90;
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 
+/// 令牌指纹：只用于**日志关联**，不可反推原文。
+///
+/// 取 `sha256` 前 8 个十六进制字符 —— 同一枚令牌在两条日志里指纹相同，
+/// 不同令牌几乎必然不同，足够回答「这次用的是不是刚轮换掉的那一枚」。
+/// 空串 / 纯空白回落 `<empty>`，便于在日志里一眼认出「根本没带令牌」。
+pub fn token_fingerprint(token: &str) -> String {
+    if token.trim().is_empty() {
+        return "<empty>".to_string();
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(token.as_bytes());
+    digest[..4].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// 被吊销的令牌正是最近一次刷新换来的那一枚。
 pub const VERDICT_EXTERNAL: &str = "externalRevocation";
 /// 被吊销的令牌是最近一次刷新用掉的旧令牌 —— 本进程复用嫌疑。

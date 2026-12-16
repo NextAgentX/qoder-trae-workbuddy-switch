@@ -67,6 +67,18 @@ pub struct GatewayManifest {
     pub protocols: Vec<String>,
 }
 
+/// 认证文件声明：上游信封类型与必备字段（A2 预检清单的数据源）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthFileManifest {
+    /// 信封类型标识（`workbuddy-session` / `trae-cloud-ide` / `qoder-cosy` …）。
+    #[serde(default)]
+    pub kind: String,
+    /// 上游信封声明的字段名（`session-credential` / `refresh-credential` …）。
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
 /// 一份平台 manifest 的解析结果（影子双读对照源）。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +102,9 @@ pub struct PlatformManifest {
     /// 进程名指纹。
     #[serde(default)]
     pub process_names: Vec<String>,
+    /// 认证文件信封声明（A2 预检清单数据源）。
+    #[serde(default)]
+    pub auth_file: Option<AuthFileManifest>,
     /// compat 段（A3 / A4）。
     pub compat: CompatManifest,
     #[serde(default)]

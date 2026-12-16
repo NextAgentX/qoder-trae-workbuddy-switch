@@ -4409,10 +4409,14 @@ async fn api_refresh_token(Json(body): Json<Value>) -> Response {
     let fresh = refresh::refresh_account_token_for(region, acc).await;
     // F4 · 迁移冻结：core 闸门已拒绝并带 `crypto.migration.frozen` 码，HTTP 侧同步透出，
     // 前端认码后展示「已冻结，暂停刷新」横幅，而不是当成一次普通刷新失败。
+    // 判定只认 `reason == migration_frozen`，不依赖次级 `frozenError` 字段存在；
+    // 次级字段缺失时仍回 423，给一条兜底文案（码由 core 闸门写入，这里不伪造）。
     if fresh.get("reason").and_then(Value::as_str) == Some("migration_frozen") {
-        if let Some(error) = fresh.get("frozenError").and_then(Value::as_str) {
-            return json_err(error.to_string(), StatusCode::LOCKED);
-        }
+        let message = fresh
+            .get("frozenError")
+            .and_then(Value::as_str)
+            .unwrap_or("迁移冻结期间暂停刷新");
+        return json_err(message.to_string(), StatusCode::LOCKED);
     }
     if let Some(error) = fresh
         .get("refreshStoreError")

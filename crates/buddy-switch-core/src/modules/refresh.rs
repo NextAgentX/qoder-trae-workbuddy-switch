@@ -204,17 +204,10 @@ fn refresh_gate(region: Region, identity: &str) -> std::sync::Arc<tokio::sync::M
         .clone()
 }
 
-/// 令牌指纹：只用于**日志关联**，不可反推原文。
-///
-/// 取 `sha256` 前 8 个十六进制字符 —— 同一枚令牌在两条日志里指纹相同，
-/// 不同令牌几乎必然不同，足够回答「这次用的是不是刚轮换掉的那一枚」。
+/// 令牌指纹：只用于**日志关联**，不可反推原文。口径委托台账模块的
+/// [`credential_health::token_fingerprint`]，避免各平台各写一份 sha256 切片。
 fn token_fingerprint(token: &str) -> String {
-    if token.trim().is_empty() {
-        return "<empty>".to_string();
-    }
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(token.as_bytes());
-    digest[..4].iter().map(|b| format!("{b:02x}")).collect()
+    credential_health::token_fingerprint(token)
 }
 
 /// 重读账号库里**最新**的那条记录（拿不到就退回调用方给的快照）。
@@ -576,7 +569,7 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
         return json!({
             "skipped": true,
             "reason": "migration_frozen",
-            "error": error,
+            "frozenError": error,
         });
     }
     let cfg = load_checkin_config();
@@ -1180,6 +1173,16 @@ mod tests {
             keep.get("reason").and_then(Value::as_str),
             Some("migration_frozen")
         );
+        // 保活轮次与手动刷新共用 `frozenError` 键名（不得再退回 `error`）。
+        let keep_wire = keep
+            .get("frozenError")
+            .and_then(Value::as_str)
+            .expect("保活冻结错误必须落在 frozenError 键");
+        assert_eq!(
+            crate::modules::error_code::decode_wire(keep_wire).code,
+            Some(ErrorCode::CryptoMigrationFrozen)
+        );
+        assert!(keep.get("error").is_none(), "不得再用次级 `error` 键承载冻结错误");
 
         crypto_at_rest::clear_migration_frozen().expect("解除冻结");
         drop(_guard);

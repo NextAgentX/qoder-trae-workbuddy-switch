@@ -11,6 +11,7 @@
 use serde_json::Value;
 
 use super::error_code::{AppError, ErrorCode};
+use super::platform_manifest;
 
 /// 预检检查项种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,16 +67,22 @@ impl PreconditionFailure {
 
 /// 各平台账号记录里写入前必须齐全的字段。
 ///
-/// 与 `platforms/<id>/manifest.json` 的 `authFile.fields` 声明对齐：新增平台时先在 manifest
-/// 声明信封字段，再在这里补对应账号记录键，避免把 WorkBuddy 信封形状硬编码到通用预检里。
-/// 目前三平台账号记录键一致（`uid` / `access_token` / `refresh_token`）；未来若某平台
-/// 信封改字段名，按平台分流即可，不必动其它平台的预检。
+/// 数据源是 `platforms/<id>/manifest.json` 的 `authFile` 段：先按 manifest 声明的信封
+/// `kind` 对齐到本仓账号记录键，再按平台分流 —— 新增平台先在 manifest 声明 `authFile`，
+/// 再在这里补对应记录键，不把 WorkBuddy 信封形状硬编码进通用预检。
+///
+/// manifest 的 `authFile.fields` 描述上游信封字段（`session-credential` /
+/// `refresh-credential`），与账号库记录键不同名；本表是 kind → 记录键的对齐映射。
+/// manifest 读不到 / kind 未知时回落通用清单（保守：宁可多查一个字段，也不漏预检）。
 fn required_fields_for(product: &str) -> &'static [&'static str] {
-    match product {
-        "trae" | "qoder" | "loomy" | "raccoon" | "doubao" => {
-            &["uid", "access_token", "refresh_token"]
-        }
-        // `workbuddy` 与未知平台走同一套最小必备字段。
+    let kind = platform_manifest::load_manifest(&platform_manifest::repo_root(), product)
+        .ok()
+        .and_then(|manifest| manifest.auth_file)
+        .map(|auth_file| auth_file.kind);
+    match kind.as_deref() {
+        // Trae 记录键为 `UserID`（serde rename）/ `jwt` / `refresh_token`。
+        Some("trae-cloud-ide") => &["UserID", "jwt", "refresh_token"],
+        // `workbuddy-session` / `qoder-cosy` / 未知 kind 走通用记录键清单。
         _ => &["uid", "access_token", "refresh_token"],
     }
 }
@@ -208,11 +215,13 @@ mod tests {
         assert!(missing_required_fields(&account).is_empty());
     }
 
-    /// 各平台必备字段清单与 manifest 对齐：缺 `refresh_token` 时三平台都判不通过。
+    /// 各平台必备字段清单与 manifest 对齐：缺 `refresh_token` 时三平台都判不通过；
+    /// 各平台完整记录按其账号库真实键构造，预检放行。
     #[test]
     fn per_platform_required_fields_are_manifest_aligned() {
+        // WB / Qoder 记录键：`uid` / `access_token` / `refresh_token`。
         let partial = json!({"uid": "u", "access_token": "a"});
-        for product in ["workbuddy", "trae", "qoder"] {
+        for product in ["workbuddy", "qoder"] {
             assert!(
                 missing_required_fields_for(product, &partial)
                     .iter()
@@ -220,9 +229,34 @@ mod tests {
                 "{product} 缺 refresh_token 必须预检失败"
             );
         }
-        let complete = json!({"uid": "u", "access_token": "a", "refresh_token": "r"});
-        assert!(missing_required_fields_for("trae", &complete).is_empty());
-        assert!(check_account_for("qoder", &complete).is_ok());
+        let wb_complete = json!({"uid": "u", "access_token": "a", "refresh_token": "r"});
+        assert!(missing_required_fields_for("workbuddy", &wb_complete).is_empty());
+        assert!(check_account_for("qoder", &wb_complete).is_ok());
+
+        // Trae 记录键：`UserID` / `jwt` / `refresh_token`。
+        let trae_partial = json!({"UserID": "u", "jwt": "j"});
+        assert!(
+            missing_required_fields_for("trae", &trae_partial)
+                .iter()
+                .any(|f| f.location == "account.refresh_token"),
+            "trae 缺 refresh_token 必须预检失败"
+        );
+        let trae_complete = json!({"UserID": "u", "jwt": "j", "refresh_token": "r"});
+        assert!(missing_required_fields_for("trae", &trae_complete).is_empty());
+        assert!(check_account_for("trae", &trae_complete).is_ok());
+    }
+
+    /// Trae 缺会话凭据（`jwt`）时预检必须拦下，且错误带 `err.upstream.changed` 码。
+    #[test]
+    fn trae_missing_session_credential_is_rejected() {
+        let account = json!({"UserID": "u", "refresh_token": "r"});
+        let failures = missing_required_fields_for("trae", &account);
+        assert!(failures.iter().any(|f| f.location == "account.jwt"));
+        let wire = encode_upstream_changed(&failures);
+        assert_eq!(
+            decode_wire(&wire).code,
+            Some(ErrorCode::UpstreamChanged)
+        );
     }
 
     /// 进程名比对：stem 命中即放行，空名 / 改名都判不匹配。
