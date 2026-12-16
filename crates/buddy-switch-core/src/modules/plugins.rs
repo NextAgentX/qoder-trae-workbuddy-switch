@@ -27,6 +27,9 @@ use std::path::PathBuf;
 
 use crate::modules::config::{atomic_write, store_dir};
 
+/// MiniMax Code（issue #269）实验级适配器最小形态。
+pub mod minimax_code;
+
 /// 插件种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -14,4 +14,4 @@
 
 | 目录 | 分级 | 状态 | 说明 |
 |:--|:--|:--|:--|
-| `minimax-code` | experimental | 占位，默认不加载 | G 方向候选（issue #269 MiniMax Code）；适配器未实现 |
+| `minimax-code` | experimental | 默认隐藏、不加载；适配器最小形态（四能力均不可用并注明原因），见 `crates/buddy-switch-core/src/modules/plugins/minimax_code.rs` |
