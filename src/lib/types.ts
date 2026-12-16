@@ -2931,6 +2931,27 @@ export interface AutoBackupEntry {
   sizeBytes: number;
   modifiedAt: number;
   kind: "auto" | "preImport" | "other";
+  /** B4：该快照是否已用本机主密钥密封（旧明文快照为 `false`）。 */
+  encrypted: boolean;
+}
+
+/** 加密备份导出产物（B4/F4 · `.buddy-backup`；字段与后端 `backup.rs` 同源）。 */
+export interface EncryptedBackupArtifact {
+  fileName: string;
+  path: string;
+  encrypted: boolean;
+  includesCredentials: boolean;
+  /** 导出成功后写入的迁移冻结时刻（RFC3339）；未冻结为 `null`。 */
+  frozenAt: string | null;
+}
+
+/** 迁移冻结状态（F4）：`frozen` 为真时旧机后台刷新 / 签到被跳过，直至手动解除。 */
+export interface MigrationFrozenStatus {
+  frozen: boolean;
+  frozenAt: string | null;
+  reason: string | null;
+  /** 标记文件损坏 / 不可解析 ⇒ `true`（不静默升级为冻结状态，UI 需提示处置）。 */
+  invalid: boolean;
 }
 
 /** 「清除缓存」的类别 id —— 与 core `cache.rs` 的类别常量一一对应（勿单方面改）。 */

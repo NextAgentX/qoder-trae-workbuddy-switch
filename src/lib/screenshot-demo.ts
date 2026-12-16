@@ -1,5 +1,5 @@
 ﻿import type {
-  AccountMeta, AccountStrategyMap, AccountTokenTodayResponse, ApiKeyRecord, AppStatus, AutoBackupConfig, AutoBackupEntry, AutoRotateConfig, CacheScanReport, CatalogSnapshot,
+  AccountMeta, AccountStrategyMap, AccountTokenTodayResponse, ApiKeyRecord, AppStatus, AutoBackupConfig, AutoBackupEntry, AutoRotateConfig, CacheScanReport, CatalogSnapshot, MigrationFrozenStatus,
   CheckinConfig, CheckinLog, CodeBuddyCliStatus, CodeBuddyCliSwitchResult, CodeBuddyCnIdeStatus, ClientLimitsResponse, CreditExpiry,
   JetbrainsCodebuddyPluginStatus,
   VscodeCodebuddyPluginStatus,
@@ -3407,9 +3407,9 @@ function demoBackupEnvelope(): unknown {
 function demoAutoBackups(): { backups: AutoBackupEntry[] } {
   return {
     backups: [
-      { fileName: "pre-import-2026-10-04-0912.json", path: "/demo/buddy-switch/backups/pre-import-2026-10-04-0912.json", sizeBytes: 184_320, modifiedAt: atLocalTime(0, 9, 12), kind: "preImport" },
-      { fileName: "auto-backup-2026-10-04-0300.json", path: "/demo/buddy-switch/backups/auto-backup-2026-10-04-0300.json", sizeBytes: 176_128, modifiedAt: atLocalTime(0, 3, 0), kind: "auto" },
-      { fileName: "auto-backup-2026-10-03-0300.json", path: "/demo/buddy-switch/backups/auto-backup-2026-10-03-0300.json", sizeBytes: 174_080, modifiedAt: atLocalTime(1, 3, 0), kind: "auto" },
+      { fileName: "pre-import-2026-10-04-0912.json", path: "/demo/buddy-switch/backups/pre-import-2026-10-04-0912.json", sizeBytes: 184_320, modifiedAt: atLocalTime(0, 9, 12), kind: "preImport", encrypted: false },
+      { fileName: "auto-backup-2026-10-04-0300.json", path: "/demo/buddy-switch/backups/auto-backup-2026-10-04-0300.json", sizeBytes: 176_128, modifiedAt: atLocalTime(0, 3, 0), kind: "auto", encrypted: false },
+      { fileName: "auto-backup-2026-10-03-0300.json", path: "/demo/buddy-switch/backups/auto-backup-2026-10-03-0300.json", sizeBytes: 174_080, modifiedAt: atLocalTime(1, 3, 0), kind: "auto", encrypted: false },
     ],
   };
 }
@@ -3944,6 +3944,8 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "export_backup": return demoBackupEnvelope();
     case "list_auto_backups": return demoAutoBackups();
     case "get_auto_backup_config": return { enabled: true } satisfies AutoBackupConfig;
+    case "migration_frozen_status":
+      return { frozen: false, frozenAt: null, reason: null, invalid: false } satisfies MigrationFrozenStatus;
     default: throw new Error(t("shared.demo.error.missingReadOnly", { command }));
   }
 }

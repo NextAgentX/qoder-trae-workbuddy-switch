@@ -27,7 +27,10 @@ export type ErrorCodeId =
   | "permission.denied"
   | "client.settings.process_running"
   | "client.settings.parse_failed"
-  | "client.settings.write_failed";
+  | "client.settings.write_failed"
+  | "crypto.backup.decrypt_failed"
+  | "crypto.backup.encrypt_failed"
+  | "crypto.migration.frozen";
 
 export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "net.transport.timeout": "Connection timed out: {chain}",
@@ -42,6 +45,12 @@ export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "client.settings.parse_failed":
     "Failed to parse the client's settings.json ({path}). The file may be corrupted; nothing was written.",
   "client.settings.write_failed": "Failed to write the client's settings.json ({path}).",
+  "crypto.backup.decrypt_failed":
+    "Failed to decrypt the backup: the passphrase is incorrect, or the file is corrupted / tampered with.",
+  "crypto.backup.encrypt_failed":
+    "Failed to encrypt the backup. Check the local master key / storage and retry.",
+  "crypto.migration.frozen":
+    "Migration frozen: background refresh and check-ins are paused on this device until you unfreeze.",
 };
 
 /** 运行期校验：把后端下发的任意字符串收紧为本版本认识的码。 */
