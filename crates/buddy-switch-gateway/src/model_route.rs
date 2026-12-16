@@ -180,6 +180,14 @@ pub fn resolve_alias(name: &str, aliases: &[ModelAlias]) -> String {
     alias_target(name, aliases).unwrap_or(name).to_string()
 }
 
+/// 把请求模型名过一遍**内置别名表**（档位昵称 → 目录内真实模型名）。
+///
+/// 内置表默认空（真实目标由目录 / 用户配置给出，不在代码里臆造上游型号）；
+/// 未命中原样透传，也不新增 400 路径，不改「裸模型名一律校验」的既有规则。
+pub fn resolve_request_model(name: &str) -> String {
+    resolve_alias(name, &builtin_aliases())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,6 +384,13 @@ mod tests {
             "deepseek-v4-pro"
         );
         assert_eq!(resolve_alias("", &aliases), "");
+    }
+
+    #[test]
+    fn resolve_request_model_passes_through_builtin_empty_table() {
+        // 内置表默认空 ⇒ 不臆造型号，请求模型名原样透传，也不新增 400 路径。
+        assert_eq!(resolve_request_model("deepseek-v4-pro"), "deepseek-v4-pro");
+        assert_eq!(resolve_request_model("haiku"), "haiku");
     }
 
     #[test]
