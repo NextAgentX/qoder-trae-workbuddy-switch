@@ -611,6 +611,7 @@ const ROUTES: Record<string, Route> = {
   save_unified_gateway_config: { method: "POST", path: "/api/unified-gateway/config" },
   list_unified_api_keys: { method: "GET", path: "/api/unified-gateway/keys" },
   create_unified_api_key: { method: "POST", path: "/api/unified-gateway/keys" },
+  update_unified_api_key_client: { method: "POST", path: "/api/unified-gateway/keys/client" },
   revoke_unified_api_key: { method: "POST", path: "/api/unified-gateway/keys/revoke" },
   save_unified_api_key_plaintext: { method: "POST", path: "/api/unified-gateway/keys/plaintext" },
   // ★ issue #76：统一网关密钥策略（配额 + 账号范围）与按密钥用量。
@@ -3212,6 +3213,12 @@ export interface UnifiedApiKeyView {
   scopeMode?: "all" | "selected";
   scopeAccounts?: string[];
   scopeGroups?: string[];
+  /** 绑定的接入客户端 id（`claude-code` / `codex` / `opencode` / `dsh`）；`null` ⇒ 通用 Key。 */
+  client?: string | null;
+  /** 模型方案：`primary` / `backup` / `default`；`null` ⇒ 跟随默认。 */
+  modelPlan?: string | null;
+  /** 该客户端 Key 可用的模型清单（空 ⇒ 不限制）。 */
+  models?: string[];
 }
 
 export function getUnifiedGatewayConfig(): Promise<UnifiedGatewaySnapshot> {
@@ -3337,13 +3344,29 @@ export function createUnifiedApiKey(
   namespaces: string[],
   bizNamespace: string | null,
   customKey?: string | null,
+  client?: string | null,
+  modelPlan?: string | null,
+  models?: string[],
 ): Promise<CreateApiKeyResult> {
   return call("create_unified_api_key", {
     name,
     namespaces,
     bizNamespace,
     customKey: customKey ?? null,
+    client: client ?? null,
+    modelPlan: modelPlan ?? null,
+    models: models ?? [],
   });
+}
+
+/** 改绑某把 Key 的接入客户端 / 模型方案 / 模型清单（不动命名空间授权与策略）。 */
+export function updateUnifiedApiKeyClient(
+  id: string,
+  client: string | null,
+  modelPlan: string | null,
+  models: string[],
+): Promise<{ ok: boolean }> {
+  return call("update_unified_api_key_client", { id, client, modelPlan, models });
 }
 
 export function revokeUnifiedApiKey(id: string): Promise<{ ok: boolean }> {

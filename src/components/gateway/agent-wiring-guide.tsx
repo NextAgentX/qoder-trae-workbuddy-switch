@@ -8,10 +8,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   applyAgentWiring,
   getAgentWiringStatus,
+  listUnifiedApiKeys,
   planAgentWiring,
   restoreAgentWiring,
+  revokeUnifiedApiKey,
   testAgentWiring,
   type ProbeOutcome,
+  type UnifiedApiKeyView,
   type WiringPlanReport,
   type WiringTargetStatus,
 } from "@/lib/api";
@@ -81,6 +84,7 @@ export function AgentWiringGuide({
   const [statuses, setStatuses] = useState<WiringTargetStatus[]>([]);
   const [plans, setPlans] = useState<Record<string, WiringPlanReport>>({});
   const [probes, setProbes] = useState<Record<string, ProbeOutcome>>({});
+  const [boundKeys, setBoundKeys] = useState<Record<string, UnifiedApiKeyView[]>>({});
   const [busy, setBusy] = useState<Record<string, BusyAction>>({});
 
   const desired = {
@@ -93,8 +97,16 @@ export function AgentWiringGuide({
 
   const refresh = useCallback(async () => {
     try {
-      const result = await getAgentWiringStatus();
+      const [result, keys] = await Promise.all([getAgentWiringStatus(), listUnifiedApiKeys()]);
       setStatuses(result.targets);
+      const grouped: Record<string, UnifiedApiKeyView[]> = {};
+      for (const key of keys.keys) {
+        const client = key.client ?? null;
+        if (client) {
+          grouped[client] = [...(grouped[client] ?? []), key];
+        }
+      }
+      setBoundKeys(grouped);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     }
@@ -153,6 +165,13 @@ export function AgentWiringGuide({
       setProbes((prev) => ({ ...prev, [targetId]: outcome }));
     });
 
+  const handleRevokeKey = (targetId: string, keyId: string) =>
+    void run(targetId, "restore", async () => {
+      if (!window.confirm(t("shared.wiring.restore.confirm"))) return;
+      await revokeUnifiedApiKey(keyId);
+      await refresh();
+    });
+
   return (
     <Card className={className}>
       <CardHeader>
@@ -170,6 +189,8 @@ export function AgentWiringGuide({
           const currentBusy = busy[meta.id] ?? null;
           const busyNow = currentBusy !== null;
           const statusValue = status?.status ?? "not-wired";
+          const activeBoundKeys = (boundKeys[meta.id] ?? []).filter((key) => !key.revoked);
+          const isDrifted = statusValue === "drifted";
 
           return (
             <div
@@ -187,9 +208,31 @@ export function AgentWiringGuide({
                 </span>
               </div>
 
-              {status?.status === "drifted" && (
+              {isDrifted && (
                 <p className="text-xs text-warning">{t("shared.wiring.drift.hint")}</p>
               )}
+
+              {activeBoundKeys.map((key) => (
+                <div key={key.id} className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge variant="secondary">
+                    {key.prefix}••••••••{key.suffix}
+                  </Badge>
+                  {key.modelPlan ? (
+                    <span className="text-muted-foreground">
+                      {t("shared.wiring.key.plan", { plan: key.modelPlan })}
+                    </span>
+                  ) : null}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs text-destructive"
+                    disabled={busyNow}
+                    onClick={() => handleRevokeKey(meta.id, key.id)}
+                  >
+                    {t("shared.wiring.key.revoke")}
+                  </Button>
+                </div>
+              ))}
 
               {plan && (
                 <div className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -240,7 +283,7 @@ export function AgentWiringGuide({
                   onClick={() => handleApply(meta.id, meta.name)}
                 >
                   {currentBusy === "apply" ? <Loader2 className="size-3.5 animate-spin" /> : <Zap className="size-3.5" />}
-                  {t("shared.wiring.action.apply")}
+                  {isDrifted ? t("shared.wiring.action.repair") : t("shared.wiring.action.apply")}
                 </Button>
                 <Button
                   variant="secondary"

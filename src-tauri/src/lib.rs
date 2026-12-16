@@ -820,6 +820,7 @@ pub fn run() {
             commands::save_unified_api_key_plaintext,
             commands::revoke_unified_api_key,
             commands::update_unified_api_key_authorization,
+            commands::update_unified_api_key_client,
             // ★ issue #76：统一网关密钥策略与按密钥用量。
             commands::set_unified_key_policy,
             commands::unified_key_usage,

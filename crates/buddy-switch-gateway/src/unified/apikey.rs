@@ -38,6 +38,7 @@ use crate::apikey::{
     key_taken_message, resolve_key_plaintext, KeyPolicy, QuotaMode, QuotaPeriod, QuotaUnit,
     ScopeMode,
 };
+use buddy_switch_core::modules::agent_wiring;
 use buddy_switch_core::modules::gateway_namespace;
 
 use super::config::unified_keys_file;
@@ -109,6 +110,17 @@ pub struct UnifiedApiKeyRecord {
     pub budget_usd_monthly: Option<f64>,
     #[serde(default)]
     pub concurrency: Option<u32>,
+    /// 绑定的接入目标 id（`claude-code` / `codex` / `opencode` / `dsh`）；`None` ⇒ 通用 Key。
+    ///
+    /// 与 `namespaces`（能访问哪些平台）正交：这把 Key 预留给哪个 Agent 客户端使用。
+    #[serde(default)]
+    pub client: Option<String>,
+    /// 模型方案：`primary`（主用）/ `backup`（备用）/ `default`（跟随默认）；`None` ⇒ 跟随默认。
+    #[serde(default)]
+    pub model_plan: Option<String>,
+    /// 该客户端 Key 可用的模型清单（空 ⇒ 不限制）；模型方案映射的落点。
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 impl UnifiedApiKeyRecord {
@@ -147,6 +159,9 @@ impl UnifiedApiKeyRecord {
             "budgetUsdDaily": self.budget_usd_daily,
             "budgetUsdMonthly": self.budget_usd_monthly,
             "concurrency": self.concurrency,
+            "client": self.client,
+            "modelPlan": self.model_plan,
+            "models": self.models,
         })
     }
 
@@ -245,15 +260,43 @@ impl UnifiedApiKeyStore {
         Ok(())
     }
 
+    /// 校验客户端绑定（创建与改绑共用，**唯一判断点**）。
+    ///
+    /// - `client` 若有，必须是在册接入目标 id；
+    /// - `model_plan` 若有，必须是 `primary` / `backup` / `default`；
+    /// - `models` 不得含空值。
+    pub fn validate_client_binding(
+        client: Option<&str>,
+        model_plan: Option<&str>,
+        models: &[String],
+    ) -> Result<(), String> {
+        if let Some(client) = client {
+            if !agent_wiring::TARGETS.iter().any(|spec| spec.id == client) {
+                return Err(format!("未知的接入客户端：{client}"));
+            }
+        }
+        if let Some(plan) = model_plan {
+            if !matches!(plan, "primary" | "backup" | "default") {
+                return Err(format!(
+                    "模型方案必须是 primary / backup / default，收到：{plan}"
+                ));
+            }
+        }
+        if models.iter().any(|model| model.trim().is_empty()) {
+            return Err("模型清单不能含空值".to_string());
+        }
+        Ok(())
+    }
+
     /// 生成 Key：明文 `sk-uni-` + 32 位 hex；返回 (记录, 明文)。
-    /// 保留三参签名 ⇒ 存量调用点零改动（等价于「不自定义密钥」）。
+    /// 保留三参签名 ⇒ 存量调用点零改动（等价于「不自定义密钥、不绑客户端」）。
     pub fn create(
         &self,
         name: String,
         namespaces: Vec<String>,
         biz_namespace: Option<String>,
     ) -> Result<(UnifiedApiKeyRecord, String), String> {
-        self.create_with_key(name, namespaces, biz_namespace, None)
+        self.create_with_binding(name, namespaces, biz_namespace, None, None, None, Vec::new())
     }
 
     /// 自定义密钥的**创建前查重**（与另三条产品线同一规则）：`sha256(明文)` 不得与台账里
@@ -279,9 +322,10 @@ impl UnifiedApiKeyStore {
     /// 生成 / 接收 Key；返回 (记录, 明文)。
     ///
     /// `custom_key` 非空 ⇒ 原样使用该密钥；为空 ⇒ 按原规则生成。
+    /// 客户端绑定 / 模型方案 / 模型清单留空 ⇒ 通用 Key（等价改造前行为）。
     ///
-    /// 与 WB 那份不同，本方法**会失败**（授权集不合法 / 自定义密钥重复）—— 故先校验再落盘，
-    /// 避免「创建成功但一把废 Key」。两项校验都在写盘之前，顺序无关。
+    /// 与 WB 那份不同，本方法**会失败**（授权集不合法 / 自定义密钥重复 / 绑定不合法）——
+    /// 故先校验再落盘，避免「创建成功但一把废 Key」。各项校验都在写盘之前，顺序无关。
     ///
     /// ★ 2026-11-04：**创建时不落盘明文**（`plaintext: None`），
     ///   改由用户点「保存到本软件」时走 [`Self::save_plaintext`]。
@@ -292,8 +336,31 @@ impl UnifiedApiKeyStore {
         biz_namespace: Option<String>,
         custom_key: Option<String>,
     ) -> Result<(UnifiedApiKeyRecord, String), String> {
+        self.create_with_binding(
+            name,
+            namespaces,
+            biz_namespace,
+            custom_key,
+            None,
+            None,
+            Vec::new(),
+        )
+    }
+
+    /// 生成 / 接收 Key，并带上客户端绑定（D3：每客户端独立 Key + 模型方案）。
+    pub fn create_with_binding(
+        &self,
+        name: String,
+        namespaces: Vec<String>,
+        biz_namespace: Option<String>,
+        custom_key: Option<String>,
+        client: Option<String>,
+        model_plan: Option<String>,
+        models: Vec<String>,
+    ) -> Result<(UnifiedApiKeyRecord, String), String> {
         self.ensure_custom_key_available(custom_key.as_deref())?;
         Self::validate_authorization(&namespaces, biz_namespace.as_deref())?;
+        Self::validate_client_binding(client.as_deref(), model_plan.as_deref(), &models)?;
         let (plaintext, prefix, suffix) = resolve_key_plaintext(
             custom_key,
             || format!("{UNIFIED_KEY_PREFIX}{}", uuid::Uuid::new_v4().simple()),
@@ -322,6 +389,9 @@ impl UnifiedApiKeyStore {
             budget_usd_daily: None,
             budget_usd_monthly: None,
             concurrency: None,
+            client,
+            model_plan,
+            models,
         };
         let mut records = self.load();
         records.push(record.clone());
@@ -358,6 +428,45 @@ impl UnifiedApiKeyStore {
             return Err("API Key 不存在".to_string());
         }
         self.save(&records)
+    }
+
+    /// 改绑客户端 / 模型方案 / 模型清单；不动 hash、命名空间授权、策略与明文台账。
+    pub fn update_client_binding(
+        &self,
+        id: &str,
+        client: Option<String>,
+        model_plan: Option<String>,
+        models: Vec<String>,
+    ) -> Result<(), String> {
+        Self::validate_client_binding(
+            client.as_deref(),
+            model_plan.as_deref(),
+            &models,
+        )?;
+        let mut records = self.load();
+        let mut found = false;
+        for record in records.iter_mut() {
+            if record.id != id {
+                continue;
+            }
+            found = true;
+            record.client = client;
+            record.model_plan = model_plan;
+            record.models = models;
+            break;
+        }
+        if !found {
+            return Err("API Key 不存在".to_string());
+        }
+        self.save(&records)
+    }
+
+    /// 列出绑定到指定接入客户端的 Key（已吊销与否由调用方筛）。
+    pub fn list_for_client(&self, client: &str) -> Vec<UnifiedApiKeyRecord> {
+        self.load()
+            .into_iter()
+            .filter(|record| record.client.as_deref() == Some(client))
+            .collect()
     }
 
     /// 常量时间比较哈希；无效 / 不存在 / **已吊销** 一律 `None`。
@@ -551,6 +660,7 @@ impl UnifiedApiKeyStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn temp_store() -> (UnifiedApiKeyStore, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
@@ -953,5 +1063,161 @@ mod tests {
         store.touch("nonexistent");
         assert_eq!(store.list().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// D3：客户端绑定 + 模型方案 + 模型清单随 Key 落盘，重载后不丢。
+    #[test]
+    fn client_binding_persists_on_key() {
+        let (store, dir) = temp_store();
+        let (record, _) = store
+            .create_with_binding(
+                "claude 专用".into(),
+                vec!["wb-cn".into()],
+                None,
+                None,
+                Some("claude-code".into()),
+                Some("primary".into()),
+                vec!["wb-model-a".into(), "wb-model-b".into()],
+            )
+            .unwrap();
+
+        let reloaded = store
+            .list()
+            .into_iter()
+            .find(|r| r.id == record.id)
+            .unwrap();
+        assert_eq!(reloaded.client.as_deref(), Some("claude-code"));
+        assert_eq!(reloaded.model_plan.as_deref(), Some("primary"));
+        assert_eq!(reloaded.models, vec!["wb-model-a", "wb-model-b"]);
+
+        let masked = reloaded.masked();
+        assert_eq!(masked["client"], json!("claude-code"));
+        assert_eq!(masked["modelPlan"], json!("primary"));
+        assert_eq!(masked["models"], json!(["wb-model-a", "wb-model-b"]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// D3：未知接入客户端 / 非法模型方案 ⇒ 拒绝且不落盘。
+    #[test]
+    fn unknown_client_and_invalid_plan_rejected() {
+        let (store, dir) = temp_store();
+        let err = store
+            .create_with_binding(
+                "x".into(),
+                vec!["wb-cn".into()],
+                None,
+                None,
+                Some("does-not-exist".into()),
+                None,
+                Vec::new(),
+            )
+            .expect_err("未知客户端必须被拒");
+        assert!(err.contains("未知的接入客户端"));
+        assert!(store.list().is_empty());
+
+        let err = store
+            .create_with_binding(
+                "y".into(),
+                vec!["wb-cn".into()],
+                None,
+                None,
+                Some("codex".into()),
+                Some("hot".into()),
+                Vec::new(),
+            )
+            .expect_err("非法模型方案必须被拒");
+        assert!(err.contains("模型方案"));
+        assert!(store.list().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// D3：改绑只动绑定字段，hash / 命名空间 / 明文台账保持不变。
+    #[test]
+    fn update_binding_preserves_hash_and_namespaces() {
+        let (store, dir) = temp_store();
+        let (record, plaintext) = store
+            .create("通用".into(), vec!["wb-cn".into(), "trae-cn".into()], None)
+            .unwrap();
+        // 先把明文存进台账，改绑后该台账字段不得被改写或清空。
+        store.save_plaintext(&record.id, &plaintext).unwrap();
+        let before = store
+            .list()
+            .into_iter()
+            .find(|r| r.id == record.id)
+            .unwrap();
+
+        store
+            .update_client_binding(
+                &record.id,
+                Some("opencode".into()),
+                Some("backup".into()),
+                vec!["wb-model-c".into()],
+            )
+            .unwrap();
+
+        let after = store
+            .list()
+            .into_iter()
+            .find(|r| r.id == record.id)
+            .unwrap();
+        assert_eq!(after.hash, before.hash, "hash 不得被动");
+        assert_eq!(after.namespaces, before.namespaces, "授权集不得被动");
+        assert_eq!(after.client.as_deref(), Some("opencode"));
+        assert_eq!(after.model_plan.as_deref(), Some("backup"));
+        assert_eq!(after.models, vec!["wb-model-c"]);
+        assert_eq!(after.plaintext.as_deref(), Some(plaintext.as_str()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// D3：按客户端过滤 Key。
+    #[test]
+    fn list_for_client_filters_bindings() {
+        let (store, dir) = temp_store();
+        let (a, _) = store
+            .create_with_binding(
+                "a".into(),
+                vec!["wb-cn".into()],
+                None,
+                None,
+                Some("claude-code".into()),
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        let (b, _) = store
+            .create_with_binding(
+                "b".into(),
+                vec!["wb-cn".into()],
+                None,
+                None,
+                Some("dsh".into()),
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        let _ = store.create("通用".into(), vec!["wb-cn".into()], None).unwrap();
+
+        let claude: Vec<_> = store.list_for_client("claude-code").into_iter().collect();
+        assert_eq!(claude.len(), 1);
+        assert_eq!(claude[0].id, a.id);
+        let dsh: Vec<_> = store.list_for_client("dsh").into_iter().collect();
+        assert_eq!(dsh.len(), 1);
+        assert_eq!(dsh[0].id, b.id);
+        assert!(store.list_for_client("codex").is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// D3：老台账记录绑定字段回落 `None` / 空清单。
+    #[test]
+    fn legacy_record_reads_empty_binding() {
+        let legacy = serde_json::json!([{
+            "id": "old", "name": "old", "prefix": "sk-uni-a1b2", "suffix": "9f3c",
+            "hash": "h", "namespaces": ["wb-cn"], "biz_namespace": null,
+            "created_at": 1, "revoked_at": null, "last_used_at": null
+        }]);
+        let records: Vec<UnifiedApiKeyRecord> = serde_json::from_value(legacy).unwrap();
+        assert!(records[0].client.is_none());
+        assert!(records[0].model_plan.is_none());
+        assert!(records[0].models.is_empty());
     }
 }
