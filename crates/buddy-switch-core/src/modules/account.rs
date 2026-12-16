@@ -19,10 +19,11 @@ use crate::modules::region::{
 /// `load_accounts_checked_locked` so malformed JSON can never become an empty
 /// list that a later write silently replaces.
 pub(crate) fn load_accounts_from_path(path: &Path) -> Vec<Value> {
-    if let Ok(text) = std::fs::read_to_string(path) {
-        if let Ok(Value::Array(accounts)) = serde_json::from_str::<Value>(&text) {
-            return accounts;
-        }
+    let Ok(plaintext) = crate::modules::crypto_at_rest::open_file(path) else {
+        return vec![];
+    };
+    if let Ok(Value::Array(accounts)) = serde_json::from_slice::<Value>(&plaintext) {
+        return accounts;
     }
     vec![]
 }
@@ -33,7 +34,21 @@ fn write_accounts_unlocked(path: &Path, accounts: &[Value]) -> std::io::Result<(
     }
     let content = serde_json::to_string_pretty(accounts)
         .map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
-    atomic_write(path, &content)
+    // 首次把明文账号库落盘为密封信封前，强制备份原明文（迁移幂等：已密封文件不再备份）。
+    backup_plaintext_if_pending(path)?;
+    crate::modules::crypto_at_rest::seal_file(path, content.as_bytes())
+        .map_err(|error| Error::new(ErrorKind::Other, error.to_string()))
+}
+
+/// 待迁移的明文账号库在密封落盘前先备份到 `backup_dir/`（与既有 UID 迁移同一备份目录）。
+/// 已密封 / 缺失文件直接放行，不产生重复备份。
+fn backup_plaintext_if_pending(path: &Path) -> std::io::Result<()> {
+    let status = crate::modules::crypto_at_rest::rest_store_status(path);
+    if status.get("plaintext").and_then(Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let raw = std::fs::read(path)?;
+    backup_accounts_before_migration(path, &raw)
 }
 
 fn accounts_lock_path(path: &Path) -> PathBuf {
@@ -239,13 +254,16 @@ fn normalize_workbuddy_accounts(accounts: &[Value]) -> Vec<Value> {
 }
 
 fn read_accounts_strict(path: &Path) -> std::io::Result<(Vec<Value>, Option<Vec<u8>>)> {
-    let raw = match std::fs::read(path) {
+    let _raw = match std::fs::read(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
         Err(error) => return Err(error),
     };
+    // 本机密封信封先解密；旧明文 JSON 原样读入（向后兼容迁移）。
+    let plaintext = crate::modules::crypto_at_rest::open_file(path)
+        .map_err(|error| Error::new(ErrorKind::InvalidData, error.to_string()))?;
     let text =
-        std::str::from_utf8(&raw).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
+        std::str::from_utf8(&plaintext).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
     let value: Value =
         serde_json::from_str(text).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
     let Value::Array(accounts) = value else {
@@ -254,7 +272,7 @@ fn read_accounts_strict(path: &Path) -> std::io::Result<(Vec<Value>, Option<Vec<
             "账号库顶层必须是 JSON 数组",
         ));
     };
-    Ok((accounts, Some(raw)))
+    Ok((accounts, Some(plaintext)))
 }
 
 fn backup_accounts_before_migration(path: &Path, raw: &[u8]) -> std::io::Result<()> {
@@ -1832,8 +1850,9 @@ mod tests {
             .expect("migration assigns stable id");
         uuid::Uuid::parse_str(stable_id).expect("migration assigns a UUID");
 
-        let saved: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).expect("read store"))
-            .expect("parse migrated store");
+        let saved_plain = crate::modules::crypto_at_rest::open_file(&path)
+            .expect("密封账号库可读回");
+        let saved: Vec<Value> = serde_json::from_slice(&saved_plain).expect("parse migrated store");
         assert_eq!(saved, accounts, "迁移结果必须持久化");
         let backups: Vec<_> = std::fs::read_dir(crate::modules::config::backup_dir())
             .expect("read migration backups")
@@ -2598,6 +2617,51 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
+    /// 红线：账号库落盘为 BSWL 密封信封，磁盘字节里不得出现明文令牌 / `sk-` 前缀；
+    /// 回读透明解密还原；旧明文 JSON 仍可读入（向后兼容迁移）。
+    #[test]
+    fn 账号库密封落盘且磁盘无明文令牌() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-seal-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create isolated home");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+        let path = accounts_file_for(Region::Cn);
+
+        let accounts = vec![json!({
+            "id": "a1", "uid": "u1", "nickname": "小明",
+            "access_token": "plain-at-secret", "refresh_token": "plain-rt-secret",
+        })];
+        save_accounts_to_path(&path, &accounts).expect("seed accounts");
+
+        let raw = std::fs::read(&path).expect("read sealed store");
+        let on_disk = String::from_utf8_lossy(&raw);
+        assert!(!on_disk.contains("plain-at-secret"), "access_token 不得落明文");
+        assert!(!on_disk.contains("plain-rt-secret"), "refresh_token 不得落明文");
+        assert!(!on_disk.contains("sk-"), "`sk-` 前缀不得落明文");
+        assert!(
+            crate::modules::crypto_at_rest::is_local_sealed(&raw),
+            "应为 BSWL 本机密封信封"
+        );
+        let status = crate::modules::crypto_at_rest::rest_store_status(&path);
+        assert_eq!(status.get("sealed").and_then(Value::as_bool), Some(true));
+        assert_eq!(status.get("plaintext").and_then(Value::as_bool), Some(false));
+
+        let loaded = load_accounts_for(Region::Cn);
+        assert_eq!(loaded[0]["access_token"], "plain-at-secret");
+        assert_eq!(loaded[0]["refresh_token"], "plain-rt-secret");
+
+        // 旧明文兼容：直接落明文 JSON 仍能读入，下次写回才迁移密封。
+        std::fs::write(&path, serde_json::to_string(&accounts).unwrap()).unwrap();
+        let legacy = load_accounts_for(Region::Cn);
+        assert_eq!(legacy[0]["access_token"], "plain-at-secret");
+        let legacy_status = crate::modules::crypto_at_rest::rest_store_status(&path);
+        assert_eq!(legacy_status.get("plaintext").and_then(Value::as_bool), Some(true));
+
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
     /// `account_meta` 必须下发 `lastUsedAt` / `groupName` 两个新键；**缺失时为 `null`**
     /// （形状恒定，前端按「有值才渲染」处理，缺键与 `null` 必须等价）。
     #[test]
@@ -2839,12 +2903,10 @@ pub struct TrashEntry {
 }
 
 fn load_trash_from_path(path: &Path) -> Vec<TrashEntry> {
-    if let Ok(text) = std::fs::read_to_string(path) {
-        if let Ok(entries) = serde_json::from_str::<Vec<TrashEntry>>(&text) {
-            return entries;
-        }
-    }
-    Vec::new()
+    let Ok(plaintext) = crate::modules::crypto_at_rest::open_file(path) else {
+        return Vec::new();
+    };
+    serde_json::from_slice::<Vec<TrashEntry>>(&plaintext).unwrap_or_default()
 }
 
 fn save_trash_to_path(path: &Path, entries: &[TrashEntry]) -> std::io::Result<()> {
@@ -2852,16 +2914,21 @@ fn save_trash_to_path(path: &Path, entries: &[TrashEntry]) -> std::io::Result<()
         std::fs::create_dir_all(parent)?;
     }
     let content = serde_json::to_string_pretty(entries).unwrap_or_default();
-    atomic_write(path, &content)
+    // 明文回收站首次密封前同样先备份（迁移幂等：已密封不再备份）。
+    backup_plaintext_if_pending(path)?;
+    crate::modules::crypto_at_rest::seal_file(path, content.as_bytes())
+        .map_err(|error| Error::new(ErrorKind::Other, error.to_string()))
 }
 
 fn load_trash_checked_locked(path: &Path) -> std::io::Result<Vec<TrashEntry>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+    let _raw = match std::fs::read(path) {
+        Ok(raw) => raw,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    serde_json::from_str::<Vec<TrashEntry>>(&text)
+    let plaintext = crate::modules::crypto_at_rest::open_file(path)
+        .map_err(|error| Error::new(ErrorKind::InvalidData, error.to_string()))?;
+    serde_json::from_slice::<Vec<TrashEntry>>(&plaintext)
         .map_err(|error| Error::new(ErrorKind::InvalidData, error))
 }
 

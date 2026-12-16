@@ -1,4 +1,4 @@
-> 状态：实施中（B4 / F4 本 lane 交付密码学层、加密备份链路与冻结标记；既有账号库逐文件静态加密见「已知缺口」）
+> 状态：实施中（R2：WB 账号库密封漏斗、主密钥来源抽象、备份页加密面板 + 冻结横幅已接线；Trae/Qoder 账号库密封与 OS 钥匙串 FFI 见 §7 缺口）
 
 # 静态加密与加密备份（B4 / F4）
 
@@ -6,9 +6,9 @@
 
 | 项 | 交付内容 |
 |:--|:--|
-| B4 凭据静态加密 | 密码学原语（PBKDF2-HMAC-SHA256 + AES-256-GCM）、本机主密钥托管、快照 / 自动备份落盘密封 |
-| F4 加密备份 | 换机导出 `.buddy-backup` 信封；导入两阶段（只读预览 → 事务导入）；迁移冻结标记；冻结后调度跳过 |
-| 不做 | 既有 `~/.buddy-switch/**` 账号库逐文件改写为密文（见 §7 缺口）；系统钥匙串绑定（集成请求） |
+| B4 凭据静态加密 | 密码学原语（PBKDF2-HMAC-SHA256 + AES-256-GCM）、本机主密钥托管；快照 / 自动备份与 WB 账号库（live + 回收站）落盘密封 |
+| F4 加密备份 | 换机导出 `.buddy-backup` 信封；导入两阶段（只读预览 → 事务导入）；迁移冻结标记；冻结后调度跳过；备份页加密面板 + 冻结横幅 UI |
+| 不做 | Trae / Qoder 两套独立账号库逐文件密封（见 §7 缺口）；OS 钥匙串 FFI 后端接入（集成请求） |
 
 红线：
 
@@ -41,6 +41,9 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
   - Windows：`tighten_windows_dacl(path)` 在新建落盘后与既有文件读取后各收紧一次（升级前偏宽权限一并纠正）。实现走 `icacls` 子进程退路：先取当前用户主体（`USERDOMAIN`/`USERNAME`），断开继承（`/inheritance:r`）并只授予当前用户完全控制（`/grant:r` + `<DOMAIN>\<USERNAME>:(F)`，**选项与权限值必须是两个独立 argv**；合并成单个 `/grant:r:<trustee>:(F)` 会被 icacls 判为非法参数，退出码 87）；主体取不到、`icacls` 非零退出时**保守报错**，不静默忽略。纯 FFI（`OpenProcessToken`/`GetTokenInformation`/`SetEntriesInAclW`/`SetNamedSecurityInfoW`）位未采用，留作后续加固；
 - 主密钥文件损坏（长度 ≠ 32B）时**拒绝重建**：重建会让既有加密快照全部不可恢复，显式报 `CryptoBackupEncryptFailed`；
 - `open_local` 遇到非 `BSWL` 信封按旧明文 JSON 原样返回（兼容期）。
+- AAD = `magic + nonce + 主密钥版本标签`；版本标签由主密钥 SHA-256 首字节确定性派生
+  （`master_key_version_tag`），把信封上下文绑定到当前主密钥版本；钥材不符时 AAD 与 GCM
+  tag 双重校验失败。
 
 ## 3. 迁移冻结标记（F4）
 
@@ -71,7 +74,10 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | `crypto_at_rest::encrypt_with_password(plaintext, password)` | 口令派生信封加密 |
 | `crypto_at_rest::decrypt_with_password(data, password)` | 口令派生信封解密；失败显式报错 |
 | `crypto_at_rest::seal_local(plaintext)` / `open_local(data)` | 本机主密钥密封 / 解开（兼容旧明文） |
+| `crypto_at_rest::seal_file(path, plaintext)` / `open_file(path)` | 落盘文件原子密封（目录私有 + 0600/DACL）/ 读取解密封；旧明文原样放行 |
+| `crypto_at_rest::rest_store_status(path)` | 静态加密只读检测：`{ exists, sealed, plaintext, invalid, bytes }` |
 | `crypto_at_rest::load_or_create_master_key()` | 取主密钥；缺失生成落盘，损坏拒绝重建 |
+| `crypto_at_rest::master_key_status()` | 主密钥来源与降级状态：`{ source, degraded, reason }` |
 | `crypto_at_rest::mark_migration_frozen(reason)` / `clear_migration_frozen()` / `frozen_marker()` | 冻结标记读写与状态 |
 | `crypto_at_rest::ensure_not_migration_frozen()` | 冻结闸门判定；未放行 `Ok(())`，冻结返回 `crypto.migration.frozen` 错误串 |
 | `backup::export_encrypted_backup(selection, password)` | 导出 `.buddy-backup`，成功后写冻结标记；标记失败回滚删除刚落盘的密封备份 |
@@ -125,6 +131,9 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | 损坏标记不被当作冻结 | `…::损坏的冻结标记不被当作冻结状态` | `invalid=true`，未冻结 |
 | 冻结闸门放行 / 拒绝 / 再放行 | `…::冻结闸门按状态放行或拒绝` | 未冻结放行；冻结错误串含 `crypto.migration.frozen`；解除后放行 |
 | Windows 主密钥 DACL 仅授予当前用户（`#[cfg(windows)]`） | `…::主密钥文件权限仅授予当前用户` | 文件可读回；`icacls` 输出列出当前用户主体 |
+| 主密钥文件兜底与降级状态可观测 | `…::主密钥文件兜底与降级状态可观测` | 强制文件兜底二次读取一致；`source=file`、`degraded=true` |
+| 主密钥版本标签确定性且区分钥材 | `…::主密钥版本标签确定性且区分钥材` | 同钥材标签稳定；不同钥材标签不同 |
+| WB 账号库密封落盘且磁盘无明文令牌 | `account::tests::账号库密封落盘且磁盘无明文令牌` | 落盘字节无 `access_token`/`refresh_token`/`sk-` 明文；回读令牌还原；旧明文可入 |
 | 加密备份往返 + 冻结 + 解除 | `backup::tests::encrypted_backup_roundtrip_and_freezes` | 导出可导入，冻结可解除 |
 | 加密备份错误口令拒绝 | `backup::tests::encrypted_backup_wrong_password_rejected` | 预览失败 |
 | 旧明文备份可读 | `backup::tests::legacy_plaintext_backup_still_readable` | 解包成功 |
@@ -132,18 +141,23 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 
 ## 7. 已知缺口与风险
 
-1. **既有账号库逐文件静态加密未做**：当前账号库 `~/.buddy-switch/**` 仍按既有格式落盘；
-   本 lane 只密封快照 / 自动备份与换机导出信封。账号库迁移（写前备份、密钥轮换、回滚）属后续步骤。
-2. **主密钥托管为文件兜底**：系统钥匙串（Windows Credential Manager / macOS Keychain /
-   Linux Secret Service）绑定尚未接入；`master.key` 0600 文件是当前降级方案。钥匙串抽象位已留
-   （`load_or_create_master_key` 单点），接入时不改动信封格式。
+1. **Trae / Qoder 账号库未密封**：WB 账号库（live + 回收站）已改走 `seal_file`/`open_file` 密封漏斗；
+   Trae、Qoder 两套独立账号库走各自 `store.rs`，属其他 lane 权属，合并时按同一漏斗接入
+   （写前备份 → 密封落盘 → 回读校验 → 失败回滚；读侧透明解密旧明文）。
+2. **主密钥托管为文件兜底**：OS 钥匙串（Windows Credential Manager / macOS Keychain /
+   Linux Secret Service）FFI 后端尚未接入；`master.key` 0600 文件是当前降级方案。抽象接缝
+   已留：`KeySource` 枚举、`keyring_backend_load/save` 两端点、`master_key_status()` 暴露
+   降级状态；接入后不改动信封格式。环境变量 `BUDDY_SWITCH_KEY_STORE=file` 可强制文件兜底
+   （headless / Docker / 测试 / 排障）。
 3. **本机环境门禁**：`cargo test -p buddy-switch-core --lib` 依赖 dev-dependency
    `buddy-switch-vault` → `openssl-sys` 源码构建；本机 msys perl 无法完成该 Configure，
-   单测在本机未全量跑通。已用 `cargo check --lib` / `--tests`、`cargo fmt --check`、
+   单测在本机未全量跑通。已用 `cargo check -p buddy-switch-server -p buddy-switch-rust`、
    `npx tsc --noEmit`、`check:api`、`check:scope`、`check:proto`、`vitest` 验证；
-   core 单测由验收侧在去除 vault dev-dep 的临时副本中实际运行。
-4. **前端页面未接线**：API 层（TS 函数 / 类型 / i18n / 演示态）已备，但备份页的加密导出面板、
-   冻结横幅与解除按钮属 UI 后续工作；本 lane 不新增页面交互。
+   core 单测由验收侧在去除 vault dev-dep 的临时副本中实际运行（R2 复跑 2207 passed / 0 failed）。
+4. **备份页加密面板已接线**：`EncryptedBackupPanel` 含口令强度评估、导出二次确认、加密导入
+   只读差异预览（复用 `BackupImportPreview`）、冻结横幅与二次确认解除；纯函数强度评估有
+   vitest 覆盖（`backup-password-strength.test.ts`）。组件级渲染测试未引入（仓内无
+   `@testing-library/react`，按既有 lib 纯函数测试风格补测）。
 5. **PBKDF2 轮次**：当前 600,000 轮；后续若改参数必须升信封版本号，旧版本仍可解密。
 6. **口令错 / 篡改不细分（F-3 评估结论）**：AES-256-GCM 认证失败时，攻击者不知道派生密钥，
    口令错与密文篡改在密码学上表现为同一次 tag 校验失败，密文本身不泄露是哪一种；强行区分
