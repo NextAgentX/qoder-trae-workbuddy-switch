@@ -3115,3 +3115,21 @@ export interface CredentialHealthSummary {
     revokedWithin24h?: number;
   };
 }
+
+/** A1 · doctor 体检单条检查项（与 core `health_check::CheckItem` 同源）。 */
+export interface DoctorCheckItem {
+  id: string;
+  scope: string;
+  title: string;
+  status: "ok" | "warn" | "fail" | "skip";
+  evidence: string;
+  nextAction: string;
+}
+
+/** A1 · doctor 体检报告。 */
+export interface DoctorReport {
+  generatedAt: number;
+  app: { version?: string; os?: string; arch?: string; family?: string };
+  items: DoctorCheckItem[];
+  summary: { ok: number; warn: number; fail: number; skip: number; healthy: boolean };
+}

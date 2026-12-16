@@ -28,7 +28,9 @@ use buddy_switch_gateway::GatewayProduct;
 use buddy_switch_gateway::{GatewayConfig, GatewayStatusView};
 
 // P9 · 悬浮窗**只读**数据模型 + provider（core）；两宿主同源。
+// A1 · doctor 体检报告（core 组装脱敏检查项；本文件只做 HTTP 出口）。
 use buddy_switch_core::modules::companion as companion_state;
+use buddy_switch_core::modules::health_check;
 // P15 · 外部 Agent 会话监听（客户端 hook 驱动）—— 悬浮窗的**第二个数据源**。
 use buddy_switch_core::modules::agent_watch;
 // P15 · hook 安装面（写上游客户端配置）+ 「宿主也要读」的应用偏好。
@@ -109,6 +111,7 @@ pub fn router() -> Router {
 fn api_routes() -> Router {
     Router::new()
         .route("/api/status", get(api_status))
+        .route("/api/doctor", get(api_doctor))
         .route("/api/accounts", get(api_accounts))
         // P5 T03 · 参数化命令（`scope` 决定平台与区域）。旧路由（/api/accounts、/api/account/remark、
         // /api/delete）保留为别名，故这里用**新路径**，避免与旧路由同路径冲突。
@@ -1112,6 +1115,18 @@ fn mismatch_json(mismatch: &auth_file::RegionMismatch) -> Value {
 
 #[allow(clippy::bind_instead_of_map)]
 // 闭包末尾构造 `Some(...)`，与 tauri 侧同构；改成 `map` 会让两边 diff 变大。
+/// A1 · 体检报告：各检查项结论 + 证据 + 下一步。只读，产出已过凭据红线。
+async fn api_doctor() -> Response {
+    let report = health_check::build_doctor_report();
+    match serde_json::to_value(&report) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(
+            format!("体检报告序列化失败：{error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
 async fn api_status(RawQuery(query): RawQuery) -> Response {
     let region = parse_region(query_value(query.as_deref(), "region").as_deref());
     // 安全红线 F：读取后校验凭据域归属；不匹配即拒绝使用该凭据（current 置空），

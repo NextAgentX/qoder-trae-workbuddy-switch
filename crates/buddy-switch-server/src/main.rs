@@ -34,6 +34,7 @@ mod unified_gateway_host;
 use serde_json::json;
 
 use buddy_switch_core::modules::background::{TaskKind, TaskSpec, TASKS};
+use buddy_switch_core::modules::health_check;
 use buddy_switch_core::modules::product::Product;
 use buddy_switch_core::modules::{
     account, auth_file, backup, config, gateway_ledger, process, region::Region, rotate,
@@ -458,6 +459,17 @@ fn print_status() {
     println!("账号数: {}", account::load_accounts().len());
 }
 
+/// A1 · CLI `doctor`：默认输出 Markdown（可贴 issue），`--json` 输出机器可读报告。
+fn run_doctor(args: &[String]) {
+    let report = health_check::build_doctor_report();
+    if args.iter().any(|value| value == "--json") {
+        let text = serde_json::to_string_pretty(&report).expect("体检报告可序列化");
+        println!("{text}");
+    } else {
+        println!("{}", health_check::render_doctor_markdown(&report));
+    }
+}
+
 /// 启动前护栏：`BUDDY_SWITCH_HOME` **被设置但不合法**时**拒绝启动**（fail-closed）。
 ///
 /// 为什么不是「警告后回落真实 home」：那正是 2026-09-30 那次事故的形态 ——
@@ -501,6 +513,8 @@ async fn main() {
         "hook" => std::process::exit(
             buddy_switch_core::modules::agent_hook_rx::try_run_hook_cli(&args).unwrap_or(0),
         ),
+        // A1 · 体检子命令：`buddy-switch doctor`（Markdown）/ `buddy-switch doctor --json`。
+        "doctor" => run_doctor(&args),
         _ => serve(&args).await,
     }
 }
@@ -508,6 +522,19 @@ async fn main() {
 async fn serve(args: &[String]) {
     let port = resolve_port(args, std::env::var(BUDDY_SWITCH_PORT_ENV).ok().as_deref());
     let host = resolve_host(args, std::env::var(BUDDY_SWITCH_HOST_ENV).ok().as_deref());
+
+    // ★ F2 · 安全审计：绑定非回环地址时必须配置管理令牌，否则拒绝监听（fail-closed）。
+    //   桌面端默认只绑 127.0.0.1，不受影响；对外暴露是一次显式决定。
+    if api_guard::requires_admin_token_for_host(&host)
+        && api_guard::configured_admin_token().is_none()
+    {
+        eprintln!(
+            "[buddy-switch] 拒绝对外监听：当前绑定 {host} 不是回环地址，\
+             但未设置管理令牌环境变量 {}。请先设置该变量，或改用 127.0.0.1 监听。",
+            api_guard::ADMIN_TOKEN_ENV
+        );
+        std::process::exit(2);
+    }
 
     // ★ 安全审计 P0-1：装载管理面的 Host 白名单（默认只有回环）。
     //   必须在 `api::router()` 之前 —— `router()` 里的中间件会在构造时取策略。

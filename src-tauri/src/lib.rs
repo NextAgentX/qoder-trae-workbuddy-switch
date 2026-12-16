@@ -635,6 +635,7 @@ pub fn run() {
             commands::save_auto_backup_config,
             // Q1 · 诊断包导出（只读；凭据闸门在 core 内，命中即拒绝发出）。
             commands::export_diagnostic,
+            commands::doctor_report,
             commands::switch_account,
             commands::switch_progress,
             commands::list_sessions,

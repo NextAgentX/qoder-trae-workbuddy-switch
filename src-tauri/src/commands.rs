@@ -11,9 +11,9 @@ use buddy_switch_core::modules::{
     account, app_prefs, auth_file, backup, cache, capability, checkin, client_limits,
     client_settings, codebuddy_cli, codebuddy_memory, config, credential_health, credit_usage,
     credits, diagnostics, export_import, external_credits, external_doubao_checkin, gateway_ledger,
-    migrate, oauth, process, programs, qoder, refresh, region::Region, region::RegionFilter,
-    rotate, runtime_log, session, session_bundle, skill, switch, token_daily, token_stats, trae,
-    travel, update, vscode_session,
+    health_check, migrate, oauth, process, programs, qoder, refresh, region::Region,
+    region::RegionFilter, rotate, runtime_log, session, session_bundle, skill, switch, token_daily,
+    token_stats, trae, travel, update, vscode_session,
 };
 use tauri::{Emitter, Manager};
 // P5 §2.5 第 (2) 条：capability **默认拒绝**。表数据只在 core（`product_spec`），本文件只查表。
@@ -1279,6 +1279,13 @@ pub fn export_diagnostic() -> Result<Value, String> {
         buddy_switch_core::modules::cst::cst_datetime(config::now_ms()).format("%Y%m%d-%H%M%S")
     );
     Ok(serde_json::json!({ "name": name, "text": text }))
+}
+
+/// A1 · doctor 体检报告：各检查项结论、证据与下一步（只读，产出已过凭据红线）。
+#[tauri::command]
+pub fn doctor_report() -> Result<Value, String> {
+    let report = health_check::build_doctor_report();
+    serde_json::to_value(&report).map_err(|error| format!("体检报告序列化失败：{error}"))
 }
 
 /// P7 T02：从自动备份 / 导入前快照**恢复**（覆盖策略；恢复本身也可撤销）。
