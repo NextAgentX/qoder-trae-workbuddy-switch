@@ -21,7 +21,7 @@
 //! 插件清单不得承载凭据；裁决失败时不产生任何写操作。跨号池严格隔离 —— 插件不允许
 //! 读写 `~/.buddy-switch/` 下其他作用域的账号库（E 风险与边界）。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -31,7 +31,7 @@ use crate::modules::config::{atomic_write, store_dir};
 pub mod minimax_code;
 
 /// 插件种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginKind {
     /// 出口插件：账号源 → 网关。
@@ -43,7 +43,7 @@ pub enum PluginKind {
 }
 
 /// 平台 / 插件成熟度分级（E4）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginLevel {
     /// 官方（随仓发布）。
@@ -55,7 +55,7 @@ pub enum PluginLevel {
 }
 
 /// 插件权限声明（最小权限；未声明即拒绝对应动作）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginPermissions {
     /// 读配置。
@@ -73,7 +73,7 @@ pub struct PluginPermissions {
 }
 
 /// 信任策略（E3）：未信任不执行；哈希钉扎不符拒绝。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustPolicy {
     /// 是否显式信任。
     #[serde(default)]
@@ -93,7 +93,7 @@ impl Default for TrustPolicy {
 }
 
 /// 插件清单（`plugins/<id>/manifest.json` 的解析形状）。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManifest {
     /// 插件稳定标识。
@@ -247,6 +247,8 @@ pub struct PluginStateFile {
 pub struct PluginRuntime {
     state: PluginStateFile,
     path: PathBuf,
+    /// 状态文件加载结果（`None` = 正常；`Some` = 解析失败，已备份为 `.bak` 并回落默认）。
+    load_error: Option<String>,
 }
 
 impl PluginRuntime {
@@ -255,16 +257,51 @@ impl PluginRuntime {
         store_dir().join("plugin_state.json")
     }
 
-    /// 从指定路径加载状态；文件缺失 / 损坏回落默认值（不报错）。
+    /// 从默认状态文件加载（store 根下）。
+    pub fn open(store: &std::path::Path) -> Self {
+        Self::load(store.join("plugin_state.json"))
+    }
+
+    /// 从指定路径加载状态；文件缺失回落默认值；解析失败把原始文件备份为 `<path>.bak`
+    /// 后回落默认值（R2-8：不静默丢用户覆写，损坏显式可见）。
     pub fn load(path: PathBuf) -> Self {
-        let state = match std::fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str::<PluginStateFile>(&raw).unwrap_or_default(),
-            Err(_) => PluginStateFile::default(),
-        };
-        Self {
-            state: normalize_state(state),
-            path,
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str::<PluginStateFile>(&raw) {
+                Ok(state) => Self {
+                    state: normalize_state(state),
+                    path,
+                    load_error: None,
+                },
+                Err(error) => {
+                    // 先备份损坏原文，再回落默认；备份失败不阻断加载（不能因备份失败把状态也丢了）。
+                    let backup = path.with_extension("json.bak");
+                    let backed_up = std::fs::write(&backup, &raw).is_ok();
+                    let load_error = format!(
+                        "插件状态文件解析失败：{error}{}",
+                        if backed_up {
+                            format!("（原文已备份为 {}）", backup.display())
+                        } else {
+                            "（备份原文失败）".to_string()
+                        }
+                    );
+                    Self {
+                        state: PluginStateFile::default(),
+                        path,
+                        load_error: Some(load_error),
+                    }
+                }
+            },
+            Err(_) => Self {
+                state: PluginStateFile::default(),
+                path,
+                load_error: None,
+            },
         }
+    }
+
+    /// 加载是否遇到损坏状态文件（`None` = 正常；`Some` = 已备份并回落默认）。
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     /// 清单当前是否应启用：用户覆写优先，缺省回落清单出厂 `enabled`。
@@ -351,6 +388,160 @@ fn normalize_state(mut state: PluginStateFile) -> PluginStateFile {
         .retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
     state
 }
+
+/// 插件来源（随仓内置 / 外部目录）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginSource {
+    /// 随仓内置（`plugins/<id>/manifest.json`，编译期内嵌）。
+    Bundled,
+    /// 外部目录（`~/.buddy-switch/plugins/<id>/manifest.json`）。
+    External,
+}
+
+/// 目录里的一条插件条目：清单 + 运行期裁决 + 来源。
+#[derive(Debug, Clone, Serialize)]
+pub struct PluginCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub source: PluginSource,
+    pub level: PluginLevel,
+    /// 用户覆写后的启用态（缺省回落清单 `enabled`）。
+    pub enabled: bool,
+    pub trusted: bool,
+    pub permissions: PluginPermissions,
+    pub endpoints: Vec<String>,
+    pub note: Option<String>,
+    /// 运行期加载裁决可读名（见 [`LoadDecision::as_str`]）。
+    pub decision: String,
+}
+
+/// 插件目录组装结果（清单 + 状态 + 扫描错误）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCatalog {
+    pub plugins: Vec<PluginCatalogEntry>,
+    pub state: PluginStateFile,
+    /// 状态文件损坏提示（`None` = 正常）。
+    pub load_error: Option<String>,
+    /// 外部目录解析失败的清单（id + 原因）。
+    pub scan_errors: Vec<String>,
+}
+
+/// 随仓内置插件清单（编译期内嵌；新增内置插件只在此追加一份内嵌清单）。
+pub fn bundled_plugin_manifests() -> Vec<PluginManifest> {
+    const MINIMAX: &str = include_str!("../../../../plugins/minimax-code/manifest.json");
+    match serde_json::from_str::<PluginManifest>(MINIMAX) {
+        Ok(manifest) => vec![manifest],
+        Err(error) => {
+            // 内置清单是编译期资产：解析失败属于构建错误，运行期不静默丢弃。
+            eprintln!("内置插件清单解析失败：{error}");
+            Vec::new()
+        }
+    }
+}
+
+/// 外部插件目录：`<store>/plugins/<id>/manifest.json`。
+pub fn external_plugins_dir(store: &std::path::Path) -> PathBuf {
+    store.join("plugins")
+}
+
+/// 扫描外部目录下的插件清单。
+///
+/// - 目录不存在 ⇒ 空清单、空错误；
+/// - 子目录无 `manifest.json` ⇒ 跳过（不算错误）；
+/// - JSON 解析失败 / 清单缺字段 ⇒ 记一条扫描错误，**不**纳入目录；
+/// - 与内置清单或彼此重复的 `id` ⇒ 记一条扫描错误，后出现者不纳入。
+pub fn scan_external_manifests(store: &std::path::Path) -> (Vec<PluginManifest>, Vec<String>) {
+    let dir = external_plugins_dir(store);
+    let mut manifests = Vec::new();
+    let mut errors = Vec::new();
+    let mut seen: HashSet<String> = bundled_plugin_manifests()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return (manifests, errors),
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let manifest_path = path.join("manifest.json");
+        let raw = match std::fs::read_to_string(&manifest_path) {
+            Ok(raw) => raw,
+            Err(_) => continue,
+        };
+        let manifest = match serde_json::from_str::<PluginManifest>(&raw) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                errors.push(format!(
+                    "外部插件清单 {} 解析失败：{error}",
+                    manifest_path.display()
+                ));
+                continue;
+            }
+        };
+        if !seen.insert(manifest.id.clone()) {
+            errors.push(format!("外部插件 id 重复，已跳过：{}", manifest.id));
+            continue;
+        }
+        manifests.push(manifest);
+    }
+
+    (manifests, errors)
+}
+
+/// 组装插件目录：内置 + 外部，逐条套用运行期裁决。
+pub fn build_catalog(store: &std::path::Path) -> PluginCatalog {
+    let runtime = PluginRuntime::open(store);
+    let load_error = runtime.load_error().map(str::to_string);
+    let mut manifests = bundled_plugin_manifests();
+    let (external, scan_errors) = scan_external_manifests(store);
+    manifests.extend(external);
+
+    let bundled_ids: HashSet<String> = bundled_plugin_manifests()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+
+    let plugins = manifests
+        .into_iter()
+        .map(|manifest| {
+            let decision = runtime.load_decision(&manifest, None);
+            let enabled = runtime.effective_enabled(&manifest);
+            let source = if bundled_ids.contains(&manifest.id) {
+                PluginSource::Bundled
+            } else {
+                PluginSource::External
+            };
+            PluginCatalogEntry {
+                id: manifest.id.clone(),
+                name: manifest.name.clone(),
+                source,
+                level: manifest.level,
+                enabled,
+                trusted: manifest.trust.trusted,
+                permissions: manifest.permissions.clone(),
+                endpoints: manifest.endpoints.clone(),
+                note: manifest.note.clone(),
+                decision: decision.as_str().to_string(),
+            }
+        })
+        .collect();
+
+    PluginCatalog {
+        plugins,
+        state: runtime.state().clone(),
+        load_error,
+        scan_errors,
+    }
+}
+
 ///
 /// 每条调用留痕；台账可持久化到 JSONL（见 [`PluginAuditStore`]），有界轮转防无限增长。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -726,5 +917,86 @@ mod tests {
         assert_eq!(reopened.entries().len(), 3);
         assert_eq!(reopened.entries()[0].ts, 2);
         assert_eq!(reopened.entries()[2].ts, 4);
+    }
+
+    /// R2-8：状态文件解析失败不静默丢覆写 —— 原文备份为 `.bak`，回落默认并显式报错。
+    #[test]
+    fn corrupt_state_file_is_backed_up_and_reports_error() {
+        let path = test_state_path("corrupt");
+        std::fs::write(&path, "{ not valid json").expect("写入损坏状态文件");
+
+        let runtime = PluginRuntime::load(path.clone());
+        assert!(runtime.load_error().is_some(), "损坏文件必须显式报错");
+        assert!(runtime.state().enabled.is_empty(), "回落默认状态");
+        let backup = path.with_extension("json.bak");
+        assert!(backup.exists(), "损坏原文必须备份为 .bak");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "{ not valid json");
+
+        // 重开仍识别为损坏（不把错误吞掉）。
+        let reopened = PluginRuntime::load(path);
+        assert!(reopened.load_error().is_some());
+    }
+
+    /// R3：外部目录扫描 —— 合法清单纳入；损坏清单进扫描错误；目录缺失 ⇒ 空。
+    #[test]
+    fn external_scan_loads_valid_and_collects_corrupt() {
+        let store = test_state_path("scan");
+        let valid = r#"{"id":"alpha","name":"Alpha","kind":"platform","level":"community","enabled":false,"permissions":{"readConfig":false,"writeConfig":false,"switchAccount":false,"checkin":false},"trust":{"trusted":false,"sha256":null},"endpoints":[],"note":"外部样本"}"#;
+        let alpha_dir = external_plugins_dir(&store).join("alpha");
+        std::fs::create_dir_all(&alpha_dir).expect("创建外部插件目录");
+        std::fs::write(alpha_dir.join("manifest.json"), valid).expect("写入外部清单");
+        let beta_dir = external_plugins_dir(&store).join("beta");
+        std::fs::create_dir_all(&beta_dir).expect("创建损坏插件目录");
+        std::fs::write(beta_dir.join("manifest.json"), "{ bad json").expect("写入损坏清单");
+
+        let (manifests, errors) = scan_external_manifests(&store);
+        assert_eq!(manifests.len(), 1);
+        assert_eq!(manifests[0].id, "alpha");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("beta"));
+
+        // 目录缺失 ⇒ 空清单、空错误。
+        let (empty, no_errors) = scan_external_manifests(&test_state_path("missing"));
+        assert!(empty.is_empty() && no_errors.is_empty());
+    }
+
+    /// R3：目录组装 —— 内置 / 外部来源标注正确；外部未信任仍被裁决拒绝。
+    #[test]
+    fn catalog_marks_source_and_applies_decision() {
+        let store = test_state_path("catalog");
+        let valid = r#"{"id":"alpha","name":"Alpha","kind":"platform","level":"community","enabled":false,"permissions":{"readConfig":false,"writeConfig":false,"switchAccount":false,"checkin":false},"trust":{"trusted":false,"sha256":null},"endpoints":[],"note":""}"#;
+        let dir = external_plugins_dir(&store).join("alpha");
+        std::fs::create_dir_all(&dir).expect("创建外部插件目录");
+        std::fs::write(dir.join("manifest.json"), valid).expect("写入外部清单");
+
+        let catalog = build_catalog(&store);
+        // 出厂停用 ⇒ 状态停用优先于信任闸门（DisabledByDefault）。
+        let alpha = catalog
+            .plugins
+            .iter()
+            .find(|p| p.id == "alpha")
+            .expect("外部条目在目录");
+        assert_eq!(alpha.source, PluginSource::External);
+        assert!(!alpha.trusted);
+        assert_eq!(alpha.decision, LoadDecision::DisabledByDefault.as_str());
+
+        // 内置 MiniMax 条目随目录出现（Bundled）。
+        let minimax = catalog
+            .plugins
+            .iter()
+            .find(|p| p.id == "minimax-code")
+            .expect("内置条目在目录");
+        assert_eq!(minimax.source, PluginSource::Bundled);
+        assert!(catalog.load_error.is_none());
+    }
+
+    /// R3：状态文件损坏时，目录组装把错误显式带上（不静默回落）。
+    #[test]
+    fn catalog_reports_corrupt_state_error() {
+        let store = test_state_path("catalog-corrupt");
+        std::fs::create_dir_all(&store).expect("创建测试 store 目录");
+        std::fs::write(store.join("plugin_state.json"), "{ bad").expect("写入损坏状态");
+        let catalog = build_catalog(&store);
+        assert!(catalog.load_error.is_some());
     }
 }
