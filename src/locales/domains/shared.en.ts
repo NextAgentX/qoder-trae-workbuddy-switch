@@ -129,6 +129,12 @@ export const en = {
   /* issue #65: thinking levels + credit multiplier columns. */
   "shared.gateway.models.colEfforts": "Thinking",
   "shared.gateway.models.colCredits": "Credits",
+  /* C6: catalog filter chips (free / low rate / large context), see `lib/catalog-filter.ts`. */
+  "shared.gateway.models.filterFree": "Free",
+  "shared.gateway.models.filterLowRate": "Low rate",
+  "shared.gateway.models.filterContext": "Large context",
+  "shared.gateway.models.filterEmpty": "No models match the current filters",
+  "shared.gateway.models.filterEmptyHint": "Clear a filter to see all models.",
   "shared.gateway.models.effortDefault": "Default: {effort}",
   "shared.gateway.models.effortNoneUnknown": "This program's model list does not declare thinking levels",
   "shared.gateway.models.effortNoneUnsupported": "This model has no selectable thinking level",

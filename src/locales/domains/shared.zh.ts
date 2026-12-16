@@ -138,6 +138,12 @@ export const zh = {
      - 倍率是**倍数**不是金额（`×0.2` = 基准价的 0.2 倍），说成「价格」会误导。 */
   "shared.gateway.models.colEfforts": "思考档位",
   "shared.gateway.models.colCredits": "积分倍率",
+  /* C6：目录筛选 chips（免费 / 低倍率 / 大上下文），口径见 `lib/catalog-filter.ts`。 */
+  "shared.gateway.models.filterFree": "免费",
+  "shared.gateway.models.filterLowRate": "低倍率",
+  "shared.gateway.models.filterContext": "大上下文",
+  "shared.gateway.models.filterEmpty": "当前筛选下没有模型",
+  "shared.gateway.models.filterEmptyHint": "关闭筛选条件后查看全部模型。",
   "shared.gateway.models.effortDefault": "默认档：{effort}",
   "shared.gateway.models.effortNoneUnknown": "该程序位的清单未下发思考档位信息",
   "shared.gateway.models.effortNoneUnsupported": "该模型不支持选档",
