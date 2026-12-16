@@ -19,7 +19,7 @@ import { useCreditRefreshPref } from "@/lib/credit-refresh-pref";
 import { isLocale, setLocale, useLocale, useT } from "@/lib/i18n";
 import { normalizeReleaseNotes } from "@/lib/release-notes";
 import { SCOPES, scopeOf, scopeParts, type Scope } from "@/lib/scope";
-import { planScopeShortcuts, SCOPE_SHORTCUT_LIMIT } from "@/lib/scope-shortcuts";
+import { planScopeShortcuts } from "@/lib/scope-shortcuts";
 import { useVisibleScopes } from "@/lib/scope-visibility";
 import { useShortcutsEnabled } from "@/lib/shortcut-preference";
 import {
@@ -659,11 +659,11 @@ function LanguageCard({ variant }: { variant: AppSettingsVariant }) {
 /**
  * 键盘快捷键（P6 §3.1）：作用域快捷键「可关闭」开关。
  *
- * ## 为什么降级时**不显示开关**
+ * ## 为什么开关恒显示
  *
- * 快捷键在「作用域 > 9 个」时降级为不绑定（`planScopeShortcuts`）。此时**没有可开启之物**
- * —— 再摆一个开关就是假控件（§1.7）。因此 `reason === "too-many"` 时改为一句说明，
- * 与快捷键的真实绑定状态**同源**（都读 `planScopeShortcuts` 的结果）。
+ * 快捷键绑定由 `planScopeShortcuts` 规划；超出数字键上限的作用域静默不绑定（部分绑定），
+ * 不再有「全员降级」状态 —— 开关恒有可开启之物，恒显示（v2.8 修订，minimax-cn
+ * 成为第 10 个作用域）。
  *
  * ## 为什么这是**应用级**设置
  *
@@ -680,34 +680,25 @@ function ShortcutsCard({ variant }: { variant: AppSettingsVariant }) {
   );
   const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Macintosh");
   const label = t("shortcuts.settings.label");
-  // 降级（作用域超过上限）⇒ 无可开启之物，不显示开关。
-  const degradedByCount = plan.reason === "too-many";
-
   return (
     <SettingsGroup id="settings-shortcuts" title={t("shortcuts.settings.title")} variant={variant}>
       <GroupBody variant={variant}>
         <SettingsFieldRow
           className="border-b-0"
           label={label}
-          description={
-            degradedByCount
-              ? t("shortcuts.settings.degraded", { limit: SCOPE_SHORTCUT_LIMIT })
-              : t("shortcuts.settings.description", {
-                  mod: isMac ? "⌘" : "Ctrl",
-                  n: plan.bindings.size,
-                })
-          }
+          description={t("shortcuts.settings.description", {
+            mod: isMac ? "⌘" : "Ctrl",
+            n: plan.bindings.size,
+          })}
           htmlFor="shortcuts-enabled"
           operational
         >
-          {degradedByCount ? null : (
-            <Switch
-              id="shortcuts-enabled"
-              checked={enabled}
-              onCheckedChange={(value) => setEnabled(value)}
-              aria-label={label}
-            />
-          )}
+          <Switch
+            id="shortcuts-enabled"
+            checked={enabled}
+            onCheckedChange={(value) => setEnabled(value)}
+            aria-label={label}
+          />
         </SettingsFieldRow>
       </GroupBody>
     </SettingsGroup>

@@ -471,6 +471,7 @@ const ROUTES: Record<string, Route> = {
   get_external_gateway_usage: { method: "GET", path: "/api/external-gateway/usage" },
   start_external_gateway: { method: "POST", path: "/api/external-gateway/start" },
   stop_external_gateway: { method: "POST", path: "/api/external-gateway/stop" },
+  import_minimax_credential_checkin_all: { method: "POST", path: "/api/minimax/credential/import-checkin-all" },
   rotate_external_gateway_key: { method: "POST", path: "/api/external-gateway/rotate-key" },
   add_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/add" },
   remove_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/remove" },
@@ -2271,7 +2272,7 @@ export function getCreditStatistics(refresh = false, region?: RegionFilter): Pro
   return call("get_credit_statistics", Object.keys(args).length > 0 ? args : undefined);
 }
 
-export type ExternalCreditProvider = "doubao" | "loomy" | "raccoon";
+export type ExternalCreditProvider = "doubao" | "loomy" | "raccoon" | "minimax";
 export interface ExternalCreditAccount {
   id: string;
   provider: ExternalCreditProvider;
@@ -2580,7 +2581,7 @@ export function verifyExternalCreditLoomyCode(input: {
  * - `nativeFlow`：平台自己的授权流程，凭据**不经过**浏览器窗口
  *   （小浣熊 = browser-authorize + loopback；Loomy = 短信验证码）。
  */
-export type ExternalLoginKind = "webviewCookie" | "nativeFlow";
+export type ExternalLoginKind = "webviewCookie" | "nativeFlow" | "webviewLocalStorage";
 
 /** 平台的登录能力描述（**不含**任何凭据）。 */
 export interface ExternalLoginDescription {
@@ -2732,6 +2733,12 @@ export function getExternalGatewayUsage(provider: ExternalCreditProvider): Promi
 
 export function startExternalGateway(provider: ExternalCreditProvider): Promise<ExternalGatewayStatus> {
   return call("start_external_gateway", { provider });
+}
+
+// ---- MiniMax 网页凭据：checkin-all 显式一次性导入（写入外部账号库；feat/minimax-web）----
+
+export function importMinimaxCredentialFromCheckinAll(): Promise<{ ok: boolean; imported: boolean; error?: string }> {
+  return call("import_minimax_credential_checkin_all");
 }
 
 export function stopExternalGateway(provider: ExternalCreditProvider): Promise<ExternalGatewayStatus> {

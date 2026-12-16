@@ -694,6 +694,7 @@ pub fn run() {
             commands::poll_external_credit_login,
             commands::cancel_external_credit_login,
             commands::external_login_webview_open,
+            commands::import_minimax_credential_checkin_all,
             commands::external_login_webview_close,
             commands::external_login_webview_harvest,
             commands::external_login_describe,

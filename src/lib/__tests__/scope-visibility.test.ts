@@ -113,7 +113,7 @@ describe("useVisibleScopes —— 至少保留 1 个（#85 的 store 侧前提�
 
 /**
  * v1 → v2 迁移（2026-11-25 外部平台接入）。旧键只有 core 六个作用域，
- * 迁移必须补上三家外部平台；**坏数据**必须回落全量，而不是只剩外部平台。
+ * 迁移必须补上全部外部平台；**坏数据**必须回落全量，而不是只剩外部平台。
  *
  * `readVisibleScopes` 在模块加载时执行，所以每个用例都要先装好 storage、
  * `vi.resetModules()` 后再 import store。测试环境是 node，没有 `window` ——
@@ -149,13 +149,13 @@ describe("useVisibleScopes —— v1 → v2 迁移", () => {
     return mod.useVisibleScopes.getState().visibleScopes;
   }
 
-  it("旧值保留原有可见集合，并补上三家外部平台", async () => {
+  it("旧值保留原有可见集合，并补上全部外部平台", async () => {
     expect(await loadWith(JSON.stringify(["wb-cn", "trae-global"]))).toEqual([
-      "wb-cn", "trae-global", "doubao-cn", "loomy-cn", "raccoon-cn",
+      "wb-cn", "trae-global", "doubao-cn", "loomy-cn", "raccoon-cn", "minimax-cn",
     ]);
   });
 
-  it("旧值是空数组 ⇒ 回落全量（不能只剩三家外部平台）", async () => {
+  it("旧值是空数组 ⇒ 回落全量（不能只剩外部平台）", async () => {
     const visible = await loadWith("[]");
     expect(visible).toEqual([...SCOPES]);
     expect(visible).toContain("wb-cn");
@@ -172,7 +172,7 @@ describe("useVisibleScopes —— v1 → v2 迁移", () => {
     vi.resetModules();
     const mod = await import("@/lib/scope-visibility");
     expect(mod.useVisibleScopes.getState().visibleScopes).toEqual([
-      "wb-cn", "doubao-cn", "loomy-cn", "raccoon-cn",
+      "wb-cn", "doubao-cn", "loomy-cn", "raccoon-cn", "minimax-cn",
     ]);
   });
 

@@ -106,6 +106,7 @@ const PLATFORM_TABS: Record<Product, UsageTab[]> = {
   doubao: [],
   loomy: [],
   raccoon: [],
+  minimax: [],
 };
 
 /** 平台 → 子页面（Token 页 / 积分页）。 */
@@ -161,6 +162,7 @@ const USAGE_PAGES: Record<
   doubao: { tokens: ExternalProviderUsagePage, credits: ExternalProviderUsagePage, tokenViews: false, mergeScopes: false, ledger: false },
   loomy: { tokens: ExternalProviderUsagePage, credits: ExternalProviderUsagePage, tokenViews: false, mergeScopes: false, ledger: false },
   raccoon: { tokens: ExternalProviderUsagePage, credits: ExternalProviderUsagePage, tokenViews: false, mergeScopes: false, ledger: false },
+  minimax: { tokens: ExternalProviderUsagePage, credits: ExternalProviderUsagePage, tokenViews: false, mergeScopes: false, ledger: false },
 };
 
 /**
@@ -178,6 +180,7 @@ const PLATFORM_LEDGER_VALUES: Record<Product, readonly UsageLedger[]> = {
   doubao: [],
   loomy: [],
   raccoon: [],
+  minimax: [],
 };
 
 /**
@@ -197,6 +200,7 @@ const LEDGER_VIEWS: Record<Product, readonly UsageTab[]> = {
   doubao: [],
   loomy: [],
   raccoon: [],
+  minimax: [],
 };
 
 export default function UsagePage({ defaultTab = "trend" }: { defaultTab?: UsageTab } = {}) {

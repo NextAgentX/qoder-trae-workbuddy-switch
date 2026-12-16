@@ -36,7 +36,7 @@ import { Switch } from "@/components/ui/switch";
 import { externalAccountStateLabel } from "@/components/external-doubao-checkin";
 import type { AccountViewMode } from "@/lib/account-list-view";
 
-const PROVIDERS: api.ExternalCreditProvider[] = ["doubao", "loomy", "raccoon"];
+const PROVIDERS: api.ExternalCreditProvider[] = ["doubao", "loomy", "raccoon", "minimax"];
 
 function providerLabel(provider: api.ExternalCreditProvider, t: (key: TranslationKey) => string) {
   return t(`wbStats.externalCredit.provider.${provider}` as TranslationKey);
@@ -409,7 +409,10 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     setLoginBusy(provider);
     try {
       const description = await api.externalLoginDescribe(provider);
-      if (description.loginKind === "webviewCookie") {
+      // webviewCookie（豆包）与 webviewLocalStorage（MiniMax）同一交互形态：
+      // 应用内登录窗 → 用户登录 → 点「我已登录」收割。差别只在后端收割器
+      // （cookie 头 vs eval 注入读 localStorage），前端不需要知道。
+      if (description.loginKind === "webviewCookie" || description.loginKind === "webviewLocalStorage") {
         // 豆包：应用内浏览器 → 用户登录 → 点「我已登录」收割。
         const opened = await api.externalLoginWebviewOpen(provider);
         setLoginWindowLabel(opened.label);
@@ -496,6 +499,17 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           await finishLogin();
         } else {
           toast.error(result.problem || t("externalPlatforms.login.failed"));
+        }
+        return;
+      }
+      if (provider === "minimax") {
+        // MiniMax：checkin-all secrets 一次性导入（写外部账号库）。
+        const result = await api.importMinimaxCredentialFromCheckinAll();
+        if (result.imported) {
+          toast.success(t("externalPlatforms.login.done"));
+          await finishLogin();
+        } else {
+          toast.error(result.error || t("externalPlatforms.login.failed"));
         }
         return;
       }

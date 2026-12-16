@@ -41,13 +41,14 @@ export const en = {
   "wbStats.externalCredit.cancel": "Cancel",
   "wbStats.externalCredit.updatedAt": "Updated",
   "wbStats.externalCredit.notLoaded": "Not queried yet",
-  "wbStats.externalCredit.empty": "No Doubao, Loomy, or Raccoon accounts added yet.",
+  "wbStats.externalCredit.empty": "No external-platform accounts added yet (Doubao / Loomy / Raccoon / MiniMax).",
   "wbStats.externalCredit.dailyRemaining": "Daily remaining",
   "wbStats.externalCredit.loadFailed": "Failed to read external credit accounts",
   "wbStats.externalCredit.saveFailed": "Failed to save external credit account",
   "wbStats.externalCredit.provider.doubao": "Doubao",
   "wbStats.externalCredit.provider.loomy": "Loomy",
   "wbStats.externalCredit.provider.raccoon": "SenseTime Raccoon",
+  "wbStats.externalCredit.provider.minimax": "MiniMax Code",
 
   // ---- API gateway ----
   "wbStats.gateway.saveFail": "Save failed",

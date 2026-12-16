@@ -46,13 +46,14 @@ export const zh = {
   "wbStats.externalCredit.cancel": "取消",
   "wbStats.externalCredit.updatedAt": "更新于",
   "wbStats.externalCredit.notLoaded": "尚未查询",
-  "wbStats.externalCredit.empty": "尚未添加豆包、Loomy 或小浣熊账号。",
+  "wbStats.externalCredit.empty": "尚未添加外部平台账号（豆包 / Loomy / 小浣熊 / MiniMax）。",
   "wbStats.externalCredit.dailyRemaining": "每日剩余",
   "wbStats.externalCredit.loadFailed": "读取第三方积分账号失败",
   "wbStats.externalCredit.saveFailed": "保存第三方积分账号失败",
   "wbStats.externalCredit.provider.doubao": "豆包",
   "wbStats.externalCredit.provider.loomy": "Loomy",
   "wbStats.externalCredit.provider.raccoon": "商汤小浣熊",
+  "wbStats.externalCredit.provider.minimax": "MiniMax Code",
 
   // ---- API 网关 ----
   "wbStats.gateway.saveFail": "保存失败",

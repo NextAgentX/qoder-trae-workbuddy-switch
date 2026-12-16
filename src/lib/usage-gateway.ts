@@ -93,6 +93,7 @@ const AVAILABLE_TABS: Record<Product, readonly UsageGatewayTab[]> = {
   doubao: [],
   loomy: [],
   raccoon: [],
+  minimax: [],
 };
 
 /** 少数（平台 × 视图）的开关名与说明有**专门口径**（默认表说不清时）。 */

@@ -255,6 +255,11 @@ pub async fn harvest_and_store<R: Runtime>(
     provider_raw: &str,
 ) -> Result<Value, String> {
     let provider = Provider::parse(provider_raw).ok_or("暂不支持该积分来源")?;
+    // MiniMax：凭据在 localStorage（cookie 收割拿不到），走 **eval 注入 → title 桥接**
+    // 的专用路径（见 [`harvest_minimax`]）。
+    if provider == Provider::Minimax {
+        return harvest_minimax(app).await;
+    }
     let label = current_window_label(app, provider);
     let header = match label {
         Some(label) => match harvest_window(app, &label, provider).await {
@@ -326,6 +331,123 @@ pub async fn harvest_and_store<R: Runtime>(
         "created": created,
         "provider": provider.as_str(),
         "name": display_name,
+    }))
+}
+
+/// MiniMax 收割：向登录窗注入 JS 读 localStorage + `_token` cookie。
+/// ## 为什么是 eval + hash 桥
+///
+/// 凭据四件套里三件在 localStorage（`UNIQUE_USER_ID` / `user_detail_agent`），
+/// 一件在 cookie（`_token`）。cookie 那件 Rust 侧就能读，但 localStorage
+/// **只有页面 JS 能读**。Tauri v2 的 `eval` 是 fire-and-forget，拿不到返回值，
+/// 远程域又要开 dangerous IPC 才能回传 —— 都不为这一个场景值当。
+/// 回传通道用 **hash 桥**：注入的 JS 把结果写进 `location.hash`
+/// （带 `mmcreds=` 前缀），Rust 侧轮询 `webview.url()` 读 fragment。
+/// ~~`document.title`~~ 在 GTK 上走不通：tao 自管窗口标题，
+/// WebKit 的 document-title 变更信号没人接，`title()` 永远是旧值（v1 踩坑）。
+/// ## 交互形态（与豆包一致）
+///
+/// 「用户说登录完了」⇒ 前端点「我已登录」⇒ 这里注入 + 轮询。
+/// 页面还没登录完时 localStorage 缺字段 ⇒ 返回明确错误让用户稍后再点。
+async fn harvest_minimax<R: Runtime>(app: &AppHandle<R>) -> Result<Value, String> {
+    let label = current_window_label(app, Provider::Minimax)
+        .ok_or("MiniMax 登录窗已关闭。请重新发起一次登录。")?;
+    let window = app
+        .get_webview_window(&label)
+        .ok_or("MiniMax 登录窗已关闭。请重新发起一次登录。")?;
+
+    const MARK: &str = "mmcreds=";
+    let js = format!(
+        r#"(() => {{ try {{
+        const token = (document.cookie.match(/(?:^|;\s*)_token=([^;]+)/) || [])[1] || '';
+        // 2026-12-17 真机校准：数字 user_id 在 realuserID 之外的字段名里不住 ——
+        // 实际是 user_detail_agent.realUserID（长数字）；userID 反而是别的 id。
+        // device_id 每浏览器实例一个，活源是 sessionStorage.tab_device_id（缺失就现造一个
+        // 8 位数字 —— 上游不严格绑定 token↔device_id，checkin-all 的旧值也能用）。
+        let deviceId = '';
+        try {{ deviceId = sessionStorage.getItem('tab_device_id') || ''; }} catch (_) {{}}
+        if (!/^\d{{6,}}$/.test(deviceId)) deviceId = String(10000000 + Math.floor(Math.random() * 89999999));
+        const detail = JSON.parse(localStorage.getItem('user_detail_agent') || '{{}}');
+        location.hash = '{MARK}' + encodeURIComponent(JSON.stringify({{
+          token,
+          uuid: localStorage.getItem('UNIQUE_USER_ID') || '',
+          userId: String(detail.realUserID || ''),
+          deviceId,
+        }}));
+      }} catch (e) {{ location.hash = '{MARK}' + encodeURIComponent(JSON.stringify({{error: String(e)}})); }} }})()"#,
+        MARK = MARK,
+    );
+    window
+        .eval(&js)
+        .map_err(|error| format!("注入收割脚本失败: {error}"))?;
+
+    // 轮询 url()：hash 改写不触发导航/重载（SPA 路由走 path，不消费 hash），
+    // 而 `webview.url()` 在 Linux 上必然反映当前 URL —— title 则不会
+    // （GTK 侧 tao 自管窗口标题，document.title 信号没人接，轮询它只会超时）。
+    let mut payload: Option<String> = None;
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if let Ok(url) = window.url() {
+            if let Some(fragment) = url.fragment() {
+                if let Some(rest) = fragment.strip_prefix(MARK) {
+                    payload = Some(rest.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    // 无论成败都清掉 hash（别把收割数据留在地址里）。
+    let _ = window.eval("history.replaceState(null, '', location.pathname + location.search);");
+    let payload = payload.ok_or("读取收割结果超时。请确认登录窗口还开着，再点一次「我已登录」。")?;
+    // `url::Url::fragment()` 返回的是**百分号编码**串（JS 侧用 encodeURIComponent），
+    // 先解码再交给 serde_json（否则死在 column 1 的 `%7B` 上）。
+    let payload = urlencoding::decode(&payload)
+        .map_err(|error| format!("收割结果解码失败: {error}"))?
+        .into_owned();
+    let value: Value =
+        serde_json::from_str(&payload).map_err(|error| format!("收割结果解析失败: {error}"))?;
+    if let Some(error) = value["error"].as_str() {
+        return Err(format!("收割脚本执行失败: {error}"));
+    }
+    // 2026-12-17 真机校准后的字段：JS 侧已取对（realUserID → userId，tab_device_id → deviceId）。
+    let get = |key: &str| value[key].as_str().unwrap_or_default().trim().to_string();
+    let fields = [
+        ("token", get("token")),
+        ("uuid", get("uuid")),
+        ("deviceId", get("deviceId")),
+        ("userId", get("userId")),
+    ];
+    let missing: Vec<&str> = fields
+        .iter()
+        .filter(|(_, v)| v.is_empty())
+        .map(|(k, _)| *k)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "页面登录态还不完整（缺 {}）。请确认已在登录窗里完成登录后再点「我已登录」。",
+            missing.join(" / ")
+        ));
+    }
+    let blob = json!({
+        "token": fields[0].1,
+        "uuid": fields[1].1,
+        "deviceId": fields[2].1,
+        "userId": fields[3].1,
+    })
+    .to_string();
+
+    // 与豆包同语义：upsert 入账库；返回值只有账号 id 与名称，凭据不出模块。
+    let (account_id, created) = buddy_switch_core::modules::external_credits::upsert_account_entry(
+        "minimax",
+        "MiniMax Code（网页登录）",
+        &blob,
+        "",
+    )?;
+    Ok(json!({
+        "accountId": account_id,
+        "created": created,
+        "provider": "minimax",
+        "name": "MiniMax Code（网页登录）",
     }))
 }
 

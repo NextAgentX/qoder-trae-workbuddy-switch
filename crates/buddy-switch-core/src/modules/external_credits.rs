@@ -158,31 +158,6 @@ pub struct GatewayAccount {
 /// This is separate from `list_accounts_for`, whose serialized response is
 /// explicitly credential-free.
 pub fn gateway_accounts(provider: &str) -> Result<Vec<GatewayAccount>, String> {
-    // MiniMax Code：上游凭据是 checkin-all 的 minimaxWeb JWT，不在本仓库账号库 ——
-    // 凭据在 ⇒ 合成一个稳定账号行，让「有账号」语义与其它平台同源
-    // （命名空间清单 / Runtime 启动门槛都读这一处，不另设第二判断）。
-    if provider == "minimax" {
-        let path = minimax_secrets_path();
-        let jwt = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| minimax_web_jwt(&text))
-            .filter(|value| !value.trim().is_empty());
-        return Ok(match jwt {
-            Some(credential) => vec![GatewayAccount {
-                id: "minimax-web".into(),
-                provider: "minimax".into(),
-                name: "MiniMax 网页凭据".into(),
-                credential,
-                refresh_credential: String::new(),
-                enabled: true,
-                state: "active".into(),
-                failure_at: None,
-                verification_restored: false,
-                auto_checkin: false,
-            }],
-            None => Vec::new(),
-        });
-    }
     provider_label(provider).ok_or("暂不支持该积分来源")?;
     let mut store = load_store()?;
     if purge_expired_trash(&mut store) {
@@ -245,34 +220,14 @@ fn save_store(store: &Store) -> Result<(), String> {
     atomic_write(&file_path(), &text).map_err(|error| format!("保存第三方积分账号失败：{error}"))
 }
 
-/// checkin-all secrets 路径（与 checkin-all `lib/paths.js` 同构；`$CHECKIN_ALL_HOME` 可覆盖）。
-fn minimax_secrets_path() -> PathBuf {
-    if let Ok(home) = std::env::var("CHECKIN_ALL_HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home).join("secrets.json");
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".local/share/checkin-all/secrets.json")
-}
-
-/// 从 secrets JSON 提取 `checkin.manual.minimaxWeb` 的长期 JWT（字段缺失返回 `None`）。
-fn minimax_web_jwt(text: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let entry = &value["checkin"]["manual"]["minimaxWeb"];
-    let get = |key: &str| entry[key].as_str().unwrap_or_default().trim().to_owned();
-    let token = get("token");
-    if token.is_empty() || get("uuid").is_empty() || get("deviceId").is_empty() {
-        return None;
-    }
-    Some(token)
-}
-
 fn provider_label(provider: &str) -> Option<&'static str> {
     match provider {
         "doubao" => Some("豆包"),
         "loomy" => Some("Loomy"),
         "raccoon" => Some("商汤小浣熊"),
+        // MiniMax Code 网页版（feat/minimax-web）：凭据是 JSON blob
+        // {"token","uuid","deviceId","userId"}（见 `add_account` 的 minimax 分支）。
+        "minimax" => Some("MiniMax Code"),
         _ => None,
     }
 }
@@ -351,6 +306,26 @@ pub fn add_account(
         } else if let Some(token) = credential.strip_prefix("Bearer ") {
             credential = token.trim().to_string();
         }
+    }
+    if provider == "minimax" {
+        // MiniMax：凭据必须是含 token/uuid/deviceId/userId 的 JSON——
+        // 网关上游四个字段都要用，缺一不可（在这里验，不把半个凭据放进库）。
+        let value: serde_json::Value = serde_json::from_str(&credential)
+            .map_err(|_| "MiniMax 凭据应为 JSON（含 token / uuid / deviceId / userId）".to_string())?;
+        let get = |key: &str| value[key].as_str().unwrap_or_default().trim().to_string();
+        let blob = serde_json::json!({
+            "token": get("token"),
+            "uuid": get("uuid"),
+            "deviceId": get("deviceId"),
+            "userId": get("userId"),
+        });
+        let complete = ["token", "uuid", "deviceId", "userId"]
+            .iter()
+            .all(|key| !blob[key].as_str().unwrap_or_default().is_empty());
+        if !complete {
+            return Err("MiniMax 凭据字段不全：token / uuid / deviceId / userId 均必填".into());
+        }
+        credential = blob.to_string();
     }
     if credential.is_empty() && !(provider == "raccoon" && !refresh_credential.is_empty()) {
         return Err("凭据不能为空".into());
@@ -1308,6 +1283,40 @@ pub async fn verify_account(provider: &str, account_id: &str) -> Result<Value, S
             Err(error)
         }
     }
+}
+
+/// 从 checkin-all secrets 的 `checkin.manual.minimaxWeb` 读凭据，打包成账库 blob。
+///
+/// checkin-all 是**外部**账号库：这里只读它的 secrets.json（`CHECKIN_ALL_HOME` 可覆盖），
+/// 不回写；导入走 [`add_account`]（调用方负责）。供 server 与桌面 command 共用。
+pub fn minimax_blob_from_checkin_all() -> Result<String, String> {
+    let secrets = match std::env::var("CHECKIN_ALL_HOME") {
+        Ok(home) if !home.trim().is_empty() => {
+            std::path::PathBuf::from(home.trim()).join("secrets.json")
+        }
+        _ => {
+            let home = std::env::var("HOME").unwrap_or_default();
+            std::path::PathBuf::from(home).join(".local/share/checkin-all/secrets.json")
+        }
+    };
+    let text = std::fs::read_to_string(&secrets)
+        .map_err(|_| format!("checkin-all secrets 不存在: {}", secrets.display()))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|e| format!("secrets 解析失败: {e}"))?;
+    let entry = &value["checkin"]["manual"]["minimaxWeb"];
+    let get = |key: &str| entry[key].as_str().unwrap_or_default().trim().to_owned();
+    let blob = json!({
+        "token": get("token"),
+        "uuid": get("uuid"),
+        "deviceId": get("deviceId"),
+        "userId": get("userId"),
+    });
+    for key in ["token", "uuid", "deviceId", "userId"] {
+        if blob[key].as_str().unwrap_or_default().is_empty() {
+            return Err(format!("checkin-all 的 minimaxWeb 缺字段 {key}"));
+        }
+    }
+    Ok(blob.to_string())
 }
 
 #[cfg(test)]

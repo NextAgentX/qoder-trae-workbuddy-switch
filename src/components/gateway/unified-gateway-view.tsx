@@ -97,7 +97,6 @@ const NAMESPACE_META: readonly NamespaceMeta[] = [
   { id: "qoder-global", platform: "Qoder", client: "Qoder（桌面版）", defaultOn: true },
   /* 豆包（外部平台，2026-12-14 接入）：非默认启用，转发到豆包自己的本地网关。 */
   { id: "doubao", platform: "豆包", client: "豆包 · 网页账号池", defaultOn: false },
-  { id: "doubao", platform: "豆包", client: "豆包 · 网页账号池", defaultOn: false },
   /* MiniMax Code（外部平台，feat/minimax-web）：非默认启用，转发到自己的本地网关（57899）。 */
   { id: "minimax", platform: "MiniMax", client: "MiniMax Code · 网页凭据", defaultOn: false },
 ];
@@ -854,6 +853,7 @@ export function UnifiedGatewayView({
           </p>
         </div>
       </Card>
+
       </>
       )}
 

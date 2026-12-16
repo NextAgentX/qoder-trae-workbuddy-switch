@@ -252,6 +252,19 @@ export function LoomyMark({ size = 32, className }: MarkProps) {
   );
 }
 
+/** MiniMax 字标：无官方归一化图标资产，用品牌色圆底 + "M" 字标兜底。 */
+export function MinimaxMark({ size = 32, className }: MarkProps) {
+  return (
+    <span
+      aria-hidden
+      className={cn("relative inline-flex shrink-0 items-center justify-center rounded-[22%] bg-[#ff3366] font-bold text-white", className)}
+      style={{ width: size, height: size, fontSize: size * 0.55 }}
+    >
+      M
+    </span>
+  );
+}
+
 export function RaccoonMark({ size = 32, className }: MarkProps) {
   return (
     <span

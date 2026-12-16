@@ -53,6 +53,9 @@ pub enum Provider {
     Doubao,
     Loomy,
     Raccoon,
+    /// MiniMax Code 网页版（feat/minimax-web）：凭据在 localStorage（非 cookie），
+    /// v0 用「系统浏览器登录 → 手动抄取」/ checkin-all 导入，不做 webview 收割。
+    Minimax,
 }
 
 impl Provider {
@@ -62,6 +65,7 @@ impl Provider {
             "doubao" => Some(Self::Doubao),
             "loomy" => Some(Self::Loomy),
             "raccoon" => Some(Self::Raccoon),
+            "minimax" => Some(Self::Minimax),
             _ => None,
         }
     }
@@ -72,6 +76,7 @@ impl Provider {
             Self::Doubao => "doubao",
             Self::Loomy => "loomy",
             Self::Raccoon => "raccoon",
+            Self::Minimax => "minimax",
         }
     }
 
@@ -81,6 +86,7 @@ impl Provider {
             Self::Doubao => "豆包",
             Self::Loomy => "Loomy",
             Self::Raccoon => "商汤小浣熊",
+            Self::Minimax => "MiniMax Code",
         }
     }
 
@@ -98,6 +104,8 @@ impl Provider {
             Self::Loomy => LoginKind::NativeFlow,
             // 小浣熊：官方 browser-authorize + loopback 回调。
             Self::Raccoon => LoginKind::NativeFlow,
+            // MiniMax：凭据在 localStorage，webview 收割不到 ⇒ 系统浏览器 + 手动抄取。
+            Self::Minimax => LoginKind::WebviewLocalStorage,
         }
     }
 
@@ -108,6 +116,7 @@ impl Provider {
     pub fn login_url(self) -> Option<&'static str> {
         match self {
             Self::Doubao => Some("https://www.doubao.com/chat/"),
+            Self::Minimax => Some("https://agent.minimax.cn/"),
             Self::Loomy | Self::Raccoon => None,
         }
     }
@@ -136,6 +145,8 @@ impl Provider {
             ],
             Self::Loomy => &["loomy_web_session"],
             Self::Raccoon => &["xhx_token", "raccoon_refresh_token"],
+            // localStorage 凭据不走 cookie 收割；空集 = 该域全保留（诊断用）。
+            Self::Minimax => &[],
         }
     }
 
@@ -145,6 +156,7 @@ impl Provider {
             Self::Doubao => "doubao.com",
             Self::Loomy => "xunfei.cn",
             Self::Raccoon => "xiaohuanxiong.com",
+            Self::Minimax => "minimax.cn",
         }
     }
 }
@@ -156,6 +168,8 @@ pub enum LoginKind {
     WebviewCookie,
     /// 平台原生授权流程（凭据**不**经过浏览器窗口，后端直接换）。
     NativeFlow,
+    /// 凭据在 localStorage（webview 收割不到）：系统浏览器登录 → 用户手动抄取。
+    WebviewLocalStorage,
 }
 
 /// 平台的登录能力描述（前端据此决定抽屉里渲染哪条路径）。
@@ -169,6 +183,7 @@ pub fn describe(provider: Provider) -> Value {
         "loginKind": match kind {
             LoginKind::WebviewCookie => "webviewCookie",
             LoginKind::NativeFlow => "nativeFlow",
+            LoginKind::WebviewLocalStorage => "webviewLocalStorage",
         },
         // 内置浏览器要打开的地址（`null` = 由后端在发起时生成）。
         "loginUrl": provider.login_url(),
@@ -187,6 +202,7 @@ mod tests {
         assert_eq!(Provider::parse("doubao"), Some(Provider::Doubao));
         assert_eq!(Provider::parse("  LOOMY "), Some(Provider::Loomy));
         assert_eq!(Provider::parse("raccoon"), Some(Provider::Raccoon));
+        assert_eq!(Provider::parse("minimax"), Some(Provider::Minimax));
         assert_eq!(Provider::parse(""), None);
         assert_eq!(Provider::parse("unknown"), None);
         assert_eq!(Provider::parse("doubao2"), None);
