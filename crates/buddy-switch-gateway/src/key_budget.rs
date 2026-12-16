@@ -204,6 +204,26 @@ impl BudgetStore {
             in_flight: entry.in_flight,
         }
     }
+
+    /// 按产品线作用域判定（镜像通道复用同一账本，键见 [`scoped_key`]）。
+    pub fn check_scoped(&self, scope: &str, key_id: &str, policy: &BudgetPolicy) -> BudgetVerdict {
+        self.check(&scoped_key(scope, key_id), policy)
+    }
+
+    /// 按产品线作用域累加一笔美元成本（镜像通道复用同一账本）。
+    pub fn record_cost_scoped(&self, scope: &str, key_id: &str, usd: f64) {
+        self.record_cost(&scoped_key(scope, key_id), usd);
+    }
+
+    /// 按产品线作用域读取水位视图（镜像通道复用同一账本）。
+    pub fn snapshot_scoped(
+        &self,
+        scope: &str,
+        key_id: &str,
+        policy: &BudgetPolicy,
+    ) -> BudgetSnapshot {
+        self.snapshot(&scoped_key(scope, key_id), policy)
+    }
 }
 
 /// 无持久化水位的通道（trae / qoder / unified 尚未接预算台账）构造**同形空快照**：
@@ -222,9 +242,23 @@ pub fn zero_snapshot(policy: &BudgetPolicy) -> BudgetSnapshot {
     }
 }
 
+/// 构造跨产品线共享账本的键：`{scope}:{key_id}`。
+///
+/// WB / trae / qoder / unified 落**同一份** `key_budgets.json`；用产品线作用域前缀
+/// 避免不同产品线同名 Key 互相覆盖。`scope` 为空时退化为裸 `key_id`（WB 现状）。
+pub fn scoped_key(scope: &str, key_id: &str) -> String {
+    let scope = scope.trim();
+    if scope.is_empty() {
+        key_id.to_string()
+    } else {
+        format!("{scope}:{key_id}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use buddy_switch_core::modules::pricing::BudgetReason;
 
     fn policy() -> BudgetPolicy {
         BudgetPolicy {
@@ -253,6 +287,42 @@ mod tests {
         let reopened = BudgetStore::new(path.clone());
         let snap2 = reopened.snapshot("k1", &policy());
         assert!((snap2.spent_today - 2.0).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 镜像产品线（trae/qoder/unified）复用同一账本：作用域键 `{scope}:{key_id}`，
+    /// 计费后快照花费 > 0、跨重启保留；超限被日账闸门拦下；不同作用域同名 Key 不串账。
+    #[test]
+    fn mirror_scoped_key_records_cost_and_blocks_over_limit() {
+        let dir = std::env::temp_dir().join(format!("key-budget-scoped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let path = dir.join("key_budgets.json");
+
+        let store = BudgetStore::new(path.clone());
+        // trae 键记两笔合计 2.0 USD。
+        store.record_cost_scoped("trae", "k1", 1.25);
+        store.record_cost_scoped("trae", "k1", 0.75);
+        let snap = store.snapshot_scoped("trae", "k1", &policy());
+        assert!(snap.spent_today > 0.0, "镜像键计费后快照花费必须 > 0");
+        assert!((snap.spent_today - 2.0).abs() < 1e-9);
+
+        // 作用域隔离：qoder 同名 k1 仍是空账。
+        let other = store.snapshot_scoped("qoder", "k1", &policy());
+        assert_eq!(other.spent_today, 0.0);
+
+        // 超日账上限：再来 6.0 ⇒ 累计 8.0 ≥ 5.0，日账闸门拒绝。
+        store.record_cost_scoped("trae", "k1", 6.0);
+        let verdict = store.check_scoped("trae", "k1", &policy());
+        assert!(
+            matches!(verdict, BudgetVerdict::Exceeded(BudgetReason::DailyBudget)),
+            "超日账必须被拦：{verdict:?}"
+        );
+
+        // 重新加载：花费水位跨进程保留（在途回落 0，见另一用例）。
+        let reopened = BudgetStore::new(path);
+        let snap2 = reopened.snapshot_scoped("trae", "k1", &policy());
+        assert!(snap2.spent_today > 0.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
