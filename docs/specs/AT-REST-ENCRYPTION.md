@@ -154,12 +154,13 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
    Linux Secret Service 尚未接入，保留 `master.key` 0600/DACL 文件兜底并在 `master_key_status()`
    明示 `degraded=true`。接缝：`KeySource` 枚举、`keyring_backend_load/save` 两端点；接入非 Windows
    后端不改动信封格式。环境变量 `BUDDY_SWITCH_KEY_STORE=file` 可强制文件兜底（headless / Docker /
-   测试 / 排障）。
+   排障）。**测试构建（`#[cfg(test)]`）默认恒走文件兜底**，并行 core 测试不写真实系统钥匙串；唯一
+   钥匙串往返用例直接调 `wincred::*`，并用 RAII 守卫保证 panic 路径也清理条目。
 3. **本机环境门禁**：`cargo test -p buddy-switch-core --lib` 依赖 dev-dependency
    `buddy-switch-vault` → `openssl-sys` 源码构建；本机 msys perl 无法完成该 Configure，
    单测在本机未全量跑通。已用 `cargo check -p buddy-switch-server -p buddy-switch-rust`、
    `npx tsc --noEmit`、`check:api`、`check:scope`、`check:proto`、`vitest` 验证；
-   core 单测由验收侧在去除 vault dev-dep 的临时副本中实际运行（R3 复跑 2235 passed / 0 failed / 10 ignored）。
+   core 单测由验收侧在去除 vault dev-dep 的临时副本中实际运行（R4 复跑 2240 passed / 0 failed / 10 ignored，带/不带 `BUDDY_SWITCH_KEY_STORE=file` 两轮均绿）。
 4. **备份页加密面板已接线**：`EncryptedBackupPanel` 含口令强度评估、导出二次确认、加密导入
    只读差异预览（复用 `BackupImportPreview`）、冻结横幅与二次确认解除；纯函数强度评估有
    vitest 覆盖（`backup-password-strength.test.ts`）。组件级渲染测试未引入（仓内无
@@ -173,3 +174,7 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 7. **直连 refresh 闸门待合并接线**：`ensure_not_migration_frozen()` 已在 core 暴露并接入
    scheduler；refresh.rs 属 ws-b 权属，本 lane 未改。合并时按 §3「直连 refresh 路径」列出的
    精确入口补闸，接线后需回归：冻结态手动刷新被拒、解除后可刷新。
+8. **临时密钥缓冲清零（R3-4）**：本模块内临时派生密钥 / 主密钥副本在构造 AES cipher 后、
+   `wincred` blob 堆 Vec、`master.key` 读入堆 Vec 均经 `zeroize`（volatile 写 0 + 栅栏）清零；
+   移出函数的返回数组、cipher 内部密钥、`CredFree` 释放的 blob、salt/nonce/AAD/头部非秘密
+   缓冲不在本层清零（原因见 `crypto_at_rest.rs` `zeroize` 文档注释）。
