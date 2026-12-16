@@ -368,6 +368,20 @@ pub fn gateway_key_budget_file() -> PathBuf {
     region::gateway_config_file().with_file_name("key_budgets.json")
 }
 
+/// 镜像产品线（trae/qoder/unified）按作用域读**共享账本**快照。
+///
+/// 与 WB 落同一份 `key_budgets.json`，键 `{scope}:{key_id}`（见
+/// [`crate::key_budget::scoped_key`]）。无台账时保持 0 水位（沿用旧 `zero_snapshot`
+/// 语义）；一旦镜像 relay 记过账，这里必须反映真实花费，不再是固定 0。
+pub fn mirror_budget_snapshot(
+    scope: &str,
+    key_id: &str,
+    policy: &BudgetPolicy,
+) -> crate::key_budget::BudgetSnapshot {
+    crate::key_budget::BudgetStore::new(gateway_key_budget_file())
+        .snapshot_scoped(scope, key_id, policy)
+}
+
 /// 价格表：内置条目 + 用户 `price_table.json` 覆写；文件缺失 / 损坏回落内置表。
 /// 未收录模型成本按 0，不臆造价格。
 fn load_price_table() -> PriceTable {
