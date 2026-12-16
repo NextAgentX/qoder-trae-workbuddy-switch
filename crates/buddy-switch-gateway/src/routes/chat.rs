@@ -371,9 +371,11 @@ pub async fn chat_for_region(
                         })
                         .boxed()
                 };
-                // 组合顺序：上游字节流 -> UsageTap (旁观原始字节 + 结束回报) -> ReasoningDelta
+                // 组合顺序：上游字节流 -> keepalive 心跳 -> UsageTap (旁观原始字节 + 结束回报) -> ReasoningDelta
                 // (快照差分) -> SsePassthrough (补发 [DONE])
                 use futures_util::StreamExt;
+                // C5 · 长流沉默时按 15s 间隔补 SSE 注释心跳，避免空闲连接被中间层掐断。
+                let stream = relay::keepalive_ping(stream, relay::keepalive_interval());
                 let output = SsePassthrough::new(crate::protocol::reasoning::ReasoningDelta::new(
                     crate::protocol::usage_tap::UsageTap::new(stream, sinks)
                         // ★ 流内信封错误（P0-3 流式半边）：逐帧旁听，命中就记冷却 +

@@ -357,7 +357,11 @@ pub async fn responses_for_region(
                 sse_response(
                     ResponsesSseStream::new(
                         crate::protocol::usage_tap::UsageTap::new(
-                            relay::prefix_stream(prefix, response),
+                            relay::prefix_with_keepalive(
+                                prefix,
+                                response,
+                                relay::keepalive_interval(),
+                            ),
                             sinks,
                         )
                         // ★ 流内信封错误：与 chat / messages 同一判据。

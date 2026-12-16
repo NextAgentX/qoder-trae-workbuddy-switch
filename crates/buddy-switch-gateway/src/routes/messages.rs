@@ -333,7 +333,11 @@ pub async fn messages_for_region(
                 sse_response(
                     AnthropicSseStream::new(
                         crate::protocol::usage_tap::UsageTap::new(
-                            relay::prefix_stream(prefix, response),
+                            relay::prefix_with_keepalive(
+                                prefix,
+                                response,
+                                relay::keepalive_interval(),
+                            ),
                             sinks,
                         )
                         // ★ 流内信封错误：与 chat 路由同一判据，只是错误体形状不同。

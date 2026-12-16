@@ -35,6 +35,8 @@ use crate::pool::{
 use crate::route_recording::{self, SelectionRecord};
 use crate::session_headers::{self, ConversationContext};
 
+/// C5 · 长流心跳间隔（复用 robustness 口径，出口侧按 `relay::keepalive_interval()` 调）。
+pub use crate::robustness::keepalive_interval;
 /// 会话 id 提取已提到共用层（[`crate::session_headers`]）—— Trae 网关复用同一份实现。
 /// 这里 `pub use` 让既有调用点（`chat.rs` / `messages.rs`）与测试的路径保持不变。
 pub use crate::session_headers::conversation_id_of;
@@ -271,10 +273,10 @@ pub(crate) async fn peek_first_frame(
     Option<axum::body::Bytes>,
     Option<crate::protocol::error_sniffer::SniffedError>,
 ) {
-    // 等首帧的上限：正常首字节在秒级，20s 足够覆盖慢上游。
-    const FIRST_FRAME_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    // 等首帧（响应头）的上限：取自 `robustness::HEADER_TIMEOUT_SECS`，不再各自硬编码。
+    let first_frame_wait = crate::robustness::header_timeout();
 
-    let first = match tokio::time::timeout(FIRST_FRAME_WAIT, response.chunk()).await {
+    let first = match tokio::time::timeout(first_frame_wait, response.chunk()).await {
         Ok(Ok(Some(chunk))) => chunk,
         // 超时 / 传输错误 / 空体：都不判，原样交回。
         _ => return (response, None, None),
@@ -367,6 +369,55 @@ where
         },
     )
     .boxed()
+}
+
+/// SSE 长流心跳帧（SSE 规范允许的注释行；客户端解析器忽略，不构成事件）。
+pub const KEEPALIVE_PING_FRAME: &[u8] = b": ping\n\n";
+
+/// 上游在 `interval` 内沉默时，向下游补一帧 SSE 注释心跳，避免中间层（网关 / CDN /
+/// 代理）把空闲连接掐断。注释帧不改动上游字节语义，也不进入下游事件序列。
+pub fn keepalive_ping<S>(
+    stream: S,
+    interval: std::time::Duration,
+) -> futures_util::stream::BoxStream<'static, Result<axum::body::Bytes, std::io::Error>>
+where
+    S: futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> + Send + 'static,
+{
+    use futures_util::StreamExt;
+    let stream = stream.boxed();
+    if interval.is_zero() {
+        return stream;
+    }
+    futures_util::stream::unfold((stream, false), move |(mut s, done)| async move {
+        if done {
+            return None;
+        }
+        match tokio::time::timeout(interval, s.next()).await {
+            Ok(Some(Ok(chunk))) => Some((Ok(chunk), (s, false))),
+            Ok(Some(Err(error))) => Some((Err(error), (s, true))),
+            Ok(None) => None,
+            // 沉默超时：补发一帧注释心跳，不消费上游新字节。
+            Err(_) => Some((
+                Ok(axum::body::Bytes::from(KEEPALIVE_PING_FRAME)),
+                (s, false),
+            )),
+        }
+    })
+    .boxed()
+}
+
+/// 首块前缀拼回 + reqwest→io 错误归一 + [`keepalive_ping`] 心跳的一站式包装，
+/// 供未接 idle 闸门的 Responses / Anthropic 出口统一复用。
+pub fn prefix_with_keepalive(
+    prefix: Option<axum::body::Bytes>,
+    response: reqwest::Response,
+    interval: std::time::Duration,
+) -> futures_util::stream::BoxStream<'static, Result<axum::body::Bytes, std::io::Error>> {
+    use futures_util::StreamExt;
+    let mapped = prefix_stream(prefix, response).map(|item| {
+        item.map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))
+    });
+    keepalive_ping(mapped, interval)
 }
 
 /// 非流式：把 peek 取走的首块拼回正文，再读出剩余全部字节。
@@ -3252,6 +3303,28 @@ mod tests {
         // 缺字段 / 空 usage 按 0；cached 是 input 子集，价格表内部去重，不重复计费。
         assert_eq!(usage_split(None), (0, 0, 0));
         assert_eq!(usage_split(Some(&json!({}))), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn keepalive_emits_ping_on_silence_and_passthroughs_bytes() {
+        use futures_util::StreamExt;
+        use std::time::Duration;
+
+        // 上游一直沉默：间隔到点后补发一帧注释心跳。
+        let silent = futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>();
+        let mut alive = keepalive_ping(silent, Duration::from_millis(10));
+        let ping = alive.next().await.expect("沉默应补发心跳帧");
+        assert_eq!(ping.unwrap().as_ref(), KEEPALIVE_PING_FRAME);
+
+        // 上游有字节：原样透传，不插入心跳。
+        let data = axum::body::Bytes::from("data: hello\n\n");
+        let upstream =
+            futures_util::stream::once(
+                async move { Ok::<axum::body::Bytes, std::io::Error>(data) },
+            );
+        let mut passthrough = keepalive_ping(upstream, Duration::from_secs(30));
+        let got = passthrough.next().await.expect("透传字节").unwrap();
+        assert_eq!(got.as_ref(), b"data: hello\n\n");
     }
 
     #[test]

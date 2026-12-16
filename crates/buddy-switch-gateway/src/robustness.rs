@@ -15,8 +15,11 @@
 use buddy_switch_core::modules::runtime_log;
 use std::time::Duration;
 
-/// 缺省请求体上限（字节）。与 `state::DEFAULT_MAX_BODY_MB` 同口径。
-pub const DEFAULT_MAX_BODY_BYTES: u64 = 256 * 1024 * 1024;
+/// 缺省请求体上限（字节）。
+///
+/// **单一来源**：以 [`crate::state::DEFAULT_MAX_BODY_MB`] 为准换算，避免两处常量
+/// 各自漂移出不一致的上限（历史上曾出现 256MB 与 64MB 两个口径）。
+pub const DEFAULT_MAX_BODY_BYTES: u64 = (crate::state::DEFAULT_MAX_BODY_MB as u64) * 1024 * 1024;
 
 /// SSE 长流心跳间隔（秒）。
 pub const KEEPALIVE_PING_INTERVAL_SECS: u64 = 15;
