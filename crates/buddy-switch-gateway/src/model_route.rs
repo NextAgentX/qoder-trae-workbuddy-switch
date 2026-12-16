@@ -188,6 +188,66 @@ pub fn resolve_request_model(name: &str) -> String {
     resolve_alias(name, &builtin_aliases())
 }
 
+// ── 用户可配置别名表（C6）──────────────────────────────────────────
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+/// 别名配置文件：`~/.buddy-switch/<scope>/model_aliases.json`，
+/// 形状 `{ "sonnet": "deepseek-v4-pro", "opus": "glm-5.2" }`。
+pub fn alias_config_file() -> PathBuf {
+    buddy_switch_core::modules::region::gateway_config_file().with_file_name("model_aliases.json")
+}
+
+/// 从 JSON 对象解析别名表；**缺失 / 损坏 / 非对象 / 条目非字符串**一律回落空表，
+/// 不阻断请求（别名是能力增量，不是准入闸）。
+pub fn load_aliases_from_str(text: &str) -> Vec<ModelAlias> {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let Some(object) = value.as_object() else {
+        return Vec::new();
+    };
+    object
+        .iter()
+        .filter_map(|(alias, target)| {
+            let target = target.as_str()?.trim().to_string();
+            let alias = alias.trim().to_string();
+            if alias.is_empty() || target.is_empty() {
+                None
+            } else {
+                Some(ModelAlias { alias, target })
+            }
+        })
+        .collect()
+}
+
+/// 从配置文件读别名表；文件缺失 / 损坏回落空表。
+pub fn load_aliases_from_file(path: &Path) -> Vec<ModelAlias> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => load_aliases_from_str(&text),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// 仅保留目标模型落在 `known`（目录内真实模型名集合）内的别名；
+/// 目录未收录的档位别名**不落表**，避免把请求导向一个不存在的上游型号。
+pub fn filter_known(aliases: &[ModelAlias], known: &HashSet<String>) -> Vec<ModelAlias> {
+    aliases
+        .iter()
+        .filter(|entry| known.contains(entry.target.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// 解析别名：目标在已知目录内才改写，否则原样透传（不新增 400 路径）。
+pub fn resolve_known(name: &str, aliases: &[ModelAlias], known: &HashSet<String>) -> String {
+    match alias_target(name, aliases) {
+        Some(target) if known.contains(target) => target.to_string(),
+        _ => name.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,5 +457,68 @@ mod tests {
     fn builtin_alias_table_is_empty_by_default_no_fabricated_targets() {
         // 内置表默认空：真实目标由目录 / 用户配置给出，不在代码里臆造上游型号。
         assert!(builtin_aliases().is_empty());
+    }
+
+    #[test]
+    fn load_aliases_parses_map_and_falls_back_on_bad_shape() {
+        let aliases =
+            load_aliases_from_str(r#"{ "sonnet": "deepseek-v4-pro", "opus": " glm-5.2 " }"#);
+        assert_eq!(aliases.len(), 2);
+        let target = |alias: &str| {
+            aliases
+                .iter()
+                .find(|entry| entry.alias == alias)
+                .map(|entry| entry.target.as_str())
+        };
+        assert_eq!(target("sonnet"), Some("deepseek-v4-pro"));
+        assert_eq!(target("opus"), Some("glm-5.2"));
+
+        // 非对象、条目非字符串、损坏 JSON ⇒ 空表，不阻断请求。
+        assert!(load_aliases_from_str("[1,2,3]").is_empty());
+        assert!(load_aliases_from_str(r#"{ "sonnet": 123 }"#).is_empty());
+        assert!(load_aliases_from_str("not-json").is_empty());
+        assert!(load_aliases_from_str("").is_empty());
+    }
+
+    #[test]
+    fn filter_known_drops_targets_absent_from_catalog() {
+        let aliases = vec![
+            ModelAlias {
+                alias: "sonnet".into(),
+                target: "deepseek-v4-pro".into(),
+            },
+            ModelAlias {
+                alias: "ghost".into(),
+                target: "does-not-exist".into(),
+            },
+        ];
+        let known: HashSet<String> = ["deepseek-v4-pro".to_string()].into_iter().collect();
+        let filtered = filter_known(&aliases, &known);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].alias, "sonnet");
+
+        // 目标不在目录内 ⇒ 别名解析原样透传，不把请求导向不存在的型号。
+        assert_eq!(resolve_known("ghost", &aliases, &known), "ghost");
+        assert_eq!(resolve_known("sonnet", &aliases, &known), "deepseek-v4-pro");
+    }
+
+    #[test]
+    fn alias_file_round_trip_and_missing_file_falls_back() {
+        let dir = std::env::temp_dir().join("bs-alias-route-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("model_aliases.json");
+        std::fs::write(
+            &file,
+            r#"{ "sonnet": "deepseek-v4-pro", "opus": "glm-5.2" }"#,
+        )
+        .unwrap();
+
+        let aliases = load_aliases_from_file(&file);
+        assert_eq!(aliases.len(), 2);
+
+        // 缺失文件 ⇒ 空表回落，不报错。
+        let missing = dir.join("absent.json");
+        assert!(load_aliases_from_file(&missing).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -114,7 +114,7 @@ pub async fn responses_for_region(
         }
     };
     // C6 · 档位昵称别名 → 目录内真实模型名；未命中透传。
-    let model = crate::model_route::resolve_request_model(&model);
+    let model = state.resolve_model_alias(&model, region);
 
     // ★ 出口 ②（P11）：与 `/v1/chat/completions` 同源 —— 被禁用的模型直接拒绝（读同一份 `disabled`）。
     {

@@ -11,7 +11,7 @@
 //! 若日后确要实现该能力，需要一并补：第二端口的配置位、监听生命周期、按 region 的路由分发。
 //! 那时应按新需求重新设计，**不要只是把字段加回来**（加回来又是一个空开关）。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -598,6 +598,29 @@ impl GatewayState {
         policy: &BudgetPolicy,
     ) -> crate::key_budget::BudgetSnapshot {
         self.budget.snapshot(key_id, policy)
+    }
+
+    /// 解析请求模型名的档位别名：先读用户 `model_aliases.json`，再用当前目录内真实
+    /// 模型名校验目标；目标未收录则原样透传，最后兜底走内置别名表。
+    ///
+    /// 禁用判断与思考档位在**别名解析之后**才生效，映射不改变既有准入闸。
+    pub fn resolve_model_alias(&self, name: &str, region: Region) -> String {
+        let aliases =
+            crate::model_route::load_aliases_from_file(&crate::model_route::alias_config_file());
+        let known: HashSet<String> = self
+            .catalogs
+            .current(region)
+            .models
+            .iter()
+            .map(|model| model.id.clone())
+            .collect();
+        let known_aliases = crate::model_route::filter_known(&aliases, &known);
+        let resolved = crate::model_route::resolve_known(name, &known_aliases, &known);
+        if resolved == name {
+            crate::model_route::resolve_request_model(name)
+        } else {
+            resolved
+        }
     }
 
     /// 读取配置快照。

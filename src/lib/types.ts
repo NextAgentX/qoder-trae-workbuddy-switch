@@ -2567,6 +2567,10 @@ export interface CatalogSnapshot {
   models: CatalogModel[];
   /** 降级说明（如「上游接口可能已变更」）。 */
   note?: string | null;
+  /** 目录变更版本：当前模型条数（目录增删即变），供前端比对 / 提示。 */
+  revision?: number;
+  /** 目录最近更新时间（毫秒），对齐 `fetched_at`。 */
+  updatedAt?: number | null;
 }
 
 /**
