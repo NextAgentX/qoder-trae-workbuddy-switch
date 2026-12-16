@@ -122,3 +122,7 @@ pub mod vscode_ext;
 pub mod vscode_session;
 pub mod vscode_session_link;
 pub mod vscode_session_sync;
+// 方向 C2 · 路由决策可解释台账：每次选号落一条可复盘的候选快照。
+pub mod route_decision;
+// 方向 C4 · 美元价格表 + Key 日 / 月预算与并发闸的纯判定口径。
+pub mod pricing;

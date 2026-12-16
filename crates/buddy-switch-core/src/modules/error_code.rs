@@ -68,6 +68,10 @@ pub enum ErrorCode {
     ///
     /// 参数 `{path}`：目标文件路径。
     ClientSettingsWriteFailed,
+    /// Key 超出日 / 月美元预算或并发上限（方向 C4）。
+    ///
+    /// 参数 `{reason}`：`daily_budget` / `monthly_budget` / `concurrency`。
+    KeyBudgetExceeded,
 }
 
 impl ErrorCode {
@@ -82,6 +86,7 @@ impl ErrorCode {
             ErrorCode::ClientSettingsProcessRunning => "client.settings.process_running",
             ErrorCode::ClientSettingsParseFailed => "client.settings.parse_failed",
             ErrorCode::ClientSettingsWriteFailed => "client.settings.write_failed",
+            ErrorCode::KeyBudgetExceeded => "err.key.budget_exceeded",
         }
     }
 
@@ -96,6 +101,7 @@ impl ErrorCode {
             "client.settings.process_running" => Some(ErrorCode::ClientSettingsProcessRunning),
             "client.settings.parse_failed" => Some(ErrorCode::ClientSettingsParseFailed),
             "client.settings.write_failed" => Some(ErrorCode::ClientSettingsWriteFailed),
+            "err.key.budget_exceeded" => Some(ErrorCode::KeyBudgetExceeded),
             _ => None,
         }
     }
