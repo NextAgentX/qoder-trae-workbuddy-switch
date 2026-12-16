@@ -155,6 +155,112 @@ pub fn load_manifest(repo_root: &Path, id: &str) -> Result<PlatformManifest, Man
     Ok(manifest)
 }
 
+/// 本地覆写文件路径：`<store>/platform_overrides/<id>.json`（A3）。
+///
+/// 覆写只作用于 `compat` 段；平台身份 / 作用域 / 能力等声明仍以仓库 manifest 为准。
+pub fn override_path(store: &Path, id: &str) -> PathBuf {
+    store.join("platform_overrides").join(format!("{id}.json"))
+}
+
+/// 覆写 compat 段允许出现的键（严格白名单；未知键拒绝，不静默忽略）。
+const OVERRIDE_COMPAT_KEYS: [&str; 3] = ["versions", "fingerprints", "refreshWindow"];
+
+/// 把本地覆写 JSON 校验后合并进 base 的 compat 段。
+///
+/// 非法 / 越界（版本号不可解析、下界高于上界、刷新窗口类型非法、空指纹、未知键）一律
+/// 返回 `Err`；调用方应回落仓库 manifest，而不是半合并一个被污染的 compat。
+pub fn apply_compat_override(
+    base: &mut PlatformManifest,
+    raw: &serde_json::Value,
+) -> Result<(), ManifestError> {
+    let Some(compat) = raw.get("compat").and_then(|value| value.as_object()) else {
+        return Err(ManifestError::new(&base.id, "覆写文件缺少 compat 段"));
+    };
+    for key in compat.keys() {
+        if !OVERRIDE_COMPAT_KEYS.contains(&key.as_str()) {
+            return Err(ManifestError::new(
+                &base.id,
+                format!("覆写 compat 段含未知键「{key}」"),
+            ));
+        }
+    }
+
+    if let Some(versions) = compat.get("versions") {
+        let min = versions
+            .get("min")
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        let max = versions
+            .get("max")
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        for bound in min.iter().chain(max.iter()) {
+            if compare_versions(bound, bound).is_none() {
+                return Err(ManifestError::new(
+                    &base.id,
+                    format!("覆写版本号「{bound}」不可解析"),
+                ));
+            }
+        }
+        if let (Some(min), Some(max)) = (&min, &max) {
+            if compare_versions(min, max) == Some(std::cmp::Ordering::Greater) {
+                return Err(ManifestError::new(
+                    &base.id,
+                    "覆写版本区间下界高于上界",
+                ));
+            }
+        }
+        base.compat.versions = CompatVersions { min, max };
+    }
+
+    if let Some(fingerprints) = compat.get("fingerprints").and_then(|value| value.as_array()) {
+        let list: Vec<String> = fingerprints
+            .iter()
+            .map(|value| value.as_str().unwrap_or_default().to_string())
+            .collect();
+        if list.iter().any(|item| item.is_empty()) {
+            return Err(ManifestError::new(&base.id, "覆写指纹列表含空条目"));
+        }
+        base.compat.fingerprints = list;
+    }
+
+    if let Some(window) = compat.get("refreshWindow") {
+        let kind = window.get("kind").and_then(|value| value.as_str()).unwrap_or_default();
+        if kind != "preset" && kind != "sliding" {
+            return Err(ManifestError::new(
+                &base.id,
+                format!("覆写 refreshWindow.kind「{kind}」非法"),
+            ));
+        }
+        let minutes = window.get("minutes").and_then(|value| value.as_u64());
+        base.compat.refresh_window = RefreshWindow {
+            kind: kind.to_string(),
+            minutes,
+        };
+    }
+
+    Ok(())
+}
+
+/// 加载仓库 manifest 并合并本地覆写（A3）。
+///
+/// 覆写文件缺失 ⇒ 无覆写；覆写非法 / 越界 ⇒ `Err`，由调用方回落仓库 manifest。
+pub fn load_manifest_with_override(
+    store: &Path,
+    id: &str,
+) -> Result<PlatformManifest, ManifestError> {
+    let mut manifest = load_manifest(&repo_root(), id)?;
+    let path = override_path(store, id);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(_) => return Ok(manifest),
+    };
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| ManifestError::new(id, format!("覆写 JSON 解析失败：{error}")))?;
+    apply_compat_override(&mut manifest, &value)?;
+    Ok(manifest)
+}
+
 /// 版本号分段比较：`1.10` > `1.9`（数值序，不是字典序）。
 ///
 /// 任一段不可解析返回 `None`（调用方按 `Unknown` 保守处理）。
@@ -344,9 +450,9 @@ mod tests {
     #[test]
     fn compat_status_covers_verified_out_of_range_unknown() {
         let manifest = load_manifest(&repo_root(), "workbuddy").unwrap();
-        // 未设界 ⇒ 任意可解析版本都是 Verified；缺版本 / 坏版本号 ⇒ Unknown。
+        // 区间内版本 Verified；缺版本 / 坏版本号 ⇒ Unknown。
         assert_eq!(
-            compat_status(&manifest, Some("1.0.0")),
+            compat_status(&manifest, Some("5.5.6")),
             CompatibilityStatus::Verified
         );
         assert_eq!(compat_status(&manifest, None), CompatibilityStatus::Unknown);
@@ -393,5 +499,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A3 测试隔离目录（不碰真实 `~/.buddy-switch`）。
+    fn test_store(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "buddy-switch-override-{}-{}-{tag}",
+            std::process::id(),
+            line!()
+        ))
+    }
+
+    /// A3：合法覆写收窄版本区间；重载后回落仓库 manifest 的 compat 不再被污染。
+    #[test]
+    fn override_narrows_compat_range_and_falls_back_cleanly() {
+        let store = test_store("narrow");
+        let raw = r#"{ "compat": { "versions": { "min": "5.5.2", "max": null } } }"#;
+        std::fs::create_dir_all(store.join("platform_overrides")).unwrap();
+        std::fs::write(override_path(&store, "workbuddy"), raw).unwrap();
+
+        let overridden = load_manifest_with_override(&store, "workbuddy").unwrap();
+        assert_eq!(overridden.compat.versions.min, Some("5.5.2".to_string()));
+        assert_eq!(overridden.compat.versions.max, None);
+        assert_eq!(
+            compat_status(&overridden, Some("5.5.1")),
+            CompatibilityStatus::OutOfRange
+        );
+        assert_eq!(
+            compat_status(&overridden, Some("5.5.6")),
+            CompatibilityStatus::Verified
+        );
+
+        // 不带覆写加载：仓库 manifest 原样返回（覆写只落在临时 store，未污染仓库副本）。
+        let base = load_manifest(&repo_root(), "workbuddy").unwrap();
+        assert_eq!(base.compat.versions.min, Some("5.5.2".to_string()));
+    }
+
+    /// A3：覆写版本号不可解析 ⇒ 拒绝并回落仓库 manifest（不半合并）。
+    #[test]
+    fn override_invalid_version_is_rejected() {
+        let store = test_store("invalid");
+        let raw = r#"{ "compat": { "versions": { "min": "not-a-version", "max": null } } }"#;
+        std::fs::create_dir_all(store.join("platform_overrides")).unwrap();
+        std::fs::write(override_path(&store, "workbuddy"), raw).unwrap();
+
+        let result = load_manifest_with_override(&store, "workbuddy");
+        assert!(result.is_err(), "不可解析的版本号必须拒绝");
+
+        // 回落：直接读仓库 manifest 保持原样。
+        let base = load_manifest(&repo_root(), "workbuddy").unwrap();
+        assert_eq!(base.compat.versions.min, Some("5.5.2".to_string()));
+    }
+
+    /// A3：覆写下界高于上界 ⇒ 拒绝。
+    #[test]
+    fn override_min_above_max_is_rejected() {
+        let store = test_store("order");
+        let raw = r#"{ "compat": { "versions": { "min": "2.0.0", "max": "1.0.0" } } }"#;
+        std::fs::create_dir_all(store.join("platform_overrides")).unwrap();
+        std::fs::write(override_path(&store, "trae"), raw).unwrap();
+
+        assert!(load_manifest_with_override(&store, "trae").is_err());
+    }
+
+    /// A3：覆写文件缺失 ⇒ 仓库 manifest 原样返回。
+    #[test]
+    fn override_missing_file_keeps_base() {
+        let store = test_store("missing");
+        let manifest = load_manifest_with_override(&store, "trae").unwrap();
+        assert_eq!(manifest.compat.versions.min, None);
+        assert_eq!(manifest.compat.versions.max, None);
     }
 }
