@@ -89,3 +89,20 @@ export function getExternalBalanceSamples(provider: ExternalCreditProvider): Ext
     Number.isFinite(sample.sampledAt),
   );
 }
+
+/**
+ * E1 · 外部平台 → `platforms/<id>/manifest.json` 的目录 id。
+ *
+ * 外部三家（豆包 / Loomy / 小浣熊）与内置三平台共用同一份 manifest 形状；
+ * 本映射只做静态对齐，不读 localStorage、不影响既有设置 / 采样存储。
+ */
+export const EXTERNAL_PLATFORM_MANIFEST_IDS: readonly ExternalCreditProvider[] = [
+  "doubao",
+  "loomy",
+  "raccoon",
+];
+
+/** 取外部平台对应的 manifest 目录 id（与 provider 同值，保留函数便于后续改名解耦）。 */
+export function externalPlatformManifestId(provider: ExternalCreditProvider): string {
+  return provider;
+}

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "doubao",
+  "displayName": "豆包",
+  "labelKey": "product.doubao",
+  "home": "/s/doubao-cn/overview",
+  "slug": "doubao",
+  "kind": "external",
+  "scopes": ["doubao-cn"],
+  "regions": ["cn"],
+  "capabilities": ["checkin", "credits", "oauth", "gateway"],
+  "paths": [],
+  "processNames": [],
+  "authFile": {
+    "kind": "external-web-session",
+    "fields": ["imported-session"]
+  },
+  "compat": {
+    "versions": { "min": null, "max": null },
+    "fingerprints": ["doubao"],
+    "refreshWindow": { "kind": "preset", "minutes": 30 }
+  },
+  "checkin": { "supported": true },
+  "credits": { "supported": true },
+  "gateway": { "namespace": "doubao", "protocols": ["openai-compatible"] },
+  "riskLevel": "low",
+  "level": "official"
+}

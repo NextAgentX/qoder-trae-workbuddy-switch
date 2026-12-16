@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "loomy",
+  "displayName": "Loomy",
+  "labelKey": "product.loomy",
+  "home": "/s/loomy-cn/overview",
+  "slug": "loomy",
+  "kind": "external",
+  "scopes": ["loomy-cn"],
+  "regions": ["cn"],
+  "capabilities": ["credits", "oauth", "gateway"],
+  "paths": [],
+  "processNames": [],
+  "authFile": {
+    "kind": "external-web-session",
+    "fields": ["imported-session"]
+  },
+  "compat": {
+    "versions": { "min": null, "max": null },
+    "fingerprints": ["loomy"],
+    "refreshWindow": { "kind": "preset", "minutes": 30 }
+  },
+  "checkin": { "supported": false },
+  "credits": { "supported": true },
+  "gateway": { "namespace": "loomy", "protocols": ["openai-compatible"] },
+  "riskLevel": "low",
+  "level": "official"
+}

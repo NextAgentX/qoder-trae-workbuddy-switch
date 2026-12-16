@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+/**
+ * 门禁：平台 manifest / 插件清单的自洽性（E1 / A3 / A4 / E2 / E4 / G）。
+ *
+ * ## 为什么需要它
+ *
+ * E1 把平台差异从硬编码表收敛到 `platforms/<id>/manifest.json`。这份声明被前后端共享，
+ * 一旦手滑写错（作用域漂移、能力名拼错、compat 段缺字段、夹带凭据键名），旧的文本扫描
+ * 门禁守不住，所以交给本脚本在 `npm run build` 阶段断言。
+ *
+ * ## 判据
+ *
+ * 1. 每份 `platforms/<id>/manifest.json` 可解析、必填字段齐全、枚举取值合法；
+ * 2. 内置三平台 manifest 的作用域 / 能力与前端 `registry.ts` 描述符逐字对齐（对拍）；
+ * 3. 既有 6 个核心作用域 id 冻结不变；外部三作用域与 `scope.ts` 一致；
+ * 4. compat 段必须含 `versions` / `fingerprints` / `refreshWindow`；
+ * 5. 红线：manifest / 插件清单原文对凭据键集 0 命中；
+ * 6. `plugins/<id>/manifest.json`：分级枚举合法、外部默认 `enabled: false`、未信任。
+ *
+ * 用法：`node scripts/check-platforms.cjs`
+ * 退出码：0 = 一致；1 = 有漂移（逐条打印差异）。
+ */
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const ROOT = path.resolve(__dirname, "..");
+const PLATFORMS_DIR = path.join(ROOT, "platforms");
+const PLUGINS_DIR = path.join(ROOT, "plugins");
+
+const problems = [];
+const fail = (msg) => problems.push(msg);
+
+/** 与 `crates/buddy-switch-core/src/modules/backup.rs::CREDENTIAL_KEYS` 同源。 */
+const CREDENTIAL_KEYS = [
+  "access_token",
+  "refresh_token",
+  "accessToken",
+  "refreshToken",
+  "$wbEncrypted",
+  "jwt",
+];
+
+const KNOWN_CAPABILITIES = new Set([
+  "checkin",
+  "travel",
+  "credits",
+  "oauth",
+  "gateway",
+  "autoRotate",
+  "sessionCopy",
+]);
+
+const RISK_LEVELS = new Set(["low", "medium", "high"]);
+const PLUGIN_LEVELS = new Set(["official", "community", "experimental"]);
+
+/** 冻结的 6 个核心作用域 id（不得增删改）。 */
+const FROZEN_CORE_SCOPES = [
+  "wb-cn",
+  "wb-global",
+  "trae-cn",
+  "trae-global",
+  "qoder-cn",
+  "qoder-global",
+];
+const EXTERNAL_SCOPES = ["doubao-cn", "loomy-cn", "raccoon-cn"];
+
+function readJson(p) {
+  let raw;
+  try {
+    raw = fs.readFileSync(p, "utf8");
+  } catch (e) {
+    fail(`${path.relative(ROOT, p)}: 读取失败（${e.message}）`);
+    return null;
+  }
+  try {
+    return { raw, json: JSON.parse(raw) };
+  } catch (e) {
+    fail(`${path.relative(ROOT, p)}: JSON 解析失败（${e.message}）`);
+    return null;
+  }
+}
+
+/** 凭据红线：清单原文不得出现凭据键名字面量（0 命中）。 */
+function assertNoCredentialKeys(fileLabel, raw) {
+  for (const key of CREDENTIAL_KEYS) {
+    if (raw.includes(key)) {
+      fail(`${fileLabel}: 命中凭据键「${key}」—— 违反凭据红线（清单不得夹带凭据载体键名）`);
+    }
+  }
+}
+
+/** 从 `registry.ts` 某平台块里抽 `regions: [ … ]` / `capabilities: [ … ]` 字面量。 */
+function tsArrayField(ts, productKey, field) {
+  const anchor = ts.indexOf(`${productKey}: {`);
+  if (anchor < 0) {
+    fail(`registry.ts 找不到 \`${productKey}: {\``);
+    return [];
+  }
+  const rest = ts.slice(anchor);
+  const fieldIdx = rest.indexOf(`${field}:`);
+  if (fieldIdx < 0) {
+    fail(`registry.ts 的 ${productKey} 块缺 \`${field}\``);
+    return [];
+  }
+  const after = rest.slice(fieldIdx);
+  const open = after.indexOf("[");
+  const close = after.indexOf("]");
+  if (open < 0 || close < 0) {
+    fail(`registry.ts 的 ${productKey} \`${field}\` 不是数组字面量`);
+    return [];
+  }
+  return after
+    .slice(open + 1, close)
+    .split(",")
+    .map((item) => item.trim().replace(/^"|"$/g, ""))
+    .filter((item) => item.length > 0);
+}
+
+function loadRegistryDescriptor(productKey) {
+  const ts = fs.readFileSync(path.join(ROOT, "src/lib/platforms/registry.ts"), "utf8");
+  return {
+    regions: tsArrayField(ts, productKey, "regions"),
+    capabilities: tsArrayField(ts, productKey, "capabilities"),
+  };
+}
+
+function validatePlatformManifest(id, entry) {
+  const { raw, json } = entry;
+  const label = `platforms/${id}/manifest.json`;
+
+  assertNoCredentialKeys(label, raw);
+
+  for (const required of ["id", "displayName", "scopes", "regions", "capabilities", "compat", "riskLevel", "level"]) {
+    if (!(required in json)) {
+      fail(`${label}: 缺必填字段 \`${required}\``);
+    }
+  }
+  if (json.id !== id) fail(`${label}: id 与目录名不一致（${json.id}）`);
+
+  if (!Array.isArray(json.scopes) || json.scopes.length === 0) {
+    fail(`${label}: scopes 必须是非空数组`);
+  }
+  if (!Array.isArray(json.regions)) fail(`${label}: regions 必须是数组`);
+  if (!Array.isArray(json.capabilities)) fail(`${label}: capabilities 必须是数组`);
+
+  for (const cap of json.capabilities ?? []) {
+    if (!KNOWN_CAPABILITIES.has(cap)) {
+      fail(`${label}: 未知能力「${cap}」`);
+    }
+  }
+  if (json.riskLevel && !RISK_LEVELS.has(json.riskLevel)) {
+    fail(`${label}: riskLevel「${json.riskLevel}」不在 low/medium/high 内`);
+  }
+  if (json.level && !PLUGIN_LEVELS.has(json.level)) {
+    fail(`${label}: level「${json.level}」不在 official/community/experimental 内`);
+  }
+
+  // compat 段（A3 / A4）。
+  const compat = json.compat;
+  if (!compat || typeof compat !== "object") {
+    fail(`${label}: 缺 compat 段`);
+    return;
+  }
+  for (const field of ["versions", "fingerprints", "refreshWindow"]) {
+    if (!(field in compat)) fail(`${label}: compat 段缺 \`${field}\``);
+  }
+  if (!compat.versions || typeof compat.versions !== "object") {
+    fail(`${label}: compat.versions 必须是对象`);
+  }
+  if (!Array.isArray(compat.fingerprints)) {
+    fail(`${label}: compat.fingerprints 必须是数组`);
+  }
+  if (!compat.refreshWindow || typeof compat.refreshWindow !== "object") {
+    fail(`${label}: compat.refreshWindow 必须是对象`);
+  } else if (!["preset", "sliding"].includes(compat.refreshWindow.kind)) {
+    fail(`${label}: compat.refreshWindow.kind「${compat.refreshWindow.kind}」非法`);
+  }
+}
+
+// ── 1. 平台 manifest ──────────────────────────────────────────────────────
+
+const platformDirs = fs
+  .readdirSync(PLATFORMS_DIR, { withFileTypes: true })
+  .filter((d) => d.isDirectory())
+  .map((d) => d.name);
+
+const manifests = {};
+for (const id of platformDirs) {
+  const manifestPath = path.join(PLATFORMS_DIR, id, "manifest.json");
+  if (!fs.existsSync(manifestPath)) {
+    fail(`platforms/${id}/ 缺 manifest.json`);
+    continue;
+  }
+  const entry = readJson(manifestPath);
+  if (!entry) continue;
+  manifests[id] = entry.json;
+  validatePlatformManifest(id, entry);
+}
+
+// ── 2. 与前端 registry.ts 对拍（内置 + 外部共 6 个描述符）──────────────────
+
+const REGISTRY_PRODUCTS = ["workbuddy", "trae", "qoder", "doubao", "loomy", "raccoon"];
+for (const product of REGISTRY_PRODUCTS) {
+  const manifest = manifests[product];
+  if (!manifest) {
+    fail(`registry.ts 声明了平台 ${product}，但 platforms/${product}/manifest.json 缺失`);
+    continue;
+  }
+  const descriptor = loadRegistryDescriptor(product);
+  const regionsMatch = JSON.stringify([...manifest.regions].sort()) === JSON.stringify([...descriptor.regions].sort());
+  const capsMatch = JSON.stringify([...manifest.capabilities].sort()) === JSON.stringify([...descriptor.capabilities].sort());
+  if (!regionsMatch) {
+    fail(`${product}: manifest regions ${JSON.stringify(manifest.regions)} 与 registry.ts ${JSON.stringify(descriptor.regions)} 漂移`);
+  }
+  if (!capsMatch) {
+    fail(`${product}: manifest capabilities ${JSON.stringify(manifest.capabilities)} 与 registry.ts ${JSON.stringify(descriptor.capabilities)} 漂移`);
+  }
+}
+
+// ── 3. 冻结作用域核对 ────────────────────────────────────────────────────
+
+const builtinScopes = ["workbuddy", "trae", "qoder"].flatMap((id) => manifests[id]?.scopes ?? []);
+if (JSON.stringify(builtinScopes) !== JSON.stringify(FROZEN_CORE_SCOPES)) {
+  fail(`核心作用域被改动：${JSON.stringify(builtinScopes)} ≠ 冻结集合 ${JSON.stringify(FROZEN_CORE_SCOPES)}`);
+}
+const externalScopes = ["doubao", "loomy", "raccoon"].flatMap((id) => manifests[id]?.scopes ?? []);
+if (JSON.stringify(externalScopes) !== JSON.stringify(EXTERNAL_SCOPES)) {
+  fail(`外部作用域漂移：${JSON.stringify(externalScopes)} ≠ ${JSON.stringify(EXTERNAL_SCOPES)}`);
+}
+
+// ── 4. 插件清单（plugins/ 目录，E4 / G）───────────────────────────────────
+
+if (fs.existsSync(PLUGINS_DIR)) {
+  const pluginDirs = fs.readdirSync(PLUGINS_DIR, { withFileTypes: true }).filter((d) => d.isDirectory());
+  for (const dir of pluginDirs) {
+    const manifestPath = path.join(PLUGINS_DIR, dir.name, "manifest.json");
+    if (!fs.existsSync(manifestPath)) {
+      fail(`plugins/${dir.name}/ 缺 manifest.json`);
+      continue;
+    }
+    const entry = readJson(manifestPath);
+    if (!entry) continue;
+    const json = entry.json;
+    const label = `plugins/${dir.name}/manifest.json`;
+    assertNoCredentialKeys(label, entry.raw);
+
+    for (const required of ["id", "name", "kind", "level", "permissions", "trust"]) {
+      if (!(required in json)) fail(`${label}: 缺必填字段 \`${required}\``);
+    }
+    if (json.id !== dir.name) fail(`${label}: id 与目录名不一致（${json.id}）`);
+    if (!PLUGIN_LEVELS.has(json.level)) fail(`${label}: level「${json.level}」非法`);
+    // 默认保守：外部 / 实验插件默认不启用。
+    if (json.enabled !== false) {
+      fail(`${label}: 新插件默认必须 enabled=false（默认保守；需用户显式启用）`);
+    }
+    if (json.trust && json.trust.trusted !== false) {
+      fail(`${label}: 清单出厂默认 trust.trusted=false；显式信任属运行期决策，不写死在清单里`);
+    }
+    const perms = json.permissions ?? {};
+    for (const key of ["readConfig", "writeConfig", "switchAccount", "checkin"]) {
+      if (typeof perms[key] !== "boolean") fail(`${label}: permissions.${key} 必须是布尔值`);
+    }
+  }
+}
+
+// ── 5. schema.json 自身可解析 ─────────────────────────────────────────────
+
+const schemaEntry = readJson(path.join(PLATFORMS_DIR, "schema.json"));
+if (schemaEntry && schemaEntry.json.type !== "object") {
+  fail("platforms/schema.json: 根类型必须是 object");
+}
+
+// ── 汇总 ──────────────────────────────────────────────────────────────────
+
+if (problems.length > 0) {
+  console.error(`✗ check:platforms 发现 ${problems.length} 条漂移：`);
+  for (const p of problems) console.error(`  - ${p}`);
+  process.exit(1);
+}
+console.log(`✓ check:platforms 通过：${Object.keys(manifests).length} 份平台 manifest，作用域 / 能力 / compat / 凭据红线核对一致。`);

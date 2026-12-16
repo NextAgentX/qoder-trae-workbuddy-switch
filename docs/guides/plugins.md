@@ -1,0 +1,55 @@
+# 插件与平台清单贡献指南
+
+> 配套 spec：`docs/specs/PLATFORM-PLUGIN-MANIFEST.md`。本指南面向「按声明式清单接入一个新平台 / 新插件」的贡献者。
+
+## 1. 接入尺子（方向稿 G 及格线）
+
+一个新平台 / 新插件应当只新增：
+
+1. `plugins/<id>/manifest.json`（或 `platforms/<id>/manifest.json`）；
+2. 一个适配器文件（登录 / 签到 / 额度 / 切号至少两项；本阶段适配器机制尚未开放，见 §5）。
+
+**不改** `registry.ts` 主体、不改动既有页面组件、不新增后端命令路由。PR diff 文件数 ≤ 2 是 E1 的验收尺子。
+
+## 2. 清单字段速查
+
+| 字段 | 必填 | 说明 |
+|:--|:--:|:--|
+| `id` | ✅ | 小写字母 / 数字 / 连字符，目录名与之一致 |
+| `name` / `displayName` | ✅ | 展示名 |
+| `kind` | ✅ | `export`（出口）/ `entry`（入口）/ `platform`（平台） |
+| `level` | ✅ | `official` / `community` / `experimental` |
+| `enabled` | ✅ | 出厂必须 `false`；启用是用户在设置里的显式决策 |
+| `permissions` | ✅ | `readConfig` / `writeConfig` / `switchAccount` / `checkin`，逐项布尔 |
+| `trust` | ✅ | 出厂 `trusted: false`；`sha256` 钉扎可空 |
+| `endpoints` | — | 允许访问的端点白名单；空 = 不允许外联 |
+| `compat` | ✅ | `versions` / `fingerprints` / `refreshWindow` |
+
+## 3. 分级与准入门槛
+
+- **experimental（实验）**：默认隐藏、不加载；用于先验证真实需求（如 `plugins/minimax-code` 占位）。
+- **community（社区）**：通过准入门槛后由评审收录；仍需显式信任。
+- **official（官方）**：随仓发布，经过完整回归。
+
+准入门槛（方向稿 G）：① 有真实账号治理需求（签到 / 额度 / 切号 / 网关至少占二）；
+② 上游接口可稳定观察；③ 合规风险可控（见 `docs/specs/RISK-CONTROLS-DESIGN.md` + 免责声明）。
+
+## 4. 红线（提交前自查）
+
+- 清单与适配器文本**不得**出现凭据键名 / 明文凭据；门禁 `check:platforms` 对凭据键集 0 命中。
+- 新自动开关默认关；写操作先备份、预检失败 0 写入。
+- 插件不得读写其他作用域的账号库；跨号池严格隔离。
+- 未信任插件不执行；哈希钉扎不符拒绝；写权限未声明拒绝；每次裁决留审计记录。
+
+## 5. 当前未开放的能力
+
+- 脚本插件（subprocess / daemon）执行通道：威胁模型拍板后开放，且仅出口方向。
+- 运行期插件启停 / 排序状态持久化；外部插件端点白名单运行期校验。
+- 官方插件目录市场与签名分发。
+
+## 6. 自检命令
+
+```powershell
+node scripts/check-platforms.cjs   # manifest / 插件清单自洽性
+npm run build                      # 全量门禁 + 单测 + 构建
+```

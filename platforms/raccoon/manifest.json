@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "raccoon",
+  "displayName": "商汤小浣熊",
+  "labelKey": "product.raccoon",
+  "home": "/s/raccoon-cn/overview",
+  "slug": "raccoon",
+  "kind": "external",
+  "scopes": ["raccoon-cn"],
+  "regions": ["cn"],
+  "capabilities": ["credits", "oauth", "gateway"],
+  "paths": [],
+  "processNames": [],
+  "authFile": {
+    "kind": "external-web-session",
+    "fields": ["imported-session"]
+  },
+  "compat": {
+    "versions": { "min": null, "max": null },
+    "fingerprints": ["raccoon"],
+    "refreshWindow": { "kind": "preset", "minutes": 30 }
+  },
+  "checkin": { "supported": false },
+  "credits": { "supported": true },
+  "gateway": { "namespace": "raccoon", "protocols": ["openai-compatible"] },
+  "riskLevel": "low",
+  "level": "official"
+}

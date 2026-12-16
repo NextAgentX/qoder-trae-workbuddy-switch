@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "qoder",
+  "displayName": "Qoder",
+  "labelKey": "product.qoder",
+  "home": "/qoder/accounts",
+  "slug": "qoder",
+  "dirName": "qoder",
+  "kind": "builtin",
+  "scopes": ["qoder-cn", "qoder-global"],
+  "regions": ["cn", "global"],
+  "capabilities": ["checkin", "credits", "oauth", "gateway"],
+  "paths": [],
+  "processNames": [],
+  "authFile": {
+    "kind": "qoder-cosy",
+    "fields": ["session-credential"]
+  },
+  "compat": {
+    "versions": { "min": null, "max": null },
+    "fingerprints": ["qoder"],
+    "refreshWindow": { "kind": "preset", "minutes": 30 }
+  },
+  "checkin": { "supported": true },
+  "credits": { "supported": true },
+  "gateway": { "namespace": "qoder", "protocols": ["openai-compatible"] },
+  "riskLevel": "low",
+  "level": "official"
+}
