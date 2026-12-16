@@ -1285,6 +1285,9 @@ mod tests {
             budget_usd_daily: None,
             budget_usd_monthly: None,
             concurrency: None,
+            client: None,
+            model_plan: None,
+            models: Vec::new(),
         }
     }
 

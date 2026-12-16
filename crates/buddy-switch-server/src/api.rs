@@ -659,6 +659,11 @@ fn api_routes() -> Router {
             "/api/unified-gateway/keys/namespaces",
             post(api_unified_gateway_update_key_authorization),
         )
+        // ★ D3：改绑接入客户端 / 模型方案 / 模型清单（与命名空间授权正交）。
+        .route(
+            "/api/unified-gateway/keys/client",
+            post(api_unified_gateway_update_key_client),
+        )
         .route(
             "/api/unified-gateway/keys/usage",
             get(api_unified_gateway_key_usage),
@@ -9242,10 +9247,35 @@ async fn api_unified_gateway_create_key(Json(body): Json<Value>) -> Response {
         .filter(|name| !name.is_empty())
         .unwrap_or("未命名")
         .to_string();
-    match crate::unified_gateway_host::shared_state()
-        .keys
-        .create_with_key(name, namespaces, biz_namespace, custom_key_from_body(&body))
-    {
+    // D3：客户端绑定 / 模型方案 / 模型清单（前端发 camelCase）。
+    let client = body
+        .get("client")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let model_plan = body
+        .get("modelPlan")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let models: Vec<String> = body
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    match crate::unified_gateway_host::shared_state().keys.create_with_binding(
+        name,
+        namespaces,
+        biz_namespace,
+        custom_key_from_body(&body),
+        client,
+        model_plan,
+        models,
+    ) {
         Ok((record, plaintext)) => {
             json_ok(json!({ "ok": true, "key": plaintext, "record": record.masked() }))
         }
@@ -9309,6 +9339,39 @@ async fn api_unified_gateway_update_key_authorization(Json(body): Json<Value>) -
     match crate::unified_gateway_host::shared_state()
         .keys
         .update_authorization(id, namespaces, biz_namespace)
+    {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/unified-gateway/keys/client —— 改绑某把 Key 的接入客户端 / 模型方案 / 模型清单。
+///
+/// ★ 只动 `client` / `modelPlan` / `models`，不动命名空间授权、策略、明文台账。
+async fn api_unified_gateway_update_key_client(Json(body): Json<Value>) -> Response {
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    let client = body
+        .get("client")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let model_plan = body
+        .get("modelPlan")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let models: Vec<String> = body
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    match crate::unified_gateway_host::shared_state()
+        .keys
+        .update_client_binding(id, client, model_plan, models)
     {
         Ok(()) => json_ok(json!({ "ok": true })),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),

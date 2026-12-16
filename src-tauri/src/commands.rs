@@ -6029,6 +6029,9 @@ pub async fn create_unified_api_key(
     namespaces: Vec<String>,
     biz_namespace: Option<String>,
     custom_key: Option<String>,
+    client: Option<String>,
+    model_plan: Option<String>,
+    models: Vec<String>,
 ) -> Result<Value, String> {
     let name = name
         .map(|value| value.trim().to_string())
@@ -6036,14 +6039,40 @@ pub async fn create_unified_api_key(
         .unwrap_or_else(|| "未命名".to_string());
     let state = unified_gateway::shared_state();
     tauri::async_runtime::spawn_blocking(move || {
-        let (record, plaintext) =
-            state
-                .keys
-                .create_with_key(name, namespaces, biz_namespace, custom_key)?;
+        let (record, plaintext) = state.keys.create_with_binding(
+            name,
+            namespaces,
+            biz_namespace,
+            custom_key,
+            client,
+            model_plan,
+            models,
+        )?;
         Ok(json!({ "ok": true, "key": plaintext, "record": record.masked() }))
     })
     .await
     .map_err(|error| format!("创建统一密钥失败: {error}"))?
+}
+
+/// POST /api/unified-gateway/keys/client —— 改绑某把 Key 的接入客户端 / 模型方案 / 模型清单。
+///
+/// 与命名空间授权、配额策略正交：只动 `client` / `modelPlan` / `models`。
+#[tauri::command]
+pub async fn update_unified_api_key_client(
+    id: String,
+    client: Option<String>,
+    model_plan: Option<String>,
+    models: Vec<String>,
+) -> Result<Value, String> {
+    let state = unified_gateway::shared_state();
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .keys
+            .update_client_binding(&id, client, model_plan, models)
+    })
+    .await
+    .map_err(|error| format!("更新密钥客户端绑定失败: {error}"))?
+    .map(|()| json!({ "ok": true }))
 }
 
 /// POST /api/unified-gateway/keys/plaintext —— 用户点「保存到本软件」后把明文写入台账。
