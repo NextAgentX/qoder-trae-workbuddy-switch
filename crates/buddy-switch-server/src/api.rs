@@ -269,6 +269,8 @@ fn api_routes() -> Router {
         .route("/api/logs/runtime/clear", post(api_clear_runtime_logs))
         .route("/api/logs/runtime/slow-call", post(api_report_slow_call))
         .route("/api/credential-health", get(api_credential_health))
+        .route("/api/credential-health/timeline", get(api_credential_health_timeline))
+        .route("/api/credential-health/alerts", get(api_credential_health_alerts))
         .route("/api/logs/open-dir", post(api_open_logs_dir))
         .route("/api/switch/progress", get(api_switch_progress))
         .route("/api/sessions", get(api_sessions))
@@ -2232,6 +2234,34 @@ async fn api_credential_health(RawQuery(query): RawQuery) -> Response {
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
     }
+}
+
+/// GET /api/credential-health/timeline —— 单账号「刷新成功 / 被吊销 / 归因」时间线。
+///
+/// 参数：`product`（默认 workbuddy）/ `region`（可选）/ `accountId`。只读台账，不触上游。
+async fn api_credential_health_timeline(RawQuery(query): RawQuery) -> Response {
+    let read = |key: &str| query_value(query.as_deref(), key);
+    let product = read("product").unwrap_or_else(|| "workbuddy".to_string());
+    let region = match read("region").as_deref() {
+        Some("all") | Some("") | None => None,
+        Some(value) => Some(value.to_string()),
+    };
+    let account_id = read("accountId").unwrap_or_default();
+    if account_id.is_empty() {
+        return json_err("缺少 accountId".to_string(), StatusCode::BAD_REQUEST);
+    }
+    json_ok(credential_health::timeline(&product, region.as_deref(), &account_id))
+}
+
+/// GET /api/credential-health/alerts —— 近 `minutes` 分钟内又被吊销 / 吊销前预警的账号。
+///
+/// 参数：`minutes`（默认 1440 = 24h）。只读台账，不做任何治理动作。
+async fn api_credential_health_alerts(RawQuery(query): RawQuery) -> Response {
+    let read = |key: &str| query_value(query.as_deref(), key);
+    let minutes = read("minutes")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(24 * 60);
+    json_ok(credential_health::pending_alerts(minutes))
 }
 
 /// GET /api/account/token-today —— 逐账号「今日 Token」（网关 + 客户端两路，按 region）。
@@ -4359,6 +4389,13 @@ async fn api_refresh_token(Json(body): Json<Value>) -> Response {
         return json_err("账号不存在".to_string(), StatusCode::BAD_REQUEST);
     };
     let fresh = refresh::refresh_account_token_for(region, acc).await;
+    // F4 · 迁移冻结：core 闸门已拒绝并带 `crypto.migration.frozen` 码，HTTP 侧同步透出，
+    // 前端认码后展示「已冻结，暂停刷新」横幅，而不是当成一次普通刷新失败。
+    if fresh.get("reason").and_then(Value::as_str) == Some("migration_frozen") {
+        if let Some(error) = fresh.get("frozenError").and_then(Value::as_str) {
+            return json_err(error.to_string(), StatusCode::LOCKED);
+        }
+    }
     if let Some(error) = fresh
         .get("refreshStoreError")
         .or_else(|| fresh.get("refresh_store_error"))

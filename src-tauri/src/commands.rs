@@ -2889,6 +2889,13 @@ pub async fn refresh_account_token(
     let region = parse_region(region.as_deref());
     let acc = account::find_account_for(region, &account_id).ok_or("账号不存在")?;
     let fresh = refresh::refresh_account_token_for(region, acc).await;
+    // F4 · 迁移冻结：core 闸门已拒绝并带 `crypto.migration.frozen` 码，IPC 侧同步透出，
+    // 前端认码后展示冻结横幅，不当成普通刷新失败。
+    if fresh.get("reason").and_then(Value::as_str) == Some("migration_frozen") {
+        if let Some(error) = fresh.get("frozenError").and_then(Value::as_str) {
+            return Err(error.to_string());
+        }
+    }
     if let Some(error) = fresh.get("refresh_store_error").and_then(Value::as_str) {
         return Err(error.to_string());
     }
@@ -3040,6 +3047,35 @@ pub async fn credential_health_summary(
     })
     .await
     .map_err(|error| format!("读取凭据健康台账失败: {error}"))
+}
+
+/// B1 · 单账号健康时间线（刷新成功 / 被吊销 / 归因）。只读本地台账。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn credential_health_timeline(
+    product: Option<String>,
+    region: Option<String>,
+    account_id: String,
+) -> Result<Value, String> {
+    let product = product.unwrap_or_else(|| "workbuddy".to_string());
+    let region = match region.as_deref() {
+        None | Some("") | Some("all") => None,
+        Some("global") => Some("global".to_string()),
+        Some(_) => Some("cn".to_string()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        credential_health::timeline(&product, region.as_deref(), &account_id)
+    })
+    .await
+    .map_err(|error| format!("读取账号健康时间线失败: {error}"))
+}
+
+/// B5 · 近 `minutes` 分钟内又被吊销 / 吊销前预警的账号清单。只读本地台账。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn credential_health_alerts(minutes: Option<i64>) -> Result<Value, String> {
+    let minutes = minutes.unwrap_or(24 * 60);
+    tauri::async_runtime::spawn_blocking(move || credential_health::pending_alerts(minutes))
+        .await
+        .map_err(|error| format!("读取吊销预警清单失败: {error}"))
 }
 
 /// POST /api/logs/runtime/clear —— 清空全部运行日志（**不可逆**）。

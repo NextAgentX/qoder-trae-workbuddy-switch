@@ -863,6 +863,8 @@ export const zh = {
   "shared.drawer.checkin.result.already": "已签到",
   "shared.drawer.checkin.result.fail": "失败",
   "shared.drawer.checkin.result.none": "未签到",
+  // B1 · 抽屉「健康时间线」区块（刷新成功 / 被吊销 / 归因）。
+  "shared.drawer.health.title": "健康时间线",
   // 详情区块全空时的空态（四要素里的 title / description；出口由调用方以 ReactNode 注入）。
   "shared.drawer.empty.title": "暂无详情",
   "shared.drawer.empty.description": "该账号暂时没有可展示的详情；可重新检测后再试。",

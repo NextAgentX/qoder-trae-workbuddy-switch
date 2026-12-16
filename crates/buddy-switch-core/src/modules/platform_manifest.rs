@@ -142,6 +142,24 @@ pub fn manifest_path(repo_root: &Path, id: &str) -> PathBuf {
     repo_root.join("platforms").join(id).join("manifest.json")
 }
 
+/// 刷新 / 保活窗口回落默认值（分钟）：manifest 缺失或未声明 `minutes` 时使用。
+/// 对齐上游闲置容忍线（#275 / #270）：保活节奏必须早于上游清理闲置会话的阈值。
+pub const DEFAULT_REFRESH_WINDOW_MINUTES: u64 = 30;
+
+/// 某平台 manifest 声明的刷新 / 保活窗口分钟数；读取失败或未声明时回落
+/// [`DEFAULT_REFRESH_WINDOW_MINUTES`]。
+pub fn refresh_window_minutes(id: &str) -> u64 {
+    load_manifest(&repo_root(), id)
+        .map(|manifest| {
+            manifest
+                .compat
+                .refresh_window
+                .minutes
+                .unwrap_or(DEFAULT_REFRESH_WINDOW_MINUTES)
+        })
+        .unwrap_or(DEFAULT_REFRESH_WINDOW_MINUTES)
+}
+
 /// 读取并解析一份内置平台 manifest。
 ///
 /// 失败即 `Err`（fail-closed）：不补默认值、不猜字段。
@@ -483,6 +501,21 @@ mod tests {
         assert_eq!(
             compat_status(&narrow, Some("2.0.0")),
             CompatibilityStatus::OutOfRange
+        );
+    }
+
+    /// B2 · 续期窗口按平台 manifest 取值；缺失 / 坏 id 回落默认 30 分钟。
+    #[test]
+    fn refresh_window_minutes_reads_manifest_or_falls_back() {
+        let wb = load_manifest(&repo_root(), "workbuddy").unwrap();
+        assert_eq!(
+            refresh_window_minutes("workbuddy"),
+            wb.compat.refresh_window.minutes.unwrap_or(DEFAULT_REFRESH_WINDOW_MINUTES)
+        );
+        // 未知平台不抛错，回落默认窗口。
+        assert_eq!(
+            refresh_window_minutes("does-not-exist"),
+            DEFAULT_REFRESH_WINDOW_MINUTES
         );
     }
 

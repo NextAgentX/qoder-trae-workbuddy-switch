@@ -16,6 +16,9 @@ use crate::modules::config::{
     http_request, load_checkin_config, norm_ts, now_ms, RunFlagGuard, WORKBUDDY_API_PREFIX,
 };
 use crate::modules::credential_health;
+use crate::modules::crypto_at_rest;
+use crate::modules::platform_manifest;
+use crate::modules::precondition;
 use crate::modules::region::{region_spec, Region};
 
 // 保活运行标志按 region 独立：CN / Global 都会真正执行保活，若共用一个全局标志，
@@ -29,6 +32,18 @@ fn keepalive_running_flag(region: Region) -> &'static AtomicBool {
         Region::Cn => &KEEPALIVE_RUNNING_CN,
         Region::Global => &KEEPALIVE_RUNNING_GLOBAL,
     }
+}
+
+/// F4 · 迁移冻结拒绝：把冻结闸门的带码错误挂到账号 / 结果上。
+///
+/// 冻结期内任何刷新入口都不得真正触碰上游；调用方认 `reason = migration_frozen`
+/// 与 `frozenError`（wire 编码，码 `crypto.migration.frozen`）。
+fn frozen_reject(account: Value, error: String) -> Value {
+    let mut account = account;
+    account["skipped"] = json!(true);
+    account["reason"] = json!("migration_frozen");
+    account["frozenError"] = json!(error);
+    account
 }
 
 /// `expiresIn` / `refreshExpiresIn`（相对秒）的合理上界：10 年。
@@ -249,6 +264,11 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
     let gate = refresh_gate(region, &identity);
     let _serialized = gate.lock().await;
 
+    // F4 · 迁移冻结：冻结期内拒绝一切刷新（带 `crypto.migration.frozen` 码），不触上游。
+    if let Err(error) = crypto_at_rest::ensure_not_migration_frozen() {
+        return frozen_reject(account, error);
+    }
+
     // ★ 拿到闸门后重读：等待期间别人可能已经轮换过令牌。
     let mut account = freshest_account(region, &account);
     let refresh_snapshot = account.clone();
@@ -280,6 +300,12 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
             .unwrap_or_else(|| "缺少 refresh token，无法刷新，需重新登录".to_string()));
         let on_disk = account.clone();
         persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
+        return account;
+    }
+    // A2 · 写前预检：在确认有 refresh-token 之后、触上游之前，再核其余必备字段；
+    // 预检失败 0 写入、不发请求。信封 / 缺 rt 已由上面的既有分支分类。
+    if let Err(error) = precondition::check_account_for("workbuddy", &account) {
+        account["refresh_transient_error"] = json!(error);
         return account;
     }
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
@@ -503,13 +529,20 @@ pub async fn ensure_fresh_token(account: Value, cfg: &Value) -> Value {
 
 /// 按 region 惰性刷新：expiresAt 缺失或剩余 < lazy_refresh_hours 则刷新。
 pub async fn ensure_fresh_token_for(region: Region, mut account: Value, cfg: &Value) -> Value {
-    let lazy_h = cfg
+    // F4 · 迁移冻结：冻结期内惰性刷新直接放行原样返回，不触上游。
+    if let Err(error) = crypto_at_rest::ensure_not_migration_frozen() {
+        return frozen_reject(account, error);
+    }
+    // 续期窗口：用户显式配置的 `lazy_refresh_hours` 优先；未配置时按平台 manifest 声明的
+    // 闲置容忍窗口（#275 / #270）取分钟数，避免用一份全局硬编码时长覆盖各平台差异。
+    let lazy_minutes = cfg
         .get("lazy_refresh_hours")
         .and_then(|v| v.as_i64())
-        .unwrap_or(24);
+        .map(|hours| hours * 60)
+        .unwrap_or_else(|| platform_manifest::refresh_window_minutes("workbuddy") as i64);
     let exp = account.get("expiresAt").and_then(|v| v.as_i64());
     let stale = match exp {
-        Some(e) => now_ms() >= e || e - now_ms() < lazy_h * 3600 * 1000,
+        Some(e) => now_ms() >= e || e - now_ms() < lazy_minutes * 60 * 1000,
         None => true,
     };
     let has_rt = !account
@@ -538,6 +571,14 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
     let Some(_guard) = RunFlagGuard::try_acquire(keepalive_running_flag(region)) else {
         return json!({"skipped": "already_running"});
     };
+    // F4 · 迁移冻结：冻结期内保活整轮跳过，带 `crypto.migration.frozen` 码。
+    if let Err(error) = crypto_at_rest::ensure_not_migration_frozen() {
+        return json!({
+            "skipped": true,
+            "reason": "migration_frozen",
+            "error": error,
+        });
+    }
     let cfg = load_checkin_config();
     let keep_days = cfg
         .get("keepalive_days")
@@ -658,6 +699,7 @@ mod tests {
     // 不存在「持锁跨线程唤醒」的风险；clippy 的 await_holding_lock 在这里是误报。
     #![allow(clippy::await_holding_lock)]
     use super::*;
+    use crate::modules::error_code::ErrorCode;
 
     /// 触及保活全局状态的用例必须**串行**：`KEEPALIVE_RUNNING_CN` 是**进程级**全局标志，
     /// cargo test 默认并行时，一个用例持有它会让另一个拿到 `skipped/already_running`
@@ -1084,5 +1126,81 @@ mod tests {
         );
         assert_eq!(token_fingerprint(""), "<empty>");
         assert_eq!(token_fingerprint("   "), "<empty>");
+    }
+
+    /// F4 · 迁移冻结闸门：三个刷新入口在冻结期都必须被拒绝，且带 `crypto.migration.frozen` 码。
+    ///
+    /// 冻结的语义是「暂停一切后台刷新，不触上游」；若任一入口绕过闸门直接发请求，
+    /// 被上游作废的旧 refresh-token 复用会被误判成外部吊销。
+    #[tokio::test]
+    async fn frozen_blocks_refresh_with_crypto_migration_frozen_code() {
+        let _keepalive = keepalive_lock();
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-frozen-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create isolated home");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        crypto_at_rest::mark_migration_frozen("r2 test").expect("标记冻结");
+        let account = json!({
+            "id": "acc-frozen",
+            "uid": "u-frozen",
+            "access_token": "AT",
+            "refresh_token": "RT",
+            "expiresAt": 9_999_999_999_999i64,
+        });
+
+        // 手动刷新
+        let fresh = refresh_account_token_for(Region::Cn, account.clone()).await;
+        assert_eq!(
+            fresh.get("reason").and_then(Value::as_str),
+            Some("migration_frozen"),
+            "冻结时刷新必须被闸门拒绝"
+        );
+        let wire = fresh
+            .get("frozenError")
+            .and_then(Value::as_str)
+            .expect("冻结错误必须带码");
+        assert_eq!(
+            crate::modules::error_code::decode_wire(wire).code,
+            Some(ErrorCode::CryptoMigrationFrozen)
+        );
+
+        // 惰性刷新
+        let kept = ensure_fresh_token_for(Region::Cn, account.clone(), &json!({})).await;
+        assert_eq!(
+            kept.get("reason").and_then(Value::as_str),
+            Some("migration_frozen")
+        );
+
+        // 保活整轮
+        let keep = run_keepalive_cycle_for(Region::Cn).await;
+        assert_eq!(
+            keep.get("reason").and_then(Value::as_str),
+            Some("migration_frozen")
+        );
+
+        crypto_at_rest::clear_migration_frozen().expect("解除冻结");
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A2 · 漂移账号（缺必备字段）在触上游之前被预检拦截，带 `err.upstream.changed` 码。
+    ///
+    /// 该账号带 refresh-token，若无预检会继续发刷新请求；断言错误码即可证明拦截发生在
+    /// 网络调用之前。预检失败不写账号库（本路径只挂 `refresh_transient_error` 返回）。
+    #[tokio::test]
+    async fn precondition_rejects_drifted_account_without_upstream_call() {
+        let account = json!({"uid": "u", "refresh_token": "rt"});
+        let out = refresh_account_token_for(Region::Cn, account).await;
+        let wire = out
+            .get("refresh_transient_error")
+            .and_then(Value::as_str)
+            .expect("预检失败必须带错误");
+        assert_eq!(
+            crate::modules::error_code::decode_wire(wire).code,
+            Some(ErrorCode::UpstreamChanged)
+        );
     }
 }

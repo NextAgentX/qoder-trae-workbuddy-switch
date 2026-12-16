@@ -468,6 +468,20 @@ export const en = {
   "settings.credentialHealth.lastRefresh": "Refresh: {time}",
   "settings.credentialHealth.lastRevoke": "Revoke: {time}",
 
+  // ---- Settings → Diagnostics · doctor report card (doctor-report-card.tsx) ----
+  "settings.doctor.groupTitle": "Diagnostics",
+  "settings.doctor.intro":
+    "Checks whether this machine meets the conditions to work normally. Reads local results only; no upstream request.",
+  "settings.doctor.refresh": "Re-check",
+  "settings.doctor.loading": "Generating diagnostic report…",
+  "settings.doctor.empty": "There are no diagnostic items yet.",
+  "settings.doctor.summary": "Ok {ok} · Warn {warn} · Fail {fail} · Skipped {skip}",
+  "settings.doctor.statusOk": "Ok",
+  "settings.doctor.statusWarn": "Warn",
+  "settings.doctor.statusFail": "Fail",
+  "settings.doctor.statusSkip": "Skipped",
+  "settings.doctor.nextAction": "Next: {action}",
+
   // ⚠️ This is THIS TOOL's own log (gateway startup, account switch, background tasks, panics).
   //    It is a different thing from the gateway request log (JSON, for statistics) and from the
   //    upstream client's log — the copy must keep them apart.

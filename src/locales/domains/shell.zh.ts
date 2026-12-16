@@ -480,6 +480,20 @@ export const zh = {
   "settings.credentialHealth.lastRefresh": "刷新：{time}",
   "settings.credentialHealth.lastRevoke": "吊销：{time}",
 
+  // ---- 设置页「诊断」分区 · doctor 体检卡片（doctor-report-card.tsx）----
+  "settings.doctor.groupTitle": "诊断体检",
+  "settings.doctor.intro":
+    "逐条检查本机环境是否满足正常工作条件；只读本地体检结果，不触发任何上游请求。",
+  "settings.doctor.refresh": "重新检查",
+  "settings.doctor.loading": "正在生成体检报告…",
+  "settings.doctor.empty": "当前没有体检项。",
+  "settings.doctor.summary": "正常 {ok} · 警告 {warn} · 异常 {fail} · 未运行 {skip}",
+  "settings.doctor.statusOk": "正常",
+  "settings.doctor.statusWarn": "警告",
+  "settings.doctor.statusFail": "异常",
+  "settings.doctor.statusSkip": "未运行",
+  "settings.doctor.nextAction": "下一步：{action}",
+
   // ---- 设置页「日志」分区 · 运行日志卡片（runtime-log-card.tsx）----
   // ⚠️ 这份是**本工具自己**的日志（网关起不来 / 切号失败 / panic）。
   //    与「网关请求日志」（JSON、面向统计）和「客户端日志」是三件不同的事 —— 文案里必须分清。

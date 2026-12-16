@@ -780,6 +780,8 @@ export const en = {
   "shared.drawer.checkin.result.already": "Already checked in",
   "shared.drawer.checkin.result.fail": "Failed",
   "shared.drawer.checkin.result.none": "Not checked in",
+  // B1 · drawer "Health timeline" section (refresh success / revoked / attribution).
+  "shared.drawer.health.title": "Health timeline",
   "shared.drawer.empty.title": "No details",
   "shared.drawer.empty.description": "No details to show for this account yet; re-check and try again.",
 

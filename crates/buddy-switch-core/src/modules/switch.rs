@@ -200,6 +200,34 @@ pub fn switch_account_cross_with_sync(
                 .to_string(),
         );
     }
+    // B2 · 跳过桌面端活跃账号：目标账号就是客户端当前登录账号、且客户端进程在跑时，
+    // 无需再关进程 / 写认证 / 重启 —— 直接返回已跳过并给出明确原因（#270）。
+    let target_uid = acc
+        .get("uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|uid| !uid.is_empty())
+        .map(str::to_string);
+    let current_uid = auth_file::import_from_auth_file_for(region)
+        .map(|v| {
+            v.get("uid")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|uid| !uid.is_empty())
+                .map(str::to_string)
+        })
+        .flatten();
+    if let (Some(target_uid), Some(current_uid)) = (target_uid, current_uid) {
+        let running = crate::modules::process::is_workbuddy_running_for(region);
+        if let Some(reason) = active_skip_reason(&target_uid, &current_uid, running) {
+            return Ok(json!({
+                "ok": true,
+                "skipped": "already_active",
+                "reason": reason,
+                "account": account::account_display_name(&acc),
+            }));
+        }
+    }
     // A2 · 写前预检：必备字段齐全才允许继续；预检失败在关闭进程 / 写入任何文件之前返回。
     precondition::check_switch_target(&acc)?;
     let backup = auth_file::backup_auth_file_for(region);
@@ -306,6 +334,17 @@ pub fn switch_account_cross_with_sync(
 /// （WorkBuddy 5.6 起客户端写的是信封，而我方 OAuth 拿到的是明文；让信封覆盖明文会让
 /// 签到 / 积分 / 网关这些需要明文 Bearer 的链路静默失效）。回捕走同一条路径才不会
 /// 绕过这个保护。
+/// B2 · 桌面端活跃账号避让判定：目标账号就是当前登录账号、且客户端进程在跑 ⇒ 跳过切号。
+///
+/// 纯谓词，便于单测；`running` 由进程探测层给出。返回跳过原因（`None` = 继续切换）。
+fn active_skip_reason(target_uid: &str, current_uid: &str, running: bool) -> Option<&'static str> {
+    if running && !target_uid.is_empty() && target_uid == current_uid {
+        Some("目标账号已是客户端当前登录账号，且客户端正在运行，无需切换")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn capture_client_login_into_store(
     region: Region,
     expected_uid: &str,
@@ -325,6 +364,20 @@ pub(crate) fn capture_client_login_into_store(
     };
     if captured_uid != expected_uid.trim() {
         // 客户端登录的是另一个账号 —— 不碰账号库。
+        return Ok(None);
+    }
+    // 仅当客户端快照的 `expiresAt` **不早于** 账号库现存值才写回：客户端在运行期间可能
+    // 拿到旧的 / 过期会话，若无条件覆盖，会把账号库里更新的令牌倒灌成旧令牌（issue #275）。
+    // 库内无到期时间而客户端有 ⇒ 允许回补；两边都缺 ⇒ 不动账号库。
+    let stored = account::find_account_for(region, expected_uid.trim());
+    let stored_exp = stored.and_then(|s| s.get("expiresAt").and_then(Value::as_i64));
+    let captured_exp = current.get("expiresAt").and_then(Value::as_i64);
+    let should_write = match (stored_exp, captured_exp) {
+        (Some(stored), Some(captured)) => captured >= stored,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    if !should_write {
         return Ok(None);
     }
     account::save_collected_account_for(region, current)
@@ -398,6 +451,71 @@ mod tests {
         assert_eq!(before, after, "uid 不同时账号库一个字都不该动");
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// B2 · 回吸只在客户端快照 `expiresAt` 不早于库内时写回：客户端会话更旧时，
+    /// 不得把账号库里更新的令牌倒灌成旧令牌（issue #275）。
+    #[test]
+    fn capture_does_not_overwrite_newer_store_token() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-capture-stale-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("创建隔离目录");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+        let region = Region::Cn;
+
+        // 账号库里是更新的会话（到期时间更晚）。
+        account::save_collected_account_for(
+            region,
+            json!({
+                "id": "acct-stale",
+                "uid": "uid-stale",
+                "access_token": "store-new-token",
+                "refresh_token": "store-new-refresh",
+                "expiresAt": 9_999_999_999i64,
+            }),
+        )
+        .expect("铺账号库");
+
+        // 客户端认证文件：同 uid，但会话更旧（到期时间更早）。
+        auth_file::write_account_to_auth_file_for(
+            region,
+            &json!({
+                "id": "acct-stale",
+                "uid": "uid-stale",
+                "access_token": "client-old-token",
+                "refresh_token": "client-old-refresh",
+                "expiresAt": 1_000i64,
+                "domain": "www.codebuddy.cn",
+            }),
+        )
+        .expect("写客户端认证文件");
+
+        let captured = capture_client_login_into_store(region, "uid-stale").expect("回捕不报错");
+        assert_eq!(captured, None, "客户端更旧时不得写回账号库");
+        let saved = account::find_account_for(region, "acct-stale").expect("账号仍在库里");
+        assert_eq!(
+            saved.get("access_token").and_then(Value::as_str),
+            Some("store-new-token"),
+            "更新的库内令牌不得被旧客户端快照覆盖"
+        );
+        assert_eq!(
+            saved.get("expiresAt").and_then(Value::as_i64),
+            Some(9_999_999_999i64)
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// B2 · 活跃避让谓词：同 uid + 进程在跑 ⇒ 跳过；进程未跑 / uid 不同 ⇒ 继续切换。
+    #[test]
+    fn active_skip_only_when_same_uid_and_running() {
+        assert!(active_skip_reason("u-1", "u-1", true).is_some());
+        assert!(active_skip_reason("u-1", "u-2", true).is_none());
+        assert!(active_skip_reason("u-1", "u-1", false).is_none());
+        assert!(active_skip_reason("", "u-1", true).is_none());
     }
 
     #[test]

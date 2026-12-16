@@ -86,6 +86,7 @@ import type {
   CodeBuddyCliStatus,
   CodeBuddyCnIdeStatus,
   CreditStatsEvent,
+  CredentialHealthTimelineEvent,
   JetbrainsCodebuddyPluginStatus,
   ExtClientId,
   ExtCopyItem,
@@ -472,6 +473,8 @@ function RegionPanel({ region }: { region: Region }) {
    */
   const [detailCheckinLogs, setDetailCheckinLogs] = useState<CheckinLog[] | null>(null);
   const [detailCreditEvents, setDetailCreditEvents] = useState<CreditStatsEvent[] | null>(null);
+  /** B1 · 抽屉「健康时间线」数据源（打开抽屉时拉取；失败则不渲染该区块）。 */
+  const [detailTimeline, setDetailTimeline] = useState<CredentialHealthTimelineEvent[]>([]);
   /**
    * ★ 跨作用域选择集按 **(scope, id)** 键控（P5 §2.5 第 (4) 条）。
    *
@@ -542,6 +545,11 @@ function RegionPanel({ region }: { region: Region }) {
       .getCreditStatistics(false, region)
       .then((stats) => setDetailCreditEvents(stats.events))
       .catch(() => setDetailCreditEvents(null));
+    // B1 · 健康时间线（刷新成功 / 被吊销 / 归因）；失败则该区块不渲染。
+    void api
+      .credentialHealthTimeline(account.id, { product: "workbuddy", region })
+      .then((res) => setDetailTimeline(res.events ?? []))
+      .catch(() => setDetailTimeline([]));
   }
 
   /**
@@ -2011,6 +2019,34 @@ function RegionPanel({ region }: { region: Region }) {
     : "";
   const detailCredit = detail ? creditMap[detail.id] : undefined;
   const detailLoading = detail ? Boolean(creditLoadingMap[detail.id]) : false;
+  const healthTimelineSection: DetailSection | null =
+    detail && detailTimeline.length > 0
+      ? {
+          key: "healthTimeline",
+          title: t("shared.drawer.health.title"),
+          rows: detailTimeline.slice(0, 8).map((event) => {
+            const kindLabel =
+              event.kind === "revoked"
+                ? t("settings.credentialHealth.lastRevoke", { time: "" }).trim()
+                : t("settings.credentialHealth.lastRefresh", { time: "" }).trim();
+            const verdictLabel =
+              event.verdict === "external"
+                ? t("settings.credentialHealth.verdictExternal")
+                : event.verdict === "reuse"
+                  ? t("settings.credentialHealth.verdictReuse")
+                  : t("settings.credentialHealth.verdictUnknown");
+            const value = [kindLabel, verdictLabel, event.detail]
+              .filter(Boolean)
+              .join(" · ");
+            return {
+              label: typeof event.at === "number" ? formatDate(event.at) : "—",
+              value,
+              mono: false,
+            };
+          }),
+        }
+      : null;
+
   const detailSections: DetailSection[] = detail
     ? [
         {
@@ -2040,6 +2076,7 @@ function RegionPanel({ region }: { region: Region }) {
             },
           ],
         },
+        ...(healthTimelineSection ? [healthTimelineSection] : []),
       ]
     : [];
   /**

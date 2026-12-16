@@ -23,6 +23,7 @@ use crate::modules::config::{
     add_checkin_log, http_request, load_checkin_config, load_checkin_logs, now_ms, RunFlagGuard,
     CHECKIN_API_PREFIX,
 };
+use crate::modules::precondition;
 use crate::modules::refresh::ensure_fresh_token_for;
 use crate::modules::region::{region_spec, Region};
 
@@ -295,6 +296,11 @@ pub async fn checkin_account_for(region: Region, account: &Value) -> Value {
     let Some(_account_guard) = AccountRunGuard::try_acquire(account) else {
         return json!({"result": "error", "error": "该账号正在签到，请稍后再试"});
     };
+    // A2 · 写前预检：必备字段齐全才允许发签到请求；预检失败 0 写入、不触上游。
+    if let Err(error) = precondition::check_account_for("workbuddy", account) {
+        record_account_outcome(account, "error", Some(error.clone()), None);
+        return json!({"result": "error", "error": error});
+    }
     let cfg = load_checkin_config();
     let acc = ensure_fresh_token_for(region, account.clone(), &cfg).await;
     if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
@@ -515,6 +521,7 @@ mod tests {
     // 不存在「持锁跨线程唤醒」的风险；clippy 的 await_holding_lock 在这里是误报。
     #![allow(clippy::await_holding_lock)]
     use super::*;
+    use crate::modules::error_code::ErrorCode;
 
     /// 回归上游 issue #94：信封凭据的签到请求应在入口短路并返回可读错误，
     /// 不发出空 `Bearer`（此前会被网关 401 后把整页 HTML 回显到界面）。
@@ -541,6 +548,18 @@ mod tests {
             envelope_token_error(&json!({"id": "plain", "access_token": "AT"})).is_none(),
             "明文凭据不得被信封护栏拦下"
         );
+    }
+
+    /// A2 · 漂移账号（缺必备字段）在签到触上游之前被预检拦截，带 `err.upstream.changed` 码；
+    /// 预检失败只记一条 error 日志，不发状态查询 / 提交请求。
+    #[tokio::test]
+    async fn precondition_blocks_checkin_for_drifted_account() {
+        let account = json!({"id": "drifted", "uid": "u", "refresh_token": "rt"});
+        let out = checkin_account_for(Region::Cn, &account).await;
+        assert_eq!(out["result"], "error");
+        let wire = out["error"].as_str().expect("预检失败必须带错误");
+        let decoded = crate::modules::error_code::decode_wire(wire);
+        assert_eq!(decoded.code, Some(ErrorCode::UpstreamChanged));
     }
 
     /// 签到模块的运行标志（`CHECKIN_RUNNING` / `CHECKIN_ACCOUNTS_RUNNING`）是**进程级
