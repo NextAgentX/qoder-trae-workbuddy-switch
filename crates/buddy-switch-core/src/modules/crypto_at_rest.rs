@@ -298,10 +298,13 @@ fn tighten_windows_dacl(path: &Path) -> Result<(), CryptoAtRestError> {
         ));
     }
     let trustee = format!("{domain}\\{username}");
+    // 注意：icacls 的 `/grant:r` 选项与权限值必须是**两个独立 argv**；
+    // 合并成单个 `/grant:r:<trustee>:(F)` 会被 icacls 判为非法参数（退出码 87）。
     let status = Command::new("icacls")
         .arg(path)
         .arg("/inheritance:r")
-        .arg(format!("/grant:r:{trustee}:(F)"))
+        .arg("/grant:r")
+        .arg(format!("{trustee}:(F)"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -659,7 +662,7 @@ mod tests {
         assert_eq!(bytes.len(), MASTER_KEY_LEN);
 
         let trustee = format!(
-            "{}\\\\{}",
+            "{}\\{}",
             std::env::var("USERDOMAIN").unwrap_or_default(),
             std::env::var("USERNAME").unwrap_or_default()
         );
@@ -667,9 +670,11 @@ mod tests {
             .arg(master_key_path())
             .output()
             .expect("查询主密钥 DACL");
+        // icacls 按控制台宽度换行，主体名可能被折行截断；去掉空白后再匹配。
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let flat: String = stdout.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            stdout.contains(&trustee),
+            flat.contains(&trustee),
             "DACL 应列出当前用户 {trustee}：{stdout}"
         );
 

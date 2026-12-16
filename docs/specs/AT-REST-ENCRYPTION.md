@@ -38,7 +38,7 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 
 - 主密钥 32B 随机，存于 `store_dir()/master.key`：
   - POSIX：`write_private_file` 落盘后收紧为 0600；
-  - Windows：`tighten_windows_dacl(path)` 在新建落盘后与既有文件读取后各收紧一次（升级前偏宽权限一并纠正）。实现走 `icacls <path> /inheritance:r /grant:r "<DOMAIN>\<USERNAME>:(F)"` 子进程退路：先取当前用户主体（`USERDOMAIN`/`USERNAME`），断开继承并只授予当前用户完全控制；主体取不到、`icacls` 非零退出或输出不含当前用户时**保守报错**，不静默忽略。纯 FFI（`OpenProcessToken`/`GetTokenInformation`/`SetEntriesInAclW`/`SetNamedSecurityInfoW`）位未采用，留作后续加固；
+  - Windows：`tighten_windows_dacl(path)` 在新建落盘后与既有文件读取后各收紧一次（升级前偏宽权限一并纠正）。实现走 `icacls` 子进程退路：先取当前用户主体（`USERDOMAIN`/`USERNAME`），断开继承（`/inheritance:r`）并只授予当前用户完全控制（`/grant:r` + `<DOMAIN>\<USERNAME>:(F)`，**选项与权限值必须是两个独立 argv**；合并成单个 `/grant:r:<trustee>:(F)` 会被 icacls 判为非法参数，退出码 87）；主体取不到、`icacls` 非零退出时**保守报错**，不静默忽略。纯 FFI（`OpenProcessToken`/`GetTokenInformation`/`SetEntriesInAclW`/`SetNamedSecurityInfoW`）位未采用，留作后续加固；
 - 主密钥文件损坏（长度 ≠ 32B）时**拒绝重建**：重建会让既有加密快照全部不可恢复，显式报 `CryptoBackupEncryptFailed`；
 - `open_local` 遇到非 `BSWL` 信封按旧明文 JSON 原样返回（兼容期）。
 
