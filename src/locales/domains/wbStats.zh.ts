@@ -160,6 +160,8 @@ export const zh = {
   "wbStats.keyPerm.unlimitedNote": "不限额 —— 这把密钥不设用量上限（与改造前行为一致）。",
   "wbStats.keyPerm.left": "剩余",
   "wbStats.keyPerm.budget": "预算",
+  "wbStats.keyPerm.budgetDaily": "日预算",
+  "wbStats.keyPerm.budgetMonthly": "月预算",
   "wbStats.keyPerm.quota": "用量配额",
   "wbStats.keyPerm.scope": "可访问账号",
   "wbStats.keyPerm.accounts": "账号",

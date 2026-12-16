@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/sheet";
 import { useT } from "@/lib/i18n";
 import type { KeyPolicy, KeyUsageSnapshot, QuotaMode, QuotaPeriod, QuotaUnit, ScopeMode } from "@/lib/api";
+import { formatUsd } from "@/lib/price-table";
 import { cn } from "@/lib/utils";
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -180,14 +181,14 @@ export function KeyRowDetail({
           Math.max(0, policy.quotaLimit - (usage?.used ?? 0)),
         )}`;
 
-  // C4 · 美元预算水位；仅当后端回传且配了日预算时展示，无数据不造假。
+  // C4 · 美元预算水位：后端回传 `budget` 才显块；各字段缺失显 `—`，不造 0。
   const budget = usage?.budget ?? null;
-  const budgetDailyText =
-    budget && budget.dailyLimit != null
-      ? `$${budget.spentToday.toFixed(2)} / ${budget.dailyLimit.toFixed(2)} · ${t("wbStats.keyPerm.left")} ${
-          budget.remainingDaily != null ? `$${budget.remainingDaily.toFixed(2)}` : "—"
-        }`
-      : null;
+  const budgetDailyText = budget
+    ? `${formatUsd(budget.spentToday)} / ${formatUsd(budget.dailyLimit)} · ${t("wbStats.keyPerm.left")} ${formatUsd(budget.remainingDaily)}`
+    : null;
+  const budgetMonthlyText = budget
+    ? `${formatUsd(budget.spentThisMonth)} / ${formatUsd(budget.monthlyLimit)} · ${t("wbStats.keyPerm.left")} ${formatUsd(budget.remainingMonthly)}`
+    : null;
 
   return (
     <div className="space-y-1 border-t border-dashed border-border bg-card/40 px-3 py-2.5 text-[12px]">
@@ -235,9 +236,17 @@ export function KeyRowDetail({
       {budgetDailyText ? (
         <div className="flex items-baseline gap-2.5 border-t border-border/60 pt-1">
           <span className="w-[76px] shrink-0 text-[11.5px] text-muted-foreground">
-            {t("wbStats.keyPerm.budget")}
+            {t("wbStats.keyPerm.budgetDaily")}
           </span>
           <span className="min-w-0 flex-1 leading-6">{budgetDailyText}</span>
+        </div>
+      ) : null}
+      {budgetMonthlyText ? (
+        <div className="flex items-baseline gap-2.5 border-t border-border/60 pt-1">
+          <span className="w-[76px] shrink-0 text-[11.5px] text-muted-foreground">
+            {t("wbStats.keyPerm.budgetMonthly")}
+          </span>
+          <span className="min-w-0 flex-1 leading-6">{budgetMonthlyText}</span>
         </div>
       ) : null}
     </div>

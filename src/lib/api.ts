@@ -632,6 +632,9 @@ const ROUTES: Record<string, Route> = {
   // 模型禁用偏好（P11）：GET 列表 / POST 置位·清位，同一路径两种方法（与 `/api/gateway/strategy` 同构）。
   get_disabled_models: { method: "GET", path: "/api/gateway/disabled-models" },
   set_model_disabled: { method: "POST", path: "/api/gateway/disabled-models" },
+  // C4 · 价格表：读全量 USD 单价 / 保存覆写（原子落盘 + 进程内热更新）。
+  get_price_table: { method: "GET", path: "/api/gateway/price-table" },
+  save_price_table: { method: "POST", path: "/api/gateway/price-table" },
   // 模型降级链（P13）：配置独立文件，保存即生效。
   get_model_fallback: { method: "GET", path: "/api/gateway/model-fallback" },
   save_model_fallback: { method: "POST", path: "/api/gateway/model-fallback" },
@@ -3469,6 +3472,35 @@ export function restoreUnifiedApiKey(id: string): Promise<{ ok: boolean }> {
 /** 物理删除（后端**仅允许删除已吊销**的 Key）。 */
 export function deleteUnifiedApiKey(id: string): Promise<{ ok: boolean }> {
   return call("delete_unified_api_key", { id });
+}
+
+/** C4 · 单模型价格条目（美元 / 百万 token）；与后端 `PriceEntry` camelCase 对齐。 */
+export interface PriceEntryView {
+  model: string;
+  inputPerMtok: number;
+  outputPerMtok: number;
+  cachedPerMtok: number;
+  free: boolean;
+  contextWindow: number | null;
+  /** 价格来源标注（`builtin` / `user`），目录变更可视。 */
+  source: string;
+}
+
+/** `GET /api/gateway/price-table` 响应：内置 + 用户覆写的全量单价表。 */
+export interface PriceTableView {
+  entries: PriceEntryView[];
+}
+
+/** 读进程内共享价格表（四条产品线此刻在用的那份；命令面与计费出口同源）。 */
+export function getPriceTable(): Promise<PriceTableView> {
+  return call("get_price_table");
+}
+
+/** 保存价格表：原子落盘 `<home>/price_table.json` + 进程内热更新；同名内置条目被覆写。 */
+export function savePriceTable(
+  entries: PriceEntryView[],
+): Promise<{ ok: boolean; entries: PriceEntryView[] }> {
+  return call("save_price_table", { entries });
 }
 
 /** 撤销吊销：清 `revoked_at`，Key **重新可用**（未吊销的 Key 会被后端拒绝）。 */

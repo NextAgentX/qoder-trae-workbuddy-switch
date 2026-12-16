@@ -408,6 +408,11 @@ export const zh = {
   "unifiedGateway.editNamespacesHint": "原地修改这把密钥能访问的平台，密钥本身不变（客户端无需改配置）。",
   "unifiedGateway.keyAuthSaved": "命名空间授权已保存",
   "unifiedGateway.keyAuthSaveFail": "保存命名空间授权失败",
+  "unifiedGateway.editBinding": "改绑",
+  "unifiedGateway.editBindingTitle": "编辑接入绑定",
+  "unifiedGateway.editBindingHint": "原地修改这把密钥绑定的客户端、模型方案与模型清单；命名空间授权与策略不变。",
+  "unifiedGateway.bindingSaved": "接入绑定已保存",
+  "unifiedGateway.bindingSaveFail": "保存接入绑定失败",
   "unifiedGateway.save": "保存",
   "unifiedGateway.createKey": "创建密钥",
   "unifiedGateway.noKeys": "还没有统一密钥",
@@ -447,6 +452,26 @@ export const zh = {
   "unifiedGateway.source.live": "实时",
   "unifiedGateway.source.cached": "已保存",
   "unifiedGateway.source.builtin": "内置",
+
+  // ---- C4 · 价格表（price-table 编辑对话框；单价单位：美元 / 百万 token）----
+  "priceTable.title": "价格表",
+  "priceTable.hint": "编辑各模型的输入 / 输出 / 缓存单价（美元 / 百万 token）。保存后立即生效，新请求按新价计费；同名内置条目被覆写。",
+  "priceTable.colModel": "模型",
+  "priceTable.colInput": "输入价",
+  "priceTable.colOutput": "输出价",
+  "priceTable.colCached": "缓存价",
+  "priceTable.colFree": "免费",
+  "priceTable.modelPlaceholder": "模型名",
+  "priceTable.cachedPlaceholder": "同输入价",
+  "priceTable.free": "免费",
+  "priceTable.remove": "删除该行",
+  "priceTable.addRow": "添加模型",
+  "priceTable.saved": "价格表已保存",
+  "priceTable.saveFail": "保存价格表失败",
+  "priceTable.error.emptyModel": "模型名不能为空",
+  "priceTable.error.invalidInput": "输入价需为不小于 0 的数字",
+  "priceTable.error.invalidOutput": "输出价需为不小于 0 的数字",
+  "priceTable.error.invalidCached": "缓存价需为不小于 0 的数字",
 
   // ---- 设置页「日志」分区 ----
   // ⚠️ 2026-10-14 实测更正：WorkBuddy **有**自己的运行日志目录
