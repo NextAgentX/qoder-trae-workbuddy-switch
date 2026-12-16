@@ -200,6 +200,8 @@ export const en = {
   "sessions.restart.title": "Restart {client}?",
   "sessions.restart.description": "Switching will close and reopen {client}.",
   "sessions.restart.autoReopen": "Reopen {client} automatically after switching",
+  "sessions.restart.resetDevice": "Also reset the device identity",
+  "sessions.restart.resetDeviceHint": "Regenerates the device identity (machineid / aha / telemetry keys) after restoring this account's snapshot. On one device, multiple Trae accounts can kick each other offline (4014); this lowers that chance, at the cost of other accounts possibly needing to sign in again.",
   "sessions.restart.unsavedWarning": "Unsaved files may be lost; save them first.",
   "sessions.restart.confirm": "Continue and restart",
   "sessions.restart.cancel": "Cancel",

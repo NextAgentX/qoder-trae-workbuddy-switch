@@ -88,13 +88,18 @@ export interface RestartConfirmDialogProps {
   /** CLI 例外：`true` ⇒ 不渲染「自动重开」、文案如实写「当前 CLI 会话会中断」。 */
   isCli: boolean;
   requireRestart?: boolean;
+  /**
+   * Trae 切号专用：是否渲染「同时重置设备标识」勾选（默认不勾，不改变既有默认行为）。
+   * 勾选后由调用方把 `resetDevice: true` 传给后端，降低同设备多账号互踢概率（issue #304）。
+   */
+  resetDeviceOption?: boolean;
   children?: import("react").ReactNode;
   /**
    * 用户确认。`restart` 为最终选择（**CLI 恒 `false`**）。
    *
    * 调用方拿到后**先关闭本框**再执行切换 —— 切换进行中的进度由调用方自己的遮罩承担。
    */
-  onConfirm: (restart: boolean) => void;
+  onConfirm: (restart: boolean, options?: { resetDevice: boolean }) => void;
 }
 
 /**
@@ -113,6 +118,7 @@ export function RestartConfirmDialog({
   clientLabel,
   isCli,
   requireRestart = false,
+  resetDeviceOption = false,
   children,
   onConfirm,
 }: RestartConfirmDialogProps) {
@@ -120,10 +126,15 @@ export function RestartConfirmDialog({
   const copy = restartConfirmCopy(isCli);
   /** 「自动重开」勾选；非 CLI 场景默认勾选（每次打开复位）。 */
   const [autoReopen, setAutoReopen] = useState(true);
+  /** 「同时重置设备标识」勾选；默认不勾（issue #304 要求默认关，避免改变既有行为）。 */
+  const [resetDevice, setResetDevice] = useState(false);
 
   // 每次打开都复位成默认「自动重开」：上次取消勾选不该影响下一次确认。
   useEffect(() => {
-    if (open) setAutoReopen(true);
+    if (open) {
+      setAutoReopen(true);
+      setResetDevice(false);
+    }
   }, [open]);
 
   // CLI 不重开 ⇒ restart 恒 false；非 CLI 由勾选决定。
@@ -161,11 +172,29 @@ export function RestartConfirmDialog({
           </label>
         ) : null}
 
+        {/* ★ issue #304：Trae 同设备多账号切号可能互相吊销令牌 —— 提供可选联动重置设备标识（默认关）。 */}
+        {resetDeviceOption ? (
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2.5">
+            <Checkbox
+              className="mt-0.5"
+              checked={resetDevice}
+              onCheckedChange={(value) => setResetDevice(value === true)}
+              aria-label={t("sessions.restart.resetDevice")}
+            />
+            <span className="min-w-0 flex-1 space-y-1">
+              <span className="block text-sm">{t("sessions.restart.resetDevice")}</span>
+              <span className="block text-xs leading-5 text-muted-foreground">
+                {t("sessions.restart.resetDeviceHint")}
+              </span>
+            </span>
+          </label>
+        ) : null}
+
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t("sessions.restart.cancel")}
           </Button>
-          <Button onClick={() => onConfirm(restart)}>{t(copy.confirmKey)}</Button>
+          <Button onClick={() => onConfirm(restart, { resetDevice })}>{t(copy.confirmKey)}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

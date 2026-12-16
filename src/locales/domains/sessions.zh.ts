@@ -214,6 +214,8 @@ export const zh = {
   "sessions.restart.title": "需要重启 {client}",
   "sessions.restart.description": "切换账号会先关闭再重新打开 {client}。",
   "sessions.restart.autoReopen": "切换后自动重开 {client}",
+  "sessions.restart.resetDevice": "同时重置设备标识",
+  "sessions.restart.resetDeviceHint": "在恢复到该账号快照之后重新生成设备标识（machineid / aha / 遥测键）。同设备多账号切号会互相把对方踢下线（4014），勾选可降低概率；代价是新设备身份可能让其他账号需要重新登录。",
   "sessions.restart.unsavedWarning": "未保存的文件可能丢失，请先保存。",
   "sessions.restart.confirm": "继续并重启",
   "sessions.restart.cancel": "取消",

@@ -47,7 +47,9 @@ export interface AggregateTraeSwitcher {
     open: boolean;
     clientLabel: string;
     isCli: false;
-    onConfirm: (restart: boolean) => void;
+    /** 聚合页同样提供「同时重置设备标识」勾选（issue #304，默认关）。 */
+    resetDeviceOption: boolean;
+    onConfirm: (restart: boolean, options?: { resetDevice: boolean }) => void;
     onOpenChange: (open: boolean) => void;
   };
 }
@@ -71,7 +73,7 @@ export function useAggregateTraeSwitcher(onSwitched?: () => void): AggregateTrae
   }, []);
 
   const onConfirm = useCallback(
-    (restart: boolean) => {
+    (restart: boolean, options?: { resetDevice: boolean }) => {
       const target = pending;
       setPending(null);
       if (!target || target.account.platform !== "trae") return;
@@ -86,14 +88,21 @@ export function useAggregateTraeSwitcher(onSwitched?: () => void): AggregateTrae
           /* `launch` 就是确认框里的「自动重开」—— **必须显式传**，
              否则 `api.traeSwitchAccount` 会走它自己的默认 `true`，
              用户在框里取消勾选就成了假承诺（§3.5）。 */
-          await api.traeSwitchAccount({
+          const outcome = await api.traeSwitchAccount({
             userId,
             variant: target.variant,
             launch: restart,
+            resetDevice: options?.resetDevice ?? false,
           });
-          toast.success(t("wbAccounts.toast.configUpdated"), {
+          // ★ issue #304：后端带出 warnings（同设备多账号令牌可能被吊销 4014）时用 warning 提示。
+          const warnings = outcome.warnings ?? [];
+          const notify = warnings.length > 0 ? toast.warning : toast.success;
+          notify(t("wbAccounts.toast.configUpdated"), {
             id: toastId,
-            description: `${aggregateDisplayName(target.account)} · ${target.label}`,
+            description:
+              warnings.length > 0
+                ? warnings.join(" ")
+                : `${aggregateDisplayName(target.account)} · ${target.label}`,
           });
           onSwitched?.();
         } catch (error) {
@@ -114,6 +123,7 @@ export function useAggregateTraeSwitcher(onSwitched?: () => void): AggregateTrae
       open: pending !== null,
       clientLabel: pending?.label ?? "",
       isCli: false,
+      resetDeviceOption: true,
       onConfirm,
       onOpenChange: (open) => {
         if (!open) setPending(null);

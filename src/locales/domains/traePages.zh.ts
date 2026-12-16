@@ -146,6 +146,13 @@ export const zh = {
   "trae.page.accounts.resultSuccess": "成功",
   "trae.page.accounts.resultFailed": "失败",
   "trae.page.accounts.resultEmpty": "本轮没有需要签到的账号（今日已签到、冷却中或凭据过期）。",
+  // ★ issue #305：被跳过的账号逐条给原因，灰色行展示。
+  "trae.page.accounts.resultFiltered": "已跳过",
+  "trae.page.accounts.skipReason.checked_today": "今日已签到",
+  "trae.page.accounts.skipReason.jwt_expired": "JWT 已过期",
+  "trae.page.accounts.skipReason.jwt_unknown": "JWT 无法解析",
+  "trae.page.accounts.skipReason.cooldown": "冷却中",
+  "trae.page.accounts.skipReason.scope_filtered": "不在所选范围",
 
   // ⚠️ 2026-10-10：原「上次签到卡」（`lastTitle` / `lastUnknownTime` / `lastNotToday` /
   //    `lastTruncated` / `lastCooldownDetail` / `lastCooldownItem` / `lastCooldownPermanent` /
@@ -273,6 +280,7 @@ export const zh = {
   // ---- 设备标识 ----
   "trae.page.settings.deviceGroup": "设备标识",
   "trae.page.settings.resetLabel": "重置设备标识",
+  "trae.page.settings.deviceInterlockHint": "注意：Trae 同设备多账号切号时，上游可能按设备互踢会话，导致其他账号的令牌失效（签到/刷新返回 4014）—— 需要重新登录该账号并保存登录态。手动重置设备标识会改写本机全部账号共用的设备身份，可能让所有已保存的账号都要求重新授权；切号时可在确认框勾选「同时重置设备标识」按次联动重置。",
   "trae.page.settings.resetDesc": "依次处理 6 层客户端设备标识：machineid 文件、storage.json 遥测与设备 ID、aha/TinyStorage、注册表 MachineGuid（仅 Windows）、WebView 追踪数据。操作前请确保已保存登录态快照。",
   "trae.page.settings.reset": "重置",
   "trae.page.settings.resetResultPrefix": "上次结果：",

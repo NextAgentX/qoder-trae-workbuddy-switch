@@ -144,7 +144,7 @@ pub async fn get_checkin_status(account: &Value) -> Value {
 /// 按 region 查询签到状态：新接口 checkin-activity-status，失败回退 checkin-status。
 pub async fn get_checkin_status_for(region: Region, account: &Value) -> Value {
     if region == Region::Global {
-        return json!({"ok": false, "error": UNSUPPORTED_MESSAGE});
+        return json!({"ok": false, "unsupported": true, "error": UNSUPPORTED_MESSAGE});
     }
     let resp = checkin_request_for(
         region,
@@ -198,13 +198,19 @@ pub async fn get_checkin_status_for(region: Region, account: &Value) -> Value {
             "raw": data,
         });
     }
+    let message = resp2
+        .get("message")
+        .or_else(|| resp2.get("msg"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     json!({
         "ok": false,
-        "error": resp2.get("message")
-            .or_else(|| resp2.get("msg"))
-            .and_then(|v| v.as_str())
-            .unwrap_or(&format!("code={code2}"))
-            .to_string(),
+        "error": if message.is_empty() {
+            format!("code={code2}")
+        } else {
+            format!("{message} (code={code2})")
+        },
     })
 }
 
@@ -232,12 +238,19 @@ pub async fn perform_checkin_for(region: Region, account: &Value) -> Value {
         .get("message")
         .or_else(|| resp.get("msg"))
         .and_then(|v| v.as_str())
-        .unwrap_or(&format!("code={code}"))
+        .unwrap_or("")
         .to_string();
     if msg.contains("已签到") || msg.to_lowercase().contains("repeat") {
         return json!({"ok": true, "already": true, "message": msg});
     }
-    json!({"ok": false, "error": msg})
+    json!({
+        "ok": false,
+        "error": if msg.is_empty() {
+            format!("code={code}")
+        } else {
+            format!("{msg} (code={code})")
+        },
+    })
 }
 
 /// 从签到状态响应里取**本次签到可得额度**（逐条「+N」的 N）。
@@ -277,7 +290,7 @@ pub async fn checkin_account(account: &Value) -> Value {
 /// 按 region 对单个账号执行完整签到流程：惰性刷新 → 查状态 → 未签到时提交 → 写提交日志。
 pub async fn checkin_account_for(region: Region, account: &Value) -> Value {
     if region == Region::Global {
-        return json!({"result": "unsupported", "error": UNSUPPORTED_MESSAGE});
+        return json!({"result": "unsupported", "unsupported": true, "error": UNSUPPORTED_MESSAGE});
     }
     let Some(_account_guard) = AccountRunGuard::try_acquire(account) else {
         return json!({"result": "error", "error": "该账号正在签到，请稍后再试"});
@@ -734,6 +747,14 @@ mod tests {
         assert_eq!(
             get_checkin_status_for(Region::Global, &account).await["ok"],
             json!(false)
+        );
+        assert_eq!(
+            get_checkin_status_for(Region::Global, &account).await["unsupported"],
+            json!(true)
+        );
+        assert_eq!(
+            checkin_account_for(Region::Global, &account).await["unsupported"],
+            json!(true)
         );
     }
 }

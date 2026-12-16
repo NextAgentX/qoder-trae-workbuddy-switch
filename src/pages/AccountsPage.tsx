@@ -6,6 +6,7 @@ import {
   CalendarCheck,
   Download,
   FileDown,
+  Info,
   Loader2,
   KeyRound,
   Plane,
@@ -286,6 +287,8 @@ function RegionPanel({ region }: { region: Region }) {
   const importLocalStore = useAccountsStore((s) => s.importLocal);
 
   const descriptor = regionDescriptor(region);
+  /** WorkBuddy 国际版上游没有签到接口：禁用所有签到入口并明示（issue #307）。 */
+  const checkinSupported = region !== "global";
 
   /* 「重新检测」两处入口（错误 Alert / 详情抽屉空态）各自的进行中态。 */
   const { busy: recheckAlertBusy, run: runRecheckAlert } = useRefreshAction();
@@ -1131,6 +1134,10 @@ function RegionPanel({ region }: { region: Region }) {
   async function onCheckin(a: AccountMeta) {
     try {
       const res = await api.checkin(a.id, region);
+      if (res.result === "unsupported" || res.unsupported) {
+        toast.info(t("wbAccounts.toast.checkinUnsupported"), { description: res.error });
+        return;
+      }
       const label =
         res.result === "success"
           ? t("wbAccounts.toast.checkinSuccess")
@@ -2290,8 +2297,8 @@ function RegionPanel({ region }: { region: Region }) {
   const detailActions: DetailActions | null = detail
     ? {
         onRefresh: () => onRefresh(detail),
-        onCheckin: () => onCheckin(detail),
-        showCheckin: checkinMap[detail.id] === false && !detailExpired && !detail.needsRelogin,
+        onCheckin: checkinSupported ? () => onCheckin(detail) : undefined,
+        showCheckin: checkinSupported && checkinMap[detail.id] === false && !detailExpired && !detail.needsRelogin,
         onExport: () => {
           setExportTargets([detail]);
           setExportOpen(true);
@@ -2332,7 +2339,13 @@ function RegionPanel({ region }: { region: Region }) {
           if (log.result === "already") {
             return { date: day, resultLabel: t("shared.drawer.checkin.result.already"), tone: "warn", amount };
           }
-          return { date: day, resultLabel: t("shared.drawer.checkin.result.fail"), tone: "fail", amount };
+          return {
+            date: day,
+            resultLabel: t("shared.drawer.checkin.result.fail"),
+            tone: "fail",
+            amount,
+            error: log.error ?? null,
+          };
         })
       : null;
 
@@ -2386,7 +2399,7 @@ function RegionPanel({ region }: { region: Region }) {
             todayCheckedIn={checkinMap[row.id]}
             expired={typeof row.expiresAt === "number" && row.expiresAt < Date.now()}
             needsRelogin={row.needsRelogin}
-            onCheckin={() => void onCheckin(row)}
+            onCheckin={checkinSupported ? () => void onCheckin(row) : undefined}
             onExport={() => {
               setExportTargets([row]);
               setExportOpen(true);
@@ -2455,6 +2468,14 @@ function RegionPanel({ region }: { region: Region }) {
         }
         notices={
           <>
+          {/* ★ issue #307：国际版没有签到能力 ⇒ 明示并禁用入口，不再让用户点了才看到「签到失败」。 */}
+          {!checkinSupported && accounts.length > 0 ? (
+            <Alert className="mb-4">
+              <Info />
+              <AlertTitle>{t("wbAccounts.page.checkinUnsupportedTitle")}</AlertTitle>
+              <AlertDescription>{t("wbAccounts.page.checkinUnsupportedDesc")}</AlertDescription>
+            </Alert>
+          ) : null}
           {/* 有账号、但本机没有客户端：一行说清影响面（网关不受影响），别让用户以为整页降级。 */}
           {presence === "absent" && accounts.length > 0 ? (
             <ClientlessStrip scopeLabel={scopeLabel(t, scopeOf("workbuddy", region))} />
@@ -2569,7 +2590,7 @@ function RegionPanel({ region }: { region: Region }) {
         batch={{
           selectedCount: selectedKeys.size,
           busy: batchBusy,
-          onCheckin: () => void batchCheckin(),
+          onCheckin: checkinSupported ? () => void batchCheckin() : undefined,
           onRefresh: () => void batchRefresh(),
           onExport:
             selectedAccounts.length > 0
@@ -2621,7 +2642,7 @@ function RegionPanel({ region }: { region: Region }) {
                               account={a}
                               onDelete={onDelete}
                               onSwitch={setSwitchAccount}
-                              onCheckin={onCheckin}
+                              onCheckin={checkinSupported ? onCheckin : undefined}
                               onRefresh={onRefresh}
                               onRefreshPart={onRefreshPart}
                               refreshingKinds={refreshBusy.kindsOf(a.id)}

@@ -933,6 +933,8 @@ pub struct SwitchOutcome {
     pub steps: Vec<SwitchStep>,
     /// 失败原因（成功时为 `None`）。
     pub error: Option<String>,
+    /// 成功但需要提醒用户的非阻断告警（issue #304：同设备多账号令牌可能被上游吊销）。
+    pub warnings: Vec<String>,
 }
 
 impl SwitchOutcome {
@@ -942,6 +944,7 @@ impl SwitchOutcome {
             "success": self.success,
             "steps": self.steps.iter().map(SwitchStep::to_json).collect::<Vec<_>>(),
             "error": self.error,
+            "warnings": self.warnings,
         })
     }
 }
@@ -1747,9 +1750,12 @@ fn rollback_after_failed_switch(
 /// 执行一次完整的账号切换。
 ///
 /// 流程（**顺序不可调整**，见模块头注释）：
-/// ① 预检查目标快照 → ②（可选）重置设备标识 → ③ **关闭客户端** →
-/// ④ 保存当前到 `last` → ④b（已知 uid 时）保存当前到其槽位 →
-/// ⑥ 恢复目标快照 → ⑥b 写前留档 → ⑥.5 复核 → ⑦（可选）启动客户端。
+/// ① 预检查目标快照 → ③ **关闭客户端** → ④ 保存当前到 `last` →
+/// ④b（已知 uid 时）保存当前到其槽位 → ⑥ 恢复目标快照 → ⑥b 写前留档 →
+/// ⑥.5 复核 → ⑥.8（可选）重置设备标识 → ⑦（可选）启动客户端。
+///
+/// ★ 设备标识重置（⑥.8）必须在恢复快照**之后**：快照自带 `machineid` / `aha` /
+/// `storage.json` 遥测键，放在恢复前会被快照原样盖回（issue #304）。
 ///
 /// ## ★★ ③ 必须在 ④/④b **之前**（2026-09-29 对照参考实现修正）
 ///
@@ -1871,25 +1877,12 @@ where
         SwitchStep::new("precheck", "ok", "目标账号快照已就绪"),
     );
 
-    // 2. 设备标识重置（可选）。
-    if options.reset_device {
-        match crate::modules::trae::platform::reset_device_identity_for(variant) {
-            Ok(report) => {
-                let ok = report
-                    .get("resetCount")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                emit(
-                    &mut outcome,
-                    SwitchStep::new("device", "ok", format!("设备标识已重置（{ok} 项）")),
-                );
-            }
-            Err(error) => emit(
-                &mut outcome,
-                SwitchStep::new("device", "skip", format!("设备标识重置被跳过: {error}")),
-            ),
-        }
-    }
+    // 2. 设备标识重置（可选）—— **必须放在第 6 步恢复快照之后**（issue #304）。
+    //
+    // 快照的 `CORE_ENTRIES` 包含 `machineid`、`aha` 与 `User/globalStorage/storage.json`
+    // （`telemetry.machineId` / `aha.device.device_id` 都在里面）。以前把它放在这里
+    // （恢复之前），第 6 步一把目标快照铺进来就把刚重置的设备标识**原样盖回去**，
+    // 勾了「同时重置设备标识」也等于没重置。真正的执行点见第 6.8 步。
 
     // 3. 关闭客户端（**必须先关**：备份与恢复都在文件锁下会失败/拿到陈旧内容）。
     match platform::kill_client_for(variant) {
@@ -2239,6 +2232,30 @@ where
         ),
     }
 
+    // 6.8 设备标识重置（可选，issue #304）。
+    //
+    // 位置必须在第 6 步「恢复目标快照」**之后**：快照自带旧的 `machineid` / `aha` /
+    // `storage.json` 遥测键，先重置再恢复会被快照覆盖回旧值。写入完成且复核通过后
+    // 再换一套新设备标识，客户端启动时读到的就是全新的设备身份。
+    if options.reset_device {
+        match crate::modules::trae::platform::reset_device_identity_for(variant) {
+            Ok(report) => {
+                let ok = report
+                    .get("resetCount")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                emit(
+                    &mut outcome,
+                    SwitchStep::new("device", "ok", format!("设备标识已重置（{ok} 项）")),
+                );
+            }
+            Err(error) => emit(
+                &mut outcome,
+                SwitchStep::new("device", "skip", format!("设备标识重置被跳过: {error}")),
+            ),
+        }
+    }
+
     // 记录当前账号（仅在前几步都成功后写，避免把失败态记成「已切换」）。
     if let Err(error) = set_current_account_for(variant, &target) {
         emit(
@@ -2274,6 +2291,30 @@ where
                     "未检测到本地 Trae 安装，请在设置中指定客户端路径",
                 ),
             ),
+        }
+    }
+
+    // ★ issue #304：切号只替换登录态文件，默认不重置设备标识。若上游按设备做单点会话约束，
+    // 同设备的其他账号（乃至目标账号）令牌可能在切号后失效（签到/刷新返回 4014）。
+    // 把风险写进结果的 `warnings`，由前端在「切换完成」提示里醒目带出，而不是只留一句完成。
+    if outcome.error.is_none() {
+        let others = super::account::entries_for(variant)
+            .into_iter()
+            .filter(|(uid, _)| uid != &target)
+            .count();
+        if others > 0 {
+            outcome.warnings.push(if options.reset_device {
+                format!(
+                    "已同时重置设备标识。同设备上的另外 {others} 个账号仍可能被上游按设备吊销令牌（4014）：\
+                     若签到或刷新提示 4014 / 登录失效，请在 Trae 客户端重新登录该账号并保存登录态。"
+                )
+            } else {
+                format!(
+                    "切号未重置设备标识：同设备上的另外 {others} 个账号（以及目标账号）的令牌可能已被上游吊销（4014）。\
+                     若签到或刷新提示 4014 / 登录失效，请在 Trae 客户端重新登录该账号并保存登录态；\
+                     也可在切号确认框勾选「同时重置设备标识」降低概率。"
+                )
+            });
         }
     }
 

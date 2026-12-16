@@ -10,6 +10,9 @@ export const en = {
   "wbAccounts.page.oauthAdd": "Add via OAuth scan",
   "wbAccounts.page.exportTitle": "Export account backup",
   "wbAccounts.page.loadFailed": "Failed to load",
+  // ★ issue #307: no check-in endpoint for WorkBuddy Global — say so and disable the entry.
+  "wbAccounts.page.checkinUnsupportedTitle": "Check-in is not supported in this scope",
+  "wbAccounts.page.checkinUnsupportedDesc": "WorkBuddy Global has no check-in endpoint upstream, so check-in entries are disabled; these accounts do not need to check in.",
   "wbAccounts.page.accountsAria": "{count} accounts",
   "wbAccounts.page.autoCheckin": "Auto check-in",
   "wbAccounts.page.autoCheckinSaving": "Saving auto check-in setting",
@@ -345,6 +348,7 @@ export const en = {
   "wbAccounts.toast.checkinSuccess": "Check-in successful",
   "wbAccounts.toast.checkedInToday": "Already checked in today",
   "wbAccounts.toast.checkinFail": "Check-in failed",
+  "wbAccounts.toast.checkinUnsupported": "Check-in is not supported in this scope",
   "wbAccounts.toast.tokenRefreshFail": "Token refresh failed",
   "wbAccounts.toast.tokenRefreshed": "Token refreshed",
   "wbAccounts.toast.tokenRefreshRetry": "Token refresh failed temporarily, please retry",

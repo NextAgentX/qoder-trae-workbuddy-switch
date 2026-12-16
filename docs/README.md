@@ -161,6 +161,7 @@
 | [`issue-203-2026-11-13.md`](history/issue-203-2026-11-13.md) | 关联会话残留与 Qoder 签到误报问题用户报告（只读历史） |
 | [`issue-204-2026-11-13.md`](history/issue-204-2026-11-13.md) | WorkBuddy/Qoder 网关请求错误复现记录（只读历史） |
 | [`issue-205-2026-11-14.md`](history/issue-205-2026-11-14.md) | 教师企业版积分问题用户报告（只读历史） |
+| [`2026-12-16-issues-301-304-305-307.md`](history/2026-12-16-issues-301-304-305-307.md) | issues #301 / #304 / #305 / #307 修复记录（回收站空态 · Trae 切号互踢提示与设备标识联动 · Trae 签到跳过原因 · WB 国际版签到明示） |
 | [`issues-snapshot-2026-11-15.json`](history/issues-snapshot-2026-11-15.json) | GitHub issue 列表快照（截至 2026-11-15）（只读历史） |
 
 ---

@@ -614,6 +614,9 @@ pub struct CheckinSummary {
     pub time: Option<String>,
     #[serde(default)]
     pub results: Vec<Value>,
+    /// 被计划阶段跳过的账号与原因（issue #305）；旧摘要缺该字段时按空数组读。
+    #[serde(default)]
+    pub skipped: Vec<Value>,
     #[serde(default)]
     pub total_ok: i32,
     #[serde(default)]

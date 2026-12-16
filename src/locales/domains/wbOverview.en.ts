@@ -14,6 +14,9 @@ export const en = {
   "wbOverview.pending.expiredHint": "Credentials expired; switching to them fails. Sign in again from Accounts.",
   "wbOverview.pending.notChecked": "{count} account(s) not checked in today",
   "wbOverview.pending.notCheckedHint": "Not checked in yet today. Check them in right here, or handle them one by one in Accounts.",
+  // ★ issue #307: scopes without check-in (WorkBuddy Global) must not claim "not checked in".
+  "wbOverview.pending.checkinUnsupported": "Check-in is not supported in this scope",
+  "wbOverview.pending.checkinUnsupportedHint": "WorkBuddy Global has no check-in endpoint upstream; nothing to do.",
   "wbOverview.pending.expiringCredits": "{count} account(s) have credits expiring soon",
   "wbOverview.pending.expiringCreditsHint": "{amount} credits expire soon and become unusable afterwards.",
   "wbOverview.pending.expiring": "{count} account(s) expire soon",
@@ -27,6 +30,8 @@ export const en = {
   "wbOverview.pending.action.addAccount": "Add account",
   // The "not checked in today" row runs an action in place (prototype `run: "batch-checkin"`).
   "wbOverview.pending.action.checkin": "Check in all",
+  "wbOverview.pending.action.checkinUnsupported": "Check-in unavailable",
+  "wbOverview.toast.checkinUnsupported": "Check-in is not supported in this scope",
   "wbOverview.toast.checkinLoading": "Checking in…",
   "wbOverview.toast.checkinOk": "Check-in complete",
   "wbOverview.toast.checkinPartial": "Some accounts failed to check in",

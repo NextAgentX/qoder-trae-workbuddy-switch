@@ -134,6 +134,13 @@ export const en = {
   "trae.page.accounts.resultSuccess": "Succeeded",
   "trae.page.accounts.resultFailed": "Failed",
   "trae.page.accounts.resultEmpty": "No account needed a check-in this round (already checked in today, cooling down, or credentials expired).",
+  // ★ issue #305: each skipped account gets a reason row in grey.
+  "trae.page.accounts.resultFiltered": "Skipped",
+  "trae.page.accounts.skipReason.checked_today": "Already checked in today",
+  "trae.page.accounts.skipReason.jwt_expired": "JWT expired",
+  "trae.page.accounts.skipReason.jwt_unknown": "JWT unreadable",
+  "trae.page.accounts.skipReason.cooldown": "Cooling down",
+  "trae.page.accounts.skipReason.scope_filtered": "Outside selected scope",
 
   // 2026-10-10: the "last check-in card" keys were deleted along with that card.
   // Batch check-in results are shown inline by the shared `CheckinResultBar` instead.
@@ -257,6 +264,7 @@ export const en = {
   // ---- Device identity ----
   "trae.page.settings.deviceGroup": "Device identity",
   "trae.page.settings.resetLabel": "Reset device identity",
+  "trae.page.settings.deviceInterlockHint": "Note: when you switch between multiple Trae accounts on one device, the upstream may enforce one session per device and revoke the other accounts' tokens (check-in / refresh returns 4014) — sign that account in again and save its login state. Manually resetting the device identity changes the identity shared by every account on this machine and may force all saved accounts to re-authorize; when switching accounts you can tick “Also reset the device identity” to reset per switch.",
   "trae.page.settings.resetDesc": "Processes six layers of client device identity in order: the machineid file, telemetry and device IDs in storage.json, aha/TinyStorage, the registry MachineGuid (Windows only), and WebView tracking data. Make sure a sign-in snapshot is saved first.",
   "trae.page.settings.reset": "Reset",
   "trae.page.settings.resetResultPrefix": "Last result: ",

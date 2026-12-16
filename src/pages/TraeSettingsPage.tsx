@@ -1403,6 +1403,10 @@ export default function TraeSettingsPage() {
               {t("trae.page.settings.reset")}
             </Button>
           </SettingsFieldRow>
+          {/* ★ issue #304：明示同设备多账号互踢（4014）与重置设备标识的影响范围。 */}
+          <p className="border-t px-4 py-3 text-xs leading-5 text-muted-foreground">
+            {t("trae.page.settings.deviceInterlockHint")}
+          </p>
           {resetReport && (
             <div className="space-y-1.5 px-4 py-3">
               <div className="text-xs text-muted-foreground">

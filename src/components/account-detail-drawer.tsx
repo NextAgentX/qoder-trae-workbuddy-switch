@@ -196,6 +196,8 @@ export interface DetailCheckinHistoryRow {
   tone: "ok" | "warn" | "fail" | "none";
   /** `null` = 上游未给额度 ⇒ 渲染「—」。 */
   amount: number | null;
+  /** 失败条目携带的原因（issue #307：签到历史保留失败原因）。 */
+  error?: string | null;
 }
 
 export interface AccountDetailDrawerProps {
@@ -1037,6 +1039,11 @@ export function AccountDetailDrawer({
                               >
                                 {row.resultLabel}
                               </Badge>
+                              {row.error ? (
+                                <p className="mt-0.5 max-w-[220px] break-words text-[10.5px] leading-4 text-destructive/80">
+                                  {row.error}
+                                </p>
+                              ) : null}
                             </td>
                             <td className="px-2.5 py-1.5 text-right tabular-nums">
                               {row.amount === null ? "—" : `+${formatCredits(row.amount)}`}

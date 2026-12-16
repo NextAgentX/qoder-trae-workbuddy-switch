@@ -15,6 +15,9 @@ export const zh = {
   "wbAccounts.page.oauthAdd": "OAuth 扫码添加",
   "wbAccounts.page.exportTitle": "导出账号备份",
   "wbAccounts.page.loadFailed": "加载失败",
+  // ★ issue #307：国际版没有签到接口，明确告知并禁用入口（不再点了才报「签到失败」）。
+  "wbAccounts.page.checkinUnsupportedTitle": "该作用域不支持签到",
+  "wbAccounts.page.checkinUnsupportedDesc": "WorkBuddy 国际版上游没有签到接口，签到入口已禁用；无需为这些账号签到。",
   "wbAccounts.page.accountsAria": "{count} 个账号",
   "wbAccounts.page.autoCheckin": "自动签到",
   "wbAccounts.page.autoCheckinSaving": "正在保存自动签到设置",
@@ -386,6 +389,7 @@ export const zh = {
   "wbAccounts.toast.checkinSuccess": "签到成功",
   "wbAccounts.toast.checkedInToday": "今天已签到",
   "wbAccounts.toast.checkinFail": "签到失败",
+  "wbAccounts.toast.checkinUnsupported": "该作用域不支持签到",
   "wbAccounts.toast.tokenRefreshFail": "Token 刷新失败",
   "wbAccounts.toast.tokenRefreshed": "Token 已刷新",
   "wbAccounts.toast.tokenRefreshRetry": "Token 刷新暂时失败，请稍后重试",

@@ -115,6 +115,31 @@ pub struct AccountOutcome {
     pub cached: bool,
 }
 
+/// 被 `plan` 跳过的账号及原因（issue #305）。
+///
+/// 之前这些账号直接消失：既不在 `results` 里，摘要里也没有痕迹，用户只看到
+/// 「签到轮空：本轮没有需要处理的账号」，不知道是谁、为什么。
+#[derive(Debug, Clone)]
+pub struct SkippedAccount {
+    /// 账号 userId。
+    pub user_id: String,
+    /// 账号展示名。
+    pub name: String,
+    /// 跳过原因：`checked_today` / `jwt_expired` / `jwt_unknown` / `cooldown` / `scope_filtered`。
+    pub reason: &'static str,
+    /// 补充信息（如 JWT 状态、冷却错误类型）。
+    pub detail: Option<String>,
+}
+
+fn skipped_json(skipped: &SkippedAccount) -> Value {
+    json!({
+        "userId": skipped.user_id,
+        "name": skipped.name,
+        "reason": skipped.reason,
+        "detail": skipped.detail,
+    })
+}
+
 /// 批量签到汇总。
 #[derive(Debug, Clone, Default)]
 pub struct CheckinReport {
@@ -128,8 +153,10 @@ pub struct CheckinReport {
     pub failed: i32,
     /// JWT 临期/过期告警文案。
     pub warnings: Vec<String>,
-    /// 逐账号结果。
+    /// 逐账号结果（只含真实处理过的账号）。
     pub results: Vec<AccountOutcome>,
+    /// 被计划阶段跳过的账号及原因（issue #305）。
+    pub skipped: Vec<SkippedAccount>,
 }
 
 /// 签到结束后写入 `checkin_summary.json` 的结果明细（线上形态，camelCase）。
@@ -734,13 +761,17 @@ fn masked_device_id(device_id: &str) -> String {
 ///    符合仓库「涉及 HOME 的单测必须隔离」的约定；
 /// 2. **一致性**：决策所用的视图与待执行的账号列表来自**同一次读取**，
 ///    不会出现「按 A 版本的快照筛选、按 B 版本的账号执行」这种中间态错配。
-pub fn plan(
+/// [`plan`] 的完整形态：返回（待执行队列，被跳过账号及原因）。
+///
+/// `plan` 保留原签名（只返回队列）供既有调用方/单测使用；`run_checkin` 用这个版本，
+/// 把跳过原因带进报告与摘要（issue #305）。
+pub fn plan_with_skipped(
     accounts: Vec<(String, account::RawAccount)>,
     views: &[Value],
     cooldowns: &credits::CooldownsFile,
     remaining: &credits::RemainingCreditsFile,
     options: &CheckinOptions,
-) -> Vec<(String, account::RawAccount)> {
+) -> (Vec<(String, account::RawAccount)>, Vec<SkippedAccount>) {
     let wanted =
         account::resolve_user_ids_for(options.variant, &options.scope, options.user_ids.clone());
     // uid -> 今日是否已签到 / JWT 状态
@@ -760,49 +791,62 @@ pub fn plan(
     }
     let now = chrono::Local::now().timestamp();
 
-    let mut planned: Vec<(String, account::RawAccount)> = accounts
-        .into_iter()
-        // `All` 不筛（全部都在范围内）；`Group` / `Selected` 一律按 `wanted` 筛。
-        //
-        // 这里曾经写作 `matches!(scope, All | Group(_)) || wanted.contains(uid)`，
-        // 即 `Group` 被当成 `All` 直接放行、完全不看 `wanted`。旧代码之所以看不出问题，
-        // 是因为唯一的调用方传进来的 `accounts` 已经预先按变体取过，
-        // "碰巧"没有别的账号可漏；一旦 `Group` 的解析结果与传入列表不一致
-        // （**多产品线并存时正是如此**：Trae Work 的组 id 在 Trae CN 里不存在），
-        // 就会把**整条产品线的账号全部签一遍** —— 静默、且会造成上游风控暴露。
-        .filter(|(uid, _)| match options.scope {
-            Scope::All => true,
-            Scope::Group(_) | Scope::Selected(_) => wanted.contains(uid),
-        })
-        .filter(|(uid, _)| !(options.skip_checked_in && checked_today.contains(uid)))
-        .filter(|(uid, _)| {
-            if !options.skip_expired {
-                return true;
+    let mut planned: Vec<(String, account::RawAccount)> = Vec::new();
+    let mut skipped: Vec<SkippedAccount> = Vec::new();
+    for (uid, raw) in accounts {
+        let name = raw.name.clone();
+        let reason: Option<(&'static str, Option<String>)> = (|| {
+            // `All` 不筛（全部都在范围内）；`Group` / `Selected` 一律按 `wanted` 筛。
+            //
+            // 这里曾经写作 `matches!(scope, All | Group(_)) || wanted.contains(uid)`，
+            // 即 `Group` 被当成 `All` 直接放行、完全不看 `wanted`。旧代码之所以看不出问题，
+            // 是因为唯一的调用方传进来的 `accounts` 已经预先按变体取过，
+            // "碰巧"没有别的账号可漏；一旦 `Group` 的解析结果与传入列表不一致
+            // （**多产品线并存时正是如此**：Trae Work 的组 id 在 Trae CN 里不存在），
+            // 就会把**整条产品线的账号全部签一遍** —— 静默、且会造成上游风控暴露。
+            if !matches!(options.scope, Scope::All) && !wanted.contains(&uid) {
+                return Some(("scope_filtered", None));
             }
-            // 视图缺失（理论上已被 `entries()` 过滤掉）或状态为 expired/unknown 一律跳过：
-            // 这两类账号 claim 必然 401，放进队列只会白造一次会话失效冷却。
-            matches!(
-                jwt_status.get(uid).map(String::as_str),
-                Some("ok") | Some("warn")
-            )
-        })
-        .filter(|(uid, _)| {
+            if options.skip_checked_in && checked_today.contains(&uid) {
+                return Some(("checked_today", None));
+            }
+            if options.skip_expired {
+                // 视图缺失（理论上已被 `entries()` 过滤掉）或状态为 expired/unknown 一律跳过：
+                // 这两类账号 claim 必然 401，放进队列只会白造一次会话失效冷却。
+                match jwt_status.get(&uid).map(String::as_str) {
+                    Some("ok") | Some("warn") => {}
+                    Some("expired") => return Some(("jwt_expired", None)),
+                    other => {
+                        return Some(("jwt_unknown", other.map(str::to_string)));
+                    }
+                }
+            }
             // 冷却中（且未到期）的账号跳过。`SessionDead` 的 until 恒大于 now，即永久跳过。
             //
             // ★ `RefreshDead` 例外（issue #270）：它说的是「续期凭据死了」，而这一轮签到
             // 用的是**还活着的 JWT**。把它算成冷却，等于让一个本来还能签到的账号白白
             // 空跑好几天 —— 卡片上已经有「需重新登录」提示该动手了，这里不必再拦。
-            cooldowns
-                .cooldowns
-                .get(uid)
-                .map(|entry| {
-                    !(entry.until > now
-                        && !entry.error_type.is_empty()
-                        && entry.error_type != crate::modules::trae::credits::REFRESH_DEAD)
-                })
-                .unwrap_or(true)
-        })
-        .collect();
+            if let Some(entry) = cooldowns.cooldowns.get(&uid) {
+                if entry.until > now
+                    && !entry.error_type.is_empty()
+                    && entry.error_type != crate::modules::trae::credits::REFRESH_DEAD
+                {
+                    return Some(("cooldown", Some(entry.error_type.clone())));
+                }
+            }
+            None
+        })();
+
+        match reason {
+            Some((reason, detail)) => skipped.push(SkippedAccount {
+                user_id: uid,
+                name,
+                reason,
+                detail,
+            }),
+            None => planned.push((uid, raw)),
+        }
+    }
 
     // 积分过期紧迫度排序：最早过期优先；同到期时间按剩余积分降序；无到期信息排最后。
     planned.sort_by(|(uid_a, _), (uid_b, _)| {
@@ -825,7 +869,17 @@ pub fn plan(
             (None, None) => std::cmp::Ordering::Equal,
         }
     });
-    planned
+    (planned, skipped)
+}
+
+pub fn plan(
+    accounts: Vec<(String, account::RawAccount)>,
+    views: &[Value],
+    cooldowns: &credits::CooldownsFile,
+    remaining: &credits::RemainingCreditsFile,
+    options: &CheckinOptions,
+) -> Vec<(String, account::RawAccount)> {
+    plan_with_skipped(accounts, views, cooldowns, remaining, options).0
 }
 
 /// 执行批量签到。
@@ -844,16 +898,22 @@ where
     // 整条链路用同一个变体：账号列表、账号视图、冷却、剩余积分四份数据必须来自
     // 同一条产品线，否则会出现「按 Trae CN 的冷却去过滤 Trae Work 的账号」这种串味。
     let variant = options.variant;
-    // 一次性读取全部决策依据，交给纯函数 `plan` 决定签谁、按什么顺序签。
-    let planned = plan(
+    // 一次性读取全部决策依据，交给纯函数 `plan_with_skipped` 决定签谁、按什么顺序签，
+    // 并把被跳过的账号与原因一并带回（issue #305）。
+    let (planned, skipped) = plan_with_skipped(
         account::entries_for(variant),
         &account::list_account_views_for(variant),
         &credits::load_cooldowns_for(variant),
         &credits::load_remaining_for(variant),
         &options,
     );
+    report.skipped = skipped;
 
-    on_event(&json!({ "type": "start", "total": planned.len() }));
+    on_event(&json!({
+        "type": "start",
+        "total": planned.len(),
+        "skipped": report.skipped.len(),
+    }));
     report.total = planned.len();
 
     if planned.is_empty() {
@@ -863,11 +923,35 @@ where
         // skip」的那一轮会把上一轮真实结果抹掉：「签到历史」里近 7 天的积分全变成
         // 「—」，概览却仍说「今日已签到」，两个面板互相矛盾。
         // 摘要的语义是「**最近一次真正处理过账号**的结果」，空轮不构成一次结果。
+        //
+        // issue #305：空轮虽然不覆盖摘要，但要在本地运行日志里把跳过的账号与原因写清楚，
+        // 返回报告时 `skipped` 也会带给界面（灰色行展示），不再只剩一句「轮空」。
+        let skipped_desc = report
+            .skipped
+            .iter()
+            .map(|s| format!("{}({})", s.name, s.reason))
+            .collect::<Vec<_>>()
+            .join(", ");
         store::append_log(
             &paths::checkin_log_file_for(variant),
-            "签到轮空：本轮没有需要处理的账号（已全部签到或全被过滤），摘要保持不变",
+            &if report.skipped.is_empty() {
+                "签到轮空：本轮没有需要处理的账号（已全部签到或全被过滤），摘要保持不变"
+                    .to_string()
+            } else {
+                format!(
+                    "签到轮空：本轮没有需要处理的账号，摘要保持不变；跳过 {} 个：{skipped_desc}",
+                    report.skipped.len()
+                )
+            },
         );
-        on_event(&json!({ "type": "done", "ok": 0, "already": 0, "failed": 0, "total": 0 }));
+        on_event(&json!({
+            "type": "done",
+            "ok": 0,
+            "already": 0,
+            "failed": 0,
+            "total": 0,
+            "skipped": report.skipped.len(),
+        }));
         return report;
     }
 
@@ -1405,6 +1489,7 @@ where
     let summary = credits::CheckinSummary {
         time: Some(store::now_iso()),
         results: report.results.iter().map(outcome_json).collect(),
+        skipped: report.skipped.iter().map(skipped_json).collect(),
         total_ok: report.total_ok,
         already: report.already,
         failed: report.failed,
@@ -1452,6 +1537,8 @@ pub fn report_json(report: &CheckinReport) -> Value {
         "failed": report.failed,
         "warnings": report.warnings,
         "results": report.results.iter().map(outcome_json).collect::<Vec<_>>(),
+        // ★ issue #305：被跳过的账号与原因单独成数组，`results` 语义保持「只含真实处理过的账号」。
+        "skipped": report.skipped.iter().map(skipped_json).collect::<Vec<_>>(),
     })
 }
 
@@ -1744,6 +1831,7 @@ mod tests {
         let previous = credits::CheckinSummary {
             time: Some(store::now_iso()),
             results: vec![json!({"userId": "u1", "ok": true, "delta": 100})],
+            skipped: Vec::new(),
             total_ok: 3,
             already: 0,
             failed: 0,
@@ -1914,6 +2002,107 @@ mod tests {
             &CheckinOptions::default(),
         );
         assert_eq!(planned.len(), 1, "冷却已过期的账号应恢复参与签到");
+    }
+
+    /// ★ issue #305：被跳过的账号必须带原因出现在 `skipped` 里，而不是直接消失。
+    #[test]
+    fn plan_with_skipped_reports_reason_for_each_skipped_account() {
+        use base64::Engine;
+        let expired_jwt = |uid: &str| -> String {
+            let payload = serde_json::json!({
+                "data": { "id": uid },
+                "exp": chrono::Utc::now().timestamp() - 3600,
+            });
+            let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&payload).unwrap());
+            format!("Cloud-IDE-JWT h.{b64}.s")
+        };
+
+        let ids = ["ok", "done", "expired", "unknown", "cool"];
+        let accounts: Vec<(String, RawAccount)> = ids
+            .iter()
+            .map(|uid| {
+                let jwt_value = match *uid {
+                    "ok" | "done" | "cool" => valid_jwt(uid),
+                    "expired" => expired_jwt(uid),
+                    _ => String::new(),
+                };
+                ((*uid).to_string(), raw(uid, &jwt_value))
+            })
+            .collect();
+        let views: Vec<Value> = ids
+            .iter()
+            .map(|uid| {
+                let jwt_value = match *uid {
+                    "ok" | "done" | "cool" => valid_jwt(uid),
+                    "expired" => expired_jwt(uid),
+                    _ => String::new(),
+                };
+                view_for(uid, &jwt_value, *uid == "done")
+            })
+            .collect();
+        let mut cooldowns = credits::CooldownsFile::default();
+        cooldowns.cooldowns.insert(
+            "cool".into(),
+            credits::CooldownEntry {
+                error_type: "Server".into(),
+                until: chrono::Local::now().timestamp() + 3600,
+                reason: "5xx".into(),
+                error_count: 0,
+                credential_exp: None,
+                judged_at: None,
+            },
+        );
+        let remaining = credits::RemainingCreditsFile::default();
+
+        let (planned, skipped) = plan_with_skipped(
+            accounts,
+            &views,
+            &cooldowns,
+            &remaining,
+            &CheckinOptions::default(),
+        );
+        assert_eq!(planned.len(), 1, "只有健康账号进入队列");
+        assert_eq!(planned[0].0, "ok");
+        let reason_of = |uid: &str| -> &str {
+            skipped
+                .iter()
+                .find(|s| s.user_id == uid)
+                .map(|s| s.reason)
+                .unwrap_or_else(|| panic!("{uid} 应在 skipped 中: {skipped:?}"))
+        };
+        assert_eq!(reason_of("done"), "checked_today");
+        assert_eq!(reason_of("expired"), "jwt_expired");
+        assert_eq!(reason_of("unknown"), "jwt_unknown");
+        assert_eq!(reason_of("cool"), "cooldown");
+        assert_eq!(skipped.len(), 4);
+
+        // 范围筛选掉的账号同样要留原因。
+        let (planned, skipped) = plan_with_skipped(
+            vec![("a".to_string(), raw("a", &valid_jwt("a")))],
+            &[view_for("a", &valid_jwt("a"), false)],
+            &cooldowns,
+            &remaining,
+            &CheckinOptions {
+                scope: Scope::Selected(vec!["out-of-scope".to_string()]),
+                ..Default::default()
+            },
+        );
+        assert!(planned.is_empty());
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].reason, "scope_filtered");
+        assert_eq!(skipped[0].name, "a");
+
+        // 报告与摘要都要带 skipped，且 results 语义仍是「只含处理过的账号」。
+        let mut report = CheckinReport {
+            total: 1,
+            skipped,
+            ..Default::default()
+        };
+        let value = report_json(&report);
+        assert_eq!(value["skipped"][0]["reason"], "scope_filtered");
+        assert_eq!(value["skipped"][0]["userId"], "a");
+        report.skipped.clear();
     }
 
     #[test]
@@ -2118,6 +2307,7 @@ mod tests {
         let summary = credits::CheckinSummary {
             time: Some(store::now_iso()),
             results: Vec::new(),
+            skipped: Vec::new(),
             total_ok: 1,
             already: 0,
             failed: 0,

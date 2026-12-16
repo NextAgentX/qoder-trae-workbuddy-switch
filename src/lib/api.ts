@@ -2127,6 +2127,8 @@ export type CheckinStatusEntry = {
   ok: boolean;
   todayCheckedIn: boolean;
   error?: string;
+  /** 该作用域/版本不支持签到（WorkBuddy 国际版）：不是失败，界面应明示并禁用入口。 */
+  unsupported?: boolean;
   /**
    * ★ B5：上游的**积分数据**（此前只透传 `raw`，前端无从展示「逐条 +N」）。
    *

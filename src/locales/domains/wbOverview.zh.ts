@@ -13,6 +13,9 @@ export const zh = {
   "wbOverview.pending.expiredHint": "凭据已过期，切到该账号会失败。去账号管理重新登录后再用。",
   "wbOverview.pending.notChecked": "{count} 个账号今日未签到",
   "wbOverview.pending.notCheckedHint": "今天还没签到。可直接在这里一键补齐，或去账号管理逐个处理。",
+  // ★ issue #307：不支持签到的版本（WorkBuddy 国际版）不报「未签到」，直接明示并禁用动作。
+  "wbOverview.pending.checkinUnsupported": "该作用域不支持签到",
+  "wbOverview.pending.checkinUnsupportedHint": "WorkBuddy 国际版上游没有签到接口，无需处理。",
   "wbOverview.pending.expiringCredits": "{count} 个账号有即将过期的积分",
   "wbOverview.pending.expiringCreditsHint": "共 {amount} 积分即将过期，过期后不可再用。",
   "wbOverview.pending.expiring": "{count} 个账号的登录态即将过期",
@@ -27,6 +30,8 @@ export const zh = {
   "wbOverview.pending.action.addAccount": "添加账号",
   // 「今日未签到」的行内动作是**可执行**的（原型 `run: "batch-checkin"`），不是跳转。
   "wbOverview.pending.action.checkin": "一键签到",
+  "wbOverview.pending.action.checkinUnsupported": "不支持签到",
+  "wbOverview.toast.checkinUnsupported": "该作用域不支持签到",
   "wbOverview.toast.checkinLoading": "正在签到…",
   "wbOverview.toast.checkinOk": "签到完成",
   "wbOverview.toast.checkinPartial": "部分账号签到失败",

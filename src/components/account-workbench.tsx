@@ -46,7 +46,7 @@
  */
 
 import type { ReactNode, Ref } from "react";
-import { SearchX, UserPlus } from "lucide-react";
+import { SearchX, Trash2, UserPlus } from "lucide-react";
 
 import { AccountBatchBar } from "@/components/account-batch-bar";
 import {
@@ -57,6 +57,7 @@ import {
 import { AccountTable, type AccountColumn } from "@/components/account-table";
 import { AccountToolbar, type ToolbarOption } from "@/components/account-toolbar";
 import { SlowLoadHint } from "@/components/slow-load-hint";
+import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import type { AccountViewMode } from "@/lib/account-list-view";
 import { useT } from "@/lib/i18n";
@@ -255,8 +256,24 @@ export function AccountWorkbench<T>({
       </div>
     );
   }
-  /* 首屏空态（未安装 / 未登录）：整块替换，**不带**工具栏（原型 `emptyBlock` 也不带）。 */
-  if (totalCount === 0 && emptyState) return <>{emptyState}</>;
+  /* 首屏空态（未安装 / 未登录）：整块替换，**不带**工具栏（原型 `emptyBlock` 也不带）。
+     ★ issue #301：唯一一个账号被删除后列表就是空态 —— 若这里连回收站入口也一起吞掉，
+     用户既看不到回收站也恢复不了账号。空态仍不摆整条工具栏，但保留一枚回收站入口。 */
+  if (totalCount === 0 && emptyState) {
+    return (
+      <>
+        {emptyState}
+        {onOpenRecycleBin ? (
+          <div className="mt-3 flex justify-center">
+            <Button type="button" variant="ghost" size="sm" onClick={onOpenRecycleBin}>
+              <Trash2 />
+              {t("recycleBin.title")}
+            </Button>
+          </div>
+        ) : null}
+      </>
+    );
+  }
 
   return (
     <>

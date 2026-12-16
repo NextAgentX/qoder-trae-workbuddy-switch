@@ -593,10 +593,22 @@ export interface TraeCheckinOutcome {
   cooldownUntil: number | null;
 }
 
+/** 计划阶段被跳过的账号及原因（issue #305）。 */
+export interface TraeCheckinSkipped {
+  userId: string;
+  name: string;
+  /** `checked_today` | `jwt_expired` | `jwt_unknown` | `cooldown` | `scope_filtered` */
+  reason: string;
+  /** 补充信息（JWT 状态 / 冷却错误类型），可能为 null。 */
+  detail?: string | null;
+}
+
 /** 签到摘要。 */
 export interface TraeCheckinSummary {
   time: string | null;
   results: TraeCheckinOutcome[];
+  /** 被跳过的账号与原因（旧后端 / 旧摘要可能没有该字段）。 */
+  skipped?: TraeCheckinSkipped[];
   totalOk: number;
   already: number;
   failed: number;
@@ -734,6 +746,8 @@ export interface TraeCheckinReport {
   failed: number;
   warnings: string[];
   results: TraeCheckinOutcome[];
+  /** 被跳过的账号与原因（issue #305）。 */
+  skipped?: TraeCheckinSkipped[];
 }
 
 /** 切换过程中的一步。 */
@@ -749,6 +763,8 @@ export interface TraeSwitchOutcome {
   success: boolean;
   steps: TraeSwitchStep[];
   error: string | null;
+  /** 成功但需要提醒用户的告警（issue #304：同设备多账号令牌可能被上游吊销）。 */
+  warnings?: string[];
 }
 
 /** 设备标识重置报告。 */

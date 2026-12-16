@@ -1473,6 +1473,8 @@ export interface CheckinLog {
 export interface CheckinResult {
   result: string;
   error?: string;
+  /** 该作用域/版本不支持签到（后端静态短路，非上游失败）。 */
+  unsupported?: boolean;
 }
 
 export interface TravelConfig {

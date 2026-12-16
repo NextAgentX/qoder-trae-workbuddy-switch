@@ -48,6 +48,8 @@ interface PendingItem {
   action: { label: string; to?: string; run?: () => void };
   /** 就地动作进行中（禁用按钮，避免重复提交）。 */
   busy?: boolean;
+  /** 该行只是知会（例如「该作用域不支持签到」）：按钮禁用。 */
+  disabled?: boolean;
 }
 
 /**
@@ -115,6 +117,8 @@ export default function OverviewPage() {
    * ⚠️ 取不到 ⇒ 那条待处理**不显示**：不知道就说不知道，绝不臆造「未签到」把用户骗去点签到。
    */
   const [checkinMap, setCheckinMap] = useState<Record<string, boolean>>({});
+  /** 任一账号的签到状态返回 `unsupported` ⇒ 该作用域不支持签到（issue #307）。 */
+  const [checkinUnsupported, setCheckinUnsupported] = useState(false);
   /** 「一键签到」进行中（禁用按钮 + 图标转圈 —— 与账号页批量签到同一状态语言）。 */
   const [checkinBusy, setCheckinBusy] = useState(false);
   /**
@@ -131,6 +135,7 @@ export default function OverviewPage() {
   useEffect(() => {
     if (!accountIdsKey) {
       setCheckinMap({});
+      setCheckinUnsupported(false);
       return;
     }
     let cancelled = false;
@@ -139,7 +144,14 @@ export default function OverviewPage() {
         const entries = await api.getCheckinStatusMap(accountIdsKey.split("|"), region);
         if (cancelled) return;
         const next: Record<string, boolean> = {};
-        for (const [id, entry] of Object.entries(entries)) next[id] = entry.todayCheckedIn === true;
+        let unsupported = false;
+        for (const [id, entry] of Object.entries(entries)) {
+          // ★ issue #307：只认 ok 的条目。失败/不支持时 `todayCheckedIn` 不存在或为 false，
+          //   以前一律写成 false ⇒ 国际版被误报成「1 个账号今日未签到」。
+          if (entry.unsupported) unsupported = true;
+          if (entry.ok) next[id] = entry.todayCheckedIn === true;
+        }
+        setCheckinUnsupported(unsupported);
         setCheckinMap(next);
       } catch {
         /* 读不到签到态 ⇒ 那条不显示（见上方注释）。 */
@@ -179,21 +191,31 @@ export default function OverviewPage() {
     try {
       let ok = 0;
       let already = 0;
+      let unsupported = 0;
       const failedIds: string[] = [];
       for (const id of ids) {
         try {
           const res = await api.checkin(id, region);
           if (res.result === "success") ok += 1;
           else if (res.result === "already") already += 1;
+          else if (res.result === "unsupported" || res.unsupported) unsupported += 1;
           else failedIds.push(id);
         } catch {
           failedIds.push(id);
         }
       }
+      // 不支持 ≠ 失败：单独明确告知，不放进「失败 N 个」里误导用户重试。
+      if (unsupported > 0 && failedIds.length === 0 && ok === 0 && already === 0) {
+        setCheckinUnsupported(true);
+        toast.info(t("wbOverview.toast.checkinUnsupported"), { id: toastId });
+        return;
+      }
       const entries = await api.getCheckinStatusMap(ids, region).catch(() => null);
       if (entries) {
         const next: Record<string, boolean> = {};
-        for (const [id, entry] of Object.entries(entries)) next[id] = entry.todayCheckedIn === true;
+        for (const [id, entry] of Object.entries(entries)) {
+          if (entry.ok) next[id] = entry.todayCheckedIn === true;
+        }
         setCheckinMap((prev) => ({ ...prev, ...next }));
       }
       await refreshCredits(ids, { region });
@@ -202,7 +224,7 @@ export default function OverviewPage() {
       const summary = t("wbOverview.toast.checkinSummary", {
         ok,
         already,
-        failed: failedIds.length,
+        failed: failedIds.length + unsupported,
       });
       const retryAction =
         failedIds.length > 0
@@ -287,22 +309,36 @@ export default function OverviewPage() {
 
     /* ★ 「今日未签到」——只在**拿到签到态**（`checkinMap` 非空）时才说：
        空 map 表示「还没取到 / 取不到」⇒ 不显示，不拿未知冒充「未签到」。 */
-    const notChecked = slice.accounts.filter((a) => !a.needsRelogin && checkinMap[a.id] === false);
-    if (notChecked.length > 0) {
-      const ids = notChecked.map((a) => a.id);
+    /* ★ issue #307：该作用域明确不支持签到时，**不**报「N 个账号今日未签到」，
+       直接明示并禁用一键签到按钮（点了也只会得到一句笼统的「签到失败」）。 */
+    if (checkinUnsupported) {
       list.push({
-        key: "notChecked",
-        icon: CheckCircle2,
-        tone: "warn",
-        title: t("wbOverview.pending.notChecked", { count: notChecked.length }),
-        hint: t("wbOverview.pending.notCheckedHint"),
-        // ★ **就地执行**（原型 `run: "batch-checkin"`）—— 不是跳去账号页再找一遍。
-        action: {
-          label: t("wbOverview.pending.action.checkin"),
-          run: () => void runOneClickCheckin(ids),
-        },
-        busy: checkinBusy,
+        key: "checkinUnsupported",
+        icon: Info,
+        tone: "info",
+        title: t("wbOverview.pending.checkinUnsupported"),
+        hint: t("wbOverview.pending.checkinUnsupportedHint"),
+        action: { label: t("wbOverview.pending.action.checkinUnsupported"), run: () => undefined },
+        disabled: true,
       });
+    } else {
+      const notChecked = slice.accounts.filter((a) => !a.needsRelogin && checkinMap[a.id] === false);
+      if (notChecked.length > 0) {
+        const ids = notChecked.map((a) => a.id);
+        list.push({
+          key: "notChecked",
+          icon: CheckCircle2,
+          tone: "warn",
+          title: t("wbOverview.pending.notChecked", { count: notChecked.length }),
+          hint: t("wbOverview.pending.notCheckedHint"),
+          // ★ **就地执行**（原型 `run: "batch-checkin"`）—— 不是跳去账号页再找一遍。
+          action: {
+            label: t("wbOverview.pending.action.checkin"),
+            run: () => void runOneClickCheckin(ids),
+          },
+          busy: checkinBusy,
+        });
+      }
     }
 
     if (expiringCredits.count > 0) {
@@ -352,6 +388,7 @@ export default function OverviewPage() {
     accountsHref,
     settingsHref,
     checkinMap,
+    checkinUnsupported,
     checkinBusy,
     expiringCredits,
   ]);
@@ -448,7 +485,7 @@ export default function OverviewPage() {
                     size="sm"
                     variant="outline"
                     className="shrink-0"
-                    disabled={item.busy}
+                    disabled={item.busy || item.disabled}
                     data-pending-run={item.key}
                     onClick={item.action.run}
                   >

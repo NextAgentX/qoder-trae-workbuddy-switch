@@ -81,7 +81,8 @@ import {
 } from "@/lib/account-list-view";
 import { displayText } from "@/lib/display-text";
 import { useMediaQuery } from "@/lib/use-media-query";
-import { useT } from "@/lib/i18n";
+import { useT, type Translate } from "@/lib/i18n";
+
 import type { TranslationKey } from "@/locales/zh";
 import {
   loadScheduleConfig,
@@ -120,6 +121,24 @@ import { CREDITS_LOCAL_REFRESH_INTERVAL_MS } from "@/lib/use-credit-auto-refresh
 import { useRefreshAction } from "@/lib/use-refresh-action";
 import { showUndoToast } from "@/lib/undo-toast";
 import { useTraeVariant } from "@/lib/use-trae-variant";
+
+/** 跳过原因 → 文案（issue #305）；未知原因原样回显，不吞掉诊断信息。 */
+function traeSkipReasonLabel(t: Translate, reason: string): string {
+  switch (reason) {
+    case "checked_today":
+      return t("trae.page.accounts.skipReason.checked_today");
+    case "jwt_expired":
+      return t("trae.page.accounts.skipReason.jwt_expired");
+    case "jwt_unknown":
+      return t("trae.page.accounts.skipReason.jwt_unknown");
+    case "cooldown":
+      return t("trae.page.accounts.skipReason.cooldown");
+    case "scope_filtered":
+      return t("trae.page.accounts.skipReason.scope_filtered");
+    default:
+      return reason;
+  }
+}
 
 /**
  * 一次动作的**结果判定**（由调用方按后端报告如实给出）。
@@ -700,12 +719,26 @@ export default function TraeAccountsPage() {
     programVariant: TraeVariantId,
     programLabel: string,
     restart: boolean,
+    resetDevice = false,
   ) {
     await run(
       `switch-${userId}@${programVariant}`,
       "trae.page.accounts.actionSwitch",
-      () => api.traeSwitchAccount({ userId, launch: restart, variant: programVariant }),
+      () =>
+        api.traeSwitchAccount({
+          userId,
+          launch: restart,
+          variant: programVariant,
+          resetDevice,
+        }),
       { line: programLabel },
+      undefined,
+      // ★ issue #304：后端带出 warnings（同设备多账号令牌可能被吊销 4014）时用 warning 级提示，
+      // 把原因完整带进「切换完成」的 toast 描述里，而不是只报一句完成。
+      (result) =>
+        result.warnings && result.warnings.length > 0
+          ? { level: "warning" as const, description: result.warnings.join(" ") }
+          : { level: "success" as const },
     );
   }
 
@@ -869,13 +902,15 @@ export default function TraeAccountsPage() {
       });
       setReport(result);
       const outcome = result.results[0];
+      const skipped = result.skipped?.find((s) => s.userId === account.userId);
       if (!outcome) {
         // 一条结果都没有 = 该账号在计划阶段就被跳过（今日已签 / 冷却中 / 凭据过期）。
-        // 如实说「没有执行」，不要为了好看谎报成功。
+        // 如实说「没有执行」，并把后端给出的具体跳过原因带出来（issue #305）。
         toast.info(t("trae.page.accounts.checkinNotRun"), {
-          description:
-            result.warnings[0] ??
-            t("trae.page.accounts.checkinSkippedDesc", { name: label }),
+          description: skipped
+            ? traeSkipReasonLabel(t, skipped.reason)
+            : result.warnings[0] ??
+              t("trae.page.accounts.checkinSkippedDesc", { name: label }),
         });
       } else if (outcome.action === "skip_already") {
         toast.success(t("trae.page.accounts.alreadyCheckedToday"), { description: label });
@@ -2457,6 +2492,19 @@ export default function TraeAccountsPage() {
                 </span>
               </div>
             ))}
+            {/* ★ issue #305：被跳过的账号单独以灰色行展示原因，不再直接消失。 */}
+            {(report?.skipped ?? []).map((item) => (
+              <div
+                key={`skipped-${item.userId}-${item.reason}`}
+                className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm text-muted-foreground"
+              >
+                <span className="min-w-0 truncate">{item.name}</span>
+                <span className="flex shrink-0 items-center gap-3">
+                  <span className="text-xs">{traeSkipReasonLabel(t, item.reason)}</span>
+                  <Badge variant="outline">{t("trae.page.accounts.resultFiltered")}</Badge>
+                </span>
+              </div>
+            ))}
             {!report && progress?.type === "account" && (
               <div className="px-5 py-2.5 text-sm text-muted-foreground">
                 {t("trae.page.accounts.resultLine", {
@@ -2472,7 +2520,7 @@ export default function TraeAccountsPage() {
             )}
             {/* 空队列要说明白「为什么一条都没有」，否则看着像功能坏了 ——
                 打开「跳过今日已签到」后这是最常见的一种正常结果。 */}
-            {report && report.results.length === 0 && (
+            {report && report.results.length === 0 && (report.skipped?.length ?? 0) === 0 && (
               <div className="px-5 py-2.5 text-sm text-muted-foreground">
                 {t("trae.page.accounts.resultEmpty")}
               </div>
@@ -2664,10 +2712,19 @@ export default function TraeAccountsPage() {
         }}
         clientLabel={switchConfirm?.label ?? ""}
         isCli={false}
-        onConfirm={(restart) => {
+        resetDeviceOption
+        onConfirm={(restart, options) => {
           const target = switchConfirm;
           setSwitchConfirm(null);
-          if (target) void doSwitchTo(target.userId, target.variant, target.label, restart);
+          if (target) {
+            void doSwitchTo(
+              target.userId,
+              target.variant,
+              target.label,
+              restart,
+              options?.resetDevice ?? false,
+            );
+          }
         }}
       />
 
