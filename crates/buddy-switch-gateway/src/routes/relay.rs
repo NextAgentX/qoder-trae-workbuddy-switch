@@ -3689,7 +3689,10 @@ mod fault_injection_tests {
         // 而不是被当成「读完了」回一个空补全。
         let error = result.expect_err("头后断流必须返回明确错误，不得吞成 200/空成功");
         let message = error.to_string();
-        assert!(!message.trim().is_empty(), "错误信息不能为空（断流原因被吞）");
+        assert!(
+            !message.trim().is_empty(),
+            "错误信息不能为空（断流原因被吞）"
+        );
     }
 
     /// ② accept 后直接关闭连接（上游 kill / 连接重置）：握手阶段或读 body 阶段失败
@@ -3703,6 +3706,9 @@ mod fault_injection_tests {
         // 不能静默成空成功。
         let error = result.expect_err("上游 kill 连接必须返回明确错误，不得吞成空成功");
         let message = error.to_string();
-        assert!(!message.trim().is_empty(), "错误信息不能为空（连接重置原因被吞）");
+        assert!(
+            !message.trim().is_empty(),
+            "错误信息不能为空（连接重置原因被吞）"
+        );
     }
 }

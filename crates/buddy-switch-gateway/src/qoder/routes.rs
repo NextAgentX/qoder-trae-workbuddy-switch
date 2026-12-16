@@ -401,13 +401,18 @@ pub async fn chat_for_region(
             );
         }
         // C4 · 预算 / 并发闸（选号前；超限不占在途、不发请求）。作用域 `qoder:{id}`。
-        let budget_verdict = state.budget_check_scoped(&actor.key_id, &actor.policy.budget_policy());
-        if let buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(reason) = budget_verdict {
+        let budget_verdict =
+            state.budget_check_scoped(&actor.key_id, &actor.policy.budget_policy());
+        if let buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(reason) = budget_verdict
+        {
             return protocol_error(
                 protocol,
                 StatusCode::TOO_MANY_REQUESTS,
                 "key_budget_exceeded",
-                &format!("{}预算已用尽，请稍后再试或调整预算。", qoder_budget_reason_label(reason)),
+                &format!(
+                    "{}预算已用尽，请稍后再试或调整预算。",
+                    qoder_budget_reason_label(reason)
+                ),
             );
         }
     }

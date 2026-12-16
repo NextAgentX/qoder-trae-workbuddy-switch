@@ -339,8 +339,10 @@ pub async fn chat_for_variant(
             );
         }
         // C4 · 预算 / 并发闸（选号前；超限不占在途、不发请求）。作用域 `trae:{id}`。
-        let budget_verdict = state.budget_check_scoped(&actor.key_id, &actor.policy.budget_policy());
-        if let buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(reason) = budget_verdict {
+        let budget_verdict =
+            state.budget_check_scoped(&actor.key_id, &actor.policy.budget_policy());
+        if let buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(reason) = budget_verdict
+        {
             return openai_error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "key_budget_exceeded",

@@ -1545,7 +1545,8 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let usage = std::sync::Arc::new(crate::key_usage::KeyUsageStore::new(dir.join("usage.json")));
+        let usage =
+            std::sync::Arc::new(crate::key_usage::KeyUsageStore::new(dir.join("usage.json")));
         let record = record_authorized(&["wb-cn"]);
         let actor = crate::apikey::KeyActor::new(
             record.id.clone(),
@@ -1556,7 +1557,8 @@ mod tests {
         .with_client(Some("claude-code".into()));
         assert_eq!(actor.client.as_deref(), Some("claude-code"));
 
-        let generic = crate::apikey::KeyActor::new(record.id.clone(), record.policy(), usage, "unified");
+        let generic =
+            crate::apikey::KeyActor::new(record.id.clone(), record.policy(), usage, "unified");
         assert!(generic.client.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }

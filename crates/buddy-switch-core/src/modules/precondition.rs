@@ -253,10 +253,7 @@ mod tests {
         let failures = missing_required_fields_for("trae", &account);
         assert!(failures.iter().any(|f| f.location == "account.jwt"));
         let wire = encode_upstream_changed(&failures);
-        assert_eq!(
-            decode_wire(&wire).code,
-            Some(ErrorCode::UpstreamChanged)
-        );
+        assert_eq!(decode_wire(&wire).code, Some(ErrorCode::UpstreamChanged));
     }
 
     /// 进程名比对：stem 命中即放行，空名 / 改名都判不匹配。

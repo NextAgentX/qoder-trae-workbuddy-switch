@@ -1182,7 +1182,10 @@ mod tests {
             crate::modules::error_code::decode_wire(keep_wire).code,
             Some(ErrorCode::CryptoMigrationFrozen)
         );
-        assert!(keep.get("error").is_none(), "不得再用次级 `error` 键承载冻结错误");
+        assert!(
+            keep.get("error").is_none(),
+            "不得再用次级 `error` 键承载冻结错误"
+        );
 
         crypto_at_rest::clear_migration_frozen().expect("解除冻结");
         drop(_guard);

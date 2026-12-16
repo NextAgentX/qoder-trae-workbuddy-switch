@@ -21,6 +21,9 @@ pub mod account_strategy;
 pub mod apikey;
 /// 「接入即识别」与「网关启动补识别」的**唯一探测出口**（P10 §1.6 / T03）。
 pub mod catalog_probe;
+/// B1 凭据失效事件写读往返测试（仅测试；生产调用点在 trae/qoder 中继与 WB relay）。
+#[cfg(test)]
+mod credential_event;
 pub mod credits_refresh;
 /// 模型禁用偏好（P11）：两个出口（`/v1/models` + 调用）共用的唯一判断点。
 pub mod disabled_models;
@@ -32,6 +35,8 @@ pub mod failover;
 pub mod key_budget;
 pub mod key_usage;
 pub mod logging;
+/// 单把 Key 的模型绑定判定（`models` 清单 / `model_plan` 归一；D3 / R2-1）。
+pub mod model_binding;
 /// 模型能力声明（图片输入，issue #101）：三条产品线出口 ① 与管理面共用的唯一解析点。
 pub mod model_capability;
 /// 模型降级链（主模型明确失败时改用备选模型重发一次；见模块文档）。
@@ -39,11 +44,6 @@ pub mod model_fallback;
 /// 账号池 × 模型限流探测（一次性作业；见模块文档）。
 pub mod model_probe;
 pub mod model_route;
-/// 单把 Key 的模型绑定判定（`models` 清单 / `model_plan` 归一；D3 / R2-1）。
-pub mod model_binding;
-/// B1 凭据失效事件写读往返测试（仅测试；生产调用点在 trae/qoder 中继与 WB relay）。
-#[cfg(test)]
-mod credential_event;
 pub mod outbound;
 pub mod pool;
 pub mod protocol;

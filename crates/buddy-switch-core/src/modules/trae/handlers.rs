@@ -667,9 +667,8 @@ pub async fn run_jwt_refresh_cycle() -> Value {
                 skipped += 1;
                 continue;
             }
-            let rt_fp_before = credential_health::token_fingerprint(
-                raw.refresh_token.as_deref().unwrap_or(""),
-            );
+            let rt_fp_before =
+                credential_health::token_fingerprint(raw.refresh_token.as_deref().unwrap_or(""));
             match account::refresh_jwt_for(target, &user_id).await {
                 Ok(_) => {
                     refreshed += 1;

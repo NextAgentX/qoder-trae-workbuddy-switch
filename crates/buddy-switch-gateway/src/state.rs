@@ -399,7 +399,11 @@ fn load_price_table() -> PriceTable {
 pub fn shared_budget() -> Arc<crate::key_budget::BudgetStore> {
     static SHARED: OnceLock<Arc<crate::key_budget::BudgetStore>> = OnceLock::new();
     SHARED
-        .get_or_init(|| Arc::new(crate::key_budget::BudgetStore::new(gateway_key_budget_file())))
+        .get_or_init(|| {
+            Arc::new(crate::key_budget::BudgetStore::new(
+                gateway_key_budget_file(),
+            ))
+        })
         .clone()
 }
 

@@ -93,9 +93,8 @@ pub async fn refresh_for(region: QoderRegion, uid: &str) -> Result<Value, String
             api::exchange_pat(region, pat).await
         }
     };
-    let rt_fp_before = credential_health::token_fingerprint(
-        account.refresh_token.as_deref().unwrap_or(""),
-    );
+    let rt_fp_before =
+        credential_health::token_fingerprint(account.refresh_token.as_deref().unwrap_or(""));
     let refreshed = match refreshed_result {
         Ok(value) => value,
         Err(error) => {
@@ -147,9 +146,8 @@ pub async fn refresh_for(region: QoderRegion, uid: &str) -> Result<Value, String
     }
 
     // B1 · 刷新成功落台账（换入/换出的 refresh-token 指纹，供吊销归因）。
-    let rt_fp_after = credential_health::token_fingerprint(
-        refreshed.refresh_token.as_deref().unwrap_or(""),
-    );
+    let rt_fp_after =
+        credential_health::token_fingerprint(refreshed.refresh_token.as_deref().unwrap_or(""));
     credential_health::record_refresh_success(
         "qoder",
         region_key,
