@@ -47,6 +47,11 @@
 | 想把「身份 / 账号生命周期 / 路由」并进一个运行时 | [`specs/UNIFIED-CONTROL-PLANE.md`](specs/UNIFIED-CONTROL-PLANE.md)（分层、七张表、配置仲裁、健康度路由、里程碑） |
 | 查这版改了什么 | [`releases/`](releases/)（最新：[`v2026.12.161257`](releases/v2026.12.161257.md)） |
 | 想规划下一阶段迭代方向 / 看 GitHub 同类项目启发 | [`specs/NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md)（2026-12 方向稿） |
+| 跑 `doctor` 体检 / 排查「切换报成功但实际没成」/ 管理面鉴权 | [`specs/HEALTH-DOCTOR-PLAN.md`](specs/HEALTH-DOCTOR-PLAN.md) |
+| 把 Claude Code / Codex / OpenCode / DSH 一键接入网关（写入 / 漂移 / 还原 / 测通） | [`specs/AGENT-WIRING.md`](specs/AGENT-WIRING.md) |
+| 网关为什么选这个号 / 路由观测看板 / Key 预算与并发 | [`specs/ROUTE-DECISION-OBSERVABILITY.md`](specs/ROUTE-DECISION-OBSERVABILITY.md) |
+| 接新平台 / 写声明式插件 / 平台 manifest 与兼容清单 | [`specs/PLATFORM-PLUGIN-MANIFEST.md`](specs/PLATFORM-PLUGIN-MANIFEST.md) + [`guides/plugins.md`](guides/plugins.md) |
+| 凭据静态加密 / 加密备份（`.buddy-backup`）/ 跨机迁移冻结 | [`specs/AT-REST-ENCRYPTION.md`](specs/AT-REST-ENCRYPTION.md) |
 
 ---
 
@@ -85,6 +90,16 @@
 | [`2026-11-25-independent-external-platforms.md`](superpowers/plans/2026-11-25-independent-external-platforms.md) | 豆包、Loomy、商汤小浣熊独立平台实施计划 | 已完成 · 2026-11-26 |
 | [`2026-11-25-external-platforms-alignment.md`](superpowers/plans/2026-11-25-external-platforms-alignment.md) | 三个外部平台 × 五个入口的 15 页面逐入口核对矩阵 | 已完成 · 2026-11-26 |
 | [`2026-12-03-open-issue-bugfixes-design.md`](history/2026-12-03-open-issue-bugfixes-design.md) | issues #253 / #256 / #257 / #258、#249 设备绑定保护、#251 / #75 实施与其他 issue 复审方案 | 已实施部分修复；#197 根因、#249 续期阈值与平台验收待确认 · 2026-12-03 |
+
+### 2026-12 迭代落地稿（NEXT-DIRECTIONS 方向 A–G）
+
+| 文档 | 内容 | 状态 |
+|:--|:--|:--|
+| [`HEALTH-DOCTOR-PLAN.md`](specs/HEALTH-DOCTOR-PLAN.md) | `doctor` 体检三出口（Tauri / `GET /api/doctor` / CLI）、写前预检与 `err.upstream.changed`、三平台健康台账、失效四态、`BUDDY_SWITCH_ADMIN_TOKEN` 管理面鉴权、golden 样本 | 实施中 · 2026-12-16 |
+| [`AGENT-WIRING.md`](specs/AGENT-WIRING.md) | 客户端接入闭环：Claude Code / Codex / OpenCode / DSH 的 plan / apply / verify / restore、漂移检测、四类测通、接入向导 | 实施中 · 2026-12-16 |
+| [`ROUTE-DECISION-OBSERVABILITY.md`](specs/ROUTE-DECISION-OBSERVABILITY.md) | 选号语义护栏、`route_decisions.jsonl` 可解释台账、路由观测看板（TTFT / P95 / 换号占比）、Key 预算与并发、网关健壮性、模型别名 | 实施中 · 2026-12-16 |
+| [`PLATFORM-PLUGIN-MANIFEST.md`](specs/PLATFORM-PLUGIN-MANIFEST.md) | 平台 manifest（`platforms/<id>/manifest.json` + schema + `check:platforms`）、compat 段与兼容等级、插件清单 / 信任 / 钉扎 / 权限裁决骨架 | 实施中 · 2026-12-16 |
+| [`AT-REST-ENCRYPTION.md`](specs/AT-REST-ENCRYPTION.md) | PBKDF2 + AES-256-GCM `.buddy-backup` 信封、本机主密钥与 DACL / 0600 兜底、加密导出 / 预览 / 事务导入、迁移冻结标记 | 实施中 · 2026-12-16 |
 
 ### 分期架构（P3–P15）
 
