@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   attributionOf,
+  decisionForEntry,
+  decisionsByTraceId,
   excludedReasonText,
   normalizeDecision,
 } from "@/lib/route-decision";
@@ -52,5 +54,20 @@ describe("选号决策台账归因（C2）", () => {
     const attribution = attributionOf(record!);
     expect(attribution.chosen).toBeNull();
     expect(excludedReasonText(attribution.excluded[0])).toBe("未参与本次选号");
+  });
+
+  it("匹配：按 traceId 命中，缺 traceId 取不到决策", () => {
+    const records = [normalizeDecision({ traceId: "t-1", chosen: "uid-a" })!];
+    const byTrace = decisionsByTraceId(records);
+    expect(byTrace.size).toBe(1);
+    expect(decisionForEntry({ traceId: "t-1" }, byTrace)?.chosen).toBe("uid-a");
+    expect(decisionForEntry({ traceId: "missing" }, byTrace)).toBeNull();
+    expect(decisionForEntry({ traceId: null }, byTrace)).toBeNull();
+  });
+
+  it("空态：台账为空时所有日志行都取不到决策，不造假", () => {
+    const byTrace = decisionsByTraceId([]);
+    expect(byTrace.size).toBe(0);
+    expect(decisionForEntry({ traceId: "t-1" }, byTrace)).toBeNull();
   });
 });

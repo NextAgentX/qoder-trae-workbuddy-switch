@@ -2865,6 +2865,11 @@ export interface GatewayLogEntry {
    */
   selectionReason?: string | null;
   /**
+   * ★ 调用方 trace id（`x-trace-id` 头透传）。与决策台账按 `traceId` 对齐：
+   * `null`/`undefined` = 老条目 / 无头部。
+   */
+  traceId?: string | null;
+  /**
    * ★ C2：本次请求的选号决策台账记录（`route_decisions.jsonl` 一行，按 traceId 对齐）。
    *
    * `null`/`undefined` = 该请求未带出决策记录（老条目 / 后端尚未写台账）。

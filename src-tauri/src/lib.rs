@@ -830,6 +830,7 @@ pub fn run() {
             commands::set_model_image_cap,
             commands::get_gateway_logs,
             commands::clear_gateway_logs,
+            commands::route_decisions_recent,
             commands::probe_start,
             commands::probe_status,
             commands::probe_cancel,

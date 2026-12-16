@@ -587,6 +587,8 @@ fn api_routes() -> Router {
         )
         .route("/api/gateway/logs", get(api_gateway_logs))
         .route("/api/gateway/logs/clear", post(api_gateway_clear_logs))
+        // C2 · 选号决策台账（归因）：读最近 N 条决策记录（与 `commands.rs::route_decisions_recent` 一致）。
+        .route("/api/gateway/route-decisions", get(api_gateway_route_decisions))
         // 限流探测（账号 × 模型矩阵 · 一次性作业 + 轮询）：start 异步作业 / status 快照 / cancel。
         // 与 `src-tauri/src/commands.rs` 的 `probe_*` 命令、`src/lib/api.ts` 的 ROUTES 三方一致。
         .route("/api/gateway/probe/start", post(api_probe_start))
@@ -4989,6 +4991,24 @@ async fn api_gateway_clear_logs() -> Response {
     let state = crate::gateway_host::shared_state();
     state.log.clear();
     json_ok(json!({ "ok": true }))
+}
+
+/// GET /api/gateway/route-decisions —— 读最近 N 条选号决策台账（C2 归因出口）。
+///
+/// 查询参数：`scope`（空 = 跨作用域合并最近记录）、`limit`（<= 0 回落默认 200）。
+/// 读不到 / 台账缺失时返回空数组，**不造假**。
+async fn api_gateway_route_decisions(RawQuery(query): RawQuery) -> Response {
+    let query = query.as_deref();
+    let scope = query_value(query, "scope").unwrap_or_default();
+    let limit = query_value(query, "limit")
+        .and_then(|raw| raw.parse::<usize>().ok())
+        .unwrap_or(buddy_switch_core::modules::route_decision::DEFAULT_ROUTE_LOG_KEEP);
+    let decisions = buddy_switch_gateway::route_recording::read_recent(
+        &buddy_switch_core::modules::config::home_dir(),
+        &scope,
+        limit,
+    );
+    json_ok(json!({ "decisions": decisions }))
 }
 
 /// POST /api/gateway/probe/start —— 启动一轮「账号 × 模型」限流探测（异步作业）。

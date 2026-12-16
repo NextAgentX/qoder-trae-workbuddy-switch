@@ -158,9 +158,36 @@ pub fn open_log(home: &std::path::Path, scope: &str, keep: usize) -> RouteDecisi
 }
 
 /// 读取最近 `n` 条决策记录（供前端 / 接口读取归因）。
+///
+/// `scope` 非空时只读该作用域的台账；为空时枚举 `<home>/*/route_decisions.jsonl`
+/// 合并各作用域最近记录（前端请求日志不按作用域分家，归因视图也要跨域看最近选择）。
 pub fn read_recent(home: &std::path::Path, scope: &str, n: usize) -> Vec<RouteDecision> {
-    let path = route_decision::decision_file(home, scope);
-    RouteDecisionLog::new(path, route_decision::DEFAULT_ROUTE_LOG_KEEP).read_last(n)
+    let mut records: Vec<RouteDecision> = Vec::new();
+    let mut push_file = |path: &std::path::Path| {
+        records.extend(
+            RouteDecisionLog::new(path.to_path_buf(), route_decision::DEFAULT_ROUTE_LOG_KEEP)
+                .read_last(n),
+        );
+    };
+
+    if !scope.is_empty() {
+        push_file(&route_decision::decision_file(home, scope));
+    } else if let Ok(entries) = std::fs::read_dir(home) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let candidate = dir.join("route_decisions.jsonl");
+            if candidate.is_file() {
+                push_file(&candidate);
+            }
+        }
+    }
+
+    records.sort_by(|a, b| b.ts.cmp(&a.ts));
+    records.truncate(n);
+    records
 }
 
 #[cfg(test)]
@@ -221,6 +248,10 @@ mod tests {
         assert_eq!(row.candidates.len(), 2);
         assert!(row.candidates.iter().any(|c| c.uid == "cooling"));
         assert_eq!(row.trace_id, "t-1");
+        // 空 scope = 跨作用域合并最近记录：同一文件也应被枚举到。
+        let all = read_recent(&home, "", 10);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].chosen.as_deref(), Some("ok"));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -203,7 +203,7 @@ pub async fn responses_for_region(
                 session_key.clone(),
                 turn_key.as_deref(),
                 inbound_request_id.as_deref(),
-                trace_id,
+                trace_id.clone(),
                 key_ref,
             )
             .await;
@@ -243,6 +243,7 @@ pub async fn responses_for_region(
                     attempts: Vec::new(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
+                    trace_id: trace_id.clone(),
                 }
                 .to_value(),
             );
@@ -279,6 +280,7 @@ pub async fn responses_for_region(
                     attempts: Vec::new(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
+                    trace_id: trace_id.clone(),
                 }
                 .to_value(),
             );
@@ -342,6 +344,7 @@ pub async fn responses_for_region(
                         attempts: log_attempts.clone(),
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason: selection_reason.clone(),
+                        trace_id: trace_id.clone(),
                     },
                     started,
                     &uid,
@@ -405,6 +408,7 @@ pub async fn responses_for_region(
                             attempts: Vec::new(),
                             // ★ 选号原因（诊断开启时才会被填）。
                             selection_reason: None,
+                            trace_id: trace_id.clone(),
                         }
                         .to_value(),
                     );
@@ -484,6 +488,7 @@ pub async fn responses_for_region(
                             )),
                             attempts: log_attempts,
                             selection_reason,
+                            trace_id: trace_id.clone(),
                         }
                         .to_value(),
                     );
@@ -516,6 +521,7 @@ pub async fn responses_for_region(
                         attempts: log_attempts,
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason,
+                        trace_id: trace_id.clone(),
                     }
                     .to_value(),
                 );

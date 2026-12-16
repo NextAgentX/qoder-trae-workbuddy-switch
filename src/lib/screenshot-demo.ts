@@ -3799,6 +3799,8 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
       return { scope, caps: scope === "wb-cn" ? { "deepseek-v4.1-flash": true } : {} };
     }
     case "get_gateway_logs": return { logs: demoGatewayLogs() };
+    // C2 · 选号决策台账（只读归因）：演示站无历史决策 ⇒ 空表（前端显示空态，不造假）。
+    case "route_decisions_recent": return { decisions: [] };
     /* 限流探测**只读**状态：演示站从未跑过探测 ⇒ 如实返回 idle（与真机 `model_probe::status` 同形）。
        `probe_start` / `probe_cancel` 是写操作，不进 DEMO_READ_COMMANDS，由 DemoAction 统一拦截。 */
     case "probe_status": return { phase: "idle" };

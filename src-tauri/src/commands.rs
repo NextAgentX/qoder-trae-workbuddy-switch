@@ -3989,6 +3989,22 @@ pub async fn get_gateway_logs() -> Value {
         .unwrap_or_else(|_| json!({ "logs": [] }))
 }
 
+/// GET /api/gateway/route-decisions —— 最近 N 条选号决策台账（C2 归因出口）。
+///
+/// `scope` 空 = 跨作用域合并最近记录；`limit` <= 0 回落默认保留条数。读不到返回空数组，不造假。
+#[tauri::command]
+pub async fn route_decisions_recent(scope: Option<String>, limit: Option<usize>) -> Value {
+    let scope = scope.unwrap_or_default();
+    let limit = limit.unwrap_or(buddy_switch_core::modules::route_decision::DEFAULT_ROUTE_LOG_KEEP);
+    let home = buddy_switch_core::modules::config::home_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let decisions = buddy_switch_gateway::route_recording::read_recent(&home, &scope, limit);
+        json!({ "decisions": decisions })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "decisions": [] }))
+}
+
 /// POST /api/gateway/logs/clear —— 清空日志。
 #[tauri::command]
 pub async fn clear_gateway_logs() -> Value {

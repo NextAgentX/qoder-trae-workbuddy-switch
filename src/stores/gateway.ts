@@ -23,9 +23,11 @@ import type {
   ModelProbeJob,
   ModelProbeState,
   Region,
+  RouteDecisionRecord,
   ScopeFallbackConfig,
 } from "@/lib/types";
 import { CORE_SCOPES, type Scope } from "@/lib/scope";
+import { decisionsByTraceId, decisionForEntry } from "@/lib/route-decision";
 import { mergeProbeCells, type ProbeCellIndex } from "@/lib/limit-link";
 
 /** 网关配置缺省值（与后端 GatewayConfig::default 对齐）。 */
@@ -441,7 +443,20 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
   async loadLogs() {
     try {
       const { logs } = await api.getGatewayLogs();
-      set({ logs: [...(logs ?? [])].sort((a, b) => b.ts - a.ts) });
+      // C2 · 台账归因：读最近决策记录，按 traceId 回附到对应日志行。
+      // 台账读不到不影响日志本体 ⇒ 单独 try，失败时 decision 留空态（不造假）。
+      let decisions: RouteDecisionRecord[] = [];
+      try {
+        decisions = (await api.getRouteDecisions()).decisions ?? [];
+      } catch {
+        decisions = [];
+      }
+      const byTrace = decisionsByTraceId(decisions);
+      const decorated = (logs ?? []).map((entry) => ({
+        ...entry,
+        decision: decisionForEntry(entry, byTrace),
+      }));
+      set({ logs: [...decorated].sort((a, b) => b.ts - a.ts) });
     } catch (e) {
       set({ error: api.asError(e) });
     }

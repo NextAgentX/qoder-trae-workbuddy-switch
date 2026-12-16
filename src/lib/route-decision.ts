@@ -83,3 +83,27 @@ export function attributionOf(record: RouteDecisionRecord): DecisionAttribution 
 export function excludedReasonText(candidate: RouteCandidate): string {
   return candidate.reason ?? "未参与本次选号";
 }
+
+/**
+ * 把台账记录按 `traceId` 建索引，供日志行回附决策。
+ *
+ * 空 `traceId`（老条目 / 缺头部）不进索引；重复 traceId 保留最后一条。
+ */
+export function decisionsByTraceId(
+  decisions: RouteDecisionRecord[],
+): Map<string, RouteDecisionRecord> {
+  const map = new Map<string, RouteDecisionRecord>();
+  for (const decision of decisions) {
+    if (decision.traceId) map.set(decision.traceId, decision);
+  }
+  return map;
+}
+
+/** 按 traceId 为一条日志行取决策；无匹配 / 无 traceId 返回 `null`（空态，不造假）。 */
+export function decisionForEntry(
+  entry: { traceId?: string | null },
+  byTrace: Map<string, RouteDecisionRecord>,
+): RouteDecisionRecord | null {
+  if (!entry.traceId) return null;
+  return byTrace.get(entry.traceId) ?? null;
+}

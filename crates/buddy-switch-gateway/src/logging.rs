@@ -136,6 +136,11 @@ pub struct RequestMeta {
     /// `SessionRouteDiag`）—— 默认关闭，避免给每条日志加字段。
     /// `None` = 未启用诊断 / 老条目。
     pub selection_reason: Option<String>,
+    /// ★ 调用方 trace id（`x-trace-id` 头透传；`None` = 无头部 / 老条目）。
+    ///
+    /// 与路由决策台账（`route_decisions.jsonl`）按 `traceId` 对齐用：台账记的是选号
+    /// 归因（为什么是这个号 / 排除了谁），日志行按这个键把决策附回来。
+    pub trace_id: Option<String>,
 }
 
 impl RequestMeta {
@@ -171,6 +176,8 @@ impl RequestMeta {
             "attempts": self.attempts,
             // ★ 选号原因（`null` = 未启用诊断 / 老条目）。
             "selectionReason": self.selection_reason,
+            // ★ 调用方 trace id（`null` = 无头部 / 老条目）；与决策台账按 traceId 对齐。
+            "traceId": self.trace_id,
         })
     }
 }
@@ -521,6 +528,7 @@ mod tests {
             attempts: Vec::new(),
             // ★ 选号原因（诊断开启时才会被填）。
             selection_reason: None,
+            trace_id: None,
         };
 
         let value = meta.to_value();
@@ -571,6 +579,8 @@ mod tests {
                 //   加这两个键的动因：成功请求的「试了谁 / 为什么是它」此前完全不可见。
                 "attempts",
                 "selectionReason",
+                // ★ 调用方 trace id（与决策台账按 traceId 对齐）。
+                "traceId",
             ]),
             "键集合变了就要同步前端 GatewayLogEntry 与 token_daily 的读法"
         );
@@ -643,6 +653,7 @@ mod tests {
             attempts: Vec::new(),
             // ★ 选号原因（诊断开启时才会被填）。
             selection_reason: None,
+            trace_id: None,
         }
     }
 
