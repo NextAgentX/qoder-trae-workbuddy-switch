@@ -901,4 +901,29 @@ export const en = {
   // Slow-load hint (slow-load-hint.tsx, issue #188): states "still waiting", no fake percentage.
   "shared.slowLoad.hint": "Still loading — slower than usual",
   "shared.slowLoad.retry": "Retry",
+
+  // ---- Direction D · client wiring (onboarding wizard / panel) ----
+  "shared.wiring.title": "Connect Agent clients",
+  "shared.wiring.subtitle":
+    "Write this gateway's endpoint / key / model into the official config of the clients below; one-click restore available",
+  "shared.wiring.status.wired": "Connected",
+  "shared.wiring.status.drifted": "Config drifted",
+  "shared.wiring.status.notWired": "Not connected",
+  "shared.wiring.status.parseFailed": "Config parse failed",
+  "shared.wiring.action.plan": "Preview",
+  "shared.wiring.action.apply": "Connect",
+  "shared.wiring.action.restore": "Restore",
+  "shared.wiring.action.test": "Test",
+  "shared.wiring.apply.confirm": "Will write {name}'s config file; a backup is taken before writing",
+  "shared.wiring.restore.confirm": "Removes the config written by this tool, restoring the pre-connection state",
+  "shared.wiring.test.ok": "Connection test passed",
+  "shared.wiring.test.authFailed": "Auth failed: the key is invalid or revoked",
+  "shared.wiring.test.quotaExceeded": "Quota / credits exhausted",
+  "shared.wiring.test.modelNotFound": "Model not found",
+  "shared.wiring.test.unreachable": "Gateway unreachable",
+  "shared.wiring.drift.hint":
+    "This tool's managed block was changed externally; you can re-connect or restore",
+  "shared.wiring.step.choose": "Choose a client to connect",
+  "shared.wiring.step.confirm": "Review endpoint / key / model",
+  "shared.wiring.step.verify": "Test and status",
 };

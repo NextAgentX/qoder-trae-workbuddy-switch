@@ -27,7 +27,11 @@ export type ErrorCodeId =
   | "permission.denied"
   | "client.settings.process_running"
   | "client.settings.parse_failed"
-  | "client.settings.write_failed";
+  | "client.settings.write_failed"
+  | "agent.wiring.target_unknown"
+  | "agent.wiring.parse_failed"
+  | "agent.wiring.write_failed"
+  | "agent.wiring.not_wired";
 
 export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "net.transport.timeout": "Connection timed out: {chain}",
@@ -42,6 +46,11 @@ export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "client.settings.parse_failed":
     "Failed to parse the client's settings.json ({path}). The file may be corrupted; nothing was written.",
   "client.settings.write_failed": "Failed to write the client's settings.json ({path}).",
+  "agent.wiring.target_unknown": "Unknown wiring target: {target}.",
+  "agent.wiring.parse_failed":
+    "Failed to parse the target config ({path}); the file may be corrupted, so nothing was written.",
+  "agent.wiring.write_failed": "Failed to write the wiring config ({path}); the original file was rolled back.",
+  "agent.wiring.not_wired": "This target has not been wired by this tool yet ({target}).",
 };
 
 /** 运行期校验：把后端下发的任意字符串收紧为本版本认识的码。 */

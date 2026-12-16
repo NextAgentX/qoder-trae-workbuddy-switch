@@ -1011,4 +1011,27 @@ export const zh = {
      本仓拿不到进度，编一个反而误导。 */
   "shared.slowLoad.hint": "仍在加载 · 比平时慢",
   "shared.slowLoad.retry": "重试",
+
+  // ---- 方向 D · 客户端接入闭环（接入向导 / 接入面板）----
+  "shared.wiring.title": "接入 Agent 客户端",
+  "shared.wiring.subtitle": "把本网关的端点 / Key / 模型写入下面客户端的官方配置入口，可一键还原",
+  "shared.wiring.status.wired": "已接入",
+  "shared.wiring.status.drifted": "配置漂移",
+  "shared.wiring.status.notWired": "未接入",
+  "shared.wiring.status.parseFailed": "配置解析失败",
+  "shared.wiring.action.plan": "预检",
+  "shared.wiring.action.apply": "一键接入",
+  "shared.wiring.action.restore": "还原",
+  "shared.wiring.action.test": "测通",
+  "shared.wiring.apply.confirm": "将写入 {name} 的配置文件，写前自动备份",
+  "shared.wiring.restore.confirm": "将剔除本工具写入的配置，还原到接入前",
+  "shared.wiring.test.ok": "测通成功",
+  "shared.wiring.test.authFailed": "鉴权失败：Key 无效或已吊销",
+  "shared.wiring.test.quotaExceeded": "配额 / 额度受限",
+  "shared.wiring.test.modelNotFound": "模型不存在",
+  "shared.wiring.test.unreachable": "网关不可达",
+  "shared.wiring.drift.hint": "检测到本工具托管块被外部改动；可重新接入或还原",
+  "shared.wiring.step.choose": "选择要接入的客户端",
+  "shared.wiring.step.confirm": "核对端点 / Key / 模型",
+  "shared.wiring.step.verify": "测通与状态",
 } as const;
