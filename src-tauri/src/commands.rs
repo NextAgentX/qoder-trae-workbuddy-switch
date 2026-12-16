@@ -1301,6 +1301,56 @@ pub fn save_auto_backup_config(config: Value) -> Result<Value, String> {
     Ok(config::load_auto_backup_config())
 }
 
+/// B4/F4：导出加密备份（`.buddy-backup`，PBKDF2 + AES-GCM 信封）。
+///
+/// 组装 / 凭据剥离沿用 [`backup::export_backup`]；导出成功后写 `migration_frozen_at` 冻结标记。
+#[tauri::command(rename_all = "camelCase")]
+pub fn export_encrypted_backup(selection: Value, password: String) -> Result<Value, String> {
+    let selection: backup::BackupSelection =
+        serde_json::from_value(selection).map_err(|error| format!("导出参数不合法：{error}"))?;
+    backup::export_encrypted_backup(&selection, &password)
+        .map(|artifact| serde_json::to_value(artifact).unwrap_or(Value::Null))
+}
+
+/// B4/F4：加密备份导入**预览**（只读安全阀）：解包后走既有 dry-run 预检。
+#[tauri::command(rename_all = "camelCase")]
+pub fn preview_import_encrypted_backup(
+    file_text: String,
+    password: String,
+    policy: String,
+) -> Result<Value, String> {
+    let policy = export_import::ConflictPolicy::parse(&policy)?;
+    backup::preview_import_encrypted_backup(&file_text, &password, policy)
+}
+
+/// B4/F4：加密备份导入（先快照 → 逐 scope 合并 → 汇总，与既有 `import_backup` 同一事务）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn import_encrypted_backup(
+    file_text: String,
+    password: String,
+    policy: String,
+    selection: Value,
+    only_scopes: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let policy = export_import::ConflictPolicy::parse(&policy)?;
+    let selection: backup::BackupSelection =
+        serde_json::from_value(selection).map_err(|error| format!("导入参数不合法：{error}"))?;
+    let only_scopes = only_scopes.unwrap_or_default();
+    backup::import_encrypted_backup(&file_text, &password, policy, &selection, &only_scopes)
+}
+
+/// F4：当前迁移冻结状态（`{ frozen, frozenAt, reason, invalid }`），供 UI 展示。
+#[tauri::command]
+pub fn migration_frozen_status() -> Result<Value, String> {
+    Ok(backup::migration_frozen_status())
+}
+
+/// F4：手动解除迁移冻结（新机迁移完成后 / 旧机恢复时调用）。
+#[tauri::command]
+pub fn clear_migration_frozen() -> Result<Value, String> {
+    backup::clear_migration_frozen()
+}
+
 /// 打开系统设置授权面板。默认「完全磁盘访问」（该 anchor 各版本均有效）；
 /// 传 `target="app_management"` 尝试「App 管理」（macOS 15+，部分版本不支持深链）。
 ///

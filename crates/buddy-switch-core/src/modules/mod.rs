@@ -13,9 +13,11 @@ pub mod agent_hook_install;
 // 纯渲染层的偏好留在 `localStorage`，别搬进来（见模块头）。
 pub mod app_prefs;
 pub mod at_rest;
+// B4/F4 · 静态加密与加密备份：PBKDF2 + AES-GCM 信封、本机主密钥兜底、迁移冻结标记。
 pub mod auth_file;
 pub mod backup;
 pub mod backup_sections;
+pub mod crypto_at_rest;
 // P5 §2.2 · 后台任务注册表（`TaskKind` + `TaskSpec` + `TASKS`）—— 两宿主共用的唯一事实来源。
 pub mod background;
 // P12 T03 · 业务转发的**路径白名单**（本地路由）—— 放在 core 是因为**两侧都要用**：

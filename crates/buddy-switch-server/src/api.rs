@@ -242,6 +242,21 @@ fn api_routes() -> Router {
             "/api/backup/auto/config",
             get(api_get_auto_backup_config).post(api_save_auto_backup_config),
         )
+        // B4/F4 · 加密备份（`.buddy-backup`）导出 / 预览 / 导入 + 迁移冻结状态。
+        .route(
+            "/api/backup/encrypted/export",
+            post(api_export_encrypted_backup),
+        )
+        .route(
+            "/api/backup/encrypted/import/preview",
+            post(api_preview_import_encrypted_backup),
+        )
+        .route(
+            "/api/backup/encrypted/import",
+            post(api_import_encrypted_backup),
+        )
+        .route("/api/backup/frozen", get(api_migration_frozen_status))
+        .route("/api/backup/frozen/clear", post(api_clear_migration_frozen))
         .route("/api/switch", post(api_switch))
         // Q1 · 诊断包导出（只读；凭据闸门在 core 内，命中即拒绝发出）。
         .route("/api/diagnostics/export", post(api_export_diagnostic))
@@ -2464,6 +2479,92 @@ async fn api_import_backup(Json(body): Json<Value>) -> Response {
         })
         .unwrap_or_default();
     match backup::import_backup(&file_text, policy, &selection, &only_scopes) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/backup/encrypted/export —— 加密备份导出（`.buddy-backup`，PBKDF2 + AES-GCM）。
+///
+/// 与 `commands.rs::export_encrypted_backup` 一一对应；导出成功后写 `migration_frozen_at` 标记。
+async fn api_export_encrypted_backup(Json(body): Json<Value>) -> Response {
+    let password = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let selection_value = body
+        .get("selection")
+        .cloned()
+        .unwrap_or_else(|| body.clone());
+    let selection: backup::BackupSelection = match serde_json::from_value(selection_value) {
+        Ok(selection) => selection,
+        Err(error) => return json_err(format!("导出参数不合法：{error}"), StatusCode::BAD_REQUEST),
+    };
+    match backup::export_encrypted_backup(&selection, password) {
+        Ok(artifact) => json_ok(serde_json::to_value(artifact).unwrap_or(Value::Null)),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/backup/encrypted/import/preview —— 加密备份导入**预览**（只读 dry-run）。
+async fn api_preview_import_encrypted_backup(Json(body): Json<Value>) -> Response {
+    let file_text = body
+        .get("fileText")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let password = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let policy = body.get("policy").and_then(Value::as_str).unwrap_or("");
+    let policy = match export_import::ConflictPolicy::parse(policy) {
+        Ok(policy) => policy,
+        Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
+    };
+    match backup::preview_import_encrypted_backup(&file_text, password, policy) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/backup/encrypted/import —— 加密备份导入（先快照 → 逐 scope 合并 → 汇总）。
+async fn api_import_encrypted_backup(Json(body): Json<Value>) -> Response {
+    let file_text = body
+        .get("fileText")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let password = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let policy = body.get("policy").and_then(Value::as_str).unwrap_or("");
+    let policy = match export_import::ConflictPolicy::parse(policy) {
+        Ok(policy) => policy,
+        Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
+    };
+    let selection_value = body.get("selection").cloned().unwrap_or_else(|| json!({}));
+    let selection: backup::BackupSelection = match serde_json::from_value(selection_value) {
+        Ok(selection) => selection,
+        Err(error) => return json_err(format!("导入参数不合法：{error}"), StatusCode::BAD_REQUEST),
+    };
+    let only_scopes: Vec<String> = body
+        .get("onlyScopes")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    match backup::import_encrypted_backup(&file_text, password, policy, &selection, &only_scopes) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// GET /api/backup/frozen —— 当前迁移冻结状态（`{ frozen, frozenAt, reason, invalid }`）。
+async fn api_migration_frozen_status() -> Response {
+    json_ok(backup::migration_frozen_status())
+}
+
+/// POST /api/backup/frozen/clear —— 手动解除迁移冻结。
+async fn api_clear_migration_frozen() -> Response {
+    match backup::clear_migration_frozen() {
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }

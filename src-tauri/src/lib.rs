@@ -633,6 +633,12 @@ pub fn run() {
             commands::restore_auto_backup,
             commands::get_auto_backup_config,
             commands::save_auto_backup_config,
+            // B4/F4 · 加密备份导出 / 预览 / 导入 + 迁移冻结状态（`.buddy-backup`）。
+            commands::export_encrypted_backup,
+            commands::preview_import_encrypted_backup,
+            commands::import_encrypted_backup,
+            commands::migration_frozen_status,
+            commands::clear_migration_frozen,
             // Q1 · 诊断包导出（只读；凭据闸门在 core 内，命中即拒绝发出）。
             commands::export_diagnostic,
             commands::switch_account,

@@ -44,12 +44,14 @@
 
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::modules::backup_sections::{
     backup_sections, merge_workbuddy_accounts_transactionally, SectionCounts,
 };
 use crate::modules::config;
+use crate::modules::crypto_at_rest::{self, CryptoAtRestError};
 use crate::modules::export_import::ConflictPolicy;
 use crate::modules::product::{Product, Scope};
 use crate::modules::update;
@@ -565,7 +567,7 @@ pub fn snapshot_before_import() -> Result<String, String> {
     let envelope = build_envelope(&full_selection(), true)?;
     let name = config::pre_import_snapshot_file_name(&now_compact_stamp());
     let path = config::backup_dir().join(&name);
-    write_envelope_file(&path, &envelope)?;
+    write_sealed_envelope_file(&path, &envelope)?;
     config::prune_managed_backups(config::AUTO_BACKUP_KEEP);
     Ok(path.to_string_lossy().into_owned())
 }
@@ -582,7 +584,7 @@ pub fn auto_backup() -> Result<String, String> {
         return Ok(path.to_string_lossy().into_owned());
     }
     let envelope = build_envelope(&full_selection(), true)?;
-    write_envelope_file(&path, &envelope)?;
+    write_sealed_envelope_file(&path, &envelope)?;
     config::prune_managed_backups(config::AUTO_BACKUP_KEEP);
     Ok(path.to_string_lossy().into_owned())
 }
@@ -603,10 +605,139 @@ pub fn list_auto_backups() -> Result<Value, String> {
 /// （自动备份 / 导入前快照，且是裸文件名）可被恢复 —— 恢复入口不得被用来读任意文件。
 pub fn restore_auto_backup(file_name: &str) -> Result<Value, String> {
     let path = resolve_managed_backup_path(file_name)?;
-    let text =
-        std::fs::read_to_string(&path).map_err(|error| format!("读取备份文件失败：{error}"))?;
+    let bytes = std::fs::read(&path).map_err(|error| format!("读取备份文件失败：{error}"))?;
+    // B4：本机快照可能是主密钥密封信封；open_local 对旧明文 JSON 原样放行（向后兼容）。
+    let plain = crypto_at_rest::open_local(&bytes).map_err(map_crypto_error)?;
+    let text = String::from_utf8(plain)
+        .map_err(|_| "备份文件内容不是合法文本，已拒绝恢复。".to_string())?;
     // 恢复是**整份**恢复（不是重试）⇒ 传空名单 = 全量导入。
     import_backup(&text, ConflictPolicy::Overwrite, &full_selection(), &[])
+}
+
+// ---------------------------------------------------------------------------
+// 加密备份导出 / 导入（B4 / F4 · `.buddy-backup`）
+// ---------------------------------------------------------------------------
+
+/// 把 [`CryptoAtRestError`] 转成带错误码的跨通道字符串（投递到 Tauri / server）。
+fn map_crypto_error(error: CryptoAtRestError) -> String {
+    error.to_app_error().to_wire()
+}
+
+/// 加密备份导出产物描述（回传给 Tauri / server 层）。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncryptedBackupArtifact {
+    /// 落盘文件名（`<stamp>.buddy-backup`）。
+    pub file_name: String,
+    /// 落盘绝对路径。
+    pub path: String,
+    /// 产物是否为加密信封（`.buddy-backup`）。
+    pub encrypted: bool,
+    /// 是否含明文凭据（沿用既有导出规则：默认 `false`）。
+    pub includes_credentials: bool,
+    /// 导出成功后写入的迁移冻结时刻（RFC3339）；未冻结为 `null`。
+    pub frozen_at: Option<String>,
+}
+
+/// 加密导出：组装 envelope（沿用 [`export_backup`] 的凭据剥离规则）→ PBKDF2 + AES-GCM
+/// 信封 → 落盘 `.buddy-backup`；成功后写 `migration_frozen_at` 冻结标记（F4）。
+///
+/// 口令为空 / 信封损坏等失败在 [`crypto_at_rest`] 内显式报错，**不产生半成品文件**。
+pub fn export_encrypted_backup(
+    selection: &BackupSelection,
+    password: &str,
+) -> Result<EncryptedBackupArtifact, String> {
+    let envelope = export_backup(selection)?;
+    let plaintext = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
+    let sealed =
+        crypto_at_rest::encrypt_with_password(&plaintext, password).map_err(map_crypto_error)?;
+
+    let name = format!(
+        "buddy-backup-{}{}",
+        now_compact_stamp(),
+        crypto_at_rest::BACKUP_EXTENSION
+    );
+    let path = config::backup_dir().join(&name);
+    if let Some(parent) = path.parent() {
+        config::ensure_private_dir(parent).map_err(|error| format!("创建备份目录失败：{error}"))?;
+    }
+    config::atomic_write_bytes(&path, &sealed)
+        .map_err(|error| format!("写入加密备份失败：{error}"))?;
+
+    // F4：导出成功后冻结旧机后台刷新 / 签到，直至手动解除。
+    let marker =
+        crypto_at_rest::mark_migration_frozen("导出加密换机备份").map_err(map_crypto_error)?;
+    let frozen_at = marker
+        .get("frozenAt")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    Ok(EncryptedBackupArtifact {
+        file_name: name,
+        path: path.to_string_lossy().into_owned(),
+        encrypted: true,
+        includes_credentials: selection.includes_credentials,
+        frozen_at,
+    })
+}
+
+/// 解包加密备份产物：兼容旧明文 JSON 与 `.buddy-backup` 信封。
+///
+/// - 文本以 `{` 开头 ⇒ 视为旧明文 envelope 直接解析；
+/// - 否则按 base64 解码，再校验 `BSWP` magic 并用口令解密。
+///
+/// 解密失败 / 格式损坏显式报错，不猜测内容。
+pub fn decrypt_backup_artifact(file_text: &str, password: &str) -> Result<Value, String> {
+    let trimmed = file_text.trim();
+    let bytes = if trimmed.starts_with('{') {
+        trimmed.as_bytes().to_vec()
+    } else {
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .map_err(|_| "备份文件不是合法的加密信封或 JSON 文本。".to_string())?;
+        if !crypto_at_rest::is_export_envelope(&decoded) {
+            return Err("备份文件格式不合法，缺少加密信封标识。".to_string());
+        }
+        crypto_at_rest::decrypt_with_password(&decoded, password).map_err(map_crypto_error)?
+    };
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "备份文件解密后不是合法文本，已拒绝导入。".to_string())?;
+    parse_envelope(&text)
+}
+
+/// 加密备份导入**预览**（只读安全阀）：先解包，再走既有 [`preview_import_backup`] dry-run。
+pub fn preview_import_encrypted_backup(
+    file_text: &str,
+    password: &str,
+    policy: ConflictPolicy,
+) -> Result<Value, String> {
+    let envelope = decrypt_backup_artifact(file_text, password)?;
+    let text = serde_json::to_string(&envelope).map_err(|error| error.to_string())?;
+    preview_import_backup(&text, policy)
+}
+
+/// 加密备份导入：解包 → 既有 [`import_backup`] 事务（先快照 → 逐 scope 合并 → 汇总）。
+pub fn import_encrypted_backup(
+    file_text: &str,
+    password: &str,
+    policy: ConflictPolicy,
+    selection: &BackupSelection,
+    only_scopes: &[String],
+) -> Result<Value, String> {
+    let envelope = decrypt_backup_artifact(file_text, password)?;
+    let text = serde_json::to_string(&envelope).map_err(|error| error.to_string())?;
+    import_backup(&text, policy, selection, only_scopes)
+}
+
+/// 当前迁移冻结状态（供 UI 展示）：`{ frozen, frozenAt, reason, invalid }`。
+pub fn migration_frozen_status() -> Value {
+    crypto_at_rest::frozen_marker()
+}
+
+/// 手动解除迁移冻结（新机迁移完成后，或旧机恢复时调用）。
+pub fn clear_migration_frozen() -> Result<Value, String> {
+    crypto_at_rest::clear_migration_frozen().map_err(map_crypto_error)?;
+    Ok(crypto_at_rest::frozen_marker())
 }
 
 // ---------------------------------------------------------------------------
@@ -723,12 +854,17 @@ fn backup_file_entry(path: &std::path::Path) -> Value {
     } else {
         "other"
     };
+    // B4：标记该快照是否已用本机主密钥密封（旧明文快照为 `false`）。
+    let encrypted = std::fs::read(path)
+        .map(|bytes| crypto_at_rest::is_local_sealed(&bytes))
+        .unwrap_or(false);
     json!({
         "fileName": name,
         "path": path.to_string_lossy(),
         "sizeBytes": size,
         "modifiedAt": modified_at,
         "kind": kind,
+        "encrypted": encrypted,
     })
 }
 
@@ -753,15 +889,17 @@ fn resolve_managed_backup_path(file_name: &str) -> Result<std::path::PathBuf, St
     Ok(path)
 }
 
-/// 原子写一份 envelope 到指定文件（自动建目录）。
-fn write_envelope_file(path: &std::path::Path, envelope: &Value) -> Result<(), String> {
+/// 原子写一份**本机密封** envelope 到指定文件（自动建目录，主密钥 AES-256-GCM 信封）。
+///
+/// 目录必须 0700：否则同机其他用户能枚举出「这个用户在什么时候导出过账号」。
+/// 旧明文 JSON 快照仍可被 [`restore_auto_backup`] 读入（`open_local` 兼容放行）。
+fn write_sealed_envelope_file(path: &std::path::Path, envelope: &Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        // ★ 备份是**明文全量**（`snapshot_before_import` 刻意不剥凭据），目录必须 0700：
-        //   否则同机其他用户能枚举出「这个用户在什么时候导出过账号」。
         config::ensure_private_dir(parent).map_err(|error| format!("创建备份目录失败：{error}"))?;
     }
-    let text = serde_json::to_string_pretty(envelope).map_err(|error| error.to_string())?;
-    config::atomic_write(path, &text).map_err(|error| format!("写入备份文件失败：{error}"))
+    let plaintext = serde_json::to_vec(envelope).map_err(|error| error.to_string())?;
+    let sealed = crypto_at_rest::seal_local(&plaintext).map_err(map_crypto_error)?;
+    config::atomic_write_bytes(path, &sealed).map_err(|error| format!("写入备份文件失败：{error}"))
 }
 
 /// 紧凑时间戳（UTC，秒精度，文件名安全）：`20261004T120000Z`。
@@ -1663,6 +1801,94 @@ mod tests {
             "损坏文件不得产生快照"
         );
 
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// B4/F4：加密备份导出 → 解包 → 导入 往返闭环；导出成功后写迁移冻结标记，可手动解除。
+    #[test]
+    fn encrypted_backup_roundtrip_and_freezes() {
+        let home = isolated_home("enc-roundtrip");
+        let _guard = config::HomeOverrideGuard::set(&home);
+
+        let local =
+            json!([{ "id": "local", "uid": "u1", "nickname": "本地", "access_token": "t" }]);
+        crate::modules::account::save_accounts_for(
+            crate::modules::region::Region::Cn,
+            &[local[0].clone()],
+        )
+        .expect("seed");
+
+        let artifact = export_encrypted_backup(&BackupSelection::default(), "换机口令123").unwrap();
+        assert!(artifact
+            .file_name
+            .ends_with(crypto_at_rest::BACKUP_EXTENSION));
+        assert!(artifact.encrypted);
+        assert!(crypto_at_rest::is_migration_frozen());
+        assert!(artifact.frozen_at.is_some());
+
+        let sealed = std::fs::read(&artifact.path).unwrap();
+        let text = base64::engine::general_purpose::STANDARD.encode(&sealed);
+
+        let preview =
+            preview_import_encrypted_backup(&text, "换机口令123", ConflictPolicy::KeepLocal)
+                .unwrap();
+        assert!(preview["needRelogin"].as_i64().unwrap() >= 0);
+        let summary = import_encrypted_backup(
+            &text,
+            "换机口令123",
+            ConflictPolicy::KeepLocal,
+            &BackupSelection::default(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(summary["failed"], json!(0));
+
+        clear_migration_frozen().unwrap();
+        assert!(!crypto_at_rest::is_migration_frozen());
+
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// B4/F4：错误口令必须解密失败，不回退到明文猜测。
+    #[test]
+    fn encrypted_backup_wrong_password_rejected() {
+        let home = isolated_home("enc-wrong");
+        let _guard = config::HomeOverrideGuard::set(&home);
+        let artifact = export_encrypted_backup(&BackupSelection::default(), "right-pass").unwrap();
+        let sealed = std::fs::read(&artifact.path).unwrap();
+        let text = base64::engine::general_purpose::STANDARD.encode(&sealed);
+        assert!(
+            preview_import_encrypted_backup(&text, "wrong-pass", ConflictPolicy::KeepLocal,)
+                .is_err()
+        );
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// B4/F4：旧明文 JSON 备份仍可解包（向后兼容，不要求口令）。
+    #[test]
+    fn legacy_plaintext_backup_still_readable() {
+        let home = isolated_home("enc-legacy");
+        let _guard = config::HomeOverrideGuard::set(&home);
+        let text = backup_text_with_account("u1", "甲", Some("tok"));
+        let envelope = decrypt_backup_artifact(&text, "ignored-pass").unwrap();
+        assert_eq!(envelope["kind"], json!("buddy-switch-backup"));
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// B4：导入前快照用本机主密钥密封；旧明文快照字节经 `open_local` 原样放行。
+    #[test]
+    fn sealed_snapshot_roundtrip_and_legacy_plaintext_read() {
+        let home = isolated_home("sealed-snap");
+        let _guard = config::HomeOverrideGuard::set(&home);
+        let path = snapshot_before_import().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(crypto_at_rest::is_local_sealed(&bytes));
+        let legacy = br#"{"kind":"buddy-switch-backup"}"#;
+        assert_eq!(crypto_at_rest::open_local(legacy).unwrap(), legacy);
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -68,6 +68,12 @@ pub enum ErrorCode {
     ///
     /// 参数 `{path}`：目标文件路径。
     ClientSettingsWriteFailed,
+    /// 加密备份解密失败：口令不正确 / 密文篡改 / 信封格式损坏（B4/F4）。
+    CryptoBackupDecryptFailed,
+    /// 加密备份 / 本机密封写入失败：空口令、主密钥损坏或读写 IO 错误（B4/F4）。
+    CryptoBackupEncryptFailed,
+    /// 迁移冻结状态下后台刷新 / 签到被跳过（F4）。
+    CryptoMigrationFrozen,
 }
 
 impl ErrorCode {
@@ -82,6 +88,9 @@ impl ErrorCode {
             ErrorCode::ClientSettingsProcessRunning => "client.settings.process_running",
             ErrorCode::ClientSettingsParseFailed => "client.settings.parse_failed",
             ErrorCode::ClientSettingsWriteFailed => "client.settings.write_failed",
+            ErrorCode::CryptoBackupDecryptFailed => "crypto.backup.decrypt_failed",
+            ErrorCode::CryptoBackupEncryptFailed => "crypto.backup.encrypt_failed",
+            ErrorCode::CryptoMigrationFrozen => "crypto.migration.frozen",
         }
     }
 
@@ -96,6 +105,9 @@ impl ErrorCode {
             "client.settings.process_running" => Some(ErrorCode::ClientSettingsProcessRunning),
             "client.settings.parse_failed" => Some(ErrorCode::ClientSettingsParseFailed),
             "client.settings.write_failed" => Some(ErrorCode::ClientSettingsWriteFailed),
+            "crypto.backup.decrypt_failed" => Some(ErrorCode::CryptoBackupDecryptFailed),
+            "crypto.backup.encrypt_failed" => Some(ErrorCode::CryptoBackupEncryptFailed),
+            "crypto.migration.frozen" => Some(ErrorCode::CryptoMigrationFrozen),
             _ => None,
         }
     }
