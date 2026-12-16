@@ -109,6 +109,10 @@ pub struct RouteDecision {
     pub candidates: Vec<DecisionCandidate>,
     /// 是否触发了故障自动切换（failover）。
     pub failover: bool,
+    /// 接入客户端绑定（统一网关 Key 上的 `client`，如 `claude-code` / `dsh`）；
+    /// 无绑定或非统一入口为 `None`。`#[serde(default)]` ⇒ 旧台账缺字段按 `None` 读入。
+    #[serde(default)]
+    pub client: Option<String>,
 }
 
 /// 校验并规范化 scope 段，杜绝路径穿越（`..` / 绝对路径 / 分隔符）。
@@ -254,6 +258,7 @@ mod tests {
                 },
             ],
             failover: false,
+            client: None,
         }
     }
 

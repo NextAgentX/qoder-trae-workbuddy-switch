@@ -513,6 +513,7 @@ async fn run(
             trace_id,
             key_policy: key.map(|actor| actor.policy.clone()),
             key_id: key.as_deref().map(|actor| actor.key_id.clone()),
+            client: key.and_then(|actor| actor.client.clone()),
         },
     )
     .await

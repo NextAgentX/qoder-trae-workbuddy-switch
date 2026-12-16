@@ -134,6 +134,8 @@ pub struct RelayRequest {
     /// 用量账本的键（= Key id）。与 `key_policy` **同生同空**：
     /// 没带 Key 的调用（本地直连）两个都是 `None` ⇒ 不记账、不判配额。
     pub key_id: Option<String>,
+    /// 接入客户端绑定（统一网关 Key 的 `client`）；随决策台账落盘供归因。
+    pub client: Option<String>,
 }
 
 impl RelayRequest {
@@ -1408,6 +1410,7 @@ async fn relay_once(
                 sticky,
                 chosen: Some(uid.clone()),
                 failover: !attempts.is_empty(),
+                client: request.client.clone(),
             };
             let log = route_recording::open_log(&home, scope, keep);
             if let Err(err) = route_recording::record_selection(&log, record, candidates) {
@@ -3411,6 +3414,7 @@ mod tests {
             // ★ issue #76：既有粘性测试都不带 Key ⇒ `None`（不判配额、不记账、不过滤）。
             key_policy: None,
             key_id: None,
+            client: None,
         }
     }
 

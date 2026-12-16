@@ -159,6 +159,7 @@ pub async fn biz_for_region(
             trace_id: None,
             key_policy: key.as_ref().map(|actor| actor.policy.clone()),
             key_id: key.as_ref().map(|actor| actor.key_id.clone()),
+            client: key.as_ref().and_then(|actor| actor.client.clone()),
         },
     )
     .await;
