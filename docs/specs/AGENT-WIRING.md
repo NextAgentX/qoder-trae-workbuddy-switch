@@ -90,6 +90,34 @@ POST 请求体：`{ target, baseUrl, rootUrl, key, model }`（test 只用 `rootU
 - **网关消费归 ws-a**：`/v1/models` 按 `models` 过滤清单、请求侧越白名单拒绝、`model_plan` 参与主备选路，
   在中继层落地；选号 / 白名单规则不重复写在本文件，见 `ROUTE-DECISION-OBSERVABILITY.md`。
 
+## C4 · 价格表与美元账本口径
+
+### 价格表持久化与热更新
+
+- 价格表落盘 `<home>/price_table.json`：内置默认表 + 用户覆写；文件缺失 / 损坏回落内置默认表，不臆造价格。
+- 保存链路：逐条校验（模型名非空、input / output / cached 三档单价 ≥ 0）→ 与内置同名条目合并覆写
+  → 原子写盘 → 进程内共享表 `SharedPrices` 写锁替换；保存后后续新请求按新价计费（进程内热更新）。
+- 未收录模型成本按 0；缓存价留空视为跟随输入价。
+
+### 命令 / 路由
+
+| Tauri 命令 | HTTP 路由 | 方法 | 说明 |
+|:--|:--|:--|:--|
+| `get_price_table` | `/api/gateway/price-table` | GET | 全量单价表（内置 + 用户覆写） |
+| `save_price_table(entries)` | `/api/gateway/price-table` | POST | 校验 + 落盘 + 热更；请求体 `{ entries: [...] }` |
+
+### 美元账本水位
+
+- 用量 / Key 列表接口回传 `usage.budget`：`spentToday` / `spentThisMonth` / `remainingDaily` /
+  `remainingMonthly` / `dailyLimit` / `monthlyLimit` / `inFlight`；日 / 月预算字段以既有 policy 字段为准。
+- 前端水位视图展示今日 / 本月花费与剩余；字段无数据显 `—`，不造 0；老后端无 `budget` 字段时不显预算块。
+
+### 边界
+
+- 价格表编辑不写凭据；条目来源（`builtin` / `user`）在草稿中保留，避免覆写后内置来源被抹掉。
+- 中继侧模型白名单过滤、越白名单拒绝、`model_plan` 主备选路消费归 ws-a，见
+  `ROUTE-DECISION-OBSERVABILITY.md`，本文件不重复登记。
+
 ## 已知边界（后续迭代）
 
 - **进程守卫已接，跨平台映像名为近似口径**：apply 预检通过后、写盘前探测目标客户端进程；仍在运行则以
