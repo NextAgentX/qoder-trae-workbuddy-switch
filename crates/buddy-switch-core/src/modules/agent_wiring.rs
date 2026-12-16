@@ -229,6 +229,51 @@ fn deep_merge(base: &mut Value, overrides: &Value) {
     }
 }
 
+/// 子集匹配：`desired` 的每个字段都在 `current` 中存在且等值即通过；
+/// 托管块内允许保留本工具写入前的既有字段（块外键值不参与比对）。
+fn desired_subset_matches(current: &Value, desired: &Value) -> bool {
+    match (current.as_object(), desired.as_object()) {
+        (Some(cur), Some(des)) => des.iter().all(|(key, value)| cur.get(key) == Some(value)),
+        _ => current == desired,
+    }
+}
+
+/// 从当前文件文本里取出托管块的**结构化值**（指纹 / 漂移比对统一走这一口径）。
+///
+/// - JSON / JSONC：解析后取托管块键；
+/// - TOML：解析标记块内 `key = "value"` 行，还原成与 `managed_value` 同形的对象。
+fn block_value_from_text(spec: &AgentTargetSpec, text: &str) -> Option<Value> {
+    match spec.format {
+        WiringFormat::Json | WiringFormat::Jsonc => {
+            let cleaned = strip_jsonc_comments(text);
+            let value: Value = serde_json::from_str(&cleaned).ok()?;
+            Some(
+                value
+                    .get(spec.managed_block)
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )
+        }
+        WiringFormat::Toml => {
+            let span = extract_toml_block(text)?;
+            let mut map = Map::new();
+            for line in span.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+                    continue;
+                }
+                let Some(eq) = line.find('=') else {
+                    continue;
+                };
+                let key = line[..eq].trim().to_string();
+                let raw = line[eq + 1..].trim().trim_matches('"').to_string();
+                map.insert(key, json!(raw));
+            }
+            Some(Value::Object(map))
+        }
+    }
+}
+
 /// 从剥离注释后的 JSON / JSONC 文本取值；解析失败返回带码错误（0 写入）。
 fn parse_json_text(spec: &AgentTargetSpec, text: &str, path: &Path) -> Result<Value, String> {
     let cleaned = strip_jsonc_comments(text);
@@ -477,15 +522,9 @@ pub fn plan(
     let (current_block, parse_ok, exists) = if existing.existed {
         match spec.format {
             WiringFormat::Toml => {
-                let block = extract_toml_block(&existing.text);
+                let block = block_value_from_text(spec, &existing.text).unwrap_or(Value::Null);
                 // TOML 不整文件解析：能取到块即视为块在位。
-                (
-                    block
-                        .map(|span| Value::String(span.to_string()))
-                        .unwrap_or(Value::Null),
-                    true,
-                    true,
-                )
+                (block, true, true)
             }
             _ => {
                 let value = parse_json_text(spec, &existing.text, &path)?;
@@ -641,37 +680,31 @@ fn render_merged(
     }
 }
 
-/// 回读校验：解析渲染结果并核对托管块 == 期望值。
+/// 回读校验：解析渲染结果并核对本工具托管的字段 == 期望值（既有字段允许保留）。
 fn validate_rendered(
     spec: &AgentTargetSpec,
     path: &Path,
     text: &str,
     desired_block: &Value,
 ) -> Result<(), String> {
-    match spec.format {
-        WiringFormat::Toml => {
-            let block = extract_toml_block(text)
-                .ok_or_else(|| write_failed(path, "回读校验失败：未找到托管标记块"))?;
-            if !block.contains("buddy-switch") {
-                return Err(write_failed(path, "回读校验失败：托管标记块内容不符"));
-            }
-            Ok(())
-        }
+    let current = match spec.format {
+        WiringFormat::Toml => block_value_from_text(spec, text)
+            .ok_or_else(|| write_failed(path, "回读校验失败：未找到托管标记块"))?,
         WiringFormat::Json | WiringFormat::Jsonc => {
             let value = parse_json_text(spec, text, path)?;
-            let current = value
+            value
                 .get(spec.managed_block)
                 .cloned()
-                .unwrap_or(Value::Null);
-            if &current != desired_block {
-                return Err(write_failed(
-                    path,
-                    "回读校验失败：托管块与期望值不符，已回滚",
-                ));
-            }
-            Ok(())
+                .unwrap_or(Value::Null)
         }
+    };
+    if !desired_subset_matches(&current, desired_block) {
+        return Err(write_failed(
+            path,
+            "回读校验失败：托管块与期望值不符，已回滚",
+        ));
     }
+    Ok(())
 }
 
 /// 把原字节写回（或原文件不存在则删除新文件）。
@@ -730,26 +763,28 @@ pub fn verify(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
     let existing = read_existing(&path).map_err(|e| write_failed(&path, &e.to_string()))?;
     let state = load_state(spec, base);
 
-    let current_block: Option<Value> = if existing.existed {
+    let mut current_block: Option<Value> = None;
+    let mut parse_failed = false;
+    if existing.existed {
         match spec.format {
             WiringFormat::Toml => {
-                extract_toml_block(&existing.text).map(|span| Value::String(span.to_string()))
+                current_block = block_value_from_text(spec, &existing.text);
             }
             WiringFormat::Json | WiringFormat::Jsonc => {
                 match parse_json_text(spec, &existing.text, &path) {
-                    Ok(value) => Some(
-                        value
-                            .get(spec.managed_block)
-                            .cloned()
-                            .unwrap_or(Value::Null),
-                    ),
-                    Err(_) => None,
+                    Ok(value) => {
+                        current_block = Some(
+                            value
+                                .get(spec.managed_block)
+                                .cloned()
+                                .unwrap_or(Value::Null),
+                        );
+                    }
+                    Err(_) => parse_failed = true,
                 }
             }
         }
-    } else {
-        None
-    };
+    }
 
     let stored_fingerprint = state
         .as_ref()
@@ -758,21 +793,29 @@ pub fn verify(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
         .map(|s| s.to_string());
     let applied_at = state.as_ref().and_then(|s| s.get("appliedAt")).cloned();
 
-    let status = match (existing.existed, &current_block, &stored_fingerprint) {
-        (false, _, _) => VerifyStatus::NotWired,
-        (true, None, _) => VerifyStatus::ParseFailed,
-        (true, Some(block), None) => {
-            // 文件里有块但本工具没有状态记录：按「未受管」处理，不算漂移。
-            let _ = block;
-            VerifyStatus::NotWired
-        }
-        (true, Some(block), Some(stored)) => {
-            let current_fp = fingerprint_of(block);
-            if current_fp.as_str() == stored.as_str() {
-                VerifyStatus::Wired
-            } else {
+    let status = if !existing.existed {
+        VerifyStatus::NotWired
+    } else if parse_failed {
+        VerifyStatus::ParseFailed
+    } else {
+        match (&current_block, &stored_fingerprint) {
+            (Some(_), None) => {
+                // 文件里有块但本工具没有状态记录：按「未受管」处理，不算漂移。
+                VerifyStatus::NotWired
+            }
+            (Some(block), Some(stored)) => {
+                let current_fp = fingerprint_of(block);
+                if current_fp.as_str() == stored.as_str() {
+                    VerifyStatus::Wired
+                } else {
+                    VerifyStatus::Drifted
+                }
+            }
+            (None, Some(_)) => {
+                // 托管块被剔除但状态记录残留：判漂移，提示重新接入或还原。
                 VerifyStatus::Drifted
             }
+            (None, None) => VerifyStatus::NotWired,
         }
     };
 
