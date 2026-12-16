@@ -13,6 +13,7 @@
 //! 默认值，避免各处硬编码漂移。
 
 use buddy_switch_core::modules::runtime_log;
+use std::time::Duration;
 
 /// 缺省请求体上限（字节）。与 `state::DEFAULT_MAX_BODY_MB` 同口径。
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 256 * 1024 * 1024;
@@ -28,6 +29,27 @@ pub const HEADER_TIMEOUT_SECS: u64 = 60;
 pub const BODY_IDLE_TIMEOUT_SECS: u64 = 60;
 /// 流式相邻 chunk idle 超时（秒）。
 pub const STREAM_IDLE_TIMEOUT_SECS: u64 = 60;
+
+/// 连接建立超时（`reqwest::connect_timeout`）。
+pub fn connect_timeout() -> Duration {
+    Duration::from_secs(CONNECT_TIMEOUT_SECS)
+}
+/// 等待上游响应头超时（首帧 peek 闸门口径）。
+pub fn header_timeout() -> Duration {
+    Duration::from_secs(HEADER_TIMEOUT_SECS)
+}
+/// 非流式正文 idle 超时。
+pub fn body_idle_timeout() -> Duration {
+    Duration::from_secs(BODY_IDLE_TIMEOUT_SECS)
+}
+/// 流式相邻 chunk idle 超时（`relay::stream_with_idle_timeout` 口径）。
+pub fn stream_idle_timeout() -> Duration {
+    Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS)
+}
+/// SSE 长流心跳间隔（keepalive ping）。
+pub fn keepalive_interval() -> Duration {
+    Duration::from_secs(KEEPALIVE_PING_INTERVAL_SECS)
+}
 
 /// 超限 / 可放行的请求体判定结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,5 +255,20 @@ mod tests {
     #[test]
     fn keepalive_interval_is_fifteen_seconds() {
         assert_eq!(KEEPALIVE_PING_INTERVAL_SECS, 15);
+        assert_eq!(keepalive_interval(), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn timeout_durations_match_constants() {
+        assert_eq!(connect_timeout(), Duration::from_secs(CONNECT_TIMEOUT_SECS));
+        assert_eq!(header_timeout(), Duration::from_secs(HEADER_TIMEOUT_SECS));
+        assert_eq!(
+            body_idle_timeout(),
+            Duration::from_secs(BODY_IDLE_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            stream_idle_timeout(),
+            Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS)
+        );
     }
 }

@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+use crate::robustness::sanitize_error_message;
 use buddy_switch_core::modules::pricing::BudgetReason;
 use buddy_switch_core::modules::product::Scope;
 use buddy_switch_core::modules::region::{self, Region, RegionMismatch};
@@ -366,7 +367,9 @@ impl GatewayError {
             //   不会就地压缩上下文，用户只能手动 /new（2026-11-09 实证：超 147 token）。
             //   前缀之后仍保留上游原文，便于核对。
             GatewayError::Upstream { kind, message, .. } => {
-                let text = truncate_upstream_message(message);
+                // 出站错误信封先脱敏：上游原文里可能带 Authorization / refresh_token 等
+                // 凭据键值，回传前必须经 `sanitize_error_message` 剥除，0 命中凭据值。
+                let text = sanitize_error_message(&truncate_upstream_message(message));
                 match kind {
                     UpstreamErrorKind::Client if is_context_overflow(&text) => {
                         format!("context window exceeded: {text}")
@@ -751,6 +754,25 @@ mod tests {
         // 客户端读的是 `type`，据此区分「上游挂了」与「网关自己没配好」。
         assert_eq!(kind(UpstreamErrorKind::Local).status(), 502);
         assert_eq!(kind(UpstreamErrorKind::Local).type_name(), "local");
+    }
+
+    #[test]
+    fn upstream_error_envelope_sanitizes_credential_material() {
+        let raw =
+            "upstream 500; Authorization: Bearer sk-secret-123456; refresh_token=rt-secret-9876";
+        let error = GatewayError::Upstream {
+            kind: UpstreamErrorKind::Server,
+            status: 502,
+            message: raw.to_string(),
+            attempts: Vec::new(),
+        };
+        let body = error.message();
+        assert!(!body.contains("sk-secret-123456"), "Bearer 凭据值不得回传");
+        assert!(
+            !body.contains("rt-secret-9876"),
+            "refresh_token 凭据值不得回传"
+        );
+        assert!(body.contains("<redacted>"));
     }
 
     /// ★ 上下文超限必须能被客户端**认出来**：OpenAI 系客户端匹配
