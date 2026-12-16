@@ -88,6 +88,10 @@ pub mod risk_control;
 // 凭据健康台账：刷新成功 / 被吊销的指纹与时间线 —— 回答「刷新后多久被吊销、
 // 是复用旧令牌还是外部作废」（issue #259）。只记账，不做治理动作。
 pub mod credential_health;
+// A1 · doctor 体检：脱敏组装一组带结论的检查项（JSON + Markdown 同源）。
+pub mod health_check;
+// A2 · 写前预检：路径 / 进程名 / 字段 / 版本不符时返回 err.upstream.changed，0 写入。
+pub mod precondition;
 pub mod rotate;
 // 本工具**自身**的运行日志（排查问题用）：按日纯文本 + 有界滚动 + 出站脱敏。
 // ⚠️ 与「网关请求日志」（JSON、面向统计）和「Trae 客户端日志」是三件不同的事，见模块头。

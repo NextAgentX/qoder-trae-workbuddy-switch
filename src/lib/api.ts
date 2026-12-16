@@ -36,6 +36,7 @@ import type {
   CreditExpiry,
   CreditStatistics,
   CredentialHealthSummary,
+  DoctorReport,
   TokenStatistics,
   CopyResult,
   MigrateResult,
@@ -407,6 +408,8 @@ const ROUTES: Record<string, Route> = {
   runtime_logs: { method: "GET", path: "/api/logs/runtime" },
   clear_runtime_logs: { method: "POST", path: "/api/logs/runtime/clear" },
   credential_health_summary: { method: "GET", path: "/api/credential-health" },
+  // A1 · doctor 体检报告（只读；产出已过凭据红线）。
+  doctor_report: { method: "GET", path: "/api/doctor" },
   open_runtime_logs_dir: { method: "POST", path: "/api/logs/open-dir" },
   // issue #80：前端 invoke 计时超阈值时的诊断上报（慢命令进运行日志）。
   report_slow_call: { method: "POST", path: "/api/logs/runtime/slow-call" },
@@ -1491,6 +1494,13 @@ export function credentialHealth(
   const args: Record<string, unknown> = { days };
   if (region) args.region = region;
   return call<CredentialHealthSummary>("credential_health_summary", args);
+}
+
+/**
+ * A1 · 读取 doctor 体检报告（只读；各检查项结论、证据与下一步）。
+ */
+export function doctorReport(): Promise<DoctorReport> {
+  return call<DoctorReport>("doctor_report", {});
 }
 
 /**

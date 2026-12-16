@@ -39,6 +39,9 @@ use serde_json::json;
 /// 额外允许的 `Host`（逗号分隔）环境变量名。
 pub const ALLOWED_HOSTS_ENV: &str = "BUDDY_SWITCH_ALLOWED_HOSTS";
 
+/// F2 · 管理面访问令牌环境变量名（非回环远程访问时必须设置）。
+pub const ADMIN_TOKEN_ENV: &str = "BUDDY_SWITCH_ADMIN_TOKEN";
+
 /// 运行时策略。启动时定一次，之后只读。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -152,6 +155,74 @@ fn host_is_loopback(host: &str) -> bool {
     hostname == "127.0.0.1" || hostname.eq_ignore_ascii_case("localhost") || hostname == "::1"
 }
 
+/// 读取当前配置的管理令牌（空白视为未设置）。
+pub fn configured_admin_token() -> Option<String> {
+    std::env::var(ADMIN_TOKEN_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// 该监听地址是否属于「必须配置管理令牌」的非回环场景。
+pub fn requires_admin_token_for_host(host: &str) -> bool {
+    !host_is_loopback(host)
+}
+
+/// 白名单：只读、不含敏感状态的 GET 路径，即使配置了令牌也放行。
+fn is_token_whitelisted(method: &Method, path: &str) -> bool {
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        return false;
+    }
+    matches!(path, "/api/doctor" | "/api/status")
+}
+
+/// 常量时间字符串比较：先比长度，再逐字节异或累计，不在首个不匹配处短路。
+/// 不引外部依赖；长度差异本身仍可能被时序观察到，这里只消除字节比较侧的前缀泄露。
+fn secure_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn bearer_matches(authorization: Option<&str>, expected: &str) -> bool {
+    let Some(header) = authorization.map(str::trim) else {
+        return false;
+    };
+    let token = header
+        .strip_prefix("Bearer ")
+        .or_else(|| header.strip_prefix("bearer "))
+        .unwrap_or(header)
+        .trim();
+    secure_eq(token, expected)
+}
+
+/// F2 · 管理令牌校验（纯决策，便于单测）。
+///
+/// - 未配置令牌（`expected` 为空）→ 放行（桌面回环默认不受影响）；
+/// - 已配置 → `Authorization: Bearer <token>` 或 `X-Admin-Token` 必须命中；
+/// - 命中失败返回 [`Deny::AdminUnauthorized`]。
+pub fn check_admin_token(
+    authorization: Option<&str>,
+    x_admin_token: Option<&str>,
+    expected: Option<&str>,
+) -> Result<(), Deny> {
+    let Some(expected) = expected.filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    if bearer_matches(authorization, expected)
+        || secure_eq(x_admin_token.unwrap_or_default().trim(), expected)
+    {
+        return Ok(());
+    }
+    Err(Deny::AdminUnauthorized)
+}
+
 /// 请求被拒的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deny {
@@ -163,12 +234,15 @@ pub enum Deny {
     CrossOrigin,
     /// 写请求没有 `application/json`。
     NotJson,
+    /// F2 · 已配置管理令牌，但请求未携带有效凭证。
+    AdminUnauthorized,
 }
 
 impl Deny {
     fn status(self) -> StatusCode {
         match self {
             Deny::NotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Deny::AdminUnauthorized => StatusCode::UNAUTHORIZED,
             _ => StatusCode::FORBIDDEN,
         }
     }
@@ -187,6 +261,10 @@ impl Deny {
             }
             Deny::CrossOrigin => "跨站请求被拒绝（Origin 与 Host 不同源）。",
             Deny::NotJson => "管理面的写接口只接受 application/json。",
+            Deny::AdminUnauthorized => {
+                "管理面已开启访问令牌校验：请在 Authorization: Bearer <token> 或 \
+                 X-Admin-Token 请求头中提供 BUDDY_SWITCH_ADMIN_TOKEN 对应的令牌。"
+            }
         }
     }
 }
@@ -271,22 +349,40 @@ pub async fn guard(request: Request, next: Next) -> Response {
         header_str(header::CONTENT_TYPE),
     );
     if let Err(deny) = verdict {
-        return (
-            deny.status(),
-            axum::Json(json!({
-                "ok": false,
-                "error": deny.message(),
-                "reason": match deny {
-                    Deny::MissingHost => "missing_host",
-                    Deny::HostNotAllowed => "host_not_allowed",
-                    Deny::CrossOrigin => "cross_origin",
-                    Deny::NotJson => "not_json",
-                },
-            })),
-        )
-            .into_response();
+        return deny_response(deny).into_response();
+    }
+    // F2 · 管理令牌：配置了令牌后，除只读白名单外的 /api/* 请求必须携带有效凭证。
+    let path = request.uri().path().to_string();
+    if !is_token_whitelisted(request.method(), &path) {
+        let authorization = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        let x_admin = headers.get("x-admin-token").and_then(|v| v.to_str().ok());
+        if let Err(deny) =
+            check_admin_token(authorization, x_admin, configured_admin_token().as_deref())
+        {
+            return deny_response(deny).into_response();
+        }
     }
     next.run(request).await
+}
+
+/// 统一把 [`Deny`] 渲染成 JSON 拒绝响应。
+fn deny_response(deny: Deny) -> (StatusCode, axum::Json<serde_json::Value>) {
+    (
+        deny.status(),
+        axum::Json(json!({
+            "ok": false,
+            "error": deny.message(),
+            "reason": match deny {
+                Deny::MissingHost => "missing_host",
+                Deny::HostNotAllowed => "host_not_allowed",
+                Deny::CrossOrigin => "cross_origin",
+                Deny::NotJson => "not_json",
+                Deny::AdminUnauthorized => "admin_unauthorized",
+            },
+        })),
+    )
 }
 
 #[cfg(test)]
@@ -445,6 +541,40 @@ mod tests {
         .is_ok());
         // GET 不检查 Content-Type。
         assert!(judge(&policy, &Method::GET, host, None, None, None).is_ok());
+    }
+
+    /// F2 · 未配置令牌时一律放行（桌面回环默认行为不变）。
+    #[test]
+    fn admin_token_not_configured_allows_everything() {
+        assert!(check_admin_token(None, None, None).is_ok());
+        assert!(check_admin_token(Some("Bearer wrong"), None, None).is_ok());
+    }
+
+    /// F2 · 配置令牌后：缺凭证 / 错凭证 → 401；Bearer 或 X-Admin-Token 命中 → 放行。
+    #[test]
+    fn admin_token_required_when_configured() {
+        let expected = Some("s3cr3t-token");
+        assert_eq!(
+            check_admin_token(None, None, expected),
+            Err(Deny::AdminUnauthorized)
+        );
+        assert_eq!(
+            check_admin_token(Some("Bearer nope"), None, expected),
+            Err(Deny::AdminUnauthorized)
+        );
+        assert!(check_admin_token(Some("Bearer s3cr3t-token"), None, expected).is_ok());
+        assert!(check_admin_token(None, Some("s3cr3t-token"), expected).is_ok());
+        // Bearer 前缀大小写不敏感、前后空白被吃掉。
+        assert!(check_admin_token(Some("bearer  s3cr3t-token "), None, expected).is_ok());
+    }
+
+    /// F2 · 非回环主机必须配置令牌；回环主机不强制。
+    #[test]
+    fn non_loopback_host_triggers_token_requirement() {
+        assert!(!requires_admin_token_for_host("127.0.0.1"));
+        assert!(!requires_admin_token_for_host("localhost"));
+        assert!(requires_admin_token_for_host("0.0.0.0"));
+        assert!(requires_admin_token_for_host("192.168.1.5"));
     }
 
     #[test]

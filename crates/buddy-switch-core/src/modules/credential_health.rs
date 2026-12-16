@@ -110,6 +110,12 @@ struct HealthEvent {
     source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    /// B1 · 事件所属平台（`workbuddy` / `trae` / `qoder`）；旧记录缺省为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform: Option<String>,
+    /// B1 · 事件所属作用域（region 槽位，如 `cn` / `global`）；旧记录缺省为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
 }
 
 /// 一次吊销的即时结论（调用方据此决定是否打日志 / 聚合）。
@@ -265,6 +271,8 @@ fn record_refresh_success_at(
             verdict: None,
             source: Some("refresh".to_string()),
             detail: None,
+            platform: Some(product.to_string()),
+            scope: Some(region.to_string()),
         });
         if account.events.len() > MAX_EVENTS_PER_ACCOUNT {
             let drain_to = account.events.len() - MAX_EVENTS_PER_ACCOUNT;
@@ -323,6 +331,8 @@ fn record_revocation_at(
             verdict: Some(verdict.to_string()),
             source: Some(source.to_string()),
             detail,
+            platform: Some(product.to_string()),
+            scope: Some(region.to_string()),
         });
         if account.events.len() > MAX_EVENTS_PER_ACCOUNT {
             let drain_to = account.events.len() - MAX_EVENTS_PER_ACCOUNT;
@@ -406,6 +416,112 @@ pub fn summary(product: &str, region: Option<&str>, days: i64) -> Value {
             "totals": {},
         }),
     }
+}
+
+/// B1 · 单账号事件时间线（账号抽屉只读展示用）。
+///
+/// 返回按时刻升序的事件流：刷新成功 / 被吊销 / 归因 / 距上次刷新间隔，
+/// 供前端在账号详情抽屉里画时间线。台账损坏时返回 `ok:false` 与空事件数组，
+/// 不抛错到 UI。
+pub fn timeline(product: &str, region: Option<&str>, account_id: &str) -> Value {
+    match timeline_at(&store_path(), product, region, account_id, now_ms()) {
+        Ok(value) => value,
+        Err(error) => json!({ "ok": false, "error": error, "events": [] }),
+    }
+}
+
+fn timeline_at(
+    path: &Path,
+    product: &str,
+    region: Option<&str>,
+    account_id: &str,
+    at: i64,
+) -> Result<Value, String> {
+    let store = read_store(path)?;
+    let key = account_key(product, region.unwrap_or(""), account_id);
+    let events: Vec<Value> = store
+        .accounts
+        .get(&key)
+        .map(|health| {
+            health
+                .events
+                .iter()
+                .map(|event| {
+                    json!({
+                        "at": event.at,
+                        "kind": event.kind,
+                        "code": event.code,
+                        "verdict": event.verdict,
+                        "source": event.source,
+                        "detail": event.detail,
+                        "msSinceRefresh": event.ms_since_refresh,
+                        "platform": event.platform,
+                        "scope": event.scope,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "ok": true,
+        "product": product,
+        "region": region.unwrap_or(""),
+        "accountId": account_id,
+        "events": events,
+        "generatedAt": at,
+    }))
+}
+
+/// B5 · 刷新成功后 `minutes` 分钟内又被吊销的账号预警清单（概览待办数据源）。
+///
+/// 口径沿用健康台账：只认「有指纹归因」的吊销事件；阈值内的账号上概览冒一条
+/// 待办。本函数只读，不做任何治理动作。
+pub fn pending_alerts(minutes: i64) -> Value {
+    match pending_alerts_at(&store_path(), minutes, now_ms()) {
+        Ok(value) => value,
+        Err(error) => json!({ "ok": false, "error": error, "alerts": [] }),
+    }
+}
+
+fn pending_alerts_at(path: &Path, minutes: i64, at: i64) -> Result<Value, String> {
+    let store = read_store(path)?;
+    let threshold = minutes.clamp(1, 60 * 24) * 60_000;
+    let mut alerts: Vec<Value> = Vec::new();
+    for (key, health) in &store.accounts {
+        let Some((product, region, account_id)) = parse_key(key) else {
+            continue;
+        };
+        let Some(last) = health.events.iter().filter(|e| e.kind == "revoked").last() else {
+            continue;
+        };
+        let within = last
+            .ms_since_refresh
+            .is_some_and(|delta| delta >= 0 && delta <= threshold);
+        if within {
+            alerts.push(json!({
+                "product": product,
+                "region": region,
+                "accountId": account_id,
+                "accountLabel": masked_account(account_id),
+                "verdict": last.verdict,
+                "msSinceRefresh": last.ms_since_refresh,
+                "reason": last.detail,
+                "lastRevokeAt": health.last_revoke_at,
+            }));
+        }
+    }
+    alerts.sort_by(|left, right| {
+        left.get("msSinceRefresh")
+            .and_then(Value::as_i64)
+            .unwrap_or(i64::MAX)
+            .cmp(
+                &right
+                    .get("msSinceRefresh")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(i64::MAX),
+            )
+    });
+    Ok(json!({ "ok": true, "windowMinutes": minutes, "alerts": alerts, "generatedAt": at }))
 }
 
 fn summary_at(
@@ -689,6 +805,51 @@ mod tests {
         let summary = summary_at(&path, "workbuddy", Some("cn"), 7, 2_000).unwrap();
         assert_eq!(summary["totals"]["refreshes"], 1);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// B1 · 三平台（workbuddy / trae / qoder）各一条「刷新成功 → 被吊销 → 归因」时间线。
+    #[test]
+    fn timeline_covers_three_platforms_with_verdict() {
+        for (product, region, uid) in [
+            ("workbuddy", "cn", "uid-wb"),
+            ("trae", "cn", "uid-trae"),
+            ("qoder", "global", "uid-qoder"),
+        ] {
+            let path = temp_path(product);
+            record_refresh_success_at(
+                &path,
+                product,
+                region,
+                uid,
+                Some("old00000"),
+                Some("new00000"),
+                1_000,
+            )
+            .unwrap();
+            record_revocation_at(
+                &path,
+                product,
+                region,
+                uid,
+                Some(401),
+                Some("new00000"),
+                "refresh",
+                "invalid_grant",
+                2_000,
+            )
+            .unwrap();
+
+            let timeline = timeline_at(&path, product, Some(region), uid, 3_000).unwrap();
+            let events = timeline["events"].as_array().unwrap();
+            assert_eq!(events.len(), 2, "{product} 时间线应有刷新与吊销两条");
+            assert_eq!(events[0]["kind"], json!("refreshOk"));
+            assert_eq!(events[1]["kind"], json!("revoked"));
+            assert_eq!(events[1]["verdict"], json!(VERDICT_EXTERNAL));
+            // 事件上必须带上平台 / 作用域。
+            assert_eq!(events[0]["platform"], json!(product));
+            assert_eq!(events[0]["scope"], json!(region));
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
     }
 
     #[test]
