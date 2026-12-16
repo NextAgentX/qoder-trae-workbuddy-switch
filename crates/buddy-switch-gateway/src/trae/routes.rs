@@ -338,6 +338,18 @@ pub async fn chat_for_variant(
                 &message,
             );
         }
+        // C4 · 预算 / 并发闸（选号前；超限不占在途、不发请求）。作用域 `trae:{id}`。
+        let budget_verdict = state.budget_check_scoped(&actor.key_id, &actor.policy.budget_policy());
+        if let buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(reason) = budget_verdict {
+            return openai_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "key_budget_exceeded",
+                &format!(
+                    "{}预算已用尽，请稍后再试或调整预算。",
+                    trae_budget_reason_label(reason)
+                ),
+            );
+        }
     }
     let mut parsed: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
@@ -1197,6 +1209,16 @@ async fn stream_chat(
                                 outcome.usage.total,
                                 buddy_switch_core::modules::config::now_ms(),
                             );
+                            // C4 · 按价格表折 USD，计入 `trae:{id}` 日 / 月预算账。
+                            let usd = task_state.prices.cost_usd(
+                                &task_model,
+                                outcome.usage.prompt,
+                                outcome.usage.completion,
+                                outcome.usage.cached.unwrap_or(0),
+                            );
+                            if usd > 0.0 {
+                                task_state.budget_record_cost_scoped(&actor.key_id, usd);
+                            }
                         }
                     }
                 });
@@ -1763,6 +1785,17 @@ async fn attempt_once_for_function(
                         &picked.uid,
                         detail.clone(),
                         now_ms,
+                    );
+                    // B1：网关侧看到 401/403/12153 时落一条凭据台账（与 WB 中继同口径）。
+                    // 网关不读凭据库 ⇒ 无 refresh-token 指纹，指纹归因留 None；业务码在 detail 里。
+                    buddy_switch_core::modules::credential_health::record_revocation(
+                        "trae",
+                        region_key,
+                        &picked.uid,
+                        None,
+                        None,
+                        "gateway",
+                        &detail,
                     );
                 }
                 TraeErrKind::SoftRate => {
@@ -2502,6 +2535,18 @@ fn json_response(status: StatusCode, body: Value) -> Response {
 /// OpenAI 端点错误响应。
 fn openai_error(status: StatusCode, code: &str, message: &str) -> Response {
     json_response(status, sse::error_body(code, message))
+}
+
+/// C4：预算超限原因的可读文案（与 WB `error.rs` 同一口径）。
+fn trae_budget_reason_label(
+    reason: buddy_switch_core::modules::pricing::BudgetReason,
+) -> &'static str {
+    use buddy_switch_core::modules::pricing::BudgetReason::*;
+    match reason {
+        DailyBudget => "日美元",
+        MonthlyBudget => "月美元",
+        Concurrency => "并发",
+    }
 }
 
 /// Anthropic 端点错误响应：`{"type":"error","error":{"type","message"}}`。

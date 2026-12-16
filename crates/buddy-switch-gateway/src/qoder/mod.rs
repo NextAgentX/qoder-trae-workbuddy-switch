@@ -292,6 +292,10 @@ pub struct QoderGatewayState {
     pub key_store: Arc<apikey::QoderApiKeyStore>,
     /// ★ 按密钥的用量账本（issue #76）—— 与 WB / Trae 侧**同一个实现**。
     pub key_usage: Arc<crate::key_usage::KeyUsageStore>,
+    /// ★ C4：共享预算水位，作用域键 `qoder:{id}`。
+    pub budget: Arc<crate::key_budget::BudgetStore>,
+    /// ★ C4：共享价格表，USD 计价口径与 WB 一致。
+    pub prices: Arc<buddy_switch_core::modules::pricing::PriceTable>,
     /// 模型清单缓存（区域级）。
     catalogs: Arc<RwLock<HashMap<QoderRegion, CachedCatalog>>>,
     pub started_at: i64,
@@ -328,6 +332,8 @@ impl QoderGatewayState {
             key_usage: Arc::new(crate::key_usage::KeyUsageStore::new(
                 paths::gateway_key_usage_file(),
             )),
+            budget: crate::state::shared_budget(),
+            prices: crate::state::shared_prices(),
             catalogs: Arc::new(RwLock::new(HashMap::new())),
             started_at: core_config::now_ms(),
             total_requests: Arc::new(AtomicU64::new(0)),
@@ -336,6 +342,20 @@ impl QoderGatewayState {
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
             upstream_override: None,
         }
+    }
+
+    /// C4：按 `qoder:{id}` 作用域判定预算 / 并发水位（不改水位）。
+    pub fn budget_check_scoped(
+        &self,
+        key_id: &str,
+        policy: &buddy_switch_core::modules::pricing::BudgetPolicy,
+    ) -> buddy_switch_core::modules::pricing::BudgetVerdict {
+        self.budget.check_scoped("qoder", key_id, policy)
+    }
+
+    /// C4：按 `qoder:{id}` 作用域累加一笔 USD 成本（日账 + 月账，落盘持久化）。
+    pub fn budget_record_cost_scoped(&self, key_id: &str, usd: f64) {
+        self.budget.record_cost_scoped("qoder", key_id, usd);
     }
 
     /// 测试用：覆盖出站基址。

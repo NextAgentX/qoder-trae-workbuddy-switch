@@ -31,6 +31,7 @@ use super::apikey::UnifiedApiKeyRecord;
 use super::config::{known_ids, UnifiedGatewayConfig};
 use super::state::UnifiedGatewayState;
 use crate::disabled_models::is_disabled;
+use crate::model_binding::model_allowed;
 use crate::routes::json_response;
 
 /// `GET /health`：存活探针，**免鉴权**（与 WB 网关同名同义；`/healthz` 是兼容别名，
@@ -103,7 +104,9 @@ pub async fn models(State(state): State<UnifiedGatewayState>, headers: HeaderMap
         .collect();
     // 监听端口**不触发重识别**（`refresh = false`）：它给客户端用，不该由一次拉清单
     // 触发上游探测。「重新识别」只在管理面（`models_preview(true)`）。
-    let entries = collect_namespace_models(&specs, false).await;
+    let mut entries = collect_namespace_models(&specs, false).await;
+    // D3：按该 Key 的 `models` 清单过滤模型（空清单 = 不限）；裸名匹配口径与请求侧一致。
+    filter_entries_by_binding(&mut entries, &record.models);
     json_response(StatusCode::OK, build_models_response(&entries))
 }
 
@@ -204,6 +207,28 @@ async fn relay_llm(
         Err(error) => return endpoint_error(endpoint, error),
     };
 
+    // ②' D3：模型清单把关 —— 该 Key 的 `models` 非空时，请求模型必须落在清单内。
+    // 与 `disabled_models` 同档：机器可读、按裸名判定；空清单 = 不限。
+    if !model_allowed(&record.models, bare) {
+        return endpoint_error(
+            endpoint,
+            HttpError {
+                status: StatusCode::FORBIDDEN,
+                kind: "permission_error",
+                code: "model_not_allowed",
+                message: format!(
+                    "模型 `{}` 不在该 API Key 允许的清单内（允许：{}）。",
+                    bare,
+                    if record.models.is_empty() {
+                        "（不限）".to_string()
+                    } else {
+                        record.models.join("、")
+                    }
+                ),
+            },
+        );
+    }
+
     /* ③' ★ issue #76：把本网关的 Key 收敛成 `KeyActor`，**带进目标产品线的中继**。
 
     这一步是「统一网关双口径」的关键：中继层（`chat_for_region` / `chat_for_variant`）
@@ -215,12 +240,15 @@ async fn relay_llm(
     - 白名单：`actor.policy.scope_accounts` 的 uid 按**目标产品线**的账号库展开 ——
       中继层展开时读的就是它要转发到的那条产品线的账号库，uid 空间自然对齐。
     - token：中继层的流式 / 非流式记账都会调 `actor.record_tokens` ⇒ **token 口径真生效**。 */
-    let actor = std::sync::Arc::new(crate::apikey::KeyActor::new(
-        record.id.clone(),
-        record.policy(),
-        state.key_usage.clone(),
-        "unified",
-    ));
+    let actor = std::sync::Arc::new(
+        crate::apikey::KeyActor::new(
+            record.id.clone(),
+            record.policy(),
+            state.key_usage.clone(),
+            "unified",
+        )
+        .with_client(record.client.clone()),
+    );
 
     // ④ 把 body 里的 `model` 改写成**裸名**（中继与「模型禁用」判定都用裸名；
     //    留着前缀会让上游看到 `wb-cn/deepseek-…` 这种它不认识的模型名）
@@ -983,6 +1011,23 @@ pub fn build_models_response(entries: &[NamespaceModels]) -> Value {
     json!({ "object": "list", "data": data, "namespaces": Value::Object(namespaces) })
 }
 
+/// D3：按该 Key 的 `models` 清单过滤聚合清单（**纯函数**）。
+///
+/// - 清单**为空**（不限）⇒ 原样保留；
+/// - 清单**非空** ⇒ 只保留裸名命中的模型；匹配口径与请求侧 [`model_allowed`] 完全一致。
+/// 命名空间条目即使模型被滤空也保留（与既有「空段仍出现在 source map」行为一致）。
+fn filter_entries_by_binding(entries: &mut [NamespaceModels], allowed: &[String]) {
+    for entry in entries.iter_mut() {
+        entry.models.retain(|model| {
+            let bare = model
+                .get("id")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            model_allowed(allowed, bare)
+        });
+    }
+}
+
 /// 逐命名空间取清单（WB 走目录缓存，Trae 走客户端清单）。
 ///
 /// ★ 两个产品线的状态都是**进程内单例**，此处直接借用 ⇒ 「三个入口看到同一份池/清单」
@@ -1454,6 +1499,66 @@ mod tests {
                 .map(|id| json!({ "id": id, "object": "model" }))
                 .collect(),
         }
+    }
+
+    /// D3：`models` 清单非空时只保留命中模型；大小写不敏感、trim 后比较。
+    #[test]
+    fn binding_filter_keeps_only_allowed_models() {
+        let mut entries = vec![entry(
+            "wb-cn",
+            "live",
+            &["glm-5.3", "deepseek-v4-flash", "Kimi-K2"],
+        )];
+        let allowed = vec!["  GLM-5.3  ".to_string(), "kimi-k2".to_string()];
+        filter_entries_by_binding(&mut entries, &allowed);
+        let kept: Vec<&str> = entries[0]
+            .models
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(kept, vec!["glm-5.3", "Kimi-K2"]);
+        assert!(!kept.contains(&"deepseek-v4-flash"), "未命中的必须滤掉");
+    }
+
+    /// D3：空清单 = 不限，聚合清单原样保留。
+    #[test]
+    fn empty_binding_allowlist_keeps_all_models() {
+        let mut entries = vec![entry("wb-cn", "live", &["glm-5.3", "deepseek-v4-flash"])];
+        filter_entries_by_binding(&mut entries, &[]);
+        assert_eq!(entries[0].models.len(), 2);
+    }
+
+    /// D3：请求侧越权模型命中 `model_not_allowed` 判定（裸名不允许即拒绝）。
+    #[test]
+    fn request_model_miss_is_marked_not_allowed() {
+        let allowed = vec!["glm-5.3".to_string()];
+        assert!(!model_allowed(&allowed, "deepseek-v4-flash"));
+        assert!(model_allowed(&allowed, "GLM-5.3"));
+        assert!(model_allowed(&[], "any-model"));
+    }
+
+    /// D3：actor 带上绑定客户端，鉴权 / 记账 / 决策侧可读。
+    #[test]
+    fn actor_carries_bound_client() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-uni-actor-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let usage = std::sync::Arc::new(crate::key_usage::KeyUsageStore::new(dir.join("usage.json")));
+        let record = record_authorized(&["wb-cn"]);
+        let actor = crate::apikey::KeyActor::new(
+            record.id.clone(),
+            record.policy(),
+            usage.clone(),
+            "unified",
+        )
+        .with_client(Some("claude-code".into()));
+        assert_eq!(actor.client.as_deref(), Some("claude-code"));
+
+        let generic = crate::apikey::KeyActor::new(record.id.clone(), record.policy(), usage, "unified");
+        assert!(generic.client.is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// ★ id 必须被改写成 `<命名空间>/<裸名>`，且补上 `namespace` 字段。

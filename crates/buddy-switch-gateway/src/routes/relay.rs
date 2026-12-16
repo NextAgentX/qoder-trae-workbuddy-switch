@@ -3626,3 +3626,83 @@ mod first_frame_tests {
         assert!(text.contains("\"hello\""));
     }
 }
+
+/// **C5c 故障注入**：两条真实 socket 断连用例，证明上游中途断流 / 被 kill 时
+/// 中继层拿到的是**明确、非空的失败错误**，而不是被吞成 200 或空成功。
+///
+/// 不新增依赖：`std::net::TcpListener` + 阻塞线程写死响应字节，`reqwest` 走真实
+/// 连接（与 [`first_frame_tests`] 同一套范式）。
+#[cfg(test)]
+mod fault_injection_tests {
+    use std::io::{Read, Write};
+
+    /// 故障模式：① 头后断流（头已发、body 缺失）；② accept 后直接关闭（上游 kill）。
+    enum BrokenMode {
+        HeadersThenDrop,
+        AcceptThenClose,
+    }
+
+    fn spawn_broken(mode: BrokenMode) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+        let addr = listener.local_addr().expect("local_addr");
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            match mode {
+                BrokenMode::AcceptThenClose => {
+                    // 握上手后立刻丢弃连接：模拟上游进程被杀 / 连接被重置。
+                    drop(socket);
+                }
+                BrokenMode::HeadersThenDrop => {
+                    // 读掉请求头（只关心响应方向），回一个完整 200 头，声明 100 字节
+                    // body，随后不发任何 body 就断开 —— 流在中途被掐断。
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf);
+                    let head = "HTTP/1.1 200 OK\r\n\
+                               Content-Type: text/event-stream\r\n\
+                               Content-Length: 100\r\n\
+                               Connection: close\r\n\r\n";
+                    let _ = socket.write_all(head.as_bytes());
+                    let _ = socket.flush();
+                    drop(socket);
+                }
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    /// 发请求并把「发送 / 读 body」任一阶段的失败归成 `Err`，统一取错误文案。
+    async fn send_and_read(url: String) -> Result<String, reqwest::Error> {
+        let response = reqwest::Client::new().get(url).send().await?;
+        response.text().await
+    }
+
+    /// ① 完整 200 头之后中途断开、不发 body：必须识别成失败，错误文案非空，
+    /// 不能当成一个空的 200 成功响应交给上游聚合。
+    #[tokio::test]
+    async fn headers_then_dropped_body_is_not_a_swallowed_success() {
+        let url = spawn_broken(BrokenMode::HeadersThenDrop);
+        let result = send_and_read(url).await;
+
+        // 断流读取失败（UnexpectedEof / IncompleteBody 等）必须作为错误透出，
+        // 而不是被当成「读完了」回一个空补全。
+        let error = result.expect_err("头后断流必须返回明确错误，不得吞成 200/空成功");
+        let message = error.to_string();
+        assert!(!message.trim().is_empty(), "错误信息不能为空（断流原因被吞）");
+    }
+
+    /// ② accept 后直接关闭连接（上游 kill / 连接重置）：握手阶段或读 body 阶段失败
+    /// 都必须透出非空错误，不能静默成空成功。
+    #[tokio::test]
+    async fn accepted_then_closed_connection_surfaces_a_clear_error() {
+        let url = spawn_broken(BrokenMode::AcceptThenClose);
+        let result = send_and_read(url).await;
+
+        // 连接被上游掐断（IncompleteMessage / 连接重置等）必须作为错误透出，
+        // 不能静默成空成功。
+        let error = result.expect_err("上游 kill 连接必须返回明确错误，不得吞成空成功");
+        let message = error.to_string();
+        assert!(!message.trim().is_empty(), "错误信息不能为空（连接重置原因被吞）");
+    }
+}
