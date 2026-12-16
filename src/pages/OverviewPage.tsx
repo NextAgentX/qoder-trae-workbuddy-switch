@@ -21,6 +21,7 @@ import {
   platformDescriptor,
   platformOfPath,
 } from "@/lib/platforms/registry";
+import { compatStatus, verifiedRangeLabel } from "@/lib/platforms/compat";
 import { CORE_SCOPES, scopeOf, scopeParts, writeLastScope, type Scope } from "@/lib/scope";
 import { useVisibleScopes } from "@/lib/scope-visibility";
 import { scopeShortcutTarget } from "@/lib/scope-shortcuts";
@@ -286,6 +287,21 @@ export default function OverviewPage() {
         title: t("wbOverview.pending.expired", { count: expired.length }),
         hint: t("wbOverview.pending.expiredHint"),
         action: { label: t("wbOverview.pending.action.handle"), to: accountsHref },
+      });
+    }
+
+    /* A4：客户端版本超出已验证区间 ⇒ 一条可操作待办；版本探测不到 / 坏版本号不判越界。 */
+    const clientVersion = slice.status?.version ?? null;
+    if (compatStatus(product, clientVersion) === "outOfRange") {
+      list.push({
+        key: "versionOutOfRange",
+        icon: AlertTriangle,
+        tone: "warn",
+        title: t("wbOverview.pending.versionOutOfRange", { version: clientVersion ?? "" }),
+        hint: t("wbOverview.pending.versionOutOfRangeHint", {
+          range: verifiedRangeLabel(product),
+        }),
+        action: { label: t("wbOverview.pending.action.settings"), to: settingsHref },
       });
     }
 

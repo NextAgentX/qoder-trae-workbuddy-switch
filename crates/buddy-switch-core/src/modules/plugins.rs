@@ -3,12 +3,18 @@
 //! ## 范围与边界（方向稿 E2 / E3 / E4）
 //!
 //! - **三类插件**：出口插件（账号源 → 网关）、入口插件（客户端 → 网关）、平台插件
-//!   （账号库 + 签到 + 切号）。本骨架只固化**清单形状与裁决规则**，不执行任何脚本插件。
+//!   （账号库 + 签到 + 切号）。本骨架固化**清单形状、裁决规则、运行期启停 / 排序与
+//!   审计台账**，不执行任何脚本插件。
 //! - **外部插件默认不加载**：`~/.buddy-switch/plugins/<id>/manifest.json` 即便存在，
 //!   也必须用户在设置里显式启用；未信任一律不执行。
-//! - **信任模型**：显式信任 → SHA-256 钉扎 → 权限声明 → 审计记录。脚本插件
-//!   （subprocess / daemon）推迟到威胁模型拍板后开放，且仅出口方向。
-//! - 本阶段**不做**：插件市场、沙箱、运行期启停 / 排序状态持久化（I3 接线点，见 spec）。
+//! - **信任模型**：显式信任 → SHA-256 钉扎 → 权限声明 → 端点白名单 → 审计记录。
+//!   脚本插件（subprocess / daemon）推迟到威胁模型拍板后开放，且仅出口方向；
+//!   本阶段**不提供**任何子进程 / 守护进程执行面。
+//!
+//! ## 运行期状态（E2）
+//!
+//! 启停与排序持久化到 `plugin_state.json`（store 根下）；出厂默认取自清单，用户覆写
+//! 优先。外部插件清单出厂 `enabled=false`，必须状态文件显式置真才可进入加载裁决。
 //!
 //! ## 红线
 //!
@@ -16,6 +22,13 @@
 //! 读写 `~/.buddy-switch/` 下其他作用域的账号库（E 风险与边界）。
 
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use crate::modules::config::{atomic_write, store_dir};
+
+/// MiniMax Code（issue #269）实验级适配器最小形态。
+pub mod minimax_code;
 
 /// 插件种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -116,6 +129,22 @@ pub enum LoadDecision {
     HashMismatch,
     /// 写类动作未在权限清单中声明。
     WritePermissionUndeclared,
+    /// 请求的端点不在清单白名单内。
+    EndpointNotAllowed,
+}
+
+impl LoadDecision {
+    /// 可读名（进审计台账与诊断文案）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LoadDecision::Allow => "allow",
+            LoadDecision::DisabledByDefault => "disabled_by_default",
+            LoadDecision::Untrusted => "untrusted",
+            LoadDecision::HashMismatch => "hash_mismatch",
+            LoadDecision::WritePermissionUndeclared => "write_permission_undeclared",
+            LoadDecision::EndpointNotAllowed => "endpoint_not_allowed",
+        }
+    }
 }
 
 /// 插件动作。
@@ -144,6 +173,11 @@ pub fn evaluate_load(manifest: &PluginManifest, expected_sha256: Option<&str>) -
     if !manifest.enabled {
         return LoadDecision::DisabledByDefault;
     }
+    evaluate_trust(manifest, expected_sha256)
+}
+
+/// 信任 / 哈希钉扎裁决（启用判断之外的部分），供运行期覆写启停后复用。
+fn evaluate_trust(manifest: &PluginManifest, expected_sha256: Option<&str>) -> LoadDecision {
     if !manifest.trust.trusted {
         return LoadDecision::Untrusted;
     }
@@ -179,11 +213,147 @@ pub fn authorize(manifest: &PluginManifest, action: PluginAction) -> Result<(), 
     Ok(())
 }
 
-/// 审计记录骨架（E3：每次调用留痕）。
+/// 端点白名单运行期校验（E3）：信任通过后，再校验目标端点是否在清单声明的白名单内。
 ///
-/// I2 阶段只保存在内存；持久化到运行日志 / 台账由后续接线完成（见
-/// `docs/specs/PLATFORM-PLUGIN-MANIFEST.md` 开放问题）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 空白名单 = 不允许外联；未声明的端点一律拒绝（fail-closed）。
+pub fn authorize_endpoint(manifest: &PluginManifest, endpoint: &str) -> Result<(), LoadDecision> {
+    match evaluate_load(manifest, None) {
+        LoadDecision::Allow => {}
+        other => return Err(other),
+    }
+    if manifest.endpoints.iter().any(|e| e == endpoint) {
+        Ok(())
+    } else {
+        Err(LoadDecision::EndpointNotAllowed)
+    }
+}
+
+/// 插件运行期状态文件（启停 + 排序），持久化到 `plugin_state.json`。
+///
+/// 归一化口径：空 id 丢弃；排序去重；未知 id 在 [`PluginRuntime::ordered`] 里不补位。
+/// 文件缺失 / 解析失败 ⇒ 出厂默认（保守），不猜用户意图。
+#[derive(Debug, Clone, Default, serde::Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginStateFile {
+    /// 用户覆写的启停：`true` 启用 / `false` 停用；缺省回落清单出厂 `enabled`。
+    #[serde(default)]
+    pub enabled: HashMap<String, bool>,
+    /// 用户排序（顺序即 UI / 加载顺序）。
+    #[serde(default)]
+    pub order: Vec<String>,
+}
+
+/// 插件运行期状态（E2）：清单出厂默认 + 用户覆写，变更即落盘。
+pub struct PluginRuntime {
+    state: PluginStateFile,
+    path: PathBuf,
+}
+
+impl PluginRuntime {
+    /// 状态文件路径（store 根下，与 `app_prefs.json` 同级）。
+    pub fn state_file() -> PathBuf {
+        store_dir().join("plugin_state.json")
+    }
+
+    /// 从指定路径加载状态；文件缺失 / 损坏回落默认值（不报错）。
+    pub fn load(path: PathBuf) -> Self {
+        let state = match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str::<PluginStateFile>(&raw).unwrap_or_default(),
+            Err(_) => PluginStateFile::default(),
+        };
+        Self {
+            state: normalize_state(state),
+            path,
+        }
+    }
+
+    /// 清单当前是否应启用：用户覆写优先，缺省回落清单出厂 `enabled`。
+    pub fn effective_enabled(&self, manifest: &PluginManifest) -> bool {
+        self.state
+            .enabled
+            .get(&manifest.id)
+            .copied()
+            .unwrap_or(manifest.enabled)
+    }
+
+    /// 显式停用 / 启用某插件，随即落盘。
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        if id.trim().is_empty() {
+            return Err("插件 id 不能为空".to_string());
+        }
+        self.state.enabled.insert(id.to_string(), enabled);
+        self.persist()
+    }
+
+    /// 重排插件顺序，随即落盘（去重、去空 id、丢弃不在已知集合内的 id；未列出的追加在后）。
+    pub fn set_order(&mut self, ids: Vec<String>, known: &[&str]) -> Result<(), String> {
+        let known: HashSet<&str> = known.iter().copied().collect();
+        let mut seen = HashSet::new();
+        self.state.order = ids
+            .into_iter()
+            .filter(|id| !id.trim().is_empty() && known.contains(id.as_str()) && seen.insert(id.clone()))
+            .collect();
+        self.persist()
+    }
+
+    /// 运行期加载裁决：先按状态文件判断启停，再走清单信任 / 哈希裁决。
+    ///
+    /// 状态停用 ⇒ [`LoadDecision::DisabledByDefault`]；其余结论由 [`evaluate_trust`] 给出。
+    pub fn load_decision(
+        &self,
+        manifest: &PluginManifest,
+        expected_sha256: Option<&str>,
+    ) -> LoadDecision {
+        if !self.effective_enabled(manifest) {
+            return LoadDecision::DisabledByDefault;
+        }
+        evaluate_trust(manifest, expected_sha256)
+    }
+
+    /// 按状态文件顺序返回插件清单；状态里未列出的追加在后（清单原顺序）。
+    pub fn ordered<'a>(&self, manifests: &'a [PluginManifest]) -> Vec<&'a PluginManifest> {
+        let by_id: HashMap<&str, &PluginManifest> = manifests
+            .iter()
+            .map(|m| (m.id.as_str(), m))
+            .collect();
+        let mut out: Vec<&PluginManifest> = Vec::new();
+        for id in &self.state.order {
+            if let Some(manifest) = by_id.get(id.as_str()) {
+                out.push(*manifest);
+            }
+        }
+        for manifest in manifests {
+            if !self.state.order.contains(&manifest.id) {
+                out.push(manifest);
+            }
+        }
+        out
+    }
+
+    /// 只读状态快照。
+    pub fn state(&self) -> &PluginStateFile {
+        &self.state
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(&self.state)
+            .map_err(|error| format!("序列化插件状态失败：{error}"))?;
+        atomic_write(&self.path, &json)
+            .map_err(|error| format!("写入插件状态文件失败：{error}"))
+    }
+}
+
+/// 归一化状态：丢弃空 id、排序去重。
+fn normalize_state(mut state: PluginStateFile) -> PluginStateFile {
+    state.enabled.retain(|id, _| !id.trim().is_empty());
+    let mut seen = HashSet::new();
+    state.order.retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
+    state
+}
+///
+/// 每条调用留痕；台账可持久化到 JSONL（见 [`PluginAuditStore`]），有界轮转防无限增长。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PluginAuditEntry {
     /// Unix 秒级时间戳。
     pub ts: i64,
@@ -222,6 +392,76 @@ impl PluginAuditLog {
     /// 只读遍历。
     pub fn entries(&self) -> &[PluginAuditEntry] {
         &self.entries
+    }
+
+    /// 台账保留条目上限。
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+}
+
+/// 审计台账持久化（E3）：JSONL 追加落盘；超容量时把尾部条目重写回文件轮转。
+pub struct PluginAuditStore {
+    log: PluginAuditLog,
+    path: PathBuf,
+}
+
+impl PluginAuditStore {
+    /// 审计台账文件路径（store 根下，`plugin_audit.jsonl`）。
+    pub fn audit_file() -> PathBuf {
+        store_dir().join("plugin_audit.jsonl")
+    }
+
+    /// 打开台账：从已有 JSONL 回填尾部条目；文件缺失视为空台账。
+    pub fn open(path: PathBuf, capacity: usize) -> Self {
+        let mut log = PluginAuditLog::new(capacity);
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            for line in raw.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(entry) = serde_json::from_str::<PluginAuditEntry>(line) {
+                    log.record(entry);
+                }
+            }
+        }
+        Self { log, path }
+    }
+
+    /// 记录一条裁决：先入内存台账，再追加 JSONL；超容量触发轮转。
+    pub fn record(&mut self, entry: PluginAuditEntry) -> Result<(), String> {
+        self.log.record(entry.clone());
+        let line = serde_json::to_string(&entry)
+            .map_err(|error| format!("序列化审计条目失败：{error}"))?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|error| format!("打开审计台账失败：{error}"))?;
+        use std::io::Write;
+        writeln!(file, "{line}").map_err(|error| format!("写入审计台账失败：{error}"))?;
+        if self.log.entries().len() >= self.log.capacity() {
+            self.rotate()?;
+        }
+        Ok(())
+    }
+
+    /// 只读遍历。
+    pub fn entries(&self) -> &[PluginAuditEntry] {
+        self.log.entries()
+    }
+
+    /// 轮转：把当前尾部条目重写回文件，丢弃超出容量的最旧条目。
+    fn rotate(&mut self) -> Result<(), String> {
+        let lines = self
+            .log
+            .entries()
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("序列化审计台账失败：{error}"))?;
+        atomic_write(&self.path, &lines.join("\n"))
+            .map_err(|error| format!("审计台账轮转失败：{error}"))
     }
 }
 
@@ -341,5 +581,137 @@ mod tests {
         }
         assert_eq!(log.entries().len(), 3);
         assert_eq!(log.entries()[0].ts, 2);
+    }
+
+    /// 测试隔离目录（不碰真实 `~/.buddy-switch`）。
+    fn test_state_path(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "buddy-switch-plugins-{}-{}-{tag}",
+            std::process::id(),
+            line!()
+        ))
+    }
+
+    /// E2：外部插件出厂不加载；必须状态文件显式启用才进入加载裁决（信任闸门仍独立生效）。
+    #[test]
+    fn external_plugin_defaults_to_disabled_until_explicitly_enabled() {
+        let mut manifest = sample_manifest();
+        manifest.enabled = false;
+        manifest.trust.trusted = false;
+
+        let path = test_state_path("external");
+        let mut runtime = PluginRuntime::load(path.clone());
+        assert!(!runtime.effective_enabled(&manifest));
+        assert_eq!(
+            runtime.load_decision(&manifest, None),
+            LoadDecision::DisabledByDefault
+        );
+
+        // 用户显式启用：状态落盘；但未信任 ⇒ 加载裁决仍拒绝（Untrusted）。
+        runtime.set_enabled(&manifest.id, true).expect("状态写入应成功");
+        assert!(runtime.effective_enabled(&manifest));
+        assert_eq!(
+            runtime.load_decision(&manifest, None),
+            LoadDecision::Untrusted
+        );
+
+        // 重新打开状态文件：启用覆写持久化保留。
+        let reopened = PluginRuntime::load(path);
+        assert!(reopened.effective_enabled(&manifest));
+    }
+
+    /// E2：内置 / 随仓插件可经插件清单停用（状态文件覆写为 false ⇒ 裁决 DisabledByDefault）。
+    #[test]
+    fn bundled_plugin_can_be_disabled_via_state() {
+        let mut manifest = sample_manifest();
+        manifest.enabled = true;
+        manifest.trust.trusted = true;
+
+        let path = test_state_path("bundled");
+        let mut runtime = PluginRuntime::load(path);
+        assert!(runtime.effective_enabled(&manifest));
+
+        runtime.set_enabled(&manifest.id, false).expect("状态写入应成功");
+        assert!(!runtime.effective_enabled(&manifest));
+        assert_eq!(
+            runtime.load_decision(&manifest, None),
+            LoadDecision::DisabledByDefault
+        );
+    }
+
+    /// E2：排序持久化；未知 id 丢弃；未列出的插件追加在后。
+    #[test]
+    fn plugin_order_persists_and_drops_unknown_ids() {
+        let mut a = sample_manifest();
+        a.id = "alpha".into();
+        let mut b = sample_manifest();
+        b.id = "bravo".into();
+        let mut c = sample_manifest();
+        c.id = "charlie".into();
+        let manifests = vec![a.clone(), b.clone(), c.clone()];
+        let known: Vec<&str> = manifests.iter().map(|m| m.id.as_str()).collect();
+
+        let path = test_state_path("order");
+        let mut runtime = PluginRuntime::load(path.clone());
+        runtime
+            .set_order(vec!["bravo".into(), "zzz".into(), "alpha".into()], &known)
+            .expect("排序写入应成功");
+
+        let ordered: Vec<&str> = runtime.ordered(&manifests).iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ordered, vec!["bravo", "alpha", "charlie"]);
+        assert_eq!(runtime.state().order, vec!["bravo", "alpha"]);
+
+        // 重开后顺序一致。
+        let reopened = PluginRuntime::load(path);
+        let ordered: Vec<&str> = reopened.ordered(&manifests).iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ordered, vec!["bravo", "alpha", "charlie"]);
+    }
+
+    /// E3：端点白名单运行期校验；未声明端点拒绝，未信任先被信任闸门拦下。
+    #[test]
+    fn endpoint_allowlist_runtime_check() {
+        let mut manifest = sample_manifest();
+        manifest.enabled = true;
+        manifest.trust.trusted = true;
+        manifest.endpoints = vec!["https://api.example.com/v1".into()];
+
+        // 白名单内 ⇒ 放行。
+        assert!(authorize_endpoint(&manifest, "https://api.example.com/v1").is_ok());
+        // 白名单外 ⇒ EndpointNotAllowed。
+        assert_eq!(
+            authorize_endpoint(&manifest, "https://evil.example.com/"),
+            Err(LoadDecision::EndpointNotAllowed)
+        );
+
+        // 未信任 ⇒ 信任闸门优先拒绝，不看端点。
+        manifest.trust.trusted = false;
+        assert_eq!(
+            authorize_endpoint(&manifest, "https://api.example.com/v1"),
+            Err(LoadDecision::Untrusted)
+        );
+    }
+
+    /// E3：审计台账持久化——重开后尾部条目保留；超容量轮转不丢最新条目。
+    #[test]
+    fn audit_store_persists_across_reopen_and_rotates() {
+        let path = test_state_path("audit");
+        let mut store = PluginAuditStore::open(path.clone(), 3);
+        for i in 0..5 {
+            store
+                .record(PluginAuditEntry {
+                    ts: i,
+                    plugin_id: "sample".into(),
+                    action: "read_config".into(),
+                    decision: LoadDecision::Allow.as_str().into(),
+                })
+                .expect("审计写入应成功");
+        }
+        assert_eq!(store.entries().len(), 3);
+        assert_eq!(store.entries()[0].ts, 2);
+
+        let reopened = PluginAuditStore::open(path, 3);
+        assert_eq!(reopened.entries().len(), 3);
+        assert_eq!(reopened.entries()[0].ts, 2);
+        assert_eq!(reopened.entries()[2].ts, 4);
     }
 }

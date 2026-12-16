@@ -49,6 +49,7 @@ import * as api from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { useT } from "@/lib/i18n";
 import { regionDescriptor } from "@/lib/region";
+import { verifiedRangeLabel } from "@/lib/platforms/compat";
 import { scopeOf } from "@/lib/scope";
 import { setArchiveSyncDefault, setSessionSidebarVisibility, useArchiveSyncDefault, useSessionSidebarVisibility } from "@/lib/switch-session-links";
 import { useScope } from "@/lib/use-scope";
@@ -1182,6 +1183,15 @@ function VersionAccountsCard() {
         >
           <code className="rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground">
             WorkBuddyAI/{globalStatus?.version || "?"}
+          </code>
+        </SettingsFieldRow>
+
+        <SettingsFieldRow
+          label={t("wbSettings.version.verifiedRangeLabel")}
+          description={t("wbSettings.version.verifiedRangeDesc")}
+        >
+          <code className="rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground">
+            {verifiedRangeLabel("workbuddy")}
           </code>
         </SettingsFieldRow>
 

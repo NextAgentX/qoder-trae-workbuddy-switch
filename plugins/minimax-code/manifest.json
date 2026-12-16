@@ -23,5 +23,5 @@
     "fingerprints": [],
     "refreshWindow": { "kind": "preset", "minutes": 30 }
   },
-  "note": "G 方向候选平台（issue #269）的实验级占位。按 E1 验收尺子：正式接入应只新增本 manifest + 一个适配器文件，不改 registry.ts 主体与页面组件。当前默认不加载、UI 不可见；适配器（登录 / 签到 / 额度 / 切号至少两项）尚未实现，见 docs/guides/plugins.md。"
+  "note": "G 方向候选平台（issue #269 MiniMax Code）的实验级条目。适配器最小形态已落地：crates/buddy-switch-core/src/modules/plugins/minimax_code.rs；登录 / 签到 / 额度 / 切号四项当前均不可用并注明原因（仓库内无上游接口与认证格式证据，不臆造端点）。出厂默认隐藏、不加载；可在设置里显式启用，但启用只越过启用门，仍需通过信任门 / 权限门。"
 }

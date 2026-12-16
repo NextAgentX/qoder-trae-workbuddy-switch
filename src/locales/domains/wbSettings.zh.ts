@@ -168,6 +168,8 @@ export const zh = {
   "wbSettings.version.copiedToast": "路径已复制",
   "wbSettings.version.uaLabel": "国际版 UA 版本",
   "wbSettings.version.uaDesc": "目录请求使用 WorkBuddyAI/<版本>（无空格）",
+  "wbSettings.version.verifiedRangeLabel": "已验证版本区间",
+  "wbSettings.version.verifiedRangeDesc": "本工具在该客户端版本区间内完成过验证；区间外版本可能出现未兼容行为。",
   "wbSettings.version.openDirLabel": "打开账号库所在目录",
   "wbSettings.version.cn": "国内版",
   "wbSettings.version.global": "国际版",

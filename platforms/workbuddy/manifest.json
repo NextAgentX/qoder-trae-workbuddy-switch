@@ -17,7 +17,7 @@
     "fields": ["session-credential", "refresh-credential"]
   },
   "compat": {
-    "versions": { "min": null, "max": null },
+    "versions": { "min": "5.5.2", "max": null },
     "fingerprints": [".workbuddy", ".workbuddy-ai"],
     "refreshWindow": { "kind": "preset", "minutes": 30 }
   },

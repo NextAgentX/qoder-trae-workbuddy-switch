@@ -23,6 +23,9 @@ export const en = {
   "wbOverview.pending.expiringHint": "Expires within 24 hours. After that it becomes “needs sign-in”.",
   "wbOverview.pending.notRunning": "The client is not running",
   "wbOverview.pending.notRunningHint": "Switching accounts requires the client to be running.",
+  // A4: client version outside the verified range (interval from manifest compat.versions).
+  "wbOverview.pending.versionOutOfRange": "Client version {version} is outside the verified range",
+  "wbOverview.pending.versionOutOfRangeHint": "Verified range: {range}; some features may break until you update.",
   "wbOverview.pending.noAccounts": "This scope has no accounts yet",
   "wbOverview.pending.noAccountsHint": "Add an account to get started.",
   "wbOverview.pending.action.handle": "Fix",

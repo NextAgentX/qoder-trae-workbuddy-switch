@@ -22,6 +22,9 @@ export const zh = {
   "wbOverview.pending.expiringHint": "24 小时内到期。到期后会退化成「需要重新登录」。",
   "wbOverview.pending.notRunning": "客户端当前未运行",
   "wbOverview.pending.notRunningHint": "账号切换需要客户端在运行状态。",
+  // A4：客户端版本超出已验证区间（区间见 manifest compat.versions）。
+  "wbOverview.pending.versionOutOfRange": "客户端版本 {version} 超出已验证区间",
+  "wbOverview.pending.versionOutOfRangeHint": "已验证区间 {range}；在版本更新前，部分功能可能不可用。",
   "wbOverview.pending.noAccounts": "这个作用域还没有账号",
   "wbOverview.pending.noAccountsHint": "先添加一个账号才能使用。",
   // 行内动作（原型 `.srow` 右侧按钮）：一律指向**承接该动作的目的地**，不做悬浮提示。

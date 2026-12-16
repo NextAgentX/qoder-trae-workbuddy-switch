@@ -17,7 +17,7 @@
     "fields": ["session-credential"]
   },
   "compat": {
-    "versions": { "min": null, "max": null },
+    "versions": { "min": "1.1.64", "max": null },
     "fingerprints": ["qoder"],
     "refreshWindow": { "kind": "preset", "minutes": 30 }
   },

@@ -38,9 +38,12 @@
 //! 不误伤旧的 `region` 兼容解析。
 
 use crate::modules::capability::Capability;
+use crate::modules::platform_manifest::PlatformManifest;
 use crate::modules::qoder::region::QoderRegion;
 use crate::modules::region::Region;
 use crate::modules::trae::region::TraeRegion;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// 一条产品线（L1）。
 ///
@@ -375,6 +378,14 @@ pub fn scope_of_qoder_region(region: QoderRegion) -> Scope {
 /// 两宿主只调 [`product_spec`] 查表 —— 这正是「新增平台的**新增命令**注册点收敛到 2 处」
 /// 的落点。**任何在宿主里另写一份平台差异（capabilities / slug / 目录名）的做法都是回退。**
 ///
+/// ## 数据来源（E1 收尾）
+///
+/// 本结构不再手写字面量表：字段由**编译期内嵌**的
+/// `platforms/<id>/manifest.json` 解析构建（[`embedded_manifest`]），与前端
+/// `registry.ts` 读同一份 manifest。manifest 是平台差异的唯一事实来源；这里只做
+/// 字符串 → 枚举的 fail-closed 解析（非法作用域 / 能力在编译初始化即 panic，属编译期
+/// 声明缺陷，不留运行期回落）。
+///
 /// ## 诚实口径（PLAN §2.4.1）
 ///
 /// 本表只收敛「**新增命令**的注册点」；**存量**注册点一个都减不掉（别名转发 ⇒ 旧
@@ -389,13 +400,13 @@ pub struct ProductSpec {
     /// 产品线。
     pub id: Product,
     /// scope 短标识："wb" | "trae"（与前端 `PLATFORM_SLUG` **逐字对齐**）。
-    pub slug: &'static str,
+    pub slug: String,
     /// 数据目录名：WB 用根（`"."`），Trae 用 `"trae"`（对应 `~/.buddy-switch/<dir_name>/`）。
-    pub dir_name: &'static str,
+    pub dir_name: String,
     /// 该平台的作用域（顺序即 UI 展示顺序）。
-    pub regions: &'static [Scope],
+    pub regions: Vec<Scope>,
     /// 平台能力（与前端 `registry.ts` 的 `Capability` **逐字对齐**）。
-    pub capabilities: &'static [Capability],
+    pub capabilities: Vec<Capability>,
 }
 
 impl ProductSpec {
@@ -405,76 +416,63 @@ impl ProductSpec {
     }
 }
 
-/// WorkBuddy 的作用域。
-const WB_SCOPES: &[Scope] = &[Scope::WbCn, Scope::WbGlobal];
-/// Trae 的作用域。
-const TRAE_SCOPES: &[Scope] = &[Scope::TraeCn, Scope::TraeGlobal];
-/// Qoder 的作用域。
-const QODER_SCOPES: &[Scope] = &[Scope::QoderCn, Scope::QoderGlobal];
-
-/// WorkBuddy 能力（与 `registry.ts` 的 `workbuddy.capabilities` 逐字对齐）。
-const WB_CAPABILITIES: &[Capability] = &[
-    Capability::Checkin,
-    Capability::Travel,
-    Capability::Credits,
-    Capability::Oauth,
-    Capability::Gateway,
-    Capability::AutoRotate,
-    Capability::SessionCopy,
-];
-/// Trae 能力（与 `registry.ts` 的 `trae.capabilities` 逐字对齐）。
-const TRAE_CAPABILITIES: &[Capability] = &[
-    Capability::Checkin,
-    Capability::Credits,
-    Capability::Oauth,
-    Capability::Gateway,
-];
-/// Qoder 能力（与 `registry.ts` 的 `qoder.capabilities` 逐字对齐）。
+/// 编译期内嵌的内置平台 manifest（与前端 `registry.ts` 导入的是同一份文件）。
 ///
-/// ★ **刻意没有** `sessionCopy`（会话复制依赖客户端自身的会话存储与云端归属，
-/// 当前只有 WorkBuddy 桌面具备）、`travel` / `autoRotate`（WorkBuddy 独有）、
-/// `snapshot` / `group`（Trae 有，Qoder 侧无等价物）。
-const QODER_CAPABILITIES: &[Capability] = &[
-    Capability::Checkin,
-    Capability::Credits,
-    Capability::Oauth,
-    Capability::Gateway,
-];
+/// 路径相对本文件：`crates/buddy-switch-core/src/modules/` → 仓库根向上四级。
+fn embedded_manifest(product: Product) -> PlatformManifest {
+    let raw = match product {
+        Product::Workbuddy => include_str!("../../../../platforms/workbuddy/manifest.json"),
+        Product::Trae => include_str!("../../../../platforms/trae/manifest.json"),
+        Product::Qoder => include_str!("../../../../platforms/qoder/manifest.json"),
+    };
+    serde_json::from_str(raw).expect("内置平台 manifest 解析失败（编译期声明缺陷）")
+}
 
-/// WorkBuddy 描述符。
-const WB_SPEC: ProductSpec = ProductSpec {
-    id: Product::Workbuddy,
-    slug: "wb",
-    dir_name: ".",
-    regions: WB_SCOPES,
-    capabilities: WB_CAPABILITIES,
-};
+/// 由内嵌 manifest 构建 `ProductSpec`；非法作用域 / 能力直接 panic（fail-closed）。
+fn build_spec(product: Product) -> ProductSpec {
+    let manifest = embedded_manifest(product);
+    let regions = manifest
+        .scopes
+        .iter()
+        .map(|raw| {
+            Scope::parse(raw).unwrap_or_else(|_| {
+                panic!("manifest 作用域「{raw}」不是合法作用域")
+            })
+        })
+        .collect();
+    let capabilities = manifest
+        .capabilities
+        .iter()
+        .map(|raw| {
+            Capability::parse(raw).unwrap_or_else(|| {
+                panic!("manifest 能力「{raw}」不是合法能力")
+            })
+        })
+        .collect();
+    ProductSpec {
+        id: product,
+        slug: manifest.slug.unwrap_or_else(|| product.as_str().to_string()),
+        dir_name: manifest.dir_name.unwrap_or_else(|| ".".to_string()),
+        regions,
+        capabilities,
+    }
+}
 
-/// Trae 描述符。
-const TRAE_SPEC: ProductSpec = ProductSpec {
-    id: Product::Trae,
-    slug: "trae",
-    dir_name: "trae",
-    regions: TRAE_SCOPES,
-    capabilities: TRAE_CAPABILITIES,
-};
+static SPECS: OnceLock<HashMap<Product, ProductSpec>> = OnceLock::new();
 
-/// Qoder 描述符。
-const QODER_SPEC: ProductSpec = ProductSpec {
-    id: Product::Qoder,
-    slug: "qoder",
-    dir_name: "qoder",
-    regions: QODER_SCOPES,
-    capabilities: QODER_CAPABILITIES,
-};
+fn specs() -> &'static HashMap<Product, ProductSpec> {
+    SPECS.get_or_init(|| {
+        let mut map = HashMap::new();
+        for product in Product::all() {
+            map.insert(product, build_spec(product));
+        }
+        map
+    })
+}
 
 /// 取产品线的描述符（**两宿主的唯一查表入口**）。
 pub fn product_spec(product: Product) -> &'static ProductSpec {
-    match product {
-        Product::Workbuddy => &WB_SPEC,
-        Product::Trae => &TRAE_SPEC,
-        Product::Qoder => &QODER_SPEC,
-    }
+    specs().get(&product).expect("Product 必有 ProductSpec")
 }
 
 /// 按作用域取描述符（`product_spec(scope.product())`）。
@@ -813,81 +811,46 @@ mod tests {
 
     // ── ProductSpec 表 + capability 默认拒绝 ──────────────────────────────────
 
-    /// 前端注册表（**跨语言护栏**的读取对象）。
-    const REGISTRY_TS: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../src/lib/platforms/registry.ts"
-    );
+    use crate::modules::platform_manifest::load_manifest;
 
-    fn read_registry_ts() -> String {
-        std::fs::read_to_string(REGISTRY_TS)
-            .unwrap_or_else(|error| panic!("读不到 {REGISTRY_TS}: {error}"))
-    }
-
-    /// 从 `registry.ts` 的某平台描述符里提取 `capabilities: [ … ]` 的字面量列表。
-    fn ts_capability_list(ts: &str, product_key: &str) -> Vec<String> {
-        let anchor = ts
-            .find(&format!("{product_key}: {{"))
-            .unwrap_or_else(|| panic!("registry.ts 找不到 `{product_key}: {{`"));
-        let rest = &ts[anchor..];
-        let cap_idx = rest
-            .find("capabilities:")
-            .unwrap_or_else(|| panic!("{product_key} 描述符缺 capabilities"));
-        let after = &rest[cap_idx..];
-        let open = after.find('[').expect("capabilities 不是数组字面量");
-        let close = after.find(']').expect("capabilities 数组未闭合");
-        after[open + 1..close]
-            .split(',')
-            .map(|item| item.trim().trim_matches('"').to_string())
-            .filter(|item| !item.is_empty())
-            .collect()
-    }
-
-    /// 从 `registry.ts` 的 `PLATFORM_SLUG` 表里取某平台的短标识。
-    fn ts_platform_slug(ts: &str, product_key: &str) -> String {
-        let anchor = ts
-            .find("PLATFORM_SLUG")
-            .expect("registry.ts 找不到 PLATFORM_SLUG");
-        let block = &ts[anchor..];
-        let open = block.find('{').expect("PLATFORM_SLUG 不是对象字面量");
-        let close = block.find('}').expect("PLATFORM_SLUG 未闭合");
-        let inner = &block[open + 1..close];
-        let key_idx = inner
-            .find(&format!("{product_key}:"))
-            .unwrap_or_else(|| panic!("PLATFORM_SLUG 缺 {product_key}"));
-        let after = &inner[key_idx..];
-        let q1 = after.find('"').expect("slug 不是字符串字面量");
-        let q2 = after[q1 + 1..].find('"').expect("slug 字符串未闭合") + q1 + 1;
-        after[q1 + 1..q2].to_string()
-    }
-
-    /// ★★ **跨语言护栏**：`ProductSpec` 的 `slug` 与 `capabilities` 必须与前端
-    /// `src/lib/platforms/registry.ts` **逐字对齐**（P5 §2.1 / T02 验收）。
+    /// ★★ **对拍护栏**：`ProductSpec` 由编译期内嵌 manifest 构建；这里再从仓库文件
+    /// 读取同一份 manifest 逐字比对，确保内嵌副本与仓库声明没有悄悄漂移（E1 收尾）。
     ///
-    /// 可证伪：把 `WB_CAPABILITIES` 删掉一项、或把 `slug` 改成 `"workbuddy"`，
-    /// 本用例立即变红 —— 那正是「两侧各写一份、悄悄漂移」的缺陷形态。
+    /// 前端侧的 `registry.ts` 导入同一份 manifest；TS ↔ manifest 的一致性由
+    /// `scripts/check-platforms.cjs` 与 `scripts/check-scope-registry.cjs` 兜住。
+    ///
+    /// 可证伪：把某平台 manifest 删掉一个作用域 / 能力、或把内嵌副本换错，本用例立即变红。
     #[test]
-    fn product_spec_matches_frontend_registry_slug_and_capabilities() {
-        let ts = read_registry_ts();
+    fn product_spec_derives_from_shared_manifest() {
+        let root = crate::modules::platform_manifest::repo_root();
         for product in Product::all() {
+            let manifest = load_manifest(&root, product.as_str())
+                .unwrap_or_else(|error| panic!("{error}"));
             let spec = product_spec(product);
-            let key = product.as_str();
 
             assert_eq!(
                 spec.slug,
-                ts_platform_slug(&ts, key),
-                "{key} 的 ProductSpec.slug 与前端 PLATFORM_SLUG 漂移"
+                manifest.slug.as_deref().unwrap_or(product.as_str()),
+                "{} 的 ProductSpec.slug 与 manifest 漂移",
+                product.as_str()
             );
-
-            let want: Vec<String> = spec
-                .capabilities
-                .iter()
-                .map(|c| c.as_str().to_string())
-                .collect();
             assert_eq!(
-                want,
-                ts_capability_list(&ts, key),
-                "{key} 的 ProductSpec.capabilities 与前端 registry.ts 漂移（顺序也须一致）"
+                spec.regions
+                    .iter()
+                    .map(|s| s.as_str().to_string())
+                    .collect::<Vec<_>>(),
+                manifest.scopes,
+                "{} 的作用域表与 manifest 漂移",
+                product.as_str()
+            );
+            assert_eq!(
+                spec.capabilities
+                    .iter()
+                    .map(|c| c.as_str().to_string())
+                    .collect::<Vec<_>>(),
+                manifest.capabilities,
+                "{} 的能力表与 manifest 漂移（顺序也须一致）",
+                product.as_str()
             );
         }
     }
@@ -966,11 +929,11 @@ mod tests {
         assert_eq!(product_spec(Product::Trae).dir_name, "trae");
         // 区域表。
         assert_eq!(
-            product_spec(Product::Workbuddy).regions,
+            product_spec(Product::Workbuddy).regions.as_slice(),
             &[Scope::WbCn, Scope::WbGlobal]
         );
         assert_eq!(
-            product_spec(Product::Trae).regions,
+            product_spec(Product::Trae).regions.as_slice(),
             &[Scope::TraeCn, Scope::TraeGlobal]
         );
         // 每个平台声明的作用域都能被 `Scope::parse` 往返（表与解析器不漂移）。
