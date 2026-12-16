@@ -89,6 +89,11 @@ pub struct GatewayConfig {
     /// 会话粘性绑定有效期（毫秒，默认 30 分钟）。
     #[serde(alias = "stickyTtlMs")]
     pub sticky_ttl_ms: i64,
+    /// 路由决策台账（`route_decisions.jsonl`）环形保留条数，默认 200。
+    ///
+    /// 设置键 `route_log_keep`；`<= 0` 回落默认值。
+    #[serde(alias = "routeLogKeep")]
+    pub route_log_keep: usize,
     /// 账号池治理配置。
     pub pool: PoolConfig,
     /// 是否允许用模型名前缀（`cn:` / `global:`）**跨域**路由（默认 `false`）。
@@ -152,6 +157,7 @@ impl Default for GatewayConfig {
             prompt_mode: "passthrough".to_string(),
             prompt_file: None,
             sticky_ttl_ms: 30 * 60 * 1000,
+            route_log_keep: 200,
             pool: PoolConfig::default(),
             allow_model_region_prefix: false,
             max_body_mb: DEFAULT_MAX_BODY_MB,
@@ -752,6 +758,7 @@ mod tests {
             "prompt_mode",
             "prompt_file",
             "sticky_ttl_ms",
+            "route_log_keep",
             "pool",
             "allow_model_region_prefix",
             "max_body_mb",

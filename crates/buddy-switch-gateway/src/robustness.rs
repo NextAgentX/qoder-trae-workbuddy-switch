@@ -12,7 +12,7 @@
 //! 实际的网络 / 流执行在 `routes::relay`、`protocol::usage_tap`；这里只固化判据与
 //! 默认值，避免各处硬编码漂移。
 
-use buddy_switch_core::modules::{backup, runtime_log};
+use buddy_switch_core::modules::runtime_log;
 
 /// 缺省请求体上限（字节）。与 `state::DEFAULT_MAX_BODY_MB` 同口径。
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 256 * 1024 * 1024;
@@ -215,7 +215,7 @@ mod tests {
         assert!(sanitized.contains("<redacted>"));
         // 原始凭据值必须 0 命中；键名标签按脱敏口径可保留。
         assert!(
-            backup::CREDENTIAL_KEYS
+            buddy_switch_core::modules::backup::CREDENTIAL_KEYS
                 .iter()
                 .all(|key| !sanitized.contains(&format!("{key}=sk-secret"))),
             "不得残留带凭据值的键"

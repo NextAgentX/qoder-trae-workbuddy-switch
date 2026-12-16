@@ -20,6 +20,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use buddy_switch_core::modules::account;
+use buddy_switch_core::modules::config as core_config;
 use buddy_switch_core::modules::region::Region;
 use buddy_switch_core::modules::upstream::UpstreamChatResult;
 
@@ -30,6 +31,7 @@ use crate::pool::{
     classify_event, exclusions, InFlightLease, PickMode, Pool, PoolEntryLike, PoolSummary,
     RealmTag, UpstreamEvent,
 };
+use crate::route_recording::{self, SelectionRecord};
 use crate::session_headers::{self, ConversationContext};
 
 /// 会话 id 提取已提到共用层（[`crate::session_headers`]）—— Trae 网关复用同一份实现。
@@ -1297,6 +1299,47 @@ async fn relay_once(
 
         let uid = account::get_str(&account_value, "uid").unwrap_or_default();
         let account_name = account::account_display_name(&account_value);
+
+        // C2 · 落路由决策台账（best-effort：写失败只记运行日志，不阻断请求）。
+        {
+            let home = core_config::home_dir();
+            let scope = scope_key(request.region);
+            let keep = buddy_switch_core::modules::route_decision::resolve_keep(Some(
+                config.route_log_keep,
+            ));
+            let candidates = {
+                let pool = state.pool.read().await;
+                route_recording::build_candidates(
+                    &pool,
+                    &request.model,
+                    now_ms,
+                    Some(realm),
+                    &tried,
+                    allowed.as_ref(),
+                    config.pool.max_in_flight,
+                    config.pool.max_in_flight_global,
+                    &pool.decision_policy(),
+                )
+            };
+            let sticky = preferred_uid.as_deref() == Some(uid.as_str());
+            let record = SelectionRecord {
+                trace_id: request.trace_id.clone().unwrap_or_default(),
+                ts: now_ms,
+                model: request.model.clone(),
+                policy: strategy_label(diag_strategy.as_ref()).to_string(),
+                sticky,
+                chosen: Some(uid.clone()),
+                failover: !attempts.is_empty(),
+            };
+            let log = route_recording::open_log(&home, scope, keep);
+            if let Err(err) = route_recording::record_selection(&log, record, candidates) {
+                buddy_switch_core::modules::runtime_log::log(
+                    buddy_switch_core::modules::runtime_log::Level::Warn,
+                    "route-recording",
+                    &format!("写入路由决策台账失败：{err}"),
+                );
+            }
+        }
         let _risk_permit = match crate::risk_controls::admit_request(
             &state.risk_store,
             "workbuddy",

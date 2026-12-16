@@ -45,6 +45,8 @@ pub mod protocol;
 pub mod proxy_kpi;
 // C3 · 路由观测看板聚合：由账本复算成功率 / failover 占比 / TTFB 分位。
 pub mod observability;
+// C2 · 路由决策台账接线：把候选快照落进环形 route_decisions.jsonl。
+pub mod route_recording;
 // C5 · 网关健壮性策略面：413 判定 / 超时拆分 / keepalive / 错误信封脱敏。
 /// Qoder 的 OpenAI / Anthropic 兼容网关（**平行第三套实现**，独立端口 57895）。
 pub mod qoder;
