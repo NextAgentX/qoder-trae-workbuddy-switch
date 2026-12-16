@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,9 @@ use tokio::sync::RwLock;
 use buddy_switch_core::modules::account;
 use buddy_switch_core::modules::catalog::CatalogStore;
 use buddy_switch_core::modules::config as core_config;
+use buddy_switch_core::modules::pricing::{
+    BudgetPolicy, BudgetReason, BudgetTracker, BudgetVerdict, PriceEntry, PriceTable,
+};
 use buddy_switch_core::modules::region::{self, Region};
 use buddy_switch_core::modules::risk_control::RiskStore;
 use buddy_switch_core::modules::upstream::UpstreamClient;
@@ -359,6 +362,17 @@ pub fn gateway_state_file() -> PathBuf {
     region::gateway_config_file().with_file_name("state.json")
 }
 
+/// 价格表：内置条目 + 用户 `price_table.json` 覆写；文件缺失 / 损坏回落内置表。
+/// 未收录模型成本按 0，不臆造价格。
+fn load_price_table() -> PriceTable {
+    let path = core_config::home_dir().join("price_table.json");
+    let entries: Vec<PriceEntry> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    PriceTable::new(entries)
+}
+
 /// 请求体上限的默认值（MB）。
 ///
 /// 2026-12（issue #281）由 8 提到 64：图片多的请求在 axum `DefaultBodyLimit`
@@ -393,6 +407,11 @@ pub struct GatewayState {
     /// 台账低频写（创建/吊销/改策略），用量每请求写；合并在一个文件里
     /// 既放大写放大，也让「改策略」与「记一笔」在锁上打架。
     pub key_usage: Arc<crate::key_usage::KeyUsageStore>,
+    /// 按 Key 隔离的预算 / 并发运行水位（日账 / 月账 / 在途）。进程内维护，
+    /// 与持久化的用量账本分离开；键 = Key id。
+    pub budget: Arc<Mutex<HashMap<String, BudgetTracker>>>,
+    /// 价格表（内置 + 用户 `price_table.json` 覆写）。未收录模型成本按 0，不臆造价格。
+    pub prices: Arc<PriceTable>,
     pub catalogs: Arc<CatalogStore>,
     pub strategies: Arc<RwLock<HashMap<Region, AccountStrategy>>>,
     /// 用户禁用的模型（P11）：**两个出口共用**（`/v1/models` 过滤 + 调用拒绝）。
@@ -443,6 +462,7 @@ impl GatewayState {
             region::gateway_key_usage_file(),
         ));
         let catalogs = Arc::new(CatalogStore::new());
+        let prices = Arc::new(load_price_table());
         let log = Arc::new(RequestLog::new(
             gateway_log_file(),
             config.log_keep,
@@ -512,6 +532,8 @@ impl GatewayState {
             ),
             keys,
             key_usage,
+            budget: Arc::new(Mutex::new(HashMap::new())),
+            prices,
             catalogs,
             strategies,
             disabled: crate::disabled_models::shared(),
@@ -540,6 +562,35 @@ impl GatewayState {
     /// 记下「最近一次请求失败」的可读原因（管理面 `last_error`）。
     pub async fn note_last_error(&self, message: impl Into<String>) {
         *self.last_error.write().await = Some(message.into());
+    }
+
+    /// 预算 / 并发闸判定（不改水位）。`policy` 由 Key 策略派生。
+    pub fn budget_check(&self, key_id: &str, policy: &BudgetPolicy) -> BudgetVerdict {
+        let guard = self.budget.lock().unwrap_or_else(|err| err.into_inner());
+        guard.get(key_id).cloned().unwrap_or_default().check(policy)
+    }
+
+    /// 在途 +1（放行后调用）。
+    pub fn budget_acquire(&self, key_id: &str) {
+        let mut guard = self.budget.lock().unwrap_or_else(|err| err.into_inner());
+        guard.entry(key_id.to_string()).or_default().acquire();
+    }
+
+    /// 在途 -1（请求结束 / 失败配平用）。
+    pub fn budget_release(&self, key_id: &str) {
+        let mut guard = self.budget.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(tracker) = guard.get_mut(key_id) {
+            tracker.release();
+        }
+    }
+
+    /// 累加一笔美元成本（日账 + 月账）。
+    pub fn budget_record_cost(&self, key_id: &str, usd: f64) {
+        let mut guard = self.budget.lock().unwrap_or_else(|err| err.into_inner());
+        guard
+            .entry(key_id.to_string())
+            .or_default()
+            .record_cost(usd);
     }
 
     /// 读取配置快照。
@@ -849,5 +900,66 @@ mod tests {
         assert_eq!(back.port, config.port);
         assert_eq!(back.log_keep, config.log_keep);
         assert_eq!(back.per_key_rate_limit, config.per_key_rate_limit);
+    }
+
+    #[test]
+    fn budget_gate_blocks_daily_budget_exceeded() {
+        let state = GatewayState::new(GatewayConfig::default());
+        state.budget_record_cost("k1", 6.0);
+        let policy = BudgetPolicy {
+            daily_usd: Some(5.0),
+            monthly_usd: None,
+            max_concurrency: None,
+        };
+        assert_eq!(
+            state.budget_check("k1", &policy),
+            BudgetVerdict::Exceeded(BudgetReason::DailyBudget)
+        );
+    }
+
+    #[test]
+    fn budget_gate_blocks_monthly_budget_exceeded() {
+        let state = GatewayState::new(GatewayConfig::default());
+        state.budget_record_cost("k2", 100.0);
+        let policy = BudgetPolicy {
+            daily_usd: None,
+            monthly_usd: Some(100.0),
+            max_concurrency: None,
+        };
+        assert_eq!(
+            state.budget_check("k2", &policy),
+            BudgetVerdict::Exceeded(BudgetReason::MonthlyBudget)
+        );
+    }
+
+    #[test]
+    fn budget_gate_blocks_concurrency_after_limit_and_reopens_on_release() {
+        let state = GatewayState::new(GatewayConfig::default());
+        let policy = BudgetPolicy {
+            daily_usd: None,
+            monthly_usd: None,
+            max_concurrency: Some(2),
+        };
+        state.budget_acquire("k3");
+        state.budget_acquire("k3");
+        assert_eq!(
+            state.budget_check("k3", &policy),
+            BudgetVerdict::Exceeded(BudgetReason::Concurrency)
+        );
+        state.budget_release("k3");
+        assert_eq!(state.budget_check("k3", &policy), BudgetVerdict::Ok);
+    }
+
+    #[test]
+    fn budget_gate_unlimited_policy_never_blocks() {
+        let state = GatewayState::new(GatewayConfig::default());
+        state.budget_record_cost("k4", f64::MAX);
+        for _ in 0..32 {
+            state.budget_acquire("k4");
+        }
+        assert_eq!(
+            state.budget_check("k4", &BudgetPolicy::default()),
+            BudgetVerdict::Ok
+        );
     }
 }

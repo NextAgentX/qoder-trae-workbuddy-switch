@@ -133,6 +133,12 @@ pub struct TraeApiKeyRecord {
     /// 允许访问的**分组** id（与 `scope_accounts` 取并集）。
     #[serde(default)]
     pub scope_groups: Vec<String>,
+    #[serde(default)]
+    pub budget_usd_daily: Option<f64>,
+    #[serde(default)]
+    pub budget_usd_monthly: Option<f64>,
+    #[serde(default)]
+    pub concurrency: Option<u32>,
 }
 
 impl TraeApiKeyRecord {
@@ -157,6 +163,9 @@ impl TraeApiKeyRecord {
             "scopeMode": self.scope_mode,
             "scopeAccounts": self.scope_accounts,
             "scopeGroups": self.scope_groups,
+            "budgetUsdDaily": self.budget_usd_daily,
+            "budgetUsdMonthly": self.budget_usd_monthly,
+            "concurrency": self.concurrency,
         })
     }
 
@@ -175,6 +184,9 @@ impl TraeApiKeyRecord {
             scope_mode: self.scope_mode,
             scope_accounts: self.scope_accounts.clone(),
             scope_groups: self.scope_groups.clone(),
+            budget_usd_daily: self.budget_usd_daily,
+            budget_usd_monthly: self.budget_usd_monthly,
+            concurrency: self.concurrency,
         }
     }
 }
@@ -255,6 +267,9 @@ impl TraeApiKeyStore {
             scope_mode: ScopeMode::All,
             scope_accounts: Vec::new(),
             scope_groups: Vec::new(),
+            budget_usd_daily: None,
+            budget_usd_monthly: None,
+            concurrency: None,
         })
     }
 
@@ -359,6 +374,9 @@ impl TraeApiKeyStore {
             scope_mode: ScopeMode::All,
             scope_accounts: Vec::new(),
             scope_groups: Vec::new(),
+            budget_usd_daily: None,
+            budget_usd_monthly: None,
+            concurrency: None,
         };
         let mut records = self.load();
         records.push(record.clone());
@@ -459,6 +477,9 @@ impl TraeApiKeyStore {
                 record.scope_mode = policy.scope_mode;
                 record.scope_accounts = policy.scope_accounts;
                 record.scope_groups = policy.scope_groups;
+                record.budget_usd_daily = policy.budget_usd_daily;
+                record.budget_usd_monthly = policy.budget_usd_monthly;
+                record.concurrency = policy.concurrency;
                 found = true;
                 break;
             }
@@ -1084,6 +1105,7 @@ mod tests {
                     scope_mode: ScopeMode::Selected,
                     scope_accounts: vec![],
                     scope_groups: vec![],
+                    ..KeyPolicy::default()
                 }
             )
             .is_err());
@@ -1099,6 +1121,7 @@ mod tests {
                     scope_mode: ScopeMode::Selected,
                     scope_accounts: vec!["u1".into()],
                     scope_groups: vec![],
+                    ..KeyPolicy::default()
                 },
             )
             .unwrap();
@@ -1126,6 +1149,7 @@ mod tests {
                     scope_mode: ScopeMode::All,
                     scope_accounts: vec!["u1".into()],
                     scope_groups: vec![],
+                    ..KeyPolicy::default()
                 },
             )
             .unwrap();
@@ -1165,6 +1189,10 @@ mod tests {
             "scopeMode",
             "scopeAccounts",
             "scopeGroups",
+            // ★ C4：日 / 月预算美元与并发上限也进掩码视图（非敏感）。
+            "budgetUsdDaily",
+            "budgetUsdMonthly",
+            "concurrency",
         ]
         .into_iter()
         .collect();

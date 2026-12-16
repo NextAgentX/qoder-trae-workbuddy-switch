@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+use buddy_switch_core::modules::pricing::BudgetReason;
 use buddy_switch_core::modules::product::Scope;
 use buddy_switch_core::modules::region::{self, Region, RegionMismatch};
 use buddy_switch_core::modules::upstream::UpstreamErrorKind;
@@ -127,6 +128,12 @@ pub enum GatewayError {
     },
     /// 网关自身错误（端口占用/目录失败/内部）→ 502（不返回裸堆栈）
     Internal(String),
+    /// **这把 Key 预算 / 并发超限** → 429（方向 C4）。
+    ///
+    /// 与 [`Self::KeyQuotaExceeded`] 同属「这把 Key 到此为止」，换号重试不会好转；
+    /// 区别是口径：日 / 月美元预算或并发上限。`reason` 映射对外错误码
+    /// `err.key.budget_exceeded`，参数 `{reason}` ∈ `daily_budget|monthly_budget|concurrency`。
+    KeyBudgetExceeded { reason: BudgetReason },
 }
 
 /// 一次上游尝试的摘要（失败响应的 `attempts` 字段）。
@@ -283,6 +290,7 @@ impl GatewayError {
             GatewayError::ModelGatePaused { .. } => 503,
             // 配额用尽 ⇒ 429（Too Many Requests 的本义：这个调用方到此为止）。
             GatewayError::KeyQuotaExceeded { .. } => 429,
+            GatewayError::KeyBudgetExceeded { .. } => 429,
             GatewayError::Internal(_) => 502,
         }
     }
@@ -329,6 +337,7 @@ impl GatewayError {
             GatewayError::PoolBusy { .. } => "pool_busy",
             GatewayError::ModelGatePaused { .. } => "model_gate_paused",
             GatewayError::KeyQuotaExceeded { .. } => "key_quota_exceeded",
+            GatewayError::KeyBudgetExceeded { .. } => "key_budget_exceeded",
             GatewayError::Internal(_) => "internal",
         }
     }
@@ -388,6 +397,17 @@ impl GatewayError {
                 };
                 format!(
                     "这把 API Key 的{period_text}用量已用尽（已用 {used} / 上限 {limit} {unit_text}）；                     换号与重试都不会好 —— 额度按密钥计。请调高上限、切换周期，或改用其它密钥"
+                )
+            }
+            GatewayError::KeyBudgetExceeded { reason } => {
+                let reason_text = match reason {
+                    BudgetReason::DailyBudget => "日美元预算",
+                    BudgetReason::MonthlyBudget => "月美元预算",
+                    BudgetReason::Concurrency => "并发上限",
+                };
+                format!(
+                    "这把 API Key 已达{reason_text}（{}）；换号与重试不会好转 —— 限额按密钥计。请调高预算 / 并发上限，或改用其它密钥",
+                    reason.as_str()
                 )
             }
             GatewayError::PoolBusy { region, total } => format!(

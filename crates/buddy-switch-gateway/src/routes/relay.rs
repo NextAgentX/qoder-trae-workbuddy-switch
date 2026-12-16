@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use buddy_switch_core::modules::account;
 use buddy_switch_core::modules::config as core_config;
+use buddy_switch_core::modules::pricing::BudgetVerdict;
 use buddy_switch_core::modules::region::Region;
 use buddy_switch_core::modules::upstream::UpstreamChatResult;
 
@@ -459,8 +460,34 @@ pub async fn relay(
         }
     }
 
+    // C4 · 预算 / 并发闸（同样在选号之前；超限不占在途、不发请求）。
+    let budget_key: Option<String> = request
+        .key_policy
+        .as_ref()
+        .map(|_| request.key_id_for_policy().to_string());
+    if let Some(policy) = request.key_policy.as_ref() {
+        let key_id = request.key_id_for_policy();
+        let budget_policy = policy.budget_policy();
+        if let BudgetVerdict::Exceeded(reason) = state.budget_check(key_id, &budget_policy) {
+            return Err(RelayFailure {
+                error: GatewayError::KeyBudgetExceeded { reason },
+                account: String::new(),
+                uid: String::new(),
+                upstream_message: String::new(),
+                sanitized: false,
+                event: None,
+                fallback: None,
+            });
+        }
+        state.budget_acquire(key_id);
+    }
+
     let probe_tag = next_probe_tag();
     let outcome = relay_hops(state, request, &probe_tag).await;
+    // 在途配平：请求结束（成功或失败）归还并发槽位，与既有在途租约同一边界。
+    if let Some(key_id) = &budget_key {
+        state.budget_release(key_id);
+    }
     // 唯一失败出口 ⇒ 在这里记一次，覆盖全部失败路径（含无可用账号、含 biz）。
     // 上游原文优先于错误码文案：用户排查时「402 余额不足」比「no_credential」有用。
     if let Err(failure) = &outcome {
@@ -2602,6 +2629,11 @@ pub async fn record_ledger(
         // `record_tokens` 内部已判 `total == 0` 跳过（不写 0 样本）。
         if tokens > 0 {
             actor.record_tokens(tokens as u64, now_ms);
+        }
+        // C4 · 按价格表估算美元成本，计入这把 Key 的日 / 月预算账。
+        let usd = state.prices.cost_usd(model, 0, tokens.max(0) as u64, 0);
+        if usd > 0.0 {
+            state.budget_record_cost(&actor.key_id, usd);
         }
     }
     if uid.is_empty() {
