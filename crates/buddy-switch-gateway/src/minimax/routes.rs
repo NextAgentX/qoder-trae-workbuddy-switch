@@ -15,16 +15,20 @@ use crate::minimax::cred::MinimaxWebCred;
 use crate::minimax::translate;
 
 pub const MODEL_ID: &str = "MiniMax-M3.1-Flash";
+/// 统一网关 `/v1/models` 聚合与豆包家族共用这一份清单入口。
+pub const CHAT_MODELS: &[&str] = &[MODEL_ID];
 /// 对外模型名（`{命名空间}/{模型}` 惯例的迷你版；裸名也接受）。
 pub const MODEL_SLUG: &str = "minimax/m3.1-flash";
 
-pub fn router() -> Router {
+/// `key`：外部网关家族统一签发的本地 Key（`sk-ext-minimax-*`），非空则强制 Bearer 校验。
+pub fn router(key: String) -> Router {
+    let key = std::sync::Arc::new(key);
     Router::new()
         .route("/health", axum::routing::get(health))
         .route("/healthz", axum::routing::get(health))
         .route("/v1/models", axum::routing::get(models))
         .route("/v1/chat/completions", axum::routing::post(chat_completions))
-        .with_state(())
+        .with_state(key)
 }
 
 async fn health() -> &'static str {
@@ -37,7 +41,8 @@ async fn models() -> Response {
         json!({
             "object": "list",
             "data": [{
-                "id": MODEL_SLUG,
+                // 报**裸**模型 id：命名空间前缀由统一网关聚合器负责加（豆包家族同惯例）。
+                "id": MODEL_ID,
                 "object": "model",
                 "owned_by": "minimax-web"
             }]
@@ -57,11 +62,10 @@ fn error_response(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
-fn check_auth(headers: &HeaderMap) -> Result<(), Response> {
-    let expected = std::env::var("MINIMAX_GATEWAY_KEY").ok().filter(|key| !key.trim().is_empty());
-    let Some(expected) = expected else {
-        return Ok(()); // 未设 Key：只靠回环绑定（宿主文档已注明）。
-    };
+fn check_auth(headers: &HeaderMap, expected: &str) -> Result<(), Response> {
+    if expected.trim().is_empty() {
+        return Ok(()); // 空 Key：只靠回环绑定。
+    }
     let provided = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -108,8 +112,8 @@ fn flatten_messages(messages: &[Value]) -> String {
     out.trim().to_owned()
 }
 
-async fn chat_completions(State(_): State<()>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
-    if let Err(response) = check_auth(&headers) {
+async fn chat_completions(State(key): State<std::sync::Arc<String>>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    if let Err(response) = check_auth(&headers, &key) {
         return response;
     }
     let messages = payload["messages"].as_array().cloned().unwrap_or_default();

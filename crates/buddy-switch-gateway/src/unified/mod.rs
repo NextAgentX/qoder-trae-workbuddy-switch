@@ -619,19 +619,19 @@ mod tests {
         //   共用一个池」这种归并关系可断言）。退役后仍留着它们 = 给已卸载的客户端开入口。
         let all: Vec<&'static gateway_namespace::NamespaceSpec> =
             gateway_namespace::all_specs().iter().collect();
-        assert_eq!(all.len(), 7, "全量命名空间 = 6 条派生层 + 1 条外部 doubao");
+        assert_eq!(all.len(), 8, "全量命名空间 = 6 条派生层 + 2 条外部 doubao/minimax");
         assert!(
             all.iter()
                 .filter(|spec| !spec.default_on)
                 .map(|spec| spec.id)
                 .collect::<Vec<_>>()
-                == vec!["doubao"],
-            "只有外部 doubao 不进默认集"
+                == vec!["doubao", "minimax"],
+            "只有外部 doubao/minimax 不进默认集"
         );
         let groups = super::admin::group_pools(&all);
         assert_eq!(
             groups.len(),
-            7,
+            8,
             "每个作用域 / 外部平台各成一个池：{:?}",
             groups.iter().map(|group| group.target).collect::<Vec<_>>()
         );

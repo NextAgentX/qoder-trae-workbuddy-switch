@@ -19,7 +19,7 @@
 //!
 //! - 凭据读 checkin-all 的 secrets（`~/.local/share/checkin-all/secrets.json` 的
 //!   `checkin.manual.minimaxWeb`，可用 `CHECKIN_ALL_HOME` 重定向）——**不重复存第二份**。
-//! - 宿主默认关闭；`MINIMAX_GATEWAY_PORT` 设了才起监听（默认 `127.0.0.1:57896`）。
+//! - 宿主默认关闭；`MINIMAX_GATEWAY_PORT` 设了才起监听（默认 `127.0.0.1:57899`）。
 //! - 入站鉴权：`MINIMAX_GATEWAY_KEY` 设了则校验 Bearer，否则只靠回环绑定。
 pub mod client;
 pub mod cred;

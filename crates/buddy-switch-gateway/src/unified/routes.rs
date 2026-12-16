@@ -421,7 +421,7 @@ async fn forward_external(
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "error": {
-                    "message": format!("豆包网关未就绪：{error}。请先在豆包「账号」里添加账号，或到「网关」页手动启动。"),
+                    "message": format!("{} 网关未就绪：{error}。请先配置该平台凭据/账号，或到「网关」页手动启动。", provider_id),
                     "type": "account_unavailable",
                 }
             })),
@@ -1140,11 +1140,13 @@ async fn collect_namespace_models(
             RelayTarget::External(id) => {
                 let provider = crate::external::Provider::parse(id).ok();
                 let ids = provider.map(crate::external::chat_model_ids).unwrap_or(&[]);
+                // 报**裸**模型 id：前缀由 [`build_models_response`] 统一加
+                // （此前在这里先拼一次会双前缀；豆包此前未被列出所以没暴露）。
                 let models = ids
                     .iter()
                     .map(|model| {
                         json!({
-                            "id": format!("{}/{}", spec.id, model),
+                            "id": model,
                             "object": "model",
                             "owned_by": id,
                             "namespace": spec.id,

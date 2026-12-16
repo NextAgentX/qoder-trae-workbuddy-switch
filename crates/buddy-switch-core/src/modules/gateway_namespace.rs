@@ -89,13 +89,22 @@ static TRAE_PROGRAM_NAMESPACES: [NamespaceSpec; 0] = [];
 /// - 只登记**已经能在统一入口转发**的平台；没有后端接线的平台不进来（fail-closed）。
 /// - `default_on = false`：外部平台网关有自己的开关与端口，不能因为升级就悄悄
 ///   把豆包加进所有存量用户的统一入口。
-static EXTERNAL_NAMESPACES: [NamespaceSpec; 1] = [NamespaceSpec {
-    id: "doubao",
-    product: NamespaceProduct::External,
-    label_key: "gateway.namespace.doubao",
-    target: NamespaceTarget::External("doubao"),
-    default_on: false,
-}];
+static EXTERNAL_NAMESPACES: [NamespaceSpec; 2] = [
+    NamespaceSpec {
+        id: "doubao",
+        product: NamespaceProduct::External,
+        label_key: "gateway.namespace.doubao",
+        target: NamespaceTarget::External("doubao"),
+        default_on: false,
+    },
+    NamespaceSpec {
+        id: "minimax",
+        product: NamespaceProduct::External,
+        label_key: "gateway.namespace.minimax",
+        target: NamespaceTarget::External("minimax"),
+        default_on: false,
+    },
+];
 
 /// 命名空间展示分组。
 ///
@@ -424,15 +433,15 @@ fn scope_label_key(scope: Scope) -> &'static str {
 mod tests {
     use super::*;
 
-    /// 表规模：**6 派生 + 1 外部 = 7**。**硬编码** —— 与数据源比较会两端同源，失去回归价值。
+    /// 表规模：**6 派生 + 2 外部 = 8**。**硬编码** —— 与数据源比较会两端同源，失去回归价值。
     #[test]
-    fn table_is_six_derived_with_one_external_namespace() {
+    fn table_is_six_derived_with_two_external_namespaces() {
         // ★ issue #28：Trae 的四条扩展命名空间（老程序线）随程序位一并退役，
-        //   扩展层清空；豆包作为第一条外部命名空间接入统一网关。
+        //   扩展层清空；外部命名空间现有 doubao 与 minimax 两条。
         assert_eq!(
             all_specs().len(),
-            7,
-            "命名空间总数应为 7（6 条派生层 + 1 条外部 doubao）"
+            8,
+            "命名空间总数应为 8（6 条派生层 + 2 条外部 doubao/minimax）"
         );
         assert_eq!(
             default_specs().count(),
@@ -449,6 +458,7 @@ mod tests {
                 "qoder-cn",
                 "qoder-global",
                 "doubao",
+                "minimax",
             ],
             "命名空间 id 序列变更需同步更新本断言"
         );
