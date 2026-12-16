@@ -98,4 +98,22 @@ export const en = {
   "backup.auto.restored": "Restored from backup",
   "backup.auto.restoreFailed": "Restore failed",
   "backup.auto.refresh": "Refresh",
+
+  // ---- B4/F4 · Encrypted backup (device migration) ----
+  "backup.encrypted.label": "Encrypted backup (migrate to another device)",
+  "backup.encrypted.desc":
+    "Sealed into a `.buddy-backup` with a passphrase-derived key; accounts survive import on the new device without signing in again.",
+  "backup.encrypted.passwordLabel": "Backup passphrase",
+  "backup.encrypted.passwordDesc": "Remember this passphrase; it is required to decrypt the backup.",
+  "backup.encrypted.confirmTitle": "Export an encrypted backup?",
+  "backup.encrypted.confirmBody":
+    "After export this device enters migration freeze: background refresh and check-ins pause until you unfreeze.",
+  "backup.encrypted.button": "Export encrypted backup…",
+  "backup.encrypted.saved": "Encrypted backup exported to: {path}",
+  "backup.encrypted.error": "Failed to export the encrypted backup",
+
+  // ---- F4 · Migration freeze state ----
+  "backup.frozen.banner": "Migration frozen: background refresh and check-ins are paused ({frozenAt}).",
+  "backup.frozen.unfreeze": "Unfreeze",
+  "backup.frozen.invalid": "The freeze marker is corrupted; please resolve it manually before continuing.",
 };

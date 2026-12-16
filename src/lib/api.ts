@@ -10,6 +10,8 @@ import type {
   AppStatus,
   AutoBackupConfig,
   AutoBackupEntry,
+  EncryptedBackupArtifact,
+  MigrationFrozenStatus,
   CacheCategoryId,
   CacheClearResult,
   CacheScanReport,
@@ -256,6 +258,8 @@ const DEMO_READ_COMMANDS = new Set([
   // P7 全局备份**只读**命令（导出 / 自动备份列表 / 自动备份配置）。
   // 预览 / 导入 / 恢复 / 保存配置是**动作**，一律不进这里（由页面侧处理不可用）。
   "export_backup", "list_auto_backups", "get_auto_backup_config",
+  // F4 · 迁移冻结状态是只读查询（导出 / 导入 / 解除冻结是动作，不进这里）。
+  "migration_frozen_status",
   // 客户端限流台账（**只读**观测）：演示站需返回虚构数据，否则 build:demo 报错。
   "client_limits",
   // Skill 管理（**只读**清单）：演示站需返回虚构数据，否则 build:demo 报错。
@@ -415,6 +419,12 @@ const ROUTES: Record<string, Route> = {
   report_slow_call: { method: "POST", path: "/api/logs/runtime/slow-call" },
   get_auto_backup_config: { method: "GET", path: "/api/backup/auto/config" },
   save_auto_backup_config: { method: "POST", path: "/api/backup/auto/config" },
+  // B4/F4 · 加密备份（`.buddy-backup`）导出 / 预览 / 导入 + 迁移冻结状态。
+  export_encrypted_backup: { method: "POST", path: "/api/backup/encrypted/export" },
+  preview_import_encrypted_backup: { method: "POST", path: "/api/backup/encrypted/import/preview" },
+  import_encrypted_backup: { method: "POST", path: "/api/backup/encrypted/import" },
+  migration_frozen_status: { method: "GET", path: "/api/backup/frozen" },
+  clear_migration_frozen: { method: "POST", path: "/api/backup/frozen/clear" },
   switch_account: { method: "POST", path: "/api/switch" },
   list_sessions: { method: "GET", path: "/api/sessions" },
   // P8 T02 · 只读：copy ledger 连通成「会话副本组」（两宿主同步）。
@@ -1408,6 +1418,55 @@ export function getAutoBackupConfig(): Promise<AutoBackupConfig> {
 /** P7 T02：保存自动备份配置（关掉后不再产生新备份，已产生的保留）。 */
 export function saveAutoBackupConfig(config: AutoBackupConfig): Promise<AutoBackupConfig> {
   return call<AutoBackupConfig>("save_auto_backup_config", { config });
+}
+
+/**
+ * B4/F4：导出**加密备份**（`.buddy-backup`，PBKDF2 + AES-GCM 信封）。
+ *
+ * 组装 / 凭据剥离沿用既有 `exportBackup` 规则；导出成功后后端写 `migration_frozen_at`
+ * 冻结标记。口令为空 / 信封损坏由后端显式报错，不产生半成品文件。
+ */
+export function exportEncryptedBackup(
+  selection: BackupSelectionState,
+  password: string,
+): Promise<EncryptedBackupArtifact> {
+  return call<EncryptedBackupArtifact>("export_encrypted_backup", { selection, password });
+}
+
+/** B4/F4：加密备份导入**预览**（只读 dry-run，解包后走既有预检）。 */
+export function previewImportEncryptedBackup(
+  fileText: string,
+  password: string,
+  policy: BackupConflictPolicy,
+): Promise<ImportPreview> {
+  return call<ImportPreview>("preview_import_encrypted_backup", { fileText, password, policy });
+}
+
+/** B4/F4：加密备份导入（先快照 → 逐 scope 合并 → 汇总，与既有 `importBackup` 同一事务）。 */
+export function importEncryptedBackup(
+  fileText: string,
+  password: string,
+  policy: BackupConflictPolicy,
+  selection: BackupSelectionState,
+  onlyScopes: readonly string[] = [],
+): Promise<ImportSummary> {
+  return call<ImportSummary>("import_encrypted_backup", {
+    fileText,
+    password,
+    policy,
+    selection,
+    onlyScopes: [...onlyScopes],
+  });
+}
+
+/** F4：当前迁移冻结状态（供 UI 展示；`invalid` 表示标记文件损坏待处置）。 */
+export function migrationFrozenStatus(): Promise<MigrationFrozenStatus> {
+  return call<MigrationFrozenStatus>("migration_frozen_status");
+}
+
+/** F4：手动解除迁移冻结（新机迁移完成后 / 旧机恢复时调用）。 */
+export function clearMigrationFrozen(): Promise<MigrationFrozenStatus> {
+  return call<MigrationFrozenStatus>("clear_migration_frozen");
 }
 
 export function switchAccount(args: {

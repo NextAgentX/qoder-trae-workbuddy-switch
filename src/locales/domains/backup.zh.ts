@@ -97,4 +97,22 @@ export const zh = {
   "backup.auto.restored": "已从备份恢复",
   "backup.auto.restoreFailed": "恢复失败",
   "backup.auto.refresh": "刷新",
+
+  // ---- B4/F4 · 加密备份（换机迁移） ----
+  "backup.encrypted.label": "加密备份（换机迁移）",
+  "backup.encrypted.desc":
+    "用口令派生密钥封装为 `.buddy-backup`；换机导入后账号免重登。",
+  "backup.encrypted.passwordLabel": "备份口令",
+  "backup.encrypted.passwordDesc": "请牢记口令；丢失口令将无法解密备份。",
+  "backup.encrypted.confirmTitle": "导出加密备份？",
+  "backup.encrypted.confirmBody":
+    "导出后本机进入迁移冻结：后台刷新 / 签到暂停，直至手动解除。",
+  "backup.encrypted.button": "导出加密备份…",
+  "backup.encrypted.saved": "已导出加密备份：{path}",
+  "backup.encrypted.error": "加密备份导出失败",
+
+  // ---- F4 · 迁移冻结状态 ----
+  "backup.frozen.banner": "迁移冻结中：后台刷新与签到已暂停（{frozenAt}）。",
+  "backup.frozen.unfreeze": "解除冻结",
+  "backup.frozen.invalid": "冻结标记损坏，请人工处置后再继续。",
 } as const;

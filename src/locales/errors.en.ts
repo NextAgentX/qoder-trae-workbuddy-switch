@@ -32,7 +32,10 @@ export type ErrorCodeId =
   | "agent.wiring.target_unknown"
   | "agent.wiring.parse_failed"
   | "agent.wiring.write_failed"
-  | "agent.wiring.not_wired";
+  | "agent.wiring.not_wired"
+  | "crypto.backup.decrypt_failed"
+  | "crypto.backup.encrypt_failed"
+  | "crypto.migration.frozen";
 
 export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "net.transport.timeout": "Connection timed out: {chain}",
@@ -54,6 +57,12 @@ export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
     "Failed to parse the target config ({path}); the file may be corrupted, so nothing was written.",
   "agent.wiring.write_failed": "Failed to write the wiring config ({path}); the original file was rolled back.",
   "agent.wiring.not_wired": "This target has not been wired by this tool yet ({target}).",
+  "crypto.backup.decrypt_failed":
+    "Failed to decrypt the backup: the passphrase is incorrect, or the file is corrupted / tampered with.",
+  "crypto.backup.encrypt_failed":
+    "Failed to encrypt the backup. Check the local master key / storage and retry.",
+  "crypto.migration.frozen":
+    "Migration frozen: background refresh and check-ins are paused on this device until you unfreeze.",
 };
 
 /** 运行期校验：把后端下发的任意字符串收紧为本版本认识的码。 */

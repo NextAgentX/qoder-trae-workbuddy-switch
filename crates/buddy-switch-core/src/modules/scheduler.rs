@@ -22,7 +22,7 @@ use std::time::Duration;
 /// 「重试次数 / 跳过已签 / 跳过过期」对自动签到失效（本仓库已踩过三次的假控件）。
 use super::trae::handlers as trae_handlers;
 use super::{
-    activity, cat, checkin, config, qoder, refresh,
+    activity, cat, checkin, config, crypto_at_rest, qoder, refresh,
     region::Region,
     schedule::{self, ScheduleConfig, ScheduleTask},
     travel,
@@ -110,6 +110,18 @@ pub fn startup_tasks(cfg: &ScheduleConfig) -> Vec<ScheduleTask> {
 /// （Global 侧由各模块自行返回结构化 `unsupported`，独立降级）；活跃上报与保活按 region
 /// 各自执行。
 pub async fn run_scheduled_task(task: ScheduleTask) -> Value {
+    // F4 · 迁移冻结：导出加密备份后，旧机后台刷新 / 签到一律跳过，直至手动解除冻结。
+    // 冻结标记损坏时按未冻结处理（状态由 `migration_frozen_status` 暴露 invalid 提示）。
+    if let Err(error) = crypto_at_rest::ensure_not_migration_frozen() {
+        let marker = crypto_at_rest::frozen_marker();
+        return json!({
+            "task": task.as_str(),
+            "skipped": true,
+            "reason": "migration_frozen",
+            "frozenAt": marker.get("frozenAt").cloned().unwrap_or(Value::Null),
+            "error": error,
+        });
+    }
     match task {
         ScheduleTask::Checkin => {
             let mut regions = Vec::new();
