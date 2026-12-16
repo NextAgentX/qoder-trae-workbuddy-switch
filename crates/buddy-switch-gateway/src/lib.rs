@@ -39,6 +39,8 @@ pub mod model_fallback;
 /// 账号池 × 模型限流探测（一次性作业；见模块文档）。
 pub mod model_probe;
 pub mod model_route;
+/// 单把 Key 的模型绑定判定（`models` 清单 / `model_plan` 归一；D3 / R2-1）。
+pub mod model_binding;
 pub mod outbound;
 pub mod pool;
 pub mod protocol;
