@@ -3852,8 +3852,10 @@ async fn api_external_login_describe(RawQuery(query): RawQuery) -> Response {
 /// 从本机豆包桌面客户端**只读**导入登录态。
 ///
 /// 「没装客户端」是 `imported:false`（**不是**错误），前端据此给可执行的原因。
+/// 走与桌面端一致的 [`import_verified`] 生产路径：落库前真打一次余额端点，
+/// 录入真实用户名，并把过期 / 别的账号的会话挡在库外（issue #273）。
 async fn api_external_credit_doubao_import() -> Response {
-    json_ok(buddy_switch_core::modules::external_doubao_import::import())
+    json_ok(buddy_switch_core::modules::external_doubao_import::import_verified().await)
 }
 
 /// 导出外部平台账号（含凭据，给「换机 / 备份」用）。
