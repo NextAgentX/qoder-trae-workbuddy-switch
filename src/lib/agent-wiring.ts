@@ -112,3 +112,44 @@ export function planHasChanges(entries: WiringPlanEntry[]): boolean {
 export function driftEntryCount(entries: WiringPlanEntry[]): number {
   return entries.filter((entry) => entry.state !== "same").length;
 }
+
+// ---------------------------------------------------------------------------
+// D3 · Key 绑定（client / model_plan / models）前端口径
+// ---------------------------------------------------------------------------
+
+/** 模型方案枚举（与后端 `model_plan` 线串一致，发布后不得改名）。 */
+export const MODEL_PLANS = ["primary", "backup", "default"] as const;
+
+/** 绑定客户端 id 集合（= 首批接入目标；空 ⇒ 通用 Key）。 */
+export const BINDING_CLIENT_IDS: string[] = WIRING_TARGETS.map((target) => target.id);
+
+/**
+ * 模型清单文本解析：按逗号 / 分号 / 换行 / 空白分隔，逐项 trim、去空、去重保序。
+ * 与后端「models 不得含空值」口径一致；空清单表示不限模型。
+ */
+export function parseModelList(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .split(/[\s,;，；\n]+/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/** 方案是否在册：空 ⇒ 跟随默认（合法）；否则必须是 `primary` / `backup` / `default`。 */
+export function isValidModelPlan(plan: string | null | undefined): boolean {
+  return plan == null || plan === "" || (MODEL_PLANS as readonly string[]).includes(plan);
+}
+
+/** 客户端是否在册：空 ⇒ 通用 Key（合法）；否则必须是首批目标 id。 */
+export function isValidBindingClient(client: string | null | undefined): boolean {
+  return client == null || client === "" || BINDING_CLIENT_IDS.includes(client);
+}
+
+/** 方案 → 展示词条键；空方案返回 `null`（不渲染方案徽章）。 */
+export function modelPlanLabelKey(plan: string | null | undefined): string | null {
+  if (plan == null || plan === "") return null;
+  return `shared.wiring.key.plan.${plan}`;
+}

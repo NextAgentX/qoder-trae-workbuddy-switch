@@ -10,6 +10,10 @@ import { describe, expect, it } from "vitest";
 import {
   WIRING_TARGETS,
   driftEntryCount,
+  isValidBindingClient,
+  isValidModelPlan,
+  modelPlanLabelKey,
+  parseModelList,
   planHasChanges,
   probeClassLabelKey,
   rootUrlOf,
@@ -85,5 +89,40 @@ describe("预检 / 漂移条目统计", () => {
         { key: "c", current: "old", desired: null, state: "removed" },
       ]),
     ).toBe(2);
+  });
+});
+
+describe("D3 Key 绑定口径", () => {
+  it("模型清单解析：分隔符兼容、trim、去空、去重保序", () => {
+    expect(parseModelList("wb-model-a, wb-model-b；wb-model-a\n wb-model-c")).toEqual([
+      "wb-model-a",
+      "wb-model-b",
+      "wb-model-c",
+    ]);
+    expect(parseModelList("   ")).toEqual([]);
+  });
+
+  it("方案校验：空合法，仅 primary/backup/default 在册", () => {
+    expect(isValidModelPlan(null)).toBe(true);
+    expect(isValidModelPlan("")).toBe(true);
+    expect(isValidModelPlan("primary")).toBe(true);
+    expect(isValidModelPlan("backup")).toBe(true);
+    expect(isValidModelPlan("default")).toBe(true);
+    expect(isValidModelPlan("hot")).toBe(false);
+  });
+
+  it("客户端校验：空合法，仅首批目标 id 在册", () => {
+    expect(isValidBindingClient(null)).toBe(true);
+    expect(isValidBindingClient("")).toBe(true);
+    expect(isValidBindingClient("codex")).toBe(true);
+    expect(isValidBindingClient("does-not-exist")).toBe(false);
+  });
+
+  it("方案映射词条键；空方案返回 null", () => {
+    expect(modelPlanLabelKey("primary")).toBe("shared.wiring.key.plan.primary");
+    expect(modelPlanLabelKey("backup")).toBe("shared.wiring.key.plan.backup");
+    expect(modelPlanLabelKey("default")).toBe("shared.wiring.key.plan.default");
+    expect(modelPlanLabelKey(null)).toBeNull();
+    expect(modelPlanLabelKey("")).toBeNull();
   });
 });
