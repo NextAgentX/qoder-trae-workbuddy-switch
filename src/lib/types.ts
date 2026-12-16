@@ -2995,6 +2995,65 @@ export interface MigrationFrozenStatus {
   invalid: boolean;
 }
 
+/** R3 · 插件运行期状态（启停覆写 + 排序）。 */
+export interface PluginStateView {
+  enabled: Record<string, boolean>;
+  order: string[];
+}
+
+/** R3 · 插件目录里的一条条目（清单 + 运行期裁决 + 来源）。 */
+export interface PluginCatalogEntry {
+  id: string;
+  name: string;
+  source: "bundled" | "external";
+  level: "official" | "community" | "experimental";
+  enabled: boolean;
+  trusted: boolean;
+  permissions: {
+    readConfig: boolean;
+    writeConfig: boolean;
+    switchAccount: boolean;
+    checkin: boolean;
+  };
+  endpoints: string[];
+  note: string | null;
+  decision: string;
+}
+
+/** R3 · 插件目录组装结果。 */
+export interface PluginCatalog {
+  plugins: PluginCatalogEntry[];
+  state: PluginStateView;
+  loadError: string | null;
+  scanErrors: string[];
+}
+
+/** R3 · 平台 manifest 视图（只读；字段与后端 `PlatformManifest` 对齐）。 */
+export interface PlatformManifestView {
+  id: string;
+  displayName: string;
+  slug: string | null;
+  dirName: string | null;
+  scopes: string[];
+  regions: string[];
+  capabilities: string[];
+  processNames: string[];
+  compat: {
+    versions: { min: string | null; max: string | null };
+    fingerprints: string[];
+    refreshWindow: { kind: string; minutes: number | null };
+  };
+  gateway: { namespace: string | null; protocols: string[] } | null;
+  riskLevel: string | null;
+  level: string | null;
+}
+
+/** R3 · 兼容区间判定结果。 */
+export interface CompatStatusResult {
+  status: "verified" | "outOfRange" | "unknown";
+  versions: { min: string | null; max: string | null };
+}
+
 /** 「清除缓存」的类别 id —— 与 core `cache.rs` 的类别常量一一对应（勿单方面改）。 */
 export type CacheCategoryId = "session_backups" | "snapshots" | "caches" | "logs";
 

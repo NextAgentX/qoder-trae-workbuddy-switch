@@ -19,9 +19,9 @@ use serde_json::{json, Value};
 use buddy_switch_core::modules::{
     account, agent_wiring, auth_file, backup, checkin, client_limits, client_settings,
     codebuddy_cli, codebuddy_memory, config, credit_usage, credits, diagnostics, export_import,
-    gateway_ledger, migrate, oauth, process, programs, qoder, refresh, region::Region,
-    region::RegionFilter, rotate, schedule, scheduler, session, session_bundle, skill, switch,
-    token_daily, token_stats, trae, travel, update, vscode_session,
+    gateway_ledger, migrate, oauth, platform_manifest, plugins, process, programs, qoder, refresh,
+    region::Region, region::RegionFilter, rotate, schedule, scheduler, session, session_bundle,
+    skill, switch, token_daily, token_stats, trae, travel, update, vscode_session,
 };
 use buddy_switch_gateway::unified::UnifiedGatewayConfig;
 use buddy_switch_gateway::GatewayProduct;
@@ -1005,6 +1005,13 @@ fn api_routes() -> Router {
         // hook 目标，装出来的命令指向 `buddy-switch` 而不是桌面 exe。
         .route("/api/agent-hooks/status", get(api_agent_hook_status))
         .route("/api/agent-hooks/enabled", post(api_agent_hook_set_enabled))
+        // R3 · 插件目录 / 启停排序 / 平台 manifest 与兼容区间判定。
+        .route("/api/plugins", get(api_list_plugins))
+        .route("/api/plugins/enable", post(api_set_plugin_enabled))
+        .route("/api/plugins/order", post(api_set_plugin_order))
+        .route("/api/platforms", get(api_list_platform_manifests))
+        .route("/api/platforms/manifest", get(api_get_platform_manifest))
+        .route("/api/platforms/compat", get(api_platform_compat_status))
 }
 
 fn json_ok(v: Value) -> Response {
@@ -2639,6 +2646,131 @@ async fn api_migration_frozen_status() -> Response {
 async fn api_clear_migration_frozen() -> Response {
     match backup::clear_migration_frozen() {
         Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// R3 · 插件目录 / 启停排序 / 平台 manifest 与兼容区间判定
+// ---------------------------------------------------------------------------
+
+/// GET /api/plugins —— 插件目录（内置 + 外部扫描），逐条带运行期裁决与状态。
+async fn api_list_plugins() -> Response {
+    let catalog = plugins::build_catalog(&config::store_dir());
+    match serde_json::to_value(&catalog) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(
+            format!("序列化插件目录失败：{error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// POST /api/plugins/enable —— 受控写：显式启用 / 停用某个插件。
+async fn api_set_plugin_enabled(Json(body): Json<Value>) -> Response {
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    if id.trim().is_empty() {
+        return json_err("缺少 id".to_string(), StatusCode::BAD_REQUEST);
+    }
+    let enabled = body
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut runtime = plugins::PluginRuntime::open(&config::store_dir());
+    match runtime.set_enabled(id, enabled) {
+        Ok(_) => match serde_json::to_value(runtime.state()) {
+            Ok(value) => json_ok(value),
+            Err(error) => json_err(
+                format!("序列化插件状态失败：{error}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        },
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/plugins/order —— 受控写：设置插件排序；未知 id 由 core 归一化丢弃。
+async fn api_set_plugin_order(Json(body): Json<Value>) -> Response {
+    // `order` 为路由既有键；`ids` 对齐桌面端命令参数名，两者都收。
+    let ids: Vec<String> = body
+        .get("order")
+        .or_else(|| body.get("ids"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let manifests = plugins::bundled_plugin_manifests();
+    let (external, _) = plugins::scan_external_manifests(&config::store_dir());
+    let known: Vec<&str> = manifests
+        .iter()
+        .map(|m| m.id.as_str())
+        .chain(external.iter().map(|m| m.id.as_str()))
+        .collect();
+    let mut runtime = plugins::PluginRuntime::open(&config::store_dir());
+    match runtime.set_order(ids, &known) {
+        Ok(_) => match serde_json::to_value(runtime.state()) {
+            Ok(value) => json_ok(value),
+            Err(error) => json_err(
+                format!("序列化插件状态失败：{error}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        },
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// GET /api/platforms —— 全部内置平台 manifest（叠加本地覆写）。
+async fn api_list_platform_manifests() -> Response {
+    let store = config::store_dir();
+    let manifests: Vec<_> = platform_manifest::manifest_ids()
+        .iter()
+        .filter_map(|id| platform_manifest::manifest_with_override(&store, id).ok())
+        .collect();
+    match serde_json::to_value(&manifests) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(
+            format!("序列化平台清单失败：{error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// GET /api/platforms/manifest?id=... —— 单个平台 manifest（叠加本地覆写）。
+async fn api_get_platform_manifest(RawQuery(query): RawQuery) -> Response {
+    let id = query_value(query.as_deref(), "id").unwrap_or_default();
+    match platform_manifest::manifest_with_override(&config::store_dir(), &id) {
+        Ok(manifest) => match serde_json::to_value(&manifest) {
+            Ok(value) => json_ok(value),
+            Err(error) => json_err(
+                format!("序列化平台清单失败：{error}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        },
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// GET /api/platforms/compat?id=...&version=...（或 clientVersion）—— 兼容区间判定（带覆写）。
+async fn api_platform_compat_status(RawQuery(query): RawQuery) -> Response {
+    let id = query_value(query.as_deref(), "id").unwrap_or_default();
+    // `version` 为路由既有键；`clientVersion` 对齐桌面端命令参数名（camelCase），两者都收。
+    let version = query_value(query.as_deref(), "version")
+        .or_else(|| query_value(query.as_deref(), "clientVersion"));
+    let store = config::store_dir();
+    match platform_manifest::compat_status_for(&store, &id, version.as_deref()) {
+        Ok(status) => {
+            let manifest = match platform_manifest::manifest_with_override(&store, &id) {
+                Ok(manifest) => manifest,
+                Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
+            };
+            json_ok(json!({
+                "status": status,
+                "versions": manifest.compat.versions,
+            }))
+        }
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }
 }

@@ -980,6 +980,13 @@ pub fn run() {
             // P15 · 外部 Agent 会话监听：hook 安装状态（只读）+ 开关（写客户端配置）。
             commands::get_agent_hook_status,
             commands::set_agent_hook_enabled,
+            // R3 · 插件目录 / 启停排序 / 平台 manifest 与兼容区间判定。
+            commands::list_plugins,
+            commands::set_plugin_enabled,
+            commands::set_plugin_order,
+            commands::list_platform_manifests,
+            commands::get_platform_manifest,
+            commands::platform_compat_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -39,6 +39,9 @@ export const en = {
   "shared.region.gateway.cn": "CN version (WorkBuddy)",
   "shared.region.gateway.global": "Global version (WorkBuddy AI)",
   "shared.region.filter.all": "Combined",
+  /* R3: shared verified-range label used on the WB / Trae / Qoder settings pages. */
+  "shared.versionRange.label": "Verified version range",
+  "shared.versionRange.desc": "This tool has been verified on client versions within this range. Versions outside it are unverified and may behave differently.",
 
   // ---- Statistics scope bar (region-bar.tsx) ----
   /* P3: `shared.region.scope.aria` removed (region selector moved to the sidebar). */

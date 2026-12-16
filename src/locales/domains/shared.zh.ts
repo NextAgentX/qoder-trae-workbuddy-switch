@@ -53,6 +53,9 @@ export const zh = {
   "shared.region.gateway.cn": "国内版 (WorkBuddy)",
   "shared.region.gateway.global": "国际版 (WorkBuddy AI)",
   "shared.region.filter.all": "合并",
+  /* R3：三平台设置页共用的「已验证版本区间」标注（WB / Trae / Qoder 同一口径）。 */
+  "shared.versionRange.label": "已验证版本区间",
+  "shared.versionRange.desc": "本工具已在该区间内的客户端版本上完成验证；超出区间的版本未经过验证，可能行为不一致。",
 
   // ---- 统计范围切换条（region-bar.tsx） ----
   /* P3：`shared.region.scope.aria` 已删除（区域选择器上移到侧栏）。

@@ -24,11 +24,11 @@
 //! manifest 文件本身不得承载任何凭据；本模块测试按
 //! [`crate::modules::backup::contains_credential_key`] 对 manifest 原文做 0 命中断言。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// 已验证版本区间（A3 声明式兼容清单）。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CompatVersions {
     /// 下界（含）；`None` = 不设下界。
     #[serde(default)]
@@ -39,7 +39,7 @@ pub struct CompatVersions {
 }
 
 /// 刷新 / 保活窗口。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefreshWindow {
     /// 窗口类型：`preset`（预设档）/ `sliding`（滑动窗口）。
     pub kind: String,
@@ -49,7 +49,7 @@ pub struct RefreshWindow {
 }
 
 /// compat 段：版本区间 + 指纹 + 刷新窗口。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompatManifest {
     pub versions: CompatVersions,
@@ -58,7 +58,7 @@ pub struct CompatManifest {
 }
 
 /// 网关能力声明。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayManifest {
     #[serde(default)]
@@ -80,7 +80,7 @@ pub struct AuthFileManifest {
 }
 
 /// 一份平台 manifest 的解析结果（影子双读对照源）。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlatformManifest {
     /// 平台稳定标识（与 `Product::as_str` / 前端 `Product` 对齐）。
@@ -297,6 +297,47 @@ pub fn load_manifest_with_override(
     Ok(manifest)
 }
 
+/// 编译期内嵌的内置平台 manifest（打包产物不读仓库目录；与前端 `registry.ts` 同源）。
+fn embedded_manifest(id: &str) -> Option<PlatformManifest> {
+    let raw = match id {
+        "workbuddy" => include_str!("../../../../platforms/workbuddy/manifest.json"),
+        "trae" => include_str!("../../../../platforms/trae/manifest.json"),
+        "qoder" => include_str!("../../../../platforms/qoder/manifest.json"),
+        "doubao" => include_str!("../../../../platforms/doubao/manifest.json"),
+        "loomy" => include_str!("../../../../platforms/loomy/manifest.json"),
+        "raccoon" => include_str!("../../../../platforms/raccoon/manifest.json"),
+        _ => return None,
+    };
+    Some(serde_json::from_str(raw).expect("内置平台 manifest 解析失败（编译期声明缺陷）"))
+}
+
+/// 全部内置平台 id（顺序即 UI 展示顺序）。
+pub fn manifest_ids() -> &'static [&'static str] {
+    &["workbuddy", "trae", "qoder", "doubao", "loomy", "raccoon"]
+}
+
+/// 命令层只读：返回内嵌 manifest（叠加本地覆写）；未知 id 报错。
+pub fn manifest_with_override(store: &Path, id: &str) -> Result<PlatformManifest, String> {
+    let mut base = embedded_manifest(id).ok_or_else(|| format!("未知平台清单：{id}"))?;
+    let path = override_path(store, id);
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|error| format!("覆写 JSON 解析失败：{error}"))?;
+        apply_compat_override(&mut base, &value).map_err(|error| error.to_string())?;
+    }
+    Ok(base)
+}
+
+/// 命令层：带覆写的兼容区间判定。
+pub fn compat_status_for(
+    store: &Path,
+    id: &str,
+    version: Option<&str>,
+) -> Result<CompatibilityStatus, String> {
+    let manifest = manifest_with_override(store, id)?;
+    Ok(compat_status(&manifest, version))
+}
+
 /// 版本号分段比较：`1.10` > `1.9`（数值序，不是字典序）。
 ///
 /// 任一段不可解析返回 `None`（调用方按 `Unknown` 保守处理）。
@@ -343,7 +384,8 @@ impl CompatVersions {
 }
 
 /// A4 · 兼容性等级判定结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CompatibilityStatus {
     /// 版本在已验证区间内。
     Verified,
