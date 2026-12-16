@@ -2823,6 +2823,11 @@ export interface GatewayLogEntry {
   promptTokens?: number | null;
   completionTokens?: number | null;
   /**
+   * ★ issue #154：命中上游前缀缓存的输入 token（与后端 `cachedTokens` 同源）。
+   * `null` = 上游未返回；`undefined` = 旧日志。看板缓存命中率按此字段复算。
+   */
+  cachedTokens?: number | null;
+  /**
    * **上游上报的积分消耗**（`usage.credit`）。
    *
    * 改造前的旧日志没有这个字段（那时 `RequestMeta` 不记 credit）⇒ 可选。

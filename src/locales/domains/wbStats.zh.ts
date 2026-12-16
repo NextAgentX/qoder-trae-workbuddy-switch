@@ -227,6 +227,15 @@ export const zh = {
   "wbStats.gateway.log.col.creditHint":
     "本次请求消耗的积分（上游 usage.credit）；0 表示上游未上报，不等于免费。逐条相加是请求口径，与「积分」页的余额口径可能不同（重试 / 多设备会重复计入）",
   "wbStats.gateway.log.col.tokens": "Token",
+  // ── C3 路由观测看板（由请求日志复算；无样本显示「—」）──────────────
+  "wbStats.routeObservability.title": "路由观测",
+  "wbStats.routeObservability.sampleCount": "样本 {n}",
+  "wbStats.routeObservability.successRate": "成功率",
+  "wbStats.routeObservability.failoverRate": "换号占比",
+  "wbStats.routeObservability.ttftP50": "首字节 P50",
+  "wbStats.routeObservability.ttftP95": "首字节 P95",
+  "wbStats.routeObservability.cacheHitRate": "缓存命中率",
+  "wbStats.routeObservability.emptyHint": "暂无请求样本；发出请求后，这里会由日志复算成功率、延迟与换号占比。",
   // 「账号策略」卡已被**两侧共用的账号池卡**取代（策略三档并入卡上的「指定账号」
   // 下拉），下列键随之作废并删除；保存结果的两条仍在使用。
   "wbStats.gateway.strategySaved": "策略已保存",

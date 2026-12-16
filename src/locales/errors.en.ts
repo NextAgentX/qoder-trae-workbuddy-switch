@@ -27,7 +27,8 @@ export type ErrorCodeId =
   | "permission.denied"
   | "client.settings.process_running"
   | "client.settings.parse_failed"
-  | "client.settings.write_failed";
+  | "client.settings.write_failed"
+  | "err.key.budget_exceeded";
 
 export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "net.transport.timeout": "Connection timed out: {chain}",
@@ -42,6 +43,8 @@ export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "client.settings.parse_failed":
     "Failed to parse the client's settings.json ({path}). The file may be corrupted; nothing was written.",
   "client.settings.write_failed": "Failed to write the client's settings.json ({path}).",
+  "err.key.budget_exceeded":
+    "This API key is over its budget or concurrency limit ({reason}). Reduce usage or raise the limit, then retry.",
 };
 
 /** 运行期校验：把后端下发的任意字符串收紧为本版本认识的码。 */

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { DemoAction } from "@/components/demo-action";
+import { RouteObservability } from "@/components/gateway/route-observability";
 import * as api from "@/lib/api";
 import { formatCredit } from "@/lib/gateway";
 import { useT } from "@/lib/i18n";
@@ -104,6 +105,8 @@ export function RequestLog({ className }: { className?: string }) {
 
   return (
     <div className={cn(className)}>
+      {/* C3 · 路由观测看板：由请求日志复算成功率 / 延迟 / 换号占比（无样本显示「—」）。 */}
+      <RouteObservability className="mb-3" />
       {/* 清空出口独占一行（分区名由左栏导航承担，不再有标题）。 */}
       <div className="mb-3 flex items-center justify-end gap-1">
         <DemoAction>
