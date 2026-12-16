@@ -266,7 +266,7 @@ mod tests {
                 load_manifest(&repo_root(), id).unwrap_or_else(|error| panic!("{error}"));
             let spec = product_spec(product);
 
-            assert_eq!(manifest.slug.as_deref(), Some(spec.slug), "{id} slug 漂移");
+            assert_eq!(manifest.slug.as_deref(), Some(spec.slug.as_str()), "{id} slug 漂移");
             assert_eq!(
                 manifest.scopes,
                 spec.regions

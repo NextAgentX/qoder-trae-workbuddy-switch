@@ -19,7 +19,7 @@
 //! ## 为什么放在 core 而不是 Trae 侧
 //!
 //! Q1 的原型要求 WB 侧也有危险操作区。WB 与 Trae 是**平行的两个 Product**
-//! （`product.rs::WB_SPEC` / `TRAE_SPEC`），不是超集关系 ⇒ 各有各的危险面：
+//! （`product.rs::ProductSpec`，由平台 manifest 构建），不是超集关系 ⇒ 各有各的危险面：
 //! Trae 的是「重置客户端设备标识」（改 Trae 自己的文件），WB 的是本模块。
 
 use serde_json::{json, Map, Value};

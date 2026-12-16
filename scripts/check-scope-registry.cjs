@@ -92,8 +92,11 @@ function loadTs(file, seen = new Map()) {
     }
 
     const base = path.isAbsolute(aliased) ? aliased : path.resolve(path.dirname(abs), aliased);
-    for (const cand of [`${base}.ts`, `${base}.tsx`, path.join(base, "index.ts")]) {
-      if (fs.existsSync(cand)) return loadTs(cand, seen);
+    for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.json`, path.join(base, "index.ts")]) {
+      if (fs.existsSync(cand)) {
+        if (cand.endsWith(".json")) return JSON.parse(fs.readFileSync(cand, "utf8"));
+        return loadTs(cand, seen);
+      }
     }
     throw new Error(`找不到模块 ${spec}（来自 ${path.relative(ROOT, abs)}）`);
   };

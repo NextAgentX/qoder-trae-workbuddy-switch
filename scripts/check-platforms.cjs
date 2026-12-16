@@ -23,6 +23,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const ts = require("typescript");
 
 const ROOT = path.resolve(__dirname, "..");
 const PLATFORMS_DIR = path.join(ROOT, "platforms");
@@ -90,39 +91,31 @@ function assertNoCredentialKeys(fileLabel, raw) {
   }
 }
 
-/** 从 `registry.ts` 某平台块里抽 `regions: [ … ]` / `capabilities: [ … ]` 字面量。 */
-function tsArrayField(ts, productKey, field) {
-  const anchor = ts.indexOf(`${productKey}: {`);
-  if (anchor < 0) {
-    fail(`registry.ts 找不到 \`${productKey}: {\``);
-    return [];
-  }
-  const rest = ts.slice(anchor);
-  const fieldIdx = rest.indexOf(`${field}:`);
-  if (fieldIdx < 0) {
-    fail(`registry.ts 的 ${productKey} 块缺 \`${field}\``);
-    return [];
-  }
-  const after = rest.slice(fieldIdx);
-  const open = after.indexOf("[");
-  const close = after.indexOf("]");
-  if (open < 0 || close < 0) {
-    fail(`registry.ts 的 ${productKey} \`${field}\` 不是数组字面量`);
-    return [];
-  }
-  return after
-    .slice(open + 1, close)
-    .split(",")
-    .map((item) => item.trim().replace(/^"|"$/g, ""))
-    .filter((item) => item.length > 0);
-}
-
-function loadRegistryDescriptor(productKey) {
-  const ts = fs.readFileSync(path.join(ROOT, "src/lib/platforms/registry.ts"), "utf8");
-  return {
-    regions: tsArrayField(ts, productKey, "regions"),
-    capabilities: tsArrayField(ts, productKey, "capabilities"),
+/** 转译加载 `registry.ts`（与 check-scope-registry.cjs 同一套最小 require）。 */
+function loadRegistryModule() {
+  const abs = path.join(ROOT, "src/lib/platforms/registry.ts");
+  const source = fs.readFileSync(abs, "utf8").replace(/import\.meta\.env/g, "__SCOPE_ENV__");
+  const js = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const mod = { exports: {} };
+  const req = (spec) => {
+    const aliased = spec.startsWith("@/") ? path.join(ROOT, "src", spec.slice(2)) : spec;
+    const base = path.isAbsolute(aliased) ? aliased : path.resolve(path.dirname(abs), aliased);
+    for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.json`, path.join(base, "index.ts")]) {
+      if (fs.existsSync(cand)) {
+        if (cand.endsWith(".json")) return JSON.parse(fs.readFileSync(cand, "utf8"));
+        throw new Error(`registry.ts 依赖 ${spec} 需转译加载（check:platforms 未实现）`);
+      }
+    }
+    return require(spec);
   };
+  new Function("module", "exports", "require", "__SCOPE_ENV__", js)(mod, mod.exports, req, {});
+  return mod.exports;
 }
 
 function validatePlatformManifest(id, entry) {
@@ -200,6 +193,7 @@ for (const id of platformDirs) {
 
 // ── 2. 与前端 registry.ts 对拍（内置 + 外部共 6 个描述符）──────────────────
 
+const registry = loadRegistryModule();
 const REGISTRY_PRODUCTS = ["workbuddy", "trae", "qoder", "doubao", "loomy", "raccoon"];
 for (const product of REGISTRY_PRODUCTS) {
   const manifest = manifests[product];
@@ -207,15 +201,30 @@ for (const product of REGISTRY_PRODUCTS) {
     fail(`registry.ts 声明了平台 ${product}，但 platforms/${product}/manifest.json 缺失`);
     continue;
   }
-  const descriptor = loadRegistryDescriptor(product);
+  const descriptor = registry.PLATFORM_DESCRIPTORS[product];
+  if (!descriptor) {
+    fail(`registry.ts 缺 ${product} 描述符`);
+    continue;
+  }
   const regionsMatch = JSON.stringify([...manifest.regions].sort()) === JSON.stringify([...descriptor.regions].sort());
   const capsMatch = JSON.stringify([...manifest.capabilities].sort()) === JSON.stringify([...descriptor.capabilities].sort());
+  const slugMatch = manifest.slug === registry.PLATFORM_SLUG[product];
   if (!regionsMatch) {
     fail(`${product}: manifest regions ${JSON.stringify(manifest.regions)} 与 registry.ts ${JSON.stringify(descriptor.regions)} 漂移`);
   }
   if (!capsMatch) {
     fail(`${product}: manifest capabilities ${JSON.stringify(manifest.capabilities)} 与 registry.ts ${JSON.stringify(descriptor.capabilities)} 漂移`);
   }
+  if (!slugMatch) {
+    fail(`${product}: manifest slug ${JSON.stringify(manifest.slug)} 与 registry.ts ${JSON.stringify(registry.PLATFORM_SLUG[product])} 漂移`);
+  }
+}
+
+// registry 平台集合必须与 manifest 目录一一对应（不多不少）。
+const registryProducts = Object.keys(registry.PLATFORM_DESCRIPTORS).sort();
+const manifestProducts = Object.keys(manifests).sort();
+if (JSON.stringify(registryProducts) !== JSON.stringify(manifestProducts)) {
+  fail(`registry.ts 平台集合 ${JSON.stringify(registryProducts)} 与 manifest 目录 ${JSON.stringify(manifestProducts)} 不一致`);
 }
 
 // ── 3. 冻结作用域核对 ────────────────────────────────────────────────────

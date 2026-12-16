@@ -43,6 +43,34 @@ export type Product = "workbuddy" | "trae" | "qoder" | "doubao" | "loomy" | "rac
  * 否则 `cargo test -p buddy-switch-core` 变红。
  */
 import type { TranslationKey } from "@/locales/zh";
+import workbuddyManifest from "../../../platforms/workbuddy/manifest.json";
+import traeManifest from "../../../platforms/trae/manifest.json";
+import qoderManifest from "../../../platforms/qoder/manifest.json";
+import doubaoManifest from "../../../platforms/doubao/manifest.json";
+import loomyManifest from "../../../platforms/loomy/manifest.json";
+import raccoonManifest from "../../../platforms/raccoon/manifest.json";
+
+/** 一份平台 manifest 声明字段（与后端 `platform_manifest.rs` 对齐）。 */
+interface PlatformManifestSource {
+  readonly id: string;
+  readonly labelKey: string;
+  readonly home: string;
+  readonly slug: string;
+  readonly dirName: string;
+  readonly scopes: readonly string[];
+  readonly regions: readonly string[];
+  readonly capabilities: readonly string[];
+}
+
+/** 六个平台的 manifest 源（编译期随包打包；平台差异的唯一事实来源，E1 收尾）。 */
+const PLATFORM_MANIFESTS: readonly PlatformManifestSource[] = [
+  workbuddyManifest as unknown as PlatformManifestSource,
+  traeManifest as unknown as PlatformManifestSource,
+  qoderManifest as unknown as PlatformManifestSource,
+  doubaoManifest as unknown as PlatformManifestSource,
+  loomyManifest as unknown as PlatformManifestSource,
+  raccoonManifest as unknown as PlatformManifestSource,
+];
 
 export type Capability =
   | "checkin" // 签到
@@ -164,78 +192,30 @@ export interface PlatformDescriptor {
 /**
  * 平台注册表 —— **平台的唯一事实来源**。
  *
- * ⚠️ 新增平台 = 这里加一条 + `scope.ts` 的 `Scope` 加对应值，**页面组件零改动**。
+ * 描述符由 `PLATFORM_MANIFESTS`（`platforms/<id>/manifest.json`）派生：平台差异只在
+ * 一份声明里写，本表与后端 `ProductSpec` 读同一份 manifest（E1 收尾）。
+ *
+ * ⚠️ 新增平台 = 加一份 manifest + `scope.ts` 的 `Scope` 加对应值，**页面组件零改动**。
+ * 新增平台的改动文件数尺子：`platforms/<id>/manifest.json`（声明）+ 平台适配器（登录 /
+ * 额度 / 切号等执行侧），注册表与后端表不再手写副本。
  */
-export const PLATFORM_DESCRIPTORS: Record<Product, PlatformDescriptor> = {
-  workbuddy: {
-    id: "workbuddy",
-    labelKey: "product.workbuddy",
-    home: "/",
-    regions: ["cn", "global"],
-    capabilities: ["checkin", "travel", "credits", "oauth", "gateway", "autoRotate", "sessionCopy"],
-  },
-  trae: {
-    id: "trae",
-    labelKey: "product.trae",
-    home: "/trae/accounts",
-    regions: ["cn", "global"],
-    capabilities: ["checkin", "credits", "oauth", "gateway"],
-  },
-  /**
-   * Qoder —— 阿里出品的 AI 编程 IDE，国内版 / 国际版两套账号体系。
-   *
-   * ⚠️ **双区域是一个平台内的两个 realm，不是两个平台**：两版共用同一套客户端形态
-   * （同一份协议、同一套令牌家族、同一组能力），差别只在端点 / 客户端 id / 本地目录
-   * 这几张常量表上 ⇒ 建模成 `qoder-cn` / `qoder-global` 两个作用域。
-   *
-   * 能力**刻意只有四项**：没有 `sessionCopy`（会话复制依赖客户端自身的会话存储与云端
-   * 归属，当前只有 WorkBuddy 桌面具备）、没有 `travel` / `autoRotate`（WorkBuddy 独有）、
-   * 没有 `snapshot` / `group`（Trae 有，Qoder 侧无等价物）。
-   */
-  qoder: {
-    id: "qoder",
-    labelKey: "product.qoder",
-    home: "/qoder/accounts",
-    regions: ["cn", "global"],
-    capabilities: ["checkin", "credits", "oauth", "gateway"],
-  },
-  /**
-   * 豆包 / Loomy / 商汤小浣熊 —— 第三方积分来源（**没有可切换客户端**）。
-   *
-   * 能力与 WorkBuddy 页面结构对齐，但只声明**确实已落地**的四项：
-   * - `checkin`：豆包每日签到（Loomy / 小浣熊无签到活动）；
-   * - `credits`：余额与积分快照；
-   * - `oauth`：网页登录 / 本机客户端登录态导入；
-   * - `gateway`：本地 OpenAI 兼容网关（含统一网关命名空间）。
-   *
-   * 刻意**没有** `sessionCopy` / `travel` / `autoRotate`：它们依赖 WorkBuddy 客户端
-   * 的会话存储与程序位，外部平台没有等价物（与 `DESTINATION_CAPABILITY` 的门控一致）。
-   */
-  doubao: {
-    id: "doubao",
-    labelKey: "product.doubao",
-    home: "/s/doubao-cn/overview",
-    regions: ["cn"],
-    capabilities: ["checkin", "credits", "oauth", "gateway"],
-  },
-  loomy: {
-    id: "loomy",
-    labelKey: "product.loomy",
-    home: "/s/loomy-cn/overview",
-    regions: ["cn"],
-    capabilities: ["credits", "oauth", "gateway"],
-  },
-  raccoon: {
-    id: "raccoon",
-    labelKey: "product.raccoon",
-    home: "/s/raccoon-cn/overview",
-    regions: ["cn"],
-    capabilities: ["credits", "oauth", "gateway"],
-  },
-};
+export const PLATFORM_DESCRIPTORS: Record<Product, PlatformDescriptor> = Object.fromEntries(
+  PLATFORM_MANIFESTS.map((manifest) => [
+    manifest.id,
+    {
+      id: manifest.id as Product,
+      labelKey: manifest.labelKey as TranslationKey,
+      home: manifest.home,
+      regions: manifest.regions as ("cn" | "global")[],
+      capabilities: manifest.capabilities as Capability[],
+    },
+  ]),
+) as unknown as Record<Product, PlatformDescriptor>;
 
-/** 全部平台，按 UI 展示顺序。 */
-export const PRODUCTS: readonly Product[] = ["workbuddy", "trae", "qoder", "doubao", "loomy", "raccoon"];
+/** 全部平台，按 manifest 声明的 UI 展示顺序。 */
+export const PRODUCTS: readonly Product[] = PLATFORM_MANIFESTS.map(
+  (manifest) => manifest.id as Product,
+);
 
 /**
  * 目的地（Destination）—— 侧栏的一级页面（VOCABULARY 第 1 节的 L4）。
@@ -376,23 +356,13 @@ export function destinationAvailable(product: Product, dest: Destination): boole
  */
 export type PlatformSlug = "wb" | "trae" | "qoder" | "doubao" | "loomy" | "raccoon";
 
-export const PLATFORM_SLUG: Record<Product, PlatformSlug> = {
-  workbuddy: "wb",
-  trae: "trae",
-  qoder: "qoder",
-  doubao: "doubao",
-  loomy: "loomy",
-  raccoon: "raccoon",
-};
+export const PLATFORM_SLUG: Record<Product, PlatformSlug> = Object.fromEntries(
+  PLATFORM_MANIFESTS.map((manifest) => [manifest.id, manifest.slug]),
+) as unknown as Record<Product, PlatformSlug>;
 
-export const SLUG_TO_PRODUCT: Record<PlatformSlug, Product> = {
-  wb: "workbuddy",
-  trae: "trae",
-  qoder: "qoder",
-  doubao: "doubao",
-  loomy: "loomy",
-  raccoon: "raccoon",
-};
+export const SLUG_TO_PRODUCT: Record<PlatformSlug, Product> = Object.fromEntries(
+  PLATFORM_MANIFESTS.map((manifest) => [manifest.slug, manifest.id]),
+) as unknown as Record<PlatformSlug, Product>;
 
 /**
  * 从**路由路径**推断平台 —— **兼容旧版本的关键函数**（PLAN §3.1 / D4）。
