@@ -82,10 +82,22 @@ scripts/check-platforms.cjs     # 本体系的门禁（进 npm run build）
 |:--|:--|:--|:--|
 | `workbuddy` | `5.5.2` | `null` | `region.rs` 兜底 App 版本：CN `5.5.6` / Global `5.5.2`（同 5.5 流），取较低值作下界 |
 | `qoder` | `1.1.64` | `null` | `qoder/cosy.rs::COSY_VERSION = "1.1.64"`；`QODER-PLATFORM.md` UA 同为 `1.1.64` |
-| `trae` | `null` | `null` | 客户端存在三套版本流（launcher `0.1.69` / Electron base `1.107.1` / 清单 IDE `3.4.4`，见 `trae/versions.rs`），跨流比较无意义，区间保持开放，待版本探测样本收口 |
+| `trae` | `null` | `null` | 三套版本流并存（`trae/versions.rs`：IDE `0.1.50`、清单 IDE `3.4.4`、签到 / 额度 app `0.1.45`），跨流不同口径、无法归一到一条 semver 轴；区间保持开放，待真机版本探测样本收口 |
 
 > 下界是代码内置兜底 / 协议锚点，不等于「实测兼容下限」；上界一律未设（没有证据证明更新版本会破坏）。
-> 概览 `OutOfRange` 待办与设置页「已验证版本区间」标注已接线 WB 概览 / 设置；Trae / Qoder 概览待办接线见 §7。
+> 概览 `OutOfRange` 待办与设置页「已验证版本区间」标注已接线三平台（WB / Trae / Qoder）；Trae 版本取既有探测路径 `get_trae_variants` 的 `version`，Qoder 现有探测路径不暴露已装客户端版本 ⇒ 诚实置 `null`，不判越界（见 §7）。
+
+#### Trae 为什么区间是开放界（R3 收口说明）
+
+Trae 客户端在仓库内存在**三套互不对齐的版本流**，分别服务不同接口面（`trae/versions.rs` 的 `DEFAULT_*` 常量）：
+
+| 版本流 | 默认值 | 用途 |
+|:--|:--|:--|
+| IDE 版本 | `0.1.50` | 网关 chat / catalog 的 `x-ide-version`、`app-version`、请求体 `ide_version` |
+| 清单 IDE 版本 | `3.4.4` | 模型清单拉取（`model_list_upstream`）的同类头 |
+| App 版本 | `0.1.45` | 签到 / 额度接口的 `app-version` |
+
+三套数字分段不同、语义不同（IDE 插件版 vs 清单协议版 vs 应用包版），**跨流比较没有意义**：拿 `0.1.50` 去对 `3.4.4` 既不能判高也不能判低。在没有真机采集到「同一客户端可观察到的单一客户端版本」样本之前，强行设下界 / 上界都会变成臆造 ⇒ 区间两侧保持 `null`，`compatStatus` 对 Trae 一律按 `Unknown` 处理（不挂越界待办）。收口路径：真机探测到稳定的客户端版本字段后，在 manifest `compat.versions` 补界；覆盖值走本地覆写（§4.2）。
 
 ### 4.2 本地覆写（A3）
 
@@ -114,11 +126,45 @@ scripts/check-platforms.cjs     # 本体系的门禁（进 npm run build）
 - 状态文件：`~/.buddy-switch/plugin_state.json`（`enabled: {id: bool}` + `order: [id]`）。
 - 出厂默认取自清单；外部插件出厂 `enabled=false`，必须显式启用才进入加载裁决。
 - 排序去重去空、丢弃未知 id；状态文件未列出的插件追加在后（清单原顺序）。
-- 变更即落盘；文件缺失 / 损坏回落出厂默认（不猜用户意图）。
+- 变更即落盘。**解析失败不静默丢用户覆写**：解析失败时把原文备份到 `<plugin_state.json>.bak`
+  再回落出厂默认，并在运行期状态上挂 `load_error`（可读原因）显式上报，而不是把覆写悄悄
+  清空；备份失败不阻断回落路径。文件缺失视为无覆写（出厂默认）。
 
 边界（方向稿 E 风险）：v1 不做插件市场、不做沙箱；外部插件不得读写 `~/.buddy-switch/`
 下其他作用域账号库；脚本插件（subprocess / daemon）在威胁模型拍板后才开放，且仅出口方向。
 **本阶段不提供任何子进程 / 守护进程执行面**，清单 `kind` 仅为声明式元数据。
+
+### 5.2 G：MiniMax Code 当前不可用 —— 准入门槛未满足（R3 收口说明）
+
+候选平台 issue #269（MiniMax Code）在本仓只落地了**实验级占位**：清单
+`plugins/minimax-code/manifest.json`（`level=experimental`、`enabled=false`、权限全闭、
+`trusted=false`、`endpoints=[]`）+ 最小适配器 `plugins/minimax_code.rs`。登录 / 签到 /
+额度 / 切号四类动作**全部标记不可用并给出原因**，适配器不发起任何外联或写操作。
+
+#### 为什么当前不可用（证据，不臆造协议）
+
+仓库内**观测不到** MiniMax Code 的上游登录链路、认证文件格式、签到活动、额度查询端点、
+账号库形态与切号协议；现有 `minimax-m3` / `minimax-m3.1-flash` 条目只是经本网关中转的
+**上游模型目录**，不是 MiniMax Code 账号治理对象。按「不臆造端点 / 凭据键」纪律，四类动作
+对应缺口（`minimax_code.rs::unavailable_reason`）：
+
+| 动作 | 不可用原因 |
+|:--|:--|
+| 登录 | 上游登录链路与认证文件格式未在仓库内观测到 |
+| 签到 | 无签到活动证据 |
+| 额度 | 无额度查询端点证据 |
+| 切号 | 账号库形态与切号协议未确认 |
+
+#### 准入门槛（满足其一再补，禁止凭猜测补协议）
+
+1. **可观察接口**：真机 / 抓包采集到登录 / 签到 / 额度 / 切号任一链路的真实端点、请求头、
+   凭据信封格式；
+2. **账号治理需求**：有真实多账号切换 / 额度管理诉求，而非单一模型中转；
+3. **安全收口**：端点白名单、权限声明、审计条目随适配器一并落地；清单出厂 `enabled=false`、
+   未信任，显式启用只越过启用门，仍须通过信任门 / 权限门。
+
+> 区分：网关目录里的 `minimax-m3` 模型与 MiniMax Code 平台是两件事 —— 前者是已接入上游
+> 模型的中转条目，后者是尚未满足准入门槛的候选账号平台。
 
 ## 6. 当前迁移状态（E1 收尾）
 
@@ -133,18 +179,19 @@ scripts/check-platforms.cjs     # 本体系的门禁（进 npm run build）
 - **新增平台尺子**：新平台 = 一份 manifest 声明 + 一个平台适配器；注册表 / 后端表不再新增副本。
   证据：`check-platforms.cjs` 校验 manifest 与 registry 描述符一一对应；E1 提交后旧表常量已删除。
 
-## 7. 跨 lane 集成请求
+## 7. 跨 lane 集成请求（R3 收口状态）
 
-| 请求 | 落点 | 说明 |
+| 请求 | 落点 | R3 状态 |
 |:--|:--|:--|
-| Trae / Qoder 概览待办接线 | Trae / Qoder 概览页（WS-D） | WB 概览已按 `compatStatus` 出 `OutOfRange` 待办；Trae / Qoder 侧需把探测到的客户端版本接入同一判定，`Unknown` 不提示。 |
-| 插件状态 / 兼容判定命令暴露 | Tauri / server 命令层（WS-D / WS-B） | core 已提供 `PluginRuntime`（启停 / 排序）、`load_manifest_with_override`、`compat_status`；需要时由后续 lane 追加只读 / 受控写命令（热文件只加法）。 |
-| 外部插件目录加载 | `~/.buddy-switch/plugins/<id>/manifest.json`（后续） | E2 收尾：运行期插件清单 = 内置随仓 + 外部目录；外部默认不加载，须显式启用。 |
+| Trae / Qoder 概览待办接线 | 概览页 `OverviewPage.tsx` | **已闭环**：概览待办按 `compatStatus(product, 探测版本)` 通用挂载；版本取自 `useScopeStatus` 快照（Trae 接 `get_trae_variants` 的 `version`；Qoder 无现存探测路径 ⇒ `null`，不判越界）。设置页三平台区间标注已挂。 |
+| 插件状态 / 兼容判定命令暴露 | Tauri 命令 + server 路由 + 前端 `api.ts` / `types.ts` | **已闭环**：`list_plugins` / `set_plugin_enabled` / `set_plugin_order` / `list_platform_manifests` / `get_platform_manifest` / `platform_compat_status` 六命令两端同构；只读清单 + 受控写（外部插件显式启用才加载）。 |
+| 外部插件目录加载 | `~/.buddy-switch/plugins/<id>/manifest.json` | **已闭环**：`scan_external_manifests` 扫描随仓内置 + 外部目录，解析失败 / id 重复进 `scanErrors`；外部默认不加载，须显式启用；E3 钉扎 / 权限 / 审计裁决沿用 §5。 |
 
 ## 8. 开放问题（E5 与后续）
 
 - **UCP 合流判断**：见 §9 E5 评估小节。
-- 版本区间的真实下界 / 上界需要版本探测样本支撑；Trae 三版本流收口前区间保持开放。
+- 版本区间的真实下界 / 上界需要版本探测样本支撑；Trae 三版本流收口前区间保持开放（§4.1）。
+- Qoder 已装客户端版本在现有探测路径（账号库 / 程序位状态 / 本地来源）中均不暴露；需新探测接口后才能挂越界待办。
 - 脚本插件执行通道、外部插件市场、沙箱均未实现。
 
 ## 9. E5 评估：与 UCP 合流判断（2026-12-16）
