@@ -68,6 +68,12 @@ pub enum ErrorCode {
     ///
     /// 参数 `{path}`：目标文件路径。
     ClientSettingsWriteFailed,
+    /// A2 · 上游客户端已发生漂移：预期路径 / 进程名 / 字段 / 版本区间与实际不符。
+    ///
+    /// 预检在任何写入之前拦截，**写盘 0 字节**；前端据此给出下一步动作。
+    /// 参数：`{expected}` 期望值、`{actual}` 实际值、`{clientVersion}` 客户端版本、
+    /// `{pathOrProcess}` 出问题的路径或进程名。
+    UpstreamChanged,
 }
 
 impl ErrorCode {
@@ -82,6 +88,7 @@ impl ErrorCode {
             ErrorCode::ClientSettingsProcessRunning => "client.settings.process_running",
             ErrorCode::ClientSettingsParseFailed => "client.settings.parse_failed",
             ErrorCode::ClientSettingsWriteFailed => "client.settings.write_failed",
+            ErrorCode::UpstreamChanged => "err.upstream.changed",
         }
     }
 
@@ -96,6 +103,7 @@ impl ErrorCode {
             "client.settings.process_running" => Some(ErrorCode::ClientSettingsProcessRunning),
             "client.settings.parse_failed" => Some(ErrorCode::ClientSettingsParseFailed),
             "client.settings.write_failed" => Some(ErrorCode::ClientSettingsWriteFailed),
+            "err.upstream.changed" => Some(ErrorCode::UpstreamChanged),
             _ => None,
         }
     }
@@ -243,6 +251,96 @@ pub fn decode_wire(raw: &str) -> DecodedWire {
             params,
             unrecognized_code: Some(code_text.to_string()),
         },
+    }
+}
+
+/// B3 · 失效四态：把「用不了」统一归类为可读的四种状态，每态给出下一步。
+///
+/// 口径与方向稿 §B3 一致：本地过期 / 服务端吊销 / 设备不可用 / 暂时网络错误。
+/// 前端账号卡、网关错误信封、签到失败原因都映射到这一套文案，避免同一类失败
+/// 在不同界面说出不同的话。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FailureState {
+    /// 本地凭据过期：可先刷新，刷新仍失败再重新登录。
+    LocalExpired,
+    /// 凭据被服务端吊销：查看归因，必要时重新登录。
+    Revoked,
+    /// 设备 / 客户端不可用：确认客户端安装与运行状态后重试。
+    DeviceUnavailable,
+    /// 暂时网络 / 传输错误：等待重试，持续失败再查网络与代理。
+    Transient,
+}
+
+impl FailureState {
+    /// 协议标识（跨版本稳定）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FailureState::LocalExpired => "local_expired",
+            FailureState::Revoked => "revoked",
+            FailureState::DeviceUnavailable => "device_unavailable",
+            FailureState::Transient => "transient",
+        }
+    }
+
+    /// 中文下一步动作。
+    pub fn next_action_zh(self) -> &'static str {
+        match self {
+            FailureState::LocalExpired => "先尝试刷新；仍失败则重新登录该账号。",
+            FailureState::Revoked => "在账号健康台账查看归因，必要时重新登录。",
+            FailureState::DeviceUnavailable => "确认客户端已安装且未被占用，然后重试。",
+            FailureState::Transient => "等待片刻后重试；持续失败再检查网络与代理。",
+        }
+    }
+
+    /// 英文下一步动作。
+    pub fn next_action_en(self) -> &'static str {
+        match self {
+            FailureState::LocalExpired => "Try refreshing first; re-login if it still fails.",
+            FailureState::Revoked => {
+                "Check the health timeline for attribution, then re-login if needed."
+            }
+            FailureState::DeviceUnavailable => {
+                "Make sure the client is installed and not in use, then retry."
+            }
+            FailureState::Transient => "Retry shortly; check network and proxy if it persists.",
+        }
+    }
+
+    /// 按错误码 / 失败原因归类（保守：判不准时落 `LocalExpired`，不臆断吊销）。
+    pub fn classify(code: Option<i64>, reason: &str) -> Self {
+        let reason = reason.to_ascii_lowercase();
+        let hit = |keys: &[&str]| keys.iter().any(|key| reason.contains(key));
+        if hit(&["invalid_grant", "revoked", "12153", "unauthorized"]) {
+            return FailureState::Revoked;
+        }
+        if hit(&[
+            "timeout",
+            "dns",
+            "network",
+            "connection",
+            "transient",
+            "unreachable",
+        ]) {
+            return FailureState::Transient;
+        }
+        if hit(&[
+            "device",
+            "4014",
+            "unavailable",
+            "not running",
+            "client missing",
+        ]) {
+            return FailureState::DeviceUnavailable;
+        }
+        if let Some(code) = code {
+            if (400..=401).contains(&code) || code == 403 {
+                return FailureState::Revoked;
+            }
+            if (500..=599).contains(&code) {
+                return FailureState::Transient;
+            }
+        }
+        FailureState::LocalExpired
     }
 }
 

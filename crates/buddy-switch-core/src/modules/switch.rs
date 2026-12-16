@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use crate::modules::account;
 use crate::modules::auth_file;
+use crate::modules::precondition;
 use crate::modules::process::launch_workbuddy_for;
 use crate::modules::region::Region;
 use crate::modules::session;
@@ -199,6 +200,8 @@ pub fn switch_account_cross_with_sync(
                 .to_string(),
         );
     }
+    // A2 · 写前预检：必备字段齐全才允许继续；预检失败在关闭进程 / 写入任何文件之前返回。
+    precondition::check_switch_target(&acc)?;
     let backup = auth_file::backup_auth_file_for(region);
 
     let mut copy_report: Option<Value> = None;
@@ -407,6 +410,44 @@ mod tests {
         // proving that requires distinct CN/Global fixture stores, while a found
         // account would write the real auth file. That boundary belongs to an
         // isolated HOME integration test.
+    }
+
+    /// ★ A2：账号必备字段缺失（上游信封漂移）时预检拦截，返回 `err.upstream.changed`，
+    /// 且**认证文件 0 字节写入**。
+    #[test]
+    fn switch_rejects_drifted_account_without_writing_auth_file() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-drift-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("创建隔离目录");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+        let region = Region::Cn;
+
+        account::save_collected_account_for(
+            region,
+            json!({
+                "id": "acct-drift",
+                "uid": "uid-drift",
+                "domain": "www.codebuddy.cn"
+            }),
+        )
+        .expect("铺设漂移账号");
+
+        let error = switch_account_for(region, None, "acct-drift", false, &[]).unwrap_err();
+        let decoded = crate::modules::error_code::decode_wire(&error);
+        assert_eq!(
+            decoded.code,
+            Some(crate::modules::error_code::ErrorCode::UpstreamChanged),
+            "漂移必须返回 err.upstream.changed: {error}"
+        );
+        assert!(
+            !auth_file::auth_file_path_for(region).exists(),
+            "预检失败时不得写入认证文件"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// ★ 回归 #264：目标账号 `needs_relogin=true` 时提前中断切换，不写入认证文件。
