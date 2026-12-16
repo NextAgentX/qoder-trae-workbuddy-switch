@@ -38,6 +38,8 @@ import type {
   CreditExpiry,
   CreditStatistics,
   CredentialHealthSummary,
+  CredentialHealthAlerts,
+  CredentialHealthTimeline,
   DoctorReport,
   TokenStatistics,
   CopyResult,
@@ -420,6 +422,9 @@ const ROUTES: Record<string, Route> = {
   credential_health_summary: { method: "GET", path: "/api/credential-health" },
   // A1 · doctor 体检报告（只读；产出已过凭据红线）。
   doctor_report: { method: "GET", path: "/api/doctor" },
+  // B1 · 单账号健康时间线；B5 · 吊销 / 预警清单。
+  credential_health_timeline: { method: "GET", path: "/api/credential-health/timeline" },
+  credential_health_alerts: { method: "GET", path: "/api/credential-health/alerts" },
   open_runtime_logs_dir: { method: "POST", path: "/api/logs/open-dir" },
   // issue #80：前端 invoke 计时超阈值时的诊断上报（慢命令进运行日志）。
   report_slow_call: { method: "POST", path: "/api/logs/runtime/slow-call" },
@@ -1575,6 +1580,26 @@ export function credentialHealth(
  */
 export function doctorReport(): Promise<DoctorReport> {
   return call<DoctorReport>("doctor_report", {});
+}
+
+/**
+ * B1 · 读取单账号健康时间线（刷新成功 / 被吊销 / 归因）。只读本地台账。
+ */
+export function credentialHealthTimeline(
+  accountId: string,
+  opts: { product?: string; region?: Region | "all" } = {},
+): Promise<CredentialHealthTimeline> {
+  const args: Record<string, unknown> = { accountId };
+  if (opts.product) args.product = opts.product;
+  if (opts.region) args.region = opts.region;
+  return call<CredentialHealthTimeline>("credential_health_timeline", args);
+}
+
+/**
+ * B5 · 读取近 `minutes` 分钟内又被吊销 / 吊销前预警的账号清单（概览待办数据源）。
+ */
+export function credentialHealthAlerts(minutes = 24 * 60): Promise<CredentialHealthAlerts> {
+  return call<CredentialHealthAlerts>("credential_health_alerts", { minutes });
 }
 
 /**

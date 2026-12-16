@@ -783,6 +783,9 @@ pub fn run() {
             commands::open_runtime_logs_dir,
             // 凭据健康台账（issue #259）：刷新成功 / 被吊销的聚合。
             commands::credential_health_summary,
+            // B1 · 单账号健康时间线；B5 · 吊销预警清单。
+            commands::credential_health_timeline,
+            commands::credential_health_alerts,
             // 前端 invoke 计时超阈值时的诊断上报（issue #80：卡死类报障需要「哪个命令慢」）。
             commands::report_slow_call,
             commands::get_launch_at_login_enabled,

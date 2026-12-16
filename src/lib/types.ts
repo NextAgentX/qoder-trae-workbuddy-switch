@@ -3196,6 +3196,50 @@ export interface DoctorReport {
   summary: { ok: number; warn: number; fail: number; skip: number; healthy: boolean };
 }
 
+/** B5 · 近 N 分钟内又被吊销 / 吊销前预警的单条账号。 */
+export interface CredentialHealthAlert {
+  product: string;
+  region: string;
+  accountId: string;
+  accountLabel: string;
+  verdict: string;
+  msSinceRefresh?: number | null;
+  reason: string;
+  lastRevokeAt?: number | null;
+}
+
+/** B5 · 吊销 / 预警清单响应。 */
+export interface CredentialHealthAlerts {
+  ok: boolean;
+  error?: string;
+  windowMinutes: number;
+  alerts: CredentialHealthAlert[];
+  generatedAt?: number;
+}
+
+/** B1 · 单账号健康时间线单条事件。 */
+export interface CredentialHealthTimelineEvent {
+  at: number;
+  kind: string;
+  code?: number | null;
+  verdict: string;
+  source: string;
+  detail: string;
+  msSinceRefresh?: number | null;
+  platform: string;
+  scope: string;
+}
+
+/** B1 · 单账号健康时间线响应。 */
+export interface CredentialHealthTimeline {
+  ok: boolean;
+  product: string;
+  region: string;
+  accountId: string;
+  events: CredentialHealthTimelineEvent[];
+  generatedAt?: number;
+}
+
 // ---------------------------------------------------------------------------
 // 方向 D · 客户端接入闭环（Claude Code / Codex / OpenCode / DSH）
 // ---------------------------------------------------------------------------
