@@ -685,6 +685,12 @@ pub fn run() {
             commands::list_client_settings_backups,
             commands::restore_client_settings_backup,
             commands::diff_client_settings,
+            // 方向 D · 客户端接入闭环（plan / apply / restore / test + 状态清单）。
+            commands::agent_wiring_status,
+            commands::agent_wiring_plan,
+            commands::agent_wiring_apply,
+            commands::agent_wiring_restore,
+            commands::agent_wiring_test,
             commands::get_checkin_status,
             commands::get_credit_expiry,
             commands::get_credit_statistics,

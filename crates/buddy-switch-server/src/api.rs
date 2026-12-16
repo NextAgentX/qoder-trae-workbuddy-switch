@@ -17,11 +17,11 @@ use rust_embed::RustEmbed;
 use serde_json::{json, Value};
 
 use buddy_switch_core::modules::{
-    account, auth_file, backup, checkin, client_limits, client_settings, codebuddy_cli,
-    codebuddy_memory, config, credit_usage, credits, diagnostics, export_import, gateway_ledger,
-    migrate, oauth, process, programs, qoder, refresh, region::Region, region::RegionFilter,
-    rotate, schedule, scheduler, session, session_bundle, skill, switch, token_daily, token_stats,
-    trae, travel, update, vscode_session,
+    account, agent_wiring, auth_file, backup, checkin, client_limits, client_settings,
+    codebuddy_cli, codebuddy_memory, config, credit_usage, credits, diagnostics, export_import,
+    gateway_ledger, migrate, oauth, process, programs, qoder, refresh, region::Region,
+    region::RegionFilter, rotate, schedule, scheduler, session, session_bundle, skill, switch,
+    token_daily, token_stats, trae, travel, update, vscode_session,
 };
 use buddy_switch_gateway::unified::UnifiedGatewayConfig;
 use buddy_switch_gateway::GatewayProduct;
@@ -320,6 +320,12 @@ fn api_routes() -> Router {
             post(api_client_settings_restore),
         )
         .route("/api/client-settings/diff", post(api_client_settings_diff))
+        // 方向 D · 客户端接入闭环（plan / apply / restore / test + 状态清单，两宿主同步）。
+        .route("/api/agent-wiring/status", get(api_agent_wiring_status))
+        .route("/api/agent-wiring/plan", post(api_agent_wiring_plan))
+        .route("/api/agent-wiring/apply", post(api_agent_wiring_apply))
+        .route("/api/agent-wiring/restore", post(api_agent_wiring_restore))
+        .route("/api/agent-wiring/test", post(api_agent_wiring_test))
         .route("/api/migrate/account", post(api_migrate_account))
         .route("/api/checkin/status", get(api_checkin_status))
         .route("/api/credits", post(api_credits))
@@ -3456,6 +3462,102 @@ async fn api_client_settings_diff(Json(body): Json<Value>) -> Response {
     match client_settings::diff_slots(slot_a, slot_b) {
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 方向 D · 客户端接入闭环
+// ---------------------------------------------------------------------------
+
+fn wiring_desired_from_body(body: &Value) -> agent_wiring::WiringDesired {
+    agent_wiring::WiringDesired {
+        base_url: body
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        root_url: body
+            .get("rootUrl")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        key: body
+            .get("key")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        model: body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    }
+}
+
+/// GET /api/agent-wiring/status —— 首批目标接入状态清单（漂移检测）。
+async fn api_agent_wiring_status() -> Response {
+    match agent_wiring::list_targets(None) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/agent-wiring/plan —— 只读预检：接入后会改哪些字段，不写文件。
+async fn api_agent_wiring_plan(Json(body): Json<Value>) -> Response {
+    let target = body
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let desired = wiring_desired_from_body(&body);
+    match agent_wiring::plan(target, &desired, None) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/agent-wiring/apply —— 执行接入（备份 → 写入 → 回读校验 → 失败回滚）。
+async fn api_agent_wiring_apply(Json(body): Json<Value>) -> Response {
+    let target = body
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let desired = wiring_desired_from_body(&body);
+    match agent_wiring::apply(target, &desired, None) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/agent-wiring/restore —— 剔除托管块，还原到接入前。
+async fn api_agent_wiring_restore(Json(body): Json<Value>) -> Response {
+    let target = body
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match agent_wiring::restore(target, None) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/agent-wiring/test —— 极小补全探测，归类四类错误。
+async fn api_agent_wiring_test(Json(body): Json<Value>) -> Response {
+    let root_url = body
+        .get("rootUrl")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let key = body.get("key").and_then(Value::as_str).unwrap_or_default();
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let outcome = agent_wiring::run_probe(root_url, key, model).await;
+    match serde_json::to_value(outcome) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(
+            format!("序列化测通结果失败: {error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
     }
 }
 

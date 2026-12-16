@@ -463,6 +463,12 @@ const ROUTES: Record<string, Route> = {
   list_client_settings_backups: { method: "GET", path: "/api/client-settings/backups" },
   restore_client_settings_backup: { method: "POST", path: "/api/client-settings/restore" },
   diff_client_settings: { method: "POST", path: "/api/client-settings/diff" },
+  // 方向 D · 客户端接入闭环（Claude Code / Codex / OpenCode / DSH）。
+  agent_wiring_status: { method: "GET", path: "/api/agent-wiring/status" },
+  agent_wiring_plan: { method: "POST", path: "/api/agent-wiring/plan" },
+  agent_wiring_apply: { method: "POST", path: "/api/agent-wiring/apply" },
+  agent_wiring_restore: { method: "POST", path: "/api/agent-wiring/restore" },
+  agent_wiring_test: { method: "POST", path: "/api/agent-wiring/test" },
   migrate_account_data: { method: "POST", path: "/api/migrate/account" },
   get_checkin_status: { method: "GET", path: "/api/checkin/status" },
   get_credit_expiry: { method: "POST", path: "/api/credits" },
@@ -5573,3 +5579,127 @@ export function setAgentHookEnabled(enabled: boolean): Promise<AgentHookToggleRe
 }
 
 export type { TraeGatewayLogEntry, TraeGatewayStatus };
+
+// ---------------------------------------------------------------------------
+// 方向 D · 客户端接入闭环（Claude Code / Codex / OpenCode / DSH）
+// ---------------------------------------------------------------------------
+
+/** 接入状态：已接入 / 漂移 / 未接入 / 解析失败（线串发布后不得改名）。 */
+export type WiringVerifyStatus = "wired" | "drifted" | "not-wired" | "parse-failed";
+
+/** 测通结论分类：成功 / 鉴权失败 / 配额受限 / 模型不存在 / 网关不可达。 */
+export type ProbeClass =
+  | "ok"
+  | "auth_failed"
+  | "quota_exceeded"
+  | "model_not_found"
+  | "unreachable";
+
+/** 单条托管字段差异。 */
+export interface WiringPlanEntry {
+  key: string;
+  current: unknown;
+  desired: unknown;
+  state: "same" | "changed" | "added" | "removed";
+}
+
+/** 单个目标的当前接入状态（漂移检测结果）。 */
+export interface WiringTargetStatus {
+  target: string;
+  name: string;
+  format: string;
+  path: string;
+  status: WiringVerifyStatus;
+  fingerprint: string | null;
+  appliedAt: unknown;
+  driftEntries: WiringPlanEntry[];
+}
+
+/** 预检计划报告（dry-run，不写文件）。 */
+export interface WiringPlanReport {
+  target: string;
+  name: string;
+  format: string;
+  managedBlock: string;
+  path: string;
+  exists: boolean;
+  parseOk: boolean;
+  entries: WiringPlanEntry[];
+  changed: boolean;
+  fingerprint: string;
+}
+
+/** 接入写入结果。 */
+export interface WiringApplyReport {
+  target: string;
+  name: string;
+  path: string;
+  changed: boolean;
+  backupId: string | null;
+  fingerprint: string;
+  managedBlock: string;
+}
+
+/** 还原结果。 */
+export interface WiringRestoreReport {
+  target: string;
+  restored: boolean;
+  hadFile: boolean;
+  backupId?: string;
+  path: string;
+}
+
+/** 一次极小补全探测的结论。 */
+export interface ProbeOutcome {
+  class: ProbeClass;
+  status: number | null;
+  message: string;
+  latencyMs: number;
+}
+
+/** 接入期望值（端点 / Key / 模型）。 */
+export interface WiringDesiredInput {
+  /** OpenAI 兼容 base（含 `/v1`）。 */
+  baseUrl: string;
+  /** 网关根地址（去掉 `/v1`，Anthropic 系客户端自己拼端点）。 */
+  rootUrl: string;
+  /** 本网关 Key。 */
+  key: string;
+  /** 示例 / 默认模型名。 */
+  model: string;
+}
+
+/** 读取首批目标的接入状态清单。 */
+export function getAgentWiringStatus(): Promise<{ targets: WiringTargetStatus[] }> {
+  return call<{ targets: WiringTargetStatus[] }>("agent_wiring_status");
+}
+
+/** 只读预检：接入后会改哪些字段，不写文件。 */
+export function planAgentWiring(
+  target: string,
+  desired: WiringDesiredInput,
+): Promise<WiringPlanReport> {
+  return call<WiringPlanReport>("agent_wiring_plan", { target, ...desired });
+}
+
+/** 执行接入（先备份 → 写入 → 回读校验 → 失败回滚）。 */
+export function applyAgentWiring(
+  target: string,
+  desired: WiringDesiredInput,
+): Promise<WiringApplyReport> {
+  return call<WiringApplyReport>("agent_wiring_apply", { target, ...desired });
+}
+
+/** 剔除本工具托管块，还原到接入前状态。 */
+export function restoreAgentWiring(target: string): Promise<WiringRestoreReport> {
+  return call<WiringRestoreReport>("agent_wiring_restore", { target });
+}
+
+/** 一次极小补全探测，归类四类错误。 */
+export function testAgentWiring(
+  rootUrl: string,
+  key: string,
+  model: string,
+): Promise<ProbeOutcome> {
+  return call<ProbeOutcome>("agent_wiring_test", { rootUrl, key, model });
+}
