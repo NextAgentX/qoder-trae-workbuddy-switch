@@ -33,6 +33,7 @@ export type ErrorCodeId =
   | "agent.wiring.parse_failed"
   | "agent.wiring.write_failed"
   | "agent.wiring.not_wired"
+  | "agent.wiring.client_running"
   | "crypto.backup.decrypt_failed"
   | "crypto.backup.encrypt_failed"
   | "crypto.migration.frozen"
@@ -58,6 +59,8 @@ export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
     "Failed to parse the target config ({path}); the file may be corrupted, so nothing was written.",
   "agent.wiring.write_failed": "Failed to write the wiring config ({path}); the original file was rolled back.",
   "agent.wiring.not_wired": "This target has not been wired by this tool yet ({target}).",
+  "agent.wiring.client_running":
+    "The client is still running ({process}); quit it before wiring, otherwise the change would be overwritten.",
   "crypto.backup.decrypt_failed":
     "Failed to decrypt the backup: the passphrase is incorrect, or the file is corrupted / tampered with.",
   "crypto.backup.encrypt_failed":

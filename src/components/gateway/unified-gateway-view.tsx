@@ -26,6 +26,7 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { DemoAction } from "@/components/demo-action";
+import { AgentWiringGuide } from "@/components/gateway/agent-wiring-guide";
 import { KeySecretCell } from "@/components/gateway/key-secret-cell";
 import { KeysBar } from "@/components/gateway/keys-bar";
 import { Button } from "@/components/ui/button";
@@ -513,6 +514,8 @@ export function UnifiedGatewayView({
   );
   /** OpenAI 系 Base URL（**含** `/v1`）—— 概览「接入地址」显示并复制的就是它。 */
   const baseUrl = `${rootUrl}/v1`;
+  /** 接入向导取一把启用中且已保存明文的 Key；都没有则置灰（不编造 Key）。 */
+  const activePlaintextKey = keys.find((key) => !key.revoked && key.plaintext)?.plaintext ?? "";
   /**
    * 端口缺失（配置加载失败 / 尚未就绪）⇒ 不给出「看起来能用」的串：
    * 否则会渲染成 `http://127.0.0.1:/v1`，复制出去必然失败。
@@ -851,6 +854,13 @@ export function UnifiedGatewayView({
           </p>
         </div>
       </Card>
+
+      {/* 方向 D · 客户端接入向导：四目标预检 / 接入 / 还原 / 测通（写事务在 core 侧）。 */}
+      <AgentWiringGuide
+        baseUrl={endpointReady ? baseUrl : ""}
+        key={activePlaintextKey}
+        model={sampleModelValue}
+      />
       </>
       )}
 
