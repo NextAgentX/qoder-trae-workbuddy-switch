@@ -4648,6 +4648,8 @@ async fn api_gateway_key_usage(RawQuery(query): RawQuery) -> Response {
     let used = state
         .key_usage
         .used_for(&id, record.quota_unit, record.quota_period, now);
+    // C4 · 预算水位（日 / 月花费、剩余、上限、在途）；持久化账本分文件，跨重启保留。
+    let budget = state.budget.snapshot(&id, &record.policy().budget_policy());
     json_ok(json!({
         "ok": true,
         "keyId": id,
@@ -4661,6 +4663,7 @@ async fn api_gateway_key_usage(RawQuery(query): RawQuery) -> Response {
             .as_ref()
             .map(|entry| entry.counters(record.quota_unit).total)
             .unwrap_or(0),
+        "budget": budget,
     }))
 }
 

@@ -2620,18 +2620,22 @@ pub async fn record_ledger(
     uid: &str,
     model: &str,
     credit: f64,
-    tokens: i64,
+    prompt: u64,
+    completion: u64,
+    cached: u64,
     // ★ issue #76：非流式路径的按密钥 token 记账（流式走 `stream_sinks` 的 KeyUsageSink）。
     key: Option<&crate::apikey::KeyActor>,
 ) {
     let now_ms = timeutil::now_ms();
+    let tokens = prompt.saturating_add(completion) as i64;
     if let Some(actor) = key {
         // `record_tokens` 内部已判 `total == 0` 跳过（不写 0 样本）。
         if tokens > 0 {
             actor.record_tokens(tokens as u64, now_ms);
         }
-        // C4 · 按价格表估算美元成本，计入这把 Key 的日 / 月预算账。
-        let usd = state.prices.cost_usd(model, 0, tokens.max(0) as u64, 0);
+        // C4 · 按价格表把 input / output / cached 三类 token 都折算成美元，计入这把
+        // Key 的日 / 月预算账（cached 用上游 `cachedTokens` 口径，不与 input 重复计费）。
+        let usd = state.prices.cost_usd(model, prompt, completion, cached);
         if usd > 0.0 {
             state.budget_record_cost(&actor.key_id, usd);
         }
@@ -2644,6 +2648,28 @@ pub async fn record_ledger(
         .write()
         .await
         .record_ledger(uid, model, credit, tokens, now_ms);
+}
+
+/// 从上游 usage 拆出 `(prompt, completion, cached)`；缺失按 0。
+///
+/// `cached` 走 `usage_tap::cached_tokens_from_usage` 的多别名口径；它是 input 的子集，
+/// 价格表内部按 `cached.min(input)` 去重，调用方不要把 cached 再加进 prompt。
+pub fn usage_split(usage: Option<&Value>) -> (u64, u64, u64) {
+    let Some(usage) = usage else {
+        return (0, 0, 0);
+    };
+    let prompt = usage
+        .get("prompt_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as u64;
+    let completion = usage
+        .get("completion_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as u64;
+    let cached = crate::protocol::usage_tap::cached_tokens_from_usage(usage).unwrap_or(0);
+    (prompt, completion, cached)
 }
 
 /// 从聚合后的 usage 字段提取 `(credit, token 总数)`。
@@ -3210,6 +3236,22 @@ mod tests {
         // 负数被钳制，避免污染账本
         let negative = json!({"prompt_tokens": -5, "completion_tokens": 2});
         assert_eq!(usage_of(Some(&negative)), (0.0, 2));
+    }
+
+    #[test]
+    fn usage_split_reads_prompt_completion_cached() {
+        // 带 `prompt_tokens_details.cached_tokens`（OpenAI / DeepSeek 口径）。
+        let usage = json!({
+            "prompt_tokens": 100,
+            "completion_tokens": 40,
+            "prompt_tokens_details": { "cached_tokens": 64 },
+        });
+        let (prompt, completion, cached) = usage_split(Some(&usage));
+        assert_eq!((prompt, completion, cached), (100, 40, 64));
+
+        // 缺字段 / 空 usage 按 0；cached 是 input 子集，价格表内部去重，不重复计费。
+        assert_eq!(usage_split(None), (0, 0, 0));
+        assert_eq!(usage_split(Some(&json!({}))), (0, 0, 0));
     }
 
     #[test]

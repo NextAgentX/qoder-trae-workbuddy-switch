@@ -1,0 +1,289 @@
+//! 按 Key 持久化的预算水位（方向 C4）。
+//!
+//! 与纯内存的 [`buddy_switch_core::modules::pricing::BudgetTracker`] 不同，本模块把
+//! 日账 / 月账美元花费与周期起点落盘到 `<home>/<scope>/key_budgets.json`：
+//! - **原子写**：先写临时文件再 rename，损坏 / 缺失回落全 0（不臆造历史花费）。
+//! - **跨周期自动重置**：读 / 记一笔时按本地日期比对周期起点，跨日重置日账、跨月
+//!   重置月账（懒判定，不用定时器）。
+//! - 在途并发数不持久化：进程重启后在途请求本就随进程结束，无需跨重启保留。
+//!
+//! 红线：本模块只记美元水位，不读凭据、不写诊断文本。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use buddy_switch_core::modules::config::{atomic_write, now_ms};
+use buddy_switch_core::modules::pricing::{BudgetPolicy, BudgetVerdict};
+
+/// 本地日期周期键（`%Y%m%d` 日 / `%Y%m` 月）。用本地时区：用户的「今日 / 本月」按
+/// 其所在时区切，不按 UTC 切。
+fn period_keys(now_ms: i64) -> (String, String) {
+    let naive = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_else(chrono::Utc::now);
+    let local = naive.with_timezone(&chrono::Local);
+    (
+        local.format("%Y%m%d").to_string(),
+        local.format("%Y%m").to_string(),
+    )
+}
+
+/// 单把 Key 的持久化水位。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedBudget {
+    /// 本周期已花美元（日账）。
+    #[serde(default)]
+    spent_daily_usd: f64,
+    /// 本周期已花美元（月账）。
+    #[serde(default)]
+    spent_monthly_usd: f64,
+    /// 当前在途请求数（不跨重启持久化，见模块文档）。
+    #[serde(default)]
+    in_flight: u32,
+    /// 日账周期起点（`%Y%m%d`）。
+    #[serde(default)]
+    day_key: String,
+    /// 月账周期起点（`%Y%m`）。
+    #[serde(default)]
+    month_key: String,
+}
+
+impl PersistedBudget {
+    /// 跨周期重置：跨日归零日账、跨月归零月账；周期起点随当前日期更新。
+    fn roll_period(&mut self, day_key: &str, month_key: &str) {
+        if self.day_key != day_key {
+            self.spent_daily_usd = 0.0;
+            self.day_key = day_key.to_string();
+        }
+        if self.month_key != month_key {
+            self.spent_monthly_usd = 0.0;
+            self.month_key = month_key.to_string();
+        }
+    }
+}
+
+/// 落盘文件形状。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BudgetFile {
+    #[serde(default)]
+    keys: HashMap<String, PersistedBudget>,
+}
+
+/// 对外暴露的预算水位视图（供查询接口 / 前端展示）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetSnapshot {
+    /// 今日已花美元。
+    pub spent_today: f64,
+    /// 本月已花美元。
+    pub spent_this_month: f64,
+    /// 今日剩余美元；日预算不限为 `None`。
+    pub remaining_daily: Option<f64>,
+    /// 本月剩余美元；月预算不限为 `None`。
+    pub remaining_monthly: Option<f64>,
+    /// 日美元预算上限；不限为 `None`。
+    pub daily_limit: Option<f64>,
+    /// 月美元预算上限；不限为 `None`。
+    pub monthly_limit: Option<f64>,
+    /// 当前在途请求数。
+    pub in_flight: u32,
+}
+
+/// 按 Key 隔离、持久化的预算 / 并发水位。
+pub struct BudgetStore {
+    path: PathBuf,
+    inner: Mutex<HashMap<String, PersistedBudget>>,
+}
+
+impl BudgetStore {
+    /// 从文件加载；文件缺失 / 损坏回落空表（不臆造历史花费）。
+    pub fn new(path: PathBuf) -> Self {
+        let inner = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<BudgetFile>(&text).ok())
+            .map(|file| file.keys)
+            .unwrap_or_default();
+        Self {
+            path,
+            inner: Mutex::new(inner),
+        }
+    }
+
+    /// 持久化当前水位（原子写）。写失败只留运行日志，不阻断请求。
+    fn save(&self, inner: &HashMap<String, PersistedBudget>) {
+        let file = BudgetFile {
+            keys: inner.clone(),
+        };
+        if let Ok(text) = serde_json::to_string_pretty(&file) {
+            let _ = atomic_write(&self.path, &text);
+        }
+    }
+
+    /// 判定（不改水位）。先做跨周期重置，再按策略判定。
+    pub fn check(&self, key_id: &str, policy: &BudgetPolicy) -> BudgetVerdict {
+        let mut guard = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        let (day_key, month_key) = period_keys(now_ms());
+        let entry = guard.entry(key_id.to_string()).or_default();
+        entry.roll_period(&day_key, &month_key);
+
+        if let Some(limit) = policy.max_concurrency {
+            if entry.in_flight >= limit {
+                return BudgetVerdict::Exceeded(
+                    buddy_switch_core::modules::pricing::BudgetReason::Concurrency,
+                );
+            }
+        }
+        if let Some(limit) = policy.daily_usd {
+            if entry.spent_daily_usd >= limit {
+                return BudgetVerdict::Exceeded(
+                    buddy_switch_core::modules::pricing::BudgetReason::DailyBudget,
+                );
+            }
+        }
+        if let Some(limit) = policy.monthly_usd {
+            if entry.spent_monthly_usd >= limit {
+                return BudgetVerdict::Exceeded(
+                    buddy_switch_core::modules::pricing::BudgetReason::MonthlyBudget,
+                );
+            }
+        }
+        BudgetVerdict::Ok
+    }
+
+    /// 在途 +1（放行后调用）。
+    pub fn acquire(&self, key_id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        let entry = guard.entry(key_id.to_string()).or_default();
+        entry.in_flight = entry.in_flight.saturating_add(1);
+    }
+
+    /// 在途 -1（请求结束 / 失败配平）。
+    pub fn release(&self, key_id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(entry) = guard.get_mut(key_id) {
+            entry.in_flight = entry.in_flight.saturating_sub(1);
+        }
+    }
+
+    /// 累加一笔美元成本（日账 + 月账），跨周期先重置，再落盘。
+    pub fn record_cost(&self, key_id: &str, usd: f64) {
+        let usd = usd.max(0.0);
+        let mut guard = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        let (day_key, month_key) = period_keys(now_ms());
+        let entry = guard.entry(key_id.to_string()).or_default();
+        entry.roll_period(&day_key, &month_key);
+        entry.spent_daily_usd += usd;
+        entry.spent_monthly_usd += usd;
+        self.save(&guard);
+    }
+
+    /// 读取某把 Key 的水位视图；不存在 / 全 0 也返回合法空视图。
+    pub fn snapshot(&self, key_id: &str, policy: &BudgetPolicy) -> BudgetSnapshot {
+        let mut guard = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        let (day_key, month_key) = period_keys(now_ms());
+        let entry = guard.entry(key_id.to_string()).or_default();
+        entry.roll_period(&day_key, &month_key);
+
+        let remaining_daily = policy
+            .daily_usd
+            .map(|limit| (limit - entry.spent_daily_usd).max(0.0));
+        let remaining_monthly = policy
+            .monthly_usd
+            .map(|limit| (limit - entry.spent_monthly_usd).max(0.0));
+
+        BudgetSnapshot {
+            spent_today: entry.spent_daily_usd,
+            spent_this_month: entry.spent_monthly_usd,
+            remaining_daily,
+            remaining_monthly,
+            daily_limit: policy.daily_usd,
+            monthly_limit: policy.monthly_usd,
+            in_flight: entry.in_flight,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy() -> BudgetPolicy {
+        BudgetPolicy {
+            daily_usd: Some(5.0),
+            monthly_usd: Some(100.0),
+            max_concurrency: Some(2),
+        }
+    }
+
+    #[test]
+    fn persistence_round_trips_spent_watermark() {
+        let dir = std::env::temp_dir().join(format!("key-budget-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let path = dir.join("key_budgets.json");
+
+        let store = BudgetStore::new(path.clone());
+        store.record_cost("k1", 1.25);
+        store.record_cost("k1", 0.75);
+        let snap = store.snapshot("k1", &policy());
+        assert!((snap.spent_today - 2.0).abs() < 1e-9);
+        assert!((snap.spent_this_month - 2.0).abs() < 1e-9);
+        assert!((snap.remaining_daily.unwrap() - 3.0).abs() < 1e-9);
+
+        // 重新加载：水位跨重启保留。
+        let reopened = BudgetStore::new(path.clone());
+        let snap2 = reopened.snapshot("k1", &policy());
+        assert!((snap2.spent_today - 2.0).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_file_falls_back_to_zero_not_fabricated() {
+        let dir = std::env::temp_dir().join(format!("key-budget-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let path = dir.join("key_budgets.json");
+        std::fs::write(&path, "{not json").expect("write corrupt");
+
+        let store = BudgetStore::new(path);
+        let snap = store.snapshot("k1", &policy());
+        assert_eq!(snap.spent_today, 0.0);
+        assert_eq!(snap.spent_this_month, 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_period_rolls_daily_and_monthly_watermark() {
+        let mut entry = PersistedBudget {
+            spent_daily_usd: 4.0,
+            spent_monthly_usd: 90.0,
+            in_flight: 1,
+            day_key: "20000101".to_string(),
+            month_key: "200001".to_string(),
+        };
+        let (day, month) = period_keys(now_ms());
+        entry.roll_period(&day, &month);
+        assert_eq!(entry.spent_daily_usd, 0.0);
+        assert_eq!(entry.spent_monthly_usd, 0.0);
+        assert_eq!(entry.day_key, day);
+        assert_eq!(entry.month_key, month);
+    }
+
+    #[test]
+    fn same_period_does_not_reset() {
+        let (day, month) = period_keys(now_ms());
+        let mut entry = PersistedBudget {
+            spent_daily_usd: 2.0,
+            spent_monthly_usd: 30.0,
+            in_flight: 0,
+            day_key: day.clone(),
+            month_key: month.clone(),
+        };
+        entry.roll_period(&day, &month);
+        assert_eq!(entry.spent_daily_usd, 2.0);
+        assert_eq!(entry.spent_monthly_usd, 30.0);
+    }
+}

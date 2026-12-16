@@ -29,6 +29,7 @@ pub mod error;
 pub mod external;
 /// 账号故障自动切换（issue #129）：流中途失败 → 客户端可重试错误的**唯一**形状出口。
 pub mod failover;
+pub mod key_budget;
 pub mod key_usage;
 pub mod logging;
 /// 模型能力声明（图片输入，issue #101）：三条产品线出口 ① 与管理面共用的唯一解析点。

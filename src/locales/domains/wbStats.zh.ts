@@ -159,6 +159,7 @@ export const zh = {
   "wbStats.keyPerm.quotaNote": "按{unit}计，{period}；超额时该密钥的请求被拒（429），其它密钥不受影响。",
   "wbStats.keyPerm.unlimitedNote": "不限额 —— 这把密钥不设用量上限（与改造前行为一致）。",
   "wbStats.keyPerm.left": "剩余",
+  "wbStats.keyPerm.budget": "预算",
   "wbStats.keyPerm.quota": "用量配额",
   "wbStats.keyPerm.scope": "可访问账号",
   "wbStats.keyPerm.accounts": "账号",

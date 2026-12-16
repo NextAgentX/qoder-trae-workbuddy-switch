@@ -140,6 +140,7 @@ export const en = {
   "wbStats.keyPerm.quotaNote": "Metered by {unit}, {period}; over-limit requests from this key are rejected (429). Other keys are unaffected.",
   "wbStats.keyPerm.unlimitedNote": "Unlimited — no usage cap on this key (same as before this feature).",
   "wbStats.keyPerm.left": "left",
+  "wbStats.keyPerm.budget": "Budget",
   "wbStats.keyPerm.quota": "Usage quota",
   "wbStats.keyPerm.scope": "Accessible accounts",
   "wbStats.keyPerm.accounts": "Accounts",

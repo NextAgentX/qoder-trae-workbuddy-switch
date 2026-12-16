@@ -427,10 +427,19 @@ pub async fn responses_for_region(
                 let accumulator = CompletionAccumulator::from_sse(&text);
                 // 只在拿到真实 credit 时写账本——否则会把账号误标为「免费」。
                 if let Some(credit) = accumulator.credit {
-                    let tokens = accumulator.prompt_tokens.unwrap_or(0) as i64
-                        + accumulator.completion_tokens.unwrap_or(0) as i64;
-                    relay::record_ledger(&state, &uid, &model, credit, tokens, key.as_deref())
-                        .await;
+                    let (prompt, completion, cached) =
+                        relay::usage_split(accumulator.raw_usage.as_ref());
+                    relay::record_ledger(
+                        &state,
+                        &uid,
+                        &model,
+                        credit,
+                        prompt,
+                        completion,
+                        cached,
+                        key.as_deref(),
+                    )
+                    .await;
                 }
                 let mut object = to_response_object(&accumulator, &model, &responses_custom);
                 let Some(response_id) = object.get("id").and_then(serde_json::Value::as_str) else {

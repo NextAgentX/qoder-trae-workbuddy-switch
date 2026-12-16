@@ -17,13 +17,12 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use buddy_switch_core::modules::config as core_config;
-use buddy_switch_core::modules::pricing::{BudgetPolicy, BudgetTracker, BudgetVerdict};
+use buddy_switch_core::modules::pricing::BudgetPolicy;
 use buddy_switch_core::modules::region::Region;
 
 // ─────────────────── 密钥策略（issue #76）───────────────────
@@ -496,8 +495,6 @@ pub struct KeyActor {
     /// 没有这个标签，产品线的「按密钥看用量」会把网关的 Key 当成一把「已删除的本地 Key」
     /// （显示成短 id），用户永远对不上。
     pub scope: &'static str,
-    /// 预算 / 并发运行水位（日账 / 月账 / 在途）。按 Key 隔离，进程内维护。
-    pub budget: Arc<Mutex<BudgetTracker>>,
 }
 
 impl KeyActor {
@@ -512,43 +509,7 @@ impl KeyActor {
             policy,
             usage,
             scope,
-            budget: Arc::new(Mutex::new(BudgetTracker::default())),
         }
-    }
-
-    /// 预算 / 并发闸判定（不改水位）。
-    pub fn budget_check(&self) -> BudgetVerdict {
-        let guard = self.budget.lock().unwrap_or_else(|err| err.into_inner());
-        guard.check(&self.policy.budget_policy())
-    }
-
-    /// 在途 +1（放行后调用）。
-    pub fn budget_acquire(&self) {
-        self.budget
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .acquire();
-    }
-
-    /// 在途 -1（请求结束 / 失败时调用，配平用）。
-    pub fn budget_release(&self) {
-        self.budget
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .release();
-    }
-
-    /// 累加一笔美元成本（日账 + 月账）。
-    pub fn budget_record_cost(&self, usd: f64) {
-        self.budget
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .record_cost(usd);
-    }
-
-    /// 取预算水位句柄（供 drop guard 在途配平）。
-    pub fn budget_handle(&self) -> Arc<Mutex<BudgetTracker>> {
-        self.budget.clone()
     }
 
     /// 配额判定 + 记一笔请求数。返回 `Some(文案)` = 已超限。

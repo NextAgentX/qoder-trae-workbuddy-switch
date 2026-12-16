@@ -3324,6 +3324,17 @@ export interface KeyPolicy {
   scopeGroups: string[];
 }
 
+/** C4 · 按 Key 的预算水位（日 / 月花费、剩余、上限、在途）。 */
+export interface KeyBudgetSnapshot {
+  spentToday: number;
+  spentThisMonth: number;
+  remainingDaily: number | null;
+  remainingMonthly: number | null;
+  dailyLimit: number | null;
+  monthlyLimit: number | null;
+  inFlight: number;
+}
+
 /** 某把 Key 的用量快照（`key_usage` 命令的返回）。 */
 export interface KeyUsageSnapshot {
   ok: boolean;
@@ -3336,6 +3347,8 @@ export interface KeyUsageSnapshot {
   used: number;
   /** 累计用量（不随周期重置）。 */
   total: number;
+  /** C4 · 美元预算水位；老后端 / 无预算配置时为 `undefined`。 */
+  budget?: KeyBudgetSnapshot;
 }
 
 /** 更新某把 Key 的策略（完整策略，非补丁）。矛盾值由后端收敛到安全的一边。 */

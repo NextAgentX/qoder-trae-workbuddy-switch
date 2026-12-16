@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -22,9 +22,9 @@ use tokio::sync::RwLock;
 use buddy_switch_core::modules::account;
 use buddy_switch_core::modules::catalog::CatalogStore;
 use buddy_switch_core::modules::config as core_config;
-use buddy_switch_core::modules::pricing::{
-    BudgetPolicy, BudgetReason, BudgetTracker, BudgetVerdict, PriceEntry, PriceTable,
-};
+#[cfg(test)]
+use buddy_switch_core::modules::pricing::BudgetReason;
+use buddy_switch_core::modules::pricing::{BudgetPolicy, BudgetVerdict, PriceEntry, PriceTable};
 use buddy_switch_core::modules::region::{self, Region};
 use buddy_switch_core::modules::risk_control::RiskStore;
 use buddy_switch_core::modules::upstream::UpstreamClient;
@@ -363,6 +363,11 @@ pub fn gateway_state_file() -> PathBuf {
     region::gateway_config_file().with_file_name("state.json")
 }
 
+/// 按 Key 预算水位文件路径（`key_budgets.json`，C4 持久化）。
+pub fn gateway_key_budget_file() -> PathBuf {
+    region::gateway_config_file().with_file_name("key_budgets.json")
+}
+
 /// 价格表：内置条目 + 用户 `price_table.json` 覆写；文件缺失 / 损坏回落内置表。
 /// 未收录模型成本按 0，不臆造价格。
 fn load_price_table() -> PriceTable {
@@ -408,9 +413,9 @@ pub struct GatewayState {
     /// 台账低频写（创建/吊销/改策略），用量每请求写；合并在一个文件里
     /// 既放大写放大，也让「改策略」与「记一笔」在锁上打架。
     pub key_usage: Arc<crate::key_usage::KeyUsageStore>,
-    /// 按 Key 隔离的预算 / 并发运行水位（日账 / 月账 / 在途）。进程内维护，
-    /// 与持久化的用量账本分离开；键 = Key id。
-    pub budget: Arc<Mutex<HashMap<String, BudgetTracker>>>,
+    /// 按 Key 隔离的预算 / 并发运行水位（日账 / 月账 / 在途）。持久化到
+    /// `key_budgets.json`，跨重启保留；跨日 / 跨月自动重置。键 = Key id。
+    pub budget: Arc<crate::key_budget::BudgetStore>,
     /// 价格表（内置 + 用户 `price_table.json` 覆写）。未收录模型成本按 0，不臆造价格。
     pub prices: Arc<PriceTable>,
     pub catalogs: Arc<CatalogStore>,
@@ -464,6 +469,9 @@ impl GatewayState {
         ));
         let catalogs = Arc::new(CatalogStore::new());
         let prices = Arc::new(load_price_table());
+        let budget = Arc::new(crate::key_budget::BudgetStore::new(
+            gateway_key_budget_file(),
+        ));
         let log = Arc::new(RequestLog::new(
             gateway_log_file(),
             config.log_keep,
@@ -531,7 +539,7 @@ impl GatewayState {
             ),
             keys,
             key_usage,
-            budget: Arc::new(Mutex::new(HashMap::new())),
+            budget,
             prices,
             catalogs,
             strategies,
@@ -565,31 +573,31 @@ impl GatewayState {
 
     /// 预算 / 并发闸判定（不改水位）。`policy` 由 Key 策略派生。
     pub fn budget_check(&self, key_id: &str, policy: &BudgetPolicy) -> BudgetVerdict {
-        let guard = self.budget.lock().unwrap_or_else(|err| err.into_inner());
-        guard.get(key_id).cloned().unwrap_or_default().check(policy)
+        self.budget.check(key_id, policy)
     }
 
     /// 在途 +1（放行后调用）。
     pub fn budget_acquire(&self, key_id: &str) {
-        let mut guard = self.budget.lock().unwrap_or_else(|err| err.into_inner());
-        guard.entry(key_id.to_string()).or_default().acquire();
+        self.budget.acquire(key_id);
     }
 
     /// 在途 -1（请求结束 / 失败配平用）。
     pub fn budget_release(&self, key_id: &str) {
-        let mut guard = self.budget.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(tracker) = guard.get_mut(key_id) {
-            tracker.release();
-        }
+        self.budget.release(key_id);
     }
 
-    /// 累加一笔美元成本（日账 + 月账）。
+    /// 累加一笔美元成本（日账 + 月账），落盘持久化。
     pub fn budget_record_cost(&self, key_id: &str, usd: f64) {
-        let mut guard = self.budget.lock().unwrap_or_else(|err| err.into_inner());
-        guard
-            .entry(key_id.to_string())
-            .or_default()
-            .record_cost(usd);
+        self.budget.record_cost(key_id, usd);
+    }
+
+    /// 读取某把 Key 的预算水位视图（供查询接口 / 前端展示）。
+    pub fn budget_snapshot(
+        &self,
+        key_id: &str,
+        policy: &BudgetPolicy,
+    ) -> crate::key_budget::BudgetSnapshot {
+        self.budget.snapshot(key_id, policy)
     }
 
     /// 读取配置快照。
