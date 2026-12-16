@@ -54,10 +54,12 @@ use chrono::{DateTime, Duration, FixedOffset, Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::modules::crypto_at_rest;
 use crate::modules::product::scope_of_qoder_region;
 use crate::modules::qoder::account::{self, RawAccount};
 use crate::modules::qoder::paths;
 use crate::modules::qoder::region::QoderRegion;
+#[cfg(test)]
 use crate::modules::qoder::store;
 
 /// 回收站留存窗口（天）。与账号侧保留期同值 —— 改这里必须同步改账号侧，
@@ -95,13 +97,10 @@ pub struct TrashEntry {
     pub account: RawAccount,
 }
 
-/// 读某区域的回收站（**容错**：文件缺失 / 损坏 ⇒ 空表）。
-///
-/// 与 [`load_trash_checked_for`] 的分工：读路径要「界面能起来」，故损坏退化成空表；
-/// 写路径必须知道底数，故用 checked 版。回收站损坏退化成空表，代价是「已删账号的凭据
-/// 不再出现在列表里」——但它本来就已过期待清，比「整个界面打不开」轻得多。
+/// 读某区域的回收站（**容错**：文件缺失 / 损坏 ⇒ 空表；受控读区分缺失与损坏，见
+/// [`load_trash_checked_for`]）。
 pub fn load_trash_for(region: QoderRegion) -> Vec<TrashEntry> {
-    store::read_json(&paths::accounts_trash_file_for(region))
+    load_trash_checked_for(region).unwrap_or_default()
 }
 
 /// 读某区域的回收站，并把「读不到 / 解析失败」如实报出来（**写路径专用**）。
@@ -109,15 +108,21 @@ pub fn load_trash_for(region: QoderRegion) -> Vec<TrashEntry> {
 /// `Ok(None)`（文件不存在）与 `Ok(Some(vec![]))`（空文件）都归一成空表；只有**解析失败**
 /// 才 `Err` —— 那正是「在损坏库上覆盖」必须被调用方看见的情形。
 fn load_trash_checked_for(region: QoderRegion) -> Result<Vec<TrashEntry>, String> {
-    Ok(
-        store::read_json_checked::<Vec<TrashEntry>>(&paths::accounts_trash_file_for(region))?
-            .unwrap_or_default(),
-    )
+    let path = paths::accounts_trash_file_for(region);
+    let Some(bytes) =
+        crypto_at_rest::open_file_checked(&path).map_err(|error| error.to_string())?
+    else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_slice::<Vec<TrashEntry>>(&bytes)
+        .map_err(|error| format!("解析回收站失败：{error}"))
 }
 
-/// 原子写回收站（先建父目录）。
+/// 原子写回收站（密封落盘：先备份待迁移明文 → 密封写 → 目录私有权限）。
 fn save_trash_to(region: QoderRegion, entries: &[TrashEntry]) -> Result<(), String> {
-    store::write_json(&paths::accounts_trash_file_for(region), &entries.to_vec())
+    let path = paths::accounts_trash_file_for(region);
+    let bytes = serde_json::to_vec(entries).map_err(|error| format!("序列化失败：{error}"))?;
+    crypto_at_rest::seal_store_file(&path, &bytes).map_err(|error| error.to_string())
 }
 
 /// 把 `DateTime<Local>` 格式化成与 [`super::store::now_iso`] **逐字同款**的 ISO-8601。

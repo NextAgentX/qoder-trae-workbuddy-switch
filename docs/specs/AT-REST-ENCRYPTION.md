@@ -1,4 +1,4 @@
-> 状态：实施中（R2：WB 账号库密封漏斗、主密钥来源抽象、备份页加密面板 + 冻结横幅已接线；Trae/Qoder 账号库密封与 OS 钥匙串 FFI 见 §7 缺口）
+> 状态：实施中（R3：WB / Trae / Qoder 账号库密封漏斗、Windows 凭据管理器 FFI 后端已接线；macOS / Linux 钥匙串与直连 refresh 闸门见 §7 缺口）
 
 # 静态加密与加密备份（B4 / F4）
 
@@ -6,9 +6,9 @@
 
 | 项 | 交付内容 |
 |:--|:--|
-| B4 凭据静态加密 | 密码学原语（PBKDF2-HMAC-SHA256 + AES-256-GCM）、本机主密钥托管；快照 / 自动备份与 WB 账号库（live + 回收站）落盘密封 |
+| B4 凭据静态加密 | 密码学原语（PBKDF2-HMAC-SHA256 + AES-256-GCM）、本机主密钥托管；快照 / 自动备份与 WB / Trae / Qoder 账号库（live + 回收站）落盘密封 |
 | F4 加密备份 | 换机导出 `.buddy-backup` 信封；导入两阶段（只读预览 → 事务导入）；迁移冻结标记；冻结后调度跳过；备份页加密面板 + 冻结横幅 UI |
-| 不做 | Trae / Qoder 两套独立账号库逐文件密封（见 §7 缺口）；OS 钥匙串 FFI 后端接入（集成请求） |
+| 不做 | macOS / Linux 钥匙串 FFI 后端（§7 缺口）；直连 refresh 冻结闸门（ws-b 权属） |
 
 红线：
 
@@ -75,6 +75,8 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | `crypto_at_rest::decrypt_with_password(data, password)` | 口令派生信封解密；失败显式报错 |
 | `crypto_at_rest::seal_local(plaintext)` / `open_local(data)` | 本机主密钥密封 / 解开（兼容旧明文） |
 | `crypto_at_rest::seal_file(path, plaintext)` / `open_file(path)` | 落盘文件原子密封（目录私有 + 0600/DACL）/ 读取解密封；旧明文原样放行 |
+| `crypto_at_rest::open_file_checked(path)` | 受控读：`Ok(None)` = 缺失 / 空；`Ok(Some)` = 明文（旧明文或解密封装）；`Err` = 损坏 / 篡改 / 钥材不符，调用方不得在损坏库上覆盖写 |
+| `crypto_at_rest::seal_store_file(path, plaintext)` | 密封写库漏斗：先备份待迁移明文（幂等）→ 原子密封写 → 目录私有权限；WB / Trae / Qoder 同口径 |
 | `crypto_at_rest::rest_store_status(path)` | 静态加密只读检测：`{ exists, sealed, plaintext, invalid, bytes }` |
 | `crypto_at_rest::load_or_create_master_key()` | 取主密钥；缺失生成落盘，损坏拒绝重建 |
 | `crypto_at_rest::master_key_status()` | 主密钥来源与降级状态：`{ source, degraded, reason }` |
@@ -134,6 +136,9 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | 主密钥文件兜底与降级状态可观测 | `…::主密钥文件兜底与降级状态可观测` | 强制文件兜底二次读取一致；`source=file`、`degraded=true` |
 | 主密钥版本标签确定性且区分钥材 | `…::主密钥版本标签确定性且区分钥材` | 同钥材标签稳定；不同钥材标签不同 |
 | WB 账号库密封落盘且磁盘无明文令牌 | `account::tests::账号库密封落盘且磁盘无明文令牌` | 落盘字节无 `access_token`/`refresh_token`/`sk-` 明文；回读令牌还原；旧明文可入 |
+| Trae 账号库密封落盘且磁盘无明文令牌 | `trae/account::tests::trae_account_store_sealed_no_plaintext` | 落盘字节无 `jwt`/`refresh_token`/`sk-` 明文；回读还原；损坏受控读报错；旧明文可入 |
+| Qoder 账号库密封落盘且磁盘无明文令牌 | `qoder/account::tests::qoder_account_store_sealed_no_plaintext` | 落盘字节无 `access_token`/`refresh_token`/`sk-` 明文；回读还原；损坏受控读报错；旧明文可入 |
+| Windows 凭据管理器条目读写往返（`#[cfg(windows)]`） | `…::钥匙串凭据条目写入读回并清理` | 写入 → 读回一致 → 删除后读为 `None`；测试清理不污染主密钥 |
 | 加密备份往返 + 冻结 + 解除 | `backup::tests::encrypted_backup_roundtrip_and_freezes` | 导出可导入，冻结可解除 |
 | 加密备份错误口令拒绝 | `backup::tests::encrypted_backup_wrong_password_rejected` | 预览失败 |
 | 旧明文备份可读 | `backup::tests::legacy_plaintext_backup_still_readable` | 解包成功 |
@@ -141,19 +146,20 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 
 ## 7. 已知缺口与风险
 
-1. **Trae / Qoder 账号库未密封**：WB 账号库（live + 回收站）已改走 `seal_file`/`open_file` 密封漏斗；
-   Trae、Qoder 两套独立账号库走各自 `store.rs`，属其他 lane 权属，合并时按同一漏斗接入
-   （写前备份 → 密封落盘 → 回读校验 → 失败回滚；读侧透明解密旧明文）。
-2. **主密钥托管为文件兜底**：OS 钥匙串（Windows Credential Manager / macOS Keychain /
-   Linux Secret Service）FFI 后端尚未接入；`master.key` 0600 文件是当前降级方案。抽象接缝
-   已留：`KeySource` 枚举、`keyring_backend_load/save` 两端点、`master_key_status()` 暴露
-   降级状态；接入后不改动信封格式。环境变量 `BUDDY_SWITCH_KEY_STORE=file` 可强制文件兜底
-   （headless / Docker / 测试 / 排障）。
+1. **Trae / Qoder 账号库已密封**：两套库（live + 回收站）与 WB 同口径走 `seal_store_file` /
+   `open_file_checked` 漏斗；读侧透明解密旧明文，写前备份幂等，损坏受控读报错不回落空库。
+   分组 / 冷却 / 信用等元数据文件不含令牌，保持明文落盘。
+2. **主密钥托管**：Windows 走凭据管理器（`advapi32` 直接 FFI：`CredWriteW`/`CredReadW`/`CredDeleteW`，
+   `#[cfg(windows)]`，通用凭据条目 `buddy-switch/master-key`，本机持久化）；macOS Keychain /
+   Linux Secret Service 尚未接入，保留 `master.key` 0600/DACL 文件兜底并在 `master_key_status()`
+   明示 `degraded=true`。接缝：`KeySource` 枚举、`keyring_backend_load/save` 两端点；接入非 Windows
+   后端不改动信封格式。环境变量 `BUDDY_SWITCH_KEY_STORE=file` 可强制文件兜底（headless / Docker /
+   测试 / 排障）。
 3. **本机环境门禁**：`cargo test -p buddy-switch-core --lib` 依赖 dev-dependency
    `buddy-switch-vault` → `openssl-sys` 源码构建；本机 msys perl 无法完成该 Configure，
    单测在本机未全量跑通。已用 `cargo check -p buddy-switch-server -p buddy-switch-rust`、
    `npx tsc --noEmit`、`check:api`、`check:scope`、`check:proto`、`vitest` 验证；
-   core 单测由验收侧在去除 vault dev-dep 的临时副本中实际运行（R2 复跑 2207 passed / 0 failed）。
+   core 单测由验收侧在去除 vault dev-dep 的临时副本中实际运行（R3 复跑 2235 passed / 0 failed / 10 ignored）。
 4. **备份页加密面板已接线**：`EncryptedBackupPanel` 含口令强度评估、导出二次确认、加密导入
    只读差异预览（复用 `BackupImportPreview`）、冻结横幅与二次确认解除；纯函数强度评估有
    vitest 覆盖（`backup-password-strength.test.ts`）。组件级渲染测试未引入（仓内无

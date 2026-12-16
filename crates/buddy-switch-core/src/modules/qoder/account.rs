@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::modules::crypto_at_rest;
 use crate::modules::qoder::paths;
 use crate::modules::qoder::region::{realm_spec, region_of_domain, QoderRegion};
 use crate::modules::qoder::store;
@@ -149,10 +150,19 @@ pub fn load_accounts_for(region: QoderRegion) -> AccountsFile {
     load_accounts_checked_for(region).unwrap_or_default()
 }
 
-/// 读账号库并把「读不到 / 解析失败」如实报出来（写路径用）。
+/// 读账号库并把「读不到 / 解密 / 解析失败」如实报出来（写路径用；区分缺失与损坏）。
+///
+/// `Ok(AccountsFile::default())` = 文件缺失（空库）；`Err` = 损坏 / 篡改 / 钥材不符 / 解析失败，
+/// 调用方必须停止在损坏库上覆盖写。
 pub fn load_accounts_checked_for(region: QoderRegion) -> Result<AccountsFile, String> {
     let path = paths::accounts_file_for(region);
-    Ok(store::read_json_checked::<AccountsFile>(&path)?.unwrap_or_default())
+    let Some(bytes) =
+        crypto_at_rest::open_file_checked(&path).map_err(|error| error.to_string())?
+    else {
+        return Ok(AccountsFile::default());
+    };
+    serde_json::from_slice::<AccountsFile>(&bytes)
+        .map_err(|error| format!("解析账号库失败：{error}"))
 }
 
 /// 读账号库并附带归属校验结果。
@@ -169,9 +179,11 @@ pub fn snapshot_for(region: QoderRegion) -> AccountsSnapshot {
     }
 }
 
-/// 写账号库（原子写 + 先建目录）。
+/// 写账号库（密封落盘：先备份待迁移明文 → 原子密封写 → 目录私有权限）。
 pub fn save_accounts_for(region: QoderRegion, file: &AccountsFile) -> Result<(), String> {
-    store::write_json(&paths::accounts_file_for(region), file)
+    let path = paths::accounts_file_for(region);
+    let bytes = serde_json::to_vec(file).map_err(|error| format!("序列化失败：{error}"))?;
+    crypto_at_rest::seal_store_file(&path, &bytes).map_err(|error| error.to_string())
 }
 
 /// 查一个账号。
@@ -627,5 +639,64 @@ mod tests {
         raw.uid = "   ".into();
         // 直接调 upsert 会走文件系统；这里只验证前置校验的判据本身。
         assert!(raw.uid.trim().is_empty(), "前提：uid 为空白");
+    }
+
+    /// R3-1 红线：Qoder 账号库密封落盘，磁盘字节无明文 access/refresh token；回读还原；
+    /// 损坏密封库受控读必须报错（不回落空库）；旧明文 JSON 仍可读入。
+    #[test]
+    fn qoder_account_store_sealed_no_plaintext() {
+        use crate::modules::config::HomeOverrideGuard;
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-qoder-seal-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("isolated home");
+        let _guard = HomeOverrideGuard::set(&dir);
+        let path = paths::accounts_file_for(QoderRegion::Cn);
+
+        let file = AccountsFile {
+            accounts: vec![account("u1", "qoder.com.cn")],
+        };
+        save_accounts_for(QoderRegion::Cn, &file).expect("seed accounts");
+
+        let raw = std::fs::read(&path).expect("read sealed store");
+        let on_disk = String::from_utf8_lossy(&raw);
+        assert!(!on_disk.contains("dt-access"), "access_token 不得落明文");
+        assert!(!on_disk.contains("drt-refresh"), "refresh_token 不得落明文");
+        assert!(!on_disk.contains("sk-"), "`sk-` 前缀不得落明文");
+        assert!(
+            crate::modules::crypto_at_rest::is_local_sealed(&raw),
+            "应为 BSWL 本机密封信封"
+        );
+        let status = crate::modules::crypto_at_rest::rest_store_status(&path);
+        assert_eq!(
+            status.get("sealed").and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+
+        let loaded = load_accounts_for(QoderRegion::Cn);
+        assert_eq!(
+            loaded.accounts[0].access_token.as_deref(),
+            Some("dt-access")
+        );
+
+        // 损坏密封库：受控读必须报错，不能回落成空库再被写回覆盖。
+        let mut tampered = raw.clone();
+        tampered[raw.len() - 1] ^= 0xff;
+        std::fs::write(&path, &tampered).unwrap();
+        assert!(
+            load_accounts_checked_for(QoderRegion::Cn).is_err(),
+            "损坏密封库必须显式报错"
+        );
+
+        // 旧明文兼容：直接落明文 JSON 仍能读入。
+        std::fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+        let legacy = load_accounts_for(QoderRegion::Cn);
+        assert_eq!(
+            legacy.accounts[0].access_token.as_deref(),
+            Some("dt-access")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
