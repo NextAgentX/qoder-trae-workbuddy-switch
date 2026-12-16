@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent 客户端接入向导 — 原型（方向 D）</title>
+  <style>
+    :root {
+      --fg: #1f2328;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --bg: #ffffff;
+      --primary: #2563eb;
+      --success: #16a34a;
+      --warning: #d97706;
+      --danger: #dc2626;
+    }
+    body {
+      margin: 0;
+      font: 14px/1.5 -apple-system, "Segoe UI", sans-serif;
+      color: var(--fg);
+      background: #f6f7f9;
+      padding: 24px;
+    }
+    .wizard { max-width: 720px; margin: 0 auto; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    .sub { color: var(--muted); font-size: 12px; margin-bottom: 16px; }
+    .steps { display: flex; gap: 12px; margin-bottom: 16px; }
+    .step { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); color: var(--muted); }
+    .step.active { border-color: var(--primary); color: var(--primary); }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+    .row .name { font-weight: 500; }
+    .row .path { margin-left: auto; font-family: monospace; font-size: 11px; color: var(--muted); }
+    .badge { padding: 2px 8px; border-radius: 6px; font-size: 11px; }
+    .badge.not-wired { background: #f3f4f6; color: var(--muted); }
+    .badge.wired { background: rgba(22, 163, 74, 0.16); color: var(--success); }
+    .badge.drifted { background: rgba(217, 119, 6, 0.18); color: var(--warning); }
+    .badge.parse-failed { background: rgba(220, 38, 38, 0.12); color: var(--danger); }
+    button { font: inherit; border: 1px solid var(--border); background: #fff; border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+    button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .probe-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; font-size: 11px; color: var(--muted); }
+    .probe-legend span[data-class] { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <div class="wizard" id="wizard">
+    <h1 data-role="title">接入 Agent 客户端</h1>
+    <p class="sub" data-role="subtitle">把本网关的端点 / Key / 模型写入下面客户端的官方配置入口，可一键还原</p>
+
+    <div class="steps" data-role="steps">
+      <button class="step active" data-step="0" data-act="step">选择要接入的客户端</button>
+      <button class="step" data-step="1" data-act="step">核对端点 / Key / 模型</button>
+      <button class="step" data-step="2" data-act="step">测通与状态</button>
+    </div>
+
+    <div id="rows" data-role="rows"></div>
+
+    <div class="probe-legend" data-role="probe-legend">
+      <span data-class="ok">测通成功</span>
+      <span data-class="auth_failed">鉴权失败</span>
+      <span data-class="quota_exceeded">配额 / 额度受限</span>
+      <span data-class="model_not_found">模型不存在</span>
+      <span data-class="unreachable">网关不可达</span>
+    </div>
+  </div>
+
+  <script>
+    // 原型静态数据：首批 4 个目标（与 Rust core `TARGETS` / 前端 `WIRING_TARGETS` 对齐）。
+    var TARGETS = [
+      { id: "claude-code", name: "Claude Code", path: ".claude/settings.json" },
+      { id: "codex", name: "Codex", path: ".codex/config.toml" },
+      { id: "opencode", name: "opencode", path: ".config/opencode/opencode.jsonc" },
+      { id: "dsh", name: "DeepSeek Harness", path: ".dsh/profiles.json" }
+    ];
+
+    var state = {};
+    TARGETS.forEach(function (t) { state[t.id] = "not-wired"; });
+
+    function render() {
+      var rows = document.getElementById("rows");
+      rows.innerHTML = "";
+      TARGETS.forEach(function (t) {
+        var row = document.createElement("div");
+        row.className = "row";
+        row.setAttribute("data-target", t.id);
+
+        var name = document.createElement("span");
+        name.className = "name";
+        name.textContent = t.name;
+        row.appendChild(name);
+
+        var badge = document.createElement("span");
+        badge.className = "badge " + state[t.id];
+        badge.setAttribute("data-role", "status");
+        badge.textContent = state[t.id];
+        row.appendChild(badge);
+
+        var path = document.createElement("span");
+        path.className = "path";
+        path.textContent = t.path;
+        row.appendChild(path);
+
+        ["plan", "apply", "restore", "test"].forEach(function (act) {
+          var btn = document.createElement("button");
+          btn.setAttribute("data-target", t.id);
+          btn.setAttribute("data-act", act);
+          if (act === "apply") btn.className = "primary";
+          btn.textContent = ({ plan: "预检", apply: "一键接入", restore: "还原", test: "测通" })[act];
+          btn.addEventListener("click", function () { onAction(t.id, act); });
+          row.appendChild(btn);
+        });
+
+        rows.appendChild(row);
+      });
+    }
+
+    function onAction(id, act) {
+      if (act === "apply") state[id] = "wired";
+      if (act === "restore") state[id] = "not-wired";
+      // plan / test 在原型里只触发刷新（真实预检 / 极小补全探测由命令面完成）。
+      render();
+    }
+
+    document.querySelectorAll("[data-act='step']").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        document.querySelectorAll("[data-act='step']").forEach(function (b) { b.classList.remove("active"); });
+        btn.classList.add("active");
+      });
+    });
+
+    render();
+  </script>
+</body>
+</html>
