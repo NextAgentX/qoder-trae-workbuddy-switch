@@ -611,6 +611,10 @@ fn api_routes() -> Router {
         )
         .route("/api/gateway/logs", get(api_gateway_logs))
         .route("/api/gateway/logs/clear", post(api_gateway_clear_logs))
+        // C2 · 选号决策台账（归因）：读最近 N 条决策记录（与 `commands.rs::route_decisions_recent` 一致）。
+        .route("/api/gateway/route-decisions", get(api_gateway_route_decisions))
+        // C3 · 路由观测看板：从请求日志复算成功率 / TTFT / 命中率与三桶 token。
+        .route("/api/gateway/route-metrics", get(api_gateway_route_metrics))
         // 限流探测（账号 × 模型矩阵 · 一次性作业 + 轮询）：start 异步作业 / status 快照 / cancel。
         // 与 `src-tauri/src/commands.rs` 的 `probe_*` 命令、`src/lib/api.ts` 的 ROUTES 三方一致。
         .route("/api/gateway/probe/start", post(api_probe_start))
@@ -4864,6 +4868,8 @@ async fn api_gateway_key_usage(RawQuery(query): RawQuery) -> Response {
     let used = state
         .key_usage
         .used_for(&id, record.quota_unit, record.quota_period, now);
+    // C4 · 预算水位（日 / 月花费、剩余、上限、在途）；持久化账本分文件，跨重启保留。
+    let budget = state.budget.snapshot(&id, &record.policy().budget_policy());
     json_ok(json!({
         "ok": true,
         "keyId": id,
@@ -4877,6 +4883,7 @@ async fn api_gateway_key_usage(RawQuery(query): RawQuery) -> Response {
             .as_ref()
             .map(|entry| entry.counters(record.quota_unit).total)
             .unwrap_or(0),
+        "budget": budget,
     }))
 }
 
@@ -5207,6 +5214,34 @@ async fn api_gateway_clear_logs() -> Response {
     let state = crate::gateway_host::shared_state();
     state.log.clear();
     json_ok(json!({ "ok": true }))
+}
+
+/// GET /api/gateway/route-decisions —— 读最近 N 条选号决策台账（C2 归因出口）。
+///
+/// 查询参数：`scope`（空 = 跨作用域合并最近记录）、`limit`（<= 0 回落默认 200）。
+/// 读不到 / 台账缺失时返回空数组，**不造假**。
+async fn api_gateway_route_decisions(RawQuery(query): RawQuery) -> Response {
+    let query = query.as_deref();
+    let scope = query_value(query, "scope").unwrap_or_default();
+    let limit = query_value(query, "limit")
+        .and_then(|raw| raw.parse::<usize>().ok())
+        .unwrap_or(buddy_switch_core::modules::route_decision::DEFAULT_ROUTE_LOG_KEEP);
+    let decisions = buddy_switch_gateway::route_recording::read_recent(
+        &buddy_switch_core::modules::config::home_dir(),
+        &scope,
+        limit,
+    );
+    json_ok(json!({ "decisions": decisions }))
+}
+
+/// GET /api/gateway/route-metrics —— 从请求日志复算路由观测看板（C3 出口接线）。
+///
+/// 与前端 `aggregateRouteMetrics` 同口径：比率 / 分位数无样本时为 `null`，不回落 0。
+/// 三桶累计 token（prompt / completion / cached）一并回传，供看板展示命中率构成。
+async fn api_gateway_route_metrics() -> Response {
+    let state = crate::gateway_host::shared_state();
+    let metrics = buddy_switch_gateway::observability::aggregate(&state.log.list());
+    json_ok(serde_json::to_value(metrics).unwrap_or(Value::Null))
 }
 
 /// POST /api/gateway/probe/start —— 启动一轮「账号 × 模型」限流探测（异步作业）。
@@ -6327,6 +6362,8 @@ async fn api_trae_key_usage(RawQuery(query): RawQuery) -> Response {
         buddy_switch_gateway::apikey::quota_verdict_for_policy(&record.policy(), used),
         buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
     );
+    // 与 WB `/keys/usage` 出口同形预算快照；trae 尚未接持久化台账，花费 / 在途为 0。
+    let budget = buddy_switch_gateway::key_budget::zero_snapshot(&record.policy().budget_policy());
     json_ok(json!({
         "ok": true,
         "keyId": id,
@@ -6339,6 +6376,7 @@ async fn api_trae_key_usage(RawQuery(query): RawQuery) -> Response {
             .map(|entry| entry.counters(record.quota_unit).total)
             .unwrap_or(0),
         "exceeded": exceeded,
+        "budget": budget,
     }))
 }
 
@@ -9318,6 +9356,8 @@ async fn api_unified_gateway_key_usage_all() -> Response {
             buddy_switch_gateway::apikey::quota_verdict_for_policy(&policy, used),
             buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
         );
+        // 与 WB 出口同形预算快照；unified 尚未接持久化台账，花费 / 在途为 0。
+        let budget = buddy_switch_gateway::key_budget::zero_snapshot(&policy.budget_policy());
         rows.insert(
             record.id.clone(),
             json!({
@@ -9333,6 +9373,7 @@ async fn api_unified_gateway_key_usage_all() -> Response {
                     .map(|entry| entry.counters(policy.quota_unit).total)
                     .unwrap_or(0),
                 "exceeded": exceeded,
+                "budget": budget,
             }),
         );
     }
@@ -9359,6 +9400,8 @@ async fn api_unified_gateway_key_usage(RawQuery(query): RawQuery) -> Response {
         buddy_switch_gateway::apikey::quota_verdict_for_policy(&policy, used),
         buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
     );
+    // 与 WB `/keys/usage` 出口同形预算快照；该产品线尚未接持久化台账，花费 / 在途为 0。
+    let budget = buddy_switch_gateway::key_budget::zero_snapshot(&policy.budget_policy());
     json_ok(json!({
         "ok": true,
         "keyId": id,
@@ -9371,6 +9414,7 @@ async fn api_unified_gateway_key_usage(RawQuery(query): RawQuery) -> Response {
             .map(|entry| entry.counters(policy.quota_unit).total)
             .unwrap_or(0),
         "exceeded": exceeded,
+        "budget": budget,
     }))
 }
 
@@ -10112,6 +10156,8 @@ async fn api_qoder_key_usage(RawQuery(query): RawQuery) -> Response {
         buddy_switch_gateway::apikey::quota_verdict_for_policy(&policy, used),
         buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
     );
+    // 与 WB `/keys/usage` 出口同形预算快照；该产品线尚未接持久化台账，花费 / 在途为 0。
+    let budget = buddy_switch_gateway::key_budget::zero_snapshot(&policy.budget_policy());
     json_ok(json!({
         "ok": true,
         "keyId": id,
@@ -10124,6 +10170,7 @@ async fn api_qoder_key_usage(RawQuery(query): RawQuery) -> Response {
             .map(|entry| entry.counters(policy.quota_unit).total)
             .unwrap_or(0),
         "exceeded": exceeded,
+        "budget": budget,
     }))
 }
 

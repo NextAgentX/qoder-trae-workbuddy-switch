@@ -180,6 +180,15 @@ export function KeyRowDetail({
           Math.max(0, policy.quotaLimit - (usage?.used ?? 0)),
         )}`;
 
+  // C4 · 美元预算水位；仅当后端回传且配了日预算时展示，无数据不造假。
+  const budget = usage?.budget ?? null;
+  const budgetDailyText =
+    budget && budget.dailyLimit != null
+      ? `$${budget.spentToday.toFixed(2)} / ${budget.dailyLimit.toFixed(2)} · ${t("wbStats.keyPerm.left")} ${
+          budget.remainingDaily != null ? `$${budget.remainingDaily.toFixed(2)}` : "—"
+        }`
+      : null;
+
   return (
     <div className="space-y-1 border-t border-dashed border-border bg-card/40 px-3 py-2.5 text-[12px]">
       <div className="flex items-baseline gap-2.5">
@@ -223,6 +232,14 @@ export function KeyRowDetail({
           {t("wbStats.keyPerm.editScope")}
         </Button>
       </div>
+      {budgetDailyText ? (
+        <div className="flex items-baseline gap-2.5 border-t border-border/60 pt-1">
+          <span className="w-[76px] shrink-0 text-[11.5px] text-muted-foreground">
+            {t("wbStats.keyPerm.budget")}
+          </span>
+          <span className="min-w-0 flex-1 leading-6">{budgetDailyText}</span>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1042,6 +1042,15 @@ impl Pool {
     }
 
     fn policy(&self) -> PickPolicy {
+        self.policy_inner()
+    }
+
+    /// 选号权重策略（供路由决策台账复算候选权重，与选号同口径）。
+    pub fn decision_policy(&self) -> PickPolicy {
+        self.policy_inner()
+    }
+
+    fn policy_inner(&self) -> PickPolicy {
         PickPolicy {
             expiring_weight: self.config.expiring_weight,
             expiry_urgency_weight: self.config.expiry_urgency_weight,

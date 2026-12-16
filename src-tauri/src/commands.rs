@@ -3642,6 +3642,8 @@ pub async fn key_usage(id: String) -> Result<Value, String> {
             buddy_switch_gateway::apikey::quota_verdict_for_policy(&record.policy(), used),
             QuotaVerdict::Exceeded { .. }
         );
+        // C4 · 预算水位（日 / 月花费、剩余、上限、在途）；与 HTTP `/keys/usage` 出口同形。
+        let budget = state.budget.snapshot(&id, &record.policy().budget_policy());
         Ok(json!({
             "ok": true,
             "keyId": id,
@@ -3651,6 +3653,7 @@ pub async fn key_usage(id: String) -> Result<Value, String> {
             "used": used,
             "total": total,
             "exceeded": exceeded,
+            "budget": budget,
         }))
     })
     .await
@@ -4120,6 +4123,36 @@ pub async fn get_gateway_logs() -> Value {
     tauri::async_runtime::spawn_blocking(move || json!({ "logs": state.log.list() }))
         .await
         .unwrap_or_else(|_| json!({ "logs": [] }))
+}
+
+/// GET /api/gateway/route-decisions —— 最近 N 条选号决策台账（C2 归因出口）。
+///
+/// `scope` 空 = 跨作用域合并最近记录；`limit` <= 0 回落默认保留条数。读不到返回空数组，不造假。
+#[tauri::command]
+pub async fn route_decisions_recent(scope: Option<String>, limit: Option<usize>) -> Value {
+    let scope = scope.unwrap_or_default();
+    let limit = limit.unwrap_or(buddy_switch_core::modules::route_decision::DEFAULT_ROUTE_LOG_KEEP);
+    let home = buddy_switch_core::modules::config::home_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let decisions = buddy_switch_gateway::route_recording::read_recent(&home, &scope, limit);
+        json!({ "decisions": decisions })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "decisions": [] }))
+}
+
+/// GET /api/gateway/route-metrics —— 从请求日志复算路由观测看板（C3 出口接线）。
+///
+/// 与前端 `aggregateRouteMetrics` 同口径；无样本的比率 / 分位数为 `null`，不回落 0。
+#[tauri::command]
+pub async fn route_metrics() -> Value {
+    let state = gateway::shared_state();
+    tauri::async_runtime::spawn_blocking(move || {
+        let metrics = buddy_switch_gateway::observability::aggregate(&state.log.list());
+        serde_json::to_value(metrics).unwrap_or(Value::Null)
+    })
+    .await
+    .unwrap_or(Value::Null)
 }
 
 /// POST /api/gateway/logs/clear —— 清空日志。
@@ -5220,6 +5253,8 @@ pub async fn trae_key_usage(id: String) -> Result<Value, String> {
             buddy_switch_gateway::apikey::quota_verdict_for_policy(&record.policy(), used),
             QuotaVerdict::Exceeded { .. }
         );
+        // 与 WB `/keys/usage` 出口同形预算快照；trae 尚未接持久化台账，花费 / 在途为 0。
+        let budget = buddy_switch_gateway::key_budget::zero_snapshot(&record.policy().budget_policy());
         Ok(json!({
             "ok": true,
             "keyId": id,
@@ -5229,6 +5264,7 @@ pub async fn trae_key_usage(id: String) -> Result<Value, String> {
             "used": used,
             "total": total,
             "exceeded": exceeded,
+            "budget": budget,
         }))
     })
     .await
@@ -6101,6 +6137,9 @@ pub async fn unified_key_usage_all() -> Result<Value, String> {
                 buddy_switch_gateway::apikey::quota_verdict_for_policy(&policy, used),
                 buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
             );
+            // 与 WB 出口同形预算快照；unified 尚未接持久化台账，花费 / 在途为 0。
+            let budget =
+                buddy_switch_gateway::key_budget::zero_snapshot(&policy.budget_policy());
             rows.insert(
                 record.id.clone(),
                 json!({
@@ -6116,6 +6155,7 @@ pub async fn unified_key_usage_all() -> Result<Value, String> {
                         .map(|entry| entry.counters(policy.quota_unit).total)
                         .unwrap_or(0),
                     "exceeded": exceeded,
+                    "budget": budget,
                 }),
             );
         }
@@ -6150,6 +6190,8 @@ pub async fn unified_key_usage(id: String) -> Result<Value, String> {
             buddy_switch_gateway::apikey::quota_verdict_for_policy(&policy, used),
             QuotaVerdict::Exceeded { .. }
         );
+        // 与 WB `/keys/usage` 出口同形预算快照；该产品线尚未接持久化台账，花费 / 在途为 0。
+        let budget = buddy_switch_gateway::key_budget::zero_snapshot(&policy.budget_policy());
         Ok(json!({
             "ok": true,
             "keyId": id,
@@ -6159,6 +6201,7 @@ pub async fn unified_key_usage(id: String) -> Result<Value, String> {
             "used": used,
             "total": total,
             "exceeded": exceeded,
+            "budget": budget,
         }))
     })
     .await
@@ -6795,6 +6838,8 @@ pub async fn qoder_key_usage(id: String) -> Result<Value, String> {
             buddy_switch_gateway::apikey::quota_verdict_for_policy(&policy, used),
             QuotaVerdict::Exceeded { .. }
         );
+        // 与 WB `/keys/usage` 出口同形预算快照；该产品线尚未接持久化台账，花费 / 在途为 0。
+        let budget = buddy_switch_gateway::key_budget::zero_snapshot(&policy.budget_policy());
         Ok(json!({
             "ok": true,
             "keyId": id,
@@ -6804,6 +6849,7 @@ pub async fn qoder_key_usage(id: String) -> Result<Value, String> {
             "used": used,
             "total": total,
             "exceeded": exceeded,
+            "budget": budget,
         }))
     })
     .await

@@ -6,8 +6,14 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { DemoAction } from "@/components/demo-action";
+import { RouteObservability } from "@/components/gateway/route-observability";
 import * as api from "@/lib/api";
 import { formatCredit } from "@/lib/gateway";
+import {
+  attributionOf,
+  excludedReasonText,
+  normalizeDecision,
+} from "@/lib/route-decision";
 import { useT } from "@/lib/i18n";
 import { regionDescriptor } from "@/lib/region";
 import { cn } from "@/lib/utils";
@@ -104,6 +110,8 @@ export function RequestLog({ className }: { className?: string }) {
 
   return (
     <div className={cn(className)}>
+      {/* C3 · 路由观测看板：由请求日志复算成功率 / 延迟 / 换号占比（无样本显示「—」）。 */}
+      <RouteObservability className="mb-3" />
       {/* 清空出口独占一行（分区名由左栏导航承担，不再有标题）。 */}
       <div className="mb-3 flex items-center justify-end gap-1">
         <DemoAction>
@@ -181,35 +189,82 @@ export function RequestLog({ className }: { className?: string }) {
 }
 
 function LogRow({ entry }: { entry: GatewayLogEntry }) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(false);
+  const decision = entry.decision ? normalizeDecision(entry.decision) : null;
+  const attribution = decision ? attributionOf(decision) : null;
+
+  const toggle = () => {
+    if (decision) setExpanded((v) => !v);
+  };
+
   return (
-    <tr className="border-b border-border/40 last:border-0">
-      <td className="whitespace-nowrap px-5 py-2 font-mono text-xs">{formatClock(entry.ts)}</td>
-      <td className="px-3 py-2 text-xs text-muted-foreground">
-        {regionDescriptor(entry.region).versionLabel}
-      </td>
-      {/* 账号 / 模型：显示**原值** + `truncate`（完整值放 `title`）——
-          与 Trae 侧同一做法（此前 Trae 只显示末 8 位，两边对不上）。 */}
-      <td className="max-w-[10rem] truncate px-3 py-2 text-xs text-muted-foreground" title={entry.account ?? undefined}>
-        {entry.account || "—"}
-      </td>
-      <td className="max-w-[10rem] truncate px-3 py-2 text-xs text-muted-foreground" title={entry.model ?? undefined}>
-        {entry.model || "—"}
-      </td>
-      <td className={cn("px-3 py-2 text-right font-mono text-xs", statusTone(entry.status))}>
-        {entry.status}
-      </td>
-      {/* 耗时用 `ms`（原始单位）—— `toFixed(1)s` 会把相邻两档显示成同一个值。 */}
-      <td className="px-3 py-2 text-right font-mono text-xs text-muted-foreground">
-        {entry.latencyMs ? `${entry.latencyMs}ms` : "—"}
-      </td>
-      <td className="px-3 py-2 text-right font-mono text-xs text-muted-foreground">
-        {formatCredit(entry.credit)}
-      </td>
-      <td className="px-5 py-2 text-right font-mono text-xs text-muted-foreground">
-        {entry.promptTokens != null || entry.completionTokens != null
-          ? formatTokens((entry.promptTokens ?? 0) + (entry.completionTokens ?? 0))
-          : "—"}
-      </td>
-    </tr>
+    <>
+      <tr className="border-b border-border/40 last:border-0">
+        <td className="whitespace-nowrap px-5 py-2 font-mono text-xs">{formatClock(entry.ts)}</td>
+        <td className="px-3 py-2 text-xs text-muted-foreground">
+          {regionDescriptor(entry.region).versionLabel}
+        </td>
+        {/* 账号 / 模型：显示**原值** + `truncate`（完整值放 `title`）——
+            与 Trae 侧同一做法（此前 Trae 只显示末 8 位，两边对不上）。 */}
+        <td
+          className={cn(
+            "max-w-[10rem] truncate px-3 py-2 text-xs text-muted-foreground",
+            decision && "cursor-pointer hover:underline",
+          )}
+          title={entry.account ?? undefined}
+          onClick={toggle}
+        >
+          {entry.account || "—"}
+        </td>
+        <td className="max-w-[10rem] truncate px-3 py-2 text-xs text-muted-foreground" title={entry.model ?? undefined}>
+          {entry.model || "—"}
+        </td>
+        <td className={cn("px-3 py-2 text-right font-mono text-xs", statusTone(entry.status))}>
+          {entry.status}
+        </td>
+        {/* 耗时用 `ms`（原始单位）—— `toFixed(1)s` 会把相邻两档显示成同一个值。 */}
+        <td className="px-3 py-2 text-right font-mono text-xs text-muted-foreground">
+          {entry.latencyMs ? `${entry.latencyMs}ms` : "—"}
+        </td>
+        <td className="px-3 py-2 text-right font-mono text-xs text-muted-foreground">
+          {formatCredit(entry.credit)}
+        </td>
+        <td className="px-5 py-2 text-right font-mono text-xs text-muted-foreground">
+          {entry.promptTokens != null || entry.completionTokens != null
+            ? formatTokens((entry.promptTokens ?? 0) + (entry.completionTokens ?? 0))
+            : "—"}
+        </td>
+      </tr>
+      {decision && expanded && (
+        <tr className="border-b border-border/40 last:border-0">
+          <td colSpan={8} className="bg-muted/30 px-5 py-2 text-xs">
+            <p className="mb-1 font-medium">{t("wbStats.routeDecision.title")}</p>
+            {attribution && attribution.chosen && (
+              <p className="mb-1 text-muted-foreground">
+                <span className="font-medium text-foreground">{t("wbStats.routeDecision.chosen")}</span>
+                {" · "}
+                <code>{attribution.chosen.uid}</code>
+                {" · "}
+                {t("wbStats.routeDecision.weight")} {attribution.chosen.weight}
+              </p>
+            )}
+            {attribution && attribution.excluded.length > 0 && (
+              <ul className="space-y-0.5 text-muted-foreground">
+                <li>{t("wbStats.routeDecision.excluded")}：</li>
+                {attribution.excluded.map((candidate) => (
+                  <li key={candidate.uid} className="pl-3">
+                    <code>{candidate.uid}</code> — {excludedReasonText(candidate)}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(!attribution || !attribution.chosen) && (
+              <p className="text-muted-foreground">{t("wbStats.routeDecision.noRecord")}</p>
+            )}
+          </td>
+        </tr>
+      )}
+    </>
   );
 }

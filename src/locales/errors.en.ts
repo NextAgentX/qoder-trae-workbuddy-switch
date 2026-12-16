@@ -35,7 +35,8 @@ export type ErrorCodeId =
   | "agent.wiring.not_wired"
   | "crypto.backup.decrypt_failed"
   | "crypto.backup.encrypt_failed"
-  | "crypto.migration.frozen";
+  | "crypto.migration.frozen"
+  | "err.key.budget_exceeded";
 
 export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "net.transport.timeout": "Connection timed out: {chain}",
@@ -63,6 +64,8 @@ export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
     "Failed to encrypt the backup. Check the local master key / storage and retry.",
   "crypto.migration.frozen":
     "Migration frozen: background refresh and check-ins are paused on this device until you unfreeze.",
+  "err.key.budget_exceeded":
+    "This API key is over its budget or concurrency limit ({reason}). Reduce usage or raise the limit, then retry.",
 };
 
 /** 运行期校验：把后端下发的任意字符串收紧为本版本认识的码。 */

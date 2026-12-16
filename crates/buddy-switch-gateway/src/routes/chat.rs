@@ -134,6 +134,8 @@ pub async fn chat_for_region(
             }
         }
     };
+    // C6 · 档位昵称别名（haiku / sonnet / opus 等）→ 目录内真实模型名；未命中透传。
+    let model = state.resolve_model_alias(&model, region);
 
     // ★ 出口 ②（P11）：被禁用的模型**直接拒绝** —— 与 `/v1/models` 读**同一份** `disabled`
     //   （`is_disabled` 是唯一判断点）。只改过滤不拒绝 = 假开关（用户以为禁用了、实际还能调）。
@@ -194,7 +196,7 @@ pub async fn chat_for_region(
                 session_key.clone(),
                 turn_key.as_deref(),
                 inbound_request_id.as_deref(),
-                trace_id,
+                trace_id.clone(),
                 key_ref,
             )
             .await;
@@ -234,6 +236,7 @@ pub async fn chat_for_region(
                     attempts: Vec::new(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
+                    trace_id: trace_id.clone(),
                 }
                 .to_value(),
             );
@@ -270,6 +273,7 @@ pub async fn chat_for_region(
                     attempts: Vec::new(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
+                    trace_id: trace_id.clone(),
                 }
                 .to_value(),
             );
@@ -339,6 +343,7 @@ pub async fn chat_for_region(
                         attempts: log_attempts.clone(),
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason: selection_reason.clone(),
+                        trace_id: trace_id.clone(),
                     },
                     started,
                     &uid,
@@ -366,9 +371,11 @@ pub async fn chat_for_region(
                         })
                         .boxed()
                 };
-                // 组合顺序：上游字节流 -> UsageTap (旁观原始字节 + 结束回报) -> ReasoningDelta
+                // 组合顺序：上游字节流 -> keepalive 心跳 -> UsageTap (旁观原始字节 + 结束回报) -> ReasoningDelta
                 // (快照差分) -> SsePassthrough (补发 [DONE])
                 use futures_util::StreamExt;
+                // C5 · 长流沉默时按 15s 间隔补 SSE 注释心跳，避免空闲连接被中间层掐断。
+                let stream = relay::keepalive_ping(stream, relay::keepalive_interval());
                 let output = SsePassthrough::new(crate::protocol::reasoning::ReasoningDelta::new(
                     crate::protocol::usage_tap::UsageTap::new(stream, sinks)
                         // ★ 流内信封错误（P0-3 流式半边）：逐帧旁听，命中就记冷却 +
@@ -423,10 +430,19 @@ pub async fn chat_for_region(
                 let accumulator = CompletionAccumulator::from_sse(&text);
                 // 只在拿到真实 credit 时写账本——否则会把账号误标为「免费」。
                 if let Some(credit) = accumulator.credit {
-                    let tokens = accumulator.prompt_tokens.unwrap_or(0) as i64
-                        + accumulator.completion_tokens.unwrap_or(0) as i64;
-                    relay::record_ledger(&state, &uid, &model, credit, tokens, key.as_deref())
-                        .await;
+                    let (prompt, completion, cached) =
+                        relay::usage_split(accumulator.raw_usage.as_ref());
+                    relay::record_ledger(
+                        &state,
+                        &uid,
+                        &model,
+                        credit,
+                        prompt,
+                        completion,
+                        cached,
+                        key.as_deref(),
+                    )
+                    .await;
                 }
                 let completion = accumulator.to_openai_completion(&model);
                 state.log.record(
@@ -456,6 +472,7 @@ pub async fn chat_for_region(
                         attempts: log_attempts,
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason,
+                        trace_id: trace_id.clone(),
                     }
                     .to_value(),
                 );
@@ -528,6 +545,7 @@ async fn envelope_error_response(
             attempts: Vec::new(),
             // ★ 选号原因（诊断开启时才会被填）。
             selection_reason: None,
+            trace_id: None,
         }
         .to_value(),
     );

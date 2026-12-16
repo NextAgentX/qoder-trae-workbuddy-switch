@@ -316,6 +316,7 @@ mod tests {
             scope_mode: ScopeMode::All,
             scope_accounts: Vec::new(),
             scope_groups: Vec::new(),
+            ..KeyPolicy::default()
         };
         let admitted = Arc::new(AtomicUsize::new(0));
 

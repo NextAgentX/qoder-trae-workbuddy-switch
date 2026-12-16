@@ -96,6 +96,10 @@ pub enum ErrorCode {
     CryptoBackupEncryptFailed,
     /// 迁移冻结状态下后台刷新 / 签到被跳过（F4）。
     CryptoMigrationFrozen,
+    /// Key 超出日 / 月美元预算或并发上限（方向 C4）。
+    ///
+    /// 参数 `{reason}`：`daily_budget` / `monthly_budget` / `concurrency`。
+    KeyBudgetExceeded,
 }
 
 impl ErrorCode {
@@ -118,6 +122,7 @@ impl ErrorCode {
             ErrorCode::CryptoBackupDecryptFailed => "crypto.backup.decrypt_failed",
             ErrorCode::CryptoBackupEncryptFailed => "crypto.backup.encrypt_failed",
             ErrorCode::CryptoMigrationFrozen => "crypto.migration.frozen",
+            ErrorCode::KeyBudgetExceeded => "err.key.budget_exceeded",
         }
     }
 
@@ -140,6 +145,7 @@ impl ErrorCode {
             "crypto.backup.decrypt_failed" => Some(ErrorCode::CryptoBackupDecryptFailed),
             "crypto.backup.encrypt_failed" => Some(ErrorCode::CryptoBackupEncryptFailed),
             "crypto.migration.frozen" => Some(ErrorCode::CryptoMigrationFrozen),
+            "err.key.budget_exceeded" => Some(ErrorCode::KeyBudgetExceeded),
             _ => None,
         }
     }

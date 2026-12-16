@@ -113,6 +113,8 @@ pub async fn responses_for_region(
             }
         }
     };
+    // C6 · 档位昵称别名 → 目录内真实模型名；未命中透传。
+    let model = state.resolve_model_alias(&model, region);
 
     // ★ 出口 ②（P11）：与 `/v1/chat/completions` 同源 —— 被禁用的模型直接拒绝（读同一份 `disabled`）。
     {
@@ -201,7 +203,7 @@ pub async fn responses_for_region(
                 session_key.clone(),
                 turn_key.as_deref(),
                 inbound_request_id.as_deref(),
-                trace_id,
+                trace_id.clone(),
                 key_ref,
             )
             .await;
@@ -241,6 +243,7 @@ pub async fn responses_for_region(
                     attempts: Vec::new(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
+                    trace_id: trace_id.clone(),
                 }
                 .to_value(),
             );
@@ -277,6 +280,7 @@ pub async fn responses_for_region(
                     attempts: Vec::new(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
+                    trace_id: trace_id.clone(),
                 }
                 .to_value(),
             );
@@ -340,6 +344,7 @@ pub async fn responses_for_region(
                         attempts: log_attempts.clone(),
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason: selection_reason.clone(),
+                        trace_id: trace_id.clone(),
                     },
                     started,
                     &uid,
@@ -352,7 +357,11 @@ pub async fn responses_for_region(
                 sse_response(
                     ResponsesSseStream::new(
                         crate::protocol::usage_tap::UsageTap::new(
-                            relay::prefix_stream(prefix, response),
+                            relay::prefix_with_keepalive(
+                                prefix,
+                                response,
+                                relay::keepalive_interval(),
+                            ),
                             sinks,
                         )
                         // ★ 流内信封错误：与 chat / messages 同一判据。
@@ -403,6 +412,7 @@ pub async fn responses_for_region(
                             attempts: Vec::new(),
                             // ★ 选号原因（诊断开启时才会被填）。
                             selection_reason: None,
+                            trace_id: trace_id.clone(),
                         }
                         .to_value(),
                     );
@@ -421,10 +431,19 @@ pub async fn responses_for_region(
                 let accumulator = CompletionAccumulator::from_sse(&text);
                 // 只在拿到真实 credit 时写账本——否则会把账号误标为「免费」。
                 if let Some(credit) = accumulator.credit {
-                    let tokens = accumulator.prompt_tokens.unwrap_or(0) as i64
-                        + accumulator.completion_tokens.unwrap_or(0) as i64;
-                    relay::record_ledger(&state, &uid, &model, credit, tokens, key.as_deref())
-                        .await;
+                    let (prompt, completion, cached) =
+                        relay::usage_split(accumulator.raw_usage.as_ref());
+                    relay::record_ledger(
+                        &state,
+                        &uid,
+                        &model,
+                        credit,
+                        prompt,
+                        completion,
+                        cached,
+                        key.as_deref(),
+                    )
+                    .await;
                 }
                 let mut object = to_response_object(&accumulator, &model, &responses_custom);
                 let Some(response_id) = object.get("id").and_then(serde_json::Value::as_str) else {
@@ -482,6 +501,7 @@ pub async fn responses_for_region(
                             )),
                             attempts: log_attempts,
                             selection_reason,
+                            trace_id: trace_id.clone(),
                         }
                         .to_value(),
                     );
@@ -514,6 +534,7 @@ pub async fn responses_for_region(
                         attempts: log_attempts,
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason,
+                        trace_id: trace_id.clone(),
                     }
                     .to_value(),
                 );

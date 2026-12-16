@@ -140,6 +140,7 @@ export const en = {
   "wbStats.keyPerm.quotaNote": "Metered by {unit}, {period}; over-limit requests from this key are rejected (429). Other keys are unaffected.",
   "wbStats.keyPerm.unlimitedNote": "Unlimited — no usage cap on this key (same as before this feature).",
   "wbStats.keyPerm.left": "left",
+  "wbStats.keyPerm.budget": "Budget",
   "wbStats.keyPerm.quota": "Usage quota",
   "wbStats.keyPerm.scope": "Accessible accounts",
   "wbStats.keyPerm.accounts": "Accounts",
@@ -207,6 +208,20 @@ export const en = {
   "wbStats.gateway.log.col.creditHint":
     "Credits consumed by this request (upstream usage.credit); 0 means the upstream reported none — not the same as free. Summing these rows is the per-request view, which can differ from the balance-based view on the Credits page (retries and other devices double-count)",
   "wbStats.gateway.log.col.tokens": "Tokens",
+  // ── C3 route observability (recomputed from request logs; "—" when empty) ──
+  "wbStats.routeObservability.title": "Route observability",
+  "wbStats.routeObservability.sampleCount": "samples {n}",
+  "wbStats.routeObservability.successRate": "Success rate",
+  "wbStats.routeObservability.failoverRate": "Failover share",
+  "wbStats.routeObservability.ttftP50": "TTFB P50",
+  "wbStats.routeObservability.ttftP95": "TTFB P95",
+  "wbStats.routeObservability.cacheHitRate": "Cache hit rate",
+  "wbStats.routeObservability.emptyHint": "No request samples yet. After requests arrive, success rate, latency and failover share are recomputed from the logs.",
+  "wbStats.routeDecision.title": "Selection reason",
+  "wbStats.routeDecision.chosen": "Chosen",
+  "wbStats.routeDecision.excluded": "Excluded",
+  "wbStats.routeDecision.weight": "weight",
+  "wbStats.routeDecision.noRecord": "No selection record for this request",
   // The old "account strategy" card was replaced by the **shared** account pool card
   // (the three strategy modes folded into its "preferred account" dropdown); only the
   // two save-result strings below are still referenced.

@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use buddy_switch_core::modules::config as core_config;
+use buddy_switch_core::modules::pricing::BudgetPolicy;
 use buddy_switch_core::modules::region::Region;
 
 // ─────────────────── 密钥策略（issue #76）───────────────────
@@ -373,6 +374,15 @@ pub struct ApiKeyRecord {
     /// 组内换号时这把 Key 的策略不用改（三条产品线都已有分组）。
     #[serde(default)]
     pub scope_groups: Vec<String>,
+    /// 日美元预算（`None` = 不限）。
+    #[serde(default)]
+    pub budget_usd_daily: Option<f64>,
+    /// 月美元预算（`None` = 不限）。
+    #[serde(default)]
+    pub budget_usd_monthly: Option<f64>,
+    /// 并发上限（`None` = 不限）。
+    #[serde(default)]
+    pub concurrency: Option<u32>,
 }
 
 impl ApiKeyRecord {
@@ -386,6 +396,9 @@ impl ApiKeyRecord {
             scope_mode: self.scope_mode,
             scope_accounts: self.scope_accounts.clone(),
             scope_groups: self.scope_groups.clone(),
+            budget_usd_daily: self.budget_usd_daily,
+            budget_usd_monthly: self.budget_usd_monthly,
+            concurrency: self.concurrency,
         }
     }
 
@@ -413,6 +426,9 @@ impl ApiKeyRecord {
             "scopeMode": self.scope_mode,
             "scopeAccounts": self.scope_accounts,
             "scopeGroups": self.scope_groups,
+            "budgetUsdDaily": self.budget_usd_daily,
+            "budgetUsdMonthly": self.budget_usd_monthly,
+            "concurrency": self.concurrency,
         })
     }
 }
@@ -434,6 +450,15 @@ pub struct KeyPolicy {
     pub scope_mode: ScopeMode,
     pub scope_accounts: Vec<String>,
     pub scope_groups: Vec<String>,
+    /// 日美元预算（`None` = 不限）。`#[serde(default)]` 兼容旧台账。
+    #[serde(default)]
+    pub budget_usd_daily: Option<f64>,
+    /// 月美元预算（`None` = 不限）。
+    #[serde(default)]
+    pub budget_usd_monthly: Option<f64>,
+    /// 并发上限（`None` = 不限）。
+    #[serde(default)]
+    pub concurrency: Option<u32>,
 }
 
 /// **跨产品线共享的「调用者」抽象**（issue #76）。
@@ -541,6 +566,15 @@ impl KeyPolicy {
         }
         Ok(policy)
     }
+
+    /// 转成 core 预算 / 并发策略（None 不限 = 沿用既有行为）。
+    pub fn budget_policy(&self) -> BudgetPolicy {
+        BudgetPolicy {
+            daily_usd: self.budget_usd_daily,
+            monthly_usd: self.budget_usd_monthly,
+            max_concurrency: self.concurrency,
+        }
+    }
 }
 
 /// 读写 `gateway_keys.json` 的 Key 存储。
@@ -647,6 +681,9 @@ impl ApiKeyStore {
             scope_mode: ScopeMode::All,
             scope_accounts: Vec::new(),
             scope_groups: Vec::new(),
+            budget_usd_daily: None,
+            budget_usd_monthly: None,
+            concurrency: None,
         };
         let mut records = self.load();
         records.push(record.clone());
@@ -788,6 +825,9 @@ impl ApiKeyStore {
                 record.scope_mode = policy.scope_mode;
                 record.scope_accounts = policy.scope_accounts;
                 record.scope_groups = policy.scope_groups;
+                record.budget_usd_daily = policy.budget_usd_daily;
+                record.budget_usd_monthly = policy.budget_usd_monthly;
+                record.concurrency = policy.concurrency;
                 found = true;
                 break;
             }
@@ -1085,6 +1125,10 @@ mod tests {
             "scopeMode",
             "scopeAccounts",
             "scopeGroups",
+            // ★ C4：日 / 月预算美元与并发上限也进掩码视图（非敏感，前端画额度 chip）。
+            "budgetUsdDaily",
+            "budgetUsdMonthly",
+            "concurrency",
         ]
         .into_iter()
         .collect();
@@ -1318,6 +1362,9 @@ mod tests {
             scope_mode: ScopeMode::All,
             scope_accounts: Vec::new(),
             scope_groups: Vec::new(),
+            budget_usd_daily: None,
+            budget_usd_monthly: None,
+            concurrency: None,
         }
     }
 
@@ -1441,6 +1488,7 @@ mod tests {
                 scope_mode: ScopeMode::Selected,
                 scope_accounts: vec![],
                 scope_groups: vec![],
+                ..KeyPolicy::default()
             },
         );
         assert!(empty.is_err(), "空白名单必须拒绝");
@@ -1457,6 +1505,7 @@ mod tests {
                     scope_mode: ScopeMode::Selected,
                     scope_accounts: vec!["u1".into()],
                     scope_groups: vec!["主力".into()],
+                    ..KeyPolicy::default()
                 },
             )
             .unwrap();
@@ -1484,6 +1533,7 @@ mod tests {
                     scope_mode: ScopeMode::All,
                     scope_accounts: vec!["u1".into()], // 矛盾：全部账号却带名单
                     scope_groups: vec![],
+                    ..KeyPolicy::default()
                 },
             )
             .unwrap();
@@ -1525,6 +1575,7 @@ mod tests {
                     scope_mode: ScopeMode::Selected,
                     scope_accounts: vec!["u1".into()],
                     scope_groups: vec![],
+                    ..KeyPolicy::default()
                 },
             )
             .unwrap();
@@ -1575,6 +1626,7 @@ mod tests {
             scope_mode: ScopeMode::Selected,
             scope_accounts: accounts.iter().map(|v| v.to_string()).collect(),
             scope_groups: groups.iter().map(|v| v.to_string()).collect(),
+            ..KeyPolicy::default()
         }
     }
 

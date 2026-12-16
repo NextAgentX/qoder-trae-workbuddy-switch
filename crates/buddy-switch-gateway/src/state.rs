@@ -11,7 +11,7 @@
 //! 若日后确要实现该能力，需要一并补：第二端口的配置位、监听生命周期、按 region 的路由分发。
 //! 那时应按新需求重新设计，**不要只是把字段加回来**（加回来又是一个空开关）。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +22,9 @@ use tokio::sync::RwLock;
 use buddy_switch_core::modules::account;
 use buddy_switch_core::modules::catalog::CatalogStore;
 use buddy_switch_core::modules::config as core_config;
+#[cfg(test)]
+use buddy_switch_core::modules::pricing::BudgetReason;
+use buddy_switch_core::modules::pricing::{BudgetPolicy, BudgetVerdict, PriceEntry, PriceTable};
 use buddy_switch_core::modules::region::{self, Region};
 use buddy_switch_core::modules::risk_control::RiskStore;
 use buddy_switch_core::modules::upstream::UpstreamClient;
@@ -32,6 +35,7 @@ use crate::disabled_models::DisabledModels;
 use crate::logging::RequestLog;
 use crate::outbound::{DegradeGate, PromptSettings};
 use crate::pool::{Pool, PoolConfig, PoolSummary, RealmTag};
+use crate::robustness;
 use crate::sticky::StickyTable;
 
 /// 网关运行配置。
@@ -89,6 +93,11 @@ pub struct GatewayConfig {
     /// 会话粘性绑定有效期（毫秒，默认 30 分钟）。
     #[serde(alias = "stickyTtlMs")]
     pub sticky_ttl_ms: i64,
+    /// 路由决策台账（`route_decisions.jsonl`）环形保留条数，默认 200。
+    ///
+    /// 设置键 `route_log_keep`；`<= 0` 回落默认值。
+    #[serde(alias = "routeLogKeep")]
+    pub route_log_keep: usize,
     /// 账号池治理配置。
     pub pool: PoolConfig,
     /// 是否允许用模型名前缀（`cn:` / `global:`）**跨域**路由（默认 `false`）。
@@ -152,6 +161,7 @@ impl Default for GatewayConfig {
             prompt_mode: "passthrough".to_string(),
             prompt_file: None,
             sticky_ttl_ms: 30 * 60 * 1000,
+            route_log_keep: 200,
             pool: PoolConfig::default(),
             allow_model_region_prefix: false,
             max_body_mb: DEFAULT_MAX_BODY_MB,
@@ -353,6 +363,22 @@ pub fn gateway_state_file() -> PathBuf {
     region::gateway_config_file().with_file_name("state.json")
 }
 
+/// 按 Key 预算水位文件路径（`key_budgets.json`，C4 持久化）。
+pub fn gateway_key_budget_file() -> PathBuf {
+    region::gateway_config_file().with_file_name("key_budgets.json")
+}
+
+/// 价格表：内置条目 + 用户 `price_table.json` 覆写；文件缺失 / 损坏回落内置表。
+/// 未收录模型成本按 0，不臆造价格。
+fn load_price_table() -> PriceTable {
+    let path = core_config::home_dir().join("price_table.json");
+    let entries: Vec<PriceEntry> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    PriceTable::new(entries)
+}
+
 /// 请求体上限的默认值（MB）。
 ///
 /// 2026-12（issue #281）由 8 提到 64：图片多的请求在 axum `DefaultBodyLimit`
@@ -387,6 +413,11 @@ pub struct GatewayState {
     /// 台账低频写（创建/吊销/改策略），用量每请求写；合并在一个文件里
     /// 既放大写放大，也让「改策略」与「记一笔」在锁上打架。
     pub key_usage: Arc<crate::key_usage::KeyUsageStore>,
+    /// 按 Key 隔离的预算 / 并发运行水位（日账 / 月账 / 在途）。持久化到
+    /// `key_budgets.json`，跨重启保留；跨日 / 跨月自动重置。键 = Key id。
+    pub budget: Arc<crate::key_budget::BudgetStore>,
+    /// 价格表（内置 + 用户 `price_table.json` 覆写）。未收录模型成本按 0，不臆造价格。
+    pub prices: Arc<PriceTable>,
     pub catalogs: Arc<CatalogStore>,
     pub strategies: Arc<RwLock<HashMap<Region, AccountStrategy>>>,
     /// 用户禁用的模型（P11）：**两个出口共用**（`/v1/models` 过滤 + 调用拒绝）。
@@ -437,6 +468,10 @@ impl GatewayState {
             region::gateway_key_usage_file(),
         ));
         let catalogs = Arc::new(CatalogStore::new());
+        let prices = Arc::new(load_price_table());
+        let budget = Arc::new(crate::key_budget::BudgetStore::new(
+            gateway_key_budget_file(),
+        ));
         let log = Arc::new(RequestLog::new(
             gateway_log_file(),
             config.log_keep,
@@ -459,17 +494,15 @@ impl GatewayState {
         //   （连不上 / 等不到响应头 / 流卡住 / 非流式读不完）共用一把尺子，
         //   而且它会在正常的长回答上触发：SSE 的合法时长由模型输出长度决定。
         //
-        //   - `connect_timeout`：TCP/TLS 建连。10 秒与 Qoder / Trae 同值。
-        //   - `read_timeout`：**两次读之间的间隔**上限（不是总时长）。300 秒足够覆盖
-        //     「上游思考很久才吐第一个字节」，又能在真卡死时兜底。
-        //   - 流式另有 `relay::stream_idle_timeout`（默认 60s，可用
-        //     `BUDDY_SWITCH_STREAM_IDLE_TIMEOUT_SECS` 调）在**字节流**层面兜底，
-        //     比 `read_timeout` 更细 —— 两者分工：前者管「chunk 之间」，后者管「读调用之间」。
-        //
-        //   ⚠️ `read_timeout` 必须**不小于**流式 idle 的期望值，否则它会在
-        //   idle 闸门之前先触发、让错误分类走错分支（表现为「超时」而非「流卡住」）。
+        //   - `connect_timeout`：TCP/TLS 建连，取自 `robustness::CONNECT_TIMEOUT_SECS`。
+        //   - `read_timeout`：**两次读之间的间隔**上限（不是总时长）。300 秒是保守外
+        //     兜底，足够覆盖「上游思考很久才吐第一个字节」；流式 chunk 之间的更细闸门
+        //     由 `robustness::stream_idle_timeout()` 口径的 `relay::stream_with_idle_timeout`
+        //     在字节流层兜底。
+        //   - `read_timeout` 必须**不小于**流式 idle 的期望值，否则它会在 idle 闸门
+        //     之前先触发、让错误分类走错分支（表现为「超时」而非「流卡住」）。
         let mut builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(robustness::connect_timeout())
             .read_timeout(Duration::from_secs(300))
             .pool_max_idle_per_host(20);
         if !config.upstream_via_proxy {
@@ -506,6 +539,8 @@ impl GatewayState {
             ),
             keys,
             key_usage,
+            budget,
+            prices,
             catalogs,
             strategies,
             disabled: crate::disabled_models::shared(),
@@ -534,6 +569,58 @@ impl GatewayState {
     /// 记下「最近一次请求失败」的可读原因（管理面 `last_error`）。
     pub async fn note_last_error(&self, message: impl Into<String>) {
         *self.last_error.write().await = Some(message.into());
+    }
+
+    /// 预算 / 并发闸判定（不改水位）。`policy` 由 Key 策略派生。
+    pub fn budget_check(&self, key_id: &str, policy: &BudgetPolicy) -> BudgetVerdict {
+        self.budget.check(key_id, policy)
+    }
+
+    /// 在途 +1（放行后调用）。
+    pub fn budget_acquire(&self, key_id: &str) {
+        self.budget.acquire(key_id);
+    }
+
+    /// 在途 -1（请求结束 / 失败配平用）。
+    pub fn budget_release(&self, key_id: &str) {
+        self.budget.release(key_id);
+    }
+
+    /// 累加一笔美元成本（日账 + 月账），落盘持久化。
+    pub fn budget_record_cost(&self, key_id: &str, usd: f64) {
+        self.budget.record_cost(key_id, usd);
+    }
+
+    /// 读取某把 Key 的预算水位视图（供查询接口 / 前端展示）。
+    pub fn budget_snapshot(
+        &self,
+        key_id: &str,
+        policy: &BudgetPolicy,
+    ) -> crate::key_budget::BudgetSnapshot {
+        self.budget.snapshot(key_id, policy)
+    }
+
+    /// 解析请求模型名的档位别名：先读用户 `model_aliases.json`，再用当前目录内真实
+    /// 模型名校验目标；目标未收录则原样透传，最后兜底走内置别名表。
+    ///
+    /// 禁用判断与思考档位在**别名解析之后**才生效，映射不改变既有准入闸。
+    pub fn resolve_model_alias(&self, name: &str, region: Region) -> String {
+        let aliases =
+            crate::model_route::load_aliases_cached(&crate::model_route::alias_config_file());
+        let known: HashSet<String> = self
+            .catalogs
+            .current(region)
+            .models
+            .iter()
+            .map(|model| model.id.clone())
+            .collect();
+        let known_aliases = crate::model_route::filter_known(&aliases, &known);
+        let resolved = crate::model_route::resolve_known(name, &known_aliases, &known);
+        if resolved == name {
+            crate::model_route::resolve_request_model(name)
+        } else {
+            resolved
+        }
     }
 
     /// 读取配置快照。
@@ -752,6 +839,7 @@ mod tests {
             "prompt_mode",
             "prompt_file",
             "sticky_ttl_ms",
+            "route_log_keep",
             "pool",
             "allow_model_region_prefix",
             "max_body_mb",
@@ -842,5 +930,66 @@ mod tests {
         assert_eq!(back.port, config.port);
         assert_eq!(back.log_keep, config.log_keep);
         assert_eq!(back.per_key_rate_limit, config.per_key_rate_limit);
+    }
+
+    #[test]
+    fn budget_gate_blocks_daily_budget_exceeded() {
+        let state = GatewayState::new(GatewayConfig::default());
+        state.budget_record_cost("k1", 6.0);
+        let policy = BudgetPolicy {
+            daily_usd: Some(5.0),
+            monthly_usd: None,
+            max_concurrency: None,
+        };
+        assert_eq!(
+            state.budget_check("k1", &policy),
+            BudgetVerdict::Exceeded(BudgetReason::DailyBudget)
+        );
+    }
+
+    #[test]
+    fn budget_gate_blocks_monthly_budget_exceeded() {
+        let state = GatewayState::new(GatewayConfig::default());
+        state.budget_record_cost("k2", 100.0);
+        let policy = BudgetPolicy {
+            daily_usd: None,
+            monthly_usd: Some(100.0),
+            max_concurrency: None,
+        };
+        assert_eq!(
+            state.budget_check("k2", &policy),
+            BudgetVerdict::Exceeded(BudgetReason::MonthlyBudget)
+        );
+    }
+
+    #[test]
+    fn budget_gate_blocks_concurrency_after_limit_and_reopens_on_release() {
+        let state = GatewayState::new(GatewayConfig::default());
+        let policy = BudgetPolicy {
+            daily_usd: None,
+            monthly_usd: None,
+            max_concurrency: Some(2),
+        };
+        state.budget_acquire("k3");
+        state.budget_acquire("k3");
+        assert_eq!(
+            state.budget_check("k3", &policy),
+            BudgetVerdict::Exceeded(BudgetReason::Concurrency)
+        );
+        state.budget_release("k3");
+        assert_eq!(state.budget_check("k3", &policy), BudgetVerdict::Ok);
+    }
+
+    #[test]
+    fn budget_gate_unlimited_policy_never_blocks() {
+        let state = GatewayState::new(GatewayConfig::default());
+        state.budget_record_cost("k4", f64::MAX);
+        for _ in 0..32 {
+            state.budget_acquire("k4");
+        }
+        assert_eq!(
+            state.budget_check("k4", &BudgetPolicy::default()),
+            BudgetVerdict::Ok
+        );
     }
 }

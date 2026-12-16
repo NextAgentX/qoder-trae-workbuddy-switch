@@ -103,6 +103,12 @@ pub struct UnifiedApiKeyRecord {
     pub scope_accounts: Vec<String>,
     #[serde(default)]
     pub scope_groups: Vec<String>,
+    #[serde(default)]
+    pub budget_usd_daily: Option<f64>,
+    #[serde(default)]
+    pub budget_usd_monthly: Option<f64>,
+    #[serde(default)]
+    pub concurrency: Option<u32>,
 }
 
 impl UnifiedApiKeyRecord {
@@ -138,6 +144,9 @@ impl UnifiedApiKeyRecord {
             "scopeMode": self.scope_mode,
             "scopeAccounts": self.scope_accounts,
             "scopeGroups": self.scope_groups,
+            "budgetUsdDaily": self.budget_usd_daily,
+            "budgetUsdMonthly": self.budget_usd_monthly,
+            "concurrency": self.concurrency,
         })
     }
 
@@ -151,6 +160,9 @@ impl UnifiedApiKeyRecord {
             scope_mode: self.scope_mode,
             scope_accounts: self.scope_accounts.clone(),
             scope_groups: self.scope_groups.clone(),
+            budget_usd_daily: self.budget_usd_daily,
+            budget_usd_monthly: self.budget_usd_monthly,
+            concurrency: self.concurrency,
         }
     }
 }
@@ -307,6 +319,9 @@ impl UnifiedApiKeyStore {
             scope_mode: ScopeMode::All,
             scope_accounts: Vec::new(),
             scope_groups: Vec::new(),
+            budget_usd_daily: None,
+            budget_usd_monthly: None,
+            concurrency: None,
         };
         let mut records = self.load();
         records.push(record.clone());
@@ -404,6 +419,9 @@ impl UnifiedApiKeyStore {
                 record.scope_mode = policy.scope_mode;
                 record.scope_accounts = policy.scope_accounts;
                 record.scope_groups = policy.scope_groups;
+                record.budget_usd_daily = policy.budget_usd_daily;
+                record.budget_usd_monthly = policy.budget_usd_monthly;
+                record.concurrency = policy.concurrency;
                 found = true;
                 break;
             }
@@ -714,6 +732,7 @@ mod tests {
                     scope_mode: ScopeMode::Selected,
                     scope_accounts: vec!["u1".into()],
                     scope_groups: vec![],
+                    ..KeyPolicy::default()
                 },
             )
             .unwrap();

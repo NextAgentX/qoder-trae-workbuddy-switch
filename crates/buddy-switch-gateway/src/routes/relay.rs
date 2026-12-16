@@ -20,6 +20,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use buddy_switch_core::modules::account;
+use buddy_switch_core::modules::config as core_config;
+use buddy_switch_core::modules::pricing::BudgetVerdict;
 use buddy_switch_core::modules::region::Region;
 use buddy_switch_core::modules::upstream::UpstreamChatResult;
 
@@ -30,8 +32,11 @@ use crate::pool::{
     classify_event, exclusions, InFlightLease, PickMode, Pool, PoolEntryLike, PoolSummary,
     RealmTag, UpstreamEvent,
 };
+use crate::route_recording::{self, SelectionRecord};
 use crate::session_headers::{self, ConversationContext};
 
+/// C5 · 长流心跳间隔（复用 robustness 口径，出口侧按 `relay::keepalive_interval()` 调）。
+pub use crate::robustness::keepalive_interval;
 /// 会话 id 提取已提到共用层（[`crate::session_headers`]）—— Trae 网关复用同一份实现。
 /// 这里 `pub use` 让既有调用点（`chat.rs` / `messages.rs`）与测试的路径保持不变。
 pub use crate::session_headers::conversation_id_of;
@@ -268,10 +273,10 @@ pub(crate) async fn peek_first_frame(
     Option<axum::body::Bytes>,
     Option<crate::protocol::error_sniffer::SniffedError>,
 ) {
-    // 等首帧的上限：正常首字节在秒级，20s 足够覆盖慢上游。
-    const FIRST_FRAME_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    // 等首帧（响应头）的上限：取自 `robustness::HEADER_TIMEOUT_SECS`，不再各自硬编码。
+    let first_frame_wait = crate::robustness::header_timeout();
 
-    let first = match tokio::time::timeout(FIRST_FRAME_WAIT, response.chunk()).await {
+    let first = match tokio::time::timeout(first_frame_wait, response.chunk()).await {
         Ok(Ok(Some(chunk))) => chunk,
         // 超时 / 传输错误 / 空体：都不判，原样交回。
         _ => return (response, None, None),
@@ -366,6 +371,55 @@ where
     .boxed()
 }
 
+/// SSE 长流心跳帧（SSE 规范允许的注释行；客户端解析器忽略，不构成事件）。
+pub const KEEPALIVE_PING_FRAME: &[u8] = b": ping\n\n";
+
+/// 上游在 `interval` 内沉默时，向下游补一帧 SSE 注释心跳，避免中间层（网关 / CDN /
+/// 代理）把空闲连接掐断。注释帧不改动上游字节语义，也不进入下游事件序列。
+pub fn keepalive_ping<S>(
+    stream: S,
+    interval: std::time::Duration,
+) -> futures_util::stream::BoxStream<'static, Result<axum::body::Bytes, std::io::Error>>
+where
+    S: futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> + Send + 'static,
+{
+    use futures_util::StreamExt;
+    let stream = stream.boxed();
+    if interval.is_zero() {
+        return stream;
+    }
+    futures_util::stream::unfold((stream, false), move |(mut s, done)| async move {
+        if done {
+            return None;
+        }
+        match tokio::time::timeout(interval, s.next()).await {
+            Ok(Some(Ok(chunk))) => Some((Ok(chunk), (s, false))),
+            Ok(Some(Err(error))) => Some((Err(error), (s, true))),
+            Ok(None) => None,
+            // 沉默超时：补发一帧注释心跳，不消费上游新字节。
+            Err(_) => Some((
+                Ok(axum::body::Bytes::from(KEEPALIVE_PING_FRAME)),
+                (s, false),
+            )),
+        }
+    })
+    .boxed()
+}
+
+/// 首块前缀拼回 + reqwest→io 错误归一 + [`keepalive_ping`] 心跳的一站式包装，
+/// 供未接 idle 闸门的 Responses / Anthropic 出口统一复用。
+pub fn prefix_with_keepalive(
+    prefix: Option<axum::body::Bytes>,
+    response: reqwest::Response,
+    interval: std::time::Duration,
+) -> futures_util::stream::BoxStream<'static, Result<axum::body::Bytes, std::io::Error>> {
+    use futures_util::StreamExt;
+    let mapped = prefix_stream(prefix, response).map(|item| {
+        item.map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))
+    });
+    keepalive_ping(mapped, interval)
+}
+
 /// 非流式：把 peek 取走的首块拼回正文，再读出剩余全部字节。
 pub async fn body_text_with_prefix(
     prefix: Option<axum::body::Bytes>,
@@ -457,8 +511,34 @@ pub async fn relay(
         }
     }
 
+    // C4 · 预算 / 并发闸（同样在选号之前；超限不占在途、不发请求）。
+    let budget_key: Option<String> = request
+        .key_policy
+        .as_ref()
+        .map(|_| request.key_id_for_policy().to_string());
+    if let Some(policy) = request.key_policy.as_ref() {
+        let key_id = request.key_id_for_policy();
+        let budget_policy = policy.budget_policy();
+        if let BudgetVerdict::Exceeded(reason) = state.budget_check(key_id, &budget_policy) {
+            return Err(RelayFailure {
+                error: GatewayError::KeyBudgetExceeded { reason },
+                account: String::new(),
+                uid: String::new(),
+                upstream_message: String::new(),
+                sanitized: false,
+                event: None,
+                fallback: None,
+            });
+        }
+        state.budget_acquire(key_id);
+    }
+
     let probe_tag = next_probe_tag();
     let outcome = relay_hops(state, request, &probe_tag).await;
+    // 在途配平：请求结束（成功或失败）归还并发槽位，与既有在途租约同一边界。
+    if let Some(key_id) = &budget_key {
+        state.budget_release(key_id);
+    }
     // 唯一失败出口 ⇒ 在这里记一次，覆盖全部失败路径（含无可用账号、含 biz）。
     // 上游原文优先于错误码文案：用户排查时「402 余额不足」比「no_credential」有用。
     if let Err(failure) = &outcome {
@@ -1297,6 +1377,47 @@ async fn relay_once(
 
         let uid = account::get_str(&account_value, "uid").unwrap_or_default();
         let account_name = account::account_display_name(&account_value);
+
+        // C2 · 落路由决策台账（best-effort：写失败只记运行日志，不阻断请求）。
+        {
+            let home = core_config::home_dir();
+            let scope = scope_key(request.region);
+            let keep = buddy_switch_core::modules::route_decision::resolve_keep(Some(
+                config.route_log_keep,
+            ));
+            let candidates = {
+                let pool = state.pool.read().await;
+                route_recording::build_candidates(
+                    &pool,
+                    &request.model,
+                    now_ms,
+                    Some(realm),
+                    &tried,
+                    allowed.as_ref(),
+                    config.pool.max_in_flight,
+                    config.pool.max_in_flight_global,
+                    &pool.decision_policy(),
+                )
+            };
+            let sticky = preferred_uid.as_deref() == Some(uid.as_str());
+            let record = SelectionRecord {
+                trace_id: request.trace_id.clone().unwrap_or_default(),
+                ts: now_ms,
+                model: request.model.clone(),
+                policy: strategy_label(diag_strategy.as_ref()).to_string(),
+                sticky,
+                chosen: Some(uid.clone()),
+                failover: !attempts.is_empty(),
+            };
+            let log = route_recording::open_log(&home, scope, keep);
+            if let Err(err) = route_recording::record_selection(&log, record, candidates) {
+                buddy_switch_core::modules::runtime_log::log(
+                    buddy_switch_core::modules::runtime_log::Level::Warn,
+                    "route-recording",
+                    &format!("写入路由决策台账失败：{err}"),
+                );
+            }
+        }
         let _risk_permit = match crate::risk_controls::admit_request(
             &state.risk_store,
             "workbuddy",
@@ -2550,15 +2671,24 @@ pub async fn record_ledger(
     uid: &str,
     model: &str,
     credit: f64,
-    tokens: i64,
+    prompt: u64,
+    completion: u64,
+    cached: u64,
     // ★ issue #76：非流式路径的按密钥 token 记账（流式走 `stream_sinks` 的 KeyUsageSink）。
     key: Option<&crate::apikey::KeyActor>,
 ) {
     let now_ms = timeutil::now_ms();
+    let tokens = prompt.saturating_add(completion) as i64;
     if let Some(actor) = key {
         // `record_tokens` 内部已判 `total == 0` 跳过（不写 0 样本）。
         if tokens > 0 {
             actor.record_tokens(tokens as u64, now_ms);
+        }
+        // C4 · 按价格表把 input / output / cached 三类 token 都折算成美元，计入这把
+        // Key 的日 / 月预算账（cached 用上游 `cachedTokens` 口径，不与 input 重复计费）。
+        let usd = state.prices.cost_usd(model, prompt, completion, cached);
+        if usd > 0.0 {
+            state.budget_record_cost(&actor.key_id, usd);
         }
     }
     if uid.is_empty() {
@@ -2569,6 +2699,28 @@ pub async fn record_ledger(
         .write()
         .await
         .record_ledger(uid, model, credit, tokens, now_ms);
+}
+
+/// 从上游 usage 拆出 `(prompt, completion, cached)`；缺失按 0。
+///
+/// `cached` 走 `usage_tap::cached_tokens_from_usage` 的多别名口径；它是 input 的子集，
+/// 价格表内部按 `cached.min(input)` 去重，调用方不要把 cached 再加进 prompt。
+pub fn usage_split(usage: Option<&Value>) -> (u64, u64, u64) {
+    let Some(usage) = usage else {
+        return (0, 0, 0);
+    };
+    let prompt = usage
+        .get("prompt_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as u64;
+    let completion = usage
+        .get("completion_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as u64;
+    let cached = crate::protocol::usage_tap::cached_tokens_from_usage(usage).unwrap_or(0);
+    (prompt, completion, cached)
 }
 
 /// 从聚合后的 usage 字段提取 `(credit, token 总数)`。
@@ -3135,6 +3287,44 @@ mod tests {
         // 负数被钳制，避免污染账本
         let negative = json!({"prompt_tokens": -5, "completion_tokens": 2});
         assert_eq!(usage_of(Some(&negative)), (0.0, 2));
+    }
+
+    #[test]
+    fn usage_split_reads_prompt_completion_cached() {
+        // 带 `prompt_tokens_details.cached_tokens`（OpenAI / DeepSeek 口径）。
+        let usage = json!({
+            "prompt_tokens": 100,
+            "completion_tokens": 40,
+            "prompt_tokens_details": { "cached_tokens": 64 },
+        });
+        let (prompt, completion, cached) = usage_split(Some(&usage));
+        assert_eq!((prompt, completion, cached), (100, 40, 64));
+
+        // 缺字段 / 空 usage 按 0；cached 是 input 子集，价格表内部去重，不重复计费。
+        assert_eq!(usage_split(None), (0, 0, 0));
+        assert_eq!(usage_split(Some(&json!({}))), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn keepalive_emits_ping_on_silence_and_passthroughs_bytes() {
+        use futures_util::StreamExt;
+        use std::time::Duration;
+
+        // 上游一直沉默：间隔到点后补发一帧注释心跳。
+        let silent = futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>();
+        let mut alive = keepalive_ping(silent, Duration::from_millis(10));
+        let ping = alive.next().await.expect("沉默应补发心跳帧");
+        assert_eq!(ping.unwrap().as_ref(), KEEPALIVE_PING_FRAME);
+
+        // 上游有字节：原样透传，不插入心跳。
+        let data = axum::body::Bytes::from("data: hello\n\n");
+        let upstream =
+            futures_util::stream::once(
+                async move { Ok::<axum::body::Bytes, std::io::Error>(data) },
+            );
+        let mut passthrough = keepalive_ping(upstream, Duration::from_secs(30));
+        let got = passthrough.next().await.expect("透传字节").unwrap();
+        assert_eq!(got.as_ref(), b"data: hello\n\n");
     }
 
     #[test]

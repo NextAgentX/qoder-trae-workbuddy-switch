@@ -880,7 +880,15 @@ const GATEWAY = {
          · 缺 `credit` 键 = 升级前的老条目 ⇒ 显示 `—`（与「没上报」刻意区分）。
        取值与 `tokens` 大致同量级（约 1k token ≈ 0.001~0.002 积分），别在这里编「1k token = 0.06」。 */
     logs: [
-      { time: "10:38:12", region: "国内版", model: "claude-sonnet-4.5", account: "jackey", status: 200, ms: 842, tokens: 1284, credit: 0.002 },
+      { time: "10:38:12", region: "国内版", model: "claude-sonnet-4.5", account: "jackey", status: 200, ms: 842, tokens: 1284, credit: 0.002,
+        decision: {
+          chosen: "jackey", sticky: true,
+          candidates: [
+            { uid: "jackey", weight: 12, excluded: false, reason: null },
+            { uid: "qa-bot", weight: 6, excluded: true, reason: "余额为 0" },
+            { uid: "team-shared", weight: 4, excluded: true, reason: "冷却中" },
+          ],
+        } },
       { time: "10:37:44", region: "国际版", model: "gpt-5-codex", account: "team-shared", status: 200, ms: 610, tokens: 402, credit: 0.0005 },
       { time: "10:36:02", region: "国内版", model: "claude-opus-4.1", account: "jackey", status: 200, ms: 1420, tokens: 3105, credit: 0.004 },
       { time: "10:34:51", region: "国内版", model: "gpt-5-codex", account: "qa-bot", status: 429, ms: 121, tokens: 0, credit: 0 },

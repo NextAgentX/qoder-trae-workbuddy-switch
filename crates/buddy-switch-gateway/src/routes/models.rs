@@ -143,6 +143,12 @@ pub fn snapshot_view(snapshot: &CatalogSnapshot, max_context: bool) -> serde_jso
         model.refresh_derived();
     }
     let mut value = serde_json::to_value(&snapshot).unwrap_or(serde_json::Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        // 目录变更可视：`revision` = 当前模型条数（目录增删即变），`updatedAt` 对齐拉取时间，
+        // 供前端在目录被后台刷新后提示 / 比对。
+        object.insert("revision".into(), serde_json::json!(snapshot.models.len()));
+        object.insert("updatedAt".into(), serde_json::json!(snapshot.fetched_at));
+    }
     if let Some(rows) = value.get_mut("models").and_then(|v| v.as_array_mut()) {
         // ★ 图片能力（issue #101）：与出口 ① 走**同一个**解析点 —— 管理面显示的能力必须
         //   就是网关真正下发的那一份，否则用户改了覆盖、界面点头、客户端却看不到。

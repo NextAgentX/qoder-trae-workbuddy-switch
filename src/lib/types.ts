@@ -2567,6 +2567,10 @@ export interface CatalogSnapshot {
   models: CatalogModel[];
   /** 降级说明（如「上游接口可能已变更」）。 */
   note?: string | null;
+  /** 目录变更版本：当前模型条数（目录增删即变），供前端比对 / 提示。 */
+  revision?: number;
+  /** 目录最近更新时间（毫秒），对齐 `fetched_at`。 */
+  updatedAt?: number | null;
 }
 
 /**
@@ -2823,6 +2827,11 @@ export interface GatewayLogEntry {
   promptTokens?: number | null;
   completionTokens?: number | null;
   /**
+   * ★ issue #154：命中上游前缀缓存的输入 token（与后端 `cachedTokens` 同源）。
+   * `null` = 上游未返回；`undefined` = 旧日志。看板缓存命中率按此字段复算。
+   */
+  cachedTokens?: number | null;
+  /**
    * **上游上报的积分消耗**（`usage.credit`）。
    *
    * 改造前的旧日志没有这个字段（那时 `RequestMeta` 不记 credit）⇒ 可选。
@@ -2859,6 +2868,38 @@ export interface GatewayLogEntry {
    * 开启后与 `attempts` 配合，能回答「为什么是它、为什么不是别的号」。
    */
   selectionReason?: string | null;
+  /**
+   * ★ 调用方 trace id（`x-trace-id` 头透传）。与决策台账按 `traceId` 对齐：
+   * `null`/`undefined` = 老条目 / 无头部。
+   */
+  traceId?: string | null;
+  /**
+   * ★ C2：本次请求的选号决策台账记录（`route_decisions.jsonl` 一行，按 traceId 对齐）。
+   *
+   * `null`/`undefined` = 该请求未带出决策记录（老条目 / 后端尚未写台账）。
+   * 用于请求详情回答「为什么是这个号 / 排除了谁」。
+   */
+  decision?: RouteDecisionRecord | null;
+}
+
+/** 选号决策台账里的一个候选（与后端 `route_recording::DecisionCandidate` 同源）。 */
+export interface RouteCandidate {
+  uid: string;
+  weight: number;
+  excluded: boolean;
+  reason: string | null;
+}
+
+/** 选号决策记录（`<home>/<scope>/route_decisions.jsonl` 的一行）。 */
+export interface RouteDecisionRecord {
+  traceId: string;
+  ts: number;
+  model: string;
+  policy: string;
+  sticky: boolean;
+  chosen: string | null;
+  candidates: RouteCandidate[];
+  failover: boolean;
 }
 
 /** 换号链的一环（与后端 `error::UpstreamAttempt` 的 `to_value` 同源）。 */

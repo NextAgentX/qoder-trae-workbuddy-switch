@@ -1282,6 +1282,9 @@ mod tests {
             scope_mode: crate::apikey::ScopeMode::All,
             scope_accounts: Vec::new(),
             scope_groups: Vec::new(),
+            budget_usd_daily: None,
+            budget_usd_monthly: None,
+            concurrency: None,
         }
     }
 

@@ -113,6 +113,8 @@ pub async fn messages_for_region(
             }
         }
     };
+    // C6 · 档位昵称别名 → 目录内真实模型名；未命中透传。
+    let model = state.resolve_model_alias(&model, region);
 
     // ★ 出口 ②（P11）：与 `/v1/chat/completions` 同源 —— 被禁用的模型直接拒绝（读同一份 `disabled`）。
     {
@@ -177,7 +179,7 @@ pub async fn messages_for_region(
                 session_key.clone(),
                 turn_key.as_deref(),
                 inbound_request_id.as_deref(),
-                trace_id,
+                trace_id.clone(),
                 key_ref,
             )
             .await;
@@ -217,6 +219,7 @@ pub async fn messages_for_region(
                     attempts: Vec::new(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
+                    trace_id: trace_id.clone(),
                 }
                 .to_value(),
             );
@@ -253,6 +256,7 @@ pub async fn messages_for_region(
                     attempts: Vec::new(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
+                    trace_id: trace_id.clone(),
                 }
                 .to_value(),
             );
@@ -316,6 +320,7 @@ pub async fn messages_for_region(
                         attempts: log_attempts.clone(),
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason: selection_reason.clone(),
+                        trace_id: trace_id.clone(),
                     },
                     started,
                     &uid,
@@ -328,7 +333,11 @@ pub async fn messages_for_region(
                 sse_response(
                     AnthropicSseStream::new(
                         crate::protocol::usage_tap::UsageTap::new(
-                            relay::prefix_stream(prefix, response),
+                            relay::prefix_with_keepalive(
+                                prefix,
+                                response,
+                                relay::keepalive_interval(),
+                            ),
                             sinks,
                         )
                         // ★ 流内信封错误：与 chat 路由同一判据，只是错误体形状不同。
@@ -384,6 +393,7 @@ pub async fn messages_for_region(
                             attempts: Vec::new(),
                             // ★ 选号原因（诊断开启时才会被填）。
                             selection_reason: None,
+                            trace_id: trace_id.clone(),
                         }
                         .to_value(),
                     );
@@ -447,6 +457,7 @@ pub async fn messages_for_region(
                         attempts: log_attempts,
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason,
+                        trace_id: trace_id.clone(),
                     }
                     .to_value(),
                 );
