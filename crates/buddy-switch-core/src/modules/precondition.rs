@@ -64,18 +64,35 @@ impl PreconditionFailure {
     }
 }
 
-/// 切号目标账号必备字段。缺任一项 ⇒ 写入前拦截（上游改信封 / 字段名的漂移场景）。
-const REQUIRED_ACCOUNT_FIELDS: &[&str] = &["uid", "access_token", "refresh_token"];
+/// 各平台账号记录里写入前必须齐全的字段。
+///
+/// 与 `platforms/<id>/manifest.json` 的 `authFile.fields` 声明对齐：新增平台时先在 manifest
+/// 声明信封字段，再在这里补对应账号记录键，避免把 WorkBuddy 信封形状硬编码到通用预检里。
+/// 目前三平台账号记录键一致（`uid` / `access_token` / `refresh_token`）；未来若某平台
+/// 信封改字段名，按平台分流即可，不必动其它平台的预检。
+fn required_fields_for(product: &str) -> &'static [&'static str] {
+    match product {
+        "trae" | "qoder" | "loomy" | "raccoon" | "doubao" => {
+            &["uid", "access_token", "refresh_token"]
+        }
+        // `workbuddy` 与未知平台走同一套最小必备字段。
+        _ => &["uid", "access_token", "refresh_token"],
+    }
+}
 
 /// 校验账号对象必备字段是否齐全；返回缺失项列表（空 = 通过）。
-pub fn missing_required_fields(account: &Value) -> Vec<PreconditionFailure> {
+///
+/// `product` 为平台稳定标识（`workbuddy` / `trae` / `qoder` …），决定按哪份清单预检。
+pub fn missing_required_fields_for(product: &str, account: &Value) -> Vec<PreconditionFailure> {
     let mut failures = Vec::new();
-    for field in REQUIRED_ACCOUNT_FIELDS {
-        let present = account
-            .get(*field)
-            .and_then(Value::as_str)
-            .map(|value| !value.trim().is_empty())
-            .unwrap_or(false);
+    for field in required_fields_for(product) {
+        // 加密信封是对象（`$wbEncrypted`）：视为在场，交给下游信封分支判定；
+        // 只有真缺失 / 空串才判预检失败，避免把「已加密」误报成「缺字段」。
+        let present = match account.get(*field) {
+            Some(Value::String(value)) => !value.trim().is_empty(),
+            Some(Value::Object(_)) => true,
+            _ => false,
+        };
         if !present {
             failures.push(PreconditionFailure::new(
                 PreconditionKind::FieldPresent,
@@ -86,6 +103,11 @@ pub fn missing_required_fields(account: &Value) -> Vec<PreconditionFailure> {
         }
     }
     failures
+}
+
+/// 校验 WorkBuddy 账号必备字段（兼容旧调用方的薄包装）。
+pub fn missing_required_fields(account: &Value) -> Vec<PreconditionFailure> {
+    missing_required_fields_for("workbuddy", account)
 }
 
 /// 进程名比对：实际进程名（去掉 `.exe` / `.app` / `.bin` 后缀）必须落在预期 stem
@@ -130,16 +152,21 @@ pub fn encode_upstream_changed(failures: &[PreconditionFailure]) -> String {
     error.to_wire()
 }
 
-/// 切号写前预检：账号必备字段齐全才允许继续。
+/// 按平台做写前预检：该平台必备字段齐全才允许继续。
 ///
 /// 返回 `Ok(())` 表示预检通过；`Err` 是带 `err.upstream.changed` 码的 wire 字符串。
 /// 调用方必须在任何文件写入之前调用本函数；失败时不得落盘。
-pub fn check_switch_target(account: &Value) -> Result<(), String> {
-    let failures = missing_required_fields(account);
+pub fn check_account_for(product: &str, account: &Value) -> Result<(), String> {
+    let failures = missing_required_fields_for(product, account);
     if failures.is_empty() {
         return Ok(());
     }
     Err(encode_upstream_changed(&failures))
+}
+
+/// 切号写前预检（WorkBuddy，兼容旧调用方）。
+pub fn check_switch_target(account: &Value) -> Result<(), String> {
+    check_account_for("workbuddy", account)
 }
 
 #[cfg(test)]
@@ -179,6 +206,23 @@ mod tests {
         });
         assert!(check_switch_target(&account).is_ok());
         assert!(missing_required_fields(&account).is_empty());
+    }
+
+    /// 各平台必备字段清单与 manifest 对齐：缺 `refresh_token` 时三平台都判不通过。
+    #[test]
+    fn per_platform_required_fields_are_manifest_aligned() {
+        let partial = json!({"uid": "u", "access_token": "a"});
+        for product in ["workbuddy", "trae", "qoder"] {
+            assert!(
+                missing_required_fields_for(product, &partial)
+                    .iter()
+                    .any(|f| f.location == "account.refresh_token"),
+                "{product} 缺 refresh_token 必须预检失败"
+            );
+        }
+        let complete = json!({"uid": "u", "access_token": "a", "refresh_token": "r"});
+        assert!(missing_required_fields_for("trae", &complete).is_empty());
+        assert!(check_account_for("qoder", &complete).is_ok());
     }
 
     /// 进程名比对：stem 命中即放行，空名 / 改名都判不匹配。
