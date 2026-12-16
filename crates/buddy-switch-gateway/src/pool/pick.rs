@@ -2473,4 +2473,118 @@ mod tests {
             "本轮已试过的号同样不算"
         );
     }
+
+    // ── C1 · 选号语义收口（#286 复现与可证伪护栏）─────────────────────
+
+    /// 硬约束逐条钉住：缺凭据 / 需重登 / 模型冷却 / 在途满，任一不过即不可选；
+    /// 全部满足才可选。变异验证：把 `entry_usable` 里任一判据删掉 ⇒ 对应用例变红。
+    #[test]
+    fn hard_constraints_each_block_selection() {
+        let policy = policy();
+
+        // 基线：健康账号可选。
+        let mut healthy = base_entry("ok");
+        let mut entries = pool_of(vec![healthy.clone()]);
+        assert!(is_usable(&entries, &policy, "ok", NOW, "m"));
+
+        // 账号库已无残留 ⇒ 不可选。
+        healthy.present_in_store = false;
+        entries = pool_of(vec![healthy.clone()]);
+        assert!(!is_usable(&entries, &policy, "ok", NOW, "m"));
+
+        // 需重新登录 ⇒ 不可选。
+        healthy.present_in_store = true;
+        healthy.needs_relogin = true;
+        entries = pool_of(vec![healthy.clone()]);
+        assert!(!is_usable(&entries, &policy, "ok", NOW, "m"));
+
+        // 该模型冷却中 ⇒ 不可选（其它模型不受影响，见下一条）。
+        healthy.needs_relogin = false;
+        let cooled = cooling_entry("ok", "m", NOW + 60_000);
+        entries = pool_of(vec![cooled]);
+        assert!(!is_usable(&entries, &policy, "ok", NOW, "m"));
+
+        // 在途占满 ⇒ 不可选（policy.max_in_flight = 3）。
+        let mut busy = base_entry("busy");
+        busy.in_flight = 3;
+        entries = pool_of(vec![busy]);
+        assert!(!is_usable(&entries, &policy, "busy", NOW, "m"));
+    }
+
+    /// 模型级冷却按模型隔离：被 `m1` 罚过的号，请求 `m2` 仍可选。
+    #[test]
+    fn model_cooldown_is_scoped_per_model() {
+        let policy = policy();
+        let cooled = cooling_entry("a", "m1", NOW + 60_000);
+        let entries = pool_of(vec![cooled]);
+        assert!(!is_usable(&entries, &policy, "a", NOW, "m1"));
+        assert!(
+            is_usable(&entries, &policy, "a", NOW, "m2"),
+            "冷却的是 m1，请求 m2 不得连坐"
+        );
+    }
+
+    /// #286 复现：粘性 / 偏好指向一个不可用账号时，**不得照办**，必须回落可选账号；
+    /// 偏好不能越过健康、冷却、在途、白名单这些硬约束。
+    ///
+    /// 可证伪：把 `pick_with_preference` 里的 `is_usable` 判据去掉 ⇒ 本用例选出 `cool`、红。
+    #[test]
+    fn preference_never_binds_to_an_unusable_account() {
+        let policy = policy();
+        let mut seq = 0;
+        let tried = HashSet::new();
+        let excluded = HashSet::new();
+        // `cool` 模型冷却中，`ok` 健康。
+        let entries = pool_of(vec![
+            cooling_entry("cool", "m", NOW + 60_000),
+            base_entry("ok"),
+        ]);
+        let input = PickInput {
+            realm: None,
+            model: "m",
+            tried: &tried,
+            excluded: &excluded,
+            allowed: None,
+            mode: PickMode::Weighted,
+            seed: 5,
+        };
+        let picked = super::pick_with_preference(
+            &mut entries.clone(),
+            &mut seq,
+            &policy,
+            NOW,
+            &input,
+            Some("cool"),
+        );
+        assert_eq!(
+            picked.as_deref(),
+            Some("ok"),
+            "偏好指向冷却账号时必须回落健康账号，不能粘在不可用号上"
+        );
+    }
+
+    /// 跨平台 / 跨域分流：限定 realm 时，别的域的账号不参与选号。
+    #[test]
+    fn realm_filter_excludes_other_platform_accounts() {
+        let policy = policy();
+        let mut cn = base_entry("cn");
+        cn.realm = Some(RealmTag::Cn);
+        let mut global = base_entry("global");
+        global.realm = Some(RealmTag::Global);
+        let entries = pool_of(vec![cn, global]);
+        let tried = HashSet::new();
+        let excluded = HashSet::new();
+        let input = PickInput {
+            realm: Some(RealmTag::Cn),
+            model: "m",
+            tried: &tried,
+            excluded: &excluded,
+            allowed: None,
+            mode: PickMode::Weighted,
+            seed: 9,
+        };
+        let mut seq = 0;
+        let picked = super::pick(&mut entries.clone(), &mut seq, &policy, NOW, &input);
+        assert_eq!(picked.as_deref(), Some("cn"), "只应选 CN 域账号");
+    }
 }

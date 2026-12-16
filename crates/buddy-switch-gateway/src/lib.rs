@@ -43,11 +43,15 @@ pub mod pool;
 pub mod protocol;
 // E1 · 代理 KPI 的真实计数（今日代理请求 / 今日换号；落盘，跨重启不丢）。
 pub mod proxy_kpi;
+// C3 · 路由观测看板聚合：由账本复算成功率 / failover 占比 / TTFB 分位。
+pub mod observability;
+// C5 · 网关健壮性策略面：413 判定 / 超时拆分 / keepalive / 错误信封脱敏。
 /// Qoder 的 OpenAI / Anthropic 兼容网关（**平行第三套实现**，独立端口 57895）。
 pub mod qoder;
 /// 三平台网关对共享风控准入与持久化状态的接线。
 pub mod risk_controls;
 pub mod rng;
+pub mod robustness;
 pub mod routes;
 pub mod session_headers;
 pub mod state;

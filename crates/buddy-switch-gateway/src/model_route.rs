@@ -142,6 +142,44 @@ pub fn region_prefix(region: Region) -> &'static str {
     }
 }
 
+// ── 模型别名映射（方向 C6）──────────────────────────────────────────
+//
+// 别名（`haiku` / `sonnet` / `opus` 这类档位昵称）→ 目录内真实模型名。
+// 解析引擎在这里；**真实目标模型由目录 / 用户配置给出**，本模块不臆造上游型号：
+// 内置表默认空，未命中的名字原样透传（不新增 400 路径，也不改「裸模型名校验」规则）。
+
+/// 一条别名映射：`alias`（档位昵称）→ `target`（目录内真实模型名）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelAlias {
+    /// 档位别名（大小写不敏感匹配）。
+    pub alias: String,
+    /// 真实模型名。
+    pub target: String,
+}
+
+/// 内置别名表。目标模型必须落在模型目录内；目录未收录的档位别名不落表，
+/// 避免把请求导向一个不存在的上游型号。
+pub fn builtin_aliases() -> Vec<ModelAlias> {
+    Vec::new()
+}
+
+/// 在别名表中查目标；精确、大小写不敏感、忽略首尾空白。未命中返回 `None`。
+pub fn alias_target<'a>(name: &str, aliases: &'a [ModelAlias]) -> Option<&'a str> {
+    let needle = name.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    aliases
+        .iter()
+        .find(|entry| entry.alias.trim().to_ascii_lowercase() == needle)
+        .map(|entry| entry.target.as_str())
+}
+
+/// 解析别名：命中返回真实模型名；未命中原样返回 `name`（含前缀由调用方先剥离）。
+pub fn resolve_alias(name: &str, aliases: &[ModelAlias]) -> String {
+    alias_target(name, aliases).unwrap_or(name).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +343,44 @@ mod tests {
                 "{model} 应解析回 {region:?}"
             );
         }
+    }
+
+    // ── C6 别名映射 ────────────────────────────────────────────────
+
+    #[test]
+    fn alias_resolves_case_insensitively_and_trims_whitespace() {
+        let aliases = vec![
+            ModelAlias {
+                alias: "sonnet".into(),
+                target: "deepseek-v4-pro".into(),
+            },
+            ModelAlias {
+                alias: "opus".into(),
+                target: "glm-5.2".into(),
+            },
+        ];
+        assert_eq!(alias_target("Sonnet", &aliases), Some("deepseek-v4-pro"));
+        assert_eq!(alias_target("  opus ", &aliases), Some("glm-5.2"));
+        assert_eq!(resolve_alias("SONNET", &aliases), "deepseek-v4-pro");
+    }
+
+    #[test]
+    fn unknown_alias_passes_through_unchanged() {
+        let aliases = vec![ModelAlias {
+            alias: "haiku".into(),
+            target: "glm-5.2".into(),
+        }];
+        assert_eq!(alias_target("sonnet", &aliases), None);
+        assert_eq!(
+            resolve_alias("deepseek-v4-pro", &aliases),
+            "deepseek-v4-pro"
+        );
+        assert_eq!(resolve_alias("", &aliases), "");
+    }
+
+    #[test]
+    fn builtin_alias_table_is_empty_by_default_no_fabricated_targets() {
+        // 内置表默认空：真实目标由目录 / 用户配置给出，不在代码里臆造上游型号。
+        assert!(builtin_aliases().is_empty());
     }
 }
