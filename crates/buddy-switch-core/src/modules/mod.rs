@@ -122,3 +122,7 @@ pub mod vscode_ext;
 pub mod vscode_session;
 pub mod vscode_session_link;
 pub mod vscode_session_sync;
+// E1/A3 · 平台 manifest（声明式兼容清单）—— 影子双读期对照源，含 compat 段与兼容等级判定。
+pub mod platform_manifest;
+// E2/E3/E4 · 插件骨架：声明式清单 + 信任 / 权限裁决（默认保守，外部插件默认不加载）。
+pub mod plugins;

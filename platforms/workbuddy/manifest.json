@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "workbuddy",
+  "displayName": "WorkBuddy",
+  "labelKey": "product.workbuddy",
+  "home": "/",
+  "slug": "wb",
+  "dirName": ".",
+  "kind": "builtin",
+  "scopes": ["wb-cn", "wb-global"],
+  "regions": ["cn", "global"],
+  "capabilities": ["checkin", "travel", "credits", "oauth", "gateway", "autoRotate", "sessionCopy"],
+  "paths": [],
+  "processNames": [],
+  "authFile": {
+    "kind": "workbuddy-session",
+    "fields": ["session-credential", "refresh-credential"]
+  },
+  "compat": {
+    "versions": { "min": null, "max": null },
+    "fingerprints": [".workbuddy", ".workbuddy-ai"],
+    "refreshWindow": { "kind": "preset", "minutes": 30 }
+  },
+  "checkin": { "supported": true },
+  "credits": { "supported": true },
+  "gateway": { "namespace": "wb", "protocols": ["openai-compatible"] },
+  "riskLevel": "low",
+  "level": "official"
+}

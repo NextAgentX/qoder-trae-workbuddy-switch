@@ -1,0 +1,157 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://buddy-switch.local/platforms/manifest.schema.json",
+  "title": "Buddy Switch 平台 manifest（E1/A3 声明式兼容清单）",
+  "description": "前后端共享的单平台声明。一个平台 = 一份 manifest + 一个适配器；既有 6 个核心作用域 id 冻结不变。影子双读期：旧硬编码表保留一轮，manifest 作为对照源，对拍测试守住零回归。",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "displayName",
+    "scopes",
+    "regions",
+    "capabilities",
+    "compat",
+    "riskLevel",
+    "level"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "manifest 结构版本；不兼容变更时递增。"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "description": "平台稳定标识；与后端 Product::as_str / 前端 Product 对齐。"
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "labelKey": {
+      "type": "string",
+      "description": "可选：前端词表键（存在时优先走词表，语言切换才生效）。"
+    },
+    "home": {
+      "type": "string",
+      "description": "可选：该平台首页路径。"
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "description": "作用域路径段短标识（wb / trae / qoder …）。"
+    },
+    "dirName": {
+      "type": "string",
+      "description": "数据目录名；WB 用根 \".\"，其余平台用独立目录。"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["builtin", "external"],
+      "description": "builtin = 内置可切换产品；external = 第三方积分来源。"
+    },
+    "scopes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 1,
+      "description": "该平台声明的全部作用域（顺序即 UI 展示顺序）。"
+    },
+    "regions": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["cn", "global"] },
+      "minItems": 1
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "checkin",
+          "travel",
+          "credits",
+          "oauth",
+          "gateway",
+          "autoRotate",
+          "sessionCopy"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "paths": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "客户端 / 认证文件的预期路径（相对或绝对模板），供漂移预检对照。"
+    },
+    "processNames": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "客户端进程名指纹（小写匹配）。"
+    },
+    "authFile": {
+      "type": "object",
+      "description": "认证文件形态声明：kind + 字段指纹；不允许承载任何明文凭据。",
+      "additionalProperties": true
+    },
+    "compat": {
+      "type": "object",
+      "required": ["versions", "fingerprints", "refreshWindow"],
+      "additionalProperties": false,
+      "properties": {
+        "versions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min": { "type": ["string", "null"], "description": "已验证区间下界（含）；null = 不设下界。" },
+            "max": { "type": ["string", "null"], "description": "已验证区间上界（含）；null = 不设上界。" }
+          }
+        },
+        "fingerprints": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "认证文件 / 数据目录 / 信封格式的稳定指纹（不含凭据内容）。"
+        },
+        "refreshWindow": {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "type": "string", "enum": ["preset", "sliding"], "description": "刷新窗口类型。" },
+            "minutes": { "type": ["integer", "null"], "minimum": 1, "description": "窗口分钟数（可选）。" }
+          }
+        }
+      }
+    },
+    "checkin": {
+      "type": "object",
+      "properties": {
+        "supported": { "type": "boolean" }
+      }
+    },
+    "credits": {
+      "type": "object",
+      "properties": {
+        "supported": { "type": "boolean" }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespace": { "type": "string" },
+        "protocols": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "riskLevel": {
+      "type": "string",
+      "enum": ["low", "medium", "high"]
+    },
+    "level": {
+      "type": "string",
+      "enum": ["official", "community", "experimental"],
+      "description": "平台成熟度分级：官方 / 社区 / 实验。"
+    }
+  }
+}

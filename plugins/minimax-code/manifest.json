@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "minimax-code",
+  "name": "MiniMax Code（实验级占位）",
+  "kind": "platform",
+  "level": "experimental",
+  "enabled": false,
+  "permissions": {
+    "readConfig": false,
+    "writeConfig": false,
+    "switchAccount": false,
+    "checkin": false
+  },
+  "trust": {
+    "trusted": false,
+    "sha256": null
+  },
+  "endpoints": [],
+  "scopes": [],
+  "capabilities": [],
+  "compat": {
+    "versions": { "min": null, "max": null },
+    "fingerprints": [],
+    "refreshWindow": { "kind": "preset", "minutes": 30 }
+  },
+  "note": "G 方向候选平台（issue #269）的实验级占位。按 E1 验收尺子：正式接入应只新增本 manifest + 一个适配器文件，不改 registry.ts 主体与页面组件。当前默认不加载、UI 不可见；适配器（登录 / 签到 / 额度 / 切号至少两项）尚未实现，见 docs/guides/plugins.md。"
+}

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "trae",
+  "displayName": "Trae",
+  "labelKey": "product.trae",
+  "home": "/trae/accounts",
+  "slug": "trae",
+  "dirName": "trae",
+  "kind": "builtin",
+  "scopes": ["trae-cn", "trae-global"],
+  "regions": ["cn", "global"],
+  "capabilities": ["checkin", "credits", "oauth", "gateway"],
+  "paths": [],
+  "processNames": [],
+  "authFile": {
+    "kind": "trae-cloud-ide",
+    "fields": ["session-credential"]
+  },
+  "compat": {
+    "versions": { "min": null, "max": null },
+    "fingerprints": ["trae"],
+    "refreshWindow": { "kind": "preset", "minutes": 30 }
+  },
+  "checkin": { "supported": true },
+  "credits": { "supported": true },
+  "gateway": { "namespace": "trae", "protocols": ["openai-compatible"] },
+  "riskLevel": "low",
+  "level": "official"
+}
