@@ -495,6 +495,9 @@ pub struct KeyActor {
     /// 没有这个标签，产品线的「按密钥看用量」会把网关的 Key 当成一把「已删除的本地 Key」
     /// （显示成短 id），用户永远对不上。
     pub scope: &'static str,
+    /// ★ D3：绑定的接入客户端 id（`claude-code` / `codex` / …）；`None` = 通用 Key。
+    /// 随 actor 带进中继，供鉴权 / 记账 / 决策元数据读取，不在台账层另存一份。
+    pub client: Option<String>,
 }
 
 impl KeyActor {
@@ -509,7 +512,14 @@ impl KeyActor {
             policy,
             usage,
             scope,
+            client: None,
         }
+    }
+
+    /// 带上绑定的接入客户端（builder 风格，不改既有 `new` 调用点）。
+    pub fn with_client(mut self, client: Option<String>) -> Self {
+        self.client = client;
+        self
     }
 
     /// 配额判定 + 记一笔请求数。返回 `Some(文案)` = 已超限。
