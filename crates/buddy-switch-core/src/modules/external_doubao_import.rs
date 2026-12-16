@@ -65,18 +65,14 @@ pub fn profile_roots() -> Vec<PathBuf> {
     let home = dirs::home_dir();
     #[cfg(target_os = "macos")]
     if let Some(home) = &home {
-        roots.push(
-            home.join("Library")
-                .join("Application Support")
-                .join("Doubao")
-                .join("User Data"),
-        );
-        roots.push(
-            home.join("Library")
-                .join("Application Support")
-                .join("Doubao Desktop")
-                .join("User Data"),
-        );
+        let app_support = home.join("Library").join("Application Support");
+        // 当前 macOS 客户端（实测 2.40.x）直接把 Chromium profile 根目录当作
+        // `~/Library/Application Support/Doubao`，cookie 库在 `Default/Cookies`；
+        // 不再套一层 `User Data`。两种布局都保留，由 `find_cookie_db` 按 mtime 选。
+        roots.push(app_support.join("Doubao"));
+        roots.push(app_support.join("Doubao").join("User Data"));
+        roots.push(app_support.join("Doubao Desktop"));
+        roots.push(app_support.join("Doubao Desktop").join("User Data"));
     }
     #[cfg(target_os = "windows")]
     {
@@ -465,6 +461,19 @@ mod tests {
             .get("candidates")
             .and_then(Value::as_array)
             .is_some_and(|list| !list.is_empty()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_profile_roots_include_direct_application_support_dir() {
+        // 实测豆包桌面客户端 2.40.x 的 profile 根就是 `Application Support/Doubao`，
+        // 不套 `User Data`；漏掉它会让「从客户端导入」误报没有安装客户端。
+        let home = dirs::home_dir().expect("home dir");
+        let app_support = home.join("Library").join("Application Support");
+        let roots = profile_roots();
+        assert!(roots.contains(&app_support.join("Doubao")));
+        assert!(roots.contains(&app_support.join("Doubao").join("User Data")));
+        assert!(roots.contains(&app_support.join("Doubao Desktop")));
     }
 
     #[test]
