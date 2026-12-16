@@ -36,6 +36,7 @@ import { TraeAccountCard, formatCredits, formatExpiryTime, jwtBadge, shortTime, 
 import { secondsToMs, toDetailPacks } from "@/lib/credit-packs";
 import { TRAE_EXPIRING_SOON_MS, expiringSubtextAmount, summarizeExpiring } from "@/lib/credit-expiry";
 import { formatAbsoluteTime } from "@/lib/catalog-source";
+import { buildHealthTimelineSection } from "@/lib/health-timeline";
 import { creditExpiryFromPacks, pickPriorityAccountId } from "@/lib/credit-priority";
 import { REFRESH_DONE_LABEL, useAccountRefreshBusy, type AccountRefreshKind } from "@/lib/account-refresh";
 import { TraeExportAccountsDialog } from "@/components/trae-export-accounts-dialog";
@@ -65,7 +66,7 @@ import { Switch } from "@/components/ui/switch";
 import { compactTokens } from "@/components/usage/format";
 import * as api from "@/lib/api";
 import type { CheckinStatusEntry } from "@/lib/api";
-import type { AccountTokenTodayEntry } from "@/lib/types";
+import type { AccountTokenTodayEntry, CredentialHealthTimelineEvent } from "@/lib/types";
 import { accountSearchText } from "@/lib/account-search";
 import { lastSevenDays, localDateKey } from "@/lib/checkin-history";
 import {
@@ -476,6 +477,8 @@ export default function TraeAccountsPage() {
    * 取不到时给空数组 ⇒ 页签**不渲染**（不摆空表）。
    */
   const [detailProfiles, setDetailProfiles] = useState<TraeProfileInfo[] | null>(null);
+  /** B1 · 抽屉「健康时间线」数据源（打开抽屉时拉取；失败则该区块不渲染）。 */
+  const [detailTimeline, setDetailTimeline] = useState<CredentialHealthTimelineEvent[]>([]);
 
   useEffect(() => {
     if (!detailAccount) {
@@ -1191,6 +1194,11 @@ export default function TraeAccountsPage() {
   function openDetail(account: TraeAccount) {
     setDetailAutoEditRemark(false);
     setDetailAccount(account);
+    // B1 · 健康时间线（刷新成功 / 被吊销 / 归因）；失败则该区块不渲染。
+    void api
+      .credentialHealthTimeline(account.userId, { product: "trae", region: variant })
+      .then((res) => setDetailTimeline(res.events ?? []))
+      .catch(() => setDetailTimeline([]));
   }
 
   /** 点「更多 → 编辑备注」：打开抽屉并**直接进入编辑态**。 */
@@ -1753,6 +1761,9 @@ export default function TraeAccountsPage() {
   const detailName = detail
     ? displayText(detail.name) || `UID · ${displayText(detail.userId) ?? "—"}`
     : "";
+  const healthTimelineSection: DetailSection | null = detail
+    ? buildHealthTimelineSection(detailTimeline, t)
+    : null;
   const detailSections: DetailSection[] = detail
     ? [
         {
@@ -1828,6 +1839,7 @@ export default function TraeAccountsPage() {
             },
           ],
         },
+        ...(healthTimelineSection ? [healthTimelineSection] : []),
       ]
     : [];
   /** 判定「临期」的同一时刻（下界与上界取同一个 `now`，口径见后端 `trae/credits.rs`）。 */

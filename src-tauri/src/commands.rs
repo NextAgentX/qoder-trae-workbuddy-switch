@@ -2890,11 +2890,14 @@ pub async fn refresh_account_token(
     let acc = account::find_account_for(region, &account_id).ok_or("账号不存在")?;
     let fresh = refresh::refresh_account_token_for(region, acc).await;
     // F4 · 迁移冻结：core 闸门已拒绝并带 `crypto.migration.frozen` 码，IPC 侧同步透出，
-    // 前端认码后展示冻结横幅，不当成普通刷新失败。
+    // 前端认码后展示冻结横幅，不当成普通刷新失败。判定只认 `reason == migration_frozen`，
+    // 不依赖次级 `frozenError` 字段存在；次级字段缺失时仍返回失败并给兜底文案。
     if fresh.get("reason").and_then(Value::as_str) == Some("migration_frozen") {
-        if let Some(error) = fresh.get("frozenError").and_then(Value::as_str) {
-            return Err(error.to_string());
-        }
+        let error = fresh
+            .get("frozenError")
+            .and_then(Value::as_str)
+            .unwrap_or("迁移冻结期间暂停刷新");
+        return Err(error.to_string());
     }
     if let Some(error) = fresh.get("refresh_store_error").and_then(Value::as_str) {
         return Err(error.to_string());

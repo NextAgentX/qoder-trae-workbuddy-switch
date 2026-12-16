@@ -56,6 +56,7 @@ import {
   AccountDetailDrawer, DetailStat,
   type DetailActions,
   type DetailPack,
+  type DetailSection,
   type DetailSwitchTarget,
 } from "@/components/account-detail-drawer";
 import type { AccountColumn } from "@/components/account-table";
@@ -130,6 +131,8 @@ import { useT } from "@/lib/i18n";
 import type { Translate } from "@/lib/i18n";
 import { platformDescriptor, platformOfPath } from "@/lib/platforms/registry";
 import { scopeOf, type Scope } from "@/lib/scope";
+import { buildHealthTimelineSection } from "@/lib/health-timeline";
+import type { CredentialHealthTimelineEvent } from "@/lib/types";
 import { useScope } from "@/lib/use-scope";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { useAutoRefreshWhenVisible } from "@/lib/use-auto-refresh";
@@ -212,6 +215,8 @@ export default function QoderAccountsPage() {
   const [exportOpen, setExportOpen] = useState(false);
   const [exportTargets, setExportTargets] = useState<QoderAccountView[] | null>(null);
   const [detail, setDetail] = useState<QoderAccountView | null>(null);
+  /** B1 · 抽屉「健康时间线」数据源（打开抽屉时拉取；失败则该区块不渲染）。 */
+  const [detailTimeline, setDetailTimeline] = useState<CredentialHealthTimelineEvent[]>([]);
   /**
    * Pro 升级包资格（按 uid 缓存）。
    *
@@ -848,6 +853,11 @@ export default function QoderAccountsPage() {
     setDetailAutoEditRemark(false);
     setDetailAutoEditGroup(false);
     setDetail(account);
+    // B1 · 健康时间线（刷新成功 / 被吊销 / 归因）；失败则该区块不渲染。
+    void api
+      .credentialHealthTimeline(account.uid, { product, region })
+      .then((res) => setDetailTimeline(res.events ?? []))
+      .catch(() => setDetailTimeline([]));
   }
 
   /** 「更多 → 编辑备注」：打开抽屉并**直接进入编辑态**（原型 `drawerAccount(id, true)`）。 */
@@ -947,6 +957,10 @@ export default function QoderAccountsPage() {
     }
     return rowsOut;
   }, [detail, t]);
+
+  const healthTimelineSection: DetailSection | null = detail
+    ? buildHealthTimelineSection(detailTimeline, t)
+    : null;
 
   /**
    * 抽屉的积分包：**有逐包就用逐包，没有就回落聚合行**（issue #111）。
@@ -1742,7 +1756,14 @@ export default function QoderAccountsPage() {
             : ""
         }
         avatarSeed={detail ? qoderAccountName(detail) : ""}
-        sections={detail ? [{ key: "account", title: t("qoder.page.accounts.drawer.info"), rows: detailRows }] : []}
+        sections={
+          detail
+            ? [
+                { key: "account", title: t("qoder.page.accounts.drawer.info"), rows: detailRows },
+                ...(healthTimelineSection ? [healthTimelineSection] : []),
+              ]
+            : []
+        }
         packs={detailPacks}
         packsNotice={detailPacksNotice}
         stats={detailStats}

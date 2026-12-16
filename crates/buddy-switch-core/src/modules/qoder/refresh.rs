@@ -23,6 +23,7 @@ use super::api::{self, RefreshKind};
 use super::region::QoderRegion;
 use super::store;
 use super::token::{self, TokenKind};
+use crate::modules::credential_health;
 
 /// 刷新路由（由凭据形态选出，见模块头）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +93,9 @@ pub async fn refresh_for(region: QoderRegion, uid: &str) -> Result<Value, String
             api::exchange_pat(region, pat).await
         }
     };
+    let rt_fp_before = credential_health::token_fingerprint(
+        account.refresh_token.as_deref().unwrap_or(""),
+    );
     let refreshed = match refreshed_result {
         Ok(value) => value,
         Err(error) => {
@@ -112,6 +116,16 @@ pub async fn refresh_for(region: QoderRegion, uid: &str) -> Result<Value, String
                 code,
                 error.clone(),
             );
+            // B1 · 凭据被拒落到台账（401/403 视为吊销；其它码按 transient 也留痕，source 标 refresh）。
+            let _ = credential_health::record_revocation(
+                "qoder",
+                region_key,
+                uid,
+                Some(code),
+                Some(&rt_fp_before),
+                "refresh",
+                &error,
+            );
             return Err(error);
         }
     };
@@ -131,6 +145,18 @@ pub async fn refresh_for(region: QoderRegion, uid: &str) -> Result<Value, String
     if !found {
         return Err("刷新成功但账号已不在库里（可能被并发删除）—— 未回写".to_string());
     }
+
+    // B1 · 刷新成功落台账（换入/换出的 refresh-token 指纹，供吊销归因）。
+    let rt_fp_after = credential_health::token_fingerprint(
+        refreshed.refresh_token.as_deref().unwrap_or(""),
+    );
+    credential_health::record_refresh_success(
+        "qoder",
+        region_key,
+        uid,
+        Some(&rt_fp_before),
+        Some(&rt_fp_after),
+    );
 
     Ok(json!({
         "ok": true,

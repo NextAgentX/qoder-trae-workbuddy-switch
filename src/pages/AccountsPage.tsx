@@ -72,6 +72,7 @@ import {
 import { copyText } from "@/lib/clipboard";
 import { displayText } from "@/lib/display-text";
 import { formatDate } from "@/lib/format";
+import { buildHealthTimelineSection } from "@/lib/health-timeline";
 import { regionDescriptor } from "@/lib/region";
 import { scopeOf } from "@/lib/scope";
 import type { ExtensionSwitchOptions, LinkedSwitchReport, LinkedSwitchSelection } from "@/lib/switch-session-links";
@@ -2019,33 +2020,9 @@ function RegionPanel({ region }: { region: Region }) {
     : "";
   const detailCredit = detail ? creditMap[detail.id] : undefined;
   const detailLoading = detail ? Boolean(creditLoadingMap[detail.id]) : false;
-  const healthTimelineSection: DetailSection | null =
-    detail && detailTimeline.length > 0
-      ? {
-          key: "healthTimeline",
-          title: t("shared.drawer.health.title"),
-          rows: detailTimeline.slice(0, 8).map((event) => {
-            const kindLabel =
-              event.kind === "revoked"
-                ? t("settings.credentialHealth.lastRevoke", { time: "" }).trim()
-                : t("settings.credentialHealth.lastRefresh", { time: "" }).trim();
-            const verdictLabel =
-              event.verdict === "external"
-                ? t("settings.credentialHealth.verdictExternal")
-                : event.verdict === "reuse"
-                  ? t("settings.credentialHealth.verdictReuse")
-                  : t("settings.credentialHealth.verdictUnknown");
-            const value = [kindLabel, verdictLabel, event.detail]
-              .filter(Boolean)
-              .join(" · ");
-            return {
-              label: typeof event.at === "number" ? formatDate(event.at) : "—",
-              value,
-              mono: false,
-            };
-          }),
-        }
-      : null;
+  const healthTimelineSection: DetailSection | null = detail
+    ? buildHealthTimelineSection(detailTimeline, t)
+    : null;
 
   const detailSections: DetailSection[] = detail
     ? [

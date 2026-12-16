@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 use crate::modules::client_settings::variant_for_program;
 use crate::modules::config::RunFlagGuard;
+use crate::modules::credential_health;
 use crate::modules::trae::account::{self, Scope};
 use crate::modules::trae::checkin::{self, CheckinOptions};
 use crate::modules::trae::credits;
@@ -666,13 +667,44 @@ pub async fn run_jwt_refresh_cycle() -> Value {
                 skipped += 1;
                 continue;
             }
+            let rt_fp_before = credential_health::token_fingerprint(
+                raw.refresh_token.as_deref().unwrap_or(""),
+            );
             match account::refresh_jwt_for(target, &user_id).await {
                 Ok(_) => {
                     refreshed += 1;
+                    // B1 · 刷新成功落台账：换入/换出的 refresh-token 指纹供吊销归因。
+                    // 新指纹从刷新后落盘的账号记录里取回（`refresh_jwt_for` 返回 JWT，不含 rt）。
+                    let refreshed_file = account::load_accounts_for(target);
+                    let new_rt = refreshed_file
+                        .accounts
+                        .iter()
+                        .find(|record| account::resolve_user_id(record) == user_id)
+                        .and_then(|record| record.refresh_token.as_deref())
+                        .unwrap_or("")
+                        .to_string();
+                    let rt_fp_after = credential_health::token_fingerprint(&new_rt);
+                    credential_health::record_refresh_success(
+                        "trae",
+                        target.region().as_str(),
+                        &user_id,
+                        Some(&rt_fp_before),
+                        Some(&rt_fp_after),
+                    );
                     results.push(json!({ "userId": user_id, "result": "refreshed" }));
                 }
                 Err(error) => {
                     failed += 1;
+                    // B1 · 凭据被拒落台账（source=refresh）。
+                    let _ = credential_health::record_revocation(
+                        "trae",
+                        target.region().as_str(),
+                        &user_id,
+                        None,
+                        Some(&rt_fp_before),
+                        "refresh",
+                        &error,
+                    );
                     // ★ **失败必须落日志**（2026-10-22 修复）：本循环此前把失败只塞进
                     //   返回值，而返回值在排程路径上被 `let _ =` 丢掉，`refresh_jwt_for`
                     //   又只在成功时写日志 ⇒ 「自动续期连续失败 14 天」在日志里零痕迹，
