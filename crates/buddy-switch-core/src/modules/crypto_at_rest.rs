@@ -141,6 +141,18 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     buf
 }
 
+/// 主密钥版本标签：由主密钥确定性派生（SHA-256 首字节），用于把本机信封 AAD
+/// 绑定到「当前主密钥版本」。
+///
+/// 主密钥轮换 / 误用别的机器钥材时标签不同，AAD 随之不同，GCM tag 必然校验失败；
+/// 与纯密钥校验互为冗余上下文，便于排障时区分「钥材不符」。
+fn master_key_version_tag(key: &[u8; MASTER_KEY_LEN]) -> u8 {
+    use sha2::Digest;
+    let mut hasher = Sha256::new();
+    hasher.update(key);
+    hasher.finalize()[0]
+}
+
 /// 导出加密信封：`plaintext` → `.buddy-backup` 字节（口令派生 + AES-256-GCM）。
 ///
 /// 空口令直接 [`CryptoAtRestError::EmptyPassword`]，不产生弱信封。
@@ -250,8 +262,42 @@ pub fn master_key_path() -> PathBuf {
     config::store_dir().join("master.key")
 }
 
-/// 读取既有主密钥；字节长度不对判为 [`CryptoAtRestError::MasterKeyCorrupt`]。
-fn read_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
+/// 主密钥存储来源：系统钥匙串优先，失败 / 未接入回落文件兜底。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySource {
+    /// 系统钥匙串（Windows 凭据管理器 / macOS 钥匙串）。
+    Keyring,
+    /// 文件兜底（`master.key`，0600 / Windows DACL）。
+    FileFallback,
+}
+
+impl KeySource {
+    fn as_str(self) -> &'static str {
+        match self {
+            KeySource::Keyring => "keyring",
+            KeySource::FileFallback => "file",
+        }
+    }
+}
+
+/// 环境变量强制主密钥走文件兜底（headless / Docker / 测试 / 排障）。
+const KEY_STORE_ENV: &str = "BUDDY_SWITCH_KEY_STORE";
+
+/// 系统钥匙串后端接缝：读取已有主密钥。
+///
+/// 当前平台尚未接入 OS 钥匙串（Windows 凭据管理器 / macOS 钥匙串 FFI），统一返回
+/// `Err` 触发文件兜底；接入后在这里返回钥材 / 未找到即可。
+fn keyring_backend_load() -> Result<Option<[u8; MASTER_KEY_LEN]>, String> {
+    Err("系统钥匙串后端尚未接入，回落文件兜底".to_string())
+}
+
+/// 系统钥匙串后端接缝：写入主密钥。失败由上层回落文件兜底。
+fn keyring_backend_save(_key: &[u8; MASTER_KEY_LEN]) -> Result<(), String> {
+    Err("系统钥匙串后端尚未接入，回落文件兜底".to_string())
+}
+
+/// 读取既有主密钥文件；字节长度不对判为 [`CryptoAtRestError::MasterKeyCorrupt`]。
+fn read_master_key_file() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
     let path = master_key_path();
     let bytes = std::fs::read(&path).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     if bytes.len() != MASTER_KEY_LEN {
@@ -262,25 +308,63 @@ fn read_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
     Ok(key)
 }
 
-/// 取本机主密钥：存在则读取；缺失则生成 32B 随机钥并原子落盘（0600 / Windows DACL）。
+/// 把主密钥写入文件兜底（0600 / Windows DACL）。
+fn write_master_key_file(key: &[u8; MASTER_KEY_LEN]) -> Result<(), CryptoAtRestError> {
+    let path = master_key_path();
+    config::ensure_private_dir(&config::store_dir())
+        .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    config::atomic_write_bytes(&path, key)
+        .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    tighten_windows_dacl(&path)
+}
+
+/// 取本机主密钥：钥匙串优先，失败 / 未接入回落 `master.key` 文件兜底。
 ///
 /// ⚠️ 主密钥文件**损坏**时拒绝重建：重建会让此前全部加密快照不可恢复，必须人工处置。
 /// 既有文件权限偏宽（升级前落盘）也在这里被收紧一次。
 pub fn load_or_create_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
+    let forced_file = std::env::var(KEY_STORE_ENV).ok().as_deref() == Some("file");
+
+    // 1. 钥匙串优先（接缝）；未接入 / 读取失败 ⇒ 回落文件。
+    if !forced_file {
+        if let Ok(Some(key)) = keyring_backend_load() {
+            return Ok(key);
+        }
+    }
+
+    // 2. 文件兜底：既有文件读取（损坏拒绝重建），缺失则生成并落盘。
     let path = master_key_path();
     if path.exists() {
-        let key = read_master_key()?;
+        let key = read_master_key_file()?;
         tighten_windows_dacl(&path)?;
         return Ok(key);
     }
     let mut key = [0u8; MASTER_KEY_LEN];
     rand_core::OsRng.fill_bytes(&mut key);
-    config::ensure_private_dir(&config::store_dir())
-        .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
-    config::atomic_write_bytes(&path, &key)
-        .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
-    tighten_windows_dacl(&path)?;
+    write_master_key_file(&key)?;
+
+    // 钥匙串可用时把新钥同步进去；失败不影响文件兜底（下次启动再同步）。
+    let _ = keyring_backend_save(&key);
     Ok(key)
+}
+
+/// 主密钥存储来源与降级状态（供 UI 明示「未使用系统钥匙串，文件兜底」）。
+///
+/// 返回 `{ source, degraded, reason }`：`degraded=true` 表示当前走文件兜底而非系统钥匙串。
+pub fn master_key_status() -> Value {
+    let forced_file = std::env::var(KEY_STORE_ENV).ok().as_deref() == Some("file");
+    let (source, reason) = if forced_file {
+        (KeySource::FileFallback, "已通过环境变量强制文件兜底。")
+    } else if keyring_backend_load().is_ok() {
+        (KeySource::Keyring, "")
+    } else {
+        (KeySource::FileFallback, "系统钥匙串后端尚未接入，主密钥落盘为 0600/DACL 文件兜底。")
+    };
+    json!({
+        "source": source.as_str(),
+        "degraded": source == KeySource::FileFallback,
+        "reason": reason,
+    })
 }
 
 /// Windows 下收紧文件 DACL：关闭继承，仅授予当前登录用户完全控制（对齐 POSIX 0600 语义）。
@@ -328,14 +412,12 @@ fn tighten_windows_dacl(_path: &Path) -> Result<(), CryptoAtRestError> {
 pub fn seal_local(plaintext: &[u8]) -> Result<Vec<u8>, CryptoAtRestError> {
     let key = load_or_create_master_key()?;
     let nonce = random_bytes::<NONCE_LEN>();
+    let version_tag = master_key_version_tag(&key);
     let cipher = Aes256Gcm::new_from_slice(&key).expect("32B AES-256 密钥");
     let mut buffer = plaintext.to_vec();
+    let aad = [&MAGIC_LOCAL[..], &nonce[..], &[version_tag]].concat();
     let tag = cipher
-        .encrypt_in_place_detached(
-            Nonce::from_slice(&nonce),
-            &[&MAGIC_LOCAL[..], &nonce[..]].concat(),
-            &mut buffer,
-        )
+        .encrypt_in_place_detached(Nonce::from_slice(&nonce), &aad, &mut buffer)
         .map_err(|_| CryptoAtRestError::Tampered)?;
 
     let mut out = Vec::with_capacity(MAGIC_LOCAL.len() + NONCE_LEN + TAG_LEN + buffer.len());
@@ -378,16 +460,66 @@ pub fn open_local(data: &[u8]) -> Result<Vec<u8>, CryptoAtRestError> {
     let tag = Tag::from_slice(&data[tag_start..tag_start + TAG_LEN]).to_owned();
 
     let key = load_or_create_master_key()?;
+    let version_tag = master_key_version_tag(&key);
+    let aad = [&data[..MAGIC_LOCAL.len() + NONCE_LEN], &[version_tag]].concat();
     let cipher = Aes256Gcm::new_from_slice(&key).expect("32B AES-256 密钥");
     cipher
-        .decrypt_in_place_detached(
-            Nonce::from_slice(nonce),
-            &data[..MAGIC_LOCAL.len() + NONCE_LEN],
-            &mut buffer,
-            &tag,
-        )
+        .decrypt_in_place_detached(Nonce::from_slice(nonce), &aad, &mut buffer, &tag)
         .map_err(|_| CryptoAtRestError::Tampered)?;
     Ok(buffer)
+}
+
+// ---------------------------------------------------------------------------
+// 落盘文件信封（账号库 / 回收站等本机凭据文件）
+// ---------------------------------------------------------------------------
+
+/// 把明文以本机密封信封原子落盘（目录私有 + 0600 / Windows DACL）。
+///
+/// 写失败（密封失败 / 落盘失败 / 权限收紧失败）不落半成品：目标文件保持上一版内容。
+pub fn seal_file(path: &Path, plaintext: &[u8]) -> Result<(), CryptoAtRestError> {
+    if let Some(parent) = path.parent() {
+        config::ensure_private_dir(parent).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    }
+    let sealed = seal_local(plaintext)?;
+    config::atomic_write_bytes(path, &sealed)
+        .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    tighten_windows_dacl(path)?;
+    Ok(())
+}
+
+/// 读取落盘文件：`BSWL` 信封解密；旧明文文件原样返回（向后兼容读入）。
+///
+/// 密封信封解密失败（篡改 / 主密钥不符）显式报错，不回退成明文猜测。
+pub fn open_file(path: &Path) -> Result<Vec<u8>, CryptoAtRestError> {
+    let raw = std::fs::read(path).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    open_local(&raw)
+}
+
+/// 落盘文件的静态加密只读检测（供 UI / 迁移探针判断「已加密 / 明文待迁移 / 损坏」）。
+///
+/// 返回 `{ exists, sealed, plaintext, invalid, bytes }`：
+/// - `sealed=true`：本机密封信封；
+/// - `plaintext=true`：非信封明文（待迁移加密）；
+/// - `invalid=true`：存在但无法判定（损坏 / 空文件）。
+pub fn rest_store_status(path: &Path) -> Value {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(_) => {
+            return json!({ "exists": false, "sealed": false, "plaintext": false, "invalid": false, "bytes": 0 });
+        }
+    };
+    if raw.is_empty() {
+        return json!({ "exists": true, "sealed": false, "plaintext": false, "invalid": true, "bytes": 0 });
+    }
+    let sealed = is_local_sealed(&raw);
+    let plaintext = !sealed;
+    json!({
+        "exists": true,
+        "sealed": sealed,
+        "plaintext": plaintext,
+        "invalid": false,
+        "bytes": raw.len(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -642,6 +774,39 @@ mod tests {
         clear_migration_frozen().unwrap();
         ensure_not_migration_frozen().expect("解除后应放行");
 
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// R2-4：主密钥版本标签确定性派生；不同钥材标签不同，同钥材标签稳定。
+    #[test]
+    fn 主密钥版本标签确定性且区分钥材() {
+        let key_a = [0x11u8; MASTER_KEY_LEN];
+        let mut key_b = [0x22u8; MASTER_KEY_LEN];
+        key_b[0] = 0x33;
+        let tag_a = master_key_version_tag(&key_a);
+        assert_eq!(tag_a, master_key_version_tag(&key_a));
+        assert_ne!(tag_a, master_key_version_tag(&key_b));
+    }
+
+    /// R2-2：强制文件兜底时主密钥二次读取一致；状态明示降级（`degraded=true`）。
+    /// 钥匙串后端未接入 / 失败时链路回落文件兜底，文件钥材持久化且可读回。
+    #[test]
+    fn 主密钥文件兜底与降级状态可观测() {
+        let home = isolated_home("key-fallback");
+        let _guard = config::HomeOverrideGuard::set(&home);
+        std::env::set_var(KEY_STORE_ENV, "file");
+
+        let first = load_or_create_master_key().unwrap();
+        let second = load_or_create_master_key().unwrap();
+        assert_eq!(first, second);
+
+        let status = master_key_status();
+        assert_eq!(status.get("source").and_then(Value::as_str), Some("file"));
+        assert_eq!(status.get("degraded").and_then(Value::as_bool), Some(true));
+        assert!(status.get("reason").and_then(Value::as_str).is_some());
+
+        std::env::remove_var(KEY_STORE_ENV);
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
     }
