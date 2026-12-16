@@ -871,6 +871,15 @@ export const zh = {
   "shared.drawer.checkin.result.none": "未签到",
   // B1 · 抽屉「健康时间线」区块（刷新成功 / 被吊销 / 归因）。
   "shared.drawer.health.title": "健康时间线",
+  // B3 · 失效四态标签与下一步动作（与后端 `FailureState` 协议标识逐字对齐）。
+  "shared.failureState.localExpired": "本地凭据过期",
+  "shared.failureState.localExpired.nextAction": "先尝试刷新；仍失败则重新登录该账号。",
+  "shared.failureState.revoked": "凭据被吊销",
+  "shared.failureState.revoked.nextAction": "在账号健康台账查看归因，必要时重新登录。",
+  "shared.failureState.deviceUnavailable": "客户端不可用",
+  "shared.failureState.deviceUnavailable.nextAction": "确认客户端已安装且未被占用，然后重试。",
+  "shared.failureState.transient": "暂时网络错误",
+  "shared.failureState.transient.nextAction": "等待片刻后重试；持续失败再检查网络与代理。",
   // 详情区块全空时的空态（四要素里的 title / description；出口由调用方以 ReactNode 注入）。
   "shared.drawer.empty.title": "暂无详情",
   "shared.drawer.empty.description": "该账号暂时没有可展示的详情；可重新检测后再试。",

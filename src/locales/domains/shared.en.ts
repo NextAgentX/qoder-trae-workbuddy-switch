@@ -788,6 +788,15 @@ export const en = {
   "shared.drawer.checkin.result.none": "Not checked in",
   // B1 · drawer "Health timeline" section (refresh success / revoked / attribution).
   "shared.drawer.health.title": "Health timeline",
+  // B3 · failure-state labels and next actions (aligned to backend `FailureState` ids).
+  "shared.failureState.localExpired": "Local credentials expired",
+  "shared.failureState.localExpired.nextAction": "Try refreshing first; re-login if it still fails.",
+  "shared.failureState.revoked": "Credentials revoked",
+  "shared.failureState.revoked.nextAction": "Check the health timeline for attribution, then re-login if needed.",
+  "shared.failureState.deviceUnavailable": "Client unavailable",
+  "shared.failureState.deviceUnavailable.nextAction": "Make sure the client is installed and not in use, then retry.",
+  "shared.failureState.transient": "Temporary network error",
+  "shared.failureState.transient.nextAction": "Retry shortly; check network and proxy if it persists.",
   "shared.drawer.empty.title": "No details",
   "shared.drawer.empty.description": "No details to show for this account yet; re-check and try again.",
 
