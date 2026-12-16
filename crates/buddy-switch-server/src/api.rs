@@ -6399,8 +6399,8 @@ async fn api_trae_key_usage(RawQuery(query): RawQuery) -> Response {
         buddy_switch_gateway::apikey::quota_verdict_for_policy(&record.policy(), used),
         buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
     );
-    // 与 WB `/keys/usage` 出口同形预算快照；trae 尚未接持久化台账，花费 / 在途为 0。
-    let budget = buddy_switch_gateway::key_budget::zero_snapshot(&record.policy().budget_policy());
+    // 与 WB `/keys/usage` 出口同形预算快照；读共享 `key_budgets.json` 的 trae 作用域键，无台账保持 0。
+    let budget = buddy_switch_gateway::state::mirror_budget_snapshot("trae", &id, &record.policy().budget_policy());
     json_ok(json!({
         "ok": true,
         "keyId": id,
@@ -8051,6 +8051,8 @@ mod tests {
                 "model_efforts",
                 // ★ issue #129：账号故障时自动切换（WB / Trae / Qoder 三份配置同名）。
                 "auto_failover",
+                // ★ C2：路由决策台账环形保留条数（`route_decisions.jsonl`）。
+                "route_log_keep",
             ])
         );
 
@@ -8070,7 +8072,16 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             exact_keys(&body),
-            set_of(&["region", "source", "fetched_at", "models", "note"])
+            set_of(&[
+                "region",
+                "source",
+                "fetched_at",
+                "models",
+                "note",
+                // 目录变更可视：`revision`（模型条数）/ `updatedAt`（拉取时间），见 `routes/models.rs`。
+                "revision",
+                "updatedAt"
+            ])
         );
 
         // logs
@@ -8606,6 +8617,10 @@ mod tests {
                 "scopeGroups",
                 // ★ 2026-11-04：明文随列表下发（前端眼睛显隐），旧记录为 null。
                 "plaintext",
+                // ★ C4：日 / 月美元预算与并发上限（策略字段，非 hash / 摘要）。
+                "budgetUsdDaily",
+                "budgetUsdMonthly",
+                "concurrency",
             ]),
             "list record must be an explicit whitelist"
         );
@@ -9393,8 +9408,8 @@ async fn api_unified_gateway_key_usage_all() -> Response {
             buddy_switch_gateway::apikey::quota_verdict_for_policy(&policy, used),
             buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
         );
-        // 与 WB 出口同形预算快照；unified 尚未接持久化台账，花费 / 在途为 0。
-        let budget = buddy_switch_gateway::key_budget::zero_snapshot(&policy.budget_policy());
+        // 与 WB 出口同形预算快照；读共享 `key_budgets.json` 的 unified 作用域键，无台账保持 0。
+        let budget = buddy_switch_gateway::state::mirror_budget_snapshot("unified", &record.id, &policy.budget_policy());
         rows.insert(
             record.id.clone(),
             json!({
@@ -9437,8 +9452,8 @@ async fn api_unified_gateway_key_usage(RawQuery(query): RawQuery) -> Response {
         buddy_switch_gateway::apikey::quota_verdict_for_policy(&policy, used),
         buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
     );
-    // 与 WB `/keys/usage` 出口同形预算快照；该产品线尚未接持久化台账，花费 / 在途为 0。
-    let budget = buddy_switch_gateway::key_budget::zero_snapshot(&policy.budget_policy());
+    // 与 WB `/keys/usage` 出口同形预算快照；读共享 `key_budgets.json` 的 unified 作用域键，无台账保持 0。
+    let budget = buddy_switch_gateway::state::mirror_budget_snapshot("unified", &id, &policy.budget_policy());
     json_ok(json!({
         "ok": true,
         "keyId": id,
@@ -10193,8 +10208,8 @@ async fn api_qoder_key_usage(RawQuery(query): RawQuery) -> Response {
         buddy_switch_gateway::apikey::quota_verdict_for_policy(&policy, used),
         buddy_switch_gateway::apikey::QuotaVerdict::Exceeded { .. }
     );
-    // 与 WB `/keys/usage` 出口同形预算快照；该产品线尚未接持久化台账，花费 / 在途为 0。
-    let budget = buddy_switch_gateway::key_budget::zero_snapshot(&policy.budget_policy());
+    // 与 WB `/keys/usage` 出口同形预算快照；读共享 `key_budgets.json` 的 qoder 作用域键，无台账保持 0。
+    let budget = buddy_switch_gateway::state::mirror_budget_snapshot("qoder", &id, &policy.budget_policy());
     json_ok(json!({
         "ok": true,
         "keyId": id,

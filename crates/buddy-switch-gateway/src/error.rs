@@ -135,6 +135,16 @@ pub enum GatewayError {
     /// 区别是口径：日 / 月美元预算或并发上限。`reason` 映射对外错误码
     /// `err.key.budget_exceeded`，参数 `{reason}` ∈ `daily_budget|monthly_budget|concurrency`。
     KeyBudgetExceeded { reason: BudgetReason },
+    /// 请求体超过网关 body 上限 → **413**（方向 C5）。
+    ///
+    /// 不再由 axum `DefaultBodyLimit` 裸拒绝为空体；统一走本信封，带可读文案与
+    /// 下一步（压缩上下文 / 拆分请求 / 调高上限）。机器原因 `payload_too_large`。
+    PayloadTooLarge {
+        /// 上限字节。
+        limit: u64,
+        /// 实际字节。
+        actual: u64,
+    },
 }
 
 /// 一次上游尝试的摘要（失败响应的 `attempts` 字段）。
@@ -292,6 +302,8 @@ impl GatewayError {
             // 配额用尽 ⇒ 429（Too Many Requests 的本义：这个调用方到此为止）。
             GatewayError::KeyQuotaExceeded { .. } => 429,
             GatewayError::KeyBudgetExceeded { .. } => 429,
+            // 413 = 请求体超限（与 401/429 分流：这是请求本身太大，不是凭据或额度问题）。
+            GatewayError::PayloadTooLarge { .. } => 413,
             GatewayError::Internal(_) => 502,
         }
     }
@@ -339,6 +351,7 @@ impl GatewayError {
             GatewayError::ModelGatePaused { .. } => "model_gate_paused",
             GatewayError::KeyQuotaExceeded { .. } => "key_quota_exceeded",
             GatewayError::KeyBudgetExceeded { .. } => "key_budget_exceeded",
+            GatewayError::PayloadTooLarge { .. } => "payload_too_large",
             GatewayError::Internal(_) => "internal",
         }
     }
@@ -411,6 +424,13 @@ impl GatewayError {
                 format!(
                     "这把 API Key 已达{reason_text}（{}）；换号与重试不会好转 —— 限额按密钥计。请调高预算 / 并发上限，或改用其它密钥",
                     reason.as_str()
+                )
+            }
+            GatewayError::PayloadTooLarge { limit, actual } => {
+                let limit_mb = (*limit as f64) / 1024.0 / 1024.0;
+                format!(
+                    "请求体 {actual} 字节超过网关上限 {limit} 字节（约 {limit_mb:.1} MB）；\
+                     请压缩上下文、拆分长文件 / 长对话后重试，或在网关配置中调高请求体上限"
                 )
             }
             GatewayError::PoolBusy { region, total } => format!(
@@ -829,6 +849,33 @@ mod tests {
         );
         assert_eq!(GatewayError::BadRequest("x".into()).status(), 400);
         assert_eq!(GatewayError::Internal("x".into()).status(), 502);
+    }
+
+    #[test]
+    fn payload_too_large_is_413_with_readable_next_step() {
+        let err = GatewayError::PayloadTooLarge {
+            limit: 64 * 1024 * 1024,
+            actual: 128 * 1024 * 1024,
+        };
+        assert_eq!(err.status(), 413);
+        assert_eq!(err.type_name(), "payload_too_large");
+
+        let message = err.message();
+        assert!(
+            message.contains("超过网关上限"),
+            "文案必须点明超限：{message}"
+        );
+        assert!(message.contains("压缩上下文"), "必须给下一步：{message}");
+        assert!(
+            message.contains("调高请求体上限"),
+            "必须给配置出口：{message}"
+        );
+
+        // OpenAI / Anthropic 两套信封都带机器原因码。
+        let openai = err.openai_body();
+        assert_eq!(openai["error"]["code"], "payload_too_large");
+        let anthropic = err.anthropic_body();
+        assert_eq!(anthropic["error"]["type"], "payload_too_large");
     }
 
     /// 在途占满是 **503 / `pool_busy`**，不是 401 / `no_credential`。

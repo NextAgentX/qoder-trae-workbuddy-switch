@@ -9,6 +9,7 @@
 //! - chat 请求**绝不携带 refresh token**（`X-Refresh-Token` 仅出现在刷新端点）。
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::sync::watch;
@@ -24,6 +25,36 @@ pub const CLIENT_UA: &str = "CLI/2.63.2 CodeBuddy/2.63.2";
 
 /// 错误响应体读取上限（字节）。
 const ERROR_BODY_LIMIT: usize = 4096;
+
+/// 等待上游响应头的缺省超时（秒）。
+///
+/// 与网关 `robustness::HEADER_TIMEOUT_SECS` 同口径；可用环境变量
+/// `BUDDY_SWITCH_HEADER_TIMEOUT_SECS` 覆盖（故障注入用例把它压到亚秒级）。
+const HEADER_TIMEOUT_DEFAULT_SECS: u64 = 60;
+
+/// 读取「等响应头」超时：`send()` 建立连接后到拿到响应头为止。
+/// 与「正文读取 idle 超时」（客户端 `read_timeout`）分段归类，避免一句笼统超时。
+fn header_timeout() -> Duration {
+    let secs = std::env::var("BUDDY_SWITCH_HEADER_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(HEADER_TIMEOUT_DEFAULT_SECS);
+    Duration::from_secs(secs.max(1))
+}
+
+/// 正文读取 idle 超时（两次读之间的间隔上限）。
+///
+/// 与网关 `robustness::BODY_IDLE_TIMEOUT_SECS` 同口径；可用环境变量
+/// `BUDDY_SWITCH_BODY_TIMEOUT_SECS` 覆盖（故障注入把它压到亚秒级）。
+const BODY_TIMEOUT_DEFAULT_SECS: u64 = 60;
+
+fn body_timeout() -> Duration {
+    let secs = std::env::var("BUDDY_SWITCH_BODY_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(BODY_TIMEOUT_DEFAULT_SECS);
+    Duration::from_secs(secs.max(1))
+}
 
 /// 国际版前置的最小 system 提示词（只为满足网关前置条件，不引导模型）。
 pub const INTERNATIONAL_SYSTEM_PROMPT: &str = "You are a helpful assistant.";
@@ -474,11 +505,21 @@ impl UpstreamClient {
             .request(method, url)
             .headers(header_map(&headers))
             .body(body);
+
+        // 头等待分段：`send()` 直到拿到响应头为止用 `header_timeout` 包住；超时按
+        // `timeout_header` 原因码归到 `Timeout`，与正文 idle 超时（客户端 read_timeout）分开。
         let send = request.send();
         let response = match signal {
             Some(receiver) => {
                 tokio::select! {
-                    result = send => result,
+                    result = tokio::time::timeout(header_timeout(), send) => match result {
+                        Ok(r) => r,
+                        Err(_) => return UpstreamChatResult::Err {
+                            status: 0,
+                            kind: UpstreamErrorKind::Timeout,
+                            message: "timeout_header: 上游在响应头阶段未在时限内返回".to_string(),
+                        },
+                    },
                     _ = wait_for_cancel(receiver) => {
                         // 调用方取消 ≠ 上游故障：同样按本地失败归因（见 `Local`）。
                         return UpstreamChatResult::Err {
@@ -489,7 +530,16 @@ impl UpstreamClient {
                     }
                 }
             }
-            None => send.await,
+            None => match tokio::time::timeout(header_timeout(), send).await {
+                Ok(r) => r,
+                Err(_) => {
+                    return UpstreamChatResult::Err {
+                        status: 0,
+                        kind: UpstreamErrorKind::Timeout,
+                        message: "timeout_header: 上游在响应头阶段未在时限内返回".to_string(),
+                    }
+                }
+            },
         };
 
         match response {
@@ -498,7 +548,21 @@ impl UpstreamClient {
                     UpstreamChatResult::Ok(UpstreamChatOk { response })
                 } else {
                     let status = response.status().as_u16();
-                    let text = response.text().await.unwrap_or_default();
+                    // 正文读取分段：非 2xx 错误体在 `body_timeout` 内读完；悬挂归 `timeout_body`。
+                    // 2xx 正文由调用方按流消费，其 idle 闸门在中继层（见 `relay::stream_with_idle_timeout`）。
+                    let text = match tokio::time::timeout(body_timeout(), response.text()).await {
+                        Ok(Ok(text)) => text,
+                        Ok(Err(error)) => net::describe_transport_error(&error),
+                        Err(_) => {
+                            return UpstreamChatResult::Err {
+                                status: 0,
+                                kind: UpstreamErrorKind::Timeout,
+                                message:
+                                    "timeout_body: 上游响应头已返回，但正文读取在 idle 时限内未完成"
+                                        .to_string(),
+                            };
+                        }
+                    };
                     let text = text.chars().take(ERROR_BODY_LIMIT).collect::<String>();
                     let kind = classify_upstream_error(status, &text);
                     UpstreamChatResult::Err {
@@ -1356,6 +1420,83 @@ mod tests {
             classify_upstream_error(402, "Offline user session not found"),
             UpstreamErrorKind::HardCredit
         );
+    }
+
+    #[tokio::test]
+    async fn forward_times_out_waiting_for_response_header() {
+        // env 锁：避免与同进程其它用例并发读写环境变量（core 测试同进程）。
+        let _lock = crate::modules::config::env_lock();
+        std::env::set_var("BUDDY_SWITCH_HEADER_TIMEOUT_SECS", "1");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 接受连接并保持流打开（不读、不写响应头），挂起直到头超时触发。
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let _keep = stream;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let client = UpstreamClient::new(reqwest::Client::new());
+        let result = client
+            .forward_with(
+                &format!("http://{addr}/v1/chat/completions"),
+                HashMap::new(),
+                "{}".to_string(),
+                None,
+                "test-ua",
+            )
+            .await;
+
+        match result {
+            UpstreamChatResult::Err { kind, message, .. } => {
+                assert_eq!(kind, UpstreamErrorKind::Timeout);
+                assert!(message.contains("timeout_header"), "{}", message);
+            }
+            UpstreamChatResult::Ok(_) => panic!("应返回头超时错误，实际返回了 Ok 上游响应"),
+        }
+        std::env::remove_var("BUDDY_SWITCH_HEADER_TIMEOUT_SECS");
+    }
+
+    #[tokio::test]
+    async fn forward_times_out_reading_hung_response_body() {
+        // env 锁：避免与同进程其它用例并发读写环境变量（core 测试同进程）。
+        let _lock = crate::modules::config::env_lock();
+        std::env::set_var("BUDDY_SWITCH_BODY_TIMEOUT_SECS", "1");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // 写出响应头（500 + Content-Length），随后保持流打开但再不写正文，悬挂直到正文 idle 超时。
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let head = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.flush().await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let client = UpstreamClient::new(reqwest::Client::new());
+        let result = client
+            .forward_with(
+                &format!("http://{addr}/v1/chat/completions"),
+                HashMap::new(),
+                "{}".to_string(),
+                None,
+                "test-ua",
+            )
+            .await;
+
+        match result {
+            UpstreamChatResult::Err { kind, message, .. } => {
+                assert_eq!(kind, UpstreamErrorKind::Timeout);
+                assert!(message.contains("timeout_body"), "{}", message);
+            }
+            UpstreamChatResult::Ok(_) => panic!("应返回正文超时错误，实际返回了 Ok 上游响应"),
+        }
+        std::env::remove_var("BUDDY_SWITCH_BODY_TIMEOUT_SECS");
     }
 
     #[test]

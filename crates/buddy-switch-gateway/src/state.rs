@@ -368,6 +368,20 @@ pub fn gateway_key_budget_file() -> PathBuf {
     region::gateway_config_file().with_file_name("key_budgets.json")
 }
 
+/// 镜像产品线（trae/qoder/unified）按作用域读**共享账本**快照。
+///
+/// 与 WB 落同一份 `key_budgets.json`，键 `{scope}:{key_id}`（见
+/// [`crate::key_budget::scoped_key`]）。无台账时保持 0 水位（沿用旧 `zero_snapshot`
+/// 语义）；一旦镜像 relay 记过账，这里必须反映真实花费，不再是固定 0。
+pub fn mirror_budget_snapshot(
+    scope: &str,
+    key_id: &str,
+    policy: &BudgetPolicy,
+) -> crate::key_budget::BudgetSnapshot {
+    crate::key_budget::BudgetStore::new(gateway_key_budget_file())
+        .snapshot_scoped(scope, key_id, policy)
+}
+
 /// 价格表：内置条目 + 用户 `price_table.json` 覆写；文件缺失 / 损坏回落内置表。
 /// 未收录模型成本按 0，不臆造价格。
 fn load_price_table() -> PriceTable {
@@ -932,63 +946,72 @@ mod tests {
         assert_eq!(back.per_key_rate_limit, config.per_key_rate_limit);
     }
 
+    /// 预算门禁单测一律用**临时目录**的 [`BudgetStore`]，不落真实 home；
+    /// 避免测试把花费水位写进用户 `~/.buddy-switch/key_budgets.json`。
+    fn test_budget_store() -> crate::key_budget::BudgetStore {
+        let dir = std::env::temp_dir().join(format!("state-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp budget dir");
+        crate::key_budget::BudgetStore::new(dir.join("key_budgets.json"))
+    }
+
     #[test]
     fn budget_gate_blocks_daily_budget_exceeded() {
-        let state = GatewayState::new(GatewayConfig::default());
-        state.budget_record_cost("k1", 6.0);
+        let store = test_budget_store();
+        store.record_cost("k1", 6.0);
         let policy = BudgetPolicy {
             daily_usd: Some(5.0),
             monthly_usd: None,
             max_concurrency: None,
         };
         assert_eq!(
-            state.budget_check("k1", &policy),
+            store.check("k1", &policy),
             BudgetVerdict::Exceeded(BudgetReason::DailyBudget)
         );
     }
 
     #[test]
     fn budget_gate_blocks_monthly_budget_exceeded() {
-        let state = GatewayState::new(GatewayConfig::default());
-        state.budget_record_cost("k2", 100.0);
+        let store = test_budget_store();
+        store.record_cost("k2", 100.0);
         let policy = BudgetPolicy {
             daily_usd: None,
             monthly_usd: Some(100.0),
             max_concurrency: None,
         };
         assert_eq!(
-            state.budget_check("k2", &policy),
+            store.check("k2", &policy),
             BudgetVerdict::Exceeded(BudgetReason::MonthlyBudget)
         );
     }
 
     #[test]
     fn budget_gate_blocks_concurrency_after_limit_and_reopens_on_release() {
-        let state = GatewayState::new(GatewayConfig::default());
+        let store = test_budget_store();
         let policy = BudgetPolicy {
             daily_usd: None,
             monthly_usd: None,
             max_concurrency: Some(2),
         };
-        state.budget_acquire("k3");
-        state.budget_acquire("k3");
+        store.acquire("k3");
+        store.acquire("k3");
         assert_eq!(
-            state.budget_check("k3", &policy),
+            store.check("k3", &policy),
             BudgetVerdict::Exceeded(BudgetReason::Concurrency)
         );
-        state.budget_release("k3");
-        assert_eq!(state.budget_check("k3", &policy), BudgetVerdict::Ok);
+        store.release("k3");
+        assert_eq!(store.check("k3", &policy), BudgetVerdict::Ok);
     }
 
     #[test]
     fn budget_gate_unlimited_policy_never_blocks() {
-        let state = GatewayState::new(GatewayConfig::default());
-        state.budget_record_cost("k4", f64::MAX);
+        let store = test_budget_store();
+        store.record_cost("k4", f64::MAX);
         for _ in 0..32 {
-            state.budget_acquire("k4");
+            store.acquire("k4");
         }
         assert_eq!(
-            state.budget_check("k4", &BudgetPolicy::default()),
+            store.check("k4", &BudgetPolicy::default()),
             BudgetVerdict::Ok
         );
     }

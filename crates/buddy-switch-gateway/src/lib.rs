@@ -137,10 +137,10 @@ where
 /// 鉴权在各自 handler 内完成（Key 绑定 region）；健康检查免鉴权。
 pub fn router(state: GatewayState) -> axum::Router {
     use axum::routing::{get, post};
-    // 请求体上限：axum 的 `DefaultBodyLimit` **默认只有 2MB**，大上下文（长代码文件、
-    // 长对话）会撞上一个裸 413。它在 **router 构建期**固化，因此改配置需重启网关
-    // （见 `GatewayConfig::max_body_mb`）。
-    let body_limit = state.body_limit_bytes;
+    // ⚠️ 禁用 axum 默认的 2MB 裸 413（它在 handler 前直接拒绝为空体，客户端拿不到
+    // 可读原因与下一步）。改由 `body_limit_envelope` 中间件受控有界读取，超限返回
+    // 项目统一 JSON 信封（`payload_too_large` + 可读文案 + next step）。上限仍取自
+    // `GatewayConfig::max_body_mb`（构造期固化，改配置需重启网关，见 state.rs）。
     axum::Router::new()
         .merge(health_routes(routes::health::handler))
         .route("/v1/models", get(routes::models::handler))
@@ -163,9 +163,56 @@ pub fn router(state: GatewayState) -> axum::Router {
             "/biz/*path",
             get(routes::biz::handler).post(routes::biz::handler),
         )
-        .layer(axum::extract::DefaultBodyLimit::max(body_limit))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            body_limit_envelope,
+        ))
         .with_state(state)
     // 注意：不设 fallback，避免与宿主 merge 时的 fallback 冲突
+}
+
+/// 受控请求体上限中间件：超限返回项目统一 JSON 413 信封（`payload_too_large`），
+/// 不再由 axum `DefaultBodyLimit` 在 handler 前裸拒绝为空体。
+///
+/// 判定顺序：① 先按 `Content-Length` 头快判；② 未声明或头不可信时，按字节有界读取，
+/// 读到超过上限即拦截。命中后响应体始终是 JSON（带机器原因码、可读文案与下一步），
+/// 不会出现空体 / 纯文本 413。
+async fn body_limit_envelope(
+    axum::extract::State(state): axum::extract::State<GatewayState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let limit = state.body_limit_bytes as u64;
+    let (parts, body) = request.into_parts();
+
+    if let Some(actual) = parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        if actual > limit {
+            return routes::openai_error(GatewayError::PayloadTooLarge { limit, actual });
+        }
+    }
+
+    match axum::body::to_bytes(body, limit.saturating_add(1) as usize).await {
+        Ok(bytes) => {
+            if bytes.len() as u64 > limit {
+                return routes::openai_error(GatewayError::PayloadTooLarge {
+                    limit,
+                    actual: bytes.len() as u64,
+                });
+            }
+            let request = axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
+            next.run(request).await
+        }
+        // 读取过程中超限 / 流损坏：按 413 统一信封返回（actual 记为上限，避免臆造字节数）。
+        Err(_) => routes::openai_error(GatewayError::PayloadTooLarge {
+            limit,
+            actual: limit,
+        }),
+    }
 }
 
 /// 已启动的网关监听句柄。
@@ -708,6 +755,69 @@ mod tests {
             bodies[0], bodies[1],
             "`{HEALTH_CANONICAL_PATH}` 与 `{HEALTH_LEGACY_PATH}` 的返回体必须逐字相同 \
              —— 两个路径共用同一个处理器，不能各写一份"
+        );
+
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// ★★ C5a 护栏：超限请求体必须命中**统一 JSON 413 信封**，而不是 axum 裸拒绝为空体。
+    ///
+    /// 可证伪：把 `body_limit_envelope` 换回 `DefaultBodyLimit::max(...)` ⇒ 本用例
+    /// 拿到的是空体 / 纯文本 413，断言 `error.code == payload_too_large` 必红。
+    #[tokio::test]
+    async fn oversized_body_returns_json_413_envelope_not_empty() {
+        // 隔离 home：`GatewayState::new` 会读配置与目录。
+        let home = std::env::temp_dir().join(format!("buddy-switch-413-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var(
+            buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV,
+            &home,
+        );
+
+        let mut state = GatewayState::new(GatewayConfig::default());
+        // 把上限压到 64 字节，便于用一条小请求触发 413。
+        state.body_limit_bytes = 64;
+        let app = router(state);
+
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let body = vec![b'a'; 128];
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header(axum::http::header::CONTENT_LENGTH, "128")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "超限必须是 413"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(!bytes.is_empty(), "413 不得返回空体（裸拒绝）");
+
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("413 响应体必须是 JSON");
+        assert_eq!(value["error"]["code"], "payload_too_large");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("超过网关上限"),
+            "文案必须点明超限：{message}"
+        );
+        assert!(message.contains("压缩上下文"), "必须给下一步：{message}");
+        assert!(
+            message.contains("调高请求体上限"),
+            "必须给配置出口：{message}"
         );
 
         std::fs::remove_dir_all(&home).ok();

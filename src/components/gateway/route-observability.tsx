@@ -16,6 +16,7 @@ import {
 } from "@/lib/route-metrics";
 import { cn } from "@/lib/utils";
 import type { TranslationKey } from "@/locales/zh";
+import { compactTokens } from "@/components/usage/format";
 import { useGatewayStore } from "@/stores/gateway";
 
 interface Tile {
@@ -49,6 +50,18 @@ export function RouteObservability({ className }: { className?: string }) {
     {
       labelKey: "wbStats.routeObservability.cacheHitRate",
       value: empty ? "—" : formatRate(metrics.cacheHitRate),
+    },
+    {
+      labelKey: "wbStats.routeObservability.promptTokens",
+      value: empty ? "—" : compactTokens(metrics.promptTokens),
+    },
+    {
+      labelKey: "wbStats.routeObservability.completionTokens",
+      value: empty ? "—" : compactTokens(metrics.completionTokens),
+    },
+    {
+      labelKey: "wbStats.routeObservability.cachedTokens",
+      value: empty ? "—" : compactTokens(metrics.cachedTokens),
     },
   ];
 

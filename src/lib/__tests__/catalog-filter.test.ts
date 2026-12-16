@@ -52,4 +52,20 @@ describe("模型目录筛选（C6）", () => {
     expect(filterCatalogModels(models, {})).toHaveLength(2);
     expect(matchesCatalogFilter(models[0], {})).toBe(true);
   });
+
+  it("组合筛选：免费 + 低倍率 + 大上下文同时生效", () => {
+    const models = [
+      model({ id: "free-big-cheap", free: true, credits_rate: 0.34, context_window: 256_000 }),
+      model({ id: "free-small", free: true, credits_rate: 0.2, context_window: 32_000 }),
+      model({ id: "paid-big", free: false, credits_rate: 0.3, context_window: 256_000 }),
+      model({ id: "free-pricy", free: true, credits_rate: 1.33, context_window: 256_000 }),
+    ];
+    expect(
+      filterCatalogModels(models, {
+        freeOnly: true,
+        maxCreditsRate: 0.5,
+        minContextWindow: 100_000,
+      }).map((m) => m.id),
+    ).toEqual(["free-big-cheap"]);
+  });
 });

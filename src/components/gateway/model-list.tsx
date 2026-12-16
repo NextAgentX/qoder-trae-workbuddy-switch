@@ -14,6 +14,7 @@ import { ModelEffortSelect } from "@/components/gateway/model-effort-select";
 import { focusProbeModel, PROBE_LIMIT_STATES } from "@/components/gateway/model-probe-card";
 import * as api from "@/lib/api";
 import { describeCatalogSource, formatAbsoluteTime } from "@/lib/catalog-source";
+import { filterCatalogModels, type CatalogFilter } from "@/lib/catalog-filter";
 import { poolOf } from "@/lib/gateway";
 import { useT } from "@/lib/i18n";
 import { scopeOf } from "@/lib/scope";
@@ -83,6 +84,25 @@ export function ModelList({ region, className }: { region: Region; className?: s
   const [maxContextDraft, setMaxContextDraft] = useState<boolean | null>(null);
   /** 「上游连接方式」开关的本地草案值（同上：点击立刻生效，保存后清空）。 */
   const [upstreamProxyDraft, setUpstreamProxyDraft] = useState<boolean | null>(null);
+  /* C6：目录筛选 chips 状态（免费 / 低倍率 / 大上下文）。口径见 `lib/catalog-filter.ts`。
+     纯前端筛选，不落配置；未知倍率 / 未知上下文按纯函数口径不误排除。 */
+  const [filter, setFilter] = useState<CatalogFilter>({});
+  const toggleFilter = (key: "freeOnly" | "maxCreditsRate" | "minContextWindow") =>
+    setFilter((prev) => {
+      const next = { ...prev };
+      const enabled =
+        (key === "freeOnly" && next.freeOnly) ||
+        (key === "maxCreditsRate" && next.maxCreditsRate != null) ||
+        (key === "minContextWindow" && next.minContextWindow != null);
+      if (enabled) {
+        delete next[key];
+      } else {
+        if (key === "freeOnly") next.freeOnly = true;
+        else if (key === "maxCreditsRate") next.maxCreditsRate = 0.5;
+        else next.minContextWindow = 128_000;
+      }
+      return next;
+    });
   /* 限流探测：与探测卡/账号页台账读**同一份**派生数据
      （`useProbeCells(scope)` 实测 + `useProbePassive()` 被动底色）。
      ⚠️ 这里**不许**自己拼 `probe.cells`：后端作业单槽，单格重测会让那一列突然只剩 1 格。 */
@@ -96,10 +116,16 @@ export function ModelList({ region, className }: { region: Region; className?: s
   /* 来源视图由**快照**归一而来（契约在 `lib/catalog-source`）：`kind !== "live"` ⇒ 原因非空。 */
   const view = describeCatalogSource(snapshot, t);
 
+  /* 目录条目先按 chips 筛选，再映射成行模型（筛选不改禁用 / 思考档等既有行为）。 */
+  const catalogModels = useMemo(
+    () => filterCatalogModels(snapshot?.models ?? [], filter),
+    [snapshot, filter],
+  );
+
   /* 行 = 上游清单（WB 侧 `available` 恒 true）+ 用户偏好（`disabled`）。 */
   const rows = useMemo<GatewayModelRow[]>(
     () =>
-      (snapshot?.models ?? []).map((model) => ({
+      catalogModels.map((model) => ({
         id: model.id,
         name: model.name,
         scope,
@@ -111,7 +137,7 @@ export function ModelList({ region, className }: { region: Region; className?: s
           ? (model.context_length_max ?? model.context_window)
           : (model.context_window_default ?? model.context_window),
       })),
-    [snapshot, disabledSet, scope, config.max_context, maxContextDraft],
+    [catalogModels, disabledSet, scope, config.max_context, maxContextDraft],
   );
   const { served, total } = servedCount(rows);
 
@@ -121,8 +147,8 @@ export function ModelList({ region, className }: { region: Region; className?: s
    * 能力面属于目录，不属于行 —— 与 Qoder 侧同一做法）。
    */
   const catalogById = useMemo(
-    () => new Map((snapshot?.models ?? []).map((model) => [model.id, model])),
-    [snapshot],
+    () => new Map(catalogModels.map((model) => [model.id, model])),
+    [catalogModels],
   );
 
   /* 探测的账号轴（= 该 region 的池条目）与实测格索引（uid × 模型 id）。 */
@@ -371,6 +397,43 @@ export function ModelList({ region, className }: { region: Region; className?: s
         scanningLabel={t("wbStats.gateway.scanning")}
         identifiedAtTitle={view.identifiedAt ? formatAbsoluteTime(view.identifiedAt) : undefined}
       />
+      {/* C6 目录筛选 chips：免费 / 低倍率（≤0.5）/ 大上下文（≥128k）。
+          纯前端筛选，与禁用、思考档互不影响；空结果走独立空态。 */}
+      {snapshot && snapshot.models.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-2" data-act="gw-model-filters">
+          {(
+            [
+              {
+                key: "freeOnly" as const,
+                label: t("shared.gateway.models.filterFree"),
+                active: Boolean(filter.freeOnly),
+              },
+              {
+                key: "maxCreditsRate" as const,
+                label: t("shared.gateway.models.filterLowRate"),
+                active: filter.maxCreditsRate != null,
+              },
+              {
+                key: "minContextWindow" as const,
+                label: t("shared.gateway.models.filterContext"),
+                active: filter.minContextWindow != null,
+              },
+            ]
+          ).map((chip) => (
+            <Button
+              key={chip.key}
+              type="button"
+              variant={chip.active ? "default" : "outline"}
+              size="sm"
+              data-act={`gw-model-filter-${chip.key}`}
+              aria-pressed={chip.active}
+              onClick={() => toggleFilter(chip.key)}
+            >
+              {chip.label}
+            </Button>
+          ))}
+        </div>
+      )}
       {!snapshot || snapshot.models.length === 0 ? (
         <EmptyState
           icon={Server}
@@ -381,6 +444,12 @@ export function ModelList({ region, className }: { region: Region; className?: s
               {t("wbStats.gateway.rescan")}
             </Button>
           }
+        />
+      ) : catalogModels.length === 0 ? (
+        <EmptyState
+          icon={Server}
+          title={t("shared.gateway.models.filterEmpty")}
+          description={t("shared.gateway.models.filterEmptyHint")}
         />
       ) : (
         <>
