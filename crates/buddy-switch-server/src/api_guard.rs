@@ -176,6 +176,20 @@ fn is_token_whitelisted(method: &Method, path: &str) -> bool {
     matches!(path, "/api/doctor" | "/api/status")
 }
 
+/// 常量时间字符串比较：先比长度，再逐字节异或累计，不在首个不匹配处短路。
+/// 不引外部依赖；长度差异本身仍可能被时序观察到，这里只消除字节比较侧的前缀泄露。
+fn secure_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn bearer_matches(authorization: Option<&str>, expected: &str) -> bool {
     let Some(header) = authorization.map(str::trim) else {
         return false;
@@ -185,7 +199,7 @@ fn bearer_matches(authorization: Option<&str>, expected: &str) -> bool {
         .or_else(|| header.strip_prefix("bearer "))
         .unwrap_or(header)
         .trim();
-    token == expected
+    secure_eq(token, expected)
 }
 
 /// F2 · 管理令牌校验（纯决策，便于单测）。
@@ -202,7 +216,7 @@ pub fn check_admin_token(
         return Ok(());
     };
     if bearer_matches(authorization, expected)
-        || x_admin_token.unwrap_or_default().trim() == expected
+        || secure_eq(x_admin_token.unwrap_or_default().trim(), expected)
     {
         return Ok(());
     }
@@ -344,7 +358,9 @@ pub async fn guard(request: Request, next: Next) -> Response {
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok());
         let x_admin = headers.get("x-admin-token").and_then(|v| v.to_str().ok());
-        if let Err(deny) = check_admin_token(authorization, x_admin, configured_admin_token()) {
+        if let Err(deny) =
+            check_admin_token(authorization, x_admin, configured_admin_token().as_deref())
+        {
             return deny_response(deny).into_response();
         }
     }

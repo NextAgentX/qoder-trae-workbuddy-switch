@@ -463,8 +463,13 @@ fn print_status() {
 fn run_doctor(args: &[String]) {
     let report = health_check::build_doctor_report();
     if args.iter().any(|value| value == "--json") {
-        let text = serde_json::to_string_pretty(&report).expect("体检报告可序列化");
-        println!("{text}");
+        match serde_json::to_string_pretty(&report) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("体检报告序列化失败：{error}");
+                std::process::exit(1);
+            }
+        }
     } else {
         println!("{}", health_check::render_doctor_markdown(&report));
     }

@@ -331,21 +331,28 @@ fn check_workbuddy_auth_file() -> CheckItem {
     }
 }
 
-/// WorkBuddy 进程是否在运行（信息项，不作为失败）。
+/// WorkBuddy 进程是否在运行（信息项；未检测到不判失败，标 skip 提示复核）。
 fn check_workbuddy_process() -> CheckItem {
     let running = crate::modules::process::is_workbuddy_running();
-    CheckItem::new(
-        "wb-process",
-        "workbuddy",
-        "WorkBuddy 进程",
-        CheckStatus::Ok,
-        if running {
-            "检测到 WorkBuddy 正在运行"
-        } else {
-            "未检测到 WorkBuddy 进程"
-        },
-        "",
-    )
+    if running {
+        CheckItem::new(
+            "wb-process",
+            "workbuddy",
+            "WorkBuddy 进程",
+            CheckStatus::Ok,
+            "检测到 WorkBuddy 正在运行",
+            "",
+        )
+    } else {
+        CheckItem::new(
+            "wb-process",
+            "workbuddy",
+            "WorkBuddy 进程",
+            CheckStatus::Skip,
+            "未检测到 WorkBuddy 进程（信息项，不阻断切换）",
+            "若客户端已安装仍未检测到，重启客户端后再体检。",
+        )
+    }
 }
 
 /// 网关端口区间（57890–57895）占用探测。

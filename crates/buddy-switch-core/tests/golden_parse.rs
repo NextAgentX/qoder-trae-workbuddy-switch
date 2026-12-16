@@ -63,11 +63,11 @@ fn load_sample(dir: &str) -> Value {
 fn validate(value: &Value, required: &[&str]) -> Result<(), String> {
     let account = value.get("account").ok_or("缺少 `account` 段")?;
     for field in required {
-        let present = account
-            .get(*field)
-            .and_then(Value::as_str)
-            .map(|value| !value.trim().is_empty())
-            .unwrap_or(false);
+        let present = match account.get(*field) {
+            Some(Value::String(value)) => !value.trim().is_empty(),
+            Some(Value::Number(_)) | Some(Value::Bool(_)) => true,
+            _ => false,
+        };
         if !present {
             return Err(format!("账号缺少必备字段 `{field}`"));
         }
