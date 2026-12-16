@@ -532,11 +532,13 @@ impl UpstreamClient {
             }
             None => match tokio::time::timeout(header_timeout(), send).await {
                 Ok(r) => r,
-                Err(_) => return UpstreamChatResult::Err {
-                    status: 0,
-                    kind: UpstreamErrorKind::Timeout,
-                    message: "timeout_header: 上游在响应头阶段未在时限内返回".to_string(),
-                },
+                Err(_) => {
+                    return UpstreamChatResult::Err {
+                        status: 0,
+                        kind: UpstreamErrorKind::Timeout,
+                        message: "timeout_header: 上游在响应头阶段未在时限内返回".to_string(),
+                    }
+                }
             },
         };
 
@@ -555,7 +557,9 @@ impl UpstreamClient {
                             return UpstreamChatResult::Err {
                                 status: 0,
                                 kind: UpstreamErrorKind::Timeout,
-                                message: "timeout_body: 上游响应头已返回，但正文读取在 idle 时限内未完成".to_string(),
+                                message:
+                                    "timeout_body: 上游响应头已返回，但正文读取在 idle 时限内未完成"
+                                        .to_string(),
                             };
                         }
                     };
