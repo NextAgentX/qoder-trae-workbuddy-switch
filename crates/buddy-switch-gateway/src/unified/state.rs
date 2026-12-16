@@ -30,6 +30,10 @@ pub struct UnifiedGatewayState {
     pub keys: Arc<UnifiedApiKeyStore>,
     /// ★ 按密钥的用量账本（issue #76）—— 与另三条产品线**同一个实现**。
     pub key_usage: Arc<crate::key_usage::KeyUsageStore>,
+    /// ★ C4：共享预算水位，作用域键 `unified:{id}`。
+    pub budget: Arc<crate::key_budget::BudgetStore>,
+    /// ★ C4：共享价格表，USD 计价口径与 WB 一致。
+    pub prices: Arc<buddy_switch_core::modules::pricing::PriceTable>,
     /// 进程启动时间（毫秒）。
     pub started_at: i64,
     /// 请求体上限（字节）。★ 在 **router 构建期**固化 § ⇒ 改配置需重启。
@@ -64,6 +68,8 @@ impl UnifiedGatewayState {
             config: Arc::new(RwLock::new(config)),
             keys: Arc::new(keys),
             key_usage: Arc::new(key_usage),
+            budget: crate::state::shared_budget(),
+            prices: crate::state::shared_prices(),
             started_at: buddy_switch_core::modules::config::now_ms(),
         }
     }
@@ -76,6 +82,20 @@ impl UnifiedGatewayState {
     /// 写回配置（管理面保存后调用；**不**重启监听 —— 端口/上限的生效边界由调用方说明）。
     pub async fn set_config(&self, config: UnifiedGatewayConfig) {
         *self.config.write().await = config;
+    }
+
+    /// C4：按 `unified:{id}` 作用域判定预算 / 并发水位（不改水位）。
+    pub fn budget_check_scoped(
+        &self,
+        key_id: &str,
+        policy: &buddy_switch_core::modules::pricing::BudgetPolicy,
+    ) -> buddy_switch_core::modules::pricing::BudgetVerdict {
+        self.budget.check_scoped("unified", key_id, policy)
+    }
+
+    /// C4：按 `unified:{id}` 作用域累加一笔 USD 成本（日账 + 月账，落盘持久化）。
+    pub fn budget_record_cost_scoped(&self, key_id: &str, usd: f64) {
+        self.budget.record_cost_scoped("unified", key_id, usd);
     }
 }
 

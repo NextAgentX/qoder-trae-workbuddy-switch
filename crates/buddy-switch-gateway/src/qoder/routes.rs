@@ -81,6 +81,18 @@ fn anthropic_error(status: StatusCode, kind: &str, message: &str) -> Response {
         .into_response()
 }
 
+/// C4：预算超限原因的可读文案（与 WB `error.rs` 同一口径）。
+fn qoder_budget_reason_label(
+    reason: buddy_switch_core::modules::pricing::BudgetReason,
+) -> &'static str {
+    use buddy_switch_core::modules::pricing::BudgetReason::*;
+    match reason {
+        DailyBudget => "日美元",
+        MonthlyBudget => "月美元",
+        Concurrency => "并发",
+    }
+}
+
 fn protocol_error(protocol: Protocol, status: StatusCode, code: &str, message: &str) -> Response {
     match protocol {
         // Responses 客户端（Codex 等）解析的就是 OpenAI 错误体（`error.message`）。
@@ -386,6 +398,16 @@ pub async fn chat_for_region(
                 StatusCode::TOO_MANY_REQUESTS,
                 "key_quota_exceeded",
                 &message,
+            );
+        }
+        // C4 · 预算 / 并发闸（选号前；超限不占在途、不发请求）。作用域 `qoder:{id}`。
+        let budget_verdict = state.budget_check_scoped(&actor.key_id, &actor.policy.budget_policy());
+        if let buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(reason) = budget_verdict {
+            return protocol_error(
+                protocol,
+                StatusCode::TOO_MANY_REQUESTS,
+                "key_budget_exceeded",
+                &format!("{}预算已用尽，请稍后再试或调整预算。", qoder_budget_reason_label(reason)),
             );
         }
     }
@@ -1484,6 +1506,16 @@ async fn stream_relay(
                 (prompt_tokens + completion_tokens) as u64,
                 buddy_switch_core::modules::config::now_ms(),
             );
+            // C4 · 按价格表折 USD，计入 `qoder:{id}` 日 / 月预算账。
+            let usd = state_for_task.prices.cost_usd(
+                &model_for_task,
+                prompt_tokens,
+                completion_tokens,
+                cached_tokens.unwrap_or(0),
+            );
+            if usd > 0.0 {
+                state_for_task.budget_record_cost_scoped(&actor.key_id, usd);
+            }
         }
         let upstream_error = error_slot.lock().ok().and_then(|guard| guard.clone());
         /* ★★ issue #129 §5.2 改动 3/4：流内错误**必须**写冷却并解绑粘性。

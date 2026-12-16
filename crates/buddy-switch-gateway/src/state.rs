@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -393,6 +393,22 @@ fn load_price_table() -> PriceTable {
     PriceTable::new(entries)
 }
 
+/// 进程内**唯一**共享的预算水位句柄：WB / Trae / Qoder / Unified 网关共用同一份
+/// `key_budgets.json`（与 [`mirror_budget_snapshot`] 同一文件），避免各持内存副本
+/// 丢更新。镜像状态只持有这个 `Arc` 的克隆。
+pub fn shared_budget() -> Arc<crate::key_budget::BudgetStore> {
+    static SHARED: OnceLock<Arc<crate::key_budget::BudgetStore>> = OnceLock::new();
+    SHARED
+        .get_or_init(|| Arc::new(crate::key_budget::BudgetStore::new(gateway_key_budget_file())))
+        .clone()
+}
+
+/// 进程内**唯一**共享的价格表句柄：四条产品线同一套 USD 计价口径。
+pub fn shared_prices() -> Arc<PriceTable> {
+    static SHARED: OnceLock<Arc<PriceTable>> = OnceLock::new();
+    SHARED.get_or_init(|| Arc::new(load_price_table())).clone()
+}
+
 /// 请求体上限的默认值（MB）。
 ///
 /// 2026-12（issue #281）由 8 提到 64：图片多的请求在 axum `DefaultBodyLimit`
@@ -482,10 +498,8 @@ impl GatewayState {
             region::gateway_key_usage_file(),
         ));
         let catalogs = Arc::new(CatalogStore::new());
-        let prices = Arc::new(load_price_table());
-        let budget = Arc::new(crate::key_budget::BudgetStore::new(
-            gateway_key_budget_file(),
-        ));
+        let prices = shared_prices();
+        let budget = shared_budget();
         let log = Arc::new(RequestLog::new(
             gateway_log_file(),
             config.log_keep,
@@ -1014,5 +1028,39 @@ mod tests {
             store.check("k4", &BudgetPolicy::default()),
             BudgetVerdict::Ok
         );
+    }
+
+    /// C4 · 镜像请求闭环：trae 作用域记一笔 USD ⇒ 快照花费 > 0；超日账被闸拦截；
+    /// qoder 同名键作用域隔离不串账（与三镜像状态访问器同一套 scoped 方法）。
+    #[test]
+    fn mirror_scoped_request_records_cost_and_blocks_over_daily_limit() {
+        let store = test_budget_store();
+        let policy = BudgetPolicy {
+            daily_usd: Some(5.0),
+            monthly_usd: None,
+            max_concurrency: None,
+        };
+        // 一次镜像请求计费。
+        store.record_cost_scoped("trae", "k1", 2.0);
+        let snap = store.snapshot_scoped("trae", "k1", &policy);
+        assert!(snap.spent_today > 0.0, "镜像键计费后快照花费必须 > 0");
+        // 作用域隔离：qoder 同名键仍为空账。
+        assert_eq!(
+            store.snapshot_scoped("qoder", "k1", &policy).spent_today,
+            0.0
+        );
+        // 再记 6.0 ⇒ 累计 8.0 ≥ 5.0，日账闸门拒绝。
+        store.record_cost_scoped("trae", "k1", 6.0);
+        assert_eq!(
+            store.check_scoped("trae", "k1", &policy),
+            BudgetVerdict::Exceeded(BudgetReason::DailyBudget)
+        );
+    }
+
+    /// C4 · 共享预算 / 价格表是进程内同一 `Arc` 句柄：四条产品线不各持内存副本。
+    #[test]
+    fn shared_budget_and_prices_are_process_singletons() {
+        assert!(Arc::ptr_eq(&shared_budget(), &shared_budget()));
+        assert!(Arc::ptr_eq(&shared_prices(), &shared_prices()));
     }
 }

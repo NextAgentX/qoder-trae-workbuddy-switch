@@ -529,6 +529,10 @@ pub struct TraeGatewayState {
     /// ★ 按密钥的用量账本（issue #76）—— 与 WB 侧**同一个实现**
     /// （`crate::key_usage::KeyUsageStore`），只是路径在 `trae/` 下。
     pub key_usage: Arc<crate::key_usage::KeyUsageStore>,
+    /// ★ C4：共享预算水位（与 WB / 其他镜像同一份 `key_budgets.json`），作用域键 `trae:{id}`。
+    pub budget: Arc<crate::key_budget::BudgetStore>,
+    /// ★ C4：共享价格表，USD 计价口径与 WB 一致。
+    pub prices: Arc<buddy_switch_core::modules::pricing::PriceTable>,
     /// 进程启动时刻（毫秒）。
     pub started_at: i64,
     /// 累计请求数。
@@ -586,6 +590,8 @@ impl TraeGatewayState {
             key_usage: Arc::new(crate::key_usage::KeyUsageStore::new(
                 paths::api_gateway_key_usage_file(),
             )),
+            budget: crate::state::shared_budget(),
+            prices: crate::state::shared_prices(),
             started_at: core_config::now_ms(),
             total_requests: Arc::new(AtomicU64::new(0)),
             last_error: Arc::new(RwLock::new(None)),
@@ -596,6 +602,20 @@ impl TraeGatewayState {
             resolved_functions: Arc::new(RwLock::new(HashMap::new())),
             candidate_functions: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// C4：按 `trae:{id}` 作用域判定预算 / 并发水位（不改水位）。
+    pub fn budget_check_scoped(
+        &self,
+        key_id: &str,
+        policy: &buddy_switch_core::modules::pricing::BudgetPolicy,
+    ) -> buddy_switch_core::modules::pricing::BudgetVerdict {
+        self.budget.check_scoped("trae", key_id, policy)
+    }
+
+    /// C4：按 `trae:{id}` 作用域累加一笔 USD 成本（日账 + 月账，落盘持久化）。
+    pub fn budget_record_cost_scoped(&self, key_id: &str, usd: f64) {
+        self.budget.record_cost_scoped("trae", key_id, usd);
     }
 
     pub async fn cached_function_for(&self, variant: TraeVariant, model: &str) -> Option<String> {
