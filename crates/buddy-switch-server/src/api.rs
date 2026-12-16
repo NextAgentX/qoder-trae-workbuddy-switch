@@ -8014,6 +8014,8 @@ mod tests {
                 "model_efforts",
                 // ★ issue #129：账号故障时自动切换（WB / Trae / Qoder 三份配置同名）。
                 "auto_failover",
+                // ★ C2：路由决策台账环形保留条数（`route_decisions.jsonl`）。
+                "route_log_keep",
             ])
         );
 
@@ -8033,7 +8035,16 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             exact_keys(&body),
-            set_of(&["region", "source", "fetched_at", "models", "note"])
+            set_of(&[
+                "region",
+                "source",
+                "fetched_at",
+                "models",
+                "note",
+                // 目录变更可视：`revision`（模型条数）/ `updatedAt`（拉取时间），见 `routes/models.rs`。
+                "revision",
+                "updatedAt"
+            ])
         );
 
         // logs
@@ -8569,6 +8580,10 @@ mod tests {
                 "scopeGroups",
                 // ★ 2026-11-04：明文随列表下发（前端眼睛显隐），旧记录为 null。
                 "plaintext",
+                // ★ C4：日 / 月美元预算与并发上限（策略字段，非 hash / 摘要）。
+                "budgetUsdDaily",
+                "budgetUsdMonthly",
+                "concurrency",
             ]),
             "list record must be an explicit whitelist"
         );
