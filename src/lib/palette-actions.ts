@@ -24,6 +24,7 @@
  */
 
 import type { TranslationKey } from "@/locales/zh";
+import { openAxesDrawer } from "@/lib/axes";
 import type { PaletteContext } from "@/lib/command-palette";
 
 /** 一个可在命令面板里执行的动作。 */
@@ -61,6 +62,28 @@ export const BASE_PALETTE_ACTIONS: readonly PaletteAction[] = [
     id: "open-data-dir",
     titleKey: "palette.action.openDataDir",
     run: (ctx) => ctx.services.openDataDir(ctx.currentScope),
+  },
+  /* IR-1：三轴说明抽屉；工作区绑定偏好切换；悬浮窗可见性（环境不支持时禁用，不假占位）。 */
+  {
+    id: "open-axes",
+    titleKey: "palette.action.openAxes",
+    run: () => openAxesDrawer(),
+  },
+  {
+    id: "workspace-global",
+    titleKey: "palette.action.workspaceGlobal",
+    run: (ctx) => ctx.services.setWorkspaceBinding("global"),
+  },
+  {
+    id: "workspace-auto",
+    titleKey: "palette.action.workspaceAuto",
+    run: (ctx) => ctx.services.setWorkspaceBinding("auto"),
+  },
+  {
+    id: "toggle-companion",
+    titleKey: "palette.action.toggleCompanion",
+    enabled: (ctx) => ctx.services.companionSupported,
+    run: (ctx) => ctx.services.toggleCompanion(),
   },
 ];
 

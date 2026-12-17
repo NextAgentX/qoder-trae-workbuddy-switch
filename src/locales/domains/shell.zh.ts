@@ -23,9 +23,22 @@ export const zh = {
   /* ⚠️ 导航文案对齐原型 `DESTINATIONS`（`buddy-switch-prototype.html:1139-1146`）：
      原型是**短词**「账号」「网关」—— 不是「账号管理」「API 服务」（后者会把 240px 侧栏占满）。 */
   "nav.accounts": "账号",
-  "nav.usage": "用量",
+  /* IR-1（IDP-2）：文案更名「额度」；内部 id 仍为 `usage`，旧 `usage` 路径继续可达。 */
+  "nav.usage": "额度",
   "nav.apiService": "网关",
+  /* IR-1 新目的地（业务内容在 IR-2/3/4 落地，当前由占位空态承接）。 */
+  "nav.routing": "路由",
+  "nav.config": "配置与接入",
+  "nav.automation": "自动化",
+  "nav.plugins": "扩展",
+  "nav.trust": "隐私与安全",
   "nav.settings": "设置",
+
+  // IR-1 导航分组（§3.4）：侧栏按组渲染标题与条目。
+  "nav.group.workspace": "工作台",
+  "nav.group.connection": "连接",
+  "nav.group.config": "配置",
+  "nav.group.secure": "安全与扩展",
 
   // 品牌块副标题（原型 `.brand-text i`，`buddy-switch-prototype.html:163`）。
   "sidebar.brand.tagline": "多平台账号管理",
@@ -42,7 +55,10 @@ export const zh = {
 
   // ---- 顶部应用栏（redesign L1 作用域 + 全局动作）----
   "topbar.scope.aria": "切换作用域",
-  "topbar.scope.menuLabel": "作用域（平台 × 区域）",
+  "topbar.scope.triggerLabel": "账号空间",
+  "topbar.scope.menuLabel": "账号空间 · 数据",
+  "topbar.scope.menuNote": "数据分区 · 只切数据，不改配置与路由",
+  "topbar.scope.axesLink": "为什么分账号空间、工作区和扩展？",
   "topbar.scope.sub.loggedIn": "{name} · {n} 个账号",
   "topbar.scope.sub.loggedOut": "未登录 · {n} 个账号",
   "topbar.scope.sub.missing": "未检测到 · {n} 个账号",
@@ -103,6 +119,79 @@ export const zh = {
   "palette.action.refresh": "刷新当前作用域",
   "palette.action.addAccount": "新增账号",
   "palette.action.openDataDir": "打开数据目录",
+  // IR-1 命令面板动作：三轴说明 / 工作区绑定 / 悬浮窗。
+  "palette.action.openAxes": "查看三轴模型说明",
+  "palette.action.workspaceGlobal": "切换工作区：全局（不绑定工作区）",
+  "palette.action.workspaceAuto": "切换工作区：自动跟随工作区",
+  "palette.action.toggleCompanion": "打开 / 关闭悬浮窗",
+
+  // ---- IR-1 工作区 chip（配置轴 · 被动显示）----
+  "topbar.workspace.aria": "切换工作区绑定",
+  "topbar.workspace.label": "工作区",
+  "topbar.workspace.subtitle": "配置",
+  "topbar.workspace.mode.auto": "自动跟随",
+  "topbar.workspace.mode.global": "全局（不绑定工作区）",
+  "topbar.workspace.menuNote": "配置分区 · 只改配置，不动账号数据与路由",
+  "topbar.workspace.axesLink": "为什么分账号空间、工作区和扩展？",
+
+  // ---- IR-1 概览页三轴入口 ----
+  "overview.axesButton": "三轴说明",
+  "overview.axesWhy": "为什么这样分？",
+
+  // ---- IR-1 三轴说明抽屉（§3.1 / §5）----
+  "axes.title": "三轴模型说明",
+  "axes.description": "账号空间、工作区、扩展分别管什么；三者互不混叠。",
+  "axes.data.title": "数据轴 · 账号空间",
+  "axes.data.question": "你在看哪一组账号？",
+  "axes.data.rule.1": "只切数据：换账号、换额度、换会话",
+  "axes.data.rule.2": "不改配置与路由",
+  "axes.data.rule.3": "账号按产品与区域分区",
+  "axes.data.location": "位置：顶栏左侧账号空间选择器",
+  "axes.config.title": "配置轴 · 工作区",
+  "axes.config.question": "配置与规则作用于哪个工作区？",
+  "axes.config.rule.1": "只改配置：规则、接入、偏好",
+  "axes.config.rule.2": "不动账号数据",
+  "axes.config.rule.3": "可跟随当前工作区，也可全局不绑定",
+  "axes.config.location": "位置：顶栏左侧工作区选择器",
+  "axes.cap.title": "能力轴 · 扩展",
+  "axes.cap.question": "哪些扩展与自动化被允许？",
+  "axes.cap.rule.1": "只放插件与自动化",
+  "axes.cap.rule.2": "不混进账号或配置",
+  "axes.cap.rule.3": "权限按扩展单独授予",
+  "axes.cap.location": "位置：扩展与自动化页",
+  "axes.notPlugins.title": "不是插件",
+  "axes.notPlugins.item.1": "账号数据",
+  "axes.notPlugins.item.2": "配置与规则",
+  "axes.notPlugins.item.3": "额度与会话",
+  "axes.isPlugins.title": "才是插件",
+  "axes.isPlugins.item.1": "技能与规则包",
+  "axes.isPlugins.item.2": "自动化与快捷动作",
+  "axes.isPlugins.item.3": "外部服务连接",
+
+  // ---- IR-1 只读带（§5 / IDP-9）----
+  "readonly.banner.reasonDefault": "当前为只读模式，写操作已禁用",
+  "readonly.banner.exit": "退出只读预览",
+  "readonly.blocked": "只读模式：写操作已禁用（{action}）",
+
+  // ---- IR-1 规格标注模式（仅 DEV / 评审）----
+  "anno.toggle": "标注",
+
+  // ---- IR-1 未落地目的地占位空态 ----
+  "ir.placeholder.phase.2": "该页面将在 IR-2（路由与隐私安全）落地；当前版本仍可从网关与账号页使用既有能力。",
+  "ir.placeholder.phase.3": "该页面将在 IR-3（配置与接入、额度、会话）落地；当前版本保留既有工作台入口。",
+  "ir.placeholder.phase.4": "该页面将在 IR-4（扩展、自动化与概览聚合）落地；当前版本以既有设置分区承接。",
+  "ir.placeholder.fallback": "该目的地尚未实现，将在后续迭代落地。",
+  "ir.placeholder.back": "返回概览",
+
+  // ---- IR-1 设置去向说明（旧分区迁往新目的地的对照）----
+  "settings.relocation.title": "去向说明",
+  "settings.relocation.description": "以下设置将随重构迁往对应目的地；当前分区仍可从本页访问。",
+  "settings.relocation.item.1": "账号与登录 → 账号",
+  "settings.relocation.item.2": "签到与积分 → 概览行动与账号页",
+  "settings.relocation.item.3": "网关 / 路由 / 中间件 → 网关 · 路由",
+  "settings.relocation.item.4": "客户端接入 / MCP / 规则 → 配置与接入",
+  "settings.relocation.item.5": "插件管理 → 扩展",
+  "settings.relocation.item.6": "权限与诊断 / 日志 / 网络 → 隐私与安全",
 
   // ---- 键盘快捷键设置（P6 §3.1）----
   "shortcuts.settings.title": "键盘快捷键",

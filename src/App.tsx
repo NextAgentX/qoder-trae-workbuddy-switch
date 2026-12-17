@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ElementType } from "react";
 import { BrowserRouter, HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowUp, Coffee, GitBranch, LayoutDashboard, MessagesSquare, Monitor, PanelLeftClose, PanelLeftOpen, Server, Settings, User } from "lucide-react";
+import { ArrowUp, Bot, Coffee, GitBranch, LayoutDashboard, MessagesSquare, Monitor, PanelLeftClose, PanelLeftOpen, Plug, Route as RouteIcon, Server, Settings, Settings2, ShieldCheck, User } from "lucide-react";
 import { toast } from "sonner";
 
 import { cn } from "@/lib/utils";
@@ -11,6 +11,8 @@ import { StatusDot } from "@/components/product-marks";
 import { DonateDialog } from "@/components/donate-dialog";
 import { LegalConsentDialog } from "@/components/legal-consent-dialog";
 import { consumeDonatePrompt, DONATE_PROMPT_AT_LAUNCH, noteLaunch } from "@/lib/donate-prompt";
+import { AxesDrawer } from "@/components/shell/axes-drawer";
+import { ReadonlyBanner } from "@/components/shell/readonly-banner";
 import { TopBar } from "@/components/shell/top-bar";
 import { UpdateInstallDialog } from "@/components/update-install-dialog";
 import { CommandPalette } from "@/components/command-palette/command-palette";
@@ -22,6 +24,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { demoModeEnabled, pagesDemoHostingEnabled } from "@/lib/demo-mode";
 import { useT } from "@/lib/i18n";
 import { scopeLabel } from "@/lib/command-palette";
+import { installReadOnlyGuard, isReadOnlyActive } from "@/lib/readonly";
 import type { TranslationKey } from "@/locales/zh";
 import {
   AGGREGATE_SHORTCUT_CODE,
@@ -89,9 +92,12 @@ const ExternalUsagePage = lazy(() => import("@/pages/ExternalProviderPage").then
 const ExternalGatewayPage = lazy(() => import("@/pages/ExternalProviderPage").then((module) => ({ default: module.ExternalGatewayPage })));
 const ExternalSettingsPage = lazy(() => import("@/pages/ExternalProviderPage").then((module) => ({ default: module.ExternalSettingsPage })));
 const ExternalSessionsPage = lazy(() => import("@/pages/ExternalProviderPage").then((module) => ({ default: module.ExternalSessionsPage })));
+/* IR-1：尚未落地的目的地（路由 / 配置与接入 / 自动化 / 扩展 / 隐私与安全）由占位空态承接，
+   业务内容在 IR-2/3/4 补齐；导航与旧深链可达且不 404。 */
+const IrPlaceholderPage = lazy(() => import("@/pages/IrPlaceholderPage"));
 /* P0 收敛清单第 1 项：`Product` 的类型定义**已搬进注册表**，这里改为 import。
    （原来 App.tsx 里有一份局部 `type Product`，两处重复 —— 现在只剩一处。） */
-import { DESTINATION_CAPABILITY, type Destination, DESTINATIONS, destinationOfLegacyPath, hasCapability, platformDescriptor, type Product, platformOfPath } from "@/lib/platforms/registry";
+import { BOTTOM_DESTINATIONS, DESTINATION_CAPABILITY, type Destination, DESTINATIONS, NAV_GROUPS, destinationOfLegacyPath, hasCapability, platformDescriptor, type Product, platformOfPath } from "@/lib/platforms/registry";
 import { parseScope, readLastScope, type Scope, scopeOf, scopeParts, selectHomeScope, writeLastScope } from "@/lib/scope";
 import { isScopeUnified, normalizeRegion, useScope } from "@/lib/use-scope";
 import { useTraeVariant } from "@/lib/use-trae-variant";
@@ -185,6 +191,11 @@ const SCOPED_ROUTES: Record<Product, Record<Destination, ElementType>> = {
     usage: UsagePage,
     sessions: SessionsPage,
     gateway: ApiServicePage,
+    routing: IrPlaceholderPage,
+    config: IrPlaceholderPage,
+    automation: IrPlaceholderPage,
+    plugins: IrPlaceholderPage,
+    trust: IrPlaceholderPage,
     settings: SettingsPage,
   },
   trae: {
@@ -197,6 +208,11 @@ const SCOPED_ROUTES: Record<Product, Record<Destination, ElementType>> = {
        给**结构化空态**组件（说明「暂不支持会话管理」+ 原因），**不**列 WorkBuddy 的会话。 */
     sessions: TraeSessionsPage,
     gateway: TraeApiServicePage,
+    routing: IrPlaceholderPage,
+    config: IrPlaceholderPage,
+    automation: IrPlaceholderPage,
+    plugins: IrPlaceholderPage,
+    trust: IrPlaceholderPage,
     settings: TraeSettingsPage,
   },
   qoder: {
@@ -214,11 +230,16 @@ const SCOPED_ROUTES: Record<Product, Record<Destination, ElementType>> = {
     usage: UsagePage,
     sessions: QoderPendingPage,
     gateway: QoderApiServicePage,
+    routing: IrPlaceholderPage,
+    config: IrPlaceholderPage,
+    automation: IrPlaceholderPage,
+    plugins: IrPlaceholderPage,
+    trust: IrPlaceholderPage,
     settings: QoderSettingsPage,
   },
-  doubao: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, settings: ExternalSettingsPage },
-  loomy: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, settings: ExternalSettingsPage },
-  raccoon: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, settings: ExternalSettingsPage },
+  doubao: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, routing: IrPlaceholderPage, config: IrPlaceholderPage, automation: IrPlaceholderPage, plugins: IrPlaceholderPage, trust: IrPlaceholderPage, settings: ExternalSettingsPage },
+  loomy: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, routing: IrPlaceholderPage, config: IrPlaceholderPage, automation: IrPlaceholderPage, plugins: IrPlaceholderPage, trust: IrPlaceholderPage, settings: ExternalSettingsPage },
+  raccoon: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, routing: IrPlaceholderPage, config: IrPlaceholderPage, automation: IrPlaceholderPage, plugins: IrPlaceholderPage, trust: IrPlaceholderPage, settings: ExternalSettingsPage },
 };
 
 /**
@@ -237,14 +258,19 @@ const DEST_META: Record<
 > = {
   overview: { labelKey: "nav.overview", icon: LayoutDashboard },
   accounts: { labelKey: "nav.accounts", icon: User },
-  /* P3：`usage` 现在承载 **Token 统计 + 积分统计**（§3.9 的合并）——
-     所以标签从「Token 统计」改成「用量」，否则侧栏会漏掉积分。 */
+  /* `usage` 内部 id 保留，界面文案已更名「额度」（IDP-2）：Token 统计 + 积分统计合并在一个工作台。 */
   usage: { labelKey: "nav.usage", icon: MessagesSquare },
   /* P8：第 6 目的地「会话」（跨账号副本关联）。入口受**能力门控**
      （`DESTINATION_CAPABILITY.sessions = "sessionCopy"`）——Trae 无该能力
      ⇒ 侧栏不渲染它；URL 直达由 `TraeSessionsPage` 给结构化空态。 */
   sessions: { labelKey: "nav.sessions", icon: GitBranch },
   gateway: { labelKey: "nav.apiService", icon: Server },
+  /* IR-1 新增目的地：业务内容在 IR-2/3/4 落地，当前由占位空态承接。 */
+  routing: { labelKey: "nav.routing", icon: RouteIcon },
+  config: { labelKey: "nav.config", icon: Settings2 },
+  automation: { labelKey: "nav.automation", icon: Bot },
+  plugins: { labelKey: "nav.plugins", icon: Plug },
+  trust: { labelKey: "nav.trust", icon: ShieldCheck },
   settings: { labelKey: "nav.settings", icon: Settings },
 };
 
@@ -290,6 +316,26 @@ function HomeRedirect() {
   const initialScope = selectHomeScope(explicitRegion, rememberedScope, visibleScopes);
 
   return <Navigate to={`/s/${initialScope}/accounts`} replace />;
+}
+
+/**
+ * IR-1 旧配置中心 / 旧插件 / 旧可信深链 → 新目的地（§3.3 / IDP-4）。
+ *
+ * 内部 id 不变（`config` / `plugins` / `trust`），只是分组与文案更名；
+ * 重定向保持当前作用域（未知 scope 回落逻辑现成），不 404。
+ */
+function LegacyScopeRedirect({ dest }: { dest: Destination }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const product = platformOfPath(location.pathname);
+  const [region] = useScope(product);
+  const scope = scopeOf(product, region);
+
+  useEffect(() => {
+    navigate(`/s/${scope}/${dest}`, { replace: true });
+  }, [scope, dest, navigate]);
+
+  return <PageFallback />;
 }
 
 /**
@@ -345,7 +391,11 @@ function SidebarNavItem({ item, collapsed }: { item: ScopedNavItem; collapsed: b
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <NavLink to={item.to} className={navLinkClass({ isActive, collapsed })}>
+        <NavLink
+          to={item.to}
+          aria-current={isActive ? "page" : undefined}
+          className={navLinkClass({ isActive, collapsed })}
+        >
           {/* 折叠态：图标自身居中（`justify-center` 由 navLinkClass 的 collapsed 变体给出），
               文字不渲染；徽章从「行尾横排」改成**图标右上角标** —— 60px 里横排放不下，
               而角标是「有未读/有待处理」的通用语言，不依赖文字。 */}
@@ -838,6 +888,21 @@ function Layout() {
     [product, navRegion, pendingSyncCount, statuses, gatewayKeys, showSessions],
   );
 
+  /* IR-1：侧栏按 `NAV_GROUPS` 分组渲染（工作台 / 连接 / 配置 / 安全与扩展）；
+     「设置」不进分组，落在侧栏底部（与版本行 / 打赏入口同区）。 */
+  const navGroups = useMemo(
+    () =>
+      NAV_GROUPS.map((group) => ({
+        ...group,
+        items: scopedNav.filter((item) => group.dests.includes(item.dest)),
+      })).filter((group) => group.items.length > 0),
+    [scopedNav],
+  );
+  const bottomNav = useMemo(
+    () => scopedNav.filter((item) => BOTTOM_DESTINATIONS.includes(item.dest)),
+    [scopedNav],
+  );
+
   const appVersion = useAccountsStore((s) => s.status?.version || s.global.status?.version);
   /**
    * 侧栏左下角的运行圆点。
@@ -874,6 +939,16 @@ function Layout() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  /* IR-1：只读带全局拦截器（捕获阶段；默认关，不拦任何交互）。
+     白名单靠 `data-readonly-safe` 显式标记；导航 / tab / 筛选放行。 */
+  useEffect(() => {
+    const cleanup = installReadOnlyGuard(document, {
+      isActive: () => isReadOnlyActive(),
+      onBlocked: (action) => toast.warning(t("readonly.blocked", { action })),
+    });
+    return cleanup;
+  }, [t]);
 
   /* 当前目的地：`/s/{scope}/{dest}` 取路径段；旧路由走注册表映射（缺失回落 accounts）。 */
   const currentDest = useMemo(() => {
@@ -1000,6 +1075,8 @@ function Layout() {
         aggregateMode={bareShell}
         onSelectAggregate={() => navigate("/aggregate")}
       />
+      {/* IR-1：只读模式横幅（外部只读连接激活时显示；本机预览开关仅 DEV/注入可见）。 */}
+      <ReadonlyBanner />
 
       <div className="flex min-h-0 flex-1">
         {/* ══ 侧栏（L2 目的地）：品牌 + 导航 + 版本行。不随产品换血（§3.2） ══
@@ -1047,11 +1124,20 @@ function Layout() {
           )}
 
           <nav
-            className={cn("flex min-h-0 flex-1 flex-col gap-[3px]", sidebarCollapsed && "items-center")}
+            className={cn("flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto", sidebarCollapsed && "items-center")}
             aria-label={t("product.navAria", { product: t(platformDescriptor(product).labelKey) })}
           >
-            {scopedNav.map((item) => (
-              <SidebarNavItem key={item.to} item={item} collapsed={sidebarCollapsed} />
+            {navGroups.map((group) => (
+              <div key={group.id} className={cn("flex flex-col gap-[3px]", sidebarCollapsed && "items-center")}>
+                {sidebarCollapsed ? null : (
+                  <p className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/70">
+                    {t(group.labelKey)}
+                  </p>
+                )}
+                {group.items.map((item) => (
+                  <SidebarNavItem key={item.to} item={item} collapsed={sidebarCollapsed} />
+                ))}
+              </div>
             ))}
           </nav>
 
@@ -1061,6 +1147,9 @@ function Layout() {
               ★ 折叠态：打赏收成图标钮，版本行整行隐藏（低频信息），
               但**运行状态点保留** —— 「客户端在不在跑」是随时要瞟一眼的。 */}
           <section className={cn("mt-auto flex flex-col gap-2.5 border-t border-sidebar-border pt-3", sidebarCollapsed && "items-center gap-2")}>
+            {bottomNav.map((item) => (
+              <SidebarNavItem key={item.to} item={item} collapsed={sidebarCollapsed} />
+            ))}
             <SidebarDonate collapsed={sidebarCollapsed} />
             {api.isWebui() && !demoModeEnabled ? null : (
               sidebarCollapsed ? (
@@ -1128,6 +1217,8 @@ function Layout() {
 
       {/* P6：命令面板（Radix Dialog + cmdk）。挂在 Layout 内 ⇒ 与顶栏入口共享开关状态。 */}
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      {/* IR-1：三轴说明抽屉（账号空间 / 工作区菜单、概览页头、⌘K 共用同一开关状态）。 */}
+      <AxesDrawer />
     </div>
   );
 }
@@ -1172,6 +1263,10 @@ export default function App() {
             <Route path="/credit-stats" element={<UsagePage defaultTab="credits" />} />
             <Route path="/token-stats" element={<UsagePage />} />
             <Route path="/api-service" element={<ApiServicePage />} />
+            {/* IR-1 旧配置中心 / 旧插件 / 旧可信 → 新目的地（保持当前作用域，不 404）。 */}
+            <Route path="/config" element={<LegacyScopeRedirect dest="config" />} />
+            <Route path="/plugins" element={<LegacyScopeRedirect dest="plugins" />} />
+            <Route path="/trust" element={<LegacyScopeRedirect dest="trust" />} />
             <Route path="/settings" element={<SettingsPage />} />
             {/* Trae 侧与 WorkBuddy 侧逐条同构；`/trae` 本身重定向到账号管理，
                 避免旧书签或外部链接落在空路由上。 */}

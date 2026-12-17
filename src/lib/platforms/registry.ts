@@ -220,28 +220,124 @@ export const PRODUCTS: readonly Product[] = PLATFORM_MANIFESTS.map(
 /**
  * 目的地（Destination）—— 侧栏的一级页面（VOCABULARY 第 1 节的 L4）。
  *
- * ⚠️ **6 个固定项，不随平台变化**（§3.1 / §3.9）。这正是 P2/P3 要收敛的目标：
- * 现状两个平台各有若干项但**路径不同**（`/token-stats` vs `/trae/token-stats`），
- * 且 Trae 侧少了「概览 / 一键签到 / 登录态快照 / 系统日志」4 个独立项 ——
- * 那些能力下沉进了页面内部，于是**同一件事在两个产品上出现在不同位置**。
- *
- * ⚠️ **`dest` 是平台无关的标识**：`usage` 在 WB 与 Trae 都是「用量统计」，
+ * ⚠️ **`dest` 是平台无关的标识**：`usage` 在 WB 与 Trae 都是「额度」工作台，
  * 具体渲染哪个组件由宿主的路由表决定（见 `App.tsx` 的 `SCOPED_ROUTES`）。
  *
  * ⚠️ **入口是否渲染由 `DESTINATION_CAPABILITY` 决定**（能力门控），**不是**平台分支 ——
  * 例如「会话」（`sessions`）需要 `sessionCopy`，而它只有 WorkBuddy 有 ⇒ Trae 侧不渲染该入口。
+ *
+ * ## IR-1 导航分组（交互重设计 2026-12 §3.4）
+ *
+ * 11 个目的地按用户任务分 4 组 + 底部设置：
+ * 工作台（概览 / 账号 / 额度 / 会话）· 连接（网关 / 路由）· 配置（配置与接入 / 自动化）·
+ * 安全与扩展（扩展 / 隐私与安全）。内部 id 保留旧约定：`config` / `plugins` / `trust`；
+ * 「额度」沿用内部 id `usage`（文案已更名，旧 `usage` 路径仍可达）。
+ * 尚未落地的目的地（路由 / 配置与接入 / 自动化 / 扩展 / 隐私与安全）在 IR-2/3/4 补业务内容，
+ * 当前由占位空态承接，不静默 404。
  */
-export type Destination = "overview" | "accounts" | "usage" | "sessions" | "gateway" | "settings";
+export type Destination =
+  | "overview"
+  | "accounts"
+  | "usage"
+  | "sessions"
+  | "gateway"
+  | "routing"
+  | "config"
+  | "automation"
+  | "plugins"
+  | "trust"
+  | "settings";
 
-/** 全部目的地，**顺序即侧栏展示顺序**（§3.9：概览 / 账号 / 用量 / 会话 / 网关 / 设置）。 */
+/** 导航分组 id（§3.4：工作台 / 连接 / 配置 / 安全与扩展）。 */
+export type NavGroupId = "workspace" | "connection" | "config" | "secure";
+
+/** 一个导航分组：组标题文案键 + 组内目的地（顺序即侧栏展示顺序）。 */
+export interface NavGroup {
+  readonly id: NavGroupId;
+  readonly labelKey: TranslationKey;
+  readonly dests: readonly Destination[];
+}
+
+/** 全部目的地，**顺序即侧栏展示顺序**（IR-1：4 组 10 目的地 + 底部设置）。 */
 export const DESTINATIONS: readonly Destination[] = [
   "overview",
   "accounts",
   "usage",
   "sessions",
   "gateway",
+  "routing",
+  "config",
+  "automation",
+  "plugins",
+  "trust",
   "settings",
 ];
+
+/**
+ * 侧栏分组表（§3.4）。侧栏按 `NAV_GROUPS` 渲染组标题与条目；
+ * `settings` 不进分组，落在侧栏底部（与版本行 / 打赏入口同区）。
+ */
+export const NAV_GROUPS: readonly NavGroup[] = [
+  {
+    id: "workspace",
+    labelKey: "nav.group.workspace",
+    dests: ["overview", "accounts", "usage", "sessions"],
+  },
+  {
+    id: "connection",
+    labelKey: "nav.group.connection",
+    dests: ["gateway", "routing"],
+  },
+  {
+    id: "config",
+    labelKey: "nav.group.config",
+    dests: ["config", "automation"],
+  },
+  {
+    id: "secure",
+    labelKey: "nav.group.secure",
+    dests: ["plugins", "trust"],
+  },
+];
+
+/** 底部独立目的地（不归属 `NAV_GROUPS`）。 */
+export const BOTTOM_DESTINATIONS: readonly Destination[] = ["settings"];
+
+/**
+ * 尚未落地目的地所属的迁移分期（§9 迁移分期）。
+ *
+ * - `"2"`：IR-2 路由 + 隐私与安全；
+ * - `"3"`：IR-3 配置与接入 + 额度 + 会话；
+ * - `"4"`：IR-4 扩展 / 自动化 / 概览聚合 / 远程只读。
+ *
+ * 已落地目的地不在此表中；占位页据此给出「将在哪一期落地」的说明，不静默空白。
+ */
+export const IR_PHASE_BY_DEST: Partial<Record<Destination, "2" | "3" | "4">> = {
+  routing: "2",
+  trust: "2",
+  config: "3",
+  automation: "4",
+  plugins: "4",
+};
+
+/**
+ * 目的地 → 侧栏文案键（与命令面板共用，保证面板与侧栏同名）。
+ *
+ * ⚠️ 存**文案键**而非成品文案：本表在模块加载时定型，写中文会让语言切换对它失效。
+ */
+export const DESTINATION_LABEL_KEY: Record<Destination, TranslationKey> = {
+  overview: "nav.overview",
+  accounts: "nav.accounts",
+  usage: "nav.usage",
+  sessions: "nav.sessions",
+  gateway: "nav.apiService",
+  routing: "nav.routing",
+  config: "nav.config",
+  automation: "nav.automation",
+  plugins: "nav.plugins",
+  trust: "nav.trust",
+  settings: "nav.settings",
+};
 
 /**
  * 把**旧的扁平路径**映射到目的地 —— **兼容旧版本的关键函数**（P2）。
@@ -274,6 +370,13 @@ export function destinationOfLegacyPath(pathname: string): Destination | null {
     case "/api-service":
     case "/gateway":
       return "gateway";
+    /* IR-1 旧配置中心 / 旧插件 / 旧可信 → 新目的地（内部 id 不变，§3.3 / IDP-4）。 */
+    case "/config":
+      return "config";
+    case "/plugins":
+      return "plugins";
+    case "/trust":
+      return "trust";
     case "/settings":
       return "settings";
     default:
