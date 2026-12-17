@@ -4,8 +4,9 @@
 //! 「清单自身形状是否合法」——kind×runtime、中间件必填项、超时区间、钩子白名单。
 //! 校验失败返回稳定原因码，供审计 / 门禁复用。
 
-use crate::modules::plugins::PluginManifest;
+use crate::modules::plugins::{OnError, PluginManifest};
 
+use super::builtin::PRIVACY_MIDDLEWARE;
 use super::load_gate::{runtime_allowed, GateReason};
 
 /// 合法钩子集合（中间件钩子 + kind 专属钩子）。
@@ -89,6 +90,18 @@ pub fn validate_manifest(manifest: &PluginManifest) -> Result<(), ManifestIssue>
                 message: "中间件必填 timeoutMs（1–2000）".to_string(),
             });
         }
+        // 隐私类中间件强制 fail-closed：异常不得按原文发出。
+        if PRIVACY_MIDDLEWARE.contains(&manifest.id.as_str())
+            && manifest.on_error != Some(OnError::Reject)
+        {
+            return Err(ManifestIssue {
+                reason: GateReason::ManifestInvalid,
+                message: format!(
+                    "隐私中间件 {} 必须 onError=reject（fail-closed）",
+                    manifest.id
+                ),
+            });
+        }
     }
 
     Ok(())
@@ -159,5 +172,20 @@ mod tests {
         let mut m = middleware_manifest();
         m.hooks = vec!["on_shutdown".into()];
         assert!(validate_manifest(&m).is_err());
+    }
+
+    #[test]
+    fn privacy_middleware_must_fail_closed() {
+        // 隐私遮罩配 keep（fail-open）必须被拒绝。
+        let mut privacy = middleware_manifest();
+        privacy.id = "mw-privacy-mask".into();
+        privacy.on_error = Some(OnError::Keep);
+        let issue = validate_manifest(&privacy).expect_err("隐私中间件 keep 应拒绝");
+        assert_eq!(issue.reason, GateReason::ManifestInvalid);
+
+        // 配 reject（fail-closed）合法；其他普通中间件 keep 仍合法。
+        privacy.on_error = Some(OnError::Reject);
+        assert!(validate_manifest(&privacy).is_ok());
+        assert!(validate_manifest(&middleware_manifest()).is_ok());
     }
 }
