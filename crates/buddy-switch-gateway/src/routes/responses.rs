@@ -357,10 +357,14 @@ pub async fn responses_for_region(
                 sse_response(
                     ResponsesSseStream::new(
                         crate::protocol::usage_tap::UsageTap::new(
-                            relay::prefix_with_keepalive(
-                                prefix,
-                                response,
-                                relay::keepalive_interval(),
+                            crate::middleware::sse::wrap_event_stream(
+                                crate::middleware::current_chain(),
+                                "responses",
+                                relay::prefix_with_keepalive(
+                                    prefix,
+                                    response,
+                                    relay::keepalive_interval(),
+                                ),
                             ),
                             sinks,
                         )

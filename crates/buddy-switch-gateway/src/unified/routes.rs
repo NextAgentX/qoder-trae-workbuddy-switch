@@ -28,7 +28,7 @@ use std::pin::Pin;
 
 use buddy_switch_core::modules::catalog::CatalogSource;
 use buddy_switch_core::modules::gateway_namespace::{self, NamespaceSpec, RelayTarget};
-use buddy_switch_core::modules::route_decision::ModelFallback;
+use buddy_switch_core::modules::route_decision::{MiddlewareRecord, ModelFallback};
 
 use super::apikey::UnifiedApiKeyRecord;
 use super::config::{known_ids, UnifiedGatewayConfig};
@@ -242,13 +242,19 @@ async fn relay_llm(
         );
     }
 
-    // ① S0 中间件挂点（WP-A）·请求进入：鉴权 / 命名空间 / 模型清单把关之后、选号分派之前。
-    // 链默认空 ⇒ 0 副作用（请求字节不变）；真实改写在 S1 内置中间件落地。
-    // Reject 透传为统一错误信封；审计只记字段路径，不记正文（见 `crate::middleware`）。
+    // ① WP-A 中间件挂点 ·请求进入：鉴权 / 命名空间 / 模型清单把关之后、选号分派之前。
+    // 链默认空 ⇒ 0 副作用（请求字节不变）；审计只记字段路径，不记正文（见 `crate::middleware`）。
     let middleware_chain = crate::middleware::current_chain();
-    // 空链：不解析、不构造上下文，请求体逐字节透传（DoD1：关闭时旧行为字节不变）。
-    let request_body: String = if middleware_chain.is_empty() {
-        raw
+    let request_body: String;
+    let body_touched: bool;
+    let mut effective_bare = bare.to_string();
+    let mut effective_spec = spec;
+    let mut middleware_records: Vec<MiddlewareRecord> = Vec::new();
+
+    if middleware_chain.is_empty() {
+        // 空链：不解析、不构造上下文，请求体逐字节透传（DoD1：关闭时旧行为字节不变）。
+        request_body = raw;
+        body_touched = false;
     } else {
         let mut middleware_request = crate::middleware::RequestCtx {
             protocol: endpoint.protocol_label().to_string(),
@@ -260,22 +266,56 @@ async fn relay_llm(
             body_touched: false,
         };
         let middleware_result = middleware_chain.run_request(&mut middleware_request).await;
+        // 审计落盘：invoke / timeout / crash / deny 事件进 plugin_audit.jsonl（best-effort）。
+        crate::middleware::audit::persist_host_audit(&middleware_result.audit);
+        middleware_records = crate::middleware::audit::records_to_core(&middleware_result.audit);
+
         if let crate::middleware::MiddlewareOutcome::Reject { code, message } =
             middleware_result.outcome
         {
-            return endpoint_error(
-                endpoint,
-                HttpError {
-                    status: StatusCode::BAD_REQUEST,
-                    kind: "invalid_request_error",
-                    code,
-                    message,
-                },
-            );
+            let (status, kind) = crate::middleware::reject_status(&code);
+            return endpoint_error(endpoint, HttpError { status, kind, code, message });
         }
-        // 未触达 body ⇒ 原样透传 raw；确实改写后才序列化（S1 接缝）。
-        middleware_request.resolve_body(&raw)
-    };
+
+        // 中间件改写了 body：从改写后的 body 重新解析模型，重跑命名空间 / 授权 / 清单复核；
+        // 新模型非法 / 跨命名空间必须拒绝，不能沿用改写前的把关结果。
+        if middleware_request.body_touched {
+            let rewritten_model = middleware_request
+                .body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !rewritten_model.is_empty() {
+                match guard_namespace(&config, &record, &rewritten_model) {
+                    Ok(rewritten) => {
+                        if !model_allowed(&record.models, rewritten.1) {
+                            return endpoint_error(
+                                endpoint,
+                                HttpError {
+                                    status: StatusCode::FORBIDDEN,
+                                    kind: "permission_error",
+                                    code: "model_not_allowed".to_string(),
+                                    message: format!(
+                                        "模型 `{}` 不在该 API Key 允许的清单内。",
+                                        rewritten.1
+                                    ),
+                                },
+                            );
+                        }
+                        effective_spec = rewritten.0;
+                        effective_bare = rewritten.1.to_string();
+                    }
+                    Err(error) => return endpoint_error(endpoint, error),
+                }
+            }
+        }
+
+        // 未触达 body ⇒ 原样透传 raw；确实改写后才序列化。
+        body_touched = middleware_request.body_touched;
+        request_body = middleware_request.resolve_body(&raw);
+    }
 
     /* ③' ★ issue #76：把本网关的 Key 收敛成 `KeyActor`，**带进目标产品线的中继**。
 
@@ -301,20 +341,54 @@ async fn relay_llm(
     // ④ D3：按绑定清单解析主备模型并执行「主模型先试一次 → 可重试失败仅回落一次」。
     //    `models[0]`=主、`models[1]`=备；`model_plan=="backup"` 首选 `models[1]` 且不再二次回落；
     //    空清单 / null / default 保持现状。出站接缝见 [`dispatch_with_fallback`]。
+    // 决策台账：把本次请求的中间件审计写进统一作用域 `route_decisions.jsonl`（best-effort）。
+    record_unified_selection(&record, &effective_bare, &middleware_records);
+
     let plan = plan_models(&record.models, &record.model_plan);
     dispatch_with_fallback(
         &plan,
         &config,
         &record,
-        spec,
-        bare,
+        effective_spec,
+        &effective_bare,
         &headers,
         endpoint,
         &request_body,
+        body_touched,
         &actor,
         &RealUpstream,
     )
     .await
+}
+
+/// 写一条统一作用域决策台账（带中间件审计）；失败只记 warn，不击穿请求。
+fn record_unified_selection(
+    record: &UnifiedApiKeyRecord,
+    model: &str,
+    middleware: &[MiddlewareRecord],
+) {
+    let home = buddy_switch_core::modules::config::home_dir();
+    let keep = buddy_switch_core::modules::route_decision::DEFAULT_ROUTE_LOG_KEEP;
+    let log = crate::route_recording::open_log(&home, "unified", keep);
+    let meta = crate::route_recording::SelectionRecord {
+        trace_id: String::new(),
+        ts: buddy_switch_core::modules::config::now_ms(),
+        model: model.to_string(),
+        policy: "unified".to_string(),
+        sticky: false,
+        chosen: None,
+        failover: false,
+        client: record.client.clone(),
+        model_fallback: None,
+        middleware: middleware.to_vec(),
+    };
+    if let Err(err) = crate::route_recording::record_selection(&log, meta, Vec::new()) {
+        buddy_switch_core::modules::runtime_log::log(
+            buddy_switch_core::modules::runtime_log::Level::Warn,
+            "route-recording",
+            &format!("写入统一网关决策台账失败：{err}"),
+        );
+    }
 }
 
 /// D3：绑定清单的主备模型角色映射。
@@ -408,11 +482,18 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
     headers: &HeaderMap,
     endpoint: LlmEndpoint,
     raw: &str,
+    body_touched: bool,
     actor: &std::sync::Arc<crate::apikey::KeyActor>,
     send: &S,
 ) -> Response {
     let first_bare = plan.primary.as_deref().unwrap_or(primary_bare);
-    let first_body = Bytes::from(crate::model_route::rewrite_body_model(raw, first_bare));
+    // 中间件改写过 body：保留改写后的模型 / 字段，不再强制回写到 plan 主模型；
+    // 未触达（含空链）维持旧行为：按 plan 主模型规范 body。
+    let first_body = if body_touched {
+        Bytes::from(raw.to_string())
+    } else {
+        Bytes::from(crate::model_route::rewrite_body_model(raw, first_bare))
+    };
     let mut response = send
         .send(primary_spec, first_body, headers, endpoint, actor)
         .await;
@@ -442,16 +523,74 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
         record_model_fallback(record, fb);
     }
 
-    // ③ S0 中间件挂点（WP-A）·响应收尾：主备回落记账之后、响应回包之前。
-    // 链默认空 ⇒ 响应字节 0 变化；遮罩回填 / 标签改写在 S1/S2 此挂点生效。
-    let middleware_chain = crate::middleware::current_chain();
-    let mut middleware_response = crate::middleware::ResponseCtx {
-        protocol: endpoint.protocol_label().to_string(),
-        status: response.status().as_u16(),
-        body: Value::Null,
+    // ③ WP-A 中间件挂点 ·响应收尾：主备回落记账之后、响应回包之前。
+    // 空链 / 未声明 on_response ⇒ 不解析、字节 0 变化；SSE 流走 on_event 挂点，不在此解析。
+    apply_response_middleware(response, endpoint).await
+}
+
+/// 响应 `on_response` 挂点：读取响应体 → 执行钩子 → 回写 / fail-closed 拒绝。
+///
+/// - 空链或未声明钩子：原样返回，零额外解析；
+/// - SSE（`text/event-stream`）不解析，事件级改写走 `on_event` 流包装；
+/// - 非 JSON / 二进制：原样透传，不破坏原文；
+/// - `Reject` fail-closed：不把原响应发给客户端，返回映射后的错误信封。
+async fn apply_response_middleware(response: Response, endpoint: LlmEndpoint) -> Response {
+    let chain = crate::middleware::current_chain();
+    if !chain.declares(crate::middleware::Hook::OnResponse) {
+        return response;
+    }
+
+    let (mut parts, body) = response.into_parts();
+    let bytes = match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        // 读不出响应体：回退空体，不阻断请求。
+        Err(_) => return Response::from_parts(parts, Body::from(Vec::new())),
     };
-    let _middleware_response = middleware_chain.run_response(&mut middleware_response).await;
-    response
+
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if content_type.contains("text/event-stream") {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+
+    // 仅对 JSON 响应体参与钩子；非 JSON 安全透传。
+    let parsed: Option<Value> = serde_json::from_slice(&bytes).ok();
+    let mut ctx = crate::middleware::ResponseCtx {
+        protocol: endpoint.protocol_label().to_string(),
+        status: parts.status.as_u16(),
+        body: parsed.clone().unwrap_or(Value::Null),
+    };
+    let result = chain.run_response(&mut ctx).await;
+    crate::middleware::audit::persist_host_audit(&result.audit);
+
+    match result.outcome {
+        crate::middleware::MiddlewareOutcome::Reject { code, message } => {
+            // fail-closed：原响应不回发，按机器码映射状态码 / 信封类型。
+            let (status, kind) = crate::middleware::reject_status(&code);
+            endpoint_error(
+                endpoint,
+                HttpError { status, kind, code, message },
+            )
+        }
+        crate::middleware::MiddlewareOutcome::Continue => {
+            let changed = parsed.as_ref().map(|p| &ctx.body != p).unwrap_or(false);
+            if changed {
+                let rewritten = ctx.body.to_string();
+                parts.headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                );
+                // 响应体长度已变：移除旧 Content-Length，交由框架按新体计算。
+                parts.headers.remove(header::CONTENT_LENGTH);
+                Response::from_parts(parts, Body::from(rewritten))
+            } else {
+                Response::from_parts(parts, Body::from(bytes))
+            }
+        }
+    }
 }
 
 /// 分派一次请求到目标产品线中继（统一入口不复制选号 / 换号 / 流式实现）。
@@ -644,6 +783,7 @@ fn record_model_fallback(record: &UnifiedApiKeyRecord, fb: ModelFallback) {
         failover: true,
         client: record.client.clone(),
         model_fallback: Some(fb),
+        middleware: Vec::new(),
     };
     if let Err(err) = crate::route_recording::record_selection(&log, meta, Vec::new()) {
         buddy_switch_core::modules::runtime_log::log(
@@ -757,24 +897,22 @@ async fn forward_external(
     流式边转发边扫描 `usage`，**不缓冲整条 SSE**，客户端看到的字节不变。 */
     let mut response = if is_sse {
         let usage_actor = actor.clone();
-        let middleware_chain = crate::middleware::current_chain();
         let now = buddy_switch_core::modules::config::now_ms();
-        let mut upstream_stream = upstream.bytes_stream();
+        let protocol = endpoint.protocol_label().to_string();
+        let middleware_chain = crate::middleware::current_chain();
+        // 空链 / 无 on_event 声明时，包装器恒等透传（不逐 chunk JSON 解析）；
+        // 有钩子时按真实 SSE 帧解析、改写 / fail-closed 拒绝。
+        let wrapped = crate::middleware::sse::wrap_event_stream(
+            middleware_chain,
+            &protocol,
+            upstream.bytes_stream(),
+        );
+        let mut wrapped = wrapped;
         let stream = stream! {
             let mut tail = String::new();
-            let mut event_index: u64 = 0;
-            while let Some(item) = upstream_stream.next().await {
+            while let Some(item) = wrapped.next().await {
                 match item {
                     Ok(chunk) => {
-                        // ② S0 中间件挂点（WP-A）·流式事件：逐事件 O(1) 轻操作；空链 ⇒ 原 chunk 逐字透传。
-                        let mut middleware_event = crate::middleware::EventCtx {
-                            protocol: endpoint.protocol_label().to_string(),
-                            index: event_index,
-                            event: serde_json::from_slice(&chunk).unwrap_or(Value::Null),
-                        };
-                        let _middleware_event =
-                            middleware_chain.run_event(&mut middleware_event).await;
-                        event_index += 1;
                         if usage_actor.is_some() {
                             tail.push_str(&String::from_utf8_lossy(&chunk));
                             if tail.len() > 128 * 1024 {
@@ -1550,6 +1688,7 @@ fn error_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn record_authorized(namespaces: &[&str]) -> crate::unified::apikey::UnifiedApiKeyRecord {
         crate::unified::apikey::UnifiedApiKeyRecord {
@@ -2377,6 +2516,7 @@ mod tests {
             &HeaderMap::new(),
             LlmEndpoint::Chat,
             &raw,
+            false,
             &actor,
             &mock,
         )
@@ -2387,6 +2527,363 @@ mod tests {
             .last()
             .and_then(|record| record.model_fallback);
         (response.status(), attempts, fallback)
+    }
+
+    // ── WP-A 请求 / 响应挂点语义测试 ──────────────────────────────────────
+
+    #[derive(Clone)]
+    enum TestChainAction {
+        RewriteRequestModel { to: String },
+        RejectRequest { code: String, message: String },
+        RewriteResponse { key: String, value: Value },
+        RejectResponse { code: String, message: String },
+    }
+
+    /// 测试用中间件：按动作声明请求 / 响应钩子，复用链执行器与审计接线。
+    struct TestChainMw {
+        meta: crate::middleware::MiddlewareMeta,
+        action: TestChainAction,
+    }
+
+    impl TestChainMw {
+        fn new(id: &str, action: TestChainAction) -> Arc<dyn crate::middleware::Middleware> {
+            let hooks = match action {
+                TestChainAction::RewriteRequestModel { .. }
+                | TestChainAction::RejectRequest { .. } => vec![crate::middleware::Hook::OnRequest],
+                TestChainAction::RewriteResponse { .. }
+                | TestChainAction::RejectResponse { .. } => vec![crate::middleware::Hook::OnResponse],
+            };
+            Arc::new(Self {
+                meta: crate::middleware::MiddlewareMeta {
+                    id: id.to_string(),
+                    order: 10,
+                    hooks,
+                    on_error: crate::middleware::OnError::Keep,
+                    timeout_ms: crate::middleware::DEFAULT_TIMEOUT_MS,
+                },
+                action,
+            })
+        }
+    }
+
+    impl crate::middleware::Middleware for TestChainMw {
+        fn meta(&self) -> &crate::middleware::MiddlewareMeta {
+            &self.meta
+        }
+
+        fn on_request(
+            &self,
+            ctx: &mut crate::middleware::RequestCtx,
+        ) -> crate::middleware::MiddlewareInvoke {
+            match &self.action {
+                TestChainAction::RewriteRequestModel { to } => {
+                    ctx.body["model"] = json!(to);
+                    crate::middleware::MiddlewareInvoke {
+                        outcome: crate::middleware::MiddlewareOutcome::Continue,
+                        fields: vec!["model".into()],
+                    }
+                }
+                TestChainAction::RejectRequest { code, message } => {
+                    crate::middleware::MiddlewareInvoke {
+                        outcome: crate::middleware::MiddlewareOutcome::Reject {
+                            code: code.clone(),
+                            message: message.clone(),
+                        },
+                        fields: Vec::new(),
+                    }
+                }
+                _ => crate::middleware::MiddlewareInvoke::default(),
+            }
+        }
+
+        fn on_response(
+            &self,
+            ctx: &mut crate::middleware::ResponseCtx,
+        ) -> crate::middleware::MiddlewareInvoke {
+            match &self.action {
+                TestChainAction::RewriteResponse { key, value } => {
+                    ctx.body[key.clone()] = value.clone();
+                    crate::middleware::MiddlewareInvoke {
+                        outcome: crate::middleware::MiddlewareOutcome::Continue,
+                        fields: vec![key.clone()],
+                    }
+                }
+                TestChainAction::RejectResponse { code, message } => {
+                    crate::middleware::MiddlewareInvoke {
+                        outcome: crate::middleware::MiddlewareOutcome::Reject {
+                            code: code.clone(),
+                            message: message.clone(),
+                        },
+                        fields: Vec::new(),
+                    }
+                }
+                _ => crate::middleware::MiddlewareInvoke::default(),
+            }
+        }
+    }
+
+    /// 复位进程链快照，避免测试间串扰。
+    fn reset_chain() {
+        crate::middleware::set_chain(Arc::new(crate::middleware::MiddlewareChain::empty()));
+    }
+
+    /// 为直连编排测试准备隔离 home / 账本 / actor。
+    async fn fallback_actor(
+        record: &UnifiedApiKeyRecord,
+    ) -> (std::path::PathBuf, Arc<crate::apikey::KeyActor>) {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-mw-{}-{}",
+            uuid::Uuid::new_v4().simple(),
+            std::process::id()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        let usage =
+            std::sync::Arc::new(crate::key_usage::KeyUsageStore::new(dir.join("usage.json")));
+        let actor = std::sync::Arc::new(
+            crate::apikey::KeyActor::new(record.id.clone(), record.policy(), usage, "unified")
+                .with_client(record.client.clone()),
+        );
+        (dir, actor)
+    }
+
+    /// 中间件改写后的模型必须被上游采用，不得被编排层改回原模型。
+    #[tokio::test]
+    async fn request_middleware_rewritten_model_is_adopted_by_upstream() {
+        let record = record_with_binding(
+            &["wb-cn"],
+            None,
+            vec!["wb-cn:model-a".into(), "wb-cn:model-b".into()],
+        );
+        let (_dir, actor) = fallback_actor(&record).await;
+        let config = UnifiedGatewayConfig::default();
+        let (spec, bare) = match guard_namespace(&config, &record, "wb-cn:model-b") {
+            Ok(pair) => pair,
+            Err(error) => panic!("改写模型命名空间应通过把关：{}", error.message),
+        };
+        // 已被中间件改写的 body（model-b）；编排层不得再强制回写 plan 主模型 model-a。
+        let raw = serde_json::to_string(&json!({"model": "wb-cn:model-b", "messages": []}))
+            .unwrap();
+        let plan = plan_models(&record.models, &record.model_plan);
+        let mock = MockUpstream::new(vec![StatusCode::OK]);
+        let response = dispatch_with_fallback(
+            &plan,
+            &config,
+            &record,
+            spec,
+            bare,
+            &HeaderMap::new(),
+            LlmEndpoint::Chat,
+            &raw,
+            true,
+            &actor,
+            &mock,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let attempts = mock.attempts.lock().unwrap().clone();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0].model, "wb-cn:model-b",
+            "上游必须收到改写后的模型，不得被改回 model-a"
+        );
+    }
+
+    /// 请求 Reject：隐私 `block` 映射 422 `permission_error`，错误机器码透传。
+    #[tokio::test]
+    async fn request_reject_privacy_blocked_maps_to_422() {
+        let (app, _dir, key) = app_with_key(&["wb-cn"]).await;
+        let mw = TestChainMw::new(
+            "mw-block",
+            TestChainAction::RejectRequest {
+                code: "err.privacy.blocked".into(),
+                message: "命中敏感词".into(),
+            },
+        );
+        crate::middleware::set_chain(Arc::new(crate::middleware::MiddlewareChain::from_items(vec![
+            mw,
+        ])));
+        let (status, body) = post(
+            &app,
+            Some(&key),
+            r#"{"model":"wb-cn:model-a","messages":[]}"#,
+        )
+        .await;
+        reset_chain();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "err.privacy.blocked");
+        assert_eq!(body["error"]["type"], "permission_error");
+    }
+
+    /// 请求 Reject：超时 / 崩溃映射 503 `server_error`。
+    #[tokio::test]
+    async fn request_reject_plugin_timeout_maps_to_503() {
+        let (app, _dir, key) = app_with_key(&["wb-cn"]).await;
+        let mw = TestChainMw::new(
+            "mw-timeout",
+            TestChainAction::RejectRequest {
+                code: "err.plugin.timeout".into(),
+                message: "中间件执行超时".into(),
+            },
+        );
+        crate::middleware::set_chain(Arc::new(crate::middleware::MiddlewareChain::from_items(vec![
+            mw,
+        ])));
+        let (status, body) = post(
+            &app,
+            Some(&key),
+            r#"{"model":"wb-cn:model-a","messages":[]}"#,
+        )
+        .await;
+        reset_chain();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "err.plugin.timeout");
+        assert_eq!(body["error"]["type"], "server_error");
+    }
+
+    /// 响应钩子改写体：改写必须回写并随响应发给客户端。
+    #[tokio::test]
+    async fn response_middleware_rewrite_is_flushed_to_client() {
+        let record = record_with_binding(
+            &["wb-cn"],
+            None,
+            vec!["wb-cn:model-a".into()],
+        );
+        let (_dir, actor) = fallback_actor(&record).await;
+        let config = UnifiedGatewayConfig::default();
+        let (spec, bare) = match guard_namespace(&config, &record, "wb-cn:model-a") {
+            Ok(pair) => pair,
+            Err(error) => panic!("主模型命名空间应通过把关：{}", error.message),
+        };
+        let raw = serde_json::to_string(&json!({"model": "wb-cn:model-a", "messages": []}))
+            .unwrap();
+        let mw = TestChainMw::new(
+            "mw-mask",
+            TestChainAction::RewriteResponse {
+                key: "masked".into(),
+                value: json!(true),
+            },
+        );
+        crate::middleware::set_chain(Arc::new(crate::middleware::MiddlewareChain::from_items(vec![
+            mw,
+        ])));
+        let plan = plan_models(&record.models, &record.model_plan);
+        let mock = MockUpstream::new(vec![StatusCode::OK]);
+        let response = dispatch_with_fallback(
+            &plan,
+            &config,
+            &record,
+            spec,
+            bare,
+            &HeaderMap::new(),
+            LlmEndpoint::Chat,
+            &raw,
+            false,
+            &actor,
+            &mock,
+        )
+        .await;
+        reset_chain();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["masked"], json!(true), "响应改写必须回写客户端");
+    }
+
+    /// 响应 Reject：fail-closed，原响应不得回发，返回映射后的错误信封。
+    #[tokio::test]
+    async fn response_reject_fails_closed_and_drops_original() {
+        let record = record_with_binding(
+            &["wb-cn"],
+            None,
+            vec!["wb-cn:model-a".into()],
+        );
+        let (_dir, actor) = fallback_actor(&record).await;
+        let config = UnifiedGatewayConfig::default();
+        let (spec, bare) = match guard_namespace(&config, &record, "wb-cn:model-a") {
+            Ok(pair) => pair,
+            Err(error) => panic!("主模型命名空间应通过把关：{}", error.message),
+        };
+        let raw = serde_json::to_string(&json!({"model": "wb-cn:model-a", "messages": []}))
+            .unwrap();
+        let mw = TestChainMw::new(
+            "mw-block",
+            TestChainAction::RejectResponse {
+                code: "err.privacy.blocked".into(),
+                message: "响应命中敏感词".into(),
+            },
+        );
+        crate::middleware::set_chain(Arc::new(crate::middleware::MiddlewareChain::from_items(vec![
+            mw,
+        ])));
+        let plan = plan_models(&record.models, &record.model_plan);
+        let mock = MockUpstream::new(vec![StatusCode::OK]);
+        let response = dispatch_with_fallback(
+            &plan,
+            &config,
+            &record,
+            spec,
+            bare,
+            &HeaderMap::new(),
+            LlmEndpoint::Chat,
+            &raw,
+            false,
+            &actor,
+            &mock,
+        )
+        .await;
+        reset_chain();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(text.contains("err.privacy.blocked"), "错误信封必须带机器码");
+        assert!(!text.contains("\"ok\":true"), "原响应体不得回发客户端");
+    }
+
+    /// 请求链审计同时落进 `route_decisions.middleware` 与 `plugin_audit.jsonl`。
+    #[tokio::test]
+    async fn request_middleware_audit_lands_in_decision_row_and_host_audit() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-mw-audit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        let record = record_authorized(&["wb-cn"]);
+        let records = vec![MiddlewareRecord {
+            id: "mw-block".into(),
+            hook: "on_request".into(),
+            ms: 3,
+            fields: vec!["model".into()],
+        }];
+
+        // 决策台账行：middleware 数组带中间件记录。
+        record_unified_selection(&record, "wb-cn:model-a", &records);
+        let rows = crate::route_recording::read_recent(&dir, "unified", 10);
+        let row = rows.last().expect("决策台账应有一行");
+        assert_eq!(row.middleware[0].id, "mw-block");
+        assert_eq!(row.middleware[0].hook, "on_request");
+        assert_eq!(row.middleware[0].fields, vec!["model"]);
+
+        // host 台账：请求链审计追加到 plugin_audit.jsonl（invoke/deny 事件）。
+        crate::middleware::audit::persist_host_audit(&[
+            crate::middleware::MiddlewareAuditRecord {
+                id: "mw-block".into(),
+                hook: crate::middleware::Hook::OnRequest,
+                ms: 3,
+                fields: vec!["model".into()],
+                status: crate::middleware::MiddlewareAuditStatus::Rejected {
+                    code: "err.privacy.blocked".into(),
+                },
+            },
+        ]);
+        let audit_path = buddy_switch_core::modules::config::store_dir()
+            .join(crate::middleware::audit::AUDIT_FILE_NAME);
+        let raw = std::fs::read_to_string(audit_path).expect("host 审计台账应落盘");
+        assert!(raw.contains("mw-block"));
+        assert!(raw.contains("deny"));
+        assert!(raw.contains("err.privacy.blocked"));
     }
 
     /// 503 可重试失败 ⇒ 回落一次到 `models[1]`，总出站 2 次，台账含回落事件。

@@ -1138,6 +1138,7 @@ async fn stream_chat(
                 capture,
                 risk_permit,
             }) => {
+                let middleware_chain = crate::middleware::current_chain();
                 let (prefix, upstream_stream): (Vec<Bytes>, sse::UpstreamByteStream) =
                     if has_more_functions {
                         match sse::peek_function_mismatch(response, capture.as_ref()).await {
@@ -1148,10 +1149,24 @@ async fn stream_chat(
                                 fn_idx += 1;
                                 continue;
                             }
-                            sse::PeekedFirstFrame::Ready { prefix, stream } => (prefix, stream),
+                            sse::PeekedFirstFrame::Ready { prefix, stream } => (
+                                prefix,
+                                crate::middleware::sse::wrap_event_stream(
+                                    middleware_chain,
+                                    "trae",
+                                    stream,
+                                ),
+                            ),
                         }
                     } else {
-                        (Vec::new(), Box::pin(response.bytes_stream()))
+                        (
+                            Vec::new(),
+                            crate::middleware::sse::wrap_event_stream(
+                                middleware_chain,
+                                "trae",
+                                Box::pin(response.bytes_stream()),
+                            ),
+                        )
                     };
                 let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
                 let task_state = state.clone();

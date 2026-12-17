@@ -164,6 +164,10 @@ pub struct RouteDecision {
     /// 候选快照（含被排除者，便于归因「为什么没用上」）。
     pub candidates: Vec<DecisionCandidate>,
     /// 是否触发了故障自动切换（failover）。
+    ///
+    /// 兼容契约：旧 bool 字段保留，wire key 仍为 `failover`；结构化明细走
+    /// [`Self::failover_events`]（wire key `failoverEvents`）。两者**不互相覆盖**——
+    /// 旧台账只有 `failover` 时 `failover_events` 读为空数组；新台账同时带两个键。
     pub failover: bool,
     /// 接入客户端绑定（统一网关 Key 上的 `client`，如 `claude-code` / `dsh`）；
     /// 无绑定或非统一入口为 `None`。`#[serde(default)]` ⇒ 旧台账缺字段按 `None` 读入。
@@ -488,6 +492,44 @@ mod tests {
         assert!(record.sticky_reason.is_none());
         assert!(record.privacy_masked.is_none());
         assert!(record.failover_events.is_empty());
+    }
+
+    /// 兼容契约：旧 bool `failover` 与新数组 `failoverEvents` 并存、互不覆盖；
+    /// 旧行（只有 `failover`）解析不得失败，新行序列化两个键都在。
+    #[test]
+    fn failover_bool_and_events_coexist_without_overwrite() {
+        // 旧行：只有 bool。
+        let old_line = serde_json::json!({
+            "traceId": "trace-coexist",
+            "ts": 1_700_000_000_000_i64,
+            "model": "glm-5.2",
+            "policy": "weighted",
+            "sticky": false,
+            "chosen": null,
+            "candidates": [],
+            "failover": true,
+        })
+        .to_string();
+        let old: RouteDecision = serde_json::from_str(&old_line).expect("旧台账必须兼容读入");
+        assert!(old.failover);
+        assert!(old.failover_events.is_empty());
+
+        // 新行：bool + 数组同时存在。
+        let mut record = sample("trace-coexist", Some("cn-1"));
+        record.failover = true;
+        record.failover_events = vec![FailoverEvent {
+            from: Some("cn-1".to_string()),
+            to: Some("cn-2".to_string()),
+            reason: "quota_exhausted".to_string(),
+        }];
+        let line = serde_json::to_string(&record).expect("serialize");
+        let value: serde_json::Value = serde_json::from_str(&line).expect("value");
+        assert_eq!(value["failover"], true);
+        assert_eq!(value["failoverEvents"][0]["to"], "cn-2");
+
+        let back: RouteDecision = serde_json::from_str(&line).expect("往返一致");
+        assert_eq!(back.failover, record.failover);
+        assert_eq!(back.failover_events, record.failover_events);
     }
 
     /// 新字段往返一致；空值在序列化时省略（不写出 `null` / `[]`）。

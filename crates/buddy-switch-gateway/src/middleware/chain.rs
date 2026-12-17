@@ -1,12 +1,14 @@
 //! 中间件链执行器（WP-A）。
 //!
 //! 执行纪律（spec §3.1）：
-//! - 按 `order` 升序；同序按 `id` 字典序（确定性，不依赖注册顺序）。
-//! - 单条超时默认 50 ms（1–2000 ms）；整链 150 ms 上限。
+//! - 按 `order` 升序；同序按 `id` 字典序（确定性，不依赖注册顺序）；同 id 去重（保留首次注册）。
+//! - 单条超时默认 50 ms（1–2000 ms）；**整链 150 ms 硬上限**：每项有效超时 =
+//!   `min(meta.timeout_ms, 剩余链预算)`，链总耗时被约束在 150 ms 内。
 //! - 超时 / panic 按中间件 `onError` 处理：`keep` fail-open（保原文 + 错误审计），
 //!   `reject` fail-closed（中断并返回拒绝错误）。
 //! - 审计记录只含字段路径 / 耗时 / id / 状态，不记正文与值。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,10 +40,13 @@ pub struct ChainResult {
     pub audit: Vec<MiddlewareAuditRecord>,
 }
 
-/// 隔离任务内的失败归类（panic；超时由外层 `timeout` 分支处理）。
+/// 隔离任务内的失败归类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InvokeFailure {
+    /// 子任务内 panic。
     Panic,
+    /// 非 panic 的 JoinError（任务被取消 / 运行期取消令牌关闭）。
+    Join,
 }
 
 /// body 触达检测：仅请求上下文参与 body 改写判定；事件 / 响应上下文不写请求体。
@@ -96,10 +101,17 @@ impl MiddlewareChain {
         }
     }
 
-    /// 用一组中间件构造链（内部按确定性顺序排序）。
+    /// 用一组中间件构造链（内部按确定性顺序排序；同 id 去重，保留首次注册）。
     pub fn from_items(items: Vec<Arc<dyn Middleware>>) -> Self {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut deduped: Vec<Arc<dyn Middleware>> = Vec::new();
+        for item in items {
+            if seen.insert(item.meta().id.clone()) {
+                deduped.push(item);
+            }
+        }
         let mut chain = Self::empty();
-        chain.items = items;
+        chain.items = deduped;
         chain.sort_items();
         chain
     }
@@ -112,6 +124,13 @@ impl MiddlewareChain {
     /// 链是否为空（空链即 no-op）。
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// 链内是否有中间件声明了指定钩子。
+    ///
+    /// 流式 / 响应挂点据此在空链或未声明钩子时**零解析、零分配**地透传字节。
+    pub fn declares(&self, hook: Hook) -> bool {
+        self.items.iter().any(|item| item.meta().declares(hook))
     }
 
     fn sort_items(&mut self) {
@@ -159,8 +178,9 @@ impl MiddlewareChain {
                 continue;
             }
 
-            // 整链 150ms 上限：剩余项不再调用，记 chain_timeout 错误审计。
-            if chain_start.elapsed().as_millis() as u64 > self.chain_timeout_ms {
+            // 整链 150ms 硬上限：剩余预算耗尽后不再调用，记 chain_timeout 错误审计。
+            let elapsed_ms = chain_start.elapsed().as_millis() as u64;
+            if elapsed_ms >= self.chain_timeout_ms {
                 result.audit.push(MiddlewareAuditRecord {
                     id: meta.id.clone(),
                     hook,
@@ -180,10 +200,13 @@ impl MiddlewareChain {
                 continue;
             }
 
+            // 每项有效超时 = min(单条超时, 剩余链预算)；保证整链不越过 150ms 硬上限。
+            let remaining = self.chain_timeout_ms.saturating_sub(elapsed_ms);
+            let effective_timeout = meta.timeout_ms.min(remaining).max(1);
             let start = Instant::now();
             let before = ctx.clone();
             let guarded = tokio::time::timeout(
-                Duration::from_millis(meta.timeout_ms),
+                Duration::from_millis(effective_timeout),
                 Self::invoke_isolated(item.clone(), hook, ctx.clone(), call.clone()),
             )
             .await;
@@ -235,8 +258,31 @@ impl MiddlewareChain {
                     }
                     // keep：fail-open，原文 / 原事件照发，继续后续中间件。
                 }
+                Ok(Err(InvokeFailure::Join)) => {
+                    // 非 panic 的 JoinError（任务取消）：与 panic 区分归类，按 onError 处理。
+                    result.audit.push(MiddlewareAuditRecord {
+                        id: meta.id.clone(),
+                        hook,
+                        ms,
+                        fields: Vec::new(),
+                        status: MiddlewareAuditStatus::Error {
+                            kind: "join_error".into(),
+                        },
+                    });
+                    if meta.on_error == OnError::Reject {
+                        result.outcome = MiddlewareOutcome::Reject {
+                            code: "err.plugin.crashed".into(),
+                            message: "中间件任务被取消".into(),
+                        };
+                        break;
+                    }
+                }
                 Err(_elapsed) => {
-                    // 单条超时：按 onError 处理。
+                    // 单条 / 整链预算超时：按 onError 处理。
+                    //
+                    // 隔离说明：`spawn_blocking` 任务**不可取消**——超时后丢弃 JoinHandle，
+                    // 阻塞闭包仍会跑到结束再由 detached 任务退出；本层不持有无界等待，
+                    // 超时预算已在 `timeout` 分支守住。同步钩子不得在内部做长 IO。
                     result.audit.push(MiddlewareAuditRecord {
                         id: meta.id.clone(),
                         hook,
@@ -258,6 +304,8 @@ impl MiddlewareChain {
     }
 
     /// 在隔离的 blocking 任务内调用钩子：panic 不击穿整链，超时可被丢弃。
+    ///
+    /// 注意：`spawn_blocking` 闭包一旦开始执行就**不能被强制取消**；超时只会丢弃句柄。
     async fn invoke_isolated<Ctx, F>(
         item: Arc<dyn Middleware>,
         _hook: Hook,
@@ -276,7 +324,8 @@ impl MiddlewareChain {
         match handle.await {
             Ok(pair) => Ok(pair),
             Err(join_err) if join_err.is_panic() => Err(InvokeFailure::Panic),
-            Err(_) => Err(InvokeFailure::Panic),
+            // 其余 JoinError（非 panic）：任务被取消，与 panic 分开归类。
+            Err(_) => Err(InvokeFailure::Join),
         }
     }
 }
@@ -362,6 +411,7 @@ mod tests {
     async fn empty_chain_is_noop() {
         let chain = MiddlewareChain::empty();
         assert!(chain.is_empty());
+        assert!(!chain.declares(Hook::OnRequest));
         let mut ctx = request_ctx(serde_json::json!({"messages": []}));
         let original = ctx.clone();
         let result = chain.run_request(&mut ctx).await;
@@ -382,6 +432,17 @@ mod tests {
         let result = chain.run_request(&mut ctx).await;
         let ids: Vec<&str> = result.audit.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["mw-a", "mw-c", "mw-b"], "同序按 id 字典序");
+    }
+
+    #[tokio::test]
+    async fn duplicate_ids_are_deduplicated_keeping_first() {
+        let first = TestMw::new("mw-dup", 10, OnError::Keep, TestAction::Pass);
+        let second = TestMw::new("mw-dup", 10, OnError::Keep, TestAction::Pass);
+        let chain = MiddlewareChain::from_items(vec![first, second]);
+        assert_eq!(chain.len(), 1, "同 id 必须去重，保留首次注册");
+        let mut ctx = request_ctx(serde_json::Value::Null);
+        let result = chain.run_request(&mut ctx).await;
+        assert_eq!(result.audit.len(), 1);
     }
 
     #[tokio::test]
@@ -412,6 +473,55 @@ mod tests {
             other => panic!("应 fail-closed 拒绝，得到 {other:?}"),
         }
         assert_eq!(result.audit.len(), 1, "reject 后后续中间件不得调用");
+    }
+
+    /// 整链 150ms 硬上限：单条声明 2000ms 也必须在链预算内被截断，不得阻塞约 2s。
+    #[tokio::test]
+    async fn slow_middleware_is_cut_to_chain_budget() {
+        let mw = Arc::new(TestMw {
+            meta: MiddlewareMeta {
+                id: "mw-2000".into(),
+                order: 10,
+                hooks: vec![Hook::OnRequest],
+                on_error: OnError::Keep,
+                timeout_ms: 2000,
+            },
+            action: TestAction::Sleep { millis: 2000 },
+        });
+        let chain = MiddlewareChain::from_items(vec![mw]);
+        let mut ctx = request_ctx(serde_json::Value::Null);
+
+        let start = Instant::now();
+        let result = chain.run_request(&mut ctx).await;
+        let total_ms = start.elapsed().as_millis() as u64;
+        // 容差 ≤ 250ms（计时 / 调度粒度），且明显小于 2s。
+        assert!(total_ms <= 250, "整链必须被硬上限截断，实际 {total_ms}ms");
+        assert_eq!(
+            result.audit[0].status,
+            MiddlewareAuditStatus::Error { kind: "timeout".into() }
+        );
+    }
+
+    /// 两个各睡 100ms 的中间件：第二个按剩余预算截断 / 跳过，总时长不越过整链上限。
+    #[tokio::test]
+    async fn two_slow_middlewares_fit_chain_budget() {
+        let first = TestMw::new("mw-a", 10, OnError::Keep, TestAction::Sleep { millis: 100 });
+        let second = TestMw::new("mw-b", 20, OnError::Keep, TestAction::Sleep { millis: 100 });
+        let chain = MiddlewareChain::from_items(vec![first, second]);
+        let mut ctx = request_ctx(serde_json::Value::Null);
+
+        let start = Instant::now();
+        let result = chain.run_request(&mut ctx).await;
+        let total_ms = start.elapsed().as_millis() as u64;
+        assert!(total_ms <= 250, "整链不得越过硬上限，实际 {total_ms}ms");
+        // 至少一条被预算截断；第二条要么 timeout 要么 chain_timeout。
+        assert!(
+            result
+                .audit
+                .iter()
+                .any(|r| matches!(r.status, MiddlewareAuditStatus::Error { .. })),
+            "后续慢中间件必须被预算截断 / 跳过"
+        );
     }
 
     #[tokio::test]

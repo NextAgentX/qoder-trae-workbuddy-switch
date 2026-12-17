@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use buddy_switch_core::modules::route_decision::{
-    self, DecisionCandidate, ModelFallback, RouteDecision, RouteDecisionLog,
+    self, DecisionCandidate, MiddlewareRecord, ModelFallback, RouteDecision, RouteDecisionLog,
 };
 
 use crate::pool::pick::weight_of_model;
@@ -35,6 +35,8 @@ pub struct SelectionRecord {
     pub client: Option<String>,
     /// D3：模型主备回落记录；未回落为 `None`。
     pub model_fallback: Option<ModelFallback>,
+    /// WP-A：本次请求中间件链审计记录（只记字段路径，不记值）；空链为空数组。
+    pub middleware: Vec<MiddlewareRecord>,
 }
 
 /// 把池快照拼成候选快照：权重、是否排除、机器可读排除原因。
@@ -157,7 +159,7 @@ pub fn record_selection(
         // failoverEvents）：接线由后续工作流（WS-3 / WP-A / WP-B）填充，这里默认空值。
         group: None,
         rules: Vec::new(),
-        middleware: Vec::new(),
+        middleware: record.middleware,
         sticky_reason: None,
         privacy_masked: None,
         failover_events: Vec::new(),
@@ -254,6 +256,7 @@ mod tests {
             failover: false,
             client: None,
             model_fallback: None,
+            middleware: Vec::new(),
         };
         record_selection(&log, record, candidates).expect("台账写入");
 
@@ -291,6 +294,7 @@ mod tests {
             failover: false,
             client: Some("claude-code".into()),
             model_fallback: None,
+            middleware: Vec::new(),
         };
         record_selection(&log, record, Vec::new()).expect("台账写入");
 
