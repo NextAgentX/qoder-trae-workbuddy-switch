@@ -1276,6 +1276,10 @@ export default function App() {
             <Route path="/trae/credits" element={<UsagePage defaultTab="credits" />} />
             <Route path="/trae/api-service" element={<TraeApiServicePage />} />
             <Route path="/trae/settings" element={<TraeSettingsPage />} />
+            {/* IR-1 M-2：Trae 侧旧配置中心 / 插件 / 可信深链 → 新目的地（当前 trae 作用域，不 404）。 */}
+            <Route path="/trae/config" element={<LegacyScopeRedirect dest="config" />} />
+            <Route path="/trae/plugins" element={<LegacyScopeRedirect dest="plugins" />} />
+            <Route path="/trae/trust" element={<LegacyScopeRedirect dest="trust" />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

@@ -34,6 +34,12 @@ describe("IR-1 导航分组与目的地", () => {
     expect(destinationOfLegacyPath("/trust")).toBe("trust");
   });
 
+  it("Trae 侧旧配置 / 插件 / 可信深链同样映射到新目的地", () => {
+    expect(destinationOfLegacyPath("/trae/config")).toBe("config");
+    expect(destinationOfLegacyPath("/trae/plugins")).toBe("plugins");
+    expect(destinationOfLegacyPath("/trae/trust")).toBe("trust");
+  });
+
   it("旧扁平路由仍解析到既有目的地，未知路径回落 null", () => {
     expect(destinationOfLegacyPath("/")).toBe("accounts");
     expect(destinationOfLegacyPath("/overview")).toBe("overview");

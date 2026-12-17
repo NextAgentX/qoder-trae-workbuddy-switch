@@ -140,6 +140,8 @@ export function AccountToolbar({
             onChange={(event) => onQueryChange(event.target.value)}
             placeholder={t("shared.toolbar.searchPlaceholder")}
             aria-label={t("shared.toolbar.searchAria")}
+            /* 账号筛选是只读查询，不是写动作：只读模式下保持可输入。 */
+            data-readonly-safe
             autoComplete="off"
             spellCheck={false}
             className="h-auto min-w-0 flex-1 border-0 bg-transparent p-0 text-[12.5px] text-foreground shadow-none focus-visible:ring-0"

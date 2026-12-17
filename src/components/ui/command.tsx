@@ -53,6 +53,8 @@ function CommandInput({
       <Search className="size-4 shrink-0 text-muted-foreground/70" aria-hidden="true" />
       <CommandPrimitive.Input
         data-slot="command-input"
+        /* 命令面板过滤输入是只读筛选，不是写动作：只读模式下保持可输入。 */
+        data-readonly-safe
         className={cn(
           /* 原型 `.palette-input input`（`:478`）：字号 14（= `text-sm`）。 */
           "flex h-6 w-full bg-transparent p-0 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
