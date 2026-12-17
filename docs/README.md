@@ -39,6 +39,9 @@
 | 用量页要显示网关调用的明细（按模型 / 按账号） | [`specs/USAGE-GATEWAY-UI-REDESIGN.md`](specs/USAGE-GATEWAY-UI-REDESIGN.md)（交互与视觉，待拍板）+ [`specs/USAGE-GATEWAY-DETAIL-PLAN.md`](specs/USAGE-GATEWAY-DETAIL-PLAN.md)（数据契约与验收） |
 | 用量页要显示缓存命中率（三平台 / 客户端 + 网关） | [`specs/CACHE-HIT-RATE-PLAN.md`](specs/CACHE-HIT-RATE-PLAN.md)（口径、探针、迁移与 UI） |
 | 想看 Trae 插件对照审计 / 缓存 0 根因 | [`history/trae-plugin-audit-2026-12-07.md`](history/trae-plugin-audit-2026-12-07.md) |
+| 想看 GitHub magpie 对照调研（可借鉴 / 可移植 / 如何超越） | [`history/reference-magpie-2026-12-17.md`](history/reference-magpie-2026-12-17.md)（只读历史） |
+| Magpie 能力移植与插件化平台总体方案（待拍板） | [`specs/MAGPIE-PORT-PLUGIN-PLAN.md`](specs/MAGPIE-PORT-PLUGIN-PLAN.md)（manifest v2、七类插件、P0–P4 排期） |
+| 想知道 magpie 之外这类项目的痛点与拓展方向（额度 Copilot / 项目配置 / 路由仿真…） | [`specs/CATEGORY-EXPANSION-2026-12.md`](specs/CATEGORY-EXPANSION-2026-12.md)（12 条痛点 + D1–D10，待拍板） |
 | 新增一个平台 / 产品线 | [`specs/P5-ARCH.md`](specs/P5-ARCH.md) + [`specs/UNIFIED-GATEWAY-ARCH.md`](specs/UNIFIED-GATEWAY-ARCH.md) §11 |
 | 用词拿不准（region / scope / 作用域…） | [`specs/VOCABULARY.md`](specs/VOCABULARY.md)（**冻结，不许自创**） |
 | 想知道某功能当初为什么这么做 | [`specs/DECISIONS.md`](specs/DECISIONS.md)（D1–D46） |
@@ -100,6 +103,8 @@
 | [`ROUTE-DECISION-OBSERVABILITY.md`](specs/ROUTE-DECISION-OBSERVABILITY.md) | 选号语义护栏、`route_decisions.jsonl` 可解释台账、路由观测看板（TTFT / P95 / 换号占比）、Key 预算与并发、网关健壮性、模型别名 | 已落地 · 2026-12-17 |
 | [`PLATFORM-PLUGIN-MANIFEST.md`](specs/PLATFORM-PLUGIN-MANIFEST.md) | 平台 manifest（`platforms/<id>/manifest.json` + schema + `check:platforms`）、compat 段与兼容等级、插件清单 / 信任 / 钉扎 / 权限裁决骨架 | 已落地 · 2026-12-17 |
 | [`AT-REST-ENCRYPTION.md`](specs/AT-REST-ENCRYPTION.md) | PBKDF2 + AES-256-GCM `.buddy-backup` 信封、本机主密钥与 DACL / 0600 兜底、加密导出 / 预览 / 事务导入、迁移冻结标记 | 已落地 · 2026-12-17 |
+| [`MAGPIE-PORT-PLUGIN-PLAN.md`](specs/MAGPIE-PORT-PLUGIN-PLAN.md) | **Magpie 能力移植 + 插件化平台总体方案**：manifest v2 与七类插件（platform/export/entry/protocol/middleware/routing/wiring）、CapabilityBroker、中间件管线与 7 个内置中间件、隐私遮罩、确定性路由规则、协议/故障转移健壮性、Agent Wiring 2.0、可观测；P0–P4 排期与并行工作流 | 待拍板 · 2026-12-17 |
+| [`CATEGORY-EXPANSION-2026-12.md`](specs/CATEGORY-EXPANSION-2026-12.md) | **品类痛点与拓展方向（Magpie 之外的超越路线）**：赛道四层与断点、12 条痛点（P1–P12）+ 10 个差异化方向（D1 额度 Copilot、D2 会话连续性、D3 路由 What-if/回放、D4 结果感知账本、D5 项目级配置中心、D6 订阅台账、D7 自动化规则引擎、D8 可信套件 2.0、D9 E2EE 同步与远程只读、D10 预设包）+ Wave 1–3 排期与度量 | 待拍板 · 2026-12-17 |
 
 ### 分期架构（P3–P15）
 
@@ -168,6 +173,7 @@
 | [`reference-workbuddy-manager.md`](history/reference-workbuddy-manager.md) | 外部同栈项目的调研记录 |
 | [`reference-agent2api-2026-11-28.md`](history/reference-agent2api-2026-11-28.md) | 外部同类网关 `aimod-cc/Agent2API` 的调研 + **20 条迭代需求**（P0 安全 5 / P1 能力 7 / P2 工程 8），含 3 条明确否决项；**§9 是 11-30 逐条复查**：5 条前提证伪、8 条缩水、7 条成立、**6 条已修**，**排期看 §9.2 不看 §4** |
 | [`reference-dsh-connect-2026-11-30.md`](history/reference-dsh-connect-2026-11-30.md) | 四个 DSH 插件（`dsh-connect-{sensenova,trae,loomy,doubao}`）的对照调研：**外部三通道的账号治理缺口**（无冷却/并发闸/风控码识别）+ 两条取证缺陷（小浣熊轮换 token 不落盘、balance 裸域）；含 **8 条被推翻的误判**（§5.1）与 **10 条否决项**，**排期看 §7 建议总表** |
+| [`reference-magpie-2026-12-17.md`](history/reference-magpie-2026-12-17.md) | 外部同类网关 `yetone/magpie` 的对照调研：**可借鉴 / 可移植清单 A–H**（网关中间件管线、隐私遮罩、确定性路由规则、故障转移与 SSE 边界、Agent Wiring 2.0、上下文洞察）+ **明确不搬清单** + **四条超越路径**与 M1–M3 排期 |
 | [`CLEANUP-2026-10-13.md`](history/CLEANUP-2026-10-13.md) | 上一轮工作区清理报告（含当时的引用扫描证据） |
 | [openrouter-docs-2026-11-16/](history/openrouter-docs-2026-11-16/) | 2026-11-16 抓取的 OpenRouter 官方文档快照（外部资料，非本仓设计依据） |
 | [`deepseek-codex-cache-research-2026-11-17.md`](history/deepseek-codex-cache-research-2026-11-17.md) | Codex 经 Buddy/Trae 使用 DeepSeek 时缓存 0% 的官方语义、统计口径与源码边界调研 |
