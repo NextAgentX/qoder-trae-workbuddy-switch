@@ -59,6 +59,8 @@ export function AppMenu() {
     <>
       <button
         type="button"
+        /* 只读放行：设置抽屉是导航 / 本机偏好入口，不写远端。 */
+        data-readonly-safe
         aria-label={t("topbar.appMenu")}
         title={t("topbar.appMenu")}
         className={iconButtonClass}
@@ -115,6 +117,8 @@ export function ThemeMenu() {
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          /* 只读放行：主题是本机偏好（与 palette-actions 偏好类口径一致）。 */
+          data-readonly-safe
           aria-label={t("topbar.theme")}
           title={t("topbar.theme")}
           className={iconButtonClass}
@@ -128,6 +132,7 @@ export function ThemeMenu() {
           return (
             <DropdownMenuItem
               key={key}
+              data-readonly-safe
               onSelect={() => {
                 setThemePreference(key);
                 setPreference(key);

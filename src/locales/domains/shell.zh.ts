@@ -185,7 +185,7 @@ export const zh = {
 
   // ---- IR-1 设置去向说明（旧分区迁往新目的地的对照）----
   "settings.relocation.title": "去向说明",
-  "settings.relocation.description": "以下设置将随重构迁往对应目的地；当前分区仍可从本页访问。",
+  "settings.relocation.description": "以下旧设置项已迁往对应目的地；点击条目可直达。",
   "settings.relocation.item.1": "账号与登录 → 账号",
   "settings.relocation.item.2": "签到与积分 → 概览行动与账号页",
   "settings.relocation.item.3": "网关 / 路由 / 中间件 → 网关 · 路由",

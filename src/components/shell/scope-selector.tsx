@@ -132,6 +132,8 @@ export function ScopeSelector({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          /* 只读放行：作用域切换是全局上下文导航，不是写远端操作。 */
+          data-readonly-safe
           data-testid="scope-trigger"
           aria-label={t("topbar.scope.triggerLabel")}
           /* 与原型 `.scope-trigger`（`demo.css:91-97`）逐项对齐：
@@ -170,6 +172,7 @@ export function ScopeSelector({
             <DropdownMenuItem
               /* `data-aggregate` 是门禁锚点：它证明「菜单第一项是聚合」且可与作用域项区分。 */
               data-aggregate="true"
+              data-readonly-safe
               onSelect={() => onSelectAggregate()}
               className={cn(
                 "gap-2.5 rounded-[10px] px-2.5 py-2",
@@ -208,6 +211,7 @@ export function ScopeSelector({
           return (
             <DropdownMenuItem
               key={s}
+              data-readonly-safe
               onSelect={() => onSelect(s)}
               /* 原型 `.scope-item`（`:449-460`）：内边距 8/10、圆角 10、gap 10；
                  选中态 `primary 13%`（不是 10%）。聚合态下 6 项都**不**高亮。 */

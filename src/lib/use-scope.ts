@@ -50,6 +50,9 @@ import { LAST_SCOPE_KEY, parseScope, scopeOf, scopeParts } from "@/lib/scope";
 /** 承载**区域**的 URL 查询参数名。与既有 `useWorkbuddyRegion` 一致 ⇒ **旧链接继续有效**。 */
 export const REGION_PARAM = "region";
 
+/** Trae 旧链路承载区域的参数名（`?line=global`）；与 `region` 互为别名。 */
+export const TRAE_LINE_PARAM = "line";
+
 /** 默认区域。**不写进 URL**（§3.1 规则 3：默认值与显式指定产生同一个 URL）。 */
 export const DEFAULT_REGION: Region = "cn";
 
@@ -163,7 +166,8 @@ export function useScope(product: Product): [Region, (next: Region) => void] {
     () =>
       resolveRegion({
         pathScope: routeParams.scope,
-        urlValue: params.get(REGION_PARAM),
+        // Trae 旧链路 `?line=` 与 `?region=` 互为别名；URL > 记忆 > 默认。
+        urlValue: params.get(REGION_PARAM) ?? params.get(TRAE_LINE_PARAM),
         rememberedScope: readRememberedScope(),
         product,
       }),

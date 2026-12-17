@@ -3,6 +3,13 @@
  *
  * 入口：账号空间菜单底部、工作区菜单底部、概览页头「三轴说明」、概览运行状态「为什么这样分？」、⌘K。
  * 用 Radix Dialog 组合：`role="dialog"` / `aria-modal` / Esc 关闭 / 焦点管理 / 背景滚动锁定由底层提供。
+ *
+ * ## a11y 约束（IR-1 m-10）
+ *
+ * Radix Dialog 要求**全抽屉只有一个 `DialogTitle` 与一个 `DialogDescription`**：
+ * 每张轴卡的标题 / 问句改用普通语义标题（`h3` / `p`），不再重复挂 DialogTitle/Description。
+ * 内容区自带独立滚动容器（`overflow-y-auto` + `max-h`），窄屏 / 矮窗口不裁切；
+ * 宽度走 `dialog.tsx` 的 `max` 档位（~760px），不靠覆盖类抢基础样式。
  */
 import { FolderCog, Plug, Users, type LucideIcon } from "lucide-react";
 
@@ -35,8 +42,8 @@ export function AxesDrawer() {
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : closeAxesDrawer())}>
-      <DialogContent width="wide" flush className="max-w-[760px]">
-        <div className="flex flex-col gap-5 p-5 sm:p-6">
+      <DialogContent width="max" flush className="axes-drawer-content">
+        <div className="axes-drawer-scroll flex max-h-[calc(100dvh-12vh)] flex-col gap-5 overflow-y-auto p-5 sm:p-6">
           <DialogHeaderBlock />
           <div className="grid gap-3 md:grid-cols-3">
             {AXES.map((axis) => {
@@ -47,13 +54,9 @@ export function AxesDrawer() {
                     <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-muted text-muted-foreground">
                       <Icon className="size-4" />
                     </span>
-                    <DialogTitle className="text-[13.5px] font-[640] leading-tight">
-                      {t(axis.titleKey)}
-                    </DialogTitle>
+                    <h3 className="text-[13.5px] font-[640] leading-tight">{t(axis.titleKey)}</h3>
                   </div>
-                  <DialogDescription className="text-[12.5px] leading-relaxed">
-                    {t(axis.questionKey)}
-                  </DialogDescription>
+                  <p className="text-[12.5px] leading-relaxed">{t(axis.questionKey)}</p>
                   <ul className="flex flex-col gap-1.5">
                     {axis.rules.map((rule) => (
                       <li
@@ -101,7 +104,7 @@ export function AxesDrawer() {
   );
 }
 
-/** 抽屉页头（标题 + 一句说明）。 */
+/** 抽屉页头（全抽屉唯一的标题 + 一句说明）。 */
 function DialogHeaderBlock() {
   const t = useT();
   return (

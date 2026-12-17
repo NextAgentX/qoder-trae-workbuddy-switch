@@ -2,7 +2,12 @@ import { useEffect } from "react";
 import { Loader2, RefreshCw, Search, Tag } from "lucide-react";
 
 import { AppMenu, ThemeMenu, iconButtonClass } from "@/components/shell/app-menu";
-import { annotationAllowed, applyAnnotationBodyClass, useAnnotationEnabled } from "@/lib/annotation";
+import {
+  annotationAllowed,
+  applyAnnotationBodyClass,
+  removeAnnotationBodyClass,
+  useAnnotationEnabled,
+} from "@/lib/annotation";
 import { RunPill } from "@/components/shell/run-pill";
 import { ScopeSelector } from "@/components/shell/scope-selector";
 import { WorkspaceChip } from "@/components/shell/workspace-chip";
@@ -75,6 +80,7 @@ export function TopBar({
   const [annoOn, toggleAnno] = useAnnotationEnabled();
   useEffect(() => {
     applyAnnotationBodyClass();
+    return () => removeAnnotationBodyClass();
   }, [annoOn]);
 
   return (
@@ -101,6 +107,7 @@ export function TopBar({
 
       <button
         type="button"
+        data-readonly-safe
         onClick={onOpenSearch}
         title={t("topbar.search")}
         /* ⚠️ 底色必须是 `--card-2`（原型 `.search-btn` 的 `background: var(--card-2)`，`:136`）：
@@ -123,6 +130,9 @@ export function TopBar({
 
       <button
         type="button"
+        /* 只读放行：刷新只是重新拉取账号、更新本地 store，不写远端（与 palette-actions
+           的 `refresh-scope` 同一口径：本机偏好 / 视图刷新类动作不放 readonlyBlock）。 */
+        data-readonly-safe
         disabled={refreshing}
         aria-busy={refreshing}
         onClick={() => void runRefresh(onRefresh)}
@@ -142,6 +152,7 @@ export function TopBar({
       {annoAllowed ? (
         <button
           type="button"
+          data-readonly-safe
           onClick={toggleAnno}
           aria-pressed={annoOn}
           title={t("anno.toggle")}

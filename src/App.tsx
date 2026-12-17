@@ -97,8 +97,8 @@ const ExternalSessionsPage = lazy(() => import("@/pages/ExternalProviderPage").t
 const IrPlaceholderPage = lazy(() => import("@/pages/IrPlaceholderPage"));
 /* P0 收敛清单第 1 项：`Product` 的类型定义**已搬进注册表**，这里改为 import。
    （原来 App.tsx 里有一份局部 `type Product`，两处重复 —— 现在只剩一处。） */
-import { BOTTOM_DESTINATIONS, DESTINATION_CAPABILITY, type Destination, DESTINATIONS, NAV_GROUPS, destinationOfLegacyPath, hasCapability, platformDescriptor, type Product, platformOfPath } from "@/lib/platforms/registry";
-import { parseScope, readLastScope, type Scope, scopeOf, scopeParts, selectHomeScope, writeLastScope } from "@/lib/scope";
+import { BOTTOM_DESTINATIONS, type Destination, DESTINATIONS, NAV_GROUPS, destinationAvailable, destinationOfLegacyPath, platformDescriptor, type Product, platformOfPath } from "@/lib/platforms/registry";
+import { parseScope, readLastScope, scopedRedirectTarget, type Scope, scopeOf, scopeParts, selectHomeScope, writeLastScope } from "@/lib/scope";
 import { isScopeUnified, normalizeRegion, useScope } from "@/lib/use-scope";
 import { useTraeVariant } from "@/lib/use-trae-variant";
 import { useCreditAutoRefresh } from "@/lib/use-credit-auto-refresh";
@@ -332,8 +332,9 @@ function LegacyScopeRedirect({ dest }: { dest: Destination }) {
   const scope = scopeOf(product, region);
 
   useEffect(() => {
-    navigate(`/s/${scope}/${dest}`, { replace: true });
-  }, [scope, dest, navigate]);
+    // m-9：保留原 query / hash（region / line 已进作用域段，其余业务参数与锚点继续生效）。
+    navigate(scopedRedirectTarget(scope, dest, location.search, location.hash), { replace: true });
+  }, [scope, dest, navigate, location.search, location.hash]);
 
   return <PageFallback />;
 }
@@ -823,7 +824,7 @@ function Layout() {
   /* P2：**侧栏由注册表生成** —— 平台之间只差 scope（§3.1「侧栏固定 6 项」）。
      改造前是两套硬编码的 `PRODUCT_NAV`（5:5），新增目的地要改两处。
      ⚠️ 路径由**当前作用域**拼出，所以切作用域时侧栏链接**跟着变**（URL 成为唯一真值）。
-     P8：入口先按**能力门控**过滤（`DESTINATION_CAPABILITY` + `hasCapability`）——
+     P8：入口先按**能力门控**过滤（`destinationAvailable`，与命令面板同一 helper）——
      缺能力的平台**不渲染**该入口（Trae 无 `sessionCopy` ⇒ 无「会话」），
      但**不封路由**：URL 直达仍由页面自己给空态（§3.2 规则 2）。 */
   /**
@@ -874,8 +875,7 @@ function Layout() {
     () =>
       DESTINATIONS.filter((dest) => {
         if (dest === "sessions" && !showSessions) return false;
-        const capability = DESTINATION_CAPABILITY[dest];
-        return capability === undefined || hasCapability(product, capability);
+        return destinationAvailable(product, dest);
       }).map((dest) => ({
         dest,
         to: `/s/${scopeOf(product, navRegion)}/${dest}`,

@@ -70,7 +70,12 @@ export default function IrPlaceholderPage() {
               : t("ir.placeholder.fallback")
           }
           action={
-            <Button variant="outline" size="sm" onClick={() => navigate(`/s/${scope}/overview`)}>
+            <Button
+              variant="outline"
+              size="sm"
+              data-readonly-safe
+              onClick={() => navigate(`/s/${scope}/overview`)}
+            >
               {t("ir.placeholder.back")}
             </Button>
           }

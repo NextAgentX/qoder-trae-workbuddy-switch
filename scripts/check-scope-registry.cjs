@@ -449,14 +449,10 @@ check("★ P3 加载态：页面级加载不许用文字型占位（扫描 src/p
     throw new Error(`页面级加载用了文字型占位（应改 <Skeleton>）：${offenders.join(", ")}`);
   }
 
-  /* 正向守卫：TraeSettingsPage 的加载态仍须落在 `<Skeleton>`（不许退化成「什么都不显示」）。 */
-  const trae = stripComments(fs.readFileSync(path.join(dir, "TraeSettingsPage.tsx"), "utf8"));
-  if (/trae\.page\.settings\.loading/.test(trae)) {
-    throw new Error("TraeSettingsPage 又用回了文字型加载态 —— §3.6 禁止纯文本，应用 `<Skeleton>` 占位");
-  }
-  if (!/<Skeleton/.test(trae)) throw new Error("TraeSettingsPage 加载占位没有用 `Skeleton`");
-
-  return `扫描 ${pages.length} 个页面，无文字型加载占位；TraeSettingsPage 仍用 <Skeleton>`;
+  /* IR-1 M-10：三个设置页已精简为应用级页面（共享 `AppLevelSettingsPage`），
+     自身不再持有分区加载态；加载占位由共享页内的区块组件各自负责，这里不再
+     对 TraeSettingsPage 单独提 Skeleton 正向要求。 */
+  return `扫描 ${pages.length} 个页面，无文字型加载占位`;
 });
 
 check("★ P3 概览页：两平台共用同一组件，且从路由推平台", () => {
@@ -3075,6 +3071,7 @@ function memStorage() {
 function paletteCtx(overrides = {}) {
   return {
     t: (key) => key,
+    product: "workbuddy",
     currentScope: "wb-cn",
     scopes: REAL_SCOPES,
     scopeShortcutIndex: new Map(),
@@ -4978,17 +4975,30 @@ check("★ P7 预估由实际勾选推导（全不勾 ⇒ 无可导出；勾选�
   return "默认 6×3 · 全不勾=0 · 勾选变则预估变 · 半选=mixed";
 });
 
-check("★ P7 设置页接线：子导航 + 备份分区 + 全不勾禁用导出", () => {
-  const page = readCode("src/pages/SettingsPage.tsx");
-  if (!/<SettingsSubnav\b/.test(page)) throw new Error("SettingsPage 没有接子导航");
-  if (!/<BackupSection\b/.test(page)) throw new Error("SettingsPage 没有渲染备份分区");
-  if (!/useState<SettingsSubnavId>/.test(page)) throw new Error("子导航选中态未接线");
+check("★ P7 设置页接线：共享应用级页面 + 备份分区 + 全不勾禁用导出", () => {
+  /* IR-1 M-10：三平台设置页共用 `AppLevelSettingsPage`；旧 10 分区子导航不再渲染。
+     备份导出 / 导入 / 自动备份是应用级能力，必须仍在共享页内可用。 */
+  const shared = readCode("src/components/settings/app-level-settings.tsx");
+  if (!/<BackupSection\b/.test(shared)) throw new Error("共享设置页没有渲染备份分区");
+  if (!/RELOCATION_ENTRIES/.test(shared)) throw new Error("共享设置页没有去向说明条目");
+  if (!/relocateLegacySection/.test(shared)) {
+    throw new Error("共享设置页未按旧 section 映射重定向");
+  }
+  for (const page of [
+    "src/pages/SettingsPage.tsx",
+    "src/pages/TraeSettingsPage.tsx",
+    "src/pages/QoderSettingsPage.tsx",
+  ]) {
+    const code = readCode(page);
+    if (!/AppLevelSettingsPage/.test(code)) throw new Error(`${page} 未接入共享应用级设置页`);
+    if (/<SettingsSubnav\b/.test(code)) throw new Error(`${page} 仍渲染旧子导航`);
+  }
   const section = readCode(BACKUP_SECTION);
   if (!/hasAnySelection/.test(section)) throw new Error("导出按钮未按「全不勾」判定");
   if (!/disabled=\{pending \|\| !canExport\}/.test(section)) {
     throw new Error("导出按钮未禁用 —— 全不勾仍可导出空备份（R10）");
   }
-  return "子导航接线 · 备份分区 · 全不勾禁用导出";
+  return "共享页接线 · 备份分区 · 全不勾禁用导出";
 });
 
 check("★ 网关页两个轴：类型表 + 分区表按类型分家 + 三页接线（2026-10-15 起，替代原「7 项子导航」）", () => {
@@ -5708,18 +5718,17 @@ check("★ P8 第 6 目的地「会话」存在且**受能力门控**（`session
 
 check("★ P8 侧栏 `scopedNav` 按能力门控过滤（改成不过滤即变红）", () => {
   /* 变异①（落点 = App.tsx）：把 `scopedNav` 改回 `DESTINATIONS.map(...)`（不按能力过滤）
-     ⇒ Trae 会渲染「会话」入口 ⇒ 本条变红。⚠️ 只锚在**代码**上（先剥注释）。 */
+     ⇒ Trae 会渲染「会话」入口 ⇒ 本条变红。⚠️ 只锚在**代码**上（先剥注释）。
+     IR-1 m-8：侧栏与命令面板统一走 `destinationAvailable(product, dest)` helper，
+     不再在侧栏内联 `DESTINATION_CAPABILITY` + `hasCapability`。 */
   const app = readCode(APP_TSX);
   const m = app.match(/const scopedNav\s*=[\s\S]*?\n  \);/);
   if (!m) throw new Error("找不到 `scopedNav` 的 useMemo（断言失效：是否改名？）");
   const block = m[0];
-  if (!/DESTINATION_CAPABILITY\[dest\]/.test(block)) {
-    throw new Error("`scopedNav` 没有读 `DESTINATION_CAPABILITY` —— 入口不再受能力门控");
+  if (!/destinationAvailable\(product, dest\)/.test(block)) {
+    throw new Error("`scopedNav` 没有走 `destinationAvailable` 能力门控 —— 入口不再受门控");
   }
-  if (!/hasCapability\(product,/.test(block)) {
-    throw new Error("`scopedNav` 没有按 `hasCapability` 过滤 —— Trae 会渲染「会话」入口");
-  }
-  return "scopedNav 走 DESTINATION_CAPABILITY + hasCapability";
+  return "scopedNav 走 destinationAvailable（与命令面板同一 helper）";
 });
 
 check("★ P8 Trae 直达会话页 = **结构化空态**（四要素含出口；删出口即变红）", () => {
@@ -7171,72 +7180,71 @@ check("★ P3 权限自愈：授权恢复后**自动重试**上次切换（且�
   return "恢复即自动重试 + 只一次护栏";
 });
 
-check("★ P0-4a 未检测程序位：「去设置」跳到「权限与诊断」子项（不是设置页首页）", () => {
-  /* 原型 P0-4a（`verify-behaviors.cjs:365-370`）：点「去设置」后须能到「权限与诊断」。
-     ⚠️ 此前只 `navigate(.../settings)`（**首页**）⇒ 用户还得自己找子项。
-     本断言同时要求 `SettingsPage` **从 URL 读初始 section** —— 否则带了参数也不生效。 */
+check("★ P0-4a 未检测程序位：旧 `?section=diagnostics` 深链重定向到信任目的地（IDP-4）", () => {
+  /* 原型 P0-4a：点「去设置」后须能到「权限与诊断」。IR-1 M-10 起旧设置分区不再在
+     设置页渲染，旧深链按 `settings-relocation.ts` 映射到新目的地（diagnostics → trust）；
+     本断言同时要求共享页从 URL 读 section 并走映射表，否则带了参数也不生效。 */
   const acct = stripComments(
     fs.readFileSync(path.join(ROOT, "src/pages/AccountsPage.tsx"), "utf8"),
   );
   if (!/settings\?section=diagnostics/.test(acct)) {
     throw new Error("「去设置」未带子项锚点 —— 只到设置页首页（P0-4a 违反）");
   }
-  const settings = stripComments(
-    fs.readFileSync(path.join(ROOT, "src/pages/SettingsPage.tsx"), "utf8"),
+  const shared = stripComments(
+    fs.readFileSync(path.join(ROOT, "src/components/settings/app-level-settings.tsx"), "utf8"),
   );
-  if (!/useSearchParams/.test(settings) || !/searchParams\.get\("section"\)/.test(settings)) {
-    throw new Error("SettingsPage 没从 URL 读 section —— 带了 ?section= 也不生效");
+  if (!/useSearchParams/.test(shared) || !/searchParams\.get\("section"\)/.test(shared)) {
+    throw new Error("共享设置页没从 URL 读 section —— 带了 ?section= 也不生效");
   }
-  /* 合法性校验有两条合法路径：本页内联 `SETTINGS_SUBNAV.some(...)`，或走共享的
-     `parseSettingsSubnav`（fail-closed 在 `settings-subnav.tsx` 里）。
-     ⚠️ 后者是两平台共用的正解 ⇒ 断言必须**穿透到被调函数**，否则「把校验搬走」
-     会让这条门禁变成空壳。 */
-  if (!/SETTINGS_SUBNAV\.some/.test(settings) && !/parseSettingsSubnav\(/.test(settings)) {
-    throw new Error("SettingsPage 没校验 section 合法性 —— 非法值会被塞进 state");
+  if (!/relocateLegacySection\(/.test(shared)) {
+    throw new Error("共享设置页未走旧 section 映射表 —— 非法值可能被塞进路由");
   }
-  if (/parseSettingsSubnav\(/.test(settings)) {
-    const nav = stripComments(
-      fs.readFileSync(path.join(ROOT, "src/components/settings/settings-subnav.tsx"), "utf8"),
-    );
-    if (!/export function parseSettingsSubnav/.test(nav)) {
-      throw new Error("parseSettingsSubnav 不存在（校验被搬走却没落地）");
-    }
-    if (!/SETTINGS_SUBNAV\.some/.test(nav)) {
-      throw new Error("parseSettingsSubnav 没有校验输入 —— 非法值会被塞进 state");
-    }
-    /* fail-closed 的落点必须是**表里真实存在**的分区：写死一个已删除的 id 会让
-       `?section=...` 落到空主区（用户看到「点了没反应」）。 */
-    if (!/DEFAULT_SETTINGS_SUBNAV[^=]*=\s*"(account|checkin|schedule|client|network|cli|diagnostics|logs|plugins|backup)"/.test(nav)) {
-      throw new Error("parseSettingsSubnav 未 fail-closed 回一个真实存在的分区");
-    }
-    if (!/return SETTINGS_SUBNAV\.some\([\s\S]{0,200}?DEFAULT_SETTINGS_SUBNAV/.test(nav)) {
-      throw new Error("parseSettingsSubnav 的非法分支没有使用 DEFAULT_SETTINGS_SUBNAV");
+  const relocation = stripComments(
+    fs.readFileSync(path.join(ROOT, "src/lib/settings-relocation.ts"), "utf8"),
+  );
+  for (const [legacy, dest] of [
+    ["account", "accounts"],
+    ["checkin", "overview"],
+    ["schedule", "automation"],
+    ["client", "config"],
+    ["cli", "config"],
+    ["network", "gateway"],
+    ["diagnostics", "trust"],
+    ["logs", "trust"],
+    ["plugins", "plugins"],
+  ]) {
+    if (!new RegExp(`${legacy}: *"${dest}"`).test(relocation)) {
+      throw new Error(`旧分区 ${legacy} 未映射到 ${dest}`);
     }
   }
-  return "带锚点 + 从 URL 读 + 合法性校验";
+  if (!/RELOCATION_STAY_SECTIONS[^=]*=\s*\["backup"\]/.test(relocation)) {
+    throw new Error("备份与恢复未留在设置页（应用级能力被迁走）");
+  }
+  if (!/LEGACY_SECTION_RELOCATION\[raw\] \?\? null/.test(relocation)) {
+    throw new Error("未知 section 未 fail-closed 回落设置页（非法值被塞进路由）");
+  }
+  return "带锚点 + 从 URL 读 + 映射表重定向 + 未知 fail-closed";
 });
 
-check("★ 设置页两平台同构：同一张子导航表 + URL 承载 + split 布局（PLAN §3.9 / D12）", () => {
-  /* 变异①：把 Trae 设置页退回「一屏长滚动 10 组」⇒ 子导航断言变红。
-     变异②：Trae 页自建一份子导航表 ⇒ 「同一张表」断言变红。
-     变异③：两页任一缺 `data-split-layout` ⇒ 900px 以下不转纵向、子导航不换行。 */
-  for (const page of ["src/pages/SettingsPage.tsx", "src/pages/TraeSettingsPage.tsx"]) {
+check("★ 设置页三平台同构：共用共享应用级页面 + 16px 主区间距（PLAN §3.9 / D12）", () => {
+  /* IR-1 M-10：WB / Trae / Qoder 三个设置页都是薄壳，只传 product/region，
+     UI 全部收敛到 `AppLevelSettingsPage`；变异①：某页自建一份分区 UI ⇒ 变红；
+     变异②：某页残留旧子导航选中态 / split 布局 ⇒ 变红。 */
+  for (const page of [
+    "src/pages/SettingsPage.tsx",
+    "src/pages/TraeSettingsPage.tsx",
+    "src/pages/QoderSettingsPage.tsx",
+  ]) {
     const code = stripComments(fs.readFileSync(path.join(ROOT, page), "utf8"));
-    if (!/<SettingsSubnav\b/.test(code)) throw new Error(`${page} 没有接设置子导航`);
-    if (!/useState<SettingsSubnavId>/.test(code)) throw new Error(`${page} 子导航选中态未接线`);
-    if (!/parseSettingsSubnav\(/.test(code)) {
-      throw new Error(`${page} 未走 parseSettingsSubnav（URL 承载 + fail-closed 的唯一实现）`);
-    }
-    if (!/data-split-layout/.test(code)) {
-      throw new Error(`${page} 缺 data-split-layout（900px 以下不会转纵向）`);
-    }
-    /* 主区间距 = 原型 `.split-main { gap:16px }`；写 `space-y-10/12` 是改造前的长滚动间距。 */
-    if (!/space-y-4\b/.test(code)) throw new Error(`${page} 主区间距不是原型的 16px`);
+    if (!/AppLevelSettingsPage/.test(code)) throw new Error(`${page} 未共用共享设置页`);
+    if (/useState<SettingsSubnavId>/.test(code)) throw new Error(`${page} 残留旧子导航选中态`);
+    if (/data-split-layout/.test(code)) throw new Error(`${page} 残留旧 split 布局`);
   }
-  const trae = stripComments(fs.readFileSync(path.join(ROOT, "src/pages/TraeSettingsPage.tsx"), "utf8"));
-  if (/SETTINGS_SUBNAV\s*(:|=)/.test(trae)) {
-    throw new Error("Trae 设置页自建了子导航表 —— 两平台必须共用 SETTINGS_SUBNAV");
-  }
+  const shared = stripComments(
+    fs.readFileSync(path.join(ROOT, "src/components/settings/app-level-settings.tsx"), "utf8"),
+  );
+  /* 主区间距 = 原型 `.split-main { gap:16px }`；写 `space-y-10/12` 是改造前的长滚动间距。 */
+  if (!/space-y-4\b/.test(shared)) throw new Error("共享设置页主区间距不是原型的 16px");
   /* 子导航版式逐值对齐原型 `.subnav`：宽度/断点在 CSS，按钮内只有文字（原型无图标）。 */
   const subnav = stripComments(fs.readFileSync(path.join(ROOT, "src/components/shell/side-subnav.tsx"), "utf8"));
   if (/icon/.test(subnav)) throw new Error("SideSubnav 带了图标 —— 原型 `.subnav` 只有文字");
@@ -7246,17 +7254,16 @@ check("★ 设置页两平台同构：同一张子导航表 + URL 承载 + split
   if (!/\[data-side-subnav\] \{[^}]*width:\s*186px/.test(css)) {
     throw new Error("[data-side-subnav] 宽度不是原型的 186px");
   }
-  return "两页同一张表 · URL 承载 · split 布局 · 16px 间距 · 186px 无图标子导航";
+  return "三页共用共享页 · 16px 间距 · 186px 无图标子导航";
 });
 
-check("★ 设置页只放产品设置：应用级设置归顶栏 ⚙、网关配置归网关工作台（不重复）", () => {
-  /* 用户反馈的原始问题：「设置页面有很多重复的地方」「左侧栏的设置齿轮和网关有很多重复的设置」。
-     应用框架设置（语言 / 外观 / 快捷键 / 启动 / 更新 / 授权 / 作用域可见性 / 积分刷新）
-     曾同时出现在顶栏抽屉与设置页「通用」；网关开关 / 端口 / 日志曾同时出现在
-     设置页「网关」与网关工作台。两份副本必然漂移，且用户不知道该改哪个。
-     本断言锁住删除后的唯一入口：
-     ① 三个设置页都不得再渲染 `AppSettingsGroups`，也不得有 general / gateway 分区；
-     ② 顶栏抽屉必须仍渲染应用级设置（唯一入口不能丢）；
+check("★ 设置页只放应用级 4 组：不重复网关 / 旧产品分区，抽屉仍为偏好入口（§4.11 / IDP-4）", () => {
+  /* IR-1 M-10 后的口径：设置页保留应用级 4 组（外观 / 启动与更新 / 去向说明 / 备份与关于），
+     经共享页 `AppLevelSettingsPage` 渲染 `AppSettingsGroups`；旧的 general / gateway 分区
+     以及 account / checkin / schedule / client / network / cli / diagnostics / logs /
+     plugins 产品设置分区不再在设置页渲染，分别迁往对应新目的地。
+     ① 三个设置页薄壳不得内联 general / gateway / 旧产品分区分支；
+     ② 顶栏 ⚙ 抽屉仍渲染应用级设置（偏好双入口由设计保留，不构成重复副本）；
      ③ 请求风控必须落在网关页（原来在设置页「通用」）。 */
   for (const page of [
     "src/pages/SettingsPage.tsx",
@@ -7264,18 +7271,21 @@ check("★ 设置页只放产品设置：应用级设置归顶栏 ⚙、网关�
     "src/pages/QoderSettingsPage.tsx",
   ]) {
     const code = stripComments(fs.readFileSync(path.join(ROOT, page), "utf8"));
-    if (/AppSettingsGroups/.test(code)) {
-      throw new Error(`${page} 又渲染了应用级设置 —— 唯一入口是顶栏 ⚙ 抽屉`);
+    if (/section === "(general|gateway|account|checkin|schedule|client|network|cli|diagnostics|logs|plugins)"/.test(code)) {
+      throw new Error(`${page} 仍内联旧设置分区分支 —— 应迁往新目的地，不在设置页渲染`);
     }
-    if (/section === "(general|gateway)"/.test(code)) {
-      throw new Error(`${page} 又有 general / gateway 分区 —— 与顶栏抽屉 / 网关工作台重复`);
-    }
+  }
+  const shared = stripComments(
+    fs.readFileSync(path.join(ROOT, "src/components/settings/app-level-settings.tsx"), "utf8"),
+  );
+  if (!/AppSettingsGroups/.test(shared)) {
+    throw new Error("共享设置页没有渲染应用级偏好组（外观 / 启动与更新等）");
   }
   const drawer = stripComments(
     fs.readFileSync(path.join(ROOT, "src/components/shell/app-settings-drawer.tsx"), "utf8"),
   );
   if (!/AppSettingsGroups/.test(drawer)) {
-    throw new Error("顶栏 ⚙ 抽屉没有渲染应用级设置 —— 删了设置页的副本却没接住唯一入口");
+    throw new Error("顶栏 ⚙ 抽屉没有渲染应用级设置 —— 偏好入口丢失");
   }
   for (const page of [
     "src/pages/ApiServicePage.tsx",
@@ -7288,29 +7298,16 @@ check("★ 设置页只放产品设置：应用级设置归顶栏 ⚙、网关�
     }
   }
 
+  /* 旧子导航表 / 产品白名单仅作为深链映射与兼容类型保留（UI 不再渲染）。 */
   const nav = stripComments(
     fs.readFileSync(path.join(ROOT, "src/components/settings/settings-subnav.tsx"), "utf8"),
   );
   for (const name of ["WB_SETTINGS_SECTIONS", "TRAE_SETTINGS_SECTIONS", "QODER_SETTINGS_SECTIONS"]) {
     if (!new RegExp(`export const ${name}`).test(nav)) {
-      throw new Error(`缺产品设置白名单 ${name}`);
+      throw new Error(`缺旧产品分区白名单 ${name}（深链映射兼容保留）`);
     }
   }
-  if (!/const DEFAULT_SETTINGS_SUBNAV:[^=]+= "account"/.test(nav)) {
-    throw new Error("非法 / 旧深链的默认落点必须是 account（账号与登录）");
-  }
-  const qoderSettings = stripComments(
-    fs.readFileSync(path.join(ROOT, "src/pages/QoderSettingsPage.tsx"), "utf8"),
-  );
-  if (!/section === "account"/.test(qoderSettings)) {
-    throw new Error("Qoder 白名单有 account，但页面没有渲染分支 —— 会显示空主区");
-  }
-  for (const section of ["client", "network", "schedule", "plugins", "backup"]) {
-    if (!new RegExp(`section === "${section}"`).test(qoderSettings)) {
-      throw new Error(`Qoder 白名单的 ${section} 没有渲染分支`);
-    }
-  }
-  return "设置页无应用级/网关分区 · 抽屉唯一入口 · 三平台网关风控可达 · 产品白名单有内容";
+  return "设置页仅应用级 4 组 · 无旧分区副本 · 抽屉偏好入口保留 · 网关风控可达";
 });
 
 check("★ P1-2 批量签到部分失败：toast 给「只重试失败项」出口", () => {
@@ -7951,33 +7948,26 @@ check("★ C1 双通道形状一致：`import_backup` 的 only_scopes 两侧都�
   return "commands.rs / api.rs / api.ts 三处一致";
 });
 
-check("★ Q1 WB 侧危险操作区：导出诊断包 + 清空日志，且**没有**「重置设备标识」", () => {
-  const page = fs.readFileSync(path.join(ROOT, "src/pages/SettingsPage.tsx"), "utf8");
-  // ① 两个真实动作。
-  if (!/function DangerZoneCard\(/.test(page)) {
-    throw new Error("WB 设置页没有危险操作分区（Q1 要求的 WB 侧出口缺失）");
-  }
-  if (!/exportDiagnostic\(\)/.test(page)) {
-    throw new Error("危险操作区没有调用 `exportDiagnostic` —— 「导出诊断包」是死按钮");
-  }
-  if (!/clearGatewayLogs\(\)/.test(page)) {
-    throw new Error("危险操作区没有调用 `clearGatewayLogs`");
-  }
-  // ② 不可逆动作必须有二次确认（清空日志不可撤销）。
-  if (!/logsConfirmDesc/.test(page)) {
-    throw new Error("「清空网关请求日志」没有二次确认 —— 不可逆操作不得一步到位");
-  }
-  // ★ 反向：WB 侧**不得**出现「重置设备标识」。它在 WorkBuddy 上没有对应实体
-  //   （Trae 的 6 层文件 WB 根本没有；本工具身份是 sha256 纯派生、不落盘）
-  //   ⇒ 加了就是只能「重置空气」的假控件。
-  //   ⚠️ 必须先剥注释：解释「为什么不做」的注释里**会**出现这个词（那正是要保留的证据）。
-  const pageCode = stripComments(page);
+check("★ Q1 WB 侧不出现「重置设备标识」假控件；诊断包 / 清日志随信任目的地迁出（IR-1 M-10）", () => {
+  /* IR-1 M-10：旧「权限与诊断 / 日志」分区已迁出设置页（映射到 trust 目的地，IR-2 落地），
+     设置页只保留应用级 4 组。本断言锁住两件事：
+     ① WB 侧**不得**出现「重置设备标识」假控件（WorkBuddy 没有可重置的设备标识，
+        本工具身份是 sha256 纯派生、不落盘；加了就是「重置空气」）；
+     ② 诊断包导出 / 清空网关日志不得内联回设置页 —— 它们属于信任目的地的诊断动作。
+     ⚠️ 必须先剥注释：解释「为什么不做」的注释里**会**出现这个词（那正是要保留的证据）。
+     诊断包本身的凭据闸门（复用备份 CREDENTIAL_KEYS + 纯文本闸门）由 Rust 侧检查守住。 */
+  const page = stripComments(
+    fs.readFileSync(path.join(ROOT, "src/pages/SettingsPage.tsx"), "utf8"),
+  );
   for (const bad of ["重置设备标识", "resetDeviceIdentity", "wb_reset_device"]) {
-    if (pageCode.includes(bad)) {
+    if (page.includes(bad)) {
       throw new Error(`WB 设置页出现「${bad}」—— WorkBuddy 没有可重置的设备标识（假控件）`);
     }
   }
-  return "DangerZoneCard + 双动作 + 二次确认 + 无重置设备标识";
+  if (/exportDiagnostic\(\)|clearGatewayLogs\(\)/.test(page)) {
+    throw new Error("设置页仍内联诊断包导出 / 清空日志 —— 应迁往信任目的地（trust）");
+  }
+  return "无重置设备标识假控件 · 诊断动作不在设置页内联";
 });
 
 check("★ Q1 诊断包必须过凭据闸门（与备份共用同一判据）", () => {

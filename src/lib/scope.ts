@@ -167,3 +167,19 @@ export function writeLastScope(storage: Pick<Storage, "setItem"> | undefined, sc
     /* 忽略：存储不可用时只是记不住上次选择 */
   }
 }
+
+/**
+ * 拼出 `/s/{scope}/{dest}` 重定向目标，并**保留原 query 与 hash**（IR-1 m-9）。
+ *
+ * 旧扁平路由（`/trae/config?region=global#x`）重定向时不能丢掉查询串与锚点：
+ * 其它业务参数 / 滚动锚点随目标页继续生效。`region` / `line` 已编码进作用域段，
+ * 保留在 query 里不会产生第二真值（目标路径已变，不构成循环）。
+ */
+export function scopedRedirectTarget(
+  scope: Scope,
+  dest: string,
+  search: string,
+  hash: string,
+): string {
+  return `/s/${scope}/${dest}${search}${hash}`;
+}
