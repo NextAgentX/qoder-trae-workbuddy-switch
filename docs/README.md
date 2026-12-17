@@ -63,7 +63,7 @@
 
 | 文档 | 内容 | 状态 |
 |:--|:--|:--|
-| [`NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md) | 后续迭代方向（2026-12 完整方向稿 v3）：现状快照 + issue 需求聚类 + GitHub 竞品 / Qwitch 逐项对照 + 方向 A–G 任务与验收 + **代码落点 / 实施步骤 / 验收测试** + I1–I3 周级排表 + 并行工作流 + 风险登记 + 待拍板决策点 | 待拍板 · 2026-12-16 |
+| [`NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md) | 后续迭代方向（2026-12 完整方向稿 v3）：现状快照 + issue 需求聚类 + GitHub 竞品 / Qwitch 逐项对照 + 方向 A–G 任务与验收 + **代码落点 / 实施步骤 / 验收测试** + I1–I3 周级排表 + 并行工作流 + 风险登记 + 待拍板决策点 | 现行 · 已落地 2026-12-17 |
 | [`PLAN.md`](specs/PLAN.md) | 架构与交互重构总方案 v2.8（P0–P16 分期表、交互规范、Playbook） | 现行 · P0–P16 已落地 |
 | [`DECISIONS.md`](specs/DECISIONS.md) | 决策清单 D1–D46，逐条有结论 | 现行 · 已拍板 |
 | [`VOCABULARY.md`](specs/VOCABULARY.md) | 词汇表（P0 冻结）。**新代码只许用「新词汇」** | 现行 · 冻结 |
@@ -95,11 +95,11 @@
 
 | 文档 | 内容 | 状态 |
 |:--|:--|:--|
-| [`HEALTH-DOCTOR-PLAN.md`](specs/HEALTH-DOCTOR-PLAN.md) | `doctor` 体检三出口（Tauri / `GET /api/doctor` / CLI）、写前预检与 `err.upstream.changed`、三平台健康台账、失效四态、`BUDDY_SWITCH_ADMIN_TOKEN` 管理面鉴权、golden 样本 | 实施中 · 2026-12-16 |
-| [`AGENT-WIRING.md`](specs/AGENT-WIRING.md) | 客户端接入闭环：Claude Code / Codex / OpenCode / DSH 的 plan / apply / verify / restore、漂移检测、四类测通、接入向导 | 实施中 · 2026-12-16 |
-| [`ROUTE-DECISION-OBSERVABILITY.md`](specs/ROUTE-DECISION-OBSERVABILITY.md) | 选号语义护栏、`route_decisions.jsonl` 可解释台账、路由观测看板（TTFT / P95 / 换号占比）、Key 预算与并发、网关健壮性、模型别名 | 实施中 · 2026-12-16 |
-| [`PLATFORM-PLUGIN-MANIFEST.md`](specs/PLATFORM-PLUGIN-MANIFEST.md) | 平台 manifest（`platforms/<id>/manifest.json` + schema + `check:platforms`）、compat 段与兼容等级、插件清单 / 信任 / 钉扎 / 权限裁决骨架 | 实施中 · 2026-12-16 |
-| [`AT-REST-ENCRYPTION.md`](specs/AT-REST-ENCRYPTION.md) | PBKDF2 + AES-256-GCM `.buddy-backup` 信封、本机主密钥与 DACL / 0600 兜底、加密导出 / 预览 / 事务导入、迁移冻结标记 | 实施中 · 2026-12-16 |
+| [`HEALTH-DOCTOR-PLAN.md`](specs/HEALTH-DOCTOR-PLAN.md) | `doctor` 体检三出口（Tauri / `GET /api/doctor` / CLI）、写前预检与 `err.upstream.changed`、三平台健康台账、失效四态、`BUDDY_SWITCH_ADMIN_TOKEN` 管理面鉴权、golden 样本 | 已落地 · 2026-12-17 |
+| [`AGENT-WIRING.md`](specs/AGENT-WIRING.md) | 客户端接入闭环：Claude Code / Codex / OpenCode / DSH 的 plan / apply / verify / restore、漂移检测、四类测通、接入向导 | 已落地 · 2026-12-17 |
+| [`ROUTE-DECISION-OBSERVABILITY.md`](specs/ROUTE-DECISION-OBSERVABILITY.md) | 选号语义护栏、`route_decisions.jsonl` 可解释台账、路由观测看板（TTFT / P95 / 换号占比）、Key 预算与并发、网关健壮性、模型别名 | 已落地 · 2026-12-17 |
+| [`PLATFORM-PLUGIN-MANIFEST.md`](specs/PLATFORM-PLUGIN-MANIFEST.md) | 平台 manifest（`platforms/<id>/manifest.json` + schema + `check:platforms`）、compat 段与兼容等级、插件清单 / 信任 / 钉扎 / 权限裁决骨架 | 已落地 · 2026-12-17 |
+| [`AT-REST-ENCRYPTION.md`](specs/AT-REST-ENCRYPTION.md) | PBKDF2 + AES-256-GCM `.buddy-backup` 信封、本机主密钥与 DACL / 0600 兜底、加密导出 / 预览 / 事务导入、迁移冻结标记 | 已落地 · 2026-12-17 |
 
 ### 分期架构（P3–P15）
 
