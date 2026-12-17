@@ -101,6 +101,7 @@ mod tests {
                 write_config: false,
                 switch_account: false,
                 checkin: false,
+                ..PluginPermissions::default()
             }
         );
     }

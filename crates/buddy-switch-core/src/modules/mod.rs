@@ -137,6 +137,8 @@ pub mod vscode_session_sync;
 pub mod platform_manifest;
 // E2/E3/E4 · 插件骨架：声明式清单 + 信任 / 权限裁决（默认保守，外部插件默认不加载）。
 pub mod plugins;
+// S0 插件底座：注册表 / 加载裁决 / 受控宿主 API / 审计 / 快照热更新（影子注册，行为 0 变化）。
+pub mod plugin_host;
 
 // 方向 C2 · 路由决策可解释台账：每次选号落一条可复盘的候选快照。
 pub mod route_decision;

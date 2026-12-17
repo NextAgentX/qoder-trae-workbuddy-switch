@@ -55,6 +55,61 @@ const KNOWN_CAPABILITIES = new Set([
 const RISK_LEVELS = new Set(["low", "medium", "high"]);
 const PLUGIN_LEVELS = new Set(["official", "community", "experimental"]);
 
+// ── v2 清单规则（§2.2 / §2.4 / §2.6）─────────────────────────────────────
+const PLUGIN_KINDS = new Set([
+  "platform",
+  "export",
+  "entry",
+  "protocol",
+  "middleware",
+  "routing",
+  "wiring",
+  "script",
+]);
+const PLUGIN_RUNTIMES = new Set(["builtin", "declarative", "sidecar", "wasm"]);
+/** kind × runtime 合法性矩阵（wasm 为预留枚举，任何 kind 一律拒绝）。 */
+const RUNTIME_ALLOWED = {
+  platform: ["builtin", "sidecar"],
+  export: ["builtin", "sidecar"],
+  entry: ["builtin", "declarative"],
+  protocol: ["builtin"],
+  middleware: ["builtin"],
+  routing: ["builtin", "declarative"],
+  wiring: ["builtin", "declarative"],
+  script: ["sidecar"],
+};
+const ON_ERROR_VALUES = new Set(["keep", "reject"]);
+const MIDDLEWARE_HOOKS = new Set(["on_request", "on_event", "on_response"]);
+/** 内置影子插件 id（与 core `plugin_host::builtin` 同源；外部清单不得复用）。 */
+const BUILTIN_SHADOW_IDS = new Set([
+  "proto-openai-chat",
+  "proto-anthropic-messages",
+  "proto-openai-responses",
+  "strategy-current",
+  "strategy-pinned",
+  "strategy-max-credits",
+  "strategy-random",
+  "strategy-sequential",
+  "mw-model-map",
+  "mw-privacy-mask",
+  "mw-system-prompt",
+  "mw-param-override",
+  "mw-history-trim",
+  "mw-codex-history",
+  "mw-think-tags",
+  "mw-empty-reply",
+  "wiring-claude-code",
+  "wiring-codex",
+  "wiring-opencode",
+  "wiring-dsh",
+  "entry-unified",
+  "entry-workbuddy",
+  "entry-trae",
+  "entry-qoder",
+]);
+/** 隐私类中间件强制 fail-closed（onError=reject）。 */
+const PRIVACY_MIDDLEWARE = new Set(["mw-privacy-mask"]);
+
 /** 冻结的 6 个核心作用域 id（不得增删改）。 */
 const FROZEN_CORE_SCOPES = [
   "wb-cn",
@@ -266,25 +321,88 @@ if (fs.existsSync(PLUGINS_DIR)) {
     if (json.trust && json.trust.trusted !== false) {
       fail(`${label}: 清单出厂默认 trust.trusted=false；显式信任属运行期决策，不写死在清单里`);
     }
+
+    // ── v2：kind / runtime / kind×runtime 合法性 ──────────────────────
+    if (!PLUGIN_KINDS.has(json.kind)) {
+      fail(`${label}: kind「${json.kind}」不在 ${[...PLUGIN_KINDS].join("/")} 内`);
+    }
+    const runtime = json.runtime ?? "builtin";
+    if (!PLUGIN_RUNTIMES.has(runtime)) {
+      fail(`${label}: runtime「${runtime}」不在 builtin/declarative/sidecar/wasm 内`);
+    }
+    if (runtime === "wasm") {
+      fail(`${label}: runtime=wasm 为预留枚举，加载器一律拒绝（未评估，不排期）`);
+    }
+    const allowed = RUNTIME_ALLOWED[json.kind] ?? [];
+    if (PLUGIN_KINDS.has(json.kind) && !allowed.includes(runtime)) {
+      fail(`${label}: kind「${json.kind}」× runtime「${runtime}」组合非法（允许：${allowed.join("/")}）`);
+    }
+
+    // ── v2：权限字段（旧四项 + 新三项 + network 数组）──────────────────
     const perms = json.permissions ?? {};
     for (const key of ["readConfig", "writeConfig", "switchAccount", "checkin"]) {
       if (typeof perms[key] !== "boolean") fail(`${label}: permissions.${key} 必须是布尔值`);
     }
+    for (const key of ["gatewayBody", "gatewayStream", "settings"]) {
+      if (key in perms && typeof perms[key] !== "boolean") {
+        fail(`${label}: permissions.${key} 必须是布尔值`);
+      }
+    }
+    if ("network" in perms && !Array.isArray(perms.network)) {
+      fail(`${label}: permissions.network 必须是端点 id 数组`);
+    }
+
+    // ── v2：中间件必填项 + 隐私 fail-closed ────────────────────────────
+    if (json.kind === "middleware") {
+      if (!Number.isInteger(json.order)) fail(`${label}: 中间件必填整数 order`);
+      if (!Array.isArray(json.hooks) || json.hooks.length === 0) {
+        fail(`${label}: 中间件必填非空 hooks 数组（on_request/on_event/on_response）`);
+      } else {
+        for (const hook of json.hooks) {
+          if (!MIDDLEWARE_HOOKS.has(hook)) {
+            fail(`${label}: 中间件钩子「${hook}」非法（${[...MIDDLEWARE_HOOKS].join("/")}）`);
+          }
+        }
+      }
+      if (!ON_ERROR_VALUES.has(json.onError)) {
+        fail(`${label}: 中间件必填 onError（keep/reject）`);
+      }
+      if (!Number.isInteger(json.timeoutMs) || json.timeoutMs < 1 || json.timeoutMs > 2000) {
+        fail(`${label}: 中间件必填 timeoutMs（1–2000 毫秒）`);
+      }
+      if (PRIVACY_MIDDLEWARE.has(json.id) && json.onError !== "reject") {
+        fail(`${label}: 隐私中间件 ${json.id} 必须 onError=reject（fail-closed，异常不得按原文发出）`);
+      }
+    }
+
+    // ── v2：风险标签 / 内置 id 冲突 ────────────────────────────────────
+    if ("risk" in json && !RISK_LEVELS.has(json.risk)) {
+      fail(`${label}: risk「${json.risk}」不在 low/medium/high 内`);
+    }
+    if (BUILTIN_SHADOW_IDS.has(json.id)) {
+      fail(`${label}: id「${json.id}」与内置影子插件冲突；内置优先，外部清单不得复用内置 id`);
+    }
   }
 }
 
-// ── 5. schema.json 自身可解析 ─────────────────────────────────────────────
+// ── 5. schema.json / manifest.v2.schema.json 自身可解析 ──────────────────
 
 const schemaEntry = readJson(path.join(PLATFORMS_DIR, "schema.json"));
 if (schemaEntry && schemaEntry.json.type !== "object") {
   fail("platforms/schema.json: 根类型必须是 object");
 }
+const v2SchemaEntry = readJson(path.join(PLATFORMS_DIR, "manifest.v2.schema.json"));
+if (!v2SchemaEntry) {
+  fail("platforms/manifest.v2.schema.json: 缺失或无法解析");
+} else if (v2SchemaEntry.json.type !== "object") {
+  fail("platforms/manifest.v2.schema.json: 根类型必须是 object");
+}
 
 // ── 汇总 ──────────────────────────────────────────────────────────────────
 
 if (problems.length > 0) {
-  console.error(`✗ check:platforms 发现 ${problems.length} 条漂移：`);
+  console.error(`✗ check:manifests（check:platforms）发现 ${problems.length} 条漂移：`);
   for (const p of problems) console.error(`  - ${p}`);
   process.exit(1);
 }
-console.log(`✓ check:platforms 通过：${Object.keys(manifests).length} 份平台 manifest，作用域 / 能力 / compat / 凭据红线核对一致。`);
+console.log(`✓ check:manifests 通过：${Object.keys(manifests).length} 份平台 manifest，插件清单 v1/v2 解析、kind×runtime、中间件必填项、权限字段、内置 id 冲突与凭据红线核对一致。`);
