@@ -53,6 +53,12 @@ export default defineConfig(async () => ({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  // 仓库根目录还躺着 target/、dist-*、docs/、reference/、.worktrees/ 等大量 HTML；
+  // Vite 7 默认把根目录下所有 HTML 当作依赖预构建入口，扫描它们会把开发服务器拖到
+  // 事件循环卡死（页面表现为一片空白）。这个前端只有 index.html 一个入口。
+  optimizeDeps: {
+    entries: ["index.html"],
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
@@ -74,7 +80,41 @@ export default defineConfig(async () => ({
       // 3. tell Vite to ignore watching `src-tauri`
       // 工作区的 Rust target 在仓库根目录，`tauri dev` 编译时会持续写入；
       // 不忽略会让 Vite 的 watcher 被数万文件拖死，页面停在 about:blank。
-      ignored: ["**/src-tauri/**", "**/target/**"],
+      // 本地工作区还常有 worktree、临时产物、参考仓库等大目录：初始全量扫描期间
+      // 会占满 Node 事件循环，单个模块请求都要等几十秒，窗口同样表现为空白。
+      ignored: [
+        "**/src-tauri/**",
+        "**/target/**",
+        "**/.worktrees/**",
+        "**/.tmp/**",
+        "**/.tmp-*/**",
+        "**/.workbuddy-ai/**",
+        "**/.workbuddy/**",
+        "**/dist/**",
+        "**/dist-*/**",
+        "**/docs/**",
+        "**/reference/**",
+        "**/deliverables/**",
+        "**/logs/**",
+        "**/backups/**",
+        "**/crates/**",
+        "**/scripts/**",
+        "**/platforms/**",
+        "**/plugins/**",
+        "**/npm/**",
+        "**/docker/**",
+        "**/.codegraph/**",
+        "**/.qa-tmp/**",
+        "**/.trellis/**",
+        "**/.agents/**",
+        "**/.claude/**",
+        "**/.codebuddy/**",
+        "**/.trae/**",
+        "**/.vscode/**",
+        "**/.omc/**",
+        "**/.superpowers/**",
+        "**/.screenshots/**",
+      ],
     },
   },
 }));
