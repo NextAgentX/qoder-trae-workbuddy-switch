@@ -333,7 +333,8 @@ function validatePluginManifest(json, label, schema) {
   // 权限字段类型。
   const perms = json.permissions ?? {};
   for (const key of ["readConfig", "writeConfig", "switchAccount", "checkin"]) {
-    if (typeof perms[key] !== "boolean") errors.push(`${label}: permissions.${key} 必须是布尔值`);
+    // 缺省按 false 接受（与 Rust `serde(default)` 一致）；仅字段存在时校验布尔类型。
+    if (key in perms && typeof perms[key] !== "boolean") errors.push(`${label}: permissions.${key} 必须是布尔值`);
   }
   for (const key of ["gatewayBody", "gatewayStream", "settings"]) {
     if (key in perms && typeof perms[key] !== "boolean") errors.push(`${label}: permissions.${key} 必须是布尔值`);
@@ -485,6 +486,17 @@ function runSelfTest() {
     trust: { trusted: false },
   });
 
+  // 正例 3：缺 trust 段、旧 4 权限布尔缺省按 false 接受（与 Rust `serde(default)` 一致）。
+  expectPass("缺 trust / 权限缺省 false", {
+    id: "legacy-minimal",
+    name: "最小旧清单",
+    kind: "platform",
+    level: "community",
+    enabled: false,
+    permissions: {},
+    endpoints: [],
+  });
+
   // 负例：缺 v2 必填。
   expectReject("v2 缺 runtime/apiVersion/version/compat", {
     schemaVersion: 2,
@@ -553,6 +565,12 @@ function runSelfTest() {
   // 负例：kind×hook 错配。
   expectReject("platform 声明 on_request", {
     id: "p", name: "P", kind: "platform", hooks: ["on_request"],
+    permissions: { readConfig: false }, trust: { trusted: false },
+  });
+
+  // 负例：level=archived 不在枚举内（与 Rust `PluginLevel` 一致）。
+  expectReject("level=archived", {
+    id: "x", name: "X", kind: "platform", level: "archived",
     permissions: { readConfig: false }, trust: { trusted: false },
   });
 
@@ -654,7 +672,7 @@ if (fs.existsSync(PLUGINS_DIR)) {
     const label = `plugins/${dir.name}/manifest.json`;
     assertNoCredentialKeys(label, entry.raw);
 
-    for (const required of ["id", "name", "kind", "level", "permissions", "trust"]) {
+    for (const required of ["id", "name", "kind", "level", "permissions"]) {
       if (!(required in json)) fail(`${label}: 缺必填字段 \`${required}\``);
     }
     if (json.id !== dir.name) fail(`${label}: id 与目录名不一致（${json.id}）`);

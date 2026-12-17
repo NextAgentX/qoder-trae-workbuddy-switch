@@ -380,19 +380,55 @@ impl PluginAction {
     }
 }
 
-/// 加载前置裁决：清单本身能否被加载。
+/// 清单来源判定：随仓 bundled 清单 id 集合内 ⇒ [`PluginSource::Bundled`]；其余 ⇒ External。
+///
+/// 内置 / 随仓实验清单（当前 `minimax-code`）沿用清单自声明的启用 / 信任语义；
+/// 外部清单自写 `enabled:true` / `trust.trusted:true` 一律不采信（v1 状态文件无独立
+/// 信任渠道，fail-closed 直到 v2 宿主状态显式信任）。
+pub fn classify_source(manifest: &PluginManifest) -> PluginSource {
+    let bundled: HashSet<String> = bundled_plugin_manifests()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    if bundled.contains(&manifest.id) {
+        PluginSource::Bundled
+    } else {
+        PluginSource::External
+    }
+}
+
+/// 加载前置裁决（来源感知）：清单本身能否被加载。
 ///
 /// 顺序：启用 → 信任 → 哈希钉扎。任一不满足即 fail-closed，不继续往下走。
-pub fn evaluate_load(manifest: &PluginManifest, expected_sha256: Option<&str>) -> LoadDecision {
-    if !manifest.enabled {
+/// 外部清单的启用 / 信任不采信清单自声明，缺省拒绝。
+pub fn evaluate_load_s(
+    manifest: &PluginManifest,
+    expected_sha256: Option<&str>,
+    source: PluginSource,
+) -> LoadDecision {
+    let enabled = match source {
+        PluginSource::Bundled => manifest.enabled,
+        // 外部自声明启用不采信；启用须由状态文件显式覆写（见 PluginRuntime::load_decision）。
+        PluginSource::External => false,
+    };
+    if !enabled {
         return LoadDecision::DisabledByDefault;
     }
-    evaluate_trust(manifest, expected_sha256)
+    evaluate_trust_s(manifest, expected_sha256, source)
 }
 
 /// 信任 / 哈希钉扎裁决（启用判断之外的部分），供运行期覆写启停后复用。
-fn evaluate_trust(manifest: &PluginManifest, expected_sha256: Option<&str>) -> LoadDecision {
-    if !manifest.trust.trusted {
+fn evaluate_trust_s(
+    manifest: &PluginManifest,
+    expected_sha256: Option<&str>,
+    source: PluginSource,
+) -> LoadDecision {
+    let trusted = match source {
+        PluginSource::Bundled => manifest.trust.trusted,
+        // 外部自声明信任不采信；无状态信任条目 ⇒ Untrusted。
+        PluginSource::External => false,
+    };
+    if !trusted {
         return LoadDecision::Untrusted;
     }
     if let Some(expected) = expected_sha256 {
@@ -404,11 +440,20 @@ fn evaluate_trust(manifest: &PluginManifest, expected_sha256: Option<&str>) -> L
     LoadDecision::Allow
 }
 
-/// 动作授权裁决：信任通过后，再校验对应权限是否显式声明。
+/// 加载前置裁决（旧入口；按 [`classify_source`] 判定来源后走来源感知裁决）。
+pub fn evaluate_load(manifest: &PluginManifest, expected_sha256: Option<&str>) -> LoadDecision {
+    evaluate_load_s(manifest, expected_sha256, classify_source(manifest))
+}
+
+/// 动作授权裁决：信任通过后，再校验对应权限是否显式声明（来源感知）。
 ///
 /// 写类动作（写配置 / 切号）未声明 ⇒ [`LoadDecision::WritePermissionUndeclared`]。
-pub fn authorize(manifest: &PluginManifest, action: PluginAction) -> Result<(), LoadDecision> {
-    match evaluate_load(manifest, None) {
+pub fn authorize_s(
+    manifest: &PluginManifest,
+    action: PluginAction,
+    source: PluginSource,
+) -> Result<(), LoadDecision> {
+    match evaluate_load_s(manifest, None, source) {
         LoadDecision::Allow => {}
         other => return Err(other),
     }
@@ -427,11 +472,20 @@ pub fn authorize(manifest: &PluginManifest, action: PluginAction) -> Result<(), 
     Ok(())
 }
 
-/// 端点白名单运行期校验（E3）：信任通过后，再校验目标端点是否在清单声明的白名单内。
+/// 动作授权裁决（旧入口；按来源判定后走来源感知裁决）。
+pub fn authorize(manifest: &PluginManifest, action: PluginAction) -> Result<(), LoadDecision> {
+    authorize_s(manifest, action, classify_source(manifest))
+}
+
+/// 端点白名单运行期校验（来源感知，E3）：信任通过后，再校验目标端点是否在白名单内。
 ///
 /// 空白名单 = 不允许外联；未声明的端点一律拒绝（fail-closed）。
-pub fn authorize_endpoint(manifest: &PluginManifest, endpoint: &str) -> Result<(), LoadDecision> {
-    match evaluate_load(manifest, None) {
+pub fn authorize_endpoint_s(
+    manifest: &PluginManifest,
+    endpoint: &str,
+    source: PluginSource,
+) -> Result<(), LoadDecision> {
+    match evaluate_load_s(manifest, None, source) {
         LoadDecision::Allow => {}
         other => return Err(other),
     }
@@ -440,6 +494,11 @@ pub fn authorize_endpoint(manifest: &PluginManifest, endpoint: &str) -> Result<(
     } else {
         Err(LoadDecision::EndpointNotAllowed)
     }
+}
+
+/// 端点白名单运行期校验（旧入口；按来源判定后走来源感知裁决）。
+pub fn authorize_endpoint(manifest: &PluginManifest, endpoint: &str) -> Result<(), LoadDecision> {
+    authorize_endpoint_s(manifest, endpoint, classify_source(manifest))
 }
 
 // ── E4 脚本执行闸门 ────────────────────────────────────────────────────────
@@ -468,16 +527,17 @@ pub struct ScriptGrant {
 /// 脚本执行审计动作名（进 `plugin_audit.jsonl`）。
 pub const SCRIPT_EXEC_ACTION: &str = "script_exec";
 
-/// 脚本执行闸门（E4）：在既有启用 / 信任 / 钉扎门之外，再校验脚本种类与「不联网」边界。
+/// 脚本执行闸门（来源感知，E4）：在既有启用 / 信任 / 钉扎门之外，再校验脚本种类与「不联网」边界。
 ///
 /// 拒绝路径 fail-closed：未启用 / 未信任 / 钉扎不符先被既有闸门拦下；走到这里仍要求
 /// 清单种类为 [`PluginKind::Script`]，且**不声明任何外联端点**（脚本插件不经本工具外联）。
 /// 闸门通过才产出 [`ScriptGrant`]；任何拒绝都不进入执行面。
-pub fn authorize_script(
+pub fn authorize_script_s(
     manifest: &PluginManifest,
     expected_sha256: Option<&str>,
+    source: PluginSource,
 ) -> Result<ScriptGrant, LoadDecision> {
-    match evaluate_load(manifest, expected_sha256) {
+    match evaluate_load_s(manifest, expected_sha256, source) {
         LoadDecision::Allow => {}
         other => return Err(other),
     }
@@ -492,6 +552,14 @@ pub fn authorize_script(
         timeout_secs: script_policy::TIMEOUT_SECS,
         max_output_bytes: script_policy::MAX_OUTPUT_BYTES,
     })
+}
+
+/// 脚本执行闸门（旧入口；按来源判定后走来源感知裁决）。
+pub fn authorize_script(
+    manifest: &PluginManifest,
+    expected_sha256: Option<&str>,
+) -> Result<ScriptGrant, LoadDecision> {
+    authorize_script_s(manifest, expected_sha256, classify_source(manifest))
 }
 
 /// 按上界截断脚本输出：保留前 `limit` 字节，并回退到合法 UTF-8 边界（不切坏字符）。
@@ -602,13 +670,21 @@ impl PluginRuntime {
         self.load_error.as_deref()
     }
 
-    /// 清单当前是否应启用：用户覆写优先，缺省回落清单出厂 `enabled`。
+    /// 清单当前是否应启用（来源感知）：用户覆写优先；缺省回落时，内置沿用清单出厂
+    /// `enabled`，外部清单自声明 `enabled` 不采信（缺省 false）。
+    pub fn effective_enabled_s(&self, manifest: &PluginManifest, source: PluginSource) -> bool {
+        match self.state.enabled.get(&manifest.id) {
+            Some(v) => *v,
+            None => match source {
+                PluginSource::Bundled => manifest.enabled,
+                PluginSource::External => false,
+            },
+        }
+    }
+
+    /// 清单当前是否应启用（旧入口；按来源判定后走来源感知回落）。
     pub fn effective_enabled(&self, manifest: &PluginManifest) -> bool {
-        self.state
-            .enabled
-            .get(&manifest.id)
-            .copied()
-            .unwrap_or(manifest.enabled)
+        self.effective_enabled_s(manifest, classify_source(manifest))
     }
 
     /// 显式停用 / 启用某插件，随即落盘。
@@ -633,18 +709,19 @@ impl PluginRuntime {
         self.persist()
     }
 
-    /// 运行期加载裁决：先按状态文件判断启停，再走清单信任 / 哈希裁决。
+    /// 运行期加载裁决：先按状态文件判断启停，再走来源感知的信任 / 哈希裁决。
     ///
-    /// 状态停用 ⇒ [`LoadDecision::DisabledByDefault`]；其余结论由 [`evaluate_trust`] 给出。
+    /// 状态停用 ⇒ [`LoadDecision::DisabledByDefault`]；外部清单自声明启用 / 信任不采信。
     pub fn load_decision(
         &self,
         manifest: &PluginManifest,
         expected_sha256: Option<&str>,
     ) -> LoadDecision {
-        if !self.effective_enabled(manifest) {
+        let source = classify_source(manifest);
+        if !self.effective_enabled_s(manifest, source) {
             return LoadDecision::DisabledByDefault;
         }
-        evaluate_trust(manifest, expected_sha256)
+        evaluate_trust_s(manifest, expected_sha256, source)
     }
 
     /// 按状态文件顺序返回插件清单；状态里未列出的追加在后（清单原顺序）。
@@ -829,13 +906,15 @@ pub fn build_catalog(store: &std::path::Path) -> PluginCatalog {
             } else {
                 PluginSource::External
             };
+            // 外部清单自声明 trust.trusted 不采信；目录展示的 trusted 只反映内置信任 / 状态裁决。
+            let trusted = source == PluginSource::Bundled && manifest.trust.trusted;
             PluginCatalogEntry {
                 id: manifest.id.clone(),
                 name: manifest.name.clone(),
                 source,
                 level: manifest.level,
                 enabled,
-                trusted: manifest.trust.trusted,
+                trusted,
                 sha256: manifest.trust.sha256.clone(),
                 permissions: manifest.permissions.clone(),
                 endpoints: manifest.endpoints.clone(),
@@ -1010,30 +1089,33 @@ mod tests {
         );
     }
 
-    /// 已启用但未信任 ⇒ Untrusted（未信任插件不执行）。
+    /// 已启用但未信任 ⇒ Untrusted（未信任插件不执行；内置来源语义）。
     #[test]
     fn untrusted_plugin_is_rejected() {
         let manifest = sample_manifest();
-        assert_eq!(evaluate_load(&manifest, None), LoadDecision::Untrusted);
+        assert_eq!(
+            evaluate_load_s(&manifest, None, PluginSource::Bundled),
+            LoadDecision::Untrusted
+        );
     }
 
-    /// 信任通过但钉扎哈希不符 ⇒ HashMismatch。
+    /// 信任通过但钉扎哈希不符 ⇒ HashMismatch（内置来源语义）。
     #[test]
     fn hash_mismatch_is_rejected() {
         let mut manifest = sample_manifest();
         manifest.trust.trusted = true;
         manifest.trust.sha256 = Some("deadbeef".to_string());
         assert_eq!(
-            evaluate_load(&manifest, Some("cafebabe")),
+            evaluate_load_s(&manifest, Some("cafebabe"), PluginSource::Bundled),
             LoadDecision::HashMismatch
         );
         assert_eq!(
-            evaluate_load(&manifest, Some("deadbeef")),
+            evaluate_load_s(&manifest, Some("deadbeef"), PluginSource::Bundled),
             LoadDecision::Allow
         );
     }
 
-    /// 写类动作未声明权限 ⇒ WritePermissionUndeclared（默认拒绝）。
+    /// 写类动作未声明权限 ⇒ WritePermissionUndeclared（默认拒绝；内置来源语义）。
     #[test]
     fn undeclared_write_permission_is_rejected() {
         let mut manifest = sample_manifest();
@@ -1041,24 +1123,24 @@ mod tests {
         manifest.trust.trusted = true;
         // 连读权限都没给：读也拒绝。
         assert_eq!(
-            authorize(&manifest, PluginAction::ReadConfig),
+            authorize_s(&manifest, PluginAction::ReadConfig, PluginSource::Bundled),
             Err(LoadDecision::WritePermissionUndeclared)
         );
         // 只声明读：写配置 / 切号仍拒绝。
         manifest.permissions.read_config = true;
-        assert!(authorize(&manifest, PluginAction::ReadConfig).is_ok());
+        assert!(authorize_s(&manifest, PluginAction::ReadConfig, PluginSource::Bundled).is_ok());
         assert_eq!(
-            authorize(&manifest, PluginAction::WriteConfig),
+            authorize_s(&manifest, PluginAction::WriteConfig, PluginSource::Bundled),
             Err(LoadDecision::WritePermissionUndeclared)
         );
         assert_eq!(
-            authorize(&manifest, PluginAction::SwitchAccount),
+            authorize_s(&manifest, PluginAction::SwitchAccount, PluginSource::Bundled),
             Err(LoadDecision::WritePermissionUndeclared)
         );
 
         // 声明写权限后放行。
         manifest.permissions.write_config = true;
-        assert!(authorize(&manifest, PluginAction::WriteConfig).is_ok());
+        assert!(authorize_s(&manifest, PluginAction::WriteConfig, PluginSource::Bundled).is_ok());
     }
 
     /// 实验级插件默认不可加载（level 不参与裁决，但清单形状要可往返解析）。
@@ -1138,17 +1220,27 @@ mod tests {
         assert!(reopened.effective_enabled(&manifest));
     }
 
-    /// E2：内置 / 随仓插件可经插件清单停用（状态文件覆写为 false ⇒ 裁决 DisabledByDefault）。
+    /// E2：外部插件清单自声明启用 / 信任不采信；状态显式停用覆写优先 ⇒ 裁决 DisabledByDefault。
     #[test]
-    fn bundled_plugin_can_be_disabled_via_state() {
+    fn external_plugin_state_disable_overrides_manifest() {
         let mut manifest = sample_manifest();
         manifest.enabled = true;
         manifest.trust.trusted = true;
 
-        let path = test_state_path("bundled");
+        let path = test_state_path("external-disable");
         let mut runtime = PluginRuntime::load(path);
-        assert!(runtime.effective_enabled(&manifest));
+        // 无状态：外部自声明启用不采信 ⇒ 停用。
+        assert!(!runtime.effective_enabled(&manifest));
+        assert_eq!(
+            runtime.load_decision(&manifest, None),
+            LoadDecision::DisabledByDefault
+        );
 
+        // 状态显式启用后再停用：停用覆写优先。
+        runtime
+            .set_enabled(&manifest.id, true)
+            .expect("状态写入应成功");
+        assert!(runtime.effective_enabled(&manifest));
         runtime
             .set_enabled(&manifest.id, false)
             .expect("状态写入应成功");
@@ -1157,6 +1249,79 @@ mod tests {
             runtime.load_decision(&manifest, None),
             LoadDecision::DisabledByDefault
         );
+    }
+
+    /// M-4 回归：外部清单自声明 `enabled:true` + `trust.trusted:true`，无状态 / 显式信任前
+    /// 不得通过动作授权、端点白名单或脚本闸门；旧入口同样按来源 fail-closed。
+    #[test]
+    fn external_self_declared_enable_and_trust_are_not_accepted() {
+        let mut manifest = sample_manifest();
+        manifest.id = "external-rogue".into();
+        manifest.enabled = true;
+        manifest.trust.trusted = true;
+        manifest.permissions.read_config = true;
+        manifest.permissions.write_config = true;
+        manifest.endpoints = vec!["https://api.example.com/v1".into()];
+
+        // 来源感知闸门：外部在启用门即拒绝，不采信自声明信任。
+        assert_eq!(
+            authorize_s(&manifest, PluginAction::ReadConfig, PluginSource::External),
+            Err(LoadDecision::DisabledByDefault)
+        );
+        assert_eq!(
+            authorize_s(&manifest, PluginAction::WriteConfig, PluginSource::External),
+            Err(LoadDecision::DisabledByDefault)
+        );
+        assert_eq!(
+            authorize_endpoint_s(
+                &manifest,
+                "https://api.example.com/v1",
+                PluginSource::External
+            ),
+            Err(LoadDecision::DisabledByDefault)
+        );
+        assert!(authorize_script_s(&manifest, None, PluginSource::External).is_err());
+
+        // 旧入口：rogue 非 bundled，同样 fail-closed。
+        assert_eq!(
+            authorize(&manifest, PluginAction::ReadConfig),
+            Err(LoadDecision::DisabledByDefault)
+        );
+        assert_eq!(
+            authorize_endpoint(&manifest, "https://api.example.com/v1"),
+            Err(LoadDecision::DisabledByDefault)
+        );
+        assert!(authorize_script(&manifest, None).is_err());
+
+        // 对照：内置来源沿用既有兼容语义（权限 / 端点满足时放行）。
+        assert!(authorize_s(&manifest, PluginAction::WriteConfig, PluginSource::Bundled).is_ok());
+        assert!(authorize_endpoint_s(
+            &manifest,
+            "https://api.example.com/v1",
+            PluginSource::Bundled
+        )
+        .is_ok());
+    }
+
+    /// M-4 回归：目录对外部门清单不展示自声明 enabled/trusted（无状态时）。
+    #[test]
+    fn catalog_external_entry_hides_self_declared_enable_and_trust() {
+        let store = test_state_path("catalog-external-rogue");
+        let valid = r#"{"id":"external-rogue","name":"Rogue","kind":"platform","level":"community","enabled":true,"permissions":{"readConfig":true,"writeConfig":true,"switchAccount":false,"checkin":false},"trust":{"trusted":true,"sha256":null},"endpoints":["https://api.example.com/v1"],"note":""}"#;
+        let dir = external_plugins_dir(&store).join("external-rogue");
+        std::fs::create_dir_all(&dir).expect("创建外部插件目录");
+        std::fs::write(dir.join("manifest.json"), valid).expect("写入外部清单");
+
+        let catalog = build_catalog(&store);
+        let rogue = catalog
+            .plugins
+            .iter()
+            .find(|p| p.id == "external-rogue")
+            .expect("外部条目在目录");
+        assert_eq!(rogue.source, PluginSource::External);
+        assert!(!rogue.enabled, "外部自声明 enabled 不得展示为已启用");
+        assert!(!rogue.trusted, "外部自声明 trusted 不得展示为已信任");
+        assert_eq!(rogue.decision, LoadDecision::DisabledByDefault.as_str());
     }
 
     /// E2：排序持久化；未知 id 丢弃；未列出的插件追加在后。
@@ -1195,7 +1360,7 @@ mod tests {
         assert_eq!(ordered, vec!["bravo", "alpha", "charlie"]);
     }
 
-    /// E3：端点白名单运行期校验；未声明端点拒绝，未信任先被信任闸门拦下。
+    /// E3：端点白名单运行期校验；未声明端点拒绝，未信任先被信任闸门拦下（内置来源语义）。
     #[test]
     fn endpoint_allowlist_runtime_check() {
         let mut manifest = sample_manifest();
@@ -1204,17 +1369,17 @@ mod tests {
         manifest.endpoints = vec!["https://api.example.com/v1".into()];
 
         // 白名单内 ⇒ 放行。
-        assert!(authorize_endpoint(&manifest, "https://api.example.com/v1").is_ok());
+        assert!(authorize_endpoint_s(&manifest, "https://api.example.com/v1", PluginSource::Bundled).is_ok());
         // 白名单外 ⇒ EndpointNotAllowed。
         assert_eq!(
-            authorize_endpoint(&manifest, "https://evil.example.com/"),
+            authorize_endpoint_s(&manifest, "https://evil.example.com/", PluginSource::Bundled),
             Err(LoadDecision::EndpointNotAllowed)
         );
 
         // 未信任 ⇒ 信任闸门优先拒绝，不看端点。
         manifest.trust.trusted = false;
         assert_eq!(
-            authorize_endpoint(&manifest, "https://api.example.com/v1"),
+            authorize_endpoint_s(&manifest, "https://api.example.com/v1", PluginSource::Bundled),
             Err(LoadDecision::Untrusted)
         );
     }
@@ -1331,20 +1496,20 @@ mod tests {
         manifest.kind = PluginKind::Script;
         manifest.enabled = false;
         assert_eq!(
-            authorize_script(&manifest, None),
+            authorize_script_s(&manifest, None, PluginSource::Bundled),
             Err(LoadDecision::DisabledByDefault)
         );
 
         manifest.enabled = true;
         assert_eq!(
-            authorize_script(&manifest, None),
+            authorize_script_s(&manifest, None, PluginSource::Bundled),
             Err(LoadDecision::Untrusted)
         );
 
         manifest.trust.trusted = true;
         manifest.trust.sha256 = Some("deadbeef".into());
         assert_eq!(
-            authorize_script(&manifest, Some("cafebabe")),
+            authorize_script_s(&manifest, Some("cafebabe"), PluginSource::Bundled),
             Err(LoadDecision::HashMismatch)
         );
     }
@@ -1358,7 +1523,7 @@ mod tests {
         platform.enabled = true;
         platform.trust.trusted = true;
         assert_eq!(
-            authorize_script(&platform, None),
+            authorize_script_s(&platform, None, PluginSource::Bundled),
             Err(LoadDecision::Untrusted)
         );
 
@@ -1369,7 +1534,7 @@ mod tests {
         script.trust.trusted = true;
         script.endpoints = vec!["https://api.example.com".into()];
         assert_eq!(
-            authorize_script(&script, None),
+            authorize_script_s(&script, None, PluginSource::Bundled),
             Err(LoadDecision::EndpointNotAllowed)
         );
     }
@@ -1381,7 +1546,7 @@ mod tests {
         manifest.kind = PluginKind::Script;
         manifest.enabled = true;
         manifest.trust.trusted = true;
-        let grant = authorize_script(&manifest, None).expect("闸门应放行");
+        let grant = authorize_script_s(&manifest, None, PluginSource::Bundled).expect("闸门应放行");
         assert_eq!(grant.timeout_secs, script_policy::TIMEOUT_SECS);
         assert_eq!(grant.max_output_bytes, script_policy::MAX_OUTPUT_BYTES);
     }
