@@ -267,6 +267,7 @@ export const en = {
   "settings.subnav.diagnostics": "Permissions & diagnostics",
   "settings.subnav.logs": "Logs",
   "settings.subnav.network": "Network",
+  "settings.subnav.plugins": "Plugins",
   "settings.subnav.backup": "Backup & restore",
 
   // ---- Gateway workspace subnav (PLAN §3.9: 6 items, shared by both product lines) ----

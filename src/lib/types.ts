@@ -3009,6 +3009,8 @@ export interface PluginCatalogEntry {
   level: "official" | "community" | "experimental";
   enabled: boolean;
   trusted: boolean;
+  /** 清单钉扎的 SHA-256；`null` = 暂无钉扎。 */
+  sha256: string | null;
   permissions: {
     readConfig: boolean;
     writeConfig: boolean;

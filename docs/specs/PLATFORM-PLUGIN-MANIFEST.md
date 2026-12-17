@@ -107,6 +107,22 @@ Trae 客户端在仓库内存在**三套互不对齐的版本流**，分别服�
 - 校验 fail-closed：版本号不可解析、下界高于上界、窗口类型非法、空指纹、未知键 ⇒ 整条覆写拒绝并回落仓库 manifest，不做半合并。
 - 加载入口：`platform_manifest::load_manifest_with_override(store, id)`；文件缺失视为无覆写。
 
+### 4.3 Qoder 已装客户端版本：无可观测版本源（R4 调研结论）
+
+**结论**：Qoder 侧 `clientVersion` 保持 `null` ⇒ 兼容判定走 `Unknown`，不判越界；前端 `use-scope-status.ts` Qoder 分支显式置 `null`。仓内没有任何可读的「本机已装客户端实测版本」来源，去读未验证过的版本元数据文件属于臆造协议，故不接线探测。
+
+调研覆盖的候选来源与逐一排除的证据：
+
+| 候选来源 | 仓内落点 | 为什么不能当实测版本 |
+|:--|:--|:--|
+| 本地探测结构 | `qoder/profile.rs::LocalProbe`（字段仅 `kind` / `label` / `path` / `state`）；下发 JSON 同四字段 | 无 `version` 字段；程序位只区分 `ready` / `empty` / `missing` / `unreadable`，不带版本 |
+| 安装目录解析 | `qoder/native.rs::desktop_install_dir` / `parse_state_ini` | 只从 launcher `state.ini` 取 `installDir` 路径；不读安装目录内任何版本元数据（版本文件名 / 格式在仓内未验证） |
+| 桌面端版本常量 | `qoder/campaign.rs:50 DESKTOP_CLIENT_VERSION = "0.4.3"`；`desktop_version()`（`BUDDY_SWITCH_QODER_DESKTOP_VERSION` 可覆盖） | 这是出站 `cosy-version` 头的**兜底协议值**，可被环境变量覆盖，不是对已装客户端的实测 |
+| 协议 / UA 锚点 | `qoder/cosy.rs:189 COSY_VERSION = "1.1.64"`；`usage.rs:614` 的 `"1.1.69"` | 前者是签名 / 请求头协议常量，后者是测试 mock 样本；均非安装版本 |
+| 前端探测入口 | `qoder_program_status` / `qoder_local_sources` 类型 | 两条路径的程序位 / 本地来源结构都不含版本字段 |
+
+收口路径（未来证据齐备再做，不伪造成当前待办）：真机采集到稳定可观察的客户端版本字段（安装目录内版本元数据、可执行文件版本资源、或客户端配置文件中的版本键）后，在既有探测路径补 `version` 透出，再回填 manifest `compat.versions` 边界；在此之前概览 / 设置页对 Qoder 一律按 `Unknown` 保守处理。
+
 ## 5. 插件安全模型（E2 / E3）
 
 后端 `modules/plugins.rs` 固化的裁决规则（默认保守）：
@@ -187,12 +203,13 @@ Trae 客户端在仓库内存在**三套互不对齐的版本流**，分别服�
 | Trae / Qoder 概览待办接线 | 概览页 `OverviewPage.tsx` | **已闭环**：概览待办按 `compatStatus(product, 探测版本)` 通用挂载；版本取自 `useScopeStatus` 快照，经 `pendingClientVersion` 收口（WB 探测缺失回落切片 `status.version`；Trae 接 `get_trae_variants` 的 `version`；Qoder 无现存探测路径 ⇒ `null`，不判越界，也不回落 WB 版本）。设置页三平台区间标注已挂。 |
 | 插件状态 / 兼容判定命令暴露 | Tauri 命令 + server 路由 + 前端 `api.ts` / `types.ts` | **已闭环**：`list_plugins` / `set_plugin_enabled` / `set_plugin_order` / `list_platform_manifests` / `get_platform_manifest` / `platform_compat_status` 六命令两端同构；只读清单 + 受控写（外部插件显式启用才加载）。 |
 | 外部插件目录加载 | `~/.buddy-switch/plugins/<id>/manifest.json` | **已闭环**：`scan_external_manifests` 扫描随仓内置 + 外部目录，解析失败 / id 重复进 `scanErrors`；外部默认不加载，须显式启用；E3 钉扎 / 权限 / 审计裁决沿用 §5。 |
+| 插件管理页面 UI 入口 | 设置页「插件管理」分区（WB；Trae / Qoder 白名单不列） | **已闭环（R4）**：目录视图展示来源 / 分级 / 信任态 / 钉扎哈希 / 已声明权限 / 端点 / 启用开关 / 上移下移排序；接 R3 `list_plugins` / `set_plugin_enabled` / `set_plugin_order`；`loadError` 与 `scanErrors` 显式告警；未信任 / 钉扎不符 / 权限未声明 / 端点未放行按裁决语气标红，不渲染成正常条目。纯逻辑在 `src/lib/plugins.ts`（裁决语气 / 阻断判定 / 哈希缩写 / 排序挪动），配 vitest；中英词条 `plugins.*`。 |
 
 ## 8. 开放问题（E5 与后续）
 
 - **UCP 合流判断**：见 §9 E5 评估小节。
 - 版本区间的真实下界 / 上界需要版本探测样本支撑；Trae 三版本流收口前区间保持开放（§4.1）。
-- Qoder 已装客户端版本在现有探测路径（账号库 / 程序位状态 / 本地来源）中均不暴露；需新探测接口后才能挂越界待办。
+- Qoder 已装客户端版本：现有探测路径（账号库 / 程序位状态 / 本地来源）均不暴露版本，R4 复核确认无可观测版本源，保持 `null` ⇒ `Unknown`（证据与收口路径见 §4.3）。
 - 脚本插件执行通道、外部插件市场、沙箱均未实现。
 
 ## 9. E5 评估：与 UCP 合流判断（2026-12-16）

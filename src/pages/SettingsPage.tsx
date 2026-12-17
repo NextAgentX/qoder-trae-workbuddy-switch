@@ -36,6 +36,7 @@ import {
   type SettingsSubnavId,
 } from "@/components/settings/settings-subnav";
 import { BackupSection } from "@/components/settings/backup-section";
+import { PluginSection } from "@/components/settings/plugin-section";
 import { CodebuddyCliCard } from "@/components/settings/codebuddy-cli-card";
 import { CacheSection } from "@/components/settings/cache-section";
 import { RuntimeLogCard } from "@/components/settings/runtime-log-card";
@@ -1636,6 +1637,8 @@ export default function SettingsPage() {
               <RuntimeLogCard />
             </>
           )}
+
+          {section === "plugins" && <PluginSection />}
 
           {section === "backup" && (
             <>

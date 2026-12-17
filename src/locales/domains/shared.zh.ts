@@ -57,6 +57,36 @@ export const zh = {
   "shared.versionRange.label": "已验证版本区间",
   "shared.versionRange.desc": "本工具已在该区间内的客户端版本上完成验证；超出区间的版本未经过验证，可能行为不一致。",
 
+  // ---- R4 插件管理视图（plugin-section.tsx） ----
+  "plugins.section.title": "插件管理",
+  "plugins.section.description": "内置与外部插件的目录、信任状态、启用开关与加载裁决。外部插件默认不加载，须显式启用；未信任或钉扎不符不会执行。",
+  "plugins.source.bundled": "内置",
+  "plugins.source.external": "外部",
+  "plugins.level.official": "官方",
+  "plugins.level.community": "社区",
+  "plugins.level.experimental": "实验",
+  "plugins.decision.allow": "可加载",
+  "plugins.decision.disabled_by_default": "出厂停用",
+  "plugins.decision.untrusted": "未信任",
+  "plugins.decision.hash_mismatch": "钉扎不符",
+  "plugins.decision.write_permission_undeclared": "权限未声明",
+  "plugins.decision.endpoint_not_allowed": "端点未放行",
+  "plugins.trust.trusted": "已信任",
+  "plugins.trust.untrusted": "未信任",
+  "plugins.permission.readConfig": "读配置",
+  "plugins.permission.writeConfig": "写配置",
+  "plugins.permission.switchAccount": "切换账号",
+  "plugins.permission.checkin": "签到",
+  "plugins.endpoints.none": "不允许外联",
+  "plugins.moveUp": "上移",
+  "plugins.moveDown": "下移",
+  "plugins.refresh": "刷新",
+  "plugins.error.loadFail": "插件目录加载失败",
+  "plugins.scanErrors.title": "外部插件清单解析失败，已跳过：",
+  "plugins.loadError.title": "插件状态文件损坏",
+  "plugins.empty.title": "暂无插件",
+  "plugins.empty.description": "内置与外部插件目录均为空。",
+
   // ---- 统计范围切换条（region-bar.tsx） ----
   /* P3：`shared.region.scope.aria` 已删除（区域选择器上移到侧栏）。
      页面内只剩「合并」这个**视图参数**开关。 */

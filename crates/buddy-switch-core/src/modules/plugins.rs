@@ -409,6 +409,8 @@ pub struct PluginCatalogEntry {
     /// 用户覆写后的启用态（缺省回落清单 `enabled`）。
     pub enabled: bool,
     pub trusted: bool,
+    /// 清单钉扎的 SHA-256（`None` = 暂无钉扎）。
+    pub sha256: Option<String>,
     pub permissions: PluginPermissions,
     pub endpoints: Vec<String>,
     pub note: Option<String>,
@@ -526,6 +528,7 @@ pub fn build_catalog(store: &std::path::Path) -> PluginCatalog {
                 level: manifest.level,
                 enabled,
                 trusted: manifest.trust.trusted,
+                sha256: manifest.trust.sha256.clone(),
                 permissions: manifest.permissions.clone(),
                 endpoints: manifest.endpoints.clone(),
                 note: manifest.note.clone(),

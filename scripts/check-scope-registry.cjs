@@ -4846,7 +4846,7 @@ const APP_SETTINGS_SNAPSHOT = "src/lib/app-settings-snapshot.ts";
 const BACKUP_LOCALE_ZH = "src/locales/domains/backup.zh.ts";
 const BACKUP_LOCALE_EN = "src/locales/domains/backup.en.ts";
 
-check("★ P7 设置 9 项子导航：9 项齐备，最后一项是「备份与恢复」，且含 CodeBuddy CLI", () => {
+check("★ P7 设置 10 项子导航：10 项齐备，最后一项是「备份与恢复」，且含 CodeBuddy CLI", () => {
   const code = readCode(BACKUP_SUBNAV);
   const m = code.match(/SETTINGS_SUBNAV[\s\S]*?=\s*\[([\s\S]*?)\];/);
   if (!m) throw new Error("找不到 `SETTINGS_SUBNAV` 表");
@@ -4854,15 +4854,16 @@ check("★ P7 设置 9 项子导航：9 项齐备，最后一项是「备份与�
   /* ★ 项数**故意写死**：子导航是设置页唯一导航，多一项少一项都要有意识。
      issue #109 加「CodeBuddy CLI」（`cli`）、issue #111 加「网络」（`network`）都靠这条提醒。
      2026-11-17 去重：删掉 `general`（应用级设置归顶栏 ⚙ 抽屉）与 `gateway`
-     （网关配置归网关工作台）后从 11 项收敛为 9 项。
-     ⚠️ `cli` 是 WorkBuddy 侧独有、`network` 目前只有 Qoder 侧有内容 —— 各设置页用
-     产品白名单（`WB_/TRAE_/QODER_SETTINGS_SECTIONS`）收窄，所以「表里有 9 项」
-     不等于「每个平台都显示 9 项」。 */
-  if (ids.length !== 9) throw new Error(`子导航应 9 项，实际 ${ids.length}：${ids.join(",")}`);
+     （网关配置归网关工作台）后从 11 项收敛为 9 项；R4 加「插件管理」（`plugins`）收敛为 10 项。
+     ⚠️ `cli` 是 WorkBuddy 侧独有、`network` 目前只有 Qoder 侧有内容、`plugins` 只进 WB ——
+     各设置页用产品白名单（`WB_/TRAE_/QODER_SETTINGS_SECTIONS`）收窄，所以「表里有 10 项」
+     不等于「每个平台都显示 10 项」。 */
+  if (ids.length !== 10) throw new Error(`子导航应 10 项，实际 ${ids.length}：${ids.join(",")}`);
   if (ids.includes("general")) throw new Error("设置页不该再有 general —— 应用级设置在顶栏 ⚙ 抽屉");
   if (ids.includes("gateway")) throw new Error("设置页不该再有 gateway —— 网关配置在网关工作台");
   if (!ids.includes("cli")) throw new Error("缺 cli（CodeBuddy CLI 接入方式，issue #109）");
   if (!ids.includes("network")) throw new Error("缺 network（逐包出站代理，issue #111）");
+  if (!ids.includes("plugins")) throw new Error("缺 plugins（R4 插件管理目录）");
   if (ids[ids.length - 1] !== "backup") {
     throw new Error(`最后一项应为 backup（备份与恢复），实际 ${ids[ids.length - 1]}`);
   }
@@ -7205,7 +7206,7 @@ check("★ P0-4a 未检测程序位：「去设置」跳到「权限与诊断」
     }
     /* fail-closed 的落点必须是**表里真实存在**的分区：写死一个已删除的 id 会让
        `?section=...` 落到空主区（用户看到「点了没反应」）。 */
-    if (!/DEFAULT_SETTINGS_SUBNAV[^=]*=\s*"(account|checkin|schedule|client|network|cli|diagnostics|logs|backup)"/.test(nav)) {
+    if (!/DEFAULT_SETTINGS_SUBNAV[^=]*=\s*"(account|checkin|schedule|client|network|cli|diagnostics|logs|plugins|backup)"/.test(nav)) {
       throw new Error("parseSettingsSubnav 未 fail-closed 回一个真实存在的分区");
     }
     if (!/return SETTINGS_SUBNAV\.some\([\s\S]{0,200}?DEFAULT_SETTINGS_SUBNAV/.test(nav)) {
