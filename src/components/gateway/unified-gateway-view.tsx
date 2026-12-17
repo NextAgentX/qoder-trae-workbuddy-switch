@@ -21,13 +21,14 @@
  */
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { Copy, KeyRound, Loader2, Plus, RotateCcw, ShieldAlert, Trash2, Users } from "lucide-react";
+import { Copy, KeyRound, Loader2, Plus, RefreshCw, RotateCcw, ShieldAlert, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { catalogSourceChip } from "@/lib/catalog-source";
 import { DemoAction } from "@/components/demo-action";
 import { AgentWiringGuide } from "@/components/gateway/agent-wiring-guide";
+import { McpManagerCard } from "@/components/gateway/mcp-manager-card";
 import { KeySecretCell } from "@/components/gateway/key-secret-cell";
 import { KeysBar } from "@/components/gateway/keys-bar";
 import { Button } from "@/components/ui/button";
@@ -908,6 +909,9 @@ export function UnifiedGatewayView({
         key={activePlaintextKey}
         model={sampleModelValue}
       />
+
+      {/* 方向 H · MCP 服务器中心：本地库 + 向 Claude Code / Codex / OpenCode 对账同步。 */}
+      <McpManagerCard />
       </>
       )}
 
@@ -2245,8 +2249,10 @@ export function PriceTableDialog({
 }) {
   const t = useT();
   const [drafts, setDrafts] = useState<PriceEntryDraft[]>([]);
+  const [catalog, setCatalog] = useState<api.PriceCatalogSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -2259,6 +2265,7 @@ export function PriceTableDialog({
         const data = await api.getPriceTable();
         if (cancelled) return;
         setDrafts(data.entries.map(entryToDraft));
+        setCatalog(data.catalog ?? null);
       } catch (error) {
         if (!cancelled) setLoadError(String(error));
       } finally {
@@ -2301,12 +2308,26 @@ export function PriceTableDialog({
       const entries = drafts.map((draft) => draftToEntry(draft));
       const saved = await api.savePriceTable(entries);
       setDrafts(saved.entries.map(entryToDraft));
+      if (saved.catalog) setCatalog(saved.catalog);
       onOpenChange(false);
       toast.success(t("priceTable.saved"));
     } catch (error) {
       toast.error(t("priceTable.saveFail"), { description: String(error) });
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function syncCatalog() {
+    setSyncing(true);
+    try {
+      const result = await api.syncPriceCatalog();
+      setCatalog(result.catalog);
+      toast.success(t("priceTable.syncDone", { count: result.catalog.count }));
+    } catch (error) {
+      toast.error(t("priceTable.syncFail"), { description: String(error) });
+    } finally {
+      setSyncing(false);
     }
   }
 
@@ -2319,6 +2340,26 @@ export function PriceTableDialog({
           <DialogTitle>{t("priceTable.title")}</DialogTitle>
           <DialogDescription>{t("priceTable.hint")}</DialogDescription>
         </DialogHeader>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11.5px] text-muted-foreground">
+            {catalog && catalog.count > 0
+              ? t("priceTable.catalogSummary", {
+                  count: catalog.count,
+                  time: catalog.syncedAt.replace("T", " ").replace("Z", ""),
+                })
+              : t("priceTable.catalogEmpty")}
+          </span>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => void syncCatalog()}
+            disabled={syncing || busy || loading}
+          >
+            {syncing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+            {syncing ? t("priceTable.syncing") : t("priceTable.syncCatalog")}
+          </Button>
+        </div>
 
         {loading ? (
           <div className="py-8 text-center text-sm text-muted-foreground">…</div>

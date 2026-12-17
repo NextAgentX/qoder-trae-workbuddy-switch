@@ -15,6 +15,12 @@
 //! `backup::{CREDENTIAL_KEYS, contains_credential_key}` 剥除口径。
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// 远端价格目录默认来源标识。
+pub const MODELS_DEV_SOURCE: &str = "models.dev";
+/// 远端价格目录默认地址（models.dev 公开 API）。
+pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
 
 /// 单模型价格条目（美元 / 百万 token）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,6 +130,247 @@ impl PriceTable {
             .map(|entry| entry.cost_usd(input, output, cached))
             .unwrap_or(0.0)
     }
+}
+
+/// 定价目录汇总（对外只暴露计数与同步信息，不回传数千条目录明细）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceCatalogSummary {
+    pub count: usize,
+    pub source: String,
+    pub synced_at: String,
+}
+
+/// 远端同步的模型价格目录（只读参考层，独立于用户覆写的 `price_table.json`）。
+///
+/// 合并优先级：`price_table.json`（内置默认 + 用户覆写）> 远端目录 > 未收录按 0。
+/// 远端目录只补充未收录模型，不覆盖用户/内置已声明的条目；条目按 `model` 排序，
+/// 便于二分查找且落盘稳定。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceCatalog {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub synced_at: String,
+    #[serde(default)]
+    pub entries: Vec<PriceEntry>,
+}
+
+impl PriceCatalog {
+    pub fn new(
+        source: impl Into<String>,
+        synced_at: impl Into<String>,
+        mut entries: Vec<PriceEntry>,
+    ) -> Self {
+        entries.sort_by(|a, b| a.model.cmp(&b.model));
+        entries.dedup_by(|a, b| a.model == b.model);
+        Self {
+            version: 1,
+            source: source.into(),
+            synced_at: synced_at.into(),
+            entries,
+        }
+    }
+
+    pub fn summary(&self) -> PriceCatalogSummary {
+        PriceCatalogSummary {
+            count: self.entries.len(),
+            source: self.source.clone(),
+            synced_at: self.synced_at.clone(),
+        }
+    }
+
+    pub fn price(&self, model: &str) -> Option<&PriceEntry> {
+        self.entries
+            .binary_search_by(|entry| entry.model.as_str().cmp(model))
+            .ok()
+            .map(|index| &self.entries[index])
+    }
+}
+
+/// 解析 models.dev `api.json`，转换为 USD / 百万 token 价格条目。
+///
+/// 口径：
+/// - 只收有正向计价（input/output 不同时为 0）且数值合法的模型；免费模型不写入，
+///   避免用 0 价覆盖本地已声明的条目；
+/// - `cache_read` 缺失或非法时回落为 input 单价（与本地价格表约定一致）；
+/// - 同一模型出现在多个供应商时：优先模型所属厂商的官方 provider（如 claude → anthropic），
+///   其次任何官方 provider，最后才按最低 input / output / provider id 取一条。
+pub fn parse_models_dev_prices(text: &str) -> Result<Vec<PriceEntry>, String> {
+    let root: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| format!("models.dev 响应不是合法 JSON：{error}"))?;
+    let providers = root
+        .as_object()
+        .ok_or_else(|| "models.dev 响应格式错误：顶层不是对象".to_string())?;
+
+    let mut chosen: HashMap<String, (String, PriceEntry)> = HashMap::new();
+    for (provider_id, provider) in providers {
+        let Some(models) = provider.get("models").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        for (key, model) in models {
+            let model_id = model
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| key.trim());
+            if model_id.is_empty() {
+                continue;
+            }
+            let Some(cost) = model.get("cost").and_then(serde_json::Value::as_object) else {
+                continue;
+            };
+            let input = cost
+                .get("input")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0);
+            let output = cost
+                .get("output")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0);
+            if !input.is_finite()
+                || !output.is_finite()
+                || input < 0.0
+                || output < 0.0
+                || (input == 0.0 && output == 0.0)
+            {
+                continue;
+            }
+            let cached = cost
+                .get("cache_read")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or(input);
+            let context_window = model
+                .get("limit")
+                .and_then(|limit| limit.get("context"))
+                .and_then(serde_json::Value::as_u64)
+                .filter(|value| *value > 0)
+                .map(|value| value.min(u32::MAX as u64) as u32);
+            let entry = PriceEntry {
+                model: model_id.to_string(),
+                input_per_mtok: input,
+                output_per_mtok: output,
+                cached_per_mtok: cached,
+                free: false,
+                context_window,
+                source: MODELS_DEV_SOURCE.to_string(),
+            };
+            let replace = match chosen.get(model_id) {
+                None => true,
+                Some((existing_provider, existing)) => prefer_models_dev_candidate(
+                    model_id,
+                    provider_id,
+                    &entry,
+                    existing_provider,
+                    existing,
+                ),
+            };
+            if replace {
+                chosen.insert(model_id.to_string(), (provider_id.clone(), entry));
+            }
+        }
+    }
+    let mut entries: Vec<PriceEntry> = chosen.into_values().map(|(_, entry)| entry).collect();
+    entries.sort_by(|a, b| a.model.cmp(&b.model));
+    Ok(entries)
+}
+
+fn preferred_providers_for(model_id: &str) -> &'static [&'static str] {
+    let lower = model_id.to_ascii_lowercase();
+    let tail = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    if tail.starts_with("claude") {
+        &["anthropic"]
+    } else if tail.starts_with("gpt")
+        || tail.starts_with("chatgpt")
+        || tail.starts_with("o1")
+        || tail.starts_with("o3")
+        || tail.starts_with("o4")
+        || tail.starts_with("codex")
+    {
+        &["openai"]
+    } else if tail.starts_with("gemini") || tail.starts_with("gemma") {
+        &["google", "google-vertex", "google-ai-studio"]
+    } else if tail.starts_with("deepseek") {
+        &["deepseek"]
+    } else if tail.starts_with("glm") || tail.starts_with("chatglm") {
+        &["zhipuai", "zai"]
+    } else if tail.starts_with("qwen") || tail.starts_with("qwq") {
+        &["alibaba", "dashscope"]
+    } else if tail.starts_with("kimi") || tail.starts_with("moonshot") {
+        &["moonshotai", "moonshot"]
+    } else if tail.starts_with("grok") {
+        &["xai"]
+    } else if tail.starts_with("mistral")
+        || tail.starts_with("mixtral")
+        || tail.starts_with("codestral")
+    {
+        &["mistral"]
+    } else if tail.starts_with("command") {
+        &["cohere"]
+    } else {
+        &[]
+    }
+}
+
+fn is_official_provider(provider_id: &str) -> bool {
+    matches!(
+        provider_id,
+        "anthropic"
+            | "openai"
+            | "google"
+            | "google-vertex"
+            | "google-ai-studio"
+            | "deepseek"
+            | "zhipuai"
+            | "zai"
+            | "moonshotai"
+            | "moonshot"
+            | "alibaba"
+            | "dashscope"
+            | "xai"
+            | "mistral"
+            | "cohere"
+            | "meta"
+            | "amazon-bedrock"
+            | "azure"
+            | "azure-cognitive-services"
+    )
+}
+
+fn models_dev_provider_rank(model_id: &str, provider_id: &str) -> u8 {
+    if preferred_providers_for(model_id).contains(&provider_id) {
+        0
+    } else if is_official_provider(provider_id) {
+        1
+    } else {
+        2
+    }
+}
+
+fn prefer_models_dev_candidate(
+    model_id: &str,
+    new_provider: &str,
+    new_entry: &PriceEntry,
+    old_provider: &str,
+    old_entry: &PriceEntry,
+) -> bool {
+    let new_rank = models_dev_provider_rank(model_id, new_provider);
+    let old_rank = models_dev_provider_rank(model_id, old_provider);
+    if new_rank != old_rank {
+        return new_rank < old_rank;
+    }
+    if new_entry.input_per_mtok != old_entry.input_per_mtok {
+        return new_entry.input_per_mtok < old_entry.input_per_mtok;
+    }
+    if new_entry.output_per_mtok != old_entry.output_per_mtok {
+        return new_entry.output_per_mtok < old_entry.output_per_mtok;
+    }
+    new_provider < old_provider
 }
 
 /// 预算 / 并发闸的超限原因（机器可读，对外映射 `err.key.budget_exceeded`）。
@@ -438,5 +685,112 @@ mod tests {
             assert_eq!(BudgetReason::parse(reason.as_str()), Some(reason));
         }
         assert!(BudgetReason::parse("nope").is_none());
+    }
+
+    #[test]
+    fn models_dev_parser_prefers_vendor_official_provider() {
+        let text = r#"{
+          "anthropic": {
+            "models": {
+              "claude-sonnet-4-5": {
+                "id": "claude-sonnet-4-5",
+                "cost": { "input": 3.0, "output": 15.0, "cache_read": 0.3 },
+                "limit": { "context": 200000 }
+              }
+            }
+          },
+          "reseller": {
+            "models": {
+              "claude-sonnet-4-5": {
+                "id": "claude-sonnet-4-5",
+                "cost": { "input": 0.9, "output": 4.5, "cache_read": 0.1 }
+              }
+            }
+          }
+        }"#;
+        let entries = parse_models_dev_prices(text).expect("合法目录应解析成功");
+        assert_eq!(entries.len(), 1, "同模型应去重");
+        let entry = &entries[0];
+        assert_eq!(entry.model, "claude-sonnet-4-5");
+        assert_eq!(entry.input_per_mtok, 3.0, "应优先厂商官方 provider");
+        assert_eq!(entry.output_per_mtok, 15.0);
+        assert_eq!(entry.cached_per_mtok, 0.3);
+        assert_eq!(entry.context_window, Some(200_000));
+        assert_eq!(entry.source, MODELS_DEV_SOURCE);
+        assert!(!entry.free);
+    }
+
+    #[test]
+    fn models_dev_parser_offset_missing_cache_and_non_vendor_providers() {
+        let text = r#"{
+          "b-provider": {
+            "models": {
+              "zz-model": { "id": "zz-model", "cost": { "input": 0.5, "output": 2.0 } }
+            }
+          },
+          "a-provider": {
+            "models": {
+              "zz-model": { "id": "zz-model", "cost": { "input": 0.5, "output": 2.0 } }
+            }
+          }
+        }"#;
+        let entries = parse_models_dev_prices(text).expect("合法目录应解析成功");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].cached_per_mtok, 0.5, "缺 cache_read 时回落 input");
+        assert_eq!(entries[0].context_window, None);
+    }
+
+    #[test]
+    fn models_dev_parser_skips_zero_negative_and_invalid_and_sorts() {
+        let text = r#"{
+          "openai": {
+            "models": {
+              "zz-free": { "id": "zz-free", "cost": { "input": 0, "output": 0 } },
+              "zz-neg": { "id": "zz-neg", "cost": { "input": -1, "output": 2 } },
+              "zz-paid": { "id": "zz-paid", "cost": { "input": 1.25, "output": 10, "cache_read": 0.125 } },
+              "aa-paid": { "id": "aa-paid", "cost": { "input": 0.1, "output": 0.2 } }
+            }
+          }
+        }"#;
+        let entries = parse_models_dev_prices(text).expect("合法目录应解析成功");
+        let models: Vec<&str> = entries.iter().map(|entry| entry.model.as_str()).collect();
+        assert_eq!(models, vec!["aa-paid", "zz-paid"], "免费/非法条目跳过且按模型名排序");
+        assert!(parse_models_dev_prices("[1,2]").is_err());
+        assert!(parse_models_dev_prices("not-json").is_err());
+    }
+
+    #[test]
+    fn price_catalog_uses_binary_lookup_and_summary() {
+        let catalog = PriceCatalog::new(
+            MODELS_DEV_SOURCE,
+            "2026-12-17T00:00:00Z",
+            vec![
+                PriceEntry {
+                    model: "b-model".to_string(),
+                    input_per_mtok: 2.0,
+                    output_per_mtok: 8.0,
+                    cached_per_mtok: 0.5,
+                    free: false,
+                    context_window: Some(128_000),
+                    source: MODELS_DEV_SOURCE.to_string(),
+                },
+                PriceEntry {
+                    model: "a-model".to_string(),
+                    input_per_mtok: 1.0,
+                    output_per_mtok: 4.0,
+                    cached_per_mtok: 1.0,
+                    free: false,
+                    context_window: None,
+                    source: MODELS_DEV_SOURCE.to_string(),
+                },
+            ],
+        );
+        let summary = catalog.summary();
+        assert_eq!(summary.count, 2);
+        assert_eq!(summary.source, MODELS_DEV_SOURCE);
+        assert_eq!(summary.synced_at, "2026-12-17T00:00:00Z");
+        assert_eq!(catalog.price("b-model").unwrap().input_per_mtok, 2.0);
+        assert!(catalog.price("missing").is_none());
+        assert_eq!(catalog.entries[0].model, "a-model", "构造时按模型名排序");
     }
 }

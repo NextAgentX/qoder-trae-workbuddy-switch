@@ -122,7 +122,7 @@ pub async fn run_scheduled_task(task: ScheduleTask) -> Value {
             "error": error,
         });
     }
-    match task {
+    let result = match task {
         ScheduleTask::Checkin => {
             let mut regions = Vec::new();
             for region in Region::all() {
@@ -188,7 +188,10 @@ pub async fn run_scheduled_task(task: ScheduleTask) -> Value {
             }
             json!({ "task": task.as_str(), "regions": regions })
         }
-    }
+    };
+    // 通知中心：默认关闭；未配置渠道时这里只做一次配置读取。失败绝不影响任务结果。
+    super::notify::notify_schedule_result(&result).await;
+    result
 }
 
 /// 某一类任务的排程循环：**永不返回**，由调用方 `spawn` 到后台。

@@ -15,9 +15,10 @@
 
 use std::sync::Mutex;
 
-use buddy_switch_core::modules::pricing::PriceEntry;
+use buddy_switch_core::modules::pricing::{PriceCatalog, PriceEntry, MODELS_DEV_SOURCE};
 use buddy_switch_gateway::state::{
-    price_table_file, save_price_table, shared_prices, SharedPrices,
+    price_catalog_file, price_table_file, save_price_catalog, save_price_table, shared_prices,
+    SharedPrices,
 };
 
 /// 串行化所有触碰 `BUDDY_SWITCH_HOME` 的用例。
@@ -100,4 +101,72 @@ fn save_rejects_empty_model_and_negative_price() {
 
     assert!(save_price_table(vec![entry("  ", 1.0, 2.0, 0.5)]).is_err());
     assert!(save_price_table(vec![entry("m", 1.0, -2.0, 0.5)]).is_err());
+}
+
+#[test]
+fn synced_catalog_fills_unknown_models_without_overriding_table_entries() {
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let home = isolated_home("catalog");
+
+    let mut catalog_entry = entry("gpt-5", 1.25, 10.0, 0.125);
+    catalog_entry.source = MODELS_DEV_SOURCE.to_string();
+    let mut catalog_overlap = entry("custom-overlap", 99.0, 99.0, 99.0);
+    catalog_overlap.source = MODELS_DEV_SOURCE.to_string();
+    let catalog = PriceCatalog::new(
+        MODELS_DEV_SOURCE,
+        "2026-12-17T00:00:00Z",
+        vec![catalog_entry, catalog_overlap],
+    );
+    let summary = save_price_catalog(catalog).expect("目录保存应成功");
+    assert_eq!(summary.count, 2);
+    assert_eq!(summary.source, MODELS_DEV_SOURCE);
+    assert_eq!(
+        summary.synced_at, "2026-12-17T00:00:00Z",
+        "同步时间应经接口返回"
+    );
+
+    // 用户显式条目优先于目录同模型条目。
+    save_price_table(vec![entry("custom-overlap", 2.0, 6.0, 0.5)]).expect("保存用户条目");
+
+    // 磁盘文件存在且可重新读取，新的 SharedPrices 能恢复目录与覆写表。
+    let catalog_text =
+        std::fs::read_to_string(price_catalog_file()).expect("价格目录文件应存在");
+    assert!(catalog_text.contains("gpt-5"), "目录文件应包含同步模型");
+
+    let prices = SharedPrices::from_file();
+    let cost = prices.cost_usd("gpt-5", 1_000_000, 1_000_000, 0);
+    assert!(
+        (cost - (1.25 + 10.0)).abs() < 1e-9,
+        "目录应补充未收录模型，实际 {cost}"
+    );
+    let overlap = prices.cost_usd("custom-overlap", 1_000_000, 1_000_000, 0);
+    assert!(
+        (overlap - (2.0 + 6.0)).abs() < 1e-9,
+        "用户覆写应优先于目录，实际 {overlap}"
+    );
+    assert_eq!(
+        prices.catalog_summary().count,
+        2,
+        "重启加载后目录汇总仍应可读"
+    );
+    assert_eq!(prices.cost_usd("still-unknown", 1_000_000, 0, 0), 0.0);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn corrupted_or_missing_price_catalog_is_ignored() {
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let home = isolated_home("catalog-corrupt");
+    std::fs::write(price_catalog_file(), "{not-json").expect("写入损坏目录");
+
+    let prices = SharedPrices::from_file();
+    assert_eq!(prices.catalog_summary().count, 0);
+    assert_eq!(prices.cost_usd("gpt-5", 1_000_000, 0, 0), 0.0);
+
+    let _ = std::fs::remove_dir_all(&home);
 }

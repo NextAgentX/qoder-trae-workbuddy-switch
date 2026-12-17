@@ -24,7 +24,10 @@ use buddy_switch_core::modules::catalog::CatalogStore;
 use buddy_switch_core::modules::config as core_config;
 #[cfg(test)]
 use buddy_switch_core::modules::pricing::BudgetReason;
-use buddy_switch_core::modules::pricing::{BudgetPolicy, BudgetVerdict, PriceEntry, PriceTable};
+use buddy_switch_core::modules::pricing::{
+    BudgetPolicy, BudgetVerdict, PriceCatalog, PriceCatalogSummary, PriceEntry, PriceTable,
+    MODELS_DEV_SOURCE, MODELS_DEV_URL,
+};
 use buddy_switch_core::modules::region::{self, Region};
 use buddy_switch_core::modules::risk_control::RiskStore;
 use buddy_switch_core::modules::upstream::UpstreamClient;
@@ -387,33 +390,54 @@ pub fn price_table_file() -> PathBuf {
     core_config::home_dir().join("price_table.json")
 }
 
+/// 远端价格目录文件路径（与 `price_table.json` 同目录，独立于用户覆写）。
+pub fn price_catalog_file() -> PathBuf {
+    price_table_file().with_file_name("price_catalog.json")
+}
+
 /// 进程内共享、**可热更新**的价格表：四条产品线同一套 USD 计价口径；
 /// 管理面保存后立即替换内存表，新请求按新价计费（不必重启网关）。
+///
+/// 计价优先级：`price_table.json`（内置 + 用户覆写）> 远端同步目录 `price_catalog.json`
+/// > 未收录按 0。远端目录只补未收录模型，不覆盖用户显式声明的条目。
 ///
 /// 内部用 `std::sync::RwLock`：成本估算是中继同步路径上的短临界区，不跨 `.await`，
 /// 不用 tokio 锁。对外保留与原 `PriceTable` 同名的 `cost_usd`，既有计费调用点无需改。
 pub struct SharedPrices {
     inner: std::sync::RwLock<PriceTable>,
+    catalog: std::sync::RwLock<PriceCatalog>,
 }
 
 impl SharedPrices {
-    /// 从 `price_table.json` 加载；文件缺失 / 损坏回落内置默认表（不臆造价格）。
+    /// 从 `price_table.json` / `price_catalog.json` 加载；任一文件缺失 / 损坏回落空层
+    /// （不臆造价格）。
     pub fn from_file() -> Self {
         let entries: Vec<PriceEntry> = std::fs::read_to_string(price_table_file())
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        Self::from_entries(entries)
+        let catalog = std::fs::read_to_string(price_catalog_file())
+            .ok()
+            .and_then(|text| serde_json::from_str::<PriceCatalog>(&text).ok())
+            .map(|catalog| PriceCatalog::new(catalog.source, catalog.synced_at, catalog.entries))
+            .unwrap_or_default();
+        Self::from_parts(entries, catalog)
     }
 
     /// 用给定条目构造（同名内置条目被覆写）；测试与热更新复用同一合并口径。
+    #[cfg(test)]
     fn from_entries(entries: Vec<PriceEntry>) -> Self {
+        Self::from_parts(entries, PriceCatalog::default())
+    }
+
+    fn from_parts(entries: Vec<PriceEntry>, catalog: PriceCatalog) -> Self {
         Self {
             inner: std::sync::RwLock::new(PriceTable::new(entries)),
+            catalog: std::sync::RwLock::new(catalog),
         }
     }
 
-    /// 全量条目（克隆快照，供管理面编辑回填）。
+    /// 全量可编辑条目（克隆快照，供管理面编辑回填；不含远端目录的数千条只读参考价）。
     pub fn entries(&self) -> Vec<PriceEntry> {
         self.inner
             .read()
@@ -422,17 +446,49 @@ impl SharedPrices {
             .to_vec()
     }
 
-    /// 估算单次调用成本（美元）；未收录模型返回 0.0（不臆造价格）。
-    pub fn cost_usd(&self, model: &str, input: u64, output: u64, cached: u64) -> f64 {
-        self.inner
+    /// 远端价格目录汇总（计数 + 来源 + 同步时间）。
+    pub fn catalog_summary(&self) -> PriceCatalogSummary {
+        self.catalog
             .read()
             .unwrap_or_else(|err| err.into_inner())
-            .cost_usd(model, input, output, cached)
+            .summary()
+    }
+
+    /// 估算单次调用成本（美元）；未收录模型返回 0.0（不臆造价格）。
+    pub fn cost_usd(&self, model: &str, input: u64, output: u64, cached: u64) -> f64 {
+        let primary = {
+            let table = self
+                .inner
+                .read()
+                .unwrap_or_else(|err| err.into_inner());
+            table
+                .price(model)
+                .map(|entry| entry.cost_usd(input, output, cached))
+        };
+        if let Some(cost) = primary {
+            return cost;
+        }
+        let catalog = self
+            .catalog
+            .read()
+            .unwrap_or_else(|err| err.into_inner());
+        catalog
+            .price(model)
+            .map(|entry| entry.cost_usd(input, output, cached))
+            .unwrap_or(0.0)
     }
 
     /// 用给定条目重建价格表（同名内置条目被覆写）；调用方先做字段校验。
     fn replace(&self, entries: Vec<PriceEntry>) {
         *self.inner.write().unwrap_or_else(|err| err.into_inner()) = PriceTable::new(entries);
+    }
+
+    /// 热替换远端价格目录。
+    fn replace_catalog(&self, catalog: PriceCatalog) {
+        *self
+            .catalog
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = catalog;
     }
 }
 
@@ -483,6 +539,51 @@ pub fn save_price_table(entries: Vec<PriceEntry>) -> Result<Vec<PriceEntry>, Str
     core_config::atomic_write(&price_table_file(), &text).map_err(|err| err.to_string())?;
     shared_prices().replace(entries.clone());
     Ok(entries)
+}
+
+/// 保存远端同步的价格目录：原子写 `<home>/price_catalog.json` 并热替换进程内目录。
+///
+/// 目录条目只作为 `price_table.json` 未收录模型的参考层；写入前同样校验非空模型名与
+/// 非负单价，避免脏数据进入计费链路。
+pub fn save_price_catalog(catalog: PriceCatalog) -> Result<PriceCatalogSummary, String> {
+    validate_price_entries(&catalog.entries)?;
+    let catalog = PriceCatalog::new(catalog.source, catalog.synced_at, catalog.entries);
+    let text = serde_json::to_string(&catalog).map_err(|err| err.to_string())?;
+    core_config::atomic_write(&price_catalog_file(), &text).map_err(|err| err.to_string())?;
+    let summary = catalog.summary();
+    shared_prices().replace_catalog(catalog);
+    Ok(summary)
+}
+
+/// 在线同步 models.dev 公开价格目录，落盘并热更新。
+///
+/// 网络失败 / 非 2xx / 非法 JSON / 空目录均返回可读错误，不改动现有目录。
+pub async fn sync_price_catalog() -> Result<PriceCatalogSummary, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent(format!("buddy-switch/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .get(MODELS_DEV_URL)
+        .send()
+        .await
+        .map_err(|error| buddy_switch_core::modules::net::describe_transport_error(&error))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("models.dev 返回 HTTP {}", status.as_u16()));
+    }
+    let text = response
+        .text()
+        .await
+        .map_err(|error| buddy_switch_core::modules::net::describe_transport_error(&error))?;
+    let entries = buddy_switch_core::modules::pricing::parse_models_dev_prices(&text)?;
+    if entries.is_empty() {
+        return Err("models.dev 返回空价格目录".to_string());
+    }
+    let synced_at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let catalog = PriceCatalog::new(MODELS_DEV_SOURCE, synced_at, entries);
+    save_price_catalog(catalog)
 }
 
 /// 请求体上限的默认值（MB）。

@@ -143,6 +143,7 @@
 | [`CLIENTLESS-AUTH-PLAN.md`](specs/CLIENTLESS-AUTH-PLAN.md) | 无客户端部署（服务器 / 容器）的登录授权与网关可用性（issue #62） | 待拍板 · 原型已出 |
 | [`KEY-PERMISSION-UI-DESIGN.md`](specs/KEY-PERMISSION-UI-DESIGN.md) | 密钥访问权限管理：token 配额 + 可访问账号白名单（issue #76） | 已实现（`KeyActor` 统一四条产品线） |
 | [`CACHE-HIT-RATE-PLAN.md`](specs/CACHE-HIT-RATE-PLAN.md) | 缓存命中率：三平台 × 两本账（客户端 + 网关）的取数、口径、迁移与 UI | P0/P2 已落地；Codex 会话缓存连续性修复；P1/P3 待实施 |
+| [`NEXT-WAVE-2026-12.md`](specs/NEXT-WAVE-2026-12.md) | 附录 A 来源借鉴第二波：H MCP 中心 / I 提示词库 / J 通知中心 / K 价格同步 / L WebDAV / M 会话导出 | 实施中：H/J/K 已落地，I/L/M 规划 |
 
 ---
 

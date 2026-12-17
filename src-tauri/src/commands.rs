@@ -3988,8 +3988,10 @@ pub async fn set_model_disabled(
 /// 四个产品线此刻在用的那份；命令面与计费出口同源。
 #[tauri::command]
 pub fn get_price_table() -> Result<Value, String> {
-    let entries = buddy_switch_gateway::state::shared_prices().entries();
-    Ok(json!({ "entries": entries }))
+    let prices = buddy_switch_gateway::state::shared_prices();
+    let entries = prices.entries();
+    let catalog = prices.catalog_summary();
+    Ok(json!({ "entries": entries, "catalog": catalog }))
 }
 
 /// POST /api/gateway/price-table —— 保存价格表（`entries: [...]`）。
@@ -4001,7 +4003,96 @@ pub fn save_price_table(
     entries: Vec<buddy_switch_core::modules::pricing::PriceEntry>,
 ) -> Result<Value, String> {
     let saved = buddy_switch_gateway::state::save_price_table(entries)?;
-    Ok(json!({ "ok": true, "entries": saved }))
+    let prices = buddy_switch_gateway::state::shared_prices();
+    Ok(json!({ "ok": true, "entries": saved, "catalog": prices.catalog_summary() }))
+}
+
+/// 在线同步 models.dev 公开价格目录并热更新；不覆盖 `price_table.json` 已有条目。
+#[tauri::command]
+pub async fn sync_price_catalog() -> Result<Value, String> {
+    let catalog = buddy_switch_gateway::state::sync_price_catalog().await?;
+    Ok(json!({ "ok": true, "catalog": catalog }))
+}
+
+/* ══════════════════════ 通知中心 ══════════════════════ */
+
+#[tauri::command]
+pub fn get_notify_config() -> Result<Value, String> {
+    let config = buddy_switch_core::modules::notify::load_notify_config();
+    Ok(json!({ "config": config }))
+}
+
+#[tauri::command]
+pub fn save_notify_config(
+    config: buddy_switch_core::modules::notify::NotifyConfig,
+) -> Result<Value, String> {
+    let saved = buddy_switch_core::modules::notify::save_notify_config(config)?;
+    Ok(json!({ "ok": true, "config": saved }))
+}
+
+#[tauri::command]
+pub async fn test_notify_channel(
+    channel: buddy_switch_core::modules::notify::NotifyChannel,
+) -> Result<Value, String> {
+    let outcome = buddy_switch_core::modules::notify::send_test_channel(channel).await?;
+    serde_json::to_value(outcome).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn list_notify_logs(limit: Option<u32>) -> Result<Value, String> {
+    let entries = buddy_switch_core::modules::notify::list_notify_logs(
+        limit.map(|value| value as usize).unwrap_or(100),
+    );
+    Ok(json!({ "entries": entries }))
+}
+
+/* ══════════════════════ MCP 服务器中心 ══════════════════════ */
+
+#[tauri::command]
+pub fn get_mcp_servers() -> Result<Value, String> {
+    let view = buddy_switch_core::modules::mcp::get_mcp_servers_view();
+    serde_json::to_value(view).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn save_mcp_server(
+    server: buddy_switch_core::modules::mcp::McpServer,
+) -> Result<Value, String> {
+    let (saved, view) = buddy_switch_core::modules::mcp::save_mcp_server(server)?;
+    Ok(json!({
+        "ok": true,
+        "server": saved,
+        "servers": view.servers,
+        "targets": view.targets,
+    }))
+}
+
+#[tauri::command]
+pub fn delete_mcp_server(id: String) -> Result<Value, String> {
+    let view = buddy_switch_core::modules::mcp::delete_mcp_server(&id)?;
+    Ok(json!({
+        "ok": true,
+        "servers": view.servers,
+        "targets": view.targets,
+    }))
+}
+
+#[tauri::command]
+pub fn plan_mcp_sync(target: String, server_ids: Vec<String>) -> Result<Value, String> {
+    let plan = buddy_switch_core::modules::mcp::plan_mcp_sync(&target, &server_ids)?;
+    Ok(json!({ "plan": plan }))
+}
+
+#[tauri::command]
+pub fn apply_mcp_sync(target: String, server_ids: Vec<String>) -> Result<Value, String> {
+    let result = buddy_switch_core::modules::mcp::apply_mcp_sync(&target, &server_ids)?;
+    Ok(json!({ "ok": true, "result": result }))
+}
+
+#[tauri::command]
+pub fn restore_mcp_sync(target: String) -> Result<Value, String> {
+    let result = buddy_switch_core::modules::mcp::restore_mcp_sync(&target)?;
+    Ok(json!({ "ok": true, "result": result }))
 }
 
 /* ══════════════════════ 模型降级链（P13）══════════════════════

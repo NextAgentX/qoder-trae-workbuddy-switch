@@ -635,6 +635,19 @@ const ROUTES: Record<string, Route> = {
   // C4 · 价格表：读全量 USD 单价 / 保存覆写（原子落盘 + 进程内热更新）。
   get_price_table: { method: "GET", path: "/api/gateway/price-table" },
   save_price_table: { method: "POST", path: "/api/gateway/price-table" },
+  sync_price_catalog: { method: "POST", path: "/api/gateway/price-table/sync" },
+  // 通知中心：配置读写 / 测试发送 / 历史。
+  get_notify_config: { method: "GET", path: "/api/notify/config" },
+  save_notify_config: { method: "POST", path: "/api/notify/config" },
+  test_notify_channel: { method: "POST", path: "/api/notify/test" },
+  list_notify_logs: { method: "GET", path: "/api/notify/logs" },
+  // MCP 服务器中心：本地库 CRUD + 向 Claude Code / Codex / OpenCode 对账同步。
+  get_mcp_servers: { method: "GET", path: "/api/mcp/servers" },
+  save_mcp_server: { method: "POST", path: "/api/mcp/servers/save" },
+  delete_mcp_server: { method: "POST", path: "/api/mcp/servers/delete" },
+  plan_mcp_sync: { method: "POST", path: "/api/mcp/plan" },
+  apply_mcp_sync: { method: "POST", path: "/api/mcp/apply" },
+  restore_mcp_sync: { method: "POST", path: "/api/mcp/restore" },
   // 模型降级链（P13）：配置独立文件，保存即生效。
   get_model_fallback: { method: "GET", path: "/api/gateway/model-fallback" },
   save_model_fallback: { method: "POST", path: "/api/gateway/model-fallback" },
@@ -3486,9 +3499,17 @@ export interface PriceEntryView {
   source: string;
 }
 
-/** `GET /api/gateway/price-table` 响应：内置 + 用户覆写的全量单价表。 */
+/** 远端价格目录汇总（models.dev 同步结果；只读参考层，不混入可编辑条目）。 */
+export interface PriceCatalogSummary {
+  count: number;
+  source: string;
+  syncedAt: string;
+}
+
+/** `GET /api/gateway/price-table` 响应：内置 + 用户覆写的全量单价表 + 远端目录汇总。 */
 export interface PriceTableView {
   entries: PriceEntryView[];
+  catalog?: PriceCatalogSummary;
 }
 
 /** 读进程内共享价格表（四条产品线此刻在用的那份；命令面与计费出口同源）。 */
@@ -3499,8 +3520,188 @@ export function getPriceTable(): Promise<PriceTableView> {
 /** 保存价格表：原子落盘 `<home>/price_table.json` + 进程内热更新；同名内置条目被覆写。 */
 export function savePriceTable(
   entries: PriceEntryView[],
-): Promise<{ ok: boolean; entries: PriceEntryView[] }> {
+): Promise<{ ok: boolean; entries: PriceEntryView[]; catalog?: PriceCatalogSummary }> {
   return call("save_price_table", { entries });
+}
+
+/** 在线同步 models.dev 公开价格目录；只补充 `price_table.json` 未收录的模型。 */
+export function syncPriceCatalog(): Promise<{ ok: boolean; catalog: PriceCatalogSummary }> {
+  return call("sync_price_catalog");
+}
+
+/* ─────────── 通知中心（定时任务 / 凭据告警 → Webhook / IM）─────────── */
+
+export type NotifyKind = "generic" | "feishu" | "dingtalk" | "wecom" | "telegram" | "ntfy";
+
+export interface NotifyChannel {
+  id: string;
+  name: string;
+  kind: NotifyKind;
+  enabled: boolean;
+  url: string;
+  secret: string;
+  token: string;
+  chatId: string;
+}
+
+export interface NotifyEvents {
+  scheduleResult: boolean;
+  credentialAlert: boolean;
+}
+
+export interface NotifyConfig {
+  version?: number;
+  enabled: boolean;
+  events: NotifyEvents;
+  channels: NotifyChannel[];
+}
+
+export interface NotifyChannelSendResult {
+  channelId: string;
+  channelName: string;
+  kind: string;
+  ok: boolean;
+  status?: number;
+  error?: string;
+  latencyMs: number;
+}
+
+export interface NotifyDispatchOutcome {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  logId: string;
+  results: NotifyChannelSendResult[];
+}
+
+export interface NotifyLogEntry {
+  id: string;
+  at: number;
+  event: string;
+  title: string;
+  body: string;
+  ok: boolean;
+  results: NotifyChannelSendResult[];
+}
+
+export function getNotifyConfig(): Promise<{ config: NotifyConfig }> {
+  return call("get_notify_config");
+}
+
+export function saveNotifyConfig(
+  config: NotifyConfig,
+): Promise<{ ok: boolean; config: NotifyConfig }> {
+  return call("save_notify_config", { config });
+}
+
+export function testNotifyChannel(channel: NotifyChannel): Promise<NotifyDispatchOutcome> {
+  return call("test_notify_channel", { channel });
+}
+
+export function listNotifyLogs(limit = 50): Promise<{ entries: NotifyLogEntry[] }> {
+  return call("list_notify_logs", { limit });
+}
+
+/* ─────────── MCP 服务器中心 ─────────── */
+
+export type McpTransport = "stdio" | "http" | "sse";
+
+export interface McpServer {
+  id: string;
+  name: string;
+  description: string;
+  transport: McpTransport;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  url: string;
+  headers: Record<string, string>;
+  enabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface McpTargetStatus {
+  target: "claude-code" | "codex" | "opencode" | string;
+  label: string;
+  path: string;
+  exists: boolean;
+  status: "wired" | "drifted" | "not-wired" | "parse-failed" | string;
+  managedIds: string[];
+  appliedAt?: string;
+  error?: string;
+}
+
+export interface McpServersView {
+  servers: McpServer[];
+  targets: McpTargetStatus[];
+}
+
+export interface McpPlanChange {
+  serverId: string;
+  action: "add" | "update" | "unchanged" | "remove" | string;
+  externalConflict: boolean;
+}
+
+export interface McpSyncPlan {
+  target: string;
+  path: string;
+  changes: McpPlanChange[];
+  warnings: string[];
+  parseError?: string;
+}
+
+export interface McpApplyResult {
+  ok: boolean;
+  target: string;
+  path: string;
+  backup?: string;
+  applied: string[];
+  removed: string[];
+  status: string;
+}
+
+export interface McpRestoreResult {
+  ok: boolean;
+  target: string;
+  path: string;
+  backup?: string;
+  removed: string[];
+  status: string;
+}
+
+export function getMcpServers(): Promise<McpServersView> {
+  return call("get_mcp_servers");
+}
+
+export function saveMcpServer(
+  server: McpServer,
+): Promise<McpServersView & { ok: boolean; server: McpServer }> {
+  return call("save_mcp_server", { server });
+}
+
+export function deleteMcpServer(id: string): Promise<McpServersView & { ok: boolean }> {
+  return call("delete_mcp_server", { id });
+}
+
+export function planMcpSync(
+  target: string,
+  serverIds: string[],
+): Promise<{ plan: McpSyncPlan }> {
+  return call("plan_mcp_sync", { target, serverIds });
+}
+
+export function applyMcpSync(
+  target: string,
+  serverIds: string[],
+): Promise<{ ok: boolean; result: McpApplyResult }> {
+  return call("apply_mcp_sync", { target, serverIds });
+}
+
+export function restoreMcpSync(
+  target: string,
+): Promise<{ ok: boolean; result: McpRestoreResult }> {
+  return call("restore_mcp_sync", { target });
 }
 
 /** 撤销吊销：清 `revoked_at`，Key **重新可用**（未吊销的 Key 会被后端拒绝）。 */

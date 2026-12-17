@@ -428,7 +428,13 @@ pub fn record_revocation(
         detail,
         now_ms(),
     ) {
-        Ok(insight) => insight,
+        Ok(insight) => {
+            // 通知中心：默认关闭；若用户启用了凭据告警渠道，在运行时内异步派发（同账号 5 分钟去重）。
+            crate::modules::notify::spawn_credential_alert(
+                product, region, account_id, code, source, detail,
+            );
+            insight
+        }
         Err(error) => {
             crate::modules::runtime_log::warn("credential", format!("记录凭据吊销失败: {error}"));
             None

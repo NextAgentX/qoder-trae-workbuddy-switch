@@ -36,6 +36,7 @@ import {
   type SettingsSubnavId,
 } from "@/components/settings/settings-subnav";
 import { BackupSection } from "@/components/settings/backup-section";
+import { NotificationCard } from "@/components/settings/notification-card";
 import { PluginSection } from "@/components/settings/plugin-section";
 import { CodebuddyCliCard } from "@/components/settings/codebuddy-cli-card";
 import { CacheSection } from "@/components/settings/cache-section";
@@ -1608,7 +1609,12 @@ export default function SettingsPage() {
               它是全局一次性配置（CLI 的凭据只有一份），与账号卡上的「切到 CLI」是两个层次。 */}
           {section === "cli" && <CodebuddyCliCard />}
 
-          {section === "schedule" && <ScheduleCard />}
+          {section === "schedule" && (
+          <>
+            <ScheduleCard />
+            <NotificationCard />
+          </>
+        )}
 
           {section === "client" && (
             <>

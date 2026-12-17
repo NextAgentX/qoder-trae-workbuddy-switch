@@ -603,6 +603,25 @@ fn api_routes() -> Router {
             "/api/gateway/price-table",
             get(api_gateway_price_table).post(api_gateway_save_price_table),
         )
+        // 在线同步 models.dev 价格目录（只补未收录模型，不覆盖用户覆写）。
+        .route(
+            "/api/gateway/price-table/sync",
+            post(api_gateway_sync_price_catalog),
+        )
+        // 通知中心：读取 / 保存配置、单渠道测试、投递历史。
+        .route(
+            "/api/notify/config",
+            get(api_get_notify_config).post(api_save_notify_config),
+        )
+        .route("/api/notify/test", post(api_test_notify_channel))
+        .route("/api/notify/logs", get(api_list_notify_logs))
+        // MCP 服务器中心：本地库 CRUD + 向 Claude Code / Codex / OpenCode 对账同步。
+        .route("/api/mcp/servers", get(api_get_mcp_servers))
+        .route("/api/mcp/servers/save", post(api_save_mcp_server))
+        .route("/api/mcp/servers/delete", post(api_delete_mcp_server))
+        .route("/api/mcp/plan", post(api_plan_mcp_sync))
+        .route("/api/mcp/apply", post(api_apply_mcp_sync))
+        .route("/api/mcp/restore", post(api_restore_mcp_sync))
         // 图片能力声明 / 覆盖（issue #101）：同一路径两种方法，与 Tauri 命令一一对应。
         .route(
             "/api/gateway/model-image-caps",
@@ -5206,8 +5225,18 @@ async fn api_gateway_set_model_disabled(Json(body): Json<Value>) -> Response {
 /// 读进程内唯一共享价格表（[`buddy_switch_gateway::state::shared_prices`]），
 /// 即四个产品线此刻真正在用的那份；命令面与计费出口同源。
 async fn api_gateway_price_table() -> Response {
-    let entries = buddy_switch_gateway::state::shared_prices().entries();
-    json_ok(json!({ "entries": entries }))
+    let prices = buddy_switch_gateway::state::shared_prices();
+    let entries = prices.entries();
+    let catalog = prices.catalog_summary();
+    json_ok(json!({ "entries": entries, "catalog": catalog }))
+}
+
+/// POST /api/gateway/price-table/sync —— 在线同步 models.dev 公开价格目录。
+async fn api_gateway_sync_price_catalog() -> Response {
+    match buddy_switch_gateway::state::sync_price_catalog().await {
+        Ok(catalog) => json_ok(json!({ "ok": true, "catalog": catalog })),
+        Err(error) => json_err(error, StatusCode::BAD_GATEWAY),
+    }
 }
 
 /// POST /api/gateway/price-table —— 保存价格表（`{ entries: [...] }`）。
@@ -5237,7 +5266,184 @@ async fn api_gateway_save_price_table(Json(body): Json<Value>) -> Response {
         }
     }
     match buddy_switch_gateway::state::save_price_table(entries) {
-        Ok(entries) => json_ok(json!({ "ok": true, "entries": entries })),
+        Ok(entries) => {
+            let prices = buddy_switch_gateway::state::shared_prices();
+            json_ok(json!({ "ok": true, "entries": entries, "catalog": prices.catalog_summary() }))
+        }
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// GET /api/notify/config —— 通知中心配置（默认关闭 / 空渠道）。
+async fn api_get_notify_config() -> Response {
+    let config = buddy_switch_core::modules::notify::load_notify_config();
+    json_ok(json!({ "config": config }))
+}
+
+/// POST /api/notify/config —— 校验并保存通知配置（`{ config: {...} }` 或直接传配置体）。
+async fn api_save_notify_config(Json(body): Json<Value>) -> Response {
+    let raw = body.get("config").cloned().unwrap_or(body);
+    let config = match serde_json::from_value::<buddy_switch_core::modules::notify::NotifyConfig>(raw)
+    {
+        Ok(config) => config,
+        Err(error) => {
+            return json_err(
+                format!("通知配置解析失败：{error}"),
+                StatusCode::BAD_REQUEST,
+            )
+        }
+    };
+    match buddy_switch_core::modules::notify::save_notify_config(config) {
+        Ok(config) => json_ok(json!({ "ok": true, "config": config })),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/notify/test —— 向单个渠道发送测试通知（`{ channel: {...} }` 或直接传渠道体）。
+async fn api_test_notify_channel(Json(body): Json<Value>) -> Response {
+    let raw = body.get("channel").cloned().unwrap_or(body);
+    let channel =
+        match serde_json::from_value::<buddy_switch_core::modules::notify::NotifyChannel>(raw) {
+            Ok(channel) => channel,
+            Err(error) => {
+                return json_err(
+                    format!("通知渠道解析失败：{error}"),
+                    StatusCode::BAD_REQUEST,
+                )
+            }
+        };
+    match buddy_switch_core::modules::notify::send_test_channel(channel).await {
+        Ok(outcome) => match serde_json::to_value(outcome) {
+            Ok(value) => json_ok(value),
+            Err(error) => json_err(error.to_string(), StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// GET /api/notify/logs —— 最近的通知投递记录（最新在前）。
+async fn api_list_notify_logs(RawQuery(query): RawQuery) -> Response {
+    let limit = query
+        .as_deref()
+        .and_then(|raw| {
+            raw.split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .find(|(key, _)| *key == "limit")
+                .and_then(|(_, value)| value.parse::<usize>().ok())
+        })
+        .unwrap_or(100);
+    let entries = buddy_switch_core::modules::notify::list_notify_logs(limit);
+    json_ok(json!({ "entries": entries }))
+}
+
+/* ─────────── MCP 服务器中心 ─────────── */
+
+/// GET /api/mcp/servers —— 本地 MCP 库 + 三个目标客户端的接线状态。
+async fn api_get_mcp_servers() -> Response {
+    let view = buddy_switch_core::modules::mcp::get_mcp_servers_view();
+    match serde_json::to_value(view) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error.to_string(), StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+/// POST /api/mcp/servers/save —— 新建或更新一个 MCP 服务器（`{ server: {...} }` 或直接传服务器体）。
+async fn api_save_mcp_server(Json(body): Json<Value>) -> Response {
+    let raw = body.get("server").cloned().unwrap_or(body);
+    let server = match serde_json::from_value::<buddy_switch_core::modules::mcp::McpServer>(raw) {
+        Ok(server) => server,
+        Err(error) => {
+            return json_err(
+                format!("MCP 服务器解析失败：{error}"),
+                StatusCode::BAD_REQUEST,
+            )
+        }
+    };
+    match buddy_switch_core::modules::mcp::save_mcp_server(server) {
+        Ok((saved, view)) => json_ok(json!({
+            "ok": true,
+            "server": saved,
+            "servers": view.servers,
+            "targets": view.targets,
+        })),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/mcp/servers/delete —— 删除本地 MCP 服务器（`{ id: "..." }`）。
+async fn api_delete_mcp_server(Json(body): Json<Value>) -> Response {
+    let Some(id) = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return json_err("缺少服务器 id".to_string(), StatusCode::BAD_REQUEST);
+    };
+    match buddy_switch_core::modules::mcp::delete_mcp_server(id) {
+        Ok(view) => json_ok(json!({
+            "ok": true,
+            "servers": view.servers,
+            "targets": view.targets,
+        })),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+fn mcp_sync_args(body: &Value) -> Result<(String, Vec<String>), String> {
+    let target = body
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+        .ok_or_else(|| "缺少目标客户端 target".to_string())?
+        .to_string();
+    let raw_ids = body
+        .get("serverIds")
+        .or_else(|| body.get("server_ids"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let server_ids: Vec<String> = serde_json::from_value(raw_ids)
+        .map_err(|error| format!("serverIds 解析失败：{error}"))?;
+    Ok((target, server_ids))
+}
+
+/// POST /api/mcp/plan —— 预检（只读）：返回将新增 / 更新 / 移除 / 不变的托管条目。
+async fn api_plan_mcp_sync(Json(body): Json<Value>) -> Response {
+    let (target, server_ids) = match mcp_sync_args(&body) {
+        Ok(args) => args,
+        Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
+    };
+    match buddy_switch_core::modules::mcp::plan_mcp_sync(&target, &server_ids) {
+        Ok(plan) => json_ok(json!({ "plan": plan })),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/mcp/apply —— 对账式写入目标客户端（先备份、回读校验、失败回滚）。
+async fn api_apply_mcp_sync(Json(body): Json<Value>) -> Response {
+    let (target, server_ids) = match mcp_sync_args(&body) {
+        Ok(args) => args,
+        Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
+    };
+    match buddy_switch_core::modules::mcp::apply_mcp_sync(&target, &server_ids) {
+        Ok(result) => json_ok(json!({ "ok": true, "result": result })),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/mcp/restore —— 仅移除本工具托管条目 / 托管块，保留外部配置。
+async fn api_restore_mcp_sync(Json(body): Json<Value>) -> Response {
+    let Some(target) = body
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+    else {
+        return json_err("缺少目标客户端 target".to_string(), StatusCode::BAD_REQUEST);
+    };
+    match buddy_switch_core::modules::mcp::restore_mcp_sync(target) {
+        Ok(result) => json_ok(json!({ "ok": true, "result": result })),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }
 }

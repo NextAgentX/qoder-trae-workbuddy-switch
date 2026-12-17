@@ -840,6 +840,19 @@ pub fn run() {
             // C4 · 价格表读 / 存（原子落盘 + 进程内热更新）。
             commands::get_price_table,
             commands::save_price_table,
+            commands::sync_price_catalog,
+            // 通知中心：配置读写 / 测试发送 / 历史。
+            commands::get_notify_config,
+            commands::save_notify_config,
+            commands::test_notify_channel,
+            commands::list_notify_logs,
+            // MCP 服务器中心：本地库 + 目标客户端对账同步。
+            commands::get_mcp_servers,
+            commands::save_mcp_server,
+            commands::delete_mcp_server,
+            commands::plan_mcp_sync,
+            commands::apply_mcp_sync,
+            commands::restore_mcp_sync,
             // 模型降级链（P13）：读 / 存 / 预演。
             commands::get_model_fallback,
             commands::save_model_fallback,
