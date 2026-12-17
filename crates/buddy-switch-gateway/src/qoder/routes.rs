@@ -1072,12 +1072,12 @@ pub async fn chat_for_region_once(
                         now_ms,
                     );
                     // B1：网关侧看到 401/403/12153 时落一条凭据台账（与 WB 中继同口径）。
-                    // 网关不读凭据库 ⇒ 无 refresh-token 指纹，指纹归因留 None；业务码在 detail 里。
+                    // 网关不读凭据库 ⇒ 无 refresh-token 指纹，指纹归因留 None；HTTP 状态码透传 code。
                     buddy_switch_core::modules::credential_health::record_revocation(
                         "qoder",
                         region.as_str(),
                         &uid,
-                        None,
+                        Some(status_code as i64),
                         None,
                         "gateway",
                         &detail,
@@ -1626,11 +1626,21 @@ async fn aggregate_relay(
         None => (200u16, None),
     };
     // ★ issue #76：非流式同样按密钥记 token（拿不到用量就不记）。
+    // C4 非流式：按三桶折 USD 入 `qoder:{id}` 作用域台账，口径与流式一致。
     if let Some(actor) = key.as_ref() {
         actor.record_tokens(
             (prompt_tokens + completion_tokens) as u64,
             buddy_switch_core::modules::config::now_ms(),
         );
+        let usd = state.prices.cost_usd(
+            model,
+            prompt_tokens,
+            completion_tokens,
+            cached_tokens.unwrap_or(0),
+        );
+        if usd > 0.0 {
+            state.budget_record_cost_scoped(&actor.key_id, usd);
+        }
     }
     if !matches!(protocol, Protocol::Responses) || aggregated.upstream_error.is_some() {
         state

@@ -1651,22 +1651,31 @@ fn allowed_uids_for(
 
 /// 非流式路径的按密钥 token 记账（issue #76）。
 ///
-/// 从 OpenAI 形状的 `payload.usage.total_tokens` 取数；缺失 / 0 ⇒ **不记**
+/// 从 OpenAI 形状的 `usage`（缺省回落 `payload`）解析三桶；缺失 / 0 ⇒ **不记**
 /// （与流式 `is_meaningful()` 同一判据：写 0 样本会让配额晚触发）。
+/// C4 非流式：按 prompt/completion/cached 折 USD，入 `trae:{id}` 作用域台账，口径与流式一致。
 fn record_key_tokens(
-    // 不再需要 `state`：账本从 actor 取（`KeyActor` 自带 `usage`）。
-    _state: &TraeGatewayState,
+    state: &TraeGatewayState,
     key: Option<&crate::apikey::KeyActor>,
     payload: &Value,
 ) {
     let Some(actor) = key else { return };
-    let total = payload
-        .get("usage")
-        .and_then(|usage| usage.get("total_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let usage_value = payload.get("usage").unwrap_or(payload);
+    let usage = crate::trae::sse::TokenUsage::from_value(usage_value);
+    let total = usage.total;
     // `record_tokens` 内部判 0 跳过（不写 0 样本）。
     actor.record_tokens(total, buddy_switch_core::modules::config::now_ms());
+
+    let model = payload.get("model").and_then(Value::as_str).unwrap_or("");
+    let usd = state.prices.cost_usd(
+        model,
+        usage.prompt,
+        usage.completion,
+        usage.cached.unwrap_or(0),
+    );
+    if usd > 0.0 {
+        state.budget_record_cost_scoped(&actor.key_id, usd);
+    }
 }
 
 /// 选号 + 出站一次。`tried` 在内部累加，调用方反复调用即可自动换号。
@@ -1789,12 +1798,12 @@ async fn attempt_once_for_function(
                         now_ms,
                     );
                     // B1：网关侧看到 401/403/12153 时落一条凭据台账（与 WB 中继同口径）。
-                    // 网关不读凭据库 ⇒ 无 refresh-token 指纹，指纹归因留 None；业务码在 detail 里。
+                    // 网关不读凭据库 ⇒ 无 refresh-token 指纹，指纹归因留 None；HTTP 状态码透传 code。
                     buddy_switch_core::modules::credential_health::record_revocation(
                         "trae",
                         region_key,
                         &picked.uid,
-                        None,
+                        Some(status as i64),
                         None,
                         "gateway",
                         &detail,

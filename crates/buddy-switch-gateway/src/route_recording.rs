@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use buddy_switch_core::modules::route_decision::{
-    self, DecisionCandidate, RouteDecision, RouteDecisionLog,
+    self, DecisionCandidate, ModelFallback, RouteDecision, RouteDecisionLog,
 };
 
 use crate::pool::pick::weight_of_model;
@@ -31,6 +31,10 @@ pub struct SelectionRecord {
     pub chosen: Option<String>,
     /// 是否触发过故障自动切换（failover）。
     pub failover: bool,
+    /// 接入客户端绑定（统一网关 Key 的 `client`）；无绑定为 `None`。
+    pub client: Option<String>,
+    /// D3：模型主备回落记录；未回落为 `None`。
+    pub model_fallback: Option<ModelFallback>,
 }
 
 /// 把池快照拼成候选快照：权重、是否排除、机器可读排除原因。
@@ -147,6 +151,8 @@ pub fn record_selection(
         chosen: record.chosen,
         candidates,
         failover: record.failover,
+        client: record.client,
+        model_fallback: record.model_fallback,
     };
     log.append(decision)
 }
@@ -238,6 +244,8 @@ mod tests {
             sticky: false,
             chosen: Some("ok".into()),
             failover: false,
+            client: None,
+            model_fallback: None,
         };
         record_selection(&log, record, candidates).expect("台账写入");
 
@@ -252,6 +260,51 @@ mod tests {
         let all = read_recent(&home, "", 10);
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].chosen.as_deref(), Some("ok"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ★ R3-3：绑定了 `client` 的 Key，其决策台账记录必须带 client 且能读回；
+    /// 旧台账（缺 `client` 字段）按 `None` 兼容读入，不报错。
+    #[test]
+    fn bound_client_is_recorded_and_read_back_compatibly() {
+        let now = timeutil::now_ms();
+        let home =
+            std::env::temp_dir().join(format!("route-recording-client-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let log = open_log(&home, "unified", 200);
+
+        let record = SelectionRecord {
+            trace_id: "t-client".into(),
+            ts: now,
+            model: "m1".into(),
+            policy: "weighted".into(),
+            sticky: false,
+            chosen: Some("uid-1".into()),
+            failover: false,
+            client: Some("claude-code".into()),
+            model_fallback: None,
+        };
+        record_selection(&log, record, Vec::new()).expect("台账写入");
+
+        let rows = read_recent(&home, "unified", 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].client.as_deref(), Some("claude-code"));
+
+        // 旧数据：序列化的行里没有 `client` 字段 ⇒ 反序列化回落 `None`。
+        let old_line = serde_json::json!({
+            "traceId": "t-old",
+            "ts": now,
+            "model": "m1",
+            "policy": "weighted",
+            "sticky": false,
+            "chosen": "uid-0",
+            "candidates": [],
+            "failover": false,
+        })
+        .to_string();
+        let old: RouteDecision = serde_json::from_str(&old_line).expect("旧台账应兼容读入");
+        assert!(old.client.is_none());
+
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -88,6 +88,19 @@ pub struct DecisionCandidate {
     pub reason: Option<String>,
 }
 
+/// D3：模型主备回落记录（primary 遇可重试上游失败后改用 backup 的那一次回落）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelFallback {
+    /// 回落前的模型（裸名）；`None` = 未记录。
+    #[serde(default)]
+    pub from: Option<String>,
+    /// 回落到的模型（裸名）。
+    pub to: String,
+    /// 触发原因：`status_<code>`（如 `status_503`）或 `transport`（连接 / 超时 / EOF 类传输错误）。
+    pub reason: String,
+}
+
 /// 一条路由决策记录（冻结结构，见模块头）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +122,13 @@ pub struct RouteDecision {
     pub candidates: Vec<DecisionCandidate>,
     /// 是否触发了故障自动切换（failover）。
     pub failover: bool,
+    /// 接入客户端绑定（统一网关 Key 上的 `client`，如 `claude-code` / `dsh`）；
+    /// 无绑定或非统一入口为 `None`。`#[serde(default)]` ⇒ 旧台账缺字段按 `None` 读入。
+    #[serde(default)]
+    pub client: Option<String>,
+    /// D3：本次决策是否发生了模型主备回落；`None` = 未回落。`#[serde(default)]` ⇒ 旧台账兼容。
+    #[serde(default)]
+    pub model_fallback: Option<ModelFallback>,
 }
 
 /// 校验并规范化 scope 段，杜绝路径穿越（`..` / 绝对路径 / 分隔符）。
@@ -254,6 +274,8 @@ mod tests {
                 },
             ],
             failover: false,
+            client: None,
+            model_fallback: None,
         }
     }
 

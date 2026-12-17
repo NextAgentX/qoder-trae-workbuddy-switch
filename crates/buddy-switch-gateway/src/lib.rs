@@ -64,6 +64,8 @@ pub mod routes;
 pub mod session_headers;
 pub mod state;
 pub mod sticky;
+#[cfg(test)]
+mod test_env;
 pub mod timeutil;
 /// Trae 的 OpenAI 兼容网关（**平行第二套实现**，与上面的 WorkBuddy 网关互不复用）。
 ///
@@ -182,6 +184,11 @@ pub fn router(state: GatewayState) -> axum::Router {
 /// 判定顺序：① 先按 `Content-Length` 头快判；② 未声明或头不可信时，按字节有界读取，
 /// 读到超过上限即拦截。命中后响应体始终是 JSON（带机器原因码、可读文案与下一步），
 /// 不会出现空体 / 纯文本 413。
+///
+/// 两类读取错误分流（R2-13）：
+/// - **超长截断**（`Limited` 发出 `LengthLimitError`）→ 413 `payload_too_large`；
+/// - **流读取失败**（连接被重置 / 中断 / IO 错误，非超限）→ 400 `bad_request`，
+///   不得误标 413，也不伪造 `actual=limit`。
 async fn body_limit_envelope(
     axum::extract::State(state): axum::extract::State<GatewayState>,
     request: axum::extract::Request,
@@ -212,12 +219,37 @@ async fn body_limit_envelope(
             let request = axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
             next.run(request).await
         }
-        // 读取过程中超限 / 流损坏：按 413 统一信封返回（actual 记为上限，避免臆造字节数）。
-        Err(_) => routes::openai_error(GatewayError::PayloadTooLarge {
-            limit,
-            actual: limit,
-        }),
+        // 区分「超长截断」与「流读取失败」：前者 413，后者 400（不伪造 actual）。
+        Err(error) => {
+            if body_read_hit_limit(&error) {
+                routes::openai_error(GatewayError::PayloadTooLarge {
+                    limit,
+                    actual: limit,
+                })
+            } else {
+                routes::openai_error(GatewayError::BadRequest(format!(
+                    "请求体读取失败：连接被中断或数据不完整（{}）",
+                    error
+                )))
+            }
+        }
     }
+}
+
+/// 判断 `to_bytes` 的错误是否来自「请求体超长被截断」。
+///
+/// `http-body-util::LengthLimitError` 是 axum 传递依赖、未在 gateway `Cargo.toml`
+/// 直接声明，故不按类型 downcast，改为沿错误链匹配类型名（`…::LengthLimitError`）。
+/// 其余底层错误（连接重置 / 中断 / IO）一律视为流读取失败，不归 413。
+fn body_read_hit_limit(error: &axum::Error) -> bool {
+    let mut current: Option<&dyn std::error::Error> = Some(error);
+    while let Some(err) = current {
+        if std::any::type_name_of_val(err).contains("LengthLimitError") {
+            return true;
+        }
+        current = err.source();
+    }
+    false
 }
 
 /// 已启动的网关监听句柄。
@@ -651,11 +683,7 @@ mod tests {
         // 隔离 home：避免构建状态时读写真实`~/.buddy-switch/`。
         let home =
             std::env::temp_dir().join(format!("buddy-switch-router-syntax-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        std::env::set_var(
-            buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV,
-            &home,
-        );
+        let _guard = crate::test_env::HomeEnvGuard::set(home);
 
         // ① 构建 router：语法非法会在这里 panic（这正是原 bug 的触发点）。
         let state = GatewayState::new(GatewayConfig::default());
@@ -681,8 +709,6 @@ mod tests {
             "/biz/*path 未真正匹配业务请求（得到 {}）—— 通配符语法可能又写错了",
             response.status()
         );
-
-        std::fs::remove_dir_all(&home).ok();
     }
 
     /// 四个网关的路径所有权都**非空**，且**都声明了两个健康检查路径**。
@@ -724,11 +750,7 @@ mod tests {
 
         // 隔离 home：`GatewayState::new` 会读配置与目录。
         let home = std::env::temp_dir().join(format!("buddy-switch-health-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        std::env::set_var(
-            buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV,
-            &home,
-        );
+        let _guard = crate::test_env::HomeEnvGuard::set(home);
 
         // ★ 必须复用**同一份** state：返回体里带 `startedAt`，两次新建 state 会差几毫秒，
         //   断言「逐字相同」就会因为时间戳而不成立（不是路由分家）。
@@ -761,8 +783,6 @@ mod tests {
             "`{HEALTH_CANONICAL_PATH}` 与 `{HEALTH_LEGACY_PATH}` 的返回体必须逐字相同 \
              —— 两个路径共用同一个处理器，不能各写一份"
         );
-
-        std::fs::remove_dir_all(&home).ok();
     }
 
     /// ★★ C5a 护栏：超限请求体必须命中**统一 JSON 413 信封**，而不是 axum 裸拒绝为空体。
@@ -773,11 +793,7 @@ mod tests {
     async fn oversized_body_returns_json_413_envelope_not_empty() {
         // 隔离 home：`GatewayState::new` 会读配置与目录。
         let home = std::env::temp_dir().join(format!("buddy-switch-413-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        std::env::set_var(
-            buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV,
-            &home,
-        );
+        let _guard = crate::test_env::HomeEnvGuard::set(home);
 
         let mut state = GatewayState::new(GatewayConfig::default());
         // 把上限压到 64 字节，便于用一条小请求触发 413。
@@ -824,7 +840,62 @@ mod tests {
             message.contains("调高请求体上限"),
             "必须给配置出口：{message}"
         );
+    }
 
-        std::fs::remove_dir_all(&home).ok();
+    /// ★ R2-13 护栏：读取请求体流失败（连接被中断 / 不完整，**非超限**）不得被误标 413。
+    ///
+    /// 用一个立即产出读取错误的 body 流触发中间件的 `Err` 分支；断言落 400（`bad_request`），
+    /// 错误文案非空，且**不是** `payload_too_large`。可证伪：把分流退回一律 413 ⇒ 本用例变红。
+    #[tokio::test]
+    async fn interrupted_body_stream_is_not_mislabeled_as_payload_too_large() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let home =
+            std::env::temp_dir().join(format!("buddy-switch-body-err-{}", std::process::id()));
+        let _guard = crate::test_env::HomeEnvGuard::set(home);
+
+        let state = GatewayState::new(GatewayConfig::default());
+        let app = router(state);
+
+        // 一条从未发出数据、直接报读取错误的请求体流（模拟上游/连接中途断开）。
+        let broken = futures_util::stream::once(async {
+            Err::<Vec<u8>, std::io::Error>(std::io::Error::other("connection reset by peer"))
+        });
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .body(Body::from_stream(broken))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_ne!(
+            response.status(),
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "流中断不得误标 413"
+        );
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::BAD_REQUEST,
+            "非超限流读取失败归 400"
+        );
+
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(!bytes.is_empty(), "错误体不得为空");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("错误体必须是 JSON");
+        assert_ne!(
+            value["error"]["code"], "payload_too_large",
+            "错误码不得把流失败说成超限"
+        );
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(!message.trim().is_empty(), "错误文案不得为空");
     }
 }

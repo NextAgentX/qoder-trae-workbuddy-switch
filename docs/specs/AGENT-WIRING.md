@@ -90,6 +90,15 @@ POST 请求体：`{ target, baseUrl, rootUrl, key, model }`（test 只用 `rootU
 - **网关消费归 ws-a**：`/v1/models` 按 `models` 过滤清单、请求侧越白名单拒绝、`model_plan` 参与主备选路，
   在中继层落地；选号 / 白名单规则不重复写在本文件，见 `ROUTE-DECISION-OBSERVABILITY.md`。
 
+### 主备语义与回落边界（R4 拍板）
+
+绑定数据只有 `model_plan` 标签 + `models` 白名单数组，无单独主备配对字段，据此约定：
+
+- **角色映射**：`models` 按有序白名单解读——`models[0]` = 主模型，`models[1]`（若存在）= 备用模型；`models` 为空或 `model_plan` 为 `null` / `default` 时保持现状，不回落。
+- **触发条件**：上游返回 429、500、502、503、504，或连接 / 超时 / EOF 类传输错误；不含 400 / 401 / 403 / 404 等请求 / 鉴权错误。
+- **回落规则**：主模型遇可重试失败，且 `models.len() >= 2`、`models[1] != models[0]`、备用尚未尝试过时，把请求模型替换为 `models[1]` 重发**仅一次**（总尝试 ≤ 2，不与账号轮换循环叠加）。`model_plan == "backup"` 时直接以 `models[1]` 作为首选主模型，该失败不再二次回落。
+- **可观测**：回落写入统一作用域 `route_decisions.jsonl` 的 `modelFallback: { from, to, reason }`（`reason` 为 `status_<code>` 或 `transport`）；`#[serde(default)]` 兼容旧台账，字段表见 `ROUTE-DECISION-OBSERVABILITY.md`。
+
 ## 已知边界（后续迭代）
 
 - **进程守卫已接，跨平台映像名为近似口径**：apply 预检通过后、写盘前探测目标客户端进程；仍在运行则以

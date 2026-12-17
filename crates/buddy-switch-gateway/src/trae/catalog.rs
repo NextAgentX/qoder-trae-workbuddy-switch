@@ -936,9 +936,8 @@ mod tests {
             buddy_switch_core::modules::config::now_ms()
         ));
         let _ = std::fs::remove_dir_all(&home);
+        let _guard = crate::test_env::HomeEnvGuard::set(home.clone());
         std::fs::create_dir_all(home.join(".buddy-switch").join("trae")).unwrap();
-        let previous = std::env::var_os("BUDDY_SWITCH_HOME");
-        std::env::set_var("BUDDY_SWITCH_HOME", &home);
         let variant = TraeVariant::TraeMerged;
         let _ = buddy_switch_core::modules::trae::model_list_upstream::write_cache(
             variant,
@@ -967,11 +966,6 @@ mod tests {
             context_for_function(variant, "solo_agent", "new-agent-model").expect("solo_agent");
         assert_eq!(agent.dev, Some(200_000));
         assert_eq!(agent.max, Some(500_000));
-
-        match previous {
-            Some(v) => std::env::set_var("BUDDY_SWITCH_HOME", v),
-            None => std::env::remove_var("BUDDY_SWITCH_HOME"),
-        }
-        let _ = std::fs::remove_dir_all(&home);
+        // `_guard` drop 时还原环境变量并清理目录。
     }
 }
