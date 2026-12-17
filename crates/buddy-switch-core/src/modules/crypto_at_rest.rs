@@ -324,14 +324,28 @@ fn key_store_forced_file() -> bool {
 
 /// 系统钥匙串后端接缝：读取已有主密钥。
 ///
-/// Windows 走凭据管理器（`advapi32` 直接 FFI，见 [`wincred`]）；macOS / Linux 尚未接入，
-/// 统一返回 `Err` 触发文件兜底。未找到钥材返回 `Ok(None)`，不算后端故障。
+/// - Windows：凭据管理器（`advapi32` 直接 FFI，见 [`wincred`]）；
+/// - macOS：系统 `security` 命令行（`find-generic-password`）；
+/// - Linux：优先 `secret-tool`（libsecret），不可用 / 失败回落文件兜底；
+/// - 其它未接入平台返回 `Err` 触发文件兜底。未找到钥材返回 `Ok(None)`，不算后端故障。
 fn keyring_backend_load() -> Result<Option<[u8; MASTER_KEY_LEN]>, String> {
     #[cfg(windows)]
     {
         wincred::load()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        backend_load(CliSpec::MacosSecurity, &ProcRunner)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if secret_tool_available() {
+            backend_load(CliSpec::LinuxSecretTool, &ProcRunner)
+        } else {
+            Err("secret-tool 不可用，主密钥回落文件兜底".to_string())
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         Err("当前平台未接入系统钥匙串，回落文件兜底".to_string())
     }
@@ -343,10 +357,308 @@ fn keyring_backend_save(key: &[u8; MASTER_KEY_LEN]) -> Result<(), String> {
     {
         wincred::save(key)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        backend_save(CliSpec::MacosSecurity, &ProcRunner, key)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if secret_tool_available() {
+            backend_save(CliSpec::LinuxSecretTool, &ProcRunner, key)
+        } else {
+            Err("secret-tool 不可用，主密钥回落文件兜底".to_string())
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         Err("当前平台未接入系统钥匙串，回落文件兜底".to_string())
     }
+}
+
+// ---------------------------------------------------------------------------
+// 非 Windows CLI 钥匙串后端（可注入命令执行器；不引入第三方 crate）
+// ---------------------------------------------------------------------------
+
+/// 主密钥在 CLI 钥匙串里以十六进制串落库（避免原始非 UTF-8 字节穿过 argv / stdin）。
+#[allow(dead_code)]
+const KEY_HEX_LEN: usize = MASTER_KEY_LEN * 2;
+
+/// CLI 后端规格：区分 macOS `security` 与 Linux `secret-tool`，命令构造为纯函数，
+/// 便于在任意平台用注入 runner 单测覆盖。
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CliSpec {
+    MacosSecurity,
+    LinuxSecretTool,
+}
+
+/// 一条待执行的命令：程序、参数、可选 stdin 载荷。
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CliCall {
+    program: String,
+    args: Vec<String>,
+    stdin: Option<Vec<u8>>,
+}
+
+/// 命令执行结果（stdout 全量、stderr 文本、退出码；超时由 runner 判定）。
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CmdOutput {
+    exit_code: i32,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+/// 可注入命令执行器：生产走 [`ProcRunner`] 真实子进程；测试注入内存 runner，
+/// 不触发真实 `security` / `secret-tool`。
+#[allow(dead_code)]
+trait CommandRunner {
+    fn run(&self, call: &CliCall) -> Result<CmdOutput, String>;
+}
+
+/// 生产 runner：spawn 子进程，最多等待 5 秒，超时杀进程并报错（避免挂死）。
+#[allow(dead_code)]
+struct ProcRunner;
+
+impl CommandRunner for ProcRunner {
+    fn run(&self, call: &CliCall) -> Result<CmdOutput, String> {
+        use std::io::Read;
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new(&call.program)
+            .args(&call.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("无法启动 {}：{error}", call.program))?;
+
+        if let Some(stdin) = call.stdin.as_deref() {
+            if let Some(mut stdin_handle) = child.stdin.take() {
+                stdin_handle
+                    .write_all(stdin)
+                    .map_err(|error| format!("写入 stdin 失败：{error}"))?;
+                stdin_handle
+                    .flush()
+                    .map_err(|error| format!("flush stdin 失败：{error}"))?;
+            }
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match child.try_wait().map_err(|error| error.to_string())? {
+                Some(status) => {
+                    let mut stdout = Vec::new();
+                    if let Some(mut out) = child.stdout.take() {
+                        out.read_to_end(&mut stdout)
+                            .map_err(|error| format!("读取 stdout 失败：{error}"))?;
+                    }
+                    let mut stderr = String::new();
+                    if let Some(mut err) = child.stderr.take() {
+                        err.read_to_string(&mut stderr)
+                            .map_err(|error| format!("读取 stderr 失败：{error}"))?;
+                    }
+                    return Ok(CmdOutput {
+                        exit_code: status.code().unwrap_or(-1),
+                        stdout,
+                        stderr,
+                    });
+                }
+                None => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        return Err(format!("{} 执行超时（>5s）", call.program));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    }
+}
+
+/// 主密钥 → 十六进制串。
+#[allow(dead_code)]
+fn encode_key_hex(key: &[u8; MASTER_KEY_LEN]) -> String {
+    let mut out = String::with_capacity(KEY_HEX_LEN);
+    for byte in key {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// 十六进制串 → 主密钥；非 hex / 长度不符 / 含多余内容一律拒绝。
+#[allow(dead_code)]
+fn decode_key_hex(hex: &str) -> Result<[u8; MASTER_KEY_LEN], String> {
+    let trimmed = hex.trim();
+    if trimmed.len() != KEY_HEX_LEN {
+        return Err(format!(
+            "钥匙串主密钥长度异常（{} 字符），已拒绝取用",
+            trimmed.len()
+        ));
+    }
+    let mut key = [0u8; MASTER_KEY_LEN];
+    for (index, pair) in trimmed.as_bytes().chunks_exact(2).enumerate() {
+        let high = (pair[0] as char)
+            .to_digit(16)
+            .ok_or("钥材含非法十六进制字符")?;
+        let low = (pair[1] as char)
+            .to_digit(16)
+            .ok_or("钥材含非法十六进制字符")?;
+        key[index] = (high * 16 + low) as u8;
+    }
+    Ok(key)
+}
+
+/// 解析 CLI 输出：去掉首尾空白 / 换行后解码；空输出视为条目不存在。
+#[allow(dead_code)]
+fn parse_key_output(stdout: &[u8]) -> Result<Option<[u8; MASTER_KEY_LEN]>, String> {
+    let text = String::from_utf8_lossy(stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(decode_key_hex(trimmed)?))
+}
+
+/// 读取命令构造：`security find-generic-password` / `secret-tool lookup`。
+#[allow(dead_code)]
+fn load_cmd(spec: CliSpec) -> CliCall {
+    match spec {
+        CliSpec::MacosSecurity => CliCall {
+            program: "security".to_string(),
+            args: vec![
+                "find-generic-password".to_string(),
+                "-s".to_string(),
+                "buddy-switch".to_string(),
+                "-a".to_string(),
+                "master-key".to_string(),
+                "-w".to_string(),
+            ],
+            stdin: None,
+        },
+        CliSpec::LinuxSecretTool => CliCall {
+            program: "secret-tool".to_string(),
+            args: vec![
+                "lookup".to_string(),
+                "service".to_string(),
+                "buddy-switch".to_string(),
+                "username".to_string(),
+                "master-key".to_string(),
+            ],
+            stdin: None,
+        },
+    }
+}
+
+/// 写入命令构造：`security add-generic-password -U` / `secret-tool store`（secret 走 stdin）。
+#[allow(dead_code)]
+fn save_cmd(spec: CliSpec, key: &[u8; MASTER_KEY_LEN]) -> CliCall {
+    let hex = encode_key_hex(key);
+    match spec {
+        CliSpec::MacosSecurity => CliCall {
+            program: "security".to_string(),
+            args: vec![
+                "add-generic-password".to_string(),
+                "-U".to_string(),
+                "-s".to_string(),
+                "buddy-switch".to_string(),
+                "-a".to_string(),
+                "master-key".to_string(),
+                "-w".to_string(),
+                hex,
+            ],
+            stdin: None,
+        },
+        CliSpec::LinuxSecretTool => CliCall {
+            program: "secret-tool".to_string(),
+            args: vec![
+                "store".to_string(),
+                "--label=buddy-switch master key".to_string(),
+                "service".to_string(),
+                "buddy-switch".to_string(),
+                "username".to_string(),
+                "master-key".to_string(),
+            ],
+            stdin: Some(hex.into_bytes()),
+        },
+    }
+}
+
+/// 删除命令构造：`security delete-generic-password` / `secret-tool clear`。
+#[allow(dead_code)]
+fn clear_cmd(spec: CliSpec) -> CliCall {
+    match spec {
+        CliSpec::MacosSecurity => CliCall {
+            program: "security".to_string(),
+            args: vec![
+                "delete-generic-password".to_string(),
+                "-s".to_string(),
+                "buddy-switch".to_string(),
+                "-a".to_string(),
+                "master-key".to_string(),
+            ],
+            stdin: None,
+        },
+        CliSpec::LinuxSecretTool => CliCall {
+            program: "secret-tool".to_string(),
+            args: vec![
+                "clear".to_string(),
+                "service".to_string(),
+                "buddy-switch".to_string(),
+                "username".to_string(),
+                "master-key".to_string(),
+            ],
+            stdin: None,
+        },
+    }
+}
+
+/// 后端读取：命令非 0 退出按「条目不存在」处理（`Ok(None)`）；输出解析失败上抛。
+#[allow(dead_code)]
+fn backend_load(
+    spec: CliSpec,
+    runner: &dyn CommandRunner,
+) -> Result<Option<[u8; MASTER_KEY_LEN]>, String> {
+    let call = load_cmd(spec);
+    let output = runner.run(&call)?;
+    if output.exit_code != 0 {
+        return Ok(None);
+    }
+    parse_key_output(&output.stdout)
+}
+
+/// 后端写入：非 0 退出上抛，由上层回落文件兜底。
+#[allow(dead_code)]
+fn backend_save(
+    spec: CliSpec,
+    runner: &dyn CommandRunner,
+    key: &[u8; MASTER_KEY_LEN],
+) -> Result<(), String> {
+    let call = save_cmd(spec, key);
+    let output = runner.run(&call)?;
+    if output.exit_code != 0 {
+        return Err(format!(
+            "CLI 钥匙串写入失败（退出码 {}）：{}",
+            output.exit_code, output.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// Linux：`secret-tool` 是否在 PATH 中可执行；缺失则回落文件兜底。
+#[cfg(target_os = "linux")]
+fn secret_tool_available() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| dir.join("secret-tool").is_file())
+}
+
+/// 非 Linux 编译占位（避免 `secret_tool_available` 未声明引用；其它平台不调用）。
+#[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
+fn secret_tool_available() -> bool {
+    false
 }
 
 /// Windows 凭据管理器 FFI 后端（`advapi32`，不引入第三方 crate）。
@@ -539,7 +851,7 @@ pub fn master_key_status() -> Value {
             ),
             Err(_) => (
                 KeySource::FileFallback,
-                "当前平台未接入系统钥匙串，主密钥落盘为 0600/DACL 文件兜底。",
+                "系统钥匙串不可用或未接入，主密钥落盘为 0600/DACL 文件兜底。",
             ),
         }
     };
@@ -1030,6 +1342,120 @@ mod tests {
         let tag_a = master_key_version_tag(&key_a);
         assert_eq!(tag_a, master_key_version_tag(&key_a));
         assert_ne!(tag_a, master_key_version_tag(&key_b));
+    }
+
+    /// R5：内存假命令执行器，记录调用并按顺序返回预置输出；不触发真实 `security` / `secret-tool`。
+    #[derive(Default)]
+    struct FakeRunner {
+        calls: std::cell::RefCell<Vec<CliCall>>,
+        responses: std::cell::RefCell<Vec<CmdOutput>>,
+    }
+
+    impl CommandRunner for FakeRunner {
+        fn run(&self, call: &CliCall) -> Result<CmdOutput, String> {
+            self.calls.borrow_mut().push(call.clone());
+            Ok(self.responses.borrow_mut().remove(0))
+        }
+    }
+
+    #[test]
+    fn cli_hex_encode_decode_roundtrip() {
+        let key = [0x12u8; MASTER_KEY_LEN];
+        let hex = encode_key_hex(&key);
+        assert_eq!(hex.len(), KEY_HEX_LEN);
+        assert_eq!(decode_key_hex(&hex).unwrap(), key);
+    }
+
+    #[test]
+    fn cli_output_parsing_trims_whitespace_and_rejects_bad_hex() {
+        let key = [0x55u8; MASTER_KEY_LEN];
+        let hex = encode_key_hex(&key);
+        // 多余换行 / 空白可解析
+        let wrapped = format!("\n  {hex}\r\n");
+        assert_eq!(parse_key_output(wrapped.as_bytes()).unwrap(), Some(key));
+        // 空输出 / 纯空白 → None
+        assert!(parse_key_output(b"").unwrap().is_none());
+        assert!(parse_key_output(b"   \n ").unwrap().is_none());
+        // 非法 hex / 长度错误 → Err
+        assert!(parse_key_output(b"zzzz").is_err());
+        assert!(parse_key_output(b"abcd").is_err());
+    }
+
+    #[test]
+    fn cli_backend_load_missing_then_roundtrip() {
+        // 条目不存在（非 0 退出）→ Ok(None)，不算后端故障。
+        let runner = FakeRunner::default();
+        runner.responses.borrow_mut().push(CmdOutput {
+            exit_code: 44,
+            stdout: Vec::new(),
+            stderr: "not found".to_string(),
+        });
+        assert!(backend_load(CliSpec::MacosSecurity, &runner)
+            .unwrap()
+            .is_none());
+
+        // 写入后读回一致（Linux 规格）；调用参数符合 `secret-tool lookup`。
+        let key = [0x77u8; MASTER_KEY_LEN];
+        let hex = encode_key_hex(&key);
+        let runner2 = FakeRunner::default();
+        runner2.responses.borrow_mut().push(CmdOutput {
+            exit_code: 0,
+            stdout: hex.into_bytes(),
+            stderr: String::new(),
+        });
+        let loaded = backend_load(CliSpec::LinuxSecretTool, &runner2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded, key);
+        let call = runner2.calls.borrow()[0].clone();
+        assert_eq!(call.program, "secret-tool");
+        assert!(call
+            .args
+            .windows(2)
+            .any(|w| w == ["service".to_string(), "buddy-switch".to_string()]));
+    }
+
+    #[test]
+    fn cli_backend_save_failure_and_secret_channel() {
+        let key = [0x33u8; MASTER_KEY_LEN];
+        let hex = encode_key_hex(&key);
+        // 非 0 退出上抛，由上层回落文件兜底。
+        let runner = FakeRunner::default();
+        runner.responses.borrow_mut().push(CmdOutput {
+            exit_code: 1,
+            stdout: Vec::new(),
+            stderr: "denied".to_string(),
+        });
+        assert!(backend_save(CliSpec::LinuxSecretTool, &runner, &key).is_err());
+
+        // Linux `secret-tool store` secret 走 stdin，不进 argv；macOS `security add-generic-password` 走 argv。
+        let save_linux = save_cmd(CliSpec::LinuxSecretTool, &key);
+        assert_eq!(save_linux.stdin.as_deref(), Some(hex.as_bytes()));
+        assert!(!save_linux.args.contains(&hex));
+        let save_macos = save_cmd(CliSpec::MacosSecurity, &key);
+        assert_eq!(save_macos.stdin, None);
+        assert!(save_macos.args.contains(&hex));
+    }
+
+    #[test]
+    fn cli_backend_save_success_and_clear_command() {
+        let key = [0x99u8; MASTER_KEY_LEN];
+        let runner = FakeRunner::default();
+        runner.responses.borrow_mut().push(CmdOutput {
+            exit_code: 0,
+            stdout: Vec::new(),
+            stderr: String::new(),
+        });
+        backend_save(CliSpec::MacosSecurity, &runner, &key).unwrap();
+
+        let clear = clear_cmd(CliSpec::LinuxSecretTool);
+        assert_eq!(clear.program, "secret-tool");
+        assert!(clear.args.contains(&"clear".to_string()));
+        let clear_macos = clear_cmd(CliSpec::MacosSecurity);
+        assert_eq!(clear_macos.program, "security");
+        assert!(clear_macos
+            .args
+            .contains(&"delete-generic-password".to_string()));
     }
 
     /// R2-2：强制文件兜底时主密钥二次读取一致；状态明示降级（`degraded=true`）。
