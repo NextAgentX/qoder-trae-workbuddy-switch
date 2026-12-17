@@ -17,7 +17,7 @@
 |:--|:--:|:--|
 | `id` | ✅ | 小写字母 / 数字 / 连字符，目录名与之一致 |
 | `name` / `displayName` | ✅ | 展示名 |
-| `kind` | ✅ | `export`（出口）/ `entry`（入口）/ `platform`（平台） |
+| `kind` | ✅ | `export`（出口）/ `entry`（入口）/ `platform`（平台）/ `script`（脚本，仅闸门、执行面未开放，见 §5） |
 | `level` | ✅ | `official` / `community` / `experimental` |
 | `enabled` | ✅ | 出厂必须 `false`；启用是用户在设置里的显式决策 |
 | `permissions` | ✅ | `readConfig` / `writeConfig` / `switchAccount` / `checkin`，逐项布尔 |
@@ -43,13 +43,13 @@
 
 ## 5. 当前未开放的能力
 
-- 脚本插件（subprocess / daemon）执行通道：威胁模型拍板后开放，且仅出口方向。
-- 官方插件目录市场与签名分发。
+- 脚本插件（subprocess / daemon）**实际执行面**：解释器约定、文件 / 网络隔离、限流待威胁模型拍板后开放，且仅出口方向。R5 已落地前置闸门（启用 / 信任 / 钉扎 / 种类 / 不联网五道拒绝路径 + 固定超时与输出截断上界 + `script_exec` 审计留痕），但没有调用方真正拉起进程（spec §5.3）。
+- 官方插件目录市场、远程清单下载与签名分发：本阶段不做早期市场，插件只来自随仓内置与本机外部目录。
 
 已落地（R2）：运行期插件启停 / 排序状态持久化（`~/.buddy-switch/plugin_state.json`）、
 端点白名单运行期校验、审计台账持久化（`plugin_audit.jsonl`）、哈希钉扎不符拒绝。
 
-已落地（R4）：设置页「插件管理」分区（仅 WorkBuddy；Trae / Qoder 白名单不列）。视图经
+已落地（R4 / R5）：设置页「插件管理」分区，WorkBuddy / Trae / Qoder 三平台同一视图。视图经
 `list_plugins` 拉取内置 + 外部目录，逐条展示来源、分级、信任态、钉扎哈希（缩写展示）、
 已声明权限与外联端点；启停走 `set_plugin_enabled`，排序走 `set_plugin_order`（上移 / 下移）。
 `loadError`（状态文件损坏）与 `scanErrors`（外部清单解析失败）在分区顶部显式告警；未信任、
