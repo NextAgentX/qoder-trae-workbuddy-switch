@@ -398,6 +398,34 @@ if (!v2SchemaEntry) {
   fail("platforms/manifest.v2.schema.json: 根类型必须是 object");
 }
 
+// ── 5.1 内置影子 id 双侧镜像一致性（Rust builtin.rs ↔ 本门禁）─────────────
+// 内置 id 目前在 Rust 与 JS 双写；这里交叉校验两侧集合一致，漂移即门禁失败。
+const BUILTIN_RS = path.join(
+  ROOT,
+  "crates/buddy-switch-core/src/modules/plugin_host/builtin.rs",
+);
+if (!fs.existsSync(BUILTIN_RS)) {
+  fail("crates/buddy-switch-core/src/modules/plugin_host/builtin.rs 缺失，无法核对内置影子 id 镜像");
+} else {
+  const rsRaw = fs.readFileSync(BUILTIN_RS, "utf8");
+  const block = rsRaw.match(/pub const BUILTIN_SHADOW_IDS[^=]*=\s*&\[(.*?)\]/s);
+  const rsIds = block
+    ? [...block[1].matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1])
+    : [];
+  const rsSet = new Set(rsIds);
+  const missingInRs = [...BUILTIN_SHADOW_IDS].filter((id) => !rsSet.has(id));
+  const extraInRs = rsIds.filter((id) => !BUILTIN_SHADOW_IDS.has(id));
+  if (missingInRs.length) {
+    fail(`builtin.rs 缺少门禁侧内置 id：${missingInRs.join(", ")}`);
+  }
+  if (extraInRs.length) {
+    fail(`builtin.rs 多出门禁侧未登记的内置 id：${extraInRs.join(", ")}`);
+  }
+  if (rsIds.length !== BUILTIN_SHADOW_IDS.size) {
+    fail(`内置影子 id 数量不一致：门禁 ${BUILTIN_SHADOW_IDS.size} ≠ Rust ${rsIds.length}`);
+  }
+}
+
 // ── 汇总 ──────────────────────────────────────────────────────────────────
 
 if (problems.length > 0) {

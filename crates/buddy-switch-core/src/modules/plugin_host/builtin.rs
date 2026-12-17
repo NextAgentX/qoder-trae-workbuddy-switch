@@ -55,6 +55,9 @@ pub fn is_builtin_id(id: &str) -> bool {
     BUILTIN_SHADOW_IDS.contains(&id)
 }
 
+/// 隐私类中间件：强制 fail-closed（`onError=reject`，异常不得按原文发出）。
+pub const PRIVACY_MIDDLEWARE: &[&str] = &["mw-privacy-mask"];
+
 fn v2(
     id: &str,
     name: &str,
