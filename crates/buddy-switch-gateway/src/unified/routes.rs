@@ -23,6 +23,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use std::future::Future;
+use std::pin::Pin;
 
 use buddy_switch_core::modules::catalog::CatalogSource;
 use buddy_switch_core::modules::gateway_namespace::{self, NamespaceSpec, RelayTarget};
@@ -251,42 +253,23 @@ async fn relay_llm(
         .with_client(record.client.clone()),
     );
 
-    // ④ D3：按绑定清单解析主备模型。`models[0]`=主、`models[1]`=备；
-    //    `model_plan=="backup"` 首选 `models[1]` 且不再二次回落；空清单 / null / default 保持现状。
+    // ④ D3：按绑定清单解析主备模型并执行「主模型先试一次 → 可重试失败仅回落一次」。
+    //    `models[0]`=主、`models[1]`=备；`model_plan=="backup"` 首选 `models[1]` 且不再二次回落；
+    //    空清单 / null / default 保持现状。出站接缝见 [`dispatch_with_fallback`]。
     let plan = plan_models(&record.models, &record.model_plan);
-    let first_bare = plan.primary.as_deref().unwrap_or(bare);
-    let first_body = Bytes::from(crate::model_route::rewrite_body_model(&raw, first_bare));
-
-    // 首次尝试（复用既有单次请求路径，不在此叠账号轮换循环）。
-    let mut response = dispatch_one(&headers, endpoint, spec, first_body, &actor).await;
-    let mut fallback: Option<ModelFallback> = None;
-
-    // ⑤ 可重试上游失败 ⇒ 有备用模型则仅回落一次（总尝试 ≤ 2）。
-    if let Some(backup_model) = plan.backup.as_ref() {
-        if should_fallback(&plan, response.status()) {
-            if let Ok((backup_spec, backup_bare)) =
-                guard_namespace(&config, &record, backup_model.as_str())
-            {
-                let backup_body =
-                    Bytes::from(crate::model_route::rewrite_body_model(&raw, backup_bare));
-                let backup_response =
-                    dispatch_one(&headers, endpoint, backup_spec, backup_body, &actor).await;
-                fallback = Some(ModelFallback {
-                    from: Some(first_bare.to_string()),
-                    to: backup_bare.to_string(),
-                    reason: fallback_reason(response.status()),
-                });
-                response = backup_response;
-            }
-        }
-    }
-
-    // ⑥ 回落可见：best-effort 写 unified 作用域决策台账（写失败不阻断请求）。
-    if let Some(fb) = fallback {
-        record_model_fallback(&record, fb);
-    }
-
-    response
+    dispatch_with_fallback(
+        &plan,
+        &config,
+        &record,
+        spec,
+        bare,
+        &headers,
+        endpoint,
+        &raw,
+        &actor,
+        &RealUpstream,
+    )
+    .await
 }
 
 /// D3：绑定清单的主备模型角色映射。
@@ -332,6 +315,88 @@ fn fallback_reason(status: StatusCode) -> String {
 /// 回落只发生一次（外层无循环），故总尝试 ≤ 2。
 fn should_fallback(plan: &PlanModels, first_status: StatusCode) -> bool {
     plan.backup.is_some() && retryable_status(first_status)
+}
+
+/// D3：单次上游出站的可注入缝。
+///
+/// 生产实现 [`RealUpstream`] 走 [`dispatch_one`]；测试注入计数器 mock，用来证明
+/// 「主模型先试一次、可重试失败仅回落一次、总出站 ≤ 2、不第三跳」。
+trait UpstreamSender: Send + Sync {
+    /// 把一次（已改写模型的）请求发到目标中继，返回上游响应。
+    fn send<'a>(
+        &'a self,
+        spec: &'static NamespaceSpec,
+        body: Bytes,
+        headers: &'a HeaderMap,
+        endpoint: LlmEndpoint,
+        actor: &'a std::sync::Arc<crate::apikey::KeyActor>,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>>;
+}
+
+/// 生产出站：复用既有单次请求路径（不叠账号轮换循环）。
+struct RealUpstream;
+
+impl UpstreamSender for RealUpstream {
+    fn send<'a>(
+        &'a self,
+        spec: &'static NamespaceSpec,
+        body: Bytes,
+        headers: &'a HeaderMap,
+        endpoint: LlmEndpoint,
+        actor: &'a std::sync::Arc<crate::apikey::KeyActor>,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
+        Box::pin(dispatch_one(headers, endpoint, spec, body, actor))
+    }
+}
+
+/// D3：主模型先试一次；可重试失败且有备用模型时，**仅回落一次**到备用模型（总尝试 ≤ 2）。
+///
+/// - 回落只走这一条分支，外层无循环 ⇒ 不会无限重试，也不与账号轮换叠加；
+/// - `model_plan == "backup"` 由 [`plan_models`] 把 `backup` 置 `None`，故不再二次回落；
+/// - 回落事件经 [`record_model_fallback`] best-effort 写进 unified 作用域决策台账。
+async fn dispatch_with_fallback<S: UpstreamSender>(
+    plan: &PlanModels,
+    config: &UnifiedGatewayConfig,
+    record: &UnifiedApiKeyRecord,
+    primary_spec: &'static NamespaceSpec,
+    primary_bare: &str,
+    headers: &HeaderMap,
+    endpoint: LlmEndpoint,
+    raw: &str,
+    actor: &std::sync::Arc<crate::apikey::KeyActor>,
+    send: &S,
+) -> Response {
+    let first_bare = plan.primary.as_deref().unwrap_or(primary_bare);
+    let first_body = Bytes::from(crate::model_route::rewrite_body_model(raw, first_bare));
+    let mut response = send
+        .send(primary_spec, first_body, headers, endpoint, actor)
+        .await;
+    let mut fallback: Option<ModelFallback> = None;
+
+    if let Some(backup_model) = plan.backup.as_ref() {
+        if should_fallback(plan, response.status()) {
+            if let Ok((backup_spec, backup_bare)) =
+                guard_namespace(config, record, backup_model.as_str())
+            {
+                let backup_body =
+                    Bytes::from(crate::model_route::rewrite_body_model(raw, backup_bare));
+                let backup_response = send
+                    .send(backup_spec, backup_body, headers, endpoint, actor)
+                    .await;
+                fallback = Some(ModelFallback {
+                    from: Some(first_bare.to_string()),
+                    to: backup_bare.to_string(),
+                    reason: fallback_reason(response.status()),
+                });
+                response = backup_response;
+            }
+        }
+    }
+
+    if let Some(fb) = fallback {
+        record_model_fallback(record, fb);
+    }
+    response
 }
 
 /// 分派一次请求到目标产品线中继（统一入口不复制选号 / 换号 / 流式实现）。
@@ -2146,5 +2211,243 @@ mod tests {
             fallback_reason(StatusCode::SERVICE_UNAVAILABLE),
             "status_503"
         );
+    }
+
+    // ── D3 端到端 mock 出站断言（R4-3b）──────────────────────────────────────
+    //
+    // 用可注入发送器 [`MockUpstream`] 代替真实上游，计数器记录每次出站的模型与状态，
+    // 验证回落编排：主模型可重试失败仅回落一次、总出站 ≤ 2、备份再失败不第三跳；
+    // 非可重试错误不回落；`backup` 方案不二次回落；回落事件进 `route_decisions.jsonl` 可读回。
+
+    #[derive(Clone, Debug)]
+    struct MockAttempt {
+        model: String,
+    }
+
+    /// 计数器 mock 上游：按尝试序号返回编排好的状态，并记录每次出站的模型。
+    struct MockUpstream {
+        attempts: std::sync::Arc<std::sync::Mutex<Vec<MockAttempt>>>,
+        responses: Vec<StatusCode>,
+    }
+
+    impl MockUpstream {
+        fn new(responses: Vec<StatusCode>) -> Self {
+            Self {
+                attempts: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                responses,
+            }
+        }
+    }
+
+    impl UpstreamSender for MockUpstream {
+        fn send<'a>(
+            &'a self,
+            _spec: &'static NamespaceSpec,
+            body: Bytes,
+            _headers: &'a HeaderMap,
+            _endpoint: LlmEndpoint,
+            _actor: &'a std::sync::Arc<crate::apikey::KeyActor>,
+        ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
+            let attempts = self.attempts.clone();
+            let idx = attempts.lock().unwrap().len();
+            let status = self
+                .responses
+                .get(idx)
+                .copied()
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let model = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(String::from))
+                .unwrap_or_default();
+            attempts.lock().unwrap().push(MockAttempt { model });
+            Box::pin(async move { (status, Json(json!({"ok": true}))).into_response() })
+        }
+    }
+
+    fn record_with_binding(
+        namespaces: &[&str],
+        model_plan: Option<&str>,
+        models: Vec<String>,
+    ) -> UnifiedApiKeyRecord {
+        let mut record = record_authorized(namespaces);
+        record.model_plan = model_plan.map(String::from);
+        record.models = models;
+        record
+    }
+
+    /// 跑一次回落编排，返回 (最终状态码, 出站尝试序列, 最后一条回落记录)。
+    ///
+    /// 台账在守卫存活期内读回：守卫 drop 会清理隔离目录，故不能回到调用方再读。
+    async fn run_fallback_case(
+        record: &UnifiedApiKeyRecord,
+        requested: &str,
+        responses: Vec<StatusCode>,
+    ) -> (StatusCode, Vec<MockAttempt>, Option<ModelFallback>) {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-d3-fallback-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        let usage =
+            std::sync::Arc::new(crate::key_usage::KeyUsageStore::new(dir.join("usage.json")));
+        let actor = std::sync::Arc::new(
+            crate::apikey::KeyActor::new(record.id.clone(), record.policy(), usage, "unified")
+                .with_client(record.client.clone()),
+        );
+        let config = UnifiedGatewayConfig::default();
+        let (spec, bare) = match guard_namespace(&config, record, requested) {
+            Ok(pair) => pair,
+            Err(error) => panic!("主模型命名空间应通过把关：{}", error.message),
+        };
+        let raw = serde_json::to_string(&json!({"model": requested})).unwrap();
+        let plan = plan_models(&record.models, &record.model_plan);
+        let mock = MockUpstream::new(responses);
+        let response = dispatch_with_fallback(
+            &plan,
+            &config,
+            record,
+            spec,
+            bare,
+            &HeaderMap::new(),
+            LlmEndpoint::Chat,
+            &raw,
+            &actor,
+            &mock,
+        )
+        .await;
+        let attempts = mock.attempts.lock().unwrap().clone();
+        let fallback = crate::route_recording::read_recent(&dir, "unified", 10)
+            .into_iter()
+            .last()
+            .and_then(|record| record.model_fallback);
+        (response.status(), attempts, fallback)
+    }
+
+    /// 503 可重试失败 ⇒ 回落一次到 `models[1]`，总出站 2 次，台账含回落事件。
+    #[tokio::test]
+    async fn fallback_to_backup_once_on_retryable_503() {
+        let record = record_with_binding(
+            &["wb-cn"],
+            None,
+            vec!["wb-cn:model-a".into(), "wb-cn:model-b".into()],
+        );
+        let (status, attempts, fallback) = run_fallback_case(
+            &record,
+            "wb-cn:model-a",
+            vec![StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK],
+        )
+        .await;
+
+        assert_eq!(attempts.len(), 2, "主 503 + 备份成功 ⇒ 恰好两次出站");
+        assert_eq!(attempts[0].model, "wb-cn:model-a");
+        assert_eq!(attempts[1].model, "model-b");
+        assert_eq!(status, StatusCode::OK);
+
+        let fb = fallback.expect("应写入回落台账");
+        assert_eq!(fb.from.as_deref(), Some("wb-cn:model-a"));
+        assert_eq!(fb.to, "model-b");
+        assert_eq!(fb.reason, "status_503");
+    }
+
+    /// 备份再失败 ⇒ 返回错误，**不再第三跳**（计数器证明只发了两次）。
+    #[tokio::test]
+    async fn backup_failure_does_not_trigger_a_third_attempt() {
+        let record = record_with_binding(
+            &["wb-cn"],
+            None,
+            vec!["wb-cn:model-a".into(), "wb-cn:model-b".into()],
+        );
+        let (status, attempts, fallback) = run_fallback_case(
+            &record,
+            "wb-cn:model-a",
+            vec![
+                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ],
+        )
+        .await;
+
+        assert_eq!(attempts.len(), 2, "备份 500 后不得第三次出站");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let fb = fallback.expect("回落事件仍应入账");
+        assert_eq!(fb.from.as_deref(), Some("wb-cn:model-a"));
+        assert_eq!(fb.to, "model-b");
+        assert_eq!(fb.reason, "status_503");
+    }
+
+    /// 可重试白名单（429/500/502/503/504）都触发一次回落；非可重试（400/401/403/404）不回落。
+    #[tokio::test]
+    async fn retryable_codes_fallback_once_but_request_errors_do_not() {
+        for code in [429, 500, 502, 503, 504] {
+            let record = record_with_binding(
+                &["wb-cn"],
+                None,
+                vec!["wb-cn:model-a".into(), "wb-cn:model-b".into()],
+            );
+            let (status, attempts, fallback) = run_fallback_case(
+                &record,
+                "wb-cn:model-a",
+                vec![StatusCode::from_u16(code).unwrap(), StatusCode::OK],
+            )
+            .await;
+            assert_eq!(attempts.len(), 2, "可重试 {code} 应回落一次");
+            assert_eq!(status, StatusCode::OK);
+            let fb = fallback.expect("可重试 {code} 应入账");
+            assert_eq!(fb.reason, format!("status_{code}"));
+        }
+
+        for code in [400, 401, 403, 404] {
+            let record = record_with_binding(
+                &["wb-cn"],
+                None,
+                vec!["wb-cn:model-a".into(), "wb-cn:model-b".into()],
+            );
+            let (status, attempts, fallback) = run_fallback_case(
+                &record,
+                "wb-cn:model-a",
+                vec![StatusCode::from_u16(code).unwrap()],
+            )
+            .await;
+            assert_eq!(attempts.len(), 1, "请求/鉴权错误 {code} 不得回落");
+            assert_eq!(status, StatusCode::from_u16(code).unwrap());
+            assert!(fallback.is_none(), "非可重试 {code} 不应写回落台账");
+        }
+    }
+
+    /// `model_plan == "backup"` 首选 `models[1]`，即使失败也**不二次回落**。
+    #[tokio::test]
+    async fn backup_plan_does_not_secondarily_fallback() {
+        let record = record_with_binding(
+            &["wb-cn"],
+            Some("backup"),
+            vec!["wb-cn:model-a".into(), "wb-cn:model-b".into()],
+        );
+        let (status, attempts, fallback) = run_fallback_case(
+            &record,
+            "wb-cn:model-b",
+            vec![StatusCode::SERVICE_UNAVAILABLE],
+        )
+        .await;
+
+        assert_eq!(attempts.len(), 1, "backup 方案不得二次回落");
+        assert_eq!(attempts[0].model, "wb-cn:model-b");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(fallback.is_none(), "backup 方案无回落事件");
+    }
+
+    /// 无备用模型（清单仅一条）⇒ 主模型失败只尝试一次，不写回落台账。
+    #[tokio::test]
+    async fn no_backup_list_only_attempts_primary_once() {
+        let record = record_with_binding(&["wb-cn"], None, vec!["wb-cn:model-a".into()]);
+        let (status, attempts, fallback) = run_fallback_case(
+            &record,
+            "wb-cn:model-a",
+            vec![StatusCode::SERVICE_UNAVAILABLE],
+        )
+        .await;
+
+        assert_eq!(attempts.len(), 1, "无备份清单不得回落");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(fallback.is_none());
     }
 }
