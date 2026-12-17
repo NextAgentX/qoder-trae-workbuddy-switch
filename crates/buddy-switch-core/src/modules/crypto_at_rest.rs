@@ -469,6 +469,8 @@ impl CommandRunner for ProcRunner {
                 None => {
                     if std::time::Instant::now() >= deadline {
                         let _ = child.kill();
+                        // 超时杀掉后回收子进程，避免 Linux 上留下僵尸进程。
+                        let _ = child.wait();
                         return Err(format!("{} 执行超时（>5s）", call.program));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -615,7 +617,28 @@ fn clear_cmd(spec: CliSpec) -> CliCall {
     }
 }
 
-/// 后端读取：命令非 0 退出按「条目不存在」处理（`Ok(None)`）；输出解析失败上抛。
+/// 读取命令非 0 退出时判定是否为「条目不存在」：
+/// - macOS `security`：退出码 44，或 stderr 明示 not found；
+/// - Linux `secret-tool`：退出码 1 且 stderr 为空（未命中无输出），或 stderr 明示 not found；
+/// 其它非 0 退出视为后端故障上抛，由上层回落文件兜底并明示 degraded 原因。
+#[allow(dead_code)]
+fn cli_load_not_found(spec: CliSpec, output: &CmdOutput) -> bool {
+    if output.exit_code == 0 {
+        return false;
+    }
+    let stderr = output.stderr.to_lowercase();
+    let says_not_found = stderr.contains("not found")
+        || stderr.contains("could not be found")
+        || stderr.contains("no such");
+    match spec {
+        CliSpec::MacosSecurity => output.exit_code == 44 || says_not_found,
+        CliSpec::LinuxSecretTool => {
+            says_not_found || (output.exit_code == 1 && stderr.trim().is_empty())
+        }
+    }
+}
+
+/// 后端读取：条目不存在按 `Ok(None)` 处理；其它非 0 退出上抛为后端故障，输出解析失败上抛。
 #[allow(dead_code)]
 fn backend_load(
     spec: CliSpec,
@@ -624,7 +647,13 @@ fn backend_load(
     let call = load_cmd(spec);
     let output = runner.run(&call)?;
     if output.exit_code != 0 {
-        return Ok(None);
+        if cli_load_not_found(spec, &output) {
+            return Ok(None);
+        }
+        return Err(format!(
+            "CLI 钥匙串读取失败（退出码 {}）：{}",
+            output.exit_code, output.stderr
+        ));
     }
     parse_key_output(&output.stdout)
 }
@@ -1413,6 +1442,34 @@ mod tests {
             .args
             .windows(2)
             .any(|w| w == ["service".to_string(), "buddy-switch".to_string()]));
+    }
+
+    #[test]
+    fn cli_backend_load_distinguishes_missing_from_backend_failure() {
+        // Linux secret-tool 未命中：退出码 1 且 stderr 为空 → Ok(None)。
+        let missing = CmdOutput {
+            exit_code: 1,
+            stdout: Vec::new(),
+            stderr: String::new(),
+        };
+        assert!(cli_load_not_found(CliSpec::LinuxSecretTool, &missing));
+        // macOS security 未命中：退出码 44 → Ok(None)。
+        let mac_missing = CmdOutput {
+            exit_code: 44,
+            stdout: Vec::new(),
+            stderr: "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.".to_string(),
+        };
+        assert!(cli_load_not_found(CliSpec::MacosSecurity, &mac_missing));
+        // 后端故障（权限拒绝 / 工具异常）：不得静默当缺失，backend_load 上抛。
+        let failed = CmdOutput {
+            exit_code: 1,
+            stdout: Vec::new(),
+            stderr: "permission denied".to_string(),
+        };
+        assert!(!cli_load_not_found(CliSpec::LinuxSecretTool, &failed));
+        let runner = FakeRunner::default();
+        runner.responses.borrow_mut().push(failed);
+        assert!(backend_load(CliSpec::LinuxSecretTool, &runner).is_err());
     }
 
     #[test]

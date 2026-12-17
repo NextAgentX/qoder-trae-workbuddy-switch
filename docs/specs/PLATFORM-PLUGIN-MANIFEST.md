@@ -155,7 +155,7 @@ Trae 客户端在仓库内存在**三套互不对齐的版本流**，分别服�
 
 边界（方向稿 E 风险）：v1 不做插件市场、不做沙箱；外部插件不得读写 `~/.buddy-switch/`
 下其他作用域账号库；脚本插件（subprocess / daemon）在威胁模型拍板后才开放，且仅出口方向。
-R5 已落地脚本执行**闸门 + 拒绝路径 + 策略上界 + 审计留痕**（见 §5.3），但真正的
+R5 已落地脚本执行**闸门 + 拒绝路径 + 策略上界 + 审计条目工厂**（见 §5.3），但真正的
 子进程 / 守护进程执行面仍保持关闭。
 
 ### 5.3 E4 脚本执行闸门（R5 收口）
@@ -165,7 +165,7 @@ R5 已落地脚本执行**闸门 + 拒绝路径 + 策略上界 + 审计留痕**�
 - **种类识别**：清单 `kind` 新增 `script`；脚本插件出厂 `enabled=false`、未信任，默认不加载 / 不执行。
 - **闸门顺序**（fail-closed，任一不过即拒绝、不进入执行面）：启用门 → 信任门 → 钉扎门 → 种类校验（必须为 `script`）→ 不联网校验（脚本清单 `endpoints` 必须为空）。
 - **策略上界**（闸门通过后才产出 `ScriptGrant`，清单不能放宽）：单次超时 10s；stdout / stderr 各保留 64 KiB，超出按 UTF-8 边界截断（`truncate_script_output` 纯函数，有单测）。
-- **审计**：每次执行尝试（允许 / 拒绝）以动作 `script_exec` 记一条 `PluginAuditEntry`，落 `~/.buddy-switch/plugin_audit.jsonl`，沿用既有有界轮转。
+- **审计**：`script_audit_entry` 审计条目工厂已就绪（动作 `script_exec`，含允许 / 拒绝结论）；**当前尚无生产调用方落盘** `~/.buddy-switch/plugin_audit.jsonl`，待执行面接线后按既有有界轮转写入。
 - **仍关闭的部分**：解释器约定、脚本打包格式、文件系统 / 网络隔离、滑动窗口限流、子进程 / daemon 拉起均未实现；闸门产物 `ScriptGrant` 目前没有调用方真正拉起进程。威胁模型（解释器边界、隔离边界）拍板后再接执行面。
 
 **E5 远程市场（边界明确）**：本阶段**不做早期插件市场 / 远程分发**——不提供插件索引拉取、远程清单下载、签名分发或在线评分；插件只来自随仓内置与本机外部目录（`~/.buddy-switch/plugins/<id>/`）。市场形态待 UCP provider 注册表与供应链评审拍板后再评估。
@@ -219,13 +219,13 @@ R5 已落地脚本执行**闸门 + 拒绝路径 + 策略上界 + 审计留痕**�
 
 | 请求 | 落点 | R3 状态 |
 |:--|:--|:--|
-| Trae / Qoder 概览待办接线 | 概览页 `OverviewPage.tsx` | **已闭环**：概览待办按 `compatStatus(product, 探测版本)` 通用挂载；版本取自 `useScopeStatus` 快照，经 `pendingClientVersion` 收口（WB 探测缺失回落切片 `status.version`；Trae 接 `get_trae_variants` 的 `version`；Qoder 无现存探测路径 ⇒ `null`，不判越界，也不回落 WB 版本）。设置页三平台区间标注已挂。 |
+| Trae / Qoder 概览待办接线 | 概览页 `OverviewPage.tsx` | **已闭环**：概览待办按 `compatStatus(product, 探测版本)` 通用挂载；版本取自 `useScopeStatus` 快照，经 `pendingClientVersion` 收口（WB 探测缺失回落切片 `status.version`；Trae 接 `get_trae_variants` 的 `version`；Qoder 客户端版本经 `qoder/version_probe.rs`（CLI `--version` / 安装目录 package.json / macOS plist）探测，无源时回落 `null`（R5 已闭环，见 §4.3；读不到不判越界，也不回落 WB 版本）。设置页三平台区间标注已挂。 |
 | 插件状态 / 兼容判定命令暴露 | Tauri 命令 + server 路由 + 前端 `api.ts` / `types.ts` | **已闭环**：`list_plugins` / `set_plugin_enabled` / `set_plugin_order` / `list_platform_manifests` / `get_platform_manifest` / `platform_compat_status` 六命令两端同构；只读清单 + 受控写（外部插件显式启用才加载）。 |
 | 外部插件目录加载 | `~/.buddy-switch/plugins/<id>/manifest.json` | **已闭环**：`scan_external_manifests` 扫描随仓内置 + 外部目录，解析失败 / id 重复进 `scanErrors`；外部默认不加载，须显式启用；E3 钉扎 / 权限 / 审计裁决沿用 §5。 |
 | 插件管理页面 UI 入口 | 设置页「插件管理」分区（WB / Trae / Qoder 三平台同视图） | **已闭环（R4 落地 WB；R5 挂到 Trae / Qoder）**：目录视图展示来源 / 分级 / 信任态 / 钉扎哈希 / 已声明权限 / 端点 / 启用开关 / 上移下移排序；接 R3 `list_plugins` / `set_plugin_enabled` / `set_plugin_order`；`loadError` 与 `scanErrors` 显式告警；未信任 / 钉扎不符 / 权限未声明 / 端点未放行按裁决语气标红，不渲染成正常条目。纯逻辑在 `src/lib/plugins.ts`（裁决语气 / 阻断判定 / 哈希缩写 / 排序挪动），配 vitest；中英词条 `plugins.*`。 |
 | Qoder 客户端版本探测 | `qoder/version_probe.rs` → `qoder_program_status.clientVersion` | **已闭环（R5）**：CLI `--version` / 安装目录 package.json / macOS plist 依次 best-effort 探测，纯解析函数配 fixture 单测；读不到保持 `null` ⇒ Unknown（证据与未接线候选见 §4.3）。 |
 | 模型目录来源 chip | 网关目录头部（`unified-gateway-view.tsx` / `catalog-source.ts`） | **已闭环（R5）**：`catalogSourceChip(source)` 只认 `live` / `cached` / `builtin` 既有枚举，未知 / 缺失返回 `null` 不显示 chip；不派生第二真相；配 vitest 与既有 `unifiedGateway.source.*` 词条。 |
-| E4 脚本执行闸门 / E5 远程市场 | `core/modules/plugins.rs` + 本 spec §5.3 | **闸门闭环（R5）**：`script` 种类识别、启用 / 信任 / 钉扎 / 种类 / 不联网五道拒绝路径、固定超时与输出截断上界、`script_exec` 审计留痕；实际子进程执行面与远程市场明确保持关闭（边界见 §5.3）。 |
+| E4 脚本执行闸门 / E5 远程市场 | `core/modules/plugins.rs` + 本 spec §5.3 | **闸门闭环（R5）**：`script` 种类识别、启用 / 信任 / 钉扎 / 种类 / 不联网五道拒绝路径、固定超时与输出截断上界、`script_audit_entry` 审计条目工厂；实际子进程执行面与远程市场明确保持关闭（审计落盘待执行面接线，边界见 §5.3）。 |
 
 ## 8. 开放问题（E5 与后续）
 
