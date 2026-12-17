@@ -25,6 +25,7 @@ import { Copy, KeyRound, Loader2, Plus, RotateCcw, ShieldAlert, Trash2, Users } 
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
+import { catalogSourceChip } from "@/lib/catalog-source";
 import { DemoAction } from "@/components/demo-action";
 import { AgentWiringGuide } from "@/components/gateway/agent-wiring-guide";
 import { KeySecretCell } from "@/components/gateway/key-secret-cell";
@@ -991,6 +992,7 @@ export function UnifiedGatewayView({
           {enabledIds.map((id) => {
             const meta = metaOf(id);
             const catalog = models?.namespaces[id];
+            const sourceChip = catalogSourceChip(catalog?.source);
             const expanded = expandedNs.includes(id);
             const rows = (models?.data ?? []).filter((row) => row["namespace"] === id);
             const pool = poolOf(id);
@@ -1003,18 +1005,9 @@ export function UnifiedGatewayView({
                   <span className="text-[11.5px] text-muted-foreground" title={meta.client}>
                     {meta.client}
                   </span>
-                  {catalog && (
-                    <Badge
-                      variant={
-                        catalog.source === "live"
-                          ? "success"
-                          : catalog.source === "cached"
-                            ? "secondary"
-                            : "destructive"
-                      }
-                      className="rounded-md"
-                    >
-                      {t(`unifiedGateway.source.${catalog.source}` as "unifiedGateway.source.live")}
+                  {sourceChip && (
+                    <Badge variant={sourceChip.variant} className="rounded-md">
+                      {t(sourceChip.labelKey)}
                     </Badge>
                   )}
                   <span className="text-[11.5px] text-muted-foreground">

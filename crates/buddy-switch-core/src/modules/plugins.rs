@@ -40,6 +40,8 @@ pub enum PluginKind {
     Entry,
     /// 平台插件：账号库 + 签到 + 切号。
     Platform,
+    /// 脚本插件：经受控闸门调用的本地脚本（E4；执行面本轮仍关闭，见 [`authorize_script`]）。
+    Script,
 }
 
 /// 平台 / 插件成熟度分级（E4）。
@@ -225,6 +227,90 @@ pub fn authorize_endpoint(manifest: &PluginManifest, endpoint: &str) -> Result<(
         Ok(())
     } else {
         Err(LoadDecision::EndpointNotAllowed)
+    }
+}
+
+// ── E4 脚本执行闸门 ────────────────────────────────────────────────────────
+//
+// 本轮只落地**闸门 + 拒绝路径 + 策略上界 + 审计留痕**；真正的子进程 / 守护进程执行面
+// 仍保持关闭（解释器约定、脚本打包、网络 / 文件隔离待威胁模型拍板，见 spec §5.3）。
+// 闸门通过产出 [`ScriptGrant`]，其超时 / 输出上界是固定保守值，清单不能放宽。
+
+/// 脚本执行策略上界（E4；不随清单放宽）。
+pub mod script_policy {
+    /// 单次脚本执行超时（秒）。
+    pub const TIMEOUT_SECS: u64 = 10;
+    /// stdout / stderr 各自保留的最大字节数（超出截断，防输出撑爆内存 / 台账）。
+    pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+}
+
+/// 脚本执行授权凭证：闸门全部通过后才产出，携带不可放宽的策略上界。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptGrant {
+    /// 单次执行超时（秒）。
+    pub timeout_secs: u64,
+    /// 输出截断上界（字节）。
+    pub max_output_bytes: usize,
+}
+
+/// 脚本执行审计动作名（进 `plugin_audit.jsonl`）。
+pub const SCRIPT_EXEC_ACTION: &str = "script_exec";
+
+/// 脚本执行闸门（E4）：在既有启用 / 信任 / 钉扎门之外，再校验脚本种类与「不联网」边界。
+///
+/// 拒绝路径 fail-closed：未启用 / 未信任 / 钉扎不符先被既有闸门拦下；走到这里仍要求
+/// 清单种类为 [`PluginKind::Script`]，且**不声明任何外联端点**（脚本插件不经本工具外联）。
+/// 闸门通过才产出 [`ScriptGrant`]；任何拒绝都不进入执行面。
+pub fn authorize_script(
+    manifest: &PluginManifest,
+    expected_sha256: Option<&str>,
+) -> Result<ScriptGrant, LoadDecision> {
+    match evaluate_load(manifest, expected_sha256) {
+        LoadDecision::Allow => {}
+        other => return Err(other),
+    }
+    if manifest.kind != PluginKind::Script {
+        // 非脚本种类不得走脚本执行通道：复用未信任拒绝语义（fail-closed，不另开放行路径）。
+        return Err(LoadDecision::Untrusted);
+    }
+    if !manifest.endpoints.is_empty() {
+        return Err(LoadDecision::EndpointNotAllowed);
+    }
+    Ok(ScriptGrant {
+        timeout_secs: script_policy::TIMEOUT_SECS,
+        max_output_bytes: script_policy::MAX_OUTPUT_BYTES,
+    })
+}
+
+/// 按上界截断脚本输出：保留前 `limit` 字节，并回退到合法 UTF-8 边界（不切坏字符）。
+///
+/// 纯函数，可测；`limit == 0` 或空输入返回空。
+pub fn truncate_script_output(output: &[u8], limit: usize) -> Vec<u8> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    if output.len() <= limit {
+        return output.to_vec();
+    }
+    let mut end = limit;
+    while end > 0 && std::str::from_utf8(&output[..end]).is_err() {
+        end -= 1;
+    }
+    output[..end].to_vec()
+}
+
+/// 构造一次脚本执行尝试的审计条目（允许 / 拒绝都留痕；落盘由调用方经
+/// [`PluginAuditStore`] 完成）。`ts` 由调用方注入，便于测试固定时间戳。
+pub fn script_audit_entry(
+    manifest: &PluginManifest,
+    decision: LoadDecision,
+    ts: i64,
+) -> PluginAuditEntry {
+    PluginAuditEntry {
+        ts,
+        plugin_id: manifest.id.clone(),
+        action: SCRIPT_EXEC_ACTION.to_string(),
+        decision: decision.as_str().to_string(),
     }
 }
 
@@ -1001,5 +1087,95 @@ mod tests {
         std::fs::write(store.join("plugin_state.json"), "{ bad").expect("写入损坏状态");
         let catalog = build_catalog(&store);
         assert!(catalog.load_error.is_some());
+    }
+
+    /// E4：脚本闸门 —— 未启用 / 未信任 / 钉扎不符先被既有闸门拦下。
+    #[test]
+    fn script_gate_rejects_base_gate_failures() {
+        let mut manifest = sample_manifest();
+        manifest.kind = PluginKind::Script;
+        manifest.enabled = false;
+        assert_eq!(
+            authorize_script(&manifest, None),
+            Err(LoadDecision::DisabledByDefault)
+        );
+
+        manifest.enabled = true;
+        assert_eq!(
+            authorize_script(&manifest, None),
+            Err(LoadDecision::Untrusted)
+        );
+
+        manifest.trust.trusted = true;
+        manifest.trust.sha256 = Some("deadbeef".into());
+        assert_eq!(
+            authorize_script(&manifest, Some("cafebabe")),
+            Err(LoadDecision::HashMismatch)
+        );
+    }
+
+    /// E4：非脚本种类不得走脚本执行通道；脚本插件声明外联端点 ⇒ 拒绝（不联网边界）。
+    #[test]
+    fn script_gate_rejects_wrong_kind_and_outbound_endpoints() {
+        // 平台种类：即便信任通过也不走脚本通道。
+        let mut platform = sample_manifest();
+        platform.kind = PluginKind::Platform;
+        platform.enabled = true;
+        platform.trust.trusted = true;
+        assert_eq!(
+            authorize_script(&platform, None),
+            Err(LoadDecision::Untrusted)
+        );
+
+        // 脚本种类但声明了外联端点 ⇒ EndpointNotAllowed。
+        let mut script = sample_manifest();
+        script.kind = PluginKind::Script;
+        script.enabled = true;
+        script.trust.trusted = true;
+        script.endpoints = vec!["https://api.example.com".into()];
+        assert_eq!(
+            authorize_script(&script, None),
+            Err(LoadDecision::EndpointNotAllowed)
+        );
+    }
+
+    /// E4：信任 / 钉扎 / 种类 / 不联网全过 ⇒ 产出带保守策略上界的授权凭证。
+    #[test]
+    fn script_gate_grants_with_fixed_policy_limits() {
+        let mut manifest = sample_manifest();
+        manifest.kind = PluginKind::Script;
+        manifest.enabled = true;
+        manifest.trust.trusted = true;
+        let grant = authorize_script(&manifest, None).expect("闸门应放行");
+        assert_eq!(grant.timeout_secs, script_policy::TIMEOUT_SECS);
+        assert_eq!(grant.max_output_bytes, script_policy::MAX_OUTPUT_BYTES);
+    }
+
+    /// E4：输出截断 —— 短输入原样；长输入按上界截断并回退到 UTF-8 边界；limit 0 为空。
+    #[test]
+    fn truncate_script_output_respects_limit_and_utf8_boundary() {
+        assert_eq!(truncate_script_output(b"abc", 10), b"abc".to_vec());
+        assert_eq!(truncate_script_output(b"abcdef", 3), b"abc".to_vec());
+        assert_eq!(truncate_script_output(b"", 8), Vec::<u8>::new());
+        assert_eq!(truncate_script_output(b"abc", 0), Vec::<u8>::new());
+
+        // 多字节字符（中文）：截断点落在字符中间时回退到上一个完整字符。
+        let multi = "你好世界".as_bytes();
+        let truncated = truncate_script_output(multi, 5);
+        assert!(
+            std::str::from_utf8(&truncated).is_ok(),
+            "截断不得切坏 UTF-8"
+        );
+    }
+
+    /// E4：脚本执行尝试（允许 / 拒绝）都进审计台账，动作名固定。
+    #[test]
+    fn script_audit_entry_records_decision() {
+        let manifest = sample_manifest();
+        let entry = script_audit_entry(&manifest, LoadDecision::Untrusted, 1700000000);
+        assert_eq!(entry.action, SCRIPT_EXEC_ACTION);
+        assert_eq!(entry.plugin_id, "sample");
+        assert_eq!(entry.decision, LoadDecision::Untrusted.as_str());
+        assert_eq!(entry.ts, 1700000000);
     }
 }

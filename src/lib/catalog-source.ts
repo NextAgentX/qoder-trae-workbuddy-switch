@@ -146,8 +146,7 @@ export function formatRelativeTime(
 }
 
 /** 绝对时间（本地化 `YYYY-MM-DD HH:mm`），供 `title` 悬停显示（§3.17.4「悬停给绝对时间」）。 */
-export function formatAbsoluteTime(ts: number | null): string {
-  if (ts === null || !Number.isFinite(ts)) return "";
+export function formatAbsoluteTime(ts: number | null): string {  if (ts === null || !Number.isFinite(ts)) return "";
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return "";
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -155,4 +154,28 @@ export function formatAbsoluteTime(ts: number | null): string {
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
     ` ${pad(date.getHours())}:${pad(date.getMinutes())}`
   );
+}
+
+/** 来源 chip 的展示模型（徽标语义色 + 已 i18n 的文案键）。 */
+export interface CatalogSourceChip {
+  variant: "success" | "secondary" | "warning" | "destructive";
+  labelKey: TranslationKey;
+}
+
+/** 已知来源 → chip 映射（只认 `CatalogSource` 既有枚举，不另造来源措辞）。 */
+const SOURCE_CHIP: Record<CatalogSourceKind, CatalogSourceChip> = {
+  live: { variant: "success", labelKey: "unifiedGateway.source.live" },
+  cached: { variant: "secondary", labelKey: "unifiedGateway.source.cached" },
+  builtin: { variant: "warning", labelKey: "unifiedGateway.source.builtin" },
+};
+
+/**
+ * 目录来源 → chip 展示模型；**未知 / 缺失来源返回 `null`**（不显示 chip）。
+ *
+ * ★ 不派生第二真相：来源词面只能取自 `CatalogSnapshot.source` 既有枚举；
+ *    后端日后新增取值时先在这里登记，前端不兜底猜一个徽标。
+ */
+export function catalogSourceChip(source: string | null | undefined): CatalogSourceChip | null {
+  if (!source) return null;
+  return SOURCE_CHIP[source as CatalogSourceKind] ?? null;
 }

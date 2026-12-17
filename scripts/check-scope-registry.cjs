@@ -4855,7 +4855,7 @@ check("★ P7 设置 10 项子导航：10 项齐备，最后一项是「备份�
      issue #109 加「CodeBuddy CLI」（`cli`）、issue #111 加「网络」（`network`）都靠这条提醒。
      2026-11-17 去重：删掉 `general`（应用级设置归顶栏 ⚙ 抽屉）与 `gateway`
      （网关配置归网关工作台）后从 11 项收敛为 9 项；R4 加「插件管理」（`plugins`）收敛为 10 项。
-     ⚠️ `cli` 是 WorkBuddy 侧独有、`network` 目前只有 Qoder 侧有内容、`plugins` 只进 WB ——
+     ⚠️ `cli` 是 WorkBuddy 侧独有、`network` 目前只有 Qoder 侧有内容 ——
      各设置页用产品白名单（`WB_/TRAE_/QODER_SETTINGS_SECTIONS`）收窄，所以「表里有 10 项」
      不等于「每个平台都显示 10 项」。 */
   if (ids.length !== 10) throw new Error(`子导航应 10 项，实际 ${ids.length}：${ids.join(",")}`);
@@ -7305,7 +7305,7 @@ check("★ 设置页只放产品设置：应用级设置归顶栏 ⚙、网关�
   if (!/section === "account"/.test(qoderSettings)) {
     throw new Error("Qoder 白名单有 account，但页面没有渲染分支 —— 会显示空主区");
   }
-  for (const section of ["client", "network", "schedule", "backup"]) {
+  for (const section of ["client", "network", "schedule", "plugins", "backup"]) {
     if (!new RegExp(`section === "${section}"`).test(qoderSettings)) {
       throw new Error(`Qoder 白名单的 ${section} 没有渲染分支`);
     }

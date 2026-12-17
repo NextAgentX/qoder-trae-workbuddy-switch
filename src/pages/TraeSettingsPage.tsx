@@ -23,6 +23,7 @@ import { DemoAction } from "@/components/demo-action";
 import { TimesEditor } from "@/components/schedule-times-editor";
 import { ScopeChip, scopeLabel } from "@/components/scope-chip";
 import { BackupSection } from "@/components/settings/backup-section";
+import { PluginSection } from "@/components/settings/plugin-section";
 import { RuntimeLogCard } from "@/components/settings/runtime-log-card";
 // 设置子导航**与 WorkBuddy 设置页共用同一张表 / 同一个解析函数**（PLAN §3.9、D12）。
 import {
@@ -1521,6 +1522,9 @@ export default function TraeSettingsPage() {
         <RuntimeLogCard />
           </>
         )}
+
+        {/* ---- 插件管理：本机全局目录，与 WorkBuddy / Qoder 共用同一组件 ---- */}
+        {section === "plugins" && <PluginSection />}
 
         {/* ---- 备份与恢复（与 WorkBuddy 共用同一组件）---- */}
         {section === "backup" && <BackupSection />}

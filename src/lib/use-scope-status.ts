@@ -225,9 +225,10 @@ async function loadQoderScopeSnapshot(): Promise<QoderScopeSnapshot> {
           !account.hasCredential ||
           (account.expiresAt != null && account.expiresAt <= now),
       ).length,
-      // 现有 Qoder 探测路径（账号库 / 程序位状态 / 本地来源）均不暴露已装客户端版本 ⇒
-      // 诚实置 null，不拿工具内置 COSY 版本冒充探测结果。
-      clientVersion: null,
+      // Qoder 已装版本由 `qoder_program_status` 顶层 `clientVersion` 带出（CLI / 安装目录
+      // package.json / macOS plist 依次 best-effort 探测）；读不到为 null ⇒ Unknown，
+      // 不拿工具内置 COSY 版本冒充探测结果。
+      clientVersion: programs?.clientVersion ?? null,
     };
   };
   const [cn, global] = await Promise.all([build("qoder-cn"), build("qoder-global")]);

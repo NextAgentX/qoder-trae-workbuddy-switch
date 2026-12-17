@@ -762,7 +762,16 @@ fn rollback_and_report(target: &Path, backup: Option<&Path>, reason: &str) -> St
 ///
 /// `running` 只在确认有匹配进程时为 `true`。写回前由进程守卫重新检查，无法确认时拒绝写入。
 pub fn program_status_for(region: QoderRegion) -> Value {
-    program_status_for_with(region, crate::modules::process::probe_image_running)
+    let mut value = program_status_for_with(region, crate::modules::process::probe_image_running);
+    // 已装客户端版本（best-effort，读不到为 null ⇒ 前端 Unknown）；探测口径见
+    // [`super::version_probe`]，不拿协议兜底常量冒充实测版本。
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "clientVersion".into(),
+            json!(super::version_probe::probe_client_version(region)),
+        );
+    }
+    value
 }
 
 fn program_status_for_with(
