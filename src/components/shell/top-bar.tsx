@@ -1,8 +1,11 @@
-import { Loader2, RefreshCw, Search } from "lucide-react";
+import { useEffect } from "react";
+import { Loader2, RefreshCw, Search, Tag } from "lucide-react";
 
 import { AppMenu, ThemeMenu, iconButtonClass } from "@/components/shell/app-menu";
+import { annotationAllowed, applyAnnotationBodyClass, useAnnotationEnabled } from "@/lib/annotation";
 import { RunPill } from "@/components/shell/run-pill";
 import { ScopeSelector } from "@/components/shell/scope-selector";
+import { WorkspaceChip } from "@/components/shell/workspace-chip";
 import { useT } from "@/lib/i18n";
 import { isMacOverlayTitleBar } from "@/lib/platform";
 import type { Scope } from "@/lib/scope";
@@ -67,6 +70,12 @@ export function TopBar({
 }) {
   const t = useT();
   const { busy: refreshing, run: runRefresh } = useRefreshAction();
+  /* 规格标注模式：仅 DEV / 评审参数下出现开关；生产默认 UI 不变。 */
+  const annoAllowed = annotationAllowed();
+  const [annoOn, toggleAnno] = useAnnotationEnabled();
+  useEffect(() => {
+    applyAnnotationBodyClass();
+  }, [annoOn]);
 
   return (
     <header
@@ -84,6 +93,8 @@ export function TopBar({
         aggregate={aggregateMode}
         onSelectAggregate={onSelectAggregate}
       />
+      {/* 配置轴：被动工作区 chip（IR-1）。运行时解析不依赖它，实际继承链属 IR-3。 */}
+      <WorkspaceChip />
       <RunPill status={statuses[scope]} />
 
       <div className="flex-1" />
@@ -128,6 +139,23 @@ export function TopBar({
         )}
       </button>
 
+      {annoAllowed ? (
+        <button
+          type="button"
+          onClick={toggleAnno}
+          aria-pressed={annoOn}
+          title={t("anno.toggle")}
+          className={cn(
+            "flex h-[34px] items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+            annoOn
+              ? "bg-primary/12 text-primary"
+              : "text-muted-foreground hover:bg-accent hover:text-foreground",
+          )}
+        >
+          <Tag className="size-3.5" aria-hidden="true" />
+          {t("anno.toggle")}
+        </button>
+      ) : null}
       <ThemeMenu />
       <AppMenu />
     </header>

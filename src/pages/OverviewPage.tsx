@@ -7,6 +7,7 @@ import { OverviewStats } from "@/components/overview/overview-stats";
 import { TokenTrendCard } from "@/components/overview/token-trend-card";
 import { ScopeMark, scopeLabel } from "@/components/scope-chip";
 import { RunPill } from "@/components/shell/run-pill";
+import { openAxesDrawer } from "@/lib/axes";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -502,6 +503,10 @@ export default function OverviewPage() {
           <p className="mt-1.5 text-[12.5px] text-muted-foreground">{subtitle}</p>
         </div>
         <div className="grow" />
+        {/* IR-1：三轴模型说明入口（页头 + 运行状态旁；与顶栏菜单、⌘K 共用同一抽屉状态）。 */}
+        <Button variant="ghost" size="default" onClick={openAxesDrawer} data-readonly-safe>
+          {t("overview.axesButton")}
+        </Button>
         <Button
           variant="outline"
           size="default"
@@ -592,8 +597,16 @@ export default function OverviewPage() {
         <aside className="flex w-full flex-col gap-4 lg:w-[290px] lg:shrink-0">
           {/* 其他作用域（原型 `.ov-side` 第一张卡）：跨作用域一眼看全，点击即切。 */}
           <Card className="gap-0 py-0">
-            <div className="border-b border-border/60 px-5 py-3">
-              <span className="text-sm font-semibold">{t("wbOverview.otherScopes.title")}</span>
+            <div className="flex items-center gap-2 border-b border-border/60 px-5 py-3">
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold">{t("wbOverview.otherScopes.title")}</span>
+              <button
+                type="button"
+                onClick={openAxesDrawer}
+                className="shrink-0 text-[11.5px] text-muted-foreground underline-offset-2 hover:underline"
+                data-readonly-safe
+              >
+                {t("overview.axesWhy")}
+              </button>
             </div>
             <div className="flex flex-col gap-0.5 p-2">
               {/* 这一卡讲的是「客户端 + 登录态」，外部平台没有可检测的客户端，

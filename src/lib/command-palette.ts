@@ -36,7 +36,7 @@
 import { accountSearchText, matchesAccountQuery } from "@/lib/account-search";
 import { displayText } from "@/lib/display-text";
 import type { Destination } from "@/lib/platforms/registry";
-import { platformDescriptor } from "@/lib/platforms/registry";
+import { DESTINATION_LABEL_KEY, platformDescriptor } from "@/lib/platforms/registry";
 import type { Translate } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/zh";
 import type { Scope } from "@/lib/scope";
@@ -96,6 +96,14 @@ export interface PaletteServices {
   addAccount: (scope: Scope) => void;
   /** 打开某作用域的数据目录。 */
   openDataDir: (scope: Scope) => void | Promise<void>;
+  /** 打开三轴模型说明抽屉（IR-1）。 */
+  openAxesDrawer: () => void;
+  /** 切换工作区绑定偏好（IR-1；只写本机 UI 偏好，不参与运行时解析）。 */
+  setWorkspaceBinding: (mode: "auto" | "global") => void;
+  /** 切换桌面悬浮窗可见性。 */
+  toggleCompanion: () => void;
+  /** 悬浮窗是否在当前环境可用（webui / 移动端为 false ⇒ 动作禁用，不假占位）。 */
+  companionSupported: boolean;
 }
 
 /** `buildPaletteItems` 的全部输入 —— 纯数据，便于门禁构造。 */
@@ -112,16 +120,6 @@ export interface PaletteContext {
   /** 动作副作用（见 {@link PaletteServices}）。 */
   services: PaletteServices;
 }
-
-/** 目的地 → 侧栏文案键（与 `App.tsx` 的 `DEST_META` 同键，保证面板与侧栏同名）。 */
-const DESTINATION_LABEL_KEY: Record<Destination, TranslationKey> = {
-  overview: "nav.overview",
-  accounts: "nav.accounts",
-  usage: "nav.usage",
-  sessions: "nav.sessions",
-  gateway: "nav.apiService",
-  settings: "nav.settings",
-};
 
 /** 区域 → 版本名文案键（与 `lib/region.ts` 的 `versionLabel` 同键）。 */
 const REGION_LABEL_KEY: Record<"cn" | "global", TranslationKey> = {
@@ -189,7 +187,7 @@ function accountTitle(account: PaletteAccount): string {
 export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
   const items: PaletteItem[] = [];
 
-  // ── 页面组：当前作用域的 5 个目的地 ──────────────────────────────
+  // ── 页面组：当前作用域的全部目的地（IR-1：11 个） ──────────────────
   for (const dest of ctx.destinations) {
     const title = ctx.t(DESTINATION_LABEL_KEY[dest]);
     items.push({

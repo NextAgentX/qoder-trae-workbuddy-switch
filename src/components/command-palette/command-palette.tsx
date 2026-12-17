@@ -58,6 +58,7 @@ import {
   type PaletteServices,
 } from "@/lib/command-palette";
 import { collectPaletteActions } from "@/lib/palette-actions";
+import { openAxesDrawer } from "@/lib/axes";
 import { DESTINATIONS, platformOfPath } from "@/lib/platforms/registry";
 import { scopeOf, scopeParts } from "@/lib/scope";
 import { planScopeShortcuts } from "@/lib/scope-shortcuts";
@@ -65,6 +66,8 @@ import { useVisibleScopes } from "@/lib/scope-visibility";
 import { useShortcutsEnabled } from "@/lib/shortcut-preference";
 import { useRefreshAction } from "@/lib/use-refresh-action";
 import { useScope } from "@/lib/use-scope";
+import { useCompanionVisibility } from "@/lib/use-companion-visibility";
+import { useWorkspaceBinding } from "@/lib/workspace-context";
 import { useT } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/zh";
 import { useAccountsStore } from "@/stores/accounts";
@@ -128,6 +131,10 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const [region] = useScope(product);
   const currentScope = scopeOf(product, region);
   const visibleScopes = useVisibleScopes((s) => s.visibleScopes);
+  /* IR-1：工作区绑定偏好（只写本机 UI 偏好）；悬浮窗可见性（webui 下不支持 ⇒ 动作禁用）。 */
+  const [, setWorkspaceBinding] = useWorkspaceBinding();
+  const [companionVisible, setCompanionVisible] = useCompanionVisibility();
+  const companionSupported = api.isDesktop();
 
   const plan = useMemo(
     () => planScopeShortcuts({ scopes: visibleScopes, enabled: shortcutsEnabled }),
@@ -206,8 +213,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         const call = api.openDataDir(scope);
         void call.catch((error) => toast.error(api.asError(error)));
       },
+      openAxesDrawer,
+      setWorkspaceBinding,
+      toggleCompanion: () => setCompanionVisible(!companionVisible),
+      companionSupported,
     }),
-    [navigate, onOpenChange, reload],
+    [navigate, onOpenChange, reload, setWorkspaceBinding, setCompanionVisible, companionVisible, companionSupported],
   );
 
   const context = useMemo<PaletteContext>(

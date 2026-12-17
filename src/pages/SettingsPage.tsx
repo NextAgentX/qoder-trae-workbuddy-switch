@@ -1519,6 +1519,20 @@ function ScheduleCard() {
  * ⚠️ 没有内容的分区**不硬塞**（§3.4 规则 1）——「网络」只有 Qoder 有内容，
  * WB / Trae 的白名单已排除它。
  */
+
+/**
+ * IR-1 去向说明条目（旧分区 → 新目的地对照）。既有分区在 IR-2/3/4 才真正迁移内容，
+ * 本页分区与旧深链在本轮保持可达，这里只给对照说明。
+ */
+const RELOCATION_ITEMS: readonly TranslationKey[] = [
+  "settings.relocation.item.1",
+  "settings.relocation.item.2",
+  "settings.relocation.item.3",
+  "settings.relocation.item.4",
+  "settings.relocation.item.5",
+  "settings.relocation.item.6",
+];
+
 export default function SettingsPage() {
   const t = useT();
   /* 本页是 **WorkBuddy 侧**设置（Trae 侧是 `TraeSettingsPage`）⇒ 平台固定 workbuddy，
@@ -1586,6 +1600,20 @@ export default function SettingsPage() {
                 ? t("settings.scope.global")
                 : t("settings.scope.scoped", { scope: scopeLabel(t, scope) })}
             </span>
+          </div>
+
+          {/* IR-1 去向说明：旧分区迁往新目的地的对照；既有分区与旧深链本轮仍可达。 */}
+          <div className="rounded-[10px] border border-border bg-card px-3.5 py-3">
+            <p className="text-[13px] font-[640]">{t("settings.relocation.title")}</p>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">{t("settings.relocation.description")}</p>
+            <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
+              {RELOCATION_ITEMS.map((itemKey) => (
+                <li key={itemKey} className="flex items-start gap-2 text-[12px] text-foreground/80">
+                  <span className="mt-[7px] size-1 shrink-0 rounded-full bg-muted-foreground/50" />
+                  {t(itemKey)}
+                </li>
+              ))}
+            </ul>
           </div>
 
           {section === "account" && (

@@ -28,9 +28,22 @@ export const en = {
   "nav.overview": "Overview",
   /* Short labels, mirroring the prototype's `DESTINATIONS` (buddy-switch-prototype.html:1139-1146). */
   "nav.accounts": "Accounts",
-  "nav.usage": "Usage",
+  /* IR-1 (IDP-2): relabeled "Quota"; internal id stays `usage`, old `usage` routes still resolve. */
+  "nav.usage": "Quota",
   "nav.apiService": "Gateway",
+  /* IR-1 new destinations; business content lands in IR-2/3/4, placeholders carry them for now. */
+  "nav.routing": "Routing",
+  "nav.config": "Setup & Access",
+  "nav.automation": "Automation",
+  "nav.plugins": "Extensions",
+  "nav.trust": "Privacy & Security",
   "nav.settings": "Settings",
+
+  // IR-1 navigation groups (§3.4).
+  "nav.group.workspace": "Workspace",
+  "nav.group.connection": "Connections",
+  "nav.group.config": "Config",
+  "nav.group.secure": "Security & Extensions",
 
   // Brand block tagline (prototype `.brand-text i`, `buddy-switch-prototype.html:163`).
   "sidebar.brand.tagline": "Multi-platform account manager",
@@ -44,7 +57,10 @@ export const en = {
 
   // ---- Top app bar (redesign L1 scope + global actions) ----
   "topbar.scope.aria": "Switch scope",
-  "topbar.scope.menuLabel": "Scopes (platform × region)",
+  "topbar.scope.triggerLabel": "Account space",
+  "topbar.scope.menuLabel": "Account space · Data",
+  "topbar.scope.menuNote": "Data partition: switch data only, not config or routing.",
+  "topbar.scope.axesLink": "Why account space, workspace, and extensions?",
   "topbar.scope.sub.loggedIn": "Signed in as {name} · {n} accounts",
   "topbar.scope.sub.loggedOut": "Not signed in · {n} accounts",
   "topbar.scope.sub.missing": "Not detected · {n} accounts",
@@ -105,6 +121,79 @@ export const en = {
   "palette.action.refresh": "Refresh current scope",
   "palette.action.addAccount": "Add account",
   "palette.action.openDataDir": "Open data folder",
+  // IR-1 palette actions: axes guide / workspace binding / companion window.
+  "palette.action.openAxes": "View the three-axis model",
+  "palette.action.workspaceGlobal": "Workspace: global (not bound to a workspace)",
+  "palette.action.workspaceAuto": "Workspace: follow current workspace",
+  "palette.action.toggleCompanion": "Toggle companion window",
+
+  // ---- IR-1 workspace chip (config axis, passive display) ----
+  "topbar.workspace.aria": "Switch workspace binding",
+  "topbar.workspace.label": "Workspace",
+  "topbar.workspace.subtitle": "Config",
+  "topbar.workspace.mode.auto": "Follow automatically",
+  "topbar.workspace.mode.global": "Global (not bound to a workspace)",
+  "topbar.workspace.menuNote": "Config partition: change config only, not account data or routing.",
+  "topbar.workspace.axesLink": "Why account space, workspace, and extensions?",
+
+  // ---- IR-1 overview axes entries ----
+  "overview.axesButton": "Three axes",
+  "overview.axesWhy": "Why split this way?",
+
+  // ---- IR-1 three-axis guide drawer (§3.1 / §5) ----
+  "axes.title": "Three-axis model",
+  "axes.description": "What account space, workspace, and extensions each own; they never overlap.",
+  "axes.data.title": "Data axis · Account space",
+  "axes.data.question": "Which set of accounts are you looking at?",
+  "axes.data.rule.1": "Switch data only: accounts, quota, sessions",
+  "axes.data.rule.2": "Does not change config or routing",
+  "axes.data.rule.3": "Accounts are partitioned by product and region",
+  "axes.data.location": "Location: account space selector on the top bar left",
+  "axes.config.title": "Config axis · Workspace",
+  "axes.config.question": "Which workspace do configs and rules apply to?",
+  "axes.config.rule.1": "Change config only: rules, access, preferences",
+  "axes.config.rule.2": "Does not touch account data",
+  "axes.config.rule.3": "Can follow the current workspace or stay global",
+  "axes.config.location": "Location: workspace selector on the top bar left",
+  "axes.cap.title": "Capability axis · Extensions",
+  "axes.cap.question": "Which extensions and automation are allowed?",
+  "axes.cap.rule.1": "Holds plugins and automation only",
+  "axes.cap.rule.2": "Does not mix in accounts or config",
+  "axes.cap.rule.3": "Permissions are granted per extension",
+  "axes.cap.location": "Location: Extensions & Automation page",
+  "axes.notPlugins.title": "Not a plugin",
+  "axes.notPlugins.item.1": "Account data",
+  "axes.notPlugins.item.2": "Config and rules",
+  "axes.notPlugins.item.3": "Quota and sessions",
+  "axes.isPlugins.title": "Is a plugin",
+  "axes.isPlugins.item.1": "Skills and rule packs",
+  "axes.isPlugins.item.2": "Automation and quick actions",
+  "axes.isPlugins.item.3": "External service connections",
+
+  // ---- IR-1 read-only mode (§5 / IDP-9) ----
+  "readonly.banner.reasonDefault": "Read-only mode: write actions are disabled",
+  "readonly.banner.exit": "Exit read-only preview",
+  "readonly.blocked": "Read-only mode: write action disabled ({action})",
+
+  // ---- IR-1 annotation mode (DEV / review only) ----
+  "anno.toggle": "Annotate",
+
+  // ---- IR-1 placeholder for destinations not yet implemented ----
+  "ir.placeholder.phase.2": "This page lands in IR-2 (routing, privacy & security). Existing entry points in Gateway and Accounts still work.",
+  "ir.placeholder.phase.3": "This page lands in IR-3 (setup & access, quota, sessions). The existing workbench entry stays available.",
+  "ir.placeholder.phase.4": "This page lands in IR-4 (extensions, automation, overview aggregation). Existing settings sections carry it for now.",
+  "ir.placeholder.fallback": "This destination is not implemented yet; it will land in a later iteration.",
+  "ir.placeholder.back": "Back to overview",
+
+  // ---- IR-1 settings relocation notes (old section → new destination) ----
+  "settings.relocation.title": "Where things moved",
+  "settings.relocation.description": "These settings will migrate to their destinations as the redesign lands. Existing sections remain reachable here.",
+  "settings.relocation.item.1": "Accounts & sign-in → Accounts",
+  "settings.relocation.item.2": "Check-in & credits → Overview actions and Accounts",
+  "settings.relocation.item.3": "Gateway / routing / middleware → Gateway · Routing",
+  "settings.relocation.item.4": "Client access / MCP / rules → Setup & Access",
+  "settings.relocation.item.5": "Plugin management → Extensions",
+  "settings.relocation.item.6": "Permissions & diagnostics / logs / network → Privacy & Security",
 
   // ---- Keyboard shortcuts settings (P6 §3.1) ----
   "shortcuts.settings.title": "Keyboard shortcuts",
