@@ -103,3 +103,6 @@ _*.cjs
 
 # 本仓内的 git worktree 目录（每个 worktree 是独立 checkout，不应入库）
 .worktrees/
+
+# 工作区 Profile 的个人覆写层（DP-11 / IR-1）：团队共享的是 .buddy/profile.json，个人覆写不入库
+.buddy/profile.local.json
