@@ -141,6 +141,26 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     buf
 }
 
+/// 清零敏感字节缓冲：逐字节 `write_volatile` 写 0，再加编译器栅栏，避免编译器优化掉清零。
+///
+/// **已清零点（本文件内的临时主密钥 / 派生密钥 / 钥材缓冲）**：
+/// - [`derive_key`] 返回的派生密钥在构造 AES  cipher 后，调用方清零本地副本；
+/// - [`wincred::save`] 的 `blob` 堆 Vec（32B 主密钥副本）在 `CredWriteW` 返回后清零；
+/// - [`read_master_key_file`] 读入 `master.key` 的堆 Vec 在拷贝进栈数组后清零；
+/// - [`seal_local`] / [`open_local`] 的本地主密钥副本在构造 cipher 后清零。
+///
+/// **不能 / 不必清零的点及原因**：
+/// - 作为返回值移出本函数的明文 / 密钥数组（move 语义，所有权交给调用方，本地槽位随返回拷贝失效）；
+/// - AES cipher 内部保留的密钥材料（`aes-gcm` crate 实现，超出本文件范围，不在本层清零）；
+/// - 凭据管理器 blob 由 `CredFree` 释放；salt / nonce / AAD / 信封头部非秘密，无需清零；
+/// - 解密结果明文 buffer 即调用方要取回的明文，不能在返回前清零。
+fn zeroize(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 /// 主密钥版本标签：由主密钥确定性派生（SHA-256 首字节），用于把本机信封 AAD
 /// 绑定到「当前主密钥版本」。
 ///
@@ -165,9 +185,10 @@ pub fn encrypt_with_password(
     }
     let salt = random_bytes::<SALT_LEN>();
     let nonce = random_bytes::<NONCE_LEN>();
-    let key = derive_key(password, &salt);
+    let mut key = derive_key(password, &salt);
 
     let cipher = Aes256Gcm::new_from_slice(&key).expect("32B AES-256 密钥");
+    zeroize(&mut key);
     let mut buffer = plaintext.to_vec();
     let tag = cipher
         .encrypt_in_place_detached(
@@ -236,8 +257,9 @@ pub fn decrypt_with_password(data: &[u8], password: &str) -> Result<Vec<u8>, Cry
     let mut buffer = data[body_start..tag_start].to_vec();
     let tag = Tag::from_slice(&data[tag_start..tag_start + TAG_LEN]).to_owned();
 
-    let key = derive_key(password, &salt);
+    let mut key = derive_key(password, &salt);
     let cipher = Aes256Gcm::new_from_slice(&key).expect("32B AES-256 密钥");
+    zeroize(&mut key);
     cipher
         .decrypt_in_place_detached(Nonce::from_slice(&nonce), &aad, &mut buffer, &tag)
         .map_err(|_| {
@@ -281,7 +303,24 @@ impl KeySource {
 }
 
 /// 环境变量强制主密钥走文件兜底（headless / Docker / 测试 / 排障）。
+/// 测试构建由 `key_store_forced_file` 恒 true 接管，该常量仅生产分支读取，故允许在测试构建闲置。
+#[allow(dead_code)]
 const KEY_STORE_ENV: &str = "BUDDY_SWITCH_KEY_STORE";
+
+/// 是否强制文件兜底：测试构建（`#[cfg(test)]`）恒为 true，避免并行执行的 core 测试
+/// 写到真实系统钥匙串；生产构建读取环境变量 `BUDDY_SWITCH_KEY_STORE=file`。
+///
+/// 显式钥匙串往返用例（`钥匙串凭据条目写入读回并清理`）直接调 [`wincred`]，不经过本判定。
+fn key_store_forced_file() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var(KEY_STORE_ENV).ok().as_deref() == Some("file")
+    }
+}
 
 /// 系统钥匙串后端接缝：读取已有主密钥。
 ///
@@ -316,6 +355,7 @@ fn keyring_backend_save(key: &[u8; MASTER_KEY_LEN]) -> Result<(), String> {
 /// 仅 `#[cfg(windows)]` 编译，macOS / Linux 走文件兜底并在 spec 注明边界。
 #[cfg(windows)]
 mod wincred {
+    use super::zeroize;
     use super::MASTER_KEY_LEN;
 
     /// `CRED_TYPE_GENERIC`（凭据类型：通用凭据）。
@@ -405,6 +445,8 @@ mod wincred {
             target_alias: core::ptr::null_mut(),
         };
         let ok = unsafe { CredWriteW(&mut credential, 0) };
+        // CredWriteW 内部已复制 blob；返回后清零本地 32B 主密钥副本。
+        zeroize(&mut blob);
         if ok == 0 {
             return Err("写入 Windows 凭据管理器失败".to_string());
         }
@@ -426,12 +468,15 @@ mod wincred {
 /// 读取既有主密钥文件；字节长度不对判为 [`CryptoAtRestError::MasterKeyCorrupt`]。
 fn read_master_key_file() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
     let path = master_key_path();
-    let bytes = std::fs::read(&path).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    let mut bytes =
+        std::fs::read(&path).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     if bytes.len() != MASTER_KEY_LEN {
+        zeroize(&mut bytes);
         return Err(CryptoAtRestError::MasterKeyCorrupt);
     }
     let mut key = [0u8; MASTER_KEY_LEN];
     key.copy_from_slice(&bytes);
+    zeroize(&mut bytes);
     Ok(key)
 }
 
@@ -450,7 +495,7 @@ fn write_master_key_file(key: &[u8; MASTER_KEY_LEN]) -> Result<(), CryptoAtRestE
 /// ⚠️ 主密钥文件**损坏**时拒绝重建：重建会让此前全部加密快照不可恢复，必须人工处置。
 /// 既有文件权限偏宽（升级前落盘）也在这里被收紧一次。
 pub fn load_or_create_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
-    let forced_file = std::env::var(KEY_STORE_ENV).ok().as_deref() == Some("file");
+    let forced_file = key_store_forced_file();
 
     // 1. 钥匙串优先（接缝）；未接入 / 读取失败 ⇒ 回落文件。
     if !forced_file {
@@ -471,7 +516,10 @@ pub fn load_or_create_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestE
     write_master_key_file(&key)?;
 
     // 钥匙串可用时把新钥同步进去；失败不影响文件兜底（下次启动再同步）。
-    let _ = keyring_backend_save(&key);
+    // 测试构建强制文件兜底时跳过同步，避免把随机测试密钥写进真实系统钥匙串。
+    if !forced_file {
+        let _ = keyring_backend_save(&key);
+    }
     Ok(key)
 }
 
@@ -479,7 +527,7 @@ pub fn load_or_create_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestE
 ///
 /// 返回 `{ source, degraded, reason }`：`degraded=true` 表示当前走文件兜底而非系统钥匙串。
 pub fn master_key_status() -> Value {
-    let forced_file = std::env::var(KEY_STORE_ENV).ok().as_deref() == Some("file");
+    let forced_file = key_store_forced_file();
     let (source, reason) = if forced_file {
         (KeySource::FileFallback, "已通过环境变量强制文件兜底。")
     } else {
@@ -545,10 +593,11 @@ fn tighten_windows_dacl(_path: &Path) -> Result<(), CryptoAtRestError> {
 
 /// 本机信封：`plaintext` → `BSWL` 信封字节（主密钥直作 AES-256-GCM 密钥）。
 pub fn seal_local(plaintext: &[u8]) -> Result<Vec<u8>, CryptoAtRestError> {
-    let key = load_or_create_master_key()?;
+    let mut key = load_or_create_master_key()?;
     let nonce = random_bytes::<NONCE_LEN>();
     let version_tag = master_key_version_tag(&key);
     let cipher = Aes256Gcm::new_from_slice(&key).expect("32B AES-256 密钥");
+    zeroize(&mut key);
     let mut buffer = plaintext.to_vec();
     let aad = [&MAGIC_LOCAL[..], &nonce[..], &[version_tag]].concat();
     let tag = cipher
@@ -594,10 +643,11 @@ pub fn open_local(data: &[u8]) -> Result<Vec<u8>, CryptoAtRestError> {
     let mut buffer = data[body_start..tag_start].to_vec();
     let tag = Tag::from_slice(&data[tag_start..tag_start + TAG_LEN]).to_owned();
 
-    let key = load_or_create_master_key()?;
+    let mut key = load_or_create_master_key()?;
     let version_tag = master_key_version_tag(&key);
     let aad = [&data[..MAGIC_LOCAL.len() + NONCE_LEN], &[version_tag]].concat();
     let cipher = Aes256Gcm::new_from_slice(&key).expect("32B AES-256 密钥");
+    zeroize(&mut key);
     cipher
         .decrypt_in_place_detached(Nonce::from_slice(nonce), &aad, &mut buffer, &tag)
         .map_err(|_| CryptoAtRestError::Tampered)?;
@@ -895,14 +945,12 @@ mod tests {
     fn 主密钥缺失时生成且二次读取一致() {
         let home = isolated_home("master-key");
         let _guard = config::HomeOverrideGuard::set(&home);
-        // 测试走文件兜底，避免把随机测试密钥写进机器钥匙串。
-        std::env::set_var(KEY_STORE_ENV, "file");
+        // 测试构建默认强制文件兜底（见 `key_store_forced_file`），不落真实钥匙串。
 
         let first = load_or_create_master_key().unwrap();
         let second = load_or_create_master_key().unwrap();
         assert_eq!(first, second);
 
-        std::env::remove_var(KEY_STORE_ENV);
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -990,7 +1038,7 @@ mod tests {
     fn 主密钥文件兜底与降级状态可观测() {
         let home = isolated_home("key-fallback");
         let _guard = config::HomeOverrideGuard::set(&home);
-        std::env::set_var(KEY_STORE_ENV, "file");
+        // 测试构建默认强制文件兜底（见 `key_store_forced_file`）。
 
         let first = load_or_create_master_key().unwrap();
         let second = load_or_create_master_key().unwrap();
@@ -1001,19 +1049,28 @@ mod tests {
         assert_eq!(status.get("degraded").and_then(Value::as_bool), Some(true));
         assert!(status.get("reason").and_then(Value::as_str).is_some());
 
-        std::env::remove_var(KEY_STORE_ENV);
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
     }
 
     /// R3-3（仅 Windows）：凭据管理器目标条目真实写入 / 读回 / 删除往返；结束后清理测试条目，
-    /// 不污染主密钥。非 Windows 不编译此用例。
+    /// 不污染主密钥。非 Windows 不编译此用例。清理走 RAII 守卫，断言 panic 路径也会删条目。
+    #[cfg(windows)]
+    struct WincredCleanup;
+    #[cfg(windows)]
+    impl Drop for WincredCleanup {
+        fn drop(&mut self) {
+            let _ = wincred::clear();
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn 钥匙串凭据条目写入读回并清理() {
         let mut key = [0u8; MASTER_KEY_LEN];
         key.copy_from_slice(b"0123456789abcdef0123456789abcdef");
         wincred::save(&key).expect("写入凭据管理器");
+        let _guard = WincredCleanup;
         let loaded = wincred::load()
             .expect("读回凭据管理器")
             .expect("条目应存在");
@@ -1029,8 +1086,7 @@ mod tests {
         use std::process::Command;
         let home = isolated_home("dacl");
         let _guard = config::HomeOverrideGuard::set(&home);
-        // 本用例验证文件兜底路径的 DACL；强制文件兜底，避免机器钥匙串既有条目跳过写文件。
-        std::env::set_var(KEY_STORE_ENV, "file");
+        // 测试构建默认强制文件兜底（见 `key_store_forced_file`），走文件 DACL 路径。
 
         let first = load_or_create_master_key().unwrap();
         let second = load_or_create_master_key().unwrap();
@@ -1056,9 +1112,6 @@ mod tests {
             "DACL 应列出当前用户 {trustee}：{stdout}"
         );
 
-        std::env::remove_var(KEY_STORE_ENV);
-        // 测试不污染机器钥匙串：清掉可能同步写入的凭据条目。
-        let _ = wincred::clear();
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
     }
