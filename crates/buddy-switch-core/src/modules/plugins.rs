@@ -731,7 +731,7 @@ pub struct PluginCatalog {
 /// 随仓内置插件清单（编译期内嵌；新增内置插件只在此追加一份内嵌清单）。
 pub fn bundled_plugin_manifests() -> Vec<PluginManifest> {
     const MINIMAX: &str = include_str!("../../../../plugins/minimax-code/manifest.json");
-    match serde_json::from_str::<PluginManifest>(MINIMAX) {
+    match parse_manifest(MINIMAX) {
         Ok(manifest) => vec![manifest],
         Err(error) => {
             // 内置清单是编译期资产：解析失败属于构建错误，运行期不静默丢弃。
@@ -744,6 +744,16 @@ pub fn bundled_plugin_manifests() -> Vec<PluginManifest> {
 /// 外部插件目录：`<store>/plugins/<id>/manifest.json`。
 pub fn external_plugins_dir(store: &std::path::Path) -> PathBuf {
     store.join("plugins")
+}
+
+/// 严格解析清单 JSON：先经 raw 校验（未知字段 / schemaVersion 1|2 / id 正则 / v2 必填），
+/// 再反序列化。坏清单返回稳定原因信息，不纳入目录（fail-closed）。
+pub fn parse_manifest(raw: &str) -> Result<PluginManifest, String> {
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|error| format!("清单 JSON 解析失败：{error}"))?;
+    crate::modules::plugin_host::validate::validate_raw_manifest(&value)
+        .map_err(|issue| issue.message)?;
+    serde_json::from_value(value).map_err(|error| format!("清单形状非法：{error}"))
 }
 
 /// 扫描外部目录下的插件清单。
@@ -776,7 +786,7 @@ pub fn scan_external_manifests(store: &std::path::Path) -> (Vec<PluginManifest>,
             Ok(raw) => raw,
             Err(_) => continue,
         };
-        let manifest = match serde_json::from_str::<PluginManifest>(&raw) {
+        let manifest = match parse_manifest(&raw) {
             Ok(manifest) => manifest,
             Err(error) => {
                 errors.push(format!(
@@ -852,9 +862,11 @@ pub struct PluginAuditEntry {
     pub ts: i64,
     /// 插件 id。
     pub plugin_id: String,
-    /// 动作描述。
+    /// 动作描述（新 v2 条目由 `event` 承担；旧 reader 读到新行时缺省回填 `event`）。
+    #[serde(default)]
     pub action: String,
     /// 裁决结论（[`LoadDecision`] 的可读名）。
+    #[serde(default)]
     pub decision: String,
 }
 
@@ -913,7 +925,17 @@ impl PluginAuditStore {
                 if line.trim().is_empty() {
                     continue;
                 }
-                if let Ok(entry) = serde_json::from_str::<PluginAuditEntry>(line) {
+                if let Ok(mut entry) = serde_json::from_str::<PluginAuditEntry>(line) {
+                    // 新 v2 条目由 `event` 承担动作；旧 reader 读到新行时按 `event` 回填 `action`。
+                    if entry.action.is_empty() {
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                            entry.action = value
+                                .get("event")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("legacy")
+                                .to_string();
+                        }
+                    }
                     log.record(entry);
                 }
             }

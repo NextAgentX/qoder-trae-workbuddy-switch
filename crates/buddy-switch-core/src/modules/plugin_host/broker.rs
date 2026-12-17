@@ -1,147 +1,218 @@
-//! CapabilityBroker：受控宿主 API 授权判定骨架（§2.3）。
+//! 宿主能力 Broker：受控动作 API + 端点白名单复核。
 //!
-//! 插件不直接接触 store / 账号库 / HTTP 客户端，只调用宿主暴露的受控 API；授权依据清单
-//! `permissions` 与 `endpoints` 白名单。返回的视图类型**只含脱敏字段**（uid / label /
-//! 健康态 / 归一化额度），不接触明文凭据。
+//! S0 冻结**调用面**（参数 / 返回形状 / 权限位），具体执行由 S1–S4 各工作流落地。
+//! 动作一律经本 Broker 申报：插件不直接持 HTTP 客户端、账号库、凭据、配置读写句柄。
 //!
-//! S0 只落地授权判定与脱敏视图形状；真实取数 / 执行由后续工作流经宿主代理接入。
+//! 端点校验做归一化比对（scheme / host 小写、默认端口剥离、userinfo / query / fragment
+//! 剥离、路径段安全归一化、host 精确匹配拒绝子域、路径前缀按 `/` 边界匹配），杜绝
+//! `a.com@evil.com`、`/api` vs `/api2` 这类字符串绕过。
+//!
+//! 权限 ↔ 端点复核表（spec §2.3）：
+//! - `quota.read`：`permissions.readConfig` + 端点放行（本地读账号额度也走白名单，避免
+//!   插件借本地读取通道访问未授权上游）；
+//! - 网络调用：`permissions.writeConfig` + 端点放行。
 
+use super::load_gate::{GateDecision, GateReason};
+use crate::modules::plugins::PluginManifest;
 use serde::{Deserialize, Serialize};
 
-use crate::modules::plugins::PluginManifest;
+/// 账号脱敏视图（不暴露凭据 / 内部 id）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountView {
+    pub id: String,
+    pub nickname: String,
+    pub scopes: Vec<String>,
+}
 
-use super::load_gate::GateReason;
+/// 额度视图（脱敏；不含凭据）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaView {
+    pub account_id: String,
+    pub balance: Option<f64>,
+    pub expires_at: Option<String>,
+}
 
-/// 受控宿主 API 集合。
+/// 宿主开放 API 标识（S0 冻结调用面；执行由 S1–S4 落地）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostApi {
-    /// 读配置（脱敏视图）。
-    ConfigRead,
-    /// 写配置（预检 + 备份 + 原子写）。
-    ConfigWrite,
-    /// 列出账号（脱敏视图：uid / label / 健康态，无 token）。
-    AccountsList,
-    /// 读取额度（归一化额度结构）。
     QuotaRead,
-    /// 签到动作（核心执行既有流程，插件只拿结果）。
-    ActionCheckin,
-    /// 切号动作（核心执行既有流程，插件只拿结果）。
-    ActionSwitch,
-    /// 代发 HTTP（强制端点匹配、大小 / 超时上限；不允许任意 host）。
-    HttpRequest,
-    /// 读插件自己的选项。
-    SettingsRead,
-    /// 写插件自己的选项（`optionsSchema` 校验）。
-    SettingsWrite,
-    /// 追加审计条目（总是允许；字段由宿主裁剪）。
-    AuditEmit,
+    NetworkCall,
+    ConfigRead,
+    ConfigWrite,
 }
 
-/// 脱敏账号视图（无 token / 凭据）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountView {
-    pub uid: String,
-    pub label: String,
-    pub healthy: bool,
+/// 归一化后的端点（比对用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedEndpoint {
+    scheme: String,
+    host: String,
+    port: Option<u16>,
+    path: String,
 }
 
-impl AccountView {
-    pub fn new(uid: impl Into<String>, label: impl Into<String>, healthy: bool) -> Self {
-        Self {
-            uid: uid.into(),
-            label: label.into(),
-            healthy,
-        }
+fn default_port(scheme: &str) -> Option<u16> {
+    match scheme {
+        "https" => Some(443),
+        "http" => Some(80),
+        _ => None,
     }
 }
 
-/// 脱敏额度视图。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QuotaView {
-    pub scope: String,
-    pub uid: String,
-    pub remaining: Option<u64>,
-}
-
-impl QuotaView {
-    pub fn new(scope: impl Into<String>, uid: impl Into<String>, remaining: Option<u64>) -> Self {
-        Self {
-            scope: scope.into(),
-            uid: uid.into(),
-            remaining,
+/// 路径段归一化：折叠 `.` / `..` / 重复斜杠；保留根 `/`。
+fn normalize_path(path: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            s => segments.push(s),
         }
+    }
+    let out = segments.join("/");
+    if out.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{out}")
     }
 }
 
-/// 受控宿主 API 授权判定器。
-pub struct CapabilityBroker {
-    manifest: PluginManifest,
+/// 解析并归一化端点；形状非法（无 scheme / 无 host / 非法端口 / 内嵌 userinfo）一律拒绝。
+fn normalize_endpoint(raw: &str) -> Result<NormalizedEndpoint, GateReason> {
+    let rest = raw.trim();
+    let (scheme, authority_path) = rest
+        .split_once("://")
+        .ok_or(GateReason::EndpointNotAllowed)?;
+    let scheme = scheme.to_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err(GateReason::EndpointNotAllowed);
+    }
+
+    let mut authority_path = authority_path;
+    if let Some(idx) = authority_path.find('#') {
+        authority_path = &authority_path[..idx];
+    }
+    if let Some(idx) = authority_path.find('?') {
+        authority_path = &authority_path[..idx];
+    }
+
+    let (authority, path) = match authority_path.find('/') {
+        Some(idx) => (&authority_path[..idx], &authority_path[idx..]),
+        None => (authority_path, "/"),
+    };
+
+    // 内嵌 userinfo（`api.example.com@evil.com`）：直接拒绝，不剥离后按伪造 host 放行。
+    if authority.contains('@') {
+        return Err(GateReason::EndpointNotAllowed);
+    }
+
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, raw_port)) => {
+            let port: u16 = raw_port
+                .parse()
+                .map_err(|_| GateReason::EndpointNotAllowed)?;
+            (h, Some(port))
+        }
+        None => (authority, None),
+    };
+    let host = host.to_lowercase();
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace()) {
+        return Err(GateReason::EndpointNotAllowed);
+    }
+    let port = match port {
+        Some(p) if Some(p) == default_port(&scheme) => None,
+        other => other,
+    };
+
+    Ok(NormalizedEndpoint {
+        scheme,
+        host,
+        port,
+        path: normalize_path(path),
+    })
 }
 
-impl CapabilityBroker {
-    pub fn new(manifest: PluginManifest) -> Self {
+/// 路径前缀按 `/` 边界匹配：`/api` 不得命中 `/api2`，`/api` 命中 `/api/chat`。
+fn path_starts_with(prefix: &str, target: &str) -> bool {
+    if target == prefix {
+        return true;
+    }
+    match target.strip_prefix(prefix) {
+        Some(rest) => rest.is_empty() || rest.starts_with('/'),
+        None => false,
+    }
+}
+
+fn endpoint_matches(allowed: &NormalizedEndpoint, target: &NormalizedEndpoint) -> bool {
+    allowed.scheme == target.scheme
+        && allowed.host == target.host // 精确匹配：拒绝子域 / 后缀绕过
+        && allowed.port == target.port
+        && path_starts_with(&allowed.path, &target.path)
+}
+
+/// 能力 Broker：按清单权限位与端点白名单复核受控动作。
+pub struct CapabilityBroker<'a> {
+    manifest: &'a PluginManifest,
+}
+
+impl<'a> CapabilityBroker<'a> {
+    /// 绑定清单的 Broker。
+    pub fn new(manifest: &'a PluginManifest) -> Self {
         Self { manifest }
     }
 
-    /// 只读清单引用。
-    pub fn manifest(&self) -> &PluginManifest {
-        &self.manifest
+    /// 复核端点是否在清单白名单内（归一化后比对）。
+    fn authorize_endpoint(&self, endpoint: &str) -> Result<(), GateReason> {
+        let target = normalize_endpoint(endpoint)?;
+        for allowed in &self.manifest.endpoints {
+            let allowed = normalize_endpoint(allowed)?;
+            if endpoint_matches(&allowed, &target) {
+                return Ok(());
+            }
+        }
+        Err(GateReason::EndpointNotAllowed)
     }
 
-    /// 授权判定：按 API 类型核对权限位与端点白名单；越权拒绝并返回稳定原因码。
-    ///
-    /// - `endpoint`：`HttpRequest` / `QuotaRead` 目标端点 id；其余 API 忽略。
-    pub fn authorize(&self, api: HostApi, endpoint: Option<&str>) -> Result<(), GateReason> {
-        match api {
-            HostApi::ConfigRead => self.require(self.manifest.permissions.read_config),
-            HostApi::ConfigWrite => self.require(self.manifest.permissions.write_config),
-            HostApi::AccountsList => self.require(self.manifest.permissions.read_config),
-            HostApi::ActionCheckin => self.require(self.manifest.permissions.checkin),
-            HostApi::ActionSwitch => self.require(self.manifest.permissions.switch_account),
-            HostApi::SettingsRead | HostApi::SettingsWrite => {
-                self.require(self.manifest.permissions.settings)
-            }
-            HostApi::AuditEmit => Ok(()),
-            HostApi::QuotaRead => {
-                self.require(self.manifest.permissions.read_config)?;
-                self.require_endpoint(endpoint)
-            }
-            HostApi::HttpRequest => {
-                self.require_endpoint(endpoint)?;
-                self.require_network(endpoint)
-            }
+    /// 额度读取：`permissions.readConfig` + 端点放行（§2.3）。
+    pub fn authorize_quota_read(&self, endpoint: &str) -> GateDecision {
+        if !self.manifest.permissions.read_config {
+            return GateDecision::deny(GateReason::PermissionUndeclared);
+        }
+        match self.authorize_endpoint(endpoint) {
+            Ok(()) => GateDecision::allow(),
+            Err(reason) => GateDecision::deny(reason),
         }
     }
 
-    fn require(&self, permitted: bool) -> Result<(), GateReason> {
-        if permitted {
-            Ok(())
-        } else {
-            Err(GateReason::PermissionUndeclared)
+    /// 网络调用：`permissions.writeConfig` + 端点放行。
+    pub fn authorize_network_call(&self, endpoint: &str) -> GateDecision {
+        if !self.manifest.permissions.write_config {
+            return GateDecision::deny(GateReason::PermissionUndeclared);
+        }
+        match self.authorize_endpoint(endpoint) {
+            Ok(()) => GateDecision::allow(),
+            Err(reason) => GateDecision::deny(reason),
         }
     }
 
-    /// 端点白名单：目标端点必须在清单 `endpoints` 内（空 = 不允许外联）。
-    fn require_endpoint(&self, endpoint: Option<&str>) -> Result<(), GateReason> {
-        let Some(endpoint) = endpoint else {
-            return Err(GateReason::EndpointNotAllowed);
-        };
-        if self.manifest.endpoints.iter().any(|e| e == endpoint) {
-            Ok(())
+    /// 读取内核配置（不接触凭据；账号库 / 凭据 / 事务归内核）。
+    pub fn authorize_config_read(&self) -> GateDecision {
+        if self.manifest.permissions.read_config {
+            GateDecision::allow()
         } else {
-            Err(GateReason::EndpointNotAllowed)
+            GateDecision::deny(GateReason::PermissionUndeclared)
         }
     }
 
-    /// 外联权限：声明了 `network` 端点数组时，目标端点必须在数组内；未声明数组视同无网络权限。
-    fn require_network(&self, endpoint: Option<&str>) -> Result<(), GateReason> {
-        let Some(endpoint) = endpoint else {
-            return Err(GateReason::PermissionUndeclared);
-        };
-        if self.manifest.permissions.network.iter().any(|n| n == endpoint) {
-            Ok(())
+    /// 写入内核配置（不含账号库 / 凭据）。
+    pub fn authorize_config_write(&self) -> GateDecision {
+        if self.manifest.permissions.write_config {
+            GateDecision::allow()
         } else {
-            Err(GateReason::PermissionUndeclared)
+            GateDecision::deny(GateReason::PermissionUndeclared)
         }
     }
 }
@@ -149,63 +220,116 @@ impl CapabilityBroker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::plugins::PluginManifest;
+    use crate::modules::plugins::{PluginPermissions, PluginRuntimeKind};
 
-    fn broker_with(perms: impl FnOnce(&mut crate::modules::plugins::PluginPermissions)) -> CapabilityBroker {
-        let mut manifest = PluginManifest::default();
-        perms(&mut manifest.permissions);
-        CapabilityBroker::new(manifest)
+    fn manifest(endpoints: Vec<&str>, read_config: bool, write_config: bool) -> PluginManifest {
+        let mut m = PluginManifest::default();
+        m.id = "broker-test".into();
+        m.name = "Broker 测试".into();
+        m.kind = crate::modules::plugins::PluginKind::Platform;
+        m.runtime = PluginRuntimeKind::Builtin;
+        m.api_version = Some(1);
+        m.version = Some("1.0.0".into());
+        m.compat = Some(crate::modules::plugins::CompatPolicy::default());
+        m.endpoints = endpoints.iter().map(|s| s.to_string()).collect();
+        m.permissions = PluginPermissions {
+            read_config,
+            write_config,
+            ..Default::default()
+        };
+        m
     }
 
     #[test]
-    fn closed_permissions_deny_every_action() {
-        let broker = broker_with(|_| {});
-        for api in [
-            HostApi::ConfigRead,
-            HostApi::ConfigWrite,
-            HostApi::AccountsList,
-            HostApi::QuotaRead,
-            HostApi::ActionCheckin,
-            HostApi::ActionSwitch,
-            HostApi::SettingsRead,
-            HostApi::SettingsWrite,
-        ] {
-            assert_eq!(
-                broker.authorize(api, None),
-                Err(GateReason::PermissionUndeclared),
-                "{api:?} 应被默认拒绝"
+    fn quota_read_without_permission_is_denied() {
+        let manifest = manifest(vec!["https://api.example.com/v1"], false, false);
+        let broker = CapabilityBroker::new(&manifest);
+        let decision = broker.authorize_quota_read("api.example.com/v1");
+        assert_eq!(decision.reason, GateReason::PermissionUndeclared);
+    }
+
+    #[test]
+    fn quota_read_without_endpoint_is_denied() {
+        let manifest = manifest(vec![], true, false);
+        let broker = CapabilityBroker::new(&manifest);
+        let decision = broker.authorize_quota_read("api.example.com/v1");
+        assert_eq!(decision.reason, GateReason::EndpointNotAllowed);
+    }
+
+    #[test]
+    fn network_call_without_permission_is_denied() {
+        let manifest = manifest(vec!["https://api.example.com/v1"], true, false);
+        let broker = CapabilityBroker::new(&manifest);
+        let decision = broker.authorize_network_call("api.example.com/v1");
+        assert_eq!(decision.reason, GateReason::PermissionUndeclared);
+    }
+
+    #[test]
+    fn allowed_endpoint_passes_after_normalization() {
+        let manifest = manifest(vec!["https://api.example.com/v1"], true, true);
+        let broker = CapabilityBroker::new(&manifest);
+        // 默认端口、query / fragment、路径大小写与末尾斜杠都不应影响比对。
+        let cases = [
+            "https://api.example.com/v1",
+            "https://api.example.com:443/v1",
+            "https://api.example.com/v1?token=secret#frag",
+            "https://api.example.com/v1/",
+            "HTTPS://API.EXAMPLE.COM/v1/chat",
+        ];
+        for endpoint in cases {
+            assert!(
+                broker.authorize_quota_read(endpoint).is_allowed(),
+                "{endpoint} 应在白名单内"
             );
         }
-        // http.request：未给端点 ⇒ 端点白名单拒绝（无网络权限亦同拒）。
-        assert_eq!(
-            broker.authorize(HostApi::HttpRequest, None),
-            Err(GateReason::EndpointNotAllowed)
-        );
-        // 审计总是允许。
-        assert!(broker.authorize(HostApi::AuditEmit, None).is_ok());
     }
 
     #[test]
-    fn http_request_requires_whitelisted_endpoint() {
-        let mut manifest = PluginManifest::default();
-        manifest.permissions.network = vec!["https://api.example.com/v1".into()];
-        manifest.endpoints = vec!["https://api.example.com/v1".into()];
-        let broker = CapabilityBroker::new(manifest);
+    fn userinfo_host_swap_is_rejected() {
+        let manifest = manifest(vec!["https://api.example.com/v1"], true, true);
+        let broker = CapabilityBroker::new(&manifest);
+        let decision = broker.authorize_quota_read("https://api.example.com@evil.com/v1");
+        assert_eq!(decision.reason, GateReason::EndpointNotAllowed);
+    }
 
+    #[test]
+    fn subdomain_or_suffix_host_is_rejected() {
+        let manifest = manifest(vec!["https://example.com/v1"], true, true);
+        let broker = CapabilityBroker::new(&manifest);
+        for host in ["evil-example.com", "evil.example.com", "example.com.evil.com"] {
+            let decision = broker.authorize_quota_read(&format!("https://{host}/v1"));
+            assert_eq!(decision.reason, GateReason::EndpointNotAllowed, "{host} 应拒绝");
+        }
+    }
+
+    #[test]
+    fn path_prefix_boundary_is_enforced() {
+        let manifest = manifest(vec!["https://x.com/api"], true, true);
+        let broker = CapabilityBroker::new(&manifest);
+        // `/api2` 不得被 `/api` 前缀命中。
+        assert_eq!(
+            broker.authorize_quota_read("https://x.com/api2").reason,
+            GateReason::EndpointNotAllowed
+        );
+        assert_eq!(
+            broker.authorize_quota_read("https://x.com/api").reason,
+            GateReason::Allow
+        );
         assert!(broker
-            .authorize(HostApi::HttpRequest, Some("https://api.example.com/v1"))
-            .is_ok());
-        assert_eq!(
-            broker.authorize(HostApi::HttpRequest, Some("https://evil.example.com/")),
-            Err(GateReason::EndpointNotAllowed)
-        );
+            .authorize_quota_read("https://x.com/api/chat")
+            .is_allowed());
     }
 
     #[test]
-    fn views_are_redacted_shapes() {
-        let account = AccountView::new("uid-1", "主号", true);
-        let quota = QuotaView::new("wb-cn", "uid-1", Some(120));
-        assert!(account.label.contains("主号"));
-        assert_eq!(quota.remaining, Some(120));
+    fn malformed_endpoint_is_rejected() {
+        let manifest = manifest(vec!["https://x.com"], true, true);
+        let broker = CapabilityBroker::new(&manifest);
+        for bad in ["not-a-url", "ftp://x.com", "https://", "https://x:99999/v1"] {
+            assert_eq!(
+                broker.authorize_quota_read(bad).reason,
+                GateReason::EndpointNotAllowed,
+                "{bad} 应拒绝"
+            );
+        }
     }
 }
