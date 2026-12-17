@@ -1,4 +1,4 @@
-> 状态：实施中（R3：WB / Trae / Qoder 账号库密封漏斗、Windows 凭据管理器 FFI 后端已接线；macOS / Linux 钥匙串与直连 refresh 闸门见 §7 缺口）
+> 状态：实施中（R5：WB / Trae / Qoder 账号库密封漏斗、Windows 凭据管理器 FFI、macOS `security` CLI 与 Linux `secret-tool` CLI 后端已接线；直连 refresh 闸门见 §7 缺口）
 
 # 静态加密与加密备份（B4 / F4）
 
@@ -8,7 +8,7 @@
 |:--|:--|
 | B4 凭据静态加密 | 密码学原语（PBKDF2-HMAC-SHA256 + AES-256-GCM）、本机主密钥托管；快照 / 自动备份与 WB / Trae / Qoder 账号库（live + 回收站）落盘密封 |
 | F4 加密备份 | 换机导出 `.buddy-backup` 信封；导入两阶段（只读预览 → 事务导入）；迁移冻结标记；冻结后调度跳过；备份页加密面板 + 冻结横幅 UI |
-| 不做 | macOS / Linux 钥匙串 FFI 后端（§7 缺口）；直连 refresh 冻结闸门（ws-b 权属） |
+| 不做 | 直连 refresh 冻结闸门（ws-b 权属）；Linux 无 `secret-tool` 时的其它 Secret Service 后端（回落文件兜底） |
 
 红线：
 
@@ -80,6 +80,7 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | `crypto_at_rest::rest_store_status(path)` | 静态加密只读检测：`{ exists, sealed, plaintext, invalid, bytes }` |
 | `crypto_at_rest::load_or_create_master_key()` | 取主密钥；缺失生成落盘，损坏拒绝重建 |
 | `crypto_at_rest::master_key_status()` | 主密钥来源与降级状态：`{ source, degraded, reason }` |
+| CLI 钥匙串后端（`security` / `secret-tool`，内部接缝） | 可注入 `CommandRunner` 抽象；macOS `find-generic-password` / `add-generic-password -U` / `delete-generic-password`（服务名 `buddy-switch`、账号 `master-key`）；Linux `secret-tool lookup` / `store`（secret 走 stdin）/ `clear`；命令非 0 退出按条目缺失处理；5s 超时杀进程；主密钥以十六进制串落库，避免原始非 UTF-8 字节穿 argv / stdin |
 | `crypto_at_rest::mark_migration_frozen(reason)` / `clear_migration_frozen()` / `frozen_marker()` | 冻结标记读写与状态 |
 | `crypto_at_rest::ensure_not_migration_frozen()` | 冻结闸门判定；未放行 `Ok(())`，冻结返回 `crypto.migration.frozen` 错误串 |
 | `backup::export_encrypted_backup(selection, password)` | 导出 `.buddy-backup`，成功后写冻结标记；标记失败回滚删除刚落盘的密封备份 |
@@ -139,6 +140,11 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | Trae 账号库密封落盘且磁盘无明文令牌 | `trae/account::tests::trae_account_store_sealed_no_plaintext` | 落盘字节无 `jwt`/`refresh_token`/`sk-` 明文；回读还原；损坏受控读报错；旧明文可入 |
 | Qoder 账号库密封落盘且磁盘无明文令牌 | `qoder/account::tests::qoder_account_store_sealed_no_plaintext` | 落盘字节无 `access_token`/`refresh_token`/`sk-` 明文；回读还原；损坏受控读报错；旧明文可入 |
 | Windows 凭据管理器条目读写往返（`#[cfg(windows)]`） | `…::钥匙串凭据条目写入读回并清理` | 写入 → 读回一致 → 删除后读为 `None`；测试清理不污染主密钥 |
+| CLI 十六进制编解码往返 | `…::cli_hex_encode_decode_roundtrip` | 编解码后钥材一致 |
+| CLI 输出解析：空白裁剪 / 空输出 / 坏 hex | `…::cli_output_parsing_trims_whitespace_and_rejects_bad_hex` | 换行空白可解析；空 → `None`；非法 hex / 长度错 → `Err` |
+| CLI 后端读取：缺失 → `None`，往返一致 | `…::cli_backend_load_missing_then_roundtrip` | 非 0 退出 → `None`；读回钥材一致；参数符合 `secret-tool lookup` |
+| CLI 后端写入：失败上抛，secret 通道区分 | `…::cli_backend_save_failure_and_secret_channel` | 非 0 退出 `Err`；Linux secret 走 stdin 不进 argv，macOS 走 argv |
+| CLI 后端写入成功与删除命令构造 | `…::cli_backend_save_success_and_clear_command` | 写入成功；`secret-tool clear` / `security delete-generic-password` 参数正确 |
 | 加密备份往返 + 冻结 + 解除 | `backup::tests::encrypted_backup_roundtrip_and_freezes` | 导出可导入，冻结可解除 |
 | 加密备份错误口令拒绝 | `backup::tests::encrypted_backup_wrong_password_rejected` | 预览失败 |
 | 旧明文备份可读 | `backup::tests::legacy_plaintext_backup_still_readable` | 解包成功 |
@@ -149,18 +155,22 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 1. **Trae / Qoder 账号库已密封**：两套库（live + 回收站）与 WB 同口径走 `seal_store_file` /
    `open_file_checked` 漏斗；读侧透明解密旧明文，写前备份幂等，损坏受控读报错不回落空库。
    分组 / 冷却 / 信用等元数据文件不含令牌，保持明文落盘。
-2. **主密钥托管**：Windows 走凭据管理器（`advapi32` 直接 FFI：`CredWriteW`/`CredReadW`/`CredDeleteW`，
-   `#[cfg(windows)]`，通用凭据条目 `buddy-switch/master-key`，本机持久化）；macOS Keychain /
-   Linux Secret Service 尚未接入，保留 `master.key` 0600/DACL 文件兜底并在 `master_key_status()`
-   明示 `degraded=true`。接缝：`KeySource` 枚举、`keyring_backend_load/save` 两端点；接入非 Windows
-   后端不改动信封格式。环境变量 `BUDDY_SWITCH_KEY_STORE=file` 可强制文件兜底（headless / Docker /
-   排障）。**测试构建（`#[cfg(test)]`）默认恒走文件兜底**，并行 core 测试不写真实系统钥匙串；唯一
-   钥匙串往返用例直接调 `wincred::*`，并用 RAII 守卫保证 panic 路径也清理条目。
+2. **主密钥托管（三平台后端）**：Windows 走凭据管理器（`advapi32` 直接 FFI：`CredWriteW`/`CredReadW`/`CredDeleteW`，
+   `#[cfg(windows)]`，通用凭据条目 `buddy-switch/master-key`，本机持久化）；macOS 走系统 `security`
+   命令行（`find-generic-password` / `add-generic-password -U` / `delete-generic-password`，服务名
+   `buddy-switch`、账号 `master-key`）；Linux 优先 `secret-tool`（libsecret），可执行缺失或失败时回落
+   `master.key` 0600/DACL 文件兜底并在 `master_key_status()` 明示 `degraded=true`。接缝：`KeySource`
+   枚举、`keyring_backend_load/save` 两端点、可注入 `CommandRunner`；后端不改动信封格式。主密钥以
+   十六进制串传给 CLI，避免原始非 UTF-8 字节穿 argv / stdin；每次命令 5s 超时杀进程，避免挂死。
+   环境变量 `BUDDY_SWITCH_KEY_STORE=file` 可强制文件兜底（headless / Docker / 排障）。**测试构建
+   （`#[cfg(test)]`）默认恒走文件兜底**，并行 core 测试不写真实系统钥匙串；Windows 钥匙串往返用例
+   直接调 `wincred::*` 并用 RAII 守卫保证 panic 路径也清理；CLI 后端用内存 fake runner 单测，不依赖
+   真实 `security` / `secret-tool`。
 3. **本机环境门禁**：`cargo test -p buddy-switch-core --lib` 依赖 dev-dependency
    `buddy-switch-vault` → `openssl-sys` 源码构建；本机 msys perl 无法完成该 Configure，
    单测在本机未全量跑通。已用 `cargo check -p buddy-switch-server -p buddy-switch-rust`、
    `npx tsc --noEmit`、`check:api`、`check:scope`、`check:proto`、`vitest` 验证；
-   core 单测由验收侧在去除 vault dev-dep 的临时副本中实际运行（R4 复跑 2240 passed / 0 failed / 10 ignored，带/不带 `BUDDY_SWITCH_KEY_STORE=file` 两轮均绿）。
+   core 单测由验收侧在去除 vault dev-dep 的临时副本中实际运行（R5 复跑 2246 passed / 0 failed / 10 ignored，带/不带 `BUDDY_SWITCH_KEY_STORE=file` 两轮均绿）。
 4. **备份页加密面板已接线**：`EncryptedBackupPanel` 含口令强度评估、导出二次确认、加密导入
    只读差异预览（复用 `BackupImportPreview`）、冻结横幅与二次确认解除；纯函数强度评估有
    vitest 覆盖（`backup-password-strength.test.ts`）。组件级渲染测试未引入（仓内无
