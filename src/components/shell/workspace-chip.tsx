@@ -37,6 +37,8 @@ export function WorkspaceChip() {
         <Button
           variant="ghost"
           size="sm"
+          /* 只读放行：工作区绑定是本机 UI 偏好（菜单项已标 safe），触发器一并放行。 */
+          data-readonly-safe
           className="h-8 gap-2 rounded-[10px] px-2.5 text-[12.5px] text-foreground/80 hover:bg-foreground/[0.06] hover:text-foreground"
           aria-label={t("topbar.workspace.aria")}
         >

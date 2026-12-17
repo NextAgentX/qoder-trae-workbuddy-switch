@@ -187,7 +187,7 @@ export const en = {
 
   // ---- IR-1 settings relocation notes (old section → new destination) ----
   "settings.relocation.title": "Where things moved",
-  "settings.relocation.description": "These settings will migrate to their destinations as the redesign lands. Existing sections remain reachable here.",
+  "settings.relocation.description": "These old settings have moved to their destinations; select an entry to go there.",
   "settings.relocation.item.1": "Accounts & sign-in → Accounts",
   "settings.relocation.item.2": "Check-in & credits → Overview actions and Accounts",
   "settings.relocation.item.3": "Gateway / routing / middleware → Gateway · Routing",

@@ -225,6 +225,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const context = useMemo<PaletteContext>(
     () => ({
       t,
+      product,
       currentScope,
       scopes: visibleScopes,
       scopeShortcutIndex: plan.bindings,
@@ -234,7 +235,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       actions: collectPaletteActions(),
       services,
     }),
-    [t, currentScope, plan, accounts, navigate, services],
+    [t, product, currentScope, plan, accounts, navigate, services],
   );
 
   const items = useMemo(() => buildPaletteItems(context), [context]);

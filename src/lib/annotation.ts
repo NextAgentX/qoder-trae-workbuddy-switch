@@ -1,10 +1,10 @@
 /**
- * 规格标注模式（交互重设计 2026-12 §8）。
+ * 规格标注模式（交互重设计 2026-12 §8 / IDP-5）。
  *
  * ## 边界
  *
- * - 仅开发 / 评审可用：`import.meta.env.DEV` 或显式注入查询参数 `?anno=1`；
- *   生产构建下开关不出现，默认 UI 不变；
+ * - 仅开发 / 评审可用：**生产构建恒隐藏**；DEV 构建默认开启，`?anno=0` 可在开发时
+ *   临时关闭。查询参数只在开发构建内有效，生产下带 `?anno` 也不出现；
  * - 偏好存本机 localStorage（渲染层偏好），不进工作区 Profile；
  * - 标注态只是在 `<body>` 上加 `anno-on` 类名供评审样式挂载，不参与运行时数据解析。
  */
@@ -12,14 +12,25 @@ import { useSyncExternalStore } from "react";
 
 const STORAGE_KEY = "buddy-switch.annotation";
 
-/** 是否允许标注模式出现（DEV 或显式注入参数）。 */
-export function annotationAllowed(): boolean {
-  if (import.meta.env.DEV) return true;
+/** 读取 `?anno=` 参数：是否显式关闭（`anno=0` / `false`）。 */
+function readParamOff(): boolean {
   try {
-    return new URLSearchParams(window.location.search).has("anno");
+    const value = new URLSearchParams(window.location.search).get("anno");
+    return value === "0" || value === "false";
   } catch {
     return false;
   }
+}
+
+/** 纯函数：生产恒隐藏；DEV 下除非显式 `?anno=0` 否则允许。 */
+export function annotationAllowedPure(envDev: boolean, paramOff: boolean): boolean {
+  if (!envDev) return false;
+  return !paramOff;
+}
+
+/** 是否允许标注模式出现（IDP-5：生产隐藏，仅 DEV 构建保留）。 */
+export function annotationAllowed(): boolean {
+  return annotationAllowedPure(Boolean(import.meta.env.DEV), readParamOff());
 }
 
 function readStored(): boolean {
@@ -65,4 +76,10 @@ export function useAnnotationEnabled(): [boolean, () => void] {
 export function applyAnnotationBodyClass(): void {
   if (typeof document === "undefined") return;
   document.body.classList.toggle("anno-on", current);
+}
+
+/** 移除标注类名（组件卸载时清理，避免 TopBar 未挂载后 body 类名陈旧）。 */
+export function removeAnnotationBodyClass(): void {
+  if (typeof document === "undefined") return;
+  document.body.classList.remove("anno-on");
 }

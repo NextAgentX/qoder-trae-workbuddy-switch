@@ -35,8 +35,8 @@
 
 import { accountSearchText, matchesAccountQuery } from "@/lib/account-search";
 import { displayText } from "@/lib/display-text";
-import type { Destination } from "@/lib/platforms/registry";
-import { DESTINATION_LABEL_KEY, platformDescriptor } from "@/lib/platforms/registry";
+import type { Destination, Product } from "@/lib/platforms/registry";
+import { DESTINATION_LABEL_KEY, destinationAvailable, platformDescriptor } from "@/lib/platforms/registry";
 import type { Translate } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/zh";
 import type { Scope } from "@/lib/scope";
@@ -109,6 +109,8 @@ export interface PaletteServices {
 /** `buildPaletteItems` 的全部输入 —— 纯数据，便于门禁构造。 */
 export interface PaletteContext {
   t: Translate;
+  /** 当前路由所属平台（页面组按能力门控，与侧栏同一口径）。 */
+  product: Product;
   currentScope: Scope;
   scopes: readonly Scope[];
   /** 作用域 → 快捷键序号；降级时为空 Map（序号提示据此渲染）。 */
@@ -187,8 +189,9 @@ function accountTitle(account: PaletteAccount): string {
 export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
   const items: PaletteItem[] = [];
 
-  // ── 页面组：当前作用域的全部目的地（IR-1：11 个） ──────────────────
+  // ── 页面组：当前作用域可用目的地（能力门控，与侧栏 `destinationAvailable` 同一口径） ──
   for (const dest of ctx.destinations) {
+    if (!destinationAvailable(ctx.product, dest)) continue;
     const title = ctx.t(DESTINATION_LABEL_KEY[dest]);
     items.push({
       id: `page:${dest}`,

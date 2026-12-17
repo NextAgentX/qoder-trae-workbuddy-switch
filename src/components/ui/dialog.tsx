@@ -61,7 +61,7 @@ function DialogOverlay({
  * 同 variant 同属性叠加时**谁生效取决于 Tailwind 生成顺序**（不是 class 书写顺序），
  * 靠 `!important` 兜底等于把可预测性换成运气。
  */
-type DialogWidth = "default" | "wide";
+type DialogWidth = "default" | "wide" | "max";
 
 function DialogContent({
   className,
@@ -105,7 +105,11 @@ function DialogContent({
              `getAnimationName()` 读到 `none`，`Presence` **立即卸载**，「关弹窗 ⇒ 节点消失」
              从此不依赖任何动画事件。进入动画保留（挂载不等待事件，无此风险）。 */
           "bg-popover data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 fixed left-[50%] top-[6vh] z-50 grid max-h-[calc(100dvh_-_12vh)] w-full max-w-[calc(100%_-_2rem)] -translate-x-1/2 rounded-[16px] border shadow-overlay duration-200",
-          width === "wide" ? "sm:max-w-[620px]" : "sm:max-w-[420px]",
+          width === "wide"
+            ? "sm:max-w-[620px]"
+            : width === "max"
+              ? "sm:max-w-[760px]"
+              : "sm:max-w-[420px]",
           /* `flush` 自己管滚动（三段式：页头 / 可滚正文 / 钉底动作条），别再叠 `overflow-y-auto`
              与它的 `overflow-hidden` 抢同一属性。 */
           flush ? "gap-0 overflow-hidden p-0" : "gap-4 overflow-y-auto p-5",
@@ -116,6 +120,8 @@ function DialogContent({
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
+            /* 只读放行：关闭弹窗是导航 / 视图退出，不是写操作。 */
+            data-readonly-safe
             className="ring-offset-background focus:ring-ring data-[state=open]:bg-accent data-[state=open]:text-muted-foreground absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
           >
             <XIcon />
