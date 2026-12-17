@@ -59,4 +59,13 @@ describe("M-9 导航 / 偏好控件只读 safe 标记", () => {
   it("Dialog 关闭按钮放行（不被只读守卫误拦）", () => {
     expect(markerNear("components/ui/dialog.tsx", 'data-slot="dialog-close"')).toBe(true);
   });
+
+  it("应用设置抽屉：三个更多入口与 Sheet 关闭钮放行（第二轮验收 N-1/N-2）", () => {
+    const drawer = readFileSync(path.join(SRC, "components/shell/app-settings-drawer.tsx"), "utf8");
+    expect(drawer).toMatch(/data-readonly-safe[\s\S]{0,400}onClick=/);
+    expect(drawer).toContain("onOpenClientSettings");
+    expect(drawer).toContain("onOpenSkills");
+    expect(drawer).toContain("onOpenDonate");
+    expect(markerNear("components/ui/sheet.tsx", 'data-slot="sheet-close"')).toBe(true);
+  });
 });

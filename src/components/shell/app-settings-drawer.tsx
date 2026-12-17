@@ -49,6 +49,7 @@ function EntryRow({
   return (
     <button
       type="button"
+      data-readonly-safe
       onClick={onClick}
       className="flex w-full min-w-0 items-center gap-3.5 border-b border-border px-4 py-[13px] text-left transition-colors last:border-b-0 hover:bg-accent"
     >
