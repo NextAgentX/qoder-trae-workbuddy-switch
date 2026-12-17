@@ -153,6 +153,14 @@ pub fn record_selection(
         failover: record.failover,
         client: record.client,
         model_fallback: record.model_fallback,
+        // S0 新增可选字段（group / rules / middleware / stickyReason / privacyMasked /
+        // failoverEvents）：接线由后续工作流（WS-3 / WP-A / WP-B）填充，这里默认空值。
+        group: None,
+        rules: Vec::new(),
+        middleware: Vec::new(),
+        sticky_reason: None,
+        privacy_masked: None,
+        failover_events: Vec::new(),
     };
     log.append(decision)
 }

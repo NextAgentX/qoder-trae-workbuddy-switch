@@ -1,0 +1,246 @@
+//! 网关中间件管线（WP-A，S0 底座）。
+//!
+//! S0 只交付：trait 契约、链执行器（[`chain`]）、空链 no-op、失败隔离与审计记录形状；
+//! 8 条内置中间件的实际改写逻辑在 S1–S2 落地（见 spec §3.1）。
+//!
+//! ## 红线（§1.3 / §5.3）
+//!
+//! - **链默认空**：未注册任何中间件时，请求 / 响应字节 0 变化；既有网关测试全部保持通过。
+//! - **审计不含正文**：记录只含字段路径 / 耗时 / id / 结果，绝不记正文与值。
+//! - **超时与失败语义**：单条默认 50 ms（可配 1–2000 ms），整链 150 ms 上限；
+//!   超时 / panic 按中间件声明的 `onError` 处理：
+//!   - `keep` = fail-open：保持原文（事件照发），写错误审计；
+//!   - `reject` = fail-closed：中断并返回拒绝错误（隐私遮罩专用）。
+//!
+//! ## 与插件宿主的衔接（WS-S0-CORE）
+//!
+//! 本模块只持有「热路径 trait + 链执行器」；注册表 / 选项 schema / 审计事件落盘 /
+//! 快照热更新由核心侧 `plugin_host/middleware.rs` 承担。宿主通过
+//! [`chain::MiddlewareChain`] 构造链，经 [`current_chain`] / [`set_chain`] 注入网关；
+//! 飞行请求结束后旧快照释放（spec §2.5 热更新）。
+//!
+//! S0 不引入新依赖：trait 钩子为同步签名，链执行器在隔离任务内调用；
+//! real 改写（S1）如需异步 IO，再扩 trait 形状（当前不引 `async-trait`）。
+
+pub mod chain;
+
+use std::sync::{Arc, RwLock};
+
+use serde::{Deserialize, Serialize};
+
+pub use chain::{ChainResult, MiddlewareChain, MiddlewareInvoke, MiddlewareOutcome};
+
+/// 钩子种类（清单 v2 `hooks` 字段的网关侧镜像）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hook {
+    /// 请求进入（鉴权 + 命名空间解析之后、选号之前）。
+    OnRequest,
+    /// 流式单事件（O(1) 轻操作；不得缓冲整段）。
+    OnEvent,
+    /// 响应收尾（非流式整体 / 流式结束之后）。
+    OnResponse,
+}
+
+/// 失败语义：`keep` = fail-open，`reject` = fail-closed。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnError {
+    Keep,
+    Reject,
+}
+
+/// 超时下限（ms，spec §2.4 `timeoutMs`：1–2000）。
+pub const MIN_TIMEOUT_MS: u64 = 1;
+/// 超时上限（ms）。
+pub const MAX_TIMEOUT_MS: u64 = 2000;
+/// 单条默认超时（ms）。
+pub const DEFAULT_TIMEOUT_MS: u64 = 50;
+/// 整链超时上限（ms，spec §3.1 / §3.5）。
+pub const CHAIN_TIMEOUT_MS: u64 = 150;
+
+/// 中间件元数据（清单 v2 中间件必填项的网关侧镜像；S0 由注册表 / 测试构造）。
+#[derive(Debug, Clone)]
+pub struct MiddlewareMeta {
+    /// 中间件 id（kebab-case，与外部插件同命名空间）。
+    pub id: String,
+    /// 链路顺序；同序按 [`MiddlewareMeta::id`] 字典序（确定性）。
+    pub order: i32,
+    /// 声明的钩子；链执行器只调用声明过的钩子。
+    pub hooks: Vec<Hook>,
+    /// 失败语义（超时 / panic / 钩子异常按此处理）。
+    pub on_error: OnError,
+    /// 单条超时（ms，规范化到 1–2000）。
+    pub timeout_ms: u64,
+}
+
+impl MiddlewareMeta {
+    /// 规范化超时：clamp 到 1–2000；`0` / 非法回落默认 50 ms。
+    pub fn normalize_timeout_ms(raw: u64) -> u64 {
+        match raw {
+            0 => DEFAULT_TIMEOUT_MS,
+            t if t < MIN_TIMEOUT_MS => MIN_TIMEOUT_MS,
+            t if t > MAX_TIMEOUT_MS => MAX_TIMEOUT_MS,
+            t => t,
+        }
+    }
+
+    /// 该中间件是否声明了指定钩子。
+    pub fn declares(&self, hook: Hook) -> bool {
+        self.hooks.contains(&hook)
+    }
+}
+
+/// 请求上下文：协议 / 客户端 / 命名空间 / 模型 / 请求体 JSON。
+///
+/// S0 只承载元数据与 body 句柄；改写语义由 S1 内置中间件实现。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequestCtx {
+    /// 入站协议：`chat` / `messages` / `responses`。
+    pub protocol: String,
+    /// 接入客户端绑定（统一网关 Key 的 `client`）；无绑定为 `None`。
+    pub client: Option<String>,
+    /// 命名空间 id（解析后的目标段）。
+    pub namespace: Option<String>,
+    /// 请求模型名（裸名）。
+    pub model: String,
+    /// 请求体（JSON Value；S0 不解析语义，改写由 S1 落地）。
+    pub body: serde_json::Value,
+    /// 本次链路追踪 id（仅元数据，不据此反推身份）。
+    pub trace_id: Option<String>,
+}
+
+/// 流式事件上下文：单条事件 O(1) 轻操作；不缓冲整段。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EventCtx {
+    /// 入站协议：`chat` / `messages` / `responses`。
+    pub protocol: String,
+    /// 事件序号（便于审计定位；不含正文）。
+    pub index: u64,
+    /// 单条事件 JSON。
+    pub event: serde_json::Value,
+}
+
+/// 响应收尾上下文。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResponseCtx {
+    /// 入站协议：`chat` / `messages` / `responses`。
+    pub protocol: String,
+    /// 响应状态码（HTTP 状态）。
+    pub status: u16,
+    /// 响应体（JSON Value；S0 不读响应体，遮罩回填在 S1 挂点生效）。
+    pub body: serde_json::Value,
+}
+
+/// 审计结果状态：放行 / 拒绝(机器码) / 错误(kind)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MiddlewareAuditStatus {
+    Continue,
+    Rejected { code: String },
+    Error { kind: String },
+}
+
+/// 一条可审计记录：只含 id / 钩子 / 耗时 / 字段路径 / 状态；**绝不记正文与值**。
+///
+/// 形状对应 spec §3.1 `route_decisions.middleware: [{id, hook, ms, fields}]`；
+/// `fields` 为字段路径（如 `messages[3].content`），不含任何取值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MiddlewareAuditRecord {
+    pub id: String,
+    pub hook: Hook,
+    /// 本次调用耗时（毫秒）。
+    pub ms: u64,
+    /// 触达 / 改写的字段路径（不记值）。
+    pub fields: Vec<String>,
+    pub status: MiddlewareAuditStatus,
+}
+
+/// 中间件 trait（WP-A 扩展点契约）。
+///
+/// S0 内置 8 条中间件尚未落地；本 trait 先冻结：
+/// - 三个钩子按 [`Hook`] 声明；链执行器只调用声明过的钩子。
+/// - 钩子为同步签名：S0 不存在跨 `.await` 的内部状态；real 改写（S1）如需异步 IO，
+///   再扩 trait 形状（当前 crate 不引 `async-trait`，保持零新增依赖）。
+pub trait Middleware: Send + Sync + 'static {
+    /// 元数据（id / 顺序 / 钩子 / 失败语义 / 超时）。
+    fn meta(&self) -> &MiddlewareMeta;
+
+    /// 请求钩子：默认放行、不触达字段。
+    fn on_request(&self, _ctx: &mut RequestCtx) -> MiddlewareInvoke {
+        MiddlewareInvoke::default()
+    }
+
+    /// 流式事件钩子：默认放行、不触达字段。
+    fn on_event(&self, _ctx: &mut EventCtx) -> MiddlewareInvoke {
+        MiddlewareInvoke::default()
+    }
+
+    /// 响应收尾钩子：默认放行、不触达字段。
+    fn on_response(&self, _ctx: &mut ResponseCtx) -> MiddlewareInvoke {
+        MiddlewareInvoke::default()
+    }
+}
+
+/// 进程内当前链快照（S0 默认空链；`None` 即空链）。
+///
+/// 宿主（PluginHost 热更新）经 [`set_chain`] 原子替换；飞行请求持有的旧快照在结束后释放。
+static CURRENT_CHAIN: RwLock<Option<Arc<MiddlewareChain>>> = RwLock::new(None);
+
+/// 取当前链快照（克隆 `Arc`，廉价；未注入时返回共享空链）。
+pub fn current_chain() -> Arc<MiddlewareChain> {
+    CURRENT_CHAIN
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .unwrap_or_else(|| Arc::new(MiddlewareChain::empty()))
+}
+
+/// 热更新：原子替换当前链快照（旧快照在飞行请求结束后释放）。
+pub fn set_chain(chain: Arc<MiddlewareChain>) {
+    if let Ok(mut guard) = CURRENT_CHAIN.write() {
+        *guard = Some(chain);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_meta_timeout_is_normalized() {
+        assert_eq!(MiddlewareMeta::normalize_timeout_ms(0), DEFAULT_TIMEOUT_MS);
+        assert_eq!(MiddlewareMeta::normalize_timeout_ms(1), 1);
+        assert_eq!(MiddlewareMeta::normalize_timeout_ms(2000), 2000);
+        assert_eq!(MiddlewareMeta::normalize_timeout_ms(2001), MAX_TIMEOUT_MS);
+        assert_eq!(MiddlewareMeta::normalize_timeout_ms(50), 50);
+    }
+
+    #[test]
+    fn default_middleware_hooks_pass_through() {
+        /// 测试用最小中间件：默认 trait 实现，不声明钩子外的行为。
+        struct Noop {
+            meta: MiddlewareMeta,
+        }
+
+        impl Middleware for Noop {
+            fn meta(&self) -> &MiddlewareMeta {
+                &self.meta
+            }
+        }
+
+        let mw = Noop {
+            meta: MiddlewareMeta {
+                id: "mw-noop".to_string(),
+                order: 10,
+                hooks: vec![Hook::OnRequest],
+                on_error: OnError::Keep,
+                timeout_ms: DEFAULT_TIMEOUT_MS,
+            },
+        };
+        let mut req = RequestCtx::default();
+        let invoke = mw.on_request(&mut req);
+        assert_eq!(invoke.outcome, MiddlewareOutcome::Continue);
+        assert!(invoke.fields.is_empty());
+    }
+}
