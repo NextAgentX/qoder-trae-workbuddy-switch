@@ -72,7 +72,11 @@ import {
 import { copyText } from "@/lib/clipboard";
 import { displayText } from "@/lib/display-text";
 import { formatDate } from "@/lib/format";
-import { buildHealthTimelineSection } from "@/lib/health-timeline";
+import {
+  buildFailureStateSection,
+  buildHealthTimelineSection,
+  classifyFailureState,
+} from "@/lib/health-timeline";
 import { regionDescriptor } from "@/lib/region";
 import { scopeOf } from "@/lib/scope";
 import type { ExtensionSwitchOptions, LinkedSwitchReport, LinkedSwitchSelection } from "@/lib/switch-session-links";
@@ -2023,6 +2027,18 @@ function RegionPanel({ region }: { region: Region }) {
   const healthTimelineSection: DetailSection | null = detail
     ? buildHealthTimelineSection(detailTimeline, t)
     : null;
+  // B3 · 失效四态徽章 + 下一步（只读消费既有 needsRelogin / reason / transientError / 过期时刻）。
+  const failureStateSection: DetailSection | null = detail
+    ? buildFailureStateSection(
+        classifyFailureState({
+          reason: detail.needsReloginReason,
+          expired: detail.expiresAt != null && detail.expiresAt < Date.now(),
+          needsRelogin: detail.needsRelogin,
+          transientError: detail.refreshTransientError,
+        }),
+        t,
+      )
+    : null;
 
   const detailSections: DetailSection[] = detail
     ? [
@@ -2053,6 +2069,7 @@ function RegionPanel({ region }: { region: Region }) {
             },
           ],
         },
+        ...(failureStateSection ? [failureStateSection] : []),
         ...(healthTimelineSection ? [healthTimelineSection] : []),
       ]
     : [];

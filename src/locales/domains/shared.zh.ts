@@ -875,6 +875,9 @@ export const zh = {
   // B1 · 抽屉「健康时间线」区块（刷新成功 / 被吊销 / 归因）。
   "shared.drawer.health.title": "健康时间线",
   // B3 · 失效四态标签与下一步动作（与后端 `FailureState` 协议标识逐字对齐）。
+  "shared.failureState.sectionTitle": "失效状态",
+  "shared.failureState.statusLabel": "状态",
+  "shared.failureState.nextActionLabel": "下一步",
   "shared.failureState.localExpired": "本地凭据过期",
   "shared.failureState.localExpired.nextAction": "先尝试刷新；仍失败则重新登录该账号。",
   "shared.failureState.revoked": "凭据被吊销",

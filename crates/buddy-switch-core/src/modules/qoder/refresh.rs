@@ -98,21 +98,14 @@ pub async fn refresh_for(region: QoderRegion, uid: &str) -> Result<Value, String
     let refreshed = match refreshed_result {
         Ok(value) => value,
         Err(error) => {
-            let lower = error.to_ascii_lowercase();
-            let code = if lower.contains("http 401") {
-                401
-            } else if lower.contains("http 403") {
-                403
-            } else if lower.contains("http 429") {
-                429
-            } else {
-                0
-            };
+            // R3-6 · 口径统一：拿到 HTTP status 才透传 `Some(status)`；无 status（网络层 /
+            // 业务码拒绝）统一 `None`，不伪造 0 充当状态码。与网关侧 routes 口径一致。
+            let code = credential_health::http_status_from_error(&error);
             let _ = crate::modules::risk_control::record_platform_response(
                 "qoder",
                 region_key,
                 uid,
-                code,
+                code.unwrap_or(0),
                 error.clone(),
             );
             // B1 · 凭据被拒落到台账（401/403 视为吊销；其它码按 transient 也留痕，source 标 refresh）。
@@ -120,7 +113,7 @@ pub async fn refresh_for(region: QoderRegion, uid: &str) -> Result<Value, String
                 "qoder",
                 region_key,
                 uid,
-                Some(code),
+                code,
                 Some(&rt_fp_before),
                 "refresh",
                 &error,

@@ -36,7 +36,11 @@ import { TraeAccountCard, formatCredits, formatExpiryTime, jwtBadge, shortTime, 
 import { secondsToMs, toDetailPacks } from "@/lib/credit-packs";
 import { TRAE_EXPIRING_SOON_MS, expiringSubtextAmount, summarizeExpiring } from "@/lib/credit-expiry";
 import { formatAbsoluteTime } from "@/lib/catalog-source";
-import { buildHealthTimelineSection } from "@/lib/health-timeline";
+import {
+  buildFailureStateSection,
+  buildHealthTimelineSection,
+  classifyFailureState,
+} from "@/lib/health-timeline";
 import { creditExpiryFromPacks, pickPriorityAccountId } from "@/lib/credit-priority";
 import { REFRESH_DONE_LABEL, useAccountRefreshBusy, type AccountRefreshKind } from "@/lib/account-refresh";
 import { TraeExportAccountsDialog } from "@/components/trae-export-accounts-dialog";
@@ -1764,6 +1768,26 @@ export default function TraeAccountsPage() {
   const healthTimelineSection: DetailSection | null = detail
     ? buildHealthTimelineSection(detailTimeline, t)
     : null;
+  // B3 · 失效四态徽章 + 下一步（终态冷却 → revoked；可自愈冷却 → transient；JWT 过期 → local_expired）。
+  const failureStateSection: DetailSection | null = detail
+    ? (() => {
+        const terminal = cooldownNeedsAttention(detail.cooldownType);
+        const retryable =
+          Boolean(detail.cooldownType) &&
+          !terminal &&
+          detail.cooldownType !== "PlanLimit" &&
+          detail.cooldownType !== "BadRequest";
+        return buildFailureStateSection(
+          classifyFailureState({
+            reason: detail.cooldownReason,
+            expired: detail.jwtStatus === "expired",
+            terminal,
+            retryable,
+          }),
+          t,
+        );
+      })()
+    : null;
   const detailSections: DetailSection[] = detail
     ? [
         {
@@ -1839,6 +1863,7 @@ export default function TraeAccountsPage() {
             },
           ],
         },
+        ...(failureStateSection ? [failureStateSection] : []),
         ...(healthTimelineSection ? [healthTimelineSection] : []),
       ]
     : [];

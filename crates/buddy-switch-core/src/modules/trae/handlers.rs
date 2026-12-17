@@ -695,11 +695,13 @@ pub async fn run_jwt_refresh_cycle() -> Value {
                 Err(error) => {
                     failed += 1;
                     // B1 · 凭据被拒落台账（source=refresh）。
+                    // R3-6 · 口径统一：拿到 HTTP status 才透传 `Some(status)`；无 status 统一 `None`。
+                    let status_code = credential_health::http_status_from_error(&error);
                     let _ = credential_health::record_revocation(
                         "trae",
                         target.region().as_str(),
                         &user_id,
-                        None,
+                        status_code,
                         Some(&rt_fp_before),
                         "refresh",
                         &error,

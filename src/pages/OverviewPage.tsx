@@ -30,7 +30,7 @@ import { useScope } from "@/lib/use-scope";
 import { useScopeStatus, type ScopeStatus } from "@/lib/use-scope-status";
 import { cn } from "@/lib/utils";
 import { useAccountsStore } from "@/stores/accounts";
-import { alertsForScope, doctorConcernItems } from "@/lib/overview-pending";
+import { alertsForScope, doctorConcernItems, pendingClientVersion } from "@/lib/overview-pending";
 import type { CredentialHealthAlert, DoctorCheckItem } from "@/lib/types";
 
 /** Token 到期前的预警窗口：24 小时。 */
@@ -317,8 +317,13 @@ export default function OverviewPage() {
       });
     }
 
-    /* A4：客户端版本超出已验证区间 ⇒ 一条可操作待办；版本探测不到 / 坏版本号不判越界。 */
-    const clientVersion = scopeStatus.clientVersion ?? slice.status?.version ?? null;
+    /* A4：客户端版本超出已验证区间 ⇒ 一条可操作待办；版本探测不到 / 坏版本号不判越界。
+       口径见 `pendingClientVersion`：只认客户端版本，非 WB 产品探测缺失回落 null，不冒充。 */
+    const clientVersion = pendingClientVersion({
+      product,
+      scopeClientVersion: scopeStatus.clientVersion,
+      sliceStatusVersion: slice.status?.version ?? null,
+    });
     if (compatStatus(product, clientVersion) === "outOfRange") {
       list.push({
         key: "versionOutOfRange",

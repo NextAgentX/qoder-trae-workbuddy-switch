@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { alertsForScope, doctorConcernItems } from "@/lib/overview-pending";
+import { alertsForScope, doctorConcernItems, pendingClientVersion } from "@/lib/overview-pending";
 import type { CredentialHealthAlert, DoctorCheckItem } from "@/lib/types";
 
 function item(id: string, status: DoctorCheckItem["status"]): DoctorCheckItem {
@@ -37,5 +37,31 @@ describe("alertsForScope", () => {
 
   it("作用域不匹配时返回空", () => {
     expect(alertsForScope(alerts, "qoder", "cn")).toEqual([]);
+  });
+});
+
+describe("pendingClientVersion", () => {
+  it("优先用作用域快照探测到的客户端版本", () => {
+    expect(
+      pendingClientVersion({ product: "trae", scopeClientVersion: "2.1.0", sliceStatusVersion: "9.9.9" }),
+    ).toBe("2.1.0");
+  });
+
+  it("WorkBuddy 探测缺失时回落 WB 切片客户端版本", () => {
+    expect(
+      pendingClientVersion({ product: "workbuddy", scopeClientVersion: null, sliceStatusVersion: "1.8.3" }),
+    ).toBe("1.8.3");
+    expect(
+      pendingClientVersion({ product: "workbuddy", scopeClientVersion: undefined, sliceStatusVersion: null }),
+    ).toBeNull();
+  });
+
+  it("非 WB 产品探测缺失时回落 null，不拿 WB 切片版本冒充", () => {
+    expect(
+      pendingClientVersion({ product: "qoder", scopeClientVersion: null, sliceStatusVersion: "1.8.3" }),
+    ).toBeNull();
+    expect(
+      pendingClientVersion({ product: "trae", scopeClientVersion: "", sliceStatusVersion: "1.8.3" }),
+    ).toBeNull();
   });
 });

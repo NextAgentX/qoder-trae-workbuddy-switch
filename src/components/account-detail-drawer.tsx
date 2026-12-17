@@ -68,6 +68,8 @@ export interface DetailRow {
   mono?: boolean;
   /** 悬停完整值（`value` 被截断时）。 */
   title?: string;
+  /** 值的失效色调（B3 四态徽章行用；缺省沿用普通前景色）。 */
+  tone?: "bad" | "warn" | "neutral";
 }
 
 /**
@@ -812,6 +814,8 @@ export function AccountDetailDrawer({
                           className={cn(
                             "min-w-0 truncate text-right text-foreground/80",
                             row.mono && "font-mono tabular-nums",
+                            row.tone === "bad" && "text-destructive",
+                            row.tone === "warn" && "text-warning",
                           )}
                           title={row.title ?? row.value}
                         >

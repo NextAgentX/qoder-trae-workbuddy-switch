@@ -792,6 +792,9 @@ export const en = {
   // B1 · drawer "Health timeline" section (refresh success / revoked / attribution).
   "shared.drawer.health.title": "Health timeline",
   // B3 · failure-state labels and next actions (aligned to backend `FailureState` ids).
+  "shared.failureState.sectionTitle": "Failure state",
+  "shared.failureState.statusLabel": "Status",
+  "shared.failureState.nextActionLabel": "Next step",
   "shared.failureState.localExpired": "Local credentials expired",
   "shared.failureState.localExpired.nextAction": "Try refreshing first; re-login if it still fails.",
   "shared.failureState.revoked": "Credentials revoked",

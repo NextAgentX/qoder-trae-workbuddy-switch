@@ -86,6 +86,7 @@ scripts/check-platforms.cjs     # 本体系的门禁（进 npm run build）
 
 > 下界是代码内置兜底 / 协议锚点，不等于「实测兼容下限」；上界一律未设（没有证据证明更新版本会破坏）。
 > 概览 `OutOfRange` 待办与设置页「已验证版本区间」标注已接线三平台（WB / Trae / Qoder）；Trae 版本取既有探测路径 `get_trae_variants` 的 `version`，Qoder 现有探测路径不暴露已装客户端版本 ⇒ 诚实置 `null`，不判越界（见 §7）。
+> 待办判定的版本口径是**客户端版本**（本机装的 WorkBuddy / Trae / Qoder），不是本工具自身版本；前端取值见 `lib/overview-pending.ts::pendingClientVersion`：WB 探测缺失可回落 WB 切片 `status.version`（同为 WB 客户端版本），Trae / Qoder 探测缺失一律回落 `null`（`unknown`），不拿 WB 切片版本或工具版本冒充。
 
 #### Trae 为什么区间是开放界（R3 收口说明）
 
@@ -183,7 +184,7 @@ Trae 客户端在仓库内存在**三套互不对齐的版本流**，分别服�
 
 | 请求 | 落点 | R3 状态 |
 |:--|:--|:--|
-| Trae / Qoder 概览待办接线 | 概览页 `OverviewPage.tsx` | **已闭环**：概览待办按 `compatStatus(product, 探测版本)` 通用挂载；版本取自 `useScopeStatus` 快照（Trae 接 `get_trae_variants` 的 `version`；Qoder 无现存探测路径 ⇒ `null`，不判越界）。设置页三平台区间标注已挂。 |
+| Trae / Qoder 概览待办接线 | 概览页 `OverviewPage.tsx` | **已闭环**：概览待办按 `compatStatus(product, 探测版本)` 通用挂载；版本取自 `useScopeStatus` 快照，经 `pendingClientVersion` 收口（WB 探测缺失回落切片 `status.version`；Trae 接 `get_trae_variants` 的 `version`；Qoder 无现存探测路径 ⇒ `null`，不判越界，也不回落 WB 版本）。设置页三平台区间标注已挂。 |
 | 插件状态 / 兼容判定命令暴露 | Tauri 命令 + server 路由 + 前端 `api.ts` / `types.ts` | **已闭环**：`list_plugins` / `set_plugin_enabled` / `set_plugin_order` / `list_platform_manifests` / `get_platform_manifest` / `platform_compat_status` 六命令两端同构；只读清单 + 受控写（外部插件显式启用才加载）。 |
 | 外部插件目录加载 | `~/.buddy-switch/plugins/<id>/manifest.json` | **已闭环**：`scan_external_manifests` 扫描随仓内置 + 外部目录，解析失败 / id 重复进 `scanErrors`；外部默认不加载，须显式启用；E3 钉扎 / 权限 / 审计裁决沿用 §5。 |
 
