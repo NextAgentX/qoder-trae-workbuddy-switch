@@ -5,6 +5,7 @@ import { ArrowRight, Globe, MonitorSmartphone, ShieldAlert } from "lucide-react"
 import { QoderLocalSourceRow } from "@/components/qoder/qoder-local-source-row";
 import { TimesEditor } from "@/components/schedule-times-editor";
 import { BackupSection } from "@/components/settings/backup-section";
+import { PluginSection } from "@/components/settings/plugin-section";
 import { SettingsFieldRow, SettingsGroup } from "@/components/settings-primitives";
 import { verifiedRangeLabel } from "@/lib/platforms/compat";
 import {
@@ -490,6 +491,9 @@ export default function QoderSettingsPage() {
               </CardContent>
             </SettingsGroup>
           )}
+
+          {/* ---- 插件管理：本机全局目录，与 WorkBuddy / Trae 共用同一组件 ---- */}
+          {section === "plugins" && <PluginSection />}
 
           {section === "backup" && <BackupSection />}
 

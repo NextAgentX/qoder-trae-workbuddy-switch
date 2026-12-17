@@ -70,15 +70,14 @@ export const SETTINGS_SUBNAV: readonly SettingsSubnavItem[] = [
 /** WorkBuddy：除 Qoder 专属的「网络」外全有内容。 */
 export const WB_SETTINGS_SECTIONS = SETTINGS_SUBNAV.filter((item) => item.id !== "network");
 
-/** Trae：「网络与代理」并进「客户端」（PLAN §3.9），没有 CodeBuddy CLI，也不展示插件目录。 */
+/** Trae：「网络与代理」并进「客户端」（PLAN §3.9），没有 CodeBuddy CLI；插件目录是本机全局能力，三平台同视图。 */
 export const TRAE_SETTINGS_SECTIONS = SETTINGS_SUBNAV.filter(
-  (item) => item.id !== "network" && item.id !== "cli" && item.id !== "plugins",
+  (item) => item.id !== "network" && item.id !== "cli",
 );
 
 /**
- * Qoder：五处有真内容 —— 账号与登录、计划任务（签到 / 令牌保活）、
- * 客户端检测、网络（出站代理）、备份与恢复。其余项在 Qoder 侧**没有设置项**，
- * 摆上去就是假控件（点了只有一句「尚未接入」，比不摆更糟）。
+ * Qoder：账号与登录、计划任务（签到 / 令牌保活）、客户端检测、网络（出站代理）、
+ * 插件管理、备份与恢复。其余项在 Qoder 侧**没有设置项**，摆上去就是假控件。
  * 对应功能落地后，把它的 id 加进这里即可。
  */
 const QODER_SECTION_IDS: readonly SettingsSubnavId[] = [
@@ -86,6 +85,7 @@ const QODER_SECTION_IDS: readonly SettingsSubnavId[] = [
   "client",
   "network",
   "schedule",
+  "plugins",
   "backup",
 ];
 

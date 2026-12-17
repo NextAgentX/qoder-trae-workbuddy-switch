@@ -5401,6 +5401,8 @@ export interface QoderProgramStatus {
 export interface QoderProgramsView {
   region: string;
   programs: QoderProgramStatus[];
+  /** 探测到的已装客户端版本；读不到为 `null` ⇒ Unknown（见 qoder/version_probe）。 */
+  clientVersion?: string | null;
 }
 
 /** 切换结果（**不含令牌明文**，只有掩码与写入目标）。 */
