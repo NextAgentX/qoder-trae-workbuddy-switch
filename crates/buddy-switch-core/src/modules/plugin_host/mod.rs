@@ -15,6 +15,7 @@ pub mod builtin;
 pub mod load_gate;
 pub mod registry;
 pub mod state;
+pub mod traits;
 pub mod validate;
 
 pub use audit::{
@@ -24,6 +25,10 @@ pub use broker::{AccountView, CapabilityBroker, HostApi, QuotaView};
 pub use load_gate::{GateDecision, GateReason, LoadGate};
 pub use registry::{IdConflict, PluginRegistry, RegisteredPlugin};
 pub use state::HostPluginStateFile;
+pub use traits::{
+    EntryPlugin, ExportPlugin, MiddlewarePlugin, PlatformPlugin, ProtocolPlugin,
+    RoutingPlugin, WiringPlugin,
+};
 pub use validate::{validate_manifest, ManifestIssue};
 
 use std::sync::Arc;

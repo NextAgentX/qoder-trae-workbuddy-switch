@@ -152,6 +152,8 @@ mod tests {
             PluginKind::Middleware,
             PluginKind::Wiring,
             PluginKind::Entry,
+            PluginKind::Platform,
+            PluginKind::Export,
         ] {
             assert!(!registry.by_kind(kind).is_empty(), "{kind:?} 应有影子注册");
         }

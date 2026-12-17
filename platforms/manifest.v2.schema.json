@@ -1,169 +1,62 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://buddy-switch.local/platforms/manifest.v2.schema.json",
-  "title": "Buddy Switch 插件清单 v2（七类 kind × 三种运行形态）",
-  "description": "插件 = 一份清单 +（可选）适配器实现 + 一组被宿主审批的扩展点。v1 清单按原语义照读（缺省 runtime=builtin；legacy kind=script 读作 export+sidecar）。本 schema 与 platforms/schema.json 共用同一套门禁 check:manifests。凭据红线：清单不得承载凭据键名或明文凭据。",
+  "title": "WorkBuddy Switch 插件清单（v1/v2 统一契约）",
+  "description": "与 crates/buddy-switch-core/src/modules/plugin_host/validate.rs 规则一致：静态形状由本 schema 约束；kind×runtime、kind×hooks、中间件必填、隐私 fail-closed 等跨字段约束由门禁脚本与 Rust 闸门并行执行。",
   "type": "object",
-  "required": ["id", "name", "kind", "level", "permissions", "trust"],
   "additionalProperties": false,
+  "required": ["id", "name", "kind", "permissions", "trust"],
   "properties": {
     "schemaVersion": {
       "type": "integer",
       "enum": [1, 2],
-      "description": "清单结构版本；加载器同时接受 1（v1 语义）与 2。"
+      "description": "清单协议版本；缺省按 1 读入；仅允许 1 / 2。"
     },
     "id": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*$",
-      "description": "插件稳定标识；内置插件 id 用 `域-短名` kebab-case，与外部插件同命名空间。"
+      "minLength": 1,
+      "description": "kebab-case 稳定标识：小写字母开头，小写字母 / 数字 / 连字符。"
     },
-    "name": {
-      "type": "string",
-      "minLength": 1
-    },
+    "name": { "type": "string", "minLength": 1 },
     "kind": {
       "type": "string",
-      "enum": [
-        "platform",
-        "export",
-        "entry",
-        "protocol",
-        "middleware",
-        "routing",
-        "wiring",
-        "script"
-      ],
-      "description": "七类扩展点；`script` 为 legacy v1 种类，读作 export + sidecar 语义。"
+      "enum": ["platform", "export", "entry", "protocol", "middleware", "routing", "wiring", "script"]
     },
+    "level": { "type": "string", "enum": ["official", "community", "experimental", "archived"] },
+    "enabled": { "type": "boolean" },
+    "note": { "type": ["string", "null"] },
     "runtime": {
       "type": "string",
-      "enum": ["builtin", "declarative", "sidecar", "wasm"],
-      "description": "运行形态；`wasm` 为预留枚举，加载器一律拒绝。缺省 builtin。"
+      "enum": ["builtin", "declarative", "sidecar"],
+      "description": "wasm 为预留枚举，任何 kind 一律拒绝（不在本 schema 枚举内）。"
     },
-    "apiVersion": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "宿主 API 版本；不匹配 ⇒ 拒绝并写 api_mismatch 审计。"
-    },
-    "version": {
-      "type": "string",
-      "description": "插件语义版本；用于选项迁移与审计。"
-    },
-    "level": {
-      "type": "string",
-      "enum": ["official", "community", "experimental"]
-    },
-    "enabled": {
-      "type": "boolean",
-      "description": "出厂是否启用；外部插件默认 false（默认保守，需用户显式启用）。"
-    },
-    "order": {
-      "type": "integer",
-      "minimum": 0,
-      "description": "链路顺序（中间件必填；同序按 id 字典序确定性排序）。"
-    },
-    "hooks": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "enum": [
-          "on_request",
-          "on_event",
-          "on_response",
-          "strategy.rank",
-          "entry.handle",
-          "wiring.detect",
-          "wiring.plan",
-          "wiring.apply",
-          "wiring.verify",
-          "wiring.restore",
-          "wiring.drift"
-        ]
+    "apiVersion": { "type": "integer", "minimum": 1 },
+    "version": { "type": "string", "minLength": 1 },
+    "order": { "type": "integer", "minimum": 0 },
+    "hooks": { "type": "array", "items": { "type": "string" } },
+    "onError": { "type": "string", "enum": ["keep", "reject"] },
+    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 2000 },
+    "optionsSchema": { "type": "object" },
+    "defaultOptions": { "type": "object" },
+    "compat": { "type": "object" },
+    "risk": { "type": "string", "enum": ["low", "medium", "high"] },
+    "riskNote": { "type": ["string", "null"] },
+    "officialAlternative": { "type": ["string", "null"] },
+    "permissions": { "type": "object" },
+    "trust": { "type": "object" },
+    "endpoints": { "type": "array", "items": { "type": "string" } },
+    "scopes": { "type": "array", "items": { "type": "string" }, "description": "v1 legacy 兼容字段；v2 不再使用。" },
+    "capabilities": { "type": "array", "items": { "type": "string" }, "description": "v1 legacy 兼容字段；v2 不再使用。" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "schemaVersion": { "const": 2 } },
+        "required": ["schemaVersion"]
       },
-      "description": "钩子声明；其余由 kind 决定。"
-    },
-    "onError": {
-      "type": "string",
-      "enum": ["keep", "reject"],
-      "description": "中间件失败语义：keep=fail-open 保持原请求/事件；reject=fail-closed 返回错误。隐私类强制 reject。"
-    },
-    "timeoutMs": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 2000,
-      "default": 50,
-      "description": "单条超时（毫秒）；整链上限 150ms。"
-    },
-    "permissions": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "readConfig": { "type": "boolean" },
-        "writeConfig": { "type": "boolean" },
-        "switchAccount": { "type": "boolean" },
-        "checkin": { "type": "boolean" },
-        "gatewayBody": { "type": "boolean" },
-        "gatewayStream": { "type": "boolean" },
-        "settings": { "type": "boolean" },
-        "network": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "允许外联的端点 id 数组；配合 endpoints 白名单。"
-        }
+      "then": {
+        "required": ["runtime", "apiVersion", "version", "compat", "permissions"]
       }
-    },
-    "endpoints": {
-      "type": "array",
-      "items": { "type": "string" },
-      "description": "端点白名单（host 前缀 + 允许路径前缀）；空 = 不允许外联。"
-    },
-    "optionsSchema": {
-      "type": "object",
-      "description": "JSON Schema 子集（object/properties/type/enum/min/max/title/description）；前端自动渲染表单。"
-    },
-    "defaultOptions": {
-      "type": "object",
-      "description": "选项默认值（被状态文件 options 覆盖）。"
-    },
-    "compat": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "versions": { "type": "object" },
-        "fingerprints": { "type": "array", "items": { "type": "string" } },
-        "refreshWindow": { "type": "object" },
-        "minApp": { "type": "string", "description": "兼容的最低宿主 App 版本（v2 新增）。" },
-        "protocols": {
-          "type": "array",
-          "items": { "type": "string", "enum": ["chat", "messages", "responses"] }
-        }
-      }
-    },
-    "risk": {
-      "type": "string",
-      "enum": ["low", "medium", "high"],
-      "description": "风险标签（WP-I S0）。"
-    },
-    "riskNote": {
-      "type": "string",
-      "description": "风险说明（S2 进详情抽屉）。"
-    },
-    "officialAlternative": {
-      "type": "string",
-      "description": "官方替代方案标注（只展示，不自动下载）。"
-    },
-    "trust": {
-      "type": "object",
-      "required": ["trusted"],
-      "additionalProperties": false,
-      "properties": {
-        "trusted": { "type": "boolean" },
-        "sha256": { "type": ["string", "null"], "description": "钉扎的 SHA-256（十六进制）；null = 暂无钉扎。" }
-      }
-    },
-    "note": {
-      "type": "string",
-      "description": "备注（不进 UI 主流程文案）。"
     }
-  }
+  ]
 }
