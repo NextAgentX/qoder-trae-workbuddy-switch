@@ -10,6 +10,7 @@ import {
   draftToEntry,
   entryToDraft,
   formatUsd,
+  groupPriceDrafts,
   parseContextWindow,
   parsePriceAmount,
   validatePriceDraft,
@@ -125,5 +126,37 @@ describe("美元水位格式化", () => {
   it("有值按两位小数带 $ 前缀", () => {
     expect(formatUsd(1.2)).toBe("$1.20");
     expect(formatUsd(0)).toBe("$0.00");
+  });
+});
+
+describe("来源分组", () => {
+  it("builtin 在前、user 在后，组内保持原顺序", () => {
+    const drafts = [
+      draft({ model: "u1" }),
+      draft({ model: "b1", source: "builtin" }),
+      draft({ model: "u2" }),
+      draft({ model: "b2", source: "builtin" }),
+    ];
+    const groups = groupPriceDrafts(drafts);
+    expect(groups.map((group) => group.key)).toEqual(["builtin", "user"]);
+    expect(groups[0].rows.map((row) => row.draft.model)).toEqual(["b1", "b2"]);
+    expect(groups[1].rows.map((row) => row.draft.model)).toEqual(["u1", "u2"]);
+  });
+
+  it("未知 / 空来源归入用户覆写", () => {
+    const drafts = [
+      draft({ model: "x", source: "" }),
+      draft({ model: "y", source: "external" }),
+    ];
+    const groups = groupPriceDrafts(drafts);
+    expect(groups[0].rows).toHaveLength(0);
+    expect(groups[1].rows.map((row) => row.draft.model)).toEqual(["x", "y"]);
+  });
+
+  it("分组行保留扁平数组原始下标，便于按下标回写", () => {
+    const drafts = [draft({ model: "b", source: "builtin" }), draft({ model: "u" })];
+    const groups = groupPriceDrafts(drafts);
+    expect(groups[0].rows[0].index).toBe(0);
+    expect(groups[1].rows[0].index).toBe(1);
   });
 });

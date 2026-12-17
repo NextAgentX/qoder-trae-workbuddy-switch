@@ -467,6 +467,8 @@ export const zh = {
   "priceTable.free": "免费",
   "priceTable.remove": "删除该行",
   "priceTable.addRow": "添加模型",
+  "priceTable.groupBuiltin": "内置默认",
+  "priceTable.groupUser": "用户覆写",
   "priceTable.saved": "价格表已保存",
   "priceTable.saveFail": "保存价格表失败",
   "priceTable.error.emptyModel": "模型名不能为空",

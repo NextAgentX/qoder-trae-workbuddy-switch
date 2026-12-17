@@ -97,3 +97,36 @@ export function formatUsd(amount: number | null | undefined): string {
   if (amount == null) return "—";
   return `$${amount.toFixed(2)}`;
 }
+
+/** 价格条目来源分组键：内置默认 / 用户覆写。 */
+export type PriceGroupKey = "builtin" | "user";
+
+/** 分组内一行：草稿 + 在扁平草稿数组里的原始下标（编辑 / 删除按原下标回写）。 */
+export interface PriceGroupRow {
+  draft: PriceEntryDraft;
+  index: number;
+}
+
+export interface PriceGroup {
+  key: PriceGroupKey;
+  rows: PriceGroupRow[];
+}
+
+/**
+ * 按来源把扁平草稿分成「内置默认」「用户覆写」两组，组内保持原顺序；
+ * 未知 / 空来源归入用户覆写。返回顺序固定：`builtin` 在前、`user` 在后；
+ * 空组由渲染层决定是否隐藏标题。
+ */
+export function groupPriceDrafts(drafts: PriceEntryDraft[]): PriceGroup[] {
+  const builtin: PriceGroupRow[] = [];
+  const user: PriceGroupRow[] = [];
+  drafts.forEach((draft, index) => {
+    const row: PriceGroupRow = { draft, index };
+    if (draft.source === "builtin") builtin.push(row);
+    else user.push(row);
+  });
+  return [
+    { key: "builtin", rows: builtin },
+    { key: "user", rows: user },
+  ];
+}
