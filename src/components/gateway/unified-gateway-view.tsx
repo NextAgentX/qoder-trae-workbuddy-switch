@@ -64,6 +64,7 @@ import {
 import {
   draftToEntry,
   entryToDraft,
+  groupPriceDrafts,
   validatePriceDraft,
   type PriceEntryDraft,
 } from "@/lib/price-table";
@@ -2109,7 +2110,7 @@ function KeyNamespacesDialog({
  * 存量 Key 改绑对话框 —— 只改接入客户端 / 模型方案 / 模型清单，
  * 不动命名空间授权与策略。校验口径与创建对话框同一份（`agent-wiring.ts` 纯函数）。
  */
-function KeyBindingDialog({
+export function KeyBindingDialog({
   open,
   onOpenChange,
   target,
@@ -2235,7 +2236,7 @@ function KeyBindingDialog({
  * 草稿以字符串录入，提交前逐行过 [`validatePriceDraft`]；免费条目不校验单价。
  * 内置条目与用户覆写在后端合并，本对话框只编辑用户可见的全量表。
  */
-function PriceTableDialog({
+export function PriceTableDialog({
   open,
   onOpenChange,
 }: {
@@ -2333,60 +2334,73 @@ function PriceTableDialog({
               <span>{t("priceTable.colFree")}</span>
               <span />
             </div>
-            {drafts.map((draft, index) => (
-              <div
-                key={index}
-                className="grid grid-cols-[1.4fr_0.8fr_0.8fr_0.8fr_0.6fr_32px] items-center gap-2"
-              >
-                <Input
-                  value={draft.model}
-                  onChange={(event) => updateDraft(index, { model: event.target.value })}
-                  placeholder={t("priceTable.modelPlaceholder")}
-                  spellCheck={false}
-                  autoComplete="off"
-                  className="font-mono"
-                />
-                <Input
-                  value={draft.inputPerMtok}
-                  onChange={(event) => updateDraft(index, { inputPerMtok: event.target.value })}
-                  placeholder="0.00"
-                  inputMode="decimal"
-                  disabled={draft.free}
-                />
-                <Input
-                  value={draft.outputPerMtok}
-                  onChange={(event) => updateDraft(index, { outputPerMtok: event.target.value })}
-                  placeholder="0.00"
-                  inputMode="decimal"
-                  disabled={draft.free}
-                />
-                <Input
-                  value={draft.cachedPerMtok}
-                  onChange={(event) => updateDraft(index, { cachedPerMtok: event.target.value })}
-                  placeholder={t("priceTable.cachedPlaceholder")}
-                  inputMode="decimal"
-                  disabled={draft.free}
-                />
-                <label className="flex items-center gap-1.5 text-xs">
-                  <Checkbox
-                    checked={draft.free}
-                    onCheckedChange={(next) =>
-                      updateDraft(index, { free: next === true })
-                    }
-                  />
-                  {t("priceTable.free")}
-                </label>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="text-destructive hover:text-destructive"
-                  onClick={() => removeRow(index)}
-                  aria-label={t("priceTable.remove")}
-                >
-                  <Trash2 />
-                </Button>
-              </div>
-            ))}
+            {groupPriceDrafts(drafts).map((group) =>
+              group.rows.length === 0 ? null : (
+                <div key={group.key} className="space-y-2">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    {t(
+                      group.key === "builtin"
+                        ? "priceTable.groupBuiltin"
+                        : "priceTable.groupUser",
+                    )}
+                  </div>
+                  {group.rows.map(({ draft, index }) => (
+                    <div
+                      key={index}
+                      className="grid grid-cols-[1.4fr_0.8fr_0.8fr_0.8fr_0.6fr_32px] items-center gap-2"
+                    >
+                      <Input
+                        value={draft.model}
+                        onChange={(event) => updateDraft(index, { model: event.target.value })}
+                        placeholder={t("priceTable.modelPlaceholder")}
+                        spellCheck={false}
+                        autoComplete="off"
+                        className="font-mono"
+                      />
+                      <Input
+                        value={draft.inputPerMtok}
+                        onChange={(event) => updateDraft(index, { inputPerMtok: event.target.value })}
+                        placeholder="0.00"
+                        inputMode="decimal"
+                        disabled={draft.free}
+                      />
+                      <Input
+                        value={draft.outputPerMtok}
+                        onChange={(event) => updateDraft(index, { outputPerMtok: event.target.value })}
+                        placeholder="0.00"
+                        inputMode="decimal"
+                        disabled={draft.free}
+                      />
+                      <Input
+                        value={draft.cachedPerMtok}
+                        onChange={(event) => updateDraft(index, { cachedPerMtok: event.target.value })}
+                        placeholder={t("priceTable.cachedPlaceholder")}
+                        inputMode="decimal"
+                        disabled={draft.free}
+                      />
+                      <label className="flex items-center gap-1.5 text-xs">
+                        <Checkbox
+                          checked={draft.free}
+                          onCheckedChange={(next) =>
+                            updateDraft(index, { free: next === true })
+                          }
+                        />
+                        {t("priceTable.free")}
+                      </label>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="text-destructive hover:text-destructive"
+                        onClick={() => removeRow(index)}
+                        aria-label={t("priceTable.remove")}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              ),
+            )}
             <Button variant="outline" size="sm" onClick={addRow}>
               <Plus />
               {t("priceTable.addRow")}

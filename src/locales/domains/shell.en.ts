@@ -456,6 +456,8 @@ export const en = {
   "priceTable.free": "Free",
   "priceTable.remove": "Remove row",
   "priceTable.addRow": "Add model",
+  "priceTable.groupBuiltin": "Built-in defaults",
+  "priceTable.groupUser": "User overrides",
   "priceTable.saved": "Price table saved",
   "priceTable.saveFail": "Failed to save price table",
   "priceTable.error.emptyModel": "Model name cannot be empty",
