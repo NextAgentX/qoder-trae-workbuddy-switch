@@ -37,6 +37,11 @@ export interface PaletteAction {
   subtitleKey?: TranslationKey;
   /** 运行条件：返回 `false` 时该动作**不渲染**（§3.4 规则 1）。 */
   enabled?: (ctx: PaletteContext) => boolean;
+  /**
+   * 只读模式下是否拦截：`true` 表示这是写动作，只读激活时 toast 拦截、不执行；
+   * 导航 / 视图切换 / 打开抽屉 / 本机偏好类动作放行，无需置位。
+   */
+  readonlyBlock?: boolean;
   /** 执行。副作用经 `ctx.services` 注入（见文件头）。 */
   run: (ctx: PaletteContext) => void | Promise<void>;
 }
@@ -56,6 +61,8 @@ export const BASE_PALETTE_ACTIONS: readonly PaletteAction[] = [
   {
     id: "add-account",
     titleKey: "palette.action.addAccount",
+    /* 新增账号是写流程入口：只读模式下守卫拦截，导航/视图类动作放行。 */
+    readonlyBlock: true,
     run: (ctx) => ctx.services.addAccount(ctx.currentScope),
   },
   {

@@ -67,6 +67,7 @@ import { useShortcutsEnabled } from "@/lib/shortcut-preference";
 import { useRefreshAction } from "@/lib/use-refresh-action";
 import { useScope } from "@/lib/use-scope";
 import { useCompanionVisibility } from "@/lib/use-companion-visibility";
+import { isReadOnlyActive } from "@/lib/readonly";
 import { useWorkspaceBinding } from "@/lib/workspace-context";
 import { useT } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/zh";
@@ -246,6 +247,11 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     if (item.group === "action") {
       const action = context.actions.find((candidate) => `action:${candidate.id}` === item.id);
       if (action) {
+        /* 只读守卫：写动作拦截并 toast；导航 / 切换视图 / 开抽屉等放行。 */
+        if (isReadOnlyActive() && action.readonlyBlock) {
+          toast.warning(t("readonly.blocked", { action: t(action.titleKey) }));
+          return;
+        }
         setRunningActionId(action.id);
         void runWithFloor(() => action.run(context)).finally(() =>
           setRunningActionId((current) => (current === action.id ? null : current)),
