@@ -101,6 +101,49 @@ pub struct ModelFallback {
     pub reason: String,
 }
 
+/// C2：确定性规则命中记录（按 order 首条命中；未命中不产生条目）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleHit {
+    /// 规则 id（`route_rules.json` 内声明）。
+    pub id: String,
+    /// 规则优先级（`order`）。
+    pub order: i32,
+}
+
+/// WP-A：中间件链审计记录（只记字段路径，**不记值**）。
+///
+/// 形状对应 spec §3.1 `middleware: [{id, hook, ms, fields}]`；`fields` 为字段路径
+/// （如 `messages[3].content`），不含任何正文 / 取值。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MiddlewareRecord {
+    /// 中间件 id（kebab-case）。
+    pub id: String,
+    /// 钩子：`on_request` / `on_event` / `on_response`。
+    pub hook: String,
+    /// 本次调用耗时（毫秒）。
+    pub ms: u64,
+    /// 触达 / 改写的字段路径（不记值）。
+    pub fields: Vec<String>,
+}
+
+/// WP-E：结构化故障转移事件（主号失败 → 换号 / 回落的一次尝试）。
+///
+/// 旧台账的布尔 `failover` 字段保留兼容；本结构承载逐次事件的明细。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailoverEvent {
+    /// 转移前的目标（账号 uid / 模型裸名）；`None` = 未记录。
+    #[serde(default)]
+    pub from: Option<String>,
+    /// 转移后的目标（账号 uid / 模型裸名）；`None` = 未记录。
+    #[serde(default)]
+    pub to: Option<String>,
+    /// 触发原因：机器可读码（如 `quota_exhausted` / `rate_limited` / `auth` / `model_not_found`）。
+    pub reason: String,
+}
+
 /// 一条路由决策记录（冻结结构，见模块头）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +172,25 @@ pub struct RouteDecision {
     /// D3：本次决策是否发生了模型主备回落；`None` = 未回落。`#[serde(default)]` ⇒ 旧台账兼容。
     #[serde(default)]
     pub model_fallback: Option<ModelFallback>,
+    /// C5：路由组 id（`route_groups.json` 解析命中）；未命中 = `None`。
+    /// `#[serde(default)]` ⇒ 旧台账读入为 `None`；无值时序列化省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// C2：确定性规则命中（按 order 首条命中；未命中 = 空数组）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<RuleHit>,
+    /// WP-A：中间件链审计记录（只记字段路径，不记值；未运行中间件 = 空数组）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub middleware: Vec<MiddlewareRecord>,
+    /// C3：粘性原因（`cache-worth` / `cache-not-worth` / `ttl` / `unavailable`）；未记录 = `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_reason: Option<String>,
+    /// WP-B：隐私遮罩命中数；未运行遮罩 = `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy_masked: Option<u32>,
+    /// WP-E：结构化故障转移事件明细；未发生 = 空数组。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failover_events: Vec<FailoverEvent>,
 }
 
 /// 校验并规范化 scope 段，杜绝路径穿越（`..` / 绝对路径 / 分隔符）。
@@ -276,6 +338,12 @@ mod tests {
             failover: false,
             client: None,
             model_fallback: None,
+            group: None,
+            rules: Vec::new(),
+            middleware: Vec::new(),
+            sticky_reason: None,
+            privacy_masked: None,
+            failover_events: Vec::new(),
         }
     }
 
@@ -394,5 +462,98 @@ mod tests {
         let excluded = &record.candidates[1];
         assert!(excluded.excluded);
         assert_eq!(excluded.reason.as_deref(), Some(reason::COOLING));
+    }
+
+    /// 旧台账行（无 S0 新增字段）必须照常读入：新字段回落 `None` / 空数组，不报错。
+    #[test]
+    fn legacy_line_without_new_fields_reads_defaults() {
+        let old_line = serde_json::json!({
+            "traceId": "trace-old",
+            "ts": 1_781_388_000_000i64,
+            "model": "glm-5.2",
+            "policy": "weighted",
+            "sticky": false,
+            "chosen": "cn-1",
+            "candidates": [],
+            "failover": false,
+            "client": "claude-code"
+        })
+        .to_string();
+
+        let record: RouteDecision = serde_json::from_str(&old_line).expect("旧台账应兼容读入");
+        assert_eq!(record.trace_id, "trace-old");
+        assert!(record.group.is_none());
+        assert!(record.rules.is_empty());
+        assert!(record.middleware.is_empty());
+        assert!(record.sticky_reason.is_none());
+        assert!(record.privacy_masked.is_none());
+        assert!(record.failover_events.is_empty());
+    }
+
+    /// 新字段往返一致；空值在序列化时省略（不写出 `null` / `[]`）。
+    #[test]
+    fn new_fields_round_trip_and_omit_when_empty() {
+        let mut record = sample("trace-new", Some("cn-1"));
+        record.group = Some("coding".to_string());
+        record.rules = vec![RuleHit {
+            id: "long-context".to_string(),
+            order: 20,
+        }];
+        record.middleware = vec![MiddlewareRecord {
+            id: "mw-history-trim".to_string(),
+            hook: "on_request".to_string(),
+            ms: 3,
+            fields: vec!["messages[3].content".to_string()],
+        }];
+        record.sticky_reason = Some("cache-worth".to_string());
+        record.privacy_masked = Some(2);
+        record.failover_events = vec![FailoverEvent {
+            from: Some("cn-1".to_string()),
+            to: Some("cn-2".to_string()),
+            reason: "quota_exhausted".to_string(),
+        }];
+
+        let line = serde_json::to_string(&record).expect("serialize");
+        let back: RouteDecision = serde_json::from_str(&line).expect("deserialize");
+        assert_eq!(back, record);
+
+        let value: serde_json::Value = serde_json::from_str(&line).expect("value");
+        assert_eq!(value["group"], "coding");
+        assert_eq!(value["rules"][0]["id"], "long-context");
+        assert_eq!(value["middleware"][0]["fields"][0], "messages[3].content");
+        assert_eq!(value["stickyReason"], "cache-worth");
+        assert_eq!(value["privacyMasked"], 2);
+        assert_eq!(value["failoverEvents"][0]["reason"], "quota_exhausted");
+
+        // 空值省略：sample() 的新字段全为空，序列化文本不得出现这些键。
+        let empty_line = serde_json::to_string(&sample("trace-empty", None)).expect("serialize");
+        for omitted in [
+            "group",
+            "rules",
+            "middleware",
+            "stickyReason",
+            "privacyMasked",
+            "failoverEvents",
+        ] {
+            assert!(
+                !empty_line.contains(omitted),
+                "空值字段 `{omitted}` 应在序列化时省略"
+            );
+        }
+    }
+
+    /// 中间件审计记录只含字段路径，不含正文 / 敏感值。
+    #[test]
+    fn middleware_record_keeps_only_field_paths() {
+        const SECRET: &str = "sk-live-secret-9876543210";
+        let record = MiddlewareRecord {
+            id: "mw-privacy-mask".to_string(),
+            hook: "on_event".to_string(),
+            ms: 1,
+            fields: vec!["messages[0].content".to_string()],
+        };
+        let text = serde_json::to_string(&record).expect("serialize");
+        assert!(!text.contains(SECRET), "审计记录不得携带正文 / 取值");
+        assert!(text.contains("messages[0].content"));
     }
 }

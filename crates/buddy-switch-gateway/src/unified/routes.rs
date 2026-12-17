@@ -119,7 +119,8 @@ struct HttpError {
     /// 标准错误类型（`invalid_request_error` / `permission_error` / `authentication_error`）。
     kind: &'static str,
     /// 机器可读的具体代码（如 `namespace_prefix_required`），保留下来便于用户/日志精确定位。
-    code: &'static str,
+    /// `String`：中间件 Reject 透传的机器码也是运行期取值。
+    code: String,
     message: String,
 }
 
@@ -147,6 +148,15 @@ impl LlmEndpoint {
             Self::Chat => "/v1/chat/completions",
             Self::Messages => "/v1/messages",
             Self::Responses => "/v1/responses",
+        }
+    }
+
+    /// 协议标签（中间件上下文用：`chat` / `messages` / `responses`）。
+    fn protocol_label(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Messages => "messages",
+            Self::Responses => "responses",
         }
     }
 }
@@ -218,7 +228,7 @@ async fn relay_llm(
             HttpError {
                 status: StatusCode::FORBIDDEN,
                 kind: "permission_error",
-                code: "model_not_allowed",
+                code: "model_not_allowed".to_string(),
                 message: format!(
                     "模型 `{}` 不在该 API Key 允许的清单内（允许：{}）。",
                     bare,
@@ -231,6 +241,37 @@ async fn relay_llm(
             },
         );
     }
+
+    // ① S0 中间件挂点（WP-A）·请求进入：鉴权 / 命名空间 / 模型清单把关之后、选号分派之前。
+    // 链默认空 ⇒ 0 副作用（请求字节不变）；真实改写在 S1 内置中间件落地。
+    // Reject 透传为统一错误信封；审计只记字段路径，不记正文（见 `crate::middleware`）。
+    let middleware_chain = crate::middleware::current_chain();
+    let mut middleware_request = crate::middleware::RequestCtx {
+        protocol: endpoint.protocol_label().to_string(),
+        client: record.client.clone(),
+        namespace: Some(spec.id.to_string()),
+        model: bare.to_string(),
+        body: serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null),
+        trace_id: None,
+    };
+    let middleware_result = middleware_chain.run_request(&mut middleware_request).await;
+    if let crate::middleware::MiddlewareOutcome::Reject { code, message } = middleware_result.outcome
+    {
+        return endpoint_error(
+            endpoint,
+            HttpError {
+                status: StatusCode::BAD_REQUEST,
+                kind: "invalid_request_error",
+                code,
+                message,
+            },
+        );
+    }
+    // S1 接缝：中间件改写后的 body 经此向下传递；S0 空链时 `body` 为 Null，保持原文 `raw`。
+    let request_body: String = match middleware_request.body {
+        Value::Null => raw,
+        body => body.to_string(),
+    };
 
     /* ③' ★ issue #76：把本网关的 Key 收敛成 `KeyActor`，**带进目标产品线的中继**。
 
@@ -265,7 +306,7 @@ async fn relay_llm(
         bare,
         &headers,
         endpoint,
-        &raw,
+        &request_body,
         &actor,
         &RealUpstream,
     )
@@ -396,6 +437,16 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
     if let Some(fb) = fallback {
         record_model_fallback(record, fb);
     }
+
+    // ③ S0 中间件挂点（WP-A）·响应收尾：主备回落记账之后、响应回包之前。
+    // 链默认空 ⇒ 响应字节 0 变化；遮罩回填 / 标签改写在 S1/S2 此挂点生效。
+    let middleware_chain = crate::middleware::current_chain();
+    let mut middleware_response = crate::middleware::ResponseCtx {
+        protocol: endpoint.protocol_label().to_string(),
+        status: response.status().as_u16(),
+        body: Value::Null,
+    };
+    let _middleware_response = middleware_chain.run_response(&mut middleware_response).await;
     response
 }
 
@@ -542,7 +593,7 @@ async fn dispatch_one(
                     HttpError {
                         status: StatusCode::TOO_MANY_REQUESTS,
                         kind: "rate_limit_error",
-                        code: "key_quota_exceeded",
+                        code: "key_quota_exceeded".to_string(),
                         message,
                     },
                 );
@@ -702,13 +753,24 @@ async fn forward_external(
     流式边转发边扫描 `usage`，**不缓冲整条 SSE**，客户端看到的字节不变。 */
     let mut response = if is_sse {
         let usage_actor = actor.clone();
+        let middleware_chain = crate::middleware::current_chain();
         let now = buddy_switch_core::modules::config::now_ms();
         let mut upstream_stream = upstream.bytes_stream();
         let stream = stream! {
             let mut tail = String::new();
+            let mut event_index: u64 = 0;
             while let Some(item) = upstream_stream.next().await {
                 match item {
                     Ok(chunk) => {
+                        // ② S0 中间件挂点（WP-A）·流式事件：逐事件 O(1) 轻操作；空链 ⇒ 原 chunk 逐字透传。
+                        let mut middleware_event = crate::middleware::EventCtx {
+                            protocol: endpoint.protocol_label().to_string(),
+                            index: event_index,
+                            event: serde_json::from_slice(&chunk).unwrap_or(Value::Null),
+                        };
+                        let _middleware_event =
+                            middleware_chain.run_event(&mut middleware_event).await;
+                        event_index += 1;
                         if usage_actor.is_some() {
                             tail.push_str(&String::from_utf8_lossy(&chunk));
                             if tail.len() > 128 * 1024 {
@@ -849,7 +911,7 @@ fn requested_model_of(raw: &str) -> Result<String, HttpError> {
     let parsed: Value = serde_json::from_str(raw).map_err(|_| HttpError {
         status: StatusCode::BAD_REQUEST,
         kind: "invalid_request_error",
-        code: "invalid_json",
+        code: "invalid_json".to_string(),
         message: "请求体不是合法 JSON。".to_string(),
     })?;
     Ok(parsed
@@ -895,7 +957,7 @@ fn guard_namespace<'a>(
                     return Err(HttpError {
                         status: StatusCode::BAD_REQUEST,
                         kind: "invalid_request_error",
-                        code: "namespace_prefix_required",
+                        code: "namespace_prefix_required".to_string(),
                         message: format!(
                             "统一网关要求模型名带命名空间前缀。本入口启用的命名空间：{}。\
                              你填的是 `{requested}`，请改成 `{}/…` 这类形式（旧配置里的冒号格式仍兼容；用不了的命名空间会被明确拒绝，不会静默改路由）。\
@@ -916,7 +978,7 @@ fn guard_namespace<'a>(
         return Err(HttpError {
             status: StatusCode::BAD_REQUEST,
             kind: "invalid_request_error",
-            code: "empty_model_name",
+            code: "empty_model_name".to_string(),
             message: format!(
                 "命名空间 `{}/` 或旧格式 `{}:` 后面缺少模型名。",
                 spec.id, spec.id
@@ -927,7 +989,7 @@ fn guard_namespace<'a>(
         return Err(HttpError {
             status: StatusCode::BAD_REQUEST,
             kind: "invalid_request_error",
-            code: "namespace_not_enabled",
+            code: "namespace_not_enabled".to_string(),
             message: format!(
                 "命名空间 `{}` 未在本入口启用（统一网关设置里的「启用的命名空间」不含它）。",
                 spec.id
@@ -938,7 +1000,7 @@ fn guard_namespace<'a>(
         return Err(HttpError {
             status: StatusCode::FORBIDDEN,
             kind: "permission_error",
-            code: "namespace_forbidden",
+            code: "namespace_forbidden".to_string(),
             message: format!(
                 "该 API Key 未被授权使用命名空间 `{}`（它只授权了 {}）。",
                 spec.id,
@@ -1087,7 +1149,7 @@ fn endpoint_error(endpoint: LlmEndpoint, error: HttpError) -> Response {
         )
             .into_response();
     }
-    error_response(error.status, error.kind, error.code, error.message)
+    error_response(error.status, error.kind, error.code.as_str(), error.message)
 }
 
 /// 本入口已启用的命名空间前缀列表（错误文案用，避免用户对着空白猜）。

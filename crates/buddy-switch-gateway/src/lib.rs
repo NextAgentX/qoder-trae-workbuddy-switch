@@ -35,6 +35,8 @@ pub mod failover;
 pub mod key_budget;
 pub mod key_usage;
 pub mod logging;
+/// 网关中间件管线（WP-A，S0 底座）：trait 契约 + 链执行器；空链 no-op。
+pub mod middleware;
 /// 单把 Key 的模型绑定判定（`models` 清单 / `model_plan` 归一；D3 / R2-1）。
 pub mod model_binding;
 /// 模型能力声明（图片输入，issue #101）：三条产品线出口 ① 与管理面共用的唯一解析点。
