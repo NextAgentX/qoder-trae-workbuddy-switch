@@ -382,15 +382,58 @@ pub fn mirror_budget_snapshot(
         .snapshot_scoped(scope, key_id, policy)
 }
 
-/// 价格表：内置条目 + 用户 `price_table.json` 覆写；文件缺失 / 损坏回落内置表。
-/// 未收录模型成本按 0，不臆造价格。
-fn load_price_table() -> PriceTable {
-    let path = core_config::home_dir().join("price_table.json");
-    let entries: Vec<PriceEntry> = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    PriceTable::new(entries)
+/// 价格表文件路径（`<home>/price_table.json`，C4 用户覆写）。
+pub fn price_table_file() -> PathBuf {
+    core_config::home_dir().join("price_table.json")
+}
+
+/// 进程内共享、**可热更新**的价格表：四条产品线同一套 USD 计价口径；
+/// 管理面保存后立即替换内存表，新请求按新价计费（不必重启网关）。
+///
+/// 内部用 `std::sync::RwLock`：成本估算是中继同步路径上的短临界区，不跨 `.await`，
+/// 不用 tokio 锁。对外保留与原 `PriceTable` 同名的 `cost_usd`，既有计费调用点无需改。
+pub struct SharedPrices {
+    inner: std::sync::RwLock<PriceTable>,
+}
+
+impl SharedPrices {
+    /// 从 `price_table.json` 加载；文件缺失 / 损坏回落内置默认表（不臆造价格）。
+    pub fn from_file() -> Self {
+        let entries: Vec<PriceEntry> = std::fs::read_to_string(price_table_file())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        Self::from_entries(entries)
+    }
+
+    /// 用给定条目构造（同名内置条目被覆写）；测试与热更新复用同一合并口径。
+    fn from_entries(entries: Vec<PriceEntry>) -> Self {
+        Self {
+            inner: std::sync::RwLock::new(PriceTable::new(entries)),
+        }
+    }
+
+    /// 全量条目（克隆快照，供管理面编辑回填）。
+    pub fn entries(&self) -> Vec<PriceEntry> {
+        self.inner
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .entries()
+            .to_vec()
+    }
+
+    /// 估算单次调用成本（美元）；未收录模型返回 0.0（不臆造价格）。
+    pub fn cost_usd(&self, model: &str, input: u64, output: u64, cached: u64) -> f64 {
+        self.inner
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .cost_usd(model, input, output, cached)
+    }
+
+    /// 用给定条目重建价格表（同名内置条目被覆写）；调用方先做字段校验。
+    fn replace(&self, entries: Vec<PriceEntry>) {
+        *self.inner.write().unwrap_or_else(|err| err.into_inner()) = PriceTable::new(entries);
+    }
 }
 
 /// 进程内**唯一**共享的预算水位句柄：WB / Trae / Qoder / Unified 网关共用同一份
@@ -407,10 +450,39 @@ pub fn shared_budget() -> Arc<crate::key_budget::BudgetStore> {
         .clone()
 }
 
-/// 进程内**唯一**共享的价格表句柄：四条产品线同一套 USD 计价口径。
-pub fn shared_prices() -> Arc<PriceTable> {
-    static SHARED: OnceLock<Arc<PriceTable>> = OnceLock::new();
-    SHARED.get_or_init(|| Arc::new(load_price_table())).clone()
+/// 进程内**唯一**共享的价格表句柄：四条产品线同一套 USD 计价口径；保存即热更新。
+pub fn shared_prices() -> Arc<SharedPrices> {
+    static SHARED: OnceLock<Arc<SharedPrices>> = OnceLock::new();
+    SHARED
+        .get_or_init(|| Arc::new(SharedPrices::from_file()))
+        .clone()
+}
+
+/// 价格条目校验：模型名 trim 后非空；输入 / 输出 / 缓存三档单价均 ≥ 0。
+fn validate_price_entries(entries: &[PriceEntry]) -> Result<(), String> {
+    for entry in entries {
+        if entry.model.trim().is_empty() {
+            return Err("模型名不能为空".to_string());
+        }
+        if entry.input_per_mtok < 0.0 || entry.output_per_mtok < 0.0 || entry.cached_per_mtok < 0.0
+        {
+            return Err("单价不能为负数".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// 校验并保存价格表：原子写 `price_table.json`，同时热更新进程内共享表。
+///
+/// 同名内置条目被用户条目覆写；未收录模型仍按 0 成本（不臆造价格）。
+pub fn save_price_table(entries: Vec<PriceEntry>) -> Result<Vec<PriceEntry>, String> {
+    validate_price_entries(&entries)?;
+    let table = PriceTable::new(entries);
+    let entries = table.entries().to_vec();
+    let text = serde_json::to_string_pretty(&entries).map_err(|err| err.to_string())?;
+    core_config::atomic_write(&price_table_file(), &text).map_err(|err| err.to_string())?;
+    shared_prices().replace(entries.clone());
+    Ok(entries)
 }
 
 /// 请求体上限的默认值（MB）。
@@ -450,8 +522,8 @@ pub struct GatewayState {
     /// 按 Key 隔离的预算 / 并发运行水位（日账 / 月账 / 在途）。持久化到
     /// `key_budgets.json`，跨重启保留；跨日 / 跨月自动重置。键 = Key id。
     pub budget: Arc<crate::key_budget::BudgetStore>,
-    /// 价格表（内置 + 用户 `price_table.json` 覆写）。未收录模型成本按 0，不臆造价格。
-    pub prices: Arc<PriceTable>,
+    /// 价格表（内置 + 用户 `price_table.json` 覆写，可热更新）。未收录模型成本按 0，不臆造价格。
+    pub prices: Arc<SharedPrices>,
     pub catalogs: Arc<CatalogStore>,
     pub strategies: Arc<RwLock<HashMap<Region, AccountStrategy>>>,
     /// 用户禁用的模型（P11）：**两个出口共用**（`/v1/models` 过滤 + 调用拒绝）。
@@ -1066,5 +1138,35 @@ mod tests {
     fn shared_budget_and_prices_are_process_singletons() {
         assert!(Arc::ptr_eq(&shared_budget(), &shared_budget()));
         assert!(Arc::ptr_eq(&shared_prices(), &shared_prices()));
+    }
+
+    fn test_price_entry(model: &str, input: f64, output: f64, cached: f64) -> PriceEntry {
+        PriceEntry {
+            model: model.to_string(),
+            input_per_mtok: input,
+            output_per_mtok: output,
+            cached_per_mtok: cached,
+            free: false,
+            context_window: None,
+            source: "user".to_string(),
+        }
+    }
+
+    #[test]
+    fn price_table_rejects_empty_model_and_negative_price() {
+        assert!(validate_price_entries(&[test_price_entry("  ", 1.0, 2.0, 0.5)]).is_err());
+        assert!(validate_price_entries(&[test_price_entry("m", -1.0, 2.0, 0.5)]).is_err());
+        assert!(validate_price_entries(&[test_price_entry("m", 1.0, 2.0, 0.5)]).is_ok());
+    }
+
+    /// C4 · 保存即热更新：替换内存表后，后续成本估算按新价；未收录模型仍按 0（不臆造）。
+    #[test]
+    fn shared_prices_hot_reload_recomputes_cost_after_replace() {
+        let prices = SharedPrices::from_entries(vec![test_price_entry("m", 2.0, 8.0, 0.5)]);
+        // 1M 输入 @ 2.0 / Mtok = 2.0 USD。
+        assert!((prices.cost_usd("m", 1_000_000, 0, 0) - 2.0).abs() < 1e-9);
+        prices.replace(vec![test_price_entry("m", 4.0, 16.0, 1.0)]);
+        assert!((prices.cost_usd("m", 1_000_000, 0, 0) - 4.0).abs() < 1e-9);
+        assert_eq!(prices.cost_usd("nope", 1_000_000, 1_000_000, 0), 0.0);
     }
 }

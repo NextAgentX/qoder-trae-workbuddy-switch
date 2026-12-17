@@ -398,6 +398,11 @@ export const en = {
   "unifiedGateway.editNamespacesHint": "Change which platforms this key can reach in place; the key itself stays the same (no client config change).",
   "unifiedGateway.keyAuthSaved": "Namespace authorization saved",
   "unifiedGateway.keyAuthSaveFail": "Failed to save namespace authorization",
+  "unifiedGateway.editBinding": "Binding",
+  "unifiedGateway.editBindingTitle": "Edit client binding",
+  "unifiedGateway.editBindingHint": "Change the bound client, model plan and model list for this key in place; namespace authorization and policy stay unchanged.",
+  "unifiedGateway.bindingSaved": "Client binding saved",
+  "unifiedGateway.bindingSaveFail": "Failed to save client binding",
   "unifiedGateway.save": "Save",
   "unifiedGateway.createKey": "Create key",
   "unifiedGateway.noKeys": "No unified keys yet",
@@ -437,6 +442,26 @@ export const en = {
   "unifiedGateway.source.live": "Live",
   "unifiedGateway.source.cached": "Cached",
   "unifiedGateway.source.builtin": "Built-in",
+
+  // ---- C4 · Price table (price-table dialog; prices in USD per million tokens) ----
+  "priceTable.title": "Price table",
+  "priceTable.hint": "Edit input / output / cached prices per model (USD per million tokens). Saved prices take effect immediately; new requests bill at the new price. Built-in entries with the same model are overridden.",
+  "priceTable.colModel": "Model",
+  "priceTable.colInput": "Input",
+  "priceTable.colOutput": "Output",
+  "priceTable.colCached": "Cached",
+  "priceTable.colFree": "Free",
+  "priceTable.modelPlaceholder": "Model name",
+  "priceTable.cachedPlaceholder": "Same as input",
+  "priceTable.free": "Free",
+  "priceTable.remove": "Remove row",
+  "priceTable.addRow": "Add model",
+  "priceTable.saved": "Price table saved",
+  "priceTable.saveFail": "Failed to save price table",
+  "priceTable.error.emptyModel": "Model name cannot be empty",
+  "priceTable.error.invalidInput": "Input price must be a number ≥ 0",
+  "priceTable.error.invalidOutput": "Output price must be a number ≥ 0",
+  "priceTable.error.invalidCached": "Cached price must be a number ≥ 0",
 
   // ---- Settings "Logs" section ----
   // ⚠️ Corrected after measuring on 2026-10-14: WorkBuddy DOES keep its own runtime logs

@@ -141,6 +141,8 @@ export const en = {
   "wbStats.keyPerm.unlimitedNote": "Unlimited — no usage cap on this key (same as before this feature).",
   "wbStats.keyPerm.left": "left",
   "wbStats.keyPerm.budget": "Budget",
+  "wbStats.keyPerm.budgetDaily": "Daily budget",
+  "wbStats.keyPerm.budgetMonthly": "Monthly budget",
   "wbStats.keyPerm.quota": "Usage quota",
   "wbStats.keyPerm.scope": "Accessible accounts",
   "wbStats.keyPerm.accounts": "Accounts",

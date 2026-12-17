@@ -598,6 +598,11 @@ fn api_routes() -> Router {
             "/api/gateway/disabled-models",
             get(api_gateway_disabled_models).post(api_gateway_set_model_disabled),
         )
+        // C4 · 价格表：读全量 USD 单价 / 保存覆写（原子落盘 + 进程内热更新）。
+        .route(
+            "/api/gateway/price-table",
+            get(api_gateway_price_table).post(api_gateway_save_price_table),
+        )
         // 图片能力声明 / 覆盖（issue #101）：同一路径两种方法，与 Tauri 命令一一对应。
         .route(
             "/api/gateway/model-image-caps",
@@ -5194,6 +5199,47 @@ async fn api_gateway_set_model_disabled(Json(body): Json<Value>) -> Response {
         "disabled": disabled,
         "changed": changed,
     }))
+}
+
+/// GET /api/gateway/price-table —— 内置 + 用户覆写的全量 USD 单价表（C4）。
+///
+/// 读进程内唯一共享价格表（[`buddy_switch_gateway::state::shared_prices`]），
+/// 即四个产品线此刻真正在用的那份；命令面与计费出口同源。
+async fn api_gateway_price_table() -> Response {
+    let entries = buddy_switch_gateway::state::shared_prices().entries();
+    json_ok(json!({ "entries": entries }))
+}
+
+/// POST /api/gateway/price-table —— 保存价格表（`{ entries: [...] }`）。
+///
+/// 校验：模型名非空、输入 / 输出 / 缓存三档单价 ≥ 0；原子写 `<home>/price_table.json`，
+/// 同时热更新进程内共享表（新请求按新价计费，不必重启网关）。同名内置条目被覆写；
+/// 未收录模型仍按 0 成本（不臆造价格）。
+async fn api_gateway_save_price_table(Json(body): Json<Value>) -> Response {
+    let raw = body
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut entries: Vec<buddy_switch_core::modules::pricing::PriceEntry> =
+        Vec::with_capacity(raw.len());
+    for item in &raw {
+        match serde_json::from_value::<buddy_switch_core::modules::pricing::PriceEntry>(
+            item.clone(),
+        ) {
+            Ok(entry) => entries.push(entry),
+            Err(error) => {
+                return json_err(
+                    format!("价格条目解析失败：{error}"),
+                    StatusCode::BAD_REQUEST,
+                )
+            }
+        }
+    }
+    match buddy_switch_gateway::state::save_price_table(entries) {
+        Ok(entries) => json_ok(json!({ "ok": true, "entries": entries })),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
 }
 
 /// 某作用域降级链的视图 JSON。

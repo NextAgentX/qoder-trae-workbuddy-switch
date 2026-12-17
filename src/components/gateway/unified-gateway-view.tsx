@@ -61,6 +61,12 @@ import {
   wiringTargetMeta,
 } from "@/lib/agent-wiring";
 import {
+  draftToEntry,
+  entryToDraft,
+  validatePriceDraft,
+  type PriceEntryDraft,
+} from "@/lib/price-table";
+import {
   KeyPermissionDrawer,
   KeyRowDetail,
   KeyScopeChip,
@@ -236,6 +242,10 @@ export function UnifiedGatewayView({
   const [permSaving, setPermSaving] = useState(false);
   /** 正在编辑命名空间授权的 Key（`null` = 对话框关闭）。 */
   const [authTarget, setAuthTarget] = useState<api.UnifiedApiKeyView | null>(null);
+  /** 正在改绑接入客户端 / 模型方案 / 模型清单的 Key（`null` = 对话框关闭）。 */
+  const [bindingTarget, setBindingTarget] = useState<api.UnifiedApiKeyView | null>(null);
+  /** 价格表编辑对话框（C4）。 */
+  const [priceOpen, setPriceOpen] = useState(false);
   const [usageMap, setUsageMap] = useState<Record<string, KeyUsageSnapshot>>({});
 
   /** 旧台账的 Key 没有策略字段 ⇒ 归一化成完整策略（缺省 = 改造前行为）。 */
@@ -316,6 +326,23 @@ export function UnifiedGatewayView({
       toast.success(t("unifiedGateway.keyAuthSaved"), { description: target.name });
     } catch (error) {
       toast.error(t("unifiedGateway.keyAuthSaveFail"), { description: String(error) });
+    }
+  }
+
+  /** 改绑某把 Key 的接入客户端 / 模型方案 / 模型清单（不动命名空间授权与策略）。 */
+  async function onSaveBinding(
+    target: api.UnifiedApiKeyView,
+    client: string | null,
+    modelPlan: string | null,
+    models: string[],
+  ) {
+    try {
+      await api.updateUnifiedApiKeyClient(target.id, client, modelPlan, models);
+      setBindingTarget(null);
+      await load();
+      toast.success(t("unifiedGateway.bindingSaved"), { description: target.name });
+    } catch (error) {
+      toast.error(t("unifiedGateway.bindingSaveFail"), { description: String(error) });
     }
   }
   const [models, setModels] = useState<api.UnifiedModelsPreview | null>(null);
@@ -1142,6 +1169,12 @@ export function UnifiedGatewayView({
               于是演示模式下统一网关的「创建密钥」是真能点的（不一致）。 */}
         <KeysBar total={keys.length} live={activeKeyCount}>
           <DemoAction>
+            <Button size="sm" variant="outline" onClick={() => setPriceOpen(true)}>
+              <ShieldAlert />
+              {t("priceTable.title")}
+            </Button>
+          </DemoAction>
+          <DemoAction>
             <Button size="sm" onClick={() => setCreateOpen(true)}>
               <Plus />
               {t("unifiedGateway.createKey")}
@@ -1287,6 +1320,14 @@ export function UnifiedGatewayView({
                               onClick={() => setAuthTarget(key)}
                             >
                               {t("unifiedGateway.editNamespaces")}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              data-act="gw-key-edit-binding"
+                              onClick={() => setBindingTarget(key)}
+                            >
+                              {t("unifiedGateway.editBinding")}
                             </Button>
                             <Button
                               variant="ghost"
@@ -1546,6 +1587,20 @@ export function UnifiedGatewayView({
           return onSaveAuthorization(authTarget, namespaces, biz);
         }}
       />
+
+      <KeyBindingDialog
+        open={bindingTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setBindingTarget(null);
+        }}
+        target={bindingTarget}
+        onConfirm={(client, modelPlan, models) => {
+          if (!bindingTarget) return Promise.resolve();
+          return onSaveBinding(bindingTarget, client, modelPlan, models);
+        }}
+      />
+
+      <PriceTableDialog open={priceOpen} onOpenChange={setPriceOpen} />
 
       {/* 创建后的二选一面板（2026-11-04）——与另三条产品线同一形态：
           创建时不落盘明文，明文只随本次响应回来，关掉即永久丢失。
@@ -2048,6 +2103,314 @@ function KeyNamespacesDialog({
             {t("unifiedGateway.cancel")}
           </Button>
           <Button onClick={() => void submit()} disabled={busy || selected.length === 0}>
+            {busy && <Loader2 className="animate-spin" />}
+            {t("unifiedGateway.save")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * 存量 Key 改绑对话框 —— 只改接入客户端 / 模型方案 / 模型清单，
+ * 不动命名空间授权与策略。校验口径与创建对话框同一份（`agent-wiring.ts` 纯函数）。
+ */
+function KeyBindingDialog({
+  open,
+  onOpenChange,
+  target,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  target: api.UnifiedApiKeyView | null;
+  onConfirm: (
+    client: string | null,
+    modelPlan: string | null,
+    models: string[],
+  ) => Promise<void>;
+}) {
+  const t = useT();
+  const [client, setClient] = useState<string | null>(null);
+  const [plan, setPlan] = useState<string | null>(null);
+  const [modelsText, setModelsText] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  // 打开时回填存量绑定；关闭后残留选择不带到下一把 Key。
+  useEffect(() => {
+    if (!open) return;
+    setClient(target?.client ?? null);
+    setPlan(target?.modelPlan ?? null);
+    setModelsText((target?.models ?? []).join(", "));
+  }, [open, target]);
+
+  async function submit() {
+    if (!isValidBindingClient(client) || !isValidModelPlan(plan)) return;
+    const models = parseModelList(modelsText);
+    setBusy(true);
+    try {
+      await onConfirm(client, plan, models);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{t("unifiedGateway.editBindingTitle")}</DialogTitle>
+          <DialogDescription>{t("unifiedGateway.editBindingHint")}</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="unified-key-binding-client">
+                {t("shared.wiring.binding.client")}
+              </Label>
+              <Select
+                value={client ?? "__none__"}
+                onValueChange={(value) => setClient(value === "__none__" ? null : value)}
+              >
+                <SelectTrigger id="unified-key-binding-client" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">{t("shared.wiring.binding.clientNone")}</SelectItem>
+                  {BINDING_CLIENT_IDS.map((id) => (
+                    <SelectItem key={id} value={id}>
+                      {wiringTargetMeta(id)?.name ?? id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="unified-key-binding-plan">{t("shared.wiring.binding.plan")}</Label>
+              <Select
+                value={plan ?? "__none__"}
+                onValueChange={(value) => setPlan(value === "__none__" ? null : value)}
+              >
+                <SelectTrigger id="unified-key-binding-plan" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">{t("shared.wiring.binding.planDefault")}</SelectItem>
+                  <SelectItem value="primary">{t("shared.wiring.key.plan.primary")}</SelectItem>
+                  <SelectItem value="backup">{t("shared.wiring.key.plan.backup")}</SelectItem>
+                  <SelectItem value="default">{t("shared.wiring.key.plan.default")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="unified-key-binding-models">{t("shared.wiring.binding.models")}</Label>
+            <Input
+              id="unified-key-binding-models"
+              value={modelsText}
+              onChange={(event) => setModelsText(event.target.value)}
+              placeholder={t("shared.wiring.binding.modelsPlaceholder")}
+              spellCheck={false}
+              autoComplete="off"
+              className="font-mono"
+            />
+            <p className="text-[11.5px] leading-5 text-muted-foreground">
+              {t("shared.wiring.binding.modelsHint")}
+            </p>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            {t("unifiedGateway.cancel")}
+          </Button>
+          <Button onClick={() => void submit()} disabled={busy}>
+            {busy && <Loader2 className="animate-spin" />}
+            {t("unifiedGateway.save")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * C4 · 价格表编辑对话框：增删改模型的输入 / 输出 / 缓存单价，保存即原子落盘 + 进程内热更新。
+ *
+ * 草稿以字符串录入，提交前逐行过 [`validatePriceDraft`]；免费条目不校验单价。
+ * 内置条目与用户覆写在后端合并，本对话框只编辑用户可见的全量表。
+ */
+function PriceTableDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const t = useT();
+  const [drafts, setDrafts] = useState<PriceEntryDraft[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLoadError(null);
+    setLoading(true);
+    void (async () => {
+      try {
+        const data = await api.getPriceTable();
+        if (cancelled) return;
+        setDrafts(data.entries.map(entryToDraft));
+      } catch (error) {
+        if (!cancelled) setLoadError(String(error));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  function updateDraft(index: number, patch: Partial<PriceEntryDraft>) {
+    setDrafts((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  }
+
+  function addRow() {
+    setDrafts((rows) => [
+      ...rows,
+      { model: "", inputPerMtok: "", outputPerMtok: "", cachedPerMtok: "", free: false, contextWindow: "", source: "user" },
+    ]);
+  }
+
+  function removeRow(index: number) {
+    setDrafts((rows) => rows.filter((_, i) => i !== index));
+  }
+
+  /** 逐行校验；返回第一条错误词条键（`null` = 全通过）。 */
+  function firstError(): string | null {
+    for (const draft of drafts) {
+      const error = validatePriceDraft(draft);
+      if (error) return error;
+    }
+    return null;
+  }
+
+  async function submit() {
+    if (firstError()) return;
+    setBusy(true);
+    try {
+      const entries = drafts.map((draft) => draftToEntry(draft));
+      const saved = await api.savePriceTable(entries);
+      setDrafts(saved.entries.map(entryToDraft));
+      onOpenChange(false);
+      toast.success(t("priceTable.saved"));
+    } catch (error) {
+      toast.error(t("priceTable.saveFail"), { description: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const errorKey = firstError();
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{t("priceTable.title")}</DialogTitle>
+          <DialogDescription>{t("priceTable.hint")}</DialogDescription>
+        </DialogHeader>
+
+        {loading ? (
+          <div className="py-8 text-center text-sm text-muted-foreground">…</div>
+        ) : loadError ? (
+          <div className="py-4 text-sm text-destructive">{loadError}</div>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-[1.4fr_0.8fr_0.8fr_0.8fr_0.6fr_32px] gap-2 px-1 text-[11px] text-muted-foreground">
+              <span>{t("priceTable.colModel")}</span>
+              <span>{t("priceTable.colInput")}</span>
+              <span>{t("priceTable.colOutput")}</span>
+              <span>{t("priceTable.colCached")}</span>
+              <span>{t("priceTable.colFree")}</span>
+              <span />
+            </div>
+            {drafts.map((draft, index) => (
+              <div
+                key={index}
+                className="grid grid-cols-[1.4fr_0.8fr_0.8fr_0.8fr_0.6fr_32px] items-center gap-2"
+              >
+                <Input
+                  value={draft.model}
+                  onChange={(event) => updateDraft(index, { model: event.target.value })}
+                  placeholder={t("priceTable.modelPlaceholder")}
+                  spellCheck={false}
+                  autoComplete="off"
+                  className="font-mono"
+                />
+                <Input
+                  value={draft.inputPerMtok}
+                  onChange={(event) => updateDraft(index, { inputPerMtok: event.target.value })}
+                  placeholder="0.00"
+                  inputMode="decimal"
+                  disabled={draft.free}
+                />
+                <Input
+                  value={draft.outputPerMtok}
+                  onChange={(event) => updateDraft(index, { outputPerMtok: event.target.value })}
+                  placeholder="0.00"
+                  inputMode="decimal"
+                  disabled={draft.free}
+                />
+                <Input
+                  value={draft.cachedPerMtok}
+                  onChange={(event) => updateDraft(index, { cachedPerMtok: event.target.value })}
+                  placeholder={t("priceTable.cachedPlaceholder")}
+                  inputMode="decimal"
+                  disabled={draft.free}
+                />
+                <label className="flex items-center gap-1.5 text-xs">
+                  <Checkbox
+                    checked={draft.free}
+                    onCheckedChange={(next) =>
+                      updateDraft(index, { free: next === true })
+                    }
+                  />
+                  {t("priceTable.free")}
+                </label>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="text-destructive hover:text-destructive"
+                  onClick={() => removeRow(index)}
+                  aria-label={t("priceTable.remove")}
+                >
+                  <Trash2 />
+                </Button>
+              </div>
+            ))}
+            <Button variant="outline" size="sm" onClick={addRow}>
+              <Plus />
+              {t("priceTable.addRow")}
+            </Button>
+            {errorKey ? (
+              <p className="text-[11.5px] text-destructive">
+                {t(errorKey as "priceTable.error.emptyModel")}
+              </p>
+            ) : null}
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            {t("unifiedGateway.cancel")}
+          </Button>
+          <Button onClick={() => void submit()} disabled={busy || loading || errorKey !== null}>
             {busy && <Loader2 className="animate-spin" />}
             {t("unifiedGateway.save")}
           </Button>
