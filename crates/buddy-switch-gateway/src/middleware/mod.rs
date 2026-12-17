@@ -108,6 +108,24 @@ pub struct RequestCtx {
     pub body: serde_json::Value,
     /// 本次链路追踪 id（仅元数据，不据此反推身份）。
     pub trace_id: Option<String>,
+    /// 链执行器在发现 body 被中间件改写后置位；默认 `false`（未触达）。
+    ///
+    /// 挂点据此决定向下游透传：未触达必须原样返回原始字节，不得解析后重序列化
+    /// （§5.3 DoD1「关闭时旧行为对拍字节不变」）。
+    pub body_touched: bool,
+}
+
+impl RequestCtx {
+    /// 决定向下游传递的请求体：
+    /// - 未触达 body（`body_touched == false`）：**逐字节**返回原始 `raw`，不做 JSON 往返；
+    /// - 中间件确实改写 body 后：序列化改写后的 JSON（S1 接缝）。
+    pub fn resolve_body(&self, raw: &str) -> String {
+        if self.body_touched {
+            self.body.to_string()
+        } else {
+            raw.to_string()
+        }
+    }
 }
 
 /// 流式事件上下文：单条事件 O(1) 轻操作；不缓冲整段。
@@ -154,6 +172,28 @@ pub struct MiddlewareAuditRecord {
     /// 触达 / 改写的字段路径（不记值）。
     pub fields: Vec<String>,
     pub status: MiddlewareAuditStatus,
+}
+
+impl MiddlewareAuditRecord {
+    /// 映射到决策台账的 `MiddlewareRecord`（WP-A 审计落台账形状）。
+    ///
+    /// 映射规则：`id` / `hook` / `ms` / `fields` 原样携带；`status` 属于链内审计状态，
+    /// 不落决策台账（拒绝 / 错误事件由独立审计事件通道承载，见 spec §3.5）。
+    pub fn to_core_record(
+        &self,
+    ) -> buddy_switch_core::modules::route_decision::MiddlewareRecord {
+        buddy_switch_core::modules::route_decision::MiddlewareRecord {
+            id: self.id.clone(),
+            hook: match self.hook {
+                Hook::OnRequest => "on_request",
+                Hook::OnEvent => "on_event",
+                Hook::OnResponse => "on_response",
+            }
+            .to_string(),
+            ms: self.ms,
+            fields: self.fields.clone(),
+        }
+    }
 }
 
 /// 中间件 trait（WP-A 扩展点契约）。

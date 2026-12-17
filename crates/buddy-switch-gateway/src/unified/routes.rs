@@ -246,31 +246,35 @@ async fn relay_llm(
     // 链默认空 ⇒ 0 副作用（请求字节不变）；真实改写在 S1 内置中间件落地。
     // Reject 透传为统一错误信封；审计只记字段路径，不记正文（见 `crate::middleware`）。
     let middleware_chain = crate::middleware::current_chain();
-    let mut middleware_request = crate::middleware::RequestCtx {
-        protocol: endpoint.protocol_label().to_string(),
-        client: record.client.clone(),
-        namespace: Some(spec.id.to_string()),
-        model: bare.to_string(),
-        body: serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null),
-        trace_id: None,
-    };
-    let middleware_result = middleware_chain.run_request(&mut middleware_request).await;
-    if let crate::middleware::MiddlewareOutcome::Reject { code, message } = middleware_result.outcome
-    {
-        return endpoint_error(
-            endpoint,
-            HttpError {
-                status: StatusCode::BAD_REQUEST,
-                kind: "invalid_request_error",
-                code,
-                message,
-            },
-        );
-    }
-    // S1 接缝：中间件改写后的 body 经此向下传递；S0 空链时 `body` 为 Null，保持原文 `raw`。
-    let request_body: String = match middleware_request.body {
-        Value::Null => raw,
-        body => body.to_string(),
+    // 空链：不解析、不构造上下文，请求体逐字节透传（DoD1：关闭时旧行为字节不变）。
+    let request_body: String = if middleware_chain.is_empty() {
+        raw
+    } else {
+        let mut middleware_request = crate::middleware::RequestCtx {
+            protocol: endpoint.protocol_label().to_string(),
+            client: record.client.clone(),
+            namespace: Some(spec.id.to_string()),
+            model: bare.to_string(),
+            body: serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null),
+            trace_id: None,
+            body_touched: false,
+        };
+        let middleware_result = middleware_chain.run_request(&mut middleware_request).await;
+        if let crate::middleware::MiddlewareOutcome::Reject { code, message } =
+            middleware_result.outcome
+        {
+            return endpoint_error(
+                endpoint,
+                HttpError {
+                    status: StatusCode::BAD_REQUEST,
+                    kind: "invalid_request_error",
+                    code,
+                    message,
+                },
+            );
+        }
+        // 未触达 body ⇒ 原样透传 raw；确实改写后才序列化（S1 接缝）。
+        middleware_request.resolve_body(&raw)
     };
 
     /* ③' ★ issue #76：把本网关的 Key 收敛成 `KeyActor`，**带进目标产品线的中继**。

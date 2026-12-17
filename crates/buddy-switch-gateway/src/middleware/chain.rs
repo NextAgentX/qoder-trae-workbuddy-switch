@@ -44,6 +44,37 @@ enum InvokeFailure {
     Panic,
 }
 
+/// body 触达检测：仅请求上下文参与 body 改写判定；事件 / 响应上下文不写请求体。
+trait BodyWatch {
+    /// 标记 body 已被改写。
+    fn mark_touched(&mut self);
+    /// 与调用前快照相比，body 是否发生变化。
+    fn body_changed(&self, before: &Self) -> bool;
+}
+
+impl BodyWatch for RequestCtx {
+    fn mark_touched(&mut self) {
+        self.body_touched = true;
+    }
+    fn body_changed(&self, before: &Self) -> bool {
+        self.body != before.body
+    }
+}
+
+impl BodyWatch for EventCtx {
+    fn mark_touched(&mut self) {}
+    fn body_changed(&self, _before: &Self) -> bool {
+        false
+    }
+}
+
+impl BodyWatch for ResponseCtx {
+    fn mark_touched(&mut self) {}
+    fn body_changed(&self, _before: &Self) -> bool {
+        false
+    }
+}
+
 /// 中间件链：按 `order` 升序（同序按 `id` 字典序）确定性执行。
 pub struct MiddlewareChain {
     items: Vec<Arc<dyn Middleware>>,
@@ -116,7 +147,7 @@ impl MiddlewareChain {
         call: F,
     ) -> ChainResult
     where
-        Ctx: Clone + Send + 'static,
+        Ctx: Clone + Send + 'static + BodyWatch,
         F: FnOnce(&dyn Middleware, &mut Ctx) -> MiddlewareInvoke + Send + 'static + Clone,
     {
         let mut result = ChainResult::default();
@@ -150,6 +181,7 @@ impl MiddlewareChain {
             }
 
             let start = Instant::now();
+            let before = ctx.clone();
             let guarded = tokio::time::timeout(
                 Duration::from_millis(meta.timeout_ms),
                 Self::invoke_isolated(item.clone(), hook, ctx.clone(), call.clone()),
@@ -158,7 +190,11 @@ impl MiddlewareChain {
             let ms = start.elapsed().as_millis() as u64;
 
             match guarded {
-                Ok(Ok((invoke, owned))) => {
+                Ok(Ok((invoke, mut owned))) => {
+                    // body 被改写才置位 `body_touched`；未触达保持原文，挂点据此逐字节透传。
+                    if owned.body_changed(&before) {
+                        owned.mark_touched();
+                    }
                     *ctx = owned;
                     let status = match &invoke.outcome {
                         MiddlewareOutcome::Continue => MiddlewareAuditStatus::Continue,
@@ -318,6 +354,7 @@ mod tests {
             model: "glm-5.2".into(),
             body,
             trace_id: Some("trace-1".into()),
+            body_touched: false,
         }
     }
 
@@ -463,5 +500,78 @@ mod tests {
         assert_eq!(result.audit[0].fields, vec!["body.marker"]);
         // 改写发生在上下文内；审计记录本身不含取值。
         assert_eq!(ctx.body, serde_json::json!({"marker": SECRET}));
+    }
+
+    #[tokio::test]
+    async fn untouched_body_resolves_to_raw_bytes() {
+        // 多余空白、乱序键、数字写法与规范化 JSON 不同；未触达必须逐字节透传。
+        let raw = r#"{  "messages": [], "model" : "glm-5.2" , "temperature":0.7 }"#;
+        let value = serde_json::from_str(raw).expect("夹具 JSON 合法");
+        let mut ctx = request_ctx(value);
+        let chain = MiddlewareChain::empty();
+        chain.run_request(&mut ctx).await;
+
+        assert!(!ctx.body_touched, "空链不得标记触达");
+        assert_eq!(
+            ctx.resolve_body(raw),
+            raw,
+            "未触达 body 必须逐字节返回原始 raw，不得解析后重序列化"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_json_raw_passes_through_untouched() {
+        let raw = "not-json-payload";
+        let mut ctx = request_ctx(serde_json::Value::Null);
+        let chain = MiddlewareChain::empty();
+        chain.run_request(&mut ctx).await;
+        assert_eq!(ctx.resolve_body(raw), raw);
+    }
+
+    #[tokio::test]
+    async fn unchanged_body_middleware_keeps_raw_passthrough() {
+        let pass = TestMw::new("mw-pass", 10, OnError::Keep, TestAction::Pass);
+        let chain = MiddlewareChain::from_items(vec![pass]);
+        let raw = r#"{"model":"m","messages":[]}"#;
+        let value = serde_json::from_str(raw).expect("夹具 JSON 合法");
+        let mut ctx = request_ctx(value);
+        chain.run_request(&mut ctx).await;
+
+        assert!(!ctx.body_touched, "body 未变不得标记触达");
+        assert_eq!(ctx.resolve_body(raw), raw);
+    }
+
+    #[tokio::test]
+    async fn rewritten_body_is_reserialized_after_touch() {
+        let mw = TestMw::new(
+            "mw-mutate",
+            10,
+            OnError::Keep,
+            TestAction::MutateBody { marker: "x".into() },
+        );
+        let chain = MiddlewareChain::from_items(vec![mw]);
+        let raw = r#"{"model":"m","messages":[]}"#;
+        let value = serde_json::from_str(raw).expect("夹具 JSON 合法");
+        let mut ctx = request_ctx(value);
+        chain.run_request(&mut ctx).await;
+
+        assert!(ctx.body_touched, "body 被改写后必须置位");
+        assert_eq!(ctx.resolve_body(raw), ctx.body.to_string());
+    }
+
+    #[tokio::test]
+    async fn audit_record_maps_to_core_record() {
+        let record = MiddlewareAuditRecord {
+            id: "mw-history-trim".into(),
+            hook: Hook::OnRequest,
+            ms: 3,
+            fields: vec!["messages[3].content".into()],
+            status: MiddlewareAuditStatus::Continue,
+        };
+        let core = record.to_core_record();
+        assert_eq!(core.id, "mw-history-trim");
+        assert_eq!(core.hook, "on_request");
+        assert_eq!(core.ms, 3);
+        assert_eq!(core.fields, vec!["messages[3].content"]);
     }
 }
