@@ -4,7 +4,7 @@
   "description": "与 crates/buddy-switch-core/src/modules/plugin_host/validate.rs 规则一致：静态形状由本 schema 约束；kind×runtime、kind×hooks、中间件必填、隐私 fail-closed 等跨字段约束由门禁脚本与 Rust 闸门并行执行。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "name", "kind", "permissions", "trust"],
+  "required": ["id", "name", "kind", "permissions"],
   "properties": {
     "schemaVersion": {
       "type": "integer",
@@ -22,7 +22,7 @@
       "type": "string",
       "enum": ["platform", "export", "entry", "protocol", "middleware", "routing", "wiring", "script"]
     },
-    "level": { "type": "string", "enum": ["official", "community", "experimental", "archived"] },
+    "level": { "type": "string", "enum": ["official", "community", "experimental"] },
     "enabled": { "type": "boolean" },
     "note": { "type": ["string", "null"] },
     "runtime": {
