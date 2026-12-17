@@ -8,42 +8,6 @@
 #[cfg(test)]
 mod tests {
     use buddy_switch_core::modules::credential_health;
-    use std::sync::{Mutex, MutexGuard};
-
-    /// 串行化所有改 `BUDDY_SWITCH_HOME` 的用例（env 是进程级全局状态）。
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    /// 把 home 指向隔离目录，并在 drop 时恢复 env 与清理目录。
-    struct EnvGuard {
-        _lock: MutexGuard<'static, ()>,
-        previous_new: Option<std::ffi::OsString>,
-        home: std::path::PathBuf,
-    }
-
-    impl EnvGuard {
-        fn set(home: std::path::PathBuf) -> Self {
-            let lock = ENV_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let previous_new = std::env::var_os("BUDDY_SWITCH_HOME");
-            std::env::set_var("BUDDY_SWITCH_HOME", &home);
-            Self {
-                _lock: lock,
-                previous_new,
-                home,
-            }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match self.previous_new.take() {
-                Some(value) => std::env::set_var("BUDDY_SWITCH_HOME", value),
-                None => std::env::remove_var("BUDDY_SWITCH_HOME"),
-            }
-            let _ = std::fs::remove_dir_all(&self.home);
-        }
-    }
 
     /// B1：网关记一次 401 吊销后，台账能按产品 + 区域 + 账号读回该事件。
     ///
@@ -54,8 +18,7 @@ mod tests {
             "buddy-switch-cred-event-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let _guard = EnvGuard::set(dir);
+        let _guard = crate::test_env::HomeEnvGuard::set(dir);
 
         let insight = credential_health::record_revocation(
             "trae",

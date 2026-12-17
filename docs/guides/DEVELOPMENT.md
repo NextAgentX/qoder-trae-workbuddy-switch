@@ -44,6 +44,29 @@ vite 构建前会清空 `dist/assets`。当目录里的文件数**超过守卫�
 mv dist dist.old.$$ && npm run build:fast
 ```
 
+### 3. 多 worktree 并行开发：主树与各 worktree 不要共用可变 `target/`
+
+多个 `git worktree`（或同机并行的多个 lane）若指向**同一个 `CARGO_TARGET_DIR`**，
+产物会互相覆盖、串指纹。实测出现过的现象：
+
+- Windows 链接期 `LNK1184`（目标文件被并发写坏）；
+- 跑的还是**旧测试二进制**：新改/改名的用例不出现、旧名字仍在；
+- 陈旧 rlib 导致 `E0560` / `E0609`（缺字段 / 方法）这类「源码里明明有」的假编译错；
+- 增量缓存被并发写坏，偶发 rustc ICE。
+
+**规避做法（二选一）**：
+
+1. **每个 worktree 独立 target**（推荐）：在该 worktree 里把 `CARGO_TARGET_DIR`
+   指向自己的目录（如 `.worktrees/<lane>/target`），再跑 `cargo test` / `cargo check`。
+   主树用自己的 target，worktree 之间、主树与 worktree 之间**都不共享可变产物**。
+2. **切分支 / 切 lane 后清陈旧产物**：先 `cargo clean -p <crate>`（只清出问题的 crate）；
+   怪错反复出现时再整库 `cargo clean`。
+
+> 注意：**registry / git 依赖缓存可以共享**（`~/.cargo/registry`、`~/.cargo/git`），
+> 不能共享的是各 crate 的编译产物（`target/` 下的 rlib / 测试二进制 / build-script 输出）。
+> 遇到「旧测试名还在、源码已删、链接报怪错」时，先 clean 对应 crate 复跑，
+> 别先当成代码缺陷去改逻辑。
+
 ## 发布新版本
 
 签名密钥（自动更新用）存放于 `~/.buddy-switch/buddy-switch-updater.key`，构建脚本通过

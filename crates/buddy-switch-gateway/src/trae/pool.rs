@@ -2277,11 +2277,9 @@ mod tests {
 
     #[test]
     fn enterprise_4245_env_switch_wires_through_the_convenience_entry() {
-        // 便捷入口读 env：set 真值 → 识别；置假/移除 → None。测试结束恢复原值。
+        // 便捷入口读 env：set 真值 → 识别；置假/移除 → None。旧值由守卫在 drop（含 panic）时还原。
         const KEY: &str = ENV_ENTERPRISE_4245_CONSUMER_FALLBACK;
-        let saved = std::env::var(KEY).ok();
-        // edition 2021：测试进程内 set_var 安全；本用例独占该 env 键，无并行竞争。
-        std::env::set_var(KEY, "1");
+        let _guard = crate::test_env::EnvVarGuard::set(KEY, "1");
         assert_eq!(
             enterprise_4245_consumer_fallback(4245, ""),
             Some(EnterpriseConsoleFallback::ConsumerFallback)
@@ -2290,9 +2288,5 @@ mod tests {
         assert_eq!(enterprise_4245_consumer_fallback(4245, ""), None);
         std::env::remove_var(KEY);
         assert_eq!(enterprise_4245_consumer_fallback(4245, ""), None);
-        match saved {
-            Some(v) => std::env::set_var(KEY, v),
-            None => std::env::remove_var(KEY),
-        }
     }
 }

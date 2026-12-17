@@ -635,49 +635,14 @@ mod tests {
     /* `mask_api_key` 现在**只**被测试引用（生产路径改用 `legacy_prefix` / `legacy_suffix`
     两段式，见那里的说明）⇒ import 放在测试模块里，避免 lib 构建出现 unused 警告。 */
     use super::super::mask_api_key;
-    use std::sync::{Mutex, MutexGuard};
 
-    /// 串行化所有改 `BUDDY_SWITCH_HOME` 的用例（env 是进程级全局状态）。
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    /// 把 home 指向隔离目录，并在 drop 时恢复 env 与清理目录。
-    ///
     /// 必须隔离 home —— 否则会读到这台机器上真实的
     /// `~/.buddy-switch/trae/settings.json`，测试结果随环境变化。
-    struct EnvGuard {
-        _lock: MutexGuard<'static, ()>,
-        previous_new: Option<std::ffi::OsString>,
-        home: PathBuf,
-    }
-
-    impl EnvGuard {
-        fn set(home: PathBuf) -> Self {
-            let lock = ENV_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let previous_new = std::env::var_os("BUDDY_SWITCH_HOME");
-            std::env::set_var("BUDDY_SWITCH_HOME", &home);
-            Self {
-                _lock: lock,
-                previous_new,
-                home,
-            }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match self.previous_new.take() {
-                Some(value) => std::env::set_var("BUDDY_SWITCH_HOME", value),
-                None => std::env::remove_var("BUDDY_SWITCH_HOME"),
-            }
-            let _ = std::fs::remove_dir_all(&self.home);
-        }
-    }
+    /// 环境变量 / 进程锁 / drop 还原统一走 [`crate::test_env::HomeEnvGuard`]。
 
     /// 建一个隔离 home 并返回 `(guard, store)`；store 指向隔离目录下的
     /// `api_gateway_keys.json`。
-    fn isolated(tag: &str) -> (EnvGuard, TraeApiKeyStore) {
+    fn isolated(tag: &str) -> (crate::test_env::HomeEnvGuard, TraeApiKeyStore) {
         let home = std::env::temp_dir().join(format!(
             "trae-apikey-{tag}-{}-{:?}",
             std::process::id(),
@@ -685,7 +650,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join(".buddy-switch").join("trae")).expect("创建隔离目录");
-        let guard = EnvGuard::set(home.clone());
+        let guard = crate::test_env::HomeEnvGuard::set(home.clone());
         let store = TraeApiKeyStore::new(
             home.join(".buddy-switch")
                 .join("trae")
@@ -743,7 +708,7 @@ mod tests {
 
     /// ★ legacy 的展示串与「新 Key 的展示规则」逐字等价 —— 两段拼起来就是用户看到的东西。
     ///
-    /// ⚠️ 两段各自 `isolated()` 会**死锁**：`EnvGuard` 持 [`ENV_LOCK`]，
+    /// ⚠️ 两段各自 `isolated()` 会**死锁**：共享 `HomeEnvGuard` 持进程级互斥锁，
     /// 同一线程连续取两次必阻塞（本仓踩过「guard 自锁死」）。故第一段包在块作用域里，
     /// 让 guard 在进入第二段之前 drop。
     #[test]

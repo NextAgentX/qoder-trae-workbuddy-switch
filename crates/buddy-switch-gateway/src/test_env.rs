@@ -15,7 +15,8 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 pub(crate) struct HomeEnvGuard {
     _lock: MutexGuard<'static, ()>,
     previous_new: Option<std::ffi::OsString>,
-    home: std::path::PathBuf,
+    /// 隔离 home 目录；测试可读回拼子路径，drop 时整体清理。
+    pub(crate) home: std::path::PathBuf,
 }
 
 #[cfg(test)]
@@ -44,5 +45,41 @@ impl Drop for HomeEnvGuard {
             None => std::env::remove_var("BUDDY_SWITCH_HOME"),
         }
         let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+/// 隔离任意进程级 env 键：拿到共享互斥锁后记录旧值，drop（含 panic 路径）时
+/// 把原值还原（原本无值则移除）。适用于非 `BUDDY_SWITCH_HOME` 的开关类 env。
+#[cfg(test)]
+pub(crate) struct EnvVarGuard {
+    _lock: MutexGuard<'static, ()>,
+    key: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+#[cfg(test)]
+impl EnvVarGuard {
+    /// 把 `key` 置为 `value`；返回的守卫在结束时负责还原旧值。
+    pub(crate) fn set(key: &'static str, value: &str) -> Self {
+        let lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os(key);
+        std::env::set_var(key, value);
+        Self {
+            _lock: lock,
+            key,
+            previous,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(value) => std::env::set_var(self.key, value),
+            None => std::env::remove_var(self.key),
+        }
     }
 }
