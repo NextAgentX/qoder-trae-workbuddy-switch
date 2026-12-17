@@ -30,18 +30,39 @@ use crate::modules::config::{atomic_write, store_dir};
 /// MiniMax Code（issue #269）实验级适配器最小形态。
 pub mod minimax_code;
 
-/// 插件种类。
+/// 插件种类（v2 七类；保留 legacy `script` 以照读旧清单）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginKind {
-    /// 出口插件：账号源 → 网关。
-    Export,
-    /// 入口插件：客户端 → 网关。
-    Entry,
-    /// 平台插件：账号库 + 签到 + 切号。
+    /// 平台适配：账号库 + 签到 + 切号（账号库 / 凭据 / 事务仍归内核）。
     Platform,
-    /// 脚本插件：经受控闸门调用的本地脚本（E4；执行面本轮仍关闭，见 [`authorize_script`]）。
+    /// 出口插件：账号源 → 网关（第三方余额 / 独立协议）。
+    Export,
+    /// 入口插件：客户端 → 网关的协议面。
+    Entry,
+    /// 协议适配：Chat / Messages / Responses ↔ 上游协议。
+    Protocol,
+    /// 中间件：请求改写、流式事件、响应收尾。
+    Middleware,
+    /// 路由：策略排序与确定性规则。
+    Routing,
+    /// 客户端接入：探测 / 计划 / 写入 / 校验 / 还原 / 漂移。
+    Wiring,
+    /// 脚本插件（legacy v1；按 §2.4 读作 `export + sidecar` 语义，执行面本轮仍关闭）。
     Script,
+}
+
+impl PluginKind {
+    /// 全部 v2 种类的稳定标识（不含 legacy `script`）。
+    pub const V2_KINDS: [&'static str; 7] = [
+        "platform",
+        "export",
+        "entry",
+        "protocol",
+        "middleware",
+        "routing",
+        "wiring",
+    ];
 }
 
 /// 平台 / 插件成熟度分级（E4）。
@@ -56,7 +77,78 @@ pub enum PluginLevel {
     Experimental,
 }
 
+/// 插件运行形态（v2；`wasm` 枚举可解析但加载裁决拒绝，未评估不排期）。
+///
+/// 注：状态运行时结构体仍名 [`PluginRuntime`]，本枚举描述清单声明的执行形态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginRuntimeKind {
+    /// 内置 Rust trait 实现，可进热路径（与核心同等信任）。
+    Builtin,
+    /// 纯清单 + 配置，只有数据没有执行；宿主 schema 校验；默认关。
+    Declarative,
+    /// 外部 sidecar（S4 开放；stdio JSON-RPC 2.0，能力全部经宿主代理）。
+    Sidecar,
+    /// 预留枚举：未评估，加载裁决一律拒绝。
+    Wasm,
+}
+
+impl Default for PluginRuntimeKind {
+    fn default() -> Self {
+        Self::Builtin
+    }
+}
+
+/// 中间件失败语义：`keep`（fail-open，保持原请求 / 事件）或 `reject`（fail-closed，返回错误）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnError {
+    Keep,
+    Reject,
+}
+
+impl Default for OnError {
+    fn default() -> Self {
+        Self::Keep
+    }
+}
+
+/// 插件风险标签（WP-I S0：low / medium / high + 风险说明 + 官方替代标注）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RiskLevel {
+    Low,
+    Medium,
+    High,
+}
+
+/// 兼容段（v1 `versions / fingerprints / refreshWindow` 保留；v2 增 `minApp / protocols`）。
+///
+/// 旧 v1 清单的值按宽容结构保留（`Value`），不做半合并；缺省字段给默认值。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompatPolicy {
+    /// 已验证版本区间（`{ min, max }`；`null` = 不设界）。
+    #[serde(default)]
+    pub versions: Option<serde_json::Value>,
+    /// 认证文件 / 数据目录 / 信封格式稳定指纹（不含凭据内容）。
+    #[serde(default)]
+    pub fingerprints: Vec<String>,
+    /// 刷新 / 保活窗口（`preset` / `sliding`）。
+    #[serde(default)]
+    pub refresh_window: Option<serde_json::Value>,
+    /// 兼容的最低宿主 App 版本（v2 新增）。
+    #[serde(default)]
+    pub min_app: Option<String>,
+    /// 兼容的协议对（`chat` / `messages` / `responses`）。
+    #[serde(default)]
+    pub protocols: Vec<String>,
+}
+
 /// 插件权限声明（最小权限；未声明即拒绝对应动作）。
+///
+/// v1 四项保留；v2 新增 `gatewayBody / gatewayStream / settings / network`，全部
+/// `#[serde(default)]`，旧清单照读。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginPermissions {
@@ -72,6 +164,18 @@ pub struct PluginPermissions {
     /// 签到。
     #[serde(default)]
     pub checkin: bool,
+    /// 读写请求体（on_request / on_response 钩子）。
+    #[serde(default)]
+    pub gateway_body: bool,
+    /// 读写流式事件（on_event 钩子）。
+    #[serde(default)]
+    pub gateway_stream: bool,
+    /// 读写插件自己的选项（`optionsSchema` 校验）。
+    #[serde(default)]
+    pub settings: bool,
+    /// 允许外联的端点 id 数组（配合清单 `endpoints` 白名单；空 = 不允许外联）。
+    #[serde(default)]
+    pub network: Vec<String>,
 }
 
 /// 信任策略（E3）：未信任不执行；哈希钉扎不符拒绝。
@@ -94,7 +198,15 @@ impl Default for TrustPolicy {
     }
 }
 
-/// 插件清单（`plugins/<id>/manifest.json` 的解析形状）。
+/// 宿主 API 版本（清单 `apiVersion` 兼容判定基准；v1 清单缺省按本版本读入）。
+pub const HOST_API_VERSION: u32 = 1;
+
+/// 中间件超时合法区间（毫秒）：1–2000，默认 50。
+pub const TIMEOUT_MS_MIN: u32 = 1;
+pub const TIMEOUT_MS_MAX: u32 = 2000;
+pub const TIMEOUT_MS_DEFAULT: u32 = 50;
+
+/// 插件清单（`plugins/<id>/manifest.json` 的解析形状；v1 / v2 双读）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManifest {
@@ -116,6 +228,106 @@ pub struct PluginManifest {
     /// 备注（不进 UI 主流程文案）。
     #[serde(default)]
     pub note: Option<String>,
+
+    // ── v2 字段（§2.4；缺省给保守默认，旧 v1 清单照读）──────────────────────
+    /// 清单结构版本；缺省按 `1` 读入。
+    #[serde(default)]
+    pub schema_version: Option<u8>,
+    /// 运行形态；v1 缺省 `builtin`（legacy `script` 语义读作 sidecar）。
+    #[serde(default)]
+    pub runtime: PluginRuntimeKind,
+    /// 宿主 API 版本；不匹配 ⇒ 拒绝并写 `api_mismatch` 审计。
+    #[serde(default)]
+    pub api_version: Option<u32>,
+    /// 插件语义版本（选项迁移与审计用）。
+    #[serde(default)]
+    pub version: Option<String>,
+    /// 链路顺序（中间件必填；同序按 id 字典序确定性排序）。
+    #[serde(default)]
+    pub order: Option<u32>,
+    /// 钩子声明：`on_request / on_event / on_response`；其余由 kind 决定。
+    #[serde(default)]
+    pub hooks: Vec<String>,
+    /// 失败语义（中间件必填）。
+    #[serde(default)]
+    pub on_error: Option<OnError>,
+    /// 单条超时（毫秒，1–2000，默认 50）。
+    #[serde(default)]
+    pub timeout_ms: Option<u32>,
+    /// 选项 JSON Schema 子集（前端自动渲染表单）。
+    #[serde(default)]
+    pub options_schema: Option<serde_json::Value>,
+    /// 选项默认值（被状态文件 `options` 覆盖）。
+    #[serde(default)]
+    pub default_options: Option<serde_json::Value>,
+    /// 兼容段（v1 三项 + v2 `minApp / protocols`）。
+    #[serde(default)]
+    pub compat: Option<CompatPolicy>,
+    /// 风险标签。
+    #[serde(default)]
+    pub risk: Option<RiskLevel>,
+    /// 风险说明（S2 进详情抽屉）。
+    #[serde(default)]
+    pub risk_note: Option<String>,
+    /// 官方替代方案标注（只展示，不自动下载；S3 启用）。
+    #[serde(default)]
+    pub official_alternative: Option<String>,
+}
+
+impl Default for PluginManifest {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            kind: PluginKind::Platform,
+            level: PluginLevel::Experimental,
+            enabled: false,
+            permissions: PluginPermissions::default(),
+            trust: TrustPolicy::default(),
+            endpoints: Vec::new(),
+            note: None,
+            schema_version: None,
+            runtime: PluginRuntimeKind::default(),
+            api_version: None,
+            version: None,
+            order: None,
+            hooks: Vec::new(),
+            on_error: None,
+            timeout_ms: None,
+            options_schema: None,
+            default_options: None,
+            compat: None,
+            risk: None,
+            risk_note: None,
+            official_alternative: None,
+        }
+    }
+}
+
+impl PluginManifest {
+    /// 清单结构版本（缺省 = 1）。
+    pub fn schema_version(&self) -> u8 {
+        self.schema_version.unwrap_or(1)
+    }
+
+    /// 生效运行形态：legacy `script` 按 §2.4 读作 `export + sidecar`。
+    pub fn effective_runtime(&self) -> PluginRuntimeKind {
+        if self.kind == PluginKind::Script {
+            PluginRuntimeKind::Sidecar
+        } else {
+            self.runtime
+        }
+    }
+
+    /// 声明的宿主 API 版本（缺省按 [`HOST_API_VERSION`]）。
+    pub fn host_api_version(&self) -> u32 {
+        self.api_version.unwrap_or(HOST_API_VERSION)
+    }
+
+    /// 超时毫秒数（缺省 [`TIMEOUT_MS_DEFAULT`]；超区间由加载裁决 / 门禁拦截）。
+    pub fn timeout_ms_or_default(&self) -> u32 {
+        self.timeout_ms.unwrap_or(TIMEOUT_MS_DEFAULT)
+    }
 }
 
 /// 一次插件动作的授权裁决结论。
@@ -761,6 +973,7 @@ mod tests {
             trust: TrustPolicy::default(),
             endpoints: vec![],
             note: None,
+            ..PluginManifest::default()
         }
     }
 
@@ -1177,5 +1390,107 @@ mod tests {
         assert_eq!(entry.plugin_id, "sample");
         assert_eq!(entry.decision, LoadDecision::Untrusted.as_str());
         assert_eq!(entry.ts, 1700000000);
+    }
+
+    // ── v2 清单双读 / 兼容（S0）─────────────────────────────────────────
+
+    /// v1 清单缺省 v2 字段：按保守默认读入，既有行为 0 变化。
+    #[test]
+    fn v1_manifest_reads_with_conservative_defaults() {
+        let raw = r#"{
+            "id": "minimax-code",
+            "name": "MiniMax Code",
+            "kind": "platform",
+            "level": "experimental",
+            "enabled": false,
+            "permissions": { "readConfig": false, "writeConfig": false, "switchAccount": false, "checkin": false },
+            "trust": { "trusted": false, "sha256": null },
+            "endpoints": []
+        }"#;
+        let manifest: PluginManifest = serde_json::from_str(raw).expect("v1 清单应可解析");
+        assert_eq!(manifest.schema_version(), 1);
+        assert_eq!(manifest.effective_runtime(), PluginRuntimeKind::Builtin);
+        assert_eq!(manifest.host_api_version(), HOST_API_VERSION);
+        assert_eq!(manifest.timeout_ms_or_default(), TIMEOUT_MS_DEFAULT);
+        assert!(manifest.hooks.is_empty());
+        assert!(manifest.risk.is_none());
+        assert!(!manifest.enabled);
+        assert_eq!(
+            evaluate_load(&manifest, None),
+            LoadDecision::DisabledByDefault
+        );
+    }
+
+    /// legacy `kind: "script"` 按 §2.4 读作 `export + sidecar` 语义。
+    #[test]
+    fn legacy_script_kind_reads_as_sidecar_semantics() {
+        let raw = r#"{
+            "id": "legacy-script",
+            "name": "旧脚本插件",
+            "kind": "script",
+            "level": "community",
+            "enabled": false,
+            "permissions": { "readConfig": false, "writeConfig": false, "switchAccount": false, "checkin": false },
+            "trust": { "trusted": false, "sha256": null },
+            "endpoints": []
+        }"#;
+        let manifest: PluginManifest = serde_json::from_str(raw).expect("legacy script 清单应可解析");
+        assert_eq!(manifest.kind, PluginKind::Script);
+        assert_eq!(manifest.effective_runtime(), PluginRuntimeKind::Sidecar);
+        assert_eq!(
+            evaluate_load(&manifest, None),
+            LoadDecision::DisabledByDefault
+        );
+    }
+
+    /// v2 清单新字段往返解析（缺省字段不破坏既有形状）。
+    #[test]
+    fn v2_manifest_round_trips_new_fields() {
+        let raw = r#"{
+            "schemaVersion": 2,
+            "id": "mw-history-trim",
+            "name": "历史裁剪",
+            "kind": "middleware",
+            "runtime": "builtin",
+            "apiVersion": 1,
+            "version": "1.0.0",
+            "level": "official",
+            "enabled": false,
+            "order": 40,
+            "hooks": ["on_request"],
+            "onError": "keep",
+            "timeoutMs": 50,
+            "permissions": {
+                "readConfig": false, "writeConfig": false,
+                "switchAccount": false, "checkin": false,
+                "gatewayBody": true, "gatewayStream": false, "settings": true,
+                "network": []
+            },
+            "endpoints": [],
+            "optionsSchema": { "type": "object", "properties": { "maxToolLength": { "type": "integer" } } },
+            "defaultOptions": { "maxToolLength": 12000 },
+            "compat": { "minApp": "2026.12.171100", "protocols": ["chat", "messages", "responses"] },
+            "risk": "low",
+            "riskNote": "改写类 fail-open",
+            "officialAlternative": null,
+            "trust": { "trusted": false, "sha256": null }
+        }"#;
+        let manifest: PluginManifest = serde_json::from_str(raw).expect("v2 清单应可解析");
+        assert_eq!(manifest.schema_version(), 2);
+        assert_eq!(manifest.runtime, PluginRuntimeKind::Builtin);
+        assert_eq!(manifest.api_version, Some(1));
+        assert_eq!(manifest.version, Some("1.0.0".to_string()));
+        assert_eq!(manifest.order, Some(40));
+        assert_eq!(manifest.hooks, vec!["on_request".to_string()]);
+        assert_eq!(manifest.on_error, Some(OnError::Keep));
+        assert_eq!(manifest.timeout_ms, Some(50));
+        assert!(manifest.permissions.gateway_body);
+        assert!(manifest.permissions.settings);
+        assert_eq!(
+            manifest.compat.as_ref().and_then(|c| c.min_app.clone()),
+            Some("2026.12.171100".to_string())
+        );
+        assert_eq!(manifest.risk, Some(RiskLevel::Low));
+        assert_eq!(manifest.risk_note, Some("改写类 fail-open".to_string()));
     }
 }
