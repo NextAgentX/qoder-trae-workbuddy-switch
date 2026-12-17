@@ -1397,7 +1397,11 @@ async fn stream_relay(
     // ★ issue #139：Anthropic 出口 `message_start` 的输入 token 估算（0 = 不估）。
     estimated_input: u64,
 ) -> Response {
-    let upstream = response.bytes_stream();
+    let upstream = crate::middleware::sse::wrap_event_stream(
+        crate::middleware::current_chain(),
+        "qoder",
+        response.bytes_stream(),
+    );
     let stream_model = model.to_string();
     let usage_slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
     // 上游错误帧留痕：流式账本在流结束才落，没有它就只能记成「200 + 0 token」。

@@ -22,10 +22,13 @@
 //! S0 不引入新依赖：trait 钩子为同步签名，链执行器在隔离任务内调用；
 //! real 改写（S1）如需异步 IO，再扩 trait 形状（当前不引 `async-trait`）。
 
+pub mod audit;
 pub mod chain;
+pub mod sse;
 
 use std::sync::{Arc, RwLock};
 
+use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 pub use chain::{ChainResult, MiddlewareChain, MiddlewareInvoke, MiddlewareOutcome};
@@ -48,6 +51,24 @@ pub enum Hook {
 pub enum OnError {
     Keep,
     Reject,
+}
+
+/// 拒绝机器码 → (HTTP 状态码, 错误信封类型)。
+///
+/// 映射口径（spec §3.1/§3.2）：
+/// - `err.privacy.blocked` → 422 `permission_error`
+/// - `err.privacy.mask_failed` → 503 `server_error`
+/// - `err.plugin.timeout` / `err.plugin.crashed` → 503 `server_error`
+/// - 其余兜底 400 `invalid_request_error`
+pub fn reject_status(code: &str) -> (StatusCode, &'static str) {
+    match code {
+        "err.privacy.blocked" => (StatusCode::UNPROCESSABLE_ENTITY, "permission_error"),
+        "err.privacy.mask_failed" => (StatusCode::SERVICE_UNAVAILABLE, "server_error"),
+        "err.plugin.timeout" | "err.plugin.crashed" => {
+            (StatusCode::SERVICE_UNAVAILABLE, "server_error")
+        }
+        _ => (StatusCode::BAD_REQUEST, "invalid_request_error"),
+    }
 }
 
 /// 超时下限（ms，spec §2.4 `timeoutMs`：1–2000）。
@@ -75,7 +96,10 @@ pub struct MiddlewareMeta {
 }
 
 impl MiddlewareMeta {
-    /// 规范化超时：clamp 到 1–2000；`0` / 非法回落默认 50 ms。
+    /// 规范化超时：clamp 到 1–2000；`0` / 非法值回落默认 50 ms。
+    ///
+    /// 红线：`0` 视为未配置而非「永不超时」——manifest 层（核心侧注册表）应拒绝
+    /// 越界 `timeoutMs`；本函数是网关侧的最后一道安全钳，不把 0 放成无界等待。
     pub fn normalize_timeout_ms(raw: u64) -> u64 {
         match raw {
             0 => DEFAULT_TIMEOUT_MS,
@@ -228,11 +252,16 @@ pub trait Middleware: Send + Sync + 'static {
 static CURRENT_CHAIN: RwLock<Option<Arc<MiddlewareChain>>> = RwLock::new(None);
 
 /// 取当前链快照（克隆 `Arc`，廉价；未注入时返回共享空链）。
+///
+/// 锁中毒策略：中毒说明上一次写快照时 panic 发生在持锁区间内。这里**不静默回落空链**
+/// （那会让隐私类 fail-closed 中间件被绕过），而是从中毒守卫里取回最后一次注入的链
+/// 快照；只有从未注入过快照时才返回空链。
 pub fn current_chain() -> Arc<MiddlewareChain> {
-    CURRENT_CHAIN
+    let guard = CURRENT_CHAIN
         .read()
-        .ok()
-        .and_then(|guard| guard.clone())
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .clone()
         .unwrap_or_else(|| Arc::new(MiddlewareChain::empty()))
 }
 
@@ -254,6 +283,31 @@ mod tests {
         assert_eq!(MiddlewareMeta::normalize_timeout_ms(2000), 2000);
         assert_eq!(MiddlewareMeta::normalize_timeout_ms(2001), MAX_TIMEOUT_MS);
         assert_eq!(MiddlewareMeta::normalize_timeout_ms(50), 50);
+    }
+
+    #[test]
+    fn reject_code_maps_to_status_and_envelope_kind() {
+        use axum::http::StatusCode;
+        assert_eq!(
+            reject_status("err.privacy.blocked"),
+            (StatusCode::UNPROCESSABLE_ENTITY, "permission_error")
+        );
+        assert_eq!(
+            reject_status("err.privacy.mask_failed"),
+            (StatusCode::SERVICE_UNAVAILABLE, "server_error")
+        );
+        assert_eq!(
+            reject_status("err.plugin.timeout"),
+            (StatusCode::SERVICE_UNAVAILABLE, "server_error")
+        );
+        assert_eq!(
+            reject_status("err.plugin.crashed"),
+            (StatusCode::SERVICE_UNAVAILABLE, "server_error")
+        );
+        assert_eq!(
+            reject_status("err.other.unknown"),
+            (StatusCode::BAD_REQUEST, "invalid_request_error")
+        );
     }
 
     #[test]

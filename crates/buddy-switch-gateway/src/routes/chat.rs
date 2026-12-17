@@ -354,7 +354,12 @@ pub async fn chat_for_region(
                     Some(failure.clone()),
                 );
                 let forwarded_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-                let upstream = relay::prefix_stream(prefix, response);
+                let middleware_chain = crate::middleware::current_chain();
+                let upstream = crate::middleware::sse::wrap_event_stream(
+                    middleware_chain,
+                    "wb",
+                    relay::prefix_stream(prefix, response),
+                );
                 let stream = if region == Region::Cn {
                     relay::stream_with_idle_timeout(
                         upstream,
