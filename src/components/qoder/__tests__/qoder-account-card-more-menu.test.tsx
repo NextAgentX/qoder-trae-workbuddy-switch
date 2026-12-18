@@ -22,6 +22,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QoderAccountCard } from "@/components/qoder/qoder-account-card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { QoderAccountView, QoderWebCreditPacks } from "@/lib/api";
+import {
+  clickRadixMenuItem,
+  getRadixMenuItem,
+  openRadixMenu,
+  waitForRadixMenuClosed,
+} from "@/test/radix";
 
 vi.mock("@/components/qoder/qoder-packs-popover", () => ({
   QoderPacksPopover: () => <div data-testid="qoder-packs-popover-stub" />,
@@ -56,19 +62,6 @@ function renderCard(props: Partial<Parameters<typeof QoderAccountCard>[0]> = {})
   return render(<QoderAccountCard account={makeAccount()} {...props} />);
 }
 
-/**
- * 打开 Qoder 卡「更多」菜单并返回 Portal 内的 menu 节点。
- * Radix DropdownMenu 根 Trigger 在 jsdom 下由 pointerdown（而非 click）打开。
- */
-async function openMoreMenu() {
-  const trigger = screen.getByRole("button", { name: "qoder-user 的更多操作" });
-  fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
-  fireEvent.mouseDown(trigger, { button: 0 });
-  fireEvent.mouseUp(trigger, { button: 0 });
-  fireEvent.click(trigger);
-  return screen.findByRole("menu");
-}
-
 afterEach(() => cleanup());
 
 describe("QoderAccountCard 更多下拉菜单", () => {
@@ -85,28 +78,28 @@ describe("QoderAccountCard 更多下拉菜单", () => {
     const trigger = screen.getByRole("button", { name: "qoder-user 的更多操作" });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
-    const menu = await openMoreMenu();
+    const menu = await openRadixMenu(trigger);
 
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(menu.closest("article")).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "查看详情" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "手动签到" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "导出账号" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "编辑备注" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "设置分组" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "删除账号" })).toBeTruthy();
+    expect(getRadixMenuItem("查看详情")).toBeTruthy();
+    expect(getRadixMenuItem("手动签到")).toBeTruthy();
+    expect(getRadixMenuItem("导出账号")).toBeTruthy();
+    expect(getRadixMenuItem("编辑备注")).toBeTruthy();
+    expect(getRadixMenuItem("设置分组")).toBeTruthy();
+    expect(getRadixMenuItem("删除账号")).toBeTruthy();
   });
 
   it("选择「查看详情」只触发菜单项自身回调一次并关闭菜单（不被卡片冒泡重复触发）", async () => {
     const onOpenDetail = vi.fn();
     renderCard({ onOpenDetail });
 
-    await openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "查看详情" }));
+    await openRadixMenu(screen.getByRole("button", { name: "qoder-user 的更多操作" }));
+    clickRadixMenuItem("查看详情");
 
     expect(onOpenDetail).toHaveBeenCalledTimes(1);
     expect(onOpenDetail).toHaveBeenCalledWith(expect.objectContaining({ uid: "q-1" }));
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitForRadixMenuClosed();
   });
 
   it("选择「删除账号」触发 onDelete，且不会顺带打开详情", async () => {
@@ -114,20 +107,20 @@ describe("QoderAccountCard 更多下拉菜单", () => {
     const onOpenDetail = vi.fn();
     renderCard({ onDelete, onOpenDetail });
 
-    await openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "删除账号" }));
+    await openRadixMenu(screen.getByRole("button", { name: "qoder-user 的更多操作" }));
+    clickRadixMenuItem("删除账号");
 
     expect(onDelete).toHaveBeenCalledTimes(1);
     expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ uid: "q-1" }));
     expect(onOpenDetail).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitForRadixMenuClosed();
   });
 
   it("点击菜单触发器本身不会顺带打开详情", async () => {
     const onOpenDetail = vi.fn();
     renderCard({ onOpenDetail });
 
-    await openMoreMenu();
+    await openRadixMenu(screen.getByRole("button", { name: "qoder-user 的更多操作" }));
     expect(onOpenDetail).not.toHaveBeenCalled();
   });
 });

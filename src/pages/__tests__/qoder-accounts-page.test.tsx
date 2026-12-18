@@ -32,6 +32,7 @@ import { useQoderWebPacks } from "@/lib/use-qoder-web-packs";
 import { useCreditRefreshPref } from "@/lib/credit-refresh-pref";
 import { useAutoRefreshWhenVisible } from "@/lib/use-auto-refresh";
 import type { QoderAccountView } from "@/lib/api";
+import { clickRadixMenuItem, openRadixMenu, waitForRadixMenuClosed } from "@/test/radix";
 
 vi.mock("@/lib/use-scope", () => ({
   useScope: vi.fn(() => ["cn", vi.fn()]),
@@ -121,19 +122,6 @@ function renderPage() {
       <QoderAccountsPage />
     </MemoryRouter>,
   );
-}
-
-/**
- * 打开 Qoder 卡「更多」Radix 菜单（与 qoder-account-card-more-menu.test.tsx 同一套
- * pointer 序列：Radix DropdownMenu 触发器在 jsdom 下由 pointerdown 打开）。
- */
-async function openCardMoreMenu() {
-  const trigger = screen.getByRole("button", { name: "qoder-user 的更多操作" });
-  fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
-  fireEvent.mouseDown(trigger, { button: 0 });
-  fireEvent.mouseUp(trigger, { button: 0 });
-  fireEvent.click(trigger);
-  return screen.findByRole("menu");
 }
 
 beforeEach(() => {
@@ -273,8 +261,9 @@ describe("QoderAccountsPage 列表内二次 reload 失败 Alert", () => {
     // 走现有动作路径：卡片「更多 → 删除账号」→ 删除确认弹层「删除」。
     // 动作本身（qoderDeleteAccount）由 @/lib/api 自动 mock 为 resolved {}，
     // 失败的是动作成功后触发的第二次 getQoderAccounts（reload）。
-    await openCardMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "删除账号" }));
+    await openRadixMenu(screen.getByRole("button", { name: "qoder-user 的更多操作" }));
+    clickRadixMenuItem("删除账号");
+    await waitForRadixMenuClosed();
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("删除账号")).toBeTruthy();
