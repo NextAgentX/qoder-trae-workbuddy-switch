@@ -25,7 +25,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
 
-use super::config::{atomic_write, now_ms, store_dir};
+use super::config::{now_ms, store_dir};
+use super::state_store;
 
 pub const EVENT_SCHEDULE_RESULT: &str = "schedule_result";
 pub const EVENT_CREDENTIAL_ALERT: &str = "credential_alert";
@@ -199,10 +200,9 @@ pub fn notify_log_file() -> PathBuf {
 }
 
 fn load_config_at(path: &Path) -> NotifyConfig {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<NotifyConfig>(&text).ok())
-        .unwrap_or_default()
+    // 历史语义：文件缺失 / 损坏均回落默认关闭（默认不发通知）。
+    // 基座在文件存在但读取/解析失败时显式 eprintln 告警，返回值与旧实现一致。
+    state_store::load_json_or_default::<NotifyConfig>(path)
 }
 
 fn save_config_at(path: &Path, config: NotifyConfig) -> Result<NotifyConfig, String> {
@@ -212,7 +212,8 @@ fn save_config_at(path: &Path, config: NotifyConfig) -> Result<NotifyConfig, Str
     }
     let text = serde_json::to_string_pretty(&normalized)
         .map_err(|error| format!("序列化通知配置失败：{error}"))?;
-    atomic_write(path, &text).map_err(|error| format!("写入通知配置失败：{error}"))?;
+    state_store::write_bytes_atomic(path, text.as_bytes())
+        .map_err(|error| format!("写入通知配置失败：{error}"))?;
     Ok(normalized)
 }
 
@@ -526,18 +527,12 @@ async fn send_prepared(
 }
 
 fn append_log_at(path: &Path, entry: &NotifyLogEntry) -> Result<(), String> {
-    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| format!("创建通知日志目录失败：{error}"))?;
     }
-    let line = serde_json::to_string(entry).map_err(|error| format!("序列化通知记录失败：{error}"))?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|error| format!("打开通知日志失败：{error}"))?;
-    writeln!(file, "{line}").map_err(|error| format!("写入通知日志失败：{error}"))?;
-    drop(file);
+    // 基座负责紧凑 JSON 行追加 + flush/sync_all；大小判定与轮转仍在本模块。
+    state_store::append_json_line(path, entry)
+        .map_err(|error| format!("写入通知日志失败：{error}"))?;
     if std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0) > MAX_LOG_BYTES {
         let _ = rotate_log_at(path);
     }
@@ -552,7 +547,7 @@ fn rotate_log_at(path: &Path) -> Result<(), String> {
     if !content.is_empty() {
         content.push('\n');
     }
-    atomic_write(path, &content).map_err(|error| error.to_string())
+    state_store::write_bytes_atomic(path, content.as_bytes()).map_err(|error| error.to_string())
 }
 
 /// 读取最近的通知投递记录（最新在前）。
@@ -1111,6 +1106,35 @@ mod tests {
         // 损坏配置文件回落默认关闭，不 panic。
         std::fs::write(&config_path, "{broken").unwrap();
         assert!(!load_config_at(&config_path).enabled);
+    }
+
+    #[test]
+    fn config_disk_format_pretty_json_and_no_tmp_leftover() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("notify.json");
+        let saved = save_config_at(
+            &config_path,
+            NotifyConfig {
+                enabled: true,
+                channels: vec![channel(NotifyKind::Generic, "https://example.com/hook")],
+                ..NotifyConfig::default()
+            },
+        )
+        .expect("保存配置");
+
+        // 磁盘原文 = pretty JSON（无尾随换行），与迁移前 config::atomic_write 产物一致。
+        let raw = std::fs::read_to_string(&config_path).expect("读回原文");
+        let expected = serde_json::to_string_pretty(&saved).expect("pretty 序列化");
+        assert_eq!(raw, expected);
+
+        // 原子写成功路径不应残留 *.tmp-* 临时文件。
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "残留临时文件：{leftovers:?}");
     }
 
     #[test]

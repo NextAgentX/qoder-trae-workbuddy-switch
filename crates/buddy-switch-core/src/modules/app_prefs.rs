@@ -30,9 +30,10 @@
 //! 两个域的归一化规则互相牵连。
 
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::modules::config::{atomic_write, store_dir};
+use crate::modules::config::store_dir;
+use crate::modules::state_store;
 
 /// 偏好文件（与 `github_config.json` 同级，都在 store 根下）。
 pub fn app_prefs_file() -> PathBuf {
@@ -93,24 +94,35 @@ fn normalize_app_prefs(input: &Value) -> Value {
 }
 
 /// 读取偏好；文件缺失 / 损坏 / 字段非法一律回落默认值（**永不失败**）。
+///
+/// 损坏文件由 [`state_store::load_json_or_default`] 显式告警（`eprintln!`）后回落，
+/// 不再静默吞坏数据；返回值与历史行为完全一致。
 pub fn load_app_prefs() -> Value {
-    let f = app_prefs_file();
-    if let Ok(text) = std::fs::read_to_string(&f) {
-        if let Ok(value) = serde_json::from_str::<Value>(&text) {
-            return normalize_app_prefs(&value);
-        }
-    }
-    default_app_prefs()
+    load_app_prefs_at(&app_prefs_file())
+}
+
+/// 可指定路径的读取（测试用临时目录；生产路径见 [`app_prefs_file`]）。
+fn load_app_prefs_at(path: &Path) -> Value {
+    let value = state_store::load_json_or_default::<Value>(path);
+    normalize_app_prefs(&value)
 }
 
 /// 保存偏好，返回**归一化后的回读值**（调用方按回读值渲染，不假装写入成功）。
 pub fn save_app_prefs(prefs: &Value) -> std::io::Result<Value> {
+    save_app_prefs_at(&app_prefs_file(), prefs)
+}
+
+/// 可指定路径的保存（测试用临时目录；生产路径见 [`app_prefs_file`]）。
+///
+/// 磁盘格式不变：pretty JSON、无尾随换行，经 [`state_store::write_bytes_atomic`]
+/// 临时文件 + rename 落盘（Unix 0600，与旧 `config::atomic_write` 产物一致）。
+fn save_app_prefs_at(path: &Path, prefs: &Value) -> std::io::Result<Value> {
     let merged = normalize_app_prefs(prefs);
-    std::fs::create_dir_all(store_dir())?;
-    atomic_write(
-        &app_prefs_file(),
-        &serde_json::to_string_pretty(&merged).unwrap_or_default(),
-    )?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(&merged).unwrap_or_default();
+    state_store::write_bytes_atomic(path, text.as_bytes())?;
     Ok(merged)
 }
 
@@ -291,5 +303,34 @@ mod tests {
                 .unwrap_or(0);
             assert_eq!(got, want, "输入 {input} 应得 {want}");
         }
+    }
+
+    /// 临时目录往返：磁盘原文保持 pretty JSON（无尾随换行），损坏回落默认且不覆盖。
+    #[test]
+    fn 临时目录往返_磁盘格式与损坏回落() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("app_prefs.json");
+
+        let saved = save_app_prefs_at(
+            &path,
+            &json!({ "close_to_tray": false, "unknown_key": "应被丢弃" }),
+        )
+        .expect("保存偏好");
+        assert_eq!(saved["close_to_tray"], json!(false));
+        assert!(saved.get("unknown_key").is_none(), "未知键不落盘");
+
+        // 磁盘原文 = pretty 序列化的归一化值，且无尾随换行（与迁移前 config::atomic_write 产物一致）。
+        let raw = std::fs::read_to_string(&path).expect("读回原文");
+        let expected = serde_json::to_string_pretty(&saved).expect("pretty 序列化");
+        assert_eq!(raw, expected);
+
+        let loaded = load_app_prefs_at(&path);
+        assert_eq!(loaded["close_to_tray"], json!(false));
+
+        // 损坏文件：永不失败，回落默认值，且不自动覆盖坏文件。
+        std::fs::write(&path, "{broken").expect("写坏文件");
+        let fallback = load_app_prefs_at(&path);
+        assert_eq!(fallback, default_app_prefs());
+        assert!(std::fs::read_to_string(&path).unwrap().contains("broken"));
     }
 }

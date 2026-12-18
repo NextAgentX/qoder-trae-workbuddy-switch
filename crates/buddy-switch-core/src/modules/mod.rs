@@ -115,6 +115,9 @@ pub mod session_link;
 pub(crate) mod jsonl_tail;
 // Skill 管理（cc-switch 式）：清单 + 启停 + 跨区搬迁 + 本地导入 —— 目录即 SSOT。
 pub mod skill;
+// 状态写入基座：自有 JSON 状态的原子写（fsync + rename）/ 显式损坏策略 /
+// 可选跨进程文件锁 / 读-改-写入口（架构审计主题 3，WS-8 最小切片）。
+pub mod state_store;
 pub mod switch;
 // 每日 Token 记录（账号 × 来源 × 本地日）—— 持久化「今日 Token」，供 UI 展示。
 pub mod token_daily;
