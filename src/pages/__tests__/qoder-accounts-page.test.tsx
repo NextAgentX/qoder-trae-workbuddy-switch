@@ -9,8 +9,9 @@
  * 4. 批量选择：工具栏「全选」真实点击 → 全部卡片勾选 + 批量条「已选 N 项」；
  *    「取消全选」清空；单张卡片勾选只选中该账号。
  * 5. 错误态：首屏 reload 失败时，QoderEmptyCard 内联展示后端错误文案与「重新检测」按钮。
- *    注：列表内 destructive Alert（error && rows.length>0）需「先成功后失败」的二次 reload，
- *    页面列表工具栏未暴露手动 reload 入口，故该 Alert 不在本文件触发，仅覆盖可达的首屏失败态。
+ * 6. 列表内 destructive Alert（error && rows.length>0）：通过现有动作路径
+ *    「卡片更多 → 删除账号 → 确认」让动作成功、动作后的二次 reload 失败来触发；
+ *    断言 Alert 标题 / 错误文案 / 「重新检测」重试按钮，并验证点击重试后恢复（WS-15）。
  *
  * Mock 边界：
  * - `@/lib/api`：网络函数统一 resolved 空对象，用例内按需 mockResolvedValue/mockRejectedValue；
@@ -21,7 +22,7 @@
  * - 路由 MemoryRouter；i18n 保持真实（默认 zh-CN）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import QoderAccountsPage from "@/pages/QoderAccountsPage";
@@ -120,6 +121,19 @@ function renderPage() {
       <QoderAccountsPage />
     </MemoryRouter>,
   );
+}
+
+/**
+ * 打开 Qoder 卡「更多」Radix 菜单（与 qoder-account-card-more-menu.test.tsx 同一套
+ * pointer 序列：Radix DropdownMenu 触发器在 jsdom 下由 pointerdown 打开）。
+ */
+async function openCardMoreMenu() {
+  const trigger = screen.getByRole("button", { name: "qoder-user 的更多操作" });
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+  fireEvent.mouseDown(trigger, { button: 0 });
+  fireEvent.mouseUp(trigger, { button: 0 });
+  fireEvent.click(trigger);
+  return screen.findByRole("menu");
 }
 
 beforeEach(() => {
@@ -239,5 +253,49 @@ describe("QoderAccountsPage 错误态", () => {
 
     expect(await screen.findByText("模拟 Qoder 加载失败")).toBeTruthy();
     expect(screen.getByRole("button", { name: "重新检测" })).toBeTruthy();
+  });
+});
+
+describe("QoderAccountsPage 列表内二次 reload 失败 Alert", () => {
+  it("动作成功后二次 reload 失败：列表保留时展示 destructive Alert 与「重新检测」，点击重试后恢复", async () => {
+    const account = makeAccount();
+    const getAccountsMock = vi.mocked(api.getQoderAccounts);
+    // 调用序列：① 首屏 reload 成功；② 删除动作成功后的 reload 失败；③ 点「重新检测」恢复成功。
+    getAccountsMock
+      .mockResolvedValueOnce({ accounts: [account] } as any)
+      .mockRejectedValueOnce(new Error("二次 reload 模拟失败"));
+    // 重试（第三次及以后）走默认实现，恢复为同一账号列表。
+    getAccountsMock.mockResolvedValue({ accounts: [account] } as any);
+
+    renderPage();
+    await screen.findByRole("heading", { name: "qoder-user" });
+
+    // 走现有动作路径：卡片「更多 → 删除账号」→ 删除确认弹层「删除」。
+    // 动作本身（qoderDeleteAccount）由 @/lib/api 自动 mock 为 resolved {}，
+    // 失败的是动作成功后触发的第二次 getQoderAccounts（reload）。
+    await openCardMoreMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除账号" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("删除账号")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+
+    // reload catch 里 setAccounts(prev => prev ?? []) 保留了首屏账号 ⇒ rows.length>0，
+    // 命中列表内 destructive Alert（而非首屏空态卡）。
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-slot")).toBe("alert");
+    expect(alert.className).toContain("text-destructive");
+    expect(within(alert).getByText("账号列表加载失败")).toBeTruthy();
+    expect(within(alert).getByText("二次 reload 模拟失败")).toBeTruthy();
+
+    const retryButton = within(alert).getByRole("button", { name: "重新检测" });
+    expect(retryButton).toBeTruthy();
+    expect((retryButton as HTMLButtonElement).disabled).toBe(false);
+
+    // 点击重试：reload 先 setError("") 再重取，第三次 getQoderAccounts 成功 ⇒ Alert 卸载、列表仍在。
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByRole("heading", { name: "qoder-user" })).toBeTruthy();
+    expect(getAccountsMock.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 });
