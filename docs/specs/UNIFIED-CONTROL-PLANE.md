@@ -1,5 +1,15 @@
 # 统一控制面（Unified Control Plane）
 
+> **状态：前提已被后续实现部分取代，仅作历史备选（2026-12-18 复核）。** 本文为 2026-12-07 草案 v2，下列 D-U1 / D-U2 / D-U3 / D-U5 的前提与仓内现状已不一致，**仅保留作历史备选与决策溯源，不再作为实施依据**；现行网关架构见 [`UNIFIED-GATEWAY-ARCH.md`](UNIFIED-GATEWAY-ARCH.md)（统一管理面 + 多监听兼容），现行后端收敛见 [`P5-ARCH.md`](P5-ARCH.md)（`ProductSpec` / manifest 已落地，处于影子双读期）。
+>
+> **2026-12-18 复核 · D-U 现状对照（仅加头注，正文保留原样）：**
+> - **D-U1（控制面自己写 Rust、不把 Go 网关重写成 Rust）**：仓内 **0 个 `.go` 文件**（已按 `*.go` 全仓计数，排除 `target/`、`node_modules/`），网关已是 **Rust in-process** 实现（见 `crates/buddy-switch-gateway`），「Go 网关 sidecar」前提不成立。
+> - **D-U2（对外只保留一个网关监听，`57891/57894/57895` 降级为别名端口）**：**未合并**；多端口独立监听由 `crates/buddy-switch-gateway/src/lib.rs`（`spawn_listener` / `TcpListener::bind`，默认 `127.0.0.1:57891`；Trae `57894`、Qoder `57895` 为平行独立端口）与测试 `tests::two_products_own_overlapping_paths` 固化，现状为「合并入口、不合并 router、多入口并存」。
+> - **D-U3（所有配置写入收归 Config Arbiter）**：**零代码**，全仓 `crates/` 内无 `arbiter` 实现；第三方目录仍按既有方式读写，未引入统一配置仲裁层。
+> - **D-U5（状态库从散落 JSON 迁到 SQLite 七张表）**：**七表未做**；SQLite 目前仅用于**只读访问第三方客户端库**（如 `crates/buddy-switch-core/src/modules/session.rs`、`client_limits.rs`、`token_daily.rs` 以 `SQLITE_OPEN_READ_ONLY` 只读打开客户端库 `workbuddy.db`），并非本文 §4 设计的 `identity` / `credential` / `client_binding` / `quota_snapshot` / `health_sample` / `route_decision` / `meter_event` 七表状态库。
+>
+> 以下为 2026-12-07 原始草案（含旧状态行），正文保留原样：
+
 > 状态：待拍板（2026-12-07）· 草案 v2
 >
 > 关系：本文**不取代** [`UNIFIED-GATEWAY-ARCH.md`](UNIFIED-GATEWAY-ARCH.md)（单入口 + 命名空间模型）与 [`P5-ARCH.md`](P5-ARCH.md)（`ProductSpec` 收敛），而是在其上回答一个新问题——把**客户端身份**、**账号生命周期**、**请求路由**放进同一个运行时。落地后 `UNIFIED-GATEWAY-ARCH.md` §11 的「新增平台契约」不变，本文只增加「运行时边界」与「写入所有权」两层约束。

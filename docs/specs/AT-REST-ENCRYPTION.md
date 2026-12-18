@@ -1,4 +1,4 @@
-> 状态：实施中（R5：WB / Trae / Qoder 账号库密封漏斗、Windows 凭据管理器 FFI、macOS `security` CLI 与 Linux `secret-tool` CLI 后端已接线；直连 refresh 闸门见 §7 缺口）
+> 状态：已落地（2026-12-17；R5：WB / Trae / Qoder 账号库密封漏斗、Windows 凭据管理器 FFI、macOS `security` CLI 与 Linux `secret-tool` CLI 后端已接线；直连 refresh 闸门已接入，见 §3 / §7 第 7 条）
 
 # 静态加密与加密备份（B4 / F4）
 
@@ -57,11 +57,7 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 - 统一判定入口：`crypto_at_rest::ensure_not_migration_frozen() -> Result<(), String>` —— 未冻结返回 `Ok(())`；冻结返回带 `crypto.migration.frozen` 码的 wire 错误（`AppError::to_wire` 格式，错误串内可检索错误码）。所有后台刷新 / 签到动作执行前统一走这个判定，不要各自读 `is_migration_frozen()`；
 - 调度路径（已接线）：`scheduler::run_scheduled_task` 入口先调 `ensure_not_migration_frozen()`，冻结时返回
   `{ task, skipped: true, reason: "migration_frozen", frozenAt, error }`，不再执行刷新 / 签到；
-- **直连 refresh 路径（本 lane 未改，属 ws-b 权属，合并时接线）**：当前冻结闸门只在 scheduler，直连刷新可旁路。精确集成点如下，合并方在下列入口函数**第一行**加闸门：
-  1. `refresh::refresh_account_token_for(region, account)`（`crates/buddy-switch-core/src/modules/refresh.rs:246`）—— 手动刷新与保活的共同漏斗；
-  2. `refresh::ensure_fresh_token_for(region, account, cfg)`（`refresh.rs:505`）—— 签到 / 活动 / 猫 / 信用 / 旅行等上层模块都经此取新令牌；
-  3. 服务端直连入口 `api_refresh_token`（`crates/buddy-switch-server/src/api.rs:4234`，`POST /api/refresh-token`）与 Tauri 命令 `refresh_account_token`（`src-tauri/src/commands.rs:2802`）—— 若选择在 handler 层加闸，二者都要覆盖；页面手动刷新按钮经 TS `refreshAccountToken` → 上述 invoke / 路由，不另走链路。
-  接线方式：`crypto_at_rest::ensure_not_migration_frozen()?`；冻结时按既有错误 envelope 返回，不得静默放行；`run_keepalive_cycle_for`（`refresh.rs:537`）若被 scheduler 之外的直连调用，同样在入口加闸。
+- **直连 refresh 路径（2026-12-17 已接线）**：`refresh::refresh_account_token_for`、`refresh::ensure_fresh_token_for`、`refresh::run_keepalive_cycle_for` 入口均已调用 `ensure_not_migration_frozen()`（`refresh.rs:260 / 526 / 567`）；冻结时返回 `migration_frozen` 与 `crypto.migration.frozen` 错误，不触上游。服务端 / Tauri handler 走同一漏斗，无需重复加闸。
 - 解除：`clear_migration_frozen()` 删除标记；新机迁移完成后或旧机恢复时调用；
 - 损坏标记：不被当作冻结状态（`frozen=false`），`frozen_marker()` 带 `invalid=true` 供 UI 提示人工处置。
 
@@ -181,9 +177,10 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
    需要额外通道（如口令强度试探、单独的篡改校验层），代价大于收益。当前策略：GCM 校验失败
    统一归类 `WrongPassword`；解析层已单独拦截格式损坏（`MalformedEnvelope`）与版本不符，
    错误码线上不变，仅细分 reason 的空间留待后续。
-7. **直连 refresh 闸门待合并接线**：`ensure_not_migration_frozen()` 已在 core 暴露并接入
-   scheduler；refresh.rs 属 ws-b 权属，本 lane 未改。合并时按 §3「直连 refresh 路径」列出的
-   精确入口补闸，接线后需回归：冻结态手动刷新被拒、解除后可刷新。
+7. **直连 refresh 闸门已接线（2026-12-17）**：`ensure_not_migration_frozen()` 已接入 scheduler 与
+   refresh 的三个入口（`refresh_account_token_for` / `ensure_fresh_token_for` /
+   `run_keepalive_cycle_for`）；回归测试覆盖冻结态手动刷新被拒、解除后可刷新（`refresh.rs` 测试
+   `frozen_blocks_refresh_with_crypto_migration_frozen_code`）。
 8. **临时密钥缓冲清零（R3-4）**：本模块内临时派生密钥 / 主密钥副本在构造 AES cipher 后、
    `wincred` blob 堆 Vec、`master.key` 读入堆 Vec 均经 `zeroize`（volatile 写 0 + 栅栏）清零；
    移出函数的返回数组、cipher 内部密钥、`CredFree` 释放的 blob、salt/nonce/AAD/头部非秘密

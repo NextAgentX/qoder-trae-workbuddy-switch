@@ -40,16 +40,17 @@
 | 用量页要显示缓存命中率（三平台 / 客户端 + 网关） | [`specs/CACHE-HIT-RATE-PLAN.md`](specs/CACHE-HIT-RATE-PLAN.md)（口径、探针、迁移与 UI） |
 | 想看 Trae 插件对照审计 / 缓存 0 根因 | [`history/trae-plugin-audit-2026-12-07.md`](history/trae-plugin-audit-2026-12-07.md) |
 | 想看 GitHub magpie 对照调研（可借鉴 / 可移植 / 如何超越） | [`history/reference-magpie-2026-12-17.md`](history/reference-magpie-2026-12-17.md)（只读历史） |
-| Magpie 能力移植与插件化平台总体方案（待拍板） | [`specs/MAGPIE-PORT-PLUGIN-PLAN.md`](specs/MAGPIE-PORT-PLUGIN-PLAN.md)（manifest v2、七类插件、P0–P4 排期） |
-| 想知道 magpie 之外这类项目的痛点与拓展方向（额度 Copilot / 项目配置 / 路由仿真…） | [`specs/CATEGORY-EXPANSION-2026-12.md`](specs/CATEGORY-EXPANSION-2026-12.md)（12 条痛点 + D1–D10，待拍板） |
+| Magpie 能力移植与插件化平台总体方案 / magpie 之外的品类痛点与拓展方向（待拍板） | [`specs/NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md)（总纲 + 来源台账）→ [`PHASE2-PLATFORM`](specs/NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md)（插件平台 v2、manifest v2、七类插件、WP-A～WP-I、S0–S4）+ [`PHASE2-EXPANSION`](specs/NEXT-DIRECTIONS-PHASE2-EXPANSION-2026-12.md)（痛点 Q1–Q12、拓展 X1–X10、合并排期、DP-1～DP-16） |
 | 新增一个平台 / 产品线 | [`specs/P5-ARCH.md`](specs/P5-ARCH.md) + [`specs/UNIFIED-GATEWAY-ARCH.md`](specs/UNIFIED-GATEWAY-ARCH.md) §11 |
 | 用词拿不准（region / scope / 作用域…） | [`specs/VOCABULARY.md`](specs/VOCABULARY.md)（**冻结，不许自创**） |
 | 想知道某功能当初为什么这么做 | [`specs/DECISIONS.md`](specs/DECISIONS.md)（D1–D46） |
 | 加新交互（先原型、后代码） | [`prototype/`](prototype/) → `index.html` 可直接打开 |
 | 账号页「客户端限流」怎么和网关「限流探测」联动（同一份数据 + 两处入口） | [`prototype/limit-link-proto.html`](prototype/limit-link-proto.html)（可点设计稿，**已落地**）+ [`prototype/verify-limit-link.mjs`](prototype/verify-limit-link.mjs)（34 条行为校验）+ [`specs/MODEL-LIMIT-PROBE-PLAN.md`](specs/MODEL-LIMIT-PROBE-PLAN.md) §5.9（口径） |
-| 想把「身份 / 账号生命周期 / 路由」并进一个运行时 | [`specs/UNIFIED-CONTROL-PLANE.md`](specs/UNIFIED-CONTROL-PLANE.md)（分层、七张表、配置仲裁、健康度路由、里程碑） |
+| 想把「身份 / 账号生命周期 / 路由」并进一个运行时（**历史备选，已被部分取代**） | [`specs/UNIFIED-CONTROL-PLANE.md`](specs/UNIFIED-CONTROL-PLANE.md)（2026-12-18 复核：D-U1/U2/U3/U5 前提多被后续实现取代，仅作历史备选与决策溯源；现状见 [`UNIFIED-GATEWAY-ARCH.md`](specs/UNIFIED-GATEWAY-ARCH.md) 与 [`P5-ARCH.md`](specs/P5-ARCH.md)） |
 | 查这版改了什么 | [`releases/`](releases/)（最新：[`v2026.12.171100`](releases/v2026.12.171100.md)） |
-| 想规划下一阶段迭代方向 / 看 GitHub 同类项目启发 | [`specs/NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md)（2026-12 方向稿） |
+| 想规划下一阶段迭代方向 / 看 GitHub 同类项目启发 | [`specs/NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md)（总纲：定位、分期总览、附录 A GitHub 调研来源 G01–G16、来源→方向追溯矩阵）；分册：第一期 [PHASE1](specs/NEXT-DIRECTIONS-PHASE1-2026-12.md)（A–G/I1–I3 已落地）、第二期 [PLATFORM](specs/NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md) / [EXPANSION](specs/NEXT-DIRECTIONS-PHASE2-EXPANSION-2026-12.md)、第二波 [WAVE2](specs/NEXT-DIRECTIONS-WAVE2-2026-12.md)（H–M） |
+| 查架构重构/优化审计、附录剩余缺口与本轮实施台账 | [`specs/REFACTOR-AUDIT-2026-12.md`](specs/REFACTOR-AUDIT-2026-12.md)（2026-12-18 复核：做/不做/改判、Wave 1 并行工作流与进度） |
+| 二期能力进来后怎么重做交互 / 看新信息架构与可点原型 | [`specs/INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md)（v2 三轴清晰的账号控制台：账号空间 / 工作区自动跟随 / 扩展，三轴说明抽屉，4 组 10 目的地，解释 / 授权 / 只读原语，IR-1～IR-4 分期，IDP-1～IDP-10）+ [`prototype/interaction-redesign-2026-12.html`](prototype/interaction-redesign-2026-12.html)（可点原型 v2，全页面 / 抽屉 / 开关可操作）+ [`prototype/verify-interaction-redesign.cjs`](prototype/verify-interaction-redesign.cjs)（27 项行为校验） |
 | 跑 `doctor` 体检 / 排查「切换报成功但实际没成」/ 管理面鉴权 | [`specs/HEALTH-DOCTOR-PLAN.md`](specs/HEALTH-DOCTOR-PLAN.md) |
 | 把 Claude Code / Codex / OpenCode / DSH 一键接入网关（写入 / 漂移 / 还原 / 测通） | [`specs/AGENT-WIRING.md`](specs/AGENT-WIRING.md) |
 | 网关为什么选这个号 / 路由观测看板 / Key 预算与并发 | [`specs/ROUTE-DECISION-OBSERVABILITY.md`](specs/ROUTE-DECISION-OBSERVABILITY.md) |
@@ -66,7 +67,12 @@
 
 | 文档 | 内容 | 状态 |
 |:--|:--|:--|
-| [`NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md) | 后续迭代方向（2026-12 完整方向稿 v3）：现状快照 + issue 需求聚类 + GitHub 竞品 / Qwitch 逐项对照 + 方向 A–G 任务与验收 + **代码落点 / 实施步骤 / 验收测试** + I1–I3 周级排表 + 并行工作流 + 风险登记 + 待拍板决策点 | 现行 · 已落地 2026-12-17 |
+| [`NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md) | **NEXT-DIRECTIONS 总纲（2026-12-17 重排：原 958 行单文件 + 3 份独立稿合计 2,015 行 → 总纲 + 4 分册，5 份合计 1,958 行）**：定位与执行摘要、文档地图、分期总览、问题洞察、竞品结论、全局边界（§6）、决策索引、**附录 A GitHub 调研来源 G01–G16 台账**、附录 B 来源→方向追溯矩阵、附录 C 旧章节映射、附录 D 与既有 spec 映射 | 现行总纲 |
+| [`NEXT-DIRECTIONS-PHASE1-2026-12.md`](specs/NEXT-DIRECTIONS-PHASE1-2026-12.md) | 第一期实施基线：21 条开放 issue 与五条洞察、竞品全景与 Qwitch 逐项对照、工作流切分、方向 A–G 详述（代码落点 / 步骤 / 验收）、I1–I3 周级排期、风险、度量与 8 项决策、附录 A 立项时现状快照（演进 / 工程护栏 / 既有欠账） | 现行基线 · 已落地 |
+| [`NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md`](specs/NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md) | 第二期·上：§1.4 三轴边界（内核不可插件 / 能力适配器可插件 / 作用域不是插件）、插件平台 v2（PluginHost / LoadGate / CapabilityBroker / manifest v2 / 七类插件）、Magpie 能力移植 WP-A～WP-I（8 条中间件 / 隐私遮罩 / 规则与路由组 / 协议 / 故障转移与 SSE / Wiring 2.0 / 可观测 / CLI / 插件治理）、数据契约、S0–S4 并行工作流与门禁、DP-1～DP-9 | 待拍板 |
+| [`NEXT-DIRECTIONS-PHASE2-EXPANSION-2026-12.md`](specs/NEXT-DIRECTIONS-PHASE2-EXPANSION-2026-12.md) | 第二期·下：赛道地图与 JTBD、品类痛点 Q1–Q12、magpie 之外差异化能力、拓展方向 X1–X10 详述（额度 Copilot / 会话连续性 / What-if / 质量账本 / 工作区配置 / 订阅台账 / 自动化 / 可信套件 / 同步 / 预设包）、Wave 1–3、合并路线图、统一指标、DP-1～DP-16 | 待拍板 |
+| [`NEXT-DIRECTIONS-WAVE2-2026-12.md`](specs/NEXT-DIRECTIONS-WAVE2-2026-12.md) | 第二波能力规划 H–M：MCP 服务器中心（H，已落地）、提示词/规则库（I，规划）、通知中心（J，已落地）、模型价格同步（K，已落地）、WebDAV 加密同步（L，后续）、会话 Markdown 导出（M，后续）+ 验收回归与边界 | 实施中 · H/J/K 已落地 |
+| [`REFACTOR-AUDIT-2026-12.md`](specs/REFACTOR-AUDIT-2026-12.md) | 架构与能力缺口复核实施总表（2026-12-18）：附录 G01–G16 剩余缺口、架构 7 主题与顺序、复核改判（Windows 定向测试 / 按域拆 / clippy 增量冻结）、A3 捞回项、明确不做、Wave 1 并行工作流与进度 | 实施中 · 2026-12-18 |
 | [`PLAN.md`](specs/PLAN.md) | 架构与交互重构总方案 v2.8（P0–P16 分期表、交互规范、Playbook） | 现行 · P0–P16 已落地 |
 | [`DECISIONS.md`](specs/DECISIONS.md) | 决策清单 D1–D46，逐条有结论 | 现行 · 已拍板 |
 | [`VOCABULARY.md`](specs/VOCABULARY.md) | 词汇表（P0 冻结）。**新代码只许用「新词汇」** | 现行 · 冻结 |
@@ -78,7 +84,7 @@
 | [`RISK-ACCOUNT-ISOLATION.md`](specs/RISK-ACCOUNT-ISOLATION.md) | 本地认证快照、共享出站客户端与风控状态的适用边界 | 现行 · 2026-11-13 |
 | [`RISK-CONTROLS-DESIGN.md`](specs/RISK-CONTROLS-DESIGN.md) | WorkBuddy / Trae / Qoder 网关合规风控设置设计（方案 A） | 现行 · 2026-11-13 落地 |
 | [`CREDENTIAL-HEALTH.md`](specs/CREDENTIAL-HEALTH.md) | 凭据健康台账：刷新成功 / 被吊销的时间线与归因；账号级「暂停自动任务」边界（issue #259） | 现行 · 2026-12-09 |
-| [`UNIFIED-CONTROL-PLANE.md`](specs/UNIFIED-CONTROL-PLANE.md) | 统一控制面：身份层 + 账号生命周期 + 路由并进一个运行时（分层 / 七张表 / 配置仲裁 / 健康度 / 里程碑） | 待拍板 · 2026-12-07 |
+| [`UNIFIED-CONTROL-PLANE.md`](specs/UNIFIED-CONTROL-PLANE.md) | 统一控制面（**历史备选，已被部分取代**）：身份层 + 账号生命周期 + 路由并进一个运行时的早期草案（分层 / 七张表 / 配置仲裁 / 健康度 / 里程碑）；2026-12-18 复核 D-U1/U2/U3/U5 前提已变，仅作决策溯源，不再作为实施依据 | 历史备选 · 已被部分取代（2026-12-18 复核） |
 | [`2026-11-13-three-platform-risk-controls.md`](superpowers/plans/2026-11-13-three-platform-risk-controls.md) | 三平台合规风控设置实施计划 | 已完成 · 2026-11-13 |
 | [`2026-11-14-agent-session-isolation.md`](superpowers/plans/2026-11-14-agent-session-isolation.md) | 多 Agent Responses 会话身份隔离、续接状态保活与历史裁剪诊断实施计划 | 已完成 · 2026-11-14 |
 | [`2026-11-16-unified-gateway-slash-model-ids-design.md`](superpowers/specs/2026-11-16-unified-gateway-slash-model-ids-design.md) | 统一网关模型 ID 改斜杠并兼容冒号请求 | 已确认 |
@@ -103,8 +109,8 @@
 | [`ROUTE-DECISION-OBSERVABILITY.md`](specs/ROUTE-DECISION-OBSERVABILITY.md) | 选号语义护栏、`route_decisions.jsonl` 可解释台账、路由观测看板（TTFT / P95 / 换号占比）、Key 预算与并发、网关健壮性、模型别名 | 已落地 · 2026-12-17 |
 | [`PLATFORM-PLUGIN-MANIFEST.md`](specs/PLATFORM-PLUGIN-MANIFEST.md) | 平台 manifest（`platforms/<id>/manifest.json` + schema + `check:platforms`）、compat 段与兼容等级、插件清单 / 信任 / 钉扎 / 权限裁决骨架 | 已落地 · 2026-12-17 |
 | [`AT-REST-ENCRYPTION.md`](specs/AT-REST-ENCRYPTION.md) | PBKDF2 + AES-256-GCM `.buddy-backup` 信封、本机主密钥与 DACL / 0600 兜底、加密导出 / 预览 / 事务导入、迁移冻结标记 | 已落地 · 2026-12-17 |
-| [`MAGPIE-PORT-PLUGIN-PLAN.md`](specs/MAGPIE-PORT-PLUGIN-PLAN.md) | **Magpie 能力移植 + 插件化平台总体方案**：manifest v2 与七类插件（platform/export/entry/protocol/middleware/routing/wiring）、CapabilityBroker、中间件管线与 7 个内置中间件、隐私遮罩、确定性路由规则、协议/故障转移健壮性、Agent Wiring 2.0、可观测；P0–P4 排期与并行工作流 | 待拍板 · 2026-12-17 |
-| [`CATEGORY-EXPANSION-2026-12.md`](specs/CATEGORY-EXPANSION-2026-12.md) | **品类痛点与拓展方向（Magpie 之外的超越路线）**：赛道四层与断点、12 条痛点（P1–P12）+ 10 个差异化方向（D1 额度 Copilot、D2 会话连续性、D3 路由 What-if/回放、D4 结果感知账本、D5 项目级配置中心、D6 订阅台账、D7 自动化规则引擎、D8 可信套件 2.0、D9 E2EE 同步与远程只读、D10 预设包）+ Wave 1–3 排期与度量 | 待拍板 · 2026-12-17 |
+
+> Magpie 能力移植与插件化平台方案、品类痛点与拓展方向（Magpie 之外的超越路线）不单列文档；2026-12-17 已随 NEXT-DIRECTIONS 拆分，分别落到 [PLATFORM 分册](specs/NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md) 与 [EXPANSION 分册](specs/NEXT-DIRECTIONS-PHASE2-EXPANSION-2026-12.md)（总纲与来源台账见 [`NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md)）。
 
 ### 分期架构（P3–P15）
 
@@ -132,7 +138,7 @@
 
 | 文档 | 内容 |
 |:--|:--|
-| [`UNIFIED-GATEWAY-ARCH.md`](specs/UNIFIED-GATEWAY-ARCH.md) | 统一网关：单入口 + 命名空间模型（含新增平台契约 §11） |
+| [`UNIFIED-GATEWAY-ARCH.md`](specs/UNIFIED-GATEWAY-ARCH.md) | 统一网关：统一管理面 + 多监听兼容（含新增平台契约 §11） |
 | [`UNIFIED-GATEWAY-UI.md`](specs/UNIFIED-GATEWAY-UI.md) | 统一入口的交互规格：三张卡 / 状态矩阵 / 危险动作分档 |
 | [`QODER-PLATFORM.md`](specs/QODER-PLATFORM.md) | Qoder 平台事实与建模决策 |
 | [`QODER-INTEGRATION-PLAN.md`](specs/QODER-INTEGRATION-PLAN.md) | Qoder 集成的模块 / 接口 / 依赖梳理 |
@@ -148,7 +154,9 @@
 | [`CLIENTLESS-AUTH-PLAN.md`](specs/CLIENTLESS-AUTH-PLAN.md) | 无客户端部署（服务器 / 容器）的登录授权与网关可用性（issue #62） | 待拍板 · 原型已出 |
 | [`KEY-PERMISSION-UI-DESIGN.md`](specs/KEY-PERMISSION-UI-DESIGN.md) | 密钥访问权限管理：token 配额 + 可访问账号白名单（issue #76） | 已实现（`KeyActor` 统一四条产品线） |
 | [`CACHE-HIT-RATE-PLAN.md`](specs/CACHE-HIT-RATE-PLAN.md) | 缓存命中率：三平台 × 两本账（客户端 + 网关）的取数、口径、迁移与 UI | P0/P2 已落地；Codex 会话缓存连续性修复；P1/P3 待实施 |
-| [`NEXT-WAVE-2026-12.md`](specs/NEXT-WAVE-2026-12.md) | 附录 A 来源借鉴第二波：H MCP 中心 / I 提示词库 / J 通知中心 / K 价格同步 / L WebDAV / M 会话导出 | 实施中：H/J/K 已落地，I/L/M 规划 |
+| [`INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md) | 交互重设计 **v2**：三轴清晰的账号控制台（顶栏「账号空间 · 数据」+「工作区 · 配置 · 自动跟随」被动 chip、三轴说明抽屉、4 组 10 目的地 + 设置精简、行动收件箱、路由、配置继承链、扩展按用途分组 + 能力授权抽屉、只读带；能力 → 交互映射；IR-1～IR-4 分期；IDP-1～IDP-10） | 待拍板 · 原型 v2 已出（2026-12-17 评审重做，27 项行为校验通过） |
+
+> 原 `NEXT-WAVE-2026-12.md`（H–M 第二波能力规划）不单列文档；2026-12-17 已随 NEXT-DIRECTIONS 拆分落到 [`NEXT-DIRECTIONS-WAVE2-2026-12.md`](specs/NEXT-DIRECTIONS-WAVE2-2026-12.md)。
 
 ---
 
@@ -201,7 +209,8 @@
 | `sidebar-brand-design.html` | 侧栏品牌块 × 顶栏平台图标去混淆设计稿（issue #75）：问题复现舞台 + 四方案对比 |
 | `limit-link-proto.html` | 客户端限流 × 模型限流探测的联动设计稿（2026-10-22）：左账号页台账卡、右网关页矩阵，**点任一侧「实测」两侧同时变**（数据同步的唯一可视化证据） |
 | `verify-limit-link.mjs` | 联动设计稿的行为校验（**CDP/Chrome**，34 条：同步 / 累积 / 冲突并列 / 402 分列 / 入口代价 / 作业单例） |
-| `verify-*.cjs` | JSDOM 驱动的原型行为校验（`verify-behaviors.cjs` 是 112 条断言那一套；`verify-key-permission-main.cjs` 是**主原型**里的密钥权限那一套，`verify-key-permission.cjs` 是独立设计稿那一套；`verify-sidebar-collapse.cjs` 是侧栏折叠那一套） |
+| `verify-*.cjs` | JSDOM 驱动的原型行为校验（`verify-behaviors.cjs` 是 112 条断言那一套；`verify-key-permission-main.cjs` 是**主原型**里的密钥权限那一套，`verify-key-permission.cjs` 是独立设计稿那一套；`verify-sidebar-collapse.cjs` 是侧栏折叠那一套；`verify-interaction-redesign.cjs` 是交互重设计 v2 原型那一套，27 项） |
+| `interaction-redesign-2026-12.html` | **交互重设计可点原型 v2（2026-12-17 评审重做，待拍板）**：三轴清晰的账号控制台 —— 顶栏账号空间 + 工作区自动 chip、三轴说明抽屉、4 组 10 目的地、行动收件箱、额度 Copilot、路由（规则 / 中间件 / 路由组 / What-if 仿真）、请求解释抽屉、配置继承链、扩展按用途分组 + 能力授权、隐私与安全（遮罩三态对照 / 脱敏诊断包 / 出站监视 / E2EE 同步与只读模式）、自动化与通知渠道、悬浮窗、命令面板、规格标注；全页面 / 按钮 / 开关 / 抽屉可操作；单文件自包含，配套 `verify-interaction-redesign.cjs`，对应设计稿 [`specs/INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md) |
 
 > ⚠️ **`scripts/check-scope-registry.cjs` 会直接读这里的文件**（不是注释引用）。改名或移动必须同步改脚本，否则门禁红。
 

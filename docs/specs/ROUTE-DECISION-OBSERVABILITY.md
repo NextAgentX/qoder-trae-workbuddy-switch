@@ -1,6 +1,6 @@
 # 路由决策台账、观测看板与网关健壮性（方向 C1–C6）
 
-> 状态：实施中 · 2026-12-16（lane `ws-a-gateway`，分支 `next/ws-a-gateway`）
+> 状态：已落地 · 2026-12-17（2026-12-16 起由 lane `ws-a-gateway` / 分支 `next/ws-a-gateway` 实施）
 
 ## 一句话
 

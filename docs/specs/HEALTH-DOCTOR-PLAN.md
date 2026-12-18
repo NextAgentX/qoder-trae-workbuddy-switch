@@ -1,8 +1,8 @@
 # 体检 / 预检 / 健康台账落地稿（A1 · A2 · B1 · B3 · B5 · F2）
 
-> 状态：实施中（2026-12-16，next_version 并行迭代 lane `ws-b-health`）
-> 上游方向：`docs/specs/NEXT-DIRECTIONS-2026-12.md` 方向 A / B / F。
-> 本文只记录本 lane 已落地与待接线的口径；既有行为不变。
+> 状态：已落地（2026-12-17；2026-12-16 由 lane `ws-b-health` 先行落地后端，§9 的跨 lane 接线已随发布补齐）
+> 上游方向：[`NEXT-DIRECTIONS-PHASE1-2026-12.md`](NEXT-DIRECTIONS-PHASE1-2026-12.md) 方向 A / B / F（总纲见 [`NEXT-DIRECTIONS-2026-12.md`](NEXT-DIRECTIONS-2026-12.md)）。
+> 本文只记录本 lane 已落地与跨 lane 接线的口径；既有行为不变。
 
 ## 1. 范围
 
@@ -86,7 +86,9 @@
 - 门禁：`cargo fmt --check`、`cargo test -p buddy-switch-core --lib`、
   `cargo check -p buddy-switch-server`、`cargo check -p src-tauri`、`npm run build`。
 
-## 9. 待接线（跨 lane 集成请求）
+## 9. 跨 lane 接线清单（2026-12-16 登记，2026-12-17 已收口）
+
+> 复核：A1 诊断卡 / 概览待办（`src/components/settings/doctor-report-card.tsx`、`src/lib/overview-pending.ts`）、B1 账号抽屉时间线（`src/lib/health-timeline.ts`）、B3 四态 i18n 词条、A2 `refresh.rs` / `checkin.rs` 写前预检均已接线并随 `v2026.12.171100` 发布；以下为当时登记的原始条目。
 
 - A1 诊断卡 / 概览待办 UI 与原型断言：WS-D。
 - B1 账号抽屉时间线 UI：WS-D；Trae / Qoder 刷新与网关 401 路径补写台账事件：

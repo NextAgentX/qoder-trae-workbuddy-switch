@@ -1,6 +1,6 @@
 # 平台 manifest 与插件骨架（E1–E5 / A3 / A4 / G）
 
-> 状态：实施中（2026-12-16，E1 收尾已落地）· 方向稿 `NEXT-DIRECTIONS-2026-12.md` 方向 E / G / A3 / A4
+> 状态：已落地（2026-12-17；E1–E5 / A3 / A4 / G 已落地，外部脚本插件执行与官方插件目录市场按边界保持关闭）· 方向稿：[`NEXT-DIRECTIONS-PHASE1-2026-12.md`](NEXT-DIRECTIONS-PHASE1-2026-12.md) 方向 E / G / A3 / A4（总纲见 [`NEXT-DIRECTIONS-2026-12.md`](NEXT-DIRECTIONS-2026-12.md)）
 > 运行期插件启停 / 排序持久化、端点白名单、审计持久化已在 core 落地；脚本插件执行、官方插件目录市场仍未开放（见「开放问题」）。
 
 ## 1. 它解决什么
@@ -268,3 +268,4 @@ UCP 是**运行时仲裁层**（身份 / 路由 / 配置仲裁 / SQLite）；平
 - UCP provider 描述是否需要图标 / 展示名 / 风险等级等 UI 元数据（manifest 已预留 `displayName` /
   `riskLevel` / `level`）；
 - 外部插件（`plugins/`）的描述格式是否与内置平台 manifest 收敛为同一 schema（当前两套清单形状）。
+  - 2026-12-17 进展：插件清单 v2（`schemaVersion: 2`）由 `platforms/manifest.v2.schema.json` 约束并由 `scripts/check-platforms.cjs` 实际消费；v2 必填字段、`kind → hooks` 矩阵、外部清单自声明 `enabled/trusted` 不生效（以 `plugin_state.json` 用户状态为准）见 [`NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md`](NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md) §2.4–§2.5。平台 manifest 与插件 manifest 仍是两套形状，尚未合并为同一 schema。

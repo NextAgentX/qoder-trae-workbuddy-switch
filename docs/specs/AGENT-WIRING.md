@@ -1,6 +1,6 @@
 # 客户端接入闭环（方向 D · Agent Wiring）
 
-> 状态：实施中（2026-12-17）· 首批 4 个目标的 plan / apply / verify / restore + 漂移检测 + 测通分类、
+> 状态：已落地（2026-12-17）· 首批 4 个目标的 plan / apply / verify / restore + 漂移检测 + 测通分类、
 > 写入前运行中守卫、D3 Key 绑定字段（client / model_plan / models）已落地；向导已挂到统一网关概览页。
 > 绑定在中继 / 选号侧的消费（模型白名单过滤、主备选路）由 ws-a 实现，口径见
 > `ROUTE-DECISION-OBSERVABILITY.md`；本文件只登记台账字段语义与接线边界。

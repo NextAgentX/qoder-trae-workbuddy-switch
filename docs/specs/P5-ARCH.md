@@ -1,6 +1,6 @@
 # P5 架构分解：后端收敛（`ProductSpec` + 命令面参数化 + `BackgroundTask` 二维化 + 网关宿主泛化）
 
-> **状态**：设计（2026-10-04）。
+> **状态**：现行（2026-12-18 复核；原设计 2026-10-04；`ProductSpec` / manifest 已落地，处于影子双读期）。代码可核实：`crates/buddy-switch-core/src/modules/product.rs`（`pub struct ProductSpec`）与 `crates/buddy-switch-core/src/modules/platform_manifest.rs`（文件头「影子双读期」注释）。
 > **上游**：`docs/specs/PLAN.md`（v2.7）§2.4 / §2.4.1 / §2.5 / §2.6 / §2.7 / §3.3 / §4.1 / §5 的 P5 行；`docs/specs/P5-P12-TASKS.md` §P5 与附 B；`docs/specs/VOCABULARY.md`；`DECISIONS.md`。
 > **格式参考**：`docs/specs/P4-ARCH.md`。
 > **下游**：本文件的「任务列表」直接交给工程师执行。

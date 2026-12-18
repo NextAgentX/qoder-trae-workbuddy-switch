@@ -11,7 +11,7 @@
 > | **P15** | 外部 Agent 会话监听（悬浮窗数据源） | **S1–S4 已落地**（`agent_watch.rs` / `agent_hook_rx.rs` / `agent_hook_install.rs`）；真实现场验证待做 | `P15-SPIKE-RESULTS.md` |
 > | **P16** | **统一入口**（第三个产品线 · 跨作用域 · 命名空间） | **已落地**（core 命名空间表 + 网关产品线 + 三宿主 + 管理面四处 + 前端三张卡） | `UNIFIED-GATEWAY-ARCH.md` · `UNIFIED-GATEWAY-UI.md` |
 >
-> **当前门禁实测**：`check:api` = routes 182 / call 172 / server 166 / invoke 190；`check:scope` = 291 passed / 0 failed。
+> **当前门禁实测**：门禁条目数（`check:api` 的 routes / call / server / invoke，以及 `check:scope` 用例数）**以 `npm run build` 实际输出为准**，本文件不再写死数字；下列仅为 **2026-10-14 历史快照**（routes 182 / call 172 / server 166 / invoke 190；`check:scope` 291 passed / 0 failed），不代表当前值，避免持续漂移。
 > **最新覆盖度**：`COVERAGE-REPORT.md`「最新状态」段（本文件的 §6 验收度量表是**设计目标**，不是实测记录）。
 >
 > ---

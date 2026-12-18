@@ -1,6 +1,6 @@
-# 网关上游出站网络（直连 / 系统代理）
+# 网关上游出站网络（直连 / 系统代理 / 重定向限制）
 
-> 状态：现行 · 2026-11-08 落地
+> 状态：现行 · 2026-11-08 落地；2026-12-18 补上游重定向限制
 
 ## 一句话
 
@@ -53,6 +53,14 @@ Qoder / Trae 硬编码即可（没有「只有代理能到上游」的常见场�
 - 直连也失败 ⇒ 仍报**原始**错误，不掩盖真实故障
 
 > 早期版本只认 `is_connect()` / `is_timeout()`，**漏掉了「代理端口活着但 TLS 被掐断」**这一最常见坏法，于是兜底不触发 —— 这正是「必须开代理」现象的成因。现已放宽为「任何发送前失败」。
+
+## 上游重定向限制（2026-12-18）
+
+WB 主上游（`state.rs`）、Trae（`trae/mod.rs`）、Qoder（`qoder/mod.rs`）的 `reqwest::Client` 统一挂 `crate::upstream_http::upstream_redirect_policy()`：
+
+- **只允许同主机跳转**（host 相同，忽略端口差异），最多 **3 跳**；跨主机重定向直接停止跟随，由上游响应本身决定后续（不把 `Authorization` / 请求体带到别的主机）。
+- 纯谓词 `redirect_allowed` 与回环集成测试在 `crates/buddy-switch-gateway/src/upstream_http.rs`；`sync_price_catalog`、`external.rs`、`trae/catalog.rs` 未接入（非推理上游）。
+- 仅限推理上游客户端；若后续需要企业 CA 自定义根证书，在同一组 builder 上统一挂（见 `NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md` WP-E）。
 
 ## 回归防线
 
