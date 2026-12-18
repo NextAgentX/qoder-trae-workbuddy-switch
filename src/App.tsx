@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ElementType } from "react";
-import { BrowserRouter, HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { BrowserRouter, HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
 import { ArrowUp, Bot, Coffee, GitBranch, LayoutDashboard, MessagesSquare, Monitor, PanelLeftClose, PanelLeftOpen, Plug, Route as RouteIcon, Server, Settings, Settings2, ShieldCheck, User } from "lucide-react";
 import { toast } from "sonner";
 
@@ -66,6 +66,7 @@ const AccountsPage = lazy(() => import("@/pages/AccountsPage"));
  * 与 `/s/:scope/:dest` 并列，并且在 `Layout` 里**不渲染侧栏**（见 `bareShell`）。
  */
 const AggregateAccountsPage = lazy(() => import("@/pages/AggregateAccountsPage"));
+const V4App = lazy(() => import("@/v4/V4App"));
 const ApiServicePage = lazy(() => import("@/pages/ApiServicePage"));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
 const OverviewPage = lazy(() => import("@/pages/OverviewPage"));
@@ -98,8 +99,8 @@ const PlatformDestinationPage = lazy(() => import("@/pages/PlatformDestinationPa
 /* P0 收敛清单第 1 项：`Product` 的类型定义**已搬进注册表**，这里改为 import。
    （原来 App.tsx 里有一份局部 `type Product`，两处重复 —— 现在只剩一处。） */
 import { BOTTOM_DESTINATIONS, type Destination, DESTINATIONS, NAV_GROUPS, destinationAvailable, destinationOfLegacyPath, platformDescriptor, type Product, platformOfPath } from "@/lib/platforms/registry";
-import { parseScope, readLastScope, scopedRedirectTarget, type Scope, scopeOf, scopeParts, selectHomeScope, writeLastScope } from "@/lib/scope";
-import { isScopeUnified, normalizeRegion, useScope } from "@/lib/use-scope";
+import { parseScope, scopedRedirectTarget, type Scope, scopeOf, scopeParts, writeLastScope } from "@/lib/scope";
+import { useScope } from "@/lib/use-scope";
 import { useTraeVariant } from "@/lib/use-trae-variant";
 import { useCreditAutoRefresh } from "@/lib/use-credit-auto-refresh";
 import { useWorkbuddyStatusRefresh } from "@/lib/use-workbuddy-status-refresh";
@@ -302,20 +303,8 @@ function ScopedDestination() {
 
 /** 根路由启动目标：优先回到仍可见的上次作用域，否则进入首个可见作用域。 */
 function HomeRedirect() {
-  const visibleScopes = useVisibleScopes((state) => state.visibleScopes);
-  const [searchParams] = useSearchParams();
-  const explicitRegion = normalizeRegion(searchParams.get("region"));
-  let rememberedScope: Scope | null = null;
-  if (isScopeUnified()) {
-    try {
-      rememberedScope = readLastScope(window.localStorage);
-    } catch {
-      // localStorage 不可用时按可见作用域的稳定注册顺序启动。
-    }
-  }
-  const initialScope = selectHomeScope(explicitRegion, rememberedScope, visibleScopes);
-
-  return <Navigate to={`/s/${initialScope}/accounts`} replace />;
+  /* v4：默认进入页内聚合的新壳层；旧 /s/:scope/:dest 深链继续保留兼容。 */
+  return <Navigate to="/v4/overview" replace />;
 }
 
 /**
@@ -1251,6 +1240,7 @@ export default function App() {
         <Routes>
           {/* 根路径没有显式作用域：回到可见的上次作用域，避免只显示 Qoder 时落到 WorkBuddy。 */}
           <Route path="/" element={<HomeRedirect />} />
+          <Route path="/v4/*" element={<Suspense fallback={null}><V4App /></Suspense>} />
           <Route element={<Layout />}>
             {/* P2：作用域路由 —— `/s/{scope}/{dest}`（如 `/s/wb-global/accounts`）。
                 ⚠️ 与下面的旧路由**并存**：旧路由不删 ⇒ 旧书签与外部链接继续可达（P2 验收项）。 */}
