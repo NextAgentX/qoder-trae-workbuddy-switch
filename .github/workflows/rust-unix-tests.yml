@@ -5,7 +5,7 @@ name: rust-unix-tests
 # 分工：
 #   · pr-check.yml 的 `rust` job（ubuntu）与 `rust-macos` job（macos-15）已在 PR 上
 #     跑 `buddy-switch-core` 的 lib 测试（ubuntu 为 `--workspace`，macos 为 core lib）；
-#   · 本 workflow 只在每日定时 / 手动触发时，在 `ubuntu-latest` 与 `macos-latest` 矩阵上
+#   · 本 workflow 只在每日定时 / 手动触发时，在 `ubuntu-latest` 与 `macos-15` 矩阵上
 #     聚焦跑 `state_store` 过滤测试，专门覆盖 WS-17/WS-20 的 Unix 专有锁逻辑
 #     （`O_NOFOLLOW`/`ELOOP`、`fchmod` 收敛 0600、锁权限失败映射），用夜间时间换
 #     Linux/macOS 运行时覆盖。
@@ -33,9 +33,9 @@ jobs:
       # 两个 OS 互不阻塞：一个平台失败仍跑完另一个，夜间一次拿到双平台结果。
       fail-fast: false
       matrix:
-        # WS-20 明确要求 ubuntu-latest / macos-latest；若要钉死代际可改 macos-15
-        # （pr-check.yml 的 rust-macos job 即钉 macos-15，原因见该文件注释）。
-        os: [ubuntu-latest, macos-latest]
+        # 与 pr-check.yml 的 rust-macos job 一致钉 macos-15，避免 macos-latest 随
+        # GitHub 镜像换代漂移；ubuntu 继续用 ubuntu-latest（pr-check rust job 同款）。
+        os: [ubuntu-latest, macos-15]
     steps:
       - uses: actions/checkout@v4
 
