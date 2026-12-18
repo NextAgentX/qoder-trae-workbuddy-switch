@@ -86,7 +86,7 @@ import {
 } from "@/lib/account-list-view";
 import { displayText } from "@/lib/display-text";
 import { useMediaQuery } from "@/lib/use-media-query";
-import { useT, type Translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 
 import type { TranslationKey } from "@/locales/zh";
 import {
@@ -126,24 +126,19 @@ import { CREDITS_LOCAL_REFRESH_INTERVAL_MS } from "@/lib/use-credit-auto-refresh
 import { useRefreshAction } from "@/lib/use-refresh-action";
 import { showUndoToast } from "@/lib/undo-toast";
 import { useTraeVariant } from "@/lib/use-trae-variant";
-
-/** 跳过原因 → 文案（issue #305）；未知原因原样回显，不吞掉诊断信息。 */
-function traeSkipReasonLabel(t: Translate, reason: string): string {
-  switch (reason) {
-    case "checked_today":
-      return t("trae.page.accounts.skipReason.checked_today");
-    case "jwt_expired":
-      return t("trae.page.accounts.skipReason.jwt_expired");
-    case "jwt_unknown":
-      return t("trae.page.accounts.skipReason.jwt_unknown");
-    case "cooldown":
-      return t("trae.page.accounts.skipReason.cooldown");
-    case "scope_filtered":
-      return t("trae.page.accounts.skipReason.scope_filtered");
-    default:
-      return reason;
-  }
-}
+import {
+  traeAccountDisplayName as traeAccountName,
+  traeCredits,
+  traeCreditsOrNull,
+  traeSkipReasonLabel,
+} from "@/pages/trae-accounts-page-helpers";
+import {
+  allItemsSelected,
+  buildToolbarOptions,
+  someItemsSelected,
+  toggleKeysInSet,
+  toggleOneKey,
+} from "@/pages/account-page-helpers";
 
 /**
  * 一次动作的**结果判定**（由调用方按后端报告如实给出）。
@@ -978,12 +973,7 @@ export default function TraeAccountsPage() {
    */
   function toggleSelect(account: TraeAccount) {
     const key = selectionKey(account.userId);
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    setSelectedKeys((prev) => toggleOneKey(prev, key));
   }
 
   function clearSelection() {
@@ -1240,6 +1230,8 @@ export default function TraeAccountsPage() {
       /* ★ 结果**留在页面上**（原型 `checkinResult`），与 WorkBuddy 同一形状同一位置。 */
       setCheckinResult({
         ok: result.totalOk + result.already,
+        // 门禁 check:scope B4 锁定 batchCheckin 内必须保留「从 results 过滤失败 id」的内联实现，
+        // 故此处不抽离到 helper（见 scripts/check-scope-registry.cjs 的 B4 断言）。
         failedIds: (result.results ?? []).filter((row) => !row.ok && row.userId).map((row) => row.userId),
       });
       const parts: string[] = [];
@@ -1249,6 +1241,7 @@ export default function TraeAccountsPage() {
       const description = parts.join(t("shared.punct.comma"));
       /* ★ 从逐条结果里挑出真正失败的 id（`ok === false`）；`results` 可能缺失 ⇒ 兜底不重试。
          只在「本轮确实跑过 (`total > 0`) 且有失败项」时给出口，否则重试无意义。 */
+      // 同上：B4 门禁要求 batchCheckin 体内保留失败项过滤字面量，不抽离。
       const failedIds = (result.results ?? [])
         .filter((row) => !row.ok && row.userId)
         .map((row) => row.userId);
@@ -1484,22 +1477,8 @@ export default function TraeAccountsPage() {
     return groups.find((group) => group.id === account.groupId)?.name ?? t("trae.page.accounts.fallbackGroup");
   }
 
-  /** 账号展示名（表格 / 无障碍标签共用；过 `displayText` 归一，防脏值白屏）。 */
-  const traeAccountName = (account: TraeAccount): string =>
-    displayText(account.name) || `UID · ${displayText(account.userId) ?? "—"}`;
-
-  /**
-   * Trae 账号可用积分 —— **未知就是 `null`，不要回落成 0**（issue #186）。
-   *
-   * 后端在「额度不可解析」时会把缓存里的旧值清掉（Free / SOLO 账户的权益包里没有
-   * `credits_limit`），此时两个字段都是空。回落 0 会让表格显示「0 积分」——
-   * 与卡片刚修掉的那句谎报是同一个问题，只是换了个渲染位置。
-   */
-  const traeCreditsOrNull = (account: TraeAccount): number | null =>
-    account.remainingCredits ?? account.credits ?? null;
-
-  /** 排序用数值版（未知按 0 参与「积分优先」排序 ⇒ 落在最后，符合直觉）。 */
-  const traeCredits = (account: TraeAccount): number => traeCreditsOrNull(account) ?? 0;
+  /* traeAccountName / traeCreditsOrNull / traeCredits 已抽离到
+     `@/pages/trae-accounts-page-helpers`（未知积分保持 `null`，不回落 0，issue #186）。 */
 
   /**
    * 列表视图配置 —— 平台差异**全部以数据表达**（`P4-TOOLBAR-ARCH §3.1`）。
@@ -1579,14 +1558,8 @@ export default function TraeAccountsPage() {
     status: t("trae.page.accounts.toolbar.group.status"),
     group: t("trae.page.accounts.toolbar.group.group"),
   };
-  const sortOptions: ToolbarOption[] = listConfig.availableSorts.flatMap((key) => {
-    const label = sortLabels[key];
-    return label ? [{ value: key, label }] : [];
-  });
-  const groupOptions: ToolbarOption[] = listConfig.availableGroups.flatMap((key) => {
-    const label = groupLabels[key];
-    return label ? [{ value: key, label }] : [];
-  });
+  const sortOptions: ToolbarOption[] = buildToolbarOptions(listConfig.availableSorts, sortLabels);
+  const groupOptions: ToolbarOption[] = buildToolbarOptions(listConfig.availableGroups, groupLabels);
 
   /** 已勾选的账号（按当前列表顺序）—— 批量条的「导出」用它，与 WorkBuddy 同一口径。 */
   const selectedAccounts = useMemo(
@@ -1596,35 +1569,31 @@ export default function TraeAccountsPage() {
   );
 
   /** 全选：只作用于**当前可见**（筛选后）的行；与表头全选读写同一份 `selectedKeys`。 */
-  const allVisibleSelected =
-    sorted.length > 0 && sorted.every((account) => selectedKeys.has(selectionKey(account.userId)));
-  const someVisibleSelected =
-    !allVisibleSelected && sorted.some((account) => selectedKeys.has(selectionKey(account.userId)));
+  const allVisibleSelected = allItemsSelected(sorted, selectedKeys, (account) => selectionKey(account.userId));
+  const someVisibleSelected = someItemsSelected(sorted, selectedKeys, (account) => selectionKey(account.userId));
   function toggleVisibleSelection() {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      for (const account of sorted) {
-        if (allVisibleSelected) next.delete(selectionKey(account.userId));
-        else next.add(selectionKey(account.userId));
-      }
-      return next;
-    });
+    setSelectedKeys((prev) =>
+      toggleKeysInSet(
+        prev,
+        sorted.map((account) => selectionKey(account.userId)),
+        !allVisibleSelected,
+      ),
+    );
   }
   function bucketAllSelected(items: TraeAccount[]): boolean {
-    return items.length > 0 && items.every((account) => selectedKeys.has(selectionKey(account.userId)));
+    return allItemsSelected(items, selectedKeys, (account) => selectionKey(account.userId));
   }
   function bucketSomeSelected(items: TraeAccount[]): boolean {
-    return !bucketAllSelected(items) && items.some((account) => selectedKeys.has(selectionKey(account.userId)));
+    return someItemsSelected(items, selectedKeys, (account) => selectionKey(account.userId));
   }
   function toggleBucketSelection(items: TraeAccount[], checked: boolean) {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      for (const account of items) {
-        if (checked) next.add(selectionKey(account.userId));
-        else next.delete(selectionKey(account.userId));
-      }
-      return next;
-    });
+    setSelectedKeys((prev) =>
+      toggleKeysInSet(
+        prev,
+        items.map((account) => selectionKey(account.userId)),
+        checked,
+      ),
+    );
   }
 
   /** 「清除筛选」出口：复位搜索 + 分桶（`§1.9` 两种空态绝不混用）。 */

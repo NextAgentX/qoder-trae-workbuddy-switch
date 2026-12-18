@@ -143,13 +143,21 @@ import { useAutoRefreshWhenVisible } from "@/lib/use-auto-refresh";
 import { CREDITS_UPSTREAM_REFRESH_INTERVAL_MS } from "@/lib/use-credit-auto-refresh";
 import { useCreditRefreshPref } from "@/lib/credit-refresh-pref";
 import { useRefreshAction } from "@/lib/use-refresh-action";
-
-/** ISO-8601 → 毫秒时间戳（解析不了给 `null` ⇒ 调用方**省掉那一行**，不显示 1970）。 */
-const stampToMs = (iso: string | null | undefined): number | null => {
-  if (!iso) return null;
-  const ts = Date.parse(iso);
-  return Number.isNaN(ts) ? null : ts;
-};
+import {
+  countQoderAttentionAccounts,
+  filterQoderForeignAccounts,
+  isQoderLocalInstalled,
+  resolveQoderCheckinToday,
+  stampToMs,
+} from "@/pages/qoder-accounts-page-helpers";
+import {
+  allItemsSelected,
+  buildToolbarOptions,
+  someItemsSelected,
+  toggleKeysInSet,
+  toggleOneKey,
+  uniqueSortedGroupNames,
+} from "@/pages/account-page-helpers";
 
 /**
  * 资源包明细的**文案层**（Qoder 词条域）。
@@ -398,10 +406,8 @@ export default function QoderAccountsPage() {
   /* ── 取数后的派生数据 ── */
 
   const rows = accounts ?? [];
-  const attentionCount = rows.filter(
-    (a) => !a.hasCredential || a.credential.unrecognized || a.domainMismatch,
-  ).length;
-  const foreignAccounts = rows.filter((a) => a.domainMismatch);
+  const attentionCount = countQoderAttentionAccounts(rows);
+  const foreignAccounts = filterQoderForeignAccounts(rows);
 
   /**
    * 「建议优先」徽章（与 WB / Trae 账号页**同一判据** `pickPriorityAccountId`）。
@@ -489,25 +495,27 @@ export default function QoderAccountsPage() {
 
   const sortOptions = useMemo(
     () =>
-      (
-        [
-          ["priority", t("qoder.page.accounts.toolbar.sort.credits")],
-          ["name", t("qoder.page.accounts.toolbar.sort.name")],
-          ["recent", t("qoder.page.accounts.toolbar.sort.recent")],
-        ] as const
-      ).map(([value, label]) => ({ value, label })),
+      buildToolbarOptions(
+        ["priority", "name", "recent"] as const,
+        {
+          priority: t("qoder.page.accounts.toolbar.sort.credits"),
+          name: t("qoder.page.accounts.toolbar.sort.name"),
+          recent: t("qoder.page.accounts.toolbar.sort.recent"),
+        },
+      ),
     [t],
   );
   const groupOptions = useMemo(
     () =>
-      (
-        [
-          ["none", t("qoder.page.accounts.toolbar.group.none")],
-          ["program", t("qoder.page.accounts.toolbar.group.program")],
-          ["status", t("qoder.page.accounts.toolbar.group.status")],
-          ["group", t("qoder.page.accounts.toolbar.group.group")],
-        ] as const
-      ).map(([value, label]) => ({ value, label })),
+      buildToolbarOptions(
+        ["none", "program", "status", "group"] as const,
+        {
+          none: t("qoder.page.accounts.toolbar.group.none"),
+          program: t("qoder.page.accounts.toolbar.group.program"),
+          status: t("qoder.page.accounts.toolbar.group.status"),
+          group: t("qoder.page.accounts.toolbar.group.group"),
+        },
+      ),
     [t],
   );
 
@@ -529,53 +537,41 @@ export default function QoderAccountsPage() {
    * 否则那条入口点完卡片纹丝不动 —— 用户会以为没生效而反复点（issue #44 同款教训）。
    */
   const checkinTodayOf = useCallback(
-    (account: QoderAccountView): boolean | null => {
-      const fresh = checkinMap[account.uid];
-      if (fresh?.ok) return fresh.todayCheckedIn === true;
-      const row = checkinRows[account.uid];
-      if (!row || !row.ok) return null;
-      return row.todayCheckedIn === true;
-    },
+    (account: QoderAccountView): boolean | null =>
+      resolveQoderCheckinToday(checkinMap[account.uid], checkinRows[account.uid]),
     [checkinRows, checkinMap],
   );
 
   /* ── 选择（照 Trae：全选只作用于**当前可见**的行） ── */
 
-  const allVisibleSelected = sorted.length > 0 && sorted.every((a) => selected.has(a.uid));
-  const someVisibleSelected = !allVisibleSelected && sorted.some((a) => selected.has(a.uid));
+  const allVisibleSelected = allItemsSelected(sorted, selected, (account) => account.uid);
+  const someVisibleSelected = someItemsSelected(sorted, selected, (account) => account.uid);
   function toggleSelect(account: QoderAccountView) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(account.uid)) next.delete(account.uid);
-      else next.add(account.uid);
-      return next;
-    });
+    setSelected((prev) => toggleOneKey(prev, account.uid));
   }
   function toggleVisibleSelection() {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const account of sorted) {
-        if (allVisibleSelected) next.delete(account.uid);
-        else next.add(account.uid);
-      }
-      return next;
-    });
+    setSelected((prev) =>
+      toggleKeysInSet(
+        prev,
+        sorted.map((account) => account.uid),
+        !allVisibleSelected,
+      ),
+    );
   }
   function bucketAllSelected(items: QoderAccountView[]): boolean {
-    return items.length > 0 && items.every((a) => selected.has(a.uid));
+    return allItemsSelected(items, selected, (account) => account.uid);
   }
   function bucketSomeSelected(items: QoderAccountView[]): boolean {
-    return !bucketAllSelected(items) && items.some((a) => selected.has(a.uid));
+    return someItemsSelected(items, selected, (account) => account.uid);
   }
   function toggleBucketSelection(items: QoderAccountView[], checked: boolean) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const account of items) {
-        if (checked) next.add(account.uid);
-        else next.delete(account.uid);
-      }
-      return next;
-    });
+    setSelected((prev) =>
+      toggleKeysInSet(
+        prev,
+        items.map((account) => account.uid),
+        checked,
+      ),
+    );
   }
 
   /** 当前选中的账号行（按列表顺序，不是 Set 的插入顺序）。 */
@@ -984,14 +980,10 @@ export default function QoderAccountsPage() {
    * 按它渲染「到期」会张冠李戴。
    */
   /** 分组候选（本作用域已用过的组名）—— 抽屉里的分组选择器用，见 WB 页同名变量。 */
-  const detailGroups = useMemo(() => {
-    const names = new Set<string>();
-    for (const account of accounts ?? []) {
-      const name = displayText(account.group)?.trim();
-      if (name) names.add(name);
-    }
-    return [...names].sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
-  }, [accounts]);
+  const detailGroups = useMemo(
+    () => uniqueSortedGroupNames((accounts ?? []).map((account) => displayText(account.group))),
+    [accounts],
+  );
 
   /**
    * 抽屉顶部的指标块（Qoder 侧只有三个：积分 / 签到 / 凭据 —— 没有「今日 Token」的数据源，
@@ -1363,7 +1355,7 @@ export default function QoderAccountsPage() {
    * 点下去会给出可读的原因；禁用它等于把「读不出来」变成「点不动」）。
    * 探测未返回时**放行**：点了最坏也是一条诚实的报错，比一个闪烁的禁用态好。
    */
-  const localInstalled = sources === null ? true : sources.sources.some((s) => s.state !== "missing");
+  const localInstalled = isQoderLocalInstalled(sources);
 
   const productLabel = t(platformDescriptor(product).labelKey);
 

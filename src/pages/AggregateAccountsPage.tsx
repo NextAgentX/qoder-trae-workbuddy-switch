@@ -119,12 +119,14 @@ import {
 import { showUndoToast } from "@/lib/undo-toast";
 import { useAccountsStore } from "@/stores/accounts";
 import { cn } from "@/lib/utils";
-
-/** 取该作用域对应的 Trae 账号库变体（删除 / 刷新 JWT 都要它）。 */
-function traeVariantOf(scope: Scope) {
-  const source = AGGREGATE_SOURCES.find((item) => item.scope === scope);
-  return source && source.platform === "trae" ? source.variant : "trae_merged";
-}
+import {
+  mergeTraePacksIntoDetail,
+  pickExportSourceAccounts,
+  pruneSelectedRefs,
+  splitWorkbuddyIdsByRegion,
+  traeVariantOf,
+} from "@/pages/aggregate-accounts-page-helpers";
+import { toggleOneKey } from "@/pages/account-page-helpers";
 
 export default function AggregateAccountsPage() {
   const t = useT();
@@ -381,28 +383,18 @@ export default function AggregateAccountsPage() {
   const filtering = visible !== null || Boolean(query.trim());
   const selectedRefs = useMemo(() => [...selected], [selected]);
   /** 导出目标：**选中优先**，没选中则导全部可见的。跨作用域 ⇒ 由按钮让用户选一个作用域。 */
-  const exportTargets = useMemo(() => {
-    const picked = accounts.filter((account) => selected.has(account.ref));
-    const source = picked.length > 0 ? picked : shown;
-    return groupExportTargets(source);
-  }, [accounts, selected, shown]);
+  const exportTargets = useMemo(
+    () => groupExportTargets(pickExportSourceAccounts(accounts, selected, shown)),
+    [accounts, selected, shown],
+  );
 
   /* 批量选择只保留仍然存在的账号（删除 / 换筛选后自动收敛，不留幽灵键）。 */
   useEffect(() => {
-    setSelected((prev) => {
-      const live = new Set(universe);
-      const next = new Set([...prev].filter((ref) => live.has(ref)));
-      return next.size === prev.size ? prev : next;
-    });
+    setSelected((prev) => pruneSelectedRefs(prev, universe));
   }, [universe]);
 
   const toggleSelect = useCallback((ref: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(ref)) next.delete(ref);
-      else next.add(ref);
-      return next;
-    });
+    setSelected((prev) => toggleOneKey(prev, ref));
   }, []);
 
   const applyFilter = useCallback(() => {
@@ -1137,13 +1129,7 @@ export default function AggregateAccountsPage() {
    * （`AccountsPage.tsx` 有明文禁止）。Trae / Qoder 的积分在账号对象上，不必额外拉。
    */
   useEffect(() => {
-    const cnIds: string[] = [];
-    const globalIds: string[] = [];
-    for (const account of accounts) {
-      if (account.platform !== "workbuddy") continue;
-      if (scopeParts(account.scope).region === "cn") cnIds.push(account.data.id);
-      else globalIds.push(account.data.id);
-    }
+    const { cnIds, globalIds } = splitWorkbuddyIdsByRegion(accounts);
     const store = useAccountsStore.getState();
     if (cnIds.length) void store.ensureCredits(cnIds, "cn");
     if (globalIds.length) void store.ensureCredits(globalIds, "global");
@@ -1331,10 +1317,8 @@ export default function AggregateAccountsPage() {
     const base = detailRef ? accounts.find((item) => item.ref === detailRef) : undefined;
     if (!base || base.platform !== "trae") return base;
     const packs = signalsByScope.get(base.scope)?.traeCredits.get(base.data.userId) ?? null;
-    /* 信号层没取到 ⇒ **保持原样**（不写 `null`）：账号视图里的值同样是「不知道」，
-       两者都只会让区块不渲染，没必要用一个 `null` 去覆盖可能的旧值。 */
-    if (packs === null) return base;
-    return { ...base, data: { ...base.data, creditPackages: packs } };
+    /* 信号层没取到 ⇒ 保持原样（不写 `null`）；合并逻辑见 `mergeTraePacksIntoDetail`。 */
+    return mergeTraePacksIntoDetail(base, packs);
   }, [accounts, detailRef, signalsByScope]);
 
   /**

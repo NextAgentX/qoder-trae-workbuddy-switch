@@ -57,7 +57,7 @@ import * as api from "@/lib/api";
 import { checkinCreditsOf, SESSION_REVOKED_REASON } from "@/lib/api";
 import type { CheckinStatusEntry } from "@/lib/api";
 import { accountSearchText } from "@/lib/account-search";
-import { lastSevenDays, localDateKey } from "@/lib/checkin-history";
+import { lastSevenDays } from "@/lib/checkin-history";
 import {
   filterAccounts,
   groupAccounts,
@@ -85,7 +85,6 @@ import { useSlowLoading } from "@/lib/use-slow-loading";
 import type {
   AccountMeta,
   AccountTokenTodayEntry,
-  AppStatus,
   CheckinConfig,
   CheckinLog,
   CodeBuddyCliStatus,
@@ -119,6 +118,24 @@ import {
 import { formatAbsoluteTime } from "@/lib/catalog-source";
 import { showUndoToast } from "@/lib/undo-toast";
 import { packIsExpired, toDetailPacks, type CreditPackTexts } from "@/lib/credit-packs";
+import {
+  accountUndoLabel,
+  findCheckinCreditEvent,
+  isCreditOrderingReady,
+  pickAvailableExtClient,
+  pickCheckinLogForDay,
+  regionPresence,
+  shouldShowAccountsEmpty,
+  summarizeCheckinAllEntries,
+} from "@/pages/accounts-page-helpers";
+import {
+  allItemsSelected,
+  buildToolbarOptions,
+  someItemsSelected,
+  toggleKeysInSet,
+  toggleOneKey,
+  uniqueSortedGroupNames,
+} from "@/pages/account-page-helpers";
 
 /** 按 region 记录本会话已尝试过自动导入的 uid，避免切换页面卸载重挂载后反复自动导回。 */
 const autoImportTriedUidsByRegion: Record<Region, Set<string>> = {
@@ -209,22 +226,8 @@ async function fetchTravelMap(
 
 // ---------------------------------------------------------------------------
 // 版本状态（Tab 徽标 / 空态判定）
+// regionPresence / RegionPresence 已抽离到 `@/pages/accounts-page-helpers`。
 // ---------------------------------------------------------------------------
-
-type RegionPresence = "logged-in" | "installed" | "absent";
-
-/**
- * 判定某版本的展示状态：
- * - logged-in：该 region 有当前登录账号（status.current 非空）。
- * - installed：客户端已安装（后端 status.installed === true）或账号库非空但未登录。
- * - absent：未检测到该版本（后端 status.installed === false，或状态与账号库均为空）。
- */
-function regionPresence(status: AppStatus | null, accounts: AccountMeta[]): RegionPresence {
-  if (status?.current) return "logged-in";
-  if (status?.installed === false) return "absent";
-  if (status?.installed === true || accounts.length > 0) return "installed";
-  return "absent";
-}
 
 export default function AccountsPage() {
   /* P1：区域统一走 `useScope`（URL 优先 + localStorage 记忆），不再用组件 state。
@@ -502,12 +505,7 @@ function RegionPanel({ region }: { region: Region }) {
 
   function toggleSelect(account: AccountMeta) {
     const key = selectionKey(account.id);
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    setSelectedKeys((prev) => toggleOneKey(prev, key));
   }
 
   function clearSelection() {
@@ -664,11 +662,6 @@ function RegionPanel({ region }: { region: Region }) {
     } finally {
       setBatchBusy(false);
     }
-  }
-
-  /** 账号的撤销 toast 副标题（过 `displayText` 白屏防线；全空则不显示副标题）。 */
-  function accountUndoLabel(account: AccountMeta): string | undefined {
-    return displayText(account.nickname) || displayText(account.email) || displayText(account.id) || undefined;
   }
 
   /**
@@ -1293,9 +1286,7 @@ function RegionPanel({ region }: { region: Region }) {
       try {
         const res = await api.checkinAll(region);
         const entries = res.accounts ?? [];
-        const success = entries.filter((e) => e.result === "success").length;
-        const already = entries.filter((e) => e.result === "already").length;
-        const failed = entries.filter((e) => e.result === "error").length;
+        const { success, already, failed } = summarizeCheckinAllEntries(entries);
         const parts: string[] = [];
         if (success > 0) parts.push(t("wbAccounts.toast.checkinBatchSuccess", { n: success }));
         if (already > 0) parts.push(t("wbAccounts.toast.checkinBatchAlready", { n: already }));
@@ -1619,18 +1610,12 @@ function RegionPanel({ region }: { region: Region }) {
    * 用户在这里看得见「我已经有哪些组」，选一下就能归入，而不是每次手打一遍
    * ——手打必然出现「客户A / 客户 A / 客户a」三份。
    */
-  const detailGroups = useMemo(() => {
-    const names = new Set<string>();
-    for (const account of accounts) {
-      const name = displayText(account.groupName)?.trim();
-      if (name) names.add(name);
-    }
-    return [...names].sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
-  }, [accounts]);
+  const detailGroups = useMemo(
+    () => uniqueSortedGroupNames(accounts.map((account) => displayText(account.groupName))),
+    [accounts],
+  );
 
-  const creditOrderingReady =
-    accounts.length > 0 &&
-    accounts.every((account) => Boolean(creditMap[account.id]) && !creditLoadingMap[account.id]);
+  const creditOrderingReady = isCreditOrderingReady(accounts, creditMap, creditLoadingMap);
 
   const cliCurrentAccountId = codebuddyCli?.activeAccountId;
   // 归一是必须的：`t()` 的插值走 `String(params[name])`，脏值会原样变成
@@ -1778,45 +1763,35 @@ function RegionPanel({ region }: { region: Region }) {
     status: t("wbAccounts.toolbar.group.status"),
     group: t("wbAccounts.toolbar.group.custom"),
   };
-  const sortOptions: ToolbarOption[] = listConfig.availableSorts.flatMap((key) => {
-    const label = sortLabels[key];
-    return label ? [{ value: key, label }] : [];
-  });
-  const groupOptions: ToolbarOption[] = listConfig.availableGroups.flatMap((key) => {
-    const label = groupLabels[key];
-    return label ? [{ value: key, label }] : [];
-  });
+  const sortOptions: ToolbarOption[] = buildToolbarOptions(listConfig.availableSorts, sortLabels);
+  const groupOptions: ToolbarOption[] = buildToolbarOptions(listConfig.availableGroups, groupLabels);
 
   /** 全选：只作用于**当前可见**（过滤后）的行；与表头全选读写同一份 `selectedKeys`。 */
-  const allVisibleSelected =
-    sorted.length > 0 && sorted.every((account) => selectedKeys.has(selectionKey(account.id)));
-  const someVisibleSelected =
-    !allVisibleSelected && sorted.some((account) => selectedKeys.has(selectionKey(account.id)));
+  const allVisibleSelected = allItemsSelected(sorted, selectedKeys, (account) => selectionKey(account.id));
+  const someVisibleSelected = someItemsSelected(sorted, selectedKeys, (account) => selectionKey(account.id));
   function toggleVisibleSelection() {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      for (const account of sorted) {
-        if (allVisibleSelected) next.delete(selectionKey(account.id));
-        else next.add(selectionKey(account.id));
-      }
-      return next;
-    });
+    setSelectedKeys((prev) =>
+      toggleKeysInSet(
+        prev,
+        sorted.map((account) => selectionKey(account.id)),
+        !allVisibleSelected,
+      ),
+    );
   }
   function bucketAllSelected(items: AccountMeta[]): boolean {
-    return items.length > 0 && items.every((account) => selectedKeys.has(selectionKey(account.id)));
+    return allItemsSelected(items, selectedKeys, (account) => selectionKey(account.id));
   }
   function bucketSomeSelected(items: AccountMeta[]): boolean {
-    return !bucketAllSelected(items) && items.some((account) => selectedKeys.has(selectionKey(account.id)));
+    return someItemsSelected(items, selectedKeys, (account) => selectionKey(account.id));
   }
   function toggleBucketSelection(items: AccountMeta[], checked: boolean) {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      for (const account of items) {
-        if (checked) next.add(selectionKey(account.id));
-        else next.delete(selectionKey(account.id));
-      }
-      return next;
-    });
+    setSelectedKeys((prev) =>
+      toggleKeysInSet(
+        prev,
+        items.map((account) => selectionKey(account.id)),
+        checked,
+      ),
+    );
   }
 
   /** 「清除筛选」出口：复位搜索与分组（`§1.9` 两种空态绝不混用）。 */
@@ -2013,7 +1988,7 @@ function RegionPanel({ region }: { region: Region }) {
    * 空态分支根本走不到它）。用户会去重装客户端，而问题只是取数失败。
    * 加了门控后，失败时会落到正常分支并显示错误 Alert + 「重新检测」。
    */
-  const showEmpty = accounts.length === 0 && !current && !error;
+  const showEmpty = shouldShowAccountsEmpty(accounts, current, error);
   const mismatch = status?.regionMismatch ?? null;
   const expectedAuthFile = status?.authFile || descriptor.authFilename;
 
@@ -2309,14 +2284,7 @@ function RegionPanel({ region }: { region: Region }) {
    * 真实页面的 `switchTargets` 没有「本账号是否绑定」这个位，只有「该程序位是否已接入」
    * ⇒ 这里退化为「**该程序位已接入**」。记在 `P14-TASKS.md` 的待办里。
    */
-  const detailExtClient: ExtClientId | null = (() => {
-    const map: Record<string, ExtClientId> = { ide: "codebuddy-ide", vscode: "vscode" };
-    for (const target of detailSwitchTargets) {
-      const client = map[target.key];
-      if (client && target.available) return client;
-    }
-    return null;
-  })();
+  const detailExtClient = pickAvailableExtClient(detailSwitchTargets);
 
   const detailExpired =
     detail != null && typeof detail.expiresAt === "number" && detail.expiresAt < Date.now();
@@ -2349,17 +2317,8 @@ function RegionPanel({ region }: { region: Region }) {
   const detailCheckinHistory: DetailCheckinHistoryRow[] | null =
     detail && detailCheckinLogs
       ? lastSevenDays().map((day) => {
-          const log = detailCheckinLogs
-            .filter(
-              (entry) =>
-                localDateKey(entry.ts) === day &&
-                (entry.accountId === detail.id ||
-                  (entry.accountId == null && Boolean(detail.email) && entry.email === detail.email)),
-            )
-            .sort((left, right) => right.ts - left.ts)[0];
-          const event = (detailCreditEvents ?? []).find(
-            (item) => item.kind === "checkin" && item.date === day && item.accountId === detail.id,
-          );
+          const log = pickCheckinLogForDay(detailCheckinLogs, day, detail.id, detail.email);
+          const event = findCheckinCreditEvent(detailCreditEvents ?? [], day, detail.id);
           const amount = event && event.kind === "checkin" ? event.amount ?? null : null;
           if (!log) {
             return { date: day, resultLabel: t("shared.drawer.checkin.result.none"), tone: "none", amount };
