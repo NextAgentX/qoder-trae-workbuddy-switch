@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-18",
+  "generatedBy": "node scripts/check-clippy-budget.cjs --write-baseline",
+  "command": "cargo clippy -p buddy-switch-core -p buddy-switch-gateway --all-targets --message-format=json",
+  "rustcVersion": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargoVersion": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "platform": "linux-x64",
+  "note": "clippy 增量冻结基线：groups 按 crate|targetName|targetKind 分组，rules 为各 clippy:: 规则告警计数；当前计数 > 基线即超预算。行号漂移不影响计数口径（详见脚本头注释）。重新生成：node scripts/check-clippy-budget.cjs --write-baseline",
+  "groups": {
+    "buddy-switch-core|buddy_switch_core|lib": {
+      "crate": "buddy-switch-core",
+      "targetName": "buddy_switch_core",
+      "targetKind": "lib",
+      "total": 126,
+      "rules": {
+        "clippy::assertions_on_constants": 3,
+        "clippy::await_holding_lock": 2,
+        "clippy::chunks_exact_to_as_chunks": 2,
+        "clippy::collapsible_if": 2,
+        "clippy::derivable_impls": 12,
+        "clippy::doc_lazy_continuation": 6,
+        "clippy::double_ended_iterator_last": 2,
+        "clippy::empty_line_after_doc_comments": 2,
+        "clippy::field_reassign_with_default": 11,
+        "clippy::identity_op": 1,
+        "clippy::if_same_then_else": 2,
+        "clippy::io_other_error": 6,
+        "clippy::manual_contains": 2,
+        "clippy::manual_filter": 2,
+        "clippy::manual_flatten": 2,
+        "clippy::map_flatten": 2,
+        "clippy::needless_borrow": 8,
+        "clippy::needless_borrows_for_generic_args": 6,
+        "clippy::needless_lifetimes": 2,
+        "clippy::needless_return": 4,
+        "clippy::obfuscated_if_else": 2,
+        "clippy::redundant_closure": 2,
+        "clippy::too_many_arguments": 12,
+        "clippy::type_complexity": 4,
+        "clippy::unnecessary_cast": 9,
+        "clippy::unnecessary_get_then_check": 4,
+        "clippy::unnecessary_map_or": 2,
+        "clippy::unnecessary_min_or_max": 6,
+        "clippy::unnecessary_sort_by": 2,
+        "clippy::unnecessary_to_owned": 2,
+        "clippy::useless_conversion": 2
+      }
+    },
+    "buddy-switch-core|trae_client_import|test": {
+      "crate": "buddy-switch-core",
+      "targetName": "trae_client_import",
+      "targetKind": "test",
+      "total": 3,
+      "rules": {
+        "clippy::doc_lazy_continuation": 2,
+        "clippy::ptr_arg": 1
+      }
+    },
+    "buddy-switch-gateway|buddy_switch_gateway|lib": {
+      "crate": "buddy-switch-gateway",
+      "targetName": "buddy_switch_gateway",
+      "targetKind": "lib",
+      "total": 141,
+      "rules": {
+        "clippy::bool_comparison": 2,
+        "clippy::collapsible_if": 2,
+        "clippy::doc_lazy_continuation": 8,
+        "clippy::empty_line_after_doc_comments": 3,
+        "clippy::field_reassign_with_default": 8,
+        "clippy::io_other_error": 6,
+        "clippy::large_enum_variant": 2,
+        "clippy::len_without_is_empty": 2,
+        "clippy::manual_div_ceil": 2,
+        "clippy::manual_is_multiple_of": 2,
+        "clippy::mem_replace_with_default": 2,
+        "clippy::needless_borrow": 18,
+        "clippy::needless_option_as_deref": 22,
+        "clippy::needless_return": 8,
+        "clippy::new_ret_no_self": 3,
+        "clippy::option_map_unit_fn": 2,
+        "clippy::redundant_locals": 2,
+        "clippy::single_match": 2,
+        "clippy::to_string_in_format_args": 2,
+        "clippy::too_many_arguments": 10,
+        "clippy::type_complexity": 3,
+        "clippy::unnecessary_cast": 6,
+        "clippy::unnecessary_get_then_check": 1,
+        "clippy::unnecessary_map_or": 16,
+        "clippy::unnecessary_sort_by": 2,
+        "clippy::unnecessary_to_owned": 4,
+        "clippy::while_let_loop": 1
+      }
+    },
+    "buddy-switch-gateway|wb_model_fallback_e2e|test": {
+      "crate": "buddy-switch-gateway",
+      "targetName": "wb_model_fallback_e2e",
+      "targetKind": "test",
+      "total": 2,
+      "rules": {
+        "clippy::await_holding_lock": 2
+      }
+    },
+    "buddy-switch-gateway|wb_model_gate_pause_e2e|test": {
+      "crate": "buddy-switch-gateway",
+      "targetName": "wb_model_gate_pause_e2e",
+      "targetKind": "test",
+      "total": 3,
+      "rules": {
+        "clippy::await_holding_lock": 3
+      }
+    }
+  }
+}

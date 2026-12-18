@@ -24,6 +24,7 @@
     "check:proto": "node scripts/check-prototype-behaviors.cjs",
     "check:platforms": "node scripts/check-platforms.cjs",
     "check:manifests": "node scripts/check-platforms.cjs",
+    "check:clippy-budget": "node scripts/check-clippy-budget.cjs",
     "proto:single": "node scripts/gen-prototype-single.cjs",
     "build": "tsc && npm run check:api && npm run check:docker && npm run check:store-selectors && npm run check:hooks && npm run check:scope && npm run check:npm-platforms && npm run check:agent-sources && npm run check:pages-base && npm run check:proto && npm run check:platforms && npm run test:unit && vite build",
     "build:fast": "vite build",

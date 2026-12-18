@@ -218,6 +218,106 @@ jobs:
             echo "::error title=失败现场::${line}"
           done
 
+  # ★ WS-27：clippy 增量冻结预算 job。
+  # 历史 clippy 告警存量大（见上面 rust job「Clippy」step 的注释，约 280+ 处），
+  # 无法一步清零；本 job 不追求零告警，只保证「不新增」：
+  # scripts/check-clippy-budget.cjs 按 crate/target/规则 计数，与
+  # scripts/clippy-baseline.json 比较，任一桶超基线即 exit 1 并打印 文件:行:规则。
+  #
+  # 为什么单列 job 而不是塞进 rust job：
+  #   rust job 的 Clippy step 只打印诊断、不阻断（RUSTFLAGS:"" 下历史告警不判红）；
+  #   预算检查需要独立基线、独立退出码、独立 paths 过滤与独立缓存，故单列。
+  #
+  # paths 过滤为什么放在 job 内而不是 on.pull_request.paths：
+  #   pr-check 是全量门禁，若在 on.pull_request.paths 上过滤，不匹配的 PR 会让整个
+  #   workflow 不触发，pr-summary 拿不到该 job 的 result，汇总语义被破坏。
+  #   因此这里 checkout fetch-depth: 0 后用 `git diff --name-only origin/<base>...HEAD`
+  #   判定；不匹配时 gate step 输出 should_run=false，后续重 step 全部 if 跳过，
+  #   job 结论为 skipped，pr-summary 视 skipped 为通过。
+  #   注意：scripts/check-clippy-budget.cjs 与 scripts/clippy-baseline.json 自身变更
+  #   也在触发路径里——改基线的 PR 必须真的跑一遍预算检查。
+  clippy-budget:
+    name: Clippy budget (incremental freeze)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 三点 diff（origin/<base>...HEAD）需要 merge-base 与完整历史；
+          # 默认 fetch-depth=1 浅克隆会让 diff 找不到共同祖先。
+          fetch-depth: 0
+
+      - name: Path gate
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            # 显式补取 base 分支引用（fetch-depth:0 只保证当前分支历史完整）。
+            git fetch --no-tags origin "${{ github.base_ref }}"
+            CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          else
+            # push 到 main / workflow_dispatch 没有可靠的 base 引用，全量跑。
+            CHANGED="__always_run__"
+          fi
+          echo "changed files:"
+          echo "$CHANGED"
+          # 非 PR 事件（push main / workflow_dispatch）用 __always_run__ 哨兵强制全量跑。
+          if [ "$CHANGED" = "__always_run__" ] || echo "$CHANGED" | grep -Eq '^(crates/|Cargo\.toml$|Cargo\.lock$|scripts/check-clippy-budget\.cjs$|scripts/clippy-baseline\.json$)'; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "=> 命中 crates/**、Cargo.toml、Cargo.lock 或预算脚本/基线，执行 clippy 预算检查。"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "=> 未命中 Rust/预算相关路径，跳过 clippy 预算检查（job 将为 skipped）。"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.should_run == 'true'
+        with:
+          node-version: 22
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        if: steps.gate.outputs.should_run == 'true'
+        with:
+          components: clippy
+          cache: false
+
+      - name: Cache cargo
+        if: steps.gate.outputs.should_run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          # 与 rust job 同 OS、同 Cargo.lock 哈希 ⇒ 复用同一缓存键，避免重复编译。
+          key: ${{ runner.os }}-${{ github.repository }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ github.repository }}-cargo-
+
+      # ★ 必须同款 RUSTFLAGS: ""：setup-rust-toolchain@v1 默认全局注入 -D warnings，
+      # 历史 clippy 存量会把 cargo clippy 直接判成失败，预算脚本拿不到完整 JSON。
+      - name: Clippy budget check
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          RUSTFLAGS: ""
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/check-clippy-budget.cjs 2>&1 | tee "$RUNNER_TEMP/clippy-budget.log"
+
+      # 预算超支时把脚本打印的超支桶/明细抬成公开注解（与 rust job 失败摘要同款考虑）。
+      - name: Budget failure summary
+        if: failure() && steps.gate.outputs.should_run == 'true'
+        shell: bash
+        run: |
+          LOG="$RUNNER_TEMP/clippy-budget.log"
+          if [ ! -f "$LOG" ]; then
+            echo "::error::没有预算检查日志（Clippy budget check step 未产出，可能是更早的 step 失败）"
+            exit 0
+          fi
+          grep -E '超预算|clippy::|当前 .* > 基线' "$LOG" | head -30 | while IFS= read -r line; do
+            echo "::error title=clippy 预算超支::${line:0:900}"
+          done
+
   # ★ issue #37：macOS 侧的回归此前**无法由 CI 证明** ——
   # `rust` job 只在 ubuntu 上跑，而 `build.yml` 的 mac 打包 job 只产出 bundle、不跑
   # `cargo test`。于是「Windows 全绿、macOS 仍有 6 条失败」只能靠人工在 mac 机器上
@@ -339,13 +439,112 @@ jobs:
       - name: Check (workspace, all targets)
         run: cargo check --workspace --all-targets --locked
 
+  # ★ WS-27：Windows lib 测试进 PR（buddy-switch-core）。
+  # 背景：上面的 rust-windows job 只做 `cargo check --workspace --all-targets`
+  # （编译期抓 Windows 专有代码，不跑测试）；夜间 .github/workflows/rust-windows-tests.yml
+  # 才跑 core+gateway 的 lib 测试，但不阻断 PR。本 job 把**最关键的 core lib 单测**
+  # 提到 PR 门禁。
+  #
+  # 取舍（成本/时长，2026-12-18）：
+  #   · 只测 `-p buddy-switch-core --lib`：core 不依赖 buddy-switch-server 的
+  #     RustEmbed（`folder = "../../dist/"`），无需 npm ci + build:fast，省掉前端构建；
+  #     core 是纯逻辑 crate，Windows 冷缓存编译+测试约 5~10 分钟，timeout-minutes: 30 兜底。
+  #   · **gateway 不在 PR 内跑**：gateway 依赖 core 且测试 target 更多，PR 内再跑会显著
+  #     拉长 Windows runner 排队与时长；其 Windows 运行时覆盖由夜间
+  #     rust-windows-tests.yml（core+gateway lib）承担，Windows 编译覆盖由上面的
+  #     rust-windows check job（--all-targets，含 gateway 测试 target）承担。
+  #   · `--test-threads=1` 与 rust job 同款理由：进程级 BUDDY_SWITCH_HOME / APPDATA
+  #     隔离闸门，并行会随机红（见 rust job Test step 注释）。
+  #   · paths 过滤与 clippy-budget 同款：pr-check 不能加 on.pull_request.paths，
+  #     job 内 git diff early-exit；不匹配时 job skipped，pr-summary 视为通过。
+  #   · 失败定位：--no-fail-fast 一次跑完，日志落盘后由 failure summary step 把
+  #     FAILED 用例名与 panic/编译错误抬成公开注解（与 rust / rust-macos job 一致）。
+  rust-windows-lib:
+    name: Rust lib tests on Windows (core)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Path gate
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags origin "${{ github.base_ref }}"
+            CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          else
+            CHANGED="__always_run__"
+          fi
+          echo "changed files:"
+          echo "$CHANGED"
+          # 非 PR 事件（push main / workflow_dispatch）用 __always_run__ 哨兵强制全量跑。
+          if [ "$CHANGED" = "__always_run__" ] || echo "$CHANGED" | grep -Eq '^(crates/|Cargo\.toml$|Cargo\.lock$)'; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "=> 命中 crates/**、Cargo.toml、Cargo.lock，执行 Windows core lib 测试。"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "=> 未命中 Rust 相关路径，跳过 Windows lib 测试（job 将为 skipped）。"
+          fi
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        if: steps.gate.outputs.should_run == 'true'
+        with:
+          cache: false
+
+      - name: Cache cargo
+        if: steps.gate.outputs.should_run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          # 与既有 rust-windows check job、夜间 rust-windows-tests.yml 共用 cargo-win- 前缀，
+          # 同一 Cargo.lock 哈希 ⇒ 三个 workflow 的 Windows 缓存互通。
+          key: ${{ runner.os }}-${{ github.repository }}-cargo-win-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ github.repository }}-cargo-win-
+
+      # 只跑 core lib：无需 dist/（core 不使用 RustEmbed）。
+      - name: Test buddy-switch-core (lib)
+        if: steps.gate.outputs.should_run == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          LOG="$(cygpath -u "$RUNNER_TEMP")/test-win-core.log"
+          echo "=== [1/1] cargo test -p buddy-switch-core --lib (windows-latest, --test-threads=1) ==="
+          cargo test -p buddy-switch-core --lib --no-fail-fast -- --test-threads=1 2>&1 | tee "$LOG"
+
+      - name: Test failure summary
+        if: failure() && steps.gate.outputs.should_run == 'true'
+        shell: bash
+        run: |
+          LOG="$(cygpath -u "$RUNNER_TEMP")/test-win-core.log"
+          if [ ! -f "$LOG" ]; then
+            echo "::error::没有测试日志（Test step 未产出，可能是更早的 step 失败）"
+            exit 0
+          fi
+          # 1) 失败用例名：`test <path> ... FAILED`
+          grep -E '^test .* \.\.\. FAILED$' "$LOG" | head -20 | while IFS= read -r line; do
+            echo "::error title=Windows 失败用例::${line#test }"
+          done
+          # 2) panic 现场 / 编译错误 / 汇总行
+          grep -nE 'panicked at|^error(\[E[0-9]+\])?:|^test result: FAILED' "$LOG" \
+            | head -20 | while IFS= read -r line; do
+            echo "::error title=Windows 失败现场::${line}"
+          done
+
   pr-summary:
     name: PR summary
     runs-on: ubuntu-latest
     # 汇总门禁：任一 job 失败 ⇒ 整体红。放在最后而不是让前端/Rust 互相 `needs`，
     # 是为了让两个 job 并行跑完、失败信息一次性看全。
     if: always()
-    needs: [frontend, rust, rust-macos, rust-windows]
+    # WS-27：追加 clippy-budget（增量冻结）与 rust-windows-lib（Windows core lib 测试）。
+    needs: [frontend, rust, rust-macos, rust-windows, clippy-budget, rust-windows-lib]
     steps:
       # `skipped` 视为通过：某个 job 因条件未触发而跳过时，不该把整轮门禁判成红。
       # `failure` 一律算不通过；`cancelled` / `abandoned` 也一律算不通过
@@ -371,10 +570,12 @@ jobs:
       - name: Verdict
         run: |
           FAIL=""
-          # 三个「严格」平台：只要不是 success 与 skipped，就判红。
+          # 严格门禁 job：只要不是 success 与 skipped，就判红。
           # 把 `abandoned` 一并列上——此前漏了它，⇒ 主 Rust 门禁若被平台侧放弃，
           # 会**静默通过**（那是比 macOS 更危险的一处漏判）。
-          for r in "${{ needs.frontend.result }}" "${{ needs.rust.result }}" "${{ needs.rust-windows.result }}"; do
+          # WS-27 起追加 clippy-budget 与 rust-windows-lib：二者在 paths 不匹配时
+          # 以 skipped 收尾（job 内 gate early-exit），skipped 视为通过。
+          for r in "${{ needs.frontend.result }}" "${{ needs.rust.result }}" "${{ needs.rust-windows.result }}" "${{ needs.clippy-budget.result }}" "${{ needs.rust-windows-lib.result }}"; do
             case "$r" in
               success|skipped) ;;
               *) FAIL=1 ;;
@@ -388,7 +589,7 @@ jobs:
             echo "::warning title=macOS 校验本轮未执行::rust-macos=$MACOS_RESULT —— 本轮没有验证任何 macOS 代码（平台侧取消/放弃/跳过，与本次改动无关）。其余平台结果仍严格判定。连续多轮出现请检查 macos-15 runner 是否又被退役。"
           fi
           if [ -n "$FAIL" ]; then
-            echo "::error::PR 校验未通过（frontend=${{ needs.frontend.result }}, rust=${{ needs.rust.result }}, rust-macos=${{ needs.rust-macos.result }}, rust-windows=${{ needs.rust-windows.result }}）"
+            echo "::error::PR 校验未通过（frontend=${{ needs.frontend.result }}, rust=${{ needs.rust.result }}, rust-macos=${{ needs.rust-macos.result }}, rust-windows=${{ needs.rust-windows.result }}, clippy-budget=${{ needs.clippy-budget.result }}, rust-windows-lib=${{ needs.rust-windows-lib.result }}）"
             exit 1
           fi
           echo "PR 校验通过"
