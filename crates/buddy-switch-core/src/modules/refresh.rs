@@ -61,7 +61,11 @@ fn epoch_ms(value: Option<&Value>) -> Option<i64> {
     let raw = value
         .as_i64()
         .or_else(|| value.as_f64().map(|number| number as i64))
-        .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok()))?;
+        .or_else(|| {
+            value
+                .as_str()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+        })?;
     if raw <= 0 {
         return None;
     }
@@ -75,10 +79,7 @@ fn epoch_ms(value: Option<&Value>) -> Option<i64> {
 /// 从 JWT 的 `exp`（秒）推一个毫秒级到期时间；不是 JWT / 解析失败返回 `None`。
 fn jwt_exp_ms(token: &str) -> Option<i64> {
     let token = token.trim();
-    let token = token
-        .strip_prefix("Cloud-IDE-JWT ")
-        .unwrap_or(token)
-        .trim();
+    let token = token.strip_prefix("Cloud-IDE-JWT ").unwrap_or(token).trim();
     let payload = token.split('.').nth(1)?;
     let decoded = base64::Engine::decode(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
@@ -257,10 +258,7 @@ fn latest_client_credential_for(region: Region, account: &Value) -> Option<Clien
 ///
 /// 返回 `None` 表示客户端没有更新代次（或 uid 不匹配 / 到期未更晚）—— 调用方按原逻辑刷新。
 /// 纯函数，不发网络、不落盘，便于单测钉住「不串号 / 不降级」。
-fn adopt_newer_client_credential(
-    account: &Value,
-    candidate: &ClientCredential,
-) -> Option<Value> {
+fn adopt_newer_client_credential(account: &Value, candidate: &ClientCredential) -> Option<Value> {
     let current_exp = epoch_ms(account.get("expiresAt"))
         .or_else(|| {
             account
@@ -302,7 +300,10 @@ fn reconcile_latest_client_credentials_for(region: Region, account: &Value) -> O
     eprintln!(
         "[refresh] 回捕本地客户端更新代次 region={} account={} source={} expiresAt={}",
         region.as_str(),
-        account.get("uid").and_then(Value::as_str).unwrap_or("<no-uid>"),
+        account
+            .get("uid")
+            .and_then(Value::as_str)
+            .unwrap_or("<no-uid>"),
         candidate.source,
         candidate.expires_at
     );
@@ -1435,7 +1436,10 @@ mod tests {
             &json!({"refreshedAt": now - 3600_000, "expiresAt": now - 1}),
             now
         ));
-        assert!(!recently_refreshed(&json!({"expiresAt": now + 86_400_000}), now));
+        assert!(!recently_refreshed(
+            &json!({"expiresAt": now + 86_400_000}),
+            now
+        ));
     }
 
     /// issue #313：客户端 secret 回捕必须按 uid 精确匹配，并解析出更新代次。
@@ -1450,7 +1454,8 @@ mod tests {
             "auth": {"accessToken": "AT-NEW", "refreshToken": "RT-NEW", "expiresAt": 4_000_000_000_000_i64}
         })
         .to_string();
-        let same = client_credential_from_secret(&secret, "u-1", "test").expect("匹配 uid 应解析成功");
+        let same =
+            client_credential_from_secret(&secret, "u-1", "test").expect("匹配 uid 应解析成功");
         assert_eq!(same.access_token, "AT-NEW");
         assert_eq!(same.refresh_token, "RT-NEW");
         assert_eq!(same.expires_at, 4_000_000_000_000);
@@ -1484,7 +1489,10 @@ mod tests {
         assert_eq!(adopted["access_token"], "AT-NEW");
         assert_eq!(adopted["refresh_token"], "RT-NEW");
         assert_eq!(adopted["expiresAt"], json!(now + 86_400_000));
-        assert!(adopted.get("needs_relogin").is_none(), "回捕后应清掉旧吊销标记");
+        assert!(
+            adopted.get("needs_relogin").is_none(),
+            "回捕后应清掉旧吊销标记"
+        );
         assert!(adopted.get("needs_relogin_reason").is_none());
         assert!(adopted.get("refreshedAt").and_then(Value::as_i64).is_some());
 

@@ -743,7 +743,11 @@ mod tests {
             json!(true),
             "Global 签到不应再返回 unsupported: {status}"
         );
-        assert_eq!(status["ok"], json!(false), "信封凭据应返回可读错误: {status}");
+        assert_eq!(
+            status["ok"],
+            json!(false),
+            "信封凭据应返回可读错误: {status}"
+        );
         let submitted = perform_checkin_for(Region::Global, &account).await;
         assert_ne!(submitted["unsupported"], json!(true));
         assert_eq!(submitted["ok"], json!(false));

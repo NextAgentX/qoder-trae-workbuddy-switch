@@ -1009,7 +1009,9 @@ pub fn prepare_llm_chat_body_for_function(
             .filter(|value| *value > 0)
             .unwrap_or(DEFAULT_MAX_MODE_REPLY_TOKENS);
         let inbound_reply = object.get("max_tokens").and_then(Value::as_i64);
-        let reply = inbound_reply.filter(|value| *value > 0).unwrap_or(reply_fallback);
+        let reply = inbound_reply
+            .filter(|value| *value > 0)
+            .unwrap_or(reply_fallback);
         match window {
             Some(window) => {
                 if inbound_reply.is_none() {
@@ -3077,7 +3079,7 @@ mod tests {
         );
 
         // ② /v1/models（issue #310）：Max Mode 开启时按 raw 目录声明 max 档，
-    //    不再因生产 parse 的 widened=false 被压回 dev。
+        //    不再因生产 parse 的 widened=false 被压回 dev。
         let models = models_response_from(
             vec![("deepseek-v4.1-flash", Some(120_000), None)],
             None,

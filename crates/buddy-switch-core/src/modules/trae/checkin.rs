@@ -950,8 +950,7 @@ where
         store::append_log(
             &paths::checkin_log_file_for(variant),
             &if report.skipped.is_empty() {
-                "签到轮空：本轮没有需要处理的账号（已全部签到或全被过滤），摘要保持不变"
-                    .to_string()
+                "签到轮空：本轮没有需要处理的账号（已全部签到或全被过滤），摘要保持不变".to_string()
             } else {
                 format!(
                     "签到轮空：本轮没有需要处理的账号，摘要保持不变；跳过 {} 个：{skipped_desc}",

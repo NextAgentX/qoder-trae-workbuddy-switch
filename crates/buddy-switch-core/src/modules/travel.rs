@@ -848,9 +848,7 @@ pub async fn run_travel_cycle() -> Value {
 }
 
 /// 带账号过滤的旅行动作（issue #308：按账号独立抖动时只执行到点账号）。
-pub async fn run_travel_cycle_filtered(
-    only: Option<&std::collections::HashSet<String>>,
-) -> Value {
+pub async fn run_travel_cycle_filtered(only: Option<&std::collections::HashSet<String>>) -> Value {
     let Some(_guard) = RunFlagGuard::try_acquire(&TRAVEL_RUNNING) else {
         return json!({"status": "skipped", "reason": "already_running"});
     };

@@ -7216,10 +7216,7 @@ mod tests {
 
         // 信封凭据在入口短路，不得伪造「已签到」，并且必须有可读错误。
         assert_eq!(items[0]["ok"], json!(false), "不得伪造成功：{body}");
-        assert!(
-            items[0]["error"].is_string(),
-            "必须带明确错误文案：{body}"
-        );
+        assert!(items[0]["error"].is_string(), "必须带明确错误文案：{body}");
     }
 
     /// 替换 `/api/gateway/logs` 的空态断言：写入一条日志，断言它能被读回。

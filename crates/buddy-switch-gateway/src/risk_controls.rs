@@ -1,6 +1,8 @@
 //! Gateway integration helpers for the core risk admission store.
 
-use buddy_switch_core::modules::risk_control::{AccountRiskState, RiskPermit, RiskScope, RiskStore};
+use buddy_switch_core::modules::risk_control::{
+    AccountRiskState, RiskPermit, RiskScope, RiskStore,
+};
 use serde_json::Value;
 
 pub fn admit_request(

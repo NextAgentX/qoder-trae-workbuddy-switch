@@ -2005,7 +2005,8 @@ where
                         // ★ issue #314：刚从客户端备份进槽位，里面可能带着客户端自行
                         //   轮换出的更新一代 JWT/refresh_token。立刻回写账号库，
                         //   否则下次自动续期会拿旧 refresh_token 去 ExchangeToken。
-                        if let Err(error) = account::reconcile_from_snapshot_for(variant, previous) {
+                        if let Err(error) = account::reconcile_from_snapshot_for(variant, previous)
+                        {
                             crate::modules::runtime_log::warn(
                                 "trae-switch",
                                 format!(

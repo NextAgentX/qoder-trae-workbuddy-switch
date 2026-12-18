@@ -56,10 +56,13 @@ describe("Trae 网关配置往返", () => {
       planFilter: true,
     });
     expect(camel.budgetInject).toBe(true);
+    expect(camel.maxModeWire).toBe(true);
     expect(camel.auth401).toBe(true);
+    expect(camel.planLimitModelScope).toBe(true);
+    expect(camel.planFilter).toBe(true);
   });
 
-  it("老配置缺键时一律回落「关」，且默认值本身是关", () => {
+  it("老配置缺键时仅 Max Mode 默认开启，其余开关回落「关」", () => {
     const old = normalizeTraeGatewayConfig({ enabled: true });
     expect(old.budgetInject).toBe(false);
     // issue #310：Max Mode 请求侧默认开启（__max + user_message_context）。
@@ -68,14 +71,10 @@ describe("Trae 网关配置往返", () => {
     expect(old.planLimitModelScope).toBe(false);
     expect(old.planFilter).toBe(false);
 
-    for (const key of [
-      "budgetInject",
-      "maxModeWire",
-      "auth401",
-      "planLimitModelScope",
-      "planFilter",
-    ] as const) {
-      expect(DEFAULT_TRAE_GATEWAY_CONFIG[key]).toBe(false);
-    }
+    expect(DEFAULT_TRAE_GATEWAY_CONFIG.budgetInject).toBe(false);
+    expect(DEFAULT_TRAE_GATEWAY_CONFIG.maxModeWire).toBe(true);
+    expect(DEFAULT_TRAE_GATEWAY_CONFIG.auth401).toBe(false);
+    expect(DEFAULT_TRAE_GATEWAY_CONFIG.planLimitModelScope).toBe(false);
+    expect(DEFAULT_TRAE_GATEWAY_CONFIG.planFilter).toBe(false);
   });
 });

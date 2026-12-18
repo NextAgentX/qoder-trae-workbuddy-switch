@@ -700,7 +700,8 @@ pub(crate) fn claim_existing_replicas_in(
         let mut snapshots = Vec::with_capacity(members.len());
         let mut unavailable = false;
         for member in &members {
-            let dir = conversation_dir(spec, root, &member.uid, &workspace_hash, &member.session_id);
+            let dir =
+                conversation_dir(spec, root, &member.uid, &workspace_hash, &member.session_id);
             match vscode_session_link::read_session_content(&dir, &member.session_id) {
                 ContentState::Ready(snapshot) => snapshots.push(snapshot),
                 _ => {
@@ -817,56 +818,57 @@ pub(crate) fn claim_existing_replicas_in(
                 } else {
                     candidate.variant
                 };
-                let member_id = match session_link::find_member(
-                    group,
-                    &candidate.uid,
-                    &candidate.session_id,
-                )
-                .map(|member| member.member_id.clone())
-                {
-                    Some(member_id) => {
-                        let was_active = group
-                            .members
-                            .iter()
-                            .find(|member| member.member_id == member_id)
-                            .is_some_and(|member| member.state == MemberState::Active);
-                        if !was_active {
-                            session_link::set_member_state(group, &member_id, MemberState::Active);
+                let member_id =
+                    match session_link::find_member(group, &candidate.uid, &candidate.session_id)
+                        .map(|member| member.member_id.clone())
+                    {
+                        Some(member_id) => {
+                            let was_active = group
+                                .members
+                                .iter()
+                                .find(|member| member.member_id == member_id)
+                                .is_some_and(|member| member.state == MemberState::Active);
+                            if !was_active {
+                                session_link::set_member_state(
+                                    group,
+                                    &member_id,
+                                    MemberState::Active,
+                                );
+                                linked_members += 1;
+                                added_any = true;
+                            }
+                            if let Some(member) = group
+                                .members
+                                .iter_mut()
+                                .find(|member| member.member_id == member_id)
+                            {
+                                member.variant = Some(member_variant);
+                                if member.account_id.is_none() {
+                                    member.account_id = candidate.account_id.clone();
+                                }
+                            }
+                            member_id
+                        }
+                        None => {
+                            let member_id = uuid::Uuid::new_v4().to_string();
+                            session_link::add_active_member(
+                                group,
+                                LinkMember {
+                                    member_id: member_id.clone(),
+                                    account_id: candidate.account_id.clone(),
+                                    uid: candidate.uid.clone(),
+                                    session_id: candidate.session_id.clone(),
+                                    variant: Some(member_variant),
+                                    state: MemberState::Active,
+                                    linked_at: now_ms(),
+                                    last_synced_at: None,
+                                },
+                            );
                             linked_members += 1;
                             added_any = true;
+                            member_id
                         }
-                        if let Some(member) = group
-                            .members
-                            .iter_mut()
-                            .find(|member| member.member_id == member_id)
-                        {
-                            member.variant = Some(member_variant);
-                            if member.account_id.is_none() {
-                                member.account_id = candidate.account_id.clone();
-                            }
-                        }
-                        member_id
-                    }
-                    None => {
-                        let member_id = uuid::Uuid::new_v4().to_string();
-                        session_link::add_active_member(
-                            group,
-                            LinkMember {
-                                member_id: member_id.clone(),
-                                account_id: candidate.account_id.clone(),
-                                uid: candidate.uid.clone(),
-                                session_id: candidate.session_id.clone(),
-                                variant: Some(member_variant),
-                                state: MemberState::Active,
-                                linked_at: now_ms(),
-                                last_synced_at: None,
-                            },
-                        );
-                        linked_members += 1;
-                        added_any = true;
-                        member_id
-                    }
-                };
+                    };
                 member_ids.push(member_id);
             }
             let mut missing_pairs = Vec::new();
@@ -3629,13 +3631,53 @@ mod tests {
         let ws_same = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
         let created = "2026-09-15T07:47:01.550Z";
         // 同内容族：A/B 各 2 条，C 为 3 条（前 2 条与 A/B 相同）→ 可建组并快进。
-        seed_existing_replica(&fixture, "uid-a", ws_same, "a0000000000000000000000000000001", created, "前缀族", &["你好", "在的"]);
-        seed_existing_replica(&fixture, "uid-b", ws_same, "b0000000000000000000000000000002", created, "前缀族", &["你好", "在的"]);
-        seed_existing_replica(&fixture, "uid-c", ws_same, "c0000000000000000000000000000003", created, "前缀族", &["你好", "在的", "新增内容"]);
+        seed_existing_replica(
+            &fixture,
+            "uid-a",
+            ws_same,
+            "a0000000000000000000000000000001",
+            created,
+            "前缀族",
+            &["你好", "在的"],
+        );
+        seed_existing_replica(
+            &fixture,
+            "uid-b",
+            ws_same,
+            "b0000000000000000000000000000002",
+            created,
+            "前缀族",
+            &["你好", "在的"],
+        );
+        seed_existing_replica(
+            &fixture,
+            "uid-c",
+            ws_same,
+            "c0000000000000000000000000000003",
+            created,
+            "前缀族",
+            &["你好", "在的", "新增内容"],
+        );
         // 真分歧族：D/E 第二条内容不同 → 必须跳过，不能误并。
         let ws_div = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
-        seed_existing_replica(&fixture, "uid-d", ws_div, "d0000000000000000000000000000004", created, "分歧族", &["问题", "答案甲"]);
-        seed_existing_replica(&fixture, "uid-e", ws_div, "e0000000000000000000000000000005", created, "分歧族", &["问题", "答案乙"]);
+        seed_existing_replica(
+            &fixture,
+            "uid-d",
+            ws_div,
+            "d0000000000000000000000000000004",
+            created,
+            "分歧族",
+            &["问题", "答案甲"],
+        );
+        seed_existing_replica(
+            &fixture,
+            "uid-e",
+            ws_div,
+            "e0000000000000000000000000000005",
+            created,
+            "分歧族",
+            &["问题", "答案乙"],
+        );
 
         let accounts: Vec<ReplicaScanAccount> = ["uid-a", "uid-b", "uid-c", "uid-d", "uid-e"]
             .into_iter()
@@ -3680,8 +3722,7 @@ mod tests {
         );
 
         let target_a = json!({"id": "acc-uid-a", "uid": "uid-a"});
-        let preview =
-            links_preview_at(&fixture.root, &paths, "uid-c", &target_a).unwrap();
+        let preview = links_preview_at(&fixture.root, &paths, "uid-c", &target_a).unwrap();
         let groups = preview["groups"].as_array().unwrap();
         assert_eq!(groups.len(), 1, "{preview}");
         assert_eq!(groups[0]["verdict"], "fastForward", "{preview}");

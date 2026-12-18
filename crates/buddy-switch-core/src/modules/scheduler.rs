@@ -182,9 +182,7 @@ pub async fn run_scheduled_task_filtered(
         ScheduleTask::QoderKeepalive => {
             let mut regions = Vec::new();
             for region in qoder::region::QoderRegion::all() {
-                regions.push(
-                    qoder::refresh::run_keepalive_cycle_for_filtered(region, only).await,
-                );
+                regions.push(qoder::refresh::run_keepalive_cycle_for_filtered(region, only).await);
             }
             json!({ "task": task.as_str(), "regions": regions })
         }
@@ -296,9 +294,8 @@ pub async fn schedule_loop(task: ScheduleTask) {
         // 直接用任务级 `next_fire`（与旧实现逐毫秒等价）；作用域为空或存在缺稳定 id 的
         // 脏记录时也回退任务级调度，避免漏跑。
         let account_plan = if jitter > 0 {
-            task_account_ids(task).and_then(|ids| {
-                next_fire_for_accounts(task, times, jitter, &ids, now)
-            })
+            task_account_ids(task)
+                .and_then(|ids| next_fire_for_accounts(task, times, jitter, &ids, now))
         } else {
             None
         };
@@ -568,10 +565,8 @@ mod tests {
         let mut fires = Vec::new();
         for id in &ids {
             let salt = format!("{}|{}", ScheduleTask::Checkin.as_str(), id);
-            let first =
-                schedule::next_fire_with_jitter(&times, jitter, &salt, now).unwrap();
-            let second =
-                schedule::next_fire_with_jitter(&times, jitter, &salt, now).unwrap();
+            let first = schedule::next_fire_with_jitter(&times, jitter, &salt, now).unwrap();
+            let second = schedule::next_fire_with_jitter(&times, jitter, &salt, now).unwrap();
             assert_eq!(first, second, "同一账号同一天的结果必须恒定");
             assert!(first > now, "at 必须严格大于 now");
             assert_eq!(first % 60_000, 0, "触发时刻仍落在整分钟");
@@ -606,8 +601,9 @@ mod tests {
         let now = local_midnight_ms();
         let times = sample_times();
         let ids = vec!["acct-a".to_string(), "acct-b".to_string()];
-        let legacy = schedule::next_fire_with_jitter(&times, 0, ScheduleTask::Checkin.as_str(), now)
-            .unwrap();
+        let legacy =
+            schedule::next_fire_with_jitter(&times, 0, ScheduleTask::Checkin.as_str(), now)
+                .unwrap();
         assert_eq!(legacy, schedule::next_fire(&times, now).unwrap());
         let (at, due) =
             next_fire_for_accounts(ScheduleTask::Checkin, &times, 0, &ids, now).unwrap();
@@ -643,8 +639,7 @@ mod tests {
             Some(&only)
         ));
         assert!(super::super::account::included_in_schedule_filter(
-            &uid_only,
-            None
+            &uid_only, None
         ));
     }
 }

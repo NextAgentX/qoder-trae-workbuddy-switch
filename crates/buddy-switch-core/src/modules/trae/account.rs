@@ -2180,10 +2180,7 @@ pub fn reconcile_from_snapshot_for(
     if snapshot_exp <= 0 {
         return Ok(None);
     }
-    let snapshot_refresh = snapshot
-        .refresh_token
-        .trim()
-        .to_string();
+    let snapshot_refresh = snapshot.refresh_token.trim().to_string();
 
     let mut reconciled: Option<RawAccount> = None;
     mutate_accounts_for(variant, |accounts| {
