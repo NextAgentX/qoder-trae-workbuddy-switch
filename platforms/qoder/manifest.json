@@ -24,6 +24,14 @@
   "checkin": { "supported": true },
   "credits": { "supported": true },
   "gateway": { "namespace": "qoder", "protocols": ["openai-compatible"] },
+  "features": [
+    { "id": "qoder-account-entry", "destination": "config", "section": "account", "status": "ready", "legacySections": ["account"] },
+    { "id": "qoder-checkin-schedule", "destination": "automation", "section": "schedule", "status": "ready", "legacySections": ["schedule"] },
+    { "id": "qoder-keepalive-schedule", "destination": "automation", "section": "schedule", "status": "ready" },
+    { "id": "qoder-client-detect", "destination": "config", "section": "client", "status": "ready", "legacySections": ["client"] },
+    { "id": "qoder-network-proxy", "destination": "config", "section": "network", "status": "ready", "legacySections": ["network"] },
+    { "id": "plugin-management", "destination": "plugins", "section": "plugins", "status": "ready", "legacySections": ["plugins"] }
+  ],
   "riskLevel": "low",
   "level": "official"
 }

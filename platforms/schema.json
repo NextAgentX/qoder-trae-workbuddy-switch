@@ -80,6 +80,40 @@
       },
       "uniqueItems": true
     },
+    "features": {
+      "type": "array",
+      "description": "平台功能插件清单（E1/IR 平台功能归属）：每项声明一个平台功能及其目的地 / 分区；ready 必须有对应前端贡献，planned 仅作迁移台账。",
+      "items": {
+        "type": "object",
+        "required": ["id", "destination", "section", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "description": "功能稳定标识（同一平台内唯一）。"
+          },
+          "destination": {
+            "type": "string",
+            "enum": ["routing", "config", "automation", "plugins", "trust"]
+          },
+          "section": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "description": "所属目的地分区 id；与前端平台插件贡献的 section.id 对齐。"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["ready", "planned"]
+          },
+          "legacySections": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "旧设置 ?section= 别名（可读性声明，不重复路由映射表）。"
+          }
+        }
+      }
+    },
     "paths": {
       "type": "array",
       "items": { "type": "string" },

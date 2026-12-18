@@ -94,7 +94,7 @@ const ExternalSettingsPage = lazy(() => import("@/pages/ExternalProviderPage").t
 const ExternalSessionsPage = lazy(() => import("@/pages/ExternalProviderPage").then((module) => ({ default: module.ExternalSessionsPage })));
 /* IR-1：尚未落地的目的地（路由 / 配置与接入 / 自动化 / 扩展 / 隐私与安全）由占位空态承接，
    业务内容在 IR-2/3/4 补齐；导航与旧深链可达且不 404。 */
-const IrPlaceholderPage = lazy(() => import("@/pages/IrPlaceholderPage"));
+const PlatformDestinationPage = lazy(() => import("@/pages/PlatformDestinationPage"));
 /* P0 收敛清单第 1 项：`Product` 的类型定义**已搬进注册表**，这里改为 import。
    （原来 App.tsx 里有一份局部 `type Product`，两处重复 —— 现在只剩一处。） */
 import { BOTTOM_DESTINATIONS, type Destination, DESTINATIONS, NAV_GROUPS, destinationAvailable, destinationOfLegacyPath, platformDescriptor, type Product, platformOfPath } from "@/lib/platforms/registry";
@@ -191,11 +191,11 @@ const SCOPED_ROUTES: Record<Product, Record<Destination, ElementType>> = {
     usage: UsagePage,
     sessions: SessionsPage,
     gateway: ApiServicePage,
-    routing: IrPlaceholderPage,
-    config: IrPlaceholderPage,
-    automation: IrPlaceholderPage,
-    plugins: IrPlaceholderPage,
-    trust: IrPlaceholderPage,
+    routing: PlatformDestinationPage,
+    config: PlatformDestinationPage,
+    automation: PlatformDestinationPage,
+    plugins: PlatformDestinationPage,
+    trust: PlatformDestinationPage,
     settings: SettingsPage,
   },
   trae: {
@@ -208,11 +208,11 @@ const SCOPED_ROUTES: Record<Product, Record<Destination, ElementType>> = {
        给**结构化空态**组件（说明「暂不支持会话管理」+ 原因），**不**列 WorkBuddy 的会话。 */
     sessions: TraeSessionsPage,
     gateway: TraeApiServicePage,
-    routing: IrPlaceholderPage,
-    config: IrPlaceholderPage,
-    automation: IrPlaceholderPage,
-    plugins: IrPlaceholderPage,
-    trust: IrPlaceholderPage,
+    routing: PlatformDestinationPage,
+    config: PlatformDestinationPage,
+    automation: PlatformDestinationPage,
+    plugins: PlatformDestinationPage,
+    trust: PlatformDestinationPage,
     settings: TraeSettingsPage,
   },
   qoder: {
@@ -230,16 +230,16 @@ const SCOPED_ROUTES: Record<Product, Record<Destination, ElementType>> = {
     usage: UsagePage,
     sessions: QoderPendingPage,
     gateway: QoderApiServicePage,
-    routing: IrPlaceholderPage,
-    config: IrPlaceholderPage,
-    automation: IrPlaceholderPage,
-    plugins: IrPlaceholderPage,
-    trust: IrPlaceholderPage,
+    routing: PlatformDestinationPage,
+    config: PlatformDestinationPage,
+    automation: PlatformDestinationPage,
+    plugins: PlatformDestinationPage,
+    trust: PlatformDestinationPage,
     settings: QoderSettingsPage,
   },
-  doubao: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, routing: IrPlaceholderPage, config: IrPlaceholderPage, automation: IrPlaceholderPage, plugins: IrPlaceholderPage, trust: IrPlaceholderPage, settings: ExternalSettingsPage },
-  loomy: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, routing: IrPlaceholderPage, config: IrPlaceholderPage, automation: IrPlaceholderPage, plugins: IrPlaceholderPage, trust: IrPlaceholderPage, settings: ExternalSettingsPage },
-  raccoon: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, routing: IrPlaceholderPage, config: IrPlaceholderPage, automation: IrPlaceholderPage, plugins: IrPlaceholderPage, trust: IrPlaceholderPage, settings: ExternalSettingsPage },
+  doubao: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, routing: PlatformDestinationPage, config: PlatformDestinationPage, automation: PlatformDestinationPage, plugins: PlatformDestinationPage, trust: PlatformDestinationPage, settings: ExternalSettingsPage },
+  loomy: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, routing: PlatformDestinationPage, config: PlatformDestinationPage, automation: PlatformDestinationPage, plugins: PlatformDestinationPage, trust: PlatformDestinationPage, settings: ExternalSettingsPage },
+  raccoon: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, routing: PlatformDestinationPage, config: PlatformDestinationPage, automation: PlatformDestinationPage, plugins: PlatformDestinationPage, trust: PlatformDestinationPage, settings: ExternalSettingsPage },
 };
 
 /**

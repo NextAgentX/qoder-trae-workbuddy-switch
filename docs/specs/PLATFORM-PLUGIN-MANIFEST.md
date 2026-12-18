@@ -1,6 +1,6 @@
 # 平台 manifest 与插件骨架（E1–E5 / A3 / A4 / G）
 
-> 状态：已落地（2026-12-17；E1–E5 / A3 / A4 / G 已落地，外部脚本插件执行与官方插件目录市场按边界保持关闭）· 方向稿：[`NEXT-DIRECTIONS-PHASE1-2026-12.md`](NEXT-DIRECTIONS-PHASE1-2026-12.md) 方向 E / G / A3 / A4（总纲见 [`NEXT-DIRECTIONS-2026-12.md`](NEXT-DIRECTIONS-2026-12.md)）
+> 状态：已落地（2026-12-18；E1–E5 / A3 / A4 / G 与平台功能插件——WorkBuddy / Qoder / Trae——已落地，外部脚本插件执行与官方插件目录市场按边界保持关闭）· 方向稿：[`NEXT-DIRECTIONS-PHASE1-2026-12.md`](NEXT-DIRECTIONS-PHASE1-2026-12.md) 方向 E / G / A3 / A4（总纲见 [`NEXT-DIRECTIONS-2026-12.md`](NEXT-DIRECTIONS-2026-12.md)）
 > 运行期插件启停 / 排序持久化、端点白名单、审计持久化已在 core 落地；脚本插件执行、官方插件目录市场仍未开放（见「开放问题」）。
 
 ## 1. 它解决什么
@@ -49,6 +49,7 @@ scripts/check-platforms.cjs     # 本体系的门禁（进 npm run build）
 | `authFile` | 认证文件形态与字段指纹；**不得承载任何明文凭据** |
 | `compat` | 兼容清单（见 §4） |
 | `checkin` / `credits` / `gateway` | 签到 / 额度 / 网关能力声明 |
+| `features` | 可选；平台功能面声明（`id` / `destination` / `section` / `status: ready\|planned` / 可选 `legacySections`），与前端平台功能插件对齐（见 §6.1） |
 | `riskLevel` | `low` / `medium` / `high` |
 | `level` | `official` / `community` / `experimental` |
 
@@ -214,6 +215,21 @@ R5 已落地脚本执行**闸门 + 拒绝路径 + 策略上界 + 审计条目工
   - 门禁：`scripts/check-platforms.cjs`（`check:platforms`）、`scripts/check-scope-registry.cjs`（`check:scope`）。
 - **新增平台尺子**：新平台 = 一份 manifest 声明 + 一个平台适配器；注册表 / 后端表不再新增副本。
   证据：`check-platforms.cjs` 校验 manifest 与 registry 描述符一一对应；E1 提交后旧表常量已删除。
+
+### 6.1 平台功能插件（IR-1 目的地贡献，2026-12-18）
+
+**方向**：不同平台做成独立插件，各平台功能收在自己的插件里；壳层与宿主不再写 `product === "..."` 分支。
+
+- **清单声明**：`platforms/schema.json` 给每份平台 manifest 增加可选 `features[]`（`id` / `destination` ∈ `routing|config|automation|plugins|trust` / `section` / `status: ready|planned` / 可选 `legacySections`）。`ready` = 前端已有真实插件分区；`planned` = 仅登记、不得伪造贡献。
+- **前端契约**：`src/lib/platforms/feature-plugin.ts` 定义 `PlatformFeaturePlugin`（按目的地声明 `PlatformFeatureSection`：稳定 `id`、`labelKey`、`component`、旧 `?section=` 别名）、`sectionsForDestination()` 与 `resolveActiveSection()`（未知分区 fail-closed 回第一项）。
+- **宿主**：`src/pages/PlatformDestinationPage.tsx` 接管六平台 × `routing/config/automation/plugins/trust` 路由。有插件贡献时渲染页头 + 页内 `SideSubnav` + 分区组件（`?section=` 驱动，兼容 `legacySections`）；无贡献时回落 `IrPlaceholderPage`（不伪造功能）。
+- **插件注册表**：`src/plugins/platforms/index.ts` 登记内置平台插件；插件组件只经既有 API / 宿主读写，不直接碰凭据或数据目录。账号库、凭据、切号事务、审计、网关内核、UI 壳层仍归内核。
+- **当前落地**：
+  - WorkBuddy：`src/plugins/platforms/workbuddy/`，17 条 `ready` 功能，覆盖自动化（计划任务 / 签到与积分 / 通知中心）、配置与接入（账号与登录 / 客户端 / CodeBuddy CLI）、隐私与安全（权限与诊断 / 日志 / 缓存清理）、扩展（插件管理）；
+  - Qoder：`src/plugins/platforms/qoder/`，6 条 `ready` 功能，覆盖账号入口、自动签到与令牌保活排程、本地来源检测、CN / Global 出站代理、插件管理；
+  - Trae：`src/plugins/platforms/trae/`，10 条 `ready` 功能，覆盖登录态快照与官网入口、客户端检测与路径、端口与网络、自动签到 / JWT 续期排程、签到策略、设备标识重置与能力矩阵、日志保留与运行日志、插件管理；
+  - doubao / loomy / raccoon：未登记功能插件，五目的地维持 `IrPlaceholderPage` 诚实空态（不伪造贡献）。
+- **门禁与回归**：`scripts/check-platforms.cjs` 按 schema 校验 `features[]`；`src/plugins/platforms/__tests__/feature-plugin.test.ts` 钉住「ready 功能都有分区 / 插件分区都有 ready 声明（无孤儿）/ 功能 id 平台内唯一 / 已迁移平台注册表」；`npm run build` 全量通过。
 
 ## 7. 跨 lane 集成请求（R3 收口状态）
 

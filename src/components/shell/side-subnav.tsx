@@ -70,6 +70,7 @@ export function SideSubnav<Id extends string>({
           <button
             key={item.id}
             type="button"
+            data-readonly-safe
             aria-current={on ? "page" : undefined}
             onClick={() => onSelect(item.id)}
             className={cn(

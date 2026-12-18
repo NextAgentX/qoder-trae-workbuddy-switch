@@ -24,6 +24,18 @@
   "checkin": { "supported": true },
   "credits": { "supported": true },
   "gateway": { "namespace": "trae", "protocols": ["openai-compatible"] },
+  "features": [
+    { "id": "profiles-snapshot", "destination": "config", "section": "account", "status": "ready", "legacySections": ["account"] },
+    { "id": "client-paths", "destination": "config", "section": "client", "status": "ready", "legacySections": ["client"] },
+    { "id": "trae-network-proxy", "destination": "config", "section": "network", "status": "ready", "legacySections": ["network"] },
+    { "id": "trae-checkin-schedule", "destination": "automation", "section": "schedule", "status": "ready", "legacySections": ["schedule"] },
+    { "id": "trae-refresh-schedule", "destination": "automation", "section": "schedule", "status": "ready" },
+    { "id": "trae-checkin-policy", "destination": "automation", "section": "checkin", "status": "ready", "legacySections": ["checkin"] },
+    { "id": "capability-diagnostics", "destination": "trust", "section": "diagnostics", "status": "ready", "legacySections": ["diagnostics"] },
+    { "id": "device-identity", "destination": "trust", "section": "diagnostics", "status": "ready" },
+    { "id": "trae-client-logs", "destination": "trust", "section": "logs", "status": "ready", "legacySections": ["logs"] },
+    { "id": "plugin-management", "destination": "plugins", "section": "plugins", "status": "ready", "legacySections": ["plugins"] }
+  ],
   "riskLevel": "low",
   "level": "official"
 }

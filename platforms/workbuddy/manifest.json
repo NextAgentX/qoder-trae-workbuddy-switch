@@ -24,6 +24,25 @@
   "checkin": { "supported": true },
   "credits": { "supported": true },
   "gateway": { "namespace": "wb", "protocols": ["openai-compatible"] },
+  "features": [
+    { "id": "schedule-tasks", "destination": "automation", "section": "schedule", "status": "ready", "legacySections": ["schedule"] },
+    { "id": "auto-checkin-config", "destination": "automation", "section": "checkin", "status": "ready" },
+    { "id": "auto-travel", "destination": "automation", "section": "checkin", "status": "ready" },
+    { "id": "auto-rotate", "destination": "automation", "section": "checkin", "status": "ready" },
+    { "id": "notification-channels", "destination": "automation", "section": "notifications", "status": "ready" },
+    { "id": "account-library", "destination": "config", "section": "account", "status": "ready" },
+    { "id": "switch-behavior", "destination": "config", "section": "account", "status": "ready" },
+    { "id": "client-detect", "destination": "config", "section": "client", "status": "ready", "legacySections": ["client"] },
+    { "id": "agent-watch", "destination": "config", "section": "client", "status": "ready" },
+    { "id": "cli-access-mode", "destination": "config", "section": "cli", "status": "ready", "legacySections": ["cli"] },
+    { "id": "permission-check", "destination": "trust", "section": "diagnostics", "status": "ready", "legacySections": ["diagnostics"] },
+    { "id": "diagnostic-package", "destination": "trust", "section": "diagnostics", "status": "ready" },
+    { "id": "doctor-report", "destination": "trust", "section": "diagnostics", "status": "ready" },
+    { "id": "credential-health", "destination": "trust", "section": "logs", "status": "ready", "legacySections": ["logs"] },
+    { "id": "runtime-logs", "destination": "trust", "section": "logs", "status": "ready" },
+    { "id": "cache-cleanup", "destination": "trust", "section": "storage", "status": "ready" },
+    { "id": "plugin-management", "destination": "plugins", "section": "plugins", "status": "ready", "legacySections": ["plugins"] }
+  ],
   "riskLevel": "low",
   "level": "official"
 }
