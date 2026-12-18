@@ -1860,7 +1860,11 @@ mod tests {
             .expect("summary 成功应返回资源列表");
 
         // 明细 6 条在册包 + summary 独有、余额为 0 的 code_002（由 merge_resources 补回）
-        assert_eq!(resources.len(), 7, "只在明细里、不在 summary.Packages 的体验版包必须被剔除");
+        assert_eq!(
+            resources.len(),
+            7,
+            "只在明细里、不在 summary.Packages 的体验版包必须被剔除"
+        );
         assert!(resources
             .iter()
             .all(|resource| resource["packageCode"] != "TCACA_code_008_cfWoLwvjU4"));
@@ -1872,7 +1876,10 @@ mod tests {
         // 官方 TotalCredits = 832.42265996；剔除体验版后「共剩」与官方一致。
         // `account` 不带 `id` ⇒ `record_snapshot` 不落盘，测试无副作用。
         let result = credit_result(&json!({}), resources, NOW);
-        approx(result["totalRemaining"].as_f64().expect("数字"), 832.42265996);
+        approx(
+            result["totalRemaining"].as_f64().expect("数字"),
+            832.42265996,
+        );
     }
 
     /// 反向守卫：summary 不可用时没有白名单可依，明细里的包必须原样保留
