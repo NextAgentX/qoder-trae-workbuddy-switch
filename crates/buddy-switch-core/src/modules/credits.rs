@@ -864,7 +864,7 @@ fn normalized_new_resources(
         return None;
     }
 
-    let summary_resources = if summary_ok {
+    let summary_resources: Vec<Value> = if summary_ok {
         resource_packages(summary_response)
             .into_iter()
             .map(|resource| resource_summary(resource, now))
@@ -886,6 +886,29 @@ fn normalized_new_resources(
                 .into_iter()
                 .map(|resource| resource_summary(resource, now)),
         );
+    }
+    // summary 成功时，它的 `Packages` 列表就是当前套餐**真正生效**的资源集合；
+    // 明细接口（尤其 free-packages）会把已经不适用的历史包也一起返回 —— 实测
+    // 标准版账号的明细里仍带着 500 分的「个人体验版」包（TCACA_code_008），
+    // 而 summary 的 `Packages` / `CreditGroups` / `TotalCredits` 都不含它。
+    // `merge_resources` 只按 packageCode 去重，挡不住「只在明细里」的包
+    // ⇒ 被计入可用积分，显示比官方多 500、余额曲线整体抬高、网关选号加权也跟着偏。
+    // 故 summary 可读且列了包时，以它的 packageCode 为白名单过滤明细；
+    // 缺 packageCode 的条目不参与判定（保留，与 `merge_resources` 的 `unwrap_or(true)` 同口径）。
+    if summary_ok && !summary_resources.is_empty() {
+        let active_codes: HashSet<&str> = summary_resources
+            .iter()
+            .filter_map(|resource| resource.get("packageCode").and_then(Value::as_str))
+            .collect();
+        if !active_codes.is_empty() {
+            detail_resources.retain(|resource| {
+                resource
+                    .get("packageCode")
+                    .and_then(Value::as_str)
+                    .map(|code| active_codes.contains(code))
+                    .unwrap_or(true)
+            });
+        }
     }
     Some(merge_resources(summary_resources, detail_resources))
 }
@@ -1803,6 +1826,82 @@ mod tests {
         assert_eq!(merged[1]["remaining"], 40.0);
         assert_eq!(merged[2]["packageCode"], "free");
         assert_eq!(merged[2]["remaining"], 300.0);
+    }
+
+    /// 回归：标准版（付费）账号的 free 明细仍返回 500 分的「个人体验版」包
+    /// （TCACA_code_008_cfWoLwvjU4），但 summary 的 `Packages` / `CreditGroups` /
+    /// `TotalCredits` 都已不含它 —— 官方余额 832.42，按明细求和会多出 500（显示 1332）。
+    /// 样本取自 2026-12-17 的真实响应（只保留判定所需字段）。
+    ///
+    /// 可证伪：把 `normalized_new_resources` 里的白名单过滤删掉 ⇒ `len()` 变 8（多出体验版）、
+    /// 列表里出现 `TCACA_code_008`、`totalRemaining` 变 1332.42265996 ⇒ 红。
+    #[test]
+    fn drops_detail_packages_absent_from_summary_whitelist() {
+        // 2026-12-17 19:56:40 (+08:00)：体验版包的 CycleEndTime（12-31）还没到，
+        // 「按过期剔除」挡不住它 —— 必须靠 summary 白名单。
+        const NOW: i64 = 1_797_505_000_000;
+        let summary = json!({"code": 0, "data": {"Packages": [
+            {"PackageCode": "TCACA_code_002_AkiJS3ZHF5", "CycleTotalCapacity": "2000", "CycleRemainCapacity": "0", "CycleUsedCapacity": "2000"},
+            {"PackageCode": "TCACA_code_007_nzdH5h4Nl0", "CycleTotalCapacity": "2944", "CycleRemainCapacity": "116.53242287", "CycleUsedCapacity": "2827.46757713"},
+            {"PackageCode": "TCACA_code_029_6wCGEWquYy", "CycleTotalCapacity": "853", "CycleRemainCapacity": "715.89023709", "CycleUsedCapacity": "137.10976291"}
+        ]}});
+        let paid = json!({"code": 0, "data": {"Accounts": []}});
+        let free = json!({"code": 0, "data": {"Accounts": [
+            {"PackageCode": "TCACA_code_007_nzdH5h4Nl0", "CycleCapacitySizePrecise": "100", "CycleCapacityRemainPrecise": "89.53242287", "CycleEndTime": "2027-01-17 01:19:05"},
+            {"PackageCode": "TCACA_code_007_nzdH5h4Nl0", "CycleCapacitySizePrecise": "27", "CycleCapacityRemainPrecise": "27", "CycleEndTime": "2027-11-14 07:22:16"},
+            {"PackageCode": "TCACA_code_029_6wCGEWquYy", "CycleCapacitySizePrecise": "96", "CycleCapacityRemainPrecise": "34.89023709", "CycleEndTime": "2027-03-05 11:35:01"},
+            {"PackageCode": "TCACA_code_029_6wCGEWquYy", "CycleCapacitySizePrecise": "300", "CycleCapacityRemainPrecise": "300", "CycleEndTime": "2027-03-07 11:36:38"},
+            {"PackageCode": "TCACA_code_029_6wCGEWquYy", "CycleCapacitySizePrecise": "200", "CycleCapacityRemainPrecise": "200", "CycleEndTime": "2027-03-07 11:57:46"},
+            {"PackageCode": "TCACA_code_029_6wCGEWquYy", "CycleCapacitySizePrecise": "181", "CycleCapacityRemainPrecise": "181", "CycleEndTime": "2027-03-09 11:29:23"},
+            {"PackageCode": "TCACA_code_008_cfWoLwvjU4", "CycleCapacitySizePrecise": "500", "CycleCapacityRemainPrecise": "500", "CycleEndTime": "2026-12-31 23:59:59", "DeductionEndTime": 2_033_562_418_000_i64}
+        ]}});
+
+        let resources = normalized_new_resources(&summary, &paid, &free, NOW)
+            .expect("summary 成功应返回资源列表");
+
+        // 明细 6 条在册包 + summary 独有、余额为 0 的 code_002（由 merge_resources 补回）
+        assert_eq!(
+            resources.len(),
+            7,
+            "只在明细里、不在 summary.Packages 的体验版包必须被剔除"
+        );
+        assert!(resources
+            .iter()
+            .all(|resource| resource["packageCode"] != "TCACA_code_008_cfWoLwvjU4"));
+        // code_002 只有 summary 有，保留（余额 0 不影响合计）
+        assert!(resources
+            .iter()
+            .any(|resource| resource["packageCode"] == "TCACA_code_002_AkiJS3ZHF5"));
+
+        // 官方 TotalCredits = 832.42265996；剔除体验版后「共剩」与官方一致。
+        // `account` 不带 `id` ⇒ `record_snapshot` 不落盘，测试无副作用。
+        let result = credit_result(&json!({}), resources, NOW);
+        approx(
+            result["totalRemaining"].as_f64().expect("数字"),
+            832.42265996,
+        );
+    }
+
+    /// 反向守卫：summary 不可用时没有白名单可依，明细里的包必须原样保留
+    /// （不能把「拿不到 summary」误当成「一个包都不在册」而全部丢掉）。
+    #[test]
+    fn keeps_detail_only_packages_when_summary_is_unavailable() {
+        const NOW: i64 = 1_797_505_000_000;
+        let resources = normalized_new_resources(
+            &json!({"code": 500, "message": "summary failed"}),
+            &json!({"code": 0, "data": {"Accounts": []}}),
+            &json!({"code": 0, "data": {"Accounts": [{
+                "PackageCode": "TCACA_code_008_cfWoLwvjU4",
+                "CycleCapacitySizePrecise": "500",
+                "CycleCapacityRemainPrecise": "500"
+            }]}}),
+            NOW,
+        )
+        .expect("summary 失败时明细仍应可用");
+
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0]["packageCode"], "TCACA_code_008_cfWoLwvjU4");
+        assert_eq!(resources[0]["remaining"], 500.0);
     }
 
     #[test]
