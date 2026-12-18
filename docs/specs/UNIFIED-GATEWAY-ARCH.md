@@ -14,10 +14,10 @@
 >
 > | 期 | 内容 | 状态 | 证据 |
 > |:--|:--|:--|:--|
-> | P1 | core 命名空间表 | ✅ | `crates/buddy-switch-core/src/modules/gateway_namespace.rs`（派生层 4 + 扩展层 4） |
+> | P1 | core 命名空间表 | ✅ | `crates/buddy-switch-core/src/modules/gateway_namespace.rs`（派生层由 `Scope::all()` 生成；扩展层当前为空，见 §2.4） |
 > | P2 | 统一网关产品线（配置 / 密钥 / router / 宿主） | ✅ | `gateway/src/unified/{config,apikey,routes,state,mod}.rs`；`server/src/unified_gateway_host.rs`；`src-tauri/src/unified_gateway.rs` |
 > | P3 | 分派 + 流式 + Anthropic | ✅ | 七个路径全部已挂，`OWNED_PATHS` 与实现两侧一致 |
-> | P4 | 契约收尾 + 管理面四处同步 | ✅ | `check:api` 绿（routes 182 / call 172 / server 166 / invoke 190） |
+> | P4 | 契约收尾 + 管理面四处同步 | ✅ | `check:api` 绿（routes / call / server / invoke 等计数以 `npm run check:api` 实测为准） |
 > | P5 | 前端「统一入口」三张卡 | ✅ | `src/components/gateway/unified-gateway-view.tsx` + `GATEWAY_SUBNAV` 第 7 项 |
 > | P6 | 验收（真起三个监听 + 打请求） | ✅ | **真实环境四段全部真实上游 200**（用户授权用真实环境测）；导出 EXE `v2026.10.141319` |
 >
@@ -110,13 +110,12 @@
 | `traework` | 客户端 `nameAlias` = `TraeWork CN` | 老 `TRAE SOLO CN` 程序线 |
 | `traecode` | 客户端 `nameAlias` = `TraeCode CN` | 老 IDE 程序线 |
 
-⇒ **默认 4 条 = `Scope::all()` 的 4 个字面量**（`wb-cn` / `wb-global` / `trae-cn` / `trae-global`，
-见 §2.6 的分层）；扩展层再补老程序线 × 两个区域。
+⇒ **默认启用集 = `Scope::all()` 派生的全部字面量**（2026-12-18 实测为 6 条：`wb-cn` / `wb-global` / `trae-cn` / `trae-global` / `qoder-cn` / `qoder-global`，见 §2.6 的分层）；扩展层（老程序线）当前已清空，见 §2.4。
 
 ★ **必须有的护栏**：`trae` / `traework` / `traecode` **互为前缀**（`traework` 以 `trae` 开头）⇒
 解析**只能整段精确匹配，禁止 `starts_with` / 最长前缀匹配**（派生层用 `Scope::parse`，天然白名单精确匹配）。
 
-### 2.3 默认启用的 4 条
+### 2.3 默认启用的命名空间（派生层；下表为 wb/trae 四条，qoder 两条由 `Scope::all()` 派生）
 
 | 命名空间 | 产品线 · 区域 | 程序位 | 客户端（官方别名） | `function` | 目标 variant |
 |:--|:--|:--|:--|:--|:--|
@@ -127,7 +126,11 @@
 
 ★ 你的四个字面量**一个都不用改**，只把 `trae-*` 的**含义**从「TraeWork」纠正成「合并版 Trae」—— 这才是与客户端自称一致的那个意思，且 `function` 取 `chat_v3`（正确的那一支）。
 
-### 2.4 可选启用的 4 条（`namespaces` 里显式加入才生效）
+> 2026-12-18 复核：派生层已随 Qoder 平台扩到 6 条（新增 `qoder-cn` / `qoder-global`）；下表保留 wb/trae 四条的设计说明，完整在册清单以 `gateway_namespace::default_specs()` 与 `npm run check:api` 实测为准。
+
+### 2.4 可选启用的老程序线（2026-12-18 复核：扩展层已清空，下表为 2026-10 设计记录）
+
+> ⚠️ **现状（2026-12-18 核实，issue #28）**：扩展层 `TRAE_PROGRAM_NAMESPACES` 已**整层清空**（`gateway_namespace.rs` 中为 `[NamespaceSpec; 0]`），下列 `traework-cn` / `traework-global` / `traecode-cn` / `traecode-global` **均不在册、`parse` 返回 `None`**；存量 `gateway_unified.json` 里若仍写这些 id，会被 `enabled_namespaces()` 过滤器静默忽略，空列表回落默认集。下表保留为历史设计记录；当前命名空间以 `npm run check:api` 与 `gateway_namespace.rs` 实测为准。
 
 | 命名空间 | 程序位 | 客户端 | `function` | 目标 variant | 什么时候要它 |
 |:--|:--|:--|:--|:--|:--|
@@ -146,8 +149,8 @@ v2 里我说「本期不含 TraeCode」，理由是「一个 `trae-cn` 装不下
 ### 2.6 落点：**两层** —— 派生层零手写 + 扩展层一张小表
 
 ★ 关键发现：**默认命名空间与 core 既有的 `Scope` 是同一个东西**。
-`crates/buddy-switch-core/src/modules/product.rs` 已有 `Scope` 枚举 + `Scope::all() -> [Scope; 4]`，
-且它的 4 个字面量**逐字就是** `wb-cn` / `wb-global` / `trae-cn` / `trae-global`。
+`crates/buddy-switch-core/src/modules/product.rs` 已有 `Scope` 枚举 + `Scope::all() -> [Scope; 6]`（2026-12-18 实测；早期为 4 个），
+其字面量**逐字就是** `wb-cn` / `wb-global` / `trae-cn` / `trae-global` / `qoder-cn` / `qoder-global`。
 `Scope::parse` 本身是 **fail-closed 白名单精确匹配**（未知值 `Err`，绝无前缀匹配）。
 
 ```rust
@@ -170,13 +173,13 @@ pub fn parse(id: &str) -> Option<NamespaceTarget> {
 | 层 | 内容 | 新增平台/程序线时 |
 |:--|:--|:--|
 | **派生层** | 每个 `Scope` 一条命名空间，程序位 = **该平台的主程序位**（表里查一次） | **零手写** —— `Product` / `Scope` / `ProductSpec` 三处声明一加，命名空间**自动出现** |
-| **扩展层** | 平台内部的**额外程序线**（当前只有 `traework-cn` / `traework-global` / `traecode-cn` / `traecode-global`） | 手写一行（该平台真的多了一条程序线时才需要） |
+| **扩展层** | 平台内部的**额外程序线**（2026-12-18 实测：`TRAE_PROGRAM_NAMESPACES` 已清空，当前无在册项；早期曾有 `traework-*` / `traecode-*` 四条，见 §2.4） | 手写一行（该平台真的多了一条程序线时才需要） |
 
 **★ 三条硬规则**：
 
 1. **映射一律经既有派生函数**：`Scope` → 各平台的轴用 `Scope::wb_region()` / `Scope::trae_region()`（已存在）；
-   扩展层的 `(region, program)` → **`client_settings::variant_for_program(region, program)`**（`client_settings.rs:184`，
-   `变体 ↔ (区域, 程序位)` 是**双射**，有单测）。
+   扩展层的 `(region, program)` → **`client_settings::variant_for_program(region, program)`**（`client_settings.rs`，
+   `变体 ↔ (区域, 程序位)` 是**双射**，有单测；行号以当前源码为准）。
 2. **解析只查显式白名单，禁止前缀匹配**（`trae-cn` / `trae_cn` / `trae_merged` 字形相近，推断会**静默走错池**）。
 3. **每条命名空间的目标轴都是表内写死的事实**，不是运行时猜的。
 
@@ -194,7 +197,7 @@ pub fn parse(id: &str) -> Option<NamespaceTarget> {
 
 ### 2.8 前端镜像
 
-`src/lib/gateway-namespaces.ts`（新）—— 派生层**从 `SCOPES` 生成**（不手抄 4 个字面量），
+`src/lib/gateway-namespaces.ts`（新）—— 派生层**从 `SCOPES` 生成**（不手抄字面量），
 扩展层与 core 逐字一致，门禁核对（照既有 `product_spec_matches_frontend_registry_slug_and_capabilities`）。
 
 ---
@@ -226,14 +229,16 @@ pub fn parse(id: &str) -> Option<NamespaceTarget> {
 }
 ```
 
-要启用老程序线（§2.4）就往数组里加：
+> 2026-12-18 复核：§2.4 的老程序线 id（如 `traecode-cn`）已不在册，往 `namespaces` 里加会被静默忽略；下列示例仅为历史写法，当前可启用集合以 `npm run check:api` / `gateway_namespace.rs` 为准。
+
+历史示例（已失效）：
 ```json
 "namespaces": ["wb-cn", "wb-global", "trae-cn", "trae-global", "traecode-cn"]
 ```
 
 | 键 | 含义 | 默认 |
 |:--|:--|:--|
-| `namespaces` | 本入口**启用**哪些命名空间（未列出的：不解析、不列清单、调用报 400 `namespace_not_enabled`） | §2.3 的 4 条 |
+| `namespaces` | 本入口**启用**哪些命名空间（未列出的：不解析、不列清单、调用报 400 `namespace_not_enabled`） | 派生层默认集（以 `gateway_namespace::default_specs()` 实测为准；2026-12-18 为 6 条） |
 | `default_namespace` | 裸模型名落到哪个命名空间；**`null` = 拒绝**（你选的） | `null` |
 
 - ⚠️ 键集要有**精确钉死**的契约测试（照 `gateway_config_serializes_with_snake_case_keys`）；`max_body_mb` 在 **router 构建期固化** ⇒ 改值**要重启**。
@@ -558,11 +563,11 @@ export ANTHROPIC_MODEL="wb-cn/deepseek-v4.1-flash"
 
 ### P2 · 统一网关产品线 ✅ **全部落地（2026-10-14）**
 
-**已完成**（`crates/buddy-switch-gateway/src/unified/`，18 条单测；gateway 全量 lib **440 passed / 0 failed**）：
+**已完成**（`crates/buddy-switch-gateway/src/unified/` 单测；2026-10-14 当时 gateway 全量 lib 测试全绿，当前测试计数以 `rust-windows-tests.yml` 实测为准）：
 
 - `config.rs` —— `UnifiedGatewayConfig`（`~/.buddy-switch/gateway_unified.json`）。键名与 `GatewayConfig` 同义；
   **有意不含** `allow_model_region_prefix`（属 WB 独立端口）与 `pool`（属各产品线）—— **有专门用例钉住这一点**。
-  独有的两个键：`namespaces`（默认取派生层 4 条，**不抄字面量**）、`default_namespace`（默认 `None` = 拒绝裸名）。
+  独有的两个键：`namespaces`（默认取派生层默认集，**不抄字面量**）、`default_namespace`（默认 `None` = 拒绝裸名）。
   ★ `enabled_namespaces()` **按命名空间表顺序**返回（与配置文件书写顺序无关）；**空列表回落默认集**
   （否则手改配置会自锁成「怎么调都 400」的死入口）。
 - `apikey.rs` —— `UnifiedApiKeyRecord` / `UnifiedApiKeyStore`（`gateway_unified_keys.json`，前缀 `sk-uni-`）。
@@ -600,7 +605,7 @@ export ANTHROPIC_MODEL="wb-cn/deepseek-v4.1-flash"
 **四个命名空间的 chat 已全部可真实转发** ✅
 （`trae/routes.rs` 同样抽出了 `pub async fn chat_for_variant(state, variant, body)`，原 `chat_completions`
 退化成「取扩展里的 variant → 委托」）。
-**回归**：gateway **全部测试目标** —— 464 单测 + 49 集成测试（8 个 target）全绿。
+**回归**：gateway **全部测试目标**当时全绿（2026-10-14 记录：464 单测 + 49 集成测试（8 个 target）；当前计数以 `rust-windows-tests.yml` 实测为准）。
 ⚠️ **一处诚实边界**：「已授权的 Trae 请求真的转发」这一跳**不在单测里跑** —— 它会用到真实的 Trae 账号池
 与落盘路径（冷却 / 账本 / 日志），在单测里跑会在用户 `~/.buddy-switch/trae/` 下留痕迹。
 该路径由「直接调 `chat_for_variant` 的既有 Trae e2e（自带隔离状态与假上游）」间接覆盖。
@@ -612,7 +617,7 @@ export ANTHROPIC_MODEL="wb-cn/deepseek-v4.1-flash"
 命名空间把关（在册 / 非空 / **启用** / **授权**）也收敛成**唯一实现** `guard_namespace` ——
 四道顺序不可换（「未启用」先于「未授权」：前者与 Key 无关，换把 Key 也没用）。
 WB 侧再抽 `messages_for_region` / `responses_for_region`，Trae 侧再抽 `messages_for_variant`（同一手法）。
-**回归**：gateway 全部测试目标 —— **467 单测 + 49 集成测试**全绿，零警告。
+**回归**：gateway 全部测试目标当时全绿、零警告（2026-10-14 记录：467 单测 + 49 集成测试；当前计数以 `rust-windows-tests.yml` 实测为准）。
 
 **`/biz/*path` 也已接通** ✅ —— 它是唯一**命名空间不出自请求体**的端点：业务请求没有模型名，
 命名空间来自**统一 Key 的 `biz_namespace`**（不取请求头：真实调用方是客户端自身、加不了头；
@@ -621,7 +626,7 @@ WB 侧再抽 `messages_for_region` / `responses_for_region`，Trae 侧再抽 `me
 **七个路径全部已挂，`OWNED_PATHS` 与实现两侧一致**（有用例从两侧夹 + 钉死路由表本身）。
 ★ 通配符用 axum 0.7 的 `*path`：写错会在 **router 构建期 panic** 而 `cargo check` 全绿，
 　故「真的构建 router」的用例是这一条的唯一防线。
-**回归**：gateway 全部测试目标 —— **467 单测 + 49 集成测试**全绿，零警告。
+**回归**：gateway 全部测试目标当时全绿、零警告（2026-10-14 记录：467 单测 + 49 集成测试；当前计数以 `rust-windows-tests.yml` 实测为准）。
 
 **后端剩余**：管理面四处同步（`server/api.rs` `.route` + `src-tauri/commands.rs` + `generate_handler!`
 + `src/lib/api.ts` 的 `ROUTES`/`call()`）⇒ `npm run check:api`；src-tauri 侧宿主；前端「统一入口」页。
@@ -639,7 +644,7 @@ WB 侧再抽 `messages_for_region` / `responses_for_region`，Trae 侧再抽 `me
 
 ### P5 · 前端
 **详细交互方案另立 `UNIFIED-GATEWAY-UI.md`**（落点、三张卡、状态矩阵、危险动作分档、验收钩子、扩展面）。
-本节只记边界：**不动**账号页 / 用量页 / 两个既有网关页的其它区块 / `SCOPES`（4 个作用域不变）；
+本节只记边界：**不动**账号页 / 用量页 / 两个既有网关页的其它区块 / `SCOPES`（当时作用域集合不变；后续 Qoder / 外部平台扩展以 `src/lib/scope.ts` 为准）；
 新增的只是网关页的**子导航第 7 项「统一入口」**。
 
 ### P4/P5 · 剩余工作（**2026-10-14 已全部收口**）
@@ -651,8 +656,8 @@ WB 侧再抽 `messages_for_region` / `responses_for_region`，Trae 侧再抽 `me
 | 1 | 7 个命令实现 | `src-tauri/src/commands.rs` | ✅ **已编译**（2026-10-14 导出 EXE `v2026.10.141319`） |
 | 2 | `UnifiedGatewayRuntime` 宿主 | 新建 `src-tauri/src/unified_gateway.rs` | ✅ 已编译 |
 | 3 | `mod` + `manage` + 7 条 `generate_handler!` | `src-tauri/src/lib.rs` | ✅ 门禁**文本**校验 + 已编译 |
-| 4 | 6 条路由 + 8 个 handler | `crates/buddy-switch-server/src/api.rs` | ✅ `cargo check` 零警告 |
-| 5 | `ROUTES` 8 条 + 包装函数 + 3 个视图类型 | `src/lib/api.ts` | ✅ `check:api` + `tsc` |
+| 4 | 统一网关路由 + handler（2026-10-14 当时为 6 条路由 + 8 个 handler；条数随实现增长，以 `npm run check:api` 为准） | `crates/buddy-switch-server/src/api.rs` | ✅ `cargo check` 零警告 |
+| 5 | `ROUTES` 条目 + 包装函数 + 3 个视图类型（2026-10-14 当时为 8 条；当前以 `npm run check:api` 为准） | `src/lib/api.ts` | ✅ `check:api` + `tsc` |
 
 **8 个命令**：`get_unified_gateway_config` · `save_unified_gateway_config` · `get_unified_gateway_models` ·
 `list_unified_api_keys` · `create_unified_api_key` · `revoke_unified_api_key` · `restore_unified_api_key` ·

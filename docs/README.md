@@ -209,7 +209,7 @@
 | `sidebar-brand-design.html` | 侧栏品牌块 × 顶栏平台图标去混淆设计稿（issue #75）：问题复现舞台 + 四方案对比 |
 | `limit-link-proto.html` | 客户端限流 × 模型限流探测的联动设计稿（2026-10-22）：左账号页台账卡、右网关页矩阵，**点任一侧「实测」两侧同时变**（数据同步的唯一可视化证据） |
 | `verify-limit-link.mjs` | 联动设计稿的行为校验（**CDP/Chrome**，34 条：同步 / 累积 / 冲突并列 / 402 分列 / 入口代价 / 作业单例） |
-| `verify-*.cjs` | JSDOM 驱动的原型行为校验（`verify-behaviors.cjs` 是 112 条断言那一套；`verify-key-permission-main.cjs` 是**主原型**里的密钥权限那一套，`verify-key-permission.cjs` 是独立设计稿那一套；`verify-sidebar-collapse.cjs` 是侧栏折叠那一套；`verify-interaction-redesign.cjs` 是交互重设计 v2 原型那一套，27 项） |
+| `verify-*.cjs` | JSDOM 驱动的原型行为校验（`verify-behaviors.cjs` 是 175 条断言那一套，2026-12-18 实测；早期记录为 112 条；`verify-key-permission-main.cjs` 是**主原型**里的密钥权限那一套，`verify-key-permission.cjs` 是独立设计稿那一套；`verify-sidebar-collapse.cjs` 是侧栏折叠那一套；`verify-interaction-redesign.cjs` 是交互重设计 v2 原型那一套，27 项） |
 | `interaction-redesign-2026-12.html` | **交互重设计可点原型 v2（2026-12-17 评审重做，待拍板）**：三轴清晰的账号控制台 —— 顶栏账号空间 + 工作区自动 chip、三轴说明抽屉、4 组 10 目的地、行动收件箱、额度 Copilot、路由（规则 / 中间件 / 路由组 / What-if 仿真）、请求解释抽屉、配置继承链、扩展按用途分组 + 能力授权、隐私与安全（遮罩三态对照 / 脱敏诊断包 / 出站监视 / E2EE 同步与只读模式）、自动化与通知渠道、悬浮窗、命令面板、规格标注；全页面 / 按钮 / 开关 / 抽屉可操作；单文件自包含，配套 `verify-interaction-redesign.cjs`，对应设计稿 [`specs/INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md) |
 
 > ⚠️ **`scripts/check-scope-registry.cjs` 会直接读这里的文件**（不是注释引用）。改名或移动必须同步改脚本，否则门禁红。

@@ -16,7 +16,7 @@
 
 ### 前置 1 · `scripts/check-api-contract.cjs` 扩两条规则 + 处理第 3 条冲突
 
-现状：脚本有 7 条校验（`extractRoutes` / `extractCallCommands` / `extractServerRoutes` / `extractInvokeCommands` / 单 Value 形状）。本次**新增第 8、9 条**，并**修改第 3 条**。
+现状（2026-10-04 设计期）：脚本原有若干条校验（`extractRoutes` / `extractCallCommands` / `extractServerRoutes` / `extractInvokeCommands` / 单 Value 形状等；规则编号与数量以 `scripts/check-api-contract.cjs` 为准，2026-12-18 已有第 7–10 条）。P5 设计**新增第 8、9 条**，并**修改第 3 条**。
 
 **要扩的两条规则（具体）：**
 
@@ -34,25 +34,25 @@
   - **B（次选）：`ROUTE_EXEMPT_COMMANDS` 式豁免集**。把旧命令名加进一个 `ALIAS_ROUTE_COMMANDS` 集合豁免第 3 条。缺点：是**无条件的静默豁免**，别名链断了也不报。
 - **另需一条硬约束**（PLAN §2.4）：**别名必须硬编码自己的 scope** —— 旧 `checkin(id)` 恒为 WB 当前 region，旧 `trae_checkin(...)` 恒为 Trae 当前 region；**不接受**「由调用方决定」或「按本机活跃客户端推断」。并且**禁止 `platform::detected_variant()` / `detect_data_dir()` 出现在任何写路径**（它们是全局探测，只适合环境自检与展示）。
 
-**为什么这两条不能省**：门禁是唯一横跨「TS ↔ Rust ↔ 跨 crate」四处的编译期外护栏。P5 触碰 117 命令 + 99 路由，任何一处漂移的症状都是「构建全绿但某端静默失效」（桌面端 command not found / webui 抛「暂不支持」）。
+**为什么这两条不能省**：门禁是唯一横跨「TS ↔ Rust ↔ 跨 crate」四处的编译期外护栏。P5 设计期估算触碰约 117 命令 + 99 路由（2026-10-04 快照；当前计数以 `npm run check:api` 为准），任何一处漂移的症状都是「构建全绿但某端静默失效」（桌面端 command not found / webui 抛「暂不支持」）。
 
 ### 前置 2 · §2.5 四条安全边界（**分别在哪个文件、以什么形式**）
 
 | # | 边界 | 涉及文件（实测行号） | 落地形式 |
 |:--|:---|:---|:---|
-| **(1)** | **scope 解析 fail-closed** | ① `src-tauri/src/commands.rs:22-40`（`parse_region` / `parse_trae_variant`）；② `crates/buddy-switch-core/src/modules/region.rs:129-131`（`parse_region_filter`）；③ `crates/buddy-switch-server/src/api.rs:265-286`（`parse_region` / `parse_trae_variant`） | 新增 `Scope::parse(&str) -> Result<Scope, ScopeError>`（core）；把三处 `parse_*` 改为 `resolve_scope(...) -> Result<...>`，**未知 / 空 / 缺一律 `Err`**，**绝不 default**。`Region::parse` 的 `Option` 语义保留给「旧状态兼容」（`scopeFromLegacy` 式），但**参数化命令路径**一律走 `Result` |
+| **(1)** | **scope 解析 fail-closed** | ① `src-tauri/src/commands.rs`（`parse_region` / `parse_trae_variant`）；② `crates/buddy-switch-core/src/modules/region.rs`（`parse_region_filter`）；③ `crates/buddy-switch-server/src/api.rs`（`parse_region` / `parse_trae_variant`；行号以当前源码为准） | 新增 `Scope::parse(&str) -> Result<Scope, ScopeError>`（core）；把三处 `parse_*` 改为 `resolve_scope(...) -> Result<...>`，**未知 / 空 / 缺一律 `Err`**，**绝不 default**。`Region::parse` 的 `Option` 语义保留给「旧状态兼容」（`scopeFromLegacy` 式），但**参数化命令路径**一律走 `Result` |
 | **(2)** | **capability 在命令分发层校验（默认拒绝）** | `src-tauri/src/commands.rs`（每个受影响命令入口）、`crates/buddy-switch-server/src/api.rs`（每个 handler 或统一中间件）、`crates/buddy-switch-core/src/modules/product.rs`（`ProductSpec.capabilities`）、`capability.rs` | 每个涉及能力的命令入口第一行 `require_capability(product, Capability::X)?`；缺能力 ⇒ `Err`（**默认拒绝**）。理由：后端现有 `trae/platform.rs` 的 `capabilities()` 只是**诊断用的 unsupported 列表**，不是执行门控；Tauri 自定义命令对 webview **全可达** ⇒ 漏配时 UI 不显示按钮但命令**仍可被调用** |
-| **(3)** | **破坏性操作要有后端支撑** | `crates/buddy-switch-core/src/modules/account.rs:40-48`（`delete_account_from_path`，硬 `retain` + 原子覆写）、`crates/buddy-switch-core/src/modules/trae/account.rs`、两侧 delete 命令 | ✅ **已决策（2026-10-04）：软删除 + 回收站** —— 删除移入 `accounts.trash.<region>.json`（UI 可恢复），**永久删除 = 唯一不可逆步 ⇒ 二次确认**；批量删除 > N 条二次确认；每次破坏性操作记 **`scope + 数量 + 操作类型` 审计日志**。⚠️ 现状删除只匹配 `id`，而查找 / 备注匹配 `id` **或** `uid` ⇒ 按 `uid` 选批删会**静默空转** ⇒ 软删除 / 恢复 / 永久删除**必须统一用 `id|uid` 谓词**（与 P7 同源）。**详见 §2.7** |
+| **(3)** | **破坏性操作要有后端支撑** | `crates/buddy-switch-core/src/modules/account.rs`（早期 `delete_account_from_path` 硬 `retain` + 原子覆写；该函数现已被软删除 / 回收站实现取代，见 §2.7）、`crates/buddy-switch-core/src/modules/trae/account.rs`、两侧 delete 命令 | ✅ **已决策（2026-10-04）：软删除 + 回收站** —— 删除移入 `accounts.trash.<region>.json`（UI 可恢复），**永久删除 = 唯一不可逆步 ⇒ 二次确认**；批量删除 > N 条二次确认；每次破坏性操作记 **`scope + 数量 + 操作类型` 审计日志**。⚠️ 现状删除只匹配 `id`，而查找 / 备注匹配 `id` **或** `uid` ⇒ 按 `uid` 选批删会**静默空转** ⇒ 软删除 / 恢复 / 永久删除**必须统一用 `id|uid` 谓词**（与 P7 同源）。**详见 §2.7** |
 | **(4)** | **跨作用域选择集按 `(scope, id)` 键控** | 前端选择态（`src/pages/AccountsPage.tsx` / `TraeAccountsPage.tsx` / 批量条）、`src/stores/*`；后端批量命令须接受 `scope` | 选中集合键 = `(scope, id)`；**切换 scope 即失效清空**。否则选中态只存 `id` 时，切到另一作用域点「批量删除」会用 A 的 id 打 B 的库（或静默空转） |
 
-> ⚠️ **capability 接入范围（口径补记 · 2026-10-04）**：T02 的 capability 命令层校验是 **「代表性接入」而非「全量接入」** —— 只接入了**代表性命令（每侧约 10 个）**，**不是全部 117 条**。原因是硬的：
+> ⚠️ **capability 接入范围（口径补记 · 2026-10-04）**：T02 的 capability 命令层校验是 **「代表性接入」而非「全量接入」** —— 只接入了**代表性命令（每侧约 10 个）**，**不是全部命令**（设计期基线约 117 条，当前以 `npm run check:api` 为准）。原因是硬的：
 > 1. `require_capability` 需要**可失败的返回类型（`Result`）**，而**大量命令返回裸 `Value`（不可失败）**；
 > 2. 强行把这些命令的签名改成 `Result` 会**变更前端契约** —— `scripts/check-api-contract.cjs` 校验 `api.ts` / `commands.rs` / `api.rs` / `generate_handler!` **四方一致**，而**契约本身就是门禁对象**，改签名即触发门禁重写，代价与收益不成比例；
 > 3. **`autoRotate` 侧没有 `Result` 返回的命令** ⇒ 该侧**未接入**。
 >
 > ⇒ **门控覆盖了每类能力的代表命令，但不是每条命令都过门。** 这是**有意的最小接入**，不是漏做 —— 后续若要「全量接入」，须**先独立解决「裸 `Value` 命令如何表达失败」**（属独立改造，不在 P5 范围）。任何把 P5 的 capability 描述成「全命令强制」的表述都是**不准确**的。
 
-> ✅ **已做对、P5 必须守住的隔离根基**：所有路径都由**类型化枚举**派生，raw scope 字符串**从不进路径**（`core/modules/region.rs:242`、`core/modules/trae/paths.rs:71-113`）；账号 / 凭据 / 快照 / 缓存均按 region 分家；server 仅绑 `127.0.0.1`；`safe_slot_name` 拦路径穿越。
+> ✅ **已做对、P5 必须守住的隔离根基**：所有路径都由**类型化枚举**派生，raw scope 字符串**从不进路径**（`core/modules/region.rs` 的 `accounts_file_for`、`core/modules/trae/paths.rs` 的 `scoped_file*` 家族；行号以当前源码为准）；账号 / 凭据 / 快照 / 缓存均按 region 分家；server 仅绑 `127.0.0.1`；`safe_slot_name` 拦路径穿越。
 
 ### 前置 3 · scope 非法拒绝（与 `BUDDY_SWITCH_HOME` 先例一致）
 
@@ -66,7 +66,7 @@
 
 ### 前置 4 · 路径派生唯一规则不破
 
-**唯一规则**：**「字符串 → 解析成枚举 → 查表派生路径」，中间任何一步都不许用原始字符串**（`core/modules/region.rs:242`、`core/modules/trae/paths.rs:71-113`）。
+**唯一规则**：**「字符串 → 解析成枚举 → 查表派生路径」，中间任何一步都不许用原始字符串**（`core/modules/region.rs` 的 `accounts_file_for`、`core/modules/trae/paths.rs` 的 `scoped_file*` 家族；行号以当前源码为准）。
 
 P5 引入 `Scope` / `ProductSpec` 时**必须**遵守：`resolve_scope(raw) -> Scope`（枚举）→ `product_spec(scope.product())`（查表）→ 由 `ProductSpec.dir_name` + `RegionSpec.accounts_filename`（或 `trae::paths` 的 `*_for_region`）派生路径。**禁止**把 `scope` 原始字符串拼进任何 `PathBuf`。这条是 §2.5 唯一「不能破」的规则，破它等于把 P0–P4 的隔离根基拆掉。
 
@@ -139,7 +139,7 @@ pub fn product_spec_for_scope(scope: Scope) -> &'static ProductSpec;
 
 ### 2.2 `BackgroundTask` 二维化
 
-**现状**：**两份注册表**（`src-tauri/src/lib.rs:39-82` 与 `crates/buddy-switch-server/src/main.rs:41-93`），各自一个扁平 `enum BackgroundTask` + `background_tasks()` + `spawn_background_task()`。产品名进枚举名（`TraeCreditsRefresh`），任务种类与产品混在一起。
+**现状（2026-12-18 复核：T04 已落地）**：任务表本体已二维化到 `crates/buddy-switch-core/src/modules/background.rs`（`TaskKind` / `TaskSpec` / `TASKS`），`src-tauri/src/lib.rs` 与 `crates/buddy-switch-server/src/main.rs` 各自保留 `spawn` 分支（早期为两份扁平 `enum BackgroundTask` + `background_tasks()` + `spawn_background_task()`，产品名进枚举名、任务种类与产品混在一起）。下文「目标」为原设计。
 
 **目标**：`(Product, TaskKind)` 二维，**表本体移进 core**：
 
@@ -215,7 +215,7 @@ pub const TASKS: &[TaskSpec] = &[ /* … */ ];
 
 **规避方式（必须写清，二选一或并用）**：
 
-1. **按平台各持一个 router，在「不同挂载前缀」下 merge / nest**：WB 网关与 Trae 网关**各自独立端口**（现状：WB 57891 / Trae 7864）—— 泛化**不改变端口分离**，只去重那约 40 行生命周期代码；
+1. **按平台各持一个 router，在「不同挂载前缀」下 merge / nest**：WB 网关与 Trae 网关**各自独立端口**（现状：WB 57891 / Trae 7864）—— 泛化**不改变端口分离**，只去重网关宿主里重复的生命周期代码（具体行数随实现变动）；
 2. **显式声明路径所有权**：泛型 `GatewayHost<P: GatewayProduct>`，`GatewayProduct` trait 提供 `type State`、`fn router(state) -> Router`、`fn spawn_listener(state) -> …`、`fn config() -> …`。**路径所有权由各 impl 声明**（WB impl 声明 `/v1/*` 归它，Trae impl 同理），泛型层**绝不把两个 router merge 到同一个 `Router`**。
 
 **明确不做**：不把两个网关塞进**同一个监听端口**靠前缀区分（会让客户端配置难以理解，且撞 axum 同路径 panic）。
@@ -223,9 +223,9 @@ pub const TASKS: &[TaskSpec] = &[ /* … */ ];
 ### 2.5 WB 三程序位表驱动
 
 **现状**：三个程序位各自独立模块 + 独立命令，硬编码调用：
-- `crates/buddy-switch-core/src/modules/codebuddy_cli.rs`（1263 行）→ `get_codebuddy_cli_status` / `install_codebuddy_cli_helper` / `switch_codebuddy_cli_account`；
-- `codebuddy_cn_ide.rs`（1303 行）→ `get_codebuddy_cn_ide_status` / `switch_codebuddy_cn_ide_account` / `detect_codebuddy_cn_ide_account`；
-- `vscode_cn_inject.rs`（673 行）→ 第三个程序位（VS Code CodeBuddy 插件同源加密模型）。
+- `crates/buddy-switch-core/src/modules/codebuddy_cli.rs`（2026-10-04 实测约 1263 行，当前以源码为准）→ `get_codebuddy_cli_status` / `install_codebuddy_cli_helper` / `switch_codebuddy_cli_account`；
+- `codebuddy_cn_ide.rs`（2026-10-04 实测约 1303 行，当前以源码为准）→ `get_codebuddy_cn_ide_status` / `switch_codebuddy_cn_ide_account` / `detect_codebuddy_cn_ide_account`；
+- `vscode_cn_inject.rs`（2026-10-04 实测约 673 行，当前以源码为准）→ 第三个程序位（VS Code CodeBuddy 插件同源加密模型）。
 
 **目标**：WB 程序位提升为**表**（`ProgramSpec` + `ProgramAdapter` trait），加第 3 个程序位**无需改代码**：
 
@@ -258,8 +258,8 @@ pub trait ProgramAdapter {
 **删除时点**：**P0 冻结 → P5 清退**。⚠️ **漏改会静默**（前端读到 `undefined`）。
 
 **涉及文件与改动点**：
-- `crates/buddy-switch-core/src/modules/trae/variant.rs`（1061 行，`TraeVariant` 单轴）：标记 `#[deprecated]`，调用点逐段迁到 `region.rs` 的 `TraeRegion` / `TraeProgram` 双轴；全部迁完后删除。
-- `crates/buddy-switch-core/src/modules/trae/paths.rs`（1123 行）：**两代并存是过渡态** —— 旧 `*_for(variant)` 家族（`scoped_file` / `scoped_file_for_region` 上方的产品线命名）与新 `*_for_region` 家族并存。迁完后**删除旧家族**。
+- `crates/buddy-switch-core/src/modules/trae/variant.rs`（2026-10-04 实测约 1061 行，`TraeVariant` 单轴；当前以源码为准）：标记 `#[deprecated]`，调用点逐段迁到 `region.rs` 的 `TraeRegion` / `TraeProgram` 双轴；全部迁完后删除。
+- `crates/buddy-switch-core/src/modules/trae/paths.rs`（2026-10-04 实测约 1123 行，当前以源码为准）：**两代并存是过渡态** —— 旧 `*_for(variant)` 家族（`scoped_file` / `scoped_file_for_region` 上方的产品线命名）与新 `*_for_region` 家族并存。迁完后**删除旧家族**。
 - `crates/buddy-switch-core/src/modules/trae/region.rs`（`TraeRegion` / `TraeProgram` / `ProgramSpec` 已是目标形态）。
 - 前端 `src/lib/trae-types.ts`：`TraeVariantId` 拆为 `TraeRegionId` + `TraeProgramId`；`src/pages/TraeAccountsPage.tsx`（P4 已开始加 `region`）。
 - ⚠️ **删除前必须确认**：前端 `TraeProgramId` / `TraeRegionId` **已完全替代**旧字段后再删（否则静默读到 `undefined`）。这是 §9 待确认项。
@@ -334,11 +334,11 @@ pub fn sweep_trash_for(region: Region, now: i64) -> usize; // 留存策略
   2. 若 UI 后补（P6）⇒ P5→P6 窗口是「**有数据、没入口**」的中间态：数据已进 trash，但用户**没有任何恢复路径**，软删除对用户**零收益**（只有能手改 JSON 的极客能受益）。
   3. 更危险的是**文案 / 事实反转**：P5 后若 UI 已改文案为「可在回收站恢复」而入口未做 ⇒ **假承诺**（PLAN §3.5 红线）；若 UI 仍写「不可撤销」而后端已可恢复 ⇒ 误导。
   4. **不违反 P5「排最后」的理由**：P5 排最后的原因是「命令面**参数化**会让 UI 迭代要同步两套命令面」；回收站用的是**全新命令**（非参数化、无别名），**不产生**该同步问题 ⇒ 一个自包含 UI 组件是安全的。
-  5. **规模可控**：1 组件 + 4 命令，**不触碰** P5 的 117 命令主体。
+  5. **规模可控**：1 组件 + 4 命令，**不触碰** P5 的命令面主体（设计期基线约 117 条，当前以 `npm run check:api` 为准）。
 - **结论（已确认）**：✅ **回收站最小入口进 P5（T01），UI 与后端同批交付**。lead 已拍板采纳（2026-10-04）；对 P5「不做 UI」边界的**定向扩张**已获确认。决策理由（三条，尤其后两条）：
   1. 只做后端 ⇒ P5→P6 窗口内数据已进 trash 但**用户没有任何恢复路径** ⇒ 软删除对普通用户**零收益**（只有能手改 JSON 的人受益）；
   2. **假承诺是红线**（PLAN §3.5）—— 文案写「可恢复」而入口没做，比不写更糟；反之写「不可撤销」而后端已可恢复，同样误导。两个方向都错；
-  3. **P5「排最后」的理由不适用于这个 UI** —— 那条理由是「命令面**参数化**会让 UI 迭代要同步两套命令面」，而回收站用**全新命令**（非参数化、无别名）⇒ 不产生该同步问题；规模可控（1 组件 + 4 命令），不碰 117 命令主体。
+  3. **P5「排最后」的理由不适用于这个 UI** —— 那条理由是「命令面**参数化**会让 UI 迭代要同步两套命令面」，而回收站用**全新命令**（非参数化、无别名）⇒ 不产生该同步问题；规模可控（1 组件 + 4 命令），不碰命令面主体（设计期基线约 117 条，当前以 `npm run check:api` 为准）。
 - **若不进 P5 的兜底（硬约束）—— ⚠️ 当前不适用**：P5 期间删除相关文案**一律不得出现「可恢复 / 回收站 / 撤销」承诺**，直到承载期次落地 —— 否则就是「UI 承诺后端做不到的撤销」的**镜像版**（后端做到了、UI 没入口，却已承诺可恢复），同样违反 PLAN §3.5。
   - **为何当前不适用**：lead 已拍板 **UI 与后端同批交付** ⇒ 不存在「后端已可恢复、UI 没入口」的中间态，本条无需生效。
   - **重新生效条件（保留作预案，勿删）**：若将来改为**分批交付**（后端先、UI 后），本条**立即重新生效**。
@@ -476,7 +476,7 @@ pub fn sweep_trash_for(region: Region, now: i64) -> usize; // 留存策略
 graph TD
   T01["T01 前置：门禁扩规则 + §2.5 四条安全边界<br/>(check-api-contract.cjs / product.rs[Scope] / 两宿主 scope 解析 / 软删除+回收站)"]
   T02["T02 ProductSpec 表 + Scope 接线<br/>(product.rs[表] / commands.rs / api.rs / registry.ts)"]
-  T03["T03 命令面参数化(~30) + 别名转发<br/>(commands.rs / lib.rs / api.rs / api.ts / stores)"]
+  T03["T03 命令面参数化(实测 10/48) + 别名转发<br/>(commands.rs / lib.rs / api.rs / api.ts / stores)"]
   T04["T04 BackgroundTask 二维化 + 网关宿主泛化<br/>(background.rs / 两份注册表 / 四个网关宿主)"]
   T05["T05 WB 三程序位表驱动 + variant 双义清理 + 验证门禁<br/>(programs.rs / variant.rs / paths.rs / trae-types.ts)"]
 
@@ -491,7 +491,7 @@ graph TD
 
 | # | 风险 | 影响 | 缓解 |
 |:--|:---|:---|:---|
-| R1 | **触碰 117 命令 + 99 路由 + 门禁 + 全部既有测试** | 任何一处漂移都是「构建全绿但某端静默失效」 | 门禁四条每任务后全绿；参数化**先门禁后命令面**；小步提交 |
+| R1 | **触碰大量命令与路由（设计期估算约 117 命令 + 99 路由，当前以 `npm run check:api` 为准）+ 门禁 + 全部既有测试** | 任何一处漂移都是「构建全绿但某端静默失效」 | 门禁四条每任务后全绿；参数化**先门禁后命令面**；小步提交 |
 | R2 | **`variant` 双义清理漏改** | 静默读到 `undefined`（前端不报错） | 删除时点严格（前端新字段完全替代后才删）；加护栏测试 |
 | R3 | **网关宿主泛化撞 axum 同路径 merge panic** | 运行期直接崩 | 各平台各持 router + 不同挂载前缀 / 显式路径所有权；**不合并结构体** |
 | R4 | **`PickPolicy` 默认值被改** | **静默改 WorkBuddy 选号**（`expiry_urgency_weight=50` / `deterministic=false` 是 WB 基线） | 只允许**有意识的**基线变更（改默认值必须同步 `docs/specs/` + 护栏断言 + issue 记录）；其它产品线一律显式覆写（`trae_pick_policy()` 式）。★ 2026-12-14 因 issue #286 把默认值从 `0` 调到 `50`：WB 此前只有「已快过期占比」因子，`soonestExpireAt` 无人读取 |
@@ -521,7 +521,7 @@ graph TD
 9. **网关泛化后**：WB 网关（57891）与 Trae 网关（7864）**仍各自端口**；启动**不 panic**；两网关管理面各自独立。
 10. **`PickPolicy` 默认值符合现行基线**（`expiry_urgency_weight=50` / `deterministic=false`；`0 → 50` 是 issue #286 的有意变更），Trae 仍走 `trae_pick_policy()` 覆写。
 11. **删除后账号出现在回收站且可恢复**：删除 N 条 ⇒ `account_trash_list(scope)` 返回 N 条；`account_restore` 后回到 live 且**凭据无损**；删除前后「live 数量 + trash 数量」**守恒**（不丢、不重）。
-12. **按 uid 批删不再静默空转**：用 `uid` 选批删 ⇒ 实际移入 trash 的条数 **== 选中条数**（**≠ 0**）；软删除 / 恢复 / 永久删除**共用同一 `id|uid` 谓词**（可 grep 断言 `delete_account_from_path` 已改用 `resolve_account_key`）。
+12. **按 uid 批删不再静默空转**：用 `uid` 选批删 ⇒ 实际移入 trash 的条数 **== 选中条数**（**≠ 0**）；软删除 / 恢复 / 永久删除**共用同一 `id|uid` 谓词**（可 grep 断言删除路径已改用 `resolve_account_key`）。
 13. **永久删除需二次确认**：`account_purge` / `account_trash_clear` 走 danger 二次确认 Dialog；未确认**不执行**；purge 后**关联凭据 / 快照一并删除**（trash 记录与凭据文件都不在）。
 14. **回收站留存策略生效**：超过 N 天（默认 30）的条目在启动维护时被 `sweep_trash_for` 清理；超过上限（默认 200 条）时最旧条目被清理；UI **显示每条到期时间**。
 15. **回收站按 scope 隔离且 fail-closed**：`account_trash_list("wb-cn")` 与 `account_trash_list("trae-global")` **互不可见**；非法 scope（如 `trae-glboal`）⇒ `Err` 且**不落盘**（与验收 4 同源）。

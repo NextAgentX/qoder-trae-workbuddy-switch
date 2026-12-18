@@ -160,22 +160,23 @@
 
 **明显的单产品硬编码：**
 
-- **`BackgroundTask` 是扁平枚举**（`src-tauri/lib.rs:40`、`server/main.rs:42`，两份逐字重复），出现 `TraeCreditsRefresh` 这种「产品名进枚举名」的条目。
-- **命令面成对复制**：117 条 Tauri 命令中 48 条 Trae 前缀；**99 条 server 路由中 45 条 `/api/trae/*`（36 条业务 + 9 条网关）**。
+- **`BackgroundTask` 是扁平枚举**（2026-10-03 设计期快照：`src-tauri/lib.rs` 与 `server/main.rs` 两份逐字重复；2026-12-18 复核：表本体已二维化到 `crates/buddy-switch-core/src/modules/background.rs`，两宿主保留 `spawn` 分支），当时出现 `TraeCreditsRefresh` 这种「产品名进枚举名」的条目。
+- **命令面成对复制**（2026-10-03 设计期实测快照：117 条 Tauri 命令中 48 条 Trae 前缀；99 条 server 路由中 45 条 `/api/trae/*`（36 条业务 + 9 条网关）；当前计数以 `npm run check:api` 为准）。
   但 `get_accounts` ↔ `get_trae_accounts` **不是全部一一对应**——48 条 Trae 命令中约 18 条（保守）概念上 Trae 独有
   （`trae_merge_legacy_regions` / `trae_group_op` / `trae_refresh_jwt` / `trae_clear_cooldown` / `trae_reset_device` /
   `trae_backup|restore|delete_profile` / `get_trae_variants|capabilities|env|client_models` / `trae_save_login` /
   `trae_oauth_cancel` …），WB 侧无同名概念，**无法并入 `cmd(scope)`**。详见 §2.4。
-- **网关宿主是「平行且有意不复用」，不是「逐字复制」**：`gateway_host.rs` 与 `trae_gateway_host.rs` 各 91 行，
-  但 `trae_gateway_host.rs:3` 自述二者平行、**互不复用**——理由是 axum 同路径 `merge` 会 panic（两个 router 若
-  都声明同一路径，合并即失败）。**且共有两对，不止一对**：crates 侧一对，`src-tauri/gateway.rs`(84 行) +
-  `trae_gateway.rs`(88 行) 是第二对。方案 P5 若只处理 crates 侧会漏掉一半。
-- **WB 侧的程序位是硬编码模块**：`codebuddy_cli.rs`(1263 行) / `codebuddy_cn_ide.rs`(1303 行) / `vscode_cn_inject.rs`——复用 WB 账号库但**没有表驱动**，第三个程序位无处安放。
-- **`TraeVariant` 单轴与 `TraeRegion`×`TraeProgram` 双轴并存**（`trae/variant.rs:611` 自述「过渡态」），新旧两套遍历入口易误用。
+- **网关宿主是「平行且有意不复用」，不是「逐字复制」**：`gateway_host.rs` 与 `trae_gateway_host.rs`
+  （2026-10-03 实测各 91 行，当前行数以源码为准），
+  但 `trae_gateway_host.rs` 模块头自述二者平行、**互不复用**——理由是 axum 同路径 `merge` 会 panic（两个 router 若
+  都声明同一路径，合并即失败）。**且共有两对，不止一对**：crates 侧一对，`src-tauri/gateway.rs` +
+  `trae_gateway.rs` 是第二对（2026-10-03 实测 84 / 88 行，当前以源码为准）。方案 P5 若只处理 crates 侧会漏掉一半。
+- **WB 侧的程序位是硬编码模块**：`codebuddy_cli.rs` / `codebuddy_cn_ide.rs` / `vscode_cn_inject.rs`（2026-10-03 实测分别约 1263 / 1303 / 673 行，当前行数以源码为准）——复用 WB 账号库但**没有表驱动**，第三个程序位无处安放。
+- **`TraeVariant` 单轴与 `TraeRegion`×`TraeProgram` 双轴并存**（`trae/variant.rs` 模块头自述「过渡态」；行号以当前源码为准），新旧两套遍历入口易误用。
 
 **结论**：加**区域**在 Rust 侧近零成本（数据表 + 后缀命名），但**端到端不为零**——前端还需改
 `src/lib/region.ts` 的 `REGION_DESCRIPTORS`、i18n 词条（`shared.region.*`），Trae 侧还需动 `region.rs` 的 region 轴。
-加**平台**则要走「复制 trae 模块（28,029 行）+ 改**至少 10 处**注册点」的路（实测清单见 §4）。这是当前架构最大的扩展瓶颈。
+加**平台**则要走「复制 trae 模块（2026-10-03 实测约 28,029 行，当前以 `git ls-files` 实测为准）+ 改**至少 10 处**注册点」的路（实测清单见 §4）。这是当前架构最大的扩展瓶颈。
 
 ---
 
@@ -300,7 +301,7 @@ gateway_key_create(scope, ...)
 legacy-merge / variants / capabilities / env / client-models / save-login / oauth-cancel…），
 **没有 `scope` 化语义**——硬套 `trae_xxx(scope)` 只会把平台名藏进参数，是假收敛。
 这些命令**保留平台命名空间**（`trae_*` 前缀就是它们的正确形态）。
-可参数化的实际规模约 **30/48**，收益应从「减半」下调为「约三分之一」。
+可参数化的实际规模经 P5 落地前复核为 **10/48**（旧写「约 30/48」已证伪：那 30 行里有 20 行实际不可参数化，口径见 `P5-ARCH.md` §2.3），收益应从「减半」下调为「约三分之一」。
 
 **兼容策略（含安全要求）**：旧命令名保留为**别名转发**（同一实现，多一个名字），不删。但必须满足：
 
@@ -347,21 +348,21 @@ v2 初稿这句话**只对「新增命令」成立，对存量一个都不减**�
 所以下面四条是 P5 的**硬前置**，不是可选优化：
 
 **(1) scope 解析必须 fail-closed。**
-现状三处解析**全部 fail-open**（未知 / 空 / 缺 → 回落 `Cn` / `TraeWork`）：
-`src-tauri/src/commands.rs:22-40`、`core/modules/region.rs:129-131`、`server/src/api.rs:265-286`。
+现状三处解析**全部 fail-open**（未知 / 空 / 缺 → 回落 `Cn` / `TraeWork`；2026-10-03 设计期快照，P5 已改为 fail-closed）：
+`src-tauri/src/commands.rs`（`parse_region` / `parse_trae_variant`）、`core/modules/region.rs`（`parse_region_filter`）、`server/src/api.rs`（`parse_region` / `parse_trae_variant`）；行号以当前源码为准。
 参数化后，`accounts_list("trae-glboal")` 会**静默读写 `trae-cn` 的库**——用户会看到「账号凭空消失」。
 ⇒ `Scope::parse` 一律返回 `Result`，未知 / 空 / 缺 **Err 拒绝**，**绝不 default**。
 这与既有先例一致：`BUDDY_SWITCH_HOME` 非法时独立服务**拒绝启动**（exit 2），而不是静默回落。
 
 **(2) capability 必须在命令分发层校验，不能只靠 UI 隐藏。**
-后端现有 `platform.rs:1326` 的 `capabilities()` 只是**诊断用的 unsupported 列表**，不是执行门控；
+后端现有 `trae/platform.rs` 的 `capabilities()`（2026-10-03 设计期实测约在 1326 行，当前行号以源码为准）只是**诊断用的 unsupported 列表**，不是执行门控；
 Tauri 自定义命令对 webview **全可达**。⇒ 新平台漏配 `accountDelete` 时，UI 不显示按钮，
 但命令**仍可被调用**——能力被静默开启。
 ⇒ `ProductSpec.capabilities` 必须在**命令分发入口**校验：缺能力 → `Err`（**默认拒绝**）。
 
 **(3) 破坏性操作要有后端支撑，不能只有 UI 承诺。**
-`core/.../account.rs:40-48` 的 `delete_account_from_path` 是硬 `retain` + 原子覆写，**无回收站 / 软删除**，
-现有文案明写「此操作不可撤销」。而 §3.5 承诺「成功后 toast 可撤销」——**后端没有任何支撑**。
+`core/modules/account.rs` 早期的 `delete_account_from_path` 是硬 `retain` + 原子覆写（2026-10-03 设计期快照；该函数现已不存在，软删除 / 回收站已落地，见 `P5-ARCH.md` §2.7），当时**无回收站 / 软删除**，
+现有文案明写「此操作不可撤销」。而 §3.5 承诺「成功后 toast 可撤销」——**当时后端没有任何支撑**。
 ⇒ 二选一：实现软删除（移入 `accounts.trash.<region>.json`），或删除前自动快照；
 批量删除 > N 条需二次确认；每次破坏性操作记录 `scope + 数量` 审计日志。
 ⇒ 另注：删除只匹配 `id`，而查找 / 备注匹配 `id` **或** `uid`——按 `uid` 选批删会**静默空转**，需统一。
@@ -371,7 +372,7 @@ Tauri 自定义命令对 webview **全可达**。⇒ 新平台漏配 `accountDel
 会用 A 的 id 打 B 的库（或静默空转）。⇒ 选中集合键 = `(scope, id)`，**切换 scope 即失效清空**。
 
 > ✅ **已做对、P5 必须守住的隔离根基**：所有路径都由**类型化枚举**派生，raw scope 字符串**从不进路径**
-> （`core/modules/region.rs:242`、`core/modules/trae/paths.rs:71-113`）；账号 / 凭据 / 快照 / 缓存均按 region 分家；
+> （`core/modules/region.rs` 的 `accounts_file_for`、`core/modules/trae/paths.rs` 的 `scoped_file*` 家族；行号以当前源码为准）；账号 / 凭据 / 快照 / 缓存均按 region 分家；
 > server 仅绑 `127.0.0.1`；`safe_slot_name` 拦路径穿越。P5 改造时**唯一不能破的规则**是：
 > **「字符串 → 解析成枚举 → 查表派生路径」，中间任何一步都不许用原始字符串**。
 
@@ -722,7 +723,7 @@ v2 初稿只定义了四态，但原型里**已经实现了**其中几种（§8 
 | **行内 span**（如排期某小时无内容） | ❌ 不用 —— 不是区块级 |
 | **已有更丰富形态的**（如「标题 + 可能原因列表 + 出口」） | ❌ **不要降级替换** —— 它比 `EmptyState` 更强 |
 
-**② 「加载态」与「按钮操作中」是两类，别混**（本仓实测：65 处 `<Loader2>` 多在按钮内）：
+**② 「加载态」与「按钮操作中」是两类，别混**（2026-10-03 实测 65 处 `<Loader2>` 多在按钮内；当前数量以全仓 grep 为准）：
 
 | 状态 | 唯一形态 | 判据 |
 |:---|:---|:---|
@@ -731,7 +732,7 @@ v2 初稿只定义了四态，但原型里**已经实现了**其中几种（§8 
 | **慢加载**（同一区块等太久） | 骨架**上方**一行 `<SlowLoadHint>`（`role="status"` + 可选重试） | 慢与卡死原本不可区分；只陈述「还在等」，**不做百分比**（本仓拿不到进度） |
 | 文字型「加载中…」 | **禁止** | 占位没有形状，加载完会跳动 |
 
-⚠️ 这条不写清就会出事：把 65 处 `<Loader2>` 无脑换成 `Skeleton`，**按钮会变成骨架屏**。
+⚠️ 这条不写清就会出事：把 `<Loader2>` 无脑换成 `Skeleton`，**按钮会变成骨架屏**。
 
 **③ 「慢加载」不是第六种状态，而是加载态的时长分级**（2026-11-09，#188）：
 
@@ -1621,7 +1622,7 @@ sk-uni-…          /health /status /v1/models
 
 - **不合并 router**：三套网关的 `/v1/models`、`/v1/chat/completions` **逐字重叠**，axum 同路径 `merge` 是**运行期 panic**（有护栏测试 `two_products_own_overlapping_paths`）。⇒ 三个端口、三套 Key 库、三份配置。
 - **不复制状态**：两个 `shared_state()` 都是进程内单例 ⇒ 统一入口**直接借用**，零状态复制。它自己不持有账号池。
-- **命名空间 = `{客户端名}-{区域}`**：默认 4 条（`wb-cn` / `wb-global` / `trae-cn` / `trae-global`，由 `Scope::all()` **派生**），扩展层 4 条（`traework-*` / `traecode-*`，手写、默认关）。
+- **命名空间 = `{客户端名}-{区域}`**：默认启用集由 `Scope::all()` **派生**（2026-12-18 实测 6 条：`wb-cn` / `wb-global` / `trae-cn` / `trae-global` / `qoder-cn` / `qoder-global`）；扩展层（`traework-*` / `traecode-*`）2026-12-18 已整层清空（issue #28），详见 `UNIFIED-GATEWAY-ARCH.md` §2.4。
 
 #### 3.20.3 三条硬边界（违反即静默出错）
 
@@ -1659,11 +1660,11 @@ sk-uni-…          /health /status /v1/models
 |:--|:---|:---|:---|
 | 1 | `src/platforms/foo.ts`（新增） | 一个 `PlatformDescriptor`：`regions` / `programs` / `capabilities` / `destinations` / `loadScopeStatus` | ✅ |
 | 2 | `src/platforms/registry.ts` | `PLATFORMS` 加一行 + `PLATFORM_LIST` 加一项 | ✅ |
-| 3 | **`src/lib/api.ts`** | **111 条 ROUTES + 123 个导出函数 + `DEMO_READ_COMMANDS`**。每平台一套 wrapper。若不做 §2.4 的参数化，加 Foo 要再写约 48 个函数 + 48 条 ROUTES | ❌ |
+| 3 | **`src/lib/api.ts`**（现为 `src/lib/api/` 分模块桶文件） | **ROUTES 条目 + 导出函数 + `DEMO_READ_COMMANDS`**（2026-10-03 实测 111 条 ROUTES / 123 个导出函数；当前计数以 `npm run check:api` 为准）。每平台一套 wrapper。若不做 §2.4 的参数化，加 Foo 要再写约 48 个函数 + 48 条 ROUTES | ❌ |
 | 4 | **`src/locales/zh.ts` + `en.ts` + `domains/*`** | `TranslationKey = keyof typeof zh` 是**编译期类型** ⇒ 新平台的名称 / 区域名 / 程序位名**必须补词条**，否则 `tsc` 直接红 | ❌ |
-| 5 | **`src/lib/screenshot-demo.ts`** | **44 个 case**，且 `check-api-contract.cjs` 第 6 条**强制**「每个只读命令必须有 case」 | ❌ |
-| 6 | **`src/components/gateway/`** | 网关 UI 也是 5:5 复制（4 组 `trae-*` 组件，共 9 个文件），**它们不是「页面组件」**，初稿的「页面组件零改动」不覆盖这里 | ❌ |
-| 7 | **`src/stores/*` 缓存键** | `accounts.ts`(259) / `gateway.ts`(201) / `resources.ts` 的 SWR 键**必须编码全部影响结果的入参**（含 `scope`）；WB 用领域 store、Trae 用通用 SWR，**store 层尚未抽象** | ⚠️ 仅间接 |
+| 5 | **`src/lib/screenshot-demo.ts`** | **demo case 集合**（2026-10-03 实测 44 个；当前以 `npm run check:api` 的 `demoCase` 计数为准，2026-12-18 为 114），且 `check-api-contract.cjs` 第 6 条**强制**「每个只读命令必须有 case」 | ❌ |
+| 6 | **`src/components/gateway/`** | 网关 UI 也是 5:5 复制（`trae-*` 组件组；2026-10-03 实测 4 组 9 个文件，当前文件数以 `git ls-files` 为准），**它们不是「页面组件」**，初稿的「页面组件零改动」不覆盖这里 | ❌ |
+| 7 | **`src/stores/*` 缓存键** | `accounts.ts` / `gateway.ts` / `resources.ts`（2026-10-03 实测约 259 / 201 行，当前以源码为准）的 SWR 键**必须编码全部影响结果的入参**（含 `scope`）；WB 用领域 store、Trae 用通用 SWR，**store 层尚未抽象** | ⚠️ 仅间接 |
 
 > 「页面组件零改动」这句话**本身是对的**（`AccountsWorkspace` / `UsageWorkspace` / `GatewayWorkspace` / `SettingsWorkspace` 只吃 `scope + platform`）——
 > 但它只覆盖**页面**，不覆盖**路由封装、词条、演示数据、网关组件、缓存键**。
@@ -1677,9 +1678,9 @@ sk-uni-…          /health /status /v1/models
 | 3 | **`crates/buddy-switch-core/src/modules/mod.rs`** | 新增模块**必须**加 `pub mod foo;`，初稿只说「新增目录」 |
 | 4 | **`src-tauri/src/commands.rs` + `generate_handler!`** | 别名保留 ⇒ 存量条目**一条不减**；新增命令仍需登记 |
 | 5 | **`crates/buddy-switch-server/src/api.rs`** 的 `.route` 注册 | 同上。⚠️ 初稿写的 `api_routes.rs` **这个文件不存在**，路由实际在 `buddy-switch-server/src/api.rs::api_routes()` |
-| 6 | **两份 `BackgroundTask` 注册表**（`src-tauri/lib.rs` + `server/main.rs`） | 项目硬约束「两个宿主各一份，是唯一事实来源」；§2.4 的二维化只是把**表本体**移进 core，两侧的 `spawn` 分支仍需按平台补 |
-| 7 | **`src-tauri/src/gateway.rs` + `trae_gateway.rs`** | **第二对网关宿主**（84 + 88 行）。初稿只提了 crates 侧那一对 |
-| 8 | **`crates/buddy-switch-gateway/src/lib.rs` + `trae/mod.rs`** | 网关**路由**各 5 条、两套 router，加平台要新网关模块 |
+| 6 | **`BackgroundTask` 注册表**（表本体已二维化到 `crates/buddy-switch-core/src/modules/background.rs` 的 `TASKS`；`src-tauri/lib.rs` + `server/main.rs` 保留各自 `spawn` 分支） | 项目硬约束「两个宿主各保留 `spawn` 分支」；表本体在 core 作单一事实来源，两侧的 `spawn` 分支仍需按平台补 |
+| 7 | **`src-tauri/src/gateway.rs` + `trae_gateway.rs`** | **第二对网关宿主**（2026-10-03 实测 84 + 88 行，当前以源码为准）。初稿只提了 crates 侧那一对 |
+| 8 | **`crates/buddy-switch-gateway/src/lib.rs` + `trae/mod.rs`** | 两套 router（2026-10-03 实测各约 5 条 `.route`，当前以源码 / `npm run check:api` 为准），加平台要新网关模块 |
 | 9 | **`crates/buddy-switch-core/src/modules/trae/paths.rs` 式路径派生** | 新平台需要自己的 `region_scoped_file_name` / `safe_slot_name` 对应实现 |
 | 10 | **`scripts/check-api-contract.cjs`** | 门禁本身要更新：三方一致校验、单 Value 形状、**scope fail-closed**、以及**第 3 条「ROUTES 不得有死路由」与别名转发的冲突** |
 
@@ -1736,7 +1737,7 @@ sk-uni-…          /health /status /v1/models
 
 > ⚠️ **P3 的两条口径修正（2026-10-03，实测后回写）**：
 >
-> 1. **「加载态写法数 = 1」按字面执行会改坏代码**：本仓有 **65 处 `<Loader2>`**，
+> 1. **「加载态写法数 = 1」按字面执行会改坏代码**：本仓有大量 `<Loader2>`（2026-10-03 实测 65 处，2026-12-18 全仓 grep 为 223 处，随实现增长），
 >    其中多数在**按钮内**表示「操作进行中」—— 那是**另一类状态，不是加载态**。
 >    无脑换成 `Skeleton` 会把按钮变成骨架屏。**正确口径**：
 >    **区块 / 页面的首次加载占位 → `<Skeleton>`**；**按钮操作中 → `<Loader2>`**；
@@ -1767,7 +1768,7 @@ sk-uni-…          /health /status /v1/models
 > ⇒ **「抽片段」是低风险的减重复**：不改变组件结构、不动数据流，
 > 只把**逐字重复且已漂移**的小函数收敛到一处。
 | **P4** | 账号工作台能力：搜索 / 排序 / 分组 / 卡片·表格切换 / 批量操作 / 抽屉详情 / 程序位常显 | 卡片可点区 ≤ 4；跨区域找 TraeCode 按钮不再需要先切区域 | 新工具栏独立组件，隐藏即回退 |
-| **P5** | 后端收敛：`ProductSpec` 表 + 命令面参数化（**仅 ~30/48 可参数化**）+ `BackgroundTask` 二维化 + 网关宿主泛化（旧命令名保留别名）；★ **WB 三程序位（`codebuddy_cli`/`codebuddy_cn_ide`/`vscode_cn_inject`）表驱动化**；★ **`variant` 双义清理**；**前置：先改 `check-api-contract.cjs` 与 §2.5 的四条安全边界** | 新增平台的**新增命令**注册点 = 2；★ 加第 3 个 WB 程序位无需改代码 | 旧命令名是别名 ⇒ 命令面可回退；表驱动改动可回退到硬编码 |
+| **P5** | 后端收敛：`ProductSpec` 表 + 命令面参数化（**实测 10/48 可安全参数化**，旧写「约 30」已证伪，见 `P5-ARCH.md` §2.3）+ `BackgroundTask` 二维化 + 网关宿主泛化（旧命令名保留别名）；★ **WB 三程序位（`codebuddy_cli`/`codebuddy_cn_ide`/`vscode_cn_inject`）表驱动化**；★ **`variant` 双义清理**；**前置：先改 `check-api-contract.cjs` 与 §2.5 的四条安全边界** | 新增平台的**新增命令**注册点 = 2；★ 加第 3 个 WB 程序位无需改代码 | 旧命令名是别名 ⇒ 命令面可回退；表驱动改动可回退到硬编码 |
 | **P6** | 加速器：⌘K 命令面板 / 作用域快捷键（**动态生成，见 §3.1**）/ 撤销 toast / 首次引导 | 高频任务 3 步内完成 | 纯新增，可关闭 |
 | **P7** | **全局备份与恢复**（v2.2 新增）：备份 envelope 契约（§2.6）+ 设置页「备份与恢复」（§3.14）+ 导出分区勾选 + 凭据开关 + 导入预览与冲突策略 + 导入前自动快照 | 4 个作用域一次导出/导入；**不含凭据时文件内搜不到 token 键**；**重复导入幂等**；未知 scope 拒绝；往返语义一致 | 账号级导入导出保留 ⇒ 可回退；导入前自动快照 ⇒ 可恢复 |
 | **P8** | **会话工作台**（v2.3 新增，§3.15）：侧栏第 6 项；客户端大卡片 Tab + 会话组列表 + 状态筛选 + 会话关联图 + 分歧处理 + 批量安全同步 + 统一重启确认流程 | 能一眼看出「哪些副本落后 / 分叉」；**同步是加法且可见**；分叉时必须显式选择保留哪一份；三个程序位共用同一条重启确认流程 | 会话入口可被用户关闭（§3.2）⇒ 关掉即回退到「没有这一项」；同步为加法 ⇒ 不会破坏已有内容 |
@@ -1778,11 +1779,11 @@ sk-uni-…          /health /status /v1/models
 | **P13** | **参考实现对齐**（2026-10-13 新增）：把外部参考项目里**可纳入**的功能排进期次（含决策编号勘误表） | 本文档只做排期；验收项在各自 TASKS 文档里 | 纯文档，无代码回滚面 |
 | **P14** | **会话跨客户端 + 关联表升级**（2026-10-13 新增）：把「同一份会话在各账号的副本」升级为可持久化的关联模型（成员三态 / 逐成员对基线 / 落文件的乐观令牌） | 关联状态必须由**内容指纹**派生（不是「谁的时间新」）；分歧无法自动合并 ⇒ 必须先选保留哪一份 | 同步是**加法**（只追加不覆盖）⇒ 不会破坏已有内容 |
 | **P15** | **外部 Agent 会话监听**（2026-10-14 新增，D43–D46）：往客户端 `settings.json` 装 hook，把客户端里发起的任务状态送进 P9 悬浮窗。**形态 = 宿主内 + 零周期任务 + 复用 P9 窗口** | S1–S4 已落地；**真实现场验证**（装 hook → 收事件 → 四态渲染 → 点回原会话）待做 | 需用户**显式开启**、随时可关闭还原；装 / 卸都走客户端设置托管（写前备份 + 客户端运行中拒写） |
-| **P16** | **统一入口**（2026-10-14 新增，§3.20；详见 `UNIFIED-GATEWAY-ARCH.md`）：新增第三个网关产品线，单端口 `57892` + 单套 Key + 模型 id 带命名空间前缀，把两个产品线的模型合成**一个 provider** | 命名空间解析**整段精确匹配**（禁前缀）；裸模型名**一律 400**；`trae-*` 的 `/v1/responses` 返回 **501**；关掉统一入口**不影响** 57891 / 7864 | **默认关**；三个入口各自独立监听 ⇒ 关掉即回退；命名空间表由 `Scope::all()` 派生 ⇒ 加平台零 UI 改动 |
+| **P16** | **统一入口**（2026-10-14 新增，§3.20；详见 `UNIFIED-GATEWAY-ARCH.md`）：新增第三个网关产品线，单端口 `57892` + 单套 Key + 模型 id 带命名空间前缀，把两个产品线的模型合成**一个 provider** | 命名空间解析**整段精确匹配**（禁前缀）；裸模型名**一律 400**；`trae-*` 的 `/v1/responses` 曾返回 501（**2026-10-22 已补齐**，现直接分派，见 `UNIFIED-GATEWAY-ARCH.md` §4.3-③）；关掉统一入口**不影响** 57891 / 7864 | **默认关**；三个入口各自独立监听 ⇒ 关掉即回退；命名空间表由 `Scope::all()` 派生 ⇒ 加平台零 UI 改动 |
 
 **为什么 P1 必须先于 P2**：P1 只改状态容器、不动视觉，风险最低、收益最高。跳过 P1 直接做 P2，会同时引入「布局变更」与「状态变更」两个变量，回归时无法归因。
 
-**为什么 P5 最后**：命令面参数化会一次性触碰 117 条命令 + 99 条路由 + `check-api-contract.cjs` 门禁 + 全部既有测试。它必须在 UI 稳定之后做，否则每次 UI 迭代都要在两套命令面上同步。
+**为什么 P5 最后**：命令面参数化会一次性触碰大量命令与路由（2026-10-03 设计期估算约 117 条命令 + 99 条路由，当前以 `npm run check:api` 为准）+ `check-api-contract.cjs` 门禁 + 全部既有测试。它必须在 UI 稳定之后做，否则每次 UI 迭代都要在两套命令面上同步。
 
 **★ 为什么 P5 必须先改门禁再动命令面**：保留旧命令名作别名 ⇒ 旧 ROUTES 条目会立刻变成**死路由**，
 撞上 `check-api-contract.cjs` 第 3 条。若不先调整门禁规则，改造第一步就红，且红的原因与真实缺陷无关（假失败）。
@@ -1997,14 +1998,16 @@ sk-uni-…          /health /status /v1/models
 
 | 套件 | 守什么 | 断言数 |
 |:---|:---|:---|
-| `verify-demo.cjs` | **契约**：骨架、导航、搜索/IME、能力开关、命令面板、抽屉向导流程 | 36 |
-| `verify-behaviors.cjs` | **行为**：数据自洽、真实聚合、错误态与重试、部分失败、会话树计数、能力门控、账号池排他、程序位多对多绑定、权限自愈点击、**图表完整性与形状**、按作用域取值 | 59 |
+| `verify-demo.cjs` | **契约**：骨架、导航、搜索/IME、能力开关、命令面板、抽屉向导流程 | 49 |
+| `verify-behaviors.cjs` | **行为**：数据自洽、真实聚合、错误态与重试、部分失败、会话树计数、能力门控、账号池排他、程序位多对多绑定、权限自愈点击、**图表完整性与形状**、按作用域取值 | 175 |
+
+> 断言数为 2026-12-18 实测（`verify-demo.cjs` 49 passed、`verify-behaviors.cjs` 175 passed）；断言数随原型演进，以脚本实际输出为准。
 
 ```bash
 export NODE_PATH="<managed node workspace>/node_modules"   # 需要 jsdom（装在隔离工作区，别往项目里装）
 
-node docs/prototype/verify-demo.cjs         # 36 passed / 0 failed
-node docs/prototype/verify-behaviors.cjs    # 59 passed / 0 failed
+node docs/prototype/verify-demo.cjs         # 49 passed / 0 failed（2026-12-18 实测）
+node docs/prototype/verify-behaviors.cjs    # 175 passed / 0 failed（2026-12-18 实测）
 
 # 变异注入：把缺陷塞回去，**期望测试变红**。全绿说明断言在空转。
 node docs/prototype/verify-demo.cjs      --mutate=boot        # 去掉启动渲染（白屏）
@@ -2208,7 +2211,7 @@ B="file:///D:/_03_WorkBuddy/workbuddy-switch/docs/prototype/index.html"
 
 | 陈述 | 依据 |
 |:---|:---|
-| 会话复制**只有 WorkBuddy 桌面**有 | `copy_sessions_for_switch` 的调用点在 `switch.rs:93`（WB 账号切换路径） |
+| 会话复制**只有 WorkBuddy 桌面**有 | `copy_sessions_for_switch`（定义在 `session.rs`，调用点在 `linked_workbuddy.rs` 的 WB 账号切换路径；行号以当前源码为准） |
 | CodeBuddy IDE / CLI **没有**会话复制 | 它们的切换是各自独立模块（`codebuddy_cn_ide.rs` / `codebuddy_cli.rs`） |
 | Trae **没有**会话能力 | `modules/trae/` 内无会话列表 / 复制 / 关联实现（命中的 `SessionDead` 是凭据失效错误类型） |
 | ~~本仓**只有「复制」没有「关联」**~~ → **2026-10-14 已失效：关联能力已落地** | `session.rs`：`list_replica_groups_for` / `group_fingerprint` / `sync_session_replica_for` / `sync_session_replicas_for` / `unify_replica_between_files` / `unify_session_replicas_for`。⚠️ **实现路线与 P14-TASKS 描述的「持久化关联表」不同** —— 本仓走**内容指纹派生**（每次重算，不落关联账本），所以**没有** `session_link.rs` |
@@ -2220,19 +2223,19 @@ B="file:///D:/_03_WorkBuddy/workbuddy-switch/docs/prototype/index.html"
 
 | 陈述 | 依据 |
 |:---|:---|
-| `POST /v1/messages` **已支持**（含流式） | `gateway/src/lib.rs:73`（WB）+ `trae/mod.rs:634`（Trae）；`routes/messages.rs` 247 行 |
-| 认证**同时接受** `x-api-key` 与 `Authorization: Bearer` | `gateway/src/routes/mod.rs:20` |
+| `POST /v1/messages` **已支持**（含流式） | `gateway/src/lib.rs`（WB）+ `trae/mod.rs`（Trae）；`routes/messages.rs`（行数随实现变动，2026-12-18 实测 534 行） |
+| 认证**同时接受** `x-api-key` 与 `Authorization: Bearer` | `gateway/src/routes/mod.rs`（API Key 提取函数；行号以当前源码为准） |
 | 模型清单三级来源**已存在** | `catalog.rs` 的 `CatalogSource::{Live, Cached, Builtin}` + `fetched_at` + `note` |
 | ~~**模型禁用不存在**~~ → **2026-10-14 已失效：已落地** | `crates/buddy-switch-gateway/src/disabled_models.rs`；按 `(region, 模型id)` 存，**两个出口共用唯一判断点** `is_disabled`（`/v1/models` 过滤 + 调用路径硬拒 403 `model_disabled`） |
 | 已有「模型前缀路由 + 拒绝」机制可复用 | `model_route.rs` 的 `split_model_prefix` / `decide` / `rejection_message` |
-| **统一入口的命名空间表已存在** | `core/modules/gateway_namespace.rs`：派生层由 `Scope::all()` 生成（4 条）+ 扩展层手写（4 条，默认关）；**解析只做整段精确匹配** |
+| **统一入口的命名空间表已存在** | `core/modules/gateway_namespace.rs`：派生层由 `Scope::all()` 生成（2026-12-18 实测 6 条）+ 扩展层 `TRAE_PROGRAM_NAMESPACES` 已清空（issue #28）+ 外部平台 `doubao`（默认关）；**解析只做整段精确匹配** |
 | **网关共有三套产品线** | `gateway/src/{lib.rs(WB), trae/mod.rs(Trae), unified/(统一)}` + 三个宿主（`gateway_host.rs` / `trae_gateway_host.rs` / `unified_gateway_host.rs`） |
 
 ### D-4 前端组件
 
 | 陈述 | 依据 |
 |:---|:---|
-| `src/components/ui/` 实有 **24** 个（2026-10-14 复核，原记录为 16 个） | 逐个 `ls` 核对；新增的含 `card-head.tsx` / `seg.tsx` / `empty-state.tsx` / `chart.tsx` 等（清单见附录 C） |
+| `src/components/ui/` 实有 **27** 个 tsx（2026-12-18 逐个 `ls` 核对；2026-10-14 复核记录为 24 个，v2.3 原记录为 16 个） | 逐个 `ls` 核对；新增的含 `card-head.tsx` / `seg.tsx` / `empty-state.tsx` / `chart.tsx` / `textarea.tsx` 等（清单见附录 C） |
 | 本方案需补 **12 类**组件 | 附录 C |
 
 ---
