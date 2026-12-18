@@ -18,7 +18,7 @@
 | `crates/buddy-switch-gateway` | 108 文件 / 91,196 行（src 89 / 84,056） | 四栈 State：`state.rs:614`、`trae/mod.rs:499`、`qoder/mod.rs:277`、`unified/state.rs:26`；`pool/mod.rs` 5,995 |
 | `crates/buddy-switch-server` | 7 文件 / 12,507 行 | `api.rs` 10,743 行 / **341 条 `.route(`** / 386 async fn |
 | `src-tauri` | 13 文件 / 11,758 行 | `commands.rs` 7,172 行 / **242 个 `#[tauri::command]`** |
-| 前端 `src/` | 417 文件 / 121,384 行 | `api.ts` 6,129、`types.ts` 3,413、`trae-types.ts` 1,406；四账号页合计 10,541 行；vitest 39 文件 / 254 用例（pages 零测试） |
+| 前端 `src/` | 417 文件 / 121,384 行 | 原 `api.ts` 6,129、`types.ts` 3,413、`trae-types.ts` 1,406；2026-12-18 已按域拆为 `src/lib/{api,types,trae-types}/*.ts` + barrel（导出 498/235/66 不变）；四账号页合计 10,541 行；vitest 39 文件 / 254 用例（pages 零测试） |
 | CI（`.github/workflows/pr-check.yml`） | 4 job | ubuntu：fmt + clippy（非阻断，约 280+ 历史提示）+ `cargo test --workspace --test-threads=1`；macOS：`check` core+gateway + **仅 core lib 测试**；Windows：**仅 `cargo check --workspace --all-targets`，不跑测试** |
 | 平台条件编译 | Windows `cfg` 120 处、macOS 143 处 | crates + `src-tauri/src` |
 | 提交热度 | 近 150 次提交中 36 次触及 5 个大文件；近 30 天 334 次提交 | `api.rs` 16、`commands.rs` 14、`api.ts` 12、`types.ts` 11、`relay.rs` 9 |
@@ -97,6 +97,7 @@
 |:--|:--|:--|:--|
 | WS-1 文档止血与台账同步 | 已完成（2026-12-18） | 9 份改动文档 231 个链接/锚点校验通过 | UCP 头注、README 索引、P5/PLAN/UNIFIED-GATEWAY-ARCH、附录 B G05、B2/WP-E/X2 验收均已回写 |
 | WS-2 切号后在位确认 | 已完成（2026-12-18） | `cargo test -p buddy-switch-core --lib -- switch` 68 passed（switch::tests 16，含新增 10 失败/成功路径用例） | `switch.rs` 常量 12s / 300ms；失败返回 Err 附备份路径；不自动回滚认证文件 |
-| WS-3 CI/门禁安全网 | 已完成（2026-12-18，仅语法验证） | `node --check` 通过；js-yaml 解析新 workflow 通过 | 新增 `.github/workflows/rust-windows-tests.yml`（schedule + workflow_dispatch，非 PR 阻断）；首次真实运行需合并后在 Actions 确认 |
+| WS-3 CI/门禁安全网 | 已完成（2026-12-18，已做 Windows 基线与语法验证） | `node --check` 通过；js-yaml 解析新 workflow 通过；本机 Windows 实测：core `2350 passed / 0 failed / 10 ignored`，gateway `1173 passed / 0 failed / 2 ignored` | 新增 `.github/workflows/rust-windows-tests.yml`（schedule + workflow_dispatch，非 PR 阻断）；首次真实 CI 运行需合并后在 Actions 确认冷编译耗时/缓存命中 |
 | WS-4 网关上游重定向限制 | 已完成（2026-12-18） | `cargo test -p buddy-switch-gateway --lib -- upstream_http` 8 passed；`cargo check -p buddy-switch-gateway --all-targets` 通过 | 同主机 ≤3 跳；已同步 `GATEWAY-UPSTREAM-NETWORK.md` |
-| WS-5 api.ts 按域拆分试点 | 部分完成（2026-12-18） | `npm run check:api` 通过；回退后 `npm run build` 全绿（39 文件 / 261 测试） | 已交付 `check:api` 多文件源聚合；拆分本身被 `check-scope-registry.cjs` 硬编码读单文件阻塞（8 项断言红），已回退避免半拆。下一步：把 `check-scope-registry.cjs` 也改为目录聚合后重做纯移动（试拆时 tsc 0 错、导出 498==498、check:api 计数一致） |
+| WS-5 api.ts 按域拆分试点 | 已完成（2026-12-18，Wave 2 收尾） | `check:api` 计数不变（routes=366/call=356…）；`check:scope` 340 passed；`tsc --noEmit` 0 错；`npm run build` 全绿（39 文件 / 261 测试） | `check-scope-registry.cjs` 增加 `MULTI_FILE_SOURCES`/`readAggregatedSource()`；`api.ts`→13 域（498 导出==498）、`types.ts`→9 域（235==235）、`trae-types.ts`→4 域（66==66），均纯移动 + barrel；`loadTs("types.ts")` 实测可执行 `servedCount` |
+| WS-7 Windows 测试基线 | 已完成（2026-12-18） | 见 WS-3 行的本机两条 lib 命令实测；修复 `model_probe::tests::ledger_merges_without_erasing_and_keeps_scopes_apart` 时间戳 flaky（+7/−4，仅测试代码） | 既有 ignored 均为显式 `#[ignore]`（core 10 / gateway 2）；unified workflow 未改 |
