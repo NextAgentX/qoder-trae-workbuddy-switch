@@ -830,12 +830,28 @@ const ICON = {
 
 /* ---------- 数据 ---------- */
 const SCOPES = {
-  "wb-cn": { label: "WorkBuddy 国内版", platform: "WorkBuddy", region: "国内版", plugin: "workbuddy" },
-  "wb-global": { label: "WorkBuddy 国际版", platform: "WorkBuddy", region: "国际版", plugin: "workbuddy" },
-  "trae-cn": { label: "Trae 国内版", platform: "Trae", region: "国内版", plugin: "trae" },
-  "qoder-cn": { label: "Qoder 国内版", platform: "Qoder", region: "国内版", plugin: "qoder" },
-  "doubao": { label: "豆包（外部平台）", platform: "豆包", region: "独立插件", external: true }
+  "wb-cn": { label: "WorkBuddy 国内版", platform: "WorkBuddy", platformKey: "workbuddy", region: "国内版", plugin: "workbuddy" },
+  "wb-global": { label: "WorkBuddy 国际版", platform: "WorkBuddy", platformKey: "workbuddy", region: "国际版", plugin: "workbuddy" },
+  "trae-cn": { label: "Trae 国内版", platform: "Trae", platformKey: "trae", region: "国内版", plugin: "trae" },
+  "qoder-cn": { label: "Qoder 国内版", platform: "Qoder", platformKey: "qoder", region: "国内版", plugin: "qoder" },
+  "doubao": { label: "豆包", platform: "豆包", platformKey: "external", region: "外部平台", external: true }
 };
+const PLATFORM_FILTERS = {
+  all: { label: "全部平台" },
+  workbuddy: { label: "WorkBuddy", scopes: ["wb-cn", "wb-global"] },
+  trae: { label: "Trae", scopes: ["trae-cn"] },
+  qoder: { label: "Qoder", scopes: ["qoder-cn"] },
+  external: { label: "外部平台", scopes: ["doubao"] }
+};
+function scopesForPlatform(filter) {
+  if (!filter || filter === "all") return Object.keys(SCOPES);
+  const f = PLATFORM_FILTERS[filter];
+  return f && f.scopes ? f.scopes : Object.keys(SCOPES);
+}
+function scopeMatchesPlatform(scope, filter) {
+  if (!filter || filter === "all") return true;
+  return scopesForPlatform(filter).includes(scope);
+}
 const PROJECTS = {
   "workbuddy-switch": { path: "D:\\_03_WorkBuddy\\workbuddy-switch", profile: ".buddy/profile.json", overlay: ".buddy/profile.local.json" }
 };
@@ -881,23 +897,47 @@ const ACCOUNTS_BY_SCOPE = {
     { id: "qoder-team", name: "studio@example.com", state: "正常", tone: "ok", credits: "420", health: "91%", risk: "低", note: "团队账号 · 保活排程开启", soon: "", current: false }
   ],
   "doubao": [
-    { id: "doubao-main", name: "jackey@example.com", state: "正常", tone: "ok", credits: "—", health: "95%", risk: "低", note: "外部平台 · 独立设置入口", soon: "", current: true },
+    { id: "doubao-main", name: "jackey@example.com", state: "正常", tone: "ok", credits: "—", health: "95%", risk: "低", note: "外部平台 · 独立计费与余额", soon: "", current: true },
     { id: "doubao-alt", name: "alt@example.com", state: "正常", tone: "ok", credits: "—", health: "90%", risk: "低", note: "备用账号", soon: "", current: false }
   ]
 };
-function accountsFor(scope) { return state.accounts[scope || state.scope] || []; }
-function accts() { return accountsFor(state.scope); }
+function seedAccounts(map) {
+  const out = {};
+  Object.keys(map).forEach((k) => { out[k] = map[k].map((a) => Object.assign({ scope: k, platform: SCOPES[k].platform, region: SCOPES[k].region }, a)); });
+  return out;
+}
+function accountsFor(scope) { return state.accounts[scope] || []; }
+function allAccounts() {
+  return Object.keys(state.accounts).reduce((list, k) => list.concat(state.accounts[k] || []), []);
+}
+function accts() { return allAccounts(); }
+function accountsFiltered(filter) {
+  const allowed = scopesForPlatform(filter);
+  return accts().filter((a) => allowed.includes(a.scope));
+}
+function accountPlatformBadge(a) {
+  const s = SCOPES[a.scope] || {};
+  return `<span class="chip outline">${esc(s.platform || a.platform || a.scope)}${s.region && s.region !== "外部平台" ? " · " + esc(s.region) : ""}</span>`;
+}
+function platformFilterBar(dest, active, counts) {
+  const keys = Object.keys(PLATFORM_FILTERS);
+  return `<div class="toolbar" data-role="platform-filter" style="margin-bottom:10px">
+    <span class="tiny" style="font-weight:600">平台</span>
+    ${keys.map((k) => `<button class="chip ${active === k ? "info" : "outline"}" style="cursor:pointer" data-act="${dest}-platform|${k}">${esc(PLATFORM_FILTERS[k].label)}${counts && counts[k] != null ? `<span class="chip-count">${counts[k]}</span>` : ""}</button>`).join("")}
+    <span class="grow"></span><span class="tiny">默认聚合全部平台；切换只筛选当前页，不是全局上下文</span>
+  </div>`;
+}
 function scopeLine(k) {
   const list = (state && state.accounts && state.accounts[k]) || ACCOUNTS_BY_SCOPE[k] || [];
   const cur = list.find((a) => a.current) || list[0];
   return (cur ? cur.name : "—") + " · " + list.length + " 个账号";
 }
 const LOGS = [
-  { id: "req_01HQ8Z", time: "11:24:08", model: "wb-cn/deepseek-chat", account: "jackey@example.com", result: "200", latency: "1.8 s", tags: ["规则 expiring-first", "遮罩 2 处"], masked: 2, rule: "expiring-first", cost: "$0.021" },
-  { id: "req_01HQ8Y", time: "11:23:41", model: "coding（路由组）", account: "qa-bot@example.com", result: "200", latency: "2.4 s", tags: ["组 coding", "遮罩 1 处"], masked: 1, rule: "route group coding", cost: "$0.018" },
-  { id: "req_01HQ8X", time: "11:23:02", model: "wb-cn/deepseek-reasoner", account: "jackey@example.com", result: "200", latency: "2.9 s", tags: ["换号 1 次", "429 → jackey"], masked: 0, rule: "expiring-first", cost: "$0.058", switched: true },
-  { id: "req_01HQ8W", time: "11:22:17", model: "trae-global/kimi-k2", account: "qa-bot@example.com", result: "200", latency: "1.1 s", tags: ["直连", "中间件 0"], masked: 0, rule: "未命中规则", cost: "$0.009" },
-  { id: "req_01HQ8V", time: "11:21:44", model: "qoder-cn/qwen3-coder-plus", account: "jackey@example.com", result: "200", latency: "1.5 s", tags: ["换号 1 次", "流式"], masked: 1, rule: "expiring-first", cost: "$0.012", switched: true }
+  { id: "req_01HQ8Z", scope: "wb-cn", time: "11:24:08", model: "wb-cn/deepseek-chat", account: "jackey@example.com", result: "200", latency: "1.8 s", tags: ["规则 expiring-first", "遮罩 2 处"], masked: 2, rule: "expiring-first", cost: "$0.021" },
+  { id: "req_01HQ8Y", scope: "wb-cn", time: "11:23:41", model: "coding（路由组）", account: "qa-bot@example.com", result: "200", latency: "2.4 s", tags: ["组 coding", "遮罩 1 处"], masked: 1, rule: "route group coding", cost: "$0.018" },
+  { id: "req_01HQ8X", scope: "wb-cn", time: "11:23:02", model: "wb-cn/deepseek-reasoner", account: "jackey@example.com", result: "200", latency: "2.9 s", tags: ["换号 1 次", "429 → jackey"], masked: 0, rule: "expiring-first", cost: "$0.058", switched: true },
+  { id: "req_01HQ8W", scope: "trae-cn", time: "11:22:17", model: "trae-global/kimi-k2", account: "qa-bot@example.com", result: "200", latency: "1.1 s", tags: ["直连", "中间件 0"], masked: 0, rule: "未命中规则", cost: "$0.009" },
+  { id: "req_01HQ8V", scope: "qoder-cn", time: "11:21:44", model: "qoder-cn/qwen3-coder-plus", account: "jackey@example.com", result: "200", latency: "1.5 s", tags: ["换号 1 次", "流式"], masked: 1, rule: "expiring-first", cost: "$0.012", switched: true }
 ];
 const KEYS_INIT = [
   { id: "k1", name: "claude-code-local", token: "bs_live_7f3a9c2e41d8", scopes: ["wb-cn"], accounts: ["jackey", "qa-bot"], budget: "—", conc: 4, enabled: true, created: "2026-11-02" },
@@ -934,7 +974,7 @@ const MCP_INIT = [
   { name: "playwright", transport: "http", target: "http://127.0.0.1:8931/mcp", status: "not-wired", clients: [], desc: "浏览器自动化" }
 ];
 const PROMPTS_INIT = [
-  { id: "code-review-style", name: "代码评审风格", target: "CLAUDE.md", installed: true, origin: "账号空间 wb-cn", desc: "先给结论，再列证据与文件路径" },
+  { id: "code-review-style", name: "代码评审风格", target: "CLAUDE.md", installed: true, origin: "平台 / 区域 · WorkBuddy 国内版", desc: "先给结论，再列证据与文件路径" },
   { id: "commit-convention", name: "提交信息规范", target: "AGENTS.md", installed: true, origin: "内置", desc: "Conventional Commits，正文中文" },
   { id: "agents-fragment", name: "AGENTS 片段", target: "AGENTS.md", installed: true, origin: "项目 workbuddy-switch", desc: "项目约定与常用命令" }
 ];
@@ -957,11 +997,11 @@ const NOTIFY_INIT = [
   { id: "webhook", name: "通用 Webhook", enabled: false, url: "", last: "从未发送" }
 ];
 const SESSIONS_INIT = [
-  { id: "s1", title: "重构 Tauri 命令面", client: "Claude Code", resumeClient: "claude-code", resumeId: "a7f3c2d1-9b4e-4c6a-8f21-0d5e6b7c8a91", project: "workbuddy-switch", account: "jackey@example.com", cache: 82, state: "暖", turns: 14, updated: "11:18" },
-  { id: "s2", title: "修复 SPA 深链 MIME", client: "Claude Code", resumeClient: "claude-code", resumeId: "b2e4d6f8-1a3c-4e5f-9b7d-2c4a6e8f0b13", project: "workbuddy-switch", account: "jackey@example.com", cache: 76, state: "暖", turns: 6, updated: "10:52" },
-  { id: "s3", title: "网关 Key 生命周期", client: "Codex", resumeClient: "codex", resumeId: "c9d1e3f5-7a2b-4c6d-8e0f-1a3b5c7d9e21", project: "workbuddy-switch", account: "qa-bot@example.com", cache: 34, state: "一般", turns: 9, updated: "10:20" },
-  { id: "s4", title: "账号池选号策略", client: "OpenCode", resumeClient: null, resumeId: "", project: "other-tools", account: "team-shared@example.com", cache: 18, state: "冷", turns: 4, updated: "昨天 22:41" },
-  { id: "s5", title: "文档结构整理", client: "DSH", resumeClient: null, resumeId: "", project: "other-tools", account: "jackey@example.com", cache: 61, state: "一般", turns: 11, updated: "昨天 18:03" }
+  { id: "s1", scope: "wb-cn", title: "重构 Tauri 命令面", client: "Claude Code", resumeClient: "claude-code", resumeId: "a7f3c2d1-9b4e-4c6a-8f21-0d5e6b7c8a91", project: "workbuddy-switch", account: "jackey@example.com", cache: 82, state: "暖", turns: 14, updated: "11:18" },
+  { id: "s2", scope: "wb-global", title: "修复 SPA 深链 MIME", client: "Claude Code", resumeClient: "claude-code", resumeId: "b2e4d6f8-1a3c-4e5f-9b7d-2c4a6e8f0b13", project: "workbuddy-switch", account: "jackey-global@example.com", cache: 76, state: "暖", turns: 6, updated: "10:52" },
+  { id: "s3", scope: "wb-cn", title: "网关 Key 生命周期", client: "Codex", resumeClient: "codex", resumeId: "c9d1e3f5-7a2b-4c6d-8e0f-1a3b5c7d9e21", project: "workbuddy-switch", account: "qa-bot@example.com", cache: 34, state: "一般", turns: 9, updated: "10:20" },
+  { id: "s4", scope: "trae-cn", title: "账号池选号策略", client: "OpenCode", resumeClient: null, resumeId: "", project: "other-tools", account: "trae-main@example.com", cache: 18, state: "冷", turns: 4, updated: "昨天 22:41" },
+  { id: "s5", scope: "qoder-cn", title: "文档结构整理", client: "DSH", resumeClient: null, resumeId: "", project: "other-tools", account: "qoder-main@example.com", cache: 61, state: "一般", turns: 11, updated: "昨天 18:03" }
 ];
 const EGRESS_INIT = [
   { id: "models-dev", domain: "models.dev", purpose: "价格目录同步", trigger: "用户显式点击「同步」", status: "idle" },
@@ -1007,15 +1047,13 @@ const INITIAL_AUDIT = [
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const state = {
   dest: "overview",
-  scope: "wb-cn",
   project: "workbuddy-switch",
   theme: "dark",
-  popover: null,
   paletteOpen: false,
   paletteQuery: "",
   anno: false,
   readonly: false,
-  /* v4：目的地内的「平台插件贡献 / 通用能力」二级导航；null 时按平台默认落第一个贡献 */
+  /* v4：页内平台 tab + 分区；值为 "p:<plugin>:<section>" 或 "gen:<id>"，null 时默认选第一个有贡献的平台 */
   v4Tabs: { config: null, automation: null, trust: null },
   v4Settings: {
     wbSwitchConfirm: true, wbAutoFallback: true, wbAgentWatch: true, wbCliMode: "env",
@@ -1032,13 +1070,16 @@ const state = {
   sidebarCollapsed: false,
   companion: false,
   prefs: { compact: false, autoStart: true, autoUpdate: true, tray: true },
-  accounts: clone(ACCOUNTS_BY_SCOPE),
+  accounts: seedAccounts(ACCOUNTS_BY_SCOPE),
+  accountPlatform: "all",
   accountFilter: "all",
   accountQuery: "",
+  quotaPlatform: "all",
   quotaTab: "calendar",
   qPriority: false,
   isolated: new Set(),
   sessions: clone(SESSIONS_INIT),
+  sessionPlatform: "all",
   sessionView: "list",
   sessionFilter: "all",
   sessionQuery: "",
@@ -1049,6 +1090,7 @@ const state = {
   gwRunning: true,
   gwFailover: false,
   tls: { caPath: "", loaded: 0, mode: "system", lastError: "", formPath: "" },
+  logPlatform: "all",
   logFilter: "all",
   logQuery: "",
   keys: clone(KEYS_INIT),
@@ -1073,6 +1115,7 @@ const state = {
   simCandidateId: "night-cheap",
   appliedRuleId: null,
   simSample: null,
+  simPlatform: "all",
   mw: Object.fromEntries(MWS.map((m) => [m.id, m.on])),
   mwOrder: MWS.map((m) => m.id),
   mwTimeout: Object.fromEntries(MWS.map((m) => [m.id, 50])),
@@ -1119,8 +1162,8 @@ const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const nowTime = () => { const d = new Date(); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
-const scopeObj = () => SCOPES[state.scope] || SCOPES["wb-cn"];
-const scopeLabel = () => scopeObj().label;
+const scopeObj = (k) => SCOPES[k || "wb-cn"] || SCOPES["wb-cn"];
+const scopeLabel = (k) => scopeObj(k).label;
 function resumeCommand(s) {
   if (!s || !s.resumeId) return null;
   if (s.resumeClient === "claude-code") return "claude --resume " + s.resumeId;
@@ -1194,7 +1237,10 @@ function badgeFor(id) {
     const bad = accts().filter((a) => a.tone === "bad").length;
     return bad ? '<span class="nav-badge warn">' + bad + " 异常</span>" : '<span class="nav-badge ok">正常</span>';
   }
-  if (id === "quota") return state.qPriority ? '<span class="nav-badge ok">已排优先</span>' : '<span class="nav-badge warn">1 临期</span>';
+  if (id === "quota") {
+    const soonCount = accts().filter((a) => a.soon === "临期").length;
+    return state.qPriority ? '<span class="nav-badge ok">已排优先</span>' : (soonCount ? '<span class="nav-badge warn">' + soonCount + " 临期</span>" : "");
+  }
   if (id === "gateway") return state.gwRunning ? '<span class="nav-badge ok">运行中</span>' : '<span class="nav-badge warn">已停止</span>';
   if (id === "routing") {
     const dr = draftRules().length;
@@ -1210,7 +1256,7 @@ function badgeFor(id) {
 
 /* ==========================================================================
    v4 平台功能插件模型（与 src/plugins/platforms 和 platforms 各 manifest 对齐）
-   目的地宿主 = 平台插件贡献的分区 + 内核通用能力；外部平台无插件 → 诚实占位
+   目的地宿主 = 页内平台 tab（平台插件贡献）+ 常驻通用能力；未注册平台不渲染占位页
    ========================================================================== */
 const PLATFORM_PLUGINS = {
   workbuddy: {
@@ -1241,21 +1287,38 @@ const PLATFORM_PLUGINS = {
     }
   }
 };
-function currentPlugin(scope) {
-  const s = SCOPES[scope || state.scope];
-  return s && s.plugin ? PLATFORM_PLUGINS[s.plugin] : null;
+const V4_DEST_PLUGINS = ["workbuddy", "trae", "qoder"];
+const V4_GENERIC_DEFAULTS = {
+  config: ["project", "wiring", "library", "presets"],
+  automation: ["rules", "runs"],
+  trust: ["mask", "audit", "diag", "egress", "sync"]
+};
+function platformPluginFor(dest, pluginId) {
+  const p = PLATFORM_PLUGINS[pluginId];
+  return p && p.sections[dest] && p.sections[dest].length ? p : null;
 }
-function platformSections(dest) {
-  const p = currentPlugin();
-  return p && p.sections[dest] ? p.sections[dest] : [];
+function platformTabsFor(dest) {
+  return V4_DEST_PLUGINS.filter((pid) => !!platformPluginFor(dest, pid));
 }
 function v4Set(key) { return !!state.v4Settings[key]; }
 function resolveV4(dest, genericIds) {
-  const ps = platformSections(dest);
   const saved = state.v4Tabs[dest];
-  const keys = ps.map((s) => s.id).concat(genericIds.map((id) => "gen:" + id));
-  if (saved && keys.includes(saved)) return saved;
-  return ps.length ? ps[0].id : "gen:" + genericIds[0];
+  if (saved && saved.startsWith("gen:") && genericIds.includes(saved.slice(4))) return saved;
+  if (saved && saved.startsWith("p:")) {
+    const parts = saved.slice(2).split(":");
+    const p = platformPluginFor(dest, parts[0]);
+    if (p && p.sections[dest].some((s) => s.id === parts[1])) return saved;
+  }
+  const firstPid = platformTabsFor(dest)[0];
+  if (firstPid) {
+    const p = platformPluginFor(dest, firstPid);
+    return "p:" + firstPid + ":" + p.sections[dest][0].id;
+  }
+  return "gen:" + genericIds[0];
+}
+function activePluginOfKey(dest, activeKey) {
+  if (!activeKey || !activeKey.startsWith("p:")) return null;
+  return platformPluginFor(dest, activeKey.slice(2).split(":")[0]);
 }
 function pSwitch(key, label, desc) {
   const on = v4Set(key);
@@ -1284,56 +1347,56 @@ function pluginHero(plugin, dest, note) {
   return `<div class="v4-plugin-hero" data-role="plugin-contrib">
     <div class="v4-plugin-mark">${plugin.short}</div>
     <div style="min-width:0;flex:1 1 260px">
-      <b>${esc(plugin.name)} <span class="chip ok">已注册</span> <span class="chip outline">平台功能插件</span></b>
-      <small>${note || `由平台插件贡献「${esc(destLabel)}」分区；内核只提供宿主、对象与权限，不在壳层写平台分支。`}</small>
+      <b>${esc(plugin.name)} <span class="chip ok">已注册</span> <span class="chip outline">页内平台分类</span></b>
+      <small>${note || `由平台插件向「${esc(destLabel)}」页贡献本平台分区；只在页内按平台切换，不接管整个目的地，也不作为全局上下文。`}</small>
     </div>
     <div class="v4-hero-meta">
       <span class="v4-status-pill"><i></i>${plugin.featureCount} 项 ready</span>
-      <span class="chip outline mono">features[] · ready</span>
+      <span class="chip outline mono">features[] · platform tab</span>
     </div>
   </div>`;
 }
-function destinationNav(dest, genericItems, activeKey, plugin) {
-  const ps = platformSections(dest);
-  const pluginButtons = ps.length ? `<div class="v4-subgroup" data-role="nav-group-plugin">
-    <div class="v4-subcap"><span>平台功能</span><span class="chip outline">${esc(plugin ? plugin.name : "")}</span></div>
-    <div class="v4-subtabs" role="tablist" aria-label="平台功能分区">
-      ${ps.map((s) => `<button class="v4-subtab" role="tab" aria-selected="${activeKey === s.id}" data-act="v4-tab|${dest}:${s.id}"><span class="dot-mini"></span><span>${esc(s.label)}</span></button>`).join("")}
+function genericHero(dest, note) {
+  const destLabel = { config: "配置与接入", automation: "自动化", trust: "隐私与安全" }[dest] || dest;
+  return `<div class="v4-plugin-hero" data-role="generic-contrib">
+    <div class="v4-plugin-mark">内核</div>
+    <div style="min-width:0;flex:1 1 260px">
+      <b>通用能力 <span class="chip ok">跨平台常驻</span> <span class="chip outline">内核提供</span></b>
+      <small>${note || `与平台无关的「${esc(destLabel)}」能力：所有平台共享同一份内核实现，默认聚合展示，不需要先选平台。`}</small>
     </div>
-  </div>` : "";
-  const genericButtons = `<div class="v4-subgroup" data-role="nav-group-generic">
-    <div class="v4-subcap"><span>通用能力</span><span class="chip">内核${ps.length ? "" : " · 本平台暂无插件分区"}</span></div>
-    <div class="v4-subtabs" role="tablist" aria-label="通用能力分区">
-      ${genericItems.map(([id, label]) => `<button class="v4-subtab" role="tab" aria-selected="${activeKey === "gen:" + id}" data-act="v4-tab|${dest}:gen:${id}"><span>${esc(label)}</span></button>`).join("")}
+    <div class="v4-hero-meta">
+      <span class="v4-status-pill"><i></i>${V4_GENERIC_DEFAULTS[dest] ? V4_GENERIC_DEFAULTS[dest].length : 0} 项通用分区</span>
+      <span class="chip outline mono">core · generic</span>
     </div>
   </div>`;
-  return `<div class="v4-subnav" data-role="v4-subnav">${pluginButtons}${genericButtons}</div>`;
 }
-function placeholderPage(dest) {
-  const meta = {
-    routing: ["路由", "路由实验与规则由内核提供；当前平台尚未注册覆盖该目的地的功能插件。"],
-    config: ["配置与接入", "账号与登录、客户端、端口与网络等平台配置尚未迁移到独立插件；不伪造入口。"],
-    automation: ["自动化", "计划任务、签到与积分、通知等平台自动化尚未迁移到独立插件。"],
-    plugins: ["扩展", "插件管理由平台功能插件提供；当前平台尚未注册对应插件。"],
-    trust: ["隐私与安全", "平台级诊断、日志与存储管理尚未迁移到独立插件。"]
-  }[dest] || [dest, ""];
-  return `${pageHead({
-    eyebrow: "目的地 · 诚实空态",
-    anno: "IR-1 · 平台功能插件回落",
-    title: meta[0],
-    sub: "没有平台插件贡献时，目的地宿主只展示边界与去向，不展示看似可用的假功能。",
-    actions: `<span class="chip warn">未注册平台功能插件</span>`
-  })}
-  <section class="card v4-placeholder" data-role="platform-placeholder">
-    <div class="v4-ph-art">${ICON.plugins}</div>
-    <span class="chip outline">${esc(scopeLabel())}</span>
-    <h2>该平台暂未提供「${esc(meta[0])}」插件分区</h2>
-    <p>${esc(meta[1])} 宿主会继续保留该目的地的路由与深链；平台插件注册后将在此自动出现，无需改壳层。</p>
-    <div class="v4-ph-actions">
-      <button class="btn primary" data-act="nav|accounts">回到账号</button>
-      <button class="btn" data-act="open-design-notes">查看平台插件边界</button>
+function destinationNav(dest, genericItems, activeKey) {
+  const pids = platformTabsFor(dest);
+  const activeGen = !activeKey || activeKey.startsWith("gen:");
+  const activePid = activeGen ? null : activeKey.slice(2).split(":")[0];
+  const activePlugin = activeGen ? null : platformPluginFor(dest, activePid);
+  const platformButtons = pids.map((pid) => {
+    const p = platformPluginFor(dest, pid);
+    return `<button class="v4-subtab" role="tab" aria-selected="${activePid === pid}" data-act="v4-platform|${dest}:${pid}"><span class="dot-mini"></span><span>${esc(p.name.replace(" 平台插件", ""))}</span><span class="chip-count">${p.sections[dest].length}</span></button>`;
+  }).join("");
+  const sectionItems = activeGen
+    ? genericItems.map(([id, label]) => ({ key: "gen:" + id, label: label }))
+    : activePlugin.sections[dest].map((s) => ({ key: "p:" + activePid + ":" + s.id, label: s.label }));
+  return `<div class="v4-subnav" data-role="v4-subnav">
+    <div class="v4-subgroup" data-role="nav-group-platforms">
+      <div class="v4-subcap"><span>平台设置 · 页内分类</span><span class="chip outline">只列有贡献的平台</span></div>
+      <div class="v4-subtabs" role="tablist" aria-label="页内平台分类">
+        ${platformButtons}
+        <button class="v4-subtab" role="tab" aria-selected="${activeGen}" data-act="v4-platform-generic|${dest}"><span>通用能力</span></button>
+      </div>
     </div>
-  </section>`;
+    <div class="v4-subgroup" data-role="nav-group-sections">
+      <div class="v4-subcap"><span>${activeGen ? "通用能力分区" : esc(activePlugin.name) + " · 分区"}</span><span class="chip">${activeGen ? "内核常驻" : "平台插件贡献"}</span></div>
+      <div class="v4-subtabs" role="tablist" aria-label="当前分组分区">
+        ${sectionItems.map((it) => `<button class="v4-subtab" role="tab" aria-selected="${activeKey === it.key}" data-act="v4-tab|${dest}:${it.key}"><span>${esc(it.label)}</span></button>`).join("")}
+      </div>
+    </div>
+  </div>`;
 }
 
 /* ---------- 平台插件分区内容（原型演示态） ---------- */
@@ -1528,34 +1591,18 @@ V4_RENDER.qoder.automation.schedule = () => `<div class="v4-grid-2">
 </div>`;
 
 function platformSectionBody(plugin, dest, activeKey) {
-  const renderer = V4_RENDER[plugin.id] && V4_RENDER[plugin.id][dest] && V4_RENDER[plugin.id][dest][activeKey];
+  const sectionId = activeKey.startsWith("p:") ? activeKey.slice(2).split(":")[1] : activeKey;
+  const renderer = V4_RENDER[plugin.id] && V4_RENDER[plugin.id][dest] && V4_RENDER[plugin.id][dest][sectionId];
   if (!renderer) return `<section class="card"><div class="empty"><h3>分区正在接线</h3><p>该分区已由 manifest 声明，界面渲染待接入。</p></div></section>`;
-  return `<div data-role="platform-section" data-section="${esc(activeKey)}">${renderer()}</div>`;
+  return `<div data-role="platform-section" data-plugin="${esc(plugin.id)}" data-section="${esc(sectionId)}">${renderer()}</div>`;
 }
 
 /* ---------- 骨架渲染 ---------- */
 function renderTopbar() {
-  const s = scopeObj();
   const t = $("#topbar");
   if (!t) return;
   t.innerHTML = `
     <button class="icon-btn" data-act="toggle-sidebar" title="折叠 / 展开侧栏" aria-label="折叠侧栏">${state.sidebarCollapsed ? "»" : "«"}</button>
-    <div class="ctx-wrap" data-pop="1">
-      <button class="scope-btn" data-act="popover|scope" data-pop="1" aria-haspopup="menu" aria-expanded="${state.popover === "scope"}" title="账号空间（数据分区）：${esc(scopeLine(state.scope))}">
-        <span class="scope-dot"></span>
-        <span><small class="ctx-kicker">账号空间 · 数据</small><b>${esc(s.label)}</b></span>
-        <span class="caret">${ICON.chevron}</span>
-      </button>
-      ${state.popover === "scope" ? `<div class="ctx-menu" role="menu" data-pop="1">
-        <div class="menu-title">账号空间（数据分区）· 只切数据，不改配置与路由；平台功能随账号空间切换</div>
-        ${[["WorkBuddy", ["wb-cn", "wb-global"]], ["Trae", ["trae-cn"]], ["Qoder", ["qoder-cn"]], ["外部平台", ["doubao"]]].map(([group, keys]) => `<div class="v4-scope-group">${esc(group)}</div>${keys.map((k) => `<button class="ctx-item" data-act="pick-scope|${k}" role="menuitem">
-          <span class="ci-main"><b>${esc(SCOPES[k].label)}</b><small>${esc(scopeLine(k))}${SCOPES[k].external ? " · 5 目的地占位回落" : " · " + PLATFORM_PLUGINS[SCOPES[k].plugin].featureCount + " 项插件功能"}</small></span>
-          ${state.scope === k ? `<span class="check">${ICON.check}</span>` : ""}
-        </button>`).join("")}`).join("")}
-        <div class="menu-note">账号、凭据与额度账本按账号空间隔离。平台功能由各自插件声明；账号库、切号事务、网关内核与 UI 壳层始终归内核。项目配置在「配置与接入」内按项目单独管理。</div>
-        <button class="menu-link" data-act="open-axes">账号空间、配置与扩展有什么区别？</button>
-      </div>` : ""}
-    </div>
     <span class="run-pill"><i class="dot ${state.gwRunning ? "" : "bad"}"></i><span>${state.gwRunning ? "运行中 · :57892" : "网关已停止"}</span></span>
     <div class="grow"></div>
     <button class="search-btn" data-act="open-palette" aria-label="打开命令面板">
@@ -1637,38 +1684,38 @@ function viewOverview() {
   const pstatus = state.pluginStatus === "pending" ? "外部插件待授权" : state.pluginStatus === "denied" ? "外部插件已拒绝" : "外部插件已授权";
   const inbox = [
     state.qPriority
-      ? { ico: "ok", icon: ICON.check, title: "额度处方已执行：已把优先任务排给临期账号", chip: '<span class="chip ok">已处理</span>', desc: "今日优先已写入本地偏好；可用「额度 › 额度日历与预测」查看后续 7 天安排，或再次点击可取消。", act: `<button class="btn sm" data-act="nav|quota">查看处方</button>` }
-      : { ico: "warn", icon: ICON.clock, title: "额度处方：用完即将到期的 800 积分 <span class=\"chip warn\">高</span>", anno: "X1", desc: "qa-bot 的 800 积分 6 小时后过期，按当前速度会浪费 62%。建议现在把批量任务优先给它（约 14 次中等任务）。", act: `<button class="btn sm primary" data-act="nav|quota">查看处方 ${ICON.arrow}</button>` },
+      ? { ico: "ok", icon: ICON.check, title: '额度处方已执行：已把优先任务排给临期账号 <span class="chip outline">WorkBuddy · 国内版</span>', chip: '<span class="chip ok">已处理</span>', desc: "今日优先已写入本地偏好；可用「额度 › 额度日历与预测」查看后续 7 天安排，或再次点击可取消。", act: `<button class="btn sm" data-act="nav|quota">查看处方</button>` }
+      : { ico: "warn", icon: ICON.clock, title: '额度处方：用完即将到期的 800 积分 <span class="chip outline">WorkBuddy · 国内版</span> <span class="chip warn">高</span>', anno: "X1", desc: "qa-bot 的 800 积分 6 小时后过期，按当前速度会浪费 62%。建议现在把批量任务优先给它（约 14 次中等任务）。", act: `<button class="btn sm primary" data-act="nav|quota">查看处方 ${ICON.arrow}</button>` },
     cooling
-      ? { ico: "bad", icon: ICON.alert, title: "账号健康：" + esc(cooling.name.split("@")[0]) + " " + esc(cooling.state) + ' <span class="chip bad">高</span>', anno: "W7 · WP-I", desc: esc(cooling.note) + "；健康分 " + esc(cooling.health) + "，风险标签：" + esc(cooling.risk) + "。网关已按硬约束换号。", act: `<button class="btn sm" data-act="nav|accounts">看账号</button>` }
-      : { ico: "ok", icon: ICON.check, title: '账号健康：当前账号空间无冷却或失效账号 <span class="chip ok">已处理</span>', anno: "WP-I", desc: "所有账号可参与选号；冷却与失效会继续在网关日志里换号。", act: `<button class="btn sm" data-act="nav|accounts">看账号</button>` },
+      ? { ico: "bad", icon: ICON.alert, title: "账号健康：" + esc(cooling.name.split("@")[0]) + " " + esc(cooling.state) + " " + accountPlatformBadge(cooling) + ' <span class="chip bad">高</span>', anno: "W7 · WP-I", desc: esc(cooling.note) + "；健康分 " + esc(cooling.health) + "，风险标签：" + esc(cooling.risk) + "。网关已按硬约束换号。", act: `<button class="btn sm" data-act="nav|accounts">看账号</button>` }
+      : { ico: "ok", icon: ICON.check, title: '账号健康：全部平台暂无冷却或失效账号 <span class="chip ok">已处理</span>', anno: "WP-I", desc: "所有账号可参与选号；冷却与失效会继续在网关日志里换号。", act: `<button class="btn sm" data-act="nav|accounts">看账号</button>` },
     drift
-      ? { ico: "info", icon: ICON.config, title: '配置漂移：Codex 的 MCP 配置被外部修改 <span class="chip warn">中</span>', anno: "X5 · WP-F", desc: "项目 profile 期望 3 个 MCP 服务器，Codex 当前只有 2 个（<span class=\"code-inline\">github</span> 托管块缺失）。点击看差异并一键重新应用。", act: `<button class="btn sm" data-act="open-diff">查看差异</button>` }
+      ? { ico: "info", icon: ICON.config, title: '配置漂移：Codex 的 MCP 配置被外部修改 <span class="chip outline">项目配置 · 跨平台</span> <span class="chip warn">中</span>', anno: "X5 · WP-F", desc: "项目 profile 期望 3 个 MCP 服务器，Codex 当前只有 2 个（<span class=\"code-inline\">github</span> 托管块缺失）。点击看差异并一键重新应用。", act: `<button class="btn sm" data-act="open-diff">查看差异</button>` }
       : { ico: "ok", icon: ICON.check, title: '配置漂移已修复：Codex 与项目 profile 一致 <span class="chip ok">已处理</span>', anno: "X5 · WP-F", desc: "重新应用时保留外部条目与注释，回读校验通过。", act: `<button class="btn sm" data-act="open-diff">查看差异</button>` },
     drafts.length
-      ? { ico: "info", icon: ICON.routing, title: "路由建议：草稿规则 " + esc(drafts[0].name) + ' 待仿真 <span class="chip info">中</span>', anno: "X3 · WP-C", desc: "「" + esc(drafts[0].id) + "」回放 428 条样本：预计成本 $12.40 → $10.14，缓存击穿 +2.1%，fixture 12 / 12 通过。", act: `<button class="btn sm" data-act="overview-sim">去仿真</button>` }
+      ? { ico: "info", icon: ICON.routing, title: "路由建议：草稿规则 " + esc(drafts[0].name) + ' <span class="chip outline">全局路由</span> <span class="chip info">中</span>', anno: "X3 · WP-C", desc: "「" + esc(drafts[0].id) + "」回放 428 条样本：预计成本 $12.40 → $10.14，缓存击穿 +2.1%，fixture 12 / 12 通过。", act: `<button class="btn sm" data-act="overview-sim">去仿真</button>` }
       : { ico: "ok", icon: ICON.check, title: '路由建议：草稿规则已全部处理 <span class="chip ok">已处理</span>', anno: "X3 · WP-C", desc: "当前没有待仿真或待应用的规则草稿；可继续新建规则或在路由查看命中分布。", act: `<button class="btn sm" data-act="nav|routing">打开路由</button>` },
     state.pluginStatus === "pending"
-      ? { ico: "", icon: ICON.plugins, title: '插件授权：feishu-bridge 申请 2 项能力 <span class="chip warn">待拍板</span>', anno: "WP-I", desc: "外部插件 <span class=\"code-inline\">feishu-bridge 0.3.1</span>（sidecar）申请 <span class=\"code-inline\">notify:send</span>、<span class=\"code-inline\">config:read</span>；默认不加载，可仅本次允许或始终允许。", act: `<button class="btn sm" data-act="open-consent">审阅权限</button>` }
+      ? { ico: "", icon: ICON.plugins, title: '插件授权：feishu-bridge 申请 2 项能力 <span class="chip outline">全局扩展</span> <span class="chip warn">待拍板</span>', anno: "WP-I", desc: "外部插件 <span class=\"code-inline\">feishu-bridge 0.3.1</span>（sidecar）申请 <span class=\"code-inline\">notify:send</span>、<span class=\"code-inline\">config:read</span>；默认不加载，可仅本次允许或始终允许。", act: `<button class="btn sm" data-act="open-consent">审阅权限</button>` }
       : { ico: state.pluginStatus === "denied" ? "bad" : "ok", icon: ICON.plugins, title: "插件授权：feishu-bridge " + (state.pluginStatus === "denied" ? "已拒绝" : state.pluginStatus === "always" ? "已授权（始终）" : "已授权（仅本次）") + ' <span class="chip ' + (state.pluginStatus === "denied" ? "bad" : "ok") + '">已处理</span>', anno: "WP-I", desc: "授权状态与撤销入口都在「扩展 › 权限与授权」，每次变更写入审计。", act: `<button class="btn sm" data-act="goto-plugin-perm">查看台账</button>` }
   ];
   return `${pageHead({
-    eyebrow: "工作台 · 2026-12-18 周五",
+    eyebrow: "工作台 · 2026-12-18 周五 · 全部平台聚合",
     anno: "新 IA · 行动收件箱",
     title: "概览",
-    sub: "今天该做什么、哪个号快过期、哪里在漏配置——先看行动；账号数据按空间隔离，项目配置与扩展能力各归其位。",
+    sub: "今天该做什么、哪个号快过期、哪里在漏配置——先看行动。所有平台默认聚合展示；平台筛选与分类都在各功能页内完成。",
     actions: `<button class="btn" data-act="open-palette">${ICON.search} 命令面板</button>
       <button class="btn primary" data-act="overview-sim">${ICON.play} 运行路由仿真</button>`
   })}
   <div class="kpi-strip">
-    <div class="kpi"><span>今日网关请求</span><b>${state.gwRunning ? "1,284" : "0"}</b><small>${state.gwRunning ? "成功率 98.7% · 换号 3.1%" : "网关已停止 · 不计账"}</small></div>
-    <div class="kpi"><span>临期额度</span><b>${expiring ? esc(expiring.credits) + ' <small style="display:inline;font-size:11px;color:var(--muted-fg)">积分</small>' : "—"}</b><small>${expiring ? esc(expiring.name.split("@")[0]) + " · " + esc(expiring.note) : "当前账号空间无临期积分"}</small></div>
+    <div class="kpi"><span>今日网关请求</span><b>${state.gwRunning ? "1,284" : "0"}</b><small>${state.gwRunning ? "WorkBuddy 812 · Trae 334 · Qoder 138" : "网关已停止 · 不计账"}</small></div>
+    <div class="kpi"><span>临期额度</span><b>${expiring ? esc(expiring.credits) + ' <small style="display:inline;font-size:11px;color:var(--muted-fg)">积分</small>' : "—"}</b><small>${expiring ? esc(expiring.name.split("@")[0]) + " · " + esc(expiring.note) + " · " + esc(expiring.platform) : "全部平台无临期积分"}</small></div>
     <div class="kpi"><span>行动收件箱</span><b>${pending}</b><small>共 ${inbox.length} 项 · ${pending} 待处理 · ${inbox.length - pending} 已处理</small></div>
     <div class="kpi"><span>扩展与安全</span><b>9 内置 · 1 外部</b><small>${pstatus} · 遮罩 ${state.maskOn ? (state.maskMode === "mask" ? "命中 42 处" : state.maskMode === "block" ? "block 模式" : "warn 模式") : "关闭"}</small></div>
   </div>
   <div class="grid split-2">
     <section class="card">
-      <div class="card-head"><h3>行动收件箱</h3><span class="card-sub">按影响 × 紧急度排序</span><span class="grow"></span><span class="chip outline">${inbox.length} 项 · ${pending} 待处理</span></div>
+      <div class="card-head"><h3>行动收件箱</h3><span class="card-sub">按影响 × 紧急度排序 · 每项带平台徽标并直达对应页面</span><span class="grow"></span><span class="chip outline">${inbox.length} 项 · ${pending} 待处理</span></div>
       ${inbox.map((it) => `<div class="inbox-item ${it.ico === "ok" ? "muted-block" : ""}">
         <div class="inbox-ico ${it.ico}">${it.icon}</div>
         <div class="inbox-main">
@@ -1680,9 +1727,9 @@ function viewOverview() {
     </section>
     <div class="stack">
       <section class="card">
-        <div class="card-head"><h3>运行状态</h3><span class="card-sub">账号空间与运行事实</span><span class="grow"></span><button class="btn sm ghost" data-act="open-companion">悬浮窗预览</button></div>
-        <div class="kv"><span class="k">账号空间</span><span class="v">${esc(scopeLabel())}<span class="chip ${state.gwRunning ? "ok" : "bad"}">${state.gwRunning ? "运行中" : "已停止"}</span></span></div>
-        <div class="kv" data-role="overview-plugin"><span class="k">平台功能插件</span><span class="v">${currentPlugin() ? `${esc(currentPlugin().name)} <span class="chip ok">${currentPlugin().featureCount} 项 ready</span>` : `<span class="chip warn">未注册</span> · 五个目的地诚实占位`}</span></div>
+        <div class="card-head"><h3>运行状态</h3><span class="card-sub">跨平台事实与内核状态</span><span class="grow"></span><button class="btn sm ghost" data-act="open-companion">悬浮窗预览</button></div>
+        <div class="kv" data-role="overview-platforms"><span class="k">平台覆盖</span><span class="v">${Object.keys(PLATFORM_PLUGINS).length} 个平台插件 · ${Object.keys(SCOPES).length} 个数据分区（含外部平台）<span class="chip ${state.gwRunning ? "ok" : "bad"}">${state.gwRunning ? "运行中" : "已停止"}</span></span></div>
+        <div class="kv" data-role="overview-plugin"><span class="k">平台插件贡献</span><span class="v">WorkBuddy 17 · Trae 10 · Qoder 6 ready <span class="chip outline">进入功能页内按平台查看</span></span></div>
         <div class="kv"><span class="k">网关请求（今日）</span><span class="v">${state.gwRunning ? "1,284 · 成功率 98.7%" : "0"}</span></div>
         <div class="kv"><span class="k">路由</span><span class="v">${enabledRules} 启用 · ${drafts.length} 草稿</span></div>
         <div class="kv"><span class="k">隐私遮罩</span><span class="v">${state.maskOn ? (state.maskMode === "mask" ? "mask · 命中 42 处" : state.maskMode === "block" ? "block · 命中即拒绝" : "warn · 仅审计") : "关闭"} <span class="chip ok">原值 0 落盘</span></span></div>
@@ -1705,64 +1752,77 @@ function viewOverview() {
 
 function viewAccounts() {
   const q = (state.accountQuery || "").trim().toLowerCase();
-  const all = accts();
-  const shown = all.filter((a) => {
+  const platformFilter = PLATFORM_FILTERS[state.accountPlatform] ? state.accountPlatform : "all";
+  const platformScoped = accountsFiltered(platformFilter);
+  const shown = platformScoped.filter((a) => {
     const f = state.accountFilter;
     if (f === "ok" && a.tone === "bad") return false;
     if (f === "bad" && a.tone !== "bad") return false;
     if (f === "expiring" && a.soon !== "临期") return false;
-    if (q && !(a.name + " " + a.note + " " + a.state).toLowerCase().includes(q)) return false;
+    if (q && !(a.name + " " + a.note + " " + a.state + " " + a.platform + " " + a.region).toLowerCase().includes(q)) return false;
     return true;
   });
-  const cur = all.find((a) => a.current);
   const switched = lastSwitchedAccount();
+  const counts = { all: accts().length };
+  Object.keys(PLATFORM_FILTERS).forEach((k) => { if (k !== "all") counts[k] = accountsFiltered(k).length; });
+  const groups = scopesForPlatform(platformFilter).map((scope) => ({ scope: scope, list: shown.filter((a) => a.scope === scope) })).filter((g) => g.list.length);
   return `${pageHead({
-    eyebrow: "工作台 · " + esc(scopeLabel()),
-    anno: "WP-I 风险标签 · 既有账号工作台保留",
+    eyebrow: "工作台 · 全部平台聚合",
+    anno: "WP-I 风险标签 · 页内平台筛选",
     title: "账号",
-    sub: "保留现有账号工作台的切换 / 签到 / 添加 / 过滤；卡片新增健康与风险摘要，详情抽屉聚合凭据健康时间线与请求质量。",
-    actions: `<button class="btn" data-write data-act="checkin-all">${ICON.check} 全部签到</button>
+    sub: "默认聚合所有平台与区域的账号；页内按平台筛选，并按平台 / 区域分组。每张账号卡标明归属；「设为当前」只作用于该账号所属平台 / 区域；跨平台批量写操作需先确认影响范围。",
+    actions: `<button class="btn" data-write data-act="checkin-all">${ICON.check} 批量签到</button>
       <button class="btn primary" data-write data-act="open-add-account">${ICON.plus} 添加账号</button>`
   })}
+  ${platformFilterBar("account", platformFilter, counts)}
   <div class="toolbar">
-    <label class="search-input">${ICON.search}<input id="account-search" type="text" placeholder="搜索邮箱 / 备注 / 状态…" value="${esc(state.accountQuery)}" /></label>
-    ${(state.accountQuery || state.accountFilter !== "all") ? '<button class="btn sm ghost" data-act="account-clear">清空筛选</button>' : ""}
+    <label class="search-input">${ICON.search}<input id="account-search" type="text" placeholder="搜索邮箱 / 备注 / 状态 / 平台…" value="${esc(state.accountQuery)}" /></label>
+    ${(state.accountQuery || state.accountFilter !== "all" || platformFilter !== "all") ? '<button class="btn sm ghost" data-act="account-clear">清空筛选</button>' : ""}
     <div class="seg">
-      <button class="${state.accountFilter === "all" ? "on" : ""}" data-act="account-filter|all">全部 ${all.length}</button>
-      <button class="${state.accountFilter === "ok" ? "on" : ""}" data-act="account-filter|ok">正常 ${all.filter((a) => a.tone !== "bad").length}</button>
-      <button class="${state.accountFilter === "bad" ? "on" : ""}" data-act="account-filter|bad">异常 ${all.filter((a) => a.tone === "bad").length}</button>
-      <button class="${state.accountFilter === "expiring" ? "on" : ""}" data-act="account-filter|expiring">临期 ${all.filter((a) => a.soon === "临期").length}</button>
+      <button class="${state.accountFilter === "all" ? "on" : ""}" data-act="account-filter|all">全部 ${platformScoped.length}</button>
+      <button class="${state.accountFilter === "ok" ? "on" : ""}" data-act="account-filter|ok">正常 ${platformScoped.filter((a) => a.tone !== "bad").length}</button>
+      <button class="${state.accountFilter === "bad" ? "on" : ""}" data-act="account-filter|bad">异常 ${platformScoped.filter((a) => a.tone === "bad").length}</button>
+      <button class="${state.accountFilter === "expiring" ? "on" : ""}" data-act="account-filter|expiring">临期 ${platformScoped.filter((a) => a.soon === "临期").length}</button>
     </div>
-    <span class="tiny">当前账号：<b>${cur ? esc(cur.name) : "—"}</b> · 显示 ${shown.length} / ${all.length}</span>
+    <span class="tiny">可见：<b>${esc(PLATFORM_FILTERS[platformFilter].label)}</b> · 显示 ${shown.length} / ${platformScoped.length}</span>
     <span class="grow"></span>
-    <span class="chip outline">数据源：${esc(scopeLabel())}</span>
+    <span class="chip outline" data-role="account-current-hint" title="每个平台 / 区域各有一个当前账号；设为当前只更新该账号所属的数据分区">当前账号按平台独立维护</span>
     <span class="chip ${switched ? "ok" : "outline"}" data-role="switch-survival" title="切号先确认凭据刷新、上游 200 存活与登录态生效">${switched ? "最近切号：" + esc(switched.name.split("@")[0]) + " · 存活 / 登录态已确认" : "切号存活确认 · 开启"}</span>
   </div>
-  <div class="grid cols-2">
-    ${shown.length ? shown.map((a) => `<section class="acct-card ${a.current ? "current" : ""}" data-account="${a.id}">
-      <div class="acct-top">
-        <div class="avatar">${esc(a.name.slice(0, 2).toUpperCase())}</div>
-        <div style="flex:1;min-width:0">
-          <div class="acct-name">${esc(a.name)} ${a.current ? '<span class="chip ok">当前账号</span>' : ""}${a.lastSwitch ? ' <span class="chip info">切号已确认</span>' : ""}</div>
-          <div class="acct-email">${esc(a.note)}</div>
-        </div>
-        <span class="chip ${a.tone}">${esc(a.state)}</span>
+  ${shown.length ? groups.map((g) => {
+    const s = SCOPES[g.scope];
+    const cur = g.list.find((a) => a.current) || (state.accounts[g.scope] || []).find((a) => a.current);
+    return `<div class="acct-group" data-scope="${esc(g.scope)}" data-platform="${esc(s.platformKey)}" style="margin-bottom:14px">
+      <div class="card-head" style="margin:4px 0 8px"><h3>${esc(s.platform)} <span style="color:var(--muted-fg);font-weight:500">· ${esc(s.region)}</span></h3><span class="chip outline mono">${esc(g.scope)}</span><span class="card-sub">${g.list.length} 个账号${cur ? " · 当前 " + esc(cur.name) : ""}</span></div>
+      <div class="grid cols-2">
+        ${g.list.map((a) => `<section class="acct-card ${a.current ? "current" : ""}" data-account="${a.id}" data-scope="${esc(a.scope)}">
+          <div class="acct-top">
+            <div class="avatar">${esc(a.name.slice(0, 2).toUpperCase())}</div>
+            <div style="flex:1;min-width:0">
+              <div class="acct-name">${esc(a.name)} ${a.current ? '<span class="chip ok">当前 · 本平台</span>' : ""}${a.lastSwitch ? ' <span class="chip info">切号已确认</span>' : ""}</div>
+              <div class="acct-email">${accountPlatformBadge(a)} <span class="tiny">${esc(a.note)}</span></div>
+            </div>
+            <span class="chip ${a.tone}">${esc(a.state)}</span>
+          </div>
+          <div class="acct-metrics">
+            <div class="acct-metric"><span>可用积分</span><b>${esc(a.credits)}</b></div>
+            <div class="acct-metric"><span>健康分</span><b>${esc(a.health)}</b></div>
+            <div class="acct-metric"><span>风险标签</span><b>${esc(a.risk)}</b></div>
+          </div>
+          <div class="plugin-foot">
+            <button class="btn sm" data-act="open-account|${a.id}">详情与健康时间线</button>
+            ${a.current ? '<span class="chip ok">本平台正在使用</span>' : `<button class="btn sm" data-write data-act="account-use|${a.id}">设为当前</button>`}
+            ${a.needsRelogin
+              ? `<button class="btn sm primary" data-write data-act="account-relogin|${a.id}">重新登录</button>`
+              : SCOPES[a.scope].platformKey === "external"
+                ? `<button class="btn sm ghost" data-act="nav|quota">在额度页查看余额</button>`
+                : `<button class="btn sm ghost" data-write data-act="account-checkin|${a.id}">签到</button>`}
+            <span class="anno">健康 / 风险 / 质量</span>
+          </div>
+        </section>`).join("")}
       </div>
-      <div class="acct-metrics">
-        <div class="acct-metric"><span>可用积分</span><b>${esc(a.credits)}</b></div>
-        <div class="acct-metric"><span>健康分</span><b>${esc(a.health)}</b></div>
-        <div class="acct-metric"><span>风险标签</span><b>${esc(a.risk)}</b></div>
-      </div>
-      <div class="plugin-foot">
-        <button class="btn sm" data-act="open-account|${a.id}">详情与健康时间线</button>
-        ${a.current ? '<span class="chip ok">正在使用</span>' : `<button class="btn sm" data-write data-act="account-use|${a.id}">设为当前</button>`}
-        ${a.needsRelogin
-          ? `<button class="btn sm primary" data-write data-act="account-relogin|${a.id}">重新登录</button>`
-          : `<button class="btn sm ghost" data-write data-act="account-checkin|${a.id}">签到</button>`}
-        <span class="anno">健康 / 风险 / 质量</span>
-      </div>
-    </section>`).join("") : `<div class="card"><div class="empty"><h3>没有匹配的账号</h3><p>当前过滤条件：${esc(state.accountFilter)}${q ? " · 搜索「" + esc(q) + "」" : ""}。清空筛选即可看到全部账号。</p><button class="btn" data-act="account-clear">清空筛选</button></div></div>`}
-  </div>`;
+    </div>`;
+  }).join("") : `<div class="card"><div class="empty"><h3>没有匹配的账号</h3><p>当前过滤条件：${esc(PLATFORM_FILTERS[platformFilter].label)} · ${esc(state.accountFilter)}${q ? " · 搜索「" + esc(q) + "」" : ""}。清空筛选即可看到全部账号。</p><button class="btn" data-act="account-clear">清空筛选</button></div></div>`}`;
 }
 
 function quotaChartSvg() {
@@ -1789,6 +1849,20 @@ function quotaChartSvg() {
 
 function viewQuota() {
   const tab = state.quotaTab;
+  const platformFilter = PLATFORM_FILTERS[state.quotaPlatform] ? state.quotaPlatform : "all";
+  const quotaAccounts = accountsFiltered(platformFilter);
+  const counts = { all: accts().length };
+  Object.keys(PLATFORM_FILTERS).forEach((k) => { if (k !== "all") counts[k] = accountsFiltered(k).length; });
+  const expiringInView = quotaAccounts.find((a) => a.soon === "临期");
+  const externalCard = (platformFilter === "all" || platformFilter === "external") ? `<section class="card" data-role="external-balance" style="margin-bottom:12px">
+    <div class="card-head"><h3>外部平台余额</h3><span class="card-sub">豆包 · 外部平台独立计费，不参与网关 Key 与平台插件分区</span><span class="grow"></span><span class="chip warn">只读汇总</span></div>
+    <div class="grid cols-3">
+      <div class="sim-tile"><span>豆包可用余额</span><b>¥86.40</b><em>按量计费 · 独立账户余额</em></div>
+      <div class="sim-tile"><span>账号数</span><b>${accountsFor("doubao").length}</b><em>${accountsFor("doubao").filter((a) => a.current).length} 个当前账号</em></div>
+      <div class="sim-tile"><span>同步方式</span><b>手动/只读</b><em>外部平台不注册隐私与配置插件</em></div>
+    </div>
+    <div class="tiny" style="margin-top:8px">豆包只在账号与额度等适用页面聚合展示；不会产生整页占位，也不出现在「配置与接入 / 自动化 / 隐私与安全」的平台 tab 中。</div>
+  </section>` : "";
   let body = "";
   if (tab === "calendar") {
     body = `<div class="grid split-2">
@@ -1803,29 +1877,30 @@ function viewQuota() {
         </div>
       </section>
       <section class="card">
-        <div class="card-head"><h3>今日处方</h3><span class="card-sub">该用谁 · 为什么</span></div>
-        <div class="inbox-item">
+        <div class="card-head"><h3>今日处方</h3><span class="card-sub">该用谁 · 为什么 · 当前筛选：${esc(PLATFORM_FILTERS[platformFilter].label)}</span></div>
+        ${quotaAccounts.filter((a) => a.soon === "临期").map((a) => `<div class="inbox-item">
           <div class="inbox-ico warn">${ICON.clock}</div>
           <div class="inbox-main">
-            <div class="inbox-title">qa-bot · 临期积分 800 <span class="chip warn">6h 后过期</span></div>
-            <div class="inbox-desc">建议现在优先用完，可覆盖约 14 次中等任务；当前浪费风险 62%。</div>
-            <div style="margin-top:8px"><button class="btn sm ${state.qPriority ? "" : "primary"}" data-write data-act="q-priority">${state.qPriority ? "✓ 已加入今日优先 · 点击取消" : "设为今日优先"}</button></div>
+            <div class="inbox-title">${esc(a.name.split("@")[0])} · 临期积分 ${esc(a.credits)} ${accountPlatformBadge(a)} <span class="chip warn">即将过期</span></div>
+            <div class="inbox-desc">${esc(a.note)}；建议现在优先用完，避免积分到期浪费。</div>
+            ${a.id === "qa-bot" ? `<div style="margin-top:8px"><button class="btn sm ${state.qPriority ? "" : "primary"}" data-write data-act="q-priority">${state.qPriority ? "✓ 已加入今日优先 · 点击取消" : "设为今日优先"}</button></div>` : ""}
           </div>
-        </div>
-        <div class="inbox-item">
-          <div class="inbox-ico">${ICON.quota}</div>
-          <div class="inbox-main">
-            <div class="inbox-title">team-shared · 5h 窗口已用 92%</div>
-            <div class="inbox-desc">23:00 重置；建议避开高频任务，避免 429 冷却影响路由稳定性。</div>
-          </div>
-        </div>
-        <div class="inbox-item">
+        </div>`).join("")}
+        ${quotaAccounts.filter((a) => a.soon !== "临期" && !a.cooling && !a.needsRelogin).slice(0, 2).map((a) => `<div class="inbox-item">
           <div class="inbox-ico ok">${ICON.check}</div>
           <div class="inbox-main">
-            <div class="inbox-title">jackey · 月额度剩余 38%</div>
-            <div class="inbox-desc">按当前速度可用至 12-24，晚于重置日 12-22 → 安全，可承接 qa-bot 之外的长任务。</div>
+            <div class="inbox-title">${esc(a.name.split("@")[0])} · 可用 ${esc(a.credits)} ${accountPlatformBadge(a)}</div>
+            <div class="inbox-desc">${esc(a.note)}；当前账户健康，可按计划承接任务。</div>
           </div>
-        </div>
+        </div>`).join("")}
+        ${quotaAccounts.some((a) => a.cooling) ? `<div class="inbox-item">
+          <div class="inbox-ico">${ICON.quota}</div>
+          <div class="inbox-main">
+            <div class="inbox-title">${esc(quotaAccounts.find((a) => a.cooling).name.split("@")[0])} · 冷却中 ${accountPlatformBadge(quotaAccounts.find((a) => a.cooling))}</div>
+            <div class="inbox-desc">冷却结束后自动回到候选；当前建议避开高频任务，避免再次 429。</div>
+          </div>
+        </div>` : ""}
+        ${!quotaAccounts.some((a) => a.soon === "临期") && !quotaAccounts.some((a) => a.tone === "ok") ? `<div class="empty" style="padding:18px"><p>该平台当前没有可用的积分处方。</p></div>` : ""}
       </section>
     </div>
     <section class="card" style="margin-top:12px">
@@ -1845,9 +1920,9 @@ function viewQuota() {
   } else if (tab === "overview") {
     body = `<div class="grid cols-2">
       <section class="card">
-        <div class="card-head"><h3>按账号用量 · 本月</h3><span class="card-sub">沿用现有用量账本</span></div>
-        <table class="tbl"><thead><tr><th>账号</th><th>积分剩余</th><th>记录周期</th><th>下次重置</th><th>备注</th></tr></thead><tbody>
-          ${accts().map((a) => `<tr><td>${esc(a.name)}</td><td>${esc(a.credits)}</td><td>${a.soon === "临期" ? "积分包" : a.id === "team-shared" ? "5h 窗口" : "月额度"}</td><td>${a.soon === "临期" ? "今天 06:00 过期" : a.id === "team-shared" ? "今天 23:00" : a.needsRelogin ? "—" : "12-22"}</td><td><span class="chip ${a.tone}">${esc(a.state)}</span></td></tr>`).join("")}
+        <div class="card-head"><h3>按账号用量 · 本月</h3><span class="card-sub">沿用现有用量账本 · ${esc(PLATFORM_FILTERS[platformFilter].label)}</span></div>
+        <table class="tbl"><thead><tr><th>平台 / 账号</th><th>积分剩余</th><th>记录周期</th><th>下次重置</th><th>备注</th></tr></thead><tbody>
+          ${quotaAccounts.map((a) => `<tr data-scope="${esc(a.scope)}"><td>${accountPlatformBadge(a)} ${esc(a.name)}</td><td>${esc(a.credits)}</td><td>${a.soon === "临期" ? "积分包" : a.id === "team-shared" ? "5h 窗口" : "月额度"}</td><td>${a.soon === "临期" ? "今天 06:00 过期" : a.id === "team-shared" ? "今天 23:00" : a.needsRelogin ? "—" : "12-22"}</td><td><span class="chip ${a.tone}">${esc(a.state)}</span></td></tr>`).join("")}
         </tbody></table>
       </section>
       <section class="card">
@@ -1885,16 +1960,18 @@ function viewQuota() {
     <div class="notice" style="margin-top:12px">订阅台账仅本地估算，不接支付 / 自动续费 / 账单抓取（DP-14）；ROI 使用额度 Copilot 与质量账本的本地数据。</div>`;
   }
   return `${pageHead({
-    eyebrow: "工作台 · 原「用量」升级",
+    eyebrow: "工作台 · 全部平台聚合 · 原「用量」升级",
     anno: "X1 · X4 · X6",
     title: "额度",
-    sub: "不只是「花了多少」，而是「接下来该用谁、为什么、值不值」。",
+    sub: "默认聚合所有平台的余额与用量；页内按平台 / 区域筛选，豆包等外部平台只在适用位置显示余额卡。回答「接下来该用谁、为什么、值不值」。",
     actions: `<span class="chip outline">仅本地统计 · 不调用任何大模型</span>`
   })}
+  ${platformFilterBar("quota", platformFilter, counts)}
+  ${externalCard}
   <div class="kpi-strip">
-    <div class="kpi"><span>今日已用</span><b>$3.82</b><small>较昨日 +6%</small></div>
+    <div class="kpi"><span>今日已用</span><b>$3.82</b><small>全部平台合计 · 较昨日 +6%</small></div>
     <div class="kpi"><span>本月预估</span><b>$74.10</b><small>预算 $90 · 结余 $15.90</small></div>
-    <div class="kpi"><span>临期积分</span><b>${(() => { const e = accts().find((a) => a.soon === "临期"); return e ? e.credits : "0"; })()}</b><small>${(() => { const e = accts().find((a) => a.soon === "临期"); return e ? esc(e.name.split("@")[0]) + " · " + esc(e.note) : "当前账号空间无临期积分"; })()}</small></div>
+    <div class="kpi"><span>临期积分</span><b>${expiringInView ? esc(expiringInView.credits) : "0"}</b><small>${expiringInView ? esc(expiringInView.name.split("@")[0]) + " · " + esc(expiringInView.platform) + " · " + esc(expiringInView.note) : esc(PLATFORM_FILTERS[platformFilter].label) + " 无临期积分"}</small></div>
     <div class="kpi"><span>缓存命中率</span><b>61%</b><small>三桶口径 · 近 7 天</small></div>
   </div>
   ${tabsHtml([["calendar", "额度日历与预测"], ["overview", "用量总览"], ["quality", "质量账本"], ["subs", "订阅台账"]], state.quotaTab, "quota-tab")}
@@ -1904,18 +1981,23 @@ function viewQuota() {
 function viewSessions() {
   const q = (state.sessionQuery || "").trim().toLowerCase();
   const all = state.sessions;
-  const shown = all.filter((s) => {
+  const platformFilter = PLATFORM_FILTERS[state.sessionPlatform] ? state.sessionPlatform : "all";
+  const platformSessions = all.filter((s) => scopeMatchesPlatform(s.scope, platformFilter));
+  const shown = platformSessions.filter((s) => {
     if (state.sessionFilter === "warm" && s.cache < 60) return false;
     if (state.sessionFilter === "cold" && s.cache >= 60) return false;
     if (q && !(s.title + " " + s.client + " " + s.account + " " + s.project).toLowerCase().includes(q)) return false;
     return true;
   });
-  const warm = all.filter((s) => s.cache >= 60).length;
-  const s0 = all[0];
-  const cardHtml = (s) => `<div class="session-card" data-session="${s.id}" data-resume-client="${s.resumeClient || "unknown"}">
+  const warm = platformSessions.filter((s) => s.cache >= 60).length;
+  const s0 = shown[0] || platformSessions[0] || all[0];
+  const counts = { all: all.length };
+  Object.keys(PLATFORM_FILTERS).forEach((k) => { if (k !== "all") counts[k] = all.filter((s) => scopeMatchesPlatform(s.scope, k)).length; });
+  const cardHtml = (s) => `<div class="session-card" data-session="${s.id}" data-scope="${esc(s.scope)}" data-resume-client="${s.resumeClient || "unknown"}">
     <div class="session-main">
       <div class="session-title">${esc(s.title)} ${s.active ? '<span class="chip info">续跑中</span>' : ""}</div>
       <div class="session-meta">
+        ${accountPlatformBadge({ scope: s.scope })}
         <span class="chip">${esc(s.client)}</span>
         <span class="chip outline">${esc(s.project)}</span>
         <span class="chip outline">绑定 ${esc(s.account)}</span>
@@ -1934,17 +2016,17 @@ function viewSessions() {
   </div>`;
   let body = "";
   if (!shown.length) {
-    body = `<div class="card"><div class="empty"><h3>没有匹配的会话</h3><p>试试清空搜索或切换缓存筛选。</p><button class="btn" data-act="session-clear">清空筛选</button></div></div>`;
+    body = `<div class="card"><div class="empty"><h3>没有匹配的会话</h3><p>试试清空搜索或切换平台 / 缓存筛选。</p><button class="btn" data-act="session-clear">清空筛选</button></div></div>`;
   } else if (state.sessionView === "tree") {
     const byProj = {};
     shown.forEach((s) => { (byProj[s.project] = byProj[s.project] || []).push(s); });
     body = Object.keys(byProj).map((proj) => `<section class="card" data-session-group="${esc(proj)}">
       <div class="card-head"><h3>${ICON.folder} ${esc(proj)}</h3><span class="card-sub">${byProj[proj].length} 个会话 · 按项目分组</span></div>
       ${byProj[proj].map((s) => `<div class="tree-session">
-        <div class="list-row" data-session="${s.id}" data-resume-client="${s.resumeClient || "unknown"}">
+        <div class="list-row" data-session="${s.id}" data-scope="${esc(s.scope)}" data-resume-client="${s.resumeClient || "unknown"}">
           <div class="lr-main">
             <div class="lr-title">${esc(s.title)} ${s.active ? '<span class="chip info">续跑中</span>' : ""}</div>
-            <div class="lr-desc">${esc(s.client)} · 绑定 ${esc(s.account)} · ${s.turns} 轮 · 更新于 ${esc(s.updated)}</div>
+            <div class="lr-desc">${accountPlatformBadge({ scope: s.scope })} ${esc(s.client)} · 绑定 ${esc(s.account)} · ${s.turns} 轮 · 更新于 ${esc(s.updated)}</div>
           </div>
           <span class="chip ${s.cache >= 60 ? "ok" : s.cache >= 30 ? "warn" : ""}">缓存 ${s.cache}%</span>
           <button class="btn sm" data-act="open-impact|${s.id}">影响</button>
@@ -1959,29 +2041,30 @@ function viewSessions() {
     body = `<div class="stack">${shown.map(cardHtml).join("")}</div>`;
   }
   return `${pageHead({
-    eyebrow: "工作台 · 会话工作台（沿用 P8）",
+    eyebrow: "工作台 · 全部平台聚合",
     anno: "X2 · WP-G · 第二波 M",
     title: "会话",
-    sub: "在现有会话工作台之上补「连续性」：绑定账号、缓存暖度、换号 / 续跑前先看影响；支持列表 / 项目树两种视图与 Markdown 导出。",
+    sub: "聚合所有平台的会话；页内按平台与客户端筛选，每条会话标明所属平台 / 区域。在现有会话工作台之上补「连续性」：绑定账号、缓存暖度、换号 / 续跑前先看影响；支持列表 / 项目树与 Markdown 导出。",
     actions: `<span class="chip ${state.exportedAll ? "ok" : "outline"}">已导出 ${state.exportedAll ? all.length : 0} / ${all.length}</span>
       <button class="btn" data-write data-act="export-all">${ICON.file} ${state.exportedAll ? "重新导出全部 Markdown" : "导出全部 Markdown"}</button>`
   })}
+  ${platformFilterBar("session", platformFilter, counts)}
   <div class="toolbar">
     <div class="seg">
       <button class="${state.sessionView === "list" ? "on" : ""}" data-act="session-view|list">列表</button>
       <button class="${state.sessionView === "tree" ? "on" : ""}" data-act="session-view|tree">项目树</button>
     </div>
     <div class="seg">
-      <button class="${state.sessionFilter === "all" ? "on" : ""}" data-act="session-filter|all">全部 ${all.length}</button>
+      <button class="${state.sessionFilter === "all" ? "on" : ""}" data-act="session-filter|all">全部 ${platformSessions.length}</button>
       <button class="${state.sessionFilter === "warm" ? "on" : ""}" data-act="session-filter|warm">缓存暖 ${warm}</button>
-      <button class="${state.sessionFilter === "cold" ? "on" : ""}" data-act="session-filter|cold">缓存冷 ${all.length - warm}</button>
+      <button class="${state.sessionFilter === "cold" ? "on" : ""}" data-act="session-filter|cold">缓存冷 ${platformSessions.length - warm}</button>
     </div>
-    <label class="search-input">${ICON.search}<input id="session-search" type="text" placeholder="搜索会话 / 客户端 / 账号…" value="${esc(state.sessionQuery)}" /></label>
-    ${(state.sessionQuery || state.sessionFilter !== "all") ? '<button class="btn sm ghost" data-act="session-clear">清空筛选</button>' : ""}
-    <span class="tiny">显示 ${shown.length} / ${all.length}</span>
+    <label class="search-input">${ICON.search}<input id="session-search" type="text" placeholder="搜索会话 / 客户端 / 平台 / 账号…" value="${esc(state.sessionQuery)}" /></label>
+    ${(state.sessionQuery || state.sessionFilter !== "all" || platformFilter !== "all") ? '<button class="btn sm ghost" data-act="session-clear">清空筛选</button>' : ""}
+    <span class="tiny">显示 ${shown.length} / ${platformSessions.length}</span>
   </div>
   <section class="card">
-    <div class="card-head"><h3>连续性提示</h3><span class="card-sub">当前会话绑定 ${esc(s0.account)} · 缓存命中 ${s0.cache}%</span><span class="grow"></span><span class="chip ok">续跑可用</span></div>
+    <div class="card-head"><h3>连续性提示</h3><span class="card-sub">${accountPlatformBadge({ scope: s0.scope })} 绑定 ${esc(s0.account)} · 缓存命中 ${s0.cache}%</span><span class="grow"></span><span class="chip ok">续跑可用</span></div>
     <div class="grid cols-2">
       <div>
         <div class="kv"><span class="k">绑定账号（session binding）</span><span class="v">${esc(s0.account)}</span></div>
@@ -2010,30 +2093,36 @@ function viewGateway() {
   let body = "";
   if (sub === "logs") {
     const q = (state.logQuery || "").trim().toLowerCase();
+    const platformFilter = PLATFORM_FILTERS[state.logPlatform] ? state.logPlatform : "all";
     const filtered = LOGS.map((l, i) => ({ l, i })).filter(({ l }) => {
+      if (!scopeMatchesPlatform(l.scope, platformFilter)) return false;
       if (state.logFilter === "switched" && !l.tags.join(" ").includes("换号")) return false;
       if (state.logFilter === "masked" && !(l.masked > 0)) return false;
       if (q && !(l.id + " " + l.model + " " + l.account).toLowerCase().includes(q)) return false;
       return true;
     });
+    const logCounts = { all: LOGS.length };
+    Object.keys(PLATFORM_FILTERS).forEach((k) => { if (k !== "all") logCounts[k] = LOGS.filter((l) => scopeMatchesPlatform(l.scope, k)).length; });
     body = `<section class="card">
       <div class="card-head"><h3>请求日志</h3><span class="card-sub">点击「解释」→ 决策时间线抽屉（规则 / 中间件 / 选号 / 换号）</span><span class="grow"></span><span class="chip outline">显示 ${filtered.length} / ${LOGS.length}</span></div>
       <div class="notice">路由规则、中间件管线、What-if 仿真已从本页迁到 <b>路由</b>；本页只保留「请求事实 + 解释入口」。<button class="btn sm" style="margin-left:6px" data-act="nav|routing">打开路由实验室</button></div>
-      <div class="toolbar" style="margin-top:10px">
+      ${platformFilterBar("log", platformFilter, logCounts)}
+      <div class="toolbar" style="margin-top:4px">
         <div class="seg">
           <button class="${state.logFilter === "all" ? "on" : ""}" data-act="log-filter|all">全部</button>
           <button class="${state.logFilter === "switched" ? "on" : ""}" data-act="log-filter|switched">换号</button>
           <button class="${state.logFilter === "masked" ? "on" : ""}" data-act="log-filter|masked">遮罩命中</button>
         </div>
         <label class="search-input">${ICON.search}<input id="log-search" type="text" placeholder="搜索模型 / 账号 / 请求 id…" value="${esc(state.logQuery)}" /></label>
-        ${state.logQuery ? `<button class="btn sm ghost" data-act="log-clear">清空搜索</button>` : ""}
+        ${(state.logQuery || state.logFilter !== "all" || platformFilter !== "all") ? `<button class="btn sm ghost" data-act="log-clear">清空筛选</button>` : ""}
         <span class="tiny">数据源：route_decisions.jsonl（本地）</span>
       </div>
       ${filtered.length ? `<div class="tbl-wrap"><table class="tbl">
-        <thead><tr><th>时间</th><th>模型</th><th>账号</th><th>结果</th><th class="r">耗时</th><th>标记</th><th></th></tr></thead>
+        <thead><tr><th>时间</th><th>平台 / 区域</th><th>模型</th><th>账号</th><th>结果</th><th class="r">耗时</th><th>标记</th><th></th></tr></thead>
         <tbody>
-        ${filtered.map(({ l, i }) => `<tr data-log="${l.id}">
+        ${filtered.map(({ l, i }) => `<tr data-log="${l.id}" data-scope="${esc(l.scope)}">
           <td class="mono" style="font-size:11px">${l.time}</td>
+          <td>${accountPlatformBadge({ scope: l.scope })}</td>
           <td class="mono" style="font-size:11.3px">${esc(l.model)}</td>
           <td>${esc(l.account)}</td>
           <td><span class="chip ok">${l.result}</span></td>
@@ -2042,7 +2131,7 @@ function viewGateway() {
           <td><button class="btn sm primary" data-act="open-trace|${i}">解释</button></td>
         </tr>`).join("")}
         </tbody>
-      </table></div>` : `<div class="empty"><h3>没有匹配的请求</h3><p>当前筛选：${esc(state.logFilter)}${q ? " · 搜索「" + esc(q) + "」" : ""}</p><button class="btn" data-act="log-clear">清空筛选</button></div>`}
+      </table></div>` : `<div class="empty"><h3>没有匹配的请求</h3><p>当前筛选：${esc(PLATFORM_FILTERS[platformFilter].label)} · ${esc(state.logFilter)}${q ? " · 搜索「" + esc(q) + "」" : ""}</p><button class="btn" data-act="log-clear">清空筛选</button></div>`}
     </section>`;
   } else if (sub === "overview" || sub === "u-ov") {
     body = `<div class="grid cols-2">
@@ -2102,7 +2191,7 @@ OPENAI_BASE_URL=http://127.0.0.1:${port}/v1${isUni ? "\nGEMINI_BASE_URL=http://1
         return `<tr data-key="${k.id}">
           <td><b>${esc(k.name)}</b><div class="tiny mono">${esc(k.id)} · ${esc(k.created)}</div></td>
           <td class="token-mono" data-role="key-token">${show ? esc(k.token) : esc(k.token.slice(0, 10)) + "••••"}</td>
-          <td>${k.scopes.map((s) => `<span class="chip">${esc(s)}</span>`).join(" ")}</td>
+          <td>${k.scopes.map((s) => `<span class="chip" title="${esc(s)}">${esc(SCOPES[s] ? SCOPES[s].platform + " · " + SCOPES[s].region : s)}</span>`).join(" ")}</td>
           <td class="tiny">${esc((k.accounts || []).join("、"))}</td>
           <td>${esc(k.budget)}</td>
           <td class="r">${k.conc}</td>
@@ -2115,7 +2204,7 @@ OPENAI_BASE_URL=http://127.0.0.1:${port}/v1${isUni ? "\nGEMINI_BASE_URL=http://1
         </tr>`;
       }).join("")}
       </tbody></table></div>
-      <div class="notice" style="margin-top:10px">Key 的访问权限（token 配额 + 可访问账号白名单）沿用既有 <span class="code-inline">KeyActor</span> 口径；新 Key 默认只授权当前账号空间。</div>
+      <div class="notice" style="margin-top:10px">Key 的访问权限（token 配额 + 可访问账号白名单）沿用既有 <span class="code-inline">KeyActor</span> 口径；新 Key 必须显式选择授权作用域（平台 · 区域），默认只授权所选作用域。</div>
     </section>`;
   } else if (sub === "models") {
     body = `<section class="card">
@@ -2145,7 +2234,7 @@ OPENAI_BASE_URL=http://127.0.0.1:${port}/v1${isUni ? "\nGEMINI_BASE_URL=http://1
   } else {
     const excluded = state.poolExcluded;
     body = `<section class="card">
-      <div class="card-head"><h3>${sub === "u-pool" ? "账号池（跨平台只读汇总）" : "账号池 · " + esc(scopeLabel())}</h3><span class="card-sub">在池账号 ${accts().length - excluded.size} / ${accts().length}${excluded.size ? " · 已排除 " + excluded.size : ""}</span><span class="grow"></span></div>
+      <div class="card-head"><h3>账号池（跨平台统一入口）</h3><span class="card-sub">在池账号 ${accts().length - excluded.size} / ${accts().length}${excluded.size ? " · 已排除 " + excluded.size : ""} · 按账号所属平台 / 区域分别生效</span><span class="grow"></span></div>
       <div class="grid cols-3" style="margin-bottom:10px">
         <div class="sim-tile"><span>粘性会话</span><b>${state.poolSticky ? "开" : "关"}</b><em>同一会话尽量复用账号</em></div>
         <div class="sim-tile"><span>自动换号（首帧前）</span><b>${state.poolFailover ? "开" : "关"}</b><em>429 / 错误分类后换号</em></div>
@@ -2157,10 +2246,11 @@ OPENAI_BASE_URL=http://127.0.0.1:${port}/v1${isUni ? "\nGEMINI_BASE_URL=http://1
         <button class="btn sm ${state.poolEmptyProbe ? "primary" : ""}" data-write data-act="pool-setting|empty">${state.poolEmptyProbe ? "✓ " : ""}池空短探测</button>
         <span class="tiny">排除的账号不参与选号，也不用于自动换号。</span>
       </div>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>账号</th><th>状态</th><th class="r">健康分</th><th class="r">冷却</th><th>在池</th><th>操作</th></tr></thead><tbody>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>平台 / 区域</th><th>账号</th><th>状态</th><th class="r">健康分</th><th class="r">冷却</th><th>在池</th><th>操作</th></tr></thead><tbody>
         ${accts().map((a) => {
           const inPool = !excluded.has(a.id);
-          return `<tr data-pool="${a.id}">
+          return `<tr data-pool="${a.id}" data-scope="${esc(a.scope)}">
+            <td>${accountPlatformBadge(a)}</td>
             <td>${esc(a.name)} ${a.current ? '<span class="chip outline">当前</span>' : ""}</td>
             <td><span class="chip ${a.tone}">${esc(a.state)}</span></td>
             <td class="r">${a.health}</td>
@@ -2201,12 +2291,11 @@ function simMetrics() {
 }
 
 function viewRouting() {
-  if (SCOPES[state.scope].external) return placeholderPage("routing");
   const tab = state.routeTab;
   let body = "";
   if (tab === "rules") {
     const rules = state.rules.slice().sort((a, b) => a.order - b.order);
-    body = `<div class="notice">固定字段白名单（<span class="code-inline">protocol / client / tokensGte / hasImage / reasoning / compact / cwdPrefix / timeRange / weekdays</span>）· 按 order 首条命中 · 零模型调用 · <b>不支持任意表达式</b>（DP-6）。</div>
+    body = `<div class="notice"><b>跨平台统一规则：</b>路由规则、中间件与路由组全局管理，不随平台切换；平台 / 区域差异用规则条件 <span class="code-inline">platform = workbuddy</span> / <span class="code-inline">scope = wb-cn</span> 表达，或在 What-if 中按样本平台筛选。固定字段白名单（<span class="code-inline">protocol / client / platform / scope / tokensGte / hasImage / reasoning / compact / cwdPrefix / timeRange / weekdays</span>）· 按 order 首条命中 · 模型调用为零 · <b>不支持任意表达式</b>（DP-6）。</div>
       <div class="card-head" style="margin-top:12px"><h3>确定性规则</h3><span class="card-sub">${rules.length} 条 · 已启用 ${rules.filter((r) => r.enabled && !r.locked).length} · 草稿 ${draftRules().length} · 命中信息写入 route_decisions.rules</span><span class="grow"></span><button class="btn sm" data-write data-act="open-rule|new">${ICON.plus} 新建规则</button></div>
       <div>
       ${rules.map((r) => {
@@ -2283,16 +2372,23 @@ function viewRouting() {
     const cand = simCandidate();
     const isApplied = state.simApplied && state.appliedRuleId === (cand && cand.id);
     const applyDisabled = !state.simOn || isApplied || !cand;
+    const simP = PLATFORM_FILTERS[state.simPlatform] ? state.simPlatform : "all";
+    const sampleMap = { all: ["428 条", "63 条"], workbuddy: ["312 条", "46 条"], trae: ["74 条", "11 条"], qoder: ["42 条", "6 条"], external: ["0 条", "0 条"] };
+    const sampleCount = state.simSample ? "单条" : sampleMap[simP][0];
     body = `<div class="grid split-3">
       <div class="stack">
         <section class="card">
           <div class="card-head"><h3>回放样本</h3><span class="card-sub">本地账本 · 不出本机</span></div>
+          <div class="toolbar" style="margin:0 0 8px">
+            <span class="tiny" style="font-weight:600">样本平台</span>
+            ${Object.keys(PLATFORM_FILTERS).map((k) => `<button class="chip ${simP === k ? "info" : "outline"}" style="cursor:pointer" data-act="sim-platform|${k}">${esc(PLATFORM_FILTERS[k].label)}</button>`).join("")}
+          </div>
           <div class="plugin-foot">
-            <button class="btn sm ${!state.simSample ? "primary" : ""}" data-act="sim-sample|7d">近 7 天 · 428 条</button>
-            <button class="btn sm" data-act="sim-sample|24h">最近 24h · 63 条</button>
+            <button class="btn sm ${!state.simSample ? "primary" : ""}" data-act="sim-sample|7d">近 7 天 · ${sampleMap[simP][0]}</button>
+            <button class="btn sm" data-act="sim-sample|24h">最近 24h · ${sampleMap[simP][1]}</button>
             <button class="btn sm" data-act="sim-sample|single">单条回放 · 从日志选</button>
           </div>
-          ${state.simSample ? `<div class="notice" style="margin-top:9px">已载入单条请求 <b class="mono">${esc(state.simSample)}</b> 作为回放样本（来自请求解释抽屉）。</div>` : `<div class="tiny" style="margin-top:8px">当前样本：近 7 天 · 428 条 · 来源 <span class="code-inline">route_decisions.jsonl</span>（只读聚合，不改账本）。</div>`}
+          ${state.simSample ? `<div class="notice" style="margin-top:9px">已载入单条请求 <b class="mono">${esc(state.simSample)}</b> 作为回放样本（来自请求解释抽屉）。</div>` : `<div class="tiny" style="margin-top:8px">当前样本：${esc(PLATFORM_FILTERS[simP].label)} · 近 7 天 · ${sampleCount}（共 428 条）· 来源 <span class="code-inline">route_decisions.jsonl</span>（只读聚合，不改账本）。</div>`}
         </section>
         <section class="card">
           <div class="card-head"><h3>待验证变更</h3><span class="grow"></span><span class="anno">WP-C · X3</span></div>
@@ -2338,10 +2434,10 @@ function viewRouting() {
     </div>`;
   }
   return `${pageHead({
-    eyebrow: "流量 · 路由实验室",
+    eyebrow: "流量 · 路由实验室 · 跨平台统一",
     anno: "WP-A · WP-C · WP-G · X3",
     title: "路由",
-    sub: "把「为什么这么走」变成可编辑、可仿真、可解释的确定性系统：规则 → 中间件 → 路由组 → 回放对比。",
+    sub: "路由规则、中间件与路由组全局管理；平台差异用规则条件（platform / scope）与 What-if 样本筛选表达。把「为什么这么走」变成可编辑、可仿真、可解释的确定性系统。",
     actions: `<button class="btn" data-act="goto-gw-logs">${ICON.file} 请求日志与解释</button>`
   })}
   ${tabsHtml([["rules", "策略规则"], ["mw", "中间件管线"], ["groups", "路由组"], ["sim", "What-if 仿真"]], state.routeTab, "route-tab")}
@@ -2356,7 +2452,7 @@ function viewConfigBody() {
       body = `<section class="card"><div class="empty">
         <div style="display:inline-flex">${ICON.folder}</div>
         <h3>未绑定项目</h3>
-        <p>当前直接使用全局 / 账号空间默认配置。项目配置来自仓库内的 <span class="code-inline">.buddy/profile.json</span>，只覆盖当前项目的模型 / MCP / 规则 / 中间件，不改变账号数据源；没有 profile 就不需要额外开关。</p>
+        <p>当前直接使用全局默认配置。项目配置来自仓库内的 <span class="code-inline">.buddy/profile.json</span>，只覆盖当前项目的模型 / MCP / 规则 / 中间件，不改变账号数据源；没有 profile 就不需要额外开关。</p>
         <button class="btn primary" data-act="pick-project|workbuddy-switch">打开项目 workbuddy-switch</button>
       </div></section>`;
     } else {
@@ -2369,7 +2465,7 @@ function viewConfigBody() {
       const mwOver = Object.assign({}, state.mw, state.localMwOverrides ? state.localMwOverrides : {});
       body = `<div class="grid split-2">
         <section class="card">
-          <div class="card-head"><h3>.buddy/profile.json</h3><span class="chip ok">已生效</span><span class="card-sub">${esc(pr.path)}</span><span class="grow"></span><button class="btn sm ghost" data-act="pick-project|none" title="回到全局 / 账号空间默认配置">解除绑定</button><span class="anno">X5 · WP-F</span></div>
+          <div class="card-head"><h3>.buddy/profile.json</h3><span class="chip ok">已生效</span><span class="card-sub">${esc(pr.path)}</span><span class="grow"></span><button class="btn sm ghost" data-act="pick-project|none" title="回到全局默认配置">解除绑定</button><span class="anno">X5 · WP-F</span></div>
           <div class="kv"><span class="k">当前项目</span><span class="v">${esc(state.project)} <span class="chip info">仅影响配置</span></span></div>
           <div class="kv"><span class="k">个人覆写层</span><span class="v">${state.localProfile ? `<span class="chip ok">已创建</span> <span class="tiny mono">${esc(state.localProfile.path)}</span>` : `${esc(pr.overlay)} <span class="chip">未创建</span>`}</span></div>
           <div class="kv"><span class="k">生效方式</span><span class="v">在项目目录用 <span class="code-inline">buddy-switch run</span> 启动客户端；运行时按请求 <span class="code-inline">cwdPrefix</span> / overlay 解析，不依赖界面选择</span></div>
@@ -2399,12 +2495,12 @@ function viewConfigBody() {
         </section>
       </div>
       <section class="card" style="margin-top:12px">
-        <div class="card-head"><h3>生效配置与继承链</h3><span class="card-sub">全局默认 → 账号空间 wb-cn → 项目覆盖（生效）；每一行都能回答「这个值从哪来」</span></div>
+        <div class="card-head"><h3>生效配置与继承链</h3><span class="card-sub">全局默认 → 数据作用域 · wb-cn → 项目覆盖（生效）；每一行都能回答「这个值从哪来」</span></div>
         <div class="inherit-row">
           <div class="inherit-k">默认模型<small>model</small></div>
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>—</span><span class="inherit-arrow">→</span>
-            <span class="layer"><small>账号空间 wb-cn</small>wb-cn/deepseek-chat</span><span class="inherit-arrow">→</span>
+            <span class="layer"><small>数据作用域 · wb-cn</small>wb-cn/deepseek-chat</span><span class="inherit-arrow">→</span>
             <span class="layer override"><small>项目覆盖 · 生效</small>${esc(effModel)}</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="open-profile">编辑</button>
           </div>
@@ -2413,7 +2509,7 @@ function viewConfigBody() {
           <div class="inherit-k">MCP 服务器<small>mcpServers</small></div>
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>—</span><span class="inherit-arrow">→</span>
-            <span class="layer"><small>账号空间 wb-cn</small>filesystem · playwright</span><span class="inherit-arrow">→</span>
+            <span class="layer"><small>数据作用域 · wb-cn</small>filesystem · playwright</span><span class="inherit-arrow">→</span>
             <span class="layer override"><small>项目覆盖 · 生效</small>共 ${state.mcpServers.length} 个（${mcpWired} wired${mcpDrift ? " · " + mcpDrift + " 漂移" : ""}）</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="open-diff">查看差异</button><button class="btn sm ghost" data-act="config-tab|library">管理 MCP</button>
           </div>
@@ -2422,7 +2518,7 @@ function viewConfigBody() {
           <div class="inherit-k">提示词 / 规则<small>prompts &amp; rules</small></div>
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>—</span><span class="inherit-arrow">→</span>
-            <span class="layer"><small>账号空间 wb-cn</small>代码评审风格</span><span class="inherit-arrow">→</span>
+            <span class="layer"><small>数据作用域 · wb-cn</small>代码评审风格</span><span class="inherit-arrow">→</span>
             <span class="layer override"><small>项目覆盖 · 生效</small>共 ${state.prompts.length} 条（已启用 ${promptOn}）</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="config-tab|library">查看内容库</button>
           </div>
@@ -2431,7 +2527,7 @@ function viewConfigBody() {
           <div class="inherit-k">路由规则<small>route_rules</small></div>
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>—</span><span class="inherit-arrow">→</span>
-            <span class="layer"><small>账号空间 wb-cn</small>${state.rules.filter((r) => !r.locked).map((r) => r.id).join(" · ")}</span><span class="inherit-arrow">→</span>
+            <span class="layer"><small>数据作用域 · wb-cn</small>${state.rules.filter((r) => !r.locked).map((r) => r.id).join(" · ")}</span><span class="inherit-arrow">→</span>
             <span class="layer override"><small>项目覆盖 · 生效</small>night-cheap（${state.simApplied ? "已启用" : "草稿"}）${drafts.length > 1 || (drafts.length === 1 && drafts[0].id !== "night-cheap") ? " · 另有草稿 " + drafts.filter((d) => d.id !== "night-cheap").map((d) => d.id).join("、") : ""}</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="nav|routing">去路由</button>
           </div>
@@ -2440,7 +2536,7 @@ function viewConfigBody() {
           <div class="inherit-k">中间件<small>middleware</small></div>
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>全部默认关</span><span class="inherit-arrow">→</span>
-            <span class="layer"><small>账号空间 wb-cn</small>privacy-mask · ${mwOver["mw-privacy-mask"] ? "开" : "关"}</span><span class="inherit-arrow">→</span>
+            <span class="layer"><small>数据作用域 · wb-cn</small>privacy-mask · ${mwOver["mw-privacy-mask"] ? "开" : "关"}</span><span class="inherit-arrow">→</span>
             <span class="layer override"><small>项目覆盖 · 生效</small>history-trim · ${mwOver["mw-history-trim"] ? "开" : "关"}</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="nav|routing">去中间件</button>
           </div>
@@ -2463,7 +2559,7 @@ function viewConfigBody() {
         return `<div class="session-card" data-client-row="${c[0]}">
           <div class="session-main">
             <div class="session-title">${esc(c[1])} <span class="chip ${chip}" data-role="client-status" data-client="${c[0]}">${label}</span></div>
-            <div class="session-meta"><span class="chip outline mono">${esc(c[2])}</span><span class="tiny">目标：模型 / MCP / 规则由项目 profile（如存在）下发，否则用全局 / 账号空间默认</span></div>
+            <div class="session-meta"><span class="chip outline mono">${esc(c[2])}</span><span class="tiny">目标：模型 / MCP / 规则由项目 profile（如存在）下发，否则用全局默认</span></div>
           </div>
           <div class="plugin-foot">
             <button class="btn sm" data-write data-act="client-plan|${c[0]}">预检</button>
@@ -2511,22 +2607,21 @@ function viewConfigBody() {
 
 const CONFIG_GENERIC = [["project", "项目配置"], ["wiring", "客户端接入"], ["library", "内容库"], ["presets", "预设包"]];
 function viewConfig() {
-  if (SCOPES[state.scope].external) return placeholderPage("config");
-  const plugin = currentPlugin();
   const active = resolveV4("config", CONFIG_GENERIC.map((g) => g[0]));
+  const plugin = activePluginOfKey("config", active);
   const head = pageHead({
-    eyebrow: "配置 · 只覆盖配置",
-    anno: "X5 · WP-F · 第二波 H/I · X10 · 平台功能插件",
+    eyebrow: "配置 · 页内平台 tab + 通用能力",
+    anno: "X5 · WP-F · 第二波 H/I · X10 · 页内平台分类",
     title: "配置与接入",
-    sub: "平台功能分区由当前平台的独立插件贡献；项目配置（.buddy/profile.json）、客户端接入、内容库与预设包是内核通用能力。项目配置只在配置页内管理，只覆盖模型 / MCP / 规则 / 中间件，数据仍按账号空间隔离。",
-    actions: state.project ? `<span class="chip info">当前项目：${esc(state.project)}</span><button class="btn" data-act="open-profile">${ICON.file} Profile JSON</button>` : `<span class="chip">全局 / 账号空间默认配置</span>`
+    sub: "页内平台 tab 只列有配置能力的平台（WorkBuddy / Trae / Qoder），由各自插件贡献账号与登录、客户端、CLI、端口与网络等分区；项目配置（.buddy/profile.json）、客户端接入、内容库与预设包是内核通用能力，常驻可用且与平台无关。外部平台不产生配置占位。",
+    actions: state.project ? `<span class="chip info">当前项目：${esc(state.project)}</span><button class="btn" data-act="open-profile">${ICON.file} Profile JSON</button>` : `<span class="chip">全局默认配置</span>`
   });
-  const nav = destinationNav("config", CONFIG_GENERIC, active, plugin);
+  const nav = destinationNav("config", CONFIG_GENERIC, active);
   if (!active.startsWith("gen:")) {
     return `${head}${pluginHero(plugin, "config")}${nav}${platformSectionBody(plugin, "config", active)}`;
   }
   state.configTab = active.slice(4);
-  return `${head}${pluginHero(plugin, "config")}${nav}${viewConfigBody()}`;
+  return `${head}${genericHero("config")}${nav}${viewConfigBody()}`;
 }
 
 function viewAutomationBody() {
@@ -2579,21 +2674,20 @@ function viewAutomationBody() {
 
 const AUTO_GENERIC = [["rules", "自动化规则"], ["runs", "运行历史"]];
 function viewAutomation() {
-  if (SCOPES[state.scope].external) return placeholderPage("automation");
-  const plugin = currentPlugin();
   const active = resolveV4("automation", AUTO_GENERIC.map((g) => g[0]));
+  const plugin = activePluginOfKey("automation", active);
   const head = pageHead({
-    eyebrow: "配置 · 条件 → 动作",
-    anno: "X7 · 第二波 J · 平台功能插件",
+    eyebrow: "配置 · 条件 → 动作 · 页内平台 tab",
+    anno: "X7 · 第二波 J · 页内平台分类",
     title: "自动化",
-    sub: "平台自己的计划任务 / 签到 / 通知由平台插件贡献；通用规则引擎只允许内置安全动作，可随时关闭。",
+    sub: "页内按平台 tab 查看各自插件的计划任务 / 签到 / 通知中心（只列有贡献的平台）；下方「通用能力」常驻：通用规则、通知渠道与运行历史。外部平台不产生自动化占位，也不提供假开关。",
     actions: `<button class="btn primary" data-write data-act="gen-auto-new">${ICON.plus} 新建规则</button>`
   });
-  const nav = destinationNav("automation", AUTO_GENERIC, active, plugin);
+  const nav = destinationNav("automation", AUTO_GENERIC, active);
   if (!active.startsWith("gen:")) {
     return `${head}${pluginHero(plugin, "automation")}${nav}${platformSectionBody(plugin, "automation", active)}`;
   }
-  return `${head}${pluginHero(plugin, "automation")}${nav}${viewAutomationBody()}`;
+  return `${head}${genericHero("automation")}${nav}${viewAutomationBody()}`;
 }
 
 const PLUGIN_GROUPS = {
@@ -2617,6 +2711,27 @@ function pluginStatusLabel() {
   if (state.pluginStatus === "always") return { text: "已授权（始终）", cls: "ok" };
   if (state.pluginStatus === "denied") return { text: "已拒绝", cls: "bad" };
   return { text: "未加载 · 待授权", cls: "warn" };
+}
+
+function platformPluginGroupHtml() {
+  const destLabels = { config: "配置与接入", automation: "自动化", trust: "隐私与安全" };
+  return `<section class="card" data-role="platform-plugin-group" style="margin-bottom:12px">
+    <div class="card-head"><h3>平台功能插件分组</h3><span class="card-sub">全局插件清单；平台插件只向功能页内贡献自己的平台 tab / 分组</span><span class="grow"></span><span class="chip outline">3 已注册 · 1 外部未注册</span></div>
+    <div class="grid cols-3">
+      ${V4_DEST_PLUGINS.map((pid) => {
+        const p = PLATFORM_PLUGINS[pid];
+        const dests = ["config", "automation", "trust"].filter((d) => platformPluginFor(d, pid));
+        const missing = ["trust"].filter((d) => !platformPluginFor(d, pid));
+        return `<div class="plugin-card" data-plugin-group="${pid}">
+          <div class="plugin-top"><span class="kind">平台适配</span><span class="chip ok">已注册</span><span class="grow"></span><span class="chip outline">${p.featureCount} 项 ready</span></div>
+          <div><div class="plugin-name">${esc(p.name)}</div><div class="tiny mono">${esc(p.id)} · features[]</div></div>
+          <div class="plugin-desc">页内平台 tab：${dests.map((d) => esc(destLabels[d])).join(" / ")}${missing.length ? "；隐私与安全无平台分区（不出现占位）" : ""}。</div>
+          <div class="plugin-foot"><span class="tiny">不接管整个目的地</span><span class="grow"></span><button class="btn sm ghost" data-act="open-platform-dest|config:${pid}">去配置与接入查看</button></div>
+        </div>`;
+      }).join("")}
+    </div>
+    <div class="v4-note" style="margin-top:10px"><b>豆包（外部平台）：</b>未注册平台功能插件，不进入配置 / 自动化 / 隐私的平台 tab；只在账号与额度等适用位置显示余额与账号，不产生整页占位。</div>
+  </section>`;
 }
 
 function viewPluginsBody() {
@@ -2693,13 +2808,13 @@ function viewPluginsBody() {
     </div>`;
   }
   return `${pageHead({
-    eyebrow: "安全与扩展 · 平台插件贡献：插件管理",
-    anno: "WP-I · 第二期·上 §1.4 / §2 · 平台功能插件",
+    eyebrow: "安全与扩展 · 全局插件清单",
+    anno: "WP-I · 第二期·上 §1.4 / §2 · 页内平台分类",
     title: "扩展",
-    sub: "平台插件贡献「插件管理」入口，内核负责扩展运行时：内置扩展随应用受信运行；外部扩展默认不加载，先审权限再授权。数据与配置永远不属于插件。",
+    sub: "全局插件清单与运行时管理，不再按账号空间切换；平台插件以分组卡片展示，并向配置与接入 / 自动化 / 隐私与安全贡献页内平台分类。内置扩展随应用受信运行；外部扩展默认不加载，先审权限再授权。数据与配置永远不属于插件。",
     actions: `<span class="chip outline">9 内置</span><span class="chip ${pendingPluginCount() ? "warn" : "ok"}">外部 1 · ${pendingPluginCount() ? "待授权" : pluginStatusLabel().text}</span>`
   })}
-  ${pluginHero(currentPlugin(), "plugins", "平台插件贡献「插件管理」：内置扩展随应用受信运行；外部扩展默认不加载，先审权限再授权。数据与配置永远不属于插件。")}
+  ${platformPluginGroupHtml()}
   ${tabsHtml([["installed", "已安装"], ["permissions", "权限与授权"], ["runtime", "运行时与 Manifest"]], state.pluginTab, "plugin-tab")}
   ${body}`;
 }
@@ -2859,26 +2974,24 @@ function viewTrustBody() {
 
 const TRUST_GENERIC = [["mask", "隐私遮罩"], ["audit", "审计"], ["diag", "诊断包"], ["egress", "出站监视"], ["sync", "同步与远程"]];
 function viewTrust() {
-  if (SCOPES[state.scope].external) return placeholderPage("trust");
-  const plugin = currentPlugin();
   const active = resolveV4("trust", TRUST_GENERIC.map((g) => g[0]));
+  const plugin = activePluginOfKey("trust", active);
   const head = pageHead({
-    eyebrow: "安全与扩展",
-    anno: "WP-B · X8 · X9 · WP-I · 平台功能插件",
+    eyebrow: "安全与扩展 · 页内平台分组 + 通用能力",
+    anno: "WP-B · X8 · X9 · WP-I · 页内平台分类",
     title: "隐私与安全",
-    sub: "平台级诊断 / 日志由平台插件贡献；隐私遮罩、脱敏诊断、出站监视与远程只读是内核通用能力：随时回答「数据去哪了、谁改了什么」。",
+    sub: "通用隐私能力（隐私遮罩、审计、脱敏诊断包、出站监视、同步与远程）跨平台常驻；平台诊断 / 日志作为页内平台分组，只列有贡献的平台——Qoder 无隐私分区则不出现，外部平台不产生占位。",
     actions: `<span class="chip ${state.maskOn ? "ok" : "warn"}">遮罩 ${state.maskOn ? "开启" : "关闭"}</span>${state.maskOn ? `<span class="chip info">mode: ${esc(state.maskMode)}</span>` : ""}<span class="chip ${state.egress.some((e) => e.suspicious && e.allowed) ? "bad" : "ok"}">外联异常 ${state.egress.filter((e) => e.suspicious && e.allowed).length}</span>`
   });
-  const nav = destinationNav("trust", TRUST_GENERIC, active, plugin);
+  const nav = destinationNav("trust", TRUST_GENERIC, active);
   if (!active.startsWith("gen:")) {
     return `${head}${pluginHero(plugin, "trust")}${nav}${platformSectionBody(plugin, "trust", active)}`;
   }
   state.trustTab = active.slice(4);
-  return `${head}${pluginHero(plugin, "trust")}${nav}${viewTrustBody()}`;
+  return `${head}${genericHero("trust")}${nav}${viewTrustBody()}`;
 }
 
 function viewPlugins() {
-  if (SCOPES[state.scope].external) return placeholderPage("plugins");
   return viewPluginsBody();
 }
 
@@ -2887,8 +3000,8 @@ function viewSettings() {
   return `${pageHead({
     eyebrow: "系统",
     title: "全局设置",
-    sub: "设置只保留应用级项；账号空间与项目配置回到所属页面，由继承条显示生效来源。",
-    actions: `<span class="chip outline">全局 · 对所有账号空间生效</span>`
+    sub: "设置只保留应用级项；平台与项目配置回到所属功能页，由页内平台分类与继承条显示生效来源。",
+    actions: `<span class="chip outline">应用级 · 对全部平台生效</span>`
   })}
   <div class="grid cols-2">
     <section class="card">
@@ -2906,23 +3019,24 @@ function viewSettings() {
       ${prefRow("tray", "最小化到托盘", "关闭主窗口时保留后台网关")}
     </section>
     <section class="card">
-      <div class="card-head"><h3>账号空间 / 项目配置设置去哪了</h3><span class="card-sub">从「设置里翻」改为「在对象旁边改」</span></div>
-      <div class="kv"><span class="k">账号与登录</span><span class="v">账号页 · 操作旁</span></div>
-      <div class="kv"><span class="k">签到与积分</span><span class="v">概览行动 + 账号页</span></div>
-      <div class="kv"><span class="k">网关 / 路由 / 中间件</span><span class="v">网关 · 路由</span></div>
-      <div class="kv"><span class="k">项目配置（.buddy/profile.json）</span><span class="v">配置与接入 › 项目配置</span></div>
-      <div class="kv"><span class="k">客户端接入 / MCP / 规则</span><span class="v">配置与接入</span></div>
-      <div class="kv"><span class="k">通知渠道 / 自动化</span><span class="v">自动化 · 平台插件（WorkBuddy 通知中心）+ 通用规则</span></div>
-      <div class="kv"><span class="k">平台诊断 / 日志 / 存储</span><span class="v">隐私与安全 · 平台插件分区</span></div>
-      <div class="kv"><span class="k">边界说明</span><span class="v"><button class="btn sm ghost" data-act="open-axes">账号空间、配置与扩展有什么区别？</button></span></div>
+      <div class="card-head"><h3>平台 / 项目配置设置去哪了</h3><span class="card-sub">从「设置里翻」改为「在对象旁边改」；平台不再是顶栏全局上下文</span></div>
+      <div class="kv"><span class="k">账号与登录</span><span class="v">账号页（页内平台筛选 / 分组）· 操作旁</span></div>
+      <div class="kv"><span class="k">签到与积分</span><span class="v">概览行动 + 账号页 + 自动化页内平台 tab</span></div>
+      <div class="kv"><span class="k">网关 / 路由 / 中间件</span><span class="v">网关 · 路由（全局统一，平台差异用规则条件）</span></div>
+      <div class="kv"><span class="k">项目配置（.buddy/profile.json）</span><span class="v">配置与接入 › 通用能力 › 项目配置</span></div>
+      <div class="kv"><span class="k">客户端接入 / 内容库 / 预设包</span><span class="v">配置与接入 › 通用能力</span></div>
+      <div class="kv"><span class="k">平台专属配置</span><span class="v">配置与接入 › 页内平台 tab（WorkBuddy / Trae / Qoder）</span></div>
+      <div class="kv"><span class="k">通知渠道 / 自动化</span><span class="v">自动化 › 平台 tab（WorkBuddy 通知中心）+ 通用能力（规则 / 运行历史）</span></div>
+      <div class="kv"><span class="k">平台诊断 / 日志 / 存储</span><span class="v">隐私与安全 › 页内平台分组（只列有能力的平台）</span></div>
+      <div class="kv"><span class="k">边界说明</span><span class="v"><button class="btn sm ghost" data-act="open-axes">平台、配置与扩展有什么区别？</button></span></div>
     </section>
     <section class="card" data-role="settings-plugins">
-      <div class="card-head"><h3>平台功能插件</h3><span class="card-sub">功能归平台插件，对象与权限归内核</span><span class="grow"></span><button class="btn sm ghost" data-act="open-design-notes">查看边界</button></div>
-      <div class="kv"><span class="k">WorkBuddy 平台插件</span><span class="v"><span class="chip ok">已注册</span>17 项 · 配置 / 自动化 / 隐私 / 扩展</span></div>
-      <div class="kv"><span class="k">Trae 平台插件</span><span class="v"><span class="chip ok">已注册</span>10 项 · 配置 / 自动化 / 隐私 / 扩展</span></div>
-      <div class="kv"><span class="k">Qoder 平台插件</span><span class="v"><span class="chip ok">已注册</span>6 项 · 配置 / 自动化 / 扩展</span></div>
-      <div class="kv"><span class="k">豆包（外部平台）</span><span class="v"><span class="chip warn">未注册</span>5 目的地诚实占位</span></div>
-      <div class="v4-note" style="padding:8px 0 0">平台插件不持有凭据、不直接操作账号库；内部型平台插件只经宿主代理访问 API，外部插件不能注入任意 UI。</div>
+      <div class="card-head"><h3>平台功能插件</h3><span class="card-sub">功能归平台插件，对象与权限归内核；页内分类，不再全局切换</span><span class="grow"></span><button class="btn sm ghost" data-act="open-design-notes">查看边界</button></div>
+      <div class="kv"><span class="k">WorkBuddy 平台插件</span><span class="v"><span class="chip ok">已注册</span>17 项 · 配置与接入 / 自动化 / 隐私与安全页内平台 tab</span></div>
+      <div class="kv"><span class="k">Trae 平台插件</span><span class="v"><span class="chip ok">已注册</span>10 项 · 配置与接入 / 自动化 / 隐私与安全页内平台 tab</span></div>
+      <div class="kv"><span class="k">Qoder 平台插件</span><span class="v"><span class="chip ok">已注册</span>6 项 · 配置与接入 / 自动化（无隐私分区，不出现占位）</span></div>
+      <div class="kv"><span class="k">豆包（外部平台）</span><span class="v"><span class="chip warn">未注册</span>不进入配置 / 自动化 / 隐私平台 tab；只在账号与额度聚合显示</span></div>
+      <div class="v4-note" style="padding:8px 0 0">平台插件不持有凭据、不直接操作账号库；内部型平台插件只经宿主代理访问 API，外部插件不能注入任意 UI。平台筛选只作用于所在功能页，不接管整个目的地。</div>
     </section>
     <section class="card">
       <div class="card-head"><h3>备份与关于</h3><span class="chip ${state.backupExported ? "ok" : ""}">${state.backupExported ? "已导出备份" : "加密备份就绪"}</span></div>
@@ -2955,30 +3069,30 @@ function drawerHtml() {
   let title = "", body = "", foot = "", wide = false;
   if (d.type === "axes") {
     wide = true;
-    title = "边界说明 · 账号空间 / 配置 / 扩展";
+    title = "边界说明 · 平台 / 配置 / 扩展";
     body = `
       <div class="axes-grid">
         <div class="axis-card" data-axis="data">
-          <div class="axis-head"><span class="chip info">数据</span><b>账号空间</b></div>
-          <p>回答「数据属于谁」：账号、凭据、额度账本、网关数据源。</p>
-          <ul class="axis-list"><li>切换只换数据分区，不改配置与路由</li><li>由内置平台适配器绑定</li><li>账号库与凭据永不交给插件</li></ul>
-          <div class="axis-foot">顶栏左 1 · 唯一顶栏上下文 · 不是插件</div>
+          <div class="axis-head"><span class="chip info">数据</span><b>平台与数据作用域</b></div>
+          <p>回答「数据属于谁」：scope = 平台 × 区域（如 WorkBuddy 国内版 / 国际版、Trae 国内版、Qoder 国内版、豆包外部平台），承载账号、凭据、额度账本与网关数据源。</p>
+          <ul class="axis-list"><li>默认聚合展示所有平台，平台筛选 / 分组在功能页内完成</li><li>后端仍按 scope 隔离；行内写操作携带行所属 scope</li><li>不设顶栏全局账号空间切换器，也不作为插件</li></ul>
+          <div class="axis-foot">功能页内筛选 · 写操作显式作用域 · 不是顶栏开关</div>
         </div>
         <div class="axis-card" data-axis="config">
           <div class="axis-head"><span class="chip info">配置</span><b>项目 Profile</b></div>
           <p>回答「当前项目的模型、MCP、规则在哪改」：仓库内的 <span class="code-inline">.buddy/profile.json</span>。</p>
-          <ul class="axis-list"><li>只在「配置与接入 › 项目配置」内打开和管理</li><li>没有 profile 就使用全局 / 账号空间默认，不设顶栏开关</li><li>运行时按请求 cwdPrefix / overlay 解析；可提交 Git，不放密钥</li></ul>
+          <ul class="axis-list"><li>只在「配置与接入 › 通用能力 › 项目配置」内打开和管理</li><li>没有 profile 就使用全局默认，不设顶栏开关</li><li>运行时按请求 cwdPrefix / overlay 解析；可提交 Git，不放密钥</li></ul>
           <div class="axis-foot">配置与接入页内 · 不是顶栏开关 · 不是插件</div>
         </div>
         <div class="axis-card" data-axis="cap">
           <div class="axis-head"><span class="chip info">能力</span><b>扩展</b></div>
-          <p>回答「谁来做这件事」：平台适配、协议、入口、中间件、路由、导出、Wiring。</p>
-          <ul class="axis-list"><li>内置随应用受信；外部默认不加载</li><li>最小权限逐项授权，可一键停用</li><li>卸载不丢账号与配置</li></ul>
-          <div class="axis-foot">侧栏「扩展」· 按用途分组，不按 kind 铺开</div>
+          <p>回答「谁来做这件事」：平台适配、协议、入口、中间件、路由、导出、Wiring；平台插件的功能以页内平台 tab / 分组呈现。</p>
+          <ul class="axis-list"><li>内置随应用受信；外部默认不加载</li><li>最小权限逐项授权，可一键停用</li><li>卸载不丢账号与配置；未注册平台不产生占位页</li></ul>
+          <div class="axis-foot">侧栏「扩展」· 全局插件清单 + 平台插件分组</div>
         </div>
       </div>
       <div class="axes-not-plugins" style="margin-top:12px">
-        <div class="notice"><b>不是插件：</b>账号空间、项目配置、界面偏好、凭据保险箱、审计 —— 它们是数据与配置作用域，没有「安装 / 卸载」概念。</div>
+        <div class="notice"><b>不是插件：</b>平台 / 区域数据作用域、项目配置、界面偏好、凭据保险箱、审计 —— 它们是数据与配置边界，没有「安装 / 卸载」概念。</div>
         <div class="notice ok"><b>才是插件：</b>贡献「能力」的适配器与处理器；只能通过宿主与 CapabilityBroker 调用内核，不能直读账号库。</div>
       </div>`;
     foot = `<button class="btn" data-act="close-drawer">关闭</button>`;
@@ -2988,10 +3102,10 @@ function drawerHtml() {
     title = `请求解释 · ${log.id}`;
     body = `
       <div class="plugin-foot" style="margin-bottom:12px">
-        <span class="chip ok">${log.result}</span><span class="chip">${esc(log.model)}</span><span class="chip outline">${esc(log.account)}</span><span class="chip">${log.latency}</span><span class="anno" style="display:inline-flex">WP-G · X3</span>
+        <span class="chip ok">${log.result}</span>${accountPlatformBadge({ scope: log.scope })}<span class="chip">${esc(log.model)}</span><span class="chip outline">${esc(log.account)}</span><span class="chip">${log.latency}</span><span class="anno" style="display:inline-flex">WP-G · X3</span>
       </div>
       <div class="timeline">
-        <div class="tl-item"><div class="tl-title">① 入口与协议解析</div><div class="tl-desc"><span class="mono">POST /v1/chat/completions</span> → <span class="mono">chat</span> · client <span class="mono">claude-code</span> · 账号空间 <span class="mono">${esc(state.scope)}</span></div></div>
+        <div class="tl-item"><div class="tl-title">① 入口与协议解析</div><div class="tl-desc"><span class="mono">POST /v1/chat/completions</span> → <span class="mono">chat</span> · client <span class="mono">claude-code</span> · 平台 / 区域 <span class="mono">${esc(scopeLabel(log.scope))}（${esc(log.scope)}）</span></div></div>
         <div class="tl-item"><div class="tl-title">② 规则匹配 <span class="chip ok">命中 ${esc(log.rule || "未命中规则")}</span></div><div class="tl-desc">hard-filters 通过（disabled / 冷却 / model_allowed 均无跳过）；当前启用规则：${esc(state.rules.filter((r) => r.enabled && !r.locked).map((r) => r.id).join(" → ") || "无")}。命中只写 <span class="mono">route_decisions.rules</span>，不产生额外调用。</div></div>
         <div class="tl-item"><div class="tl-title">③ 中间件 <span class="chip ${state.mw["mw-privacy-mask"] ? "ok" : ""}">mw-privacy-mask ${state.mw["mw-privacy-mask"] ? "替换 " + log.masked + " 处 · 1.9 ms" : "已关闭"}</span></div><div class="tl-desc">字段路径：<span class="mono">messages[3].content</span>、<span class="mono">messages[1].content</span>（只记路径不记值）；history-trim 未触发。<span class="mono">middlewareErrors: 0</span></div></div>
         <div class="tl-item"><div class="tl-title">④ 选号 <span class="chip ok">选中 ${esc(log.account)}</span></div><div class="tl-desc">排除：${state.poolExcluded.size ? esc(Array.from(state.poolExcluded).join("、")) + "（已手动排除）" : "team-shared（冷却中 · 429）、qa-bot（本轮不满足权重）"}；stickyReason = <span class="mono">cache-worth</span>（上次缓存命中 71%）。</div></div>
@@ -3006,7 +3120,7 @@ function drawerHtml() {
       <div class="notice warn">外部扩展默认不加载。允许后才会启动 sidecar；授权写入审计，可随时在「扩展 › 权限与授权」撤销。官方替代：不启用外部扩展时可用内置通知渠道。</div>
       <div style="margin-top:10px">
         <div class="consent-row"><div class="consent-main"><div class="consent-name">notify:send</div><div class="consent-desc">向已配置的飞书 Webhook 发送通知（仅已启用渠道）</div></div><span class="chip warn">风险 中</span></div>
-        <div class="consent-row"><div class="consent-main"><div class="consent-name">config:read</div><div class="consent-desc">读取当前账号空间配置（不含凭据、不含账号库）</div></div><span class="chip ok">风险 低</span></div>
+        <div class="consent-row"><div class="consent-main"><div class="consent-name">config:read</div><div class="consent-desc">读取所选作用域的配置（不含凭据、不含账号库）</div></div><span class="chip ok">风险 低</span></div>
         <div class="consent-row"><div class="consent-main"><div class="consent-name">明确不允许</div><div class="consent-desc">读取凭据 / 修改账号库 / 读取会话正文 / 执行进程</div></div><span class="chip bad">禁止</span></div>
       </div>
       <div class="tiny" style="margin-top:8px">CapabilityBroker 会按能力逐项裁决；选择「仅本次允许」时，作用域只覆盖当前会话，重启后重新询问。</div>`;
@@ -3066,20 +3180,39 @@ function drawerHtml() {
       <div class="field" style="margin-top:10px"><label>覆写 JSON</label><textarea id="profile-local-json" rows="12" spellcheck="false">${esc(tpl)}</textarea><div class="hint" id="profile-local-error"></div></div>`;
     foot = `<button class="btn" data-act="close-drawer">取消</button><button class="btn primary" data-write data-act="save-profile-local">${ICON.file} 保存个人覆写</button>`;
   } else if (d.type === "add-account") {
-    title = "添加账号 · " + scopeLabel();
-    body = `<div class="field"><label>账号邮箱 / 标识</label><input id="acc-email" placeholder="name@example.com" /></div>
+    const platformKeys = Object.keys(PLATFORM_FILTERS).filter((k) => k !== "all");
+    title = "添加账号 · 必须选择平台与区域";
+    body = `<div class="field"><label>所属平台（必选）</label><select id="acc-platform" data-role="add-account-platform"><option value="">请选择平台…</option>${platformKeys.map((k) => `<option value="${k}">${esc(PLATFORM_FILTERS[k].label)}</option>`).join("")}</select></div>
+      <div class="field"><label>所属区域 / 作用域（必选）</label><select id="acc-scope-region" data-role="add-account-region"><option value="">请先选择平台</option></select></div>
+      <div class="field"><label>账号邮箱 / 标识</label><input id="acc-email" placeholder="name@example.com" /></div>
       <div class="field"><label>备注</label><input id="acc-note" placeholder="例如：团队共享号 / 备用号" /></div>
       <div class="field"><label>登录方式</label><select id="acc-mode"><option>浏览器 OAuth 登录（推荐）</option><option>粘贴 refresh token / cookie</option><option>导入已有凭据文件</option></select></div>
       <div class="field"><label>refresh token / cookie（可选，仅存本机 keychain）</label><input id="acc-token" placeholder="留空则走浏览器登录" /></div>
-      <div class="notice">凭据只存本机 keychain，不进入 Profile、备份与诊断包；添加后可立即测通。</div>
+      <div class="notice">写操作不猜作用域：必须显式选择平台 + 区域，账号会写入对应数据分区，且只影响该平台 / 区域的当前账号。<br>凭据只存本机 keychain，不进入 Profile、备份与诊断包；添加后可立即测通。</div>
       <div id="acc-test-result"></div>`;
     foot = `<button class="btn" data-act="close-drawer">取消</button><button class="btn" data-write data-act="acc-test">测通</button><button class="btn primary" data-write data-act="acc-save">添加账号</button>`;
+  } else if (d.type === "batch-checkin") {
+    const scopeList = scopesForPlatform(state.accountPlatform).filter((sc) => SCOPES[sc].platformKey !== "external" && accountsFor(sc).length);
+    const total = scopeList.reduce((n, sc) => n + accountsFor(sc).filter((a) => !a.cooling && !a.needsRelogin).length, 0);
+    title = "批量签到 · 确认影响范围";
+    body = `<div class="notice warn">这是跨作用域批量写操作：将按账号所属的平台 / 区域分别提交，不会改变其他配置或当前账号。请确认以下影响范围（当前账号页筛选：<b>${esc(PLATFORM_FILTERS[state.accountPlatform || "all"].label)}</b>）。</div>
+      <div style="margin-top:10px">
+        ${scopeList.map((sc) => {
+          const list = accountsFor(sc);
+          const okCount = list.filter((a) => !a.cooling && !a.needsRelogin).length;
+          return `<div class="kv" data-batch-scope="${sc}"><span class="k">${accountPlatformBadge({ scope: sc })} <span class="mono tiny">${sc}</span></span><span class="v">${okCount} / ${list.length} 个账号可签到</span></div>`;
+        }).join("")}
+      </div>
+      <div class="notice" style="margin-top:10px">${total ? `冷却中、需重新登录的账号将跳过；外部平台不参与批量签到；预计对 <b>${total}</b> 个账号各 +10 积分，并分别写入对应作用域的审计。` : "当前筛选范围内没有可签到的账号（外部平台账号不支持批量签到）。"}</div>`;
+    foot = `<button class="btn" data-act="close-drawer">取消</button><button class="btn primary" data-write data-act="checkin-batch-confirm" ${total ? "" : "disabled"}>确认批量签到（${total} 个账号）</button>`;
   } else if (d.type === "account") {
     const list = accts();
-    const a = list.find((x) => x.id === d.payload) || list[0] || ACCOUNTS_BY_SCOPE[state.scope][0];
+    const a = list.find((x) => x.id === d.payload) || list[0];
+    if (!a) { state.drawer = null; return ""; }
     title = "账号详情 · " + a.name;
     body = `
-      <div class="plugin-foot" style="margin-bottom:10px"><span class="chip ${a.tone}">${esc(a.state)}</span><span class="chip">健康分 ${a.health}</span><span class="chip ${a.risk === "高" ? "bad" : a.risk === "中" ? "warn" : "ok"}">风险 ${a.risk}</span>${a.current ? '<span class="chip info">当前默认</span>' : ""}</div>
+      <div class="plugin-foot" style="margin-bottom:10px">${accountPlatformBadge(a)}<span class="chip ${a.tone}">${esc(a.state)}</span><span class="chip">健康分 ${a.health}</span><span class="chip ${a.risk === "高" ? "bad" : a.risk === "中" ? "warn" : "ok"}">风险 ${a.risk}</span>${a.current ? '<span class="chip info">当前默认 · 本平台</span>' : ""}</div>
+      <div class="kv"><span class="k">所属作用域</span><span class="v mono">${esc(a.scope)} · ${esc(SCOPES[a.scope].label)}</span></div>
       <div class="kv"><span class="k">积分余额</span><span class="v">${esc(a.credits)}</span></div>
       <div class="kv"><span class="k">备注</span><span class="v">${esc(a.note)}</span></div>
       <div class="timeline">
@@ -3117,12 +3250,12 @@ function drawerHtml() {
       <div class="notice">${isEdit ? "修改会写入审计；规则保持当前启停状态。" : "新规则默认关闭；保存后可在列表中手动启用。"}</div>`;
     foot = `<button class="btn" data-act="close-drawer">取消</button><button class="btn primary" data-write data-act="save-auto">保存规则</button>`;
   } else if (d.type === "key-new") {
-    title = "新建密钥 · " + scopeLabel();
+    title = "新建密钥 · 选择授权作用域";
     body = `<div class="field"><label>Key 名称</label><input id="key-name" placeholder="例如 laptop-claude" /></div>
-      <div class="field"><label>授权账号空间</label><select id="key-scope">${Object.keys(SCOPES).map((k) => `<option value="${k}" ${k === state.scope ? "selected" : ""}>${esc(SCOPES[k].label)}（${k}）</option>`).join("")}</select></div>
+      <div class="field"><label>授权作用域（平台 · 区域，必选）</label><select id="key-scope" data-role="key-scope-select"><option value="">请选择平台 · 区域…</option>${Object.keys(SCOPES).map((k) => `<option value="${k}">${esc(SCOPES[k].label)}（${k}）</option>`).join("")}</select></div>
       <div class="field"><label>月度预算（留空为不限）</label><input id="key-budget" placeholder="$20 / 月" /></div>
       <div class="field"><label>最大并发</label><input id="key-conc" value="4" inputmode="numeric" /></div>
-      <div class="notice">新 Key 默认只授权所选账号空间；创建后只在本次显示完整 token，请立即保存。</div>`;
+      <div class="notice">新 Key 默认只授权所选作用域（平台 · 区域）；创建后只在本次显示完整 token，请立即保存。</div>`;
     foot = `<button class="btn" data-act="close-drawer">取消</button><button class="btn primary" data-write data-act="save-key">创建密钥</button>`;
   } else if (d.type === "mw-config") {
     const m = MWS.find((x) => x.id === d.payload) || MWS[0];
@@ -3268,17 +3401,17 @@ function drawerHtml() {
     body = `
       <div class="v3-hero">
         <b>Buddy Switch 迭代功能逻辑与交互原型 v4</b>
-        <p>在 v3 的上下文分离基础上，收敛掉顶栏多余的工作区控件：账号空间是唯一顶栏上下文，项目配置回到「配置与接入」页内管理；同时把本次迭代的功能逻辑重新梳理成可驱动的界面——平台功能归各自插件，内核守住对象、权限与安全边界。</p>
+        <p>在 v3 上下文分离的基础上，彻底移除顶栏全局「账号空间」切换器：页面默认聚合所有平台，平台 / 区域以功能页内的筛选、tab 与分组呈现；后端作用域隔离与写操作显式作用域保持不变。工作区与账号空间都不再占用顶栏。</p>
       </div>
       <div class="v3-list">
-        <div class="v3-item"><b>01 · 平台功能插件模型</b><small>WorkBuddy（17 项）/ Trae（10 项）/ Qoder（6 项）在「配置与接入 / 自动化 / 隐私与安全 / 扩展」按 manifest features 贡献分区；外部平台（豆包）五个目的地诚实占位。</small></div>
-        <div class="v3-item"><b>02 · 目的地双层导航</b><small>二级导航分为「平台功能（插件贡献）」与「通用能力（内核）」，贡献来源、ready 数量与空态原因一眼可见；切换账号空间即切换平台功能。</small></div>
-        <div class="v3-item"><b>03 · 账号空间是唯一顶栏上下文</b><small>顶栏只保留账号空间（数据分区）与网关状态；已移除工作区 chip / 下拉菜单与「全局 vs 自动跟随」开关。项目级 .buddy/profile.json 只在「配置与接入 › 项目配置」内打开、编辑和查看继承链；没有 profile 即使用全局 / 账号空间默认，运行时按请求 cwdPrefix / overlay 解析。</small></div>
-        <div class="v3-item"><b>04 · 工作台闭环</b><small>概览行动收件箱 → 账号 / 额度 / 会话；账号切号存活确认（WS-2）、额度处方、质量账本、会话连续性（X2 fail-closed）、终端的可续跑命令。</small></div>
-        <div class="v3-item"><b>05 · 连接与治理</b><small>网关独立 / 统一模式、Key / 模型 / 池 / 日志解释、企业 CA（WS-28）与重定向限制（WS-4）；路由草稿 → What-if → 应用；隐私遮罩、审计、脱敏诊断、出站监视、只读模式。</small></div>
-        <div class="v3-item"><b>06 · 配置与扩展</b><small>项目 Profile 继承链（仅配置页内）、Wiring 2.0、MCP / 提示词 / 技能、预设包；扩展按用途分组，外部扩展先审权限（仅本次 / 始终 / 拒绝）再加载，技术信息收详情。</small></div>
-        <div class="v3-item"><b>07 · 视觉与可用性</b><small>控制室视觉、深 / 浅 OKLCH 令牌、语义色标、键盘可达焦点、分组导航与可读空态；单文件自包含、无外链、无构建。</small></div>
-        <div class="v3-item"><b>08 · 验收与边界</b><small>verify-iteration-2026-12-v4.cjs 覆盖平台插件贡献、空态回落、通用能力切换、顶栏收敛（无工作区控件）与项目配置页内管理；与 ITERATION-2026-12-FUNCTIONAL-LOGIC.md 逐条对应。</small></div>
+        <div class="v3-item"><b>01 · 无全局切换器，页内聚合分类</b><small>顶栏只保留侧栏折叠、网关运行状态、搜索 / 命令面板、悬浮窗、标注、设计说明、主题。账号页页内筛选平台并按平台 / 区域分组；额度页聚合全部平台并显示外部平台余额卡；会话页按平台 + 客户端筛选。</small></div>
+        <div class="v3-item"><b>02 · 平台插件进入页内平台 tab</b><small>WorkBuddy（17 项）/ Trae（10 项）/ Qoder（6 项）向「配置与接入 / 自动化 / 隐私与安全」贡献页内平台 tab 与分区，并常驻「通用能力」区；只列有贡献的平台（Qoder 无隐私分区则不出现）。平台插件不再接管整个目的地。</small></div>
+        <div class="v3-item"><b>03 · 外部平台不再占位</b><small>豆包等外部平台不注册配置 / 自动化 / 隐私 / 扩展页面，只在账号与额度等适用位置显示账号与余额；不产生整页占位或假开关。路由、网关保持全局统一。</small></div>
+        <div class="v3-item"><b>04 · 写操作作用域安全</b><small>行内操作携带行所属 scope；「设为当前」只改该账号所属平台 / 区域的当前账号；批量跨平台操作先确认受影响平台列表；添加账号与新建 Key 必须显式选择平台 / 作用域，不猜上下文。</small></div>
+        <div class="v3-item"><b>05 · 工作台闭环</b><small>概览行动收件箱每项带平台徽标；账号切号存活确认（WS-2）、额度处方、质量账本、会话连续性（X2 fail-closed）与终端续跑命令继续保留。</small></div>
+        <div class="v3-item"><b>06 · 连接与治理</b><small>网关独立 / 统一模式、Key / 模型 / 池 / 日志平台筛选与解释、企业 CA（WS-28）与重定向限制（WS-4）；路由规则全局管理，平台差异用 platform / scope 条件与 What-if 样本平台筛选表达。</small></div>
+        <div class="v3-item"><b>07 · 配置与扩展</b><small>页内平台 tab + 常驻通用能力；项目 Profile 继承链仍在「配置与接入 › 通用能力 › 项目配置」；扩展页为全局插件清单 + 平台插件分组卡片，外部扩展先审权限再加载。</small></div>
+        <div class="v3-item"><b>08 · 验收与边界</b><small>verify-iteration-2026-12-v4.cjs 覆盖无顶栏切换器、账号 / 额度 / 会话页内筛选、配置 / 自动化 / 隐私页内平台 tab 与通用能力、Qoder 无隐私分区、外部平台无占位、写操作作用域约束；与 ITERATION-2026-12-FUNCTIONAL-LOGIC.md 逐条对应。</small></div>
       </div>
       <div class="notice" style="margin-top:12px">设计标注：顶栏「标注」开启后，所有 S / WP / X / WS 编号会贴在对应卡片、按钮或行旁，便于对照 <span class="code-inline">docs/specs/INTERACTION-REDESIGN-2026-12.md</span> 与 <span class="code-inline">docs/specs/ITERATION-2026-12-FUNCTIONAL-LOGIC.md</span>。</div>`;
     foot = `<button class="btn primary" data-act="close-drawer">关闭说明</button>`;
@@ -3309,7 +3442,7 @@ function paletteEntries() {
     { group: "动作", title: "用草稿规则 night-cheap 做仿真并对比", sub: "X3", icon: ICON.routing, run: () => { state.dest = "routing"; state.routeTab = "sim"; state.drawer = null; } },
     { group: "动作", title: "生成脱敏诊断包", sub: "X8 · 只写本地", icon: ICON.shield, run: () => { state.dest = "trust"; state.trustTab = "diag"; state.v4Tabs.trust = "gen:diag"; state.diagDone = true; addAudit("诊断包", "生成脱敏诊断包 · 原值 0 命中", "成功"); toast("诊断包已生成到本地"); } },
     { group: "动作", title: "打开项目配置（.buddy/profile.json）", sub: "配置与接入", icon: ICON.config, run: () => { state.dest = "config"; state.v4Tabs.config = "gen:project"; state.configTab = "project"; state.drawer = null; } },
-    { group: "动作", title: "查看账号空间 / 配置 / 扩展边界说明", sub: "帮助", icon: ICON.shield, run: () => { state.popover = null; state.drawer = { type: "axes" }; } },
+    { group: "动作", title: "查看平台 / 配置 / 扩展边界说明", sub: "帮助", icon: ICON.shield, run: () => { state.drawer = { type: "axes" }; } },
     { group: "动作", title: "开启 / 退出只读预览", sub: "X9", icon: ICON.lock, run: () => { state.readonly = !state.readonly; toast(state.readonly ? "已开启只读预览" : "已退出只读预览"); } },
     { group: "动作", title: "新建自动化规则", sub: "X7", icon: ICON.plus, run: () => { state.dest = "automation"; state.v4Tabs.automation = "gen:rules"; state.drawer = { type: "auto-new" }; render(); } },
     { group: "动作", title: "审阅 feishu-bridge 能力授权", sub: "WP-I", icon: ICON.plugins, run: () => { state.dest = "plugins"; state.drawer = { type: "consent" }; } },
@@ -3317,7 +3450,7 @@ function paletteEntries() {
     { group: "动作", title: "开关桌面悬浮窗", sub: "外观", icon: ICON.settings, run: () => { state.companion = !state.companion; state.prefs.companion = state.companion; toast(state.companion ? "桌面悬浮窗已开启" : "桌面悬浮窗已关闭"); } },
     { group: "动作", title: "折叠 / 展开侧栏", sub: "外观", icon: ICON.settings, run: () => { state.sidebarCollapsed = !state.sidebarCollapsed; } },
     { group: "动作", title: "添加账号…", sub: "账号", icon: ICON.accounts, run: () => { state.dest = "accounts"; state.drawer = { type: "add-account" }; } },
-    { group: "动作", title: "配置 E2EE 同步…", sub: "X9", icon: ICON.shield, run: () => { state.dest = "trust"; state.trustTab = "sync"; state.drawer = { type: "sync-config" }; } },
+    { group: "动作", title: "配置 E2EE 同步…", sub: "X9", icon: ICON.shield, run: () => { state.dest = "trust"; state.trustTab = "sync"; state.v4Tabs.trust = "gen:sync"; state.drawer = { type: "sync-config" }; } },
     { group: "动作", title: "配置企业 CA（上游 TLS）…", sub: "WS-28 · WP-E", icon: ICON.ca, run: () => { state.dest = "gateway"; state.gwSub = "overview"; state.tls.formPath = state.tls.caPath; state.tls.lastError = ""; state.drawer = { type: "tls-config" }; } },
     { group: "动作", title: "复制 Claude Code 终端续跑命令", sub: "X2 · WS-26", icon: ICON.terminal, run: () => { const s = state.sessions.find((x) => resumeCommand(x) && x.resumeClient === "claude-code"); if (!s) return; state.dest = "sessions"; state.sessionView = "list"; state.resumeMenuId = s.id; copyText(resumeCommand(s), "已复制终端续跑命令：" + resumeCommand(s)); } },
     { group: "动作", title: "查看 v4 设计说明", sub: "原型", icon: ICON.file, run: () => { state.drawer = { type: "design-notes" }; } }
@@ -3371,12 +3504,13 @@ function renderCompanion() {
   const root = $("#companion-root");
   if (!root) return;
   if (!state.companion) { root.innerHTML = ""; return; }
-  const exp = accts().find((a) => a.soon === "临期");
+  const soonList = accts().filter((a) => a.soon === "临期");
+  const soonCredits = soonList.reduce((sum, a) => sum + (Number(String(a.credits).replace(/,/g, "")) || 0), 0);
   root.innerHTML = `<div class="companion" role="complementary" aria-label="桌面悬浮窗">
     <div class="companion-head"><span class="chip ${state.gwRunning ? "ok" : "bad"}" style="padding:1px 6px">${state.gwRunning ? "网关运行中" : "网关已停止"}</span><span class="grow"></span><button class="icon-btn" data-act="toggle-companion" aria-label="关闭悬浮窗">${ICON.x}</button></div>
-    <div class="companion-row">当前账号空间<b>${esc(scopeLabel())}</b></div>
+    <div class="companion-row">平台范围<b>全部平台（WorkBuddy · Trae · Qoder · 外部）</b></div>
     <div class="companion-row">今日请求<b>${state.gwRunning ? "1,284" : "0"}</b></div>
-    <div class="companion-row">临期积分<b>${exp ? esc(exp.credits) : "0"}</b></div>
+    <div class="companion-row">临期积分<b>${soonCredits || 0}${soonList.length ? " · " + soonList.length + " 个账号" : ""}</b></div>
     <div class="companion-row">在池账号<b>${accts().length - state.poolExcluded.size} / ${accts().length}</b></div>
     <div class="companion-foot">
       <button class="btn sm" data-act="nav|overview">打开概览</button>
@@ -3430,11 +3564,15 @@ function applyRuleForm(fromSim) {
   return id;
 }
 
+function settingsPluginLabel(key) {
+  if (String(key).indexOf("wb") === 0) return "WorkBuddy 平台插件";
+  if (String(key).indexOf("trae") === 0) return "Trae 平台插件";
+  if (String(key).indexOf("qoder") === 0) return "Qoder 平台插件";
+  return "平台插件";
+}
 function handleAction(act, arg) {
   switch (act) {
-    case "popover": state.popover = state.popover === arg ? null : arg; renderTopbar(); return;
-    case "open-axes": state.popover = null; state.drawer = { type: "axes" }; render(); return;
-    case "pick-scope": if (SCOPES[arg]) state.scope = arg; state.popover = null; state.accountQuery = ""; state.accountFilter = "all"; state.v4Tabs = { config: null, automation: null, trust: null }; render(); toast("已切换账号空间：" + scopeLabel() + (currentPlugin() ? " · " + currentPlugin().name + " 已接管平台分区" : " · 无平台插件，目的地诚实占位")); return;
+    case "open-axes": state.drawer = { type: "axes" }; render(); return;
     case "v4-tab": {
       const i = arg.indexOf(":"); const dest = arg.slice(0, i); const key = arg.slice(i + 1);
       state.v4Tabs[dest] = key;
@@ -3442,15 +3580,42 @@ function handleAction(act, arg) {
       if (dest === "trust" && key.startsWith("gen:")) state.trustTab = key.slice(4);
       render(); return;
     }
+    case "v4-platform": {
+      const i = arg.indexOf(":"); const dest = arg.slice(0, i); const pid = arg.slice(i + 1);
+      const p = platformPluginFor(dest, pid);
+      if (p) state.v4Tabs[dest] = "p:" + pid + ":" + p.sections[dest][0].id;
+      render(); return;
+    }
+    case "v4-platform-generic": {
+      const dest = arg;
+      const first = V4_GENERIC_DEFAULTS[dest] ? V4_GENERIC_DEFAULTS[dest][0] : null;
+      if (first) {
+        state.v4Tabs[dest] = "gen:" + first;
+        if (dest === "config") state.configTab = first;
+        if (dest === "trust") state.trustTab = first;
+      }
+      render(); return;
+    }
+    case "open-platform-dest": {
+      const i = arg.indexOf(":"); const dest = arg.slice(0, i); const pid = arg.slice(i + 1);
+      const p = platformPluginFor(dest, pid);
+      if (p) { state.dest = dest; state.v4Tabs[dest] = "p:" + pid + ":" + p.sections[dest][0].id; }
+      render(); return;
+    }
+    case "sim-platform": state.simPlatform = arg; render(); return;
+    case "account-platform": state.accountPlatform = arg; render(); return;
+    case "quota-platform": state.quotaPlatform = arg; render(); return;
+    case "session-platform": state.sessionPlatform = arg; render(); return;
+    case "log-platform": state.logPlatform = arg; render(); return;
     case "v4-toggle": {
       state.v4Settings[arg] = !state.v4Settings[arg];
-      addAudit("平台插件", (currentPlugin() ? currentPlugin().name : "平台插件") + " · 切换 " + arg + " → " + (state.v4Settings[arg] ? "开" : "关"), "成功");
+      addAudit("平台插件", settingsPluginLabel(arg) + " · 切换 " + arg + " → " + (state.v4Settings[arg] ? "开" : "关"), "成功");
       render(); toast((state.v4Settings[arg] ? "已开启：" : "已关闭：") + arg); return;
     }
     case "v4-save": {
       const input = document.getElementById("v4-" + arg);
       if (input) state.v4Settings[arg] = input.value;
-      addAudit("平台插件", (currentPlugin() ? currentPlugin().name : "平台插件") + " · 保存 " + arg, "成功");
+      addAudit("平台插件", settingsPluginLabel(arg) + " · 保存 " + arg, "成功");
       render(); toast("已保存：" + arg); return;
     }
     case "v4-cli-mode": state.v4Settings.wbCliMode = arg; addAudit("平台插件", "CodeBuddy CLI 接入方式 → " + (arg === "env" ? "环境变量" : "配置文件"), "成功"); render(); toast(arg === "env" ? "已切换为环境变量模式" : "已切换为配置文件模式（受管块）"); return;
@@ -3466,8 +3631,8 @@ function handleAction(act, arg) {
     }
     case "v4-toast": toast(arg); return;
     case "gen-auto-new": state.v4Tabs.automation = "gen:rules"; state.drawer = { type: "auto-new" }; render(); return;
-    case "pick-project": state.project = arg === "none" ? null : arg; state.popover = null; render(); toast(state.project ? "已打开项目：" + state.project + "（仅影响配置）" : "已解除项目绑定：使用全局 / 账号空间默认配置"); return;
-    case "nav": if (VIEWS[arg]) state.dest = arg; state.popover = null; render(); return;
+    case "pick-project": state.project = arg === "none" ? null : arg; render(); toast(state.project ? "已打开项目：" + state.project + "（仅影响配置）" : "已解除项目绑定：使用全局默认配置"); return;
+    case "nav": if (VIEWS[arg]) state.dest = arg; render(); return;
     case "goto-gw-logs": state.dest = "gateway"; state.gwSub = "logs"; render(); return;
     case "overview-sim": state.dest = "routing"; state.routeTab = "sim"; render(); return;
     case "overview-diag": state.dest = "trust"; state.trustTab = "diag"; state.v4Tabs.trust = "gen:diag"; render(); return;
@@ -3479,13 +3644,14 @@ function handleAction(act, arg) {
     /* ---------- 账号 ---------- */
     case "open-account": state.drawer = { type: "account", payload: arg }; render(); return;
     case "account-filter": state.accountFilter = arg; render(); return;
-    case "account-clear": state.accountFilter = "all"; state.accountQuery = ""; render(); return;
+    case "account-clear": state.accountPlatform = "all"; state.accountFilter = "all"; state.accountQuery = ""; render(); return;
     case "account-use": {
-      const list = accts();
-      list.forEach((x) => { x.current = x.id === arg; if (x.id === arg) x.lastSwitch = { time: nowTime(), alive: true, login: true }; else delete x.lastSwitch; });
-      const t = list.find((x) => x.id === arg);
-      if (t) addAudit("账号", "切换当前账号为 " + t.name + "（存活确认通过 · 登录态生效）", "成功");
-      render(); toast(t ? "已切换当前账号：" + t.name + " · 存活确认通过 · 登录态已生效" : "已切换账号"); return;
+      const t = accts().find((x) => x.id === arg);
+      if (!t || !state.accounts[t.scope]) { toast("未找到目标账号所属作用域，未执行切换", "warn"); return; }
+      const ownerList = state.accounts[t.scope];
+      ownerList.forEach((x) => { x.current = x.id === arg; if (x.id === arg) x.lastSwitch = { time: nowTime(), alive: true, login: true }; else delete x.lastSwitch; });
+      addAudit("账号", "切换 " + scopeLabel(t.scope) + " 当前账号为 " + t.name + "（存活确认通过 · 仅影响该平台 / 区域）", "成功");
+      render(); toast("已切换 " + scopeLabel(t.scope) + " 当前账号：" + t.name + " · 仅影响该平台 / 区域"); return;
     }
     case "account-checkin": {
       const t = accts().find((x) => x.id === arg);
@@ -3493,10 +3659,23 @@ function handleAction(act, arg) {
       render(); toast(t ? "已签到：" + t.name + "（+10 积分）" : "已签到"); return;
     }
     case "checkin-all": {
+      state.drawer = { type: "batch-checkin" };
+      render(); return;
+    }
+    case "checkin-batch-confirm": {
+      const platformFilter = PLATFORM_FILTERS[state.accountPlatform] ? state.accountPlatform : "all";
       let n = 0;
-      accts().forEach((x) => { if (!x.cooling && !x.needsRelogin) { x.credits = String((Number(String(x.credits).replace(/,/g, "")) || 0) + 10); n++; } });
-      addAudit("签到", "批量签到 " + n + " 个账号 +" + (n * 10) + " 积分", "成功");
-      render(); toast("已签到 " + n + " 个账号（+" + (n * 10) + " 积分）"); return;
+      const scopesTouched = [];
+      scopesForPlatform(platformFilter).filter((sc) => SCOPES[sc].platformKey !== "external").forEach((sc) => {
+        let touched = 0;
+        accountsFor(sc).forEach((x) => {
+          if (!x.cooling && !x.needsRelogin) { x.credits = String((Number(String(x.credits).replace(/,/g, "")) || 0) + 10); n++; touched++; }
+        });
+        if (touched) { scopesTouched.push(sc); addAudit("签到", scopeLabel(sc) + " · 批量签到 " + touched + " 个账号 +" + (touched * 10) + " 积分", "成功"); }
+      });
+      state.drawer = null;
+      if (!n) { render(); toast("当前筛选范围内没有可签到的账号", "warn"); return; }
+      render(); toast("已按作用域批量签到 " + n + " 个账号（+" + (n * 10) + " 积分）· " + scopesTouched.map((sc) => scopeLabel(sc)).join(" / ")); return;
     }
     case "account-relogin": {
       const t = accts().find((x) => x.id === arg);
@@ -3516,15 +3695,18 @@ function handleAction(act, arg) {
       return;
     }
     case "acc-save": {
+      const platform = $("#acc-platform") ? $("#acc-platform").value : "";
+      const scope = $("#acc-scope-region") ? $("#acc-scope-region").value : "";
+      if (!platform || !SCOPES[scope] || SCOPES[scope].platformKey !== platform) { toast("请先显式选择所属平台与区域 / 作用域", "warn"); return; }
       const email = ($("#acc-email") ? $("#acc-email").value : "").trim();
       if (email.indexOf("@") < 1) { toast("请填写有效邮箱", "warn"); return; }
       const note = ($("#acc-note") ? $("#acc-note").value : "").trim() || "手动添加";
-      const list = state.accounts[state.scope] = state.accounts[state.scope] || [];
-      if (list.some((x) => x.name === email)) { toast("该账号已存在", "warn"); return; }
+      const list = state.accounts[scope] = state.accounts[scope] || [];
+      if (list.some((x) => x.name === email)) { toast("该账号已存在于 " + scopeLabel(scope), "warn"); return; }
       const id = "acc-" + email.split("@")[0].replace(/[^a-z0-9]/gi, "") + "-" + (list.length + 1);
-      list.push({ id: id, name: email, state: "正常", tone: "ok", credits: "0", health: "—", risk: "低", note: note, soon: "", current: list.length === 0 });
-      addAudit("账号", "添加账号 " + email + "（" + state.scope + "）", "成功");
-      state.drawer = null; render(); toast("账号已添加：" + email); return;
+      list.push({ id: id, scope: scope, platform: SCOPES[scope].platform, region: SCOPES[scope].region, name: email, state: "正常", tone: "ok", credits: "0", health: "—", risk: "低", note: note, soon: "", current: list.length === 0 });
+      addAudit("账号", "添加账号 " + email + "（" + scopeLabel(scope) + " · " + scope + "）", "成功");
+      state.drawer = null; render(); toast("账号已添加到 " + scopeLabel(scope) + "：" + email); return;
     }
 
     /* ---------- 额度 ---------- */
@@ -3535,7 +3717,7 @@ function handleAction(act, arg) {
     /* ---------- 会话 ---------- */
     case "session-view": state.sessionView = arg; render(); return;
     case "session-filter": state.sessionFilter = arg; render(); return;
-    case "session-clear": state.sessionQuery = ""; state.sessionFilter = "all"; render(); return;
+    case "session-clear": state.sessionPlatform = "all"; state.sessionQuery = ""; state.sessionFilter = "all"; render(); return;
     case "resume-session": {
       const s = state.sessions.find((x) => x.id === arg);
       if (s) { s.active = true; s.updated = "刚刚"; addAudit("会话", "续跑会话「" + s.title + "」· 绑定 " + s.account, "成功"); }
@@ -3605,7 +3787,7 @@ function handleAction(act, arg) {
     }
     case "clear-tls": state.tls = { caPath: "", loaded: 0, mode: "system", lastError: "", formPath: "" }; addAudit("网关", "清除企业 CA · 回到系统根证书", "成功"); state.drawer = null; render(); toast("已清除企业 CA，改回系统根证书（零影响）"); return;
     case "log-filter": state.logFilter = arg; render(); return;
-    case "log-clear": state.logFilter = "all"; state.logQuery = ""; render(); return;
+    case "log-clear": state.logPlatform = "all"; state.logFilter = "all"; state.logQuery = ""; render(); return;
     case "copy-endpoint": copyText("http://127.0.0.1:" + (state.gwType === "unified" ? "57892" : "57890") + (arg === "anthropic" ? "/anthropic" : "/v1"), "已复制网关入口地址"); return;
     case "key-reveal": if (state.revealedKeys.has(arg)) state.revealedKeys.delete(arg); else state.revealedKeys.add(arg); render(); return;
     case "key-copy": { const k = state.keys.find((x) => x.id === arg); if (k) copyText(k.token, "已复制 Key：" + k.name); return; }
@@ -3614,7 +3796,8 @@ function handleAction(act, arg) {
     case "save-key": {
       const name = ($("#key-name") ? $("#key-name").value : "").trim();
       if (!name) { toast("请填写 Key 名称", "warn"); return; }
-      const scope = $("#key-scope") ? $("#key-scope").value : state.scope;
+      const scope = $("#key-scope") ? $("#key-scope").value : "";
+      if (!scope || !SCOPES[scope]) { toast("请选择授权作用域（平台 · 区域）", "warn"); return; }
       const budget = ($("#key-budget") ? $("#key-budget").value : "").trim() || "—";
       const conc = Number($("#key-conc") ? $("#key-conc").value : 4) || 4;
       const tok = "bs_live_" + Math.random().toString(16).slice(2, 14);
@@ -3933,7 +4116,7 @@ function handleAction(act, arg) {
     case "export-backup": state.backupExported = true; addAudit("备份", "导出加密备份 .buddy-backup", "成功"); render(); toast("已导出加密备份 .buddy-backup（PBKDF2 + AES-256-GCM）"); return;
     case "open-backup-import": state.drawer = { type: "backup-import" }; render(); return;
     case "backup-import": state.drawer = null; addAudit("备份", "导入加密备份（事务提交 · 已写本地快照）", "成功"); render(); toast("备份已导入（事务提交，旧配置已快照）"); return;
-    case "toggle-readonly": state.readonly = !state.readonly; state.popover = null; state.drawer = state.readonly ? null : state.drawer; render(); toast(state.readonly ? "已进入只读预览：写操作已禁用" : "已退出只读预览", state.readonly ? "warn" : "ok"); return;
+    case "toggle-readonly": state.readonly = !state.readonly; state.drawer = state.readonly ? null : state.drawer; render(); toast(state.readonly ? "已进入只读预览：写操作已禁用" : "已退出只读预览", state.readonly ? "warn" : "ok"); return;
 
     /* ---------- 设置与其他 ---------- */
     case "pref-toggle": {
@@ -3945,7 +4128,7 @@ function handleAction(act, arg) {
       return;
     }
     case "toggle-anno": state.anno = !state.anno; render(); toast(state.anno ? "规格标注已开启（S / WP / X / WS 编号）" : "规格标注已关闭"); return;
-    case "open-design-notes": state.popover = null; state.drawer = { type: "design-notes" }; render(); return;
+    case "open-design-notes": state.drawer = { type: "design-notes" }; render(); return;
     case "toggle-theme": state.theme = state.theme === "dark" ? "light" : "dark"; render(); return;
     case "close-drawer": state.drawer = null; render(); return;
     case "open-palette": openPalette(); return;
@@ -3959,7 +4142,6 @@ function handleAction(act, arg) {
 document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-act]");
   if (!el) {
-    if (state.popover) { state.popover = null; renderTopbar(); }
     if (state.resumeMenuId) { state.resumeMenuId = null; renderView(); }
     return;
   }
@@ -3984,6 +4166,13 @@ document.addEventListener("input", (e) => {
 document.addEventListener("change", (e) => {
   const t = e.target;
   if (!t) return;
+  if (t.id === "acc-platform") {
+    const sel = $("#acc-scope-region");
+    if (sel) sel.innerHTML = t.value
+      ? `<option value="">请选择区域 / 作用域…</option>` + scopesForPlatform(t.value).map((s) => `<option value="${s}">${esc(SCOPES[s].region)}（${s}）</option>`).join("")
+      : `<option value="">请先选择平台</option>`;
+    return;
+  }
   if (t.id === "account-search") { state.accountQuery = t.value || ""; renderView(); return; }
   if (t.id === "session-search") { state.sessionQuery = t.value || ""; renderView(); return; }
   if (t.id === "log-search") { state.logQuery = t.value || ""; renderView(); return; }
@@ -4000,7 +4189,6 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (state.paletteOpen) { closePalette(); return; }
     if (state.drawer) { state.drawer = null; render(); return; }
-    if (state.popover) { state.popover = null; renderTopbar(); return; }
   }
   if (e.key === "Enter" && state.paletteOpen && document.activeElement && document.activeElement.id === "palette-input") {
     runPalette(0);
