@@ -1,7 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { useMemo, useState } from "react";
 
-import * as api from "@/lib/api";
 import { Icon, PageHead, PlatformFilterBar, SegTabs, PlatformChip } from "../ui";
 import { PLATFORM_FILTERS, PLATFORM_SCOPES, platformKeyOfScope, useV4Store, type V4PlatformKey } from "../store";
 import { useV4Accounts, type V4Account } from "../useAccountsData";
@@ -39,7 +38,6 @@ export function QuotaPage() {
   })));
   const { accounts, loading } = useV4Accounts();
   const [isolated, setIsolated] = useState<Set<string>>(new Set());
-  const demo = api.isDemoMode();
 
   const platformFilter: V4PlatformKey = PLATFORM_FILTERS[store.quotaPlatform] ? store.quotaPlatform : "all";
   const quotaAccounts = useMemo(
@@ -52,14 +50,27 @@ export function QuotaPage() {
   }
   const expiringInView = quotaAccounts.find(isSoon);
   const externalAccounts = accounts.filter((a) => platformKeyOfScope(a.scope) === "external");
-  const externalCount = demo ? 2 : externalAccounts.length;
-  const externalCurrent = demo ? 1 : externalAccounts.filter((a) => a.current).length;
+  const externalCount = externalAccounts.length;
+  const externalCurrent = externalAccounts.filter((a) => a.current).length;
+  const doubaoAccounts = externalAccounts.filter((a) => a.scope === "doubao-cn");
+  const doubaoNumbers = doubaoAccounts
+    .map((a) => (a.raw as { remaining?: unknown } | undefined)?.remaining)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const doubaoBalance = doubaoNumbers.length ? doubaoNumbers.reduce((sum, v) => sum + v, 0) : null;
+  const doubaoUnit = doubaoAccounts
+    .map((a) => (a.raw as { unit?: unknown } | undefined)?.unit)
+    .find((u): u is string => typeof u === "string" && u.length > 0) ?? "";
+  const doubaoBalanceText = doubaoBalance == null
+    ? "—"
+    : doubaoUnit === "CNY" || doubaoUnit === "元" || doubaoUnit.includes("¥")
+      ? `¥${doubaoBalance.toFixed(2)}`
+      : `${new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(doubaoBalance)} ${doubaoUnit && doubaoUnit !== "credits" ? doubaoUnit : "积分"}`;
 
   const externalCard = (platformFilter === "all" || platformFilter === "external") ? (
     <section className="card" data-role="external-balance" style={{ marginBottom: 12 }}>
       <div className="card-head"><h3>外部平台余额</h3><span className="card-sub">豆包 · 外部平台独立计费，不参与网关 Key 与平台插件分区</span><span className="grow" /><span className="chip warn">只读汇总</span></div>
       <div className="grid cols-3">
-        <div className="sim-tile"><span>豆包可用余额</span><b>¥86.40</b><em>按量计费 · 独立账户余额</em></div>
+        <div className="sim-tile"><span>豆包可用余额</span><b>{doubaoBalanceText}</b><em>平台返回的实时余额 · 未知显示 —</em></div>
         <div className="sim-tile"><span>账号数</span><b>{externalCount}</b><em>{externalCurrent} 个当前账号</em></div>
         <div className="sim-tile"><span>同步方式</span><b>手动/只读</b><em>外部平台不注册隐私与配置插件</em></div>
       </div>

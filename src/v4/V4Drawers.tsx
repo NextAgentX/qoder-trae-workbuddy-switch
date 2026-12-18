@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import * as api from "@/lib/api";
+import { traeVariantOf } from "@/pages/aggregate-accounts-page-helpers";
 import { V4Drawer, Chip, KV } from "./ui";
 import {
   PLATFORM_FILTERS,
@@ -101,7 +102,7 @@ function AddAccountDrawer({ onClose }: { onClose: () => void }) {
   );
 }
 
-function BatchCheckinDrawer({ accounts, onClose }: { accounts: V4Account[]; onClose: () => void }) {
+function BatchCheckinDrawer({ accounts, onClose, reload }: { accounts: V4Account[]; onClose: () => void; reload?: () => Promise<void> }) {
   const store = useV4Store(useShallow((s) => ({ accountOverrides: s.accountOverrides, addAudit: s.addAudit, set: s.set, accountPlatform: s.accountPlatform })));
   const [busy, setBusy] = useState(false);
   const activePlatform: V4PlatformKey = PLATFORM_FILTERS[store.accountPlatform] ? store.accountPlatform : "all";
@@ -134,7 +135,9 @@ function BatchCheckinDrawer({ accounts, onClose }: { accounts: V4Account[]; onCl
             try { await api.checkin(id, scope.endsWith("global") ? "global" : "cn"); checked.add(account.ref); } catch (e) { errors.push(`${scope}: ${api.asError(e)}`); }
           }
         } else if (scope.startsWith("trae-")) {
-          await api.traeCheckin({ scope: "all", variant: scope.endsWith("global") ? "global" : "cn" } as never);
+          const variant = traeVariantOf(scope as never);
+          await api.traeCheckin({ scope: "all", variant });
+          await api.traeRefreshCredits(undefined, variant).catch(() => {});
           list.forEach((a) => checked.add(a.ref));
         } else if (scope.startsWith("qoder-")) {
           for (const account of list) {
@@ -153,6 +156,8 @@ function BatchCheckinDrawer({ accounts, onClose }: { accounts: V4Account[]; onCl
       next[scope] = { ...next[scope], checkedIn: ids };
     }
     store.set({ accountOverrides: next });
+    /* 签到后的积分以平台真实读数为准：重拉账号与各平台积分，不在前端做 +10 乐观修正。 */
+    if (!demo && checked.size > 0) await reload?.();
     store.addAudit("签到", `批量签到 ${scopes.length} 个作用域`, errors.length ? `部分成功 · ${errors.length} 个失败` : "成功");
     toast(errors.length ? `已按作用域批量签到 ${checked.size} 个账号，${errors.length} 项失败：${errors[0]}` : `已按作用域批量签到 ${checked.size} 个账号`);
     setBusy(false);
@@ -175,7 +180,7 @@ function BatchCheckinDrawer({ accounts, onClose }: { accounts: V4Account[]; onCl
       </div>
       <div className="notice" style={{ marginTop: 10 }}>
         {total
-          ? <>冷却中、需重新登录的账号将跳过；外部平台不参与批量签到；预计对 <b>{total}</b> 个账号各 +10 积分，并分别写入对应作用域的审计。</>
+          ? <>冷却中、需重新登录的账号将跳过；外部平台不参与批量签到；将对 <b>{total}</b> 个账号分别发起所属平台的签到，积分以签到后平台返回为准，并分别写入对应作用域的审计。</>
           : "当前筛选范围内没有可签到的账号（外部平台账号不支持批量签到）。"}
       </div>
     </V4Drawer>
@@ -341,7 +346,7 @@ function ConsentDrawer({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function V4Drawers({ accounts, navigate }: { accounts: V4Account[]; navigate: (dest: V4Dest) => void }) {
+export function V4Drawers({ accounts, navigate, reload }: { accounts: V4Account[]; navigate: (dest: V4Dest) => void; reload?: () => Promise<void> }) {
   const drawer = useV4Store((s) => s.drawer);
   const store = useV4Store(useShallow((s) => ({ addAudit: s.addAudit, localLogs: s.localLogs, set: s.set, tls: s.tls })));
   const close = () => store.set({ drawer: null });
@@ -351,7 +356,7 @@ export function V4Drawers({ accounts, navigate }: { accounts: V4Account[]; navig
     case "design-notes": return <DesignNotesDrawer onClose={close} />;
     case "axes": return <AxesDrawer onClose={close} />;
     case "add-account": return <AddAccountDrawer onClose={close} />;
-    case "batch-checkin": return <BatchCheckinDrawer accounts={accounts} onClose={close} />;
+    case "batch-checkin": return <BatchCheckinDrawer accounts={accounts} onClose={close} reload={reload} />;
     case "key-new": return <KeyNewDrawer onClose={close} />;
     case "rule": return drawer.payload === "__new__" ? <RuleDrawer id="" onClose={close} /> : <RuleDrawer id={drawer.payload} onClose={close} />;
     case "auto-new": return <AutoRuleDrawer onClose={close} />;

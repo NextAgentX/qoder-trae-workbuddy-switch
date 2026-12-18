@@ -250,7 +250,7 @@ function V4Shell() {
           </main>
         </div>
 
-        <V4Drawers accounts={accounts.accounts} navigate={go} />
+        <V4Drawers accounts={accounts.accounts} navigate={go} reload={accounts.reload} />
         <V4CommandPalette accounts={accounts.accounts} navigate={go} />
         <V4Companion accounts={accounts.accounts} gwRunning={gwRunning} navigate={go} />
       </div>

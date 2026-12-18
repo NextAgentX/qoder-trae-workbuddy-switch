@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 
 import * as api from "@/lib/api";
+import type { QoderCreditsRow } from "@/lib/api";
 import {
   aggregateDisplayName,
   aggregateNeedsAttention,
@@ -8,7 +9,13 @@ import {
   type AggregateAccount,
 } from "@/lib/aggregate-accounts";
 import { useAggregateAccounts } from "@/lib/use-aggregate-accounts";
+import { useCachedResource } from "@/lib/use-cached-resource";
 import { useAccountsStore } from "@/stores/accounts";
+import {
+  creditsOf,
+  formatExternalAmount,
+  isExternalAccountBroken,
+} from "./accounts-credit";
 import { useV4Store } from "./store";
 
 export interface V4Account {
@@ -31,25 +38,10 @@ export interface V4Account {
   raw?: unknown;
 }
 
-function creditsOf(account: AggregateAccount, credits: Record<string, unknown>): string {
-  if (account.platform === "workbuddy") {
-    const entry = credits[account.data.id] as { totalRemaining?: number; ok?: boolean } | undefined;
-    if (entry && entry.ok && typeof entry.totalRemaining === "number") return entry.totalRemaining.toLocaleString();
-    const raw = account.data as unknown as Record<string, unknown>;
-    if (typeof raw.credits === "number") return raw.credits.toLocaleString();
-  }
-  if (account.platform === "trae") {
-    const raw = account.data as unknown as Record<string, unknown>;
-    for (const key of ["credits", "creditBalance", "totalCredits", "remainingCredits"]) {
-      if (typeof raw[key] === "number") return (raw[key] as number).toLocaleString();
-    }
-  }
-  return "—";
-}
-
 function adaptAggregate(
   account: AggregateAccount,
-  credits: Record<string, unknown>,
+  credits: { cn: Record<string, unknown>; global: Record<string, unknown> },
+  qoderCredits: Record<string, Record<string, QoderCreditsRow>>,
   currentId: string | undefined,
   isFirstInScope: boolean,
   currentOverrideExists: boolean,
@@ -71,7 +63,7 @@ function adaptAggregate(
     platform: account.platform,
     name: aggregateDisplayName(account),
     subtitle: aggregateSubtitle(account),
-    credits: creditsOf(account, credits),
+    credits: creditsOf(account, credits, qoderCredits),
     state,
     tone,
     note: account.platform === "workbuddy"
@@ -89,99 +81,132 @@ function adaptAggregate(
   };
 }
 
-const DEMO_CREDIT_VALUES = ["1,240", "800", "2,100", "640", "1,500", "2,300", "900", "120", "980", "420", "1,180", "760"];
-
-const DEMO_EXTERNAL_ACCOUNTS: Record<string, unknown[]> = {
-  doubao: [
-    { id: "doubao-main", name: "doubao-main@example.com", email: "doubao-main@example.com", remaining: 86.4, unit: "CNY" },
-    { id: "doubao-backup", name: "doubao-backup@example.com", email: "doubao-backup@example.com", remaining: 12.0, unit: "CNY" },
-  ],
-};
-
 export function useV4Accounts() {
   const aggregate = useAggregateAccounts();
   const overrides = useV4Store((s) => s.accountOverrides);
   const cnCredits = useAccountsStore((s) => s.creditMap);
   const globalCredits = useAccountsStore((s) => s.global.creditMap);
-  const [externalAccounts, setExternalAccounts] = useState<Record<string, V4Account[]>>({});
-  const [externalLoading, setExternalLoading] = useState(false);
+  const ensureCredits = useAccountsStore((s) => s.ensureCredits);
+  const refreshCredits = useAccountsStore((s) => s.refreshCredits);
 
+  const wbCnIds = useMemo(
+    () => aggregate.accounts.flatMap((a) => (a.platform === "workbuddy" && a.scope === "wb-cn" ? [a.data.id] : [])),
+    [aggregate.accounts],
+  );
+  const wbGlobalIds = useMemo(
+    () => aggregate.accounts.flatMap((a) => (a.platform === "workbuddy" && a.scope === "wb-global" ? [a.data.id] : [])),
+    [aggregate.accounts],
+  );
+  const wbCnKey = wbCnIds.join("|");
+  const wbGlobalKey = wbGlobalIds.join("|");
+  const qoderScopesKey = useMemo(
+    () => [...new Set(aggregate.accounts.filter((a) => a.platform === "qoder").map((a) => a.scope))].sort().join("|"),
+    [aggregate.accounts],
+  );
+
+  /* WorkBuddy 积分：v4 路由在旧 Layout 之外，全局自动刷新 hook 不会挂载；
+     这里按账号 ID 调 accounts store 的 ensureCredits 补缓存（已缓存时零请求）。 */
   useEffect(() => {
-    let cancelled = false;
-    setExternalLoading(true);
+    const ids = wbCnKey ? wbCnKey.split("|") : [];
+    if (ids.length) void ensureCredits(ids, "cn");
+  }, [wbCnKey, ensureCredits]);
+  useEffect(() => {
+    const ids = wbGlobalKey ? wbGlobalKey.split("|") : [];
+    if (ids.length) void ensureCredits(ids, "global");
+  }, [wbGlobalKey, ensureCredits]);
+
+  /* Trae 的可用积分自带在账号对象里（remainingCredits）；
+     Qoder 账号对象不带余额，必须按作用域读 qoder_credits（一次一批，不逐账号打上游）。
+     进共享资源缓存：v4 壳层与页面会同时调用本 hook，同一键只发一轮请求。 */
+  const qoderLoader = useCallback(async (): Promise<Record<string, Record<string, QoderCreditsRow>>> => {
+    const scopes = qoderScopesKey ? qoderScopesKey.split("|") : [];
+    const entries = await Promise.all(
+      scopes.map(async (scope) => {
+        try {
+          const view = await api.qoderCredits(scope as never);
+          return [scope, Object.fromEntries(view.accounts.map((row) => [row.uid, row]))] as const;
+        } catch {
+          /* 取数失败给空表 ⇒ 显示「—」，不编 0。 */
+          return [scope, {}] as const;
+        }
+      }),
+    );
+    return Object.fromEntries(entries);
+  }, [qoderScopesKey]);
+  const qoderResource = useCachedResource<Record<string, Record<string, QoderCreditsRow>>>(
+    qoderScopesKey ? `v4:qoder-credits:${qoderScopesKey}` : null,
+    qoderLoader,
+    { freshMs: 60_000 },
+  );
+  const qoderCredits = qoderResource.data ?? {};
+
+  /* 外部平台账号与余额：只读聚合平台实际返回的账号；没有就如实为空，不造演示账号。 */
+  const externalLoader = useCallback(async (): Promise<Record<string, V4Account[]>> => {
     const providers: { id: "doubao" | "loomy" | "raccoon"; scope: string }[] = [
       { id: "doubao", scope: "doubao-cn" },
       { id: "loomy", scope: "loomy-cn" },
       { id: "raccoon", scope: "raccoon-cn" },
     ];
-    const demo = api.isDemoMode();
-    void Promise.all(
+    const results = await Promise.all(
       providers.map(async ({ id, scope }) => {
         try {
           const list = await api.getExternalCreditProviderAccounts(id);
-          if (list.length === 0 && demo) return [scope, DEMO_EXTERNAL_ACCOUNTS[id] ?? []] as const;
           return [scope, list] as const;
         } catch {
-          return [scope, demo ? (DEMO_EXTERNAL_ACCOUNTS[id] ?? []) : []] as const;
+          return [scope, [] as Awaited<ReturnType<typeof api.getExternalCreditProviderAccounts>>] as const;
         }
       }),
-    ).then((results) => {
-      if (cancelled) return;
-      const next: Record<string, V4Account[]> = {};
-      for (const [scope, list] of results) {
-        next[scope] = list.map((item, index) => {
-          const raw = item as unknown as Record<string, unknown>;
-          const numeric = typeof raw.remaining === "number" ? raw.remaining : typeof raw.balance === "number" ? raw.balance : null;
-          const unit = typeof raw.unit === "string" ? raw.unit : "";
-          const amount = numeric == null
-            ? "—"
-            : unit.includes("¥") || unit === "CNY" || unit === "元"
-              ? `¥${numeric.toFixed(2)}`
-              : `${numeric.toLocaleString()}${unit === "积分" || unit === "credits" ? "" : unit}`;
-          return {
-            ref: `${scope}:${String(raw.id ?? index)}`,
-            scope,
-            platform: "external",
-            name: String(raw.name ?? raw.email ?? raw.accountName ?? `外部账号 ${index + 1}`),
-            subtitle: String(raw.email ?? ""),
-            credits: amount,
-            state: "正常",
-            tone: "ok",
-            note: "外部平台 · 独立计费与余额",
-            current: index === 0,
-            cooling: false,
-            needsRelogin: false,
-            external: true,
-            risk: "低",
-            rawId: String(raw.id ?? index),
-            raw: item,
-          } satisfies V4Account;
-        });
-      }
-      setExternalAccounts(next);
-      setExternalLoading(false);
-    });
-    return () => { cancelled = true; };
+    );
+    const next: Record<string, V4Account[]> = {};
+    for (const [scope, list] of results) {
+      next[scope] = list.map((item, index) => {
+        const raw = item as unknown as Record<string, unknown>;
+        const amount = formatExternalAmount(raw);
+        const broken = isExternalAccountBroken(raw);
+        return {
+          ref: `${scope}:${String(raw.id ?? index)}`,
+          scope,
+          platform: "external",
+          name: String(raw.name ?? raw.email ?? raw.accountName ?? `外部账号 ${index + 1}`),
+          subtitle: String(raw.email ?? ""),
+          credits: amount,
+          state: broken ? "需处理" : "正常",
+          tone: broken ? "warn" : "ok",
+          note: "外部平台 · 独立计费与余额",
+          current: index === 0,
+          cooling: false,
+          needsRelogin: false,
+          external: true,
+          risk: broken ? "中" : "低",
+          rawId: String(raw.id ?? index),
+          raw: item,
+        } satisfies V4Account;
+      });
+    }
+    return next;
   }, []);
+  const externalResource = useCachedResource<Record<string, V4Account[]>>(
+    "v4:external-credit-accounts",
+    externalLoader,
+    { freshMs: 60_000 },
+  );
+  const externalAccounts = externalResource.data ?? {};
+  const externalLoading = externalResource.loading;
 
   const accounts = useMemo(() => {
     const firstSeen = new Set<string>();
-    const demo = api.isDemoMode();
-    const core: V4Account[] = aggregate.accounts.map((account, index) => {
+    const core: V4Account[] = aggregate.accounts.map((account) => {
       const isFirst = !firstSeen.has(account.scope);
       if (isFirst) firstSeen.add(account.scope);
       const scopeOverrides = overrides[account.scope];
-      const adapted = adaptAggregate(
+      return adaptAggregate(
         account,
-        account.scope === "wb-cn" ? cnCredits : account.scope === "wb-global" ? globalCredits : {},
+        { cn: cnCredits, global: globalCredits },
+        qoderCredits,
         scopeOverrides?.currentId,
         isFirst,
         Boolean(scopeOverrides?.currentId),
       );
-      if (demo && adapted.credits === "—" && !adapted.needsRelogin) {
-        adapted.credits = DEMO_CREDIT_VALUES[index % DEMO_CREDIT_VALUES.length];
-      }
-      return adapted;
     });
     const added: V4Account[] = Object.values(overrides).flatMap((ov) =>
       (ov.added ?? []).map((item, index) => ({
@@ -203,17 +228,24 @@ export function useV4Accounts() {
     );
     const external = Object.values(externalAccounts).flat();
     return {
-      accounts: [...core, ...added, ...external].map((account) => ({
-        ...account,
-        credits: overrides[account.scope]?.checkedIn?.includes(account.ref) && /^[\d,]+$/.test(account.credits)
-          ? (Number(account.credits.replace(/,/g, "")) + 10).toLocaleString()
-          : account.credits,
-      })),
+      accounts: [...core, ...added, ...external],
       failed: aggregate.failed,
       loading: aggregate.loading || externalLoading,
-      reload: aggregate.reload,
     };
-  }, [aggregate.accounts, aggregate.failed, aggregate.loading, aggregate.reload, cnCredits, globalCredits, externalAccounts, externalLoading, overrides]);
+  }, [aggregate.accounts, aggregate.failed, aggregate.loading, cnCredits, globalCredits, qoderCredits, externalAccounts, externalLoading, overrides]);
+
+  const aggregateReload = aggregate.reload;
+  const qoderRefresh = qoderResource.refresh;
+  const externalRefresh = externalResource.refresh;
+  const reload = useCallback(async () => {
+    await Promise.allSettled([
+      aggregateReload(),
+      wbCnIds.length ? refreshCredits(wbCnIds, { region: "cn", silent: true }) : Promise.resolve(),
+      wbGlobalIds.length ? refreshCredits(wbGlobalIds, { region: "global", silent: true }) : Promise.resolve(),
+      qoderRefresh(),
+      externalRefresh(),
+    ]);
+  }, [aggregateReload, wbCnIds, wbGlobalIds, refreshCredits, qoderRefresh, externalRefresh]);
 
   const groups = useMemo(() => {
     const order = ["wb-cn", "wb-global", "trae-cn", "trae-global", "qoder-cn", "qoder-global", "doubao-cn", "loomy-cn", "raccoon-cn"];
@@ -230,7 +262,7 @@ export function useV4Accounts() {
     }));
   }, [accounts.accounts]);
 
-  return { ...accounts, groups, externalAccounts };
+  return { ...accounts, groups, externalAccounts, reload };
 }
 
 function scopeToPlatform(scope: string): V4Account["platform"] {

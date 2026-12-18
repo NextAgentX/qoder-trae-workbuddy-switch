@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import * as api from "@/lib/api";
+import { traeVariantOf } from "@/pages/aggregate-accounts-page-helpers";
 import { Icon, PageHead, PlatformFilterBar, EmptyState, PlatformChip } from "../ui";
 import {
   PLATFORM_FILTERS,
@@ -26,7 +27,7 @@ export function AccountsPage() {
     accountFilter: s.accountFilter, accountOverrides: s.accountOverrides, accountPlatform: s.accountPlatform,
     accountQuery: s.accountQuery, addAudit: s.addAudit, readonly: s.readonly, set: s.set, anno: s.anno,
   })));
-  const { accounts, loading } = useV4Accounts();
+  const { accounts, loading, reload } = useV4Accounts();
 
   const platformFilter: V4PlatformKey = PLATFORM_FILTERS[store.accountPlatform] ? store.accountPlatform : "all";
   const platformScoped = useMemo(
@@ -66,7 +67,8 @@ export function AccountsPage() {
         if (account.platform === "workbuddy") {
           await api.switchAccount({ accountId: id, region: account.scope.endsWith("global") ? "global" : "cn" });
         } else if (account.platform === "trae") {
-          await api.traeSwitchAccount({ userId: id, variant: account.scope.endsWith("global") ? "global" : "cn" });
+          const variant = traeVariantOf(account.scope as never);
+          await api.traeSwitchAccount({ userId: id, variant });
         } else if (account.platform === "qoder") {
           const raw = account.raw as { programs?: { id?: string }[]; program?: string } | undefined;
           const program = raw?.programs?.[0]?.id ?? raw?.program ?? "qoder";
@@ -101,7 +103,9 @@ export function AccountsPage() {
         if (account.platform === "workbuddy") {
           await api.checkin(id, account.scope.endsWith("global") ? "global" : "cn");
         } else if (account.platform === "trae") {
-          await api.traeCheckin({ scope: "selected", userIds: [id], variant: account.scope.endsWith("global") ? "global" : "cn" } as never);
+          const variant = traeVariantOf(account.scope as never);
+          await api.traeCheckin({ scope: "selected", userIds: [id], variant });
+          await api.traeRefreshCredits(undefined, variant).catch(() => {});
         } else if (account.platform === "qoder") {
           await api.qoderCheckinClaim(account.scope as never, id);
         }
@@ -113,8 +117,10 @@ export function AccountsPage() {
           [account.scope]: { ...ov, checkedIn: [...new Set([...(ov.checkedIn ?? []), account.ref])] },
         },
       });
-      store.addAudit("签到", `${account.name} 签到成功 +10 积分`, "成功");
-      toast(`已签到：${account.name}（+10 积分）`);
+      /* 签到后重新从各平台读取积分，不使用本地 +10 乐观值。 */
+      if (!api.isDemoMode()) await reload();
+      store.addAudit("签到", `${account.name} 签到成功`, "成功");
+      toast(`已签到：${account.name}`);
     } catch (e) {
       toast(`签到失败：${api.asError(e)}`);
     }
@@ -204,7 +210,7 @@ export function AccountsPage() {
                       <span className={`chip ${a.tone}`}>{stateLabel}</span>
                     </div>
                     <div className="acct-metrics">
-                      <div className="acct-metric"><span>可用积分</span><b>{a.credits}</b></div>
+                      <div className="acct-metric"><span>{isExternal ? "可用余额" : "可用积分"}</span><b>{a.credits}</b></div>
                       <div className="acct-metric"><span>健康分</span><b>{a.health ?? (bad ? "41%" : "96%")}</b></div>
                       <div className="acct-metric"><span>风险标签</span><b>{a.risk ?? "低"}</b></div>
                     </div>
