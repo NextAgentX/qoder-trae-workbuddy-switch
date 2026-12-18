@@ -2283,11 +2283,14 @@ mod tests {
             .expect("该格必须还在");
         assert_eq!(cell.state, ProbeState::RateLimitedModel);
         // 完全相同的格 ⇒ 不算变化（不写盘）。
+        //
+        // 必须回放**刚落账的同一个 `cell`**（逐字段相同，含 `probed_at_ms`），而不能再调
+        // `test_cell`：后者每次用 `timeutil::now_ms()` 重新盖时间戳，连续两次调用可能跨过
+        // 毫秒边界，使「业务字段相同但 probed_at 不同」被 `merge` 的全字段相等判成变化，
+        // 在 Windows 全量串行高负载下偶发红（单独过滤跑又因落在同一毫秒而通过）。回放精确
+        // 副本才能确定性地覆盖 merge 的全等短路；断言强度不变（仍要求 merge 返回 false）。
         assert!(
-            !ledger.merge(
-                "wb-cn",
-                &[test_cell("u1", "m1", ProbeState::RateLimitedModel)]
-            ),
+            !ledger.merge("wb-cn", &[cell]),
             "同值合并不该报告变化（会造出无意义的写盘）"
         );
         // 作用域隔离：wb-cn 的格不能出现在 wb-global。
