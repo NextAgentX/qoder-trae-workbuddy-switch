@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* 原型验收：交互重设计 v2（2026-12）· 三轴清晰的账号控制台
+/* 原型验收：交互重设计 v3（2026-12-18）· 三轴清晰的账号控制台
  *
  * 验的是「新交互模型」真的可点、可解释、可约束，而不是文案自述：
  *   ① 壳层：4 组 10 目的地 + 设置、账号空间（数据）+ 工作区（配置，自动跟随）
@@ -11,6 +11,8 @@
  *   ⑦ 扩展：用途分组 → 能力授权（仅本次 / 始终 / 拒绝）→ 台账 → 撤销 → 审计；技术信息收详情
  *   ⑧ 隐私与安全：遮罩前后对照 / 脱敏诊断包 / 只读模式写操作拦截
  *   ⑨ 命令面板、规格标注、自动化新规则
+ *   ⑩ v3 重新设计：视觉壳层 / 设计说明抽屉；Wave 10 能力：X2 终端续跑（fail-closed）、
+ *      WS-28 企业 CA 上游 TLS（校验 / 回退 / 重定向限制）、WS-2 切号存活确认
  *
  * 运行：node docs/prototype/verify-interaction-redesign.cjs
  * 退出码：0 全过 / 1 有 FAIL。
@@ -688,6 +690,120 @@ async function boot() {
     click('[data-act="backup-import"]');
     expect(!$("#drawer-root .drawer"), "备份导入后抽屉未关闭");
     return "trust full ok";
+  });
+
+  check("v3 重新设计：版本标识 / 壳层品牌 / 设计说明抽屉 / 自包含样式层", () => {
+    expect(doc.body.getAttribute("data-prototype-version") === "v3", "缺少 data-prototype-version=v3");
+    expect(txt("#sidebar .brand").includes("Buddy Switch") && txt("#sidebar .brand").includes("v3"), "侧栏品牌未更新为 v3");
+    expect($(".brand-mark") && $(".brand-mark").textContent.trim() === "BS", "缺少品牌标记");
+    expect($(".side-status") && txt(".side-status").includes("网关"), "侧栏缺网关状态卡");
+    click('[data-act="open-design-notes"]');
+    const notes = txt("#drawer-root");
+    expect(notes.includes("v3 重新设计说明") && notes.includes("X2 终端续跑") && notes.includes("企业 CA") && notes.includes("WS-2"), "设计说明抽屉缺 v3 / Wave 10 覆盖");
+    click('[data-act="close-drawer"]');
+    expect(!$("#drawer-root .drawer"), "设计说明抽屉未关闭");
+    const src = dom.__source;
+    expect(src.includes("v3 重新设计层") && src.includes("--axis-data") && src.includes(".resume-pop") && src.includes(".tls-grid") && src.includes(".v3-hero"), "缺少 v3 样式层或新增组件样式");
+    expect(!/<script[^>]+src=|<link[^>]+stylesheet|<img[^>]+src=/i.test(src), "v3 不得引入外链资源");
+    return "v3 shell + notes ok";
+  });
+
+  check("Wave 10 · X2 终端续跑：已知客户端可复制命令，未知客户端 fail-closed 隐藏", () => {
+    click('[data-act="nav|sessions"]');
+    click('[data-act="session-view|list"]');
+    if ($('[data-act="session-clear"]')) click('[data-act="session-clear"]');
+    const s1 = $('[data-session="s1"]');
+    const s3 = $('[data-session="s3"]');
+    const s4 = $('[data-session="s4"]');
+    const s5 = $('[data-session="s5"]');
+    expect(s1.getAttribute("data-resume-client") === "claude-code" && s3.getAttribute("data-resume-client") === "codex", "已知客户端标记错误");
+    expect(s4.getAttribute("data-resume-client") === "unknown" && s5.getAttribute("data-resume-client") === "unknown", "未知客户端应标为 unknown");
+    expect(!!s1.querySelector(".resume-btn") && !!s3.querySelector(".resume-btn"), "Claude Code / Codex 会话应显示终端续跑");
+    expect(!s4.querySelector(".resume-btn") && !s5.querySelector(".resume-btn"), "未知客户端不得渲染终端续跑入口（fail-closed）");
+    expect(txt("#view").includes("fail-closed") && txt('[data-role="resume-rule"]').includes("claude-code") && txt('[data-role="resume-rule"]').includes("codex"), "连续性提示缺 X2 fail-closed 说明");
+    s1.querySelector(".resume-btn").click();
+    expect(!!$('[data-role="resume-pop"]'), "点击终端续跑未展开命令菜单");
+    expect(txt('[data-role="resume-cmd"]').trim() === "claude --resume a7f3c2d1-9b4e-4c6a-8f21-0d5e6b7c8a91", "Claude 续跑命令不正确：" + txt('[data-role="resume-cmd"]'));
+    click('[data-act="copy-resume|s1"]');
+    let ts = $$(".toast");
+    expect(ts.length && ts[ts.length - 1].textContent.includes("已复制终端续跑命令：claude --resume a7f3c2d1-9b4e-4c6a-8f21-0d5e6b7c8a91"), "复制 Claude 续跑命令 toast 缺失");
+    $('[data-session="s3"] .resume-btn').click();
+    expect(txt('[data-role="resume-cmd"]').trim() === "codex resume c9d1e3f5-7a2b-4c6d-8e0f-1a3b5c7d9e21", "Codex 续跑命令不正确：" + txt('[data-role="resume-cmd"]'));
+    click('[data-act="copy-resume|s3"]');
+    ts = $$(".toast");
+    expect(ts.length && ts[ts.length - 1].textContent.includes("codex resume c9d1e3f5-7a2b-4c6d-8e0f-1a3b5c7d9e21"), "复制 Codex 续跑命令 toast 缺失");
+    click('[data-act="resume-menu|s3"]');
+    expect(!$('[data-role="resume-pop"]'), "终端续跑菜单未收起");
+    click('[data-act="session-view|tree"]');
+    expect(!!$('[data-session="s1"] .resume-btn') && !$('[data-session="s4"] .resume-btn'), "项目树视图未沿用 fail-closed 终端续跑入口");
+    click('[data-act="session-view|list"]');
+    return "claude + codex resume / unknown hidden";
+  });
+
+  check("Wave 10 · WS-28 企业 CA：带路径校验 / 失败保留旧值 / 清除回系统根 / 保留重定向限制", () => {
+    click('[data-act="nav|gateway"]');
+    click('[data-act="gw-type|independent"]');
+    click('[data-act="gw-sub|overview"]');
+    const cardSel = '[data-role="tls-card"]';
+    let t = txt(cardSel);
+    expect(t.includes("上游 TLS 与企业 CA") && t.includes("使用系统根证书") && t.includes("未配置"), "网关概览缺 TLS / 企业 CA 卡或初始态错误");
+    expect(t.includes("仅同主机") && t.includes("最多 3 跳"), "TLS 卡缺 WS-4 重定向限制说明");
+    click('[data-act="open-tls"]');
+    expect(txt("#drawer-root").includes("upstream_ca_path") && txt("#drawer-root").includes("danger_accept_invalid_certs"), "企业 CA 抽屉缺配置字段或安全边界说明");
+    click('[data-act="tls-fill|good"]');
+    expect($("#tls-ca-input").value.endsWith("ca-bundle.pem"), "示例路径未填入");
+    click('[data-act="save-tls"]');
+    expect(!$("#drawer-root .drawer"), "保存企业 CA 后抽屉未关闭");
+    t = txt(cardSel);
+    expect(t.includes("企业 CA 已加载 · 2 张") && t.includes("ca-bundle.pem"), "企业 CA 保存后状态未更新：" + t.slice(0, 120));
+    expect(t.includes("仅同主机") && t.includes("最多 3 跳") && t.includes("保留同一 TLS 客户端策略"), "保存企业 CA 后重定向限制说明丢失");
+    click('[data-act="nav|trust"]');
+    click('[data-act="trust-tab|audit"]');
+    expect(txt('[data-role="audit-table"]').includes("upstream_ca_path = C:\\ProgramData\\Corp\\ca-bundle.pem"), "企业 CA 保存未写入审计");
+    click('[data-act="nav|gateway"]');
+    click('[data-act="gw-sub|overview"]');
+    click('[data-act="open-tls"]');
+    fill("#tls-ca-input", "C:\\ProgramData\\Corp\\broken-ca.pem");
+    click('[data-act="save-tls"]');
+    expect(!!$("#drawer-root .drawer") && txt('[data-role="tls-error"]').includes("C:\\ProgramData\\Corp\\broken-ca.pem"), "损坏 PEM 应留在抽屉并带完整路径报错");
+    expect(txt('[data-role="tls-error"]').includes("已保留上一次有效配置"), "校验失败未说明保留旧配置");
+    expect(txt(cardSel).includes("企业 CA 已加载 · 2 张") && txt(cardSel).includes("ca-bundle.pem"), "校验失败后旧的有效配置被破坏");
+    fill("#tls-ca-input", "C:\\ProgramData\\Corp\\missing.pem");
+    click('[data-act="save-tls"]');
+    expect(txt('[data-role="tls-error"]').includes("文件不存在") && txt('[data-role="tls-error"]').includes("missing.pem"), "缺文件错误应带路径");
+    click('[data-act="tls-fill|bad"]');
+    expect($("#tls-ca-input").value.endsWith("broken-ca.pem"), "故障示例路径未填入");
+    click('[data-act="clear-tls"]');
+    expect(!$("#drawer-root .drawer"), "清除企业 CA 后抽屉未关闭");
+    t = txt(cardSel);
+    expect(t.includes("使用系统根证书") && t.includes("未配置") && !$('[data-role="tls-last-error"]'), "清除企业 CA 后未回到系统根证书");
+    click('[data-act="nav|overview"]');
+    expect(txt("#view").includes("上游 TLS") && txt("#view").includes("系统根证书"), "概览运行状态未同步 TLS 状态");
+    return "custom CA / bad PEM / missing / clear ok";
+  });
+
+  check("Wave 10 · WS-2 切号存活确认：设为当前 → 存活 + 登录态生效 + 详情与审计", () => {
+    click('[data-act="nav|accounts"]');
+    const before = $('[data-role="switch-survival"]');
+    expect(!!before && before.textContent.includes("存活"), "账号页缺切号存活确认状态");
+    const targetCard = $$(".acct-card").find((c) => !c.classList.contains("current") && c.querySelector('[data-act^="account-use|"]'));
+    expect(!!targetCard, "找不到可切换的非当前账号");
+    const email = targetCard.querySelector(".acct-name").textContent.trim().split(/\s+/)[0];
+    const id = targetCard.getAttribute("data-account");
+    targetCard.querySelector('[data-act^="account-use|"]').click();
+    const afterCard = $(`[data-account="${id}"]`);
+    expect(afterCard.classList.contains("current") && afterCard.textContent.includes("切号已确认"), "切号后未标记已确认");
+    expect(txt('[data-role="switch-survival"]').includes("存活 / 登录态已确认"), "切号确认状态 chip 未更新");
+    const ts = $$(".toast");
+    expect(ts.length && ts[ts.length - 1].textContent.includes("存活确认通过") && ts[ts.length - 1].textContent.includes("登录态已生效"), "切号 toast 未包含存活 / 登录态确认");
+    afterCard.querySelector('[data-act^="open-account|"]').click();
+    const d = txt("#drawer-root");
+    expect(d.includes("切号存活确认（WS-2）") && d.includes("上游 200 存活探测") && d.includes("登录态生效") && d.includes("最近切号"), "账号详情抽屉缺切号存活确认链");
+    click('[data-act="close-drawer"]');
+    click('[data-act="nav|trust"]');
+    click('[data-act="trust-tab|audit"]');
+    expect(txt('[data-role="audit-table"]').includes("存活确认通过") && txt('[data-role="audit-table"]').includes(email), "切号确认未写入审计");
+    return "switch survival confirmed";
   });
 
   dom.window.close();

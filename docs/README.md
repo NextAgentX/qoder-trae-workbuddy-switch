@@ -50,7 +50,7 @@
 | 查这版改了什么 | [`releases/`](releases/)（最新：[`v2026.12.171100`](releases/v2026.12.171100.md)） |
 | 想规划下一阶段迭代方向 / 看 GitHub 同类项目启发 | [`specs/NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md)（总纲：定位、分期总览、附录 A GitHub 调研来源 G01–G16、来源→方向追溯矩阵）；分册：第一期 [PHASE1](specs/NEXT-DIRECTIONS-PHASE1-2026-12.md)（A–G/I1–I3 已落地）、第二期 [PLATFORM](specs/NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md) / [EXPANSION](specs/NEXT-DIRECTIONS-PHASE2-EXPANSION-2026-12.md)、第二波 [WAVE2](specs/NEXT-DIRECTIONS-WAVE2-2026-12.md)（H–M） |
 | 查架构重构/优化审计、附录剩余缺口与本轮实施台账 | [`specs/REFACTOR-AUDIT-2026-12.md`](specs/REFACTOR-AUDIT-2026-12.md)（2026-12-18 复核：做/不做/改判、Wave 1 并行工作流与进度） |
-| 二期能力进来后怎么重做交互 / 看新信息架构与可点原型 | [`specs/INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md)（v2 三轴清晰的账号控制台：账号空间 / 工作区自动跟随 / 扩展，三轴说明抽屉，4 组 10 目的地，解释 / 授权 / 只读原语，IR-1～IR-4 分期，IDP-1～IDP-10）+ [`prototype/interaction-redesign-2026-12.html`](prototype/interaction-redesign-2026-12.html)（可点原型 v2，全页面 / 抽屉 / 开关可操作）+ [`prototype/verify-interaction-redesign.cjs`](prototype/verify-interaction-redesign.cjs)（27 项行为校验） |
+| 二期能力进来后怎么重做交互 / 看新信息架构与可点原型 | [`specs/INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md)（v3 三轴清晰的账号控制台：账号空间 / 工作区自动跟随 / 扩展，三轴说明抽屉，4 组 10 目的地，解释 / 授权 / 只读原语，IR-1～IR-4 分期，IDP-1～IDP-10）+ [`prototype/interaction-redesign-2026-12.html`](prototype/interaction-redesign-2026-12.html)（可点原型 v3，2026-12-18 重新设计，含 X2 终端续跑 / 企业 CA / 切号存活确认，全页面 / 抽屉 / 开关可操作）+ [`prototype/verify-interaction-redesign.cjs`](prototype/verify-interaction-redesign.cjs)（31 项行为校验） |
 | 跑 `doctor` 体检 / 排查「切换报成功但实际没成」/ 管理面鉴权 | [`specs/HEALTH-DOCTOR-PLAN.md`](specs/HEALTH-DOCTOR-PLAN.md) |
 | 把 Claude Code / Codex / OpenCode / DSH 一键接入网关（写入 / 漂移 / 还原 / 测通） | [`specs/AGENT-WIRING.md`](specs/AGENT-WIRING.md) |
 | 网关为什么选这个号 / 路由观测看板 / Key 预算与并发 | [`specs/ROUTE-DECISION-OBSERVABILITY.md`](specs/ROUTE-DECISION-OBSERVABILITY.md) |
@@ -154,7 +154,7 @@
 | [`CLIENTLESS-AUTH-PLAN.md`](specs/CLIENTLESS-AUTH-PLAN.md) | 无客户端部署（服务器 / 容器）的登录授权与网关可用性（issue #62） | 待拍板 · 原型已出 |
 | [`KEY-PERMISSION-UI-DESIGN.md`](specs/KEY-PERMISSION-UI-DESIGN.md) | 密钥访问权限管理：token 配额 + 可访问账号白名单（issue #76） | 已实现（`KeyActor` 统一四条产品线） |
 | [`CACHE-HIT-RATE-PLAN.md`](specs/CACHE-HIT-RATE-PLAN.md) | 缓存命中率：三平台 × 两本账（客户端 + 网关）的取数、口径、迁移与 UI | P0/P2 已落地；Codex 会话缓存连续性修复；P1/P3 待实施 |
-| [`INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md) | 交互重设计 **v2**：三轴清晰的账号控制台（顶栏「账号空间 · 数据」+「工作区 · 配置 · 自动跟随」被动 chip、三轴说明抽屉、4 组 10 目的地 + 设置精简、行动收件箱、路由、配置继承链、扩展按用途分组 + 能力授权抽屉、只读带；能力 → 交互映射；IR-1～IR-4 分期；IDP-1～IDP-10） | 待拍板 · 原型 v2 已出（2026-12-17 评审重做，27 项行为校验通过） |
+| [`INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md) | 交互重设计 **v3**：三轴清晰的账号控制台（顶栏「账号空间 · 数据」+「工作区 · 配置 · 自动跟随」被动 chip、三轴说明抽屉、4 组 10 目的地 + 设置精简、行动收件箱、路由、配置继承链、扩展按用途分组 + 能力授权抽屉、只读带；能力 → 交互映射；IR-1～IR-4 分期；IDP-1～IDP-10；v3 补 X2 终端续跑 / 企业 CA / 切号存活确认） | 已重新设计 · 原型 v3 已出（2026-12-18，31 项行为校验通过） |
 
 > 原 `NEXT-WAVE-2026-12.md`（H–M 第二波能力规划）不单列文档；2026-12-17 已随 NEXT-DIRECTIONS 拆分落到 [`NEXT-DIRECTIONS-WAVE2-2026-12.md`](specs/NEXT-DIRECTIONS-WAVE2-2026-12.md)。
 
@@ -209,8 +209,8 @@
 | `sidebar-brand-design.html` | 侧栏品牌块 × 顶栏平台图标去混淆设计稿（issue #75）：问题复现舞台 + 四方案对比 |
 | `limit-link-proto.html` | 客户端限流 × 模型限流探测的联动设计稿（2026-10-22）：左账号页台账卡、右网关页矩阵，**点任一侧「实测」两侧同时变**（数据同步的唯一可视化证据） |
 | `verify-limit-link.mjs` | 联动设计稿的行为校验（**CDP/Chrome**，34 条：同步 / 累积 / 冲突并列 / 402 分列 / 入口代价 / 作业单例） |
-| `verify-*.cjs` | JSDOM 驱动的原型行为校验（`verify-behaviors.cjs` 是 175 条断言那一套，2026-12-18 实测；早期记录为 112 条；`verify-key-permission-main.cjs` 是**主原型**里的密钥权限那一套，`verify-key-permission.cjs` 是独立设计稿那一套；`verify-sidebar-collapse.cjs` 是侧栏折叠那一套；`verify-interaction-redesign.cjs` 是交互重设计 v2 原型那一套，27 项） |
-| `interaction-redesign-2026-12.html` | **交互重设计可点原型 v2（2026-12-17 评审重做，待拍板）**：三轴清晰的账号控制台 —— 顶栏账号空间 + 工作区自动 chip、三轴说明抽屉、4 组 10 目的地、行动收件箱、额度 Copilot、路由（规则 / 中间件 / 路由组 / What-if 仿真）、请求解释抽屉、配置继承链、扩展按用途分组 + 能力授权、隐私与安全（遮罩三态对照 / 脱敏诊断包 / 出站监视 / E2EE 同步与只读模式）、自动化与通知渠道、悬浮窗、命令面板、规格标注；全页面 / 按钮 / 开关 / 抽屉可操作；单文件自包含，配套 `verify-interaction-redesign.cjs`，对应设计稿 [`specs/INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md) |
+| `verify-*.cjs` | JSDOM 驱动的原型行为校验（`verify-behaviors.cjs` 是 175 条断言那一套，2026-12-18 实测；早期记录为 112 条；`verify-key-permission-main.cjs` 是**主原型**里的密钥权限那一套，`verify-key-permission.cjs` 是独立设计稿那一套；`verify-sidebar-collapse.cjs` 是侧栏折叠那一套；`verify-interaction-redesign.cjs` 是交互重设计 v3 原型那一套，31 项） |
+| `interaction-redesign-2026-12.html` | **交互重设计可点原型 v3（2026-12-18 重新设计）**：三轴清晰的账号控制台 —— 控制室视觉层 + 顶栏账号空间 + 工作区自动 chip + 说明抽屉、4 组 10 目的地、行动收件箱、额度 Copilot、路由（规则 / 中间件 / 路由组 / What-if 仿真）、请求解释抽屉、配置继承链、扩展按用途分组 + 能力授权、隐私与安全（遮罩三态对照 / 脱敏诊断包 / 出站监视 / E2EE 同步与只读模式）、自动化与通知渠道、悬浮窗、命令面板、规格标注；v3 新增 X2 终端续跑菜单（fail-closed）、网关企业 CA / 上游 TLS 配置抽屉、切号存活确认；全页面 / 按钮 / 开关 / 28 类抽屉可操作；单文件自包含，配套 `verify-interaction-redesign.cjs`（31 项），对应设计稿 [`specs/INTERACTION-REDESIGN-2026-12.md`](specs/INTERACTION-REDESIGN-2026-12.md) |
 
 > ⚠️ **`scripts/check-scope-registry.cjs` 会直接读这里的文件**（不是注释引用）。改名或移动必须同步改脚本，否则门禁红。
 

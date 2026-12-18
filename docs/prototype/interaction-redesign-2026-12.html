@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Buddy Switch — 交互重设计原型（2026-12）</title>
+<title>Buddy Switch — 交互重设计原型 v3（2026-12）</title>
 <style>
 :root{
   color-scheme:dark;
@@ -437,9 +437,260 @@ textarea{width:100%;border-radius:8px;border:1px solid var(--border);background:
 .toast.ok{border-left:3px solid var(--success)}
 .toast.warn{border-left:3px solid var(--warning)}
 @keyframes tin{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+
+/* ==========================================================================
+   v3 重新设计层（2026-12-18）：控制室视觉语言 · 三轴色标 · 强化层次与密度
+   保留基础组件类名，仅覆盖视觉、布局与新增能力组件
+   ========================================================================== */
+:root{
+  --axis-data:var(--info);
+  --axis-config:var(--primary);
+  --axis-cap:oklch(0.72 0.15 300);
+  --surface-1:color-mix(in oklch, var(--card) 94%, transparent);
+  --surface-2:color-mix(in oklch, var(--card-2) 96%, transparent);
+  --ease:cubic-bezier(.2,.7,.2,1);
+}
+html:not(.dark){ --axis-cap:oklch(0.54 0.17 300); }
+
+body{font-size:13.2px;letter-spacing:.003em}
+.main{
+  background:
+    radial-gradient(1100px 500px at 92% -12%, color-mix(in oklch, var(--primary) 9%, transparent), transparent 66%),
+    radial-gradient(820px 420px at -4% 0%, color-mix(in oklch, var(--info) 7%, transparent), transparent 68%),
+    var(--background);
+}
+.topbar{
+  height:58px;padding:0 16px;gap:9px;
+  background:color-mix(in oklch, var(--card) 84%, transparent);
+  -webkit-backdrop-filter:blur(18px) saturate(1.12);
+  backdrop-filter:blur(18px) saturate(1.12);
+  box-shadow:0 1px 0 oklch(1 0 0 / .035);
+}
+.icon-btn{width:33px;height:33px;border-radius:9px;transition:background .16s var(--ease),color .16s var(--ease),border-color .16s var(--ease)}
+.icon-btn:hover{background:var(--accent);color:var(--foreground)}
+.icon-btn.on{border-color:color-mix(in oklch,var(--primary) 38%,var(--border));color:var(--primary);background:color-mix(in oklch,var(--primary) 12%,transparent)}
+.scope-btn,.project-btn{height:40px;border-radius:11px;transition:background .16s var(--ease),border-color .16s var(--ease)}
+.scope-btn{padding:0 10px;border-color:var(--border);background:color-mix(in oklch,var(--card-2) 72%,transparent)}
+.scope-btn:hover{border-color:color-mix(in oklch,var(--info) 38%,var(--border));background:color-mix(in oklch,var(--info) 7%,var(--card-2))}
+.scope-btn .scope-dot{background:var(--axis-data);box-shadow:0 0 0 3px color-mix(in oklch,var(--axis-data) 18%,transparent)}
+.scope-btn small,.scope-btn .ctx-kicker{letter-spacing:.04em}
+.project-btn{padding:0 11px;background:color-mix(in oklch,var(--card-2) 42%,transparent)}
+.project-btn.on{border-color:color-mix(in oklch,var(--axis-config) 44%,var(--border));background:color-mix(in oklch,var(--axis-config) 9%,transparent);color:var(--foreground)}
+.project-btn .p-copy small{letter-spacing:.04em}
+.ctx-menu{top:47px;border-radius:15px;padding:8px;border-color:var(--border-strong);box-shadow:var(--shadow-lg),0 0 0 1px oklch(0 0 0 / .12)}
+.ctx-menu .menu-title{padding:7px 9px 5px;line-height:1.45}
+.ctx-item{border-radius:10px;padding:9px 10px;transition:background .12s}
+.menu-note{line-height:1.65}
+.run-pill{height:28px;padding:0 10px;background:color-mix(in oklch,var(--card-2) 64%,transparent);border-color:var(--border)}
+.run-pill .dot{box-shadow:0 0 0 3px color-mix(in oklch,var(--success) 16%,transparent)}
+.run-pill .dot.bad{box-shadow:0 0 0 3px color-mix(in oklch,var(--destructive) 16%,transparent)}
+.search-btn{height:36px;width:300px;border-radius:11px;background:color-mix(in oklch,var(--background) 82%,transparent);padding:0 11px;transition:border-color .16s,background .16s}
+.search-btn:hover{border-color:color-mix(in oklch,var(--primary) 32%,var(--border));background:var(--background);color:var(--foreground)}
+
+.sidebar{
+  width:240px;
+  background:linear-gradient(180deg, color-mix(in oklch,var(--sidebar) 96%, var(--card)) 0%, var(--sidebar) 64%, color-mix(in oklch,var(--sidebar) 92%, var(--background)) 100%);
+  border-right:1px solid var(--border);
+}
+.brand{display:flex;align-items:center;gap:10px;padding:15px 15px 10px}
+.brand-mark{
+  width:30px;height:30px;border-radius:10px;flex-shrink:0;display:grid;place-items:center;
+  font-size:11px;font-weight:800;letter-spacing:-.02em;color:var(--primary-fg);
+  background:linear-gradient(145deg, color-mix(in oklch,var(--primary) 92%, white), color-mix(in oklch,var(--info) 55%, var(--primary)));
+  box-shadow:0 6px 16px color-mix(in oklch,var(--primary) 24%,transparent), inset 0 1px 0 oklch(1 0 0 / .28);
+}
+.brand-copy{min-width:0}
+.brand-copy b{display:block;font-size:13.8px;font-weight:720;letter-spacing:-.015em;line-height:1.2}
+.brand-copy i{display:block;font-style:normal;font-size:10.6px;color:var(--muted-fg);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav{padding:5px 10px 10px}
+.nav-group{margin-bottom:9px}
+.nav-group-label{display:flex;align-items:center;gap:8px;padding:10px 8px 5px;font-size:9.8px;font-weight:700;letter-spacing:.12em;opacity:.78}
+.nav-group-label::after{content:"";flex:1;height:1px;background:var(--border)}
+.nav-item{height:35px;border-radius:10px;padding:0 10px;gap:9px;transition:background .15s var(--ease),color .15s var(--ease)}
+.nav-item .nav-ico{opacity:.86;display:flex}
+.nav-item:hover{background:color-mix(in oklch,var(--foreground) 6%,transparent);color:var(--foreground)}
+.nav-item.active{
+  color:var(--foreground);font-weight:650;
+  background:linear-gradient(90deg, color-mix(in oklch,var(--primary) 18%,transparent), color-mix(in oklch,var(--primary) 5%,transparent));
+  box-shadow:inset 2.5px 0 0 var(--primary), inset 0 0 0 1px color-mix(in oklch,var(--primary) 18%,transparent);
+}
+.nav-item.active .nav-ico{color:var(--primary);opacity:1}
+.nav-item .nav-label{font-size:12.8px}
+.nav-badge{font-size:9.8px;padding:1.5px 6px;font-weight:600}
+.sidebar-foot{padding:8px 10px 10px;border-top:1px solid var(--border)}
+.side-status{
+  display:flex;align-items:center;gap:8px;width:100%;padding:9px 10px;margin:2px 0 7px;text-align:left;
+  border:1px solid var(--border);border-radius:11px;background:color-mix(in oklch,var(--card-2) 60%,transparent);
+  transition:border-color .15s,background .15s;
+}
+.side-status:hover{border-color:var(--border-strong);background:var(--accent)}
+.side-status .ss-copy{min-width:0}
+.side-status b{display:block;font-size:11.6px;font-weight:650;line-height:1.25}
+.side-status small{display:block;font-size:10.1px;color:var(--muted-fg);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ver-row{padding:8px 4px 0;font-size:10.2px}
+
+.sidebar.collapsed{width:64px}
+.sidebar.collapsed .brand{padding:15px 0 10px;justify-content:center}
+.sidebar.collapsed .brand-mark{width:30px;height:30px}
+.sidebar.collapsed .brand-copy,.sidebar.collapsed .side-status{display:none}
+.sidebar.collapsed .nav{padding:5px 9px}
+.sidebar.collapsed .nav-item,.sidebar.collapsed .sidebar-foot .nav-item{justify-content:center;padding:0;height:37px}
+
+.view{max-width:1280px;padding:26px 30px 72px}
+.page-head{align-items:flex-end;margin-bottom:18px;gap:14px}
+.eyebrow{font-size:10.9px;letter-spacing:.05em;color:var(--muted-fg);margin-bottom:7px}
+.eyebrow .anno,.page-head .anno{margin-left:2px}
+.page-head h1{font-size:25px;font-weight:730;letter-spacing:-.032em;line-height:1.16}
+.page-head p{margin-top:7px;font-size:12.6px;color:var(--muted-fg);max-width:790px;line-height:1.62}
+.page-actions{gap:8px;padding-bottom:2px}
+
+.card{
+  border-radius:18px;padding:17px 18px;
+  background:linear-gradient(180deg, color-mix(in oklch,var(--card) 98%, oklch(1 0 0)) 0%, var(--card) 100%);
+  border-color:var(--border);
+  box-shadow:inset 0 1px 0 oklch(1 0 0 / .035), var(--shadow-sm);
+}
+html:not(.dark) .card{background:linear-gradient(180deg, oklch(1 0 0) 0%, var(--card) 100%)}
+.card-head{margin-bottom:12px;gap:8px}
+.card-head h3{font-size:13.8px;font-weight:680;letter-spacing:-.01em}
+.card-head .card-sub{font-size:11.2px}
+.card-sub{line-height:1.45}
+.grid{gap:14px}
+.stack > * + *{margin-top:14px}
+.kpi-strip{gap:12px;margin-bottom:16px}
+.kpi{
+  position:relative;overflow:hidden;border-radius:16px;padding:14px 16px;
+  background:linear-gradient(160deg, color-mix(in oklch,var(--card) 98%, oklch(1 0 0)) 0%, color-mix(in oklch,var(--card-2) 78%, var(--card)) 100%);
+  box-shadow:inset 0 1px 0 oklch(1 0 0 / .04), var(--shadow-sm);
+  transition:transform .18s var(--ease),border-color .18s var(--ease);
+}
+.kpi::before{content:"";position:absolute;left:0;top:0;right:0;height:2px;background:linear-gradient(90deg,var(--primary),transparent 72%);opacity:.55}
+.kpi:hover{transform:translateY(-1px);border-color:var(--border-strong)}
+.kpi span{font-size:10.8px;letter-spacing:.03em}
+.kpi b{font-size:23px;font-weight:720;letter-spacing:-.025em;margin-top:5px}
+.kpi small{margin-top:4px;line-height:1.45}
+
+.tabs{gap:4px;margin-bottom:16px;border-bottom-color:var(--border)}
+.tab{height:36px;padding:0 13px;font-size:12.4px;border-radius:9px 9px 0 0;transition:background .14s,color .14s}
+.tab:hover{background:color-mix(in oklch,var(--foreground) 4%,transparent)}
+.tab.on{background:color-mix(in oklch,var(--primary) 8%,transparent)}
+.btn{height:32px;border-radius:9px;padding:0 12px;font-size:12.2px;transition:border-color .14s,background .14s,filter .14s,transform .14s}
+.btn:hover{border-color:var(--border-strong);background:color-mix(in oklch,var(--foreground) 4%,var(--card-2))}
+.btn.primary{
+  background:linear-gradient(180deg, color-mix(in oklch,var(--primary) 95%, white) 0%, var(--primary) 100%);
+  box-shadow:0 5px 14px color-mix(in oklch,var(--primary) 22%,transparent), inset 0 1px 0 oklch(1 0 0 / .22);
+}
+.btn.primary:hover{filter:brightness(1.05);background:linear-gradient(180deg, color-mix(in oklch,var(--primary) 95%, white) 0%, var(--primary) 100%)}
+.btn.sm{height:26px;padding:0 9px;font-size:11.3px;border-radius:8px}
+.btn.ghost{background:transparent}
+.btn.ghost:hover{background:var(--accent)}
+.btn:focus-visible,.icon-btn:focus-visible,.nav-item:focus-visible,.tab:focus-visible,.switch:focus-visible,.ctx-item:focus-visible,.pal-item:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.chip{padding:2px 8px;font-size:10.6px;font-weight:600;letter-spacing:.012em}
+.chip.info{color:var(--info)}
+.seg{border-radius:11px;padding:3px;background:color-mix(in oklch,var(--card-2) 78%,transparent)}
+.seg button{height:26px;border-radius:8px;padding:0 10px}
+.seg button.on{box-shadow:0 2px 8px color-mix(in oklch,var(--primary) 24%,transparent)}
+
+.inbox-item{
+  border-radius:14px;padding:13px;gap:12px;
+  background:linear-gradient(180deg, color-mix(in oklch,var(--card-2) 96%, oklch(1 0 0)) 0%, var(--card-2) 100%);
+  transition:border-color .15s var(--ease),transform .15s var(--ease);
+}
+.inbox-item:hover{border-color:var(--border-strong)}
+.inbox-ico{width:30px;height:30px;border-radius:9px}
+.inbox-title{font-size:12.8px;margin-bottom:1px}
+.inbox-desc{font-size:11.9px}
+.kv{padding:9px 0}
+.tbl th{padding:7px 9px;letter-spacing:.02em}
+.tbl td{padding:10px 9px}
+.tbl tbody tr{transition:background .12s}
+.tbl tbody tr:hover{background:color-mix(in oklch,var(--foreground) 2.5%,transparent)}
+.notice{border-radius:12px;padding:11px 13px}
+.notice.bad{border-color:color-mix(in oklch,var(--destructive) 38%,var(--border));background:color-mix(in oklch,var(--destructive) 9%,var(--card-2));color:var(--foreground)}
+.notice.bad b{color:var(--destructive)}
+.acct-card{border-radius:16px;padding:15px;background:linear-gradient(180deg, color-mix(in oklch,var(--card-2) 97%, oklch(1 0 0)) 0%, var(--card-2) 100%);transition:border-color .15s,transform .15s var(--ease)}
+.acct-card:hover{border-color:var(--border-strong)}
+.acct-card.current{border-color:color-mix(in oklch,var(--primary) 46%,var(--border));box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--primary) 12%,transparent), 0 10px 28px color-mix(in oklch,var(--primary) 8%,transparent)}
+.avatar{width:34px;height:34px;border-radius:10px;background:linear-gradient(145deg, color-mix(in oklch,var(--primary) 26%,var(--card)), color-mix(in oklch,var(--info) 22%,var(--card)))}
+.acct-metric{border-radius:10px;padding:7px 9px;background:color-mix(in oklch,var(--background) 84%,var(--card-2))}
+.session-card{border-radius:15px;padding:14px 15px;background:linear-gradient(180deg, color-mix(in oklch,var(--card-2) 97%, oklch(1 0 0)) 0%, var(--card-2) 100%);transition:border-color .15s}
+.session-card:hover{border-color:var(--border-strong)}
+.rule-card,.plugin-card{border-radius:14px;padding:13px 14px}
+.sim-tile{border-radius:13px;padding:12px 13px}
+.cal-day{border-radius:11px;padding:8px 8px 9px}
+.mw-row{padding:10px 2px}
+.field input,.field select,.search-input,.check-chip{border-radius:9px}
+.field input:focus,.field select:focus,textarea:focus{outline:none;border-color:color-mix(in oklch,var(--primary) 50%,var(--border));box-shadow:0 0 0 3px color-mix(in oklch,var(--primary) 12%,transparent)}
+.toolbar{gap:9px;margin-bottom:14px}
+.search-input{height:32px;background:color-mix(in oklch,var(--card-2) 84%,transparent)}
+
+.drawer-overlay .drawer-backdrop,.palette-overlay .palette-backdrop{background:oklch(0.12 0.03 265 / .58);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
+.drawer{width:560px;background:linear-gradient(180deg, color-mix(in oklch,var(--card) 96%, oklch(1 0 0)) 0%, var(--card) 28%);box-shadow:var(--shadow-lg);animation:slidein .22s var(--ease)}
+.drawer.wide{width:660px}
+@keyframes slidein{from{opacity:.6;transform:translateX(18px)}to{opacity:1;transform:none}}
+.drawer-head{padding:16px 18px;border-bottom-color:var(--border)}
+.drawer-title{font-size:14.4px;font-weight:680;letter-spacing:-.01em}
+.drawer-body{padding:18px}
+.drawer-foot{padding:13px 18px;background:color-mix(in oklch,var(--card-2) 46%,transparent)}
+.palette{width:640px;border-radius:19px;box-shadow:var(--shadow-lg),0 0 0 1px oklch(0 0 0 / .1)}
+.palette-input{padding:14px 16px}
+.palette-list{padding:8px}
+.pal-item{padding:9px 10px;border-radius:10px}
+.ctx-menu,.toast,.companion{border-radius:15px}
+.companion{padding:13px 14px}
+.toast{border-radius:12px;padding:10px 13px;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+
+/* 新增：X2 终端续跑 */
+.resume-btn{color:var(--info);border-color:color-mix(in oklch,var(--info) 28%,var(--border))}
+.resume-btn:hover{border-color:color-mix(in oklch,var(--info) 55%,var(--border));background:color-mix(in oklch,var(--info) 9%,transparent)}
+.resume-pop{
+  flex-basis:100%;margin-top:2px;padding:11px 12px;border:1px solid color-mix(in oklch,var(--info) 32%,var(--border));
+  border-radius:12px;background:color-mix(in oklch,var(--info) 7%,var(--card));
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+}
+.resume-pop-head{display:flex;align-items:center;gap:7px;font-size:11.3px;color:var(--muted-fg);width:100%}
+.resume-pop-head b{color:var(--foreground);font-weight:650}
+.resume-cmd{
+  flex:1;min-width:220px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);
+  background:var(--background);font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:11.4px;color:var(--foreground);
+  overflow-x:auto;white-space:nowrap;
+}
+.resume-rule{display:flex;align-items:flex-start;gap:7px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);font-size:11.1px;color:var(--muted-fg);line-height:1.55}
+.resume-rule svg{margin-top:1px;color:var(--info)}
+
+/* 新增：WS-28 企业 CA / 上游 TLS */
+.tls-panel{margin-top:14px}
+.tls-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px}
+@media(max-width:900px){.tls-grid{grid-template-columns:1fr}}
+.tls-kv{display:flex;flex-direction:column;gap:3px;padding:8px 0;border-top:1px dashed var(--border)}
+.tls-kv span:first-child{font-size:10.7px;color:var(--muted-fg);letter-spacing:.02em}
+.tls-kv span:last-child{font-size:12.1px;font-weight:550;line-height:1.5;word-break:break-word}
+.tls-error-box{margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid color-mix(in oklch,var(--destructive) 40%,var(--border));background:color-mix(in oklch,var(--destructive) 9%,var(--card-2));font-size:11.3px;line-height:1.55;color:var(--foreground)}
+.tls-error-box b{color:var(--destructive)}
+.status-note{display:inline-flex;align-items:center;gap:6px}
+
+/* 新增：v3 设计说明 / 评审面板 */
+.v3-hero{
+  padding:16px 17px;border-radius:16px;margin-bottom:12px;
+  background:
+    radial-gradient(520px 200px at 92% -30%, color-mix(in oklch,var(--primary) 18%, transparent), transparent 70%),
+    linear-gradient(150deg, color-mix(in oklch,var(--card-2) 96%, oklch(1 0 0)) 0%, var(--card-2) 100%);
+  border:1px solid color-mix(in oklch,var(--primary) 22%,var(--border));
+}
+.v3-hero b{display:block;font-size:15px;font-weight:700;letter-spacing:-.015em;margin-bottom:4px}
+.v3-hero p{margin:0;font-size:12px;line-height:1.6;color:var(--muted-fg)}
+.v3-list{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+@media(max-width:700px){.v3-list{grid-template-columns:1fr}}
+.v3-item{border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--card-2)}
+.v3-item b{display:block;font-size:12px;margin-bottom:3px;color:var(--foreground)}
+.v3-item small{display:block;font-size:11.1px;line-height:1.55;color:var(--muted-fg)}
+.design-kbd{display:inline-flex;gap:4px;align-items:center}
+
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media(max-width:1100px){.view{padding:20px 18px 54px}.sidebar{width:212px}.search-btn{width:210px}}
 </style>
 </head>
-<body>
+<body data-prototype-version="v3">
 <div class="app">
   <header class="topbar" id="topbar"></header>
   <div class="readonly-bar" id="readonly-bar" hidden></div>
@@ -466,9 +717,10 @@ textarea{width:100%;border-radius:8px;border:1px solid var(--border);background:
 
 <script>
 /* ==========================================================================
-   Buddy Switch — 交互重设计原型（2026-12-17）
+   Buddy Switch — 交互重设计原型 v3（2026-12-18 重新设计）
    概念原型：上下文优先的控制台（Context-First Control Plane）
    目的：验证第二期（NEXT-DIRECTIONS 第二期·上/下：S0–S4 / WP-A～WP-I / Q1–Q12 / X1–X10 / DP-1～DP-16）与第二波（H–M）能力进入后的新信息架构。
+   v3：视觉与壳层重设计，并补齐 Wave 10 能力（X2 终端续跑 / WS-28 企业 CA / WS-4 重定向限制 / WS-2 切号存活确认）。
    自包含单文件；无外部资源；纯原生 JS。
    ========================================================================== */
 
@@ -501,6 +753,8 @@ const ICON = {
   eyeOff: sv('<path d="m3 3 18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.2 3.9M6.2 7.6A16.6 16.6 0 0 0 2.5 12S6 18 12 18c1.3 0 2.5-.2 3.6-.6"/>'),
   key: sv('<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14 9l2.5 2.5"/>'),
   globe: sv('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>'),
+  terminal: sv('<path d="m4 17 6-5-6-5"/><path d="M12 19h8"/>'),
+  ca: sv('<path d="M12 3 4.5 6v6c0 4.4 3.1 7.4 7.5 9 4.4-1.6 7.5-4.6 7.5-9V6z"/><path d="M9.5 12h5M12 9.5v5"/>'),
   refresh: sv('<path d="M20 11a8 8 0 0 0-14-5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 20v-4h-4"/>'),
   shield: sv('<path d="M12 3 4.5 6v6c0 4.4 3.1 7.4 7.5 9 4.4-1.6 7.5-4.6 7.5-9V6z"/>'),
   clock: sv('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>'),
@@ -626,11 +880,11 @@ const NOTIFY_INIT = [
   { id: "webhook", name: "通用 Webhook", enabled: false, url: "", last: "从未发送" }
 ];
 const SESSIONS_INIT = [
-  { id: "s1", title: "重构 Tauri 命令面", client: "Claude Code", project: "workbuddy-switch", account: "jackey@example.com", cache: 82, state: "暖", turns: 14, updated: "11:18" },
-  { id: "s2", title: "修复 SPA 深链 MIME", client: "Claude Code", project: "workbuddy-switch", account: "jackey@example.com", cache: 76, state: "暖", turns: 6, updated: "10:52" },
-  { id: "s3", title: "网关 Key 生命周期", client: "Codex", project: "workbuddy-switch", account: "qa-bot@example.com", cache: 34, state: "一般", turns: 9, updated: "10:20" },
-  { id: "s4", title: "账号池选号策略", client: "OpenCode", project: "other-tools", account: "team-shared@example.com", cache: 18, state: "冷", turns: 4, updated: "昨天 22:41" },
-  { id: "s5", title: "文档结构整理", client: "DSH", project: "other-tools", account: "jackey@example.com", cache: 61, state: "一般", turns: 11, updated: "昨天 18:03" }
+  { id: "s1", title: "重构 Tauri 命令面", client: "Claude Code", resumeClient: "claude-code", resumeId: "a7f3c2d1-9b4e-4c6a-8f21-0d5e6b7c8a91", project: "workbuddy-switch", account: "jackey@example.com", cache: 82, state: "暖", turns: 14, updated: "11:18" },
+  { id: "s2", title: "修复 SPA 深链 MIME", client: "Claude Code", resumeClient: "claude-code", resumeId: "b2e4d6f8-1a3c-4e5f-9b7d-2c4a6e8f0b13", project: "workbuddy-switch", account: "jackey@example.com", cache: 76, state: "暖", turns: 6, updated: "10:52" },
+  { id: "s3", title: "网关 Key 生命周期", client: "Codex", resumeClient: "codex", resumeId: "c9d1e3f5-7a2b-4c6d-8e0f-1a3b5c7d9e21", project: "workbuddy-switch", account: "qa-bot@example.com", cache: 34, state: "一般", turns: 9, updated: "10:20" },
+  { id: "s4", title: "账号池选号策略", client: "OpenCode", resumeClient: null, resumeId: "", project: "other-tools", account: "team-shared@example.com", cache: 18, state: "冷", turns: 4, updated: "昨天 22:41" },
+  { id: "s5", title: "文档结构整理", client: "DSH", resumeClient: null, resumeId: "", project: "other-tools", account: "jackey@example.com", cache: 61, state: "一般", turns: 11, updated: "昨天 18:03" }
 ];
 const EGRESS_INIT = [
   { id: "models-dev", domain: "models.dev", purpose: "价格目录同步", trigger: "用户显式点击「同步」", status: "idle" },
@@ -698,11 +952,13 @@ const state = {
   sessionView: "list",
   sessionFilter: "all",
   sessionQuery: "",
+  resumeMenuId: null,
   exportedAll: false,
   gwType: "independent",
   gwSub: "logs",
   gwRunning: true,
   gwFailover: false,
+  tls: { caPath: "", loaded: 0, mode: "system", lastError: "", formPath: "" },
   logFilter: "all",
   logQuery: "",
   keys: clone(KEYS_INIT),
@@ -775,6 +1031,37 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&":
 const nowTime = () => { const d = new Date(); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
 const scopeObj = () => SCOPES[state.scope] || SCOPES["wb-cn"];
 const scopeLabel = () => scopeObj().label;
+function resumeCommand(s) {
+  if (!s || !s.resumeId) return null;
+  if (s.resumeClient === "claude-code") return "claude --resume " + s.resumeId;
+  if (s.resumeClient === "codex") return "codex resume " + s.resumeId;
+  return null;
+}
+function lastSwitchedAccount() {
+  let hit = null;
+  Object.keys(state.accounts).forEach((k) => state.accounts[k].forEach((a) => { if (a.lastSwitch) hit = a; }));
+  return hit;
+}
+function tlsStatusText() {
+  return state.tls.mode === "custom" ? "企业 CA 已加载 · " + state.tls.loaded + " 张" : "使用系统根证书";
+}
+function resumeBtnHtml(s) {
+  const cmd = resumeCommand(s);
+  if (!cmd) return "";
+  return `<button class="btn sm ghost resume-btn" data-write data-act="resume-menu|${s.id}" aria-haspopup="menu" aria-expanded="${state.resumeMenuId === s.id}">${ICON.terminal} 终端续跑</button>`;
+}
+function resumePopHtml(s) {
+  if (state.resumeMenuId !== s.id) return "";
+  const cmd = resumeCommand(s);
+  if (!cmd) return "";
+  return `<div class="resume-pop" role="menu" data-role="resume-pop" data-session-resume="${s.id}">
+    <div class="resume-pop-head">${ICON.terminal}<b>终端续跑</b><span>· 已判定客户端 ${esc(s.client)} · 会话 id 直接续跑</span></div>
+    <span class="resume-cmd" data-role="resume-cmd">${esc(cmd)}</span>
+    <button class="btn sm primary" data-act="copy-resume|${s.id}">${ICON.copy} 复制命令</button>
+    <button class="btn sm" data-write data-act="resume-session|${s.id}">在终端继续</button>
+    <button class="btn sm ghost" data-act="resume-menu|${s.id}">收起</button>
+  </div>`;
+}
 
 function toast(msg, kind) {
   const box = $("#toasts");
@@ -882,6 +1169,7 @@ function renderTopbar() {
     </button>
     <button class="icon-btn ${state.companion ? "on" : ""}" data-act="toggle-companion" title="桌面悬浮窗（只读速览）" aria-pressed="${state.companion}">◫</button>
     <button class="icon-btn ${state.anno ? "on" : ""}" data-act="toggle-anno" title="显示 / 隐藏规格标注（S / WP / X 编号）" aria-pressed="${state.anno}">${state.anno ? "标注·开" : "标注"}</button>
+    <button class="icon-btn" data-act="open-design-notes" title="v3 重设计说明与覆盖清单" aria-label="重设计说明">说明</button>
     <button class="icon-btn" data-act="toggle-theme" title="切换明暗主题" aria-label="切换主题">${state.theme === "dark" ? "☾" : "☀"}</button>
   `;
 }
@@ -901,7 +1189,7 @@ function renderSidebar() {
   if (!side) return;
   side.className = "sidebar" + (state.sidebarCollapsed ? " collapsed" : "");
   side.innerHTML = `
-    <div class="brand" title="Buddy Switch"><b>Buddy Switch</b><i>三轴清晰的控制台 · 原型 v2</i></div>
+    <div class="brand" title="Buddy Switch"><span class="brand-mark">BS</span><span class="brand-copy"><b>Buddy Switch</b><i>控制台交互重设计 · 原型 v3</i></span></div>
     <nav class="nav" aria-label="目的地导航">
       ${NAV.map((g) => `<div class="nav-group">
         <div class="nav-group-label">${esc(g.label)}</div>
@@ -913,10 +1201,14 @@ function renderSidebar() {
       </div>`).join("")}
     </nav>
     <div class="sidebar-foot">
+      <button class="side-status" data-act="nav|gateway" title="查看网关运行时">
+        <i class="dot ${state.gwRunning ? "" : "bad"}"></i>
+        <span class="ss-copy"><b>网关 ${state.gwRunning ? "运行中" : "已停止"}</b><small>127.0.0.1:${state.gwType === "unified" ? "57892" : "57890"} · ${state.tls.mode === "custom" ? "企业 CA" : "系统根证书"}</small></span>
+      </button>
       <button class="nav-item ${state.dest === "settings" ? "active" : ""}" data-act="nav|settings">
         <span class="nav-ico">${ICON.settings}</span><span class="nav-label">设置</span>
       </button>
-      <div class="ver-row"><i class="dot"></i><span>v2026.12.17</span><span class="grow"></span><span>交互重设计 v2 · 待拍板</span></div>
+      <div class="ver-row"><i class="dot"></i><span>v2026.12.18</span><span class="grow"></span><span>v3 · 重新设计</span></div>
     </div>`;
 }
 
@@ -968,7 +1260,7 @@ function viewOverview() {
       : { ico: state.pluginStatus === "denied" ? "bad" : "ok", icon: ICON.plugins, title: "插件授权：feishu-bridge " + (state.pluginStatus === "denied" ? "已拒绝" : state.pluginStatus === "always" ? "已授权（始终）" : "已授权（仅本次）") + ' <span class="chip ' + (state.pluginStatus === "denied" ? "bad" : "ok") + '">已处理</span>', anno: "WP-I", desc: "授权状态与撤销入口都在「扩展 › 权限与授权」，每次变更写入审计。", act: `<button class="btn sm" data-act="goto-plugin-perm">查看台账</button>` }
   ];
   return `${pageHead({
-    eyebrow: "工作台 · 2026-12-17 周四" + proj,
+    eyebrow: "工作台 · 2026-12-18 周五" + proj,
     anno: "新 IA · 行动收件箱",
     title: "概览",
     sub: "今天该做什么、哪个号快过期、哪里在漏配置——先看行动；账号数据、配置与扩展能力三轴分开。",
@@ -1003,6 +1295,7 @@ function viewOverview() {
         <div class="kv"><span class="k">路由</span><span class="v">${enabledRules} 启用 · ${drafts.length} 草稿</span></div>
         <div class="kv"><span class="k">隐私遮罩</span><span class="v">${state.maskOn ? (state.maskMode === "mask" ? "mask · 命中 42 处" : state.maskMode === "block" ? "block · 命中即拒绝" : "warn · 仅审计") : "关闭"} <span class="chip ok">原值 0 落盘</span></span></div>
         <div class="kv"><span class="k">扩展</span><span class="v">9 内置 · ${state.pluginStatus === "pending" ? "1 外部待授权" : state.pluginStatus === "denied" ? "外部已拒绝" : "外部已授权"}</span></div>
+        <div class="kv"><span class="k">上游 TLS</span><span class="v">${state.tls.mode === "custom" ? "企业 CA · " + state.tls.loaded + " 张根证书" : "系统根证书 · 零配置"}<span class="chip ${state.tls.mode === "custom" ? "ok" : ""}">${state.tls.mode === "custom" ? "自定义 CA" : "默认"}</span>${state.tls.lastError ? '<span class="chip bad">上次校验失败</span>' : ""}</span></div>
         <div class="kv"><span class="k">外联</span><span class="v">${egressBad ? egressBad + " 条可疑外联" : "0 异常 · 默认零出站"} ${egressBad ? '<span class="chip warn">需查看</span>' : ""}</span></div>
       </section>
       <section class="card">
@@ -1030,6 +1323,7 @@ function viewAccounts() {
     return true;
   });
   const cur = all.find((a) => a.current);
+  const switched = lastSwitchedAccount();
   return `${pageHead({
     eyebrow: "工作台 · " + esc(scopeLabel()),
     anno: "WP-I 风险标签 · 既有账号工作台保留",
@@ -1050,13 +1344,14 @@ function viewAccounts() {
     <span class="tiny">当前账号：<b>${cur ? esc(cur.name) : "—"}</b> · 显示 ${shown.length} / ${all.length}</span>
     <span class="grow"></span>
     <span class="chip outline">数据源：${esc(scopeLabel())}</span>
+    <span class="chip ${switched ? "ok" : "outline"}" data-role="switch-survival" title="切号先确认凭据刷新、上游 200 存活与登录态生效">${switched ? "最近切号：" + esc(switched.name.split("@")[0]) + " · 存活 / 登录态已确认" : "切号存活确认 · 开启"}</span>
   </div>
   <div class="grid cols-2">
     ${shown.length ? shown.map((a) => `<section class="acct-card ${a.current ? "current" : ""}" data-account="${a.id}">
       <div class="acct-top">
         <div class="avatar">${esc(a.name.slice(0, 2).toUpperCase())}</div>
         <div style="flex:1;min-width:0">
-          <div class="acct-name">${esc(a.name)} ${a.current ? '<span class="chip ok">当前账号</span>' : ""}</div>
+          <div class="acct-name">${esc(a.name)} ${a.current ? '<span class="chip ok">当前账号</span>' : ""}${a.lastSwitch ? ' <span class="chip info">切号已确认</span>' : ""}</div>
           <div class="acct-email">${esc(a.note)}</div>
         </div>
         <span class="chip ${a.tone}">${esc(a.state)}</span>
@@ -1225,7 +1520,7 @@ function viewSessions() {
   });
   const warm = all.filter((s) => s.cache >= 60).length;
   const s0 = all[0];
-  const cardHtml = (s) => `<div class="session-card" data-session="${s.id}">
+  const cardHtml = (s) => `<div class="session-card" data-session="${s.id}" data-resume-client="${s.resumeClient || "unknown"}">
     <div class="session-main">
       <div class="session-title">${esc(s.title)} ${s.active ? '<span class="chip info">续跑中</span>' : ""}</div>
       <div class="session-meta">
@@ -1239,8 +1534,11 @@ function viewSessions() {
     <div class="plugin-foot">
       <button class="btn sm" data-act="open-impact|${s.id}">换号影响</button>
       <button class="btn sm" data-write data-act="resume-session|${s.id}">${s.active ? "继续中…" : "续跑"}</button>
+      ${resumeBtnHtml(s)}
       <button class="btn sm ghost" data-write data-act="export-session|${s.id}">导出 Markdown</button>
+      <span class="anno">X2 · WS-26 终端续跑</span>
     </div>
+    ${resumePopHtml(s)}
   </div>`;
   let body = "";
   if (!shown.length) {
@@ -1250,15 +1548,19 @@ function viewSessions() {
     shown.forEach((s) => { (byProj[s.project] = byProj[s.project] || []).push(s); });
     body = Object.keys(byProj).map((proj) => `<section class="card" data-session-group="${esc(proj)}">
       <div class="card-head"><h3>${ICON.folder} ${esc(proj)}</h3><span class="card-sub">${byProj[proj].length} 个会话 · 按项目分组</span></div>
-      ${byProj[proj].map((s) => `<div class="list-row" data-session="${s.id}">
-        <div class="lr-main">
-          <div class="lr-title">${esc(s.title)} ${s.active ? '<span class="chip info">续跑中</span>' : ""}</div>
-          <div class="lr-desc">${esc(s.client)} · 绑定 ${esc(s.account)} · ${s.turns} 轮 · 更新于 ${esc(s.updated)}</div>
+      ${byProj[proj].map((s) => `<div class="tree-session">
+        <div class="list-row" data-session="${s.id}" data-resume-client="${s.resumeClient || "unknown"}">
+          <div class="lr-main">
+            <div class="lr-title">${esc(s.title)} ${s.active ? '<span class="chip info">续跑中</span>' : ""}</div>
+            <div class="lr-desc">${esc(s.client)} · 绑定 ${esc(s.account)} · ${s.turns} 轮 · 更新于 ${esc(s.updated)}</div>
+          </div>
+          <span class="chip ${s.cache >= 60 ? "ok" : s.cache >= 30 ? "warn" : ""}">缓存 ${s.cache}%</span>
+          <button class="btn sm" data-act="open-impact|${s.id}">影响</button>
+          <button class="btn sm" data-write data-act="resume-session|${s.id}">续跑</button>
+          ${resumeBtnHtml(s)}
+          <button class="btn sm ghost" data-write data-act="export-session|${s.id}">导出</button>
         </div>
-        <span class="chip ${s.cache >= 60 ? "ok" : s.cache >= 30 ? "warn" : ""}">缓存 ${s.cache}%</span>
-        <button class="btn sm" data-act="open-impact|${s.id}">影响</button>
-        <button class="btn sm" data-write data-act="resume-session|${s.id}">续跑</button>
-        <button class="btn sm ghost" data-write data-act="export-session|${s.id}">导出</button>
+        ${resumePopHtml(s)}
       </div>`).join("")}
     </section>`).join("");
   } else {
@@ -1295,7 +1597,10 @@ function viewSessions() {
         <div class="kv"><span class="k">最近一次换号</span><span class="v">${s0.turns > 10 ? "无 · 保持同一账号 " + s0.turns + " 轮" : "无"}</span></div>
         <div class="kv"><span class="k">导出格式</span><span class="v">Markdown（含模型 / 时间 / 工具摘要）· 只写本地</span></div>
       </div>
-      <div class="notice">换号会影响 prompt cache 与首字节延迟。<button class="btn sm" style="margin-left:6px" data-act="open-impact">换到 qa-bot 会怎样？</button></div>
+      <div>
+        <div class="notice">换号会影响 prompt cache 与首字节延迟。<button class="btn sm" style="margin-left:6px" data-act="open-impact">换到 qa-bot 会怎样？</button></div>
+        <div class="resume-rule" data-role="resume-rule">${ICON.terminal}<span><b>终端续跑（X2 · WS-26）：</b>仅当会话索引明确判定客户端为 <span class="code-inline">claude-code</span> 或 <span class="code-inline">codex</span> 时显示入口，生成 <span class="code-inline">claude --resume &lt;id&gt;</span> / <span class="code-inline">codex resume &lt;id&gt;</span>；未知客户端（如 OpenCode / DSH）不猜测、不渲染入口（<b>fail-closed</b>）。</span></div>
+      </div>
     </div>
   </section>
   <div style="margin-top:12px">${body}</div>`;
@@ -1375,7 +1680,26 @@ OPENAI_BASE_URL=http://127.0.0.1:${port}/v1${isUni ? "\nGEMINI_BASE_URL=http://1
           <div class="tiny" style="margin-top:6px">${isUni ? "统一网关额外暴露 /v1beta 入口与跨作用域命名空间。" : "独立网关只暴露 OpenAI / Anthropic 兼容入口。"}</div>
         </section>
       </div>
-    </div>`;
+    </div>
+    <section class="card tls-panel" data-role="tls-card">
+      <div class="card-head">
+        <h3>上游 TLS 与企业 CA</h3>
+        <span class="card-sub">${state.tls.mode === "custom" ? "仅追加信任 · 不替换系统根证书" : "默认使用系统根证书 · 零配置"}</span>
+        <span class="chip ${state.tls.mode === "custom" ? "ok" : ""}" data-role="tls-status">${tlsStatusText()}</span>
+        ${state.tls.lastError ? '<span class="chip bad">上次校验失败</span>' : ""}
+        <span class="grow"></span>
+        <span class="anno">WS-28 · WP-E</span>
+        <button class="btn sm" data-write data-act="open-tls">${ICON.ca} 配置企业 CA</button>
+      </div>
+      <div class="tls-grid">
+        <div class="tls-kv"><span>自定义根证书 · upstream_ca_path</span><span class="mono" data-role="tls-path">${state.tls.mode === "custom" ? esc(state.tls.caPath) : "未配置（对现有连接零影响）"}</span></div>
+        <div class="tls-kv"><span>加载方式</span><span>仅用 add_root_certificate + PEM bundle 追加信任；从不跳过 TLS 校验</span></div>
+        <div class="tls-kv"><span>重定向限制（WS-4）</span><span>仅同主机 · 最多 3 跳；CA 配置失败时仍保留同一 TLS 客户端策略</span></div>
+        <div class="tls-kv"><span>生效范围</span><span>Trae / Qoder / 上游 HTTPS；unified 回环 127.0.0.1 为明文回环，无 TLS</span></div>
+      </div>
+      ${state.tls.lastError ? `<div class="tls-error-box" data-role="tls-last-error"><b>上次校验失败：</b>${esc(state.tls.lastError)}。已保留上一次有效配置，网关继续运行。</div>` : ""}
+      <div class="notice" style="margin-top:10px">企业 CA 用于自签代理或公司 TLS 检查：留空或未配置为零影响；缺文件、空文件、损坏 PEM 会带路径报错，但只记 <span class="code-inline">last_error</span>，不阻断网关启动。</div>
+    </section>`;
   } else if (sub === "keys" || sub === "u-keys") {
     body = `<section class="card">
       <div class="card-head"><h3>密钥</h3><span class="card-sub">按 Key 配额 / 并发 / 可访问账号（沿用现有能力）</span><span class="grow"></span><span class="chip outline">${state.keys.length} 个 Key</span>
@@ -2318,7 +2642,8 @@ function drawerHtml() {
         <div class="tl-item"><div class="tl-title">10:58 凭据刷新成功</div><div class="tl-desc">refresh 正常；设备指纹一致；最近 7 天无 needs_relogin 记录。</div></div>
         <div class="tl-item"><div class="tl-title">10:42 隐私遮罩命中 4 类</div><div class="tl-desc">仅元数据记录，原值未落盘。</div></div>
       </div>
-      <div class="notice" style="margin-top:8px">最近请求质量：成功率 88.3% · 每完成任务成本 $0.014；风险标签只做提示，不做对抗检测。</div>`;
+      <div class="notice" style="margin-top:8px">最近请求质量：成功率 88.3% · 每完成任务成本 $0.014；风险标签只做提示，不做对抗检测。</div>
+      <div class="notice ${a.current ? "ok" : ""}" style="margin-top:8px" data-role="switch-confirm"><b>切号存活确认（WS-2）：</b>凭据刷新成功 → 上游 200 存活探测 → 登录态生效，三步确认通过后才提交为默认账号。${a.lastSwitch ? ` 最近切号：${esc(a.lastSwitch.time)} · 存活确认通过 · 登录态已生效。` : ""}</div>`;
     foot = `<button class="btn" data-act="close-drawer">关闭</button>${a.needsRelogin ? `<button class="btn" data-write data-act="account-relogin|${a.id}">${ICON.refresh} 重新登录</button>` : `<button class="btn" data-write data-act="account-refresh|${a.id}">${ICON.refresh} 刷新凭据</button>`}${a.cooling ? `<button class="btn" data-write data-act="pool-recover|${a.id}">恢复冷却</button>` : ""}${a.current ? "" : `<button class="btn primary" data-write data-act="account-use|${a.id}">切换为当前账号</button>`}`;
   } else if (d.type === "impact") {
     const s = state.sessions.find((x) => x.id === d.payload) || state.sessions[0];
@@ -2469,6 +2794,46 @@ function drawerHtml() {
 <span class="muted">- 不同步：账号库、凭据、会话正文、通知密钥</span></div>
       <div class="notice" style="margin-top:10px">导入前先写本地快照；换机后旧机自动任务自动暂停（迁移冻结）。</div>`;
     foot = `<button class="btn" data-act="close-drawer">取消</button><button class="btn primary" data-write data-act="backup-import">${ICON.refresh} 确认导入</button>`;
+  } else if (d.type === "tls-config") {
+    const formPath = state.tls.formPath || "";
+    title = "上游 TLS · 企业 CA 根证书";
+    body = `
+      <div class="plugin-foot" style="margin-bottom:12px">
+        <span class="chip ${state.tls.mode === "custom" ? "ok" : ""}">${tlsStatusText()}</span>
+        <span class="chip outline">WS-28 · WP-E</span>
+        <span class="chip outline mono">upstream_ca_path</span>
+      </div>
+      <div class="field">
+        <label>根证书文件路径（upstream_ca_path / upstreamCaPath）</label>
+        <input id="tls-ca-input" value="${esc(formPath)}" placeholder="C:\\ProgramData\\Corp\\ca-bundle.pem" />
+        <div class="hint">PEM bundle（可合并多张根证书）。当前已生效：${state.tls.mode === "custom" ? `<span class="mono">${esc(state.tls.caPath)}</span>（${state.tls.loaded} 张）` : "系统根证书（未配置企业 CA，零影响）"}。</div>
+      </div>
+      <div class="toolbar" style="margin-bottom:10px">
+        <button class="btn sm ghost" data-write data-act="tls-fill|good">填入示例：企业 CA bundle</button>
+        <button class="btn sm ghost" data-write data-act="tls-fill|bad">填入故障示例：损坏 PEM</button>
+      </div>
+      <div id="tls-error">${state.tls.lastError ? `<div class="notice bad" data-role="tls-error"><b>校验失败：</b>${esc(state.tls.lastError)}<br><span class="tiny">已保留上一次有效配置；网关继续运行，错误写入 last_error。</span></div>` : ""}</div>
+      <div class="notice" style="margin-top:10px"><b>安全边界：</b>只用 <span class="code-inline">add_root_certificate</span> + <span class="code-inline">from_pem_bundle</span> 追加信任，绝不使用 <span class="code-inline">danger_accept_invalid_certs</span>；校验失败时沿用同一 TLS 客户端策略，保留「仅同主机 · 最多 3 跳」重定向限制（WS-4）。</div>
+      <div class="notice"><b>生效范围：</b>Trae / Qoder / 上游 HTTPS；unified 路由的 127.0.0.1 回环为明文 HTTP，无 TLS，不受该项影响。</div>`;
+    foot = `<button class="btn" data-act="close-drawer">取消</button><button class="btn danger" data-write data-act="clear-tls">清除自定义 CA</button><button class="btn primary" data-write data-act="save-tls">${ICON.check} 校验并保存</button>`;
+  } else if (d.type === "design-notes") {
+    wide = true;
+    title = "v3 重新设计说明 · 2026-12-18";
+    body = `
+      <div class="v3-hero">
+        <b>Buddy Switch 交互重设计 v3</b>
+        <p>在 2026-12-17 v2 的「三轴清晰」信息架构上重新设计视觉壳层与信息层次，并把本轮实现落地的新能力完整收进原型：不以任何页面、抽屉或边界条目作为代价。</p>
+      </div>
+      <div class="v3-list">
+        <div class="v3-item"><b>01 · 壳层与视觉</b><small>控制室风格：磨砂顶栏、分组导航线、三轴色标（数据 / 配置 / 能力）、统一圆角与层次；保留 Rhea OKLCH 深 / 浅令牌与全部基础组件。</small></div>
+        <div class="v3-item"><b>02 · 信息密度重构</b><small>页头更清晰、卡片去边框堆叠感、KPI 与表格层级更明确；全部既有 11 目的地、tab、筛选与 28 类抽屉（含本次新增 tls-config / design-notes）交互完整保留。</small></div>
+        <div class="v3-item"><b>03 · X2 终端续跑（WS-26）</b><small>会话行按客户端判定显示「终端续跑」：claude --resume / codex resume；未知客户端 fail-closed 不渲染入口，绝不猜测命令。</small></div>
+        <div class="v3-item"><b>04 · 企业 CA / 上游 TLS（WS-28）</b><small>网关新增 TLS 卡与配置抽屉：upstream_ca_path、PEM bundle 校验、带路径错误态、保留旧配置、清除回系统根证书；重定向限制（WS-4）不丢失。</small></div>
+        <div class="v3-item"><b>05 · 切号存活确认（WS-2）</b><small>账号切换先确认凭据刷新、上游 200 存活与登录态生效，再提交默认账号；账号页、详情与审计同步可见。</small></div>
+        <div class="v3-item"><b>06 · 验收与自包含</b><small>verify-interaction-redesign.cjs 扩展覆盖新增能力；单文件自包含、无外链、无构建，check:proto / check:scope 继续全绿。</small></div>
+      </div>
+      <div class="notice" style="margin-top:12px">设计标注：顶栏「标注」开启后，所有 S / WP / X / WS 编号会贴在对应卡片、按钮或行旁，便于对照 <span class="code-inline">INTERACTION-REDESIGN-2026-12.md</span> 与 <span class="code-inline">REFACTOR-AUDIT-2026-12.md</span>。</div>`;
+    foot = `<button class="btn primary" data-act="close-drawer">关闭说明</button>`;
   }
   if (!title) return "";
   return `<div class="overlay drawer-overlay">
@@ -2505,7 +2870,10 @@ function paletteEntries() {
     { group: "动作", title: "开关桌面悬浮窗", sub: "外观", icon: ICON.settings, run: () => { state.companion = !state.companion; state.prefs.companion = state.companion; toast(state.companion ? "桌面悬浮窗已开启" : "桌面悬浮窗已关闭"); } },
     { group: "动作", title: "折叠 / 展开侧栏", sub: "外观", icon: ICON.settings, run: () => { state.sidebarCollapsed = !state.sidebarCollapsed; } },
     { group: "动作", title: "添加账号…", sub: "账号", icon: ICON.accounts, run: () => { state.dest = "accounts"; state.drawer = { type: "add-account" }; } },
-    { group: "动作", title: "配置 E2EE 同步…", sub: "X9", icon: ICON.shield, run: () => { state.dest = "trust"; state.trustTab = "sync"; state.drawer = { type: "sync-config" }; } }
+    { group: "动作", title: "配置 E2EE 同步…", sub: "X9", icon: ICON.shield, run: () => { state.dest = "trust"; state.trustTab = "sync"; state.drawer = { type: "sync-config" }; } },
+    { group: "动作", title: "配置企业 CA（上游 TLS）…", sub: "WS-28 · WP-E", icon: ICON.ca, run: () => { state.dest = "gateway"; state.gwSub = "overview"; state.tls.formPath = state.tls.caPath; state.tls.lastError = ""; state.drawer = { type: "tls-config" }; } },
+    { group: "动作", title: "复制 Claude Code 终端续跑命令", sub: "X2 · WS-26", icon: ICON.terminal, run: () => { const s = state.sessions.find((x) => resumeCommand(x) && x.resumeClient === "claude-code"); if (!s) return; state.dest = "sessions"; state.sessionView = "list"; state.resumeMenuId = s.id; copyText(resumeCommand(s), "已复制终端续跑命令：" + resumeCommand(s)); } },
+    { group: "动作", title: "查看 v3 重新设计说明", sub: "原型", icon: ICON.file, run: () => { state.drawer = { type: "design-notes" }; } }
   ];
   const accounts = accts().map((a) => ({ group: "账号", title: a.name, sub: a.state, icon: ICON.accounts, run: () => { state.dest = "accounts"; state.drawer = { type: "account", payload: a.id }; } }));
   return pages.concat(actions, accounts);
@@ -2637,10 +3005,10 @@ function handleAction(act, arg) {
     case "account-clear": state.accountFilter = "all"; state.accountQuery = ""; render(); return;
     case "account-use": {
       const list = accts();
-      list.forEach((x) => { x.current = x.id === arg; });
+      list.forEach((x) => { x.current = x.id === arg; if (x.id === arg) x.lastSwitch = { time: nowTime(), alive: true, login: true }; else delete x.lastSwitch; });
       const t = list.find((x) => x.id === arg);
-      if (t) addAudit("账号", "切换当前账号为 " + t.name, "成功");
-      render(); toast(t ? "当前账号已切换：" + t.name : "已切换账号"); return;
+      if (t) addAudit("账号", "切换当前账号为 " + t.name + "（存活确认通过 · 登录态生效）", "成功");
+      render(); toast(t ? "已切换当前账号：" + t.name + " · 存活确认通过 · 登录态已生效" : "已切换账号"); return;
     }
     case "account-checkin": {
       const t = accts().find((x) => x.id === arg);
@@ -2694,7 +3062,19 @@ function handleAction(act, arg) {
     case "resume-session": {
       const s = state.sessions.find((x) => x.id === arg);
       if (s) { s.active = true; s.updated = "刚刚"; addAudit("会话", "续跑会话「" + s.title + "」· 绑定 " + s.account, "成功"); }
+      state.resumeMenuId = null;
       render(); toast(s ? "已续跑会话：" + s.title : "已续跑"); return;
+    }
+    case "resume-menu": {
+      state.resumeMenuId = state.resumeMenuId === arg ? null : arg;
+      render(); return;
+    }
+    case "copy-resume": {
+      const s = state.sessions.find((x) => x.id === arg);
+      const cmd = resumeCommand(s);
+      if (!cmd) { toast("无法判定客户端：不生成终端续跑命令（fail-closed）", "warn"); return; }
+      addAudit("会话", "复制终端续跑命令（" + s.client + " · " + s.id + "）", "仅本地");
+      copyText(cmd, "已复制终端续跑命令：" + cmd); return;
     }
     case "export-session": {
       const s = state.sessions.find((x) => x.id === arg);
@@ -2723,6 +3103,30 @@ function handleAction(act, arg) {
     case "gw-sub": state.gwSub = arg; render(); return;
     case "gw-toggle": state.gwRunning = !state.gwRunning; addAudit("网关", state.gwRunning ? "网关已启动" : "网关已停止", state.gwRunning ? "运行中" : "已停止"); render(); toast(state.gwRunning ? "网关已启动（127.0.0.1）" : "网关已停止，客户端请求将失败"); return;
     case "gw-failover": state.gwFailover = !state.gwFailover; render(); toast(state.gwFailover ? "自动切换已开启：首帧前可换号" : "自动切换已关闭"); return;
+    case "open-tls": state.tls.formPath = state.tls.caPath; state.tls.lastError = ""; state.drawer = { type: "tls-config" }; render(); return;
+    case "tls-fill": {
+      const el = $("#tls-ca-input");
+      if (el) el.value = arg === "bad" ? "C:\\ProgramData\\Corp\\broken-ca.pem" : "C:\\ProgramData\\Corp\\ca-bundle.pem";
+      return;
+    }
+    case "save-tls": {
+      const path = ($("#tls-ca-input") ? $("#tls-ca-input").value : "").trim();
+      if (!path) { toast("请填写证书文件路径，或使用「清除自定义 CA」", "warn"); return; }
+      state.tls.formPath = path;
+      let err = "";
+      if (/missing|notfound|不存在/i.test(path)) err = "读取证书失败：" + path + "（文件不存在）";
+      else if (!/\.(pem|crt)$/i.test(path) || /bad|broken|corrupt|invalid/i.test(path)) err = "证书格式无法解析：" + path + "（期望 -----BEGIN CERTIFICATE----- 的 PEM bundle）";
+      if (err) {
+        state.tls.lastError = err;
+        addAudit("网关", "企业 CA 校验失败：" + err, "失败");
+        render(); toast("企业 CA 校验失败：已保留上一次有效配置", "warn"); return;
+      }
+      const loaded = /bundle|chain/i.test(path) ? 2 : 1;
+      state.tls = { caPath: path, loaded: loaded, mode: "custom", lastError: "", formPath: path };
+      addAudit("网关", "保存 upstream_ca_path = " + path + "（" + loaded + " 张根证书）", "成功");
+      state.drawer = null; render(); toast("已加载 " + loaded + " 张企业根证书：" + path); return;
+    }
+    case "clear-tls": state.tls = { caPath: "", loaded: 0, mode: "system", lastError: "", formPath: "" }; addAudit("网关", "清除企业 CA · 回到系统根证书", "成功"); state.drawer = null; render(); toast("已清除企业 CA，改回系统根证书（零影响）"); return;
     case "log-filter": state.logFilter = arg; render(); return;
     case "log-clear": state.logFilter = "all"; state.logQuery = ""; render(); return;
     case "copy-endpoint": copyText("http://127.0.0.1:" + (state.gwType === "unified" ? "57892" : "57890") + (arg === "anthropic" ? "/anthropic" : "/v1"), "已复制网关入口地址"); return;
@@ -3062,7 +3466,8 @@ function handleAction(act, arg) {
       }
       return;
     }
-    case "toggle-anno": state.anno = !state.anno; render(); toast(state.anno ? "规格标注已开启（S / WP / X 编号）" : "规格标注已关闭"); return;
+    case "toggle-anno": state.anno = !state.anno; render(); toast(state.anno ? "规格标注已开启（S / WP / X / WS 编号）" : "规格标注已关闭"); return;
+    case "open-design-notes": state.popover = null; state.drawer = { type: "design-notes" }; render(); return;
     case "toggle-theme": state.theme = state.theme === "dark" ? "light" : "dark"; render(); return;
     case "close-drawer": state.drawer = null; render(); return;
     case "open-palette": openPalette(); return;
@@ -3077,6 +3482,7 @@ document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-act]");
   if (!el) {
     if (state.popover) { state.popover = null; renderTopbar(); }
+    if (state.resumeMenuId) { state.resumeMenuId = null; renderView(); }
     return;
   }
   const raw = el.dataset.act || "";
@@ -3086,6 +3492,7 @@ document.addEventListener("click", (e) => {
     toast("只读模式：写操作已禁用（" + raw + "）", "warn");
     return;
   }
+  if (state.resumeMenuId && !/^(resume-menu|copy-resume|resume-session)\|/.test(raw)) state.resumeMenuId = null;
   handleAction(act, arg);
 });
 
