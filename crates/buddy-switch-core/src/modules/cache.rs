@@ -39,6 +39,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::modules::config;
+use crate::modules::state_store;
 
 /// 会话复制备份的自动保留份数：`backups/{sessions,sessions-unify,vscode-sessions}`
 /// 每个根只保留最新 N 份，更旧的在下一次复制流程里被清掉。
@@ -118,12 +119,14 @@ fn category_targets(id: &str) -> Result<Vec<PathBuf>, String> {
             // 名字带规律的一类（CN/Global 各一份）：`official_usage_cache*`、`gateway_models.*`。
             if let Ok(entries) = std::fs::read_dir(&store) {
                 paths.extend(entries.flatten().map(|e| e.path()).filter(|p| {
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                    // 显式跳过 `<state>.lock` 常驻锁占位文件：它们不是缓存数据，
+                    // 且 `official_usage_cache.json.lock` 会命中下面的前缀白名单，
+                    // 否则会被误计入体积甚至被「清除缓存」删掉（WS-10）。
                     p.is_file()
-                        && matches!(
-                            p.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
-                            name if name.starts_with("official_usage_cache")
-                                || name.starts_with("gateway_models")
-                        )
+                        && !state_store::is_state_lock_file(name)
+                        && (name.starts_with("official_usage_cache")
+                            || name.starts_with("gateway_models"))
                 }));
             }
             paths
@@ -539,6 +542,42 @@ mod tests {
             report["totalBytes"].as_u64().unwrap(),
             4096 + 2048 + 512 + 1024 + 8
         );
+    }
+
+    /// store 根扫描必须显式忽略 `.lock` 锁文件：不进扫描体积、不进清除目标，
+    /// 更不会被当成缓存状态读取（`official_usage_cache.json.lock` 会命中前缀白名单）。
+    #[test]
+    fn store_root_cache_scan_ignores_state_lock_files() {
+        let (_root, _guard) = fixture("lock-ignore");
+        let store = config::store_dir();
+        write(&store.join("official_usage_cache.json"), 32);
+        write(&store.join("official_usage_cache.json.lock"), 8);
+        write(&store.join("gateway_models.cn.json"), 32);
+        write(&store.join("gateway_models.cn.json.lock"), 8);
+
+        // 目标清单里只有 JSON 缓存，没有任何 `.lock`。
+        let targets = category_targets(CATEGORY_CACHES).unwrap();
+        assert!(
+            targets.iter().all(|p| {
+                !p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(state_store::is_state_lock_file)
+                    .unwrap_or(false)
+            }),
+            "缓存目标不得包含锁文件：{targets:?}"
+        );
+
+        // 扫描体积只算两份 JSON（64B），锁文件不计入。
+        let report = scan();
+        assert_eq!(bytes_of(&report, CATEGORY_CACHES), 64);
+
+        // 清除缓存类别后，锁文件原样保留（锁是运行时协调文件，不是可清缓存）。
+        let out = clear(&[CATEGORY_CACHES.to_string()]).unwrap();
+        assert!(out["errors"].as_array().unwrap().is_empty());
+        assert!(store.join("official_usage_cache.json.lock").exists());
+        assert!(store.join("gateway_models.cn.json.lock").exists());
+        assert!(!store.join("official_usage_cache.json").exists());
+        assert!(!store.join("gateway_models.cn.json").exists());
     }
 
     /// 清除**只动选定类别**：别的类别与受保护文件原样留着。

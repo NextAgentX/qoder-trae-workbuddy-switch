@@ -32,11 +32,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::modules::config::{atomic_write, now_ms, store_dir};
+use crate::modules::config::{now_ms, store_dir};
+use crate::modules::state_store;
 
 /// 台账文件名（在 `store_dir()` 下）。
 const STORE_FILE: &str = "credential_health.json";
@@ -172,11 +172,6 @@ fn store_path() -> PathBuf {
     store_dir().join(STORE_FILE)
 }
 
-fn lock_path(path: &Path) -> PathBuf {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(format!("{name}.lock"))
-}
-
 fn account_key(product: &str, region: &str, account_id: &str) -> String {
     format!(
         "{}:{}:{}",
@@ -205,16 +200,24 @@ fn masked_account(account: &str) -> String {
 }
 
 fn read_store(path: &Path) -> Result<HealthStore, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            // 空文件 = 上次写盘前进程被杀（原子写理论上不会留下这种形态，但别让它
-            // 把台账永久锁死）；非空但解析失败才是「真损坏」，必须拒绝覆盖。
-            if text.trim().is_empty() {
-                return Ok(HealthStore::default());
-            }
-            serde_json::from_str(&text).map_err(|error| format!("解析凭据台账失败: {error}"))
+    match state_store::load_json::<HealthStore>(path) {
+        Ok(store) => Ok(store),
+        Err(state_store::StateError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+            Ok(HealthStore::default())
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(HealthStore::default()),
+        Err(state_store::StateError::Corrupt { source, .. }) => {
+            // 历史语义：纯空白文件（上次写盘前进程被杀留下的空壳）视为新台账，
+            // 读改写时会被自愈覆盖；非空但解析失败才是「真损坏」，必须拒绝覆盖。
+            // 用 `trim()` 判定以与历史 `text.trim().is_empty()` 完全一致（含 Unicode 空白）。
+            let blank = std::fs::read_to_string(path)
+                .map(|text| text.trim().is_empty())
+                .unwrap_or(false);
+            if blank {
+                Ok(HealthStore::default())
+            } else {
+                Err(format!("解析凭据台账失败: {source}"))
+            }
+        }
         Err(error) => Err(format!("读取凭据台账失败: {error}")),
     }
 }
@@ -255,25 +258,21 @@ fn with_store_locked<T>(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| format!("创建台账目录失败: {error}"))?;
     }
-    let lock_file = lock_path(path);
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(false).read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let lock = options
-        .open(&lock_file)
-        .map_err(|error| format!("打开台账锁失败: {error}"))?;
-    lock.lock()
-        .map_err(|error| format!("锁定台账失败: {error}"))?;
+    // 跨进程排他锁：基座 FileLock 固定使用 `<台账>.lock`（与历史手搓锁同路径、
+    // 同标准库 flock / LockFileEx 语义），Drop 只 unlock、不删除锁文件。
+    let _lock = state_store::FileLock::lock(path).map_err(|error| match error {
+        state_store::StateError::Io(io) => format!("打开台账锁失败: {io}"),
+        other => format!("锁定台账失败: {other}"),
+    })?;
     let mut store = read_store(path)?;
     let result = operation(&mut store);
     prune(&mut store, prune_at);
-    let text =
-        serde_json::to_string_pretty(&store).map_err(|error| format!("序列化台账失败: {error}"))?;
-    atomic_write(path, &text).map_err(|error| format!("写入台账失败: {error}"))?;
+    state_store::write_json_atomic(path, &store).map_err(|error| match error {
+        state_store::StateError::Serialize { source, .. } => {
+            format!("序列化台账失败: {source}")
+        }
+        other => format!("写入台账失败: {other}"),
+    })?;
     Ok(result)
 }
 
@@ -867,6 +866,48 @@ mod tests {
         .expect("空文件应视为新台账，而不是损坏");
         let summary = summary_at(&path, "workbuddy", Some("cn"), 7, 2_000).unwrap();
         assert_eq!(summary["totals"]["refreshes"], 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// WS-10 迁移到 state_store：磁盘产物仍是 pretty JSON（camelCase、无尾随换行），
+    /// 锁文件固定为 `<台账>.json.lock` 常驻；空锁文件不得被当成台账状态读取。
+    #[test]
+    fn disk_format_is_pretty_json_and_lock_uses_base_convention() {
+        let path = temp_path("disk-format");
+        record_refresh_success_at(
+            &path,
+            "workbuddy",
+            "cn",
+            "uid-fmt",
+            Some("old00000"),
+            Some("new00000"),
+            1_000,
+        )
+        .unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\n  \"accounts\""), "应为 pretty JSON：{raw}");
+        assert!(!raw.ends_with('\n'), "基座 pretty 产物无尾随换行");
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            parsed["accounts"]["workbuddy:cn:uid-fmt"]["lastRefreshAt"],
+            json!(1_000)
+        );
+
+        // 锁文件按基座约定常驻，内容为空（advisory 占位，Drop 不删除）。
+        let lock = path.with_file_name("credential_health.json.lock");
+        assert!(lock.exists(), "锁文件应常驻：{}", lock.display());
+        assert!(
+            std::fs::read(&lock).unwrap().is_empty(),
+            "锁文件是占位空文件"
+        );
+
+        // 空锁文件不是合法台账 JSON：基座 fail-closed 读取必须报错（不会把锁当状态读）。
+        assert!(
+            state_store::load_json::<HealthStore>(&lock).is_err(),
+            "锁文件不得被当成台账状态读取"
+        );
+
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

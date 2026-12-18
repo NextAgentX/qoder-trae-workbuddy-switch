@@ -14,6 +14,7 @@ use std::path::Path;
 
 use crate::modules::config::store_dir;
 use crate::modules::region::{region_spec, Region};
+use crate::modules::state_store;
 
 /// 已安装 App 版本来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,15 +221,26 @@ pub fn read_cli_version(bundle: &str) -> Option<String> {
 }
 
 fn load_saved_version(region: Region) -> Option<String> {
-    let path = app_version_cache_file(region);
-    let text = std::fs::read_to_string(&path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    load_saved_version_at(&app_version_cache_file(region))
+}
+
+/// 从指定缓存文件读取已保存版本（测试可注入临时路径）。
+///
+/// 缺失 / 损坏 / 版本号非法均返回 `None`：与历史「静默回落内置兜底」语义一致，
+/// 公共 API [`resolve_app_version`] 永不失败。
+fn load_saved_version_at(path: &Path) -> Option<String> {
+    let value: serde_json::Value = state_store::load_json(path).ok()?;
     let version = value.get("version").and_then(|v| v.as_str())?;
     valid_app_version(version).then(|| version.to_string())
 }
 
 fn save_version_cache(region: Region, version: &str) {
-    let path = app_version_cache_file(region);
+    save_version_cache_at(&app_version_cache_file(region), version);
+}
+
+/// 原子写版本缓存（pretty JSON、无尾随换行，与历史 `to_string_pretty` +
+/// `config::atomic_write` 的磁盘产物逐字节一致）；写失败 best-effort 忽略。
+fn save_version_cache_at(path: &Path, version: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -236,10 +248,7 @@ fn save_version_cache(region: Region, version: &str) {
         "version": version,
         "observedAt": crate::modules::config::now_ms(),
     });
-    let _ = crate::modules::config::atomic_write(
-        &path,
-        &serde_json::to_string_pretty(&content).unwrap_or_default(),
-    );
+    let _ = state_store::write_json_atomic(path, &content);
 }
 
 /// 解析 App 版本：已安装 App → 保存值 → 内置兜底。永不失败。
@@ -467,5 +476,58 @@ mod tests {
         );
         assert!(read_bundle_version(&plist2).is_none());
         std::fs::remove_dir_all(root2).expect("cleanup");
+    }
+
+    /// WS-10 迁移到 state_store：版本缓存落盘为 pretty JSON（含 version/observedAt、
+    /// 无尾随换行），并能原样读回。
+    #[test]
+    fn version_cache_round_trip_disk_format() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("app_version.cn.json");
+        save_version_cache_at(&path, "1.2.3");
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("\"version\": \"1.2.3\""),
+            "应为 pretty JSON：{raw}"
+        );
+        assert!(raw.contains("observedAt"), "应含 observedAt 字段：{raw}");
+        assert!(!raw.ends_with('\n'), "基座 pretty 产物无尾随换行");
+        assert_eq!(load_saved_version_at(&path).as_deref(), Some("1.2.3"));
+    }
+
+    /// 缺失 / 损坏 / 缺字段 / 非法版本号一律回落 `None`（公共 API 永不失败）。
+    #[test]
+    fn version_cache_missing_corrupt_and_invalid_return_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        assert!(load_saved_version_at(&dir.path().join("absent.json")).is_none());
+
+        let broken = dir.path().join("broken.json");
+        std::fs::write(&broken, b"{not-json").unwrap();
+        assert!(load_saved_version_at(&broken).is_none());
+
+        let no_version = dir.path().join("no_version.json");
+        std::fs::write(&no_version, r#"{"observedAt":123}"#).unwrap();
+        assert!(load_saved_version_at(&no_version).is_none());
+
+        // 非法版本号（含 header 注入字符）不得被采信。
+        let bad = dir.path().join("bad.json");
+        std::fs::write(&bad, r#"{"version":"not-a-version"}"#).unwrap();
+        assert!(load_saved_version_at(&bad).is_none());
+    }
+
+    /// 写缓存时自动创建嵌套父目录（与历史 `create_dir_all` 行为一致）。
+    #[test]
+    fn save_version_cache_creates_parent_dirs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir
+            .path()
+            .join("nested")
+            .join("deep")
+            .join("app_version.cn.json");
+        save_version_cache_at(&path, "9.9.9");
+        assert!(path.exists());
+        assert_eq!(load_saved_version_at(&path).as_deref(), Some("9.9.9"));
     }
 }

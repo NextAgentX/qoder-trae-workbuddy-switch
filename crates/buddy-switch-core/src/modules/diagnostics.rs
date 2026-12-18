@@ -208,6 +208,29 @@ mod tests {
         );
     }
 
+    /// WS-10：诊断包不得包含 state_store 常驻 `<state>.lock` 锁文件，
+    /// 也不得把锁文件当状态读取（诊断走固定探针 + 网关配置摘要，不裸扫 store 根；
+    /// 本用例是防回归护栏：未来若改成裸扫目录，锁文件混入立即变红）。
+    #[test]
+    fn diagnostic_bundle_never_includes_state_lock_files() {
+        let home = tempfile::TempDir::with_prefix("buddy-switch-diag-lock-").expect("临时 home");
+        let _guard = config::HomeOverrideGuard::set(home.path());
+        let store = config::store_dir();
+        std::fs::create_dir_all(&store).unwrap();
+        let marker = "DIAG-LOCK-MARKER-7c21e9";
+        for lock_name in [
+            "app_prefs.json.lock",
+            "notify.json.lock",
+            "credential_health.json.lock",
+        ] {
+            std::fs::write(store.join(lock_name), marker).unwrap();
+        }
+
+        let text = export_diagnostic().expect("诊断导出不应被锁文件干扰");
+        assert!(!text.contains(".lock"), "诊断包不得包含锁文件名：{text}");
+        assert!(!text.contains(marker), "诊断包不得包含锁文件内容");
+    }
+
     /// 剥离是**递归**的：嵌套在数组 / 对象里的凭据同样拿不到。
     #[test]
     fn scrub_removes_nested_credentials() {

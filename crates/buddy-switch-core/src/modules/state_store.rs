@@ -355,6 +355,20 @@ fn lock_path_for(path: &Path) -> PathBuf {
     path.with_file_name(format!("{file_name}.lock"))
 }
 
+/// 判断文件名是否为常驻锁文件（`<状态文件>.lock`）。
+///
+/// 扫描 store 根目录的入口（缓存清理、备份快照、诊断打包、导出等）应显式跳过
+/// 这类文件：它们是 advisory 锁的占位文件（通常为空），**不是状态数据**——
+/// 既不应被打包进备份 / 诊断产物，也不应被当成 JSON 状态读取，更不应被缓存清理
+/// 按前缀误删（例如 `official_usage_cache.json.lock` 会命中 `official_usage_cache*`
+/// 前缀白名单）。
+///
+/// 注意：store 根下历史模块（如 `account.rs` / `credential_health.rs`）的手搓锁
+/// 同样使用 `.lock` 后缀，因此这里按后缀统一识别，不局限于本基座创建的锁。
+pub fn is_state_lock_file(file_name: &str) -> bool {
+    file_name.ends_with(".lock")
+}
+
 // ---------------------------------------------------------------------------
 // 读-改-写更新入口（进程内 + 跨进程双层互斥）
 // ---------------------------------------------------------------------------
@@ -657,5 +671,19 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].n, 1);
         assert_eq!(lines[1].tag, "b");
+    }
+
+    #[test]
+    fn is_state_lock_file_matches_lock_suffix_only() {
+        // 基座与历史手搓锁都落在 `<state>.lock` 后缀上。
+        assert!(is_state_lock_file("app_prefs.json.lock"));
+        assert!(is_state_lock_file("notify.json.lock"));
+        assert!(is_state_lock_file("accounts.json.lock"));
+        assert!(is_state_lock_file("credential_health.json.lock"));
+        // 普通状态文件 / 无后缀文件不得误判。
+        assert!(!is_state_lock_file("app_prefs.json"));
+        assert!(!is_state_lock_file("official_usage_cache.json"));
+        assert!(!is_state_lock_file("lock"));
+        assert!(!is_state_lock_file(""));
     }
 }

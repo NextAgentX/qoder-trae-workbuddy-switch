@@ -1236,6 +1236,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// WS-10：state_store 常驻 `<state>.lock` 锁文件不得进入备份导出 / 导入前快照，
+    /// 也不得被备份管线当成状态 JSON 读取（锁文件通常为空，解析必失败）。
+    ///
+    /// 备份走结构化分区（[`backup_sections`]），本用例是防回归护栏：一旦未来有人改成
+    /// 裸扫 store 根并把 `*.lock` 打包，这里立即变红。
+    #[test]
+    fn backup_export_and_snapshot_never_include_state_lock_files() {
+        let home = isolated_home("lock-leak");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+        let store = config::store_dir();
+        std::fs::create_dir_all(&store).unwrap();
+        let marker = "LOCK-MARKER-DO-NOT-PACK-9f3a2c";
+        for lock_name in [
+            "app_prefs.json.lock",
+            "notify.json.lock",
+            "credential_health.json.lock",
+        ] {
+            std::fs::write(store.join(lock_name), marker).unwrap();
+        }
+
+        // 结构化导出：锁文件既不能进 envelope，导出本身也不能因锁文件而失败。
+        let envelope = export_backup(&BackupSelection::default()).expect("导出不应被锁文件干扰");
+        let text = serde_json::to_string(&envelope).unwrap();
+        assert!(
+            !text.contains(".lock"),
+            "备份 envelope 不得包含锁文件名：{text}"
+        );
+        assert!(!text.contains(marker), "备份 envelope 不得包含锁文件内容");
+
+        // 导入前全量快照同样不得打包锁文件，且不得删除源锁文件。
+        // 快照可能是主密钥密封的二进制信封，故按字节 / lossy 文本检查，不假设 UTF-8。
+        let snapshot_path = snapshot_before_import().expect("导入前快照不应被锁文件干扰");
+        let snapshot_bytes = std::fs::read(&snapshot_path).unwrap();
+        let snapshot_text = String::from_utf8_lossy(&snapshot_bytes);
+        assert!(
+            !snapshot_text.contains(".lock"),
+            "导入前快照不得包含锁文件名：{snapshot_path}"
+        );
+        assert!(
+            !snapshot_text.contains(marker),
+            "导入前快照不得包含锁文件内容"
+        );
+        assert!(store.join("app_prefs.json.lock").exists());
+        assert!(store.join("credential_health.json.lock").exists());
+
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// ★★ 导出后**搜 [`CREDENTIAL_KEYS`] ⇒ 0 命中**（端到端可证伪断言）。
     ///
     /// ⚠️ **必须真种入带凭据的账号**：若在**空 home** 上跑，导出里本就没有凭据，

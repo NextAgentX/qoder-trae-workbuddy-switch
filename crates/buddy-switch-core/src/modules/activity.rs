@@ -21,6 +21,7 @@ use crate::modules::cst::{cst_date_str, cst_yesterday_str};
 use crate::modules::refresh::ensure_fresh_token_for;
 use crate::modules::region::{region_spec, Region};
 use crate::modules::schedule::load_schedule_config;
+use crate::modules::state_store;
 
 /// 账号之间的间隔（限速，避免批量请求触发风控）。
 pub const ACTIVITY_ACCOUNT_DELAY: Duration = Duration::from_millis(800);
@@ -76,9 +77,8 @@ impl DailyGate {
 
     /// 从指定文件载入；文件缺失 / 损坏一律当作空表（不 panic）。
     pub fn load_from(file: std::path::PathBuf) -> Self {
-        let entries = std::fs::read_to_string(&file)
+        let entries = state_store::load_json::<Value>(&file)
             .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .and_then(|value| value.get("entries").cloned())
             .and_then(|entries| entries.as_object().cloned())
             .map(|map| {
@@ -131,7 +131,7 @@ fn persist_gate(state: &GateState) {
     let Ok(text) = serde_json::to_string_pretty(&payload) else {
         return;
     };
-    if let Err(error) = crate::modules::config::atomic_write(file, &text) {
+    if let Err(error) = state_store::write_bytes_atomic(file, text.as_bytes()) {
         static WARNED: OnceLock<()> = OnceLock::new();
         if WARNED.set(()).is_ok() {
             eprintln!("[activity] 当日领取闸落盘失败（不影响本次执行）：{error}");
@@ -609,6 +609,24 @@ mod tests {
             "entries 非对象应视为空表"
         );
         let _ = std::fs::remove_file(&wrong_shape);
+    }
+
+    /// WS-10 迁移到 state_store：落盘为 pretty JSON（version + entries、无尾随换行），
+    /// 内容可直接解析回 `{uid: 日期}`。
+    #[test]
+    fn gate_disk_format_is_pretty_json_with_version() {
+        let file = temp_gate_file();
+        let gate = DailyGate::load_from(file.clone());
+        gate.mark("u1", "2026-09-16");
+
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("\"version\": 1"), "应为 pretty JSON：{raw}");
+        assert!(raw.contains("\"entries\""), "应含 entries 字段：{raw}");
+        assert!(!raw.ends_with('\n'), "基座 pretty 产物无尾随换行");
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["entries"]["u1"], json!("2026-09-16"));
+
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
