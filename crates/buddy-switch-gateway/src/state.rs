@@ -146,6 +146,20 @@ pub struct GatewayConfig {
     /// ⚠️ 客户端在网关状态初始化时构建一次 ⇒ **改本项需重启应用生效**。
     #[serde(default, alias = "upstreamViaProxy")]
     pub upstream_via_proxy: bool,
+    /// 企业 CA 自定义根证书 PEM 文件路径（可选，默认 `None` = 不附加）。
+    ///
+    /// 用于企业内网 TLS 中间人（MITM）场景：上游证书由企业根 CA 签发，而 reqwest 走
+    /// `rustls-tls`（内置 webpki-roots 公共根，不读 Windows 证书库），默认信任库里没有
+    /// 该根时握手失败。配置后把文件内**一张或多张** PEM 证书追加到上游 client 的根信任库。
+    ///
+    /// 安全边界：只**追加**信任根，**不**关闭证书校验（不使用 `danger_accept_invalid_certs`），
+    /// 内置根仍然保留；空串视为未配置。文件缺失 / 读取或解析失败时在启动期写入
+    /// `last_error` 并打印日志（见 [`crate::upstream_tls`]），不会静默忽略。
+    ///
+    /// ⚠️ 与 `upstream_via_proxy` 同为**启动期固化**：client 在 [`GatewayState::new`]
+    /// 构建一次 ⇒ **改本项需重启应用生效**。
+    #[serde(default, alias = "upstreamCaPath")]
+    pub upstream_ca_path: Option<String>,
 }
 
 impl Default for GatewayConfig {
@@ -171,6 +185,7 @@ impl Default for GatewayConfig {
             max_context: true,
             model_efforts: std::collections::HashMap::new(),
             upstream_via_proxy: false,
+            upstream_ca_path: None,
         }
     }
 }
@@ -716,6 +731,22 @@ impl GatewayState {
         if !config.upstream_via_proxy {
             builder = builder.no_proxy();
         }
+        // WS-28：企业 CA 自定义根证书（可选）。未配置时 apply_upstream_tls 原样返回，
+        // 不产生任何额外 IO / 错误路径；配置了但文件缺失 / 坏 PEM 必须显式记录，
+        // 不静默忽略，也绝不关闭 TLS 校验（详见 crate::upstream_tls）。
+        // GatewayState::new 是 infallible（调用方含 server 与大量测试，不在本任务改动范围），
+        // 故错误写入 last_error（管理面 /status 可见）并打印日志；client 仍按默认根构建，
+        // 若企业 CA 确实必需，首个上游请求会在 TLS 握手时明确失败，而不是被悄悄吞掉。
+        let mut ca_error: Option<String> = None;
+        if let Err(error) = crate::upstream_tls::apply_upstream_tls(
+            &mut builder,
+            config.upstream_ca_path.as_deref(),
+        ) {
+            eprintln!(
+                "[gateway] 企业 CA 根证书加载失败，上游 client 未附加自定义根（TLS 校验仍开启）：{error}"
+            );
+            ca_error = Some(error);
+        }
         // 构建失败时回落默认 Client（不携带上面的重定向策略）；保持既有回落行为，不 panic。
         let http = builder.build().unwrap_or_else(|_| reqwest::Client::new());
         let upstream = Arc::new(UpstreamClient::new(http));
@@ -770,7 +801,8 @@ impl GatewayState {
             degrade: Arc::new(RwLock::new(DegradeGate::new())),
             sticky: Arc::new(RwLock::new(StickyTable::new(config.sticky_ttl_ms))),
             prompt_error,
-            last_error: Arc::new(RwLock::new(None)),
+            // WS-28：企业 CA 加载失败的启动期错误在这里对管理面可见（成功时为 None）。
+            last_error: Arc::new(RwLock::new(ca_error)),
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
         }
     }
@@ -1057,6 +1089,8 @@ mod tests {
             "model_efforts",
             // 上游是否走系统代理（默认 false = 直连，见字段文档）
             "upstream_via_proxy",
+            // WS-28：企业 CA 自定义根证书 PEM 路径（可选，见字段文档）
+            "upstream_ca_path",
         ]
         .into_iter()
         .collect();

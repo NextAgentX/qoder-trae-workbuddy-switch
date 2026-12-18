@@ -371,6 +371,14 @@ pub struct TraeGatewayConfig {
     /// 主机尚未在本仓真机验证（见 [`TraeGatewayConfig::session_usage_readback`]）。
     #[serde(alias = "sessionUsageBaseUrl")]
     pub session_usage_base_url: String,
+    /// 企业 CA 自定义根证书 PEM 文件路径（可选，默认 `None` = 不附加）。
+    ///
+    /// 企业内网 TLS 中间人场景下，把文件内一张或多张 PEM 根证书追加到 Trae 上游 client
+    /// 的根信任库（详见 [`crate::upstream_tls`]）。只追加信任根，**不**关闭证书校验；
+    /// 空串视为未配置。文件缺失 / 坏 PEM 在启动期记录到 `last_error` 并打印日志。
+    /// ⚠️ client 在状态初始化时构建一次 ⇒ **改本项需重启应用生效**。
+    #[serde(default, alias = "upstreamCaPath")]
+    pub upstream_ca_path: Option<String>,
 }
 
 /// 进程内 Trae 网关当前的 Max Mode 开关（给**命令面**等拿不到 `TraeGatewayState` 的地方用）。
@@ -404,6 +412,7 @@ impl Default for TraeGatewayConfig {
             // A03 结算回读：kill switch 默认关，且不内置任何 host。
             session_usage_readback: false,
             session_usage_base_url: String::new(),
+            upstream_ca_path: None,
         }
     }
 }
@@ -577,6 +586,19 @@ impl TraeGatewayState {
             config.log_keep,
             config.log_bodies,
         ));
+        // WS-28：企业 CA 加载失败时显式记录到 last_error，并**重试不带 CA 的同一 builder**
+        // （保留超时 / no_proxy / WS-4 重定向策略），只有重试也失败才退到裸 Client。
+        // TLS 校验始终开启，绝不 danger_accept；未配置 CA 时走 Ok 分支，无额外错误路径。
+        let (http, ca_error) = match build_http_client(config.upstream_ca_path.as_deref()) {
+            Ok(client) => (client, None),
+            Err(error) => {
+                eprintln!(
+                    "[trae-gateway] 企业 CA 不可用，改用不带自定义根的上游 client（TLS 校验仍开启）：{error}"
+                );
+                let fallback = build_http_client(None).unwrap_or_else(|_| reqwest::Client::new());
+                (fallback, Some(error))
+            }
+        };
         Self {
             config: Arc::new(RwLock::new(config.clone())),
             risk_store: RiskStore::open_shared(
@@ -594,8 +616,8 @@ impl TraeGatewayState {
             prices: crate::state::shared_prices(),
             started_at: core_config::now_ms(),
             total_requests: Arc::new(AtomicU64::new(0)),
-            last_error: Arc::new(RwLock::new(None)),
-            http: build_http_client(),
+            last_error: Arc::new(RwLock::new(ca_error)),
+            http,
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
             upstream: TRAE_AGENT_HOST.to_string(),
             session_usage_baselines: Arc::new(Mutex::new(HashMap::new())),
@@ -794,24 +816,29 @@ impl TraeGatewayState {
     }
 }
 
-/// 出站客户端。
+/// 构造 Trae 上游出站客户端（WS-28：可选企业 CA 根证书）。
 ///
 /// - `no_proxy()`：与 Trae 账号模块同理，绝不能走进本机 MITM 代理，否则请求会在
 ///   自己的代理里打转。
 /// - 只设 `connect_timeout` 与 `read_timeout`，**不设总超时**：SSE 对话的合法时长
 ///   由模型输出长度决定，加总超时会把正常的长回答掐断。
-fn build_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+/// - CA 路径为 `None` / 空串时与历史行为完全一致（不读盘、不加证书）；CA 文件缺失 /
+///   坏 PEM / builder 构建失败都显式返回 `Err`，由 [`TraeGatewayState::new`] 记录并回落，
+///   不静默吞掉，也绝不关闭 TLS 校验。
+fn build_http_client(ca_path: Option<&str>) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(300))
         .pool_max_idle_per_host(20)
         // WS-4：上游重定向限制（同主机 + 最多 3 跳），防 Authorization/请求体被
         // 3xx 带到其他主机（SSRF/凭据泄露）。详见 crate::upstream_http。
-        .redirect(crate::upstream_http::upstream_redirect_policy())
+        .redirect(crate::upstream_http::upstream_redirect_policy());
+    // WS-28：企业 CA 追加信任根（未配置时 apply_upstream_tls 直接 Ok，零影响）。
+    crate::upstream_tls::apply_upstream_tls(&mut builder, ca_path)?;
+    builder
         .build()
-        // 构建失败时回落默认 Client（不携带上面的重定向策略）；保持既有回落行为，不 panic。
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .map_err(|error| format!("构建 Trae 上游客户端失败：{error}"))
 }
 
 /// 确保 Key 库里**至少有一把可用 Key**（load + legacy 优先，都没有才新建）。
@@ -1274,6 +1301,8 @@ mod tests {
             // issue #154 A03：结算回读探针（kill switch 默认关 + 可插拔 host）。
             "session_usage_readback",
             "session_usage_base_url",
+            // WS-28：企业 CA 自定义根证书 PEM 路径（可选，见字段文档）
+            "upstream_ca_path",
         ]
         .into_iter()
         .collect();

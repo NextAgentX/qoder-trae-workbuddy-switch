@@ -79,23 +79,29 @@ fn qoder_region_candidates(region: QoderRegion) -> Vec<&'static str> {
     qoder_region::gateway_candidates(region)
 }
 
-/// 出站 HTTP 客户端。
+/// 构造 Qoder 上游出站客户端（WS-28：可选企业 CA 根证书）。
 ///
 /// 与 Trae 侧的构造**同款**（刻意各持一份，见 `trae/mod.rs` 的同名函数）：
 /// 只设 `connect_timeout` 与 `read_timeout`，**不设总超时** —— SSE 对话的合法时长
 /// 由模型输出长度决定，加总超时会把正常的长回答掐断。
-fn build_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+///
+/// CA 路径为 `None` / 空串时与历史行为完全一致（不读盘、不加证书）；CA 文件缺失 /
+/// 坏 PEM / builder 构建失败都显式返回 `Err`，由 [`QoderGatewayState::new`] 记录并回落，
+/// 不静默吞掉，也绝不关闭 TLS 校验。
+fn build_http_client(ca_path: Option<&str>) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(std::time::Duration::from_secs(10))
         .read_timeout(std::time::Duration::from_secs(300))
         .pool_max_idle_per_host(20)
         // WS-4：上游重定向限制（同主机 + 最多 3 跳），防 Authorization/请求体被
         // 3xx 带到其他主机（SSRF/凭据泄露）。详见 crate::upstream_http。
-        .redirect(crate::upstream_http::upstream_redirect_policy())
+        .redirect(crate::upstream_http::upstream_redirect_policy());
+    // WS-28：企业 CA 追加信任根（未配置时 apply_upstream_tls 直接 Ok，零影响）。
+    crate::upstream_tls::apply_upstream_tls(&mut builder, ca_path)?;
+    builder
         .build()
-        // 构建失败时回落默认 Client（不携带上面的重定向策略）；保持既有回落行为，不 panic。
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .map_err(|error| format!("构建 Qoder 上游客户端失败：{error}"))
 }
 
 fn default_true() -> bool {
@@ -180,6 +186,14 @@ pub struct QoderGatewayConfig {
     /// （宁可退回上游默认，也不要把非法值发给上游换一个 400）。
     #[serde(default, alias = "modelEfforts")]
     pub model_efforts: std::collections::BTreeMap<String, String>,
+    /// 企业 CA 自定义根证书 PEM 文件路径（可选，默认 `None` = 不附加）。
+    ///
+    /// 企业内网 TLS 中间人场景下，把文件内一张或多张 PEM 根证书追加到 Qoder 上游 client
+    /// 的根信任库（详见 [`crate::upstream_tls`]）。只追加信任根，**不**关闭证书校验；
+    /// 空串视为未配置。文件缺失 / 坏 PEM 在启动期记录到 `last_error` 并打印日志。
+    /// ⚠️ client 在状态初始化时构建一次 ⇒ **改本项需重启应用生效**。
+    #[serde(default, alias = "upstreamCaPath")]
+    pub upstream_ca_path: Option<String>,
 }
 
 impl Default for QoderGatewayConfig {
@@ -210,6 +224,7 @@ impl Default for QoderGatewayConfig {
             auto_failover: false,
             // 空 map = 不补档（默认行为与加该字段之前逐字节一致）。
             model_efforts: std::collections::BTreeMap::new(),
+            upstream_ca_path: None,
         }
     }
 }
@@ -320,6 +335,19 @@ impl QoderGatewayState {
             config.log_keep,
             config.log_bodies,
         ));
+        // WS-28：企业 CA 加载失败时显式记录到 last_error，并**重试不带 CA 的同一 builder**
+        // （保留超时 / no_proxy / WS-4 重定向策略），只有重试也失败才退到裸 Client。
+        // TLS 校验始终开启，绝不 danger_accept；未配置 CA 时走 Ok 分支，无额外错误路径。
+        let (http, ca_error) = match build_http_client(config.upstream_ca_path.as_deref()) {
+            Ok(client) => (client, None),
+            Err(error) => {
+                eprintln!(
+                    "[qoder-gateway] 企业 CA 不可用，改用不带自定义根的上游 client（TLS 校验仍开启）：{error}"
+                );
+                let fallback = build_http_client(None).unwrap_or_else(|_| reqwest::Client::new());
+                (fallback, Some(error))
+            }
+        };
         Self {
             config: Arc::new(RwLock::new(config.clone())),
             risk_store: RiskStore::open_shared(
@@ -341,8 +369,8 @@ impl QoderGatewayState {
             catalogs: Arc::new(RwLock::new(HashMap::new())),
             started_at: core_config::now_ms(),
             total_requests: Arc::new(AtomicU64::new(0)),
-            last_error: Arc::new(RwLock::new(None)),
-            http: build_http_client(),
+            last_error: Arc::new(RwLock::new(ca_error)),
+            http,
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
             upstream_override: None,
         }
@@ -933,5 +961,60 @@ mod tests {
             "upstream 应给出本区域候选主机：{}",
             value["upstream"]
         );
+    }
+
+    /// WS-28 接线集成测试：真实走 Qoder 上游 client builder 链（超时 + 重定向策略 + CA helper）。
+    ///
+    /// 坏配置（文件缺失 / 坏 PEM）必须返回 `Err` 且错误含路径；未配置 / 合法 PEM / 多证书
+    /// bundle 返回 `Ok`。全部使用临时文件，不依赖真实用户目录，也不发起真实 TLS 握手。
+    #[test]
+    fn build_http_client_handles_enterprise_ca_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-qoder-ca-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+
+        // 未配置（None / 纯空白）：与历史行为一致，Ok 且不读盘。
+        assert!(build_http_client(None).is_ok());
+        assert!(build_http_client(Some("   ")).is_ok());
+
+        // 文件缺失：Err 且回显路径（不静默忽略）。
+        let missing = dir.join("missing.pem");
+        let err = build_http_client(Some(missing.to_str().unwrap()))
+            .expect_err("缺失 CA 文件必须返回 Err");
+        assert!(err.contains("missing.pem"), "错误须含路径：{err}");
+
+        // 坏 PEM（无证书块）：Err 且回显路径。
+        let bad = dir.join("bad.pem");
+        std::fs::write(&bad, "not a pem").expect("写坏 PEM");
+        let err = build_http_client(Some(bad.to_str().unwrap())).expect_err("坏 PEM 必须返回 Err");
+        assert!(err.contains("bad.pem"), "错误须含路径：{err}");
+
+        // 合法单证书 PEM：Ok，client 可构建（rustls 根库装配成功）。
+        let good = dir.join("ca.pem");
+        std::fs::write(&good, crate::upstream_tls::TEST_CA_PEM).expect("写合法 CA");
+        assert!(
+            build_http_client(Some(good.to_str().unwrap())).is_ok(),
+            "合法企业 CA PEM 必须能构建 client"
+        );
+
+        // 多证书拼接 bundle：Ok（from_pem_bundle 逐张解析）。
+        let bundle = dir.join("bundle.pem");
+        std::fs::write(
+            &bundle,
+            format!(
+                "{}\n{}",
+                crate::upstream_tls::TEST_CA_PEM,
+                crate::upstream_tls::TEST_CA_PEM
+            ),
+        )
+        .expect("写多证书 bundle");
+        assert!(
+            build_http_client(Some(bundle.to_str().unwrap())).is_ok(),
+            "多证书 PEM bundle 必须能构建 client"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

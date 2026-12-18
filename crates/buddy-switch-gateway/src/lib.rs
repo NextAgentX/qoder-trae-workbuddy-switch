@@ -80,6 +80,8 @@ pub mod trae;
 pub mod unified;
 /// 上游出站客户端的重定向安全策略（WS-4）：同主机 + 跳数上限，防凭据/请求体被重定向带走。
 pub mod upstream_http;
+/// 上游出站 TLS 的企业 CA 自定义根证书（WS-28）：可选 PEM 追加信任根，绝不降级校验。
+pub mod upstream_tls;
 
 pub use account_strategy::{AccountSelector, AccountStrategy};
 pub use apikey::{ApiKeyRecord, ApiKeyStore};
