@@ -14,6 +14,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 
 import { TraeAccountCard, type TraeProgram } from "@/components/trae-account-card";
 import type { TraeAccount } from "@/lib/trae-types";
+import {
+  clickRadixMenuItem,
+  getRadixMenuItem,
+  openRadixMenu,
+  waitForRadixMenuClosed,
+} from "@/test/radix";
 
 function makeAccount(overrides: Partial<TraeAccount> = {}): TraeAccount {
   return {
@@ -68,19 +74,6 @@ function renderCard(props: Partial<Parameters<typeof TraeAccountCard>[0]> = {}) 
   return render(<TraeAccountCard account={makeAccount()} {...requiredProps} {...props} />);
 }
 
-/**
- * 打开 Trae 卡「更多」菜单并返回 Portal 内的 menu 节点。
- * Radix DropdownMenu 根 Trigger 在 jsdom 下由 pointerdown（而非 click）打开。
- */
-async function openMoreMenu() {
-  const trigger = screen.getByRole("button", { name: "管理账号 用户48465672787" });
-  fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
-  fireEvent.mouseDown(trigger, { button: 0 });
-  fireEvent.mouseUp(trigger, { button: 0 });
-  fireEvent.click(trigger);
-  return screen.findByRole("menu");
-}
-
 afterEach(() => cleanup());
 
 describe("TraeAccountCard 更多下拉菜单", () => {
@@ -96,29 +89,29 @@ describe("TraeAccountCard 更多下拉菜单", () => {
     const trigger = screen.getByRole("button", { name: "管理账号 用户48465672787" });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
-    const menu = await openMoreMenu();
+    const menu = await openRadixMenu(trigger);
 
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(menu.closest("article")).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "查看账号详情" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "保存登录态" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "刷新 JWT" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "刷新积分" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "手动签到" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "编辑备注" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "删除账号" })).toBeTruthy();
+    expect(getRadixMenuItem("查看账号详情")).toBeTruthy();
+    expect(getRadixMenuItem("保存登录态")).toBeTruthy();
+    expect(getRadixMenuItem("刷新 JWT")).toBeTruthy();
+    expect(getRadixMenuItem("刷新积分")).toBeTruthy();
+    expect(getRadixMenuItem("手动签到")).toBeTruthy();
+    expect(getRadixMenuItem("编辑备注")).toBeTruthy();
+    expect(getRadixMenuItem("删除账号")).toBeTruthy();
   });
 
   it("选择「刷新积分」触发回调并关闭菜单", async () => {
     const onRefreshCredits = vi.fn();
     renderCard({ onRefreshCredits });
 
-    await openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "刷新积分" }));
+    await openRadixMenu(screen.getByRole("button", { name: "管理账号 用户48465672787" }));
+    clickRadixMenuItem("刷新积分");
 
     expect(onRefreshCredits).toHaveBeenCalledTimes(1);
     expect(onRefreshCredits).toHaveBeenCalledWith(expect.objectContaining({ userId: "u-1" }));
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitForRadixMenuClosed();
   });
 
   it("选择「删除账号」触发 onDelete，且不会顺带打开详情", async () => {
@@ -126,20 +119,20 @@ describe("TraeAccountCard 更多下拉菜单", () => {
     const onOpenDetail = vi.fn();
     renderCard({ onDelete, onOpenDetail });
 
-    await openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "删除账号" }));
+    await openRadixMenu(screen.getByRole("button", { name: "管理账号 用户48465672787" }));
+    clickRadixMenuItem("删除账号");
 
     expect(onDelete).toHaveBeenCalledTimes(1);
     expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ userId: "u-1" }));
     expect(onOpenDetail).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitForRadixMenuClosed();
   });
 
   it("点击菜单触发器本身不会顺带打开详情", async () => {
     const onOpenDetail = vi.fn();
     renderCard({ onOpenDetail });
 
-    await openMoreMenu();
+    await openRadixMenu(screen.getByRole("button", { name: "管理账号 用户48465672787" }));
     expect(onOpenDetail).not.toHaveBeenCalled();
   });
 });

@@ -17,6 +17,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 
 import { AccountCard } from "@/components/account-card";
 import type { AccountMeta } from "@/lib/types";
+import {
+  clickRadixMenuItem,
+  getRadixMenuItem,
+  openRadixMenu,
+  waitForRadixMenuClosed,
+} from "@/test/radix";
 
 function makeAccount(overrides: Partial<AccountMeta> = {}): AccountMeta {
   return {
@@ -39,20 +45,6 @@ function renderCard(props: Partial<Parameters<typeof AccountCard>[0]> = {}) {
   return render(<AccountCard account={makeAccount()} onDelete={vi.fn()} {...props} />);
 }
 
-/**
- * 打开 WB 卡「更多」菜单并返回 Portal 内的 menu 节点。
- * Radix DropdownMenu 根 Trigger 在 jsdom 下由 pointerdown（而非 click）打开，
- * 故按真实鼠标序列派发 pointer/mouse 事件；键盘 Enter 路径另由键盘用例覆盖。
- */
-async function openMoreMenu() {
-  const trigger = screen.getByRole("button", { name: "管理账号 Jacky" });
-  fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
-  fireEvent.mouseDown(trigger, { button: 0 });
-  fireEvent.mouseUp(trigger, { button: 0 });
-  fireEvent.click(trigger);
-  return screen.findByRole("menu");
-}
-
 afterEach(() => cleanup());
 
 describe("AccountCard 更多下拉菜单", () => {
@@ -62,38 +54,38 @@ describe("AccountCard 更多下拉菜单", () => {
     const trigger = screen.getByRole("button", { name: "管理账号 Jacky" });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
-    const menu = await openMoreMenu();
+    const menu = await openRadixMenu(trigger);
 
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     // Portal 内容不在 <article> 子树内（DOM 上挂到 body）。
     expect(menu.closest("article")).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "导出账号" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "暂停自动任务" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "删除账号" })).toBeTruthy();
+    expect(getRadixMenuItem("导出账号")).toBeTruthy();
+    expect(getRadixMenuItem("暂停自动任务")).toBeTruthy();
+    expect(getRadixMenuItem("删除账号")).toBeTruthy();
   });
 
   it("选择「导出账号」触发回调并关闭菜单", async () => {
     const onExport = vi.fn();
     renderCard({ onExport });
 
-    await openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "导出账号" }));
+    await openRadixMenu(screen.getByRole("button", { name: "管理账号 Jacky" }));
+    clickRadixMenuItem("导出账号");
 
     expect(onExport).toHaveBeenCalledTimes(1);
     expect(onExport).toHaveBeenCalledWith(expect.objectContaining({ id: "a-1" }));
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitForRadixMenuClosed();
   });
 
   it("选择「删除账号」触发 onDelete 并关闭菜单", async () => {
     const onDelete = vi.fn();
     renderCard({ onDelete });
 
-    await openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "删除账号" }));
+    await openRadixMenu(screen.getByRole("button", { name: "管理账号 Jacky" }));
+    clickRadixMenuItem("删除账号");
 
     expect(onDelete).toHaveBeenCalledTimes(1);
     expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: "a-1" }));
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitForRadixMenuClosed();
   });
 
   it("点击 Portal 菜单项与菜单触发器都不会顺带打开详情", async () => {
@@ -102,13 +94,13 @@ describe("AccountCard 更多下拉菜单", () => {
     renderCard({ onOpenDetail, onDelete });
 
     // 1) Portal 里的菜单项：React 事件仍冒泡回 <article>，但守卫按 DOM 子树拦截。
-    await openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "删除账号" }));
+    await openRadixMenu(screen.getByRole("button", { name: "管理账号 Jacky" }));
+    clickRadixMenuItem("删除账号");
     expect(onDelete).toHaveBeenCalledTimes(1);
     expect(onOpenDetail).not.toHaveBeenCalled();
 
     // 2) 卡内的菜单触发器本身（button 命中忽略选择器）。
-    await openMoreMenu();
+    await openRadixMenu(screen.getByRole("button", { name: "管理账号 Jacky" }));
     expect(onOpenDetail).not.toHaveBeenCalled();
   });
 });

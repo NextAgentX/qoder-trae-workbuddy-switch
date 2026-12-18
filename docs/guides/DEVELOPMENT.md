@@ -258,6 +258,13 @@ npx tsc --noEmit               # 前端类型
 
 > Rust 侧：`cargo check --workspace` 能跑且包含 `src-tauri`；但 `cargo test --workspace` **必失败**（`src-tauri` 在测试配置下编不过），测试一律用 `-p` 排除它。cargo 必须串行（`-j 1`）并建议 `CARGO_INCREMENTAL=0`，否则并发写同一 target 会坏增量缓存并触发 rustc ICE。
 
+## 前端测试约定
+
+- 组件测试首行加 `// @vitest-environment jsdom`（vitest 默认是 `node` 环境），渲染统一用现有 `@testing-library/react`；单文件复跑：`npx vitest run src/components/__tests__/<file>.test.tsx`。
+- 断言优先用 role / accessible name / `data-slot` / 用户可见文本（如 `screen.getByRole("button", { name: "管理账号 Jacky" })`），避免脆性快照、className 与内部 DOM 结构；界面中文文案改动时同步更新对应测试里的 name 与文本断言。
+- Radix DropdownMenu 根 Trigger 在 jsdom 下纯 `click` 打不开，需按真实鼠标序列 `pointerdown → mousedown → mouseup → click` 派发。统一使用 `src/test/radix.ts` 的 `openRadixMenu(trigger)`，配套 `getRadixMenuItem` / `clickRadixMenuItem` / `waitForRadixMenuClosed`，不要在各测试里重抄事件序列；Radix 升级后若 jsdom 事件序列变化，只需改该 helper 并复跑菜单测试。
+- 键盘路径（Enter / Space）与指针路径不同，仍在测试中显式 `fireEvent.keyDown` 覆盖，不要用 `openRadixMenu` 替代。
+
 ## 隐私注意事项
 
 - 仓库不提交本地数据（accounts.json、认证文件、密钥、token 由 `.gitignore` 排除）
