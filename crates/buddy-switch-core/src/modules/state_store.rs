@@ -18,9 +18,11 @@
 //!   显式告警**后回落 `T::default()`。新代码应优先用 [`load_json`] 并自行决定策略。
 //! - [`FileLock`]：可选的**跨进程排他文件锁**，基于标准库
 //!   [`std::fs::File::lock`] / [`try_lock`] / [`unlock`]（Rust 1.89+ 稳定，
-//!   本机工具链 1.100 已验证编译与 Windows 同进程句柄竞争语义），**零新依赖**。
+//!   本机工具链 1.100 已验证编译与 Windows 同进程句柄竞争语义）；锁机制本身零新依赖，
+//!   Unix 侧仅为 `O_NOFOLLOW` 常量声明已在依赖树中的 `libc`（WS-17）。
 //!   锁文件固定为 `<状态文件>.lock` 且**常驻不删除**（见 [`FileLock`] 文档）。
-//!   Unix 下锁文件以 `0600` 创建，并对已存在的过宽锁文件 best-effort 收敛权限（WS-14）。
+//!   Unix 下锁文件以 `0600` 创建，已存在的过宽锁文件在已打开句柄上 `fchmod` 收敛
+//!   （fail-closed，WS-14/WS-17），并以 `O_NOFOLLOW` 拒绝符号链接跟随（WS-17）。
 //! - [`update_json`]：「加锁读取 → 修改 → 原子写回」的读-改-写入口，内部同时持有
 //!   进程内按路径互斥锁（保证同进程多线程不丢更新）与跨进程文件锁（协作进程间互斥）。
 //! - [`append_json_line`]：JSONL 追加行（`create + append` + `sync_all`），
@@ -34,7 +36,8 @@
 //!   [`super::config::write_private_file`]（`0600` + 显式 chmod）；本基座的 `0600`
 //!   只是与既有 `config::atomic_write` 对齐的默认值，不覆盖加密/备份域的专门逻辑。
 //! - **锁是 advisory（协作式）**：只在同样调用本基座（或兼容 `flock`/`LockFileEx`）
-//!   的进程间互斥，不阻止不协作的进程直接写文件。
+//!   的进程/线程间互斥，**不阻止不协作的进程直接读写状态文件本身**；强制访问控制
+//!   依赖状态文件自身的 `0600` 权限与目录 ACL，而非本锁。
 //! - [`super::config::atomic_write`] 本切片**保持不动**（`config.rs` 不在 WS-8 名下）；
 //!   后续批次可让其委托本基座，或让存量模块逐批迁移到本模块。
 //!
@@ -279,16 +282,26 @@ fn fsync_parent_dir(path: &Path) {
 // 跨进程文件锁
 // ---------------------------------------------------------------------------
 
-/// 跨进程排他文件锁（advisory）。
+/// 跨进程排他文件锁（**advisory 协作式锁**）。
 ///
 /// - 基于标准库 [`std::fs::File::lock`]（Unix `flock(2)` / Windows `LockFileEx`），
-///   **零新依赖**；Rust 1.89+ 稳定，本机 1.100 已验证。
+///   锁机制本身零新依赖（Rust 1.89+ 稳定，本机 1.100 已验证）；Unix 侧仅为
+///   `O_NOFOLLOW` 常量额外声明已在依赖树中的 `libc`（WS-17）。
 /// - 锁文件固定为 `<状态文件>.lock`（如 `notify.json` → `notify.json.lock`），
 ///   **Drop 时只 `unlock`、不删除锁文件**：Windows 下删除仍被打开的锁文件会失败，
 ///   且「删锁文件」会让后来者新建另一个 inode，从而绕过互斥。常驻空锁文件是标准做法。
-/// - 锁是协作式的：只在同样获取本锁的进程/线程间互斥。
-/// - Unix 下锁文件以 `0600` 创建；已存在的过宽锁文件（如历史 `0644`）在打开时
-///   best-effort 收敛为 `0600`（WS-14）；Windows 保持既有 ACL 行为不变。
+/// - **advisory 边界**：本锁只约束**同样调用本基座（或兼容 `flock`/`LockFileEx`）
+///   获取锁的协作进程/线程**；它**不阻止不协作的进程直接读写状态文件本身**
+///   （绕过锁直接 `open`/`write` 状态 JSON 不会被拦截）。需要强制访问控制时应依赖
+///   状态文件自身的 `0600` 权限与目录 ACL，而非本锁。
+/// - Unix 安全加固（WS-17）：
+///   - 打开锁文件时带 `O_NOFOLLOW`：锁路径最后一级若是符号链接，`open(2)` 直接以
+///     `ELOOP` 失败，本基座返回 [`StateError::Io`] 明确报错，**不跟随符号链接**，
+///     避免打开/`chmod` 作用到状态目录之外的目标；
+///   - 新建锁文件以 `0600` 创建；已存在的过宽锁文件（如历史 `0644`）在**已打开的
+///     文件句柄**上 `fchmod` 收敛为 `0600`（不做路径二次解析），且收敛失败
+///     **fail-closed** 返回错误（详见 [`open_lock_file`] 文档）。
+/// - Windows 分支不做额外权限/符号链接处理，保持既有 ACL 与 `LockFileEx` 行为不变。
 ///
 /// 阻塞式用 [`FileLock::lock`]；非阻塞尝试用 [`FileLock::try_lock`]（忙时返回 `None`）。
 pub struct FileLock {
@@ -341,21 +354,34 @@ impl Drop for FileLock {
     }
 }
 
-/// 打开（不存在则创建）常驻锁文件。
+/// 打开（不存在则创建）常驻锁文件，并完成 Unix 侧安全加固（WS-14 / WS-17）。
 ///
-/// Unix 权限加固（WS-14）：
+/// ## 符号链接防护（Unix，WS-17）
+///
+/// 打开时通过 [`std::os::unix::fs::OpenOptionsExt::custom_flags`] 追加
+/// `libc::O_NOFOLLOW`：若锁路径最后一级是符号链接，`open(2)` 以 `ELOOP` 失败，
+/// 本函数把它转成带明确中文说明的 [`StateError::Io`]（**拒绝加锁**），
+/// 不会跟随链接去打开或 `chmod` 状态目录之外的目标文件。Windows 分支不设置该标志，
+/// 行为与历史一致（依赖目录 ACL 与 `LockFileEx`）。
+///
+/// ## 权限收敛（Unix，WS-14 + WS-17）
+///
 /// - 新建时通过 [`std::os::unix::fs::OpenOptionsExt::mode`] 以 `0600` 创建，
 ///   不受进程 umask 放宽（与 `credential_health.rs` 历史手搓锁显式 `mode(0o600)` 对齐）；
-/// - 已存在的锁文件（历史遗留 `0644`、被 umask 放宽或手工创建）不会被 `mode` 改写，
-///   故打开后再用 `set_permissions` 显式收敛到 `0600`。
+/// - 已存在文件的模式不会被 `mode` 改写，故打开后在**已打开的 [`File`] 句柄**上调用
+///   [`File::set_permissions`]（Unix 底层为 `fchmod(2)`）收敛到 `0600`：不再对路径做
+///   第二次解析，因此不存在「打开后、chmod 前路径被替换成 symlink」的 TOCTOU 跟随窗口；
+/// - **失败策略：fail-closed**。`fchmod` 失败时直接返回 [`StateError::Io`]，不继续加锁。
+///   理由：能以 `O_RDWR` 成功打开锁文件，说明当前进程对该文件已有写权限；只读挂载会在
+///   `open` 阶段就以 `EROFS` 失败（旧实现同样在 `open` 失败，不存在可用性回退）。残留的
+///   `fchmod` 失败窗口（如文件属主为他人且模式过宽、特殊文件系统不支持 chmod）下，静默
+///   保留过宽模式等于让 WS-14 要修的「历史 0644 锁长期残留」问题继续存在；fail-closed
+///   让调用方显式感知并处理，优于给出「已收紧」的假象。
 ///
-/// 取舍：权限收敛为 **best-effort**——锁本身（`flock`/`LockFileEx`）在打开后即由调用方
-/// 获取，收紧权限只是纵深防御；若 `set_permissions` 失败（只读/特殊挂载、符号链接目标
-/// 属主不符等），不阻断加锁，与本文件 [`write_tmp_file`] 中 `set_permissions` 的既有
-/// 容错语义一致（`let _ =` 忽略）。注意 Unix `chmod` 会跟随符号链接作用于目标文件；
-/// 锁文件位于状态目录内且由本基座创建，正常不会是符号链接，若攻击者已能在该目录放置
-/// 符号链接，其本就拥有目录写权限，不构成新增提权面。Windows 分支不做额外权限处理，
-/// 保持既有行为（依赖目录 ACL）。
+/// ## advisory 边界
+///
+/// 本函数只负责打开/加固锁文件；随后的 `flock`/`LockFileEx` 是 **advisory** 锁，
+/// 只约束协作进程，不阻止不协作进程直接读写状态文件（详见 [`FileLock`] 文档）。
 fn open_lock_file(lock_path: &Path) -> Result<File, StateError> {
     let mut options = OpenOptions::new();
     options.create(true).read(true).write(true);
@@ -363,13 +389,37 @@ fn open_lock_file(lock_path: &Path) -> Result<File, StateError> {
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
+        // O_NOFOLLOW：锁路径末级为 symlink 时 open 直接 ELOOP，拒绝跟随（WS-17）。
+        options.custom_flags(libc::O_NOFOLLOW);
     }
-    let file = options.open(lock_path).map_err(StateError::Io)?;
+    let file = options.open(lock_path).map_err(|error| {
+        #[cfg(unix)]
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            return StateError::Io(io::Error::new(
+                io::ErrorKind::Other,
+                format!(
+                    "锁文件路径是符号链接，拒绝跟随（O_NOFOLLOW/ELOOP）：{}",
+                    lock_path.display()
+                ),
+            ));
+        }
+        StateError::Io(error)
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        // 已存在文件的模式不会被 OpenOptions::mode 改写，这里显式收敛（详见函数文档）。
-        let _ = std::fs::set_permissions(lock_path, std::fs::Permissions::from_mode(0o600));
+        // 在已打开的 fd 上 fchmod，避免路径二次解析与 symlink 跟随（WS-17）；
+        // 失败 fail-closed：不带着无法保证 0600 的锁继续加锁。
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| {
+                StateError::Io(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "收敛锁文件权限为 0600 失败（{}）：{error}",
+                        lock_path.display()
+                    ),
+                ))
+            })?;
     }
     Ok(file)
 }
@@ -715,6 +765,70 @@ mod tests {
         assert_eq!(
             after, 0o600,
             "已存在的过宽锁文件应收敛到 0600，实际 {after:o}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_lock_rejects_symlink_lock_path_and_never_touches_target() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state_path = dir.path().join("state.json");
+        let lock_path = dir.path().join("state.json.lock");
+
+        // 攻击者在状态目录放置 symlink，指向另一个普通文件（模拟被指向目录外目标）。
+        let target = dir.path().join("elsewhere-target.json");
+        std::fs::write(&target, b"do-not-chmod-or-rewrite").expect("写目标文件");
+        std::os::unix::fs::symlink(&target, &lock_path).expect("创建符号链接锁路径");
+
+        let target_mode_before = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        let target_bytes_before = std::fs::read(&target).unwrap();
+
+        // 阻塞式加锁必须被拒绝（ELOOP → StateError::Io，错误信息明确说明 symlink）。
+        // 不用 expect_err：FileLock 未实现 Debug，Ok 分支类型不满足 expect_err 约束。
+        let error = match FileLock::lock(&state_path) {
+            Ok(_) => panic!("symlink 锁文件必须拒绝"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, StateError::Io(_)),
+            "symlink 拒绝应走锁文件 IO 错误语义，实际：{error}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("符号链接")
+                || message.contains("O_NOFOLLOW")
+                || message.contains("ELOOP"),
+            "错误信息应说明 symlink/O_NOFOLLOW，实际：{message}"
+        );
+
+        // 非阻塞尝试同样必须报错，而不是返回 Ok(None)（忙）或 Ok(Some)（加锁成功）。
+        let try_error = match FileLock::try_lock(&state_path) {
+            Ok(_) => panic!("try_lock 也必须拒绝 symlink"),
+            Err(error) => error,
+        };
+        assert!(matches!(try_error, StateError::Io(_)), "实际：{try_error}");
+
+        // 目标文件既没有被 chmod，也没有被改写。
+        let target_mode_after = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            target_mode_after, target_mode_before,
+            "symlink 目标不得被 chmod"
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            target_bytes_before,
+            "symlink 目标不得被改写"
+        );
+
+        // 锁路径本身仍是 symlink（没有被替换成普通锁文件）。
+        assert!(
+            std::fs::symlink_metadata(&lock_path)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "拒绝后锁路径应保持为 symlink"
         );
     }
 

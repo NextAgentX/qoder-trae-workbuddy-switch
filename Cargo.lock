@@ -525,6 +525,7 @@ dependencies = [
  "dirs 5.0.1",
  "futures-util",
  "hmac",
+ "libc",
  "md-5",
  "p256",
  "pbkdf2",
