@@ -1884,7 +1884,15 @@ export default function AggregateAccountsPage() {
           >
             {t("aggregate.newcomer.add")}
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => setDismissedNewcomers(new Set(newcomers.map((a) => a.ref)))}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() =>
+              /* 并集：newcomers 已被 dismissed 过滤，若用当前子集整体替换，会把
+                 之前忽略且仍不可见的账号重新放出来。 */
+              setDismissedNewcomers((prev) => new Set([...prev, ...newcomers.map((a) => a.ref)]))
+            }
+          >
             {t("aggregate.newcomer.ignore")}
           </Button>
         </div>

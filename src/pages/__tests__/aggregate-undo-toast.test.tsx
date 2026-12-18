@@ -214,6 +214,14 @@ async function confirmBatchDelete() {
   await waitFor(() => expect(qoderDeleteMock).toHaveBeenCalledTimes(2));
 }
 
+/** Radix DropdownMenu 触发器在 jsdom 下由 pointerdown（而非 click）打开。 */
+function clickRadixTrigger(trigger: HTMLElement) {
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+  fireEvent.mouseDown(trigger, { button: 0 });
+  fireEvent.mouseUp(trigger, { button: 0 });
+  fireEvent.click(trigger);
+}
+
 beforeEach(() => {
   toast.dismiss();
   useAggregateAccountsMock.mockReturnValue({
@@ -311,5 +319,53 @@ describe("AggregateAccountsPage 撤销 toast（真实 sonner Toaster）", () => 
     // 不静默：错误 toast 出现（标题 + 后端原因描述）。
     expect(await screen.findByText("撤销失败")).toBeTruthy();
     expect(screen.getByText(/账号已被别处恢复/)).toBeTruthy();
+  });
+});
+
+describe("AggregateAccountsPage 单账号删除撤销（卡片菜单 → 确认 Dialog）", () => {
+  it("卡片菜单删除 → 单账号确认 Dialog → toast「已删除，可撤销」→ 撤销仅恢复该账号并 reload，toast 变「已恢复」", async () => {
+    // 单账号：覆盖 beforeEach 的两账号默认数据，与批量路径区分。
+    useAggregateAccountsMock.mockReturnValue({
+      accounts: [makeAggregateQoder({ uid: "q-1", name: "alpha-user" })],
+      failed: new Set<Scope>(),
+      loading: false,
+      pending: false,
+      reload: reloadMock,
+    });
+    renderPageWithToaster();
+    expect(await screen.findByText("alpha-user")).toBeTruthy();
+
+    // 卡片「更多操作」菜单 → 「删除账号」（Radix 菜单由 pointerdown 打开）。
+    clickRadixTrigger(screen.getByRole("button", { name: "alpha-user 的更多操作" }));
+    await screen.findByRole("menu");
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除账号" }));
+
+    // 单账号确认 Dialog：标题 + 含账号名的正文（区别于批量「选中的 N 个账号」）。
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "删除账号" })).toBeTruthy();
+    expect(within(dialog).getByText(/确定删除「alpha-user」/)).toBeTruthy();
+    expect(within(dialog).queryByText(/确定删除选中的/)).toBeNull();
+
+    // 确认删除：仅调用一次 qoderDeleteAccount(scope, key)。
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(qoderDeleteMock).toHaveBeenCalledTimes(1));
+    expect(qoderDeleteMock).toHaveBeenCalledWith("qoder-cn", "q-1");
+
+    // 单账号删除 toast（标题是 undo.deletedTitle，描述为账号名；非批量文案）。
+    const undoAction = await screen.findByRole("button", { name: "撤销" });
+    const toastEl = undoAction.closest("[data-sonner-toast]");
+    expect(toastEl?.textContent).toContain("已删除，可撤销");
+    expect(toastEl?.textContent).toContain("alpha-user");
+    expect(screen.queryByText(/已删除 2 个账号/)).toBeNull();
+
+    // 删除后的 reload 已发生；记录次数用于断言撤销触发的额外 reload。
+    const reloadCallsAfterDelete = reloadMock.mock.calls.length;
+
+    // 点「撤销」：只恢复这一个账号，随后 reload 一次；原 toast 就地变「已恢复」。
+    fireEvent.click(undoAction);
+    await waitFor(() => expect(accountRestoreMock).toHaveBeenCalledTimes(1));
+    expect(accountRestoreMock).toHaveBeenCalledWith("qoder-cn", "q-1");
+    await waitFor(() => expect(reloadMock.mock.calls.length).toBe(reloadCallsAfterDelete + 1));
+    expect(await screen.findByText("已恢复")).toBeTruthy();
   });
 });

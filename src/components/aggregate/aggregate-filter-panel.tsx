@@ -133,25 +133,31 @@ export function AggregateFilterPanel({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5 pt-1">
-        {/* 「全部账号」一行：勾它 = 全选（= 等于没筛）。 */}
-        <button
-          type="button"
-          onClick={toggleAll}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-accent"
-        >
+        {/* 「全部账号」一行：勾它 = 全选（= 等于没筛）。
+            行容器必须是 <div>：Checkbox 本身渲染成 <button>，若外层再套 <button>
+            就会触发 React DOM 的 nested <button> 警告。勾选区（Checkbox）与文本区
+            （独立 <button>）是两个并列命中区：点 Checkbox 走 onCheckedChange，
+            点文本走 label button，二者互不为祖先，不会冒泡双触发。 */}
+        <div className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-accent">
           <Checkbox
             checked={allOn ? true : draft.size > 0 ? "indeterminate" : false}
             onCheckedChange={toggleAll}
             aria-label={t("aggregate.filter.all")}
-            className="pointer-events-none size-[15px]"
+            className="size-[15px]"
           />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12.5px]">{t("aggregate.filter.all")}</span>
-            <span className="block text-[10.5px] text-muted-foreground">
-              {t("aggregate.filter.selected", { n: draft.size, total })}
+          <button
+            type="button"
+            onClick={toggleAll}
+            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[12.5px]">{t("aggregate.filter.all")}</span>
+              <span className="block text-[10.5px] text-muted-foreground">
+                {t("aggregate.filter.selected", { n: draft.size, total })}
+              </span>
             </span>
-          </span>
-        </button>
+          </button>
+        </div>
 
         <div className="my-1 h-px bg-border" />
 
@@ -211,22 +217,26 @@ export function AggregateFilterPanel({
               {isOpen && keys.length ? (
                 <div className="mb-1 ml-8 flex flex-col gap-0.5">
                   {visibleItems.map((account) => (
-                    <button
+                    <div
                       key={account.ref}
-                      type="button"
-                      onClick={() => toggleAccount(account.ref)}
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-accent"
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1 hover:bg-accent"
                     >
                       <Checkbox
                         checked={draft.has(account.ref)}
                         onCheckedChange={() => toggleAccount(account.ref)}
                         aria-label={aggregateDisplayName(account)}
-                        className="pointer-events-none size-[15px]"
+                        className="size-[15px]"
                       />
-                      <span className="min-w-0 flex-1 truncate text-[12px]">
-                        {aggregateDisplayName(account)}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleAccount(account.ref)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-[12px]">
+                          {aggregateDisplayName(account)}
+                        </span>
+                      </button>
+                    </div>
                   ))}
                 </div>
               ) : null}

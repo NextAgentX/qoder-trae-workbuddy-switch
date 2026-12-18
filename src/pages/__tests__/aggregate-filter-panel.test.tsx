@@ -33,6 +33,8 @@ import type { AggregateAccount } from "@/lib/aggregate-accounts";
 import type { QoderAccountView } from "@/lib/api";
 import type { Scope } from "@/lib/scope";
 import { CORE_SCOPES } from "@/lib/scope";
+import { scopeLabel } from "@/components/scope-chip";
+import { t } from "@/lib/i18n";
 import { useAggregateAccounts } from "@/lib/use-aggregate-accounts";
 import { useAggregateSignals } from "@/lib/use-aggregate-signals";
 import { AGGREGATE_VISIBLE_KEY, setAggregateVisible } from "@/lib/aggregate-visibility-pref";
@@ -478,5 +480,106 @@ describe("AggregateFilterPanel 面板内搜索与空态", () => {
     const checkboxes = scopeCheckboxes(panel);
     const wbCnIndex = CORE_SCOPES.indexOf("wb-cn");
     expect(checkboxes[wbCnIndex].disabled).toBe(true);
+  });
+});
+
+describe("AggregateFilterPanel DOM 合法性（无 nested <button>）", () => {
+  it("展开账号行后 console.error 无 nested <button> 警告；Checkbox 与文本按钮为兄弟且均可切换", async () => {
+    // 警告在 render/commit 阶段打印，必须在 render 前装好 spy。
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      setupAccounts([
+        makeAggregateQoder({ uid: "q-1", name: "alpha-user" }, "qoder-cn"),
+        makeAggregateQoder({ uid: "q-2", name: "beta-user" }, "qoder-global"),
+      ]);
+      renderPage();
+      expect(await screen.findByText("alpha-user")).toBeTruthy();
+
+      const panel = await openFilterPanel();
+      const qoderCnIndex = CORE_SCOPES.indexOf("qoder-cn");
+      fireEvent.click(scopeExpandButtons(panel)[qoderCnIndex]);
+      await within(panel).findByText("alpha-user");
+
+      // 浮层内任何位置都不应出现 button 嵌套 button（修复前「全部账号」行与账号行都有）。
+      expect(panel.querySelector("button button")).toBeNull();
+
+      // 「全部账号」行：真实 Checkbox（role=checkbox）与独立文本按钮都可达。
+      const allCheckbox = within(panel).getByRole("checkbox", { name: "全部账号" });
+      expect(allCheckbox.getAttribute("aria-checked")).toBe("true");
+      const allLabelButton = within(panel).getByRole("button", { name: /全部账号/ });
+      expect(allLabelButton).toBeTruthy();
+      expect(allCheckbox.parentElement).toBe(allLabelButton.parentElement);
+
+      // 账号行：Checkbox 与文本按钮是兄弟节点（不是嵌套）。
+      const accountCheckbox = within(panel).getByRole("checkbox", { name: "alpha-user" });
+      const accountLabelButton = within(panel).getByRole("button", { name: "alpha-user" });
+      expect(accountCheckbox.parentElement).toBe(accountLabelButton.parentElement);
+
+      // 点文本按钮只切换一次（若外层仍嵌套 button，冒泡会双触发，状态会回到原值）。
+      fireEvent.click(accountLabelButton);
+      await waitFor(() => expect(accountCheckbox.getAttribute("aria-checked")).toBe("false"));
+      // 点 Checkbox 自身命中区切回，同样只触发一次。
+      fireEvent.click(accountCheckbox);
+      await waitFor(() => expect(accountCheckbox.getAttribute("aria-checked")).toBe("true"));
+
+      // React DOM 不再打印 nested <button> 警告。
+      const nestedWarnings = errorSpy.mock.calls.filter((call) =>
+        call.some(
+          (arg) =>
+            typeof arg === "string" &&
+            /nested <button>|cannot appear as a descendant of <button>/i.test(arg),
+        ),
+      );
+      expect(nestedWarnings).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+describe("AggregateFilterPanel 面板内搜索作用域名（scopeMatched）", () => {
+  it("输入作用域名命中时保留该组及其账号（即使账号名不匹配），其余组隐藏", async () => {
+    setupAccounts([
+      makeAggregateQoder({ uid: "q-1", name: "alpha-user" }, "qoder-cn"),
+      makeAggregateQoder({ uid: "q-2", name: "beta-user" }, "qoder-global"),
+    ]);
+    renderPage();
+    expect(await screen.findByText("alpha-user")).toBeTruthy();
+
+    const panel = await openFilterPanel();
+    const qoderGlobalLabel = scopeLabel(t, "qoder-global" as Scope);
+    const panelSearch = within(panel).getByLabelText("在全部作用域里筛选账号");
+    fireEvent.change(panelSearch, { target: { value: qoderGlobalLabel } });
+
+    // 只有 qoder-global 一组保留（其作用域展开按钮存在，且 aria-label 含该作用域名）。
+    const expandButtons = within(panel).getAllByRole("button", { name: /展开或收起/ });
+    expect(expandButtons).toHaveLength(1);
+    expect(expandButtons[0].getAttribute("aria-label")).toContain(qoderGlobalLabel);
+
+    // 展开后该组账号保留：beta-user 名字不含作用域名，仍因 scopeMatched 被保留。
+    fireEvent.click(expandButtons[0]);
+    expect(await within(panel).findByText("beta-user")).toBeTruthy();
+    // qoder-cn 组未命中作用域名且账号名也不匹配 ⇒ 整组隐藏，alpha-user 不在浮层内。
+    expect(within(panel).queryByText("alpha-user")).toBeNull();
+  });
+
+  it("搜索无任何作用域/账号匹配时整组隐藏（不渲染作用域行），「全部账号」行保留", async () => {
+    setupAccounts([
+      makeAggregateQoder({ uid: "q-1", name: "alpha-user" }, "qoder-cn"),
+      makeAggregateQoder({ uid: "q-2", name: "beta-user" }, "qoder-global"),
+    ]);
+    renderPage();
+    expect(await screen.findByText("alpha-user")).toBeTruthy();
+
+    const panel = await openFilterPanel();
+    const panelSearch = within(panel).getByLabelText("在全部作用域里筛选账号");
+    fireEvent.change(panelSearch, { target: { value: "zzz-no-such-scope-or-account" } });
+
+    // 6 个作用域组在 `q && !scopeMatched && visibleItems.length===0` 分支全部 return null。
+    expect(within(panel).queryAllByRole("button", { name: /展开或收起/ })).toHaveLength(0);
+    expect(within(panel).queryByText("alpha-user")).toBeNull();
+    expect(within(panel).queryByText("beta-user")).toBeNull();
+    // 「全部账号」行在 CORE_SCOPES map 之外，是全局操作，不随面板搜索隐藏。
+    expect(within(panel).getByRole("button", { name: /全部账号/ })).toBeTruthy();
   });
 });
