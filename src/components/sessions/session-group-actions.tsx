@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import * as api from "@/lib/api";
 import { displayText } from "@/lib/display-text";
 import { useT } from "@/lib/i18n";
+import { sessionResumeClientOf } from "@/lib/session-resume";
 import type { SessionGroupDetail, SessionGroupMemberDetail, SessionSyncMode } from "@/lib/types";
 import {
   accountLabel, editorRestartRequired, matchesPreview, memberLabel, notifyLink, notifySync,
@@ -15,6 +16,7 @@ import {
 } from "./linked-session-ui";
 import { SessionPairDialog } from "./session-pair-dialog";
 import { SessionRelationshipGraph } from "./session-relationship-graph";
+import { SessionResumeMenu } from "./session-resume-menu";
 
 type TargetSelection = {
   targetMemberId: string;
@@ -166,6 +168,8 @@ export function SessionGroupActions({ detail, onChanged, onRemoved, onDelete }: 
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAction({ type: "unlink", member })}>
               {t("sessions.links.unlink")}
             </Button>
+            {/* WS-26：成员行「复制恢复命令」入口；成员数据无 Claude/Codex 客户端字段时不渲染。 */}
+            <SessionResumeMenu sessionId={member.sessionId} client={sessionResumeClientOf(member)} compact />
           </div>
         </div>
       )} />

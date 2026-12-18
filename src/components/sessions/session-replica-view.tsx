@@ -31,6 +31,7 @@
 import { useState } from "react";
 import { Download, GitMerge, History, Loader2 } from "lucide-react";
 
+import { SessionResumeMenu } from "@/components/sessions/session-resume-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -45,6 +46,7 @@ import { formatDate } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { buildSyncItems } from "@/lib/session-replicas";
 import type { SessionGroupView } from "@/lib/session-replicas";
+import { sessionResumeClientOf } from "@/lib/session-resume";
 
 export interface SessionReplicaViewProps {
   groups: SessionGroupView[];
@@ -298,12 +300,17 @@ function SessionGraphSheet({ group, onSyncGroup, busy, onUnifyGroup, onManageGro
                   {row.sessionId}
                 </p>
               </div>
-              {/* `updatedAt` **只作事实**展示，不派生「落后 / 最新」（§3.15.2）。 */}
-              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                {row.updatedAt !== null
-                  ? formatDate(row.updatedAt)
-                  : t("sessions.replica.updatedUnknown")}
-              </span>
+              {/* WS-26：行内「复制恢复命令」入口。当前副本行无 Claude/Codex 客户端字段时
+                  `SessionResumeMenu` 返回 null（不渲染），不改变既有布局；判定见 session-resume.ts。 */}
+              <div className="flex shrink-0 items-center gap-1">
+                <SessionResumeMenu sessionId={row.sessionId} client={sessionResumeClientOf(row)} compact />
+                {/* `updatedAt` **只作事实**展示，不派生「落后 / 最新」（§3.15.2）。 */}
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {row.updatedAt !== null
+                    ? formatDate(row.updatedAt)
+                    : t("sessions.replica.updatedUnknown")}
+                </span>
+              </div>
             </div>
           ))}
         </div>

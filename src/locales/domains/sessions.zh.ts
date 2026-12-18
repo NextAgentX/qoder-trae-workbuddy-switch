@@ -340,4 +340,14 @@ export const zh = {
   "sessions.workbench.vsCodeReopenFailed": "VS Code 未能自动重新打开",
   "sessions.workbench.restarted": "已重新打开 {versions}",
   "sessions.workbench.needsRecovery": "会话操作待恢复",
+
+  /* WS-26 / X2 终端一键续会话（只读入口）：仅复制命令文本，不自动执行、不代开终端。
+     客户端无法判定时组件不渲染入口（判定依据见 src/lib/session-resume.ts 头注释）。 */
+  "sessions.resume.menuAria": "复制 {client} 恢复命令（会话 {id}）",
+  "sessions.resume.menuTitle": "复制 {client} 恢复命令到剪贴板",
+  "sessions.resume.copyCommand": "复制 {client} 恢复命令",
+  "sessions.resume.copied": "{client} 恢复命令已复制",
+  "sessions.resume.note": "仅复制命令文本到剪贴板；不会自动执行，也不会打开终端。",
+  "sessions.resume.claudeCode": "Claude Code",
+  "sessions.resume.codex": "Codex",
 } as const;

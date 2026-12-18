@@ -325,4 +325,15 @@ export const en = {
   "sessions.workbench.vsCodeReopenFailed": "VS Code could not reopen",
   "sessions.workbench.restarted": "Reopened {versions}",
   "sessions.workbench.needsRecovery": "Session operation needs recovery",
+
+  /* WS-26 / X2 terminal one-click resume (read-only entry): copies command text only;
+     it never executes the command or opens a terminal. The menu is hidden when the
+     client cannot be determined (see src/lib/session-resume.ts header comment). */
+  "sessions.resume.menuAria": "Copy {client} resume command (session {id})",
+  "sessions.resume.menuTitle": "Copy the {client} resume command to the clipboard",
+  "sessions.resume.copyCommand": "Copy {client} resume command",
+  "sessions.resume.copied": "{client} resume command copied",
+  "sessions.resume.note": "Copies the command text to the clipboard only; it is not executed and no terminal is opened.",
+  "sessions.resume.claudeCode": "Claude Code",
+  "sessions.resume.codex": "Codex",
 } as const;
