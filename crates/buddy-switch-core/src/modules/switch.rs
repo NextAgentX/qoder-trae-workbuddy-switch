@@ -6,6 +6,8 @@
 //!
 //! **region 化**：新增 [`switch_account_for`]；旧 CN 签名保留为薄包装。
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
 use crate::modules::account;
@@ -217,9 +219,11 @@ pub fn switch_account_cross_with_sync(
                 .map(str::to_string)
         })
         .flatten();
-    if let (Some(target_uid), Some(current_uid)) = (target_uid, current_uid) {
+    // 用引用匹配，避免把 target_uid / current_uid 移动走：target_uid 还要在重启拉起后的
+    // 登录态生效确认里复用（见下方 confirm_restart_launch）。
+    if let (Some(target_uid), Some(current_uid)) = (&target_uid, &current_uid) {
         let running = crate::modules::process::is_workbuddy_running_for(region);
-        if let Some(reason) = active_skip_reason(&target_uid, &current_uid, running) {
+        if let Some(reason) = active_skip_reason(target_uid, current_uid, running) {
             return Ok(json!({
                 "ok": true,
                 "skipped": "already_active",
@@ -300,6 +304,10 @@ pub fn switch_account_cross_with_sync(
     if restart {
         progress("正在启动 WorkBuddy…");
         launch_workbuddy_for(region, Some(&progress))?;
+        // WS-2：spawn 成功 ≠ 客户端真正起来（Windows 启动器可能 spawn 后立即退出、
+        // 主进程稍后才被拉起），也 ≠ 登录态已落到目标账号。这里有界轮询「进程存活 +
+        // 目标 uid 生效」；失败直接 `?` 返回 Err，绝不再执行下面的「切换完成」/ `ok:true`。
+        confirm_restart_launch(region, target_uid.as_deref(), backup.as_deref(), &progress)?;
     }
     progress("切换完成");
 
@@ -315,6 +323,206 @@ pub fn switch_account_cross_with_sync(
         result["sessionSync"] = sync;
     }
     Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// 重启拉起后的「进程存活 + 登录态生效」确认（WS-2）
+// ---------------------------------------------------------------------------
+
+/// 重启拉起后等待客户端进程存活 + 目标 uid 登录态生效的最长时间。
+///
+/// 取 12s：Windows 启动器（Electron 单实例 / 更新器等）可能 spawn 后立即退出、主进程
+/// 延迟数秒才出现；过短会把「还在启动」误判成「没拉起来」，过长则让用户干等。
+const LAUNCH_CONFIRM_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// 轮询间隔（200–500ms 区间取中值）：兼顾启动响应速度与进程 / 认证文件探测开销。
+const LAUNCH_CONFIRM_INTERVAL: Duration = Duration::from_millis(300);
+
+/// 单次轮询的评估结果（纯状态，便于单测钉住判定口径）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaunchConfirmState {
+    /// 进程存活，且（若要求 uid）回读 uid 已等于目标 uid。
+    Confirmed,
+    /// 进程当前未存活（可能仍在启动途中，也可能启动器已退出且主进程未拉起）。
+    ProcessNotRunning,
+    /// 进程存活，但登录态 uid 未生效（读取失败 / 为空，或与期望不符）。
+    LoginNotEffective {
+        current_uid: Option<String>,
+        expected_uid: String,
+    },
+}
+
+/// 超时后对外抛出的失败类别（与 [`LaunchConfirmState`] 对应，只保留终态所需信息）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaunchConfirmFailure {
+    ProcessNotRunning,
+    LoginNotEffective {
+        current_uid: Option<String>,
+        expected_uid: String,
+    },
+}
+
+/// 评估一次探测样本：先判进程存活，再判目标 uid 登录态。
+///
+/// - 进程未存活 ⇒ [`LaunchConfirmState::ProcessNotRunning`]（不看 uid）；
+/// - 进程存活但目标账号无有效 uid（`expected_uid=None` 或空白）⇒ 仅进程存活即确认；
+/// - 进程存活且有期望 uid：回读 uid 相等才 [`LaunchConfirmState::Confirmed`]，
+///   否则 [`LaunchConfirmState::LoginNotEffective`]（`current_uid=None` 表示读取失败 / 空 uid）。
+fn evaluate_launch_confirm(
+    running: bool,
+    expected_uid: Option<&str>,
+    current_uid: Option<&str>,
+) -> LaunchConfirmState {
+    if !running {
+        return LaunchConfirmState::ProcessNotRunning;
+    }
+    let Some(expected) = expected_uid.map(str::trim).filter(|uid| !uid.is_empty()) else {
+        // 目标账号没有非空 uid：只确认进程存活。
+        return LaunchConfirmState::Confirmed;
+    };
+    let current = current_uid.map(str::trim).filter(|uid| !uid.is_empty());
+    match current {
+        Some(actual) if actual == expected => LaunchConfirmState::Confirmed,
+        _ => LaunchConfirmState::LoginNotEffective {
+            current_uid: current.map(str::to_owned),
+            expected_uid: expected.to_owned(),
+        },
+    }
+}
+
+/// 有界轮询驱动：探测闭包 / sleep / 时钟 / 状态回调全部注入，单测用假时钟与脚本化探测，
+/// 不真实等待、不碰真实进程与用户目录。
+///
+/// 轮询直到 [`LaunchConfirmState::Confirmed`] 或超过 `timeout`；超时返回最后一次样本对应的
+/// [`LaunchConfirmFailure`]。`on_state` 仅在评估状态变化时触发（用于进度文案，避免刷屏）。
+fn wait_for_launch_confirmation<R, U, S, E, P>(
+    expected_uid: Option<&str>,
+    timeout: Duration,
+    interval: Duration,
+    mut running: R,
+    mut read_uid: U,
+    mut sleep: S,
+    mut elapsed: E,
+    mut on_state: P,
+) -> Result<(), LaunchConfirmFailure>
+where
+    R: FnMut() -> bool,
+    U: FnMut() -> Option<String>,
+    S: FnMut(Duration),
+    E: FnMut() -> Duration,
+    P: FnMut(&LaunchConfirmState),
+{
+    // 与 evaluate 同一套「有效期望 uid」口径：空白 / None 都视为不核对 uid。
+    let effective_expected = expected_uid.map(str::trim).filter(|uid| !uid.is_empty());
+    let mut last_state: Option<LaunchConfirmState> = None;
+    loop {
+        let is_running = running();
+        // 仅在进程存活且确实需要核对 uid 时才回读认证文件，避免无谓的 at-rest 解锁开销。
+        let current_uid = if is_running && effective_expected.is_some() {
+            read_uid()
+        } else {
+            None
+        };
+        let state = evaluate_launch_confirm(is_running, effective_expected, current_uid.as_deref());
+        if last_state.as_ref() != Some(&state) {
+            on_state(&state);
+            last_state = Some(state.clone());
+        }
+        if matches!(state, LaunchConfirmState::Confirmed) {
+            return Ok(());
+        }
+        if elapsed() >= timeout {
+            return Err(match state {
+                LaunchConfirmState::ProcessNotRunning => LaunchConfirmFailure::ProcessNotRunning,
+                LaunchConfirmState::LoginNotEffective {
+                    current_uid,
+                    expected_uid,
+                } => LaunchConfirmFailure::LoginNotEffective {
+                    current_uid,
+                    expected_uid,
+                },
+                LaunchConfirmState::Confirmed => unreachable!("已在上方返回 Ok"),
+            });
+        }
+        sleep(interval);
+    }
+}
+
+/// 重启拉起后的真实确认：接 [`process::is_workbuddy_running_for`] 与
+/// [`auth_file::import_from_auth_file_for`]；失败时返回带区分度的可读错误（含备份路径）。
+fn confirm_restart_launch(
+    region: Region,
+    expected_uid: Option<&str>,
+    backup: Option<&std::path::Path>,
+    progress: &dyn Fn(&str),
+) -> Result<(), String> {
+    progress("正在确认 WorkBuddy 已启动…");
+    let started = std::time::Instant::now();
+    let result = wait_for_launch_confirmation(
+        expected_uid,
+        LAUNCH_CONFIRM_TIMEOUT,
+        LAUNCH_CONFIRM_INTERVAL,
+        || crate::modules::process::is_workbuddy_running_for(region),
+        || {
+            auth_file::import_from_auth_file_for(region).and_then(|value| {
+                value
+                    .get("uid")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|uid| !uid.is_empty())
+                    .map(str::to_owned)
+            })
+        },
+        |wait| std::thread::sleep(wait),
+        || started.elapsed(),
+        |state| {
+            if matches!(state, LaunchConfirmState::LoginNotEffective { .. }) {
+                progress("WorkBuddy 进程已启动，正在确认登录态…");
+            }
+        },
+    );
+    match result {
+        Ok(()) => Ok(()),
+        Err(failure) => Err(format_launch_confirm_error(
+            &failure,
+            backup,
+            LAUNCH_CONFIRM_TIMEOUT,
+        )),
+    }
+}
+
+/// 把确认失败翻译成用户可读、可行动的错误：区分「进程没起来」与「登录态没生效」，
+/// 提示重试 / 切回原账号，并附上切换前备份路径（若存在）。
+fn format_launch_confirm_error(
+    failure: &LaunchConfirmFailure,
+    backup: Option<&std::path::Path>,
+    timeout: Duration,
+) -> String {
+    let backup_hint = match backup {
+        Some(path) => format!("切换前认证文件已备份至：{}。", path.display()),
+        None => String::new(),
+    };
+    match failure {
+        LaunchConfirmFailure::ProcessNotRunning => format!(
+            "WorkBuddy 已发起启动，但在 {} 秒内未检测到客户端进程存活，客户端未成功拉起。\
+             请重试切换，或手动启动 WorkBuddy 后切回原账号。{backup_hint}",
+            timeout.as_secs()
+        ),
+        LaunchConfirmFailure::LoginNotEffective {
+            current_uid,
+            expected_uid,
+        } => {
+            let current = current_uid
+                .as_deref()
+                .map(str::trim)
+                .filter(|uid| !uid.is_empty())
+                .unwrap_or("读取失败或为空");
+            format!(
+                "WorkBuddy 进程已启动，但登录态未生效（当前 uid={current}，期望 uid={expected_uid}）。\
+                 请重试切换，或在客户端中切回原账号。{backup_hint}"
+            )
+        }
+    }
 }
 
 /// 把客户端**此刻**的登录态回捕进账号库（issue #246 step 4b）。
@@ -388,6 +596,7 @@ pub(crate) fn capture_client_login_into_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     /// ★ 回归 #246 第 2 条：切走前回捕客户端登录态，但**只在 uid 相同时**。
     ///
@@ -605,5 +814,241 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // ---- WS-2 重启拉起确认：纯评估 + 注入式轮询驱动（不碰真实进程 / 用户目录）----
+
+    /// 假时钟：sleep 推进同一个 Cell，elapsed 读取它；测试不真实等待。
+    fn fake_clock() -> (
+        std::rc::Rc<std::cell::Cell<u64>>,
+        impl FnMut() -> Duration,
+        impl FnMut(Duration),
+    ) {
+        let now = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let elapsed_now = now.clone();
+        let elapsed = move || Duration::from_millis(elapsed_now.get());
+        let sleep_now = now.clone();
+        let sleep = move |wait: Duration| {
+            sleep_now.set(sleep_now.get() + wait.as_millis() as u64);
+        };
+        (now, elapsed, sleep)
+    }
+
+    #[test]
+    fn evaluate_confirm_process_dead_takes_precedence_over_uid() {
+        assert_eq!(
+            evaluate_launch_confirm(false, Some("u-1"), Some("u-1")),
+            LaunchConfirmState::ProcessNotRunning
+        );
+        assert_eq!(
+            evaluate_launch_confirm(false, Some("u-1"), None),
+            LaunchConfirmState::ProcessNotRunning
+        );
+    }
+
+    #[test]
+    fn evaluate_confirm_no_expected_uid_only_needs_process() {
+        assert_eq!(
+            evaluate_launch_confirm(true, None, None),
+            LaunchConfirmState::Confirmed
+        );
+        // 空白期望 uid 视同无目标 uid：只看进程。
+        assert_eq!(
+            evaluate_launch_confirm(true, Some("  "), Some("whatever")),
+            LaunchConfirmState::Confirmed
+        );
+    }
+
+    #[test]
+    fn evaluate_confirm_uid_matches_or_mismatches() {
+        assert_eq!(
+            evaluate_launch_confirm(true, Some("u-1"), Some("u-1")),
+            LaunchConfirmState::Confirmed
+        );
+        assert_eq!(
+            evaluate_launch_confirm(true, Some("u-1"), Some("  u-1  ")),
+            LaunchConfirmState::Confirmed,
+            "uid 比较应 trim 空白"
+        );
+        assert_eq!(
+            evaluate_launch_confirm(true, Some("u-1"), Some("u-2")),
+            LaunchConfirmState::LoginNotEffective {
+                current_uid: Some("u-2".to_string()),
+                expected_uid: "u-1".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn evaluate_confirm_unreadable_or_empty_uid_is_not_effective() {
+        assert_eq!(
+            evaluate_launch_confirm(true, Some("u-1"), None),
+            LaunchConfirmState::LoginNotEffective {
+                current_uid: None,
+                expected_uid: "u-1".to_string(),
+            }
+        );
+        assert_eq!(
+            evaluate_launch_confirm(true, Some("u-1"), Some("  ")),
+            LaunchConfirmState::LoginNotEffective {
+                current_uid: None,
+                expected_uid: "u-1".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn wait_confirm_process_never_alive_times_out_as_process_failure() {
+        let (now, elapsed, sleep) = fake_clock();
+        let err = wait_for_launch_confirmation(
+            Some("u-1"),
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+            || false,
+            || Some("u-1".to_string()),
+            sleep,
+            elapsed,
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err, LaunchConfirmFailure::ProcessNotRunning);
+        assert!(now.get() >= 100, "假时钟应推进到超时，实际 {}ms", now.get());
+    }
+
+    #[test]
+    fn wait_confirm_uid_mismatch_times_out_as_login_failure() {
+        let (_now, elapsed, sleep) = fake_clock();
+        let err = wait_for_launch_confirmation(
+            Some("u-1"),
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+            || true,
+            || Some("u-other".to_string()),
+            sleep,
+            elapsed,
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            LaunchConfirmFailure::LoginNotEffective {
+                current_uid: Some("u-other".to_string()),
+                expected_uid: "u-1".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn wait_confirm_auth_unreadable_or_empty_is_login_failure() {
+        let (_now, elapsed, sleep) = fake_clock();
+        let err = wait_for_launch_confirmation(
+            Some("u-1"),
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+            || true,
+            || None,
+            sleep,
+            elapsed,
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            LaunchConfirmFailure::LoginNotEffective {
+                current_uid: None,
+                expected_uid: "u-1".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn wait_confirm_no_target_uid_only_checks_process() {
+        let (_now, elapsed, sleep) = fake_clock();
+        let ticks = std::cell::Cell::new(0u32);
+        let running = move || {
+            let n = ticks.get();
+            ticks.set(n + 1);
+            n >= 2 // 前两次未存活，之后存活
+        };
+        let result = wait_for_launch_confirmation(
+            None,
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+            running,
+            || panic!("无目标 uid 时不应回读认证文件"),
+            sleep,
+            elapsed,
+            |_| {},
+        );
+        assert!(result.is_ok(), "无目标 uid 时进程存活即确认: {result:?}");
+    }
+
+    #[test]
+    fn wait_confirm_success_after_process_comes_up_and_uid_matches() {
+        let (_now, elapsed, sleep) = fake_clock();
+        let run_ticks = std::cell::Cell::new(0u32);
+        let running = move || {
+            let n = run_ticks.get();
+            run_ticks.set(n + 1);
+            n >= 2 // 先不存活，后存活（模拟启动器退出、主进程延迟拉起）
+        };
+        let uid_ticks = std::cell::Cell::new(0u32);
+        let read_uid = move || {
+            let n = uid_ticks.get();
+            uid_ticks.set(n + 1);
+            if n < 3 {
+                Some("u-wrong".to_string())
+            } else {
+                Some("u-1".to_string())
+            }
+        };
+        let result = wait_for_launch_confirmation(
+            Some("u-1"),
+            Duration::from_millis(200),
+            Duration::from_millis(10),
+            running,
+            read_uid,
+            sleep,
+            elapsed,
+            |_| {},
+        );
+        assert!(result.is_ok(), "应在进程存活且 uid 匹配后确认: {result:?}");
+    }
+
+    #[test]
+    fn format_confirm_error_distinguishes_causes_and_includes_backup() {
+        let backup = std::path::Path::new("D:/backups/workbuddy.info");
+        let process_err = format_launch_confirm_error(
+            &LaunchConfirmFailure::ProcessNotRunning,
+            Some(backup),
+            Duration::from_secs(12),
+        );
+        assert!(process_err.contains("客户端未成功拉起"));
+        assert!(process_err.contains("12 秒"));
+        assert!(process_err.contains("D:/backups/workbuddy.info"));
+        assert!(process_err.contains("切回原账号"));
+
+        let login_err = format_launch_confirm_error(
+            &LaunchConfirmFailure::LoginNotEffective {
+                current_uid: Some("u-other".to_string()),
+                expected_uid: "u-1".to_string(),
+            },
+            None,
+            Duration::from_secs(12),
+        );
+        assert!(login_err.contains("登录态未生效"));
+        assert!(login_err.contains("当前 uid=u-other"));
+        assert!(login_err.contains("期望 uid=u-1"));
+        assert!(login_err.contains("切回原账号"));
+
+        let unreadable = format_launch_confirm_error(
+            &LaunchConfirmFailure::LoginNotEffective {
+                current_uid: None,
+                expected_uid: "u-1".to_string(),
+            },
+            None,
+            Duration::from_secs(12),
+        );
+        assert!(unreadable.contains("读取失败或为空"));
     }
 }
