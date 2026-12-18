@@ -143,6 +143,7 @@ import { useAutoRefreshWhenVisible } from "@/lib/use-auto-refresh";
 import { CREDITS_UPSTREAM_REFRESH_INTERVAL_MS } from "@/lib/use-credit-auto-refresh";
 import { useCreditRefreshPref } from "@/lib/credit-refresh-pref";
 import { useRefreshAction } from "@/lib/use-refresh-action";
+import { useAccounts } from "@/lib/use-accounts";
 import {
   countQoderAttentionAccounts,
   filterQoderForeignAccounts,
@@ -194,9 +195,36 @@ export default function QoderAccountsPage() {
   const [region] = useScope(product);
   const scope = scopeOf(product, region);
 
-  const [accounts, setAccounts] = useState<QoderAccountView[] | null>(null);
-  const [sources, setSources] = useState<QoderLocalSourcesView | null>(null);
-  const [error, setError] = useState("");
+  /* ── 账号列表 + 本机来源：统一走 `useAccounts`（WS-25）。
+   * loader 一次取齐两份本地数据（账号列表 + 本机来源）；失败时保留上一份快照，
+   * 首屏失败用 `fallbackData` 把 null 落成空数组 —— 页面据此进空态卡（内含错误与
+   * 「重新检测」），与旧实现 `setAccounts((prev) => prev ?? [])` 逐字同语义。
+   * `deps: [scope]` 等价旧的 `useEffect(..., [reload])`：切区域后重取。 */
+  const {
+    data: accountsSnapshot,
+    error: accountsError,
+    loading: accountsLoading,
+    reload,
+  } = useAccounts<{ accounts: QoderAccountView[]; sources: QoderLocalSourcesView | null }>(
+    useCallback(async (): Promise<{ accounts: QoderAccountView[]; sources: QoderLocalSourcesView | null }> => {
+      const [accountsView, localSources] = await Promise.all([
+        api.getQoderAccounts(scope),
+        api.getQoderLocalSources(scope),
+      ]);
+      return {
+        accounts: accountsView.accounts ?? [],
+        sources: localSources,
+      };
+    }, [scope]),
+    {
+      deps: [scope],
+      fallbackData: { accounts: [], sources: null },
+    },
+  );
+  /* 下游渲染 / 动作仍按「accounts 数组或 null」「error 字符串」消费，保持零改动。 */
+  const accounts: QoderAccountView[] | null = accountsSnapshot?.accounts ?? null;
+  const sources: QoderLocalSourcesView | null = accountsSnapshot?.sources ?? null;
+  const error: string = accountsError ?? "";
   const [importing, setImporting] = useState(false);
 
   /* ── 额度 / 签到（**上游调用**，与账号列表分开加载；见文件头「加载策略」） ── */
@@ -291,24 +319,8 @@ export default function QoderAccountsPage() {
   /** 失败态「重新检测」按钮的进行中态（操作进行中 ⇒ 按钮内 Loader2）。 */
   const { busy: refreshBusy, run } = useRefreshAction();
 
-  const reload = useCallback(async () => {
-    setError("");
-    try {
-      const [accountsView, localSources] = await Promise.all([
-        api.getQoderAccounts(scope),
-        api.getQoderLocalSources(scope),
-      ]);
-      setAccounts(accountsView.accounts ?? []);
-      setSources(localSources);
-    } catch (e) {
-      setError(api.asError(e));
-      setAccounts((prev) => prev ?? []);
-    }
-  }, [scope]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  /* 账号列表的 `reload` 由上方 `useAccounts` 提供（含竞态 / 卸载保护与首屏失败兜底），
+     动作成功后与「重新检测」按钮都直接调它。 */
 
   /**
    * 拉额度与签到状态。
@@ -1406,7 +1418,7 @@ export default function QoderAccountsPage() {
         }}
         /* ★ 回收站入口（软删除的唯一恢复路径；后端已是软删除，没有入口 = 假承诺）。 */
         onOpenRecycleBin={() => setRecycleOpen(true)}
-        loading={accounts === null}
+        loading={accountsLoading}
         emptyState={emptyState}
         notices={
           <>
