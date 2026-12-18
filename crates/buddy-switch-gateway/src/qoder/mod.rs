@@ -666,7 +666,7 @@ pub async fn status_view(
     let config = state.config_snapshot().await;
 
     // 池随账号库同步（导入 / 刷新后即时生效），再取本次视图要用的三份。
-    let (pool, accounts, diagnose) = {
+    let (mut pool, mut accounts, diagnose) = {
         let mut pools = state.pools.lock().await;
         let pool = pools.entry(region).or_default();
         pool.sync_for(region);
@@ -676,6 +676,14 @@ pub async fn status_view(
             pool.diagnose(now),
         )
     };
+    // issue #312：风控持久化暂停叠加到池视图（状态 + 计数格 + 原因）。
+    crate::risk_controls::annotate_qoder_view(
+        &mut pool,
+        &mut accounts,
+        &state.risk_store,
+        region.as_str(),
+        now as u64,
+    );
 
     // 最近一把**本区域**未吊销 Key 的前缀（本区域之外的 Key 连不上这本账号库，
     // 列它的前缀只会误导）。明文不可复原，故只给前缀。

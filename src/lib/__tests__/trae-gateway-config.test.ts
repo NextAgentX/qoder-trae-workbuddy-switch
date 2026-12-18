@@ -62,7 +62,8 @@ describe("Trae 网关配置往返", () => {
   it("老配置缺键时一律回落「关」，且默认值本身是关", () => {
     const old = normalizeTraeGatewayConfig({ enabled: true });
     expect(old.budgetInject).toBe(false);
-    expect(old.maxModeWire).toBe(false);
+    // issue #310：Max Mode 请求侧默认开启（__max + user_message_context）。
+    expect(old.maxModeWire).toBe(true);
     expect(old.auth401).toBe(false);
     expect(old.planLimitModelScope).toBe(false);
     expect(old.planFilter).toBe(false);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Link2, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Link2, RefreshCw, Search } from "lucide-react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -38,6 +38,7 @@ export function LinkedSessionWorkspace({ client, onClientChange }: {
   const [openId, setOpenId] = useState<string>();
   const [detail, setDetail] = useState<{ key: string; detail?: SessionGroupDetail; error?: string }>();
   const [createOpen, setCreateOpen] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string }>();
   const [deleting, setDeleting] = useState(false);
 
@@ -72,6 +73,29 @@ export function LinkedSessionWorkspace({ client, onClientChange }: {
     setDeleteTarget(undefined);
     setFilter("all");
     setPage(1);
+  }
+
+  async function scanReplicas() {
+    if (scanning) return;
+    setScanning(true);
+    try {
+      const result = await api.claimExistingReplicas(client, variantScope);
+      const r = result.report;
+      const details = [
+        t("sessions.workbench.scanSummary", {
+          created: r.createdGroups, updated: r.updatedGroups, existing: r.alreadyLinkedGroups,
+          divergent: r.skippedDivergent, unavailable: r.skippedUnavailable,
+        }),
+        r.skippedAmbiguous ? t("sessions.workbench.scanAmbiguous", { count: r.skippedAmbiguous }) : "",
+        r.conflicts ? t("sessions.workbench.scanConflicts", { count: r.conflicts }) : "",
+      ].filter(Boolean).join(" · ");
+      toast.success(t("sessions.workbench.scanDone"), { description: details });
+      setRevision((value) => value + 1);
+    } catch (error) {
+      toast.error(api.asError(error));
+    } finally {
+      setScanning(false);
+    }
   }
 
   async function deleteGroup() {
@@ -110,11 +134,14 @@ export function LinkedSessionWorkspace({ client, onClientChange }: {
           <Button variant="outline" onClick={() => setRevision((value) => value + 1)}>
             <RefreshCw aria-hidden />{t("sessions.workbench.refresh")}
           </Button>
-          {client !== "codebuddyIde" ? (
-            <Button onClick={() => setCreateOpen(true)} disabled={Boolean(storeError)}>
-              <Link2 aria-hidden />{t("sessions.workbench.newLink")}
+          {client !== "workbuddy" ? (
+            <Button variant="outline" onClick={() => void scanReplicas()} disabled={Boolean(storeError) || scanning} title={t("sessions.workbench.scanHint")}>
+              <Search aria-hidden />{scanning ? t("sessions.workbench.working") : t("sessions.workbench.scanReplicas")}
             </Button>
           ) : null}
+          <Button onClick={() => setCreateOpen(true)} disabled={Boolean(storeError)}>
+            <Link2 aria-hidden />{t("sessions.workbench.newLink")}
+          </Button>
         </div>
       </header>
       <div className="flex flex-wrap items-center gap-3">
@@ -215,9 +242,11 @@ export function LinkedSessionWorkspace({ client, onClientChange }: {
         onConfirm={() => void deleteGroup()}
         destructive busy={deleting}
       />
-      {createOpen && client !== "codebuddyIde" ? (
+      {createOpen ? (
         <NewSessionLinkDialog
-          client={client} onClose={() => setCreateOpen(false)}
+          client={client}
+          variantScope={variantScope}
+          onClose={() => setCreateOpen(false)}
           onChanged={() => setRevision((value) => value + 1)}
         />
       ) : null}

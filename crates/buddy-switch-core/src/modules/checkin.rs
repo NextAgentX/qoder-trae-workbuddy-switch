@@ -5,8 +5,8 @@
 //! `_is_unauthorized`。
 //!
 //! **region 化**：新增 `*_for(region, …)` 变体；旧 CN 签名保留为薄包装。
-//! 国际版签到按「该功能独立降级」处理（Q7）：返回结构化 unsupported，不影响同页
-//! 其他功能。
+//! 国际版（WorkBuddy Global）同样支持签到（issue #311），两区按各自独立运行标志
+//! 并发，互不阻塞。
 
 use chrono::Local;
 use serde_json::{json, Value};
@@ -26,14 +26,20 @@ use crate::modules::config::{
 use crate::modules::refresh::ensure_fresh_token_for;
 use crate::modules::region::{region_spec, Region};
 
-static CHECKIN_RUNNING: AtomicBool = AtomicBool::new(false);
+static CHECKIN_RUNNING_CN: AtomicBool = AtomicBool::new(false);
+static CHECKIN_RUNNING_GLOBAL: AtomicBool = AtomicBool::new(false);
 static CHECKIN_ACCOUNTS_RUNNING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+/// 按 region 分家的签到周期运行标志（issue #311：CN / Global 各自独立，不互相阻塞）。
+fn checkin_running_flag(region: Region) -> &'static AtomicBool {
+    match region {
+        Region::Cn => &CHECKIN_RUNNING_CN,
+        Region::Global => &CHECKIN_RUNNING_GLOBAL,
+    }
+}
 
 /// Automatic recovery cadence shared by every host.
 pub const CHECKIN_RECOVERY_INTERVAL: Duration = Duration::from_secs(30 * 60);
-
-/// 国际版签到不可用时的统一文案。
-const UNSUPPORTED_MESSAGE: &str = "该版本暂不支持自动签到";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckinCycleMode {
@@ -143,9 +149,6 @@ pub async fn get_checkin_status(account: &Value) -> Value {
 
 /// 按 region 查询签到状态：新接口 checkin-activity-status，失败回退 checkin-status。
 pub async fn get_checkin_status_for(region: Region, account: &Value) -> Value {
-    if region == Region::Global {
-        return json!({"ok": false, "unsupported": true, "error": UNSUPPORTED_MESSAGE});
-    }
     let resp = checkin_request_for(
         region,
         &format!("{CHECKIN_API_PREFIX}/checkin-activity-status"),
@@ -221,9 +224,6 @@ pub async fn perform_checkin(account: &Value) -> Value {
 
 /// 按 region 执行签到（POST daily-checkin）；服务端返回已签到提示按成功处理。
 pub async fn perform_checkin_for(region: Region, account: &Value) -> Value {
-    if region == Region::Global {
-        return json!({"ok": false, "error": UNSUPPORTED_MESSAGE});
-    }
     let resp = checkin_request_for(
         region,
         &format!("{CHECKIN_API_PREFIX}/daily-checkin"),
@@ -240,7 +240,8 @@ pub async fn perform_checkin_for(region: Region, account: &Value) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if msg.contains("已签到") || msg.to_lowercase().contains("repeat") {
+    let lowered = msg.to_lowercase();
+    if msg.contains("已签到") || lowered.contains("repeat") || lowered.contains("already") {
         return json!({"ok": true, "already": true, "message": msg});
     }
     json!({
@@ -289,9 +290,6 @@ pub async fn checkin_account(account: &Value) -> Value {
 
 /// 按 region 对单个账号执行完整签到流程：惰性刷新 → 查状态 → 未签到时提交 → 写提交日志。
 pub async fn checkin_account_for(region: Region, account: &Value) -> Value {
-    if region == Region::Global {
-        return json!({"result": "unsupported", "unsupported": true, "error": UNSUPPORTED_MESSAGE});
-    }
     let Some(_account_guard) = AccountRunGuard::try_acquire(account) else {
         return json!({"result": "error", "error": "该账号正在签到，请稍后再试"});
     };
@@ -398,15 +396,18 @@ pub async fn run_checkin_cycle(mode: CheckinCycleMode) -> Value {
 
 /// 按 region 执行一轮自动签到。启动与周期轮次均逐账号查询服务端状态。
 ///
-/// 并发锁防止与手动签到/上一轮重复运行。
+/// 并发锁按 region 分家：CN 与 Global 互不阻塞（issue #311）。
 pub async fn run_checkin_cycle_for(region: Region, _mode: CheckinCycleMode) -> Value {
-    // Global 不支持签到是**静态事实**，必须先判 region：否则 CN 周期持有全局运行标志时，
-    // Global 请求会在到达 region 判断前被误报为 skipped/already_running（违反 PRD G1
-    // 「两版互不污染」）。Global 不参与「同一时刻只跑一个签到周期」的竞争。
-    if region == Region::Global {
-        return json!({"status": "unsupported", "reason": UNSUPPORTED_MESSAGE});
-    }
-    let Some(_guard) = RunFlagGuard::try_acquire(&CHECKIN_RUNNING) else {
+    run_checkin_cycle_for_filtered(region, _mode, None).await
+}
+
+/// 带账号过滤的自动签到周期（issue #308：按账号独立抖动时只执行到点账号）。
+pub async fn run_checkin_cycle_for_filtered(
+    region: Region,
+    _mode: CheckinCycleMode,
+    only: Option<&HashSet<String>>,
+) -> Value {
+    let Some(_guard) = RunFlagGuard::try_acquire(checkin_running_flag(region)) else {
         return json!({"status": "skipped", "reason": "already_running"});
     };
     let cfg = load_checkin_config();
@@ -419,6 +420,9 @@ pub async fn run_checkin_cycle_for(region: Region, _mode: CheckinCycleMode) -> V
     }
     let mut summary = json!({"status": "ok", "accounts": []});
     for acc in accounts {
+        if !crate::modules::account::included_in_schedule_filter(&acc, only) {
+            continue;
+        }
         // issue #259：账号被用户暂停自动任务时，**只有定时轮次**跳过它；
         // 手动签到（`run_checkin_all_for`）仍照常执行 —— 用户主动点的按钮不该被开关拦住。
         if automation_paused(&acc) {
@@ -486,12 +490,7 @@ pub async fn run_checkin_all() -> Value {
 
 /// 按 region 对全部账号立即签到（前端一键签到）。
 pub async fn run_checkin_all_for(region: Region) -> Value {
-    // 同 run_checkin_cycle_for：Global 先返回 unsupported，不参与全局运行标志竞争，
-    // 保证 CN 正在签到时不把 Global 误报成 skipped/already_running（PRD G1）。
-    if region == Region::Global {
-        return json!({"accounts": [], "status": "unsupported", "reason": UNSUPPORTED_MESSAGE});
-    }
-    let Some(_guard) = RunFlagGuard::try_acquire(&CHECKIN_RUNNING) else {
+    let Some(_guard) = RunFlagGuard::try_acquire(checkin_running_flag(region)) else {
         return json!({"accounts": [], "status": "skipped", "reason": "already_running"});
     };
     let accounts = load_accounts_for(region);
@@ -543,11 +542,11 @@ mod tests {
         );
     }
 
-    /// 签到模块的运行标志（`CHECKIN_RUNNING` / `CHECKIN_ACCOUNTS_RUNNING`）是**进程级
-    /// 全局**的，cargo test 默认多线程并发跑用例时会互相污染：
-    /// `manual_all_reports_busy_when_cycle_is_running` 持有 `CHECKIN_RUNNING` 期间，
-    /// 另一个用例调用 `run_checkin_all_for` 会先撞上这把锁而返回 `skipped`，
-    /// 而非期望的 `unsupported`——`--test-threads=1` 全绿、默认并发时随机红。
+    /// 签到模块的运行标志（按 region 分家的 `CHECKIN_RUNNING_CN` / `CHECKIN_RUNNING_GLOBAL`
+    /// 与 `CHECKIN_ACCOUNTS_RUNNING`）是**进程级全局**的，cargo test 默认多线程并发跑
+    /// 用例时会互相污染：`manual_all_reports_busy_when_cycle_is_running` 持有 CN 周期锁期间，
+    /// 另一个用例调用 `run_checkin_all_for` 会先撞上这把锁而返回 `skipped`。
+    /// `--test-threads=1` 全绿、默认并发时随机红。
     ///
     /// 因此触及全局签到状态的用例必须先取这把测试专用锁串行执行。
     /// 用 `into_inner()` 吞掉中毒：单个用例 panic 不应连带其它用例全部失败。
@@ -675,8 +674,8 @@ mod tests {
     #[tokio::test]
     async fn manual_all_reports_busy_when_cycle_is_running() {
         let _state = lock_checkin_global_state();
-        let _cycle_guard =
-            RunFlagGuard::try_acquire(&CHECKIN_RUNNING).expect("test acquires cycle guard");
+        let _cycle_guard = RunFlagGuard::try_acquire(checkin_running_flag(Region::Cn))
+            .expect("test acquires cycle guard");
         let result = run_checkin_all().await;
 
         assert_eq!(result["accounts"], json!([]));
@@ -721,40 +720,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn global_checkin_is_independently_degraded() {
+    async fn global_checkin_is_supported_and_uses_independent_guard() {
         let _state = lock_checkin_global_state();
-        // 模拟「CN 签到进行中」：全局运行标志已被 CN 周期持有。Global 必须在触碰
-        // 该标志**之前**短路，否则会被误报成 skipped/already_running（违反 PRD G1）。
-        // 这里显式持有标志而非依赖并发时序，使该交错确定复现——一旦产品代码把标志
-        // 检查挪到 region 判断之前，本用例必然变红；若只靠并发去撞，则会被上面的
-        // 串行锁排除掉，测试照样绿。
-        let _cycle_guard =
-            RunFlagGuard::try_acquire(&CHECKIN_RUNNING).expect("test holds cycle guard");
-        let account = json!({"id": "g-1", "access_token": "t"});
-        assert_eq!(
-            checkin_account_for(Region::Global, &account).await["result"],
-            json!("unsupported")
+        // issue #311：CN 与 Global 的运行锁必须分家 —— CN 正在签到时不阻塞 Global。
+        let cn_guard = RunFlagGuard::try_acquire(checkin_running_flag(Region::Cn))
+            .expect("test holds CN cycle guard");
+        let global_guard = RunFlagGuard::try_acquire(checkin_running_flag(Region::Global))
+            .expect("Global 不得与 CN 共用同一把运行锁");
+        drop(global_guard);
+        drop(cn_guard);
+
+        // 加密信封账号在发请求前短路，因此不会打真实上游；这里只验证 Global 不再被
+        // 入口的「unsupported」短路。
+        let account = json!({
+            "id": "g-1",
+            "access_token": {"$wbEncrypted": 1, "envelope": "…"},
+            "refresh_token": {"$wbEncrypted": 1, "envelope": "…"},
+        });
+        let status = get_checkin_status_for(Region::Global, &account).await;
+        assert_ne!(
+            status["unsupported"],
+            json!(true),
+            "Global 签到不应再返回 unsupported: {status}"
         );
-        assert_eq!(
-            run_checkin_all_for(Region::Global).await["status"],
-            json!("unsupported")
-        );
-        assert_eq!(
-            run_checkin_cycle_for(Region::Global, CheckinCycleMode::PeriodicRecovery).await
-                ["status"],
-            json!("unsupported")
-        );
-        assert_eq!(
-            get_checkin_status_for(Region::Global, &account).await["ok"],
-            json!(false)
-        );
-        assert_eq!(
-            get_checkin_status_for(Region::Global, &account).await["unsupported"],
-            json!(true)
-        );
-        assert_eq!(
-            checkin_account_for(Region::Global, &account).await["unsupported"],
-            json!(true)
-        );
+        assert_eq!(status["ok"], json!(false), "信封凭据应返回可读错误: {status}");
+        let submitted = perform_checkin_for(Region::Global, &account).await;
+        assert_ne!(submitted["unsupported"], json!(true));
+        assert_eq!(submitted["ok"], json!(false));
     }
 }

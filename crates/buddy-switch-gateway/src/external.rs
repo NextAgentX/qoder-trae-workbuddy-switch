@@ -1592,24 +1592,12 @@ async fn doubao_chat(
         }
         prompt.push_str(&content);
     }
-    if let Some(object) = payload.as_object() {
-        if let Some(name) = object.keys().find(|name| {
-            !matches!(
-                name.as_str(),
-                "model"
-                    | "messages"
-                    | "stream"
-                    | "max_tokens"
-                    | "temperature"
-                    | "top_p"
-                    | "stop"
-                    | "frequency_penalty"
-                    | "presence_penalty"
-            )
-        }) {
-            return unsupported(&format!("豆包网页适配暂不支持请求参数 `{name}`"));
-        }
-    }
+    /* issue #319：此前对不在白名单里的请求参数直接回 501（`xxx` 暂不支持），
+    导致任何 OpenAI 兼容客户端默认附带的 `max_completion_tokens` /
+    `reasoning_effort` / `thinking` / `store` / `metadata` / `user` 等参数
+    都会让模型看起来「完全不能用」。豆包网页适配实际只消费 `model` /
+    `messages` / `stream`，其余可选参数本来就是被忽略的 —— 这里改为宽容
+    忽略而不是拒绝整个请求；真正有语义冲突的消息形态仍在上方返回 501。 */
     let wants_stream = payload
         .get("stream")
         .and_then(Value::as_bool)

@@ -142,7 +142,10 @@ export interface QoderGatewayPoolAccount {
    * ⚠️ 不可省略：归一化时若把 `"excluded"` 落回 `"available"`，界面会显示
    * 「可用」而实际选号永远不选它（数字与事实不符）。
    */
-  status: "available" | "cooling" | "disabled" | "excluded";
+  status: "available" | "cooling" | "disabled" | "excluded" | "risk_paused";
+  /** 被风控持久化暂停（issue #312）。 */
+  riskPaused?: boolean;
+  riskPausedReason?: string | null;
   /** Qoder 池不建模积分 ⇒ 恒 `null`（卡片显示「—」）。 */
   credits: number | null;
   cooling: boolean;
@@ -426,7 +429,10 @@ export function normalizeQoderGatewayStatus(raw: unknown): QoderGatewayStatus | 
             uid,
             name: asString(entry.name) ?? uid,
             status:
-              status === "cooling" || status === "disabled" || status === "excluded"
+              status === "cooling" ||
+              status === "disabled" ||
+              status === "excluded" ||
+              status === "risk_paused"
                 ? (status as QoderGatewayPoolAccount["status"])
                 : "available",
             credits: asNumber(entry.credits) ?? null,
@@ -441,6 +447,11 @@ export function normalizeQoderGatewayStatus(raw: unknown): QoderGatewayStatus | 
             excludedNote:
               typeof entry.excludedNote === "string" && entry.excludedNote
                 ? entry.excludedNote
+                : null,
+            riskPaused: entry.riskPaused === true,
+            riskPausedReason:
+              typeof entry.riskPausedReason === "string" && entry.riskPausedReason
+                ? entry.riskPausedReason
                 : null,
           };
         })
@@ -473,6 +484,7 @@ export function normalizeQoderGatewayStatus(raw: unknown): QoderGatewayStatus | 
       // 「用户显式排除」的账号数（互斥第六态）。后端 `QoderPool::summary` 已把它
       // 从 `available` 里扣掉 ⇒ 缺这一格就会出现「3 可用」而实际只有 2 个能被选中。
       excluded: asNumber(pool.excluded) ?? 0,
+      riskPaused: asNumber(pick(pool, "riskPaused", "risk_paused")) ?? 0,
       modelCooling: asNumber(pick(pool, "modelCooling", "model_cooling")) ?? 0,
     },
     accounts,

@@ -56,6 +56,7 @@ export const en = {
   "shared.poolStatus.expired": "Credits expired",
   "shared.poolStatus.noCredits": "No credits",
   "shared.poolStatus.excluded": "Excluded",
+  "shared.poolStatus.riskPaused": "Risk-paused",
 
   // ---- Gateway account pool card (components/gateway/account-pool-card.tsx) ----
   /* P3: snippet field labels are shared (previously one set per platform). */
@@ -400,6 +401,7 @@ export const en = {
   "shared.gateway.pool.tile.expired": "Credits expired",
   "shared.gateway.pool.tile.zeroCredits": "No credits",
   "shared.gateway.pool.tile.excluded": "Excluded",
+  "shared.gateway.pool.tile.riskPaused": "Risk-paused",
   // Qoder-only tile: upstream 429 is reported per model, so an account can be usable
   // while individual models cool down.
   "shared.gateway.pool.tile.modelCooling": "Model cooling",
@@ -445,6 +447,7 @@ export const en = {
   "shared.gateway.pool.unpin": "Unpin",
   "shared.gateway.pool.pinned": "Pinned",
   "shared.gateway.pool.revive": "Restore",
+  "shared.gateway.pool.reviveRisk": "Resume",
   // Result strings for the "Restore" exit — **shared by both platforms** (same action, same wording):
   // disabled is terminal on both WorkBuddy and Trae, and this is the only way out.
   "shared.gateway.pool.reviveDone": "Restored — the account is back in rotation",

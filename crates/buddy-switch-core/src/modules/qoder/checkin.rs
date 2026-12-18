@@ -587,6 +587,14 @@ pub async fn status_map_for(region: QoderRegion, uids: Vec<String>) -> Value {
 /// 由排程循环（`scheduler::schedule_loop`）决定是否补跑，**不在本函数里 sleep**
 /// （那会阻塞排程并让手动入口也跟着卡住）。
 pub async fn run_cycle_for(region: QoderRegion) -> Value {
+    run_cycle_for_filtered(region, None).await
+}
+
+/// 带账号过滤的 Qoder 签到周期（issue #308：按账号独立抖动时只执行到点账号）。
+pub async fn run_cycle_for_filtered(
+    region: QoderRegion,
+    only: Option<&std::collections::HashSet<String>>,
+) -> Value {
     let file = account::load_accounts_for(region);
     let mut results = Vec::new();
     let mut ok_count = 0usize;
@@ -595,6 +603,11 @@ pub async fn run_cycle_for(region: QoderRegion) -> Value {
     let mut earned = 0i64;
     let mut progress = false;
     for account in &file.accounts {
+        if let Some(only) = only {
+            if !only.contains(&account.uid) {
+                continue;
+            }
+        }
         match claim_for(region, &account.uid).await {
             Ok(value) => {
                 let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);

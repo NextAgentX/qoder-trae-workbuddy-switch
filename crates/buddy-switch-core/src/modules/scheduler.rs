@@ -12,6 +12,7 @@
 //! 现在桌面端与服务端**共用这一份**实现：两端只负责 `spawn`，排程语义只有一份，不会漂移。
 
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// Trae 分区（第二条产品线）的定时签到。**与上面的 `checkin` 是两套**：
@@ -106,18 +107,27 @@ pub fn startup_tasks(cfg: &ScheduleConfig) -> Vec<ScheduleTask> {
 /// 返回值供「立即执行」这类手动入口展示：各业务模块自身的返回原样内嵌，便于定位到具体
 /// region / 账号（例如活跃上报会带回每个账号的 `reported` 与 `streakDays`）。
 ///
-/// CN / Global 的 region 隔离在此收敛：签到 / 旅行 / 夜猫子只有 CN 有对应上游
-/// （Global 侧由各模块自行返回结构化 `unsupported`，独立降级）；活跃上报与保活按 region
-/// 各自执行。
+/// region 隔离在此收敛：签到（CN / Global 均支持，issue #311）与活跃上报、保活按 region
+/// 各自执行；旅行 / 夜猫子只有 CN 有对应上游。
 pub async fn run_scheduled_task(task: ScheduleTask) -> Value {
+    run_scheduled_task_filtered(task, None).await
+}
+
+/// 只执行 `only` 里的账号（`None` = 全量）。issue #308：按账号独立抖动时，
+/// 排程循环到点只派发「此刻已到点」的账号，其余账号等自己的时刻。
+pub async fn run_scheduled_task_filtered(
+    task: ScheduleTask,
+    only: Option<&HashSet<String>>,
+) -> Value {
     match task {
         ScheduleTask::Checkin => {
             let mut regions = Vec::new();
             for region in Region::all() {
                 regions.push(
-                    checkin::run_checkin_cycle_for(
+                    checkin::run_checkin_cycle_for_filtered(
                         region,
                         checkin::CheckinCycleMode::PeriodicRecovery,
+                        only,
                     )
                     .await,
                 );
@@ -126,37 +136,37 @@ pub async fn run_scheduled_task(task: ScheduleTask) -> Value {
         }
         // 一趟派出 + 一趟领奖闭环。
         ScheduleTask::Travel => {
-            let dispatched = travel::run_travel_cycle().await;
-            let claimed = travel::run_travel_claim_cycle().await;
+            let dispatched = travel::run_travel_cycle_filtered(only).await;
+            let claimed = travel::run_travel_claim_cycle_filtered(only).await;
             json!({ "task": task.as_str(), "dispatched": dispatched, "claimed": claimed })
         }
         ScheduleTask::Activity => {
             let mut regions = Vec::new();
             for region in Region::all() {
-                regions.push(activity::run_activity_cycle_for(region).await);
+                regions.push(activity::run_activity_cycle_for_filtered(region, only).await);
             }
             json!({ "task": task.as_str(), "regions": regions })
         }
         ScheduleTask::Keepalive => {
             let mut regions = Vec::new();
             for region in Region::all() {
-                regions.push(refresh::run_keepalive_cycle_for(region).await);
+                regions.push(refresh::run_keepalive_cycle_for_filtered(region, only).await);
             }
             json!({ "task": task.as_str(), "regions": regions })
         }
         ScheduleTask::Cat => {
-            json!({ "task": task.as_str(), "result": cat::run_cat_cycle_for(Region::Cn).await })
+            json!({ "task": task.as_str(), "result": cat::run_cat_cycle_for_filtered(Region::Cn, only).await })
         }
         // Trae 的账号体系与 WorkBuddy **没有 region 交集**（`Region` 只有 CN/Global，
         // 而 Trae 的区域是它自己那本账号库的轴），因此这里不套 `Region::all()` 循环：
         // 遍历哪个区域由 `trae::handlers::run_scheduled_checkin` 自己决定（两本库各签一轮）。
         ScheduleTask::TraeCheckin => {
-            json!({ "task": task.as_str(), "result": trae_handlers::run_scheduled_checkin().await })
+            json!({ "task": task.as_str(), "result": trae_handlers::run_scheduled_checkin_filtered(only).await })
         }
         // 同上：Trae 的账号库按**变体**分家（不是 `Region`），遍历哪几条由
         // `run_jwt_refresh_cycle` 自己决定（`all_specs()` 全 6 条，含国际版与 TraeCode）。
         ScheduleTask::TraeJwtRefresh => {
-            json!({ "task": task.as_str(), "result": trae_handlers::run_jwt_refresh_cycle().await })
+            json!({ "task": task.as_str(), "result": trae_handlers::run_jwt_refresh_cycle_filtered(only).await })
         }
         // Qoder 的账号库同样按它**自己的区域轴**分家（`QoderRegion`，不是 `Region`）——
         // 两者恰好都是 cn/global，但语义不同（`Region` 是 WorkBuddy 的轴）。
@@ -165,18 +175,106 @@ pub async fn run_scheduled_task(task: ScheduleTask) -> Value {
         ScheduleTask::QoderCheckin => {
             let mut regions = Vec::new();
             for region in qoder::region::QoderRegion::all() {
-                regions.push(qoder::checkin::run_cycle_for(region).await);
+                regions.push(qoder::checkin::run_cycle_for_filtered(region, only).await);
             }
             json!({ "task": task.as_str(), "regions": regions })
         }
         ScheduleTask::QoderKeepalive => {
             let mut regions = Vec::new();
             for region in qoder::region::QoderRegion::all() {
-                regions.push(qoder::refresh::run_keepalive_cycle_for(region).await);
+                regions.push(
+                    qoder::refresh::run_keepalive_cycle_for_filtered(region, only).await,
+                );
             }
             json!({ "task": task.as_str(), "regions": regions })
         }
     }
+}
+
+/// 收集某类定时任务作用域内的稳定账号 id（issue #308）。
+///
+/// 返回 `None` 表示**回退任务级调度**：作用域内没有账号，或存在缺稳定 id 的脏记录
+/// （宁可沿用旧的全量唤醒，也不能漏掉一个无法识别的账号）。
+fn task_account_ids(task: ScheduleTask) -> Option<Vec<String>> {
+    fn push_unique(ids: &mut Vec<String>, id: String) {
+        if !id.is_empty() && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    fn finish(ids: Vec<String>) -> Option<Vec<String>> {
+        (!ids.is_empty()).then_some(ids)
+    }
+    let mut ids: Vec<String> = Vec::new();
+    match task {
+        ScheduleTask::Checkin | ScheduleTask::Activity | ScheduleTask::Keepalive => {
+            for region in Region::all() {
+                for acc in super::account::load_accounts_for(region) {
+                    let id = super::account::schedule_account_id(&acc)?;
+                    push_unique(&mut ids, id);
+                }
+            }
+        }
+        ScheduleTask::Travel | ScheduleTask::Cat => {
+            for acc in super::account::load_accounts() {
+                let id = super::account::schedule_account_id(&acc)?;
+                push_unique(&mut ids, id);
+            }
+        }
+        ScheduleTask::TraeCheckin | ScheduleTask::TraeJwtRefresh => {
+            for spec in super::trae::variant::all_specs() {
+                for raw in super::trae::account::load_accounts_for(spec.variant).accounts {
+                    let id = super::trae::account::resolve_user_id(&raw);
+                    if id.trim().is_empty() {
+                        return None;
+                    }
+                    push_unique(&mut ids, id);
+                }
+            }
+        }
+        ScheduleTask::QoderCheckin | ScheduleTask::QoderKeepalive => {
+            for region in qoder::region::QoderRegion::all() {
+                for acc in qoder::account::load_accounts_for(region).accounts {
+                    let id = acc.uid.trim().to_string();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    push_unique(&mut ids, id);
+                }
+            }
+        }
+    }
+    finish(ids)
+}
+
+/// 给一组账号算最近唤醒时刻，并返回**该时刻到点**的全部账号 id（issue #308）。
+///
+/// salt = `"{task}|{account_id}"`：同一任务下每个账号各自独立偏移；同一账号同一天
+/// 结果恒定；`jitter == 0` 时偏移恒为 0。`at` 恒严格大于 `now_ms`（由
+/// [`schedule::next_fire_with_jitter`] 保证）。
+fn next_fire_for_accounts(
+    task: ScheduleTask,
+    times: &[schedule::TimeOfDay],
+    jitter: u32,
+    account_ids: &[String],
+    now_ms: i64,
+) -> Option<(i64, Vec<String>)> {
+    let mut chosen: Option<(i64, Vec<String>)> = None;
+    for id in account_ids {
+        let salt = format!("{}|{}", task.as_str(), id);
+        let at = schedule::next_fire_with_jitter(times, jitter, &salt, now_ms)?;
+        match &mut chosen {
+            None => chosen = Some((at, vec![id.clone()])),
+            Some((best, due)) => {
+                if at < *best {
+                    *best = at;
+                    *due = vec![id.clone()];
+                } else if at == *best {
+                    due.push(id.clone());
+                }
+            }
+        }
+    }
+    chosen
 }
 
 /// 某一类任务的排程循环：**永不返回**，由调用方 `spawn` 到后台。
@@ -191,14 +289,26 @@ pub async fn schedule_loop(task: ScheduleTask) {
     loop {
         let cfg = schedule::load_schedule_config();
         let now = config::now_ms();
-        // 抖动在这里叠加（`jitter == 0` 时与 `next_fire` 等价）：salt 用任务标识，
-        // 于是每个任务各自一条偏移序列 —— 同一时点上的多类任务不会一起被推到同一分钟。
-        let at = schedule::next_fire_with_jitter(
-            task.times(&cfg),
-            task.jitter(&cfg),
-            task.as_str(),
-            now,
-        );
+        let times = task.times(&cfg);
+        let jitter = task.jitter(&cfg);
+        // issue #308：抖动按**账号**独立计算（salt = `任务|账号稳定 id`），同一任务的
+        // 多个账号不再共用同一偏移、不会在同一分钟连发。`jitter == 0` 时偏移恒为 0，
+        // 直接用任务级 `next_fire`（与旧实现逐毫秒等价）；作用域为空或存在缺稳定 id 的
+        // 脏记录时也回退任务级调度，避免漏跑。
+        let account_plan = if jitter > 0 {
+            task_account_ids(task).and_then(|ids| {
+                next_fire_for_accounts(task, times, jitter, &ids, now)
+            })
+        } else {
+            None
+        };
+        let (at, due_accounts) = match account_plan {
+            Some((at, due)) => (Some(at), Some(due)),
+            None => (
+                schedule::next_fire_with_jitter(times, jitter, task.as_str(), now),
+                None,
+            ),
+        };
         // 任务被禁用：1 分钟后重查配置，并**清掉待办** —— 否则关掉开关后仍会在
         // 待办时刻跑一次，那个开关就成了假控件。
         let Some(at) = at else {
@@ -215,10 +325,21 @@ pub async fn schedule_loop(task: ScheduleTask) {
             continue;
         }
         // 待办到点：先消费掉再执行，执行失败也不会变成每小时重试的滚雪球。
+        // 待办是区域级补跑（Qoder 10:00 新实例），此时按全量执行。
         if pending == Some(wake) {
             clear_pending_retry(task);
+            let _ = run_scheduled_task(task).await;
+            continue;
         }
-        let _ = run_scheduled_task(task).await;
+        match due_accounts {
+            Some(due) => {
+                let only: HashSet<String> = due.into_iter().collect();
+                let _ = run_scheduled_task_filtered(task, Some(&only)).await;
+            }
+            None => {
+                let _ = run_scheduled_task(task).await;
+            }
+        }
     }
 }
 
@@ -408,5 +529,122 @@ mod tests {
                 "qoder_keepalive"
             ]
         );
+    }
+
+    fn sample_times() -> Vec<schedule::TimeOfDay> {
+        vec![
+            schedule::TimeOfDay::from_hm(9, 0).unwrap(),
+            schedule::TimeOfDay::from_hm(15, 30).unwrap(),
+        ]
+    }
+
+    fn local_midnight_ms() -> i64 {
+        use chrono::TimeZone;
+        let today = chrono::Local::now().date_naive();
+        chrono::Local
+            .from_local_datetime(&today.and_hms_opt(0, 0, 0).unwrap())
+            .single()
+            .expect("本地午夜应唯一")
+            .timestamp_millis()
+    }
+
+    /// issue #308 验收 §4.4：
+    /// - 同任务同日不同账号的触发时刻互不相同（不再同分钟连发）；
+    /// - 同一账号重复计算恒定；
+    /// - 偏移都落在 `[-jitter, +jitter]` 分钟内且 `at > now`；
+    /// - `jitter == 0` 时与旧实现逐毫秒一致；
+    /// - 取最小唤醒只带出**该时刻到点**的账号集合。
+    #[test]
+    fn per_account_jitter_gives_each_account_its_own_stable_offset() {
+        let now = local_midnight_ms();
+        let times = sample_times();
+        let jitter = 30u32;
+        let base = schedule::next_fire(&times, now).expect("存在今天 09:00 的触发点");
+        let ids: Vec<String> = ["acct-a", "acct-b", "acct-c", "acct-d", "acct-e", "acct-f"]
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+
+        let mut fires = Vec::new();
+        for id in &ids {
+            let salt = format!("{}|{}", ScheduleTask::Checkin.as_str(), id);
+            let first =
+                schedule::next_fire_with_jitter(&times, jitter, &salt, now).unwrap();
+            let second =
+                schedule::next_fire_with_jitter(&times, jitter, &salt, now).unwrap();
+            assert_eq!(first, second, "同一账号同一天的结果必须恒定");
+            assert!(first > now, "at 必须严格大于 now");
+            assert_eq!(first % 60_000, 0, "触发时刻仍落在整分钟");
+            let offset_min = (first - base) / 60_000;
+            assert!(
+                (-(jitter as i64)..=(jitter as i64)).contains(&offset_min),
+                "偏移 {offset_min} 分钟超出 ±{jitter}"
+            );
+            fires.push(first);
+        }
+        let unique: HashSet<i64> = fires.iter().copied().collect();
+        assert!(
+            unique.len() > 1,
+            "不同账号必须拿到不同的偏移（实际所有账号都落在同一时刻：{fires:?}）"
+        );
+
+        let (earliest, due) =
+            next_fire_for_accounts(ScheduleTask::Checkin, &times, jitter, &ids, now)
+                .expect("至少有一个账号的触发时刻");
+        assert_eq!(earliest, *fires.iter().min().unwrap());
+        for (id, at) in ids.iter().zip(fires.iter()) {
+            assert_eq!(
+                due.contains(id),
+                *at == earliest,
+                "到点集合只能包含触发时刻等于最小唤醒的账号（{id}）"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_jitter_keeps_legacy_task_level_fire_time() {
+        let now = local_midnight_ms();
+        let times = sample_times();
+        let ids = vec!["acct-a".to_string(), "acct-b".to_string()];
+        let legacy = schedule::next_fire_with_jitter(&times, 0, ScheduleTask::Checkin.as_str(), now)
+            .unwrap();
+        assert_eq!(legacy, schedule::next_fire(&times, now).unwrap());
+        let (at, due) =
+            next_fire_for_accounts(ScheduleTask::Checkin, &times, 0, &ids, now).unwrap();
+        assert_eq!(at, legacy, "jitter=0 必须与旧任务级行为逐毫秒等价");
+        // jitter=0 时所有账号偏移都是 0，会落在同一时刻；排程循环此时不会走账号过滤。
+        assert_eq!(due.len(), ids.len());
+    }
+
+    #[test]
+    fn schedule_account_id_prefers_id_then_uid_and_ignores_display_name() {
+        let with_id = json!({"id": "acc-1", "uid": "u-1", "email": "a@example.com"});
+        assert_eq!(
+            super::super::account::schedule_account_id(&with_id).as_deref(),
+            Some("acc-1")
+        );
+        let uid_only = json!({"uid": "u-2", "email": "b@example.com"});
+        assert_eq!(
+            super::super::account::schedule_account_id(&uid_only).as_deref(),
+            Some("u-2")
+        );
+        let display_only = json!({"email": "c@example.com", "name": "C"});
+        assert_eq!(
+            super::super::account::schedule_account_id(&display_only),
+            None
+        );
+        let only: HashSet<String> = ["acc-1".to_string()].into_iter().collect();
+        assert!(super::super::account::included_in_schedule_filter(
+            &with_id,
+            Some(&only)
+        ));
+        assert!(!super::super::account::included_in_schedule_filter(
+            &uid_only,
+            Some(&only)
+        ));
+        assert!(super::super::account::included_in_schedule_filter(
+            &uid_only,
+            None
+        ));
     }
 }

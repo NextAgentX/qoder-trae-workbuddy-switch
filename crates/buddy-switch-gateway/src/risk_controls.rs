@@ -1,6 +1,7 @@
 //! Gateway integration helpers for the core risk admission store.
 
-use buddy_switch_core::modules::risk_control::{RiskPermit, RiskScope, RiskStore};
+use buddy_switch_core::modules::risk_control::{AccountRiskState, RiskPermit, RiskScope, RiskStore};
+use serde_json::Value;
 
 pub fn admit_request(
     store: &Result<RiskStore, String>,
@@ -103,6 +104,101 @@ pub fn pause_account(
         now_ms,
         60,
     )
+}
+
+/// 把持久化风控暂停叠加到管理面账号池视图（issue #312）。
+///
+/// 风控暂停的账号会被路由硬过滤（[`account_blocked`]），但它不在池条目里 ⇒
+/// 此前 `status_list` 仍把它报成 `available`、`summary.available` 也照算，
+/// 界面上既看不到它被暂停、也没有任何恢复入口（`recover_gateway_risk_account`
+/// 前端零调用点）。这里在视图组装后补齐：
+/// - 逐账号写入 `riskPaused` / `riskPausedReason`；
+/// - 若原状态是 `available`，状态改为 `risk_paused` 并把它从 `available` 挪到
+///   `summary.risk_paused`，保证计数格与真实可路由数一致；
+/// - `realm` 给定时只处理该域的账号（WorkBuddy 两个区域共用一份 accounts 数组）。
+pub fn annotate_pool_view(
+    summary: &mut crate::pool::PoolSummary,
+    accounts: &mut [Value],
+    store: &Result<RiskStore, String>,
+    product: &str,
+    region: &str,
+    realm: Option<&str>,
+    now_ms: u64,
+) {
+    let moved = annotate_accounts(accounts, store, product, region, realm, now_ms);
+    summary.available = summary.available.saturating_sub(moved);
+    summary.risk_paused += moved;
+}
+
+/// Qoder 的池摘要/账号视图是 `Value` 形状（字段名 snake_case），单独叠加。
+pub fn annotate_qoder_view(
+    summary: &mut Value,
+    accounts: &mut [Value],
+    store: &Result<RiskStore, String>,
+    region: &str,
+    now_ms: u64,
+) {
+    let moved = annotate_accounts(accounts, store, "qoder", region, None, now_ms);
+    if moved == 0 {
+        return;
+    }
+    let Some(object) = summary.as_object_mut() else {
+        return;
+    };
+    let available = object
+        .get("available")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_sub(moved as u64);
+    let previous = object
+        .get("risk_paused")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    object.insert("available".into(), Value::from(available));
+    object.insert("risk_paused".into(), Value::from(previous + moved as u64));
+}
+
+fn annotate_accounts(
+    accounts: &mut [Value],
+    store: &Result<RiskStore, String>,
+    product: &str,
+    region: &str,
+    realm: Option<&str>,
+    now_ms: u64,
+) -> usize {
+    let Ok(store) = store.as_ref() else {
+        return 0;
+    };
+    let Ok(scope) = RiskScope::new(product, region) else {
+        return 0;
+    };
+    let mut moved = 0usize;
+    for account in accounts.iter_mut() {
+        let Some(object) = account.as_object_mut() else {
+            continue;
+        };
+        if let Some(realm) = realm {
+            if object.get("realm").and_then(Value::as_str) != Some(realm) {
+                continue;
+            }
+        }
+        let Some(uid) = object
+            .get("uid")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if let AccountRiskState::Paused { reason } = store.state_at(&scope, &uid, now_ms) {
+            object.insert("riskPaused".into(), Value::Bool(true));
+            object.insert("riskPausedReason".into(), Value::String(reason));
+            if object.get("status").and_then(Value::as_str) == Some("available") {
+                object.insert("status".into(), Value::String("risk_paused".into()));
+                moved += 1;
+            }
+        }
+    }
+    moved
 }
 
 pub fn recover_account(

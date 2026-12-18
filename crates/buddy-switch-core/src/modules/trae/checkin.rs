@@ -890,7 +890,19 @@ pub fn plan(
 ///
 /// 用回调而不是返回 `Vec<Event>`：签到是长耗时的串行过程，用户需要**实时**看到进度，
 /// 而不是等全部结束后一次性拿到。
-pub async fn run_checkin<F>(options: CheckinOptions, mut on_event: F) -> CheckinReport
+pub async fn run_checkin<F>(options: CheckinOptions, on_event: F) -> CheckinReport
+where
+    F: FnMut(&Value),
+{
+    run_checkin_filtered(options, None, on_event).await
+}
+
+/// 带账号过滤的批量签到（issue #308：按账号独立抖动时只执行到点账号）。
+pub async fn run_checkin_filtered<F>(
+    options: CheckinOptions,
+    only: Option<&std::collections::HashSet<String>>,
+    mut on_event: F,
+) -> CheckinReport
 where
     F: FnMut(&Value),
 {
@@ -900,13 +912,16 @@ where
     let variant = options.variant;
     // 一次性读取全部决策依据，交给纯函数 `plan_with_skipped` 决定签谁、按什么顺序签，
     // 并把被跳过的账号与原因一并带回（issue #305）。
-    let (planned, skipped) = plan_with_skipped(
+    let (mut planned, skipped) = plan_with_skipped(
         account::entries_for(variant),
         &account::list_account_views_for(variant),
         &credits::load_cooldowns_for(variant),
         &credits::load_remaining_for(variant),
         &options,
     );
+    if let Some(only) = only {
+        planned.retain(|(uid, _)| only.contains(uid));
+    }
     report.skipped = skipped;
 
     on_event(&json!({

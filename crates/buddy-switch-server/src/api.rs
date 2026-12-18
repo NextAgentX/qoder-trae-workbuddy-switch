@@ -4371,7 +4371,22 @@ async fn api_gateway_status() -> Response {
         let mut pool = state.pool.write().await;
         // 先与账号库对齐：否则「刚导入、还没发过请求」的账号在池里不存在，页面显示空池。
         buddy_switch_gateway::sync_pool_with_accounts(&mut pool);
-        view.fill_pool(&pool, buddy_switch_gateway::timeutil::now_ms());
+        let now_ms = buddy_switch_gateway::timeutil::now_ms();
+        view.fill_pool(&pool, now_ms);
+        drop(pool);
+        // issue #312：叠加风控持久化暂停（见 `annotate_pool_view`）。
+        for (region, realm) in [("cn", "cn"), ("global", "global")] {
+            let summary = view.pools.entry(region.to_string()).or_default();
+            buddy_switch_gateway::risk_controls::annotate_pool_view(
+                summary,
+                &mut view.accounts,
+                &state.risk_store,
+                "workbuddy",
+                region,
+                Some(realm),
+                now_ms as u64,
+            );
+        }
     }
     // 最近一次请求失败的原因（与 Trae 侧同名同义）。
     view.last_error = state.last_error.read().await.clone();
@@ -7158,15 +7173,11 @@ mod tests {
 
     /// 替换 `/api/checkin/status` 的空态断言：播种一个账号，断言**真实的映射**。
     ///
-    /// ## 为什么用 Global 区域
+    /// ## 为什么用加密信封凭据
     ///
-    /// `checkin::get_checkin_status_for` 对 Global 是**不联网的短路分支**（直接返回
-    /// Unsupported）⇒ 既能断言「账号 → 条目」的映射，又**不会打真实上游**。
-    /// 这正是原注释里「播种会触发真实网络请求」的死结的出口：CN 才需要联网。
-    ///
-    /// 修前该用例无法存在（原断言是空库上的 `accounts == []`，恒真）——
-    /// `checkin_status_item` 拼的 `accountId` / `email` 两个字段此前**没有任何断言**，
-    /// 把它删掉也不会有测试变红。
+    /// issue #311 之后 Global 签到不再在入口短路 `unsupported`，会真正走上游请求路径。
+    /// 这里给账号播种一份加密信封凭据：`checkin_request_for` 会在发请求前短路并返回
+    /// 可读错误 ⇒ 既能断言「账号 → 条目」的映射，又**不会打真实上游**。
     #[tokio::test]
     async fn checkin_status_route_maps_seeded_account_identity() {
         let _guard = test_guard();
@@ -7177,7 +7188,9 @@ mod tests {
             json!([{
                 "id": "global-checkin-1",
                 "uid": "uid-global-checkin",
-                "email": "gc@example.com"
+                "email": "gc@example.com",
+                "access_token": {"$wbEncrypted": 1, "envelope": "…"},
+                "refresh_token": {"$wbEncrypted": 1, "envelope": "…"},
             }]),
         );
 
@@ -7201,11 +7214,11 @@ mod tests {
             "email 必须来自 account_display_name（email 优先）：{body}"
         );
 
-        // Global 的短路分支必须**明确报不支持**，而不是伪造一个「已签到」。
-        assert_eq!(items[0]["ok"], json!(false), "Global 不得伪造成功：{body}");
+        // 信封凭据在入口短路，不得伪造「已签到」，并且必须有可读错误。
+        assert_eq!(items[0]["ok"], json!(false), "不得伪造成功：{body}");
         assert!(
             items[0]["error"].is_string(),
-            "Global 必须带明确错误文案：{body}"
+            "必须带明确错误文案：{body}"
         );
     }
 

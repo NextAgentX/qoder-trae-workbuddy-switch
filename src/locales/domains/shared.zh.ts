@@ -72,6 +72,7 @@ export const zh = {
   "shared.poolStatus.expired": "积分过期",
   "shared.poolStatus.noCredits": "零积分",
   "shared.poolStatus.excluded": "已排除",
+  "shared.poolStatus.riskPaused": "风控暂停",
 
   // ---- 网关账号池卡（components/gateway/account-pool-card.tsx，两侧共用）----
   /* P3：接入片段的**字段标签**统一在这里（原来 WB 与 Trae 各有一套）。
@@ -438,6 +439,7 @@ export const zh = {
   "shared.gateway.pool.tile.expired": "积分过期",
   "shared.gateway.pool.tile.zeroCredits": "零积分",
   "shared.gateway.pool.tile.excluded": "已排除",
+  "shared.gateway.pool.tile.riskPaused": "风控暂停",
   // Qoder 独有的一格：上游 429 按**模型**报 ⇒ 账号本身可用、但有模型级冷却。
   "shared.gateway.pool.tile.modelCooling": "模型冷却",
   // 模型冷却徽标（issue #88）：**必须带解冻时刻**，否则「N 个模型限流」等于没说。
@@ -476,6 +478,7 @@ export const zh = {
   "shared.gateway.pool.unpin": "取消指定",
   "shared.gateway.pool.pinned": "已指定",
   "shared.gateway.pool.revive": "恢复",
+  "shared.gateway.pool.reviveRisk": "解除暂停",
   // 「恢复」出口的结果文案 —— **两平台共用**（同一件事同一做法）：WorkBuddy 与 Trae
   // 的禁用都是终态，都要靠这个出口解除。放在 shared 而不是各自的页面命名空间。
   "shared.gateway.pool.reviveDone": "已恢复：该账号重新参与选号",

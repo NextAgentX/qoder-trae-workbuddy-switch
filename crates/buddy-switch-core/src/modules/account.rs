@@ -461,6 +461,26 @@ pub fn account_display_name(acc: &Value) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// 自动任务按账号独立抖动时使用的**稳定账号标识**（issue #308）。
+///
+/// WorkBuddy 优先取账号记录的主键 `id`，老记录缺 `id` 时回落 `uid`；
+/// 绝不使用昵称 / 邮箱这类可能被改写或重名的展示名。
+pub fn schedule_account_id(acc: &Value) -> Option<String> {
+    ["id", "uid"]
+        .iter()
+        .find_map(|key| get_str(acc, key))
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// 当前轮次只执行 `only` 里的账号。`None` 表示不做过滤（全量轮次 / 启动补跑 / 手动入口）。
+/// 缺稳定 id 的账号在带过滤的轮次里不会被执行（调用方对此类账号会回退整任务派发）。
+pub fn included_in_schedule_filter(acc: &Value, only: Option<&HashSet<String>>) -> bool {
+    match only {
+        None => true,
+        Some(ids) => schedule_account_id(acc).is_some_and(|id| ids.contains(&id)),
+    }
+}
+
 /// 账号库里某个 uid 的**展示名**（`nickname` → `email`）；库里没有该 uid 时返回 `None`。
 ///
 /// # 为什么需要它（2026-09-24 用户报障：区域页签显示一串 UUID）

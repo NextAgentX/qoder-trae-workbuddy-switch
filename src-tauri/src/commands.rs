@@ -3313,7 +3313,23 @@ pub async fn gateway_status(app: tauri::AppHandle) -> Value {
         let mut pool = state.pool.write().await;
         // 先与账号库对齐（否则「刚导入、还没发过请求」的账号不在池里 ⇒ 页面显示空池）。
         buddy_switch_gateway::sync_pool_with_accounts(&mut pool);
-        view.fill_pool(&pool, buddy_switch_gateway::timeutil::now_ms());
+        let now_ms = buddy_switch_gateway::timeutil::now_ms();
+        view.fill_pool(&pool, now_ms);
+        drop(pool);
+        // issue #312：把风控持久化暂停叠加到池视图（状态 + 计数格），否则被暂停账号
+        // 看起来「可用」却一个请求都不落，且界面没有恢复入口。
+        for (region, realm) in [("cn", "cn"), ("global", "global")] {
+            let summary = view.pools.entry(region.to_string()).or_default();
+            buddy_switch_gateway::risk_controls::annotate_pool_view(
+                summary,
+                &mut view.accounts,
+                &state.risk_store,
+                "workbuddy",
+                region,
+                Some(realm),
+                now_ms as u64,
+            );
+        }
     }
     view.last_error = state.last_error.read().await.clone();
 

@@ -678,6 +678,26 @@ export interface SessionGroupLinkReport {
   error?: string;
 }
 
+export interface SessionReplicaClaimReport {
+  scannedAccounts: number;
+  candidateGroups: number;
+  createdGroups: number;
+  updatedGroups: number;
+  alreadyLinkedGroups: number;
+  linkedMembers: number;
+  skippedDivergent: number;
+  skippedUnavailable: number;
+  skippedAmbiguous: number;
+  conflicts: number;
+}
+
+export interface SessionReplicaClaimResult {
+  status: "ok";
+  client: SessionGroupClient;
+  variantScope?: WbVariant;
+  report: SessionReplicaClaimReport;
+}
+
 /**
  * 一份会话在某个账号里的副本（= copy ledger 的一条边的**一端**）—— P8 T02。
  *
@@ -2363,6 +2383,8 @@ export interface GatewayPoolSummary {
    * 数字与事实不符（本仓对「同一个量显示成两个互相矛盾的值」零容忍）。
    */
   excluded?: number;
+  /** 被风控持久化暂停的账号数（互斥态，issue #312）。缺失时按 0。 */
+  riskPaused?: number;
   /**
    * **状态可用、但在途已满**的账号数（**正交计数，已含在 `available` 里**）。
    *
@@ -2380,7 +2402,15 @@ export interface GatewayPoolSummary {
 export interface GatewayPoolAccount {
   uid: string;
   name: string;
-  status: "available" | "cooling" | "disabled" | "needs_relogin" | "expired" | "no_credits" | "excluded";
+  status:
+    | "available"
+    | "cooling"
+    | "disabled"
+    | "needs_relogin"
+    | "expired"
+    | "no_credits"
+    | "excluded"
+    | "risk_paused";
   /** 剩余积分；`null` = 尚未刷新过（未知），显示为「—」。 */
   credits: number | null;
   cooldownReason?: string | null;
@@ -2402,6 +2432,10 @@ export interface GatewayPoolAccount {
   excluded?: boolean;
   /** 排除备注（为什么排除）。 */
   excludedNote?: string | null;
+  /** 被风控持久化暂停（issue #312）：路由会跳过该账号，需要人工解除暂停。 */
+  riskPaused?: boolean;
+  /** 风控暂停原因。 */
+  riskPausedReason?: string | null;
   /**
    * 凭据已失效（`needs_relogin`，issue #297）。与 `disabled` 分开：
    * 这个要**重新登录**，那个是池内禁用；选号按它硬过滤。

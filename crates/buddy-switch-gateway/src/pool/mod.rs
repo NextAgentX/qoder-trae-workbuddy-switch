@@ -104,6 +104,13 @@ pub struct PoolSummary {
     /// 不变量：`available + cooling + disabled + needs_relogin + expired +
     /// zero_credits + excluded == total`。
     pub excluded: usize,
+    /// **被风控持久化暂停**（`AccountRiskState::Paused`）的账号数（issue #312，互斥态）。
+    ///
+    /// 风控暂停会直接让路由跳过该账号，但底层池并不知道这份状态（`RiskStore`
+    /// 是独立于池的存储）⇒ 管理面视图组装后由
+    /// [`crate::risk_controls::annotate_pool_view`] 把原本计入 `available` 的
+    /// 暂停账号改记到本字段，避免卡片显示「可路由」却实际一个请求都不落它。
+    pub risk_paused: usize,
     /// **状态可用、但在途已满**的账号数（**正交计数，已计入** `available`，2026-10-17 新增）。
     ///
     /// 为什么单列而不做第七个互斥态：账号本身是好的（凭据、余额、冷却、排除都没问题），

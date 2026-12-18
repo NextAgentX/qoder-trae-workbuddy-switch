@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { FolderOpen, Loader2, MessageSquare, TriangleAlert } from "lucide-react";
 
@@ -93,34 +93,50 @@ export function ExtSessionDrawer({
   /** 逐条结果（部分失败时**如实列出**失败的那些，不把整批说成成功）。 */
   const [failures, setFailures] = useState<Array<{ title: string; error: string }>>([]);
 
+  /**
+   * ★ issue #315：后端三个命令的入参都是 **uid**（会话目录按 uid 分家），不是本地账号 id。
+   * 传 account.id 在多数账号上会读到空会话 / 复制失败，且记忆迁移也会找不到目录。
+   */
+  const sourceUid = account.uid?.trim() ?? "";
+  const usableTargets = useMemo(
+    () => targets.filter((item): item is AccountMeta & { uid: string } => Boolean(item.uid?.trim())),
+    [targets],
+  );
+
   const reload = useCallback(async () => {
     setLoading(true);
     setError(null);
     setFailures([]);
+    if (!sourceUid) {
+      setResponse(null);
+      setError(t("sessions.ext.uidMissing"));
+      setLoading(false);
+      return;
+    }
     try {
-      const res = await listExtSessions(client, account.id);
+      const res = await listExtSessions(client, sourceUid);
       setResponse(res);
       // 默认**全选**：复制是加法（新 id、不覆盖）⇒ 默认带走全部是安全且省事的。
       setPicked(new Set(res.sessions.map((session) => session.id)));
       // 预选目标（见 `initialTargetId`）；没有预选值时才回落第一个候选。
       const preferred = initialTargetId
-        ? targets.find((item) => item.id === initialTargetId)
+        ? usableTargets.find((item) => item.id === initialTargetId)
         : undefined;
-      setTargetId(preferred?.id ?? targets[0]?.id ?? null);
+      setTargetId(preferred?.id ?? usableTargets[0]?.id ?? null);
     } catch (cause) {
       setResponse(null);
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setLoading(false);
     }
-  }, [client, account.id, targets, initialTargetId]);
+  }, [client, sourceUid, usableTargets, initialTargetId, t]);
 
   useEffect(() => {
     if (open) void reload();
   }, [open, reload]);
 
   const sessions: ExtSession[] = response?.sessions ?? [];
-  const target = targets.find((item) => item.id === targetId) ?? null;
+  const target = usableTargets.find((item) => item.id === targetId) ?? null;
   const allPicked = sessions.length > 0 && picked.size === sessions.length;
 
   /**
@@ -143,8 +159,8 @@ export function ExtSessionDrawer({
       if (picked.size > 0) {
         const report = await copyExtSessions(
           client,
-          account.id,
-          target.id,
+          sourceUid,
+          target.uid,
           sessions.filter((session) => picked.has(session.id)).map((session) => ({
             workspaceHash: session.workspaceHash,
             conversationId: session.id,
@@ -172,7 +188,7 @@ export function ExtSessionDrawer({
         /* 记忆合并的失败**不影响**会话复制的结果：这里单独报，并把后端的原话带上
            （「没有记忆文件」/「结构认不出：现有键 foo, bar」都是可行动的信息）。 */
         try {
-          const merged = await migrateCodebuddyIdeMemory(account.id, target.id);
+          const merged = await migrateCodebuddyIdeMemory(sourceUid, target.uid);
           toast.success(
             t("sessions.ext.memoryMerged", {
               count: merged.appended,
@@ -298,11 +314,11 @@ export function ExtSessionDrawer({
               </div>
 
               <h4 className="mb-2 mt-4 text-[12.5px] font-semibold">{t("sessions.ext.target")}</h4>
-              {targets.length === 0 ? (
+              {usableTargets.length === 0 ? (
                 <p className="text-xs text-muted-foreground">{t("sessions.ext.noTarget")}</p>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
-                  {targets.map((item) => (
+                  {usableTargets.map((item) => (
                     <Button
                       key={item.id}
                       type="button"

@@ -722,8 +722,9 @@ function RegionPoolCard({ region }: { region: Region }) {
   async function onRevive(uid: string) {
     setRevivingUid(uid);
     try {
+      const wasRiskPaused = accounts.some((account) => account.uid === uid && account.riskPaused);
       const result = await api.reviveGatewayAccount(uid);
-      if (result.revived) {
+      if (result.revived || wasRiskPaused) {
         toast.success(t("shared.gateway.pool.reviveDone"));
       } else {
         // 幂等：本来可用。不是错误，但也别谎称「已恢复」。

@@ -291,10 +291,22 @@ pub async fn run_cat_cycle() -> Value {
 /// [`run_cat_cycle_for_with`]。二者共享同一段主循环逻辑（与 `run_cat_cycle_for`
 /// :502/:510 的结构完全同构）。
 pub async fn run_cat_cycle_for(region: Region) -> Value {
+    run_cat_cycle_for_filtered(region, None).await
+}
+
+/// 带账号过滤的夜猫子周期（issue #308：按账号独立抖动时只执行到点账号）。
+pub async fn run_cat_cycle_for_filtered(
+    region: Region,
+    only: Option<&std::collections::HashSet<String>>,
+) -> Value {
     if region != Region::Cn {
         return json!({"status": "unsupported", "reason": "cat is CN only"});
     }
-    run_cat_cycle_for_with(region, now_ms(), load_accounts_for(region), &RealCatIo).await
+    let accounts = load_accounts_for(region)
+        .into_iter()
+        .filter(|account| crate::modules::account::included_in_schedule_filter(account, only))
+        .collect();
+    run_cat_cycle_for_with(region, now_ms(), accounts, &RealCatIo).await
 }
 
 /// 可注入版本：时钟、账号与 HTTP 取值点均由调用方提供，便于单测**驱动真实入口**且不发网络。

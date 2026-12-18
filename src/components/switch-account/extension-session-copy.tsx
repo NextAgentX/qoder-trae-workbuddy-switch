@@ -28,7 +28,16 @@ export function ExtensionSessionCopy({ client, sourceUid, selected, onChange }: 
     setError(undefined);
     onChange([]);
     void listExtSessions(client, sourceUid).then((result) => {
-      if (active) setSessions(result.sessions);
+      if (!active) return;
+      setSessions(result.sessions);
+      // issue #316：会话列表加载完后默认全选。用户在重启确认框里点确认本来就是显式动作；
+      // 默认一条不选会让人以为「切换会带会话」，实际却复制 0 条。
+      onChange(
+        result.sessions.map((session) => ({
+          workspaceHash: session.workspaceHash,
+          conversationId: session.id,
+        })),
+      );
     }).catch((reason) => {
       if (active) setError(asError(reason));
     }).finally(() => {

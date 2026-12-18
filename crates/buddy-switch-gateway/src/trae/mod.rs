@@ -396,7 +396,9 @@ impl Default for TraeGatewayConfig {
             capture_enabled: false,
             max_mode: true,
             budget_inject: false,
-            max_mode_wire: false,
+            // issue #310：Max Mode 默认开启，请求侧也必须真的切到 __max（__dev + is_max_mode
+            // 不足以让上游按 Max 通道处理）。可通过关闭 max_mode 回到默认窗口。
+            max_mode_wire: true,
             auto_failover: false,
             auth_401: false,
             plan_limit_model_scope: false,
@@ -419,6 +421,12 @@ impl TraeGatewayConfig {
                 // 手工改过的其它值原样保留。
                 if config.max_body_mb == crate::state::LEGACY_DEFAULT_MAX_BODY_MB {
                     config.max_body_mb = crate::state::DEFAULT_MAX_BODY_MB;
+                }
+                // issue #310：旧版本把灰度开关 max_mode_wire 固化为 false（且界面没有入口），
+                // 导致升级后 Max Mode 仍只发 __dev + is_max_mode、上下文不生效。
+                // 统一迁移为 true；关闭 Max Mode 的总开关即可回到默认窗口。
+                if !config.max_mode_wire {
+                    config.max_mode_wire = true;
                 }
                 return config;
             }
@@ -1010,7 +1018,7 @@ pub async fn status_view(
         .map(|record| record.prefix)
         .unwrap_or_default();
 
-    let (summary, accounts, diagnose) = {
+    let (mut summary, mut accounts, diagnose) = {
         let mut pools = state.pools.lock().await;
         let pool = pools
             .entry(variant)
@@ -1018,6 +1026,16 @@ pub async fn status_view(
         pool.sync_for(variant);
         (pool.summary(now), pool.status_list(now), pool.diagnose(now))
     };
+    // issue #312：风控暂停的账号同样会被路由过滤，把状态叠加到池视图并给出原因。
+    crate::risk_controls::annotate_pool_view(
+        &mut summary,
+        &mut accounts,
+        &state.risk_store,
+        "trae",
+        region_of_variant(variant).as_str(),
+        None,
+        core_config::now_ms() as u64,
+    );
     view.pool = summary;
 
     let mut body = match serde_json::to_value(&view) {
@@ -1288,6 +1306,10 @@ mod tests {
             crate::pool::PREFERRED_SEQUENTIAL,
             "默认顺序：固定一个号、限流才换（复用上游前缀缓存）"
         );
+        assert!(
+            config.max_mode_wire,
+            "issue #310：Max Mode 默认开启时请求侧默认切 __max，否则 Max Mode 不生效"
+        );
         // ★ A03：结算回读探针默认关，且不内置 host（不写死上游）。
         assert!(
             !config.session_usage_readback,
@@ -1427,6 +1449,7 @@ mod tests {
         // 只开预算：提示 Max 请求侧还没开（`__max` 未验证）。
         let budget_only = TraeGatewayConfig {
             budget_inject: true,
+            max_mode_wire: false,
             ..Default::default()
         };
         let warnings = capability_warnings(&budget_only, TraeVariant::TraeMerged);

@@ -1658,6 +1658,7 @@ type SessionGroupsAction =
   | "previewSessionGroupPair" | "syncSessionGroupPair" | "syncSessionGroupUnify"
   | "syncSessionGroupSafeBatch" | "addSessionGroupMember" | "unlinkSessionGroupMember"
   | "deleteSessionGroup" | "copyLinkedSessions" | "copySessionsCross"
+  | "claimExistingReplicas"
   | "vscodeRestartPrecheck" | "getCodebuddyIdeStatus";
 
 /** Both hosts receive the upstream method name and its camelCase arguments. */
@@ -1695,7 +1696,7 @@ export function syncSessionGroupPair(args: SessionGroupPairArgs & {
 }
 
 export function syncSessionGroupUnify(args: Omit<SessionGroupArgs, "client"> & {
-  client: "workbuddy" | "vscodeExt";
+  client: SessionGroupClient;
   sourceMemberId: string;
   targets: { targetMemberId: string; previewToken: string; mode: Exclude<SessionSyncMode, "statusOnly"> }[];
   restart?: boolean;
@@ -1738,6 +1739,13 @@ export function copyLinkedSessions(args: SessionGroupContext & {
   restart?: boolean;
 }): Promise<SessionGroupLinkReport> {
   return sessionGroupsAction("copyLinkedSessions", args);
+}
+
+export function claimExistingReplicas(
+  client: SessionGroupClient,
+  variantScope?: WbVariant,
+): Promise<import("@/lib/types").SessionReplicaClaimResult> {
+  return sessionGroupsAction("claimExistingReplicas", { client, variantScope });
 }
 
 export function copySessionsCross(

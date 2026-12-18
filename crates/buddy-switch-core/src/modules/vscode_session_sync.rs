@@ -609,6 +609,312 @@ fn ready_content(
 }
 
 // ---------------------------------------------------------------------------
+// 认领已有同内容副本（issue #316）
+// ---------------------------------------------------------------------------
+
+/// 扫描候选账号：uid 是文件系统身份，account_id 仅用于展示，variant 用于跨档位成员归属。
+#[derive(Debug, Clone)]
+pub(crate) struct ReplicaScanAccount {
+    pub uid: String,
+    pub account_id: Option<String>,
+    pub variant: WbVariant,
+}
+
+#[derive(Debug, Clone)]
+struct ReplicaCandidate {
+    uid: String,
+    session_id: String,
+    account_id: Option<String>,
+    variant: WbVariant,
+}
+
+struct PreparedReplicaCluster {
+    members: Vec<ReplicaCandidate>,
+    baseline: crate::modules::session_link::NormalizedContent,
+}
+
+/// 扫描已有同内容跨账号副本并建立关联组，不复制/改写任何会话文件。
+///
+/// 候选先按 `(workspaceHash, createdAt, title)` 同源指纹收敛，再逐条读取正文归一化摘要：
+/// 只有全部可读、且最短成员的 `line_digests` 是其余每个成员的**前缀**（相等或前缀）时才并组，
+/// 因此真分歧族会保留并列显示而不会被误并。基线取最短成员，后续任一副本推进后，
+/// 其余副本都能按既有 `decide_sync` 规则识别为可 `fastForward`。
+pub(crate) fn claim_existing_replicas_in(
+    spec: SessionStoreSpec,
+    root: &Path,
+    paths: &SessionPaths,
+    isolate_variant: bool,
+    group_variant: WbVariant,
+    accounts: &[ReplicaScanAccount],
+) -> Result<Value, String> {
+    use crate::modules::session_link::{LinkGroup, LinkMember};
+    use std::collections::BTreeMap;
+
+    let mut seen_uids = BTreeSet::new();
+    let mut clusters: BTreeMap<(String, String, String), Vec<ReplicaCandidate>> = BTreeMap::new();
+    let mut scanned_accounts = 0usize;
+    for account in accounts {
+        if !vscode_session::is_safe_uid(&account.uid) || !seen_uids.insert(account.uid.clone()) {
+            continue;
+        }
+        scanned_accounts += 1;
+        let index = conversation_index(spec, root, &account.uid);
+        for (session_id, locator) in index {
+            let Some(created_at) = locator.created_at else {
+                continue;
+            };
+            if created_at.trim().is_empty()
+                || locator.title.trim().is_empty()
+                || locator.title == "(无标题)"
+            {
+                continue;
+            }
+            clusters
+                .entry((locator.workspace_hash, created_at, locator.title))
+                .or_default()
+                .push(ReplicaCandidate {
+                    uid: account.uid.clone(),
+                    session_id,
+                    account_id: account.account_id.clone(),
+                    variant: account.variant,
+                });
+        }
+    }
+
+    let mut prepared = Vec::new();
+    let mut candidate_groups = 0usize;
+    let mut skipped_divergent = 0usize;
+    let mut skipped_unavailable = 0usize;
+    let mut skipped_ambiguous = 0usize;
+    for ((workspace_hash, _, _), members) in clusters {
+        if members.len() < 2 {
+            continue;
+        }
+        // 同一账号同一指纹下出现多个会话（例如同秒创建的同名会话）无法判定血缘，直接跳过。
+        let distinct_uids: BTreeSet<&str> = members.iter().map(|m| m.uid.as_str()).collect();
+        if distinct_uids.len() != members.len() {
+            skipped_ambiguous += 1;
+            continue;
+        }
+        candidate_groups += 1;
+        let mut snapshots = Vec::with_capacity(members.len());
+        let mut unavailable = false;
+        for member in &members {
+            let dir = conversation_dir(spec, root, &member.uid, &workspace_hash, &member.session_id);
+            match vscode_session_link::read_session_content(&dir, &member.session_id) {
+                ContentState::Ready(snapshot) => snapshots.push(snapshot),
+                _ => {
+                    unavailable = true;
+                    break;
+                }
+            }
+        }
+        if unavailable {
+            skipped_unavailable += 1;
+            continue;
+        }
+        let Some(base_index) = snapshots
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, snapshot)| {
+                (
+                    snapshot.normalized.line_digests.len(),
+                    snapshot.normalized.total_digest.clone(),
+                )
+            })
+            .map(|(index, _)| index)
+        else {
+            continue;
+        };
+        let base = &snapshots[base_index].normalized;
+        if base.line_digests.is_empty() {
+            skipped_unavailable += 1;
+            continue;
+        }
+        if snapshots.iter().any(|snapshot| {
+            !snapshot
+                .normalized
+                .line_digests
+                .starts_with(&base.line_digests)
+        }) {
+            skipped_divergent += 1;
+            continue;
+        }
+        prepared.push(PreparedReplicaCluster {
+            members,
+            baseline: base.clone(),
+        });
+    }
+
+    if prepared.is_empty() {
+        return Ok(json!({
+            "scannedAccounts": scanned_accounts,
+            "candidateGroups": candidate_groups,
+            "createdGroups": 0,
+            "updatedGroups": 0,
+            "alreadyLinkedGroups": 0,
+            "linkedMembers": 0,
+            "skippedDivergent": skipped_divergent,
+            "skippedUnavailable": skipped_unavailable,
+            "skippedAmbiguous": skipped_ambiguous,
+            "conflicts": 0,
+        }));
+    }
+
+    let summary = session_link::with_link_store_write(paths, |store| {
+        let mut created_groups = 0usize;
+        let mut updated_groups = 0usize;
+        let mut already_linked_groups = 0usize;
+        let mut linked_members = 0usize;
+        let mut conflicts = 0usize;
+        for cluster in &prepared {
+            let matching: Vec<usize> = store
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| {
+                    cluster.members.iter().any(|candidate| {
+                        session_link::find_member(group, &candidate.uid, &candidate.session_id)
+                            .is_some()
+                    })
+                })
+                .map(|(index, _)| index)
+                .collect();
+            if matching.len() > 1 {
+                conflicts += 1;
+                continue;
+            }
+            if let Some(&index) = matching.first() {
+                if isolate_variant && store.groups[index].variant != group_variant {
+                    conflicts += 1;
+                    continue;
+                }
+            }
+            let new_group = matching.is_empty();
+            let index = match matching.first().copied() {
+                Some(index) => index,
+                None => {
+                    store.groups.push(LinkGroup {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        variant: if isolate_variant {
+                            group_variant
+                        } else {
+                            cluster.members[0].variant
+                        },
+                        created_at: now_ms(),
+                        members: Vec::new(),
+                        pair_bases: Vec::new(),
+                    });
+                    store.groups.len() - 1
+                }
+            };
+            let group = &mut store.groups[index];
+            let mut added_any = false;
+            let mut member_ids = Vec::with_capacity(cluster.members.len());
+            for candidate in &cluster.members {
+                let member_variant = if isolate_variant {
+                    group_variant
+                } else {
+                    candidate.variant
+                };
+                let member_id = match session_link::find_member(
+                    group,
+                    &candidate.uid,
+                    &candidate.session_id,
+                )
+                .map(|member| member.member_id.clone())
+                {
+                    Some(member_id) => {
+                        let was_active = group
+                            .members
+                            .iter()
+                            .find(|member| member.member_id == member_id)
+                            .is_some_and(|member| member.state == MemberState::Active);
+                        if !was_active {
+                            session_link::set_member_state(group, &member_id, MemberState::Active);
+                            linked_members += 1;
+                            added_any = true;
+                        }
+                        if let Some(member) = group
+                            .members
+                            .iter_mut()
+                            .find(|member| member.member_id == member_id)
+                        {
+                            member.variant = Some(member_variant);
+                            if member.account_id.is_none() {
+                                member.account_id = candidate.account_id.clone();
+                            }
+                        }
+                        member_id
+                    }
+                    None => {
+                        let member_id = uuid::Uuid::new_v4().to_string();
+                        session_link::add_active_member(
+                            group,
+                            LinkMember {
+                                member_id: member_id.clone(),
+                                account_id: candidate.account_id.clone(),
+                                uid: candidate.uid.clone(),
+                                session_id: candidate.session_id.clone(),
+                                variant: Some(member_variant),
+                                state: MemberState::Active,
+                                linked_at: now_ms(),
+                                last_synced_at: None,
+                            },
+                        );
+                        linked_members += 1;
+                        added_any = true;
+                        member_id
+                    }
+                };
+                member_ids.push(member_id);
+            }
+            let mut missing_pairs = Vec::new();
+            for (i, left) in member_ids.iter().enumerate() {
+                for right in &member_ids[i + 1..] {
+                    if session_link::find_pair_base(group, left, right).is_none() {
+                        missing_pairs.push((left.clone(), right.clone()));
+                    }
+                }
+            }
+            if !missing_pairs.is_empty() {
+                let baseline_ref = uuid::Uuid::new_v4().to_string();
+                session_link::save_baseline(paths, &baseline_ref, &cluster.baseline)?;
+                for (left, right) in missing_pairs {
+                    session_link::set_pair_base(
+                        group,
+                        &left,
+                        &right,
+                        &baseline_ref,
+                        NORMALIZATION_VERSION,
+                    );
+                }
+            }
+            if new_group {
+                created_groups += 1;
+            } else if added_any {
+                updated_groups += 1;
+            } else {
+                already_linked_groups += 1;
+            }
+        }
+        Ok(json!({
+            "scannedAccounts": scanned_accounts,
+            "candidateGroups": candidate_groups,
+            "createdGroups": created_groups,
+            "updatedGroups": updated_groups,
+            "alreadyLinkedGroups": already_linked_groups,
+            "linkedMembers": linked_members,
+            "skippedDivergent": skipped_divergent,
+            "skippedUnavailable": skipped_unavailable,
+            "skippedAmbiguous": skipped_ambiguous,
+            "conflicts": conflicts,
+        }))
+    })?;
+    Ok(summary)
+}
+
+// ---------------------------------------------------------------------------
 // R2：切换预览（design §4 / §6）
 // ---------------------------------------------------------------------------
 
@@ -3275,5 +3581,154 @@ mod tests {
             composed.contains(&backup_dir.to_string_lossy().to_string()),
             "{composed}"
         );
+    }
+
+    fn seed_existing_replica(
+        fixture: &Fixture,
+        uid: &str,
+        workspace_hash: &str,
+        conv_id: &str,
+        created_at: &str,
+        title: &str,
+        texts: &[&str],
+    ) {
+        let ws_dir = vscode_session::history_root(&fixture.root, uid).join(workspace_hash);
+        write(
+            &ws_dir.join("index.json"),
+            &json!({
+                "conversations": [{
+                    "id": conv_id, "type": "craft", "name": title,
+                    "createdAt": created_at,
+                    "lastMessageAt": "2026-09-16T05:22:25.406Z",
+                }],
+                "current": conv_id,
+            })
+            .to_string(),
+        );
+        let conv_dir = ws_dir.join(conv_id);
+        let mut messages = Vec::new();
+        for (index, text) in texts.iter().enumerate() {
+            let msg_id = format!("{:032x}", index + 1);
+            let req_id = format!("{:032x}", 100 + index + 1);
+            messages.push(json!({
+                "id": msg_id, "type": "text", "role": "user", "isComplete": true,
+            }));
+            write_message(&conv_dir, &msg_id, "user", &req_id, text);
+        }
+        write(
+            &conv_dir.join("index.json"),
+            &json!({ "messages": messages }).to_string(),
+        );
+    }
+
+    /// issue #316 验收 3：同内容/前缀副本建组并基线化，真分歧族不误并；
+    /// 建组后可预览为 fastForward 并同步成功、更新 lastSyncedAt；重复扫描幂等。
+    #[test]
+    fn claim_existing_replicas_groups_identical_or_prefix_only() {
+        let fixture = Fixture::new("claim-replicas");
+        let ws_same = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
+        let created = "2026-09-15T07:47:01.550Z";
+        // 同内容族：A/B 各 2 条，C 为 3 条（前 2 条与 A/B 相同）→ 可建组并快进。
+        seed_existing_replica(&fixture, "uid-a", ws_same, "a0000000000000000000000000000001", created, "前缀族", &["你好", "在的"]);
+        seed_existing_replica(&fixture, "uid-b", ws_same, "b0000000000000000000000000000002", created, "前缀族", &["你好", "在的"]);
+        seed_existing_replica(&fixture, "uid-c", ws_same, "c0000000000000000000000000000003", created, "前缀族", &["你好", "在的", "新增内容"]);
+        // 真分歧族：D/E 第二条内容不同 → 必须跳过，不能误并。
+        let ws_div = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
+        seed_existing_replica(&fixture, "uid-d", ws_div, "d0000000000000000000000000000004", created, "分歧族", &["问题", "答案甲"]);
+        seed_existing_replica(&fixture, "uid-e", ws_div, "e0000000000000000000000000000005", created, "分歧族", &["问题", "答案乙"]);
+
+        let accounts: Vec<ReplicaScanAccount> = ["uid-a", "uid-b", "uid-c", "uid-d", "uid-e"]
+            .into_iter()
+            .map(|uid| ReplicaScanAccount {
+                uid: uid.to_string(),
+                account_id: Some(format!("acc-{uid}")),
+                variant: WbVariant::Cn,
+            })
+            .collect();
+        let paths = fixture.paths();
+        let report = claim_existing_replicas_in(
+            VSCODE_STORE,
+            &fixture.root,
+            &paths,
+            false,
+            WbVariant::Cn,
+            &accounts,
+        )
+        .unwrap();
+        assert_eq!(report["createdGroups"], json!(1), "{report}");
+        assert_eq!(report["linkedMembers"], json!(3), "{report}");
+        assert_eq!(report["skippedDivergent"], json!(1), "{report}");
+        let store = match session_link::load_store(&paths) {
+            StoreState::Ready(store) => store,
+            other => panic!("关联表不可用：{other:?}"),
+        };
+        assert_eq!(store.groups.len(), 1);
+        assert_eq!(
+            store.groups[0]
+                .members
+                .iter()
+                .filter(|member| member.state == MemberState::Active)
+                .count(),
+            3
+        );
+        assert!(
+            store.groups[0]
+                .members
+                .iter()
+                .all(|member| member.uid != "uid-d" && member.uid != "uid-e"),
+            "真分歧族不得被并入"
+        );
+
+        let target_a = json!({"id": "acc-uid-a", "uid": "uid-a"});
+        let preview =
+            links_preview_at(&fixture.root, &paths, "uid-c", &target_a).unwrap();
+        let groups = preview["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1, "{preview}");
+        assert_eq!(groups[0]["verdict"], "fastForward", "{preview}");
+        assert_eq!(groups[0]["availableModes"], json!(["fastForward"]));
+        assert_eq!(groups[0]["recordCount"]["source"], 3);
+        assert_eq!(groups[0]["recordCount"]["target"], 2);
+        assert_eq!(groups[0]["recordCount"]["baseline"], 2);
+        let group_id = groups[0]["groupId"].as_str().unwrap().to_string();
+        let token = groups[0]["previewToken"].as_str().unwrap().to_string();
+        let synced = sync_selected_at(
+            &fixture.root,
+            &paths,
+            "uid-c",
+            &target_a,
+            &[selection(&group_id, &token, SyncMode::FastForward)],
+        )
+        .unwrap();
+        assert_eq!(synced["synced"].as_array().unwrap().len(), 1, "{synced}");
+        assert!(synced["errors"].as_array().unwrap().is_empty(), "{synced}");
+        let store = match session_link::load_store(&paths) {
+            StoreState::Ready(store) => store,
+            other => panic!("关联表不可用：{other:?}"),
+        };
+        assert!(
+            store.groups[0]
+                .members
+                .iter()
+                .find(|member| member.uid == "uid-a")
+                .and_then(|member| member.last_synced_at)
+                .is_some(),
+            "同步成功后 lastSyncedAt 必须更新"
+        );
+
+        // 再次扫描：已关联组计入 alreadyLinkedGroups，不重建、不增加成员。
+        let again = claim_existing_replicas_in(
+            VSCODE_STORE,
+            &fixture.root,
+            &paths,
+            false,
+            WbVariant::Cn,
+            &accounts,
+        )
+        .unwrap();
+        assert_eq!(again["createdGroups"], json!(0), "{again}");
+        assert_eq!(again["updatedGroups"], json!(0), "{again}");
+        assert_eq!(again["alreadyLinkedGroups"], json!(1), "{again}");
+        assert_eq!(again["linkedMembers"], json!(0), "{again}");
+        assert_eq!(again["skippedDivergent"], json!(1), "{again}");
     }
 }

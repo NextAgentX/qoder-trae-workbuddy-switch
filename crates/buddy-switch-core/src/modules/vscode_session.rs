@@ -312,10 +312,10 @@ pub fn list_sessions_in(root: &Path, client: ExtClient, uid: &str) -> Value {
 
     if let Ok(entries) = std::fs::read_dir(&history) {
         for entry in entries.flatten() {
-            let ws_dir = entry.path();
-            if !ws_dir.is_dir() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
+            let ws_dir = entry.path();
             // 工作区目录名原样透传（不重算 md5，见模块文档）。
             let workspace_hash = entry.file_name().to_string_lossy().to_string();
             let Some(index) = read_json(&ws_dir.join("index.json")) else {
@@ -326,9 +326,9 @@ pub fn list_sessions_in(root: &Path, client: ExtClient, uid: &str) -> Value {
                 skipped += 1;
                 continue;
             };
-            // ★ 本工作区只扫一次（issue #243）：把「哪些会话目录下有消息文件」提前
-            //   建成集合，逐条 hasHistory 变成 O(1) 查询。
-            let history_ids = conversations_with_message_files(&ws_dir);
+            // ★ issue #316：本工作区只做一次浅层目录枚举，不再逐会话读 index.json / 枚举 messages/。
+            //   hasHistory 是列表展示用的保守信号；正文是否真实可读由复制/预览路径按需精确判定。
+            let history_ids = session_dirs_in_workspace(&ws_dir);
             for conversation in conversations {
                 let Some(id) = conversation
                     .get("id")
@@ -351,9 +351,9 @@ pub fn list_sessions_in(root: &Path, client: ExtClient, uid: &str) -> Value {
                         .unwrap_or("(无标题)"),
                     "updatedAt": conversation_updated_at(conversation),
                     "type": conversation.get("type").and_then(Value::as_str).unwrap_or(""),
-                    // ★ issue #243：hasHistory 两级判据。
-                    //   ① 索引里 messages 非空 ⇒ true（绝大多数会话命中这里，零额外 I/O）；
-                    //   ② 否则看本工作区一次预扫的集合里是否出现了这个会话目录。
+                    // ★ issue #316：hasHistory 只做 O(1) 判断：
+                    //   ① 工作区索引条目自带非空 messages ⇒ true；
+                    //   ② 否则会话子目录存在 ⇒ true（不深入读取该目录的 index.json / messages/）。
                     "hasHistory": has_history,
                 }));
             }
@@ -416,8 +416,8 @@ fn time_to_ms(value: Option<&Value>) -> i64 {
 
 /// 索引条目里是否已带非空 `messages`（hasHistory 的第一级判据）。
 ///
-/// 抽出来是为了让**列表路径**与磁盘预扫（[`conversations_with_message_files`]）
-/// 共用同一份判据：两处各写一遍的话，将来只改一处就会出现「列表说有、复制说没有」的静默分歧。
+/// 抽出来是为了让列表路径与复制/预览路径共用同一份判据：两处各写一遍的话，
+/// 将来只改一处就会出现「列表说有、复制说没有」的静默分歧。
 fn conversation_has_indexed_messages(conversation: &Value) -> bool {
     conversation
         .get("messages")
@@ -425,49 +425,27 @@ fn conversation_has_indexed_messages(conversation: &Value) -> bool {
         .is_some_and(|messages| !messages.is_empty())
 }
 
-/// 一次扫出「该工作区里哪些会话目录下有消息文件」（issue #243 第 ③ 条）。
+/// 一次列出工作区下**有哪些会话子目录名**（issue #316）。
 ///
-/// ## 为什么要预扫（issue #243 的实测成本）
+/// ## 为什么只枚举一层
 ///
-/// 旧实现对每条会话都要 `read_json(index.json)` + `read_dir(messages/)` + 一次
-/// `stat`。实测：只读索引 163 ms → 加上 hasHistory 变成 **5,730 ms**（35 倍），
-/// 而 `list_vscode_sessions` 在**打开切换对话框时就要跑一次** —— 用户看到的
-/// 「光是列出会话就要 7–9 秒」就是它。
-///
-/// 现在改成：`index.json` 里已有非空 `messages` 时直接判 true（绝大多数会话在
-/// 这一档，零额外 I/O）；只有落到磁盘时，才用本函数**一个工作区扫一次**建出集合，
-/// 之后逐条 O(1) 查询 —— 而不是每条会话各扫一遍。
-///
-/// 只读一层 `messages/` 目录名，不做 per-file `stat`：有一条文件就算有历史，
-/// 与 [`conversation_has_indexed_messages`] 的索引判据合起来就是完整的两级判据
-/// （`is_file` 在这里放宽成「非目录条目」，因为 `read_dir` 已经拿到了类型
-/// —— 少一次 `stat` 正是这条优化的意义）。
-fn conversations_with_message_files(ws_dir: &Path) -> std::collections::HashSet<String> {
+/// #243 的预扫仍会对每条会话目录读自己的 `index.json` 并枚举 `messages/`。
+/// 本机实测一个工作区 1368 个会话目录、约 20.9 万个文件，`list_vscode_sessions`
+/// 因此要 30–77 秒（`#316`）。列表只需要一个展示用的「有正文」标记，没必要为它
+/// 把每个会话目录都打开一遍；这里只做工作区目录的一次浅层枚举（目录项自带类型，
+/// 不再逐项 `stat`），把「会话目录是否存在」当作保守信号。真正的正文判定延迟到
+/// 复制 / 预览时由 [`crate::modules::vscode_session_link::read_session_content`] 精确给出。
+fn session_dirs_in_workspace(ws_dir: &Path) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     let Ok(entries) = std::fs::read_dir(ws_dir) else {
         return out;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        // ★ 判据与 [`conversation_has_indexed_messages`] 一致，两级都要看：
-        //   ① 会话**自己的** `index.json` 里 `messages` 非空（注意不是工作区索引里的条目 ——
-        //     工作区索引那条只有 id/name/时间，没有 messages）；占用一次小文件读，
-        //     但整批只发生在本工作区的一次预扫里，不是每条会话各读一次。
-        //   ② 否则看 `messages/` 目录下有没有文件。
-        let indexed = read_json(&path.join("index.json"))
-            .and_then(|index| index.get("messages").and_then(Value::as_array).cloned())
-            .is_some_and(|messages| !messages.is_empty());
-        let has_files = indexed
-            || std::fs::read_dir(path.join("messages"))
-                .map(|inner| inner.flatten().any(|item| !item.path().is_dir()))
-                .unwrap_or(false);
-        if has_files {
-            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                out.insert(name.to_string());
-            }
+        if let Some(name) = entry.file_name().to_str() {
+            out.insert(name.to_string());
         }
     }
     out
@@ -2167,11 +2145,13 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    /// ★ `hasHistory` 判据要**索引与磁盘都看**（只看一条会把有正文的误报成空会话）。
+    /// ★ `hasHistory` 列表路径只读工作区索引 + 会话目录是否存在（issue #316）。
     ///
-    /// 可证伪：把 `conversations_with_message_files` 里的磁盘 `messages/` 分支删掉 ⇒ 第二条红。
+    /// 列表展示不再深入每个会话目录读 `index.json` / 枚举 `messages/`；
+    /// 只要会话目录存在就保守标为 true，避免 1300+ 会话工作区打开列表卡几十秒。
+    /// 真实正文仍由复制/预览路径按需读取。
     #[test]
-    fn has_history_checks_both_the_index_and_the_disk() {
+    fn has_history_uses_index_and_session_directory_without_deep_scan() {
         let (home, root) = fixture("history");
 
         let ws_dir = seed_workspace(
@@ -2181,23 +2161,19 @@ mod tests {
             "ws-1",
             json!([
                 { "id": "eeee5555eeee5555eeee5555eeee5555", "name": "索引里有消息" },
-                { "id": "ffff6666ffff6666ffff6666ffff6666", "name": "只有磁盘文件" },
+                { "id": "ffff6666ffff6666ffff6666ffff6666", "name": "只有目录" },
                 { "id": "9999aaaa9999aaaa9999aaaa9999aaaa", "name": "空的" }
             ]),
         );
-        // ① 索引里有非空 messages。
         let first = ws_dir.join("eeee5555eeee5555eeee5555eeee5555");
         std::fs::create_dir_all(&first).unwrap();
         std::fs::write(first.join("index.json"), b"{\"messages\":[{\"id\":\"x\"}]}").unwrap();
-        // ② 索引里 messages 为空，但磁盘 messages/ 下有文件。
         let second = ws_dir.join("ffff6666ffff6666ffff6666ffff6666");
         std::fs::create_dir_all(second.join("messages")).unwrap();
         std::fs::write(second.join("index.json"), b"{\"messages\":[]}").unwrap();
         std::fs::write(second.join("messages").join("m1.json"), b"{}").unwrap();
-        // ③ 两边都空。
-        let third = ws_dir.join("9999aaaa9999aaaa9999aaaa9999aaaa");
-        std::fs::create_dir_all(&third).unwrap();
-        std::fs::write(third.join("index.json"), b"{\"messages\":[]}").unwrap();
+        // 第三条只存在于工作区索引，没有会话目录（列表不判为有正文）。
+        let _ = ws_dir.join("9999aaaa9999aaaa9999aaaa9999aaaa");
 
         let out = list_sessions_in(&root, ExtClient::Vscode, "uid-a");
         let by_id = |id: &str| {
@@ -2216,7 +2192,7 @@ mod tests {
         assert_eq!(
             by_id("ffff6666ffff6666ffff6666ffff6666")["hasHistory"],
             json!(true),
-            "只有磁盘 messages/ 文件时也算有正文"
+            "会话目录存在即保守判为有正文，不再深入枚举 messages/"
         );
         assert_eq!(
             by_id("9999aaaa9999aaaa9999aaaa9999aaaa")["hasHistory"],

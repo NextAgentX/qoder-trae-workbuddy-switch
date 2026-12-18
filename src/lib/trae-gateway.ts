@@ -44,8 +44,9 @@ export const DEFAULT_TRAE_GATEWAY_CONFIG: TraeGatewayConfig = {
   // ★ issue #129：账号故障时自动切换，**默认关闭**（与 Rust 默认同口径）。
   autoFailover: false,
   // ★ issue #154：五个默认关闭的灰度/语义开关，必须完整往返（见 `captureEnabled` 注释）。
+  // ★ issue #310：Max Mode 请求侧改写默认开启（__max + user_message_context）。
   budgetInject: false,
-  maxModeWire: false,
+  maxModeWire: true,
   auth401: false,
   planLimitModelScope: false,
   planFilter: false,
@@ -185,6 +186,7 @@ function normalizePool(raw: unknown): TraeGatewayPoolSummary {
     // 后端 `TraePool::summary` 已把它从 `available` 里扣掉 ⇒ 缺这一格就会出现
     // 「3 可用」而实际只有 2 个能被选中（数字与事实不符）。
     excluded: asNumber(record.excluded) ?? 0,
+    riskPaused: asNumber(pick(record, "riskPaused", "risk_paused")) ?? 0,
   };
 }
 
@@ -213,6 +215,11 @@ function normalizeAccount(raw: unknown): TraeGatewayAccountStatus | null {
     excludedNote:
       typeof record.excludedNote === "string" && record.excludedNote
         ? record.excludedNote
+        : null,
+    riskPaused: record.riskPaused === true,
+    riskPausedReason:
+      typeof record.riskPausedReason === "string" && record.riskPausedReason
+        ? record.riskPausedReason
         : null,
     deviceIdMasked: asString(pick(record, "deviceIdMasked", "device_id_masked")) ?? null,
   };

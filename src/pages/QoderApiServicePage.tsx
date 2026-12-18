@@ -448,6 +448,8 @@ export default function QoderApiServicePage() {
   async function onRevive(uid: string) {
     setRevivingUid(uid);
     try {
+      // issue #312：先解除风控持久化暂停，再刷新账号凭据（两类故障的恢复出口不同）。
+      await api.recoverGatewayRiskAccount("qoder", region, uid);
       await api.qoderRefreshAccount(scope, uid);
       toast.success(t("shared.gateway.pool.reviveDone"));
       // 池状态来自 `status` ⇒ 重新拉一次，否则界面还显示「需刷新」。

@@ -844,6 +844,13 @@ async fn sync_account_for_dispatch(account: &Value, prior: Option<&Value>) -> Va
 
 /// 对所有账号依次派猫猫旅行（每日缓存幂等；存在可重试项时不标记当日完成）。
 pub async fn run_travel_cycle() -> Value {
+    run_travel_cycle_filtered(None).await
+}
+
+/// 带账号过滤的旅行动作（issue #308：按账号独立抖动时只执行到点账号）。
+pub async fn run_travel_cycle_filtered(
+    only: Option<&std::collections::HashSet<String>>,
+) -> Value {
     let Some(_guard) = RunFlagGuard::try_acquire(&TRAVEL_RUNNING) else {
         return json!({"status": "skipped", "reason": "already_running"});
     };
@@ -864,6 +871,9 @@ pub async fn run_travel_cycle() -> Value {
     let mut results = Map::new();
     let mut summary_accounts = Vec::new();
     for acc in &accounts {
+        if !crate::modules::account::included_in_schedule_filter(acc, only) {
+            continue;
+        }
         let id = account_key(acc);
         let prior = prior_results.get(&id);
         let r = sync_account_for_dispatch(acc, prior).await;
@@ -903,6 +913,13 @@ pub async fn run_travel_cycle() -> Value {
 
 /// 检查并领取未领奖励。不绑死「今天」的 cache.date，跨日仍处理 traveling/arrived。
 pub async fn run_travel_claim_cycle() -> Value {
+    run_travel_claim_cycle_filtered(None).await
+}
+
+/// 带账号过滤的领取周期（issue #308：只处理到点账号）。
+pub async fn run_travel_claim_cycle_filtered(
+    only: Option<&std::collections::HashSet<String>>,
+) -> Value {
     let Some(_guard) = RunFlagGuard::try_acquire(&TRAVEL_CLAIM_RUNNING) else {
         return json!({"status": "skipped", "reason": "already_running"});
     };
@@ -931,6 +948,9 @@ pub async fn run_travel_claim_cycle() -> Value {
         else {
             continue;
         };
+        if !crate::modules::account::included_in_schedule_filter(account, only) {
+            continue;
+        }
         let prior = results.get(id).cloned().unwrap_or_else(|| json!({}));
         let updated = claim_travel_for_account(account, &prior).await;
         if result_claimed(&updated) {

@@ -174,7 +174,7 @@ export const zh = {
 
   // ---- 定时任务排程 ----
   "wbSettings.schedule.groupTitle": "定时任务排程",
-  "wbSettings.schedule.intro": "六类任务各自独立开关与时点表，到点由调度器触发。时点使用 24 小时制本地时间，可精确到分钟（如 09:37），可配置多个；每个任务还可叠加「抖动」（±5/15/30 分钟），让每天的实际触发时刻错开。改完可用「立即执行」当场跑一轮验证，无需等到下一个时点。",
+  "wbSettings.schedule.intro": "六类任务各自独立开关与时点表，到点由调度器触发。时点使用 24 小时制本地时间，可精确到分钟（如 09:37），可配置多个；每个任务还可叠加「抖动」（±5/15/30 分钟），让每天的实际触发时刻错开；开启抖动后，同一任务下的每个账号都会各自独立偏移、分别到点执行，不再挤在同一分钟连发。改完可用「立即执行」当场跑一轮验证，无需等到下一个时点。",
   "wbSettings.schedule.task.checkin.label": "签到",
   "wbSettings.schedule.task.checkin.desc": "自动签到各账号",
   "wbSettings.schedule.task.travel.label": "自动旅行",

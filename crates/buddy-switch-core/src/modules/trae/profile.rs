@@ -1060,7 +1060,7 @@ pub(crate) fn client_login_uid_for(variant: TraeVariant) -> Option<String> {
 /// 存在的理由：`client_login_uid_for` 取的是**最近活跃**目录，而备份 / 恢复用的是
 /// **写侧**目录（`snapshot_data_dir_for`）—— 真机上两者可以是不同目录（本仓踩过多次）。
 /// 凡「读到的账号」要与「将要写的那个目录」配套时，必须用本函数，不能借道活跃目录。
-fn client_login_uid_in(dir: &Path, variant: TraeVariant) -> Option<String> {
+pub(crate) fn client_login_uid_in(dir: &Path, variant: TraeVariant) -> Option<String> {
     let info = icube::cloudide_auth_info_from_dir(dir, variant).ok()?;
     // `userId` 直接取（信封自己写的，比解 JWT 更直接）；缺失时才解 token。
     info.user_id
@@ -2001,14 +2001,27 @@ where
                     ),
                 ),
                 Ok(()) => match backup_to_slot_for(variant, previous) {
-                    Ok(count) => emit(
-                        &mut outcome,
-                        SwitchStep::new(
-                            "backup-current",
-                            "ok",
-                            format!("当前账号 {previous} 的登录态已更新（{count} 个文件）"),
-                        ),
-                    ),
+                    Ok(count) => {
+                        // ★ issue #314：刚从客户端备份进槽位，里面可能带着客户端自行
+                        //   轮换出的更新一代 JWT/refresh_token。立刻回写账号库，
+                        //   否则下次自动续期会拿旧 refresh_token 去 ExchangeToken。
+                        if let Err(error) = account::reconcile_from_snapshot_for(variant, previous) {
+                            crate::modules::runtime_log::warn(
+                                "trae-switch",
+                                format!(
+                                    "账号 {previous} 的快照已更新，但同步回账号库失败（不影响切换）：{error}"
+                                ),
+                            );
+                        }
+                        emit(
+                            &mut outcome,
+                            SwitchStep::new(
+                                "backup-current",
+                                "ok",
+                                format!("当前账号 {previous} 的登录态已更新（{count} 个文件）"),
+                            ),
+                        )
+                    }
                     Err(error) => emit(
                         &mut outcome,
                         SwitchStep::new(
@@ -2433,6 +2446,14 @@ fn prepare_target_snapshot_credentials(
     user_id: &str,
     snapshot_dir: &Path,
 ) -> Result<(), String> {
+    // ★ issue #314：目标槽位可能比账号库更新（客户端自己在槽位里轮换过）。
+    //   先反向回写账号库，避免后面拿旧库凭据反向覆盖较新的快照，也避免自动续期用旧 rt。
+    if let Err(error) = account::reconcile_from_snapshot_for(variant, user_id) {
+        crate::modules::runtime_log::warn(
+            "trae-switch",
+            format!("账号 {user_id} 的目标快照同步回账号库失败（继续切换）：{error}"),
+        );
+    }
     // ★ issue #239：信封**键在却解不开**必须先于一切判失败。
     //
     // 旧实现 `let Ok(snapshot) = … else { return Ok(()) }` 把「解不开」和「没有信封」

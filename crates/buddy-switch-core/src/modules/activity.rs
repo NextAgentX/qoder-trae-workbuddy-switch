@@ -455,6 +455,14 @@ pub async fn run_activity_cycle() -> Value {
 ///
 /// CN 与 Global **都执行**；单账号失败只记账不影响其它账号。
 pub async fn run_activity_cycle_for(region: Region) -> Value {
+    run_activity_cycle_for_filtered(region, None).await
+}
+
+/// 带账号过滤的活跃上报周期（issue #308：按账号独立抖动时只执行到点账号）。
+pub async fn run_activity_cycle_for_filtered(
+    region: Region,
+    only: Option<&std::collections::HashSet<String>>,
+) -> Value {
     let cfg = load_schedule_config();
     let count = cfg.activity_report_count.max(1);
     let checkin_cfg = load_checkin_config();
@@ -466,6 +474,9 @@ pub async fn run_activity_cycle_for(region: Region) -> Value {
     let mut items: Vec<Value> = Vec::new();
     let mut first = true;
     for account in accounts {
+        if !crate::modules::account::included_in_schedule_filter(&account, only) {
+            continue;
+        }
         if account
             .get("access_token")
             .and_then(Value::as_str)

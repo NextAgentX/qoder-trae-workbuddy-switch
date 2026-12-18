@@ -1865,8 +1865,12 @@ pub(crate) async fn chat_once_for_account_with_function(
             .next()
             .unwrap_or_else(|| super::function_for(variant).to_string()),
     };
+    let max_mode_now = state.max_mode_now();
+    let max_mode_wire_now = state.max_mode_wire_now();
     let budget_enabled = state.budget_inject_now();
-    let budget = if budget_enabled {
+    // issue #310：Max 请求改写（__max + user_message_context）需要条目窗口/回复预算，
+    // 即使 budget_inject 关着也要读条目，否则永远退回复用不到 Max。
+    let budget = if budget_enabled || (max_mode_now && max_mode_wire_now) {
         let req_model = requested.clone();
         let req_fn = resolved_fn.clone();
         tokio::task::spawn_blocking(move || {
@@ -1886,9 +1890,9 @@ pub(crate) async fn chat_once_for_account_with_function(
         &account.device_id,
         &account.machine_id,
         payload::PrepareOptions {
-            max_mode: state.max_mode_now(),
+            max_mode: max_mode_now,
             budget_inject: budget_enabled,
-            max_mode_wire: state.max_mode_wire_now(),
+            max_mode_wire: max_mode_wire_now,
         },
         budget.as_ref(),
         Some(&resolved_fn),

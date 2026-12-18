@@ -2131,6 +2131,84 @@ pub fn needs_jwt_refresh(account: &RawAccount) -> bool {
             .unwrap_or(true)
 }
 
+/// 从账号槽位快照的 cloudide 信封回写账号库（issue #314）。
+///
+/// 背景：用户切到账号 A 后在 Trae 客户端里正常使用，客户端会在槽位 A（或活动目录，
+/// 切走时由 `backup_to_slot_for` 备份进槽位 A）里把 JWT 换成更新的一代。若账号库仍停在旧代，
+/// 下一次自动续期会拿**已被客户端轮换掉的旧 refresh_token** 去 ExchangeToken ⇒ 被上游拒绝，
+/// 并落 `RefreshDead` 冷却（之后只能重新登录）。
+///
+/// 只有同时满足以下条件才写回，否则返回 `Ok(None)`（账号库一字不动）：
+/// 1. 槽位存在，且槽位里实际登录的 uid == `user_id`（防脏槽位 / 串号）；
+/// 2. 快照 JWT 解析出的 uid == `user_id`；
+/// 3. 快照 JWT 的 `exp` **严格晚于**账号库当前 JWT（只升不降）；
+/// 4. 账号库中存在该 uid 的记录。
+///
+/// 只更新 `jwt` / `refresh_token` / `updated_at`，名称、备注、设备绑定等一律保留。
+pub fn reconcile_from_snapshot_for(
+    variant: TraeVariant,
+    user_id: &str,
+) -> Result<Option<RawAccount>, String> {
+    let user_id = user_id.trim();
+    if user_id.is_empty() {
+        return Ok(None);
+    }
+    let Some(slot_dir) = paths::profile_dir_for(variant, user_id).filter(|dir| dir.is_dir()) else {
+        return Ok(None);
+    };
+    if crate::modules::trae::profile::client_login_uid_in(&slot_dir, variant).as_deref()
+        != Some(user_id)
+    {
+        return Ok(None);
+    }
+    let snapshot = match icube::cloudide_auth_info_from_dir(&slot_dir, variant) {
+        Ok(snapshot) => snapshot,
+        Err(_) => return Ok(None),
+    };
+    let snapshot_jwt = jwt::normalize(&snapshot.token).to_string();
+    if snapshot_jwt.is_empty() {
+        return Ok(None);
+    }
+    let snapshot_uid = jwt::user_id_of(&snapshot_jwt).or_else(|| snapshot.user_id.clone());
+    if snapshot_uid.as_deref() != Some(user_id) {
+        return Ok(None);
+    }
+    let snapshot_exp = snapshot
+        .expired_at
+        .or_else(|| jwt::parse(&snapshot_jwt).exp_timestamp)
+        .unwrap_or(0);
+    if snapshot_exp <= 0 {
+        return Ok(None);
+    }
+    let snapshot_refresh = snapshot
+        .refresh_token
+        .trim()
+        .to_string();
+
+    let mut reconciled: Option<RawAccount> = None;
+    mutate_accounts_for(variant, |accounts| {
+        let Some(account) = accounts
+            .accounts
+            .iter_mut()
+            .find(|account| resolve_user_id(account) == user_id)
+        else {
+            return Ok(());
+        };
+        let db_exp = jwt::parse(&account.jwt).exp_timestamp.unwrap_or(0);
+        if snapshot_exp <= db_exp {
+            return Ok(());
+        }
+        account.jwt = snapshot_jwt.clone();
+        if !snapshot_refresh.is_empty() {
+            account.refresh_token = Some(snapshot_refresh.clone());
+        }
+        account.updated_at = Some(store::now_iso());
+        reconciled = Some(account.clone());
+        Ok(())
+    })?;
+    Ok(reconciled)
+}
+
 /// 用 `refresh_token` 换新 JWT（ExchangeToken）；默认变体，兼容壳。
 pub async fn refresh_jwt(user_id: &str) -> Result<String, String> {
     refresh_jwt_for(TraeVariant::default(), user_id).await
@@ -2148,6 +2226,16 @@ pub async fn refresh_jwt(user_id: &str) -> Result<String, String> {
 /// 续期必须用「这个账号当初登录 / 导入时那台设备」的私钥签名。旧账号没有绑定 ⇒
 /// 透传 `None`，由 [`exchange_token_for`] 回落当前目录并**留痕**。
 pub async fn refresh_jwt_for(variant: TraeVariant, user_id: &str) -> Result<String, String> {
+    // ★ issue #314：刷新前先看账号槽位快照是否已由客户端轮换出更新代次。
+    //   有就直接回写账号库并返回这份最新 JWT，不再拿账号库里已被轮换掉的旧
+    //   refresh_token 去 ExchangeToken（那会被上游拒绝并落 RefreshDead 冷却）。
+    if let Some(reconciled) = reconcile_from_snapshot_for(variant, user_id)? {
+        crate::modules::runtime_log::info(
+            "trae-refresh",
+            format!("账号 {user_id} 已从本地快照回捕更新代次的 JWT，跳过本次 ExchangeToken"),
+        );
+        return Ok(reconciled.jwt);
+    }
     let region_key = variant.region().as_str();
     let _risk_permit =
         crate::modules::risk_control::admit_platform_request("trae", region_key, user_id)
@@ -4814,5 +4902,85 @@ hLkrYGiVNhsErnjKIgS7/EIHdsihRANCAARznG0WLhenNiMW5jA3SwFpTNyet2zw\n\
                 "永久删除不存在的条目必须报错"
             );
         });
+    }
+
+    /// ★ issue #314：槽位快照比账号库新时，必须把新 JWT / refresh_token 回写账号库；
+    /// 只看同一 uid，且只升不降。
+    #[cfg(windows)]
+    #[test]
+    fn reconcile_from_snapshot_upgrades_only_same_uid_and_newer_generation() {
+        let _env = crate::modules::trae::test_support::TempEnv::empty();
+        let variant = TraeVariant::TraeWork;
+        let now = chrono::Utc::now().timestamp();
+        let exp_old = now + 3600;
+        let exp_new = now + 86_400 * 3;
+
+        // 账号库：旧代次 + 需要保留的备注。
+        let mut file = AccountsFile::default();
+        file.accounts.push(RawAccount {
+            name: "A".into(),
+            user_id: Some("u-a".into()),
+            jwt: icube::test_support::bare_jwt("u-a", exp_old),
+            refresh_token: Some("rt-old-a".into()),
+            added_at: None,
+            updated_at: None,
+            remark: Some("保留我".into()),
+        });
+        file.accounts.push(RawAccount {
+            name: "B".into(),
+            user_id: Some("u-b".into()),
+            jwt: icube::test_support::bare_jwt("u-b", exp_old),
+            refresh_token: Some("rt-old-b".into()),
+            added_at: None,
+            updated_at: None,
+            remark: None,
+        });
+        save_accounts_for(variant, &file).unwrap();
+
+        // 槽位 A：客户端自行轮换出的更新代次。
+        let write_slot = |uid: &str, envelope_uid: &str, exp: i64| {
+            let slot = paths::profiles_dir_for(variant).join(uid);
+            let dir = slot.join("User").join("globalStorage");
+            std::fs::create_dir_all(&dir).unwrap();
+            let storage = json!({
+                icube::CLOUDIDE_KEY: icube::test_support::synthetic_cloudide_envelope(envelope_uid, exp),
+            });
+            std::fs::write(
+                dir.join("storage.json"),
+                serde_json::to_vec(&storage).unwrap(),
+            )
+            .unwrap();
+        };
+        write_slot("u-a", "u-a", exp_new);
+        // 槽位 B 里装的是别人的信封（脏槽位）⇒ 绝不能串号写进 B。
+        write_slot("u-b", "u-other", exp_new);
+
+        let updated = reconcile_from_snapshot_for(variant, "u-a")
+            .expect("reconcile 应成功")
+            .expect("更新代次应回写");
+        assert_eq!(updated.jwt, icube::test_support::bare_jwt("u-a", exp_new));
+        assert_eq!(updated.refresh_token.as_deref(), Some("rt-u-a"));
+        assert_eq!(updated.remark.as_deref(), Some("保留我"));
+        let stored_a = find_for(variant, "u-a").expect("账号 A 仍在库中");
+        assert_eq!(stored_a.jwt, icube::test_support::bare_jwt("u-a", exp_new));
+        assert_eq!(stored_a.refresh_token.as_deref(), Some("rt-u-a"));
+
+        // 再跑一次：不是更新代次 ⇒ 不回写。
+        assert!(
+            reconcile_from_snapshot_for(variant, "u-a")
+                .expect("reconcile 应成功")
+                .is_none(),
+            "同代次不得重复改写账号库"
+        );
+        // uid 不匹配的槽位必须不动账号 B。
+        assert!(
+            reconcile_from_snapshot_for(variant, "u-b")
+                .expect("reconcile 应成功")
+                .is_none(),
+            "槽位信封 uid 不匹配时绝不能回写"
+        );
+        let stored_b = find_for(variant, "u-b").expect("账号 B 仍在库中");
+        assert_eq!(stored_b.jwt, icube::test_support::bare_jwt("u-b", exp_old));
+        assert_eq!(stored_b.refresh_token.as_deref(), Some("rt-old-b"));
     }
 }

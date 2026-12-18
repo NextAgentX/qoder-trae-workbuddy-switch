@@ -125,6 +125,13 @@ export const POOL_STATUS_LABELS: Record<
     },
     tone: "danger",
   },
+  // ★ issue #312：风控持久化暂停 —— 网关会直接跳过它，出口是「解除暂停」。
+  risk_paused: {
+    get label() {
+      return t("shared.poolStatus.riskPaused");
+    },
+    tone: "danger",
+  },
 };
 
 /**
@@ -145,6 +152,7 @@ export function normalizeGatewayPoolSummary(raw: unknown): GatewayPoolSummary {
     // ★ 凭据失效（issue #297）：互斥态，必须从「可用」里扣掉并单列一格。
     needsRelogin: asNumber(record.needsRelogin) ?? asNumber(record.needs_relogin) ?? 0,
     excluded: asNumber(record.excluded) ?? 0,
+    riskPaused: asNumber(record.riskPaused) ?? asNumber(record.risk_paused) ?? 0,
     // ★ 模型级冷却是**正交**计数（issue #88）：账号仍可用，只是某几个模型被 429 罚了。
     //   漏了这一行 ⇒ 后端数得再对，卡片也永远显示 0（WB 侧此前整格都没有）。
     modelCooling: asNumber(record.modelCooling) ?? asNumber(record.model_cooling) ?? 0,
@@ -165,6 +173,7 @@ export function normalizeGatewayPoolAccounts(raw: unknown): GatewayPoolAccount[]
     "expired",
     "no_credits",
     "excluded",
+    "risk_paused",
   ];
   return raw.flatMap((item) => {
     if (!item || typeof item !== "object") return [];
@@ -194,6 +203,11 @@ export function normalizeGatewayPoolAccounts(raw: unknown): GatewayPoolAccount[]
         excludedNote:
           typeof record.excludedNote === "string" && record.excludedNote
             ? record.excludedNote
+            : null,
+        riskPaused: record.riskPaused === true,
+        riskPausedReason:
+          typeof record.riskPausedReason === "string" && record.riskPausedReason
+            ? record.riskPausedReason
             : null,
         realm:
           record.realm === "cn" || record.realm === "global" ? record.realm : "unknown",

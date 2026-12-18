@@ -7,24 +7,16 @@
 //! `light` / `high` / `extra_high`）。网关此前对 `reasoning_effort` **完全不碰**：
 //! 不校验、不转换、原样透传 ⇒ 上游按未知字段忽略，等于「配了不生效」。
 //!
-//! ## 为什么默认**不注入**（与本仓 `forward_images_enabled` 同一条纪律）
+//! ## 默认开启，可用环境变量**显式关闭**（issue #310）
 //!
-//! 上游收不收 `model_info.reasoning_effort_level`、收错了是静默忽略还是 `4001`，
-//! **没有实测证据**。可参考的线索只有两条：
-//!
-//! 1. Trae 原生客户端把档位放在 `model_info.reasoning_effort_level`（issue #127 的
-//!    `renderer.log` 实测，取值 `extra_high`）；
-//! 2. 第三方实现把档位放在 `custom_model.reasoning_effort`。
-//!
-//! 两条都不是「我们这条链路」的实测。贸然默认开启，一旦上游严格校验就是**把
-//! 「配了不生效」换成「整条请求 4001」** —— 那更糟。所以：
+//! 此前默认关，导致 OpenAI 客户端传的 `reasoning_effort` 被静默忽略、思考档位「怎么选都不变」。
+//! 现在默认注入：按模型自己声明的档位映射后补 `model_info.reasoning_effort_level`，
+//! 顶层 `reasoning_effort` 原样留着（纯加法，不改其它字段）。
+//! 如需回到旧行为（完全不注入、也不在 `/v1/models` 宣传档位）：
 //!
 //! ```text
-//! BUDDY_SWITCH_TRAE_REASONING_EFFORT=1   # 1 / on / true / yes
+//! BUDDY_SWITCH_TRAE_REASONING_EFFORT=0   # 0 / off / false / no 关闭；其它值或未设置 = 开启
 //! ```
-//!
-//! 打开后**只做加法**：在请求体里补 `model_info.reasoning_effort_level`，
-//! 顶层 `reasoning_effort` 原样留着（上游忽略它，删了反而少一条对照线索）。
 //!
 //! ## 词表从哪来
 //!
@@ -42,30 +34,26 @@
 //! ## 开启后的成本
 //!
 //! 每个带顶层 `reasoning_effort` 的请求会读一次客户端清单（`state.vscdb`），与
-//! `/v1/models` 的成本同级。只在这条开关打开时才发生 —— 默认关时零额外 IO。
+//! `/v1/models` 的成本同级。只有显式关闭（`=0`）时零额外 IO。
 
 use serde_json::{Map, Value};
 
 use buddy_switch_core::modules::trae::model_list::read_client_model_list;
 use buddy_switch_core::modules::trae::variant::TraeVariant;
 
-/// 打开注入的环境变量（默认关，理由见模块头）。
+/// 打开注入的环境变量（默认开启，`0` / `off` / `false` / `no` 可显式关闭）。
 pub const ENV_INJECT: &str = "BUDDY_SWITCH_TRAE_REASONING_EFFORT";
 
-/// 是否把档位上送给上游。
-///
-/// 布尔解析与 `BUDDY_SWITCH_ANTHROPIC_FORWARD_IMAGES` / `BUDDY_SWITCH_QODER_KEEP_TOPLEVEL_IMAGES`
-/// 同形（`1` / `on` / `true` / `yes`）。
 pub fn injection_enabled() -> bool {
     std::env::var(ENV_INJECT)
         .ok()
         .map(|raw| {
-            matches!(
+            !matches!(
                 raw.trim().to_ascii_lowercase().as_str(),
-                "1" | "on" | "true" | "yes"
+                "0" | "off" | "false" | "no"
             )
         })
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 /// 档位名 → 强度序（0 最弱）。认不出 ⇒ `None`（**不猜**）。
@@ -618,10 +606,10 @@ mod tests {
     }
 
     #[test]
-    fn injection_is_off_by_default() {
-        // 默认关：环境变量未设置时不得改写任何请求体（这是本模块最重要的行为）。
+    fn injection_is_on_by_default() {
+        // issue #310：默认开启，否则 OpenAI 客户端传的 reasoning_effort 永远不生效。
         if std::env::var(ENV_INJECT).is_err() {
-            assert!(!injection_enabled());
+            assert!(injection_enabled());
         }
     }
 }

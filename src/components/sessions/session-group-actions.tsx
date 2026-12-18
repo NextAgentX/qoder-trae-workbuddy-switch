@@ -47,7 +47,7 @@ export function SessionGroupActions({ detail, onChanged, onRemoved, onDelete }: 
   const sources = current.filter((member) => member.canBeSource);
   const behind = current.filter((member) => member.versionStatus === "behind");
   const chosenSourceId = preferredSource(detail, sourceId);
-  const canUnify = client !== "codebuddyIde" && detail.summaryStatus === "diverge";
+  const canUnify = detail.summaryStatus === "diverge";
   const [currentUids, setCurrentUids] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -116,7 +116,6 @@ export function SessionGroupActions({ detail, onChanged, onRemoved, onDelete }: 
           break;
         }
         case "unify": {
-          if (client === "codebuddyIde") return;
           const selected = new Set(action.targets.map((target) => target.targetMemberId));
           const restart = await editorRestartRequired(client, current.filter((member) => selected.has(member.memberId)).map((member) => member.accountId));
           notifySync(t, await api.syncSessionGroupUnify({ ...args, client, sourceMemberId: action.source.memberId, targets: action.targets, restart }));

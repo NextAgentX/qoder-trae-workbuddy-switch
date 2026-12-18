@@ -523,6 +523,9 @@ export default function TraeApiServicePage() {
   async function onRevive(uid: string) {
     setRevivingUid(uid);
     try {
+      // issue #312：风险暂停走独立的 RiskStore，必须与清冷却一起处理；
+      // 缺了这一步，被风控暂停的账号点了「解除暂停」仍然不会重新参与选号。
+      await api.recoverGatewayRiskAccount("trae", variant, uid);
       await api.traeClearCooldown(uid, variant);
       toast.success(t("shared.gateway.pool.reviveDone"));
       // 池状态来自 `status` ⇒ 重新拉一次，否则界面还显示「已禁用」。

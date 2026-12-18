@@ -238,6 +238,14 @@ fn stale_since_update(account: &RawAccount, now_ms: i64) -> bool {
 /// 返回逐账号结果 + 汇总（**部分失败如实报**，不伪装成全量成功）。
 /// 顺序执行：并发刷新同一批账号只会更容易触发上游风控。
 pub async fn run_keepalive_cycle_for(region: QoderRegion) -> Value {
+    run_keepalive_cycle_for_filtered(region, None).await
+}
+
+/// 带账号过滤的 Qoder 保活周期（issue #308：按账号独立抖动时只执行到点账号）。
+pub async fn run_keepalive_cycle_for_filtered(
+    region: QoderRegion,
+    only: Option<&std::collections::HashSet<String>>,
+) -> Value {
     let file = account::load_accounts_for(region);
     let now = chrono::Utc::now().timestamp_millis();
     let mut refreshed: Vec<String> = Vec::new();
@@ -245,6 +253,11 @@ pub async fn run_keepalive_cycle_for(region: QoderRegion) -> Value {
     let mut skipped = 0usize;
 
     for account in &file.accounts {
+        if let Some(only) = only {
+            if !only.contains(&account.uid) {
+                continue;
+            }
+        }
         // 没有可用的刷新路由（既无刷新令牌也无 PAT）⇒ 跳过：刷也刷不动，
         // 报了只是噪音（用户该做的是重新登录 / 重新导入）。
         if plan_refresh(account).is_err() {

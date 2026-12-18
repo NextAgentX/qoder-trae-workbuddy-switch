@@ -601,6 +601,13 @@ static JWT_REFRESH_RUNNING: std::sync::atomic::AtomicBool =
 ///   每次启动补跑都对全部账号发 exchange 是白打上游（多数账号离到期还有好几天）。
 /// - **逐账号失败不中断**：某个账号的 refresh_token 被吊销，不该让其余账号陪葬。
 pub async fn run_jwt_refresh_cycle() -> Value {
+    run_jwt_refresh_cycle_filtered(None).await
+}
+
+/// 带账号过滤的 JWT 续期周期（issue #308：按账号独立抖动时只处理到点账号）。
+pub async fn run_jwt_refresh_cycle_filtered(
+    only: Option<&std::collections::HashSet<String>>,
+) -> Value {
     let Some(_guard) = RunFlagGuard::try_acquire(&JWT_REFRESH_RUNNING) else {
         return json!({ "skipped": "already_running" });
     };
@@ -635,18 +642,46 @@ pub async fn run_jwt_refresh_cycle() -> Value {
                 skipped += 1;
                 continue;
             }
+            if let Some(only) = only {
+                if !only.contains(&user_id) {
+                    continue;
+                }
+            }
             if active_client_user.as_deref() == Some(user_id.as_str()) {
                 skipped += 1;
                 results.push(json!({ "userId": user_id, "result": "active_client" }));
                 continue;
             }
+            // ★ issue #314：先看账号槽位快照是否已被客户端轮换出更新代次。
+            //   有就回写账号库；若更新后不再需要续期，直接跳过本轮 ExchangeToken。
+            let current = match account::reconcile_from_snapshot_for(target, &user_id) {
+                Ok(Some(updated)) => {
+                    if !account::needs_jwt_refresh(&updated) {
+                        skipped += 1;
+                        results.push(json!({ "userId": user_id, "result": "reconciled" }));
+                        continue;
+                    }
+                    updated
+                }
+                Ok(None) => raw.clone(),
+                Err(error) => {
+                    store::append_log(
+                        &paths::checkin_log_file_for(target),
+                        &format!(
+                            "快照凭据回写账号库失败: user={user_id} 原因={}",
+                            truncate_for_log(&error, 400)
+                        ),
+                    );
+                    raw.clone()
+                }
+            };
             // 终态失效（refresh_token 已死）⇒ 跳过并如实报出原因。
             // 这不是「什么都不做」：卡片上会有明确的「需重新登录」，用户知道该动手了。
             //
             // 两种终态都要止损：`SessionDead`（会话被作废）与 `RefreshDead`
             // （续期凭据被作废，issue #270）。后者尤其重要 —— 它的 JWT 可能还有几天
             // 寿命，不拦着就会每轮拿一枚已死的 refresh_token 去撞上游。
-            let credential_exp = crate::modules::trae::jwt::parse(&raw.jwt).exp_timestamp;
+            let credential_exp = crate::modules::trae::jwt::parse(&current.jwt).exp_timestamp;
             if let Some(entry) = cooldowns.cooldowns.get(&user_id) {
                 let terminal = matches!(
                     entry.error_type.as_str(),
@@ -662,7 +697,7 @@ pub async fn run_jwt_refresh_cycle() -> Value {
                     continue;
                 }
             }
-            if !account::needs_jwt_refresh(raw) {
+            if !account::needs_jwt_refresh(&current) {
                 skipped += 1;
                 continue;
             }
@@ -1116,6 +1151,13 @@ pub async fn run_checkin_report(options: CheckinOptions) -> Value {
 /// 页面上的「签到并刷新积分」是两步，但第二步只为让用户当场看到新数字；签到本身已经把
 /// **本次拿到的积分**写进账本。定时任务再拉一遍余额，只会成倍放大上游调用量。
 pub async fn run_scheduled_checkin() -> Value {
+    run_scheduled_checkin_filtered(None).await
+}
+
+/// 带账号过滤的 Trae 定时签到（issue #308：按账号独立抖动时只执行到点账号）。
+pub async fn run_scheduled_checkin_filtered(
+    only: Option<&std::collections::HashSet<String>>,
+) -> Value {
     let mut regions = Vec::new();
     for region in TraeRegion::all() {
         // 区域标识必须走**同一个**解析器（[`parse_variant_id`]）：直接交给
@@ -1134,7 +1176,7 @@ pub async fn run_scheduled_checkin() -> Value {
                 continue;
             }
         };
-        let report = checkin::run_checkin(options, |_| {}).await;
+        let report = checkin::run_checkin_filtered(options, only, |_| {}).await;
         regions.push(json!({
             "region": region.as_str(),
             "variant": variant.as_str(),

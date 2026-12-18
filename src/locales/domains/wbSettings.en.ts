@@ -168,7 +168,7 @@ export const en = {
 
   // ---- Scheduled tasks ----
   "wbSettings.schedule.groupTitle": "Scheduled tasks",
-  "wbSettings.schedule.intro": "Each of the six tasks has its own toggle and time list, and is triggered by the scheduler when due. Times use 24-hour local time and can be set to the minute (e.g. 09:37); multiple times are allowed, and each task can add jitter (±5/15/30 min) so the actual trigger shifts day to day. Use \"Run now\" to verify right away without waiting for the next trigger.",
+  "wbSettings.schedule.intro": "Each of the six tasks has its own toggle and time list, and is triggered by the scheduler when due. Times use 24-hour local time and can be set to the minute (e.g. 09:37); multiple times are allowed, and each task can add jitter (±5/15/30 min) so the actual trigger shifts day to day. With jitter on, every account under the task gets its own independent offset and runs at its own time instead of firing in the same minute. Use \"Run now\" to verify right away without waiting for the next trigger.",
   "wbSettings.schedule.task.checkin.label": "Check-in",
   "wbSettings.schedule.task.checkin.desc": "Check in all accounts automatically",
   "wbSettings.schedule.task.travel.label": "Auto travel",

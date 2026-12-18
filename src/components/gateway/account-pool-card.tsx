@@ -43,7 +43,8 @@ export type PoolTileKey =
   | "expired"
   | "zeroCredits"
   | "modelCooling"
-  | "excluded";
+  | "excluded"
+  | "riskPaused";
 
 /**
  * 默认六格（Trae 侧：积分过期有判据，另有「已排除」）。
@@ -59,6 +60,7 @@ export const DEFAULT_POOL_TILES: PoolTileKey[] = [
   "expired",
   "zeroCredits",
   "excluded",
+  "riskPaused",
 ];
 
 /**
@@ -82,6 +84,7 @@ export const WB_POOL_TILES: PoolTileKey[] = [
   "modelCooling",
   "zeroCredits",
   "excluded",
+  "riskPaused",
 ];
 
 /**
@@ -97,6 +100,7 @@ export const QODER_POOL_TILES: PoolTileKey[] = [
   "disabled",
   "modelCooling",
   "excluded",
+  "riskPaused",
 ];
 
 const TILE_META: Record<PoolTileKey, { labelKey: TranslationKey; tone: "ok" | "warn" | "danger" | "muted" }> = {
@@ -110,6 +114,7 @@ const TILE_META: Record<PoolTileKey, { labelKey: TranslationKey; tone: "ok" | "w
   zeroCredits: { labelKey: "shared.gateway.pool.tile.zeroCredits", tone: "muted" },
   modelCooling: { labelKey: "shared.gateway.pool.tile.modelCooling", tone: "warn" },
   excluded: { labelKey: "shared.gateway.pool.tile.excluded", tone: "danger" },
+  riskPaused: { labelKey: "shared.gateway.pool.tile.riskPaused", tone: "danger" },
 };
 
 /**
@@ -422,7 +427,9 @@ export function AccountPoolCard({
       <div
         className={cn(
           "grid gap-0 border-b border-border/60",
-          tiles.length >= 7
+          tiles.length >= 8
+            ? "grid-cols-2 sm:grid-cols-4 lg:grid-cols-8"
+            : tiles.length >= 7
             ? "grid-cols-2 sm:grid-cols-4 lg:grid-cols-7"
             : tiles.length >= 6
               ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-6"
@@ -539,12 +546,25 @@ export function AccountPoolCard({
                             必须与账号级 `cooling` 分开显示 —— 混在一起会让人把「换个模型就好」
                             误判成「这个号废了」。 */}
                         {modelCoolingBadge(account, t)}
+                        {/* ★ issue #312：被风控持久化暂停的账号必须显示原因与「解除暂停」出口。
+                            若 status 已被后端改成 risk_paused，徽标已说明；这里只补原因文本。
+                            若它同时因其它原因（如 disabled）保留了原状态，额外挂一个风控徽标。 */}
+                        {account.riskPaused && account.status !== "risk_paused" && (
+                          <Badge variant="destructive" className="shrink-0">
+                            {t("shared.poolStatus.riskPaused")}
+                          </Badge>
+                        )}
                         {(account.status === "cooling" || account.status === "disabled") &&
                           account.cooldownReason && (
                             <span className="truncate text-xs text-muted-foreground">
                               {account.cooldownReason}
                             </span>
                           )}
+                        {account.riskPaused && account.riskPausedReason && (
+                          <span className="truncate text-xs text-muted-foreground">
+                            {account.riskPausedReason}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-5 py-2.5 text-right">
@@ -553,7 +573,7 @@ export function AccountPoolCard({
                             余额刷新救不了它（`thaw_hard_credit_if_recovered` 第一句就是
                             `if entry.disabled { return false }`）—— 没有这个按钮，该账号**永久不可用**。
                             与网关 API Key 的「吊销 ↔ 恢复」同构（已吊销行必须同时给两个出口）。 */}
-                        {onRevive && account.disabled && (
+                        {onRevive && (account.disabled || account.riskPaused) && (
                           <DemoAction>
                             <Button
                               variant="outline"
@@ -565,6 +585,8 @@ export function AccountPoolCard({
                             >
                               {revivingUid === account.uid ? (
                                 <Loader2 className="size-3.5 animate-spin" />
+                              ) : account.riskPaused && !account.disabled ? (
+                                t("shared.gateway.pool.reviveRisk")
                               ) : (
                                 t("shared.gateway.pool.revive")
                               )}

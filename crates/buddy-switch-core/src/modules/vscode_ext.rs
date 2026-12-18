@@ -905,6 +905,13 @@ pub fn detect_current_account() -> Result<Value, String> {
     }))
 }
 
+/// 刷新前回捕（issue #313）：读取 VS Code CodeBuddy 扩展当前登录的 secret 原文。
+///
+/// 只读；未安装 / 未登录 / 解密失败返回 `Err` 或 `Ok(None)`，由调用方静默跳过。
+pub(crate) fn read_secret_for_reconcile() -> Result<Option<String>, String> {
+    read_secret_for(&VSCODE_TARGET, None).map_err(|error| error.to_string())
+}
+
 /// 当前登录 VS Code CodeBuddy 扩展的账号 uid（用于定位可复制的会话目录）。
 ///
 /// 优先从扩展登录 secret 解析 uid；不可用时回退到本地状态文件记录的账号 id → 账号库 uid。

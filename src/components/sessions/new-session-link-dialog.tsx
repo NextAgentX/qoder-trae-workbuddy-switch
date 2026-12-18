@@ -10,11 +10,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import * as api from "@/lib/api";
 import { displayText } from "@/lib/display-text";
 import { useT } from "@/lib/i18n";
-import type { AccountMeta, SessionGroupAccountList, SessionGroupClient } from "@/lib/types";
+import type { AccountMeta, SessionGroupAccountList, SessionGroupClient, WbVariant } from "@/lib/types";
 import { accountLabel, editorRestartRequired, notifyLink, restartNotice } from "./linked-session-ui";
 
-export function NewSessionLinkDialog({ client, onClose, onChanged }: {
-  client: Exclude<SessionGroupClient, "codebuddyIde">;
+export function NewSessionLinkDialog({ client, variantScope, onClose, onChanged }: {
+  client: SessionGroupClient;
+  variantScope?: WbVariant;
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -37,23 +38,27 @@ export function NewSessionLinkDialog({ client, onClose, onChanged }: {
     ]).then((results) => {
       if (!active) return;
       const available = results.flatMap<AccountMeta>((result) => result.status === "fulfilled" ? result.value : []);
-      setAccounts(available.filter((account) => account.id && account.uid));
+      const scoped = available.filter((account) => account.id && account.uid && (
+        client !== "codebuddyIde" || !variantScope
+        || (variantScope === "cn" ? account.region === "cn" : account.region === "global")
+      ));
+      setAccounts(scoped);
       setAccountErrors(results.some((result) => result.status === "rejected"));
       setAccountsLoading(false);
     });
     return () => { active = false; };
-  }, []);
+  }, [client, variantScope]);
 
   useEffect(() => {
     if (!source) return;
     let active = true;
-    void api.listAccountSessions(source, client).then((list) => {
+    void api.listAccountSessions(source, client, variantScope).then((list) => {
       if (active) setSourceState({ id: source, list });
     }).catch((error) => {
       if (active) setSourceState({ id: source, error: api.asError(error) });
     });
     return () => { active = false; };
-  }, [source, client]);
+  }, [source, client, variantScope]);
 
   const sourceAccount = accounts.find((account) => account.id === source);
   const sourceResult = sourceState?.id === source ? sourceState : undefined;
@@ -98,7 +103,7 @@ export function NewSessionLinkDialog({ client, onClose, onChanged }: {
       } else {
         const restart = await editorRestartRequired(client, [target]);
         const report = await api.copyLinkedSessions({
-          client, sourceAccountId: source, targetAccountId: target, sessionIds: [...selected], restart,
+          client, variantScope, sourceAccountId: source, targetAccountId: target, sessionIds: [...selected], restart,
         });
         if (notifyLink(t, report)) onClose();
       }

@@ -38,10 +38,11 @@ export function LinkedSessions({ accountId, client, region, sourceRegion, disabl
   const [error, setError] = useState<string>();
   const [reload, setReload] = useState(0);
   const [archiveDefault, setArchiveDefault] = useState(getArchiveSyncDefault);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
 
   useEffect(() => {
-    if (!expanded) return;
+    // issue #316：确认框一打开就拉 preview，不依赖用户先点开折叠区 ——
+    // 否则默认折叠时永远拿不到候选，看起来像「没有可关联的会话」。
     let active = true;
     setBusy(true);
     setError(undefined);
@@ -64,7 +65,7 @@ export function LinkedSessions({ accountId, client, region, sourceRegion, disabl
       if (active) setBusy(false);
     });
     return () => { active = false; };
-  }, [accountId, client, region, sourceRegion, reload, onChange, t, expanded]);
+  }, [accountId, client, region, sourceRegion, reload, onChange, t]);
 
   const direct = items.flatMap((item) => {
     const selection = buildSelection(item);

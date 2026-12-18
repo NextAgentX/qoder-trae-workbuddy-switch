@@ -180,6 +180,7 @@ enum GroupAction {
         #[serde(default)]
         restart: bool,
     },
+    ClaimExistingReplicas {},
     VscodeRestartPrecheck {
         target_account_ids: Vec<String>,
     },
@@ -292,11 +293,13 @@ impl GroupActionRequest {
                 restart,
             } => copy_linked_sessions(
                 client,
+                scope,
                 &source_account_id,
                 &target_account_id,
                 &session_ids,
                 restart,
             ),
+            GroupAction::ClaimExistingReplicas {} => claim_existing_replicas(client, scope),
             GroupAction::VscodeRestartPrecheck { target_account_ids } => {
                 if client != SessionClient::VscodeExt {
                     return Err("仅 CodeBuddy 插件支持 VS Code 重启预检".to_string());
@@ -495,11 +498,8 @@ pub fn sync_unify_batch(
         SessionClient::Workbuddy => {
             sync_unify_batch_workbuddy(scope, group_id, source_member_id, targets)
         }
-        SessionClient::VscodeExt => {
-            sync_unify_batch_vscode(scope, group_id, source_member_id, targets, restart)
-        }
-        SessionClient::CodebuddyIde => {
-            Err("仅 WorkBuddy 与 CodeBuddy 插件会话支持整组统一".to_string())
+        SessionClient::VscodeExt | SessionClient::CodebuddyIde => {
+            sync_unify_batch_editor(client, scope, group_id, source_member_id, targets, restart)
         }
     }
 }
@@ -635,16 +635,16 @@ fn sync_unify_batch_workbuddy(
     Ok(combined)
 }
 
-/// VS Code 插件：全部校验通过后打开编辑器生命周期窗口（`restart=true` 时关闭），
-/// 窗口内跑完全部目标再收尾重开；插件侧没有 WorkBuddy 的 `needsRecovery` 语义。
-fn sync_unify_batch_vscode(
+/// 编辑器客户端（VS Code 插件 / CodeBuddy IDE）：全部校验通过后打开编辑器生命周期窗口
+/// （仅插件侧会关闭 VS Code），窗口内跑完全部目标再收尾重开。
+fn sync_unify_batch_editor(
+    client: SessionClient,
     scope: Option<WbVariant>,
     group_id: &str,
     source_member_id: &str,
     targets: &[GroupUnifyTarget],
     restart: bool,
 ) -> Result<Value, String> {
-    let client = SessionClient::VscodeExt;
     let prepared = prepare_unify_targets(client, scope, group_id, source_member_id, targets)?;
     let target_uids: Vec<&str> = prepared
         .iter()
@@ -1018,32 +1018,38 @@ pub fn add_member(
     }
 }
 
-/// 插件：把来源账号的勾选会话复制到目标账号并登记关联（无现成组则新建关联组）。
+/// 编辑器客户端（CodeBuddy IDE / VS Code 插件）：把来源账号的勾选会话复制到目标账号并登记关联
+/// （无现成组则新建关联组）。
 ///
-/// 仅 `VscodeExt` 支持（其他客户端尚未接入该入口）；运行门禁与「确认后关闭重开」沿用插件侧
-/// 统一生命周期：全部校验通过后才关闭编辑器，失败路径尽力开回。
+/// WorkBuddy 不支持该入口。VS Code 侧运行门禁与「确认后关闭重开」沿用插件侧统一生命周期：
+/// 全部校验通过后才关闭编辑器，失败路径尽力开回；CodeBuddy IDE 侧要求客户端完全退出。
 pub fn copy_linked_sessions(
     client: SessionClient,
+    scope: Option<WbVariant>,
     source_account_id: &str,
     target_account_id: &str,
     session_ids: &[String],
     restart: bool,
 ) -> Result<Value, String> {
-    if client != SessionClient::VscodeExt {
+    client.validate_scope(scope)?;
+    if client == SessionClient::Workbuddy {
         return Err("当前客户端暂不支持新增关联会话".to_string());
     }
     if session_ids.is_empty() {
         return Err("缺少要复制的会话".to_string());
     }
-    let paths = client.store_paths();
+    let paths = client.initialized_store_paths()?;
     let accounts = load_group_accounts();
+    let in_scope = |item: &&Value| scope.is_none_or(|variant| account_variant(item) == variant);
     let source = accounts
         .iter()
+        .filter(|item| in_scope(item))
         .find(|item| account::get_str(item, "id").as_deref() == Some(source_account_id))
         .cloned()
         .ok_or_else(|| "来源账号不存在".to_string())?;
     let target = accounts
         .iter()
+        .filter(|item| in_scope(item))
         .find(|item| account::get_str(item, "id").as_deref() == Some(target_account_id))
         .cloned()
         .ok_or_else(|| "目标账号不存在".to_string())?;
@@ -1061,13 +1067,17 @@ pub fn copy_linked_sessions(
     if source_uid == target_uid {
         return Err("来源账号与目标账号相同，无需复制会话".to_string());
     }
-    let root = client
-        .data_root()
-        .ok_or_else(|| "未找到 VS Code CodeBuddy 插件数据目录".to_string())?;
+    let root = client.data_root().ok_or_else(|| {
+        if client == SessionClient::CodebuddyIde {
+            "未找到 CodeBuddy IDE 会话数据目录".to_string()
+        } else {
+            "未找到 VS Code CodeBuddy 插件数据目录".to_string()
+        }
+    })?;
     let spec = client
         .store_spec()
         .ok_or_else(|| "插件数据仓不可用".to_string())?;
-    let variant = account_variant(&target);
+    let variant = scope.unwrap_or_else(|| account_variant(&target));
     // 逐条校验来源内容：无内容 / 索引缺失的跳过并如实报告；全部无效才拒绝
     // （不为注定失败的请求关编辑器）。
     let mut items = Vec::with_capacity(session_ids.len());
@@ -1097,6 +1107,9 @@ pub fn copy_linked_sessions(
         return Err("勾选的会话都没有可复制的内容".to_string());
     }
     let _operation_lock = session_link::try_acquire_client_ops_lock(&paths)?;
+    if client == SessionClient::CodebuddyIde && ide_flavor(variant).is_running() {
+        return Err("检测到 CodeBuddy IDE 正在运行，请先完全退出后再新增关联会话。".to_string());
+    }
     let guard = prepare_editor_window(
         client,
         restart,
@@ -1104,15 +1117,35 @@ pub fn copy_linked_sessions(
         &[target_uid.as_str()],
     )?;
     let result = (|| -> Result<Value, String> {
-        let (report, link_errors) = plugin_copy_and_register(
-            spec,
-            &root,
-            &paths,
-            variant,
-            &source_uid,
-            &target_uid,
-            &items,
-        )?;
+        let (report, link_errors) = match client {
+            SessionClient::CodebuddyIde => {
+                let backup_root = paths
+                    .backup_root()
+                    .join(spec.backup_kind)
+                    .join(config::utc_iso());
+                let report = codebuddy_ide_session::copy_codebuddy_ide_sessions_in(
+                    &root,
+                    &backup_root,
+                    &source_uid,
+                    &target_uid,
+                    &items,
+                )?;
+                let link_errors = codebuddy_ide_session_sync::register_copied_sessions(
+                    &root, &paths, variant, &report,
+                );
+                (report, link_errors)
+            }
+            SessionClient::VscodeExt => plugin_copy_and_register(
+                spec,
+                &root,
+                &paths,
+                variant,
+                &source_uid,
+                &target_uid,
+                &items,
+            )?,
+            SessionClient::Workbuddy => unreachable!(),
+        };
         let copied = report
             .get("copied")
             .and_then(Value::as_array)
@@ -1143,6 +1176,60 @@ pub fn copy_linked_sessions(
         }))
     })();
     settle_editor_window(guard, result)
+}
+
+/// 扫描已有同内容跨账号副本并建立关联组（issue #316）。只写关联表与基线，不改会话文件。
+pub fn claim_existing_replicas(
+    client: SessionClient,
+    scope: Option<WbVariant>,
+) -> Result<Value, String> {
+    client.validate_scope(scope)?;
+    if client == SessionClient::Workbuddy {
+        return Err("当前客户端暂不支持扫描已有会话副本，请使用新建关联".to_string());
+    }
+    let root = client.data_root().ok_or_else(|| {
+        if client == SessionClient::CodebuddyIde {
+            "未找到 CodeBuddy IDE 会话数据目录".to_string()
+        } else {
+            "未找到 VS Code CodeBuddy 插件数据目录".to_string()
+        }
+    })?;
+    let spec = client
+        .store_spec()
+        .ok_or_else(|| "客户端数据仓不可用".to_string())?;
+    let paths = client.initialized_store_paths()?;
+    let _operation_lock = session_link::try_acquire_client_ops_lock(&paths)?;
+    let accounts = load_group_accounts();
+    let scan_accounts: Vec<vscode_session_sync::ReplicaScanAccount> = accounts
+        .iter()
+        .filter(|item| scope.is_none_or(|variant| account_variant(item) == variant))
+        .filter_map(|item| {
+            let uid = account::get_str(item, "uid")?.trim().to_string();
+            if uid.is_empty() {
+                return None;
+            }
+            Some(vscode_session_sync::ReplicaScanAccount {
+                uid,
+                account_id: account::get_str(item, "id"),
+                variant: account_variant(item),
+            })
+        })
+        .collect();
+    let group_variant = scope.unwrap_or(WbVariant::Cn);
+    let report = vscode_session_sync::claim_existing_replicas_in(
+        spec,
+        &root,
+        &paths,
+        client == SessionClient::CodebuddyIde,
+        group_variant,
+        &scan_accounts,
+    )?;
+    Ok(json!({
+        "status": "ok",
+        "client": client.as_str(),
+        "variantScope": scope.map(WbVariant::as_str),
+        "report": report,
+    }))
 }
 
 /// Remove one member from a group, keeping the account's session content untouched.
@@ -2558,9 +2645,10 @@ mod tests {
 
     #[test]
     fn copy_linked_sessions_rejects_invalid_requests_before_touching_editor() {
-        // 非插件客户端：直接拒绝（该入口尚未接入）。
+        // WorkBuddy 不走此入口：直接拒绝。
         let error = copy_linked_sessions(
             SessionClient::Workbuddy,
+            None,
             "source",
             "target",
             &["conv".to_string()],
@@ -2570,17 +2658,47 @@ mod tests {
         assert!(error.contains("暂不支持新增关联会话"), "{error}");
 
         // 空勾选：直接拒绝。
-        let error = copy_linked_sessions(SessionClient::VscodeExt, "source", "target", &[], false)
-            .unwrap_err();
+        let error = copy_linked_sessions(
+            SessionClient::VscodeExt,
+            None,
+            "source",
+            "target",
+            &[],
+            false,
+        )
+        .unwrap_err();
         assert!(error.contains("缺少要复制的会话"), "{error}");
 
         // 账号不存在：直接拒绝（不会走到编辑器生命周期窗口）。
         let error = copy_linked_sessions(
             SessionClient::VscodeExt,
+            None,
             "no-such-source",
             "no-such-target",
             &["conv".to_string()],
             true,
+        )
+        .unwrap_err();
+        assert!(error.contains("来源账号不存在"), "{error}");
+
+        // CodeBuddy IDE 已接入：缺少档位时拒绝，指定档位后按账号校验不再落到「暂不支持」。
+        let error = copy_linked_sessions(
+            SessionClient::CodebuddyIde,
+            None,
+            "source",
+            "target",
+            &["conv".to_string()],
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("必须指定 cn 或 ai 档位"), "{error}");
+        let error = copy_linked_sessions(
+            SessionClient::CodebuddyIde,
+            Some(WbVariant::Cn),
+            "no-such-source",
+            "no-such-target",
+            &["conv".to_string()],
+            false,
         )
         .unwrap_err();
         assert!(error.contains("来源账号不存在"), "{error}");
@@ -2597,6 +2715,18 @@ mod tests {
         // 会话组统一入口只提交正文模式：只同步归档由切号预览的 archiveAction 表达，
         // 不在统一入口的模式白名单里，也不影响它对 ahead 的 unifyOverwrite 改写。
         assert!(parse_selection(SessionClient::VscodeExt, "group", "token", "statusOnly").is_err());
+        // issue #316：CodeBuddy IDE 已接入整组统一，不再被「仅支持插件」文案拒绝。
+        let error = sync_unify_batch(
+            SessionClient::CodebuddyIde,
+            Some(WbVariant::Cn),
+            "group",
+            "source",
+            &[],
+            false,
+        )
+        .unwrap_err();
+        assert!(!error.contains("仅 WorkBuddy"), "{error}");
+        assert!(error.contains("没有需要同步的目标副本"), "{error}");
     }
 
     fn member_view(

@@ -6,7 +6,6 @@ import {
   CalendarCheck,
   Download,
   FileDown,
-  Info,
   Loader2,
   KeyRound,
   Plane,
@@ -287,8 +286,6 @@ function RegionPanel({ region }: { region: Region }) {
   const importLocalStore = useAccountsStore((s) => s.importLocal);
 
   const descriptor = regionDescriptor(region);
-  /** WorkBuddy 国际版上游没有签到接口：禁用所有签到入口并明示（issue #307）。 */
-  const checkinSupported = region !== "global";
 
   /* 「重新检测」两处入口（错误 Alert / 详情抽屉空态）各自的进行中态。 */
   const { busy: recheckAlertBusy, run: runRecheckAlert } = useRefreshAction();
@@ -1441,6 +1438,7 @@ function RegionPanel({ region }: { region: Region }) {
       message?: string; account?: string; sessionCopy?: ExtCopyResponse; sessionSync?: LinkedSwitchReport;
     }>,
     refresh: () => Promise<void>,
+    copyContext?: { previousAccount: AccountMeta | null; client: "vscode" },
   ) {
     if (busyId !== null) return;
     setBusy(account.id);
@@ -1454,9 +1452,28 @@ function RegionPanel({ region }: { region: Region }) {
       await refresh();
       const report = extensionSwitchDescription(result);
       const announce = report.hasErrors ? toast.warning : toast.success;
+      const canCopySessions = Boolean(
+        copyContext &&
+          !result.sessionCopy &&
+          copyContext.previousAccount &&
+          copyContext.previousAccount.id !== account.id,
+      );
       announce(t("wbAccounts.toast.switchPluginUpdated", { client: label }), {
         id: toastId,
         description: report.description,
+        // issue #316：与 CodeBuddy IDE 对齐 —— VS Code 切换成功后也给「复制会话」入口，
+        // 不再只能依赖账号详情抽屉（该入口此前还被 #315 的 id/uid 错传打坏）。
+        action: canCopySessions
+          ? {
+              label: t("wbAccounts.toast.switchIdeCopySessions"),
+              onClick: () =>
+                setExtDrawer({
+                  client: copyContext!.client,
+                  account: copyContext!.previousAccount!,
+                  targetId: account.id,
+                }),
+            }
+          : undefined,
       });
     } catch (error) {
       toast.error(t("wbAccounts.toast.switchPluginFail", { client: label }), {
@@ -1477,6 +1494,10 @@ function RegionPanel({ region }: { region: Region }) {
   }
 
   function doSwitchVscodePlugin(account: AccountMeta, restart: boolean, options?: ExtensionSwitchOptions) {
+    const previousId = vscodePlugin?.activeAccountId ?? null;
+    const previousAccount = previousId
+      ? (accounts.find((item) => item.id === previousId) ?? null)
+      : null;
     void runPluginSwitch(
       account,
       restart,
@@ -1485,6 +1506,7 @@ function RegionPanel({ region }: { region: Region }) {
       t("wbAccounts.program.vscodeCodebuddyPlugin"),
       (accountId, restart) => api.switchVscodeCodebuddyPluginAccount(accountId, restart, options),
       refreshVscodePluginStatus,
+      { previousAccount, client: "vscode" },
     );
   }
 
@@ -2297,8 +2319,8 @@ function RegionPanel({ region }: { region: Region }) {
   const detailActions: DetailActions | null = detail
     ? {
         onRefresh: () => onRefresh(detail),
-        onCheckin: checkinSupported ? () => onCheckin(detail) : undefined,
-        showCheckin: checkinSupported && checkinMap[detail.id] === false && !detailExpired && !detail.needsRelogin,
+        onCheckin: () => onCheckin(detail),
+        showCheckin: checkinMap[detail.id] === false && !detailExpired && !detail.needsRelogin,
         onExport: () => {
           setExportTargets([detail]);
           setExportOpen(true);
@@ -2399,7 +2421,7 @@ function RegionPanel({ region }: { region: Region }) {
             todayCheckedIn={checkinMap[row.id]}
             expired={typeof row.expiresAt === "number" && row.expiresAt < Date.now()}
             needsRelogin={row.needsRelogin}
-            onCheckin={checkinSupported ? () => void onCheckin(row) : undefined}
+            onCheckin={() => void onCheckin(row)}
             onExport={() => {
               setExportTargets([row]);
               setExportOpen(true);
@@ -2468,14 +2490,7 @@ function RegionPanel({ region }: { region: Region }) {
         }
         notices={
           <>
-          {/* ★ issue #307：国际版没有签到能力 ⇒ 明示并禁用入口，不再让用户点了才看到「签到失败」。 */}
-          {!checkinSupported && accounts.length > 0 ? (
-            <Alert className="mb-4">
-              <Info />
-              <AlertTitle>{t("wbAccounts.page.checkinUnsupportedTitle")}</AlertTitle>
-              <AlertDescription>{t("wbAccounts.page.checkinUnsupportedDesc")}</AlertDescription>
-            </Alert>
-          ) : null}
+          {/* issue #311：WorkBuddy 国际版已支持签到，不再禁用入口或展示降级提示。 */}
           {/* 有账号、但本机没有客户端：一行说清影响面（网关不受影响），别让用户以为整页降级。 */}
           {presence === "absent" && accounts.length > 0 ? (
             <ClientlessStrip scopeLabel={scopeLabel(t, scopeOf("workbuddy", region))} />
@@ -2590,7 +2605,7 @@ function RegionPanel({ region }: { region: Region }) {
         batch={{
           selectedCount: selectedKeys.size,
           busy: batchBusy,
-          onCheckin: checkinSupported ? () => void batchCheckin() : undefined,
+          onCheckin: () => void batchCheckin(),
           onRefresh: () => void batchRefresh(),
           onExport:
             selectedAccounts.length > 0
@@ -2642,7 +2657,7 @@ function RegionPanel({ region }: { region: Region }) {
                               account={a}
                               onDelete={onDelete}
                               onSwitch={setSwitchAccount}
-                              onCheckin={checkinSupported ? onCheckin : undefined}
+                              onCheckin={onCheckin}
                               onRefresh={onRefresh}
                               onRefreshPart={onRefreshPart}
                               refreshingKinds={refreshBusy.kindsOf(a.id)}
@@ -2952,6 +2967,11 @@ function RegionPanel({ region }: { region: Region }) {
               selected={extensionSelections}
               onChange={setExtensionSelections}
             />
+            {extensionCopies.length === 0 && extensionSelections.length === 0 ? (
+              <p role="status" className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                {t("sessions.switchLinks.nothingSelected")}
+              </p>
+            ) : null}
           </div>
         ) : null}
       </RestartConfirmDialog>

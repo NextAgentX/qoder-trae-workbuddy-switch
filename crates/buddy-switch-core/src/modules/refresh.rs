@@ -23,6 +23,292 @@ use crate::modules::region::{region_spec, Region};
 static KEEPALIVE_RUNNING_CN: AtomicBool = AtomicBool::new(false);
 static KEEPALIVE_RUNNING_GLOBAL: AtomicBool = AtomicBool::new(false);
 
+/// 同一账号两次自动刷新（启动补跑 / 保活 / 惰性刷新）的最小间隔：20 小时。
+///
+/// issue #313：`keepalive_days` 默认 0 时每次启动都会无条件刷新全部账号；一天重启
+/// 几次 = 把所有 refresh_token 轮换几次，而同一账号同时还在 CodeBuddy IDE / VS Code
+/// 扩展 / WorkBuddy 客户端里被独立轮换 ⇒ 服务端 reuse detection ⇒ `12153` 整会话吊销。
+/// 20h 间隔让「1 小时内连续重启 3 次」最多只刷新 1 次，同时仍能保证每天至少一次保活。
+const MIN_AUTO_REFRESH_INTERVAL_MS: i64 = 20 * 3600 * 1000;
+
+/// 毫秒级时间戳阈值：小于该值视为秒级，统一换算成毫秒。
+const EPOCH_MS_THRESHOLD: i64 = 10_000_000_000;
+
+/// 该账号是否在最小自动刷新间隔内刚刷新过（`refreshedAt` 由刷新成功/回捕客户端代次写入）。
+fn recently_refreshed(account: &Value, now: i64) -> bool {
+    let Some(refreshed_at) = account.get("refreshedAt").and_then(Value::as_i64) else {
+        return false;
+    };
+    if refreshed_at <= 0 {
+        return false;
+    }
+    let elapsed = now.saturating_sub(refreshed_at);
+    if elapsed < 0 || elapsed >= MIN_AUTO_REFRESH_INTERVAL_MS {
+        return false;
+    }
+    // 令牌真的过期了（或 1 分钟内到期）则不管间隔，仍按原逻辑刷新；
+    // 缺 expiresAt 时按「刚刷新过」处理，等间隔过去后由原逻辑重试。
+    account
+        .get("expiresAt")
+        .and_then(Value::as_i64)
+        .map(|expires| expires > now + 60_000)
+        .unwrap_or(true)
+}
+
+/// 把客户端 / 账号库里的时间字段归一成毫秒 epoch；缺失与脏值返回 `None`。
+fn epoch_ms(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    let raw = value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|number| number as i64))
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok()))?;
+    if raw <= 0 {
+        return None;
+    }
+    Some(if raw < EPOCH_MS_THRESHOLD {
+        raw.saturating_mul(1000)
+    } else {
+        raw
+    })
+}
+
+/// 从 JWT 的 `exp`（秒）推一个毫秒级到期时间；不是 JWT / 解析失败返回 `None`。
+fn jwt_exp_ms(token: &str) -> Option<i64> {
+    let token = token.trim();
+    let token = token
+        .strip_prefix("Cloud-IDE-JWT ")
+        .unwrap_or(token)
+        .trim();
+    let payload = token.split('.').nth(1)?;
+    let decoded = base64::Engine::decode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        payload.trim_end_matches('='),
+    )
+    .ok()?;
+    let value: Value = serde_json::from_slice(&decoded).ok()?;
+    epoch_ms(value.get("exp"))
+}
+
+/// 本地客户端（WorkBuddy 客户端 / CodeBuddy IDE / VS Code 扩展）里观察到的一代凭据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClientCredential {
+    /// 来源标签（只用于日志 / 诊断）。
+    source: &'static str,
+    access_token: String,
+    refresh_token: String,
+    /// 该代 access_token 的到期时间（毫秒 epoch）。
+    expires_at: i64,
+}
+
+/// 从 WorkBuddy 客户端认证文件导入结果提取一代凭据。
+fn client_credential_from_account(
+    candidate: &Value,
+    source: &'static str,
+) -> Option<ClientCredential> {
+    let access_token = candidate
+        .get("access_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())?
+        .to_string();
+    let refresh_token = candidate
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())?
+        .to_string();
+    let expires_at = epoch_ms(candidate.get("expiresAt")).or_else(|| jwt_exp_ms(&access_token))?;
+    Some(ClientCredential {
+        source,
+        access_token,
+        refresh_token,
+        expires_at,
+    })
+}
+
+/// 从 CodeBuddy IDE / VS Code 扩展的 secret JSON（明文）提取一代凭据。
+///
+/// 只接受 **uid 与目标账号一致** 的 secret；uid 不一致一律返回 `None`（绝不串号）。
+fn client_credential_from_secret(
+    secret: &str,
+    expected_uid: &str,
+    source: &'static str,
+) -> Option<ClientCredential> {
+    let value: Value = serde_json::from_str(secret.trim()).ok()?;
+    let raw_access = value
+        .get("token")
+        .or_else(|| value.get("access_token"))
+        .or_else(|| value.get("accessToken"))
+        .or_else(|| value.pointer("/auth/accessToken"))
+        .or_else(|| value.pointer("/account/accessToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())?;
+    let mut uid = value
+        .get("uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|uid| !uid.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            value
+                .pointer("/account/uid")
+                .or_else(|| value.pointer("/account/id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|uid| !uid.is_empty())
+                .map(str::to_string)
+        });
+    // `accessToken` 可能是 `uid+token`（扩展 / IDE 注入格式）。
+    let access_token = if let Some((prefix, suffix)) = raw_access.split_once('+') {
+        let suffix = suffix.trim();
+        if !suffix.is_empty() {
+            if uid.is_none() {
+                let prefix = prefix.trim();
+                if !prefix.is_empty() {
+                    uid = Some(prefix.to_string());
+                }
+            }
+            suffix.to_string()
+        } else {
+            raw_access.to_string()
+        }
+    } else {
+        raw_access.to_string()
+    };
+    if uid.as_deref() != Some(expected_uid.trim()) {
+        return None;
+    }
+    let refresh_token = value
+        .get("refreshToken")
+        .or_else(|| value.get("refresh_token"))
+        .or_else(|| value.pointer("/auth/refreshToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())?
+        .to_string();
+    let expires_at = epoch_ms(value.get("expiresAt"))
+        .or_else(|| epoch_ms(value.pointer("/auth/expiresAt")))
+        .or_else(|| jwt_exp_ms(&access_token))?;
+    Some(ClientCredential {
+        source,
+        access_token,
+        refresh_token,
+        expires_at,
+    })
+}
+
+/// 读取本机各客户端当前登录态里属于该账号的**最新一代**凭据。
+///
+/// 读取失败 / 客户端未安装 / 未登录一律静默跳过（凭据回捕是锦上添花，不能阻断刷新）。
+fn latest_client_credential_for(region: Region, account: &Value) -> Option<ClientCredential> {
+    let uid = account
+        .get("uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|uid| !uid.is_empty())?;
+    let mut best: Option<ClientCredential> = None;
+    let mut consider = |candidate: Option<ClientCredential>| {
+        if let Some(candidate) = candidate {
+            if best
+                .as_ref()
+                .map(|current| candidate.expires_at > current.expires_at)
+                .unwrap_or(true)
+            {
+                best = Some(candidate);
+            }
+        }
+    };
+
+    // 1) WorkBuddy 客户端认证文件。
+    if let Some(current) = crate::modules::auth_file::import_from_auth_file_for(region) {
+        let current_uid = current
+            .get("uid")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if current_uid == uid {
+            consider(client_credential_from_account(&current, "workbuddy-client"));
+        }
+    }
+
+    // 2) CodeBuddy IDE（CN / 国际版按 region 对应）。
+    let flavor = match region {
+        Region::Cn => crate::modules::vscode_cn_inject::CodeBuddyIdeFlavor::Cn,
+        Region::Global => crate::modules::vscode_cn_inject::CodeBuddyIdeFlavor::Intl,
+    };
+    if let Ok(Some(secret)) =
+        crate::modules::vscode_cn_inject::read_codebuddy_ide_secret(flavor, None)
+    {
+        consider(client_credential_from_secret(&secret, uid, "codebuddy-ide"));
+    }
+
+    // 3) VS Code CodeBuddy 扩展（仅 CN 账号令牌域）。
+    if region == Region::Cn {
+        if let Ok(Some(secret)) = crate::modules::vscode_ext::read_secret_for_reconcile() {
+            consider(client_credential_from_secret(&secret, uid, "vscode-ext"));
+        }
+    }
+
+    best
+}
+
+/// 若客户端持有**更新一代**凭据（到期更晚且令牌确实不同），把它合并进账号记录。
+///
+/// 返回 `None` 表示客户端没有更新代次（或 uid 不匹配 / 到期未更晚）—— 调用方按原逻辑刷新。
+/// 纯函数，不发网络、不落盘，便于单测钉住「不串号 / 不降级」。
+fn adopt_newer_client_credential(
+    account: &Value,
+    candidate: &ClientCredential,
+) -> Option<Value> {
+    let current_exp = epoch_ms(account.get("expiresAt"))
+        .or_else(|| {
+            account
+                .get("access_token")
+                .and_then(Value::as_str)
+                .and_then(jwt_exp_ms)
+        })
+        .unwrap_or(0);
+    // 必须严格晚于当前代次（留 1 秒容差防亚秒抖动），否则视为客户端还没刷新，保持账号库不动。
+    if candidate.expires_at <= current_exp.saturating_add(1000) {
+        return None;
+    }
+    let same_access = account.get("access_token").and_then(Value::as_str)
+        == Some(candidate.access_token.as_str());
+    let same_refresh = account.get("refresh_token").and_then(Value::as_str)
+        == Some(candidate.refresh_token.as_str());
+    if same_access && same_refresh {
+        return None;
+    }
+    let mut updated = account.clone();
+    let map = updated.as_object_mut()?;
+    map.insert("access_token".to_string(), json!(candidate.access_token));
+    map.insert("refresh_token".to_string(), json!(candidate.refresh_token));
+    map.insert("expiresAt".to_string(), json!(candidate.expires_at));
+    // 回捕即视为一次「已取得最新代次」：刷新时间写现在，让最小间隔闸门生效。
+    map.insert("refreshedAt".to_string(), json!(now_ms()));
+    map.remove("needs_relogin");
+    map.remove("needs_relogin_reason");
+    map.remove("refresh_transient_error");
+    Some(updated)
+}
+
+/// 刷新前先回捕本机客户端（WorkBuddy / CodeBuddy IDE / VS Code 扩展）里同一 uid 的更新代次。
+///
+/// 返回 `Some(updated_account)` 时调用方应直接落盘并**跳过本次网络刷新**。
+fn reconcile_latest_client_credentials_for(region: Region, account: &Value) -> Option<Value> {
+    let candidate = latest_client_credential_for(region, account)?;
+    let updated = adopt_newer_client_credential(account, &candidate)?;
+    eprintln!(
+        "[refresh] 回捕本地客户端更新代次 region={} account={} source={} expiresAt={}",
+        region.as_str(),
+        account.get("uid").and_then(Value::as_str).unwrap_or("<no-uid>"),
+        candidate.source,
+        candidate.expires_at
+    );
+    Some(updated)
+}
+
 /// 取该 region 独立的保活运行标志。
 fn keepalive_running_flag(region: Region) -> &'static AtomicBool {
     match region {
@@ -261,6 +547,15 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
     //   下面每条返回路径都会尝试将刷新结果更新到现有账号记录，而 `account`
     //   此刻已经是解锁后的值 —— 所以网络刷新失败也不会把解出来的明文丢掉。
     account = try_unlock(region, account);
+    // ★ issue #313：刷新前先看本机客户端（WorkBuddy / CodeBuddy IDE / VS Code 扩展）
+    //   是否已为同一 uid 轮换出更新一代。有就直接回捕并落盘，不再拿旧代 refresh_token 打上游
+    //   （同机多端共用一条令牌族，任何一端多刷一次都可能触发 reuse detection → 12153）。
+    if let Some(reconciled) = reconcile_latest_client_credentials_for(region, &account) {
+        let mut reconciled = reconciled;
+        let on_disk = reconciled.clone();
+        persist_refresh_result(region, &mut reconciled, &refresh_snapshot, &on_disk);
+        return reconciled;
+    }
     let previous_access_token = account
         .get("access_token")
         .and_then(|value| value.as_str())
@@ -503,6 +798,19 @@ pub async fn ensure_fresh_token(account: Value, cfg: &Value) -> Value {
 
 /// 按 region 惰性刷新：expiresAt 缺失或剩余 < lazy_refresh_hours 则刷新。
 pub async fn ensure_fresh_token_for(region: Region, mut account: Value, cfg: &Value) -> Value {
+    // ★ issue #317：已被上游吊销（needs_relogin）的账号，自动链路不再反复拿同一枚
+    //   作废 refresh_token 去重试（那只会持续产生 12153 噪音）；只尝试从本机客户端
+    //   回捕重新登录后的更新代次，没有就原样返回，等用户在界面上手动刷新 / 重新登录。
+    if account.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
+        if let Some(reconciled) = reconcile_latest_client_credentials_for(region, &account) {
+            let expected = account.clone();
+            let mut reconciled = reconciled;
+            let on_disk = reconciled.clone();
+            persist_refresh_result(region, &mut reconciled, &expected, &on_disk);
+            return reconciled;
+        }
+        return account;
+    }
     let lazy_h = cfg
         .get("lazy_refresh_hours")
         .and_then(|v| v.as_i64())
@@ -535,6 +843,14 @@ pub async fn run_keepalive_cycle() -> Value {
 /// 刷新返回 12153 invalid_grant（Session doesn't have required client）导致
 /// 账号被迫重新登录。
 pub async fn run_keepalive_cycle_for(region: Region) -> Value {
+    run_keepalive_cycle_for_filtered(region, None).await
+}
+
+/// 带账号过滤的保活周期（issue #308：按账号独立抖动时只执行到点账号）。
+pub async fn run_keepalive_cycle_for_filtered(
+    region: Region,
+    only: Option<&std::collections::HashSet<String>>,
+) -> Value {
     let Some(_guard) = RunFlagGuard::try_acquire(keepalive_running_flag(region)) else {
         return json!({"skipped": "already_running"});
     };
@@ -547,6 +863,9 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
     let total = accounts.len();
     let mut results: Vec<Value> = Vec::new();
     for mut acc in accounts {
+        if !crate::modules::account::included_in_schedule_filter(&acc, only) {
+            continue;
+        }
         // issue #259：账号级「暂停自动任务」只拦后台轮次，不拦手动刷新。
         // ⚠️ 暂停期间不会保活，refresh-token 可能因闲置被上游作废 ——
         // 界面文案必须如实说明，不能让用户以为「暂停后随时回来都还能用」。
@@ -558,18 +877,51 @@ pub async fn run_keepalive_cycle_for(region: Region) -> Value {
             }));
             continue;
         }
+        // ★ issue #313：最小自动刷新间隔。启动补跑 / 每日保活都走这里，1 小时内重启
+        //   3 次最多只刷新 1 次；否则频繁轮换 refresh_token 会与客户端互相踩成 12153。
+        let now = now_ms();
+        if recently_refreshed(&acc, now) {
+            continue;
+        }
+        // 同 `refresh_account_token_for`：先解锁，再回捕客户端代次 / 判「有没有 refresh token」。
+        let stored_snapshot = acc.clone();
+        acc = try_unlock(region, acc);
+        // ★ issue #313：账号库的代次可能落后于同机客户端（CodeBuddy IDE / VS Code 扩展 /
+        //   WorkBuddy 客户端）。刷新前先回捕更新代次并落盘，跳过本次网络刷新。
+        if let Some(reconciled) = reconcile_latest_client_credentials_for(region, &acc) {
+            let mut reconciled = reconciled;
+            let on_disk = reconciled.clone();
+            persist_refresh_result(region, &mut reconciled, &stored_snapshot, &on_disk);
+            let store_error = reconciled
+                .get("refresh_store_error")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            results.push(json!({
+                "email": crate::modules::account::account_display_name(&reconciled),
+                "status": if store_error.is_some() { "storage_error" } else { "reconciled" },
+                "error": store_error,
+            }));
+            continue;
+        }
+        // ★ issue #317：已判定吊销（needs_relogin）的账号不再每天拿同一枚作废令牌重试；
+        //   等用户手动刷新或本机客户端重新登录后由上面的回捕路径自动恢复。
+        if acc.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
+            results.push(json!({
+                "email": crate::modules::account::account_display_name(&acc),
+                "status": "skipped",
+                "error": acc.get("needs_relogin_reason").cloned().unwrap_or(Value::Null),
+            }));
+            continue;
+        }
         let exp = acc.get("expiresAt").and_then(|v| v.as_i64());
         let stale = keep_days <= 0
             || match exp {
-                Some(e) => now_ms() >= e || e - now_ms() < keep_days * 24 * 3600 * 1000,
+                Some(e) => now >= e || e - now < keep_days * 24 * 3600 * 1000,
                 None => true,
             };
         if !stale {
             continue;
         }
-        // 同 `refresh_account_token_for`：先解锁，再判「有没有 refresh token」。
-        let stored_snapshot = acc.clone();
-        acc = try_unlock(region, acc);
         if acc
             .get("refresh_token")
             .and_then(|v| v.as_str())
@@ -1061,6 +1413,150 @@ mod tests {
             freshest_account(Region::Cn, &anonymous)["refresh_token"],
             "RT-ANON"
         );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// issue #313：最小自动刷新间隔只拦「刚刷新过且令牌仍有效」的账号；
+    /// 令牌真的过期时仍必须放行去刷新。
+    #[test]
+    fn recently_refreshed_guards_interval_but_not_expired_token() {
+        let now = 1_800_000_000_000_i64;
+        assert!(recently_refreshed(
+            &json!({"refreshedAt": now - 3600_000, "expiresAt": now + 86_400_000}),
+            now
+        ));
+        assert!(!recently_refreshed(
+            &json!({"refreshedAt": now - 21 * 3600_000, "expiresAt": now + 86_400_000}),
+            now
+        ));
+        assert!(!recently_refreshed(
+            &json!({"refreshedAt": now - 3600_000, "expiresAt": now - 1}),
+            now
+        ));
+        assert!(!recently_refreshed(&json!({"expiresAt": now + 86_400_000}), now));
+    }
+
+    /// issue #313：客户端 secret 回捕必须按 uid 精确匹配，并解析出更新代次。
+    #[test]
+    fn client_secret_credential_matches_uid_only_and_reads_generation() {
+        let secret = json!({
+            "token": "AT-NEW",
+            "refreshToken": "RT-NEW",
+            "expiresAt": 4_000_000_000_000_i64,
+            "accessToken": "u-1+AT-NEW",
+            "account": {"uid": "u-1"},
+            "auth": {"accessToken": "AT-NEW", "refreshToken": "RT-NEW", "expiresAt": 4_000_000_000_000_i64}
+        })
+        .to_string();
+        let same = client_credential_from_secret(&secret, "u-1", "test").expect("匹配 uid 应解析成功");
+        assert_eq!(same.access_token, "AT-NEW");
+        assert_eq!(same.refresh_token, "RT-NEW");
+        assert_eq!(same.expires_at, 4_000_000_000_000);
+        assert!(
+            client_credential_from_secret(&secret, "u-other", "test").is_none(),
+            "uid 不匹配绝不能被回捕（否则会把别的账号凭据写进来）"
+        );
+    }
+
+    /// issue #313：只有「到期更晚且令牌确实不同」的客户端代次才会被采纳；
+    /// 采纳时清掉旧的 needs_relogin 标记并写 refreshedAt。
+    #[test]
+    fn adopt_newer_client_credential_only_upgrades() {
+        let now = now_ms();
+        let account = json!({
+            "id": "a1",
+            "uid": "u1",
+            "access_token": "AT-OLD",
+            "refresh_token": "RT-OLD",
+            "expiresAt": now + 3600_000,
+            "needs_relogin": true,
+            "needs_relogin_reason": "旧标记"
+        });
+        let newer = ClientCredential {
+            source: "test",
+            access_token: "AT-NEW".to_string(),
+            refresh_token: "RT-NEW".to_string(),
+            expires_at: now + 86_400_000,
+        };
+        let adopted = adopt_newer_client_credential(&account, &newer).expect("更新代次应采纳");
+        assert_eq!(adopted["access_token"], "AT-NEW");
+        assert_eq!(adopted["refresh_token"], "RT-NEW");
+        assert_eq!(adopted["expiresAt"], json!(now + 86_400_000));
+        assert!(adopted.get("needs_relogin").is_none(), "回捕后应清掉旧吊销标记");
+        assert!(adopted.get("needs_relogin_reason").is_none());
+        assert!(adopted.get("refreshedAt").and_then(Value::as_i64).is_some());
+
+        let stale = ClientCredential {
+            source: "test",
+            access_token: "AT-OLDER".to_string(),
+            refresh_token: "RT-OLDER".to_string(),
+            expires_at: now + 1800_000,
+        };
+        assert!(
+            adopt_newer_client_credential(&account, &stale).is_none(),
+            "更早到期的代次不得覆盖账号库"
+        );
+        let same_tokens = ClientCredential {
+            source: "test",
+            access_token: "AT-OLD".to_string(),
+            refresh_token: "RT-OLD".to_string(),
+            expires_at: now + 86_400_000,
+        };
+        assert!(
+            adopt_newer_client_credential(&account, &same_tokens).is_none(),
+            "令牌相同就不是新一代，避免无意义改写"
+        );
+    }
+
+    /// issue #313 / #317：保活轮次不得对刚刷新过的账号或已吊销账号重复发网络刷新。
+    #[tokio::test]
+    async fn keepalive_skips_recently_refreshed_and_revoked_accounts() {
+        let _lock = keepalive_lock();
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-keepalive-skip-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+        let now = now_ms();
+        crate::modules::account::save_accounts_for(
+            Region::Cn,
+            &[
+                json!({
+                    "id": "recent",
+                    "uid": "u-recent",
+                    "access_token": "AT",
+                    "refresh_token": "RT",
+                    "expiresAt": now + 86_400_000,
+                    "refreshedAt": now - 3600_000,
+                }),
+                json!({
+                    "id": "revoked",
+                    "uid": "u-revoked",
+                    "access_token": "AT",
+                    "refresh_token": "RT",
+                    "expiresAt": now + 86_400_000,
+                    "needs_relogin": true,
+                    "needs_relogin_reason": "12153 吊销",
+                }),
+            ],
+        )
+        .expect("seed accounts");
+
+        let out = run_keepalive_cycle_for(Region::Cn).await;
+        let entries = out["refreshed"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !entries.iter().any(|entry| entry["email"] == "recent"),
+            "刚刷新过的账号不应再被保活刷新：{entries:?}"
+        );
+        let revoked = entries
+            .iter()
+            .find(|entry| entry["status"] == "skipped")
+            .cloned()
+            .expect("已吊销账号应被跳过");
+        assert_eq!(revoked["error"], "12153 吊销");
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
