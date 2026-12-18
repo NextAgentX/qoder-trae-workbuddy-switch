@@ -377,6 +377,12 @@ impl Drop for FileLock {
 ///   `fchmod` 失败窗口（如文件属主为他人且模式过宽、特殊文件系统不支持 chmod）下，静默
 ///   保留过宽模式等于让 WS-14 要修的「历史 0644 锁长期残留」问题继续存在；fail-closed
 ///   让调用方显式感知并处理，优于给出「已收紧」的假象。
+/// - **特殊文件系统取舍（WS-20）**：存在可 `O_RDWR` 成功打开、却不支持 `fchmod`
+///   （[`File::set_permissions`]）的文件系统（部分网络 / 特殊挂载）。此时同样按
+///   fail-closed 经 [`lock_permission_error`] 返回 [`StateError::Io`]（保留原始
+///   `ErrorKind`，消息含锁路径与「收敛权限 / 0600」上下文），调用方必须显式处理该错误
+///   并跳过写入，而不是带着无法保证 `0600` 的锁继续加锁；若真实环境因此不可用，
+///   需改回显式 best-effort 并补测试固化，而非静默放宽。
 ///
 /// ## advisory 边界
 ///
@@ -411,17 +417,25 @@ fn open_lock_file(lock_path: &Path) -> Result<File, StateError> {
         // 在已打开的 fd 上 fchmod，避免路径二次解析与 symlink 跟随（WS-17）；
         // 失败 fail-closed：不带着无法保证 0600 的锁继续加锁。
         file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| {
-                StateError::Io(io::Error::new(
-                    error.kind(),
-                    format!(
-                        "收敛锁文件权限为 0600 失败（{}）：{error}",
-                        lock_path.display()
-                    ),
-                ))
-            })?;
+            .map_err(|error| lock_permission_error(lock_path, error))?;
     }
     Ok(file)
+}
+
+/// 把锁文件 `fchmod`（[`File::set_permissions`]）失败映射为 fail-closed 的
+/// [`StateError::Io`]（WS-20 抽出，便于用合成 [`std::io::Error`] 单测，不依赖真实文件系统）。
+///
+/// 语义与原内联实现完全一致：保留原始 [`io::ErrorKind`]，错误消息含锁文件路径与
+/// 「收敛锁文件权限为 0600」上下文；调用方拿到错误后应跳过写入并显式处理。
+#[cfg(unix)]
+fn lock_permission_error(lock_path: &Path, error: io::Error) -> StateError {
+    StateError::Io(io::Error::new(
+        error.kind(),
+        format!(
+            "收敛锁文件权限为 0600 失败（{}）：{error}",
+            lock_path.display()
+        ),
+    ))
 }
 
 fn lock_path_for(path: &Path) -> PathBuf {
@@ -829,6 +843,32 @@ mod tests {
                 .file_type()
                 .is_symlink(),
             "拒绝后锁路径应保持为 symlink"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_permission_error_maps_eperm_to_io_with_path_and_context() {
+        // 纯路径字符串 + 合成 OS 错误，不触碰真实文件系统 / 用户目录。
+        let lock_path = Path::new("ws20-synthetic-state.lock");
+        let synthetic = io::Error::from_raw_os_error(libc::EPERM);
+
+        let error = lock_permission_error(lock_path, synthetic);
+        let io_error = match error {
+            StateError::Io(io_error) => io_error,
+            other => panic!("权限映射必须返回 StateError::Io，实际：{other}"),
+        };
+
+        // EPERM 在 Unix 上稳定映射为 PermissionDenied。
+        assert_eq!(io_error.kind(), io::ErrorKind::PermissionDenied);
+        let message = io_error.to_string();
+        assert!(
+            message.contains("ws20-synthetic-state.lock"),
+            "错误信息应含锁文件路径，实际：{message}"
+        );
+        assert!(
+            message.contains("权限") && message.contains("0600"),
+            "错误信息应含权限失败上下文（权限/0600），实际：{message}"
         );
     }
 

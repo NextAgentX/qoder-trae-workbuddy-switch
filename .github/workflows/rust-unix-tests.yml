@@ -1,0 +1,74 @@
+name: rust-unix-tests
+
+# 夜间 Unix Rust 测试（**不进 PR 门禁**），与 `rust-windows-tests.yml` 对称。
+#
+# 分工：
+#   · pr-check.yml 的 `rust` job（ubuntu）与 `rust-macos` job（macos-15）已在 PR 上
+#     跑 `buddy-switch-core` 的 lib 测试（ubuntu 为 `--workspace`，macos 为 core lib）；
+#   · 本 workflow 只在每日定时 / 手动触发时，在 `ubuntu-latest` 与 `macos-latest` 矩阵上
+#     聚焦跑 `state_store` 过滤测试，专门覆盖 WS-17/WS-20 的 Unix 专有锁逻辑
+#     （`O_NOFOLLOW`/`ELOOP`、`fchmod` 收敛 0600、锁权限失败映射），用夜间时间换
+#     Linux/macOS 运行时覆盖。
+#
+# 触发器刻意**不含 pull_request**：与 rust-windows-tests.yml 一致，夜间红只产生失败
+# 通知、不阻断 PR；`workflow_dispatch` 供需要时手动复跑。
+#
+# 时间：GitHub `schedule` 的 cron 一律按 **UTC** 解释。选 `17 20 * * *`
+# （20:17 UTC = 北京时间次日 04:17），与 rust-windows-tests.yml 的 `23 19 * * *`
+# 错开，避开整点 / 半点调度高峰；GitHub 高负载时 scheduled run 可能延迟，属平台已知行为。
+on:
+  schedule:
+    - cron: "17 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-unix-tests:
+    name: Rust state_store tests on Unix (ubuntu + macos)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      # 两个 OS 互不阻塞：一个平台失败仍跑完另一个，夜间一次拿到双平台结果。
+      fail-fast: false
+      matrix:
+        # WS-20 明确要求 ubuntu-latest / macos-latest；若要钉死代际可改 macos-15
+        # （pr-check.yml 的 rust-macos job 即钉 macos-15，原因见该文件注释）。
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # 与 rust-windows-tests.yml / pr-check.yml 同款工具链。actions-rust-lang 自带缓存的
+      # key 不含仓库名（仓库改名后会恢复旧绝对路径的 target/），故关掉自带缓存，
+      # 统一用下面 actions/cache@v4、key 带 `github.repository` 的步骤。
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          # key 前缀与 rust-windows-tests.yml 的 cargo-win- 对应（cargo-unix-）；
+          # runner.os 已区分 Linux/macOS，两个矩阵 job 各用各的缓存。
+          key: ${{ runner.os }}-${{ github.repository }}-cargo-unix-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ github.repository }}-cargo-unix-
+
+      # 先 check 全部 target（含新增 #[cfg(unix)] 测试），编译期抓 Unix 专有代码错误；
+      # core 不依赖 buddy-switch-server 的 RustEmbed（dist/），无需先 npm build。
+      # --locked：CI 只校验，不顺手改 Cargo.lock（WS-20 未改任何依赖）。
+      - name: Check buddy-switch-core (all targets)
+        run: cargo check -p buddy-switch-core --all-targets --locked
+
+      # 只跑 core lib 中模块路径含 state_store 的用例（模块全路径为
+      # modules::state_store::tests::*，过滤串按名称子串命中）；末尾
+      # `-- --test-threads=1` 把线程数参数传给测试二进制。该命令已在 Windows 本机
+      # 实测命中 12 条（Unix 额外含 #[cfg(unix)] 用例）。`--test-threads=1` 与既有
+      # workflow 同款理由（进程级 HOME / BUDDY_SWITCH_HOME 环境变量隔离，并行会随机红）。
+      # 不加 continue-on-error：夜间红必须可见，但它不挂 PR。
+      - name: Test state_store (lib, single-threaded)
+        run: cargo test -p buddy-switch-core --lib -- state_store -- --test-threads=1
