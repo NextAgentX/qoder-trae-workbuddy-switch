@@ -1,0 +1,73 @@
+name: web-tooltip-e2e
+
+# WS-24：Qoder 临期徽章 Tooltip 的**真实浏览器** E2E 进入 CI。
+#
+# 为什么独立成 workflow 而不是塞进 pr-check.yml：
+#   · pr-check 的 frontend job 跑 `npm run build`（tsc + 全部 check:* + vitest + vite build），
+#     已经是重 job；Tooltip 真实浏览器回归要额外装 playwright + chromium（~数百 MB），
+#     且只在 Tooltip / Qoder 卡片 / API 层相关改动时才有意义。
+#   · 本 workflow 用 `pull_request.paths` 限定触发面：无关 PR（Rust、文档、其他页面）
+#     直接 skipped，不重复消耗 ubuntu runner 时间；`workflow_dispatch` 供手动复跑。
+#   · 它**不**接入 pr-check 的 `pr-summary` 门禁：path 过滤下无关 PR 会 skipped，
+#     若挂进汇总门禁会把无关 PR 误判成红；它是专项回归，失败仍会在 PR 上可见。
+#
+# 与 pr-check 的取舍：pr-check 每次 PR 全量跑（无 paths），保证门禁完整；
+# 本 workflow 只在下列路径改动时跑，用「覆盖相关性」换「不重复耗时」。
+# 若以后 Tooltip 相关文件扩散到 paths 之外，记得同步补这里的过滤列表。
+#
+# 脚本本身不把 playwright 写进 package.json（见 scripts/e2e-tooltip-hover.mjs 头注释，
+# 刻意复用本机缓存）；CI 是一次性 runner，用 `npm install --no-save playwright` 临时安装，
+# 再 `npx playwright install --with-deps chromium` 装浏览器与系统依赖。
+on:
+  pull_request:
+    paths:
+      - scripts/e2e-tooltip-hover.mjs
+      - src/components/qoder/**
+      - src/components/ui/tooltip.tsx
+      # src/lib/api/** 只覆盖域模块目录；barrel src/lib/api.ts（call()/ROUTES 主面）需单列。
+      - src/lib/api.ts
+      - src/lib/api/**
+      - package.json
+      - package-lock.json
+      - .github/workflows/web-tooltip-e2e.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 与 pr-check.yml 同款：同一分支新 push 取消旧 run，避免连推时排队重复跑浏览器。
+concurrency:
+  group: web-tooltip-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tooltip-e2e:
+    name: Tooltip hover E2E (real Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # Node 版本与 pr-check.yml 对齐（22）；cache: npm 复用 npm 缓存。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # 与 pr-check 一致用 `npm ci`：前提是锁文件与本次变更一致，避免静默改写 lock。
+      - run: npm ci
+
+      # playwright 不进 package.json（脚本依赖策略），CI 临时安装到 node_modules；
+      # `--with-deps` 由 playwright 调 apt 装 chromium 运行所需系统库（GH runner 可免密 sudo）。
+      - name: Install Playwright + Chromium
+        run: |
+          npm install --no-save playwright
+          npx playwright --version
+          npx playwright install --with-deps chromium
+
+      # 脚本在 Linux 上的解析路径：
+      #   1) 裸 require("playwright") 从 scripts/ 向上解析到仓库 node_modules（上一步已装）；
+      #   2) 浏览器未显式指定时走 playwright 默认 registry
+      #      （~/.cache/ms-playwright/chromium-*/chrome-linux/chrome，上一步已装）。
+      - name: Run tooltip hover E2E
+        run: npm run e2e:tooltip-hover

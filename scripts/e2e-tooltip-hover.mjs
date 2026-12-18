@@ -27,10 +27,12 @@
  * - `PLAYWRIGHT_MODULE`：playwright 模块路径。默认自动探测：
  *   本机 `%LOCALAPPDATA%\npm-cache\_npx\*\node_modules\playwright` →
  *   仓库 `.tmp-pcli/node_modules/playwright` → 裸 `require("playwright")`。
- * - `PLAYWRIGHT_CHROMIUM_EXECUTABLE`：浏览器可执行文件路径。默认自动探测
- *   `%LOCALAPPDATA%\ms-playwright\chromium-*\chrome-win64\chrome.exe`（取版本最高）
- *   与本机 Microsoft Edge；都没有则交给 playwright 自带浏览器（可能需要
- *   `npx playwright install chromium`）。
+ * - `PLAYWRIGHT_CHROMIUM_EXECUTABLE`：浏览器可执行文件路径。默认按平台自动探测
+ *   Playwright 缓存（Windows `%LOCALAPPDATA%\ms-playwright\chromium-<rev>\chrome-win64\chrome.exe`、
+ *   Linux `~/.cache/ms-playwright/chromium-<rev>/chrome-linux/chrome`（尊重 `XDG_CACHE_HOME`）、
+ *   macOS `~/Library/Caches/ms-playwright/chromium-<rev>/chrome-mac/.../Chromium`），
+ *   Windows 另探测本机 Microsoft Edge；都没有则交给 playwright 自带 registry
+ *   （可能需要 `npx playwright install chromium`）。
  * - `E2E_PORT`：harness HTTP 端口，默认 0（系统分配空闲端口）。
  * - `E2E_HEADED=1`：有头模式（调试用，默认无头）。
  *
@@ -126,6 +128,8 @@ function resolvePlaywright() {
       "     $env:PLAYWRIGHT_MODULE=\"C:\\Users\\Jackey\\AppData\\Local\\npm-cache\\_npx\\e41f203b7505f1fb\\node_modules\\playwright\"",
       "  2) 临时安装（不污染 package.json）：",
       "     npm install --no-save --prefix .tmp-pcli playwright",
+      "  3) CI / Linux：仓库根目录 `npm install --no-save playwright` 后裸 require(\"playwright\")",
+      "     即可从 scripts/ 向上解析到 node_modules；浏览器用 `npx playwright install --with-deps chromium`。",
     ].join("\n"),
   );
 }
@@ -133,6 +137,33 @@ function resolvePlaywright() {
 /* ------------------------------------------------------------------ */
 /* 依赖探测：浏览器可执行文件                                            */
 /* ------------------------------------------------------------------ */
+
+/** Playwright 浏览器缓存根目录（按平台；与 `npx playwright install` 默认位置一致）。 */
+function playwrightCacheRoots() {
+  if (process.platform === "win32") {
+    return [path.join(os.homedir(), "AppData", "Local", "ms-playwright")];
+  }
+  if (process.platform === "darwin") {
+    return [path.join(os.homedir(), "Library", "Caches", "ms-playwright")];
+  }
+  // Linux：尊重 XDG_CACHE_HOME，缺省 ~/.cache（CI ubuntu runner 即此布局）。
+  return [
+    process.env.XDG_CACHE_HOME
+      ? path.join(process.env.XDG_CACHE_HOME, "ms-playwright")
+      : path.join(os.homedir(), ".cache", "ms-playwright"),
+  ];
+}
+
+/** 各平台 chromium-<rev> 目录内的可执行文件相对路径（兼容新旧目录布局）。 */
+function chromiumRelativeExes() {
+  if (process.platform === "win32") {
+    return [path.join("chrome-win64", "chrome.exe"), path.join("chrome-win", "chrome.exe")];
+  }
+  if (process.platform === "darwin") {
+    return [path.join("chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium")];
+  }
+  return [path.join("chrome-linux", "chrome")];
+}
 
 function resolveExecutable() {
   if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE) {
@@ -143,33 +174,34 @@ function resolveExecutable() {
     return p;
   }
 
-  const msPlaywright = path.join(os.homedir(), "AppData", "Local", "ms-playwright");
-  let entries = [];
-  try {
-    entries = fs.readdirSync(msPlaywright);
-  } catch {
-    /* 无 ms-playwright 目录 */
-  }
-
-  // 优先 chromium-<rev>/chrome-win64/chrome.exe（取版本号最高），兼容旧布局 chrome-win。
-  const chromiumExes = entries
-    .filter((name) => /^chromium-\d+$/.test(name))
-    .sort()
-    .reverse()
-    .flatMap((name) => [
-      path.join(msPlaywright, name, "chrome-win64", "chrome.exe"),
-      path.join(msPlaywright, name, "chrome-win", "chrome.exe"),
-    ])
+  // 优先 chromium-<rev>/<平台可执行文件>（目录名排序取版本最高）。
+  const relExes = chromiumRelativeExes();
+  const chromiumExes = playwrightCacheRoots()
+    .flatMap((root) => {
+      let entries = [];
+      try {
+        entries = fs.readdirSync(root);
+      } catch {
+        return []; // 无缓存目录
+      }
+      return entries
+        .filter((name) => /^chromium-\d+$/.test(name))
+        .sort()
+        .reverse()
+        .flatMap((name) => relExes.map((rel) => path.join(root, name, rel)));
+    })
     .filter((p) => fs.existsSync(p));
   if (chromiumExes[0]) return chromiumExes[0];
 
-  // 本机 Edge（Chromium 内核，playwright 可直接以 executablePath 驱动）。
-  const edgeCandidates = [
-    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-  ];
-  for (const p of edgeCandidates) {
-    if (fs.existsSync(p)) return p;
+  // 本机 Edge（仅 Windows；Chromium 内核，playwright 可直接以 executablePath 驱动）。
+  if (process.platform === "win32") {
+    const edgeCandidates = [
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    ];
+    for (const p of edgeCandidates) {
+      if (fs.existsSync(p)) return p;
+    }
   }
 
   // 交给 playwright 自带 registry（可能需要 npx playwright install chromium）。

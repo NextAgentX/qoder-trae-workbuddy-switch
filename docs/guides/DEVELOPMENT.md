@@ -265,6 +265,25 @@ npx tsc --noEmit               # 前端类型
 - Radix DropdownMenu 根 Trigger 在 jsdom 下纯 `click` 打不开，需按真实鼠标序列 `pointerdown → mousedown → mouseup → click` 派发。统一使用 `src/test/radix.ts` 的 `openRadixMenu(trigger)`，配套 `getRadixMenuItem` / `clickRadixMenuItem` / `waitForRadixMenuClosed`，不要在各测试里重抄事件序列；Radix 升级后若 jsdom 事件序列变化，只需改该 helper 并复跑菜单测试。
 - 键盘路径（Enter / Space）与指针路径不同，仍在测试中显式 `fireEvent.keyDown` 覆盖，不要用 `openRadixMenu` 替代。
 
+### Tooltip 真实浏览器 E2E（WS-24）
+
+- `npm run e2e:tooltip-hover` 用真实 Chromium + 真实鼠标事件验证 Qoder 临期徽章 Tooltip（悬浮打开、移远关闭、上方定位、进入动画类）。jsdom 无布局，Radix grace-area 多边形命中无法在 vitest 里闭合，故独立成 `scripts/e2e-tooltip-hover.mjs`。
+- 脚本不把 playwright 写进 `package.json`，自动探测 `PLAYWRIGHT_MODULE` / 本机 npx 缓存 / 各平台 ms-playwright 缓存 / Windows Edge；缺失时以 exit 2 明确报错，不静默跳过。
+- CI：`.github/workflows/web-tooltip-e2e.yml` 在 `ubuntu-latest` 上 `npm ci` → `npm install --no-save playwright` → `npx playwright install --with-deps chromium` → 跑该脚本。仅在脚本、`src/components/qoder/**`、`src/components/ui/tooltip.tsx`、`src/lib/api/**`、`package.json`/`package-lock.json` 或该 workflow 自身改动时触发（path 过滤，避免与 pr-check 重复耗时），`workflow_dispatch` 可手动复跑；它不接入 pr-check 汇总门禁，避免无关 PR 被 skipped 误判。
+
+### 桌面导出 / 定位手工验收（无法无头自动化）
+
+聚合页（`AggregateAccountsPage` 工具栏「导出」按钮；WB/Qoder 复用 `ExportAccountsDialog`，Trae 用 `TraeExportAccountsDialog`，两者桌面分支同构）的导出在桌面端走 Tauri 原生保存框，手工验收清单：
+
+1. 打开聚合页 → 点「导出」（多作用域时先在下拉里选作用域，单作用域直接开弹窗）→ 弹窗内勾选账号 →「导出勾选账号」；
+2. 系统保存框点「取消」：`save()` 返回 `null`，前端直接 return —— **不**调用导出命令、不弹「导出成功」提示、不触发定位、不回调 `onExported`，弹窗保持打开；
+3. 选路径点「保存」：后端写入该路径，弹窗内出现「导出成功」Alert 与等宽字体路径，底部按钮变为「完成」（桌面成功后弹窗不自动关闭）；
+4. 点「在资源管理器中显示」（Linux 为「在文件管理器中显示」；macOS 为「在 Finder 中显示」）：经 `@tauri-apps/plugin-opener` 的 `revealItemInDir(path)` 在系统文件管理器中定位该文件。
+
+**为何不能无头自动化**：原生保存框（`@tauri-apps/plugin-dialog` 的 `save`）与资源管理器定位（`revealItemInDir`）依赖真实 Tauri WebView 与桌面前端宿主；jsdom/vitest 只能桩掉这两个插件覆盖 mock 契约（见 `src/components/__tests__/aggregate-export-desktop.test.tsx`）。真实 WebView 的系统对话框与文件管理器跳转没有 E2E 自动化，需在桌面端按上述清单手工验收，不要把 mock 测试当作真实宿主已通过。
+
+**现有静态守卫**：`npm run check:api` 覆盖前端 `call()` ↔ `src-tauri/src/lib.rs` invoke_handler 登记 ↔ `src-tauri/src/commands.rs` 参数 ↔ 服务端路由的契约一致性（**不**含 capabilities 权限）；`src-tauri/capabilities/default.json` 已含 `dialog:allow-save`（系统保存框）与 `opener:default`（`revealItemInDir` 所属 opener 插件），另有 `dialog:default`。capabilities 权限不在 `check:api` 扫描范围内，改动后需人工核对。
+
 ## 隐私注意事项
 
 - 仓库不提交本地数据（accounts.json、认证文件、密钥、token 由 `.gitignore` 排除）
