@@ -439,7 +439,7 @@ textarea{width:100%;border-radius:8px;border:1px solid var(--border);background:
 @keyframes tin{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
 
 /* ==========================================================================
-   v3 重新设计层（2026-12-18）：控制室视觉语言 · 三轴色标 · 强化层次与密度
+   v3 重新设计层（2026-12-18）：控制室视觉语言 · 语义色标 · 强化层次与密度
    保留基础组件类名，仅覆盖视觉、布局与新增能力组件
    ========================================================================== */
 :root{
@@ -944,7 +944,7 @@ const SKILLS_INIT = [
   { id: "ui-audit", name: "界面走查", installed: false, desc: "截图 + 可访问性清单" }
 ];
 const PRESETS_INIT = [
-  { id: "cn-daily", name: "国内开发日常", tag: "declarative · v1", items: ["模型别名：deepseek → wb-cn/deepseek-chat", "路由组 coding（3 个模型）", "中间件 history-trim 开", "工作区 profile 片段（.buddy/profile.json）", "提示词规则：代码评审风格"], applied: false },
+  { id: "cn-daily", name: "国内开发日常", tag: "declarative · v1", items: ["模型别名：deepseek → wb-cn/deepseek-chat", "路由组 coding（3 个模型）", "中间件 history-trim 开", "项目 profile 片段（.buddy/profile.json）", "提示词规则：代码评审风格"], applied: false },
   { id: "privacy-first", name: "只读与隐私优先", tag: "declarative · v1", items: ["隐私遮罩切到 block 模式", "自动化规则全部关闭", "外部插件授权收紧", "远程只读默认需配对码"], applied: false },
   { id: "night-batch", name: "低成本夜间批处理", tag: "declarative · v1", items: ["路由规则 night-cheap 草稿", "虚拟模型 batch（night-cheap 组）", "缓存粘性 auto", "通知渠道：飞书（需已配置）"], applied: false }
 ];
@@ -1536,7 +1536,6 @@ function platformSectionBody(plugin, dest, activeKey) {
 /* ---------- 骨架渲染 ---------- */
 function renderTopbar() {
   const s = scopeObj();
-  const p = state.project ? PROJECTS[state.project] : null;
   const t = $("#topbar");
   if (!t) return;
   t.innerHTML = `
@@ -1553,28 +1552,8 @@ function renderTopbar() {
           <span class="ci-main"><b>${esc(SCOPES[k].label)}</b><small>${esc(scopeLine(k))}${SCOPES[k].external ? " · 5 目的地占位回落" : " · " + PLATFORM_PLUGINS[SCOPES[k].plugin].featureCount + " 项插件功能"}</small></span>
           ${state.scope === k ? `<span class="check">${ICON.check}</span>` : ""}
         </button>`).join("")}`).join("")}
-        <div class="menu-note">账号、凭据与额度账本按账号空间隔离。平台功能由各自插件声明；账号库、切号事务、网关内核与 UI 壳层始终归内核。</div>
-        <button class="menu-link" data-act="open-axes">为什么分账号空间、工作区和扩展？</button>
-      </div>` : ""}
-    </div>
-    <div class="ctx-wrap" data-pop="1">
-      <button class="project-btn ${p ? "on" : ""}" data-act="popover|project" data-pop="1" aria-haspopup="menu" aria-expanded="${state.popover === "project"}" title="工作区（配置层）：自动跟随当前目录，不改账号数据">
-        ${ICON.folder}
-        <span class="p-copy"><small>工作区 · 配置${p ? " · 自动跟随" : " · 全局"}</small><span class="p-name">${p ? esc(state.project) : "全局（不绑定工作区）"}</span></span>
-        <span class="caret">${ICON.chevron}</span>
-      </button>
-      ${state.popover === "project" ? `<div class="ctx-menu" role="menu" data-pop="1">
-        <div class="menu-title">工作区（配置层）· 自动跟随当前目录，不改账号数据</div>
-        <button class="ctx-item" data-act="pick-project|none" role="menuitem">
-          <span class="ci-main"><b>全局（不绑定工作区）</b><small>只用全局 / 账号空间配置，不加载 .buddy/profile.json</small></span>
-          ${!state.project ? `<span class="check">${ICON.check}</span>` : ""}
-        </button>
-        ${Object.keys(PROJECTS).map((k) => `<button class="ctx-item" data-act="pick-project|${k}" role="menuitem">
-          <span class="ci-main"><b>自动跟随 · ${esc(k)}</b><small>${esc(PROJECTS[k].path)}</small></span>
-          ${state.project === k ? `<span class="check">${ICON.check}</span>` : ""}
-        </button>`).join("")}
-        <div class="menu-note">运行时按请求 <span class="mono">cwdPrefix</span> / overlay 解析；这里只影响配置编辑与客户端接入视图。个人覆写 <span class="mono">.buddy/profile.local.json</span> 已 gitignore。</div>
-        <button class="menu-link" data-act="open-axes">账号空间、工作区、扩展有什么区别？</button>
+        <div class="menu-note">账号、凭据与额度账本按账号空间隔离。平台功能由各自插件声明；账号库、切号事务、网关内核与 UI 壳层始终归内核。项目配置在「配置与接入」内按项目单独管理。</div>
+        <button class="menu-link" data-act="open-axes">账号空间、配置与扩展有什么区别？</button>
       </div>` : ""}
     </div>
     <span class="run-pill"><i class="dot ${state.gwRunning ? "" : "bad"}"></i><span>${state.gwRunning ? "运行中 · :57892" : "网关已停止"}</span></span>
@@ -1647,7 +1626,6 @@ function tabsHtml(items, active, prefix) {
    视图
    ========================================================================== */
 function viewOverview() {
-  const proj = state.project ? " · 工作区 " + state.project + "（自动）" : " · 全局配置";
   const list = accts();
   const expiring = list.find((a) => a.soon === "临期");
   const cooling = list.find((a) => a.cooling) || list.find((a) => a.tone === "bad");
@@ -1665,8 +1643,8 @@ function viewOverview() {
       ? { ico: "bad", icon: ICON.alert, title: "账号健康：" + esc(cooling.name.split("@")[0]) + " " + esc(cooling.state) + ' <span class="chip bad">高</span>', anno: "W7 · WP-I", desc: esc(cooling.note) + "；健康分 " + esc(cooling.health) + "，风险标签：" + esc(cooling.risk) + "。网关已按硬约束换号。", act: `<button class="btn sm" data-act="nav|accounts">看账号</button>` }
       : { ico: "ok", icon: ICON.check, title: '账号健康：当前账号空间无冷却或失效账号 <span class="chip ok">已处理</span>', anno: "WP-I", desc: "所有账号可参与选号；冷却与失效会继续在网关日志里换号。", act: `<button class="btn sm" data-act="nav|accounts">看账号</button>` },
     drift
-      ? { ico: "info", icon: ICON.config, title: '配置漂移：Codex 的 MCP 配置被外部修改 <span class="chip warn">中</span>', anno: "X5 · WP-F", desc: "工作区 profile 期望 3 个 MCP 服务器，Codex 当前只有 2 个（<span class=\"code-inline\">github</span> 托管块缺失）。点击看差异并一键重新应用。", act: `<button class="btn sm" data-act="open-diff">查看差异</button>` }
-      : { ico: "ok", icon: ICON.check, title: '配置漂移已修复：Codex 与工作区 profile 一致 <span class="chip ok">已处理</span>', anno: "X5 · WP-F", desc: "重新应用时保留外部条目与注释，回读校验通过。", act: `<button class="btn sm" data-act="open-diff">查看差异</button>` },
+      ? { ico: "info", icon: ICON.config, title: '配置漂移：Codex 的 MCP 配置被外部修改 <span class="chip warn">中</span>', anno: "X5 · WP-F", desc: "项目 profile 期望 3 个 MCP 服务器，Codex 当前只有 2 个（<span class=\"code-inline\">github</span> 托管块缺失）。点击看差异并一键重新应用。", act: `<button class="btn sm" data-act="open-diff">查看差异</button>` }
+      : { ico: "ok", icon: ICON.check, title: '配置漂移已修复：Codex 与项目 profile 一致 <span class="chip ok">已处理</span>', anno: "X5 · WP-F", desc: "重新应用时保留外部条目与注释，回读校验通过。", act: `<button class="btn sm" data-act="open-diff">查看差异</button>` },
     drafts.length
       ? { ico: "info", icon: ICON.routing, title: "路由建议：草稿规则 " + esc(drafts[0].name) + ' 待仿真 <span class="chip info">中</span>', anno: "X3 · WP-C", desc: "「" + esc(drafts[0].id) + "」回放 428 条样本：预计成本 $12.40 → $10.14，缓存击穿 +2.1%，fixture 12 / 12 通过。", act: `<button class="btn sm" data-act="overview-sim">去仿真</button>` }
       : { ico: "ok", icon: ICON.check, title: '路由建议：草稿规则已全部处理 <span class="chip ok">已处理</span>', anno: "X3 · WP-C", desc: "当前没有待仿真或待应用的规则草稿；可继续新建规则或在路由查看命中分布。", act: `<button class="btn sm" data-act="nav|routing">打开路由</button>` },
@@ -1675,12 +1653,11 @@ function viewOverview() {
       : { ico: state.pluginStatus === "denied" ? "bad" : "ok", icon: ICON.plugins, title: "插件授权：feishu-bridge " + (state.pluginStatus === "denied" ? "已拒绝" : state.pluginStatus === "always" ? "已授权（始终）" : "已授权（仅本次）") + ' <span class="chip ' + (state.pluginStatus === "denied" ? "bad" : "ok") + '">已处理</span>', anno: "WP-I", desc: "授权状态与撤销入口都在「扩展 › 权限与授权」，每次变更写入审计。", act: `<button class="btn sm" data-act="goto-plugin-perm">查看台账</button>` }
   ];
   return `${pageHead({
-    eyebrow: "工作台 · 2026-12-18 周五" + proj,
+    eyebrow: "工作台 · 2026-12-18 周五",
     anno: "新 IA · 行动收件箱",
     title: "概览",
-    sub: "今天该做什么、哪个号快过期、哪里在漏配置——先看行动；账号数据、配置与扩展能力三轴分开。",
-    actions: `<button class="btn ghost" data-act="open-axes">三轴说明</button>
-      <button class="btn" data-act="open-palette">${ICON.search} 命令面板</button>
+    sub: "今天该做什么、哪个号快过期、哪里在漏配置——先看行动；账号数据按空间隔离，项目配置与扩展能力各归其位。",
+    actions: `<button class="btn" data-act="open-palette">${ICON.search} 命令面板</button>
       <button class="btn primary" data-act="overview-sim">${ICON.play} 运行路由仿真</button>`
   })}
   <div class="kpi-strip">
@@ -1703,9 +1680,8 @@ function viewOverview() {
     </section>
     <div class="stack">
       <section class="card">
-        <div class="card-head"><h3>运行状态</h3><span class="card-sub">三轴视角</span><span class="grow"></span><button class="btn sm ghost" data-act="open-axes">为什么这样分？</button><button class="btn sm ghost" data-act="open-companion">悬浮窗预览</button></div>
+        <div class="card-head"><h3>运行状态</h3><span class="card-sub">账号空间与运行事实</span><span class="grow"></span><button class="btn sm ghost" data-act="open-companion">悬浮窗预览</button></div>
         <div class="kv"><span class="k">账号空间</span><span class="v">${esc(scopeLabel())}<span class="chip ${state.gwRunning ? "ok" : "bad"}">${state.gwRunning ? "运行中" : "已停止"}</span></span></div>
-        <div class="kv"><span class="k">工作区</span><span class="v">${state.project ? esc(state.project) + ' <span class="chip info">自动跟随 · 配置层</span>' : '全局（不绑定工作区）'}</span></div>
         <div class="kv" data-role="overview-plugin"><span class="k">平台功能插件</span><span class="v">${currentPlugin() ? `${esc(currentPlugin().name)} <span class="chip ok">${currentPlugin().featureCount} 项 ready</span>` : `<span class="chip warn">未注册</span> · 五个目的地诚实占位`}</span></div>
         <div class="kv"><span class="k">网关请求（今日）</span><span class="v">${state.gwRunning ? "1,284 · 成功率 98.7%" : "0"}</span></div>
         <div class="kv"><span class="k">路由</span><span class="v">${enabledRules} 启用 · ${drafts.length} 草稿</span></div>
@@ -2379,9 +2355,9 @@ function viewConfigBody() {
     if (!state.project) {
       body = `<section class="card"><div class="empty">
         <div style="display:inline-flex">${ICON.folder}</div>
-        <h3>未绑定工作区</h3>
-        <p>当前使用全局 / 账号空间配置。工作区来自仓库内的 <span class="code-inline">.buddy/profile.json</span>，只覆盖配置（模型 / MCP / 规则 / 中间件），不改变账号数据源。</p>
-        <button class="btn primary" data-act="pick-project|workbuddy-switch">自动跟随 workbuddy-switch</button>
+        <h3>未绑定项目</h3>
+        <p>当前直接使用全局 / 账号空间默认配置。项目配置来自仓库内的 <span class="code-inline">.buddy/profile.json</span>，只覆盖当前项目的模型 / MCP / 规则 / 中间件，不改变账号数据源；没有 profile 就不需要额外开关。</p>
+        <button class="btn primary" data-act="pick-project|workbuddy-switch">打开项目 workbuddy-switch</button>
       </div></section>`;
     } else {
       const pr = PROJECTS[state.project];
@@ -2393,10 +2369,10 @@ function viewConfigBody() {
       const mwOver = Object.assign({}, state.mw, state.localMwOverrides ? state.localMwOverrides : {});
       body = `<div class="grid split-2">
         <section class="card">
-          <div class="card-head"><h3>.buddy/profile.json</h3><span class="chip ok">已生效</span><span class="card-sub">${esc(pr.path)}</span><span class="grow"></span><span class="anno">X5 · WP-F</span></div>
-          <div class="kv"><span class="k">工作区</span><span class="v">${esc(state.project)} <span class="chip info">自动跟随当前目录</span></span></div>
+          <div class="card-head"><h3>.buddy/profile.json</h3><span class="chip ok">已生效</span><span class="card-sub">${esc(pr.path)}</span><span class="grow"></span><button class="btn sm ghost" data-act="pick-project|none" title="回到全局 / 账号空间默认配置">解除绑定</button><span class="anno">X5 · WP-F</span></div>
+          <div class="kv"><span class="k">当前项目</span><span class="v">${esc(state.project)} <span class="chip info">仅影响配置</span></span></div>
           <div class="kv"><span class="k">个人覆写层</span><span class="v">${state.localProfile ? `<span class="chip ok">已创建</span> <span class="tiny mono">${esc(state.localProfile.path)}</span>` : `${esc(pr.overlay)} <span class="chip">未创建</span>`}</span></div>
-          <div class="kv"><span class="k">生效方式</span><span class="v">进入仓库用 <span class="code-inline">buddy-switch run</span> 启动客户端；运行时按 <span class="code-inline">cwdPrefix</span> / overlay 解析</span></div>
+          <div class="kv"><span class="k">生效方式</span><span class="v">在项目目录用 <span class="code-inline">buddy-switch run</span> 启动客户端；运行时按请求 <span class="code-inline">cwdPrefix</span> / overlay 解析，不依赖界面选择</span></div>
           <div class="kv"><span class="k">覆盖项</span><span class="v">模型 ${esc(effModel)} · MCP ${state.mcpServers.length} · 提示词 ${promptOn}/${state.prompts.length} · 中间件覆写</span></div>
           <div class="pre" style="margin-top:10px">$ buddy-switch run -- claude
 <span class="muted"># 自动带出：默认模型 / MCP 服务器 / 提示词规则 / 中间件覆写</span></div>
@@ -2410,7 +2386,7 @@ function viewConfigBody() {
           <div class="notice" style="margin-top:10px">建议把 <span class="code-inline">.buddy/profile.json</span> 提交到 Git（不含密钥）；个人差异写入 <span class="code-inline">.buddy/profile.local.json</span>（已加入 .gitignore，DP-11）。</div>
         </section>
         <section class="card">
-          <div class="card-head"><h3>快捷入口</h3><span class="card-sub">工作区只联动配置，不改账号数据</span></div>
+          <div class="card-head"><h3>快捷入口</h3><span class="card-sub">项目配置只联动配置，不改账号数据</span></div>
           <div class="kv"><span class="k">路由规则组</span><span class="v">${drafts.length ? esc(drafts[0].id) + " 草稿" : "全部已启用"} ${ICON.arrow}</span></div>
           <div class="kv"><span class="k">MCP 服务器</span><span class="v">${state.mcpServers.length} 个${mcpDrift ? `（${mcpDrift} 个漂移）` : "（无漂移）"} ${ICON.arrow}</span></div>
           <div class="kv"><span class="k">提示词 / 规则</span><span class="v">${state.prompts.length} 条（已启用 ${promptOn}） ${ICON.arrow}</span></div>
@@ -2429,7 +2405,7 @@ function viewConfigBody() {
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>—</span><span class="inherit-arrow">→</span>
             <span class="layer"><small>账号空间 wb-cn</small>wb-cn/deepseek-chat</span><span class="inherit-arrow">→</span>
-            <span class="layer override"><small>工作区覆盖 · 生效</small>${esc(effModel)}</span>
+            <span class="layer override"><small>项目覆盖 · 生效</small>${esc(effModel)}</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="open-profile">编辑</button>
           </div>
         </div>
@@ -2438,7 +2414,7 @@ function viewConfigBody() {
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>—</span><span class="inherit-arrow">→</span>
             <span class="layer"><small>账号空间 wb-cn</small>filesystem · playwright</span><span class="inherit-arrow">→</span>
-            <span class="layer override"><small>工作区覆盖 · 生效</small>共 ${state.mcpServers.length} 个（${mcpWired} wired${mcpDrift ? " · " + mcpDrift + " 漂移" : ""}）</span>
+            <span class="layer override"><small>项目覆盖 · 生效</small>共 ${state.mcpServers.length} 个（${mcpWired} wired${mcpDrift ? " · " + mcpDrift + " 漂移" : ""}）</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="open-diff">查看差异</button><button class="btn sm ghost" data-act="config-tab|library">管理 MCP</button>
           </div>
         </div>
@@ -2447,7 +2423,7 @@ function viewConfigBody() {
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>—</span><span class="inherit-arrow">→</span>
             <span class="layer"><small>账号空间 wb-cn</small>代码评审风格</span><span class="inherit-arrow">→</span>
-            <span class="layer override"><small>工作区覆盖 · 生效</small>共 ${state.prompts.length} 条（已启用 ${promptOn}）</span>
+            <span class="layer override"><small>项目覆盖 · 生效</small>共 ${state.prompts.length} 条（已启用 ${promptOn}）</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="config-tab|library">查看内容库</button>
           </div>
         </div>
@@ -2456,7 +2432,7 @@ function viewConfigBody() {
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>—</span><span class="inherit-arrow">→</span>
             <span class="layer"><small>账号空间 wb-cn</small>${state.rules.filter((r) => !r.locked).map((r) => r.id).join(" · ")}</span><span class="inherit-arrow">→</span>
-            <span class="layer override"><small>工作区覆盖 · 生效</small>night-cheap（${state.simApplied ? "已启用" : "草稿"}）${drafts.length > 1 || (drafts.length === 1 && drafts[0].id !== "night-cheap") ? " · 另有草稿 " + drafts.filter((d) => d.id !== "night-cheap").map((d) => d.id).join("、") : ""}</span>
+            <span class="layer override"><small>项目覆盖 · 生效</small>night-cheap（${state.simApplied ? "已启用" : "草稿"}）${drafts.length > 1 || (drafts.length === 1 && drafts[0].id !== "night-cheap") ? " · 另有草稿 " + drafts.filter((d) => d.id !== "night-cheap").map((d) => d.id).join("、") : ""}</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="nav|routing">去路由</button>
           </div>
         </div>
@@ -2465,7 +2441,7 @@ function viewConfigBody() {
           <div class="inherit-chain">
             <span class="layer none"><small>全局</small>全部默认关</span><span class="inherit-arrow">→</span>
             <span class="layer"><small>账号空间 wb-cn</small>privacy-mask · ${mwOver["mw-privacy-mask"] ? "开" : "关"}</span><span class="inherit-arrow">→</span>
-            <span class="layer override"><small>工作区覆盖 · 生效</small>history-trim · ${mwOver["mw-history-trim"] ? "开" : "关"}</span>
+            <span class="layer override"><small>项目覆盖 · 生效</small>history-trim · ${mwOver["mw-history-trim"] ? "开" : "关"}</span>
             <span class="grow"></span><button class="btn sm ghost" data-act="nav|routing">去中间件</button>
           </div>
         </div>
@@ -2487,7 +2463,7 @@ function viewConfigBody() {
         return `<div class="session-card" data-client-row="${c[0]}">
           <div class="session-main">
             <div class="session-title">${esc(c[1])} <span class="chip ${chip}" data-role="client-status" data-client="${c[0]}">${label}</span></div>
-            <div class="session-meta"><span class="chip outline mono">${esc(c[2])}</span><span class="tiny">目标：模型 / MCP / 规则由工作区 profile 下发</span></div>
+            <div class="session-meta"><span class="chip outline mono">${esc(c[2])}</span><span class="tiny">目标：模型 / MCP / 规则由项目 profile（如存在）下发，否则用全局 / 账号空间默认</span></div>
           </div>
           <div class="plugin-foot">
             <button class="btn sm" data-write data-act="client-plan|${c[0]}">预检</button>
@@ -2533,7 +2509,7 @@ function viewConfigBody() {
   return body;
 }
 
-const CONFIG_GENERIC = [["project", "工作区"], ["wiring", "客户端接入"], ["library", "内容库"], ["presets", "预设包"]];
+const CONFIG_GENERIC = [["project", "项目配置"], ["wiring", "客户端接入"], ["library", "内容库"], ["presets", "预设包"]];
 function viewConfig() {
   if (SCOPES[state.scope].external) return placeholderPage("config");
   const plugin = currentPlugin();
@@ -2542,8 +2518,8 @@ function viewConfig() {
     eyebrow: "配置 · 只覆盖配置",
     anno: "X5 · WP-F · 第二波 H/I · X10 · 平台功能插件",
     title: "配置与接入",
-    sub: "平台功能分区由当前平台的独立插件贡献；工作区 Profile、客户端接入、内容库与预设包是内核通用能力。工作区只覆盖配置，数据仍按账号空间隔离。",
-    actions: state.project ? `<span class="chip info">工作区自动跟随：${esc(state.project)}</span><button class="btn" data-act="open-profile">${ICON.file} Profile JSON</button>` : `<span class="chip">全局配置</span>`
+    sub: "平台功能分区由当前平台的独立插件贡献；项目配置（.buddy/profile.json）、客户端接入、内容库与预设包是内核通用能力。项目配置只在配置页内管理，只覆盖模型 / MCP / 规则 / 中间件，数据仍按账号空间隔离。",
+    actions: state.project ? `<span class="chip info">当前项目：${esc(state.project)}</span><button class="btn" data-act="open-profile">${ICON.file} Profile JSON</button>` : `<span class="chip">全局 / 账号空间默认配置</span>`
   });
   const nav = destinationNav("config", CONFIG_GENERIC, active, plugin);
   if (!active.startsWith("gen:")) {
@@ -2911,7 +2887,7 @@ function viewSettings() {
   return `${pageHead({
     eyebrow: "系统",
     title: "全局设置",
-    sub: "设置只保留应用级项；账号空间 / 工作区配置回到所属页面，由继承条显示生效来源。",
+    sub: "设置只保留应用级项；账号空间与项目配置回到所属页面，由继承条显示生效来源。",
     actions: `<span class="chip outline">全局 · 对所有账号空间生效</span>`
   })}
   <div class="grid cols-2">
@@ -2930,13 +2906,15 @@ function viewSettings() {
       ${prefRow("tray", "最小化到托盘", "关闭主窗口时保留后台网关")}
     </section>
     <section class="card">
-      <div class="card-head"><h3>账号空间 / 工作区设置去哪了</h3><span class="card-sub">从「设置里翻」改为「在对象旁边改」</span></div>
+      <div class="card-head"><h3>账号空间 / 项目配置设置去哪了</h3><span class="card-sub">从「设置里翻」改为「在对象旁边改」</span></div>
       <div class="kv"><span class="k">账号与登录</span><span class="v">账号页 · 操作旁</span></div>
       <div class="kv"><span class="k">签到与积分</span><span class="v">概览行动 + 账号页</span></div>
       <div class="kv"><span class="k">网关 / 路由 / 中间件</span><span class="v">网关 · 路由</span></div>
+      <div class="kv"><span class="k">项目配置（.buddy/profile.json）</span><span class="v">配置与接入 › 项目配置</span></div>
       <div class="kv"><span class="k">客户端接入 / MCP / 规则</span><span class="v">配置与接入</span></div>
       <div class="kv"><span class="k">通知渠道 / 自动化</span><span class="v">自动化 · 平台插件（WorkBuddy 通知中心）+ 通用规则</span></div>
       <div class="kv"><span class="k">平台诊断 / 日志 / 存储</span><span class="v">隐私与安全 · 平台插件分区</span></div>
+      <div class="kv"><span class="k">边界说明</span><span class="v"><button class="btn sm ghost" data-act="open-axes">账号空间、配置与扩展有什么区别？</button></span></div>
     </section>
     <section class="card" data-role="settings-plugins">
       <div class="card-head"><h3>平台功能插件</h3><span class="card-sub">功能归平台插件，对象与权限归内核</span><span class="grow"></span><button class="btn sm ghost" data-act="open-design-notes">查看边界</button></div>
@@ -2950,7 +2928,7 @@ function viewSettings() {
       <div class="card-head"><h3>备份与关于</h3><span class="chip ${state.backupExported ? "ok" : ""}">${state.backupExported ? "已导出备份" : "加密备份就绪"}</span></div>
       <div class="kv"><span class="k">加密备份</span><span class="v"><span class="plugin-foot"><button class="btn sm" data-write data-act="export-backup">导出 .buddy-backup</button><button class="btn sm" data-write data-act="open-backup-import">导入备份…</button></span></span></div>
       <div class="kv"><span class="k">版本</span><span class="v">v2026.12.18 · 原型 v4</span></div>
-      <div class="kv"><span class="k">设计稿</span><span class="v">docs/specs/INTERACTION-REDESIGN-2026-12.md</span></div>
+      <div class="kv"><span class="k">设计稿</span><span class="v">docs/specs/ITERATION-2026-12-FUNCTIONAL-LOGIC.md</span></div>
     </section>
   </div>`;
 }
@@ -2977,30 +2955,30 @@ function drawerHtml() {
   let title = "", body = "", foot = "", wide = false;
   if (d.type === "axes") {
     wide = true;
-    title = "三轴模型 · 数据 / 配置 / 能力";
+    title = "边界说明 · 账号空间 / 配置 / 扩展";
     body = `
       <div class="axes-grid">
         <div class="axis-card" data-axis="data">
-          <div class="axis-head"><span class="chip info">数据轴</span><b>账号空间</b></div>
+          <div class="axis-head"><span class="chip info">数据</span><b>账号空间</b></div>
           <p>回答「数据属于谁」：账号、凭据、额度账本、网关数据源。</p>
           <ul class="axis-list"><li>切换只换数据分区，不改配置与路由</li><li>由内置平台适配器绑定</li><li>账号库与凭据永不交给插件</li></ul>
-          <div class="axis-foot">顶栏左 1 · 数据分区 · 不是插件</div>
+          <div class="axis-foot">顶栏左 1 · 唯一顶栏上下文 · 不是插件</div>
         </div>
         <div class="axis-card" data-axis="config">
-          <div class="axis-head"><span class="chip info">配置轴</span><b>工作区</b></div>
-          <p>回答「哪层配置生效」：模型、MCP、规则、中间件、接入方案。</p>
-          <ul class="axis-list"><li>自动跟随当前目录，可切为全局</li><li>运行时按 cwdPrefix / overlay 解析</li><li>可提交 Git，不放任何密钥</li></ul>
-          <div class="axis-foot">顶栏左 2 · 被动 chip · 不是插件</div>
+          <div class="axis-head"><span class="chip info">配置</span><b>项目 Profile</b></div>
+          <p>回答「当前项目的模型、MCP、规则在哪改」：仓库内的 <span class="code-inline">.buddy/profile.json</span>。</p>
+          <ul class="axis-list"><li>只在「配置与接入 › 项目配置」内打开和管理</li><li>没有 profile 就使用全局 / 账号空间默认，不设顶栏开关</li><li>运行时按请求 cwdPrefix / overlay 解析；可提交 Git，不放密钥</li></ul>
+          <div class="axis-foot">配置与接入页内 · 不是顶栏开关 · 不是插件</div>
         </div>
         <div class="axis-card" data-axis="cap">
-          <div class="axis-head"><span class="chip info">能力轴</span><b>扩展</b></div>
+          <div class="axis-head"><span class="chip info">能力</span><b>扩展</b></div>
           <p>回答「谁来做这件事」：平台适配、协议、入口、中间件、路由、导出、Wiring。</p>
           <ul class="axis-list"><li>内置随应用受信；外部默认不加载</li><li>最小权限逐项授权，可一键停用</li><li>卸载不丢账号与配置</li></ul>
           <div class="axis-foot">侧栏「扩展」· 按用途分组，不按 kind 铺开</div>
         </div>
       </div>
       <div class="axes-not-plugins" style="margin-top:12px">
-        <div class="notice"><b>不是插件：</b>账号空间、工作区、界面偏好、凭据保险箱、审计 —— 它们是数据与配置作用域，没有「安装 / 卸载」概念。</div>
+        <div class="notice"><b>不是插件：</b>账号空间、项目配置、界面偏好、凭据保险箱、审计 —— 它们是数据与配置作用域，没有「安装 / 卸载」概念。</div>
         <div class="notice ok"><b>才是插件：</b>贡献「能力」的适配器与处理器；只能通过宿主与 CapabilityBroker 调用内核，不能直读账号库。</div>
       </div>`;
     foot = `<button class="btn" data-act="close-drawer">关闭</button>`;
@@ -3084,7 +3062,7 @@ function drawerHtml() {
   } else if (d.type === "profile-local") {
     const tpl = state.localProfile ? state.localProfile.content : JSON.stringify({ model: "wb-cn/deepseek-chat", mcpServers: ["filesystem"], middleware: { "history-trim": { enabled: true } } }, null, 2);
     title = "个人覆写层 · .buddy/profile.local.json";
-    body = `<div class="notice">只影响当前机器 / 当前用户，不进入 Git；与工作区 profile 合并时个人层优先（不改变账号数据源）。</div>
+    body = `<div class="notice">只影响当前机器 / 当前用户，不进入 Git；与项目 profile 合并时个人层优先（不改变账号数据源）。</div>
       <div class="field" style="margin-top:10px"><label>覆写 JSON</label><textarea id="profile-local-json" rows="12" spellcheck="false">${esc(tpl)}</textarea><div class="hint" id="profile-local-error"></div></div>`;
     foot = `<button class="btn" data-act="close-drawer">取消</button><button class="btn primary" data-write data-act="save-profile-local">${ICON.file} 保存个人覆写</button>`;
   } else if (d.type === "add-account") {
@@ -3290,17 +3268,17 @@ function drawerHtml() {
     body = `
       <div class="v3-hero">
         <b>Buddy Switch 迭代功能逻辑与交互原型 v4</b>
-        <p>在 v3 的「三轴清晰」控制台之上，把本次迭代的功能逻辑重新梳理成可驱动的界面：平台功能归各自插件，内核守住对象、权限与安全边界；所有目的地都能回答「这是什么、从哪来、下一步做什么」。</p>
+        <p>在 v3 的上下文分离基础上，收敛掉顶栏多余的工作区控件：账号空间是唯一顶栏上下文，项目配置回到「配置与接入」页内管理；同时把本次迭代的功能逻辑重新梳理成可驱动的界面——平台功能归各自插件，内核守住对象、权限与安全边界。</p>
       </div>
       <div class="v3-list">
         <div class="v3-item"><b>01 · 平台功能插件模型</b><small>WorkBuddy（17 项）/ Trae（10 项）/ Qoder（6 项）在「配置与接入 / 自动化 / 隐私与安全 / 扩展」按 manifest features 贡献分区；外部平台（豆包）五个目的地诚实占位。</small></div>
         <div class="v3-item"><b>02 · 目的地双层导航</b><small>二级导航分为「平台功能（插件贡献）」与「通用能力（内核）」，贡献来源、ready 数量与空态原因一眼可见；切换账号空间即切换平台功能。</small></div>
-        <div class="v3-item"><b>03 · 三轴与上下文</b><small>账号空间（数据：WorkBuddy 国内 / 国际、Trae、Qoder、豆包）、工作区（配置：自动跟随 / 全局）、扩展（能力）三轴分离；顶栏始终说明当前上下文。</small></div>
+        <div class="v3-item"><b>03 · 账号空间是唯一顶栏上下文</b><small>顶栏只保留账号空间（数据分区）与网关状态；已移除工作区 chip / 下拉菜单与「全局 vs 自动跟随」开关。项目级 .buddy/profile.json 只在「配置与接入 › 项目配置」内打开、编辑和查看继承链；没有 profile 即使用全局 / 账号空间默认，运行时按请求 cwdPrefix / overlay 解析。</small></div>
         <div class="v3-item"><b>04 · 工作台闭环</b><small>概览行动收件箱 → 账号 / 额度 / 会话；账号切号存活确认（WS-2）、额度处方、质量账本、会话连续性（X2 fail-closed）、终端的可续跑命令。</small></div>
         <div class="v3-item"><b>05 · 连接与治理</b><small>网关独立 / 统一模式、Key / 模型 / 池 / 日志解释、企业 CA（WS-28）与重定向限制（WS-4）；路由草稿 → What-if → 应用；隐私遮罩、审计、脱敏诊断、出站监视、只读模式。</small></div>
-        <div class="v3-item"><b>06 · 配置与扩展</b><small>工作区 Profile 继承链、Wiring 2.0、MCP / 提示词 / 技能、预设包；扩展按用途分组，外部扩展先审权限（仅本次 / 始终 / 拒绝）再加载，技术信息收详情。</small></div>
-        <div class="v3-item"><b>07 · 视觉与可用性</b><small>控制室视觉、深 / 浅 OKLCH 令牌、三轴色标、键盘可达焦点、分组导航与可读空态；单文件自包含、无外链、无构建。</small></div>
-        <div class="v3-item"><b>08 · 验收与边界</b><small>verify-iteration-2026-12-v4.cjs 覆盖平台插件贡献、空态回落、通用能力切换与全部既有模块；与 INTERACTION-REDESIGN-2026-12.md（v4）逐条对应。</small></div>
+        <div class="v3-item"><b>06 · 配置与扩展</b><small>项目 Profile 继承链（仅配置页内）、Wiring 2.0、MCP / 提示词 / 技能、预设包；扩展按用途分组，外部扩展先审权限（仅本次 / 始终 / 拒绝）再加载，技术信息收详情。</small></div>
+        <div class="v3-item"><b>07 · 视觉与可用性</b><small>控制室视觉、深 / 浅 OKLCH 令牌、语义色标、键盘可达焦点、分组导航与可读空态；单文件自包含、无外链、无构建。</small></div>
+        <div class="v3-item"><b>08 · 验收与边界</b><small>verify-iteration-2026-12-v4.cjs 覆盖平台插件贡献、空态回落、通用能力切换、顶栏收敛（无工作区控件）与项目配置页内管理；与 ITERATION-2026-12-FUNCTIONAL-LOGIC.md 逐条对应。</small></div>
       </div>
       <div class="notice" style="margin-top:12px">设计标注：顶栏「标注」开启后，所有 S / WP / X / WS 编号会贴在对应卡片、按钮或行旁，便于对照 <span class="code-inline">docs/specs/INTERACTION-REDESIGN-2026-12.md</span> 与 <span class="code-inline">docs/specs/ITERATION-2026-12-FUNCTIONAL-LOGIC.md</span>。</div>`;
     foot = `<button class="btn primary" data-act="close-drawer">关闭说明</button>`;
@@ -3330,9 +3308,8 @@ function paletteEntries() {
     { group: "动作", title: "运行路由 What-if 仿真", sub: "WP-C · X3", icon: ICON.play, run: () => { state.dest = "routing"; state.routeTab = "sim"; state.drawer = null; } },
     { group: "动作", title: "用草稿规则 night-cheap 做仿真并对比", sub: "X3", icon: ICON.routing, run: () => { state.dest = "routing"; state.routeTab = "sim"; state.drawer = null; } },
     { group: "动作", title: "生成脱敏诊断包", sub: "X8 · 只写本地", icon: ICON.shield, run: () => { state.dest = "trust"; state.trustTab = "diag"; state.v4Tabs.trust = "gen:diag"; state.diagDone = true; addAudit("诊断包", "生成脱敏诊断包 · 原值 0 命中", "成功"); toast("诊断包已生成到本地"); } },
-    { group: "动作", title: "切换工作区：全局（不绑定工作区）", sub: "X5", icon: ICON.folder, run: () => { state.project = null; state.drawer = null; toast("已切换为全局（不绑定工作区）"); } },
-    { group: "动作", title: "自动跟随工作区：workbuddy-switch", sub: "X5", icon: ICON.folder, run: () => { state.project = "workbuddy-switch"; state.drawer = null; toast("工作区：workbuddy-switch（自动跟随）"); } },
-    { group: "动作", title: "查看三轴模型说明", sub: "账号空间 / 工作区 / 扩展", icon: ICON.shield, run: () => { state.popover = null; state.drawer = { type: "axes" }; } },
+    { group: "动作", title: "打开项目配置（.buddy/profile.json）", sub: "配置与接入", icon: ICON.config, run: () => { state.dest = "config"; state.v4Tabs.config = "gen:project"; state.configTab = "project"; state.drawer = null; } },
+    { group: "动作", title: "查看账号空间 / 配置 / 扩展边界说明", sub: "帮助", icon: ICON.shield, run: () => { state.popover = null; state.drawer = { type: "axes" }; } },
     { group: "动作", title: "开启 / 退出只读预览", sub: "X9", icon: ICON.lock, run: () => { state.readonly = !state.readonly; toast(state.readonly ? "已开启只读预览" : "已退出只读预览"); } },
     { group: "动作", title: "新建自动化规则", sub: "X7", icon: ICON.plus, run: () => { state.dest = "automation"; state.v4Tabs.automation = "gen:rules"; state.drawer = { type: "auto-new" }; render(); } },
     { group: "动作", title: "审阅 feishu-bridge 能力授权", sub: "WP-I", icon: ICON.plugins, run: () => { state.dest = "plugins"; state.drawer = { type: "consent" }; } },
@@ -3343,7 +3320,7 @@ function paletteEntries() {
     { group: "动作", title: "配置 E2EE 同步…", sub: "X9", icon: ICON.shield, run: () => { state.dest = "trust"; state.trustTab = "sync"; state.drawer = { type: "sync-config" }; } },
     { group: "动作", title: "配置企业 CA（上游 TLS）…", sub: "WS-28 · WP-E", icon: ICON.ca, run: () => { state.dest = "gateway"; state.gwSub = "overview"; state.tls.formPath = state.tls.caPath; state.tls.lastError = ""; state.drawer = { type: "tls-config" }; } },
     { group: "动作", title: "复制 Claude Code 终端续跑命令", sub: "X2 · WS-26", icon: ICON.terminal, run: () => { const s = state.sessions.find((x) => resumeCommand(x) && x.resumeClient === "claude-code"); if (!s) return; state.dest = "sessions"; state.sessionView = "list"; state.resumeMenuId = s.id; copyText(resumeCommand(s), "已复制终端续跑命令：" + resumeCommand(s)); } },
-    { group: "动作", title: "查看 v3 重新设计说明", sub: "原型", icon: ICON.file, run: () => { state.drawer = { type: "design-notes" }; } }
+    { group: "动作", title: "查看 v4 设计说明", sub: "原型", icon: ICON.file, run: () => { state.drawer = { type: "design-notes" }; } }
   ];
   const accounts = accts().map((a) => ({ group: "账号", title: a.name, sub: a.state, icon: ICON.accounts, run: () => { state.dest = "accounts"; state.drawer = { type: "account", payload: a.id }; } }));
   return pages.concat(actions, accounts);
@@ -3398,7 +3375,6 @@ function renderCompanion() {
   root.innerHTML = `<div class="companion" role="complementary" aria-label="桌面悬浮窗">
     <div class="companion-head"><span class="chip ${state.gwRunning ? "ok" : "bad"}" style="padding:1px 6px">${state.gwRunning ? "网关运行中" : "网关已停止"}</span><span class="grow"></span><button class="icon-btn" data-act="toggle-companion" aria-label="关闭悬浮窗">${ICON.x}</button></div>
     <div class="companion-row">当前账号空间<b>${esc(scopeLabel())}</b></div>
-    <div class="companion-row">工作区<b>${state.project ? esc(state.project) + " · 自动" : "全局"}</b></div>
     <div class="companion-row">今日请求<b>${state.gwRunning ? "1,284" : "0"}</b></div>
     <div class="companion-row">临期积分<b>${exp ? esc(exp.credits) : "0"}</b></div>
     <div class="companion-row">在池账号<b>${accts().length - state.poolExcluded.size} / ${accts().length}</b></div>
@@ -3490,7 +3466,7 @@ function handleAction(act, arg) {
     }
     case "v4-toast": toast(arg); return;
     case "gen-auto-new": state.v4Tabs.automation = "gen:rules"; state.drawer = { type: "auto-new" }; render(); return;
-    case "pick-project": state.project = arg === "none" ? null : arg; state.popover = null; render(); toast(state.project ? "工作区：" + state.project + "（自动跟随）" : "已切换为全局（不绑定工作区）"); return;
+    case "pick-project": state.project = arg === "none" ? null : arg; state.popover = null; render(); toast(state.project ? "已打开项目：" + state.project + "（仅影响配置）" : "已解除项目绑定：使用全局 / 账号空间默认配置"); return;
     case "nav": if (VIEWS[arg]) state.dest = arg; state.popover = null; render(); return;
     case "goto-gw-logs": state.dest = "gateway"; state.gwSub = "logs"; render(); return;
     case "overview-sim": state.dest = "routing"; state.routeTab = "sim"; render(); return;
@@ -3786,6 +3762,7 @@ function handleAction(act, arg) {
       try {
         const parsed = JSON.parse(ta.value);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("根必须是 JSON 对象");
+        if (!PROJECTS[state.project]) throw new Error("请先在配置页打开项目");
         state.localProfile = { path: PROJECTS[state.project].overlay, content: JSON.stringify(parsed, null, 2) };
         if (parsed.middleware && typeof parsed.middleware === "object") {
           state.localMwOverrides = {};

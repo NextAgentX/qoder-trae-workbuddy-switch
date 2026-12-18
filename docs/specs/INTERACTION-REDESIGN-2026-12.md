@@ -2,6 +2,7 @@
 
 > 状态：v3 已重新设计（2026-12-18；承接 2026-12-17 评审稿 v2，并补齐 Wave 10 已落地能力）· 可点原型：[`../prototype/interaction-redesign-2026-12.html`](../prototype/interaction-redesign-2026-12.html) · 行为验收：[`../prototype/verify-interaction-redesign.cjs`](../prototype/verify-interaction-redesign.cjs)（31 项全过）
 > 后续：[`ITERATION-2026-12-FUNCTIONAL-LOGIC.md`](ITERATION-2026-12-FUNCTIONAL-LOGIC.md) 为本次迭代功能逻辑总文档（含平台功能插件归属）；其配套 [`../prototype/iteration-2026-12-v4.html`](../prototype/iteration-2026-12-v4.html)（v4）在本文交互基线之上增加「平台功能 + 通用能力」双层导航与三平台插件分区。
+> **2026-12-18 v4 复核修订**：顶栏「工作区 chip / 全局 vs 自动跟随」经复核为多余设计（运行时并不依赖顶栏状态，桌面端也没有稳定「当前目录」），v4 原型已移除该控件；**账号空间是唯一顶栏上下文**，项目 Profile（`.buddy/profile.json`）只在「配置与接入 › 项目配置」页内打开、编辑和查看继承链，没有 profile 即使用全局 / 账号空间默认；「三轴说明」弱化为「边界说明」帮助入口。本文涉及顶栏工作区 chip、菜单、概览/悬浮窗工作区行与命令面板工作区切换动作的章节保留作 v3 设计与验收记录，**不再作为 v4 目标态**。
 >
 > 上游依据：[`NEXT-DIRECTIONS-2026-12.md`](NEXT-DIRECTIONS-2026-12.md)（总纲 · 来源台账）、[第二期·上 插件平台与 Magpie 移植](NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md)（**§1.4 三轴边界** / WP-A～WP-I / S0–S4）、[第二期·下 拓展方向](NEXT-DIRECTIONS-PHASE2-EXPANSION-2026-12.md)（Q1–Q12 / X1–X10）、[第二波 H–M](NEXT-DIRECTIONS-WAVE2-2026-12.md)、[`PLAN.md`](PLAN.md) v2.8（四层模型 / §3.x 交互规范）、[`VOCABULARY.md`](VOCABULARY.md)
 

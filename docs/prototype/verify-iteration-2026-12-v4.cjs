@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 /* 原型验收：迭代功能逻辑与交互原型 v4（2026-12-18）
  *
- * 除 v3 已有的三轴 / 工作台 / 连接 / 配置 / 治理行为外，重点验收 v4 新增与重构：
- *   ① 壳层与平台上下文：4 组 10 目的地 + 设置；5 个账号空间按平台分组，插件功能数可见
+ * 除 v3 已有的工作台 / 连接 / 配置 / 治理行为外，重点验收 v4 新增与重构：
+ *   ① 壳层与平台上下文：4 组 10 目的地 + 设置；顶栏只保留账号空间，无工作区 chip / 自动跟随开关；
+ *      5 个账号空间按平台分组，插件功能数可见
  *   ② 平台功能插件贡献：WorkBuddy 17 / Trae 10 / Qoder 6 项 ready；
  *      配置与接入 / 自动化 / 隐私与安全 的目的地双层导航（平台功能 + 通用能力）
  *   ③ WorkBuddy 插件分区：账号与登录 / 客户端 / CodeBuddy CLI；计划任务 5 类 / 签到与积分 / 通知中心；
  *      权限与诊断 / 日志 / 存储与缓存；插件管理
  *   ④ Trae / Qoder 插件分区：快照 / 路径 / 网络 / 签到 / JWT 续期 / 能力矩阵 / 设备重置；Qoder 本地来源 / 出站代理 / 令牌保活
  *   ⑤ 外部平台（豆包）：五个目的地诚实占位，不伪造入口
- *   ⑥ 通用能力未回归：工作区继承链、自动化规则新建、隐私遮罩 / 脱敏诊断 / 只读拦截、
- *      路由 What-if、请求解释、网关、账号存活确认、会话连续性、扩展授权
+ *   ⑥ 通用能力未回归：项目配置在配置与接入页内管理（绑定 / 解绑 / 继承链）、边界说明、自动化规则新建、
+ *      隐私遮罩 / 脱敏诊断 / 只读拦截、路由 What-if、请求解释、网关、账号存活确认、会话连续性、扩展授权
  *
  * 运行：node docs/prototype/verify-iteration-2026-12-v4.cjs
  * 退出码：0 全过 / 1 有 FAIL。
@@ -106,8 +107,12 @@ async function boot() {
     expect(groups.join("/") === "工作台/连接/配置/安全与扩展", "分组=" + groups.join("/"));
     const t = txt("#topbar");
     expect(t.includes("账号空间") && t.includes("WorkBuddy 国内版"), "顶栏缺账号空间");
-    expect(t.includes("工作区") && t.includes("workbuddy-switch") && t.includes("自动跟随"), "顶栏缺工作区自动跟随");
+    expect(!$('[data-act="popover|project"]') && !t.includes("工作区") && !t.includes("自动跟随"), "顶栏不应再有工作区控件 / 全局·自动跟随开关");
     expect(txt('[data-role="overview-plugin"]').includes("WorkBuddy 平台插件") && txt('[data-role="overview-plugin"]').includes("17 项 ready"), "概览缺平台插件状态");
+    click('#topbar [data-act="toggle-companion"]');
+    const comp = txt("#companion-root");
+    expect(comp.includes("今日请求") && !comp.includes("工作区"), "悬浮窗不应显示工作区");
+    click('#companion-root [data-act="toggle-companion"]');
     return "shell ok";
   });
 
@@ -119,8 +124,12 @@ async function boot() {
     ["WorkBuddy 国内版", "WorkBuddy 国际版", "Trae 国内版", "Qoder 国内版", "豆包（外部平台）"].forEach((k) => expect(menu.includes(k), "缺空间：" + k));
     expect(menu.includes("17 项插件功能") && menu.includes("10 项插件功能") && menu.includes("6 项插件功能"), "菜单未显示平台插件功能数");
     expect(menu.includes("5 目的地占位回落") && menu.includes("UI 壳层始终归内核"), "菜单缺外部占位或边界说明");
-    click('[data-act="popover|scope"]');
-    return "5 scopes grouped";
+    click('.ctx-menu [data-act="open-axes"]');
+    const axes = txt("#drawer-root");
+    expect(axes.includes("边界说明") && axes.includes("项目 Profile") && axes.includes("不是顶栏开关") && axes.includes("不是插件"), "边界说明抽屉内容不符");
+    click('[data-act="close-drawer"]');
+    expect(!$("#drawer-root .drawer"), "边界说明抽屉未关闭");
+    return "5 scopes grouped + axes help ok";
   });
 
   check("WorkBuddy 配置与接入：插件贡献 3 分区 + 通用能力 4 分区切换", () => {
@@ -140,8 +149,13 @@ async function boot() {
     click('[data-act="v4-cli-mode|file"]');
     expect($('[data-act="v4-cli-mode|file"]').getAttribute("aria-pressed") === "true", "配置文件模式未选中");
     click('[data-act="v4-tab|config:gen:project"]');
-    expect(txt("#view").includes("生效配置与继承链") && $$(".inherit-row").length === 5, "通用工作区能力未渲染 / 继承链错误");
+    expect(txt("#view").includes("当前项目：workbuddy-switch") && txt("#view").includes("生效配置与继承链") && $$(".inherit-row").length === 5, "项目配置未渲染 / 继承链错误");
     expect(txt('[data-role="plugin-contrib"]').includes("WorkBuddy 平台插件"), "切通用能力后插件来源应一直可见");
+    click('[data-act="pick-project|none"]');
+    expect(txt("#view").includes("未绑定项目") && txt("#view").includes("全局 / 账号空间默认配置"), "解除项目绑定后未回到全局 / 账号空间默认空态");
+    expect(!$(".inherit-row") && !$('[data-role="plugin-contrib"] .chip.info'), "未绑定项目不应显示项目覆盖继承链");
+    click('[data-act="pick-project|workbuddy-switch"]');
+    expect(txt("#view").includes("生效配置与继承链") && $$(".inherit-row").length === 5, "在配置页重新打开项目后继承链未恢复");
     return "WB config ok";
   });
 
@@ -339,9 +353,15 @@ async function boot() {
     expect(items.length >= 1 && items[0].textContent.includes("路由"), "命令面板过滤失败");
     items[0].click();
     expect(txt("#view h1") === "路由", "命令面板未跳转");
+    click('[data-act="open-palette"]');
+    const input2 = $("#palette-input");
+    input2.value = "工作区";
+    input2.dispatchEvent(new w.Event("input", { bubbles: true }));
+    expect($$("#palette-list .pal-item").length === 0 && txt("#palette-list").includes("没有匹配"), "命令面板不应再有工作区切换动作");
+    click("#palette .palette-backdrop");
     click('[data-act="open-design-notes"]');
     const d = txt("#drawer-root");
-    expect(d.includes("迭代功能逻辑与交互原型 v4") && d.includes("平台功能插件模型") && d.includes("WorkBuddy（17 项）") && d.includes("诚实占位"), "设计说明缺 v4 / 平台插件覆盖");
+    expect(d.includes("迭代功能逻辑与交互原型 v4") && d.includes("平台功能插件模型") && d.includes("WorkBuddy（17 项）") && d.includes("诚实占位") && d.includes("账号空间是唯一顶栏上下文"), "设计说明缺 v4 / 顶栏收敛 / 平台插件覆盖");
     click('[data-act="close-drawer"]');
     expect(!$("#drawer-root .drawer"), "设计说明未关闭");
     return "palette + notes ok";
