@@ -10,7 +10,8 @@
 //! 权限 ↔ 端点复核表（spec §2.3）：
 //! - `quota.read`：`permissions.readConfig` + 端点放行（本地读账号额度也走白名单，避免
 //!   插件借本地读取通道访问未授权上游）；
-//! - 网络调用：`permissions.writeConfig` + 端点放行。
+//! - 网络调用：`permissions.network` 端点放行 + 清单 `endpoints` 白名单；`network` 为空
+//!   表示不允许外联（fail-closed）。
 
 use super::load_gate::{GateDecision, GateReason};
 use crate::modules::plugins::PluginManifest;
@@ -187,10 +188,24 @@ impl<'a> CapabilityBroker<'a> {
         }
     }
 
-    /// 网络调用：`permissions.writeConfig` + 端点放行。
+    /// 网络调用：`permissions.network` 端点放行 + 清单 `endpoints` 白名单（§2.3）。
+    ///
+    /// `permissions.network` 为空 = 未声明任何允许外联的端点 ⇒ fail-closed。
     pub fn authorize_network_call(&self, endpoint: &str) -> GateDecision {
-        if !self.manifest.permissions.write_config {
+        if self.manifest.permissions.network.is_empty() {
             return GateDecision::deny(GateReason::PermissionUndeclared);
+        }
+        let target = match normalize_endpoint(endpoint) {
+            Ok(target) => target,
+            Err(reason) => return GateDecision::deny(reason),
+        };
+        let network_allows = self.manifest.permissions.network.iter().any(|allowed| {
+            normalize_endpoint(allowed)
+                .map(|allowed| endpoint_matches(&allowed, &target))
+                .unwrap_or(false)
+        });
+        if !network_allows {
+            return GateDecision::deny(GateReason::EndpointNotAllowed);
         }
         match self.authorize_endpoint(endpoint) {
             Ok(()) => GateDecision::allow(),
@@ -262,6 +277,38 @@ mod tests {
         let broker = CapabilityBroker::new(&manifest);
         let decision = broker.authorize_network_call("api.example.com/v1");
         assert_eq!(decision.reason, GateReason::PermissionUndeclared);
+    }
+
+    #[test]
+    fn network_call_requires_declared_network_allowlist() {
+        // 仅声明 endpoints 白名单、permissions.network 为空 ⇒ 不允许外联。
+        let mut empty_network = manifest(vec!["https://api.example.com/v1"], true, false);
+        let broker = CapabilityBroker::new(&empty_network);
+        assert_eq!(
+            broker.authorize_network_call("https://api.example.com/v1").reason,
+            GateReason::PermissionUndeclared
+        );
+
+        // 显式声明 network 端点后放行；不在 network / endpoints 内的目标拒绝。
+        empty_network.permissions.network = vec!["https://api.example.com/v1".into()];
+        let broker = CapabilityBroker::new(&empty_network);
+        assert!(broker
+            .authorize_network_call("https://api.example.com:443/v1/chat")
+            .is_allowed());
+        assert_eq!(
+            broker
+                .authorize_network_call("https://evil.example.com/v1")
+                .reason,
+            GateReason::EndpointNotAllowed
+        );
+
+        // network 放行但不在 endpoints 白名单内仍拒绝（两重校验）。
+        empty_network.permissions.network = vec!["https://api.example.com/v2".into()];
+        let broker = CapabilityBroker::new(&empty_network);
+        assert_eq!(
+            broker.authorize_network_call("https://api.example.com/v2").reason,
+            GateReason::EndpointNotAllowed
+        );
     }
 
     #[test]

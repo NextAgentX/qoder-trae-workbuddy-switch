@@ -8,7 +8,13 @@
  * 纯函数、无副作用，便于单测与原型断言。
  */
 
-import type { RouteCandidate, RouteDecisionRecord } from "./types";
+import type {
+  RouteCandidate,
+  RouteDecisionFailoverEvent,
+  RouteDecisionMiddlewareRecord,
+  RouteDecisionRecord,
+  RouteDecisionRuleHit,
+} from "./types";
 
 function asString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -31,6 +37,49 @@ function normalizeCandidate(raw: unknown): RouteCandidate | null {
   };
 }
 
+function normalizeRules(raw: unknown): RouteDecisionRuleHit[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const item = entry as Record<string, unknown>;
+    const id = asString(item.id);
+    if (!id) return [];
+    return [{ id, order: asNumber(item.order) }];
+  });
+}
+
+function normalizeMiddleware(raw: unknown): RouteDecisionMiddlewareRecord[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const item = entry as Record<string, unknown>;
+    const id = asString(item.id);
+    const hook = asString(item.hook);
+    if (!id || !hook) return [];
+    return [
+      {
+        id,
+        hook,
+        ms: asNumber(item.ms),
+        fields: Array.isArray(item.fields)
+          ? item.fields.filter((field): field is string => typeof field === "string")
+          : [],
+      },
+    ];
+  });
+}
+
+function normalizeFailoverEvents(raw: unknown): RouteDecisionFailoverEvent[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const item = entry as Record<string, unknown>;
+    const reason = asString(item.reason);
+    if (!reason) return [];
+    return [{ from: asString(item.from), to: asString(item.to), reason }];
+  });
+}
+
 /**
  * 把一条原始台账记录（可能来自旧日志 / 缺字段）归一为视图；不可解析返回 `null`。
  *
@@ -48,6 +97,11 @@ export function normalizeDecision(raw: unknown): RouteDecisionRecord | null {
         .filter((c): c is RouteCandidate => c !== null)
     : [];
 
+  const privacyMasked =
+    typeof item.privacyMasked === "number" && Number.isFinite(item.privacyMasked)
+      ? item.privacyMasked
+      : null;
+
   return {
     traceId,
     ts: asNumber(item.ts),
@@ -57,6 +111,13 @@ export function normalizeDecision(raw: unknown): RouteDecisionRecord | null {
     chosen: asString(item.chosen),
     candidates,
     failover: item.failover === true,
+    client: asString(item.client),
+    group: asString(item.group),
+    rules: normalizeRules(item.rules),
+    middleware: normalizeMiddleware(item.middleware),
+    stickyReason: asString(item.stickyReason),
+    privacyMasked,
+    failoverEvents: normalizeFailoverEvents(item.failoverEvents),
   };
 }
 

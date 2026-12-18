@@ -380,11 +380,10 @@ impl PluginAction {
     }
 }
 
-/// 清单来源判定：随仓 bundled 清单 id 集合内 ⇒ [`PluginSource::Bundled`]；其余 ⇒ External。
+/// 清单来源判定（**仅按 id 的兼容辅助，不用于授权**）。
 ///
-/// 内置 / 随仓实验清单（当前 `minimax-code`）沿用清单自声明的启用 / 信任语义；
-/// 外部清单自写 `enabled:true` / `trust.trusted:true` 一律不采信（v1 状态文件无独立
-/// 信任渠道，fail-closed 直到 v2 宿主状态显式信任）。
+/// 旧入口没有来源上下文，一律按 [`PluginSource::External`] fail-closed；需要内置语义的
+/// 调用方必须走带 `source` 参数的 `*_s` 变体，避免外部清单冒用内置 id 自行取得信任。
 pub fn classify_source(manifest: &PluginManifest) -> PluginSource {
     let bundled: HashSet<String> = bundled_plugin_manifests()
         .into_iter()
@@ -440,9 +439,11 @@ fn evaluate_trust_s(
     LoadDecision::Allow
 }
 
-/// 加载前置裁决（旧入口；按 [`classify_source`] 判定来源后走来源感知裁决）。
+/// 加载前置裁决（旧入口；无来源上下文 ⇒ 按 [`PluginSource::External`] fail-closed）。
+///
+/// 内置调用方须显式使用 [`evaluate_load_s`]，不得让清单仅凭 `id` 自声明内置来源。
 pub fn evaluate_load(manifest: &PluginManifest, expected_sha256: Option<&str>) -> LoadDecision {
-    evaluate_load_s(manifest, expected_sha256, classify_source(manifest))
+    evaluate_load_s(manifest, expected_sha256, PluginSource::External)
 }
 
 /// 动作授权裁决：信任通过后，再校验对应权限是否显式声明（来源感知）。
@@ -472,9 +473,9 @@ pub fn authorize_s(
     Ok(())
 }
 
-/// 动作授权裁决（旧入口；按来源判定后走来源感知裁决）。
+/// 动作授权裁决（旧入口；无来源上下文 ⇒ 按 External fail-closed）。
 pub fn authorize(manifest: &PluginManifest, action: PluginAction) -> Result<(), LoadDecision> {
-    authorize_s(manifest, action, classify_source(manifest))
+    authorize_s(manifest, action, PluginSource::External)
 }
 
 /// 端点白名单运行期校验（来源感知，E3）：信任通过后，再校验目标端点是否在白名单内。
@@ -496,9 +497,9 @@ pub fn authorize_endpoint_s(
     }
 }
 
-/// 端点白名单运行期校验（旧入口；按来源判定后走来源感知裁决）。
+/// 端点白名单运行期校验（旧入口；无来源上下文 ⇒ 按 External fail-closed）。
 pub fn authorize_endpoint(manifest: &PluginManifest, endpoint: &str) -> Result<(), LoadDecision> {
-    authorize_endpoint_s(manifest, endpoint, classify_source(manifest))
+    authorize_endpoint_s(manifest, endpoint, PluginSource::External)
 }
 
 // ── E4 脚本执行闸门 ────────────────────────────────────────────────────────
@@ -554,12 +555,12 @@ pub fn authorize_script_s(
     })
 }
 
-/// 脚本执行闸门（旧入口；按来源判定后走来源感知裁决）。
+/// 脚本执行闸门（旧入口；无来源上下文 ⇒ 按 External fail-closed）。
 pub fn authorize_script(
     manifest: &PluginManifest,
     expected_sha256: Option<&str>,
 ) -> Result<ScriptGrant, LoadDecision> {
-    authorize_script_s(manifest, expected_sha256, classify_source(manifest))
+    authorize_script_s(manifest, expected_sha256, PluginSource::External)
 }
 
 /// 按上界截断脚本输出：保留前 `limit` 字节，并回退到合法 UTF-8 边界（不切坏字符）。
@@ -682,9 +683,9 @@ impl PluginRuntime {
         }
     }
 
-    /// 清单当前是否应启用（旧入口；按来源判定后走来源感知回落）。
+    /// 清单当前是否应启用（旧入口；无来源上下文 ⇒ 按 External fail-closed）。
     pub fn effective_enabled(&self, manifest: &PluginManifest) -> bool {
-        self.effective_enabled_s(manifest, classify_source(manifest))
+        self.effective_enabled_s(manifest, PluginSource::External)
     }
 
     /// 显式停用 / 启用某插件，随即落盘。
@@ -709,15 +710,24 @@ impl PluginRuntime {
         self.persist()
     }
 
-    /// 运行期加载裁决：先按状态文件判断启停，再走来源感知的信任 / 哈希裁决。
-    ///
-    /// 状态停用 ⇒ [`LoadDecision::DisabledByDefault`]；外部清单自声明启用 / 信任不采信。
+    /// 运行期加载裁决（旧入口；无来源上下文 ⇒ 按 External fail-closed）。
     pub fn load_decision(
         &self,
         manifest: &PluginManifest,
         expected_sha256: Option<&str>,
     ) -> LoadDecision {
-        let source = classify_source(manifest);
+        self.load_decision_s(manifest, expected_sha256, PluginSource::External)
+    }
+
+    /// 运行期加载裁决（来源感知）：先按状态文件判断启停，再走来源感知信任 / 哈希裁决。
+    ///
+    /// 状态停用 ⇒ [`LoadDecision::DisabledByDefault`]；外部清单自声明启用 / 信任不采信。
+    pub fn load_decision_s(
+        &self,
+        manifest: &PluginManifest,
+        expected_sha256: Option<&str>,
+        source: PluginSource,
+    ) -> LoadDecision {
         if !self.effective_enabled_s(manifest, source) {
             return LoadDecision::DisabledByDefault;
         }
@@ -887,25 +897,19 @@ pub fn scan_external_manifests(store: &std::path::Path) -> (Vec<PluginManifest>,
 pub fn build_catalog(store: &std::path::Path) -> PluginCatalog {
     let runtime = PluginRuntime::open(store);
     let load_error = runtime.load_error().map(str::to_string);
-    let mut manifests = bundled_plugin_manifests();
+    let bundled = bundled_plugin_manifests();
     let (external, scan_errors) = scan_external_manifests(store);
-    manifests.extend(external);
-
-    let bundled_ids: HashSet<String> = bundled_plugin_manifests()
+    let entries: Vec<(PluginManifest, PluginSource)> = bundled
         .into_iter()
-        .map(|m| m.id)
+        .map(|m| (m, PluginSource::Bundled))
+        .chain(external.into_iter().map(|m| (m, PluginSource::External)))
         .collect();
 
-    let plugins = manifests
+    let plugins = entries
         .into_iter()
-        .map(|manifest| {
-            let decision = runtime.load_decision(&manifest, None);
-            let enabled = runtime.effective_enabled(&manifest);
-            let source = if bundled_ids.contains(&manifest.id) {
-                PluginSource::Bundled
-            } else {
-                PluginSource::External
-            };
+        .map(|(manifest, source)| {
+            let decision = runtime.load_decision_s(&manifest, None, source);
+            let enabled = runtime.effective_enabled_s(&manifest, source);
             // 外部清单自声明 trust.trusted 不采信；目录展示的 trusted 只反映内置信任 / 状态裁决。
             let trusted = source == PluginSource::Bundled && manifest.trust.trusted;
             PluginCatalogEntry {
@@ -1294,6 +1298,50 @@ mod tests {
         assert!(authorize_script(&manifest, None).is_err());
 
         // 对照：内置来源沿用既有兼容语义（权限 / 端点满足时放行）。
+        assert!(authorize_s(&manifest, PluginAction::WriteConfig, PluginSource::Bundled).is_ok());
+        assert!(authorize_endpoint_s(
+            &manifest,
+            "https://api.example.com/v1",
+            PluginSource::Bundled
+        )
+        .is_ok());
+    }
+
+    /// M-4 残余收口：旧入口没有来源上下文，不能按 id 把外部清单认作内置；
+    /// 即使冒用 bundled id（如 `minimax-code`）并自写 enabled/trust，旧入口也一律 fail-closed。
+    #[test]
+    fn legacy_entries_reject_spoofed_bundled_id_self_trust() {
+        let mut manifest = sample_manifest();
+        manifest.id = "minimax-code".into();
+        manifest.enabled = true;
+        manifest.trust.trusted = true;
+        manifest.permissions.read_config = true;
+        manifest.permissions.write_config = true;
+        manifest.endpoints = vec!["https://api.example.com/v1".into()];
+
+        assert_eq!(
+            evaluate_load(&manifest, None),
+            LoadDecision::DisabledByDefault
+        );
+        assert_eq!(
+            authorize(&manifest, PluginAction::ReadConfig),
+            Err(LoadDecision::DisabledByDefault)
+        );
+        assert_eq!(
+            authorize_endpoint(&manifest, "https://api.example.com/v1"),
+            Err(LoadDecision::DisabledByDefault)
+        );
+        assert!(authorize_script(&manifest, None).is_err());
+
+        let path = test_state_path("legacy-spoof");
+        let runtime = PluginRuntime::load(path);
+        assert!(!runtime.effective_enabled(&manifest));
+        assert_eq!(
+            runtime.load_decision(&manifest, None),
+            LoadDecision::DisabledByDefault
+        );
+
+        // 显式来源为 Bundled 的 `_s` 入口才按内置语义放行。
         assert!(authorize_s(&manifest, PluginAction::WriteConfig, PluginSource::Bundled).is_ok());
         assert!(authorize_endpoint_s(
             &manifest,

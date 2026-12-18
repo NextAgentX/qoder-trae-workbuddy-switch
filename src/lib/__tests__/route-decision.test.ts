@@ -65,6 +65,38 @@ describe("选号决策台账归因（C2）", () => {
     expect(decisionForEntry({ traceId: null }, byTrace)).toBeNull();
   });
 
+  it("归一：新台账字段（middleware/rules/failoverEvents）透传且缺失回落空数组", () => {
+    const old = normalizeDecision({ traceId: "t-old", chosen: "uid-a" })!;
+    expect(old.failoverEvents).toEqual([]);
+    expect(old.middleware).toEqual([]);
+    expect(old.rules).toEqual([]);
+
+    const record = normalizeDecision({
+      traceId: "t-new",
+      chosen: "uid-a",
+      candidates: [],
+      failover: true,
+      client: "claude-code",
+      group: "g-1",
+      rules: [{ id: "r-1", order: 10 }],
+      middleware: [{ id: "mw-history-trim", hook: "on_request", ms: 2, fields: ["messages[3].content"] }],
+      stickyReason: "ttl",
+      privacyMasked: 2,
+      failoverEvents: [{ from: "uid-a", to: "uid-b", reason: "quota_exhausted" }],
+    })!;
+    expect(record.client).toBe("claude-code");
+    expect(record.group).toBe("g-1");
+    expect(record.rules).toEqual([{ id: "r-1", order: 10 }]);
+    expect(record.middleware).toEqual([
+      { id: "mw-history-trim", hook: "on_request", ms: 2, fields: ["messages[3].content"] },
+    ]);
+    expect(record.stickyReason).toBe("ttl");
+    expect(record.privacyMasked).toBe(2);
+    expect(record.failoverEvents).toEqual([
+      { from: "uid-a", to: "uid-b", reason: "quota_exhausted" },
+    ]);
+  });
+
   it("空态：台账为空时所有日志行都取不到决策，不造假", () => {
     const byTrace = decisionsByTraceId([]);
     expect(byTrace.size).toBe(0);

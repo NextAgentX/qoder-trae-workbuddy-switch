@@ -73,7 +73,7 @@ impl MiniMaxAdapter {
 mod tests {
     use super::*;
     use crate::modules::plugins::{
-        evaluate_load, LoadDecision, PluginLevel, PluginPermissions, PluginRuntime,
+        evaluate_load_s, LoadDecision, PluginLevel, PluginPermissions, PluginRuntime, PluginSource,
     };
 
     fn load_manifest() -> PluginManifest {
@@ -127,7 +127,7 @@ mod tests {
     fn enablement_does_not_bypass_trust_gate() {
         let manifest = load_manifest();
         assert_eq!(
-            evaluate_load(&manifest, None),
+            evaluate_load_s(&manifest, None, PluginSource::Bundled),
             LoadDecision::DisabledByDefault
         );
 
@@ -141,7 +141,7 @@ mod tests {
             .set_enabled(&manifest.id, true)
             .expect("状态写入应成功");
         assert_eq!(
-            runtime.load_decision(&manifest, None),
+            runtime.load_decision_s(&manifest, None, PluginSource::Bundled),
             LoadDecision::Untrusted
         );
     }

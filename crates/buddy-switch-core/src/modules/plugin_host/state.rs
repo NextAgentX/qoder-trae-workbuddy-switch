@@ -101,9 +101,8 @@ impl HostPluginStateFile {
 
     /// 按清单 `optionsSchema` 校验选项（fail-closed）。
     ///
-    /// 仅做 S0 最小类型 / 枚举核对：选项必须是对象；schema 声明了类型的键核对
-    /// integer / boolean / string / enum；schema 未列出的键拒绝。无 schema 时
-    /// 只要求是对象。
+    /// 覆盖 spec §2.4 的 JSON Schema 子集：type / enum / minimum / maximum / required，
+    /// 以及嵌套 object.properties / array.items；schema 未列出的键拒绝。
     pub fn validate_options(
         manifest: &PluginManifest,
         options: &Value,
@@ -115,36 +114,74 @@ impl HostPluginStateFile {
             Some(schema) => schema,
             None => return Ok(()),
         };
-        let properties = schema
-            .get("properties")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "optionsSchema 缺 properties".to_string())?;
+        if schema.get("properties").and_then(Value::as_object).is_none() {
+            return Err("optionsSchema 缺 properties".to_string());
+        }
+        validate_options_value(schema, &Value::Object(options.clone()), "选项")
+    }
+}
 
-        for (key, value) in options {
-            let prop = properties
-                .get(key)
-                .ok_or_else(|| format!("选项 `{key}` 未在 optionsSchema 声明"))?;
-            if let Some(r#type) = prop.get("type").and_then(Value::as_str) {
-                let type_ok = match r#type {
-                    "integer" | "number" => value.is_i64() || value.is_u64() || value.is_f64(),
-                    "boolean" => value.is_boolean(),
-                    "string" => value.is_string(),
-                    "object" => value.is_object(),
-                    "array" => value.is_array(),
-                    _ => true,
-                };
-                if !type_ok {
-                    return Err(format!("选项 `{key}` 类型应为 {type}"));
-                }
+/// 递归校验一个选项值（仅覆盖项目允许的 schema 子集；未知子 schema 不拦截）。
+fn validate_options_value(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
+    if let Some(r#type) = schema.get("type").and_then(Value::as_str) {
+        let type_ok = match r#type {
+            "integer" | "number" => value.is_i64() || value.is_u64() || value.is_f64(),
+            "boolean" => value.is_boolean(),
+            "string" => value.is_string(),
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            _ => true,
+        };
+        if !type_ok {
+            return Err(format!("{path} 类型应为 {type}"));
+        }
+    }
+    if let Some(enums) = schema.get("enum").and_then(Value::as_array) {
+        if !enums.contains(value) {
+            return Err(format!("{path} 不在枚举内"));
+        }
+    }
+    if let Some(min) = schema.get("minimum").and_then(Value::as_f64) {
+        if let Some(n) = value.as_f64() {
+            if n < min {
+                return Err(format!("{path} 小于最小值 {min}"));
             }
-            if let Some(enums) = prop.get("enum").and_then(Value::as_array) {
-                if !enums.contains(value) {
-                    return Err(format!("选项 `{key}` 不在枚举内"));
+        }
+    }
+    if let Some(max) = schema.get("maximum").and_then(Value::as_f64) {
+        if let Some(n) = value.as_f64() {
+            if n > max {
+                return Err(format!("{path} 大于最大值 {max}"));
+            }
+        }
+    }
+    if let Some(required) = schema.get("required").and_then(Value::as_array) {
+        if let Some(obj) = value.as_object() {
+            for key in required.iter().filter_map(Value::as_str) {
+                if !obj.contains_key(key) {
+                    return Err(format!("{path} 缺少必填项 `{key}`"));
                 }
             }
         }
-        Ok(())
     }
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        if let Some(obj) = value.as_object() {
+            for (key, child) in obj {
+                let prop = properties
+                    .get(key)
+                    .ok_or_else(|| format!("{path}.{key} 未在 optionsSchema 声明"))?;
+                validate_options_value(prop, child, &format!("{path}.{key}"))?;
+            }
+        }
+    }
+    if let Some(items) = schema.get("items") {
+        if let Some(arr) = value.as_array() {
+            for (index, item) in arr.iter().enumerate() {
+                validate_options_value(items, item, &format!("{path}[{index}]"))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -266,5 +303,46 @@ mod tests {
 
         let unknown_key = serde_json::json!({ "unknown": 1 });
         assert!(HostPluginStateFile::validate_options(&manifest, &unknown_key).is_err());
+    }
+
+    #[test]
+    fn options_validation_enforces_bounds_required_and_nested() {
+        let mut manifest = PluginManifest::default();
+        manifest.id = "mw-nested".into();
+        manifest.options_schema = Some(serde_json::json!({
+            "type": "object",
+            "required": ["maxToolLength", "nested"],
+            "properties": {
+                "maxToolLength": { "type": "integer", "minimum": 200, "maximum": 12000 },
+                "nested": {
+                    "type": "object",
+                    "required": ["enabled"],
+                    "properties": {
+                        "enabled": { "type": "boolean" },
+                        "tags": { "type": "array", "items": { "type": "string" } }
+                    }
+                }
+            }
+        }));
+
+        let ok = serde_json::json!({
+            "maxToolLength": 200,
+            "nested": { "enabled": true, "tags": ["a", "b"] }
+        });
+        assert!(HostPluginStateFile::validate_options(&manifest, &ok).is_ok());
+
+        for bad in [
+            serde_json::json!({ "maxToolLength": 199, "nested": { "enabled": true } }),
+            serde_json::json!({ "maxToolLength": 12001, "nested": { "enabled": true } }),
+            serde_json::json!({ "maxToolLength": 200 }),
+            serde_json::json!({ "maxToolLength": 200, "nested": {} }),
+            serde_json::json!({ "maxToolLength": 200, "nested": { "enabled": true, "tags": [1] } }),
+            serde_json::json!({ "maxToolLength": 200, "nested": { "enabled": true, "unknown": 1 } }),
+        ] {
+            assert!(
+                HostPluginStateFile::validate_options(&manifest, &bad).is_err(),
+                "非法选项应被拒绝：{bad}"
+            );
+        }
     }
 }

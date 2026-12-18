@@ -2890,6 +2890,27 @@ export interface RouteCandidate {
   reason: string | null;
 }
 
+/** 路由规则命中（与后端 `route_decision::RuleHit` 同源）。 */
+export interface RouteDecisionRuleHit {
+  id: string;
+  order: number;
+}
+
+/** 中间件链审计记录（只记字段路径，不记值；与后端 `route_decision::MiddlewareRecord` 同源）。 */
+export interface RouteDecisionMiddlewareRecord {
+  id: string;
+  hook: string;
+  ms: number;
+  fields: string[];
+}
+
+/** 故障转移事件（与后端 `route_decision::FailoverEvent` 同源）。 */
+export interface RouteDecisionFailoverEvent {
+  from: string | null;
+  to: string | null;
+  reason: string;
+}
+
 /** 选号决策记录（`<home>/<scope>/route_decisions.jsonl` 的一行）。 */
 export interface RouteDecisionRecord {
   traceId: string;
@@ -2900,6 +2921,14 @@ export interface RouteDecisionRecord {
   chosen: string | null;
   candidates: RouteCandidate[];
   failover: boolean;
+  /** 以下字段为可选的 S0/S1 增量，旧台账缺省不返回。 */
+  client?: string | null;
+  group?: string | null;
+  rules?: RouteDecisionRuleHit[];
+  middleware?: RouteDecisionMiddlewareRecord[];
+  stickyReason?: string | null;
+  privacyMasked?: number | null;
+  failoverEvents?: RouteDecisionFailoverEvent[];
 }
 
 /** 换号链的一环（与后端 `error::UpstreamAttempt` 的 `to_value` 同源）。 */
@@ -3016,6 +3045,11 @@ export interface PluginCatalogEntry {
     writeConfig: boolean;
     switchAccount: boolean;
     checkin: boolean;
+    /** v2 新增权限位（旧 v1 清单缺省为 false / []）。 */
+    gatewayBody?: boolean;
+    gatewayStream?: boolean;
+    settings?: boolean;
+    network?: string[];
   };
   endpoints: string[];
   note: string | null;
