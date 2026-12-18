@@ -457,6 +457,11 @@ impl LedgerFile {
     ///
     /// ★ **只合并不擦除**：某轮只探 1 格不会把其它格抹掉。这是「账号页逐行实测」能累积的前提，
     /// 与前端 `mergeProbeCells` 同一口径（后端也必须有，否则重启即空）。
+    ///
+    /// ★ **`probed_at_ms` 参与相等判定（有意）**：同结论重测也会刷新实测时刻并落盘 ——
+    /// 口径见 `docs/specs/MODEL-LIMIT-PROBE-PLAN.md`「实测独有每行必须给两个时刻」与
+    /// `src/lib/limit-link.ts::mergeProbeCells`（比较必须含时刻，否则时间戳永远停在第一次）。
+    /// 不要为省一次写盘把时刻排除出比较。
     fn merge(&mut self, scope: &str, cells: &[ProbeCell]) -> bool {
         let entry = self.scopes.entry(scope.to_string()).or_default();
         let mut changed = false;
