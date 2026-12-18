@@ -128,13 +128,13 @@ function check(name, fn) {
 
 console.log("\n作用域与平台注册表门禁\n");
 
-check("注册表能列出 9 个可切换作用域（6 个客户端作用域 + 3 个独立 CN 平台）", () => {
+check("注册表能列出 10 个可切换作用域（6 个客户端作用域 + 4 个独立 CN 平台）", () => {
   const got = [...scope.SCOPES];
-  if (got.length !== 9) throw new Error(`实际 ${got.length} 个：${got.join(",")}`);
-  for (const s of ["wb-cn", "wb-global", "trae-cn", "trae-global", "qoder-cn", "qoder-global", "doubao-cn", "loomy-cn", "raccoon-cn"]) {
+  if (got.length !== 10) throw new Error(`实际 ${got.length} 个：${got.join(",")}`);
+  for (const s of ["wb-cn", "wb-global", "trae-cn", "trae-global", "qoder-cn", "qoder-global", "doubao-cn", "loomy-cn", "raccoon-cn", "minimax-cn"]) {
     if (!got.includes(s)) throw new Error(`缺少 ${s}`);
   }
-  if (scope.CORE_SCOPES.length !== 6 || scope.EXTERNAL_SCOPES.length !== 3) throw new Error("core 与外部平台作用域边界不符");
+  if (scope.CORE_SCOPES.length !== 6 || scope.EXTERNAL_SCOPES.length !== 4) throw new Error("core 与外部平台作用域边界不符");
   return got.join(" / ");
 });
 
@@ -3093,12 +3093,12 @@ function fnBody(code, name) {
   return body;
 }
 
-check("★ P6 降级分支：作用域 >9 ⇒ 不绑定 + reason=too-many（真实应用 9 个 ⇒ 正常绑定）", () => {
-  /* 变异①：删掉 `> SCOPE_SHORTCUT_LIMIT` 判断（超限仍返回绑定）⇒ 本条变红。 */
+check("★ P6 部分绑定：作用域 >9 ⇒ 前 9 个照常绑定、超出的静默无键（不全员降级）", () => {
+  /* 变异①：删掉 `slice(0, SCOPE_SHORTCUT_LIMIT)`（超限也全绑定）⇒ 本条变红。 */
   const ten = scopeShortcutsLib.planScopeShortcuts({ scopes: TEN_SCOPES, enabled: true });
-  if (ten.bindings.size !== 0) throw new Error(`10 个作用域仍绑定了 ${ten.bindings.size} 个 —— 降级失效`);
-  if (!ten.degraded || ten.reason !== "too-many") {
-    throw new Error(`应 degraded=true / reason=too-many，实际 ${ten.degraded}/${ten.reason}`);
+  if (ten.bindings.size !== 9) throw new Error(`10 个作用域应绑前 9 个，实际 ${ten.bindings.size}`);
+  if (ten.degraded || ten.reason !== null) {
+    throw new Error(`部分绑定不应降级，实际 ${ten.degraded}/${ten.reason}`);
   }
   const off = scopeShortcutsLib.planScopeShortcuts({ scopes: FOUR_SCOPES, enabled: false });
   if (off.bindings.size !== 0 || !off.degraded || off.reason !== "user-disabled") {
@@ -3107,17 +3107,18 @@ check("★ P6 降级分支：作用域 >9 ⇒ 不绑定 + reason=too-many（真�
   const on = scopeShortcutsLib.planScopeShortcuts({ scopes: FOUR_SCOPES, enabled: true });
   if (on.bindings.size !== 4 || on.degraded || on.reason !== null) throw new Error("4 个作用域应正常绑定");
   if (on.bindings.get("wb-cn") !== 1 || on.bindings.get("trae-global") !== 4) throw new Error("序号不是 1..N");
-  /* ★ 真实规模（9 个）必须**照常绑定** —— 数字键的 9 槽刚好够当前作用域
+  /* ★ 真实规模（10 个，含 minimax-cn）必须**部分绑定**：既有 9 个键位一个不少
      （变异②：把上限改回 5 ⇒ 本条变红）。 */
-  if (REAL_SCOPES.length !== 9) throw new Error(`真实作用域应 9 个，实际 ${REAL_SCOPES.length}`);
+  if (REAL_SCOPES.length !== 10) throw new Error(`真实作用域应 10 个，实际 ${REAL_SCOPES.length}`);
   const real = scopeShortcutsLib.planScopeShortcuts({ scopes: REAL_SCOPES, enabled: true });
   if (real.bindings.size !== 9 || real.degraded || real.reason !== null) {
-    throw new Error(`真实 9 个作用域应正常绑定，实际 ${real.bindings.size}/${real.degraded}/${real.reason}`);
+    throw new Error(`真实 10 个作用域应绑前 9 个，实际 ${real.bindings.size}/${real.degraded}/${real.reason}`);
   }
   if (real.bindings.get("qoder-global") !== 6) throw new Error("第 6 个作用域应绑到 ⌘6");
   if (real.bindings.get("raccoon-cn") !== 9) throw new Error("第 9 个作用域应绑到 ⌘9");
+  if (real.bindings.has("minimax-cn")) throw new Error("第 10 个作用域不应有键位");
   if (scopeShortcutsLib.SCOPE_SHORTCUT_LIMIT !== 9) throw new Error("阈值应为 9（数字键天然上限）");
-  return "10 个→too-many / 关闭→user-disabled / 4 个→1..4 / 真实 9 个→1..9";
+  return "10 个→前 9 绑定 / 关闭→user-disabled / 4 个→1..4 / 真实 10 个→1..9";
 });
 
 check("★ P6 绑定与序号提示同源：空 bindings ⇒ 作用域条目一律无 shortcutHint（假控件护栏）", () => {
@@ -4127,12 +4128,12 @@ check("★ P6 引导内容由真实绑定派生（降级项不写进引导，防
   return "引导走 planScopeShortcuts + bindings.size 判据 + 持久化";
 });
 
-check("★ P6 设置项：reason=too-many 时不显示快捷键开关（无可开启之物，防假控件）", () => {
+check("★ P6 设置项：快捷键开关恒显示（部分绑定后恒有可开启之物），恒接 planScopeShortcuts", () => {
   const code = readCode(APP_SETTINGS);
   if (!/planScopeShortcuts\(/.test(code)) throw new Error("设置项没有用 `planScopeShortcuts`");
-  if (!/too-many/.test(code)) throw new Error("设置项没有按 `too-many` 降级");
   if (!/useShortcutsEnabled\(/.test(code)) throw new Error("设置项没有接 `useShortcutsEnabled`");
-  return "设置项按 planScopeShortcuts 的 too-many 降级";
+  if (/too-many/.test(code)) throw new Error("设置项仍残留 too-many 降级分支");
+  return "设置项恒显示开关（部分绑定，无全员降级）";
 });
 
 check("★ P6 `?q=` 一次性种子：两账号页读一次并 replace 清参（视图参数留页内）", () => {
@@ -9530,15 +9531,15 @@ check("★ 自动检查更新：开关必须接到轮询（摆了开关不等于
  *   ⑤ 筛选偏好是**纯函数 + 规范化**（选满 ⇒ 删键，否则新增账号永远看不见）。
  */
 
-check("★ 聚合不是作用域：SCOPES 含 9 个平台作用域、不含 aggregate", () => {
+check("★ 聚合不是作用域：SCOPES 含 10 个平台作用域、不含 aggregate", () => {
   const scopeSrc = readCode("src/lib/scope.ts");
   const items = scope.SCOPES;
-  if (items.length !== 9) throw new Error(`SCOPES 是 ${items.length} 项，期望 9 项`);
+  if (items.length !== 10) throw new Error(`SCOPES 是 ${items.length} 项，期望 10 项`);
   if (items.includes("aggregate")) {
     throw new Error("aggregate 被塞进了 SCOPES —— 会同时破坏类型、注册表一致性与快捷键序号");
   }
   /* 外部平台限定 cn，不把它们扩成不存在的 global 作用域。 */
-  if (!/"doubao-cn" \| "loomy-cn" \| "raccoon-cn"/.test(scopeSrc)) {
+  if (!/"doubao-cn" \| "loomy-cn" \| "raccoon-cn" \| "minimax-cn"/.test(scopeSrc)) {
     throw new Error("外部平台作用域必须保持 CN-only");
   }
   return "9 个平台作用域 · 无 aggregate · 外部平台 CN-only";

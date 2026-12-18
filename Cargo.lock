@@ -556,6 +556,7 @@ dependencies = [
  "buddy-switch-core",
  "chrono",
  "futures-util",
+ "md-5",
  "regex",
  "reqwest 0.12.28",
  "serde",
@@ -587,6 +588,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tokio",
+ "urlencoding",
  "uuid",
 ]
 

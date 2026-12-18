@@ -36,6 +36,9 @@ pub enum Provider {
     Doubao,
     Loomy,
     Raccoon,
+    /// MiniMax Code 网页版通道（feat/minimax-web）：上游凭据读 checkin-all secrets，
+    /// 不走第三方粘贴 Key 的账号库（见 [`Runtime::start`] 的就绪分支）。
+    Minimax,
 }
 
 impl Provider {
@@ -44,6 +47,7 @@ impl Provider {
             "doubao" => Ok(Self::Doubao),
             "loomy" => Ok(Self::Loomy),
             "raccoon" => Ok(Self::Raccoon),
+            "minimax" => Ok(Self::Minimax),
             _ => Err("不支持的第三方网关".into()),
         }
     }
@@ -52,6 +56,7 @@ impl Provider {
             Self::Doubao => "doubao",
             Self::Loomy => "loomy",
             Self::Raccoon => "raccoon",
+            Self::Minimax => "minimax",
         }
     }
     pub fn port(self) -> u16 {
@@ -59,6 +64,7 @@ impl Provider {
             Self::Doubao => 57896,
             Self::Loomy => 57897,
             Self::Raccoon => 57898,
+            Self::Minimax => 57899,
         }
     }
 }
@@ -135,6 +141,10 @@ pub async fn models_snapshot(provider: Provider) -> Result<Value, String> {
 }
 
 pub fn router(provider: Provider, key: String) -> Result<Router, String> {
+    if provider == Provider::Minimax {
+        // MiniMax 通道是独立最小实现（上游网页版协议），不进豆包家族的通用面。
+        return Ok(crate::minimax::router(key));
+    }
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(TIMEOUT)
@@ -1027,7 +1037,8 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
     let url = match state.provider {
         Provider::Loomy => LOOMY_CHAT,
         Provider::Raccoon => RACCOON_CHAT,
-        Provider::Doubao => unreachable!(),
+        // Doubao 与 Minimax 各有自己的专用 router 分支（见 [`router`] / [`spawn_listener`]）。
+        Provider::Doubao | Provider::Minimax => unreachable!(),
     };
     let mut response_result = Err(());
     for account in ordered_accounts {
@@ -1037,6 +1048,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "text/event-stream");
         match state.provider {
+            Provider::Minimax => unreachable!(),
             Provider::Loomy => {
                 upstream = upstream
                     .header("token", &account.credential)
@@ -2111,6 +2123,7 @@ pub const DOUBAO_CHAT_MODELS: &[&str] = &[
 pub fn chat_model_ids(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Doubao => DOUBAO_CHAT_MODELS,
+        Provider::Minimax => crate::minimax::routes::CHAT_MODELS,
         Provider::Loomy | Provider::Raccoon => &[],
     }
 }
@@ -2294,8 +2307,14 @@ impl Runtime {
         if self.handles.lock().unwrap().contains_key(provider.key()) {
             return self.status(provider);
         }
+        // minimax 的账号行同样来自 external_credits 账号库（provider=minimax；无凭据 = 空列表）。
         if external_credits::gateway_accounts(provider.key())?.is_empty() {
-            return Err("请先在账号入口添加至少一个有效账号".into());
+            let hint = if provider == Provider::Minimax {
+                "（MiniMax 需先在 MiniMax 平台页添加账号/网页登录）"
+            } else {
+                ""
+            };
+            return Err(format!("请先在账号入口添加至少一个有效账号{hint}"));
         }
         let handle = spawn_listener(provider, api_key(provider)?).await?;
         self.handles

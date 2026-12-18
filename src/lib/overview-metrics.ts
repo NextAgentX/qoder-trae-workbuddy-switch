@@ -61,6 +61,7 @@ const GATEWAY_LEDGER: Record<Product, (region: Region) => Promise<GatewayUsageDi
   doubao: async () => ({ date: "", retentionDays: 0, days: [] }),
   loomy: async () => ({ date: "", retentionDays: 0, days: [] }),
   raccoon: async () => ({ date: "", retentionDays: 0, days: [] }),
+  minimax: async () => ({ date: "", retentionDays: 0, days: [] }),
 };
 
 async function loadClientSeries(product: Product, region: Region) {
@@ -125,6 +126,7 @@ export async function loadOverviewCredits(
     case "doubao":
     case "loomy":
     case "raccoon":
+    case "minimax":
       return null;
   }
 }
@@ -168,6 +170,7 @@ const GATEWAY_LOGS: Record<Product, () => Promise<OverviewGatewayLogs | null>> =
   doubao: async () => null,
   loomy: async () => null,
   raccoon: async () => null,
+  minimax: async () => null,
 };
 
 function summarizeGatewayLogs({ logs, keep }: OverviewGatewayLogs, today: string, region: Region) {

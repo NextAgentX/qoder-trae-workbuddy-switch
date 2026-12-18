@@ -24,7 +24,7 @@ interface Props {
 
 /** 平台展示名（与账号卡一致）。 */
 function providerLabel(provider: string, t: Translate): string {
-  if (provider === "doubao" || provider === "loomy" || provider === "raccoon") {
+  if (provider === "doubao" || provider === "loomy" || provider === "raccoon" || provider === "minimax") {
     return t(`wbStats.externalCredit.provider.${provider}` as never);
   }
   return provider;

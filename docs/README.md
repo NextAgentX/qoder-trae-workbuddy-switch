@@ -38,6 +38,7 @@
 | 侧栏品牌块图标与顶栏平台图标看混了（issue #75） | [`prototype/sidebar-brand-design.html`](prototype/sidebar-brand-design.html)（**已按方案 1 落地**：品牌块只留文字、折叠态整块隐藏，`AppIconMark` 已删） |
 | 用量页要显示网关调用的明细（按模型 / 按账号） | [`specs/USAGE-GATEWAY-UI-REDESIGN.md`](specs/USAGE-GATEWAY-UI-REDESIGN.md)（交互与视觉，待拍板）+ [`specs/USAGE-GATEWAY-DETAIL-PLAN.md`](specs/USAGE-GATEWAY-DETAIL-PLAN.md)（数据契约与验收） |
 | 用量页要显示缓存命中率（三平台 / 客户端 + 网关） | [`specs/CACHE-HIT-RATE-PLAN.md`](specs/CACHE-HIT-RATE-PLAN.md)（口径、探针、迁移与 UI） |
+| 改 MiniMax 网页版上游调用 / 排查 401·402·签名错 | [`specs/MINIMAX-WEB-PROTOCOL.md`](specs/MINIMAX-WEB-PROTOCOL.md)（凭据四元组、签名与指纹、端点、SSE、错误语义） |
 | 想看 Trae 插件对照审计 / 缓存 0 根因 | [`history/trae-plugin-audit-2026-12-07.md`](history/trae-plugin-audit-2026-12-07.md) |
 | 新增一个平台 / 产品线 | [`specs/P5-ARCH.md`](specs/P5-ARCH.md) + [`specs/UNIFIED-GATEWAY-ARCH.md`](specs/UNIFIED-GATEWAY-ARCH.md) §11 |
 | 用词拿不准（region / scope / 作用域…） | [`specs/VOCABULARY.md`](specs/VOCABULARY.md)（**冻结，不许自创**） |
@@ -126,6 +127,7 @@
 | [`CLIENTLESS-AUTH-PLAN.md`](specs/CLIENTLESS-AUTH-PLAN.md) | 无客户端部署（服务器 / 容器）的登录授权与网关可用性（issue #62） | 待拍板 · 原型已出 |
 | [`KEY-PERMISSION-UI-DESIGN.md`](specs/KEY-PERMISSION-UI-DESIGN.md) | 密钥访问权限管理：token 配额 + 可访问账号白名单（issue #76） | 已实现（`KeyActor` 统一四条产品线） |
 | [`CACHE-HIT-RATE-PLAN.md`](specs/CACHE-HIT-RATE-PLAN.md) | 缓存命中率：三平台 × 两本账（客户端 + 网关）的取数、口径、迁移与 UI | P0/P2 已落地；Codex 会话缓存连续性修复；P1/P3 待实施 |
+| [`MINIMAX-WEB-PROTOCOL.md`](specs/MINIMAX-WEB-PROTOCOL.md) | MiniMax Code 网页版协议逆向：凭据四元组、签名与设备指纹、端点、SSE、错误语义、收割要点 | 现行，随 `gateway/minimax` 一起改 |
 
 ---
 

@@ -22,6 +22,7 @@ export const en = {
   "product.doubao": "Doubao",
   "product.loomy": "Loomy",
   "product.raccoon": "SenseTime Raccoon",
+  "product.minimax": "MiniMax",
   "product.switchAria": "Switch product",
   "product.navAria": "{product} navigation",
 
@@ -110,7 +111,6 @@ export const en = {
   "shortcuts.settings.title": "Keyboard shortcuts",
   "shortcuts.settings.label": "Enable scope shortcuts",
   "shortcuts.settings.description": "Use {mod} + 1…{n} to switch directly to a scope.",
-  "shortcuts.settings.degraded": "More than {limit} scopes are available, so number shortcuts are disabled.",
 
   // ---- First-run hint (P6 §1.5) ----
   "firstRun.title": "Quick start",

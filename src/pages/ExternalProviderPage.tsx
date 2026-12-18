@@ -61,6 +61,7 @@ const PROVIDER_DETAILS: Record<api.ExternalCreditProvider, { unit: TranslationKe
   doubao: { unit: "externalPlatforms.unit.credits", auth: "externalPlatforms.auth.doubao" },
   loomy: { unit: "externalPlatforms.unit.credits", auth: "externalPlatforms.auth.loomy" },
   raccoon: { unit: "externalPlatforms.unit.credits", auth: "externalPlatforms.auth.raccoon" },
+  minimax: { unit: "externalPlatforms.unit.credits", auth: "externalPlatforms.auth.minimax" },
 };
 
 /** 路由 → provider。fail-closed：不是三家外部平台就返回 `null`，由页面渲染「不支持」空态。
@@ -68,7 +69,7 @@ const PROVIDER_DETAILS: Record<api.ExternalCreditProvider, { unit: TranslationKe
  *  显示在另一个平台名下 —— 正是 `parseScope` 那条 fail-closed 纪律要防的错数据。 */
 function providerFromPath(path: string): api.ExternalCreditProvider | null {
   const product = platformOfPath(path);
-  return product === "doubao" || product === "loomy" || product === "raccoon" ? product : null;
+  return product === "doubao" || product === "loomy" || product === "raccoon" || product === "minimax" ? product : null;
 }
 
 type ExternalDestination = "overview" | "accounts" | "usage" | "gateway" | "settings";
@@ -257,7 +258,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
 
   /* 「其他作用域」卡要显示另外两家的账号数 / 余额；按 provider 缓存，切页不重复拉。 */
   const refreshSiblingAccounts = useCallback(async () => {
-    const others = (["doubao", "loomy", "raccoon"] as const).filter((candidate) => candidate !== provider);
+    const others = (["doubao", "loomy", "raccoon", "minimax"] as const).filter((candidate) => candidate !== provider);
     const entries = await Promise.all(
       others.map(async (candidate) => [candidate, await api.getExternalCreditProviderAccounts(candidate)] as const),
     );
@@ -446,7 +447,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
           <div className={gatewaySection === "overview" ? "" : "px-5 py-4"}>
             {gatewaySection === "overview" ? (
               <div className="space-y-4">
-                <p className="text-[12px] text-muted-foreground">{t(provider === "doubao" ? "externalPlatforms.gateway.doubaoLimit" : provider === "loomy" ? "externalPlatforms.gateway.loomyLimit" : "externalPlatforms.gateway.raccoonLimit")}</p>
+                <p className="text-[12px] text-muted-foreground">{t(provider === "doubao" ? "externalPlatforms.gateway.doubaoLimit" : provider === "loomy" ? "externalPlatforms.gateway.loomyLimit" : provider === "minimax" ? "externalPlatforms.gateway.minimaxLimit" : "externalPlatforms.gateway.raccoonLimit")}</p>
                 {gatewayLoading && !gateway ? (
                   <div className="space-y-2" aria-busy="true"><Skeleton className="h-10 w-full" /><Skeleton className="h-10 w-2/3" /></div>
                 ) : gateway ? (
@@ -970,7 +971,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
       },
     ];
     const coreRows = CORE_SCOPES.filter((candidate) => candidate !== scope && visibleScopes.includes(candidate));
-    const siblingRows = (["doubao", "loomy", "raccoon"] as const)
+    const siblingRows = (["doubao", "loomy", "raccoon", "minimax"] as const)
       .filter((candidate) => candidate !== provider)
       .map((candidate) => {
         const list = siblingAccounts[candidate] ?? [];

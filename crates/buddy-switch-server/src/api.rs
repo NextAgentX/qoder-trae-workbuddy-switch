@@ -470,6 +470,11 @@ fn api_routes() -> Router {
             "/api/external-gateway/usage",
             get(api_external_gateway_usage),
         )
+        // ---- MiniMax 网页凭据：checkin-all 仅显式一次性导入（写外部账号库）----
+        .route(
+            "/api/minimax/credential/import-checkin-all",
+            post(api_minimax_credential_import),
+        )
         .route(
             "/api/external-gateway/start",
             post(api_external_gateway_start),
@@ -3943,6 +3948,29 @@ async fn api_external_login_webview_desktop_only() -> Response {
         "应用内登录窗需要桌面版：当前运行的是一体化服务端/命令行形态，没有内嵌浏览器。豆包仍可用「从客户端导入」读取桌面客户端的登录态，小浣熊与 Loomy 的授权流程也不受影响。".to_string(),
         StatusCode::BAD_REQUEST,
     )
+}
+
+/// 从 checkin-all secrets 一次性导入 MiniMax 网页凭据 → 写入**外部账号库**
+/// （与抽屉「粘贴凭据」同一存储，用户显式动作；无运行时依赖）。
+async fn api_minimax_credential_import() -> Response {
+    let blob = buddy_switch_core::modules::external_credits::minimax_blob_from_checkin_all();
+    let blob = match blob {
+        Ok(blob) => blob,
+        Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
+    };
+    // 走 upsert：反复点「从 checkin-all 导入」按「同 provider + 同凭据」去重，
+    // 不会在账号库里堆出多条同名 MiniMax 账号。
+    match buddy_switch_core::modules::external_credits::upsert_account_entry(
+        "minimax",
+        "MiniMax Code（checkin-all 导入）",
+        &blob,
+        "",
+    ) {
+        Ok((id, created)) => {
+            json_ok(json!({"ok": true, "imported": true, "id": id, "created": created}))
+        }
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
 }
 
 async fn api_external_gateway_status(RawQuery(query): RawQuery) -> Response {

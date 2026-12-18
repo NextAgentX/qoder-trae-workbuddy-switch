@@ -16,6 +16,7 @@ export const zh = {
   "product.doubao": "豆包",
   "product.loomy": "Loomy",
   "product.raccoon": "商汤小浣熊",
+  "product.minimax": "MiniMax",
   "product.switchAria": "切换产品",
   "product.navAria": "{product} 导航",
 
@@ -108,7 +109,6 @@ export const zh = {
   "shortcuts.settings.title": "键盘快捷键",
   "shortcuts.settings.label": "启用作用域快捷键",
   "shortcuts.settings.description": "用 {mod} + 1…{n} 直接切换到对应作用域。",
-  "shortcuts.settings.degraded": "当前作用域超过 {limit} 个，已停用数字快捷键。",
 
   // ---- 首次引导（P6 §1.5）----
   "firstRun.title": "快速上手",

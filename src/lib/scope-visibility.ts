@@ -18,8 +18,12 @@ import { create } from "zustand";
 
 import { EXTERNAL_SCOPES, SCOPES, type Scope } from "@/lib/scope";
 
-const STORAGE_KEY = "buddy-switch:v2:visible-scopes";
-const LEGACY_STORAGE_KEY = "buddy-switch:v1:visible-scopes";
+const STORAGE_KEY = "buddy-switch:v3:visible-scopes";
+const LEGACY_V2_STORAGE_KEY = "buddy-switch:v2:visible-scopes";
+const LEGACY_V1_STORAGE_KEY = "buddy-switch:v1:visible-scopes";
+
+/** v2 → v3 新增的外部作用域：老用户没手动关过它，迁移时默认补进可见集合。 */
+const V3_ADDED_SCOPES: readonly Scope[] = ["minimax-cn"];
 
 function safeStorage(): Pick<Storage, "getItem" | "setItem"> | undefined {
   try {
@@ -45,26 +49,36 @@ function normalizeScopes(value: unknown): Scope[] {
 function readVisibleScopes(storage: Pick<Storage, "getItem" | "setItem"> | undefined): Scope[] {
   try {
     const raw = storage?.getItem(STORAGE_KEY);
-    if (!raw) {
-      const legacy = storage?.getItem(LEGACY_STORAGE_KEY);
-      if (!legacy) return [...SCOPES];
+    if (raw) {
+      const scopes = normalizeScopes(JSON.parse(raw));
+      // 至少保留 1 个：解析结果为空 ⇒ 视为坏数据，回落全量
+      return scopes.length >= 1 ? scopes : [...SCOPES];
+    }
+    const migrate = (legacyKey: string, added: readonly Scope[]): Scope[] | null => {
+      const legacy = storage?.getItem(legacyKey);
+      if (!legacy) return null;
       const oldScopes = normalizeScopes(JSON.parse(legacy));
       /* 旧值是坏数据（`[]` / 全是非法项）⇒ 与常规路径同样回落全量；
-         不能只剩外部平台 —— 那会让升级后的用户看不到自己的 WorkBuddy 账号。 */
+         不能只剩新增平台 —— 那会让升级后的用户看不到自己的 WorkBuddy 账号。 */
       const migrated = oldScopes.length === 0
         ? [...SCOPES]
-        : normalizeScopes([...oldScopes, ...EXTERNAL_SCOPES]);
-      /* 回写 v2：迁移只发生一次，之后旧键即使被改也不再影响结果。 */
+        : normalizeScopes([...oldScopes, ...added]);
+      /* 回写 v3：迁移只发生一次，之后旧键即使被改也不再影响结果。 */
       try {
         storage?.setItem(STORAGE_KEY, JSON.stringify(migrated));
       } catch {
         /* 存不进去就下次再迁，不影响本次结果 */
       }
       return migrated;
-    }
-    const scopes = normalizeScopes(JSON.parse(raw));
-    // 至少保留 1 个：解析结果为空 ⇒ 视为坏数据，回落全量
-    return scopes.length >= 1 ? scopes : [...SCOPES];
+    };
+    /* v2 用户（2026-11-25 外部平台接入后的存量用户）：只补 v3 新增的
+       MiniMax，保留他们对已有作用域（含豆包 / Loomy / 小浣熊）的显隐选择。 */
+    const fromV2 = migrate(LEGACY_V2_STORAGE_KEY, V3_ADDED_SCOPES);
+    if (fromV2) return fromV2;
+    /* v1 用户：补全部外部平台（与旧版 v1 → v2 迁移一致）。 */
+    const fromV1 = migrate(LEGACY_V1_STORAGE_KEY, EXTERNAL_SCOPES);
+    if (fromV1) return fromV1;
+    return [...SCOPES];
   } catch {
     return [...SCOPES];
   }

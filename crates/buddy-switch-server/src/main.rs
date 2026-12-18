@@ -620,6 +620,25 @@ async fn serve(args: &[String]) {
         }
     }
 
+    // MiniMax 网关（外部网关家族成员，127.0.0.1:57899）：凭据就绪才自动拉起，
+    // 失败不阻断其它入口；之后也可从「网关」页手动启停。
+    match buddy_switch_gateway::external::runtime()
+        .start(buddy_switch_gateway::external::Provider::Minimax)
+        .await
+    {
+        Ok(status) => {
+            println!(
+                "MiniMax API 网关: {}",
+                status["baseUrl"].as_str().unwrap_or_default()
+            );
+            runtime_log::info("minimax-gateway", format!("已启动: {status}"));
+        }
+        Err(error) => {
+            println!("[minimax-gateway] 未自动启动: {error}");
+            runtime_log::info("minimax-gateway", format!("未自动启动: {error}"));
+        }
+    }
+
     // 按配置启动**统一网关**独立监听（默认关闭；默认 127.0.0.1:57892）。
     // ⚠️ 起不来**不阻断**另两个入口 —— 三个入口互不牵连（关掉统一入口不影响任何既有客户端）。
     match unified_gateway_host::apply().await {

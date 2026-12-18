@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 
-import { DoubaoMark, LoomyMark, QoderMark, RaccoonMark, TraeVariantMark, WorkBuddyMark } from "@/components/product-marks";
+import { DoubaoMark, LoomyMark, MinimaxMark, QoderMark, RaccoonMark, TraeVariantMark, WorkBuddyMark } from "@/components/product-marks";
 import { useT, type Translate } from "@/lib/i18n";
 import { platformDescriptor, type Product } from "@/lib/platforms/registry";
 import { regionLabel } from "@/lib/region";
@@ -37,6 +37,7 @@ const PRODUCT_MARKS: Record<
   doubao: (props) => <DoubaoMark {...props} />,
   loomy: (props) => <LoomyMark {...props} />,
   raccoon: (props) => <RaccoonMark {...props} />,
+  minimax: (props) => <MinimaxMark {...props} />,
 };
 
 /**

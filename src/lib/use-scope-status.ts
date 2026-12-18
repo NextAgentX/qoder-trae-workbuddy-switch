@@ -276,9 +276,9 @@ export function useScopeStatus(): {
    * 后直接读 store 的**最新** entry（不受 React 渲染时序影响），把结果转成
    * 显式值给调用方。
    */
-  refreshProduct: (product: "trae" | "qoder" | "doubao" | "loomy" | "raccoon") => Promise<string | null>;
+  refreshProduct: (product: "trae" | "qoder" | "doubao" | "loomy" | "raccoon" | "minimax") => Promise<string | null>;
 } {
-  const [externalCounts, setExternalCounts] = useState({ doubao: 0, loomy: 0, raccoon: 0 });
+  const [externalCounts, setExternalCounts] = useState({ doubao: 0, loomy: 0, raccoon: 0, minimax: 0 });
   useEffect(() => {
     let cancelled = false;
     /* 一次 `get_external_credit_accounts` 就够：三条 provider 命令各自都会读一次同一个
@@ -286,7 +286,7 @@ export function useScopeStatus(): {
     void api.getExternalCreditAccounts()
       .then((accounts) => {
         if (cancelled) return;
-        const counts = { doubao: 0, loomy: 0, raccoon: 0 };
+        const counts = { doubao: 0, loomy: 0, raccoon: 0, minimax: 0 };
         for (const account of accounts) {
           if (account.provider in counts) counts[account.provider] += 1;
         }
@@ -338,14 +338,15 @@ export function useScopeStatus(): {
       "doubao-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.doubao },
       "loomy-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.loomy },
       "raccoon-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.raccoon },
+      "minimax-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.minimax },
     }),
     [cnStatus, cnAccounts, globalStatus, globalAccounts, trae.data, qoder.data, externalCounts],
   );
 
   // 见返回类型处的说明：refresh 不抛错 ⇒ 刷新完成后从 store 读最新 entry 判成败。
   const refreshProduct = useCallback(
-    async (product: "trae" | "qoder" | "doubao" | "loomy" | "raccoon"): Promise<string | null> => {
-      if (product === "doubao" || product === "loomy" || product === "raccoon") {
+    async (product: "trae" | "qoder" | "doubao" | "loomy" | "raccoon" | "minimax"): Promise<string | null> => {
+      if (product === "doubao" || product === "loomy" || product === "raccoon" || product === "minimax") {
         try {
           const result = await api.refreshExternalCreditProvider(product);
           const accounts = result.accounts ?? [];

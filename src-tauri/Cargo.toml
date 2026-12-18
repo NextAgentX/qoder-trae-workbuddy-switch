@@ -31,6 +31,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 buddy-switch-core = { path = "../crates/buddy-switch-core" }
 buddy-switch-gateway = { path = "../crates/buddy-switch-gateway" }
+urlencoding = "2"
 # ⚠️ SQLCipher 通道。Cargo 的 feature 是**并集**：只要链上有它，整个 workspace 的
 # `rusqlite` 都会以 SQLCipher 编译（标准 SQLite 的行为不变，只是多带一份加解密）。
 buddy-switch-vault = { path = "../crates/buddy-switch-vault" }

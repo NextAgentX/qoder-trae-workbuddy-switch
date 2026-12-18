@@ -26,7 +26,7 @@
  */
 
 /** 平台标识。**刻意保持 `trae` 而非 `traework`**：路由前缀 `/trae/...` 与既有键名都依赖它。 */
-export type Product = "workbuddy" | "trae" | "qoder" | "doubao" | "loomy" | "raccoon";
+export type Product = "workbuddy" | "trae" | "qoder" | "doubao" | "loomy" | "raccoon" | "minimax";
 
 /**
  * 平台能力（PLAN §2.7）—— **平台固有，用户不可改**。
@@ -232,10 +232,17 @@ export const PLATFORM_DESCRIPTORS: Record<Product, PlatformDescriptor> = {
     regions: ["cn"],
     capabilities: ["credits", "oauth", "gateway"],
   },
+  minimax: {
+    id: "minimax",
+    labelKey: "product.minimax",
+    home: "/s/minimax-cn/overview",
+    regions: ["cn"],
+    capabilities: ["credits", "oauth", "gateway"],
+  },
 };
 
 /** 全部平台，按 UI 展示顺序。 */
-export const PRODUCTS: readonly Product[] = ["workbuddy", "trae", "qoder", "doubao", "loomy", "raccoon"];
+export const PRODUCTS: readonly Product[] = ["workbuddy", "trae", "qoder", "doubao", "loomy", "raccoon", "minimax"];
 
 /**
  * 目的地（Destination）—— 侧栏的一级页面（VOCABULARY 第 1 节的 L4）。
@@ -374,7 +381,7 @@ export function destinationAvailable(product: Product, dest: Destination): boole
  * ⚠️ **映射只有这一处**（下面两张表）。别在别处再写一份 `"wb"` 字面量 ——
  * 那会让「改标识」变成全仓搜索。
  */
-export type PlatformSlug = "wb" | "trae" | "qoder" | "doubao" | "loomy" | "raccoon";
+export type PlatformSlug = "wb" | "trae" | "qoder" | "doubao" | "loomy" | "raccoon" | "minimax";
 
 export const PLATFORM_SLUG: Record<Product, PlatformSlug> = {
   workbuddy: "wb",
@@ -383,6 +390,7 @@ export const PLATFORM_SLUG: Record<Product, PlatformSlug> = {
   doubao: "doubao",
   loomy: "loomy",
   raccoon: "raccoon",
+  minimax: "minimax",
 };
 
 export const SLUG_TO_PRODUCT: Record<PlatformSlug, Product> = {
@@ -392,6 +400,7 @@ export const SLUG_TO_PRODUCT: Record<PlatformSlug, Product> = {
   doubao: "doubao",
   loomy: "loomy",
   raccoon: "raccoon",
+  minimax: "minimax",
 };
 
 /**

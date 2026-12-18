@@ -225,6 +225,9 @@ fn provider_label(provider: &str) -> Option<&'static str> {
         "doubao" => Some("豆包"),
         "loomy" => Some("Loomy"),
         "raccoon" => Some("商汤小浣熊"),
+        // MiniMax Code 网页版（feat/minimax-web）：凭据是 JSON blob
+        // {"token","uuid","deviceId","userId"}（见 `add_account` 的 minimax 分支）。
+        "minimax" => Some("MiniMax Code"),
         _ => None,
     }
 }
@@ -267,6 +270,36 @@ pub fn list_accounts_for(provider: Option<&str>) -> Result<Value, String> {
     }))
 }
 
+/// 归一化并校验 MiniMax 网页凭据（四字段齐全、`userId` 为纯数字），返回规范 JSON blob。
+///
+/// 「粘贴/导入」与「登录收割」两条入库路径共用这一份校验：少一个字段或拿别名 id
+/// 入库都会让网关稳定拿到坏凭据，必须在这里挡住。
+fn normalize_minimax_credential(credential: &str) -> Result<String, String> {
+    let value: serde_json::Value = serde_json::from_str(credential)
+        .map_err(|_| "MiniMax 凭据应为 JSON（含 token / uuid / deviceId / userId）".to_string())?;
+    let get = |key: &str| value[key].as_str().unwrap_or_default().trim().to_string();
+    let blob = serde_json::json!({
+        "token": get("token"),
+        "uuid": get("uuid"),
+        "deviceId": get("deviceId"),
+        "userId": get("userId"),
+    });
+    let complete = ["token", "uuid", "deviceId", "userId"]
+        .iter()
+        .all(|key| !blob[key].as_str().unwrap_or_default().is_empty());
+    if !complete {
+        return Err("MiniMax 凭据字段不全：token / uuid / deviceId / userId 均必填".into());
+    }
+    let user_id = blob["userId"].as_str().unwrap_or_default();
+    if user_id.is_empty() || !user_id.chars().all(|ch| ch.is_ascii_digit()) {
+        return Err(
+            "MiniMax 凭据的 userId 应为纯数字（user_detail_agent.realUserID），不能填别名 id"
+                .into(),
+        );
+    }
+    Ok(blob.to_string())
+}
+
 /// 添加一条第三方账号。`credential` 是 Doubao Cookie、Loomy session 或小浣熊 token/Cookie；
 /// 小浣熊可选提供旧版 refresh token。账号原文不会从查询接口返回。
 pub fn add_account(
@@ -303,6 +336,11 @@ pub fn add_account(
         } else if let Some(token) = credential.strip_prefix("Bearer ") {
             credential = token.trim().to_string();
         }
+    }
+    if provider == "minimax" {
+        // MiniMax：凭据必须是含 token/uuid/deviceId/userId 的 JSON——
+        // 网关上游四个字段都要用，缺一不可（在这里验，不把半个凭据放进库）。
+        credential = normalize_minimax_credential(&credential)?;
     }
     if credential.is_empty() && !(provider == "raccoon" && !refresh_credential.is_empty()) {
         return Err("凭据不能为空".into());
@@ -417,6 +455,13 @@ pub fn upsert_account_entry(
     if credential.is_empty() {
         return Err("凭据不能为空".into());
     }
+    /* MiniMax：登录收割 / 备份导入也走同一份归一化与校验，否则会绕过
+    `add_account` 的四字段 + 纯数字 userId 校验，把坏 blob 写进账号库。 */
+    let credential = if provider == "minimax" {
+        normalize_minimax_credential(credential)?
+    } else {
+        credential.to_string()
+    };
     let _guard = lock_store();
     let mut store = load_store()?;
     if let Some(existing) = store
@@ -457,7 +502,7 @@ pub fn upsert_account_entry(
         } else {
             name.trim().to_string()
         },
-        credential: credential.to_string(),
+        credential,
         refresh_credential: refresh_credential.trim().to_string(),
         remaining: None,
         daily_remaining: None,
@@ -623,14 +668,37 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 account.name = username;
             }
         }
-        let result = match account.provider.as_str() {
-            "doubao" => fetch_doubao(&client, account).await,
-            "loomy" => fetch_loomy(&client, account).await,
-            "raccoon" => fetch_raccoon(&client, account).await,
+        let result: Result<Option<Balance>, String> = match account.provider.as_str() {
+            "doubao" => fetch_doubao(&client, account).await.map(Some),
+            "loomy" => fetch_loomy(&client, account).await.map(Some),
+            "raccoon" => fetch_raccoon(&client, account).await.map(Some),
+            /* MiniMax 网页版没有可查询的余额接口 ⇒ 不进余额刷新，保留既有快照。
+            **不能**走通配 Err("未知积分来源")：登录/导入成功后的 `finishLogin` 以及
+            页面自动刷新都会调这里，一旦写成 last_error，每个正常的 MiniMax 账号都会
+            被标成「需关注 · 未知积分来源」。 */
+            "minimax" => Ok(None),
             _ => Err("未知积分来源".to_string()),
         };
         match result {
-            Ok(balance) => {
+            Ok(None) => {
+                // 清掉旧版本刷新时误写的同一条告警，避免账号一直挂在「需关注」。
+                if account.last_error.as_deref() == Some("未知积分来源") {
+                    account.last_error = None;
+                }
+                rows.push(json!({
+                    "id": account.id,
+                    "provider": account.provider,
+                    "name": account.name,
+                    "ok": true,
+                    "skipped": true,
+                    "remaining": account.remaining,
+                    "dailyRemaining": account.daily_remaining,
+                    "unit": match account.provider.as_str() { "doubao" => "额度", _ => "积分" },
+                    "updatedAt": account.updated_at,
+                    "state": account.normalized_state(),
+                }));
+            }
+            Ok(Some(balance)) => {
                 account.remaining = Some(balance.remaining);
                 account.daily_remaining = balance.daily_remaining;
                 account.updated_at = Some(Utc::now().timestamp_millis());
@@ -1262,6 +1330,36 @@ pub async fn verify_account(provider: &str, account_id: &str) -> Result<Value, S
     }
 }
 
+/// 从 checkin-all secrets 的 `checkin.manual.minimaxWeb` 读凭据，打包成账库 blob。
+///
+/// checkin-all 是**外部**账号库：这里只读它的 secrets.json（`CHECKIN_ALL_HOME` 可覆盖），
+/// 不回写；导入走 [`upsert_account_entry`]（调用方负责）。供 server 与桌面 command 共用。
+pub fn minimax_blob_from_checkin_all() -> Result<String, String> {
+    let secrets = match std::env::var("CHECKIN_ALL_HOME") {
+        Ok(home) if !home.trim().is_empty() => {
+            std::path::PathBuf::from(home.trim()).join("secrets.json")
+        }
+        _ => super::config::home_dir().join(".local/share/checkin-all/secrets.json"),
+    };
+    let text = std::fs::read_to_string(&secrets)
+        .map_err(|_| format!("checkin-all secrets 不存在: {}", secrets.display()))?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| format!("secrets 解析失败: {e}"))?;
+    let entry = &value["checkin"]["manual"]["minimaxWeb"];
+    let get = |key: &str| entry[key].as_str().unwrap_or_default().trim().to_owned();
+    let blob = json!({
+        "token": get("token"),
+        "uuid": get("uuid"),
+        "deviceId": get("deviceId"),
+        "userId": get("userId"),
+    });
+    for key in ["token", "uuid", "deviceId", "userId"] {
+        if blob[key].as_str().unwrap_or_default().is_empty() {
+            return Err(format!("checkin-all 的 minimaxWeb 缺字段 {key}"));
+        }
+    }
+    Ok(blob.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1456,5 +1554,83 @@ mod tests {
             Some(0),
             "恢复后回收站不应残留同凭据条目"
         );
+    }
+
+    /// MiniMax 凭据归一化：四字段必填、userId 必须是纯数字（防拿别名 userID 入库）。
+    #[test]
+    fn minimax_credential_requires_four_fields_and_numeric_user_id() {
+        let good = normalize_minimax_credential(
+            r#"{"token":" t ","uuid":"u1","deviceId":"12345678","userId":"123456789"}"#,
+        )
+        .expect("合法四元组必须通过");
+        let parsed: Value = serde_json::from_str(&good).expect("blob 仍是 JSON");
+        assert_eq!(parsed["token"], "t");
+        assert_eq!(parsed["userId"], "123456789");
+
+        let alias = r#"{"token":"t","uuid":"u","deviceId":"12345678","userId":"l43Om9JxdBy1"}"#;
+        assert!(normalize_minimax_credential(alias)
+            .unwrap_err()
+            .contains("纯数字"));
+        let missing = r#"{"token":"t","uuid":"u","deviceId":"12345678"}"#;
+        assert!(normalize_minimax_credential(missing)
+            .unwrap_err()
+            .contains("字段不全"));
+        assert!(normalize_minimax_credential("not json").is_err());
+    }
+
+    /// upsert 路径（登录收割 / 备份导入）也必须拦住非纯数字 userId 的 MiniMax 凭据。
+    #[test]
+    fn upsert_rejects_minimax_credential_with_alias_user_id() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-external-upsert-minimax-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&home).expect("create isolated home");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+
+        let alias = r#"{"token":"t","uuid":"u","deviceId":"12345678","userId":"l43Om9JxdBy1"}"#;
+        assert!(upsert_account_entry("minimax", "MiniMax", alias, "").is_err());
+
+        let good = r#"{"token":"t","uuid":"u","deviceId":"12345678","userId":"123456789"}"#;
+        let (first_id, created) =
+            upsert_account_entry("minimax", "MiniMax", good, "").expect("首次写入");
+        assert!(created);
+        let (second_id, created_again) =
+            upsert_account_entry("minimax", "MiniMax", good, "").expect("重复写入");
+        assert_eq!(second_id, first_id, "同凭据 upsert 不应新建账号");
+        assert!(!created_again);
+        let listed = list_accounts_for(Some("minimax")).expect("列出账号");
+        assert_eq!(listed["accounts"].as_array().map(Vec::len), Some(1));
+    }
+
+    /// 刷新 MiniMax 账号：没有余额接口 ⇒ 跳过且不写 error，绝不把正常账号标成
+    /// 「未知积分来源」（登录/导入后的 finishLogin 与页面自动刷新都会调这里）。
+    #[tokio::test]
+    async fn minimax_refresh_is_skipped_without_setting_error() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-external-refresh-minimax-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&home).expect("create isolated home");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+
+        let good = r#"{"token":"t","uuid":"u","deviceId":"12345678","userId":"123456789"}"#;
+        add_account("minimax", "MiniMax", good, None).expect("添加");
+
+        let refreshed = refresh_provider(Some("minimax"))
+            .await
+            .expect("刷新必须成功");
+        let rows = refreshed["accounts"].as_array().expect("accounts 数组");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["ok"], true);
+        assert_eq!(rows[0]["skipped"], true);
+        assert!(rows[0].get("error").is_none());
+
+        let listed = list_accounts_for(Some("minimax")).expect("列出账号");
+        assert!(
+            listed["accounts"][0]["error"].is_null(),
+            "不得写入 last_error"
+        );
+        assert_eq!(listed["accounts"][0]["state"], "ready");
     }
 }

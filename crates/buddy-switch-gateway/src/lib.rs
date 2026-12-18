@@ -42,6 +42,8 @@ pub mod outbound;
 pub mod pool;
 pub mod protocol;
 // E1 · 代理 KPI 的真实计数（今日代理请求 / 今日换号；落盘，跨重启不丢）。
+/// MiniMax Code 网页版上游通道（外部网关家族成员 · 独立端口 57899，统一网关命名空间 `minimax` 默认关闭）。
+pub mod minimax;
 pub mod proxy_kpi;
 /// Qoder 的 OpenAI / Anthropic 兼容网关（**平行第三套实现**，独立端口 57895）。
 pub mod qoder;

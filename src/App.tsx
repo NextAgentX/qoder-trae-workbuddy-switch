@@ -219,6 +219,7 @@ const SCOPED_ROUTES: Record<Product, Record<Destination, ElementType>> = {
   doubao: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, settings: ExternalSettingsPage },
   loomy: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, settings: ExternalSettingsPage },
   raccoon: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, settings: ExternalSettingsPage },
+  minimax: { overview: ExternalOverviewPage, accounts: ExternalAccountsPage, usage: ExternalUsagePage, sessions: ExternalSessionsPage, gateway: ExternalGatewayPage, settings: ExternalSettingsPage },
 };
 
 /**
@@ -970,7 +971,7 @@ function Layout() {
         // 账号列表重读是本轮刷新的主判据，失败必须冒泡给下面的 toast。
         void store.refreshRegionStatus(navRegion);
         await store.reconcileAccounts(navRegion);
-      } else if (product === "doubao" || product === "loomy" || product === "raccoon") {
+      } else if (product === "doubao" || product === "loomy" || product === "raccoon" || product === "minimax") {
         const providerError = await refreshProduct(product);
         if (providerError) throw new Error(providerError);
       } else {

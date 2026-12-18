@@ -16,14 +16,12 @@
  * 反面案例是「显示了 ⌘3、按了却没反应」的**假控件** —— 它比不显示更糟：用户会以为
  * 应用坏了。因此降级必须**不绑定 + 不提示**，两件事同时发生。
  *
- * ## ⚠️ 降级分支当前**仍走不到**（真实应用 6 个作用域 ≤ 上限 9）
+ * ## 超出上限的作用域：部分绑定（v2.8 修订，minimax-cn 成为第 10 个作用域）
  *
- * `SCOPE_SHORTCUT_LIMIT = 9`，而 `SCOPES` 有 6 个（3 平台 × 2 区域）⇒ `reason="too-many"`
- * 这条分支在真实应用里**走不到**。保留它是**防御性**的（继续加平台/区域即生效），
- * 但**必须有断言模拟 >9 个作用域**验证它 —— 否则它是**永远不执行的死代码**，
- * 而「永不执行」和「正确」在测试里长得一样。
- * 见 `scripts/check-scope-registry.cjs` 的 P6 降级断言。
- *
+ * 数字键的天然范围是 `1..9`，第 10 个作用域拿不到键。此处选择**部分绑定**而非
+ * 全员降级：前 9 个照常 `⌘1..⌘9`，超出的作用域只是没有快捷键（UI 不显示角标，
+ * 不产生「显示了却没反应」的假控件）。全员降级会**关掉既有用户正在用的**
+ * `⌘1..⌘6` —— 那是功能倒退，不是降级。
  * ### 为什么上限是 9 而不是 5（v2.7 修订的背景）
  *
  * Qoder 集成让作用域从 4 个变成 **6 个**（3 平台 × 2 区域）。若沿用旧上限 5，
@@ -36,28 +34,26 @@ import type { Scope } from "@/lib/scope";
 import { DESTINATIONS, type Destination } from "@/lib/platforms/registry";
 
 /**
- * 超过此数量即降级为不绑定（PLAN §3.1，v2.7 修订：5 → 9）。
+ * 超过此数量的作用域不参与快捷键绑定（部分绑定；v2.8 修订，minimax-cn 为第 10 个）。
  *
- * 取 9 = 数字键的天然范围（`⌘1..⌘9`）；6 个作用域（3 平台 × 2 区域）照常绑定。
- * ★ 改小它会**关掉既有用户的快捷键** —— 那是功能倒退，不是降级。
+ * 取 9 = 数字键的天然范围（`⌘1..⌘9`）。前 9 个作用域照常绑定，超出的只是没有快捷键。
+ * ★ 全员降级会**关掉既有用户的快捷键** —— 那是功能倒退，不是降级。
  */
 export const SCOPE_SHORTCUT_LIMIT = 9;
 
 /** 快捷键规划结果。 */
 export interface ScopeShortcutPlan {
-  /** 绑定：scope → 序号（1..N）。降级时为空 Map。 */
+  /** 绑定：scope → 序号（1..N）。用户关闭时为空 Map。 */
   bindings: ReadonlyMap<Scope, number>;
   degraded: boolean;
   /** 降级原因（供 UI 解释）；未降级为 `null`。 */
-  reason: "too-many" | "user-disabled" | null;
+  reason: "user-disabled" | null;
 }
 
 /**
  * 规划作用域快捷键。**唯一判据**（面板 / 引导 / 设置项都读它的结果）。
  *
- * 优先级：用户关闭 > 数量超限 > 正常绑定。两个降级原因**分列**（`user-disabled` /
- * `too-many`）—— 设置项据此决定「显示可关闭的开关」还是「改为一句说明」：数量超限时
- * 没有「可开启之物」，给开关反而是假控件。
+ * 优先级：用户关闭 > 正常绑定。超出上限的作用域静默不绑定（部分绑定，见文件头）。
  */
 export function planScopeShortcuts(input: {
   scopes: readonly Scope[];
@@ -67,11 +63,8 @@ export function planScopeShortcuts(input: {
   if (!input.enabled) {
     return { bindings: new Map(), degraded: true, reason: "user-disabled" };
   }
-  if (input.scopes.length > SCOPE_SHORTCUT_LIMIT) {
-    return { bindings: new Map(), degraded: true, reason: "too-many" };
-  }
   const bindings = new Map<Scope, number>();
-  input.scopes.forEach((scope, index) => bindings.set(scope, index + 1));
+  input.scopes.slice(0, SCOPE_SHORTCUT_LIMIT).forEach((scope, index) => bindings.set(scope, index + 1));
   return { bindings, degraded: false, reason: null };
 }
 
@@ -92,7 +85,7 @@ export const AGGREGATE_SHORTCUT_CODE = "Backquote";
  * ## 为什么和 `⌘1..N` 分开，不并进 `planScopeShortcuts`
  *
  * 聚合**不是第 7 个作用域**（`Scope` 是封闭字面量，`SCOPES` 长度被门禁钉死为 6）。
- * 它是一条独立路由 `/aggregate`，因此也不参与「>9 个作用域降级」与
+ * 它是一条独立路由 `/aggregate`，因此也不参与「作用域快捷键绑定」与
  * 「作用域快捷键开关」—— 那两个概念的对象都是作用域。这枚键只是**入口加速器**，
  * 与 `⌘B`（侧栏折叠）同族：恒在，不进规划结果。
  *

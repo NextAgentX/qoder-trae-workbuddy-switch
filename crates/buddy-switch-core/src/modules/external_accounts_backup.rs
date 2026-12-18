@@ -54,7 +54,7 @@ pub const SUPPORTED_FORMAT_VERSION: u32 = 1;
 /// 与 `external_credits::provider_label` 同源，但这里**自带一份**——
 /// 因为导入侧必须在**读文件**这一步就挡住未知 provider，而不是等到写库时才报错
 /// （那时可能已经改了一半）。
-const SUPPORTED_PROVIDERS: [&str; 3] = ["doubao", "loomy", "raccoon"];
+const SUPPORTED_PROVIDERS: [&str; 4] = ["doubao", "loomy", "raccoon", "minimax"];
 
 /// 导出账号（可选：全部 / 指定 provider / 指定账号 id）。
 ///
@@ -428,5 +428,48 @@ mod tests {
             Some(1),
             "同一份凭据导入两次后必须只有一条账号"
         );
+    }
+
+    /// MiniMax 也在备份白名单内：导出 → 删除 → 导入 ⇒ 四元组凭据逐字还原。
+    #[test]
+    fn minimax_account_survives_backup_round_trip() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-external-backup-minimax-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&home).expect("create isolated home");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+
+        let credential =
+            r#"{"token":"jwt","uuid":"u1","deviceId":"12345678","userId":"123456789"}"#;
+        external_credits::add_account("minimax", "MiniMax", credential, None).expect("写账号");
+
+        let backup = export_accounts(Some("minimax"), &[]).expect("按平台导出 MiniMax 必须成功");
+        let accounts = backup["accounts"].as_array().expect("accounts 必须是数组");
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0]["provider"], "minimax");
+
+        let text = serde_json::to_string(&backup).expect("序列化");
+        let preview = preview_import(&text).expect("预览必须能生成");
+        assert_eq!(preview["accounts"][0]["supported"], true);
+
+        let id = external_credits::list_accounts().expect("列出账号")["accounts"][0]["id"]
+            .as_str()
+            .expect("账号必须有 id")
+            .to_string();
+        external_credits::remove_account(&id).expect("删除必须成功");
+        let result = import_accounts(&text, &[]).expect("导入必须成功");
+        assert_eq!(result["imported"], 1);
+        assert_eq!(result["skipped"], 0);
+
+        let after = export_accounts(Some("minimax"), &[]).expect("再次导出");
+        let restored = &after["accounts"][0];
+        assert_eq!(restored["provider"], "minimax");
+        // blob 走 serde_json 归一化（键序按字母排），按 JSON 语义比较四元组逐字相等。
+        let expected: Value = serde_json::from_str(credential).expect("expected blob");
+        let actual: Value =
+            serde_json::from_str(restored["credential"].as_str().expect("凭据字符串"))
+                .expect("restored blob");
+        assert_eq!(actual, expected);
     }
 }

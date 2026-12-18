@@ -2377,6 +2377,19 @@ pub fn external_login_describe(provider: String) -> Result<Value, String> {
 pub async fn import_external_credit_doubao() -> Value {
     buddy_switch_core::modules::external_doubao_import::import_verified().await
 }
+/// 从本机 checkin-all secrets 一次性导入 MiniMax Code 凭据（写通用外部账库）。
+#[tauri::command]
+pub fn import_minimax_credential_checkin_all() -> Result<Value, String> {
+    let blob = buddy_switch_core::modules::external_credits::minimax_blob_from_checkin_all()?;
+    // upsert：重复导入同一份凭据不会在账号库里堆出多条副本。
+    let (id, created) = buddy_switch_core::modules::external_credits::upsert_account_entry(
+        "minimax",
+        "MiniMax Code（checkin-all 导入）",
+        &blob,
+        "",
+    )?;
+    Ok(json!({"ok": true, "imported": true, "id": id, "created": created}))
+}
 
 /// 导出外部平台账号（含凭据，给「换机 / 备份」用；webui 通道用这条）。
 #[tauri::command(rename_all = "camelCase")]
