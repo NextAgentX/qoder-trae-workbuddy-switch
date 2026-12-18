@@ -54,8 +54,8 @@
 |:--|:--|:--|:--|
 | 1 | 四套并行网关栈公共骨架 + 双命令面收敛（**不合并端口**） | L | 先 trae → qoder → unified 逐栈迁移；命令面收敛为「core handler + 两个薄 transport」；端口与路由表不变 |
 | 2 | core 平台适配器按能力拆子模块 + `client_fs` / `client_db` 端口 trait | M | 不是纯拆文件：拆路径/db/oauth/session 并收敛第三方访问；给 `ProductSpec` / manifest 影子双读设退出条件 |
-| 3 | 状态写入基座：统一 `Store`（atomic_write + fsync/文件锁/版本）+ 跨文件事务 coordinator | M（迁移 L） | **不迁 SQLite 七表**；先让新代码走基座，明确 vault（Trae SQLCipher 桥）与 `crypto_at_rest` 边界 |
-| 4 | 前端 `useAccounts` / 统一账号卡片骨架；`api.ts` / `types.ts` 按域 barrel | M/L | 依赖 WS-5 的 `check:api` 多文件能力；`types.ts` 拆在同机制稳定后再做 |
+| 3 | 状态写入基座：统一 `Store`（atomic_write + fsync/文件锁/版本）+ 跨文件事务 coordinator | M（迁移 L） | **不迁 SQLite 七表**；2026-12-18 已落最小基座 `core/modules/state_store.rs` 并迁移 `app_prefs` / `notify`；跨文件事务 coordinator、其余状态模块迁移与 `backup`/`diagnostics` 忽略 `*.lock` 待做；明确 vault（Trae SQLCipher 桥）与 `crypto_at_rest` 边界 |
+| 4 | 前端 `useAccounts` / 统一账号卡片骨架；`api.ts` / `types.ts` 按域 barrel | M/L | `api.ts`→13 域、`types.ts`→9 域、`trae-types.ts`→4 域 barrel 已完成（2026-12-18）；四个账号页已抽 28 个纯函数 + 78 个 vitest 用例；`useAccounts`/卡片骨架/取数统一待做 |
 | 5 | 门禁与测试：契约单源化（先双跑）、`check:scope` 迁 vitest、解除 `--test-threads=1` 的进程级 env 依赖、Windows/macOS lib 测试进 PR、clippy 增量冻结 | M/L | 契约脚本是重构阻力，先消除再大拆 |
 | 6 | 能力接线：WP-A 中间件链（`set_chain` 生产零调用，需先补 core 桥接与至少一条内置中间件）；WP-E 在途请求排空/中止；企业 CA 自定义根证书；X2 终端续跑入口 | M | 均在 Wave 1 文档/小切口之后，不单独替代主题 |
 
@@ -100,4 +100,6 @@
 | WS-3 CI/门禁安全网 | 已完成（2026-12-18，已做 Windows 基线与语法验证） | `node --check` 通过；js-yaml 解析新 workflow 通过；本机 Windows 实测：core `2350 passed / 0 failed / 10 ignored`，gateway `1173 passed / 0 failed / 2 ignored` | 新增 `.github/workflows/rust-windows-tests.yml`（schedule + workflow_dispatch，非 PR 阻断）；首次真实 CI 运行需合并后在 Actions 确认冷编译耗时/缓存命中 |
 | WS-4 网关上游重定向限制 | 已完成（2026-12-18） | `cargo test -p buddy-switch-gateway --lib -- upstream_http` 8 passed；`cargo check -p buddy-switch-gateway --all-targets` 通过 | 同主机 ≤3 跳；已同步 `GATEWAY-UPSTREAM-NETWORK.md` |
 | WS-5 api.ts 按域拆分试点 | 已完成（2026-12-18，Wave 2 收尾） | `check:api` 计数不变（routes=366/call=356…）；`check:scope` 340 passed；`tsc --noEmit` 0 错；`npm run build` 全绿（39 文件 / 261 测试） | `check-scope-registry.cjs` 增加 `MULTI_FILE_SOURCES`/`readAggregatedSource()`；`api.ts`→13 域（498 导出==498）、`types.ts`→9 域（235==235）、`trae-types.ts`→4 域（66==66），均纯移动 + barrel；`loadTs("types.ts")` 实测可执行 `servedCount` |
-| WS-7 Windows 测试基线 | 已完成（2026-12-18） | 见 WS-3 行的本机两条 lib 命令实测；修复 `model_probe::tests::ledger_merges_without_erasing_and_keeps_scopes_apart` 时间戳 flaky（+7/−4，仅测试代码） | 既有 ignored 均为显式 `#[ignore]`（core 10 / gateway 2）；unified workflow 未改 |
+| WS-7 Windows 测试基线 | 已完成（2026-12-18） | 见 WS-3 行的本机两条 lib 命令实测；修复 `model_probe::tests::ledger_merges_without_erasing_and_keeps_scopes_apart` 时间戳 flaky（+7/−4，仅测试代码） | 既有 ignored 均为显式 `#[ignore]`（core 10 / gateway 2）；unified workflow 未改；`probed_at_ms` 参与相等判定属既定口径（前端同源），已在 `LedgerFile::merge` 补注 |
+| WS-8 状态写入基座 | 已完成（2026-12-18） | `cargo test -p buddy-switch-core --lib -- state_store` 11 passed；`-- notify` 7 passed；`-- app_prefs` 7 passed；`cargo check -p buddy-switch-core --all-targets` 0 warning | 新 `state_store.rs`：fail-closed 读取、原子写 + fsync、标准库 `File::lock` 文件锁、`update_json` 并发更新；迁移 `app_prefs` / `notify`（磁盘格式与公共 API 不变）。遗留：锁文件 `<state>.lock` 常驻，`backup`/`diagnostics` 的 `*` 扫描需忽略 `.lock`；跨文件 coordinator 未做 |
+| WS-9 账号页纯函数 + vitest | 已完成（2026-12-18） | `npm run test:unit` 44 文件 / 339 测试全过；`npm run build` 全绿（check:scope 340 passed / 0 failed） | 四账号页抽 28 个纯函数（5 个 helper 模块）+ 5 个测试文件 78 用例；Trae 批量签到失败过滤因 `check-scope-registry.cjs` B4 源码正则门禁回退为内联并加注释 |
