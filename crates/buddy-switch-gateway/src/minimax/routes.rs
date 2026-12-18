@@ -1,6 +1,8 @@
 //! MiniMax 网关路由（v0 最小面）：`/health` `/v1/models` `/v1/chat/completions`。
 //!
-//! - 模型面只报**一个**模型 `minimax/m3.1-flash`（网页端当前唯一默认模型，实测可得）。
+//! - 模型面只报**一个**模型（裸 id `MiniMax-M3.1-Flash`；统一网关聚合时再加
+//!   `minimax/` 前缀）。入站请求的 `model` 写裸 id 或 `minimax/m3.1-flash` slug
+//!   都接受，最终一律映射到上游大写模型 id。
 //! - 入站只做 OpenAI chat completions；Anthropic 入站（`/v1/messages`）放 v1。
 //! - 请求摊平：多消息数组 → 一段带角色标记的 content（会话历史由上游云端持有）。
 
@@ -27,7 +29,10 @@ pub fn router(key: String) -> Router {
         .route("/health", axum::routing::get(health))
         .route("/healthz", axum::routing::get(health))
         .route("/v1/models", axum::routing::get(models))
-        .route("/v1/chat/completions", axum::routing::post(chat_completions))
+        .route(
+            "/v1/chat/completions",
+            axum::routing::post(chat_completions),
+        )
         .with_state(key)
 }
 
@@ -74,7 +79,10 @@ fn check_auth(headers: &HeaderMap, expected: &str) -> Result<(), Response> {
     if provided == expected {
         Ok(())
     } else {
-        Err(error_response(StatusCode::UNAUTHORIZED, "无效的 MINIMAX_GATEWAY_KEY"))
+        Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "无效的本地网关 Key",
+        ))
     }
 }
 
@@ -104,7 +112,10 @@ fn flatten_messages(messages: &[Value]) -> String {
         match role {
             "user" => out.push_str(&content),
             other => {
-                let _ = std::fmt::Write::write_fmt(&mut out, format_args!("<{other}>{content}</{other}>\n"));
+                let _ = std::fmt::Write::write_fmt(
+                    &mut out,
+                    format_args!("<{other}>{content}</{other}>\n"),
+                );
             }
         }
         out.push('\n');
@@ -112,7 +123,11 @@ fn flatten_messages(messages: &[Value]) -> String {
     out.trim().to_owned()
 }
 
-async fn chat_completions(State(key): State<std::sync::Arc<String>>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+async fn chat_completions(
+    State(key): State<std::sync::Arc<String>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
     if let Err(response) = check_auth(&headers, &key) {
         return response;
     }
@@ -126,7 +141,11 @@ async fn chat_completions(State(key): State<std::sync::Arc<String>>, headers: He
     // 对外只有 `minimax/m3.1-flash` 一个模型面；显式传 model 时剥命名空间后
     // 映射回上游模型 id（不认识的值也回落到默认，不硬报错——网页端就这一个可用）。
     let requested_model = payload["model"].as_str().unwrap_or(MODEL_SLUG);
-    let upstream_model = match requested_model.rsplit('/').next().unwrap_or(requested_model) {
+    let upstream_model = match requested_model
+        .rsplit('/')
+        .next()
+        .unwrap_or(requested_model)
+    {
         name if name.eq_ignore_ascii_case(MODEL_ID) => MODEL_ID,
         _ => MODEL_ID,
     };
@@ -136,7 +155,7 @@ async fn chat_completions(State(key): State<std::sync::Arc<String>>, headers: He
         Err(error) => {
             return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
-                &format!("凭据不可用：{error}（先在 checkin-all 配置 minimaxWeb）"),
+                &format!("凭据不可用：{error}（先在 MiniMax 平台页添加有效账号）"),
             )
         }
     };
@@ -147,7 +166,10 @@ async fn chat_completions(State(key): State<std::sync::Arc<String>>, headers: He
             let (content, usage) = translate::extract_final(&sse_text);
             if content.is_empty() {
                 // 上游空 200（dumate2api 踩过的形态）：不能当成功。
-                return error_response(StatusCode::BAD_GATEWAY, "上游返回空正文（SSE 无 agent_message）");
+                return error_response(
+                    StatusCode::BAD_GATEWAY,
+                    "上游返回空正文（SSE 无 agent_message）",
+                );
             }
             if stream {
                 (
@@ -156,7 +178,12 @@ async fn chat_completions(State(key): State<std::sync::Arc<String>>, headers: He
                 )
                     .into_response()
             } else {
-                Json(translate::openai_response(&model_out, &content, usage.as_ref())).into_response()
+                Json(translate::openai_response(
+                    &model_out,
+                    &content,
+                    usage.as_ref(),
+                ))
+                .into_response()
             }
         }
         Err(error) => error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
@@ -197,7 +224,11 @@ mod tests {
     fn slug_maps_to_upstream_model() {
         let requested = MODEL_SLUG;
         let name = requested.rsplit('/').next().unwrap_or(requested);
-        let upstream = if name.eq_ignore_ascii_case(MODEL_ID) { name } else { MODEL_ID };
+        let upstream = if name.eq_ignore_ascii_case(MODEL_ID) {
+            name
+        } else {
+            MODEL_ID
+        };
         assert_eq!(upstream, MODEL_ID);
     }
 }

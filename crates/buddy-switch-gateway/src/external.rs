@@ -2307,10 +2307,10 @@ impl Runtime {
         if self.handles.lock().unwrap().contains_key(provider.key()) {
             return self.status(provider);
         }
-        // minimax 的账号行由 external_credits 按 checkin-all 凭据合成（无凭据 = 空列表）。
+        // minimax 的账号行同样来自 external_credits 账号库（provider=minimax；无凭据 = 空列表）。
         if external_credits::gateway_accounts(provider.key())?.is_empty() {
             let hint = if provider == Provider::Minimax {
-                "（MiniMax 需先在统一网关页配置网页凭据）"
+                "（MiniMax 需先在 MiniMax 平台页添加账号/网页登录）"
             } else {
                 ""
             };

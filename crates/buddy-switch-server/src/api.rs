@@ -3958,17 +3958,20 @@ async fn api_minimax_credential_import() -> Response {
         Ok(blob) => blob,
         Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
     };
-    match buddy_switch_core::modules::external_credits::add_account(
+    // 走 upsert：反复点「从 checkin-all 导入」按「同 provider + 同凭据」去重，
+    // 不会在账号库里堆出多条同名 MiniMax 账号。
+    match buddy_switch_core::modules::external_credits::upsert_account_entry(
         "minimax",
         "MiniMax Code（checkin-all 导入）",
         &blob,
-        None,
+        "",
     ) {
-        Ok(_) => json_ok(json!({"ok": true, "imported": true})),
+        Ok((id, created)) => {
+            json_ok(json!({"ok": true, "imported": true, "id": id, "created": created}))
+        }
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }
 }
-
 
 async fn api_external_gateway_status(RawQuery(query): RawQuery) -> Response {
     let provider = query_value(query.as_deref(), "provider").unwrap_or_default();

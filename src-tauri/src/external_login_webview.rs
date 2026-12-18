@@ -398,7 +398,8 @@ async fn harvest_minimax<R: Runtime>(app: &AppHandle<R>) -> Result<Value, String
     }
     // 无论成败都清掉 hash（别把收割数据留在地址里）。
     let _ = window.eval("history.replaceState(null, '', location.pathname + location.search);");
-    let payload = payload.ok_or("读取收割结果超时。请确认登录窗口还开着，再点一次「我已登录」。")?;
+    let payload =
+        payload.ok_or("读取收割结果超时。请确认登录窗口还开着，再点一次「我已登录」。")?;
     // `url::Url::fragment()` 返回的是**百分号编码**串（JS 侧用 encodeURIComponent），
     // 先解码再交给 serde_json（否则死在 column 1 的 `%7B` 上）。
     let payload = urlencoding::decode(&payload)
@@ -427,6 +428,13 @@ async fn harvest_minimax<R: Runtime>(app: &AppHandle<R>) -> Result<Value, String
             "页面登录态还不完整（缺 {}）。请确认已在登录窗里完成登录后再点「我已登录」。",
             missing.join(" / ")
         ));
+    }
+    // userId 必须是纯数字（`user_detail_agent.realUserID`）；别名 id 入不了上游。
+    if !fields[3].1.chars().all(|ch| ch.is_ascii_digit()) {
+        return Err(
+            "页面登录态里的 userId 不是纯数字（可能还没登录完成），请确认后再点「我已登录」。"
+                .to_string(),
+        );
     }
     let blob = json!({
         "token": fields[0].1,

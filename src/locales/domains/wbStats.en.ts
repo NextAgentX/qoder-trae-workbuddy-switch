@@ -35,6 +35,7 @@ export const en = {
   "wbStats.externalCredit.credentialPlaceholder.doubao": "Paste the Doubao web Cookie",
   "wbStats.externalCredit.credentialPlaceholder.loomy": "Paste the Loomy session token",
   "wbStats.externalCredit.credentialPlaceholder.raccoon": "Paste xhx_token or the Raccoon Cookie",
+  "wbStats.externalCredit.credentialPlaceholder.minimax": "Paste the MiniMax web credential JSON (token / uuid / deviceId / userId)",
   "wbStats.externalCredit.refreshCredential": "Refresh credential (optional)",
   "wbStats.externalCredit.refreshCredentialPlaceholder": "Raccoon refresh token",
   "wbStats.externalCredit.addSubmit": "Save account",

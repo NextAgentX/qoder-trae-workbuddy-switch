@@ -92,11 +92,13 @@ pub fn openai_stream_sse(model: &str, content: &str, usage: Option<&Usage>) -> S
     });
     let mut out = String::new();
     let mut role_chunk = base.clone();
-    role_chunk["choices"] = json!([{ "index": 0, "delta": { "role": "assistant" }, "finish_reason": null }]);
+    role_chunk["choices"] =
+        json!([{ "index": 0, "delta": { "role": "assistant" }, "finish_reason": null }]);
     out.push_str(&format!("data: {role_chunk}\n\n"));
     if !content.is_empty() {
         let mut delta_chunk = base.clone();
-        delta_chunk["choices"] = json!([{ "index": 0, "delta": { "content": content }, "finish_reason": null }]);
+        delta_chunk["choices"] =
+            json!([{ "index": 0, "delta": { "content": content }, "finish_reason": null }]);
         out.push_str(&format!("data: {delta_chunk}\n\n"));
     }
     let mut final_chunk = base.clone();
@@ -143,7 +145,14 @@ mod tests {
     fn extracts_content_and_usage() {
         let (content, usage) = extract_final(SAMPLE);
         assert_eq!(content, "你好");
-        assert_eq!(usage, Some(Usage { input_tokens: 100, output_tokens: 5, cache_read: 80 }));
+        assert_eq!(
+            usage,
+            Some(Usage {
+                input_tokens: 100,
+                output_tokens: 5,
+                cache_read: 80
+            })
+        );
     }
 
     #[test]

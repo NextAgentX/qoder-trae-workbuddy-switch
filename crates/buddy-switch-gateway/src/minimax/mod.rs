@@ -1,9 +1,8 @@
-//! MiniMax Code **网页版**上游通道（feat/minimax-web 个人分支 · 最小可用版）。
+//! MiniMax Code **网页版**上游通道（外部网关家族成员 · 独立端口 57899）。
 //!
-//! 协议依据：`checkin-all/docs/minimax-web-llm-protocol-2026-12-16.md`（抓包 + Rust 端到端实测）。
-//! 与 `qoder` / `trae` 产品线的关系：本模块是**独立最小通道**，暂不接入
-//! `GatewayProduct` / 统一网关 / Key 金库 / 账号池 —— 先在个人分支验证协议链路，
-//! 可行后再议产品化（池化、failover、credits、UI）。
+//! 协议依据：`docs/specs/MINIMAX-WEB-PROTOCOL.md`（抓包 + Rust 端到端实测）。
+//! 已接入统一网关：命名空间 `minimax`（`default_on = false`，需手动启用并给 Key 授权），
+//! `/v1/models` 的模型 id 由统一聚合器加 `minimax/` 前缀。
 //!
 //! ## 链路（会话型，不是裸 chat completions）
 //!
@@ -15,12 +14,15 @@
 //! 入站 OpenAI 消息数组在本版**摊平成一段 content**，每请求新建一个 session
 //! （无粘性会话；v1 再议按会话哈希粘住）。
 //!
-//! ## 凭据与开关（最小版约定）
+//! ## 凭据与开关
 //!
-//! - 凭据读 checkin-all 的 secrets（`~/.local/share/checkin-all/secrets.json` 的
-//!   `checkin.manual.minimaxWeb`，可用 `CHECKIN_ALL_HOME` 重定向）——**不重复存第二份**。
-//! - 宿主默认关闭；`MINIMAX_GATEWAY_PORT` 设了才起监听（默认 `127.0.0.1:57899`）。
-//! - 入站鉴权：`MINIMAX_GATEWAY_KEY` 设了则校验 Bearer，否则只靠回环绑定。
+//! - 凭据读**外部账号库**（`external_credit_accounts.json`）里 provider=`minimax` 的账号，
+//!   `credential` 是 `{"token","uuid","deviceId","userId"}` JSON blob（见 [`cred`]）。
+//!   账号可通过 MiniMax 平台页「网页登录」（应用内窗口 + localStorage 收割）、
+//!   「从客户端导入」（checkin-all secrets）或粘贴凭据添加。
+//! - 监听地址固定 `127.0.0.1:57899`：账号库里有可用凭据时随宿主启动自动拉起
+//!   （server `main.rs` / 网关页手动启停），没有账号则不启动。
+//! - 入站鉴权：Bearer 校验 `external_gateway_minimax.key`（`sk-ext-minimax-*`）。
 pub mod client;
 pub mod cred;
 pub mod routes;

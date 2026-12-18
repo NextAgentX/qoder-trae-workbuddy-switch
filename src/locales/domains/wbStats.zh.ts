@@ -40,6 +40,7 @@ export const zh = {
   "wbStats.externalCredit.credentialPlaceholder.doubao": "粘贴豆包网页 Cookie",
   "wbStats.externalCredit.credentialPlaceholder.loomy": "粘贴 Loomy session token",
   "wbStats.externalCredit.credentialPlaceholder.raccoon": "粘贴 xhx_token 或小浣熊 Cookie",
+  "wbStats.externalCredit.credentialPlaceholder.minimax": "粘贴 MiniMax 网页凭据 JSON（token / uuid / deviceId / userId）",
   "wbStats.externalCredit.refreshCredential": "刷新凭据（可选）",
   "wbStats.externalCredit.refreshCredentialPlaceholder": "小浣熊 refresh token",
   "wbStats.externalCredit.addSubmit": "保存账号",

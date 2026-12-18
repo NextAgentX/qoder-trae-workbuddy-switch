@@ -3440,7 +3440,7 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     };
     case "get_external_gateway_status": {
       const provider = String(args?.provider ?? "doubao");
-      const port = provider === "loomy" ? 57897 : provider === "raccoon" ? 57898 : 57896;
+      const port = provider === "loomy" ? 57897 : provider === "raccoon" ? 57898 : provider === "minimax" ? 57899 : 57896;
       return { provider, baseUrl: `http://127.0.0.1:${port}`, apiKey: "sk-ext-demo", running: false, port };
     }
     case "get_external_gateway_models": return { object: "list", data: [] };

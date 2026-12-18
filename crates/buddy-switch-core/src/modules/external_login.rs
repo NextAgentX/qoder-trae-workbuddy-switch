@@ -104,12 +104,14 @@ impl Provider {
             Self::Loomy => LoginKind::NativeFlow,
             // 小浣熊：官方 browser-authorize + loopback 回调。
             Self::Raccoon => LoginKind::NativeFlow,
-            // MiniMax：凭据在 localStorage，webview 收割不到 ⇒ 系统浏览器 + 手动抄取。
+            // MiniMax：凭据在 localStorage（cookie 收割拿不到）⇒ 应用内 webview 登录后
+            // 注入脚本读 localStorage / cookie 收割（见 tauri `harvest_minimax`）。
             Self::Minimax => LoginKind::WebviewLocalStorage,
         }
     }
 
-    /// 内置浏览器要打开的登录页 URL（**仅** [`LoginKind::WebviewCookie`] 需要）。
+    /// 内置浏览器要打开的登录页 URL（[`LoginKind::WebviewCookie`] 与
+    /// [`LoginKind::WebviewLocalStorage`] 需要）。
     ///
     /// 小浣熊的授权页 URL 由 `external_raccoon_login::start()` 现场生成
     /// （含本机随机端口与 64 位 state），**不能**在这里写死。
@@ -123,7 +125,7 @@ impl Provider {
 
     /// 收割 Cookie 时要**保留**的 cookie 名（该平台必需 + 强烈建议）。
     ///
-    /// 空集合 = 保留该域下全部 cookie。
+    /// 空集合 = 该平台不走 cookie 收割（不会保留任何 cookie）。
     pub fn cookie_keep(self) -> &'static [&'static str] {
         match self {
             // 身份 + 设备指纹 + CSRF（见模块头「豆包必须带哪些 cookie」）。
@@ -145,7 +147,8 @@ impl Provider {
             ],
             Self::Loomy => &["loomy_web_session"],
             Self::Raccoon => &["xhx_token", "raccoon_refresh_token"],
-            // localStorage 凭据不走 cookie 收割；空集 = 该域全保留（诊断用）。
+            // MiniMax 凭据在 localStorage，不走 cookie 收割（专用路径 harvest_minimax 处理）；
+            // 空集在 cookie_header_for 里等价于一个 cookie 都不保留。
             Self::Minimax => &[],
         }
     }
@@ -168,7 +171,8 @@ pub enum LoginKind {
     WebviewCookie,
     /// 平台原生授权流程（凭据**不**经过浏览器窗口，后端直接换）。
     NativeFlow,
-    /// 凭据在 localStorage（webview 收割不到）：系统浏览器登录 → 用户手动抄取。
+    /// 凭据在 localStorage（cookie 读不到）：应用内 webview 登录后由后端注入脚本读取；
+    /// 前端流程与 [`LoginKind::WebviewCookie`] 相同（打开登录窗 → 点「我已登录」收割）。
     WebviewLocalStorage,
 }
 

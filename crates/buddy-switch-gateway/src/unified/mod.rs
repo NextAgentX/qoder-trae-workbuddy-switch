@@ -619,7 +619,11 @@ mod tests {
         //   共用一个池」这种归并关系可断言）。退役后仍留着它们 = 给已卸载的客户端开入口。
         let all: Vec<&'static gateway_namespace::NamespaceSpec> =
             gateway_namespace::all_specs().iter().collect();
-        assert_eq!(all.len(), 8, "全量命名空间 = 6 条派生层 + 2 条外部 doubao/minimax");
+        assert_eq!(
+            all.len(),
+            8,
+            "全量命名空间 = 6 条派生层 + 2 条外部 doubao/minimax"
+        );
         assert!(
             all.iter()
                 .filter(|spec| !spec.default_on)

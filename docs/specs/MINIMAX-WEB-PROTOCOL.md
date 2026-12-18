@@ -8,11 +8,11 @@
 { "token": "...", "uuid": "...", "deviceId": "...", "userId": "..." }
 ```
 
-- `token`：登录态，来自 Cookie `token`（网页 JS 读 `document.cookie`），也出现在 localStorage `user_detail_agent` 里。JWT 形态，有效期长（月级）。
+- `token`：登录态，来自 Cookie `_token`（网页 JS 读 `document.cookie`；2026-12-17 真机校准），也出现在 localStorage `user_detail_agent` 里。JWT 形态，有效期长（月级）。
 - `uuid` / `deviceId` / `userId`：设备与用户指纹。**真机校准过的取值来源**：
   - `userId` ← `user_detail_agent.realUserID`（纯数字）。注意 `user_detail_agent.userID`（如 `l43Om9JxdBy1`）**不是**它，那是账号别名；两个键同名异义，是最容易踩的坑。
   - `deviceId` ← `sessionStorage.tab_device_id`（每个浏览器实例一个；上游不严格绑定，但四元组要自洽）。
-  - `uuid` ← `user_detail_agent.uuid`。
+  - `uuid` ← localStorage `UNIQUE_USER_ID`（2026-12-17 真机校准；`user_detail_agent.uuid` 不是实际生效来源）。
 - 上游对指纹的校验是**宽松自洽**型：换一台机器复用同一套四元组能跑；但 `deviceId`/`userId` 填错字段（比如拿别名 userID 当 userId）会导致会话建在错误的用户上下文上，表现为下游 401/402 而不是参数错误。
 
 ## 请求签名与设备指纹
@@ -70,12 +70,12 @@
 
 ## 凭据收割（Tauri 网页授权）
 
-- 打开 `https://agent.minimax.cn`，用户登录后注入 JS 读：`localStorage.user_detail_agent`（`realUserID`/`uuid`/`token`/`accountStatus`）、Cookie `token`、`sessionStorage.tab_device_id`。
+- 打开 `https://agent.minimax.cn`，用户登录后注入 JS 读：`localStorage.user_detail_agent.realUserID`（→ `userId`）、`localStorage.UNIQUE_USER_ID`（→ `uuid`）、Cookie `_token`（→ `token`）、`sessionStorage.tab_device_id`（→ `deviceId`，缺失则现造 8 位数字）。
 - 桥接用 `location.hash = 'mmcreds=' + encodeURIComponent(JSON)`（GTK 上 `document.title` 信号无人消费，不可靠；Rust 侧轮询 `window.url()`）。
 - 校验入库前确认四字段齐全且 `userId` 是纯数字（防拿别名 userID 入库）。
 
 ## 网关接入要点（本项目实现）
 
-- 对外模型面：统一网关命名空间 `minimax` 下 `minimax/MiniMax-M3.1-Flash`；独立家族网关 `/v1/models` 报 `minimax/m3.1-flash`（对外 slug 与上游 id 解耦）。
-- 凭据从外部账号库（`external_credit_accounts.json`，provider `minimax`）取启用账号；**取号必须跳过已标记坏号的账号**——固定取第一只会让一只坏号拖死整个命名空间（本次联调实际踩坑）。
+- 对外模型面：统一网关命名空间 `minimax` 下 `minimax/MiniMax-M3.1-Flash`（统一聚合器给裸 id 加 `minimax/` 前缀）；独立家族网关 `/v1/models` 报裸 id `MiniMax-M3.1-Flash`，入站请求的 `model` 写裸名或 `minimax/m3.1-flash` slug 都接受，最终一律映射到上游大写模型 id。
+- 凭据从外部账号库（`external_credit_accounts.json`，provider `minimax`）取启用账号，路由判定走 `external_credits::gateway_account_routable`（跳过 needs_login / 未恢复的 needs_verification / 冷却中的 rate_limited）；**取号必须跳过不可路由的坏号**——只看「启用」会让一只坏号拖死整个命名空间（本次联调实际踩坑）。
 - 多轮对话 v0 简化为单条展平文本（网页 agent 会话本身有上下文，跨请求不保会话）；会话级保活/复用放 v1。

@@ -17,7 +17,11 @@ pub const ORIGIN_STREAM: &str = "https://agent-stream.minimax.cn";
 pub fn md5_hex(input: &str) -> String {
     let mut hasher = Md5::new();
     hasher.update(input.as_bytes());
-    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub fn sign_headers(now_ms: u128, body: &str) -> [(&'static str, String); 2] {
@@ -74,10 +78,27 @@ mod tests {
         };
         let q = device_query(&cred, 1000);
         for key in [
-            "device_platform", "biz_id", "app_id", "version_code", "unix", "timezone_offset",
-            "sys_language", "lang", "uuid", "device_id", "os_name", "browser_name",
-            "browser_language", "browser_platform", "user_id", "screen_width", "screen_height",
-            "token", "client", "region", "timezone_id",
+            "device_platform",
+            "biz_id",
+            "app_id",
+            "version_code",
+            "unix",
+            "timezone_offset",
+            "sys_language",
+            "lang",
+            "uuid",
+            "device_id",
+            "os_name",
+            "browser_name",
+            "browser_language",
+            "browser_platform",
+            "user_id",
+            "screen_width",
+            "screen_height",
+            "token",
+            "client",
+            "region",
+            "timezone_id",
         ] {
             assert!(q.contains(&format!("{key}=")), "缺参数 {key}");
         }

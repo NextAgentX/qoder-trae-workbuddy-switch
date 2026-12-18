@@ -627,7 +627,10 @@ async fn serve(args: &[String]) {
         .await
     {
         Ok(status) => {
-            println!("MiniMax API 网关: {}", status["baseUrl"].as_str().unwrap_or_default());
+            println!(
+                "MiniMax API 网关: {}",
+                status["baseUrl"].as_str().unwrap_or_default()
+            );
             runtime_log::info("minimax-gateway", format!("已启动: {status}"));
         }
         Err(error) => {

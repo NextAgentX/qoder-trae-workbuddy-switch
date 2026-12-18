@@ -971,7 +971,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
       },
     ];
     const coreRows = CORE_SCOPES.filter((candidate) => candidate !== scope && visibleScopes.includes(candidate));
-    const siblingRows = (["doubao", "loomy", "raccoon"] as const)
+    const siblingRows = (["doubao", "loomy", "raccoon", "minimax"] as const)
       .filter((candidate) => candidate !== provider)
       .map((candidate) => {
         const list = siblingAccounts[candidate] ?? [];

@@ -14,7 +14,12 @@ pub struct UpstreamError {
 
 impl std::fmt::Display for UpstreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{kind}: {detail}", kind = self.kind, detail = self.detail)
+        write!(
+            f,
+            "{kind}: {detail}",
+            kind = self.kind,
+            detail = self.detail
+        )
     }
 }
 
@@ -40,8 +45,22 @@ impl std::fmt::Display for UpstreamErrorKind {
     }
 }
 
+/// 进程内复用的上游客户端：带连接/总超时，且不跟随重定向（避免把 `token` 头带去别处）。
+///
+/// v0 的上游是「一次收完 SSE」，总超时必须明显大于单次生成耗时（长回答可达 1–2 分钟），
+/// 但也不能无限等：上游挂住时 axum handler 会一直占着连接。
 fn client() -> reqwest::Client {
-    reqwest::Client::new()
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(180))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
 }
 
 /// 建会话，返回 `session_id`。
@@ -64,7 +83,10 @@ pub async fn create_session(cred: &MinimaxWebCred) -> Result<String, UpstreamErr
         .body(body.to_owned())
         .send()
         .await
-        .map_err(|error| UpstreamError { kind: UpstreamErrorKind::Transport, detail: error.to_string() })?;
+        .map_err(|error| UpstreamError {
+            kind: UpstreamErrorKind::Transport,
+            detail: error.to_string(),
+        })?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
@@ -133,7 +155,10 @@ pub async fn send_message(
         .body(body)
         .send()
         .await
-        .map_err(|error| UpstreamError { kind: UpstreamErrorKind::Transport, detail: error.to_string() })?;
+        .map_err(|error| UpstreamError {
+            kind: UpstreamErrorKind::Transport,
+            detail: error.to_string(),
+        })?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {

@@ -2381,13 +2381,14 @@ pub async fn import_external_credit_doubao() -> Value {
 #[tauri::command]
 pub fn import_minimax_credential_checkin_all() -> Result<Value, String> {
     let blob = buddy_switch_core::modules::external_credits::minimax_blob_from_checkin_all()?;
-    buddy_switch_core::modules::external_credits::add_account(
+    // upsert：重复导入同一份凭据不会在账号库里堆出多条副本。
+    let (id, created) = buddy_switch_core::modules::external_credits::upsert_account_entry(
         "minimax",
         "MiniMax Code（checkin-all 导入）",
         &blob,
-        None,
-    )
-    .map(|_| json!({"ok": true, "imported": true}))
+        "",
+    )?;
+    Ok(json!({"ok": true, "imported": true, "id": id, "created": created}))
 }
 
 /// 导出外部平台账号（含凭据，给「换机 / 备份」用；webui 通道用这条）。

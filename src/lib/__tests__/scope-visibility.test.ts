@@ -112,14 +112,18 @@ describe("useVisibleScopes —— 至少保留 1 个（#85 的 store 侧前提�
 
 
 /**
- * v1 → v2 迁移（2026-11-25 外部平台接入）。旧键只有 core 六个作用域，
- * 迁移必须补上全部外部平台；**坏数据**必须回落全量，而不是只剩外部平台。
+ * 存储迁移（v1 → v2 于 2026-11-25 外部平台接入；v2 → v3 于 2026-12 MiniMax 接入）。
+ * - v1 旧键只有 core 六个作用域，迁移必须补上全部外部平台；
+ * - v2 旧键已有豆包 / Loomy / 小浣熊的显隐选择，迁移**只补新增的 MiniMax**，
+ *   不能把用户手动关掉的外部平台重新打开；
+ * - **坏数据**必须回落全量，而不是只剩外部平台。
  *
  * `readVisibleScopes` 在模块加载时执行，所以每个用例都要先装好 storage、
  * `vi.resetModules()` 后再 import store。测试环境是 node，没有 `window` ——
  * 这里给 `globalThis.localStorage` 一个内存实现。
  */
-describe("useVisibleScopes —— v1 → v2 迁移", () => {
+describe("useVisibleScopes —— v1 / v2 → v3 迁移", () => {
+  const V3 = "buddy-switch:v3:visible-scopes";
   const V2 = "buddy-switch:v2:visible-scopes";
   const V1 = "buddy-switch:v1:visible-scopes";
   const memory = new Map<string, string>();
@@ -141,42 +145,60 @@ describe("useVisibleScopes —— v1 → v2 迁移", () => {
     vi.resetModules();
   });
 
-  async function loadWith(v1: string | null) {
+  async function loadWith(key: string | null, value: string | null) {
     memory.clear();
-    if (v1 !== null) memory.set(V1, v1);
+    if (key !== null && value !== null) memory.set(key, value);
     vi.resetModules();
     const mod = await import("@/lib/scope-visibility");
     return mod.useVisibleScopes.getState().visibleScopes;
   }
+  const loadWithV1 = (value: string | null) => loadWith(V1, value);
+  const loadWithV2 = (value: string | null) => loadWith(V2, value);
 
-  it("旧值保留原有可见集合，并补上全部外部平台", async () => {
-    expect(await loadWith(JSON.stringify(["wb-cn", "trae-global"]))).toEqual([
+  it("v1 旧值保留原有可见集合，并补上全部外部平台", async () => {
+    expect(await loadWithV1(JSON.stringify(["wb-cn", "trae-global"]))).toEqual([
       "wb-cn", "trae-global", "doubao-cn", "loomy-cn", "raccoon-cn", "minimax-cn",
     ]);
   });
 
+  it("v2 旧值只补新增的 MiniMax，保留用户已关掉的其它外部平台", async () => {
+    expect(await loadWithV2(JSON.stringify(["wb-cn", "trae-global", "doubao-cn"]))).toEqual([
+      "wb-cn", "trae-global", "doubao-cn", "minimax-cn",
+    ]);
+  });
+
   it("旧值是空数组 ⇒ 回落全量（不能只剩外部平台）", async () => {
-    const visible = await loadWith("[]");
-    expect(visible).toEqual([...SCOPES]);
-    expect(visible).toContain("wb-cn");
+    const fromV1 = await loadWithV1("[]");
+    expect(fromV1).toEqual([...SCOPES]);
+    expect(fromV1).toContain("wb-cn");
+    const fromV2 = await loadWithV2("[]");
+    expect(fromV2).toEqual([...SCOPES]);
+    expect(fromV2).toContain("wb-cn");
   });
 
   it("旧值全是非法项 ⇒ 同样回落全量", async () => {
-    expect(await loadWith(JSON.stringify(["wb-jp", "", 42]))).toEqual([...SCOPES]);
+    expect(await loadWithV1(JSON.stringify(["wb-jp", "", 42]))).toEqual([...SCOPES]);
+    expect(await loadWithV2(JSON.stringify(["wb-jp", "", 42]))).toEqual([...SCOPES]);
   });
 
-  it("迁移结果回写 v2，之后改旧键不再影响", async () => {
-    await loadWith(JSON.stringify(["wb-cn"]));
-    expect(memory.get(V2)).toBeDefined();
+  it("迁移结果回写 v3，之后改旧键不再影响", async () => {
+    await loadWithV2(JSON.stringify(["wb-cn"]));
+    expect(memory.get(V3)).toBeDefined();
+    memory.set(V2, JSON.stringify(["qoder-cn"]));
     memory.set(V1, JSON.stringify(["qoder-cn"]));
     vi.resetModules();
     const mod = await import("@/lib/scope-visibility");
     expect(mod.useVisibleScopes.getState().visibleScopes).toEqual([
-      "wb-cn", "doubao-cn", "loomy-cn", "raccoon-cn", "minimax-cn",
+      "wb-cn", "minimax-cn",
     ]);
   });
 
+  it("已有 v3 值原样生效（用户主动隐藏 MiniMax 不会被重新打开）", async () => {
+    expect(await loadWith(V3, JSON.stringify(["wb-cn", "trae-cn"]))).toEqual(["wb-cn", "trae-cn"]);
+  });
+
   it("坏 JSON 不抛错，回落全量", async () => {
-    expect(await loadWith("{not json")).toEqual([...SCOPES]);
+    expect(await loadWithV1("{not json")).toEqual([...SCOPES]);
+    expect(await loadWithV2("{not json")).toEqual([...SCOPES]);
   });
 });
