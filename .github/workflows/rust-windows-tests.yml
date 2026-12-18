@@ -1,0 +1,67 @@
+name: rust-windows-tests
+
+# 夜间 Windows Rust 测试（**不进 PR 门禁**）。
+#
+# 与 `pr-check.yml` 的分工：
+#   · pr-check.yml 的 `rust-windows` job 挂在 PR 上，只做
+#     `cargo check --workspace --all-targets`（编译期抓 Windows 专有代码），要求快；
+#   · 本 workflow 只在每日定时 / 手动触发时跑 `buddy-switch-core` 与
+#     `buddy-switch-gateway` 的 **lib 单元测试**，用夜间时间换 Windows 运行时覆盖。
+#
+# 触发器刻意**不含 pull_request**：夜间红只产生失败通知，不阻断 PR；
+# `workflow_dispatch` 供需要时手动复跑。
+#
+# 时间：GitHub `schedule` 的 cron 一律按 **UTC** 解释。核对过 `.github/workflows/`
+# 现有 5 个 workflow（2026-12-18），此前没有任何 schedule 定时任务，故无既有 cron
+# 惯例可对齐；这里选 `23 19 * * *`（19:23 UTC = 北京时间次日 03:23），避开整点 /
+# 半点的调度高峰。GitHub 在高负载时可能延迟 scheduled run，属平台已知行为。
+on:
+  schedule:
+    - cron: "23 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-windows-tests:
+    name: Rust lib tests on Windows (core + gateway)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # 与 pr-check.yml 的 `rust-windows` job 同款工具链。actions-rust-lang 自带缓存的
+      # key 不含仓库名（仓库改名后会恢复旧绝对路径的 target/），故关掉自带缓存，
+      # 统一用下面 actions/cache@v4、key 带 `github.repository` 的步骤。
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          # key 前缀与 pr-check.yml 的 rust-windows job 一致（cargo-win-），
+          # 两个 workflow 可复用同一 Cargo.lock 对应的缓存。
+          key: ${{ runner.os }}-${{ github.repository }}-cargo-win-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ github.repository }}-cargo-win-
+
+      # 只测 core / gateway 的 lib target：二者不依赖 `buddy-switch-server` 的
+      # RustEmbed（`folder = "../../dist/"`，全仓仅 crates/buddy-switch-server/src/api.rs
+      # 使用），因此无需先 `npm ci` + `npm run build:fast` 生成 dist/。
+      # `--no-fail-fast`：一次跑完，不撞到第一条失败就停；
+      # `--test-threads=1` 与 pr-check.yml 的 rust job 同款理由（进程级
+      # BUDDY_SWITCH_HOME / APPDATA 环境变量隔离，并行会随机红）。
+      # 不加 `continue-on-error`：夜间红必须可见（失败会通知维护者），但它不挂 PR。
+      - name: Test buddy-switch-core (lib)
+        run: cargo test -p buddy-switch-core --lib --no-fail-fast -- --test-threads=1
+
+      # `if: always()`：core 失败时仍跑完 gateway，夜间一次拿到两个 crate 的结果；
+      # 它不是 continue-on-error —— 任一 step 失败 job 仍判红。
+      - name: Test buddy-switch-gateway (lib)
+        if: always()
+        run: cargo test -p buddy-switch-gateway --lib --no-fail-fast -- --test-threads=1

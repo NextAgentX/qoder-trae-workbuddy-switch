@@ -7,8 +7,10 @@
  * P0 新增了 `src/lib/scope.ts` + `src/lib/platforms/registry.ts`，它们是**唯一事实来源**：
  * 作用域解析、平台能力、旧路由映射都从这里读。
  *
- * 前端**没有单测框架**（与 `check-store-selectors.cjs` 面对的是同一个约束），
- * 但那支门禁只能做**文本扫描**；本脚本要守的是**运行时行为**（尤其 fail-closed），
+ * 前端已有 vitest 单测框架（`npm run test:unit`，配置见 `vitest.config.ts`），
+ * 但本脚本作为 `npm run build` 链路上的契约门禁，仍保持 `node` 直接执行
+ * （仅依赖已有的 `typescript` 转译，不依赖测试运行器）。`check-store-selectors.cjs`
+ * 只能做**文本扫描**；本脚本要守的是**运行时行为**（尤其 fail-closed），
  * 所以改用「TypeScript 转译 → 加载 → 断言」的方式，直接跑真代码。
  *
  * ## 判据
