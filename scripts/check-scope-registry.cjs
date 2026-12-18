@@ -32,6 +32,40 @@ const ts = require("typescript");
 const ROOT = path.resolve(__dirname, "..");
 
 /**
+ * WS-6：api.ts / types.ts / trae-types.ts 按域拆分后，实现位于同名目录
+ * （src/lib/api/*.ts、src/lib/types/*.ts、src/lib/trae-types/*.ts），原文件保留为
+ * barrel。门禁的文本断言必须看到「barrel 本体 + 全部域模块」的完整逻辑源码，
+ * 因此对这三个逻辑文件做聚合读取：本体在前，同名目录下 .ts 按文件名排序后拼接。
+ * 拆分前目录不存在 ⇒ 只返回本体，行为与单文件读取完全一致。
+ *
+ * 注意：本 helper 只服务**文本扫描**；运行时加载（loadTs）走模块解析，不经此函数。
+ * 拼接处补换行，避免上一文件末尾与下一文件首行被粘成同一行注释。
+ * 必须定义在文件顶部：`check()` 注册时会立即执行 fn，早于后文的 readCode 定义点。
+ */
+const MULTI_FILE_SOURCES = {
+  "src/lib/api.ts": "src/lib/api",
+  "src/lib/types.ts": "src/lib/types",
+  "src/lib/trae-types.ts": "src/lib/trae-types",
+};
+function readAggregatedSource(rel) {
+  const norm = rel.replace(/\\/g, "/");
+  const baseAbs = path.join(ROOT, norm);
+  let text = fs.readFileSync(baseAbs, "utf8");
+  const dirRel = MULTI_FILE_SOURCES[norm];
+  if (dirRel) {
+    const dirAbs = path.join(ROOT, dirRel);
+    if (fs.existsSync(dirAbs) && fs.statSync(dirAbs).isDirectory()) {
+      const parts = [text];
+      for (const name of fs.readdirSync(dirAbs).filter((n) => n.endsWith(".ts")).sort()) {
+        parts.push(fs.readFileSync(path.join(dirAbs, name), "utf8"));
+      }
+      text = parts.join("\n");
+    }
+  }
+  return text;
+}
+
+/**
  * 只被 hook 用到的包 —— 给**空桩**，避免为了测一个纯函数拉起整个 React 运行时。
  *
  * ⚠️ 必须做桩而不是让它去 `require` 真包：顶层 `import` 在转译成 CJS 后会**立即执行**，
@@ -1443,7 +1477,7 @@ check("★ TraeProgram.label 不得作为裸 React 子节点（必须经 display
 
 /** 读源码并**剥注释**（锚必须只落在代码上，避免匹配到注释里的反例）。 */
 function readCode(rel) {
-  return stripComments(fs.readFileSync(path.join(ROOT, rel), "utf8"));
+  return stripComments(readAggregatedSource(rel));
 }
 
 const WB_PAGE = "src/pages/AccountsPage.tsx";
@@ -3243,7 +3277,7 @@ check("★ P5 §2.7 回收站已落：`account_restore` 必须存在 + 删除文
      ★ P6 T04（撤销 toast）依赖的 `account_restore` **现已存在** ⇒ 解锁。故 `undo-toast.ts`
        由「**不得存在**」**反转为「必须存在」**（反向护栏在事实变化时反转，与 P5 本条同一模式）。
        撤销 toast 的**实质保证**（真撤销 / 不假承诺 / 失败不静默）在下方「P6 T04」一组断言里守。 */
-  const apiCode = fs.readFileSync(path.join(ROOT, "src/lib/api.ts"), "utf8");
+  const apiCode = readAggregatedSource("src/lib/api.ts");
   if (!/account_restore|accountRestore/.test(apiCode)) {
     throw new Error("api.ts 缺 `account_restore` —— P5 回收站后端未接线（软删除无恢复入口 = 中间态）");
   }
@@ -6535,7 +6569,7 @@ check("★ P3(独立) 适配层③：会话散点 x = records（不是 msgs，�
   if (pts.length !== 1) throw new Error(`应得 1 个点，实得 ${pts.length}`);
   if (pts[0].x !== 7) throw new Error(`x 应取 records=7，实得 ${pts[0].x}`);
   if (pts[0].y !== 100) throw new Error(`y 应取 total=100，实得 ${pts[0].y}`);
-  const types = fs.readFileSync(path.join(ROOT, "src/lib/types.ts"), "utf8");
+  const types = readAggregatedSource("src/lib/types.ts");
   if (/\bmsgs\b/.test(stripComments(types))) throw new Error("types.ts 出现了 `msgs` —— 真实后端没有该字段");
   return "x=records · y=total · types.ts 无 msgs";
 });
@@ -7604,7 +7638,7 @@ check("★ B5 逐条「+N」：签到流水每条显示金额（取不到则「�
   if (!/amount: Option<f64>/.test(usage)) throw new Error("CheckinEvent 没有 amount 字段");
   if (!/"amount": event\.amount/.test(usage)) throw new Error("events 没透传签到 amount");
 
-  const types = stripComments(fs.readFileSync(path.join(ROOT, "src/lib/types.ts"), "utf8"));
+  const types = stripComments(readAggregatedSource("src/lib/types.ts"));
   if (!/CreditStatsCheckinEvent[\s\S]{0,400}?amount\?: number \| null/.test(types)) {
     throw new Error("types.ts 的 CreditStatsCheckinEvent 缺 amount");
   }
@@ -7943,7 +7977,7 @@ check("★ C1 双通道形状一致：`import_backup` 的 only_scopes 两侧都�
       throw new Error(`${label} 的 import_backup 没有接 only_scopes —— 双通道形状漂移`);
     }
   }
-  const api = fs.readFileSync(path.join(ROOT, "src/lib/api.ts"), "utf8");
+  const api = readAggregatedSource("src/lib/api.ts");
   if (!/onlyScopes:\s*\[\.\.\.onlyScopes\]/.test(api)) {
     throw new Error("`api.ts::importBackup` 没有把 onlyScopes 放进载荷");
   }
@@ -8101,7 +8135,7 @@ check("★ Q2「指定」不得按账号状态禁用（偏好而非约束，D36�
      因此这里改为钉住「它是唯一允许禁用指定按钮的状态」：
      排除是硬约束（后端选号 / 兜底 / 粘性 / 指定全跳过），放行 = 假按钮；
      而冷却 / 禁用 / 零积分是**临时状态**，用户有权预先指定（D36）。 */
-  const types = fs.readFileSync(path.join(ROOT, "src/lib/types.ts"), "utf8");
+  const types = readAggregatedSource("src/lib/types.ts");
   const poolBlock = /export interface GatewayPoolAccount \{[\s\S]*?\n\}/.exec(types);
   if (!poolBlock || !/excluded\?:/.test(poolBlock[0])) {
     throw new Error("GatewayPoolAccount 缺 `excluded` —— 排除功能已落地，字段必须存在");
@@ -8277,7 +8311,7 @@ check("★ 三个网关页的账号池策略档位必须一致（含「随机」
       throw new Error(`${page} 没有把哨兵值写回 preferredUid`);
     }
   }
-  const types = stripComments(fs.readFileSync(path.join(ROOT, "src/lib/types.ts"), "utf8"));
+  const types = stripComments(readAggregatedSource("src/lib/types.ts"));
   /* 终止符取**行尾的分号**：union 成员里自带分号（`{ kind: "pinned"; account_id: string }`），
      用 `([\s\S]*?);` 会在第一个成员内部就截断，后面几个变体根本进不了检查范围。 */
   const union = /export type AccountStrategy =([\s\S]*?);\s*(?:\n|$)/.exec(types);
