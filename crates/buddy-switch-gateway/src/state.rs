@@ -709,10 +709,14 @@ impl GatewayState {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(robustness::connect_timeout())
             .read_timeout(Duration::from_secs(300))
-            .pool_max_idle_per_host(20);
+            .pool_max_idle_per_host(20)
+            // WS-4：上游重定向限制（同主机 + 最多 3 跳），防 Authorization/请求体被
+            // 3xx 带到其他主机（SSRF/凭据泄露）。详见 crate::upstream_http。
+            .redirect(crate::upstream_http::upstream_redirect_policy());
         if !config.upstream_via_proxy {
             builder = builder.no_proxy();
         }
+        // 构建失败时回落默认 Client（不携带上面的重定向策略）；保持既有回落行为，不 panic。
         let http = builder.build().unwrap_or_else(|_| reqwest::Client::new());
         let upstream = Arc::new(UpstreamClient::new(http));
         let strategies = Arc::new(RwLock::new(load_strategies()));

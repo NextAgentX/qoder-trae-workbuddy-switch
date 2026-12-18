@@ -806,7 +806,11 @@ fn build_http_client() -> reqwest::Client {
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(300))
         .pool_max_idle_per_host(20)
+        // WS-4：上游重定向限制（同主机 + 最多 3 跳），防 Authorization/请求体被
+        // 3xx 带到其他主机（SSRF/凭据泄露）。详见 crate::upstream_http。
+        .redirect(crate::upstream_http::upstream_redirect_policy())
         .build()
+        // 构建失败时回落默认 Client（不携带上面的重定向策略）；保持既有回落行为，不 panic。
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 

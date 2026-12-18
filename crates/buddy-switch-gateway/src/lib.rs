@@ -78,6 +78,8 @@ pub mod trae;
 // ⚠️ 它是**独立端口**上的**第三个** `GatewayProduct` —— 永不与另两个 router merge
 // （axum 同路径 merge 会运行期 panic）。详见模块头与 `docs/specs/UNIFIED-GATEWAY-ARCH.md`。
 pub mod unified;
+/// 上游出站客户端的重定向安全策略（WS-4）：同主机 + 跳数上限，防凭据/请求体被重定向带走。
+pub mod upstream_http;
 
 pub use account_strategy::{AccountSelector, AccountStrategy};
 pub use apikey::{ApiKeyRecord, ApiKeyStore};
