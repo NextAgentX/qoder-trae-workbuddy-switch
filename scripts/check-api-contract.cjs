@@ -4,8 +4,8 @@
 // API 契约 / 演示数据一致性护栏（零依赖，仅用 Node 标准库）。
 //
 // 本项目的双通道适配层有若干处「纯字符串」必须逐字对齐，且全部没有编译期保护：
-//   ① src/lib/api.ts                       —— call("<cmd>") 的 cmd 字符串
-//   ② src/lib/api.ts                       —— ROUTES 表的键名与 { method, path }
+//   ① src/lib/api.ts(+ src/lib/api/*.ts)  —— call("<cmd>") 的 cmd 字符串
+//   ② src/lib/api.ts(+ src/lib/api/*.ts)  —— ROUTES 表的键名与 { method, path }
 //   ③ crates/buddy-switch-server/src/api.rs   —— 路由表的 path + method（跨语言，编译器无法互校）
 //   ④ src-tauri/src/lib.rs                 —— invoke_handler 登记的命令名
 //   ⑤ src/lib/screenshot-demo.ts           —— screenshotDemoResponse 的 switch case 分支
@@ -35,6 +35,10 @@ const path = require("path");
 
 const ROOT = path.resolve(__dirname, "..");
 const API_TS = path.join(ROOT, "src", "lib", "api.ts");
+// WS-5：api.ts 按域拆分后，域模块位于 src/lib/api/ 下。契约扫描必须把 barrel
+// （api.ts）与目录内全部 .ts 拼起来当作同一份源码，否则拆出去的 call()/ROUTES/
+// ALIASES/DEMO_READ_COMMANDS 会从扫描视野里消失，护栏静默失效。
+const API_DIR = path.join(ROOT, "src", "lib", "api");
 const SCREENSHOT_DEMO_TS = path.join(ROOT, "src", "lib", "screenshot-demo.ts");
 const SERVER_RS = path.join(ROOT, "crates", "buddy-switch-server", "src", "api.rs");
 const TAURI_LIB_RS = path.join(ROOT, "src-tauri", "src", "lib.rs");
@@ -236,6 +240,39 @@ const HOST_COMMAND_FILES = [TAURI_COMMANDS_RS, SERVER_RS];
 /** 读文件并去掉可能存在的 UTF-8 BOM。 */
 function read(file) {
   return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+}
+
+/**
+ * 读取 API 适配层的**全部源码**：barrel `src/lib/api.ts` + `src/lib/api/` 下
+ * 全部 `.ts`（按文件名排序），用换行拼接成一份逻辑源码。
+ *
+ * 设计要点：
+ * - 拆分前 `src/lib/api/` 目录不存在 ⇒ 仅读 api.ts，行为与旧版完全一致。
+ * - 目录存在时，api.ts 永远排在最前（它是 barrel，通常只含 re-export），随后按
+ *   文件名字典序拼接域模块；各提取器（extractRoutes / extractCallCommands / …）
+ *   都基于拼接后的文本做锚点 + 括号配对，跨文件边界不会破坏配对（每个字面量都
+ *   完整落在单个文件内）。
+ * - 拼接处补一个换行，避免上一文件末尾与下一文件首行被粘成同一行注释。
+ * - 自检：源集合必须非空且拼接结果非空白，否则说明路径/目录异常，直接失败而不是
+ *   让后续提取器抛含糊错误。
+ */
+function readApiSources() {
+  const sources = [read(API_TS)];
+  if (fs.existsSync(API_DIR) && fs.statSync(API_DIR).isDirectory()) {
+    const domainFiles = fs
+      .readdirSync(API_DIR)
+      .filter((name) => name.endsWith(".ts"))
+      .sort();
+    for (const name of domainFiles) {
+      sources.push(read(path.join(API_DIR, name)));
+    }
+  }
+  if (sources.length === 0 || sources.every((src) => src.trim() === "")) {
+    throw new Error(
+      `API 源码集合为空：${path.relative(ROOT, API_TS)} 与 ${path.relative(ROOT, API_DIR)} 均无有效内容`,
+    );
+  }
+  return sources.join("\n");
 }
 
 /**
@@ -574,7 +611,8 @@ function serverReadsScope(serverRs) {
 }
 
 function main() {
-  const apiTs = read(API_TS);
+  // WS-5：api.ts barrel + src/lib/api/*.ts 域模块拼接为一份逻辑源码。
+  const apiTs = readApiSources();
   const screenshotTs = read(SCREENSHOT_DEMO_TS);
   const serverRs = read(SERVER_RS);
   const libRs = read(TAURI_LIB_RS);
