@@ -20,6 +20,7 @@
 //!   [`std::fs::File::lock`] / [`try_lock`] / [`unlock`]（Rust 1.89+ 稳定，
 //!   本机工具链 1.100 已验证编译与 Windows 同进程句柄竞争语义），**零新依赖**。
 //!   锁文件固定为 `<状态文件>.lock` 且**常驻不删除**（见 [`FileLock`] 文档）。
+//!   Unix 下锁文件以 `0600` 创建，并对已存在的过宽锁文件 best-effort 收敛权限（WS-14）。
 //! - [`update_json`]：「加锁读取 → 修改 → 原子写回」的读-改-写入口，内部同时持有
 //!   进程内按路径互斥锁（保证同进程多线程不丢更新）与跨进程文件锁（协作进程间互斥）。
 //! - [`append_json_line`]：JSONL 追加行（`create + append` + `sync_all`），
@@ -286,6 +287,8 @@ fn fsync_parent_dir(path: &Path) {
 ///   **Drop 时只 `unlock`、不删除锁文件**：Windows 下删除仍被打开的锁文件会失败，
 ///   且「删锁文件」会让后来者新建另一个 inode，从而绕过互斥。常驻空锁文件是标准做法。
 /// - 锁是协作式的：只在同样获取本锁的进程/线程间互斥。
+/// - Unix 下锁文件以 `0600` 创建；已存在的过宽锁文件（如历史 `0644`）在打开时
+///   best-effort 收敛为 `0600`（WS-14）；Windows 保持既有 ACL 行为不变。
 ///
 /// 阻塞式用 [`FileLock::lock`]；非阻塞尝试用 [`FileLock::try_lock`]（忙时返回 `None`）。
 pub struct FileLock {
@@ -338,13 +341,37 @@ impl Drop for FileLock {
     }
 }
 
+/// 打开（不存在则创建）常驻锁文件。
+///
+/// Unix 权限加固（WS-14）：
+/// - 新建时通过 [`std::os::unix::fs::OpenOptionsExt::mode`] 以 `0600` 创建，
+///   不受进程 umask 放宽（与 `credential_health.rs` 历史手搓锁显式 `mode(0o600)` 对齐）；
+/// - 已存在的锁文件（历史遗留 `0644`、被 umask 放宽或手工创建）不会被 `mode` 改写，
+///   故打开后再用 `set_permissions` 显式收敛到 `0600`。
+///
+/// 取舍：权限收敛为 **best-effort**——锁本身（`flock`/`LockFileEx`）在打开后即由调用方
+/// 获取，收紧权限只是纵深防御；若 `set_permissions` 失败（只读/特殊挂载、符号链接目标
+/// 属主不符等），不阻断加锁，与本文件 [`write_tmp_file`] 中 `set_permissions` 的既有
+/// 容错语义一致（`let _ =` 忽略）。注意 Unix `chmod` 会跟随符号链接作用于目标文件；
+/// 锁文件位于状态目录内且由本基座创建，正常不会是符号链接，若攻击者已能在该目录放置
+/// 符号链接，其本就拥有目录写权限，不构成新增提权面。Windows 分支不做额外权限处理，
+/// 保持既有行为（依赖目录 ACL）。
 fn open_lock_file(lock_path: &Path) -> Result<File, StateError> {
-    OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(lock_path)
-        .map_err(StateError::Io)
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(lock_path).map_err(StateError::Io)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // 已存在文件的模式不会被 OpenOptions::mode 改写，这里显式收敛（详见函数文档）。
+        let _ = std::fs::set_permissions(lock_path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
 }
 
 fn lock_path_for(path: &Path) -> PathBuf {
@@ -639,6 +666,56 @@ mod tests {
         // 锁文件常驻（设计如此），路径为 <state>.lock。
         let lock_path = dir.path().join("state.json.lock");
         assert!(lock_path.exists(), "锁文件应常驻：{}", lock_path.display());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_lock_new_lock_file_has_0600_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state_path = dir.path().join("state.json");
+        let lock = FileLock::lock(&state_path).expect("获取锁");
+        let lock_path = lock.lock_path().to_path_buf();
+        drop(lock);
+
+        // 只比对低 9 位权限位，屏蔽 st_mode 中的文件类型位（S_IFREG 等）。
+        let mode = std::fs::metadata(&lock_path)
+            .expect("锁文件应存在")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "新建锁文件权限应为 0600，实际 {mode:o}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_lock_existing_over_permissive_lock_is_converged_to_0600() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state_path = dir.path().join("state.json");
+        let lock_path = dir.path().join("state.json.lock");
+
+        // 模拟 Wave 4 之前遗留的过宽锁文件（如历史 umask 下创建的 0644）。
+        std::fs::File::create(&lock_path).expect("创建旧锁文件");
+        std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644))
+            .expect("预置 0644");
+        let before = std::fs::metadata(&lock_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(before, 0o644, "测试前置：旧锁文件应为 0644");
+
+        let lock = FileLock::lock(&state_path).expect("加锁并收敛权限");
+        drop(lock);
+
+        let after = std::fs::metadata(&lock_path)
+            .expect("锁文件应常驻")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            after, 0o600,
+            "已存在的过宽锁文件应收敛到 0600，实际 {after:o}"
+        );
     }
 
     #[test]
