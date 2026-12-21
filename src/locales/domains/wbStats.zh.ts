@@ -229,6 +229,26 @@ export const zh = {
   "wbStats.gateway.log.col.creditHint":
     "本次请求消耗的积分（上游 usage.credit）；0 表示上游未上报，不等于免费。逐条相加是请求口径，与「积分」页的余额口径可能不同（重试 / 多设备会重复计入）",
   "wbStats.gateway.log.col.tokens": "Token",
+  /* issue #321：状态筛选 + 行展开详情。筛选纯前端完成；详情字段口径与后端
+     `RequestMeta::to_value` 同源。 */
+  "wbStats.gateway.log.filterAll": "全部状态",
+  "wbStats.gateway.log.filterNon200": "非 200",
+  "wbStats.gateway.log.filter4xx": "4xx",
+  "wbStats.gateway.log.filter5xx": "5xx",
+  "wbStats.gateway.log.showMore": "显示更多（剩余 {count} 条）",
+  "wbStats.gateway.log.rowToggle": "点击展开 / 收起该条详情",
+  "wbStats.gateway.log.detailSource": "对应日志文件",
+  "wbStats.gateway.log.detailEndpoint": "请求路径",
+  "wbStats.gateway.log.detailMethod": "方法",
+  "wbStats.gateway.log.detailAccountUid": "账号 UID",
+  "wbStats.gateway.log.detailKeyId": "Key ID",
+  "wbStats.gateway.log.detailKeyScope": "台账归属",
+  "wbStats.gateway.log.detailSelectionReason": "选号原因",
+  "wbStats.gateway.log.detailError": "错误摘要",
+  "wbStats.gateway.log.detailAttempts": "换号链",
+  "wbStats.gateway.log.detailAttemptIndex": "第 {index} 次",
+  "wbStats.gateway.log.detailCopyJson": "复制完整 JSON",
+  "wbStats.gateway.log.detailCopied": "完整 JSON 已复制",
   // 「账号策略」卡已被**两侧共用的账号池卡**取代（策略三档并入卡上的「指定账号」
   // 下拉），下列键随之作废并删除；保存结果的两条仍在使用。
   "wbStats.gateway.strategySaved": "策略已保存",
