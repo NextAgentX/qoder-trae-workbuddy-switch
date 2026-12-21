@@ -2837,6 +2837,11 @@ export interface GatewayLogEntry {
    * 混在同一字段。`null` = 老条目 / 无 Key；`undefined` = 升级前的日志。
    */
   keyScope?: string | null;
+  /**
+   * 上游账号 UID（后端 `RequestMeta::to_value` 的 `accountUid`）。
+   * `null`/`undefined` = 升级前老条目或本次调用无账号。
+   */
+  accountUid?: string | null;
   account: string | null;
   model: string | null;
   status: number;
@@ -2856,6 +2861,8 @@ export interface GatewayLogEntry {
   totalMs?: number | null;
   promptTokens?: number | null;
   completionTokens?: number | null;
+  /** 上游上报的缓存命中 Token（`cachedTokens`，老条目可能缺省）。 */
+  cachedTokens?: number | null;
   /**
    * **上游上报的积分消耗**（`usage.credit`）。
    *

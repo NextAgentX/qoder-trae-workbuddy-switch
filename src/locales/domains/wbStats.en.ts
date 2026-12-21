@@ -209,6 +209,26 @@ export const en = {
   "wbStats.gateway.log.col.creditHint":
     "Credits consumed by this request (upstream usage.credit); 0 means the upstream reported none — not the same as free. Summing these rows is the per-request view, which can differ from the balance-based view on the Credits page (retries and other devices double-count)",
   "wbStats.gateway.log.col.tokens": "Tokens",
+  /* issue #321: status filter + expandable row details. Filtering is frontend-only;
+     detail fields mirror the backend `RequestMeta::to_value` payload. */
+  "wbStats.gateway.log.filterAll": "All statuses",
+  "wbStats.gateway.log.filterNon200": "Non-200",
+  "wbStats.gateway.log.filter4xx": "4xx",
+  "wbStats.gateway.log.filter5xx": "5xx",
+  "wbStats.gateway.log.showMore": "Show more ({count} remaining)",
+  "wbStats.gateway.log.rowToggle": "Click to expand / collapse details",
+  "wbStats.gateway.log.detailSource": "Source file",
+  "wbStats.gateway.log.detailEndpoint": "Endpoint",
+  "wbStats.gateway.log.detailMethod": "Method",
+  "wbStats.gateway.log.detailAccountUid": "Account UID",
+  "wbStats.gateway.log.detailKeyId": "Key ID",
+  "wbStats.gateway.log.detailKeyScope": "Key scope",
+  "wbStats.gateway.log.detailSelectionReason": "Selection reason",
+  "wbStats.gateway.log.detailError": "Error",
+  "wbStats.gateway.log.detailAttempts": "Attempts",
+  "wbStats.gateway.log.detailAttemptIndex": "Attempt {index}",
+  "wbStats.gateway.log.detailCopyJson": "Copy JSON",
+  "wbStats.gateway.log.detailCopied": "JSON copied",
   // The old "account strategy" card was replaced by the **shared** account pool card
   // (the three strategy modes folded into its "preferred account" dropdown); only the
   // two save-result strings below are still referenced.
