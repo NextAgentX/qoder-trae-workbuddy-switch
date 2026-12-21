@@ -352,6 +352,8 @@ export const zh = {
   "wbAccounts.dialog.oauthStart": "开始扫码登录",
   "wbAccounts.dialog.oauthStarting": "正在发起登录…",
   "wbAccounts.dialog.oauthCollected": "已采集账号：{name}",
+  "wbAccounts.dialog.oauthTrashPending": "该账号在回收站。可以直接移出并覆盖为本次新凭据，无需重新授权。",
+  "wbAccounts.dialog.oauthRestoreTrash": "移出回收站并更新凭据",
   "wbAccounts.dialog.oauthLoginFail": "登录失败",
   "wbAccounts.dialog.oauthClose": "关闭",
   "wbAccounts.dialog.oauthDone": "完成",

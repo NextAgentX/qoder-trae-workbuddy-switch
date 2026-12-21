@@ -1121,6 +1121,19 @@ pub async fn oauth_status(login_id: String, region: Option<String>) -> Value {
     oauth::oauth_poll_for(region, &login_id).await
 }
 
+/// POST /api/oauth/restore-pending —— 显式恢复暂存的回收站账号并用新凭据覆盖（#271）。
+///
+/// 仅登录小窗按钮触发；自动导入 / 刷新回捕 / switch 回捕等非显式路径不经过这里。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn oauth_restore_pending(
+    login_id: String,
+    region: Option<String>,
+) -> Result<Value, String> {
+    require_capability(Product::Workbuddy, capability::Capability::Oauth)?;
+    let region = parse_region(region.as_deref());
+    oauth::oauth_restore_pending_for(region, &login_id).await
+}
+
 /// POST /api/import-local —— 导入本机当前账号（按 region）。
 ///
 /// ⚠️ **别名**：P5 T03 起前端改调参数化命令 [`accounts_import_local`]（带 `scope`）。

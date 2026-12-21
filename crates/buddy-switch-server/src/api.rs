@@ -220,6 +220,10 @@ fn api_routes() -> Router {
         )
         .route("/api/oauth/start", post(api_oauth_start))
         .route("/api/oauth/status", post(api_oauth_status))
+        .route(
+            "/api/oauth/restore-pending",
+            post(api_oauth_restore_pending),
+        )
         .route("/api/import-local", post(api_import_local))
         .route("/api/export-accounts", post(api_export_accounts))
         .route(
@@ -2634,6 +2638,23 @@ async fn api_oauth_status(Json(body): Json<Value>) -> Response {
         .unwrap_or("")
         .to_string();
     json_ok(oauth::oauth_poll_for(region, &login_id).await)
+}
+
+/// POST /api/oauth/restore-pending —— 显式恢复暂存的回收站账号并用新凭据覆盖（#271）。
+async fn api_oauth_restore_pending(Json(body): Json<Value>) -> Response {
+    if let Err(error) = require_capability(Product::Workbuddy, capability::Capability::Oauth) {
+        return json_err(error, StatusCode::FORBIDDEN);
+    }
+    let region = parse_region(body.get("region").and_then(Value::as_str));
+    let login_id = body
+        .get("loginId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    match oauth::oauth_restore_pending_for(region, &login_id).await {
+        Ok(v) => json_ok(v),
+        Err(e) => json_err(e, StatusCode::BAD_REQUEST),
+    }
 }
 
 // ---------------------------------------------------------------------------

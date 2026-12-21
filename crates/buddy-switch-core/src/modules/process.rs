@@ -88,6 +88,22 @@ pub(crate) fn region_launch_stems(region: Region) -> &'static [&'static str] {
     }
 }
 
+/// region 的 **at-rest 取钥探针**可执行文件名基名（不含扩展名）。
+///
+/// 与 [`region_launch_stems`] 严格区分用途：探针要起的是**带 Electron 运行时的主程序**
+/// （5.13.1 起在 `versions\<ver>\WorkBuddy-app.exe`，at-rest 标记
+/// `electron_browser_workbuddy_storage` 就在它里面）；启动目标必须是安装根目录的启动器。
+/// 两张表不能共用：启动器选错只是拉起方式问题，探针选错则拿不到 `atRestSecretKey`，
+/// 回捕报 probe-failed（issue #289）。
+///
+/// CN 含 `WorkBuddy-app`（版本化主程序）；Global 无版本化改名，与映像表一致。
+pub(crate) fn region_probe_stems(region: Region) -> &'static [&'static str] {
+    match region {
+        Region::Cn => &["WorkBuddy", "WorkBuddy-app", "CodeBuddy"],
+        Region::Global => region_image_stems(region),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 子进程执行基础设施
 // ---------------------------------------------------------------------------
@@ -289,35 +305,10 @@ pub(crate) fn parse_windows_display_icon(raw: &str) -> Option<String> {
     }
 }
 
-/// region 化的环境变量默认目录 + 盘符扫描候选（不访问文件系统，便于非 Windows 单测）。
-fn windows_fallback_exe_candidates_for(
-    region: Region,
-    local_appdata: Option<&str>,
-    program_files: Option<&str>,
-    program_files_x86: Option<&str>,
-    username: Option<&str>,
-    drives: &[char],
-) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut push = |p: PathBuf| {
-        if !out.iter().any(|e| e == &p) {
-            out.push(p);
-        }
-    };
-    // 每个安装目录推入该 region 的**启动器**映像（不含 `WorkBuddy-app`，理由见
-    // [`region_launch_stems`]）。
-    let mut push_win_dir = |parts: &[&str]| {
-        for stem in region_launch_stems(region) {
-            let mut joined = parts.join("\\");
-            joined.push('\\');
-            joined.push_str(stem);
-            joined.push_str(".exe");
-            push(PathBuf::from(joined));
-        }
-    };
-    // 安装目录名候选：国内版保持既有四类（行为不变）；国际版额外覆盖实测的
-    // 无空格目录名 `WorkBuddyAI` / `CodeBuddyAI`（真实安装位置）。
-    let install_dirs: &[&str] = match region {
+/// 安装目录名候选（region 化）：国内版保持既有四类；国际版额外覆盖实测的
+/// 无空格目录名 `WorkBuddyAI` / `CodeBuddyAI`（真实安装位置）。
+fn install_dir_names(region: Region) -> &'static [&'static str] {
+    match region {
         Region::Cn => &["WorkBuddy", "CodeBuddy", "WorkBuddy AI", "CodeBuddy AI"],
         Region::Global => &[
             "WorkBuddy",
@@ -327,21 +318,40 @@ fn windows_fallback_exe_candidates_for(
             "WorkBuddyAI",
             "CodeBuddyAI",
         ],
+    }
+}
+
+/// 安装根目录（不含 exe 文件名）清单，供静态候选拼接与版本化目录在线扫描复用。
+fn install_root_dirs(
+    region: Region,
+    local_appdata: Option<&str>,
+    program_files: Option<&str>,
+    program_files_x86: Option<&str>,
+    username: Option<&str>,
+    drives: &[char],
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let install_dirs = install_dir_names(region);
+    let mut push_root = |parts: &[&str]| {
+        let root = PathBuf::from(parts.join("\\"));
+        if !roots.iter().any(|e| e == &root) {
+            roots.push(root);
+        }
     };
 
     if let Some(local) = local_appdata.map(str::trim).filter(|s| !s.is_empty()) {
         for &dir in install_dirs {
-            push_win_dir(&[local, "Programs", dir]);
+            push_root(&[local, "Programs", dir]);
         }
     }
     if let Some(pf) = program_files.map(str::trim).filter(|s| !s.is_empty()) {
         for &dir in install_dirs {
-            push_win_dir(&[pf, dir]);
+            push_root(&[pf, dir]);
         }
     }
     if let Some(pf86) = program_files_x86.map(str::trim).filter(|s| !s.is_empty()) {
         for &dir in install_dirs {
-            push_win_dir(&[pf86, dir]);
+            push_root(&[pf86, dir]);
         }
     }
 
@@ -354,14 +364,73 @@ fn windows_fallback_exe_candidates_for(
         let root = format!("{letter}:");
         if let Some(user) = user {
             for &dir in install_dirs {
-                push_win_dir(&[&root, "Users", user, "AppData", "Local", "Programs", dir]);
+                push_root(&[&root, "Users", user, "AppData", "Local", "Programs", dir]);
             }
         }
         for &dir in install_dirs {
-            push_win_dir(&[&root, "Program Files", dir]);
+            push_root(&[&root, "Program Files", dir]);
+        }
+    }
+    roots
+}
+
+/// region 化的环境变量默认目录 + 盘符扫描候选（不访问文件系统，便于非 Windows 单测）。
+///
+/// `stems` 决定每个安装目录下拼接哪些 exe 映像名；启动目标语义与探针语义各传各的表
+/// （见 [`region_launch_stems`] / [`region_probe_stems`]）。
+fn windows_fallback_exe_candidates_with_stems(
+    region: Region,
+    stems: &[&str],
+    local_appdata: Option<&str>,
+    program_files: Option<&str>,
+    program_files_x86: Option<&str>,
+    username: Option<&str>,
+    drives: &[char],
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut push = |p: PathBuf| {
+        if !out.iter().any(|e| e == &p) {
+            out.push(p);
+        }
+    };
+    for root in install_root_dirs(
+        region,
+        local_appdata,
+        program_files,
+        program_files_x86,
+        username,
+        drives,
+    ) {
+        for stem in stems {
+            let mut joined = root.as_os_str().to_os_string();
+            joined.push("\\");
+            joined.push(stem);
+            joined.push(".exe");
+            push(PathBuf::from(joined));
         }
     }
     out
+}
+
+/// 启动目标语义：只拼根目录启动器映像（不含版本化主程序，理由见
+/// [`region_launch_stems`]）。
+fn windows_fallback_exe_candidates_for(
+    region: Region,
+    local_appdata: Option<&str>,
+    program_files: Option<&str>,
+    program_files_x86: Option<&str>,
+    username: Option<&str>,
+    drives: &[char],
+) -> Vec<PathBuf> {
+    windows_fallback_exe_candidates_with_stems(
+        region,
+        region_launch_stems(region),
+        local_appdata,
+        program_files,
+        program_files_x86,
+        username,
+        drives,
+    )
 }
 
 /// CN 环境变量默认目录 + 盘符扫描候选（旧签名，仅供单测使用）。
@@ -647,19 +716,28 @@ fn parse_windows_registry_path_lines(stdout: &str) -> Vec<PathBuf> {
     parse_windows_registry_path_lines_for(Region::Cn, stdout)
 }
 
+/// 路径最后一段基名（忽略 .exe）是否命中给定映像名表。
+///
+/// 必须用 [`image_name_from_path_str`] 同时按 `\` 与 `/` 切分：`Path::file_name()`
+/// 在非 Windows 主机上不把 `\` 当分隔符，否则 Windows 路径的单测会在 Linux/macOS 上误红。
+fn exe_file_name_matches(stems: &[&str], path: &Path) -> bool {
+    let owned = image_name_from_path_str(&path.to_string_lossy()).to_string();
+    let stem = image_stem(&owned);
+    stems.iter().any(|name| stem.eq_ignore_ascii_case(name))
+}
+
 /// 路径最后一段必须是该 region 的**启动器**映像名（忽略 .exe）。
 ///
 /// 用 [`region_launch_stems`] 而非映像表：`WorkBuddy-app.exe` 能被识别、能关闭，
 /// 但不作为启动目标（见该函数的说明）。
-///
-/// 必须用 [`image_name_from_path_str`] 同时按 `\` 与 `/` 切分：`Path::file_name()`
-/// 在非 Windows 主机上不把 `\` 当分隔符，否则 Windows 路径的单测会在 Linux/macOS 上误红。
 fn is_workbuddy_exe_file_name_for(region: Region, path: &Path) -> bool {
-    let owned = image_name_from_path_str(&path.to_string_lossy()).to_string();
-    let stem = image_stem(&owned);
-    region_launch_stems(region)
-        .iter()
-        .any(|name| stem.eq_ignore_ascii_case(name))
+    exe_file_name_matches(region_launch_stems(region), path)
+}
+
+/// 探针 exe 文件名判定（at-rest 语义）：接受版本化主程序 `WorkBuddy-app.exe`，
+/// 与启动器表分开（见 [`region_probe_stems`]）。
+fn is_probe_exe_file_name_for(region: Region, path: &Path) -> bool {
+    exe_file_name_matches(region_probe_stems(region), path)
 }
 
 /// CN exe 文件名判定（旧签名，仅供单测使用）。
@@ -671,6 +749,11 @@ fn is_workbuddy_exe_file_name(path: &Path) -> bool {
 #[cfg(target_os = "windows")]
 fn is_existing_workbuddy_exe_for(region: Region, path: &Path) -> bool {
     path.is_file() && is_workbuddy_exe_file_name_for(region, path)
+}
+
+#[cfg(target_os = "windows")]
+fn is_existing_probe_exe_for(region: Region, path: &Path) -> bool {
+    path.is_file() && is_probe_exe_file_name_for(region, path)
 }
 
 /// 记住已存在的 exe；缓存已是同一路径则不重复写。
@@ -917,6 +1000,38 @@ fn windows_running_workbuddy_exe_for(region: Region) -> Option<PathBuf> {
     None
 }
 
+/// 探针专用：运行中进程 Path（含版本化主程序 `WorkBuddy-app.exe`）。
+///
+/// 运行进程的 Path 是 5.13.x 定位 Electron 主程序最可靠的来源：Electron 主进程
+/// 就跑在 `versions\<ver>\WorkBuddy-app.exe` 上（issue #289）。优先返回版本化主程序，
+/// 其次回落同 region 其它映像。
+#[cfg(target_os = "windows")]
+fn windows_running_probe_exe_for(region: Region) -> Option<PathBuf> {
+    let names = region_image_stems(region)
+        .iter()
+        .map(|stem| format!("'{stem}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let script = WINDOWS_PROCESS_SCRIPT.replace("__PROCESS_NAMES__", &names);
+    let stdout = ps_output(&script, 5)?;
+    let rows = filter_windows_workbuddy_rows_for(region, &parse_windows_process_rows(&stdout));
+    let app_row = rows.iter().find(|row| {
+        row.exe_path.as_ref().is_some_and(|p| {
+            image_stem(&image_name_from_path_str(&p.to_string_lossy()))
+                .eq_ignore_ascii_case("WorkBuddy-app")
+        })
+    });
+    let chosen = app_row.or_else(|| rows.iter().find(|row| row.exe_path.is_some()));
+    if let Some(row) = chosen {
+        if let Some(p) = &row.exe_path {
+            if is_existing_probe_exe_for(region, p) {
+                return Some(p.clone());
+            }
+        }
+    }
+    None
+}
+
 /// 注册表探测脚本模板（`__APP_EXE_NAMES__` / `__PRODUCT_REGEX__` 按 region 替换）。
 #[cfg(target_os = "windows")]
 const WINDOWS_REGISTRY_SCRIPT: &str = r#"
@@ -965,10 +1080,10 @@ $out | ForEach-Object { $_ }
 "#;
 
 #[cfg(target_os = "windows")]
-fn windows_registry_exe_candidates_for(region: Region) -> Vec<PathBuf> {
-    // App Paths 键名 / InstallLocation 拼接用**启动器可执行文件名**（国际版无空格；
-    // CN 不含版本化目录里的 `WorkBuddy-app.exe`）。
-    let exe_names = region_launch_stems(region)
+fn windows_registry_exe_candidates_with_stems(region: Region, stems: &[&str]) -> Vec<PathBuf> {
+    // App Paths 键名 / InstallLocation 拼接用给定映像表：启动目标传启动器表，
+    // 探针传探针表（含版本化主程序 `WorkBuddy-app.exe`，issue #289）。
+    let exe_names = stems
         .iter()
         .map(|stem| format!("'{stem}.exe'"))
         .collect::<Vec<_>>()
@@ -982,6 +1097,11 @@ fn windows_registry_exe_candidates_for(region: Region) -> Vec<PathBuf> {
         return Vec::new();
     };
     parse_windows_registry_path_lines_for(region, &stdout)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_registry_exe_candidates_for(region: Region) -> Vec<PathBuf> {
+    windows_registry_exe_candidates_with_stems(region, region_launch_stems(region))
 }
 
 /// Windows：按 region 动态查找 WorkBuddy 可执行文件路径。
@@ -1025,6 +1145,94 @@ pub fn windows_workbuddy_exe_path_for(region: Region) -> Option<PathBuf> {
     );
     for p in candidates {
         if is_existing_workbuddy_exe_for(region, &p) {
+            persist_workbuddy_exe_for(region, &p);
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// 在线扫描各安装根目录下 `versions\<ver>\WorkBuddy-app.exe` 版本化主程序。
+///
+/// 版本号目录名无法离线拼出，故只在解析侧读目录；读不到/目录不存在时返回空。
+fn glob_versions_app_exes(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in roots {
+        let Ok(versions) = std::fs::read_dir(root.join("versions")) else {
+            continue;
+        };
+        for entry in versions.flatten() {
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if !is_dir {
+                continue;
+            }
+            let candidate = entry.path().join("WorkBuddy-app.exe");
+            if candidate.is_file() && !out.iter().any(|e| e == &candidate) {
+                out.push(candidate);
+            }
+        }
+    }
+    out
+}
+
+/// Windows：at-rest 取钥探针专用 exe 动态查找（与启动目标表分离，issue #289）。
+///
+/// 顺序：运行中进程 Path（含版本化主程序）→ 上次成功路径缓存（按探针表校验）→
+/// 注册表 App Paths / Uninstall → 常见安装根目录 → 在线扫描 `versions\*\WorkBuddy-app.exe`。
+/// 启动器表 [`region_launch_stems`] 的启动语义不受影响。
+#[cfg(target_os = "windows")]
+pub fn windows_workbuddy_probe_exe_path_for(region: Region) -> Option<PathBuf> {
+    if let Some(p) = windows_running_probe_exe_for(region) {
+        persist_workbuddy_exe_for(region, &p);
+        return Some(p);
+    }
+
+    if let Some(cached) = config::load_workbuddy_exe_cache_for(region) {
+        if is_existing_probe_exe_for(region, &cached) {
+            return Some(cached);
+        }
+        config::clear_workbuddy_exe_cache_for(region);
+    }
+
+    for p in windows_registry_exe_candidates_with_stems(region, region_probe_stems(region)) {
+        if is_existing_probe_exe_for(region, &p) {
+            persist_workbuddy_exe_for(region, &p);
+            return Some(p);
+        }
+    }
+
+    let local = std::env::var("LOCALAPPDATA").ok();
+    let pf = std::env::var("PROGRAMFILES").ok();
+    let pf86 = std::env::var("PROGRAMFILES(X86)").ok();
+    let user = std::env::var("USERNAME").ok();
+    let drives = existing_windows_drives();
+
+    let static_candidates = windows_fallback_exe_candidates_with_stems(
+        region,
+        region_probe_stems(region),
+        local.as_deref(),
+        pf.as_deref(),
+        pf86.as_deref(),
+        user.as_deref(),
+        &drives,
+    );
+    for p in static_candidates {
+        if is_existing_probe_exe_for(region, &p) {
+            persist_workbuddy_exe_for(region, &p);
+            return Some(p);
+        }
+    }
+
+    let roots = install_root_dirs(
+        region,
+        local.as_deref(),
+        pf.as_deref(),
+        pf86.as_deref(),
+        user.as_deref(),
+        &drives,
+    );
+    for p in glob_versions_app_exes(&roots) {
+        if is_existing_probe_exe_for(region, &p) {
             persist_workbuddy_exe_for(region, &p);
             return Some(p);
         }
@@ -2263,6 +2471,93 @@ mod tests {
             region_image_stems(Region::Global),
             "Global 没有版本化改名，两张表应一致"
         );
+    }
+
+    /// 探针表必须携带版本化主程序 `WorkBuddy-app`，且与启动器表分离（issue #289）。
+    #[test]
+    fn probe_stems_carry_versioned_app_on_cn() {
+        let cn = region_probe_stems(Region::Cn);
+        assert!(cn.contains(&"WorkBuddy"));
+        assert!(cn.contains(&"WorkBuddy-app"));
+        assert!(cn.contains(&"CodeBuddy"));
+        // 启动器表仍不含版本化主程序，启动语义不变。
+        assert!(
+            !region_launch_stems(Region::Cn).contains(&"WorkBuddy-app"),
+            "启动器表不应因探针表而纳入版本化主程序"
+        );
+        assert_eq!(
+            region_probe_stems(Region::Global),
+            region_image_stems(Region::Global),
+            "Global 探针表与映像表一致"
+        );
+    }
+
+    /// 探针文件名判定接受版本化主程序；启动器判定仍拒绝它（启动语义不变）。
+    #[test]
+    fn probe_exe_name_matches_versioned_app() {
+        let versioned = std::path::Path::new(
+            r"D:\Program Files (x86)\WorkBuddy\versions\5.13.1\WorkBuddy-app.exe",
+        );
+        let launcher = std::path::Path::new(r"D:\Program Files (x86)\WorkBuddy\WorkBuddy.exe");
+        let foreign = std::path::Path::new(r"D:\apps\workbuddy-switch.exe");
+
+        assert!(is_probe_exe_file_name_for(Region::Cn, versioned));
+        assert!(is_probe_exe_file_name_for(Region::Cn, launcher));
+        assert!(!is_probe_exe_file_name_for(Region::Cn, foreign));
+
+        assert!(!is_workbuddy_exe_file_name_for(Region::Cn, versioned));
+        assert!(is_workbuddy_exe_file_name_for(Region::Cn, launcher));
+    }
+
+    /// 探针静态候选在安装根目录下列出 `WorkBuddy-app.exe`；启动器候选不含它。
+    #[test]
+    fn probe_fallback_candidates_list_app_exe_at_root() {
+        let probe = windows_fallback_exe_candidates_with_stems(
+            Region::Cn,
+            region_probe_stems(Region::Cn),
+            Some(r"C:\Users\Zhou\AppData\Local"),
+            None,
+            None,
+            Some("Zhou"),
+            &['D'],
+        );
+        let want_app = r"D:\Users\Zhou\AppData\Local\Programs\WorkBuddy\WorkBuddy-app.exe";
+        assert!(probe.iter().any(|p| p.to_string_lossy() == want_app));
+
+        let launcher = windows_fallback_exe_candidates_for(
+            Region::Cn,
+            Some(r"C:\Users\Zhou\AppData\Local"),
+            None,
+            None,
+            Some("Zhou"),
+            &['D'],
+        );
+        assert!(
+            !launcher.iter().any(|p| p
+                .to_string_lossy()
+                .ends_with(r"WorkBuddy\WorkBuddy-app.exe")),
+            "启动器候选不得含版本化主程序: {launcher:?}"
+        );
+    }
+
+    /// 在线扫描 `versions\<ver>\WorkBuddy-app.exe`：版本目录里的主程序应收进来，
+    /// 同目录下的启动器 exe 不收录。
+    #[test]
+    fn glob_versions_app_exes_finds_versioned_app() {
+        let tmp =
+            std::env::temp_dir().join(format!("buddy-switch-probe-glob-{}", std::process::id()));
+        let v513 = tmp.join("versions").join("5.13.1");
+        std::fs::create_dir_all(&v513).expect("create version dir");
+        std::fs::write(v513.join("WorkBuddy-app.exe"), b"").expect("seed app exe");
+        let old = tmp.join("versions").join("5.12.0");
+        std::fs::create_dir_all(&old).expect("create old version dir");
+        std::fs::write(old.join("WorkBuddy.exe"), b"").expect("seed launcher");
+
+        let found = glob_versions_app_exes(&[tmp.clone()]);
+        assert!(found.iter().any(|p| p == &v513.join("WorkBuddy-app.exe")));
+        assert!(!found.iter().any(|p| p == &old.join("WorkBuddy.exe")));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// 快照行筛选：只保留「精确映像名 + 线程数 > 0 + 非自身」的进程。

@@ -389,6 +389,7 @@ const ROUTES: Record<string, Route> = {
   get_usage_reconcile: { method: "GET", path: "/api/account/usage-reconcile" },
   oauth_start: { method: "POST", path: "/api/oauth/start" },
   oauth_status: { method: "POST", path: "/api/oauth/status" },
+  oauth_restore_pending: { method: "POST", path: "/api/oauth/restore-pending" },
   import_local: { method: "POST", path: "/api/import-local" },
   export_accounts: { method: "POST", path: "/api/export-accounts" },
   export_accounts_to_path: { method: "POST", path: "/api/export-accounts-to-path" },
@@ -1161,6 +1162,13 @@ export function oauthStart(region?: Region): Promise<OAuthStartResult> {
 export function oauthStatus(loginId: string, region?: Region): Promise<OAuthPollResult> {
   return call<OAuthPollResult>("oauth_status", { loginId, ...regionArg(region) }).then((poll) =>
     poll.result ? { ...poll, result: normalizeAccountMeta(poll.result) } : poll,
+  );
+}
+
+/** 显式恢复暂存的回收站账号并用新凭据覆盖（#271）。 */
+export function oauthRestorePending(loginId: string, region?: Region): Promise<AccountMeta> {
+  return call<AccountMeta>("oauth_restore_pending", { loginId, ...regionArg(region) }).then(
+    normalizeAccountMeta,
   );
 }
 
