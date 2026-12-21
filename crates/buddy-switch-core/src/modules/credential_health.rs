@@ -362,9 +362,10 @@ pub fn record_refresh_success(
 
 /// 记一次凭据被拒（刷新失败 / 网关 401·403 / 12153）。
 ///
-/// 返回「距上次刷新多久、指纹归因」的即时结论；调用方只在真正可疑
-/// （例如刷新后 24h 内被吊销）时打一条运行日志，避免把常态的 access token
-/// 过期刷成告警。
+/// 返回「距上次刷新多久、指纹归因」的即时结论；正常记录成功时也打一条
+/// `warn` 级运行日志（含 product / region / account / code / source / 指纹 / detail），
+/// 让用户侧在 `logs/runtime-*.log` 里能看到吊销事件，而不是只躺在
+/// `credential_health.json` 里（2026-12-21 起，见 PR #325）。
 pub fn record_revocation(
     product: &str,
     region: &str,
@@ -385,7 +386,19 @@ pub fn record_revocation(
         detail,
         now_ms(),
     ) {
-        Ok(insight) => insight,
+        Ok(insight) => {
+            // 2026-12-21：正常记录吊销也打一条运行日志，方便排查。
+            // 此前只写 credential_health.json，用户侧完全看不见（W.177 真机实测时
+            // cf8aae64 rt 被 idsvc 预先吊销但工具侧无任何运行时提示）。
+            crate::modules::runtime_log::warn(
+                "credential",
+                format!(
+                    "凭据被吊销: product={product} region={region} account={account_id} \
+                     code={code:?} source={source} fingerprint={rt_fp:?} detail={detail}"
+                ),
+            );
+            insight
+        }
         Err(error) => {
             crate::modules::runtime_log::warn("credential", format!("记录凭据吊销失败: {error}"));
             None

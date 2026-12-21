@@ -1498,11 +1498,14 @@ fn close_workbuddy_macos_for(region: Region, timeout_secs: i64) -> Result<(), St
 /// - 出现过但随后消失（目标应用单例锁秒退特征 ~2s）→ 立即 Err。
 ///
 /// progress 可选：出现/确认阶段推送心跳，避免"正在启动…"长时间静默被误判卡死。
+/// electron_node_env：启动前从本进程环境里清掉的 `ELECTRON_RUN_AS_NODE` 原值
+/// （见 `launch_workbuddy_macos_for`）。仅用于把原因带进秒退错误详情。
 #[cfg(target_os = "macos")]
 fn validate_macos_startup_for(
     region: Region,
     app: &Path,
     progress: Option<&dyn Fn(&str)>,
+    electron_node_env: Option<&str>,
 ) -> Result<(), String> {
     let say = |msg: &str| {
         if let Some(p) = progress {
@@ -1543,10 +1546,22 @@ fn validate_macos_startup_for(
                 }
             }
         } else if seen_at.is_some() {
-            return Err(
-                "WorkBuddy 启动后立即退出，疑似残留单例锁。请手动打开一次 WorkBuddy 后再试。"
-                    .to_string(),
-            );
+            // 2026-12-21：原逻辑只等 .ips crash report（node 模式秒退无 crash 日志）。
+            // `ELECTRON_RUN_AS_NODE` 已在 `open` 之前清掉（见 `launch_workbuddy_macos_for`），
+            // 这里把**启动前**捕获到的原值拼进错误详情，区分「变量残留致秒退」与「真单例锁」。
+            // 注意不能在这里再读 `env::var`：变量此时已被清掉，读出来永远是 None
+            // （W.177 真机实测时本会话 shell 正好带这个残留）。
+            let (env_tip, env_hint) = match electron_node_env {
+                Some(value) => (
+                    format!("（启动前检测到残留 `ELECTRON_RUN_AS_NODE={value}`，已自动清除）"),
+                    "若仍失败，请在终端 `unset ELECTRON_RUN_AS_NODE` 后重试，",
+                ),
+                None => (String::new(), ""),
+            };
+            return Err(format!(
+                "WorkBuddy 启动后立即退出{env_tip}。{env_hint}\
+                 否则疑似残留单例锁，请手动打开一次 WorkBuddy 后重试。"
+            ));
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -1587,6 +1602,15 @@ fn launch_workbuddy_macos_for(
         let _ = wait_macos_patterns_empty(&bundle_patterns, Duration::from_secs(5));
     }
 
+    // 2026-12-21：事前防御。`ELECTRON_RUN_AS_NODE=1` 会让 Electron 以 Node 模式
+    // 启动即退（exit=0、无 crash），与包内残留的单例锁症状完全一致，导致 validator
+    // 误报（W.177 真机实测时本会话 shell 正好带这个残留）。
+    // 先记下原值再清：清完再读 `env::var` 只会得到 None，错误详情就拼不出这个值了。
+    let electron_node_env = std::env::var("ELECTRON_RUN_AS_NODE").ok();
+    if electron_node_env.is_some() {
+        std::env::remove_var("ELECTRON_RUN_AS_NODE");
+    }
+
     // open -n -a <app>：同步执行并检查退出码
     say("正在启动 WorkBuddy…");
     let app_lossy = app.to_string_lossy();
@@ -1613,7 +1637,7 @@ fn launch_workbuddy_macos_for(
         }
     }
 
-    validate_macos_startup_for(region, &app, progress)
+    validate_macos_startup_for(region, &app, progress, electron_node_env.as_deref())
 }
 
 // ---------------------------------------------------------------------------
