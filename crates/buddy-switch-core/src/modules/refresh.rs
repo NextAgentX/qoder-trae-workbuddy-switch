@@ -6,6 +6,8 @@
 //! **region 化**：新增 `*_for(region, …)` 变体；旧 CN 签名保留为薄包装。
 
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use crate::modules::account::{
@@ -13,7 +15,8 @@ use crate::modules::account::{
     update_refresh_result_if_unchanged_for,
 };
 use crate::modules::config::{
-    http_request, load_checkin_config, norm_ts, now_ms, RunFlagGuard, WORKBUDDY_API_PREFIX,
+    atomic_write, ensure_private_dir, http_request, load_checkin_config, norm_ts, now_ms,
+    store_dir, RunFlagGuard, WORKBUDDY_API_PREFIX,
 };
 use crate::modules::credential_health;
 use crate::modules::region::{region_spec, Region};
@@ -310,6 +313,159 @@ fn reconcile_latest_client_credentials_for(region: Region, account: &Value) -> O
     Some(updated)
 }
 
+// ---------------------------------------------------------------------------
+// 吊销退避（issue #317）：同一枚作废 rt 不在退避窗口内被反复打上游
+// ---------------------------------------------------------------------------
+
+/// 业务拒绝（12153 / 401 / 403）后，同一枚作废 refresh_token 的退避时长：6 小时。
+///
+/// 现场（#317）：被吊销账号每约 30 分钟被积分 / 网关链路拿同一枚旧 rt 重试一次，
+/// 单账号累计 59~64 条 revoked 事件。退避期内自动链路不再发刷新请求；客户端重新
+/// 登录换了令牌（rt 指纹变了）或退避到期后，才允许再试。
+const REVOCATION_BACKOFF_MS: i64 = 6 * 3600 * 1000;
+
+/// 退避台账文件名（`store_dir()` 下）。只存令牌指纹与截止时刻，不存令牌原文。
+const BACKOFF_STORE_FILE: &str = "revocation_backoff.json";
+
+fn backoff_store_path() -> PathBuf {
+    store_dir().join(BACKOFF_STORE_FILE)
+}
+
+fn backoff_key(region: Region, account: &Value) -> String {
+    format!("{}:{}", region.as_str(), account_identity(account))
+}
+
+fn load_backoff_entries() -> BTreeMap<String, Value> {
+    let Ok(text) = std::fs::read_to_string(backoff_store_path()) else {
+        return BTreeMap::new();
+    };
+    let root: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+    let Some(entries) = root.get("entries").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    entries
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn save_backoff_entries(entries: &BTreeMap<String, Value>) {
+    let root = json!({ "entries": entries });
+    if let Ok(text) = serde_json::to_string_pretty(&root) {
+        let _ = ensure_private_dir(&store_dir());
+        let _ = atomic_write(&backoff_store_path(), &text);
+    }
+}
+
+/// 若账号仍处于吊销退避窗口、且当前持有被吊销的那一枚 rt，返回退避截止时刻（毫秒）。
+///
+/// 令牌指纹已变（客户端重新登录 / 已回捕新代）⇒ 不再属于「同一枚旧 rt」，放行。
+fn revocation_backoff_until(region: Region, account: &Value, now: i64) -> Option<i64> {
+    let key = backoff_key(region, account);
+    let entry = load_backoff_entries().get(&key)?.clone();
+    let until = entry.get("coolingUntilMs").and_then(Value::as_i64)?;
+    if now >= until {
+        return None;
+    }
+    let revoked_fp = entry.get("rtFp").and_then(Value::as_str)?;
+    let current_rt = account
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if token_fingerprint(current_rt) != revoked_fp {
+        return None;
+    }
+    Some(until)
+}
+
+/// 记一次吊销退避：记录被吊销令牌的指纹与截止时刻。
+fn mark_revocation_backoff(region: Region, account: &Value, revoked_rt_fp: &str, now: i64) {
+    if revoked_rt_fp.is_empty() || revoked_rt_fp == "<empty>" {
+        return;
+    }
+    let key = backoff_key(region, account);
+    let mut entries = load_backoff_entries();
+    entries.insert(
+        key,
+        json!({
+            "revokedAt": now,
+            "coolingUntilMs": now.saturating_add(REVOCATION_BACKOFF_MS),
+            "rtFp": revoked_rt_fp,
+        }),
+    );
+    save_backoff_entries(&entries);
+}
+
+/// 刷新成功后清掉该账号的吊销退避（凭据已恢复）。
+fn clear_revocation_backoff(region: Region, account: &Value) {
+    let key = backoff_key(region, account);
+    let mut entries = load_backoff_entries();
+    if entries.remove(&key).is_some() {
+        save_backoff_entries(&entries);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 反方向凭据回写（issue #313 A84493）：轮换成功后同步给未运行的官方客户端
+// ---------------------------------------------------------------------------
+
+/// 客户端认证文件与目标账号是否同 uid 且仍是旧代（需要回写）。纯判定，便于单测。
+fn client_auth_needs_writeback(account: &Value, current: &Value) -> bool {
+    let current_uid = current
+        .get("uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let Some(uid) = account.get("uid").and_then(Value::as_str).map(str::trim) else {
+        return false;
+    };
+    if current_uid.is_empty() || current_uid != uid {
+        return false;
+    }
+    let current_rt = current
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let fresh_rt = account
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    !fresh_rt.is_empty() && current_rt != fresh_rt
+}
+
+/// 刷新成功后，把新代凭据回写到**未运行**的 WorkBuddy 客户端认证文件。
+///
+/// 背景（#313 最后一条评论）：BuddySwitch 先轮换 RT，随后启动的 WorkBuddy 5.13.2
+/// 客户端仍加载旧代 RT；旧代刷新 401 后客户端主动调 logout 吊销整族，连 BuddySwitch
+/// 手里的新代一起被 12153。仅当以下条件全部满足才回写：
+/// ① 客户端进程未运行（运行中不覆盖其内存态 / 并发写文件）；
+/// ② 认证文件存在、同 uid；③ 文件里仍是旧代 rt。
+/// 任一步不满足或写失败都只告警，不阻断刷新主流程。
+fn sync_fresh_credentials_to_client(region: Region, account: &Value) {
+    // 写前进程守卫：探测失败按「仍在运行」处理，拒绝写入（与会话写同一条纪律）。
+    if crate::modules::process::is_workbuddy_running_for_session_write(region) {
+        return;
+    }
+    let Some(current) = crate::modules::auth_file::import_from_auth_file_for(region) else {
+        return;
+    };
+    if !client_auth_needs_writeback(account, &current) {
+        return;
+    }
+    if let Err(error) = crate::modules::auth_file::write_account_to_auth_file_for(region, account) {
+        eprintln!("[refresh] 回写客户端认证文件失败（不阻断刷新）：{error}");
+    } else {
+        eprintln!(
+            "[refresh] 已把新代凭据回写客户端认证文件 region={} uid={}",
+            region.as_str(),
+            account
+                .get("uid")
+                .and_then(Value::as_str)
+                .unwrap_or("<no-uid>")
+        );
+    }
+}
+
 /// 取该 region 独立的保活运行标志。
 fn keepalive_running_flag(region: Region) -> &'static AtomicBool {
     match region {
@@ -557,6 +713,16 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
         persist_refresh_result(region, &mut reconciled, &refresh_snapshot, &on_disk);
         return reconciled;
     }
+    // ★ issue #317：已被上游吊销、且仍持有同一枚作废 rt 的账号，在退避窗口内不再拿
+    //   同一枚旧 rt 反复打上游（现场为每 30 分钟重试一次、单账号 59~64 条 revoked）。
+    //   退避只挂临时错误标记、不改写 needs_relogin 语义；令牌换掉或到期后自然放行。
+    if let Some(until) = revocation_backoff_until(region, &account, now_ms()) {
+        account["refresh_transient_error"] = json!(format!(
+            "凭据已被服务端吊销，退避至 {} 后再试（同一枚 refresh token 不再重复请求）",
+            until
+        ));
+        return account;
+    }
     let previous_access_token = account
         .get("access_token")
         .and_then(|value| value.as_str())
@@ -647,6 +813,8 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
         // 只要比对「本次指纹」与「该账号上一次成功轮换后的指纹」，就能立刻定性：
         // 相同 ⇒ 我们复用了已作废的令牌；不同 ⇒ 是外部（客户端 / 上游）吊销。
         if !transient {
+            // ★ issue #317：记入吊销退避，避免下一轮自动链路又拿同一枚旧 rt 打上游。
+            mark_revocation_backoff(region, &account, &rt_fp_before, now_ms());
             eprintln!(
                 "[refresh] 凭据被拒 region={} account={} code={code} rt_fp={} at_fp={} msg={}",
                 region.as_str(),
@@ -778,6 +946,8 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
             );
         }
     }
+    // 凭据已恢复：清掉之前记的吊销退避。
+    clear_revocation_backoff(region, &account);
     let on_disk = account.clone();
     persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
     // Windows 不执行 apiKeyHelper；当前 CLI 账号刷新后同步 settings env。
@@ -789,6 +959,9 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
             previous_access_token.as_deref(),
         );
     }
+    // ★ issue #313：轮换成功后，把新代凭据回写给未运行的官方客户端，避免客户端拿
+    //   旧代刷新 401 后主动 logout 吊销整族。失败只告警，不阻断刷新。
+    sync_fresh_credentials_to_client(region, &account);
     account
 }
 
@@ -1568,6 +1741,94 @@ mod tests {
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---------------------------------------------------------------------
+    // issue #317：吊销退避台账
+    // ---------------------------------------------------------------------
+
+    /// 退避只对「同一枚作废 rt」生效：指纹未变且在窗口内 ⇒ 拦截；换了令牌或到期 ⇒ 放行。
+    #[test]
+    fn revocation_backoff_blocks_same_rt_but_allows_token_change_or_expiry() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-backoff-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let now = 1_800_000_000_000_i64;
+        let account = json!({
+            "id": "acc-backoff",
+            "uid": "u-backoff",
+            "refresh_token": "RT-REVOKED",
+        });
+        let fp = token_fingerprint("RT-REVOKED");
+        mark_revocation_backoff(Region::Cn, &account, &fp, now);
+
+        // 窗口内、同一枚 rt ⇒ 退避中。
+        let until = revocation_backoff_until(Region::Cn, &account, now + 1000);
+        assert!(until.is_some(), "同一枚作废 rt 在退避窗口内必须被拦截");
+
+        // 客户端重登换了令牌 ⇒ 不再拦截。
+        let mut rotated = account.clone();
+        rotated["refresh_token"] = json!("RT-NEW");
+        assert!(
+            revocation_backoff_until(Region::Cn, &rotated, now + 1000).is_none(),
+            "令牌换掉后不应再被旧退避拦住"
+        );
+
+        // 退避到期 ⇒ 放行（允许再试一次）。
+        assert!(
+            revocation_backoff_until(Region::Cn, &account, now + REVOCATION_BACKOFF_MS + 1)
+                .is_none(),
+            "退避窗口结束后必须放行"
+        );
+
+        // 刷新成功后清台账。
+        clear_revocation_backoff(Region::Cn, &account);
+        assert!(
+            revocation_backoff_until(Region::Cn, &account, now + 1000).is_none(),
+            "清退避后必须放行"
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---------------------------------------------------------------------
+    // issue #313：轮换成功后向未运行客户端的反方向回写
+    // ---------------------------------------------------------------------
+
+    /// 回写判定只认「同 uid + 旧代 rt」；异 uid、同代、无 uid 都不写。
+    #[test]
+    fn client_auth_needs_writeback_only_matches_same_uid_old_generation() {
+        let account = json!({
+            "uid": "u-1",
+            "refresh_token": "RT-FRESH",
+        });
+        let same_old = json!({"uid": "u-1", "refresh_token": "RT-OLD"});
+        let same_new = json!({"uid": "u-1", "refresh_token": "RT-FRESH"});
+        let other = json!({"uid": "u-2", "refresh_token": "RT-OLD"});
+        let no_uid = json!({"refresh_token": "RT-OLD"});
+
+        assert!(client_auth_needs_writeback(&account, &same_old));
+        assert!(
+            !client_auth_needs_writeback(&account, &same_new),
+            "已是新代 ⇒ 不写"
+        );
+        assert!(
+            !client_auth_needs_writeback(&account, &other),
+            "异 uid ⇒ 不写"
+        );
+        assert!(
+            !client_auth_needs_writeback(&account, &no_uid),
+            "无 uid ⇒ 不写"
+        );
+        assert!(
+            !client_auth_needs_writeback(&json!({"refresh_token": "RT-FRESH"}), &same_old),
+            "账号自身无 uid ⇒ 不写"
+        );
     }
 
     /// 令牌指纹：稳定、定长、不可反推；空令牌有独立标记。
