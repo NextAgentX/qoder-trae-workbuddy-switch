@@ -385,7 +385,19 @@ pub fn record_revocation(
         detail,
         now_ms(),
     ) {
-        Ok(insight) => insight,
+        Ok(insight) => {
+            // 2026-12-21：正常记录吊销也打一条运行日志，方便排查。
+            // 此前只写 credential_health.json，用户侧完全看不见（W.177 真机实测时
+            // cf8aae64 rt 被 idsvc 预先吊销但工具侧无任何运行时提示）。
+            crate::modules::runtime_log::warn(
+                "credential",
+                format!(
+                    "凭据被吊销: product={product} region={region} account={account_id} \
+                     code={code:?} source={source} fingerprint={rt_fp:?} detail={detail}"
+                ),
+            );
+            insight
+        }
         Err(error) => {
             crate::modules::runtime_log::warn("credential", format!("记录凭据吊销失败: {error}"));
             None
