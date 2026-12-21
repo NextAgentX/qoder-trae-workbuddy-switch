@@ -1543,8 +1543,19 @@ fn validate_macos_startup_for(
                 }
             }
         } else if seen_at.is_some() {
+            // 进程曾出现过但很快消失：可能是真单例锁，也可能是子进程继承了
+            // `ELECTRON_RUN_AS_NODE=1` 之类的环境变量导致 Electron 秒退
+            // （exit=0、无 crash）。先移除已知元凶变量后重试一次；仍秒退再
+            // 报单例锁错误，避免 2026-12-20 真机实测那样的误报。
+            std::env::remove_var("ELECTRON_RUN_AS_NODE");
+            std::thread::sleep(Duration::from_millis(300));
+            let still_alive = !macos_pids_by_patterns(&main_patterns).is_empty();
+            if still_alive {
+                say("检测到可疑环境变量，已清除，正在重新确认…");
+                continue;
+            }
             return Err(
-                "WorkBuddy 启动后立即退出，疑似残留单例锁。请手动打开一次 WorkBuddy 后再试。"
+                "WorkBuddy 启动后立即退出。若此前有 `ELECTRON_RUN_AS_NODE` 等环境变量残留，先手动 `unset ELECTRON_RUN_AS_NODE` 再试；否则疑似残留单例锁，请手动打开一次 WorkBuddy 后重试。"
                     .to_string(),
             );
         }
@@ -1586,6 +1597,12 @@ fn launch_workbuddy_macos_for(
         kill_macos_pids(&bundle_pids);
         let _ = wait_macos_patterns_empty(&bundle_patterns, Duration::from_secs(5));
     }
+
+    // 2026-12-20 真机实测订正：本会话 shell 环境残留 `ELECTRON_RUN_AS_NODE=1`
+    // 会让 Electron 以 Node 模式启动即退（exit=0、无 crash、无新日志），被
+    // `validate_macos_startup_for` 误报为「疑似残留单例锁」。在此处强制移除，
+    // 避免继承父进程环境污染启动子进程。
+    std::env::remove_var("ELECTRON_RUN_AS_NODE");
 
     // open -n -a <app>：同步执行并检查退出码
     say("正在启动 WorkBuddy…");
