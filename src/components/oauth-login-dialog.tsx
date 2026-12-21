@@ -41,6 +41,9 @@ export function OAuthLoginDialog({ open, onOpenChange, region }: Props) {
   const [expiresIn, setExpiresIn] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [result, setResult] = useState<AccountMeta | null>(null);
+  /** 命中回收站守卫：本次凭据已暂存，可走显式恢复覆盖（#271）。 */
+  const [trashPending, setTrashPending] = useState(false);
+  const [restoring, setRestoring] = useState(false);
 
   // 打开时重置
   useEffect(() => {
@@ -51,6 +54,8 @@ export function OAuthLoginDialog({ open, onOpenChange, region }: Props) {
       setExpiresIn(null);
       setError("");
       setResult(null);
+      setTrashPending(false);
+      setRestoring(false);
     }
   }, [open]);
 
@@ -75,10 +80,16 @@ export function OAuthLoginDialog({ open, onOpenChange, region }: Props) {
              不关的话用户会以为「还在等」，而且它挡在主窗口前面。 */
           void closeAuthPage(authLabelRef.current);
           authLabelRef.current = null;
+          const pending =
+            Boolean(res.trashPending) || Boolean(res.error?.includes("回收站"));
           if (res.result) {
             await reconcileAccounts(region);
-            if (!cancelled) setResult(res.result);
+            if (!cancelled) {
+              setResult(res.result);
+              setTrashPending(false);
+            }
           } else if (!cancelled) {
+            setTrashPending(pending);
             setError(res.error || t("wbAccounts.dialog.oauthLoginFail"));
           }
           if (timer !== undefined) window.clearInterval(timer);
@@ -124,6 +135,23 @@ export function OAuthLoginDialog({ open, onOpenChange, region }: Props) {
     }
   }
 
+  /** 显式恢复：把暂存的回收站账号移出并覆盖为本次新凭据（#271）。 */
+  async function restoreFromTrash() {
+    if (!loginId) return;
+    setRestoring(true);
+    setError("");
+    try {
+      const saved = await api.oauthRestorePending(loginId, region);
+      await reconcileAccounts(region);
+      setTrashPending(false);
+      setResult(saved);
+    } catch (e) {
+      setError(api.asError(e));
+    } finally {
+      setRestoring(false);
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -165,7 +193,21 @@ export function OAuthLoginDialog({ open, onOpenChange, region }: Props) {
 
         {error && (
           <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
+            <AlertDescription>
+              <p>{error}</p>
+              {trashPending && (
+                <div className="mt-2 space-y-2">
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {t("wbAccounts.dialog.oauthTrashPending")}
+                  </p>
+                  <Button size="sm" onClick={restoreFromTrash} disabled={restoring}>
+                    {restoring
+                      ? t("wbAccounts.dialog.oauthStarting")
+                      : t("wbAccounts.dialog.oauthRestoreTrash")}
+                  </Button>
+                </div>
+              )}
+            </AlertDescription>
           </Alert>
         )}
 

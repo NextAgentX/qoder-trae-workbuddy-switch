@@ -326,6 +326,8 @@ export interface OAuthPollResult {
   done: boolean;
   result?: AccountMeta;
   error?: string;
+  /** 命中回收站守卫：本次采集凭据已暂存，可走「移出并更新凭据」显式恢复（#271）。 */
+  trashPending?: boolean;
 }
 
 /** 导出文件中的完整账号记录（含 token，仅导出命令返回；字段与账号库原始记录一致）。 */

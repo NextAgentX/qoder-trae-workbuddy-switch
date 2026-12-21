@@ -311,6 +311,8 @@ export const en = {
   "wbAccounts.dialog.oauthStart": "Start scan sign-in",
   "wbAccounts.dialog.oauthStarting": "Starting sign-in…",
   "wbAccounts.dialog.oauthCollected": "Account collected: {name}",
+  "wbAccounts.dialog.oauthTrashPending": "This account is in the trash. You can restore it and overwrite with the new credentials without re-authorizing.",
+  "wbAccounts.dialog.oauthRestoreTrash": "Restore from trash and update credentials",
   "wbAccounts.dialog.oauthLoginFail": "Sign-in failed",
   "wbAccounts.dialog.oauthClose": "Close",
   "wbAccounts.dialog.oauthDone": "Done",

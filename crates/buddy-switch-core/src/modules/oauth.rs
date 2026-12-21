@@ -22,6 +22,10 @@ struct OAuthInfo {
     done: bool,
     result: Option<Value>,
     error: Option<String>,
+    /// 命中回收站守卫时暂存的本次采集账号（含新凭据）。
+    ///
+    /// 随登录会话同生命周期：会话超时 / 关闭时一并清除，不留悬挂明文副本（issue #271）。
+    pending_account: Option<Value>,
 }
 
 static OAUTH_STATES: OnceLock<Mutex<HashMap<String, OAuthInfo>>> = OnceLock::new();
@@ -103,10 +107,16 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
             return json!({"done": true, "error": "登录请求与目标版本不匹配"});
         }
         if info.done {
-            return json!({"done": true, "result": info.result.clone(), "error": info.error.clone()});
+            return json!({
+                "done": true,
+                "result": info.result.clone(),
+                "error": info.error.clone(),
+                "trashPending": info.pending_account.is_some(),
+            });
         }
         if now_secs() > info.expires_at {
             info.done = true;
+            info.pending_account = None;
             info.error = Some("登录超时".to_string());
             return json!({"done": true, "error": "登录超时"});
         }
@@ -197,16 +207,24 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
         "createdAt": now_ms(),
     });
 
-    let account = match account::save_collected_account_for(region, account) {
+    let account = match account::save_collected_account_for(region, account.clone()) {
         Ok(saved) => saved,
         Err(error) => {
+            // 回收站守卫拦截：本次采集的凭据先暂存到会话上，不随错误丢弃；
+            // 小窗里用户点「移出并更新凭据」走显式恢复命令（issue #271）。
+            let trash_blocked = error.to_string().contains("回收站");
             let error = format!("保存账号失败: {error}");
             let mut map = oauth_states().lock().unwrap();
             if let Some(info) = map.get_mut(login_id) {
+                if trash_blocked {
+                    info.pending_account = Some(account.clone());
+                } else {
+                    info.pending_account = None;
+                }
                 info.done = true;
                 info.error = Some(error.clone());
             }
-            return json!({"done": true, "error": error});
+            return json!({"done": true, "error": error, "trashPending": trash_blocked});
         }
     };
 
@@ -219,6 +237,44 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
     drop(map);
 
     json!({"done": true, "result": result})
+}
+
+/// 显式恢复：把会话上暂存的回收站账号取出并用新凭据覆盖（issue #271）。
+///
+/// 仅由登录小窗的「移出并更新凭据」按钮触发；自动导入 / 刷新回写 / switch 回捕等
+/// 非显式路径不经过这里，回收站守卫仍在账号库侧保留。
+pub async fn oauth_restore_pending_for(region: Region, login_id: &str) -> Result<Value, String> {
+    let staged = {
+        let mut map = oauth_states().lock().unwrap();
+        let Some(info) = map.get_mut(login_id) else {
+            return Err("登录请求不存在或已过期".to_string());
+        };
+        if info.region != region {
+            return Err("登录请求与目标版本不匹配".to_string());
+        }
+        let Some(staged) = info.pending_account.take() else {
+            return Err("暂存凭据不存在或已过期，请重新授权".to_string());
+        };
+        staged
+    };
+
+    let saved = account::restore_and_overwrite_account_for(region, staged)?;
+    let meta = account::account_meta_for(region, &saved);
+
+    let mut map = oauth_states().lock().unwrap();
+    if let Some(info) = map.get_mut(login_id) {
+        info.done = true;
+        info.result = Some(meta.clone());
+        info.error = None;
+    }
+    drop(map);
+
+    Ok(meta)
+}
+
+/// CN 包装：显式恢复暂存账号。
+pub async fn oauth_restore_pending(login_id: &str) -> Result<Value, String> {
+    oauth_restore_pending_for(Region::Cn, login_id).await
 }
 
 fn oauth_profile_email(profile: &Value) -> Option<String> {
@@ -301,5 +357,70 @@ mod tests {
         let mut map = oauth_states().lock().unwrap();
         map.remove(&cn_login);
         map.remove(&global_login);
+    }
+
+    /// ★ issue #271：回收站拦截时暂存在会话上的凭据，经显式恢复命令落库；
+    /// 暂存取出后会话即清空，重复调用必须报错（不产生悬挂明文副本）。
+    #[tokio::test]
+    async fn restore_pending_writes_staged_credentials_and_clears_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-oauth-restore-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        // 回收站先有同 uid 旧账号（旧凭据 + 本地标注）。
+        let old = json!({
+            "id": "trash-id",
+            "uid": "u1",
+            "nickname": "旧昵称",
+            "access_token": "old-at",
+            "remark": "线下备注",
+        });
+        account::save_accounts_for(Region::Cn, &[old]).expect("seed");
+        account::delete_account_for(Region::Cn, "u1").expect("进回收站");
+
+        let login_id = format!("wb_test_{}", uuid::Uuid::new_v4().simple());
+        {
+            let mut map = oauth_states().lock().unwrap();
+            map.insert(
+                login_id.clone(),
+                OAuthInfo {
+                    region: Region::Cn,
+                    state: "state".to_string(),
+                    expires_at: now_secs() + OAUTH_TIMEOUT_SECONDS,
+                    pending_account: Some(json!({
+                        "uid": "u1",
+                        "nickname": "新昵称",
+                        "email": "new@example.com",
+                        "access_token": "new-at",
+                        "refresh_token": "new-rt",
+                    })),
+                    ..Default::default()
+                },
+            );
+        }
+
+        let meta = oauth_restore_pending_for(Region::Cn, &login_id)
+            .await
+            .expect("显式恢复应成功");
+        assert_eq!(meta["uid"], json!("u1"));
+
+        let live = account::load_accounts_for(Region::Cn);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0]["access_token"], "new-at");
+        assert_eq!(live[0]["remark"], "线下备注", "本地标注保留");
+        assert!(account::load_trash_for(Region::Cn).is_empty());
+
+        // 暂存已被取走：再次恢复必须报错，且不重新写库。
+        let second = oauth_restore_pending_for(Region::Cn, &login_id).await;
+        assert!(second.is_err(), "暂存清空后重复调用应报错");
+        assert_eq!(account::load_accounts_for(Region::Cn).len(), 1);
+
+        let mut map = oauth_states().lock().unwrap();
+        map.remove(&login_id);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

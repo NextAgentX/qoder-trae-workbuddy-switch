@@ -2822,6 +2822,167 @@ mod tests {
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// ★ issue #271：回收站账号重新 OAuth 后，显式「移出并更新凭据」必须用本次新凭据覆盖，
+    /// 同时保留回收站旧条目上的本地标注（备注 / 分组 / 最近使用时间 / 暂停标记）。
+    #[test]
+    fn restore_overwrite_replaces_credentials_and_keeps_local_labels() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-restore-overwrite-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        // 回收站里的旧条目：旧凭据 + 本地标注 + 本地 id / createdAt。
+        let old = json!({
+            "id": "trash-id",
+            "uid": "u1",
+            "nickname": "旧昵称",
+            "email": "old@example.com",
+            "access_token": "old-at",
+            "refresh_token": "old-rt",
+            "remark": "线下备注",
+            "groupName": "常用组",
+            "lastUsedAt": 999,
+            "automationPausedAt": 123,
+            "automationPausedReason": "手动暂停",
+            "createdAt": 5,
+        });
+        save_accounts_for(Region::Cn, &[old]).expect("seed");
+        delete_account_for(Region::Cn, "u1").expect("软删除进回收站");
+        assert!(load_accounts_for(Region::Cn).is_empty(), "live 应为空");
+        assert_eq!(load_trash_for(Region::Cn).len(), 1);
+
+        // 本次 OAuth 采集到的新凭据。
+        let staged = json!({
+            "uid": "u1",
+            "nickname": "新昵称",
+            "email": "new@example.com",
+            "access_token": "new-at",
+            "refresh_token": "new-rt",
+            "expiresAt": 777,
+        });
+
+        let saved = restore_and_overwrite_account_for(Region::Cn, staged).expect("显式恢复");
+        let live = load_accounts_for(Region::Cn);
+        assert_eq!(live.len(), 1, "恢复后 live 恰为 1 条");
+        let live = &live[0];
+
+        // 凭据 / 资料被新值覆盖。
+        assert_eq!(live["access_token"], "new-at");
+        assert_eq!(live["refresh_token"], "new-rt");
+        assert_eq!(live["nickname"], "新昵称");
+        assert_eq!(live["email"], "new@example.com");
+        assert_eq!(live["expiresAt"], 777);
+
+        // 本地标注与本地 id / createdAt 保留。
+        assert_eq!(live["remark"], "线下备注");
+        assert_eq!(live["groupName"], "常用组");
+        assert_eq!(live["lastUsedAt"], 999);
+        assert_eq!(live["automationPausedAt"], 123);
+        assert_eq!(live["automationPausedReason"], "手动暂停");
+        assert_eq!(live["id"], "trash-id");
+        assert_eq!(live["createdAt"], 5);
+
+        // 回收站条目已被删除。
+        assert!(load_trash_for(Region::Cn).is_empty(), "恢复后回收站应清空");
+        assert_eq!(saved["uid"], "u1");
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ★ issue #271 兜底：回收站条目已被过期 / 上限 sweep 清掉时，退化为普通新增写入 live，
+    /// 不能因为找不到旧条目就报错。
+    #[test]
+    fn restore_overwrite_falls_back_when_trash_entry_swept() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-restore-fallback-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        assert!(load_trash_for(Region::Cn).is_empty(), "回收站已被清空");
+        let staged = json!({
+            "uid": "u1",
+            "nickname": "兜底账号",
+            "email": "fallback@example.com",
+            "access_token": "fb-at",
+        });
+
+        restore_and_overwrite_account_for(Region::Cn, staged).expect("兜底新增");
+        let live = load_accounts_for(Region::Cn);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0]["access_token"], "fb-at");
+        assert_eq!(live[0]["nickname"], "兜底账号");
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ★ issue #271：live 已存在同身份记录时，覆盖凭据字段，但保留 live 侧的 id / 本地标注，
+    /// 不能被回收站旧条目覆盖。
+    #[test]
+    fn restore_overwrite_keeps_live_record_id_and_local_labels() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-restore-live-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        // live 现有记录：id / 标注以 live 为准。
+        let live_existing = json!({
+            "id": "live-id",
+            "uid": "u1",
+            "nickname": "现昵称",
+            "access_token": "live-old-at",
+            "remark": "现备注",
+            "lastUsedAt": 1,
+            "createdAt": 9,
+        });
+        save_accounts_for(Region::Cn, &[live_existing.clone()]).expect("seed live");
+
+        // 回收站旧条目（旧标注 / 旧 id）：先种进 live 再软删除进回收站。
+        let old = json!({
+            "id": "trash-id",
+            "uid": "u1",
+            "nickname": "旧昵称",
+            "access_token": "trash-old-at",
+            "remark": "旧备注",
+        });
+        save_accounts_for(Region::Cn, &[old]).expect("seed trash source");
+        delete_account_for(Region::Cn, "u1").expect("软删除进回收站");
+        // 注意：上一步把 live 里的同 uid 记录也一并软删了，重新种回 live。
+        save_accounts_for(Region::Cn, &[live_existing]).expect("重新种回 live");
+        assert_eq!(load_accounts_for(Region::Cn).len(), 1);
+        assert_eq!(load_trash_for(Region::Cn).len(), 1);
+
+        let staged = json!({
+            "uid": "u1",
+            "access_token": "new-at",
+            "refresh_token": "new-rt",
+        });
+
+        restore_and_overwrite_account_for(Region::Cn, staged).expect("显式恢复");
+        let live = load_accounts_for(Region::Cn);
+        assert_eq!(live.len(), 1);
+        let live = &live[0];
+
+        assert_eq!(live["access_token"], "new-at", "凭据被新值覆盖");
+        assert_eq!(live["refresh_token"], "new-rt");
+        // live 侧 id / 标注 / createdAt 保留。
+        assert_eq!(live["id"], "live-id");
+        assert_eq!(live["remark"], "现备注");
+        assert_eq!(live["lastUsedAt"], 1);
+        assert_eq!(live["createdAt"], 9);
+        assert!(load_trash_for(Region::Cn).is_empty());
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2993,6 +3154,106 @@ pub fn restore_account_for(region: Region, key: &str) -> Result<(), String> {
         write_accounts_unlocked(&live_path, &accounts)?;
         save_trash_to_path(&trash_path, &trash)?;
         Ok(Ok(()))
+    })
+    .map_err(|error| error.to_string())?
+}
+
+/// 显式「从回收站恢复并用暂存凭据覆盖」（issue #271）。
+///
+/// 与 [`restore_account_for`] 的差别：这是登录小窗里用户点按钮触发的**显式意图**，
+/// 一次完成：回收站条目取出 → 用 `staged` 的凭据 / 资料字段替换 → 写 live → 删 trash。
+/// 避免「恢复成功但新凭据没写进去」的中间态。
+///
+/// 匹配谓词沿用 `uid` / 邮箱身份（与采集合并同一套规则）：
+/// - 回收站命中条目：以该条目为基底，保留本地标注（remark / groupName / lastUsedAt /
+///   暂停自动任务等），覆盖凭据与资料字段；live 已有同身份记录时同样覆盖其凭据字段。
+/// - 回收站条目已被清掉（过期 / 上限 sweep）：兜底退化为普通新增 / 覆盖写入 live。
+///
+/// 自动导入、刷新回写、switch 回捕等非显式路径**不调用**本函数；回收站守卫仍保留在
+/// [`upsert_collected_account_for`] 内。
+pub fn restore_and_overwrite_account_for(region: Region, staged: Value) -> Result<Value, String> {
+    let live_path = accounts_file_for(region);
+    let trash_path = accounts_trash_file_for(region);
+    with_account_file_locks(&[&live_path, &trash_path], || {
+        let mut accounts = load_accounts_checked_locked(region, &live_path)?;
+        let mut trash = load_trash_for_mutation(&trash_path)?;
+
+        let staged_uid = get_str(&staged, "uid");
+        let staged_email = identity_email(&staged);
+        let matches_identity = |existing: &Value| {
+            if let Some(uid) = staged_uid.as_deref() {
+                return get_str(existing, "uid").as_deref() == Some(uid);
+            }
+            staged_email
+                .as_deref()
+                .is_some_and(|email| identity_email(existing).as_deref() == Some(email))
+        };
+
+        // 回收站命中条目作为基底（保留其本地标注与 id/createdAt）。
+        let trash_index = trash
+            .iter()
+            .position(|entry| matches_identity(&entry.account));
+        let mut base = match trash_index {
+            Some(index) => trash.remove(index).account,
+            None => staged.clone(),
+        };
+
+        // 用暂存凭据 / 资料覆盖；空值不落库，避免把旧凭据抹成 null。
+        let overwrite_if_present =
+            |base: &mut Value, staged: &Value, key: &str| match staged.get(key) {
+                Some(Value::Null) | None => {}
+                Some(Value::String(v)) if v.trim().is_empty() => {}
+                Some(value) => base[key] = value.clone(),
+            };
+        for key in [
+            "access_token",
+            "refresh_token",
+            "token_type",
+            "domain",
+            "expiresAt",
+            "refreshExpiresAt",
+            "auth_raw",
+            "profile_raw",
+            "nickname",
+            "email",
+            "enterpriseName",
+            "enterpriseId",
+        ] {
+            overwrite_if_present(&mut base, &staged, key);
+        }
+
+        // live 已有同身份记录：覆盖其凭据字段，保留其 id / createdAt / 本地标注。
+        if let Some(live_index) = accounts.iter().position(|a| matches_identity(a)) {
+            let existing = &accounts[live_index];
+            if let Some(existing_id) = nonempty_field(existing, "id") {
+                base["id"] = Value::String(existing_id.to_string());
+            }
+            if let Some(created_at) = existing.get("createdAt").cloned() {
+                base["createdAt"] = created_at;
+            }
+            for key in [
+                "remark",
+                "groupName",
+                "lastUsedAt",
+                "automationPausedAt",
+                "automationPausedReason",
+            ] {
+                if let Some(value) = existing.get(key).cloned() {
+                    base[key] = value;
+                }
+            }
+            accounts[live_index] = base.clone();
+        } else {
+            accounts.push(base.clone());
+        }
+
+        if region == Region::Cn {
+            accounts = normalize_workbuddy_accounts(&accounts);
+        }
+        // 先写 live，再删 trash：中途失败时账号至少还在一边。
+        write_accounts_unlocked(&live_path, &accounts)?;
+        save_trash_to_path(&trash_path, &trash)?;
+        Ok(Ok(base))
     })
     .map_err(|error| error.to_string())?
 }
