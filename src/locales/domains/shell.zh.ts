@@ -479,6 +479,7 @@ export const zh = {
   "settings.credentialHealth.verdictUnknown": "无法归因",
   "settings.credentialHealth.lastRefresh": "刷新：{time}",
   "settings.credentialHealth.lastRevoke": "吊销：{time}",
+  "settings.credentialHealth.lastRevokeReason": "吊销原因：{reason}",
 
   // ---- 设置页「日志」分区 · 运行日志卡片（runtime-log-card.tsx）----
   // ⚠️ 这份是**本工具自己**的日志（网关起不来 / 切号失败 / panic）。

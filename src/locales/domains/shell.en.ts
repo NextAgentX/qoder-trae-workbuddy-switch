@@ -467,6 +467,7 @@ export const en = {
   "settings.credentialHealth.verdictUnknown": "Unknown",
   "settings.credentialHealth.lastRefresh": "Refresh: {time}",
   "settings.credentialHealth.lastRevoke": "Revoke: {time}",
+  "settings.credentialHealth.lastRevokeReason": "Revoke reason: {reason}",
 
   // ⚠️ This is THIS TOOL's own log (gateway startup, account switch, background tasks, panics).
   //    It is a different thing from the gateway request log (JSON, for statistics) and from the

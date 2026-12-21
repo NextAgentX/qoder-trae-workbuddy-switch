@@ -183,6 +183,11 @@ export function CredentialHealthCard({ region }: { region?: Region }) {
                         <td className="px-3 py-2 text-muted-foreground">
                           <div>{t("settings.credentialHealth.lastRefresh", { time: relative(account.lastRefreshAt) })}</div>
                           <div>{t("settings.credentialHealth.lastRevoke", { time: relative(account.lastRevokeAt) })}</div>
+                          {account.lastRevokeReason ? (
+                            <div className="break-all text-[11px] leading-4 text-destructive/90">
+                              {t("settings.credentialHealth.lastRevokeReason", { reason: account.lastRevokeReason })}
+                            </div>
+                          ) : null}
                         </td>
                       </tr>
                     );
