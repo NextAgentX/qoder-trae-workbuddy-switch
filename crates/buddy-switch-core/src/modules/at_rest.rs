@@ -299,7 +299,11 @@ pub fn decrypt_field(envelope_b64: &str, protector_key: &[u8; 32]) -> Result<Str
 
 /// 客户端可执行文件路径（Windows 为 exe；macOS 为 `.app` 内的可执行体）。
 ///
-/// macOS 下 `workbuddy_app_path_for` 返回 `.app` 包路径，`ELECTRON_RUN_AS_NODE`
+/// 探针走专用候选表（[`crate::modules::auth_file::workbuddy_probe_app_path_for`]）：
+/// 5.13.1 的 Electron 主程序在 `versions\<ver>\WorkBuddy-app.exe`，at-rest 标记
+/// 也在它里面；与启动目标表分离，避免拿根目录启动器去解信封（issue #289）。
+///
+/// macOS 下探针路径返回 `.app` 包路径，`ELECTRON_RUN_AS_NODE`
 /// 需要包内可执行体，故名称取自 `Info.plist` 的 `CFBundleExecutable`
 /// （[`crate::modules::process::bundle_executable`]）。
 ///
@@ -311,7 +315,7 @@ pub fn decrypt_field(envelope_b64: &str, protector_key: &[u8; 32]) -> Result<Str
 /// plist 不可读时回落为按包名拼接。该路径仅在 bundle 结构异常时生效，
 /// 由调用方的 `exe.exists()` 判定。
 pub fn client_executable_for(region: Region) -> PathBuf {
-    let path = crate::modules::auth_file::workbuddy_app_path_for(region);
+    let path = crate::modules::auth_file::workbuddy_probe_app_path_for(region);
     #[cfg(target_os = "macos")]
     {
         if path.extension().and_then(|e| e.to_str()) == Some("app") {

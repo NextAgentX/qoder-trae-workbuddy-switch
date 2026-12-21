@@ -266,6 +266,48 @@ pub fn workbuddy_app_path_for(region: Region) -> PathBuf {
     }
 }
 
+/// at-rest 取钥探针专用客户端路径（issue #289）。
+///
+/// 与 [`workbuddy_app_path_for`]（启动/诊断语义）分开：探针要起的是带 Electron
+/// 运行时的主程序（5.13.1 起在 `versions\<ver>\WorkBuddy-app.exe`），不是安装根目录
+/// 启动器；两张候选表分离后，启动语义不受影响。
+pub fn workbuddy_probe_app_path_for(region: Region) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    return crate::modules::process::macos_workbuddy_app_path_for(region);
+
+    #[cfg(target_os = "windows")]
+    {
+        // 探测顺序：运行进程 Path → 缓存 → 注册表 → 安装根目录 → versions 目录扫描。
+        if let Some(exe) = crate::modules::process::windows_workbuddy_probe_exe_path_for(region) {
+            return exe;
+        }
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let (folder, launcher, versioned_app) = match region {
+            Region::Cn => ("WorkBuddy", "WorkBuddy.exe", "WorkBuddy-app.exe"),
+            Region::Global => ("WorkBuddyAI", "WorkBuddyAI.exe", "WorkBuddyAI.exe"),
+        };
+        // 兜底优先版本化主程序；其不存在时回落启动器路径（供 `.exists()` 与文案使用）。
+        let versioned = std::path::Path::new(&local)
+            .join("Programs")
+            .join(folder)
+            .join("versions")
+            .join(versioned_app);
+        if versioned.exists() {
+            return versioned;
+        }
+        std::path::Path::new(&local)
+            .join("Programs")
+            .join(folder)
+            .join(launcher)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = region;
+        PathBuf::from("/usr/bin/workbuddy")
+    }
+}
+
 /// 读取认证文件 JSON；不存在或解析失败返回 None。
 pub fn read_auth_file() -> Option<Value> {
     read_auth_file_for(Region::Cn)
