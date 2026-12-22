@@ -877,7 +877,14 @@ async function httpCall<T>(cmd: string, args?: Record<string, unknown>): Promise
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.message || data.error || t("shared.api.requestFailed", { status: res.status }));
+    // 非 2xx 的错误体同样是「错误字符串」的通道（webui 的 `json_err(String)`），
+    // 带结构尾时要在这里按当前语言裁决并剥尾，不然会把 `U+001F` 与码原样抛给界面。
+    const message = data.message || data.error;
+    throw new Error(
+      typeof message === "string" && message
+        ? localizeError(message)
+        : t("shared.api.requestFailed", { status: res.status }),
+    );
   }
   // 数据带上来的错误（`error` / `warning` 这类字段）在**这里**统一本地化，
   // 而不是靠每个渲染点自己记得剥结构尾 —— 见 `error-code.ts` 的说明。

@@ -1,3 +1,4 @@
+use buddy_switch_core::modules::error_code::{decode_wire, ErrorCode};
 use buddy_switch_core::modules::risk_control::{
     AccountRiskState, RiskControlSettings, RiskOutcome, RiskScope, RiskStore,
 };
@@ -175,6 +176,10 @@ fn malformed_risk_state_fails_closed() {
 
 /// ★ issue #336：暂停账号的准入错误会原样展示在账号卡片 / 刷新错误里（调用方再加
 /// 「风控准入拦截：」前缀），必须是能照着操作的中文，不能再是 `account automation paused: …`。
+///
+/// ★ 同一句文案还要能按界面语言切换（中 / 英）：错误串带结构尾（错误码
+/// `risk.account_paused` + `{reason}` 参数），中文界面取 `decode_wire(...).text`，
+/// 英文界面由前端 `src/locales/errors.en.ts` 的模板重新渲染。前缀拼在文本侧不影响解码。
 #[test]
 fn paused_account_error_is_actionable_chinese() {
     let dir = tempfile::tempdir().unwrap();
@@ -190,12 +195,28 @@ fn paused_account_error_is_actionable_chinese() {
         )
         .unwrap();
 
-    let error = store
+    let raw = store
         .begin_request_at(&scope("workbuddy", "cn"), "uid-paused", &settings(), 2_000)
         .err()
         .expect("暂停账号必须被准入拒绝");
+    // 调用方（积分 / 刷新 / 签到等）会拼「风控准入拦截：」前缀，结构尾在末尾仍可解码。
+    let decoded = decode_wire(&format!("风控准入拦截：{raw}"));
+    assert_eq!(
+        decoded.code,
+        Some(ErrorCode::RiskAccountPaused),
+        "暂停准入错误必须带错误码，前端才能按语言重渲染：{raw:?}"
+    );
+    assert_eq!(
+        decoded.params,
+        vec![(
+            "reason".to_string(),
+            "401 该账号的登录凭据被服务端拒绝".to_string()
+        )],
+        "英文模板需要 reason 参数：{raw:?}"
+    );
+    let error = decoded.text;
     assert!(
-        error.contains("该账号已被请求风控暂停"),
+        error.starts_with("风控准入拦截：该账号已被请求风控暂停"),
         "应说明是本地请求风控暂停：{error}"
     );
     assert!(
@@ -211,7 +232,7 @@ fn paused_account_error_is_actionable_chinese() {
         "应说明新凭据入库可自动恢复：{error}"
     );
     assert!(
-        !error.contains("account automation paused"),
+        !error.contains("account automation paused") && !raw.contains("account automation paused"),
         "不得再泄漏内部英文错误：{error}"
     );
 }

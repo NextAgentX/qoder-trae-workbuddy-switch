@@ -21,11 +21,23 @@ pub fn admit_request(
         .as_ref()
         .map_err(|error| format!("risk state unavailable: {error}"))?;
     let scope = RiskScope::new(product, region)?;
-    if product == "qoder" {
+    let admitted = if product == "qoder" {
         store.begin_request_ignoring_cooling_at(&scope, account_id, &settings, now_ms)
     } else {
         store.begin_request_at(&scope, account_id, &settings, now_ms)
-    }
+    };
+    admitted.map_err(plain_admission_error)
+}
+
+/// 去掉 core 准入错误可能带的**错误码结构尾**（`文本␟码␟参数JSON`，见
+/// `buddy_switch_core::modules::error_code`）。
+///
+/// 结构尾只服务于 Buddy Switch 自己的界面（按当前语言重新渲染同一条错误）；
+/// 网关这一层的错误文案会被拼进 OpenAI / Anthropic 错误体回给**外部** LLM 客户端
+/// （`routes/relay.rs` 的 `GatewayError::Upstream`），控制字符与内部码不能出门。
+/// 剥尾后与引入错误码之前逐字节一致（后端中文原文）。
+fn plain_admission_error(error: String) -> String {
+    buddy_switch_core::modules::error_code::decode_wire(&error).text
 }
 
 /// Exclude accounts with persisted risk states before the pool chooses one.
@@ -219,6 +231,33 @@ pub fn recover_account(
 mod tests {
     use super::*;
     use buddy_switch_core::modules::risk_control::{AccountRiskState, RiskOutcome};
+
+    /// ★ issue #336：core 的错误码结构尾只给 Buddy Switch 自己的界面用，
+    /// 网关回给外部 LLM 客户端的错误体里不得出现控制字符或内部码。
+    #[test]
+    fn plain_admission_error_strips_the_wire_tail() {
+        let raw = buddy_switch_core::modules::error_code::AppError::new(
+            buddy_switch_core::modules::error_code::ErrorCode::RiskAccountPaused,
+            "该账号已被请求风控暂停（原因：401）",
+        )
+        .with("reason", "401")
+        .to_wire();
+        let plain = plain_admission_error(format!("请求被风控准入拦截：{raw}"));
+        assert_eq!(
+            plain,
+            "请求被风控准入拦截：该账号已被请求风控暂停（原因：401）"
+        );
+        assert!(
+            !plain.contains('\u{1f}'),
+            "结构尾泄漏给外部客户端: {plain:?}"
+        );
+        assert!(!plain.contains("risk.account_paused"));
+        // 无结构尾的普通错误原样返回。
+        assert_eq!(
+            plain_admission_error("request rate limit reached".into()),
+            "request rate limit reached"
+        );
+    }
 
     #[test]
     fn persisted_pause_excludes_the_account_before_pool_selection() {

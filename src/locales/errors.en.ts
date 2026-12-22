@@ -27,7 +27,8 @@ export type ErrorCodeId =
   | "permission.denied"
   | "client.settings.process_running"
   | "client.settings.parse_failed"
-  | "client.settings.write_failed";
+  | "client.settings.write_failed"
+  | "risk.account_paused";
 
 export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "net.transport.timeout": "Connection timed out: {chain}",
@@ -42,6 +43,10 @@ export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "client.settings.parse_failed":
     "Failed to parse the client's settings.json ({path}). The file may be corrupted; nothing was written.",
   "client.settings.write_failed": "Failed to write the client's settings.json ({path}).",
+  // issue #336 / #259：账号被本地「请求风控」暂停（`risk_control.rs` 的 Paused 准入错误）。
+  // `{reason}` 是上游/内部给出的暂停原因原文（多为中文，保留原样）。
+  "risk.account_paused":
+    "This account was paused by request risk control (reason: {reason}). Go to Gateway → Account pool and click \"Resume\", or sign in again / import fresh credentials from the client to recover automatically.",
 };
 
 /** 运行期校验：把后端下发的任意字符串收紧为本版本认识的码。 */

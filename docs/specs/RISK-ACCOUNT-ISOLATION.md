@@ -32,7 +32,7 @@ WorkBuddy 切换时向官方客户端写入当前账号的认证快照；账号�
 - WorkBuddy token 刷新成功时调用 `recover_platform_account`。
 - 换代的新凭据入库成功时（重新 OAuth 登录、在官方客户端重新登录后「从客户端导入」、粘贴新凭据、切走前回捕客户端登录态，以及回收站显式恢复覆盖）：`access_token` 或 `refresh_token` 与库中不同才算换代，`save_collected_account_for` / `restore_and_overwrite_account_for` 随后清除该 uid 在对应区域的暂停；同一枚已被拒的旧凭据重复导入不清除，避免「清暂停 → 立刻再 401 → 再暂停」来回抖动。`risk_control.json` 不存在（未开启请求风控）时静默跳过，不创建文件。
 
-暂停期间的准入错误以可操作的中文展示：`该账号已被请求风控暂停（原因：<上游原因>）；请到「网关 → 账号池」点「解除暂停」，或重新登录 / 从客户端导入新凭据后自动恢复`（调用方仍会加「风控准入拦截：」前缀）。
+暂停期间的准入错误以可操作的中文兜底，并带错误码结构尾供界面按当前语言重渲染（issue #336）：中文原文 `该账号已被请求风控暂停（原因：<上游原因>）；请到「网关 → 账号池」点「解除暂停」，或重新登录 / 从客户端导入新凭据后自动恢复`（调用方仍会加「风控准入拦截：」前缀），码为 `risk.account_paused`、参数 `reason`（`crates/buddy-switch-core/src/modules/error_code.rs`）；英文界面由 `src/locales/errors.en.ts` 的模板渲染成英文，中文界面直接用后端原文。网关回给外部 LLM 客户端（OpenAI / Anthropic 错误体）的文案在 `crates/buddy-switch-gateway/src/risk_controls.rs` 的 `admit_request` 剥掉结构尾，只保留上述中文原文，不泄漏控制字符或内部码。
 
 POST 发生超时或连接中断时，上游是否已处理通常无法确定；这类请求不会自动重放。客户端主动发起的新请求仍会经过网关准入和平台自身限制。
 

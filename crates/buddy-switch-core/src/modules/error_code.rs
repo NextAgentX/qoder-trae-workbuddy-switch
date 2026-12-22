@@ -68,6 +68,12 @@ pub enum ErrorCode {
     ///
     /// 参数 `{path}`：目标文件路径。
     ClientSettingsWriteFailed,
+    /// 账号被本地「请求风控」暂停（issue #336 / #259）。
+    ///
+    /// 会原样挂在账号卡片 / 刷新错误 / 签到与积分返回值上；调用方通常还会再加
+    /// 「风控准入拦截：」前缀，结构尾在末尾因此仍能正常解码。
+    /// 参数 `{reason}`：暂停原因（上游或内部给出的原文，中文原文里已内嵌）。
+    RiskAccountPaused,
 }
 
 impl ErrorCode {
@@ -82,6 +88,7 @@ impl ErrorCode {
             ErrorCode::ClientSettingsProcessRunning => "client.settings.process_running",
             ErrorCode::ClientSettingsParseFailed => "client.settings.parse_failed",
             ErrorCode::ClientSettingsWriteFailed => "client.settings.write_failed",
+            ErrorCode::RiskAccountPaused => "risk.account_paused",
         }
     }
 
@@ -96,6 +103,7 @@ impl ErrorCode {
             "client.settings.process_running" => Some(ErrorCode::ClientSettingsProcessRunning),
             "client.settings.parse_failed" => Some(ErrorCode::ClientSettingsParseFailed),
             "client.settings.write_failed" => Some(ErrorCode::ClientSettingsWriteFailed),
+            "risk.account_paused" => Some(ErrorCode::RiskAccountPaused),
             _ => None,
         }
     }
@@ -328,6 +336,7 @@ mod tests {
             ErrorCode::NetTransportConnect,
             ErrorCode::NetTransportBody,
             ErrorCode::NetTransportOther,
+            ErrorCode::RiskAccountPaused,
         ];
         let mut seen = Vec::new();
         for code in all {
@@ -336,7 +345,7 @@ mod tests {
             assert!(!seen.contains(&id), "标识重复: {id}");
             seen.push(id);
         }
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 5);
     }
 
     #[test]
