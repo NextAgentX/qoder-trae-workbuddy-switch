@@ -205,6 +205,12 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
         "auth_raw": data,
         "profile_raw": acc_data,
         "createdAt": now_ms(),
+        // ★ issue #335：刚扫码登录拿到的代次同样受「最小自动刷新间隔」保护
+        //   （`refresh::recently_refreshed` 只认 `refreshedAt`）。缺这个字段时，
+        //   默认 keepalive_days=0 的保活会把刚登录的账号当成「从没刷新过」，
+        //   立刻拿这枚全新的 refresh token 再轮换一次 —— 官方客户端手里的同族旧代
+        //   随即失效并被整族吊销（刚登录就 401）。
+        "refreshedAt": now_ms(),
     });
 
     let account = match account::save_collected_account_for(region, account.clone()) {

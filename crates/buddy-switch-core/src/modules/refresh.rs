@@ -410,6 +410,11 @@ fn clear_revocation_backoff(region: Region, account: &Value) {
 // ---------------------------------------------------------------------------
 
 /// 客户端认证文件与目标账号是否同 uid 且仍是旧代（需要回写）。纯判定，便于单测。
+///
+/// ★ issue #335：除了「同 uid + 不同 rt」，还要求**我方这一代并不比客户端旧**。
+/// 只看 rt 是否相同是不够的 —— 若客户端文件里已经是**更新一代**（并发轮换 / 已回捕），
+/// 把手里这一代写回去等于让客户端回退到被轮换掉的旧代，它下一次续期就会触发
+/// reuse detection，把整族令牌吊销（「刚登录就 401，然后凭据被服务端拒绝」）。
 fn client_auth_needs_writeback(account: &Value, current: &Value) -> bool {
     let current_uid = current
         .get("uid")
@@ -430,7 +435,69 @@ fn client_auth_needs_writeback(account: &Value, current: &Value) -> bool {
         .get("refresh_token")
         .and_then(Value::as_str)
         .unwrap_or("");
-    !fresh_rt.is_empty() && current_rt != fresh_rt
+    if fresh_rt.is_empty() || current_rt == fresh_rt {
+        return false;
+    }
+    // 客户端文件里的代次明显更新（access 到期更晚）⇒ 绝不回写覆盖，避免降级回退。
+    if let (Some(fresh_exp), Some(current_exp)) = (
+        epoch_ms(account.get("expiresAt")),
+        epoch_ms(current.get("expiresAt")),
+    ) {
+        if current_exp > fresh_exp {
+            return false;
+        }
+    }
+    true
+}
+
+/// 账号与「客户端当前登录态」是否指向**同一个 uid**（同一条令牌族的共同持有人）。
+fn shares_client_account(account: &Value, current: Option<&Value>) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    let uid = account
+        .get("uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if uid.is_empty() {
+        return false;
+    }
+    current
+        .get("uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(|current_uid| current_uid == uid)
+        .unwrap_or(false)
+}
+
+/// 官方 WorkBuddy 客户端**正在运行**，且其认证文件里登录的是**同一个 uid**。
+///
+/// ★ issue #335（「刚登录的账号直接弹出 401 认证失败，然后账号就凭据被服务端拒绝」）：
+/// 上游 refresh token 一次性轮换 + reuse detection（整族吊销）。客户端运行期间只把
+/// 当前代次放在内存里，磁盘认证文件要等它自己刷新才更新；此时 BuddySwitch 再提交
+/// refresh token 完成一次轮换，客户端手里的旧代立刻变成「已被用过的旧代」——它下一次
+/// 请求 401 → 自己拿旧代续期 401 → 主动 logout，把**整族**吊销，BuddySwitch 刚拿到
+/// 的新代也一起被 12153。写回磁盘对它无效（内存态读不到）；唯一安全的做法是本轮
+/// **不轮换**：等客户端自己轮换（落盘后由 `reconcile_latest_client_credentials_for`
+/// 回捕），或客户端退出后再由 `sync_fresh_credentials_to_client` 反向回写。
+///
+/// 进程探测失败按「在跑」处理 —— 与写前守卫同一条保守纪律。
+fn client_owns_live_generation_for(region: Region, account: &Value) -> bool {
+    if account
+        .get("uid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        return false;
+    }
+    if !crate::modules::process::is_workbuddy_running_for_session_write(region) {
+        return false;
+    }
+    let current = crate::modules::auth_file::import_from_auth_file_for(region);
+    shares_client_account(account, current.as_ref())
 }
 
 /// 刷新成功后，把新代凭据回写到**未运行**的 WorkBuddy 客户端认证文件。
@@ -786,6 +853,17 @@ pub async fn refresh_account_token_for(
             .unwrap_or_else(|| "缺少 refresh token，无法刷新，需重新登录".to_string()));
         let on_disk = account.clone();
         persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
+        return account;
+    }
+    // ★ issue #335：官方 WorkBuddy 客户端正在运行、且登录的就是同一个 uid ⇒ 本轮
+    //   不提交 refresh token。运行中的客户端只把当前代次放在内存里，BuddySwitch
+    //   一旦轮换，它手上的旧代在下一个请求/续期时就被判失效 → 客户端主动 logout
+    //   吊销整族（现象：刚登录的账号直接 401，随后「该账号的登录凭据被服务端拒绝」）。
+    //   不落 needs_relogin、不记吊销退避：等客户端自己轮换（回捕新代）或退出（反向回写）。
+    if client_owns_live_generation_for(region, &account) {
+        account["refresh_transient_error"] = json!(
+            "官方 WorkBuddy 客户端正在运行并登录同一账号，本轮不轮换 refresh token（避免旧代失效导致整族被吊销）；客户端刷新后会自动回捕新代"
+        );
         return account;
     }
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
@@ -1886,6 +1964,57 @@ mod tests {
             !client_auth_needs_writeback(&json!({"refresh_token": "RT-FRESH"}), &same_old),
             "账号自身无 uid ⇒ 不写"
         );
+    }
+
+    /// ★ issue #335：客户端文件已是**更新一代**（expiresAt 更晚）时绝不回写。
+    ///
+    /// 只看「rt 不同」会把手里这一代写回去 = 让客户端回退到已被轮换的旧代，
+    /// 它下一次续期即触发 reuse detection，整族令牌一起被吊销。
+    #[test]
+    fn client_auth_needs_writeback_refuses_to_downgrade_newer_client_generation() {
+        let account = json!({
+            "uid": "u-1",
+            "refresh_token": "RT-FRESH",
+            "expiresAt": 1_800_000_000_000_i64,
+        });
+        let older_client = json!({
+            "uid": "u-1",
+            "refresh_token": "RT-OLD",
+            "expiresAt": 1_799_000_000_000_i64,
+        });
+        let newer_client = json!({
+            "uid": "u-1",
+            "refresh_token": "RT-CLIENT",
+            "expiresAt": 1_801_000_000_000_i64,
+        });
+        assert!(
+            client_auth_needs_writeback(&account, &older_client),
+            "我方代次更新 ⇒ 回写"
+        );
+        assert!(
+            !client_auth_needs_writeback(&account, &newer_client),
+            "客户端代次更新 ⇒ 绝不回写降级"
+        );
+    }
+
+    /// ★ issue #335：客户端运行中共生判定 —— 只认同一个 uid（空 uid / 无登录态不拦）。
+    #[test]
+    fn shares_client_account_matches_same_uid_only() {
+        let account = json!({"uid": "u-1"});
+        assert!(shares_client_account(
+            &account,
+            Some(&json!({"uid": "u-1"}))
+        ));
+        assert!(!shares_client_account(
+            &account,
+            Some(&json!({"uid": "u-2"}))
+        ));
+        assert!(!shares_client_account(&account, Some(&json!({}))));
+        assert!(!shares_client_account(&account, None));
+        assert!(!shares_client_account(
+            &json!({"uid": ""}),
+            Some(&json!({"uid": "u-1"}))
+        ));
     }
 
     /// 令牌指纹：稳定、定长、不可反推；空令牌有独立标记。

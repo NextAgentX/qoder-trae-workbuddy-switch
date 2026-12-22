@@ -466,13 +466,21 @@ pub fn build_auth_obj(acc: &Value) -> Value {
             "expiresIn".to_string(),
             json!(((expires_at - now) / 1000).max(0)),
         );
-        let refresh_exp = raw
-            .and_then(|r| r.get("refreshExpiresAt"))
-            .and_then(|v| v.as_i64())
+        // refresh 到期时间：账号库字段（轮换后最新）> auth_raw 顶层 > 内层 auth 既有值 >
+        // 回落 access 到期。★ issue #335：旧实现只看 `raw.refreshExpiresAt` —— 对「从
+        // 客户端导入」的账号，`auth_raw` 是四段根对象、字段在内层 `auth` 里，取不到就
+        // 退回 expires_at；且 `obj` 已含旧值就从不覆盖 ⇒ 轮换回写后客户端看到的仍是
+        // 旧刷新到期，`refreshExpiresIn` 还被写成 access 生命周期。
+        let refresh_exp = acc
+            .get("refreshExpiresAt")
+            .and_then(Value::as_i64)
+            .or_else(|| {
+                raw.and_then(|r| r.get("refreshExpiresAt"))
+                    .and_then(Value::as_i64)
+            })
+            .or_else(|| obj.get("refreshExpiresAt").and_then(Value::as_i64))
             .unwrap_or(expires_at);
-        if !obj.contains_key("refreshExpiresAt") {
-            obj.insert("refreshExpiresAt".to_string(), json!(refresh_exp));
-        }
+        obj.insert("refreshExpiresAt".to_string(), json!(refresh_exp));
         obj.insert(
             "refreshExpiresIn".to_string(),
             json!(((refresh_exp - now) / 1000).max(0)),
@@ -731,6 +739,11 @@ fn imported_account_from_root(root: Value) -> Option<Value> {
         "auth_raw": root,
         "profile_raw": account_obj,
         "createdAt": now_ms(),
+        // ★ issue #335：导入/新登录拿到的这一代凭据视为「刚取得的新代」，受
+        //   `refresh::recently_refreshed` 的最小自动刷新间隔保护，避免下一轮保活
+        //   （keepalive_days 默认 0 = 无条件刷新）立刻把它再轮换一次、把同族客户端
+        //   手里的旧代顶成「已作废」而触发整族吊销。
+        "refreshedAt": now_ms(),
     }))
 }
 
@@ -1191,6 +1204,72 @@ mod tests {
         // 空串视为缺失 ⇒ 落到 `account.nickname`；明文仍走 trim。
         assert_eq!(account["nickname"], "小明");
         assert_eq!(account["access_token"], "plain-token");
+    }
+
+    /// ★ issue #335：导入拿到的这一代凭据必须带 `refreshedAt`。
+    ///
+    /// 缺这个字段时 `refresh::recently_refreshed` 判 false，默认 keepalive_days=0
+    /// 的无条件保活会把刚登录/刚导入的账号立刻再轮换一次 —— 同族客户端手里的旧代
+    /// 随即作废并被整族吊销（刚登录就 401）。
+    #[test]
+    fn imported_account_stamps_refreshed_at() {
+        let account = imported_account_from_root(json!({
+            "account": {"uid": "u-1"},
+            "auth": {
+                "accessToken": "at",
+                "refreshToken": "rt",
+                "expiresAt": 1_800_000_000_000_i64,
+            },
+        }))
+        .expect("payload should import");
+        let refreshed = account
+            .get("refreshedAt")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        assert!(
+            refreshed > 0,
+            "导入的新代必须带 refreshedAt，避免保活立即把它再轮换一次"
+        );
+    }
+
+    /// ★ issue #335：轮换后回写客户端认证文件时，`refreshExpiresAt` 必须取账号库的
+    /// 最新值（覆盖 `auth_raw` 里轮换前的旧值），`refreshExpiresIn` 按 refresh 生命周期算。
+    ///
+    /// 从客户端导入的账号 `auth_raw` 是四段根对象（`refreshExpiresAt` 在内层 `auth`），
+    /// 旧实现取 `raw.refreshExpiresAt` 恒为 None ⇒ 退回 access 到期，且 `obj` 已含旧值
+    /// 就永不更新 —— 客户端读到的是过期/错算的 refresh 生命周期。
+    #[test]
+    fn build_auth_obj_prefers_account_refresh_expiry_over_stale_auth_raw() {
+        let now = now_ms();
+        let fresh_exp = now + 20 * 24 * 3600 * 1000;
+        let fresh_rt_exp = now + 40 * 24 * 3600 * 1000;
+        let auth = build_auth_obj(&json!({
+            "uid": "u-1",
+            "access_token": "AT",
+            "refresh_token": "RT",
+            "expiresAt": fresh_exp,
+            "refreshExpiresAt": fresh_rt_exp,
+            "auth_raw": {
+                "account": {"uid": "u-1"},
+                "auth": {
+                    "accessToken": "OLD-AT",
+                    "refreshToken": "OLD-RT",
+                    "expiresAt": now - 1000,
+                    "refreshExpiresAt": now - 2000,
+                },
+            },
+        }));
+        assert_eq!(auth["expiresAt"].as_i64(), Some(fresh_exp));
+        assert_eq!(
+            auth["refreshExpiresAt"].as_i64(),
+            Some(fresh_rt_exp),
+            "轮换后的 refreshExpiresAt 必须覆盖 auth_raw 里的旧值"
+        );
+        let refresh_in = auth["refreshExpiresIn"].as_i64().unwrap_or(0);
+        assert!(
+            refresh_in > 39 * 24 * 3600,
+            "refreshExpiresIn 应按 refresh 到期算，而不是 access 生命周期: {refresh_in}"
+        );
     }
 
     /// ★ 切换写回：信封 token 必须**原样写回**，绝不能被抹成空串。
