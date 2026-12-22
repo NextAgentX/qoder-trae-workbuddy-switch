@@ -22,7 +22,7 @@
 
 ## 本机直接代理
 
-三家消费账号使用独立的本机监听端口：豆包 `57896`、Loomy `57897`、小浣熊 `57898`，仅绑定 `127.0.0.1`。各自的 API Key 保存在应用私有目录的 `external_gateway_{provider}.key`。支持 `/v1/models`、`/v1/chat/completions`、Anthropic `/v1/messages`、OpenAI Responses `/v1/responses` 和网关账本 `/v1/usage`；豆包另支持 `/v1/images/generations`、`/v1/video/generations`、`/v1/audio/generations`。应用的用量页面通过宿主 API 读取请求账本，避免直接从 WebView 跨源访问本机网关。认证支持 `Bearer <API Key>` 和 `x-api-key`。启动前必须先添加该 provider 的账号；请求只从对应 provider 的账号池轮询。
+三家消费账号使用独立的本机监听端口：豆包 `57896`、Loomy `57897`、小浣熊 `57898`，仅绑定 `127.0.0.1`。各自的 API Key 保存在应用私有目录的 `external_gateway_{provider}.key`。支持 `/v1/models`、`/v1/chat/completions`、Anthropic `/v1/messages`、OpenAI Responses `/v1/responses` 和网关账本 `/v1/usage`；豆包另支持 `/v1/images/generations`、`/v1/video/generations`、`/v1/audio/generations`，以及 `POST /v1/probe/chat` 对话连通探针（真实向豆包对话接口发一条最小消息，返回 `ok/kind/message/code/requestId`，与只校验本地 Key / 余额接口的「测试连接」区分）。应用的用量页面通过宿主 API 读取请求账本，避免直接从 WebView 跨源访问本机网关。认证支持 `Bearer <API Key>` 和 `x-api-key`。启动前必须先添加该 provider 的账号；请求只从对应 provider 的账号池轮询。
 
 Loomy 通过消费客户端使用的 OpenAI 兼容模型服务转发；小浣熊使用 `/api/web/llm/v2` 消费模型服务，并以实际 `model_catalog` 构建模型目录。豆包使用 DoubaoWork 私有 `/chat/completion` SSE 协议转成 OpenAI 聊天响应，模型映射对齐 Doubao2API 的开源注册表。Anthropic 与 Responses 请求使用本仓协议转换器转成 Chat Completions，再将上游 SSE 转回对应协议；三家流式文本响应均边收边转换。豆包支持 base64 data URL 和远程 HTTPS 图片输入，并通过 DoubaoWork 上传接口转成附件。远程图片只接受解析到公网 IP 的 HTTPS 域名，不跟随重定向，固定 DNS 解析地址避免重绑定，限制 PNG/JPEG/WebP 且最大 8 MiB；音频输入和工具调用暂不支持。媒体生成提供 `/v1/images/generations`（模型 `doubao-image`，每次一张）、`/v1/video/generations`（模型 `doubao-video`，同步等待上游异步任务完成）和 `/v1/audio/generations`（模型 `doubao-music`，生成音乐）。图片比例支持 `1:1`、`16:9`、`9:16`、`4:3`、`3:4`。图片、视频和音乐生成协议参考 Doubao2API 的 Apache-2.0 公开客户端流程，未复制其实现代码；生成能力仍基于豆包非官方消费客户端私有接口，可能随上游版本变化。
 
@@ -221,6 +221,7 @@ Loomy 有**两族**凭据，不能混：
 - Cookie 与 token 不放入查询响应、错误文本或日志。请求设有 15 秒超时。
 - 401/403 和服务端业务错误显示重新登录或上游错误提示；余额字段缺失时不覆盖最近一次成功值。
 - 网关按账号治理状态选号；豆包 200 + JSON 错误体、429、`710022004`、`710012001` 都会写回账号状态并返回可读错误，不把错误响应当成 SSE 透传。
+- 每次失败把「错误分类 + 上游业务 code + requestId + 脱敏后的上游消息」写入 `/v1/usage` 账本的 `error` 字段（经 `runtime_log::redact` 脱敏）；豆包 `POST /v1/probe/chat` 与桌面 / 服务端管理面的「测试对话连通」按钮打通，失败时直接展示上游 `code` 与 `requestId`，便于区分「本地网关 / Key 正常」与「上游对话链路被风控或登录失效」。
 - 查询余额不会调用每日签到；签到只在手动触发或启用排程后运行，且不会代替用户完成人工验证。
 
 ## ZCode Start Plan

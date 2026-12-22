@@ -111,6 +111,8 @@ export const en = {
   "externalPlatforms.gateway.modelCount": "{n} models available",
   "externalPlatforms.gateway.lastError": "Last failure",
   "externalPlatforms.gateway.requestLog": "Request log",
+  "externalPlatforms.gateway.probeChat": "Probe chat reachability",
+  "externalPlatforms.gateway.probeDescription": "Sends a minimal message to the Doubao chat endpoint; a valid balance/login state does not prove the chat endpoint is not risk-controlled.",
   "externalPlatforms.gateway.noRequestsYet": "Requests appear here once the gateway is running and serving.",
   "externalPlatforms.gateway.requestCount": "last {n}",
   "externalPlatforms.gateway.openDataDir": "Open data folder",

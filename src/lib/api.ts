@@ -205,6 +205,7 @@ const DEMO_READ_COMMANDS = new Set([
   "get_external_gateway_status",
   "get_external_gateway_models",
   "get_external_gateway_usage",
+  "probe_external_gateway_chat",
   "get_token_statistics",
   "get_checkin_logs", "get_auto_rotate_config", "rotate_status", "get_rotate_logs",
   "get_github_config", "check_update", "get_launch_at_login_enabled", "switch_progress",
@@ -470,6 +471,7 @@ const ROUTES: Record<string, Route> = {
   get_external_gateway_status: { method: "GET", path: "/api/external-gateway/status" },
   get_external_gateway_models: { method: "GET", path: "/api/external-gateway/models" },
   get_external_gateway_usage: { method: "GET", path: "/api/external-gateway/usage" },
+  probe_external_gateway_chat: { method: "GET", path: "/api/external-gateway/chat-probe" },
   start_external_gateway: { method: "POST", path: "/api/external-gateway/start" },
   stop_external_gateway: { method: "POST", path: "/api/external-gateway/stop" },
   import_minimax_credential_checkin_all: { method: "POST", path: "/api/minimax/credential/import-checkin-all" },
@@ -2743,8 +2745,13 @@ export function getExternalGatewayModels(provider: ExternalCreditProvider): Prom
   return call("get_external_gateway_models", { provider });
 }
 
-export function getExternalGatewayUsage(provider: ExternalCreditProvider): Promise<{ data: Array<{ id: string; protocol: string; model: string; status: number; inputTokens?: number; outputTokens?: number; totalTokens?: number; completedAt: number }> }> {
+export function getExternalGatewayUsage(provider: ExternalCreditProvider): Promise<{ data: Array<{ id: string; protocol: string; model: string; status: number; inputTokens?: number; outputTokens?: number; totalTokens?: number; completedAt: number; error?: string }> }> {
   return call("get_external_gateway_usage", { provider });
+}
+
+/** 对话接口连通探测：真正打一条最小消息到上游，区分「网关已连通」与「对话接口可达」。 */
+export function probeExternalGatewayChat(provider: ExternalCreditProvider): Promise<{ ok: boolean; kind: string; message: string; code?: number; requestId?: string; model?: string }> {
+  return call("probe_external_gateway_chat", { provider });
 }
 
 export function startExternalGateway(provider: ExternalCreditProvider): Promise<ExternalGatewayStatus> {

@@ -725,6 +725,7 @@ pub fn run() {
             commands::get_external_gateway_status,
             commands::get_external_gateway_models,
             commands::get_external_gateway_usage,
+            commands::probe_external_gateway_chat,
             commands::start_external_gateway,
             commands::stop_external_gateway,
             commands::rotate_external_gateway_key,

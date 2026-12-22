@@ -60,6 +60,7 @@ export interface ExternalUsageRequest {
   outputTokens?: number;
   totalTokens?: number;
   completedAt: number;
+  error?: string;
 }
 
 export interface ExternalBalanceSampleView {
@@ -595,7 +596,9 @@ export function ExternalRequestLogTable({ rows }: { rows: ExternalUsageRequest[]
             return (
               <tr key={row.id}>
                 <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{new Date(row.completedAt).toLocaleString()}</td>
-                <td className="max-w-[220px] truncate px-3 py-2 font-mono" title={row.model}>{row.model}</td>
+                <td className="max-w-[220px] truncate px-3 py-2 font-mono" title={row.model}>{row.model}
+                  {row.error ? <div className="max-w-[220px] truncate text-[10.5px] font-normal text-destructive/90" title={row.error}>{row.error}</div> : null}
+                </td>
                 <td className="px-3 py-2 text-muted-foreground">{row.protocol}</td>
                 <td className={`px-3 py-2 tabular-nums ${row.status >= 400 ? "text-destructive" : "text-muted-foreground"}`}>HTTP {row.status}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{tokens == null ? "—" : compactTokens(tokens)}</td>

@@ -2485,6 +2485,12 @@ pub fn get_external_gateway_usage(provider: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub async fn probe_external_gateway_chat(provider: String) -> Result<Value, String> {
+    let provider = buddy_switch_gateway::external::Provider::parse(&provider)?;
+    buddy_switch_gateway::external::probe_chat_snapshot(provider).await
+}
+
+#[tauri::command]
 pub async fn start_external_gateway(provider: String) -> Result<Value, String> {
     let provider = buddy_switch_gateway::external::Provider::parse(&provider)?;
     buddy_switch_gateway::external::runtime()
