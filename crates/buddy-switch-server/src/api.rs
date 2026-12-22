@@ -474,6 +474,10 @@ fn api_routes() -> Router {
             "/api/external-gateway/usage",
             get(api_external_gateway_usage),
         )
+        .route(
+            "/api/external-gateway/chat-probe",
+            get(api_external_gateway_chat_probe),
+        )
         // ---- MiniMax 网页凭据：checkin-all 仅显式一次性导入（写外部账号库）----
         .route(
             "/api/minimax/credential/import-checkin-all",
@@ -4021,6 +4025,18 @@ async fn api_external_gateway_usage(RawQuery(query): RawQuery) -> Response {
     match buddy_switch_gateway::external::Provider::parse(&provider)
         .and_then(buddy_switch_gateway::external::usage_snapshot)
     {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_gateway_chat_probe(RawQuery(query): RawQuery) -> Response {
+    let provider = query_value(query.as_deref(), "provider").unwrap_or_default();
+    let result = match buddy_switch_gateway::external::Provider::parse(&provider) {
+        Ok(provider) => buddy_switch_gateway::external::probe_chat_snapshot(provider).await,
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }

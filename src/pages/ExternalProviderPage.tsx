@@ -145,6 +145,8 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   const [keyBusy, setKeyBusy] = useState(false);
   const [gatewayModels, setGatewayModels] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
+  const [chatProbe, setChatProbe] = useState<{ ok: boolean; kind: string; message: string; code?: number; requestId?: string } | null>(null);
+  const [probeBusy, setProbeBusy] = useState(false);
   const [requestUsage, setRequestUsage] = useState<ExternalUsageRequest[]>([]);
   const [requestUsageLoading, setRequestUsageLoading] = useState(false);
   const [usageView, setUsageView] = useState<"trend" | "models" | "requests" | "keys" | "credits">("trend");
@@ -222,6 +224,20 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   }, [provider]);
 
   useEffect(() => { if (destination === "gateway" || destination === "overview" || destination === "settings") void refreshGateway(); }, [destination, refreshGateway]);
+
+  /* 对话接口连通探测：与「本地网关 / Key 有效」分开一级 —— 余额接口有效不代表对话
+     接口没被风控，探针打到真正会失败的聊天链路。 */
+  const runChatProbe = useCallback(async () => {
+    setProbeBusy(true);
+    setChatProbe(null);
+    try {
+      setChatProbe(await api.probeExternalGatewayChat(provider));
+    } catch (cause) {
+      setChatProbe({ ok: false, kind: "server_error", message: api.asError(cause) });
+    } finally {
+      setProbeBusy(false);
+    }
+  }, [provider]);
 
   const refreshRequestUsage = useCallback(async () => {
     setRequestUsageLoading(true);
@@ -530,6 +546,23 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                             </button>
                           ))}
                         </div>
+                        {provider === "doubao" ? (
+                          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+                            <Button size="sm" variant="outline" onClick={() => void runChatProbe()} disabled={probeBusy || !gateway.running}>
+                              {probeBusy ? <Loader2 className="animate-spin" /> : <PlugZap />}
+                              {t("externalPlatforms.gateway.probeChat")}
+                            </Button>
+                            {chatProbe ? (
+                              <span className={`min-w-0 break-all text-xs ${chatProbe.ok ? "text-emerald-600" : "text-destructive"}`}>
+                                {chatProbe.message}
+                                {chatProbe.code ? `（code=${chatProbe.code}）` : null}
+                                {chatProbe.requestId ? ` · ${chatProbe.requestId}` : null}
+                              </span>
+                            ) : (
+                              <span className="text-[11.5px] text-muted-foreground">{t("externalPlatforms.gateway.probeDescription")}</span>
+                            )}
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   </>

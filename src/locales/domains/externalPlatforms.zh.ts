@@ -111,6 +111,8 @@ export const zh = {
   "externalPlatforms.gateway.modelCount": "可用模型 {n} 个",
   "externalPlatforms.gateway.lastError": "最近一次失败原因",
   "externalPlatforms.gateway.requestLog": "请求记录",
+  "externalPlatforms.gateway.probeChat": "测试对话连通",
+  "externalPlatforms.gateway.probeDescription": "向豆包对话接口发一条最小消息；余额 / 登录态有效不代表对话接口没被风控。",
   "externalPlatforms.gateway.noRequestsYet": "网关启动并处理请求后，这里会显示最近的记录。",
   "externalPlatforms.gateway.requestCount": "最近 {n} 条",
   "externalPlatforms.gateway.openDataDir": "打开数据目录",

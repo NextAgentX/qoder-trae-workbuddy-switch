@@ -12,9 +12,10 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use buddy_switch_core::modules::{config, external_credits};
+use buddy_switch_core::modules::{config, external_credits, runtime_log};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
@@ -30,6 +31,16 @@ const LOOMY_CHAT: &str = "https://loomyad.xunfei.cn/api/v1/chat/completions";
 const LOOMY_VERSION: &str = "0.9.38";
 const RACCOON_CHAT: &str = "https://xiaohuanxiong.com/api/web/llm/v2/chat/completions";
 const TIMEOUT: Duration = Duration::from_secs(180);
+
+// 豆包桌面端（DoubaoWork）客户端标识，对齐 147.0.7727.149 / 前端包 3.45.5 /
+// 应用 2.36.15 的取证结果（与参考实现 Doubao2API 的常量一致）。
+const DOUBAO_APP_ID: &str = "1044603";
+const DOUBAO_PC_VERSION: &str = "2.36.15";
+const DOUBAO_RUNTIME_VERSION: &str = "3.45.5";
+const DOUBAO_CHROMIUM: &str = "147.0.7727.149";
+const DOUBAO_CHANNEL: &str = "win";
+const DOUBAO_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.7727.149 Safari/537.36 SamanthaDoubaoWork/2.36.15";
+const DOUBAO_ACCEPT_LANGUAGE: &str = "zh-CN,zh;q=0.9";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
@@ -167,6 +178,7 @@ pub fn router(provider: Provider, key: String) -> Result<Router, String> {
         .route("/v1/audio/generations", post(generate_music))
         .route("/v1/video/generations", post(generate_videos))
         .route("/v1/usage", get(request_usage))
+        .route("/v1/probe/chat", post(probe_chat))
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024))
         .with_state(state))
 }
@@ -362,6 +374,7 @@ async fn generate_images(
                 StatusCode::OK,
                 None,
                 None,
+                None,
             );
             Json(json!({
                 "created": chrono::Utc::now().timestamp(),
@@ -377,6 +390,7 @@ async fn generate_images(
                 StatusCode::BAD_GATEWAY,
                 None,
                 None,
+                Some("media_generation_failed"),
             );
             upstream_error()
         }
@@ -407,13 +421,20 @@ async fn doubao_generate_image(
         "local_conversation_id":uuid::Uuid::new_v4().to_string(),
         "local_message_id":uuid::Uuid::new_v4().to_string()
     });
+    let device = DoubaoDevice::from_cookie(cookie);
     let mut request = state
         .client
-        .post(doubao_url("/samantha/chat/completion")?)
+        .post(doubao_url(
+            "/samantha/chat/completion",
+            &device,
+            true,
+            true,
+        )?)
         .header(header::COOKIE, cookie)
         .header(header::ACCEPT, "text/event-stream")
         .header(header::ORIGIN, "https://www.doubao.com")
         .header(header::REFERER, "https://www.doubao.com/chat/")
+        .header(header::USER_AGENT, DOUBAO_UA)
         .header("agw-js-conv", "str")
         .json(&body);
     if let Some(csrf) = csrf {
@@ -519,6 +540,7 @@ async fn generate_music(
                 StatusCode::OK,
                 None,
                 None,
+                None,
             );
             Json(json!({"created":chrono::Utc::now().timestamp(),"data":tracks})).into_response()
         }
@@ -530,6 +552,7 @@ async fn generate_music(
                 StatusCode::BAD_GATEWAY,
                 None,
                 None,
+                Some("media_generation_failed"),
             );
             upstream_error()
         }
@@ -604,6 +627,7 @@ async fn generate_videos(
                 StatusCode::OK,
                 None,
                 None,
+                None,
             );
             Json(json!({"created":chrono::Utc::now().timestamp(),"data":videos})).into_response()
         }
@@ -615,6 +639,7 @@ async fn generate_videos(
                 StatusCode::BAD_GATEWAY,
                 None,
                 None,
+                Some("media_generation_failed"),
             );
             upstream_error()
         }
@@ -652,13 +677,20 @@ async fn submit_doubao_media(
     let csrf = refresh_doubao_csrf(&state.client, cookie).await;
     let message = json!({"content":serde_json::to_string(&content).map_err(|_| "生成参数无效")?,"content_type":content_type,"attachments":[],"references":[],"skill":{"skill_type":skill_id,"skill_type_no_default":skill_id,"skill_id":skill_id.to_string(),"skill_id_no_default":skill_id.to_string()}});
     let body = json!({"messages":[message],"completion_option":{"is_regen":false,"with_suggest":true,"need_create_conversation":true,"launch_stage":1,"is_replace":false,"is_delete":false,"is_ai_playground":false,"memory_type":2,"message_from":0,"use_deep_think":false,"use_auto_cot":false,"resend_for_regen":false,"enable_commerce_credit":false,"action_bar_skill_id":skill_id},"evaluate_option":{"web_ab_params":""},"local_conversation_id":uuid::Uuid::new_v4().to_string(),"local_message_id":uuid::Uuid::new_v4().to_string()});
+    let device = DoubaoDevice::from_cookie(cookie);
     let mut request = state
         .client
-        .post(doubao_url("/samantha/chat/completion")?)
+        .post(doubao_url(
+            "/samantha/chat/completion",
+            &device,
+            true,
+            true,
+        )?)
         .header(header::COOKIE, cookie)
         .header(header::ACCEPT, "text/event-stream")
         .header(header::ORIGIN, "https://www.doubao.com")
         .header(header::REFERER, "https://www.doubao.com/chat/")
+        .header(header::USER_AGENT, DOUBAO_UA)
         .header("agw-js-conv", "str")
         .json(&body);
     if let Some(csrf) = csrf {
@@ -765,7 +797,8 @@ async fn doubao_generate_video(
             .map(str::to_string)
     });
     let raw = if let Some(task_id) = task_id {
-        let url = doubao_url("/samantha/chat/async/stream")?;
+        let device = DoubaoDevice::from_cookie(cookie);
+        let url = doubao_url("/samantha/chat/async/stream", &device, true, true)?;
         let csrf = refresh_doubao_csrf(&state.client, cookie).await;
         let mut request = state
             .client
@@ -774,6 +807,7 @@ async fn doubao_generate_video(
             .header(header::ACCEPT, "text/event-stream")
             .header(header::ORIGIN, "https://www.doubao.com")
             .header(header::REFERER, "https://www.doubao.com/chat/")
+            .header(header::USER_AGENT, DOUBAO_UA)
             .json(&json!({"task_id":task_id,"event_id":0}));
         if let Some(csrf) = csrf {
             request = request.header("x-tt-passport-csrf-token", csrf);
@@ -1106,6 +1140,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
                 StatusCode::BAD_GATEWAY,
                 None,
                 None,
+                Some("connection_failed"),
             );
             return upstream_error();
         }
@@ -1208,6 +1243,7 @@ async fn adapt_doubao_response(
             status,
             acc.prompt_tokens,
             acc.completion_tokens,
+            None,
         );
         let body = match protocol {
             Protocol::Anthropic => crate::protocol::anthropic::aggregate_message(&sse, model),
@@ -1303,6 +1339,7 @@ async fn adapt_response(
         status,
         accumulator.prompt_tokens,
         accumulator.completion_tokens,
+        None,
     );
     let body = match protocol {
         Protocol::Anthropic => crate::protocol::anthropic::aggregate_message(&text, model),
@@ -1333,7 +1370,7 @@ where
     async_stream::stream! {
         let mut stream = Box::pin(stream);
         let mut captured = Vec::new();
-        let mut complete = true;
+        let mut failure: Option<String> = None;
         while let Some(item) = stream.next().await {
             match item {
                 Ok(bytes) => {
@@ -1343,12 +1380,34 @@ where
                     }
                     yield Ok(bytes);
                 }
-                Err(error) => { complete = false; yield Err(std::io::Error::other(error.to_string())); }
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    yield Err(std::io::Error::other(error.to_string()));
+                }
             }
         }
         let text = String::from_utf8_lossy(&captured);
         let acc = crate::protocol::openai::CompletionAccumulator::from_sse(&text);
-        if complete { save_usage_record_values(provider, &protocol, &model, status, acc.prompt_tokens, acc.completion_tokens); }
+        match failure {
+            Some(error) => save_usage_record_values(
+                provider,
+                &protocol,
+                &model,
+                status,
+                acc.prompt_tokens,
+                None,
+                Some(&format!("stream_interrupted | {error}")),
+            ),
+            None => save_usage_record_values(
+                provider,
+                &protocol,
+                &model,
+                status,
+                acc.prompt_tokens,
+                acc.completion_tokens,
+                None,
+            ),
+        }
     }
 }
 
@@ -1376,6 +1435,7 @@ fn save_usage_record(
     status: StatusCode,
     input: Option<u64>,
     output: Option<u64>,
+    error: Option<&str>,
 ) {
     save_usage_record_values(
         provider,
@@ -1384,6 +1444,7 @@ fn save_usage_record(
         status,
         input,
         output,
+        error,
     )
 }
 
@@ -1394,6 +1455,7 @@ fn save_usage_record_values(
     status: StatusCode,
     input: Option<u64>,
     output: Option<u64>,
+    error: Option<&str>,
 ) {
     let _guard = usage_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = usage_path();
@@ -1404,7 +1466,8 @@ fn save_usage_record_values(
     records.push(json!({
         "id": uuid::Uuid::new_v4().to_string(), "provider": provider.key(), "protocol": protocol,
         "model": model, "status": status.as_u16(), "inputTokens": input, "outputTokens": output,
-        "totalTokens": input.zip(output).map(|(a,b)| a + b), "completedAt": chrono::Utc::now().timestamp_millis()
+        "totalTokens": input.zip(output).map(|(a,b)| a + b), "completedAt": chrono::Utc::now().timestamp_millis(),
+        "error": error,
     }));
     if records.len() > 500 {
         records.drain(0..records.len() - 500);
@@ -1436,6 +1499,104 @@ pub fn usage_snapshot(provider: Provider) -> Result<Value, String> {
         .filter(|row| row.get("provider").and_then(Value::as_str) == Some(provider.key()))
         .collect::<Vec<_>>();
     Ok(json!({"object":"list","data":records}))
+}
+
+/// 对话接口连通探测：真正向豆包上游发一条最小消息，而不是只校验本地 Key /
+/// 余额接口。「测试连接能连通、实际对话失败」的差距就出在这里 —— 余额接口有效
+/// 不代表对话接口没被风控。
+///
+/// 返回结构：`{ok, kind, message, code?, requestId?, model}`，`kind` 取值与
+/// 聊天错误分类一致（`ok` / `account_login_required` /
+/// `account_verification_required` / `rate_limit_error` / `account_unavailable` /
+/// `upstream_error` / `server_error`）。
+async fn probe_chat(State(state): State<StateData>, headers: HeaderMap) -> Response {
+    if !authorized(&state, &headers) {
+        return auth_error();
+    }
+    if state.provider != Provider::Doubao {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({"ok":false,"kind":"unsupported","message":"当前平台暂不支持对话连通探测"})),
+        )
+            .into_response();
+    }
+    let accounts = match external_credits::gateway_accounts(state.provider.key()) {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            return Json(json!({"ok":false,"kind":"server_error","message":error})).into_response();
+        }
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let routable: Vec<_> = accounts
+        .into_iter()
+        .filter(|account| external_credits::gateway_account_routable(account, now_ms))
+        .collect();
+    let Some(account) = routable.first() else {
+        return Json(json!({"ok":false,"kind":"account_unavailable","message":"所有豆包账号当前都不可用（需重新登录或到官网完成人工验证）；在「账号」里处理后可点「试跑验证」恢复"})).into_response();
+    };
+    let payload =
+        json!({"model":"doubao","messages":[{"role":"user","content":"ping"}],"stream":false});
+    let response = doubao_chat(&state, account, payload).await;
+    let status = response.status();
+    if status.is_success() {
+        return Json(json!({"ok":true,"kind":"ok","message":"豆包对话接口可达","model":"doubao"}))
+            .into_response();
+    }
+    let parts = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&parts).unwrap_or(Value::Null);
+    let error = body.get("error").unwrap_or(&body);
+    let kind = error
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("upstream_error")
+        .to_string();
+    let code = error.get("code").and_then(Value::as_i64);
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("豆包对话接口不可达")
+        .to_string();
+    let request_id = error
+        .get("requestId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Json(json!({"ok":false,"kind":kind,"message":message,"code":code,"requestId":request_id,"model":"doubao"})).into_response()
+}
+
+/// 经本地网关调用 [`probe_chat`]，供桌面 / 服务端管理面展示「对话接口可达」这一级状态。
+///
+/// 与余额探针（`probe_doubao_credential`）区分开：余额接口只证明 Cookie 没过期，
+/// 对话探针打到真正会失败的聊天链路。
+pub async fn probe_chat_snapshot(provider: Provider) -> Result<Value, String> {
+    // 探针要走完整的「CSRF 刷新 + 上游聊天」链路，冷请求可能超过 15s；
+    // 45s 总超时既覆盖正常慢响应，又不会让界面长时间挂起。
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|error| format!("创建探测客户端失败：{error}"))?;
+    let url = format!("http://127.0.0.1:{}/v1/probe/chat", provider.port());
+    let response = client
+        .post(url)
+        .bearer_auth(api_key(provider)?)
+        .send()
+        .await
+        .map_err(|error| {
+            // 只有「连不上本地端口」才是网关未运行；超时 / 连接重置要把真实原因
+            // 透给前端，避免把「上游慢 / 网关内部报错」误报成网关没启动。
+            if error.is_connect() {
+                "该平台网关当前未运行，无法探测对话接口".to_string()
+            } else {
+                format!("对话探测请求失败：{error}")
+            }
+        })?;
+    response
+        .json::<Value>()
+        .await
+        .map_err(|_| "对话探测响应格式无效".to_string())
 }
 
 fn openai_response(
@@ -1496,13 +1657,19 @@ async fn doubao_chat(
     payload: Value,
 ) -> Response {
     let cookie = account.credential.as_str();
-    let model = payload
+    let raw_model = payload
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or("doubao")
         .to_string();
+    let model = normalize_doubao_model(&raw_model);
     let Some((model_key, think_level, agent_mode)) = doubao_model_config(&model) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error":{"message":format!("不支持的豆包模型：{model}",),"type":"invalid_request_error"}}))).into_response();
+        let available = DOUBAO_CHAT_MODELS.join("、");
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":{"message":format!("所选模型「{raw_model}」未映射到豆包对话；可用模型：{available}"),"type":"model_not_mapped"}})),
+        )
+            .into_response();
     };
     let messages = match payload.get("messages").and_then(Value::as_array) {
         Some(messages) if !messages.is_empty() => messages,
@@ -1602,7 +1769,8 @@ async fn doubao_chat(
         .get("stream")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let url = match doubao_url("/chat/completion") {
+    let device = DoubaoDevice::from_cookie(cookie);
+    let url = match doubao_url("/chat/completion", &device, true, true) {
         Ok(url) => url,
         Err(_) => return upstream_error(),
     };
@@ -1622,27 +1790,45 @@ async fn doubao_chat(
         })).collect::<Vec<_>>();
         content_block.push(json!({"block_type":10052,"block_id":uuid::Uuid::new_v4().to_string(),"parent_id":"","meta_info":[],"append_fields":[],"content":{"attachment_block":{"attachments":attachments},"pc_event_block":""}}));
     }
-    let mut option = json!({"send_message_scene":"","create_time_ms":0,"collect_id":"","is_audio":false,"answer_with_suggest":true,"tts_switch":false,"need_deep_think":think_level,"click_clear_context":false,"is_regen":false,"unique_key":uuid::Uuid::new_v4().to_string(),"start_seq":0,"need_create_conversation":true,"conversation_init_option":{"need_ack_conversation":true},"action_bar_skill_id":0,"sse_recv_event_options":{"support_chunk_delta":true}});
-    if let Some(model_key) = model_key {
-        option["agent_mode"] = json!(agent_mode);
-        option["model_config"] = json!({"model_item_key":model_key});
-        option["aggregate_params"] = json!({"model_item_key":model_key});
-        option["conversation_init_ext"] =
-            json!({"model_item_key":model_key,"reasoning_effort":"4","mode_id":"3"});
-    }
+    let option = doubao_chat_option(think_level, agent_mode, model_key);
+    let deep_think = option["need_deep_think"]
+        .as_i64()
+        .unwrap_or(think_level as i64);
     let body = json!({
       "client_meta":{"local_conversation_id":format!("local_{}",uuid::Uuid::new_v4().simple()),"conversation_id":"0","bot_id":"7338286299411103781","last_section_id":"","last_message_index":0},
       "messages":[{"local_message_id":uuid::Uuid::new_v4().to_string(),"content_block":content_block,"message_status":0}],
       "option":option,
-      "chat_ability":{},"ext":{"use_deep_think":think_level.to_string(),"use_submit_pipeline":"1","commerce_credit_config_enable":"0","sub_conv_firstmet_type":"1"}
+      "chat_ability":{},"ext":doubao_ext(deep_think, &device)
     });
-    let mut req = state.client.post(url).header(header::COOKIE,cookie).header(header::CONTENT_TYPE,"application/json").header(header::ACCEPT,"text/event-stream").header(header::ORIGIN,"https://www.doubao.com").header(header::REFERER,"https://www.doubao.com/chat/").header(header::USER_AGENT,"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/147.0.0.0 Safari/537.36").header("agw-js-conv","str").json(&body);
+    let mut request = state
+        .client
+        .post(url)
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "text/event-stream")
+        .header(header::ORIGIN, "https://www.doubao.com")
+        .header(header::REFERER, "https://www.doubao.com/chat/")
+        .header(header::USER_AGENT, DOUBAO_UA)
+        .header(header::ACCEPT_LANGUAGE, DOUBAO_ACCEPT_LANGUAGE)
+        .header("agw-js-conv", "str")
+        .json(&body);
     if let Some(csrf) = csrf {
-        req = req.header("x-tt-passport-csrf-token", csrf);
+        request = request.header("x-tt-passport-csrf-token", csrf);
     }
-    let upstream = match req.send().await {
+    let upstream = match request.send().await {
         Ok(response) => response,
-        Err(_) => return upstream_error(),
+        Err(error) => {
+            save_usage_record_values(
+                Provider::Doubao,
+                "openai",
+                &model,
+                StatusCode::BAD_GATEWAY,
+                None,
+                None,
+                Some(&format!("connection_failed | {error}")),
+            );
+            return upstream_error();
+        }
     };
     let status = upstream.status();
     let request_id = upstream
@@ -1682,12 +1868,27 @@ async fn doubao_chat(
                 &message,
             );
         }
-        let status = match kind {
+        let record_status = match kind {
             "rate_limit_error" => StatusCode::TOO_MANY_REQUESTS,
             "account_verification_required" => StatusCode::FORBIDDEN,
             "account_login_required" => StatusCode::UNAUTHORIZED,
             _ => StatusCode::BAD_GATEWAY,
         };
+        save_usage_record_values(
+            Provider::Doubao,
+            "openai",
+            &model,
+            record_status,
+            None,
+            None,
+            Some(&doubao_error_summary(
+                kind,
+                code,
+                &message,
+                request_id.as_deref(),
+            )),
+        );
+        let status = record_status;
         return doubao_error(status, kind, &message, code, request_id.as_deref());
     }
 
@@ -1711,60 +1912,44 @@ async fn doubao_chat(
             .and_then(Value::as_str)
             .unwrap_or("豆包上游返回了非 SSE 响应")
             .to_string();
-        match code {
-            Some(710022004) => {
-                let _ = external_credits::mark_account_failure(
-                    "doubao",
-                    &account.id,
-                    "needs_verification",
-                    code,
-                    request_id.as_deref(),
-                    &message,
-                );
-                return doubao_error(
-                    StatusCode::FORBIDDEN,
-                    "account_verification_required",
-                    &message,
-                    code,
-                    request_id.as_deref(),
-                );
-            }
-            Some(710012001) => {
-                let _ = external_credits::mark_account_failure(
-                    "doubao",
-                    &account.id,
-                    "needs_login",
-                    code,
-                    request_id.as_deref(),
-                    &message,
-                );
-                return doubao_error(
-                    StatusCode::UNAUTHORIZED,
-                    "account_login_required",
-                    &message,
-                    code,
-                    request_id.as_deref(),
-                );
-            }
-            Some(code) if code != 0 => {
-                return doubao_error(
-                    StatusCode::BAD_GATEWAY,
-                    "upstream_error",
-                    &message,
-                    Some(code),
-                    request_id.as_deref(),
-                );
-            }
-            _ => {
-                return doubao_error(
-                    StatusCode::BAD_GATEWAY,
-                    "upstream_error",
-                    &message,
-                    code,
-                    request_id.as_deref(),
-                );
-            }
+        let (state, kind, record_status) = match code {
+            Some(710022004) => (
+                "needs_verification",
+                "account_verification_required",
+                StatusCode::FORBIDDEN,
+            ),
+            Some(710012001) => (
+                "needs_login",
+                "account_login_required",
+                StatusCode::UNAUTHORIZED,
+            ),
+            _ => ("ready", "upstream_error", StatusCode::BAD_GATEWAY),
+        };
+        if state != "ready" {
+            let _ = external_credits::mark_account_failure(
+                "doubao",
+                &account.id,
+                state,
+                code,
+                request_id.as_deref(),
+                &message,
+            );
         }
+        save_usage_record_values(
+            Provider::Doubao,
+            "openai",
+            &model,
+            record_status,
+            None,
+            None,
+            Some(&doubao_error_summary(
+                kind,
+                code,
+                &message,
+                request_id.as_deref(),
+            )),
+        );
+        return doubao_error(record_status, kind, &message, code, request_id.as_deref());
     }
     if account.state != "ready" || account.verification_restored {
         let _ = external_credits::mark_account_success("doubao", &account.id);
@@ -1979,27 +2164,120 @@ fn is_public_ip(address: IpAddr) -> bool {
     }
 }
 
-fn doubao_url(path: &str) -> Result<reqwest::Url, String> {
+/// 从凭据 Cookie 派生的稳定设备指纹。
+///
+/// 参考实现把 `device_id` / `web_id` / `fp` / `web_tab_id` 持久化在账号上；本仓账号库
+/// 只存 Cookie 串，这里按 Cookie 内容做确定性派生：同一账号每次请求得到同一组指纹，
+/// 避免每次请求都换新设备而被风控盯住；不同账号互不相同。
+#[derive(Debug, Clone)]
+struct DoubaoDevice {
+    device_id: String,
+    web_id: String,
+    iid: String,
+    fp: String,
+    web_tab_id: String,
+    ms_token: String,
+}
+
+fn hash_digits(input: &str, salt: &str, len: usize) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(salt.as_bytes());
+    hasher.update(input.as_bytes());
+    let digest = hasher.finalize();
+    let mut digits = String::with_capacity(len);
+    for byte in digest.iter() {
+        digits.push_str(&format!("{:03}", *byte as u16 % 1000));
+    }
+    digits.chars().take(len).collect()
+}
+
+fn hash_hex(input: &str, salt: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(salt.as_bytes());
+    hasher.update(input.as_bytes());
+    let digest = hasher.finalize();
+    digest.iter().map(|byte| format!("{:02x}", byte)).collect()
+}
+
+fn cookie_value<'a>(cookie: &'a str, name: &str) -> Option<&'a str> {
+    cookie.split(';').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if key.trim().eq_ignore_ascii_case(name) {
+            Some(value.trim())
+        } else {
+            None
+        }
+    })
+}
+
+impl DoubaoDevice {
+    fn from_cookie(cookie: &str) -> Self {
+        let device_id = hash_digits(cookie, "device", 15);
+        let web_id = hash_digits(cookie, "web", 19);
+        let iid = hash_digits(cookie, "iid", 15);
+        let fp = format!("verify_{device_id}");
+        let web_tab_id = hash_hex(cookie, "web_tab_id").chars().take(32).collect();
+        let ms_token = cookie_value(cookie, "msToken")
+            .unwrap_or_default()
+            .to_string();
+        Self {
+            device_id,
+            web_id,
+            iid,
+            fp,
+            web_tab_id,
+            ms_token,
+        }
+    }
+}
+
+/// 豆包上游请求的公参（对齐桌面端 3.45.5 的 `getCommonParams`）。
+///
+/// `include_ms_token` / `include_real_aid` 供 CSRF 接口裁剪：参考实现里 CSRF 拉取
+/// 不带 `real_aid` 与 `msToken`，其余聊天 / 上传接口带全量公参。
+fn doubao_url(
+    path: &str,
+    device: &DoubaoDevice,
+    include_ms_token: bool,
+    include_real_aid: bool,
+) -> Result<reqwest::Url, String> {
     let mut url = reqwest::Url::parse(&format!("https://www.doubao.com{path}"))
         .map_err(|error| format!("豆包接口地址无效：{error}"))?;
-    for (name, value) in [
-        ("aid", "1044603"),
-        ("real_aid", "1044603"),
-        ("device_platform", "web"),
-        ("doubao_device_platform", "desktop"),
-        ("web_platform", "desktop"),
-        ("language", "zh"),
-        ("region", "CN"),
-        ("sys_region", "CN"),
-        ("pkg_type", "release_version"),
-        ("version_code", "20800"),
-        ("pc_version", "2.36.15"),
-        ("doubao_pc_version", "2.36.15"),
-        ("samantha_web", "1"),
-        ("use-olympus-account", "1"),
-        ("runtime", "web"),
-    ] {
-        url.query_pairs_mut().append_pair(name, value);
+    let mut params: Vec<(&str, String)> = vec![
+        ("aid", DOUBAO_APP_ID.to_string()),
+        ("device_id", device.device_id.clone()),
+        ("tea_uuid", device.device_id.clone()),
+        ("web_id", device.web_id.clone()),
+        ("iid", device.iid.clone()),
+        ("device_platform", "web".to_string()),
+        ("doubao_device_platform", "desktop".to_string()),
+        ("web_platform", "desktop".to_string()),
+        ("language", "zh".to_string()),
+        ("region", "CN".to_string()),
+        ("sys_region", "CN".to_string()),
+        ("pkg_type", "release_version".to_string()),
+        ("version_code", "20800".to_string()),
+        ("pc_version", DOUBAO_PC_VERSION.to_string()),
+        ("doubao_pc_version", DOUBAO_PC_VERSION.to_string()),
+        ("chromium_version", DOUBAO_CHROMIUM.to_string()),
+        ("client_platform", "pc_client".to_string()),
+        ("channel", DOUBAO_CHANNEL.to_string()),
+        ("runtime", "web".to_string()),
+        ("runtime_version", DOUBAO_RUNTIME_VERSION.to_string()),
+        ("samantha_web", "1".to_string()),
+        ("use-olympus-account", "1".to_string()),
+        ("fp", device.fp.clone()),
+        ("web_tab_id", device.web_tab_id.clone()),
+    ];
+    if include_real_aid {
+        params.insert(1, ("real_aid", DOUBAO_APP_ID.to_string()));
+    }
+    for (name, value) in params {
+        url.query_pairs_mut().append_pair(name, &value);
+    }
+    if include_ms_token && !device.ms_token.is_empty() {
+        url.query_pairs_mut()
+            .append_pair("msToken", &device.ms_token);
     }
     Ok(url)
 }
@@ -2018,6 +2296,7 @@ async fn upload_doubao_image(
         _ => return Err("豆包图片格式不支持".into()),
     };
     let filename = format!("image-{}.{}", uuid::Uuid::new_v4().simple(), extension);
+    let device = DoubaoDevice::from_cookie(cookie);
     let part = reqwest::multipart::Part::bytes(bytes)
         .file_name(filename.clone())
         .mime_str(mime)
@@ -2025,13 +2304,14 @@ async fn upload_doubao_image(
     let form = reqwest::multipart::Form::new()
         .part("data", part)
         .text("file_type", extension.to_string());
+    let upload_url = doubao_url("/samantha/pages/upload_image", &device, true, true)?;
     let mut request = state
         .client
-        .post(doubao_url("/samantha/pages/upload_image")?)
+        .post(upload_url)
         .header(header::COOKIE, cookie)
         .header(header::ORIGIN, "https://www.doubao.com")
         .header(header::REFERER, "https://www.doubao.com/chat/")
-        .header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/147.0.0.0 Safari/537.36")
+        .header(header::USER_AGENT, DOUBAO_UA)
         .multipart(form);
     if let Some(csrf) = csrf {
         request = request.header("x-tt-passport-csrf-token", csrf);
@@ -2051,12 +2331,14 @@ async fn upload_doubao_image(
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "豆包图片上传未返回文件标识".to_string())?;
+    let file_url = doubao_url("/alice/message/get_file_url", &device, true, true)?;
     let mut request = state
         .client
-        .post(doubao_url("/alice/message/get_file_url")?)
+        .post(file_url)
         .header(header::COOKIE, cookie)
         .header(header::ORIGIN, "https://www.doubao.com")
         .header(header::REFERER, "https://www.doubao.com/chat/")
+        .header(header::USER_AGENT, DOUBAO_UA)
         .json(&json!({"uris":[uri],"type":"image","format":extension,"expire_second":3600}));
     if let Some(csrf) = csrf {
         request = request.header("x-tt-passport-csrf-token", csrf);
@@ -2092,6 +2374,7 @@ async fn upload_doubao_image(
 /// 统一网关的 `/v1/models` 与管理面清单都读这一份，避免两处各写一张表。
 pub const DOUBAO_CHAT_MODELS: &[&str] = &[
     "doubao",
+    "auto",
     "doubao-think",
     "doubao-expert",
     "doubao-auto",
@@ -2114,6 +2397,82 @@ pub fn chat_model_ids(provider: Provider) -> &'static [&'static str] {
         Provider::Minimax => crate::minimax::routes::CHAT_MODELS,
         Provider::Loomy | Provider::Raccoon => &[],
     }
+}
+
+/// 归一化客户端传来的模型名：去空白、去 `doubao/` 命名空间前缀、转小写。
+///
+/// 统一网关 / 部分客户端会把模型名写成 `doubao/doubao-pro`；不归一化会在映射表里
+/// 直接落空，回一个「模型不存在」的笼统错误。
+fn normalize_doubao_model(raw: &str) -> String {
+    // 先整体小写再剥离 `doubao/` 命名空间前缀：前缀大小写不敏感，
+    // 客户端可能传 `Doubao/doubao-pro` 这类大写前缀。
+    let lowered = raw.trim().to_ascii_lowercase();
+    lowered
+        .strip_prefix("doubao/")
+        .map(str::to_string)
+        .unwrap_or(lowered)
+}
+
+/// 构造豆包聊天请求的 `option` 段。
+///
+/// 工作模式（`agent_mode > 0`，即第三方模型分身）对齐桌面端：`conversation_mode=2`、
+/// `mode_id=3`、`answer_with_suggest=false`、`need_deep_think=10001`；普通对话模式
+/// 保留原有的思考档位。
+fn doubao_chat_option(think_level: i32, agent_mode: i32, model_key: Option<&str>) -> Value {
+    let work_mode = agent_mode > 0;
+    let deep_think = if work_mode { 10001 } else { think_level };
+    let mut option = json!({
+      "send_message_scene":"", "create_time_ms":0, "collect_id":"", "is_audio":false,
+      "answer_with_suggest":!work_mode, "tts_switch":false,
+      "need_deep_think":deep_think,
+      "click_clear_context":false, "is_regen":false,
+      "unique_key":uuid::Uuid::new_v4().to_string(),
+      "start_seq":0, "need_create_conversation":true,
+      "conversation_init_option":{"need_ack_conversation":true},
+      "action_bar_skill_id":0,
+      "sse_recv_event_options":{"support_chunk_delta":true},
+    });
+    if work_mode {
+        option["agent_mode"] = json!(agent_mode);
+        option["conversation_mode"] = json!(2);
+        option["mode_id"] = json!(3);
+    }
+    if let Some(model_key) = model_key {
+        option["model_config"] = json!({"model_item_key":model_key});
+        option["aggregate_params"] = json!({"model_item_key":model_key});
+        option["conversation_init_ext"] =
+            json!({"model_item_key":model_key,"reasoning_effort":"4","mode_id":"3"});
+    }
+    option
+}
+
+/// 构造请求体的 `ext` 段；`fp` 与公参里的设备指纹对齐。
+fn doubao_ext(deep_think: i64, device: &DoubaoDevice) -> Value {
+    json!({
+      "use_deep_think": deep_think.to_string(),
+      "use_submit_pipeline":"1",
+      "commerce_credit_config_enable":"0",
+      "sub_conv_firstmet_type":"1",
+      "fp": device.fp,
+    })
+}
+
+/// 失败记录落账的错误摘要：分类 + 上游业务码 + requestId + 脱敏后的消息。
+fn doubao_error_summary(
+    kind: &str,
+    code: Option<i64>,
+    message: &str,
+    request_id: Option<&str>,
+) -> String {
+    let mut parts = vec![kind.to_string()];
+    if let Some(code) = code {
+        parts.push(format!("code={code}"));
+    }
+    if let Some(request_id) = request_id {
+        parts.push(format!("requestId={request_id}"));
+    }
+    parts.push(runtime_log::redact(message));
+    parts.join(" | ")
 }
 
 fn doubao_model_config(model: &str) -> Option<(Option<&'static str>, i32, i32)> {
@@ -2185,12 +2544,14 @@ fn doubao_event_chunks(event: &Value, thinking_count: &mut usize) -> Vec<(String
 }
 
 async fn refresh_doubao_csrf(client: &reqwest::Client, cookie: &str) -> Option<String> {
-    let url = "https://www.doubao.com/passport/safe/csrf_token/?aid=1044603&device_platform=web&language=zh&region=CN&sys_region=CN&version_code=20800&pc_version=2.36.15&doubao_pc_version=2.36.15";
+    let device = DoubaoDevice::from_cookie(cookie);
+    let url = doubao_url("/passport/safe/csrf_token/", &device, false, false).ok()?;
     let response = client
         .get(url)
         .header(header::COOKIE, cookie)
         .header(header::ORIGIN, "https://www.doubao.com")
         .header(header::REFERER, "https://www.doubao.com/")
+        .header(header::USER_AGENT, DOUBAO_UA)
         .send()
         .await
         .ok()?;
@@ -2413,6 +2774,109 @@ mod tests {
             Some((Some("person-deepseek-v4-1-flash-261017"), 1, 1))
         );
         assert_eq!(doubao_model_config("made-up-model"), None);
+    }
+
+    #[test]
+    fn normalize_doubao_model_strips_prefix_and_lowercases() {
+        assert_eq!(normalize_doubao_model(" Doubao/doubao-pro "), "doubao-pro");
+        assert_eq!(normalize_doubao_model("DOUBAO-THINK"), "doubao-think");
+        assert_eq!(normalize_doubao_model("auto"), "auto");
+    }
+
+    #[test]
+    fn doubao_device_fingerprint_is_stable_and_distinct() {
+        let a = DoubaoDevice::from_cookie("sessionid=aaa; msToken=mt123");
+        let a2 = DoubaoDevice::from_cookie("sessionid=aaa; msToken=mt123");
+        let b = DoubaoDevice::from_cookie("sessionid=bbb; msToken=mt456");
+        assert_eq!(a.device_id, a2.device_id);
+        assert_eq!(a.web_id, a2.web_id);
+        assert_eq!(a.fp, format!("verify_{}", a.device_id));
+        assert_eq!(a.ms_token, "mt123");
+        assert_ne!(a.device_id, b.device_id);
+        assert_ne!(a.web_tab_id, b.web_tab_id);
+    }
+
+    #[test]
+    fn doubao_url_carries_public_params_and_ms_token() {
+        let device = DoubaoDevice::from_cookie("sessionid=aaa; msToken=mt123");
+        let url = doubao_url("/chat/completion", &device, true, true).unwrap();
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert!(pairs.contains(&("aid".into(), "1044603".into())));
+        assert!(pairs.contains(&("real_aid".into(), "1044603".into())));
+        assert!(pairs.contains(&("fp".into(), device.fp.clone())));
+        assert!(pairs.contains(&("device_id".into(), device.device_id.clone())));
+        assert!(pairs.contains(&("web_id".into(), device.web_id.clone())));
+        assert!(pairs.contains(&("msToken".into(), "mt123".into())));
+        assert!(pairs.contains(&("chromium_version".into(), DOUBAO_CHROMIUM.into())));
+        assert!(pairs.contains(&("channel".into(), DOUBAO_CHANNEL.into())));
+
+        let csrf = doubao_url("/passport/safe/csrf_token/", &device, false, false).unwrap();
+        let csrf_pairs: Vec<String> = csrf.query_pairs().map(|(k, _)| k.into_owned()).collect();
+        assert!(!csrf_pairs.contains(&"real_aid".to_string()));
+        assert!(!csrf_pairs.contains(&"msToken".to_string()));
+    }
+
+    #[test]
+    fn doubao_chat_option_work_mode_flags_match_desktop_client() {
+        let work = doubao_chat_option(1, 1, Some("person-kimi-k3-261111"));
+        assert_eq!(work["agent_mode"], json!(1));
+        assert_eq!(work["conversation_mode"], json!(2));
+        assert_eq!(work["mode_id"], json!(3));
+        assert_eq!(work["answer_with_suggest"], json!(false));
+        assert_eq!(work["need_deep_think"], json!(10001));
+        assert_eq!(
+            work["model_config"]["model_item_key"],
+            json!("person-kimi-k3-261111")
+        );
+
+        let plain = doubao_chat_option(1, 0, None);
+        assert!(plain.get("agent_mode").is_none());
+        assert!(plain.get("conversation_mode").is_none());
+        assert_eq!(plain["answer_with_suggest"], json!(true));
+        assert_eq!(plain["need_deep_think"], json!(1));
+    }
+
+    #[test]
+    fn doubao_error_summary_keeps_kind_code_request_id_and_redacts_message() {
+        let summary = doubao_error_summary(
+            "account_login_required",
+            Some(710012001),
+            "Bearer abc123 凭据失效",
+            Some("logid-1"),
+        );
+        assert!(
+            summary.starts_with("account_login_required | code=710012001 | requestId=logid-1 |")
+        );
+        assert!(!summary.contains("abc123"));
+    }
+
+    #[test]
+    fn doubao_chat_model_catalog_entries_are_all_mapped() {
+        // 目录（/v1/models 与报错可用列表）里的每个名字都必须能落到请求映射，
+        // 否则用户在模型列表里看到、选中后却收到「未映射」错误。
+        for model in DOUBAO_CHAT_MODELS {
+            assert!(
+                doubao_model_config(model).is_some(),
+                "目录模型 {model} 缺少 doubao_model_config 映射"
+            );
+        }
+        // issue #319 明确提到客户端会请求 `auto`，它必须在目录里。
+        assert!(DOUBAO_CHAT_MODELS.contains(&"auto"));
+    }
+
+    #[test]
+    fn doubao_ext_carries_device_fp_and_work_mode_deep_think() {
+        let device = DoubaoDevice::from_cookie("sessionid=aaa");
+        let ext = doubao_ext(10001, &device);
+        assert_eq!(ext["fp"], json!(device.fp));
+        assert_eq!(ext["use_deep_think"], json!("10001"));
+        assert_eq!(ext["use_submit_pipeline"], json!("1"));
+
+        let plain = doubao_ext(1, &device);
+        assert_eq!(plain["use_deep_think"], json!("1"));
     }
 
     #[test]

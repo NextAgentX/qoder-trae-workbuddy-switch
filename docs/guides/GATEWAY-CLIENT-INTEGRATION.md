@@ -124,7 +124,7 @@ Codex 的 `wire_api = "responses"` 可直接用。翻译边界同 WB（见 §3.1
 
 三者都支持 `GET /v1/models`、`POST /v1/chat/completions`、`POST /v1/messages`（Anthropic）、`POST /v1/responses`（Responses）和 `GET /v1/usage`，认证支持 `Authorization: Bearer <本平台 API Key>` / `x-api-key`。先在对应平台的「账号」入口添加登录凭据，再在「网关」启动；请求只从当前平台账号池轮询。发生上游网络错误或可重试状态时，会在响应开始前将同一请求交给该 provider 的下一个账号；流已经开始后不重放。豆包支持文本、base64 或公网 HTTPS 图片输入，以及 `POST /v1/images/generations`（`doubao-image`）、`POST /v1/video/generations`（`doubao-video`）和 `POST /v1/audio/generations`（`doubao-music`）。远程图片限定 PNG/JPEG/WebP、8 MiB、固定公网 DNS 地址并禁止重定向。视频接口会等待豆包异步任务完成后返回媒体链接。音频输入和工具调用暂不支持。三家消费端点均为非官方私有协议，可能随上游变化；此处不代表 SenseNova 公有 API。
 
-`/v1/usage` 是需用同一 API Key 鉴权的本机请求记录，最多保存 500 条，含协议、模型、HTTP 状态和上游实际报告的 token 数；上游不提供 token 数时字段为空。三家网关的 Anthropic/Responses SSE 都会随上游增量实时转换。
+`/v1/usage` 是需用同一 API Key 鉴权的本机请求记录，最多保存 500 条，含协议、模型、HTTP 状态和上游实际报告的 token 数；上游不提供 token 数时字段为空，失败时另含脱敏后的 `error` 摘要（错误分类 / 上游 `code` / `requestId`）。三家网关的 Anthropic/Responses SSE 都会随上游增量实时转换。豆包网关另提供 `POST /v1/probe/chat`（同一 API Key 鉴权）：真实向对话接口发一条最小消息，返回 `{ok, kind, message, code?, requestId?}`，用于区分「本地网关与 Key 可达」和「上游对话链路可用」；余额 / 登录态有效不代表对话接口没被风控。
 
 > 小浣熊消费账号网关和 SenseNova API 是不同产品/授权面；此入口仅读取用户添加的消费端凭据。
 

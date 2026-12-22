@@ -3445,6 +3445,7 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     }
     case "get_external_gateway_models": return { object: "list", data: [] };
     case "get_external_gateway_usage": return { object: "list", data: [] };
+    case "probe_external_gateway_chat": return { ok: false, kind: "gateway_offline", message: "演示模式：网关未运行", model: "doubao" };
     /* P5 T03：`accounts_list` 是 WorkBuddy / Trae **共用**的参数化命令（靠 `scope` 区分平台），
        所以演示数据也必须按 scope 分 —— 否则 Trae 页面在演示模式下会拿到 WB 的账号
        （那是最难发现的一类假通过：页面有数据、只是数据是错的）。 */
