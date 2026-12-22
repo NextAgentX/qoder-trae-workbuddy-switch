@@ -813,8 +813,21 @@ pub fn upsert_collected_account(
 pub fn upsert_collected_account_for(
     region: Region,
     accounts: &mut Vec<Value>,
-    mut collected: Value,
+    collected: Value,
 ) -> Result<Value, String> {
+    upsert_collected_account_inner(region, accounts, collected).map(|(saved, _)| saved)
+}
+
+/// [`upsert_collected_account_for`] 的内部形态：除最终账号外，还带回
+/// 「本次入库带来了**换代**的新凭据时应清风险暂停的 uid」（issue #336）。
+///
+/// 只由文件落库路径 [`save_collected_account_for`] 消费这个 uid；
+/// 纯内存 upsert（测试 / 调用方）不触发任何磁盘副作用。
+fn upsert_collected_account_inner(
+    region: Region,
+    accounts: &mut Vec<Value>,
+    mut collected: Value,
+) -> Result<(Value, Option<String>), String> {
     let collected_uid = get_str(&collected, "uid");
     let collected_email = identity_email(&collected);
     let matches_identity = |existing: &Value| {
@@ -891,7 +904,7 @@ pub fn upsert_collected_account_for(
         // 命中时**整体保留**已有记录、本次采集全部丢弃：本次采集只比它多了信封，
         // 而 id / createdAt / remark / 明文凭据都只在已有记录里。
         if is_envelope(&collected, "access_token") && has_unexpired_plain_token(existing) {
-            return Ok(existing.clone());
+            return Ok((existing.clone(), None));
         }
         // 展示字段兜底：新采集是信封时保留已有记录的明文展示值 ——
         // 昵称信封我方解不开，用信封覆盖明文等于把名字丢掉。
@@ -935,13 +948,63 @@ pub fn upsert_collected_account_for(
             }
         }
 
+        // ★ issue #336：凭据**换代**（不是同一枚被拒凭据的重复导入）才带回 uid，
+        // 由落库路径清除请求风控留下的持久化暂停（见 `clear_risk_pause_after_fresh_credentials`）。
+        let fresh_uid = if credential_generation_changed(existing, &collected) {
+            get_str(&collected, "uid")
+        } else {
+            None
+        };
+
         // 只更新唯一选中的行。相同 UID 的其它行可能是用户明确保留的 KeepBoth 账号。
         accounts[first_index] = collected.clone();
+        Ok((collected, fresh_uid))
     } else {
         accounts.push(collected.clone());
+        Ok((collected, None))
     }
+}
 
-    Ok(collected)
+/// 采集到的 token 字段是否是一个「存在的」凭据（非空字符串 / 非空加密信封对象）。
+fn has_token_value(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+        _ => false,
+    }
+}
+
+/// 本次采集是否带来了**换代**的新凭据：`access_token` / `refresh_token` 任一与库中不同。
+///
+/// 同一枚已被 401 拒掉的凭据重复导入（例如没在客户端重新登录就再点一次「从客户端导入」）
+/// 不算换代 —— 否则会「清暂停 → 下一次请求立刻再 401 → 再暂停」来回抖动。
+fn credential_generation_changed(existing: &Value, collected: &Value) -> bool {
+    ["access_token", "refresh_token"].iter().any(|key| {
+        let new_value = collected.get(*key);
+        has_token_value(new_value) && existing.get(*key) != new_value
+    })
+}
+
+/// ★ issue #336：拿到**换代的新凭据**后，清掉该 uid 的持久化请求风控暂停。
+///
+/// 为什么需要：开启「请求风控」后，账号一旦收到 401/403 就被写进 `risk_control.json`
+/// 为 `Paused`，此后连刷新 / 积分都被准入拒绝（「风控准入拦截：…」）；而
+/// `refresh_account_token_for` 的「刷新成功 → `recover_platform_account`」路径本身
+/// 又要先过准入 —— 形成死锁：用户重新 OAuth 登录或从客户端导入后，卡片仍挂着那句暂停。
+/// 新凭据入库与「刷新成功」同级（issue #259），应自动解除暂停。
+///
+/// 覆盖的入口（都走 [`save_collected_account_for`]）：OAuth 扫码登录、`import_local_for`
+/// 「从客户端导入」、粘贴凭据（server / tauri）、切走前回捕客户端登录态；以及显式回收站
+/// 恢复覆盖 [`restore_and_overwrite_account_for`]。`risk_control.json` 不存在时静默跳过。
+fn clear_risk_pause_after_fresh_credentials(region: Region, uid: &str) {
+    if uid.trim().is_empty() {
+        return;
+    }
+    if let Err(error) =
+        crate::modules::risk_control::recover_platform_account("workbuddy", region.as_str(), uid)
+    {
+        eprintln!("[risk] 新凭据入库后解除账号风控暂停失败（{uid}）：{error}");
+    }
 }
 
 /// 使用统一身份规则保存采集到的账号（CN）。
@@ -950,11 +1013,20 @@ pub fn save_collected_account(collected: Value) -> std::io::Result<Value> {
 }
 
 /// 按 region 使用统一身份规则保存采集到的账号。
+///
+/// ★ issue #336：若本次入库让某 uid 的凭据**换代**（重新 OAuth 登录 / 客户端重登后
+/// 「从客户端导入」/ 粘贴新凭据 / 回捕客户端新代），成功落库后自动清除该 uid 的
+/// 持久化请求风控暂停。
 pub fn save_collected_account_for(region: Region, collected: Value) -> std::io::Result<Value> {
-    mutate_accounts_locked(region, &accounts_file_for(region), |accounts| {
-        upsert_collected_account_for(region, accounts, collected)
-            .map_err(|error| Error::new(ErrorKind::InvalidData, error))
-    })
+    let (saved, fresh_uid) =
+        mutate_accounts_locked(region, &accounts_file_for(region), |accounts| {
+            upsert_collected_account_inner(region, accounts, collected)
+                .map_err(|error| Error::new(ErrorKind::InvalidData, error))
+        })?;
+    if let Some(uid) = fresh_uid {
+        clear_risk_pause_after_fresh_credentials(region, &uid);
+    }
+    Ok(saved)
 }
 
 /// 按 id 覆盖写入 CN 账号库（不存在则追加）。对照 server.py `_upsert_account`。
@@ -2983,6 +3055,192 @@ mod tests {
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// ★ issue #336：**换代的新凭据**入库（重新 OAuth 登录 / 客户端重登后「从客户端导入」/
+    /// 粘贴新凭据）要自动清掉该 uid 的持久化请求风控暂停，否则「风控准入拦截：该账号已被
+    /// 请求风控暂停…」会一直挂在卡上，且开着请求风控时 refresh 也被准入挡住，永远自愈不了。
+    ///
+    /// 可证伪：把 `save_collected_account_for` 里的 `clear_risk_pause_after_fresh_credentials`
+    /// 去掉 ⇒ 第 ⑤ 步 `Paused` 断言失败；把换代判断改成「无条件清」⇒ 第 ④ 步失败。
+    #[test]
+    fn fresh_credentials_clear_persisted_risk_pause_but_same_credentials_do_not() {
+        use crate::modules::risk_control::{AccountRiskState, RiskOutcome, RiskScope, RiskStore};
+
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-risk-pause-clear-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+        let region = Region::Cn;
+        let scope = RiskScope::new("workbuddy", "cn").expect("valid scope");
+        let state_path = crate::modules::config::store_dir().join("risk_control.json");
+        let paused_state = |path: &Path| {
+            RiskStore::open(path)
+                .expect("open risk store")
+                .state(&scope, "uid-paused")
+        };
+
+        // ① 无风险状态文件（请求风控未开启）时，入库不凭空创建 risk_control.json。
+        save_collected_account_for(
+            region,
+            json!({
+                "id": "acct-paused",
+                "uid": "uid-paused",
+                "access_token": "at-1",
+                "refresh_token": "rt-1",
+                "expiresAt": 1_000i64,
+                "domain": "www.codebuddy.cn",
+            }),
+        )
+        .expect("seed account");
+        assert!(
+            !state_path.exists(),
+            "没有暂停文件时，新账号入库不得创建 risk_control.json"
+        );
+
+        // ② 同样没有暂停文件时，换代入库也不得创建 risk_control.json。
+        save_collected_account_for(
+            region,
+            json!({
+                "id": "acct-paused",
+                "uid": "uid-paused",
+                "access_token": "at-2",
+                "refresh_token": "rt-2",
+                "domain": "www.codebuddy.cn",
+            }),
+        )
+        .expect("save fresh credentials");
+        assert!(
+            !state_path.exists(),
+            "没有暂停文件时，换代入库不得创建 risk_control.json"
+        );
+
+        // ③ 开启请求风控后该账号收到 401 ⇒ 持久化暂停。
+        {
+            let store = RiskStore::open(&state_path).expect("open risk store");
+            store
+                .record_outcome_at(
+                    &scope,
+                    "uid-paused",
+                    RiskOutcome::Banned("401".into()),
+                    None,
+                    1_000,
+                    60,
+                )
+                .expect("pause account");
+        }
+        assert!(
+            matches!(paused_state(&state_path), AccountRiskState::Paused { .. }),
+            "前提：账号应处于风控暂停"
+        );
+
+        // ④ 同一份（已被拒的）凭据重复导入：不算换代，不清暂停。
+        save_collected_account_for(
+            region,
+            json!({
+                "id": "acct-paused",
+                "uid": "uid-paused",
+                "access_token": "at-2",
+                "refresh_token": "rt-2",
+                "domain": "www.codebuddy.cn",
+            }),
+        )
+        .expect("re-import same credentials");
+        assert!(
+            matches!(paused_state(&state_path), AccountRiskState::Paused { .. }),
+            "同一枚旧凭据重复导入不得清除风控暂停"
+        );
+
+        // ⑤ 换代的新凭据入库 ⇒ 暂停被自动清掉。
+        save_collected_account_for(
+            region,
+            json!({
+                "id": "acct-paused",
+                "uid": "uid-paused",
+                "access_token": "at-3",
+                "refresh_token": "rt-3",
+                "domain": "www.codebuddy.cn",
+            }),
+        )
+        .expect("save newer credentials");
+        assert_eq!(
+            paused_state(&state_path),
+            AccountRiskState::Active,
+            "换代新凭据入库后必须解除该 uid 的请求风控暂停"
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ★ issue #336：显式「从回收站恢复并覆盖」（重新登录后的暂存凭据）同样解除风控暂停。
+    #[test]
+    fn explicit_restore_with_fresh_credentials_clears_risk_pause() {
+        use crate::modules::risk_control::{AccountRiskState, RiskOutcome, RiskScope, RiskStore};
+
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-risk-pause-restore-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+        let region = Region::Cn;
+        let scope = RiskScope::new("workbuddy", "cn").expect("valid scope");
+        let state_path = crate::modules::config::store_dir().join("risk_control.json");
+
+        save_collected_account_for(
+            region,
+            json!({
+                "id": "acct-restore",
+                "uid": "uid-restore",
+                "access_token": "old-at",
+                "refresh_token": "old-rt",
+            }),
+        )
+        .expect("seed account");
+        delete_account_for(region, "acct-restore").expect("软删除");
+        {
+            let store = RiskStore::open(&state_path).expect("open risk store");
+            store
+                .record_outcome_at(
+                    &scope,
+                    "uid-restore",
+                    RiskOutcome::Banned("403".into()),
+                    None,
+                    1_000,
+                    60,
+                )
+                .expect("pause account");
+        }
+        assert!(matches!(
+            RiskStore::open(&state_path)
+                .expect("open")
+                .state(&scope, "uid-restore"),
+            AccountRiskState::Paused { .. }
+        ));
+
+        restore_and_overwrite_account_for(
+            region,
+            json!({
+                "uid": "uid-restore",
+                "access_token": "fresh-at",
+                "refresh_token": "fresh-rt",
+            }),
+        )
+        .expect("显式恢复");
+
+        assert_eq!(
+            RiskStore::open(&state_path)
+                .expect("open")
+                .state(&scope, "uid-restore"),
+            AccountRiskState::Active,
+            "显式恢复带来的新凭据必须解除该 uid 的请求风控暂停"
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3174,7 +3432,7 @@ pub fn restore_account_for(region: Region, key: &str) -> Result<(), String> {
 pub fn restore_and_overwrite_account_for(region: Region, staged: Value) -> Result<Value, String> {
     let live_path = accounts_file_for(region);
     let trash_path = accounts_trash_file_for(region);
-    with_account_file_locks(&[&live_path, &trash_path], || {
+    let restored = with_account_file_locks(&[&live_path, &trash_path], || {
         let mut accounts = load_accounts_checked_locked(region, &live_path)?;
         let mut trash = load_trash_for_mutation(&trash_path)?;
 
@@ -3253,9 +3511,16 @@ pub fn restore_and_overwrite_account_for(region: Region, staged: Value) -> Resul
         // 先写 live，再删 trash：中途失败时账号至少还在一边。
         write_accounts_unlocked(&live_path, &accounts)?;
         save_trash_to_path(&trash_path, &trash)?;
-        Ok(Ok(base))
+        Ok(Ok::<Value, String>(base))
     })
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())??;
+
+    // ★ issue #336：显式恢复并覆盖写入的是暂存的新凭据（来自重新登录），与换代入库同级，
+    // 同样解除该 uid 的持久化请求风控暂停。
+    if let Some(uid) = get_str(&restored, "uid") {
+        clear_risk_pause_after_fresh_credentials(region, &uid);
+    }
+    Ok(restored)
 }
 
 /// 永久删除（**唯一不可逆步**）：从回收站真删。

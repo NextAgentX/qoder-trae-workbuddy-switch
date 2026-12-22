@@ -293,7 +293,12 @@ impl RiskStore {
         let current = runtime.states.get(&key).cloned().unwrap_or_default();
         match current {
             AccountRiskState::Paused { reason } => {
-                return Err(format!("account automation paused: {reason}"))
+                // 这是会直接显示在账号卡片 / 刷新错误上的文案（调用方再加「风控准入拦截：」前缀），
+                // 必须是能照着操作的中文，不能是内部英文（issue #336）：
+                // 说明是**本地**请求风控暂停、给出原因，并指明恢复入口。
+                return Err(format!(
+                    "该账号已被请求风控暂停（原因：{reason}）；请到「网关 → 账号池」点「解除暂停」，或重新登录 / 从客户端导入新凭据后自动恢复"
+                ));
             }
             AccountRiskState::Cooling { until_ms, reason }
                 if now < until_ms && !ignore_active_cooling =>

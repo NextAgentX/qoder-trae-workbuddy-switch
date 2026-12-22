@@ -172,3 +172,46 @@ fn malformed_risk_state_fails_closed() {
     std::fs::write(&path, "{broken").unwrap();
     assert!(RiskStore::open(path).is_err());
 }
+
+/// ★ issue #336：暂停账号的准入错误会原样展示在账号卡片 / 刷新错误里（调用方再加
+/// 「风控准入拦截：」前缀），必须是能照着操作的中文，不能再是 `account automation paused: …`。
+#[test]
+fn paused_account_error_is_actionable_chinese() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RiskStore::open(dir.path().join("risk.json")).unwrap();
+    store
+        .record_outcome_at(
+            &scope("workbuddy", "cn"),
+            "uid-paused",
+            RiskOutcome::Banned("401 该账号的登录凭据被服务端拒绝".into()),
+            None,
+            1_000,
+            60,
+        )
+        .unwrap();
+
+    let error = store
+        .begin_request_at(&scope("workbuddy", "cn"), "uid-paused", &settings(), 2_000)
+        .err()
+        .expect("暂停账号必须被准入拒绝");
+    assert!(
+        error.contains("该账号已被请求风控暂停"),
+        "应说明是本地请求风控暂停：{error}"
+    );
+    assert!(
+        error.contains("原因：401 该账号的登录凭据被服务端拒绝"),
+        "应带出暂停原因：{error}"
+    );
+    assert!(
+        error.contains("解除暂停"),
+        "应给出可操作的恢复入口：{error}"
+    );
+    assert!(
+        error.contains("重新登录") && error.contains("从客户端导入"),
+        "应说明新凭据入库可自动恢复：{error}"
+    );
+    assert!(
+        !error.contains("account automation paused"),
+        "不得再泄漏内部英文错误：{error}"
+    );
+}
