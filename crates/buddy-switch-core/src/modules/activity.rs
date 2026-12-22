@@ -490,7 +490,13 @@ pub async fn run_activity_cycle_for_filtered(
         }
         first = false;
 
-        let acc = ensure_fresh_token_for(region, account.clone(), &checkin_cfg).await;
+        let acc = ensure_fresh_token_for(
+            region,
+            account.clone(),
+            &checkin_cfg,
+            crate::modules::refresh::RefreshTrigger::Automatic,
+        )
+        .await;
         if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
             items.push(json!({
                 "email": account_display_name(&acc),

@@ -360,7 +360,12 @@ fn classify_depart_error(_code: i64, message: &str) -> DepartClass {
 /// 对单个账号执行派猫猫旅行：依次尝试地点列表，报错分类处理。
 pub async fn depart_travel_for_account(account: &Value) -> Value {
     let cfg = load_checkin_config();
-    let acc = ensure_fresh_token(account.clone(), &cfg).await;
+    let acc = ensure_fresh_token(
+        account.clone(),
+        &cfg,
+        crate::modules::refresh::RefreshTrigger::Automatic,
+    )
+    .await;
     let uid = acc.get("uid").and_then(Value::as_str).map(String::from);
     let uid_ref = uid.as_deref();
     if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
@@ -673,7 +678,12 @@ fn mark_claimed(result: &mut Value, reward_credit: Option<Value>, message: Optio
 async fn claim_travel_for_account(account: &Value, prior: &Value) -> Value {
     let mut result = prior.clone();
     let cfg = load_checkin_config();
-    let acc = ensure_fresh_token(account.clone(), &cfg).await;
+    let acc = ensure_fresh_token(
+        account.clone(),
+        &cfg,
+        crate::modules::refresh::RefreshTrigger::Automatic,
+    )
+    .await;
     if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
         result["ok"] = json!(false);
         result["skip"] = json!("refresh_store_error");
@@ -758,7 +768,12 @@ async fn apply_claim_response(account: &Value, result: &mut Value, record_id: i6
 
 async fn sync_account_for_dispatch(account: &Value, prior: Option<&Value>) -> Value {
     let cfg = load_checkin_config();
-    let acc = ensure_fresh_token(account.clone(), &cfg).await;
+    let acc = ensure_fresh_token(
+        account.clone(),
+        &cfg,
+        crate::modules::refresh::RefreshTrigger::Automatic,
+    )
+    .await;
     let uid = acc.get("uid").and_then(Value::as_str).map(String::from);
     let uid_ref = uid.as_deref();
     if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {

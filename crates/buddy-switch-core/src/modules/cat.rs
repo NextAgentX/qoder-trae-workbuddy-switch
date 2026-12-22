@@ -337,7 +337,13 @@ pub async fn run_cat_cycle_for_with(
             items.push(json!({"email": account_display_name(&account), "result": "skipped", "reason": "window_closed"}));
             break;
         }
-        let acc = ensure_fresh_token_for(region, account.clone(), &checkin_cfg).await;
+        let acc = ensure_fresh_token_for(
+            region,
+            account.clone(),
+            &checkin_cfg,
+            crate::modules::refresh::RefreshTrigger::Automatic,
+        )
+        .await;
         let mut result = if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str)
         {
             json!({"result": "error", "reason": "refresh_store_error", "error": error})

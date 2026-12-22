@@ -1384,8 +1384,12 @@ pub async fn authed_json_request_for(
         .unwrap_or("")
         .is_empty();
     if status == 401 && has_refresh {
-        let refreshed =
-            crate::modules::refresh::refresh_account_token_for(region, account.clone()).await;
+        let refreshed = crate::modules::refresh::refresh_account_token_for(
+            region,
+            account.clone(),
+            crate::modules::refresh::RefreshTrigger::Automatic,
+        )
+        .await;
         if let Some(error) = refreshed.get("refresh_store_error").and_then(Value::as_str) {
             return (
                 500,

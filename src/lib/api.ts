@@ -978,6 +978,16 @@ export const ENCRYPTED_CREDENTIAL_REASON = "encrypted_credential";
  */
 export const SESSION_REVOKED_REASON = "session_revoked";
 
+/**
+ * 后端 `credits::AUTOMATION_PAUSED_REASON` 的前端镜像（issue #332）。
+ *
+ * 表示该账号被用户「暂停自动任务」（`automationPausedAt`）：余额查询在入口直接短路，
+ * 不探测、不换票 —— 余额显示为「未知 / 已暂停」，不是红色错误，更不是 0。
+ * 与 `encrypted_credential` / `session_revoked` 同守一条契约：判据用这个字段，
+ * **不要**匹配 `credit.error` 的中文文案。
+ */
+export const AUTOMATION_PAUSED_REASON = "automation_paused";
+
 /** 同 {@link normalizeAccountMeta}，作用于 `status.current`（区域 Tab 与徽标 tooltip 都读它）。 */
 function normalizeAppStatus(status: AppStatus): AppStatus {
   if (!status?.current) return status;

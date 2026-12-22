@@ -152,6 +152,8 @@ export const en = {
   "wbAccounts.card.loadingCredits": "Loading credits…",
   "wbAccounts.card.waitingCredits": "Waiting for credit data…",
   "wbAccounts.card.creditFailed": "Failed to load credits",
+  // issue #332: paused accounts are not probed; show "unknown" instead of an error or 0.
+  "wbAccounts.card.creditPausedUnknown": "Automation paused · balance unknown",
   "wbAccounts.card.addPlaintextAccount": "Add via OAuth QR scan",
   "wbAccounts.card.importLocal": "Re-import from the client",
   "wbAccounts.card.creditPackFallback": "credit pack",
@@ -364,6 +366,8 @@ export const en = {
   "wbAccounts.toast.checkinDone": "Check-in complete",
   "wbAccounts.toast.batchCheckinFail": "Batch check-in failed",
   "wbAccounts.toast.creditsRefreshed": "Credit expiry refreshed",
+  // issue #332: paused accounts short-circuit the balance query — do not claim it refreshed.
+  "wbAccounts.toast.creditsPaused": "Automation is paused for this account; balance not queried",
   "wbAccounts.toast.switchCliLoading": "Switching CodeBuddy CLI…",
   "wbAccounts.toast.switchCliLoadingDesc": "Setting the default account to {name}",
   "wbAccounts.toast.switchCliUpdated": "CodeBuddy CLI default account updated",

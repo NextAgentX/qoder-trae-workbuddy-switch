@@ -500,9 +500,37 @@ fn sane_relative_seconds(value: Option<&Value>) -> Option<i64> {
     (0 < seconds && seconds < MAX_RELATIVE_EXPIRY_SECONDS).then_some(seconds)
 }
 
+/// 刷新触发来源（issue #332）：决定「暂停自动任务」的账号能否被提交 refresh token。
+///
+/// `automationPausedAt` 的语义是「后台自动化不再碰它」（issue #259），但 #259 只在
+/// 网关余额取数器 / 保活周期 / 签到三个**入口**各加了一次 `automation_paused` 判断，
+/// 底层的刷新原语并不知道调用方是谁 —— 余额查询等自动链路照样会提交暂停账号的
+/// refresh token。暂停账号的库内代次往往落后于客户端活会话（#313 的回捕缺口），
+/// 一旦提交旧代就会触发 `12153 invalid_grant: refresh token revoked`（reuse detection
+/// 作用域是整个令牌族）⇒ 客户端里的活会话也被一起判死。
+///
+/// 把「自动 / 手动」变成一个**编译期必填**的参数，每个调用点都必须明确表态，
+/// 不再依赖「记得在入口加判断」：
+/// - [`RefreshTrigger::Automatic`]：自动链路（后台周期、余额查询、统计取数…）遇到
+///   暂停账号直接原样返回 —— 不提交 refresh token、不落盘、不记凭据台账；
+/// - [`RefreshTrigger::Manual`]：用户显式操作（界面「刷新 Token」/ 手动签到）与
+///   网关路由 401 兜底，按 #259 的设计**不受** pause 约束。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshTrigger {
+    Automatic,
+    Manual,
+}
+
+/// 自动/手动触发是否允许对这条账号记录提交 refresh token（issue #332）。
+///
+/// 抽成纯函数便于单测直接钉住「暂停账号只拦自动链路」这条契约。
+fn trigger_allows_refresh(trigger: RefreshTrigger, account: &Value) -> bool {
+    trigger == RefreshTrigger::Manual || !crate::modules::account::automation_paused(account)
+}
+
 /// 刷新单账号 token（CN）。
-pub async fn refresh_account_token(account: Value) -> Value {
-    refresh_account_token_for(Region::Cn, account).await
+pub async fn refresh_account_token(account: Value, trigger: RefreshTrigger) -> Value {
+    refresh_account_token_for(Region::Cn, account, trigger).await
 }
 
 /// 尽力解开 at-rest 信封凭据（`access_token` / `refresh_token` / `nickname`）。
@@ -686,7 +714,18 @@ fn persist_refresh_result(region: Region, account: &mut Value, expected: &Value,
 /// 进入临界区前先按账号取[闸门](ACCOUNT_REFRESH_GATES)，拿到后用
 /// [`freshest_account`] 重读最新凭据。两者缺一不可：只重读不串行，两路仍会读到
 /// 同一枚旧令牌；只串行不重读，等待者醒来后照旧用自己快照里的旧令牌。
-pub async fn refresh_account_token_for(region: Region, account: Value) -> Value {
+///
+/// ## 暂停自动任务的账号（issue #332）
+///
+/// `trigger == Automatic` 时，拿到闸门、重读最新记录**之后**再看一次
+/// [`account::automation_paused`](crate::modules::account::automation_paused)：
+/// 暂停账号直接原样返回。放在重读之后而不是入口，是因为用户可能在调用方读快照
+/// **之后**才点「暂停自动任务」—— 只判快照就挡不住这条竞态。
+pub async fn refresh_account_token_for(
+    region: Region,
+    account: Value,
+    trigger: RefreshTrigger,
+) -> Value {
     // 闸门键取**调用方快照**里的身份（此刻账号库可能还没写入该账号）。
     let identity = account_identity(&account);
     let gate = refresh_gate(region, &identity);
@@ -694,6 +733,11 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
 
     // ★ 拿到闸门后重读：等待期间别人可能已经轮换过令牌。
     let mut account = freshest_account(region, &account);
+    // ★ issue #332：自动链路遇到暂停账号立即短路 —— 不提交 refresh token、
+    //   不落盘、不记凭据台账、也不触发客户端回捕，严格「后台自动化不再碰它」。
+    if !trigger_allows_refresh(trigger, &account) {
+        return account;
+    }
     let refresh_snapshot = account.clone();
 
     // ★ 先解锁再判空：信封是**对象**，`as_str()` 取不到值。不先解锁就会把
@@ -966,12 +1010,24 @@ pub async fn refresh_account_token_for(region: Region, account: Value) -> Value 
 }
 
 /// 惰性刷新（CN）：expiresAt 缺失或剩余 < lazy_refresh_hours 则刷新。返回最新账号。
-pub async fn ensure_fresh_token(account: Value, cfg: &Value) -> Value {
-    ensure_fresh_token_for(Region::Cn, account, cfg).await
+pub async fn ensure_fresh_token(account: Value, cfg: &Value, trigger: RefreshTrigger) -> Value {
+    ensure_fresh_token_for(Region::Cn, account, cfg, trigger).await
 }
 
 /// 按 region 惰性刷新：expiresAt 缺失或剩余 < lazy_refresh_hours 则刷新。
-pub async fn ensure_fresh_token_for(region: Region, mut account: Value, cfg: &Value) -> Value {
+///
+/// `trigger == Automatic` 时，暂停自动任务的账号**直接原样返回**（issue #332）：
+/// 既不惰性换票，也不做 #317 的客户端代次回捕 —— 后台自动化不再碰它。
+pub async fn ensure_fresh_token_for(
+    region: Region,
+    mut account: Value,
+    cfg: &Value,
+    trigger: RefreshTrigger,
+) -> Value {
+    // ★ issue #332：暂停账号在自动链路里连「只读回捕」都不做（回捕会落盘账号库）。
+    if !trigger_allows_refresh(trigger, &account) {
+        return account;
+    }
     // ★ issue #317：已被上游吊销（needs_relogin）的账号，自动链路不再反复拿同一枚
     //   作废 refresh_token 去重试（那只会持续产生 12153 噪音）；只尝试从本机客户端
     //   回捕重新登录后的更新代次，没有就原样返回，等用户在界面上手动刷新 / 重新登录。
@@ -1000,7 +1056,7 @@ pub async fn ensure_fresh_token_for(region: Region, mut account: Value, cfg: &Va
         .unwrap_or("")
         .is_empty();
     if stale && has_rt {
-        account = refresh_account_token_for(region, account).await;
+        account = refresh_account_token_for(region, account, trigger).await;
     }
     account
 }
@@ -1148,7 +1204,7 @@ pub async fn run_keepalive_cycle_for_filtered(
             }));
             continue;
         }
-        let fresh = refresh_account_token_for(region, acc).await;
+        let fresh = refresh_account_token_for(region, acc, RefreshTrigger::Automatic).await;
         // ★ 三态（issue #171）：暂时性失败优先于 `failed` —— 账号可能带着历史误标，
         //   但这一轮只是断网 / 5xx，不该再被记成「凭据被拒」。
         let transient = fresh
@@ -1314,7 +1370,7 @@ mod tests {
         // 账号需先存在于账号库中：刷新只更新已有记录，不复活已删除账号。
         crate::modules::account::save_accounts_for(Region::Cn, std::slice::from_ref(&encrypted))
             .expect("seed a1");
-        let fresh = refresh_account_token_for(Region::Cn, encrypted).await;
+        let fresh = refresh_account_token_for(Region::Cn, encrypted, RefreshTrigger::Manual).await;
         assert_eq!(
             fresh["needs_relogin"],
             json!(true),
@@ -1332,6 +1388,7 @@ mod tests {
         let missing = refresh_account_token_for(
             Region::Cn,
             json!({"id": "a2", "uid": "u2", "access_token": "AT"}),
+            RefreshTrigger::Manual,
         )
         .await;
         let reason2 = missing["needs_relogin_reason"].as_str().unwrap_or_default();
@@ -1849,5 +1906,147 @@ mod tests {
         );
         assert_eq!(token_fingerprint(""), "<empty>");
         assert_eq!(token_fingerprint("   "), "<empty>");
+    }
+
+    // ---------------------------------------------------------------------
+    // issue #332：暂停自动任务的账号，自动链路不得提交 refresh token
+    // ---------------------------------------------------------------------
+
+    /// 触发来源 × 暂停状态的真值表：只拦 Automatic，绝不拦 Manual。
+    #[test]
+    fn refresh_trigger_blocks_only_automatic_for_paused_accounts() {
+        let paused = json!({"id": "p1", "automationPausedAt": 1_800_000_000_000_i64});
+        let normal = json!({"id": "n1"});
+
+        assert!(!trigger_allows_refresh(RefreshTrigger::Automatic, &paused));
+        assert!(trigger_allows_refresh(RefreshTrigger::Manual, &paused));
+        assert!(trigger_allows_refresh(RefreshTrigger::Automatic, &normal));
+        assert!(trigger_allows_refresh(RefreshTrigger::Manual, &normal));
+    }
+
+    /// ★ issue #332：暂停账号的自动刷新（`RefreshTrigger::Automatic`）在拿到闸门、
+    /// 重读账号库之后短路 —— 不提交 refresh token、不落 needs_relogin / refreshedAt、
+    /// 不写凭据台账，返回原样的账号；`ensure_fresh_token_for` 同样直接原样返回。
+    ///
+    /// 用例特意把「调用方快照」（暂停之前读的，没有 `automationPausedAt`）与
+    /// 「账号库」（已暂停）分开传：守卫必须在重读**之后**判，才挡得住
+    /// 「读快照后才点暂停」的竞态。
+    ///
+    /// 可证伪：删掉 `refresh_account_token_for` / `ensure_fresh_token_for` 里的
+    /// `trigger_allows_refresh` 短路，本用例会带着过期 `expiresAt` 与 `RT-OLD`
+    /// 进入刷新链路（发网络请求）⇒ `access_token` 不再是 `AT-OLD` 或挂上
+    /// `needs_relogin` / `refreshedAt` ⇒ 红。
+    #[tokio::test]
+    async fn automatic_refresh_skips_paused_account_after_reread() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-refresh-paused-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let stored_paused = json!({
+            "id": "paused-auto",
+            "uid": "uid-paused-auto",
+            "access_token": "AT-OLD",
+            "refresh_token": "RT-OLD",
+            "expiresAt": 1_i64,
+            "automationPausedAt": 1_800_000_000_000_i64,
+        });
+        crate::modules::account::save_accounts_for(
+            Region::Cn,
+            std::slice::from_ref(&stored_paused),
+        )
+        .expect("seed paused account");
+
+        // 暂停之前的快照：没有 automationPausedAt（模拟「读快照后才点暂停」的竞态）。
+        let stale_snapshot = json!({
+            "id": "paused-auto",
+            "uid": "uid-paused-auto",
+            "access_token": "AT-OLD",
+            "refresh_token": "RT-OLD",
+            "expiresAt": 1_i64,
+        });
+
+        // 1) 直接刷新：Automatic 必须按「库里重读后的最新记录」判 pause。
+        let fresh = refresh_account_token_for(
+            Region::Cn,
+            stale_snapshot.clone(),
+            RefreshTrigger::Automatic,
+        )
+        .await;
+        assert_eq!(
+            fresh["access_token"],
+            json!("AT-OLD"),
+            "自动链路不得提交暂停账号的 refresh token：{fresh}"
+        );
+        assert_eq!(fresh["refresh_token"], json!("RT-OLD"), "不得换票：{fresh}");
+        assert!(
+            fresh.get("refreshedAt").is_none(),
+            "短路时不得落 refreshedAt：{fresh}"
+        );
+        assert!(
+            fresh.get("needs_relogin").is_none(),
+            "短路时不得落 needs_relogin：{fresh}"
+        );
+
+        // 2) 惰性刷新：过期 token 也不换票，直接原样返回。
+        let cfg = json!({});
+        let ensured = ensure_fresh_token_for(
+            Region::Cn,
+            stored_paused.clone(),
+            &cfg,
+            RefreshTrigger::Automatic,
+        )
+        .await;
+        assert_eq!(
+            ensured["access_token"],
+            json!("AT-OLD"),
+            "惰性刷新对暂停账号必须原样返回：{ensured}"
+        );
+        assert_eq!(ensured["refresh_token"], json!("RT-OLD"));
+
+        // 账号库与凭据台账：全程未被写。
+        let stored = crate::modules::account::find_account_for(Region::Cn, "paused-auto")
+            .expect("账号仍在库中");
+        assert_eq!(
+            stored["access_token"],
+            json!("AT-OLD"),
+            "账号库不得被改写：{stored}"
+        );
+        assert_eq!(
+            stored["refresh_token"],
+            json!("RT-OLD"),
+            "账号库不得被改写：{stored}"
+        );
+        assert!(stored.get("refreshedAt").is_none());
+        assert!(stored.get("needs_relogin").is_none());
+        let health = crate::modules::config::store_dir().join("credential_health.json");
+        assert!(
+            !health.exists(),
+            "暂停账号不得产生凭据台账事件：{}",
+            health.display()
+        );
+
+        // 3) 阳性对照：Manual 触发不受 pause 约束（#259 的设计意图：手动刷新 / 手动签到）。
+        //    用库里不存在的暂停快照 + 无 refresh_token 走纯本地判缺分支（不碰网络）：
+        //    若 Manual 也被 pause 拦下，就不会挂上 needs_relogin。
+        let manual_paused = json!({
+            "id": "paused-manual",
+            "uid": "uid-paused-manual",
+            "access_token": "AT",
+            "automationPausedAt": 1_800_000_000_000_i64,
+        });
+        let manual =
+            refresh_account_token_for(Region::Cn, manual_paused.clone(), RefreshTrigger::Manual)
+                .await;
+        assert_eq!(
+            manual["needs_relogin"],
+            json!(true),
+            "Manual 触发必须不受 pause 约束，仍走正常刷新链路：{manual}"
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

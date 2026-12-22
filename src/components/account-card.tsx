@@ -11,7 +11,11 @@ import type { AccountRefreshKind } from "@/lib/account-refresh";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { shouldOpenAccountDetail } from "@/lib/account-open-guard";
-import { ENCRYPTED_CREDENTIAL_REASON, SESSION_REVOKED_REASON } from "@/lib/api";
+import {
+  AUTOMATION_PAUSED_REASON,
+  ENCRYPTED_CREDENTIAL_REASON,
+  SESSION_REVOKED_REASON,
+} from "@/lib/api";
 import { compactTokens, exactTokens } from "@/components/usage/format";
 import { demoModeEnabled } from "@/lib/demo-mode";
 import { displayText } from "@/lib/display-text";
@@ -1225,6 +1229,18 @@ const workbuddyControl = workbuddyActive ? (
           <div className="py-3 text-sm text-muted-foreground">{t("wbAccounts.card.waitingCredits")}</div>
         ) : !credit.ok ? (
           /*
+           * ★ issue #332：暂停自动任务的账号余额是「未知」，不是失败 —— 后端在入口
+           * 短路（不探测、不换票），这里也必须用柔和的 muted 文案，不能显示红色报错。
+           * 判据同样是结果自带的 `reason` 契约常量（`AUTOMATION_PAUSED_REASON`）。
+           */
+          credit.reason === AUTOMATION_PAUSED_REASON ? (
+            <div className="flex min-w-0 items-center gap-2 py-3 text-sm text-muted-foreground">
+              <Coins className="size-4 shrink-0" />
+              <span className="min-w-0 truncate" title={credit.error}>
+                {t("wbAccounts.card.creditPausedUnknown")}
+              </span>
+            </div>
+          ) : /*
            * ★ 凭据是加密信封（客户端 5.6 起）时**不能**走下面那条 `truncate` 单行：
            * 那句错误文案本身就是「该怎么办」的唯一指引（重新登录 / OAuth 扫码添加），
            * 截成 `…` 等于把出路一起截掉 —— 2026-09-24 用户截图里就是这种形态。

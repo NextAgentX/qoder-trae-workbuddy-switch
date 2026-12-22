@@ -4201,7 +4201,9 @@ async fn api_refresh_token(Json(body): Json<Value>) -> Response {
     let Some(acc) = account::find_account_for(region, id) else {
         return json_err("账号不存在".to_string(), StatusCode::BAD_REQUEST);
     };
-    let fresh = refresh::refresh_account_token_for(region, acc).await;
+    // 手动「刷新 Token」入口：按 #259 设计不受暂停自动任务约束（issue #332）。
+    let fresh =
+        refresh::refresh_account_token_for(region, acc, refresh::RefreshTrigger::Manual).await;
     if let Some(error) = fresh
         .get("refreshStoreError")
         .or_else(|| fresh.get("refresh_store_error"))

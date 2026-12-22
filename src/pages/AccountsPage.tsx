@@ -53,7 +53,7 @@ import { LinkedSessions } from "@/components/switch-account/linked-sessions";
 import { ExtSessionDrawer } from "@/components/sessions/ext-session-drawer";
 import * as api from "@/lib/api";
 // ★ B5：`checkinCreditsOf` 是**值**（从条目/raw 里取积分字段），`CheckinStatusEntry` 是**类型**。
-import { checkinCreditsOf, SESSION_REVOKED_REASON } from "@/lib/api";
+import { AUTOMATION_PAUSED_REASON, checkinCreditsOf, SESSION_REVOKED_REASON } from "@/lib/api";
 import type { CheckinStatusEntry } from "@/lib/api";
 import { accountSearchText } from "@/lib/account-search";
 import { lastSevenDays, localDateKey } from "@/lib/checkin-history";
@@ -1174,6 +1174,28 @@ function RegionPanel({ region }: { region: Region }) {
         { description: accountDisplayName(a) },
       );
       await reconcileAccounts(region);
+      if (paused) {
+        // issue #332：暂停后余额立即按「已暂停 · 未知」展示 —— 既不显示暂停前的旧余额
+        // （会让人以为暂停后还在轮询），也不为了刷新显示去探测上游（后端入口会短路）。
+        useAccountsStore.setState((s) => {
+          const slice = region === "global" ? s.global : s;
+          const creditMap = {
+            ...slice.creditMap,
+            [a.id]: {
+              ok: false,
+              accountId: a.id,
+              accountName: accountDisplayName(a),
+              reason: AUTOMATION_PAUSED_REASON,
+            },
+          };
+          return region === "global"
+            ? { global: { ...s.global, creditMap } }
+            : { creditMap };
+        });
+      } else {
+        // 恢复自动任务后走正常链路查一次余额（此时允许探测 / 换票）。
+        void refreshCredits([a.id], { region });
+      }
     } catch (e) {
       toast.error(t("wbAccounts.automation.failToast"), { description: api.asError(e) });
     }
@@ -1209,6 +1231,14 @@ function RegionPanel({ region }: { region: Region }) {
         try {
           if (kind === "credits") {
             await refreshCredits([a.id], { region });
+            // issue #332：暂停自动任务的账号余额查询会在后端入口短路 ⇒ 别报「已刷新」，
+            // 改成如实提示「已暂停、未查询」。
+            const s = useAccountsStore.getState();
+            const fresh = (region === "global" ? s.global.creditMap : s.creditMap)[a.id];
+            if (fresh?.reason === AUTOMATION_PAUSED_REASON) {
+              toast.info(t("wbAccounts.toast.creditsPaused"), { description: label });
+              return;
+            }
           } else if (kind === "tokens") {
             /* `force=true`：用户显式点了刷新，就绕过后端「距上次扫描不足 TTL」的闸门。 */
             await loadTokenToday(true);
@@ -1914,9 +1944,20 @@ function RegionPanel({ region }: { region: Region }) {
       key: "credits",
       header: t("wbAccounts.table.credits"),
       align: "right",
-      render: (account) => (
-        <span className="tabular-nums">{formatCredits(creditMap[account.id]?.totalRemaining ?? 0)}</span>
-      ),
+      render: (account) => {
+        const credit = creditMap[account.id];
+        // issue #332：暂停自动任务的账号余额是「未知」，不是 0（也不该为了显示数字去探测）。
+        if (credit?.reason === AUTOMATION_PAUSED_REASON) {
+          return (
+            <span className="tabular-nums text-muted-foreground" title={t("wbAccounts.card.creditPausedUnknown")}>
+              —
+            </span>
+          );
+        }
+        return (
+          <span className="tabular-nums">{formatCredits(credit?.totalRemaining ?? 0)}</span>
+        );
+      },
     },
     {
       /* 「今日 Token」列：与卡片指标行**同一份**诚实实现（`formatTodayTokens`）——
