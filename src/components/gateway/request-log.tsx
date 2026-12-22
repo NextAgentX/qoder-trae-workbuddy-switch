@@ -64,13 +64,14 @@ function statusTone(status: number): string {
  * 此前表格只渲染前 50 条、固定 8 列，`error` / `attempts` / `selectionReason` /
  * `keyId` / `accountUid` 等排查字段在界面上不可见，也没有状态筛选。本次补齐：
  *
- * - **状态筛选**：全部 / 非 200 / 4xx / 5xx（纯前端过滤，接口返回的仍是整份列表）；
+ * - **状态筛选**：全部 / 非 200 / 4xx / 5xx（纯前端过滤，接口返回的仍是所选日期整份列表）；
  * - **行可展开**：点击一行展开该条完整记录 —— 错误摘要、换号链、选号原因、
- *   Key / 账号标识等，并可复制完整 JSON；
- * - **放宽行数上限**：初始 50 行，「显示更多」逐页追加，不再把第 51 条起直接裁掉。
+ *   Key / 账号标识、来源文件路径等，并可复制完整 JSON；
+ * - **放宽行数上限**：初始 50 行，「显示更多」逐页追加，不再把第 51 条起直接裁掉；
+ * - **按天查看**：日期下拉来自后端 `dates`；切换日期重新拉取（issue #321 §4.4）。
  *
- * ⚠️ 存储层仍是 200 条环形缓冲（`gateway_logs.json`）：按天落盘、保留 7 天是
- * issue #321 的硬要求，属后续存储改造，本切片不动后端落盘逻辑。
+ * 存储层已按本地日分文件追加落盘、保留 7 天（`gateway_logs/YYYY-MM-DD.jsonl`）；
+ * 本次请求接口默认返回最新一天，`limit` 超限用 `truncated` 标记，不丢磁盘数据。
  *
  * ## 2026-10-13 跨平台对齐：骨架统一到 **table 形态**
  *
@@ -83,6 +84,9 @@ function statusTone(status: number): string {
 export function RequestLog({ className }: { className?: string }) {
   const t = useT();
   const logs = useGatewayStore((s) => s.logs);
+  const logDates = useGatewayStore((s) => s.logDates);
+  const logDate = useGatewayStore((s) => s.logDate);
+  const logTruncated = useGatewayStore((s) => s.logTruncated);
   const clearLogs = useGatewayStore((s) => s.clearLogs);
   const loadLogs = useGatewayStore((s) => s.loadLogs);
   const [clearing, setClearing] = useState(false);
@@ -90,6 +94,19 @@ export function RequestLog({ className }: { className?: string }) {
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [visibleCount, setVisibleCount] = useState(INITIAL_ROWS);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+
+  const selectedDate = logDates.includes(logDate ?? "") ? (logDate as string) : (logDates[0] ?? "");
+
+  /** 切换日期：重新拉取该日日志，并重置本地分页 / 展开态。 */
+  async function onDateChange(date: string) {
+    setVisibleCount(INITIAL_ROWS);
+    setExpandedKey(null);
+    try {
+      await loadLogs(date || null);
+    } catch (e) {
+      toast.error(t("wbStats.gateway.refreshFail"), { description: api.asError(e) });
+    }
+  }
 
   /**
    * 重新读取请求日志（只读操作）。
@@ -100,7 +117,7 @@ export function RequestLog({ className }: { className?: string }) {
   async function onRefresh() {
     setRefreshing(true);
     try {
-      await loadLogs();
+      await loadLogs(selectedDate || null);
     } catch (e) {
       toast.error(t("wbStats.gateway.refreshFail"), { description: api.asError(e) });
     } finally {
@@ -135,20 +152,36 @@ export function RequestLog({ className }: { className?: string }) {
 
   return (
     <div className={cn(className)}>
-      {/* 工具行：左侧状态筛选，右侧刷新 / 清空出口。 */}
+      {/* 工具行：左侧日期 + 状态筛选，右侧刷新 / 清空出口。 */}
       <div className="mb-3 flex items-center justify-between gap-2">
-        <Select value={filter} onValueChange={(value) => setFilter(value as StatusFilter)}>
-          <SelectTrigger size="sm" className="w-32">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {filterOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="flex items-center gap-2">
+          {logDates.length > 0 ? (
+            <Select value={selectedDate} onValueChange={(value) => void onDateChange(value)}>
+              <SelectTrigger size="sm" className="w-36">
+                <SelectValue placeholder={t("wbStats.gateway.log.datePlaceholder")} />
+              </SelectTrigger>
+              <SelectContent>
+                {logDates.map((date) => (
+                  <SelectItem key={date} value={date}>
+                    {date}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+          <Select value={filter} onValueChange={(value) => setFilter(value as StatusFilter)}>
+            <SelectTrigger size="sm" className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {filterOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <div className="flex items-center justify-end gap-1">
           <DemoAction>
             <Button
@@ -242,6 +275,12 @@ export function RequestLog({ className }: { className?: string }) {
               </Button>
             </div>
           ) : null}
+
+          {logTruncated ? (
+            <p className="mt-2 text-center text-[11px] text-muted-foreground">
+              {t("wbStats.gateway.log.truncatedHint")}
+            </p>
+          ) : null}
         </>
       )}
     </div>
@@ -312,8 +351,7 @@ function LogRow({
  *
  * 字段口径与后端 `RequestMeta::to_value` 同源：`endpoint` / `method` /
  * `accountUid` / `keyId` / `keyScope` / `selectionReason` / `error` / `attempts`
- * 等。面板第一行标注来源文件（当前 WB 网关请求日志为单文件 `gateway_logs.json`；
- * 按天落盘改造后，来源文件字段由后端随条目下发，见 issue #321 §4.3 后端项）。
+ * 等。面板第一行标注来源文件路径（`sourcePath`，由后端随条目下发，issue #321 §4.4 / Y7）。
  */
 function LogDetail({ entry }: { entry: GatewayLogEntry }) {
   const t = useT();
@@ -334,9 +372,10 @@ function LogDetail({ entry }: { entry: GatewayLogEntry }) {
   return (
     <tr className="border-b border-border/40 last:border-0">
       <td colSpan={8} className="bg-muted/25 px-5 py-3">
-        {/* 来源文件：次要色 + 等宽字体，与正文区分（issue #321 §4.3）。 */}
+        {/* 来源文件：次要色 + 等宽字体，与正文区分（issue #321 §4.3 / Y7）。
+            路径由后端随条目下发（`sourcePath`）；老条目缺该键时回退「—」。 */}
         <p className="font-mono text-[11px] text-muted-foreground">
-          {t("wbStats.gateway.log.detailSource")}：gateway_logs.json
+          {t("wbStats.gateway.log.detailSource")}：{entry.sourcePath || "—"}
         </p>
 
         <dl className="mt-2 grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2">

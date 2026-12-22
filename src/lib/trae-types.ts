@@ -988,6 +988,8 @@ export interface TraeGatewayLogEntry {
   keyId?: string | null;
   /** ★ `keyId` 的归属台账（`"trae"` / `"unified"` / `null`）。 */
   keyScope?: string | null;
+  /** 来源日志文件绝对路径（issue #321 §4.4 / Y7）。 */
+  sourcePath?: string | null;
 }
 
 /** 对外暴露的模型条目（`get_trae_gateway_models`）。 */

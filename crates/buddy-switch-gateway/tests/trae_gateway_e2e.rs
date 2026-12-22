@@ -108,6 +108,79 @@ fn create_key(home: &std::path::Path, variant: TraeVariant) -> String {
     plaintext
 }
 
+/// 收集 Trae 网关按天落盘目录下的全部 `.jsonl` 分片（按文件名排序）。
+fn trae_daily_log_paths(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let dir = home
+        .join(".buddy-switch")
+        .join("trae")
+        .join("api_gateway_logs");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<std::path::PathBuf> = rd
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// 读取 Trae 网关请求日志并合并为 JSON 数组。
+///
+/// issue #321 P2 起日志按天 JSONL 落盘于 `trae/api_gateway_logs/YYYY-MM-DD[.N].jsonl`；
+/// 同时兼容迁移前的旧单文件 `trae/api_gateway_logs.json`（JSON 数组）。
+fn trae_gateway_log_entries(home: &std::path::Path) -> Vec<serde_json::Value> {
+    let legacy = home
+        .join(".buddy-switch")
+        .join("trae")
+        .join("api_gateway_logs.json");
+    if let Ok(text) = std::fs::read_to_string(&legacy) {
+        if let Ok(serde_json::Value::Array(entries)) =
+            serde_json::from_str::<serde_json::Value>(&text)
+        {
+            return entries;
+        }
+    }
+    let mut entries = Vec::new();
+    for path in trae_daily_log_paths(home) {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                entries.push(value);
+            }
+        }
+    }
+    entries
+}
+
+/// 拼接全部 Trae 网关日志文本（供字符串包含断言）；兼容旧单文件。
+fn trae_gateway_log_text(home: &std::path::Path) -> String {
+    let legacy = home
+        .join(".buddy-switch")
+        .join("trae")
+        .join("api_gateway_logs.json");
+    if let Ok(text) = std::fs::read_to_string(&legacy) {
+        return text;
+    }
+    let mut out = String::new();
+    for path in trae_daily_log_paths(home) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            out.push_str(&text);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
 /// 读取冷却文件（用于断言错误是否被写回共享状态）。
 fn cooldowns(home: &std::path::Path) -> serde_json::Value {
     let text = std::fs::read_to_string(
@@ -902,14 +975,8 @@ async fn request_log_carries_the_variant() {
     assert_eq!(response.status(), StatusCode::OK);
     let _ = body_text(response).await;
 
-    let log_text = std::fs::read_to_string(
-        home.join(".buddy-switch")
-            .join("trae")
-            .join("api_gateway_logs.json"),
-    )
-    .expect("请求日志文件应已落盘");
-    let value: serde_json::Value = serde_json::from_str(&log_text).expect("日志为 JSON 数组");
-    let entries = value.as_array().expect("日志为数组");
+    let entries = trae_gateway_log_entries(&home);
+    assert!(!entries.is_empty(), "请求日志应已按天落盘");
     let entry = entries
         .iter()
         .rev()
@@ -918,7 +985,7 @@ async fn request_log_carries_the_variant() {
     assert_eq!(
         entry["variant"],
         serde_json::json!("trae_cn"),
-        "variant 必须用 as_str() 的下划线形态\n{log_text}"
+        "variant 必须用 as_str() 的下划线形态\n{entries:?}"
     );
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1060,11 +1127,7 @@ async fn anthropic_non_streaming_returns_a_message_object() {
 
     // ★ 日志端点必须记成 `/v1/messages`：否则「Token 统计」页会把 Anthropic 流量
     // 算进 OpenAI 端点 —— 用户看到的分布是错的，而且**不报错**。
-    let log_path = home
-        .join(".buddy-switch")
-        .join("trae")
-        .join("api_gateway_logs.json");
-    let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let log_text = trae_gateway_log_text(&home);
     assert!(
         log_text.contains("/v1/messages"),
         "日志应记录 Anthropic 端点名，实际：{log_text}"
@@ -1206,16 +1269,8 @@ async fn responses_large_prefix_preserves_cache_identity_and_usage() {
         );
     }
 
-    let log_text = std::fs::read_to_string(
-        home.join(".buddy-switch")
-            .join("trae")
-            .join("api_gateway_logs.json"),
-    )
-    .expect("gateway usage log should be written");
-    let entries: serde_json::Value = serde_json::from_str(&log_text).expect("log should be JSON");
+    let entries = trae_gateway_log_entries(&home);
     let responses: Vec<_> = entries
-        .as_array()
-        .expect("log should be an array")
         .iter()
         .filter(|entry| entry["endpoint"] == "/v1/responses")
         .collect();
@@ -1282,16 +1337,8 @@ async fn responses_no_cache_pool_wire_defaults_zero_while_log_keeps_unknown() {
         "Responses wire 必须恒给整数 cached_tokens（未知兜底 0，Codex 严格解析）"
     );
 
-    let log_text = std::fs::read_to_string(
-        home.join(".buddy-switch")
-            .join("trae")
-            .join("api_gateway_logs.json"),
-    )
-    .expect("gateway usage log should be written");
-    let entries: serde_json::Value = serde_json::from_str(&log_text).expect("log should be JSON");
+    let entries = trae_gateway_log_entries(&home);
     let log = entries
-        .as_array()
-        .expect("log array")
         .iter()
         .find(|entry| entry["endpoint"] == "/v1/responses")
         .expect("Responses log entry");

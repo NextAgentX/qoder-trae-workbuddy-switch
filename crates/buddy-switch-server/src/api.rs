@@ -5060,9 +5060,12 @@ async fn api_gateway_set_model_image_cap(Json(body): Json<Value>) -> Response {
     }))
 }
 
-async fn api_gateway_logs() -> Response {
+async fn api_gateway_logs(RawQuery(query): RawQuery) -> Response {
     let state = crate::gateway_host::shared_state();
-    json_ok(json!({ "logs": state.log.list() }))
+    let read = |key: &str| query_value(query.as_deref(), key);
+    let limit = read("limit").and_then(|value| value.parse::<u64>().ok());
+    let params = json!({ "date": read("date"), "limit": limit });
+    json_ok(state.log.read(&params))
 }
 
 async fn api_gateway_clear_logs() -> Response {
@@ -6250,9 +6253,12 @@ async fn api_trae_launch_client(Json(body): Json<Value>) -> Response {
     }
 }
 
-async fn api_trae_gateway_logs() -> Response {
+async fn api_trae_gateway_logs(RawQuery(query): RawQuery) -> Response {
     let state = crate::trae_gateway_host::shared_state();
-    json_ok(json!({ "logs": state.log.list() }))
+    let read = |key: &str| query_value(query.as_deref(), key);
+    let limit = read("limit").and_then(|value| value.parse::<u64>().ok());
+    let params = json!({ "date": read("date"), "limit": limit });
+    json_ok(state.log.read(&params))
 }
 
 async fn api_trae_clear_gateway_logs() -> Response {
@@ -7268,8 +7274,15 @@ mod tests {
         let state = crate::gateway_host::shared_state();
         // 共享状态是进程级 `OnceLock`，先清空避免受其它用例残留影响。
         state.log.clear();
+        // P2 起 `record` 写入后会按 7 天保留裁剪：必须用当前时间戳，否则固定旧 ts
+        // （2023-11-14）写出的日文件会被立即 prune，读回为空。旧日期裁剪由 gateway
+        // logging 单测按文件名构造覆盖，这里只验证「写入 → 路由读回」链路。
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
         state.log.record(json!({
-            "ts": 1_700_000_000_000i64,
+            "ts": now_ms,
             "endpoint": "/v1/chat/completions",
             "method": "POST",
             "region": "cn",
@@ -7858,12 +7871,31 @@ mod tests {
         // logs
         let (status, body) = call_api(Method::GET, "/api/gateway/logs", None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(exact_keys(&body), set_of(&["logs"]));
+        assert_eq!(
+            exact_keys(&body),
+            set_of(&[
+                "entries",
+                "logs",
+                "dates",
+                "truncated",
+                "limit",
+                "total",
+                "logDir"
+            ])
+        );
         // 空日志上的 `== []` 无法证伪「写入 → 读出」这条链路，故此处仅断言形状；
         // 内容由 `gateway_logs_route_returns_recorded_entries` 写入一条后精确断言。
         assert!(
             body["logs"].is_array(),
             "gateway logs must be a JSON array: {body}"
+        );
+        assert!(
+            body["dates"].is_array(),
+            "dates must be a JSON array: {body}"
+        );
+        assert!(
+            body["truncated"].is_boolean(),
+            "truncated must be a boolean: {body}"
         );
 
         // strategy
@@ -10010,9 +10042,12 @@ async fn api_qoder_delete_api_key(Json(body): Json<Value>) -> Response {
     }
 }
 
-async fn api_qoder_gateway_logs() -> Response {
+async fn api_qoder_gateway_logs(RawQuery(query): RawQuery) -> Response {
     let state = crate::qoder_gateway_host::shared_state();
-    json_ok(json!({ "logs": state.log.list() }))
+    let read = |key: &str| query_value(query.as_deref(), key);
+    let limit = read("limit").and_then(|value| value.parse::<u64>().ok());
+    let params = json!({ "date": read("date"), "limit": limit });
+    json_ok(state.log.read(&params))
 }
 
 async fn api_qoder_clear_gateway_logs() -> Response {
