@@ -190,6 +190,8 @@ export const zh = {
   "wbAccounts.card.loadingCredits": "积分查询中…",
   "wbAccounts.card.waitingCredits": "等待积分数据…",
   "wbAccounts.card.creditFailed": "积分查询失败",
+  // issue #332：暂停自动任务的账号不探测、不换票，余额显示为「未知」而不是报错或 0。
+  "wbAccounts.card.creditPausedUnknown": "已暂停自动任务 · 余额未知",
   "wbAccounts.card.addPlaintextAccount": "用 OAuth 扫码添加",
   "wbAccounts.card.importLocal": "从客户端导入覆盖",
   "wbAccounts.card.creditPackFallback": "积分包",
@@ -405,6 +407,8 @@ export const zh = {
   "wbAccounts.toast.checkinDone": "签到完成",
   "wbAccounts.toast.batchCheckinFail": "批量签到失败",
   "wbAccounts.toast.creditsRefreshed": "积分到期情况已刷新",
+  // issue #332：暂停自动任务的账号在余额查询入口直接短路，不能报「已刷新」。
+  "wbAccounts.toast.creditsPaused": "该账号已暂停自动任务，未查询余额",
   "wbAccounts.toast.switchCliLoading": "正在切换 CodeBuddy CLI…",
   "wbAccounts.toast.switchCliLoadingDesc": "正在将默认账号设为 {name}",
   "wbAccounts.toast.switchCliUpdated": "CodeBuddy CLI 默认账号已更新",

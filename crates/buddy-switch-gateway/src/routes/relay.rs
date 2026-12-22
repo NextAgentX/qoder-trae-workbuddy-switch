@@ -1053,7 +1053,13 @@ async fn try_refresh_credential(
     let before =
         buddy_switch_core::modules::account::get_str(&account, "access_token").unwrap_or_default();
     let fresh =
-        buddy_switch_core::modules::refresh::refresh_account_token_for(region, account).await;
+        // 网关路由的 401 兜底：按 #259 设计「暂停自动任务」不影响网关路由（issue #332）⇒ Manual。
+        buddy_switch_core::modules::refresh::refresh_account_token_for(
+            region,
+            account,
+            buddy_switch_core::modules::refresh::RefreshTrigger::Manual,
+        )
+        .await;
     let _ = now_ms;
     refresh_outcome(&before, &fresh).map(Some)
 }

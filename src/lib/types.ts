@@ -1704,6 +1704,9 @@ export interface CreditExpiry {
    * `"encrypted_credential"` = 该账号的凭据是客户端 5.6 的加密信封，我方解不开
    * ⇒ 签到 / 积分 / Token 统计都做不了，只能用「切换账号」。
    *
+   * `"automation_paused"` = 该账号已暂停自动任务（`automationPausedAt`，issue #332）：
+   * 余额查询在入口短路、不发探测也不换票 ⇒ 余额是「未知」，不是失败。
+   *
    * ⚠️ 判据必须用这个字段，**不要**去匹配 `error` 的中文文案 ——
    * 文案一改，界面上「该怎么办」的引导就静默消失，且不会变红。
    */

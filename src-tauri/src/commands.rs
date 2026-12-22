@@ -2787,7 +2787,9 @@ pub async fn refresh_account_token(
 ) -> Result<Value, String> {
     let region = parse_region(region.as_deref());
     let acc = account::find_account_for(region, &account_id).ok_or("账号不存在")?;
-    let fresh = refresh::refresh_account_token_for(region, acc).await;
+    // 手动「刷新 Token」入口：按 #259 设计不受暂停自动任务约束（issue #332）。
+    let fresh =
+        refresh::refresh_account_token_for(region, acc, refresh::RefreshTrigger::Manual).await;
     if let Some(error) = fresh.get("refresh_store_error").and_then(Value::as_str) {
         return Err(error.to_string());
     }

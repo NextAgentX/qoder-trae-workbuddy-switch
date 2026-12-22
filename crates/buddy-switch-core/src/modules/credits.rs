@@ -11,10 +11,12 @@ use chrono::{Local, NaiveDate, NaiveDateTime};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-use crate::modules::account::{account_display_name, build_auth_headers, envelope_token_error};
+use crate::modules::account::{
+    account_display_name, automation_paused, build_auth_headers, envelope_token_error,
+};
 use crate::modules::config::{http_request, load_checkin_config, now_ms, WORKBUDDY_API_ENDPOINT};
 use crate::modules::credit_usage;
-use crate::modules::refresh::{ensure_fresh_token_for, refresh_account_token_for};
+use crate::modules::refresh::{ensure_fresh_token_for, refresh_account_token_for, RefreshTrigger};
 use crate::modules::region::{region_spec, Region};
 
 const USER_RESOURCE_PATH: &str = "/v2/billing/meter/get-user-resource";
@@ -522,7 +524,9 @@ pub async fn authenticated_post_for(
         return json!({"code": -2, "message": err});
     }
     let config = load_checkin_config();
-    let working_account = ensure_fresh_token_for(region, account.clone(), &config).await;
+    // 官方用量统计等后台取数走 Automatic：暂停自动任务的账号不惰性换票（issue #332）。
+    let working_account =
+        ensure_fresh_token_for(region, account.clone(), &config, RefreshTrigger::Automatic).await;
     if let Some(error) = working_account
         .get("refresh_store_error")
         .and_then(Value::as_str)
@@ -703,7 +707,10 @@ async fn retry_new_response_if_unauthorized(
 /// 然后仅重试该分支，避免三个 future 同时刷新并覆盖账号库中的 token。
 async fn fetch_new_resource_responses(region: Region, account: &Value) -> NewResourceResponses {
     let config = load_checkin_config();
-    let working_account = ensure_fresh_token_for(region, account.clone(), &config).await;
+    // 余额查询属于自动链路：暂停账号在公开入口已被短路（issue #332），这里再按
+    // Automatic 兜一层，任何绕过入口的调用也不会提交暂停账号的 refresh token。
+    let working_account =
+        ensure_fresh_token_for(region, account.clone(), &config, RefreshTrigger::Automatic).await;
     if let Some(error) = working_account
         .get("refresh_store_error")
         .and_then(Value::as_str)
@@ -751,7 +758,8 @@ async fn fetch_new_resource_responses(region: Region, account: &Value) -> NewRes
             refresh_attempted: false,
         };
     }
-    let refreshed = refresh_account_token_for(region, working_account).await;
+    let refreshed =
+        refresh_account_token_for(region, working_account, RefreshTrigger::Automatic).await;
     if let Some(error) = refreshed.get("refresh_store_error").and_then(Value::as_str) {
         let error = json!({"code": -3, "reason": "refresh_store_error", "message": error});
         return NewResourceResponses {
@@ -1073,8 +1081,35 @@ pub const UNAUTHORIZED_REASON: &str = "unauthorized";
 /// 与两处 `=== "encrypted_credential"` 比较）。
 pub const ENCRYPTED_CREDENTIAL_REASON: &str = "encrypted_credential";
 
+/// 失败结果的**机器可读**原因：账号已暂停自动任务，余额查询被跳过（issue #332）。
+///
+/// 与 [`ENCRYPTED_CREDENTIAL_REASON`] 同守一条契约：前端按 `reason` 字段判断，
+/// 不解析中文文案。暂停账号的余额一律显示为「未知 / 已暂停」，**不是**红色错误，
+/// 更不是假的 0。
+///
+/// 为什么必须在余额查询入口就短路：账号页打开（`ensureCredits`）与自动轮询
+/// （`useCreditAutoRefresh`）都会对全部账号发起余额查询，而查询链路的
+/// `ensure_fresh_token_for`（惰性换票）与 401 兜底 `refresh_account_token_for`
+/// 会直接提交该账号的 refresh token。暂停账号的库内代次往往落后于客户端活会话
+/// （#313 的回捕缺口），一提交就撞 12153 reuse detection，把整族令牌判死。
+/// 与网关后台取数器（`credits_refresh.rs`）同一口径：返回未知、绝不写假数据、
+/// 不发探测、不发刷新。
+pub const AUTOMATION_PAUSED_REASON: &str = "automation_paused";
+
 /// 按 region 查询单账号的积分资源及到期时间。
 pub async fn get_credit_expiry_for(region: Region, account: &Value) -> Value {
+    // ★ 暂停自动任务的账号短路（issue #332）：在信封短路之前先拦，暂停状态下
+    //   余额就是「未知」，连「凭据解不开」都不该催用户去处理。
+    if automation_paused(account) {
+        return json!({
+            "ok": false,
+            "accountId": account.get("id").cloned().unwrap_or(Value::Null),
+            "accountName": account_display_name(account),
+            "reason": AUTOMATION_PAUSED_REASON,
+            "error": "已暂停自动任务，余额查询已跳过（恢复自动任务后再试）",
+        });
+    }
+
     // ★ 加密信封凭据短路（2026-09-24 用户截图：卡片上显示
     // `服务端返回 HTML 错误页：401 Authorization Required`）。
     //
@@ -1148,7 +1183,9 @@ pub async fn get_credit_expiry_for(region: Region, account: &Value) -> Value {
     {
         // 新接口没有触发过 401 刷新时，仍保留旧接口原有的一次重试能力；
         // 若新接口已刷新过，则禁止这里再次刷新，保证一次查询最多一次 401 refresh。
-        fallback_account = refresh_account_token_for(region, fallback_account).await;
+        // 同样是自动链路（issue #332）：暂停账号不提交 refresh token，宁可余额未知。
+        fallback_account =
+            refresh_account_token_for(region, fallback_account, RefreshTrigger::Automatic).await;
         if let Some(error) = fallback_account
             .get("refresh_store_error")
             .and_then(Value::as_str)
@@ -1552,6 +1589,99 @@ mod tests {
         );
         // 契约常量本身也钉住：改值必须同步前端 `src/lib/api.ts` 的同名常量。
         assert_eq!(ENCRYPTED_CREDENTIAL_REASON, "encrypted_credential");
+    }
+
+    /// ★ issue #332 现场：暂停自动任务（`automationPausedAt`）的账号，账号页打开
+    /// 与自动轮询仍会发起余额查询；查询链路的 `ensure_fresh_token_for`（过期惰性换票）
+    /// 与 401 兜底 `refresh_account_token_for` 会直接提交它的 refresh token ——
+    /// 暂停账号的库内代次往往落后于客户端活会话，一提交就撞 12153 reuse detection，
+    /// 把客户端里的活会话一起判死。
+    ///
+    /// 本用例钉住：余额查询在**公开入口**就短路，返回 `automation_paused` 的未知态，
+    /// 不探测、不换票、不写库、不记凭据台账。
+    ///
+    /// 可证伪：删掉 `get_credit_expiry_for` 开头的 `automation_paused` 分支，本用例
+    /// 会进入 `fetch_new_resource_responses` → `ensure_fresh_token_for`（`expiresAt`
+    /// 已过期且带 `RT-OLD` ⇒ 提交 refresh token 发网络请求）⇒ `ok` / `reason` 立刻红。
+    #[tokio::test]
+    async fn paused_account_credit_query_short_circuits_without_refresh() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-credits-paused-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let paused = json!({
+            "id": "paused-credit",
+            "uid": "uid-paused-credit",
+            "name": "暂停号",
+            "domain": "www.workbuddy.cn",
+            "access_token": "AT-OLD",
+            "refresh_token": "RT-OLD",
+            "expiresAt": 1_i64,
+            "automationPausedAt": 1_800_000_000_000_i64,
+        });
+        crate::modules::account::save_accounts_for(Region::Cn, std::slice::from_ref(&paused))
+            .expect("seed paused account");
+
+        let result = get_credit_expiry_for(Region::Cn, &paused).await;
+
+        assert_eq!(result["ok"], false, "暂停账号余额查询必须短路：{result}");
+        assert_eq!(
+            result["reason"],
+            json!(AUTOMATION_PAUSED_REASON),
+            "必须带回契约常量 reason，前端不能靠解析中文文案判断：{result}"
+        );
+        assert_eq!(result["accountId"], json!("paused-credit"));
+        let message = result["error"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("暂停"),
+            "文案应说明「已暂停自动任务而跳过」，而不是上游报错：{message}"
+        );
+
+        // 账号库原样：没有刷新、没有 needs_relogin、没有 refreshedAt。
+        let stored = crate::modules::account::find_account_for(Region::Cn, "paused-credit")
+            .expect("账号仍应在库中");
+        assert_eq!(
+            stored["access_token"],
+            json!("AT-OLD"),
+            "不得换票：{stored}"
+        );
+        assert_eq!(
+            stored["refresh_token"],
+            json!("RT-OLD"),
+            "不得换票：{stored}"
+        );
+        assert!(
+            stored.get("refreshedAt").is_none(),
+            "不得落刷新时间：{stored}"
+        );
+        assert!(
+            stored.get("needs_relogin").is_none(),
+            "不得把暂停账号标成需重登：{stored}"
+        );
+
+        // 凭据台账不得出现该账号的新事件（也不该为此创建文件）。
+        let health_file = crate::modules::config::store_dir().join("credential_health.json");
+        assert!(
+            !health_file.exists(),
+            "暂停账号不得产生任何凭据台账事件：{}",
+            health_file.display()
+        );
+
+        // 契约常量本身也钉住：改值必须同步前端 `src/lib/types.ts` 的 `CreditExpiry.reason`。
+        assert_eq!(AUTOMATION_PAUSED_REASON, "automation_paused");
+
+        // 阳性对照（不发网络请求）：没有 automationPausedAt 的账号不进这个分支。
+        let normal = json!({"id": "normal-credit", "access_token": "AT"});
+        assert!(
+            !automation_paused(&normal),
+            "未暂停账号不得被暂停短路命中（否则余额永远显示未知）"
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 资源查询 origin 必须按 region 选择。

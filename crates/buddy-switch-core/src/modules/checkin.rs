@@ -294,7 +294,16 @@ pub async fn checkin_account_for(region: Region, account: &Value) -> Value {
         return json!({"result": "error", "error": "该账号正在签到，请稍后再试"});
     };
     let cfg = load_checkin_config();
-    let acc = ensure_fresh_token_for(region, account.clone(), &cfg).await;
+    // 手动签到不受「暂停自动任务」约束（issue #259 的设计意图）：自动签到周期在
+    // 入口已把暂停账号跳过（见 `run_checkin_cycle_for_filtered`），能走到这里的
+    // 暂停账号只可能来自用户手动点击 ⇒ Manual。
+    let acc = ensure_fresh_token_for(
+        region,
+        account.clone(),
+        &cfg,
+        crate::modules::refresh::RefreshTrigger::Manual,
+    )
+    .await;
     if let Some(error) = acc.get("refresh_store_error").and_then(Value::as_str) {
         let error = error.to_string();
         record_account_outcome(&acc, "error", Some(error.clone()), None);

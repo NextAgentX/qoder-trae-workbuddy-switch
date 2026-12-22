@@ -73,8 +73,29 @@
 | 自动签到（`run_checkin_cycle_for`） | 跳过 |
 | 保活（`run_keepalive_cycle_for`） | 跳过 |
 | 网关后台余额轮询（`CoreCreditFetcher`） | 跳过 |
-| 手动刷新 / 手动签到 | **不受影响** |
-| 网关路由 | **不受影响** |
+| 账号页余额查询（`get_credit_expiry_for`：打开页面 / 自动轮询 / 手动「刷新积分」） | 入口短路，返回 `reason: "automation_paused"` 的未知态；不探测、不换票（issue #332） |
+| 官方用量统计 / 活跃上报 / 夜猫子 / 旅行等自动链路 | 不换票（沿用现有 access token；过期就等上游 401，绝不再提交 refresh token） |
+| 手动刷新 Token / 手动签到 | **不受影响**（`RefreshTrigger::Manual`） |
+| 网关路由（含 401 兜底刷新） | **不受影响**（`RefreshTrigger::Manual`） |
+
+### 自动 / 手动的收敛（issue #332）
+
+#259 只在三个**入口**各判了一次 `automation_paused`，刷新原语本身不知道调用方是谁 ——
+账号页余额查询（`ensureCredits` / `useCreditAutoRefresh`）会经 `ensure_fresh_token_for`
+（惰性换票）与 `refresh_account_token_for`（401 兜底）把暂停账号的旧代 refresh token
+重新提交上游，撞 `12153` reuse detection 后把客户端里的活会话一起判死。
+
+现在 `refresh::refresh_account_token_for` / `ensure_fresh_token_for` 的 `trigger:
+RefreshTrigger` 是**编译期必填**参数（`Automatic` / `Manual`），每个调用点必须表态：
+
+- `Automatic`：拿到刷新闸门、**重读账号库之后**再看 `automation_paused` —— 暂停账号
+  直接原样返回：不提交 refresh token、不落盘、不记凭据台账、不做客户端回捕。
+  重读之后再判，是为了挡住「调用方读快照之后用户才点暂停」的竞态。
+- `Manual`：手动刷新 Token、手动签到、网关路由 401 兜底（按上表不受 pause 约束）。
+- 余额查询另在公开入口 `get_credit_expiry_for` 先短路一次，返回
+  `{ ok: false, reason: "automation_paused", error: "已暂停自动任务，余额查询已跳过…" }`；
+  前端按 `reason`（不解析文案）把卡片 / 表格显示成「已暂停自动任务 · 余额未知」的
+  柔和提示，**不是**红色错误，更不是 0。
 
 ⚠️ 暂停期间不保活，refresh-token 可能因闲置被上游作废 —— 界面文案必须如实说明，
 不能让用户以为「暂停后随时回来都还能用」。
