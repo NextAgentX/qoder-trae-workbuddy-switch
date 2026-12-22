@@ -105,6 +105,8 @@ fn redact_option(value: Option<String>) -> Option<String> {
 
 impl HostAuditEntry {
     /// 构造一条审计条目；自由文本字段在落盘前经凭据红线裁剪。
+    // 入参对应审计条目各显式字段（时刻 / 插件 / 事件 / 决策 / 钩子 / 原因 / 字段 / 耗时），局部放行 too_many_arguments。
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         ts: i64,
         plugin_id: impl Into<String>,

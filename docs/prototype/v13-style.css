@@ -1,0 +1,9 @@
+/* ===== v13 层样式：供应商 / Agent 绑定 迁入左侧功能栏（连接分组） =====
+ * 结构沿用 v11/v12 的设计 token，本层只补少量细节；主体样式（.nav-item / .nav-badge / .pv-* / .ag-* / .page-head）
+ * 全部复用既有层。
+ */
+#sidebar .nav-item[data-act="nav|providers"] .nav-ico svg,
+#sidebar .nav-item[data-act="nav|agent-binding"] .nav-ico svg { width: 16px; height: 16px; }
+#sidebar .nav-item[data-act="nav|providers"] .nav-badge,
+#sidebar .nav-item[data-act="nav|agent-binding"] .nav-badge { margin-left: auto; }
+#view > .page-head + .grid.cols-4[data-role="pv-summary"] { margin-top: 2px; }

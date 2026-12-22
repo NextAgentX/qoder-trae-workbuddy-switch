@@ -2,6 +2,7 @@
 // 共享基础设施见 ./client.ts，对外统一由 src/lib/api.ts barrel 重导出。
 
 import { type ProbeClass, call } from "./client";
+import type { WiringModelInput } from "@/lib/agent-wiring";
 
 
 
@@ -82,7 +83,7 @@ export function setAgentHookEnabled(enabled: boolean): Promise<AgentHookToggleRe
 
 
 // ---------------------------------------------------------------------------
-// 方向 D · 客户端接入闭环（Claude Code / Codex / OpenCode / DSH）
+// 方向 D · 客户端接入闭环（目标清单以后端 agent_wiring::TARGETS 为准）
 // ---------------------------------------------------------------------------
 
 /** 接入状态：已接入 / 漂移 / 未接入 / 解析失败（线串发布后不得改名）。 */
@@ -108,6 +109,9 @@ export interface WiringTargetStatus {
   fingerprint: string | null;
   appliedAt: unknown;
   driftEntries: WiringPlanEntry[];
+  /** fail-closed：目标真实结构当前不可写（后端 verify 上报）。 */
+  unsupported?: boolean;
+  unsupportedReason?: string | null;
 }
 
 
@@ -167,10 +171,12 @@ export interface WiringDesiredInput {
   key: string;
   /** 示例 / 默认模型名。 */
   model: string;
+  /** 可选多模型清单（camelCase，与 core WiringModel 对齐）；缺省回落单 model。 */
+  models?: WiringModelInput[];
 }
 
 
-/** 读取首批目标的接入状态清单。 */
+/** 读取接入目标的状态清单（目标清单以后端 agent_wiring::TARGETS 为准）。 */
 export function getAgentWiringStatus(): Promise<{ targets: WiringTargetStatus[] }> {
   return call<{ targets: WiringTargetStatus[] }>("agent_wiring_status");
 }
@@ -207,4 +213,57 @@ export function testAgentWiring(
   model: string,
 ): Promise<ProbeOutcome> {
   return call<ProbeOutcome>("agent_wiring_test", { rootUrl, key, model });
+}
+
+
+/** dsh 旧命名条目清理范围（routes 旧路由 / refs 旧凭据引用 / env 旧环境变量）。 */
+export interface WiringLegacyCleanupInput {
+  /** 旧 buddy 路由（各 profile 目录下 cordis.patch.yml 中的 provider 节点）。 */
+  routes?: boolean;
+  /** 旧凭据引用（.credentials.yaml 的 BUDDY_SWITCH_API_KEY / BUDDY_API_KEY）。 */
+  refs?: boolean;
+  /** 旧 .env 引用。 */
+  env?: boolean;
+}
+
+
+/** 显式清理 dsh 旧命名条目的结果（core `cleanup_legacy` 返回，字段名与 Rust 逐字对齐）。 */
+export interface WiringLegacyCleanupReport {
+  target: string;
+  name: string;
+  /**
+   * core 幂等口径：无旧条目时也返回 `true`（`removedCount = 0`，未写任何文件）。
+   * 调用方不能只看 `cleaned` 就宣称「清理成功 N 项」，必须结合 `removedCount`。
+   */
+  cleaned: boolean;
+  removed: {
+    /** 被清理的旧路由所在 profile 名列表。 */
+    routes: string[];
+    /** 被清理的旧凭据 ref 键名列表。 */
+    refs: string[];
+    /** 被清理的旧 .env 键名列表。 */
+    env: string[];
+  };
+  /** 实际删除的条目总数（routes + refs + env）；0 表示幂等空操作。 */
+  removedCount: number;
+}
+
+
+/**
+ * 显式清理 dsh 旧命名条目（v17，仅 dsh；桌面命令 `agent_wiring_cleanup_legacy`）。
+ *
+ * 与默认 apply 的区别：apply 只在「旧-only」时自动改名迁移，新旧并存默认不删、
+ * 只在 `legacy` 报告里提示；本 wrapper 是用户显式二次确认后的清理入口，
+ * 默认 routes/refs/env 三类全清，可传 `false` 收窄范围。
+ * 写前备份 / 回读校验 / 失败回滚由 core 保证；不触碰新 `buddy-switch` 托管条目
+ * 与 `.credentials.yaml` 的 `records:` OAuth grant。
+ */
+export function agentWiringCleanupLegacy(
+  target: string,
+  scope: WiringLegacyCleanupInput = {},
+): Promise<WiringLegacyCleanupReport> {
+  return call<WiringLegacyCleanupReport>("agent_wiring_cleanup_legacy", {
+    target,
+    ...scope,
+  });
 }

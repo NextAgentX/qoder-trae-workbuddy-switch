@@ -73,6 +73,8 @@ pub fn is_builtin_id(id: &str) -> bool {
 /// 隐私类中间件：强制 fail-closed（`onError=reject`，异常不得按原文发出）。
 pub const PRIVACY_MIDDLEWARE: &[&str] = &["mw-privacy-mask"];
 
+// 内置清单表驱动构造器：每个入参对应清单一个显式维度，局部放行 too_many_arguments。
+#[allow(clippy::too_many_arguments)]
 fn v2(
     id: &str,
     name: &str,

@@ -1,0 +1,1747 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Buddy Switch — 供应商（Provider）+ Agent 绑定 · 原型 v2</title>
+<style>
+:root{
+  color-scheme:dark;
+  --background:oklch(0.208 0.042 265.755);
+  --foreground:oklch(0.929 0.013 255.508);
+  --card:oklch(0.279 0.041 260.031);
+  --card-2:oklch(0.245 0.041 262);
+  --popover:oklch(0.279 0.041 260.031);
+  --primary:oklch(0.696 0.17 162.48);
+  --primary-fg:oklch(0.208 0.042 265.755);
+  --muted:oklch(0.279 0.041 260.031);
+  --muted-fg:oklch(0.704 0.04 256.788);
+  --accent:oklch(0.33 0.041 260);
+  --border:oklch(1 0 0 / 10%);
+  --border-strong:oklch(1 0 0 / 18%);
+  --destructive:oklch(0.704 0.191 22.216);
+  --warning:oklch(0.79 0.14 78);
+  --info:oklch(0.74 0.12 245);
+  --success:oklch(0.72 0.15 155);
+  --sidebar:oklch(0.245 0.041 262);
+  --radius:0.75rem;
+  --shadow-sm:0 1px 2px oklch(0 0 0 / .25);
+  --shadow-md:0 4px 16px oklch(0 0 0 / .3);
+  --shadow-lg:0 24px 60px oklch(0 0 0 / .45);
+}
+html:not(.dark){
+  color-scheme:light;
+  --background:oklch(1 0 0);
+  --foreground:oklch(0.21 0.01 264);
+  --card:oklch(1 0 0);
+  --card-2:oklch(0.985 0.003 264);
+  --popover:oklch(1 0 0);
+  --primary:oklch(0.64 0.14 163.03);
+  --primary-fg:oklch(0.99 0.002 247.839);
+  --muted:oklch(0.96 0.004 264);
+  --muted-fg:oklch(0.52 0.012 264);
+  --accent:oklch(0.955 0.004 264);
+  --border:oklch(0.91 0.006 264);
+  --border-strong:oklch(0.85 0.008 264);
+  --destructive:oklch(0.577 0.245 27.325);
+  --warning:oklch(0.62 0.14 65);
+  --info:oklch(0.55 0.15 245);
+  --success:oklch(0.6 0.14 155);
+  --sidebar:oklch(0.973 0.003 264);
+  --shadow-sm:0 1px 2px oklch(0.2 0.02 265 / .06);
+  --shadow-md:0 4px 16px oklch(0.2 0.02 265 / .08);
+  --shadow-lg:0 24px 60px oklch(0.2 0.02 265 / .18);
+}
+*{box-sizing:border-box;border-color:var(--border)}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--background);color:var(--foreground);font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","Microsoft YaHei",sans-serif;font-size:13.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer;padding:0}
+code{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:11.5px}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:8px;border:2px solid transparent;background-clip:content-box}
+.app{display:flex;flex-direction:column;height:100%}
+.topbar{height:54px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--border);background:var(--card);position:sticky;top:0;z-index:30}
+.brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:14px;white-space:nowrap}
+.brand-dot{width:10px;height:10px;border-radius:3px;background:var(--primary);box-shadow:0 0 0 3px color-mix(in oklch,var(--primary) 22%,transparent)}
+.crumb{color:var(--muted-fg);font-size:12.5px}
+.grow{flex:1}
+.muted{color:var(--muted-fg)}
+.tiny{font-size:11.5px;color:var(--muted-fg)}
+.mono{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace}
+.badge{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;line-height:1;padding:3px 6px;border-radius:99px;border:1px solid var(--border);color:var(--muted-fg);white-space:nowrap;background:var(--card-2)}
+.badge.ok{color:var(--success);border-color:color-mix(in oklch,var(--success) 40%,var(--border))}
+.badge.warn{color:var(--warning);border-color:color-mix(in oklch,var(--warning) 40%,var(--border))}
+.badge.bad{color:var(--destructive);border-color:color-mix(in oklch,var(--destructive) 45%,var(--border))}
+.badge.info{color:var(--info);border-color:color-mix(in oklch,var(--info) 40%,var(--border))}
+.badge.primary{color:var(--primary);border-color:color-mix(in oklch,var(--primary) 45%,var(--border));background:color-mix(in oklch,var(--primary) 10%,transparent)}
+.id-chip{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:11px;padding:2px 6px;border-radius:6px;background:var(--muted);color:var(--muted-fg)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;border-radius:9px;border:1px solid var(--border);background:var(--card-2);font-size:12.5px;white-space:nowrap}
+.btn:hover{border-color:var(--border-strong);background:var(--accent)}
+.btn.primary{background:var(--primary);color:var(--primary-fg);border-color:transparent;font-weight:600}
+.btn.primary:hover{filter:brightness(1.06)}
+.btn.ghost{background:transparent}
+.btn.danger{color:var(--destructive);border-color:color-mix(in oklch,var(--destructive) 35%,var(--border))}
+.btn.sm{height:27px;padding:0 9px;font-size:11.5px;border-radius:7px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.link-btn{color:var(--primary);font-size:12px;text-align:left}
+.link-btn:hover{text-decoration:underline}
+.icon-btn{width:28px;height:28px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted-fg)}
+.icon-btn:hover{background:var(--accent);color:var(--foreground)}
+.body{display:flex;flex:1;min-height:0}
+.sidebar{width:216px;flex-shrink:0;border-right:1px solid var(--border);background:var(--sidebar);padding:12px 8px;display:flex;flex-direction:column;gap:2px;overflow:auto}
+.side-title{font-size:10.5px;letter-spacing:.06em;color:var(--muted-fg);padding:6px 10px 4px}
+.nav-item{display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border-radius:9px;font-size:12.8px;text-align:left;color:var(--foreground)}
+.nav-item:hover{background:var(--accent)}
+.nav-item.active{background:color-mix(in oklch,var(--primary) 14%,transparent);color:var(--foreground);font-weight:600;box-shadow:inset 2px 0 0 var(--primary)}
+.nav-item .nav-count{margin-left:auto;font-size:10.5px;color:var(--muted-fg);font-variant-numeric:tabular-nums}
+.nav-dot{width:6px;height:6px;border-radius:50%;background:var(--muted-fg);opacity:.6}
+.nav-item.active .nav-dot{background:var(--primary);opacity:1}
+.side-foot{margin-top:auto;padding:10px 10px 4px;font-size:10.8px;line-height:1.55;color:var(--muted-fg);border-top:1px solid var(--border)}
+.main{flex:1;min-width:0;overflow:auto}
+.view{max-width:1080px;margin:0 auto;padding:22px 26px 60px}
+.page-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:18px}
+.page-head h1{margin:0 0 4px;font-size:20px;font-weight:700;letter-spacing:-.01em}
+.page-sub{margin:0;font-size:12.5px;color:var(--muted-fg);line-height:1.6}
+.page-head .btn{margin-left:auto;flex-shrink:0}
+.block{margin-top:22px}
+.block-head{display:flex;align-items:baseline;gap:10px;margin-bottom:10px}
+.block-head h2{margin:0;font-size:14.5px;font-weight:650}
+.provider-list{display:flex;flex-direction:column;gap:10px}
+.card{border:1px solid var(--border);border-radius:14px;background:var(--card);padding:13px 15px;box-shadow:var(--shadow-sm)}
+.provider-card{display:flex;flex-direction:column;gap:8px}
+.provider-card.off{opacity:.72;background:var(--card-2)}
+.pc-top{display:flex;align-items:flex-start;gap:11px}
+.mono-avatar{width:34px;height:34px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;flex-shrink:0;background:color-mix(in oklch,var(--primary) 18%,var(--card-2));color:var(--foreground);border:1px solid var(--border)}
+.mono-avatar.sm{width:28px;height:28px;border-radius:8px;font-size:12px}
+.pc-body{flex:1;min-width:0}
+.pc-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:13.8px}
+.pc-title b{font-weight:650}
+.pc-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;margin-top:4px;font-size:11.8px;color:var(--muted-fg)}
+.pc-meta .ok{color:var(--success)}
+.pc-meta .bad{color:var(--destructive)}
+.pc-line{margin-top:6px;font-size:11.8px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;color:var(--muted-fg)}
+.warn-line{margin-top:7px;padding:6px 9px;border-radius:8px;font-size:11.8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:color-mix(in oklch,var(--warning) 12%,transparent);border:1px solid color-mix(in oklch,var(--warning) 35%,var(--border));color:var(--warning)}
+.pc-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:7px;border-top:1px dashed var(--border)}
+.pc-foot .url{flex:1;min-width:180px;font-size:11px;color:var(--muted-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pc-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--success);display:inline-block;flex-shrink:0}
+.dot.warn{background:var(--warning)}.dot.bad{background:var(--destructive)}.dot.off{background:var(--muted-fg);opacity:.5}
+.switch{position:relative;display:inline-flex;width:36px;height:20px;flex-shrink:0;margin-top:5px}
+.switch input{position:absolute;inset:0;opacity:0;cursor:pointer;margin:0;z-index:2}
+.switch span{width:100%;height:100%;border-radius:99px;background:var(--muted);border:1px solid var(--border);transition:.15s}
+.switch span::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--muted-fg);transition:.15s}
+.switch input:checked + span{background:var(--primary);border-color:transparent}
+.switch input:checked + span::after{left:19px;background:var(--primary-fg)}
+.platform-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(228px,1fr));gap:9px}
+.platform-card{padding:11px 12px;display:flex;flex-direction:column;gap:5px}
+.platform-card.dim{opacity:.66;background:var(--card-2)}
+.platform-card .pc-title{font-size:12.8px}
+.platform-card .pc-meta{gap:4px 10px;font-size:11px}
+.platform-card .p-link{margin-top:2px}
+
+/* 表单 / 弹窗 */
+.overlay{position:fixed;inset:0;z-index:60;background:oklch(0 0 0 / .55);display:flex;align-items:flex-start;justify-content:center;padding:46px 18px 24px;overflow:auto}
+.modal{width:min(620px,100%);background:var(--popover);border:1px solid var(--border-strong);border-radius:16px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column}
+.modal.wide{width:min(760px,100%)}
+.modal-head{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border)}
+.modal-head h3{margin:0;font-size:15px;font-weight:650}
+.modal-head .icon-btn{margin-left:auto}
+.modal-body{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.modal-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:6px}
+.preset-search-row input{width:100%;height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--border);background:var(--background);font-size:12.8px;outline:none}
+.preset-search-row input:focus{border-color:var(--primary)}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tab{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:99px;border:1px solid var(--border);font-size:12px;color:var(--muted-fg)}
+.tab:hover{background:var(--accent)}
+.tab.on{color:var(--foreground);border-color:color-mix(in oklch,var(--primary) 55%,var(--border));background:color-mix(in oklch,var(--primary) 12%,transparent);font-weight:600}
+.tab small{font-size:10.5px;opacity:.75}
+.preset-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-height:400px;overflow:auto;padding-right:2px}
+.preset-card{display:flex;align-items:center;gap:9px;text-align:left;padding:9px 10px;border-radius:11px;border:1px solid var(--border);background:var(--card-2)}
+.preset-card:hover{border-color:color-mix(in oklch,var(--primary) 55%,var(--border));background:var(--accent)}
+.preset-info{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.35}
+.preset-info b{font-size:12.8px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.preset-info small{font-size:10.8px;color:var(--muted-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.preset-badges{display:flex;flex-direction:column;gap:3px;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:4px}
+.field > label,.field-label{font-size:11.8px;color:var(--muted-fg);font-weight:500}
+.field input[type=text],.field input[type=password],.field input[type=number],.field select,.field textarea{width:100%;min-height:34px;padding:6px 10px;border-radius:9px;border:1px solid var(--border);background:var(--background);font-size:12.8px;outline:none}
+.field textarea{min-height:84px;resize:vertical;font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:12px;line-height:1.5}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--primary)}
+.field input:disabled{opacity:.6}
+.field .hint{font-size:11px;color:var(--muted-fg);line-height:1.5}
+.field-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.checkbox-line{display:flex;align-items:center;gap:7px;font-size:12.4px}
+.checkbox-line input{margin:0}
+.section-box{border:1px solid var(--border);border-radius:11px;padding:10px 12px;display:flex;flex-direction:column;gap:9px;background:var(--card-2)}
+.section-box .sb-title{font-size:12px;font-weight:600}
+.oauth-ok{display:flex;align-items:center;gap:8px;font-size:12.2px;color:var(--success)}
+.form-error{padding:8px 10px;border-radius:9px;background:color-mix(in oklch,var(--destructive) 12%,transparent);border:1px solid color-mix(in oklch,var(--destructive) 40%,var(--border));color:var(--destructive);font-size:12px;line-height:1.5}
+.ok-line{padding:7px 10px;border-radius:9px;background:color-mix(in oklch,var(--success) 10%,transparent);border:1px solid color-mix(in oklch,var(--success) 35%,var(--border));font-size:12px;color:var(--success)}
+details.adv{border:1px solid var(--border);border-radius:11px;padding:8px 11px;background:var(--card-2)}
+details.adv summary{cursor:pointer;font-size:12.3px;color:var(--muted-fg);user-select:none}
+details.adv[open] summary{margin-bottom:8px;color:var(--foreground);font-weight:600}
+.impact-list{margin:0;padding-left:18px;font-size:12.4px;line-height:1.8}
+.oauth-status{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);font-size:12.4px;background:var(--card-2)}
+.oauth-status.ok{color:var(--success);border-color:color-mix(in oklch,var(--success) 35%,var(--border))}
+.oauth-status.denied{color:var(--destructive);border-color:color-mix(in oklch,var(--destructive) 35%,var(--border))}
+.device-code{display:flex;align-items:center;gap:10px;font-size:13px}
+.device-code code{font-size:19px;letter-spacing:.12em;padding:6px 12px;border-radius:9px;background:var(--muted);border:1px dashed var(--border-strong)}
+.spinner{width:13px;height:13px;border-radius:50%;border:2px solid var(--border-strong);border-top-color:var(--primary);animation:spin 1s linear infinite;display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* Agent 绑定 */
+.banner{padding:10px 13px;border-radius:11px;font-size:12.3px;line-height:1.55;margin-bottom:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.banner.warn{background:color-mix(in oklch,var(--warning) 12%,transparent);border:1px solid color-mix(in oklch,var(--warning) 35%,var(--border));color:var(--warning)}
+.banner .btn{margin-left:auto}
+.agent-list{display:flex;flex-direction:column;gap:10px}
+.agent-card{display:flex;flex-direction:column;gap:8px}
+.agent-head{display:flex;align-items:center;gap:10px}
+.agent-title{flex:1;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.agent-title b{font-size:13.8px}
+.state-chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:3px 8px;border-radius:99px;border:1px solid var(--border);white-space:nowrap;color:var(--muted-fg);background:var(--card-2)}
+.state-chip.ok{color:var(--success);border-color:color-mix(in oklch,var(--success) 40%,var(--border))}
+.state-chip.warn{color:var(--warning);border-color:color-mix(in oklch,var(--warning) 40%,var(--border))}
+.state-chip.info{color:var(--info);border-color:color-mix(in oklch,var(--info) 40%,var(--border))}
+.agent-current{font-size:12.3px;color:var(--muted-fg);display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px}
+.agent-current b{color:var(--foreground)}
+.diff-box{margin-top:2px;padding:8px 10px;border-radius:9px;font-size:11.8px;line-height:1.6;background:color-mix(in oklch,var(--warning) 9%,transparent);border:1px solid color-mix(in oklch,var(--warning) 30%,var(--border))}
+.diff-box .diff-row{display:flex;gap:8px;flex-wrap:wrap;align-items:baseline}
+.diff-box code{background:var(--muted);padding:1px 5px;border-radius:5px}
+.agent-controls{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;padding-top:2px}
+.sel-wrap{display:flex;flex-direction:column;gap:3px;min-width:178px;flex:1;max-width:290px}
+.sel-wrap .tiny{font-size:10.5px}
+.sel-wrap select{height:32px;padding:0 8px;border-radius:9px;border:1px solid var(--border);background:var(--background);font-size:12.3px;outline:none}
+.sel-wrap select:disabled{opacity:.55}
+.agent-controls .btn{margin-left:0}
+.agent-controls .btn.primary{margin-left:2px}
+.empty-state{padding:26px 18px;border:1px dashed var(--border-strong);border-radius:13px;text-align:center;color:var(--muted-fg);font-size:12.5px;display:flex;flex-direction:column;align-items:center;gap:8px}
+
+/* 概览 / 表格 */
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
+.stat{padding:12px 13px;border-radius:13px;border:1px solid var(--border);background:var(--card);display:flex;flex-direction:column;gap:3px}
+.stat .stat-label{font-size:11px;color:var(--muted-fg)}
+.stat .stat-value{font-size:19px;font-weight:700;letter-spacing:-.01em}
+.stat .stat-sub{font-size:11px;color:var(--muted-fg)}
+.stat .link-btn{margin-top:4px}
+.table-wrap{border:1px solid var(--border);border-radius:13px;overflow:auto;background:var(--card)}
+table.tbl{width:100%;border-collapse:collapse;font-size:12px}
+table.tbl th{font-weight:500;color:var(--muted-fg);text-align:left;padding:9px 12px;border-bottom:1px solid var(--border);background:var(--card-2);font-size:11.3px;white-space:nowrap}
+table.tbl td{padding:9px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
+table.tbl tr:last-child td{border-bottom:0}
+.ns-row{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid var(--border);font-size:12.4px}
+.ns-row:last-child{border-bottom:0}
+.ns-row .ns-name{font-weight:600;min-width:132px}
+.ns-row .ns-meta{color:var(--muted-fg);font-size:11.5px;flex:1;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.ns-row .switch{margin-top:0}
+.group-title{font-size:11.5px;color:var(--muted-fg);padding:10px 12px 6px;background:var(--card-2);border-bottom:1px solid var(--border);font-weight:600;letter-spacing:.02em}
+.toasts{position:fixed;right:16px;bottom:16px;z-index:90;display:flex;flex-direction:column;gap:8px;max-width:min(420px,calc(100vw - 32px))}
+.toast{padding:10px 12px;border-radius:11px;font-size:12.4px;line-height:1.5;background:var(--popover);border:1px solid var(--border-strong);box-shadow:var(--shadow-lg);display:flex;gap:8px;align-items:flex-start}
+.toast.ok{border-color:color-mix(in oklch,var(--success) 45%,var(--border))}
+.toast.warn{border-color:color-mix(in oklch,var(--warning) 45%,var(--border))}
+.toast.info{border-color:color-mix(in oklch,var(--info) 45%,var(--border))}
+@media (max-width:820px){
+  .sidebar{width:170px}
+  .view{padding:16px 14px 50px}
+  .field-row{grid-template-columns:1fr}
+  .preset-grid{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar" id="topbar"></header>
+  <div class="body">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main"><div class="view" id="view"></div></main>
+  </div>
+</div>
+<div id="modal-root"></div>
+<div class="toasts" id="toasts"></div>
+
+<script>
+(function () {
+"use strict";
+
+/* ==========================================================================
+   Buddy Switch — 「供应商（Provider）+ Agent 绑定」可交互原型 v2（2026-12-19）
+   对应方案：docs/specs/PROVIDER-AND-AGENT-BINDING.md（v2，§13 照搬 magpie 5 项）
+   - 供应商：全量 76 条 magpie 预设（MIT，由 presets.go 转换）+ 自定义 API Key / 自定义 OAuth
+   - 三类 provider：api_key / oauth / platform（平台账号池只读投影）
+   - Agent 绑定：专用 Key + agent_wiring + agent_applied.json 漂移差异
+   - 独立端口、OAuth 授权弹窗（device / PKCE）、删除级联、命名空间/密钥/账号池联动
+   自包含单文件；纯原生 JS；演示数据仅存内存，刷新即还原。
+   ========================================================================== */
+
+/* ---------- 预设数据（从 magpie internal/provider/presets.go 解析：76 条） ---------- */
+const PRESETS = [{"id":"anthropic","name":"Anthropic","icon":"claude-color","kind":"vendor","anthropic":"https://api.anthropic.com","website":"https://console.anthropic.com","keysUrl":"https://console.anthropic.com/settings/keys"},{"id":"openai","name":"OpenAI","icon":"openai","kind":"vendor","chat":"https://api.openai.com/v1","responses":"https://api.openai.com/v1","website":"https://platform.openai.com","keysUrl":"https://platform.openai.com/api-keys"},{"id":"google","name":"Google Gemini","icon":"gemini-color","kind":"vendor","chat":"https://generativelanguage.googleapis.com/v1beta/openai","website":"https://aistudio.google.com","keysUrl":"https://aistudio.google.com/apikey","note":"Gemini Developer API"},{"id":"vertex","name":"Google Vertex AI","icon":"vertexai-color","kind":"vendor","website":"https://docs.cloud.google.com/gemini-enterprise-agent-platform/models","note":"your Google Cloud project, with gcloud's sign-in","short":"Vertex AI","models":["gemini-3.8-flash","gemini-3.7-flash","gemini-3.6-flash","gemini-3.5-flash","gemini-3.5-flash-lite","gemini-4-neon","gemini-4-carbon","gemini-4-hydrogen","gemini-4-argon","gemini-3.1-pro-preview","gemini-3.1-pro-preview-customtools","gemini-3.1-flash-lite","gemini-3-flash-preview","gemini-2.5-pro","gemini-2.5-flash","gemini-2.5-flash-lite","deepseek-ai/deepseek-v4.1-flash-maas","zai-org/glm-5.2-maas","openai/gpt-oss-120b-maas","claude-opus-5-5","claude-sonnet-5-5","claude-haiku-5-5","claude-fable-5-2","claude-fable-5-1"]},{"id":"deepseek","name":"DeepSeek","icon":"deepseek-color","kind":"vendor","chat":"https://api.deepseek.com/v1","responses":"https://api.deepseek.com/v1","anthropic":"https://api.deepseek.com/anthropic","website":"https://platform.deepseek.com","keysUrl":"https://platform.deepseek.com/api_keys"},{"id":"xai","name":"xAI","icon":"xai","kind":"vendor","chat":"https://api.x.ai/v1","responses":"https://api.x.ai/v1","anthropic":"https://api.x.ai","website":"https://console.x.ai","keysUrl":"https://console.x.ai"},{"id":"meta","name":"Meta Model API","icon":"meta-color","kind":"vendor","chat":"https://api.meta.ai/v1","responses":"https://api.meta.ai/v1","website":"https://dev.meta.ai/docs","keysUrl":"https://dev.meta.ai","short":"Meta"},{"id":"moonshot","name":"Kimi","icon":"kimi","kind":"vendor","chat":"https://api.moonshot.ai/v1","anthropic":"https://api.moonshot.ai/anthropic","website":"https://platform.kimi.ai?aff=magpie","keysUrl":"https://platform.kimi.ai/console/api-keys?aff=magpie"},{"id":"moonshot-cn","name":"Kimi (China)","icon":"kimi","kind":"vendor","chat":"https://api.moonshot.cn/v1","anthropic":"https://api.moonshot.cn/anthropic","website":"https://platform.kimi.com?aff=magpie","keysUrl":"https://platform.kimi.com/console/api-keys?aff=magpie"},{"id":"kimi-code","name":"Kimi Code","icon":"kimi","kind":"vendor","chat":"https://api.kimi.ai/coding/v1","anthropic":"https://api.kimi.ai/coding","website":"https://www.kimi.ai/code?aff=magpie","keysUrl":"https://www.kimi.ai/code/console?aff=magpie","note":"Membership"},{"id":"kimi-code-cn","name":"Kimi Code (China)","icon":"kimi","kind":"vendor","chat":"https://api.kimi.com/coding/v1","anthropic":"https://api.kimi.com/coding","website":"https://www.kimi.com/code?aff=magpie","keysUrl":"https://www.kimi.com/code/console?aff=magpie","note":"Membership"},{"id":"zhipu","name":"Zhipu GLM","icon":"zhipu-color","kind":"vendor","chat":"https://open.bigmodel.cn/api/paas/v4","anthropic":"https://open.bigmodel.cn/api/anthropic","website":"https://open.bigmodel.cn","keysUrl":"https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys","regionLabel":"Plan","keyPlans":true,"regions":[{"id":"api","name":"Pay as you go","chat":"https://open.bigmodel.cn/api/paas/v4","anthropic":"https://open.bigmodel.cn/api/anthropic"},{"id":"coding","name":"Coding Plan","chat":"https://open.bigmodel.cn/api/coding/paas/v4","responses":"https://open.bigmodel.cn/api/v1","anthropic":"https://open.bigmodel.cn/api/anthropic"}]},{"id":"zai","name":"Z.ai","icon":"zai","kind":"vendor","chat":"https://api.z.ai/api/paas/v4","anthropic":"https://api.z.ai/api/anthropic","website":"https://z.ai","keysUrl":"https://z.ai/manage-apikey/apikey-list","regionLabel":"Plan","keyPlans":true,"regions":[{"id":"api","name":"Pay as you go","chat":"https://api.z.ai/api/paas/v4","anthropic":"https://api.z.ai/api/anthropic"},{"id":"coding","name":"Coding Plan","chat":"https://api.z.ai/api/coding/paas/v4","responses":"https://api.z.ai/api/v1","anthropic":"https://api.z.ai/api/anthropic"}]},{"id":"minimax","name":"MiniMax","icon":"minimax-color","kind":"vendor","chat":"https://api.minimax.io/v1","anthropic":"https://api.minimax.io/anthropic","website":"https://platform.minimax.io","keysUrl":"https://platform.minimax.io/user-center/basic-information/interface-key"},{"id":"minimax-cn","name":"MiniMax (China)","icon":"minimax-color","kind":"vendor","chat":"https://api.minimaxi.com/v1","anthropic":"https://api.minimaxi.com/anthropic","website":"https://platform.minimaxi.com","keysUrl":"https://platform.minimaxi.com/user-center/basic-information/interface-key"},{"id":"stepfun","name":"StepFun","icon":"stepfun","kind":"vendor","chat":"https://api.stepfun.ai/step_plan/v1","anthropic":"https://api.stepfun.ai/step_plan","website":"https://platform.stepfun.ai","keysUrl":"https://platform.stepfun.ai/interface-key","regionLabel":"Plan","keyPlans":true,"regions":[{"id":"plan","name":"Step Plan","chat":"https://api.stepfun.ai/step_plan/v1","anthropic":"https://api.stepfun.ai/step_plan"},{"id":"api","name":"Pay as you go","chat":"https://api.stepfun.ai/v1","anthropic":"https://api.stepfun.ai"}]},{"id":"stepfun-cn","name":"StepFun (China)","icon":"stepfun","kind":"vendor","chat":"https://api.stepfun.com/step_plan/v1","anthropic":"https://api.stepfun.com/step_plan","website":"https://platform.stepfun.com","keysUrl":"https://platform.stepfun.com/interface-key","regionLabel":"Plan","keyPlans":true,"regions":[{"id":"plan","name":"Step Plan","chat":"https://api.stepfun.com/step_plan/v1","anthropic":"https://api.stepfun.com/step_plan"},{"id":"api","name":"Pay as you go","chat":"https://api.stepfun.com/v1","anthropic":"https://api.stepfun.com"}]},{"id":"xiaomi","name":"Xiaomi MiMo","icon":"mimocode","kind":"vendor","chat":"https://token-plan-cn.xiaomimimo.com/v1","responses":"https://token-plan-cn.xiaomimimo.com/v1","anthropic":"https://token-plan-cn.xiaomimimo.com/anthropic","website":"https://platform.xiaomimimo.com","keysUrl":"https://platform.xiaomimimo.com/token-plan","note":"Token Plan · pay as you go","keyPlans":true,"regions":[{"id":"plan-cn","name":"Plan · China","chat":"https://token-plan-cn.xiaomimimo.com/v1","responses":"https://token-plan-cn.xiaomimimo.com/v1","anthropic":"https://token-plan-cn.xiaomimimo.com/anthropic"},{"id":"plan-sgp","name":"Plan · Singapore","chat":"https://token-plan-sgp.xiaomimimo.com/v1","responses":"https://token-plan-sgp.xiaomimimo.com/v1","anthropic":"https://token-plan-sgp.xiaomimimo.com/anthropic"},{"id":"plan-ams","name":"Plan · Europe","chat":"https://token-plan-ams.xiaomimimo.com/v1","responses":"https://token-plan-ams.xiaomimimo.com/v1","anthropic":"https://token-plan-ams.xiaomimimo.com/anthropic"},{"id":"api","name":"Pay as you go","chat":"https://api.xiaomimimo.com/v1","responses":"https://api.xiaomimimo.com/v1","anthropic":"https://api.xiaomimimo.com/anthropic"}]},{"id":"longcat","name":"LongCat","icon":"longcat","kind":"vendor","chat":"https://api.longcat.chat/openai/v1","responses":"https://api.longcat.chat/openai/v1","anthropic":"https://api.longcat.chat/anthropic","website":"https://longcat.chat/platform/docs/zh/api-docs","keysUrl":"https://longcat.chat/platform/api_keys"},{"id":"teleai","name":"TeleAI","icon":"teleai-color","kind":"vendor","chat":"https://api-maas.teleai.com.cn/v1","responses":"https://api-maas.teleai.com.cn/v1","anthropic":"https://api-maas.teleai.com.cn","website":"https://www.teleai.com.cn/docOverview","keysUrl":"https://console.teleai.com.cn/model-service-web/system-management/api-key","note":"星辰MaaS · 中国电信","models":["Xing4.0-29B-A4B","TeleChat3-438B-A24B","Xing4.1-Preview"]},{"id":"baidu-qianfan","name":"Baidu Qianfan","icon":"baiducloud-color","kind":"vendor","chat":"https://qianfan.baidubce.com/v2/tokenplan/personal","responses":"https://qianfan.baidubce.com/v2/tokenplan/personal","anthropic":"https://qianfan.baidubce.com/anthropic/tokenplan/personal","website":"https://cloud.baidu.com/doc/qianfan/s/Dmrabu8b6","keysUrl":"https://console.bce.baidu.com/qianfan/resource/token-plan","note":"Token Plan · pay as you go","regionLabel":"Plan","keyPlans":true,"models":["qianfan-code-latest","deepseek-v4.1-flash","deepseek-v4-pro","deepseek-v4-pro-0813","deepseek-v4-flash","deepseek-v4-flash-0731","deepseek-v3.2","glm-5.3","glm-5.3-flash","glm-5.2","glm-5.1","glm-5"],"regions":[{"id":"personal","name":"Token Plan Personal","chat":"https://qianfan.baidubce.com/v2/tokenplan/personal","responses":"https://qianfan.baidubce.com/v2/tokenplan/personal","anthropic":"https://qianfan.baidubce.com/anthropic/tokenplan/personal"},{"id":"team","name":"Token Plan Enterprise","chat":"https://qianfan.baidubce.com/v2/tokenplan/team","responses":"https://qianfan.baidubce.com/v2/tokenplan/team","anthropic":"https://qianfan.baidubce.com/anthropic/tokenplan/team"},{"id":"api","name":"Pay as you go","chat":"https://qianfan.baidubce.com/v2","responses":"https://qianfan.baidubce.com/v2","anthropic":"https://qianfan.baidubce.com/anthropic","keysUrl":"https://console.bce.baidu.com/iam/#/iam/apikey/list"}]},{"id":"tencent-cloud","name":"Tencent Cloud","icon":"tencentcloud-color","kind":"vendor","chat":"https://tokenhub.tencentmaas.com/plan/v3","responses":"https://tokenhub.tencentmaas.com/plan/v3","anthropic":"https://tokenhub.tencentmaas.com/plan/anthropic","website":"https://cloud.tencent.com/document/product/1823/130060","keysUrl":"https://console.cloud.tencent.com/tokenhub/tokenplan","note":"Token Plan · pay as you go","keyPlans":true,"regions":[{"id":"plan","name":"Plan · China","chat":"https://tokenhub.tencentmaas.com/plan/v3","responses":"https://tokenhub.tencentmaas.com/plan/v3","anthropic":"https://tokenhub.tencentmaas.com/plan/anthropic","models":["tc-code-latest","auto","hy4","hy4-flash","hy3","glm-5.4","glm-5.3","glm-5.3-flash","glm-5.3-flashx","glm-5.2","kimi-k3.1-pro","kimi-k3.1-pro-highspeed","kimi-k3","kimi-k2.7-code","kimi-k2.7-code-highspeed","kimi-k2.6","deepseek-v4.1-flash-1017","deepseek-v4.1-flash","deepseek-v4-pro","deepseek-v4-pro-0813","deepseek-v4-pro-202606","minimax-m3.1-flash","minimax-m3","mimo-v2.6-pro","mimo-v2.6-flash"],"keysUrl":"https://console.cloud.tencent.com/tokenhub/tokenplan","website":"https://cloud.tencent.com/document/product/1823/130060"},{"id":"cn","name":"Pay as you go · China","chat":"https://tokenhub.tencentmaas.com/v1","responses":"https://tokenhub.tencentmaas.com/v1","anthropic":"https://tokenhub.tencentmaas.com","keysUrl":"https://console.cloud.tencent.com/tokenhub/apikey","website":"https://cloud.tencent.com/document/product/1823/130078"},{"id":"intl","name":"Pay as you go · Global","chat":"https://tokenhub-intl.tencentmaas.com/v1","responses":"https://tokenhub-intl.tencentmaas.com/v1","anthropic":"https://tokenhub-intl.tencentmaas.com","keysUrl":"https://console.tencentcloud.com/tokenhub/apikey","website":"https://www.tencentcloud.com/document/product/1300/78939"},{"id":"enterprise-intl","name":"Enterprise plan · Global","chat":"https://tokenhub-intl.tencentmaas.com/plan/v3","responses":"https://tokenhub-intl.tencentmaas.com/plan/v3","anthropic":"https://tokenhub-intl.tencentmaas.com/plan/anthropic","models":["auto","hy4","hy4-flash","glm-5.3","glm-5.3-flash","glm-5.3-flashx","glm-5.2","kimi-k3.1-pro","kimi-k3.1-pro-highspeed","kimi-k3","kimi-k2.7-code","kimi-k2.7-code-highspeed","deepseek-v4.1-flash-1017","deepseek-v4.1-flash","deepseek-v4-pro","deepseek-v4-pro-0813","deepseek-v4-pro-202606","minimax-m3.1-flash","minimax-m3","mimo-v2.6-pro","mimo-v2.6-flash"],"keysUrl":"https://console.tencentcloud.com/tokenhub/tokenplan","website":"https://cloud.tencent.com/document/product/1823/130659"}]},{"id":"huaweicloud","name":"Huawei Cloud MaaS","icon":"huaweicloud-color","kind":"vendor","chat":"https://api.modelarts-maas.com/plan/v2","anthropic":"https://api.modelarts-maas.com/plan/anthropic","website":"https://support.huaweicloud.com/Token-plan-maas/tokenplan-maas-0001.html","keysUrl":"https://console.huaweicloud.com/modelarts/?#/model-studio/authmanage","note":"Token Plan · 西南-贵阳一","short":"Huawei Cloud","regionLabel":"Plan","keyPlans":true,"models":["glm-5.3","glm-5.1","kimi-k2.6","deepseek-v4.1-flash","deepseek-v4-flash"],"regions":[{"id":"plan","name":"Token Plan","chat":"https://api.modelarts-maas.com/plan/v2","anthropic":"https://api.modelarts-maas.com/plan/anthropic"},{"id":"api","name":"Pay as you go","chat":"https://api.modelarts-maas.com/openai/v1","anthropic":"https://api.modelarts-maas.com/anthropic"}]},{"id":"volcengine","name":"Volcengine Ark","icon":"volcengine-color","kind":"vendor","chat":"https://ark.cn-beijing.volces.com/api/coding/v3","responses":"https://ark.cn-beijing.volces.com/api/coding/v3","anthropic":"https://ark.cn-beijing.volces.com/api/coding","website":"https://www.volcengine.com/docs/82379/1925114","keysUrl":"https://ark.volcengine.com/region:cn-beijing/apikey","note":"火山方舟 · Coding / Agent Plan","regionLabel":"Plan","keyPlans":true,"regions":[{"id":"coding","name":"Coding Plan","chat":"https://ark.cn-beijing.volces.com/api/coding/v3","responses":"https://ark.cn-beijing.volces.com/api/coding/v3","anthropic":"https://ark.cn-beijing.volces.com/api/coding","models":"arkPlanModels"},{"id":"agent","name":"Agent Plan","chat":"https://ark.cn-beijing.volces.com/api/plan/v3","responses":"https://ark.cn-beijing.volces.com/api/plan/v3","anthropic":"https://ark.cn-beijing.volces.com/api/plan","models":"arkAgentPlanModels"},{"id":"api","name":"Pay as you go","chat":"https://ark.cn-beijing.volces.com/api/v3","responses":"https://ark.cn-beijing.volces.com/api/v3"}]},{"id":"qwen","name":"Qwen","icon":"qwen-color","kind":"vendor","chat":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1","anthropic":"https://dashscope-intl.aliyuncs.com/apps/anthropic","website":"https://modelstudio.console.alibabacloud.com","keysUrl":"https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key","note":"DashScope · intl"},{"id":"qwen-cn","name":"Qwen (China)","icon":"qwen-color","kind":"vendor","chat":"https://dashscope.aliyuncs.com/compatible-mode/v1","anthropic":"https://dashscope.aliyuncs.com/apps/anthropic","website":"https://bailian.console.aliyun.com","keysUrl":"https://bailian.console.aliyun.com/?tab=model#/api-key","note":"DashScope · China"},{"id":"qwen-token-plan","name":"Qwen Token Plan","icon":"qwen-color","kind":"vendor","chat":"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","anthropic":"https://token-plan.maas.qianwenaiapi.com/apps/anthropic","website":"https://platform.qianwenai.com/docs/token-plan/overview","keysUrl":"https://platform.qianwenai.com/home/analytics/token-plan/individual","note":"Qwen AI platform · subscription","short":"Qwen Plan","models":"alibabaPlanModels"},{"id":"bailian-token-plan","name":"Bailian Token Plan","icon":"bailian-color","kind":"vendor","chat":"bailianTokenPlanBase","responses":"bailianTokenPlanBase","anthropic":"https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic","website":"https://help.aliyun.com/zh/model-studio/token-plan-overview","keysUrl":"https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal","note":"Alibaba Cloud Bailian · subscription","short":"Bailian Plan","models":"alibabaPlanModels"},{"id":"alibaba-token-plan","name":"Alibaba Cloud Token Plan","icon":"bailian-color","kind":"vendor","chat":"https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1","anthropic":"https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic","website":"https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-quick-start","keysUrl":"https://modelstudio.console.alibabacloud.com/ap-southeast-1/?tab=globalset#/efm/token_plan","note":"Alibaba Cloud Model Studio · subscription","short":"Alibaba Plan","models":"alibabaPlanModels"},{"id":"qwencloud-token-plan","name":"Qwen Cloud Token Plan","icon":"qwen-color","kind":"vendor","chat":"https://token-plan.maas.qwencloudapi.com/compatible-mode/v1","anthropic":"https://token-plan.maas.qwencloudapi.com/apps/anthropic","website":"https://docs.qwencloud.com/token-plan/overview","keysUrl":"https://home.qwencloud.com/analytics/token-plan/individual","note":"Qwen Cloud · subscription","short":"Qwen Cloud Plan","models":"alibabaPlanModels"},{"id":"qwencloud","name":"Qwen Cloud","icon":"qwen-color","kind":"vendor","website":"https://docs.qwencloud.com/developer-guides/getting-started/regions","keysUrl":"https://home.qwencloud.com/api-keys","note":"Qwen Cloud · pay as you go"},{"id":"mistral","name":"Mistral","icon":"mistral-color","kind":"vendor","chat":"mistralBase","responses":"mistralBase","website":"https://console.mistral.ai","keysUrl":"https://console.mistral.ai/api-keys","note":"API key or Vibe plan"},{"id":"voyage","name":"Voyage AI","icon":"voyage-color","kind":"vendor","chat":"https://api.voyageai.com/v1","website":"https://docs.voyageai.com","keysUrl":"https://dashboard.voyageai.com/organization/api-keys"},{"id":"groq","name":"Groq","icon":"groq","kind":"vendor","chat":"https://api.groq.com/openai/v1","responses":"https://api.groq.com/openai/v1","website":"https://console.groq.com","keysUrl":"https://console.groq.com/keys"},{"id":"bedrock","name":"Amazon Bedrock","icon":"bedrock-color","kind":"vendor","website":"https://aws.amazon.com/bedrock/","keysUrl":"https://console.aws.amazon.com/bedrock/home#/api-keys","note":"Bedrock API key","models":["global.anthropic.claude-opus-5-5","global.anthropic.claude-sonnet-5-5","global.anthropic.claude-sonnet-5","global.anthropic.claude-opus-5","global.anthropic.claude-fable-5-2","global.anthropic.claude-fable-5-1","global.anthropic.claude-opus-4-8","global.anthropic.claude-opus-4-7","global.anthropic.claude-haiku-4-5-20251001-v1:0","global.openai.gpt-6-astra","global.openai.gpt-6-sol","global.openai.gpt-6-luna","openai.gpt-oss-120b-1:0","openai.gpt-oss-20b-1:0","qwen.qwen3-coder-480b-a35b-v1:0","deepseek.v3.2","moonshotai.kimi-k2.5","zai.glm-5","minimax.minimax-m2.5"]},{"id":"bedrock-mantle","name":"Amazon Bedrock (Mantle)","icon":"bedrock-color","kind":"vendor","website":"https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html","keysUrl":"https://console.aws.amazon.com/bedrock/home#/api-keys","note":"Bedrock API key","short":"Bedrock Mantle"},{"id":"azure","name":"Azure OpenAI","icon":"azure-color","kind":"vendor","website":"https://ai.azure.com","keysUrl":"https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub/~/OpenAI","note":"your resource's endpoint and key","endpoint":"https://<resource>.openai.azure.com","endpointHint":"Your resource's endpoint, from Keys and Endpoint in the Azure portal. Once added, magpie asks the resource for its deployments with this key, over its v1 API; the deployments' names are the model ids."},{"id":"ollama-cloud","name":"Ollama Cloud","icon":"ollama","kind":"vendor","chat":"https://ollama.com/v1","anthropic":"https://ollama.com","website":"https://docs.ollama.com/cloud","keysUrl":"https://ollama.com/settings/keys","note":"cloud models, with an API key"},{"id":"nous","name":"Nous Portal","icon":"nousresearch","kind":"vendor","chat":"https://inference-api.nousresearch.com/v1","website":"https://portal.nousresearch.com","keysUrl":"https://portal.nousresearch.com","note":"Nous Research · Hermes and other models"},{"id":"openrouter","name":"OpenRouter","icon":"openrouter","kind":"relay","chat":"https://openrouter.ai/api/v1","anthropic":"https://openrouter.ai/api","website":"https://openrouter.ai","keysUrl":"https://openrouter.ai/keys"},{"id":"vercel","name":"Vercel AI Gateway","icon":"vercel","kind":"relay","chat":"https://ai-gateway.vercel.sh/v1","responses":"https://ai-gateway.vercel.sh/v1","anthropic":"https://ai-gateway.vercel.sh","website":"https://vercel.com/docs/ai-gateway","keysUrl":"https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys"},{"id":"gmicloud","name":"GMI Cloud","icon":"gmicloud","kind":"relay","chat":"https://api.gmi-serving.com/v1","website":"https://www.gmicloud.ai","keysUrl":"https://console.gmicloud.ai"},{"id":"nebius","name":"Nebius Token Factory","icon":"nebius","kind":"relay","chat":"https://api.tokenfactory.nebius.com/v1","website":"https://docs.tokenfactory.nebius.com","keysUrl":"https://tokenfactory.nebius.com/project/api-keys","short":"Nebius"},{"id":"synthetic","name":"Synthetic","icon":"synthetic","kind":"relay","chat":"https://api.synthetic.new/openai/v1","anthropic":"https://api.synthetic.new/anthropic","website":"https://dev.synthetic.new/docs/api/overview","keysUrl":"https://synthetic.new/settings/api"},{"id":"aiand","name":"ai&","icon":"aiand","kind":"relay","chat":"https://api.aiand.com/v1","anthropic":"https://api.aiand.com","website":"https://docs.aiand.com","keysUrl":"https://console.aiand.com"},{"id":"opencode-go","name":"OpenCode Go","icon":"opencode","kind":"relay","chat":"OpenCodeGoChat","responses":"OpenCodeGoChat","anthropic":"OpenCodeGoAnthropic","website":"https://opencode.ai/docs/go","keysUrl":"https://opencode.ai/auth","note":"open coding models, $10/month"},{"id":"clinepass","name":"ClinePass","icon":"cline","kind":"relay","chat":"https://api.cline.bot/api/v1","website":"https://docs.cline.bot/getting-started/clinepass","keysUrl":"https://app.cline.bot","note":"open coding models, $9.99/month","only":"cline-pass/","models":["cline-pass/glm-5.3","cline-pass/glm-5.3-flash","cline-pass/kimi-k3","cline-pass/deepseek-v4-pro","cline-pass/deepseek-v4.1-flash","cline-pass/mimo-v2.5","cline-pass/mimo-v2.5-pro","cline-pass/minimax-m3","cline-pass/muse-spark-1.3-contributor","cline-pass/qwen3.8-max","cline-pass/qwen3.7-max","cline-pass/qwen3.7-plus"]},{"id":"opencode-zen","name":"OpenCode Zen","icon":"opencode","kind":"relay","chat":"https://opencode.ai/zen/v1","responses":"https://opencode.ai/zen/v1","anthropic":"https://opencode.ai/zen","website":"https://opencode.ai/docs/zen","keysUrl":"https://opencode.ai/auth","noKey":true,"keyHint":"optional: free models need no key"},{"id":"kilo","name":"Kilo Gateway","icon":"kilo","kind":"relay","chat":"https://api.kilo.ai/api/openrouter","website":"https://kilo.ai/docs/gateway","keysUrl":"https://app.kilo.ai","noKey":true,"keyHint":"optional: free models need no key","note":"free models with no key"},{"id":"commandcode","name":"Command Code","icon":"commandcode","kind":"relay","chat":"https://api.commandcode.ai/provider/v1","responses":"https://api.commandcode.ai/provider/v1","anthropic":"https://api.commandcode.ai/provider","website":"https://commandcode.ai/docs/provider","keysUrl":"https://commandcode.ai/settings/keys"},{"id":"together","name":"Together AI","icon":"together-color","kind":"relay","chat":"https://api.together.xyz/v1","website":"https://api.together.ai","keysUrl":"https://api.together.ai/settings/api-keys"},{"id":"fireworks","name":"Fireworks","icon":"fireworks-color","kind":"relay","chat":"https://api.fireworks.ai/inference/v1","website":"https://fireworks.ai","keysUrl":"https://app.fireworks.ai/settings/users/api-keys"},{"id":"fireworks-nexus","name":"Fireworks Nexus","icon":"fireworks-color","kind":"relay","chat":"https://api.fireworks.ai/inference/v1","responses":"https://api.fireworks.ai/inference/v1","anthropic":"https://api.fireworks.ai/inference","website":"https://docs.fireworks.ai/nexus","keysUrl":"https://nexus.fireworks.ai/settings/api-keys","note":"Nexus Auto · Pro, Team, Enterprise","short":"Nexus","models":["auto"]},{"id":"siliconflow","name":"SiliconFlow","icon":"siliconcloud-color","kind":"relay","chat":"https://api.siliconflow.cn/v1","website":"https://cloud.siliconflow.cn","keysUrl":"https://cloud.siliconflow.cn/account/ak","keyPlans":true,"regions":[{"id":"cn","name":"China","chat":"https://api.siliconflow.cn/v1"},{"id":"intl","name":"Global","chat":"https://api.siliconflow.com/v1","keysUrl":"https://cloud.siliconflow.com/account/ak","website":"https://cloud.siliconflow.com"}]},{"id":"nvidia","name":"NVIDIA NIM","icon":"nvidia-color","kind":"relay","chat":"https://integrate.api.nvidia.com/v1","website":"https://build.nvidia.com","keysUrl":"https://build.nvidia.com/settings/api-keys"},{"id":"modelscope","name":"ModelScope","icon":"modelscope-color","kind":"relay","chat":"https://api-inference.modelscope.cn/v1","responses":"https://api-inference.modelscope.cn/v1","website":"https://modelscope.cn/docs/model-service/API-Inference/intro","keysUrl":"https://modelscope.cn/my/myaccesstoken","note":"魔搭 · API-Inference","keyPlans":true,"regions":[{"id":"cn","name":"China","chat":"https://api-inference.modelscope.cn/v1","responses":"https://api-inference.modelscope.cn/v1"},{"id":"intl","name":"Global","chat":"https://api-inference.modelscope.ai/v1","responses":"https://api-inference.modelscope.ai/v1","keysUrl":"https://modelscope.ai/my/myaccesstoken","website":"https://modelscope.ai/docs/model-service/API-Inference/intro"}]},{"id":"aihubmix","name":"AiHubMix","icon":"aihubmix-color","kind":"relay","chat":"https://aihubmix.com/v1","anthropic":"https://aihubmix.com","website":"https://aihubmix.com","keysUrl":"https://console.aihubmix.com/token"},{"id":"pipellm","name":"PipeLLM","icon":"pipellm-color","kind":"relay","chat":"https://api.pipellm.ai/openai/v1","responses":"https://api.pipellm.ai/v1","anthropic":"https://api.pipellm.ai","website":"https://www.pipellm.ai","keysUrl":"https://console.pipellm.ai"},{"id":"302ai","name":"302.AI","icon":"ai302-color","kind":"relay","chat":"https://api.302.ai/v1","anthropic":"https://api.302.ai","website":"https://302.ai","keysUrl":"https://302.ai/api-keys/list"},{"id":"cherryin","name":"CherryIN","icon":"cherryin-color","kind":"relay","chat":"https://open.cherryin.ai/v1","responses":"https://open.cherryin.ai/v1","anthropic":"https://open.cherryin.ai","website":"https://open.cherryin.ai","keysUrl":"https://open.cherryin.ai/console/token"},{"id":"yylx","name":"鱼鱼连线","icon":"yylx","kind":"relay","chat":"https://app.yylx.io/v1","anthropic":"https://app.yylx.io","website":"https://yylx.io","keysUrl":"https://app.yylx.io/keys","regions":[{"id":"auto","name":"Auto","chat":"https://app.yylx.io/v1","anthropic":"https://app.yylx.io"},{"id":"global","name":"Global","chat":"https://global.yylx.io/v1","anthropic":"https://global.yylx.io"},{"id":"cn","name":"China Mainland","chat":"https://cn.yylx.io/v1","anthropic":"https://cn.yylx.io"}]},{"id":"aigocode","name":"AIGoCode","icon":"aigocode","kind":"relay","chat":"https://api.aigocode.dev/v1","responses":"https://api.aigocode.dev/v1","anthropic":"https://api.aigocode.dev","website":"https://www.aigocode.net/invite/MAGPIE?utm_source=magpie&utm_medium=app","keysUrl":"https://www.aigocode.net/dashboard/keys"},{"id":"typesafe","name":"TypeSafe Jev","icon":"typesafe","kind":"vendor","website":"https://typesafe.ai","keysUrl":"https://console.typesafe.ai/keys","note":"routes groups · picks model and effort"},{"id":"vercel-jev","name":"Jev · Vercel AI Gateway","icon":"vercel","kind":"relay","website":"https://vercel.com/ai-gateway/models/jev","keysUrl":"https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys","note":"routes groups · picks model and effort"},{"id":"cloudflare-jev","name":"Cloudflare Workers AI · Jev, Clef","icon":"cloudflare-color","kind":"relay","website":"https://developers.cloudflare.com/ai/models/typesafe/jev/","keysUrl":"https://dash.cloudflare.com/profile/api-tokens","note":"routes groups · picks model and effort"},{"id":"bailian-decision","name":"Bailian Decision Model","icon":"bailian-color","kind":"vendor","website":"https://help.aliyun.com/zh/model-studio/decision-model-api","keysUrl":"https://bailian.console.aliyun.com/?tab=model#/api-key","note":"routes groups · picks model and effort","short":"Bailian Decision","regionLabel":"Plan","regions":[{"id":"cn-beijing","name":"Workspace · Beijing"},{"id":"ap-southeast-1","name":"Workspace · Singapore","keysUrl":"https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"},{"id":"us-east-1","name":"Workspace · Virginia","keysUrl":"https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"},{"id":"eu-central-1","name":"Workspace · Frankfurt","keysUrl":"https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"},{"id":"ap-northeast-1","name":"Workspace · Tokyo","keysUrl":"https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"},{"id":"cn-hongkong","name":"Workspace · Hong Kong"},{"id":"token-plan","name":"Token Plan · Beijing","keysUrl":"https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal"}]},{"id":"qwen-decision","name":"Qwen Decision Model","icon":"qwen-color","kind":"vendor","website":"https://www.qianwenai.com/models/decision-model","keysUrl":"https://platform.qianwenai.com/home/api-keys","note":"routes groups · picks model and effort","short":"Qwen Decision"},{"id":"volcengine-decision","name":"Volcengine Ark Decision","icon":"volcengine-color","kind":"vendor","website":"https://www.volcengine.com/product/ark","keysUrl":"https://ark.volcengine.com/region:cn-beijing/apikey","note":"routes groups · picks model and effort","short":"Ark Decision"},{"id":"perplexity-decision","name":"Perplexity Decider","icon":"perplexity-color","kind":"vendor","website":"https://docs.perplexity.ai/docs/decisions/decisions","keysUrl":"https://console.perplexity.ai","note":"routes groups · picks model and effort","short":"Perplexity Decider"},{"id":"ollama","name":"Ollama","icon":"ollama","kind":"local","chat":"http://localhost:11434/v1","anthropic":"http://localhost:11434","website":"https://ollama.com","noKey":true,"note":"your local models"},{"id":"lmstudio","name":"LM Studio","icon":"lmstudio","kind":"local","chat":"http://localhost:1234/v1","website":"https://lmstudio.ai","noKey":true,"note":"local server, port 1234 by default"},{"id":"omlx","name":"oMLX","icon":"omlx","kind":"local","chat":"http://localhost:8000/v1","responses":"http://localhost:8000/v1","anthropic":"http://localhost:8000","website":"https://omlx.ai","noKey":true,"note":"local server, port 8000 by default"},{"id":"gpustack","name":"GPUStack","icon":"gpustack","kind":"local","chat":"http://localhost/v1","website":"https://github.com/gpustack/gpustack","note":"your own server and API key"},{"id":"mlxserve","name":"MLX-Serve","icon":"mlx-serve","kind":"local","chat":"http://localhost:11234/v1","responses":"http://localhost:11234/v1","anthropic":"http://localhost:11234","website":"https://github.com/ddalcu/mlx-serve","noKey":true,"note":"local server, port 11234 by default"},{"id":"llamacpp","name":"llama.cpp","icon":"llamacpp","kind":"local","chat":"http://localhost:9931/v1","anthropic":"http://localhost:9931","website":"https://github.com/ggml-org/llama.cpp","noKey":true,"note":"local server, port 9931 by default"},{"id":"remotemagpie","name":"Remote magpie","icon":"magpie","kind":"remote","note":"another computer's magpie, shared on its network","endpoint":"http://192.168.1.20:3425","endpointHint":"The address and API key the other computer's magpie shows in Settings › Network and sharing, under Share on local network. Its models and routing groups are listed here; each request goes on in the API the agent spoke.","endpointNeeded":"The other magpie's address is needed"}];
+
+const CUSTOM_PRESETS = [
+  { id: "custom-api", name: "自定义 API Key 兼容端点", custom: true, kind: "custom", note: "任意 OpenAI / Anthropic 兼容地址，至少填一条" },
+  { id: "custom-oauth", name: "自定义 OAuth 供应商", custom: true, oauthCustom: true, kind: "custom", note: "任意标准 OAuth 2.0 端点（PKCE 回环 / 设备码）" }
+];
+
+/* ---------- 演示种子数据 ---------- */
+const T0 = new Date(2026, 11, 19, 10, 0).getTime();
+
+const PLATFORM_SEED = [
+  { id: "wb-cn", name: "WorkBuddy 中国", accounts: 2, enabled: true, models: ["deepseek-v4.1-flash", "glm-5.2", "kimi-k2.5"] },
+  { id: "wb-global", name: "WorkBuddy 国际", accounts: 1, enabled: true, models: ["deepseek-v4.1-flash", "claude-sonnet-4.5"] },
+  { id: "trae-cn", name: "Trae 中国", accounts: 1, enabled: true, models: ["doubao-seed-1.8", "deepseek-v4.1-flash"] },
+  { id: "trae-global", name: "Trae 国际", accounts: 1, enabled: false, models: ["claude-sonnet-4.5", "gpt-5.1"] },
+  { id: "qoder-cn", name: "Qoder 中国", accounts: 0, enabled: true, models: ["qwen3.5-max", "deepseek-v4.1-flash"] },
+  { id: "qoder-global", name: "Qoder 国际", accounts: 0, enabled: false, models: ["claude-sonnet-4.5"] },
+  { id: "doubao", name: "豆包", accounts: 1, enabled: false, models: ["doubao-seed-1.8", "doubao-pro-2.1"] }
+];
+
+const SAMPLE_MODELS = {
+  deepseek: ["deepseek-chat", "deepseek-reasoner"],
+  openrouter: ["deepseek/deepseek-chat", "anthropic/claude-sonnet-4.5", "openai/gpt-5.1"],
+  moonshot: ["kimi-k2.5", "kimi-k2.5-turbo"],
+  "moonshot-cn": ["kimi-k2.5", "kimi-k2.5-turbo"],
+  zhipu: ["glm-5", "glm-5-air", "glm-4.6"],
+  qwen: ["qwen3.5-max", "qwen3.5-plus", "qwen3-coder-plus"],
+  mistral: ["mistral-large-latest", "codestral-latest"],
+  siliconflow: ["deepseek-ai/DeepSeek-V3.2", "Qwen/Qwen3.5-32B"],
+  ollama: ["qwen3.5:32b", "llama3.3:70b", "deepseek-r1:32b"]
+};
+
+const LOCAL_FAIL_PRESET = ["ollama", "lmstudio", "omlx", "gpustack", "mlxserve", "llamacpp"];
+
+const PROVIDER_SEED = [
+  {
+    id: "deepseek", name: "DeepSeek", preset: "deepseek", kind: "api_key", authType: "api_key", enabled: true,
+    chatBaseUrl: "https://api.deepseek.com/v1", responsesBaseUrl: "https://api.deepseek.com/v1", anthropicBaseUrl: "https://api.deepseek.com/anthropic",
+    apiKeySet: true, apiKeyHint: "sk-••••1234", apiKeyPlain: "sk-demo-1234", oauth: null, dedicatedPort: null, dedicatedStatus: { running: false },
+    models: ["deepseek-chat", "deepseek-reasoner"], modelsSource: "fetched", modelsFetchedAt: T0 - 600000,
+    lastTest: { ok: true, at: T0 - 300000, latencyMs: 412, message: "可用 · 2 个模型" }, createdAt: T0 - 86400000, noKey: false
+  },
+  {
+    id: "openrouter", name: "OpenRouter", preset: "openrouter", kind: "api_key", authType: "api_key", enabled: true,
+    chatBaseUrl: "https://openrouter.ai/api/v1", responsesBaseUrl: "", anthropicBaseUrl: "https://openrouter.ai/api",
+    apiKeySet: true, apiKeyHint: "sk-or-••••8f2a", apiKeyPlain: "sk-or-demo-8f2a", oauth: null, dedicatedPort: 5791, dedicatedStatus: { running: true },
+    models: ["deepseek/deepseek-chat", "anthropic/claude-sonnet-4.5", "openai/gpt-5.1"], modelsSource: "fetched", modelsFetchedAt: T0 - 900000,
+    lastTest: { ok: true, at: T0 - 400000, latencyMs: 318, message: "可用 · 3 个模型" }, createdAt: T0 - 80000000, noKey: false
+  },
+  {
+    id: "mistral", name: "Mistral（自定义 OAuth）", preset: "custom-oauth", kind: "oauth", authType: "oauth", enabled: true,
+    chatBaseUrl: "https://api.mistral.ai/v1", responsesBaseUrl: "", anthropicBaseUrl: "",
+    apiKeySet: false, apiKeyHint: "", apiKeyPlain: "", oauth: { account: "jackey@example.com", state: "ok", flow: "pkce", expiresAt: T0 + 3600000, scopes: "model.read" }, dedicatedPort: null, dedicatedStatus: { running: false },
+    models: ["mistral-large-latest", "codestral-latest"], modelsSource: "fetched", modelsFetchedAt: T0 - 1200000,
+    lastTest: { ok: true, at: T0 - 500000, latencyMs: 233, message: "可用 · 2 个模型" }, createdAt: T0 - 70000000, noKey: false
+  },
+  {
+    id: "copilot", name: "GitHub Copilot（OAuth）", preset: "custom-oauth", kind: "oauth", authType: "oauth", enabled: true,
+    chatBaseUrl: "https://api.githubcopilot.com", responsesBaseUrl: "", anthropicBaseUrl: "",
+    apiKeySet: false, apiKeyHint: "", apiKeyPlain: "", oauth: { account: "jackey@github", state: "needs_reauth", flow: "device", expiresAt: T0 - 600000, scopes: "copilot" }, dedicatedPort: null, dedicatedStatus: { running: false },
+    models: ["gpt-4.1", "claude-sonnet-4"], modelsSource: "manual", modelsFetchedAt: null,
+    lastTest: null, createdAt: T0 - 60000000, noKey: false
+  },
+  {
+    id: "ollama", name: "Ollama（本机）", preset: "ollama", kind: "api_key", authType: "api_key", enabled: true,
+    chatBaseUrl: "http://127.0.0.1:11434/v1", responsesBaseUrl: "", anthropicBaseUrl: "",
+    apiKeySet: false, apiKeyHint: "", apiKeyPlain: "", oauth: null, dedicatedPort: null, dedicatedStatus: { running: false },
+    models: [], modelsSource: "preset", modelsFetchedAt: null,
+    lastTest: { ok: false, at: T0 - 200000, latencyMs: 0, message: "连接失败：127.0.0.1:11434 无响应（请确认 Ollama 已启动）" }, createdAt: T0 - 50000000, noKey: true
+  },
+  {
+    id: "siliconflow", name: "硅基流动", preset: "siliconflow", kind: "api_key", authType: "api_key", enabled: false,
+    chatBaseUrl: "https://api.siliconflow.cn/v1", responsesBaseUrl: "", anthropicBaseUrl: "",
+    apiKeySet: true, apiKeyHint: "sk-••••7c1d", apiKeyPlain: "sk-demo-7c1d", oauth: null, dedicatedPort: null, dedicatedStatus: { running: false },
+    models: ["deepseek-ai/DeepSeek-V3.2", "Qwen/Qwen3.5-32B"], modelsSource: "manual", modelsFetchedAt: null,
+    lastTest: null, createdAt: T0 - 40000000, noKey: false
+  }
+];
+
+const KEY_SEED = [
+  { id: "k-uni-1", name: "Claude Code · DeepSeek", client: "claude-code", namespaces: ["deepseek"], models: ["deepseek-chat"], auto: true, plaintext: "sk-uni-…a1b2" },
+  { id: "k-uni-2", name: "全量测试 Key", client: null, namespaces: ["wb-cn", "deepseek", "openrouter"], models: [], auto: false, plaintext: null },
+  { id: "k-uni-3", name: "Codex · OpenRouter", client: "codex", namespaces: ["openrouter"], models: ["deepseek/deepseek-chat"], auto: true, plaintext: "sk-uni-…c3d4" }
+];
+
+const AGENT_TARGETS = [
+  { id: "claude-code", name: "Claude Code", configPath: "~/.claude/settings.json", detected: true },
+  { id: "codex", name: "Codex", configPath: "~/.codex/config.toml", detected: true },
+  { id: "opencode", name: "OpenCode", configPath: "~/.config/opencode/opencode.json", detected: true },
+  { id: "dsh", name: "DSH", configPath: "~/.dsh/config.json", detected: false }
+];
+
+const BINDING_SEED = {
+  "claude-code": {
+    target: "claude-code", providerId: "deepseek", model: "deepseek-chat", modelId: "deepseek/deepseek-chat", keyId: "k-uni-1",
+    state: "bound", boundAt: T0,
+    applied: {
+      at: "2026-12-19 10:00", kept: false,
+      fields: {
+        ANTHROPIC_BASE_URL: "http://127.0.0.1:5790/v1",
+        ANTHROPIC_AUTH_TOKEN: "sk-uni-…a1b2",
+        ANTHROPIC_MODEL: "deepseek/deepseek-chat"
+      }
+    }
+  },
+  "codex": {
+    target: "codex", providerId: "openrouter", model: "deepseek/deepseek-chat", modelId: "openrouter/deepseek/deepseek-chat", keyId: "k-uni-3",
+    state: "drifted", boundAt: T0 - 1800000,
+    applied: {
+      at: "2026-12-19 09:30", kept: false,
+      fields: { model_provider: "buddy-switch", base_url: "http://127.0.0.1:5790/v1", model: "openrouter/deepseek/deepseek-chat" }
+    },
+    drift: [{ field: "model", expected: "openrouter/deepseek/deepseek-chat", actual: "deepseek-chat" }]
+  }
+};
+
+const SECTION_META = [
+  { id: "overview", label: "概览" },
+  { id: "providers", label: "供应商" },
+  { id: "agents", label: "Agent 绑定" },
+  { id: "namespaces", label: "命名空间" },
+  { id: "keys", label: "密钥" },
+  { id: "pool", label: "账号池" }
+];
+
+/* ---------- 工具 ---------- */
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const pad2 = (n) => String(n).padStart(2, "0");
+function fmtNow() {
+  const d = new Date();
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+}
+function maskApiKey(k) {
+  if (!k) return "";
+  if (k.length <= 8) return "••••" + k.slice(-2);
+  return k.slice(0, 3) + "••••" + k.slice(-4);
+}
+function rand4() { return Math.floor(1000 + Math.random() * 9000).toString(16).slice(-4); }
+function initialOf(name) { return (String(name || "?").trim()[0] || "?").toUpperCase(); }
+function hostOf(url) { try { return new URL(url).host; } catch (e) { return url || ""; } }
+function later(ms, fn) { return setTimeout(fn, ms); }
+
+/* ---------- 状态 ---------- */
+let state = null;
+let ui = null;
+
+function seedState() {
+  return {
+    gateway: { enabled: true, port: 5790 },
+    providers: clone(PROVIDER_SEED),
+    platforms: clone(PLATFORM_SEED),
+    bindings: clone(BINDING_SEED),
+    keys: clone(KEY_SEED),
+    seq: 10
+  };
+}
+function freshUi() {
+  return {
+    section: "providers",
+    modal: null,
+    step: 1,
+    form: null,
+    editingId: null,
+    addForTarget: null,
+    presetSearch: "",
+    presetTab: "all",
+    presetSeq: 0,
+    drafts: {},
+    busy: {},
+    toasts: [],
+    deleteInfo: null,
+    unbindInfo: null,
+    oauthInfo: null
+  };
+}
+
+/* ---------- 查询助手 ---------- */
+const providerById = (id) => state.providers.find((p) => p.id === id);
+const platformById = (id) => state.platforms.find((p) => p.id === id);
+const entryById = (id) => providerById(id) || platformById(id) || null;
+const providerName = (id) => { const p = entryById(id); return p ? p.name : id; };
+const targetMeta = (id) => AGENT_TARGETS.find((t) => t.id === id);
+const platformUsable = (p) => p.enabled && p.accounts > 0;
+const isLocalPresetId = (id) => LOCAL_FAIL_PRESET.indexOf(id) >= 0;
+
+function presetOf(form) {
+  return PRESETS.find((p) => p.id === form.presetId) || CUSTOM_PRESETS.find((p) => p.id === form.presetId) ||
+    { id: form.presetId || "custom-api", name: "自定义", custom: true, kind: "custom" };
+}
+function presetById(id) {
+  return PRESETS.find((p) => p.id === id) || CUSTOM_PRESETS.find((p) => p.id === id) || null;
+}
+function keyById(id) { return state.keys.find((k) => k.id === id) || null; }
+function boundAgentsOf(provisionId) {
+  return Object.keys(state.bindings).filter((t) => state.bindings[t].providerId === provisionId).map((t) => targetMeta(t) ? targetMeta(t).name : t);
+}
+function keysReferencing(provisionId) {
+  return state.keys.filter((k) => k.namespaces.indexOf(provisionId) >= 0);
+}
+
+/* ---------- 校验 ---------- */
+const RESERVED_IDS = ["api", "v1", "wb", "trae", "qoder"];
+function validateId(id, selfId) {
+  if (!id) return "请填写标识（id）";
+  if (!/^[a-z][a-z0-9-]{1,23}$/.test(id)) return "标识需为 2–24 位小写字母、数字或连字符，以字母开头、不以连字符结尾";
+  if (RESERVED_IDS.indexOf(id) >= 0) return "标识为保留字，不能使用：" + id;
+  const platformIds = state.platforms.map((p) => p.id);
+  if (platformIds.indexOf(id) >= 0) return "标识与平台命名空间冲突：" + id;
+  const others = state.providers.filter((p) => p.id !== selfId).map((p) => p.id);
+  if (others.indexOf(id) >= 0) return "标识已被现有供应商占用：" + id;
+  const all = others.concat(platformIds);
+  for (let i = 0; i < all.length; i++) {
+    const o = all[i];
+    // 候选是已有 id 的前缀 → 冲突（如 deep 与 deepseek）；已有 id + 后缀（deepseek-2）因以 `/` 分隔语义无歧义，允许
+    if (o.indexOf(id) === 0) return "标识不得已与已有标识互为前缀（冲突：" + o + "）";
+  }
+  return "";
+}
+function validateUrl(u) {
+  if (!u) return "";
+  let url;
+  try { url = new URL(u); } catch (e) { return "地址格式不正确：" + u; }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "仅支持 http / https 地址";
+  if (url.username || url.password) return "地址不允许包含用户名或密码";
+  const host = url.hostname.toLowerCase();
+  const loop = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  if (url.protocol === "http:" && !loop) return "非回环地址必须使用 https://";
+  return "";
+}
+function suggestId(preset) {
+  let base = String(preset.id || "provider").toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+|-+$/g, "");
+  if (!/^[a-z]/.test(base)) base = "p" + base;
+  if (base.length < 2) base = "provider";
+  base = base.slice(0, 20);
+  const ok = (cand) => validateId(cand, null) === "";
+  if (ok(base)) return base;
+  for (let i = 2; i < 30; i++) {
+    const c = base + "-" + i;
+    if (ok(c)) return c;
+  }
+  return base + "-x";
+}
+function nextFreeDedicatedPort() {
+  const used = [state.gateway.port];
+  state.providers.forEach((p) => { if (p.dedicatedPort) used.push(p.dedicatedPort); });
+  let port = 5791;
+  while (used.indexOf(port) >= 0) port++;
+  return port;
+}
+function candidateModels(preset, regionIdx) {
+  if (preset.regions && preset.regions.length) {
+    const r = preset.regions[regionIdx || 0];
+    if (r && r.models && r.models.length) return r.models;
+  }
+  return preset.models || [];
+}
+
+/* ---------- 表单构造 ---------- */
+function newForm(preset) {
+  const isOAuth = !!preset.oauthCustom;
+  return {
+    presetId: preset.id,
+    kind: isOAuth ? "oauth" : "api_key",
+    authType: isOAuth ? "oauth" : "api_key",
+    name: preset.custom ? "" : (preset.name || ""),
+    id: preset.custom ? "my-" + (isOAuth ? "oauth" : "provider") : suggestId(preset),
+    regionIdx: 0,
+    chatBaseUrl: preset.chat || "",
+    responsesBaseUrl: preset.responses || "",
+    anthropicBaseUrl: preset.anthropic || "",
+    apiKey: "",
+    clearApiKey: false,
+    modelsText: candidateModels(preset, 0).join("\n"),
+    oauthFlow: "pkce",
+    oauthAuthorizeUrl: "",
+    oauthTokenUrl: "",
+    oauthDeviceUrl: "",
+    oauthClientId: "",
+    oauthScopes: "",
+    oauthAuthorized: null,
+    dedicatedEnabled: false,
+    dedicatedPort: String(nextFreeDedicatedPort()),
+    enableNamespace: true,
+    error: ""
+  };
+}
+function formFromProvider(p) {
+  const preset = presetById(p.preset) || { id: p.preset || "custom-api", custom: true, kind: "custom" };
+  return {
+    presetId: p.preset,
+    kind: p.kind,
+    authType: p.authType || p.kind,
+    name: p.name,
+    id: p.id,
+    regionIdx: 0,
+    chatBaseUrl: p.chatBaseUrl || "",
+    responsesBaseUrl: p.responsesBaseUrl || "",
+    anthropicBaseUrl: p.anthropicBaseUrl || "",
+    apiKey: "",
+    clearApiKey: false,
+    modelsText: (p.models || []).join("\n"),
+    oauthFlow: (p.oauth && p.oauth.flow) || "pkce",
+    oauthAuthorizeUrl: "",
+    oauthTokenUrl: "",
+    oauthDeviceUrl: "",
+    oauthClientId: "",
+    oauthScopes: (p.oauth && p.oauth.scopes) || "",
+    oauthAuthorized: p.oauth ? { account: p.oauth.account } : null,
+    dedicatedEnabled: !!p.dedicatedPort,
+    dedicatedPort: String(p.dedicatedPort || nextFreeDedicatedPort()),
+    enableNamespace: !!p.enabled,
+    error: "",
+    _preset: preset
+  };
+}
+
+/* ---------- Toast ---------- */
+function toast(kind, text) {
+  const id = ++ui.presetSeq;
+  ui.toasts.push({ id, kind, text });
+  renderToasts();
+  later(3600, function () {
+    ui.toasts = ui.toasts.filter((t) => t.id !== id);
+    renderToasts();
+  });
+}
+function renderToasts() {
+  const root = document.getElementById("toasts");
+  if (!root) return;
+  root.innerHTML = ui.toasts.map((t) => '<div class="toast ' + esc(t.kind) + '" data-toast-id="' + t.id + '"><span>' + esc(t.text) + "</span></div>").join("");
+}
+
+/* ---------- 顶栏 / 侧栏 ---------- */
+function topbarHTML() {
+  const g = state.gateway;
+  return '' +
+    '<div class="brand"><span class="brand-dot"></span><span>Buddy Switch</span></div>' +
+    '<span class="crumb">/ API 服务 / 统一网关</span>' +
+    '<span class="badge primary">原型 v2 · 演示数据</span>' +
+    '<span class="grow"></span>' +
+    '<button class="btn sm" data-action="toggle-gateway-top" data-testid="gateway-toggle" title="点击切换统一网关启停（演示用）">' +
+      '<span class="dot ' + (g.enabled ? "" : "bad") + '"></span>' +
+      '<span>' + (g.enabled ? ("统一网关 已启用 · 127.0.0.1:" + g.port) : "统一网关 已停用") + "</span>" +
+    "</button>" +
+    '<button class="btn sm" data-action="toggle-theme" data-testid="theme-toggle">' + (document.documentElement.classList.contains("dark") ? "亮色" : "暗色") + "</button>" +
+    '<button class="btn sm" data-action="reset-demo" data-testid="reset-demo">重置演示数据</button>';
+}
+
+function sidebarHTML() {
+  const counts = {
+    providers: state.providers.length + " 项",
+    agents: Object.keys(state.bindings).length + "/4",
+    namespaces: state.platforms.length + state.providers.length + "",
+    keys: state.keys.length + ""
+  };
+  return '' +
+    '<div class="side-title">统一网关</div>' +
+    SECTION_META.map(function (m) {
+      const active = ui.section === m.id;
+      const cnt = counts[m.id] ? '<span class="nav-count">' + esc(counts[m.id]) + "</span>" : "";
+      return '<button class="nav-item' + (active ? " active" : "") + '" data-action="goto" data-section="' + m.id + '" data-testid="subnav-' + m.id + '">' +
+        '<span class="nav-dot"></span><span>' + esc(m.label) + "</span>" + cnt + "</button>";
+    }).join("") +
+    '<div class="side-foot">原型范围：供应商（添加 / OAuth / 独立端口 / 级联删除）与 Agent 绑定（专用 Key / 漂移）。<br>其余分区为简版示意，数据只在内存。</div>';
+}
+
+/* ---------- 视图：供应商 ---------- */
+function kindBadge(p) {
+  if (p.kind === "oauth") return '<span class="badge info">OAuth</span>';
+  return '<span class="badge">API Key</span>';
+}
+function protocolBadges(p) {
+  let h = "";
+  if (p.chatBaseUrl) h += '<span class="badge">OpenAI 兼容</span>';
+  if (p.responsesBaseUrl) h += '<span class="badge">Responses</span>';
+  if (p.anthropicBaseUrl) h += '<span class="badge">Anthropic 兼容</span>';
+  return h;
+}
+function lastTestText(p) {
+  if (!p.lastTest) return '<span><span class="dot off" style="margin-right:5px"></span>未测试</span>';
+  if (p.lastTest.ok) return '<span class="ok"><span class="dot" style="margin-right:5px"></span>可用 · ' + p.lastTest.latencyMs + "ms</span>";
+  return '<span class="bad"><span class="dot bad" style="margin-right:5px"></span>失败 · ' + esc(p.lastTest.message) + "</span>";
+}
+function providerCardHTML(p) {
+  const oauthExpired = p.kind === "oauth" && p.oauth && p.oauth.state === "needs_reauth";
+  let keyInfo;
+  if (p.kind === "oauth") keyInfo = '<span>OAuth · ' + esc((p.oauth && p.oauth.account) || "未授权") + "</span>";
+  else if (p.apiKeySet) keyInfo = "<span>Key <code>" + esc(p.apiKeyHint) + "</code></span>";
+  else if (p.noKey) keyInfo = "<span>无需 Key（本机服务）</span>";
+  else keyInfo = "<span>未填写 Key</span>";
+  const testBusy = !!ui.busy["test:" + p.id];
+  const fetchBusy = !!ui.busy["fetch:" + p.id];
+  const dedicated = p.dedicatedPort
+    ? '<div class="pc-line"><span class="dot ' + (p.dedicatedStatus && p.dedicatedStatus.running ? "" : "bad") + '"></span>' +
+      "<span>独立端口 <code>127.0.0.1:" + p.dedicatedPort + "</code> · <code>http://127.0.0.1:" + p.dedicatedPort + "/v1</code></span>" +
+      '<button class="btn sm" data-action="copy-port" data-id="' + esc(p.id) + '" data-testid="provider-copy-port-' + esc(p.id) + '">复制</button>' +
+      (p.dedicatedStatus && p.dedicatedStatus.error ? '<span class="bad">' + esc(p.dedicatedStatus.error) + "</span>" : "") +
+      "</div>"
+    : "";
+  const reauth = oauthExpired
+    ? '<div class="warn-line"><span>OAuth 授权已过期 —— 发往上游的请求会返回 401（<code>needs_reauth</code>）</span>' +
+      '<button class="btn sm" data-action="reauth" data-id="' + esc(p.id) + '" data-testid="provider-reauth-' + esc(p.id) + '">重新授权</button></div>'
+    : "";
+  const primaryUrl = p.chatBaseUrl || p.anthropicBaseUrl || p.responsesBaseUrl || "（未填地址）";
+  return '' +
+    '<div class="card provider-card' + (p.enabled ? "" : " off") + '" data-testid="provider-card-' + esc(p.id) + '">' +
+      '<div class="pc-top">' +
+        '<span class="mono-avatar">' + esc(initialOf(p.name)) + "</span>" +
+        '<div class="pc-body">' +
+          '<div class="pc-title"><b>' + esc(p.name) + '</b> <code class="id-chip">' + esc(p.id) + "</code> " +
+            kindBadge(p) + " " + protocolBadges(p) +
+            (p.enabled ? "" : ' <span class="badge">已停用</span>') +
+          "</div>" +
+          '<div class="pc-meta">' +
+            "<span>模型 " + p.models.length + (p.modelsSource ? " · " + esc(p.modelsSource) : "") + "</span>" +
+            keyInfo + lastTestText(p) +
+          "</div>" +
+          reauth + dedicated +
+        "</div>" +
+        '<label class="switch" title="启用 / 停用"><input type="checkbox" data-change="toggle-provider" data-id="' + esc(p.id) + '" data-testid="provider-toggle-' + esc(p.id) + '"' + (p.enabled ? " checked" : "") + "><span></span></label>" +
+      "</div>" +
+      '<div class="pc-foot">' +
+        '<span class="url mono" title="' + esc(primaryUrl) + '">' + esc(primaryUrl) + "</span>" +
+        '<span class="pc-btns">' +
+          '<button class="btn sm" data-action="test-provider" data-id="' + esc(p.id) + '" data-testid="provider-test-' + esc(p.id) + '"' + (testBusy ? " disabled" : "") + ">" + (testBusy ? "测试中…" : "测试连接") + "</button>" +
+          '<button class="btn sm" data-action="refresh-models" data-id="' + esc(p.id) + '" data-testid="provider-refresh-' + esc(p.id) + '"' + (fetchBusy ? " disabled" : "") + ">" + (fetchBusy ? "刷新中…" : "刷新模型") + "</button>" +
+          '<button class="btn sm" data-action="edit-provider" data-id="' + esc(p.id) + '" data-testid="provider-edit-' + esc(p.id) + '">编辑</button>' +
+          '<button class="btn sm danger" data-action="delete-provider" data-id="' + esc(p.id) + '" data-testid="provider-delete-' + esc(p.id) + '">删除</button>' +
+        "</span>" +
+      "</div>" +
+    "</div>";
+}
+function platformCardHTML(p) {
+  const usable = platformUsable(p);
+  const statusText = p.accounts <= 0 ? "暂无账号" : (p.enabled ? "可绑定" : "未启用（绑定时自动启用）");
+  const cls = usable ? " platform-card" : " platform-card dim";
+  return '' +
+    '<div class="card' + cls + '" data-testid="platform-card-' + esc(p.id) + '">' +
+      '<div class="pc-title"><b>' + esc(p.name) + '</b> <code class="id-chip">' + esc(p.id) + '</code> <span class="badge">平台</span>' +
+        (usable ? ' <span class="badge ok">可绑定</span>' : "") + "</div>" +
+      '<div class="pc-meta"><span>' + p.accounts + " 个账号</span><span>" + (p.enabled ? "已启用" : "未启用") + "</span><span>" + esc(statusText) + "</span></div>" +
+      '<div class="tiny">只读投影 · 模型 ' + p.models.length + " 个 · 账号登录去「账号池」</div>" +
+      '<button class="link-btn p-link" data-action="goto" data-section="pool">去账号池 →</button>' +
+    "</div>";
+}
+function providersViewHTML() {
+  const list = state.providers.map(providerCardHTML).join("");
+  const empty = '<div class="empty-state"><b>还没有供应商</b><span>添加一个 API Key 或 OAuth 供应商，或直接绑定下方的平台账号池。</span><button class="btn primary" data-action="open-add">＋ 添加供应商</button></div>';
+  const apiCount = state.providers.filter((p) => p.kind === "api_key").length;
+  const oauthCount = state.providers.filter((p) => p.kind === "oauth").length;
+  return '' +
+    '<div class="page-head">' +
+      "<div><h1>供应商</h1><p class=\"page-sub\">把 API Key / OAuth / 平台账号池接进统一网关 · 模型 id 形如 <code>{providerId}/{model}</code>（如 <code>deepseek/deepseek-chat</code>）</p></div>" +
+      '<button class="btn primary" data-action="open-add" data-testid="add-provider-btn">＋ 添加供应商</button>' +
+    "</div>" +
+    '<section class="block">' +
+      '<div class="block-head"><h2>我的供应商</h2><span class="tiny">API Key ' + apiCount + " · OAuth " + oauthCount + " · 共 " + state.providers.length + " 个（全量 76 条预设来自 magpie）</span></div>" +
+      '<div class="provider-list" data-testid="provider-list">' + (state.providers.length ? list : empty) + "</div>" +
+    "</section>" +
+    '<section class="block">' +
+      '<div class="block-head"><h2>平台账号池</h2><span class="badge">只读投影</span><span class="tiny">既有平台命名空间投影为 <code>kind:"platform"</code>，可被 Agent 绑定；不可在此编辑 / 删除</span></div>' +
+      '<div class="platform-grid" data-testid="platform-grid">' + state.platforms.map(platformCardHTML).join("") + "</div>" +
+    "</section>";
+}
+
+/* ---------- 视图：Agent 绑定 ---------- */
+function ensureDrafts() {
+  AGENT_TARGETS.forEach(function (t) {
+    if (ui.drafts[t.id]) return;
+    const b = state.bindings[t.id];
+    if (b) ui.drafts[t.id] = { providerId: b.providerId, model: b.model };
+    else ui.drafts[t.id] = { providerId: "", model: "" };
+  });
+}
+function selectableProvider(p) {
+  if (!p.enabled) return false;
+  if (p.kind === "oauth" && p.oauth && p.oauth.state === "needs_reauth") return false;
+  return true;
+}
+function providerOptionsHTML(currentId) {
+  let h = '<option value="">选择供应商…</option>';
+  h += '<optgroup label="我的供应商">';
+  state.providers.forEach(function (p) {
+    let suffix = "";
+    let dis = "";
+    if (!p.enabled) { suffix = "（已停用）"; dis = " disabled"; }
+    else if (p.kind === "oauth" && p.oauth && p.oauth.state === "needs_reauth") { suffix = "（授权过期）"; dis = " disabled"; }
+    const sel = p.id === currentId ? " selected" : "";
+    h += '<option value="' + esc(p.id) + '"' + dis + sel + ">" + esc(p.name) + suffix + "</option>";
+  });
+  h += "</optgroup>";
+  h += '<optgroup label="平台账号池（只读投影）">';
+  state.platforms.forEach(function (p) {
+    const noAcc = p.accounts <= 0;
+    const suffix = noAcc ? "（暂无账号）" : (!p.enabled ? "（未启用 · 绑定即自动启用）" : "");
+    const dis = noAcc ? " disabled" : "";
+    const sel = p.id === currentId ? " selected" : "";
+    h += '<option value="' + esc(p.id) + '"' + dis + sel + ">" + esc(p.name) + " · " + esc(p.id) + suffix + "</option>";
+  });
+  h += "</optgroup>";
+  h += '<option value="__add__">＋ 添加供应商…</option>';
+  return h;
+}
+function stateMeta(b) {
+  if (!b) return { label: "未绑定", cls: "" };
+  if (b.state === "bound") return { label: "已生效", cls: "ok" };
+  if (b.state === "drifted") return { label: "已漂移", cls: "warn" };
+  if (b.state === "needs_apply") return { label: "需重写", cls: "info" };
+  return { label: "未绑定", cls: "" };
+}
+function driftHTML(t, b) {
+  if (!b || b.state !== "drifted" || !b.drift || !b.drift.length) return "";
+  return '<div class="diff-box" data-testid="agent-diff-' + esc(t.id) + '">' +
+    '<div><b>配置文件被外部改过（drifted）</b></div>' +
+    b.drift.map(function (d) {
+      return '<div class="diff-row"><code>' + esc(d.field) + '</code><span>期望：<code>' + esc(d.expected) + '</code></span><span>实际：<code>' + esc(d.actual) + "</code></span></div>";
+    }).join("") +
+    '<div class="tiny">真源 = 回读 Agent 配置；<code>agent_applied.json</code> 只记「上次写了什么」作期望快照。点「重新应用」写回。</div>' +
+  "</div>";
+}
+function agentCardHTML(t) {
+  ensureDrafts();
+  const b = state.bindings[t.id] || null;
+  const draft = ui.drafts[t.id] || { providerId: "", model: "" };
+  const info = stateMeta(b);
+  const entry = entryById(draft.providerId);
+  const models = entry ? (entry.models || []) : [];
+  const modelOptions = '<option value="">' + (entry ? (models.length ? "选择模型…" : "（暂无模型）") : "先选供应商…") + "</option>" +
+    models.map(function (m) { return '<option value="' + esc(m) + '"' + (m === draft.model ? " selected" : "") + ">" + esc(m) + "</option>"; }).join("");
+  const modelSelectDisabled = !entry || !models.length;
+  const canApply = state.gateway.enabled && !!draft.providerId && !!draft.model && !!entry && (entry === providerById(draft.providerId) ? selectableProvider(entry) : (entry.accounts > 0));
+  const platformHint = entry && platformById(draft.providerId) && !entry.enabled
+    ? '<div class="tiny">该平台命名空间当前未启用 —— 点「应用」时会自动加入 <code>gateway_unified.json.namespaces</code>。</div>'
+    : "";
+  const current = b
+    ? '<div class="agent-current"><span>当前：<b>' + esc(providerName(b.providerId)) + "</b> / <code>" + esc(b.model) + "</code></span>" +
+      '<span class="tiny mono">' + esc(b.modelId) + "</span>" +
+      '<span class="tiny">上次应用 ' + esc(b.applied && b.applied.at ? b.applied.at : "-") + "</span>" +
+      (b.state === "bound" && b.applied && b.applied.fields ? '<span class="tiny">· 写入字段 ' + Object.keys(b.applied.fields).length + " 个（已脱敏）</span>" : "") +
+      "</div>"
+    : '<div class="agent-current">未绑定 —— 选供应商与模型后点「应用」</div>';
+  return '' +
+    '<div class="card agent-card" data-testid="agent-row-' + esc(t.id) + '">' +
+      '<div class="agent-head">' +
+        '<span class="mono-avatar sm">' + esc(initialOf(t.name)) + "</span>" +
+        '<div class="agent-title"><b>' + esc(t.name) + '</b> <span class="tiny mono">' + esc(t.configPath) + "</span>" +
+          (t.detected ? '<span class="badge ok">已检测</span>' : '<span class="badge">未检测到（仍可写入）</span>') +
+        "</div>" +
+        '<span class="state-chip ' + info.cls + '" data-testid="agent-state-' + esc(t.id) + '">' + info.label + "</span>" +
+      "</div>" +
+      current + driftHTML(t, b) + platformHint +
+      '<div class="agent-controls">' +
+        '<label class="sel-wrap"><span class="tiny">供应商' + (Object.keys(state.providers).length ? "" : "") + '</span><select data-change="agent-provider" data-target="' + esc(t.id) + '" data-testid="agent-provider-' + esc(t.id) + '">' + providerOptionsHTML(draft.providerId) + "</select></label>" +
+        '<label class="sel-wrap"><span class="tiny">模型</span><select data-change="agent-model" data-target="' + esc(t.id) + '" data-testid="agent-model-' + esc(t.id) + '"' + (modelSelectDisabled ? " disabled" : "") + ">" + modelOptions + "</select></label>" +
+        '<button class="btn primary" data-action="apply-binding" data-target="' + esc(t.id) + '" data-testid="agent-apply-' + esc(t.id) + '"' + (canApply ? "" : " disabled") + ">" + (b ? "重新应用" : "应用") + "</button>" +
+        (b ? '<button class="btn" data-action="unbind" data-target="' + esc(t.id) + '" data-testid="agent-unbind-' + esc(t.id) + '">解绑</button>' : "") +
+      "</div>" +
+    "</div>";
+}
+function agentsViewHTML() {
+  ensureDrafts();
+  const banner = state.gateway.enabled ? "" :
+    '<div class="banner warn" data-testid="gateway-disabled-banner"><span>统一网关未启用 —— 绑定前需要先启用（<code>agent_binding_gateway_disabled</code>）。此状态下「应用」按钮已禁用。</span><button class="btn sm" data-action="goto" data-section="overview">去概览启用 →</button></div>';
+  const note = '<p class="page-sub" style="margin:-8px 0 14px">选「供应商 → 模型」点「应用」：自动建 / 复用专用 Key → <code>agent_wiring::apply</code> 写配置 → 记 <code>agent_applied.json</code>；状态从配置文件读回（<code>verify</code> + applied 期望值）。</p>';
+  return '' +
+    '<div class="page-head"><div><h1>Agent 绑定</h1></div></div>' + note + banner +
+    '<div class="agent-list" data-testid="agent-list">' + AGENT_TARGETS.map(agentCardHTML).join("") + "</div>";
+}
+
+/* ---------- 视图：概览 / 命名空间 / 密钥 / 账号池 ---------- */
+function overviewViewHTML() {
+  const g = state.gateway;
+  const bound = Object.keys(state.bindings).length;
+  const usablePlat = state.platforms.filter(platformUsable).length;
+  const enabledProv = state.providers.filter((p) => p.enabled).length;
+  return '' +
+    '<div class="page-head"><div><h1>统一网关</h1><p class="page-sub">一个本地端口（<code>127.0.0.1:' + g.port + '</code>）聚合平台命名空间与用户添加的供应商；模型 id = <code>{namespace}/{model}</code>。</p></div></div>' +
+    '<div class="stats">' +
+      '<div class="stat"><span class="stat-label">统一网关</span><span class="stat-value" style="font-size:15px;display:flex;align-items:center;gap:7px"><span class="dot ' + (g.enabled ? "" : "bad") + '"></span>' + (g.enabled ? "已启用" : "已停用") + "</span>" +
+        '<span class="stat-sub mono">127.0.0.1:' + g.port + " · /v1/{chat/completions,messages,responses}</span>" +
+        '<button class="link-btn" data-action="toggle-gateway-top" data-testid="overview-gateway-toggle">' + (g.enabled ? "停用统一网关" : "启用统一网关") + "</button></div>" +
+      '<div class="stat"><span class="stat-label">我的供应商</span><span class="stat-value">' + state.providers.length + '</span><span class="stat-sub">' + enabledProv + " 个启用 · API Key / OAuth / 自定义</span>" +
+        '<button class="link-btn" data-action="goto" data-section="providers">管理供应商 →</button></div>' +
+      '<div class="stat"><span class="stat-label">Agent 绑定</span><span class="stat-value">' + bound + " / 4</span><span class=\"stat-sub\">Claude Code · Codex · OpenCode · DSH</span>" +
+        '<button class="link-btn" data-action="goto" data-section="agents">去绑定 →</button></div>' +
+      '<div class="stat"><span class="stat-label">平台账号池</span><span class="stat-value">' + usablePlat + " / " + state.platforms.length + '</span><span class="stat-sub">只读投影为 <code>kind:"platform"</code>，可被绑定</span>' +
+        '<button class="link-btn" data-action="goto" data-section="namespaces">看命名空间 →</button></div>' +
+    "</div>" +
+    '<section class="block"><div class="block-head"><h2>接入说明</h2></div>' +
+      '<div class="card" style="line-height:1.8;font-size:12.3px;color:var(--muted-fg)">' +
+        "<div>· <b>Provider 即命名空间</b>：保存供应商并启用后，<code>/v1/models</code> 出现 <code>{providerId}/{model}</code>；Key 授权按命名空间粒度。</div>" +
+        "<div>· <b>Agent 绑定</b> = 专用统一 Key + <code>agent_wiring::apply</code> + <code>agent_bindings.json</code>（意图）+ <code>agent_applied.json</code>（上次写入了什么，用于漂移）。</div>" +
+        "<div>· 平台账号池（WorkBuddy / Trae / Qoder / 豆包）以只读卡片出现在「供应商」页，可被 Agent 绑定到 <code>wb-cn/{model}</code> 这类命名空间。</div>" +
+        "<div>· 每个 API Key / OAuth 供应商可在「编辑 → 高级」开一个独立端口（只回环、复用统一 Key、模型可写裸名）。</div>" +
+        '<div style="margin-top:6px"><button class="link-btn" data-action="open-add">＋ 试着添加一个供应商 →</button></div>' +
+      "</div></section>";
+}
+
+function namespacesViewHTML() {
+  const platRows = state.platforms.map(function (p) {
+    return '<div class="ns-row" data-testid="ns-row-' + esc(p.id) + '">' +
+      '<span class="ns-name">' + esc(p.name) + ' <code class="id-chip">' + esc(p.id) + '</code></span>' +
+      '<span class="ns-meta"><span>平台</span><span>' + p.accounts + ' 个账号</span><span>' + (platformUsable(p) ? "可用" : (p.accounts <= 0 ? "不可用 · 暂无账号" : "不可用 · 未启用")) + "</span></span>" +
+      '<label class="switch"><input type="checkbox" data-change="ns-toggle-platform" data-id="' + esc(p.id) + '" data-testid="ns-toggle-' + esc(p.id) + '"' + (p.enabled ? " checked" : "") + "><span></span></label>" +
+    "</div>";
+  }).join("");
+  const provRows = state.providers.map(function (p) {
+    return '<div class="ns-row" data-testid="ns-row-' + esc(p.id) + '">' +
+      '<span class="ns-name">' + esc(p.name) + ' <code class="id-chip">' + esc(p.id) + '</code></span>' +
+      '<span class="ns-meta"><span>' + (p.kind === "oauth" ? "OAuth 供应商" : "供应商") + '</span><span>模型 ' + p.models.length + " 个</span><span>" + (p.enabled ? "可用" : "不可用 · 已停用") + "</span></span>" +
+      '<label class="switch"><input type="checkbox" data-change="toggle-provider" data-id="' + esc(p.id) + '" data-testid="ns-toggle-' + esc(p.id) + '"' + (p.enabled ? " checked" : "") + "><span></span></label>" +
+    "</div>";
+  }).join("");
+  return '' +
+    '<div class="page-head"><div><h1>命名空间</h1><p class="page-sub">「在册」= 静态 7 条 + 所有供应商（含已停用）；「启用」= 在 <code>gateway_unified.json.namespaces</code> 里。</p></div></div>' +
+    '<section class="block"><div class="table-wrap">' +
+      '<div class="group-title">平台（' + state.platforms.length + "）</div>" + platRows +
+      '<div class="group-title">供应商（' + state.providers.length + "）· 由「供应商」自动管理</div>" + (provRows || '<div class="ns-row"><span class="tiny">还没有供应商</span></div>') +
+    "</div></section>";
+}
+
+function keysViewHTML() {
+  const rows = state.keys.map(function (k) {
+    return "<tr>" +
+      "<td><b>" + esc(k.name) + "</b>" + (k.auto ? ' <span class="badge">自动建</span>' : "") + ' <span class="tiny mono">' + esc(k.id) + "</span></td>" +
+      "<td>" + (k.client ? '<code>' + esc(k.client) + "</code>" : '<span class="muted">—</span>') + "</td>" +
+      "<td>" + k.namespaces.map((n) => '<code class="id-chip">' + esc(n) + "</code>").join(" ") + "</td>" +
+      "<td>" + (k.models.length ? k.models.map((m) => "<code>" + esc(m) + "</code>").join(" ") : '<span class="muted">全部</span>') + "</td>" +
+      "<td>" + (k.plaintext ? '<span class="ok" style="color:var(--success)">已保存 <code>' + esc(k.plaintext) + "</code></span>" : '<span class="muted">未保存明文</span>') + "</td>" +
+    "</tr>";
+  }).join("");
+  return '' +
+    '<div class="page-head"><div><h1>密钥</h1><p class="page-sub">统一网关 Key；Agent 绑定时自动建 / 复用「专用 Key」（<code>client</code> + <code>namespaces=[provider]</code> + <code>models=[model]</code>，自动保存明文）。</p></div></div>' +
+    '<div class="table-wrap"><table class="tbl" data-testid="keys-table"><thead><tr><th>名称</th><th>client</th><th>授权命名空间</th><th>模型白名单</th><th>明文</th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="5" class="muted">暂无 Key</td></tr>') + "</tbody></table></div>";
+}
+
+function poolViewHTML() {
+  const cards = state.platforms.map(function (p) {
+    return '<div class="card platform-card' + (p.accounts > 0 ? "" : " dim") + '" data-testid="pool-card-' + esc(p.id) + '">' +
+      '<div class="pc-title"><b>' + esc(p.name) + '</b> <code class="id-chip">' + esc(p.id) + '</code> <span class="badge">平台</span></div>' +
+      '<div class="pc-meta"><span>' + p.accounts + " 个账号</span><span>" + (p.accounts > 0 ? "已登录" : "未登录") + "</span></div>" +
+      '<div class="tiny">' + (p.accounts > 0 ? "账号池作为只读投影出现在「供应商」页" : "登录后即可在「供应商」与「Agent 绑定」里选用") + "</div>" +
+      '<button class="btn sm" data-action="pool-login" data-id="' + esc(p.id) + '">' + (p.accounts > 0 ? "管理账号" : "去登录") + "</button>" +
+    "</div>";
+  }).join("");
+  return '' +
+    '<div class="page-head"><div><h1>账号池</h1><p class="page-sub">平台账号池（简版示意）：这些账号会被投影为「平台供应商」，模型与账号可用性实时来自各平台命名空间。</p></div></div>' +
+    '<div class="platform-grid">' + cards + "</div>";
+}
+
+/* ---------- 视图分发 ---------- */
+function viewHTML() {
+  switch (ui.section) {
+    case "providers": return providersViewHTML();
+    case "agents": return agentsViewHTML();
+    case "namespaces": return namespacesViewHTML();
+    case "keys": return keysViewHTML();
+    case "pool": return poolViewHTML();
+    default: return overviewViewHTML();
+  }
+}
+
+/* ---------- 弹窗：预设选择 ---------- */
+function filteredPresets() {
+  const q = (ui.presetSearch || "").trim().toLowerCase();
+  const tab = ui.presetTab || "all";
+  const match = (p) => {
+    if (!q) return true;
+    const hay = [p.id, p.name, p.note || "", p.chat || "", p.anthropic || "", p.responses || "", p.keysUrl || ""].join(" ").toLowerCase();
+    return hay.indexOf(q) >= 0;
+  };
+  if (tab === "custom") return CUSTOM_PRESETS.filter(match);
+  if (tab === "all") return CUSTOM_PRESETS.filter(match).concat(PRESETS.filter(match));
+  return PRESETS.filter((p) => p.kind === tab).filter(match);
+}
+function presetCardHTML(p) {
+  const host = p.chat || p.anthropic || p.responses || p.note || "需自填资源地址";
+  let badges = "";
+  if (p.regions && p.regions.length) badges += '<span class="badge">' + p.regions.length + " 套餐</span>";
+  if (p.noKey) badges += '<span class="badge">免 Key</span>';
+  if (p.kind === "local") badges += '<span class="badge">本机</span>';
+  if (p.kind === "remote") badges += '<span class="badge">远程</span>';
+  if (p.oauthCustom) badges += '<span class="badge info">OAuth</span>';
+  return '<button class="preset-card" data-action="pick-preset" data-preset="' + esc(p.id) + '" data-testid="preset-card-' + esc(p.id) + '">' +
+    '<span class="mono-avatar sm">' + esc(initialOf(p.name)) + "</span>" +
+    '<span class="preset-info"><b>' + esc(p.name) + '</b><small class="mono">' + esc(p.id) + "</small><small>" + esc(host) + "</small></span>" +
+    '<span class="preset-badges">' + badges + "</span>" +
+  "</button>";
+}
+function presetListHTML() {
+  const list = filteredPresets();
+  if (!list.length) return '<div class="empty-state" style="grid-column:1/-1">没有匹配的预设 —— 试试「自定义 API Key 兼容端点」</div>';
+  return list.map(presetCardHTML).join("");
+}
+function addPresetModalHTML() {
+  const tabs = [
+    { id: "all", label: "全部", count: PRESETS.length + CUSTOM_PRESETS.length },
+    { id: "vendor", label: "厂商", count: PRESETS.filter((p) => p.kind === "vendor").length },
+    { id: "relay", label: "聚合", count: PRESETS.filter((p) => p.kind === "relay").length },
+    { id: "local", label: "本机", count: PRESETS.filter((p) => p.kind === "local").length },
+    { id: "remote", label: "远程", count: PRESETS.filter((p) => p.kind === "remote").length },
+    { id: "custom", label: "自定义", count: CUSTOM_PRESETS.length }
+  ];
+  return '<div class="overlay" data-action="overlay"><div class="modal wide" data-testid="add-modal" role="dialog" aria-modal="true">' +
+    '<div class="modal-head"><h3>添加供应商</h3><span class="badge">步骤 1 / 2 · 选预设</span><button class="icon-btn" data-action="close-modal" data-testid="modal-close">✕</button></div>' +
+    '<div class="modal-body">' +
+      '<div class="preset-search-row"><input id="preset-search" data-testid="preset-search" type="text" placeholder="搜索 ' + PRESETS.length + ' 个预设：名称 / id / 地址…（例：kimi、coding、deepseek）" autocomplete="off" value="' + esc(ui.presetSearch) + '"></div>' +
+      '<div class="tabs" data-testid="preset-tabs">' + tabs.map(function (t) {
+        return '<button class="tab' + (ui.presetTab === t.id ? " on" : "") + '" data-action="preset-tab" data-tab="' + t.id + '" data-testid="preset-tab-' + t.id + '">' + esc(t.label) + " <small>" + t.count + "</small></button>";
+      }).join("") + "</div>" +
+      '<div class="preset-grid" id="preset-list" data-testid="preset-list">' + presetListHTML() + "</div>" +
+      '<div class="tiny">预设数据来自 magpie <code>internal/provider/presets.go</code>（MIT，2026-12-19 快照，76 条：厂商 44 / 聚合 25 / 本机 6 / 远程 1）；「自定义」= 任意 OpenAI / Anthropic 兼容端点或 OAuth 2.0 端点。</div>' +
+    "</div>" +
+  "</div></div>";
+}
+
+/* ---------- 弹窗：添加 / 编辑表单 ---------- */
+function oauthAuthorizedBoxHTML(form, editingProvider) {
+  if (form.authType !== "oauth") return "";
+  const custom = form.presetId === "custom-oauth" || (form.presetId === "custom-api" && form.authType === "oauth");
+  let h = '<div class="section-box" data-testid="f-oauth-box">';
+  h += '<div class="sb-title">OAuth 授权</div>';
+  if (custom) {
+    h += '<div class="field-row">' +
+      '<div class="field"><label>流程</label><select data-change="form-flow" data-testid="f-oauth-flow"><option value="pkce"' + (form.oauthFlow === "pkce" ? " selected" : "") + '>PKCE 回环（127.0.0.1 临时端口）</option><option value="device"' + (form.oauthFlow === "device" ? " selected" : "") + '>设备码（device code）</option></select></div>' +
+      '<div class="field"><label>Client ID</label><input type="text" data-field="oauthClientId" data-testid="f-oauth-client" value="' + esc(form.oauthClientId) + '" placeholder="由提供方分配"></div>' +
+      "</div>" +
+      '<div class="field-row">' +
+      '<div class="field"><label>Authorize URL</label><input type="text" data-field="oauthAuthorizeUrl" data-testid="f-oauth-authorize" value="' + esc(form.oauthAuthorizeUrl) + '" placeholder="https://auth.example.com/oauth/authorize"></div>' +
+      '<div class="field"><label>Token URL</label><input type="text" data-field="oauthTokenUrl" data-testid="f-oauth-token" value="' + esc(form.oauthTokenUrl) + '" placeholder="https://auth.example.com/oauth/token"></div>' +
+      "</div>" +
+      '<div class="field-row"><div class="field"><label>Device URL（设备码流程用）</label><input type="text" data-field="oauthDeviceUrl" value="' + esc(form.oauthDeviceUrl) + '" placeholder="https://auth.example.com/oauth/device"></div>' +
+      '<div class="field"><label>Scopes</label><input type="text" data-field="oauthScopes" value="' + esc(form.oauthScopes) + '" placeholder="openid profile"></div></div>';
+  }
+  if (form.oauthAuthorized) {
+    h += '<div class="ok-line" data-testid="f-oauth-account">✓ 已授权 · ' + esc(form.oauthAuthorized.account) + ' <span class="tiny">（access_token / refresh_token 已存入 providers.json，接口只回 account）</span></div>';
+  } else if (editingProvider && editingProvider.oauth && editingProvider.oauth.state === "needs_reauth") {
+    h += '<div class="warn-line">当前授权已过期（needs_reauth）</div>';
+  } else if (!editingProvider || editingProvider.kind !== "oauth") {
+    h += '<div class="tiny" data-testid="f-oauth-account">尚未授权 —— 点击「登录授权」走 OAuth 流程（原型用弹窗模拟）。</div>';
+  }
+  h += '<div><button class="btn" data-action="oauth-start" data-testid="f-oauth-start">' + (form.oauthAuthorized ? "重新授权" : "登录授权") + "</button></div>";
+  h += "</div>";
+  return h;
+}
+function formModalHTML() {
+  const editing = ui.modal === "edit";
+  const form = ui.form;
+  const preset = editing ? (form._preset || presetOf(form)) : presetOf(form);
+  const isCustom = !!preset.custom;
+  const kind = form.kind || "api_key";
+  const title = editing ? "编辑供应商 · " + esc(form.name) : "添加供应商 · " + esc(preset.name);
+  const backBtn = editing ? "" : '<button class="link-btn" data-action="add-back" data-testid="f-back">← 换一个预设</button>';
+  const regions = (preset.regions && preset.regions.length) ? '<div class="field"><label>' + esc(preset.regionLabel || "区域 / 套餐") + "</label><select data-change=\"form-region\" data-testid=\"f-region\">" +
+    preset.regions.map(function (r, i) {
+      return '<option value="' + i + '"' + (i === form.regionIdx ? " selected" : "") + ">" + esc(r.name || r.id) + "</option>";
+    }).join("") + "</select>" +
+    (preset.keyPlans ? '<span class="hint">套餐 Key 只能配对应套餐的地址（<code>keyPlans</code>）。</span>' : "") +
+    (preset.splitAccounts ? '<span class="hint">不同地区账号不互通，按账号所在区选。</span>' : "") +
+    "</div>" : "";
+  const endpointHint = preset.endpoint ? '<div class="field"><span class="hint">该预设没有固定地址：请填写你自己的资源地址（如 <code>' + esc(preset.endpoint) + "</code>）。" + (preset.endpointHint ? esc(preset.endpointHint) : "") + "</span></div>" : "";
+  const authRow = (isCustom && !editing)
+    ? '<div class="field"><label>认证方式</label><select data-change="form-auth" data-testid="f-auth-type">' +
+        '<option value="api_key"' + (form.authType === "api_key" ? " selected" : "") + '>API Key</option>' +
+        '<option value="oauth"' + (form.authType === "oauth" ? " selected" : "") + '>OAuth 授权（PKCE / 设备码）</option></select></div>'
+    : '<div class="field"><span class="field-label">认证方式</span><span class="tiny">' + (kind === "oauth" ? "OAuth 授权" : "API Key") + "</span></div>";
+  const keySection = form.authType === "oauth" ? "" :
+    '<div class="field"><label>API Key</label>' +
+      '<input type="password" data-field="apiKey" data-testid="f-key" value="' + esc(form.apiKey) + '" placeholder="' +
+        (editing && form.apiKeySet ? ("已保存 " + esc(form.apiKeyHint) + "（留空不改）") : (preset.noKey ? "本机服务可留空（免 Key）" : (preset.keyHint || "sk-…"))) + '" autocomplete="off">' +
+      (preset.keysUrl ? '<span class="hint"><button class="link-btn" data-action="hint-keys" data-url="' + esc(preset.keysUrl) + '">去官网拿 Key ↗</button> <span class="mono">' + esc(preset.keysUrl) + "</span></span>" : "") +
+      (editing && form.apiKeySet ? '<label class="checkbox-line"><input type="checkbox" data-field="clearApiKey" data-change="form-check" data-testid="f-clear-key"' + (form.clearApiKey ? " checked" : "") + "> 清除已保存的 Key</label>" : "") +
+    "</div>";
+  const oauthSection = oauthAuthorizedBoxHTML(form, editing ? providerById(form.id) : null);
+  const modelCandidates = candidateModels(preset, form.regionIdx);
+  const adv = '<details class="adv"><summary>高级 · 独立端口（opt-in）</summary>' +
+    '<div class="checkbox-line"><input type="checkbox" id="f-port-enabled" data-field="dedicatedEnabled" data-change="form-check" data-testid="f-port-enabled"' + (form.dedicatedEnabled ? " checked" : "") + '><label for="f-port-enabled">为它开一个独立端口（客户端可直接用裸模型名）</label></div>' +
+    (form.dedicatedEnabled ? '<div class="field" style="margin-top:8px"><label>端口（1024–65535，仅回环）</label><input type="number" data-field="dedicatedPort" data-testid="f-port" value="' + esc(form.dedicatedPort) + '" min="1024" max="65535"><span class="hint">复制地址：<code>http://127.0.0.1:' + esc(form.dedicatedPort || "…") + '/v1</code> · 鉴权仍用统一 Key（需授权 <code>' + esc(form.id) + "</code> 命名空间）· 只服务这一个 provider。</span></div>" : "") +
+    "</details>";
+  return '<div class="overlay" data-action="overlay"><div class="modal" data-testid="' + (editing ? "edit-modal" : "add-form-modal") + '" role="dialog" aria-modal="true">' +
+    '<div class="modal-head"><h3>' + title + '</h3><span class="badge">' + (editing ? "编辑" : "步骤 2 / 2 · 填表") + '</span><button class="icon-btn" data-action="close-modal" data-testid="modal-close">✕</button></div>' +
+    '<div class="modal-body">' +
+      (backBtn ? '<div>' + backBtn + (editing ? "" : ' <span class="tiny">预设 <code>' + esc(preset.id) + "</code></span>") + "</div>" : "") +
+      '<div class="field-row">' +
+        '<div class="field"><label>显示名</label><input type="text" data-field="name" data-testid="f-name" value="' + esc(form.name) + '" placeholder="展示给用户的名字（1–40 字）"></div>' +
+        '<div class="field"><label>标识（id · 命名空间）</label><input type="text" data-field="id" data-testid="f-id" value="' + esc(form.id) + '"' + (editing ? " disabled" : "") + ' placeholder="如 deepseek"><span class="hint">模型名前缀 <code>{id}/{model}</code> · <code>^[a-z][a-z0-9-]{1,23}$</code></span></div>' +
+      "</div>" +
+      regions + endpointHint +
+      '<div class="field"><label>Chat Base URL <span class="tiny">OpenAI 兼容（含 /v1）</span></label><input type="text" data-field="chatBaseUrl" data-testid="f-chat" value="' + esc(form.chatBaseUrl) + '" placeholder="https://api.example.com/v1"></div>' +
+      '<div class="field-row">' +
+        '<div class="field"><label>Responses Base URL <span class="tiny">v2 · 可空</span></label><input type="text" data-field="responsesBaseUrl" data-testid="f-responses" value="' + esc(form.responsesBaseUrl) + '" placeholder="有则 /v1/responses 原生直通"></div>' +
+        '<div class="field"><label>Anthropic Base URL <span class="tiny">可空</span></label><input type="text" data-field="anthropicBaseUrl" data-testid="f-anthropic" value="' + esc(form.anthropicBaseUrl) + '" placeholder="https://api.example.com/anthropic"></div>' +
+      "</div>" +
+      authRow + keySection + oauthSection +
+      '<div class="field"><label>模型清单 <span class="tiny">每行一个裸 id；' + (modelCandidates.length ? ("预设候选 " + modelCandidates.length + " 个，已预填") : "预设无候选，可拉取或手填") + "</span></label>" +
+        '<textarea data-field="modelsText" data-testid="f-models" placeholder="deepseek-chat&#10;deepseek-reasoner">' + esc(form.modelsText) + "</textarea>" +
+        '<span class="hint"><button class="link-btn" data-action="form-fetch" data-testid="f-fetch">↻ 从上游拉取模型</button> <span class="tiny">（失败不阻塞保存，保留当前清单）</span></span>' +
+      "</div>" +
+      adv +
+      '<label class="checkbox-line"><input type="checkbox" data-field="enableNamespace" data-change="form-check" data-testid="f-enable-ns"' + (form.enableNamespace ? " checked" : "") + "> " + (editing ? "启用（保留在统一网关命名空间里）" : "保存并启用（加入统一网关命名空间）") + "</label>" +
+      (form.error ? '<div class="form-error" data-testid="f-error">' + esc(form.error) + "</div>" : "") +
+      '<div class="modal-foot"><button class="btn ghost" data-action="close-modal">取消</button><button class="btn primary" data-action="save-provider" data-testid="f-save">保存供应商</button></div>' +
+    "</div>" +
+  "</div></div>";
+}
+
+/* ---------- 弹窗：OAuth 授权 ---------- */
+function oauthModalHTML() {
+  const info = ui.oauthInfo || { flow: "pkce", status: "waiting" };
+  const flow = info.flow || "pkce";
+  let statusHtml;
+  if (info.status === "waiting") {
+    statusHtml = '<div class="oauth-status waiting" data-testid="oauth-status"><span class="spinner"></span><span>等待浏览器授权…（原型：不会真的打开；' + (flow === "pkce" ? "PKCE 回环 127.0.0.1 临时端口" : "设备码轮询中") + '）</span></div>';
+  } else if (info.status === "ok") {
+    statusHtml = '<div class="oauth-status ok" data-testid="oauth-status" data-state="ok">✓ 已授权 · jackey@example.com <span class="tiny">（access_token 已保存，refresh_token 用于自动续期）</span></div>';
+  } else {
+    statusHtml = '<div class="oauth-status denied" data-testid="oauth-status" data-state="denied">provider_oauth_denied · 用户拒绝了授权，请重试或取消。</div>';
+  }
+  return '<div class="overlay"><div class="modal" data-testid="oauth-modal" role="dialog" aria-modal="true">' +
+    '<div class="modal-head"><h3>OAuth 登录授权</h3><span class="badge info">' + (flow === "device" ? "设备码流程" : "PKCE 回环") + '</span><button class="icon-btn" data-action="oauth-close">✕</button></div>' +
+    '<div class="modal-body">' +
+      (flow === "device" ? '<div class="device-code"><span>用户码</span><code data-testid="oauth-code">WDJB-MJHT</code><button class="btn sm" data-action="copy-oauth-code" data-testid="oauth-copy-code">复制代码</button></div><div class="tiny">在浏览器打开授权页并输入上面的用户码。</div>' : '<div class="tiny">已生成 PKCE code_verifier（S256）与随机 state；回调只监听 <code>127.0.0.1</code> 的临时端口。</div>') +
+      statusHtml +
+      '<div class="tiny">安全口径：token 只存 <code>providers.json</code>（0600）；列表接口只回 account / expiresAt；日志不记 code / token。</div>' +
+      '<div class="modal-foot">' +
+        (info.status === "waiting" ? '<button class="btn primary" data-action="oauth-simulate-ok" data-testid="oauth-simulate-ok">模拟浏览器授权成功</button><button class="btn" data-action="oauth-simulate-deny" data-testid="oauth-simulate-deny">模拟用户拒绝</button>' : "") +
+        (info.status === "denied" ? '<button class="btn primary" data-action="oauth-retry" data-testid="oauth-retry">重新授权</button>' : "") +
+        (info.status === "ok" ? '<button class="btn primary" data-action="oauth-done" data-testid="oauth-done">完成</button>' : "") +
+        '<button class="btn ghost" data-action="oauth-close">取消</button>' +
+      "</div>" +
+    "</div>" +
+  "</div></div>";
+}
+
+/* ---------- 弹窗：删除 / 解绑 ---------- */
+function deleteModalHTML() {
+  const info = ui.deleteInfo;
+  const p = providerById(info.id);
+  if (!p) return "";
+  const agents = boundAgentsOf(p.id);
+  const keys = keysReferencing(p.id);
+  const hasImpact = agents.length > 0 || keys.length > 0;
+  if (info.stage === "impact" && hasImpact) {
+    return '<div class="overlay"><div class="modal" data-testid="delete-modal" role="dialog" aria-modal="true">' +
+      '<div class="modal-head"><h3>删除供应商 · ' + esc(p.name) + '</h3><span class="badge warn">需二次确认</span></div>' +
+      '<div class="modal-body" data-testid="delete-impact">' +
+        '<div class="tiny">删除 <code>' + esc(p.id) + "</code> 会级联清理以下对象（确认后一次完成）：</div>" +
+        '<ul class="impact-list">' +
+          (agents.length ? "<li>将解绑 Agent：" + agents.map((a) => "<b>" + esc(a) + "</b>").join("、") + "</li>" : "") +
+          (keys.length ? "<li>将吊销 " + keys.length + " 把 Key：" + keys.map((k) => "<code>" + esc(k.name) + "</code>").join("、") + "</li>" : "") +
+          "<li>将从统一网关命名空间移除：<code>" + esc(p.id) + "</code></li>" +
+        "</ul>" +
+        '<div class="modal-foot"><button class="btn ghost" data-action="close-modal" data-testid="delete-cancel">取消</button><button class="btn primary" data-action="delete-confirm" data-id="' + esc(p.id) + '" data-testid="delete-confirm">确认级联删除</button></div>' +
+      "</div>" +
+    "</div></div>";
+  }
+  return '<div class="overlay"><div class="modal" data-testid="delete-modal" role="dialog" aria-modal="true">' +
+    '<div class="modal-head"><h3>删除供应商 · ' + esc(p.name) + '</h3></div>' +
+    '<div class="modal-body">' +
+      '<div class="tiny">没有受影响的对象。删除后 <code>providers.json</code> 里移除该条目，命名空间 <code>' + esc(p.id) + "</code> 一并失效。</div>" +
+      '<div class="modal-foot"><button class="btn ghost" data-action="close-modal" data-testid="delete-cancel">取消</button><button class="btn primary" data-action="delete-confirm" data-id="' + esc(p.id) + '" data-testid="delete-confirm">确认删除</button></div>' +
+    "</div>" +
+  "</div></div>";
+}
+function unbindModalHTML() {
+  const info = ui.unbindInfo;
+  const t = targetMeta(info.target);
+  const b = state.bindings[info.target];
+  if (!t || !b) return "";
+  const key = keyById(b.keyId);
+  return '<div class="overlay"><div class="modal" data-testid="unbind-modal" role="dialog" aria-modal="true">' +
+    '<div class="modal-head"><h3>解绑 · ' + esc(t.name) + '</h3></div>' +
+    '<div class="modal-body">' +
+      '<div class="tiny">将调用 <code>agent_wiring::restore</code> 还原 <code>' + esc(t.configPath) + "</code> 的托管块（用备份回滚），并删除绑定记录。</div>" +
+      (key ? '<label class="checkbox-line"><input type="checkbox" data-change="unbind-revoke" data-testid="unbind-revoke"' + (info.revoke ? " checked" : "") + "> 同时吊销专用 Key：<code>" + esc(key.name) + "</code></label>" :
+        '<div class="tiny">没有可吊销的专用 Key。</div>') +
+      '<div class="modal-foot"><button class="btn ghost" data-action="close-modal" data-testid="unbind-cancel">取消</button><button class="btn primary" data-action="unbind-confirm" data-testid="unbind-confirm">确认解绑</button></div>' +
+    "</div>" +
+  "</div></div>";
+}
+function modalHTML() {
+  if (!ui.modal) return "";
+  if (ui.modal === "add") return ui.step === 1 ? addPresetModalHTML() : formModalHTML();
+  if (ui.modal === "edit") return formModalHTML();
+  if (ui.modal === "oauth") return oauthModalHTML();
+  if (ui.modal === "delete") return deleteModalHTML();
+  if (ui.modal === "unbind") return unbindModalHTML();
+  return "";
+}
+
+/* ---------- 渲染 ---------- */
+function render() {
+  document.getElementById("topbar").innerHTML = topbarHTML();
+  document.getElementById("sidebar").innerHTML = sidebarHTML();
+  document.getElementById("view").innerHTML = viewHTML();
+  document.getElementById("modal-root").innerHTML = modalHTML();
+  renderToasts();
+}
+
+/* ---------- 动作 ---------- */
+function goto(section) {
+  ui.section = section;
+  ui.modal = null;
+  render();
+  const main = document.querySelector(".main");
+  if (main) main.scrollTop = 0;
+}
+function openAdd(forTarget) {
+  ui.modal = "add"; ui.step = 1; ui.form = null;
+  ui.presetSearch = ""; ui.presetTab = "all";
+  ui.addForTarget = forTarget || null;
+  render();
+  const inp = document.getElementById("preset-search");
+  if (inp && inp.focus) { try { inp.focus(); } catch (e) {} }
+}
+function openEdit(id) {
+  const p = providerById(id);
+  if (!p) return;
+  ui.modal = "edit"; ui.editingId = id; ui.form = formFromProvider(p); ui.step = 2;
+  render();
+}
+function closeModal() {
+  if (ui.modal === "oauth" && ui.oauthInfo && ui.oauthInfo.mode === "add") {
+    ui.modal = "add"; ui.step = 2; ui.oauthInfo = null; render(); return;
+  }
+  ui.modal = null; ui.form = null; ui.editingId = null; ui.oauthInfo = null; ui.deleteInfo = null; ui.unbindInfo = null;
+  render();
+}
+function pickPreset(presetId) {
+  const preset = presetById(presetId);
+  if (!preset) return;
+  ui.form = newForm(preset);
+  ui.step = 2;
+  render();
+}
+function applyRegion(idx) {
+  const form = ui.form;
+  const preset = presetOf(form);
+  form.regionIdx = idx;
+  const r = preset.regions && preset.regions[idx];
+  if (r) {
+    form.chatBaseUrl = r.chat != null ? r.chat : (preset.chat || "");
+    form.responsesBaseUrl = r.responses != null ? r.responses : (preset.responses || "");
+    form.anthropicBaseUrl = r.anthropic != null ? r.anthropic : (preset.anthropic || "");
+    const ms = (r.models && r.models.length) ? r.models : (preset.models || []);
+    form.modelsText = ms.join("\n");
+  }
+}
+function parseModels(text) {
+  const out = [];
+  String(text || "").split(/[\n,]+/).forEach(function (s) {
+    const v = s.trim();
+    if (v && out.indexOf(v) < 0) out.push(v);
+  });
+  return out.slice(0, 500);
+}
+function saveProvider() {
+  const editing = ui.modal === "edit";
+  const form = ui.form;
+  if (!form) return;
+  const preset = editing ? (form._preset || presetOf(form)) : presetOf(form);
+  const fail = (msg) => { form.error = msg; render(); };
+  form.error = "";
+  form.name = String(form.name || "").trim();
+  form.id = String(form.id || "").trim();
+  if (!form.name) return fail("请填写显示名（1–40 字）");
+  if (form.name.length > 40) return fail("显示名最多 40 个字符");
+  const idErr = editing ? "" : validateId(form.id, null);
+  if (idErr) return fail(idErr);
+  if (!editing && form.enableNamespace && !/^[a-z][a-z0-9-]{1,23}$/.test(form.id)) return fail("标识格式不合法");
+  form.chatBaseUrl = String(form.chatBaseUrl || "").trim();
+  form.responsesBaseUrl = String(form.responsesBaseUrl || "").trim();
+  form.anthropicBaseUrl = String(form.anthropicBaseUrl || "").trim();
+  const urls = [["Chat Base URL", form.chatBaseUrl], ["Responses Base URL", form.responsesBaseUrl], ["Anthropic Base URL", form.anthropicBaseUrl]];
+  if (!form.chatBaseUrl && !form.responsesBaseUrl && !form.anthropicBaseUrl) {
+    if (preset.endpoint || preset.endpointNeeded) return fail("该预设需要填写你自己的资源地址（" + (preset.endpointHint || preset.endpoint || "endpoint") + "）");
+    return fail("至少填写一条 Base URL（Chat / Responses / Anthropic 任一条）");
+  }
+  for (let i = 0; i < urls.length; i++) {
+    const e = validateUrl(urls[i][1]);
+    if (e) return fail(urls[i][0] + "：" + e);
+  }
+  const isOAuth = form.authType === "oauth" || form.kind === "oauth";
+  if (isOAuth && !editing && !form.oauthAuthorized) return fail("请先完成 OAuth 登录授权（点「登录授权」）");
+  if (isOAuth && !editing) {
+    const customOAuth = form.presetId === "custom-oauth" || form.presetId === "custom-api";
+    if (customOAuth && (!form.oauthAuthorizeUrl || !form.oauthTokenUrl)) return fail("OAuth：请填写 Authorize URL 与 Token URL");
+  }
+  let dedicatedPort = null;
+  if (form.dedicatedEnabled) {
+    const raw = String(form.dedicatedPort == null ? "" : form.dedicatedPort).trim();
+    const num = Number(raw);
+    if (!/^[0-9]+$/.test(raw) || num < 1024 || num > 65535) return fail("端口号需在 1024–65535 之间");
+    if (state.gateway.port === num) return fail("端口 " + num + " 已被统一网关占用（provider_port_conflict）");
+    const clash = state.providers.find((p) => p.id !== form.id && p.dedicatedPort === num);
+    if (clash) return fail("端口 " + num + " 已被 " + clash.name + " 占用（provider_port_conflict）");
+    dedicatedPort = num;
+  }
+  const models = parseModels(form.modelsText);
+  form.apiKey = String(form.apiKey || "").trim();
+  if (form.apiKey && /[\r\n]/.test(form.apiKey)) return fail("API Key 不能包含换行");
+  if (form.apiKey.length > 512) return fail("API Key 过长（≤ 512）");
+
+  if (editing) {
+    const p = providerById(ui.editingId);
+    if (!p) return closeModal();
+    p.name = form.name;
+    p.chatBaseUrl = form.chatBaseUrl;
+    p.responsesBaseUrl = form.responsesBaseUrl;
+    p.anthropicBaseUrl = form.anthropicBaseUrl;
+    p.enabled = !!form.enableNamespace;
+    p.models = models;
+    p.modelsSource = models.length ? "manual" : "preset";
+    if (form.apiKey) { p.apiKeySet = true; p.apiKeyPlain = form.apiKey; p.apiKeyHint = maskApiKey(form.apiKey); }
+    if (form.clearApiKey) { p.apiKeySet = false; p.apiKeyPlain = ""; p.apiKeyHint = ""; }
+    p.dedicatedPort = dedicatedPort;
+    p.dedicatedStatus = dedicatedPort ? { running: !!p.enabled } : { running: false };
+    if (p.kind === "oauth" && form.oauthAuthorized && p.oauth) {
+      p.oauth.account = form.oauthAuthorized.account || p.oauth.account;
+      if (p.oauth.state === "needs_reauth") p.oauth.state = "ok";
+    }
+    if (dedicatedPort && !p.enabled) p.dedicatedStatus = { running: false, error: "供应商已停用，独立端口未监听" };
+    ui.modal = null; ui.form = null; ui.editingId = null;
+    render();
+    toast("ok", "已保存：" + p.name + (p.dedicatedPort ? "（独立端口 127.0.0.1:" + p.dedicatedPort + "）" : ""));
+    return;
+  }
+
+  const nid = form.id;
+  const nk = form.authType === "oauth" ? "oauth" : "api_key";
+  const rec = {
+    id: nid, name: form.name, preset: form.presetId, kind: nk, authType: nk, enabled: !!form.enableNamespace,
+    chatBaseUrl: form.chatBaseUrl, responsesBaseUrl: form.responsesBaseUrl, anthropicBaseUrl: form.anthropicBaseUrl,
+    apiKeySet: !!form.apiKey, apiKeyHint: form.apiKey ? maskApiKey(form.apiKey) : "", apiKeyPlain: form.apiKey,
+    oauth: nk === "oauth" ? {
+      account: (form.oauthAuthorized && form.oauthAuthorized.account) || "jackey@example.com",
+      state: "ok", flow: form.oauthFlow || "pkce", expiresAt: Date.now() + 3600 * 1000, scopes: form.oauthScopes || ""
+    } : null,
+    dedicatedPort: dedicatedPort,
+    dedicatedStatus: dedicatedPort ? { running: !!form.enableNamespace } : { running: false },
+    models: models,
+    modelsSource: models.length ? "preset" : "preset",
+    modelsFetchedAt: null,
+    lastTest: null,
+    createdAt: Date.now(),
+    noKey: !!preset.noKey
+  };
+  state.providers.push(rec);
+  const target = ui.addForTarget;
+  ui.modal = null; ui.form = null; ui.addForTarget = null;
+  if (target) {
+    ensureDrafts();
+    ui.drafts[target] = { providerId: nid, model: rec.models[0] || "" };
+    ui.section = "agents";
+  }
+  render();
+  toast("ok", "已添加「" + rec.name + "」并启用命名空间 " + nid + "（模型 id：" + nid + "/{model}）");
+  if (rec.models.length === 0 && (rec.apiKeySet || rec.noKey || nk === "oauth")) {
+    simulateFetch(nid, { afterSave: true });
+  }
+}
+
+function simulateFetch(id, opts) {
+  opts = opts || {};
+  const p = providerById(id);
+  if (!p) return;
+  if (ui.busy["fetch:" + id]) return;
+  const localFail = isLocalPresetId(p.preset) || String(p.chatBaseUrl || "").indexOf("127.0.0.1:11434") >= 0;
+  ui.busy["fetch:" + id] = true;
+  render();
+  later(120, function () {
+    delete ui.busy["fetch:" + id];
+    const cur = providerById(id);
+    if (!cur) return;
+    if (localFail) {
+      const msg = "连接失败：127.0.0.1:11434 无响应（请确认 Ollama 已启动）";
+      if (!opts.afterSave) toast("warn", "未能拉取模型：" + msg + " —— 已保留当前清单");
+      else toast("warn", "已保存，但未能拉取模型：" + msg + "（可手动添加模型或稍后重试）");
+      render();
+      return;
+    }
+    const list = SAMPLE_MODELS[cur.preset] || SAMPLE_MODELS[cur.id] || [cur.id + "-chat", cur.id + "-pro"];
+    cur.models = list.slice();
+    cur.modelsSource = "fetched";
+    cur.modelsFetchedAt = Date.now();
+    // 若某个 Agent 行正回选了这个供应商但模型为空，自动补选第一个模型
+    Object.keys(ui.drafts || {}).forEach(function (t) {
+      const d = ui.drafts[t];
+      if (d && d.providerId === id && !d.model) d.model = list[0] || "";
+    });
+    render();
+    toast("ok", opts.afterSave ? "已拉取 " + list.length + " 个模型（" + cur.name + "）" : "已刷新模型：" + list.length + " 个");
+  });
+}
+function simulateTest(id) {
+  const p = providerById(id);
+  if (!p || ui.busy["test:" + id]) return;
+  ui.busy["test:" + id] = true;
+  render();
+  later(110, function () {
+    delete ui.busy["test:" + id];
+    const cur = providerById(id);
+    if (!cur) return;
+    const localFail = isLocalPresetId(cur.preset) || String(cur.chatBaseUrl || "").indexOf("127.0.0.1:11434") >= 0;
+    if (localFail) {
+      cur.lastTest = { ok: false, at: Date.now(), latencyMs: 0, message: "连接失败：127.0.0.1:11434 无响应（请确认 Ollama 已启动）" };
+      render();
+      toast("warn", cur.name + " 连接失败：127.0.0.1:11434 无响应");
+    } else {
+      const latency = 180 + (cur.id.length * 37) % 260;
+      cur.lastTest = { ok: true, at: Date.now(), latencyMs: latency, message: "可用 · " + cur.models.length + " 个模型" };
+      render();
+      toast("ok", cur.name + " 连接成功（" + latency + "ms）");
+    }
+  });
+}
+
+/* ---------- 删除 / 解绑 ---------- */
+function askDelete(id) {
+  const p = providerById(id);
+  if (!p) return;
+  const agents = boundAgentsOf(id);
+  const keys = keysReferencing(id);
+  ui.modal = "delete";
+  ui.deleteInfo = { id: id, stage: (agents.length || keys.length) ? "impact" : "confirm" };
+  render();
+}
+function confirmDelete(id) {
+  const p = providerById(id);
+  if (!p) return closeModal();
+  const agents = Object.keys(state.bindings).filter((t) => state.bindings[t].providerId === id);
+  agents.forEach((t) => { delete state.bindings[t]; if (ui.drafts[t]) ui.drafts[t] = { providerId: "", model: "" }; });
+  const keys = state.keys.filter((k) => k.namespaces.indexOf(id) >= 0);
+  state.keys = state.keys.filter((k) => k.namespaces.indexOf(id) < 0);
+  state.providers = state.providers.filter((x) => x.id !== id);
+  ui.modal = null; ui.deleteInfo = null;
+  render();
+  toast("ok", "已删除 " + p.name + (agents.length ? "；解绑 " + agents.length + " 个 Agent" : "") + (keys.length ? "；吊销 " + keys.length + " 把 Key" : ""));
+}
+function askUnbind(target) {
+  if (!state.bindings[target]) return;
+  ui.modal = "unbind";
+  ui.unbindInfo = { target: target, revoke: true };
+  render();
+}
+function confirmUnbind() {
+  const info = ui.unbindInfo;
+  if (!info) return;
+  const b = state.bindings[info.target];
+  const t = targetMeta(info.target);
+  delete state.bindings[info.target];
+  if (info.revoke && b && b.keyId) state.keys = state.keys.filter((k) => k.id !== b.keyId);
+  if (ui.drafts[info.target]) ui.drafts[info.target] = { providerId: "", model: "" };
+  ui.modal = null; ui.unbindInfo = null;
+  render();
+  toast("ok", "已解绑 " + (t ? t.name : info.target) + "，配置已还原" + (info.revoke && b && b.keyId ? "；专用 Key 已吊销" : ""));
+}
+
+/* ---------- Agent 绑定 ---------- */
+function makeAppliedFields(target, providerId, model, token) {
+  const modelId = providerId + "/" + model;
+  const base = "http://127.0.0.1:" + state.gateway.port + "/v1";
+  const tok = token || "sk-uni-…";
+  if (target === "claude-code") return { ANTHROPIC_BASE_URL: base, ANTHROPIC_AUTH_TOKEN: tok, ANTHROPIC_MODEL: modelId };
+  if (target === "codex") return { model_provider: "buddy-switch", base_url: base, model: modelId };
+  if (target === "opencode") return { "provider.buddy-switch.options.baseURL": base, model: modelId };
+  if (target === "dsh") return { base_url: base, api_key: tok, model: modelId };
+  return { base_url: base, model: modelId };
+}
+function applyBinding(target) {
+  const t = targetMeta(target);
+  if (!t) return;
+  if (!state.gateway.enabled) { toast("warn", "统一网关未启用：请先在概览里启用并保存"); return; }
+  ensureDrafts();
+  const draft = ui.drafts[target] || { providerId: "", model: "" };
+  const pid = draft.providerId;
+  const model = draft.model;
+  if (!pid) { toast("warn", "请先选择供应商"); return; }
+  const prov = providerById(pid);
+  const plat = platformById(pid);
+  const entry = prov || plat;
+  if (!entry) { toast("warn", "供应商不存在：" + pid); return; }
+  if (plat) {
+    if (plat.accounts <= 0) { toast("warn", "该平台暂无可用账号，请先到账号页登录（provider_platform_unavailable）"); return; }
+    if (!plat.enabled) {
+      plat.enabled = true;
+      toast("info", "已自动启用平台命名空间 " + pid);
+    }
+  } else {
+    if (prov.kind === "oauth" && prov.oauth && prov.oauth.state === "needs_reauth") { toast("warn", "该供应商 OAuth 授权已过期，请先到「供应商」重新授权"); return; }
+    if (!prov.enabled) { prov.enabled = true; toast("info", "已自动启用供应商命名空间 " + pid); }
+    if (!model || prov.models.indexOf(model) < 0) { toast("warn", "模型不在该供应商的模型清单里（agent_binding_model_not_in_provider）"); return; }
+  }
+  if (!model) { toast("warn", "请选择模型"); return; }
+  const prevBinding = state.bindings[target];
+  let key = (prevBinding && keyById(prevBinding.keyId)) || state.keys.find((k) => k.auto && k.client === target);
+  if (key) {
+    key.namespaces = [pid];
+    key.models = [model];
+    key.name = t.name + " · " + entry.name;
+  } else {
+    state.seq += 1;
+    key = {
+      id: "k-uni-" + state.seq, name: t.name + " · " + entry.name, client: target,
+      namespaces: [pid], models: [model], auto: true, plaintext: "sk-uni-…" + rand4()
+    };
+    state.keys.push(key);
+  }
+  const modelId = pid + "/" + model;
+  state.bindings[target] = {
+    target: target, providerId: pid, model: model, modelId: modelId, keyId: key.id,
+    state: "bound", boundAt: Date.now(),
+    applied: { at: fmtNow(), kept: false, fields: makeAppliedFields(target, pid, model, key.plaintext) }
+  };
+  ui.drafts[target] = { providerId: pid, model: model };
+  render();
+  toast("ok", t.name + " 已绑定 " + entry.name + " / " + model + "（写入 " + t.configPath + "；下次新会话生效）");
+}
+
+/* ---------- OAuth 弹窗动作 ---------- */
+function startOAuth() {
+  const form = ui.form;
+  if (!form) return;
+  const custom = form.presetId === "custom-oauth" || form.presetId === "custom-api";
+  if (custom && (!form.oauthAuthorizeUrl || !form.oauthTokenUrl)) {
+    form.error = "OAuth：请先填写 Authorize URL 与 Token URL";
+    render();
+    return;
+  }
+  form.error = "";
+  ui.oauthInfo = { mode: "add", flow: form.oauthFlow || "pkce", status: "waiting" };
+  ui.modal = "oauth";
+  render();
+}
+function startReauth(id) {
+  const p = providerById(id);
+  if (!p) return;
+  ui.oauthInfo = { mode: "reauth", providerId: id, flow: (p.oauth && p.oauth.flow) || "device", status: "waiting" };
+  ui.modal = "oauth";
+  render();
+}
+function oauthDone() {
+  const info = ui.oauthInfo;
+  if (!info) return;
+  if (info.mode === "add") {
+    if (ui.form) ui.form.oauthAuthorized = { account: "jackey@example.com" };
+    ui.oauthInfo = null;
+    ui.modal = "add"; ui.step = 2;
+    render();
+    toast("ok", "OAuth 授权成功：jackey@example.com");
+    return;
+  }
+  const p = providerById(info.providerId);
+  if (p && p.oauth) {
+    p.oauth.state = "ok";
+    p.oauth.account = "jackey@example.com";
+    p.oauth.expiresAt = Date.now() + 3600 * 1000;
+  }
+  ui.oauthInfo = null; ui.modal = null;
+  render();
+  toast("ok", "已重新授权：" + (p ? p.name : info.providerId));
+}
+
+/* ---------- 复制 ---------- */
+function copyText(text, okMsg) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(function () {});
+    }
+  } catch (e) {}
+  toast("info", okMsg || ("已复制：" + text));
+}
+
+/* ---------- 事件处理 ---------- */
+function onClick(e) {
+  const el = e.target.closest ? e.target.closest("[data-action]") : null;
+  if (!el) return;
+  const action = el.getAttribute("data-action");
+  if (action === "overlay") {
+    if (e.target === el) closeModal();
+    return;
+  }
+  const id = el.getAttribute("data-id");
+  const target = el.getAttribute("data-target");
+  switch (action) {
+    case "goto": goto(el.getAttribute("data-section")); break;
+    case "toggle-theme":
+      document.documentElement.classList.toggle("dark");
+      render();
+      break;
+    case "reset-demo":
+      state = seedState(); ui = freshUi(); render(); toast("info", "演示数据已重置"); break;
+    case "toggle-gateway-top": {
+      state.gateway.enabled = !state.gateway.enabled;
+      render();
+      toast(state.gateway.enabled ? "ok" : "warn", state.gateway.enabled ? "统一网关已启用（127.0.0.1:" + state.gateway.port + "）" : "统一网关已停用 —— 请求会被拒绝，Agent 绑定被禁用");
+      break;
+    }
+    case "open-add": openAdd(null); break;
+    case "pick-preset": pickPreset(el.getAttribute("data-preset")); break;
+    case "preset-tab": ui.presetTab = el.getAttribute("data-tab"); render(); break;
+    case "add-back": ui.step = 1; ui.form = null; render(); break;
+    case "close-modal": closeModal(); break;
+    case "save-provider": saveProvider(); break;
+    case "edit-provider": openEdit(id); break;
+    case "delete-provider": askDelete(id); break;
+    case "delete-confirm": confirmDelete(id); break;
+    case "unbind": askUnbind(target); break;
+    case "unbind-confirm": confirmUnbind(); break;
+    case "apply-binding": applyBinding(target); break;
+    case "test-provider": simulateTest(id); break;
+    case "refresh-models": simulateFetch(id); break;
+    case "reauth": startReauth(id); break;
+    case "copy-port": {
+      const p = providerById(id);
+      if (p && p.dedicatedPort) copyText("http://127.0.0.1:" + p.dedicatedPort + "/v1", "已复制 Base URL：http://127.0.0.1:" + p.dedicatedPort + "/v1");
+      break;
+    }
+    case "copy-oauth-code": copyText("WDJB-MJHT", "已复制用户码：WDJB-MJHT"); break;
+    case "hint-keys":
+      toast("info", "原型：将在系统浏览器打开 " + el.getAttribute("data-url")); break;
+    case "form-fetch": {
+      const form = ui.form;
+      if (!form) break;
+      const editing = ui.modal === "edit";
+      if (editing) { simulateFetch(form.id); break; }
+      const preset = presetOf(form);
+      if (!form.apiKey && !preset.noKey && (form.authType || "api_key") !== "oauth") { toast("warn", "先填写 API Key 再拉取模型"); break; }
+      const fakeId = "__form__";
+      if (ui.busy[fakeId]) break;
+      ui.busy[fakeId] = true;
+      later(120, function () {
+        delete ui.busy[fakeId];
+        const f = ui.form;
+        if (!f) return;
+        const fails = isLocalPresetId(f.presetId) || String(f.chatBaseUrl || "").indexOf("127.0.0.1:11434") >= 0;
+        if (fails) { toast("warn", "未能拉取模型：连接失败：127.0.0.1:11434 无响应 —— 已保留当前清单"); return; }
+        const list = SAMPLE_MODELS[f.presetId] || [f.presetId + "-chat", f.presetId + "-pro"];
+        f.modelsText = list.join("\n");
+        render();
+        toast("ok", "已拉取 " + list.length + " 个模型并写入清单");
+      });
+      break;
+    }
+    case "oauth-start": startOAuth(); break;
+    case "oauth-simulate-ok": if (ui.oauthInfo) { ui.oauthInfo.status = "ok"; render(); } break;
+    case "oauth-simulate-deny": if (ui.oauthInfo) { ui.oauthInfo.status = "denied"; render(); } break;
+    case "oauth-retry": if (ui.oauthInfo) { ui.oauthInfo.status = "waiting"; render(); } break;
+    case "oauth-done": oauthDone(); break;
+    case "oauth-close": closeModal(); break;
+    case "pool-login": toast("info", "原型：平台账号登录 / 管理不在本次体验范围"); break;
+    default: break;
+  }
+}
+
+function onChange(e) {
+  const el = e.target;
+  if (!el || !el.getAttribute) return;
+  const kind = el.getAttribute("data-change");
+  if (!kind) return;
+  switch (kind) {
+    case "toggle-provider": {
+      const p = providerById(el.getAttribute("data-id"));
+      if (!p) break;
+      p.enabled = !!el.checked;
+      if (p.dedicatedPort) p.dedicatedStatus = { running: !!p.enabled };
+      render();
+      toast(p.enabled ? "ok" : "warn", p.enabled ? "已启用 " + p.name + "（命名空间 " + p.id + "）" : "已停用 " + p.name + "（命名空间 " + p.id + " 不再接受请求）");
+      break;
+    }
+    case "ns-toggle-platform": {
+      const p = platformById(el.getAttribute("data-id"));
+      if (!p) break;
+      p.enabled = !!el.checked;
+      render();
+      toast("info", (p.enabled ? "已启用命名空间 " : "已停用命名空间 ") + p.id);
+      break;
+    }
+    case "form-check": {
+      if (!ui.form) break;
+      const f = el.getAttribute("data-field");
+      ui.form[f] = !!el.checked;
+      if (f === "dedicatedEnabled") render();
+      break;
+    }
+    case "form-region": {
+      if (!ui.form) break;
+      applyRegion(Number(el.value));
+      render();
+      break;
+    }
+    case "form-auth": {
+      if (!ui.form) break;
+      ui.form.authType = el.value;
+      ui.form.kind = el.value;
+      render();
+      break;
+    }
+    case "form-flow": {
+      if (!ui.form) break;
+      ui.form.oauthFlow = el.value;
+      break;
+    }
+    case "agent-provider": {
+      const t = el.getAttribute("data-target");
+      const v = el.value;
+      if (v === "__add__") { el.value = ""; openAdd(t); break; }
+      ensureDrafts();
+      const entry = entryById(v);
+      ui.drafts[t] = { providerId: v, model: entry && entry.models && entry.models.length ? entry.models[0] : "" };
+      render();
+      break;
+    }
+    case "agent-model": {
+      const t = el.getAttribute("data-target");
+      ensureDrafts();
+      ui.drafts[t].model = el.value;
+      render();
+      break;
+    }
+    case "unbind-revoke": {
+      if (ui.unbindInfo) ui.unbindInfo.revoke = !!el.checked;
+      break;
+    }
+    default: break;
+  }
+}
+function onInput(e) {
+  const el = e.target;
+  if (!el) return;
+  if (el.id === "preset-search") {
+    ui.presetSearch = el.value;
+    const list = document.getElementById("preset-list");
+    if (list) list.innerHTML = presetListHTML();
+    return;
+  }
+  if (!ui.form) return;
+  const f = el.getAttribute && el.getAttribute("data-field");
+  if (f && el.tagName !== "SELECT" && el.type !== "checkbox") ui.form[f] = el.value;
+}
+
+/* ---------- 启动 ---------- */
+state = seedState();
+ui = freshUi();
+
+document.addEventListener("click", onClick);
+document.addEventListener("change", onChange);
+document.addEventListener("input", onInput);
+document.addEventListener("keydown", function (e) {
+  if (e.key === "Escape" && ui.modal) closeModal();
+});
+
+render();
+
+/* 测试 / 调试钩子（原型验收脚本使用；不参与界面） */
+window.__proto = {
+  version: "provider-agent-binding-v2",
+  getState: function () { return clone(state); },
+  getUi: function () { return { section: ui.section, modal: ui.modal, step: ui.step, presetTab: ui.presetTab, presetSearch: ui.presetSearch }; },
+  goto: goto,
+  reset: function () { state = seedState(); ui = freshUi(); render(); },
+  presetCount: PRESETS.length,
+  customPresetCount: CUSTOM_PRESETS.length
+};
+})();
+</script>
+</body>
+</html>

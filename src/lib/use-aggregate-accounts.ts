@@ -151,6 +151,9 @@ export function useAggregateAccountTotal(enabled: boolean): {
   };
 }
 
+/** 稳定空数组：取数前的每个渲染都复用同一引用，避免依赖 accounts 的 effect 被无限重触发。 */
+const EMPTY_AGGREGATE_ACCOUNTS: AggregateAccount[] = [];
+
 export function useAggregateAccounts(): AggregateAccountsState {
   const resource = useCachedResource<AggregateSnapshot>(
     AGGREGATE_RESOURCE_KEY,
@@ -171,7 +174,7 @@ export function useAggregateAccounts(): AggregateAccountsState {
   }, [visible, hasData, revalidate]);
 
   return {
-    accounts: resource.data?.accounts ?? [],
+    accounts: resource.data?.accounts ?? EMPTY_AGGREGATE_ACCOUNTS,
     failed,
     loading: resource.loading,
     pending: resource.pending,

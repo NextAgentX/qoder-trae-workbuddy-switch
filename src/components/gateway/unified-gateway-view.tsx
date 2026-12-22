@@ -906,7 +906,7 @@ export function UnifiedGatewayView({
       {/* 方向 D · 客户端接入向导：四目标预检 / 接入 / 还原 / 测通（写事务在 core 侧）。 */}
       <AgentWiringGuide
         baseUrl={endpointReady ? baseUrl : ""}
-        key={activePlaintextKey}
+        apiKey={activePlaintextKey}
         model={sampleModelValue}
       />
 

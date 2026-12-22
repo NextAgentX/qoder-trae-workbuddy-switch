@@ -1,0 +1,109 @@
+/* S3 残余收口：网关页降级链 / 限流探测 / 接入向导 / 风控卡 专用样式。
+   全部类名以 v4gw- 前缀，避免与 v4.css 及原型类冲突；颜色走 v4 主题变量。 */
+
+.v4gw-stack { display: flex; flex-direction: column; gap: 12px; }
+
+/* ---------- 降级链 ---------- */
+.v4gw-fb-chain {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--card-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.v4gw-fb-chain.is-off { opacity: 0.62; }
+.v4gw-fb-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.v4gw-fb-path { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.v4gw-fb-node {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px; font-weight: 600;
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--border-strong); background: var(--card);
+  white-space: nowrap;
+}
+.v4gw-fb-node.is-from { border-color: var(--primary); color: var(--primary); }
+.v4gw-fb-arrow { color: var(--muted-fg); font-size: 12px; }
+.v4gw-fb-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none; }
+.v4gw-fb-dot.is-gated { background: var(--warning); }
+.v4gw-fb-dot.is-bad { background: var(--destructive); }
+.v4gw-fb-dot.is-muted { background: var(--muted-fg); }
+.v4gw-fb-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.v4gw-fb-triggers { display: flex; gap: 6px; flex-wrap: wrap; }
+.v4gw-fb-events { border-top: 1px dashed var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.v4gw-fb-event { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted-fg); }
+.v4gw-fb-event .v4gw-fb-event-time { font-family: var(--mono, monospace); flex: none; }
+.v4gw-fb-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.v4gw-fb-stat { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--card-2); }
+.v4gw-fb-stat b { display: block; font-size: 17px; line-height: 1.2; }
+.v4gw-fb-stat span { font-size: 11px; color: var(--muted-fg); }
+.v4gw-fb-bars { display: flex; align-items: flex-end; gap: 4px; height: 44px; padding-top: 4px; }
+.v4gw-fb-bar { flex: 1; min-width: 6px; border-radius: 3px 3px 0 0; background: var(--primary); opacity: 0.75; position: relative; }
+.v4gw-fb-bar.is-zero { background: var(--border-strong); opacity: 0.5; height: 3px !important; }
+.v4gw-fb-bar:hover { opacity: 1; }
+.v4gw-fb-editor { border: 1px solid var(--border-strong); border-radius: 10px; padding: 12px 14px; background: var(--card-2); display: flex; flex-direction: column; gap: 10px; }
+.v4gw-fb-targets { display: flex; flex-direction: column; gap: 6px; }
+.v4gw-fb-target-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.v4gw-fb-target-row .v4gw-fb-order { font-family: var(--mono, monospace); font-size: 11px; color: var(--muted-fg); width: 18px; flex: none; text-align: center; }
+.v4gw-fb-target-row select { flex: 1; min-width: 160px; }
+.v4gw-fb-checks { display: flex; gap: 10px; flex-wrap: wrap; }
+.v4gw-fb-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--foreground); cursor: pointer; }
+.v4gw-fb-preview { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--card); display: flex; flex-direction: column; gap: 5px; }
+.v4gw-fb-step { display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
+.v4gw-fb-step .v4gw-fb-step-act { font-family: var(--mono, monospace); font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-strong); flex: none; }
+.v4gw-fb-step-act.is-try { color: var(--success); border-color: var(--success); }
+.v4gw-fb-step-act.is-skip { color: var(--warning); border-color: var(--warning); }
+
+/* ---------- 限流探测矩阵 ---------- */
+.v4gw-probe-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.v4gw-probe-pick { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.v4gw-probe-pick-label { font-size: 12px; color: var(--muted-fg); flex: none; }
+.v4gw-probe-matrix-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+.v4gw-probe-matrix { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 12px; }
+.v4gw-probe-matrix th, .v4gw-probe-matrix td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 6px 8px; text-align: left; white-space: nowrap; }
+.v4gw-probe-matrix th:last-child, .v4gw-probe-matrix td:last-child { border-right: none; }
+.v4gw-probe-matrix thead th { position: sticky; top: 0; background: var(--card-2); font-weight: 600; z-index: 1; }
+.v4gw-probe-matrix tbody tr:last-child td { border-bottom: none; }
+.v4gw-probe-cell { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid transparent; cursor: default; }
+.v4gw-probe-cell.is-ok { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); border-color: color-mix(in srgb, var(--success) 35%, transparent); }
+.v4gw-probe-cell.is-warn { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); border-color: color-mix(in srgb, var(--warning) 35%, transparent); }
+.v4gw-probe-cell.is-bad { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 14%, transparent); border-color: color-mix(in srgb, var(--destructive) 35%, transparent); }
+.v4gw-probe-cell.is-muted { color: var(--muted-fg); background: var(--card-2); border-color: var(--border); }
+.v4gw-probe-cell .v4gw-probe-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.v4gw-probe-job { display: flex; flex-direction: column; gap: 8px; }
+.v4gw-probe-progress { height: 6px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+.v4gw-probe-progress > i { display: block; height: 100%; background: var(--primary); border-radius: 999px; transition: width .25s ease; }
+.v4gw-probe-ledger { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.v4gw-probe-ledger-item { display: flex; gap: 8px; align-items: baseline; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-2); }
+.v4gw-probe-ledger-item .v4gw-probe-ledger-time { font-family: var(--mono, monospace); color: var(--muted-fg); flex: none; font-size: 11px; }
+
+/* ---------- 接入向导 ---------- */
+.v4gw-guide-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.v4gw-guide-pre {
+  margin: 0; padding: 12px 14px; border-radius: 10px;
+  background: var(--card-2); border: 1px solid var(--border);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all;
+  max-height: 260px; overflow: auto; color: var(--foreground);
+}
+.v4gw-guide-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.v4gw-guide-field label { display: block; font-size: 11px; color: var(--muted-fg); margin-bottom: 4px; }
+.v4gw-guide-field select, .v4gw-guide-field input { width: 100%; }
+
+/* ---------- 风控卡 ---------- */
+.v4gw-risk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.v4gw-risk-field label { display: block; font-size: 11px; color: var(--muted-fg); margin-bottom: 4px; }
+.v4gw-risk-field input { width: 100%; }
+.v4gw-risk-summary { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+/* 卡内指标砖（对齐原型 .v6-rule-tile：标签在上、加粗数值在下） */
+.v4gw-risk-tile { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--card-2); display: flex; flex-direction: column; gap: 4px; }
+.v4gw-risk-tile span { font-size: 11px; color: var(--muted-fg); }
+.v4gw-risk-tile b { font-size: 15px; font-weight: 700; line-height: 1.25; }
+.v4gw-risk-enable { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 13px; cursor: pointer; }
+.v4gw-risk-enable input { width: auto; flex: none; }
+
+/* ---------- 日志行 logo ---------- */
+.v4gw-log-logo { display: inline-flex; align-items: center; justify-content: center; margin-right: 7px; vertical-align: middle; flex: none; }
+.v4gw-log-source { display: inline-flex; align-items: center; }

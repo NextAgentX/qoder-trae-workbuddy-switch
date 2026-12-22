@@ -1,0 +1,289 @@
+/* v13 供应商独立页对齐样式：仅作用于 ProvidersTab，不修改全局 v4.css。 */
+#v4-app [data-role="providers-tab"] .pv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+
+#v4-app [data-role="providers-tab"] .pv-card {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card-2);
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+#v4-app [data-role="providers-tab"] .pv-card:hover {
+  border-color: var(--border-strong);
+}
+
+#v4-app [data-role="providers-tab"] .pv-card.is-off {
+  opacity: 0.72;
+}
+
+#v4-app [data-role="providers-tab"] .pv-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+/* 品牌 logo 瓦片：品牌色圆角底 + monogram；兜底图标走中性色变量。
+   选择器不挂 #v4-app 前缀：预设浮层经 Radix Portal 挂到 body，后代选择器会失效。 */
+.pv-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.pv-logo.is-generic {
+  background: var(--accent);
+  color: var(--muted-fg);
+}
+
+.pv-logo.is-off {
+  opacity: 0.55;
+}
+
+/* 抽屉表单分区 */
+.pv-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 13px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card-2);
+}
+
+.pv-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted-fg);
+  text-transform: uppercase;
+}
+
+.pv-field-error {
+  font-size: 11px;
+  color: var(--destructive);
+  line-height: 1.4;
+}
+
+/* 删除确认抽屉头部：logo + 名称 / 命名空间 */
+.pv-delete-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pv-delete-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pv-delete-title b {
+  font-size: 13.2px;
+  font-weight: 680;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-delete-title .tiny {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 预设选择器触发按钮 */
+.pv-preset-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card-2);
+  color: var(--foreground);
+  cursor: pointer;
+  text-align: left;
+}
+
+.pv-preset-trigger:hover {
+  border-color: var(--border-strong);
+}
+
+.pv-preset-trigger-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pv-preset-trigger-text b {
+  font-size: 12.6px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-preset-trigger .tiny {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-preset-pop {
+  width: min(340px, var(--radix-popover-content-available-width));
+  padding: 6px;
+}
+
+.pv-preset-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted-fg);
+}
+
+.pv-preset-pop .pv-preset-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pv-preset-pop .pv-preset-item-text b {
+  font-size: 12.6px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-preset-pop .pv-preset-item-text .tiny {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#v4-app [data-role="providers-tab"] .pv-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#v4-app [data-role="providers-tab"] .pv-name {
+  font-size: 13.2px;
+  font-weight: 680;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#v4-app [data-role="providers-tab"] .pv-sub {
+  margin-top: 2px;
+  color: var(--muted-fg);
+  font-size: 10.8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#v4-app [data-role="providers-tab"] .pv-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 9px 0 7px;
+}
+
+#v4-app [data-role="providers-tab"] .pv-kv {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  margin: 5px 0;
+  font-size: 11.7px;
+  line-height: 1.55;
+}
+
+#v4-app [data-role="providers-tab"] .pv-kv > span {
+  color: var(--muted-fg);
+  flex: 0 0 auto;
+}
+
+#v4-app [data-role="providers-tab"] .pv-test-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#v4-app [data-role="providers-tab"] .pv-kv > b {
+  min-width: 0;
+  font-weight: 560;
+  overflow-wrap: anywhere;
+}
+
+#v4-app [data-role="providers-tab"] .pv-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+#v4-app [data-role="providers-tab"] .pv-test {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+#v4-app [data-role="providers-tab"] .pv-test.ok {
+  color: var(--success);
+}
+
+#v4-app [data-role="providers-tab"] .pv-test.bad {
+  color: var(--destructive);
+}
+
+#v4-app [data-role="providers-tab"] .pv-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+#v4-app [data-role="providers-tab"] .pv-foot .grow {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 720px) {
+  #v4-app [data-role="providers-tab"] .pv-grid {
+    grid-template-columns: 1fr;
+  }
+
+  #v4-app [data-role="providers-tab"] .pv-kv {
+    grid-template-columns: 62px minmax(0, 1fr);
+  }
+}

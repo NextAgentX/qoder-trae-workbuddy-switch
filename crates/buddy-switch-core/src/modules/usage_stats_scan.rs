@@ -1,0 +1,1804 @@
+//! 使用量统计 —— 本机 Agent 会话日志扫描与请求级记录导入。
+//!
+//! ## 覆盖的 Agent（首版）
+//!
+//! 1. **Claude Code**：`~/.claude/projects/**/*.jsonl`。
+//!    只取 `type=="assistant"` 行的 `message.usage`
+//!    （`input_tokens / output_tokens / cache_read_input_tokens /
+//!    cache_creation_input_tokens`）、`message.model`、顶层 `timestamp`、`message.id`。
+//!    同一 `message.id` 在流式输出中会写多行快照：按「有 stop_reason 优先、否则
+//!    output 更大者」在文件内折叠为一条（口径参考 cc-switch `session_usage.rs`）。
+//! 2. **Codex**：`~/.codex/sessions/**/*.jsonl`（`YYYY/MM/DD` 布局）。
+//!    取 `event_msg` / `token_count` 事件的 `payload.info`：优先用 `last_token_usage`
+//!    （本轮增量）；缺失时用 `total_token_usage` 与上一条累计值做**单调差值**，
+//!    累计值回退（新会话 / 压缩）时直接取当前累计，避免重复计数。
+//! 3. **Gemini CLI**：`~/.gemini/tmp/<project_hash>/chats/session-*.json(l)`。
+//!    会话文件 `{ sessionId, messages:[{ type:"gemini", id, model, timestamp,
+//!    tokens:{ input, output, thoughts, cached } }] }`；`.jsonl` 按回放规则还原
+//!    （同 id 覆盖 / `$set` / `$rewindTo`），同名 `.json` 与 `.jsonl` 并存只认
+//!    `.jsonl`。`thoughts` 合并进 output，`cached` 记为 cache_read。
+//! 4. **OpenCode**：`~/.local/share/opencode/opencode.db`（SQLite；尊重
+//!    `XDG_DATA_HOME` 与 `OPENCODE_DB` 覆盖）。兼容 V1 `session`/`message` 与
+//!    V2 `session_v2`/`session_message` 两套表；只取已完成 assistant（及 V2
+//!    compaction）消息的 `tokens.{input,output,reasoning,cache.read,cache.write}`。
+//!
+//! ## 口径说明（会话日志没有 provider 概念）
+//!
+//! - Claude Code 记录统一归并为 `providerId="claude-code-sessions"`、
+//!   `providerName="Claude Code 会话日志"`、`appType="claude-code"`；
+//! - Codex 记录统一归并为 `providerId="codex-sessions"`、
+//!   `providerName="Codex 会话日志"`、`appType="codex"`；
+//! - Gemini 记录归并为 `providerId="gemini-sessions"`、
+//!   `providerName="Gemini CLI 会话日志"`、`appType="gemini"`；
+//! - OpenCode 记录归并为 `providerId="opencode-sessions"`、
+//!   `providerName="OpenCode 会话日志"`、`appType="opencode"`。
+//!   后续若接入网关请求日志，可按真实 provider 覆盖这些字段。
+//!
+//! ## 容错与去重
+//!
+//! - 坏行（非 JSON / 缺字段）跳过，不整体失败；单文件 IO / 解析错误记入 `errors`
+//!   并计入 `deferredFiles`，继续扫描其它文件。
+//! - 快照按 `requestId` 全局去重：已在 `records.json` 中的 id 计 `skipped`；
+//!   同一轮扫描内重复出现的 id 另计 `suspectedDuplicates`。
+//! - 不引入新依赖：仅 `std` + `serde_json` + 本 crate 的 `state_store`。
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use super::usage_stats_model::{now_ms, parse_iso_to_ms, PricingEntry, UsageRecord, UsageStore};
+use super::usage_stats_pricing::{cost_breakdown_with_v4_overrides, effective_pricing_entries};
+#[cfg(test)]
+use super::usage_stats_pricing::merge_pricing;
+
+/// `sync` 入口返回结构（字段与前端 `SessionSyncResult` 对齐，camelCase 序列化）。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncOutcome {
+    pub imported: u64,
+    pub skipped: u64,
+    /// 本轮对存量记录的回填/重算条数（codex unknown 模型补全、零成本记录按新价表重算）。
+    pub reconciled: u64,
+    pub files_scanned: u64,
+    pub suspected_duplicates: u64,
+    pub deferred_files: u64,
+    pub errors: Vec<String>,
+}
+
+/// 扫描 `home` 下的 Agent 会话日志并合并进存储快照。
+///
+/// `home` 生产侧传 `dirs::home_dir()`；单测传临时目录（在其下构造
+/// `.claude/projects` / `.codex/sessions` 夹具）。
+pub(crate) fn scan_and_merge(store: &UsageStore, home: &Path) -> Result<SyncOutcome, String> {
+    let mut snapshot = store.load_records();
+    let mut known: HashMap<String, UsageRecord> = snapshot
+        .records
+        .drain(..)
+        .map(|record| (record.request_id.clone(), record))
+        .collect();
+    // 本轮开始前已存在的 requestId：只有这些记录允许被「回填/重算」，
+    // 新导入记录本身就是按最新解析逻辑生成的，无需再 reconcile。
+    let preexisting: HashSet<String> = known.keys().cloned().collect();
+
+    let overrides = store.load_pricing_overrides().entries;
+    // 第五轮：扫描成本估算同样吃 v4_policies 覆盖（优先级 v4 > pricing.json > 内置）。
+    let policies = crate::modules::v4_policies::load_v4_policies();
+    let entries = effective_pricing_entries(&overrides, &policies);
+
+    let mut outcome = SyncOutcome::default();
+    let mut scan_seen: HashSet<String> = HashSet::new();
+    // 本轮重扫解析出的全部记录（含因去重被跳过的），按 requestId 索引，
+    // 供存量 unknown 记录回填模型 / 重算成本使用。
+    let mut scanned_by_id: HashMap<String, UsageRecord> = HashMap::new();
+
+    let roots: [(&str, PathBuf); 2] = [
+        ("claude-code", home.join(".claude").join("projects")),
+        ("codex", home.join(".codex").join("sessions")),
+    ];
+
+    for (app_type, root) in roots {
+        if !root.exists() {
+            continue;
+        }
+        let mut files = Vec::new();
+        walk_jsonl(&root, &mut files, 0);
+        for file in files {
+            outcome.files_scanned += 1;
+            let parsed = if app_type == "claude-code" {
+                parse_claude_file(&file, &entries, &policies)
+            } else {
+                parse_codex_file(&file, &entries, &policies)
+            };
+            match parsed {
+                Ok(records) => merge_into(
+                    &records,
+                    &mut known,
+                    &mut scan_seen,
+                    &mut scanned_by_id,
+                    &mut outcome,
+                ),
+                Err(error) => push_scan_error(&mut outcome, &file, &error),
+            }
+        }
+    }
+
+    scan_gemini(
+        home,
+        &entries,
+        &policies,
+        &mut known,
+        &mut scan_seen,
+        &mut scanned_by_id,
+        &mut outcome,
+    );
+    scan_opencode(
+        home,
+        &entries,
+        &policies,
+        &mut known,
+        &mut scan_seen,
+        &mut scanned_by_id,
+        &mut outcome,
+    );
+
+    // 存量记录回填：旧版本落盘的 codex model="unknown" / 成本全 0 记录，
+    // 用本轮重扫结果补全模型，并按最新价表重算零成本记录（deepseek 等新定价）。
+    let mut reconciled = 0u64;
+    for (request_id, record) in known.iter_mut() {
+        if !preexisting.contains(request_id) {
+            continue;
+        }
+        if reconcile_existing_record(record, &scanned_by_id, &entries, &policies) {
+            reconciled += 1;
+        }
+    }
+    outcome.reconciled = reconciled;
+
+    let mut records: Vec<UsageRecord> = known.into_values().collect();
+    records.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.request_id.cmp(&a.request_id))
+    });
+    snapshot.records = records;
+    snapshot.version = 1;
+    snapshot.last_sync = Some(now_ms());
+    store.save_records(&snapshot)?;
+
+    // 有新增或回填落盘时通知前端（Tauri 桥接为 usage-log-recorded 事件；
+    // Web server 桥接为 SSE）。纯跳过（无变化）不发事件，避免无谓刷新。
+    if outcome.imported > 0 || outcome.reconciled > 0 {
+        super::events::notify_records_changed();
+    }
+    Ok(outcome)
+}
+
+/// 按当前有效价表 / v4 覆盖重算单条记录的四项成本与总成本。
+///
+/// 仅对「有 token 且模型可识别」的记录计价；未知模型保持 0（不臆造成本）。
+/// 返回成本是否发生变更（用于计数与决定是否落盘 / 通知）。
+pub(crate) fn recompute_record_cost(
+    record: &mut UsageRecord,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+) -> bool {
+    let has_tokens = record.input_tokens
+        + record.output_tokens
+        + record.cache_read_tokens
+        + record.cache_creation_tokens
+        > 0;
+    let model_priced = !record.model.trim().is_empty()
+        && !record.model.eq_ignore_ascii_case("unknown");
+    if !has_tokens || !model_priced {
+        return false;
+    }
+    let cost = cost_breakdown_with_v4_overrides(
+        policies,
+        entries,
+        &record.model,
+        &record.app_type,
+        record.input_tokens,
+        record.output_tokens,
+        record.cache_read_tokens,
+        record.cache_creation_tokens,
+    );
+    let changed = (record.total_cost_usd - cost.total_cost).abs() > f64::EPSILON
+        || record.pricing_model != cost.pricing_model;
+    record.pricing_model = cost.pricing_model;
+    record.input_cost_usd = cost.input_cost;
+    record.output_cost_usd = cost.output_cost;
+    record.cache_read_cost_usd = cost.cache_read_cost;
+    record.cache_creation_cost_usd = cost.cache_creation_cost;
+    record.total_cost_usd = cost.total_cost;
+    changed
+}
+
+/// 全量重算存量记录成本（定价变更后调用）：
+/// 遍历快照中所有有 token 的记录，按当前有效价表 / v4 覆盖重新计价；
+/// 有变更才写回快照。返回被重算（成本发生变化）的条数。
+pub(crate) fn reprice_all_records(
+    store: &UsageStore,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+) -> Result<u64, String> {
+    let mut snapshot = store.load_records();
+    let mut repriced = 0u64;
+    for record in snapshot.records.iter_mut() {
+        if recompute_record_cost(record, entries, policies) {
+            repriced += 1;
+        }
+    }
+    if repriced > 0 {
+        store.save_records(&snapshot)?;
+    }
+    Ok(repriced)
+}
+
+/// 回填一条存量记录：
+/// 1. codex 旧记录 model 为 unknown 时，用同 requestId 的本轮重扫记录补全模型；
+/// 2. 零成本但有 token、且模型可识别的记录，按当前价表 / v4 覆盖重算成本。
+///
+/// 返回是否发生了字段变更（用于计数与决定是否通知）。
+fn reconcile_existing_record(
+    record: &mut UsageRecord,
+    scanned_by_id: &HashMap<String, UsageRecord>,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+) -> bool {
+    let mut changed = false;
+
+    let model_missing = record.model.trim().is_empty()
+        || record.model.eq_ignore_ascii_case("unknown");
+    if model_missing && record.app_type == "codex" {
+        if let Some(fresh) = scanned_by_id.get(&record.request_id) {
+            let fresh_model = fresh.model.trim();
+            if !fresh_model.is_empty() && !fresh_model.eq_ignore_ascii_case("unknown") {
+                record.model = fresh.model.clone();
+                record.request_model = fresh.request_model.clone();
+                changed = true;
+            }
+        }
+    }
+
+    let has_tokens = record.input_tokens
+        + record.output_tokens
+        + record.cache_read_tokens
+        + record.cache_creation_tokens
+        > 0;
+    let model_priced = !record.model.trim().is_empty()
+        && !record.model.eq_ignore_ascii_case("unknown");
+    if record.total_cost_usd <= 0.0 && has_tokens && model_priced
+        && recompute_record_cost(record, entries, policies)
+    {
+        changed = true;
+    }
+
+    changed
+}
+
+/// 把一次解析得到的记录并入 `known`（按 `requestId` 去重并累计计数）。
+/// 无论是否去重，都写入 `scanned_by_id`，供存量回填按 requestId 取最新解析结果。
+fn merge_into(
+    records: &[UsageRecord],
+    known: &mut HashMap<String, UsageRecord>,
+    scan_seen: &mut HashSet<String>,
+    scanned_by_id: &mut HashMap<String, UsageRecord>,
+    outcome: &mut SyncOutcome,
+) {
+    for record in records {
+        scanned_by_id.insert(record.request_id.clone(), record.clone());
+        if !scan_seen.insert(record.request_id.clone()) {
+            outcome.suspected_duplicates += 1;
+        }
+        if known.contains_key(&record.request_id) {
+            outcome.skipped += 1;
+        } else {
+            known.insert(record.request_id.clone(), record.clone());
+            outcome.imported += 1;
+        }
+    }
+}
+
+/// 单文件 / 单库错误计入 `deferredFiles` + `errors`（截断 300 字符），不中断整轮扫描。
+fn push_scan_error(outcome: &mut SyncOutcome, file: &Path, error: &str) {
+    outcome.deferred_files += 1;
+    let mut message = format!("{}：{error}", file.display());
+    if message.chars().count() > 300 {
+        message = message.chars().take(300).collect();
+    }
+    outcome.errors.push(message);
+}
+
+/// 递归收集目录下全部 `.jsonl` 文件（深度上限 12，防符号链接环 / 异常深目录）。
+fn walk_jsonl(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
+    if depth > 12 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_jsonl(&path, out, depth + 1);
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// 文件修改时间（毫秒），作为缺失时间戳时的兜底。
+fn file_mtime_ms(path: &Path) -> Option<i64> {
+    fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code
+// ---------------------------------------------------------------------------
+
+/// Claude 单文件解析草稿：在折叠同 `message.id` 的流式快照时保留选择依据。
+struct ClaudeDraft {
+    record: UsageRecord,
+    has_stop_reason: bool,
+    output_tokens: u64,
+}
+
+fn parse_claude_file(
+    path: &Path,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+) -> Result<Vec<UsageRecord>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("打开失败：{e}"))?;
+    let reader = BufReader::new(file);
+    let fallback_ts = file_mtime_ms(path).unwrap_or_else(now_ms);
+
+    let mut drafts: HashMap<String, ClaudeDraft> = HashMap::new();
+
+    for line in reader.lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => continue, // 坏行跳过，不整体失败
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let value: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if value.get("type").and_then(|t| t.as_str()) != Some("assistant") {
+            continue;
+        }
+        let Some(message) = value.get("message") else { continue };
+        let Some(msg_id) = message.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(usage) = message.get("usage") else { continue };
+
+        let model = message
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let input = usage
+            .get("input_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let output = usage
+            .get("output_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let cache_read = usage
+            .get("cache_read_input_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let cache_creation = usage
+            .get("cache_creation_input_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        // 任一计费维度为 0 才跳过（Anthropic 在请求开始即对 input/cache 计费，
+        // 不能强制要求 output>0 或 stop_reason，参考 cc-switch 的放宽口径）。
+        if input == 0 && output == 0 && cache_read == 0 && cache_creation == 0 {
+            continue;
+        }
+
+        let created_at = value
+            .get("timestamp")
+            .and_then(|v| v.as_str())
+            .and_then(parse_iso_to_ms)
+            .unwrap_or(fallback_ts);
+        let is_error = message
+            .get("is_error")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let status_code = if is_error { 500 } else { 200 };
+        let error_message = if is_error { claude_error_text(message) } else { None };
+        let has_stop_reason = message
+            .get("stop_reason")
+            .and_then(|v| v.as_str())
+            .is_some();
+
+        let request_id = format!("claude-session:{msg_id}");
+        let record = build_record(
+            request_id.clone(),
+            "claude-code-sessions",
+            "Claude Code 会话日志",
+            "claude-code",
+            model,
+            input,
+            output,
+            cache_read,
+            cache_creation,
+            Some(input),
+            status_code,
+            error_message,
+            created_at,
+            "claude_session",
+            entries,
+            policies,
+        );
+
+        let should_replace = match drafts.get(&request_id) {
+            None => true,
+            Some(old) => {
+                if has_stop_reason && !old.has_stop_reason {
+                    true
+                } else if has_stop_reason == old.has_stop_reason {
+                    output > old.output_tokens
+                } else {
+                    false
+                }
+            }
+        };
+        if should_replace {
+            drafts.insert(
+                request_id,
+                ClaudeDraft {
+                    record,
+                    has_stop_reason,
+                    output_tokens: output,
+                },
+            );
+        }
+    }
+
+    Ok(drafts.into_values().map(|draft| draft.record).collect())
+}
+
+/// 从 Claude 错误 assistant 消息的 content 数组里抽取文本（截断 500 字符）。
+fn claude_error_text(message: &serde_json::Value) -> Option<String> {
+    let content = message.get("content")?.as_array()?;
+    let mut parts = Vec::new();
+    for item in content {
+        if item.get("type").and_then(|t| t.as_str()) == Some("text") {
+            if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        let joined = parts.join(" ");
+        Some(joined.chars().take(500).collect())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Codex
+// ---------------------------------------------------------------------------
+
+/// Codex 一组 token 计数（output 已含 reasoning_output_tokens）。
+#[derive(Debug, Clone, Copy, Default)]
+struct CodexCounters {
+    input: u64,
+    cached: u64,
+    cache_write: u64,
+    output: u64,
+}
+
+impl CodexCounters {
+    fn any_positive(&self) -> bool {
+        self.input > 0 || self.cached > 0 || self.cache_write > 0 || self.output > 0
+    }
+
+    fn saturating_sub(&self, prev: &CodexCounters) -> CodexCounters {
+        CodexCounters {
+            input: self.input.saturating_sub(prev.input),
+            cached: self.cached.saturating_sub(prev.cached),
+            cache_write: self.cache_write.saturating_sub(prev.cache_write),
+            output: self.output.saturating_sub(prev.output),
+        }
+    }
+}
+
+fn parse_codex_file(
+    path: &Path,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+) -> Result<Vec<UsageRecord>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("打开失败：{e}"))?;
+    let reader = BufReader::new(file);
+    let fallback_ts = file_mtime_ms(path).unwrap_or_else(now_ms);
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+
+    let mut records = Vec::new();
+    let mut prev_total: Option<CodexCounters> = None;
+    // 跨事件维护会话级模型：token_count 事件本身常不带 model，模型先在
+    // thread_settings_applied / response_item / token_usage_record 等事件里出现。
+    let mut current_model: Option<String> = None;
+    let mut line_no: u64 = 0;
+
+    for line in reader.lines() {
+        line_no += 1;
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let value: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+
+        // 任何携带 model 的事件都更新会话模型（在 token 事件早退之前）。
+        if let Some(model) = codex_model_from_value(&value) {
+            current_model = Some(model);
+        }
+
+        let created_at = value
+            .get("timestamp")
+            .or_else(|| value.get("payload").and_then(|p| p.get("timestamp")))
+            .and_then(|v| v.as_str())
+            .and_then(parse_iso_to_ms)
+            .unwrap_or(fallback_ts);
+
+        // 新格式：顶层 type=="token_usage_record"，payload.usage 即本轮请求用量，
+        // 直接作为增量（参考 cc-switch session_usage_codex.rs 的 token_usage_record 分支）。
+        let direct_usage = if value.get("type").and_then(|t| t.as_str()) == Some("token_usage_record")
+        {
+            value
+                .get("payload")
+                .and_then(|p| p.get("usage"))
+                .and_then(codex_counters)
+        } else {
+            None
+        };
+
+        let delta: Option<CodexCounters> = if let Some(usage) = direct_usage {
+            if usage.any_positive() {
+                Some(usage)
+            } else {
+                None
+            }
+        } else {
+            let Some(info) = codex_token_info(&value) else { continue };
+
+            let last = info.get("last_token_usage").and_then(codex_counters);
+            let total = info.get("total_token_usage").and_then(codex_counters);
+
+            // 优先 last_token_usage（本轮增量）；否则用累计值差分。
+            let mut delta: Option<CodexCounters> = None;
+            if let Some(last) = last {
+                if last.any_positive() {
+                    delta = Some(last);
+                }
+            }
+            if delta.is_none() {
+                if let Some(total) = total {
+                    if let Some(prev) = prev_total {
+                        let monotonic = total.input >= prev.input
+                            && total.cached >= prev.cached
+                            && total.cache_write >= prev.cache_write
+                            && total.output >= prev.output;
+                        if monotonic {
+                            let diff = total.saturating_sub(&prev);
+                            if diff.any_positive() {
+                                delta = Some(diff);
+                            }
+                        } else if total.any_positive() {
+                            // 累计回退（新 rollout / 上下文压缩）：当前累计即本轮可见量。
+                            delta = Some(total);
+                        }
+                    }
+                    // 首个 total 快照不直接当增量：它是会话累计，会把历史重复计入。
+                    prev_total = Some(total);
+                }
+            } else if let Some(total) = total {
+                prev_total = Some(total);
+            }
+            delta
+        };
+
+        let Some(delta) = delta else { continue };
+        if !delta.any_positive() {
+            continue;
+        }
+
+        // 本行显式 model 优先，否则回退到跨事件维护的 current_model；都没有才 unknown。
+        let model = codex_model_from_value(&value)
+            .or_else(|| current_model.clone())
+            .unwrap_or_else(|| "unknown".to_string());
+        let request_id = format!("codex-session:{file_name}:L{line_no}");
+
+        records.push(build_record(
+            request_id,
+            "codex-sessions",
+            "Codex 会话日志",
+            "codex",
+            model,
+            delta.input,
+            delta.output,
+            delta.cached,
+            delta.cache_write,
+            Some(delta.input),
+            200,
+            None,
+            created_at,
+            "codex_session",
+            entries,
+            policies,
+        ));
+    }
+
+    Ok(records)
+}
+
+/// 定位 Codex `token_count` 事件的 `info` 对象（兼容 event_msg 包裹与直出两种布局）。
+fn codex_token_info(value: &serde_json::Value) -> Option<&serde_json::Value> {
+    if value.get("type").and_then(|t| t.as_str()) == Some("event_msg") {
+        let payload = value.get("payload")?;
+        if payload.get("type").and_then(|t| t.as_str()) == Some("token_count") {
+            return payload.get("info");
+        }
+    }
+    if value.get("type").and_then(|t| t.as_str()) == Some("token_count") {
+        return value.get("info");
+    }
+    None
+}
+
+/// 从 Codex token 计数对象提取四项（output 合并 reasoning 输出）。
+fn codex_counters(obj: &serde_json::Value) -> Option<CodexCounters> {
+    let o = obj.as_object()?;
+    let input = o.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let cached = o
+        .get("cached_input_tokens")
+        .or_else(|| o.get("cache_read_input_tokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let cache_write = o
+        .get("cache_write_input_tokens")
+        .or_else(|| o.get("cache_creation_input_tokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let output = o.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let reasoning = o
+        .get("reasoning_output_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    Some(CodexCounters {
+        input,
+        cached,
+        cache_write,
+        output: output + reasoning,
+    })
+}
+
+/// 从任意 codex rollout 事件中尽力提取模型 id。
+///
+/// 真实会话里 model 可能出现在多个位置（按优先级）：
+/// 1. `payload.model`：token_usage_record / response_item / 部分 event_msg 直出；
+/// 2. 顶层 `model`；
+/// 3. `payload.info.model` / `payload.info.model_name`：token_count 事件；
+/// 4. `payload.thread_settings.model`：thread_settings_applied 事件（正确路径）；
+/// 5. 旧布局 `payload.thread_settings_applied.model`（历史误写路径，兼容）；
+/// 6. `payload.turn_context.model` / `payload.turn_context.info.model`。
+///
+/// 返回 `None` 表示该事件不含模型，调用方应回退到跨事件维护的 `current_model`。
+fn codex_model_from_value(value: &serde_json::Value) -> Option<String> {
+    let payload = value.get("payload");
+
+    if let Some(m) = nonempty_str(payload.and_then(|p| p.get("model"))) {
+        return Some(m.to_string());
+    }
+    if let Some(m) = nonempty_str(value.get("model")) {
+        return Some(m.to_string());
+    }
+    if let Some(info) = payload.and_then(|p| p.get("info")) {
+        if let Some(m) = nonempty_str(info.get("model")).or_else(|| nonempty_str(info.get("model_name"))) {
+            return Some(m.to_string());
+        }
+    }
+    if let Some(thread_settings) = payload.and_then(|p| p.get("thread_settings")) {
+        if let Some(m) = nonempty_str(thread_settings.get("model")) {
+            return Some(m.to_string());
+        }
+    }
+    if let Some(legacy) = payload.and_then(|p| p.get("thread_settings_applied")) {
+        if let Some(m) = nonempty_str(legacy.get("model")) {
+            return Some(m.to_string());
+        }
+    }
+    if let Some(turn_context) = payload.and_then(|p| p.get("turn_context")) {
+        if let Some(m) = nonempty_str(turn_context.get("model")) {
+            return Some(m.to_string());
+        }
+        if let Some(info) = turn_context.get("info") {
+            if let Some(m) = nonempty_str(info.get("model")).or_else(|| nonempty_str(info.get("model_name"))) {
+                return Some(m.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 取 JSON 值的非空 trim 字符串（辅助 codex 模型提取，避免闭包生命周期推断问题）。
+fn nonempty_str(v: Option<&serde_json::Value>) -> Option<&str> {
+    v.and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+// ---------------------------------------------------------------------------
+// Gemini CLI（~/.gemini/tmp/<project_hash>/chats/session-*.json(l)）
+// ---------------------------------------------------------------------------
+
+/// 扫描 `~/.gemini/tmp/*/chats/session-*.json(l)` 并合并进台账。
+///
+/// 口径参考 cc-switch `session_usage_gemini.rs`：
+/// - 单个会话文件为 JSON 对象 `{ sessionId, messages: [{ type:"gemini", id, model,
+///   timestamp, tokens:{input,output,thoughts,cached} }] }`；新版 Gemini CLI 写
+///   `.jsonl`（逐行记录，同 id 原位覆盖，`$set` 合并元数据，`$rewindTo` 回退），
+///   回放成同一形状后解析；同名的 `.json` 与 `.jsonl` 并存时只认 `.jsonl`。
+/// - `tokens` 是 per-message 独立值（不需要 delta）；`thoughts` 按输出计费
+///   （合并进 output_tokens），`cached` 记为 cache_read_tokens。
+fn scan_gemini(
+    home: &Path,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+    known: &mut HashMap<String, UsageRecord>,
+    scan_seen: &mut HashSet<String>,
+    scanned_by_id: &mut HashMap<String, UsageRecord>,
+    outcome: &mut SyncOutcome,
+) {
+    let tmp_dir = home.join(".gemini").join("tmp");
+    if !tmp_dir.is_dir() {
+        return;
+    }
+    let Ok(projects) = fs::read_dir(&tmp_dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for project in projects.flatten() {
+        let chats_dir = project.path().join("chats");
+        if !chats_dir.is_dir() {
+            continue;
+        }
+        let Ok(chat_files) = fs::read_dir(&chats_dir) else {
+            continue;
+        };
+        for entry in chat_files.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name_ok = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with("session-"));
+            if !name_ok {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.to_ascii_lowercase());
+            let is_jsonl = ext.as_deref() == Some("jsonl");
+            let is_json = ext.as_deref() == Some("json");
+            if !is_jsonl && !is_json {
+                continue;
+            }
+            if is_json && path.with_extension("jsonl").exists() {
+                continue;
+            }
+            files.push(path);
+        }
+    }
+    files.sort();
+    for file in files {
+        outcome.files_scanned += 1;
+        match parse_gemini_file(&file, entries, policies) {
+            Ok(records) => merge_into(&records, known, scan_seen, scanned_by_id, outcome),
+            Err(error) => push_scan_error(outcome, &file, &error),
+        }
+    }
+}
+
+fn parse_gemini_file(
+    path: &Path,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+) -> Result<Vec<UsageRecord>, String> {
+    let content = fs::read_to_string(path).map_err(|e| format!("读取失败：{e}"))?;
+    let fallback_ts = file_mtime_ms(path).unwrap_or_else(now_ms);
+    let doc = parse_gemini_document(&content).ok_or_else(|| "JSON 解析失败".to_string())?;
+    let session_id = doc
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let Some(messages) = doc.get("messages").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+
+    let mut records = Vec::new();
+    for message in messages {
+        if message.get("type").and_then(|t| t.as_str()) != Some("gemini") {
+            continue;
+        }
+        let Some(tokens) = message.get("tokens").filter(|t| t.is_object()) else {
+            continue;
+        };
+        let input = tokens.get("input").and_then(|v| v.as_u64()).unwrap_or(0);
+        let output = tokens.get("output").and_then(|v| v.as_u64()).unwrap_or(0);
+        let thoughts = tokens.get("thoughts").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cached = tokens.get("cached").and_then(|v| v.as_u64()).unwrap_or(0);
+        if input == 0 && output == 0 && thoughts == 0 && cached == 0 {
+            continue;
+        }
+        let message_id = message.get("id").and_then(|v| v.as_str()).unwrap_or("unknown");
+        let model = message
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let created_at = message
+            .get("timestamp")
+            .and_then(|v| v.as_str())
+            .and_then(parse_iso_to_ms)
+            .unwrap_or(fallback_ts);
+        let request_id = format!("gemini_session:{session_id}:{message_id}");
+        records.push(build_record(
+            request_id,
+            "gemini-sessions",
+            "Gemini CLI 会话日志",
+            "gemini",
+            model,
+            input,
+            output.saturating_add(thoughts),
+            cached,
+            0,
+            Some(input),
+            200,
+            None,
+            created_at,
+            "gemini_session",
+            entries,
+            policies,
+        ));
+    }
+    Ok(records)
+}
+
+/// 把 Gemini 会话文件还原成 `{ sessionId, ..., messages: [...] }` 形状。
+///
+/// 旧版 `.json` 整个文件就是该对象；新版 `.jsonl` 按 Gemini CLI 的回放规则：
+/// 带 `sessionId` 的行是元数据；带 `id` 的行是消息（同 id 原位覆盖）；`$set`
+/// 合并元数据（含 `messages` 时整体替换）；`$rewindTo` 删掉该条及之后的消息。
+fn parse_gemini_document(data: &str) -> Option<serde_json::Value> {
+    if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str::<serde_json::Value>(data) {
+        map.entry("messages".to_string())
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+        return Some(serde_json::Value::Object(map));
+    }
+
+    let mut metadata = serde_json::Map::new();
+    let mut messages: Vec<serde_json::Value> = Vec::new();
+    let mut seen_record = false;
+    for line in data.lines() {
+        let Ok(serde_json::Value::Object(mut record)) = serde_json::from_str::<serde_json::Value>(line)
+        else {
+            continue;
+        };
+        seen_record = true;
+        if let Some(id) = record.get("$rewindTo").and_then(|v| v.as_str()) {
+            match messages
+                .iter()
+                .position(|m| m.get("id").and_then(|v| v.as_str()) == Some(id))
+            {
+                Some(pos) => messages.truncate(pos),
+                None => messages.clear(),
+            }
+        } else if record.get("id").is_some_and(|v| v.is_string()) {
+            let id = record
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let position = messages
+                .iter()
+                .position(|m| m.get("id").and_then(|v| v.as_str()) == Some(id.as_str()));
+            match position {
+                Some(pos) => messages[pos] = serde_json::Value::Object(record),
+                None => messages.push(serde_json::Value::Object(record)),
+            }
+        } else if let Some(serde_json::Value::Object(mut set)) = record.remove("$set") {
+            if let Some(serde_json::Value::Array(list)) = set.remove("messages") {
+                messages = list;
+            }
+            metadata.extend(set);
+        } else if record.get("sessionId").is_some_and(|v| v.is_string()) {
+            if let Some(serde_json::Value::Array(list)) = record.remove("messages") {
+                messages.extend(list);
+            }
+            metadata.extend(record);
+        }
+    }
+    if !seen_record {
+        return None;
+    }
+    metadata.insert(
+        "messages".to_string(),
+        serde_json::Value::Array(messages),
+    );
+    Some(serde_json::Value::Object(metadata))
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode（~/.local/share/opencode/opencode.db，SQLite）
+// ---------------------------------------------------------------------------
+
+/// OpenCode 数据库路径（口径参考 cc-switch `opencode_config.rs`）：
+/// `OPENCODE_DB` 环境变量可覆盖（绝对路径直接用，相对路径基于数据目录）；
+/// 数据目录尊重 `XDG_DATA_HOME`，空值视为未设置；OpenCode 使用 xdg-basedir，
+/// 所有平台默认都落在 `~/.local/share/opencode`。
+fn opencode_db_path(home: &Path) -> PathBuf {
+    let data_dir = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(|xdg| PathBuf::from(xdg).join("opencode"))
+        .unwrap_or_else(|| home.join(".local").join("share").join("opencode"));
+    if let Ok(custom) = std::env::var("OPENCODE_DB") {
+        if !custom.is_empty() {
+            let path = PathBuf::from(custom);
+            if path.is_absolute() {
+                return path;
+            }
+            return data_dir.join(path);
+        }
+    }
+    data_dir.join("opencode.db")
+}
+
+fn scan_opencode(
+    home: &Path,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+    known: &mut HashMap<String, UsageRecord>,
+    scan_seen: &mut HashSet<String>,
+    scanned_by_id: &mut HashMap<String, UsageRecord>,
+    outcome: &mut SyncOutcome,
+) {
+    let db_path = opencode_db_path(home);
+    if !db_path.is_file() {
+        return;
+    }
+    outcome.files_scanned += 1;
+    match parse_opencode_db(&db_path, entries, policies) {
+        Ok(records) => merge_into(&records, known, scan_seen, scanned_by_id, outcome),
+        Err(error) => push_scan_error(outcome, &db_path, &error),
+    }
+}
+
+/// 解析 OpenCode SQLite：兼容 V1（`session` / `message`）与 V2（`session_v2` /
+/// `session_message`）两套布局，两套并存时先读 V2、同消息 id 以 V2 为准。
+///
+/// 口径参考 cc-switch `session_usage_opencode.rs`：
+/// - assistant 消息的 `data` JSON 里 `tokens.{input,output,reasoning,cache.read,cache.write}`；
+/// - 只看已完成消息（assistant 看 `time.completed`；V2 `compaction` 看 `status`）；
+/// - `model` 取 V1 `modelID` 字符串或 V2 `model.id`（也兼容纯字符串）；
+/// - 耗时优先 `time.streamed - time.created`，缺失时退回 `time.completed - time.created`。
+fn parse_opencode_db(
+    path: &Path,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+) -> Result<Vec<UsageRecord>, String> {
+    use rusqlite::{Connection, OpenFlags};
+
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("打开失败：{e}"))?;
+
+    let has_table = |table: &str| -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|value| value != 0)
+        .unwrap_or(false)
+    };
+    let has_v1 = has_table("session") && has_table("message");
+    let has_v2 = has_table("session_v2") && has_table("session_message");
+    if !has_v1 && !has_v2 {
+        return Ok(Vec::new());
+    }
+
+    let fallback_ts = file_mtime_ms(path).unwrap_or_else(now_ms);
+    // (message_id, session_id, data, type)
+    let mut rows: Vec<(String, String, String, Option<String>)> = Vec::new();
+    if has_v2 {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session_id, data, type FROM session_message \
+                 WHERE type IN ('assistant', 'compaction') ORDER BY time_created",
+            )
+            .map_err(|e| format!("查询失败：{e}"))?;
+        let mapped = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|e| format!("查询失败：{e}"))?;
+        for row in mapped.flatten() {
+            rows.push(row);
+        }
+    }
+    if has_v1 {
+        let mut stmt = conn
+            .prepare("SELECT id, session_id, data FROM message ORDER BY time_created")
+            .map_err(|e| format!("查询失败：{e}"))?;
+        let mapped = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| format!("查询失败：{e}"))?;
+        for row in mapped.flatten() {
+            let (id, session_id, data) = row;
+            rows.push((id, session_id, data, None));
+        }
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut records = Vec::new();
+    for (message_id, session_id, data_json, message_type) in rows {
+        if !seen.insert(message_id.clone()) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&data_json) else {
+            continue;
+        };
+        // V2 的 assistant 消息由 type 列标识、没有 role 字段；V1 需按 data.role 过滤。
+        if message_type.is_none()
+            && value.get("role").and_then(|v| v.as_str()) != Some("assistant")
+        {
+            continue;
+        }
+        let Some(tokens) = value.get("tokens") else { continue };
+
+        let is_completed = if message_type.as_deref() == Some("compaction") {
+            matches!(
+                value.get("status").and_then(|v| v.as_str()),
+                Some("completed") | Some("failed")
+            )
+        } else {
+            value.get("time").and_then(|t| t.get("completed")).is_some()
+        };
+        if !is_completed {
+            continue;
+        }
+
+        let input = tokens.get("input").and_then(|v| v.as_u64()).unwrap_or(0);
+        let output = tokens.get("output").and_then(|v| v.as_u64()).unwrap_or(0);
+        let reasoning = tokens.get("reasoning").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cache_read = tokens
+            .get("cache")
+            .and_then(|c| c.get("read"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let cache_write = tokens
+            .get("cache")
+            .and_then(|c| c.get("write"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if input == 0 && output == 0 && reasoning == 0 && cache_read == 0 && cache_write == 0 {
+            continue;
+        }
+
+        let model = value
+            .get("modelID")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| match value.get("model") {
+                Some(serde_json::Value::String(model)) => Some(model.clone()),
+                Some(model) => model
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                None => None,
+            })
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let time = value.get("time");
+        let created_at = time
+            .and_then(|t| t.get("created"))
+            .and_then(|v| v.as_i64())
+            .filter(|ts| *ts > 0)
+            .unwrap_or(fallback_ts);
+        let request_id = format!("opencode_session:{session_id}:{message_id}");
+        let mut record = build_record(
+            request_id,
+            "opencode-sessions",
+            "OpenCode 会话日志",
+            "opencode",
+            model,
+            input,
+            output.saturating_add(reasoning),
+            cache_read,
+            cache_write,
+            Some(input),
+            200,
+            None,
+            created_at,
+            "opencode_session",
+            entries,
+            policies,
+        );
+        if let Some(time) = time {
+            let start = time.get("created").and_then(|v| v.as_i64()).unwrap_or(0);
+            let end = time
+                .get("streamed")
+                .and_then(|v| v.as_i64())
+                .filter(|end| *end > start)
+                .or_else(|| time.get("completed").and_then(|v| v.as_i64()));
+            if let Some(end) = end {
+                if start > 0 && end > start {
+                    record.latency_ms = Some((end - start) as u64);
+                }
+            }
+        }
+        records.push(record);
+    }
+    Ok(records)
+}
+
+// ---------------------------------------------------------------------------
+// 公共构造
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn build_record(
+    request_id: String,
+    provider_id: &str,
+    provider_name: &str,
+    app_type: &str,
+    model: String,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_creation_tokens: u64,
+    fresh_input_tokens: Option<u64>,
+    status_code: u32,
+    error_message: Option<String>,
+    created_at: i64,
+    data_source: &str,
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+) -> UsageRecord {
+    let cost = cost_breakdown_with_v4_overrides(
+        policies,
+        entries,
+        &model,
+        app_type,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_creation_tokens,
+    );
+    UsageRecord {
+        request_id,
+        provider_id: provider_id.to_string(),
+        provider_name: provider_name.to_string(),
+        app_type: app_type.to_string(),
+        model,
+        request_model: None,
+        pricing_model: cost.pricing_model,
+        input_tokens,
+        fresh_input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_creation_tokens,
+        input_cost_usd: cost.input_cost,
+        output_cost_usd: cost.output_cost,
+        cache_read_cost_usd: cost.cache_read_cost,
+        cache_creation_cost_usd: cost.cache_creation_cost,
+        total_cost_usd: cost.total_cost,
+        latency_ms: None,
+        status_code,
+        error_message,
+        created_at,
+        data_source: data_source.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::usage_stats_model::RecordsSnapshot;
+    use std::fs;
+
+    fn write_file(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn claude_assistant_usage_parsed_and_collapsed_by_message_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-a.jsonl");
+        // 同一 message.id 两条流式快照：第二条 output 更大且有 stop_reason，应被选中。
+        let line1 = r#"{"type":"assistant","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50},"stop_reason":null},"timestamp":"2026-12-18T10:00:00Z"}"#;
+        let line2 = r#"{"type":"assistant","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":100,"output_tokens":120,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50},"stop_reason":"end_turn"},"timestamp":"2026-12-18T10:00:01Z"}"#;
+        let line3 = r#"{"type":"user","message":{"role":"user","content":"hi"},"timestamp":"2026-12-18T09:59:59Z"}"#;
+        write_file(&file, &format!("{line1}\n{line2}\n{line3}\n"));
+
+        let entries = merge_pricing(&[]);
+        let records = parse_claude_file(&file, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 1);
+        let r = &records[0];
+        assert_eq!(r.request_id, "claude-session:msg_1");
+        assert_eq!(r.app_type, "claude-code");
+        assert_eq!(r.provider_id, "claude-code-sessions");
+        assert_eq!(r.model, "claude-sonnet-4-6");
+        assert_eq!(r.input_tokens, 100);
+        assert_eq!(r.output_tokens, 120);
+        assert_eq!(r.cache_read_tokens, 1000);
+        assert_eq!(r.cache_creation_tokens, 50);
+        assert_eq!(r.status_code, 200);
+        assert_eq!(r.created_at, parse_iso_to_ms("2026-12-18T10:00:01Z").unwrap());
+        // 成本按内置价计算（input 3 / output 15 / cache read 0.30 / cache write 3.75 每百万）。
+        assert!(r.total_cost_usd > 0.0);
+        assert_eq!(r.pricing_model.as_deref(), Some("claude-sonnet-4-6"));
+    }
+
+    #[test]
+    fn claude_bad_lines_skipped_and_error_message_extracted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-b.jsonl");
+        let bad = "{not json";
+        let err = r#"{"type":"assistant","message":{"id":"msg_err","model":"claude-sonnet-4-6","is_error":true,"content":[{"type":"text","text":"API rate limit reached"}],"usage":{"input_tokens":10,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"timestamp":"2026-12-18T11:00:00Z"}"#;
+        write_file(&file, &format!("{bad}\n{err}\n"));
+        let entries = merge_pricing(&[]);
+        let records = parse_claude_file(&file, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].status_code, 500);
+        assert!(records[0].error_message.as_deref().unwrap().contains("rate limit"));
+    }
+
+    #[test]
+    fn codex_last_token_usage_used_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rollout-1.jsonl");
+        let line = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-4o","last_token_usage":{"input_tokens":200,"cached_input_tokens":50,"output_tokens":30,"reasoning_output_tokens":10},"total_token_usage":{"input_tokens":200,"cached_input_tokens":50,"output_tokens":40}}},"timestamp":"2026-12-18T12:00:00Z"}"#;
+        write_file(&file, line);
+        let entries = merge_pricing(&[]);
+        let records = parse_codex_file(&file, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 1);
+        let r = &records[0];
+        assert_eq!(r.app_type, "codex");
+        assert_eq!(r.provider_id, "codex-sessions");
+        assert_eq!(r.model, "gpt-4o");
+        assert_eq!(r.input_tokens, 200);
+        assert_eq!(r.cache_read_tokens, 50);
+        assert_eq!(r.output_tokens, 40); // output + reasoning
+        assert_eq!(r.status_code, 200);
+    }
+
+    #[test]
+    fn codex_cumulative_total_deltas_do_not_double_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rollout-2.jsonl");
+        // 第一条只有累计快照（首个 total 不当增量）；第二条累计增长 100→160，差分 60。
+        let l1 = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":20}}},"timestamp":"2026-12-18T12:00:00Z"}"#;
+        let l2 = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":160,"cached_input_tokens":0,"output_tokens":30}}},"timestamp":"2026-12-18T12:01:00Z"}"#;
+        write_file(&file, &format!("{l1}\n{l2}\n"));
+        let entries = merge_pricing(&[]);
+        let records = parse_codex_file(&file, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 1, "只有第二条产生差分记录");
+        assert_eq!(records[0].input_tokens, 60);
+        assert_eq!(records[0].output_tokens, 10);
+    }
+
+    #[test]
+    fn sync_end_to_end_dedup_and_counts() {
+        let home = tempfile::tempdir().unwrap();
+        let store_base = tempfile::tempdir().unwrap();
+        let claude_file = home.path().join(".claude/projects/proj/session.jsonl");
+        write_file(
+            &claude_file,
+            r#"{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"timestamp":"2026-12-18T10:00:00Z"}"#,
+        );
+        let codex_file = home.path().join(".codex/sessions/2026/12/18/rollout.jsonl");
+        write_file(
+            &codex_file,
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-4o","last_token_usage":{"input_tokens":20,"cached_input_tokens":0,"output_tokens":8}}},"timestamp":"2026-12-18T11:00:00Z"}"#,
+        );
+
+        let store = UsageStore::new(store_base.path());
+        let outcome = scan_and_merge(&store, home.path()).unwrap();
+        assert_eq!(outcome.files_scanned, 2);
+        assert_eq!(outcome.imported, 2);
+        assert_eq!(outcome.skipped, 0);
+        assert!(outcome.errors.is_empty());
+
+        // 第二次同步：全部命中去重。
+        let outcome2 = scan_and_merge(&store, home.path()).unwrap();
+        assert_eq!(outcome2.imported, 0);
+        assert_eq!(outcome2.skipped, 2);
+        assert_eq!(outcome2.files_scanned, 2);
+
+        let snapshot = store.load_records();
+        assert_eq!(snapshot.records.len(), 2);
+        assert!(snapshot.last_sync.is_some());
+    }
+
+    #[test]
+    fn sync_missing_agent_dirs_is_empty_success() {
+        let home = tempfile::tempdir().unwrap();
+        let store_base = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(store_base.path());
+        let outcome = scan_and_merge(&store, home.path()).unwrap();
+        assert_eq!(outcome.files_scanned, 0);
+        assert_eq!(outcome.imported, 0);
+        assert!(outcome.errors.is_empty());
+    }
+
+    fn with_clean_opencode_env<T>(f: impl FnOnce() -> T) -> T {
+        // 测试期间清掉可能影响路径解析的环境变量，保证解析到临时 home 下的 db。
+        let prev_db = std::env::var("OPENCODE_DB").ok();
+        let prev_xdg = std::env::var("XDG_DATA_HOME").ok();
+        std::env::remove_var("OPENCODE_DB");
+        std::env::remove_var("XDG_DATA_HOME");
+        let result = f();
+        if let Some(value) = prev_db {
+            std::env::set_var("OPENCODE_DB", value);
+        }
+        if let Some(value) = prev_xdg {
+            std::env::set_var("XDG_DATA_HOME", value);
+        }
+        result
+    }
+
+    #[test]
+    fn gemini_json_session_imported_with_thoughts_and_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let store_base = tempfile::tempdir().unwrap();
+        let file = home.path().join(".gemini/tmp/hash1/chats/session-2026-12-18.json");
+        let doc = r#"{"sessionId":"gem-1","messages":[
+            {"type":"user","id":"u1","content":"hi"},
+            {"type":"gemini","id":"g1","model":"gemini-2.5-pro","timestamp":"2026-12-18T10:00:00Z","tokens":{"input":1000,"output":200,"thoughts":50,"cached":400}},
+            {"type":"gemini","id":"g2","model":"gemini-2.5-pro","timestamp":"2026-12-18T10:01:00Z","tokens":{"input":0,"output":0,"thoughts":0,"cached":0}}
+        ]}"#;
+        write_file(&file, doc);
+        let store = UsageStore::new(store_base.path());
+        let outcome = with_clean_opencode_env(|| scan_and_merge(&store, home.path())).unwrap();
+        assert_eq!(outcome.files_scanned, 1);
+        assert_eq!(outcome.imported, 1);
+        let snapshot = store.load_records();
+        let r = &snapshot.records[0];
+        assert_eq!(r.request_id, "gemini_session:gem-1:g1");
+        assert_eq!(r.app_type, "gemini");
+        assert_eq!(r.provider_id, "gemini-sessions");
+        assert_eq!(r.model, "gemini-2.5-pro");
+        assert_eq!(r.input_tokens, 1000);
+        assert_eq!(r.output_tokens, 250); // output + thoughts
+        assert_eq!(r.cache_read_tokens, 400);
+        assert_eq!(r.created_at, parse_iso_to_ms("2026-12-18T10:00:00Z").unwrap());
+    }
+
+    #[test]
+    fn gemini_jsonl_replay_handles_upsert_and_rewind() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-1.jsonl");
+        let lines = [
+            r#"{"sessionId":"gem-2","projectHash":"h"}"#,
+            r#"{"id":"g1","type":"gemini","model":"gemini-2.5-pro","timestamp":"2026-12-18T10:00:00Z","tokens":{"input":100,"output":10,"thoughts":0,"cached":0}}"#,
+            r#"{"id":"g1","type":"gemini","model":"gemini-2.5-pro","timestamp":"2026-12-18T10:00:00Z","tokens":{"input":100,"output":90,"thoughts":10,"cached":0}}"#,
+            r#"{"id":"g2","type":"gemini","model":"gemini-2.5-pro","timestamp":"2026-12-18T10:05:00Z","tokens":{"input":999,"output":999,"thoughts":0,"cached":0}}"#,
+            r#"{"$rewindTo":"g2"}"#,
+        ];
+        write_file(&file, &lines.join("\n"));
+        let entries = merge_pricing(&[]);
+        let records = parse_gemini_file(&file, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 1, "g2 被 rewind 删掉，g1 被同 id 覆盖");
+        assert_eq!(records[0].request_id, "gemini_session:gem-2:g1");
+        assert_eq!(records[0].output_tokens, 100); // 90 + 10 thoughts
+    }
+
+    #[test]
+    fn opencode_v1_sqlite_assistant_messages_parsed() {
+        use rusqlite::Connection;
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("opencode.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER);
+                 CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    "m1",
+                    "s1",
+                    1000_i64,
+                    2000_i64,
+                    r#"{"role":"assistant","modelID":"deepseek-chat","tokens":{"input":1000,"output":200,"reasoning":50,"cache":{"read":300,"write":20}},"time":{"created":1000,"completed":2600,"streamed":1800}}"#
+                ],
+            )
+            .unwrap();
+            // 用户消息：跳过
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params!["m2", "s1", 1000_i64, 2000_i64, r#"{"role":"user","tokens":{"input":999,"output":0}}"#],
+            )
+            .unwrap();
+            // 未完成（无 time.completed）：跳过
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params!["m3", "s1", 1000_i64, 2000_i64, r#"{"role":"assistant","modelID":"deepseek-chat","tokens":{"input":10,"output":0},"time":{"created":3000}}"#],
+            )
+            .unwrap();
+        }
+        let entries = merge_pricing(&[]);
+        let records = parse_opencode_db(&db_path, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 1);
+        let r = &records[0];
+        assert_eq!(r.request_id, "opencode_session:s1:m1");
+        assert_eq!(r.app_type, "opencode");
+        assert_eq!(r.provider_id, "opencode-sessions");
+        assert_eq!(r.model, "deepseek-chat");
+        assert_eq!(r.input_tokens, 1000);
+        assert_eq!(r.output_tokens, 250); // output + reasoning
+        assert_eq!(r.cache_read_tokens, 300);
+        assert_eq!(r.cache_creation_tokens, 20);
+        assert_eq!(r.latency_ms, Some(800)); // streamed - created
+        assert_eq!(r.created_at, 1000);
+    }
+
+    #[test]
+    fn opencode_v2_sqlite_message_type_and_model_object() {
+        use rusqlite::Connection;
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("opencode.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_updated INTEGER);
+                 CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session_message (id, session_id, type, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    "m1",
+                    "s2",
+                    "assistant",
+                    1000_i64,
+                    2000_i64,
+                    r#"{"model":{"id":"claude-sonnet-4-5","providerID":"anthropic"},"tokens":{"input":500,"output":100},"time":{"created":1000,"completed":1500}}"#
+                ],
+            )
+            .unwrap();
+            // V2 compaction：没有 time.completed，用 status 判终态
+            conn.execute(
+                "INSERT INTO session_message (id, session_id, type, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    "m2",
+                    "s2",
+                    "compaction",
+                    3000_i64,
+                    4000_i64,
+                    r#"{"status":"completed","model":"claude-haiku-4-5","tokens":{"input":200,"output":20},"time":{"created":3000}}"#
+                ],
+            )
+            .unwrap();
+        }
+        let entries = merge_pricing(&[]);
+        let records = parse_opencode_db(&db_path, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 2);
+        let m1 = records.iter().find(|r| r.request_id == "opencode_session:s2:m1").unwrap();
+        assert_eq!(m1.model, "claude-sonnet-4-5");
+        assert_eq!(m1.output_tokens, 100);
+        assert_eq!(m1.latency_ms, Some(500));
+        let m2 = records.iter().find(|r| r.request_id == "opencode_session:s2:m2").unwrap();
+        assert_eq!(m2.model, "claude-haiku-4-5");
+        assert_eq!(m2.input_tokens, 200);
+    }
+
+    #[test]
+    fn opencode_db_path_respects_home_and_env() {
+        with_clean_opencode_env(|| {
+            let home = Path::new("C:/Users/demo");
+            let path = opencode_db_path(home);
+            assert!(path.ends_with("opencode/opencode.db") || path.ends_with("opencode\\opencode.db"));
+            assert!(path.to_string_lossy().contains("demo"));
+        });
+    }
+
+    // ---- codex 模型识别（回归 unknown 模型问题）----
+
+    #[test]
+    fn codex_model_from_value_extracts_all_known_locations() {
+        let cases: Vec<(&str, &str)> = vec![
+            (r#"{"payload":{"model":"gpt-6-luna"}}"#, "gpt-6-luna"),
+            (r#"{"model":"gpt-6-astra"}"#, "gpt-6-astra"),
+            (r#"{"payload":{"info":{"model_name":"gpt-6.2-sol"}}}"#, "gpt-6.2-sol"),
+            (r#"{"payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6-luna"}}}"#, "gpt-6-luna"),
+            (r#"{"payload":{"thread_settings_applied":{"model":"legacy-model"}}}"#, "legacy-model"),
+            (r#"{"payload":{"turn_context":{"model":"gpt-6.1-terra"}}}"#, "gpt-6.1-terra"),
+            (r#"{"payload":{"turn_context":{"info":{"model":"gpt-6.3-astra"}}}}"#, "gpt-6.3-astra"),
+        ];
+        for (json, expected) in cases {
+            let value: serde_json::Value = serde_json::from_str(json).unwrap();
+            assert_eq!(
+                codex_model_from_value(&value).as_deref(),
+                Some(expected),
+                "json={json}"
+            );
+        }
+        // 不含模型的事件返回 None（由调用方回退 current_model）。
+        let value: serde_json::Value = serde_json::from_str(r#"{"type":"response_item","payload":{"type":"message"}}"#).unwrap();
+        assert_eq!(codex_model_from_value(&value), None);
+    }
+
+    #[test]
+    fn codex_token_usage_record_new_format_parsed_with_model_and_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rollout-new.jsonl");
+        // 新版 codex：顶层 token_usage_record，payload.model + payload.usage 直出。
+        let line = r#"{"type":"token_usage_record","timestamp":"2026-12-21T01:21:28.112Z","payload":{"model":"gpt-6-luna","usage":{"input_tokens":1000,"cached_input_tokens":800,"cache_write_input_tokens":0,"output_tokens":100,"reasoning_output_tokens":20,"total_tokens":1100}}}"#;
+        write_file(&file, line);
+        let entries = merge_pricing(&[]);
+        let records = parse_codex_file(&file, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 1);
+        let r = &records[0];
+        assert_eq!(r.model, "gpt-6-luna");
+        assert_eq!(r.input_tokens, 1000);
+        assert_eq!(r.cache_read_tokens, 800);
+        assert_eq!(r.output_tokens, 120); // output + reasoning（本仓库口径）
+        assert!(r.total_cost_usd > 0.0, "gpt-6-luna 应按内置价非零计费");
+        assert_eq!(r.pricing_model.as_deref(), Some("gpt-6-luna"));
+    }
+
+    #[test]
+    fn codex_cross_line_model_from_thread_settings_when_token_event_lacks_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rollout-cross.jsonl");
+        // 第 1 行 thread_settings_applied 携带模型；第 2 行 token_count 事件本身无 model。
+        let l1 = r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6-luna","service_tier":"default"}},"timestamp":"2026-12-21T09:21:27.000Z"}"#;
+        let l2 = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":100}}},"timestamp":"2026-12-21T09:21:28.000Z"}"#;
+        write_file(&file, &format!("{l1}\n{l2}\n"));
+        let entries = merge_pricing(&[]);
+        let records = parse_codex_file(&file, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].model, "gpt-6-luna", "跨事件 current_model 应补全模型");
+        assert!(records[0].total_cost_usd > 0.0);
+    }
+
+    /// 构造一条旧版本落盘的零成本记录（用于存量回填测试）。
+    fn seed_legacy_record(
+        request_id: &str,
+        app_type: &str,
+        model: &str,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+    ) -> UsageRecord {
+        UsageRecord {
+            request_id: request_id.to_string(),
+            provider_id: "legacy".into(),
+            provider_name: "Legacy".into(),
+            app_type: app_type.to_string(),
+            model: model.to_string(),
+            request_model: None,
+            pricing_model: None,
+            input_tokens: input,
+            fresh_input_tokens: None,
+            output_tokens: output,
+            cache_read_tokens: cache_read,
+            cache_creation_tokens: 0,
+            input_cost_usd: 0.0,
+            output_cost_usd: 0.0,
+            cache_read_cost_usd: 0.0,
+            cache_creation_cost_usd: 0.0,
+            total_cost_usd: 0.0,
+            latency_ms: None,
+            status_code: 200,
+            error_message: None,
+            created_at: 1,
+            data_source: "test".into(),
+        }
+    }
+
+    #[test]
+    fn sync_reconciles_legacy_unknown_codex_records_with_model_and_cost() {
+        let home = tempfile::tempdir().unwrap();
+        let store_base = tempfile::tempdir().unwrap();
+        let codex_file = home.path().join(".codex/sessions/2026/12/21/rollout-legacy.jsonl");
+        let l1 = r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6-luna"}},"timestamp":"2026-12-21T09:21:27.000Z"}"#;
+        let l2 = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":100}}},"timestamp":"2026-12-21T09:21:28.000Z"}"#;
+        write_file(&codex_file, &format!("{l1}\n{l2}\n"));
+
+        let store = UsageStore::new(store_base.path());
+        let request_id = "codex-session:rollout-legacy.jsonl:L2";
+        let snapshot = RecordsSnapshot {
+            version: 1,
+            last_sync: None,
+            records: vec![seed_legacy_record(request_id, "codex", "unknown", 1000, 100, 800)],
+        };
+        store.save_records(&snapshot).unwrap();
+
+        let outcome = scan_and_merge(&store, home.path()).unwrap();
+        assert_eq!(outcome.imported, 0, "旧记录已存在，不应重复导入");
+        assert_eq!(outcome.reconciled, 1, "unknown 旧记录应被回填");
+
+        let loaded = store.load_records();
+        let r = loaded
+            .records
+            .iter()
+            .find(|r| r.request_id == request_id)
+            .unwrap();
+        assert_eq!(r.model, "gpt-6-luna");
+        assert_eq!(r.pricing_model.as_deref(), Some("gpt-6-luna"));
+        assert!(r.total_cost_usd > 0.0, "回填后成本必须非零，got {}", r.total_cost_usd);
+    }
+
+    #[test]
+    fn sync_reprices_zero_cost_deepseek_records_after_pricing_added() {
+        let home = tempfile::tempdir().unwrap();
+        let store_base = tempfile::tempdir().unwrap();
+        let claude_file = home.path().join(".claude/projects/proj/session-ds.jsonl");
+        write_file(
+            &claude_file,
+            r#"{"type":"assistant","message":{"id":"msg_ds","model":"deepseek-v4.1-flash","usage":{"input_tokens":1000000,"output_tokens":1000000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"timestamp":"2026-12-21T10:00:00Z"}"#,
+        );
+
+        let store = UsageStore::new(store_base.path());
+        let request_id = "claude-session:msg_ds";
+        let snapshot = RecordsSnapshot {
+            version: 1,
+            last_sync: None,
+            records: vec![seed_legacy_record(
+                request_id,
+                "claude-code",
+                "deepseek-v4.1-flash",
+                1_000_000,
+                1_000_000,
+                0,
+            )],
+        };
+        store.save_records(&snapshot).unwrap();
+
+        let outcome = scan_and_merge(&store, home.path()).unwrap();
+        assert_eq!(outcome.imported, 0);
+        assert_eq!(outcome.reconciled, 1);
+
+        let loaded = store.load_records();
+        let r = loaded
+            .records
+            .iter()
+            .find(|r| r.request_id == request_id)
+            .unwrap();
+        // deepseek-v4.1-flash: input 0.3 + output 1.2 = 1.5 USD / 百万 token。
+        assert!((r.total_cost_usd - 1.5).abs() < 1e-6, "got {}", r.total_cost_usd);
+        assert_eq!(r.pricing_model.as_deref(), Some("deepseek-v4.1-flash"));
+    }
+
+    fn priced_entry(
+        model: &str,
+        input_per_million: &str,
+        output_per_million: &str,
+        cache_read_per_million: &str,
+        cache_write_per_million: &str,
+    ) -> PricingEntry {
+        PricingEntry {
+            model_id: model.to_string(),
+            display_name: model.to_string(),
+            input_cost_per_million: input_per_million.to_string(),
+            output_cost_per_million: output_per_million.to_string(),
+            cache_read_cost_per_million: cache_read_per_million.to_string(),
+            cache_creation_cost_per_million: cache_write_per_million.to_string(),
+        }
+    }
+
+    #[test]
+    fn reprice_recomputes_cost_after_price_change() {
+        let store_base = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(store_base.path());
+        let request_id = "claude-session:msg_reprice";
+        let snapshot = RecordsSnapshot {
+            version: 1,
+            last_sync: None,
+            records: vec![seed_legacy_record(
+                request_id,
+                "claude-code",
+                "claude-sonnet-4-6",
+                1_000,
+                100,
+                1_000,
+            )],
+        };
+        store.save_records(&snapshot).unwrap();
+
+        // 新价表：input 6 / output 30 / cache read 0.6 / cache write 7.5（每百万 tokens）。
+        let entries = vec![priced_entry("claude-sonnet-4-6", "6", "30", "0.6", "7.5")];
+        let repriced = reprice_all_records(&store, &entries, &serde_json::Value::Null).unwrap();
+
+        assert_eq!(repriced, 1, "有 token 且模型可识别的记录必须被重算");
+        let loaded = store.load_records();
+        let r = loaded.records.iter().find(|r| r.request_id == request_id).unwrap();
+        // seed 记录 cache_creation_tokens=0：成本 = 1000/1e6*6 + 100/1e6*30 + 1000/1e6*0.6
+        let expected = 0.006 + 0.003 + 0.0006;
+        assert!((r.total_cost_usd - expected).abs() < 1e-9, "got {}", r.total_cost_usd);
+        assert_eq!(r.pricing_model.as_deref(), Some("claude-sonnet-4-6"));
+    }
+
+    #[test]
+    fn reprice_leaves_unknown_model_and_tokenless_records_at_zero() {
+        let store_base = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(store_base.path());
+        let snapshot = RecordsSnapshot {
+            version: 1,
+            last_sync: None,
+            records: vec![
+                // 模型未知：不臆造成本。
+                seed_legacy_record("rid-unknown", "codex", "unknown", 1_000, 100, 0),
+                // 无 token：无可计价基数。
+                seed_legacy_record("rid-empty", "claude-code", "claude-sonnet-4-6", 0, 0, 0),
+            ],
+        };
+        store.save_records(&snapshot).unwrap();
+
+        let entries = vec![priced_entry("claude-sonnet-4-6", "6", "30", "0.6", "7.5")];
+        let repriced = reprice_all_records(&store, &entries, &serde_json::Value::Null).unwrap();
+
+        assert_eq!(repriced, 0, "未知模型 / 无 token 记录不得改写成非零成本");
+        for r in store.load_records().records.iter() {
+            assert_eq!(r.total_cost_usd, 0.0);
+        }
+    }
+}

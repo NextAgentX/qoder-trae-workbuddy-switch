@@ -154,6 +154,16 @@ export function formatCredits(value: number): string {
 }
 
 /**
+ * 旧版账号卡消费的积分结果：在 `CreditExpiry` 基础上补后端 `credit_result.unlimited`
+ * （WorkBuddy 企业 `limitNum=-1` 不限额，见 `crates/buddy-switch-core/src/modules/credits.rs`）。
+ *
+ * `CreditExpiry` 本体定义在 `src/lib/types/checkin.ts`（经 `@/lib/types` barrel 转出）。
+ * 本轮为最小改动、不触碰共享类型文件，仅在本组件内做可选字段扩展；
+ * 父级传入的 `CreditExpiry` 因 `unlimited` 可选而天然可赋值。
+ */
+type AccountCardCredit = CreditExpiry & { unlimited?: boolean };
+
+/**
  * 「今日 Token」的**诚实**展示串（卡片与表格**同一份**实现，避免两处口径漂移）。
  *
  * 四条边界（见 `AccountTokenTodayResponse`）：
@@ -388,7 +398,7 @@ interface Props {
   todayCheckedIn?: boolean;
   /** 今日旅行状态（undefined=查询中/未知，不渲染标签） */
   travelStatus?: TravelStatus;
-  credit?: CreditExpiry;
+  credit?: AccountCardCredit;
   creditLoading?: boolean;
   creditPriority?: boolean;
   workbuddyActive?: boolean;
@@ -575,7 +585,8 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
    * 原型同步去掉了分母（`demo-app.js` 的 `.acct-metrics`）。
    *
    * 三项都来自**真实数据源**，逐项按诚实边界渲染：
-   * - **积分 剩余值**：取 `credit.totalRemaining`（可用口径，已剔除过期包）；未就绪 ⇒ 渲染「—」；
+   * - **积分 指标值**（三态）：`credit.ok && credit.unlimited`（企业 `limitNum=-1`）⇒ 渲染「不限额」，
+   *   不落入数值 / 占用显示 0；否则取 `credit.totalRemaining`（可用口径，已剔除过期包）；未就绪 ⇒ 渲染「—」；
    * - **今日 Token**：`get_account_token_today` 按账号聚合；账号**缺席** ⇒ 「—」（**绝不当 0**）；
    *   网关日志的**今日**部分可能被裁（`todayTokensTruncated`）⇒ 下界 `≥N`，明细与下界说明放 tooltip；
    *   客户端 / 网关**两侧都非零** ⇒ 明细追加「可能重复计数」说明（两条独立记录，无 join 键可去重）；
@@ -600,6 +611,12 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
    */
   const metricCreditCurrent =
     credit?.ok && typeof credit.totalRemaining === "number" ? credit.totalRemaining : null;
+  /**
+   * 企业不限额（后端 `credit_result.unlimited === true`，WorkBuddy `limitNum=-1`）。
+   * 不限额时后端刻意把 `totalRemaining` 置为 null / 0，指标行必须优先显示「不限额」，
+   * 不能走 `metricCreditCurrent` 数值分支把它渲染成 0。
+   */
+  const metricCreditUnlimited = credit?.ok === true && credit.unlimited === true;
   /** 「最后使用」：仅当有真实的 `lastUsedAt`（epoch 毫秒）才渲染该项；否则整项省略。 */
   const lastUsedAt = typeof account.lastUsedAt === "number" && account.lastUsedAt > 0 ? account.lastUsedAt : null;
 
@@ -614,7 +631,11 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
     <div className="flex min-w-0 gap-[14px] text-[11.5px] text-muted-foreground">
       <span>
         {t("wbAccounts.card.metric.credits")}{" "}
-        {metricCreditCurrent === null ? (
+        {metricCreditUnlimited ? (
+          <b className="font-semibold tabular-nums text-foreground">
+            {t("wbAccounts.card.metric.creditsUnlimited")}
+          </b>
+        ) : metricCreditCurrent === null ? (
           <b className="font-semibold tabular-nums text-foreground">—</b>
         ) : (
           <b className="font-semibold tabular-nums text-foreground">

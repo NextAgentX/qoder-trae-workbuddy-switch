@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-core"
-version = "2026.12.171100"
+version = "2026.12.211808"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -533,6 +533,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rsa",
  "rusqlite",
+ "ruzstd",
  "scrypt",
  "serde",
  "serde_json",
@@ -548,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-gateway"
-version = "2026.12.171100"
+version = "2026.12.211808"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -569,14 +570,18 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-rust"
-version = "2026.12.171100"
+version = "2026.12.211808"
 dependencies = [
+ "axum",
  "buddy-switch-core",
  "buddy-switch-gateway",
  "buddy-switch-vault",
+ "chrono",
+ "futures-util",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tauri",
@@ -593,12 +598,15 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-server"
-version = "2026.12.171100"
+version = "2026.12.211808"
 dependencies = [
  "axum",
  "buddy-switch-core",
  "buddy-switch-gateway",
  "buddy-switch-vault",
+ "chrono",
+ "futures-util",
+ "reqwest 0.12.28",
  "rusqlite",
  "rust-embed",
  "serde_json",
@@ -608,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-vault"
-version = "2026.12.171100"
+version = "2026.12.211808"
 dependencies = [
  "rusqlite",
 ]
@@ -4281,6 +4289,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5830,6 +5847,12 @@ dependencies = [
  "thiserror 1.0.69",
  "utf-8",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typeid"

@@ -1,0 +1,74 @@
+/* v13 Agent 绑定页行内控件样式：仅作用于 AgentBindingTab，不修改全局 v4.css。 */
+#v4-app [data-role="agent-binding-tab"] .ag-body-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.2fr) minmax(190px, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+  margin-top: 10px;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-field-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-fg);
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-model-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 草稿相对台账有改动时，主按钮高亮（原型「改动后按钮可用并高亮」）。 */
+#v4-app [data-role="agent-binding-tab"] .ag-apply-btn.is-dirty {
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--primary) 38%, transparent);
+  border-color: var(--primary);
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-block-hint {
+  margin-top: 6px;
+  color: var(--warning);
+}
+
+/* 解绑抽屉里的「同时吊销专用 Key」复选行（对齐原型 .pv-check）。 */
+#v4-app [data-role="agent-binding-tab"] .ag-revoke-check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 10px;
+  cursor: pointer;
+  font-size: 12.2px;
+  line-height: 1.55;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-revoke-check input {
+  margin-top: 2px;
+  flex: 0 0 auto;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-revoke-check small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted-fg);
+  font-size: 11px;
+}
+
+@media (max-width: 760px) {
+  #v4-app [data-role="agent-binding-tab"] .ag-body-grid {
+    grid-template-columns: 1fr;
+  }
+}

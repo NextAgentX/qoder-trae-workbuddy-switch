@@ -118,17 +118,14 @@ struct OAuthClientFile {
 
 /// 取非空字符串，否则回落默认值。
 fn pick(value: Option<String>, fallback: &str) -> String {
-    value
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| fallback.to_string())
+    // A4-08：收敛到 modules::jsonutil::pick_nonempty。
+    crate::modules::jsonutil::pick_nonempty(value, fallback)
 }
 
 /// 取非空字符串；缺省 / 空串 / 纯空白一律视为「没配」。
 fn pick_opt(value: Option<String>) -> Option<String> {
-    value
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
+    // A4-08：收敛到 modules::jsonutil::pick_opt。
+    crate::modules::jsonutil::pick_opt(value)
 }
 
 /// 解析外置配置文本；字段缺省 / 空串 / 整份损坏一律回落默认值。

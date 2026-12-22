@@ -4,7 +4,8 @@ import { toast } from "sonner";
 
 import { Icon } from "./ui";
 import { useV4Store } from "./store";
-import { useV4Accounts } from "./useAccountsData";
+import { useV4AccountsShared as useV4Accounts } from "./useAccountsData";
+import { DemoBadge } from "./features/shared/DemoBadge";
 
 function useV4Set() {
   const s = useV4Store(useShallow((x) => ({
@@ -247,11 +248,11 @@ function wbDiagnostics() {
           <div className="v4-ok-row"><span className="ico"><Icon name="check" size={12} /></span><span>客户端数据目录可读：WorkBuddy</span></div>
           <div className="v4-ok-row"><span className="ico"><Icon name="check" size={12} /></span><span>凭据存储：系统钥匙串可用</span></div>
         </div>
-        <div className="card-head" style={{ borderTop: "1px solid var(--border)" }}><h3>体检报告</h3><span className={`chip ${doctorDone ? "ok" : ""}`}>{doctorDone ? "已生成" : "未生成"}</span><span className="grow" /><button type="button" className="btn sm" data-write="" data-act="v4-action|doctor" onClick={() => { if (ctx.guard()) { setDoctorDone(true); ctx.addAudit("诊断", "生成 WorkBuddy 体检报告", "成功"); toast("体检报告已生成：3 / 3 通过"); } }}>生成体检报告</button></div>
+        <div className="card-head" style={{ borderTop: "1px solid var(--border)" }}><h3>体检报告</h3><DemoBadge /><span className={`chip ${doctorDone ? "ok" : ""}`}>{doctorDone ? "已生成" : "未生成"}</span><span className="grow" /><button type="button" className="btn sm" data-write="" data-act="v4-action|doctor" onClick={() => { if (ctx.guard()) { setDoctorDone(true); ctx.addAudit("诊断", "生成 WorkBuddy 体检报告", "成功"); toast("体检报告已生成：3 / 3 通过"); } }}>生成体检报告</button></div>
         <div className="v4-note">报告只包含脱敏摘要；是否包含日志与配置由诊断包勾选项决定。</div>
       </section>
       <section className="card">
-        <div className="card-head"><h3>危险操作</h3><span className="chip warn">写操作 · 需确认</span></div>
+        <div className="card-head"><h3>危险操作</h3><DemoBadge /><span className="chip warn">写操作 · 需确认</span></div>
         <div className="v4-field"><div style={{ display: "flex", alignItems: "center", gap: 10 }}><div style={{ flex: 1 }}><div className="v4-label">导出脱敏诊断包</div><div className="v4-help">原值 0 落盘；可选日志 / 配置 / 运行状态，只写本地。</div></div><button type="button" className="btn sm" data-write="" data-act="v4-action|diag" onClick={() => { if (ctx.guard()) { setDiagDone(true); ctx.addAudit("诊断", "生成 WorkBuddy 脱敏诊断包", "成功"); toast("诊断包已生成到本地 · 原值 0 命中"); } }}>生成</button></div></div>
         <div className="v4-field"><div style={{ display: "flex", alignItems: "center", gap: 10 }}><div style={{ flex: 1 }}><div className="v4-label">重置客户端状态</div><div className="v4-help">不影响账号库；操作前二次确认并写入审计。</div></div><button type="button" className="btn sm danger" data-write="" data-act="v4-toast|危险操作需要二次确认" onClick={() => { if (ctx.guard()) { ctx.addAudit("诊断", "重置客户端状态需二次确认", "待确认"); toast("危险操作需要二次确认"); } }}>重置…</button></div></div>
         {diagDone ? <div className="v4-note"><span className="chip ok">诊断包已生成到本地</span> 仅含勾选项 · 原值 0 命中</div> : null}
@@ -285,7 +286,7 @@ function wbStorage() {
   const [cleared, setCleared] = useState(false);
   return (
     <section className="card">
-      <div className="card-head"><h3>缓存与存储</h3><span className={`chip ${cleared ? "ok" : ""}`}>{cleared ? "已清理" : "占用 218 MB"}</span><span className="grow" /><button type="button" className="btn sm" data-write="" data-act="v4-action|cache" onClick={() => { if (ctx.guard()) { setCleared(true); ctx.addAudit("存储", "清理 WorkBuddy 缓存与过期日志", "成功"); toast("缓存已清理：释放 218 MB"); } }}>清理缓存</button></div>
+      <div className="card-head"><h3>缓存与存储</h3><DemoBadge /><span className={`chip ${cleared ? "ok" : ""}`}>{cleared ? "已清理" : "占用 218 MB"}</span><span className="grow" /><button type="button" className="btn sm" data-write="" data-act="v4-action|cache" onClick={() => { if (ctx.guard()) { setCleared(true); ctx.addAudit("存储", "清理 WorkBuddy 缓存与过期日志", "成功"); toast("缓存已清理：释放 218 MB"); } }}>清理缓存</button></div>
       <div className="kv"><span className="k">运行日志</span><span className="v">46 MB · 保留 {ctx.val("wbLogRetention") || "30"} 天</span></div>
       <div className="kv"><span className="k">下载与更新缓存</span><span className="v">132 MB</span></div>
       <div className="kv"><span className="k">诊断包</span><span className="v">40 MB</span></div>
@@ -328,8 +329,7 @@ function traeNetwork() {
     <section className="card">
       <div className="card-head"><h3>端口与网络</h3><span className="chip outline">CN / Global 独立出站</span></div>
       <PField k="traeProxyPort" label="代理端口" desc="Trae 客户端使用的本地代理端口；保存后重启代理生效。" placeholder="8899" />
-      <PField k="traeApiPort" label="API 端口" desc="网关监听端口；避免与 WorkBuddy 默认端口冲突。" placeholder="57894" />
-      <PField k="traeProxyDomains" label="代理域名" desc="逗号分隔的域名列表；默认仅同主机、最多 3 跳重定向。" placeholder="*.trae.ai, *.byteintlapi.com" />
+            <PField k="traeProxyDomains" label="代理域名" desc="逗号分隔的域名列表；默认仅同主机、最多 3 跳重定向。" placeholder="*.trae.ai, *.byteintlapi.com" />
     </section>
   );
 }
@@ -370,7 +370,7 @@ function traeDiagnostics() {
   return (
     <div className="v4-grid-2">
       <section className="card">
-        <div className="card-head"><h3>设备标识与重置</h3><span className={`chip ${resetDone ? "ok" : ""}`}>{resetDone ? "已重置" : "受保护"}</span></div>
+        <div className="card-head"><h3>设备标识与重置</h3><DemoBadge /><span className={`chip ${resetDone ? "ok" : ""}`}>{resetDone ? "已重置" : "受保护"}</span></div>
         <div className="kv"><span className="k">设备标识层</span><span className="v">3 层 · 重置前自动备份索引</span></div>
         <div className="v4-field"><div style={{ display: "flex", alignItems: "center", gap: 10 }}><div style={{ flex: 1 }}><div className="v4-label">重置设备标识</div><div className="v4-help">只在能力矩阵声明支持时可用；不影响 WorkBuddy / Qoder。</div></div><button type="button" className="btn sm danger" data-write="" data-act="v4-action|reset" onClick={() => { if (ctx.guard()) { setResetDone(true); ctx.addAudit("诊断", "Trae 设备标识重置：2 / 3 层成功", "成功"); toast("设备标识已重置：2 / 3 层成功，第 3 层不支持"); } }}>重置…</button></div></div>
         {resetDone ? <div className="v4-note"><span className="chip ok">重置完成 · 2 / 3 层成功</span>第 3 层不支持，已跳过并记录原因。</div> : null}
@@ -450,6 +450,26 @@ function qoderSchedule() {
   );
 }
 
+function doubaoSchedule() {
+  const ctx = useV4Set();
+  return (
+    <div className="v4-grid-2">
+      <section className="card">
+        <div className="card-head"><h3>每日签到排程</h3><DemoBadge /><span className={`chip ${ctx.get("doubaoAutoCheckin") ? "ok" : ""}`}>{ctx.get("doubaoAutoCheckin") ? "已启用" : "已关闭"}</span></div>
+        <PSwitch k="doubaoAutoCheckin" label="启用自动签到排程" desc="每日按设置时间为已导入的豆包账号签到；真实模式读写 external_doubao_checkin.json。" />
+        <PField k="doubaoCheckinTime" label="签到时点" desc="本地时间 HH:MM；真实模式由后端归一化校验。" placeholder="09:30" />
+        <div className="kv"><span className="k">随机延迟</span><span className="v">0–10 分钟，减少集中请求</span></div>
+      </section>
+      <section className="card">
+        <div className="card-head"><h3>签到状态与记录</h3><span className="chip outline">真实模式读取后端快照</span></div>
+        <div className="kv"><span className="k">账号台账</span><span className="v">账号在账号页导入；这里展示今日是否已签、尝试次数与最近记录。</span></div>
+        <div className="kv"><span className="k">未签到处理</span><span className="v">可手动签到 / 重试；失败与需重新登录的账号进入通知。</span></div>
+        <div className="v4-note">演示模式不展示伪造的账号台账与积分记录；切到真实模式后由后端数据填充。</div>
+      </section>
+    </div>
+  );
+}
+
 const RENDERERS: Record<string, Record<string, Record<string, () => ReactNode>>> = {
   workbuddy: {
     config: { account: wbAccount, client: wbClient, cli: wbCli },
@@ -464,6 +484,9 @@ const RENDERERS: Record<string, Record<string, Record<string, () => ReactNode>>>
   qoder: {
     config: { account: qoderAccount, client: qoderClient, network: qoderNetwork },
     automation: { schedule: qoderSchedule },
+  },
+  doubao: {
+    automation: { schedule: doubaoSchedule },
   },
 };
 

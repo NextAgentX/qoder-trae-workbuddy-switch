@@ -80,10 +80,8 @@ fn parse_accounts_json(text: &str) -> Result<Vec<Value>, String> {
 
 /// 取非空字符串字段（内部逻辑用；缺失 / 非字符串 / 全空白 ⇒ `None`）。
 fn opt_str(item: &Value, key: &str) -> Option<String> {
-    item.get(key)
-        .and_then(Value::as_str)
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
+    // A4-08：收敛到 modules::jsonutil（语义保持：trim + 空串丢弃）。
+    crate::modules::jsonutil::opt_str(item, key)
 }
 
 /// 展示字段归一：任意 JSON 值 → **「字符串或 null」**。

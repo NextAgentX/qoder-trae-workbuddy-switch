@@ -9,7 +9,7 @@
  * 那是个 1900+ 行、内含多个 recharts 图表的页面，而 store 每 30 分钟刷新积分、
  * 每 60 秒刷新运行状态、且按账号逐个 `setState` ⇒ 每次无关变更都整页重渲染。
  *
- * 前端没有单测框架，所以用静态扫描把这条约定固定下来。
+ * 该约定目前仍靠静态扫描固定（vitest 覆盖运行行为，但不校验 store 订阅形状）。
  *
  * ## 判据
  *
@@ -110,19 +110,20 @@ function main() {
   for (const file of walk(SRC, [])) {
     const source = fs.readFileSync(file, "utf8");
     const masked = maskNonCode(source);
-    const lines = masked.split("\n");
     const rawLines = source.split("\n");
-    lines.forEach((line, index) => {
-      EMPTY_STORE_HOOK.lastIndex = 0;
-      const match = EMPTY_STORE_HOOK.exec(line);
-      if (!match) return;
+    // A3-11：必须在**整文件**上跑多行正则。旧实现逐行 exec，跨行空参调用
+    // （`useXxxStore(\n)`，`(` 与 `)` 不在同一行）会漏检；`\s*` 本身可匹配换行。
+    EMPTY_STORE_HOOK.lastIndex = 0;
+    let match;
+    while ((match = EMPTY_STORE_HOOK.exec(masked)) !== null) {
+      const line = masked.slice(0, match.index).split("\n").length;
       violations.push({
         file: path.relative(ROOT, file).replace(/\\/g, "/"),
-        line: index + 1,
-        snippet: rawLines[index].trim(),
-        call: match[0],
+        line,
+        snippet: (rawLines[line - 1] || "").trim(),
+        call: match[0].replace(/\s+/g, " "),
       });
-    });
+    }
   }
 
   if (violations.length > 0) {

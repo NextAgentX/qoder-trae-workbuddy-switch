@@ -988,17 +988,35 @@ fn usage_total_of(value: &Value) -> Option<u64> {
     (input + output > 0).then_some(input + output)
 }
 
-/// SSE 里找 `usage` 的 token 用量。
+/// SSE 流尾部的 token 用量明细（OpenAI chat / Responses / Anthropic 三形状归一）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SseUsageBreakdown {
+    /// 输入 token：OpenAI `prompt_tokens` 或 Responses/Anthropic `input_tokens`。
+    pub prompt: u64,
+    /// 输出 token：OpenAI `completion_tokens` 或 Responses/Anthropic `output_tokens`。
+    pub completion: u64,
+    /// 缓存命中 token：`prompt_tokens_details.cached_tokens` /
+    /// `input_tokens_details.cached_tokens`（兼容顶层 `cached_tokens`、Anthropic
+    /// `cache_read_input_tokens`）；拿不到为 0。
+    pub cached: u64,
+    /// 总 token：显式 `total_tokens`，缺省用 `prompt + completion`。
+    pub total: u64,
+}
+
+/// 从 SSE 尾部文本解析用量明细；整段没有任何 usage 事件时返回 `None`（不记 0）。
 ///
 /// 外层 `tail` 会跨 chunk 累积，因此一行被 TCP 拆开也能在下一块拼回来。
 /// **同一份 tail 里可能出现多段 usage**：OpenAI 在末帧给 `total_tokens`；
 /// Anthropic 在 `message_start` 给 `input_tokens`、在 `message_delta` 给
 /// `output_tokens`。这里分别取各字段的最大值，最后用「显式 total」或
-/// 「input + output」中的较大者 —— 中途记会把一段当成总量。
-fn usage_total_from_sse_tail(tail: &str) -> Option<u64> {
-    let mut explicit = 0u64;
-    let mut input = 0u64;
-    let mut output = 0u64;
+/// 「prompt + completion」中的较大者作为 `total` —— 中途记会把一段当成总量。
+pub fn usage_breakdown_from_sse_tail(tail: &str) -> Option<SseUsageBreakdown> {
+    let mut prompt = 0u64;
+    let mut completion = 0u64;
+    let mut cached = 0u64;
+    let mut explicit_total = 0u64;
+    let mut saw_usage = false;
+
     for line in tail.lines() {
         let Some(data) = line.trim_start().strip_prefix("data:") else {
             continue;
@@ -1022,27 +1040,65 @@ fn usage_total_from_sse_tail(tail: &str) -> Option<u64> {
         }) else {
             continue;
         };
-        explicit = explicit.max(
+        saw_usage = true;
+
+        let prompt_tokens = usage
+            .get("prompt_tokens")
+            .and_then(Value::as_u64)
+            .or_else(|| usage.get("input_tokens").and_then(Value::as_u64))
+            .unwrap_or(0);
+        prompt = prompt.max(prompt_tokens);
+
+        let completion_tokens = usage
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .or_else(|| usage.get("output_tokens").and_then(Value::as_u64))
+            .unwrap_or(0);
+        completion = completion.max(completion_tokens);
+
+        let cached_tokens = usage
+            .get("prompt_tokens_details")
+            .and_then(|details| details.get("cached_tokens"))
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                usage
+                    .get("input_tokens_details")
+                    .and_then(|details| details.get("cached_tokens"))
+                    .and_then(Value::as_u64)
+            })
+            .or_else(|| usage.get("cached_tokens").and_then(Value::as_u64))
+            .or_else(|| usage.get("cache_read_input_tokens").and_then(Value::as_u64))
+            .unwrap_or(0);
+        cached = cached.max(cached_tokens);
+
+        explicit_total = explicit_total.max(
             usage
                 .get("total_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
         );
-        input = input.max(
-            usage
-                .get("input_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-        );
-        output = output.max(
-            usage
-                .get("output_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-        );
     }
-    let total = explicit.max(input.saturating_add(output));
-    (total > 0).then_some(total)
+
+    if !saw_usage {
+        return None;
+    }
+    let total = explicit_total.max(prompt.saturating_add(completion));
+    if total == 0 && prompt == 0 && completion == 0 {
+        return None;
+    }
+    Some(SseUsageBreakdown {
+        prompt,
+        completion,
+        cached,
+        total,
+    })
+}
+
+/// 从 SSE 尾部取 `usage.total_tokens`（两宿主 dedicated_port 流末入账用）。
+///
+/// 等价于 [`usage_breakdown_from_sse_tail`] 取 `.total`；无 usage 返回 `None`。
+pub fn usage_total_from_sse_tail(tail: &str) -> Option<u64> {
+    usage_breakdown_from_sse_tail(tail).map(|breakdown| breakdown.total)
 }
 
 /// 从请求体取 `model`（解析失败 ⇒ 400 的**唯一实现**）。
@@ -1328,7 +1384,16 @@ fn enabled_prefixes(config: &UnifiedGatewayConfig) -> String {
 pub async fn models_preview(refresh: bool) -> Value {
     let config = super::state::shared_state().config_snapshot().await;
     let specs: Vec<&'static NamespaceSpec> = config.usable_namespaces();
-    let entries = collect_namespace_models(&specs, refresh).await;
+    models_preview_for(&specs, refresh).await
+}
+
+/// 指定命名空间集合的模型预览（管理面 / §13.2 平台投影共用）。
+///
+/// `models_preview` 只覆盖「已启用且有账号」的命名空间（客户端 `/v1/models` 口径）；
+/// Agent 绑定需要看到尚未启用但已有账号的平台（绑定后会自动启用命名空间），
+/// 因此允许调用方显式传入全部命名空间。
+pub(super) async fn models_preview_for(specs: &[&'static NamespaceSpec], refresh: bool) -> Value {
+    let entries = collect_namespace_models(specs, refresh).await;
     build_models_response(&entries)
 }
 
@@ -1803,6 +1868,69 @@ mod tests {
             Some(7)
         );
         assert_eq!(usage_total_from_sse_tail("data: [DONE]\n\n"), None);
+    }
+
+    /// 任务1/B2：SSE 用量明细 breakdown —— OpenAI chat、Responses、跨 chunk 拼接、无 usage。
+    #[test]
+    fn sse_usage_breakdown_openai_responses_split_and_none() {
+        // ① OpenAI chat 标准末帧：prompt/completion + cached details + 显式 total。
+        let openai = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,",
+            "\"prompt_tokens_details\":{\"cached_tokens\":2},\"total_tokens\":15}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let breakdown = usage_breakdown_from_sse_tail(openai).expect("OpenAI usage 应解析");
+        assert_eq!(
+            breakdown,
+            SseUsageBreakdown {
+                prompt: 10,
+                completion: 5,
+                cached: 2,
+                total: 15,
+            }
+        );
+        assert_eq!(usage_total_from_sse_tail(openai), Some(15));
+
+        // ② Responses API：input/output + input_tokens_details.cached_tokens + total。
+        let responses = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{",
+            "\"input_tokens\":8,\"output_tokens\":3,",
+            "\"input_tokens_details\":{\"cached_tokens\":1},\"total_tokens\":11}}}\n\n"
+        );
+        let breakdown = usage_breakdown_from_sse_tail(responses).expect("Responses usage 应解析");
+        assert_eq!(breakdown.prompt, 8);
+        assert_eq!(breakdown.completion, 3);
+        assert_eq!(breakdown.cached, 1);
+        assert_eq!(breakdown.total, 11);
+
+        // total 缺省时用 prompt + completion（cached 仍可单独取到）。
+        let no_total =
+            "data: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":6,\"prompt_tokens_details\":{\"cached_tokens\":1}}}\n\n";
+        let breakdown = usage_breakdown_from_sse_tail(no_total).unwrap();
+        assert_eq!(breakdown.total, 10);
+        assert_eq!(breakdown.cached, 1);
+        assert_eq!(usage_total_from_sse_tail(no_total), Some(10));
+
+        // ③ 跨 chunk：单行 JSON 被 TCP 拆开，tail 累积拼接后仍可解析。
+        let joined = format!(
+            "{} {}",
+            "data: {\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2,\"total_tokens\":",
+            "9}}\n\n"
+        );
+        let breakdown = usage_breakdown_from_sse_tail(&joined).expect("拼接后应解析");
+        assert_eq!(breakdown.prompt, 7);
+        assert_eq!(breakdown.completion, 2);
+        assert_eq!(breakdown.total, 9);
+
+        // ④ 无 usage → None（不记 0）。
+        assert_eq!(usage_breakdown_from_sse_tail("data: [DONE]\n\n"), None);
+        assert_eq!(
+            usage_breakdown_from_sse_tail("data: {\"choices\":[]}\n\n"),
+            None
+        );
+        assert_eq!(usage_total_from_sse_tail(""), None);
     }
 
     /// ★★ 安全审计 P2-9：`default_namespace` 必须是**能生效**的开关。
@@ -2533,6 +2661,8 @@ mod tests {
 
     #[derive(Clone)]
     enum TestChainAction {
+        // 保留变体供后续请求改写测试；当前测试路径未构造，显式放行避免 test 构建 warning。
+        #[allow(dead_code)]
         RewriteRequestModel { to: String },
         RejectRequest { code: String, message: String },
         RewriteResponse { key: String, value: Value },

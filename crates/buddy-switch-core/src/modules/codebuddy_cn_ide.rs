@@ -772,7 +772,7 @@ fn close_codebuddy_cn_windows(timeout_secs: i64) -> Result<(), String> {
     //   这样「客户端被谁关的」在日志里直接可查，不必事后用 WMI 拼时间线。
     crate::modules::runtime_log::info(
         "process",
-        &format!(
+        format!(
             "关闭 CodeBuddy CN IDE：{} 个进程，预算 {timeout_secs}s",
             rows.len()
         ),

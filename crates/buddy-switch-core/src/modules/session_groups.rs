@@ -1329,7 +1329,7 @@ fn resolve_pair(
     {
         return Err("账号对应多个会话成员，请刷新会话组后重试".to_string());
     }
-    validate_target_compatibility(client, scope, &target_account)?;
+    validate_target_compatibility(client, scope, target_account)?;
     Ok(PairContext {
         group,
         source,

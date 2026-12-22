@@ -34,7 +34,7 @@ export interface BackupEnvelope {
 
 
 /**
- * ★ P7 T01：导出**全局备份** envelope（跨 4 作用域的账号 / 配置 / 网关）。
+ * ★ P7 T01：导出**全局备份** envelope（跨 6 作用域的账号 / 配置 / 网关）。
  *
  * ## 文案红线（§1.3 / §3.5）
  *

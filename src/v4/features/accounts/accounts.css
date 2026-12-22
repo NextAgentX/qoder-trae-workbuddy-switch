@@ -1,0 +1,316 @@
+/* S6 账号页残余收口：Agent 筛选条（账号型 6 个）+ 导入 / 导出 / 回收站 / 删除抽屉局部样式。
+   全局类（btn / chip / toolbar / notice / tbl / drawer / v7-confirm-*）沿用 v4.css，
+   本文件只补账号抽屉专属布局；不修改 v4.css / v4-extra.css。 */
+
+/* —— 账号页 Agent 筛选条：logo + 名称 + 账号数（原型 v10AgentBar 账号型同级） —— */
+.aaf-bar .agp-chip {
+  gap: 7px;
+}
+.aaf-name {
+  font-size: 12.1px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.aaf-bar .agp-chip-n {
+  margin-left: 1px;
+}
+
+/* —— 「⋯ 更多」下拉菜单（原型 v7-more-wrap / v7-more-menu） —— */
+.acct-more {
+  position: relative;
+  display: inline-block;
+  flex: none;
+}
+.acct-more > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.acct-more > summary::-webkit-details-marker {
+  display: none;
+}
+.acct-more[open] > summary {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.acct-more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  min-width: 196px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.acct-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12.4px;
+  text-align: left;
+  border-radius: 8px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.acct-more-menu button:hover {
+  background: var(--accent);
+}
+.acct-more-menu .acct-more-note {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  color: var(--muted-fg);
+}
+
+/* —— 抽屉内表单 —— */
+.acct-drawer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.acct-drawer-field > label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted-fg);
+}
+.acct-drawer-field select,
+.acct-drawer-field textarea,
+.acct-drawer-field input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--background);
+  color: var(--foreground);
+  padding: 8px 10px;
+  font-size: 12.4px;
+  font-family: inherit;
+}
+.acct-drawer-field textarea {
+  resize: vertical;
+  min-height: 132px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 1.55;
+}
+.acct-drawer-field select:focus,
+.acct-drawer-field textarea:focus,
+.acct-drawer-field input[type="text"]:focus {
+  outline: 2px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  outline-offset: 1px;
+}
+
+.acct-drawer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 44vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.acct-drawer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-2);
+}
+.acct-drawer-row .acct-drawer-main {
+  flex: 1;
+  min-width: 0;
+}
+.acct-drawer-row .acct-drawer-name {
+  font-size: 12.8px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-drawer-row .acct-drawer-sub {
+  font-size: 11.4px;
+  color: var(--muted-fg);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-drawer-actions {
+  display: inline-flex;
+  gap: 6px;
+  flex: none;
+}
+.acct-drawer-check {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+}
+
+.acct-drawer-preview {
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.acct-drawer-preview .tbl {
+  margin: 0;
+}
+
+.acct-drawer-confirm {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 7%, var(--card-2));
+}
+.acct-drawer-confirm .toolbar {
+  margin: 10px 0 0;
+}
+
+/* 空态 / 无数据提示（回收站空、导出作用域无账号）；原 demo 包裹层移除后改为独立类。 */
+.acct-drawer-demo-empty {
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 22px 16px;
+  text-align: center;
+  color: var(--muted-fg);
+  font-size: 12.4px;
+}
+
+/* —— 两步式登录选择器（用户指示 2026-12-20）：第 1 步官方 logo 网格，第 2 步登录方式 ——
+   原型的 add-account 是下拉选择；此处按用户指示改为先选 Agent logo 再进入登录方式。
+   #v4-app button 基础规则会清掉背景 / 边框（v4.css L54），瓦片按钮需带 #v4-app 前缀覆盖。 */
+.login-agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.login-agent-head-title {
+  font-size: 12.6px;
+  font-weight: 660;
+  color: var(--muted-fg);
+}
+.login-agent-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+#v4-app .login-agent-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card-2);
+  color: var(--foreground);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+#v4-app .login-agent-tile:hover {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 7%, var(--card-2));
+}
+#v4-app .login-agent-tile:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  outline-offset: 2px;
+}
+#v4-app .login-agent-tile.is-off {
+  cursor: not-allowed;
+  opacity: 0.66;
+  background: color-mix(in srgb, var(--card-2) 72%, transparent);
+}
+#v4-app .login-agent-tile.is-off:hover {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--card-2) 72%, transparent);
+}
+.login-agent-tile-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.login-agent-tile-name {
+  font-size: 13px;
+  font-weight: 660;
+  letter-spacing: -0.01em;
+}
+.login-agent-tile-sub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-fg);
+}
+.login-agent-tile-flag {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  font-size: 10px;
+}
+.login-agent-tile-arrow {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--muted-fg);
+}
+.login-step2-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.login-step2-step {
+  color: var(--muted-fg);
+}
+.login-selected-agent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card-2);
+}
+.login-selected-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.login-selected-main b {
+  font-size: 13.2px;
+  font-weight: 680;
+}
+.login-selected-main .tiny {
+  color: var(--muted-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 520px) {
+  .login-agent-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

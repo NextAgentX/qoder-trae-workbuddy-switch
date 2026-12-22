@@ -1,6 +1,6 @@
 [package]
 name = "buddy-switch-server"
-version = "2026.12.171100"
+version = "2026.12.211808"
 edition = "2021"
 description = "buddy-switch HTTP server + CLI（npm 安装形态：buddy-switch 命令启动本地 webui）"
 
@@ -14,9 +14,15 @@ buddy-switch-gateway = { path = "../buddy-switch-gateway" }
 # SQLCipher 通道（与桌面端同一份实现；feature 并集，见 src-tauri/Cargo.toml 的说明）。
 buddy-switch-vault = { path = "../buddy-switch-vault" }
 axum = "0.7"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 serde_json = "1"
 rust-embed = "8"
+# A2 §13.5 供应商独立端口：转发到供应商上游（rustls，与 buddy-switch-gateway 对齐，不引入 openssl-sys）。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# 第四轮任务②a：SSE 转发流用 stream::unfold 边透传边累积 tail（版本已在 Cargo.lock）。
+futures-util = "0.3"
+# 第五轮任务⑤：FX fetchedAt 严格 UTC RFC3339 秒精度（core 已以同版本使用，离线可编译）。
+chrono = "0.4"
 
 [dev-dependencies]
 # `tower` 已在 Cargo.lock（axum 0.7 的传递依赖），仅用于路由级测试的 `oneshot` 驱动。

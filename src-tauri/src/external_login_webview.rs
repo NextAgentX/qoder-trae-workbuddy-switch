@@ -211,7 +211,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, provider_raw: &str) -> Result<Value,
 /// 只接受本模块建的 label（`external-login-{provider}-{序号}`）。
 pub fn close<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<Value, String> {
     if !is_own_label(label) {
-        return Err("拒绝关闭非登录窗".to_string());
+        return Err(crate::error_envelope::ensure_coded("external", "拒绝关闭非登录窗"));
     }
     let closed = match app.get_webview_window(label) {
         Some(window) => {
@@ -265,9 +265,12 @@ pub async fn harvest_and_store<R: Runtime>(
             None => match take(provider) {
                 Some((header, _)) => header,
                 None => {
-                    return Err(format!(
-                        "{}：没有读到登录态。请在刚打开的登录窗口里完成登录后再点一次。",
-                        provider.label()
+                    return Err(crate::error_envelope::ensure_coded(
+                        "external",
+                        format!(
+                            "{}：没有读到登录态。请在刚打开的登录窗口里完成登录后再点一次。",
+                            provider.label()
+                        ),
                     ))
                 }
             },
@@ -275,15 +278,21 @@ pub async fn harvest_and_store<R: Runtime>(
         None => match take(provider) {
             Some((header, _)) => header,
             None => {
-                return Err(format!(
-                    "{}：登录窗已关闭且没有收割到登录态。请重新发起一次登录。",
-                    provider.label()
+                return Err(crate::error_envelope::ensure_coded(
+                    "external",
+                    format!(
+                        "{}：登录窗已关闭且没有收割到登录态。请重新发起一次登录。",
+                        provider.label()
+                    ),
                 ))
             }
         },
     };
     if header.trim().is_empty() {
-        return Err(format!("{}：没有读到登录态。", provider.label()));
+        return Err(crate::error_envelope::ensure_coded(
+            "external",
+            format!("{}：没有读到登录态。", provider.label()),
+        ));
     }
     /* ★ issue #273：落库前先验一次余额。
     豆包登录页在「还没真正登录完」时也会下发匿名 cookie；不验证就入库，
@@ -295,9 +304,12 @@ pub async fn harvest_and_store<R: Runtime>(
             Err(error)
                 if buddy_switch_core::modules::external_credits::is_credential_rejected(&error) =>
             {
-                return Err(format!(
-                    "{}：读到了登录态，但它读不出余额（可能还没真正登录完成）。请确认页面已进入登录状态后再点「我已登录」。",
-                    provider.label()
+                return Err(crate::error_envelope::ensure_coded(
+                    "external",
+                    format!(
+                        "{}：读到了登录态，但它读不出余额（可能还没真正登录完成）。请确认页面已进入登录状态后再点「我已登录」。",
+                        provider.label()
+                    ),
                 ))
             }
             Err(_) => {}

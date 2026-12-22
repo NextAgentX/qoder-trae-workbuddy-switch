@@ -124,3 +124,18 @@
 /* 原型提示条不拦截指针，避免遮挡抽屉底部主按钮 */
 section[aria-label="Notifications alt+T"]{pointer-events:none!important}
 section[aria-label="Notifications alt+T"] [data-sonner-toast]{pointer-events:none!important}
+/* ===== v7 页头模板（副标题 ≤30 字、主按钮 ≤1、h1 旁「?」本页说明） ===== */
+#v4-app .page-head.v7-head{align-items:center;margin-bottom:14px}
+#v4-app .v7-head-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#v4-app .v7-help-btn{width:22px;height:22px;border-radius:99px;border:1px solid var(--border);background:transparent;color:var(--muted-fg);font-size:11.5px;font-weight:650;display:inline-grid;place-items:center;line-height:1;cursor:pointer;padding:0;flex:none}
+#v4-app .v7-help-btn:hover{color:var(--foreground);border-color:var(--border-strong,var(--border))}
+#v4-app .v7-help-btn:focus-visible{outline:2px solid color-mix(in oklch,var(--primary) 55%,transparent);outline-offset:2px}
+#v4-app .page-head.v7-head p{margin-top:4px;font-size:12.6px;max-width:680px;line-height:1.55}
+/* 本页说明抽屉内容（v7 UX-3 模板：导语 + 「怎么用」/「边界」确认块） */
+#v4-app .v7-confirm-lead{margin:0;font-size:13px;line-height:1.62;color:var(--foreground)}
+#v4-app .v7-confirm-impact{margin:12px 0 0;padding:10px 12px;border:1px solid var(--border);border-radius:11px;background:var(--card-2)}
+#v4-app .v7-confirm-impact h4{margin:0 0 6px;font-size:11.2px;color:var(--muted-fg);font-weight:620;letter-spacing:.02em}
+#v4-app .v7-confirm-impact ul{margin:0;padding-left:17px;font-size:12.2px;line-height:1.72;color:var(--foreground)}
+#v4-app .v7-confirm-impact li b{font-weight:650}
+#v4-app .v7-confirm-impact li.warn{color:var(--warning)}
+#v4-app .nav-badge.info, #v4-app .nav-badge.warn{font-variant-numeric:tabular-nums;white-space:nowrap}

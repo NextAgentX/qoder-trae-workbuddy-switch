@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Buddy Switch",
+        "width": 1000,
+        "height": 720,
+        "minWidth": 720,
+        "minHeight": 520,
+        "decorations": false,
+        "shadow": true,
+        "visible": false
+      }
+    ]
+  }
+}

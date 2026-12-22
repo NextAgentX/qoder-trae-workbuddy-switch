@@ -1747,7 +1747,7 @@ pub fn close_image(image: &str, timeout_secs: u64) -> Result<(), String> {
     // 这条改动**不改变任何行为**，只保证「每一次关闭客户端都有据可查」：关谁、给多久预算。
     crate::modules::runtime_log::info(
         "process",
-        &format!("关闭客户端进程映像：{image}（优雅退出预算 {timeout_secs}s）"),
+        format!("关闭客户端进程映像：{image}（优雅退出预算 {timeout_secs}s）"),
     );
 
     #[cfg(target_os = "windows")]

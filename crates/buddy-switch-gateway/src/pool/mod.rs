@@ -1653,6 +1653,31 @@ impl Pool {
         true
     }
 
+    /// **人工禁用 / 启用**某账号（统一网关账号池「禁用 / 启用」操作的落盘出口）。
+    ///
+    /// - `disabled = true`：把账号打成终态禁用（复用 [`PoolEntry::disable`]，原因写进
+    ///   `reason`，与三振禁用共用同一套展示口径）；
+    /// - `disabled = false`：等价于 [`Self::revive`]（清禁用 + 清熔断截止 + 清冷却域）。
+    ///
+    /// 返回「本次是否改动了一个存在的条目」；`false` = 该 uid 不在池里。幂等：
+    /// 重复把已禁用账号禁用、或把可用账号启用，都不报错。
+    ///
+    /// 与 [`Self::revive`] 一样只改内存 + 打 `dirty`，落盘由调用方（宿主命令）调
+    /// `GatewayState::persist_pool` 触发。
+    pub fn set_disabled(&mut self, uid: &str, disabled: bool, reason: &str) -> bool {
+        let Some(entry) = self.entries.get_mut(uid) else {
+            return false;
+        };
+        if disabled {
+            entry.disable(reason);
+        } else {
+            entry.revive();
+            entry.breaker_until_ms = 0;
+        }
+        self.dirty = true;
+        true
+    }
+
     /// 申请在途额度；返回是否成功（失败表示该号已占满）。
     ///
     /// 每次成功都把 `in_flight_until_ms` 推到 `now + IN_FLIGHT_LEASE_MS`；

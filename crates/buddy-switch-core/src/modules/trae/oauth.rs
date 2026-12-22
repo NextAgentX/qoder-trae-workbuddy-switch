@@ -828,7 +828,7 @@ fn resolve_exchange_host(
     //
     // 判据刻意用**白名单**而不是黑名单：这个值只可能来自 Trae 自己的几个域
     // （`bootConfig` 里那四台主机），枚举得完。
-    if !is_known_exchange_host(&host, endpoints) {
+    if !is_known_exchange_host(host, endpoints) {
         // 回落 + 留痕（不静默改写）：症状是「登录莫名失败」，留痕才查得动。
         return (
             endpoints.account_base.to_string(),

@@ -1,5 +1,8 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 mod commands;
+
+// A4-06：Tauri 命令侧带稳定 code 的错误字符串 helper（[code] message，兼容旧前端）。
+mod error_envelope;
 // 内嵌授权窗（公共设置 `auth_in_app`）：三平台登录默认不跳系统浏览器。
 // ⚠️ 与 `qoder_web` 同款：不加 `#[cfg(desktop)]`（命令名写进无条件编译的
 //    `generate_handler!`）；「仅桌面端」由 server 侧路由给结构化拒绝。
@@ -26,13 +29,18 @@ mod companion;
 mod qoder_web;
 #[cfg(desktop)]
 mod tray;
+#[cfg(desktop)]
+mod window_state;
 mod unified_gateway;
+// A2 §13.5 供应商独立端口运行时（回环 axum + 统一 Key 鉴权 + 裸模型名代理）。
+mod dedicated_port;
 
 use buddy_switch_core::modules;
 use buddy_switch_core::modules::background::{TaskKind, TaskSpec, TASKS};
 use buddy_switch_core::modules::product::Product;
 use buddy_switch_core::modules::runtime_log;
 use std::time::Duration;
+use tauri::Emitter;
 use tauri::Manager;
 
 /// 宿主诊断输出的**唯一出口**：写运行日志，并在 **debug** 构建同时打 stderr。
@@ -344,6 +352,7 @@ async fn refresh_trae_credits() {
 fn on_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
     tray::on_window_event(window, event);
     companion::on_window_event(window, event);
+    window_state::on_window_event(window, event);
 }
 
 /// Linux / WebKitGTK 渲染兜底（issue #80）。
@@ -441,6 +450,19 @@ pub fn run() {
             //   放在最前面 —— 它要成为日志文件里的**第一条**记录，之后所有诊断都排在它后面；
             //   晚一步调用就会丢掉「tray 初始化阶段」可能出现的错误。
             runtime_log::init("Buddy Switch 桌面端");
+            // v14 · 图1：Windows 去掉原生标题栏（左上角应用图标 + 「Buddy Switch」文字）。
+            // 运行期强制无边框，不依赖 Tauri CLI 是否合并 `tauri.windows.conf.json`；
+            // 拖动区 / 最小化 / 最大化 / 关闭由 v4 顶栏（data-tauri-drag-region + WindowControls）接管。
+            #[cfg(target_os = "windows")]
+            if let Some(main_window) = app.get_webview_window("main") {
+                if let Err(error) = main_window.set_decorations(false) {
+                    runtime_log::warn("startup", format!("主窗口去原生标题栏失败: {error}"));
+                }
+            }
+            // 窗口几何（size / position / maximized）持久化：启动恢复到工作区内，
+            // 拖动 / 缩放防抖落盘，退出时补存。与托盘隐藏 / close_to_tray 互不干扰。
+            #[cfg(desktop)]
+            window_state::init(app.handle());
             // ★ 图形栈诊断（issue #80）：报告「点了没反应」时，第一件要确认的事是
             //   「会话类型 + WebKit 合成路径」，而此前日志里一个字都没有 ——
             //   用户贴出来的日志总是「很干净」，排查只能靠猜。
@@ -485,9 +507,59 @@ pub fn run() {
             // Qoder 网关运行时句柄（同样独立；**一个监听服务两个区域**）。
             app.manage(qoder_gateway::QoderGatewayRuntime::new());
             app.manage(unified_gateway::UnifiedGatewayRuntime::new());
+            // 用量记录实时刷新：core 会话扫描落盘后经事件中枢通知，这里桥接成前端
+            // 事件 `usage-log-recorded`（useUsageStatsData / useQuotaPageData 监听后
+            // 失效重取 overview 与 logs，不做整页 reload）。
+            {
+                let usage_handle = app.handle().clone();
+                buddy_switch_core::modules::usage_stats::events::subscribe(move || {
+                    let _ = usage_handle.emit("usage-log-recorded", ());
+                });
+            }
             // README 截图模式只渲染前端虚构数据，禁止读取账号后执行签到、轮换或保活。
             if !is_screenshot_demo() {
                 spawn_background_loops();
+                // V17 · models.dev 在线价启动级自动同步（后台 spawn、静默、绝不阻断启动）。
+                // 固定 force=false：core 内部尊重 autoSyncEnabled=false 与 6h 新鲜窗口，
+                // 显式关闭 / 新鲜时直接 skip 且不触网；失败由 core 包成 ok:false，这里只写运行日志。
+                // --hidden 托盘静默启动同样触发（只读价表同步，非账号签到/保活）；
+                // 截图 demo 模式已被外层 `if !is_screenshot_demo()` 排除，不触网。
+                tauri::async_runtime::spawn(async {
+                    match buddy_switch_core::modules::usage_stats::models_dev_startup_sync().await {
+                        Ok(value) if value.get("skipped").and_then(|v| v.as_bool()) == Some(true) => {
+                            let reason = value
+                                .get("reason")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("fresh");
+                            host_log(
+                                runtime_log::Level::Info,
+                                "models-dev-sync",
+                                format!("启动同步跳过（{reason}）"),
+                            );
+                        }
+                        Ok(value) if value.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
+                            host_log(
+                                runtime_log::Level::Info,
+                                "models-dev-sync",
+                                format!(
+                                    "启动同步完成：导入 {} 条，变更 {} 条",
+                                    value.get("imported").and_then(|v| v.as_i64()).unwrap_or(0),
+                                    value.get("changed").and_then(|v| v.as_i64()).unwrap_or(0),
+                                ),
+                            );
+                        }
+                        Ok(value) => {
+                            let last_error = value
+                                .get("lastError")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("同步返回 ok=false");
+                            host_log(runtime_log::Level::Warn, "models-dev-sync", last_error.to_string());
+                        }
+                        Err(error) => {
+                            host_log(runtime_log::Level::Warn, "models-dev-sync", error);
+                        }
+                    }
+                });
                 // P15 · 外部 Agent hook 的本地接收端：只绑 `127.0.0.1`。
                 //
                 // ★ **它不是后台任务**：`serve()` 是事件驱动的常驻 accept，没有周期动作
@@ -576,6 +648,8 @@ pub fn run() {
                         ),
                     }
                 });
+                // A2 §13.5：按台账为 enabled + dedicatedPort 的供应商起回环独立监听（失败隔离，不阻断启动）。
+                dedicated_port::spawn_startup();
             }
             Ok(())
         })
@@ -607,6 +681,18 @@ pub fn run() {
             commands::switch_codebuddy_cli_account,
             commands::codebuddy_cli_enable_gateway,
             commands::codebuddy_cli_disable_gateway,
+            // v14 · 账号登录全部 Agent：上游 provider / 手动凭据 / 签到 / 网关状态。
+            commands::upstream_provider_list,
+            commands::upstream_manual_add,
+            commands::upstream_checkin,
+            commands::upstream_gateway_status,
+            // v14 W9 followup：上游账本账号列表 / 删除 / 禁用启用。
+            commands::upstream_account_list,
+            commands::upstream_account_delete,
+            commands::upstream_account_set_disabled,
+            // v15 R3：Copilot 设备码登录（发起 / 轮询换令牌，授权后落加密账本）。
+            commands::upstream_device_start,
+            commands::upstream_device_poll,
             commands::get_codebuddy_cn_ide_status,
             commands::switch_codebuddy_cn_ide_account,
             commands::detect_codebuddy_cn_ide_account,
@@ -684,6 +770,8 @@ pub fn run() {
             commands::copy_skills_cross,
             commands::import_skill,
             commands::open_skills_dir,
+            // v14 · Skill 删除/卸载（cc-switch 式配置中心）。
+            commands::delete_skill,
             // 上游客户端 settings.json 统一托管（读 · 编辑 · 备份 · 恢复 · 差异比对，两宿主同步）。
             commands::list_client_settings_slots,
             commands::read_client_settings,
@@ -697,6 +785,8 @@ pub fn run() {
             commands::agent_wiring_apply,
             commands::agent_wiring_restore,
             commands::agent_wiring_test,
+            // v17：dsh 旧命名（buddy 路由 / BUDDY_SWITCH_API_KEY refs）显式清理入口（仅 dsh，默认 apply 不删并存旧条目）。
+            commands::agent_wiring_cleanup_legacy,
             commands::get_checkin_status,
             commands::get_credit_expiry,
             commands::get_credit_statistics,
@@ -810,11 +900,14 @@ pub fn run() {
             commands::set_key_policy,
             commands::key_usage,
             commands::revive_gateway_account,
+            // v14 · 统一账号池：禁用 / 启用某个账号（落盘持久化）。
+            commands::set_gateway_account_disabled,
             commands::recover_gateway_risk_account,
             commands::get_unified_gateway_config,
             commands::save_unified_gateway_config,
             commands::get_unified_gateway_models,
             commands::unified_gateway_pool_overview,
+            commands::get_unified_gateway_logs,
             commands::list_unified_api_keys,
             commands::create_unified_api_key,
             commands::save_unified_api_key_plaintext,
@@ -846,6 +939,17 @@ pub fn run() {
             commands::save_notify_config,
             commands::test_notify_channel,
             commands::list_notify_logs,
+            // v4 控制面轻量持久化：规则 / 自动化 / 隐私 / UI 偏好（store_dir/v4-policies.json）。
+            commands::get_v4_policies,
+            commands::save_v4_policies,
+            // 第五轮任务⑤：汇率刷新（远端 open.er-api.com → finance.fxRates/fetchedAt）。
+            commands::refresh_fx_rates,
+            // 第五轮任务⑥：本机个人覆写层 profile.local.json 读写。
+            commands::get_local_profile,
+            commands::save_local_profile,
+            // 第六轮§7：项目级 .buddy/profile.local.json 读写。
+            commands::get_project_local_profile,
+            commands::save_project_local_profile,
             // MCP 服务器中心：本地库 + 目标客户端对账同步。
             commands::get_mcp_servers,
             commands::save_mcp_server,
@@ -853,6 +957,8 @@ pub fn run() {
             commands::plan_mcp_sync,
             commands::apply_mcp_sync,
             commands::restore_mcp_sync,
+            // v14 · MCP 连通探测（配置校验 + 端口可达性）。
+            commands::probe_mcp_server,
             // 模型降级链（P13）：读 / 存 / 预演。
             commands::get_model_fallback,
             commands::save_model_fallback,
@@ -1003,15 +1109,57 @@ pub fn run() {
             commands::list_platform_manifests,
             commands::get_platform_manifest,
             commands::platform_compat_status,
+            // 功能 tab 移植：cc-switch 使用量 / 会话；magpie 供应商 / Agent 绑定。
+            commands::usage_stats_overview,
+            commands::usage_stats_logs,
+            commands::usage_stats_sync,
+            commands::usage_stats_pricing,
+            commands::usage_stats_save_pricing,
+            // R1-3：models.dev 在线价同步（core usage_stats::models_dev_sync，已 .await）。
+            commands::usage_stats_sync_models_dev,
+            // A3/A4 第二阶段：本月耗尽预测 / 质量账本（core usage_stats 纯函数）。
+            commands::get_quota_forecast,
+            commands::get_quality_ledger,
+            // A2 §13.5 供应商独立端口状态查询 / 热重启（命令定义在根模块 dedicated_port）。
+            dedicated_port::dedicated_port_status,
+            dedicated_port::dedicated_port_restart,
+            commands::agent_sessions_list,
+            commands::agent_sessions_messages,
+            commands::agent_sessions_delete,
+            // v17 V3：Windows「在终端中续跑」入口（桌面专属；web 模式不可达，由前端 isDesktop() 守卫回退复制命令）。
+            commands::agent_sessions_resume_terminal,
+            commands::gateway_providers_list,
+            commands::gateway_providers_save,
+            commands::gateway_providers_delete,
+            commands::gateway_providers_test,
+            commands::gateway_providers_models,
+            // v17 V5 O1/O2：供应商测速 / 纯可达性探活（桌面专属；webui 由 wrapper 的 isWebui() 早退降级）。
+            commands::gateway_providers_speedtest,
+            commands::gateway_providers_stream_check,
+            commands::agent_bindings_list,
+            commands::agent_bindings_apply,
+            commands::agent_bindings_unbind,
+            commands::agent_bindings_verify,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|_app_handle, event| {
+    app.run(|app_handle, event| {
+        #[cfg(desktop)]
+        window_state::on_run_event(app_handle, &event);
         #[cfg(desktop)]
         tray::on_run_event(event);
     });
 }
+
+/// 第五轮：lib 测试中所有临时改写进程级 `BUDDY_SWITCH_HOME` 的用例共享串行锁
+/// （commands::policy 与 dedicated_port 测试共用，避免并行线程读到对方隔离 home）。
+///
+/// 位置约束：必须在 `setup()` 之后、主 `#[cfg(test)] mod tests` 之前。
+/// `tests::every_gateway_is_started_from_setup` 用 `source.split("#[cfg(test)]").next()`
+/// 截取 setup 源码；若本 `#[cfg(test)]` 出现在 setup 之前，会把 setup 截掉导致护栏误红。
+#[cfg(test)]
+pub(crate) static TEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {

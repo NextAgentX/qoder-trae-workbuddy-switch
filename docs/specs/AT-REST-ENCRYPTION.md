@@ -1,4 +1,5 @@
 > 状态：已落地（2026-12-17；R5：WB / Trae / Qoder 账号库密封漏斗、Windows 凭据管理器 FFI、macOS `security` CLI 与 Linux `secret-tool` CLI 后端已接线；直连 refresh 闸门已接入，见 §3 / §7 第 7 条）
+> **v15 增量（2026-12-22）**：上游账本 `upstream_accounts`（10 个接入客户端账号）纳入 at_rest 文件级密封——与 WB / Trae / Qoder 账号库同口径走 `seal_store_file` / `open_file_checked`；旧明文兼容可读、下次保存即密封；损坏 / 错误密钥显式报错，凭据降级 `None`，不 panic、不用空库覆盖写。
 
 # 静态加密与加密备份（B4 / F4）
 
@@ -6,7 +7,7 @@
 
 | 项 | 交付内容 |
 |:--|:--|
-| B4 凭据静态加密 | 密码学原语（PBKDF2-HMAC-SHA256 + AES-256-GCM）、本机主密钥托管；快照 / 自动备份与 WB / Trae / Qoder 账号库（live + 回收站）落盘密封 |
+| B4 凭据静态加密 | 密码学原语（PBKDF2-HMAC-SHA256 + AES-256-GCM）、本机主密钥托管；快照 / 自动备份与 WB / Trae / Qoder 账号库（live + 回收站）、上游账本 `upstream_accounts`（10 个接入客户端账号）落盘密封 |
 | F4 加密备份 | 换机导出 `.buddy-backup` 信封；导入两阶段（只读预览 → 事务导入）；迁移冻结标记；冻结后调度跳过；备份页加密面板 + 冻结横幅 UI |
 | 不做 | 直连 refresh 冻结闸门（ws-b 权属）；Linux 无 `secret-tool` 时的其它 Secret Service 后端（回落文件兜底） |
 
@@ -72,7 +73,8 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | `crypto_at_rest::seal_local(plaintext)` / `open_local(data)` | 本机主密钥密封 / 解开（兼容旧明文） |
 | `crypto_at_rest::seal_file(path, plaintext)` / `open_file(path)` | 落盘文件原子密封（目录私有 + 0600/DACL）/ 读取解密封；旧明文原样放行 |
 | `crypto_at_rest::open_file_checked(path)` | 受控读：`Ok(None)` = 缺失 / 空；`Ok(Some)` = 明文（旧明文或解密封装）；`Err` = 损坏 / 篡改 / 钥材不符，调用方不得在损坏库上覆盖写 |
-| `crypto_at_rest::seal_store_file(path, plaintext)` | 密封写库漏斗：先备份待迁移明文（幂等）→ 原子密封写 → 目录私有权限；WB / Trae / Qoder 同口径 |
+| `crypto_at_rest::seal_store_file(path, plaintext)` | 密封写库漏斗：先备份待迁移明文（幂等）→ 原子密封写 → 目录私有权限；WB / Trae / Qoder / 上游账本同口径 |
+| `upstream_accounts::list_enabled_credentials()` | 供自动调度遍历：返回 `(id, agent_id, access_token)`，仅未停用账号；账本读取失败降级为空列表 |
 | `crypto_at_rest::rest_store_status(path)` | 静态加密只读检测：`{ exists, sealed, plaintext, invalid, bytes }` |
 | `crypto_at_rest::load_or_create_master_key()` | 取主密钥；缺失生成落盘，损坏拒绝重建 |
 | `crypto_at_rest::master_key_status()` | 主密钥来源与降级状态：`{ source, degraded, reason }` |
@@ -135,6 +137,9 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
 | WB 账号库密封落盘且磁盘无明文令牌 | `account::tests::账号库密封落盘且磁盘无明文令牌` | 落盘字节无 `access_token`/`refresh_token`/`sk-` 明文；回读令牌还原；旧明文可入 |
 | Trae 账号库密封落盘且磁盘无明文令牌 | `trae/account::tests::trae_account_store_sealed_no_plaintext` | 落盘字节无 `jwt`/`refresh_token`/`sk-` 明文；回读还原；损坏受控读报错；旧明文可入 |
 | Qoder 账号库密封落盘且磁盘无明文令牌 | `qoder/account::tests::qoder_account_store_sealed_no_plaintext` | 落盘字节无 `access_token`/`refresh_token`/`sk-` 明文；回读还原；损坏受控读报错；旧明文可入 |
+| 上游账本密封往返且磁盘无明文 | `upstream_accounts::tests::sealed_store_roundtrip_has_no_plaintext_on_disk` | 密封后磁盘字节不含 token / refresh；回读为脱敏列表，内部可取凭据 |
+| 上游账本旧明文可读、重存即密封 | `upstream_accounts::tests::legacy_plaintext_store_is_readable_then_resaved_sealed` | 旧明文直接回显；触发保存后磁盘无明文；已停用账号不返回凭据 |
+| 上游账本损坏密封文件报错不 panic | `upstream_accounts::tests::corrupt_sealed_file_is_error_not_panic` | 显式报错；凭据降级 `None`；不 panic、不用空库覆盖写 |
 | Windows 凭据管理器条目读写往返（`#[cfg(windows)]`） | `…::钥匙串凭据条目写入读回并清理` | 写入 → 读回一致 → 删除后读为 `None`；测试清理不污染主密钥 |
 | CLI 十六进制编解码往返 | `…::cli_hex_encode_decode_roundtrip` | 编解码后钥材一致 |
 | CLI 输出解析：空白裁剪 / 空输出 / 坏 hex | `…::cli_output_parsing_trims_whitespace_and_rejects_bad_hex` | 换行空白可解析；空 → `None`；非法 hex / 长度错 → `Err` |
@@ -185,3 +190,9 @@ magic(4) = b"BSWL" | nonce(12) | cipher_len(4, LE) | ciphertext(cipher_len) | ta
    `wincred` blob 堆 Vec、`master.key` 读入堆 Vec 均经 `zeroize`（volatile 写 0 + 栅栏）清零；
    移出函数的返回数组、cipher 内部密钥、`CredFree` 释放的 blob、salt/nonce/AAD/头部非秘密
    缓冲不在本层清零（原因见 `crypto_at_rest.rs` `zeroize` 文档注释）。
+9. **上游账本文件级密封（v15）**：`upstream_accounts` 落盘从明文 JSON 原子写改为复用
+   `seal_store_file` 密封、`open_file_checked` 读取；读到明文直接回显，下次保存即密封，磁盘上不留明文凭据。
+   列表仍只回脱敏视图（`id / agentId / scope / name / note / enabled / createdAt / updatedAt / lastError`），
+   凭据不下发、不进 Profile / 备份 / 诊断包。损坏 / 错误密钥：`load_store` 显式报错，`credentials()` 降级 `None`，
+   不 panic、不用空库覆盖写。当前为**文件级**密封，未走字段级 `seal_local/open_local` 信封；若后续要求单字段可独立轮换，
+   可在 `StoredAccount.credential / refresh_credential` 上叠加，列表脱敏口径不变。

@@ -313,6 +313,8 @@ fn record_refresh_success_at(
     })
 }
 
+// 入参都是本次吊销记录的显式字段（产品 / 区域 / 账号 / 码 / 指纹 / 来源 / 详情 / 时刻），局部放行 too_many_arguments。
+#[allow(clippy::too_many_arguments)]
 fn record_revocation_at(
     path: &Path,
     product: &str,

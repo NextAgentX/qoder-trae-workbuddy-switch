@@ -1,6 +1,6 @@
 # Buddy Switch 2026-12 迭代功能逻辑总文档
 
-> 状态：现行（2026-12-18）· 本次迭代功能逻辑唯一总览；配套交互原型：[`docs/prototype/iteration-2026-12-v4.html`](../prototype/iteration-2026-12-v4.html)（验收脚本 `verify-iteration-2026-12-v4.cjs`）
+> 状态：现行（2026-12-18）· 本次迭代功能逻辑唯一总览；配套交互原型：[`docs/prototype/iteration-2026-12-v4.html`](../prototype/iteration-2026-12-v4.html)（验收脚本 `verify-iteration-2026-12-v4.cjs`）、[`docs/prototype/iteration-2026-12-v5.html`](../prototype/iteration-2026-12-v5.html)（v5 = v4 + 供应商 / Agent 绑定，验收脚本 `verify-iteration-2026-12-v5.cjs`，设计说明见 `PROVIDER-AND-AGENT-BINDING.md` §14）；**§10 = 相对 main 主干应用的功能缺口审计与补齐方案（待拍板）**
 > 关联规格：[`INTERACTION-REDESIGN-2026-12.md`](INTERACTION-REDESIGN-2026-12.md)（信息架构与交互明细）· [`PLATFORM-PLUGIN-MANIFEST.md`](PLATFORM-PLUGIN-MANIFEST.md)（平台清单与平台功能插件契约）· [`REFACTOR-AUDIT-2026-12.md`](REFACTOR-AUDIT-2026-12.md)（Wave 1–10 实施台账）
 
 ## 0. 怎么读这份文档
@@ -359,6 +359,7 @@ Plugin(内置/外部) ── CapabilityBroker 授权台账 ── AuditEvent
 | 概览行动收件箱、额度账本、会话连续性、路由实验、通用自动化、隐私治理等 | 原型规格 | Wave 落地为内核/后端能力，前端入口与交互在 `INTERACTION-REDESIGN` 与 v4 原型定义，真实页面按分期接线 |
 | 外部插件 sidecar 执行（S4） | 明确未开放 | 当前只演示授权交互与台账 |
 | 插件市场 / 在线预设市场 / 任意脚本 | 明确不做 | 写入规格边界 |
+| v15 上游账本 / 接入接线（2026-12-22） | 已落地 | 14 目标接线矩阵、上游账本 2API 监听 / 设备码登录 / 签到调度、额度对账 / models.dev 同步 / 覆盖价重算、会话续跑与跨账本归并、无边框主窗口；口径见 `AGENT-WIRING.md`、`PROVIDER-AND-AGENT-BINDING.md` §15、`INTERACTION-REDESIGN-2026-12.md` §4.3 / §4.4 / §6 |
 
 ### 后续建议（按优先级）
 
@@ -386,3 +387,285 @@ Plugin(内置/外部) ── CapabilityBroker 授权台账 ── AuditEvent
   9. **扩展**：全局插件清单 + 「平台功能插件分组」卡片（3 平台贡献去向 + 豆包外部平台边界，可直达配置分区），外部扩展授权 / 台账 / 热重载不回归。
   10. **设置 / 帮助 / 命令面板 / 悬浮窗 / 设计说明**：设置页列出平台 / 项目配置去向与平台插件边界；边界说明改称「边界说明 · 平台 / 配置 / 扩展」；命令面板移除账号空间切换动作、保留项目配置等跳转；悬浮窗显示「平台范围：全部平台」。
 - **验收**：`node docs/prototype/verify-iteration-2026-12-v4.cjs` → **16 / 16 通过**（覆盖零异常加载、顶栏无全局切换、账号聚合与平台筛选、设为当前作用域隔离、批量签到确认抽屉、添加账号显式平台 + 区域、额度外部余额与筛选、会话平台筛选与项目树、Key 作用域与日志平台筛选/解释、路由样本平台筛选、配置页内平台 tab 与项目 Profile 绑定/解绑/继承链、自动化平台分区与通用规则、隐私页仅 WorkBuddy/Trae 平台 tab 与通用隐私、扩展平台插件分组与外部授权、设置/边界/设计说明/命令面板/悬浮窗/外观控件、全程无运行时异常）；`verify-interaction-redesign.cjs`（v3）保持 31 / 31 通过；`npm run check:proto` 17 套件、`npm run check:scope`、`npm run build` 全通过。
+
+---
+
+## 10. 相对 main 主干应用的功能缺口审计与补齐方案（2026-12-18）
+
+> 状态：调研完成 · 待拍板（本轮只做审计与方案，不改代码）
+> 对照物：`main` @ `6021addf`（`v2026.12.161257`，= `origin/main`）=「主干真实应用」；`docs/prototype/iteration-2026-12-v5.html`（下称 **v5**）=「迭代线交互原型」，`src/v4/` 的 `/v4/*` 新界面与 v5 同一张覆盖地图。
+> 方法：`git show main:` 读取 main 的 23 个页面 / 组件目录 / 22 个语言域 → 归一为 10 个功能域 → 在 v5 里逐项核对视图、文案与交互（关键词 0 命中 + 无对应视图即记为缺口）。
+
+### 10.1 先校正事实：缺的不是代码，是新 IA 没有接住存量能力
+
+| 核对项 | 结果 |
+|---|---|
+| `git rev-list --left-right --count main...HEAD` | `0 197` —— main 是 `next_version` 的祖先，**HEAD 落后 0 个提交、领先 197 个**；`origin/main == main` |
+| `git diff --stat main...HEAD` | 375 files，+82,440 / −15,062，**0 个文件被删除**；main 的 23 个页面与旧路由（`/s/:scope/:dest`、`/aggregate`、`/api-service`、`/trae/*`、`/qoder/*`、`/doubao` 等）仍在 HEAD |
+| 缺口出现在哪里 | 只在 **v4/v5 原型（10 目的地新 IA）** 与 `/v4` 新界面这条交互线上；main 真实应用完整可用 |
+| main 现有前端规模 | `src/pages/` 23 页；`src/components/` 含 `aggregate` / `gateway` / `settings` / `shell` / `sessions` / `overview` / `usage` 等目录；`src/locales/domains/` 22 个语言域（zh + en 各一份），单 `wbStats` 426 键、`wbAccounts` 409 键、`externalPlatforms` 342 键、`sessions` 279 键、`traePages` 274 键、`qoderPages` 287 键 |
+
+三条根因：
+
+1. **底稿不同**：v5 是「2026-12 迭代目标态」的前瞻原型（Wave X 新能力 + 去顶栏 ScopeSelector + 页内平台 tab + 供应商 / Agent 绑定），出发点是「新信息架构 + 新能力」，**不是 main 的等价迁移** —— main 的存量功能没有逐项映射单。
+2. **重归类时「小工具」掉队**：main 里挂在全局应用菜单抽屉（`app-settings-drawer`）、平台专属页（Trae / Qoder / 外部平台）的能力，在 v4 的 10 目的地里找不到归属，就整体消失：客户端配置编辑器、技能管理、打赏、应用更新器、合规同意、首次引导、语言切换、快捷键、回收站、请求代理、会话副本工作台、外部平台全生命周期……
+3. **没有 parity 门禁**：§8 写了「原型规格，待接线」，但没有一份「main 功能 ↔ v4/v5 覆盖」的平价（parity）清单，验收脚本只验「v5 自己承诺过的 27 项」，验不出「main 有而 v5 没有」。
+
+> **结论**：main 的代码与界面都还在。要做的是把 main 的存量能力逐项**回流进 v4/v5 的新 IA**，不是回滚 main。目标口径：**v6 原型与 `/v4` 对 main 做到 100% 功能平价（parity）后，旧界面才可下线**。
+
+### 10.2 缺口总览
+
+级别：**P0** = 核心闭环缺失 / 会丢数据或不可恢复；**P1** = main 高频核心能力在新界面无入口；**P2** = 体验 / 系统型；**D** = 有意取舍，需迁移路径而非补回。
+
+| 域 | 缺口数 | P0 | P1 | P2 | 一句话 |
+|---|---|---|---|---|---|
+| 账号 | 8 | 回收站 | 导出 / 导入、表格视图 + 多选批量、客户端限流、添加账号向导、切换账号向导 | 签到历史 / 自动刷新、作用域可见性 | v5 账号页只有卡片 + 搜索 / 筛选 |
+| 网关 | 9 | **请求代理** | 模型降级、模型探测、风险控制、模型目录扩展（能力 / 图像 / 思考档 / 上下文 / 目录来源）、接入说明、统一网关完整视图、Trae / Qoder 独立网关 | Key 权限明细 | 独立网关少第 5 项「请求代理」；无平台维度；目录表只有 4 列 |
+| 会话 | 3 | **会话关联工作台（关系图 / 副本 / 统一 / 剪枝）** | 外部会话 + 导入会话 + 会话包、重启确认 | —（S4 续跑 / 影响 v5 已有） | v5 只到「列表 / 项目树 + 续跑」 |
+| 额度 / 用量 | 2 | — | 用量统计全维度（TokenStats / CreditStats） | 外部余额采样与趋势 | v5 只有 4 张卡，没有趋势图与维度切片 |
+| 外部平台 | 2 | **豆包 / Loomy / 小浣熊完整生命周期** | — | 外部平台设置 / 独立网关 | v5 只有豆包账号卡 + 静态余额卡；另外两家 0 命中 |
+| 配置与接入 | 5 | — | 客户端配置编辑器、技能管理、Trae / Qoder 平台深度（Qoder 待处理等） | 缓存清理、备份自动 / 轮换 | 内容库「技能」只有 3 个开关 |
+| 安全与合规 | 2 | — | 首次启动法律同意 | 合规 / 法律入口 | 0 命中 |
+| 壳层与系统 | 8 | — | 中 / 英国际化、应用更新器 | 首次引导、快捷键、打赏、演示模式、撤销 toast、全局应用菜单抽屉 | 壳层是「最空」的一层 |
+| 平台专属 | 1 | — | — | Trae 独立会话 / 积分 / Token 统计页 | 聚合页部分覆盖 |
+| 设计取舍 | 2（D 类） | — | — | — | 顶栏 ScopeSelector（D1）；旧 `/s/:scope/:dest` 深链（D2） |
+
+> 合计：**40 条缺口**（P0 4 条、P1 21 条、P2 15 条）+ **2 项设计取舍（D 类，需迁移路径而非补回）**。P0 四条：A1 回收站、G1 请求代理、S1 会话关联工作台、E1 外部平台闭环。
+
+**v5 并不欠账的部分（已完成对照，不计入缺口）**：供应商添加 + Agent 绑定（v5 新增，main 没有）、路由实验室与 What-if、上游 TLS / 企业 CA、隐私遮罩 / 审计 / 脱敏诊断包 / 出站监视 / E2EE / 远程只读、MCP 服务器、提示词 / 规则、预设包、通知渠道 6 家、自动化规则 + 运行历史、加密备份导出 / 导入预览、Wiring 2.0 预检 / 应用 / 还原、切号存活确认、模型价格同步与启用开关、独立 / 统一网关的 Key 与账号池基础表。
+
+### 10.3 分域详解
+
+#### A. 账号域（main：`wbAccounts` 409 键 + `aggregate` 111 键 + 8 个组件）
+
+| 编号 | 缺口 | main 依据 | v5 现状 | 级别 |
+|---|---|---|---|---|
+| A1 | 回收站：账号软删除 → 列表 / 恢复 / 永久删除 / 清空；外部平台另有回收站 | `recycle-bin-sheet.tsx`、`external-recycle-bin-sheet.tsx`、`recycleBin.*`（27 键） | 0 命中，删除无回收站 | P0 |
+| A2 | 账号导出 / 导入：弹窗、校验、重复检测；Trae 另有导出 / 导入弹窗；聚合页导出按钮 | `export-accounts-dialog.tsx`、`import-accounts-dialog.tsx`、`trae-export/import-accounts-dialog.tsx`、`aggregate/aggregate-export-button.tsx` | 只有「导入预设包 / 导入备份」，无账号导出 / 导入 | P1 |
+| A3 | 账号表格视图 + 多选批量操作条 + 账号分组选择器 | `account-table.tsx`、`account-batch-bar.tsx`、`account-group-picker.tsx`、`account-workbench.tsx` | 只有卡片；「表格」0 命中；批量只有「批量签到」 | P1 |
+| A4 | 客户端限流卡：按账号设客户端限流并发，并与选号联动 | `client-limits-card.tsx`、`wbAccounts.limits.*`（60 键）、`lib/limit-link.ts` | 「限流」1 命中（日志文案） | P1 |
+| A5 | 添加账号向导多步（浏览器 OAuth / 粘贴凭据 / 导入；刷新 → 探测 → 落盘）与「粘贴凭据」弹窗 | `add-account-drawer.tsx`、`paste-credential-dialog.tsx`、`oauth-login-dialog.tsx`、`switch-account/wizard-steps.tsx` | 添加账号抽屉只有 1 个 select 模拟 3 种方式，不校验、无分步 | P1 |
+| A7 | 切换账号向导：切换前影响预览、切换后确认、重启客户端确认（P8 T03） | `switch-account-dialog.tsx`、`restart-confirm-dialog.tsx`、`switch-account/*` | 「设为当前」直接切换 + 存活确认 chip，无向导、无重启确认 | P1 |
+| A6 | 签到历史、积分自动刷新、签到批次记录 | `lib/checkin-history.ts`、`use-credit-auto-refresh.ts`、`wbSettings.checkin.*` | 「签到历史」0、自动刷新 0 | P2 |
+| A8 | 作用域可见性（隐藏不想看的 scope） | `lib/scope-visibility.ts`、`useVisibleScopes` | 0 命中 | P2 |
+
+**落点建议**：账号页工具栏右侧加「视图切换（卡片 / 表格）」「多选」「导入」「导出」「回收站」；表格视图沿用 main 的列口径（账号 / 状态 / 积分 / 当前 / 健康 / 操作），多选后出现批量条（切换 / 刷新 / 签到 / 删除进回收站）；限流放在账号详情抽屉里做字段卡（不进列表列）；向导复用现有抽屉组件，用步骤条（1 选平台·区域 → 2 登录 → 3 探测 → 4 落盘）。
+
+#### B. 网关域（main：`ApiServicePage` + 26 个 gateway 组件 + `Trae/QoderApiServicePage`）
+
+| 编号 | 缺口 | main 依据 | v5 现状 | 级别 |
+|---|---|---|---|---|
+| G1 | **请求代理**（P12 无缝切号）：开关、域名白名单、风险确认、网关基址、恢复；只覆盖 WorkBuddy 网关 | `proxy-panel.tsx`、`proxy.*`（38 键）、`gateway-subnav.tsx` 的 `GW_INDEPENDENT_SECTIONS` 第 5 项 | 0 命中；v5 独立网关 5 项，**缺「请求代理」** | P0 |
+| G2 | 模型降级：主备模型表 + 编辑抽屉（Trae / Qoder 网关页同有） | `model-fallback-card.tsx`、`model-fallback-sheet.tsx` | 「降级」0 命中；模型目录无降级列 | P1 |
+| G3 | 模型探测：可用性探测 / 测通 | `model-probe-card.tsx`、`model-list.tsx` | 「探测」0 命中 | P1 |
+| G4 | 风险控制：三平台合规风控卡片 + 表单 | `risk-controls-card.tsx`、`risk-controls-form.tsx` | 「风控」0 命中 | P1 |
+| G5 | 模型目录扩展：模型能力标注、图像能力列、上下文来源卡、思考档选择（effort）、目录来源条 | `model-ability.tsx`、`model-image-column.tsx`、`context-source-card.tsx`、`model-effort-select.tsx`、`catalog-source-bar.tsx` | 模型表只有 id / contextWindow / 能力 / 输入价 / 输出价 / 启用 | P1 |
+| G6 | 接入说明：按客户端 / 协议给配置片段与步骤 | `integration-guide.tsx` | 「接入说明」0；概览只有「快速接入」一段 env | P1 |
+| G8 | 统一网关完整视图：命名空间可用性四态、健康判定、启用勾选、看池、展开清单 | `unified-gateway-view.tsx`、`shell.unifiedGateway.*`（pool 22 / verdict 12 / health 10 键） | 命名空间只有名字 / 模型数 / 状态 / 启用 4 列 | P1 |
+| G9 | Trae / Qoder 独立网关：各自的 Key 表、模型目录、账号池、请求日志、风控、降级 | `TraeApiServicePage.tsx`、`QoderApiServicePage.tsx`、`trae-api-key-table.tsx`、`qoder-api-key-table.tsx`、`trae-model-list.tsx`、`qoder-model-list.tsx`、`qoder-quota-guard.tsx` | 独立网关只有 1 套（模拟 WorkBuddy），无平台维度 | P1 |
+| G7 | Key 权限说明与配额编辑（token 配额 / 可访问账号白名单 / 密钥显示复制） | `key-permission.tsx`、`key-secret-cell.tsx`、`api-key-table.tsx`、`wbStats.keyPerm.*`（44 键） | 已有显示 / 复制 / 授权范围 / 预算 / 并发 / 启停，缺「权限说明」与配额编辑 | P2 |
+
+**落点建议**：独立网关子导航补回第 6 项（在 v5 是第 5 项）「请求代理」：`概览 / 密钥 / 模型目录 / 账号池 / 请求代理 / 请求日志`，并在 v5 的「网关类型（独立 / 统一）」旁增加平台维度（按平台 tab：WorkBuddy / Trae / Qoder；Trae、Qoder 不渲染「请求代理」，与 main `GW_INDEPENDENT_SECTIONS_NO_PROXY` 对齐）。模型目录表格扩列（能力 / 图像 / 思考档 / 降级 / 探测结果），行内点开模型抽屉；风险控制放独立网关概览下方一张卡 + 表单抽屉；接入说明升级「快速接入」卡为带协议 Tab 与客户端 Tab 的完整指南，复用现有 Key 与端口变量。
+
+#### C. 会话域（main：`SessionsPage` + `components/sessions/*` + `sessions` 279 键）
+
+| 编号 | 缺口 | main 依据 | v5 现状 | 级别 |
+|---|---|---|---|---|
+| S1 | 会话关联工作台：关系图、关联组、副本视图、统一副本（覆盖前自动备份）、复制并添加副本、剪枝失效副本 | `linked-session-workspace.tsx`、`session-relationship-graph.tsx`、`session-replica-view.tsx`、`unify-replicas-dialog.tsx`、`new-session-link-dialog.tsx`、`session-pair-dialog.tsx`、`session-group-actions.tsx`、`lib/session-replicas.ts`、`sessions.{links,replica,unify,sync,prune,workbench}.*` | 只有列表 / 项目树；「关联图」0、「副本」0、剪枝 0 | P0 |
+| S2 | 外部会话（DSH / Codex / OpenCode 扩展会话）、导入会话、会话包 | `ext-session-drawer.tsx`、`import-sessions-dialog.tsx`、`sessions.ext.*`、`sessions.bundle.*` | 「外部会话」0、「导入会话」0、「会话包」0 | P1 |
+| S3 | 重启确认：统一重启流程 + 取消「自动重开」时的结果区分 | `restart-confirm-dialog.tsx`、`sessions.restart.*` | 0 命中 | P1 |
+| S4 | 续跑 / 换号影响（X2 终端续跑、缓存暖度、导出 Markdown） | 内核 WS-26 | **v5 已有**（连续性提示卡、影响抽屉、终端续跑、导出全部 Markdown） | ✅ |
+
+**落点建议**：会话页顶部分段视图改为 `列表 / 项目树 / 关联`（第三段放关联组列表 + 关系图）；每条会话卡扩展操作「复制到其他账号并加入关联」「查看副本」「统一副本（有分歧时选保留哪份）」「剪枝失效副本」；工具栏加「导入会话…」；外部会话作为「来源」筛选 chip（本机会话 / DSH / Codex / OpenCode）；涉及客户端重启的动作走统一 `restart-confirm` 抽屉（复制、续跑、切换）。
+
+#### D. 额度 / 用量域（main：`TokenStatsPage`、`CreditStatsPage`、`UsagePage`、`wbStats` 426 键）
+
+| 编号 | 缺口 | main 依据 | v5 现状 | 级别 |
+|---|---|---|---|---|
+| Q1 | 用量统计全维度：Token 统计（按模型 / 账号 / 客户端 / 时间窗口 / 趋势图）、积分统计（按账号 / 周期 / 来源） | `TokenStatsPage.tsx`、`CreditStatsPage.tsx`、`UsagePage.tsx`、`components/usage/*`、`components/overview/token-trend-card.tsx`、`wbStats.usage.*`（220 键） | 额度页共 4 张卡；只有静态三桶 + 按账号表 + 手绘预测折线，无维度切片、无趋势图、无时间窗口切换 | P1 |
+| Q2 | 外部平台余额采样与趋势（余额历史点、变化曲线） | `external-credit-sources.tsx`、`getExternalBalanceSamples`、`recordExternalBalanceSamples`、`externalPlatforms.overview.*` | 豆包 1 张静态余额卡（只读），无采样与趋势 | P2 |
+
+**落点建议**：不新增目的地。在额度页「用量总览」tab 内加「按维度看」：时间窗口分段（今日 / 7 天 / 30 天 / 本月）+ 维度切换（模型 / 账号 / 客户端 / 平台）+ 趋势图（复用 main `token-trend-card` 的堆叠口径）；「积分统计」并入同一 tab 的第二张卡。
+
+#### E. 外部平台域（main：`ExternalProviderPage` + `external-*` 组件 + `externalPlatforms` 342 键）
+
+| 编号 | 缺口 | main 依据 | v5 现状 | 级别 |
+|---|---|---|---|---|
+| E1 | **豆包 / Loomy / 小浣熊完整生命周期**：OAuth 登录与粘贴凭据、账号列表与详情、设为当前、签到（豆包）、账号导入 / 导出（`external-accounts-dialogs`）、余额来源与采样、用量（credits / keys / models / trend / 请求日志）、外部平台独立网关（`GatewayShell` + `GW_INDEPENDENT_SECTIONS_NO_PROXY`）、设置（出站 / 代理 / 保存）、运行日志、回收站（`external-recycle-bin-sheet`） | `ExternalProviderPage.tsx`、`external-accounts-dialogs.tsx`、`external-account-detail-dialog.tsx`、`external-doubao-checkin.tsx`、`external-usage-views.tsx`、`external-recycle-bin-sheet.tsx`、`externalPlatforms.*`（342 键：usage 58 / gateway 55 / settings 46 / checkin 43 / overview 40 / accounts 30 / login 23） | 只有豆包账号卡 + 1 张静态余额卡（「豆包」在 v5 仅作为账号 / 额度里的只读展示）；**Loomy / 小浣熊 0 命中**；无登录 / 导入导出 / 签到 / 设置 / 回收站 | P0 |
+| E2 | 外部平台设置（`getExternalPlatformSettings` / 保存）与外部平台网关配置 | `external-platforms.ts`、`externalPlatforms.settings.*` | 0 | P2（随 E1 一起落） |
+
+**落点建议**：保持 v4 决定的「外部平台不注册平台功能插件、不产生配置 / 自动化 / 隐私整页占位」，但**在账号 / 额度 / 会话 / 网关四个目的地内补完整闭环**：① 账号页平台筛选选「外部平台」时，按平台分组（豆包 / Loomy / 小浣熊）给出账号卡 + 工具栏「添加外部账号（OAuth / 粘贴）/ 导入 / 导出 / 回收站」，卡上操作「详情 / 设为当前 / 签到（仅豆包）/ 刷新余额」；② 额度页外部余额卡从 1 张静态卡升级为按平台可切换的余额卡（含采样趋势小图）；③ 会话页平台筛选沿用；④ 网关页平台维度下允许查看「外部平台独立网关」只读分区（Key 用量 / 模型 / 请求日志）。
+
+#### F. 配置与接入域（main：`client-settings.tsx`、`skill-manager.tsx`、`cache-section.tsx`、`backup-section.tsx`）
+
+| 编号 | 缺口 | main 依据 | v5 现状 | 级别 |
+|---|---|---|---|---|
+| C1 | 客户端配置文件编辑器：原始 JSON / 结构化编辑、配置槽、自动备份、差异对比、恢复 | `client-settings.tsx`、`clientSettings.*`（68 键：diff 16 / edit 15 / backups 7 / format 6 / slot 4 / raw 3）、`app-settings-drawer` 入口 | 「配置文件编辑」0；只有「客户端接入（wiring）」 | P1 |
+| C2 | 技能管理：技能列表、导入、跨目录复制、开关、打开目录 | `skill-manager.tsx`、`skillManager.*`（33 键：copyCross 9 / import 6 / toggle / openDir） | 内容库「技能 Skills」只有 3 个示例开关 | P1 |
+| C5 | 平台深度：Trae 区域 / 程序位、机器标识重置（仅 Trae CN）、JWT 续期、Profile 快照；Qoder 待处理页、积分页、配额守卫、设置页备份 | `TraeSettingsPage.tsx`（`traePages` 274 键）、`QoderSettingsPage.tsx` / `QoderPendingPage.tsx` / `QoderCreditsPage.tsx`（`qoderPages` 287 键）、`qoder-quota-guard.tsx` | 平台 tab 只有 3 + 3 + 3 个分区、深度为原型级；无 Qoder「待处理」入口 | P1 |
+| C3 | 缓存与存储清理：分类占用、清理确认 | `cache-section.tsx`、`cache.*`（26 键） | 有「存储」文案，无完整清理流程 | P2 |
+| C4 | 备份与恢复：自动备份、轮换策略、导入事务预览 | `backup-section.tsx`、`backup-import-preview.tsx`、`backup.*`（73 键，其中 auto 20） | 已有加密备份导出 / 导入预览；缺自动备份与轮换 | P2 |
+
+**落点建议**：C1 / C2 放「配置与接入 › 通用能力」：新增两个分区「客户端配置」（或在平台 tab「客户端」分区内嵌编辑器，带「原始 JSON / 槽位 / 备份 / 差异」四段）与「技能管理」（把内容库的「技能 Skills」卡升级为完整管理器：导入、跨目录复制、开关、打开目录）；C5 在现有平台 tab 分区内补对应卡片，Qoder 加「待处理」分区（放自动化或配置）；C3 / C4 落「隐私与安全 › 存储」与「设置 › 备份与关于」。
+
+#### G. 安全与合规域
+
+| 编号 | 缺口 | main 依据 | v5 现状 | 级别 |
+|---|---|---|---|---|
+| R1 | 首次启动法律同意：许可 / 隐私政策 / 用户协议勾选后才能继续 | `legal-consent-dialog.tsx`、`legalConsent.*`（10 键）、`App.tsx` | 0 命中 | P1 |
+| R2 | 合规 / 法律入口（关于处可回看） | `legalConsent.*`、`release-notes-view.tsx` | 0 命中 | P2 |
+
+**落点建议**：做成启动壳层的一次性对话（不在目的地里），并在「设置 › 备份与关于」加「许可与隐私」入口；文案直接沿用 main `legalConsent` 的两套语言。
+
+#### H. 壳层与系统域（main：`components/shell/*`、`app-settings-drawer`、`lib/{i18n,update,shortcut-preference,first-run,scope-visibility,demo-mode}.ts`）
+
+| 编号 | 缺口 | main 依据 | v5 现状 | 级别 |
+|---|---|---|---|---|
+| K1 | 中 / 英国际化（全量 zh / en 双语 + 语言切换） | `lib/i18n.ts`、`locales/domains/*.en.ts`、`topbar.*` / `appSettings.language` | 全中文，无 English 切换 | P1 |
+| K2 | 应用更新器：检查更新、下载进度、安装、更新偏好、更新说明弹窗、更新失败分类 | `lib/update.ts`、`lib/update-preference.ts`、`update-install-dialog.tsx`、`release-notes-view.tsx`、`appSettings.update.*`（21 键） | 「启动与更新」只有文字卡，无更新流程 | P1 |
+| K3 | 首次引导 / 首启提示 | `first-run-hint.tsx`、`lib/first-run.ts` | 「首次」「引导」0 命中 | P2 |
+| K4 | 快捷键偏好 + 作用域快捷键（⌘1…⌘6 等） | `lib/shortcut-preference.ts`、`lib/scope-shortcuts.ts` | 「快捷键」0 命中（只有 ⌘K） | P2 |
+| K5 | 打赏 / 支持项目：弹窗、收款码网格、支持条 | `donate-dialog.tsx`、`donate-qr-grid.tsx`、`support-strip.tsx`、`wbSettings.donate.*`（11 键） | 「打赏」0 命中 | P2 |
+| K6 | 演示模式 / 截图演示数据 | `lib/demo-mode.ts`、`lib/screenshot-demo.ts`、`demo-action.tsx` | v5 的「演示」是原型自身标注，不是产品能力 | P2 |
+| K7 | 撤销 toast（删除 / 切换后可撤销） | `ui/` 撤销 toast | 原型 toast 不可撤销 | P2 |
+| K8 | 全局「应用菜单」抽屉：客户端配置 / 技能管理 / 打赏 / 更新等入口聚合 | `app-menu.tsx`、`app-settings-drawer.tsx` | 顶栏只有网关 pill / 搜索 / 悬浮窗 / 标注 / 说明 / 主题 | P2 |
+
+**落点建议**：K1 作为壳层能力（`t()` 替换 + 设置 › 外观加「语言」）；K2 放「设置 › 启动与更新」（升级为完整更新卡：当前版本 / 检查 / 下载进度 / 安装 / 更新说明 / 更新偏好），并保留「更新说明」弹窗位；K3 / K4 / K5 / K8 统一放「设置」或顶栏应用菜单（建议恢复一个轻量「应用菜单」按钮：更新、语言、快捷键、打赏、关于、客户端配置、技能管理）；K6 / K7 作为体验补丁。
+
+#### I. 平台专属页与设计取舍
+
+| 编号 | 缺口 / 取舍 | main 依据 | v5 现状 | 级别 |
+|---|---|---|---|---|
+| T1 | Trae 独立会话页、Trae 积分 / Token 统计页、Qoder 待处理 | `TraeSessionsPage.tsx`、`TraeCreditsPage.tsx`、`TraeTokenStatsPage.tsx`、`QoderPendingPage.tsx` | 聚合页只按平台筛选；无平台专属视角 | P2 |
+| D1 | 顶栏全局 ScopeSelector（含「聚合」入口） | `scope-selector.tsx`、`scope-visibility.ts` | **有意移除**（v4 决策，理由见 §2.1） | D |
+| D2 | 旧路由 `/s/:scope/:dest` 深链与前缀 | main `ScopedDestination` | v4 用 `/dest?scope=...` | D |
+
+**D1 / D2 的处理（不补回，但要给迁移路径）**：
+- D1：用户失去的「一眼切到某平台 / 区域」快捷动作，在 v5 里由 ① 各目的地页内平台筛选 / 平台 tab、② 命令面板（可加「筛选：平台 / 区域」动作）、③ 快捷入口卡 三处承接 —— v6 需要把「作用域可见性」偏好和「每页记住上次筛选」补上（A8），并在同一页的筛选条上显示「当前可见范围」。
+- D2：真实应用 `/v4` 切为默认入口时，保留 `/s/:scope/:dest` → `/dest?scope=...` 的重定向（§2.1 已写口径），旧书签与外部链接不失效；`/v4` 与旧界面在过渡期内共存，直到 parity 清单 100% 通过。
+
+### 10.4 补齐方案
+
+#### 原则（5 条）
+
+1. **不动 v5 的 10 目的地骨架**：所有缺口按「归属域」落进现有页面 / 现有抽屉，不新开目的地、不回退到 main 的 6 目的地旧 IA。
+2. **先补「丢数据 / 不可恢复 / 核心闭环」**：回收站、请求代理、会话关联工作台、外部平台闭环四件事是 P0。
+3. **复用 main 的资产**：组件逻辑（不搬运 JSX，按 v5 的 `V` 设计系统重写外観）、**文案直接沿用 main 的 zh / en 双语文案**（避免维护两套词条）、数据口径与错误语义沿用 main（例如回收站保留期、副本「不静默覆盖」文案红线、场景四态命名）。
+4. **每个缺口必须可验收**：一条缺口 = 一条 parity 断言（见 §10.5），`verify-iteration-2026-12-v6.cjs` 从 27 项扩到 ~60 项；`check:proto` 套件数随之更新。
+5. **过渡期双轨**：`/v4` 与 main 旧界面继续共存；旧界面代码不删、不拆路由；parity 100% 后再决定切换与下线。
+
+#### 落地位置一览（缺口 → v5 目的地 → 具体位置 → 形态）
+
+| 缺口 | 目的地 | 位置 | 形态 |
+|---|---|---|---|
+| A1 回收站 | 工作台 · 账号 | 工具栏右侧「回收站」按钮；外部平台分组内 | 右侧抽屉：列表 / 恢复 / 永久删除 / 清空（二次确认） |
+| A2 导出 / 导入 | 工作台 · 账号 | 工具栏「导入」「导出」 | 两个抽屉：导出（选平台 / 含凭据开关 / 计数预览）；导入（文件 / 粘贴 → 校验 → 重复检测 → 结果） |
+| A3 表格 + 批量 | 工作台 · 账号 | 工具栏视图段控件；选中后底部批量条 | 表格列：账号 / 状态 / 积分 / 健康 / 当前 / 操作；批量条：切换 / 刷新 / 签到 / 删除 |
+| A4 客户端限流 | 工作台 · 账号 | 账号详情抽屉 › 限流卡 | 卡内并发数 + 说明 + 与选号联动提示 |
+| A5 / A7 向导 | 工作台 · 账号 | 添加账号抽屉、切换确认抽屉 | 步骤条（平台·区域 → 登录方式 → 探测 → 落盘） |
+| G1 请求代理 | 连接 · 网关（独立） | 子导航第 5 项「请求代理」 | 开关 + 域名白名单 + 风险确认 + 恢复；Trae / Qoder 不渲染 |
+| G2 / G3 / G5 | 连接 · 网关（独立） | 模型目录表 + 行点击抽屉 | 列：id / 上下文 / 能力 / 图像 / 思考档 / 降级 / 价格 / 启用 / 探测；抽屉承担编辑 |
+| G4 风险控制 | 连接 · 网关（独立） | 概览页下方卡 + 表单抽屉 | 三平台合规规则、开关、说明 |
+| G6 接入说明 | 连接 · 网关（独立 + 统一） | 概览「接入说明」卡 | 协议 Tab（OpenAI / Anthropic / Gemini）× 客户端 Tab，片段可复制 |
+| G8 统一网关视图 | 连接 · 网关（统一） | 命名空间表扩展列 + 行展开「看池」 | 可用性四态、健康判定、可用账号数 |
+| G9 平台维度 | 连接 · 网关 | 类型切换旁平台 tab（WB / Trae / Qoder） | Trae、Qoder 无「请求代理」项；各自 Key / 模型 / 池 / 日志 |
+| S1 关联工作台 | 工作台 · 会话 | 视图段第三项「关联」+ 会话卡操作 | 关联组卡片 + 关系图 SVG + 副本列表 + 统一 / 剪枝 |
+| S2 / S3 | 工作台 · 会话 | 工具栏「导入会话…」；来源筛选；操作前的重启确认 | 抽屉 |
+| Q1 / Q2 | 工作台 · 额度 | 「用量总览」tab | 时间窗口 + 维度切换 + 趋势图；外部余额采样小图 |
+| E1 外部平台 | 工作台 · 账号 / 额度 / 会话 / 网关 | 平台筛选选「外部平台」时按豆包 / Loomy / 小浣熊分组 | 账号卡（登录 / 详情 / 设为当前 / 签到 / 刷新）+ 工具栏导入导出回收站；额度按平台切换 |
+| C1 / C2 | 配置 · 配置与接入 › 通用能力 | 新分区「客户端配置」「技能管理」；或平台 tab「客户端」内嵌 | 编辑器（原始 / 槽位 / 备份 / 差异）；技能管理器 |
+| C5 | 配置 / 自动化 平台 tab | 各平台分区内补齐卡片 | Qoder「待处理」分区 |
+| R1 / R2 | 壳层 | 启动一次性对话；设置 › 关于 | 对话 + 入口 |
+| K1 / K2 | 壳层 | 设置 › 外观「语言」；设置 › 启动与更新 | 完整更新卡 + 更新说明弹窗 |
+| K3–K8 | 壳层 | 顶栏「应用菜单」+ 设置 | 抽屉 / 提示 / 撤销 toast |
+| T1 | 工作台 · 会话 / 额度 | 平台筛选选 Trae / Qoder 时给平台专属卡 | 只读汇总卡，不新页 |
+
+#### 分期计划（原型 v6 与真实 `/v4` 接线分开估时，单位：人日）
+
+| 阶段 | 范围 | 原型 v6 估时 | 真实实现（`/v4` 接线）粗估 | 完成标志 |
+|---|---|---|---|---|
+| **P0 回流** | E1（豆包 / Loomy / 小浣熊闭环，含登录 / 导入导出 / 回收站 / 签到）、A1 回收站、G1 请求代理、S1 会话关联工作台 | 3–3.5 | 7–11 | P0 断言全过；v6 verify 27 + ~18 项 |
+| **P1 补齐** | G2–G6、G8、G9（模型降级 / 探测 / 风控 / 目录扩展 / 接入说明 / 统一网关视图 / 平台维度独立网关）、A2–A5、A7（导入导出 / 表格批量 / 限流 / 添加向导 / 切换向导）、Q1 用量维度、C1–C2 客户端配置 + 技能管理、C5 平台深度、R1 法律同意、K1 i18n、K2 更新器 | 5.5–6.5 | 13–19 | P1 断言全过；zh/en 双语可切；更新器流程可走通 |
+| **P2 收口** | A6、A8、G7、Q2、C3、C4、R2、K3–K8、T1 | 2.5–3 | 6–9 | parity 清单 100% 勾选；旧界面进入下线评估 |
+| **合计** | — | **~11–13** | **~26–39** | — |
+
+> 估时口径：原型是单文件 HTML + 原生 JS（每项按「数据 + 视图 + 抽屉 + 交互 + 断言」计）；真实实现需复用 main 已有后端 API，主要是前端接线与文案双语，不含 main 新增后端逻辑。若 `/v4` 的壳层仍处于「原型规格」状态（§8），P0 应先完成「宿主组合 + 去占位」（§8 后续建议 1–4）再叠加。
+
+#### v6 原型改造清单（基于 v5 构建源 `D:\tmp\v5\` 增量，不重写）
+
+1. **数据**：在 `patch-data.js` 增加：`RECYCLE`（回收站）、`SESSION_GROUPS`（关联组 / 副本 / 分支状态）、`EXTERNAL_PLATFORMS`（doubao / loomy / raccoon 账号 + 余额 + 登录态）、`PROXY`（代理域名 / 状态 / 风险确认）、`MODEL_META`（能力 / 图像 / 思考档 / 降级 / 探测）、`USAGE_WINDOWS`、`DONATE`、`UPDATER`、`LEGAL` 等；保持 `state` 单对象、seed 可预测（断言依赖固定值）。
+2. **视图**：`NAV` 不变；在 `viewAccounts` / `viewQuota` / `viewSessions` / `viewGateway` / `viewConfigBody` / `viewSettings` 内增量渲染；新增独立视图 `viewSessionLinks`（或在 `viewSessions` 里按 `state.sessionView === "links"` 分支）与外部平台分组渲染函数。
+3. **抽屉**：沿用 `drawerHtml` 模式新增 `recycle-bin`、`import-accounts`、`export-accounts`、`switch-account`、`proxy-confirm`、`session-link-edit`、`unify-replicas`、`import-sessions`、`restart-confirm`、`external-login`、`legal-consent`、`client-config`、`skill-manager`、`donate`、`update-flow`；不改现有 24 个抽屉的 id。
+4. **CSS**：在 `patch-css.css` 追加表格视图列宽、批量条、步骤条、关系图、余额趋势 sparkline 的类；沿用现有 token，不引外链。
+5. **验收**：`verify-v5-extra.js` 增量成 `verify-v6-extra.js`（P0 优先），并由 `build-verify.cjs` 生成 `verify-iteration-2026-12-v6.cjs`；v5 的 27 项必须原样保留并全过（`V1–V11` 断言不能回退）。
+
+#### v6 原型落地记录（2026-12-18 · `docs/prototype/iteration-2026-12-v6.html`）
+
+> 状态：已出可点原型（单文件自包含 · `data-prototype-version="v6"`），构建源在 `D:\tmp\v6\`（`patch-css.css` / `patch-reps.txt` / `patch-data.js` / `logic-a..d.js` / `build-v6.cjs` / `build-verify.cjs`），由 v5 HTML 增量注入生成，不重写 v5。
+
+已完成（对照 §10.2 缺口编号）：
+
+| 域 | 已落地 | 关键交互口径 |
+|---|---|---|
+| E1 外部平台 | 账号页「外部平台」筛选内三平台块（豆包 / Loomy / 商汤小浣熊），平台 tab 过滤 | 登录：豆包 Cookie 粘贴 / 应用内浏览器；Loomy 客户端导入 / 短信验证码；小浣熊 网页授权 / `xhx_token`；凭据先校验后落库；登录失效可重新登录 |
+| E1 签到 | 仅豆包：平台「全部签到」、单账号签到、账号详情签到区（连签 / 今日奖励 / 最近记录 / 自动排程 `#chk-time`） | Loomy / 小浣熊 账号详情只给「仅豆包支持签到」说明（`ext-checkin-na`） |
+| E1 账号卡 | 设为当前（仅影响该平台）、刷新余额、停用 / 启用、查看用量跳额度页、移入回收站 | 外部账号存 `state.extAccounts`，不注册平台插件、不进网关账号池 |
+| A1 回收站 | 工具栏 / 外部平台块「回收站」→ 统一抽屉：标准 + 外部账号同列；恢复（回原作用域并保留原 `accountId`）· 永久删除 · 清空（均二次确认）· 30 天保留 | 空态「回收站是空的」 |
+| A2 导入导出 | 账号导出抽屉（选平台 / 含凭据开关 / 计数预览 / 完成回执）；账号导入抽屉（JSON → 校验预览 → 重复跳过 → 结果）；外部平台导出（先给「等同于账号密码」警示）与导入（重复跳过 / 无效 / JSON 解析失败） | 默认导出不含凭据；外部导出文件名 `buddy-switch-external-<pk>-2026-12-18.json` |
+| A3 表格 + 批量 | 账号工具栏：卡片 / 表格视图段、多选；表格列 = 账号 / 平台 · 区域 / 状态 / 积分 · 余额 / 健康 / 当前 / 操作（含豆包与 Loomy / 小浣熊行）；多选后底部批量条（刷新 / 签到 / 导出所选 / 删除进回收站 / 清除） | 全选 `#v6-check-all`、`account-select-all` |
+| A4 客户端限流 | 账号详情抽屉内嵌「客户端限流」卡：7 天 / 30 天 / 全部窗口、仍受限 / 状态未知 / 已恢复、单条实测写回、跳转网关限流探测矩阵；无限流记录给空态 | `state.clientLimits` 种子 cl-1…cl-7 |
+| G2 模型降级 | 独立网关卡：总开关（默认关闭）+ 链列表（`fb-w1`…）；新建 / 编辑抽屉（主模型 + 同作用域备选 ≤2 + 触发条件）、就地校验（未选主模型 / 备选超 2 / 跨作用域）、流水展开、删除 | Trae 独立网关有自己的降级链 `fb-t1` |
+| G3 / G5 模型目录 | 列：模型 id / contextWindow / 能力 / 图片输入（三态点击在原始 ↔ 用户覆盖间切）/ 思考档位 + 默认档下拉保存 / 降级 / 输入输出价 / 探测 / 启用；目录来源条 + 刷新 | `state.modelMeta` 9 个种子模型 |
+| G4 请求风控 | 网关卡 + 「请求风控设置」抽屉：总开关 + 6 项参数，就地校验（如速率 0–600），保存后卡片显示新参数 | 跨 WorkBuddy / Trae / Qoder 共用一份参数 |
+| G6 接入说明 | 网关卡：协议（OpenAI / Anthropic）× 客户端（Codex / Claude Code / OpenCode / 通用）片段 + 原始 curl，可分别复制；切换协议时工具自动回落到可用列表 | 端口：WorkBuddy 57890 / 统一 57892 / Trae 57894 / Qoder 57895 |
+| G8 统一网关健康 | 命名空间表：健康（可调用 / 未识别模型 / 无可用账号 / 无账号 / 已停用）+ 可用账号 n / m + 看池展开（`uni-pool|<ns>`）+ 结论条（`[data-role="uni-verdict"]`） | 初始四态演示：wb-cn 可调用 · wb-global 未识别模型 · trae-cn 无可用账号 · trae-global 无账号 · qoder-cn 可调用 |
+| G9 平台维度 | 独立网关平台段（WorkBuddy / Trae / Qoder）：Trae / Qoder 各自服务状态（启停 / 自动切换）、独立 Key（掩码 / 显示 / 复制 / 启停 / 新建）、模型目录、账号池、请求日志 | 独立 Key 只对本平台独立网关生效；WorkBuddy 账号池仍是跨平台统一入口 |
+| 探测 | WorkBuddy 模型目录下「限流探测」卡：账号 × 模型矩阵（默认 3 × 2 = 6 格）、单格实测、单模型测全部账号、开始探测（回填池冷却开关）、导出 CSV、汇总文本 | 种子：qa-bot 两格限流，其余可用 |
+| K5 打赏 | 侧栏入口 + 设置页打赏卡 + 抽屉（微信 / 支付宝收款码内联 SVG、爱发电、GitHub Star、项目主页）+ 命令面板「请作者喝杯饮料（打赏）」「打开账号回收站」 | 文案：打赏完全自愿，不影响任何功能 |
+
+验收：`verify-iteration-2026-12-v6.cjs` = v5 的 27 项原样继承（只改 `FILE` / 版本字符串 / 首项名称，不改断言）+ v6 新增 13 项 = **41 项全过**；`npm run check:proto` 20 个套件全部通过；`docs/prototype/_smoke-v6.cjs` 临时冒烟脚本已删除。
+
+尚未进入 v6 原型（仍按 §10.4 计划待做）：**G1 请求代理**、**S1–S3 会话关联工作台 / 导入会话 / 重启确认**、**Q1 / Q2 用量维度与趋势**、**C1 / C2 / C5 客户端配置与技能管理**、**A5 / A7 向导**、**A6 / A8**、**G7**、**R1 / R2**、**K1–K8**、**T1**。即 P0 中 A1、E1 已落地，G1、S1 未做；P1 中 G2–G6、G8、G9、A2–A4 已落地。
+
+### 10.5 治理：Parity 清单与「防再漂移」门禁
+
+**Parity 清单（放进 `docs/specs/`，随每次原型 / 实现迭代更新）** —— 每条：`main 能力（组件 / 语言域）` → `v6 覆盖（视图 / 抽屉 / 断言 id）` → `状态（✅ / ⏳ / ✂ 有意不做）`。示例（首批 12 条）：
+
+| # | main 能力 | main 依据 | v6 断言（示例） | 状态 |
+|---|---|---|---|---|
+| P-01 | 回收站：删除→列表→恢复→永久删除 | `recycle-bin-sheet.tsx` | 删除账号后回收站计数 +1；恢复后账号回到原 scope；永久删除后不可恢复 | ✅ v6 原型（`v6 · 回收站`） |
+| P-02 | 会话关联工作台 | `linked-session-workspace.tsx` | 会话页出现「关联」视图；建组 / 加副本 / 统一分歧必须选保留份；剪枝后组内计数减少 | ⏳ |
+| P-03 | 请求代理 | `proxy-panel.tsx` | 独立网关子导航第 5 项为「请求代理」；开启需过风险确认；Trae / Qoder 无此项 | ⏳ |
+| P-04 | 外部平台闭环 | `ExternalProviderPage.tsx` | 平台筛选「外部平台」出现 3 家；豆包可走登录 / 签到 / 导出 / 回收站；Loomy / 小浣熊 可见 | ✅ v6 原型（`v6 · 外部平台…` · `v6 · 额度页`） |
+| P-05 | 模型降级 / 探测 / 风控 | `model-fallback-card.tsx` 等 | 模型表出现「降级 / 探测」列；风控卡可打开表单抽屉 | ✅ v6 原型（`v6 · 网关：接入说明…` · `v6 · 模型目录…`） |
+| P-06 | 接入说明 | `integration-guide.tsx` | 网关概览出现「接入说明」卡，协议 / 客户端 Tab 可切 | ✅ v6 原型（`v6 · 网关：接入说明…`） |
+| P-07 | 账号导出 / 导入 / 表格 / 批量 | `export-accounts-dialog.tsx` 等 | 工具栏出现导入导出回收站；视图段可切表格；多选出现批量条 | ✅ v6 原型（`v6 · 账号页…` · `v6 · 外部平台导出导入…`） |
+| P-08 | 客户端配置编辑器 + 技能管理 | `client-settings.tsx`、`skill-manager.tsx` | 配置与接入出现两个新分区，技能可导入 / 开关 | ⏳ |
+| P-09 | 法律同意 / 更新器 / i18n | `legal-consent-dialog.tsx`、`update.ts`、`i18n.ts` | 首次启动出现同意对话；设置 › 启动与更新可走更新流程；语言可切英文 | ⏳ |
+| P-10 | 用量维度 | `TokenStatsPage.tsx` | 额度 › 用量总览出现时间窗口 + 维度切换 + 趋势图 | ⏳（外部平台用量 5 子页已做，WorkBuddy 侧维度未做） |
+| P-11 | 平台独立网关 | `TraeApiServicePage.tsx`、`QoderApiServicePage.tsx` | 网关类型旁出现平台 tab；Trae / Qoder 有各自 Key / 模型 / 池 / 日志 | ✅ v6 原型（`v6 · 独立网关平台维度…`） |
+| P-12 | 顶栏 ScopeSelector（替代验证） | `scope-selector.tsx` | 各目的地页内平台筛选可切平台；命令面板可切筛选；`/s/{scope}/{dest}` 重定向不破 | ✂（替代） |
+
+**防再漂移规则**：
+1. 新增 / 修改 v6+ 原型或 `/v4` 页面时，PR 描述必须写「本改动影响的 parity 条目编号」；无编号的 UI 改动不允许合。
+2. `verify-iteration-2026-12-v*.cjs` 同时跑「本次新增断言 + 继承断言」；**继承断言不允许删改**（只能加）。
+3. 反过来，main 上新加功能时同步在 parity 清单加一行（状态 ⏳），避免下一代迭代再次漏掉。
+4. 任何「有意不做」必须写进本文档 §1「明确不做」或 §10.3 的 D 类，给出替代路径；不允许静默消失。
+
+### 10.6 需要拍板的点
+
+| # | 问题 | 选项 | 建议 |
+|---|---|---|---|
+| 1 | v6 原型的范围：一次做全 P0+P1，还是先做 P0？ | A：P0+P1（~9–10 人日）；B：先 P0（~3 人日）给你体验再继续 | **B**：P0 是「会丢数据 / 核心闭环」四件事，先出可点版本最快拿到反馈 |
+| 2 | 「请求代理」放哪？ | A：独立网关子导航第 5 项（与 main 对齐）；B：并入「路由」实验室 | **A**：与 main 一致，且 Trae / Qoder 按 main 规则不渲染；路由页已承载规则 / 中间件，再塞代理会让「路由」过载 |
+| 3 | 外部平台是否维持「不注册平台插件」？ | A：维持，但在账号 / 额度 / 会话 / 网关内补闭环；B：为三家注册平台插件、进入配置 / 自动化 tab | **A**：不推翻 v4 的边界决定，只补「用户要在外部平台上做的事」；若后续外部平台有独立设置页需求再由 manifest 决定 |
+| 4 | i18n 是否进 v6 原型？ | A：进（语言切换 + 关键路径英文）；B：只在真实 `/v4` 接线时做 | **B**：原型是给你 / 团队评审的中文稿，英文只在真实应用验证；但 parity 清单必须记 K1 为 P1，不许丢 |
+| 5 | 顶栏 ScopeSelector（D1）是否确认不补回？ | A：确认不补回，用页内筛选 + 命令面板 + 作用域可见性替代；B：补回一个轻量「平台 / 区域」下拉 | **A**（按 v4 决策），但 v6 必须补 A8 作用域可见性，否则「隐藏不看的平台」能力会真丢 |
+
+---
+
+**附：本轮对照物与证据索引**
+
+- main：`6021addf`（`v2026.12.161257`）；`src/pages/` 23 页；`src/components/aggregate/*`、`src/components/settings/*`、`src/components/shell/*`、`src/components/sessions/*`、`src/components/gateway/*`；`src/lib/{i18n,update,update-preference,first-run,scope-visibility,scope-shortcuts,shortcut-preference,checkin-history,limit-link,session-replicas,demo-mode,screenshot-demo,use-auto-refresh,use-credit-auto-refresh}.ts`
+- v5：`docs/prototype/iteration-2026-12-v5.html`（`NAV` 10 目的地；统一网关 7 项 / 独立网关 5 项；`viewAccounts` / `viewQuota` / `viewSessions` / `viewGateway` / `viewConfigBody`；`V4_RENDER` 平台分区；关键词 0 命中清单：回收站、永久删除、CSV、表格、请求代理、风险控制、模型降级、模型探测、外部会话、会话副本、会话包、首次、引导、更新说明、打赏、快捷键、English；「关联图」「副本」0）
+- 相关规格：`docs/specs/INTERACTION-REDESIGN-2026-12.md`（IA 来源）、`docs/specs/PROVIDER-AND-AGENT-BINDING.md`（§14 v5 整合）、`docs/specs/PLAN.md`（§3.1–3.20 交互规范，含请求代理 P12、模型禁用与接入说明 §3.18）

@@ -543,7 +543,7 @@ pub fn init(app_label: &str) {
     let now = config::now_ms();
     info(
         "startup",
-        &format!(
+        format!(
             "{app_label} 启动 · 版本 {} · {} {} · pid {} · 数据目录 {} · 日志级别 {}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
@@ -575,7 +575,7 @@ pub fn install_panic_hook() {
             .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
             .unwrap_or_else(|| "未知位置".to_string());
         // 脱敏在 `log` 内部完成；这里不再预处理。
-        error("panic", &format!("{location} · {payload}"));
+        error("panic", format!("{location} · {payload}"));
         previous(panic_info);
     }));
 }

@@ -26,6 +26,7 @@ use crate::modules::config::{
 use crate::modules::precondition;
 use crate::modules::refresh::ensure_fresh_token_for;
 use crate::modules::region::{region_spec, Region};
+use crate::modules::upstream_providers;
 
 static CHECKIN_RUNNING: AtomicBool = AtomicBool::new(false);
 static CHECKIN_ACCOUNTS_RUNNING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -442,6 +443,10 @@ pub async fn run_checkin_cycle_for(region: Region, _mode: CheckinCycleMode) -> V
             "error": result.get("error").cloned().unwrap_or(Value::Null),
         }));
     }
+    // v15 R3：上游账本（图2 客户端）里有真实签到协议的账号一并纳入每日调度。
+    for ledger in upstream_providers::run_ledger_checkins().await {
+        summary["accounts"].as_array_mut().unwrap().push(ledger);
+    }
     summary
 }
 
@@ -511,6 +516,8 @@ pub async fn run_checkin_all_for(region: Region) -> Value {
             "error": r.get("error").cloned().unwrap_or(Value::Null),
         }));
     }
+    // v15 R3：上游账本有签到协议的账号纳入一键签到。
+    results.extend(upstream_providers::run_ledger_checkins().await);
     json!({"accounts": results})
 }
 

@@ -93,7 +93,7 @@ fn uid_key(uid: &str) -> String {
 /// uid 必填校验（网页会话的**归属**就是它，缺了等于不知道给谁存）。
 fn require_uid(uid: &str) -> Result<(), String> {
     if uid_key(uid).is_empty() {
-        return Err("缺少 uid".to_string());
+        return Err(crate::error_envelope::ensure_coded("qoder", "缺少 uid"));
     }
     Ok(())
 }
@@ -577,7 +577,7 @@ pub async fn credit_packs_probe<R: Runtime>(
             if error.unauthorized {
                 let _ = web_session::clear(region, &uid);
             }
-            return Err(error.message);
+            return Err(crate::error_envelope::ensure_coded("qoder", error.message));
         }
     };
     let matches = web_usage::owner_matches(&raw, &uid);

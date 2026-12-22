@@ -139,6 +139,8 @@ export const zh = {
   // ⚠️ 三项都有真实来源：积分（credit.resources）、今日 Token（get_account_token_today）、
   //    最后使用（AccountMeta.lastUsedAt）。缺值仍按诚实边界渲染：缺席 ⇒ 「—」（非 0）。
   "wbAccounts.card.metric.credits": "积分",
+  // 企业不限额（WorkBuddy limitNum=-1，后端 credit_result.unlimited）：指标行不显示 0。
+  "wbAccounts.card.metric.creditsUnlimited": "不限额",
   // 原型该格只有「今日」两字（`<span>今日 <b>…</b></span>`），不是「今日 Token」。
   "wbAccounts.card.metric.todayTokens": "今日",
   // 第三格原型是**无标签的相对时间**；标签与绝对时刻改挂 `title`。

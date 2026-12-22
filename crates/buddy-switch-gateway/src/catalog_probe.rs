@@ -270,15 +270,16 @@ mod tests {
     /// 又是调用（`(region)`），裸名会在删掉调用点后仍被定义行「满足」⇒ 护栏空转。
     #[test]
     fn both_hosts_wire_the_catalog_probe() {
-        const TAURI_COMMANDS_RS: &str = concat!(
+        // B2 已把 commands.rs / api.rs 拆成 commands/、api/ 目录：断言对象改为目录拼接文本。
+        const TAURI_COMMANDS_DIR: &str = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../src-tauri/src/commands.rs"
+            "/../../src-tauri/src/commands"
         );
         const TAURI_LIB_RS: &str =
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../src-tauri/src/lib.rs");
-        const SERVER_API_RS: &str = concat!(
+        const SERVER_API_DIR: &str = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../crates/buddy-switch-server/src/api.rs"
+            "/../../crates/buddy-switch-server/src/api"
         );
         const SERVER_MAIN_RS: &str = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -288,15 +289,18 @@ mod tests {
         let read = |path: &str| {
             std::fs::read_to_string(path).unwrap_or_else(|error| panic!("读不到 {path}: {error}"))
         };
+        let tauri_commands =
+            crate::test_env::concat_rs_dir(std::path::Path::new(TAURI_COMMANDS_DIR));
+        let server_api = crate::test_env::concat_rs_dir(std::path::Path::new(SERVER_API_DIR));
 
         // ① 接入即识别（✅ #6：触发点 = 创建 API Key）：两宿主的 create_api_key 都要触发探测。
-        for (file, marker) in [
-            (TAURI_COMMANDS_RS, "probe_catalog(region)"),
-            (SERVER_API_RS, "catalog_probe::probe_region(&state, region)"),
+        for (label, source, marker) in [
+            (TAURI_COMMANDS_DIR, &tauri_commands, "probe_catalog(region)"),
+            (SERVER_API_DIR, &server_api, "catalog_probe::probe_region(&state, region)"),
         ] {
             assert!(
-                read(file).contains(marker),
-                "{file} 缺少「接入即识别」出口 `{marker}` —— 创建 API Key 后不会后台探测，\
+                source.contains(marker),
+                "{label} 缺少「接入即识别」出口 `{marker}` —— 创建 API Key 后不会后台探测，\
                  用户必须手动点「重新识别」才看得到清单（P10 §1.6 / ✅ #6）"
             );
         }

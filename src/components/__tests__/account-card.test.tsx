@@ -197,3 +197,39 @@ describe("AccountCard 勾选与整卡点击", () => {
     expect(onOpenDetail).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("AccountCard 积分指标行不限额", () => {
+  /** 定位指标行「积分」那一格（label 文本节点所在的 <span>），取其完整文本。 */
+  function creditMetricText(): string {
+    const label = screen.getByText("积分");
+    const span = label.closest("span");
+    if (!span) throw new Error("积分指标行缺少 <span> 容器");
+    return span.textContent ?? "";
+  }
+
+  it("credit.ok + unlimited=true 时指标行显示「不限额」，而不是 0", () => {
+    const credit: CreditExpiry & { unlimited?: boolean } = {
+      ok: true,
+      unlimited: true,
+      // 后端不限额时 totalRemaining 可能为 0/null；旧逻辑会把它渲染成 0。
+      totalRemaining: 0,
+    };
+    renderCard({ credit });
+
+    const text = creditMetricText();
+    expect(text).toContain("不限额");
+    expect(text).not.toContain("0");
+  });
+
+  it("无 unlimited 且 totalRemaining 为数值时仍显示数值（有限额回归）", () => {
+    const credit: CreditExpiry & { unlimited?: boolean } = {
+      ok: true,
+      totalRemaining: 1234,
+    };
+    renderCard({ credit });
+
+    const text = creditMetricText();
+    expect(text).toContain("1,234");
+    expect(text).not.toContain("不限额");
+  });
+});

@@ -127,6 +127,12 @@ interface GatewayState {
   strategies: Record<Region, AccountStrategyView>;
   logs: GatewayLogEntry[];
   /**
+   * 统一网关请求日志（`get_unified_gateway_logs`）：WB / Trae / Qoder 三产品日志环的
+   * 后端聚合投影（按 ts 倒序 + 决策台账归因）。v4 网关页「请求日志」子视图的权威数据源；
+   * `logs`（WB legacy 环）仍供旧总览页 / V4Companion 使用，二者不互相覆盖。
+   */
+  unifiedLogs: GatewayLogEntry[];
+  /**
    * 最近一次（或进行中）的**限流探测作业**（方案 §3.1）。
    *
    * `null` = 从未跑过 / 已被换作用域清掉（后端以 `{ phase: "idle" }` 表示）。
@@ -210,6 +216,8 @@ interface GatewayState {
   loadStrategies: () => Promise<void>;
   saveStrategy: (region: Region, strategy: AccountStrategy) => Promise<void>;
   loadLogs: () => Promise<void>;
+  /** 加载统一网关聚合日志（三产品环合并 + 决策台账归因）。 */
+  loadUnifiedLogs: () => Promise<void>;
   clearLogs: () => Promise<void>;
   /**
    * 启动一次限流探测（后端「作业 + 轮询」；第二次调用返回「已有探测进行中」）。
@@ -244,6 +252,15 @@ interface GatewayState {
   loadAll: () => Promise<void>;
 }
 
+/* A1-09：壳层 V4App effect 与网关页挂载 effect 会竞争触发 loadAll（子 effect 先于父 effect，
+   而 lastLoadedAt 要等 Promise.all resolve 后才置位），导致首屏双发。这里用模块级 in-flight
+   Promise 单例合并同一时刻的并发调用：同一时刻只发一份，完成（含失败）后清空以便下次重试。
+   仅做并发去重，不改变成功路径的 state 写入、返回值与错误传播。带参 action（loadModels/
+   loadDisabled 等）按 scope 在单次 loadAll 内调用，不参与跨组件竞争，故不做参数合并以免错参。 */
+let loadAllInFlight: Promise<void> | null = null;
+let loadLogsInFlight: Promise<void> | null = null;
+let loadUnifiedLogsInFlight: Promise<void> | null = null;
+
 export const useGatewayStore = create<GatewayState>((set, get) => ({
   config: DEFAULT_GATEWAY_CONFIG,
   status: null,
@@ -258,6 +275,7 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
   imageCaps: {},
   strategies: defaultStrategies(),
   logs: [],
+  unifiedLogs: [],
   // 探测未跑过（后端 `{ phase: "idle" }` 归一为 `null`）；被动底色懒加载，默认空表。
   probe: null,
   probeCells: {},
@@ -440,26 +458,63 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
     await get().loadStrategies();
   },
 
-  async loadLogs() {
-    try {
-      const { logs } = await api.getGatewayLogs();
-      // C2 · 台账归因：读最近决策记录，按 traceId 回附到对应日志行。
-      // 台账读不到不影响日志本体 ⇒ 单独 try，失败时 decision 留空态（不造假）。
-      let decisions: RouteDecisionRecord[] = [];
+  loadLogs() {
+    // A1-09：并发调用复用同一份 in-flight Promise；结束（含失败）后清空，允许后续重试。
+    if (loadLogsInFlight) return loadLogsInFlight;
+    const task = (async () => {
       try {
-        decisions = (await api.getRouteDecisions()).decisions ?? [];
-      } catch {
-        decisions = [];
+        const { logs } = await api.getGatewayLogs();
+        // C2 · 台账归因：读最近决策记录，按 traceId 回附到对应日志行。
+        // 台账读不到不影响日志本体 ⇒ 单独 try，失败时 decision 留空态（不造假）。
+        let decisions: RouteDecisionRecord[] = [];
+        try {
+          decisions = (await api.getRouteDecisions()).decisions ?? [];
+        } catch {
+          decisions = [];
+        }
+        const byTrace = decisionsByTraceId(decisions);
+        const decorated = (logs ?? []).map((entry) => ({
+          ...entry,
+          decision: decisionForEntry(entry, byTrace),
+        }));
+        set({ logs: [...decorated].sort((a, b) => b.ts - a.ts) });
+      } catch (e) {
+        set({ error: api.asError(e) });
+      } finally {
+        loadLogsInFlight = null;
       }
-      const byTrace = decisionsByTraceId(decisions);
-      const decorated = (logs ?? []).map((entry) => ({
-        ...entry,
-        decision: decisionForEntry(entry, byTrace),
-      }));
-      set({ logs: [...decorated].sort((a, b) => b.ts - a.ts) });
-    } catch (e) {
-      set({ error: api.asError(e) });
-    }
+    })();
+    loadLogsInFlight = task;
+    return task;
+  },
+
+  loadUnifiedLogs() {
+    // 与 loadLogs 同款并发去重：网关页挂载 effect 与 v4-gateway-refresh 事件可能同时触发。
+    if (loadUnifiedLogsInFlight) return loadUnifiedLogsInFlight;
+    const task = (async () => {
+      try {
+        const { logs } = await api.getUnifiedGatewayLogs();
+        // 决策台账归因与 WB 环同口径（按 traceId 回附）；台账读不到不影响日志本体。
+        let decisions: RouteDecisionRecord[] = [];
+        try {
+          decisions = (await api.getRouteDecisions()).decisions ?? [];
+        } catch {
+          decisions = [];
+        }
+        const byTrace = decisionsByTraceId(decisions);
+        const decorated = (logs ?? []).map((entry) => ({
+          ...entry,
+          decision: decisionForEntry(entry, byTrace),
+        }));
+        set({ unifiedLogs: [...decorated].sort((a, b) => b.ts - a.ts) });
+      } catch (e) {
+        set({ error: api.asError(e) });
+      } finally {
+        loadUnifiedLogsInFlight = null;
+      }
+    })();
+    loadUnifiedLogsInFlight = task;
+    return task;
   },
 
   async clearLogs() {
@@ -559,27 +614,35 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
     stopProbeTimer();
   },
 
-  async loadAll() {
-    set({ loading: true, error: null });
-    try {
-      await Promise.all([
-        get().loadConfig(),
-        get().refreshStatus(),
-        get().loadKeys(),
-        get().loadStrategies(),
-        get().loadLogs(),
-        get().loadModels("cn"),
-        get().loadModels("global"),
-        /* 禁用偏好按**作用域**键控 ⇒ core 六个作用域全拉（每个只是一次小 GET），
-           任一平台的模型页进入时都已有数据，不必各自等待。
-           ⚠️ 必须是 `CORE_SCOPES`：外部平台不在 Rust 的 Scope 枚举里，`get_disabled_models`
-           对它们 fail-closed，用 `SCOPES` 会让网关卡常驻一条「未知的作用域」错误条。 */
-        ...CORE_SCOPES.map((scope) => get().loadDisabled(scope)),
-      ]);
-      set({ lastLoadedAt: Date.now() });
-    } finally {
-      set({ loading: false });
-    }
+  loadAll() {
+    // A1-09：壳层与网关页挂载竞争时复用同一份 in-flight Promise，避免首屏双发；
+    // 完成（含失败）后清空单例，失败时 lastLoadedAt 不置位，下次调用可重新发起。
+    if (loadAllInFlight) return loadAllInFlight;
+    const task = (async () => {
+      set({ loading: true, error: null });
+      try {
+        await Promise.all([
+          get().loadConfig(),
+          get().refreshStatus(),
+          get().loadKeys(),
+          get().loadStrategies(),
+          get().loadLogs(),
+          get().loadModels("cn"),
+          get().loadModels("global"),
+          /* 禁用偏好按**作用域**键控 ⇒ core 六个作用域全拉（每个只是一次小 GET），
+             任一平台的模型页进入时都已有数据，不必各自等待。
+             ⚠️ 必须是 `CORE_SCOPES`：外部平台不在 Rust 的 Scope 枚举里，`get_disabled_models`
+             对它们 fail-closed，用 `SCOPES` 会让网关卡常驻一条「未知的作用域」错误条。 */
+          ...CORE_SCOPES.map((scope) => get().loadDisabled(scope)),
+        ]);
+        set({ lastLoadedAt: Date.now() });
+      } finally {
+        set({ loading: false });
+        loadAllInFlight = null;
+      }
+    })();
+    loadAllInFlight = task;
+    return task;
   },
 }));
 

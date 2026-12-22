@@ -1,36 +1,267 @@
 {
-  "version": "2026.12.171100",
-  "publishedAt": "2026-12-17T11:00:00+08:00",
+  "version": "2026.12.211808",
+  "publishedAt": "2026-12-21T18:08:00+08:00",
   "sections": [
-    {
-      "title": "新功能",
-      "items": [
-        "兼容性工程（方向 A）：新增 doctor 体检三出口（设置诊断卡 / GET /api/doctor / CLI）与写前预检「上游漂移 → 0 写入 + err.upstream.changed」；平台 manifest 增加 compat 版本区间、兼容清单本地覆写与越界待办提示，并纳入 golden 解析样本。",
-        "凭据健康 2.0（方向 B）：WorkBuddy / Trae / Qoder 统一凭据健康台账与账号抽屉时间线（刷新成功 / 吊销 / 冻结四态徽章与下一步动作）；保活回吸最新令牌、活跃账号避让、冻结键名统一与吊销事件 HTTP code 口径统一。",
-        "额度路由与可观测（方向 C）：每次网关请求落可解释的 route_decisions.jsonl（traceId、候选、排除原因、策略、client 与 modelFallback）；路由观测看板（TTFT / P95 / 成功率 / 换号占比 / 缓存命中率三桶）与无样本 — 口径；Key 级日 / 月美元预算与并发上限，超限返回明确 key_budget_exceeded；请求体超限与流读取失败分流（413 / 400），补齐头超时与流中断故障注入。",
-        "成本与预算（C4）：可编辑价格表落盘 <home>/price_table.json（内置默认 + 用户覆写，保存后进程内热更新），设置页新增价格表编辑对话框（按内置 / 用户来源分组）与 Key 美元账本水位视图；Trae / Qoder 非流式结算与统一网关镜像记账按 input / output / cached 三桶折 USD 入账，并避免双算。",
-        "客户端接入闭环（方向 D）：Claude Code / Codex / OpenCode / DeepSeek Harness 支持 plan / apply / verify / restore、漂移检测与四类测通；统一 Key 支持绑定客户端 / 模型方案 / 模型清单，/v1/models 按绑定过滤、越权请求 403 model_not_allowed；model_plan 支持主备模型一次回落（models[0] 主 / models[1] 备，429/5xx/传输错误触发，回落写台账）；创建对话框与存量 Key 改绑入口均支持绑定编辑。",
-        "插件化平台底座（方向 E）：平台 manifest 与 check:platforms 门禁；外部插件目录 ~/.buddy-switch/plugins/<id>/manifest.json 扫描、逐条信任 / 钉扎 SHA-256 / 权限裁决、启停与排序持久化、损坏状态 .bak + load_error 上报；设置页插件管理分区（WB / Trae / Qoder 三平台）展示来源、分级、信任、钉扎、权限与告警；E4 脚本执行前置闸门（启用 / 信任 / 钉扎 / 种类 / 不联网五道拒绝路径、超时与输出上限、审计条目工厂；真正子进程执行面与远程市场按边界保持关闭）。",
-        "模型目录与平台扩展（C6 / G）：模型目录来源 chip 使用既有 CatalogSnapshot.source 枚举（不派生第二真相）；Qoder 客户端版本探测（CLI --version / 安装目录 package.json / macOS plist，无源保持 null⇒Unknown 不造假待办）；MiniMax Code 以实验级占位并按准入门槛保持不可用。",
-        "静态加密与钥匙串（方向 F）：Trae / Qoder 账号库（含回收站）落盘密封与旧明文幂等迁移，红线测试保证磁盘无明文令牌；主密钥后端覆盖 Windows 凭据管理器、macOS security CLI、Linux secret-tool（缺失 / 失败回落文件兜底并明示 degraded），写入与读取路径临时密钥缓冲显式清零；迁移冻结标记与加密备份导出 / 只读预检 / 事务导入闭环。"
-      ]
-    },
     {
       "title": "问题修复",
       "items": [
-        "网关流式与中继路径修复：修复镜像计费快照恒 0、unified 镜像重复计费隐患与非流式结算漏记；请求体读取错误不再误标 413；吊销事件在 Trae / Qoder 两侧统一透传 HTTP 状态码。",
-        "测试与工程修复：修复密钥存储测试并行竞态导致向真实系统钥匙串写入随机测试密钥的问题（测试构建默认强制文件存储 + 钥匙串往返用例 RAII 清理）；收口网关测试 HOME 环境守卫到共享锁；健康时间线按时间稳定升序后再截断；开发文档补充多 worktree 并行 CARGO_TARGET_DIR / cargo clean -p 注意。"
+        "v4：修正账号积分与外部余额的数据口径",
+        "web：消除筛选面板嵌套 button 并补齐聚合页遗留测试",
+        "core：加固 Unix 锁文件防 symlink 与权限 fail-closed",
+        "core：Unix 锁文件收敛为 0600 权限",
+        "core,web：收口旧插件信任来源并补齐 v2 选项与决策台账契约",
+        "core：收口旧闸门来源裁决并对齐清单规则",
+        "shell：补齐只读放行标记（应用设置抽屉入口与 Sheet 关闭钮）",
+        "shell：IR-1 只读守卫加固、设置页精简与旧深链重定向修复",
+        "gateway：打通中间件挂点语义与审计落盘",
+        "plugin-host：补全 manifest v2 校验与插件闸门修复",
+        "shell：M-2 加固只读拦截覆盖并补 Trae 旧深链重定向",
+        "plugin-host：隐私中间件 Rust 侧强制 fail-closed 并交叉校验内置 id 镜像",
+        "gateway：中间件挂点未触达 body 时逐字节透传原始请求体",
+        "修复开发模式 Vite 扫描大目录导致窗口空白",
+        "收口 R5 次要项（C4 标题层级 / Qoder 探测与审计措辞对齐 / Linux 钥匙串退出码区分与子进程回收）",
+        "gateway：R2-13 区分请求体超限与流读取失败，R2-15 收口 HOME 测试隔离",
+        "overview：版本待办只认客户端版本，非 WB 探测缺失回落 null",
+        "core：合并 R3 后补齐 AuthFileManifest 的 Serialize 派生（manifest 回写兼容）",
+        "crypto：修复 Windows 主密钥 DACL 收紧的 icacls 参数错误",
+        "health：修复 F2 令牌类型不匹配并收紧体检/CLI 次要项",
+        "wiring：修正回读校验口径与 TOML 漂移比对"
       ]
     },
     {
-      "title": "验证",
+      "title": "新功能",
       "items": [
-        "核心库单测 2259 项通过（10 ignored）；网关库 1132 项通过（2 ignored）；服务端可执行 64 项通过；golden 解析样本 3 项通过。",
-        "Web 端 TypeScript 类型检查通过，vitest 29 文件 / 205 项通过（含 @testing-library/react 组件级测试），npm run build（7 项门禁 + check:scope / platforms / proto 15 套件 + 生产构建）通过；cargo fmt --check 与 cargo check 通过；Windows 凭据管理器测试后无残留条目。"
+        "v4：按迭代原型 v4 严格实现十一页与交互逻辑",
+        "将平台功能收回独立平台插件（WorkBuddy/Qoder/Trae）",
+        "prototype：重新设计交互原型 v3 并补齐 Wave 10 能力",
+        "gateway：支持企业 CA 自定义上游根证书",
+        "sessions：X2 会话一键续跑入口（fail-closed）",
+        "core：状态基座第二批迁移并隔离锁文件",
+        "core：新增状态写入基座并迁移 app_prefs/notify",
+        "gateway：限制上游重定向仅同主机且最多三跳",
+        "core：切号重启后确认客户端存活与登录态生效",
+        "plugin-host：落地 S0 插件底座清单 v2、注册裁决与影子注册",
+        "shell：IR-1 壳层与三轴上下文落地",
+        "gateway：S0 中间件 no-op 挂点与路由决策台账字段扩展",
+        "新增模型价格在线同步、通知中心与 MCP 服务器中心",
+        "web：R5 插件分区挂三平台、Qoder 版本接线与目录来源 chip",
+        "core：R5 落地 Qoder 版本探测与脚本执行闸门",
+        "gateway：R4-3b D3 主备回落端到端 mock 断言",
+        "crypto：R5 macOS security 与 Linux secret-tool 钥匙串后端",
+        "gateway-ui：价格表按内置默认 / 用户覆写来源分组展示",
+        "crypto：R4 临时密钥缓冲清零与测试钥匙串隔离根因修复",
+        "gateway：D3 model_plan 主备回落",
+        "web：R4 插件管理设置分区目录视图",
+        "core：R4 插件目录条目透出钉扎 SHA-256",
+        "gateway-ui：价格表编辑对话框、美元账本水位视图与存量 Key 改绑入口",
+        "gateway：价格表可持久化并热更新，补读存命令与 HTTP 路由（C4）",
+        "gateway：R3-6 吊销事件透传 HTTP 状态码，C4 非流式三桶折 USD 入账",
+        "gateway：R3-3 决策台账记录接入客户端 client",
+        "ui：时间线稳定排序 + 失效四态徽章与下一步接线三平台抽屉",
+        "core：统一吊销事件 HTTP code 口径，有 status 透传、无 status 记 None",
+        "crypto：R3 Trae/Qoder 账号库密封、解密失败显式化与 Windows 凭据管理器后端",
+        "web：R3 插件 / 清单 API 封装、类型与三平台区间标注接线",
+        "server：R3 插件与平台 manifest 路由及处理器",
+        "tauri：R3 暴露插件目录 / 平台清单 / 兼容判定六命令",
+        "core：R3 插件目录扫描、启停排序状态与损坏态备份上报",
+        "gateway：镜像产品线接入共享预算计费闭环（C4）",
+        "ui：三平台抽屉挂载健康时间线并补齐失效四态双语词条",
+        "health：预检清单按 manifest 分平台并补齐 Trae/Qoder 台账事件与冻结透出",
+        "gateway：B1 凭据失效事件在 trae/qoder 中继落台账（R3-2）",
+        "wiring：D3 绑定选择器接入创建对话框，向导独立吊销与模型清单展示",
+        "gateway：D3 绑定在 unified 路线真正生效（R2-1）",
+        "gateway：新增单把 Key 模型绑定判定 seam（D3/R2-1）",
+        "gateway：镜像 Key 用量快照改读共享预算账本",
+        "core：上游出站拆分响应头等待与正文读取两段超时",
+        "plugins：E5 合流评估 + MiniMax Code 实验级适配器最小形态",
+        "platforms：A4 补齐三平台已验证区间并接线越界待办",
+        "platforms：A3 兼容区间支持本地覆写并校验回落",
+        "gateway：R2 C4 镜像共享账本作用域键与计费闸门单测",
+        "wiring：向导展示绑定 Key 与漂移一键修复并挂载到网关页",
+        "apikey：支持按客户端绑定 Key、模型方案与模型清单",
+        "wiring：接入前运行中守卫、完成率埋点与还原前状态校验",
+        "ui：体检诊断卡、概览待办与抽屉健康时间线接线",
+        "health：台账时间线与吊销预警清单补服务端 / 桌面端路由",
+        "health：F4 冻结闸门接线并续接 A2 写前预检、B2 回吸与活跃避让",
+        "plugins：E2/E3 运行期启停排序持久化 + 端点白名单与审计持久化",
+        "web：R2 C6 目录筛选 chips 接入模型列表",
+        "backup：R2 备份页加密面板与迁移冻结横幅 UI",
+        "crypto：R2 WB 账号库密封落盘、主密钥来源抽象与信封 AAD 版本绑定",
+        "gateway：R2 C5a 413 受控中间件返回统一 JSON 信封",
+        "web：R2 C3 观测看板补三桶 token 计数",
+        "gateway：R2 C5 补 413 统一错误信封并隔离预算测试 home",
+        "platforms：E1 收尾——前后端运行时改读平台 manifest，移除旧表副本",
+        "gateway：N1 预算快照两通道回传对齐并记忆化别名表",
+        "gateway：C6 别名表可配置化并接通目录校验与变更版本",
+        "gateway：C3 路由观测聚合接出口并补三桶 token",
+        "gateway：C5 健壮性常量接执行路径与 SSE 心跳",
+        "gateway：C4 预算水位持久化、三桶计费与用量查询",
+        "gateway：C2 选号决策台账端到端回传",
+        "web：C6 目录免费/低倍率/上下文窗口筛选纯函数",
+        "prototype：C3 路由观测看板 + C2 选号归因原型断言",
+        "gateway：C2 请求详情选号归因前端接线",
+        "crypto：复核收口：Windows 主密钥 DACL、冻结闸门公开化与半成品回滚",
+        "gateway：C6 模型别名解析接入请求路径",
+        "gateway：C5 健壮性执行层接线：超时常量、错误信封脱敏",
+        "gateway：C4 Key 预算/并发闸与价格计费接线",
+        "gateway：C2 选号决策台账接线落盘 route_decisions.jsonl",
+        "backup：B4/F4 加密备份前端 API、类型、i18n 与演示态",
+        "crypto：B4/F4 静态加密信封、本机主密钥与迁移冻结标记",
+        "web：C3 路由观测看板前端与指标口径",
+        "gateway：C1 选号护栏、C3 看板聚合、C5 健壮性策略面、C6 别名解析",
+        "core：C2 路由决策台账与 C4 价格表/预算闸基础口径",
+        "wiring：D5 接入向导前端接线",
+        "wiring：D1-D4 首批 Agent 客户端接入后端闭环",
+        "platforms：E1/A3 平台 manifest 化与插件裁决骨架",
+        "server,desktop：F2 管理令牌鉴权并接线 A1 doctor 出口",
+        "health：A1 doctor 体检后端与 A2 切号写前预检"
+      ]
+    },
+    {
+      "title": "重构与内部调整",
+      "items": [
+        "prototype：移除顶栏账号空间切换并改为页内聚合分类",
+        "prototype：收敛 v4 顶栏工作区控件",
+        "web：新增 useAccounts 取数基座并接入 Qoder 账号页",
+        "web：按域拆分 api/types/trae-types 并保留 barrel",
+        "web：check:api 支持聚合 src/lib/api 分目录源",
+        "gateway：R4-3a 收口本地环境守卫到共享 HomeEnvGuard"
+      ]
+    },
+    {
+      "title": "文档",
+      "items": [
+        "梳理 2026-12 迭代功能逻辑并新增 v4 原型",
+        "specs：清理过期架构计数与模块行号",
+        "回填 Wave 9 E2E CI 与 useAccounts 进度",
+        "回填 Wave 8 筛选面板修复与测试迁移进度",
+        "回填 Wave 7 浏览器回归、聚合覆盖与 CI 进度",
+        "回填 Wave 6 测试与锁文件硬化进度",
+        "回填 Wave 5 组件交互测试、页面测试与 Unix 锁权限进度",
+        "回填 Wave 4 状态基座第二批与账号卡测试进度",
+        "回填 Wave 3 状态基座与账号页测试进度",
+        "gateway：注明 probed_at_ms 参与台账合并相等判定",
+        "回填 Wave 2 拆分与 Windows 定向测试基线进度",
+        "重排 NEXT-DIRECTIONS 文档集并登记架构复核实施台账",
+        "vocabulary：增补三轴与控制台词汇并忽略 profile.local.json",
+        "新增 Magpie 对照调研与插件化平台/品类拓展规划文档并更新索引",
+        "同步方向稿与五份落地 spec 状态为已落地（2026-12-17）",
+        "spec：R5 收口 Qoder 探测口径、E4 闸门与 E5 市场边界",
+        "guide：R4-4 多 worktree 并行 target 注意与 CI 缓存核查",
+        "spec：R4 插件管理视图现状与 Qoder 版本源结论",
+        "specs：登记 C4 价格表与美元账本口径及接线边界",
+        "spec：同步缓存命中率 P1/P3 已落地状态行",
+        "spec：R3 收口 Trae 开放界原因与 MiniMax Code 准入门槛",
+        "wiring：登记 D3 Key 绑定语义与跨平台进程守卫边界",
+        "登记 2026-12 迭代落地稿 spec 与插件贡献指南到文档索引",
+        "spec：方向 C1–C6 路由决策台账、观测看板与健壮性规格说明",
+        "wiring：接入向导原型、jsdom 断言与规范稿",
+        "platforms：插件与平台 manifest 设计说明及贡献指南",
+        "health：体检/预检/台账落地稿（A1 A2 B1 B3 B5 F2）",
+        "新增 2026-12 后续迭代方向稿并在文档索引登记"
+      ]
+    },
+    {
+      "title": "构建与 CI",
+      "items": [
+        "rust：clippy 增量预算门禁与 Windows lib PR 校验",
+        "web：Tooltip 真实浏览器 E2E 进 CI 并补桌面手工验收清单",
+        "core：夜间 Unix workflow 钉住 macos-15 runner",
+        "core：增加 Linux/macOS 夜间测试与锁权限错误映射单测",
+        "新增 Windows 定向测试 workflow 并修正过期门禁说明"
+      ]
+    },
+    {
+      "title": "其他维护",
+      "items": [
+        "web：Qoder 菜单与页面测试迁移共享 Radix helper",
+        "web：收敛 Radix 菜单测试辅助并补充测试约定",
+        "web：补聚合页桌面导出、筛选面板与撤销 toast 测试",
+        "web：补 Qoder Tooltip 移出关闭用例与真实浏览器回归",
+        "web：补聚合账号页筛选、视图、批量与导出交互测试",
+        "web：补 Qoder Tooltip 断言与二次 reload 错误态",
+        "web：补四个账号页页面级测试",
+        "web：补齐账号卡菜单、Tooltip、键盘与资源包弹层测试",
+        "web：三张账号卡补首批组件级测试",
+        "web：四账号页抽离纯函数并新增首批 vitest 覆盖",
+        "gateway：修复 model_probe 台账合并用例的时间戳 flaky",
+        "release：准备 v2026.12.171100 发布",
+        "gateway：接入 testing-library 并补两个对话框组件级测试",
+        "R3 合并后统一 rustfmt 规整（precondition 等 10 文件）",
+        "gateway：C5c 上游断连故障注入用例（头后中断 / 连接被 kill）",
+        "合并后统一 rustfmt 规整（含基线 trae/checkin.rs 既有差异）",
+        "server：同步网关只读契约与 Key 列表白名单新增键",
+        "core：按 rustfmt 规整上游两段超时分支格式",
+        "gateway：R2 C1 补 #286 长序列 429 回落单测"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.210955",
+      "publishedAt": "2026-12-21T09:55:00+08:00",
+      "sections": [
+        {
+          "title": "新功能",
+          "items": [
+            "v4 工作台 1:1 对齐冻结原型 v13：左侧功能栏按「连接」分组（网关 / 供应商 / Agent 绑定 / 路由），页内平台筛选与平台插件开关全站联动；账号、额度、会话、路由观测等页面统一走真实数据口径，演示模式保留确定性数据。",
+            "供应商与 Agent 绑定：统一网关支持添加 API Key 型供应商（内置 76 条预设、API 格式与模型清单、独立 Key 与级联清理）并把 Agent 绑定到指定供应商 / 模型（应用、漂移检测、还原、测通）。",
+            "账号登录两步式选择器：账号页顶栏主按钮改为「登录」，打开后先列出受支持的 6 个账号型 Agent 官方 logo（WorkBuddy / Trae / Qoder / 豆包 / Loomy / 小浣熊，已关闭插件同样列出并置灰标注），点选后再选择登录方式、区域与作用域、账号邮箱 / 标识与备注，测通后保存；真实模式给出对应登录说明并可前往聚合账号页。",
+            "会话页「Agent 会话」：扫描 Claude Code / Codex / Gemini CLI / OpenCode 本地会话，支持搜索、按 provider 过滤、折叠块、复制续跑与二次确认删除。",
+            "用量与订阅口径：模型定价支持用户覆写、阶梯定价与缓存写入单价（保存后热更新）；订阅账期支持周期天数与锚定刷新时间；外币汇率支持手工维护与在线刷新（主备两源，失败保留手工值）；新增用量质量账本。",
+            "个人覆写与本地配置：新增个人覆写层（含项目级 .buddy/profile.local.json）与配置接线，覆盖控制面之外的个性化设置。"
+          ]
+        },
+        {
+          "title": "问题修复",
+          "items": [
+            "错误返回统一为结构化错误码信封（领域错误码、Tauri 端错误串迁移），界面可直接读出失败原因。",
+            "网关锁与退避参数可配置并补充心跳；补充 OpenCode 等其他客户端写入守卫与远程只读语义边界。",
+            "修正账号积分与外部余额的数据口径、抽屉与弹窗焦点 / ESC 关闭、空态与「—」展示一致性等交互细节。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "核心库 2535 项、网关 1210 项、服务端 109 项、Tauri 65 项测试通过；Web 端 TypeScript 类型检查通过，vitest 136 文件 / 1261 项通过（2 项跳过），v13 行为校验 88/88 通过。",
+            "Windows x64 NSIS 安装包（本地未签名构建）构建通过。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2026.12.171100",
+      "publishedAt": "2026-12-17T11:00:00+08:00",
+      "sections": [
+        {
+          "title": "新功能",
+          "items": [
+            "兼容性工程（方向 A）：新增 doctor 体检三出口（设置诊断卡 / GET /api/doctor / CLI）与写前预检「上游漂移 → 0 写入 + err.upstream.changed」；平台 manifest 增加 compat 版本区间、兼容清单本地覆写与越界待办提示，并纳入 golden 解析样本。",
+            "凭据健康 2.0（方向 B）：WorkBuddy / Trae / Qoder 统一凭据健康台账与账号抽屉时间线（刷新成功 / 吊销 / 冻结四态徽章与下一步动作）；保活回吸最新令牌、活跃账号避让、冻结键名统一与吊销事件 HTTP code 口径统一。",
+            "额度路由与可观测（方向 C）：每次网关请求落可解释的 route_decisions.jsonl（traceId、候选、排除原因、策略、client 与 modelFallback）；路由观测看板（TTFT / P95 / 成功率 / 换号占比 / 缓存命中率三桶）与无样本 — 口径；Key 级日 / 月美元预算与并发上限，超限返回明确 key_budget_exceeded；请求体超限与流读取失败分流（413 / 400），补齐头超时与流中断故障注入。",
+            "成本与预算（C4）：可编辑价格表落盘 <home>/price_table.json（内置默认 + 用户覆写，保存后进程内热更新），设置页新增价格表编辑对话框（按内置 / 用户来源分组）与 Key 美元账本水位视图；Trae / Qoder 非流式结算与统一网关镜像记账按 input / output / cached 三桶折 USD 入账，并避免双算。",
+            "客户端接入闭环（方向 D）：Claude Code / Codex / OpenCode / DeepSeek Harness 支持 plan / apply / verify / restore、漂移检测与四类测通；统一 Key 支持绑定客户端 / 模型方案 / 模型清单，/v1/models 按绑定过滤、越权请求 403 model_not_allowed；model_plan 支持主备模型一次回落（models[0] 主 / models[1] 备，429/5xx/传输错误触发，回落写台账）；创建对话框与存量 Key 改绑入口均支持绑定编辑。",
+            "插件化平台底座（方向 E）：平台 manifest 与 check:platforms 门禁；外部插件目录 ~/.buddy-switch/plugins/<id>/manifest.json 扫描、逐条信任 / 钉扎 SHA-256 / 权限裁决、启停与排序持久化、损坏状态 .bak + load_error 上报；设置页插件管理分区（WB / Trae / Qoder 三平台）展示来源、分级、信任、钉扎、权限与告警；E4 脚本执行前置闸门（启用 / 信任 / 钉扎 / 种类 / 不联网五道拒绝路径、超时与输出上限、审计条目工厂；真正子进程执行面与远程市场按边界保持关闭）。",
+            "模型目录与平台扩展（C6 / G）：模型目录来源 chip 使用既有 CatalogSnapshot.source 枚举（不派生第二真相）；Qoder 客户端版本探测（CLI --version / 安装目录 package.json / macOS plist，无源保持 null⇒Unknown 不造假待办）；MiniMax Code 以实验级占位并按准入门槛保持不可用。",
+            "静态加密与钥匙串（方向 F）：Trae / Qoder 账号库（含回收站）落盘密封与旧明文幂等迁移，红线测试保证磁盘无明文令牌；主密钥后端覆盖 Windows 凭据管理器、macOS security CLI、Linux secret-tool（缺失 / 失败回落文件兜底并明示 degraded），写入与读取路径临时密钥缓冲显式清零；迁移冻结标记与加密备份导出 / 只读预检 / 事务导入闭环。"
+          ]
+        },
+        {
+          "title": "问题修复",
+          "items": [
+            "网关流式与中继路径修复：修复镜像计费快照恒 0、unified 镜像重复计费隐患与非流式结算漏记；请求体读取错误不再误标 413；吊销事件在 Trae / Qoder 两侧统一透传 HTTP 状态码。",
+            "测试与工程修复：修复密钥存储测试并行竞态导致向真实系统钥匙串写入随机测试密钥的问题（测试构建默认强制文件存储 + 钥匙串往返用例 RAII 清理）；收口网关测试 HOME 环境守卫到共享锁；健康时间线按时间稳定升序后再截断；开发文档补充多 worktree 并行 CARGO_TARGET_DIR / cargo clean -p 注意。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "核心库单测 2259 项通过（10 ignored）；网关库 1132 项通过（2 ignored）；服务端可执行 64 项通过；golden 解析样本 3 项通过。",
+            "Web 端 TypeScript 类型检查通过，vitest 29 文件 / 205 项通过（含 @testing-library/react 组件级测试），npm run build（7 项门禁 + check:scope / platforms / proto 15 套件 + 生产构建）通过；cargo fmt --check 与 cargo check 通过；Windows 凭据管理器测试后无残留条目。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.161257",
       "publishedAt": "2026-12-16T12:57:00+08:00",

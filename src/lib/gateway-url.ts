@@ -31,6 +31,29 @@ export function gatewayDisplayHost(rawHost?: string | null): string {
   return host;
 }
 
+/** 从「host:port」形态的后端 status.addr 里剥出主机部分；已是纯 host 时原样返回。 */
+export function gatewayHostFromAddr(rawAddr?: string | null): string {
+  const value = rawAddr?.trim() ?? "";
+  if (!value) return "";
+  if (value.startsWith("[")) {
+    const end = value.indexOf("]");
+    return end > 0 ? value.slice(0, end + 1) : value;
+  }
+  const colon = value.indexOf(":");
+  // 只有一个冒号才视为 host:port；多个冒号按裸 IPv6 保留。
+  return colon > 0 && value.lastIndexOf(":") === colon ? value.slice(0, colon) : value;
+}
+
+/** 展示用「host:port」：status.addr 已带端口时不再重复拼 :port。 */
+export function gatewayDisplayAddress(
+  rawAddr?: string | null,
+  port?: number | string | null,
+): string {
+  const host = gatewayDisplayHost(gatewayHostFromAddr(rawAddr));
+  const value = typeof port === "number" ? String(port) : (port ?? "").trim();
+  return value ? `${host}:${value}` : host;
+}
+
 /** 根地址（**不含** `/v1`）。端口缺失时只给 `http://host`，由调用方决定显隐。 */
 export function gatewayRootUrl(rawHost?: string | null, port?: number | string | null): string {
   const host = gatewayDisplayHost(rawHost);

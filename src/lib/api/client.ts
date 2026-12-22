@@ -1,18 +1,35 @@
 // WS-5：本文件由 src/lib/api.ts 按域机械拆分（client）。函数体/签名/运行行为保持不变；
-// 共享基础设施见 ./client.ts，对外统一由 src/lib/api.ts barrel 重导出。
-
+// B6 物理拆分：叶子实现移至 ./client/*，本文件保留契约扫描锚定常量（ROUTES/ALIASES/
+// DEMO_READ_COMMANDS/DEMO_ONLY_BYPASS_COMMANDS/DEMO_UNSUPPORTED_ARGS）、传输核心
+// （httpCall/call）与含字面量 call 的包装函数，并统一再导出 ./client/* 的符号。
 import { invoke } from "@tauri-apps/api/core";
-import type { AccountMeta, AppStatus, Region, SessionGroupClient, WbVariant } from "../types";
 import { demoModeEnabled, demoUnavailableMessage } from "../demo-mode";
-import { displayText } from "../display-text";
-import { localizeCodedStrings, localizeError } from "../error-code";
+import { localizeCodedStrings } from "../error-code";
 import { t } from "../i18n";
 import { screenshotDemoResponse } from "../screenshot-demo";
 import { type Scope } from "../scope";
-import type { TraeVariantId } from "../trae-types";
-import type { QuotaMode, QuotaUnit, QuotaPeriod, ScopeMode } from "../types";
-
-
+import { isDemoMode, isWebui, isDesktop } from "./client/env";
+import { asError } from "./client/errors";
+import {
+  ENCRYPTED_CREDENTIAL_REASON,
+  SESSION_REVOKED_REASON,
+  normalizeAccountMeta,
+  normalizeAppStatus,
+  regionArg,
+} from "./client/accounts";
+import { variantArgs } from "./client/trae";
+import type {
+  CheckinStatusEntry,
+  GatewayPoolExclusionItem,
+  KeyBudgetSnapshot,
+  KeyPolicy,
+  KeyUsageSnapshot,
+  ProbeClass,
+  Route,
+  SessionGroupContext,
+  SessionGroupsAction,
+  SessionGroupsInput,
+} from "./client/types";
 
 /**
  * 双通道适配层：
@@ -42,10 +59,24 @@ const API_BASE =
     : window.location.origin;
 
 
+/**
+ * demo 可响应命令集合（A3-04：常量名保留历史命名，语义已扩展为「演示模式下 call() 可直接返回
+ * mock 的命令」，**含内存态模拟写命令**——如 set_app_prefs / save_v4_policies / account_delete
+ * 等，它们在 screenshot-demo.ts 内以会话内内存态承接，不触碰真实后端）。
+ *
+ * call() demo 分支判定顺序：
+ *  1. 命中 DEMO_UNSUPPORTED_ARGS 且参数形态不支持 → 抛 demoUnavailable（参数级例外，如 refresh 强刷）；
+ *  2. 命令在本集合 → 调 screenshotDemoResponse(cmd, args) 返回 mock；
+ *  3. 其余命令 → 抛 demoUnavailableMessage（页面按空态 / 不可用处理）。
+ * 手工 screenshotDemoResponse 旁路（刻意假延迟 / 特殊夹具）登记在 DEMO_ONLY_BYPASS_COMMANDS。
+ * 门禁 scripts/check-api-contract.cjs 第 6b 条校验：每个 demo case 必须属于本集合或 bypass 白名单。
+ */
 const DEMO_READ_COMMANDS = new Set([
   "get_status", "get_accounts",
   // P5 T03 · 参数化只读命令（前端改调它，故演示模式必须有对应数据）。
   "accounts_list",
+  // 账号缓存扫描（accounts.ts 的 cache_scan）：只读，demo 返回虚构扫描结果。
+  "cache_scan",
   "credits",
   "checkin_status",
   "get_codebuddy_cli_status", "get_codebuddy_cn_ide_status", "get_checkin_status",
@@ -139,6 +170,8 @@ const DEMO_READ_COMMANDS = new Set([
   //    零副作用、不打上游；不登记的话演示模式下前端轮询会抛「缺少只读数据」。
   "qoder_credits", "qoder_web_credit_packs", "qoder_web_session_status",
   "qoder_web_window_cookies",
+  // Qoder 专业包：状态查询（只读）+ 领取（demo 内存态模拟写，screenshot-demo case 4936/4938）。
+  "qoder_pro_pack_status", "qoder_pro_pack_claim",
   // ⚠️ `qoder_web_proxy_set` 是写操作，**不进**这里（保存失败走页面错误提示）。
   "qoder_web_proxy_get",
   // issue #47：逐账号「今日签到状态」（**只读**）。
@@ -153,37 +186,89 @@ const DEMO_READ_COMMANDS = new Set([
   // ⚠️ clear_runtime_logs（删文件）/ open_runtime_logs_dir（起 GUI 进程）是**动作**，
   //    一律不进这里 —— 演示环境绝不能真的删本机日志或弹文件管理器。
   "runtime_logs",
+  // 四 tab 移植（使用量 / Agent 会话 / 供应商 / Agent 绑定）的**只读**命令：
+  // 演示站需返回虚构数据（见 screenshot-demo.ts 末尾四个 tab 的演示段），否则
+  // build:demo 下四个 tab 初始加载会抛「演示模式不可用」。
+  // ⚠️ 写操作 / 动作（usage_stats_sync / usage_stats_save_pricing /
+  //    gateway_providers_save|delete|test|models / agent_bindings_apply|unbind|verify）
+  //    一律不进这里，保持 demoUnavailableMessage 语义。
+  //    例外：agent_sessions_delete 已在 screenshot-demo 提供内存态删除 case（见 agent_sessions_delete），
+  //    与 account_delete 同属「demo 可响应的模拟写命令」，故登记在本集合。
+  "usage_stats_overview", "usage_stats_logs", "usage_stats_pricing",
+  // A3/A4：本月耗尽预测 / 质量账本（只读；demo 返回确定性空/样例快照）。
+  "get_quota_forecast", "get_quality_ledger",
+  // A2 独立端口：status 只读；restart 为 demo 内存态模拟动作（同 account_delete 先例，
+  // 登记在 DEMO_READ 以通过 6b「每个 demo case 必属白名单」），不触真实进程。
+  "dedicated_port_status", "dedicated_port_restart",
+  "agent_sessions_list", "agent_sessions_messages", "agent_sessions_delete",
+  "gateway_providers_list",
+  "agent_bindings_list",
+  // 二.14/第四轮 Config 页 MCP 中心 + 客户端接入：只读四件（get_mcp_servers / status / plan / test）
+  // 与 demo 内存态模拟写三件（apply_mcp_sync / agent_wiring_apply / agent_wiring_restore，
+  // 同 account_delete / dedicated_port_restart 先例，不触真实进程 / 文件）。
+  "get_mcp_servers", "agent_wiring_status", "agent_wiring_plan", "agent_wiring_test",
+  "apply_mcp_sync", "agent_wiring_apply", "agent_wiring_restore",
+  // v17 · V6 H1：MCP / 插件域**只读**命令补登（配置中心 MCP 矩阵 / 插件页 + Overview 扩展卡片需要）。
+  //  - list_plugins：只读扫描内置 + 外部插件目录（正常路径不写盘；仅状态文件损坏时 core 会备份 .bak）；
+  //  - list_platform_manifests：只读内嵌平台 manifest + 本地覆写叠加；
+  //  - plan_mcp_sync：MCP 同步 dry-run 预检（只算变更，不写目标客户端）；
+  //  - probe_mcp_server：配置校验 + TCP 可达性探测（不 spawn 进程、不做 MCP 握手；demo 仅返回内存夹具）。
+  // ⚠️ 写 / 动作命令本轮一律不新增：save_mcp_server / delete_mcp_server / restore_mcp_sync /
+  //    set_plugin_enabled / set_plugin_order / set_skill_enabled / copy_skills_cross /
+  //    import_skill / delete_skill / open_skills_dir 保持不在本集合。
+  //    注：apply_mcp_sync 是第四轮已登记的 demo 内存态模拟写（见上一行，同 account_delete 先例，
+  //    不触真实进程 / 文件），与上述真实写命令性质不同；是否移除由主 Agent 裁决（见 v17 V6 报告 §5）。
+  "list_plugins", "list_platform_manifests", "plan_mcp_sync", "probe_mcp_server",
+  // v4 控制面轻量持久化：演示模式由 screenshot-demo 的会话内内存态承接（get/save 回读一致），
+  // 使 Agent 插件开关 / 项目配置等真实持久化在 demo 也能跑通；默认结构空（不造假规则）。
+  "get_v4_policies", "save_v4_policies",
+  // 第五轮：汇率刷新（demo 固定 fixture 内存态写回，同模拟写先例）+ 个人覆写层读写
+  // （get_local_profile 只读；save_local_profile 为 demo 内存态模拟写，校验 JSON 对象 / 损坏保护）。
+  "refresh_fx_rates", "get_local_profile", "save_local_profile",
+  // 第六轮：项目级 .buddy/profile.local.json 读 / 写（demo 按 projectId 内存态，校验同本机 profile）。
+  "get_project_local_profile", "save_project_local_profile",
+  // v4 账号页 4 抽屉（导入 / 导出 / 回收站 / 删除）：真实模式走后端账号库；
+  // 演示模式由 screenshot-demo 的会话内内存态模拟（删除 → 回收站 → 恢复 / 永久删除 / 清空，
+  // 导出 → 预览 → 导入，列表随操作真实变化），让 4 个抽屉在 demo 也能演示完整数据流。
+  // ⚠️ 桌面专属的 `accounts_export_to_path`（系统保存对话框）不进这里。
+  "account_trash_list", "account_delete", "account_restore", "account_purge", "account_trash_clear",
+  "accounts_export", "preview_import_accounts", "accounts_import",
+  // 风控设置保存：demo 由 screenshot-demo 的内存态承接（get/save 回读一致），与真实后端同形。
+  "save_risk_control_settings",
+  // 统一网关四条只读（demo 只读快照，与后端同形）：网关页「统一网关」视图与供应商 / 绑定页的
+  // 平台池投影 / 专用 Key 候选会读它们。写命令（save_unified_gateway_config / create / revoke…）不进。
+  "get_unified_gateway_config", "list_unified_api_keys", "unified_gateway_pool_overview", "get_unified_gateway_models", "get_unified_gateway_logs",
 ]);
 
+/**
+ * demo 模式下**不走 call() 演示分支**、由调用方手工调用 screenshotDemoResponse 的命令白名单
+ * （A3-02/A3-05）。典型场景：demo 分支需要刻意的假延迟（setTimeout 模拟网络）或特殊夹具，
+ * 无法用「call() → screenshotDemoResponse 同步返回」的统一路径表达。
+ *
+ * 约束（门禁第 6b 条强制）：
+ *  - 每个命令必须在 screenshot-demo.ts 有对应 case；
+ *  - 不得与 DEMO_READ_COMMANDS 重叠（两条演示路径二选一，避免语义漂移）；
+ *  - 仅允许在 demo 分支可达（真实模式必须走正常 invoke/httpCall）。
+ */
+export const DEMO_ONLY_BYPASS_COMMANDS = new Set([
+  // codebuddy.ts switchCodebuddyCliAccount：demo 分支刻意 1200ms 假延迟后返回切换结果。
+  "switch_codebuddy_cli_account",
+]);
 
-export function isDemoMode(): boolean {
-  return demoModeEnabled;
-}
+/**
+ * demo 模式「参数级不支持」例外表（A3-06）。
+ * key=命令名；predicate(args) 返回 true 时 call() 抛 demoUnavailable，而不是返回 mock。
+ * 用于同一命令的部分参数形态在演示态无法真实模拟（如 get_credit_statistics 的 refresh 强刷）。
+ * 表内命令应同时在 DEMO_READ_COMMANDS 中（否则会先被「非 demo 可响应」拦截，例外永不生效）。
+ */
+const DEMO_UNSUPPORTED_ARGS: Record<string, (args?: Record<string, unknown>) => boolean> = {
+  // refresh=true 会触发真实上游重取，demo 无后端可刷 → 明确抛「演示模式不可用」。
+  get_credit_statistics: (args) => args?.refresh === true,
+};
 
 
-export function isWebui(): boolean {
-  return typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window);
-}
 
 
-/** Tauri mobile 也注入内部 API；用现有平台 UA 约定把桌面宿主与移动宿主区分开。 */
-function isMobilePlatform(): boolean {
-  if (typeof navigator === "undefined") return false;
-  const ua = navigator.userAgent;
-  return (
-    /Android|iPhone|iPad|iPod/i.test(ua) ||
-    (ua.includes("Macintosh") && navigator.maxTouchPoints > 1)
-  );
-}
-
-
-/** 是否为提供桌面专属能力的 Tauri 宿主。 */
-export function isDesktop(): boolean {
-  return !isWebui() && !isMobilePlatform();
-}
-
-
-type Route = { method: "GET" | "POST"; path: string };
 
 
 /** Tauri command → HTTP 路由映射（webui 模式）。 */
@@ -333,6 +418,8 @@ const ROUTES: Record<string, Route> = {
   set_skill_enabled: { method: "POST", path: "/api/skills/enabled" },
   copy_skills_cross: { method: "POST", path: "/api/skills/copy-cross" },
   import_skill: { method: "POST", path: "/api/skills/import" },
+  // v14 · Skill 删除/卸载（写操作，不进演示读表）。
+  delete_skill: { method: "POST", path: "/api/skills/delete" },
   open_skills_dir: { method: "POST", path: "/api/skills/open-dir" },
   // 上游客户端 settings.json 统一托管（读 · 编辑 · 备份 · 恢复 · 差异比对）。
   // ⚠️ 只读的 4 条（slots / read / backups / diff）进演示只读表；patch / restore 是写操作，不进。
@@ -348,6 +435,8 @@ const ROUTES: Record<string, Route> = {
   agent_wiring_apply: { method: "POST", path: "/api/agent-wiring/apply" },
   agent_wiring_restore: { method: "POST", path: "/api/agent-wiring/restore" },
   agent_wiring_test: { method: "POST", path: "/api/agent-wiring/test" },
+  // v17：dsh 旧命名条目显式清理（桌面命令 agent_wiring_cleanup_legacy；server 路由由并行子任务补）。
+  agent_wiring_cleanup_legacy: { method: "POST", path: "/api/agent-wiring/cleanup-legacy" },
   migrate_account_data: { method: "POST", path: "/api/migrate/account" },
   get_checkin_status: { method: "GET", path: "/api/checkin/status" },
   get_credit_expiry: { method: "POST", path: "/api/credits" },
@@ -448,6 +537,8 @@ const ROUTES: Record<string, Route> = {
   // （余额刷新被 `disabled` 挡住、`revive` 在生产代码里零调用点）。
   revive_gateway_account: { method: "POST", path: "/api/gateway/pool/revive" },
   recover_gateway_risk_account: { method: "POST", path: "/api/gateway/risk/recover" },
+  // v14 · 统一账号池：禁用 / 启用某个账号（落盘持久化）。
+  set_gateway_account_disabled: { method: "POST", path: "/api/gateway/pool/account-disabled" },
   // 账号池：**排除 / 取消排除**某账号（硬约束：选号 / 兜底 / 粘性 / 指定全跳过）。
   // 与 revive 的区别见 `pool_admin` 的模块文档：禁用要修，排除只是不用的选择。
   gateway_pool_exclusions: { method: "GET", path: "/api/gateway/pool/exclusions" },
@@ -466,6 +557,8 @@ const ROUTES: Record<string, Route> = {
   // 账号池总览（只读投影）：已启用命名空间 → 三条产品线**已有的**池状态（按池分组）。
   // 形状的唯一构造点在 gateway crate 的 `unified::admin::pool_overview_payload`。
   unified_gateway_pool_overview: { method: "GET", path: "/api/unified-gateway/pool-overview" },
+  // 统一网关请求日志：WB/Trae/Qoder 三产品日志环聚合只读投影（唯一构造点在 gateway crate）。
+  get_unified_gateway_logs: { method: "GET", path: "/api/unified-gateway/logs" },
   save_unified_gateway_config: { method: "POST", path: "/api/unified-gateway/config" },
   list_unified_api_keys: { method: "GET", path: "/api/unified-gateway/keys" },
   create_unified_api_key: { method: "POST", path: "/api/unified-gateway/keys" },
@@ -495,6 +588,17 @@ const ROUTES: Record<string, Route> = {
   save_notify_config: { method: "POST", path: "/api/notify/config" },
   test_notify_channel: { method: "POST", path: "/api/notify/test" },
   list_notify_logs: { method: "GET", path: "/api/notify/logs" },
+  // v4 控制面轻量持久化：读取 / 整体覆盖保存（store_dir/v4-policies.json）。
+  get_v4_policies: { method: "GET", path: "/api/v4/policies" },
+  save_v4_policies: { method: "POST", path: "/api/v4/policies" },
+  // 第五轮：在线汇率刷新（POST 触发上游拉取并写回 finance.fxRates/fetchedAt）。
+  refresh_fx_rates: { method: "POST", path: "/api/v4/finance/fx-rates/refresh" },
+  // 第五轮：个人覆写层 profile.local.json 读 / 写（写需 JSON 对象文本，损坏默认拒绝覆盖）。
+  get_local_profile: { method: "GET", path: "/api/config/local-profile" },
+  save_local_profile: { method: "POST", path: "/api/config/local-profile" },
+  // 第六轮：项目级个人覆写层（<项目根>/.buddy/profile.local.json）；GET 带 ?projectId=。
+  get_project_local_profile: { method: "GET", path: "/api/config/projects/local-profile" },
+  save_project_local_profile: { method: "POST", path: "/api/config/projects/local-profile" },
   // MCP 服务器中心：本地库 CRUD + 向 Claude Code / Codex / OpenCode 对账同步。
   get_mcp_servers: { method: "GET", path: "/api/mcp/servers" },
   save_mcp_server: { method: "POST", path: "/api/mcp/servers/save" },
@@ -502,6 +606,20 @@ const ROUTES: Record<string, Route> = {
   plan_mcp_sync: { method: "POST", path: "/api/mcp/plan" },
   apply_mcp_sync: { method: "POST", path: "/api/mcp/apply" },
   restore_mcp_sync: { method: "POST", path: "/api/mcp/restore" },
+  // v14 · MCP 连通探测（配置校验 + 端口可达性；只读探测）。
+  probe_mcp_server: { method: "POST", path: "/api/mcp/probe" },
+  // v14 · 账号登录全部 Agent：上游适配位 / 手动凭据 / 签到 / 2API 网关状态。
+  upstream_provider_list: { method: "POST", path: "/api/upstream/providers" },
+  upstream_manual_add: { method: "POST", path: "/api/upstream/accounts/add" },
+  // v14 W9 followup：上游账本账号列表 / 删除 / 禁用启用。
+  upstream_account_list: { method: "POST", path: "/api/upstream/accounts/list" },
+  upstream_account_delete: { method: "POST", path: "/api/upstream/accounts/delete" },
+  upstream_account_set_disabled: { method: "POST", path: "/api/upstream/accounts/set-disabled" },
+  upstream_checkin: { method: "POST", path: "/api/upstream/checkin" },
+  upstream_gateway_status: { method: "POST", path: "/api/upstream/gateway/status" },
+  // v15 R3：Copilot 设备码登录（发起 / 轮询换令牌）。
+  upstream_device_start: { method: "POST", path: "/api/upstream/device/start" },
+  upstream_device_poll: { method: "POST", path: "/api/upstream/device/poll" },
   // 模型降级链（P13）：配置独立文件，保存即生效。
   get_model_fallback: { method: "GET", path: "/api/gateway/model-fallback" },
   save_model_fallback: { method: "POST", path: "/api/gateway/model-fallback" },
@@ -692,6 +810,32 @@ const ROUTES: Record<string, Route> = {
   list_platform_manifests: { method: "GET", path: "/api/platforms" },
   get_platform_manifest: { method: "GET", path: "/api/platforms/manifest" },
   platform_compat_status: { method: "GET", path: "/api/platforms/compat" },
+  // ---- 功能 tab 移植（cc-switch 使用量 / 会话；magpie 供应商 / Agent 绑定）----
+  usage_stats_overview: { method: "POST", path: "/api/usage-stats/overview" },
+  usage_stats_logs: { method: "POST", path: "/api/usage-stats/logs" },
+  usage_stats_sync: { method: "POST", path: "/api/usage-stats/sync" },
+  usage_stats_pricing: { method: "POST", path: "/api/usage-stats/pricing" },
+  usage_stats_save_pricing: { method: "POST", path: "/api/usage-stats/pricing/save" },
+  // R1-3：models.dev 在线价同步（写动作，不进 DEMO_READ_COMMANDS）。
+  usage_stats_sync_models_dev: { method: "POST", path: "/api/usage-stats/models-dev-sync" },
+  // A3/A4：本月耗尽预测 / 质量账本（B2 已落地 server 路由；POST body 取 payload 字段）。
+  get_quota_forecast: { method: "POST", path: "/api/usage-stats/forecast" },
+  get_quality_ledger: { method: "POST", path: "/api/usage-stats/quality-ledger" },
+  // A2 独立端口重启（B7）：server 路由 body 取 { id }；status 无 server 路由（桌面-only，
+  // webui 状态由 gateway_providers_list 的 dedicatedStatus 投影承载），故不在此登记。
+  dedicated_port_restart: { method: "POST", path: "/api/unified-gateway/providers/dedicated/restart" },
+  agent_sessions_list: { method: "POST", path: "/api/agent-sessions/list" },
+  agent_sessions_messages: { method: "POST", path: "/api/agent-sessions/messages" },
+  agent_sessions_delete: { method: "POST", path: "/api/agent-sessions/delete" },
+  gateway_providers_list: { method: "POST", path: "/api/gateway/providers/list" },
+  gateway_providers_save: { method: "POST", path: "/api/gateway/providers/save" },
+  gateway_providers_delete: { method: "POST", path: "/api/gateway/providers/delete" },
+  gateway_providers_test: { method: "POST", path: "/api/gateway/providers/test" },
+  gateway_providers_models: { method: "POST", path: "/api/gateway/providers/models" },
+  agent_bindings_list: { method: "POST", path: "/api/agent-bindings/list" },
+  agent_bindings_apply: { method: "POST", path: "/api/agent-bindings/apply" },
+  agent_bindings_unbind: { method: "POST", path: "/api/agent-bindings/unbind" },
+  agent_bindings_verify: { method: "POST", path: "/api/agent-bindings/verify" },
 };
 
 
@@ -714,8 +858,9 @@ const ROUTES: Record<string, Route> = {
  * 2. 禁止 `platform::detected_variant()` / `detect_data_dir()` 进任何写路径（由门禁第 10 条
  *    扫描 `commands.rs` / `api.rs` 兜住）。
  *
- * ⚠️ **当前为空是刻意的**：T03（命令面参数化）之前没有参数化命令，也就没有别名。
- * 不要为了「让表非空」去提前参数化任何命令。
+ * 表内条目为「旧命令名 → 新规范命令名」的向后兼容映射（A3-16 修正过期注释：T03 后已有 20 条）。
+ * 新增别名的前提：旧命令在桌面 generate_handler! / webui ROUTES 仍登记、前端仍可能回退调用，
+ * 且值（新名）必须是活命令（门禁第 3b 条据此防止别名链断裂）；不要为了「让表非空」提前参数化。
  */
 export const ALIASES: Record<string, string> = {
   // ── P5 T03 · 账号类参数化命令（旧名 → 新名）─────────────────────────────
@@ -789,9 +934,40 @@ export async function httpCall<T>(cmd: string, args?: Record<string, unknown>): 
   } catch {
     throw new Error(t("shared.api.unreachable", { base: API_BASE }));
   }
-  const data = await res.json().catch(() => ({}));
+  // A3-14：先取文本再尝试 JSON.parse —— 非 JSON 错误体（网关 502 HTML / 纯文本）也要保留
+  // status + 文本片段，不能被 `res.json().catch(() => ({}))` 吞成无信息的通用报错。
+  const rawText = await res.text();
+  let data: unknown = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = {};
+    }
+  }
   if (!res.ok) {
-    throw new Error(data.message || data.error || t("shared.api.requestFailed", { status: res.status }));
+    const parsed = data as { message?: unknown; error?: unknown; code?: unknown } | null;
+    const jsonMessage =
+      typeof parsed?.message === "string" && parsed.message
+        ? parsed.message
+        : typeof parsed?.error === "string" && parsed.error
+          ? parsed.error
+          : "";
+    if (jsonMessage) {
+      const err = new Error(jsonMessage);
+      // B2 错误信封：server 响应体新增的 `code` 挂到抛出的 Error 上，
+      // asError 会据此渲染成 `[code] message`；无 code 时行为与旧版完全一致。
+      if (parsed && parsed.code !== undefined && parsed.code !== null && parsed.code !== "") {
+        (err as Error & { code?: unknown }).code = parsed.code;
+      }
+      throw err;
+    }
+    const snippet = rawText.replace(/\s+/g, " ").trim().slice(0, 200);
+    throw new Error(
+      snippet
+        ? `${t("shared.api.requestFailed", { status: res.status })}：${snippet}`
+        : t("shared.api.requestFailed", { status: res.status }),
+    );
   }
   // 数据带上来的错误（`error` / `warning` 这类字段）在**这里**统一本地化，
   // 而不是靠每个渲染点自己记得剥结构尾 —— 见 `error-code.ts` 的说明。
@@ -801,7 +977,9 @@ export async function httpCall<T>(cmd: string, args?: Record<string, unknown>): 
 
 export async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (demoModeEnabled) {
-    if (cmd === "get_credit_statistics" && args?.refresh === true) {
+    // A3-06：参数级例外表驱动（如 refresh=true 强刷在 demo 无后端可刷）。
+    const unsupported = DEMO_UNSUPPORTED_ARGS[cmd];
+    if (unsupported && unsupported(args)) {
       throw new Error(demoUnavailableMessage());
     }
     if (!DEMO_READ_COMMANDS.has(cmd)) throw new Error(demoUnavailableMessage());
@@ -838,93 +1016,8 @@ export function reportSlowCall(cmd: string, ms: number): Promise<{ ok: boolean }
 }
 
 
-// ---------------------------------------------------------------------------
-// 状态 / 账号
-// ---------------------------------------------------------------------------
-
-/** region 作为普通字段放进 args：GET 走 query、POST 走 JSON body（B-8.4）。缺省不传即后端按 cn 处理。 */
-export function regionArg(region?: Region): Record<string, unknown> {
-  return region ? { region } : {};
-}
 
 
-/**
- * 把 `AccountMeta` 的展示字段收敛成 `string | null`（规则见 `lib/display-text.ts`）。
- *
- * 后端已经归一过一遍（Rust `account::display_str`，含回归护栏），这里是**第二道闸**：
- * `AccountMeta` 会流进十几处字符串拼接与 JSX 子节点（`{name}` / `{remark}` /
- * `email.split("@")` / `remark.trim()`），只要有一处漏了脏值就可能让整棵树崩掉。
- * 在这一层收口，比在十几个消费点各防一次可靠 —— 新增消费点自动被覆盖。
- *
- * ⚠️ **时间戳字段刻意不参与归一**：`types.ts` 声明为 `number | null`，
- * `account-card.tsx` 按 `typeof === "number"` 判定过期，字符串化会让过期提示静默消失。
- */
-export function normalizeAccountMeta(account: AccountMeta): AccountMeta {
-  // 桌面命令走 `account_meta_for`（camelCase）；webui 侧下发 raw Value（snake_case）。
-  // 两侧都归一成同一个展示字段，避免「桌面有提示、webui 没有」（issue #171）。
-  const raw = account as AccountMeta & { refresh_transient_error?: unknown };
-  return {
-    ...account,
-    // `id` 在类型上是非空 `string`；脏值退化成空串，后续按 id 的操作会**响亮失败**
-    //（后端回「账号不存在」），而不是把 `[object Object]` 撒进 key 与请求参数。
-    id: displayText(account.id) ?? "",
-    uid: displayText(account.uid),
-    nickname: displayText(account.nickname),
-    email: displayText(account.email),
-    enterpriseName: displayText(account.enterpriseName),
-    needsReloginReason: displayText(account.needsReloginReason),
-    refreshTransientError: displayText(raw.refreshTransientError ?? raw.refresh_transient_error),
-    remark: displayText(account.remark),
-    groupName: displayText(account.groupName),
-  };
-}
-
-
-/**
- * 后端 `credits::ENCRYPTED_CREDENTIAL_REASON` 的前端镜像。
- *
- * 改值**必须两边同步**（`crates/buddy-switch-core/src/modules/credits.rs`）。
- * 用它的地方只有「要不要把『用 OAuth 扫码添加』这个出口摆出来」这一件事 ——
- * 判据不能退化成解析 `credit.error` 的中文文案。
- */
-export const ENCRYPTED_CREDENTIAL_REASON = "encrypted_credential";
-
-
-/**
- * 后端 `credits::SESSION_REVOKED_REASON` 的前端镜像（issue #246）。
- *
- * 表示**登录会话已被服务端吊销**：本地 `expiresAt` 还早、刷新却必然失败，
- * 只能「从本机导入」或重新登录。与 `encrypted_credential` 同守一条契约 ——
- * 判据用这个字段，**不要**匹配 `credit.error` 的中文文案。
- */
-export const SESSION_REVOKED_REASON = "session_revoked";
-
-
-/** 同 {@link normalizeAccountMeta}，作用于 `status.current`（区域 Tab 与徽标 tooltip 都读它）。 */
-export function normalizeAppStatus(status: AppStatus): AppStatus {
-  if (!status?.current) return status;
-  return {
-    ...status,
-    current: {
-      uid: displayText(status.current.uid),
-      nickname: displayText(status.current.nickname),
-      email: displayText(status.current.email),
-    },
-  };
-}
-
-
-type SessionGroupsInput = Record<string, unknown>;
-
-export type SessionGroupContext = { client: SessionGroupClient; variantScope?: WbVariant };
-
-
-type SessionGroupsAction =
-  | "listSessionGroups" | "getSessionGroup" | "listAccountSessions"
-  | "previewSessionGroupPair" | "syncSessionGroupPair" | "syncSessionGroupUnify"
-  | "syncSessionGroupSafeBatch" | "addSessionGroupMember" | "unlinkSessionGroupMember"
-  | "deleteSessionGroup" | "copyLinkedSessions" | "copySessionsCross"
-  | "vscodeRestartPrecheck" | "getCodebuddyIdeStatus";
 
 
 /** Both hosts receive the upstream method name and its camelCase arguments. */
@@ -938,42 +1031,6 @@ export function sessionGroupsAction<T>(
 }
 
 
-/** 单个账号的签到状态条目。 */
-export type CheckinStatusEntry = {
-  ok: boolean;
-  todayCheckedIn: boolean;
-  error?: string;
-  /** 该作用域/版本不支持签到（WorkBuddy 国际版）：不是失败，界面应明示并禁用入口。 */
-  unsupported?: boolean;
-  /**
-   * ★ B5：上游的**积分数据**（此前只透传 `raw`，前端无从展示「逐条 +N」）。
-   *
-   * ⚠️ 字段名来自**实测响应**（`checkin-activity-status`），不是推测：
-   * `daily_credit` / `today_credit` / `total_credits` / `streak_days` / `checkin_dates`。
-   */
-  dailyCredit?: number | null;
-  todayCredit?: number | null;
-  totalCredits?: number | null;
-  streakDays?: number | null;
-  streakBonusCredit?: number | null;
-  /** 已签到的日期（倒序，如 `["2026-10-07", …]`）。 */
-  checkinDates?: string[] | null;
-  /**
-   * ★ issue #47：`todayCheckedIn` 的**来源**。
-   *
-   * - `"upstream"` ⇒ 上游明确回答（可信）；
-   * - `"ledger"` ⇒ 上游回成功但没给「今天签没签」⇒ 回落到本地台账（本工具签过的记录）。
-   *   台账看不到「用户在 IDE 里手动签」，所以这一档要在 tooltip 里说明来源，
-   *   不能与 `"upstream"` 说成同一件事。
-   * - 缺省 ⇒ WB 侧（无此概念）。
-   */
-  source?: "upstream" | "ledger";
-  /** ★ Qoder 专有：上游原始状态词（`CLAIMABLE` / `CLAIMED` / `DISABLED`）。 */
-  status?: string;
-  /** ★ Qoder 专有：活动是否活跃（`false` ⇒ 本区域未开放，前端据此换文案）。 */
-  active?: boolean;
-  raw?: unknown;
-};
 
 
 /**
@@ -997,107 +1054,23 @@ export function openDataDir(scope: Scope): Promise<{
 }> {
   return call("open_data_dir", { scope });
 }
-
-
-export interface KeyPolicy {
-  quotaMode: QuotaMode;
-  quotaLimit: number;
-  quotaUnit: QuotaUnit;
-  quotaPeriod: QuotaPeriod;
-  scopeMode: ScopeMode;
-  /** 允许访问的账号 uid（`scopeMode === "selected"` 时有效）。 */
-  scopeAccounts: string[];
-  /** 允许访问的**分组** id（与 `scopeAccounts` 取并集）—— 组内换号时策略不用改。 */
-  scopeGroups: string[];
-}
-
-
-/** C4 · 按 Key 的预算水位（日 / 月花费、剩余、上限、在途）。 */
-export interface KeyBudgetSnapshot {
-  spentToday: number;
-  spentThisMonth: number;
-  remainingDaily: number | null;
-  remainingMonthly: number | null;
-  dailyLimit: number | null;
-  monthlyLimit: number | null;
-  inFlight: number;
-}
-
-
-/** 某把 Key 的用量快照（`key_usage` 命令的返回）。 */
-export interface KeyUsageSnapshot {
-  ok: boolean;
-  keyId: string;
-  unit: QuotaUnit;
-  period: QuotaPeriod;
-  /** 当前周期键（`daily:2026-10-22` 等）；累计口径为 `null`。 */
-  periodKey: string | null;
-  /** 当前口径下的已用量（周期切换时自动归零）。 */
-  used: number;
-  /** 累计用量（不随周期重置）。 */
-  total: number;
-  /** C4 · 美元预算水位；老后端 / 无预算配置时为 `undefined`。 */
-  budget?: KeyBudgetSnapshot;
-}
-
-
-/** 排除项（`inStore=false` = 该账号已不在账号库里，排除项按设计保留）。 */
-export interface GatewayPoolExclusionItem {
-  uid: string;
-  name: string;
-  note: string;
-  at: number;
-  inStore: boolean;
-}
-
-
-/**
- * 把 Tauri command / HTTP 抛出的错误统一为 Error，并**按当前语言**渲染。
- *
- * 这里是全应用错误文案的唯一裁决点：后端把「文本 + 错误码 + 参数」编进同一个字符串
- * （见 `lib/error-code.ts`），本函数解出码后交给 `localizeError` 选文案。
- * 因此**所有已经用 `asError(e)` 的调用点无需逐个改造**，就同时获得中英两种文案。
- *
- * 中文界面下结果与改造前**逐字节相同**：`localizeError` 对中文直接返回后端原文，
- * 而结构尾已在解码时剥掉。
- */
-export function asError(e: unknown): string {
-  if (typeof e === "string") return localizeError(e);
-  if (e instanceof Error) return localizeError(e.message);
-  if (e === null || e === undefined) return t("common.unknownError");
-  const serialized = JSON.stringify(e);
-  return localizeError(serialized ?? t("common.unknownError"));
-}
-
-
-// ---------------------------------------------------------------------------
-// Trae 模块
-// ---------------------------------------------------------------------------
-//
-// 每个 wrapper 都必须以裸 `call(…)` 形式发起调用（字符串字面量为命令名）：
-// `scripts/check-api-contract.cjs` 正是据此扫描出调用点，再校验
-// 「ROUTES 条目 ←→ Tauri invoke_handler 登记 ←→ server 路由」三方一致。
-// 注意不要在注释里写出形如 `call(` 加引号命令名的字样——那会被扫描器当成真实调用点。
-// 演示模式（demoModeEnabled）下这些命令不在 DEMO_READ_COMMANDS 中，会统一抛出
-// 「演示模式不可用」，页面侧按空态/提示处理即可。
-
-/**
- * 把可选的 `variant` 组装成调用参数（`undefined` 表示「不传」）。
- *
- * 不传与传 `null` 对 Rust 侧**是同一件事**（`Option<String>` 都反序列化成 `None`），
- * 但少传一个键能让请求体更干净、也让「老调用点行为不变」这件事在代码里显式可见。
- * 因此**统一走本函数**，不要在各 wrapper 里重复这段判断。
- */
-export function variantArgs(variant?: TraeVariantId | null): Record<string, unknown> | undefined {
-  if (!variant) return undefined;
-  return { variant };
-}
-
-
-/** 测通结论分类：成功 / 鉴权失败 / 配额受限 / 模型不存在 / 网关不可达。 */
-export type ProbeClass =
-  | "ok"
-  | "auth_failed"
-  | "quota_exceeded"
-  | "model_not_found"
-  | "unreachable";
+// ---- B6 物理拆分：以下符号移至 ./client/*，在此统一再导出，保持从 ./client 原样可 import ----
+export { isDemoMode, isWebui, isDesktop };
+export { asError };
+export {
+  ENCRYPTED_CREDENTIAL_REASON,
+  SESSION_REVOKED_REASON,
+  normalizeAccountMeta,
+  normalizeAppStatus,
+  regionArg,
+};
+export { variantArgs };
+export type {
+  CheckinStatusEntry,
+  GatewayPoolExclusionItem,
+  KeyBudgetSnapshot,
+  KeyPolicy,
+  KeyUsageSnapshot,
+  ProbeClass,
+  SessionGroupContext,
+};

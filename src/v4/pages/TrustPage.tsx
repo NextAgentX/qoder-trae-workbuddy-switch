@@ -1,10 +1,13 @@
 import { useShallow } from "zustand/react/shallow";
+import * as api from "@/lib/api";
+import { RealTrustPage } from "../RealPages";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { PlatformDestinationTabs, type GenericSection } from "../PlatformDestinationTabs";
 import { Icon } from "../ui";
 import { useV4Store } from "../store";
+import { DemoBadge } from "../features/shared/DemoBadge";
 
 const ORIGINAL = "请检查 Authorization: Bearer sk-live-7f3a9c2e 对应账号 jackey@example.com，证件 440305199001011234，结果发到 13800138000。";
 
@@ -12,7 +15,7 @@ function escHtml(s: string) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-export function TrustPage() {
+function TrustDemoPage() {
   const store = useV4Store(useShallow((s) => ({
     maskOn: s.maskOn, maskMode: s.maskMode, maskCustom: s.maskCustom, audit: s.audit,
     auditFilter: s.auditFilter, auditQuery: s.auditQuery, egress: s.egress, sync: s.sync,
@@ -121,7 +124,7 @@ export function TrustPage() {
   const kb = 120 + (diagOptions.route ? 40 : 0) + (diagOptions.wiring ? 24 : 0) + (diagOptions.perf ? 18 : 0);
   const diagNode = (
     <section className="card">
-      <div className="card-head"><h3>脱敏诊断包</h3><span className="card-sub">只写本地文件 · 不自动上传</span><span className="grow" /><span className="anno">X8</span></div>
+      <div className="card-head"><h3>脱敏诊断包</h3><DemoBadge /><span className="card-sub">只写本地文件 · 不自动上传</span><span className="grow" /><span className="anno">X8</span></div>
       <div className="grid cols-2">
         <div>
           <div className="kv"><span className="k">固定元数据</span><span className="v">网关配置摘要 · 错误码 · doctor 检查项（120 KB）</span></div>
@@ -175,7 +178,7 @@ export function TrustPage() {
   const syncNode = (
     <div className="grid cols-2">
       <section className="card">
-        <div className="card-head"><h3>E2EE 多设备同步</h3><span className={`chip ${store.sync.configured ? "ok" : ""}`}>{store.sync.configured ? `已配置 · ${store.sync.provider}` : "未配置"}</span><span className="grow" /><span className="anno">X9 · 第二波 L</span></div>
+        <div className="card-head"><h3>E2EE 多设备同步</h3><DemoBadge /><span className={`chip ${store.sync.configured ? "ok" : ""}`}>{store.sync.configured ? `已配置 · ${store.sync.provider}` : "未配置"}</span><span className="grow" /><span className="anno">X9 · 第二波 L</span></div>
         <div className="tiny" style={{ lineHeight: 1.65 }}>客户端加密后再上传到用户自建 WebDAV / S3 / 网盘目录；同步范围白名单：配置（非凭据）/ wiring 方案 / 路由规则 / 预设 / 账本聚合 / 设置。<b>不同步账号库</b>。</div>
         <div className="kv" style={{ marginTop: 8 }}><span className="k">远端</span><span className="v mono tiny">{store.sync.configured ? store.sync.endpoint : "—"}</span></div>
         <div className="kv"><span className="k">最近同步</span><span className="v">{store.sync.last}</span></div>
@@ -193,20 +196,20 @@ export function TrustPage() {
         </div>
       </section>
       <section className="card">
-        <div className="card-head"><h3>远程只读</h3><span className={`chip ${store.readonly ? "warn" : ""}`}>{store.readonly ? "预览中" : "未开启"}</span><span className="grow" /><span className="anno">X9 · DP-15</span></div>
+        <div className="card-head"><h3>远程只读</h3><DemoBadge /><span className={`chip ${store.readonly ? "warn" : ""}`}>{store.readonly ? "预览中" : "未开启"}</span><span className="grow" /><span className="anno">X9 · DP-15</span></div>
         <div className="tiny" style={{ lineHeight: 1.65 }}>局域网 + 配对码（先做）；可查看状态 / 额度 / 请求解释，所有写操作禁用并解释原因。下面是原型演示开关：</div>
         {store.pairingCode ? <div className="kv"><span className="k">当前配对码</span><span className="v mono">{store.pairingCode} <span className="tiny">（10 分钟有效 · 一次性）</span></span></div> : null}
         <div className="plugin-foot" style={{ marginTop: 10 }}>
-          <button type="button" className={`btn sm ${store.readonly ? "primary" : ""}`} data-act="toggle-readonly" aria-pressed={store.readonly} onClick={() => { const next = !store.readonly; store.set({ readonly: next }); toast(next ? "已进入远程只读预览：写操作全部禁用" : "已退出只读预览"); }}>{store.readonly ? "退出只读预览" : "开启只读预览"}</button>
+          <button type="button" className="btn sm" aria-pressed={store.readonly} data-act="toggle-readonly" onClick={() => { const next = !store.readonly; store.set({ readonly: next }); toast(next ? "已进入远程只读预览：写操作全部禁用" : "已退出只读预览"); }}>{store.readonly ? "退出只读预览" : "开启只读预览"}</button>
           <button type="button" className="btn sm" data-write="" data-act="remote-pairing" onClick={() => { if (guard()) { store.set({ pairingCode: "884 219" }); store.addAudit("权限", "生成远程只读配对码（10 分钟一次性）", "成功"); toast("已生成配对码：884 219（10 分钟内有效）"); } }}><Icon name="shield" size={12} /> 生成配对码</button>
           <span className="tiny">开启后顶栏出现只读带，带 <span className="code-inline">data-write</span> 的动作全部禁用。</span>
         </div>
       </section>
       <section className="card">
-        <div className="card-head"><h3>加密备份</h3><span className={`chip ${backupExported ? "ok" : ""}`}>{backupExported ? "已导出" : "已就绪"}</span></div>
+        <div className="card-head"><h3>加密备份</h3><DemoBadge /><span className={`chip ${backupExported ? "ok" : ""}`}>{backupExported ? "已导出" : "已就绪"}</span></div>
         <div className="tiny" style={{ lineHeight: 1.65 }}>PBKDF2 + AES-256-GCM 的 <span className="code-inline">.buddy-backup</span> 信封；导出 / 预览 / 事务导入；迁移冻结（换机后旧机自动任务暂停）。</div>
         <div className="plugin-foot" style={{ marginTop: 10 }}>
-          <button type="button" className="btn sm primary" data-write="" data-act="export-backup" onClick={() => { if (guard()) { setBackupExported(true); store.addAudit("诊断", "导出加密备份 .buddy-backup", "成功"); toast("已导出加密备份 .buddy-backup（PBKDF2 + AES-256-GCM）"); } }}>导出加密备份</button>
+          <button type="button" className="btn sm" data-write="" data-act="export-backup" onClick={() => { if (guard()) { setBackupExported(true); store.addAudit("诊断", "导出加密备份 .buddy-backup", "成功"); toast("已导出加密备份 .buddy-backup（PBKDF2 + AES-256-GCM）"); } }}>导出加密备份</button>
           <button type="button" className="btn sm" data-write="" data-act="open-backup-import" onClick={() => { if (guard()) toast("选择 .buddy-backup 文件：先预览变更，再事务导入"); }}>导入备份…</button>
         </div>
       </section>
@@ -220,23 +223,47 @@ export function TrustPage() {
     </div>
   );
 
+  /* 危险操作：不可逆动作需二次确认；真实重置由各 Agent 插件分区提供，这里不伪造后端执行。 */
+  const confirmDanger = (label: string) => {
+    if (!guard()) return;
+    if (!window.confirm(`确认执行「${label}」？该操作不可逆，将写入审计。`)) return;
+    store.addAudit("危险操作", `${label}（二次确认后）`, "成功");
+    toast(`已记录：${label}（演示模式，真实执行以 Agent 插件分区为准）`);
+  };
+  const dangerNode = (
+    <section className="card">
+      <div className="card-head"><h3>危险操作</h3><span className="chip warn">不可逆 · 需二次确认</span><span className="grow" /><span className="anno">DP-15</span></div>
+      <div className="tiny" style={{ lineHeight: 1.65, marginBottom: 10 }}>重置客户端状态、重置设备标识等不可逆动作只在对应 Agent 插件分区提供真实实现；通用能力这里只做二次确认与审计记录，不伪造后端执行。</div>
+      <div className="plugin-foot" style={{ gap: 10, flexWrap: "wrap" }}>
+        <button type="button" className="btn sm danger" data-write="" data-act="trust-danger-reset-client" onClick={() => confirmDanger("重置客户端状态")}>重置客户端状态</button>
+        <button type="button" className="btn sm danger" data-write="" data-act="trust-danger-reset-device" onClick={() => confirmDanger("重置设备标识")}>重置设备标识</button>
+      </div>
+      <div className="notice" style={{ marginTop: 10 }}>所有危险操作先二次确认，再写入审计；账号库与凭据不受影响。</div>
+    </section>
+  );
+
   const generic: GenericSection[] = [
     { id: "mask", label: "隐私遮罩", node: maskNode },
     { id: "audit", label: "审计", node: auditNode },
     { id: "diag", label: "诊断包", node: diagNode },
     { id: "egress", label: "出站监视", node: egressNode },
     { id: "sync", label: "同步与远程", node: syncNode },
+    { id: "danger", label: "危险操作", node: dangerNode },
   ];
 
   return (
     <PlatformDestinationTabs
       dest="trust"
-      eyebrow="安全与扩展 · 页内平台分组 + 通用能力"
+      eyebrow="安全与扩展"
       anno="WP-B · X8 · X9 · WP-I · 页内平台分类"
       title="隐私与安全"
-      subtitle="通用隐私能力（隐私遮罩、审计、脱敏诊断包、出站监视、同步与远程）跨平台常驻；平台诊断 / 日志作为页内平台分组，只列有贡献的平台——Qoder 无隐私分区则不出现，外部平台不产生占位。"
+      subtitle="管理隐私、审计与诊断等通用能力，以及各 Agent 的分区。"
       actions={<><span className={`chip ${store.maskOn ? "ok" : "warn"}`}>遮罩 {store.maskOn ? "开启" : "关闭"}</span>{store.maskOn ? <span className="chip info">mode: {store.maskMode}</span> : null}<span className={`chip ${anomalies ? "bad" : "ok"}`}>外联异常 {anomalies}</span></>}
       generic={generic}
     />
   );
+}
+
+export function TrustPage() {
+  return api.isDemoMode() ? <TrustDemoPage /> : <RealTrustPage />;
 }

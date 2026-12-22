@@ -216,6 +216,8 @@ pub fn encrypt_with_password(
 }
 
 /// 解析导出信封头部，返回 `(salt, nonce, ciphertext 起始偏移, 密文长度, 头部 AAD)`。
+// 返回值是 5 元素元组，类型较深；局部放行 type_complexity，抽结构体不改变头部解析语义。
+#[allow(clippy::type_complexity)]
 fn parse_export_header(
     data: &[u8],
 ) -> Result<([u8; SALT_LEN], [u8; NONCE_LEN], usize, usize, Vec<u8>), CryptoAtRestError> {
@@ -307,8 +309,9 @@ impl KeySource {
 #[allow(dead_code)]
 const KEY_STORE_ENV: &str = "BUDDY_SWITCH_KEY_STORE";
 
-/// 是否强制文件兜底：测试构建（`#[cfg(test)]`）恒为 true，避免并行执行的 core 测试
-/// 写到真实系统钥匙串；生产构建读取环境变量 `BUDDY_SWITCH_KEY_STORE=file`。
+/// 是否强制文件兜底：`BUDDY_SWITCH_HOME` 隔离目录（开发 / 便携 / 集成测试）、测试构建
+/// （`#[cfg(test)]`）恒为 true，避免覆盖默认 store 的全局系统钥匙串条目；生产构建还读取
+/// 环境变量 `BUDDY_SWITCH_KEY_STORE=file`（headless / Docker / 排障）。
 ///
 /// 显式钥匙串往返用例（`钥匙串凭据条目写入读回并清理`）直接调 [`wincred`]，不经过本判定。
 fn key_store_forced_file() -> bool {
@@ -318,8 +321,17 @@ fn key_store_forced_file() -> bool {
     }
     #[cfg(not(test))]
     {
-        std::env::var(KEY_STORE_ENV).ok().as_deref() == Some("file")
+        key_store_forced_file_for(
+            config::home_dir_overridden(),
+            std::env::var(KEY_STORE_ENV).ok().as_deref(),
+        )
     }
+}
+
+/// [`key_store_forced_file`] 的纯判定：隔离 home 或显式 `BUDDY_SWITCH_KEY_STORE=file`
+/// 都必须完全跳过系统钥匙串读写（只走 `master.key` 文件）。单测可直接覆盖两条输入。
+fn key_store_forced_file_for(home_overridden: bool, key_store_env: Option<&str>) -> bool {
+    home_overridden || key_store_env == Some("file")
 }
 
 /// 系统钥匙串后端接缝：读取已有主密钥。
@@ -620,7 +632,7 @@ fn clear_cmd(spec: CliSpec) -> CliCall {
 /// 读取命令非 0 退出时判定是否为「条目不存在」：
 /// - macOS `security`：退出码 44，或 stderr 明示 not found；
 /// - Linux `secret-tool`：退出码 1 且 stderr 为空（未命中无输出），或 stderr 明示 not found；
-/// 其它非 0 退出视为后端故障上抛，由上层回落文件兜底并明示 degraded 原因。
+///   其它非 0 退出视为后端故障上抛，由上层回落文件兜底并明示 degraded 原因。
 #[allow(dead_code)]
 fn cli_load_not_found(spec: CliSpec, output: &CmdOutput) -> bool {
     if output.exit_code == 0 {
@@ -831,45 +843,144 @@ fn write_master_key_file(key: &[u8; MASTER_KEY_LEN]) -> Result<(), CryptoAtRestE
     tighten_windows_dacl(&path)
 }
 
-/// 取本机主密钥：钥匙串优先，失败 / 未接入回落 `master.key` 文件兜底。
+/// 主密钥解析的纯决策结果（实际钥材由调用方按 `choice` 取用 / 生成）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MasterKeyChoice {
+    /// 以 `master.key` 文件为准（历史密封数据由它加密）。
+    File,
+    /// 文件缺失，采用系统钥匙串中的既有钥材并落盘为 `master.key`。
+    Keyring,
+    /// 两者都不存在，生成新钥。
+    Generate,
+}
+
+/// 主密钥解析后要执行的持久化写回动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MasterKeyDecision {
+    choice: MasterKeyChoice,
+    write_file: bool,
+    write_keyring: bool,
+}
+
+/// 主密钥解析决策（纯函数，不读写文件 / 钥匙串）。
+///
+/// 规则（防止钥匙串条目被其它 home 覆盖后无法解开历史快照）：
+/// - `master.key` 存在 ⇒ **文件优先**；钥匙串缺失或与文件不同 ⇒ 把文件钥材写回钥匙串同步；
+/// - 文件不存在但钥匙串有钥材 ⇒ 采用钥匙串钥材并落盘成 `master.key`（不另生成新钥）；
+/// - 两者都无 ⇒ 生成新钥并双写；
+/// - `allow_keyring=false`（`BUDDY_SWITCH_HOME` 隔离目录 / 强制文件兜底）⇒ 完全忽略钥匙串，
+///   既不读取也不写回；文件缺失时直接生成新文件钥。
+fn decide_master_key(
+    file_key: Option<&[u8; MASTER_KEY_LEN]>,
+    keyring_key: Option<&[u8; MASTER_KEY_LEN]>,
+    allow_keyring: bool,
+) -> MasterKeyDecision {
+    let keyring_key = if allow_keyring { keyring_key } else { None };
+    match (file_key, keyring_key) {
+        (Some(file), Some(keyring)) => MasterKeyDecision {
+            choice: MasterKeyChoice::File,
+            write_file: false,
+            write_keyring: keyring != file,
+        },
+        (Some(_), None) => MasterKeyDecision {
+            choice: MasterKeyChoice::File,
+            write_file: false,
+            write_keyring: allow_keyring,
+        },
+        (None, Some(_)) => MasterKeyDecision {
+            choice: MasterKeyChoice::Keyring,
+            write_file: true,
+            write_keyring: false,
+        },
+        (None, None) => MasterKeyDecision {
+            choice: MasterKeyChoice::Generate,
+            write_file: true,
+            write_keyring: allow_keyring,
+        },
+    }
+}
+
+/// 取本机主密钥：`master.key` 文件优先；文件缺失时采用钥匙串既有钥材并落盘；
+/// 两者都无才生成新钥并双写。`BUDDY_SWITCH_HOME` 隔离目录下完全跳过系统钥匙串。
 ///
 /// ⚠️ 主密钥文件**损坏**时拒绝重建：重建会让此前全部加密快照不可恢复，必须人工处置。
-/// 既有文件权限偏宽（升级前落盘）也在这里被收紧一次。
+/// 既有文件权限偏宽（升级前落盘）也会在进程内首次读取时被收紧一次（见
+/// [`tighten_windows_dacl_once`]）。
 pub fn load_or_create_master_key() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
-    let forced_file = key_store_forced_file();
+    let allow_keyring = !key_store_forced_file();
 
-    // 1. 钥匙串优先（接缝）；未接入 / 读取失败 ⇒ 回落文件。
-    if !forced_file {
-        if let Ok(Some(key)) = keyring_backend_load() {
-            return Ok(key);
+    // 1. 文件存在 ⇒ 以文件为准（损坏则直接报错，绝不拿钥匙串或新钥覆盖）。
+    let path = master_key_path();
+    let file_key = if path.exists() {
+        let key = read_master_key_file()?;
+        tighten_windows_dacl_once(&path)?;
+        Some(key)
+    } else {
+        None
+    };
+
+    // 2. 仅当未强制文件兜底且不是隔离 home 时读取钥匙串；读取失败视为缺失。
+    let keyring_key = if allow_keyring {
+        keyring_backend_load().ok().flatten()
+    } else {
+        None
+    };
+
+    let decision = decide_master_key(file_key.as_ref(), keyring_key.as_ref(), allow_keyring);
+    match decision.choice {
+        MasterKeyChoice::File => {
+            let key = file_key.ok_or(CryptoAtRestError::MasterKeyCorrupt)?;
+            if decision.write_keyring {
+                // 失败不影响文件主路径；下次启动会再次尝试同步。
+                let _ = keyring_backend_save(&key);
+            }
+            Ok(key)
+        }
+        MasterKeyChoice::Keyring => {
+            let key = keyring_key.ok_or(CryptoAtRestError::MasterKeyCorrupt)?;
+            if decision.write_file {
+                write_master_key_file(&key)?;
+            }
+            Ok(key)
+        }
+        MasterKeyChoice::Generate => {
+            let mut key = [0u8; MASTER_KEY_LEN];
+            rand_core::OsRng.fill_bytes(&mut key);
+            if decision.write_file {
+                write_master_key_file(&key)?;
+            }
+            if decision.write_keyring {
+                let _ = keyring_backend_save(&key);
+            }
+            Ok(key)
         }
     }
-
-    // 2. 文件兜底：既有文件读取（损坏拒绝重建），缺失则生成并落盘。
-    let path = master_key_path();
-    if path.exists() {
-        let key = read_master_key_file()?;
-        tighten_windows_dacl(&path)?;
-        return Ok(key);
-    }
-    let mut key = [0u8; MASTER_KEY_LEN];
-    rand_core::OsRng.fill_bytes(&mut key);
-    write_master_key_file(&key)?;
-
-    // 钥匙串可用时把新钥同步进去；失败不影响文件兜底（下次启动再同步）。
-    // 测试构建强制文件兜底时跳过同步，避免把随机测试密钥写进真实系统钥匙串。
-    if !forced_file {
-        let _ = keyring_backend_save(&key);
-    }
-    Ok(key)
 }
 
 /// 主密钥存储来源与降级状态（供 UI 明示「未使用系统钥匙串，文件兜底」）。
 ///
 /// 返回 `{ source, degraded, reason }`：`degraded=true` 表示当前走文件兜底而非系统钥匙串。
+/// v8 起 `master.key` 文件是权威来源：文件存在时 `source` 恒为 `file` 并说明原因；钥匙串
+/// 仅在文件缺失时提供钥材，或在文件存在时作为同步副本。
 pub fn master_key_status() -> Value {
     let forced_file = key_store_forced_file();
-    let (source, reason) = if forced_file {
+    let home_overridden = config::home_dir_overridden();
+    let file_exists = master_key_path().exists();
+    let (source, reason) = if file_exists {
+        let reason = if forced_file && home_overridden {
+            "主密钥文件 master.key 存在，按文件优先规则使用；当前为 BUDDY_SWITCH_HOME 隔离目录，不读写系统钥匙串。"
+        } else if forced_file {
+            "主密钥文件 master.key 存在，按文件优先规则使用；当前已强制文件兜底。"
+        } else {
+            "主密钥文件 master.key 存在，按文件优先规则使用；系统钥匙串缺失或不同时会自动回写同步。"
+        };
+        (KeySource::FileFallback, reason)
+    } else if forced_file && home_overridden {
+        (
+            KeySource::FileFallback,
+            "当前为 BUDDY_SWITCH_HOME 隔离目录，主密钥仅使用文件兜底，不读写系统钥匙串。",
+        )
+    } else if forced_file {
         (KeySource::FileFallback, "已通过环境变量强制文件兜底。")
     } else {
         match keyring_backend_load() {
@@ -897,6 +1008,7 @@ pub fn master_key_status() -> Value {
 /// 不静默忽略权限放宽。
 #[cfg(windows)]
 fn tighten_windows_dacl(path: &Path) -> Result<(), CryptoAtRestError> {
+    use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let domain = std::env::var("USERDOMAIN").unwrap_or_default();
     let username = std::env::var("USERNAME").unwrap_or_default();
@@ -908,6 +1020,8 @@ fn tighten_windows_dacl(path: &Path) -> Result<(), CryptoAtRestError> {
     let trustee = format!("{domain}\\{username}");
     // 注意：icacls 的 `/grant:r` 选项与权限值必须是**两个独立 argv**；
     // 合并成单个 `/grant:r:<trustee>:(F)` 会被 icacls 判为非法参数（退出码 87）。
+    // `CREATE_NO_WINDOW`：GUI 进程（无控制台）每次 spawn 控制台程序都会弹窗，Windows 11
+    // 默认交给 Windows Terminal ⇒ 标题为 `C:\WINDOWS\system32\icacls` 的窗口反复闪烁。
     let status = Command::new("icacls")
         .arg(path)
         .arg("/inheritance:r")
@@ -916,6 +1030,7 @@ fn tighten_windows_dacl(path: &Path) -> Result<(), CryptoAtRestError> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
         .status()
         .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     if !status.success() {
@@ -929,6 +1044,36 @@ fn tighten_windows_dacl(path: &Path) -> Result<(), CryptoAtRestError> {
 
 #[cfg(not(windows))]
 fn tighten_windows_dacl(_path: &Path) -> Result<(), CryptoAtRestError> {
+    Ok(())
+}
+
+/// 同一进程内每个路径只收紧一次 DACL（读取路径专用）。
+///
+/// 每次 [`seal_local`] / [`open_local`] 都会经 [`load_or_create_master_key`] 走到读取分支；
+/// 若每次都 spawn `icacls`，界面轮询期间会每几秒起一个子进程（浪费开销，旧实现未隐藏窗口时
+/// 还表现为终端反复闪）。收紧是幂等的，这里按路径记住已成功的收紧结果：进程内首次读取仍会
+/// 纠正升级前落盘的宽权限文件，之后不再重复调用。
+#[cfg(windows)]
+fn tighten_windows_dacl_once(path: &Path) -> Result<(), CryptoAtRestError> {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+
+    static DONE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    let done = DONE.get_or_init(|| Mutex::new(HashSet::new()));
+    if let Ok(guard) = done.lock() {
+        if guard.contains(path) {
+            return Ok(());
+        }
+    }
+    tighten_windows_dacl(path)?;
+    if let Ok(mut guard) = done.lock() {
+        guard.insert(path.to_path_buf());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn tighten_windows_dacl_once(_path: &Path) -> Result<(), CryptoAtRestError> {
     Ok(())
 }
 
@@ -1277,6 +1422,100 @@ mod tests {
         let legacy = b"{\"kind\":\"buddy-switch-backup\"}";
         let legacy_opened = open_local(legacy).unwrap();
         assert_eq!(legacy_opened, legacy);
+
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn 主密钥解析_仅文件存在_返回文件并回写钥匙串() {
+        let file = [0x11u8; MASTER_KEY_LEN];
+        let decision = decide_master_key(Some(&file), None, true);
+        assert_eq!(decision.choice, MasterKeyChoice::File);
+        assert!(!decision.write_file);
+        assert!(decision.write_keyring, "钥匙串缺失时要把文件钥材写回同步");
+    }
+
+    #[test]
+    fn 主密钥解析_仅钥匙串存在_采用钥匙串并落盘() {
+        let keyring = [0x22u8; MASTER_KEY_LEN];
+        let decision = decide_master_key(None, Some(&keyring), true);
+        assert_eq!(decision.choice, MasterKeyChoice::Keyring);
+        assert!(decision.write_file, "应把钥匙串既有钥材落盘为 master.key");
+        assert!(!decision.write_keyring);
+    }
+
+    #[test]
+    fn 主密钥解析_两者相同_返回文件且不写回() {
+        let key = [0x33u8; MASTER_KEY_LEN];
+        let decision = decide_master_key(Some(&key), Some(&key), true);
+        assert_eq!(decision.choice, MasterKeyChoice::File);
+        assert!(!decision.write_file);
+        assert!(!decision.write_keyring);
+    }
+
+    #[test]
+    fn 主密钥解析_两者不同_以文件为准并回写钥匙串() {
+        let file = [0x44u8; MASTER_KEY_LEN];
+        let keyring = [0x55u8; MASTER_KEY_LEN];
+        let decision = decide_master_key(Some(&file), Some(&keyring), true);
+        assert_eq!(decision.choice, MasterKeyChoice::File, "历史密封数据由 master.key 加密，文件必须优先");
+        assert!(!decision.write_file);
+        assert!(decision.write_keyring, "钥匙串与文件不同时必须把文件钥材写回同步");
+    }
+
+    #[test]
+    fn 主密钥解析_都不存在_生成新钥并双写() {
+        let decision = decide_master_key(None, None, true);
+        assert_eq!(decision.choice, MasterKeyChoice::Generate);
+        assert!(decision.write_file);
+        assert!(decision.write_keyring);
+    }
+
+    #[test]
+    fn 隔离home_完全跳过系统钥匙串() {
+        let home = isolated_home("isolated-keyring");
+        let _guard = config::HomeOverrideGuard::set(&home);
+
+        assert!(config::home_dir_overridden(), "合法 BUDDY_SWITCH_HOME 覆盖必须生效");
+        assert!(key_store_forced_file(), "隔离 home 下必须强制文件兜底");
+        let keyring = [0x66u8; MASTER_KEY_LEN];
+        let decision = decide_master_key(None, Some(&keyring), false);
+        assert_eq!(decision.choice, MasterKeyChoice::Generate, "不得采用全局钥匙串钥材");
+        assert!(decision.write_file);
+        assert!(!decision.write_keyring, "隔离 home 不得写回全局钥匙串");
+
+        let file = [0x77u8; MASTER_KEY_LEN];
+        let with_file = decide_master_key(Some(&file), Some(&keyring), false);
+        assert_eq!(with_file.choice, MasterKeyChoice::File);
+        assert!(!with_file.write_keyring, "即使钥匙串不同也不得触碰它");
+
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn 主密钥强制文件判定_覆盖与环境变量() {
+        assert!(!key_store_forced_file_for(false, None));
+        assert!(key_store_forced_file_for(false, Some("file")));
+        assert!(!key_store_forced_file_for(false, Some("keyring")));
+        assert!(key_store_forced_file_for(true, None), "隔离 home 无论环境变量如何都强制文件");
+        assert!(key_store_forced_file_for(true, Some("keyring")));
+    }
+
+    #[test]
+    fn 主密钥文件存在时优先且状态以文件为准() {
+        let home = isolated_home("file-priority");
+        let _guard = config::HomeOverrideGuard::set(&home);
+        config::ensure_private_dir(&config::store_dir()).expect("create store dir");
+        let expected = [0x5Au8; MASTER_KEY_LEN];
+        std::fs::write(master_key_path(), expected).unwrap();
+
+        assert_eq!(load_or_create_master_key().unwrap(), expected);
+        let status = master_key_status();
+        assert_eq!(status.get("source").and_then(Value::as_str), Some("file"));
+        let reason = status.get("reason").and_then(Value::as_str).unwrap_or("");
+        assert!(reason.contains("文件优先"), "有文件时状态需说明文件优先：{reason}");
 
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);

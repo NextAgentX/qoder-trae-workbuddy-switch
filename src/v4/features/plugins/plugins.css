@@ -1,0 +1,461 @@
+/* Agent 插件统一模型（v13 原型对齐）样式。
+   原型依据：iteration-2026-12-v13.html 第 1226–1288 行（v10 层）、
+   第 11764–11845 行（v11 logo 层）。类名统一 agp- 前缀，避免与共享壳层冲突。 */
+
+/* ============ 官方 logo 瓦片 ============ */
+.agp-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.10);
+  box-sizing: border-box;
+}
+.agp-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 13%;
+  box-sizing: border-box;
+  display: block;
+}
+/* 豆包 / Trae 官方应用图标是 256×256 PNG：内容占画布 80.4%，四周约 9.8% 透明边距。
+   其它 logo 经 padding:13% 后内容约占瓦片 74%；官方 PNG 以 92% 居中缩放，
+   内容约占 80.4% × 92% ≈ 74%，在各尺寸（17/22/30/38/48）下与其它 logo 视觉体量一致。 */
+.agp-logo[data-logo="doubao"],
+.agp-logo[data-logo="trae"] {
+  position: relative;
+}
+.agp-logo[data-logo="doubao"] img,
+.agp-logo[data-logo="trae"] img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 92%;
+  height: 92%;
+  max-width: none;
+  padding: 0;
+  object-fit: cover;
+  transform: translate(-50%, -50%);
+}
+.agp-logo-bar { border-radius: 6px; }
+.agp-logo-log { border-radius: 4px; }
+.agp-logo-compact { border-radius: 8px; }
+.agp-logo-card { border-radius: 10px; }
+.agp-logo-empty { border-radius: 12px; }
+.agp-logo.is-off {
+  opacity: 0.42;
+  filter: grayscale(0.85);
+}
+
+/* ============ 额度页：logo-only Agent 筛选条（v11） ============ */
+.agp-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in oklch, var(--card-2) 68%, transparent);
+}
+.agp-bar-label {
+  padding-top: 7px;
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted-fg);
+}
+.agp-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+#v4-app .agp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 12.1px;
+  color: var(--foreground);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+  font-family: inherit;
+}
+#v4-app .agp-chip:hover { background: var(--accent); }
+#v4-app .agp-chip:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
+  outline-offset: 1px;
+}
+#v4-app .agp-chip.on {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 18%, transparent);
+  font-weight: 650;
+}
+#v4-app .agp-chip-all { padding: 0 10px; }
+#v4-app .agp-chip-all.on {
+  background: var(--primary);
+  color: var(--primary-fg);
+  border-color: transparent;
+  box-shadow: none;
+}
+.agp-chip-n {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--muted-fg);
+  font-weight: 600;
+  background: color-mix(in oklch, var(--muted) 75%, transparent);
+  border-radius: 99px;
+  padding: 1px 6px;
+  line-height: 1.4;
+}
+.agp-chip.on .agp-chip-n {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  color: var(--primary);
+}
+.agp-chip-all.on .agp-chip-n {
+  background: color-mix(in srgb, #fff 26%, transparent);
+  color: inherit;
+}
+.agp-bar-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  margin: 0 5px;
+  flex: none;
+}
+.agp-bar-grp {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#v4-app .agp-chip-logo {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 8px;
+}
+.agp-chip-logo .agp-logo { pointer-events: none; }
+
+/* ============ 功能集 chips（v10-feat） ============ */
+.agp-feats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.agp-feat {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.3px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  border: 1px solid var(--border);
+  color: var(--muted-fg);
+  background: color-mix(in oklch, var(--muted) 48%, transparent);
+  white-space: nowrap;
+}
+.agp-feat-api2 {
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+}
+.agp-feat-checkin {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 30%, var(--border));
+  background: color-mix(in srgb, var(--success) 9%, transparent);
+}
+.agp-feat-quota {
+  color: var(--info);
+  border-color: color-mix(in srgb, var(--info) 30%, var(--border));
+  background: color-mix(in srgb, var(--info) 9%, transparent);
+}
+.agp-feat-usage {
+  color: var(--foreground);
+  background: color-mix(in oklch, var(--muted) 62%, transparent);
+}
+.agp-feat-bind {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 28%, var(--border));
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+
+/* ============ 扩展页：分组标题 ============ */
+.agp-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+}
+.agp-group-head h3 {
+  font-size: 13.4px;
+  font-weight: 680;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+.agp-group-n {
+  font-size: 10.8px;
+  color: var(--muted-fg);
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: color-mix(in oklch, var(--muted) 68%, transparent);
+}
+.agp-group-hint { font-size: 11.5px; color: var(--muted-fg); }
+
+/* ============ 扩展页：6 张大卡 ============ */
+.agp-big-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 1100px) { .agp-big-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .agp-big-grid { grid-template-columns: 1fr; } }
+.agp-big-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.agp-big-card:hover { border-color: var(--border-strong, var(--border)); }
+.agp-big-card.is-off {
+  border-style: dashed;
+  background: color-mix(in oklch, var(--card-2) 82%, transparent);
+}
+.agp-big-head { display: flex; align-items: center; gap: 10px; }
+.agp-big-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.agp-big-name {
+  font-size: 13.6px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.agp-big-role { font-size: 11px; color: var(--muted-fg); }
+.agp-big-body { display: flex; flex-direction: column; gap: 8px; }
+.agp-big-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted-fg);
+}
+.agp-big-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted-fg);
+}
+.agp-big-stats b { color: var(--foreground); font-weight: 650; }
+.agp-big-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+.agp-state {
+  font-size: 10.8px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  color: var(--muted-fg);
+  white-space: nowrap;
+}
+.agp-state.ok {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 32%, var(--border));
+  background: color-mix(in srgb, var(--success) 9%, transparent);
+}
+
+/* ============ 扩展页：14 张紧凑卡 ============ */
+.agp-client-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 900px) { .agp-client-grid { grid-template-columns: 1fr; } }
+.agp-client-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  transition: border-color 0.15s;
+}
+.agp-client-card:hover { border-color: var(--border-strong, var(--border)); }
+.agp-client-card.is-off {
+  border-style: dashed;
+  background: color-mix(in oklch, var(--card-2) 82%, transparent);
+}
+.agp-client-card.is-off .agp-client-main { opacity: 0.6; }
+.agp-client-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.agp-client-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.8px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+.agp-client-role { font-size: 10.6px; font-weight: 500; color: var(--muted-fg); }
+.agp-client-feats { display: flex; gap: 4px; flex-wrap: wrap; }
+.agp-client-state { font-size: 10.8px; color: var(--muted-fg); white-space: nowrap; }
+.agp-client-state.ok { color: var(--success); }
+
+/* ============ 开关 ============ */
+/* 注：`#v4-app button` 复位规则（background:none;border:0;padding:0）优先级高于单个 class，
+   这里用 `#v4-app .agp-switch` 前缀确保轨道背景 / 边框 / 内边距不被复位。 */
+#v4-app .agp-switch {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.15s, border-color 0.15s;
+}
+.agp-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s;
+}
+#v4-app .agp-switch.on {
+  background: var(--primary);
+  border-color: transparent;
+}
+.agp-switch.on::after { transform: translateX(14px); }
+#v4-app .agp-switch:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
+  outline-offset: 2px;
+}
+
+/* ============ 全关提示条 ============ */
+.agp-all-off {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border: 1px dashed color-mix(in srgb, var(--warning) 45%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+.agp-all-off-txt { flex: 1; min-width: 220px; font-size: 12.4px; line-height: 1.6; color: var(--foreground); }
+.agp-all-off-txt small { display: block; color: var(--muted-fg); font-size: 11.5px; margin-top: 2px; }
+
+/* ============ 额度页：独立账本提示卡 ============ */
+.agp-ext-note {
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+}
+.agp-ext-note-body { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.agp-ext-note-txt { flex: 1; min-width: 240px; }
+.agp-ext-note-txt h3 { font-size: 13.4px; font-weight: 680; letter-spacing: -0.01em; margin: 0 0 3px; }
+.agp-ext-note-txt p { font-size: 12.2px; color: var(--muted-fg); line-height: 1.6; margin: 0; }
+
+/* ============ 额度页：客户端 Agent 空态 ============ */
+.agp-client-empty {
+  padding: 26px 18px;
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: 14px;
+  background: color-mix(in oklch, var(--card-2) 60%, transparent);
+  margin-bottom: 12px;
+}
+.agp-client-empty .agp-logo { margin: 0 auto 8px; }
+.agp-client-empty h3 { font-size: 13.6px; font-weight: 680; margin: 0 0 5px; }
+.agp-client-empty p {
+  font-size: 12.2px;
+  color: var(--muted-fg);
+  line-height: 1.6;
+  margin: 0 auto 12px;
+  max-width: 460px;
+}
+.agp-client-empty-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+
+/* ============ 额度页：单 Agent 余额卡 ============ */
+.agp-balance-single { margin-top: 8px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.agp-balance-single .agp-balance-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.agp-balance-single .agp-balance-main { flex: 1; min-width: 200px; }
+.agp-balance-single .agp-balance-main b { font-size: 20px; font-weight: 700; }
+.agp-balance-single .agp-balance-main .agp-balance-sub { display: block; font-size: 11.5px; color: var(--muted-fg); margin-top: 2px; }
+
+/* ============ 功能插件区（扩展页第二 tab） ============ */
+.agp-func-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.agp-func-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1100px) { .agp-func-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .agp-func-grid { grid-template-columns: 1fr; } }
+.agp-func-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+.agp-func-card.external { border-style: dashed; }
+.agp-func-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agp-func-name { font-size: 13px; font-weight: 650; }
+.agp-func-id { font-size: 10.8px; color: var(--muted-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.agp-func-desc { font-size: 12px; line-height: 1.6; color: var(--muted-fg); margin: 0; }
+.agp-func-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; flex-wrap: wrap; }

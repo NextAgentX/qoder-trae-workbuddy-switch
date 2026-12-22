@@ -115,6 +115,7 @@ export const en = {
   "wbAccounts.card.toolsInUse": "{n} tools in use",
   "wbAccounts.card.currentLogin": "Signed in",
   "wbAccounts.card.metric.credits": "Credits",
+  "wbAccounts.card.metric.creditsUnlimited": "Unlimited",
   "wbAccounts.card.metric.todayTokens": "Today",
   "wbAccounts.card.metric.lastUsedTip": "Last used {time}",
   "wbAccounts.card.metric.atLeast": "≥{value}",

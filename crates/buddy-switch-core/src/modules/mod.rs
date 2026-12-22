@@ -126,6 +126,16 @@ pub mod trae;
 pub mod travel;
 pub mod update;
 pub mod upstream;
+// v14 · 账号登录全部 Agent 的跨 Agent 上游适配注册表（登录/2API/签到计划）。
+pub mod upstream_providers;
+// v14 · 图2 客户端手动导入账号的本机凭据账本（受限权限文件，列表不下发凭据）。
+pub mod upstream_accounts;
+// v15 R3：上游账本 2API 转发编排纯函数层（协议转换 / 响应归一化 / 错误分类）。
+pub mod upstream_relay;
+// v15 R3：可自动化的上游设备码登录编排（当前 GitHub Copilot 设备流）。
+pub mod upstream_device_login;
+// S5 残余 · v4 控制面轻量持久化（规则 / 自动化 / 隐私 / UI 偏好 → store_dir/v4-policies.json）。
+pub mod v4_policies;
 // VS Code 内 CodeBuddy 扩展（tencent-cloud.coding-copilot）账号切换。
 pub mod codebuddy_ide_session;
 pub mod codebuddy_ide_session_sync;
@@ -147,3 +157,13 @@ pub mod plugin_host;
 pub mod route_decision;
 // 方向 C4 · 美元价格表 + Key 日 / 月预算与并发闸的纯判定口径。
 pub mod pricing;
+
+// 功能 tab 移植：cc-switch 使用量 / 会话；magpie 供应商 / Agent 绑定。
+pub mod usage_stats;
+pub mod agent_sessions;
+pub mod providers;
+pub mod agent_bindings;
+// A4-08 · JSON Value 容错读取统一 helper（纯函数，无外部依赖）。
+pub mod jsonutil;
+// 第五轮 · 本机个人覆写层 profile.local.json（get/save 四件套的 core 纯逻辑）。
+pub mod local_profile;

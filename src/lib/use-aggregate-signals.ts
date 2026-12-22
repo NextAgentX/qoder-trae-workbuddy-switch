@@ -169,7 +169,11 @@ export interface AggregateSignalsState {
  * ⚠️ **不轮询**：这些是「今天怎么样」的快照，聚合页是**手动**刷新型界面
  * （顶栏 ⟳ / 卡片「更多 → 刷新」）。加轮询会让 6 个作用域 × 4 类信号一直打后端。
  */
-export function useAggregateSignals(accounts: readonly AggregateAccount[]): AggregateSignalsState {
+export function useAggregateSignals(
+  accounts: readonly AggregateAccount[],
+  options: { includeTravel?: boolean } = {},
+): AggregateSignalsState {
+  const includeTravel = options.includeTravel !== false;
   const [byScope, setByScope] = useState<Map<Scope, ScopeSignals>>(new Map());
   const [loading, setLoading] = useState(true);
   const [nonce, setNonce] = useState(0);
@@ -285,7 +289,7 @@ export function useAggregateSignals(accounts: readonly AggregateAccount[]): Aggr
         }
 
         /* ── WorkBuddy 今日旅行（issue #89 · B5）── */
-        if (source.platform === "workbuddy") {
+        if (source.platform === "workbuddy" && includeTravel) {
           try {
             const ids = items
               .filter((item) => item.platform === "workbuddy")
@@ -349,7 +353,7 @@ export function useAggregateSignals(accounts: readonly AggregateAccount[]): Aggr
     return () => {
       cancelled = true;
     };
-  }, [grouped, nonce]);
+  }, [grouped, includeTravel, nonce]);
 
   const reload = useCallback(async () => {
     setNonce((value) => value + 1);

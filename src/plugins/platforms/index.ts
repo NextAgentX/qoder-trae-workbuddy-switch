@@ -8,6 +8,7 @@
 import type { Product } from "@/lib/platforms/registry";
 import type { PlatformFeaturePlugin } from "@/lib/platforms/feature-plugin";
 
+import { doubaoPlatformPlugin } from "./doubao";
 import { qoderPlatformPlugin } from "./qoder";
 import { traePlatformPlugin } from "./trae";
 import { workbuddyPlatformPlugin } from "./workbuddy";
@@ -16,6 +17,7 @@ const PLATFORM_FEATURE_PLUGINS: Partial<Record<Product, PlatformFeaturePlugin>> 
   workbuddy: workbuddyPlatformPlugin,
   qoder: qoderPlatformPlugin,
   trae: traePlatformPlugin,
+  doubao: doubaoPlatformPlugin,
 };
 
 export function getPlatformFeaturePlugin(product: Product): PlatformFeaturePlugin | undefined {
@@ -26,4 +28,5 @@ export const PLATFORM_FEATURE_PLUGIN_LIST: readonly PlatformFeaturePlugin[] = [
   workbuddyPlatformPlugin,
   qoderPlatformPlugin,
   traePlatformPlugin,
+  doubaoPlatformPlugin,
 ];

@@ -298,6 +298,16 @@ export interface UnifiedPoolAccount {
   name: string;
   status: string;
   credits: number | null;
+  /** 人工禁用（终态，落盘持久化；仅 WorkBuddy 池可由用户置位）。 */
+  disabled?: boolean;
+  /** 用户显式排除（选号 / 兜底 / 粘性 / 指定全跳过）。 */
+  excluded?: boolean;
+  /** 账号级冷却中（限流 / 暂停）。 */
+  cooling?: boolean;
+  /** 凭据已失效（需重新登录 / 刷新令牌；与 `disabled` 分开处置）。 */
+  needsRelogin?: boolean;
+  /** 排除备注（UI 展示原因）。 */
+  excludedNote?: string | null;
   [key: string]: unknown;
 }
 
@@ -311,6 +321,8 @@ export interface UnifiedPoolAccount {
 export interface UnifiedGatewayPool {
   /** 池标识 —— 作用域字面量（`wb-cn` / `trae-global` / `qoder-cn` …）。 */
   target: string;
+  /** 平台稳定标识：`wb` / `trae` / `qoder` / `external`（后端按 target 前缀派生）。 */
+  platform?: string;
   /** 指向该池的**已启用**命名空间（命名空间表顺序）。 */
   namespaces: string[];
   /** 五态计数（WB / Trae / Qoder 各自已有的摘要摊平）。 */
@@ -355,6 +367,17 @@ export interface UnifiedGatewayPoolOverview {
  */
 export function getUnifiedGatewayPoolOverview(): Promise<UnifiedGatewayPoolOverview> {
   return call("unified_gateway_pool_overview");
+}
+
+/**
+ * 统一网关请求日志：聚合 WB / Trae / Qoder 三个产品日志环（后端只读投影，按 ts 倒序）。
+ *
+ * 统一入口（57892）的请求经中继写入各产品既有日志环（`keyScope="unified"` 标记来源），
+ * 因此 v4 网关页「请求日志」子视图读这一份即可覆盖三平台，**不再只读 WB legacy 环**
+ * （`get_gateway_logs` 仍保留给旧总览 / 伴侣组件）。
+ */
+export function getUnifiedGatewayLogs(): Promise<{ logs: GatewayLogEntry[] }> {
+  return call("get_unified_gateway_logs");
 }
 
 
@@ -754,6 +777,22 @@ export function keyUsage(id: string): Promise<KeyUsageSnapshot> {
  */
 export function reviveGatewayAccount(uid: string): Promise<{ ok: boolean; revived: boolean }> {
   return call("revive_gateway_account", { uid });
+}
+
+
+/**
+ * 人工禁用 / 启用 WorkBuddy 池里某账号（**终态且落盘持久化**）。
+ *
+ * 与 `reviveGatewayAccount` 互为反向：`disabled = false` 等价于解除禁用 + 清冷却域，
+ * 并顺带恢复持久化风险暂停。幂等：本就处于目标状态返回 `{ ok:true, changed:false }`；
+ * 不在池中才报错。仅 WorkBuddy 池支持该操作（Trae / Qoder 的禁用由凭据状态派生）。
+ */
+export function setGatewayAccountDisabled(
+  uid: string,
+  disabled: boolean,
+  reason = "",
+): Promise<{ ok: boolean; disabled: boolean; changed: boolean }> {
+  return call("set_gateway_account_disabled", { uid, disabled, reason });
 }
 
 

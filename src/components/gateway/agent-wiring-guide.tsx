@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw, ShieldCheck, Undo2, Zap } from "lucide-react";
+import { Loader2, RefreshCw, ShieldCheck, Trash2, Undo2, Zap } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
+  agentWiringCleanupLegacy,
   applyAgentWiring,
   getAgentWiringStatus,
+  isDesktop,
   listUnifiedApiKeys,
   planAgentWiring,
   restoreAgentWiring,
@@ -22,6 +24,7 @@ import { useT } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/zh";
 import {
   WIRING_TARGETS,
+  buildWiringModels,
   modelPlanLabelKey,
   probeClassLabelKey,
   rootUrlOf,
@@ -34,8 +37,8 @@ import { cn } from "@/lib/utils";
  *
  * ## 职责边界
  *
- * 只把本网关的端点 / Key / 模型写进首批 4 个 Agent 客户端的**官方配置入口**
- * （Claude Code / Codex / opencode / DSH），并提供预检、一键接入、还原、测通。
+ * 只把本网关的端点 / Key / 模型写进接入向导覆盖的客户端**官方配置入口**
+ * （目标清单以后端 `WIRING_TARGETS` 为准），并提供预检、一键接入、还原、测通。
  * 写操作的备份 / 回读校验 / 失败回滚 / 漂移判定都在 core 侧；本组件只取数、
  * 渲染状态、把用户动作转给命令面，**不在前端拼配置文件**。
  *
@@ -66,16 +69,29 @@ function badgeVariant(status: WiringTargetStatus["status"]): "success" | "warnin
   }
 }
 
-type BusyAction = "plan" | "apply" | "restore" | "test" | "revoke" | null;
+type BusyAction = "plan" | "apply" | "restore" | "test" | "revoke" | "cleanup-legacy" | null;
+
+/** dsh 旧条目清理的行内反馈（成功计数 / 幂等空操作 / 失败错误三态，不把空操作伪装成成功）。 */
+type CleanupFeedback =
+  | { kind: "success"; message: string }
+  | { kind: "empty"; message: string }
+  | { kind: "error"; message: string };
 
 export function AgentWiringGuide({
   baseUrl,
-  key,
+  apiKey,
+  key = "",
   model,
   className,
 }: {
   baseUrl: string;
-  key: string;
+  /**
+   * 本网关 Key 明文。**必须用 `apiKey` 传入**：`key` 是 React 保留 prop，JSX 上的 `key=` 不会进入
+   * props（父级曾误用 `key={activePlaintextKey}` 导致写入按钮恒置灰）。保留 `key` 仅为兼容旧调用方。
+   */
+  apiKey?: string;
+  /** @deprecated 用 `apiKey`；仅当 `apiKey` 未传时回退（普通对象调用方可用）。 */
+  key?: string;
   model: string;
   className?: string;
 }) {
@@ -87,14 +103,24 @@ export function AgentWiringGuide({
   const [probes, setProbes] = useState<Record<string, ProbeOutcome>>({});
   const [boundKeys, setBoundKeys] = useState<Record<string, UnifiedApiKeyView[]>>({});
   const [busy, setBusy] = useState<Record<string, BusyAction>>({});
+  const [cleanupFeedback, setCleanupFeedback] = useState<Record<string, CleanupFeedback>>({});
 
   const desired = {
     baseUrl: baseUrl.trim(),
     rootUrl: rootUrlOf(baseUrl),
-    key: key.trim(),
+    key: (apiKey ?? key).trim(),
     model: model.trim(),
   };
   const canWrite = desired.key.length > 0 && desired.baseUrl.length > 0;
+
+  // v17：把该目标已绑定 Key 的模型白名单（台账 string[]）归一为 models 载荷；
+  // 无模型时传 undefined，core 回落单 model。reasoningEfforts 需网关目录对象，向导暂只有 id。
+  const desiredFor = (targetId: string) => {
+    const models = buildWiringModels(
+      (boundKeys[targetId] ?? []).flatMap((item) => item.models ?? []),
+    );
+    return { ...desired, models: models.length > 0 ? models : undefined };
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -137,14 +163,14 @@ export function AgentWiringGuide({
 
   const handlePlan = (targetId: string) =>
     void run(targetId, "plan", async () => {
-      const plan = await planAgentWiring(targetId, desired);
+      const plan = await planAgentWiring(targetId, desiredFor(targetId));
       setPlans((prev) => ({ ...prev, [targetId]: plan }));
     });
 
   const handleApply = (targetId: string, name: string) =>
     void run(targetId, "apply", async () => {
       if (!window.confirm(t("shared.wiring.apply.confirm", { name }))) return;
-      await applyAgentWiring(targetId, desired);
+      await applyAgentWiring(targetId, desiredFor(targetId));
       await refresh();
     });
 
@@ -172,6 +198,53 @@ export function AgentWiringGuide({
       await revokeUnifiedApiKey(keyId);
       await refresh();
     });
+
+  // v17 显式清理 dsh 旧命名条目（仅 desktop 入口可见）。二次确认说明范围与口径；
+  // core 幂等空操作也返回 cleaned:true，故按 removedCount 区分「已清理 N 项」与「无旧条目」。
+  const handleCleanupLegacy = (targetId: string) => {
+    if (busy[targetId]) return;
+    if (!window.confirm(t("shared.wiring.cleanup.confirm"))) return;
+    setBusy((prev) => ({ ...prev, [targetId]: "cleanup-legacy" }));
+    setCleanupFeedback((prev) => {
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    void (async () => {
+      try {
+        const report = await agentWiringCleanupLegacy(targetId, {
+          routes: true,
+          refs: true,
+          env: true,
+        });
+        if (report.removedCount > 0) {
+          setCleanupFeedback((prev) => ({
+            ...prev,
+            [targetId]: {
+              kind: "success",
+              message: t("shared.wiring.cleanup.done", { count: report.removedCount }),
+            },
+          }));
+        } else {
+          setCleanupFeedback((prev) => ({
+            ...prev,
+            [targetId]: { kind: "empty", message: t("shared.wiring.cleanup.empty") },
+          }));
+        }
+        // 清理后刷新状态，legacy 报告 / 漂移徽章随之变化。
+        await refresh();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setCleanupFeedback((prev) => ({
+          ...prev,
+          [targetId]: { kind: "error", message },
+        }));
+        toast.error(message);
+      } finally {
+        setBusy((prev) => ({ ...prev, [targetId]: null }));
+      }
+    })();
+  };
 
   return (
     <Card className={className}>
@@ -316,6 +389,50 @@ export function AgentWiringGuide({
                   {t("shared.wiring.action.test")}
                 </Button>
               </div>
+
+              {/* v17：dsh 旧 buddy 路由 / 旧 Key 显式清理入口。仅桌面宿主可见
+                  （web/demo 无本机配置写权限，不展示）；core 幂等，无旧条目时返回空操作。 */}
+              {meta.id === "dsh" && isDesktop() && (
+                <div
+                  className="flex flex-col gap-1.5 rounded-md border border-dashed p-2.5"
+                  data-wiring-cleanup={meta.id}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      disabled={busyNow}
+                      onClick={() => handleCleanupLegacy(meta.id)}
+                    >
+                      {currentBusy === "cleanup-legacy" ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="size-3.5" />
+                      )}
+                      {t("shared.wiring.cleanup.action")}
+                    </Button>
+                    <span className="text-[11px] leading-relaxed text-muted-foreground">
+                      {t("shared.wiring.cleanup.hint")}
+                    </span>
+                  </div>
+                  {cleanupFeedback[meta.id] && (
+                    <p
+                      role="status"
+                      className={cn(
+                        "text-xs",
+                        cleanupFeedback[meta.id].kind === "error"
+                          ? "text-destructive"
+                          : cleanupFeedback[meta.id].kind === "success"
+                            ? "text-success"
+                            : "text-muted-foreground",
+                      )}
+                    >
+                      {cleanupFeedback[meta.id].message}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

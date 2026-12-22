@@ -302,10 +302,10 @@ pub(crate) fn filter_servable_groups(groups: Vec<ClientModelGroup>) -> Vec<Clien
 /// 按变体的对话 `function` 优先级链解析**可由网关对外服务的模型**（保序去重）。
 ///
 /// 同名模型若在多个对话分组出现，优先命中优先级最高的分组（保留其上下文窗口、档位、倍率）。
-pub fn servable_models_of<'a>(
-    groups: &'a [ClientModelGroup],
+pub fn servable_models_of(
+    groups: &[ClientModelGroup],
     variant: TraeVariant,
-) -> Vec<(&'static str, &'a ClientModel)> {
+) -> Vec<(&'static str, &ClientModel)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for &function in variant.chat_functions() {
@@ -1312,16 +1312,14 @@ fn string_field(value: &Value, key: &str) -> String {
 
 /// 取布尔字段；非布尔一律 `false`。
 fn bool_field(value: &Value, key: &str) -> bool {
-    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+    // A4-08：收敛到 modules::jsonutil（严格 bool，缺失/非 bool → false）。
+    crate::modules::jsonutil::bool_field(value, key)
 }
 
 /// 取整数字段；接受数字与「数字字符串」，其余为 `None`。
 fn as_i64(value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(number) => number.as_i64(),
-        Value::String(text) => text.trim().parse::<i64>().ok(),
-        _ => None,
-    }
+    // A4-08：收敛到 modules::jsonutil::as_i64_lenient。
+    crate::modules::jsonutil::as_i64_lenient(value)
 }
 
 /// 取浮点字段；接受数字与「数字字符串」（上游个别地方把数字塞进字符串），其余为 `None`。

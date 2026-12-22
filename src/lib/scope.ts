@@ -44,7 +44,10 @@ import {
  *
  * ⚠️ **刻意用连字符而不是 `/`**：它要能直接进路径段，用 `/` 会与分隔符冲突。
  */
-export type Scope = `${"wb" | "trae" | "qoder"}-${Region}` | "doubao-cn" | "loomy-cn" | "raccoon-cn";
+export type Scope =
+  | `${"wb" | "trae" | "qoder"}-${Region}`
+  | ("doubao-cn" | "loomy-cn" | "raccoon-cn")
+  | ClientAgentScope;
 
 /** 全部作用域，按 UI 展示顺序（平台顺序 → 该平台的区域顺序）。 */
 export const CORE_SCOPES = [
@@ -59,8 +62,68 @@ export const CORE_SCOPES = [
 /** 外部积分平台独立页面的 CN 作用域；不属于 core 的客户端 / 网关命令作用域。 */
 export const EXTERNAL_SCOPES = ["doubao-cn", "loomy-cn", "raccoon-cn"] as const satisfies readonly Scope[];
 
+/**
+ * v14 W9 接入的图2 客户端 Agent 作用域（上游账本的隔离键）。
+ *
+ * 这些作用域**不属于**注册表 Product / 区域平台：没有 manifest、不进 core 平台作用域，
+ * 也不参与顶栏作用域选择器；仅作为账号台账的隔离键使用。
+ * 顺序与 `agent-wiring.ts` 的 `WIRING_TARGETS` 后 10 个目标对齐（旧 4 目标不在此列）。
+ */
+export const CLIENT_AGENT_SCOPES = [
+  "kimi-cn",
+  "zcode-cn",
+  "codebuddy-cn",
+  "gemini-cn",
+  "copilot-cn",
+  "pi-cn",
+  "grokbuild-cn",
+  "mcode-cn",
+  "agy-cn",
+  "omp-cn",
+] as const;
+
+/** 客户端 Agent 作用域字面量类型（10 个，见 {@link CLIENT_AGENT_SCOPES}）。 */
+export type ClientAgentScope = (typeof CLIENT_AGENT_SCOPES)[number];
+
+/** 客户端 Agent 作用域元数据：接入目标 id + 品牌展示名 + 短标识。 */
+export interface ClientAgentScopeMeta {
+  /** 接入目标 id（与 `agent-wiring.ts` `WIRING_TARGETS` 对齐）。 */
+  readonly agentId: string;
+  /** 品牌展示名。 */
+  readonly label: string;
+  /** 作用域短标识（`-cn` 之前的部分）。 */
+  readonly slug: string;
+}
+
+/** 客户端 Agent 作用域 → 元数据（唯一声明处）。 */
+export const CLIENT_AGENT_SCOPE_META: Record<ClientAgentScope, ClientAgentScopeMeta> = {
+  "kimi-cn": { agentId: "kimi", label: "Kimi Code", slug: "kimi" },
+  "zcode-cn": { agentId: "zcode", label: "ZCode", slug: "zcode" },
+  "codebuddy-cn": { agentId: "codebuddy", label: "CodeBuddy", slug: "codebuddy" },
+  "gemini-cn": { agentId: "gemini", label: "Gemini CLI", slug: "gemini" },
+  "copilot-cn": { agentId: "copilot", label: "GitHub Copilot", slug: "copilot" },
+  "pi-cn": { agentId: "pi", label: "Pi", slug: "pi" },
+  "grokbuild-cn": { agentId: "grokbuild", label: "Grok Build", slug: "grokbuild" },
+  "mcode-cn": { agentId: "mcode", label: "MiniMax Code", slug: "mcode" },
+  "agy-cn": { agentId: "agy", label: "Antigravity", slug: "agy" },
+  "omp-cn": { agentId: "omp", label: "Oh My Pi", slug: "omp" },
+};
+
 /** 所有可切换平台作用域：core 作用域 + 独立外部平台作用域。 */
 export const SCOPES: readonly Scope[] = [...CORE_SCOPES, ...EXTERNAL_SCOPES];
+
+/** 全部合法作用域（含客户端 Agent 作用域）；`parseScope` 的唯一白名单。 */
+const ALL_SCOPES: readonly Scope[] = [...SCOPES, ...CLIENT_AGENT_SCOPES];
+
+/** 判断是否为客户端 Agent 作用域（类型守卫）。 */
+export function isClientAgentScope(scope: string): scope is ClientAgentScope {
+  return (CLIENT_AGENT_SCOPES as readonly string[]).includes(scope);
+}
+
+/** 取客户端 Agent 作用域元数据；core / 外部平台作用域返回 `null`。 */
+export function scopeAgentMeta(scope: Scope): ClientAgentScopeMeta | null {
+  return isClientAgentScope(scope) ? CLIENT_AGENT_SCOPE_META[scope] : null;
+}
 
 /**
  * 默认作用域。
@@ -72,6 +135,7 @@ export const DEFAULT_SCOPE: Scope = "wb-cn";
 
 /** 作用域的两个组成部分。 */
 export interface ScopeParts {
+  /** 注册表 Product；客户端 Agent 作用域回落为接入目标短标识（非 Product，仅作展示键）。 */
   readonly product: Product;
   readonly region: Region;
 }
@@ -87,7 +151,7 @@ export interface ScopeParts {
  */
 export function parseScope(value: string | null | undefined): Scope | null {
   if (!value) return null;
-  return (SCOPES as readonly string[]).includes(value) ? (value as Scope) : null;
+  return (ALL_SCOPES as readonly string[]).includes(value) ? (value as Scope) : null;
 }
 
 /** 由平台与区域拼出作用域。**不做校验**（两个入参都是强类型，非法组合在编译期就被挡住）。 */
@@ -98,13 +162,21 @@ export function scopeOf(product: Product, region: Region): Scope {
   return `${PLATFORM_SLUG[product]}-${region}` as Scope;
 }
 
-/** 拆出平台与区域。**调用前请先 `parseScope`**，否则非法值会得到无意义的结果。 */
+/**
+ * 拆出平台与区域。**调用前请先 `parseScope`**，否则非法值会得到无意义的结果。
+ *
+ * 客户端 Agent 作用域（`kimi-cn` 等）不在注册表 Product 内：`product` 回落为其接入目标
+ * 短标识，区域恒为 `cn`；需要品牌名请走 {@link scopeAgentMeta}。
+ */
 export function scopeParts(scope: Scope): ScopeParts {
   const i = scope.lastIndexOf("-");
-  return {
-    product: SLUG_TO_PRODUCT[scope.slice(0, i) as PlatformSlug],
-    region: scope.slice(i + 1) as Region,
-  };
+  const slug = scope.slice(0, i);
+  const product = SLUG_TO_PRODUCT[slug as PlatformSlug];
+  if (product) {
+    return { product, region: scope.slice(i + 1) as Region };
+  }
+  const meta = scopeAgentMeta(scope);
+  return { product: (meta?.agentId ?? slug) as Product, region: "cn" };
 }
 
 /**

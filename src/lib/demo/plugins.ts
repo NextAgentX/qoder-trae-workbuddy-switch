@@ -1,0 +1,2 @@
+// B6 物理拆分：plugins 域演示夹具 / 处理函数。实现位于 ./shared.ts，本模块按域聚合再导出，导出名与原文件一致。
+export { DEMO_PROXY_FIELDS, demoAgentWiringApply, demoAgentWiringPlan, demoAgentWiringRestore, demoAgentWiringStatus, demoAgentWiringTest, demoCacheScan, demoClientSettingsBackups, demoClientSettingsDiff, demoClientSettingsFingerprint, demoClientSettingsRead, demoClientSettingsSlots, demoClientSettingsValues, demoPlatformManifests, demoPluginCatalog, demoSkills, flattenDemo } from "./shared";

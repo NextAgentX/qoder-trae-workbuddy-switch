@@ -14,6 +14,7 @@
 
 import type { ComponentType } from "react";
 
+import type { AgentFeatureId, AgentPlugin } from "@/v4/features/plugins/agent-plugins";
 import type { TranslationKey } from "@/locales/zh";
 import type { Destination, Product } from "./registry";
 
@@ -57,6 +58,34 @@ export function sectionsForDestination(
 ): readonly PlatformFeatureSection[] {
   if (!plugin) return [];
   return plugin.destinations[destination as PlatformPluginDestination] ?? [];
+}
+
+/**
+ * 目的地 → Agent 功能集 id（与 `agent-plugins.ts` 的 `features[]` 对齐）。
+ *
+ * - 配置与接入 → `config`；自动化 → `automation`；隐私与安全 → `privacy`。
+ * 其余目的地（路由 / 扩展）当前没有对应的 Agent 功能集，返回 `null`。
+ */
+const DESTINATION_FEATURE: Partial<Record<PlatformPluginDestination, AgentFeatureId>> = {
+  config: "config",
+  automation: "automation",
+  trust: "privacy",
+};
+
+/**
+ * 按目的地派生「应出现在选择器里」的 Agent 插件（纯函数，便于单测）。
+ *
+ * 判据：插件声明了该目的地对应的功能集，且未被插件开关关闭（缺省视为启用）。
+ * 不再硬编码 WorkBuddy / Trae / Qoder 三个；新增 automation-capable 的插件会自动出现。
+ */
+export function agentsForDestination(
+  agents: readonly AgentPlugin[],
+  enabled: Readonly<Record<string, boolean>>,
+  destination: PlatformPluginDestination,
+): AgentPlugin[] {
+  const feature = DESTINATION_FEATURE[destination];
+  if (!feature) return [];
+  return agents.filter((agent) => enabled[agent.id] !== false && agent.features.includes(feature));
 }
 
 /** 按 URL `?section=` 解析分区；未知 / 缺失 fail-closed 回第一项。 */

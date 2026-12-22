@@ -83,3 +83,33 @@ impl Drop for EnvVarGuard {
         }
     }
 }
+
+/// 测试专用：拼接某目录下所有 `.rs` 文件（按文件名排序），模拟 B2 目录化拆分后的源码集合。
+///
+/// 背景：`src-tauri/src/commands.rs` 与 `crates/buddy-switch-server/src/api.rs` 已被
+/// 拆成 `src-tauri/src/commands/`、`crates/buddy-switch-server/src/api/` 目录；跨 crate
+/// 接线护栏（`catalog_probe` / `model_probe` 的 `both_hosts_wire_*`）不能再读已删除的单文件。
+/// 与 B2 tauri 侧 `all_command_sources()` 同构：排序后逐文件读取并以换行拼接。
+///
+/// 目录缺失 / 无 `.rs` 时返回空串（调用方 `assert!(combined.contains(marker))` 会失败并
+/// 给出 marker 缺失信息，而不是在 `read_to_string` 处 panic）。
+#[cfg(test)]
+pub(crate) fn concat_rs_dir(dir: &std::path::Path) -> String {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return String::new();
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("rs"))
+        .collect();
+    paths.sort();
+    let mut combined = String::new();
+    for path in paths {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            combined.push_str(&text);
+            combined.push('\n');
+        }
+    }
+    combined
+}

@@ -53,6 +53,8 @@ export function enableCodebuddyCliGateway(input: {
 
 
 export function switchCodebuddyCliAccount(accountId: string): Promise<CodeBuddyCliSwitchResult> {
+  // A3-02/A3-05：demo 分支刻意保留 1200ms 假延迟（模拟切换耗时），手工走 screenshotDemoResponse；
+  // 该命令已登记在 client.ts 的 DEMO_ONLY_BYPASS_COMMANDS，门禁第 6b 条校验其 case 存在且不与 DEMO_READ 重叠。
   if (demoModeEnabled) {
     return new Promise((resolve, reject) => {
       window.setTimeout(() => {

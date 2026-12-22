@@ -321,53 +321,109 @@ fn enterprise_id(account: &Value) -> Option<&str> {
 /// 取出企业配额响应里的**载荷**，兼容 `data` 与 `data.data` 两种包层。
 ///
 /// 上游网页端自己就写了 `m.data?.data || m.data`，说明两种形状都在线上跑。
-/// 只认带 `limitNum` 的那一层：`data` 层若存在却没有 `limitNum`，说明它是包层而非载荷。
+/// 只认带 `limitNum`（含蛇形 `limit_num`，对齐 CC `quota.rs:752`）的那一层：
+/// `data` 层若存在却没有限额字段，说明它是包层而非载荷。
 fn enterprise_usage_payload(response: &Value) -> Option<&Value> {
     let data = response.get("data")?;
     let inner = data.get("data").unwrap_or(data);
-    ["limitNum", "LimitNum"]
+    ["limitNum", "limit_num", "LimitNum"]
         .iter()
         .any(|key| inner.get(*key).is_some())
         .then_some(inner)
 }
 
+/// 企业月度限额的三态分类（纯函数，便于单测钉住 `-1` 不被当成 0/None 吞掉）。
+///
+/// 对照 cc-switch `workbuddy_account/quota.rs:760`（`unlimited = limit < 0.0`）：
+/// - 负数（线上为 `-1`）＝**不限额**：total/remaining 无意义，只看已用；
+/// - 正数＝有限月度配额；
+/// - `0` / 缺失 / 非有限＝**未知 / 无可配额**：诚实空态（返回 `None`，不伪装成 0 额度）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnterpriseQuotaKind {
+    Unlimited,
+    Limited,
+    NoQuota,
+}
+
+fn classify_enterprise_limit(limit: Option<f64>) -> EnterpriseQuotaKind {
+    match limit {
+        Some(value) if value.is_finite() && value < 0.0 => EnterpriseQuotaKind::Unlimited,
+        Some(value) if value.is_finite() && value > 0.0 => EnterpriseQuotaKind::Limited,
+        _ => EnterpriseQuotaKind::NoQuota,
+    }
+}
+
 /// 把企业月度配额折成一条与个人资源包同形的资源摘要，复用既有聚合 / 展示链路。
 ///
 /// 口径转换是本函数唯一的实质工作：
-/// - `credit` 是**已用**额度，剩余 = `limitNum - credit`（依据见 [`ENTERPRISE_USER_USAGE_PATH`]）；
-/// - 到期时刻取 `cycleEndTime`（当月月底 23:59:59，UTC+8 墙钟）。
-///
-/// `limitNum <= 0` 返回 `None`：没有配额就没有可展示的东西，调用方应继续走失败分支。
+/// - `credit` 是**已用**额度，有限额度剩余 = `limitNum - credit`（依据见 [`ENTERPRISE_USER_USAGE_PATH`]）；
+/// - 到期时刻取 `cycleEndTime`（当月月底 23:59:59，UTC+8 墙钟）；
+/// - `limitNum = -1`（或任意负数）＝不限额：输出 `unlimited:true` 且 `total/remaining`
+///   为 `null`，前端渲染「不限额」、不参与 0–100% 进度计算（对照 CC `quota.rs:99-101,752-773`）；
+/// - `limitNum = 0` / 缺失 / 非有限 → `None`：没有配额就没有可展示的东西，调用方继续走失败/兜底分支；
+/// - 有限额度但已用 ≥ 上限 → `remaining:0` + `exhausted:true`（真·用尽，区别于「无配额」）。
 fn enterprise_usage_resource(response: &Value, now: i64) -> Option<Value> {
     let payload = enterprise_usage_payload(response)?;
-    let total = first_number(payload, &["limitNum", "LimitNum"])?;
-    let used = first_number(payload, &["credit", "Credit"])?;
-    if !total.is_finite() || !used.is_finite() || total <= 0.0 {
-        return None;
-    }
-    let used = used.max(0.0);
-    let remaining = (total - used).max(0.0);
-    let expire_at = earliest_timestamp_ms(payload, &["cycleEndTime", "CycleEndTime"]);
-    let expired = expire_at.map(|value| value <= now).unwrap_or(false);
-    let expiring_soon = expire_at
-        .map(|value| value > now && value - now <= EXPIRING_SOON_DAYS * 24 * 3600 * 1000)
-        .unwrap_or(false);
+    // 键名对齐 CC `workbuddy_account/quota.rs:752,759`：驼峰 + 蛇形 + 首字母大写都认；
+    // `parse_number` 同时接受 JSON 数字与数字字符串（上游 limitNum 偶发为字符串）。
+    let limit = first_number(payload, &["limitNum", "limit_num", "LimitNum"]);
+    let used_raw = first_number(payload, &["credit", "used_num", "Credit"]);
     let package_name = first_value(payload, &["packageName", "PackageName"])
         .and_then(Value::as_str)
         .filter(|name| !name.trim().is_empty())
         .unwrap_or("企业月度配额");
 
-    Some(json!({
-        "packageCode": "enterprise_monthly_quota",
-        "packageName": package_name,
-        "total": total,
-        "remaining": remaining,
-        "used": used.min(total),
-        "status": 0,
-        "expireAt": expire_at,
-        "expired": expired,
-        "expiringSoon": expiring_soon,
-    }))
+    match classify_enterprise_limit(limit) {
+        EnterpriseQuotaKind::Unlimited => {
+            // 不限额：total/remaining 无意义（CC 直接置 0 并打 unlimited 标），
+            // 这里用 null 明确「无数值上限」，避免前端把 0 画成 0% 进度条；已用仍如实保留。
+            let used = used_raw.unwrap_or(0.0).max(0.0);
+            Some(json!({
+                "packageCode": "enterprise_monthly_quota",
+                "packageName": package_name,
+                "unlimited": true,
+                "total": Value::Null,
+                "remaining": Value::Null,
+                "used": used,
+                "status": 0,
+                // 不限额没有「剩余额度到期」语义（CC enterprise_cycle_expiry 对 unlimited 返回 None）。
+                "expireAt": Value::Null,
+                "expired": false,
+                "expiringSoon": false,
+            }))
+        }
+        EnterpriseQuotaKind::Limited => {
+            let total = limit.expect("Limited 分支必有正有限 limit");
+            // 有限额度缺已用值 = 余额未知，不能当成 0 已用显示满额（既有回归用例）。
+            let used = used_raw?;
+            if !used.is_finite() {
+                return None;
+            }
+            let used = used.max(0.0);
+            let remaining = (total - used).max(0.0);
+            let exhausted = remaining <= 0.0;
+            let expire_at = earliest_timestamp_ms(payload, &["cycleEndTime", "CycleEndTime"]);
+            let expired = expire_at.map(|value| value <= now).unwrap_or(false);
+            let expiring_soon = expire_at
+                .map(|value| value > now && value - now <= EXPIRING_SOON_DAYS * 24 * 3600 * 1000)
+                .unwrap_or(false);
+
+            Some(json!({
+                "packageCode": "enterprise_monthly_quota",
+                "packageName": package_name,
+                "unlimited": false,
+                "total": total,
+                "remaining": remaining,
+                "used": used.min(total),
+                "exhausted": exhausted,
+                "status": 0,
+                "expireAt": expire_at,
+                "expired": expired,
+                "expiringSoon": expiring_soon,
+            }))
+        }
+        EnterpriseQuotaKind::NoQuota => None,
+    }
 }
 
 /// 上游把「会话已被吊销」与「token 过期」报成同一个 401，但用户的下一步完全不同：
@@ -902,6 +958,11 @@ fn credit_result(account: &Value, resources: Vec<Value>, now: i64) -> Value {
         .iter()
         .filter(|resource| resource.get("expired").and_then(Value::as_bool) != Some(true))
         .collect();
+    // 任一在役资源为「不限额」（企业 limitNum=-1）：顶层打标供前端渲染「不限额」；
+    // 其 total/remaining 为 null，下面的数值求和经 as_f64 自动跳过（不把不限额算成 0 容量）。
+    let has_unlimited = live_resources
+        .iter()
+        .any(|resource| resource.get("unlimited").and_then(Value::as_bool) == Some(true));
     let total_remaining: f64 = live_resources
         .iter()
         .filter_map(|resource| resource.get("remaining").and_then(|value| value.as_f64()))
@@ -958,12 +1019,17 @@ fn credit_result(account: &Value, resources: Vec<Value>, now: i64) -> Value {
     let account_id = account.get("id").cloned().unwrap_or(Value::Null);
     let account_name = account_display_name(account);
     if let Some(account_id) = account_id.as_str() {
-        let _ = credit_usage::record_snapshot(
-            account_id,
-            &account_name,
-            total_capacity,
-            total_remaining,
-        );
+        // 纯不限额企业账号没有数值容量（null 求和为 0），不把 0/0 写进余额快照曲线；
+        // 混合（有限资源包 + 不限额）时 total_capacity>0，仍按有限部分记录。
+        let skip_snapshot = has_unlimited && total_capacity <= 0.0;
+        if !skip_snapshot {
+            let _ = credit_usage::record_snapshot(
+                account_id,
+                &account_name,
+                total_capacity,
+                total_remaining,
+            );
+        }
     }
 
     json!({
@@ -971,6 +1037,7 @@ fn credit_result(account: &Value, resources: Vec<Value>, now: i64) -> Value {
         "accountId": account_id,
         "accountName": account_name,
         "updatedAt": now,
+        "unlimited": has_unlimited,
         "totalCapacity": total_capacity,
         "totalRemaining": total_remaining,
         "expiringSoonRemaining": expiring_soon_remaining,
@@ -1372,6 +1439,82 @@ mod tests {
         let resource = enterprise_usage_resource(&response, 0).expect("仍应成资源");
         approx(resource["remaining"].as_f64().unwrap(), 0.0);
         approx(resource["used"].as_f64().unwrap(), 2000.0);
+    }
+
+    /// 企业 `limitNum = -1`（不限额）不得被当成 0/None 吞掉：
+    /// 必须输出 `unlimited:true`、`total/remaining=null`、已用如实保留，且不参与百分比。
+    #[test]
+    fn enterprise_quota_negative_limit_is_unlimited() {
+        let response = json!({
+            "code": 0,
+            "data": { "credit": 321.5, "limitNum": -1, "cycleEndTime": "2026-12-31 23:59:59" }
+        });
+        let resource = enterprise_usage_resource(&response, 0).expect("-1 必须折成资源");
+        assert_eq!(resource["unlimited"], true);
+        assert!(resource["total"].is_null(), "不限额 total 必须为 null: {resource}");
+        assert!(resource["remaining"].is_null(), "不限额 remaining 必须为 null: {resource}");
+        approx(resource["used"].as_f64().unwrap(), 321.5);
+        assert_eq!(resource["expired"], false);
+        assert_eq!(resource["expireAt"], Value::Null);
+    }
+
+    /// 不限额但缺 `credit`（已用）时按 0 处理，仍成资源（不限额展示不依赖已用值）。
+    #[test]
+    fn enterprise_quota_unlimited_missing_credit_defaults_used_zero() {
+        let response = json!({"code": 0, "data": {"limitNum": -1}});
+        let resource = enterprise_usage_resource(&response, 0).expect("不限额应成资源");
+        assert_eq!(resource["unlimited"], true);
+        approx(resource["used"].as_f64().unwrap(), 0.0);
+    }
+
+    /// 蛇形 `limit_num = "-1"`（字符串）/ `used_num` 同样透传为不限额（对齐 CC quota.rs:752,759）。
+    #[test]
+    fn enterprise_quota_snake_case_limit_num_unlimited() {
+        let response = json!({"data": {"limit_num": "-1", "used_num": "42.5"}});
+        let resource = enterprise_usage_resource(&response, 0).expect("蛇形 -1 应成资源");
+        assert_eq!(resource["unlimited"], true);
+        assert!(resource["total"].is_null());
+        assert!(resource["remaining"].is_null());
+        approx(resource["used"].as_f64().unwrap(), 42.5);
+    }
+
+    /// 有限额度用尽（credit ≥ limitNum）：`remaining=0` + `exhausted=true`，
+    /// 与「无配额（None）」区分 —— 前者是真实 0 剩余，后者是查不到 / 无可配额。
+    #[test]
+    fn enterprise_quota_exhausted_is_distinct_from_no_quota() {
+        let response = json!({"data": {"credit": 2000, "limitNum": 2000}});
+        let resource = enterprise_usage_resource(&response, 0).expect("有限额度应成资源");
+        approx(resource["remaining"].as_f64().unwrap(), 0.0);
+        assert_eq!(resource["exhausted"], true);
+        assert_eq!(resource["unlimited"], false);
+
+        // 0 / 缺失仍是诚实空态 None（不伪装成 0 额度资源、不画 0% 条）。
+        assert!(
+            enterprise_usage_resource(&json!({"data": {"credit": 0, "limitNum": 0}}), 0).is_none()
+        );
+        assert!(enterprise_usage_resource(&json!({"data": {"credit": 5}}), 0).is_none());
+    }
+
+    /// 顶层 `credit_result` 对纯不限额资源打 `unlimited:true`，且数值求和不把 null 当 0 容量。
+    #[test]
+    fn credit_result_flags_unlimited_without_fake_capacity() {
+        let resource = json!({
+            "packageCode": "enterprise_monthly_quota",
+            "packageName": "企业月度配额",
+            "unlimited": true,
+            "total": Value::Null,
+            "remaining": Value::Null,
+            "used": 12.0,
+            "status": 0,
+            "expireAt": Value::Null,
+            "expired": false,
+            "expiringSoon": false,
+        });
+        let result = credit_result(&json!({"id": "acct-u", "email": "u@x.y"}), vec![resource], 0);
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["unlimited"], true);
+        approx(result["totalCapacity"].as_f64().unwrap(), 0.0);
+        approx(result["totalRemaining"].as_f64().unwrap(), 0.0);
     }
 
     /// 企业兜底只对带 `enterpriseId` 的账号生效：个人账号必须继续走原路径，

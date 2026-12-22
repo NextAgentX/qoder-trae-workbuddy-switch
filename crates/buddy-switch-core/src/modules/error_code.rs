@@ -90,6 +90,12 @@ pub enum ErrorCode {
     ///
     /// 参数 `{target}`：目标 id。
     AgentWiringNotWired,
+    /// 方向 D · 客户端接入：该目标的真实配置结构在当前框架内无法安全落盘（结构复杂 /
+    /// 参考格式与现有托管块模型不匹配），**fail-closed 不可写**：apply 返回本码，verify 报
+    /// `not-wired`，前端禁用写入并展示原因。不得写错路径 / 错结构的骨架。
+    ///
+    /// 参数 `{target}`：目标 id；`{reason}`：不可写原因与参考证据。
+    AgentWiringUnsupported,
     /// 方向 D · 客户端接入：目标客户端进程仍在运行，写入前守卫中止（0 写入），需先退出客户端。
     ///
     /// 参数 `{target}`：目标 id；`{process}`：检测到的进程映像名。
@@ -123,6 +129,7 @@ impl ErrorCode {
             ErrorCode::AgentWiringParseFailed => "agent.wiring.parse_failed",
             ErrorCode::AgentWiringWriteFailed => "agent.wiring.write_failed",
             ErrorCode::AgentWiringNotWired => "agent.wiring.not_wired",
+            ErrorCode::AgentWiringUnsupported => "agent.wiring.unsupported",
             ErrorCode::AgentWiringClientRunning => "agent.wiring.client_running",
             ErrorCode::CryptoBackupDecryptFailed => "crypto.backup.decrypt_failed",
             ErrorCode::CryptoBackupEncryptFailed => "crypto.backup.encrypt_failed",
@@ -147,6 +154,7 @@ impl ErrorCode {
             "agent.wiring.parse_failed" => Some(ErrorCode::AgentWiringParseFailed),
             "agent.wiring.write_failed" => Some(ErrorCode::AgentWiringWriteFailed),
             "agent.wiring.not_wired" => Some(ErrorCode::AgentWiringNotWired),
+            "agent.wiring.unsupported" => Some(ErrorCode::AgentWiringUnsupported),
             "agent.wiring.client_running" => Some(ErrorCode::AgentWiringClientRunning),
             "crypto.backup.decrypt_failed" => Some(ErrorCode::CryptoBackupDecryptFailed),
             "crypto.backup.encrypt_failed" => Some(ErrorCode::CryptoBackupEncryptFailed),
@@ -499,5 +507,77 @@ mod tests {
         let decoded = decode_wire(&raw);
         assert_eq!(decoded.text, raw);
         assert_eq!(decoded.code, None);
+    }
+
+    // ===== 第六轮 §6：冻结 / 存储错误 wire 串（文本␟码␟params）解码锁定 =====
+
+    /// 冻结错误（`crypto.migration.frozen`）经 `AppError::to_wire` 产出后必须能被
+    /// `decode_wire` 解出 code + message + params；对应 accounts.rs:874/877 透传的 frozenError。
+    #[test]
+    fn 冻结错误wire串解码出码与文案() {
+        let wire = AppError::new(
+            ErrorCode::CryptoMigrationFrozen,
+            "加密迁移冻结中，后台刷新已暂停",
+        )
+        .with("reason", "migration_frozen")
+        .to_wire();
+        assert!(wire.contains(WIRE_SEP), "wire 必须含 ␟ 分隔符: {wire:?}");
+        assert!(wire.contains("crypto.migration.frozen"));
+        let decoded = decode_wire(&wire);
+        assert_eq!(decoded.code, Some(ErrorCode::CryptoMigrationFrozen));
+        assert_eq!(decoded.text, "加密迁移冻结中，后台刷新已暂停");
+        assert_eq!(
+            decoded.params,
+            vec![("reason".to_string(), "migration_frozen".to_string())]
+        );
+        assert_eq!(decoded.unrecognized_code, None);
+    }
+
+    /// 存储写失败错误（`client.settings.write_failed`，带 path 参数）wire 串可解出 code+message。
+    #[test]
+    fn 存储错误wire串解码出码与文案() {
+        let wire = AppError::new(
+            ErrorCode::ClientSettingsWriteFailed,
+            "客户端配置写入失败",
+        )
+        .with("path", r"C:\Users\Jackey\.codebuddy\settings.json")
+        .to_wire();
+        let decoded = decode_wire(&wire);
+        assert_eq!(decoded.code, Some(ErrorCode::ClientSettingsWriteFailed));
+        assert_eq!(decoded.text, "客户端配置写入失败");
+        assert_eq!(decoded.params.len(), 1);
+        assert_eq!(decoded.params[0].0, "path");
+        assert!(decoded.params[0].1.ends_with("settings.json"));
+        assert_eq!(decoded.unrecognized_code, None);
+    }
+
+    /// 与 `src-tauri/src/commands/accounts.rs:874-882` 原样 `Err(String)` 透传的字符串同形：
+    /// frozenError / refresh_store_error 都是 `文本␟码␟params`，IPC 层不二次加 `[code]` 前缀。
+    #[test]
+    fn accounts透传形态的冻结与刷新存储串可解码() {
+        let frozen = format!(
+            "迁移冻结期间暂停刷新{WIRE_SEP}crypto.migration.frozen{WIRE_SEP}{{}}"
+        );
+        let decoded_frozen = decode_wire(&frozen);
+        assert_eq!(
+            decoded_frozen.code,
+            Some(ErrorCode::CryptoMigrationFrozen)
+        );
+        assert_eq!(decoded_frozen.text, "迁移冻结期间暂停刷新");
+        assert!(decoded_frozen.params.is_empty());
+
+        let store = format!(
+            "刷新凭据写入失败{WIRE_SEP}client.settings.write_failed{WIRE_SEP}{{\"path\":\"x.json\"}}"
+        );
+        let decoded_store = decode_wire(&store);
+        assert_eq!(
+            decoded_store.code,
+            Some(ErrorCode::ClientSettingsWriteFailed)
+        );
+        assert_eq!(decoded_store.text, "刷新凭据写入失败");
+        assert_eq!(
+            decoded_store.params,
+            vec![("path".to_string(), "x.json".to_string())]
+        );
     }
 }

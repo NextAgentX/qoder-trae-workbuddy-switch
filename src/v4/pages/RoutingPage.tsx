@@ -1,4 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
+import * as api from "@/lib/api";
+import { RealRoutingPage } from "../RealPages";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -14,7 +16,7 @@ const SAMPLE_COUNTS: Record<V4PlatformKey, [string, string]> = {
   external: ["0 条", "0 条"],
 };
 
-export function RoutingPage() {
+function RoutingDemoPage() {
   const navigate = useNavigate();
   const store = useV4Store(useShallow((s) => ({
     addAudit: s.addAudit, middleware: s.middleware, middlewareOrder: s.middlewareOrder,
@@ -39,7 +41,11 @@ export function RoutingPage() {
     return [...ordered, ...missing];
   }, [mwById, store.middleware, store.middlewareOrder]);
   const activeMw = orderedMw.filter((m) => m.on);
-  const totalTimeout = activeMw.reduce((sum, m) => sum + (store.middlewareTimeout[m.id] || 50), 0);
+  // A1-11：合法的 0ms 超时不能被 `|| 50` 吞掉；仅缺失 / 非有限数回退 50。
+  const totalTimeout = activeMw.reduce((sum, m) => {
+    const t = store.middlewareTimeout[m.id];
+    return sum + (typeof t === "number" && Number.isFinite(t) ? t : 50);
+  }, 0);
   const activeMwIds = activeMw.map((m) => m.id);
 
   const candidate = store.rules.find((r) => r.id === store.simCandidateId)
@@ -95,7 +101,6 @@ export function RoutingPage() {
           <h3>确定性规则</h3>
           <span className="card-sub">{rules.length} 条 · 已启用 {rules.filter((r) => r.enabled && !r.locked).length} · 草稿 {draftRules.length} · 命中信息写入 route_decisions.rules</span>
           <span className="grow" />
-          <button type="button" className="btn sm" data-write="" data-act="open-rule|new" onClick={() => { if (guard()) store.set({ drawer: { type: "rule", payload: "__new__" } }); }}><Icon name="plus" size={12} /> 新建规则</button>
         </div>
         <div>
           {rules.map((r) => {
@@ -225,8 +230,8 @@ export function RoutingPage() {
               ))}
             </div>
             <div className="plugin-foot">
-              <button type="button" className={`btn sm ${!simSample && simSampleRange === "7d" ? "primary" : ""}`} data-act="sim-sample|7d" onClick={() => { setSimSample(null); setSimSampleRange("7d"); }}>近 7 天 · {SAMPLE_COUNTS[simP][0]}</button>
-              <button type="button" className={`btn sm ${!simSample && simSampleRange === "24h" ? "primary" : ""}`} data-act="sim-sample|24h" onClick={() => { setSimSample(null); setSimSampleRange("24h"); }}>最近 24h · {SAMPLE_COUNTS[simP][1]}</button>
+              <button type="button" className="btn sm" aria-pressed={!simSample && simSampleRange === "7d"} data-act="sim-sample|7d" onClick={() => { setSimSample(null); setSimSampleRange("7d"); }}>近 7 天 · {SAMPLE_COUNTS[simP][0]}</button>
+              <button type="button" className="btn sm" aria-pressed={!simSample && simSampleRange === "24h"} data-act="sim-sample|24h" onClick={() => { setSimSample(null); setSimSampleRange("24h"); }}>最近 24h · {SAMPLE_COUNTS[simP][1]}</button>
               <button type="button" className="btn sm" data-act="sim-sample|single" onClick={() => { setSimSample("req_01HQ8X"); toast("已从请求日志选取单条样本 req_01HQ8X"); }}>单条回放 · 从日志选</button>
             </div>
             {simSample ? (
@@ -289,11 +294,18 @@ export function RoutingPage() {
   return (
     <div data-role="routing-page">
       <PageHead
-        eyebrow="流量 · 路由实验室 · 跨平台统一"
+        eyebrow="连接"
         anno={store.anno ? "WP-A · WP-C · WP-G · X3" : undefined}
         title="路由"
-        subtitle="路由规则、中间件与路由组全局管理；平台差异用规则条件（platform / scope）与 What-if 样本筛选表达。把「为什么这么走」变成可编辑、可仿真、可解释的确定性系统。"
-        actions={<button type="button" className="btn" data-act="goto-gw-logs" onClick={() => { store.set({ gwSub: "logs", drawer: null }); navigate("/v4/gateway"); }}><Icon name="file" size={14} /> 请求日志与解释</button>}
+        subtitle="管理路由规则、中间件管线与仿真验证。"
+        actions={
+          <>
+            {store.routeTab === "rules" ? (
+              <button type="button" className="btn primary" data-write="" data-act="open-rule|new" onClick={() => { if (guard()) store.set({ drawer: { type: "rule", payload: "__new__" } }); }}><Icon name="plus" size={14} /> 新建规则</button>
+            ) : null}
+            <button type="button" className="btn" data-act="goto-gw-logs" onClick={() => { store.set({ gwSub: "logs", drawer: null }); navigate("/v4/gateway"); }}><Icon name="file" size={14} /> 请求日志与解释</button>
+          </>
+        }
       />
       <SegTabs
         actPrefix="route-tab"
@@ -309,4 +321,8 @@ export function RoutingPage() {
       {body}
     </div>
   );
+}
+
+export function RoutingPage() {
+  return api.isDemoMode() ? <RoutingDemoPage /> : <RealRoutingPage />;
 }

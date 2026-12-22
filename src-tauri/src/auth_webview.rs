@@ -149,9 +149,12 @@ fn validated_url(raw: &str) -> Result<Url, String> {
         _ => false,
     };
     if !allowed {
-        return Err(format!(
-            "拒绝在应用内打开该地址（只允许 https 或本机回环 http）: {}://{host}",
-            url.scheme()
+        return Err(crate::error_envelope::ensure_coded(
+            "auth",
+            format!(
+                "拒绝在应用内打开该地址（只允许 https 或本机回环 http）: {}://{host}",
+                url.scheme()
+            ),
         ));
     }
     Ok(url)
@@ -261,7 +264,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, key: String, url: String) -> Result<
 /// 只有 `auth-web-*` 的 label 会被受理（见文件头第 3 条）。
 pub fn close<R: Runtime>(app: &AppHandle<R>, label: String) -> Result<Value, String> {
     if !is_own_label(&label) {
-        return Err("拒绝关闭非授权窗".to_string());
+        return Err(crate::error_envelope::ensure_coded("auth", "拒绝关闭非授权窗"));
     }
     let closed = match app.get_webview_window(&label) {
         Some(window) => {

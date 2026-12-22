@@ -334,7 +334,7 @@ struct Store {
 /// ## 为什么只有两档
 /// 「降级成功率」的分母只能是**真正发生过降级尝试**的事件：`degraded`（备选顶上了）
 /// + `failed`（备选也失败）。`blocked`（按规则压根没降级）不属于任何一档 ——
-/// 把它算进 `failed` 会把分母灌水（混进根本没降级的事故）。
+///   把它算进 `failed` 会把分母灌水（混进根本没降级的事故）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FallbackDayCounts {
@@ -799,6 +799,8 @@ enum GatewayWrite {
 /// ⚠️ **2026-11-09 起这条增量路径只是回落**：当日有 `gateway_usage/<日>.jsonl` 流水时，
 /// 调用方（[`record_gateway_today`]）传 `watermark = None` 走整窗 `Correct`。环形日志
 /// 做增量在高峰会**永久丢量**（单轮窗口内 >200 条即被 FIFO 裁掉），流水才修得掉。
+// 入参都是本次增量轮转的显式输入（水位 / 两组空标记 / 行集 / 区域 / 日 / 账号），局部放行 too_many_arguments。
+#[allow(clippy::too_many_arguments)]
 fn gateway_round(
     watermark: Option<i64>,
     dims_empty: bool,

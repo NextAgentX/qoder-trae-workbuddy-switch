@@ -410,6 +410,89 @@ pub fn price_catalog_file() -> PathBuf {
     price_table_file().with_file_name("price_catalog.json")
 }
 
+/// v4 策略文件路径（`<store_dir>/v4-policies.json`，env `BUDDY_SWITCH_HOME` 生效）。
+fn v4_policies_path() -> PathBuf {
+    core_config::store_dir().join(buddy_switch_core::modules::v4_policies::FILE_NAME)
+}
+
+/// v4 文件签名 `(mtime, len)`；文件缺失返回 `None`（用于热更新缓存比对）。
+fn v4_file_signature(path: &std::path::Path) -> Option<(Option<std::time::SystemTime>, u64)> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|meta| (meta.modified().ok(), meta.len()))
+}
+
+/// 读取并经 core 归一化 `v4_policies.pricing.modelOverrides` 为网关 v4 覆盖条目；
+/// 复用 core normalize（非法条目/档位剔除、cached 回落、tiers 排序去重），并保留
+/// `cacheWritePer1M` 与 `tiers`（第六轮 §2）。文件缺失 / 损坏 / 无有效条目返回空 Vec。
+fn load_v4_model_overrides(path: &std::path::Path) -> Vec<V4OverrideEntry> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let normalized = buddy_switch_core::modules::v4_policies::normalize(&raw);
+    let Some(map) = normalized
+        .pointer("/pricing/modelOverrides")
+        .and_then(|value| value.as_object())
+    else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for (model, entry) in map {
+        let Some(entry) = entry.as_object() else { continue };
+        let input = entry.get("inputPer1M").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let output = entry.get("outputPer1M").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let cached = entry
+            .get("cachedPer1M")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(input);
+        let cache_write = entry
+            .get("cacheWritePer1M")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let tiers = entry
+            .get("tiers")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|tier| {
+                        let tier = tier.as_object()?;
+                        let above = tier.get("aboveInputTokens").and_then(|v| v.as_f64())?;
+                        let tier_input = tier.get("inputPer1M").and_then(|v| v.as_f64())?;
+                        let tier_output = tier.get("outputPer1M").and_then(|v| v.as_f64())?;
+                        let tier_cached = tier
+                            .get("cachedPer1M")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(tier_input);
+                        let tier_cache_write = tier
+                            .get("cacheWritePer1M")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        Some(V4Tier {
+                            above_input_tokens: above,
+                            input: tier_input,
+                            output: tier_output,
+                            cached: tier_cached,
+                            cache_write: tier_cache_write,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        entries.push(V4OverrideEntry {
+            model: model.clone(),
+            input,
+            output,
+            cached,
+            cache_write,
+            tiers,
+        });
+    }
+    entries
+}
+
 /// 进程内共享、**可热更新**的价格表：四条产品线同一套 USD 计价口径；
 /// 管理面保存后立即替换内存表，新请求按新价计费（不必重启网关）。
 ///
@@ -421,6 +504,68 @@ pub fn price_catalog_file() -> PathBuf {
 pub struct SharedPrices {
     inner: std::sync::RwLock<PriceTable>,
     catalog: std::sync::RwLock<PriceCatalog>,
+    /// 第五轮：`v4_policies.pricing.modelOverrides` 最高优先级热更新层。
+    v4: std::sync::RwLock<V4OverrideLayer>,
+    /// 测试注入的 v4 策略路径；生产恒为 `None`（每次 cost_usd 按 `store_dir()` 解析）。
+    v4_path_override: Option<PathBuf>,
+}
+
+/// 第六轮 §2：v4 阶梯价档位（严格 `aboveInputTokens < input` 时命中）。
+#[derive(Debug, Clone)]
+struct V4Tier {
+    above_input_tokens: f64,
+    input: f64,
+    output: f64,
+    cached: f64,
+    /// 缓存写单价（解析保留；网关四参 `cost_usd` 无 cache_creation token 源，故不计费）。
+    #[allow(dead_code)]
+    cache_write: f64,
+}
+
+/// v4 覆盖模型条目：基础三价 + 可选缓存写价 + 阶梯档。
+#[derive(Debug, Clone)]
+struct V4OverrideEntry {
+    model: String,
+    input: f64,
+    output: f64,
+    cached: f64,
+    /// 缓存写单价（解析保留；四参 `cost_usd` 无 cache_creation token 源，故不计费——由 core usage_stats 估算使用）。
+    #[allow(dead_code)]
+    cache_write: f64,
+    tiers: Vec<V4Tier>,
+}
+
+impl V4OverrideEntry {
+    /// 按 input tokens 选档后计算（`cached` 为缓存读 tokens，与通用 `PriceEntry` 同口径拆分）。
+    fn cost_usd(&self, input: u64, output: u64, cached: u64) -> f64 {
+        let input_f = input as f64;
+        let selected = self
+            .tiers
+            .iter()
+            .filter(|tier| tier.above_input_tokens < input_f)
+            .max_by(|a, b| {
+                a.above_input_tokens
+                    .partial_cmp(&b.above_input_tokens)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        let (input_price, output_price, cached_price) = match selected {
+            Some(tier) => (tier.input, tier.output, tier.cached),
+            None => (self.input, self.output, self.cached),
+        };
+        let cached = cached.min(input);
+        let uncached = input.saturating_sub(cached);
+        let per_m = |tokens: u64, price: f64| tokens as f64 * price / 1_000_000.0;
+        per_m(uncached, input_price)
+            + per_m(cached, cached_price)
+            + per_m(output, output_price)
+    }
+}
+
+/// v4 覆盖价缓存层：按 `(path, mtime, len)` 签名失效重读，变更即热更新。
+struct V4OverrideLayer {
+    path: PathBuf,
+    signature: Option<(Option<std::time::SystemTime>, u64)>,
+    entries: Vec<V4OverrideEntry>,
 }
 
 impl SharedPrices {
@@ -446,10 +591,28 @@ impl SharedPrices {
     }
 
     fn from_parts(entries: Vec<PriceEntry>, catalog: PriceCatalog) -> Self {
+        let v4_path = v4_policies_path();
+        let v4_signature = v4_file_signature(&v4_path);
+        let v4_entries = load_v4_model_overrides(&v4_path);
         Self {
             inner: std::sync::RwLock::new(PriceTable::new(entries)),
             catalog: std::sync::RwLock::new(catalog),
+            v4: std::sync::RwLock::new(V4OverrideLayer {
+                path: v4_path,
+                signature: v4_signature,
+                entries: v4_entries,
+            }),
+            v4_path_override: None,
         }
+    }
+
+    /// 测试专用：注入 v4 策略文件路径（避免进程级 `BUDDY_SWITCH_HOME` 竞争）。
+    #[cfg(test)]
+    fn from_entries_with_v4(entries: Vec<PriceEntry>, v4_path: PathBuf) -> Self {
+        let mut prices = Self::from_parts(entries, PriceCatalog::default());
+        prices.v4_path_override = Some(v4_path);
+        prices.refresh_v4_if_changed();
+        prices
     }
 
     /// 全量可编辑条目（克隆快照，供管理面编辑回填；不含远端目录的数千条只读参考价）。
@@ -470,7 +633,13 @@ impl SharedPrices {
     }
 
     /// 估算单次调用成本（美元）；未收录模型返回 0.0（不臆造价格）。
+    ///
+    /// 第五轮契约 §3 优先级：`v4_policies.pricing.modelOverrides`（最高，热更新）
+    /// > `price_table.json` > `price_catalog.json` > 0。
     pub fn cost_usd(&self, model: &str, input: u64, output: u64, cached: u64) -> f64 {
+        if let Some(cost) = self.v4_cost_usd(model, input, output, cached) {
+            return cost;
+        }
         let primary = {
             let table = self
                 .inner
@@ -491,6 +660,46 @@ impl SharedPrices {
             .price(model)
             .map(|entry| entry.cost_usd(input, output, cached))
             .unwrap_or(0.0)
+    }
+
+    /// 每次 cost_usd 前调用：解析当前 v4 路径（生产按 `store_dir()`，env 生效），
+    /// 签名 `(mtime, len)` 变化（含 env 改路径 / 文件改写）即重读，变更即热更新。
+    fn refresh_v4_if_changed(&self) {
+        let path = self
+            .v4_path_override
+            .clone()
+            .unwrap_or_else(v4_policies_path);
+        let signature = v4_file_signature(&path);
+        let needs_reload = {
+            let layer = self.v4.read().unwrap_or_else(|err| err.into_inner());
+            layer.path != path || layer.signature != signature
+        };
+        if !needs_reload {
+            return;
+        }
+        let entries = load_v4_model_overrides(&path);
+        let mut layer = self.v4.write().unwrap_or_else(|err| err.into_inner());
+        layer.path = path;
+        layer.signature = signature;
+        layer.entries = entries;
+    }
+
+    /// v4 覆盖价（最高优先级）：先 trim 后精确匹配，再 trim + 小写大小写不敏感。
+    fn v4_cost_usd(&self, model: &str, input: u64, output: u64, cached: u64) -> Option<f64> {
+        self.refresh_v4_if_changed();
+        let layer = self.v4.read().unwrap_or_else(|err| err.into_inner());
+        let raw = model.trim();
+        let entry = layer
+            .entries
+            .iter()
+            .find(|e| e.model == raw)
+            .or_else(|| {
+                layer
+                    .entries
+                    .iter()
+                    .find(|e| e.model.trim().eq_ignore_ascii_case(raw))
+            })?;
+        Some(entry.cost_usd(input, output, cached))
     }
 
     /// 用给定条目重建价格表（同名内置条目被覆写）；调用方先做字段校验。
@@ -1307,5 +1516,168 @@ mod tests {
         prices.replace(vec![test_price_entry("m", 4.0, 16.0, 1.0)]);
         assert!((prices.cost_usd("m", 1_000_000, 0, 0) - 4.0).abs() < 1e-9);
         assert_eq!(prices.cost_usd("nope", 1_000_000, 1_000_000, 0), 0.0);
+    }
+
+    fn temp_v4_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-gw-v4-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("v4-policies.json")
+    }
+
+    fn write_v4_policies(path: &std::path::Path, body: &serde_json::Value) {
+        std::fs::write(path, serde_json::to_vec(body).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn v4_overrides_unknown_model_zero_when_file_absent() {
+        let path = temp_v4_path("absent");
+        let prices = SharedPrices::from_entries_with_v4(vec![], path);
+        assert_eq!(prices.cost_usd("unknown-model", 1_000_000, 0, 0), 0.0);
+    }
+
+    #[test]
+    fn v4_overrides_beat_price_table_and_match_case_insensitive() {
+        let path = temp_v4_path("precedence");
+        write_v4_policies(
+            &path,
+            &serde_json::json!({
+                "pricing": { "modelOverrides": {
+                    "  custom-model  ": { "inputPer1M": 9.99, "outputPer1M": 20.0, "cachedPer1M": 1.0 }
+                }}
+            }),
+        );
+        // price_table 层同名条目低价；v4 必须压过。
+        let prices = SharedPrices::from_entries_with_v4(
+            vec![test_price_entry("custom-model", 1.0, 1.0, 0.0)],
+            path,
+        );
+        // 1M 输入 @9.99 + 1M 输出 @20 = 29.99。
+        let cost = prices.cost_usd("CUSTOM-MODEL", 1_000_000, 1_000_000, 0);
+        assert!((cost - 29.99).abs() < 1e-6, "实际 {cost}");
+        // trim + 小写命中。
+        let cost2 = prices.cost_usd("  custom-model  ", 1_000_000, 0, 0);
+        assert!((cost2 - 9.99).abs() < 1e-6, "实际 {cost2}");
+    }
+
+    #[test]
+    fn v4_overrides_hot_reload_after_file_rewrite() {
+        let path = temp_v4_path("hot");
+        write_v4_policies(
+            &path,
+            &serde_json::json!({
+                "pricing": {"modelOverrides": {"hot-model": {"inputPer1M": 1.0, "outputPer1M": 0.0}}}
+            }),
+        );
+        let prices = SharedPrices::from_entries_with_v4(vec![], path.clone());
+        assert!((prices.cost_usd("hot-model", 1_000_000, 0, 0) - 1.0).abs() < 1e-9);
+        // 改写为不同长度的新价（len 变化保证签名失效；同实例下一次 cost_usd 立即按新价）。
+        write_v4_policies(
+            &path,
+            &serde_json::json!({
+                "pricing": {"modelOverrides": {"hot-model": {"inputPer1M": 12.5, "outputPer1M": 0.0}}}
+            }),
+        );
+        let cost = prices.cost_usd("hot-model", 1_000_000, 0, 0);
+        assert!((cost - 12.5).abs() < 1e-9, "改写后必须按新价，实际 {cost}");
+    }
+
+    #[test]
+    fn v4_overrides_drop_invalid_entries() {
+        let path = temp_v4_path("invalid");
+        write_v4_policies(
+            &path,
+            &serde_json::json!({
+                "pricing": {"modelOverrides": {
+                    "bad-negative": {"inputPer1M": -1.0, "outputPer1M": 1.0},
+                    "bad-missing": {"outputPer1M": 1.0},
+                    "bad-type": {"inputPer1M": "x", "outputPer1M": 1.0},
+                    "good": {"inputPer1M": 2.0, "outputPer1M": 4.0}
+                }}
+            }),
+        );
+        let prices = SharedPrices::from_entries_with_v4(vec![], path);
+        // good: 1M 输入 @2 + 1M 输出 @4 = 6。
+        assert!((prices.cost_usd("good", 1_000_000, 1_000_000, 0) - 6.0).abs() < 1e-9);
+        assert_eq!(prices.cost_usd("bad-negative", 1_000_000, 0, 0), 0.0);
+        assert_eq!(prices.cost_usd("bad-missing", 1_000_000, 0, 0), 0.0);
+        assert_eq!(prices.cost_usd("bad-type", 1_000_000, 0, 0), 0.0);
+    }
+
+    #[test]
+    fn v4_overrides_tiers_select_by_input_and_keep_cache_write() {
+        let path = temp_v4_path("tiers");
+        write_v4_policies(
+            &path,
+            &serde_json::json!({
+                "pricing": { "modelOverrides": {
+                    "tier-gw": {
+                        "inputPer1M": 1.0, "outputPer1M": 2.0, "cachedPer1M": 0.5,
+                        "cacheWritePer1M": 0.1,
+                        "tiers": [
+                            {"aboveInputTokens": 1000, "inputPer1M": 3.0, "outputPer1M": 4.0,
+                             "cachedPer1M": 1.0, "cacheWritePer1M": 0.2},
+                            {"aboveInputTokens": 10000, "inputPer1M": 5.0, "outputPer1M": 6.0,
+                             "cachedPer1M": 2.0, "cacheWritePer1M": 0.3}
+                        ]
+                    }
+                }}
+            }),
+        );
+        let prices = SharedPrices::from_entries_with_v4(vec![], path.clone());
+        // input=500 无档命中 → 顶层价（cached=0）：500*1 + 1000*2 = 0.0025。
+        let low = prices.cost_usd("tier-gw", 500, 1000, 0);
+        assert!((low - 0.0025).abs() < 1e-9, "low={low}");
+        // input=1500 命中 1000 档：1500*3 + 1000*4 = 0.0085。
+        let mid = prices.cost_usd("tier-gw", 1500, 1000, 0);
+        assert!((mid - 0.0085).abs() < 1e-9, "mid={mid}");
+        // input=20000 命中最高 10000 档：20000*5 + 1000*6 = 0.106。
+        let high = prices.cost_usd("tier-gw", 20000, 1000, 0);
+        assert!((high - 0.106).abs() < 1e-9, "high={high}");
+        // cached 读拆分：input=1500/cached=500 命中 1000 档，uncached=1000@3 + cached=500@1 + output@4。
+        let with_cached = prices.cost_usd("tier-gw", 1500, 1000, 500);
+        assert!((with_cached - 0.0075).abs() < 1e-9, "with_cached={with_cached}");
+        // cacheWrite 与 tiers 被解析保留（网关四参无 cache_creation 源，故不计费但字段不丢）。
+        let loaded = load_v4_model_overrides(&path);
+        assert_eq!(loaded.len(), 1);
+        let entry = &loaded[0];
+        assert!((entry.cache_write - 0.1).abs() < 1e-12);
+        assert_eq!(entry.tiers.len(), 2);
+        assert!((entry.tiers[0].cache_write - 0.2).abs() < 1e-12);
+        assert!((entry.tiers[1].cache_write - 0.3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn v4_overrides_tiers_hot_reload_after_rewrite() {
+        let path = temp_v4_path("tiers-hot");
+        write_v4_policies(
+            &path,
+            &serde_json::json!({
+                "pricing": {"modelOverrides": {
+                    "tier-hot": {"inputPer1M": 1.0, "outputPer1M": 0.0,
+                        "tiers": [{"aboveInputTokens": 1000, "inputPer1M": 3.0, "outputPer1M": 0.0}]}
+                }}
+            }),
+        );
+        let prices = SharedPrices::from_entries_with_v4(vec![], path.clone());
+        assert!((prices.cost_usd("tier-hot", 1500, 0, 0) - 0.0045).abs() < 1e-9);
+        // 改写档位单价（len 变化触发签名失效），同实例立即按新档计价。
+        write_v4_policies(
+            &path,
+            &serde_json::json!({
+                "pricing": {"modelOverrides": {
+                    "tier-hot": {"inputPer1M": 1.0, "outputPer1M": 0.0,
+                        "tiers": [{"aboveInputTokens": 1000, "inputPer1M": 9.0, "outputPer1M": 0.0}]}
+                }}
+            }),
+        );
+        let cost = prices.cost_usd("tier-hot", 1500, 0, 0);
+        assert!((cost - 0.0135).abs() < 1e-9, "改写后必须按新档，实际 {cost}");
     }
 }

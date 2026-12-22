@@ -111,6 +111,8 @@ describe("平台功能插件（manifest features ↔ 前端贡献）", () => {
     expect(getPlatformFeaturePlugin("workbuddy")).toBeDefined();
     expect(getPlatformFeaturePlugin("qoder")).toBeDefined();
     expect(getPlatformFeaturePlugin("trae")).toBeDefined();
-    expect(getPlatformFeaturePlugin("doubao")).toBeUndefined();
+    expect(getPlatformFeaturePlugin("doubao")).toBeDefined();
+    expect(getPlatformFeaturePlugin("loomy")).toBeUndefined();
+    expect(getPlatformFeaturePlugin("raccoon")).toBeUndefined();
   });
 });

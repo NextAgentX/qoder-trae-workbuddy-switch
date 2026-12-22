@@ -1,0 +1,84 @@
+/**
+ * 网关「密钥」子视图（R1 纯搬移自 pages/GatewayPage.tsx 的 keys/u-keys 分支）。
+ * 明文眼睛 revealed 集合与吊销 / 复制动作随本 Section 下沉；外部仅传入 keyViews 与共享写守卫。
+ */
+import { useState } from "react";
+import { toast } from "sonner";
+
+import * as api from "@/lib/api";
+import { Icon } from "../../ui";
+import { scopeLabelOf } from "../../store";
+import { knownScope, type GatewayStoreSlice, type KeyView } from "./gateway-page-helpers";
+
+export function GatewayKeysSection({
+  store, busy, keyViews, copyText, guardWrite, setBusy, loadUnified,
+}: {
+  store: GatewayStoreSlice;
+  busy: boolean;
+  keyViews: KeyView[];
+  copyText: (text: string, msg: string) => void;
+  guardWrite: () => boolean;
+  setBusy: (b: boolean) => void;
+  loadUnified: () => Promise<void>;
+}) {
+  const [revealed, setRevealed] = useState<Set<string>>(new Set());
+
+  async function toggleRevoke(view: KeyView) {
+    if (!guardWrite() || busy) return;
+    setBusy(true);
+    try {
+      if (view.revoked) await api.restoreUnifiedApiKey(view.id);
+      else await api.revokeUnifiedApiKey(view.id);
+      await loadUnified();
+      toast(view.revoked ? "已恢复密钥" : "已吊销密钥");
+    } catch (e) {
+      toast(`操作失败：${api.asError(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h3>密钥</h3><span className="card-sub">按 Key 配额 / 可访问账号（沿用现有能力）；Agent 专用 Key 由「Agent 绑定」自动创建</span><span className="grow" /><span className="chip outline">{keyViews.length} 个 Key</span>
+        <button type="button" className="btn sm primary" data-write="" data-act="open-key-new" onClick={() => { if (guardWrite()) store.set({ drawer: { type: "key-new" } }); }}><Icon name="plus" size={12} /> 新建密钥</button>
+      </div>
+      {keyViews.length ? (
+        <div className="tbl-wrap">
+          <table className="tbl">
+            <thead><tr><th>名称</th><th>Token</th><th>授权范围</th><th>可访问账号</th><th>预算</th><th>状态</th><th /></tr></thead>
+            <tbody>
+              {keyViews.map((k) => {
+                const show = revealed.has(k.id) && Boolean(k.plaintext);
+                return (
+                  <tr data-key={k.id} key={k.id}>
+                    <td><b>{k.name}</b>{k.client ? <span className="chip outline" style={{ marginLeft: 6 }} title="由 Agent 绑定自动创建">Agent 专用</span> : null}<div className="tiny mono">{k.id} · {k.created}</div></td>
+                    <td className="token-mono" data-role="key-token">{show ? k.plaintext : k.tokenMasked}</td>
+                    <td>{k.scopes.length ? k.scopes.map((s) => <span className="chip" title={s} key={s}>{knownScope(s) ? scopeLabelOf(s) : s}</span>) : <span className="tiny">未授权任何命名空间</span>}</td>
+                    <td className="tiny">
+                      {(k.accounts || []).length ? <span>{(k.accounts || []).join("、")}</span> : null}
+                      {k.models?.length ? k.models.map((m) => (
+                        <span className="chip outline mono" key={m} style={{ margin: "2px 4px 2px 0" }}>{m}</span>
+                      )) : null}
+                    </td>
+                    <td>{k.budget}</td>
+                    <td><span className={`chip ${k.revoked ? "bad" : "ok"}`}>{k.revoked ? "已吊销" : "启用"}</span></td>
+                    <td className="nowrap">
+                      {k.plaintext ? <button type="button" className="btn sm ghost" data-write="" data-act={`key-reveal|${k.id}`} onClick={() => setRevealed((prev) => { const next = new Set(prev); if (next.has(k.id)) next.delete(k.id); else next.add(k.id); return next; })}>{show ? "隐藏" : "显示"}</button> : null}
+                      {k.plaintext ? <button type="button" className="btn sm ghost" data-act={`key-copy|${k.id}`} onClick={() => copyText(k.plaintext as string, `已复制 Key：${k.name}`)}><Icon name="copy" size={12} /></button> : null}
+                      <button type="button" className="btn sm ghost" disabled={busy} data-write="" data-act={`key-revoke|${k.id}`} onClick={() => void toggleRevoke(k)}>{k.revoked ? "恢复" : "吊销"}</button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="empty"><h3>暂无密钥</h3><p>还没有创建过 API Key。点击右上角「新建密钥」为客户端接入创建密钥。</p></div>
+      )}
+      <div className="notice" style={{ marginTop: 10 }}>Key 的访问权限（token 配额 + 可访问账号白名单）沿用既有口径；新 Key 必须显式选择授权作用域（平台 · 区域 / 命名空间）。带 <span className="code-inline">Agent 专用</span> 标记的 Key 由「Agent 绑定」自动创建 / 复用，解绑 Agent 或删除供应商时按影响清单吊销。吊销后 Key 立即失效；恢复只对已吊销的 Key 生效；完整明文不回显未保存到本机的历史 Key。</div>
+    </section>
+  );
+}

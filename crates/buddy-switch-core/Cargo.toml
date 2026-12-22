@@ -1,6 +1,6 @@
 [package]
 name = "buddy-switch-core"
-version = "2026.12.171100"
+version = "2026.12.211808"
 edition = "2021"
 description = "buddy-switch 核心逻辑（账号/切换/会话/签到/更新），不依赖 Tauri，可被桌面端与 HTTP server 复用"
 
@@ -39,6 +39,9 @@ base64 = "0.22"
 # Trae 模块：设备标识的确定性派生（必须与参考实现 device_proxy.py / auto_checkin.py
 # 逐字节一致，否则同一账号在代理与签到脚本之间会出现两套设备 ID）。
 sha2 = "0.10"
+
+# dsh 会话转录为 zstd 压缩（session.vN.jsonl.zstd）；纯 Rust 解码，无 C 依赖。
+ruzstd = "0.9"
 
 # Trae 设备凭证（icube tc 信封）：P-256 私钥解析 + DeviceProof 签名（ECDSA P-256/SHA-256）。
 # ⚠️ 只有 refreshToken 刷新链路用它（DeviceProof 是那条路径的专属结构，见 icube.rs 模块头）；

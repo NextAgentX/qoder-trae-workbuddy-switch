@@ -35,7 +35,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import * as api from "@/lib/api";
 import type { AccountMeta, AppStatus } from "@/lib/types";
 import type { TraeRegionId, TraeVariantStatus } from "@/lib/trae-types";
-import type { Scope } from "@/lib/scope";
+import { CLIENT_AGENT_SCOPES, type Scope } from "@/lib/scope";
 import {
   findRegionStatus,
   loadTraeVariantLogins,
@@ -341,20 +341,20 @@ export function useScopeStatus(): {
     return () => window.clearInterval(timer);
   }, [visible, revalidateTrae, revalidateQoder]);
 
-  const statuses = useMemo<ScopeStatusMap>(
-    () => ({
-      "wb-cn": workbuddyStatus(cnStatus, cnAccounts),
-      "wb-global": workbuddyStatus(globalStatus, globalAccounts),
-      "trae-cn": trae.data?.cn ?? UNKNOWN_STATUS,
-      "trae-global": trae.data?.global ?? UNKNOWN_STATUS,
-      "qoder-cn": qoder.data?.cn ?? UNKNOWN_STATUS,
-      "qoder-global": qoder.data?.global ?? UNKNOWN_STATUS,
-      "doubao-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.doubao },
-      "loomy-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.loomy },
-      "raccoon-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.raccoon },
-    }),
-    [cnStatus, cnAccounts, globalStatus, globalAccounts, trae.data, qoder.data, externalCounts],
-  );
+  const statuses = useMemo<ScopeStatusMap>(() => ({
+    "wb-cn": workbuddyStatus(cnStatus, cnAccounts),
+    "wb-global": workbuddyStatus(globalStatus, globalAccounts),
+    "trae-cn": trae.data?.cn ?? UNKNOWN_STATUS,
+    "trae-global": trae.data?.global ?? UNKNOWN_STATUS,
+    "qoder-cn": qoder.data?.cn ?? UNKNOWN_STATUS,
+    "qoder-global": qoder.data?.global ?? UNKNOWN_STATUS,
+    "doubao-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.doubao },
+    "loomy-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.loomy },
+    "raccoon-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.raccoon },
+    /* 客户端 Agent 作用域不在本 hook 的聚合取数面内：占位为未知，
+       不编账号数 / 安装态（与 UNKNOWN_STATUS 「不知道就说不知道」口径一致）。 */
+    ...Object.fromEntries(CLIENT_AGENT_SCOPES.map((scope) => [scope, { ...UNKNOWN_STATUS }])),
+  } as ScopeStatusMap), [cnStatus, cnAccounts, globalStatus, globalAccounts, trae.data, qoder.data, externalCounts]);
 
   // 见返回类型处的说明：refresh 不抛错 ⇒ 刷新完成后从 store 读最新 entry 判成败。
   const refreshProduct = useCallback(

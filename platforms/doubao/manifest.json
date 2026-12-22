@@ -23,6 +23,9 @@
   "checkin": { "supported": true },
   "credits": { "supported": true },
   "gateway": { "namespace": "doubao", "protocols": ["openai-compatible"] },
+  "features": [
+    { "id": "external-doubao-checkin-schedule", "destination": "automation", "section": "schedule", "status": "ready", "legacySections": ["schedule"] }
+  ],
   "riskLevel": "low",
   "level": "official"
 }

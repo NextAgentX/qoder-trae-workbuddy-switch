@@ -2461,23 +2461,25 @@ mod tests {
     /// 或删那行 `spawn`。
     #[test]
     fn both_hosts_wire_every_probe_exit() {
-        const TAURI_COMMANDS_RS: &str = concat!(
+        // B2 已把 commands.rs / api.rs 拆成 commands/、api/ 目录：断言对象改为目录拼接文本。
+        const TAURI_COMMANDS_DIR: &str = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../src-tauri/src/commands.rs"
+            "/../../src-tauri/src/commands"
         );
         const TAURI_LIB_RS: &str =
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../src-tauri/src/lib.rs");
-        const SERVER_API_RS: &str = concat!(
+        const SERVER_API_DIR: &str = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../crates/buddy-switch-server/src/api.rs"
+            "/../../crates/buddy-switch-server/src/api"
         );
 
         let read = |path: &str| {
             std::fs::read_to_string(path).unwrap_or_else(|error| panic!("读不到 {path}: {error}"))
         };
+        let desktop = crate::test_env::concat_rs_dir(std::path::Path::new(TAURI_COMMANDS_DIR));
+        let server = crate::test_env::concat_rs_dir(std::path::Path::new(SERVER_API_DIR));
 
         // ① 桌面端：三个出口 + ★ 那条最容易漏的 `spawn(run)`。
-        let desktop = read(TAURI_COMMANDS_RS);
         for (marker, why) in [
             (
                 "model_probe::target_for_scope(&scope)",
@@ -2500,7 +2502,7 @@ mod tests {
         ] {
             assert!(
                 desktop.contains(marker),
-                "{TAURI_COMMANDS_RS} 缺 `{marker}`（{why}）"
+                "{TAURI_COMMANDS_DIR} 缺 `{marker}`（{why}）"
             );
         }
 
@@ -2519,7 +2521,6 @@ mod tests {
         }
 
         // ③ 服务端：**连通 HTTP 方法一起断言**（method 写反会打到错的 handler，且构建全绿）。
-        let server = read(SERVER_API_RS);
         for marker in [
             r#".route("/api/gateway/probe/start", post(api_probe_start))"#,
             r#".route("/api/gateway/probe/status", get(api_probe_status))"#,
@@ -2529,7 +2530,7 @@ mod tests {
             "model_probe::start(&target, uids, models, cells, adopt)",
             "tokio::spawn(buddy_switch_gateway::model_probe::run(target))",
         ] {
-            assert!(server.contains(marker), "{SERVER_API_RS} 缺 `{marker}`");
+            assert!(server.contains(marker), "{SERVER_API_DIR} 缺 `{marker}`");
         }
     }
 }

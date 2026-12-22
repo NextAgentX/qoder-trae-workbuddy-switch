@@ -36,7 +36,7 @@ export interface ScopeParts {
   gateway: boolean;
 }
 
-/** 全量勾选：4 作用域 × 3 分区。 */
+/** 全量勾选：6 作用域（CORE_SCOPES）× 3 分区。 */
 export type BackupScope = (typeof CORE_SCOPES)[number];
 export type BackupSelection = Record<BackupScope, ScopeParts>;
 
@@ -77,7 +77,7 @@ const ESTIMATE_BYTES = {
 /** 每个作用域的**配置分区条目数**（签到 / 旅行 / 自动轮换 / 切换行为 —— 与 envelope 同源）。 */
 export const CONFIG_SECTIONS_PER_SCOPE = 4;
 
-/** 默认全选：4 作用域 × 3 分区（D14）。 */
+/** 默认全选：6 作用域 × 3 分区（D14）。 */
 export function defaultBackupSelection(): BackupSelection {
   const out = {} as BackupSelection;
   for (const scope of CORE_SCOPES) out[scope] = { accounts: true, config: true, gateway: true };

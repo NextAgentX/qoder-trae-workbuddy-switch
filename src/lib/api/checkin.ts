@@ -4,9 +4,8 @@
 import type { AutoRotateConfig, CheckinConfig, CheckinLog, CheckinResult, CreditExpiry, CreditStatistics, TokenStatistics, Region, RegionFilter, RotateLog, RotateStatus, ScheduleConfig, ScheduleRunResult, TravelConfig, TravelStatus } from "../types";
 import { demoModeEnabled } from "../demo-mode";
 import { t } from "../i18n";
-import { screenshotDemoResponse } from "../screenshot-demo";
 import { scopeOf } from "../scope";
-import { type CheckinStatusEntry, call, httpCall, isWebui, regionArg } from "./client";
+import { type CheckinStatusEntry, call, isWebui, regionArg } from "./client";
 
 
 
@@ -21,16 +20,17 @@ export async function getCheckinStatus(accountId: string, region?: Region): Prom
   raw?: unknown;
 }> {
   if (demoModeEnabled) {
-    return screenshotDemoResponse("get_checkin_status", { accountId, ...regionArg(region) }) as {
+    // A3-02：收敛手工 screenshotDemoResponse 旁路为统一 call()（get_checkin_status 已在 DEMO_READ_COMMANDS）。
+    return call<{
       ok: boolean;
       todayCheckedIn: boolean;
       error?: string;
       raw?: unknown;
-    };
+    }>("get_checkin_status", { accountId, ...regionArg(region) });
   }
   if (isWebui()) {
     // webui 端为批量接口，按 accountId 过滤
-    const all = await httpCall<{
+    const all = await call<{
       accounts: {
         accountId: string;
         email: string;
@@ -131,7 +131,7 @@ export async function getCheckinStatusMap(
 
   if (isWebui()) {
     // ★ 一次批量调用（见上方文档）—— 绝不在这里逐个循环。
-    const all = await httpCall<{
+    const all = await call<{
       accounts: ({ accountId: string } & CheckinStatusEntry)[];
     }>("get_checkin_status", region ? { region } : undefined);
     const wanted = new Set(accountIds);
@@ -216,11 +216,12 @@ export function getCheckinLogs(): Promise<{ logs: CheckinLog[] }> {
 
 export async function getTravelStatus(accountId: string, region?: Region): Promise<TravelStatus> {
   if (demoModeEnabled) {
-    return screenshotDemoResponse("get_travel_status", { accountId, ...regionArg(region) }) as TravelStatus;
+    // A3-02：收敛为统一 call()（get_travel_status 已在 DEMO_READ_COMMANDS）。
+    return call<TravelStatus>("get_travel_status", { accountId, ...regionArg(region) });
   }
   if (isWebui()) {
     // webui 端为批量接口，按 accountId 过滤
-    const all = await httpCall<{
+    const all = await call<{
       accounts: { accountId: string; email: string; label: TravelStatus["label"]; rewardCredit: number | null; locationName?: string | null; arriveAt?: number | null }[];
     }>("get_travel_status", region ? { region } : undefined);
     const one = all.accounts.find((a) => a.accountId === accountId);
@@ -253,7 +254,7 @@ export async function getTravelStatusMap(
   }
 
   if (isWebui()) {
-    const all = await httpCall<{
+    const all = await call<{
       accounts: {
         accountId: string;
         email: string;

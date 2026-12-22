@@ -990,6 +990,14 @@ export const en = {
   "shared.wiring.test.unreachable": "Gateway unreachable",
   "shared.wiring.drift.hint":
     "This tool's managed block was changed externally; you can re-connect or restore",
+  "shared.wiring.cleanup.action": "Clean up legacy buddy routes / old keys",
+  "shared.wiring.cleanup.hint":
+    "Removes only legacy dsh-named entries (old buddy route, BUDDY_SWITCH_API_KEY / BUDDY_API_KEY refs, old .env); the new buddy-switch managed entries and OAuth records are kept. A backup is taken before writing.",
+  "shared.wiring.cleanup.confirm":
+    "Clean up legacy DeepSeek Harness (dsh) entries:\n1. Old buddy route;\n2. Legacy credential refs BUDDY_SWITCH_API_KEY / BUDDY_API_KEY;\n3. Old .env references.\nOnly legacy-named entries are removed; the new buddy-switch entries and OAuth grant records are kept. A backup is taken and changes roll back on failure. Continue?",
+  "shared.wiring.cleanup.done": "Removed {count} legacy item(s) (routes / credential refs / env vars).",
+  "shared.wiring.cleanup.empty":
+    "No legacy entries found (idempotent no-op; no files were written).",
   "shared.wiring.step.choose": "Choose a client to connect",
   "shared.wiring.step.confirm": "Review endpoint / key / model",
   "shared.wiring.step.verify": "Test and status",

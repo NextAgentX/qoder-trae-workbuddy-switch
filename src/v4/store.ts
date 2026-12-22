@@ -1,18 +1,19 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 
-export type V4Dest =
-  | "overview"
-  | "accounts"
-  | "quota"
-  | "sessions"
-  | "gateway"
-  | "routing"
-  | "config"
-  | "automation"
-  | "trust"
-  | "plugins"
-  | "settings";
+import {
+  INITIAL_AUTO_RULES,
+  INITIAL_MIDDLEWARE,
+  INITIAL_NOTIFY_CHANNELS,
+  INITIAL_PROFILE,
+  INITIAL_ROUTE_GROUPS,
+  INITIAL_RULES,
+  INITIAL_V4_SETTINGS,
+  INITIAL_V4_TABS,
+} from "./store/seed";
+
+// A2-24 / A1-16：V4Dest 已迁至 ./route-registry 单表；此处 re-export 保持既有 `from "./store"` 导入路径。
+export type { V4Dest } from "./route-registry";
 
 export type V4PlatformKey = "all" | "workbuddy" | "trae" | "qoder" | "external";
 
@@ -24,60 +25,9 @@ export const PLATFORM_FILTERS: Record<V4PlatformKey, { label: string }> = {
   external: { label: "外部平台" },
 };
 
-export const NAV: {
-  group: string;
-  items: { id: V4Dest; label: string; icon: string }[];
-}[] = [
-  {
-    group: "工作台",
-    items: [
-      { id: "overview", label: "概览", icon: "dashboard" },
-      { id: "accounts", label: "账号", icon: "user" },
-      { id: "quota", label: "额度", icon: "chart" },
-      { id: "sessions", label: "会话", icon: "session" },
-    ],
-  },
-  {
-    group: "连接",
-    items: [
-      { id: "gateway", label: "网关", icon: "server" },
-      { id: "routing", label: "路由", icon: "route" },
-    ],
-  },
-  {
-    group: "配置",
-    items: [
-      { id: "config", label: "配置与接入", icon: "settings2" },
-      { id: "automation", label: "自动化", icon: "bot" },
-    ],
-  },
-  {
-    group: "安全与扩展",
-    items: [
-      { id: "plugins", label: "扩展", icon: "plug" },
-      { id: "trust", label: "隐私与安全", icon: "shield" },
-    ],
-  },
-];
-
-export const ALL_DESTS: V4Dest[] = [
-  ...NAV.flatMap((group) => group.items.map((item) => item.id)),
-  "settings",
-];
-
-export const DEST_LABEL: Record<V4Dest, string> = {
-  overview: "概览",
-  accounts: "账号",
-  quota: "额度",
-  sessions: "会话",
-  gateway: "网关",
-  routing: "路由",
-  config: "配置与接入",
-  automation: "自动化",
-  trust: "隐私与安全",
-  plugins: "扩展",
-  settings: "设置",
-};
+// A2-24 / A1-16：NAV / ALL_DESTS / DEST_LABEL 已迁至 ./route-registry 单表；
+// 此处 re-export，保持既有 `import { NAV, ALL_DESTS, DEST_LABEL } from "./store"` 可用。
+export { NAV, ALL_DESTS, DEST_LABEL } from "./route-registry";
 
 /** 平台筛选项对应的真实作用域（真实应用为 6 个 core + 3 个外部平台）。 */
 export const PLATFORM_SCOPES: Record<V4PlatformKey, string[]> = {
@@ -117,7 +67,16 @@ export function scopeLabelOf(scope: string): string {
 export type V4Drawer =
   | { type: "axes" }
   | { type: "design-notes" }
-  | { type: "add-account" }
+  | {
+      type: "add-account";
+      /** 重新登录 / 定向入口：预选 Agent、作用域与账号标识（不携带任何凭据）。 */
+      payload?: {
+        agentId?: string;
+        scope?: string;
+        accountName?: string;
+        relogin?: boolean;
+      };
+    }
   | { type: "batch-checkin" }
   | { type: "account"; payload: string }
   | { type: "trace"; payload: string }
@@ -132,8 +91,6 @@ export type V4Drawer =
   | { type: "mask-rule-add" }
   | { type: "sync-config" }
   | { type: "plugin-detail"; payload: string }
-  | { type: "profile" }
-  | { type: "diff" }
   | { type: "profile-local" }
   | { type: "impact"; payload: string }
   | { type: "tls" }
@@ -190,39 +147,8 @@ function nowHM(): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-const INITIAL_RULES: V4Rule[] = [
-  { id: "hard-filters", order: 0, name: "硬约束（内置）", locked: true, enabled: true, draft: false, when: ["disabled", "冷却中", "needs_relogin", "model_allowed"], then: ["skip 候选"], match: "内置 · 先于一切规则" },
-  { id: "expiring-first", order: 10, name: "额度临期优先", enabled: true, draft: false, when: ["credits.expire_in < 6h"], then: ["prefer 临期账号"], match: "近 7 天命中 7.4%（32 / 428）" },
-  { id: "long-context", order: 20, name: "长上下文硬过滤", enabled: true, draft: false, when: ["tokensGte >= 180000"], then: ["require contextWindowGte 200000"], match: "近 7 天命中 1.2%（5 / 428）" },
-  { id: "night-cheap", order: 40, name: "非高峰优先低成本", enabled: false, draft: true, when: ["timeRange 22:00–08:00", "client = claude-code"], then: ["prefer 低成本组", "preserveTurn: true"], match: "草稿 · 近 7 天预计影响 20.1%（86 / 428）" },
-];
-
-const INITIAL_MIDDLEWARE: V4Middleware[] = [
-  { id: "mw-model-map", name: "模型别名映射", hook: "on_request", on: false, desc: "按别名 / 重定向映射模型名（/pattern/ 支持正则）；回复仍报请求时的模型名。" },
-  { id: "mw-privacy-mask", name: "隐私遮罩", hook: "on_request / on_event / on_response", on: true, key: true, desc: "出站前替换 API Key / 邮箱 / 手机号 / 证件等为稳定占位符，响应与 tool_calls 增量回填；检测器异常返回 503。" },
-  { id: "mw-system-prompt", name: "系统指令注入", hook: "on_request", on: false, desc: "按 client / 模型追加或替换固定 system 指令；默认仅追加，整体替换需显式配置。" },
-  { id: "mw-param-override", name: "参数覆盖", hook: "on_request", on: false, desc: "按模型 / 条件覆盖 max_tokens、temperature、top_p、reasoning_effort（set / delete 白名单字段）。" },
-  { id: "mw-history-trim", name: "历史裁剪", hook: "on_request", on: true, desc: "折叠空行、去重系统提示与连续重复消息、截断超长工具结果（词边界，保留 tool_call 配对）。" },
-  { id: "mw-codex-history", name: "Codex 历史清理", hook: "on_request", on: false, desc: "切换供应商后清理 Responses 历史密文 / 条目 ID，保留工具调用配对；仅作用于 responses 协议。" },
-  { id: "mw-think-tags", name: "思考标签转换", hook: "on_event / on_response", on: false, desc: "提取 <think> 在 reasoning_content 与 thinking 块之间互转；只对声明兼容的协议对生效。" },
-  { id: "mw-empty-reply", name: "空回复保护", hook: "on_event / on_response", on: false, desc: "只有 reasoning 没有正文时丢弃尾部，让客户端重试而不是停住；有 tool_call 时不丢。" },
-];
-
-const INITIAL_AUTO_RULES: V4AutoRule[] = [
-  { id: "quota-expire", name: "额度临期提醒", on: true, when: "预测耗尽 < 2h 或 积分临期 < 6h", action: "发送通知（飞书）", last: "今天 11:20 · 已发送" },
-  { id: "cred-expired", name: "凭据失效切换", on: false, when: "账号 needs_relogin 且为默认号", action: "切换默认账号 + 发送通知", last: "从未运行" },
-  { id: "route-err", name: "路由失败率告警", on: true, when: "近 15 分钟失败率 > 20%", action: "生成诊断包 + 发送通知", last: "昨天 22:14 · 已发送" },
-];
-
-const INITIAL_PROFILE = {
-  schemaVersion: 1,
-  project: "workbuddy-switch",
-  model: "trae-global/kimi-k2",
-  mcpServers: ["filesystem", "playwright", "github"],
-  rules: ["code-review-style", "agents-fragment"],
-  routeRules: ["night-cheap"],
-  middleware: { "history-trim": { enabled: true } },
-};
+/* 演示种子数据（INITIAL_RULES / INITIAL_MIDDLEWARE / INITIAL_AUTO_RULES / INITIAL_PROFILE 等）
+ * 已外移到 ./store/seed.ts，供初始状态与 persist 迁移共用。 */
 
 export type V4AccountOverrides = Record<string, { currentId?: string; added?: { id: string; scope: string; name: string; note: string }[]; switched?: { time: string; name: string; scope: string }[]; checkedIn?: string[] }>;
 
@@ -242,15 +168,21 @@ interface V4State {
   accountPlatform: V4PlatformKey;
   accountFilter: string;
   accountQuery: string;
+  /** 账号页视图：卡片 / 表格（v10 · 刷新后保持）。 */
+  accountView: "cards" | "table";
+  /** 账号页多选中的账号 ref 列表（刷新后保持；退出多选即清空）。 */
+  accountSelected: string[];
+  /** 账号页 Agent 筛选条当前选中的 Agent（`"all"` = 全部 Agent；刷新后保持）。 */
+  accountAgent: string;
   quotaPlatform: V4PlatformKey;
   quotaTab: string;
   qPriority: boolean;
   sessionPlatform: V4PlatformKey;
+  sessionSource: "platform" | "agents";
   sessionView: "list" | "tree";
   sessionFilter: string;
   sessionQuery: string;
   gwSub: string;
-  gwType: "independent" | "unified";
   logPlatform: V4PlatformKey;
   logFilter: string;
   logQuery: string;
@@ -261,6 +193,8 @@ interface V4State {
   simCandidateId: string;
   v4Tabs: Record<string, string | null>;
   v4Settings: Record<string, boolean | string>;
+  /** 第五轮：跨页定位高亮信号（如概览「查看差异」→ 配置页接线分区）；瞬态，不持久化。 */
+  configHighlight: string | null;
 
   /* control plane data (local v4 config surfaces; core writes go through api) */
   rules: V4Rule[];
@@ -297,11 +231,94 @@ interface V4State {
   localLogs: { id: string; scope: string; time: string; model: string; account: string; result: string; latency: string; tags: string[]; masked: number; rule: string; cost: string; switched?: boolean }[];
   set: (patch: Partial<V4State>) => void;
   addAudit: (kind: string, text: string, result?: string) => void;
-  resetToasts?: never;
+}
+
+/**
+ * 旧版本持久化快照 → 与当前种子合并：
+ * - 顶层缺失键由 zustand 与初始 state 合并补齐；这里负责按 id / 键合并的数组与对象，
+ *   保留用户已有值，补入新增种子项（rules / middleware / autoRules / notifyChannels / routeGroups）。
+ * - middlewareOrder 取用户顺序并追加种子新 id；middlewareTimeout 保留用户数值并补默认 50。
+ * - v4Settings / v4Tabs / profile 浅合并补键；形状非法（非对象 / 数组类型错误）时回退种子默认。
+ */
+export function migrateV4Persisted(persisted: unknown): Partial<V4State> {
+  if (!persisted || typeof persisted !== "object" || Array.isArray(persisted)) return {};
+  const p = persisted as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...p };
+
+  const mergeById = <T extends { id: string }>(raw: unknown, seed: T[]): T[] => {
+    if (!Array.isArray(raw)) return seed.map((x) => ({ ...x }));
+    const byId = new Map<string, T>();
+    for (const item of seed) byId.set(item.id, { ...item });
+    for (const rawItem of raw) {
+      if (!rawItem || typeof rawItem !== "object" || typeof (rawItem as { id?: unknown }).id !== "string") continue;
+      const id = (rawItem as { id: string }).id;
+      const seedItem = byId.get(id);
+      byId.set(id, seedItem ? ({ ...seedItem, ...(rawItem as T) } as T) : (rawItem as T));
+    }
+    return [...byId.values()];
+  };
+
+  const mergeOrder = (raw: unknown, seedIds: string[]): string[] => {
+    const user = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+    const seen = new Set<string>();
+    const order: string[] = [];
+    for (const id of user) {
+      if (!seen.has(id)) { seen.add(id); order.push(id); }
+    }
+    for (const id of seedIds) {
+      if (!seen.has(id)) { seen.add(id); order.push(id); }
+    }
+    return order;
+  };
+
+  const mergeTimeout = (raw: unknown, seedIds: string[]): Record<string, number> => {
+    const result: Record<string, number> = {};
+    for (const id of seedIds) result[id] = 50;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v === "number" && Number.isFinite(v)) result[k] = v;
+      }
+    }
+    return result;
+  };
+
+  const mergeStringMap = (raw: unknown, seed: Record<string, boolean | string>): Record<string, boolean | string> => {
+    const result: Record<string, boolean | string> = { ...seed };
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v === "boolean" || typeof v === "string") result[k] = v;
+      }
+    }
+    return result;
+  };
+
+  const mergeTabs = (raw: unknown, seed: Record<string, string | null>): Record<string, string | null> => {
+    const result: Record<string, string | null> = { ...seed };
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (v === null || typeof v === "string") result[k] = v;
+      }
+    }
+    return result;
+  };
+
+  out.rules = mergeById(p.rules, INITIAL_RULES);
+  out.middleware = mergeById(p.middleware, INITIAL_MIDDLEWARE);
+  out.autoRules = mergeById(p.autoRules, INITIAL_AUTO_RULES);
+  out.notifyChannels = mergeById(p.notifyChannels, INITIAL_NOTIFY_CHANNELS);
+  out.routeGroups = mergeById(p.routeGroups, INITIAL_ROUTE_GROUPS);
+  out.middlewareOrder = mergeOrder(p.middlewareOrder, INITIAL_MIDDLEWARE.map((m) => m.id));
+  out.middlewareTimeout = mergeTimeout(p.middlewareTimeout, INITIAL_MIDDLEWARE.map((m) => m.id));
+  out.v4Settings = mergeStringMap(p.v4Settings, INITIAL_V4_SETTINGS);
+  out.v4Tabs = mergeTabs(p.v4Tabs, INITIAL_V4_TABS);
+  if (p.profile && typeof p.profile === "object" && !Array.isArray(p.profile)) {
+    out.profile = { ...INITIAL_PROFILE, ...(p.profile as Record<string, unknown>) };
+  }
+  return out as Partial<V4State>;
 }
 
 export const useV4Store = create<V4State>()(
-  persist(
+  persist<V4State, [], [], Partial<V4State>>(
     (set, get) => ({
       theme: "dark",
       sidebarCollapsed: false,
@@ -315,15 +332,18 @@ export const useV4Store = create<V4State>()(
       accountPlatform: "all",
       accountFilter: "all",
       accountQuery: "",
+      accountView: "cards",
+      accountSelected: [],
+      accountAgent: "all",
       quotaPlatform: "all",
       quotaTab: "calendar",
       qPriority: false,
       sessionPlatform: "all",
+      sessionSource: "platform",
       sessionView: "list",
       sessionFilter: "all",
       sessionQuery: "",
-      gwSub: "logs",
-      gwType: "independent",
+      gwSub: "u-ov",
       logPlatform: "all",
       logFilter: "all",
       logQuery: "",
@@ -332,40 +352,21 @@ export const useV4Store = create<V4State>()(
       simOn: false,
       simApplied: false,
       simCandidateId: "night-cheap",
-      v4Tabs: { config: null, automation: null, trust: null },
-      v4Settings: {
-        wbSwitchConfirm: true, wbAutoFallback: true, wbAgentWatch: true, wbCliMode: "env",
-        wbTaskCheckin: true, wbTaskTravel: true, wbTaskRotate: false, wbTaskCredits: true, wbTaskDigest: true,
-        wbAutoCheckin: true, wbAutoTravel: true, wbAutoRotate: false, wbRotateCooldown: "30", wbRotateMinCredits: "100",
-        wbCredentialHealth: true, wbLogRetention: "30", wbCacheSize: "218 MB",
-        traeProxyPort: "8899", traeApiPort: "57894", traeProxyDomains: "*.trae.ai, *.byteintlapi.com",
-        traePath: "C:\\Program Files\\Trae CN\\Trae.exe", traeAutoCheckin: true, traeRefresh: true,
-        traeSkipChecked: true, traeSkipExpired: true, traeRetry: "1", traeLogRetention: "30",
-        qoderProxyCn: "http://127.0.0.1:7890", qoderProxyGlobal: "系统代理", qoderKeepalive: true, qoderCheckin: true,
-      },
+      v4Tabs: INITIAL_V4_TABS,
+      configHighlight: null,
+      v4Settings: INITIAL_V4_SETTINGS,
       rules: INITIAL_RULES,
       middleware: INITIAL_MIDDLEWARE,
       middlewareOrder: INITIAL_MIDDLEWARE.map((m) => m.id),
       middlewareTimeout: Object.fromEntries(INITIAL_MIDDLEWARE.map((m) => [m.id, 50])),
-      routeGroups: [
-        { id: "coding", name: "coding（编程）", enabled: true, strategy: "按健康度 + 缓存粘性", members: ["wb-cn/deepseek-chat", "wb-cn/deepseek-reasoner", "qoder-cn/qwen3-coder-plus"] },
-        { id: "vision", name: "vision（多模态）", enabled: true, strategy: "仅支持视觉的启用模型", members: ["wb-cn/glm-4v-plus"] },
-        { id: "batch", name: "batch（夜间批处理）", enabled: false, strategy: "低成本优先 · 不保缓存粘性", members: ["trae-global/kimi-k2", "wb-cn/deepseek-chat"] },
-      ],
+      routeGroups: INITIAL_ROUTE_GROUPS,
       autoRules: INITIAL_AUTO_RULES,
       autoRuns: [
         { time: "今天 11:20", rule: "额度临期提醒", result: "已发送 · 飞书" },
         { time: "今天 09:55", rule: "路由失败率告警", result: "未触发（失败率 4%）" },
         { time: "昨天 22:14", rule: "路由失败率告警", result: "已发送 · 飞书" },
       ],
-      notifyChannels: [
-        { id: "feishu", name: "飞书（加签）", enabled: true, url: "https://open.feishu.cn/open-apis/bot/v2/hook/••••", last: "今天 11:20 投递成功" },
-        { id: "wecom", name: "企业微信", enabled: false, url: "", last: "从未发送" },
-        { id: "dingtalk", name: "钉钉", enabled: false, url: "", last: "从未发送" },
-        { id: "telegram", name: "Telegram", enabled: false, url: "", last: "从未发送" },
-        { id: "ntfy", name: "ntfy", enabled: false, url: "", last: "从未发送" },
-        { id: "webhook", name: "通用 Webhook", enabled: false, url: "", last: "从未发送" },
-      ],
+      notifyChannels: INITIAL_NOTIFY_CHANNELS,
       profile: INITIAL_PROFILE,
       localProfile: null,
       clients: { "claude-code": "wired", codex: "drifted", opencode: "wired", dsh: "not-wired" },
@@ -430,13 +431,18 @@ export const useV4Store = create<V4State>()(
     }),
     {
       name: "buddy-switch:v4:control-plane",
+      version: 1,
       storage: createJSONStorage(() => localStorage),
+      migrate: migrateV4Persisted,
       partialize: (s) => ({
         theme: s.theme,
         sidebarCollapsed: s.sidebarCollapsed,
         anno: s.anno,
         companion: s.companion,
         activeProject: s.activeProject,
+        accountView: s.accountView,
+        accountSelected: s.accountSelected,
+        accountAgent: s.accountAgent,
         v4Tabs: s.v4Tabs,
         qPriority: s.qPriority,
         v4Settings: s.v4Settings,
@@ -465,7 +471,7 @@ export const useV4Store = create<V4State>()(
         pluginSnapshot: s.pluginSnapshot,
         audit: s.audit,
         accountOverrides: s.accountOverrides,
-        localKeys: s.localKeys,
+        // localKeys 含本地生成的 API Key 明文，仅保留在内存态，不写入 localStorage（A1-07）。
       }),
     },
   ),

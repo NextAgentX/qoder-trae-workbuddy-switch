@@ -25,6 +25,8 @@ pub mod catalog_probe;
 #[cfg(test)]
 mod credential_event;
 pub mod credits_refresh;
+/// A2 §13.5 独立端口纯规划助手（端口知识 / 选号 / 冲突分类；运行时管理器在宿主层）。
+pub mod dedicated;
 /// 模型禁用偏好（P11）：两个出口（`/v1/models` + 调用）共用的唯一判断点。
 pub mod disabled_models;
 pub mod error;
@@ -34,6 +36,8 @@ pub mod external;
 pub mod failover;
 pub mod key_budget;
 pub mod key_usage;
+/// A4-04 · 纯 std 跨进程文件锁（apikey 写路径互斥；桌面 Tauri 与 `buddy-switch serve` 双宿主）。
+pub mod lock;
 pub mod logging;
 /// 网关中间件管线（WP-A，S0 底座）：trait 契约 + 链执行器；空链 no-op。
 pub mod middleware;
@@ -55,6 +59,9 @@ pub mod proxy_kpi;
 pub mod observability;
 // C2 · 路由决策台账接线：把候选快照落进环形 route_decisions.jsonl。
 pub mod route_recording;
+/// 三.7 远程只读：store 层默认 Local 放行（避免本机自锁），Remote 上下文 + 策略开启时
+/// 返回 403 + 稳定 code（policy.remote_readonly）；远程主防线在 server HTTP 中间件。
+pub mod remote_readonly;
 // C5 · 网关健壮性策略面：413 判定 / 超时拆分 / keepalive / 错误信封脱敏。
 /// Qoder 的 OpenAI / Anthropic 兼容网关（**平行第三套实现**，独立端口 57895）。
 pub mod qoder;
@@ -245,12 +252,17 @@ async fn body_limit_envelope(
 /// 判断 `to_bytes` 的错误是否来自「请求体超长被截断」。
 ///
 /// `http-body-util::LengthLimitError` 是 axum 传递依赖、未在 gateway `Cargo.toml`
-/// 直接声明，故不按类型 downcast，改为沿错误链匹配类型名（`…::LengthLimitError`）。
+/// 直接声明，故不按类型 downcast；按错误链上 `Display` 文案识别
+/// （`LengthLimitError` 的文案固定为 `length limit exceeded`）。
+///
+/// ⚠️ 不能用 `std::any::type_name_of_val(err)` 判断：`err` 的类型是 `&dyn Error`，
+/// `type_name_of_val` 泛型参数是 trait object 类型本身（恒为 `dyn Error`），
+/// 拿不到动态具体类型 ⇒ 恒判 false，超限被误报成 400。
 /// 其余底层错误（连接重置 / 中断 / IO）一律视为流读取失败，不归 413。
 fn body_read_hit_limit(error: &axum::Error) -> bool {
     let mut current: Option<&dyn std::error::Error> = Some(error);
     while let Some(err) = current {
-        if std::any::type_name_of_val(err).contains("LengthLimitError") {
+        if err.to_string().contains("length limit exceeded") {
             return true;
         }
         current = err.source();

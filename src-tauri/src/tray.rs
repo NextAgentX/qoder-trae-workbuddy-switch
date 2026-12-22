@@ -342,6 +342,8 @@ fn show_window_now<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let show_succeeded = window.show().is_ok();
         let unminimize_succeeded = window.unminimize().is_ok();
+        // show 后按工作区再夹紧一次（窗口 / 任务栏在运行期变化时，从托盘唤回不落到屏幕外）。
+        crate::window_state::refit(&window);
         let _ = window.set_focus();
         emit_main_window_visible(
             app,

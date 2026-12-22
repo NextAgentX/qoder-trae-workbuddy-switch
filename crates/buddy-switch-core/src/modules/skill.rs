@@ -112,6 +112,18 @@ pub struct SkillImportResult {
     pub identical: bool,
 }
 
+/// 删除 / 卸载一个 skill 的结果（删除前整目录快照到备份区）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDeleteResult {
+    pub region: String,
+    pub dir_name: String,
+    /// 目录已从用户级 skills 目录移除。
+    pub removed: bool,
+    /// 删除前整目录快照路径；备份失败时为 `None`。
+    pub backup: Option<PathBuf>,
+}
+
 // ---------------------------------------------------------------------------
 // 路径
 // ---------------------------------------------------------------------------
@@ -285,14 +297,8 @@ pub fn parse_skill_frontmatter(text: &str) -> Option<SkillFrontmatter> {
 
 /// 解析 YAML 布尔（只认 `true` / `false`，大小写不敏感）；其余返回 `None`。
 fn parse_bool(value: &str) -> Option<bool> {
-    let v = value.trim();
-    if v.eq_ignore_ascii_case("true") {
-        Some(true)
-    } else if v.eq_ignore_ascii_case("false") {
-        Some(false)
-    } else {
-        None
-    }
+    // A4-08：收敛到 modules::jsonutil（语义保持：trim + 大小写不敏感 true/false）。
+    crate::modules::jsonutil::parse_bool_str(value)
 }
 
 /// 由两个字段推导「是否启用 / 是否状态不一致」。
@@ -616,6 +622,46 @@ pub fn set_skill_enabled_for(
         changed,
         backup,
     })
+}
+
+// ---------------------------------------------------------------------------
+// L1.5：删除 / 卸载（先整目录快照，再移除；只动用户级目录）
+// ---------------------------------------------------------------------------
+
+/// 删除一个 skill：先把整目录复制到备份区（备份失败不阻断删除），再移除目录。
+///
+/// 仅作用于该 region 的用户级 skills 目录；程序目录里的内置 skill 不纳管、不可删除。
+pub fn delete_skill_for(region: Region, dir_name: &str) -> Result<SkillDeleteResult, String> {
+    let name = sanitize_dir_name(dir_name)?;
+    let path = skills_dir_for(region).join(&name);
+    let skill_file = path.join(SKILL_FILE);
+    if !skill_file.is_file() {
+        return Err(format!("skill 不存在或缺少 {SKILL_FILE}：{name}"));
+    }
+
+    let backup = backup_skill_dir(region, &name);
+    std::fs::remove_dir_all(&path)
+        .map_err(|e| format!("删除 skill 目录失败（{}）：{e}", path.display()))?;
+
+    Ok(SkillDeleteResult {
+        region: region.as_str().to_string(),
+        dir_name: name,
+        removed: true,
+        backup,
+    })
+}
+
+/// 备份单个 skill 的整目录到 `{store}/backups/skills/{时间戳}/{目录名}/`。
+///
+/// 备份失败**不阻断**删除（返回 `None`）：与 `backup_skill_file` 同一规则。
+fn backup_skill_dir(region: Region, dir_name: &str) -> Option<PathBuf> {
+    let src = skills_dir_for(region).join(dir_name);
+    let dest = config::backup_dir()
+        .join("skills")
+        .join(config::utc_iso())
+        .join(dir_name);
+    copy_dir_recursive(&src, &dest).ok()?;
+    Some(dest)
 }
 
 // ---------------------------------------------------------------------------
@@ -1242,6 +1288,13 @@ pub fn import_skill(region: Option<String>, source_path: &str) -> Result<Value, 
     serde_json::to_value(&result).map_err(|e| format!("序列化导入结果失败：{e}"))
 }
 
+/// `POST /api/skills/delete` —— 删除 / 卸载一个 skill（先整目录快照到备份区）。
+pub fn delete_skill(region: Option<String>, dir_name: &str) -> Result<Value, String> {
+    let region = region_arg(region);
+    let result = delete_skill_for(region, dir_name)?;
+    serde_json::to_value(&result).map_err(|e| format!("序列化删除结果失败：{e}"))
+}
+
 /// `POST /api/skills/open-dir` —— 确保 skills 目录存在，并返回**两宿主共用**的响应载荷。
 ///
 /// 「在文件管理器里打开」是平台相关动作，留在各宿主（`reveal_dir`）；本函数只负责
@@ -1526,6 +1579,37 @@ mod tests {
         let _guard = config::HomeOverrideGuard::set(&home);
         assert!(set_skill_enabled_for(Region::Cn, "../escape", false).is_err());
         assert!(set_skill_enabled_for(Region::Cn, "a/b", false).is_err());
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // ---- 删除 / 卸载 ----
+
+    #[test]
+    fn delete_skill_snapshots_then_removes_dir() {
+        let home = temp_home("delete");
+        let _guard = config::HomeOverrideGuard::set(&home);
+        write_skill(Region::Cn, "demo", "---\nname: demo\n---\n正文\n");
+
+        let result = delete_skill_for(Region::Cn, "demo").expect("删除成功");
+        assert!(result.removed);
+        let backup = result.backup.expect("删除前必须整目录快照");
+        assert!(backup.join(SKILL_FILE).is_file(), "备份里应保留 SKILL.md");
+        assert!(!skills_dir_for(Region::Cn).join("demo").exists(), "目录必须已移除");
+
+        // 再次删除 ⇒ 报错，且不得新造备份目录。
+        assert!(delete_skill_for(Region::Cn, "demo").is_err());
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn delete_rejects_missing_and_traversal_names() {
+        let home = temp_home("delete-traversal");
+        let _guard = config::HomeOverrideGuard::set(&home);
+        assert!(delete_skill_for(Region::Global, "ghost").is_err());
+        assert!(delete_skill_for(Region::Cn, "../escape").is_err());
+        assert!(delete_skill_for(Region::Cn, "a\\b").is_err());
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
     }

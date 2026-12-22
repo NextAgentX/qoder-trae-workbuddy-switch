@@ -31,6 +31,7 @@
 
 pub mod apikey;
 pub mod config;
+pub mod platform_projection;
 pub mod routes;
 pub mod state;
 
@@ -45,6 +46,9 @@ pub use config::{
     DEFAULT_STICKY_TTL_MS, DEFAULT_UNIFIED_PORT,
 };
 pub use state::UnifiedGatewayState;
+pub use routes::{
+    usage_breakdown_from_sse_tail, usage_total_from_sse_tail, SseUsageBreakdown,
+};
 
 use crate::{GatewayHandle, GatewayProduct};
 
@@ -221,23 +225,62 @@ pub mod admin {
         groups
     }
 
+    /// 平台稳定标识：`wb` / `trae` / `qoder` / `external`（前端按它分组与决定可用操作）。
+    ///
+    /// 由 target 前缀派生（`wb-cn` → `wb` …），不引入新的作用域枚举。
+    fn platform_slug(target: &str) -> &'static str {
+        match target {
+            t if t.starts_with("wb-") => "wb",
+            t if t.starts_with("trae-") => "trae",
+            t if t.starts_with("qoder-") => "qoder",
+            _ => "external",
+        }
+    }
+
+    /// 把各产品线账号行归并到**同一套规范字段**（向后兼容：原有字段全部保留）。
+    ///
+    /// 三产品线视图已经各自给了 `status` / `cooling` / `disabled` / `excluded`，
+    /// 这里只做两件事：① 补齐缺失的规范布尔位（缺省 `false`，不拿 status 反推覆盖原值）；
+    /// ② 把 `needsRelogin` / `needs_relogin` 两种写法、Qoder 的 `authDead` 归并出一个
+    /// `needsRelogin`。状态文案仍以 `status` 为准（排除 > 禁用 > 冷却 的优先级由各产品视图给出）。
+    fn normalize_account_row(row: Value) -> Value {
+        let mut object = match row {
+            Value::Object(map) => map,
+            other => return other,
+        };
+        let status = object.get("status").and_then(Value::as_str).unwrap_or("available");
+        let as_bool = |key: &str| object.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let disabled = as_bool("disabled");
+        let excluded = as_bool("excluded");
+        let cooling = as_bool("cooling");
+        let needs_relogin = as_bool("needsRelogin") || as_bool("needs_relogin") || as_bool("authDead");
+        object.insert("status".to_string(), json!(status));
+        object.insert("disabled".to_string(), json!(disabled));
+        object.insert("excluded".to_string(), json!(excluded));
+        object.insert("cooling".to_string(), json!(cooling));
+        object.insert("needsRelogin".to_string(), json!(needs_relogin));
+        Value::Object(object)
+    }
+
     /// 组装一个池对象 —— **唯一形状构造点**（两处宿主只调 [`pool_overview_payload`]，不各自拼装）。
     ///
     /// 计数从摘要对象**摊平**到顶层（`total` / `available` / `cooling` / `disabled` /
     /// `expired` / `zero_credits` / `total_credits`，Qoder 另有 `model_cooling`）；
-    /// 账号行由三条产品线既有视图**原样透出**（同一张共用池卡的形状，见各自的
-    /// `status_list` / `accounts_view`）—— `credits: null` 必须保持 `null`：
-    /// 0 会被读成「这个账号没额度了」，而真相是「不可知」（前端渲染成「—」）。
+    /// 账号行先经 [`normalize_account_row`] 归并到统一字段，再由前端按同一套列渲染 ——
+    /// `credits: null` 必须保持 `null`：0 会被读成「这个账号没额度了」，而真相是「不可知」。
     pub fn pool_object(
         target: &str,
         namespaces: &[&'static str],
         summary: Value,
         accounts: Vec<Value>,
     ) -> Value {
+        let platform = platform_slug(target);
+        let normalized: Vec<Value> = accounts.into_iter().map(normalize_account_row).collect();
         let mut object = serde_json::Map::new();
         object.insert("target".to_string(), json!(target));
+        object.insert("platform".to_string(), json!(platform));
         object.insert("namespaces".to_string(), json!(namespaces));
-        object.insert("accounts".to_string(), json!(accounts));
+        object.insert("accounts".to_string(), json!(normalized));
         if let Value::Object(counts) = summary {
             for (key, value) in counts {
                 object.insert(key, value);
@@ -430,6 +473,50 @@ pub mod admin {
         let pool = pools.entry(region).or_default();
         pool.sync_for(region);
         (pool.summary(now), pool.accounts_view(now))
+    }
+
+    // ─────────────────── 请求日志聚合（跨三产品线日志环的只读投影）───────────────────
+    //
+    // 统一网关**不另建日志环**：统一入口的请求经 `routes::dispatch_with_fallback` 进入
+    // 三条产品线既有的中继实现，中继层已把每条请求写进对应产品的 `RequestLog`
+    // （`RequestMeta.key_scope = "unified"` 标记统一入口来源，见 `logging.rs`）。
+    // 管理面若只读 WB 环（`get_gateway_logs`），Trae / Qoder 命名空间的请求在 v4
+    // 「请求日志」子视图里整体消失 —— 这正是独立网关并入统一网关后要补的缺口。
+    // 本组函数把三个环**合并排序**成一份只读投影：不重复记录、不改变各产品环，
+    // 桌面端与 server 两处宿主共用同一构造点（与 pool_overview 同纪律）。
+
+    /// 合并 WB / Trae / Qoder 三个日志环并按 `ts` **倒序**（**纯函数**）。
+    ///
+    /// 缺 `ts` 的旧条目按 0 参与排序（稳定排在最后）；同 `ts` 保持入参顺序
+    /// （WB → Trae → Qoder），`sort_by` 是稳定排序。
+    pub fn merge_log_lists(wb: Vec<Value>, trae: Vec<Value>, qoder: Vec<Value>) -> Vec<Value> {
+        let mut merged = Vec::with_capacity(wb.len() + trae.len() + qoder.len());
+        merged.extend(wb);
+        merged.extend(trae);
+        merged.extend(qoder);
+        merged.sort_by(|a, b| {
+            let ta = a.get("ts").and_then(Value::as_i64).unwrap_or(0);
+            let tb = b.get("ts").and_then(Value::as_i64).unwrap_or(0);
+            tb.cmp(&ta)
+        });
+        merged
+    }
+
+    /// `GET /api/unified-gateway/logs` 的响应体：`{ "logs": [ …三产品环合并倒序… ] }`。
+    ///
+    /// 三个环都是进程内 `Arc<RequestLog>`（与 `get_gateway_logs` /
+    /// `get_trae_gateway_logs` / `get_qoder_gateway_logs` 同源），这里只做跨环聚合。
+    /// 统一入口与独立兼容端口的请求都在环内（按 `keyScope` 区分来源），
+    /// 因此本投影同时覆盖「统一网关 57892」与保留的独立兼容入口。
+    pub fn logs_payload() -> Value {
+        let wb = <crate::WbGateway as crate::GatewayProduct>::shared_state().log.list();
+        let trae = <crate::trae::TraeGateway as crate::GatewayProduct>::shared_state()
+            .log
+            .list();
+        let qoder = <crate::qoder::QoderGateway as crate::GatewayProduct>::shared_state()
+            .log
+            .list();
+        json!({ "logs": merge_log_lists(wb, trae, qoder) })
     }
 }
 
@@ -971,5 +1058,40 @@ mod tests {
         };
         assert!(error.to_string().contains("监听地址无效"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 三产品日志环合并必须：① 不丢条目；② 按 `ts` 倒序；③ 缺 `ts` 的旧条目兜底排尾。
+    #[test]
+    fn merge_log_lists_merges_three_rings_and_sorts_desc() {
+        let wb = vec![
+            serde_json::json!({ "ts": 100, "model": "wb-old" }),
+            serde_json::json!({ "ts": 300, "model": "wb-new" }),
+        ];
+        let trae = vec![serde_json::json!({ "ts": 200, "model": "trae" })];
+        let qoder = vec![serde_json::json!({ "ts": 400, "model": "qoder" })];
+
+        let merged = admin::merge_log_lists(wb, trae, qoder);
+        let ts: Vec<i64> = merged
+            .iter()
+            .map(|entry| entry["ts"].as_i64().expect("测试条目都带 ts"))
+            .collect();
+        assert_eq!(ts, vec![400, 300, 200, 100], "必须按 ts 倒序合并");
+        assert_eq!(merged.len(), 4, "三个环的条目一条都不能丢");
+    }
+
+    /// 空环 / 缺 `ts` 条目不报错，缺字段条目按 0 稳定排在有 ts 条目之后。
+    #[test]
+    fn merge_log_lists_tolerates_empty_rings_and_missing_ts() {
+        let merged = admin::merge_log_lists(
+            vec![serde_json::json!({ "model": "legacy-no-ts" })],
+            vec![],
+            vec![serde_json::json!({ "ts": 1, "model": "qoder" })],
+        );
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0]["ts"].as_i64(), Some(1), "有 ts 的条目在前");
+        assert!(
+            merged[1].get("ts").is_none(),
+            "缺 ts 的旧条目保留原样（不伪造时间戳）"
+        );
     }
 }

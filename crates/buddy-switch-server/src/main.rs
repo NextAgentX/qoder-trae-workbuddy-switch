@@ -24,12 +24,20 @@
 mod api;
 // 管理面的来源校验（Host / Origin / Content-Type）。**必须在 `api::router()` 之前装载策略。**
 mod api_guard;
+// A4-06：带稳定 code 的 JSON 错误信封（保留既有 error 键，追加 code）。
+mod error_envelope;
+// A4-01：server 通道导出到路径的纵深防御（允许根白名单 / 符号链接 / 后缀校验）。
+mod export_path_guard;
 mod gateway_host;
 // Qoder 网关（第三个平台，默认 57895）：独立端口，不与另三个 merge（axum 同路径 merge 会 panic）。
 mod qoder_gateway_host;
 mod trae_gateway_host;
 // 统一网关（第三个产品线，默认 57892）：跨产品线的单一入口 —— 独立端口，不与另两个 merge。
 mod unified_gateway_host;
+// A2 §13.5 供应商独立端口运行时（回环 axum 监听 + 统一 Key 鉴权 + 裸模型名代理）。
+mod dedicated_port;
+// 三.7 远程只读守卫（v4_policies.remoteReadonly.enabled 时拦截远程写请求，403 + code + 审计）。
+mod remote_readonly;
 
 use serde_json::json;
 
@@ -524,6 +532,59 @@ async fn main() {
     }
 }
 
+/// models.dev 启动同步日志级别（与 [`runtime_log`] 的 info/warn 对应，
+/// 但不直接依赖全局日志状态，便于纯函数单测）。
+///
+/// 注：core 把网络 / 解析失败包成 `ok:false`（走 Warn）；只有 helper 极端返回
+/// `Err(String)` 时在 spawn 里直接走 `runtime_log::error`，不经过本纯函数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelsDevStartupLogLevel {
+    Info,
+    Warn,
+}
+
+/// models.dev 启动同步结果 → 运行日志级别 + 文案（纯函数，不碰磁盘 / 网络 / 全局日志）。
+///
+/// 分支与桌面宿主 `src-tauri/src/lib.rs` 启动同步块保持一致：
+/// - `skipped=true`（core 判定 disabled / fresh）→ Info，带 `reason`（缺省 `fresh`）；
+/// - `ok=true` 且未跳过（实际同步完成）→ Info，带 `imported` / `changed`（缺省 0）；
+/// - 其余（core 把网络 / 解析失败包成 `ok:false`）→ Warn，带 `lastError`；
+/// - 字段缺失时用安全默认值，绝不 panic。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelsDevStartupLog {
+    level: ModelsDevStartupLogLevel,
+    message: String,
+}
+
+fn format_models_dev_startup_log(value: &serde_json::Value) -> ModelsDevStartupLog {
+    if value.get("skipped").and_then(|v| v.as_bool()) == Some(true) {
+        let reason = value
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("fresh");
+        return ModelsDevStartupLog {
+            level: ModelsDevStartupLogLevel::Info,
+            message: format!("启动同步跳过（{reason}）"),
+        };
+    }
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let imported = value.get("imported").and_then(|v| v.as_i64()).unwrap_or(0);
+        let changed = value.get("changed").and_then(|v| v.as_i64()).unwrap_or(0);
+        return ModelsDevStartupLog {
+            level: ModelsDevStartupLogLevel::Info,
+            message: format!("启动同步完成：导入 {imported} 条，变更 {changed} 条"),
+        };
+    }
+    let last_error = value
+        .get("lastError")
+        .and_then(|v| v.as_str())
+        .unwrap_or("同步返回 ok=false");
+    ModelsDevStartupLog {
+        level: ModelsDevStartupLogLevel::Warn,
+        message: last_error.to_string(),
+    }
+}
+
 async fn serve(args: &[String]) {
     let port = resolve_port(args, std::env::var(BUDDY_SWITCH_PORT_ENV).ok().as_deref());
     let host = resolve_host(args, std::env::var(BUDDY_SWITCH_HOST_ENV).ok().as_deref());
@@ -600,6 +661,27 @@ async fn serve(args: &[String]) {
 
     spawn_background_loops();
 
+    // V17 · models.dev 启动级自动同步（后台 tokio::spawn、静默、绝不阻断 webui）。
+    // 与桌面端同一 core helper（`usage_stats::models_dev_startup_sync`）；固定 force=false，
+    // core 内部尊重 autoSyncEnabled=false 与 6h 新鲜窗口，显式关闭 / 新鲜时直接 skip 不触网。
+    // 网络 / 解析失败由 core 包成 ok:false（这里只写运行日志）；helper 极端 Err 走 error 级。
+    tokio::spawn(async {
+        match buddy_switch_core::modules::usage_stats::models_dev_startup_sync().await {
+            Ok(value) => {
+                let log = format_models_dev_startup_log(&value);
+                match log.level {
+                    ModelsDevStartupLogLevel::Info => {
+                        runtime_log::info("models-dev-sync", log.message)
+                    }
+                    ModelsDevStartupLogLevel::Warn => {
+                        runtime_log::warn("models-dev-sync", log.message)
+                    }
+                }
+            }
+            Err(error) => runtime_log::error("models-dev-sync", error),
+        }
+    });
+
     // P15 · 外部 Agent hook 接收端（与桌面宿主 `src-tauri/src/lib.rs` 同款）。
     // ★ 只绑 `127.0.0.1:57893`，**事件驱动**（不是周期任务 ⇒ 不进 `background.rs` 的注册表）。
     // ★ 起不来（端口被占 / 桌面版已持有）**不阻断 webui** —— 两者同时跑时只有一处能收，
@@ -665,6 +747,9 @@ async fn serve(args: &[String]) {
             runtime_log::error("unified-gateway", format!("启动失败: {error}"));
         }
     }
+
+    // A2 §13.5：按台账为 enabled + dedicatedPort 的供应商起回环独立监听（失败隔离，不阻断 webui）。
+    dedicated_port::spawn_startup();
 
     axum::serve(listener, app).await.unwrap();
 }
@@ -985,5 +1070,66 @@ mod tests {
         let empty = snapshot_from_root(&json!({}));
         assert!(empty["uid"].is_null());
         assert!(empty["nickname"].is_null());
+    }
+
+    // -----------------------------------------------------------------------
+    // models.dev 启动同步日志格式化（纯函数；skipped / ok / 失败 / 字段缺失）
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn models_dev_startup_log_skipped_uses_info_with_reason() {
+        let disabled = format_models_dev_startup_log(&json!({
+            "ok": true,
+            "skipped": true,
+            "reason": "disabled",
+        }));
+        assert_eq!(disabled.level, ModelsDevStartupLogLevel::Info);
+        assert_eq!(disabled.message, "启动同步跳过（disabled）");
+
+        // reason 缺失时回落 fresh，不得 panic。
+        let missing_reason = format_models_dev_startup_log(&json!({ "skipped": true }));
+        assert_eq!(missing_reason.level, ModelsDevStartupLogLevel::Info);
+        assert_eq!(missing_reason.message, "启动同步跳过（fresh）");
+    }
+
+    #[test]
+    fn models_dev_startup_log_success_uses_info_with_counts() {
+        let ok = format_models_dev_startup_log(&json!({
+            "ok": true,
+            "skipped": false,
+            "imported": 12,
+            "changed": 3,
+        }));
+        assert_eq!(ok.level, ModelsDevStartupLogLevel::Info);
+        assert_eq!(ok.message, "启动同步完成：导入 12 条，变更 3 条");
+
+        // imported / changed 缺失时按 0 处理。
+        let missing_counts = format_models_dev_startup_log(&json!({ "ok": true }));
+        assert_eq!(missing_counts.level, ModelsDevStartupLogLevel::Info);
+        assert_eq!(missing_counts.message, "启动同步完成：导入 0 条，变更 0 条");
+    }
+
+    #[test]
+    fn models_dev_startup_log_failure_uses_warn_with_last_error() {
+        let failed = format_models_dev_startup_log(&json!({
+            "ok": false,
+            "skipped": false,
+            "lastError": "network timeout",
+        }));
+        assert_eq!(failed.level, ModelsDevStartupLogLevel::Warn);
+        assert_eq!(failed.message, "network timeout");
+
+        // ok=false 但缺 lastError 时给兜底文案。
+        let missing_error = format_models_dev_startup_log(&json!({ "ok": false }));
+        assert_eq!(missing_error.level, ModelsDevStartupLogLevel::Warn);
+        assert_eq!(missing_error.message, "同步返回 ok=false");
+    }
+
+    #[test]
+    fn models_dev_startup_log_empty_object_defaults_to_warn() {
+        // 字段全缺（异常信封）也必须安全落到 Warn 兜底，不 panic、不产生空消息。
+        let empty = format_models_dev_startup_log(&json!({}));
+        assert_eq!(empty.level, ModelsDevStartupLogLevel::Warn);
+        assert_eq!(empty.message, "同步返回 ok=false");
     }
 }

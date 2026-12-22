@@ -1,6 +1,6 @@
 [package]
 name = "buddy-switch-rust"
-version = "2026.12.171100"
+version = "2026.12.211808"
 description = "BuddySwitch —— WorkBuddy 账号切换工具（Rust/Tauri 版）"
 authors = ["NextAgentX"]
 edition = "2021"
@@ -37,7 +37,14 @@ buddy-switch-vault = { path = "../crates/buddy-switch-vault" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
+# A2 §13.5 供应商独立端口：回环 axum 监听 + 上游转发（版本与 buddy-switch-gateway 对齐）。
+axum = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# 第四轮任务②a：SSE 转发流用 stream::unfold 边透传边累积 tail（版本已在 Cargo.lock）。
+futures-util = "0.3"
+# 第五轮任务⑤：FX fetchedAt 严格 UTC RFC3339 秒精度（core 已以同版本使用，离线可编译）。
+chrono = "0.4"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2.7.2"
 

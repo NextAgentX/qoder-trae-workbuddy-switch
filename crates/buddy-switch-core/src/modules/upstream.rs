@@ -489,6 +489,8 @@ impl UpstreamClient {
     }
 
     /// 在指定客户端上执行通用出站（账号独立出口复用同一套结果分类）。
+    // 入参对应一次出站请求的显式要素（客户端 / URL / 头 / 体 / 信号 / UA / 方法），局部放行 too_many_arguments。
+    #[allow(clippy::too_many_arguments)]
     async fn forward_with_method_on(
         &self,
         http: &reqwest::Client,

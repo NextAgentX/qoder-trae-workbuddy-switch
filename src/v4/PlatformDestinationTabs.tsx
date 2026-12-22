@@ -1,12 +1,23 @@
 import { useShallow } from "zustand/react/shallow";
 import type { ReactNode } from "react";
 
+import * as api from "@/lib/api";
 import { useT } from "@/lib/i18n";
-import { sectionsForDestination, type PlatformPluginDestination } from "@/lib/platforms/feature-plugin";
+import {
+  agentsForDestination,
+  sectionsForDestination,
+  type PlatformFeaturePlugin,
+  type PlatformPluginDestination,
+} from "@/lib/platforms/feature-plugin";
+import type { Product } from "@/lib/platforms/registry";
 import { getPlatformFeaturePlugin } from "@/plugins/platforms";
+import { AGENT_PLUGINS } from "./features/plugins/agent-plugins";
+import { useAgentPluginStore } from "./features/plugins/useAgentPluginStore";
+import { AgentLogo } from "./features/plugins/AgentLogo";
 import { Icon, PageHead } from "./ui";
 import { useV4Store } from "./store";
 import { platformSectionNode } from "./PlatformSections";
+import { RealPlatformSection } from "./RealPlatformSections";
 
 export interface GenericSection {
   id: string;
@@ -14,16 +25,22 @@ export interface GenericSection {
   node: ReactNode;
 }
 
-const PLATFORMS = [
-  { product: "workbuddy" as const, name: "WorkBuddy", short: "WB", features: 17 },
-  { product: "trae" as const, name: "Trae", short: "TR", features: 10 },
-  { product: "qoder" as const, name: "Qoder", short: "QD", features: 6 },
-];
-
 const DEST_LABEL: Record<string, string> = { config: "配置与接入", automation: "自动化", trust: "隐私与安全" };
 
+interface PlatformEntry {
+  product: Product;
+  name: string;
+  plugin: PlatformFeaturePlugin | undefined;
+  sections: ReturnType<typeof sectionsForDestination>;
+}
+
+/** 选择器 tab 文案：名称 + 分区数（放 title / aria-label，logo 不叠功能文字）。 */
+function tabLabel(name: string, sectionCount: number): string {
+  return `${name} · ${sectionCount} 个分区`;
+}
+
 export function PlatformDestinationTabs({
-  dest, generic, title, subtitle, eyebrow, anno, actions,
+  dest, generic, title, subtitle, eyebrow, anno, actions, actionsForActive,
 }: {
   dest: PlatformPluginDestination;
   generic: GenericSection[];
@@ -32,15 +49,23 @@ export function PlatformDestinationTabs({
   eyebrow?: ReactNode;
   anno?: ReactNode;
   actions?: ReactNode;
+  /** 按当前选中的 Agent / 通用分区动态生成页头动作（如仅在「自动化规则」分区显示主按钮）。 */
+  actionsForActive?: (activeKey: string | null) => ReactNode;
 }) {
   const t = useT();
   const store = useV4Store(useShallow((s) => ({ set: s.set, v4Tabs: s.v4Tabs, anno: s.anno })));
+  const enabled = useAgentPluginStore(useShallow((s) => s.enabled));
 
-  const platforms = PLATFORMS.map((platform) => ({
-    ...platform,
-    plugin: getPlatformFeaturePlugin(platform.product),
-    sections: sectionsForDestination(getPlatformFeaturePlugin(platform.product), dest),
-  })).filter((platform) => platform.sections.length > 0);
+  // 动态派生：列出所有声明了该目的地功能集、且未被关闭的 Agent 插件；
+  // 只有真正贡献了分区的插件才进入选择器（关闭插件开关即消失，不造假分区）。
+  const platforms: PlatformEntry[] = agentsForDestination(AGENT_PLUGINS, enabled, dest)
+    .map((agent) => {
+      const product = agent.id as Product;
+      const plugin = getPlatformFeaturePlugin(product);
+      const sections = sectionsForDestination(plugin, dest);
+      return { product, name: agent.name, plugin, sections };
+    })
+    .filter((entry) => entry.sections.length > 0);
 
   const genericIds = generic.map((g) => g.id);
   let active: string | null = null;
@@ -73,6 +98,7 @@ export function PlatformDestinationTabs({
     : (activePlatform?.sections ?? []).map((s) => ({ key: `p:${activePlatform?.product}:${s.id}`, label: t(s.labelKey) }));
 
   const annoText = typeof anno === "string" ? anno : undefined;
+  const headActions = actionsForActive ? actionsForActive(active) : actions;
 
   return (
     <div data-role={`${dest}-page`} data-destination={dest}>
@@ -81,18 +107,18 @@ export function PlatformDestinationTabs({
         anno={store.anno ? annoText : undefined}
         title={title}
         subtitle={subtitle}
-        actions={actions}
+        actions={headActions}
       />
 
       {!isGeneric && activePlatform ? (
         <div className="v4-plugin-hero" data-role="plugin-contrib">
-          <div className="v4-plugin-mark">{activePlatform.short}</div>
+          <AgentLogo id={activePlatform.product} size="card" title={activePlatform.name} />
           <div style={{ minWidth: 0, flex: "1 1 260px" }}>
-            <b>{activePlatform.name} 平台插件 <span className="chip ok">已注册</span> <span className="chip outline">页内平台分类</span></b>
-            <small>由平台插件向「{DEST_LABEL[dest]}」页贡献本平台分区；只在页内按平台切换，不接管整个目的地，也不作为全局上下文。</small>
+            <b>{activePlatform.name} Agent 插件 <span className="chip ok">已注册</span> <span className="chip outline">Agent 分区</span></b>
+            <small>由 {activePlatform.name} Agent 插件贡献「{DEST_LABEL[dest]}」分区；顶部 Agent 选择器只列有对应功能集的 Agent，不接管整个目的地，也不作为全局上下文。</small>
           </div>
           <div className="v4-hero-meta">
-            <span className="v4-status-pill"><i />{activePlatform.features} 项 ready</span>
+            <span className="v4-status-pill"><i />{activePlatform.sections.length} 项 ready</span>
             <span className="chip outline mono">features[] · platform tab</span>
           </div>
         </div>
@@ -100,8 +126,8 @@ export function PlatformDestinationTabs({
         <div className="v4-plugin-hero" data-role="generic-contrib">
           <div className="v4-plugin-mark">内核</div>
           <div style={{ minWidth: 0, flex: "1 1 260px" }}>
-            <b>通用能力 <span className="chip ok">跨平台常驻</span> <span className="chip outline">内核提供</span></b>
-            <small>与平台无关的「{DEST_LABEL[dest]}」能力：所有平台共享同一份内核实现，默认聚合展示，不需要先选平台。</small>
+            <b>通用能力 <span className="chip ok">对所有 Agent 生效</span> <span className="chip outline">内核提供</span></b>
+            <small>与具体 Agent 无关的「{DEST_LABEL[dest]}」能力：所有 Agent 共享同一份内核实现，常驻可用，不需要先选 Agent。</small>
           </div>
           <div className="v4-hero-meta">
             <span className="v4-status-pill"><i />{generic.length} 项通用分区</span>
@@ -112,8 +138,8 @@ export function PlatformDestinationTabs({
 
       <div className="v4-subnav" data-role="v4-subnav">
         <div className="v4-subgroup" data-role="nav-group-platforms">
-          <div className="v4-subcap"><span>平台设置 · 页内分类</span><span className="chip outline">只列有贡献的平台</span></div>
-          <div className="v4-subtabs" role="tablist" aria-label="页内平台分类">
+          <div className="v4-subcap"><span>Agent</span><span className="chip outline">只列有对应功能集的 Agent</span></div>
+          <div className="v4-subtabs" role="tablist" aria-label="Agent 选择">
             {platforms.map((p) => (
               <button
                 key={p.product}
@@ -121,11 +147,14 @@ export function PlatformDestinationTabs({
                 className="v4-subtab"
                 role="tab"
                 aria-selected={!isGeneric && activePlatform?.product === p.product}
+                title={tabLabel(p.name, p.sections.length)}
+                aria-label={tabLabel(p.name, p.sections.length)}
                 data-plugin-tab={p.product}
                 data-act={`v4-platform|${dest}:${p.product}`}
                 onClick={() => select(`p:${p.product}:${p.sections[0].id}`)}
               >
-                <span className="dot-mini" /><span>{p.name}</span><span className="chip-count">{p.sections.length}</span>
+                <AgentLogo id={p.product} size="bar" title={tabLabel(p.name, p.sections.length)} />
+                <span className="chip-count">{p.sections.length}</span>
               </button>
             ))}
             <button
@@ -143,8 +172,8 @@ export function PlatformDestinationTabs({
         </div>
         <div className="v4-subgroup" data-role="nav-group-sections">
           <div className="v4-subcap">
-            <span>{isGeneric ? "通用能力分区" : `${activePlatform?.name ?? ""} · 分区`}</span>
-            <span className="chip">{isGeneric ? "内核常驻" : "平台插件贡献"}</span>
+            <span>{isGeneric ? "通用能力 · 常驻" : `${activePlatform?.name ?? ""} · ${DEST_LABEL[dest]}分区`}</span>
+            <span className="chip">{isGeneric ? "对所有 Agent 生效" : "Agent 插件贡献"}</span>
           </div>
           <div className="v4-subtabs" role="tablist" aria-label="当前分组分区">
             {sectionItems.map((it) => (
@@ -167,7 +196,7 @@ export function PlatformDestinationTabs({
 
       {!isGeneric && activePlatform && activeSection ? (
         <div data-role="platform-section" data-plugin={activePlatform.product} data-section={activeSection.id}>
-          {platformSectionNode(activePlatform.product, dest, activeSection.id) ?? <FallbackSection component={activeSection.component} />}
+          {api.isDemoMode() ? (platformSectionNode(activePlatform.product, dest, activeSection.id) ?? <FallbackSection component={activeSection.component} />) : <RealPlatformSection product={activePlatform.product} dest={dest} sectionId={activeSection.id} />}
         </div>
       ) : null}
 
@@ -183,7 +212,7 @@ export function PlatformDestinationTabs({
 function FallbackSection({ component: Component }: { component: React.ComponentType }) {
   return (
     <div className="v4-fallback-section">
-      <div className="notice"><Icon name="info" size={13} /> 该分区由平台插件声明，当前复用现有组件渲染。</div>
+      <div className="notice"><Icon name="info" size={13} /> 该分区由 Agent 插件声明，当前复用现有组件渲染。</div>
       <Component />
     </div>
   );

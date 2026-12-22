@@ -8,8 +8,9 @@
 //   ② src/lib/api.ts(+ src/lib/api/*.ts)  —— ROUTES 表的键名与 { method, path }
 //   ③ crates/buddy-switch-server/src/api.rs   —— 路由表的 path + method（跨语言，编译器无法互校）
 //   ④ src-tauri/src/lib.rs                 —— invoke_handler 登记的命令名
-//   ⑤ src/lib/screenshot-demo.ts           —— screenshotDemoResponse 的 switch case 分支
-//                                             （须覆盖 DEMO_READ_COMMANDS 的每个只读命令）
+//   ⑤ src/lib/screenshot-demo.ts + src/lib/demo/**/*.ts —— screenshotDemoResponse switch / 域模块 case
+//                                             （须覆盖 DEMO_READ_COMMANDS 的每个 demo 可响应命令；
+//                                              该集合历史命名为 READ，实际含内存态模拟写命令）
 //
 // 任一处漂移，症状都是「构建全绿，但某端静默失效」（桌面端 command not found /
 // webui 抛「暂不支持」/ method 写反打到错的 handler / 演示模式运行时报缺只读数据）。
@@ -19,14 +20,18 @@
 // （`body.get("config").unwrap_or(&body)`），且 body 形状在源码里没有机器可读的声明，
 // 无法用稳健的静态规则校验——强行用脆弱正则只会降低整条护栏的可信度，故不做。
 //
-//   ⑥ src-tauri/src/commands.rs  —— 桌面端命令的**参数名**（见第 7 条校验）
+//   ⑥ src-tauri/src/commands.rs  —— 桌面端命令的**参数名**（见第 7 / 12 条校验）
 //
-// 第 7 条只覆盖一个**可机检**的子集：签名里除 Tauri 注入参数外**只剩一个 `Value` 参数**
+// Tauri v2 默认按 **camelCase** 把 JS 载荷键映射到 Rust snake_case 形参（无需
+// `rename_all`；`#[tauri::command(rename_all = "snake_case")]` 才是例外）。因此第 12 条
+// 把 TS 对象字面量键（camelCase）与 Rust 形参（snake_case→camelCase）做集合比对。
+//
+// 第 7 条覆盖一个**可机检**的子集：签名里除 Tauri 注入参数外**只剩一个 `Value` 参数**
 // 的命令。Tauri 按参数名从 invoke 载荷里取值，前端平铺传参就会报
 // `missing required key <参数名>`（真踩过：`trae_switch_account` 平铺传 `userId/launch/…`，
 // 报 `missing required key options`，而 webui 通道因为 `body.get("options").unwrap_or(body)`
 // 能容忍平铺 —— 于是「浏览器里好用、桌面端点不动」）。这类命令的参数名与形状是**单一、
-// 机器可读**的，因此可以硬校验；其余多参数命令仍不做（那才需要脆弱的正则）。
+// 机器可读**的，因此可以硬校验；其余多参数命令由第 12 条做键集合比对。
 //
 // 用法：node scripts/check-api-contract.cjs   （npm run check:api）
 
@@ -39,7 +44,16 @@ const API_TS = path.join(ROOT, "src", "lib", "api.ts");
 // （api.ts）与目录内全部 .ts 拼起来当作同一份源码，否则拆出去的 call()/ROUTES/
 // ALIASES/DEMO_READ_COMMANDS 会从扫描视野里消失，护栏静默失效。
 const API_DIR = path.join(ROOT, "src", "lib", "api");
+// A3-02：call/httpCall/invoke 提取的额外扫描根。v4 全部经 `api.*` 包装、pages/components
+// 当前也零裸调用；把它们纳入扫描是为了让未来在这些目录新增裸调用时门禁同样可见（开启即绿）。
+const EXTRA_CALL_SCAN_DIRS = [
+  path.join(ROOT, "src", "v4"),
+  path.join(ROOT, "src", "pages"),
+  path.join(ROOT, "src", "components"),
+];
 const SCREENSHOT_DEMO_TS = path.join(ROOT, "src", "lib", "screenshot-demo.ts");
+/** A3-15a：screenshot-demo 按域拆分后的模块目录（case 处理器 / 注册表）。 */
+const DEMO_DIR = path.join(ROOT, "src", "lib", "demo");
 const SERVER_RS = path.join(ROOT, "crates", "buddy-switch-server", "src", "api.rs");
 const TAURI_LIB_RS = path.join(ROOT, "src-tauri", "src", "lib.rs");
 const TAURI_COMMANDS_RS = path.join(ROOT, "src-tauri", "src", "commands.rs");
@@ -52,6 +66,15 @@ const CORE_PRODUCT_RS = path.join(
   "modules",
   "product.rs",
 );
+
+// A3-01：服务端 handler 的 scope 读取若由公共 helper 统一完成，在此显式登记 helper 名。
+// 登记前提：helper 内部确实调用 resolve_scope_param / query_value("scope") / body.get("scope")。
+// 第 8 条逐 handler 检查时，命中「直接读 scope」或「调用已登记 helper」均算通过。
+const SCOPE_READ_HELPERS = new Set([
+  "trae_variant_from_scope_query", // api.rs:1279，内部 resolve_scope_param(query_value(query, "scope"))
+  "qoder_region_from_query", // api.rs:10034，内部 resolve_scope_param(query_value(query, "scope"))
+  "qoder_region_from_body", // api.rs:10040，内部 resolve_scope_param(body.get("scope"))
+]);
 
 // 第 7 条校验的豁免表。留空是**有意**的：目前所有「单 Value 参数」命令都能用对象
 // 字面量调用，豁免项一旦出现，说明出现了需要人工判断的形态，应在评审时说明理由。
@@ -72,6 +95,16 @@ const ROUTE_EXEMPT_COMMANDS = new Set([
   "set_app_prefs",
   "get_launch_at_login_enabled",
   "set_launch_at_login_enabled",
+  // A2 独立端口状态：桌面 Tauri 命令（无 server 路由）；webui 由 gateway_providers_list
+  // 的 dedicatedStatus 投影承载，wrapper 内 isWebui() 早退返回 {}（见 api/providers.ts）。
+  "dedicated_port_status",
+  // v17 V3 Agent 会话「在终端中续跑」：桌面专属 Tauri 命令（无 server 路由；web 模式浏览器
+  // 无法在本机起终端，保持复制命令降级）。wrapper 内 isDesktop() 守卫，webui/demo 不发起 call。
+  "agent_sessions_resume_terminal",
+  // v17 V5 O1/O2：桌面专属测速 / 纯可达性探活命令（无 server 路由）；wrapper 内 isWebui()
+  // 早退返回 unsupported 结构化结果（见 src/lib/api/providers.ts）。
+  "gateway_providers_speedtest",
+  "gateway_providers_stream_check",
 ]);
 
 /**
@@ -213,6 +246,12 @@ const SCOPE_PARAMETERIZED = new Set([
  * 于是整条护栏被绕过 —— 那比没有护栏更坏。故第 9 条**只**锚在 `Scope` 的唯一解析点上。
  */
 const SCOPE_RESOLUTION_FILES = [CORE_PRODUCT_RS];
+// A3-09：commands.rs / api.rs 的 scope 解析**调用点**也要防 fail-open。只针对
+// `resolve_scope_param(...).unwrap_or / ??` 这种「解析 Result 被静默回落」形态；
+// 通用 `unwrap_or_default()` 多为 String/Vec/Option 的默认值（commands.rs 有 20+ 处合法用法），
+// 不能整文件扫，否则必然误红。
+const SCOPE_RESOLUTION_CALL_FILES = [TAURI_COMMANDS_RS, SERVER_RS];
+const SCOPE_FAIL_OPEN_CALL_RE = /resolve_scope_param\s*\([^;]*?\)\s*(?:\.\s*unwrap_or\b|\?\?)/;
 
 /** scope 解析点**禁止**出现的 fail-open 回落（命中即红）。 */
 const SCOPE_FAIL_OPEN_PATTERNS = [
@@ -235,11 +274,101 @@ const SCOPE_FAIL_OPEN_PATTERNS = [
  * 判据只锚**裸调用**（`detected_variant(` / `detect_data_dir(`）—— `detect_data_dir_for(v)`
  * 是**按变体取目录**的写侧来源，语义不同，不在此列。
  */
-const HOST_COMMAND_FILES = [TAURI_COMMANDS_RS, SERVER_RS];
+// A3-08：第 10 条扫描面从 commands.rs + api.rs 扩到 src-tauri/src 与 server src 下全部 .rs
+// （trae_gateway / qoder_gateway / unified_gateway / companion / gateway / auth_webview /
+// gateway_host 等）。探测函数的**定义**在 core 的 trae/platform.rs（不在本扫描面），
+// 扫描时再跳过 `fn detected_variant(` 声明点，避免把函数定义误判成调用。
+const HOST_COMMAND_FILES = [
+  ...collectRsFiles(path.join(ROOT, "src-tauri", "src")),
+  ...collectRsFiles(path.join(ROOT, "crates", "buddy-switch-server", "src")),
+];
 
 /** 读文件并去掉可能存在的 UTF-8 BOM。 */
 function read(file) {
+  const ext0 = path.extname(file);
+  // B2 目录拆分（2026-12）：commands.rs / api.rs / session.rs 等被拆成同名目录时，
+  // 优先显式递归扫描目录下 **/*.rs（src-tauri/src/commands/**、server/src/api/**），
+  // 避免只读到可能残留的 shim 单文件；目录不存在时回退单文件读取。
+  if (ext0 === ".rs") {
+    const rsDir = file.slice(0, file.length - ext0.length);
+    if (fs.existsSync(rsDir) && fs.statSync(rsDir).isDirectory()) {
+      return collectRsFiles(rsDir)
+        .map((f) => fs.readFileSync(f, "utf8"))
+        .join("\n")
+        .replace(/^\uFEFF/, "");
+    }
+  }
+  if (fs.existsSync(file)) {
+    return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+  }
+  // A3-15b 前置兼容：Rust/Tauri 侧把单文件拆成同名目录（server/src/api.rs → api/、
+  // src-tauri/src/commands.rs → commands/）。旧文件缺失时递归聚合同名目录下同后缀文件，
+  // 让路由/参数解析器看到完整模块源码；仅在「文件缺失且同名目录存在」时启用，
+  // 旧文件存在时行为完全不变，也不改变任何校验强度。
+  const ext = path.extname(file);
+  const dir = file.slice(0, file.length - ext.length);
+  if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+    const files = [];
+    const walk = (d) => {
+      for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+        const full = path.join(d, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.isFile() && (!ext || entry.name.endsWith(ext))) files.push(full);
+      }
+    };
+    walk(dir);
+    files.sort();
+    return files.map((f) => fs.readFileSync(f, "utf8")).join("\n").replace(/^\uFEFF/, "");
+  }
+  // 既无文件也无同名目录：保留原始 ENOENT 报错。
   return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+}
+
+/** 递归收集目录下全部 .rs 文件（目录不存在时返回空数组，不报错）。 */
+function collectRsFiles(dir) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  const walk = (d) => {
+    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && entry.name.endsWith(".rs")) out.push(full);
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+/** 递归收集目录下全部 .ts 文件（A3-15a 扫 src/lib/demo/**）。 */
+function collectTsFiles(dir) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  const walk = (d) => {
+    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && entry.name.endsWith(".ts")) out.push(full);
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+/** A3-02：读取额外扫描根（src/v4、src/pages、src/components）下全部 .ts/.tsx 并拼接。 */
+function readExtraCallSources() {
+  const chunks = [];
+  for (const dir of EXTRA_CALL_SCAN_DIRS) {
+    if (!fs.existsSync(dir)) continue;
+    const walk = (d) => {
+      for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+        const full = path.join(d, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) chunks.push(read(full));
+      }
+    };
+    walk(dir);
+  }
+  return chunks.join("\n");
 }
 
 /**
@@ -329,7 +458,9 @@ function sliceBalanced(text, openIndex) {
  * 怎么写（检查脚本不得左右代码设计）。放行泛型不会削弱它 —— 只是让本该被扫到的
  * 调用点重新进入扫描范围；`[^(]*?` 顺带兼容 `Record<string, number>` 这类嵌套 `<>`。
  */
-const CALL_PREFIX = String.raw`(?<![\w.$])call\s*(?:<[^(]*?>\s*)?\(\s*`;
+// A3-02：除裸 `call(` 外，同时识别 `httpCall(`（webui 传输通道）与 `invoke(`（Tauri IPC）。
+// 负向后顾 `(?<![\w.$])` 排除 `api.call` / `obj.httpCall` 这类成员调用（本仓统一用裸 call）。
+const CALL_PREFIX = String.raw`(?<![\w.$])(?:call|httpCall|invoke)\s*(?:<[^(]*?>\s*)?\(\s*`;
 
 /** 从 api.ts 的 ROUTES 表提取 { cmd, method, path } 列表。 */
 function extractRoutes(apiTs) {
@@ -363,10 +494,13 @@ function extractCallCommands(apiTs) {
 
 /** 提取 api.ts 中 DEMO_READ_COMMANDS 集合包含的只读命令名。 */
 function extractDemoReadCommands(apiTs) {
-  const anchor = apiTs.indexOf("DEMO_READ_COMMANDS");
-  if (anchor < 0) throw new Error("api.ts 中找不到 DEMO_READ_COMMANDS");
-  const openIndex = apiTs.indexOf("[", anchor);
-  if (openIndex < 0) throw new Error("DEMO_READ_COMMANDS 不是数组字面量");
+  // 必须定位「赋值声明」而非任意提及：注释 / 其他文件里也会出现该常量名（A3-02 收敛时
+  // checkin.ts 注释提到它，曾让 indexOf 锚到注释后误取泛型 `[]` 而解析为空）。
+  const decl =
+    /DEMO_READ_COMMANDS\s*=\s*new\s+Set\s*\(\s*\[/.exec(apiTs) ||
+    /DEMO_READ_COMMANDS\s*=\s*\[/.exec(apiTs);
+  if (!decl) throw new Error("api.ts 中找不到 DEMO_READ_COMMANDS 数组声明");
+  const openIndex = decl.index + decl[0].length - 1; // 指向字面量起始 '['
   const block = sliceBalanced(apiTs, openIndex);
   const cmds = new Set();
   const re = /"([^"]+)"/g;
@@ -376,18 +510,52 @@ function extractDemoReadCommands(apiTs) {
   return cmds;
 }
 
-/** 提取 screenshot-demo.ts 中 screenshotDemoResponse 的 switch case 分支命令名。 */
-function extractDemoCaseCommands(screenshotTs) {
+/**
+ * 提取 client.ts 中 DEMO_ONLY_BYPASS_COMMANDS 白名单（A3-05）。
+ * 白名单登记「demo 分支里手工调用 screenshotDemoResponse、不走 call()」的命令
+ * （典型：需要假延迟/特殊夹具的模拟写动作）。门禁校验：① 必须有 demo case；
+ * ② 该命令不得同时在 DEMO_READ_COMMANDS（两条路径二选一，避免语义重叠）。
+ */
+function extractDemoBypassCommands(apiTs) {
+  // 同 extractDemoReadCommands：定位赋值声明，避免注释提及造成误锚。
+  const decl =
+    /DEMO_ONLY_BYPASS_COMMANDS\s*=\s*new\s+Set\s*\(\s*\[/.exec(apiTs) ||
+    /DEMO_ONLY_BYPASS_COMMANDS\s*=\s*\[/.exec(apiTs);
+  if (!decl) return new Set(); // 白名单可选；未导出时视为空
+  const openIndex = decl.index + decl[0].length - 1;
+  const block = sliceBalanced(apiTs, openIndex);
+  const cmds = new Set();
+  const re = /"([^"]+)"/g;
+  let m;
+  while ((m = re.exec(block)) !== null) cmds.add(m[1]);
+  return cmds;
+}
+
+/**
+ * 提取 demo case 命令名。
+ * A3-15a：除 screenshot-demo.ts 的 screenshotDemoResponse switch 外，还扫描拆分后的
+ * src/lib/demo 目录下全部 .ts 域模块（它们同样以 `case "cmd"` 或 handler 注册表承载命令）。
+ * extraSources 为额外文件源码数组（selftest 单参调用时缺省为空，行为与旧版一致）。
+ */
+function extractDemoCaseCommands(screenshotTs, extraSources = []) {
+  const cmds = new Set();
+  const collectCaseNames = (source) => {
+    const re = /case\s+"([^"]+)"/g;
+    let m;
+    while ((m = re.exec(source)) !== null) cmds.add(m[1]);
+    // 域模块若以 handler map 导出（`"cmd": (args) => ...` / `"cmd": function ...`），同样收集键名。
+    const mapKeyRe = /^\s*"([a-z0-9_]+)"\s*:\s*(?:async\s*)?(?:\(|function)/gm;
+    while ((m = mapKeyRe.exec(source)) !== null) cmds.add(m[1]);
+  };
+
   const anchor = screenshotTs.indexOf("export function screenshotDemoResponse");
   if (anchor < 0) throw new Error("screenshot-demo.ts 中找不到 screenshotDemoResponse");
   const openIndex = screenshotTs.indexOf("{", anchor);
   if (openIndex < 0) throw new Error("screenshotDemoResponse 函数体未找到");
   const body = sliceBalanced(screenshotTs, openIndex);
-  const cmds = new Set();
-  const re = /case\s+"([^"]+)"/g;
-  let m;
-  while ((m = re.exec(body)) !== null) cmds.add(m[1]);
-  if (cmds.size === 0) throw new Error("screenshotDemoResponse 中解析不到任何 case 分支");
+  collectCaseNames(body);
+  for (const source of extraSources) collectCaseNames(source);
+  if (cmds.size === 0) throw new Error("screenshotDemoResponse / src/lib/demo 中解析不到任何 case 分支");
   return cmds;
 }
 
@@ -412,14 +580,115 @@ function extractServerRoutes(serverRs) {
   return map;
 }
 
-/** 从 src-tauri lib.rs 的 generate_handler![...] 提取登记的命令名。 */
-function extractInvokeCommands(libRs) {
-  const block = libRs.match(/generate_handler!\s*\[([\s\S]*?)\]/);
-  if (!block) throw new Error("lib.rs 中找不到 generate_handler![...]");
-  const cmds = new Set();
-  const re = /commands::([A-Za-z0-9_]+)/g;
+/**
+ * 从 server api.rs 提取 path → (method → handler fn 名)。
+ * 第 8 条逐 handler 检查 scope 读取时用它定位具体函数体（A3-01 修复全局布尔假绿）。
+ */
+function extractServerRouteHandlers(serverRs) {
+  const map = new Map();
+  const routeRe = /\.route\s*\(/g;
   let m;
-  while ((m = re.exec(block[1])) !== null) cmds.add(m[1]);
+  while ((m = routeRe.exec(serverRs)) !== null) {
+    const openIndex = m.index + m[0].length - 1;
+    const inner = sliceBalanced(serverRs, openIndex);
+    const pathMatch = inner.match(/"([^"]+)"/);
+    if (!pathMatch) continue;
+    const routePath = pathMatch[1];
+    const methodRe = /\b(get|post|put|patch|delete|head|options)\s*\(\s*([A-Za-z0-9_:]+)\s*\)/g;
+    let mm;
+    while ((mm = methodRe.exec(inner)) !== null) {
+      if (!map.has(routePath)) map.set(routePath, new Map());
+      map.get(routePath).set(mm[1].toUpperCase(), mm[2]);
+    }
+  }
+  return map;
+}
+
+/** 提取某个 Rust fn 的函数体文本（花括号配对）；找不到返回 null。 */
+function extractRustFnBody(source, fnName) {
+  const re = new RegExp(`(?:pub\\s+)?(?:async\\s+)?fn\\s+${fnName}\\s*\\(`);
+  const m = re.exec(source);
+  if (!m) return null;
+  const openParen = m.index + m[0].length - 1;
+  let depth = 0;
+  let closeParen = -1;
+  for (let i = openParen; i < source.length; i += 1) {
+    if (source[i] === "(") depth += 1;
+    else if (source[i] === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        closeParen = i;
+        break;
+      }
+    }
+  }
+  if (closeParen < 0) return null;
+  const bodyOpen = source.indexOf("{", closeParen);
+  if (bodyOpen < 0) return null;
+  return sliceBalanced(source, bodyOpen);
+}
+
+/**
+ * A3-01：判断某个 server handler 函数体是否真实读取 scope。
+ * 直接读（resolve_scope_param / query_value("scope") / body.get("scope")）或调用已登记 helper。
+ * 抽成纯函数以便 scripts/check-api-contract.selftest.cjs 做变异自测。
+ */
+function handlerReadsScope(handlerBody, helpers = SCOPE_READ_HELPERS) {
+  if (!handlerBody) return false;
+  // 接收者无关 + 容忍换行：真实代码存在 `body\n    .get("scope")` 链式换行（api.rs:5749），
+  // 也有 `query_value(query.as_deref(), "scope")` 与 `resolve_scope_param(...)` 三种形态。
+  const readsDirectly =
+    /resolve_scope_param\s*\(/.test(handlerBody) ||
+    /query_value\s*\([^)]*"scope"/.test(handlerBody) ||
+    /\.get\s*\(\s*"scope"\s*\)/.test(handlerBody);
+  const readsViaHelper = [...helpers].some((h) => new RegExp(`\\b${h}\\s*\\(`).test(handlerBody));
+  return readsDirectly || readsViaHelper;
+}
+
+/**
+ * 从 commands.rs 提取每个命令 fn 的**用户形参**（排除 Tauri 注入参数），供第 12 条键名比对。
+ * 返回 Map<fnName, [{ name, type, hasDefault }]>。
+ */
+function extractRustFnParamsMap(commandsRs) {
+  const source = stripComments(commandsRs);
+  const map = new Map();
+  const fnRe = /pub\s+(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(/g;
+  let m;
+  while ((m = fnRe.exec(source)) !== null) {
+    const name = m[1];
+    if (map.has(name)) continue;
+    const openIndex = m.index + m[0].length - 1;
+    const params = sliceBalanced(source, openIndex);
+    const userParams = splitTopLevel(params)
+      .map((p) => p.trim())
+      .filter((p) => p !== "")
+      .map((p) => {
+        const colon = p.indexOf(":");
+        if (colon < 0) return { name: p, type: "", hasDefault: false };
+        const paramName = p.slice(0, colon).trim();
+        const rest = p.slice(colon + 1).trim();
+        return { name: paramName, type: rest.split("=")[0].trim(), hasDefault: /\s*=\s*/.test(rest) };
+      })
+      .filter((p) => !/AppHandle|State<|Window|WebviewWindow|CommandItem|Manager/.test(p.type))
+      .filter((p) => !/^(app|window|state|_app|_window|_state)$/.test(p.name));
+    map.set(name, userParams);
+  }
+  return map;
+}
+
+/** 从 src-tauri lib.rs 的 generate_handler![...] 提取登记的命令名（A3-10：平衡括号 + 放宽模块前缀）。 */
+function extractInvokeCommands(libRs) {
+  // 注意：lib.rs 注释里也会出现 `generate_handler!` 字样，必须用「宏名 + 可选空白 + [」
+  // 定位真实调用，不能用 indexOf 取首个出现位置。
+  const anchorMatch = /generate_handler!\s*\[/.exec(libRs);
+  if (!anchorMatch) throw new Error("lib.rs 中找不到 generate_handler![...]");
+  const openBracket = anchorMatch.index + anchorMatch[0].length - 1;
+  const block = sliceBalanced(libRs, openBracket);
+  const cmds = new Set();
+  // 兼容 commands::foo、trae_gateway::foo、crate::x::foo 等任意模块前缀；取末段命令名。
+  const re = /([A-Za-z0-9_]+)::([A-Za-z0-9_]+)/g;
+  let m;
+  while ((m = re.exec(block)) !== null) cmds.add(m[2]);
   if (cmds.size === 0) throw new Error("lib.rs invoke_handler 中解析不到命令名");
   return cmds;
 }
@@ -482,9 +751,37 @@ function topLevelKeys(objectBody) {
     .filter((key) => key !== null);
 }
 
-/** 把 snake_case 参数名转成 camelCase（`#[tauri::command(rename_all = "camelCase")]` 用）。 */
+/** 把 snake_case 参数名转成 camelCase（Tauri v2 默认 camelCase 映射，无需 rename_all）。 */
 function toCamelCase(name) {
   return name.replace(/_([a-z0-9])/g, (_, ch) => ch.toUpperCase());
+}
+
+/**
+ * 第 12 条纯函数：比对多参命令的 TS 对象字面量键（camelCase）与 Rust 形参（snake→camel）。
+ * @param {Map<string, string[]|null>} callArgKeys  cmd → 字面量键数组；null=变量实参（跳过）
+ * @param {Map<string, Array<{name:string,type:string,hasDefault:boolean}>>} rustFnParams
+ * @param {Set<string>} singleValueCommands 第 7 条已覆盖的单 Value 命令（跳过）
+ * @returns {Array<{cmd:string,extra:string[],missingRequired:string[],rust:string[]}>}
+ */
+function findParamShapeMismatches(callArgKeys, rustFnParams, singleValueCommands) {
+  const out = [];
+  for (const [cmd, keys] of [...callArgKeys].sort()) {
+    if (!keys || keys.length === 0) continue; // 变量实参 / 无参调用：无法静态比对
+    if (singleValueCommands.has(cmd)) continue; // 第 7 条已覆盖
+    const rustParams = rustFnParams.get(cmd);
+    if (!rustParams) continue; // 非 commands.rs 定义（跨模块 helper）：跳过，避免误红
+    const rustCamel = new Set(rustParams.map((p) => toCamelCase(p.name)));
+    const tsKeys = new Set(keys);
+    const extra = [...tsKeys].filter((k) => !rustCamel.has(k));
+    const missingRequired = rustParams
+      .filter((p) => !p.hasDefault && !/Option</.test(p.type))
+      .map((p) => toCamelCase(p.name))
+      .filter((k) => !tsKeys.has(k));
+    if (extra.length > 0 || missingRequired.length > 0) {
+      out.push({ cmd, extra, missingRequired, rust: [...rustCamel] });
+    }
+  }
+  return out;
 }
 
 /**
@@ -604,32 +901,35 @@ function extractFunctionParams(commandsRs, fnName) {
     });
 }
 
-/** api.rs 是否从 query/body 读到 `scope`（第 8 条的服务端一侧，粗粒度）。 */
-function serverReadsScope(serverRs) {
-  const source = stripComments(serverRs);
-  return /query_value\s*\([^)]*"scope"/.test(source) || /body\.get\s*\(\s*"scope"\s*\)/.test(source);
-}
-
 function main() {
   // WS-5：api.ts barrel + src/lib/api/*.ts 域模块拼接为一份逻辑源码。
   const apiTs = readApiSources();
+  // A3-02：api 层源码 + src/v4、src/pages、src/components 拼接后统一提取 call/httpCall/invoke。
+  const extraCallTs = readExtraCallSources();
+  const callSource = extraCallTs ? `${apiTs}\n${extraCallTs}` : apiTs;
   const screenshotTs = read(SCREENSHOT_DEMO_TS);
   const serverRs = read(SERVER_RS);
   const libRs = read(TAURI_LIB_RS);
   const commandsRs = read(TAURI_COMMANDS_RS);
 
   const routes = extractRoutes(apiTs);
-  const callCmds = extractCallCommands(apiTs);
+  const callCmds = extractCallCommands(callSource);
   const callArgKeys = extractCallArgKeys(apiTs);
   const demoReadCmds = extractDemoReadCommands(apiTs);
-  const demoCaseCmds = extractDemoCaseCommands(screenshotTs);
+  const demoBypassCmds = extractDemoBypassCommands(apiTs);
+  // A3-15a：demo case 扫描面 = screenshot-demo.ts 主分发 + src/lib/demo/** 域模块。
+  const demoSources = collectTsFiles(DEMO_DIR).map((f) => fs.readFileSync(f, "utf8"));
+  const demoCaseCmds = extractDemoCaseCommands(screenshotTs, demoSources);
   const serverRoutes = extractServerRoutes(serverRs);
+  const serverRouteHandlers = extractServerRouteHandlers(serverRs);
   const invokeCmds = extractInvokeCommands(libRs);
   const singleValueCommands = extractSingleValueParamCommands(commandsRs);
+  const rustFnParams = extractRustFnParamsMap(commandsRs);
   const aliases = extractAliases(apiTs);
   const aliasKeys = new Set(aliases.keys());
 
   const routeCmds = new Set(routes.map((r) => r.cmd));
+  const routeByCmd = new Map(routes.map((r) => [r.cmd, r]));
   const errors = [];
   const hints = [];
 
@@ -716,12 +1016,24 @@ function main() {
       );
     }
   }
-  // 反向：case 分支不在 DEMO_READ_COMMANDS 中（可能由 call() 之外的路径演示化）—— 提示级，不失败。
+  // 6b) 反向：每个 demo case 必须属于「DEMO_READ_COMMANDS（call() 演示路径）」或
+  //     「DEMO_ONLY_BYPASS_COMMANDS（手工 screenshotDemoResponse 旁路，如假延迟模拟写）」之一。
+  //     A3-05：此前仅 hint，死 case / 不可达写 case 会静默堆积；现在严格失败。
   for (const cmd of [...demoCaseCmds].sort()) {
-    if (!demoReadCmds.has(cmd)) {
-      hints.push(
-        `（提示）screenshot-demo 的 case "${cmd}" 不在 DEMO_READ_COMMANDS 中（可能由 call() 之外的路径演示化）`,
+    if (!demoReadCmds.has(cmd) && !demoBypassCmds.has(cmd)) {
+      errors.push(
+        `[demo] screenshot-demo 的 case "${cmd}" 既不在 DEMO_READ_COMMANDS 也不在 ` +
+          `DEMO_ONLY_BYPASS_COMMANDS → 演示模式不可达的死 case；请加入对应白名单，或删除该 case`,
       );
+    }
+  }
+  // 白名单自身的两条约束：必须有 case；不得与 DEMO_READ 重叠（两条演示路径二选一）。
+  for (const cmd of [...demoBypassCmds].sort()) {
+    if (!demoCaseCmds.has(cmd)) {
+      errors.push(`[demo] DEMO_ONLY_BYPASS_COMMANDS 登记了 "${cmd}"，但 screenshot-demo.ts 没有对应 case`);
+    }
+    if (demoReadCmds.has(cmd)) {
+      errors.push(`[demo] "${cmd}" 同时在 DEMO_READ_COMMANDS 与 DEMO_ONLY_BYPASS_COMMANDS 中，两条演示路径重叠`);
     }
   }
 
@@ -778,8 +1090,32 @@ function main() {
       errors.push(`[scope] call("${cmd}") 的顶层键缺 \`scope\` → webui 通道拿不到作用域`);
     }
 
-    if (!serverReadsScope(serverRs)) {
-      errors.push(`[scope] api.rs 的 "${cmd}" handler 未从 query/body 读到 \`scope\``);
+    // A3-01：服务端侧逐 handler 检查（旧实现用全局布尔 serverReadsScope，任意 handler 读过
+    // scope 就对全部 40 条放行 = 假绿）。定位 ROUTES → api.rs .route(path, method(handler))
+    // → handler 函数体，检查直接读 scope 或调用已登记的公共 helper。
+    const route = routeByCmd.get(cmd);
+    if (!route) {
+      // 无 webui 路由的桌面专属参数化命令：服务端无 handler，commands.rs 签名检查已覆盖。
+      continue;
+    }
+    const handlerMap = serverRouteHandlers.get(route.path);
+    const handlerName = handlerMap && handlerMap.get(route.method);
+    if (!handlerName) {
+      errors.push(
+        `[scope] "${cmd}" 的 ROUTES 指向 ${route.method} ${route.path}，但 api.rs 未解析到 handler fn（路由可能是内联闭包，需在门禁中显式登记）`,
+      );
+      continue;
+    }
+    const handlerBody = extractRustFnBody(serverRs, handlerName);
+    if (handlerBody === null) {
+      errors.push(`[scope] "${cmd}" 的 handler ${handlerName} 在 api.rs 中找不到函数体`);
+      continue;
+    }
+    if (!handlerReadsScope(handlerBody)) {
+      errors.push(
+        `[scope] api.rs 的 "${cmd}" handler ${handlerName} 未读 scope（需直接 resolve_scope_param/` +
+          `query_value("scope")/body.get("scope")，或调用已登记 helper：${[...SCOPE_READ_HELPERS].join("/")}）`,
+      );
     }
   }
 
@@ -795,6 +1131,20 @@ function main() {
             `未知 / 空 / 缺一律 Err（静默回落会读写**错误的库**）`,
         );
       }
+    }
+  }
+  // A3-09：commands.rs / api.rs 的 resolve_scope_param 调用点不得被 .unwrap_or / ?? 静默回落。
+  for (const file of SCOPE_RESOLUTION_CALL_FILES) {
+    // read() 在单文件缺失时会聚合 commands/、api/ 目录；不能用 existsSync 跳过，
+    // 否则 B2 拆分后这条 A3-09 fail-open 扫描会被静默跳过（假绿）。
+    const code = stripComments(read(file));
+    const rel = path.relative(ROOT, file);
+    const hit = SCOPE_FAIL_OPEN_CALL_RE.exec(code);
+    if (hit) {
+      errors.push(
+        `[scope] ${rel} 的 resolve_scope_param(...) 结果被 fail-open 回落 \`${hit[0].trim()}\` —— ` +
+          `scope 解析失败必须向上传 Err（静默回落会读写错误的库）`,
+      );
     }
   }
   {
@@ -822,10 +1172,16 @@ function main() {
 
   // 10) 全局探测不得进任何写路径（宿主的命令 / handler 里禁止裸调用）。
   for (const file of HOST_COMMAND_FILES) {
+    if (!fs.existsSync(file)) continue;
     const code = stripComments(read(file));
     const rel = path.relative(ROOT, file);
     for (const fn of ["detected_variant", "detect_data_dir"]) {
-      if (new RegExp(`\\b${fn}\\s*\\(`).test(code)) {
+      const re = new RegExp(`\\b${fn}\\s*\\(`, "g");
+      let hit;
+      while ((hit = re.exec(code)) !== null) {
+        // 跳过函数声明点（`fn detected_variant(`）——定义不是调用；探测函数本体在 core/platform.rs。
+        const before = code.slice(Math.max(0, hit.index - 6), hit.index);
+        if (/fn\s+$/.test(before)) continue;
         errors.push(
           `[alias] ${rel} 出现全局探测 \`${fn}(\` —— 禁止进任何写路径（会按本机活跃客户端` +
             `推断作用域，把数据写进错误的库）。写侧来源应用 \`detect_data_dir_for(variant)\`。`,
@@ -863,6 +1219,21 @@ function main() {
       }
     }
   }
+
+  // 12) A4-02：多参数命令的 TS 对象字面量键（camelCase）↔ Rust 形参（snake_case→camelCase）
+  //     集合比对。第 7 条只覆盖「单 Value 参数」命令；本条覆盖其余带对象字面量实参的命令。
+  //     仅比对可静态解析的调用（实参为变量/展开时 callArgKeys=null，跳过）；Tauri 注入参数
+  //     （AppHandle/State/Window 等）已在 extractRustFnParamsMap 排除。纯函数见
+  //     findParamShapeMismatches（selftest 可直接变异验证）。
+  const paramMismatches = findParamShapeMismatches(callArgKeys, rustFnParams, singleValueCommands);
+  for (const m of paramMismatches) {
+    errors.push(
+      `[param-shape] "${m.cmd}" TS 键 [${[...m.extra, ...m.missingRequired].join(", ")}] 与 Rust 形参 ` +
+        `[${m.rust.join(", ")}] 不一致（extra=${m.extra.join("|") || "无"}；` +
+        `missingRequired=${m.missingRequired.join("|") || "无"}）`,
+    );
+  }
+
 if (errors.length > 0) {
     process.stderr.write(`API 契约校验失败（共 ${errors.length} 项）：\n`);
     for (const error of errors) process.stderr.write(`  - ${error}\n`);
@@ -872,16 +1243,34 @@ if (errors.length > 0) {
   process.stdout.write(
     `API 契约校验通过：routes=${routes.length}，call=${callCmds.size}，` +
       `server=${serverRoutes.size}，invoke=${invokeCmds.size}，` +
-      `demoRead=${demoReadCmds.size}，demoCase=${demoCaseCmds.size}，` +
+      `demoRead=${demoReadCmds.size}，demoBypass=${demoBypassCmds.size}，demoCase=${demoCaseCmds.size}，` +
       `单Value参数=${singleValueCommands.size}，` +
       `参数化=${SCOPE_PARAMETERIZED.size}，别名=${aliases.size}，` +
       `桌面专属豁免=${ROUTE_EXEMPT_COMMANDS.size}\n`,
   );
 }
 
-try {
-  main();
-} catch (error) {
-  process.stderr.write(`API 契约校验无法执行：${error && error.message ? error.message : error}\n`);
-  process.exit(1);
+// 直接执行时跑 main；被 scripts/check-api-contract.selftest.cjs require 时只导出纯函数。
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    process.stderr.write(`API 契约校验无法执行：${error && error.message ? error.message : error}\n`);
+    process.exit(1);
+  }
 }
+
+module.exports = {
+  main,
+  handlerReadsScope,
+  findParamShapeMismatches,
+  extractServerRouteHandlers,
+  extractRustFnBody,
+  extractRustFnParamsMap,
+  extractDemoBypassCommands,
+  extractDemoReadCommands,
+  extractCallCommands,
+  extractDemoCaseCommands,
+  extractServerRoutes,
+  SCOPE_READ_HELPERS,
+};

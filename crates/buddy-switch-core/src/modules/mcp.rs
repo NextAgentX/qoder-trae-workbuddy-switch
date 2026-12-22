@@ -18,6 +18,7 @@
 //! - 不读取 / 记录 env / headers 之外的内容到日志；配置只落本机。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -1590,6 +1591,148 @@ pub fn get_mcp_servers_view() -> McpServersView {
     load_view_at(&mcp_servers_file(), &mcp_state_file())
 }
 
+// ---------------------------------------------------------------------------
+// 连接探测（配置校验 + TCP 可达性；不做 MCP initialize 握手）
+// ---------------------------------------------------------------------------
+
+/// 一次连接探测的结论。
+///
+/// 边界：stdio 只校验命令可在 PATH / 绝对路径上解析；http / sse 只做 TCP 端口可达性，
+/// 不发送 MCP 握手、不校验鉴权。真正的会话级连通仍以客户端实际拉起为准。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpProbeResult {
+    pub id: String,
+    pub name: String,
+    pub transport: String,
+    /// TCP 可连 / 命令可解析 ⇒ `true`；配置非法或不可达 ⇒ `false`。
+    pub reachable: bool,
+    /// http/sse 为 `host:port`；stdio 为解析到的可执行路径（未解析时为命令原文）。
+    pub target: String,
+    pub detail: String,
+    pub checked_at: String,
+}
+
+/// 对一个已保存的服务器做连接探测（同步；短超时，避免长时间挂起）。
+pub fn probe_mcp_server(server: &McpServer) -> McpProbeResult {
+    let now = utc_iso();
+    match server.transport {
+        McpTransport::Stdio => {
+            let resolved = resolve_stdio_command(&server.command);
+            match resolved {
+                Some(path) => McpProbeResult {
+                    id: server.id.clone(),
+                    name: server.name.clone(),
+                    transport: server.transport.as_str().to_string(),
+                    reachable: true,
+                    target: path.to_string_lossy().to_string(),
+                    detail: "启动命令已解析到可执行文件（未实际拉起进程）".to_string(),
+                    checked_at: now,
+                },
+                None => McpProbeResult {
+                    id: server.id.clone(),
+                    name: server.name.clone(),
+                    transport: server.transport.as_str().to_string(),
+                    reachable: false,
+                    target: server.command.clone(),
+                    detail: "未在 PATH 或绝对路径上找到启动命令".to_string(),
+                    checked_at: now,
+                },
+            }
+        }
+        McpTransport::Http | McpTransport::Sse => {
+            let Some((host, port)) = parse_authority(&server.url) else {
+                return McpProbeResult {
+                    id: server.id.clone(),
+                    name: server.name.clone(),
+                    transport: server.transport.as_str().to_string(),
+                    reachable: false,
+                    target: server.url.clone(),
+                    detail: "URL 无法解析出主机与端口".to_string(),
+                    checked_at: now,
+                };
+            };
+            let (reachable, detail) = probe_tcp(&host, port);
+            McpProbeResult {
+                id: server.id.clone(),
+                name: server.name.clone(),
+                transport: server.transport.as_str().to_string(),
+                reachable,
+                target: format!("{host}:{port}"),
+                detail,
+                checked_at: now,
+            }
+        }
+    }
+}
+
+/// 在 PATH 与绝对路径上解析 stdio 启动命令；命中可执行文件返回其路径。
+fn resolve_stdio_command(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    let candidate = PathBuf::from(command);
+    if candidate.is_absolute() {
+        return candidate.exists().then_some(candidate);
+    }
+
+    let path_var = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    const EXTS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
+    #[cfg(not(windows))]
+    const EXTS: [&str; 0] = [];
+
+    for dir in std::env::split_paths(&path_var) {
+        let base = dir.join(command);
+        if base.exists() {
+            return Some(base);
+        }
+        for ext in EXTS {
+            let with_ext = dir.join(format!("{command}{ext}"));
+            if with_ext.exists() {
+                return Some(with_ext);
+            }
+        }
+    }
+    None
+}
+
+/// 从 `http(s)://host[:port]/path` 解析主机与端口；缺省 80 / 443。
+fn parse_authority(url: &str) -> Option<(String, u16)> {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    let authority = rest.split('/').next()?.to_string();
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host.to_string(), port.parse::<u16>().ok()?),
+        None => (authority, if trimmed.starts_with("https://") { 443 } else { 80 }),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port))
+}
+
+/// TCP 短超时探测；返回 `(可达, 说明)`。
+fn probe_tcp(host: &str, port: u16) -> (bool, String) {
+    let addrs: Vec<std::net::SocketAddr> = match (host, port).to_socket_addrs() {
+        Ok(addrs) => addrs.collect(),
+        Err(error) => return (false, format!("地址解析失败：{error}")),
+    };
+    if addrs.is_empty() {
+        return (false, "地址解析失败：无可用地址".to_string());
+    }
+    for addr in addrs {
+        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3)).is_ok() {
+            return (true, format!("TCP 端口 {port} 可连接（未发送 MCP 握手）"));
+        }
+    }
+    (false, format!("TCP 端口 {port} 连接失败"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1664,6 +1807,42 @@ mod tests {
         // 损坏文件回落空库。
         std::fs::write(&path, "{broken").unwrap();
         assert!(load_library_at(&path).servers.is_empty());
+    }
+
+    #[test]
+    fn parse_authority_extracts_host_and_port() {
+        assert_eq!(
+            parse_authority("http://example.com:9000/sse"),
+            Some(("example.com".to_string(), 9000))
+        );
+        assert_eq!(
+            parse_authority("https://example.com/"),
+            Some(("example.com".to_string(), 443))
+        );
+        assert_eq!(
+            parse_authority("http://example.com"),
+            Some(("example.com".to_string(), 80))
+        );
+        assert_eq!(parse_authority("ftp://example.com"), None);
+        assert_eq!(parse_authority("not-a-url"), None);
+    }
+
+    #[test]
+    fn probe_reports_unreachable_for_missing_stdio_command() {
+        let mut server = stdio_server("probe-missing", "Probe");
+        server.command = "definitely-not-a-real-binary-xyz".to_string();
+        let result = probe_mcp_server(&server);
+        assert!(!result.reachable, "PATH 上找不到命令必须判不可达");
+        assert!(result.detail.contains("PATH"));
+    }
+
+    #[test]
+    fn probe_rejects_unparseable_remote_url() {
+        let mut server = remote_server("probe-bad-url", "Probe", McpTransport::Http);
+        server.url = "ftp://example.com".to_string();
+        let result = probe_mcp_server(&server);
+        assert!(!result.reachable);
+        assert!(result.detail.contains("URL"));
     }
 
     #[test]

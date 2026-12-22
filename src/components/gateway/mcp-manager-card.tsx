@@ -127,9 +127,8 @@ function timeText(iso?: string): string {
 /**
  * MCP 服务器中心（网关页 · 客户端接入向导之后）。
  *
- * 本地维护 MCP 服务器库，并把勾选启用的服务器对账式同步到
- * Claude Code（~/.claude.json）、Codex（~/.codex/config.toml 托管块）、
- * OpenCode（~/.config/opencode/opencode.jsonc）：支持预检、应用、漂移检测与还原。
+ * 本地维护 MCP 服务器库，并把勾选启用的服务器对账式同步到接入向导覆盖的客户端
+ * （目标清单以后端 `WIRING_TARGETS` 为准）：支持预检、应用、漂移检测与还原。
  * 只动本工具托管条目，保留外部配置；解析失败 0 写入；写前备份。
  */
 export function McpManagerCard() {

@@ -11,18 +11,21 @@
 结论：按平台分流素材——
   - `tray-icon-template.{png,rgba}`：36x36，RGB 一律填白色（`INK`）。
     macOS 专用，RGB 被忽略故无副作用。**不要**把它给 Windows/Linux 用。
-  - `tray-icon-color.{png,rgba}`：32x32，RGB 取**源图真实颜色**、alpha 仍为同一掩码。
-    Windows / Linux 专用，两种任务栏底色下都能看清。
+  - `tray-icon-color.{png,rgba}`：32x32，RGB 取固定品牌薄荷绿（`COLOR_FILL`）、
+    alpha 仍为同一掩码。Windows / Linux 专用，两种任务栏底色下都能看清
+    （新标图形是白色，直接用源图 RGB 会在浅色任务栏下隐身，故改为品牌色）。
 alpha 通道始终才是形状的唯一来源，两份素材共用同一个 `build_mask()`。
 
-做法：
-  1. 去掉青绿底色（判据：R 明显低于 G 与 B），得到猫头整体轮廓；
-  2. 把「被暗部完全包围的白色区域」挖成镂空——它们是猫的眼睛（白脸直接贴着青色
-     背景，故不会被误判）；
+做法（当前标志：薄荷绿圆角底 + 白色变色龙剪影）：
+  1. 去掉品牌绿底色（判据：G/B 明显高于 R），得到变色龙整体轮廓；
+     眼圈、嘴线、螺旋尾沟本身就是底色，故天然成为 alpha 镂空；
+  2. 把「被图形完全包围的白色区域」挖成镂空（旧标「白猫 + 黑眼罩」的猫眼靠
+     这一步；新标没有这类区域，保留作通用兜底）；
   3. 把掩码缩放到目标尺寸，再按变体取色：
-       - template：填充 `INK`；
-       - color：按同一掩码从源图**保色下采样**（RGB 取源图、alpha 取掩码），
-         透明处 RGB 置 0。
+       - template：填充 `INK`（白色，仅形状，macOS 自动着色）；
+       - color：填充 `COLOR_FILL` 品牌薄荷绿。源图形是白色，白色剪影在浅色
+         任务栏几乎不可见；品牌绿是中间调，在浅色 / 深色任务栏下都可辨
+         （旧规则「RGB 取源图真实颜色」只适用于深色图形与浅色底共存的旧猫标）。
   4. 每个变体各写一份 `.rgba` 原始字节（`tray.rs` 用 `include_bytes!` 直接引用）
      与同名 `.png`（仅供预览/替换）。
 
@@ -33,7 +36,7 @@ alpha 通道始终才是形状的唯一来源，两份素材共用同一个 `bui
 ⚠️ **不要手工改产出的 PNG**。运行时真正生效的是 `.rgba`
 （`tray.rs` 以 `include_bytes!` 引用），PNG 只是预览。手改 PNG 既不影响运行，
 也会在下次跑本脚本时被静默覆盖，使两个产物不一致——要改就改这里的 `INK`
-（template 填充色）或源图 `pic/logo.png`（color 的颜色来源）。
+（template 填充色）/ `COLOR_FILL`（color 变体填充色）或源图（形状来源）。
 
 用法：python scripts/gen-tray-icon.py [源图路径]（默认 pic/logo.png）
 """
@@ -54,6 +57,10 @@ WHITE_LUM = 0.78   # 判定「白」的亮度阈值
 # template 变体的填充色。白色：macOS 只取 alpha、忽略 RGB，故填什么都行，
 # 填白便于肉眼在预览 PNG 上检查形状。
 INK = (255, 255, 255)
+# color 变体（Windows/Linux）的填充色：品牌薄荷绿渐变的中点（#4BD2A4 → #16AE85
+# 的中值 ≈ #31C094）。不用源图 RGB 是因为新标的图形是白色——白色剪影在浅色
+# 任务栏下几乎看不见；中间调的品牌绿在浅色/深色任务栏下都清晰可辨。
+COLOR_FILL = (49, 192, 148)
 
 Color = tuple[int, int, int, int]
 
@@ -81,9 +88,8 @@ def build_mask(src: Path, size: int) -> Image.Image:
             glyph[y][x] = True
             white[y][x] = luminance(px[x, y]) > WHITE_LUM
 
-    # 找出「被暗部完全包围的白色连通块」= 猫眼。
-    # 判据：该白色块的所有边界邻居都在图形内部（不接触任何青色/透明背景）。
-    # 猫的白脸直接贴着青色底色，故不会被误判——实测白脸 bg 接触率 0.59、两眼均为 0.00。
+    # 找出「被图形完全包围的白色连通块」= 内部镂空（例如旧标的猫眼）。
+    # 判据：该白色块的所有边界邻居都在图形内部（不接触任何品牌色/透明背景）。
     seen = [[False] * WORK for _ in range(WORK)]
     holes = [[False] * WORK for _ in range(WORK)]
     for sy in range(WORK):
@@ -130,37 +136,24 @@ def build_template(mask: Image.Image) -> Image.Image:
     return glyph
 
 
-def color_source(src: Path) -> Image.Image:
-    """彩色变体的 RGB 来源：源图**直接**下采样到 COLOR_SIZE。
+def build_color(mask: Image.Image) -> Image.Image:
+    """Windows / Linux 变体：品牌薄荷绿（`COLOR_FILL`）+ 同一 alpha 掩码。
 
-    刻意与 `build_mask` 的内部工作分辨率（WORK）分开：掩码只关心形状，
-    而颜色要尽量贴近源图，多一次缩放只会把细节糊掉。
-    """
-    return Image.open(src).convert("RGBA").resize(
-        (COLOR_SIZE, COLOR_SIZE), Image.Resampling.LANCZOS
-    )
-
-
-def build_color(source: Image.Image, mask: Image.Image) -> Image.Image:
-    """Windows / Linux 变体：源图真实颜色 + 同一 alpha 掩码。
-
-    RGB 走**源图**的独立下采样（而不是从 template 复制白色），这样浅色任务栏
-    下彩色猫头依然可辨；alpha 仍由 `build_mask` 决定，保证两个平台形状一致。
-    透明处 RGB 置 0：LANCZOS 会在轮廓外沿拖出青色残影，若留着这些 RGB，
-    合成器会在半透明像素上把它放大成明显色边。
+    颜色取固定品牌色而不是源图 RGB：新标的图形是白色，白剪影在浅色任务栏
+    下几乎不可见；`COLOR_FILL` 是渐变中点，在浅色 / 深色任务栏下都可辨。
+    alpha 仍由 `build_mask` 决定，保证两个平台形状一致；透明处 RGB 置 0，
+    避免合成器放大轮廓外沿的半透明像素时带出颜色残边。
     """
     color = Image.new("RGBA", (COLOR_SIZE, COLOR_SIZE), (0, 0, 0, 0))
-    sp = source.load()
     mp = mask.load()
     cp = color.load()
-    assert sp is not None and mp is not None and cp is not None
+    assert mp is not None and cp is not None
     for y in range(COLOR_SIZE):
         for x in range(COLOR_SIZE):
             alpha = mp[x, y]
             if alpha == 0:
                 continue
-            r, g, b, _ = sp[x, y]
-            cp[x, y] = (r, g, b, alpha)
+            cp[x, y] = (*COLOR_FILL, alpha)
     return color
 
 
@@ -175,18 +168,17 @@ def write_raw(path: Path, image: Image.Image, size: int) -> bytes:
 
 
 def verify(
-    png_path: Path, raw: bytes, size: int, color_src: Image.Image | None = None
+    png_path: Path, raw: bytes, size: int, fill: tuple[int, int, int]
 ) -> None:
-    """回读 PNG，确认它与 .rgba 同源，且颜色符合该变体的约定。
+    """回读 PNG，确认它与 `.rgba` 同源，且颜色符合该变体的约定。
 
     挡的是 **PNG 往返编码失真**——Rust 侧吃的是 `.rgba`，PNG 只是给人看的预览；
     一旦 Pillow 在存盘时改动了 alpha 或把颜色压成别的值，两边就会悄悄分叉，
     而肉眼只看 PNG 看不出来。注意它**拦不住**「手改产物」：两个文件都在本函数
     之前被重写了，手改只会被静默覆盖（见文件头说明）。
 
-    `color_src` 为 None 表示 template 变体，不透明像素的 RGB 必须是 `INK`；
-    否则传入彩色变体的**源图下采样**，要求 RGB 逐像素等于它——这一条同时校验
-    「保色下采样」正确、以及 PNG 往返没有动过 RGB。
+    `fill` 是该变体的约定填充色：template 为 `INK`，color 为 `COLOR_FILL`；
+    要求不透明像素的 RGB 逐像素等于它（同时校验 PNG 往返没有动过 RGB）。
     """
     img = Image.open(png_path).convert("RGBA")
     if img.size != (size, size):
@@ -198,7 +190,6 @@ def verify(
         raise SystemExit(
             f"[gen-tray-icon] {png_path.name} 与 .rgba 长度不一致：{len(got)} != {len(raw)}"
         )
-    ref = color_src.tobytes() if color_src is not None else None
     for i in range(0, len(raw), 4):
         if got[i + 3] != raw[i + 3]:
             raise SystemExit(
@@ -212,11 +203,10 @@ def verify(
                 f"[gen-tray-icon] {png_path.name} 的 RGB 在像素 {i // 4} 处往返失真："
                 f"{(got[i], got[i + 1], got[i + 2])} != {(raw[i], raw[i + 1], raw[i + 2])}"
             )
-        expected = INK if ref is None else (ref[i], ref[i + 1], ref[i + 2])
-        if (raw[i], raw[i + 1], raw[i + 2]) != expected:
+        if (raw[i], raw[i + 1], raw[i + 2]) != fill:
             raise SystemExit(
                 f"[gen-tray-icon] 像素 {i // 4} 的颜色不符合该变体约定："
-                f"{(raw[i], raw[i + 1], raw[i + 2])} != {expected}"
+                f"{(raw[i], raw[i + 1], raw[i + 2])} != {fill}"
             )
 
 
@@ -244,22 +234,22 @@ def main() -> None:
         template_png,
         write_raw(ICONS / "tray-icon-template.rgba", template, SIZE),
         SIZE,
+        INK,
     )
 
-    # Windows / Linux：32x32 彩色，RGB 原样生效。
-    source = color_source(src)
-    color = build_color(source, build_mask(src, COLOR_SIZE))
+    # Windows / Linux：32x32 品牌薄荷绿剪影（RGB 原样生效）。
+    color = build_color(build_mask(src, COLOR_SIZE))
     color_png = ICONS / "tray-icon-color.png"
     color.save(color_png, "PNG")
     verify(
         color_png,
         write_raw(ICONS / "tray-icon-color.rgba", color, COLOR_SIZE),
         COLOR_SIZE,
-        color_src=source,
+        COLOR_FILL,
     )
 
     report("tray-icon-template", template.tobytes(), SIZE, f"单色托盘图标（填充色 RGB{INK}）")
-    report("tray-icon-color", color.tobytes(), COLOR_SIZE, "彩色托盘图标（RGB 取自源图）")
+    report("tray-icon-color", color.tobytes(), COLOR_SIZE, f"彩色托盘图标（填充色 RGB{COLOR_FILL}）")
 
 
 if __name__ == "__main__":

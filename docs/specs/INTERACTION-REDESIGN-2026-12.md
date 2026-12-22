@@ -158,13 +158,15 @@
 - **Tab 2 用量总览**：按账号用量表 + 缓存与 token 三桶，沿用旧口径。
 - **Tab 3 质量账本（X4）**：按 模型 × 账号 展示成功任务、成功率、每完成任务成本、Top 失败原因、自动隔离开关；行内可跳「解释」；自动隔离默认关并写明阈值（DP-13）。
 - **Tab 4 订阅台账（X6）**：订阅卡 + 本地估算 ROI；明确「仅本地估算，不接支付 / 续费 / 账单抓取」（DP-14）。
+- **对账 / 价格目录 / 覆盖价重算（v15 增量）**：对账面板 `BalanceReconcilePanel` 汇总四格（上游剩余 / 额度容量 / 已对齐·偏差 / 上次对账时间）+ 逐账号表（今日 / 近 7 天 / 本月已用 / 上游剩余 / 容量 / 偏差 / 状态）；偏差 = 容量 −（剩余 + 本月已用），|偏差| ≤ 0.01 判对齐；剩余 / 容量任一为 null → `no_upstream_data`，不写 0。定价抽屉可在线同步 models.dev 公开价格目录（同名首家胜出、非文本模型剔除；网络 / 解析失败 `{ ok:false, lastError }`，不抛错、不清空本地价表、不覆盖上次同步时间；成功后合并进 `pricing.json` 并重算存量）；覆盖价保存后按新价即时重算存量（`reprice_after_policy_save`，仅覆盖价变更才触发；重算失败不回滚策略文件，策略持久化与计价解耦）。硬边界：上游未下发 5h / 周 / 月窗口的上限、剩余与重置时刻，多档配额 pace / 配额条无真实数据源，不虚构 0；独立账本（豆包 / Loomy / 小浣熊）不走 WB 积分对账面板。
 - 所有统计均为本地数据，不调用大模型。
 
 ### 4.4 会话 · 工作台
 
 - **连续性提示卡**：当前会话绑定账号、缓存暖度、最近换号；「换到 qa-bot 会怎样？」打开换号影响抽屉（预计缓存 miss、成本 +34%、首字节 +0.8 s、建议保留绑定 / 先导出）。
 - **会话列表**：保留原会话工作台；每行展示绑定账号与缓存命中；「导出 Markdown（M 方向）」只写本地文件。
-- 边界：会话保险箱 / 续跑边界沿用既有工作台实现，本原型只画影响面。
+- **续跑与跨账本归并（v15 增量）**：每条会话带 `resumeCommand`（后端命令计划优先，前端兜底次之，无稳定 CLI 契约返回 `null`）；id 型如 `claude --resume <id>` / `codex resume <id>` / `mcode --session <id>`，路径型如 `pi --session <path>`；kimi / mcode 命令带 `KIMI_CODE_HOME` / `MINIMAX_DATA_DIR` 前缀，agy 仅 CLI 槽位出命令。命令**只复制到剪贴板**，不 spawn、不写回会话文件。跨账本归并下沉 core：`merge_project_groups` 按规范化项目路径分组，输出 `projectKey / projectDir / platformSessions / agentSessions / counts / continuity{resumeable, platformOnly}`；平台账本行由 `platform_ledger_rows` 拉取，读不动降级为空平台行 + `warning`，不拖垮 Agent 列表。dsh `.zstd` 多帧转录已接 ruzstd 解码并真机 106 份只读回放。边界：OMP profile / agent-dir 前缀未接、agy 额外根未扫、pi / omp 活动分支树未还原、未采样到会话 ↔ model 配对时 `meta.model` 置 null；续跑终端拉起入口未做。
+- 边界：会话保险箱沿用既有工作台实现，本原型只画影响面。
 
 ### 4.5 网关 · 流量
 
@@ -220,7 +222,7 @@
 
 **4.7.2 客户端接入（WP-F Wiring 2.0）**
 
-- 4 个客户端（Claude Code / Codex / OpenCode / DSH），每行状态 chip（已接入 · 无漂移 / 已接入 · 有漂移 / 未接入）+ 配置路径 + 预检 / 应用 / 测通 / 还原。
+- 14 个接入目标（矩阵与真实结构见 `AGENT-WIRING.md`），每行状态 chip（已接入 · 无漂移 / 已接入 · 有漂移 / 未接入）+ 配置路径 + 预检 / 应用 / 测通 / 还原；dsh 已落地三件联动（多 profile 补丁 + `.credentials.yaml` refs + `.env`），可正常写入。
 - Codex 初始为「有漂移」，与概览行动项和差异抽屉联动：重新应用后变「已接入 · 无漂移」。
 
 **4.7.3 内容库（第二波方向 H 已落地 / I 规划）**
@@ -324,6 +326,7 @@
 - **新增组件**：`.inbox-item`（行动项）、`.kpi-strip` + `.sim-tile`（指标格，仿真前后复用）、`.rule-card` + `.cond`（规则卡与条件 chip）、`.pipe` + `.mw-row`（管线与中间件行）、`.bar-row`（分布条）、`.inherit-row` + `.layer`（继承链）、`.plugin-card` + `.kind`（扩展卡）、`.ctx-kicker` + `.menu-note` + `.menu-link`（顶栏上下文菜单的分区标题与说明）、`.axes-grid` + `.axis-card` + `.axis-head` + `.axis-foot`（三轴说明抽屉）、`.mask-panel` + `.ph`（遮罩对照与占位符）、`.timeline` + `.tl-item`（决策时间线）、`.consent-row`（能力项）、`.notice`（提示 / 边界 / 结果块）。
 - **v3 重新设计层（2026-12-18）**：基础组件类名与 Rhea 令牌不变，新增 `.brand-mark` / `.brand-copy` / `.side-status`（品牌与侧栏网关状态卡）、`.resume-btn` / `.resume-pop` / `.resume-cmd` / `.resume-rule`（X2 终端续跑）、`.tls-panel` / `.tls-grid` / `.tls-kv` / `.tls-error-box`（企业 CA）、`.v3-hero` / `.v3-list` / `.v3-item`（设计说明抽屉）；三轴色标 `--axis-data` / `--axis-config` / `--axis-cap`；强化层次（磨砂顶栏、背景径向渐变、18px 卡片圆角、KPI 顶部色条、focus-visible ring、`prefers-reduced-motion` 降级）。
 - **布局**：顶栏 58px（账号空间 · 数据 + 工作区 · 配置自动 chip + 运行 pill + 搜索 + 悬浮窗 + 标注 + 说明 + 主题）；侧栏 240px（品牌 + 4 组 + 设置 + 网关状态卡 + 版本行）；内容最大宽 1280px；两栏比例为 1.42:1 或 1:1.36；≤1100px 收紧间距，≤1000px 时多栏折叠为单栏。
+- **无边框主窗口（v15 增量）**：Windows 主窗口 `set_decorations(false)`（`tauri.windows.conf.json` `decorations: false` + `lib.rs` 启动块）；capabilities 含 `core:window:allow-internal-toggle-maximize`；顶栏拖拽 `TopbarDrag` 深度模式（`data-tauri-drag-region="deep"`），**去掉 React `onDoubleClick` 兜底**——标题栏双击由 Tauri 注入脚本调 `internal_toggle_maximize` 处理，避免注入脚本与 React 各 toggle 一次。落点：`src-tauri/src/lib.rs`、`tauri.windows.conf.json`、`capabilities/default.json`、`src/v4/features/shell/TopbarDrag.tsx`；浏览器 / WebUI / macOS 不挂拖动属性、仅作普通布局容器。
 - **可访问性**：导航当前项 `aria-current="page"`；弹层 `aria-haspopup` / `aria-expanded`；开关 `role="switch"`；tab `role="tab"`；装饰性图标 `aria-hidden`；原型内按钮 / 导航 / 输入 / 菜单项均已补 `:focus-visible`，落地时按 `src/components/ui/` 的 shadcn 组件继续补齐键盘导航。
 - **自包含约束**：原型为单文件，无外链脚本 / 样式 / 图片 / 字体；验收脚本静态断言这一条。
 

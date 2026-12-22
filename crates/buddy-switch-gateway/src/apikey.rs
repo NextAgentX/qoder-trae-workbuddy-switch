@@ -4,6 +4,23 @@
 //! 两份实例共享同一批 Key，本存储**每次操作都读盘**（无进程内缓存），从而
 //! 创建即可见、吊销即时生效。
 //!
+//! ## 并发写边界（A4-04）
+//!
+//! **双宿主**：桌面 Tauri（`src-tauri` 内嵌网关）与 `buddy-switch serve` 独立进程
+//! 可能在同一用户目录操作同一份台账。写路径（创建 / 保存明文 / touch / 吊销 /
+//! 改策略 / 恢复 / 删除）统一在方法入口经 [`ApiKeyStore::acquire_write_lock`] 持有
+//! `<keyfile>.lock` 跨进程文件锁（纯 std 实现，见 [`crate::lock::FileLock`]），
+//! 「读-改-写」整个临界区互斥；只读路径（`verify` / `list` / `would_lock_out` /
+//! `ensure_custom_key_available`）不加锁，依赖 `atomic_write` 的临时文件 + rename
+//! 保证读到完整文件。锁是**协作式 advisory lock**：所有写入口都走本 helper，
+//! 绕过它直接 `save` 不会被拦截；锁等待上限 30s，锁文件 mtime 超 stale 阈值判 stale
+//! 接管（阈值由环境变量 `BUDDY_SWITCH_LOCK_STALE_SECS` 覆盖，默认 30s，非法值回落默认）。
+//!
+//! 本存储 7 个写方法的临界区只做本地小 JSON 读-改-写（无网络 IO），毫秒级完成，
+//! 30s stale 阈值足够，故默认不启心跳；若未来某写方法引入慢 IO（大文件备份 / 网络探测），
+//! 可在临界区内调 [`crate::lock::FileLock::refresh`] 主动续期，或
+//! [`crate::lock::FileLock::start_heartbeat`] 起后台心跳（Drop 自动停线程）。
+//!
 //! ## 每把 Key 的两项策略（issue #76，2026-10-22）
 //!
 //! - **用量配额**（[`QuotaMode`] / [`QuotaUnit`] / [`QuotaPeriod`] + `quota_limit`）：
@@ -613,6 +630,27 @@ impl ApiKeyStore {
         core_config::atomic_write(&self.path, &content).map_err(|error| error.to_string())
     }
 
+    /// A4-04：获取本台账的跨进程写锁（`<keyfile>.lock`）。
+    ///
+    /// 锁 guard 必须存活到整个「load → 改 → save」临界区结束（方法内 `let _guard`
+    /// 持有到函数返回）。锁为协作式：见模块头「并发写边界」。
+    fn acquire_write_lock(&self) -> Result<crate::lock::FileLock, String> {
+        // 锁文件与台账同目录：目录尚未创建时（首次使用 / 隔离 home 的集成测试）先建好，
+        // 否则 `create_new` 报 NotFound，连 `save` 里既有的 `create_dir_all` 都走不到。
+        // `crate::lock::FileLock` 自身对「目录不存在」保持原样返回的契约不变。
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+        }
+        let mut lock_name = self.path.as_os_str().to_owned();
+        lock_name.push(".lock");
+        let lock_path = PathBuf::from(lock_name);
+        crate::lock::FileLock::acquire(&lock_path, std::time::Duration::from_secs(30)).map_err(
+            |error| format!("获取 API Key 存储锁失败（{}）: {error}", lock_path.display()),
+        )
+    }
+
     /// 自定义密钥的**创建前查重**：`sha256(明文)` 不得与台账里任何一条记录相同。
     ///
     /// - `None` / 纯空白 ⇒ `Ok`：那是「按原规则自动生成」，不参与查重；
@@ -666,6 +704,16 @@ impl ApiKeyStore {
         region: Region,
         custom_key: Option<String>,
     ) -> Result<(ApiKeyRecord, String), String> {
+        // 三.7 远程只读：store 层以 Local 上下文调用（本机桌面/回环放行，避免自锁）；
+        // 远程 HTTP 写由 server 中间件在宿主边界拦截（见 remote_readonly 模块头分层口径）。
+        crate::remote_readonly::guard(
+            crate::remote_readonly::AccessContext::Local,
+            "apikey",
+            "create_with_key",
+        )?;
+        // A4-04：查重 + load + push + save 必须在同一把跨进程锁内，否则两个进程
+        // 并发创建同一把自定义 Key 会双双通过查重、互相覆盖。
+        let _guard = self.acquire_write_lock()?;
         self.ensure_custom_key_available(custom_key.as_deref())?;
         let (plaintext, prefix, suffix) = resolve_key_plaintext(
             custom_key,
@@ -715,6 +763,12 @@ impl ApiKeyStore {
     ///
     /// 幂等：已有明文直接成功、不覆盖（重复点保存不会改值）。
     pub fn save_plaintext(&self, id: &str, plaintext: &str) -> Result<(), String> {
+        crate::remote_readonly::guard(
+            crate::remote_readonly::AccessContext::Local,
+            "apikey",
+            "save_plaintext",
+        )?;
+        let _guard = self.acquire_write_lock()?;
         let plaintext = plaintext.trim();
         if plaintext.is_empty() {
             return Err("明文为空".to_string());
@@ -762,6 +816,14 @@ impl ApiKeyStore {
 
     /// 更新最近使用时间（60 秒节流，避免每个请求都写盘）。
     pub fn touch(&self, id: &str) {
+        // touch 是 best-effort 节流写：锁获取失败时跳过本次写盘（不做无锁写）。
+        let _guard = match self.acquire_write_lock() {
+            Ok(guard) => guard,
+            Err(error) => {
+                eprintln!("[gateway] touch 跳过本次写盘（锁获取失败）: {error}");
+                return;
+            }
+        };
         let mut records = self.load();
         let now = core_config::now_ms();
         let mut changed = false;
@@ -785,6 +847,12 @@ impl ApiKeyStore {
 
     /// 吊销（置 `revoked_at`，不物理删除）。
     pub fn revoke(&self, id: &str) -> Result<(), String> {
+        crate::remote_readonly::guard(
+            crate::remote_readonly::AccessContext::Local,
+            "apikey",
+            "revoke",
+        )?;
+        let _guard = self.acquire_write_lock()?;
         let mut records = self.load();
         let mut found = false;
         for record in records.iter_mut() {
@@ -823,6 +891,12 @@ impl ApiKeyStore {
     ///
     /// 已吊销的 Key 也允许改策略：恢复后新策略生效（用户常「先改好再恢复」）。
     pub fn update_policy(&self, id: &str, policy: KeyPolicy) -> Result<(), String> {
+        crate::remote_readonly::guard(
+            crate::remote_readonly::AccessContext::Local,
+            "apikey",
+            "update_policy",
+        )?;
+        let _guard = self.acquire_write_lock()?;
         let policy = policy.normalized()?;
         let mut records = self.load();
         let mut found = false;
@@ -854,6 +928,12 @@ impl ApiKeyStore {
     /// 本方法同样**只接受已吊销**的 Key —— 对一把本来就能用的 Key「恢复」是空操作，
     /// 静默成功会让用户以为「刚才那把被吊销过、现在回来了」，而事实相反 ⇒ 明确报错。
     pub fn restore(&self, id: &str) -> Result<(), String> {
+        crate::remote_readonly::guard(
+            crate::remote_readonly::AccessContext::Local,
+            "apikey",
+            "restore",
+        )?;
+        let _guard = self.acquire_write_lock()?;
         let mut records = self.load();
         let target_revoked = records
             .iter()
@@ -875,6 +955,12 @@ impl ApiKeyStore {
 
     /// 物理删除（仅允许删除**已吊销**的 Key）。
     pub fn delete(&self, id: &str) -> Result<(), String> {
+        crate::remote_readonly::guard(
+            crate::remote_readonly::AccessContext::Local,
+            "apikey",
+            "delete",
+        )?;
+        let _guard = self.acquire_write_lock()?;
         let mut records = self.load();
         let before = records.len();
         let target_revoked = records
@@ -935,6 +1021,32 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         ApiKeyStore::new(path)
+    }
+
+    /// 三.7 自锁回归：策略开启 + **本机 Local** 上下文时，store 写方法必须成功。
+    /// 远程只读只约束远程访问；Tauri 桌面 / 本机回环管理不得被 store 层拒掉。
+    #[test]
+    fn local_context_write_succeeds_even_when_remote_readonly_enabled() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-gw-rr-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _home_guard = crate::test_env::HomeEnvGuard::set(home.clone());
+        let store_dir = home.join(".buddy-switch");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        std::fs::write(
+            store_dir.join("v4-policies.json"),
+            r#"{"remoteReadonly":{"enabled":true}}"#,
+        )
+        .unwrap();
+
+        let store = temp_store();
+        let (record, plaintext) = store
+            .create_with_key("local-desktop".to_string(), Region::Cn, None)
+            .expect("本机 Local 上下文：远程只读开启时桌面/回环写也必须成功（不得自锁）");
+        assert!(plaintext.starts_with("sk-wb-"));
+        assert!(store.list().iter().any(|item| item.id == record.id));
     }
 
     #[test]

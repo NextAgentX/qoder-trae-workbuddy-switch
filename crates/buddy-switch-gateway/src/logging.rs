@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 
 use buddy_switch_core::modules::config as core_config;
 use buddy_switch_core::modules::region::Region;
+use buddy_switch_core::modules::usage_stats::events as usage_events;
 
 use crate::protocol::usage_tap::{UsageReport, UsageSink};
 
@@ -402,14 +403,21 @@ impl RequestLog {
             return;
         }
         let path = dir.join(format!("{day}.jsonl"));
-        if let Ok(mut file) = std::fs::OpenOptions::new()
+        let appended = if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
         {
             // 单行一次 `write_all`：O_APPEND 下多进程（桌面端 / server 宿主）也是原子的，
             // 读侧最多看到半行 —— 由 `token_daily` 的逐行容错兜住。
-            let _ = file.write_all(text.as_bytes());
+            file.write_all(text.as_bytes()).is_ok()
+        } else {
+            false
+        };
+        // 网关请求落流水后通知用量中枢：前端质量账本 / 订阅 ROI / 用量面板经
+        // usage-log-recorded 事件自动刷新（事件为边沿触发，错过由轮询兜底）。
+        if appended {
+            usage_events::notify_records_changed();
         }
     }
 

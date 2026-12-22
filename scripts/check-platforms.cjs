@@ -31,6 +31,7 @@ const PLUGINS_DIR = path.join(ROOT, "plugins");
 
 const problems = [];
 const fail = (msg) => problems.push(msg);
+// A3-12：平台 manifest 正式 JSON Schema 违规与手写断言同级，一律 fail（不再降级 warning）。
 
 /** 与 `crates/buddy-switch-core/src/modules/plugin_host/audit.rs::CREDENTIAL_KEYS` 同源。 */
 const CREDENTIAL_KEYS = [
@@ -182,10 +183,23 @@ function readJson(p) {
   }
 }
 
-/** 凭据红线：清单原文不得出现凭据键名字面量（0 命中）。 */
+/**
+ * 凭据红线：清单原文不得出现凭据键名作为**独立标识符 / JSON 键**（0 命中）。
+ *
+ * A3-12：旧实现用 `raw.includes(key)` 子串匹配，会把 `tokenize` / `passwordless` /
+ * `secretPath` 等描述性文本误判为凭据键。这里改用「前后均非标识符字符」的边界匹配
+ * （等价词边界，但兼容 `$wbEncrypted` 这类 `$` 开头键与下划线）：
+ *  - 命中：`"token": ...`、`"access_token"`、`apiKey: "x"`、字符串值里的独立 `token`；
+ *  - 不命中：`tokenize`、`passwordless`、`secretPath`、`x_access_token`（相邻标识符字符）。
+ * 合法 JSON 里凭据键要么是属性名、要么是字符串值中的独立词，边界匹配均可覆盖。
+ */
+function credentialKeyPattern(key) {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`);
+}
 function assertNoCredentialKeys(fileLabel, raw) {
   for (const key of CREDENTIAL_KEYS) {
-    if (raw.includes(key)) {
+    if (credentialKeyPattern(key).test(raw)) {
       fail(`${fileLabel}: 命中凭据键「${key}」—— 违反凭据红线（清单不得夹带凭据载体键名）`);
     }
   }
@@ -350,34 +364,55 @@ function validatePluginManifest(json, label, schema) {
   return errors;
 }
 
-/** 转译加载 `registry.ts`（与 check-scope-registry.cjs 同一套最小 require）。 */
+/**
+ * 转译加载 `registry.ts`（与 check-scope-registry.cjs 同一套最小 require）。
+ * A3-12：本地相对依赖（.ts/.tsx/.json）递归转译加载，不再遇本地 .ts 直接抛错；
+ * 第三方包走原生 require，react 等仅类型 / 桩依赖给最小空桩。
+ */
+const REGISTRY_STUBS = {
+  react: {
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+    useState: (init) => [typeof init === "function" ? init() : init, () => {}],
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+  },
+  "react-router-dom": { useSearchParams: () => [new URLSearchParams(), () => {}] },
+};
 function loadRegistryModule() {
   const abs = path.join(ROOT, "src/lib/platforms/registry.ts");
-  const source = fs.readFileSync(abs, "utf8").replace(/import\.meta\.env/g, "__SCOPE_ENV__");
-  const js = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-      esModuleInterop: true,
-    },
-  }).outputText;
-  const mod = { exports: {} };
-  const req = (spec) => {
-    const aliased = spec.startsWith("@/") ? path.join(ROOT, "src", spec.slice(2)) : spec;
-    const base = path.isAbsolute(aliased) ? aliased : path.resolve(path.dirname(abs), aliased);
-    for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.json`, path.join(base, "index.ts")]) {
-      if (fs.existsSync(cand)) {
-        if (cand.endsWith(".json")) return JSON.parse(fs.readFileSync(cand, "utf8"));
-        throw new Error(`registry.ts 依赖 ${spec} 需转译加载（check:platforms 未实现）`);
+  const cache = new Map();
+  function loadTsFile(file, seen) {
+    const resolved = path.resolve(file);
+    if (seen.has(resolved)) return seen.get(resolved);
+    const source = fs.readFileSync(resolved, "utf8").replace(/import\.meta\.env/g, "__SCOPE_ENV__");
+    const js = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    }).outputText;
+    const mod = { exports: {} };
+    seen.set(resolved, mod.exports);
+    const req = (spec) => {
+      const aliased = spec.startsWith("@/") ? path.join(ROOT, "src", spec.slice(2)) : spec;
+      if (!spec.startsWith(".") && !path.isAbsolute(aliased)) {
+        if (Object.prototype.hasOwnProperty.call(REGISTRY_STUBS, spec)) return REGISTRY_STUBS[spec];
+        return require(spec);
       }
-    }
-    return require(spec);
-  };
-  new Function("module", "exports", "require", "__SCOPE_ENV__", js)(mod, mod.exports, req, {});
-  return mod.exports;
+      const base = path.isAbsolute(aliased) ? aliased : path.resolve(path.dirname(resolved), aliased);
+      for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.json`, path.join(base, "index.ts")]) {
+        if (fs.existsSync(cand)) {
+          if (cand.endsWith(".json")) return JSON.parse(fs.readFileSync(cand, "utf8"));
+          if (cand.endsWith(".ts") || cand.endsWith(".tsx")) return loadTsFile(cand, seen);
+          return require(cand);
+        }
+      }
+      throw new Error(`registry.ts 依赖 ${spec} 无法解析（check:platforms shim）`);
+    };
+    new Function("module", "exports", "require", "__SCOPE_ENV__", js)(mod, mod.exports, req, {});
+    return mod.exports;
+  }
+  return loadTsFile(abs, cache);
 }
 
-function validatePlatformManifest(id, entry) {
+function validatePlatformManifest(id, entry, platformSchema) {
   const { raw, json } = entry;
   const label = `platforms/${id}/manifest.json`;
 
@@ -427,6 +462,14 @@ function validatePlatformManifest(id, entry) {
     fail(`${label}: compat.refreshWindow 必须是对象`);
   } else if (!["preset", "sliding"].includes(compat.refreshWindow.kind)) {
     fail(`${label}: compat.refreshWindow.kind「${compat.refreshWindow.kind}」非法`);
+  }
+
+  // A3-12：平台 manifest 除手写断言外，再走 platforms/schema.json 正式 JSON Schema；
+  // schema 违规与手写断言同级 fail（现状 0 违规；若新增漂移直接红，由数据 owner 对齐）。
+  if (platformSchema) {
+    const schemaErrors = [];
+    collectSchemaErrors(json, platformSchema, label, schemaErrors);
+    for (const err of schemaErrors) fail(`${label}: [schema] ${err}`);
   }
 }
 
@@ -574,6 +617,41 @@ function runSelfTest() {
     permissions: { readConfig: false }, trust: { trusted: false },
   });
 
+  // A3-12 反向断言：平台 schema（platforms/schema.json）违规必须被 collectSchemaErrors 捕获，
+  // 主链 validatePlatformManifest 据此 fail（schema warning 已升 error）。
+  const platformSchemaEntry = readJson(path.join(PLATFORMS_DIR, "schema.json"));
+  const platformSchema = platformSchemaEntry ? platformSchemaEntry.json : null;
+  if (!platformSchema) {
+    failures += 1;
+    console.error("✗ 自检缺 platforms/schema.json，无法验证 schema 硬红线");
+  } else {
+    const validPlatform = {
+      schemaVersion: 1, id: "selftest-platform", displayName: "自检平台",
+      scopes: ["a"], regions: ["cn"], capabilities: [],
+      compat: { versions: { min: null, max: null }, fingerprints: [], refreshWindow: { kind: "preset" } },
+      riskLevel: "low", level: "community",
+    };
+    const validErrors = [];
+    collectSchemaErrors(validPlatform, platformSchema, "selftest-valid-platform", validErrors);
+    if (validErrors.length) {
+      failures += 1;
+      console.error(`✗ 合法平台夹具不应有 schema 错误：${validErrors.join("; ")}`);
+    }
+    const badPlatform = {
+      ...validPlatform,
+      id: "Bad_ID",        // 违反 ^[a-z][a-z0-9-]*$
+      schemaVersion: 2,    // 违反 const 1
+      regions: ["mars"],   // 违反 enum cn/global
+      bogusField: 1,       // 违反 additionalProperties:false
+    };
+    const badErrors = [];
+    collectSchemaErrors(badPlatform, platformSchema, "selftest-bad-platform", badErrors);
+    if (badErrors.length === 0) {
+      failures += 1;
+      console.error("✗ 平台 schema 违规夹具未被捕获（warning→error 反向断言失败）");
+    }
+  }
+
   if (failures > 0) {
     console.error(`✗ 自检发现 ${failures} 条夹具不符合预期`);
     process.exit(1);
@@ -587,6 +665,9 @@ if (process.argv.includes("--selftest")) {
 }
 
 // ── 1. 平台 manifest ──────────────────────────────────────────────────────
+
+const platformSchemaEntry = readJson(path.join(PLATFORMS_DIR, "schema.json"));
+const platformSchema = platformSchemaEntry ? platformSchemaEntry.json : null;
 
 const platformDirs = fs
   .readdirSync(PLATFORMS_DIR, { withFileTypes: true })
@@ -603,7 +684,7 @@ for (const id of platformDirs) {
   const entry = readJson(manifestPath);
   if (!entry) continue;
   manifests[id] = entry.json;
-  validatePlatformManifest(id, entry);
+  validatePlatformManifest(id, entry, platformSchema);
 }
 
 // ── 2. 与前端 registry.ts 对拍（内置 + 外部共 6 个描述符）──────────────────

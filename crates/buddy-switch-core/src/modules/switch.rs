@@ -395,6 +395,8 @@ fn evaluate_launch_confirm(
 ///
 /// 轮询直到 [`LaunchConfirmState::Confirmed`] 或超过 `timeout`；超时返回最后一次样本对应的
 /// [`LaunchConfirmFailure`]。`on_state` 仅在评估状态变化时触发（用于进度文案，避免刷屏）。
+// 轮询驱动的探测 / sleep / 时钟 / 状态回调全部注入，入参都是可替换的显式依赖，局部放行 too_many_arguments。
+#[allow(clippy::too_many_arguments)]
 fn wait_for_launch_confirmation<R, U, S, E, P>(
     expected_uid: Option<&str>,
     timeout: Duration,
@@ -473,7 +475,7 @@ fn confirm_restart_launch(
                     .map(str::to_owned)
             })
         },
-        |wait| std::thread::sleep(wait),
+        std::thread::sleep,
         || started.elapsed(),
         |state| {
             if matches!(state, LaunchConfirmState::LoginNotEffective { .. }) {

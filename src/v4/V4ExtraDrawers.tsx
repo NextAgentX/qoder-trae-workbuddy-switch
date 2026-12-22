@@ -1,9 +1,12 @@
 import { useShallow } from "zustand/react/shallow";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { isDemoMode } from "@/lib/api/client";
+import { getLocalProfile, saveLocalProfile, type LocalProfileSnapshot } from "@/lib/api/policies";
 import { V4Drawer } from "./ui";
 import { useV4Store } from "./store";
+import { DemoBadge } from "./features/shared/DemoBadge";
 
 export function DesignNotesDrawer({ onClose }: { onClose: () => void }) {
   const items = [
@@ -71,22 +74,6 @@ export function AxesDrawer({ onClose }: { onClose: () => void }) {
         <div className="notice"><b>不是插件：</b>平台 / 区域数据作用域、项目配置、界面偏好、凭据保险箱、审计 —— 它们是数据与配置边界，没有「安装 / 卸载」概念。</div>
         <div className="notice ok"><b>才是插件：</b>贡献「能力」的适配器与处理器；只能通过宿主与 CapabilityBroker 调用内核，不能直读账号库。</div>
       </div>
-    </V4Drawer>
-  );
-}
-
-export function DiffDrawer({ onClose }: { onClose: () => void }) {
-  const store = useV4Store(useShallow((s) => ({ clients: s.clients, mcpServers: s.mcpServers, set: s.set, addAudit: s.addAudit })));
-  return (
-    <V4Drawer
-      title="配置差异 · Codex MCP"
-      onClose={onClose}
-      data-role="diff-drawer"
-      footer={<><button type="button" className="btn" data-act="close-drawer" onClick={onClose}>关闭</button><button type="button" className="btn primary" data-write="" data-act="apply-codex" onClick={() => { store.set({ clients: { ...store.clients, codex: "wired" } }); store.addAudit("配置", "重新应用 Codex 托管块（保留外部条目）", "成功"); toast("Codex 配置已重新应用：托管块已修复，外部条目与注释保持不变"); onClose(); }}>重新应用</button></>}
-    >
-      <div className="plugin-foot" style={{ marginBottom: 10 }}><span className="chip warn">1 处漂移</span><span className="chip outline">项目期望 {store.mcpServers.length} 个 MCP</span></div>
-      <div className="pre"><span className="muted"># ~/.codex/config.toml（托管块）</span>{"\n"}- [mcp.github]            <span className="muted">（外部修改删除了这个托管块）</span>{"\n"}+ [mcp.github]{"\n"}+ command = "npx"{"\n"}+ args = ["-y", "@modelcontextprotocol/server-github"]{"\n\n"}<span className="muted">外部条目（未托管）保持不变：</span>{"\n"}  [mcp.local-tool] ...</div>
-      <div className="notice" style={{ marginTop: 10 }}>重新应用只改托管块，保留外部配置与注释；写入前备份原字节，写后回读校验，失败自动回滚。</div>
     </V4Drawer>
   );
 }
@@ -187,6 +174,7 @@ export function SyncConfigDrawer({ onClose }: { onClose: () => void }) {
         toast("同步配置已保存（默认不自动同步，需手动点「立即同步」）");
         onClose();
       }}>保存配置</button></>}>
+      <div style={{ marginBottom: 10 }}><DemoBadge /></div>
       <label className="field"><span>远端类型</span><select id="sync-provider" value={provider} onChange={(e) => setProvider(e.target.value)}><option>WebDAV</option><option>S3</option><option>网盘目录</option></select></label>
       <label className="field"><span>远端地址</span><input id="sync-endpoint" value={endpoint} onChange={(e) => { setEndpoint(e.target.value); setError(""); }} placeholder="https://dav.example.com/buddy" /></label>
       <label className="field"><span>同步口令（仅本机 keychain）</span><input id="sync-pass" type="password" value={pass} onChange={(e) => setPass(e.target.value)} placeholder="留空保持不变" /></label>
@@ -246,50 +234,122 @@ export function GroupNewDrawer({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function ProfileDrawer({ onClose }: { onClose: () => void }) {
-  const store = useV4Store(useShallow((s) => ({ profile: s.profile, addAudit: s.addAudit, set: s.set })));
-  const [text, setText] = useState(JSON.stringify(store.profile, null, 2));
-  const [error, setErrorText] = useState("");
-  return (
-    <V4Drawer title=".buddy/profile.json 编辑" onClose={onClose} wide data-role="profile-drawer"
-      footer={<><button type="button" className="btn" data-act="close-drawer" onClick={onClose}>关闭</button><button type="button" className="btn" data-write="" data-act="copy-profile" onClick={() => { try { void navigator.clipboard?.writeText(text).catch(() => {}); } catch { /* ignore */ } toast("已复制 Profile JSON"); }}>复制 JSON</button><button type="button" className="btn primary" data-write="" data-act="save-profile" onClick={() => {
-        try {
-          const parsed = JSON.parse(text) as Record<string, unknown>;
-          store.set({ profile: { ...store.profile, ...parsed } });
-          store.addAudit("配置", "保存 .buddy/profile.json", "成功");
-          toast("Profile 已保存并生效");
-          onClose();
-        } catch { setErrorText("JSON 解析失败，请检查语法（保存前不会写入）"); }
-      }}>保存并生效</button></>}>
-      <label className="field"><span>Profile JSON（可编辑，保存前校验 JSON 与 schemaVersion）</span>
-        <textarea id="profile-json" rows={14} spellCheck={false} value={text} onChange={(e) => { setText(e.target.value); setErrorText(""); }} />
-        <div className="hint" id="profile-error">{error}</div>
-      </label>
-      <div className="notice" style={{ marginTop: 10 }}>建议提交 Git（不含密钥）；个人差异放 <span className="code-inline">.buddy/profile.local.json</span>（已 gitignore，DP-11）。启动：<span className="code-inline">buddy-switch run -- claude</span>。</div>
-    </V4Drawer>
-  );
-}
+const PROFILE_LOCAL_TEMPLATE = JSON.stringify(
+  { model: "wb-cn/deepseek-chat", mcpServers: ["filesystem"], middleware: { "history-trim": { enabled: true } } },
+  null,
+  2,
+);
 
 export function ProfileLocalDrawer({ onClose }: { onClose: () => void }) {
-  const store = useV4Store(useShallow((s) => ({ localProfile: s.localProfile, addAudit: s.addAudit, set: s.set })));
-  const tpl = store.localProfile?.content ?? JSON.stringify({ model: "wb-cn/deepseek-chat", mcpServers: ["filesystem"], middleware: { "history-trim": { enabled: true } } }, null, 2);
-  const [text, setText] = useState(tpl);
-  const [error, setErrorText] = useState("");
+  const store = useV4Store(useShallow((s) => ({ addAudit: s.addAudit, set: s.set })));
+  const [snapshot, setSnapshot] = useState<LocalProfileSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [text, setText] = useState(PROFILE_LOCAL_TEMPLATE);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [forceAvailable, setForceAvailable] = useState(false);
+
+  async function load() {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const snap = await getLocalProfile();
+      setSnapshot(snap);
+      // 合法且非空才回填原文；不存在 / 损坏时给可编辑模板，避免把坏文本直接放进编辑器。
+      setText(snap.valid && snap.content.trim() ? snap.content : PROFILE_LOCAL_TEMPLATE);
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  /** 前端先校验必须是 JSON 对象；语法错 / 数组 / 标量都不调后端。 */
+  function validateObject(raw: string): string | null {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      return `JSON 语法错误：${e instanceof Error ? e.message : String(e)}`;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return "内容必须是 JSON 对象（{ ... }），不能是数组或标量。";
+    }
+    return null;
+  }
+
+  async function handleSave(force: boolean) {
+    const invalid = validateObject(text);
+    if (invalid) {
+      setSaveError(invalid);
+      setForceAvailable(false);
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const snap = await saveLocalProfile(text, { force });
+      setSnapshot(snap);
+      setText(snap.content);
+      // 保留 store.localProfile 内存字段与持久化（其它引用未删），但权威来源是后端落盘。
+      store.set({ localProfile: { content: snap.content } });
+      store.addAudit("配置", "保存个人覆写层 store_dir/profile.local.json", "成功");
+      toast("个人覆写层已保存到本机 store_dir/profile.local.json");
+      onClose();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setSaveError(msg);
+      // 后端在「已有文件损坏且未 force」时拒绝覆盖；展示强制覆盖入口。
+      setForceAvailable(true);
+      toast.error(`保存失败：${msg}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const corrupt = Boolean(snapshot && snapshot.exists && !snapshot.valid);
+  const absent = Boolean(snapshot && !snapshot.exists);
+
   return (
-    <V4Drawer title="个人覆写层 · .buddy/profile.local.json" onClose={onClose} wide data-role="profile-local"
-      footer={<><button type="button" className="btn" data-act="close-drawer" onClick={onClose}>取消</button><button type="button" className="btn primary" data-write="" data-act="save-profile-local" onClick={() => {
-        try {
-          JSON.parse(text);
-          store.set({ localProfile: { content: text } });
-          store.addAudit("配置", "保存个人覆写层 .buddy/profile.local.json", "成功");
-          toast("个人覆写层已保存，仅本机生效");
-          onClose();
-        } catch { setErrorText("JSON 解析失败，不会写入"); }
-      }}>保存个人覆写</button></>}>
+    <V4Drawer title="个人覆写层 · profile.local.json（store_dir）" onClose={onClose} wide data-role="profile-local"
+      footer={<><button type="button" className="btn" data-act="close-drawer" onClick={onClose}>取消</button>
+        {forceAvailable ? (
+          <button type="button" className="btn" data-write="" data-act="profile-local-force-save" disabled={saving || loading} onClick={() => void handleSave(true)}>
+            {saving ? "强制保存中…" : "强制覆盖保存"}
+          </button>
+        ) : null}
+        <button type="button" className="btn primary" data-write="" data-act="profile-local-save" disabled={saving || loading} onClick={() => void handleSave(false)}>
+          {saving ? "保存中…" : "保存个人覆写"}
+        </button>
+      </>}>
+      {isDemoMode() ? <div style={{ marginBottom: 10 }}><DemoBadge /></div> : null}
+      {loading ? <div className="notice" role="status">正在读取 store_dir/profile.local.json…</div> : null}
+      {loadError ? (
+        <div className="notice bad" role="alert" data-role="profile-local-load-error" style={{ marginBottom: 10 }}>
+          读取失败：{loadError}
+          <button type="button" className="btn sm" style={{ marginLeft: 8 }} onClick={() => void load()}>重试</button>
+        </div>
+      ) : null}
+      {snapshot ? <div className="tiny mono" data-role="profile-local-path" style={{ marginBottom: 8 }}>路径：{snapshot.path}</div> : null}
+      {corrupt ? (
+        <div className="notice bad" role="alert" data-role="profile-local-corrupt" style={{ marginBottom: 10 }}>
+          已存在但无法解析为 JSON 对象，保存将被拒绝；可点「强制覆盖保存」用当前文本覆盖。
+        </div>
+      ) : null}
+      {absent ? (
+        <div className="notice" data-role="profile-local-absent" style={{ marginBottom: 10 }}>
+          尚未创建 profile.local.json；以下为模板，保存后落盘到 store_dir（不进入 Git）。
+        </div>
+      ) : null}
+      {saveError ? <div className="notice bad" role="alert" data-role="profile-local-save-error" style={{ marginBottom: 10 }}>{saveError}</div> : null}
       <div className="notice">只影响当前机器 / 当前用户，不进入 Git；与项目 profile 合并时个人层优先（不改变账号数据源）。</div>
-      <label className="field" style={{ marginTop: 10 }}><span>profile.local.json（已加入 .gitignore）</span>
-        <textarea rows={12} spellCheck={false} value={text} onChange={(e) => { setText(e.target.value); setErrorText(""); }} />
-        <div className="hint">{error}</div>
+      <label className="field" style={{ marginTop: 10 }}><span>profile.local.json（后端落盘到 store_dir，已加入 .gitignore）</span>
+        <textarea rows={12} spellCheck={false} value={text} disabled={loading} onChange={(e) => { setText(e.target.value); setSaveError(null); }} />
       </label>
     </V4Drawer>
   );

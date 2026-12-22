@@ -2512,13 +2512,13 @@ pub async fn refresh_token(
     };
 
     let first = preferred_encoding();
-    let (status, body) = post_refresh(&spec, path, refresh_token, first).await?;
+    let (status, body) = post_refresh(spec, path, refresh_token, first).await?;
     let (status, body) = if status == 415 {
         let other = match first {
             RefreshEncoding::Json => RefreshEncoding::Form,
             RefreshEncoding::Form => RefreshEncoding::Json,
         };
-        let (retry_status, retry_body) = post_refresh(&spec, path, refresh_token, other).await?;
+        let (retry_status, retry_body) = post_refresh(spec, path, refresh_token, other).await?;
         if retry_status < 400 {
             remember_encoding(other);
             (retry_status, retry_body)
