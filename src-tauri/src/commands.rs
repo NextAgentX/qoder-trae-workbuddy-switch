@@ -4024,17 +4024,23 @@ pub async fn set_model_image_cap(
     }))
 }
 
-/// GET /api/gateway/logs —— 最近 N 条请求日志（元数据）。
+/// GET /api/gateway/logs —— 按天读取请求日志（元数据，issue #321 §4.4）。
 ///
-/// `async` + `spawn_blocking`：`list` 要读进程内日志环（大日志时还有序列化）。
+/// 参数：`date`（`YYYY-MM-DD`，缺省最新一天）/ `limit`（条数上限，缺省 200、上限 2000）。
+/// 返回 `{ entries, logs, dates, truncated, limit, total, logDir }`。
+///
+/// `async` + `spawn_blocking`：`read` 要读日文件并逐行解析（大日志时还有序列化）。
 /// 同步执行时压在 IPC 主线程上（Linux 上即 GTK / WebKitGTK 事件循环所在线程），
 /// 网关页挂载即触发（issue #48 / #80 同根因类）。
 #[tauri::command]
-pub async fn get_gateway_logs() -> Value {
+pub async fn get_gateway_logs(date: Option<String>, limit: Option<u64>) -> Value {
     let state = gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || json!({ "logs": state.log.list() }))
-        .await
-        .unwrap_or_else(|_| json!({ "logs": [] }))
+    tauri::async_runtime::spawn_blocking(move || {
+        let params = json!({ "date": date, "limit": limit });
+        state.log.read(&params)
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "entries": [], "logs": [], "dates": [], "truncated": false }))
 }
 
 /// POST /api/gateway/logs/clear —— 清空日志。
@@ -5207,17 +5213,22 @@ pub async fn trae_launch_client(variant: Option<String>) -> Result<Value, String
     .map_err(|error| format!("启动客户端失败: {error}"))?
 }
 
-/// GET /api/trae/gateway/logs —— 最近 N 条请求日志（元数据）。
+/// GET /api/trae/gateway/logs —— 按天读取 Trae 网关请求日志（元数据，issue #321 §4.4）。
+///
+/// 参数：`date`（`YYYY-MM-DD`，缺省最新一天）/ `limit`（条数上限，缺省 200、上限 2000）。
 ///
 /// `async` + `spawn_blocking`：Trae 网关页挂载即触发；同步执行时这段 IO
 /// 压在 IPC 主线程上（Linux 上即 GTK / WebKitGTK 事件循环所在线程）——
 /// issue #48 / #80 同根因类。
 #[tauri::command]
-pub async fn get_trae_gateway_logs() -> Value {
+pub async fn get_trae_gateway_logs(date: Option<String>, limit: Option<u64>) -> Value {
     let state = trae_gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || json!({ "logs": state.log.list() }))
-        .await
-        .unwrap_or_else(|_| json!({ "logs": [] }))
+    tauri::async_runtime::spawn_blocking(move || {
+        let params = json!({ "date": date, "limit": limit });
+        state.log.read(&params)
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "entries": [], "logs": [], "dates": [], "truncated": false }))
 }
 
 /// POST /api/trae/gateway/logs/clear —— 清空日志。
@@ -6753,17 +6764,22 @@ pub async fn delete_qoder_api_key(id: String) -> Result<Value, String> {
         .map(|()| json!({ "ok": true }))
 }
 
-/// GET /api/qoder/gateway/logs —— 最近 N 条请求日志（元数据；含 `region` 归属）。
+/// GET /api/qoder/gateway/logs —— 按天读取 Qoder 网关请求日志（元数据；含 `region` 归属，issue #321 §4.4）。
+///
+/// 参数：`date`（`YYYY-MM-DD`，缺省最新一天）/ `limit`（条数上限，缺省 200、上限 2000）。
 ///
 /// `async` + `spawn_blocking`：Qoder 网关页挂载即触发；同步执行时这段 IO
 /// 压在 IPC 主线程上（Linux 上即 GTK / WebKitGTK 事件循环所在线程）——
 /// issue #48 / #80 同根因类。
 #[tauri::command]
-pub async fn get_qoder_gateway_logs() -> Value {
+pub async fn get_qoder_gateway_logs(date: Option<String>, limit: Option<u64>) -> Value {
     let state = qoder_gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || json!({ "logs": state.log.list() }))
-        .await
-        .unwrap_or_else(|_| json!({ "logs": [] }))
+    tauri::async_runtime::spawn_blocking(move || {
+        let params = json!({ "date": date, "limit": limit });
+        state.log.read(&params)
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "entries": [], "logs": [], "dates": [], "truncated": false }))
 }
 
 /// POST /api/qoder/gateway/logs/clear —— 清空日志。

@@ -22,9 +22,10 @@
 //! - [`RequestMeta::total_ms`]（`totalMs`）= **整次请求总耗时**，
 //!   流式由 sink 在流结束时补齐（那是新增信息，不覆盖任何旧字段）。
 
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -263,25 +264,50 @@ impl UsageSink for StreamingLogSink {
     }
 }
 
-/// 请求日志：内存 + 落盘，保留最近 N 条。
+/// 单次查询默认返回条数（原 `log_keep` 缺省值；**只作查询上限，不再裁剪落盘数据**）。
+const DEFAULT_QUERY_LIMIT: usize = 200;
+/// 单次查询返回条数硬上限：`limit` 参数超过此值按此值截断，超限用 `truncated` 标记而非丢数据。
+const MAX_QUERY_LIMIT: usize = 2000;
+/// 落盘日志默认保留天数：按**文件名里的日期**裁剪，不依赖 mtime（与 `runtime_log::prune` 同判据）。
+const DEFAULT_KEEP_DAYS: usize = 7;
+/// 单个日文件（主文件或分片）的字节上限：活动分片达到该值后，下一条写入滚到
+/// `YYYY-MM-DD.1.jsonl`、`.2`…（issue #321 P2「同日超 4 MiB 再分片」）。
+const DAILY_SHARD_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// 请求日志：**按本地日分文件追加落盘**，保留最近 [`DEFAULT_KEEP_DAYS`] 天。
+///
+/// ## 与旧实现（200 条环形缓冲）的差别（issue #321 §4.4，硬要求）
+///
+/// - 旧版：内存 `Vec` + 每条 `trim_and_save()` 整份重写单文件，超出 `keep` 的最老条目被
+///   `drain` 裁掉，繁忙时只覆盖十几分钟。
+/// - 新版：每条 `OpenOptions::append` 追加到 `gateway_logs/YYYY-MM-DD.jsonl`（Trae / Qoder
+///   各有自己的日目录）；**不再 drain 裁落盘数据**；超 `keep_days` 的当日文件整份按文件名日期删除。
+/// - 旧 `log_keep` 不再起「丢数据」的作用：降级为**单次查询默认返回条数**（`limit` 缺省值），
+///   超限由读接口的 `truncated` 标记，而不是把第 201 条从磁盘上抹掉。
 pub struct RequestLog {
-    path: PathBuf,
-    keep: Mutex<usize>,
+    /// 按本地日分文件的目录（`<root>/gateway_logs/` 等）。
+    dir: PathBuf,
+    /// 升级前的旧单文件路径（仅用于一次性迁移；迁移成功后备份为 `.bak`）。
+    legacy: PathBuf,
+    /// 单次查询默认返回条数（原 `log_keep`；**不裁落盘数据**）。
+    default_limit: Mutex<usize>,
     log_bodies: AtomicBool,
+    /// 最近内存快照（仅兼容旧 `list()` 调用；新读接口 [`Self::read`] 走磁盘按日读取）。
     entries: Mutex<Vec<Value>>,
     /// ★ **用量流水目录**（`gateway_usage/`）：每条日志额外追加一行到
-    /// `gateway_usage/<本地日>.jsonl`，**不参与环形裁剪**。
-    ///
-    /// 为什么需要：`entries` 只留 `log_keep`（缺省 200）条，而 `token_daily`
-    /// 的「今日网关桶」曾直接在这份滚动窗口上做增量 ⇒ 单轮窗口内写入超过 200 条
-    /// 的请求**永久丢失**（用户报「用量比 cc-switch 少很多」的根因之一）。
-    /// 流水是 append-only 的当日全量事实表，窗口怎么滚都不影响它。
+    /// `gateway_usage/<本地日>.jsonl`，**不参与按天裁剪**（保留 90 天由 `token_daily` 统一清理）。
     ///
     /// `None` = 未启用（Trae / Qoder 的子网关有自己的账本，不需要再写一份）。
     usage_dir: Mutex<Option<PathBuf>>,
+    /// 写入串行锁：迁移、追加、裁剪共用，杜绝多线程交错写出半行。
+    io: Mutex<()>,
+    /// 落盘保留天数（当前固定 [`DEFAULT_KEEP_DAYS`]；预留为后续可配置项）。
+    keep_days: usize,
+    /// 单个日文件分片字节阈值（生产固定 [`DAILY_SHARD_MAX_BYTES`]；测试可调小以快速触发滚片）。
+    shard_max_bytes: AtomicU64,
 }
 
-/// 毫秒时间戳 → **本地日**（`YYYY-MM-DD`，流水文件名的分片键）。
+/// 毫秒时间戳 → **本地日**（`YYYY-MM-DD`，日志文件名的分片键）。
 ///
 /// 与 `token_daily::local_date_string` 必须同口径（本地时区）：两边一旦不一致，
 /// 跨零点的请求会落到「今天的桶但昨天的文件」里，表现为每天都少一截。
@@ -292,20 +318,61 @@ fn usage_day(ts_ms: i64) -> Option<String> {
         .map(|at| at.format("%Y-%m-%d").to_string())
 }
 
+/// 解析日日志文件名里的日期。
+///
+/// 接受 `YYYY-MM-DD.jsonl` 与可选分片 `YYYY-MM-DD.N.jsonl`；非日文件（其它后缀 / 乱名）返回 `None`。
+/// 只认文件名，不看 mtime —— 裁剪判据与 [`runtime_log::prune`](buddy_switch_core::modules::runtime_log::prune) 一致。
+fn daily_file_date(name: &str) -> Option<String> {
+    let base = name.strip_suffix(".jsonl")?;
+    // 日期恒在第一段：主文件 `YYYY-MM-DD`，分片 `YYYY-MM-DD.N`。
+    // 不能用 `rsplit('.')` —— 那会取到分片序号 `N`（如 "1"），日期解析失败，
+    // 导致分片文件被 read / daily_files / prune 全部漏掉。
+    let date_part = base.split('.').next().unwrap_or(base);
+    let naive = chrono::NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()?;
+    Some(naive.format("%Y-%m-%d").to_string())
+}
+
+/// 解析某日文件的分片序号：主文件 `YYYY-MM-DD.jsonl` = `0`；`YYYY-MM-DD.N.jsonl` = `N`。
+/// 不属于该日的文件（其它日期 / 乱名）返回 `None`。
+fn daily_shard_index(name: &str, day: &str) -> Option<usize> {
+    let base = name.strip_suffix(".jsonl")?;
+    if base == day {
+        return Some(0);
+    }
+    let suffix = base.strip_prefix(&format!("{day}."))?;
+    suffix.parse::<usize>().ok()
+}
+
 impl RequestLog {
-    /// 新建日志（读取既有落盘条目）。
-    pub fn new(path: PathBuf, keep: usize, log_bodies: bool) -> Self {
-        let entries = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str::<Vec<Value>>(&text).unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
-        Self {
-            path,
-            keep: Mutex::new(keep.max(1)),
+    /// 新建日志：从旧单文件路径推导出日目录，并把旧数组一次性迁移到按日文件。
+    ///
+    /// 目录推导：`parent/<file_stem>/`（如 `gateway_logs.json` → `gateway_logs/`）。
+    /// 迁移幂等：旧文件成功拆完后改名 `.bak`；损坏文件不 panic，隔离后跳过。
+    pub fn new(legacy: PathBuf, keep: usize, log_bodies: bool) -> Self {
+        let dir = legacy
+            .parent()
+            .map(|parent| {
+                let stem = legacy
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("gateway_logs");
+                parent.join(stem)
+            })
+            .unwrap_or_else(|| legacy.clone());
+        let log = Self {
+            dir,
+            legacy,
+            // `log_keep` 降级为查询缺省条数：显式配置优先；0（未配置）回落到 DEFAULT_QUERY_LIMIT。
+            default_limit: Mutex::new(if keep > 0 { keep } else { DEFAULT_QUERY_LIMIT }),
             log_bodies: AtomicBool::new(log_bodies),
-            entries: Mutex::new(entries),
+            entries: Mutex::new(Vec::new()),
             usage_dir: Mutex::new(None),
-        }
+            io: Mutex::new(()),
+            keep_days: DEFAULT_KEEP_DAYS,
+            shard_max_bytes: AtomicU64::new(DAILY_SHARD_MAX_BYTES),
+        };
+        log.migrate_legacy();
+        log
     }
 
     /// 启用**用量流水**（append-only，按本地日分文件）。
@@ -321,10 +388,9 @@ impl RequestLog {
         self.log_bodies.load(Ordering::SeqCst)
     }
 
-    /// 更新保留条数并裁剪。
+    /// 更新单次查询默认返回条数（**不再裁剪落盘数据**，仅改查询缺省上限）。
     pub fn set_keep(&self, keep: usize) {
-        *self.keep.lock().unwrap() = keep.max(1);
-        self.trim_and_save();
+        *self.default_limit.lock().unwrap() = keep.max(1);
     }
 
     /// 更新正文开关。
@@ -332,16 +398,32 @@ impl RequestLog {
         self.log_bodies.store(enabled, Ordering::SeqCst);
     }
 
-    /// 追加一条日志（元数据），并裁剪到保留上限。
+    /// 测试专用：覆盖当日分片字节阈值（生产固定 [`DAILY_SHARD_MAX_BYTES`]）。
+    #[cfg(test)]
+    fn set_shard_max_bytes_for_test(&self, bytes: u64) {
+        self.shard_max_bytes.store(bytes, Ordering::SeqCst);
+    }
+
+    /// 追加一条日志（元数据）：写用量流水 → 入内存快照 → 追加当日文件 → 按文件名日期裁剪。
+    ///
+    /// 写盘失败只告警、不影响请求转发路径（与旧 `save` 同取向）。
     pub fn record(&self, entry: Value) {
-        /* 先写流水、再入环形缓冲：流水是统计事实源，早一步落盘就早一步
+        /* 先写流水、再入内存快照：流水是统计事实源，早一步落盘就早一步
         可被 `token_daily` 读到；两者之间没有锁嵌套（`usage_dir` 与 `entries` 独立）。 */
         self.append_usage(&entry);
         {
             let mut entries = self.entries.lock().unwrap();
-            entries.push(entry);
+            entries.push(entry.clone());
+            // 内存快照仅作旧接口兼容；进程会话内封顶，避免无限增长。
+            if entries.len() > MAX_QUERY_LIMIT {
+                let drop = entries.len() - MAX_QUERY_LIMIT;
+                entries.drain(..drop);
+            }
         }
-        self.trim_and_save();
+        let _guard = self.io.lock().unwrap();
+        self.migrate_legacy();
+        self.append_daily(&entry);
+        self.prune();
     }
 
     /// 向当日用量流水追加一行（**只挑统计必需字段**）。
@@ -406,36 +488,244 @@ impl RequestLog {
         }
     }
 
-    /// 返回最近 N 条（按时间升序）。
+    /// 返回内存快照（旧接口兼容；新读接口请用 [`Self::read`] 按日从磁盘取）。
     pub fn list(&self) -> Vec<Value> {
         self.entries.lock().unwrap().clone()
     }
 
-    /// 清空日志（内存 + 落盘）。
+    /// 清空日志（内存快照 + 日目录下全部落盘文件 + 旧单文件）。
     pub fn clear(&self) {
         self.entries.lock().unwrap().clear();
-        self.save(&[]);
-    }
-
-    fn trim_and_save(&self) {
-        let keep = *self.keep.lock().unwrap();
-        let snapshot = {
-            let mut entries = self.entries.lock().unwrap();
-            if entries.len() > keep {
-                let drop_count = entries.len() - keep;
-                entries.drain(..drop_count);
+        let _guard = self.io.lock().unwrap();
+        if let Ok(rd) = std::fs::read_dir(&self.dir) {
+            for file in rd.flatten() {
+                let _ = std::fs::remove_file(file.path());
             }
-            entries.clone()
-        };
-        self.save(&snapshot);
+        }
+        let _ = std::fs::remove_file(&self.legacy);
     }
 
-    fn save(&self, entries: &[Value]) {
-        if let Some(parent) = self.path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    /// 追加一条到当日文件（`YYYY-MM-DD.jsonl`，一行一条 JSON；超阈值滚到 `.1` / `.2` 分片）。
+    ///
+    /// 单行一次 `write_all`：O_APPEND 下多进程（桌面端 / server 宿主）也是原子的，
+    /// 读侧最多看到半行 —— 由 [`Self::read`] 的逐行容错兜住。
+    fn append_daily(&self, entry: &Value) {
+        let Some(ts) = entry.get("ts").and_then(Value::as_i64) else {
+            return;
+        };
+        let Some(day) = usage_day(ts) else {
+            return;
+        };
+        let Ok(mut text) = serde_json::to_string(entry) else {
+            return;
+        };
+        text.push('\n');
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return;
         }
-        let content = serde_json::to_string_pretty(entries).unwrap_or_else(|_| "[]".to_string());
-        let _ = core_config::atomic_write(&self.path, &content);
+        let path = self.daily_append_path(&day);
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = file.write_all(text.as_bytes());
+        }
+    }
+
+    /// 选择当日追加目标文件。
+    ///
+    /// 主文件 `{day}.jsonl` 即序号 0；扫描当日全部 `{day}[.N].jsonl`，取**序号最大**的
+    /// 活动分片：当其当前字节数已达 [`DAILY_SHARD_MAX_BYTES`]（含主文件）时，下一条写入
+    /// 滚到 `{day}.(N+1).jsonl`；否则继续追加活动分片。判据只看文件字节数，不看 mtime。
+    /// 单行可能超过阈值（无法拆行），允许活动分片略超阈值，下一条再滚。
+    fn daily_append_path(&self, day: &str) -> PathBuf {
+        let main = self.dir.join(format!("{day}.jsonl"));
+        let mut last_index = 0usize;
+        let mut last_path = main.clone();
+        let mut last_size = 0u64;
+        if let Ok(rd) = std::fs::read_dir(&self.dir) {
+            for file in rd.flatten() {
+                let Some(name) = file.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                let Some(index) = daily_shard_index(&name, day) else {
+                    continue;
+                };
+                let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+                if index >= last_index {
+                    last_index = index;
+                    last_path = file.path();
+                    last_size = size;
+                }
+            }
+        }
+        let cap = self.shard_max_bytes.load(Ordering::SeqCst);
+        if cap > 0 && last_size >= cap {
+            let next = last_index + 1;
+            if next == 0 {
+                main
+            } else {
+                self.dir.join(format!("{day}.{next}.jsonl"))
+            }
+        } else {
+            last_path
+        }
+    }
+
+    /// 把升级前的旧单文件（JSON 数组）按每条 `ts` 的本地日拆到对应日期文件。
+    ///
+    /// - **幂等**：成功拆完后旧文件改名 `<旧名>.bak`；再次启动旧文件已不存在，直接跳过。
+    /// - **损坏不 panic**：解析失败时把旧文件隔离为 `.json.corrupt` 后跳过，不影响启动与转发。
+    /// - 拆分只追加、不覆盖：当日文件里已有新条目时，旧条目追加在其后。
+    fn migrate_legacy(&self) {
+        let Ok(text) = std::fs::read_to_string(&self.legacy) else {
+            return;
+        };
+        let entries: Vec<Value> = match serde_json::from_str(&text) {
+            Ok(entries) => entries,
+            Err(_) => {
+                let corrupt = self.legacy.with_extension("json.corrupt");
+                let _ = std::fs::rename(&self.legacy, corrupt);
+                return;
+            }
+        };
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        for entry in &entries {
+            self.append_daily(entry);
+        }
+        let backup = self.legacy.with_extension("json.bak");
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(&self.legacy, backup);
+    }
+
+    /// 按文件名日期裁剪：删除早于 `keep_days` 天前的当日文件（判据不依赖 mtime）。
+    fn prune(&self) {
+        let now = core_config::now_ms();
+        let cutoff = now.saturating_sub(self.keep_days as i64 * 24 * 3600 * 1000);
+        let Some(cutoff_date) = Local
+            .timestamp_millis_opt(cutoff)
+            .single()
+            .map(|at| at.format("%Y-%m-%d").to_string())
+        else {
+            return;
+        };
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for file in rd.flatten() {
+            let Some(name) = file.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let Some(date) = daily_file_date(&name) else {
+                continue;
+            };
+            // 字符串比较对 `YYYY-MM-DD` 等价于时间比较（定宽、高位在前）。
+            if date.as_str() < cutoff_date.as_str() {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+
+    /// 列出日目录下全部 `YYYY-MM-DD[.N].jsonl` 文件，按日期升序。
+    fn daily_files(&self) -> Vec<(String, PathBuf)> {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<(String, PathBuf)> = rd
+            .flatten()
+            .filter_map(|file| {
+                let name = file.file_name().to_str()?.to_string();
+                let date = daily_file_date(&name)?;
+                Some((date, file.path()))
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// 读取请求日志（issue #321 §4.4 / Y1）。
+    ///
+    /// 入参（全部可选）：
+    /// - `date`：`YYYY-MM-DD`；未传时读**最新一天**；
+    /// - `limit`：返回条数上限，缺省 [`DEFAULT_QUERY_LIMIT`]，硬上限 [`MAX_QUERY_LIMIT`]。
+    ///
+    /// 返回：`{ entries, logs, dates, truncated, limit, total, logDir }`。
+    /// - `entries` / `logs`：同一批条目，按时间**降序**（新在前）；每条带 `sourcePath`（来源文件路径）；
+    /// - `dates`：目录下全部有日志的日期（新在前），供日期下拉；
+    /// - `truncated`：`total > limit` 时为 `true` —— 超限用标记，不丢磁盘数据；
+    /// - 损坏 / 非 JSON 行跳过，不污染结果。
+    pub fn read(&self, params: &Value) -> Value {
+        let date_filter = params
+            .get("date")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != "all")
+            .map(str::to_string);
+        // 未显式传 `limit` 时，缺省取配置的 `log_keep`（`default_limit`，原环形缓冲条数）；
+        // 它只决定单次查询返回多少条，**不再裁剪落盘数据**。显式 `limit` 优先，硬上限 MAX_QUERY_LIMIT。
+        let configured_default = *self.default_limit.lock().unwrap();
+        let limit = params
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|value| value as usize)
+            .unwrap_or(configured_default)
+            .clamp(1, MAX_QUERY_LIMIT);
+
+        let files = self.daily_files();
+        let mut dates: Vec<String> = files.iter().map(|(date, _)| date.clone()).collect();
+        dates.dedup();
+        dates.sort();
+        dates.reverse(); // 最新日期在前（下拉框直接可用）
+
+        // 未传 date ⇒ 默认最新一天；传了 date ⇒ 只取那天。
+        let target_date: Option<&str> = date_filter
+            .as_deref()
+            .or_else(|| dates.first().map(String::as_str));
+
+        let mut entries: Vec<Value> = Vec::new();
+        let mut total = 0usize;
+        for (date, path) in &files {
+            if let Some(want) = target_date {
+                if date.as_str() != want {
+                    continue;
+                }
+            }
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let Ok(mut value) = serde_json::from_str::<Value>(line) else {
+                    continue; // 损坏行跳过
+                };
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("sourcePath".into(), json!(path.display().to_string()));
+                }
+                total += 1;
+                entries.push(value);
+            }
+        }
+
+        // 稳定排序：ts 相同的行保持文件内顺序；整体按时间降序。
+        entries.sort_by(|a, b| {
+            b.get("ts")
+                .and_then(Value::as_i64)
+                .cmp(&a.get("ts").and_then(Value::as_i64))
+        });
+        let truncated = entries.len() > limit;
+        entries.truncate(limit);
+
+        json!({
+            "entries": entries,
+            "logs": entries.clone(),
+            "dates": dates,
+            "truncated": truncated,
+            "limit": limit,
+            "total": total,
+            "logDir": self.dir.display().to_string(),
+        })
     }
 }
 
@@ -785,7 +1075,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ★ 用量流水：每条请求一行、**不受 `log_keep` 裁剪**、字段够 `token_daily` 直接复用。
+    /// ★ 用量流水：每条请求一行、**不受条数上限裁剪**、字段够 `token_daily` 直接复用。
     ///
     /// 可证伪：把 `RequestLog::record` 里的 `append_usage` 调用去掉 ⇒ 文件不存在，断言红。
     #[test]
@@ -795,11 +1085,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&usage_dir); // 重复跑时不留残留
         log.enable_usage_stream(usage_dir.clone());
 
-        // keep = 50（见 `temp_log`）⇒ 环形日志裁到 50，流水必须是 60。
+        // 按天落盘后不再按条数环形裁剪：60 条全部保留，流水也必须是 60。
         for _ in 0..60 {
             log.record(streaming_template().to_value());
         }
-        assert_eq!(log.list().len(), 50, "环形日志按 log_keep 裁剪");
+        assert_eq!(
+            log.list().len(),
+            60,
+            "按天落盘不再按条数裁剪，60 条全部保留"
+        );
 
         let day = usage_day(core_config::now_ms()).expect("本地日");
         let text = std::fs::read_to_string(usage_dir.join(format!("{day}.jsonl")))
@@ -843,5 +1137,364 @@ mod tests {
             "未启用流水时不得创建 gateway_usage 目录"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ------------------------------------------------------------------
+    // issue #321 §4.4：按天落盘 / 7 天裁剪 / 迁移 / 读接口
+    // ------------------------------------------------------------------
+
+    fn legacy_path(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bs-log-daily-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("创建隔离目录");
+        dir.join("gateway_logs.json")
+    }
+
+    fn daily_dir_of(legacy: &std::path::Path) -> PathBuf {
+        let stem = legacy
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("gateway_logs");
+        legacy.parent().unwrap().join(stem)
+    }
+
+    fn entry(ts: i64, account: &str) -> Value {
+        json!({
+            "ts": ts,
+            "endpoint": "/v1/chat/completions",
+            "method": "POST",
+            "region": "cn",
+            "account": account,
+            "model": "hy4",
+            "status": 200,
+            "latencyMs": 10,
+            "promptTokens": 1,
+            "completionTokens": 1,
+            "stream": false,
+        })
+    }
+
+    fn ts_ago(days: i64) -> i64 {
+        (Local::now() - chrono::Duration::days(days)).timestamp_millis()
+    }
+
+    fn day_of(ts: i64) -> String {
+        Local
+            .timestamp_millis_opt(ts)
+            .single()
+            .unwrap()
+            .format("%Y-%m-%d")
+            .to_string()
+    }
+
+    /// 同一天写入 >200 条后，最早条目仍在（不再被环形缓冲挤掉）。
+    #[test]
+    fn daily_logs_past_ring_cap_still_keep_oldest() {
+        let legacy = legacy_path("cap");
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        let base = ts_ago(0);
+        for i in 0..201 {
+            log.record(entry(base + i, &format!("acct-{i}")));
+        }
+        let view = log.read(&json!({ "limit": 2000 }));
+        let entries = view["entries"].as_array().expect("entries array");
+        assert_eq!(entries.len(), 201, "超过 200 条也不落盘裁剪");
+        assert!(
+            entries.iter().any(|e| e["account"] == json!("acct-0")),
+            "最早写入的条目必须仍在：{entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(daily_dir_of(&legacy).parent().unwrap());
+    }
+
+    /// 落盘文件按本地日命名（`YYYY-MM-DD.jsonl`）。
+    #[test]
+    fn daily_file_named_by_local_date() {
+        let legacy = legacy_path("name");
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        let ts = ts_ago(1);
+        log.record(entry(ts, "old"));
+        let path = daily_dir_of(&legacy).join(format!("{}.jsonl", day_of(ts)));
+        assert!(path.exists(), "应按本地日命名文件：{path:?}");
+        let _ = std::fs::remove_dir_all(daily_dir_of(&legacy).parent().unwrap());
+    }
+
+    /// 超 7 天的当日文件整份删除；近一天的保留。判据按文件名日期，不看 mtime。
+    #[test]
+    fn prune_removes_old_files_by_filename_date() {
+        let legacy = legacy_path("prune");
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        let old = ts_ago(8);
+        let recent = ts_ago(1);
+        log.record(entry(old, "old"));
+        log.record(entry(recent, "recent"));
+        let old_path = daily_dir_of(&legacy).join(format!("{}.jsonl", day_of(old)));
+        let recent_path = daily_dir_of(&legacy).join(format!("{}.jsonl", day_of(recent)));
+        log.prune();
+        assert!(!old_path.exists(), "8 天前的文件应被裁掉");
+        assert!(recent_path.exists(), "1 天前的文件应保留");
+        let _ = std::fs::remove_dir_all(daily_dir_of(&legacy).parent().unwrap());
+    }
+
+    /// 裁剪不依赖 mtime：文件刚创建（mtime = 现在），但文件名是 9 天前的日期 ⇒ 仍按文件名裁掉。
+    ///
+    /// 与 `runtime_log::prune` 同判据：mtime 会被「补写历史 / 拷贝备份」改变，不能拿来当保留依据。
+    #[test]
+    fn prune_ignores_mtime_and_uses_filename_date() {
+        let legacy = legacy_path("mtime");
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        let old = ts_ago(9);
+        log.record(entry(old, "old"));
+        let path = daily_dir_of(&legacy).join(format!("{}.jsonl", day_of(old)));
+        // 上面这条是此刻刚写入的：磁盘 mtime 就是现在（很新），文件名日期却很旧。
+        log.prune();
+        assert!(!path.exists(), "mtime 很新也必须按文件名日期裁掉");
+        let _ = std::fs::remove_dir_all(daily_dir_of(&legacy).parent().unwrap());
+    }
+
+    /// 旧 JSON 数组按 `ts` 本地日拆分到日文件；迁移幂等；旧文件备份为 `.bak`。
+    #[test]
+    fn legacy_array_migrates_to_daily_files_and_is_idempotent() {
+        let legacy = legacy_path("migrate");
+        let old_ts = ts_ago(3);
+        let recent_ts = ts_ago(0);
+        let array = json!([entry(old_ts, "old"), entry(recent_ts, "recent")]);
+        std::fs::write(&legacy, serde_json::to_string_pretty(&array).unwrap()).unwrap();
+
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        let latest = log.read(&json!({}));
+        let accounts: Vec<&Value> = latest["entries"].as_array().unwrap().iter().collect();
+        assert!(accounts.iter().any(|e| e["account"] == json!("recent")));
+        assert!(!legacy.exists(), "迁移后旧文件应改名备份");
+        assert!(
+            legacy.with_extension("json.bak").exists(),
+            "旧文件应备份为 .bak"
+        );
+
+        // 再次构造：幂等，不重复迁移、不 panic，旧条目仍按日可取回。
+        let log2 = RequestLog::new(legacy.clone(), 200, false);
+        let old_view = log2.read(&json!({ "date": day_of(old_ts) }));
+        assert_eq!(old_view["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(old_view["entries"][0]["account"], json!("old"));
+        let _ = std::fs::remove_dir_all(daily_dir_of(&legacy).parent().unwrap());
+    }
+
+    /// 按 `date` 过滤；`limit` 超限用 `truncated` 标记，不丢磁盘数据；缺省读最新一天。
+    #[test]
+    fn read_filters_by_date_and_flags_truncated() {
+        let legacy = legacy_path("read");
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        let old = ts_ago(2);
+        let recent = ts_ago(0);
+        for i in 0..3 {
+            log.record(entry(old + i, &format!("old-{i}")));
+        }
+        for i in 0..2 {
+            log.record(entry(recent + i, &format!("recent-{i}")));
+        }
+
+        let old_view = log.read(&json!({ "date": day_of(old), "limit": 1 }));
+        let old_entries = old_view["entries"].as_array().unwrap();
+        assert_eq!(old_entries.len(), 1, "limit=1 只回一条");
+        assert_eq!(old_view["truncated"], json!(true));
+        assert_eq!(old_view["total"], json!(3));
+
+        let latest = log.read(&json!({}));
+        let latest_accounts: Vec<String> = latest["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["account"].as_str().unwrap().to_string())
+            .collect();
+        assert!(latest_accounts.iter().all(|a| a.starts_with("recent")));
+        assert_eq!(
+            latest["dates"].as_array().unwrap().len(),
+            2,
+            "dates 覆盖两天"
+        );
+        let _ = std::fs::remove_dir_all(daily_dir_of(&legacy).parent().unwrap());
+    }
+
+    /// 损坏 / 非 JSON 行跳过，不污染结果、不 panic。
+    #[test]
+    fn corrupt_lines_are_skipped() {
+        let legacy = legacy_path("corrupt");
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        let dir = daily_dir_of(&legacy);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = serde_json::to_string(&entry(ts_ago(0), "good")).unwrap();
+        std::fs::write(
+            dir.join(format!("{}.jsonl", day_of(ts_ago(0)))),
+            format!("{good}\n{{not json\n\n"),
+        )
+        .unwrap();
+
+        let view = log.read(&json!({}));
+        let entries = view["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "损坏行应被跳过");
+        assert_eq!(entries[0]["account"], json!("good"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// 分片文件名 `YYYY-MM-DD.N.jsonl` 的日期解析：回归 `rsplit('.')` 误取序号的 bug。
+    #[test]
+    fn daily_file_date_parses_main_and_shard_names() {
+        assert_eq!(
+            daily_file_date("2026-12-21.jsonl"),
+            Some("2026-12-21".to_string())
+        );
+        assert_eq!(
+            daily_file_date("2026-12-21.1.jsonl"),
+            Some("2026-12-21".to_string())
+        );
+        assert_eq!(
+            daily_file_date("2026-12-21.12.jsonl"),
+            Some("2026-12-21".to_string())
+        );
+        // 非日文件 / 乱名不识别。
+        assert_eq!(daily_file_date("gateway_logs.json"), None);
+        assert_eq!(daily_file_date("notes.txt"), None);
+    }
+
+    /// 主文件 + 分片都能被 `daily_files` / `read` 合并；旧日期分片按文件名被 `prune` 裁掉。
+    #[test]
+    fn daily_shard_files_are_merged_by_read_and_pruned() {
+        let legacy = legacy_path("shard");
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        let dir = daily_dir_of(&legacy);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 用「今天」的本地日，避免用例随真实日期漂移；主文件 + 一个分片。
+        let day = day_of(ts_ago(0));
+        let ts = ts_ago(0);
+        std::fs::write(
+            dir.join(format!("{day}.jsonl")),
+            format!("{}\n", serde_json::to_string(&entry(ts, "main")).unwrap()),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{day}.1.jsonl")),
+            format!(
+                "{}\n",
+                serde_json::to_string(&entry(ts + 1, "shard1")).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let files = log.daily_files();
+        assert_eq!(files.len(), 2, "主文件与分片都应被识别：{files:?}");
+
+        let view = log.read(&json!({ "date": day, "limit": 2000 }));
+        let entries = view["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "read 必须合并主文件与分片");
+        assert!(entries.iter().any(|e| e["account"] == json!("main")));
+        assert!(entries.iter().any(|e| e["account"] == json!("shard1")));
+        assert_eq!(
+            view["dates"].as_array().unwrap().len(),
+            1,
+            "同日分片只算一个日期"
+        );
+
+        // 10 天前的旧分片（即使扩展名是 .N.jsonl）按文件名日期被裁；当日分片保留。
+        let old_day = day_of(ts_ago(10));
+        let old_shard = dir.join(format!("{old_day}.2.jsonl"));
+        std::fs::write(&old_shard, "{}\n").unwrap();
+        log.prune();
+        assert!(!old_shard.exists(), "旧日期分片应被 prune 裁掉");
+        assert!(
+            dir.join(format!("{day}.1.jsonl")).exists(),
+            "当日分片应保留"
+        );
+
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// 同日写入超过分片阈值后滚到 `.1` / `.2`；`read` 合并后一条不丢。
+    #[test]
+    fn daily_appends_roll_over_to_shards_after_threshold() {
+        let legacy = legacy_path("shard-roll");
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        // 测试阈值调小到 128 字节：每条 JSON 约两三百字节，写几条即触发滚片。
+        log.set_shard_max_bytes_for_test(128);
+        let day = day_of(ts_ago(0));
+        for i in 0..40 {
+            log.record(entry(ts_ago(0) + i, &format!("acct-{i}")));
+        }
+
+        let dir = daily_dir_of(&legacy);
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|f| f.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".jsonl"))
+            .collect();
+        assert!(
+            names.iter().any(|n| n == &format!("{day}.jsonl")),
+            "主文件存在：{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == &format!("{day}.1.jsonl")),
+            "超阈值后应产生 .1 分片：{names:?}"
+        );
+
+        let view = log.read(&json!({ "date": day, "limit": 2000 }));
+        assert_eq!(
+            view["entries"].as_array().unwrap().len(),
+            40,
+            "主文件 + 全部分片合并后 40 条都在"
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// 每条日志的 `error` / `attempts` 必须随按天落盘并在 `read` 时原样读回。
+    #[test]
+    fn daily_roundtrip_preserves_error_and_attempts() {
+        let legacy = legacy_path("err-att");
+        let log = RequestLog::new(legacy.clone(), 200, false);
+        let mut meta = streaming_template();
+        meta.error = Some("upstream 500".to_string());
+        meta.attempts = vec![json!({
+            "account": "二号",
+            "uid": "uid-2",
+            "status": 401,
+            "reason": "401 后刷新凭证重试",
+        })];
+        log.record(meta.to_value());
+
+        let view = log.read(&json!({ "limit": 2000 }));
+        let entries = view["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0]["error"],
+            json!("upstream 500"),
+            "error 必须随盘保留"
+        );
+        assert_eq!(
+            entries[0]["attempts"][0]["uid"],
+            json!("uid-2"),
+            "attempts 必须随盘保留"
+        );
+        assert_eq!(entries[0]["attempts"][0]["status"], json!(401));
+        let _ = std::fs::remove_dir_all(daily_dir_of(&legacy).parent().unwrap());
+    }
+
+    /// 进程重启（丢弃内存快照、重新 `new`）后，已落盘的日文件条目仍可按日读回。
+    #[test]
+    fn daily_entries_survive_restart() {
+        let legacy = legacy_path("restart");
+        let dir = daily_dir_of(&legacy);
+        {
+            let log = RequestLog::new(legacy.clone(), 200, false);
+            log.record(entry(ts_ago(0), "before-restart"));
+        } // drop：模拟进程退出，内存 `entries` 清空，只剩磁盘日文件。
+
+        let log2 = RequestLog::new(legacy.clone(), 200, false);
+        let view = log2.read(&json!({ "limit": 2000 }));
+        let entries = view["entries"].as_array().unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|e| e["account"] == json!("before-restart")),
+            "重启后应从日文件读回：{entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

@@ -124,6 +124,12 @@ interface GatewayState {
   imageCaps: Partial<Record<Scope, Record<string, boolean>>>;
   strategies: Record<Region, AccountStrategyView>;
   logs: GatewayLogEntry[];
+  /** 目录下全部有日志的日期（新在前），供日期下拉（issue #321 §4.4）。 */
+  logDates: string[];
+  /** 当前选中的日期（`null` = 跟随后端最新一天）。 */
+  logDate: string | null;
+  /** 当前所选日期是否已超过返回上限（`truncated` 标记，不丢磁盘数据）。 */
+  logTruncated: boolean;
   /**
    * 最近一次（或进行中）的**限流探测作业**（方案 §3.1）。
    *
@@ -207,7 +213,7 @@ interface GatewayState {
   setModelImageCap: (scope: Scope, modelId: string, supports: boolean | null) => Promise<void>;
   loadStrategies: () => Promise<void>;
   saveStrategy: (region: Region, strategy: AccountStrategy) => Promise<void>;
-  loadLogs: () => Promise<void>;
+  loadLogs: (date?: string | null) => Promise<void>;
   clearLogs: () => Promise<void>;
   /**
    * 启动一次限流探测（后端「作业 + 轮询」；第二次调用返回「已有探测进行中」）。
@@ -256,6 +262,9 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
   imageCaps: {},
   strategies: defaultStrategies(),
   logs: [],
+  logDates: [],
+  logDate: null,
+  logTruncated: false,
   // 探测未跑过（后端 `{ phase: "idle" }` 归一为 `null`）；被动底色懒加载，默认空表。
   probe: null,
   probeCells: {},
@@ -438,10 +447,17 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
     await get().loadStrategies();
   },
 
-  async loadLogs() {
+  async loadLogs(date) {
     try {
-      const { logs } = await api.getGatewayLogs();
-      set({ logs: [...(logs ?? [])].sort((a, b) => b.ts - a.ts) });
+      const response = await api.getGatewayLogs(date ? { date } : {});
+      const list = [...(response.logs ?? response.entries ?? [])].sort((a, b) => b.ts - a.ts);
+      set({
+        logs: list,
+        logDates: response.dates ?? [],
+        // 未传 date 时跟随后端选中的最新一天；回写便于下拉框高亮。
+        logDate: date ?? response.dates?.[0] ?? null,
+        logTruncated: response.truncated ?? false,
+      });
     } catch (e) {
       set({ error: api.asError(e) });
     }
@@ -449,7 +465,7 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
 
   async clearLogs() {
     await api.clearGatewayLogs();
-    set({ logs: [] });
+    set({ logs: [], logDates: [], logDate: null, logTruncated: false });
   },
 
   async startProbe(args) {

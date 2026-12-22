@@ -2902,6 +2902,26 @@ export interface GatewayLogEntry {
    * 开启后与 `attempts` 配合，能回答「为什么是它、为什么不是别的号」。
    */
   selectionReason?: string | null;
+  /** 来源日志文件绝对路径（issue #321 §4.4 / Y7；展开区首行展示）。 */
+  sourcePath?: string | null;
+}
+
+/** 网关请求日志读接口响应（issue #321 §4.4）。 */
+export interface GatewayLogResponse {
+  /** 与 `entries` 同一批条目（旧前端兼容字段）。 */
+  logs: GatewayLogEntry[];
+  /** 按时间降序的条目。 */
+  entries: GatewayLogEntry[];
+  /** 目录下全部有日志的日期（新在前），供日期下拉。 */
+  dates: string[];
+  /** `total > limit` 时为 `true` —— 超限用标记，不丢磁盘数据。 */
+  truncated: boolean;
+  /** 本次返回条数上限。 */
+  limit: number;
+  /** 所选日期的条目总数（截断前）。 */
+  total: number;
+  /** 日志目录绝对路径。 */
+  logDir: string;
 }
 
 /** 换号链的一环（与后端 `error::UpstreamAttempt` 的 `to_value` 同源）。 */

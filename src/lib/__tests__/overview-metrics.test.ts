@@ -9,7 +9,13 @@ import * as api from "@/lib/api";
 import { DEFAULT_GATEWAY_CONFIG } from "@/lib/gateway";
 import { loadOverviewCredits, loadOverviewUsage, workbuddyOverviewCredits } from "@/lib/overview-metrics";
 import type { TraeTokenStatistics } from "@/lib/trae-types";
-import type { CreditOfficialUsage, CreditStatistics, GatewayLogEntry, GatewayUsageDim } from "@/lib/types";
+import type {
+  CreditOfficialUsage,
+  CreditStatistics,
+  GatewayLogEntry,
+  GatewayLogResponse,
+  GatewayUsageDim,
+} from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
   getCreditStatistics: vi.fn(),
@@ -25,6 +31,19 @@ vi.mock("@/lib/api", () => ({
   getTraeGatewayUsageDim: vi.fn(),
   getTraeTokenStatistics: vi.fn(),
 }));
+
+/** 构造 WB 网关日志读接口响应（issue #321 §4.4 形状）；概览测试只消费 `logs`。 */
+function gatewayLogsResponse(logs: GatewayLogEntry[]): GatewayLogResponse {
+  return {
+    logs,
+    entries: logs,
+    dates: [],
+    truncated: false,
+    limit: 200,
+    total: logs.length,
+    logDir: "",
+  };
+}
 
 const today = "2026-11-21";
 const collectedAt = Date.UTC(2026, 10, 21, 2);
@@ -156,7 +175,7 @@ describe("概览网关用量和刷新", () => {
     vi.resetAllMocks();
     vi.mocked(api.getTokenStatistics).mockRejectedValue(new Error("客户端统计不可用"));
     vi.mocked(api.getGatewayConfig).mockResolvedValue(DEFAULT_GATEWAY_CONFIG);
-    vi.mocked(api.getGatewayLogs).mockResolvedValue({ logs: [] });
+    vi.mocked(api.getGatewayLogs).mockResolvedValue(gatewayLogsResponse([]));
     vi.mocked(api.getGatewayUsageDim).mockResolvedValue({
       date: today,
       retentionDays: 90,
@@ -167,7 +186,9 @@ describe("概览网关用量和刷新", () => {
   afterEach(() => vi.useRealTimers());
 
   it("客户端统计读不到时仍显示所选区域的网关历史，重复记录只计一次", async () => {
-    vi.mocked(api.getGatewayLogs).mockResolvedValue({ logs: [log, { ...log, region: "global" }] });
+    vi.mocked(api.getGatewayLogs).mockResolvedValue(
+      gatewayLogsResponse([log, { ...log, region: "global" }]),
+    );
 
     const usage = await loadOverviewUsage("workbuddy", "cn");
 
@@ -220,7 +241,7 @@ describe("概览网关用量和刷新", () => {
       retentionDays: 90,
       days: [day],
     });
-    vi.mocked(api.getGatewayLogs).mockResolvedValue({ logs: [log] });
+    vi.mocked(api.getGatewayLogs).mockResolvedValue(gatewayLogsResponse([log]));
 
     const usage = await loadOverviewUsage("workbuddy", "cn");
     expect(usage.gateway).toEqual({ today: 4, truncated: false });
@@ -235,7 +256,7 @@ describe("概览网关用量和刷新", () => {
       retentionDays: 90,
       days: [day],
     });
-    vi.mocked(api.getGatewayLogs).mockResolvedValue({ logs: [log] });
+    vi.mocked(api.getGatewayLogs).mockResolvedValue(gatewayLogsResponse([log]));
 
     const usage = await loadOverviewUsage("workbuddy", "cn");
     expect(usage.gateway).toEqual({ today: 4, truncated: false });
@@ -248,7 +269,7 @@ describe("概览网关用量和刷新", () => {
       retentionDays: 90,
       days: [ledgerDay(yesterday)],
     });
-    vi.mocked(api.getGatewayLogs).mockResolvedValue({ logs: [log] });
+    vi.mocked(api.getGatewayLogs).mockResolvedValue(gatewayLogsResponse([log]));
 
     const usage = await loadOverviewUsage("workbuddy", "cn");
     expect(usage.days?.[13]?.gateway).toMatchObject({ total: 100, records: 1 });
@@ -273,9 +294,9 @@ describe("概览网关用量和刷新", () => {
 
   it("网关只记录到调用次数时保留调用记录，积分仍是未知", async () => {
     vi.mocked(api.getGatewayUsageDim).mockRejectedValue(new Error("暂时读不到账本"));
-    vi.mocked(api.getGatewayLogs).mockResolvedValue({
-      logs: [{ ...log, promptTokens: null, completionTokens: null, credit: 0 }],
-    });
+    vi.mocked(api.getGatewayLogs).mockResolvedValue(
+      gatewayLogsResponse([{ ...log, promptTokens: null, completionTokens: null, credit: 0 }]),
+    );
 
     const usage = await loadOverviewUsage("workbuddy", "cn");
     expect(usage.days?.[13]?.gateway).toMatchObject({ total: 0, records: 1 });

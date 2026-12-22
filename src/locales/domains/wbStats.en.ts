@@ -217,6 +217,8 @@ export const en = {
   "wbStats.gateway.log.filter5xx": "5xx",
   "wbStats.gateway.log.showMore": "Show more ({count} remaining)",
   "wbStats.gateway.log.rowToggle": "Click to expand / collapse details",
+  "wbStats.gateway.log.datePlaceholder": "Select date",
+  "wbStats.gateway.log.truncatedHint": "This day has many logs; only this batch is shown, the rest remain in the local daily log file.",
   "wbStats.gateway.log.detailSource": "Source file",
   "wbStats.gateway.log.detailEndpoint": "Endpoint",
   "wbStats.gateway.log.detailMethod": "Method",

@@ -43,7 +43,7 @@ import type {
   ModelProbeLedger,
   GatewayConfig,
   RiskControlSettings,
-  GatewayLogEntry,
+  GatewayLogResponse,
   GatewayStatus,
   GatewayTokenTrend,
   GatewayUsageDim,
@@ -3541,8 +3541,8 @@ export function setModelImageCap(
   return call("set_model_image_cap", { scope, modelId, supports });
 }
 
-export function getGatewayLogs(): Promise<{ logs: GatewayLogEntry[] }> {
-  return call("get_gateway_logs");
+export function getGatewayLogs(params?: { date?: string; limit?: number }): Promise<GatewayLogResponse> {
+  return call("get_gateway_logs", params ?? {});
 }
 
 export function clearGatewayLogs(): Promise<{ ok: boolean }> {
@@ -4667,9 +4667,9 @@ export function launchTraeClient(
   return call("trae_launch_client", variantArgs(variant));
 }
 
-/** 最近 N 条网关请求日志（元数据）。 */
-export function getTraeGatewayLogs(): Promise<unknown> {
-  return call("get_trae_gateway_logs");
+/** 网关请求日志（元数据；`date`=YYYY-MM-DD 缺省最新一天，`limit` 条数上限）。 */
+export function getTraeGatewayLogs(params?: { date?: string; limit?: number }): Promise<unknown> {
+  return call("get_trae_gateway_logs", params ?? {});
 }
 
 /** 清空网关请求日志。 */
@@ -5408,9 +5408,9 @@ export function deleteQoderApiKey(id: string): Promise<{ ok: boolean }> {
   return call<{ ok: boolean }>("delete_qoder_api_key", { id });
 }
 
-/** 请求日志（元数据；条目含 `region` 归属）。 */
-export function getQoderGatewayLogs(): Promise<unknown> {
-  return call("get_qoder_gateway_logs");
+/** 请求日志（元数据；条目含 `region` 归属；`date`=YYYY-MM-DD 缺省最新一天，`limit` 条数上限）。 */
+export function getQoderGatewayLogs(params?: { date?: string; limit?: number }): Promise<unknown> {
+  return call("get_qoder_gateway_logs", params ?? {});
 }
 
 /** 清空日志。 */

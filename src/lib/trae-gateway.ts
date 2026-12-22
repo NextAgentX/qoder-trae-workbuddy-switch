@@ -301,6 +301,10 @@ export function normalizeTraeGatewayLogs(raw: unknown): TraeGatewayLogEntry[] {
         keyScope: Object.prototype.hasOwnProperty.call(entry, "keyScope")
           ? (asString(entry.keyScope) ?? null)
           : undefined,
+        /* 来源日志文件路径（issue #321 §4.4）：老条目缺该键 ⇒ undefined。 */
+        sourcePath: Object.prototype.hasOwnProperty.call(entry, "sourcePath")
+          ? (asString(entry.sourcePath) ?? null)
+          : undefined,
       };
     })
     .filter((item): item is TraeGatewayLogEntry => item !== null);

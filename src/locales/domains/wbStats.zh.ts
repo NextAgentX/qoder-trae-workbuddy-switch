@@ -237,6 +237,8 @@ export const zh = {
   "wbStats.gateway.log.filter5xx": "5xx",
   "wbStats.gateway.log.showMore": "显示更多（剩余 {count} 条）",
   "wbStats.gateway.log.rowToggle": "点击展开 / 收起该条详情",
+  "wbStats.gateway.log.datePlaceholder": "选择日期",
+  "wbStats.gateway.log.truncatedHint": "当天日志较多，仅返回本页这批；其余条目仍在本地按天落盘的日志文件中。",
   "wbStats.gateway.log.detailSource": "对应日志文件",
   "wbStats.gateway.log.detailEndpoint": "请求路径",
   "wbStats.gateway.log.detailMethod": "方法",
