@@ -7,13 +7,16 @@ import { listAgentBindings } from "@/lib/api/agent-bindings";
 import { listApiKeys, getUnifiedGatewayPoolOverview } from "@/lib/api/gateway";
 import { isDesktop } from "@/lib/api/client/env";
 import {
+  deleteCustomIcon,
   deleteGatewayProvider,
   getDedicatedPortStatus,
+  listCustomIcons,
   listGatewayProviders,
   restartDedicatedPort,
   saveGatewayProvider,
   speedtestGatewayProviders,
   streamCheckGatewayProvider,
+  upsertCustomIcon,
   type GatewayProvider,
 } from "@/lib/api/providers";
 import { ProvidersTab } from "../ProvidersTab";
@@ -54,6 +57,9 @@ vi.mock("@/lib/api/providers", () => ({
   restartDedicatedPort: vi.fn(),
   speedtestGatewayProviders: vi.fn(),
   streamCheckGatewayProvider: vi.fn(),
+  listCustomIcons: vi.fn(),
+  upsertCustomIcon: vi.fn(),
+  deleteCustomIcon: vi.fn(),
 }));
 
 // cmdk 在 jsdom 下需要 ResizeObserver / scrollIntoView 桩（jsdom 未实现这两个浏览器 API）。
@@ -138,6 +144,11 @@ beforeEach(() => {
     responseTimeMs: 80,
     httpStatus: 200,
   });
+  vi.mocked(listCustomIcons).mockResolvedValue({ icons: [] });
+  vi.mocked(upsertCustomIcon).mockResolvedValue({
+    icon: { id: "i1", name: "图标", data: "data:image/png;base64,AA" },
+  });
+  vi.mocked(deleteCustomIcon).mockResolvedValue({ ok: true });
 });
 
 afterEach(() => cleanup());
@@ -471,5 +482,170 @@ describe("ProvidersTab · O6 自定义 Logo", () => {
     const drawer = await screen.findByRole("dialog", { name: "添加供应商" });
     expect(within(drawer).getByRole("button", { name: /上传 Logo/ })).toBeTruthy();
     expect(drawer.querySelector('[data-role="pv-logo-file-input"]')).toBeTruthy();
+  });
+});
+
+describe("ProvidersTab · O4 平台卡账号绑定接线（hook → impact → 卡片）", () => {
+  it("池总览账号经 useProvidersTab 只读 join 到平台卡：渲染登录态摘要与账号名", async () => {
+    vi.mocked(getUnifiedGatewayPoolOverview).mockResolvedValueOnce({
+      pools: [
+        {
+          target: "wb-cn",
+          namespaces: ["wb-cn"],
+          total: 2,
+          available: 2,
+          cooling: 0,
+          disabled: 0,
+          accounts: [
+            { uid: "a1", name: "账号A", status: "active", credits: 100 },
+            { uid: "a2", name: "账号B", status: "active", credits: 50 },
+          ],
+        },
+      ],
+    });
+    render(<ProvidersTab />);
+
+    const card = await waitFor(() => {
+      const node = document.querySelector('[data-role="pv-platform-card"][data-platform-id="wb-cn"]');
+      if (!node) throw new Error("平台账号池卡片未渲染");
+      return node as HTMLElement;
+    });
+    const row = card.querySelector('[data-role="pv-auth-binding"]') as HTMLElement | null;
+    expect(row).toBeTruthy();
+    expect(row?.getAttribute("data-logged-in")).toBe("true");
+    expect(within(row!).getByText(/已登录 · 可用 2/)).toBeTruthy();
+    expect(within(row!).getByText("账号A")).toBeTruthy();
+    expect(within(row!).getByText("账号B")).toBeTruthy();
+  });
+
+  it("平台投影与池无匹配时该卡不渲染绑定行（不造 0）；池卡自身仍渲染", async () => {
+    vi.mocked(listGatewayProviders).mockResolvedValueOnce({
+      providers: [],
+      presets: [],
+      platformProviders: [
+        {
+          id: "doubao",
+          name: "豆包",
+          kind: "platform",
+          readOnly: true,
+          enabled: true,
+          models: [],
+        },
+      ],
+    });
+    vi.mocked(getUnifiedGatewayPoolOverview).mockResolvedValueOnce({
+      pools: [
+        {
+          target: "wb-cn",
+          namespaces: ["wb-cn"],
+          total: 1,
+          available: 1,
+          cooling: 0,
+          disabled: 0,
+          accounts: [],
+        },
+      ],
+    });
+    render(<ProvidersTab />);
+
+    const doubaoCard = await waitFor(() => {
+      const node = document.querySelector('[data-role="pv-platform-card"][data-platform-id="doubao"]');
+      if (!node) throw new Error("doubao 平台卡未渲染");
+      return node as HTMLElement;
+    });
+    expect(doubaoCard.querySelector('[data-role="pv-auth-binding"]')).toBeNull();
+
+    const wbCard = document.querySelector('[data-role="pv-platform-card"][data-platform-id="wb-cn"]');
+    expect(wbCard?.querySelector('[data-role="pv-auth-binding"]')).toBeTruthy();
+  });
+});
+
+describe("ProvidersTab · O5 表单高级请求（UA / 请求头 / 非聊天开关）", () => {
+  it("UA、请求头键值与开关随保存载荷提交", async () => {
+    render(<ProvidersTab />);
+    await waitFor(() => expect(screen.getByText("DeepSeek 国内")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /添加供应商/ }));
+    const drawer = await screen.findByRole("dialog", { name: "添加供应商" });
+
+    fireEvent.change(within(drawer).getByLabelText("供应商名称"), { target: { value: "测试 O5" } });
+    fireEvent.change(within(drawer).getByLabelText("Base URL"), {
+      target: { value: "https://api.example.com/v1" },
+    });
+    fireEvent.change(within(drawer).getByLabelText("User-Agent"), { target: { value: "ua-test/1.0" } });
+
+    fireEvent.click(within(drawer).getByRole("button", { name: /添加请求头/ }));
+    fireEvent.change(within(drawer).getByLabelText("请求头名称"), { target: { value: "X-Trace" } });
+    fireEvent.change(within(drawer).getByLabelText("请求头值"), { target: { value: "abc" } });
+
+    fireEvent.click(within(drawer).getByRole("switch", { name: "抓取模型时保留非聊天模型" }));
+
+    fireEvent.click(within(drawer).getByRole("button", { name: /^保存$/ }));
+
+    await waitFor(() =>
+      expect(saveGatewayProvider).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userAgent: "ua-test/1.0",
+          requestHeaders: { "X-Trace": "abc" },
+          includeNonChatModels: true,
+        }),
+      ),
+    );
+  });
+
+  it("非法请求头名就地报错并阻止保存（前端同口径校验）", async () => {
+    render(<ProvidersTab />);
+    await waitFor(() => expect(screen.getByText("DeepSeek 国内")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /添加供应商/ }));
+    const drawer = await screen.findByRole("dialog", { name: "添加供应商" });
+
+    fireEvent.change(within(drawer).getByLabelText("供应商名称"), { target: { value: "测试" } });
+    fireEvent.change(within(drawer).getByLabelText("Base URL"), {
+      target: { value: "https://api.example.com/v1" },
+    });
+    fireEvent.click(within(drawer).getByRole("button", { name: /添加请求头/ }));
+    fireEvent.change(within(drawer).getByLabelText("请求头名称"), { target: { value: "Bad Name" } });
+    fireEvent.change(within(drawer).getByLabelText("请求头值"), { target: { value: "v" } });
+
+    fireEvent.click(within(drawer).getByRole("button", { name: /^保存$/ }));
+
+    // 同一错误同时出现在字段内联提示与顶部 formError 横幅，至少一处即可。
+    const errorNodes = await within(drawer).findAllByText(/非法字符/);
+    expect(errorNodes.length).toBeGreaterThanOrEqual(1);
+    expect(saveGatewayProvider).not.toHaveBeenCalled();
+  });
+});
+
+describe("ProvidersTab · O6 图标库最小形态（桌面端）", () => {
+  it("webui（jsdom 默认 isDesktop=false）不渲染图标库入口", async () => {
+    render(<ProvidersTab />);
+    await waitFor(() => expect(screen.getByText("DeepSeek 国内")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /添加供应商/ }));
+    const drawer = await screen.findByRole("dialog", { name: "添加供应商" });
+    expect(drawer.querySelector('[data-role="pv-icon-library"]')).toBeNull();
+  });
+
+  it("桌面端拉取图标库：列表渲染、选用写入表单、删除调用 wrapper", async () => {
+    vi.mocked(isDesktop).mockReturnValue(true);
+    const icon = { id: "i1", name: "我的图标", data: "data:image/png;base64,AAAA" };
+    vi.mocked(listCustomIcons).mockResolvedValueOnce({ icons: [icon] });
+    vi.mocked(deleteCustomIcon).mockResolvedValueOnce({ ok: true });
+
+    render(<ProvidersTab />);
+    await waitFor(() => expect(screen.getByText("DeepSeek 国内")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /添加供应商/ }));
+    const drawer = await screen.findByRole("dialog", { name: "添加供应商" });
+
+    await waitFor(() => expect(drawer.querySelector('[data-role="pv-icon-grid"]')).toBeTruthy());
+    expect(within(drawer).getByAltText("我的图标")).toBeTruthy();
+
+    fireEvent.click(within(drawer).getByRole("button", { name: "选用图标 我的图标" }));
+    expect(within(drawer).getByText(/已选用图标/)).toBeTruthy();
+
+    fireEvent.click(within(drawer).getByRole("button", { name: "删除图标 我的图标" }));
+    await waitFor(() => expect(deleteCustomIcon).toHaveBeenCalledWith("i1"));
   });
 });

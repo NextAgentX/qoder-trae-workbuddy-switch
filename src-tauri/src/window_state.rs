@@ -26,6 +26,8 @@ const MAIN_WINDOW_LABEL: &str = "main";
 const GEOMETRY_FILE: &str = "window-geometry.json";
 /// 拖动 / 缩放期间连续事件的落盘防抖间隔。
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// 显示器热插拔 / 分辨率变化轮询间隔（tauri 无专门 monitor-changed 事件，低频轮询兜底）。
+const MONITOR_WATCH_INTERVAL_MS: u64 = 1500;
 /// 几何 JSON 的结构版本。v1：新增 `version` 与 `monitor`（按屏恢复）字段。
 /// 读取时 `version` 缺失按 0 处理（v16 及更早的旧文件），高于本版本只告警不拒绝。
 const CURRENT_GEOMETRY_VERSION: u32 = 1;
@@ -220,6 +222,171 @@ pub fn select_monitor_work_area(
         }
     }
     best.map(|(_, monitor)| monitor.clone())
+}
+
+/// 显示器运行期指纹（有序、可比较）：name / 工作区位置尺寸 / scale。
+///
+/// 轮询时把 `available_monitors()` 转成指纹与上一轮比较，以检测热插拔、分辨率 /
+/// 缩放变化；排序后与枚举顺序无关。`f64` 仅用于 `PartialEq`（测试与同源 tauri 读数比较）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MonitorFingerprint {
+    pub name: Option<String>,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+}
+
+/// 生成与枚举顺序无关的显示器指纹（按位置 / 名称排序）。
+pub fn monitor_signature(monitors: &[MonitorInfo]) -> Vec<MonitorFingerprint> {
+    let mut signature: Vec<MonitorFingerprint> = monitors
+        .iter()
+        .map(|monitor| MonitorFingerprint {
+            name: monitor.name.clone(),
+            x: monitor.work.x,
+            y: monitor.work.y,
+            width: monitor.work.width,
+            height: monitor.work.height,
+            scale: monitor.scale,
+        })
+        .collect();
+    signature.sort_by(|a, b| {
+        (a.x, a.y, a.name.clone()).cmp(&(b.x, b.y, b.name.clone()))
+    });
+    signature
+}
+
+/// 轮询决策结果：无动作 / 当前屏夹回 / 迁移到指定显示器。
+#[derive(Debug, Clone, PartialEq)]
+pub enum MonitorAction {
+    /// 列表无实质变化，或窗口处于隐藏 / 最小化 / 最大化 / 全屏态：不动。
+    None,
+    /// 原显示器仍在，但窗口越界：按当前屏工作区 refit 夹回。
+    RefitCurrent,
+    /// 窗口所在显示器消失（热拔）：迁移到目标显示器工作区。
+    Migrate { target: MonitorInfo },
+}
+
+/// 窗口外框是否完整落在某工作区内（含边界）。
+fn geometry_inside_work(geometry: &SavedGeometry, work: WorkArea) -> bool {
+    let right = geometry.x.saturating_add(geometry.width as i32);
+    let bottom = geometry.y.saturating_add(geometry.height as i32);
+    let work_right = work.x.saturating_add(work.width as i32);
+    let work_bottom = work.y.saturating_add(work.height as i32);
+    geometry.x >= work.x
+        && geometry.y >= work.y
+        && right <= work_right
+        && bottom <= work_bottom
+}
+
+/// 窗口外框是否与所有显示器工作区都不相交（彻底丢失，如被外部 `SetWindowPos`
+/// 移到屏外）。贴边 / 部分相交不算丢失，避免与用户刻意贴边放置冲突。
+pub fn window_off_all_monitors(geometry: &SavedGeometry, monitors: &[MonitorInfo]) -> bool {
+    if monitors.is_empty() {
+        return false;
+    }
+    let right = geometry.x.saturating_add(geometry.width as i32);
+    let bottom = geometry.y.saturating_add(geometry.height as i32);
+    !monitors.iter().any(|monitor| {
+        let work_right = monitor.work.x.saturating_add(monitor.work.width as i32);
+        let work_bottom = monitor.work.y.saturating_add(monitor.work.height as i32);
+        // 严格正面积相交；边界接触（==）视为仍在屏上。
+        geometry.x < work_right
+            && right > monitor.work.x
+            && geometry.y < work_bottom
+            && bottom > monitor.work.y
+    })
+}
+
+/// 热拔迁移目标选择：优先主显示器（按名称匹配），否则选与旧窗口中心最近的屏。
+fn pick_migration_target<'a>(
+    monitors: &'a [MonitorInfo],
+    primary_name: Option<&str>,
+    geometry: &SavedGeometry,
+) -> Option<&'a MonitorInfo> {
+    if let Some(name) = primary_name {
+        if let Some(primary) = monitors
+            .iter()
+            .find(|monitor| monitor.name.as_deref() == Some(name))
+        {
+            return Some(primary);
+        }
+    }
+    let center_x = geometry.x.saturating_add((geometry.width / 2) as i32);
+    let center_y = geometry.y.saturating_add((geometry.height / 2) as i32);
+    monitors.iter().min_by_key(|monitor| {
+        let monitor_center_x = monitor.work.x.saturating_add((monitor.work.width / 2) as i32);
+        let monitor_center_y = monitor.work.y.saturating_add((monitor.work.height / 2) as i32);
+        (monitor_center_x - center_x).abs() + (monitor_center_y - center_y).abs()
+    })
+}
+
+/// 纯函数：根据上一轮指纹与当前显示器列表决定轮询动作。
+///
+/// - 窗口非普通态（隐藏 / 最小化 / 最大化 / 全屏）或列表为空 → [`MonitorAction::None`]；
+/// - 指纹无变化 → [`MonitorAction::None`]（热插但窗口仍在屏内也不动作）；
+/// - 窗口当前所在屏消失（热拔，或读不到当前屏名但窗口已不在任何屏内）→
+///   [`MonitorAction::Migrate`]（主显示器优先，否则最近屏）；
+/// - 原屏仍在但窗口越界 → [`MonitorAction::RefitCurrent`]；
+/// - 其余（热插增屏、窗口仍在原屏工作区内）→ [`MonitorAction::None`]。
+pub fn decide_monitor_change(
+    prev_sig: &[MonitorFingerprint],
+    curr_monitors: &[MonitorInfo],
+    current_monitor_name: Option<&str>,
+    current_geometry: &SavedGeometry,
+    window_normal: bool,
+    primary_name: Option<&str>,
+) -> MonitorAction {
+    if !window_normal || curr_monitors.is_empty() {
+        return MonitorAction::None;
+    }
+    let curr_sig = monitor_signature(curr_monitors);
+    if curr_sig == prev_sig {
+        return MonitorAction::None;
+    }
+
+    let current_present = match current_monitor_name {
+        Some(name) => curr_monitors
+            .iter()
+            .any(|monitor| monitor.name.as_deref() == Some(name)),
+        None => curr_monitors
+            .iter()
+            .any(|monitor| geometry_inside_work(current_geometry, monitor.work)),
+    };
+    if !current_present {
+        return pick_migration_target(curr_monitors, primary_name, current_geometry)
+            .map(|target| MonitorAction::Migrate {
+                target: target.clone(),
+            })
+            .unwrap_or(MonitorAction::None);
+    }
+
+    // 读不到当前屏名但窗口仍在某块屏内：不主动 refit（避免误判到第一块屏）。
+    let Some(name) = current_monitor_name else {
+        return MonitorAction::None;
+    };
+    let Some(current_monitor) = curr_monitors
+        .iter()
+        .find(|monitor| monitor.name.as_deref() == Some(name))
+    else {
+        return MonitorAction::None;
+    };
+    if !geometry_inside_work(current_geometry, current_monitor.work) {
+        return MonitorAction::RefitCurrent;
+    }
+    MonitorAction::None
+}
+
+/// 纯函数：把迁移窗口的几何夹到目标显示器工作区，并刷新 monitor / version 字段。
+pub fn migrate_into_target(current: &SavedGeometry, target: &MonitorInfo) -> SavedGeometry {
+    let minimum = to_physical(MIN_LOGICAL, target.scale);
+    let default = to_physical(DEFAULT_LOGICAL, target.scale);
+    let mut fitted = fit_into(current.clone(), target.work, minimum, default)
+        .unwrap_or_else(|| current.clone());
+    fitted.version = CURRENT_GEOMETRY_VERSION;
+    fitted.monitor = Some(SavedMonitor::from_info(target));
+    fitted
 }
 
 /// 启动入口：在 `setup` 里调用。先恢复落盘几何，再按既有托盘可见性路径呈现。
@@ -546,12 +713,15 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     match event {
         WindowEvent::Resized(_) | WindowEvent::Moved(_) => track(window, state.inner()),
         WindowEvent::CloseRequested { .. } => flush_latest(state.inner()),
-        // DPI / 缩放运行期变化（含把窗口拖到不同 scale 的显示器）：对齐参考 cc-switch
-        // `window_fit.rs`（无 ScaleFactorChanged 分支），**不做主动 resize**——Windows
-        // per-monitor DPI 感知会自行维护物理尺寸，主动 set_size 反而可能与系统缩放打架。
-        // 兜底在下次 `restore` / `refit`：按当前 `scale_factor()` 换算 MIN/DEFAULT 物理
-        // 边界（`to_physical`）并夹紧到当前显示器工作区。此处显式忽略以固化该决策。
-        WindowEvent::ScaleFactorChanged { .. } => {}
+        // DPI / 缩放运行期变化（含把窗口拖到不同 scale 的显示器）：v17.2 用户裁决改为
+        // **普通态主动 refit**——按事件新 scale 换算 MIN/DEFAULT 物理边界并夹到当前屏
+        // 工作区（`handle_scale_factor_changed`），避免跨 scale 后窗口越界 / 过小；
+        // 最大化 / 最小化 / 全屏由系统负责，处理器内部守卫跳过。
+        WindowEvent::ScaleFactorChanged {
+            scale_factor,
+            new_inner_size,
+            ..
+        } => handle_scale_factor_changed(window, *scale_factor, *new_inner_size),
         _ => {}
     }
 }
@@ -567,6 +737,186 @@ pub fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) {
         return;
     };
     flush_latest(state.inner());
+}
+
+/// 纯函数：跨 scale（含拖到不同缩放显示器）后按新 scale 重新夹取当前物理几何。
+///
+/// 输入为事件时刻窗口的当前物理外框几何、事件给出的新 scale 与目标显示器信息；
+/// 输出夹取后的几何（`monitor` 刷新为目标屏、`version` 置当前版本）。调用方比较
+/// 返回值与实时外框 / 位置决定是否 `set_size` / `set_position`。
+///
+/// - 小 scale → 大 scale：旧物理尺寸可能低于新 MIN 物理边界，`fit_into` 回收默认尺寸，
+///   再夹到工作区，保证不产生超出屏幕的窗口；
+/// - 大 scale → 小 scale：超出工作区的尺寸被收缩；
+/// - 已在工作区内时仍返回刷新了 `monitor.scale_factor` 的几何（供落盘更新 scale 字段）。
+pub fn reclamp_for_scale(
+    current: SavedGeometry,
+    new_scale: f64,
+    monitor: &MonitorInfo,
+) -> SavedGeometry {
+    let minimum = to_physical(MIN_LOGICAL, new_scale);
+    let default = to_physical(DEFAULT_LOGICAL, new_scale);
+    let mut fitted = fit_into(current.clone(), monitor.work, minimum, default)
+        .unwrap_or_else(|| current.clone());
+    fitted.version = CURRENT_GEOMETRY_VERSION;
+    fitted.monitor = Some(SavedMonitor::from_info(monitor));
+    fitted
+}
+
+/// `ScaleFactorChanged` 事件的主动重排：普通态下按新 scale 夹到当前显示器工作区。
+///
+/// 守卫与 [`refit`] 一致：最小化 / 最大化 / 全屏由系统负责，不在这里改尺寸；
+/// 任一几何读取失败即放弃（不 panic）。`new_inner_size` 为事件载荷的新内容区物理尺寸，
+/// 用于推算外框边框厚度。
+fn handle_scale_factor_changed<R: Runtime>(
+    window: &Window<R>,
+    scale_factor: f64,
+    new_inner_size: PhysicalSize<u32>,
+) {
+    if window.is_minimized().unwrap_or(false)
+        || window.is_maximized().unwrap_or(false)
+        || window.is_fullscreen().unwrap_or(false)
+    {
+        return;
+    }
+    let (Ok(position), Ok(outer)) = (window.outer_position(), window.outer_size()) else {
+        return;
+    };
+    let Some(monitor) = current_monitor_info(window) else {
+        return;
+    };
+    let current = SavedGeometry {
+        x: position.x,
+        y: position.y,
+        width: outer.width,
+        height: outer.height,
+        maximized: false,
+        version: CURRENT_GEOMETRY_VERSION,
+        monitor: None,
+    };
+    let fitted = reclamp_for_scale(current.clone(), scale_factor, &monitor);
+    let frame = PhysicalSize::new(
+        outer.width.saturating_sub(new_inner_size.width),
+        outer.height.saturating_sub(new_inner_size.height),
+    );
+    if fitted.width != outer.width || fitted.height != outer.height {
+        let _ = window.set_size(inner_size_for_outer(
+            PhysicalSize::new(fitted.width, fitted.height),
+            frame,
+        ));
+    }
+    if fitted.x != position.x || fitted.y != position.y {
+        let _ = window.set_position(PhysicalPosition::new(fitted.x, fitted.y));
+    }
+    write_saved(&fitted);
+    if let Some(state) = window.app_handle().try_state::<GeometryState>() {
+        *state.latest.lock().unwrap() = Some(fitted);
+    }
+}
+
+/// 显示器热插拔 / 分辨率 / 缩放变化的轮询兜底（tauri 无专门 monitor-changed 事件）。
+///
+/// 每 [`MONITOR_WATCH_INTERVAL_MS`] 枚举一次显示器并与上一轮指纹比较：
+/// - 热拔当前屏 → 迁移到主屏 / 最近屏并夹取；
+/// - 列表变化但原屏仍在 → 仅在窗口越界时 refit；
+/// - 指纹不变但窗口彻底离开所有屏（外部 `SetWindowPos` 等）→ 迁移 / 夹回；
+/// - 隐藏 / 最小化 / 最大化 / 全屏态不动作。
+///
+/// 直接在 tokio 异步任务里调用 `WebviewWindow` 方法：tauri 的 `set_size` /
+/// `set_position` / 枚举方法经 dispatcher 线程安全派发（与 `external_login_webview`
+/// 在 `async_runtime::spawn` 内 `handle.destroy()` 同模式）。
+#[cfg(desktop)]
+pub fn spawn_monitor_watch<R: Runtime>(app: AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(MONITOR_WATCH_INTERVAL_MS));
+        let mut prev_sig: Option<Vec<MonitorFingerprint>> = None;
+        loop {
+            interval.tick().await;
+            let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+                continue;
+            };
+            let normal = window.is_visible().unwrap_or(false)
+                && !window.is_minimized().unwrap_or(false)
+                && !window.is_maximized().unwrap_or(false)
+                && !window.is_fullscreen().unwrap_or(false);
+            let monitors = list_monitor_infos_webview(&window);
+            if monitors.is_empty() {
+                continue;
+            }
+            let sig = monitor_signature(&monitors);
+            let Some(previous) = prev_sig.clone() else {
+                prev_sig = Some(sig);
+                continue;
+            };
+
+            let current_name = window
+                .current_monitor()
+                .ok()
+                .flatten()
+                .and_then(|monitor| monitor.name().map(String::clone));
+            let primary_name = window
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .and_then(|monitor| monitor.name().map(String::clone));
+            let geometry = match (window.outer_position(), window.outer_size()) {
+                (Ok(position), Ok(size)) => SavedGeometry {
+                    x: position.x,
+                    y: position.y,
+                    width: size.width,
+                    height: size.height,
+                    maximized: false,
+                    version: CURRENT_GEOMETRY_VERSION,
+                    monitor: None,
+                },
+                _ => {
+                    prev_sig = Some(sig);
+                    continue;
+                }
+            };
+
+            let mut action = decide_monitor_change(
+                &previous,
+                &monitors,
+                current_name.as_deref(),
+                &geometry,
+                normal,
+                primary_name.as_deref(),
+            );
+            // 指纹未变但窗口被外部移到所有屏之外：兜底迁移 / 夹回（不与贴边放置冲突）。
+            if matches!(action, MonitorAction::None)
+                && normal
+                && window_off_all_monitors(&geometry, &monitors)
+            {
+                action = pick_migration_target(&monitors, primary_name.as_deref(), &geometry)
+                    .map(|target| MonitorAction::Migrate {
+                        target: target.clone(),
+                    })
+                    .unwrap_or(MonitorAction::None);
+            }
+
+            match action {
+                MonitorAction::None => {}
+                MonitorAction::RefitCurrent => refit(&window),
+                MonitorAction::Migrate { target } => {
+                    let migrated = migrate_into_target(&geometry, &target);
+                    let frame = current_frame(&window);
+                    if migrated.width != geometry.width || migrated.height != geometry.height {
+                        let _ = window.set_size(inner_size_for_outer(
+                            PhysicalSize::new(migrated.width, migrated.height),
+                            frame,
+                        ));
+                    }
+                    let _ = window.set_position(PhysicalPosition::new(migrated.x, migrated.y));
+                    write_saved(&migrated);
+                    if let Some(state) = app.try_state::<GeometryState>() {
+                        *state.latest.lock().unwrap() = Some(migrated);
+                    }
+                }
+            }
+            prev_sig = Some(sig);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -880,5 +1230,260 @@ mod tests {
             .expect("低于新 MIN 应被回收");
         assert_eq!(fitted.width, 1500);
         assert_eq!(fitted.height, 1032, "默认高度 1080 超过工作区 1032 → 收到工作区");
+    }
+
+    // ---- v17.2：跨 scale 主动 refit ----
+
+    #[test]
+    fn reclamp_cross_scale_1_to_1_25_keeps_inside_and_updates_scale() {
+        // 100% 下窗口 1016×729 位于 (64,150)；拖到 125% 屏（物理工作区 2560×1440）。
+        let current = saved(64, 150, 1016, 729, false);
+        let target = monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 2560, 1440, 1.25);
+        let fitted = reclamp_for_scale(current, 1.25, &target);
+        assert_eq!(
+            fitted.monitor.as_ref().unwrap().scale_factor,
+            1.25,
+            "保存的 scale 字段更新为新值"
+        );
+        assert_eq!(
+            fitted.monitor.as_ref().unwrap().name.as_deref(),
+            Some("\\\\.\\DISPLAY1")
+        );
+        assert!(fitted.x >= 0 && fitted.y >= 0);
+        assert!(fitted.x + fitted.width as i32 <= 2560);
+        assert!(fitted.y + fitted.height as i32 <= 1440);
+        // 1016 宽 >= 1.25 下 MIN 物理 900、729 高 >= 650：尺寸保留。
+        assert_eq!(fitted.width, 1016);
+        assert_eq!(fitted.height, 729);
+    }
+
+    #[test]
+    fn reclamp_small_to_large_scale_recovers_min_and_clamps_work() {
+        // 旧 100% 物理尺寸 720×520 带到 150% 屏：低于新 MIN 物理 1080×780 → 回收默认，
+        // 默认高度 1080 超工作区 1032 → 收到工作区。
+        let current = saved(100, 100, 720, 520, false);
+        let target = monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1032, 1.5);
+        let fitted = reclamp_for_scale(current, 1.5, &target);
+        assert_eq!(fitted.width, 1500);
+        assert_eq!(fitted.height, 1032);
+        assert!(fitted.x + fitted.width as i32 <= 1920);
+        assert!(fitted.y + fitted.height as i32 <= 1032);
+    }
+
+    #[test]
+    fn reclamp_large_to_small_scale_shrinks_to_work() {
+        let current = saved(50, 50, 3000, 2000, false);
+        let target = monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1032, 1.0);
+        let fitted = reclamp_for_scale(current, 1.0, &target);
+        assert_eq!(fitted.width, 1920);
+        assert_eq!(fitted.height, 1032);
+        assert_eq!(fitted.x, 0);
+        assert_eq!(fitted.y, 0);
+    }
+
+    #[test]
+    fn reclamp_refreshes_monitor_scale_even_when_geometry_unchanged() {
+        // 尺寸已在新 scale 边界内、位置也在工作区内：几何不变，但 monitor.scale 仍刷新。
+        let current = saved(100, 100, 1200, 900, false);
+        let target = monitor(Some("\\\\.\\DISPLAY2"), 0, 0, 2560, 1440, 1.5);
+        let fitted = reclamp_for_scale(current, 1.5, &target);
+        assert_eq!(fitted.width, 1200);
+        assert_eq!(fitted.height, 900);
+        assert_eq!(fitted.monitor.as_ref().unwrap().scale_factor, 1.5);
+        assert_eq!(
+            fitted.monitor.as_ref().unwrap().name.as_deref(),
+            Some("\\\\.\\DISPLAY2")
+        );
+    }
+
+    #[test]
+    fn reclamp_negative_position_clamped_on_cross_scale() {
+        let current = saved(-1950, 200, 1000, 650, false);
+        let target = monitor(Some("\\\\.\\DISPLAY2"), -1860, 0, 1860, 1080, 1.0);
+        let fitted = reclamp_for_scale(current, 1.0, &target);
+        assert_eq!(fitted.x, -1860);
+        assert!(fitted.y >= 0 && fitted.y + fitted.height as i32 <= 1080);
+    }
+
+    // ---- v17.2：显示器热插拔轮询纯决策 ----
+
+    #[test]
+    fn monitor_signature_is_order_independent_and_detects_scale_change() {
+        let a = vec![
+            monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0),
+            monitor(Some("\\\\.\\DISPLAY2"), 1920, 0, 1920, 1080, 1.0),
+        ];
+        let b = vec![
+            monitor(Some("\\\\.\\DISPLAY2"), 1920, 0, 1920, 1080, 1.0),
+            monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0),
+        ];
+        assert_eq!(monitor_signature(&a), monitor_signature(&b));
+        let mut changed = a.clone();
+        changed[0].scale = 1.25;
+        assert_ne!(monitor_signature(&a), monitor_signature(&changed));
+    }
+
+    #[test]
+    fn decide_hot_unplug_current_monitor_migrates_to_primary() {
+        let prev = monitor_signature(&[
+            monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0),
+            monitor(Some("\\\\.\\DISPLAY2"), -1860, 0, 1860, 1080, 1.0),
+        ]);
+        let curr = vec![monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0)];
+        let geo = saved(-1500, 200, 1000, 650, false);
+        let action = decide_monitor_change(
+            &prev,
+            &curr,
+            Some("\\\\.\\DISPLAY2"),
+            &geo,
+            true,
+            Some("\\\\.\\DISPLAY1"),
+        );
+        assert_eq!(action, MonitorAction::Migrate { target: curr[0].clone() });
+    }
+
+    #[test]
+    fn decide_hot_plug_added_monitor_in_bounds_returns_none() {
+        let prev = monitor_signature(&[monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0)]);
+        let curr = vec![
+            monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0),
+            monitor(Some("\\\\.\\DISPLAY2"), 1920, 0, 1920, 1080, 1.0),
+        ];
+        let geo = saved(100, 100, 1000, 650, false);
+        let action = decide_monitor_change(
+            &prev,
+            &curr,
+            Some("\\\\.\\DISPLAY1"),
+            &geo,
+            true,
+            Some("\\\\.\\DISPLAY1"),
+        );
+        assert_eq!(action, MonitorAction::None);
+    }
+
+    #[test]
+    fn decide_hot_plug_out_of_bounds_refits_current() {
+        let prev = monitor_signature(&[monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0)]);
+        let curr = vec![
+            monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0),
+            monitor(Some("\\\\.\\DISPLAY2"), 1920, 0, 1920, 1080, 1.0),
+        ];
+        // 窗口在 DISPLAY1 但右边界超出工作区（x=1500,w=1000 → 2500 > 1920）。
+        let geo = saved(1500, 100, 1000, 650, false);
+        let action = decide_monitor_change(
+            &prev,
+            &curr,
+            Some("\\\\.\\DISPLAY1"),
+            &geo,
+            true,
+            Some("\\\\.\\DISPLAY1"),
+        );
+        assert_eq!(action, MonitorAction::RefitCurrent);
+    }
+
+    #[test]
+    fn decide_unchanged_signature_returns_none() {
+        // 指纹无变化时决策内核一律 None（窗口被外部移到屏外由 watcher 的
+        // window_off_all_monitors 兜底，不在本函数内处理）。
+        let monitors = vec![monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0)];
+        let prev = monitor_signature(&monitors);
+        let geo = saved(-5000, -5000, 1000, 650, false);
+        let action = decide_monitor_change(
+            &prev,
+            &monitors,
+            Some("\\\\.\\DISPLAY1"),
+            &geo,
+            true,
+            Some("\\\\.\\DISPLAY1"),
+        );
+        assert_eq!(action, MonitorAction::None);
+    }
+
+    #[test]
+    fn decide_non_normal_state_returns_none() {
+        // 隐藏 / 最小化 / 最大化 / 全屏态：即使当前屏消失也不主动迁移。
+        let prev = monitor_signature(&[
+            monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0),
+            monitor(Some("\\\\.\\DISPLAY2"), -1860, 0, 1860, 1080, 1.0),
+        ]);
+        let curr = vec![monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0)];
+        let geo = saved(-1500, 200, 1000, 650, false);
+        let action = decide_monitor_change(
+            &prev,
+            &curr,
+            Some("\\\\.\\DISPLAY2"),
+            &geo,
+            false,
+            Some("\\\\.\\DISPLAY1"),
+        );
+        assert_eq!(action, MonitorAction::None);
+    }
+
+    #[test]
+    fn decide_migrate_falls_back_to_nearest_without_primary() {
+        let prev = monitor_signature(&[
+            monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0),
+            monitor(Some("\\\\.\\DISPLAY2"), 1920, 0, 1920, 1080, 1.0),
+        ]);
+        // 旧窗口中心 ~3500（在已拔的 DISPLAY2）；当前剩 DISPLAY1(0,0) 与 DISPLAY3(3840,0)。
+        let curr = vec![
+            monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0),
+            monitor(Some("\\\\.\\DISPLAY3"), 3840, 0, 1920, 1080, 1.0),
+        ];
+        let geo = saved(3000, 200, 1000, 650, false);
+        let action = decide_monitor_change(
+            &prev,
+            &curr,
+            Some("\\\\.\\DISPLAY2"),
+            &geo,
+            true,
+            None,
+        );
+        match action {
+            MonitorAction::Migrate { target } => {
+                assert_eq!(target.name.as_deref(), Some("\\\\.\\DISPLAY3"));
+            }
+            other => panic!("期望 Migrate，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn migrate_into_target_clamps_and_refreshes_monitor() {
+        let old = saved(-1950, 200, 1000, 650, false);
+        let target = monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1032, 1.0);
+        let migrated = migrate_into_target(&old, &target);
+        assert_eq!(migrated.x, 0);
+        assert!(migrated.y >= 0 && migrated.y + migrated.height as i32 <= 1032);
+        assert_eq!(
+            migrated.monitor.as_ref().unwrap().name.as_deref(),
+            Some("\\\\.\\DISPLAY1")
+        );
+        assert_eq!(migrated.version, CURRENT_GEOMETRY_VERSION);
+    }
+
+    #[test]
+    fn window_off_all_monitors_detects_lost_window() {
+        let monitors = vec![monitor(Some("\\\\.\\DISPLAY1"), 0, 0, 1920, 1080, 1.0)];
+        let lost = saved(-6000, -6000, 1000, 650, false);
+        assert!(window_off_all_monitors(&lost, &monitors));
+        let inside = saved(100, 100, 1000, 650, false);
+        assert!(!window_off_all_monitors(&inside, &monitors));
+        // 贴边 / 部分相交不算丢失（1800..2000 与 0..1920 有正面积交集）。
+        let edge = saved(1800, 100, 200, 650, false);
+        assert!(!window_off_all_monitors(&edge, &monitors));
+    }
+
+    #[test]
+    fn decide_empty_monitors_returns_none() {
+        let geo = saved(100, 100, 1000, 650, false);
+        let action = decide_monitor_change(
+            &[],
+            &[],
+            Some("\\\\.\\DISPLAY1"),
+            &geo,
+            true,
+            Some("\\\\.\\DISPLAY1"),
+        );
+        assert_eq!(action, MonitorAction::None);
     }
 }

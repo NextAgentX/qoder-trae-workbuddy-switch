@@ -72,6 +72,15 @@ fn profile_patch(home: &Path, profile: &str) -> PathBuf {
 }
 
 /// 可写 profile：web/desktop 首次创建；headless/acp 仅在目录已存在时写。
+///
+/// 白名单**刻意不含 `multica` / `sdk` / `superagent` 等其它 dsh profile**：
+/// 本机 2026-12-22 只读取证（`.tmp/v16-handoff/V4-DSH-FOLLOWUP.md` §profile 边界、
+/// `docs/specs/AGENT-WIRING.md`「dsh 旧名迁移（v17）」）显示 `multica` 目录下同样存在
+/// 旧 `buddy` 路由（`apiKeyEnv: BUDDY_API_KEY`），但它不属于本工具托管的四 profile 集合。
+/// v17.2 产品裁决：**multica 不纳入旧条目清理白名单**——不代改、不删除，留给用户手动
+/// 处理或后续产品轮；`cleanup_legacy_dsh` 只遍历本函数返回的 profile，multica 文件
+/// 字节级不动（由 `agent_wiring.rs` 的 `dsh_cleanup_legacy_keeps_multica_profile_byte_unchanged`
+/// 单测固化）。
 fn writable_profiles(home: &Path) -> Vec<String> {
     DSH_PROFILES
         .iter()
@@ -1744,7 +1753,8 @@ pub(crate) fn cleanup_legacy_dsh(
     let mut removed_refs: Vec<String> = Vec::new();
     let mut removed_env: Vec<String> = Vec::new();
 
-    // 1. 旧 `buddy` 路由（仅可写 profile；multica/sdk 等不管理目录不动）。
+    // 1. 旧 `buddy` 路由（仅可写 profile：web/desktop/headless/acp；
+    //    multica/sdk/superagent 等不在 writable_profiles 白名单的目录一律不遍历、不改动）。
     if scope.routes {
         for profile in &profiles {
             let path = profile_patch(&home, profile);

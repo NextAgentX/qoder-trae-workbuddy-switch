@@ -10,12 +10,14 @@ import {
   bindingForTarget,
   bindingSummary,
   buildBindingCandidates,
+  buildPlatformApplyModels,
   countBoundBindings,
   countDriftBindings,
   deriveBindingStatus,
   effectiveAgentDraft,
   enabledProviders,
   findBindingCandidate,
+  findCandidateModelInfo,
   findDedicatedKeyForAgent,
   findDedicatedKeyForAgentNamespace,
   findProvider,
@@ -26,13 +28,16 @@ import {
   mapBindingStatus,
   modelCandidates,
   normalizeBaseUrl,
+  platformModelEffortOptions,
   platformHasAccounts,
   platformOptionDisabled,
   platformOptionLabel,
   providerOptionLabel,
   providerSelectOptions,
+  selectedEffortOptions,
   statusMeta,
   summarizeVerifyResults,
+  toggleEffortSelection,
   validateBindingForm,
   verifyAllApplied,
   verifyResultMap,
@@ -567,5 +572,152 @@ describe("§13.2 findDedicatedKeyForAgentNamespace（按命名空间复用专用
   it("无明文但匹配时仍返回最新一条（调用方据此决定是否新建）", () => {
     const keys = [makeKey({ id: "k-hash-only", plaintext: null })];
     expect(findDedicatedKeyForAgentNamespace(keys, "claude-code", "wb-cn")?.id).toBe("k-hash-only");
+  });
+});
+
+describe("§13.2 平台思考档位选择（v17.2 方案 A）", () => {
+  function makePlatformWithModels(models: PlatformProviderProjection["models"]) {
+    return {
+      id: "wb-cn",
+      name: "WorkBuddy 国内版",
+      kind: "platform" as const,
+      readOnly: true,
+      namespace: "wb-cn",
+      enabled: true,
+      accountCount: 2,
+      usableAccountCount: 2,
+      models,
+    } satisfies PlatformProviderProjection;
+  }
+
+  it("platformModelEffortOptions：字符串数组 / 对象键 / 无档位分别处理", () => {
+    expect(platformModelEffortOptions({ id: "m", reasoningEfforts: ["low", "high"] })).toEqual([
+      "low",
+      "high",
+    ]);
+    expect(platformModelEffortOptions({ id: "m", reasoningEfforts: { low: "low", high: "high" } })).toEqual([
+      "low",
+      "high",
+    ]);
+    expect(platformModelEffortOptions({ id: "m", reasoningEfforts: false })).toEqual([]);
+    expect(platformModelEffortOptions({ id: "m" })).toEqual([]);
+    expect(platformModelEffortOptions(undefined)).toEqual([]);
+    // 空白 / 非字符串元素被过滤。
+    expect(platformModelEffortOptions({ id: "m", reasoningEfforts: ["low", "  ", 3] as unknown })).toEqual([
+      "low",
+    ]);
+  });
+
+  it("selectedEffortOptions：未初始化默认全选；已初始化按可选项求交；空数组表示全取消", () => {
+    const options = ["low", "high"];
+    expect(selectedEffortOptions(options, undefined)).toEqual(["low", "high"]);
+    expect(selectedEffortOptions(options, ["high"])).toEqual(["high"]);
+    // 失效档位（旧草稿残留）被过滤，顺序按可选项。
+    expect(selectedEffortOptions(options, ["high", "ghost"])).toEqual(["high"]);
+    expect(selectedEffortOptions(options, [])).toEqual([]);
+  });
+
+  it("toggleEffortSelection：未初始化以全选为底切换；跨模型互不污染", () => {
+    const options = ["low", "high"];
+    const afterOff = toggleEffortSelection(undefined, "m1", options, "low");
+    expect(afterOff["m1"]).toEqual(["high"]);
+    const afterOn = toggleEffortSelection(afterOff, "m1", options, "low");
+    expect(afterOn["m1"]).toEqual(["low", "high"]);
+    // 另一模型的选择保留。
+    const withOther = toggleEffortSelection(afterOn, "m2", options, "high");
+    expect(withOther["m1"]).toEqual(["low", "high"]);
+    expect(withOther["m2"]).toEqual(["low"]);
+  });
+
+  it("buildBindingCandidates 把对象模型归一为 id 清单并保留 modelInfos", () => {
+    const platform = makePlatformWithModels([
+      { id: "deepseek-chat", reasoningEfforts: ["low", "high"], defaultEffort: "high" },
+      "gpt-5",
+    ]);
+    const candidates = buildBindingCandidates([], [platform]);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.models).toEqual(["deepseek-chat", "gpt-5"]);
+    expect(candidates[0]?.modelInfos).toEqual([
+      { id: "deepseek-chat", reasoningEfforts: ["low", "high"], defaultEffort: "high" },
+      { id: "gpt-5" },
+    ]);
+    expect(findCandidateModelInfo(candidates[0], "deepseek-chat")?.defaultEffort).toBe("high");
+  });
+
+  it("buildPlatformApplyModels：有档位模型提交归一对象，无档位模型保持裸字符串", () => {
+    const platform = makePlatformWithModels([
+      {
+        id: "deepseek-chat",
+        name: "DeepSeek Chat",
+        reasoningEfforts: ["low", "high"],
+        contextWindow: 128000,
+        maxTokens: 4096,
+        input: ["text"],
+      },
+      "gpt-5",
+    ]);
+    const candidate = buildBindingCandidates([], [platform])[0]!;
+    const draft = { providerId: "wb-cn", model: "deepseek-chat" };
+    const models = buildPlatformApplyModels(candidate, draft);
+    expect(models).toEqual([
+      {
+        id: "deepseek-chat",
+        name: "DeepSeek Chat",
+        contextWindow: 128000,
+        maxTokens: 4096,
+        input: ["text"],
+        reasoningEfforts: { low: "low", high: "high" },
+      },
+      "gpt-5",
+    ]);
+  });
+
+  it("buildPlatformApplyModels：档位子集按选择提交；全部取消提交 false（dsh 显式关闭）", () => {
+    const platform = makePlatformWithModels([
+      { id: "deepseek-chat", reasoningEfforts: ["low", "high"] },
+    ]);
+    const candidate = buildBindingCandidates([], [platform])[0]!;
+
+    const subset = buildPlatformApplyModels(candidate, {
+      providerId: "wb-cn",
+      model: "deepseek-chat",
+      effortSelection: { "deepseek-chat": ["high"] },
+    });
+    expect(subset).toEqual([{ id: "deepseek-chat", reasoningEfforts: { high: "high" } }]);
+
+    const none = buildPlatformApplyModels(candidate, {
+      providerId: "wb-cn",
+      model: "deepseek-chat",
+      effortSelection: { "deepseek-chat": [] },
+    });
+    expect(none).toEqual([{ id: "deepseek-chat", reasoningEfforts: false }]);
+  });
+
+  it("buildPlatformApplyModels：纯字符串平台候选保持字符串数组（旧行为不变）", () => {
+    const platform = makePlatformWithModels(["deepseek-chat", "gpt-5"]);
+    const candidate = buildBindingCandidates([], [platform])[0]!;
+    expect(buildPlatformApplyModels(candidate, { providerId: "wb-cn", model: "deepseek-chat" })).toEqual([
+      "deepseek-chat",
+      "gpt-5",
+    ]);
+    expect(buildPlatformApplyModels(undefined, { providerId: "", model: "" })).toEqual([]);
+  });
+
+  it("validateBindingForm 接受对象形态平台模型 id", () => {
+    const platform = makePlatformWithModels([{ id: "deepseek-chat", reasoningEfforts: ["low"] }]);
+    const ok = validateBindingForm({
+      providerId: "wb-cn",
+      model: "deepseek-chat",
+      providers: [],
+      platformProviders: [platform],
+    });
+    expect(ok).toBeNull();
+    const bad = validateBindingForm({
+      providerId: "wb-cn",
+      model: "not-in-catalog",
+      providers: [],
+      platformProviders: [platform],
+    });
+    expect(bad).toContain("不在该平台当前可用模型目录");
   });
 });

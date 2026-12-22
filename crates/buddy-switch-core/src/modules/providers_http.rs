@@ -34,6 +34,88 @@ pub struct ModelsOutcome {
     pub message: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// O5 自定义 UA / 请求头 / 非聊天模型过滤（对齐 cc-switch model_fetch.rs:124-126,244-291）
+// ---------------------------------------------------------------------------
+
+/// 自定义请求头条数上限（参考 `MAX_REQUEST_HEADERS`）。
+pub const MAX_CUSTOM_REQUEST_HEADERS: usize = 64;
+/// 自定义请求头名长度上限（字节，参考 `MAX_HEADER_NAME_BYTES`）。
+pub const MAX_CUSTOM_HEADER_NAME_BYTES: usize = 256;
+/// 自定义请求头值长度上限（字节，参考 `MAX_HEADER_VALUE_BYTES`）。
+pub const MAX_CUSTOM_HEADER_VALUE_BYTES: usize = 16 * 1024;
+/// 自定义 User-Agent 长度上限（字符；HTTP 头值本身另有合法性校验）。
+pub const MAX_CUSTOM_USER_AGENT_CHARS: usize = 512;
+
+/// new-api 系中转站标记的非对话接口类型（图片 / 视频 / 向量 / 重排）；
+/// 仅当 `supported_endpoint_types` 数组**首元素**命中时过滤（参考 model_fetch.rs:47-52）。
+const NON_CHAT_ENDPOINT_TYPES: &[&str] = &[
+    "image-generation",
+    "openai-video",
+    "embeddings",
+    "jina-rerank",
+];
+
+/// 模型抓取 / 连通测试的可选请求选项（O5）。
+///
+/// - `user_agent`：自定义 UA（`None` = 用客户端内置默认 UA）；
+/// - `request_headers`：已校验的自定义头 `(name, value)` 列表（保存时校验，抓取时直接附加）；
+/// - `include_non_chat_models`：`false` 时按 `supported_endpoint_types` 过滤已知非聊天模型。
+#[derive(Debug, Clone, Default)]
+pub struct ModelFetchOptions {
+    pub user_agent: Option<String>,
+    pub request_headers: Vec<(String, String)>,
+    pub include_non_chat_models: bool,
+}
+
+/// 校验自定义 User-Agent：非空、长度受限、必须是合法 HTTP 头值（拒绝 CR/LF 注入）。
+pub fn validate_user_agent_value(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("User-Agent 不能为空".to_string());
+    }
+    if trimmed.chars().count() > MAX_CUSTOM_USER_AGENT_CHARS {
+        return Err(format!("User-Agent 过长（≤{MAX_CUSTOM_USER_AGENT_CHARS} 字符）"));
+    }
+    reqwest::header::HeaderValue::from_str(trimmed)
+        .map(|_| ())
+        .map_err(|error| format!("User-Agent 含非法字符：{error}"))
+}
+
+/// 校验单条自定义请求头名 / 值：名非空且 ≤256B、值 ≤16KB，且都能构造合法 HTTP 头。
+pub fn validate_custom_header(name: &str, value: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("请求头名称不能为空".to_string());
+    }
+    if name.len() > MAX_CUSTOM_HEADER_NAME_BYTES {
+        return Err(format!("请求头名称过长（≤{MAX_CUSTOM_HEADER_NAME_BYTES} 字节）"));
+    }
+    if value.len() > MAX_CUSTOM_HEADER_VALUE_BYTES {
+        return Err(format!("请求头值过长（≤{MAX_CUSTOM_HEADER_VALUE_BYTES} 字节）"));
+    }
+    reqwest::header::HeaderName::from_bytes(name.as_bytes())
+        .map_err(|error| format!("请求头名称非法（{name}）：{error}"))?;
+    reqwest::header::HeaderValue::from_str(value)
+        .map_err(|error| format!("请求头值非法（{name}）：{error}"))?;
+    Ok(())
+}
+
+/// 把已知密钥（API Key + 自定义头值）从响应体片段中替换掉，避免上游错误回显泄漏。
+///
+/// 参考 cc-switch `redact_model_fetch_error_body`（model_fetch.rs:237-239）；
+/// 我方 providers_http 此前不打印请求头，但错误消息会内嵌响应体前 200 字符，
+/// 这里在嵌入前统一脱敏。短于 4 字符的密钥不替换（避免误伤普通文本，过度脱敏只影响可读性）。
+pub fn redact_known_secrets(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_string();
+    for secret in secrets {
+        if secret.chars().count() >= 4 && !secret.is_empty() {
+            out = out.replace(secret, "[REDACTED]");
+        }
+    }
+    out
+}
+
 /// 归一化用户填写的 Base URL：去首尾空白、去掉误贴的完整端点后缀与尾部 `/`。
 ///
 /// 注意保留 `https://` 这种「协议后只剩斜杠」的形态（虽然实际不会单独出现）。
@@ -173,9 +255,32 @@ fn catalog_id(item: &Value) -> Option<&str> {
         .or_else(|| item.get("name").and_then(Value::as_str).map(strip_models_prefix))
 }
 
+/// 判断单个模型条目是否为已知非聊天模型（O5）。
+///
+/// 对齐 cc-switch `is_non_chat_model`（model_fetch.rs:57-65）：仅当
+/// `supported_endpoint_types`（兼容 camelCase `supportedEndpointTypes`）是数组且
+/// **首元素**为图片/视频/向量/重排类型时命中；字段缺失、形状不对、主类型不认识一律保留，
+/// 不改变其它供应商行为（不造假、不误杀）。
+fn is_non_chat_model_entry(item: &Value) -> bool {
+    let Some(types) = item
+        .get("supported_endpoint_types")
+        .or_else(|| item.get("supportedEndpointTypes"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    types
+        .first()
+        .and_then(Value::as_str)
+        .is_some_and(|kind| NON_CHAT_ENDPOINT_TYPES.contains(&kind))
+}
+
 /// 宽容解析 `/models` 响应：兼容 OpenAI 形 `{data:[{id}]}`、`{models:[...]}`、
 /// 顶层数组、`data[].name`、`models[].slug` 等；去空白、去重（保序）、上限 500。
-pub fn parse_models_response(body: &Value) -> Vec<String> {
+///
+/// `include_non_chat_models=false` 时滤掉
+/// `supported_endpoint_types` 首元素为图片/视频/向量/重排的条目（O5）；`true` 为全量保留。
+pub fn parse_models_response_filtered(body: &Value, include_non_chat_models: bool) -> Vec<String> {
     use std::collections::HashSet;
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -188,9 +293,16 @@ pub fn parse_models_response(body: &Value) -> Vec<String> {
             out.push(item.to_string());
         }
     };
+    // 过滤只针对对象条目；纯字符串条目没有类型元数据，一律保留。
+    let should_skip = |item: &Value| -> bool {
+        !include_non_chat_models && item.is_object() && is_non_chat_model_entry(item)
+    };
 
     if let Some(arr) = body.get("data").and_then(Value::as_array) {
         for item in arr {
+            if should_skip(item) {
+                continue;
+            }
             if let Some(id) = catalog_id(item) {
                 push(id);
             }
@@ -198,6 +310,9 @@ pub fn parse_models_response(body: &Value) -> Vec<String> {
     }
     if let Some(arr) = body.get("models").and_then(Value::as_array) {
         for item in arr {
+            if should_skip(item) {
+                continue;
+            }
             if let Some(s) = item.as_str() {
                 push(s);
             } else if let Some(id) = catalog_id(item) {
@@ -207,6 +322,9 @@ pub fn parse_models_response(body: &Value) -> Vec<String> {
     }
     if let Some(arr) = body.as_array() {
         for item in arr {
+            if should_skip(item) {
+                continue;
+            }
             if let Some(s) = item.as_str() {
                 push(s);
             } else if let Some(id) = catalog_id(item) {
@@ -269,15 +387,43 @@ fn apply_auth(
     }
 }
 
+/// 附加 O5 自定义 UA / 请求头（在鉴权头之后调用；同名头由 reqwest 覆盖，
+/// 因此自定义 `Authorization` 之类的头也能覆盖默认 Bearer——这是用户显式配置的意图）。
+fn apply_fetch_options(
+    req: reqwest::RequestBuilder,
+    options: &ModelFetchOptions,
+) -> reqwest::RequestBuilder {
+    let mut req = req;
+    if let Some(ua) = options.user_agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::USER_AGENT, ua);
+    }
+    for (name, value) in &options.request_headers {
+        req = req.header(name, value);
+    }
+    req
+}
+
+/// 构造脱敏密钥集合：API Key + 全部自定义头值（参考 model_fetch.rs:179-182）。
+fn fetch_secrets(api_key: &str, options: &ModelFetchOptions) -> Vec<String> {
+    let mut secrets = Vec::new();
+    if !api_key.is_empty() {
+        secrets.push(api_key.to_string());
+    }
+    secrets.extend(options.request_headers.iter().map(|(_, value)| value.clone()));
+    secrets
+}
+
 /// 连通性测试（同步）。任何探测级失败都返回 `Ok(ProbeOutcome{ok:false,..})`，
 /// 仅在工作线程/运行时异常时返回 `Err`。
 ///
 /// `models_url` 为供应商显式配置的模型列表 URL（O5）；`None` 时按 baseUrl 自动推导。
+/// `options` 携带 O5 自定义 UA / 请求头 / 非聊天模型过滤开关。
 pub fn probe(
     base_url: &str,
     api_format: &str,
     api_key: &str,
     models_url: Option<&str>,
+    options: &ModelFetchOptions,
 ) -> ProbeOutcome {
     let candidates = models_url_candidates_with_override(base_url, models_url);
     if candidates.is_empty() {
@@ -289,7 +435,12 @@ pub fn probe(
             models: None,
         };
     }
-    match run_blocking(probe_async(candidates, api_format.to_string(), api_key.to_string())) {
+    match run_blocking(probe_async(
+        candidates,
+        api_format.to_string(),
+        api_key.to_string(),
+        options.clone(),
+    )) {
         Ok(outcome) => outcome,
         Err(message) => ProbeOutcome {
             ok: false,
@@ -305,13 +456,19 @@ async fn probe_async(
     candidates: Vec<String>,
     api_format: String,
     api_key: String,
+    options: ModelFetchOptions,
 ) -> Result<ProbeOutcome, String> {
     let client = build_client()?;
+    let secrets = fetch_secrets(&api_key, &options);
     let started = Instant::now();
     let mut last_err: Option<String> = None;
 
     for url in candidates {
-        let response = match apply_auth(client.get(&url), &api_format, &api_key).send().await {
+        let request = apply_fetch_options(
+            apply_auth(client.get(&url), &api_format, &api_key),
+            &options,
+        );
+        let response = match request.send().await {
             Ok(resp) => resp,
             Err(e) => {
                 return Ok(ProbeOutcome {
@@ -333,7 +490,7 @@ async fn probe_async(
             let models = if parsed.is_null() {
                 None
             } else {
-                let list = parse_models_response(&parsed);
+                let list = parse_models_response_filtered(&parsed, options.include_non_chat_models);
                 if list.is_empty() { None } else { Some(list) }
             };
             let message = match models.as_ref().map(|m| m.len()) {
@@ -361,12 +518,18 @@ async fn probe_async(
 
         // 404 / 405：端点路径不对，换剥离后缀后的次候选再试；其余状态码直接判失败。
         if status_code == 404 || status_code == 405 {
-            let snippet: String = text.chars().take(200).collect();
+            let snippet = redact_known_secrets(
+                &text.chars().take(200).collect::<String>(),
+                &secrets,
+            );
             last_err = Some(format!("上游返回 HTTP {status_code}：{}", snippet.trim()));
             continue;
         }
 
-        let snippet: String = text.chars().take(200).collect();
+        let snippet = redact_known_secrets(
+            &text.chars().take(200).collect::<String>(),
+            &secrets,
+        );
         let snippet = snippet.trim();
         let message = if snippet.is_empty() {
             format!("上游返回 HTTP {status_code}")
@@ -394,11 +557,13 @@ async fn probe_async(
 /// 抓取模型列表（同步）。失败返回 `ok:false` 结构化结果，不 panic。
 ///
 /// `models_url` 为供应商显式配置的模型列表 URL（O5）；`None` 时按 baseUrl 自动推导。
+/// `options` 携带 O5 自定义 UA / 请求头 / 非聊天模型过滤开关。
 pub fn fetch_models(
     base_url: &str,
     api_format: &str,
     api_key: &str,
     models_url: Option<&str>,
+    options: &ModelFetchOptions,
 ) -> ModelsOutcome {
     let candidates = models_url_candidates_with_override(base_url, models_url);
     if candidates.is_empty() {
@@ -408,7 +573,12 @@ pub fn fetch_models(
             message: Some("缺少 Base URL，无法抓取模型".to_string()),
         };
     }
-    match run_blocking(fetch_async(candidates, api_format.to_string(), api_key.to_string())) {
+    match run_blocking(fetch_async(
+        candidates,
+        api_format.to_string(),
+        api_key.to_string(),
+        options.clone(),
+    )) {
         Ok(outcome) => outcome,
         Err(message) => ModelsOutcome {
             ok: false,
@@ -422,12 +592,18 @@ async fn fetch_async(
     candidates: Vec<String>,
     api_format: String,
     api_key: String,
+    options: ModelFetchOptions,
 ) -> Result<ModelsOutcome, String> {
     let client = build_client()?;
+    let secrets = fetch_secrets(&api_key, &options);
     let mut last_err: Option<String> = None;
 
     for url in candidates {
-        let response = match apply_auth(client.get(&url), &api_format, &api_key).send().await {
+        let request = apply_fetch_options(
+            apply_auth(client.get(&url), &api_format, &api_key),
+            &options,
+        );
+        let response = match request.send().await {
             Ok(resp) => resp,
             Err(e) => {
                 return Ok(ModelsOutcome {
@@ -443,7 +619,7 @@ async fn fetch_async(
 
         if status.is_success() {
             let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let models = parse_models_response(&parsed);
+            let models = parse_models_response_filtered(&parsed, options.include_non_chat_models);
             if models.is_empty() {
                 return Ok(ModelsOutcome {
                     ok: true,
@@ -463,12 +639,18 @@ async fn fetch_async(
 
         // 404 / 405：端点路径不对，换剥离后缀后的次候选再试；其余状态码直接判失败。
         if status_code == 404 || status_code == 405 {
-            let snippet: String = text.chars().take(200).collect();
+            let snippet = redact_known_secrets(
+                &text.chars().take(200).collect::<String>(),
+                &secrets,
+            );
             last_err = Some(format!("上游返回 HTTP {status_code}：{}", snippet.trim()));
             continue;
         }
 
-        let snippet: String = text.chars().take(200).collect();
+        let snippet = redact_known_secrets(
+            &text.chars().take(200).collect::<String>(),
+            &secrets,
+        );
         let snippet = snippet.trim();
         let message = if snippet.is_empty() {
             format!("上游返回 HTTP {status_code}")
@@ -807,26 +989,26 @@ mod tests {
     #[test]
     fn parse_models_openai_data_shape() {
         let body = json!({"object":"list","data":[{"id":"gpt-4o","object":"model"},{"id":"gpt-4o-mini"}]});
-        assert_eq!(parse_models_response(&body), vec!["gpt-4o", "gpt-4o-mini"]);
+        assert_eq!(parse_models_response_filtered(&body, true), vec!["gpt-4o", "gpt-4o-mini"]);
     }
 
     #[test]
     fn parse_models_models_array_and_name_fallback() {
         let body = json!({"models":[{"id":"a"},{"name":"b"},"c"]});
-        assert_eq!(parse_models_response(&body), vec!["a", "b", "c"]);
+        assert_eq!(parse_models_response_filtered(&body, true), vec!["a", "b", "c"]);
     }
 
     #[test]
     fn parse_models_top_level_array_and_dedup() {
         let body = json!([{"id":"x"},{"id":"x"},"y"]);
-        assert_eq!(parse_models_response(&body), vec!["x", "y"]);
+        assert_eq!(parse_models_response_filtered(&body, true), vec!["x", "y"]);
     }
 
     #[test]
     fn parse_models_empty_and_garbage() {
-        assert!(parse_models_response(&json!({})).is_empty());
-        assert!(parse_models_response(&json!({"data":[]})).is_empty());
-        assert!(parse_models_response(&json!("nope")).is_empty());
+        assert!(parse_models_response_filtered(&json!({}), true).is_empty());
+        assert!(parse_models_response_filtered(&json!({"data":[]}), true).is_empty());
+        assert!(parse_models_response_filtered(&json!("nope"), true).is_empty());
     }
 
     #[test]
@@ -921,7 +1103,7 @@ mod tests {
             {}
         ]});
         assert_eq!(
-            parse_models_response(&body),
+            parse_models_response_filtered(&body, true),
             vec!["glm-4.7", "openai-id", "gemini-a"]
         );
     }
@@ -934,7 +1116,7 @@ mod tests {
             {"name":"models/claude-sonnet"}
         ]});
         assert_eq!(
-            parse_models_response(&body),
+            parse_models_response_filtered(&body, true),
             vec!["codex-1", "plain", "claude-sonnet"]
         );
     }
@@ -1084,5 +1266,115 @@ mod tests {
             Some("connect" | "timeout" | "network")
         ));
         assert!(result.message.contains("无法连接") || result.message.contains("超时") || result.message.contains("网络"));
+    }
+
+    // ---- O5 自定义 UA / 请求头 / 非聊天模型过滤 ---------------------------
+
+    #[test]
+    fn parse_models_filtered_drops_known_non_chat_only_when_disabled() {
+        let body = json!({"data":[
+            {"id":"chat-1"},
+            {"id":"img-1","supported_endpoint_types":["image-generation"]},
+            {"id":"emb-1","supportedEndpointTypes":["embeddings"]},
+            {"id":"video-1","supported_endpoint_types":["openai-video"]},
+            {"id":"rerank-1","supported_endpoint_types":["jina-rerank"]},
+            {"id":"unknown-1","supported_endpoint_types":["weird-type"]}
+        ]});
+        // 默认过滤：仅保留聊天模型与主类型不认识的条目（不误杀）。
+        assert_eq!(
+            parse_models_response_filtered(&body, false),
+            vec!["chat-1", "unknown-1"]
+        );
+        // 显式保留：全部保留。
+        assert_eq!(
+            parse_models_response_filtered(&body, true),
+            vec!["chat-1", "img-1", "emb-1", "video-1", "rerank-1", "unknown-1"]
+        );
+        // 无元数据 / null 元数据一律保留。
+        let plain = json!({"data":[{"id":"a"},{"id":"b","supported_endpoint_types":null}]});
+        assert_eq!(parse_models_response_filtered(&plain, false), vec!["a", "b"]);
+        // 非数组形状不触发过滤。
+        let weird = json!({"data":[{"id":"c","supported_endpoint_types":"image-generation"}]});
+        assert_eq!(parse_models_response_filtered(&weird, false), vec!["c"]);
+    }
+
+    #[test]
+    fn custom_ua_and_header_validation_limits() {
+        assert!(validate_user_agent_value("MyAgent/1.0").is_ok());
+        assert!(validate_user_agent_value("  ").is_err());
+        assert!(validate_user_agent_value("bad\r\nUA").is_err());
+        assert!(validate_user_agent_value(&"a".repeat(MAX_CUSTOM_USER_AGENT_CHARS + 1)).is_err());
+
+        assert!(validate_custom_header("X-Test", "v").is_ok());
+        assert!(validate_custom_header("", "v").is_err());
+        assert!(validate_custom_header(&"n".repeat(MAX_CUSTOM_HEADER_NAME_BYTES + 1), "v").is_err());
+        assert!(validate_custom_header("X-Test", &"v".repeat(MAX_CUSTOM_HEADER_VALUE_BYTES + 1)).is_err());
+        assert!(validate_custom_header("bad name", "v").is_err());
+        assert!(validate_custom_header("X-Test", "bad\nvalue").is_err());
+    }
+
+    #[test]
+    fn redact_known_secrets_replaces_api_key_and_header_values() {
+        let secrets = vec!["sk-secret-123".to_string(), "header-token-xyz".to_string()];
+        let text = "upstream error: key sk-secret-123 and header header-token-xyz leaked";
+        let redacted = redact_known_secrets(text, &secrets);
+        assert!(!redacted.contains("sk-secret-123"));
+        assert!(!redacted.contains("header-token-xyz"));
+        assert!(redacted.contains("[REDACTED]"));
+        // 短于 4 字符的密钥不替换，避免误伤普通文本。
+        assert_eq!(redact_known_secrets("abc", &["ab".to_string()]), "abc");
+    }
+
+    #[test]
+    fn fetch_models_sends_custom_ua_and_headers_and_filters() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = String::new();
+                let mut buf = [0u8; 1024];
+                while !request.contains("\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.push_str(&String::from_utf8_lossy(&buf[..n])),
+                    }
+                }
+                let has_ua = request
+                    .lines()
+                    .any(|l| l.to_ascii_lowercase().starts_with("user-agent:") && l.contains("MyCustomUA/9"));
+                let has_custom = request
+                    .lines()
+                    .any(|l| l.to_ascii_lowercase().starts_with("x-custom-token:") && l.contains("secret-value"));
+                let body = r#"{"data":[{"id":"chat-1"},{"id":"img-1","supported_endpoint_types":["image-generation"]}]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+                (has_ua, has_custom)
+            } else {
+                (false, false)
+            }
+        });
+
+        let options = ModelFetchOptions {
+            user_agent: Some("MyCustomUA/9".to_string()),
+            request_headers: vec![("X-Custom-Token".to_string(), "secret-value".to_string())],
+            include_non_chat_models: false,
+        };
+        let outcome = fetch_models(
+            &format!("http://{addr}/v1"),
+            "openai-chat",
+            "sk-test",
+            None,
+            &options,
+        );
+        assert!(outcome.ok, "{}", outcome.message.unwrap_or_default());
+        assert_eq!(outcome.models, vec!["chat-1"], "非聊天模型应被过滤");
+        let (has_ua, has_custom) = server.join().unwrap();
+        assert!(has_ua, "自定义 UA 应随请求发出");
+        assert!(has_custom, "自定义请求头应随请求发出");
     }
 }

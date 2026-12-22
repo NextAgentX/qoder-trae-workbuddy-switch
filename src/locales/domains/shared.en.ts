@@ -992,9 +992,9 @@ export const en = {
     "This tool's managed block was changed externally; you can re-connect or restore",
   "shared.wiring.cleanup.action": "Clean up legacy buddy routes / old keys",
   "shared.wiring.cleanup.hint":
-    "Removes only legacy dsh-named entries (old buddy route, BUDDY_SWITCH_API_KEY / BUDDY_API_KEY refs, old .env); the new buddy-switch managed entries and OAuth records are kept. A backup is taken before writing.",
+    "Removes only legacy buddy routes in writable dsh profiles (web/desktop/headless/acp) and legacy BUDDY_SWITCH_API_KEY / BUDDY_API_KEY refs in the home-level .credentials.yaml / .env; profiles outside the cleanup whitelist (e.g. multica) are untouched. The records: OAuth grants in .credentials.yaml and the new buddy-switch managed entries are kept. A backup is taken before writing and changes roll back on failure.",
   "shared.wiring.cleanup.confirm":
-    "Clean up legacy DeepSeek Harness (dsh) entries:\n1. Old buddy route;\n2. Legacy credential refs BUDDY_SWITCH_API_KEY / BUDDY_API_KEY;\n3. Old .env references.\nOnly legacy-named entries are removed; the new buddy-switch entries and OAuth grant records are kept. A backup is taken and changes roll back on failure. Continue?",
+    "Clean up legacy DeepSeek Harness (dsh) entries:\n1. Old buddy routes in writable profiles (web/desktop/headless/acp);\n2. Legacy BUDDY_SWITCH_API_KEY / BUDDY_API_KEY refs in the top-level refs of .credentials.yaml;\n3. Old same-name references in .env.\nThe records: OAuth grants in .credentials.yaml are kept line-by-line, and the new buddy-switch managed entries are untouched; profiles outside the dsh cleanup whitelist (e.g. multica) are not modified. A backup is taken before writing and changes roll back on failure. Continue?",
   "shared.wiring.cleanup.done": "Removed {count} legacy item(s) (routes / credential refs / env vars).",
   "shared.wiring.cleanup.empty":
     "No legacy entries found (idempotent no-op; no files were written).",

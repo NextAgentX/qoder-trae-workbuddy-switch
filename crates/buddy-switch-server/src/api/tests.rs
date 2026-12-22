@@ -3041,3 +3041,153 @@
             "应带 core 中文拒绝语义: {body}"
         );
     }
+
+    #[tokio::test]
+    async fn agent_wiring_cleanup_legacy_dsh_success_temp_home() {
+        let _guard = test_guard();
+        let isolated = isolated_home();
+
+        // 独立 DSH_HOME（进程级 env，test_guard 串行保护），绝不触碰开发者真实 ~/.dsh。
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dsh_home = isolated.join(format!("dsh-cleanup-success-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dsh_home).expect("create temp DSH_HOME");
+
+        struct EnvRestore(Option<std::ffi::OsString>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var("DSH_HOME", value),
+                    None => std::env::remove_var("DSH_HOME"),
+                }
+            }
+        }
+        struct DirCleanup(std::path::PathBuf);
+        impl Drop for DirCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _env_restore = EnvRestore(std::env::var_os("DSH_HOME"));
+        std::env::set_var("DSH_HOME", &dsh_home);
+        let _dir_cleanup = DirCleanup(dsh_home.clone());
+
+        // 四个 profile 均预置旧 buddy 路由；web 额外带新 buddy-switch 并存节点。
+        let old_route = |profile: &str, with_new: bool| {
+            let path = dsh_home.join("profiles").join(profile).join("cordis.patch.yml");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut text = String::from(
+                "- id: llm-pi-ai\n\
+                 \x20\x20config:\n\
+                 \x20\x20\x20\x20providers:\n\
+                 \x20\x20\x20\x20\x20\x20buddy:\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20displayName: Old Buddy\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20apiKeyEnv: BUDDY_API_KEY\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20baseURL: http://127.0.0.1:57892/v1\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20api: openai-completions\n",
+            );
+            if with_new {
+                text.push_str(
+                    "      buddy-switch:\n\
+                     \x20\x20\x20\x20\x20\x20\x20\x20displayName: BuddySwitch\n\
+                     \x20\x20\x20\x20\x20\x20\x20\x20apiKeyEnv: BUDDY_SWITCH_DSH_KEY\n",
+                );
+            }
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let web = old_route("web", true);
+        let headless = old_route("headless", false);
+        let acp = old_route("acp", false);
+        let multica = old_route("multica", false);
+        let multica_before = std::fs::read_to_string(&multica).unwrap();
+
+        // .credentials.yaml：records OAuth grants + 旧 refs + 新 refs。
+        let cred = dsh_home.join(".credentials.yaml");
+        std::fs::write(
+            &cred,
+            "version: 1\n\
+             records:\n\
+             \x20\x20deepseek-account-platform/default:\n\
+             \x20\x20\x20\x20kind: grant\n\
+             \x20\x20\x20\x20payload:\n\
+             \x20\x20\x20\x20\x20\x20token: secret-oauth-token\n\
+             refs:\n\
+             \x20\x20BUDDY_SWITCH_API_KEY: sk-legacy-old-key\n\
+             \x20\x20BUDDY_API_KEY: sk-buddy-api-old\n\
+             \x20\x20BUDDY_SWITCH_DSH_KEY: sk-new-key\n",
+        )
+        .unwrap();
+
+        // .env：旧引用 + 新引用 + 无关变量。
+        let env_file = dsh_home.join(".env");
+        std::fs::write(
+            &env_file,
+            "BUDDY_SWITCH_API_KEY=old-env-key\n\
+             BUDDY_API_KEY=old-buddy-env\n\
+             BUDDY_SWITCH_DSH_KEY=sk-new-env\n\
+             USER_KEEP=keep-me\n",
+        )
+        .unwrap();
+
+        // 不传 routes/refs/env → 传输缺省全 true（对齐桌面命令 unwrap_or(true) 与
+        // LegacyCleanupScope::all()；注意 core derive Default 机械 false 不是传输缺省）。
+        let (status, body) = call_router_json(
+            Method::POST,
+            CLEANUP_LEGACY_PATH,
+            Some(CLEANUP_LEGACY_TEST_HOST),
+            &[],
+            Some(json!({ "target": "dsh" })),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "dsh 成功路径应 200: {body}");
+        assert_eq!(body["cleaned"], json!(true));
+        let removed_routes: Vec<&str> = body["removed"]["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(removed_routes.contains(&"web"), "{removed_routes:?}");
+        assert!(removed_routes.contains(&"headless"), "{removed_routes:?}");
+        assert!(removed_routes.contains(&"acp"), "{removed_routes:?}");
+        assert!(
+            !removed_routes.contains(&"multica"),
+            "multica 不得被清理: {removed_routes:?}"
+        );
+        let removed_refs = body["removed"]["refs"].as_array().unwrap();
+        assert!(removed_refs.iter().any(|v| v == "BUDDY_SWITCH_API_KEY"));
+        assert!(removed_refs.iter().any(|v| v == "BUDDY_API_KEY"));
+        let removed_env = body["removed"]["env"].as_array().unwrap();
+        assert!(removed_env.iter().any(|v| v == "BUDDY_SWITCH_API_KEY"));
+        assert!(removed_env.iter().any(|v| v == "BUDDY_API_KEY"));
+        assert_eq!(body["removedCount"], json!(7), "3 routes + 2 refs + 2 env");
+
+        // 落盘断言：白名单三处旧路由消失；web 新托管路由保留。
+        let web_after = std::fs::read_to_string(&web).unwrap();
+        assert!(web_after.contains("buddy-switch"), "新 buddy-switch 路由必须保留");
+        assert!(!web_after.contains("buddy:"), "web 旧 buddy 路由必须移除");
+        for path in [&headless, &acp] {
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(!text.contains("buddy:"), "白名单 profile 旧路由应清除: {path:?}");
+        }
+        // multica 字节级不变。
+        assert_eq!(std::fs::read_to_string(&multica).unwrap(), multica_before);
+
+        // credentials：records 与新 refs 保留，旧 refs 移除。
+        let cred_after = std::fs::read_to_string(&cred).unwrap();
+        assert!(cred_after.contains("secret-oauth-token"), "records: OAuth grants 必须保留");
+        assert!(cred_after.contains("BUDDY_SWITCH_DSH_KEY: sk-new-key"));
+        assert!(!cred_after.contains("BUDDY_SWITCH_API_KEY"));
+        assert!(!cred_after.contains("BUDDY_API_KEY"));
+
+        // .env：新引用与无关变量保留，旧引用移除。
+        let env_after = std::fs::read_to_string(&env_file).unwrap();
+        assert!(env_after.contains("BUDDY_SWITCH_DSH_KEY=sk-new-env"));
+        assert!(env_after.contains("USER_KEEP=keep-me"));
+        assert!(!env_after.contains("BUDDY_SWITCH_API_KEY"));
+        assert!(!env_after.contains("BUDDY_API_KEY"));
+    }

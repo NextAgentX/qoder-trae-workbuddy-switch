@@ -157,6 +157,27 @@ export function wiringLogoId(wiringId: string): string {
   return WIRING_LOGO_ALIASES[wiringId] ?? wiringId;
 }
 
+/**
+ * dsh 旧命名条目只读探测（与 core `verify_dsh` 返回的 `legacy` 字段对齐；
+ * 仅 dsh 目标可能返回，非 dsh 目标缺省）。
+ */
+export interface WiringTargetLegacy {
+  /** 探测到任一旧 buddy 路由 / 旧 refs / 旧 env。 */
+  detected?: boolean;
+  /** 旧条目与新 buddy-switch 托管条目并存。 */
+  coexistence?: boolean;
+}
+
+/**
+ * dsh 旧条目清理入口是否可见（v17.2 产品裁决：无旧条目不再常驻入口）。
+ *
+ * 仅当后端状态明确返回 `legacy.detected === true` 时渲染；`status` 缺失、
+ * `legacy` 缺失或 `detected === false` 一律隐藏（探测未返回时也不显示，避免误展示）。
+ */
+export function wiringCleanupEntryVisible(legacy: WiringTargetLegacy | null | undefined): boolean {
+  return legacy?.detected === true;
+}
+
 /** 接入状态 → 共享词条键。 */
 export function wiringStatusLabelKey(status: WiringVerifyStatus): string {
   switch (status) {

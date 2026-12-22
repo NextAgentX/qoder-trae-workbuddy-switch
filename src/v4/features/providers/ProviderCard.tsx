@@ -357,6 +357,42 @@ export function PlatformProviderCard({
           <Chip tone="info">账号池总览</Chip>
         ) : null}
       </div>
+      {/* O4 只读账号绑定摘要：仅在匹配到池账号时渲染；matched=false / 无池数据不渲染（不造 0）。
+          无任何写字段，账号维护仍在「账号」页；冷却/停用/待重登计数已在上方 badges 展示，此处不重复。 */}
+      {platform.authBinding?.matched ? (
+        <div
+          className="pv-kv"
+          data-role="pv-auth-binding"
+          data-matched="true"
+          data-logged-in={
+            platform.authBinding.loggedIn === null
+              ? "unknown"
+              : String(platform.authBinding.loggedIn)
+          }
+        >
+          <span>账号登录</span>
+          <div className="pv-test-col">
+            {platform.authBinding.loggedIn === true ? (
+              <Chip tone="ok">已登录 · 可用 {platform.authBinding.availableCount ?? 0}</Chip>
+            ) : platform.authBinding.loggedIn === false ? (
+              <Chip tone="warn">登录态：无可用账号</Chip>
+            ) : (
+              <Chip outline>登录状态未知</Chip>
+            )}
+            {platform.authBinding.excluded !== null && platform.authBinding.excluded > 0 ? (
+              <Chip tone="warn">已排除 {platform.authBinding.excluded}</Chip>
+            ) : null}
+            {platform.authBinding.accounts.slice(0, 3).map((account) => (
+              <Chip key={account.uid || account.name} outline>
+                {account.name || account.uid}
+              </Chip>
+            ))}
+            {platform.authBinding.accounts.length > 3 ? (
+              <Chip outline>+{platform.authBinding.accounts.length - 3}</Chip>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       <div className="pv-kv">
         <span>模型</span>
         <div className="pv-models">

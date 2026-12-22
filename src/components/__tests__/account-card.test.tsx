@@ -208,7 +208,7 @@ describe("AccountCard 积分指标行不限额", () => {
   }
 
   it("credit.ok + unlimited=true 时指标行显示「不限额」，而不是 0", () => {
-    const credit: CreditExpiry & { unlimited?: boolean } = {
+    const credit: CreditExpiry = {
       ok: true,
       unlimited: true,
       // 后端不限额时 totalRemaining 可能为 0/null；旧逻辑会把它渲染成 0。
@@ -222,7 +222,7 @@ describe("AccountCard 积分指标行不限额", () => {
   });
 
   it("无 unlimited 且 totalRemaining 为数值时仍显示数值（有限额回归）", () => {
-    const credit: CreditExpiry & { unlimited?: boolean } = {
+    const credit: CreditExpiry = {
       ok: true,
       totalRemaining: 1234,
     };

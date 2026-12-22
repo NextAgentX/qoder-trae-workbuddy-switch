@@ -14,7 +14,7 @@
 //! `crate::modules::providers::list(json!({}))` 里直接读取 `apiKey` 字段），
 //! 前端展示时自行掩码；这里不做脱敏。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -63,6 +63,17 @@ struct ProviderRecord {
     /// 保存时做前缀 / 大小 / magic bytes / IHDR 尺寸校验；`None`=使用确定性品牌瓦片。
     #[serde(default)]
     logo_data_url: Option<String>,
+    /// O5 自定义 User-Agent（camelCase `userAgent`）：`None`=用内置默认 UA；空串清除。
+    #[serde(default)]
+    user_agent: Option<String>,
+    /// O5 自定义请求头（camelCase `requestHeaders`）：name→value，≤64 条、名≤256B、值≤16KB；
+    /// `None`=不附加自定义头；空对象清除。
+    #[serde(default)]
+    request_headers: Option<BTreeMap<String, String>>,
+    /// O5 是否保留图片 / 视频 / 向量等非聊天模型（camelCase `includeNonChatModels`）；
+    /// `None`/`false`=抓取模型时过滤已知非聊天类型（仅当上游声明了对应 endpoint 类型）。
+    #[serde(default)]
+    include_non_chat_models: Option<bool>,
 }
 
 impl Default for ProviderRecord {
@@ -84,6 +95,9 @@ impl Default for ProviderRecord {
             dedicated_port: None,
             models_url: None,
             logo_data_url: None,
+            user_agent: None,
+            request_headers: None,
+            include_non_chat_models: None,
         }
     }
 }
@@ -375,6 +389,51 @@ fn parse_dedicated_port(value: Option<&Value>) -> Result<Option<u16>, String> {
     Ok(Some(port))
 }
 
+/// 解析保存载荷里的 `requestHeaders`（O5）：null/缺省 → `Ok(None)`（清除）；
+/// 空对象 → `Ok(None)`；非对象 / 非字符串值 / 超条数 / 超长名值 / 非法头名值 → 稳定码错误。
+fn parse_request_headers(value: Option<&Value>) -> Result<Option<BTreeMap<String, String>>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(object) = value.as_object() else {
+        return Err(coded_error(
+            "provider_request_headers_invalid",
+            "自定义请求头必须是对象（name → value）",
+        ));
+    };
+    if object.is_empty() {
+        return Ok(None);
+    }
+    if object.len() > http::MAX_CUSTOM_REQUEST_HEADERS {
+        return Err(coded_error(
+            "provider_request_headers_invalid",
+            format!(
+                "自定义请求头最多 {} 条（当前 {} 条）",
+                http::MAX_CUSTOM_REQUEST_HEADERS,
+                object.len()
+            ),
+        ));
+    }
+    let mut headers = BTreeMap::new();
+    for (raw_name, raw_value) in object {
+        let name = raw_name.trim();
+        let Some(header_value) = raw_value.as_str() else {
+            return Err(coded_error(
+                "provider_request_headers_invalid",
+                format!("请求头「{name}」的值必须是字符串"),
+            ));
+        };
+        http::validate_custom_header(name, header_value).map_err(|e| {
+            coded_error("provider_request_headers_invalid", format!("自定义请求头非法：{e}"))
+        })?;
+        headers.insert(name.to_string(), header_value.to_string());
+    }
+    Ok(Some(headers))
+}
+
 /// 连通性测试：探测 `GET {baseUrl}/v1/models`（按 apiFormat 带鉴权头）。
 ///
 /// 测试完成后**最佳努力**把 `lastTestedAt` / `lastTestStatus` 写回台账对应记录
@@ -386,8 +445,14 @@ pub fn test(payload: Value) -> Result<Value, String> {
         .unwrap_or_default();
     // §13.2：platform 投影无独立 baseUrl/Key，禁止走供应商连通性探测。
     ensure_not_platform(&id)?;
-    let (base_url, api_format, api_key, models_url) = resolve_probe_target(&payload);
-    let outcome = http::probe(&base_url, &api_format, &api_key, models_url.as_deref());
+    let target = resolve_probe_target(&payload)?;
+    let outcome = http::probe(
+        &target.base_url,
+        &target.api_format,
+        &target.api_key,
+        target.models_url.as_deref(),
+        &target.options,
+    );
     if !id.is_empty() {
         // 与 backup.rs / crypto_at_rest.rs 的冻结时间同口径：RFC3339 UTC 秒精度。
         let tested_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -409,8 +474,14 @@ pub fn models(payload: Value) -> Result<Value, String> {
         .unwrap_or_default();
     // §13.2：platform 模型由统一网关模型目录提供，禁止走供应商抓取。
     ensure_not_platform(&id)?;
-    let (base_url, api_format, api_key, models_url) = resolve_probe_target(&payload);
-    let outcome = http::fetch_models(&base_url, &api_format, &api_key, models_url.as_deref());
+    let target = resolve_probe_target(&payload)?;
+    let outcome = http::fetch_models(
+        &target.base_url,
+        &target.api_format,
+        &target.api_key,
+        target.models_url.as_deref(),
+        &target.options,
+    );
     Ok(json!({
         "ok": outcome.ok,
         "models": outcome.models,
@@ -535,9 +606,18 @@ fn record_test_result_at(path: &Path, id: &str, ok: bool, tested_at: String) {
     let _ = save_records_at(path, &records);
 }
 
+/// test/models 解析出的探测目标（含 O5 请求选项）。
+struct ProbeTarget {
+    base_url: String,
+    api_format: String,
+    api_key: String,
+    models_url: Option<String>,
+    options: http::ModelFetchOptions,
+}
+
 /// 解析 test/models 的有效目标：payload 字段优先；带 id 且密钥/地址缺失时从台账补全。
-/// 返回 `(base_url, api_format, api_key, models_url)`；`models_url` 为 O5 显式覆写（可空）。
-fn resolve_probe_target(payload: &Value) -> (String, String, String, Option<String>) {
+/// `models_url` 为 O5 显式覆写（可空）；O5 自定义 UA / 头 / 过滤开关同样 payload 优先、台账补全。
+fn resolve_probe_target(payload: &Value) -> Result<ProbeTarget, String> {
     let id = field_str(payload, "id").unwrap_or_default();
     let stored = if !id.is_empty() {
         load_records_at(&providers_file_path()).into_iter().find(|r| r.id == id)
@@ -555,7 +635,40 @@ fn resolve_probe_target(payload: &Value) -> (String, String, String, Option<Stri
         .unwrap_or_default();
     let models_url = field_str(payload, "modelsUrl")
         .or_else(|| stored.as_ref().and_then(|r| r.models_url.clone()));
-    (base_url, api_format, api_key, models_url)
+
+    // O5 userAgent：payload 显式给出时走保存同口径校验；否则回退台账。
+    let user_agent = match field_str(payload, "userAgent") {
+        Some(ua) => {
+            http::validate_user_agent_value(&ua).map_err(|e| {
+                coded_error("provider_user_agent_invalid", format!("自定义 User-Agent 非法：{e}"))
+            })?;
+            Some(ua)
+        }
+        None => stored.as_ref().and_then(|r| r.user_agent.clone()),
+    };
+    // O5 requestHeaders：payload 显式带字段（含 null/空对象）时按保存口径解析；否则回退台账。
+    let request_headers = if payload.get("requestHeaders").is_some() {
+        parse_request_headers(payload.get("requestHeaders"))?
+    } else {
+        stored.as_ref().and_then(|r| r.request_headers.clone())
+    };
+    let include_non_chat_models = payload
+        .get("includeNonChatModels")
+        .and_then(Value::as_bool)
+        .or_else(|| stored.as_ref().and_then(|r| r.include_non_chat_models))
+        .unwrap_or(false);
+
+    Ok(ProbeTarget {
+        base_url,
+        api_format,
+        api_key,
+        models_url,
+        options: http::ModelFetchOptions {
+            user_agent,
+            request_headers: request_headers.unwrap_or_default().into_iter().collect(),
+            include_non_chat_models,
+        },
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -645,6 +758,27 @@ fn upsert_record(path: &Path, incoming: &Value) -> Result<ProviderRecord, String
     if incoming.get("logoDataUrl").is_some() {
         let raw = incoming.get("logoDataUrl").and_then(Value::as_str).unwrap_or("");
         merged.logo_data_url = validate_logo_data_url(raw)?;
+    }
+    // O5 userAgent：字段存在即覆盖（null/空白 → None 清除）；必须是合法 HTTP 头值。
+    if incoming.get("userAgent").is_some() {
+        let raw = incoming.get("userAgent").and_then(Value::as_str).unwrap_or("");
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            merged.user_agent = None;
+        } else {
+            http::validate_user_agent_value(trimmed).map_err(|e| {
+                coded_error("provider_user_agent_invalid", format!("自定义 User-Agent 非法：{e}"))
+            })?;
+            merged.user_agent = Some(trimmed.to_string());
+        }
+    }
+    // O5 requestHeaders：字段存在即覆盖（null/空对象 → None 清除）；条数/名长/值长/头合法性校验。
+    if incoming.get("requestHeaders").is_some() {
+        merged.request_headers = parse_request_headers(incoming.get("requestHeaders"))?;
+    }
+    // O5 includeNonChatModels：显式布尔才覆盖；缺省保留旧值（新建默认 None=过滤）。
+    if let Some(flag) = incoming.get("includeNonChatModels").and_then(Value::as_bool) {
+        merged.include_non_chat_models = Some(flag);
     }
 
     // 合并后校验（支持只传 {id, enabled} 的启停更新）。
@@ -824,6 +958,152 @@ fn validate_logo_data_url(raw: &str) -> Result<Option<String>, String> {
         ));
     }
     Ok(Some(trimmed.to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// O6 「我的图标」库（custom_icons.json；core 侧可选存储 + 校验 + 读取）
+//
+// 与 cc-switch `services/provider/icon.rs` 的 settings `custom_icons` 键等价的最小形态：
+// 本仓 core 供应商域用 `config::store_dir()/custom_icons.json` 文件存储（settings 模块不在
+// 本轮允许改动域）；条目 data 与 ProviderRecord.logo_data_url 同形态（内联 PNG data URI），
+// 复用 [`validate_logo_data_url`] 校验。前端选择器 / Tauri 命令注册留阶段 2。
+// ---------------------------------------------------------------------------
+
+/// 图标库条目（camelCase 序列化；`data` 为内联 PNG data URI）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct CustomIconRecord {
+    id: String,
+    name: String,
+    data: String,
+    created_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct CustomIconsFile {
+    version: u32,
+    icons: Vec<CustomIconRecord>,
+}
+
+/// 图标库上限（参考 cc-switch `MAX_LIBRARY_ICONS`，取 64）。
+const CUSTOM_ICONS_MAX: usize = 64;
+/// 图标名称长度上限（字符）。
+const CUSTOM_ICON_NAME_MAX_CHARS: usize = 40;
+
+fn custom_icons_file_path() -> PathBuf {
+    config::store_dir().join("custom_icons.json")
+}
+
+fn load_custom_icons_at(path: &Path) -> Vec<CustomIconRecord> {
+    let file: CustomIconsFile = state_store::load_json_or_default(path);
+    file.icons
+}
+
+fn save_custom_icons_at(path: &Path, icons: &[CustomIconRecord]) -> Result<(), String> {
+    let file = CustomIconsFile { version: 1, icons: icons.to_vec() };
+    state_store::write_json_atomic(path, &file).map_err(|e| format!("写入 custom_icons.json 失败：{e}"))
+}
+
+/// 校验图标库条目名称 + data URI（复用 Logo 校验口径；data 必须非空合法）。
+fn validate_custom_icon_entry(name: &str, data: &str) -> Result<(), String> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() {
+        return Err(coded_error("provider_custom_icons_invalid", "图标名称不能为空"));
+    }
+    if trimmed_name.chars().count() > CUSTOM_ICON_NAME_MAX_CHARS {
+        return Err(coded_error(
+            "provider_custom_icons_invalid",
+            format!("图标名称不能超过 {CUSTOM_ICON_NAME_MAX_CHARS} 个字符"),
+        ));
+    }
+    match validate_logo_data_url(data)? {
+        Some(_) => Ok(()),
+        None => Err(coded_error("provider_custom_icons_invalid", "图标数据不能为空")),
+    }
+}
+
+/// 列出图标库（宿主入口；Tauri 命令 / server handler 共用）。
+pub fn custom_icons_list(_payload: Value) -> Result<Value, String> {
+    let icons = load_custom_icons_at(&custom_icons_file_path());
+    Ok(json!({ "icons": icons }))
+}
+
+/// 新增 / 更新图标库条目（宿主入口）。
+///
+/// payload 为 `{ icon: { id?, name, data } }`，也容忍平铺 `{ id?, name, data }`。
+/// - 带 `id` 且命中：更新名称 / 数据（重新校验），返回 `{ icon, updated: true }`；
+/// - 无 id 或未命中：按 data 去重（已存在则原样返回 `existed: true`），否则新增到最前；
+///   超 [`CUSTOM_ICONS_MAX`] 返回稳定码 `provider_custom_icons_full`。
+pub fn custom_icons_upsert(payload: Value) -> Result<Value, String> {
+    custom_icons_upsert_at(&custom_icons_file_path(), &payload)
+}
+
+fn custom_icons_upsert_at(path: &Path, payload: &Value) -> Result<Value, String> {
+    let _lock = STORE_LOCK.lock().map_err(|e| format!("台账锁中毒：{e}"))?;
+    let incoming = payload.get("icon").unwrap_or(payload);
+    let id = field_str(incoming, "id").unwrap_or_default();
+    let name = incoming.get("name").and_then(Value::as_str).unwrap_or("");
+    let data = incoming.get("data").and_then(Value::as_str).unwrap_or("");
+    validate_custom_icon_entry(name, data)?;
+    let name = name.trim().to_string();
+    let data = data.trim().to_string();
+
+    let mut icons = load_custom_icons_at(path);
+
+    // 更新既有条目（按 id）。
+    if !id.is_empty() {
+        if let Some(idx) = icons.iter().position(|icon| icon.id == id) {
+            icons[idx].name = name.clone();
+            icons[idx].data = data.clone();
+            save_custom_icons_at(path, &icons)?;
+            return Ok(json!({ "icon": icons[idx], "updated": true, "existed": false }));
+        }
+    }
+
+    // 按 data 去重：同一张图已在库中则原样返回（参考 cc-switch add_library_icon）。
+    if let Some(existing) = icons.iter().find(|icon| icon.data == data) {
+        return Ok(json!({ "icon": existing, "updated": false, "existed": true }));
+    }
+
+    if icons.len() >= CUSTOM_ICONS_MAX {
+        return Err(coded_error(
+            "provider_custom_icons_full",
+            format!("「我的图标」最多保存 {CUSTOM_ICONS_MAX} 个，请先删除一些"),
+        ));
+    }
+
+    let record = CustomIconRecord {
+        id: format!("icon_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+        name,
+        data,
+        created_at: Some(now_ms()),
+    };
+    icons.insert(0, record.clone());
+    save_custom_icons_at(path, &icons)?;
+    Ok(json!({ "icon": record, "updated": false, "existed": false }))
+}
+
+/// 删除图标库条目（宿主入口）；不存在也返回 `{ ok: false }`，不报错崩溃。
+pub fn custom_icons_delete(payload: Value) -> Result<Value, String> {
+    let id = field_str(&payload, "id").unwrap_or_default();
+    if id.is_empty() {
+        return Ok(json!({ "ok": false }));
+    }
+    let removed = custom_icons_delete_at(&custom_icons_file_path(), &id)?;
+    Ok(json!({ "ok": removed }))
+}
+
+fn custom_icons_delete_at(path: &Path, id: &str) -> Result<bool, String> {
+    let _lock = STORE_LOCK.lock().map_err(|e| format!("台账锁中毒：{e}"))?;
+    let mut icons = load_custom_icons_at(path);
+    let before = icons.len();
+    icons.retain(|icon| icon.id != id);
+    let removed = icons.len() < before;
+    if removed {
+        save_custom_icons_at(path, &icons)?;
+    }
+    Ok(removed)
 }
 
 fn field_str(value: &Value, key: &str) -> Option<String> {
@@ -1263,5 +1543,159 @@ mod tests {
         assert!(value["message"].as_str().unwrap_or("").contains("Base URL"));
         // platform 只读投影禁止探活。
         assert!(stream_check(json!({"id": "wb-cn"})).is_err());
+    }
+
+    // ---- O5 自定义 UA / 请求头 / 非聊天过滤开关 ---------------------------
+
+    #[test]
+    fn custom_ua_headers_and_non_chat_flag_upsert_roundtrip() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let saved = upsert_record(
+            &path,
+            &json!({
+                "id": "p1",
+                "name": "n",
+                "baseUrl": "https://api.x.com/v1",
+                "userAgent": "MyAgent/1.0",
+                "requestHeaders": {"X-Token": "abc", "X-Trace": "t"},
+                "includeNonChatModels": true,
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved.user_agent.as_deref(), Some("MyAgent/1.0"));
+        assert_eq!(
+            saved.request_headers.as_ref().and_then(|h| h.get("X-Token").map(String::as_str)),
+            Some("abc")
+        );
+        assert_eq!(saved.include_non_chat_models, Some(true));
+        let value = serde_json::to_value(&saved).unwrap();
+        assert_eq!(value["userAgent"], "MyAgent/1.0");
+        assert_eq!(value["requestHeaders"]["X-Trace"], "t");
+        assert_eq!(value["includeNonChatModels"], true);
+
+        // 非法 UA（CRLF 注入）被拒。
+        assert!(upsert_record(&path, &json!({"id": "p1", "userAgent": "bad\r\nUA"})).is_err());
+
+        // 超 64 条头被拒。
+        let mut many = serde_json::Map::new();
+        for i in 0..65 {
+            many.insert(format!("X-{i}"), json!("v"));
+        }
+        assert!(upsert_record(&path, &json!({"id": "p1", "requestHeaders": many})).is_err());
+
+        // 头名超长 / 值超长被拒。
+        let mut bad_name = serde_json::Map::new();
+        bad_name.insert(format!("X-{}", "n".repeat(257)), json!("v"));
+        assert!(upsert_record(&path, &json!({"id": "p1", "requestHeaders": bad_name})).is_err());
+        let big_value = "v".repeat(16 * 1024 + 1);
+        assert!(upsert_record(
+            &path,
+            &json!({"id": "p1", "requestHeaders": {"X-Big": big_value}})
+        )
+        .is_err());
+        // 非对象被拒。
+        assert!(upsert_record(&path, &json!({"id": "p1", "requestHeaders": ["a"]})).is_err());
+
+        // 空对象 / null 清除；includeNonChatModels=false 显式落盘。
+        let cleared = upsert_record(
+            &path,
+            &json!({"id": "p1", "userAgent": null, "requestHeaders": {}, "includeNonChatModels": false}),
+        )
+        .unwrap();
+        assert_eq!(cleared.user_agent, None);
+        assert_eq!(cleared.request_headers, None);
+        assert_eq!(cleared.include_non_chat_models, Some(false));
+    }
+
+    #[test]
+    fn test_rejects_invalid_payload_ua_before_network() {
+        let err = test(json!({"userAgent": "bad\r\nUA"})).unwrap_err();
+        let (code, _) = split_coded_error(&err).expect("应带稳定码前缀");
+        assert_eq!(code, "provider_user_agent_invalid");
+    }
+
+    // ---- O6 custom_icons 图标库 ------------------------------------------
+
+    /// 构造仅含 PNG magic + IHDR（宽高合法）的 data URI；本仓校验不解码像素，足够测试。
+    fn fake_png_data_uri(width: u32, height: u32) -> String {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        format!("data:image/png;base64,{encoded}")
+    }
+
+    #[test]
+    fn custom_icons_upsert_dedupe_update_delete_roundtrip() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("custom_icons.json");
+        let valid = format!("data:image/png;base64,{PNG_1X1}");
+
+        // 新增。
+        let first = custom_icons_upsert_at(&path, &json!({"name": "甲图标", "data": valid})).unwrap();
+        assert_eq!(first["existed"], false);
+        assert_eq!(first["icon"]["name"], "甲图标");
+        let id = first["icon"]["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("icon_"));
+        assert_eq!(load_custom_icons_at(&path).len(), 1);
+
+        // 同 data 去重：不同名称也不重复存、不改原名。
+        let dup = custom_icons_upsert_at(&path, &json!({"name": "另一个名字", "data": valid})).unwrap();
+        assert_eq!(dup["existed"], true);
+        assert_eq!(dup["icon"]["id"], id);
+        assert_eq!(dup["icon"]["name"], "甲图标");
+        assert_eq!(load_custom_icons_at(&path).len(), 1);
+
+        // 第二条不同 data：新增到最前。
+        let second_data = fake_png_data_uri(2, 1);
+        let second = custom_icons_upsert_at(&path, &json!({"name": "乙", "data": second_data})).unwrap();
+        assert_eq!(second["existed"], false);
+        assert_eq!(load_custom_icons_at(&path).len(), 2);
+        assert_eq!(load_custom_icons_at(&path)[0].name, "乙");
+
+        // 按 id 更新名称。
+        let updated =
+            custom_icons_upsert_at(&path, &json!({"id": id, "name": "甲改名", "data": valid})).unwrap();
+        assert_eq!(updated["updated"], true);
+        assert_eq!(updated["icon"]["name"], "甲改名");
+        assert_eq!(load_custom_icons_at(&path).len(), 2);
+
+        // 非法 data / 空白名称被拒，且不落盘。
+        assert!(custom_icons_upsert_at(
+            &path,
+            &json!({"name": "坏", "data": "data:image/svg+xml;base64,PHN2Zz4="})
+        )
+        .is_err());
+        assert!(custom_icons_upsert_at(&path, &json!({"name": "  ", "data": valid})).is_err());
+        assert_eq!(load_custom_icons_at(&path).len(), 2);
+
+        // 删除：存在 → true；重复删除 → false。
+        assert!(custom_icons_delete_at(&path, &id).unwrap());
+        assert!(!custom_icons_delete_at(&path, &id).unwrap());
+        assert_eq!(load_custom_icons_at(&path).len(), 1);
+
+        // 宿主入口：空 id 删除不报错。
+        assert_eq!(custom_icons_delete(json!({})).unwrap()["ok"], false);
+    }
+
+    #[test]
+    fn custom_icons_rejects_over_capacity() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("custom_icons.json");
+        for i in 0..CUSTOM_ICONS_MAX {
+            let data = fake_png_data_uri(1 + (i % 255) as u32, 1);
+            custom_icons_upsert_at(&path, &json!({"name": format!("图标{i}"), "data": data})).unwrap();
+        }
+        assert_eq!(load_custom_icons_at(&path).len(), CUSTOM_ICONS_MAX);
+        // width=200 不在 1..=64 循环区间内，保证 data 唯一、不被去重分支提前返回。
+        let extra = fake_png_data_uri(200, 1);
+        let err =
+            custom_icons_upsert_at(&path, &json!({"name": "溢出", "data": extra})).unwrap_err();
+        let (code, _) = split_coded_error(&err).expect("应带稳定码前缀");
+        assert_eq!(code, "provider_custom_icons_full");
     }
 }

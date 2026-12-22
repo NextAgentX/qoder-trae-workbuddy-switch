@@ -180,6 +180,40 @@ pub fn startup_sync_decision(
     }
 }
 
+/// 宿主层「启动是否触发 models.dev 同步」的纯判定（桌面 setup / server 无头宿主共用）。
+///
+/// 与 [`startup_sync_decision`] 的区别：后者从持久化时间戳推导新鲜度；本函数接收宿主
+/// 已算好的 `recent` / `force` 布尔，便于不读盘的宿主策略判定与单测。
+///
+/// ★ `hidden`（`--hidden` 静默托盘启动）**显式不参与决策**：静默启动与普通启动走同一套
+/// 口径 —— `force=true`（手动「立即同步」payload `force:true`）→ [`StartupSyncDecision::Due`]；
+/// 否则显式 `autoSyncEnabled=false` → [`StartupSyncDecision::Disabled`]；6h 新鲜窗口内
+/// `recent=true` → [`StartupSyncDecision::Fresh`]；其余 → [`StartupSyncDecision::Due`]。
+/// 截图 demo 模式由宿主外层守卫（`src-tauri/src/lib.rs` setup 的 `if !is_screenshot_demo()`）
+/// 排除，不在本函数职责内。v17.2 产品裁决 A：`--hidden` 保留触发 models.dev 同步
+/// （只读价表同步，非账号签到 / 保活），但仍尊重开关与新鲜窗口。
+pub fn should_trigger_startup_sync(
+    hidden: bool,
+    auto_sync_enabled: Option<bool>,
+    recent: bool,
+    force: bool,
+) -> StartupSyncDecision {
+    // `hidden` 只表达启动形态（静默托盘 vs 普通窗口），不改变价表同步策略；
+    // 显式忽略以锁定「hidden 不参与决策」契约（见 hidden_does_not_change_startup_trigger_decision）。
+    let _ = hidden;
+    if force {
+        return StartupSyncDecision::Due;
+    }
+    if auto_sync_enabled == Some(false) {
+        return StartupSyncDecision::Disabled;
+    }
+    if recent {
+        StartupSyncDecision::Fresh
+    } else {
+        StartupSyncDecision::Due
+    }
+}
+
 /// 对比既有条目与新条目：价格四项是否有差异（字符串口径，与落盘格式一致）。
 fn entry_differs(existing: &PricingEntry, next: &PricingEntry) -> bool {
     existing.input_cost_per_million != next.input_cost_per_million
@@ -590,6 +624,79 @@ mod tests {
         let exactly_6h = now - MODELS_DEV_STARTUP_SYNC_INTERVAL_MS;
         assert_eq!(
             startup_sync_decision(Some(true), Some(exactly_6h), now),
+            StartupSyncDecision::Due
+        );
+    }
+
+    #[test]
+    fn startup_sync_decision_requested_branches() {
+        let now = 1_700_000_000_000i64;
+        let fresh_ts = now - 10 * 60 * 1000;
+        let stale_ts = now - 7 * 60 * 60 * 1000;
+
+        // 显式关闭优先：无论是否新鲜都 Disabled（任务书 Some(false)→SkipDisabled）。
+        assert_eq!(
+            startup_sync_decision(Some(false), None, now),
+            StartupSyncDecision::Disabled
+        );
+        assert_eq!(
+            startup_sync_decision(Some(false), Some(fresh_ts), now),
+            StartupSyncDecision::Disabled
+        );
+        // 缺省启用 + 新鲜 → Fresh（不发 HTTP；任务书 None+recent→Fresh）。
+        assert_eq!(
+            startup_sync_decision(None, Some(fresh_ts), now),
+            StartupSyncDecision::Fresh
+        );
+        // 缺省启用 + 从未同步 / 过期 → Due（任务书 None+不新鲜→Sync/Due）。
+        assert_eq!(startup_sync_decision(None, None, now), StartupSyncDecision::Due);
+        assert_eq!(
+            startup_sync_decision(None, Some(stale_ts), now),
+            StartupSyncDecision::Due
+        );
+        // force 语义在 should_skip：强制绕过关闭与新鲜窗口（任务书 force→Force，按真实定义）。
+        assert!(!should_skip(None, true, true));
+        assert!(!should_skip(Some(false), true, true));
+        assert!(!should_skip(Some(true), true, true));
+    }
+
+    #[test]
+    fn hidden_does_not_change_startup_trigger_decision() {
+        // v17.2 裁决 A：`--hidden` 静默启动与普通启动对同一组输入必须得到同一决策。
+        for (auto, recent, force) in [
+            (None, false, false),
+            (None, true, false),
+            (Some(false), false, false),
+            (Some(false), true, false),
+            (Some(true), false, false),
+            (Some(true), true, false),
+            (Some(false), true, true),
+            (None, true, true),
+        ] {
+            let normal = should_trigger_startup_sync(false, auto, recent, force);
+            let hidden = should_trigger_startup_sync(true, auto, recent, force);
+            assert_eq!(
+                normal, hidden,
+                "hidden 不得改变决策: auto={auto:?} recent={recent} force={force}"
+            );
+        }
+
+        // hidden=true 路径的显式分支断言。
+        assert_eq!(
+            should_trigger_startup_sync(true, Some(false), false, false),
+            StartupSyncDecision::Disabled
+        );
+        assert_eq!(
+            should_trigger_startup_sync(true, None, true, false),
+            StartupSyncDecision::Fresh
+        );
+        assert_eq!(
+            should_trigger_startup_sync(true, None, false, false),
+            StartupSyncDecision::Due
+        );
+        // force 绕过禁用 / 新鲜窗口（手动强制同步）。
+        assert_eq!(
+            should_trigger_startup_sync(true, Some(false), true, true),
             StartupSyncDecision::Due
         );
     }

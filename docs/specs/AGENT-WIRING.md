@@ -72,14 +72,24 @@
 4. **home 遮蔽同口径拒绝**：`~/.dsh/cordis.patch.yml` 存在非空 `llm-pi-ai` config 时，apply 与 cleanup 均 fail-closed（`agent.wiring.parse_failed`）且 0 写入。
 5. **不自动清理并存旧条目的理由**：删除不可逆（虽有备份），且并存可能是用户有意保留的旧供应商；默认动作只做「旧-only 改名」这一高置信迁移，并存清理必须由用户显式触发。若后续产品决定默认清理并存，只需在 apply 迁移分支放开 `route_auto_migrate` / `ref_auto_migrate` 的并存条件并补测试。
 
+### 桌面命令 / server 路由 / 缺省值口径（v17.2）
+
+- **端点**：`POST /api/agent-wiring/cleanup-legacy`（`crates/buddy-switch-server/src/api/skills.rs::api_agent_wiring_cleanup_legacy`，注册于 `api/mod.rs`）；桌面命令 `agent_wiring_cleanup_legacy`（`src-tauri/src/commands/skills.rs`）同契约。请求体 `{ target: "dsh", routes?, refs?, env? }`。
+- **传输缺省 `true` ≠ core `Default`**：HTTP / 桌面传输层对省略的 `routes/refs/env` 取 `true`（`unwrap_or(true)`，对齐桌面命令与 `LegacyCleanupScope::all()`）；core `LegacyCleanupScope` 的 `#[derive(Default)]` 机械默认是全 `false`，**不是** API 缺省值——core 内无 `Default::default()` 调用点，显式清理入口的产品口径是 `all()`。调用方显式传 `false` 可收窄（如只清路由）。
+- **成功响应**：core 原始 JSON `{ target, name, cleaned: true, removed: { routes: string[], refs: string[], env: string[] }, removedCount }`；`removedCount=0` 为幂等空操作（未写文件）。错误响应走统一错误信封 `{ ok: false, error, code }`：未知 target / 非 dsh 目标均为 400（`agent.wiring.target_unknown` / `agent.wiring.unsupported`），home 遮蔽为 `agent.wiring.parse_failed`。
+- **权限**：cleanup-legacy 是破坏性写操作，**不进** `remote_readonly.rs` 的 `READONLY_POST_PATHS` 白名单（与 apply / restore 一致）；远程只读模式下非回环 POST 被 403。
+- **multica 边界（v17.2 裁决固化）**：`writable_profiles` 白名单仅 `web/desktop/headless/acp`；本机只读取证（2026-12-22，`multica` 存在旧 `buddy` 路由）但 **multica 不纳入清理**，`cleanup_legacy_dsh` 不遍历其文件；Rust 单测 `dsh_cleanup_legacy_keeps_multica_profile_byte_unchanged` 固化其字节级不变。
+- **前端入口显隐（v17.2）**：`WiringTargetStatus.legacy`（`{ detected?, coexistence? }`，来自 verify / list_targets 的 `legacy` 报告）；向导仅在 `isDesktop() && legacy.detected === true` 时渲染清理入口（纯函数 `wiringCleanupEntryVisible`），无旧条目 / 状态缺失 / web 宿主均隐藏；清理成功后 refresh 使入口随 `detected=false` 隐藏，成功计数另走 toast。
+- **文案口径**：确认文案明确 `.credentials.yaml` 的 `records:` OAuth grants 逐行保留、新 `buddy-switch` 托管条目不动、multica 等白名单外 profile 不改动、写前备份失败回滚；文案与 `dsh.rs` 实际清理范围一致（路由仅白名单 profile；refs/env 仅 home 级 `.credentials.yaml` 顶层 refs 与 `.env` 中的已知旧键）。
+
 ## 代码落点
 
 | 层 | 文件 | 职责 |
 |:--|:--|:--|
 | core | `crates/buddy-switch-core/src/modules/agent_wiring.rs` + `agent_wiring/dsh.rs` | 目标规格、plan / apply / verify / restore、指纹、测通分类、极小补全探测、专用结构分类（`DedicatedKind`：Zcode / GrokTables / McodeYaml / OmpYaml / Dsh / None）、fail-closed 守卫（当前恒 None）、单测；dsh 三件联动独立子模块 |
-| 桌面命令 | `src-tauri/src/commands/skills.rs`（追加） | `agent_wiring_status` / `agent_wiring_plan` / `agent_wiring_apply`（v17 起 `models: Option<Vec<WiringModel>>`）/ `agent_wiring_restore` / `agent_wiring_test` / `agent_wiring_cleanup_legacy`（v17，待 lib.rs 注册）；`wiring_desired` 组装在 `src-tauri/src/commands/mod.rs` |
+| 桌面命令 | `src-tauri/src/commands/skills.rs`（追加） | `agent_wiring_status` / `agent_wiring_plan` / `agent_wiring_apply`（v17 起 `models: Option<Vec<WiringModel>>`）/ `agent_wiring_restore` / `agent_wiring_test` / `agent_wiring_cleanup_legacy`（v17；已注册于 `src-tauri/src/lib.rs` `invoke_handler`）；`wiring_desired` 组装在 `src-tauri/src/commands/mod.rs` |
 | 桌面注册 | `src-tauri/src/lib.rs`（追加） | 上述命令进 `invoke_handler`（v17 新增 `agent_wiring_cleanup_legacy` 注册见报告 HOTSPOT_EDITS） |
-| HTTP 路由 | `crates/buddy-switch-server/src/api/skills.rs`（追加） | 同名 5 条 REST 路由，两宿主同步；plan/apply 请求体 `models` 由 `crates/buddy-switch-server/src/api/mod.rs::wiring_desired_from_body` 解析（v17 已支持，无需改）；cleanup 路由待主 Agent 决定是否补 |
+| HTTP 路由 | `crates/buddy-switch-server/src/api/skills.rs` | 同名 REST 路由，两宿主同步；plan/apply 请求体 `models` 由 `crates/buddy-switch-server/src/api/mod.rs::wiring_desired_from_body` 解析；v17.2 已补 `POST /api/agent-wiring/cleanup-legacy`（见下文「桌面命令 / server 路由 / 缺省值口径」） |
 | 前端数据 | `src/lib/api/agent.ts`、`src/lib/api/agent-bindings.ts`（追加） | 命令包装、响应类型（`WiringTargetStatus` 含可选 `unsupported` / `unsupportedReason`）；v17 `WiringDesiredInput.models` 类型扩展见报告 HOTSPOT_EDITS（`...desired` 展开已自动透传） |
 | 前端纯函数 | `src/lib/agent-wiring.ts` | 目标元数据、状态 / 分类词条键映射、端点归一化、条目统计、`disabled` / `disabledReason`（当前 14 目标均未禁用，字段保留为扩展点）、`wiringTargetDisabled`；v17 新增 `buildWiringModels` / `normalizeReasoningEfforts`（台账/目录模型 → camelCase `WiringModelInput`） |
 | 前端组件 | `src/components/gateway/agent-wiring-guide.tsx`、`src/v4/features/agent-binding/**` | 接入向导面板与 Agent 绑定页（取数 + 动作转发，不在前端拼配置） |
@@ -113,7 +123,7 @@
 | `agent_wiring_apply` | `/api/agent-wiring/apply` | POST | 执行接入 |
 | `agent_wiring_restore` | `/api/agent-wiring/restore` | POST | 还原到接入前 |
 | `agent_wiring_test` | `/api/agent-wiring/test` | POST | 极小补全探测 + 分类 |
-| `agent_wiring_cleanup_legacy`（v17，仅 dsh） | 待补 `/api/agent-wiring/cleanup-legacy` | POST | 显式清理旧 `buddy` 路由 / `BUDDY_SWITCH_API_KEY` refs·env；`{ target, routes?, refs?, env? }`，默认全清 |
+| `agent_wiring_cleanup_legacy`（v17，仅 dsh） | `/api/agent-wiring/cleanup-legacy` | POST | 显式清理旧 `buddy` 路由 / `BUDDY_SWITCH_API_KEY`·`BUDDY_API_KEY` refs·env；`{ target, routes?, refs?, env? }`，传输缺省全 `true`（口径见下节） |
 
 POST 请求体：`{ target, baseUrl, rootUrl, key, model, models? }`（test 只用 `rootUrl` / `key` / `model`）。
 `models` 为可选数组，元素支持裸字符串或对象 `{ id, name?, contextWindow?, maxTokens?, input?, reasoningEfforts? }`
@@ -204,14 +214,16 @@ POST 请求体：`{ target, baseUrl, rootUrl, key, model, models? }`（test 只�
 
 ## 测试覆盖
 
-- core 单测（`agent_wiring.rs` 内 `#[cfg(test)]`，**v17 复测 `agent_wiring` 34 passed / 0 failed**（2026-12-22，含 3 个 dsh 三件联动用例 + 4 个 v17 旧名迁移用例）；`agent_bindings` 16 passed / 0 failed 为 v15 记录）：
+- core 单测（`agent_wiring.rs` 内 `#[cfg(test)]`，**v17.2 复测 `agent_wiring` 36 passed / 0 failed**（2026-12-22，含 3 个 dsh 三件联动用例 + 6 个 v17 旧名迁移 / 探测用例）；`agent_bindings` 16 passed / 0 failed 为 v15 记录）：
   - 标记块三件套：`marked_block_first_write_and_idempotent`（TOML / Env / Yaml 三档首次写入各一个标记块，二次 apply 不重复）、`marked_block_preserves_user_content`（块外既有注释 / 键值保留）、`marked_block_drift_edit_marker_removed_or_corrupted`（三档 × 三场景：改托管值 / 删 BEGIN / END 损坏均判 `drifted`）；
   - 备份与还原：`backup_written_before_apply_and_restorable`（写前备份存在且字节 == 接入前原内容；还原后用户内容保留、托管块与凭据键移除）、`readback_parses_user_edited_managed_value`（回读取到用户手改后的托管值，漂移条目定位到被改键）；
   - 真实结构往返：`zcode_real_structure_round_trip`（双规则数组断言 + 外部规则保留 + 漂移 + 还原）、`pi_real_structure_round_trip`、`grokbuild_real_structure_round_trip` + `marker_corrupted_reapply_sweeps_orphan`、`mcode_real_structure_round_trip`、`omp_real_structure_round_trip`；`array_target_foreign_entries_not_drifted`（外部条目不计漂移 + 还原保留）；
   - dsh 三件联动：`dsh_three_file_apply_verify_restore_round_trip`（三 profile 落盘可解析 + records/无关 refs 保留 + `.env` 写入 + wired/漂移/restore + 幂等 + 多模型/reasoningEfforts 字段）、`dsh_home_shadow_rejects_apply_without_writes`（home 遮蔽 apply 拒绝且 0 写入）；
   - v17 旧名迁移：`dsh_legacy_old_only_auto_migrates_on_apply`（旧-only 路由/refs/env 自动改名迁移、records 与无关条目保留、二次 apply 幂等）、`dsh_legacy_coexistence_kept_then_explicit_cleanup`（新旧并存默认不删 + 报告 hint，显式 `cleanup_legacy` 清理且新托管/records 保留、二次清理幂等）、`dsh_legacy_absent_noop_and_unsupported_target`（无旧条目 apply/cleanup 空操作，非 dsh 目标返回 unsupported）、`dsh_legacy_cleanup_home_shadow_rejected`（home 遮蔽 cleanup 同样 fail-closed 且不改文件）；
+  - v17.2 探测与 multica 固化：`dsh_legacy_status_detection_readonly`（verify / list_targets 对 dsh 返回 `legacy.detected`：无旧条目 false、旧-only 与并存 true，只读不写盘）、`dsh_cleanup_legacy_keeps_multica_profile_byte_unchanged`（web/headless/acp/multica 四 profile 含旧路由时，清理只清白名单三处，multica 文件字节级不变）；
+  - server 路由（`buddy-switch-server` bin 测试，`--bin buddy-switch agent_wiring_cleanup_legacy` **3 passed / 0 failed**，2026-12-22）：`agent_wiring_cleanup_legacy_route_rejects_unknown_target`（未知 target 400）、`agent_wiring_cleanup_legacy_rejects_non_dsh_target`（codex 400 `agent.wiring.unsupported`）、`agent_wiring_cleanup_legacy_dsh_success_temp_home`（真实 `router()` + 隔离 `DSH_HOME`：省略 routes/refs/env 走传输缺省全 true，断言 200、`removedCount=7`、白名单三处旧路由/refs/env 清除、新 `buddy-switch` 路由与 `records:` OAuth grants 保留、multica 字节不变）；
   - 桌面命令面：`src-tauri/src/commands/mod.rs` 内 `wiring_desired_tests` 覆盖多模型（含 reasoning_efforts 对象/false）透传、None/空回落、camelCase 反序列化；
   - 既有链路：4 种格式往返、块外键值保留、解析失败 0 写入、四类错误 + 成功分类、未知目标带码拒绝、JSONC 注释剥离、运行中守卫拒绝、还原前 not-wired / parse-failed 拒绝、目标映像名声明；`replay_on_real_config_copies`（env 开关门控的真实副本回放，bind / drift / restore 全流程）。
-- 前端 vitest（`src/lib/__tests__/agent-wiring.test.ts`、`src/v4/features/agent-binding/__tests__/`）：目标 id 冻结、状态 / 分类映射、`/v1` 端点归一化、预检 / 漂移条目统计；D3 绑定口径（模型清单解析去空去重、方案 / 客户端在册校验、方案词条键映射）；dsh 元数据不再禁用（`agent-wiring.test.ts`），`AgentBindingTab.render.test.tsx` dsh 用例改为可写断言（无「暂不可写」、未选供应商由表单门禁禁用、选供应商后可提交）。**v17** `agent-wiring.test.ts` 新增 `buildWiringModels` / `normalizeReasoningEfforts` 8 个用例（裸字符串、snake_case→camelCase、reasoning_efforts 数组→对象、false/对象保留、去重去空、脏数据不臆造）；v17 复测三文件 **84 passed / 0 failed**（agent-wiring 22、agent-binding-logic 50、AgentBindingTab.render 12）。
+- 前端 vitest（`src/lib/__tests__/agent-wiring.test.ts`、`src/v4/features/agent-binding/__tests__/`）：目标 id 冻结、状态 / 分类映射、`/v1` 端点归一化、预检 / 漂移条目统计；D3 绑定口径（模型清单解析去空去重、方案 / 客户端在册校验、方案词条键映射）；dsh 元数据不再禁用（`agent-wiring.test.ts`），`AgentBindingTab.render.test.tsx` dsh 用例改为可写断言（无「暂不可写」、未选供应商由表单门禁禁用、选供应商后可提交）。**v17** `agent-wiring.test.ts` 新增 `buildWiringModels` / `normalizeReasoningEfforts` 8 个用例（裸字符串、snake_case→camelCase、reasoning_efforts 数组→对象、false/对象保留、去重去空、脏数据不臆造）；v17 复测三文件 **84 passed / 0 failed**（agent-wiring 22、agent-binding-logic 50、AgentBindingTab.render 12）。**v17.2** 定向复测三文件 **33 passed / 0 failed**（`src/lib/__tests__/agent-wiring.test.ts` 24、`src/lib/api/__tests__/agent-wiring-cleanup.test.ts` 2、`src/components/gateway/__tests__/agent-wiring-guide-cleanup.test.tsx` 7）：新增 `wiringCleanupEntryVisible` 显隐纯函数用例与向导「detected=false / legacy=null / 状态缺失均隐藏」用例，清理入口改为仅 `desktop && legacy.detected===true` 渲染。
 - 类型 / 编译：`npx tsc --noEmit` 退出 0；`cargo check -p buddy-switch-rust` 退出 0（`agent_wiring_cleanup_legacy` 未注册告警为预期，注册见报告 HOTSPOT_EDITS）；`cargo test -p buddy-switch-rust --lib commands` 因**允许清单外**的 `src-tauri/src/commands/sessions.rs:827/839` 测试代码 `WindowsTerminalLaunch` 缺 `Debug` 派生而无法编译测试目标（与本次改动无关，未修）；该测试构建中编译器仅报 sessions.rs 2 个错误，本任务改动的 `commands/mod.rs` / `commands/skills.rs` 无错误。
 - 原型断言（`verify-wiring.cjs`）：目标行、三步向导、每行四动作、五类测通标签、接入 / 还原状态切换、步骤切换。

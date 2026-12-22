@@ -411,7 +411,8 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "get_unified_gateway_logs": return { logs: demoGatewayLogs() satisfies GatewayLogEntry[] };
     /* 二.14：Config 页 MCP 中心只读夹具（get_mcp_servers）；save/delete/restore_mcp_sync 等真实写命令不 mock。 */
     case "get_mcp_servers": return demoMcpServersView() satisfies McpServersView;
-    /* 第四轮：apply_mcp_sync 为 demo 内存态模拟写（把 server_ids 写入目标视图），不触真实客户端配置。 */
+    /* v17.2：apply_mcp_sync 为 demo 内存态模拟写，由 client.ts 的 DEMO_SIMULATED_WRITE_COMMANDS
+       触发（非 DEMO_READ_COMMANDS 只读白名单成员）；把 server_ids 写入目标视图，不触真实客户端配置。 */
     case "apply_mcp_sync":
       return demoApplyMcpSync(
         typeof args?.target === "string" ? args.target : undefined,

@@ -2,7 +2,7 @@
 // 共享基础设施见 ./client.ts，对外统一由 src/lib/api.ts barrel 重导出。
 
 import { type ProbeClass, call } from "./client";
-import type { WiringModelInput } from "@/lib/agent-wiring";
+import type { WiringModelInput, WiringTargetLegacy } from "@/lib/agent-wiring";
 
 
 
@@ -112,6 +112,11 @@ export interface WiringTargetStatus {
   /** fail-closed：目标真实结构当前不可写（后端 verify 上报）。 */
   unsupported?: boolean;
   unsupportedReason?: string | null;
+  /**
+   * dsh 旧命名条目只读探测（core `verify_dsh` 的 `legacy` 报告子集；仅 dsh 目标返回）。
+   * 前端据此决定清理入口显隐：仅 `detected === true` 时渲染。
+   */
+  legacy?: WiringTargetLegacy | null;
 }
 
 

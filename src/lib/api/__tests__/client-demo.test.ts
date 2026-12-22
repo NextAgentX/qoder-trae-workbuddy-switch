@@ -12,10 +12,16 @@
  * 注意：demoModeEnabled 是模块导入期常量，demo 用例通过 vi.stubEnv + resetModules +
  * 动态 import 拿到 demo 实例；本文件不发起真实网络（fetch 全部 stub）。
  */
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 
 // 非 demo 实例（默认 VITE_DEMO_MODE 未设置）：asError / httpCall 与 demo 开关无关，静态导入。
 import { asError, httpCall } from "@/lib/api/client";
+
+// 非 demo 模式 call() 桌面分支走 @tauri-apps/api/core 的 invoke；本文件不发起真实 IPC。
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
 
 async function loadDemoClient() {
   vi.stubEnv("VITE_DEMO_MODE", "1");
@@ -141,8 +147,9 @@ describe("v17 V6 H1：MCP/插件只读命令 demo 夹具", () => {
 
   it("V6 域写 / 动作命令在 demo 下仍抛 demoUnavailable（本轮不新增写白名单）", async () => {
     const client = await loadDemoClient();
-    // 注：apply_mcp_sync 是第四轮已登记的 demo 内存态模拟写（DEMO_READ + screenshot case），
-    // 不在本断言内；其去留由主 Agent 裁决，见 .tmp/v17-handoff/V6-DEMOREAD-V17-REPORT.md §5。
+    // 注：apply_mcp_sync 已按 v17.2 裁决移至 DEMO_SIMULATED_WRITE_COMMANDS 模拟写通道
+    // （demo 下返回内存态模拟写结果），不在本「真实写命令仍抛 demoUnavailable」断言内；
+    // 见 .tmp/v17-handoff/followup2-mcp-sync.md。
     const writeCommands = [
       "save_mcp_server",
       "delete_mcp_server",
@@ -158,6 +165,55 @@ describe("v17 V6 H1：MCP/插件只读命令 demo 夹具", () => {
     for (const cmd of writeCommands) {
       await expect(client.call(cmd, {})).rejects.toThrow();
     }
+  });
+});
+
+describe("v17.2：apply_mcp_sync 移出 DEMO_READ 只读白名单 → 模拟写通道", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    vi.clearAllMocks();
+  });
+
+  it("结构：apply_mcp_sync 不在 DEMO_READ_COMMANDS 声明块，而在 DEMO_SIMULATED_WRITE_COMMANDS", async () => {
+    const client = await loadDemoClient();
+    // DEMO_READ_COMMANDS 是模块私有 const（见 export-contract 测试说明），按仓库惯例从源码
+    // 声明块提取断言；只断言 apply_mcp_sync 被移除，不断言集合内不存在其它历史模拟写例外
+    // （agent_wiring_apply / agent_wiring_restore 仍暂留，待后续裁决）。
+    const clientSrc = fs.readFileSync(path.resolve(process.cwd(), "src/lib/api/client.ts"), "utf8");
+    const readBlock = /DEMO_READ_COMMANDS\s*=\s*new\s+Set\s*\(\s*\[([\s\S]*?)\]\s*\)/.exec(clientSrc);
+    expect(readBlock, "应能解析 DEMO_READ_COMMANDS 声明块").toBeTruthy();
+    expect(readBlock![1]).not.toMatch(/"apply_mcp_sync"/);
+    expect(client.DEMO_SIMULATED_WRITE_COMMANDS.has("apply_mcp_sync")).toBe(true);
+    // 只读集合仍为非空 Set（常量名保留历史命名，未被误删）。
+    expect(client.DEMO_ONLY_BYPASS_COMMANDS).toBeInstanceOf(Set);
+  });
+
+  it("demo 模式：apply_mcp_sync 经模拟写通道返回内存态结果，不抛 demoUnavailable", async () => {
+    const client = await loadDemoClient();
+    const res = await client.call<{ ok: boolean; result: { status: string; applied: string[] } }>(
+      "apply_mcp_sync",
+      { target: "claude-code", serverIds: ["demo-mcp-filesystem"] },
+    );
+    expect(res.ok).toBe(true);
+    expect(res.result.status).toBe("wired");
+    expect(res.result.applied).toEqual(["demo-mcp-filesystem"]);
+  });
+
+  it("非 demo 模式：apply_mcp_sync 走真实 invoke，不经过 demo 模拟写通道", async () => {
+    // 本用例不 stub VITE_DEMO_MODE；node 测试环境无 window → isWebui()=false → invoke 分支。
+    const client = await import("@/lib/api/client");
+    vi.mocked(invoke).mockResolvedValueOnce({ ok: true, result: { status: "wired" } });
+    const res = await client.call<{ ok: boolean; result: { status: string } }>(
+      "apply_mcp_sync",
+      { target: "claude-code", serverIds: ["demo-mcp-filesystem"] },
+    );
+    expect(invoke).toHaveBeenCalledWith("apply_mcp_sync", {
+      target: "claude-code",
+      serverIds: ["demo-mcp-filesystem"],
+    });
+    expect(res.ok).toBe(true);
+    expect(res.result.status).toBe("wired");
   });
 });
 

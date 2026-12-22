@@ -159,6 +159,7 @@
 - **Tab 3 质量账本（X4）**：按 模型 × 账号 展示成功任务、成功率、每完成任务成本、Top 失败原因、自动隔离开关；行内可跳「解释」；自动隔离默认关并写明阈值（DP-13）。
 - **Tab 4 订阅台账（X6）**：订阅卡 + 本地估算 ROI；明确「仅本地估算，不接支付 / 续费 / 账单抓取」（DP-14）。
 - **对账 / 价格目录 / 覆盖价重算（v15 增量）**：对账面板 `BalanceReconcilePanel` 汇总四格（上游剩余 / 额度容量 / 已对齐·偏差 / 上次对账时间）+ 逐账号表（今日 / 近 7 天 / 本月已用 / 上游剩余 / 容量 / 偏差 / 状态）；偏差 = 容量 −（剩余 + 本月已用），|偏差| ≤ 0.01 判对齐；剩余 / 容量任一为 null → `no_upstream_data`，不写 0。定价抽屉可在线同步 models.dev 公开价格目录（同名首家胜出、非文本模型剔除；网络 / 解析失败 `{ ok:false, lastError }`，不抛错、不清空本地价表、不覆盖上次同步时间；成功后合并进 `pricing.json` 并重算存量）；覆盖价保存后按新价即时重算存量（`reprice_after_policy_save`，仅覆盖价变更才触发；重算失败不回滚策略文件，策略持久化与计价解耦）。硬边界：上游未下发 5h / 周 / 月窗口的上限、剩余与重置时刻，多档配额 pace / 配额条无真实数据源，不虚构 0；独立账本（豆包 / Loomy / 小浣熊）不走 WB 积分对账面板。
+- **启动级自动同步与 `--hidden` 口径（v17.2 裁决 A）**：桌面 setup（`src-tauri/src/lib.rs` 启动钩子，`if !is_screenshot_demo()` 块内 `tauri::async_runtime::spawn`，:527-562）与 server 无头宿主启动（`crates/buddy-switch-server/src/main.rs:665-683`）均调用 core `usage_stats::models_dev_startup_sync`（固定 `force=false`）。`--hidden` 静默托盘启动与普通启动走**同一** `startup_sync_decision`：显式 `autoSyncEnabled=false` → `Disabled`（不发 HTTP）；6h 新鲜窗口内已同步 → `Fresh`（不发 HTTP）；过期 / 从未同步 → `Due`（发起一次 `force=false` 同步，底层 `sync_models_dev` 再判一次，竞态安全）；手动「立即同步」经 payload `force:true` 绕过禁用与新鲜窗口（**无独立 `--force-sync-models` CLI 开关**，force 仅来自同步命令 payload）。`--hidden` **不改变**该决策：core 纯函数 `should_trigger_startup_sync(hidden, auto_sync_enabled, recent, force)` 显式忽略 `hidden`，并由 `hidden_does_not_change_startup_trigger_decision` 单测锁定；截图 demo 模式由宿主外层守卫排除，不触网。
 - 所有统计均为本地数据，不调用大模型。
 
 ### 4.4 会话 · 工作台

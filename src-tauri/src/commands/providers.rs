@@ -382,3 +382,205 @@ pub async fn gateway_providers_stream_check(payload: Value) -> Result<Value, Str
     })?;
     result.map_err(|error| crate::error_envelope::legacy_err("provider.stream_check_failed", error))
 }
+
+/// O6 「我的图标」库列表（桌面 Tauri 命令；core 读 `custom_icons.json`）。
+#[tauri::command]
+pub async fn gateway_providers_custom_icons_list(payload: Value) -> Result<Value, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::providers::custom_icons_list(payload)
+    })
+    .await
+    .map_err(|error| {
+        crate::error_envelope::legacy_err(
+            "provider.custom_icons_failed",
+            format!("图标库列表任务执行失败：{error}"),
+        )
+    })?;
+    result.map_err(|error| crate::error_envelope::legacy_err("provider.custom_icons_failed", error))
+}
+
+/// O6 新增 / 更新图标库条目（桌面 Tauri 命令；校验在 core 完成）。
+#[tauri::command]
+pub async fn gateway_providers_custom_icons_upsert(payload: Value) -> Result<Value, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::providers::custom_icons_upsert(payload)
+    })
+    .await
+    .map_err(|error| {
+        crate::error_envelope::legacy_err(
+            "provider.custom_icons_failed",
+            format!("图标保存任务执行失败：{error}"),
+        )
+    })?;
+    result.map_err(|error| crate::error_envelope::legacy_err("provider.custom_icons_failed", error))
+}
+
+/// O6 删除图标库条目（桌面 Tauri 命令；只删库条目，不影响已引用该图标的供应商）。
+#[tauri::command]
+pub async fn gateway_providers_custom_icons_delete(payload: Value) -> Result<Value, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::providers::custom_icons_delete(payload)
+    })
+    .await
+    .map_err(|error| {
+        crate::error_envelope::legacy_err(
+            "provider.custom_icons_failed",
+            format!("图标删除任务执行失败：{error}"),
+        )
+    })?;
+    result.map_err(|error| crate::error_envelope::legacy_err("provider.custom_icons_failed", error))
+}
+
+// ---------------------------------------------------------------------------
+// O8 命令层自动化冒烟（不绑定真实端口、不写用户目录）
+//
+// 错误路径（非法 / 冲突端口、platform 只读）在 core 写盘前返回，命令原样透传
+// `[code]` 前缀；成功路径（停用 / 删除）在隔离 `BUDDY_SWITCH_HOME` 下走完整命令函数，
+// `sync_after_mutation` 仅 spawn 对账任务，无 dedicatedPort 时 desired 为空、不监听端口。
+// 真机 GUI 点击冒烟（IPC → 前端 toast）仍需人工在可编译宿主上执行，见交接报告。
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV;
+    use serde_json::json;
+
+    /// 临时把 `BUDDY_SWITCH_HOME` 指向夹具目录；drop 时恢复原值并清理。
+    /// 调用方必须先持 `crate::TEST_HOME_LOCK`（进程级环境变量串行化）。
+    struct TempHome {
+        dir: std::path::PathBuf,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl TempHome {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "providers-cmd-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp home");
+            let previous = std::env::var_os(BUDDY_SWITCH_HOME_ENV);
+            std::env::set_var(BUDDY_SWITCH_HOME_ENV, &dir);
+            // core 写盘走 `<home>/.buddy-switch/`，原子写不建父目录；预建避免种子写盘 os error 3。
+            std::fs::create_dir_all(&buddy_switch_core::modules::config::store_dir())
+                .expect("create isolated store dir");
+            Self { dir, previous }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var(BUDDY_SWITCH_HOME_ENV, value),
+                None => std::env::remove_var(BUDDY_SWITCH_HOME_ENV),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// 种子供应商（直接走 core，避免命令成功路径触发 sync spawn）。
+    fn seed_provider(id: &str, port: Option<u16>) {
+        let mut provider = json!({
+            "id": id,
+            "name": format!("种子-{id}"),
+            "baseUrl": "https://api.example.com/v1",
+            "apiKey": "sk-seed",
+        });
+        if let Some(port) = port {
+            provider["dedicatedPort"] = json!(port);
+        }
+        buddy_switch_core::modules::providers::save(json!({ "provider": provider }))
+            .expect("seed provider");
+    }
+
+    #[tokio::test]
+    async fn save_invalid_port_returns_coded_error_chain() {
+        let _lock = crate::TEST_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _home = TempHome::new("invalid-port");
+
+        let payload = json!({
+            "provider": { "id": "p-invalid", "name": "n", "baseUrl": "https://api.x.com/v1", "dedicatedPort": 99 }
+        });
+        let error = gateway_providers_save(payload)
+            .await
+            .expect_err("非法端口必须被命令层拒绝");
+        assert!(
+            error.starts_with("[provider_port_invalid]"),
+            "错误链应以 [provider_port_invalid] 开头，实际：{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn save_conflict_port_returns_coded_error_chain() {
+        let _lock = crate::TEST_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _home = TempHome::new("conflict-port");
+        seed_provider("p-a", Some(5800));
+
+        let payload = json!({
+            "provider": { "id": "p-b", "name": "乙", "baseUrl": "https://api.x.com/v1", "dedicatedPort": 5800 }
+        });
+        let error = gateway_providers_save(payload)
+            .await
+            .expect_err("同端口冲突必须被命令层拒绝");
+        assert!(
+            error.starts_with("[provider_port_conflict]"),
+            "错误链应以 [provider_port_conflict] 开头，实际：{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn disable_existing_provider_command_path_does_not_panic() {
+        let _lock = crate::TEST_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _home = TempHome::new("disable");
+        seed_provider("p-a", None);
+
+        let result = gateway_providers_save(json!({ "provider": { "id": "p-a", "enabled": false } }))
+            .await
+            .expect("停用既有供应商应成功");
+        assert_eq!(result["enabled"], false);
+        // 给 sync_after_mutation spawn 的对账任务一点时间跑完（无 dedicatedPort → 不监听）。
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    async fn delete_existing_and_missing_command_paths_do_not_panic() {
+        let _lock = crate::TEST_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _home = TempHome::new("delete");
+        seed_provider("p-a", None);
+
+        let removed = gateway_providers_delete(json!({ "id": "p-a" }))
+            .await
+            .expect("删除存在记录应返回 Ok");
+        assert_eq!(removed["ok"], true);
+
+        let missing = gateway_providers_delete(json!({ "id": "p-missing" }))
+            .await
+            .expect("删除不存在记录也应返回 Ok（幂等）");
+        assert_eq!(missing["ok"], false);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    async fn delete_platform_id_returns_readonly_code() {
+        let error = gateway_providers_delete(json!({ "id": "wb-cn" }))
+            .await
+            .expect_err("平台只读投影禁止删除");
+        assert!(
+            error.starts_with("[provider_readonly]"),
+            "应透传 [provider_readonly] 稳定码，实际：{error}"
+        );
+    }
+}

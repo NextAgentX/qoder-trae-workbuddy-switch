@@ -3925,6 +3925,124 @@ mod tests {
         set_client_running_override(None);
     }
 
+    /// v17.2 只读探测：verify / list_targets 对 dsh 返回 `legacy.detected`；
+    /// 无旧条目为 false，旧-only 与新旧并存均为 true（探测只读，不写盘）。
+    #[test]
+    fn dsh_legacy_status_detection_readonly() {
+        set_client_running_override(Some(false));
+        let home = temp_home();
+        let base = Some(home.as_path());
+
+        // 无任何 dsh 文件：detected=false / coexistence=false。
+        let report = verify("dsh", base).unwrap();
+        assert_eq!(report["legacy"]["detected"], json!(false));
+        assert_eq!(report["legacy"]["coexistence"], json!(false));
+        let listed = list_targets(base).unwrap();
+        let dsh_listed = listed["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["target"] == json!("dsh"))
+            .expect("list_targets 必须含 dsh");
+        assert_eq!(dsh_listed["legacy"]["detected"], json!(false));
+
+        // 旧-only：web 仅有旧 buddy 路由 → detected=true、coexistence=false。
+        let web_patch = home.join("profiles").join("web").join("cordis.patch.yml");
+        std::fs::create_dir_all(web_patch.parent().unwrap()).unwrap();
+        std::fs::write(
+            &web_patch,
+            "- id: llm-pi-ai\n\
+             \x20\x20config:\n\
+             \x20\x20\x20\x20providers:\n\
+             \x20\x20\x20\x20\x20\x20buddy:\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20displayName: Old Buddy\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20apiKeyEnv: BUDDY_API_KEY\n",
+        )
+        .unwrap();
+        let report = verify("dsh", base).unwrap();
+        assert_eq!(report["legacy"]["detected"], json!(true));
+        assert_eq!(report["legacy"]["coexistence"], json!(false));
+
+        // 并存：web 同时存在新 buddy-switch 路由 → coexistence=true。
+        let text = std::fs::read_to_string(&web_patch).unwrap();
+        let updated = text.replace(
+            "apiKeyEnv: BUDDY_API_KEY\n",
+            "apiKeyEnv: BUDDY_API_KEY\n\
+             \x20\x20\x20\x20\x20\x20buddy-switch:\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20displayName: BuddySwitch\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20apiKeyEnv: BUDDY_SWITCH_DSH_KEY\n",
+        );
+        std::fs::write(&web_patch, updated).unwrap();
+        let report = verify("dsh", base).unwrap();
+        assert_eq!(report["legacy"]["detected"], json!(true));
+        assert_eq!(report["legacy"]["coexistence"], json!(true));
+
+        cleanup(&home);
+        set_client_running_override(None);
+    }
+
+    /// v17.2 multica 固化：web/headless/acp/multica 四 profile 均含旧 buddy 路由时，
+    /// 显式清理只清白名单内三处，multica 文件字节级不变（multica 不纳入 dsh 清理白名单）。
+    #[test]
+    fn dsh_cleanup_legacy_keeps_multica_profile_byte_unchanged() {
+        set_client_running_override(Some(false));
+        let home = temp_home();
+        let base = Some(home.as_path());
+
+        let seed_old_route = |profile: &str| {
+            let path = home.join("profiles").join(profile).join("cordis.patch.yml");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                "- id: llm-pi-ai\n\
+                 \x20\x20config:\n\
+                 \x20\x20\x20\x20providers:\n\
+                 \x20\x20\x20\x20\x20\x20buddy:\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20displayName: Old Buddy\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20apiKeyEnv: BUDDY_API_KEY\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20baseURL: http://127.0.0.1:57892/v1\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20api: openai-completions\n",
+            )
+            .unwrap();
+            path
+        };
+
+        let web = seed_old_route("web");
+        let headless = seed_old_route("headless");
+        let acp = seed_old_route("acp");
+        let multica = seed_old_route("multica");
+        let multica_before = std::fs::read_to_string(&multica).unwrap();
+
+        let cleaned = cleanup_legacy("dsh", base, LegacyCleanupScope::all()).unwrap();
+        let removed_routes: Vec<&str> = cleaned["removed"]["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(removed_routes.contains(&"web"), "{removed_routes:?}");
+        assert!(removed_routes.contains(&"headless"), "{removed_routes:?}");
+        assert!(removed_routes.contains(&"acp"), "{removed_routes:?}");
+        assert!(
+            !removed_routes.contains(&"multica"),
+            "multica 不得进入清理清单: {removed_routes:?}"
+        );
+
+        for path in [&web, &headless, &acp] {
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(
+                super::dsh::extract_provider(&text, "buddy").is_none(),
+                "白名单 profile 旧路由应被清除: {path:?}"
+            );
+        }
+        let multica_after = std::fs::read_to_string(&multica).unwrap();
+        assert_eq!(multica_after, multica_before, "multica 补丁必须字节级不变");
+        assert!(multica_after.contains("buddy"), "multica 旧路由应原样保留");
+
+        cleanup(&home);
+        set_client_running_override(None);
+    }
+
     /// B7：数组目标里用户自有条目不计漂移；托管条目被识别后只比对托管字段。
     #[test]
     fn array_target_foreign_entries_not_drifted() {

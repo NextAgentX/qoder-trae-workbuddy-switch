@@ -1,6 +1,7 @@
 // Agent 绑定 tab 纯逻辑 · 草稿/供应商选择/表单校验/URL 归一化域。
 import type { AgentBinding } from "@/lib/api/agent-bindings";
-import type { GatewayProvider, PlatformProviderProjection } from "@/lib/api/providers";
+import type { GatewayProvider, PlatformModelInfo, PlatformProviderProjection } from "@/lib/api/providers";
+import { normalizePlatformModelInfo, platformModelId } from "../providers/providers-impact";
 
 /**
  * 模型下拉候选：供应商 models 在前（去空白 / 去重），当前绑定模型追加在末尾，
@@ -70,12 +71,14 @@ export function validateBindingForm(input: BindingFormInput): string | null {
     if (usable <= 0) {
       return "该平台暂无可用账号，请先到账号页登录";
     }
-    if ((platform.models?.length ?? 0) === 0) {
+    // models 兼容 string[] 与对象数组（v17.2 投影富化）；校验只认裸 id。
+    const modelIds = (platform.models ?? []).map(platformModelId).filter(Boolean);
+    if (modelIds.length === 0) {
       return "该平台暂无可用模型，请先在模型目录导入";
     }
     const model = input.model.trim();
     if (!model) return "请选择平台模型";
-    if (!platform.models!.includes(model)) {
+    if (!modelIds.includes(model)) {
       return "模型不在该平台当前可用模型目录中";
     }
     return null;
@@ -104,7 +107,10 @@ export interface BindingCandidate {
   name: string;
   kind: BindingCandidateKind;
   enabled: boolean;
+  /** 裸模型 id 清单（下拉 / 校验 / 提交兜底使用）。 */
   models: string[];
+  /** platform 专属：结构化模型目录（含真实思考档位）；API 供应商通道无此数据。 */
+  modelInfos?: PlatformModelInfo[];
   /** platform 专属：账号总数 / 可用数 / 只读标记 / 命名空间 id。 */
   accountCount?: number;
   usableAccountCount?: number;
@@ -124,17 +130,28 @@ export function buildBindingCandidates(
     enabled: provider.enabled,
     models: provider.models ?? [],
   }));
-  const platform: BindingCandidate[] = platformProviders.map((item) => ({
-    id: item.id,
-    name: item.name,
-    kind: "platform",
-    enabled: item.enabled !== false,
-    models: item.models ?? [],
-    accountCount: item.accountCount,
-    usableAccountCount: item.usableAccountCount,
-    readOnly: true,
-    namespace: item.namespace ?? item.id,
-  }));
+  const platform: BindingCandidate[] = platformProviders.map((item) => {
+    const mixedModels = item.models ?? [];
+    const models = mixedModels.map(platformModelId).filter(Boolean);
+    // 结构化信息优先取提取层归一的 modelInfos；缺失时从混合 models 防御性归一
+    // （字符串条目 → { id }，对象条目保留档位等字段；覆盖原始 payload 直传 / 单测场景）。
+    const fallbackInfos = mixedModels
+      .map(normalizePlatformModelInfo)
+      .filter((info): info is PlatformModelInfo => info !== null);
+    const modelInfos = item.modelInfos?.length ? item.modelInfos : fallbackInfos;
+    return {
+      id: item.id,
+      name: item.name,
+      kind: "platform" as const,
+      enabled: item.enabled !== false,
+      models,
+      modelInfos: modelInfos.length > 0 ? modelInfos : undefined,
+      accountCount: item.accountCount,
+      usableAccountCount: item.usableAccountCount,
+      readOnly: true,
+      namespace: item.namespace ?? item.id,
+    };
+  });
   return [...api, ...platform];
 }
 
@@ -217,6 +234,12 @@ export function isApiKeyMissing(provider: GatewayProvider | undefined): boolean 
 export interface AgentDraft {
   providerId: string;
   model: string;
+  /**
+   * 每模型已选思考档位（裸模型 id → 档位子集）。
+   * undefined = 未初始化（UI 默认全选预览档位）；`[]` = 用户显式全部取消（提交 false）。
+   * 仅平台投影通道可能有值；API 供应商 / 实时抓取通道无档位数据源，不写该字段。
+   */
+  effortSelection?: Record<string, string[]>;
 }
 
 export function effectiveAgentDraft(

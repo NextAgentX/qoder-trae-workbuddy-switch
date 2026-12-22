@@ -463,6 +463,9 @@ pub fn run() {
             // 拖动 / 缩放防抖落盘，退出时补存。与托盘隐藏 / close_to_tray 互不干扰。
             #[cfg(desktop)]
             window_state::init(app.handle());
+            // v17.2：显示器热插拔 / 分辨率变化轮询兜底（tauri 无专门 monitor-changed 事件）。
+            #[cfg(desktop)]
+            window_state::spawn_monitor_watch(app.handle().clone());
             // ★ 图形栈诊断（issue #80）：报告「点了没反应」时，第一件要确认的事是
             //   「会话类型 + WebKit 合成路径」，而此前日志里一个字都没有 ——
             //   用户贴出来的日志总是「很干净」，排查只能靠猜。
@@ -1136,6 +1139,10 @@ pub fn run() {
             // v17 V5 O1/O2：供应商测速 / 纯可达性探活（桌面专属；webui 由 wrapper 的 isWebui() 早退降级）。
             commands::gateway_providers_speedtest,
             commands::gateway_providers_stream_check,
+            // v17.2 V5 O6：「我的图标」库（core custom_icons.json；桌面专属，webui 不渲染入口）。
+            commands::gateway_providers_custom_icons_list,
+            commands::gateway_providers_custom_icons_upsert,
+            commands::gateway_providers_custom_icons_delete,
             commands::agent_bindings_list,
             commands::agent_bindings_apply,
             commands::agent_bindings_unbind,

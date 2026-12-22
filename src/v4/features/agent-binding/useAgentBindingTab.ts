@@ -35,6 +35,7 @@ import {
 import { extractPlatformProjections } from "../providers/providers-impact";
 import {
   buildBindingCandidates,
+  buildPlatformApplyModels,
   countBoundBindings,
   countDriftBindings,
   effectiveAgentDraft,
@@ -222,9 +223,11 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
       // API Key 供应商与平台命名空间统一候选；选中后自动带出第一个模型。
       const candidates = buildBindingCandidates(providers, platformProviders);
       const candidate = findBindingCandidate(candidates, providerId);
+      // 切换供应商 / 平台时清空旧通道的档位选择，避免把 A 平台的子集带到 B 平台。
       updateDraft(target.agentId, {
         providerId,
         model: candidate?.models?.[0] ?? "",
+        effortSelection: {},
       });
     },
     [navigate, providers, platformProviders, updateDraft],
@@ -320,10 +323,10 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
           applyArgs.apiKey = apiKey ?? undefined;
           applyArgs.keyId = keyId ?? undefined;
           applyArgs.gatewayBaseUrl = gwBaseUrl ?? undefined;
-          // candidate.models 当前来自平台投影 / 实时抓取，均为裸 id 字符串数组；
-          // 类型已放宽为 Array<string | WiringModelInput>，未来真实目录带
-          // reasoningEfforts 等字段时可直接透传对象，此处无需构造假档位。
-          applyArgs.models = candidate.models;
+          // 平台投影通道：有真实档位的模型构造 WiringModelInput 对象（档位子集经
+          // normalizeReasoningEfforts 归一），无档位模型保持裸 id 字符串；
+          // API 供应商 / 实时抓取通道不走此分支（无结构化档位数据源，不造假）。
+          applyArgs.models = buildPlatformApplyModels(candidate, draft);
         }
         const result = await applyAgentBinding(applyArgs);
         toast.success(result.message || `已绑定 ${target.label}`);

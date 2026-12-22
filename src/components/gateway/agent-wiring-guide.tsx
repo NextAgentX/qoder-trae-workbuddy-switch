@@ -28,6 +28,7 @@ import {
   modelPlanLabelKey,
   probeClassLabelKey,
   rootUrlOf,
+  wiringCleanupEntryVisible,
   wiringStatusLabelKey,
 } from "@/lib/agent-wiring";
 import { cn } from "@/lib/utils";
@@ -218,11 +219,14 @@ export function AgentWiringGuide({
           env: true,
         });
         if (report.removedCount > 0) {
+          const doneMessage = t("shared.wiring.cleanup.done", { count: report.removedCount });
+          // 清理后 refresh 会让入口按 legacy.detected=false 隐藏，成功反馈同时走 toast 留存。
+          toast.success(doneMessage);
           setCleanupFeedback((prev) => ({
             ...prev,
             [targetId]: {
               kind: "success",
-              message: t("shared.wiring.cleanup.done", { count: report.removedCount }),
+              message: doneMessage,
             },
           }));
         } else {
@@ -265,6 +269,10 @@ export function AgentWiringGuide({
           const statusValue = status?.status ?? "not-wired";
           const activeBoundKeys = (boundKeys[meta.id] ?? []).filter((key) => !key.revoked);
           const isDrifted = statusValue === "drifted";
+          // v17.2：清理入口仅在 desktop 且后端明确探测到 dsh 旧条目（legacy.detected=true）
+          // 时渲染；无旧条目 / 状态缺失 / 非 desktop 一律隐藏，不再常驻。
+          const cleanupVisible =
+            meta.id === "dsh" && isDesktop() && wiringCleanupEntryVisible(status?.legacy);
 
           return (
             <div
@@ -390,9 +398,9 @@ export function AgentWiringGuide({
                 </Button>
               </div>
 
-              {/* v17：dsh 旧 buddy 路由 / 旧 Key 显式清理入口。仅桌面宿主可见
-                  （web/demo 无本机配置写权限，不展示）；core 幂等，无旧条目时返回空操作。 */}
-              {meta.id === "dsh" && isDesktop() && (
+              {/* v17.2：dsh 旧 buddy 路由 / 旧 Key 显式清理入口。仅桌面宿主且
+                  legacy.detected=true 时渲染（web/demo 无本机配置写权限；无旧条目不常驻）。 */}
+              {cleanupVisible && (
                 <div
                   className="flex flex-col gap-1.5 rounded-md border border-dashed p-2.5"
                   data-wiring-cleanup={meta.id}

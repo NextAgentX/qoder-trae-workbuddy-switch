@@ -9,7 +9,7 @@ import {
   type AgentBindingTarget,
 } from "@/lib/api/agent-bindings";
 import { asError, isDesktop, isWebui } from "@/lib/api/client";
-import { getUnifiedGatewayPoolOverview } from "@/lib/api/gateway";
+import { getUnifiedGatewayPoolOverview, type UnifiedGatewayPool } from "@/lib/api/gateway";
 import {
   deleteGatewayProvider,
   fetchGatewayProviderModels,
@@ -34,6 +34,7 @@ import {
   countDriftBindings,
 } from "../agent-binding/agent-binding-logic";
 import {
+  attachAuthBindingsToProjections,
   buildProviderDeleteImpact,
   buildProviderSummary,
   buildSavePayload,
@@ -82,6 +83,8 @@ export function useProvidersTab() {
   const [poolPlatforms, setPoolPlatforms] = useState<ProviderPlatformProjection[]>([]);
   const [providerProjectionKnown, setProviderProjectionKnown] = useState(false);
   const [poolProjectionKnown, setPoolProjectionKnown] = useState(false);
+  // O4：池总览原始 accounts（只读 join 登录态摘要用）；池失败时为空数组，卡片不渲染绑定行。
+  const [gatewayPools, setGatewayPools] = useState<UnifiedGatewayPool[]>([]);
 
   // ---- 抽屉表单状态 ----
   const [formOpen, setFormOpen] = useState(false);
@@ -147,9 +150,11 @@ export function useProvidersTab() {
     // 账号池总览失败不阻塞供应商页：保留诚实空态，仅在静默刷新时提示。
     if (poolResult.status === "fulfilled") {
       setPoolPlatforms(extractPoolOverviewProjections(poolResult.value));
+      setGatewayPools(Array.isArray(poolResult.value.pools) ? poolResult.value.pools : []);
       setPoolProjectionKnown(true);
     } else {
       setPoolPlatforms([]);
+      setGatewayPools([]);
       setPoolProjectionKnown(false);
       if (options.silent) {
         toast.error(`平台账号池总览加载失败：${asError(poolResult.reason)}`);
@@ -180,10 +185,15 @@ export function useProvidersTab() {
     [providers, query],
   );
   const presetGroups = useMemo(() => groupPresetsByCategory(presets), [presets]);
-  // 供应商列表内联投影优先，统一网关池总览补充；按 id 去重。
+  // 供应商列表内联投影优先，统一网关池总览补充；按 id 去重；
+  // O4：合并后再只读 join 池 accounts 登录态摘要（不改 models/modelInfos 语义）。
   const platformProjections = useMemo(
-    () => mergePlatformProjections(providerPlatforms, poolPlatforms),
-    [providerPlatforms, poolPlatforms],
+    () =>
+      attachAuthBindingsToProjections(
+        mergePlatformProjections(providerPlatforms, poolPlatforms),
+        gatewayPools,
+      ),
+    [providerPlatforms, poolPlatforms, gatewayPools],
   );
   const platformProjectionKnown = providerProjectionKnown || poolProjectionKnown;
   const summary = useMemo(
@@ -293,7 +303,9 @@ export function useProvidersTab() {
       // A2：端口范围 / 冲突错误码映射为中文 toast（webui 信封 code 或 Tauri [code] 前缀）。
       const { code, message } = extractProviderErrorCode(reason);
       const portMessage = mapDedicatedPortSaveError(code);
-      const shown = portMessage ?? message;
+      // O5：非端口类 core 校验错误（provider_user_agent_invalid / provider_request_headers_invalid
+      // 等）在表单横幅保留错误码前缀，便于用户 / 支持定位；端口错误走中文映射不带码。
+      const shown = portMessage ?? (code ? `[${code}] ${message}` : message);
       setFormError(shown);
       toast.error(portMessage ? shown : `保存供应商失败：${message}`);
     } finally {

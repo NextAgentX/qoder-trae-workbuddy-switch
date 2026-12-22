@@ -16,14 +16,32 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { AgentWiringGuide } from "@/components/gateway/agent-wiring-guide";
-import { agentWiringCleanupLegacy, isDesktop } from "@/lib/api";
+import { agentWiringCleanupLegacy, getAgentWiringStatus, isDesktop } from "@/lib/api";
+
+/** 构造 dsh 状态行；legacy 缺省为「探测到旧条目」，与桌面端真实返回对齐。 */
+function dshStatus(legacy: { detected?: boolean; coexistence?: boolean } | null = {
+  detected: true,
+  coexistence: true,
+}) {
+  return {
+    target: "dsh",
+    name: "DeepSeek Harness",
+    format: "yaml" as const,
+    path: "~/.dsh/cordis.patch.yml",
+    status: "wired" as const,
+    fingerprint: null,
+    appliedAt: null,
+    driftEntries: [],
+    legacy,
+  };
+}
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {
     ...actual,
     isDesktop: vi.fn(() => true),
-    getAgentWiringStatus: vi.fn(async () => ({ targets: [] })),
+    getAgentWiringStatus: vi.fn(async () => ({ targets: [dshStatus()] })),
     listUnifiedApiKeys: vi.fn(async () => ({ keys: [] })),
     agentWiringCleanupLegacy: vi.fn(async () => ({
       target: "dsh",
@@ -39,6 +57,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 const mockedCleanup = vi.mocked(agentWiringCleanupLegacy);
 const mockedIsDesktop = vi.mocked(isDesktop);
+const mockedGetStatus = vi.mocked(getAgentWiringStatus);
 
 function renderGuide() {
   // 注意：React 保留 prop `key` 不会进入组件 props，测试里不传 key；
@@ -81,11 +100,12 @@ describe("AgentWiringGuide dsh 旧条目清理入口", () => {
     renderGuide();
     await clickCleanupButton();
 
-    // 二次确认文案必须交代三项范围与安全口径。
+    // 二次确认文案必须交代三项范围与安全口径（records: 保留 + multica 白名单边界）。
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     const confirmMessage = String(confirmSpy.mock.calls[0]?.[0] ?? "");
     expect(confirmMessage).toContain("BUDDY_SWITCH_API_KEY");
-    expect(confirmMessage).toContain("OAuth");
+    expect(confirmMessage).toContain("records:");
+    expect(confirmMessage).toContain("multica");
 
     await waitFor(() => expect(mockedCleanup).toHaveBeenCalledTimes(1));
     expect(mockedCleanup).toHaveBeenCalledWith("dsh", {
@@ -123,6 +143,30 @@ describe("AgentWiringGuide dsh 旧条目清理入口", () => {
 
     expect(screen.queryByRole("button", { name: /清理旧/ })).toBeNull();
     expect(screen.getByText("DeepSeek Harness")).toBeTruthy();
+  });
+
+  it("legacy.detected=false（无旧条目）时隐藏清理入口，dsh 目标行仍在", async () => {
+    mockedGetStatus.mockResolvedValueOnce({
+      targets: [dshStatus({ detected: false, coexistence: false })],
+    });
+
+    renderGuide();
+
+    expect(await screen.findByText("DeepSeek Harness")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /清理旧/ })).toBeNull();
+  });
+
+  it("探测未返回（legacy=null）或 dsh 状态缺失时均不渲染入口（不臆造）", async () => {
+    mockedGetStatus.mockResolvedValueOnce({ targets: [dshStatus(null)] });
+    const first = renderGuide();
+    expect(await screen.findByText("DeepSeek Harness")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /清理旧/ })).toBeNull();
+    first.unmount();
+
+    mockedGetStatus.mockResolvedValueOnce({ targets: [] });
+    renderGuide();
+    await waitFor(() => expect(mockedGetStatus).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("button", { name: /清理旧/ })).toBeNull();
   });
 
   it("apiKey prop 传入明文后写入按钮启用；不传时保持置灰（key 是 React 保留 prop）", async () => {

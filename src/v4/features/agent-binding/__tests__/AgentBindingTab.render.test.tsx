@@ -467,6 +467,11 @@ describe("AgentBindingTab · §13.2 平台订阅账号绑定", () => {
     expect(hint?.textContent).toContain("只读");
     expect(hint?.textContent).toContain("2 个可用账号");
 
+    // 字符串模型通道无真实档位：UI 诚实展示禁用说明，不渲染可勾选 chips。
+    const effortNote = row.querySelector('[data-role="ag-effort-unavailable"]');
+    expect(effortNote?.textContent).toContain("暂无平台下发的思考档位数据");
+    expect(row.querySelector('[data-role="ag-effort-chip"]')).toBeNull();
+
     const applyButton = within(row).getByRole("button", { name: /重新应用/ }) as HTMLButtonElement;
     await waitFor(() => expect(applyButton.disabled).toBe(false));
     fireEvent.click(applyButton);
@@ -528,6 +533,83 @@ describe("AgentBindingTab · §13.2 平台订阅账号绑定", () => {
     fireEvent.click(applyButton);
     expect(applyAgentBinding).not.toHaveBeenCalled();
     expect(createUnifiedApiKey).not.toHaveBeenCalled();
+  });
+
+  it("平台模型带真实档位：渲染 chips，取消档位后 apply 提交子集 reasoningEfforts", async () => {
+    vi.mocked(listGatewayProviders).mockResolvedValueOnce({
+      providers: [],
+      presets: [],
+      platformProviders: [
+        {
+          id: "wb-cn",
+          name: "WorkBuddy 国内版",
+          kind: "platform",
+          readOnly: true,
+          enabled: true,
+          accountCount: 2,
+          usableAccountCount: 2,
+          models: [
+            { id: "deepseek-chat", reasoningEfforts: ["low", "high"], defaultEffort: "high" },
+            { id: "gpt-5" },
+          ],
+        },
+      ],
+    });
+    render(<AgentBindingTab />);
+    await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
+
+    const row = rowFor("claude-code");
+    const select = within(row).getByLabelText("选择供应商 Claude Code") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "wb-cn" } });
+
+    const modelInput = (await within(row).findByLabelText("选择模型 Claude Code")) as HTMLInputElement;
+    await waitFor(() => expect(modelInput.value).toBe("deepseek-chat"));
+
+    // 默认全选：low / high 两个 chip 均勾选，high 标记默认档。
+    const lowChip = (await within(row).findByRole("checkbox", { name: /low/ })) as HTMLInputElement;
+    const highChip = within(row).getByRole("checkbox", { name: /high/ }) as HTMLInputElement;
+    expect(lowChip.checked).toBe(true);
+    expect(highChip.checked).toBe(true);
+    const highLabel = highChip.closest("label");
+    expect(highLabel?.getAttribute("data-default")).toBe("true");
+
+    // 取消 low → 仅 high 提交。
+    fireEvent.click(lowChip);
+    await waitFor(() => expect(lowChip.checked).toBe(false));
+
+    const applyButton = within(row).getByRole("button", { name: /重新应用/ }) as HTMLButtonElement;
+    await waitFor(() => expect(applyButton.disabled).toBe(false));
+    fireEvent.click(applyButton);
+
+    // 专用 Key 仍只授权当前选中模型。
+    await waitFor(() =>
+      expect(createUnifiedApiKey).toHaveBeenCalledWith(
+        expect.stringContaining("WorkBuddy"),
+        ["wb-cn"],
+        null,
+        null,
+        "claude-code",
+        null,
+        ["deepseek-chat"],
+      ),
+    );
+    // apply 的 models：有档位模型为对象（子集归一为 dsh 形状），无档位模型保持裸字符串。
+    await waitFor(() =>
+      expect(applyAgentBinding).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: "claude-code",
+          providerId: "wb-cn",
+          model: "deepseek-chat",
+          models: [
+            expect.objectContaining({
+              id: "deepseek-chat",
+              reasoningEfforts: { high: "high" },
+            }),
+            "gpt-5",
+          ],
+        }),
+      ),
+    );
   });
 });
 

@@ -15,17 +15,21 @@ import {
   buildBindingCandidates,
   deriveBindingStatus,
   findBindingCandidate,
+  findCandidateModelInfo,
   findDedicatedKeyForAgent,
   formatAppliedAt,
   formatConfigPath,
   formatWiringEntryValue,
   isDraftDirty,
   modelCandidates,
+  platformModelEffortOptions,
   platformOptionDisabled,
   platformOptionLabel,
   providerOptionLabel,
   providerSelectOptions,
+  selectedEffortOptions,
   statusMeta,
+  toggleEffortSelection,
   validateBindingForm,
   type AgentDraft,
 } from "./agent-binding-logic";
@@ -97,6 +101,13 @@ export function AgentBindingRow({
   const selectedProvider = providers.find((provider) => provider.id === draft.providerId);
   const isPlatformSelected = selectedCandidate?.kind === "platform";
   const modelOptions = modelCandidates(selectedCandidate, draft.model);
+  // 当前选中模型的真实思考档位（仅平台投影通道可能有数据）；无数据时 UI 诚实禁用并说明。
+  const selectedModelInfo = isPlatformSelected
+    ? findCandidateModelInfo(selectedCandidate, draft.model)
+    : undefined;
+  const effortOptions = platformModelEffortOptions(selectedModelInfo);
+  const selectedEfforts = selectedEffortOptions(effortOptions, draft.effortSelection?.[draft.model]);
+  const effortDefault = selectedModelInfo?.defaultEffort;
   const dirty = isDraftDirty(draft, binding);
   const applyBlock = validateBindingForm({
     providerId: draft.providerId,
@@ -367,6 +378,82 @@ export function AgentBindingRow({
             ) : null}
           </div>
         </label>
+
+        {selectedCandidate ? (
+          <div
+            className="ag-effort-field"
+            data-role="ag-effort-group"
+            data-agent-id={target.agentId}
+            data-model={draft.model}
+            style={{ gridColumn: "1 / -1", display: "flex", flexDirection: "column", gap: 5 }}
+          >
+            <span className="ag-field-label">思考档位</span>
+            {isPlatformSelected && effortOptions.length > 0 ? (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                {effortOptions.map((effort) => {
+                  const checked = selectedEfforts.includes(effort);
+                  const isDefault = effort === effortDefault;
+                  return (
+                    <label
+                      key={effort}
+                      data-role="ag-effort-chip"
+                      data-effort={effort}
+                      data-checked={checked}
+                      data-default={isDefault ? "true" : undefined}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 5,
+                        fontSize: 12,
+                        padding: "3px 10px",
+                        borderRadius: 999,
+                        border: `1px solid ${checked ? "var(--primary)" : "var(--border)"}`,
+                        background: "var(--card-2)",
+                        color: "var(--foreground)",
+                        fontWeight: checked ? 600 : 400,
+                        cursor: disabled ? "not-allowed" : "pointer",
+                        opacity: disabled ? 0.6 : 1,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={disabled}
+                        onChange={() =>
+                          onUpdateDraft(target.agentId, {
+                            effortSelection: toggleEffortSelection(
+                              draft.effortSelection,
+                              draft.model,
+                              effortOptions,
+                              effort,
+                            ),
+                          })
+                        }
+                        style={{ margin: 0 }}
+                      />
+                      <span>{effort}</span>
+                      {isDefault ? (
+                        <span className="tiny" style={{ opacity: 0.75 }}>
+                          默认
+                        </span>
+                      ) : null}
+                    </label>
+                  );
+                })}
+              </div>
+            ) : (
+              <span
+                className="tiny"
+                data-role="ag-effort-unavailable"
+                style={{ color: "var(--muted-foreground)" }}
+              >
+                {isPlatformSelected
+                  ? "该模型暂无平台下发的思考档位数据，将按网关默认档位提交（不臆造档位）。"
+                  : "API 供应商通道仅提交模型 id，思考档位由上游默认处理（当前无档位数据源）。"}
+              </span>
+            )}
+          </div>
+        ) : null}
 
         <div className="ag-actions">
           <button

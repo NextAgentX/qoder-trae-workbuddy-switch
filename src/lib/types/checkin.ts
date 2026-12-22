@@ -238,7 +238,24 @@ export interface CreditExpiry {
    * 文案一改，界面上「该怎么办」的引导就静默消失，且不会变红。
    */
   reason?: string | null;
+  /**
+   * 企业不限额标记（后端 `credit_result.unlimited`，WorkBuddy 企业 `limitNum=-1`，
+   * 见 `crates/buddy-switch-core/src/modules/credits.rs`）。
+   * `true` 时 `totalRemaining` / `totalCapacity` 无意义（后端刻意置 null/0），
+   * UI 必须优先显示「不限额」（i18n `wbAccounts.card.metric.creditsUnlimited`），
+   * **不得**把 0/null 渲染成误导性的「剩余 0」。
+   */
+  unlimited?: boolean;
 }
+
+/**
+ * 旧版账号卡（`src/components/account-card.tsx`）消费的积分结果类型。
+ *
+ * 历史上在组件内以 `CreditExpiry & { unlimited?: boolean }` 交叉扩展；v17.2 起
+ * `unlimited` 已并入 [`CreditExpiry`]（后端 `credit_result` 顶层字段），此别名保留
+ * 给账号卡 props 的语义命名，经 `src/lib/types.ts` barrel 统一导出，避免组件内重复定义。
+ */
+export type AccountCardCredit = CreditExpiry;
 
 
 export interface CreditStatsSummary {

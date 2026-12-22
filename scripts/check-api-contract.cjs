@@ -9,8 +9,12 @@
 //   ③ crates/buddy-switch-server/src/api.rs   —— 路由表的 path + method（跨语言，编译器无法互校）
 //   ④ src-tauri/src/lib.rs                 —— invoke_handler 登记的命令名
 //   ⑤ src/lib/screenshot-demo.ts + src/lib/demo/**/*.ts —— screenshotDemoResponse switch / 域模块 case
-//                                             （须覆盖 DEMO_READ_COMMANDS 的每个 demo 可响应命令；
-//                                              该集合历史命名为 READ，实际含内存态模拟写命令）
+//                                             （demo 命令分三类登记，均须有对应 case：
+//                                              demoRead=DEMO_READ_COMMANDS 纯只读快照（历史遗留的
+//                                              内存态模拟写例外仍暂存其中）；
+//                                              demoSimulatedWrite=DEMO_SIMULATED_WRITE_COMMANDS
+//                                              演示内存态模拟写（非只读，v17.2 起新增模拟写走此集合）；
+//                                              demoBypass=DEMO_ONLY_BYPASS_COMMANDS 手工旁路特殊夹具）
 //
 // 任一处漂移，症状都是「构建全绿，但某端静默失效」（桌面端 command not found /
 // webui 抛「暂不支持」/ method 写反打到错的 handler / 演示模式运行时报缺只读数据）。
@@ -105,6 +109,11 @@ const ROUTE_EXEMPT_COMMANDS = new Set([
   // 早退返回 unsupported 结构化结果（见 src/lib/api/providers.ts）。
   "gateway_providers_speedtest",
   "gateway_providers_stream_check",
+  // v17.2 V5 O6：桌面专属「我的图标」库 CRUD（core custom_icons.json；无 server 路由）；
+  // wrapper 内 isWebui() 早退返回 unsupported / 空列表（见 src/lib/api/providers.ts）。
+  "gateway_providers_custom_icons_list",
+  "gateway_providers_custom_icons_upsert",
+  "gateway_providers_custom_icons_delete",
 ]);
 
 /**
@@ -532,6 +541,26 @@ function extractDemoBypassCommands(apiTs) {
 }
 
 /**
+ * 提取 client.ts 中 DEMO_SIMULATED_WRITE_COMMANDS 集合（v17.2 新增分类）。
+ * 登记「demo 模式下 call() 显式走 screenshotDemoResponse 的**内存态模拟写**命令」
+ * （非只读：真实模式是写操作，demo 仅会话内内存承接）。门禁校验：① 必须有 demo case；
+ * ② 不得与 DEMO_READ_COMMANDS / DEMO_ONLY_BYPASS_COMMANDS 重叠（三条演示路径互斥）。
+ */
+function extractDemoSimulatedWriteCommands(apiTs) {
+  const decl =
+    /DEMO_SIMULATED_WRITE_COMMANDS\s*=\s*new\s+Set\s*\(\s*\[/.exec(apiTs) ||
+    /DEMO_SIMULATED_WRITE_COMMANDS\s*=\s*\[/.exec(apiTs);
+  if (!decl) return new Set(); // 集合可选；未导出时视为空
+  const openIndex = decl.index + decl[0].length - 1;
+  const block = sliceBalanced(apiTs, openIndex);
+  const cmds = new Set();
+  const re = /"([^"]+)"/g;
+  let m;
+  while ((m = re.exec(block)) !== null) cmds.add(m[1]);
+  return cmds;
+}
+
+/**
  * 提取 demo case 命令名。
  * A3-15a：除 screenshot-demo.ts 的 screenshotDemoResponse switch 外，还扫描拆分后的
  * src/lib/demo 目录下全部 .ts 域模块（它们同样以 `case "cmd"` 或 handler 注册表承载命令）。
@@ -916,6 +945,7 @@ function main() {
   const callCmds = extractCallCommands(callSource);
   const callArgKeys = extractCallArgKeys(apiTs);
   const demoReadCmds = extractDemoReadCommands(apiTs);
+  const demoSimWriteCmds = extractDemoSimulatedWriteCommands(apiTs);
   const demoBypassCmds = extractDemoBypassCommands(apiTs);
   // A3-15a：demo case 扫描面 = screenshot-demo.ts 主分发 + src/lib/demo/** 域模块。
   const demoSources = collectTsFiles(DEMO_DIR).map((f) => fs.readFileSync(f, "utf8"));
@@ -1016,24 +1046,45 @@ function main() {
       );
     }
   }
-  // 6b) 反向：每个 demo case 必须属于「DEMO_READ_COMMANDS（call() 演示路径）」或
-  //     「DEMO_ONLY_BYPASS_COMMANDS（手工 screenshotDemoResponse 旁路，如假延迟模拟写）」之一。
-  //     A3-05：此前仅 hint，死 case / 不可达写 case 会静默堆积；现在严格失败。
-  for (const cmd of [...demoCaseCmds].sort()) {
-    if (!demoReadCmds.has(cmd) && !demoBypassCmds.has(cmd)) {
+  // 6a) 每个演示内存态模拟写命令（DEMO_SIMULATED_WRITE_COMMANDS）同样必须有 case。
+  for (const cmd of [...demoSimWriteCmds].sort()) {
+    if (!demoCaseCmds.has(cmd)) {
       errors.push(
-        `[demo] screenshot-demo 的 case "${cmd}" 既不在 DEMO_READ_COMMANDS 也不在 ` +
-          `DEMO_ONLY_BYPASS_COMMANDS → 演示模式不可达的死 case；请加入对应白名单，或删除该 case`,
+        `[demo] DEMO_SIMULATED_WRITE_COMMANDS 含 "${cmd}"，但 screenshot-demo.ts 没有对应 case → 演示模式模拟写通道运行时会取不到响应`,
       );
     }
   }
-  // 白名单自身的两条约束：必须有 case；不得与 DEMO_READ 重叠（两条演示路径二选一）。
+  // 6b) 反向：每个 demo case 必须属于三类登记之一：
+  //     DEMO_READ_COMMANDS（call() 只读演示路径）、DEMO_SIMULATED_WRITE_COMMANDS（call() 模拟写通道）、
+  //     DEMO_ONLY_BYPASS_COMMANDS（手工 screenshotDemoResponse 旁路，如假延迟模拟写）。
+  //     A3-05：此前仅 hint，死 case / 不可达写 case 会静默堆积；现在严格失败。
+  for (const cmd of [...demoCaseCmds].sort()) {
+    if (!demoReadCmds.has(cmd) && !demoSimWriteCmds.has(cmd) && !demoBypassCmds.has(cmd)) {
+      errors.push(
+        `[demo] screenshot-demo 的 case "${cmd}" 既不在 DEMO_READ_COMMANDS、DEMO_SIMULATED_WRITE_COMMANDS ` +
+          `也不在 DEMO_ONLY_BYPASS_COMMANDS → 演示模式不可达的死 case；请加入对应登记集合，或删除该 case`,
+      );
+    }
+  }
+  // 旁路集合自身的约束：必须有 case；不得与只读 / 模拟写集合重叠（三条演示路径互斥）。
   for (const cmd of [...demoBypassCmds].sort()) {
     if (!demoCaseCmds.has(cmd)) {
       errors.push(`[demo] DEMO_ONLY_BYPASS_COMMANDS 登记了 "${cmd}"，但 screenshot-demo.ts 没有对应 case`);
     }
     if (demoReadCmds.has(cmd)) {
       errors.push(`[demo] "${cmd}" 同时在 DEMO_READ_COMMANDS 与 DEMO_ONLY_BYPASS_COMMANDS 中，两条演示路径重叠`);
+    }
+    if (demoSimWriteCmds.has(cmd)) {
+      errors.push(`[demo] "${cmd}" 同时在 DEMO_SIMULATED_WRITE_COMMANDS 与 DEMO_ONLY_BYPASS_COMMANDS 中，两条演示路径重叠`);
+    }
+  }
+  // 模拟写集合自身的互斥约束（case 存在性已由第 6a 条正向校验）：不得与只读 / 旁路集合重叠。
+  for (const cmd of [...demoSimWriteCmds].sort()) {
+    if (demoReadCmds.has(cmd)) {
+      errors.push(`[demo] "${cmd}" 同时在 DEMO_READ_COMMANDS 与 DEMO_SIMULATED_WRITE_COMMANDS 中，只读白名单与模拟写通道重叠`);
+    }
+    if (demoBypassCmds.has(cmd)) {
+      errors.push(`[demo] "${cmd}" 同时在 DEMO_SIMULATED_WRITE_COMMANDS 与 DEMO_ONLY_BYPASS_COMMANDS 中，两条演示路径重叠`);
     }
   }
 
@@ -1243,7 +1294,7 @@ if (errors.length > 0) {
   process.stdout.write(
     `API 契约校验通过：routes=${routes.length}，call=${callCmds.size}，` +
       `server=${serverRoutes.size}，invoke=${invokeCmds.size}，` +
-      `demoRead=${demoReadCmds.size}，demoBypass=${demoBypassCmds.size}，demoCase=${demoCaseCmds.size}，` +
+      `demoRead=${demoReadCmds.size}，demoSimulatedWrite=${demoSimWriteCmds.size}，demoBypass=${demoBypassCmds.size}，demoCase=${demoCaseCmds.size}，` +
       `单Value参数=${singleValueCommands.size}，` +
       `参数化=${SCOPE_PARAMETERIZED.size}，别名=${aliases.size}，` +
       `桌面专属豁免=${ROUTE_EXEMPT_COMMANDS.size}\n`,
@@ -1268,6 +1319,7 @@ module.exports = {
   extractRustFnBody,
   extractRustFnParamsMap,
   extractDemoBypassCommands,
+  extractDemoSimulatedWriteCommands,
   extractDemoReadCommands,
   extractCallCommands,
   extractDemoCaseCommands,

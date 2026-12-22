@@ -48,7 +48,7 @@
 3. **前端 wrapper**：在 `src/lib/api/<域>.ts` 加 `export function xxx(...) { return call<T>("xxx", { ... }); }`，参数必须是**对象字面量**（不要位置参数）；若新建域文件，在 `src/lib/api.ts` barrel 加 `export * from "./api/<域>";`。
 4. **client.ts 双通道登记**（`src/lib/api/client.ts`）：
    - `ROUTES`（L214）加 `{ method: "GET"|"POST", path: "/api/..." }`（webui fetch 通道；纯桌面专属命令可不加，但需在 `check:api` 桌面专属豁免名单内，默认应加）。
-   - **demo 可响应命令**加入 `DEMO_READ_COMMANDS`（`src/lib/api/client.ts`，常量名保留；语义含内存态模拟写，见脚本头注释），并在 `src/lib/screenshot-demo.ts` 的 `screenshotDemoResponse` 加 `case "xxx"` 返回演示数据；刻意假延迟/特殊夹具的旁路命令登记到 `DEMO_ONLY_BYPASS_COMMANDS`（门禁 6b 强制二选一：每个 demo case 必须属于 DEMO_READ 或 BYPASS，且 BYPASS 不得与 DEMO_READ 重叠）。无 demo 夹具的真实写/动作命令不进表，演示模式抛「演示模式不可用」。
+   - **demo 可响应命令分三类登记**（`src/lib/api/client.ts`，均须在 `src/lib/screenshot-demo.ts` 的 `screenshotDemoResponse` 加 `case "xxx"` 返回演示数据）：① 纯只读快照进 `DEMO_READ_COMMANDS`（常量名保留历史命名；其中仍暂存少量历史遗留的内存态模拟写例外，新增模拟写不得再混入）；② 演示内存态模拟写（真实模式是写操作、demo 仅会话内内存承接，如 `apply_mcp_sync`）进 `DEMO_SIMULATED_WRITE_COMMANDS`；③ 刻意假延迟/特殊夹具、不走 `call()` 统一分支的旁路进 `DEMO_ONLY_BYPASS_COMMANDS`。门禁 6/6a/6b 强制：每个 demo case 必须属于三类之一，三类集合互斥（不得重叠）。无 demo 夹具的真实写/动作命令不进表，演示模式抛「演示模式不可用」。
    - 旧命令保留为别名时，在 `ALIASES`（L765）登记 `旧名: "新名"`；别名值必须是自身有 `call()` 引用的活命令（门禁第 3b 条）。
 5. **webui server 通道**（需要浏览器模式时）：在 `crates/buddy-switch-server/src/api.rs` 加 `.route("/api/...", get/post(api_xxx))` 与 `async fn api_xxx(Json(body): Json<Value>) -> Response`（参照 L1053-1061 路由、L10854 起 handler）。
    - **scope 参数化命令四处同步**：① `commands.rs` 命令签名带 `scope`；② 前端 TS 键用 `scope`；③ server handler 从 body/query 读取 `scope` 且非法值 **fail-closed**（参照 `account_trash_list`，非法 scope 返回 4xx，禁止 `?? DEFAULT_SCOPE` 静默回落）；④ 命令名加入 `scripts/check-api-contract.cjs` 的 `SCOPE_PARAMETERIZED`（L91）。
@@ -227,7 +227,7 @@ Rust 侧（2026-12-20 三轮起本机可真实编译/测试）：把便携 Straw
 - **错误码域级迁移**：server `json_err_in("<域>", err, status)` + `error_envelope::domain_code_for_status`（574 处存量迁移、7 处精确码保留；脚本 `.tmp-review/migrate-server-domain-codes.cjs` 幂等）；tauri `Err(error)` 41 处透传按「不二次包装 `[code]`」口径写入头注释。
 - **dedicated_port 补齐**：SSE 流末 usage 入账复用 `buddy_switch_gateway::unified::usage_breakdown_from_sse_tail`（`SseUsageBreakdown{prompt,completion,cached,total}`，无 usage/全 0 → `None`）+ 两宿主 `futures-util` `stream::unfold` 边透传边尾部累积；server 真实 HTTP 转发集成测 4 个（mock 上游 axum 临时端口；`DedicatedState.shared` DI）；未收录模型 `cost_usd=0` + `usd>0` 守卫不落账；两宿主 `Cargo.toml` 增 `futures-util`（server tokio 增 `io-util`）。
 - **远程只读纵深防御**：server `api/tests.rs` 新增真实 `api::router()` 两层路由级集成测（非回环写 403 `policy.remote_readonly` + 审计落盘 / 回环放行 / admin 逃生 / 只读白名单放行 / disabled 放行）；gateway store 层结论：`remote_readonly::guard_with(policies, AccessContext)` 仅嵌入方纵深防御 seam，`apikey.rs` 6 写方法均 `Local`，不用 `thread_local!`。
-- **demo 写命令真实 mock**：`src/lib/demo/config-store.ts`（模块级内存态）承载 `apply_mcp_sync` / `agent_wiring_apply` / `agent_wiring_restore` 并登记 `DEMO_READ_COMMANDS`（契约 **demoRead=146 / demoCase=147**）；`ConfigWiringPanel` / `ConfigProfilePanels` 移除 demo 拦截与禁用，demo 下真实走 mock + 回读/重试；仅内存态（刷新即复原）已在 UI 文案如实说明。
+- **demo 写命令真实 mock**：`src/lib/demo/config-store.ts`（模块级内存态）承载 `apply_mcp_sync` / `agent_wiring_apply` / `agent_wiring_restore` 并登记 `DEMO_READ_COMMANDS`（契约 **demoRead=146 / demoCase=147**）；`ConfigWiringPanel` / `ConfigProfilePanels` 移除 demo 拦截与禁用，demo 下真实走 mock + 回读/重试；仅内存态（刷新即复原）已在 UI 文案如实说明。（v17.2 修订：`apply_mcp_sync` 已按裁决移出 `DEMO_READ_COMMANDS`，改登记 `DEMO_SIMULATED_WRITE_COMMANDS` 模拟写通道；`agent_wiring_apply/restore` 仍为只读集合内的历史模拟写例外，待后续裁决。）
 - **`src/lib/demo/shared.ts` kernel 化拆分**：`_kernel.ts`（跨域账号/积分包可变态 + helper，无反向 import）→ `credit-store.ts` → `gateway-store.ts`，叠加 10 个域 store，`shared.ts` **4366 → 1105 行（≤1500）**；导出名经 shared re-export 保留、无循环；残余主体为 Trae 域（约 1000 行），可再切 `trae-store.ts`。
 - **会话 provider 专属 chip**：`shared/agent-registry.ts` `agentSessionProviderLabel`（gemini→「Gemini CLI」、antigravity→「Antigravity」）+ `format.ts` / `filter.ts` 统一链路 + `data-role="agent-session-provider"` 锚点；其余客户端「已证不可得」（见 `.tmp-review/fix3-B1.md` §3 矩阵）。
 - **forecast 账期口径**：`v4_policies.forecast.billingCycleStartDay`（1–28，缺省 1）+ `usage_stats_forecast.rs` 窗口纯函数 + 追加字段 + 前端 `QuotaKpiStrip` 账期条/select。
@@ -266,7 +266,7 @@ Rust 侧（2026-12-20 三轮起本机可真实编译/测试）：把便携 Straw
 ## 8. 提交前自检清单
 
 - [ ] **命令面**：`src-tauri/src/commands/`（按域文件）定义 → `lib.rs` `generate_handler!` 登记 → `src/lib/api/<域>.ts` wrapper（对象字面量）→ `client.ts` `ROUTES`（+ `client/*` 子模块）→ server `api/mod.rs` 路由 + `api/<域>.rs` handler（webui 需要时）→ `npm run check:api`（contract + exports）。
-- [ ] **demo**：demo 可响应命令进 `DEMO_READ_COMMANDS`（含内存态模拟写）或刻意旁路进 `DEMO_ONLY_BYPASS_COMMANDS`，且入口 switch 或 `src/lib/demo/**` 域模块有对应 `case`（门禁 6b 二选一）；无夹具的真实写/动作命令不进；新增全局抽屉在 `V4Drawers.tsx` `switch(drawer.type)` 登记（`check-drawer-registry` 守护）。
+- [ ] **demo**：demo 可响应命令按语义分三类登记——纯只读进 `DEMO_READ_COMMANDS`、内存态模拟写进 `DEMO_SIMULATED_WRITE_COMMANDS`、刻意旁路进 `DEMO_ONLY_BYPASS_COMMANDS`，且入口 switch 或 `src/lib/demo/**` 域模块有对应 `case`（门禁 6/6a/6b：case 必属三类之一且集合互斥）；无夹具的真实写/动作命令不进；新增全局抽屉在 `V4Drawers.tsx` `switch(drawer.type)` 登记（`check-drawer-registry` 守护）。
 - [ ] **scope 命令**：commands 签名 / TS 键 / server 读取（非法值 fail-closed）/ `SCOPE_PARAMETERIZED` 四处同步。
 - [ ] **前端**：`npx tsc --noEmit`；改 zustand 选择器跑 `npm run check:store-selectors`；hooks 顺序跑 `npm run check:hooks`。
 - [ ] **Rust**：设好 Strawberry Perl PATH + `OPENSSL_SRC_PERL` 后：core/gateway 改动跑 `cargo test -p buddy-switch-core --lib` / `-p buddy-switch-gateway --lib`；server/tauri 改动跑 `cargo check -p buddy-switch-server` / `-p buddy-switch-rust` 与 `cargo test -p buddy-switch-server` / `-p buddy-switch-rust --lib`；跨 crate 守卫测试读的是拆分后的目录（`commands/`、`api/`），不要再硬编码已删除的单文件路径。
@@ -278,7 +278,7 @@ Rust 侧（2026-12-20 三轮起本机可真实编译/测试）：把便携 Straw
 - **invoke 面红**：命令在 commands.rs 定义但漏进 `generate_handler!`，或名字拼写不一致。
 - **call 面红**：wrapper 调用的命令名在 commands.rs 不存在。注意 Tauri v2 默认 camelCase 是**参数键**映射（`accountId` → `account_id`），**不改变命令名本身**。
 - **server 面红**：`ROUTES` 的 path/method 在 `api.rs` 无对应 `.route`，或反之。
-- **demo 面红**：`DEMO_READ_COMMANDS`/`DEMO_ONLY_BYPASS_COMMANDS` 含命令但 `screenshotDemoResponse` 无 `case`；反向（case 存在但未登记）已升级为 error（门禁 6b，白名单二选一）。
+- **demo 面红**：`DEMO_READ_COMMANDS`/`DEMO_SIMULATED_WRITE_COMMANDS`/`DEMO_ONLY_BYPASS_COMMANDS` 含命令但 `screenshotDemoResponse` 无 `case`；反向（case 存在但未登记）已升级为 error（门禁 6/6a/6b，三类登记互斥）。
 - **alias 面红**：`ALIASES` 键无 `ROUTES` 条目，或值指向无 `call()` 引用的死命令。
 - **scope 面红**：参数化命令未进 `SCOPE_PARAMETERIZED`，或 server handler 未按命令读取 scope（脚本侧检查逻辑以 `scripts/check-api-contract.cjs` 现状为准）。
 

@@ -18,7 +18,7 @@ import { displayText } from "@/lib/display-text";
 import { EXPIRY_TIP_MAX_HEIGHT, summarizeExpiring } from "@/lib/credit-expiry";
 import { formatAbsoluteTime, formatRelativeTime } from "@/lib/catalog-source";
 import { useT, type Translate } from "@/lib/i18n";
-import type { AccountMeta, AccountTokenTodayEntry, CreditExpiry, TravelStatus } from "@/lib/types";
+import type { AccountCardCredit, AccountMeta, AccountTokenTodayEntry, TravelStatus } from "@/lib/types";
 
 /**
  * ★ 程序位按钮三态的视觉规格 —— **逐值对齐原型 `.prog`**（`demo.css:326-338 / 825`）。
@@ -52,6 +52,17 @@ const PLANNED_PROGRAM_CLASS = "cursor-not-allowed border-dashed opacity-50";
  * 卡片只剩「允许的可点区」：**勾选框 / 程序位行 / 更多菜单**。
  * 移出的是**两类**交互 —— 备注就地编辑与资源包展开；其余（程序位、菜单、加密凭据
  * 错误态的扫码 CTA）按 §3.3 保留。
+ *
+ * ## 仍被引用，保留（2026-12-22 v17.2 引用核查）
+ *
+ * 本组件不是死代码：旧版页面仍在渲染 —— `src/pages/AccountsPage.tsx:2630`
+ * （经 `src/App.tsx` 的 `SCOPED_ROUTES.workbuddy.accounts`（:191）与 `/s/:scope/:dest`
+ * 路由（:1247）可达）、`src/pages/AggregateAccountsPage.tsx:917`（`/aggregate` 路由，
+ * `App.tsx:1251`）；其导出的 `accountDisplayName` / `identityDisplayName` / `avatarTone` /
+ * `formatCredits` 等还被网关 Key 表、外部账号详情、切换账号对话框、账号详情抽屉等复用。
+ * v4 新账号页（`src/v4/pages/AccountsPage.tsx`）走 `src/v4/accounts-credit.ts` 独立口径，
+ * 但不构成删除本组件的理由；旧卡去留待产品轮统一（证据清单见
+ * `.tmp/v17-handoff/followup2-v1v3.md`）。
  *
  * ## 为什么程序位行只定义一处
  *
@@ -152,16 +163,6 @@ export function formatCredits(value: number): string {
   if (!Number.isFinite(value)) return "—";
   return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(value);
 }
-
-/**
- * 旧版账号卡消费的积分结果：在 `CreditExpiry` 基础上补后端 `credit_result.unlimited`
- * （WorkBuddy 企业 `limitNum=-1` 不限额，见 `crates/buddy-switch-core/src/modules/credits.rs`）。
- *
- * `CreditExpiry` 本体定义在 `src/lib/types/checkin.ts`（经 `@/lib/types` barrel 转出）。
- * 本轮为最小改动、不触碰共享类型文件，仅在本组件内做可选字段扩展；
- * 父级传入的 `CreditExpiry` 因 `unlimited` 可选而天然可赋值。
- */
-type AccountCardCredit = CreditExpiry & { unlimited?: boolean };
 
 /**
  * 「今日 Token」的**诚实**展示串（卡片与表格**同一份**实现，避免两处口径漂移）。

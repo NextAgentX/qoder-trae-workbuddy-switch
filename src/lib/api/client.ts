@@ -60,16 +60,24 @@ const API_BASE =
 
 
 /**
- * demo 可响应命令集合（A3-04：常量名保留历史命名，语义已扩展为「演示模式下 call() 可直接返回
- * mock 的命令」，**含内存态模拟写命令**——如 set_app_prefs / save_v4_policies / account_delete
- * 等，它们在 screenshot-demo.ts 内以会话内内存态承接，不触碰真实后端）。
+ * demo 只读白名单（A3-04：常量名保留历史命名）。
+ *
+ * 语义口径（v17.2 裁决后）：本集合登记**纯只读**演示快照命令（get/list/plan/probe/status 等，
+ * 不改变任何会话状态）。历史上因门禁 6b「每个 demo case 必属白名单」而登记在本集合的
+ * **内存态模拟写**命令（如 set_app_prefs / save_v4_policies / account_delete /
+ * agent_wiring_apply 等，它们在 screenshot-demo.ts 内以会话内内存态承接、不触碰真实后端）
+ * 仍保留在本集合中，属待后续裁决的历史例外；**新增的 demo 模拟写命令一律登记到
+ * DEMO_SIMULATED_WRITE_COMMANDS**，不得再混入本只读集合（apply_mcp_sync 已于 v17.2 迁出）。
  *
  * call() demo 分支判定顺序：
  *  1. 命中 DEMO_UNSUPPORTED_ARGS 且参数形态不支持 → 抛 demoUnavailable（参数级例外，如 refresh 强刷）；
- *  2. 命令在本集合 → 调 screenshotDemoResponse(cmd, args) 返回 mock；
- *  3. 其余命令 → 抛 demoUnavailableMessage（页面按空态 / 不可用处理）。
- * 手工 screenshotDemoResponse 旁路（刻意假延迟 / 特殊夹具）登记在 DEMO_ONLY_BYPASS_COMMANDS。
- * 门禁 scripts/check-api-contract.cjs 第 6b 条校验：每个 demo case 必须属于本集合或 bypass 白名单。
+ *  2. 命令在 DEMO_SIMULATED_WRITE_COMMANDS（演示内存态模拟写，非只读）→ screenshotDemoResponse；
+ *  3. 命令在本集合（纯只读快照，含历史模拟写例外）→ screenshotDemoResponse(cmd, args) 返回 mock；
+ *  4. 其余命令 → 抛 demoUnavailableMessage（页面按空态 / 不可用处理）。
+ * 手工 screenshotDemoResponse 旁路（刻意假延迟 / 特殊夹具，不走 call() 统一分支）登记在
+ * DEMO_ONLY_BYPASS_COMMANDS。
+ * 门禁 scripts/check-api-contract.cjs 第 6/6a/6b 条校验：每个 demo case 必须属于
+ * DEMO_READ_COMMANDS / DEMO_SIMULATED_WRITE_COMMANDS / DEMO_ONLY_BYPASS_COMMANDS 之一。
  */
 const DEMO_READ_COMMANDS = new Set([
   "get_status", "get_accounts",
@@ -203,11 +211,13 @@ const DEMO_READ_COMMANDS = new Set([
   "agent_sessions_list", "agent_sessions_messages", "agent_sessions_delete",
   "gateway_providers_list",
   "agent_bindings_list",
-  // 二.14/第四轮 Config 页 MCP 中心 + 客户端接入：只读四件（get_mcp_servers / status / plan / test）
-  // 与 demo 内存态模拟写三件（apply_mcp_sync / agent_wiring_apply / agent_wiring_restore，
-  // 同 account_delete / dedicated_port_restart 先例，不触真实进程 / 文件）。
+  // 二.14/第四轮 Config 页 MCP 中心 + 客户端接入：只读四件（get_mcp_servers / status / plan / test）。
+  // agent_wiring_apply / agent_wiring_restore 是 demo 内存态模拟写（同 account_delete 先例，
+  // 不触真实进程 / 文件），属历史遗留例外，仍暂留本集合，待后续裁决；本轮不改动。
+  // ⚠️ apply_mcp_sync 同为 demo 内存态模拟写，v17.2 裁决已移出本只读集合，
+  //    改登记 DEMO_SIMULATED_WRITE_COMMANDS（见本集合声明之后）。
   "get_mcp_servers", "agent_wiring_status", "agent_wiring_plan", "agent_wiring_test",
-  "apply_mcp_sync", "agent_wiring_apply", "agent_wiring_restore",
+  "agent_wiring_apply", "agent_wiring_restore",
   // v17 · V6 H1：MCP / 插件域**只读**命令补登（配置中心 MCP 矩阵 / 插件页 + Overview 扩展卡片需要）。
   //  - list_plugins：只读扫描内置 + 外部插件目录（正常路径不写盘；仅状态文件损坏时 core 会备份 .bak）；
   //  - list_platform_manifests：只读内嵌平台 manifest + 本地覆写叠加；
@@ -216,8 +226,8 @@ const DEMO_READ_COMMANDS = new Set([
   // ⚠️ 写 / 动作命令本轮一律不新增：save_mcp_server / delete_mcp_server / restore_mcp_sync /
   //    set_plugin_enabled / set_plugin_order / set_skill_enabled / copy_skills_cross /
   //    import_skill / delete_skill / open_skills_dir 保持不在本集合。
-  //    注：apply_mcp_sync 是第四轮已登记的 demo 内存态模拟写（见上一行，同 account_delete 先例，
-  //    不触真实进程 / 文件），与上述真实写命令性质不同；是否移除由主 Agent 裁决（见 v17 V6 报告 §5）。
+  //    注：apply_mcp_sync 原为本集合成员（第四轮 demo 内存态模拟写），v17.2 裁决已移至
+  //    DEMO_SIMULATED_WRITE_COMMANDS 模拟写通道；它不是纯只读命令，不得再称本白名单成员。
   "list_plugins", "list_platform_manifests", "plan_mcp_sync", "probe_mcp_server",
   // v4 控制面轻量持久化：演示模式由 screenshot-demo 的会话内内存态承接（get/save 回读一致），
   // 使 Agent 插件开关 / 项目配置等真实持久化在 demo 也能跑通；默认结构空（不造假规则）。
@@ -241,13 +251,37 @@ const DEMO_READ_COMMANDS = new Set([
 ]);
 
 /**
+ * demo **内存态模拟写**命令集合（v17.2 新增分类；apply_mcp_sync 为首个成员）。
+ *
+ * 这些命令在真实模式下是写操作（会改客户端配置 / 触真实进程或文件），但 demo 模式下由
+ * screenshot-demo.ts 的内存态 case 承接：会话内状态真实变化（如 apply 后 get_mcp_servers
+ * 回读为 wired），**不触真实进程 / 文件 / 网络**，刷新即复原（部分 store 经 demo 持久化
+ * 仅存浏览器 localStorage，与真实后端无关）。
+ *
+ * 与另外两类的边界：
+ *  - DEMO_READ_COMMANDS：纯只读快照（历史遗留的模拟写例外仍暂存其中，见该集合头注释）；
+ *  - DEMO_ONLY_BYPASS_COMMANDS：不走 call() 统一分支、由调用方手工 screenshotDemoResponse
+ *    的特殊旁路（刻意假延迟 / 特殊夹具）；
+ *  - 本集合：call() demo 分支显式识别后走 screenshotDemoResponse 的**模拟写**通道。
+ *
+ * 门禁 scripts/check-api-contract.cjs 第 6a/6b 条强制：每个成员必须有对应 demo case，
+ * 且不得与 DEMO_READ_COMMANDS / DEMO_ONLY_BYPASS_COMMANDS 重叠。
+ */
+export const DEMO_SIMULATED_WRITE_COMMANDS = new Set([
+  // v17.2 裁决（方案 b）：apply_mcp_sync 从 DEMO_READ_COMMANDS 移出。
+  // demo 下由 screenshot-demo.ts 的 demoApplyMcpSync 内存态承接（写入目标视图 + 持久化 demo store），
+  // 非只读；真实模式仍走 invoke/httpCall 的 POST /api/mcp/apply。
+  "apply_mcp_sync",
+]);
+
+/**
  * demo 模式下**不走 call() 演示分支**、由调用方手工调用 screenshotDemoResponse 的命令白名单
  * （A3-02/A3-05）。典型场景：demo 分支需要刻意的假延迟（setTimeout 模拟网络）或特殊夹具，
  * 无法用「call() → screenshotDemoResponse 同步返回」的统一路径表达。
  *
  * 约束（门禁第 6b 条强制）：
  *  - 每个命令必须在 screenshot-demo.ts 有对应 case；
- *  - 不得与 DEMO_READ_COMMANDS 重叠（两条演示路径二选一，避免语义漂移）；
+ *  - 不得与 DEMO_READ_COMMANDS / DEMO_SIMULATED_WRITE_COMMANDS 重叠（三条演示路径二选一，避免语义漂移）；
  *  - 仅允许在 demo 分支可达（真实模式必须走正常 invoke/httpCall）。
  */
 export const DEMO_ONLY_BYPASS_COMMANDS = new Set([
@@ -981,6 +1015,10 @@ export async function call<T>(cmd: string, args?: Record<string, unknown>): Prom
     const unsupported = DEMO_UNSUPPORTED_ARGS[cmd];
     if (unsupported && unsupported(args)) {
       throw new Error(demoUnavailableMessage());
+    }
+    // v17.2：演示内存态模拟写通道（非只读；screenshot-demo 内存态 case 承接，不触真实进程/文件）。
+    if (DEMO_SIMULATED_WRITE_COMMANDS.has(cmd)) {
+      return localizeCodedStrings(screenshotDemoResponse(cmd, args)) as T;
     }
     if (!DEMO_READ_COMMANDS.has(cmd)) throw new Error(demoUnavailableMessage());
     return localizeCodedStrings(screenshotDemoResponse(cmd, args)) as T;

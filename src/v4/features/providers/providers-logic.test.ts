@@ -336,6 +336,62 @@ describe("extractPlatformProjections", () => {
   it("字段缺失时返回空数组", () => {
     expect(extractPlatformProjections({ providers: [] })).toEqual([]);
   });
+
+  it("对象形态模型归一为 id 清单 + modelInfos（档位 camelCase 透传，字符串条目归一为 {id}）", () => {
+    const items = extractPlatformProjections({
+      platformProviders: [
+        {
+          id: "wb-cn",
+          name: "WB",
+          models: [
+            {
+              id: "deepseek-chat",
+              reasoning_efforts: ["low", "high"],
+              default_effort: "high",
+              efforts_source: "upstream",
+              context_window: 128000,
+              max_tokens: 4096,
+              input: ["text"],
+            },
+            "gpt-5",
+            { name: "no-id-model" },
+          ],
+        },
+      ],
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0]?.models).toEqual(["deepseek-chat", "gpt-5"]);
+    expect(items[0]?.modelInfos).toEqual([
+      {
+        id: "deepseek-chat",
+        reasoningEfforts: ["low", "high"],
+        defaultEffort: "high",
+        effortsSource: "upstream",
+        contextWindow: 128000,
+        maxTokens: 4096,
+        input: ["text"],
+      },
+      { id: "gpt-5" },
+    ]);
+  });
+
+  it("camelCase 档位字段优先于 snake_case；非法模型条目被丢弃", () => {
+    const items = extractPlatformProjections({
+      platformProviders: [
+        {
+          id: "wb-cn",
+          name: "WB",
+          models: [
+            { id: "m1", reasoningEfforts: { low: "low" }, reasoning_efforts: ["high"] },
+            null,
+            42,
+          ],
+        },
+      ],
+    });
+    expect(items[0]?.models).toEqual(["m1", "42"]);
+    expect(items[0]?.modelInfos?.[0]?.reasoningEfforts).toEqual({ low: "low" });
+  });
 });
 
 describe("buildProviderDeleteImpact", () => {

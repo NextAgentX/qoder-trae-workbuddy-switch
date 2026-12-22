@@ -6,6 +6,13 @@ import type {
   ProviderApiFormat,
 } from "@/lib/api/providers";
 
+/** O5 请求头键值编辑行（id 仅作 React key，不参与提交；保存时折叠为 Record）。 */
+export interface ProviderHeaderEntry {
+  id: string;
+  name: string;
+  value: string;
+}
+
 /** 抽屉表单状态（models 用文本域承载，保存时再解析为 string[]）。 */
 export interface ProviderFormValues {
   name: string;
@@ -23,6 +30,111 @@ export interface ProviderFormValues {
   modelsUrlText: string;
   /** O6：自定义 Logo data URI（空串 = 回退品牌瓦片；由上传组件 canvas 压缩生成）。 */
   logoDataUrl: string;
+  /** O5：自定义 User-Agent（空串 = 内置默认；保存时提交 null 清除）。 */
+  userAgent: string;
+  /** O5：自定义请求头键值行（空行保存时丢弃；折叠为对象提交）。 */
+  requestHeaders: ProviderHeaderEntry[];
+  /** O5：是否保留图片/视频/向量等非聊天模型（false = 抓取时按 endpoint 类型过滤）。 */
+  includeNonChatModels: boolean;
+}
+
+/** O5 请求头编辑上限（与 core parse_request_headers 对齐：≤64 条）。 */
+export const PROVIDER_HEADER_MAX_ENTRIES = 64;
+/** O5 单个请求头名 UTF-8 字节上限（core：256B）。 */
+export const PROVIDER_HEADER_NAME_MAX_BYTES = 256;
+/** O5 单个请求头值 UTF-8 字节上限（core：16KB）。 */
+export const PROVIDER_HEADER_VALUE_MAX_BYTES = 16 * 1024;
+/** O5 User-Agent 字符上限（core：512 字符）。 */
+export const PROVIDER_USER_AGENT_MAX_LENGTH = 512;
+
+let headerEntrySeq = 0;
+
+/** 生成一条请求头编辑行（id 仅用于 React key）。 */
+export function createHeaderEntry(name = "", value = ""): ProviderHeaderEntry {
+  headerEntrySeq += 1;
+  return { id: `h-${Date.now().toString(36)}-${headerEntrySeq}`, name, value };
+}
+
+/** 后端 requestHeaders 对象 → 编辑行数组（按名排序，保证回填稳定）。 */
+export function recordToHeaderEntries(
+  record: Record<string, string> | null | undefined,
+): ProviderHeaderEntry[] {
+  if (!record || typeof record !== "object") return [];
+  return Object.keys(record)
+    .sort((a, b) => a.localeCompare(b))
+    .map((name) => createHeaderEntry(name, String(record[name] ?? "")));
+}
+
+/** 编辑行 → 提交对象：丢弃名值皆空的行；名非空时 trim 名、值保留原样（仅去首尾空白）。 */
+export function headerEntriesToRecord(
+  entries: readonly ProviderHeaderEntry[],
+): Record<string, string> | null {
+  const result: Record<string, string> = {};
+  for (const entry of entries) {
+    const name = entry.name.trim();
+    const value = entry.value.trim();
+    if (!name && !value) continue;
+    if (!name) continue; // 校验阶段已拦截「有值无名」；这里兜底丢弃。
+    result[name] = value;
+  }
+  return Object.keys(result).length > 0 ? result : null;
+}
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+const HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+/**
+ * O5 请求头行前端校验（与 core parse_request_headers 同口径的轻量版）：
+ * 条数 / 名非空与字节长度 / 合法 token 字符 / 值字节长度与 CR-LF / 重名。
+ * 返回中文错误，null 表示通过。
+ */
+export function validateRequestHeaders(
+  entries: readonly ProviderHeaderEntry[],
+): string | null {
+  const meaningful = entries.filter((entry) => entry.name.trim() || entry.value.trim());
+  if (meaningful.length > PROVIDER_HEADER_MAX_ENTRIES) {
+    return `自定义请求头最多 ${PROVIDER_HEADER_MAX_ENTRIES} 条`;
+  }
+  const seenNames = new Set<string>();
+  for (const entry of meaningful) {
+    const name = entry.name.trim();
+    const value = entry.value;
+    if (!name) return "请求头名称不能为空（或删除该空行）";
+    if (utf8ByteLength(name) > PROVIDER_HEADER_NAME_MAX_BYTES) {
+      return `请求头「${name.slice(0, 20)}」名称超过 ${PROVIDER_HEADER_NAME_MAX_BYTES} 字节`;
+    }
+    if (!HEADER_NAME_RE.test(name)) {
+      return `请求头名称「${name.slice(0, 20)}」含非法字符（仅允许字母数字与常见符号 !#$%&'*+.^_|~-）`;
+    }
+    if (/[\r\n\x00]/.test(value)) {
+      return `请求头「${name}」的值不能包含换行或空字符`;
+    }
+    if (utf8ByteLength(value) > PROVIDER_HEADER_VALUE_MAX_BYTES) {
+      return `请求头「${name}」的值超过 ${PROVIDER_HEADER_VALUE_MAX_BYTES} 字节`;
+    }
+    const lower = name.toLowerCase();
+    if (seenNames.has(lower)) {
+      return `请求头「${name}」重复（名称大小写不敏感），请合并或删除`;
+    }
+    seenNames.add(lower);
+  }
+  return null;
+}
+
+/** O5 User-Agent 前端校验：可选；填写时 ≤512 字符且不含 CR/LF（HTTP 头值口径）。 */
+export function validateUserAgent(userAgent: string): string | null {
+  const value = userAgent.trim();
+  if (!value) return null;
+  if (value.length > PROVIDER_USER_AGENT_MAX_LENGTH) {
+    return `User-Agent 不能超过 ${PROVIDER_USER_AGENT_MAX_LENGTH} 个字符`;
+  }
+  if (/[\r\n\x00]/.test(value)) {
+    return "User-Agent 不能包含换行或空字符";
+  }
+  return null;
 }
 
 export const API_FORMAT_OPTIONS: ReadonlyArray<{ value: ProviderApiFormat; label: string }> = [
@@ -44,6 +156,9 @@ export function emptyForm(): ProviderFormValues {
     dedicatedPortText: "",
     modelsUrlText: "",
     logoDataUrl: "",
+    userAgent: "",
+    requestHeaders: [],
+    includeNonChatModels: false,
   };
 }
 
@@ -61,6 +176,9 @@ export function formFromProvider(provider: GatewayProvider): ProviderFormValues 
     dedicatedPortText: provider.dedicatedPort == null ? "" : String(provider.dedicatedPort),
     modelsUrlText: provider.modelsUrl ?? "",
     logoDataUrl: provider.logoDataUrl ?? "",
+    userAgent: provider.userAgent ?? "",
+    requestHeaders: recordToHeaderEntries(provider.requestHeaders),
+    includeNonChatModels: provider.includeNonChatModels ?? false,
   };
 }
 
@@ -78,6 +196,10 @@ export function presetToForm(preset: GatewayProviderPreset): ProviderFormValues 
     dedicatedPortText: "",
     modelsUrlText: "",
     logoDataUrl: "",
+    // 预设不携带 O5 高级请求配置；套用预设时重置，避免上一次编辑残留。
+    userAgent: "",
+    requestHeaders: [],
+    includeNonChatModels: false,
   };
 }
 
@@ -149,6 +271,10 @@ export interface ProviderFormFieldErrors {
   baseUrl?: string;
   dedicatedPort?: string;
   modelsUrl?: string;
+  /** O5：User-Agent 非法（超长 / 含换行）。 */
+  userAgent?: string;
+  /** O5：请求头键值编辑器校验失败（条数 / 名值合法性 / 重名）。 */
+  requestHeaders?: string;
 }
 
 export function validateProviderFormFields(form: ProviderFormValues): ProviderFormFieldErrors {
@@ -211,13 +337,27 @@ export function validateProviderFormFields(form: ProviderFormValues): ProviderFo
       }
     }
   }
+
+  // O5：自定义 User-Agent（可选）与请求头键值编辑器（与 core 同口径的前端预检）。
+  const userAgentError = validateUserAgent(form.userAgent);
+  if (userAgentError) errors.userAgent = userAgentError;
+  const headersError = validateRequestHeaders(form.requestHeaders);
+  if (headersError) errors.requestHeaders = headersError;
   return errors;
 }
 
 /** 表单校验；返回中文错误信息，null 表示通过。口径与后端 validate_base_url 对齐。 */
 export function validateProviderForm(form: ProviderFormValues): string | null {
   const errors = validateProviderFormFields(form);
-  return errors.name ?? errors.baseUrl ?? errors.dedicatedPort ?? errors.modelsUrl ?? null;
+  return (
+    errors.name ??
+    errors.baseUrl ??
+    errors.dedicatedPort ??
+    errors.modelsUrl ??
+    errors.userAgent ??
+    errors.requestHeaders ??
+    null
+  );
 }
 
 /**
@@ -284,5 +424,12 @@ export function buildSavePayload(
   payload.modelsUrl = modelsUrl === "" ? null : modelsUrl;
   // O6：Logo data URI 留空提交 null（回退品牌瓦片）；上传后为 data:image/png;base64。
   payload.logoDataUrl = form.logoDataUrl.trim() === "" ? null : form.logoDataUrl;
+  // O5：User-Agent 留空提交 null（回退内置默认）；填写时提交 trim 后的值。
+  const userAgent = form.userAgent.trim();
+  payload.userAgent = userAgent === "" ? null : userAgent;
+  // O5：请求头折叠为对象；无有效行提交 null（清空自定义头）。
+  payload.requestHeaders = headerEntriesToRecord(form.requestHeaders);
+  // O5：非聊天模型开关始终显式提交（false = 按 endpoint 类型过滤）。
+  payload.includeNonChatModels = Boolean(form.includeNonChatModels);
   return payload;
 }

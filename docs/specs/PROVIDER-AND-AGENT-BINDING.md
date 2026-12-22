@@ -1160,3 +1160,71 @@ picker(step 1)
 - **O3 `switch_provider`（产品模型差异，本轮不新增）**：cc-switch `commands/provider.rs:250` 的语义是「写目标 App 的 live 配置（settingsConfig/env）并切当前供应商」。我方供应商台账是统一网关上游，App 配置写入由 Agent 绑定线（`agent_bindings_apply`，`src-tauri/src/commands/skills.rs:259`）承担，供应商启用由 `gateway_providers_save {id,enabled}` + 网关池生效；在允许域内已等价覆盖「启用/停用 + 绑定应用」，不新增跨线写第三方 App 配置的命令。
 - **O4 `authBinding` 行级绑定（产品决策，本轮不新增写字段）**：参考 `src/lib/authBinding.ts:14` 读 `meta.authBinding={source,authProvider,accountId}`（Copilot 回退 `githubAccountId`）。我方 V8 账号池 `UnifiedGatewayPool`（`src/lib/api/gateway.ts:321`）按平台 `target` 命名空间分组，仅覆盖 WB/Trae/Qoder 订阅账号，与用户自建 provider 之间**没有 providerId↔accountId 关联**；新增只写不消费的 `authBinding` 字段会成为死字段。落点建议：产品确认后，优先在 `providers-impact.ts` 只读 join 池账号（登录态/冷却/重登）展示，不新增第二套写绑定。
 - **O8 端口错误码 Tauri 真机 IPC 验证（环境限制）**：v16 已完成 core/前端单测与错误码映射；本轮 `cargo check -p buddy-switch-rust` 被他线在途文件 `src-tauri/src/window_state.rs` 的 E0382 阻断（与 provider 域无关），provider 命令文件零诊断。真机桌面冒烟（保存端口冲突/占用错误码经 IPC 到 toast）需人工在可编译宿主上执行。
+
+## 附录 D：V17.2 阶段 1（O3 拍板 / O4 只读 join / O5 增强 / O6 图标库 / O8 命令层测试，2026-12-22）
+
+> 状态：阶段 1 已落地**后端 + 文档 + 独立纯函数 + Rust 测试**；前端表单/卡片接线、Tauri 命令注册留阶段 2（主 Agent 协调，补丁清单见 `.tmp/v17-handoff/followup2-v5-phase1.md`）。本轮未做任何 git 写操作。
+
+### D.1 O3 决策拍板：**不新增 `switch_provider`**
+
+用户裁决（v17.2）：不重复造命令，用现有等价路径覆盖「启用/停用供应商 + 绑定应用」：
+
+1. **供应商启停**：`gateway_providers_save { id, enabled }`（`src-tauri/src/commands/providers.rs`，core `providers::save` 部分合并；停用后 `sync_after_mutation` 对账网关端口）。
+2. **应用绑定**：`agent_bindings_apply`（`src-tauri/src/commands/skills.rs:259`，Agent 绑定线，写第三方 App live 配置并落 applied 台账）。
+
+全仓 grep `switch_provider` / `switchProvider` / `activate_provider` 在本仓 `crates/`、`src-tauri/`、`src/` **0 命中**（仅参考目录 `D:\tmp\cc-switch-ref` 存在）。参考语义差异（`D:\tmp\cc-switch-ref\src-tauri\src\commands\provider.rs:250`）：cc-switch 的 `switch_provider` 会**写目标 App 的 live 配置（settingsConfig/env）并切换当前供应商**，还附带 Codex 历史桶迁移、Agy 登录态等副作用；本仓对应能力分属「统一网关供应商启停」（provider 域）与「Agent 绑定应用」（agent_wiring 域），在 provider 域再造一条跨线写第三方 App 配置的命令会形成第二套写路径与双写漂移，故明确不新增。
+
+### D.2 O4 `authBinding`：只读 join 落地（不新增写字段）
+
+- 新文件 `src/v4/features/providers/providers-auth-binding.ts`（**纯函数**，未改 `providers-impact.ts`）+ 同目录 `providers-auth-binding.test.ts`。
+- 输入：平台供应商卡最小结构（`{ id, namespaces?, enabled?, accountCount? }`，兼容 `ProviderPlatformProjection`）+ `UnifiedGatewayPool[]`（`src/lib/api/gateway.ts:321`）。
+- 匹配键：`pool.target === platform.id` 或 `pool.namespaces` 包含 `platform.id`（`findPoolsForPlatform`）；多池命中合并账号行与池级计数。
+- 输出 `ProviderAuthBindingStatus`：`matched / poolTarget / accountCount / availableCount / loggedIn / cooling / disabled / needsRelogin / excluded / accounts / reason`。**无匹配池时 `matched=false`、计数全部 `null`、`loggedIn=null`（未知，不伪造 0 或 false）**；池命中但缺账号与计数时同样保持 `null`（数据不足）。
+- 计数优先级：池级五态摘要（`total/available/cooling/disabled/needs_relogin`）> 账号行旗标聚合；`accounts` 只输出裁剪摘要（uid/name/status/credits/五旗标）。
+- 组件接线（`ProviderCard` 账号状态行、`useProvidersTab` 投影注入）留阶段 2；本阶段不新增任何后端 `authBinding` 写字段。
+
+### D.3 O5 增强：自定义 UA / 请求头 / 非聊天模型过滤
+
+`ProviderRecord` 新增三个可选字段（serde camelCase，`crates/buddy-switch-core/src/modules/providers.rs`）：
+
+| JSON 字段 | Rust 字段 | 语义 |
+|---|---|---|
+| `userAgent` | `user_agent: Option<String>` | 自定义 UA；null/空白清除；≤512 字符且必须为合法 HTTP 头值（拒 CR/LF 注入） |
+| `requestHeaders` | `request_headers: Option<BTreeMap<String,String>>` | 自定义头对象；null/空对象清除；≤64 条、名 ≤256B、值 ≤16KB，逐条过 `HeaderName/HeaderValue` 校验 |
+| `includeNonChatModels` | `include_non_chat_models: Option<bool>` | `false`（缺省）时抓取/探活过滤已知非聊天模型；显式 `true` 保留 |
+
+- 保存校验错误码：`provider_user_agent_invalid`、`provider_request_headers_invalid`（`upsert_record` 合并段，校验先于写盘）；`test`/`models` 直连 payload 走同一校验口径（`resolve_probe_target` 返回 `Result<ProbeTarget,_>`）。
+- 请求透传：`providers_http::ModelFetchOptions`（`user_agent` / `request_headers` / `include_non_chat_models`），`probe`/`fetch_models` 及其 async 实现统一经 `apply_fetch_options` 附加（自定义同名头覆盖客户端默认值，属用户显式配置）。
+- 脱敏：新增 `redact_known_secrets`，在响应体片段嵌入错误消息前替换 API Key 与全部自定义头值（≥4 字符才替换，避免误伤）；本仓 HTTP 层原本不打印请求头，此处补齐错误回显脱敏。
+- 非聊天过滤口径（对齐参考 `model_fetch.rs:47-65,244-291`）：仅当条目 `supported_endpoint_types`（兼容 camelCase `supportedEndpointTypes`）为数组且**首元素**命中 `image-generation` / `openai-video` / `embeddings` / `jina-rerank` 时丢弃；字段缺失、形状不符、主类型未知一律保留（不造假、不误杀）；纯字符串模型条目无元数据，一律保留。
+- 测试：core `providers` 模块覆盖字段往返/非法 UA/超条数/超长名值/非对象/清除；`providers_http` 覆盖过滤矩阵、校验边界、脱敏、本地 mock server 验证 UA 与自定义头实际发出。
+
+### D.4 O6 `custom_icons` 图标库：core 侧最小形态
+
+- 存储：`config::store_dir()/custom_icons.json`（`CustomIconsFile { version, icons: Vec<CustomIconRecord> }`，camelCase）。与参考 `D:\tmp\cc-switch-ref\src-tauri\src\services\provider\icon.rs` 存 settings 键 `custom_icons` 的差异：本仓 provider 域 JSON 文件存储与 `providers.json` 一致，且 settings 模块不在本轮允许改动域。
+- 条目：`{ id, name, data, createdAt }`；`data` 复用 `validate_logo_data_url`（内联 PNG data URI，前缀/大小/magic/IHDR 校验）；名称非空 ≤40 字符；库上限 64（`provider_custom_icons_full`）。
+- core API（宿主入口，Tauri 命令与 server handler 共用）：`custom_icons_list` / `custom_icons_upsert`（按 id 更新；无 id 按 data 去重返回 `existed:true`；否则新增到最前）/ `custom_icons_delete`（幂等，不存在返回 `{ok:false}`）；`_at` 变体接受路径供 tempdir 单测。
+- Tauri 命令薄包装已加于 `src-tauri/src/commands/providers.rs`：`gateway_providers_custom_icons_list/upsert/delete`（spawn_blocking）。**命令注册（`src-tauri/src/lib.rs` invoke_handler）留阶段 2**（lib.rs 本轮禁改）。
+- 边界：本轮**不做前端图标选择器**（`ProviderFormDrawer` 图标库网格/上传/选择），阶段 2 接线；已保存的 `custom_icons.json` 不影响既有 `logoDataUrl` 供应商字段。
+
+### D.5 O8 命令层自动化冒烟（可自动化部分）
+
+`src-tauri/src/commands/providers.rs` 新增 `#[cfg(test)] mod tests`：
+
+- 隔离 `BUDDY_SWITCH_HOME`（`TempHome` + 复用 `crate::TEST_HOME_LOCK` 串行化进程级环境变量），不写真实用户目录；
+- `save_invalid_port_returns_coded_error_chain`：`dedicatedPort:99` → Err 文本以 `[provider_port_invalid]` 开头（core 写盘前拒绝，命令原样透传）；
+- `save_conflict_port_returns_coded_error_chain`：core 种子占用 5800 后，第二条同端口 save → `[provider_port_conflict]`；
+- `disable_existing_provider_command_path_does_not_panic`：停用既有供应商走完整命令函数返回 `enabled:false`（无 dedicatedPort → `sync_after_mutation` 对账 desired 为空，不绑定端口）；
+- `delete_existing_and_missing_command_paths_do_not_panic`：删除存在记录 `{ok:true}`、删除不存在幂等 `{ok:false}`；
+- `delete_platform_id_returns_readonly_code`：`wb-cn` → `[provider_readonly]`。
+
+真机 GUI / IPC 到前端 toast 的端到端冒烟（含 `mapDedicatedPortSaveError` 映射）仍需在可编译宿主人工执行；前端映射已有 `providers-logic.test.ts` 覆盖（阶段 2 可核查补充 Logo 上传测试）。
+
+### D.6 阶段 2 补丁清单（主 Agent 协调，本轮未碰）
+
+1. `src-tauri/src/lib.rs`：注册 `gateway_providers_custom_icons_list/upsert/delete` 三条命令；评估 `scripts/check-scope-registry.cjs` 命令白名单是否需同步（该脚本本轮禁改）。
+2. `src/lib/api/providers.ts`（并行 Agent 拥有）：O5 三字段类型 + `userAgent/requestHeaders/includeNonChatModels` 透传；O6 三个 customIcons wrapper。
+3. `src/v4/features/providers/providers-form.ts` / `ProviderFormDrawer.tsx`：O5 表单（UA、头键值编辑器 ≤64、非聊天过滤开关）+ O6 图标库选择器；保存载荷对齐 D.3/D.4 契约。
+4. `useProvidersTab.ts` / `ProviderCard.tsx`：注入 `joinProviderAuthBindings` 结果，卡片账号状态行（三态徽标 + 冷却/待重登/停用计数）；`providers-impact.ts` 如需扩展 `poolPlatforms` 投影 `accounts` 五态（当前仅 `target/namespaces/accountCount`）。
+5. `ProvidersTab.render.test.tsx` / `providers-logic*.ts`：阶段 2 接线后的组件测试。
+6. 真机冒烟：端口冲突/非法端口 toast、Logo 上传、图标库增删选、多屏/DPI 等环境限制项（见 V5 报告 §5.5）。

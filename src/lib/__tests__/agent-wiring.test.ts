@@ -19,6 +19,7 @@ import {
   planHasChanges,
   probeClassLabelKey,
   rootUrlOf,
+  wiringCleanupEntryVisible,
   wiringStatusLabelKey,
   wiringTargetMeta,
 } from "@/lib/agent-wiring";
@@ -53,6 +54,21 @@ describe("接入目标元数据", () => {
     expect(dsh).not.toBeNull();
     expect(dsh?.disabled).toBeUndefined();
     expect(dsh?.disabledReason).toBeUndefined();
+  });
+});
+
+describe("dsh 清理入口显隐 wiringCleanupEntryVisible（v17.2）", () => {
+  it("仅 legacy.detected === true 时可见", () => {
+    expect(wiringCleanupEntryVisible({ detected: true })).toBe(true);
+    expect(wiringCleanupEntryVisible({ detected: true, coexistence: true })).toBe(true);
+  });
+
+  it("detected=false / 缺省 / null / undefined 均隐藏（无旧条目不常驻）", () => {
+    expect(wiringCleanupEntryVisible({ detected: false })).toBe(false);
+    expect(wiringCleanupEntryVisible({ coexistence: true })).toBe(false);
+    expect(wiringCleanupEntryVisible(null)).toBe(false);
+    expect(wiringCleanupEntryVisible(undefined)).toBe(false);
+    expect(wiringCleanupEntryVisible({})).toBe(false);
   });
 });
 

@@ -1,6 +1,8 @@
 // §C 供应商 tab 纯逻辑 · 列表/投影/统计/删除影响域：搜索过滤、平台池投影、汇总、删除影响清单。
 import type { AgentBinding } from "@/lib/api/agent-bindings";
-import type { GatewayProvider } from "@/lib/api/providers";
+import type { UnifiedGatewayPool } from "@/lib/api/gateway";
+import type { GatewayProvider, PlatformModelInfo } from "@/lib/api/providers";
+import { joinProviderAuthBinding, type ProviderAuthBindingStatus } from "./providers-auth-binding";
 
 /** 后端当前 GatewayProvider 类型尚未声明的 v13 可选投影字段；运行时存在时按真实值消费。 */
 export interface ProviderExtendedRecord extends GatewayProvider {
@@ -16,7 +18,10 @@ export interface ProviderPlatformProjection {
   accountCount?: number;
   usableAccountCount?: number;
   enabled?: boolean;
+  /** 归一后的裸模型 id 清单（供应商卡片等只需 id 的消费方使用；结构化字段见 modelInfos）。 */
   models?: string[];
+  /** 结构化模型目录（与 models 同源；字符串条目归一为 { id }），绑定页档位 UI 消费。 */
+  modelInfos?: PlatformModelInfo[];
   source?: string;
   baseUrl?: string;
   /** 池总览投影携带的命名空间列表（只读展示用）。 */
@@ -25,6 +30,63 @@ export interface ProviderPlatformProjection {
   cooling?: number;
   disabled?: number;
   needsRelogin?: number;
+  /**
+   * O4 只读账号绑定 join 结果（平台投影 ↔ V8 池 accounts，按 target/namespaces 匹配）。
+   * 由 {@link attachAuthBindingsToProjections} 注入；undefined = 未接入池数据，
+   * matched=false 时卡片不渲染绑定行（不展示伪造 0）。纯只读，无写字段。
+   */
+  authBinding?: ProviderAuthBindingStatus;
+}
+
+/** 混合模型形态（string | PlatformModelInfo | 未知）取裸 id；非法条目返回空串。 */
+export function platformModelId(model: string | PlatformModelInfo | unknown): string {
+  if (typeof model === "string") return model.trim();
+  if (
+    model &&
+    typeof model === "object" &&
+    typeof (model as PlatformModelInfo).id === "string"
+  ) {
+    return (model as PlatformModelInfo).id.trim();
+  }
+  if (typeof model === "number" && Number.isFinite(model)) return String(model);
+  return "";
+}
+
+/**
+ * 把原始模型条目（字符串 / 网关投影对象）归一为 `PlatformModelInfo`。
+ * 档位原值（`reasoningEfforts` / `reasoning_efforts`）原样透传，不在此做 dsh 形状归一；
+ * 无 id 的条目返回 null（调用方过滤）。
+ */
+export function normalizePlatformModelInfo(raw: unknown): PlatformModelInfo | null {
+  if (typeof raw === "string" || typeof raw === "number") {
+    const id = platformModelId(raw);
+    return id ? { id } : null;
+  }
+  const record = asRecord(raw);
+  if (!record) return null;
+  const id = asString(record.id);
+  if (!id) return null;
+  const info: PlatformModelInfo = { id };
+  const name = asString(record.name);
+  if (name) info.name = name;
+  if (record.reasoningEfforts !== undefined) {
+    info.reasoningEfforts = record.reasoningEfforts;
+  } else if (record.reasoning_efforts !== undefined) {
+    info.reasoningEfforts = record.reasoning_efforts;
+  }
+  const defaultEffort = asString(record.defaultEffort ?? record.default_effort);
+  if (defaultEffort) info.defaultEffort = defaultEffort;
+  const effortsSource = asString(record.effortsSource ?? record.efforts_source);
+  if (effortsSource) info.effortsSource = effortsSource;
+  const contextWindow = asNumber(record.contextWindow ?? record.context_window);
+  if (contextWindow !== undefined) info.contextWindow = contextWindow;
+  const maxTokens = asNumber(record.maxTokens ?? record.max_tokens);
+  if (maxTokens !== undefined) info.maxTokens = maxTokens;
+  if (Array.isArray(record.input)) {
+    const input = record.input.map(asString).filter(Boolean);
+    if (input.length > 0) info.input = input;
+  }
+  return info;
 }
 
 export interface ProviderSummary {
@@ -97,9 +159,14 @@ export function extractPlatformProjections(payload: unknown): ProviderPlatformPr
       const id = asString(record.id ?? record.platform ?? record.namespace);
       const name = asString(record.name ?? record.label ?? id);
       if (!id && !name) return null;
-      const models = Array.isArray(record.models)
-        ? record.models.map(asString).filter(Boolean)
+      // 模型目录兼容旧版 string[] 与新版对象数组：models 归一为 id 清单供卡片消费，
+      // modelInfos 保留结构化字段（档位 / 上下文等）供绑定页档位 UI 消费。
+      const modelInfos = Array.isArray(record.models)
+        ? record.models
+            .map(normalizePlatformModelInfo)
+            .filter((item): item is PlatformModelInfo => item !== null)
         : [];
+      const models = modelInfos.map((item) => item.id);
       return {
         id: id || name,
         name: name || id,
@@ -107,6 +174,7 @@ export function extractPlatformProjections(payload: unknown): ProviderPlatformPr
         usableAccountCount: asNumber(record.usableAccountCount ?? record.usableAccounts),
         enabled: typeof record.enabled === "boolean" ? record.enabled : undefined,
         models,
+        modelInfos: modelInfos.length > 0 ? modelInfos : undefined,
         source: asString(record.source) || undefined,
       };
     })
@@ -186,6 +254,28 @@ export function mergePlatformProjections(
     seen.set(item.id, merged);
   }
   return result;
+}
+
+/**
+ * O4 接线：把 V8 统一网关池的账号登录态只读 join 到平台供应商投影上。
+ *
+ * - 逐投影调用 {@link joinProviderAuthBinding}（按 `id` / `namespaces` 匹配池 target）；
+ * - 仅 spread 追加 `authBinding`，**不改动** `models` / `modelInfos` / 既有计数语义；
+ * - `pools` 为空（池总览失败 / webui 无数据）时原样返回，避免给卡片注入 matched=false 噪音；
+ * - 匹配失败（matched=false）同样写入状态对象，由卡片决定不渲染（无匹配不显示、不造 0）。
+ */
+export function attachAuthBindingsToProjections(
+  projections: readonly ProviderPlatformProjection[],
+  pools: readonly UnifiedGatewayPool[],
+): ProviderPlatformProjection[] {
+  if (pools.length === 0) return projections.map((projection) => ({ ...projection }));
+  return projections.map((projection) => ({
+    ...projection,
+    authBinding: joinProviderAuthBinding(
+      { id: projection.id, namespaces: projection.namespaces },
+      pools,
+    ),
+  }));
 }
 
 export function providerAuthCounts(providers: readonly ProviderExtendedRecord[]): {
