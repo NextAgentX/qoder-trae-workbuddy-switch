@@ -69,6 +69,13 @@ pub mod jetbrains;
 pub mod memory;
 pub mod migrate;
 pub mod mcp;
+// MCP 服务中心（完整移植 cc-switch 统一 MCP 面板：统一库 + 逐客户端投影 + 发现导入 + 连通性）。
+pub mod mcp_center;
+mod mcp_center_apps;
+// Skills 中心（完整移植 cc-switch Skills：主副本 + 逐客户端投影 + 仓库发现 + skills.sh + 更新）。
+pub mod agent_skill;
+// 插件中心（移植 cc-switch Plugins：各客户端 CLI 的已安装 / 发现 / 市场）。
+pub mod agent_plugin;
 pub mod net;
 pub mod notify;
 pub mod oauth;

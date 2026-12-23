@@ -410,3 +410,61 @@ export function uniqueId(base: string, existingIds: readonly string[]): string {
   while (existingIds.includes(`${candidate}-${index}`)) index += 1;
   return `${candidate}-${index}`;
 }
+
+// ─── 统一规范（中心库 server 字段：{ type, command, args, env } / { type, url, headers }）──
+
+/** 已保存服务器的 `server` 字段 → 表单草稿。 */
+export function connectionOfSpec(spec: Record<string, unknown> | null | undefined): McpDraftConnection {
+  const normalized = normalizeSpec(spec ?? {});
+  return {
+    transport: normalized.transport,
+    command: normalized.command,
+    args: normalized.args,
+    env: rowsOf(normalized.env),
+    url: normalized.url,
+    headers: rowsOf(normalized.headers),
+  };
+}
+
+/** 归一规格 → 中心库 `server` 字段（stdio 写 type/command/args/env；远程写 type/url/headers）。 */
+export function specValueOf(spec: NormalizedSpec): Record<string, unknown> {
+  const conn: McpDraftConnection = {
+    transport: spec.transport,
+    command: spec.command,
+    args: spec.args,
+    env: rowsOf(spec.env),
+    url: spec.url,
+    headers: rowsOf(spec.headers),
+  };
+  const normalized = specOf(conn);
+  if (normalized.transport === "stdio") {
+    return {
+      type: "stdio",
+      command: normalized.command,
+      args: normalized.args,
+      env: normalized.env,
+    };
+  }
+  return { type: normalized.transport, url: normalized.url, headers: normalized.headers };
+}
+
+/** 表单草稿 → 中心库 `server` 字段。 */
+export function specFromConnection(conn: McpDraftConnection): Record<string, unknown> {
+  return specValueOf(specOf(conn));
+}
+
+/** 列表第二行：stdio 显示命令 + 参数，远程显示去掉协议头的 URL。永不含 env / headers。 */
+export function summaryOfSpec(spec: Record<string, unknown> | null | undefined): string {
+  const normalized = normalizeSpec(spec ?? {});
+  if (normalized.transport !== "stdio") return normalized.url.replace(/^https?:\/\//i, "");
+  return [normalized.command, ...normalized.args].join(" ").trim();
+}
+
+/** 把任意名称/ID 归一为服务器 id（小写、连字符）。 */
+export function slugifyId(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}

@@ -1,224 +1,514 @@
 /**
- * MCP 服务器中心：列表 CRUD / 启停 / 连接探测 / 各客户端同步矩阵（plan · apply · restore）。
+ * MCP 服务器中心 —— 移植 cc-switch `UnifiedMcpPanel`。
  *
- * 数据与写操作全部走后端真实命令；视图对齐 cc-switch `UnifiedMcpPanel`，样式沿用本仓 v4 体系。
+ * 服务器 × 客户端矩阵（列头可一键批量启停 / 单元格逐项开关）+ 搜索 + 未管理发现导入横幅 +
+ * 写入失败重试横幅 + 不可读条目清理 + 行操作（测试 / 复制 JSON / 编辑 / 删除）+ 新增 / 编辑抽屉。
+ * 数据与写操作全部走 `mcp_center_*` 真实命令；样式沿用本仓 v4 Rhea 体系。
  */
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { asError } from "@/lib/api/client";
 import {
-  applyMcpSync,
-  deleteMcpServer,
-  listMcpServers,
-  planMcpSync,
-  probeMcpServer,
-  restoreMcpSync,
-  saveMcpServer,
-  type McpProbeResult,
-} from "@/lib/api/config-center";
-import type { McpServer, McpTargetStatus } from "@/lib/api/gateway";
+  mcpCenterCheck,
+  mcpCenterDelete,
+  mcpCenterDeleteUnreadable,
+  mcpCenterIgnore,
+  mcpCenterImport,
+  mcpCenterList,
+  mcpCenterResync,
+  mcpCenterToggleApp,
+  type McpAppKey,
+  type McpCenterServer,
+  type McpConnectivityResult,
+  type McpSyncOutcome,
+} from "@/lib/api/center";
 import { useAsyncData } from "../../../useAsyncData";
-import { Icon, SectionCard } from "../../../ui";
+import { Chip, EmptyState, Icon, SectionCard } from "../../../ui";
 import { Switch } from "../shared";
-import { summaryOf } from "./mcpDraft";
 import { McpServerDialog } from "./McpServerDialog";
+import { summaryOfSpec } from "./mcpDraft";
 
-const STATUS_LABEL: Record<string, string> = {
-  wired: "已接入",
-  drifted: "有漂移",
-  "not-wired": "未接入",
-  "parse-failed": "解析失败",
+const CONNECTIVITY_LABEL: Record<string, { text: string; tone: "ok" | "warn" | "bad" }> = {
+  connected: { text: "已连接", tone: "ok" },
+  authRequired: { text: "需要认证", tone: "warn" },
+  failed: { text: "连接失败", tone: "bad" },
 };
 
+function failedOnly(outcomes: McpSyncOutcome[]): McpSyncOutcome[] {
+  return outcomes.filter((item) => !item.ok);
+}
+
+function describeFailures(outcomes: McpSyncOutcome[]): string {
+  return outcomes
+    .filter((item) => !item.ok)
+    .map((item) => `${item.label}${item.error ? `：${item.error}` : ""}`)
+    .join("；");
+}
+
 export function McpCenterPanel() {
-  const mcp = useAsyncData(listMcpServers);
+  const view = useAsyncData(mcpCenterList);
+  const data = view.data;
   const [query, setQuery] = useState("");
-  const [editor, setEditor] = useState<{ open: boolean; initial: McpServer | null }>({
+  const [editor, setEditor] = useState<{ open: boolean; initial: McpCenterServer | null }>({
     open: false,
     initial: null,
   });
-  const [probes, setProbes] = useState<Record<string, McpProbeResult>>({});
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [planNote, setPlanNote] = useState<{ target: string; text: string } | null>(null);
-  const [syncBusy, setSyncBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [busyCell, setBusyCell] = useState<string | null>(null);
+  const [resyncing, setResyncing] = useState(false);
+  const [failures, setFailures] = useState<McpSyncOutcome[]>([]);
+  const [connectivity, setConnectivity] = useState<Record<string, McpConnectivityResult>>({});
+  const [checking, setChecking] = useState<Record<string, boolean>>({});
+  const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
 
-  const servers = useMemo(() => {
+  const servers = data?.servers ?? [];
+  const appInfos = data?.appInfos ?? [];
+  const discovered = data?.discovery.servers ?? [];
+  const failedApps = data?.discovery.failedApps ?? [];
+  const unreadable = data?.unreadable ?? [];
+
+  const reload = useCallback(async () => {
+    await view.reload();
+  }, [view]);
+
+  const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = mcp.data?.servers ?? [];
-    if (!q) return list;
-    return list.filter((s) =>
-      [s.id, s.name, s.description, summaryOf(s)].join("\n").toLowerCase().includes(q),
+    if (!q) return servers;
+    return servers.filter((server) =>
+      [server.id, server.name, server.description ?? "", server.tags.join(" "), summaryOfSpec(server.server)]
+        .join("\n")
+        .toLowerCase()
+        .includes(q),
     );
-  }, [mcp.data, query]);
+  }, [servers, query]);
 
-  const enabledIds = useMemo(
-    () => (mcp.data?.servers ?? []).filter((s) => s.enabled).map((s) => s.id),
-    [mcp.data],
-  );
+  function labelOf(app: string): string {
+    return appInfos.find((info) => info.app === app)?.label ?? app;
+  }
 
-  const reload = useCallback(() => {
-    void mcp.reload();
-  }, [mcp]);
-
-  async function toggleEnabled(server: McpServer, next: boolean) {
-    setBusyId(server.id);
+  async function handleToggle(server: McpCenterServer, app: McpAppKey, enabled: boolean) {
+    const cellKey = `${server.id}:${app}`;
+    setBusyCell(cellKey);
     try {
-      await saveMcpServer({ ...server, enabled: next });
-      await mcp.reload();
-      toast(next ? `已启用「${server.name}」` : `已停用「${server.name}」`);
+      await mcpCenterToggleApp(server.id, app, enabled);
+      await reload();
     } catch (e) {
-      toast(`操作失败：${asError(e)}`);
+      toast(`切换失败：${asError(e)}`);
     } finally {
-      setBusyId(null);
+      setBusyCell(null);
     }
   }
 
-  async function handleProbe(server: McpServer) {
-    setBusyId(server.id);
-    try {
-      const result = await probeMcpServer(server);
-      setProbes((prev) => ({ ...prev, [server.id]: result }));
-    } catch (e) {
-      toast(`探测失败：${asError(e)}`);
-    } finally {
-      setBusyId(null);
+  async function handleColumnToggle(app: McpAppKey, label: string, enable: boolean) {
+    const targets = servers.filter((server) => Boolean(server.apps[app]) !== enable);
+    if (targets.length === 0) return;
+    setBusyCell(`column:${app}`);
+    const failed: McpSyncOutcome[] = [];
+    for (const server of targets) {
+      try {
+        await mcpCenterToggleApp(server.id, app, enable);
+      } catch (e) {
+        failed.push({ app, label: server.name, ok: false, error: asError(e) });
+      }
+    }
+    await reload();
+    setBusyCell(null);
+    if (failed.length > 0) {
+      setFailures((prev) => [...failedOnly(prev), ...failed]);
+      toast(`${label}：${failed.length} 个服务器切换失败`);
+    } else {
+      toast(enable ? `已在 ${label} 启用 ${targets.length} 个服务器` : `已在 ${label} 停用 ${targets.length} 个服务器`);
     }
   }
 
-  async function handleDelete(server: McpServer) {
-    const ok = window.confirm(`确认删除 MCP 服务器「${server.name}」？\n已同步到各客户端的配置不会被自动移除。`);
-    if (!ok) return;
-    setBusyId(server.id);
+  async function handleDelete(server: McpCenterServer) {
+    const labels = appInfos.filter((info) => server.apps[info.app as McpAppKey]).map((info) => info.label);
+    const note = labels.length > 0 ? `\n同时会从 ${labels.join("、")} 中移除该服务器。` : "";
+    if (!window.confirm(`确认删除 MCP 服务器「${server.name}」？${note}`)) return;
+    setBusy(server.id);
     try {
-      await deleteMcpServer(server.id);
-      await mcp.reload();
-      toast("MCP 服务器已删除");
+      const outcomes = await mcpCenterDelete(server.id);
+      const failed = failedOnly(outcomes);
+      if (failed.length > 0) {
+        setFailures((prev) => [...failedOnly(prev), ...failed]);
+        toast(`已从中心库删除，但有 ${failed.length} 个客户端移除失败`);
+      } else {
+        toast("MCP 服务器已删除");
+      }
+      await reload();
     } catch (e) {
       toast(`删除失败：${asError(e)}`);
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   }
 
-  async function handlePlan(target: string) {
-    setSyncBusy(target);
-    setPlanNote(null);
+  async function handleCopy(server: McpCenterServer) {
     try {
-      const { plan } = await planMcpSync(target, enabledIds);
-      const changes = plan.changes
-        .map((c) => `${c.serverId} · ${c.action}${c.externalConflict ? "（外部冲突）" : ""}`)
-        .join("；");
-      const text = `预检：${plan.changes.length} 条变更（${changes || "无"}）${
-        plan.warnings.length ? `；警告：${plan.warnings.join("；")}` : ""
-      }${plan.parseError ? `；解析失败：${plan.parseError}` : ""}`;
-      setPlanNote({ target, text });
+      await navigator.clipboard.writeText(JSON.stringify(server.server, null, 2));
+      toast(`已复制「${server.name}」的 JSON 配置`);
     } catch (e) {
-      toast(`预检失败：${asError(e)}`);
-    } finally {
-      setSyncBusy(null);
+      toast(`复制失败：${asError(e)}`);
     }
   }
 
-  async function handleApply(target: string) {
-    setSyncBusy(target);
+  async function handleCheck(server: McpCenterServer) {
+    setChecking((prev) => ({ ...prev, [server.id]: true }));
     try {
-      const res = await applyMcpSync(target, enabledIds);
-      await mcp.reload();
-      toast(res.ok ? `已同步到 ${target}` : "同步未完成");
+      const results = await mcpCenterCheck([server.id]);
+      const result = results.find((item) => item.serverId === server.id) ?? results[0];
+      if (result) {
+        setConnectivity((prev) => ({ ...prev, [server.id]: result }));
+      } else {
+        toast("未收到测试结果");
+      }
     } catch (e) {
-      toast(`同步失败：${asError(e)}`);
+      toast(`连接测试失败：${asError(e)}`);
     } finally {
-      setSyncBusy(null);
+      setChecking((prev) => {
+        const next = { ...prev };
+        delete next[server.id];
+        return next;
+      });
     }
   }
 
-  async function handleRestore(target: string) {
-    setSyncBusy(target);
+  async function handleResync(apps?: string[]) {
+    setResyncing(true);
     try {
-      const res = await restoreMcpSync(target);
-      await mcp.reload();
-      toast(res.ok ? `已恢复 ${target} 的托管配置` : "恢复未完成");
+      const outcomes = await mcpCenterResync(apps);
+      const failed = failedOnly(outcomes);
+      setFailures(failed);
+      await reload();
+      if (failed.length > 0) {
+        toast(`重新同步：${failed.length} 个客户端写入失败`);
+      } else {
+        toast(`已重新同步到 ${outcomes.length} 个客户端`);
+      }
     } catch (e) {
-      toast(`恢复失败：${asError(e)}`);
+      toast(`重新同步失败：${asError(e)}`);
     } finally {
-      setSyncBusy(null);
+      setResyncing(false);
     }
+  }
+
+  async function handleImport(ids?: string[]) {
+    setImporting(true);
+    try {
+      const result = await mcpCenterImport(ids);
+      await reload();
+      const summary = `已导入 ${result.imported} 个 MCP 服务器`;
+      if (result.failures.length > 0) {
+        toast(`${summary}，${result.failures.length} 个失败：${result.failures.join("；")}`);
+      } else {
+        toast(summary);
+      }
+    } catch (e) {
+      toast(`导入失败：${asError(e)}`);
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function handleIgnore(ids: string[]) {
+    try {
+      await mcpCenterIgnore(ids);
+      await reload();
+      toast(`已忽略 ${ids.length} 个发现项`);
+    } catch (e) {
+      toast(`忽略失败：${asError(e)}`);
+    }
+  }
+
+  async function handleDeleteUnreadable(id: string, error: string) {
+    if (!window.confirm(`确认删除不可读条目「${id}」？\n${error}`)) return;
+    setBusy(`unreadable:${id}`);
+    try {
+      await mcpCenterDeleteUnreadable(id);
+      await reload();
+      toast("不可读条目已删除");
+    } catch (e) {
+      toast(`删除失败：${asError(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleSaved() {
+    await reload();
+  }
+
+  function handleOpenEditor(initial: McpCenterServer | null) {
+    setEditor({ open: true, initial });
   }
 
   return (
-    <div className="stack" data-role="config-mcp-center">
+    <div className="stack" data-role="mcp-center-panel">
       <SectionCard
         title="MCP 服务器"
-        subtitle={`来自 get_mcp_servers · 共 ${mcp.data?.servers.length ?? 0} 个，启用 ${enabledIds.length} 个`}
+        subtitle="一份中心库，按客户端矩阵写入各自的原生配置"
         actions={
           <>
-            <input
-              aria-label="搜索 MCP 服务器"
-              placeholder="搜索名称 / 命令 / 地址"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              style={{ maxWidth: 220 }}
-            />
-            <button type="button" className="btn sm ghost" onClick={reload}>
-              <Icon name="refresh" size={13} /> 刷新
+            <button type="button" className="btn sm" disabled={resyncing || view.loading} data-write="" onClick={() => void handleResync()}>
+              <Icon name="refresh" size={13} /> {resyncing ? "同步中…" : "重新同步"}
             </button>
-            <button type="button" className="btn sm primary" data-write="" onClick={() => setEditor({ open: true, initial: null })}>
-              <Icon name="plus" size={13} /> 新增服务器
+            <button type="button" className="btn sm" data-write="" onClick={() => handleOpenEditor(null)}>
+              <Icon name="plus" size={13} /> 添加服务器
             </button>
           </>
         }
       >
-        {mcp.loading ? <div className="notice">正在读取…</div> : null}
-        {mcp.error ? <div className="notice bad" role="alert">读取失败：{mcp.error}</div> : null}
-        {mcp.data && servers.length === 0 ? (
-          <div className="empty" style={{ padding: 18 }}>
-            <p>尚未配置 MCP 服务器，点「新增服务器」从命令、HTTP 或 SSE 接入。</p>
+        <div className="toolbar" style={{ marginBottom: 10 }}>
+          <div className="search-input" style={{ width: 280 }}>
+            <Icon name="search" size={13} />
+            <input
+              type="search"
+              value={query}
+              placeholder="搜索名称 / ID / 描述 / 标签 / 命令"
+              aria-label="搜索 MCP 服务器"
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <span className="tiny">
+            共 {servers.length} 个服务器 · {appInfos.length} 个客户端
+          </span>
+        </div>
+
+        {discovered.length + failedApps.length > 0 ? (
+          <div className="notice warn" data-role="mcp-discovery-banner" style={{ marginBottom: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <b>本机各客户端里有 {discovered.length} 个 MCP 服务器尚未纳入管理</b>
+              {failedApps.length > 0 ? (
+                <span className="tiny">（{failedApps.map((item) => labelOf(item.app)).join("、")} 读取失败）</span>
+              ) : null}
+              <span className="grow" />
+              <button type="button" className="btn sm ghost" onClick={() => setDiscoveryOpen((v) => !v)}>
+                {discoveryOpen ? "收起" : "查看"}
+              </button>
+              <button type="button" className="btn sm" data-write="" disabled={importing || discovered.length === 0} onClick={() => void handleImport()}>
+                {importing ? "导入中…" : "全部导入"}
+              </button>
+              <button
+                type="button"
+                className="btn sm ghost"
+                data-write=""
+                disabled={discovered.length === 0}
+                onClick={() => void handleIgnore(discovered.map((item) => item.id))}
+              >
+                忽略全部
+              </button>
+            </div>
+            {failedApps.length > 0 ? (
+              <div className="tiny" style={{ marginTop: 4 }}>
+                {failedApps.map((item) => `${labelOf(item.app)}：${item.error}`).join("；")}
+              </div>
+            ) : null}
+            {discoveryOpen ? (
+              <div style={{ marginTop: 8 }} className="stack">
+                {discovered.map((item) => (
+                  <div key={item.id} className="kv" style={{ padding: "6px 0" }}>
+                    <span className="mono" style={{ fontWeight: 600 }}>{item.id}</span>
+                    <span style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                      {item.apps.map((app) => (
+                        <Chip key={app} outline>{labelOf(app)}</Chip>
+                      ))}
+                    </span>
+                    <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+                      <button type="button" className="btn sm" data-write="" disabled={importing} onClick={() => void handleImport([item.id])}>
+                        导入
+                      </button>
+                      <button type="button" className="btn sm ghost" data-write="" onClick={() => void handleIgnore([item.id])}>
+                        忽略
+                      </button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : null}
-        {mcp.data && servers.length > 0 ? (
+
+        {failures.length > 0 ? (
+          <div className="notice bad" data-role="mcp-failure-banner" style={{ marginBottom: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <b>有 {failures.length} 个客户端写入失败</b>
+              <span className="tiny">{describeFailures(failures)}</span>
+              <span className="grow" />
+              <button
+                type="button"
+                className="btn sm"
+                data-write=""
+                disabled={resyncing}
+                onClick={() => void handleResync(Array.from(new Set(failures.map((item) => item.app))))}
+              >
+                <Icon name="refresh" size={12} /> 重试
+              </button>
+              <button type="button" className="btn sm ghost" onClick={() => setFailures([])}>
+                关闭
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {unreadable.length > 0 ? (
+          <div className="notice warn" data-role="mcp-unreadable-banner" style={{ marginBottom: 10 }}>
+            <b>中心库里有 {unreadable.length} 个不可读条目（无法解析，只能删除）</b>
+            <div className="stack" style={{ marginTop: 6 }}>
+              {unreadable.map((item) => (
+                <div key={item.id} className="kv" style={{ padding: "6px 0" }}>
+                  <span className="mono" style={{ fontWeight: 600 }}>{item.id}</span>
+                  <span className="tiny" style={{ minWidth: 0, wordBreak: "break-word" }}>{item.error}</span>
+                  <button
+                    type="button"
+                    className="btn sm danger"
+                    style={{ marginLeft: "auto" }}
+                    data-write=""
+                    disabled={busy === `unreadable:${item.id}`}
+                    onClick={() => void handleDeleteUnreadable(item.id, item.error)}
+                  >
+                    <Icon name="trash" size={12} /> 删除
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {view.error ? (
+          <div className="notice bad" data-role="mcp-load-error">
+            <b>读取 MCP 中心失败</b>
+            <div className="tiny" style={{ marginTop: 4 }}>{view.error}</div>
+            <button type="button" className="btn sm" style={{ marginTop: 8 }} onClick={() => void reload()}>
+              重试
+            </button>
+          </div>
+        ) : view.loading && !data ? (
+          <div className="tiny" style={{ padding: "18px 4px" }}>正在读取 MCP 中心…</div>
+        ) : servers.length === 0 ? (
+          <EmptyState
+            icon="server"
+            title="还没有 MCP 服务器"
+            desc="添加一个 stdio 或 HTTP / SSE 服务器，再勾选要启用的客户端；保存时会写入各自的原生配置。"
+            action={
+              <button type="button" className="btn" onClick={() => handleOpenEditor(null)}>
+                <Icon name="plus" size={13} /> 添加服务器
+              </button>
+            }
+          />
+        ) : filtered.length === 0 ? (
+          <EmptyState icon="search" title="没有匹配的服务器" desc={`没有名称 / ID / 描述包含「${query.trim()}」的服务器。`} />
+        ) : (
           <div className="tbl-wrap">
-            <table className="tbl">
+            <table className="tbl" data-role="mcp-matrix-table">
               <thead>
-                <tr><th>名称</th><th>传输</th><th>命令 / 地址</th><th>探测</th><th>启用</th><th>操作</th></tr>
+                <tr>
+                  <th style={{ minWidth: 220 }}>服务器</th>
+                  {appInfos.map((info) => {
+                    const app = info.app as McpAppKey;
+                    const enabledCount = servers.filter((server) => server.apps[app]).length;
+                    const allOn = servers.length > 0 && enabledCount === servers.length;
+                    const columnBusy = busyCell === `column:${app}`;
+                    return (
+                      <th key={info.app} style={{ textAlign: "center", minWidth: 64 }} title={`${info.label}：${info.path}`}>
+                        <div style={{ whiteSpace: "nowrap" }}>{info.label}</div>
+                        <button
+                          type="button"
+                          className="tiny"
+                          style={{ cursor: servers.length === 0 ? "default" : "pointer", color: "var(--primary)", fontWeight: 500 }}
+                          disabled={servers.length === 0 || columnBusy || !info.available}
+                          aria-label={`${allOn ? "全部停用" : "全部启用"} ${info.label}`}
+                          onClick={() => void handleColumnToggle(app, info.label, !allOn)}
+                        >
+                          {columnBusy ? "…" : allOn ? `全部停用 (${enabledCount})` : `全部启用 (${enabledCount})`}
+                        </button>
+                      </th>
+                    );
+                  })}
+                  <th style={{ textAlign: "right", minWidth: 132 }}>操作</th>
+                </tr>
               </thead>
               <tbody>
-                {servers.map((server) => {
-                  const probe = probes[server.id];
+                {filtered.map((server) => {
+                  const conn = connectivity[server.id];
+                  const connMeta = conn ? CONNECTIVITY_LABEL[conn.status] : null;
+                  const isChecking = Boolean(checking[server.id]);
                   return (
-                    <tr key={server.id}>
+                    <tr key={server.id} data-server-id={server.id}>
                       <td>
-                        <b>{server.name}</b>
-                        <div className="tiny mono">{server.id}</div>
-                        {server.description ? <div className="tiny">{server.description}</div> : null}
+                        <div className="mw-title">
+                          {server.name}
+                          {connMeta ? (
+                            <span title={conn?.detail ?? undefined}>
+                              <Chip tone={connMeta.tone}>{connMeta.text}</Chip>
+                            </span>
+                          ) : null}
+                          {server.tags.map((tag) => (
+                            <span key={tag} className="kind">{tag}</span>
+                          ))}
+                        </div>
+                        <div className="mw-id">{server.id}</div>
+                        {server.description ? <div className="mw-desc">{server.description}</div> : null}
+                        <div className="tiny mono" style={{ marginTop: 2, wordBreak: "break-all" }}>
+                          {summaryOfSpec(server.server)}
+                        </div>
+                        {conn?.detail ? <div className="tiny" style={{ marginTop: 2 }}>{conn.detail}</div> : null}
                       </td>
-                      <td><span className="chip outline">{server.transport}</span></td>
-                      <td className="mono tiny" style={{ wordBreak: "break-all" }}>{summaryOf(server) || "—"}</td>
-                      <td>
-                        {probe ? (
-                          <span className={`chip ${probe.reachable ? "ok" : "bad"}`}>{probe.reachable ? "可达" : "不可达"}</span>
-                        ) : (
-                          <span className="tiny">未探测</span>
-                        )}
-                        {probe ? <div className="tiny" style={{ maxWidth: 200 }}>{probe.detail}</div> : null}
-                      </td>
-                      <td>
-                        <Switch
-                          on={server.enabled}
-                          label={`启用 ${server.name}`}
-                          disabled={busyId === server.id}
-                          onChange={() => void toggleEnabled(server, !server.enabled)}
-                        />
-                      </td>
-                      <td className="nowrap">
-                        <button type="button" className="btn sm ghost" disabled={busyId === server.id} onClick={() => void handleProbe(server)}>
-                          <Icon name="wifi" size={12} /> 探测
+                      {appInfos.map((info) => {
+                        const app = info.app as McpAppKey;
+                        const cellKey = `${server.id}:${app}`;
+                        return (
+                          <td key={info.app} style={{ textAlign: "center" }}>
+                            <Switch
+                              on={Boolean(server.apps[app])}
+                              label={`${server.name} · ${info.label}`}
+                              disabled={!info.available || busyCell === cellKey || busyCell === `column:${app}`}
+                              onChange={() => void handleToggle(server, app, !server.apps[app])}
+                            />
+                          </td>
+                        );
+                      })}
+                      <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          title="测试连通性"
+                          aria-label={`测试 ${server.name}`}
+                          disabled={isChecking}
+                          onClick={() => void handleCheck(server)}
+                        >
+                          <Icon name="wifi" size={13} />
                         </button>
-                        <button type="button" className="btn sm ghost" onClick={() => setEditor({ open: true, initial: server })}>
-                          编辑
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          title="复制 JSON 配置"
+                          aria-label={`复制 ${server.name} 的 JSON`}
+                          onClick={() => void handleCopy(server)}
+                        >
+                          <Icon name="copy" size={13} />
                         </button>
-                        <button type="button" className="btn sm danger" data-write="" disabled={busyId === server.id} onClick={() => void handleDelete(server)}>
-                          <Icon name="trash" size={12} /> 删除
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          title="编辑"
+                          aria-label={`编辑 ${server.name}`}
+                          data-write=""
+                          onClick={() => handleOpenEditor(server)}
+                        >
+                          <Icon name="settings2" size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          title="删除"
+                          aria-label={`删除 ${server.name}`}
+                          disabled={busy === server.id}
+                          data-write=""
+                          onClick={() => void handleDelete(server)}
+                        >
+                          <Icon name="trash" size={13} />
                         </button>
                       </td>
                     </tr>
@@ -227,84 +517,25 @@ export function McpCenterPanel() {
               </tbody>
             </table>
           </div>
-        ) : null}
-      </SectionCard>
-
-      <SectionCard title="同步到客户端" subtitle="按目标客户端对账式写入；只同步已启用的服务器">
-        {(mcp.data?.targets ?? []).length === 0 ? (
-          <div className="tiny">没有检测到 MCP 目标客户端。</div>
-        ) : (
-          <div className="tbl-wrap">
-            <table className="tbl">
-              <thead>
-                <tr><th>目标</th><th>状态</th><th>配置文件</th><th>托管服务</th><th>操作</th></tr>
-              </thead>
-              <tbody>
-                {(mcp.data?.targets ?? []).map((target) => (
-                  <TargetRow
-                    key={target.target}
-                    target={target}
-                    busy={syncBusy === target.target}
-                    planActive={planNote?.target === target.target}
-                    planText={planNote?.target === target.target ? planNote.text : null}
-                    onPlan={() => void handlePlan(target.target)}
-                    onApply={() => void handleApply(target.target)}
-                    onRestore={() => void handleRestore(target.target)}
-                  />
-                ))}
-              </tbody>
-            </table>
-          </div>
         )}
-        <div className="v4-note" style={{ padding: "8px 0 0" }}>
-          「预检」只算变更不写盘；「同步」先备份再写入并回读校验；「恢复」剔除本工具托管块。
-        </div>
+
+        {appInfos.length > 0 ? (
+          <div className="tiny" style={{ marginTop: 10, lineHeight: 1.7 }}>
+            客户端配置位置：
+            {appInfos.map((info) => `${info.label} → ${info.path}`).join("；")}
+          </div>
+        ) : null}
       </SectionCard>
 
       <McpServerDialog
         open={editor.open}
         initial={editor.initial}
-        existingIds={(mcp.data?.servers ?? [])
-          .filter((s) => s.id !== editor.initial?.id)
-          .map((s) => s.id)}
+        appInfos={appInfos}
+        existingIds={servers.map((server) => server.id)}
+        existingNames={servers.map((server) => server.name)}
         onClose={() => setEditor({ open: false, initial: null })}
-        onSaved={() => void mcp.reload()}
+        onSaved={() => void handleSaved()}
       />
     </div>
-  );
-}
-
-interface TargetRowProps {
-  target: McpTargetStatus;
-  busy: boolean;
-  planActive: boolean;
-  planText: string | null;
-  onPlan: () => void;
-  onApply: () => void;
-  onRestore: () => void;
-}
-
-function TargetRow({ target, busy, planActive, planText, onPlan, onApply, onRestore }: TargetRowProps) {
-  const tone =
-    target.status === "wired" ? "ok" : target.status === "drifted" || target.status === "parse-failed" ? "warn" : "";
-  return (
-    <tr>
-      <td>
-        <b>{target.label}</b>
-        <div className="tiny mono">{target.target}</div>
-      </td>
-      <td><span className={`chip ${tone}`}>{STATUS_LABEL[target.status] ?? target.status}</span></td>
-      <td className="mono tiny" style={{ wordBreak: "break-all", maxWidth: 260 }}>{target.path}</td>
-      <td className="tiny" style={{ maxWidth: 220 }}>
-        {target.managedIds.length ? target.managedIds.join("、") : "—"}
-        {target.error ? <div className="notice bad" style={{ marginTop: 4 }}>{target.error}</div> : null}
-        {planActive && planText ? <div className="notice" style={{ marginTop: 4 }}>{planText}</div> : null}
-      </td>
-      <td className="nowrap">
-        <button type="button" className="btn sm ghost" disabled={busy} onClick={onPlan}>预检</button>
-        <button type="button" className="btn sm" data-write="" disabled={busy} onClick={onApply}>同步</button>
-        <button type="button" className="btn sm ghost" data-write="" disabled={busy} onClick={onRestore}>恢复</button>
-      </td>
-    </tr>
   );
 }

@@ -26,6 +26,7 @@ import { creditExpiry, buildStatistics, demoTokenStatistics, demoUsageReconcile,
 import { demoUnifiedGatewaySnapshot, demoUnifiedGatewayKeys, demoUnifiedGatewayPool, demoUnifiedGatewayModels, demoMcpServersView, demoApplyMcpSync, demoPlanMcpSync, demoProbeMcpServer, demoRegionStatus, demoGatewayConfig, demoGatewayStatus, demoApiKeys, demoCatalog, demoStrategyMap, demoGatewayLogs, demoSessions, demoSessionReplicas, demoGatewayTokenTrend, demoGatewayUsageDim, demoClientLimits } from "./demo/gateway";
 import { atLocalTime, futureAt, checkinConfig, travelConfig, travelStatus, rotateConfig, checkinLogs, rotateLogs } from "./demo/checkin-travel";
 import { demoAppPrefs, demoSaveV4Policies, setDemoAppPrefs } from "./demo/system";
+import { demoCenter } from "./demo/center";
 import { demoRefreshFxRates } from "./demo/policies-store";
 import { demoGetLocalProfile, demoSaveLocalProfile, demoGetProjectLocalProfile, demoSaveProjectLocalProfile } from "./demo/config-store";
 
@@ -433,6 +434,43 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
       return demoPluginCatalog();
     case "list_platform_manifests":
       return demoPlatformManifests();
+    /* v18 · 配置与接入三中心（cc-switch MCP / Skills / 插件移植）：全部由 ./demo/center 的
+       会话内内存态承接（读命令走只读白名单，写命令走 DEMO_SIMULATED_WRITE_COMMANDS）。 */
+    case "mcp_center_list":
+    case "mcp_center_save":
+    case "mcp_center_delete":
+    case "mcp_center_toggle_app":
+    case "mcp_center_import":
+    case "mcp_center_resync":
+    case "mcp_center_check":
+    case "mcp_center_ignore":
+    case "mcp_center_delete_unreadable":
+    case "skill_center_list":
+    case "skill_center_toggle_app":
+    case "skill_center_delete":
+    case "skill_center_resync":
+    case "skill_center_set_settings":
+    case "skill_center_import_unmanaged":
+    case "skill_center_add_repo":
+    case "skill_center_remove_repo":
+    case "skill_center_toggle_repo":
+    case "skill_center_discover":
+    case "skill_center_install":
+    case "skill_center_check_updates":
+    case "skill_center_update":
+    case "skill_center_install_zip":
+    case "skill_center_search_sh":
+    case "skill_center_install_sh":
+    case "agent_plugins_list":
+    case "agent_plugins_catalog":
+    case "agent_plugins_install":
+    case "agent_plugins_uninstall":
+    case "agent_plugins_set_enabled":
+    case "agent_plugins_update":
+    case "agent_plugins_add_marketplace":
+    case "agent_plugins_remove_marketplace":
+    case "agent_plugins_refresh_marketplaces":
+      return demoCenter(command, args);
     case "get_risk_control_settings": return { ...demoRiskControlSettings } satisfies RiskControlSettings;
     case "save_risk_control_settings": {
       const submitted = (args as { settings?: unknown } | undefined)?.settings;

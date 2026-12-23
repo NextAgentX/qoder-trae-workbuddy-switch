@@ -248,6 +248,10 @@ const DEMO_READ_COMMANDS = new Set([
   // 统一网关四条只读（demo 只读快照，与后端同形）：网关页「统一网关」视图与供应商 / 绑定页的
   // 平台池投影 / 专用 Key 候选会读它们。写命令（save_unified_gateway_config / create / revoke…）不进。
   "get_unified_gateway_config", "list_unified_api_keys", "unified_gateway_pool_overview", "get_unified_gateway_models", "get_unified_gateway_logs",
+  // v18 · 配置与接入三中心（cc-switch MCP / Skills / 插件移植）：只读快照命令（写命令在模拟写集合）。
+  "mcp_center_list", "mcp_center_check",
+  "skill_center_list", "skill_center_discover", "skill_center_check_updates", "skill_center_search_sh",
+  "agent_plugins_list", "agent_plugins_catalog",
 ]);
 
 /**
@@ -272,6 +276,17 @@ export const DEMO_SIMULATED_WRITE_COMMANDS = new Set([
   // demo 下由 screenshot-demo.ts 的 demoApplyMcpSync 内存态承接（写入目标视图 + 持久化 demo store），
   // 非只读；真实模式仍走 invoke/httpCall 的 POST /api/mcp/apply。
   "apply_mcp_sync",
+  // v18 · 配置与接入三中心（cc-switch MCP / Skills / 插件移植）：写 / 动作命令，demo 由
+  // src/lib/demo/center.ts 的会话内内存态承接（不触真实文件 / CLI / 网络）。
+  "mcp_center_save", "mcp_center_delete", "mcp_center_toggle_app", "mcp_center_import",
+  "mcp_center_resync", "mcp_center_ignore", "mcp_center_delete_unreadable",
+  "skill_center_toggle_app", "skill_center_delete", "skill_center_resync", "skill_center_set_settings",
+  "skill_center_import_unmanaged", "skill_center_add_repo", "skill_center_remove_repo",
+  "skill_center_toggle_repo", "skill_center_install", "skill_center_update",
+  "skill_center_install_zip", "skill_center_install_sh",
+  "agent_plugins_install", "agent_plugins_uninstall", "agent_plugins_set_enabled",
+  "agent_plugins_update", "agent_plugins_add_marketplace", "agent_plugins_remove_marketplace",
+  "agent_plugins_refresh_marketplaces",
 ]);
 
 /**
@@ -870,6 +885,41 @@ const ROUTES: Record<string, Route> = {
   agent_bindings_apply: { method: "POST", path: "/api/agent-bindings/apply" },
   agent_bindings_unbind: { method: "POST", path: "/api/agent-bindings/unbind" },
   agent_bindings_verify: { method: "POST", path: "/api/agent-bindings/verify" },
+  // ---- 配置与接入三中心（cc-switch MCP / Skills / 插件移植）：全部 POST + { payload } 信封 ----
+  mcp_center_list: { method: "POST", path: "/api/center/mcp/list" },
+  mcp_center_save: { method: "POST", path: "/api/center/mcp/save" },
+  mcp_center_delete: { method: "POST", path: "/api/center/mcp/delete" },
+  mcp_center_toggle_app: { method: "POST", path: "/api/center/mcp/toggle-app" },
+  mcp_center_import: { method: "POST", path: "/api/center/mcp/import" },
+  mcp_center_resync: { method: "POST", path: "/api/center/mcp/resync" },
+  mcp_center_check: { method: "POST", path: "/api/center/mcp/check" },
+  mcp_center_ignore: { method: "POST", path: "/api/center/mcp/ignore" },
+  mcp_center_delete_unreadable: { method: "POST", path: "/api/center/mcp/delete-unreadable" },
+  skill_center_list: { method: "POST", path: "/api/center/skills/list" },
+  skill_center_toggle_app: { method: "POST", path: "/api/center/skills/toggle-app" },
+  skill_center_delete: { method: "POST", path: "/api/center/skills/delete" },
+  skill_center_resync: { method: "POST", path: "/api/center/skills/resync" },
+  skill_center_set_settings: { method: "POST", path: "/api/center/skills/set-settings" },
+  skill_center_import_unmanaged: { method: "POST", path: "/api/center/skills/import-unmanaged" },
+  skill_center_add_repo: { method: "POST", path: "/api/center/skills/add-repo" },
+  skill_center_remove_repo: { method: "POST", path: "/api/center/skills/remove-repo" },
+  skill_center_toggle_repo: { method: "POST", path: "/api/center/skills/toggle-repo" },
+  skill_center_discover: { method: "POST", path: "/api/center/skills/discover" },
+  skill_center_install: { method: "POST", path: "/api/center/skills/install" },
+  skill_center_check_updates: { method: "POST", path: "/api/center/skills/check-updates" },
+  skill_center_update: { method: "POST", path: "/api/center/skills/update" },
+  skill_center_install_zip: { method: "POST", path: "/api/center/skills/install-zip" },
+  skill_center_search_sh: { method: "POST", path: "/api/center/skills/search-sh" },
+  skill_center_install_sh: { method: "POST", path: "/api/center/skills/install-sh" },
+  agent_plugins_list: { method: "POST", path: "/api/center/plugins/list" },
+  agent_plugins_catalog: { method: "POST", path: "/api/center/plugins/catalog" },
+  agent_plugins_install: { method: "POST", path: "/api/center/plugins/install" },
+  agent_plugins_uninstall: { method: "POST", path: "/api/center/plugins/uninstall" },
+  agent_plugins_set_enabled: { method: "POST", path: "/api/center/plugins/set-enabled" },
+  agent_plugins_update: { method: "POST", path: "/api/center/plugins/update" },
+  agent_plugins_add_marketplace: { method: "POST", path: "/api/center/plugins/add-marketplace" },
+  agent_plugins_remove_marketplace: { method: "POST", path: "/api/center/plugins/remove-marketplace" },
+  agent_plugins_refresh_marketplaces: { method: "POST", path: "/api/center/plugins/refresh-marketplaces" },
 };
 
 

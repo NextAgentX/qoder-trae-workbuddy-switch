@@ -86,6 +86,9 @@ pub use sessions_handlers::*;
 #[path = "skills.rs"]
 mod skills_handlers;
 pub use skills_handlers::*;
+// 配置与接入三中心（MCP / Skills / 插件）：cc-switch 三页移植的 HTTP 出口。
+mod center_handlers;
+pub use center_handlers::*;
 #[path = "trae.rs"]
 mod trae_handlers;
 pub use trae_handlers::*;
@@ -1122,6 +1125,100 @@ fn api_routes() -> Router {
         .route("/api/agent-bindings/apply", post(api_agent_bindings_apply))
         .route("/api/agent-bindings/unbind", post(api_agent_bindings_unbind))
         .route("/api/agent-bindings/verify", post(api_agent_bindings_verify))
+        // ---- 配置与接入三中心（cc-switch MCP / Skills / 插件移植）：全部 POST + payload 信封 ----
+        .route("/api/center/mcp/list", post(api_mcp_center_list))
+        .route("/api/center/mcp/save", post(api_mcp_center_save))
+        .route("/api/center/mcp/delete", post(api_mcp_center_delete))
+        .route("/api/center/mcp/toggle-app", post(api_mcp_center_toggle_app))
+        .route("/api/center/mcp/import", post(api_mcp_center_import))
+        .route("/api/center/mcp/resync", post(api_mcp_center_resync))
+        .route("/api/center/mcp/check", post(api_mcp_center_check))
+        .route("/api/center/mcp/ignore", post(api_mcp_center_ignore))
+        .route(
+            "/api/center/mcp/delete-unreadable",
+            post(api_mcp_center_delete_unreadable),
+        )
+        .route("/api/center/skills/list", post(api_skill_center_list))
+        .route(
+            "/api/center/skills/toggle-app",
+            post(api_skill_center_toggle_app),
+        )
+        .route("/api/center/skills/delete", post(api_skill_center_delete))
+        .route("/api/center/skills/resync", post(api_skill_center_resync))
+        .route(
+            "/api/center/skills/set-settings",
+            post(api_skill_center_set_settings),
+        )
+        .route(
+            "/api/center/skills/import-unmanaged",
+            post(api_skill_center_import_unmanaged),
+        )
+        .route(
+            "/api/center/skills/add-repo",
+            post(api_skill_center_add_repo),
+        )
+        .route(
+            "/api/center/skills/remove-repo",
+            post(api_skill_center_remove_repo),
+        )
+        .route(
+            "/api/center/skills/toggle-repo",
+            post(api_skill_center_toggle_repo),
+        )
+        .route(
+            "/api/center/skills/discover",
+            post(api_skill_center_discover),
+        )
+        .route(
+            "/api/center/skills/install",
+            post(api_skill_center_install),
+        )
+        .route(
+            "/api/center/skills/check-updates",
+            post(api_skill_center_check_updates),
+        )
+        .route("/api/center/skills/update", post(api_skill_center_update))
+        .route(
+            "/api/center/skills/install-zip",
+            post(api_skill_center_install_zip),
+        )
+        .route(
+            "/api/center/skills/search-sh",
+            post(api_skill_center_search_sh),
+        )
+        .route(
+            "/api/center/skills/install-sh",
+            post(api_skill_center_install_sh),
+        )
+        .route("/api/center/plugins/list", post(api_agent_plugins_list))
+        .route(
+            "/api/center/plugins/catalog",
+            post(api_agent_plugins_catalog),
+        )
+        .route(
+            "/api/center/plugins/install",
+            post(api_agent_plugins_install),
+        )
+        .route(
+            "/api/center/plugins/uninstall",
+            post(api_agent_plugins_uninstall),
+        )
+        .route(
+            "/api/center/plugins/set-enabled",
+            post(api_agent_plugins_set_enabled),
+        )
+        .route("/api/center/plugins/update", post(api_agent_plugins_update))
+        .route(
+            "/api/center/plugins/add-marketplace",
+            post(api_agent_plugins_add_marketplace),
+        )
+        .route(
+            "/api/center/plugins/remove-marketplace",
+            post(api_agent_plugins_remove_marketplace),
+        )
+        .route(
+            "/api/center/plugins/refresh-marketplaces",
+        )
 }
 
 // ---- 共享 helper / 状态 / 常量（原 api.rs 非 handler item，原样保留）----

@@ -1,36 +1,41 @@
 /**
- * MCP 服务器编辑器（新增 / 编辑）：表单页签 + JSON 页签共用一份草稿。
+ * MCP 服务器编辑器（新增 / 编辑）—— 移植 cc-switch `McpFormModal`。
  *
- * 移植自 cc-switch `McpFormModal` / `mcpDraft.ts`；样式与交互对齐本仓 v4 Rhea 体系。
- * 凭据（env / headers）在 JSON 视图里以占位符展示，保存时换回原值。
+ * 表单页签与 JSON 页签共用一份草稿（`mcpDraft.ts`）；支持粘贴识别（mcpServers / Codex /
+ * OpenCode / 单个对象 / 名称映射）、env / headers 凭据在 JSON 视图里以占位符打码、
+ * 逐客户端启用开关，以及描述 / 主页 / 文档 / 标签等元信息。
  */
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { asError } from "@/lib/api/client";
 import {
-  deleteMcpServer,
-  probeMcpServer,
-  saveMcpServer,
-  type McpProbeResult,
-} from "@/lib/api/config-center";
-import type { McpServer } from "@/lib/api/gateway";
+  mcpCenterSave,
+  type McpAppInfo,
+  type McpAppKey,
+  type McpApps,
+  type McpCenterServer,
+  type McpServerDraft,
+} from "@/lib/api/center";
 import { Icon, V4Drawer } from "../../../ui";
 import {
-  connectionOf,
+  connectionOfSpec,
   jsonTextOf,
   parseJsonText,
-  specOf,
+  recognizePaste,
+  slugifyId,
+  specFromConnection,
   uniqueId,
   validateDraft,
   type KeyValueRow,
   type McpDraftConnection,
   type McpTransport,
+  type NormalizedSpec,
 } from "./mcpDraft";
 
 const TRANSPORTS: { id: McpTransport; label: string }[] = [
-  { id: "stdio", label: "本地命令" },
-  { id: "http", label: "HTTP" },
+  { id: "stdio", label: "本地命令 (stdio)" },
+  { id: "http", label: "Streamable HTTP" },
   { id: "sse", label: "SSE" },
 ];
 
@@ -43,45 +48,109 @@ const ERROR_TEXT: Record<string, string> = {
   urlScheme: "地址需以 http:// 或 https:// 开头",
 };
 
+const ALL_APP_KEYS: McpAppKey[] = [
+  "claude",
+  "codex",
+  "gemini",
+  "grokbuild",
+  "opencode",
+  "agy",
+  "copilot",
+  "dsh",
+  "kimi",
+  "codebuddy",
+  "mcode",
+  "pi",
+  "omp",
+  "zcode",
+];
+
+function emptyApps(): McpApps {
+  const out = {} as McpApps;
+  for (const key of ALL_APP_KEYS) out[key] = false;
+  return out;
+}
+
+function connectionFromSpecValue(spec: NormalizedSpec): McpDraftConnection {
+  return {
+    transport: spec.transport,
+    command: spec.command,
+    args: spec.args,
+    env: Object.entries(spec.env).map(([key, value]) => ({ key, value })),
+    url: spec.url,
+    headers: Object.entries(spec.headers).map(([key, value]) => ({ key, value })),
+  };
+}
+
 interface McpServerDialogProps {
   open: boolean;
-  initial: McpServer | null;
+  initial: McpCenterServer | null;
+  appInfos: McpAppInfo[];
   existingIds: readonly string[];
+  existingNames: readonly string[];
   onClose: () => void;
-  onSaved: (server: McpServer) => void;
+  onSaved: (server: McpCenterServer) => void;
 }
 
 function emptyConnection(): McpDraftConnection {
   return { transport: "stdio", command: "", args: [], env: [], url: "", headers: [] };
 }
 
-export function McpServerDialog({ open, initial, existingIds, onClose, onSaved }: McpServerDialogProps) {
+export function McpServerDialog({
+  open,
+  initial,
+  appInfos,
+  existingIds,
+  existingNames,
+  onClose,
+  onSaved,
+}: McpServerDialogProps) {
   const [name, setName] = useState("");
+  const [id, setId] = useState("");
+  const [idTouched, setIdTouched] = useState(false);
   const [description, setDescription] = useState("");
-  const [conn, setConn] = useState<McpDraftConnection>(emptyConnection());
+  const [homepage, setHomepage] = useState("");
+  const [docs, setDocs] = useState("");
+  const [tagsText, setTagsText] = useState("");
+  const [apps, setApps] = useState<McpApps>(emptyApps);
+  const [conn, setConn] = useState<McpDraftConnection>(emptyConnection);
   const [mode, setMode] = useState<"form" | "json">("form");
   const [jsonText, setJsonText] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
-  const [probe, setProbe] = useState<McpProbeResult | null>(null);
-  const [probeBusy, setProbeBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setName(initial?.name ?? "");
+    setId(initial?.id ?? "");
+    setIdTouched(Boolean(initial));
     setDescription(initial?.description ?? "");
-    setConn(initial ? connectionOf(initial) : emptyConnection());
+    setHomepage(initial?.homepage ?? "");
+    setDocs(initial?.docs ?? "");
+    setTagsText((initial?.tags ?? []).join(", "));
+    setApps({ ...emptyApps(), ...(initial?.apps ?? {}) });
+    setConn(initial ? connectionOfSpec(initial.server) : emptyConnection());
     setMode("form");
     setJsonText("");
     setErrors({});
-    setProbe(null);
   }, [open, initial]);
 
   const isEdit = Boolean(initial);
+  const otherIds = existingIds.filter((item) => item !== initial?.id);
+  const otherNames = existingNames.filter((item) => item !== initial?.name);
 
   function patchConn(patch: Partial<McpDraftConnection>) {
     setConn((prev) => ({ ...prev, ...patch }));
     setErrors({});
+  }
+
+  function handleNameChange(next: string) {
+    setName(next);
+    setErrors({});
+    if (!isEdit && !idTouched) {
+      const base = slugifyId(next) || "mcp-server";
+      setId(uniqueId(base, otherIds));
+    }
   }
 
   function updateRow(kind: "env" | "headers", index: number, patch: Partial<KeyValueRow>) {
@@ -99,64 +168,88 @@ export function McpServerDialog({ open, initial, existingIds, onClose, onSaved }
     setConn((prev) => ({ ...prev, [kind]: prev[kind].filter((_, i) => i !== index) }));
   }
 
-  // 把草稿收敛成保存用的服务器体（JSON 页签编辑过则以解析结果为准）。
-  function assemble(): McpServer | null {
+  function toggleApp(app: McpAppKey) {
+    setApps((prev) => ({ ...prev, [app]: !prev[app] }));
+  }
+
+  async function handlePasteRecognize() {
+    let text = "";
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      toast("无法读取剪贴板，请直接把 JSON 粘贴到下方文本框后保存");
+      return;
+    }
+    const result = recognizePaste(text);
+    if (!result || !result.ok) {
+      toast("剪贴板内容无法识别为 MCP 服务器配置");
+      return;
+    }
+    const first = result.items[0];
+    setConn(connectionFromSpecValue(first.spec));
+    if (first.name && !name.trim()) {
+      handleNameChange(first.name);
+    }
+    setMode("form");
+    setErrors({});
+    const extra = result.items.length > 1 ? `（共 ${result.items.length} 个，已取第一个）` : "";
+    toast(`已识别配置并填入表单${extra}`);
+  }
+
+  // 把草稿收敛成保存用的提交体（JSON 页签编辑过则以解析结果为准）。
+  function assemble(): McpServerDraft | null {
     let draft = conn;
     if (mode === "json") {
       const parsed = parseJsonText(jsonText, conn);
       if (!parsed.ok) {
-        const key =
+        const message =
           parsed.error.kind === "syntax"
-            ? "command"
-            : parsed.error.kind === "maskedUnknown"
-              ? "headers"
-              : "command";
-        setErrors({ [key]: parsed.error.kind === "notObject" ? "需为 JSON 对象" : ERROR_TEXT.commandRequired });
+            ? `JSON 语法错误${parsed.error.line ? `（第 ${parsed.error.line} 行）` : ""}`
+            : parsed.error.kind === "notObject"
+              ? "JSON 顶层必须是一个对象"
+              : `${parsed.error.field} 的「${parsed.error.key}」仍是占位符，请填写真实值`;
+        setErrors({ json: message });
         return null;
       }
-      draft = {
-        transport: parsed.spec.transport,
-        command: parsed.spec.command,
-        args: parsed.spec.args,
-        env: Object.entries(parsed.spec.env).map(([k, v]) => ({ key: k, value: v })),
-        url: parsed.spec.url,
-        headers: Object.entries(parsed.spec.headers).map(([k, v]) => ({ key: k, value: v })),
-      };
+      draft = connectionFromSpecValue(parsed.spec);
     }
-    const fieldErrors = validateDraft(name, draft, { checkName: true, existingIds });
+    const fieldErrors = validateDraft(name, draft, { checkName: true, existingIds: otherNames });
     const mapped: Record<string, string> = {};
     for (const [key, err] of Object.entries(fieldErrors)) {
       if (err) mapped[key] = ERROR_TEXT[err] ?? err;
     }
+    const trimmedId = id.trim();
+    if (!trimmedId) mapped.id = "请填写服务器 ID";
+    else if (!/^[a-zA-Z0-9_-]+$/.test(trimmedId)) mapped.id = "ID 只能包含字母、数字、连字符与下划线";
+    else if (otherIds.includes(trimmedId)) mapped.id = "该 ID 已存在";
     setErrors(mapped);
     if (Object.keys(mapped).length > 0) return null;
 
-    const spec = specOf(draft);
-    const id = initial?.id || uniqueId(name, existingIds);
+    const tags = tagsText
+      .split(/[,，]/)
+      .map((t) => t.trim())
+      .filter(Boolean);
     return {
-      id,
+      id: trimmedId,
       name: name.trim(),
-      description: description.trim(),
-      transport: spec.transport,
-      command: spec.command,
-      args: spec.args,
-      env: spec.env,
-      url: spec.url,
-      headers: spec.headers,
-      enabled: initial?.enabled ?? true,
-      createdAt: initial?.createdAt,
-      updatedAt: initial?.updatedAt,
+      server: specFromConnection(draft),
+      apps: { ...apps },
+      description: description.trim() || null,
+      homepage: homepage.trim() || null,
+      docs: docs.trim() || null,
+      tags,
+      originalId: initial?.id ?? null,
     };
   }
 
   async function handleSave() {
-    const server = assemble();
-    if (!server) return;
+    const draft = assemble();
+    if (!draft) return;
     setSaving(true);
     try {
-      const res = await saveMcpServer(server);
-      toast(res.ok ? (isEdit ? "MCP 服务器已更新" : "MCP 服务器已新增") : "保存未完成");
-      onSaved(res.server);
+      const saved = await mcpCenterSave(draft);
+      toast(isEdit ? "MCP 服务器已更新" : "MCP 服务器已新增");
+      onSaved(saved);
       onClose();
     } catch (e) {
       toast(`保存失败：${asError(e)}`);
@@ -165,160 +258,212 @@ export function McpServerDialog({ open, initial, existingIds, onClose, onSaved }
     }
   }
 
-  async function handleProbe() {
-    const server = assemble();
-    if (!server) return;
-    setProbeBusy(true);
-    try {
-      const result = await probeMcpServer(server);
-      setProbe(result);
-    } catch (e) {
-      toast(`探测失败：${asError(e)}`);
-    } finally {
-      setProbeBusy(false);
-    }
-  }
-
-  async function handleDelete() {
-    if (!initial) return;
-    const ok = window.confirm(`确认删除 MCP 服务器「${initial.name}」？\n已同步到各客户端的配置不会被自动移除。`);
-    if (!ok) return;
-    try {
-      await deleteMcpServer(initial.id);
-      toast("MCP 服务器已删除");
-      onClose();
-    } catch (e) {
-      toast(`删除失败：${asError(e)}`);
-    }
-  }
+  if (!open) return null;
 
   const envRows = conn.env;
   const headerRows = conn.headers;
-
-  if (!open) return null;
+  const enabledAppCount = appInfos.filter((info) => apps[info.app as McpAppKey]).length;
 
   return (
     <V4Drawer
       onClose={onClose}
+      wide
       title={isEdit ? `编辑 MCP 服务器 · ${initial?.name ?? ""}` : "新增 MCP 服务器"}
       data-role="mcp-server-dialog"
+      closeDisabled={saving}
+      busy={saving}
       footer={
         <>
-          {isEdit ? (
-            <button type="button" className="btn sm danger" data-write="" onClick={() => void handleDelete()}>
-              <Icon name="trash" size={13} /> 删除
-            </button>
-          ) : null}
-          <span className="grow" />
-          <button type="button" className="btn sm ghost" disabled={probeBusy} onClick={() => void handleProbe()}>
-            <Icon name="wifi" size={13} /> {probeBusy ? "探测中…" : "连接探测"}
-          </button>
-          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <span className="tiny" style={{ marginRight: "auto", alignSelf: "center" }}>
+            {enabledAppCount > 0 ? `将启用 ${enabledAppCount} 个客户端` : "暂未启用任何客户端（仅保存到中心库）"}
+          </span>
+          <button type="button" className="btn" onClick={onClose} disabled={saving}>取消</button>
           <button type="button" className="btn primary" data-write="" disabled={saving} onClick={() => void handleSave()}>
             <Icon name="check" size={13} /> {saving ? "保存中…" : "保存"}
           </button>
         </>
       }
     >
-      <div className="v4-form-grid" style={{ gap: 12 }}>
-        <label className="field">
-          <span>名称</span>
-          <input value={name} placeholder="例如 filesystem-server" onChange={(e) => { setName(e.target.value); setErrors({}); }} />
-          {errors.name ? <span className="tiny" style={{ color: "var(--rhea-danger, #ef4444)" }}>{errors.name}</span> : null}
-        </label>
+      <div className="stack">
+        <div className="grid cols-2">
+          <label className="field">
+            <span>名称</span>
+            <input
+              value={name}
+              placeholder="例如 github"
+              onChange={(e) => handleNameChange(e.target.value)}
+            />
+            {errors.name ? <span className="tiny" style={{ color: "var(--destructive)" }}>{errors.name}</span> : null}
+          </label>
+          <label className="field">
+            <span>服务器 ID（写入各客户端配置的键名）</span>
+            <input
+              value={id}
+              placeholder="小写字母 / 数字 / 连字符"
+              onChange={(e) => {
+                setId(e.target.value);
+                setIdTouched(true);
+                setErrors({});
+              }}
+            />
+            {errors.id ? <span className="tiny" style={{ color: "var(--destructive)" }}>{errors.id}</span> : null}
+          </label>
+        </div>
+
         <label className="field">
           <span>描述（可选）</span>
-          <input value={description} placeholder="这个 MCP 服务提供什么能力" onChange={(e) => setDescription(e.target.value)} />
+          <input value={description} placeholder="这个 MCP 服务器提供什么能力" onChange={(e) => setDescription(e.target.value)} />
         </label>
-      </div>
 
-      <div className="tabs" role="tablist" style={{ margin: "12px 0" }}>
-        <button type="button" role="tab" className={`tab ${mode === "form" ? "on" : ""}`} onClick={() => setMode("form")}>表单</button>
-        <button type="button" role="tab" className={`tab ${mode === "json" ? "on" : ""}`} onClick={() => { setMode("json"); setJsonText(jsonTextOf(conn, false)); }}>JSON</button>
-      </div>
+        <div className="tabs" role="tablist" aria-label="编辑方式" style={{ margin: "4px 0" }}>
+          <button type="button" role="tab" aria-selected={mode === "form"} className={`tab ${mode === "form" ? "on" : ""}`} onClick={() => setMode("form")}>表单</button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "json"}
+            className={`tab ${mode === "json" ? "on" : ""}`}
+            onClick={() => {
+              if (mode === "form") setJsonText(jsonTextOf(conn, false));
+              setMode("json");
+              setErrors({});
+            }}
+          >
+            JSON
+          </button>
+          <span className="grow" />
+          <button type="button" className="btn sm ghost" onClick={() => void handlePasteRecognize()}>
+            <Icon name="copy" size={12} /> 粘贴识别
+          </button>
+        </div>
 
-      {mode === "form" ? (
-        <div className="stack">
-          <div className="field">
-            <span>传输类型</span>
-            <div className="plugin-foot" style={{ gap: 6 }}>
-              {TRANSPORTS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`chip ${conn.transport === t.id ? "info" : "outline"}`}
-                  style={{ cursor: "pointer" }}
-                  onClick={() => patchConn({ transport: t.id })}
-                >
-                  {t.label}
-                </button>
-              ))}
+        {mode === "form" ? (
+          <div className="stack">
+            <div className="field">
+              <span>传输类型</span>
+              <div className="plugin-foot" style={{ gap: 6 }}>
+                {TRANSPORTS.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`chip ${conn.transport === t.id ? "info" : "outline"}`}
+                    style={{ cursor: "pointer" }}
+                    onClick={() => patchConn({ transport: t.id })}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {conn.transport === "stdio" ? (
+              <>
+                <label className="field">
+                  <span>启动命令</span>
+                  <input value={conn.command} placeholder="例如 npx" onChange={(e) => patchConn({ command: e.target.value })} />
+                  {errors.command ? <span className="tiny" style={{ color: "var(--destructive)" }}>{errors.command}</span> : null}
+                </label>
+                <label className="field">
+                  <span>参数（空格分隔，含空格的参数请用 JSON 页签编辑）</span>
+                  <input
+                    value={conn.args.join(" ")}
+                    placeholder="例如 -y @modelcontextprotocol/server-filesystem /path"
+                    onChange={(e) => patchConn({ args: e.target.value.split(/\s+/).filter(Boolean) })}
+                  />
+                </label>
+                <KeyValueEditor
+                  kind="env"
+                  label="环境变量"
+                  rows={envRows}
+                  onUpdate={updateRow}
+                  onAdd={addRow}
+                  onRemove={removeRow}
+                />
+              </>
+            ) : (
+              <>
+                <label className="field">
+                  <span>服务地址</span>
+                  <input
+                    value={conn.url}
+                    placeholder={conn.transport === "sse" ? "https://example.com/sse" : "https://example.com/mcp"}
+                    onChange={(e) => patchConn({ url: e.target.value })}
+                  />
+                  {errors.url ? <span className="tiny" style={{ color: "var(--destructive)" }}>{errors.url}</span> : null}
+                </label>
+                <KeyValueEditor
+                  kind="headers"
+                  label="HTTP Header"
+                  rows={headerRows}
+                  onUpdate={updateRow}
+                  onAdd={addRow}
+                  onRemove={removeRow}
+                />
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="stack">
+            <label className="field">
+              <span>JSON 配置（env / headers 的凭据以占位符展示，保存时自动换回原值）</span>
+              <textarea
+                rows={14}
+                spellCheck={false}
+                value={jsonText}
+                onChange={(e) => {
+                  setJsonText(e.target.value);
+                  setErrors({});
+                }}
+                style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: 12, lineHeight: 1.55 }}
+              />
+              {errors.json ? <span className="tiny" style={{ color: "var(--destructive)" }}>{errors.json}</span> : null}
+            </label>
+            <div className="notice">
+              支持直接粘贴 <b>mcpServers</b>、Codex 的 <b>mcp_servers</b>（JSON）、OpenCode 的 <b>mcp</b> 或单个服务器对象；
+              也可以点右上角「粘贴识别」自动填回表单。
             </div>
           </div>
+        )}
 
-          {conn.transport === "stdio" ? (
-            <>
-              <label className="field">
-                <span>启动命令</span>
-                <input value={conn.command} placeholder="例如 npx" onChange={(e) => patchConn({ command: e.target.value })} />
-                {errors.command ? <span className="tiny" style={{ color: "var(--rhea-danger, #ef4444)" }}>{errors.command}</span> : null}
-              </label>
-              <label className="field">
-                <span>参数（空格分隔）</span>
-                <input
-                  value={conn.args.join(" ")}
-                  placeholder="例如 -y @modelcontextprotocol/server-filesystem"
-                  onChange={(e) => patchConn({ args: e.target.value.split(/\s+/).filter(Boolean) })}
-                />
-              </label>
-              <KeyValueEditor
-                kind="env"
-                label="环境变量"
-                rows={envRows}
-                onUpdate={updateRow}
-                onAdd={addRow}
-                onRemove={removeRow}
-              />
-            </>
-          ) : (
-            <>
-              <label className="field">
-                <span>服务地址</span>
-                <input value={conn.url} placeholder="https://example.com/sse" onChange={(e) => patchConn({ url: e.target.value })} />
-                {errors.url ? <span className="tiny" style={{ color: "var(--rhea-danger, #ef4444)" }}>{errors.url}</span> : null}
-              </label>
-              <KeyValueEditor
-                kind="headers"
-                label="HTTP Header"
-                rows={headerRows}
-                onUpdate={updateRow}
-                onAdd={addRow}
-                onRemove={removeRow}
-              />
-            </>
-          )}
+        <div className="field">
+          <span>启用客户端（保存时写入对应客户端的 MCP 配置）</span>
+          <div className="plugin-foot" style={{ gap: 6 }}>
+            {appInfos.map((info) => {
+              const key = info.app as McpAppKey;
+              const on = Boolean(apps[key]);
+              return (
+                <button
+                  key={info.app}
+                  type="button"
+                  className={`chip ${on ? "info" : "outline"}`}
+                  style={{ cursor: info.available ? "pointer" : "not-allowed", opacity: info.available ? 1 : 0.5 }}
+                  title={info.available ? info.path : `${info.path}（未检测到该客户端目录）`}
+                  aria-pressed={on}
+                  disabled={!info.available}
+                  onClick={() => toggleApp(key)}
+                >
+                  {on ? <Icon name="check" size={11} /> : null}
+                  {info.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      ) : (
-        <label className="field">
-          <span>JSON 配置（env / headers 凭据以占位符展示）</span>
-          <textarea
-            rows={14}
-            spellCheck={false}
-            value={jsonText}
-            onChange={(e) => setJsonText(e.target.value)}
-            style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: 12, lineHeight: 1.55 }}
-          />
-          {errors.command ? <span className="tiny" style={{ color: "var(--rhea-danger, #ef4444)" }}>{errors.command}</span> : null}
-        </label>
-      )}
 
-      {probe ? (
-        <div className={`notice ${probe.reachable ? "ok" : "bad"}`} data-role="mcp-probe-result">
-          <b>{probe.reachable ? "探测可达" : "探测不可达"}</b>
-          <span className="tiny mono" style={{ marginLeft: 8 }}>{probe.target}</span>
-          <div className="tiny" style={{ marginTop: 4 }}>{probe.detail}</div>
+        <div className="grid cols-3">
+          <label className="field">
+            <span>主页（可选）</span>
+            <input value={homepage} placeholder="https://…" onChange={(e) => setHomepage(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>文档（可选）</span>
+            <input value={docs} placeholder="https://…" onChange={(e) => setDocs(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>标签（逗号分隔）</span>
+            <input value={tagsText} placeholder="files, local" onChange={(e) => setTagsText(e.target.value)} />
+          </label>
         </div>
-      ) : null}
+      </div>
     </V4Drawer>
   );
 }
@@ -338,7 +483,7 @@ function KeyValueEditor({ kind, label, rows, onUpdate, onAdd, onRemove }: KeyVal
       <span>{label}</span>
       <div className="stack" style={{ gap: 6 }}>
         {rows.map((row, i) => (
-          <div className="kv" key={i} style={{ gap: 6 }}>
+          <div className="kv" key={i} style={{ gap: 6, borderTop: 0, padding: 0 }}>
             <input
               aria-label={`${label}键 ${i + 1}`}
               placeholder="键"
@@ -356,7 +501,7 @@ function KeyValueEditor({ kind, label, rows, onUpdate, onAdd, onRemove }: KeyVal
             </button>
           </div>
         ))}
-        <button type="button" className="btn sm ghost" onClick={() => onAdd(kind)}>
+        <button type="button" className="btn sm ghost" onClick={() => onAdd(kind)} style={{ alignSelf: "flex-start" }}>
           <Icon name="plus" size={12} /> 新增一行
         </button>
       </div>

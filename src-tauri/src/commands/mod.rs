@@ -87,6 +87,9 @@ pub use sessions_handlers::*;
 #[path = "skills.rs"]
 mod skills_handlers;
 pub use skills_handlers::*;
+// 配置与接入三中心（MCP / Skills / 插件）：cc-switch 三页移植的桌面命令。
+mod center_handlers;
+pub use center_handlers::*;
 #[path = "trae.rs"]
 mod trae_handlers;
 pub use trae_handlers::*;
