@@ -85,7 +85,7 @@ export function PluginsCenterPanel() {
   const marketplaces = listing?.marketplaces ?? [];
   const cliAvailable = listing?.cliAvailable ?? false;
 
-  const catalogEntries = (catalog?.entries ?? []).filter((entry) => entry.installable || !entry.installed);
+  const catalogEntries = (catalog?.entries ?? []).filter((entry) => !entry.installed);
 
   async function runAction(
     key: string,
@@ -95,7 +95,9 @@ export function PluginsCenterPanel() {
     setBusy(key);
     try {
       const outcome = await action();
-      if (outcome.changed) toast(outcome.message ?? fallback);
+      if (outcome.needsConfiguration) {
+        toast(`${outcome.message ?? fallback}，但还需要在插件配置里启用或完成配置`);
+      } else if (outcome.changed) toast(outcome.message ?? fallback);
       else toast(outcome.message ?? "操作未完成：CLI 返回了未变更结果");
       await load(app, true);
     } catch (e) {
@@ -253,7 +255,7 @@ export function PluginsCenterPanel() {
                           disabled={!cliAvailable || busy === `toggle:${entry.id}`}
                           onChange={() => handleToggle(entry, !entry.enabled)}
                         />
-                        {entry.updateAvailable && listing.supportsUpdate ? (
+                        {listing.supportsUpdate ? (
                           <button
                             type="button"
                             className="btn sm"

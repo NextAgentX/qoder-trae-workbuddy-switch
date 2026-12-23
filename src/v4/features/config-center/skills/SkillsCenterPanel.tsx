@@ -18,6 +18,7 @@ import {
   skillCenterDeleteBackup,
   skillCenterDeleteRepoToken,
   skillCenterDiscover,
+  skillCenterDiscoverRepo,
   skillCenterImportUnmanaged,
   skillCenterInstall,
   skillCenterInstallSh,
@@ -25,6 +26,7 @@ import {
   skillCenterList,
   skillCenterMigrateStorage,
   skillCenterMissing,
+  skillCenterOpenDir,
   skillCenterRefreshMetadata,
   skillCenterRemoveMissing,
   skillCenterRemoveRepo,
@@ -111,6 +113,7 @@ export function SkillsCenterPanel() {
   const [branchInput, setBranchInput] = useState("");
   const [repoBusy, setRepoBusy] = useState(false);
   const [installingKey, setInstallingKey] = useState<string | null>(null);
+  const [discoverRepoBusy, setDiscoverRepoBusy] = useState<string | null>(null);
 
   // skills.sh 页状态
   const [shQuery, setShQuery] = useState("");
@@ -137,6 +140,9 @@ export function SkillsCenterPanel() {
   const [tokenHost, setTokenHost] = useState("github.com");
   const [tokenValue, setTokenValue] = useState("");
   const [tokenBusy, setTokenBusy] = useState(false);
+  // 恢复备份时选择要同时启用的目标客户端（对应 cc-switch SkillRestoreDialog）
+  const [restoreTarget, setRestoreTarget] = useState<SkillBackupEntry | null>(null);
+  const [restoreApp, setRestoreApp] = useState<string>("");
 
   const skills = data?.skills ?? [];
   const appInfos = data?.appInfos ?? [];
@@ -356,7 +362,7 @@ export function SkillsCenterPanel() {
   async function handleAddRepo() {
     const source = repoInput.trim();
     if (!source) {
-      toast("请填写仓库，例如 owner/repo 或 GitHub 链接");
+      toast("请填写仓库，例如 owner/repo 或 https://gitlab.com/group/repo");
       return;
     }
     setRepoBusy(true);
@@ -500,17 +506,55 @@ export function SkillsCenterPanel() {
 
   // ─── 备份 / 存储 / 缺失记录 / 仓库令牌 动作 ──────────────────────────────────
 
-  async function handleRestoreBackup(entry: SkillBackupEntry) {
-    if (!window.confirm(`确认从备份恢复 Skill「${entry.skill.name}」？`)) return;
+  async function handleConfirmRestore() {
+    const entry = restoreTarget;
+    if (!entry) return;
+    const targetApp = restoreApp.trim() || undefined;
     setBackupBusy(`restore:${entry.backupId}`);
     try {
-      const restored = await skillCenterRestoreBackup(entry.backupId);
-      toast(`已恢复「${restored.name}」，到已安装矩阵勾选要启用的客户端`);
+      const restored = await skillCenterRestoreBackup(entry.backupId, targetApp);
+      const appLabel = targetApp ? appInfos.find((info) => info.app === targetApp)?.label ?? targetApp : "";
+      toast(
+        appLabel
+          ? `已恢复「${restored.name}」并对 ${appLabel} 启用`
+          : `已恢复「${restored.name}」，到已安装矩阵勾选要启用的客户端`,
+      );
+      setRestoreTarget(null);
+      setRestoreApp("");
       await reload();
     } catch (e) {
       toast(`恢复备份失败：${asError(e)}`);
     } finally {
       setBackupBusy(null);
+    }
+  }
+
+  async function handleDiscoverRepo(repo: SkillRepo) {
+    const key = `${repo.host ?? ""}:${repo.owner}/${repo.name}`;
+    setDiscoverRepoBusy(key);
+    try {
+      const result = await skillCenterDiscoverRepo(repo.owner, repo.name);
+      setDiscovery((prev) => {
+        const merged = [...(prev?.skills ?? [])];
+        for (const skill of result.skills) {
+          if (!merged.some((item) => item.key === skill.key)) merged.push(skill);
+        }
+        return { skills: merged, failures: result.failures };
+      });
+      if (result.failures.length > 0) toast(`该仓库发现失败：${result.failures[0].error}`);
+      else toast(`该仓库发现 ${result.skills.length} 个可安装 Skill`);
+    } catch (e) {
+      toast(`发现仓库失败：${asError(e)}`);
+    } finally {
+      setDiscoverRepoBusy(null);
+    }
+  }
+
+  async function handleOpenDir(target: "store" | "skills_root" | "skill" = "store", directory?: string) {
+    try {
+      await skillCenterOpenDir(target, directory);
+    } catch (e) {
+      toast(`打开目录失败：${asError(e)}`);
     }
   }
 
@@ -914,7 +958,7 @@ export function SkillsCenterPanel() {
                 <Icon name="globe" size={13} />
                 <input
                   value={repoInput}
-                  placeholder="owner/repo 或 GitHub 链接（可带 @branch）"
+                  placeholder="owner/repo、GitHub 或 GitLab 仓库链接（可带 @branch）"
                   aria-label="仓库地址"
                   onChange={(e) => setRepoInput(e.target.value)}
                 />
@@ -944,30 +988,45 @@ export function SkillsCenterPanel() {
               {repos.length === 0 ? (
                 <div className="notice">尚未配置仓库。添加 `owner/repo`（如 anthropics/skills）后即可发现其中的 Skill。</div>
               ) : (
-                repos.map((repo) => (
-                  <div key={`${repo.owner}/${repo.name}`} className="kv" style={{ padding: "7px 0" }}>
-                    <Switch
-                      on={repo.enabled}
-                      label={`启用仓库 ${repo.owner}/${repo.name}`}
-                      disabled={repoBusy}
-                      onChange={() => void handleToggleRepo(repo, !repo.enabled)}
-                    />
-                    <span className="mono" style={{ fontWeight: 600 }}>{repo.owner}/{repo.name}</span>
-                    <Chip outline>{repo.branch}</Chip>
-                    {!repo.enabled ? <Chip>已停用</Chip> : null}
-                    <button
-                      type="button"
-                      className="btn sm ghost"
-                      style={{ marginLeft: "auto" }}
-                      aria-label={`移除仓库 ${repo.owner}/${repo.name}`}
-                      data-write=""
-                      disabled={repoBusy}
-                      onClick={() => void handleRemoveRepo(repo)}
-                    >
-                      <Icon name="trash" size={13} />
-                    </button>
-                  </div>
-                ))
+                repos.map((repo) => {
+                  const repoKey = `${repo.host ?? ""}:${repo.owner}/${repo.name}`;
+                  const repoLabel = `${repo.host ? `${repo.host}/` : ""}${repo.owner}/${repo.name}`;
+                  return (
+                    <div key={repoKey} className="kv" style={{ padding: "7px 0" }}>
+                      <Switch
+                        on={repo.enabled}
+                        label={`启用仓库 ${repoLabel}`}
+                        disabled={repoBusy}
+                        onChange={() => void handleToggleRepo(repo, !repo.enabled)}
+                      />
+                      <span className="mono" style={{ fontWeight: 600 }}>{repoLabel}</span>
+                      <Chip outline>{repo.branch}</Chip>
+                      {!repo.enabled ? <Chip>已停用</Chip> : null}
+                      <span style={{ marginLeft: "auto", display: "inline-flex", gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          title="只发现这个仓库里的 Skill"
+                          aria-label={`发现仓库 ${repoLabel}`}
+                          disabled={repoBusy || !repo.enabled || discoverRepoBusy !== null}
+                          onClick={() => void handleDiscoverRepo(repo)}
+                        >
+                          <Icon name="search" size={13} /> {discoverRepoBusy === repoKey ? "发现中…" : "发现"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          aria-label={`移除仓库 ${repoLabel}`}
+                          data-write=""
+                          disabled={repoBusy}
+                          onClick={() => void handleRemoveRepo(repo)}
+                        >
+                          <Icon name="trash" size={13} />
+                        </button>
+                      </span>
+                    </div>
+                  );
+                })
               )}
             </div>
 
@@ -978,7 +1037,7 @@ export function SkillsCenterPanel() {
                   <Icon name="globe" size={13} />
                   <input
                     value={tokenHost}
-                    placeholder="主机，如 github.com"
+                    placeholder="主机，如 github.com 或 gitlab.com"
                     aria-label="仓库主机"
                     onChange={(e) => setTokenHost(e.target.value)}
                   />
@@ -1142,6 +1201,14 @@ export function SkillsCenterPanel() {
                 </span>
                 <Chip outline>{storageLocation === "unified" ? "统一目录 ~/.agents/skills" : "应用数据目录"}</Chip>
                 <span className="grow" />
+                <button
+                  type="button"
+                  className="btn sm ghost"
+                  data-role="skills-open-dir"
+                  onClick={() => void handleOpenDir("store")}
+                >
+                  <Icon name="external" size={13} /> 打开目录
+                </button>
                 <span className="seg" role="group" aria-label="Skill 存储位置">
                   <button
                     type="button"
@@ -1221,7 +1288,10 @@ export function SkillsCenterPanel() {
                         className="btn sm"
                         data-write=""
                         disabled={backupBusy !== null}
-                        onClick={() => void handleRestoreBackup(entry)}
+                        onClick={() => {
+                          setRestoreTarget(entry);
+                          setRestoreApp("");
+                        }}
                       >
                         {backupBusy === `restore:${entry.backupId}` ? "恢复中…" : "恢复"}
                       </button>
@@ -1289,6 +1359,72 @@ export function SkillsCenterPanel() {
             ) : null}
             <div className="notice">
               安装后的 Skill 会存入中心库；到「已安装」页签的矩阵里勾选要启用的客户端即可投影过去。
+            </div>
+          </div>
+        </V4Drawer>
+      ) : null}
+
+      {restoreTarget ? (
+        <V4Drawer
+          title={`从备份恢复：${restoreTarget.skill.name}`}
+          onClose={() => {
+            if (backupBusy !== null) return;
+            setRestoreTarget(null);
+            setRestoreApp("");
+          }}
+          data-role="skill-restore-dialog"
+          closeDisabled={backupBusy !== null}
+          busy={backupBusy !== null}
+          footer={
+            <>
+              <button type="button" className="btn" disabled={backupBusy !== null} onClick={() => setRestoreTarget(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                data-write=""
+                disabled={backupBusy !== null}
+                onClick={() => void handleConfirmRestore()}
+              >
+                {backupBusy?.startsWith("restore:") ? "恢复中…" : "确认恢复"}
+              </button>
+            </>
+          }
+        >
+          <div className="stack">
+            <div className="tiny">
+              备份时间：{new Date(restoreTarget.createdAt * 1000).toLocaleString()} · 目录：
+              <span className="mono">{restoreTarget.skill.directory}</span>
+            </div>
+            <div className="card-sub" style={{ marginBottom: 0 }}>恢复后同时启用的客户端（可选一个）</div>
+            <div className="stack" role="radiogroup" aria-label="恢复后启用的客户端">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={restoreApp === ""}
+                className={`btn sm${restoreApp === "" ? "" : " ghost"}`}
+                style={{ justifyContent: "flex-start" }}
+                onClick={() => setRestoreApp("")}
+              >
+                不指定（只恢复到主副本，稍后在矩阵里勾选）
+              </button>
+              {appInfos.map((info) => (
+                <button
+                  key={info.app}
+                  type="button"
+                  role="radio"
+                  aria-checked={restoreApp === info.app}
+                  className={`btn sm${restoreApp === info.app ? "" : " ghost"}`}
+                  style={{ justifyContent: "flex-start" }}
+                  onClick={() => setRestoreApp(info.app)}
+                >
+                  {info.label}
+                </button>
+              ))}
+            </div>
+            <div className="tiny">
+              恢复后 Skill 会重新纳入中心库；若指定了客户端，会立即投影到该客户端并对它启用。
             </div>
           </div>
         </V4Drawer>

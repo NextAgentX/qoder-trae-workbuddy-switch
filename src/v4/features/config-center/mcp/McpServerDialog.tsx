@@ -60,10 +60,90 @@ const ALL_APP_KEYS: McpAppKey[] = [
   "kimi",
   "codebuddy",
   "mcode",
+  "hermes",
+  "workbuddy",
   "pi",
   "omp",
   "zcode",
+  "qoder",
 ];
+
+/** 快捷模板 —— 移植 cc-switch `config/mcpPresets.ts`（仅新建时可选）。 */
+interface McpPreset {
+  id: string;
+  tags: string[];
+  description: string;
+  homepage: string;
+  docs: string;
+  connection: McpDraftConnection;
+}
+
+function presetNpx(packageName: string, extraArgs: string[] = []): McpDraftConnection {
+  const windows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+  return {
+    transport: "stdio",
+    command: windows ? "cmd" : "npx",
+    args: windows ? ["/c", "npx", ...extraArgs, packageName] : [...extraArgs, packageName],
+    env: [],
+    url: "",
+    headers: [],
+  };
+}
+
+function presetUvx(packageName: string): McpDraftConnection {
+  return { transport: "stdio", command: "uvx", args: [packageName], env: [], url: "", headers: [] };
+}
+
+const MCP_PRESETS: McpPreset[] = [
+  {
+    id: "fetch",
+    tags: ["stdio", "http", "web"],
+    description: "通用 HTTP 请求工具，支持 GET/POST 等 HTTP 方法，适合快速请求接口/抓取网页数据",
+    homepage: "https://github.com/modelcontextprotocol/servers",
+    docs: "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+    connection: presetUvx("mcp-server-fetch"),
+  },
+  {
+    id: "time",
+    tags: ["stdio", "time", "utility"],
+    description: "时间查询工具，提供当前时间、时区转换、日期计算等功能",
+    homepage: "https://github.com/modelcontextprotocol/servers",
+    docs: "https://github.com/modelcontextprotocol/servers/tree/main/src/time",
+    connection: presetUvx("mcp-server-time"),
+  },
+  {
+    id: "memory",
+    tags: ["stdio", "memory", "graph"],
+    description: "知识图谱记忆系统，支持存储实体、关系和观察，让 AI 记住对话中的重要信息",
+    homepage: "https://github.com/modelcontextprotocol/servers",
+    docs: "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
+    connection: presetNpx("@modelcontextprotocol/server-memory", ["-y"]),
+  },
+  {
+    id: "sequential-thinking",
+    tags: ["stdio", "thinking", "reasoning"],
+    description: "顺序思考工具，帮助 AI 将复杂问题分解为多个步骤，逐步深入思考",
+    homepage: "https://github.com/modelcontextprotocol/servers",
+    docs: "https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking",
+    connection: presetNpx("@modelcontextprotocol/server-sequential-thinking", ["-y"]),
+  },
+  {
+    id: "context7",
+    tags: ["stdio", "docs", "search"],
+    description: "Context7 文档搜索工具，提供最新的库文档和代码示例，配置 key 会有更高限额",
+    homepage: "https://context7.com",
+    docs: "https://github.com/upstash/context7/blob/master/README.md",
+    connection: presetNpx("@upstash/context7-mcp", ["-y"]),
+  },
+];
+
+const PRESET_LABELS: Record<string, string> = {
+  fetch: "网页抓取",
+  time: "时间",
+  memory: "记忆图谱",
+  "sequential-thinking": "循序思考",
+  context7: "Context7 文档",
+};
 
 function emptyApps(): McpApps {
   const out = {} as McpApps;
@@ -118,6 +198,7 @@ export function McpServerDialog({
   const [jsonText, setJsonText] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [template, setTemplate] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -133,11 +214,32 @@ export function McpServerDialog({
     setMode("form");
     setJsonText("");
     setErrors({});
+    setTemplate(null);
   }, [open, initial]);
 
   const isEdit = Boolean(initial);
   const otherIds = existingIds.filter((item) => item !== initial?.id);
   const otherNames = existingNames.filter((item) => item !== initial?.name);
+
+  /** 选择快捷模板：填名称 / 连接 / 元信息，与 cc-switch `pickTemplate` 一致。 */
+  function pickPreset(preset: McpPreset) {
+    const nextName = uniqueId(preset.id, existingIds);
+    setTemplate(preset.id);
+    setName(nextName);
+    setIdTouched(false);
+    setConn({
+      ...preset.connection,
+      args: [...preset.connection.args],
+      env: [...preset.connection.env],
+      headers: [...preset.connection.headers],
+    });
+    setTagsText(preset.tags.join(", "));
+    setDescription(preset.description);
+    setHomepage(preset.homepage);
+    setDocs(preset.docs);
+    setMode("form");
+    setErrors({});
+  }
 
   function patchConn(patch: Partial<McpDraftConnection>) {
     setConn((prev) => ({ ...prev, ...patch }));
@@ -285,6 +387,28 @@ export function McpServerDialog({
       }
     >
       <div className="stack">
+        {!isEdit ? (
+          <div className="field">
+            <span>快捷模板</span>
+            <div className="plugin-foot" style={{ gap: 6 }} role="group" aria-label="MCP 快捷模板">
+              {MCP_PRESETS.map((preset) => (
+                <span key={preset.id} title={preset.description}>
+                  <button
+                    type="button"
+                    className={`chip ${template === preset.id ? "info" : "outline"}`}
+                    style={{ cursor: "pointer" }}
+                    aria-pressed={template === preset.id}
+                    data-role={`mcp-preset-${preset.id}`}
+                    disabled={saving}
+                    onClick={() => pickPreset(preset)}
+                  >
+                    {PRESET_LABELS[preset.id] ?? preset.id}
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : null}
         <div className="grid cols-2">
           <label className="field">
             <span>名称</span>

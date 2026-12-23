@@ -972,7 +972,221 @@ async fn fetch_raw(
 }
 
 fn github_auth_token() -> Option<String> {
-    get_repo_token("github.com")
+    get_repo_token(GITHUB_HOST)
+}
+
+// ---------------------------------------------------------------------------
+// GitLab 访问（cc-switch 的 GitLab 仓库支持：host 非 github.com 即按 GitLab API v4）
+// ---------------------------------------------------------------------------
+
+/// 未写 host 时按 github.com 处理（与 cc-switch `repo.host` 语义一致）。
+fn effective_repo_host(host: Option<&str>) -> String {
+    match host.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) => h.to_ascii_lowercase(),
+        None => GITHUB_HOST.to_string(),
+    }
+}
+
+/// GitLab 实例主机名：可带端口（`gitlab.com`、`git.example.com:8443`），不能是 github.com。
+fn is_valid_gitlab_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host != GITHUB_HOST
+        && host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.starts_with('-')
+        && !host.ends_with('-')
+        && !host.contains("..")
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+}
+
+/// GitLab 分组路径：`group` 或 `group/subgroup/...`，每段与 GitLab 自身规则一致。
+fn valid_gitlab_namespace(owner: &str) -> bool {
+    !owner.is_empty() && owner.split('/').all(valid_segment)
+}
+
+fn repo_coords_ok_for(host: &str, owner: &str, name: &str) -> bool {
+    if host == GITHUB_HOST {
+        repo_coords_ok(owner, name)
+    } else {
+        is_valid_gitlab_host(host) && valid_gitlab_namespace(owner) && valid_segment(name)
+    }
+}
+
+fn repo_web_url(host: &str, owner: &str, name: &str) -> String {
+    format!("https://{host}/{owner}/{name}")
+}
+
+fn repo_auth_token(host: &str) -> Option<String> {
+    get_repo_token(host)
+}
+
+fn gitlab_project_id(owner: &str, repo: &str) -> String {
+    urlencoding::encode(&format!("{owner}/{repo}")).into_owned()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+async fn gitlab_fetch_tree(
+    host: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<Vec<GitHubTreeEntry>, String> {
+    let client = http_client()?;
+    let project = gitlab_project_id(owner, repo);
+    let token = repo_auth_token(host);
+    let mut out = Vec::new();
+    for page in 1..=20 {
+        let url = format!(
+            "https://{host}/api/v4/projects/{project}/repository/tree?ref={}&recursive=true&per_page=100&page={page}",
+            urlencoding::encode(branch)
+        );
+        let mut request = client.get(&url).header("Accept", "application/json");
+        if let Some(token) = &token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let resp = request
+            .send()
+            .await
+            .map_err(|e| format!("连接 {host} 失败：{e}"))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(format!(
+                "仓库或分支不存在（{owner}/{repo}@{branch}）；若是私有仓库，请先在仓库管理里为 {host} 设置访问令牌"
+            ));
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(format!(
+                "访问 {host} 被拒绝（HTTP {}）：请检查仓库是否私有以及访问令牌是否正确",
+                status.as_u16()
+            ));
+        }
+        if !status.is_success() {
+            return Err(format!("{host} API 返回 HTTP {}", status.as_u16()));
+        }
+        let items: Vec<Value> = resp
+            .json()
+            .await
+            .map_err(|e| format!("解析 {host} 响应失败：{e}"))?;
+        if items.is_empty() {
+            break;
+        }
+        for item in &items {
+            let Some(path) = item.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("blob");
+            out.push(GitHubTreeEntry {
+                path: path.to_string(),
+                kind: if kind == "tree" { "tree".into() } else { "blob".into() },
+                sha: String::new(),
+            });
+        }
+        if items.len() < 100 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+async fn fetch_repo_tree(
+    host: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<Vec<GitHubTreeEntry>, String> {
+    if host == GITHUB_HOST {
+        fetch_tree(owner, repo, branch).await
+    } else {
+        gitlab_fetch_tree(host, owner, repo, branch).await
+    }
+}
+
+/// 分支不存在时回退 `master`（仅当配置的分支是 `main` / 空）。
+async fn fetch_repo_tree_with_fallback(
+    host: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<(Vec<GitHubTreeEntry>, String), String> {
+    if host == GITHUB_HOST {
+        return fetch_tree_with_fallback(owner, repo, branch).await;
+    }
+    match fetch_repo_tree(host, owner, repo, branch).await {
+        Ok(tree) => Ok((tree, branch.to_string())),
+        Err(err) if branch == "main" => match fetch_repo_tree(host, owner, repo, "master").await {
+            Ok(tree) => Ok((tree, "master".to_string())),
+            Err(_) => Err(err),
+        },
+        Err(err) => Err(err),
+    }
+}
+
+/// 按主机读取仓库内单个文件：GitHub 走 raw / contents 接口，GitLab 走 files/raw 接口。
+async fn fetch_repo_raw(
+    client: &reqwest::Client,
+    host: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    path: &str,
+) -> Result<Vec<u8>, String> {
+    if host == GITHUB_HOST {
+        let token = repo_auth_token(GITHUB_HOST);
+        return fetch_raw(client, owner, repo, branch, path, token.as_deref()).await;
+    }
+    let token = repo_auth_token(host);
+    let url = format!(
+        "https://{host}/api/v4/projects/{}/repository/files/{}/raw?ref={}",
+        gitlab_project_id(owner, repo),
+        urlencoding::encode(path).into_owned(),
+        urlencoding::encode(branch)
+    );
+    let mut request = client.get(&url);
+    if let Some(token) = &token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| format!("下载 {path} 失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载 {path} 失败：HTTP {}", resp.status().as_u16()));
+    }
+    Ok(resp.bytes().await.map_err(|e| e.to_string())?.to_vec())
+}
+
+fn skill_md_path(source_path: &str) -> String {
+    let trimmed = source_path.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        "SKILL.md".to_string()
+    } else {
+        format!("{trimmed}/SKILL.md")
+    }
+}
+
+/// GitLab 树接口不给 blob sha：用远端 `SKILL.md` 内容的 sha256 作为可比较的远端版本指纹。
+async fn remote_md_sha256(
+    client: &reqwest::Client,
+    host: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    source_path: &str,
+) -> Option<String> {
+    let md_path = skill_md_path(source_path);
+    fetch_repo_raw(client, host, owner, repo, branch, &md_path)
+        .await
+        .ok()
+        .map(|bytes| format!("sha256:{}", sha256_hex(&bytes)))
 }
 
 /// 找到仓库里所有的 `SKILL.md`（返回 (目录全路径, 目录名, blob sha)）。
@@ -1009,28 +1223,31 @@ fn repo_coords_ok(owner: &str, name: &str) -> bool {
 // 发现
 // ---------------------------------------------------------------------------
 
-async fn discover_repo(owner: &str, name: &str, branch: &str) -> Result<Vec<DiscoverableSkill>, String> {
-    let (tree, branch) = fetch_tree_with_fallback(owner, name, branch).await?;
+async fn discover_repo(host: &str, owner: &str, name: &str, branch: &str) -> Result<Vec<DiscoverableSkill>, String> {
+    let (tree, branch) = fetch_repo_tree_with_fallback(host, owner, name, branch).await?;
     let entries = find_skill_md_entries(&tree);
     let client = http_client()?;
-    let token = github_auth_token();
     let mut skills = Vec::new();
+    let web_url = repo_web_url(host, owner, name);
+    let stored_host = (host != GITHUB_HOST).then(|| host.to_string());
     for chunk in entries.iter().take(120).collect::<Vec<_>>().chunks(6) {
         let jobs = chunk.iter().map(|(parent, dir, _sha)| {
             let client = client.clone();
+            let host = host.to_string();
             let owner = owner.to_string();
             let name = name.to_string();
             let branch = branch.clone();
             let parent = parent.clone();
             let dir = dir.clone();
-            let token = token.clone();
+            let web_url = web_url.clone();
+            let stored_host = stored_host.clone();
             async move {
                 let md_path = if parent.is_empty() {
                     "SKILL.md".to_string()
                 } else {
                     format!("{parent}/SKILL.md")
                 };
-                let raw = fetch_raw(&client, &owner, &name, &branch, &md_path, token.as_deref())
+                let raw = fetch_repo_raw(&client, &host, &owner, &name, &branch, &md_path)
                     .await
                     .ok();
                 let (parsed_name, description) = raw
@@ -1038,13 +1255,13 @@ async fn discover_repo(owner: &str, name: &str, branch: &str) -> Result<Vec<Disc
                     .map(|bytes| parse_skill_md(&String::from_utf8_lossy(bytes)))
                     .unwrap_or_default();
                 DiscoverableSkill {
-                    key: format!("{owner}/{name}:{dir}"),
+                    key: format!("{owner}:{name}:{dir}"),
                     name: if parsed_name.is_empty() { dir.clone() } else { parsed_name },
                     description,
                     directory: dir,
                     source_path: Some(parent),
-                    readme_url: Some(format!("https://github.com/{owner}/{name}")),
-                    repo_host: None,
+                    readme_url: Some(web_url),
+                    repo_host: stored_host,
                     repo_owner: owner,
                     repo_name: name,
                     repo_branch: branch,
@@ -1079,7 +1296,8 @@ pub async fn discover(force_refresh: bool) -> SkillDiscoveryResult {
     let mut failures = Vec::new();
     for repo in load_repos().into_iter().filter(|r| r.enabled) {
         let branch = normalize_branch(&repo.branch);
-        match discover_repo(&repo.owner, &repo.name, &branch).await {
+        let host = effective_repo_host(repo.host.as_deref());
+        match discover_repo(&host, &repo.owner, &repo.name, &branch).await {
             Ok(mut list) => skills.append(&mut list),
             Err(error) => failures.push(SkillRepoFailure {
                 owner: repo.owner.clone(),
@@ -1098,6 +1316,36 @@ pub async fn discover(force_refresh: bool) -> SkillDiscoveryResult {
     result
 }
 
+/// 只发现单个已保存仓库（cc-switch `discover_repo_skills`）：仓库未保存或已停用返回空结果。
+pub async fn discover_single_repo(owner: &str, name: &str) -> SkillDiscoveryResult {
+    let Some(repo) = load_repos()
+        .into_iter()
+        .find(|r| r.enabled && r.owner == owner && r.name == name)
+    else {
+        return SkillDiscoveryResult {
+            skills: Vec::new(),
+            failures: Vec::new(),
+        };
+    };
+    let branch = normalize_branch(&repo.branch);
+    let host = effective_repo_host(repo.host.as_deref());
+    match discover_repo(&host, &repo.owner, &repo.name, &branch).await {
+        Ok(skills) => SkillDiscoveryResult {
+            skills,
+            failures: Vec::new(),
+        },
+        Err(error) => SkillDiscoveryResult {
+            skills: Vec::new(),
+            failures: vec![SkillRepoFailure {
+                owner: repo.owner,
+                name: repo.name,
+                branch,
+                error,
+            }],
+        },
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 仓库管理
 // ---------------------------------------------------------------------------
@@ -1106,25 +1354,56 @@ pub fn get_repos() -> Vec<SkillRepo> {
     load_repos()
 }
 
-/// 添加仓库：接受 `owner/repo`、`owner/repo@branch` 或完整 GitHub URL。
-pub fn add_repo(source: &str, branch: Option<&str>) -> Result<Vec<SkillRepo>, String> {
+/// 解析仓库来源：`owner/repo`、`owner/repo@branch`、`github.com/owner/repo`、或任意
+/// `https://<host>/<path>[@branch]`（host 非 github.com 时按 GitLab 处理，owner 可为 `group/subgroup`）。
+fn parse_repo_source(source: &str) -> Result<(String, String, String, Option<String>), String> {
     let raw = source.trim();
-    let cleaned = raw
-        .trim_start_matches("https://github.com/")
-        .trim_start_matches("http://github.com/")
-        .trim_start_matches("github.com/")
-        .trim_end_matches('/')
-        .trim_end_matches(".git");
-    let (repo_part, branch_inline) = match cleaned.split_once('@') {
-        Some((repo, branch)) => (repo, Some(branch.to_string())),
-        None => (cleaned, None),
-    };
-    let parts: Vec<&str> = repo_part.split('/').collect();
-    if parts.len() != 2 || !repo_coords_ok(parts[0], parts[1]) {
-        return Err("仓库格式应为 owner/repo（例如 anthropics/skills）".into());
+    if raw.is_empty() {
+        return Err("请填写仓库地址，例如 owner/repo 或 https://gitlab.com/group/repo".into());
     }
-    let owner = parts[0].to_string();
-    let name = parts[1].to_string();
+    // 去掉协议头；scp 形式不处理（安全边界：仅接受普通 URL）。
+    let lower = raw.to_ascii_lowercase();
+    let stripped = if lower.starts_with("https://") {
+        &raw[8..]
+    } else if lower.starts_with("http://") {
+        &raw[7..]
+    } else {
+        raw
+    };
+    let stripped = stripped.trim_end_matches('/');
+    let (repo_part, branch_inline) = match stripped.split_once('@') {
+        Some((repo, branch)) if !branch.contains('/') => (repo, Some(branch.to_string())),
+        _ => (stripped, None),
+    };
+    let cleaned = repo_part.trim_end_matches(".git").trim_end_matches('/');
+    let mut parts: Vec<&str> = cleaned.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 {
+        return Err("仓库格式应为 owner/repo（GitHub）或 https://<gitlab-host>/group/repo（GitLab）".into());
+    }
+    let first = parts[0];
+    let looks_like_host = first.contains('.') || first.contains(':') || first.eq_ignore_ascii_case("localhost");
+    let host = if looks_like_host {
+        parts.remove(0).to_ascii_lowercase()
+    } else {
+        GITHUB_HOST.to_string()
+    };
+    let name = parts[parts.len() - 1].to_string();
+    let owner = parts[..parts.len() - 1].join("/");
+    if host == GITHUB_HOST {
+        if parts.len() != 2 || !repo_coords_ok(&owner, &name) {
+            return Err("仓库格式应为 owner/repo（例如 anthropics/skills）或 GitHub 链接".into());
+        }
+    } else if !is_valid_gitlab_host(&host) || !valid_gitlab_namespace(&owner) || !valid_segment(&name) {
+        return Err(format!(
+            "GitLab 仓库格式应为 https://<实例域名>/<group>[/<subgroup>]/<repo>（当前主机：{host}）"
+        ));
+    }
+    Ok((host, owner, name, branch_inline))
+}
+
+/// 添加仓库：接受 GitHub `owner/repo` / 链接，以及 GitLab 实例完整 URL（可带 `group/subgroup`）。
+pub fn add_repo(source: &str, branch: Option<&str>) -> Result<Vec<SkillRepo>, String> {
+    let (host, owner, name, branch_inline) = parse_repo_source(source)?;
     let branch = normalize_branch(
         branch
             .map(str::to_string)
@@ -1136,11 +1415,13 @@ pub fn add_repo(source: &str, branch: Option<&str>) -> Result<Vec<SkillRepo>, St
         return Err("分支名包含非法字符".into());
     }
     let mut repos = load_repos();
-    if repos.iter().any(|r| r.owner == owner && r.name == name) {
+    if repos.iter().any(|r| {
+        effective_repo_host(r.host.as_deref()) == host && r.owner == owner && r.name == name
+    }) {
         return Err(format!("仓库 {owner}/{name} 已存在"));
     }
     repos.push(SkillRepo {
-        host: None,
+        host: (host != GITHUB_HOST).then(|| host.clone()),
         owner,
         name,
         branch,
@@ -1182,12 +1463,13 @@ pub fn toggle_repo(owner: &str, name: &str, enabled: bool) -> Result<Vec<SkillRe
 // ---------------------------------------------------------------------------
 
 async fn download_to_temp(
+    host: &str,
     owner: &str,
     repo: &str,
     branch: &str,
     source_path: &str,
 ) -> Result<(PathBuf, String), String> {
-    let tree = fetch_tree(owner, repo, branch).await?;
+    let tree = fetch_repo_tree(host, owner, repo, branch).await?;
     let prefix = if source_path.trim().is_empty() {
         String::new()
     } else {
@@ -1206,14 +1488,13 @@ async fn download_to_temp(
     fs::create_dir_all(store_root()).map_err(|e| format!("创建 Skill 存储目录失败：{e}"))?;
     let tmp = store_root().join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
     let client = http_client()?;
-    let token = github_auth_token();
     let result: Result<(), String> = async {
         for entry in &files {
             let rel = &entry.path[prefix.len()..];
             if rel.is_empty() || rel.split('/').any(|seg| seg == ".." || seg.is_empty()) {
                 continue;
             }
-            let bytes = fetch_raw(&client, owner, repo, branch, &entry.path, token.as_deref()).await?;
+            let bytes = fetch_repo_raw(&client, host, owner, repo, branch, &entry.path).await?;
             let target = tmp.join(rel);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -1267,7 +1548,8 @@ fn replace_store_dir(tmp: &Path, directory: &str) -> Result<(), String> {
 
 /// 安装仓库里发现的 Skill（`app` 给出时同时对该客户端启用）。
 pub async fn install_skill(skill: DiscoverableSkill, app: Option<String>) -> Result<AgentSkill, String> {
-    if !repo_coords_ok(&skill.repo_owner, &skill.repo_name) {
+    let host = effective_repo_host(skill.repo_host.as_deref());
+    if !repo_coords_ok_for(&host, &skill.repo_owner, &skill.repo_name) {
         return Err("仓库坐标不合法".into());
     }
     let directory = skill.directory.trim().trim_matches('/').to_string();
@@ -1276,24 +1558,26 @@ pub async fn install_skill(skill: DiscoverableSkill, app: Option<String>) -> Res
     }
     let branch = normalize_branch(&skill.repo_branch);
     let mut source_path = skill.source_path.clone().unwrap_or_default();
-    let (tmp, hash, remote_sha) = if source_path.is_empty() {
+    let tree = fetch_repo_tree(&host, &skill.repo_owner, &skill.repo_name, &branch).await?;
+    if source_path.trim().is_empty() {
         // 没有目录路径（如 skills.sh 结果）：先查树定位
-        let tree = fetch_tree(&skill.repo_owner, &skill.repo_name, &branch).await?;
-        let Some((sha, parent)) = front_matter_sha(&tree, "", &directory) else {
+        let Some((_, parent)) = front_matter_sha(&tree, "", &directory) else {
             return Err(format!(
                 "未在 {}/{}@{branch} 中找到目录 {directory}",
                 skill.repo_owner, skill.repo_name
             ));
         };
         source_path = parent;
-        let (tmp, hash) = download_to_temp(&skill.repo_owner, &skill.repo_name, &branch, &source_path).await?;
-        (tmp, hash, Some(sha))
+    }
+    // GitHub 用 SKILL.md 的 blob sha；GitLab 等无 blob sha 的主机用内容 sha256 指纹。
+    let remote_sha = if host == GITHUB_HOST {
+        front_matter_sha(&tree, &source_path, &directory).map(|(sha, _)| sha)
     } else {
-        let tree = fetch_tree(&skill.repo_owner, &skill.repo_name, &branch).await?;
-        let sha = front_matter_sha(&tree, &source_path, &directory).map(|(sha, _)| sha);
-        let (tmp, hash) = download_to_temp(&skill.repo_owner, &skill.repo_name, &branch, &source_path).await?;
-        (tmp, hash, sha)
+        let client = http_client()?;
+        remote_md_sha256(&client, &host, &skill.repo_owner, &skill.repo_name, &branch, &source_path).await
     };
+    let (tmp, hash) =
+        download_to_temp(&host, &skill.repo_owner, &skill.repo_name, &branch, &source_path).await?;
 
     let mut skills = load_skills();
     let id = format!("{}:{}:{}", skill.repo_owner, skill.repo_name, directory);
@@ -1319,7 +1603,7 @@ pub async fn install_skill(skill: DiscoverableSkill, app: Option<String>) -> Res
         },
         description,
         directory: directory.clone(),
-        repo_host: skill.repo_host.clone(),
+        repo_host: (host != GITHUB_HOST).then(|| host.clone()),
         repo_owner: Some(skill.repo_owner.clone()),
         repo_name: Some(skill.repo_name.clone()),
         repo_branch: Some(branch.clone()),
@@ -1327,7 +1611,7 @@ pub async fn install_skill(skill: DiscoverableSkill, app: Option<String>) -> Res
         readme_url: skill
             .readme_url
             .clone()
-            .or_else(|| Some(format!("https://github.com/{}/{}", skill.repo_owner, skill.repo_name))),
+            .or_else(|| Some(repo_web_url(&host, &skill.repo_owner, &skill.repo_name))),
         apps,
         installed_at: now,
         updated_at: None,
@@ -1384,7 +1668,7 @@ pub async fn install_sh_skill(skill: SkillsShSkill, app: Option<String>) -> Resu
 /// 检查全部已安装 Skill 的更新（对比远端 `SKILL.md` blob sha）。
 pub async fn check_updates() -> SkillUpdateCheckResult {
     let skills = load_skills();
-    let mut by_repo: BTreeMap<(String, String, String), Vec<AgentSkill>> = BTreeMap::new();
+    let mut by_repo: BTreeMap<(String, String, String, String), Vec<AgentSkill>> = BTreeMap::new();
     for skill in skills {
         let (Some(owner), Some(name)) = (skill.repo_owner.clone(), skill.repo_name.clone()) else {
             continue;
@@ -1393,16 +1677,24 @@ pub async fn check_updates() -> SkillUpdateCheckResult {
             continue;
         }
         let branch = normalize_branch(skill.repo_branch.as_deref().unwrap_or("main"));
-        by_repo.entry((owner, name, branch)).or_default().push(skill);
+        let host = effective_repo_host(skill.repo_host.as_deref());
+        by_repo.entry((host, owner, name, branch)).or_default().push(skill);
     }
+    let client = http_client().ok();
     let mut updates = Vec::new();
     let mut failures = Vec::new();
-    for ((owner, name, branch), repo_skills) in by_repo {
-        match fetch_tree_with_fallback(&owner, &name, &branch).await {
+    for ((host, owner, name, branch), repo_skills) in by_repo {
+        match fetch_repo_tree_with_fallback(&host, &owner, &name, &branch).await {
             Ok((tree, _)) => {
                 for skill in repo_skills {
                     let source_path = skill.source_path.clone().unwrap_or_default();
-                    let Some((remote_sha, _)) = front_matter_sha(&tree, &source_path, &skill.directory) else {
+                    let remote_sha = if host == GITHUB_HOST {
+                        front_matter_sha(&tree, &source_path, &skill.directory).map(|(sha, _)| sha)
+                    } else {
+                        let Some(client) = client.as_ref() else { continue };
+                        remote_md_sha256(client, &host, &owner, &name, &branch, &source_path).await
+                    };
+                    let Some(remote_sha) = remote_sha else {
                         continue;
                     };
                     if skill.remote_sha.as_deref() != Some(remote_sha.as_str()) {
@@ -1438,15 +1730,21 @@ pub async fn update_skill(skill_id: &str) -> Result<AgentSkill, String> {
         return Err("该 Skill 没有仓库来源，无法检查更新".into());
     };
     let branch = normalize_branch(skill.repo_branch.as_deref().unwrap_or("main"));
-    let tree = fetch_tree(&owner, &name, &branch).await?;
+    let host = effective_repo_host(skill.repo_host.as_deref());
+    let tree = fetch_repo_tree(&host, &owner, &name, &branch).await?;
     let source_path = match skill.source_path.clone() {
         Some(path) if !path.trim().is_empty() => path,
         _ => front_matter_sha(&tree, "", &skill.directory)
             .map(|(_, parent)| parent)
             .ok_or_else(|| format!("未在 {owner}/{name}@{branch} 中找到目录 {}", skill.directory))?,
     };
-    let remote_sha = front_matter_sha(&tree, &source_path, &skill.directory).map(|(sha, _)| sha);
-    let (tmp, hash) = download_to_temp(&owner, &name, &branch, &source_path).await?;
+    let remote_sha = if host == GITHUB_HOST {
+        front_matter_sha(&tree, &source_path, &skill.directory).map(|(sha, _)| sha)
+    } else {
+        let client = http_client()?;
+        remote_md_sha256(&client, &host, &owner, &name, &branch, &source_path).await
+    };
+    let (tmp, hash) = download_to_temp(&host, &owner, &name, &branch, &source_path).await?;
     replace_store_dir(&tmp, &skill.directory)?;
     let (parsed_name, description) = read_skill_md(&store_root().join(&skill.directory)).unwrap_or_default();
     let updated = &mut skills[index];
@@ -1723,10 +2021,12 @@ const REPO_TOKEN_MAX_LEN: usize = 1024;
 
 fn normalize_token_host(host: &str) -> Result<String, String> {
     let normalized = host.trim().to_ascii_lowercase();
-    if normalized == GITHUB_HOST {
+    if normalized == GITHUB_HOST || is_valid_gitlab_host(&normalized) {
         Ok(normalized)
     } else {
-        Err(format!("不支持的仓库主机：{host}（本应用仅支持 {GITHUB_HOST}）"))
+        Err(format!(
+            "不支持的仓库主机：{host}（支持 {GITHUB_HOST} 或 GitLab 实例域名，例如 gitlab.com、git.example.com:8443）"
+        ))
     }
 }
 
@@ -2242,6 +2542,51 @@ pub fn migrate_storage(target: &str) -> Result<MigrationResult, String> {
     Ok(result)
 }
 
+/// 在系统文件管理器中打开目录（cc-switch `open_cc_switch_skills_dir` / `open_skill_dir`）。
+/// `target`：`store`（Skill 主副本根）、`skills_root`（agent-skills 根）或 `skill`（配合 `directory`）。
+pub fn open_dir(target: &str, directory: Option<&str>) -> Result<(), String> {
+    let path = match target {
+        "store" => store_root(),
+        "skills_root" => skills_root(),
+        "skill" => {
+            let dir = directory
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .ok_or("缺少 Skill 目录名")?;
+            if !valid_segment(dir) {
+                return Err("Skill 目录名不合法".into());
+            }
+            store_root().join(dir)
+        }
+        _ => return Err("未知的打开目标".into()),
+    };
+    if !path.is_dir() {
+        return Err(format!("目录不存在：{}", path.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("打开目录失败：{e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("打开目录失败：{e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("打开目录失败：{e}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2280,5 +2625,50 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, "skills/pdf");
         assert_eq!(entries[0].1, "pdf");
+    }
+
+    #[test]
+    fn parse_repo_source_supports_github_and_gitlab_forms() {
+        let (host, owner, name, branch) = parse_repo_source("anthropics/skills").unwrap();
+        assert_eq!((host.as_str(), owner.as_str(), name.as_str(), branch), (GITHUB_HOST, "anthropics", "skills", None));
+        let (host, owner, name, branch) = parse_repo_source("https://github.com/foo/bar.git@dev").unwrap();
+        assert_eq!((host.as_str(), owner.as_str(), name.as_str(), branch.as_deref()), (GITHUB_HOST, "foo", "bar", Some("dev")));
+        let (host, owner, name, _) = parse_repo_source("https://gitlab.com/group/sub/repo").unwrap();
+        assert_eq!((host.as_str(), owner.as_str(), name.as_str()), ("gitlab.com", "group/sub", "repo"));
+        let (host, owner, name, _) = parse_repo_source("git.example.com:8443/team/agent-skills").unwrap();
+        assert_eq!((host.as_str(), owner.as_str(), name.as_str()), ("git.example.com:8443", "team", "agent-skills"));
+        // 非 github 的三段裸路径按 group/sub/repo 的 GitLab 解析会因主机校验失败被拒。
+        assert!(parse_repo_source("gitlab.com/repo").is_err());
+        assert!(parse_repo_source("a/b/c").is_err());
+        assert!(parse_repo_source("").is_err());
+    }
+
+    #[test]
+    fn repo_host_validation_rules() {
+        assert!(is_valid_gitlab_host("gitlab.com"));
+        assert!(is_valid_gitlab_host("git.example.com:8443"));
+        assert!(!is_valid_gitlab_host("github.com"));
+        assert!(!is_valid_gitlab_host("https://gitlab.com"));
+        assert!(!is_valid_gitlab_host("gitlab.com/group"));
+        assert!(!is_valid_gitlab_host("localhost"));
+        assert!(!is_valid_gitlab_host("-bad.com"));
+        assert!(valid_gitlab_namespace("group/sub"));
+        assert!(!valid_gitlab_namespace("group//sub"));
+        assert!(!valid_gitlab_namespace("group/.."));
+        assert!(repo_coords_ok_for("gitlab.com", "group/sub", "repo"));
+        assert!(!repo_coords_ok_for("gitlab.com", "a/b", "bad name"));
+        assert_eq!(effective_repo_host(None), GITHUB_HOST);
+        assert_eq!(effective_repo_host(Some("  GitLab.COM ")), "gitlab.com");
+        assert!(normalize_token_host("gitlab.com").is_ok());
+        assert!(normalize_token_host("git.corp.example:8443").is_ok());
+        assert!(normalize_token_host("github.com").is_ok());
+        assert!(normalize_token_host("not a host").is_err());
+        assert!(normalize_token_host("https://gitlab.com").is_err());
+        assert_eq!(
+            skill_md_path("skills/pdf"),
+            "skills/pdf/SKILL.md"
+        );
+        assert_eq!(skill_md_path(""), "SKILL.md");
+        assert_eq!(sha256_hex(b"abc").len(), 64);
     }
 }

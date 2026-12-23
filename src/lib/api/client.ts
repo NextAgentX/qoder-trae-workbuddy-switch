@@ -250,7 +250,7 @@ const DEMO_READ_COMMANDS = new Set([
   "get_unified_gateway_config", "list_unified_api_keys", "unified_gateway_pool_overview", "get_unified_gateway_models", "get_unified_gateway_logs",
   // v18 · 配置与接入三中心（cc-switch MCP / Skills / 插件移植）：只读快照命令（写命令在模拟写集合）。
   "mcp_center_list", "mcp_center_check",
-  "skill_center_list", "skill_center_discover", "skill_center_check_updates", "skill_center_search_sh",
+  "skill_center_list", "skill_center_discover", "skill_center_discover_repo", "skill_center_check_updates", "skill_center_search_sh",
   "skill_center_backups", "skill_center_missing", "skill_center_repo_tokens",
   "agent_plugins_list", "agent_plugins_catalog",
 ]);
@@ -286,7 +286,7 @@ export const DEMO_SIMULATED_WRITE_COMMANDS = new Set([
   "skill_center_toggle_repo", "skill_center_install", "skill_center_update",
   "skill_center_install_zip", "skill_center_install_sh",
   "skill_center_delete_backup", "skill_center_restore_backup", "skill_center_remove_missing",
-  "skill_center_refresh_metadata", "skill_center_migrate_storage",
+  "skill_center_refresh_metadata", "skill_center_migrate_storage", "skill_center_open_dir",
   "skill_center_set_repo_token", "skill_center_delete_repo_token",
   "agent_plugins_install", "agent_plugins_uninstall", "agent_plugins_set_enabled",
   "agent_plugins_update", "agent_plugins_add_marketplace", "agent_plugins_remove_marketplace",
@@ -909,6 +909,8 @@ const ROUTES: Record<string, Route> = {
   skill_center_remove_repo: { method: "POST", path: "/api/center/skills/remove-repo" },
   skill_center_toggle_repo: { method: "POST", path: "/api/center/skills/toggle-repo" },
   skill_center_discover: { method: "POST", path: "/api/center/skills/discover" },
+  skill_center_discover_repo: { method: "POST", path: "/api/center/skills/discover-repo" },
+  skill_center_open_dir: { method: "POST", path: "/api/center/skills/open-dir" },
   skill_center_install: { method: "POST", path: "/api/center/skills/install" },
   skill_center_check_updates: { method: "POST", path: "/api/center/skills/check-updates" },
   skill_center_update: { method: "POST", path: "/api/center/skills/update" },

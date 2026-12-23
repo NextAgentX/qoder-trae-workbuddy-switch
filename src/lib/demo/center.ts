@@ -491,6 +491,31 @@ function skillCenter(args: Record<string, unknown> | undefined): unknown {
       if (repo) repo.enabled = enabled;
       return skillRepos.map((r) => ({ ...r }));
     }
+    case "skill_center_discover_repo": {
+      const owner = argStr(args, "owner");
+      const name = argStr(args, "name");
+      const repo = skillRepos.find((r) => r.enabled && r.owner === owner && r.name === name);
+      if (!repo) return { skills: [], failures: [] };
+      return {
+        skills: [
+          {
+            key: `${owner}:${name}:demo-skill`,
+            name: "demo-skill",
+            description: "演示：来自该仓库的可安装 Skill。",
+            directory: "demo-skill",
+            sourcePath: "skills/demo-skill/SKILL.md",
+            readmeUrl: null,
+            repoHost: repo.host ?? null,
+            repoOwner: owner,
+            repoName: name,
+            repoBranch: repo.branch || "main",
+          },
+        ].filter((s) => !agentSkills.some((installed) => installed.id === s.key)),
+        failures: [],
+      };
+    }
+    case "skill_center_open_dir":
+      return null;
     case "skill_center_discover": {
       const skills: DiscoverableSkill[] = [
         {

@@ -270,6 +270,25 @@ pub async fn api_skill_center_discover(Json(body): Json<Value>) -> Response {
     ok!(agent_skill::discover(force).await)
 }
 
+pub async fn api_skill_center_discover_repo(Json(body): Json<Value>) -> Response {
+    let payload = payload_of(body);
+    let (owner, name) = match (str_arg(&payload, "owner"), str_arg(&payload, "name")) {
+        (Ok(owner), Ok(name)) => (owner, name),
+        (Err(e), _) | (_, Err(e)) => return err(e),
+    };
+    ok!(agent_skill::discover_single_repo(&owner, &name).await)
+}
+
+pub async fn api_skill_center_open_dir(Json(body): Json<Value>) -> Response {
+    let payload = payload_of(body);
+    let target = opt_str(&payload, "target").unwrap_or_else(|| "store".to_string());
+    let directory = opt_str(&payload, "directory");
+    match agent_skill::open_dir(&target, directory.as_deref()) {
+        Ok(()) => ok!(Value::Null),
+        Err(error) => err(error),
+    }
+}
+
 pub async fn api_skill_center_install(Json(body): Json<Value>) -> Response {
     let payload = payload_of(body);
     let raw = match payload.get("skill").cloned() {

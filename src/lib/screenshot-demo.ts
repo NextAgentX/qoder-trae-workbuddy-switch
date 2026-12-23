@@ -455,6 +455,8 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "skill_center_remove_repo":
     case "skill_center_toggle_repo":
     case "skill_center_discover":
+    case "skill_center_discover_repo":
+    case "skill_center_open_dir":
     case "skill_center_install":
     case "skill_center_check_updates":
     case "skill_center_update":

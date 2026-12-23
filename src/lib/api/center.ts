@@ -371,6 +371,19 @@ export function skillCenterDiscover(forceRefresh = false): Promise<SkillDiscover
   });
 }
 
+/** 只发现单个已保存仓库里的 Skill（cc-switch `discover_repo_skills`）。 */
+export function skillCenterDiscoverRepo(owner: string, name: string): Promise<SkillDiscoveryResult> {
+  return call<SkillDiscoveryResult>("skill_center_discover_repo", { payload: { owner, name } });
+}
+
+/** 在系统文件管理器中打开 Skill 存储目录（`target`: store / skills_root / skill）。 */
+export function skillCenterOpenDir(
+  target: "store" | "skills_root" | "skill" = "store",
+  directory?: string,
+): Promise<null> {
+  return call<null>("skill_center_open_dir", { payload: { target, directory } });
+}
+
 export function skillCenterInstall(skill: DiscoverableSkill, app?: string): Promise<AgentSkill> {
   return call<AgentSkill>("skill_center_install", { payload: { skill, app } });
 }
@@ -470,6 +483,10 @@ export interface PluginEntry {
   updateAvailable: boolean;
   location?: string | null;
   source?: string | null;
+  /** 目录条目对应的已安装条目 id（cc-switch installedId）。 */
+  installedId?: string | null;
+  /** 已安装条目对应的目录条目 id（cc-switch catalogId）。 */
+  catalogId?: string | null;
 }
 
 export interface PluginMarketplace {
@@ -497,6 +514,8 @@ export interface PluginCatalog {
 export interface PluginActionOutcome {
   changed: boolean;
   message?: string | null;
+  /** 已安装/已更新，但还需用户在插件配置里启用或完成配置。 */
+  needsConfiguration?: boolean;
 }
 
 export function agentPluginsList(app: PluginAppKey): Promise<PluginListing> {

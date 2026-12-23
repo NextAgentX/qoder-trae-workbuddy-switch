@@ -131,6 +131,12 @@ pub struct PluginEntry {
     pub location: Option<String>,
     #[serde(default)]
     pub source: Option<String>,
+    /// 目录条目对应已安装条目的 id（cc-switch `PluginEntry.installedId`）。
+    #[serde(default)]
+    pub installed_id: Option<String>,
+    /// 已安装条目所来自的目录条目 id（cc-switch `PluginEntry.catalogId`）。
+    #[serde(default)]
+    pub catalog_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -171,6 +177,9 @@ pub struct PluginActionOutcome {
     pub changed: bool,
     #[serde(default)]
     pub message: Option<String>,
+    /// 安装/更新已生效，但插件仍需用户完成配置或启用（cc-switch `needsConfiguration`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_configuration: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +248,15 @@ fn failure_detail(out: &CliOutput) -> String {
 fn friendly_failure(detail: &str) -> String {
     if detail.contains("NEEDS_TERMINAL_CONFIRM") || detail.to_ascii_lowercase().contains("terminal") {
         return "该插件需要你在终端里亲自确认，无法在应用内代为同意；请在终端运行相应 install 命令".into();
+    }
+    let lower = detail.to_ascii_lowercase();
+    if detail.contains("PLUGIN_IN_USE")
+        || detail.contains("占用")
+        || lower.contains("in use")
+        || lower.contains("being used")
+        || lower.contains("ebusy")
+    {
+        return format!("插件正在被其它进程占用，请先关闭占用它的客户端或进程后重试（{detail}）");
     }
     detail.to_string()
 }
@@ -395,6 +413,8 @@ fn parse_entry(item: &Value, installed: bool) -> Option<PluginEntry> {
         bool_field(item, &["enabled"]).unwrap_or(true)
     };
     Some(PluginEntry {
+        installed_id: None,
+        catalog_id: None,
         id,
         name,
         marketplace,
@@ -867,6 +887,8 @@ fn parse_agy_installed(value: &Value) -> Vec<PluginEntry> {
                 .as_deref()
                 .is_some_and(|p| p.replace('\\', "/").to_ascii_lowercase().contains("/builtin/plugins/"));
             Some(PluginEntry {
+                installed_id: None,
+                catalog_id: None,
                 id: id.clone(),
                 name: display.unwrap_or_else(|| id.clone()),
                 marketplace,
@@ -900,6 +922,8 @@ fn parse_agy_catalog_document(value: &Value, default_marketplace: &str) -> Vec<P
                     let name = str_field(item, &["name"])?;
                     let id = format!("{name}@{marketplace}");
                     Some(PluginEntry {
+                        installed_id: None,
+                        catalog_id: None,
                         id,
                         name: str_field(item, &["displayName"]).unwrap_or_else(|| name.clone()),
                         marketplace: Some(marketplace.clone()),
@@ -941,6 +965,8 @@ fn parse_openclaw_installed(value: &Value) -> Vec<PluginEntry> {
                     let display = str_field(item, &["name"]).filter(|n| n != &id);
                     let origin = str_field(item, &["origin"]);
                     Some(PluginEntry {
+                        installed_id: None,
+                        catalog_id: None,
                         id: id.clone(),
                         name: display.unwrap_or_else(|| id.clone()),
                         marketplace: None,
@@ -971,6 +997,8 @@ fn parse_openclaw_catalog(value: &Value) -> Vec<PluginEntry> {
                 .filter_map(|item| {
                     let id = str_field(item, &["id"])?;
                     Some(PluginEntry {
+                        installed_id: None,
+                        catalog_id: None,
                         id: id.clone(),
                         name: str_field(item, &["label"]).unwrap_or_else(|| id.clone()),
                         marketplace: Some(OPENCLAW_CATALOG_MARKETPLACE.into()),
@@ -1066,6 +1094,8 @@ async fn fetch_pi_catalog() -> Result<Vec<PluginEntry>, String> {
                     let pkg = item.get("package")?;
                     let name = str_field(pkg, &["name"])?;
                     Some(PluginEntry {
+                        installed_id: None,
+                        catalog_id: None,
                         id: format!("npm:{name}"),
                         name: name.clone(),
                         marketplace: None,
@@ -1119,6 +1149,8 @@ async fn list_installed_extended(app: PluginApp) -> Result<PluginListing, String
                         .map(|pkg| !pi_is_disabled(pkg))
                         .unwrap_or(true);
                     PluginEntry {
+                        installed_id: None,
+                        catalog_id: None,
                         id: source.clone(),
                         name: pkg_name.unwrap_or_else(|| pi_name_from_source(&source)),
                         marketplace: None,
@@ -1237,10 +1269,71 @@ pub async fn list_installed(app_key: &str) -> Result<PluginListing, String> {
     })
 }
 
+/// 去掉 npm spec 的版本后缀：`name@1.2.3` → `name`，`@scope/name@1.2.3` → `@scope/name`。
+fn strip_npm_version(spec: &str) -> &str {
+    let search_from = if spec.starts_with('@') { 1 } else { 0 };
+    match spec[search_from..].rfind('@') {
+        Some(idx) if idx > 0 => &spec[..search_from + idx],
+        _ => spec,
+    }
+}
+
+/// 目录条目与已安装条目是否指向同一个插件（各客户端 id 形态不同，对应 cc-switch installedId/catalogId 匹配）。
+fn catalog_entry_installed_in(app: PluginApp, catalog: &PluginEntry, installed: &[PluginEntry]) -> Option<String> {
+    let catalog_bare = split_plugin_id(&catalog.id).0;
+    let catalog_name = catalog.source.clone().unwrap_or_else(|| catalog_bare.clone());
+    for inst in installed {
+        let matched = match app {
+            PluginApp::Agy => {
+                let same_name = inst.id == catalog.id || inst.id == catalog_name || inst.id == catalog_bare;
+                let market_ok = match (&inst.marketplace, &catalog.marketplace) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                same_name && market_ok
+            }
+            PluginApp::Openclaw => {
+                let short = catalog.id.rsplit('/').next().unwrap_or(&catalog.id);
+                let inst_short = inst
+                    .id
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&inst.id)
+                    .trim_start_matches("clawhub:");
+                inst.id == catalog.id || inst.id == short || inst_short == short
+            }
+            PluginApp::Pi => {
+                let catalog_pkg = catalog.id.trim_start_matches("npm:");
+                let inst_pkg = strip_npm_version(inst.id.trim_start_matches("npm:"));
+                inst.id == catalog.id || inst_pkg == catalog_pkg
+            }
+            _ => {
+                inst.id == catalog.id
+                    || inst.catalog_id.as_deref() == Some(catalog.id.as_str())
+                    || catalog.installed_id.as_deref().is_some_and(|id| id == inst.id)
+            }
+        };
+        if matched {
+            return Some(inst.id.clone());
+        }
+    }
+    None
+}
+
+/// 给目录条目回填 installed / installedId（对应 cc-switch `installedFromCatalog`）。
+fn mark_catalog_installed(app: PluginApp, entries: &mut [PluginEntry], installed: &[PluginEntry]) {
+    for entry in entries.iter_mut() {
+        if let Some(installed_id) = catalog_entry_installed_in(app, entry, installed) {
+            entry.installed = true;
+            entry.installed_id = Some(installed_id);
+        }
+    }
+}
+
 /// 市场目录里的全部可安装插件（含已安装项；前端用「目录 − 已安装」得到发现）。
 pub async fn list_catalog(app_key: &str) -> Result<PluginCatalog, String> {
     let app = PluginApp::parse(app_key).ok_or_else(|| format!("未知插件客户端：{app_key}"))?;
-    if matches!(app, PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy) {
+    let mut catalog = if matches!(app, PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy) {
         if app == PluginApp::Openclaw && !cli_available(app) {
             return Err(format!(
                 "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
@@ -1248,24 +1341,32 @@ pub async fn list_catalog(app_key: &str) -> Result<PluginCatalog, String> {
                 app.cli_name()
             ));
         }
-        return list_catalog_extended(app).await;
-    }
-    if !cli_available(app) {
-        return Err(format!(
-            "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
-            app.label(),
-            app.cli_name()
-        ));
-    }
-    let value = run_json(
-        app,
-        &["plugin", "list", "--available", "--json"],
-        NETWORK_TIMEOUT,
-    )
-    .await?;
-    Ok(PluginCatalog {
-        entries: parse_catalog(app, &value),
-    })
+        list_catalog_extended(app).await?
+    } else {
+        if !cli_available(app) {
+            return Err(format!(
+                "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
+                app.label(),
+                app.cli_name()
+            ));
+        }
+        let value = run_json(
+            app,
+            &["plugin", "list", "--available", "--json"],
+            NETWORK_TIMEOUT,
+        )
+        .await?;
+        PluginCatalog {
+            entries: parse_catalog(app, &value),
+        }
+    };
+    // 用已安装列表回填 installed / installedId；已安装信息读取失败不挡目录展示。
+    let installed = match list_installed(app_key).await {
+        Ok(listing) if listing.cli_available => listing.installed,
+        _ => Vec::new(),
+    };
+    mark_catalog_installed(app, &mut catalog.entries, &installed);
+    Ok(catalog)
 }
 
 fn validate_plugin_id(id: &str) -> Result<(), String> {
@@ -1310,6 +1411,7 @@ async fn run_action(app: PluginApp, args: &[&str], timeout: Duration) -> Result<
     let out = run_cli(app, args, timeout).await?;
     if out.success {
         Ok(PluginActionOutcome {
+            needs_configuration: false,
             changed: true,
             message: None,
         })
@@ -1351,7 +1453,26 @@ pub async fn install_plugin(app_key: &str, id: &str) -> Result<PluginActionOutco
             }
             run_action(app, &["install", id], NETWORK_TIMEOUT).await
         }
-        PluginApp::Agy => run_action(app, &["plugin", "install", id], NETWORK_TIMEOUT).await,
+        PluginApp::Agy => {
+            let outcome = run_action(app, &["plugin", "install", id], NETWORK_TIMEOUT).await?;
+            // 安装后若插件仍是停用状态，提示「已安装但还需要配置/启用」（cc-switch needsConfiguration）。
+            let bare = split_plugin_id(id).0;
+            let needs_configuration = list_installed(app_key)
+                .await
+                .map(|listing| {
+                    listing
+                        .installed
+                        .iter()
+                        .find(|entry| entry.id == id || entry.id == bare)
+                        .is_some_and(|entry| !entry.enabled)
+                })
+                .unwrap_or(false);
+            Ok(PluginActionOutcome {
+                changed: outcome.changed,
+                message: outcome.message,
+                needs_configuration,
+            })
+        }
     }
 }
 
@@ -1390,6 +1511,7 @@ pub async fn uninstall_plugin(app_key: &str, id: &str) -> Result<PluginActionOut
             } else if pi_source_kind(id) == "local" {
                 let changed = write_pi_package(id, "remove")?;
                 Ok(PluginActionOutcome {
+                    needs_configuration: false,
                     changed,
                     message: None,
                 })
@@ -1417,6 +1539,7 @@ pub async fn set_plugin_enabled(app_key: &str, id: &str, enabled: bool) -> Resul
         PluginApp::Codex => {
             let changed = write_codex_plugin_enabled(id, enabled)?;
             Ok(PluginActionOutcome {
+                needs_configuration: false,
                 changed,
                 message: None,
             })
@@ -1427,6 +1550,7 @@ pub async fn set_plugin_enabled(app_key: &str, id: &str, enabled: bool) -> Resul
         PluginApp::Pi => {
             let changed = write_pi_package(id, verb)?;
             Ok(PluginActionOutcome {
+                needs_configuration: false,
                 changed,
                 message: None,
             })
@@ -1461,7 +1585,23 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
                 )
                 .await;
             }
-            run_action(app, &["plugin", "add", id, "--json"], NETWORK_TIMEOUT).await
+            // 更新前记住停用状态：`plugin add` 重装后会把插件写回启用，需要恢复为停用
+            // （对应 cc-switch Codex 更新流程里按 toggle epoch 保留 enabled=false 的逻辑）。
+            let was_disabled = read_codex_config_text()
+                .ok()
+                .and_then(|text| codex_plugin_enabled_in_text(&text, id))
+                .map(|enabled| !enabled)
+                .unwrap_or(false);
+            let outcome = run_action(app, &["plugin", "add", id, "--json"], NETWORK_TIMEOUT).await?;
+            if was_disabled {
+                let restored = write_codex_plugin_enabled(id, false)?;
+                return Ok(PluginActionOutcome {
+                    changed: outcome.changed || restored,
+                    message: Some("更新完成，并保持该插件为停用状态".into()),
+                    needs_configuration: outcome.needs_configuration,
+                });
+            }
+            Ok(outcome)
         }
         PluginApp::GrokBuild => run_action(app, &["plugin", "update", id], NETWORK_TIMEOUT).await,
         PluginApp::Mcode => Err("MiniMax Code 不支持插件更新".into()),
@@ -1483,6 +1623,7 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
                 || lower.contains("up-to-date")
                 || lower.contains("already");
             Ok(PluginActionOutcome {
+                needs_configuration: false,
                 changed: !unchanged,
                 message: unchanged.then(|| "已是最新版本".to_string()),
             })
@@ -1490,6 +1631,7 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
         PluginApp::Pi => {
             if pi_source_kind(id) == "local" {
                 return Ok(PluginActionOutcome {
+                    needs_configuration: false,
                     changed: false,
                     message: Some("本地来源包无法通过 CLI 自动更新".into()),
                 });
@@ -1512,6 +1654,7 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
                 .lines()
                 .any(|line| line.trim_start().starts_with("Updating "));
             Ok(PluginActionOutcome {
+                needs_configuration: false,
                 changed,
                 message: (!changed).then(|| "已是最新版本".to_string()),
             })
@@ -1541,6 +1684,7 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
                 .ok_or_else(|| "该插件不在 Antigravity 官方或合作伙伴市场目录中，无法自动更新".to_string())?;
             if remote.version.is_some() && remote.version == installed.version {
                 return Ok(PluginActionOutcome {
+                    needs_configuration: false,
                     changed: false,
                     message: Some("已是最新版本".into()),
                 });
@@ -1606,6 +1750,7 @@ pub async fn refresh_marketplaces(app_key: &str) -> Result<PluginActionOutcome, 
     }
     if listing.marketplaces.is_empty() {
         return Ok(PluginActionOutcome {
+            needs_configuration: false,
             changed: false,
             message: Some("还没有登记的市场".into()),
         });
@@ -1624,6 +1769,7 @@ pub async fn refresh_marketplaces(app_key: &str) -> Result<PluginActionOutcome, 
     }
     if failures.is_empty() {
         Ok(PluginActionOutcome {
+            needs_configuration: false,
             changed: true,
             message: None,
         })
@@ -1680,5 +1826,80 @@ mod tests {
         assert!(validate_plugin_id("-rf").is_err());
         assert!(validate_plugin_id("a b").is_err());
         assert!(validate_plugin_id("").is_err());
+    }
+
+    #[test]
+    fn strips_npm_versions_and_matches_installed_catalog() {
+        assert_eq!(strip_npm_version("name@1.2.3"), "name");
+        assert_eq!(strip_npm_version("@scope/name@1.2.3"), "@scope/name");
+        assert_eq!(strip_npm_version("@scope/name"), "@scope/name");
+        assert_eq!(strip_npm_version("name"), "name");
+
+        // Agy：目录 id 为 name@marketplace，已安装 id 为裸 name 且 marketplace 需一致
+        let agy_catalog = PluginEntry {
+            id: "demo@official".into(),
+            source: Some("demo".into()),
+            marketplace: Some("official".into()),
+            ..Default::default()
+        };
+        let agy_installed = PluginEntry {
+            id: "demo".into(),
+            marketplace: Some("official".into()),
+            enabled: true,
+            ..Default::default()
+        };
+        let other_market = PluginEntry {
+            id: "demo".into(),
+            marketplace: Some("partners".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            catalog_entry_installed_in(PluginApp::Agy, &agy_catalog, &[agy_installed.clone()]).as_deref(),
+            Some("demo")
+        );
+        assert_eq!(catalog_entry_installed_in(PluginApp::Agy, &agy_catalog, &[other_market]), None);
+
+        // Pi：目录 id 为 npm:name，已安装为 npm:name@ver 或 name@ver
+        let pi_catalog = PluginEntry {
+            id: "npm:my-pkg".into(),
+            ..Default::default()
+        };
+        let pi_installed = PluginEntry {
+            id: "npm:my-pkg@1.0.0".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            catalog_entry_installed_in(PluginApp::Pi, &pi_catalog, &[pi_installed]).as_deref(),
+            Some("npm:my-pkg@1.0.0")
+        );
+        let pi_scoped = PluginEntry {
+            id: "@scope/other@2.0.0".into(),
+            ..Default::default()
+        };
+        let pi_scoped_catalog = PluginEntry {
+            id: "npm:@scope/other".into(),
+            ..Default::default()
+        };
+        assert!(catalog_entry_installed_in(PluginApp::Pi, &pi_scoped_catalog, &[pi_scoped]).is_some());
+
+        // OpenClaw：目录 id 可能带 @scope/ 前缀，与已安装短名匹配
+        let oc_catalog = PluginEntry {
+            id: "@acme/tools".into(),
+            ..Default::default()
+        };
+        let oc_installed = PluginEntry {
+            id: "tools".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            catalog_entry_installed_in(PluginApp::Openclaw, &oc_catalog, &[oc_installed]).as_deref(),
+            Some("tools")
+        );
+
+        // 回填 installed / installedId
+        let mut entries = vec![agy_catalog];
+        mark_catalog_installed(PluginApp::Agy, &mut entries, &[agy_installed]);
+        assert!(entries[0].installed);
+        assert_eq!(entries[0].installed_id.as_deref(), Some("demo"));
     }
 }

@@ -244,6 +244,26 @@ pub async fn skill_center_discover(payload: Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub async fn skill_center_discover_repo(payload: Value) -> Result<Value, String> {
+    let owner = str_arg(&payload, "owner")?;
+    let name = str_arg(&payload, "name")?;
+    let result = agent_skill::discover_single_repo(&owner, &name).await;
+    to_value(result)
+}
+
+#[tauri::command]
+pub async fn skill_center_open_dir(payload: Value) -> Result<Value, String> {
+    let target = opt_str(&payload, "target").unwrap_or_else(|| "store".to_string());
+    let directory = opt_str(&payload, "directory");
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_skill::open_dir(&target, directory.as_deref())?;
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(|e| format!("打开 Skill 目录失败：{e}"))?
+}
+
+#[tauri::command]
 pub async fn skill_center_install(payload: Value) -> Result<Value, String> {
     let raw = payload
         .get("skill")

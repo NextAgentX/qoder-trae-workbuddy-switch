@@ -1170,6 +1170,14 @@ fn api_routes() -> Router {
             post(api_skill_center_discover),
         )
         .route(
+            "/api/center/skills/discover-repo",
+            post(api_skill_center_discover_repo),
+        )
+        .route(
+            "/api/center/skills/open-dir",
+            post(api_skill_center_open_dir),
+        )
+        .route(
             "/api/center/skills/install",
             post(api_skill_center_install),
         )

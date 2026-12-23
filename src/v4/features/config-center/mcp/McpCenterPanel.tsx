@@ -9,6 +9,7 @@ import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { asError } from "@/lib/api/client";
+import { openReleaseUrl } from "@/lib/update";
 import {
   mcpCenterCheck,
   mcpCenterDelete,
@@ -60,6 +61,7 @@ export function McpCenterPanel() {
   const [failures, setFailures] = useState<McpSyncOutcome[]>([]);
   const [connectivity, setConnectivity] = useState<Record<string, McpConnectivityResult>>({});
   const [checking, setChecking] = useState<Record<string, boolean>>({});
+  const [checkingAll, setCheckingAll] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [importing, setImporting] = useState(false);
 
@@ -175,6 +177,72 @@ export function McpCenterPanel() {
     }
   }
 
+  /** 测试全部可见服务器（对应 cc-switch `useMcpConnectivity` 批量检查）。 */
+  async function handleCheckAll() {
+    const ids = filtered.map((server) => server.id);
+    if (ids.length === 0 || checkingAll) return;
+    setCheckingAll(true);
+    setChecking((prev) => {
+      const next = { ...prev };
+      for (const id of ids) next[id] = true;
+      return next;
+    });
+    try {
+      const results = await mcpCenterCheck(ids);
+      setConnectivity((prev) => {
+        const next = { ...prev };
+        for (const result of results) next[result.serverId] = result;
+        return next;
+      });
+      const failed = results.filter((item) => item.status === "failed").length;
+      const auth = results.filter((item) => item.status === "authRequired").length;
+      const ok = results.filter((item) => item.status === "connected").length;
+      if (results.length === 0) toast("未收到测试结果");
+      else if (failed > 0) toast(`连接测试：${ok} 个已连接，${auth} 个需要认证，${failed} 个失败`);
+      else toast(`连接测试：${ok} 个已连接${auth > 0 ? `，${auth} 个需要认证` : ""}`);
+    } catch (e) {
+      toast(`批量测试失败：${asError(e)}`);
+    } finally {
+      setChecking((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setCheckingAll(false);
+    }
+  }
+
+  /** 打开该服务器的文档或主页（优先 docs，其次 homepage）。 */
+  async function handleOpenDocs(server: McpCenterServer) {
+    const url = server.docs || server.homepage;
+    if (!url) return;
+    try {
+      await openReleaseUrl(url);
+    } catch (e) {
+      toast(`打开链接失败：${asError(e)}`);
+    }
+  }
+
+  /** 行级「全部启用 / 全部停用」：对该服务器所有可用客户端逐个切换。 */
+  async function handleRowAll(server: McpCenterServer, enabled: boolean) {
+    const targets = appInfos.filter((info) => info.available).map((info) => info.app as McpAppKey);
+    if (targets.length === 0) return;
+    setBusy(`row:${server.id}`);
+    const failures: string[] = [];
+    for (const app of targets) {
+      if (Boolean(server.apps[app]) === enabled) continue;
+      try {
+        await mcpCenterToggleApp(server.id, app, enabled);
+      } catch (e) {
+        failures.push(`${labelOf(app)}：${asError(e)}`);
+      }
+    }
+    await reload();
+    setBusy(null);
+    if (failures.length > 0) toast(`${enabled ? "启用" : "停用"}「${server.name}」部分失败：${failures.join("；")}`);
+    else toast(`${enabled ? "已启用" : "已停用"}「${server.name}」的全部可用客户端`);
+  }
+
   async function handleResync(apps?: string[]) {
     setResyncing(true);
     try {
@@ -274,6 +342,16 @@ export function McpCenterPanel() {
           <span className="tiny">
             共 {servers.length} 个服务器 · {appInfos.length} 个客户端
           </span>
+          <span className="grow" />
+          <button
+            type="button"
+            className="btn sm"
+            disabled={filtered.length === 0 || checkingAll}
+            data-role="mcp-check-all"
+            onClick={() => void handleCheckAll()}
+          >
+            <Icon name="wifi" size={13} /> {checkingAll ? "测试中…" : "测试全部"}
+          </button>
         </div>
 
         {discovered.length + failedApps.length > 0 ? (
@@ -488,6 +566,34 @@ export function McpCenterPanel() {
                           onClick={() => void handleCopy(server)}
                         >
                           <Icon name="copy" size={13} />
+                        </button>
+                        {server.docs || server.homepage ? (
+                          <button
+                            type="button"
+                            className="btn sm ghost"
+                            title={server.docs ? "打开文档" : "打开主页"}
+                            aria-label={`打开 ${server.name} 的文档`}
+                            onClick={() => void handleOpenDocs(server)}
+                          >
+                            <Icon name="external" size={13} />
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          title="对该服务器的全部可用客户端启用 / 停用"
+                          aria-label={`全部启用或停用 ${server.name}`}
+                          disabled={busy === `row:${server.id}`}
+                          data-write=""
+                          onClick={() => {
+                            const availableApps = appInfos.filter((info) => info.available);
+                            const allOn =
+                              availableApps.length > 0 &&
+                              availableApps.every((info) => Boolean(server.apps[info.app as McpAppKey]));
+                            void handleRowAll(server, !allOn);
+                          }}
+                        >
+                          <Icon name="layers" size={13} />
                         </button>
                         <button
                           type="button"

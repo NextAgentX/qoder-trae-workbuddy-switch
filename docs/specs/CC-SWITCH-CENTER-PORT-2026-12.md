@@ -9,15 +9,15 @@
 | 层 | 文件 | 说明 |
 |:--|:--|:--|
 | core · MCP | `crates/buddy-switch-core/src/modules/mcp_center.rs`、`mcp_center_apps.rs` | 统一 MCP 服务器库（`store_dir/mcp_center.json`）+ **17 客户端**原生配置读写（Claude / Codex / Gemini / Grok Build / OpenCode / Agy / Copilot / Kimi / CodeBuddy / MiniMax Code / Hermes / DSH / WorkBuddy / Pi / Oh My Pi / ZCode / Qoder CLI）+ 未管理条目发现 + 写失败台账 + JSONC / TOML / YAML 原位编辑 + 连通性测试 |
-| core · Skills | `crates/buddy-switch-core/src/modules/agent_skill.rs` | 主副本（默认 `store_dir/agent-skills/store`，可迁移到 `~/.agents/skills`）+ copy / symlink 两种方式投影到 17 客户端 + 未管理 Skill 导入 + 仓库发现（GitHub / skills.sh 搜索）+ 更新检查 + ZIP 安装 + 卸载备份（自动备份 / 列表 / 删除 / 恢复，保留最近 20 份）+ 仓库访问令牌（按主机，`repo-tokens.json`）+ 缺失记录清理 + 本地元数据刷新 + 存储位置迁移 |
-| core · 插件 | `crates/buddy-switch-core/src/modules/agent_plugin.rs` | 通过各客户端 CLI 管理插件：**7 客户端** `claude` / `codex` / `grokbuild` / `mcode` / `openclaw` / `pi` / `agy`；已安装列表、可安装目录、启停、安装、卸载、更新、市场增删刷新（市场管理仅 claude / codex / grokbuild） |
-| Tauri | `src-tauri/src/commands/center_handlers.rs`、`lib.rs` | 44 个命令：`mcp_center_*`（9）/ `skill_center_*`（26）/ `agent_plugins_*`（9）；全部为单 `Value` 参数 `{ payload }` |
-| server | `crates/buddy-switch-server/src/api/center_handlers.rs`、`api/mod.rs` | 44 条 `/api/center/{mcp\|skills\|plugins}/…` 路由（POST + `{ payload }` 信封），错误码域 `center` |
+| core · Skills | `crates/buddy-switch-core/src/modules/agent_skill.rs` | 主副本（默认 `store_dir/agent-skills/store`，可迁移到 `~/.agents/skills`）+ copy / symlink 两种方式投影到 17 客户端 + 未管理 Skill 导入 + 仓库发现（GitHub / **GitLab 实例**（`host` 非 github.com，`group/subgroup`、API v4 树分页 + files raw、内容 sha256 指纹判定更新）/ skills.sh 搜索）+ 单仓库发现（`discover_single_repo`）+ 更新检查 + ZIP 安装 + 卸载备份（自动备份 / 列表 / 删除 / 恢复，保留最近 20 份）+ 仓库访问令牌（按主机，`repo-tokens.json`，支持 github.com 与 GitLab 实例域名）+ 缺失记录清理 + 本地元数据刷新 + 存储位置迁移 + 打开存储目录（`open_dir`） |
+| core · 插件 | `crates/buddy-switch-core/src/modules/agent_plugin.rs` | 通过各客户端 CLI 管理插件：**7 客户端** `claude` / `codex` / `grokbuild` / `mcode` / `openclaw` / `pi` / `agy`；已安装列表、可安装目录（目录条目回填 `installed` / `installedId`，已安装项支持 `catalogId`）、启停、安装（`needsConfiguration`）、卸载、更新（Codex 更新保持原停用状态）、市场增删刷新（市场管理仅 claude / codex / grokbuild）、占用类错误提示 |
+| Tauri | `src-tauri/src/commands/center_handlers.rs`、`lib.rs` | 46 个命令：`mcp_center_*`（9）/ `skill_center_*`（28）/ `agent_plugins_*`（9）；全部为单 `Value` 参数 `{ payload }` |
+| server | `crates/buddy-switch-server/src/api/center_handlers.rs`、`api/mod.rs` | 46 条 `/api/center/{mcp\|skills\|plugins}/…` 路由（POST + `{ payload }` 信封），错误码域 `center` |
 | 前端 API | `src/lib/api/center.ts`、`src/lib/api/client.ts` | 类型与调用函数；ROUTES / DEMO_READ_COMMANDS / DEMO_SIMULATED_WRITE_COMMANDS 登记 |
-| demo | `src/lib/demo/center.ts`、`src/lib/screenshot-demo.ts` | 会话内内存态夹具（3 MCP / 3 Skill / 2 仓库 / 7 客户端插件 / 备份 / 令牌），44 个 case |
-| UI · MCP | `src/v4/features/config-center/mcp/McpCenterPanel.tsx`、`McpServerDialog.tsx`、`mcpDraft.ts` | 17 客户端服务器矩阵（列头批量启停 + 单元格开关）、搜索、发现导入横幅、写失败重试、不可读条目清理、行内测试 / 复制 JSON / 编辑 / 删除；抽屉含表单 / JSON 双页签、粘贴识别、凭据打码、可用客户端勾选、描述 / 主页 / 文档 / 标签 |
-| UI · Skills | `src/v4/features/config-center/skills/SkillsCenterPanel.tsx` | 四页签：已安装（17 客户端矩阵 + 同步方式 + 未管理导入 + 缺失记录清理 + 更新）/ 发现（仓库增删启停 + 私有仓库访问令牌 + 发现 + 安装）/ skills.sh（搜索 + 安装）/ 备份与存储（存储位置切换与迁移 + 本地元数据刷新 + 卸载备份恢复/删除）；ZIP 安装抽屉 |
-| UI · 插件 | `src/v4/features/config-center/plugins/PluginsCenterPanel.tsx` | 7 客户端切换 + 三子页签：已安装（启停 / 更新 / 卸载）/ 发现（安装）/ 市场（claude / codex / grokbuild 可增删刷新，其余客户端提示不支持）；CLI 缺失提示 |
+| demo | `src/lib/demo/center.ts`、`src/lib/screenshot-demo.ts` | 会话内内存态夹具（3 MCP / 3 Skill / 2 仓库 / 7 客户端插件 / 备份 / 令牌），46 个 case |
+| UI · MCP | `src/v4/features/config-center/mcp/McpCenterPanel.tsx`、`McpServerDialog.tsx`、`mcpDraft.ts` | 17 客户端服务器矩阵（列头批量启停 + 单元格开关）、搜索、**批量连接测试（测试全部）**、发现导入横幅、写失败重试、不可读条目清理、行内测试 / 复制 JSON / **打开文档或主页** / **行级全部启用或停用** / 编辑 / 删除；抽屉含** cc-switch 5 个内置模板（fetch / time / memory / sequential-thinking / context7，Windows 用 `cmd /c npx`）**、表单 / JSON 双页签、粘贴识别、凭据打码、可用客户端勾选、描述 / 主页 / 文档 / 标签 |
+| UI · Skills | `src/v4/features/config-center/skills/SkillsCenterPanel.tsx` | 四页签：已安装（17 客户端矩阵 + 同步方式 + 未管理导入 + 缺失记录清理 + 更新）/ 发现（仓库增删启停（支持 GitLab 地址与主机展示）+ 单仓库「发现」+ 私有仓库访问令牌（GitHub / GitLab 主机）+ 发现 + 安装）/ skills.sh（搜索 + 安装）/ 备份与存储（**打开目录** + 存储位置切换与迁移 + 本地元数据刷新 + 卸载备份恢复（可选目标客户端）/删除）；ZIP 安装抽屉 |
+| UI · 插件 | `src/v4/features/config-center/plugins/PluginsCenterPanel.tsx` | 7 客户端切换 + 三子页签：已安装（启停 / 更新（支持更新的客户端均可触发）/ 卸载）/ 发现（目录已剔除已安装项，安装回执支持「需配置」提示）/ 市场（claude / codex / grokbuild 可增删刷新，其余客户端提示不支持）；CLI 缺失提示 |
 
 ## 2. 客户端覆盖
 
@@ -40,10 +40,12 @@
 
 - 插件市场管理（添加 / 移除 / 刷新市场）仅 Claude Code / Codex / Grok Build 支持；OpenClaw / Pi / Antigravity / MiniMax Code 只提供已安装管理与发现安装（与 cc-switch 一致）。
 - 插件管理全部经 CLI 真实执行；CLI 不在 PATH 时面板展示 `cliAvailable=false` 与原因，不提供降级读写。
-- Skills 仓库访问令牌只支持 `github.com`，存在本机 `agent-skills/repo-tokens.json`（`secureStorage=false`，不接系统钥匙串）；私有仓库下载走 GitHub API 内容接口。
+- Skills 仓库访问令牌支持 `github.com` 与 GitLab 实例域名（可带端口）；存储在本机 `agent-skills/repo-tokens.json`（`secureStorage=false`，未接系统钥匙串）；私有仓库下载 GitHub 走 API 内容接口、GitLab 走 API v4 files raw（`Authorization: Bearer`）。Gitea / Forgejo 平台自动探测尚未实现（GitHub 与 GitLab 之外的实例按 GitLab API v4 访问）。
+- GitLab 树接口不返回 blob sha，更新检查以远端 `SKILL.md` 内容 sha256 (`sha256:<hex>`) 作为版本指纹，仅对本次移植后安装/更新的 GitLab Skill 生效（旧记录 `remoteSha` 为空时跳过检查）。
 - 连通性测试只覆盖 MCP 远程（HTTP / SSE）与 stdio 的可达性/握手校验。
+- 插件动作错误以可读文案返回（终端确认、占用提示由 `friendly_failure` 映射），未单独暴露 cc-switch 风格的 `PLUGIN_*` 错误码前缀。
 
 ## 5. 验证
 
-- `cargo check -p buddy-switch-core --lib` / `-p buddy-switch-server` / `-p buddy-switch-rust` 通过；`cargo test -p buddy-switch-core --lib` 除 `agent_sessions` 两条无关用例（其它会话在改）外全部通过。
-- `npx tsc --noEmit`、`npm run check:api`、`npm run check:primary`、`npx vitest run`（220 文件 / 2140 用例，1 条 `agent_sessions` 窗口化用例并行时超时、单跑通过）。
+- `cargo check -p buddy-switch-core --lib` / `-p buddy-switch-server` / `-p buddy-switch-rust` 通过；`cargo test -p buddy-switch-core --lib` 2827 通过、0 失败（含新增 GitLab 仓库解析/主机校验、npm 版本剥离与目录/已安装匹配单测）。
+- `npx tsc --noEmit`、`npm run check:api`（routes=475 / call=475 / server=448 / invoke=494 / demoRead=169 / demoSimulatedWrite=35 / demoCase=205）、`npm run check:primary`、`node scripts/check-drawer-registry.cjs`、`npx vitest run`（220 文件 / 2143 通过 / 2 跳过）全部通过。

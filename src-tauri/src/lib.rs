@@ -1167,6 +1167,8 @@ pub fn run() {
             commands::skill_center_remove_repo,
             commands::skill_center_toggle_repo,
             commands::skill_center_discover,
+            commands::skill_center_discover_repo,
+            commands::skill_center_open_dir,
             commands::skill_center_install,
             commands::skill_center_check_updates,
             commands::skill_center_update,
