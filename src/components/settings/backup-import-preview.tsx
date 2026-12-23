@@ -182,7 +182,7 @@ export function BackupImportPreview({
                 className={
                   "cursor-pointer rounded-md border px-2.5 py-1 text-xs transition-colors " +
                   (on
-                    ? "border-primary bg-primary/10 font-medium text-foreground"
+                    ? "border-primary bg-primary-10 font-medium text-foreground"
                     : "border-border text-muted-foreground hover:bg-foreground/[0.04]")
                 }
               >

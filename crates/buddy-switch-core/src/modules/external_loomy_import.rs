@@ -282,7 +282,9 @@ fn parse_official_model_credential(
         .and_then(Value::as_i64)
         .ok_or("登录态缺少 expiresAt 字段")?;
     if expires_at <= now_ms + 30_000 {
-        return Err("Loomy 登录态已过期，请先打开 Loomy 客户端（会自动刷新）后重试".to_string());
+        return Err(
+            "Loomy 登录态已过期，请先打开 Loomy 客户端（会自动续期登录态）后重试".to_string(),
+        );
     }
     Ok(ParsedSession {
         session: session.to_string(),

@@ -56,7 +56,7 @@ export function AccountBatchBar({
 
   return (
     <div
-      className="mb-3 flex min-w-0 w-full items-center gap-2.5 rounded-lg border border-primary/35 px-3.5 py-2.5"
+      className="mb-3 flex min-w-0 w-full items-center gap-2.5 rounded-lg border border-primary-35 px-3.5 py-2.5"
       style={{ background: "color-mix(in oklab, var(--primary) 10%, var(--card))" }}
     >
         <Badge variant="secondary" className="tabular-nums">
@@ -103,7 +103,7 @@ export function AccountBatchBar({
           <Button
             variant="ghost"
             size="sm"
-            className={cn("h-8 rounded-full px-3 text-xs text-destructive hover:bg-destructive/5 hover:text-destructive")}
+            className={cn("h-8 rounded-full px-3 text-xs text-destructive hover:bg-destructive-5 hover:text-destructive")}
             disabled={busy}
             onClick={onDelete}
           >

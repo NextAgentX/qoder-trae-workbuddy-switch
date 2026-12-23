@@ -140,7 +140,7 @@ export function AuthLinkPanel({ url, expiresIn, status, children, className }: P
             </span>
           ) : status === "expired" ? (
             <>
-              <span className="rounded-md border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[11px] font-medium text-warning">
+              <span className="rounded-md border border-warning-40 bg-warning-10 px-1.5 py-0.5 text-[11px] font-medium text-warning">
                 {t("shared.authPanel.expired")}
               </span>
               <span className="text-[11px] text-muted-foreground">{t("shared.authPanel.expiredDesc")}</span>
@@ -183,7 +183,7 @@ export function AuthLinkPanel({ url, expiresIn, status, children, className }: P
         <ol className="flex flex-col gap-2 text-[11.5px] leading-relaxed">
           {AUTH_STEPS.map((key, index) => (
             <li key={key} className="flex gap-2.5">
-              <span className="mt-px grid size-[18px] shrink-0 place-items-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">
+              <span className="mt-px grid size-[18px] shrink-0 place-items-center rounded-full bg-primary-15 text-[10px] font-semibold text-primary">
                 {index + 1}
               </span>
               <span className="text-muted-foreground">{t(key)}</span>

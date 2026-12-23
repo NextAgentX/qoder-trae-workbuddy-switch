@@ -573,7 +573,7 @@ export function ModelFallbackSheet({
                       className={cn(
                         "flex cursor-pointer items-start gap-2.5 rounded-md border px-2.5 py-2 transition-colors",
                         checked
-                          ? "border-primary/50 bg-primary/10"
+                          ? "border-primary-50 bg-primary-10"
                           : "border-border bg-card-2 hover:border-border-strong",
                       )}
                     >

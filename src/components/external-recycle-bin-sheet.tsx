@@ -172,7 +172,7 @@ export function ExternalRecycleBinSheet({
                         </div>
                         <div className="flex items-baseline gap-2">
                           <dt>{t("recycleBin.entry.expiresLabel")}</dt>
-                          <dd className="tabular-nums text-destructive/80">{account.deletedAt ? new Date(expires).toLocaleDateString() : "—"}</dd>
+                          <dd className="tabular-nums text-destructive-80">{account.deletedAt ? new Date(expires).toLocaleDateString() : "—"}</dd>
                         </div>
                         <div className="flex items-baseline gap-2">
                           <dt>{t("externalPlatforms.overview.balance")}</dt>

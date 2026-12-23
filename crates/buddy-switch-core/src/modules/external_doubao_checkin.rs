@@ -1406,6 +1406,9 @@ pub async fn tick() -> Result<(), String> {
     let Ok(_guard) = _guard else {
         return Ok(());
     };
+    // 小浣熊 / Loomy 是纯 HTTP 签到，不依赖豆包账号，必须在豆包分支为空时也照常调度。
+    let _ = super::external_platform_checkin::tick("raccoon").await;
+    let _ = super::external_platform_checkin::tick("loomy").await;
     let accounts = external_credits::gateway_accounts(PROVIDER)?;
     if accounts.is_empty() {
         return Ok(());

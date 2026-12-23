@@ -789,6 +789,13 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 account.failure_at = refreshed.failure_at;
                 account.last_request_id = refreshed.last_request_id.clone();
                 account.verification_restored = refreshed.verification_restored;
+                // 小浣熊余额刷新可能已续期并轮换 token；只合并余额会把它丢掉。
+                if !refreshed.credential.is_empty() {
+                    account.credential = refreshed.credential.clone();
+                }
+                if !refreshed.refresh_credential.is_empty() {
+                    account.refresh_credential = refreshed.refresh_credential.clone();
+                }
             }
         }
         save_store(&latest)?;
@@ -1086,7 +1093,7 @@ async fn fetch_raccoon(client: &Client, account: &mut Account) -> Result<Balance
             .and_then(Value::as_str)
             .unwrap_or("");
         if access.is_empty() {
-            return Err("小浣熊续期响应缺少 access token，请重新添加登录凭据".into());
+            return Err("小浣熊续期响应缺少 access_token，请重新添加登录凭据".into());
         }
         account.credential = access.to_string();
         if let Some(next) = data.get("refresh_token").and_then(Value::as_str) {
@@ -1101,9 +1108,9 @@ async fn fetch_raccoon(client: &Client, account: &mut Account) -> Result<Balance
                 .map_err(|error| format!("小浣熊请求失败：{error}"))?,
         );
     }
-    let response = response.ok_or("小浣熊缺少访问凭据，请重新添加 token")?;
+    let response = response.ok_or("小浣熊缺少登录凭据，请重新添加 xhx_token 或 Cookie")?;
     if response.status() == StatusCode::UNAUTHORIZED || response.status() == StatusCode::FORBIDDEN {
-        return Err("小浣熊登录态已失效，请重新添加 token".into());
+        return Err("小浣熊登录态已失效，请重新添加 xhx_token 或 Cookie".into());
     }
     let body = body_json(response, "小浣熊").await?;
     let code = body
@@ -1111,7 +1118,7 @@ async fn fetch_raccoon(client: &Client, account: &mut Account) -> Result<Balance
         .map(code_string)
         .unwrap_or_else(|| "0".to_string());
     if code == "200001" || code == "200003" {
-        return Err("小浣熊登录态已失效，请重新添加 token".into());
+        return Err("小浣熊登录态已失效，请重新添加 xhx_token 或 Cookie".into());
     }
     if code != "0" {
         return Err(format!("小浣熊接口返回异常（code {code}）"));
@@ -1232,6 +1239,31 @@ pub fn mark_account_success(provider: &str, account_id: &str) -> Result<(), Stri
     account.last_request_id = None;
     account.last_error = None;
     account.verification_restored = false;
+    save_store(&store)
+}
+
+/// 凭据续期成功后就地写回账号库（供签到等后台链路换取新 token 后持久化）。
+pub fn update_account_credentials(
+    provider: &str,
+    account_id: &str,
+    credential: &str,
+    refresh_credential: Option<&str>,
+) -> Result<(), String> {
+    let provider = provider.trim().to_ascii_lowercase();
+    let _guard = lock_store();
+    let mut store = load_store()?;
+    let Some(account) = find_account_mut(&mut store, &provider, account_id) else {
+        return Ok(());
+    };
+    if !credential.trim().is_empty() {
+        account.credential = credential.trim().to_string();
+    }
+    if let Some(refresh) = refresh_credential
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        account.refresh_credential = refresh.to_string();
+    }
     save_store(&store)
 }
 

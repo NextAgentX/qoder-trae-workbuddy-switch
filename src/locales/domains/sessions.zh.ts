@@ -149,7 +149,7 @@ export const zh = {
   "sessions.sync.toast.ok": "已同步 {n} 项，追加 {lines} 条",
   "sessions.sync.toast.failed": "{n} 项失败",
   "sessions.sync.toast.retryFailed": "只重试失败项",
-  "sessions.sync.toast.nothingToRetry": "刷新后已无可重试的项（会话状态可能已变化）",
+  "sessions.sync.toast.nothingToRetry": "重新读取会话后已无可重试的项（会话状态可能已变化）",
   "sessions.sync.toast.error": "同步请求失败",
 
   /* ★ P8「分歧处理」（覆盖式统一，§3.15.2）—— 与上面的「安全同步」**语义相反**：
@@ -206,7 +206,7 @@ export const zh = {
   "sessions.unify.toast.ok": "已统一 {n} 项，丢弃 {lost} 条",
   "sessions.unify.toast.failed": "{n} 项失败",
   "sessions.unify.toast.retryFailed": "只重试失败项",
-  "sessions.unify.toast.nothingToRetry": "刷新后已无可重试的项（会话状态可能已变化）",
+  "sessions.unify.toast.nothingToRetry": "重新读取会话后已无可重试的项（会话状态可能已变化）",
   "sessions.unify.toast.error": "统一请求失败",
 
   /* ★ 统一重启确认（P8 T03 / §3.15.3）—— 跨程序位**复用同一条**流程。
@@ -236,7 +236,7 @@ export const zh = {
   "sessions.workbench.directory": "关联组",
   "sessions.workbench.showSidebar": "在侧栏显示会话入口",
   "sessions.workbench.local": "本地 WorkBuddy 工具",
-  "sessions.workbench.refresh": "刷新",
+  "sessions.workbench.refresh": "重新读取会话列表",
   "sessions.workbench.title": "{client} 会话",
   "sessions.workbench.vsCode": "CodeBuddy 插件",
   "sessions.workbench.filter": "按状态筛选",

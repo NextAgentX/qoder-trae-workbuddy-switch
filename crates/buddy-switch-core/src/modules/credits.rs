@@ -410,7 +410,7 @@ fn response_error_text(response: &Value) -> String {
 /// - 其余 401/403 ⇒ 提示重新登录或从本机导入。
 fn unauthorized_user_message(revoked: bool) -> String {
     if revoked {
-        "该账号的登录会话已被服务端吊销（本地显示的到期时间不再可信）。下一步：在 WorkBuddy 客户端里确认登录同一账号后，用「从客户端导入」覆盖该条目；或直接重新扫码登录。自动刷新无法恢复这种状态。"
+        "该账号的登录会话已被服务端吊销（本地显示的到期时间不再可信）。下一步：在 WorkBuddy 客户端里确认登录同一账号后，用「从客户端导入」覆盖该条目；或直接重新扫码登录。自动续期无法恢复这种状态。"
             .to_string()
     } else {
         "该账号的登录凭据被服务端拒绝。下一步：重新登录该账号，或用「从客户端导入」覆盖成本机客户端当前的登录态。"
@@ -1332,7 +1332,7 @@ mod tests {
         let error = response_error(&revoked);
         assert!(error.contains("吊销"), "必须点明是被吊销: {error}");
         assert!(
-            error.contains("自动刷新无法恢复"),
+            error.contains("自动续期无法恢复"),
             "必须说清刷新救不回来，否则用户会一直点刷新: {error}"
         );
 

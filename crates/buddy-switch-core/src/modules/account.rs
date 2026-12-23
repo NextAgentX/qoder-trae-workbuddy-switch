@@ -668,6 +668,13 @@ pub fn account_meta_for(region: Region, acc: &Value) -> Value {
             obj.insert("nickname".to_string(), current_nickname_for(region, acc));
         }
     }
+    // issue #340：网页登录态摘要只暴露状态/过期时间，cookie 与 UA 始终留在加密文件里。
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert(
+            "webSession".to_string(),
+            crate::modules::web_session::status_summary_for(region, acc),
+        );
+    }
     meta
 }
 
@@ -1179,7 +1186,7 @@ pub fn envelope_token_error(account: &Value) -> Option<String> {
     }
     Some(
         "该账号的凭据是 WorkBuddy 加密信封态，无法直接调用签到 / 积分 / Token 统计等接口；\
-         切换账号不受影响。点「刷新 Token」可用本机客户端解锁（需已安装 WorkBuddy 桌面端）；\
+         切换账号不受影响。点「换取新凭据」可用本机客户端解锁（需已安装 WorkBuddy 桌面端）；\
          也可重新登录该账号（或用 OAuth 扫码添加）以取得明文凭据。"
             .to_string(),
     )
@@ -3897,10 +3904,10 @@ fn imported_credential_invalid_reason(acc: &Value, now: i64) -> Option<&'static 
         _ => false,
     };
     if !has_refresh {
-        return Some("访问令牌已过期，且没有可用的刷新令牌");
+        return Some("access_token 已过期，且没有可用的 refresh_token");
     }
     if expiry_ms_of(acc.get("refreshExpiresAt")).is_some_and(|at| at <= now) {
-        return Some("访问令牌与刷新令牌均已过期");
+        return Some("access_token 与 refresh_token 均已过期");
     }
     None
 }

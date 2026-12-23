@@ -3426,11 +3426,29 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
   switch (command) {
     case "get_status": return demoRegionStatus(args?.region === "global" ? "global" : "cn");
     case "get_accounts": return { accounts: demoAccounts };
+    case "get_web_session_status": return {
+      supported: true,
+      bound: false,
+      state: "unbound",
+      daysLeft: null,
+      savedAt: null,
+      sessionExpiresAt: null,
+      ssoExpiresAt: null,
+      lastCheckedAt: null,
+      lastCheckStatus: null,
+      lastError: null,
+      lastSuccessAt: null,
+      lastRecoveryAt: null,
+      lastRecoveryOk: null,
+      hasSessionCookie: false,
+      hasPreAuthCookie: false,
+    };
     case "get_external_credit_accounts": return { accounts: [] };
     case "get_external_credit_accounts_for_provider": return { accounts: [] };
     case "get_external_credit_trash": return { accounts: [] };
+    case "get_external_checkin_status":
     case "get_external_doubao_checkin_status": return {
-      provider: "doubao",
+      provider: String(args?.provider ?? "doubao"),
       today: "2026-12-14",
       now: Date.now(),
       browser: { available: true, path: null },

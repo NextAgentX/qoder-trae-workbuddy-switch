@@ -533,7 +533,7 @@ function TraeRemoteNote({ port, clientless }: { port: number | null; clientless?
   }
 
   return (
-    <div className="flex flex-col gap-2 rounded-[11px] border border-dashed border-warning/45 bg-warning/5 p-3">
+    <div className="flex flex-col gap-2 rounded-[11px] border border-dashed border-warning-45 bg-warning-5 p-3">
       <div className="flex items-center gap-2 text-[12px] font-semibold">
         <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
         <span>{t("trae.comp.oauth.tunnel.title", { port: listenPort })}</span>

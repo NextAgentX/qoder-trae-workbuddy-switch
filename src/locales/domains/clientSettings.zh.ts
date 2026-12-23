@@ -25,7 +25,7 @@ export const zh = {
   "clientSettings.webuiNote":
     "当前为远程（webui）模式：读写的是服务端机器上的客户端配置文件，不是本机。",
 
-  "clientSettings.reload": "刷新",
+  "clientSettings.reload": "重新读取客户端配置",
   "clientSettings.loading": "加载中…",
   "clientSettings.error": "加载失败：{message}",
 

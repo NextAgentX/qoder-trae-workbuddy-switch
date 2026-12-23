@@ -195,7 +195,8 @@ export const en = {
   // =====================================================================
   "trae.page.settings.loadFailed": "Cannot read Trae settings",
   "trae.page.settings.cancel": "Cancel",
-  "trae.page.settings.refresh": "Refresh",
+  "trae.page.settings.refreshLogs": "Reload logs",
+  "trae.page.settings.refreshClientSettings": "Reload client settings",
   "trae.page.settings.copy": "Copy",
   "trae.page.settings.exportCsv": "Export CSV",
   "trae.page.settings.save": "Save",

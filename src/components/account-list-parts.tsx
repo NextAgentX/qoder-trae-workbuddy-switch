@@ -155,8 +155,8 @@ export function CheckinResultBar({
       className={cn(
         "mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3.5 py-2.5",
         degraded
-          ? "border-warning/40 bg-warning/[0.07]"
-          : "border-primary/35 bg-primary/[0.07]",
+          ? "border-warning-40 bg-warning/[0.07]"
+          : "border-primary-35 bg-primary/[0.07]",
       )}
     >
       <Badge

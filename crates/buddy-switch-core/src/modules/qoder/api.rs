@@ -2470,12 +2470,12 @@ async fn post_refresh(
     .timeout(std::time::Duration::from_secs(30))
     .send()
     .await
-    .map_err(|error| format!("刷新令牌请求失败: {error}"))?;
+    .map_err(|error| format!("换取新令牌请求失败: {error}"))?;
     let status = response.status().as_u16();
     let body = response
         .text()
         .await
-        .map_err(|error| format!("读取刷新响应失败: {error}"))?;
+        .map_err(|error| format!("读取换取新令牌响应失败: {error}"))?;
     Ok((status, body))
 }
 
@@ -2526,7 +2526,7 @@ pub async fn refresh_token(
             // 两种编码都被拒：把**两次**的原文都带上 —— 否则用户只看到一句 415，
             // 我们下一轮还得再问「你发的是哪种」。
             return Err(format!(
-                "刷新令牌失败：JSON 与 form 两种编码都被拒（{:?} 先试，{:?} 重试）—— HTTP {status} {}；重试 HTTP {retry_status} {}",
+                "换取新令牌失败：JSON 与 form 两种编码都被拒（{:?} 先试，{:?} 重试）—— HTTP {status} {}；重试 HTTP {retry_status} {}",
                 first,
                 other,
                 body.chars().take(160).collect::<String>(),
@@ -2539,10 +2539,10 @@ pub async fn refresh_token(
 
     if status >= 400 {
         let detail = body.chars().take(160).collect::<String>();
-        return Err(format!("刷新令牌失败: HTTP {status} {detail}"));
+        return Err(format!("换取新令牌失败: HTTP {status} {detail}"));
     }
     let data: Value =
-        serde_json::from_str(&body).map_err(|error| format!("刷新响应不是 JSON: {error}"))?;
+        serde_json::from_str(&body).map_err(|error| format!("换取新令牌响应不是 JSON: {error}"))?;
     Ok(parse_refresh_response(kind, &data, refresh_token))
 }
 

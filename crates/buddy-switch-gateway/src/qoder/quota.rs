@@ -143,7 +143,7 @@ impl QuotaBlock {
                 format!("已触发余额地板：剩余 {remaining} ≤ 保留 {reserve}，本账号暂停使用")
             }
             QuotaBlock::DailyTokens { limit, used } => {
-                format!("已达当日 token 上限（{used} / {limit}）")
+                format!("已达当日词元用量上限（{used} / {limit}）")
             }
             QuotaBlock::DailyCredits { limit, used } => {
                 format!("已达当日 credit 上限（{used:.2} / {limit:.2}）")

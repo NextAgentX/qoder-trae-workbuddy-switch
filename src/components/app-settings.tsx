@@ -208,6 +208,7 @@ function UpdateCard({ variant }: { variant: AppSettingsVariant }) {
             variant="ghost"
             size="icon"
             title={t("appSettings.update.openReleaseTitle")}
+            aria-label={t("appSettings.update.openReleaseTitle")}
             onClick={() => void openReleaseUrl(GITHUB_RELEASE_URL)}
           >
             <ExternalLink />
@@ -249,7 +250,7 @@ function UpdateCard({ variant }: { variant: AppSettingsVariant }) {
         </div>
 
         {info?.ok && (
-          <Alert variant="default" className={cn("!w-auto mx-4 my-4 sm:mx-5", info.hasUpdate && "border-primary/35 bg-primary/[0.06]")}>
+          <Alert variant="default" className={cn("!w-auto mx-4 my-4 sm:mx-5", info.hasUpdate && "border-primary-35 bg-primary/[0.06]")}>
             {info.hasUpdate && <ArrowUpCircle className="text-primary" />}
             <AlertDescription className="space-y-2">
               <AlertTitle className={cn(info.hasUpdate && "text-primary")}>

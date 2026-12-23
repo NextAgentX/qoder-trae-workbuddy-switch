@@ -104,7 +104,7 @@ fn mentions_local_gateway(value: &Value) -> Option<String> {
 /// ② 用户按 `docs/guides/GATEWAY-CLIENT-INTEGRATION.md` §3.5.1 把
 ///    `CODEBUDDY_BASE_URL` 指向 `127.0.0.1:57891` + 网关 Key（走本机网关）。
 ///
-/// 两者混用的结果是**最难查的那种**：CLI 把**上游 token** 发到本机网关 ⇒ 网关回 401
+/// 两者混用的结果是**最难查的那种**：CLI 把**上游登录凭据**发到本机网关 ⇒ 网关回 401
 /// 「unauthorized」；而自动轮换每轮又会把 settings 重写一遍 ⇒ 表现为**时好时坏**，
 /// 看起来正像「API 密钥无效」（#106 那类观感）。
 ///
@@ -200,7 +200,7 @@ pub fn enable_gateway_mode(
     if settings_env_token(&written).is_some() {
         return Err(auth_config_error(
             "校验阶段",
-            "清理 CODEBUDDY_AUTH_TOKEN 失败：settings.json 里仍有上游 token",
+            "清理 CODEBUDDY_AUTH_TOKEN 失败：settings.json 里仍有上游登录凭据",
         ));
     }
     if written.get(API_KEY_HELPER).is_some() {
@@ -313,7 +313,7 @@ fn ensure_not_gateway_mode(stage: &str) -> Result<(), String> {
         return Err(format!(
             "{stage}：检测到 CodeBuddy CLI 已指向本机网关（{endpoint}）。\
              网关模式与「接入 CLI / 自动轮换」互斥：两者都往 settings.json 提供凭据，\
-             混用会让 CLI 把**上游 token** 发到本机网关（网关回 401，而轮换每轮又重写一次 ⇒ 时好时坏）。\
+             混用会让 CLI 把**上游登录凭据**发到本机网关（网关回 401，而轮换每轮又重写一次 ⇒ 时好时坏）。\
              请二选一：要么把 CLI 的网关地址改回直连上游，要么停用本工具的 CLI 集成（选号交给网关）。"
         ));
     }
@@ -774,7 +774,7 @@ fn account_token(account: &Value) -> Result<&str, String> {
         .ok_or_else(|| {
             auth_config_error(
                 "账号阶段",
-                "所选账号没有可用的认证信息，请先重新登录或刷新 Token",
+                "所选账号没有可用的认证信息，请先重新登录或换取新凭据",
             )
         })
 }
@@ -784,7 +784,7 @@ fn settings_account_token(account: &Value) -> Result<&str, String> {
     if token.is_empty() {
         return Err(auth_config_error(
             "账号阶段",
-            "所选账号没有可用的认证信息，请先重新登录或刷新 Token",
+            "所选账号没有可用的认证信息，请先重新登录或换取新凭据",
         ));
     }
     Ok(token)

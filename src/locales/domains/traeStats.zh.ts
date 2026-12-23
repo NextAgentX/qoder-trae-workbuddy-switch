@@ -23,7 +23,7 @@ export const zh = {
   // =====================================================================
   "trae.stats.token.loadFailed": "无法读取 Token 统计",
   "trae.stats.token.retry": "重试",
-  "trae.stats.token.refresh": "刷新",
+  "trae.stats.token.refresh": "重新读取用量统计",
 
   // ---- 数据源边界提示 ----
   "trae.stats.token.sourceTitle": "数据来源",
@@ -123,8 +123,8 @@ export const zh = {
   "trae.stats.credits.subtitle": "查看每个 Trae 账号的剩余积分、每日变化与历史趋势。",
   "trae.stats.credits.sync": "同步积分",
   "trae.stats.credits.syncing": "同步中",
-  "trae.stats.credits.refreshDone": "积分数据已刷新",
-  "trae.stats.credits.refreshFailed": "刷新失败",
+  "trae.stats.credits.refreshDone": "已重新查询积分数据",
+  "trae.stats.credits.refreshFailed": "积分查询失败",
   "trae.stats.credits.loadFailed": "无法读取 Trae 积分数据",
   "trae.stats.credits.overviewAria": "积分总览",
 
@@ -175,7 +175,7 @@ export const zh = {
   "trae.stats.api.title": "API 服务",
   "trae.stats.api.loadFailed": "无法读取网关状态",
   "trae.stats.api.retry": "重试",
-  "trae.stats.api.refresh": "刷新",
+  "trae.stats.api.refresh": "重新读取网关状态",
 
   // ---- 网关卡 ----
   "trae.stats.api.gateway.enable": "启用 API 网关",
@@ -220,7 +220,7 @@ export const zh = {
   "trae.stats.api.toast.portRange": "请输入 1–65535 之间的整数",
   "trae.stats.api.toast.logsCleared": "日志已清空",
   "trae.stats.api.toast.clearFailed": "清空失败",
-  "trae.stats.api.toast.logsRefreshFailed": "刷新请求日志失败",
+  "trae.stats.api.toast.logsRefreshFailed": "重新读取请求日志失败",
   "trae.stats.api.toast.unsupported": "当前平台不支持",
   "trae.stats.api.toast.unsupportedDesc": "该能力仅在 Windows 提供。",
   "trae.stats.api.toast.dirOpened": "已打开 Trae 数据目录",

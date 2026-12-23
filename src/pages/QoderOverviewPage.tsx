@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import * as api from "@/lib/api";
 import type { QoderAccountsView, QoderLocalSourcesView } from "@/lib/api";
 import { useT } from "@/lib/i18n";
@@ -162,33 +163,40 @@ export default function QoderOverviewPage() {
           </p>
         </div>
         <div className="grow" />
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || reloading}
-          onClick={() =>
-            void run(() => {
-              setReloading(true);
-              setAccounts(null);
-              setSources(null);
-              return Promise.all([api.getQoderAccounts(scope), api.getQoderLocalSources(scope)])
-                .then(([accountView, sourceView]) => {
-                  setAccounts(accountView);
-                  setSources(sourceView);
-                  setError("");
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || reloading}
+              aria-label={t("qoder.page.overview.refresh")}
+              title={t("qoder.page.overview.refresh")}
+              onClick={() =>
+                void run(() => {
+                  setReloading(true);
+                  setAccounts(null);
+                  setSources(null);
+                  return Promise.all([api.getQoderAccounts(scope), api.getQoderLocalSources(scope)])
+                    .then(([accountView, sourceView]) => {
+                      setAccounts(accountView);
+                      setSources(sourceView);
+                      setError("");
+                    })
+                    .catch((err) => setError(api.asError(err)))
+                    .finally(() => setReloading(false));
                 })
-                .catch((err) => setError(api.asError(err)))
-                .finally(() => setReloading(false));
-            })
-          }
-        >
-          {busy || reloading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-        </Button>
+              }
+            >
+              {busy || reloading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{t("qoder.page.overview.refresh")}</TooltipContent>
+        </Tooltip>
         <ScopeChip scope={scope} />
       </header>
 
       {error ? (
-        <Card className="gap-0 border-destructive/40 py-0">
+        <Card className="gap-0 border-destructive-40 py-0">
           <div className="flex items-start gap-2.5 px-4 py-3.5">
             <ShieldAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
             <div className="min-w-0 text-[12.5px]">{t("qoder.page.overview.error", { error })}</div>

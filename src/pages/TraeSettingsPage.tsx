@@ -365,7 +365,7 @@ function RuntimeLogsSection({ variant }: { variant: TraeVariantId }) {
             </Button>
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void run(() => refresh())}>
               {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-              {t("trae.page.settings.refresh")}
+              {t("trae.page.settings.refreshLogs")}
             </Button>
           </div>
         </div>
@@ -577,7 +577,7 @@ function ProfilesSection({
             onClick={() => void runReload(() => onReload())}
           >
             {reloadBusy || loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-            {t("trae.page.settings.refresh")}
+            {t("trae.page.settings.refreshClientSettings")}
           </Button>
         </div>
       </SettingsRow>

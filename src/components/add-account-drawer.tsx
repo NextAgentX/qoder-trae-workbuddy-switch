@@ -319,7 +319,7 @@ export function AddAccountDrawer({
 
           {/* 未装客户端提示（原型 `:3730-3732`）：描边 warning 卡 */}
           {!installed ? (
-            <div className="mt-1 flex items-center gap-2 rounded-[10px] border border-warning/40 bg-warning/10 px-3 py-2">
+            <div className="mt-1 flex items-center gap-2 rounded-[10px] border border-warning-40 bg-warning-10 px-3 py-2">
               <TriangleAlert className="size-[15px] shrink-0 text-warning" aria-hidden="true" />
               <span className="text-[11px] leading-relaxed text-warning">{labels.notInstalled}</span>
             </div>

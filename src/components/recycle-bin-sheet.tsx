@@ -236,7 +236,7 @@ export function RecycleBinSheet({ open, onOpenChange, scope, onRestored }: Recyc
                         {/* ★ 到期时间必须显示（§2.7：避免「以为还在」的假期待）。 */}
                         <div className="flex items-baseline gap-2">
                           <dt>{t("recycleBin.entry.expiresLabel")}</dt>
-                          <dd className="tabular-nums text-destructive/80">{formatDate(entry.expiresAt)}</dd>
+                          <dd className="tabular-nums text-destructive-80">{formatDate(entry.expiresAt)}</dd>
                         </div>
                       </dl>
                       <div className="mt-2 flex justify-end gap-2">

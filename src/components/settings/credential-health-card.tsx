@@ -121,7 +121,7 @@ export function CredentialHealthCard({ region }: { region?: Region }) {
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+            <div className="flex items-start gap-2 rounded-lg border border-destructive-30 bg-destructive-5 px-3 py-2 text-xs text-destructive">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
               <span>{error}</span>
             </div>
@@ -164,7 +164,7 @@ export function CredentialHealthCard({ region }: { region?: Region }) {
                     const verdict = verdictLabel(account, t);
                     const toneClass =
                       verdict.tone === "external"
-                        ? "border-destructive/40 text-destructive"
+                        ? "border-destructive-40 text-destructive"
                         : verdict.tone === "reuse"
                           ? "border-amber-500/40 text-amber-700 dark:text-amber-300"
                           : "";
@@ -184,7 +184,7 @@ export function CredentialHealthCard({ region }: { region?: Region }) {
                           <div>{t("settings.credentialHealth.lastRefresh", { time: relative(account.lastRefreshAt) })}</div>
                           <div>{t("settings.credentialHealth.lastRevoke", { time: relative(account.lastRevokeAt) })}</div>
                           {account.lastRevokeReason ? (
-                            <div className="break-all text-[11px] leading-4 text-destructive/90">
+                            <div className="break-all text-[11px] leading-4 text-destructive-90">
                               {t("settings.credentialHealth.lastRevokeReason", { reason: account.lastRevokeReason })}
                             </div>
                           ) : null}

@@ -46,7 +46,7 @@ export function RunPill({
         /* ⚠️ 用**语义色** `--success`（原型 `.run-pill` 的 `color-mix(... var(--success) 15% ...)`，`:127`），
            不是 `primary`：两者虽同为绿系，但 primary 在浅色下偏亮、深色下偏艳，
            与「运行中」这个**状态**色不同源 —— 状态色必须全站唯一定义。 */
-        on ? "bg-success/15 text-success" : "bg-muted text-muted-foreground",
+        on ? "bg-success-15 text-success" : "bg-muted text-muted-foreground",
         className,
       )}
     >

@@ -1415,7 +1415,7 @@ export default function QoderAccountsPage() {
             {/* 归属不符的账号**逐条列出**（不静默丢弃）—— 它们确实在这个库里，
                 只是 domain 属于另一个区域；删除或迁走是用户要做的决定。 */}
             {foreignAccounts.length > 0 ? (
-              <Card className="mb-4 gap-0 border-warning/40 py-0">
+              <Card className="mb-4 gap-0 border-warning-40 py-0">
                 <div className="flex items-start gap-2.5 px-4 py-3.5">
                   <ShieldAlert className="mt-0.5 size-4 shrink-0 text-[var(--warning)]" />
                   <div className="min-w-0 text-[12.5px]">

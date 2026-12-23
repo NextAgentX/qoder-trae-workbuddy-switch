@@ -187,7 +187,7 @@ export function ModelFallbackCard({ region, scope: scopeProp, modelOptions, clas
             <Badge
               variant="secondary"
               className={cn(
-                badge.tone === "ok" && "bg-success/15 text-success",
+                badge.tone === "ok" && "bg-success-15 text-success",
                 badge.tone === "muted" && "text-muted-foreground",
               )}
             >
@@ -427,7 +427,7 @@ function ChainRow({
         const wrap = (key: string, text: string) => (
           <div
             key={key}
-            className="col-span-full mt-1 flex items-start gap-1.5 rounded-md border border-warning/25 bg-warning/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-warning"
+            className="col-span-full mt-1 flex items-start gap-1.5 rounded-md border border-warning-25 bg-warning-10 px-2.5 py-1.5 text-[11px] leading-relaxed text-warning"
           >
             <TriangleAlert className="mt-0.5 size-3 shrink-0" />
             <span>{text}</span>
@@ -479,7 +479,7 @@ function ModelChip({
     <span
       className={cn(
         "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11.5px]",
-        source ? "border-primary/40 bg-primary/10" : "border-border bg-card-2",
+        source ? "border-primary-40 bg-primary-10" : "border-border bg-card-2",
       )}
     >
       <i className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[state])} aria-hidden />
@@ -572,8 +572,8 @@ function EventsTable({
                     variant="secondary"
                     className={cn(
                       "text-[10px]",
-                      event.result === "degraded" && "bg-success/15 text-success",
-                      event.result === "failed" && "bg-destructive/15 text-destructive",
+                      event.result === "degraded" && "bg-success-15 text-success",
+                      event.result === "failed" && "bg-destructive-15 text-destructive",
                     )}
                   >
                     {event.result === "degraded"

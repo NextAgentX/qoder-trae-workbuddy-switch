@@ -69,7 +69,7 @@ export function jwtBadge(status: TraeJwtStatus, hours: number | null, t: Transla
     case "warn":
       return {
         variant: "secondary" as const,
-        className: "bg-warning/15 text-warning",
+        className: "bg-warning-15 text-warning",
         text: t("trae.comp.card.jwt.warn", { hours: hoursText(hours, t) }),
       };
     case "expired":
@@ -563,7 +563,7 @@ export function TraeAccountCard({
               /* 与 `account-card` 的「当前账号」同口径（原型 `.prog.on`，`demo.css:332`：
                  底 primary **18%** + 描边 primary 40% + 字 primary + **字重 600**；
                  硬编码的 `inset 0 1px 0 rgba(255,255,255,.8)` 在深色下是一条刺眼白线）： */
-              className="inline-flex h-[26px] items-center gap-1 rounded-[8px] border border-primary/40 bg-primary/18 px-2 text-[11px] font-semibold text-primary"
+              className="inline-flex h-[26px] items-center gap-1 rounded-[8px] border border-primary-40 bg-primary-18 px-2 text-[11px] font-semibold text-primary"
             >
               <Check className="size-3" strokeWidth={2.25} />
               <span>{short}</span>
@@ -627,9 +627,9 @@ export function TraeAccountCard({
 
   /* 「当前登录」徽章**单独拆出来**、与昵称同一行（原型 `:2502`）。
      ⚠️ 不能塞进下面的 `statusChips` 行：那会把头部撑成三行（WorkBuddy 侧已踩过）。
-     ★ 2026-11-09：样式从 `variant="secondary"` + 手写 `bg-primary/16 text-primary` 改为
+     ★ 2026-11-09：样式从 `variant="secondary"` + 手写 `bg-primary-16 text-primary` 改为
        `variant="info"` —— **颜色一模一样**（`badge.tsx` 里 `info` 的定义就是
-       `bg-primary/16 text-primary`），删的是重复：同一个语义（「这个号正登着」）
+       `bg-primary-16 text-primary`），删的是重复：同一个语义（「这个号正登着」）
        在 WB / Qoder 早就用 `info`，只有这里手抄了一遍色值，改主题时会漏掉这一处。 */
   const currentLoginBadge = current ? (
     <Badge variant="info" className={cn(chipClass, "shrink-0")}>
@@ -769,7 +769,7 @@ export function TraeAccountCard({
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          className="text-destructive focus:bg-destructive/5 focus:text-destructive"
+          className="text-destructive focus:bg-destructive-5 focus:text-destructive"
           disabled={deleting}
           onSelect={() => onDelete(account)}
         >
@@ -837,7 +837,7 @@ export function TraeAccountCard({
         <header className="flex items-center gap-2.5">
           {/* ⚠️ `...` 菜单**不在这里** —— 原型把它放在 `.acct-actions` 里（程序位行右侧），
               见页脚 `{menu}`。
-              ⚠️ 2026-10-12 按原型删掉了头部底色带（`bg-primary/5` / `bg-muted/30`）与幽灵水印：
+              ⚠️ 2026-10-12 按原型删掉了头部底色带（`bg-primary-5` / `bg-muted/30`）与幽灵水印：
               原型 `.acct-top` 是**透明的**，整张卡只有一个底色；底色带把它变成了一条「页眉」，
               还把卡片切成两半。 */}
           {/* 原型 `.acct-top`（`buddy-switch-prototype.html:2499-2503`）的四件套：

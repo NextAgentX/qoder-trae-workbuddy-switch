@@ -25,7 +25,7 @@
  */
 
 import { useMemo } from "react";
-import { AlertTriangle, Boxes, Coins, KeyRound, PlugZap, RefreshCw, Users } from "lucide-react";
+import { AlertTriangle, Boxes, Coins, Copy, KeyRound, PlugZap, RefreshCw, Users } from "lucide-react";
 
 import { ChartFrame } from "@/components/usage/chart-frame";
 import { CreditBalanceArea } from "@/components/usage/credit-balance-area";
@@ -267,7 +267,7 @@ function NoUsage({ onRefresh }: { onRefresh: () => void }) {
       icon={RefreshCw}
       title={t("externalPlatforms.usage.noRequests")}
       description={t("externalPlatforms.usage.trendNote")}
-      action={<Button size="sm" variant="outline" onClick={onRefresh}><RefreshCw />{t("wbStats.externalCredit.refresh")}</Button>}
+      action={<Button size="sm" variant="outline" onClick={onRefresh}><RefreshCw />{t("wbStats.externalCredit.refreshRequestLogs")}</Button>}
     />
   );
 }
@@ -373,7 +373,7 @@ export function ExternalUsageModels({
       <div className="flex justify-end">
         <Button size="sm" variant="outline" onClick={onRefresh} disabled={loading}>
           {loading ? <RefreshCw className="animate-spin" /> : <RefreshCw />}
-          {t("wbStats.externalCredit.refresh")}
+          {t("wbStats.externalCredit.refreshUsage")}
         </Button>
       </div>
     </div>
@@ -423,8 +423,8 @@ export function ExternalUsageKeys({
               <div className="text-[11.5px] text-muted-foreground">{t("externalPlatforms.gateway.endpoint")}</div>
               <div className="mt-1.5 flex items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2">
                 <code className="min-w-0 flex-1 select-all break-all font-mono text-[12px]">{gateway.baseUrl}/v1</code>
-                <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyEndpoint")} onClick={() => void copyText(`${gateway.baseUrl}/v1`, t("wbStats.gateway.baseUrlCopied"))}>
-                  <KeyRound />
+                <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyEndpoint")} title={t("externalPlatforms.gateway.copyEndpoint")} onClick={() => void copyText(`${gateway.baseUrl}/v1`, t("wbStats.gateway.baseUrlCopied"))}>
+                  <Copy />
                 </Button>
               </div>
             </div>
@@ -463,7 +463,7 @@ export function ExternalUsageCredits({
   onGoAccounts,
 }: {
   accounts: api.ExternalCreditAccount[];
-  checkin: api.DoubaoCheckinSnapshot | null;
+  checkin: api.ExternalCheckinSnapshot | null;
   samples: ExternalBalanceSampleView[];
   points: BalancePoint[];
   window: UsageWindow;
@@ -511,7 +511,7 @@ export function ExternalUsageCredits({
             </div>
             <Button size="sm" variant="outline" onClick={onRefresh} disabled={loading}>
               {loading ? <RefreshCw className="animate-spin" /> : <RefreshCw />}
-              {t("wbStats.externalCredit.refresh")}
+              {t("wbStats.externalCredit.refreshBalance")}
             </Button>
           </div>
           <div className="divide-y">
@@ -527,7 +527,7 @@ export function ExternalUsageCredits({
                   <div className="text-right tabular-nums font-medium">{account.remaining == null ? "—" : formatCredits(account.remaining)}</div>
                   <div className="text-right tabular-nums text-muted-foreground">{account.dailyRemaining == null ? "—" : formatCredits(account.dailyRemaining)}</div>
                   <div className={checkedIn ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}>
-                    {account.provider === "doubao" ? (checkedIn ? t("externalPlatforms.checkin.done") : t("externalPlatforms.usage.creditsPending")) : "—"}
+                    {account.provider === "doubao" || account.provider === "loomy" || account.provider === "raccoon" ? (checkedIn ? t("externalPlatforms.checkin.done") : t("externalPlatforms.usage.creditsPending")) : "—"}
                   </div>
                   <div className="text-right text-[11px] text-muted-foreground">
                     {account.updatedAt ? new Date(account.updatedAt).toLocaleString() : t("wbStats.externalCredit.notLoaded")}
@@ -597,7 +597,7 @@ export function ExternalRequestLogTable({ rows }: { rows: ExternalUsageRequest[]
               <tr key={row.id}>
                 <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{new Date(row.completedAt).toLocaleString()}</td>
                 <td className="max-w-[220px] truncate px-3 py-2 font-mono" title={row.model}>{row.model}
-                  {row.error ? <div className="max-w-[220px] truncate text-[10.5px] font-normal text-destructive/90" title={row.error}>{row.error}</div> : null}
+                  {row.error ? <div className="max-w-[220px] truncate text-[10.5px] font-normal text-destructive-90" title={row.error}>{row.error}</div> : null}
                 </td>
                 <td className="px-3 py-2 text-muted-foreground">{row.protocol}</td>
                 <td className={`px-3 py-2 tabular-nums ${row.status >= 400 ? "text-destructive" : "text-muted-foreground"}`}>HTTP {row.status}</td>

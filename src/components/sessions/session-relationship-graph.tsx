@@ -78,7 +78,7 @@ export function SessionRelationshipGraph({ detail, renderMember }: {
         <h3 className="text-sm font-semibold">{heading}</h3>
         {divergence && <Badge variant="warning">{t("sessions.workbench.branchCount", { count: divergence.branches.length })}</Badge>}
       </div>
-      <div className="relationship-canvas rounded-xl border border-brand/15 bg-brand/5 p-3">
+      <div className="relationship-canvas rounded-xl border border-brand-15 bg-brand-5 p-3">
         <div ref={graphRef} className="relationship-graph" data-lineage={!!divergence}>
           <svg className="relationship-connections" aria-hidden="true">
             {connections.map((line, index) => (

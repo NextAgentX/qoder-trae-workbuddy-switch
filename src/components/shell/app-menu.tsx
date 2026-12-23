@@ -150,7 +150,7 @@ export const iconButtonClass = cn(
   "grid size-[34px] shrink-0 place-items-center rounded-[10px] text-muted-foreground outline-none",
   /* 过渡在原型 `background .14s, color .14s` 之上**多一项 transform**（压反弹所需的缩放）。 */
   "transition-[color,background-color,transform]",
-  "hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+  "hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring-40",
   /* ★ 按压反馈：按下时轻微缩小。原型静态 demo 表达不了「按下」这一帧，但真机上手
      缺了它，点击**瞬间**零视觉变化 —— 这正是本次要修的「点击没有任何反馈」。 */
   "active:scale-95",

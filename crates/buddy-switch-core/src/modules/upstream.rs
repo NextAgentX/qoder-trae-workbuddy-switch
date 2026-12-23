@@ -655,7 +655,7 @@ impl UpstreamClient {
     ) -> Result<RefreshOutcome, String> {
         let refresh_token = account::get_str(acc, "refresh_token").unwrap_or_default();
         if refresh_token.is_empty() {
-            return Err("缺少 refresh token，无法刷新".to_string());
+            return Err("缺少 refresh_token，无法换取新凭据".to_string());
         }
         let url = format!(
             "{}/v2/plugin/auth/token/refresh",
@@ -728,7 +728,7 @@ impl UpstreamClient {
             .to_string();
         if access_token.is_empty() {
             return Err(
-                "workbuddy token refresh returned no accessToken; sign in again in the WorkBuddy app"
+                "WorkBuddy credential renewal returned no accessToken; sign in again in the WorkBuddy app"
                     .to_string(),
             );
         }

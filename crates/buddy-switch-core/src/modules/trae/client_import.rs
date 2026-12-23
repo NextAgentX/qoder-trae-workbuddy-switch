@@ -194,7 +194,7 @@ impl ImportError {
                 "认不出这个库的会话/消息结构，可能不是 Trae 对话库的导出副本。".into()
             }
             Self::NoUsage => {
-                "库结构认出来了，但里面没有任何 token 用量字段：这个版本的 Trae 可能还没记录用量。"
+                "库结构认出来了，但里面没有任何词元用量字段：这个版本的 Trae 可能还没记录用量。"
                     .into()
             }
             Self::Io(detail) => format!("读取失败：{detail}"),

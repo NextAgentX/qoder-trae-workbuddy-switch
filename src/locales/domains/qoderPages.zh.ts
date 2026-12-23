@@ -132,8 +132,7 @@ export const zh = {
 
   // ── 用量（单位是 credits，不是 token）──
   "qoder.page.usage.unit.credits": "积分（credits）",
-  "qoder.page.usage.sourceNote":
-    "数据来自本机 Qoder 客户端的会话记录。Qoder 按 credits 计费，客户端记录的 token 计数恒为 0 —— 因此本视图统计的是 credits，不是 token。",
+  "qoder.page.usage.sourceNote": "数据来自本机 Qoder 客户端的会话记录。Qoder 按 credits 计费，客户端记录的词元用量计数恒为 0 —— 因此本视图统计的是 credits，不是词元用量。",
   "qoder.page.usage.totals.credits": "合计积分",
   "qoder.page.usage.totals.requests": "请求数",
   "qoder.page.usage.totals.sessions": "会话数",
@@ -284,9 +283,9 @@ export const zh = {
   "qoder.page.accounts.pro.claimed": "已领取",
   "qoder.page.accounts.checkin.noticeUnreadable": "读不到签到状态：{error}",
   "qoder.page.accounts.checkin.noticeNoMachine": "未检测到官方客户端的机器身份，本区域的签到活动可能不可见（只影响签到，不影响模型中转）。",
-  "qoder.page.accounts.checkin.noticeNoCampaign": "当前没有可领取的签到活动（每日 10:00 刷新）。",
-  "qoder.page.accounts.refresh.done": "{name} 的令牌已刷新",
-  "qoder.page.accounts.refresh.batchDone": "已刷新 {n} 个账号的令牌",
+  "qoder.page.accounts.checkin.noticeNoCampaign": "当前没有可领取的签到活动（每日 10:00 更新）。",
+  "qoder.page.accounts.refresh.done": "已为 {name} 换取新令牌",
+  "qoder.page.accounts.refresh.batchDone": "已为 {n} 个账号换取新令牌",
 
   "qoder.page.accounts.toolbar.sort.credits": "积分余额",
 
@@ -297,6 +296,7 @@ export const zh = {
 
   // ---- 概览 ----
   "qoder.page.overview.title": "概览",
+  "qoder.page.overview.refresh": "重新读取概览",
   "qoder.page.overview.subtitle": "{scope} · 账号与本机客户端；用量与网关尚未落地",
   "qoder.page.overview.error": "读取失败：{error}",
   "qoder.page.overview.kpi.aria": "Qoder 概览统计",
@@ -357,16 +357,14 @@ export const zh = {
   "qoder.page.settings.schedule.checkinTimesDesc":
     "每天在这些时刻（本地时区）尝试一次；已有随机抖动，不会与官方风控撞在同一秒。",
   "qoder.page.settings.schedule.keepaliveGroup": "令牌保活",
-  "qoder.page.settings.schedule.keepaliveEnable": "自动续期 refresh token",
-  "qoder.page.settings.schedule.keepaliveDesc":
-    "在令牌到期前 48 小时内续期（默认开启：refresh token 的唯一用途就是续期，它本来就是你在网页登录时交出来的）。窗口必须大于巡检间隔（默认每天 1 次），否则每轮巡检都判「还不需要刷」，账号会在两轮之间过期。",
+  "qoder.page.settings.schedule.keepaliveEnable": "自动续期 refresh_token",
+  "qoder.page.settings.schedule.keepaliveDesc": "在令牌到期前 48 小时内续期（默认开启：refresh_token 只用于续期，它本来就是你在网页登录时交出来的）。窗口必须大于巡检间隔（默认每天 1 次），否则每轮巡检都判「还不需要刷」，账号会在两轮之间过期。",
   "qoder.page.settings.schedule.keepaliveTimesLabel": "保活时点",
   "qoder.page.settings.schedule.keepaliveTimesDesc": "每天在这些时刻检查一次是否临近到期。",
   "qoder.page.settings.schedule.saveFailed": "保存计划任务失败",
   "qoder.page.settings.schedule.autoLogSummary":
     "最近一次自动签到：{at} · 成功 {ok}/{total} · 领到 {earned}",
-  "qoder.page.settings.schedule.autoLogPending":
-    "已排 {at} 补跑 —— 上游每天 10:00 才刷新当天奖励，早于它的那一轮只能重复签昨天的实例。",
+  "qoder.page.settings.schedule.autoLogPending": "已排 {at} 补跑 —— 上游每天 10:00 才更新当天奖励，早于它的那一轮只能重复签昨天的实例。",
   "qoder.page.settings.schedule.autoLogNever":
     "还没有记录：排程还没跑过（应用启动时会补跑一次，之后按上面的时点执行）。",
   "qoder.page.settings.filtered":

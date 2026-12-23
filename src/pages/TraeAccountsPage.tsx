@@ -2182,7 +2182,7 @@ export default function TraeAccountsPage() {
             </p>
           )}
         </div>
-        <div className="rounded-[10px] border border-warning/40 bg-warning/8 px-3.5 py-3">
+        <div className="rounded-[10px] border border-warning-40 bg-warning-8 px-3.5 py-3">
           <p className="text-[13px] font-medium text-foreground">
             {t("trae.page.accounts.mergeGuide.adviceTitle")}
           </p>

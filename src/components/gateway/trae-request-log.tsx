@@ -135,7 +135,7 @@ export function TraeRequestLog<T extends TraeGatewayLogEntry>({
                         <TooltipTrigger asChild>
                           <button
                             type="button"
-                            className="cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                            className="cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-40"
                           >
                             {t("shared.gateway.log.col.credit")}
                           </button>

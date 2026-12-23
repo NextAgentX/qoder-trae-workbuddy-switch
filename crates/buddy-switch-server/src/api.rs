@@ -21,7 +21,7 @@ use buddy_switch_core::modules::{
     codebuddy_memory, config, credit_usage, credits, diagnostics, export_import, gateway_ledger,
     migrate, oauth, process, programs, qoder, refresh, region::Region, region::RegionFilter,
     rotate, schedule, scheduler, session, session_bundle, skill, switch, token_daily, token_stats,
-    trae, travel, update, vscode_session,
+    trae, travel, update, vscode_session, web_session,
 };
 use buddy_switch_gateway::unified::UnifiedGatewayConfig;
 use buddy_switch_gateway::GatewayProduct;
@@ -115,6 +115,21 @@ fn api_routes() -> Router {
         .route("/api/accounts/list", get(api_accounts_list))
         .route("/api/accounts/remark", post(api_account_remark))
         .route("/api/accounts/delete", post(api_account_delete))
+        // issue #340：网页登录态托管（仅国内版 codebuddy.cn）。
+        .route("/api/accounts/web-session", get(api_web_session_status))
+        .route("/api/accounts/web-session/bind", post(api_web_session_bind))
+        .route(
+            "/api/accounts/web-session/check",
+            post(api_web_session_check),
+        )
+        .route(
+            "/api/accounts/web-session/recover",
+            post(api_web_session_recover),
+        )
+        .route(
+            "/api/accounts/web-session/clear",
+            post(api_web_session_clear),
+        )
         // P5 §2.7 · 回收站 4 命令（**全新命令**，非参数化、无别名）。`scope` 决定平台与区域，
         // 从而决定读/写哪个 `*.trash.<region>.json`；非法 scope ⇒ 4xx 且**不落盘**（fail-closed）。
         .route("/api/accounts/trash", get(api_account_trash_list))
@@ -387,7 +402,20 @@ fn api_routes() -> Router {
             "/api/external-credits/accounts/verify",
             post(api_external_credit_account_verify),
         )
-        // ---- 豆包每日签到 ----
+        // ---- 每日签到（豆包 / 小浣熊 / Loomy 统一入口）----
+        .route(
+            "/api/external-credits/checkin",
+            get(api_external_checkin_status),
+        )
+        .route(
+            "/api/external-credits/checkin/run",
+            post(api_external_checkin_run),
+        )
+        .route(
+            "/api/external-credits/checkin/schedule",
+            post(api_external_checkin_schedule),
+        )
+        // ---- 豆包每日签到（旧路由，保留兼容）----
         .route(
             "/api/external-credits/doubao/checkin",
             get(api_external_doubao_checkin_status),
@@ -1272,6 +1300,97 @@ async fn api_account_remark(Json(body): Json<Value>) -> Response {
     }
 }
 
+/// GET /api/accounts/web-session —— 读取账号绑定的网页登录态摘要（issue #340）。
+async fn api_web_session_status(RawQuery(query): RawQuery) -> Response {
+    let region = parse_region(query_value(query.as_deref(), "region").as_deref());
+    let account_id = query_value(query.as_deref(), "accountId").unwrap_or_default();
+    if account_id.trim().is_empty() {
+        return json_err("缺少 accountId".to_string(), StatusCode::BAD_REQUEST);
+    }
+    if account::find_account_for(region, &account_id).is_none() {
+        return json_err("账号不存在".to_string(), StatusCode::BAD_REQUEST);
+    }
+    match web_session::public_status(region, &account_id) {
+        Ok(summary) => json_ok(summary),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+fn web_session_account_id(body: &Value) -> Result<String, Response> {
+    body.get("accountId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| json_err("缺少 accountId".to_string(), StatusCode::BAD_REQUEST))
+}
+
+/// POST /api/accounts/web-session/bind —— 加密保存并校验网页 cookie jar + UA。
+async fn api_web_session_bind(Json(body): Json<Value>) -> Response {
+    let region = parse_region(body.get("region").and_then(Value::as_str));
+    let account_id = match web_session_account_id(&body) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let cookie = match body.get("cookie").and_then(Value::as_str) {
+        Some(value) => value,
+        None => return json_err("缺少 cookie 参数".to_string(), StatusCode::BAD_REQUEST),
+    };
+    let user_agent = match body.get("userAgent").and_then(Value::as_str) {
+        Some(value) => value,
+        None => return json_err("缺少 userAgent 参数".to_string(), StatusCode::BAD_REQUEST),
+    };
+    match web_session::bind_session(region, &account_id, cookie, user_agent).await {
+        Ok(summary) => json_ok(summary),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/accounts/web-session/check —— 体检一次网页登录态。
+async fn api_web_session_check(Json(body): Json<Value>) -> Response {
+    let region = parse_region(body.get("region").and_then(Value::as_str));
+    let account_id = match web_session_account_id(&body) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if account::find_account_for(region, &account_id).is_none() {
+        return json_err("账号不存在".to_string(), StatusCode::BAD_REQUEST);
+    }
+    match web_session::health_check(region, &account_id).await {
+        Ok(summary) => json_ok(summary),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/accounts/web-session/recover —— 用网页登录态静默重登并回写账号。
+async fn api_web_session_recover(Json(body): Json<Value>) -> Response {
+    let region = parse_region(body.get("region").and_then(Value::as_str));
+    let account_id = match web_session_account_id(&body) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match web_session::recover_account(region, &account_id).await {
+        Ok(meta) => json_ok(meta),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/accounts/web-session/clear —— 解除网页登录态绑定。
+async fn api_web_session_clear(Json(body): Json<Value>) -> Response {
+    let region = parse_region(body.get("region").and_then(Value::as_str));
+    let account_id = match web_session_account_id(&body) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if account::find_account_for(region, &account_id).is_none() {
+        return json_err("账号不存在".to_string(), StatusCode::BAD_REQUEST);
+    }
+    match web_session::clear_session(region, &account_id) {
+        Ok(summary) => json_ok(summary),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
 /// POST /api/accounts/delete —— 参数化删除账号（Trae 侧可选一并删除登录态快照）。
 async fn api_account_delete(Json(body): Json<Value>) -> Response {
     let scope = match resolve_scope_param(body.get("scope").and_then(Value::as_str)) {
@@ -1758,7 +1877,7 @@ async fn api_accounts_paste_credential(Json(body): Json<Value>) -> Response {
             }
         }
         Product::Trae => json_err(
-            "Trae 请用「粘贴 JWT」或「浏览器授权」——换 token 需要客户端里的设备私钥".to_string(),
+            "Trae 请用「粘贴 JWT」或「浏览器授权」，换取新 JWT 需要客户端里的设备私钥".to_string(),
             StatusCode::BAD_REQUEST,
         ),
         Product::Qoder => json_err(
@@ -3788,6 +3907,46 @@ async fn api_external_credit_account_verify(Json(body): Json<Value>) -> Response
     }
 }
 
+async fn api_external_checkin_status(RawQuery(query): RawQuery) -> Response {
+    let provider = query_value(query.as_deref(), "provider").unwrap_or_default();
+    match buddy_switch_core::modules::external_platform_checkin::snapshot(&provider) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_checkin_run(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let account_id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    let source = body
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("manual");
+    match buddy_switch_core::modules::external_platform_checkin::checkin(
+        provider, account_id, source,
+    )
+    .await
+    {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_checkin_schedule(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let enabled = body
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let time = body.get("time").and_then(Value::as_str);
+    match buddy_switch_core::modules::external_platform_checkin::set_schedule(
+        provider, enabled, time,
+    ) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
 async fn api_external_doubao_checkin_status() -> Response {
     match buddy_switch_core::modules::external_doubao_checkin::snapshot() {
         Ok(value) => json_ok(value),
@@ -4102,7 +4261,7 @@ async fn api_token_statistics(RawQuery(query): RawQuery) -> Response {
     {
         Ok(statistics) => json_ok(statistics),
         Err(error) => json_err(
-            format!("扫描 Token 统计失败: {error}"),
+            format!("扫描词元用量统计失败: {error}"),
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
     }
@@ -4914,7 +5073,10 @@ async fn api_save_gateway_model_fallback(Json(body): Json<Value>) -> Response {
         match serde_json::from_value(raw) {
             Ok(value) => value,
             Err(error) => {
-                return json_err(format!("降级链格式错误: {error}"), StatusCode::BAD_REQUEST)
+                return json_err(
+                    format!("模型降级链格式错误: {error}"),
+                    StatusCode::BAD_REQUEST,
+                )
             }
         };
     let normalized = buddy_switch_gateway::model_fallback::normalize(scope, parsed);
@@ -5247,7 +5409,7 @@ async fn api_trae_account_token_today(RawQuery(query): RawQuery) -> Response {
     {
         Ok(value) => json_ok(value),
         Err(error) => json_err(
-            format!("读取今日 Token 失败: {error}"),
+            format!("读取今日词元用量失败: {error}"),
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
     }

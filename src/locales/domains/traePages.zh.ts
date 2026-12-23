@@ -21,12 +21,12 @@ export const zh = {
   // ---- 通用 action 结果提示 ----
   "trae.page.accounts.actionDone": "{label}完成",
   "trae.page.accounts.actionFailed": "{label}失败",
-  "trae.page.accounts.actionCheckinAll": "签到并刷新积分",
+  "trae.page.accounts.actionCheckinAll": "签到并重新查询积分",
   "trae.page.accounts.actionSwitch": "切换{line}账号",
   "trae.page.accounts.actionSaveLogin": "保存登录态",
   // 保存的目标只能是「该账号此刻登录着的程序位」；一个都没有时如实报错，不静默跳过。
   "trae.page.accounts.saveLoginNoProgram": "该账号当前没有登录在任何 Trae 客户端上，无法保存登录态",
-  "trae.page.accounts.actionRefreshJwt": "刷新 JWT",
+  "trae.page.accounts.actionRefreshJwt": "换取新 JWT",
   "trae.page.accounts.actionExtendAvailability": "延长本机可用期",
   "trae.page.accounts.extendAvailabilityDone": "本机可用期已延长至 {time}",
   "trae.page.accounts.extendAvailabilityRestart": "Trae 客户端正在运行：重启客户端后生效",
@@ -34,7 +34,7 @@ export const zh = {
   "trae.page.accounts.actionDelete": "删除账号",
   // P4：最小批量条的动作标签（走 actionDone / actionFailed 组合）。
   "trae.page.accounts.actionBatchCheckin": "批量签到",
-  "trae.page.accounts.actionRefreshCredits": "刷新积分",
+  "trae.page.accounts.actionRefreshCredits": "重新查询积分",
   // 备注单独一套提示（不走 actionDone）：保存与清空是两件不同的事，
   // 统一成「编辑备注完成」会让「我到底是删掉了还是写上了」看不出来。
   "trae.page.accounts.remarkSaved": "备注已保存",
@@ -62,7 +62,7 @@ export const zh = {
   "trae.page.accounts.mergeSnapshotsFailed": "⚠️ {count} 个快照未能搬运，详见运行日志",
 
   // ---- 签到（全部 / 单个）----
-  "trae.page.accounts.creditsRefreshFailed": "积分刷新失败",
+  "trae.page.accounts.creditsRefreshFailed": "积分查询失败",
   "trae.page.accounts.noNeedCheckin": "没有需要签到的账号",
   "trae.page.accounts.checkinNotRun": "未执行签到",
   "trae.page.accounts.checkinSkippedDesc": "{name} 已被跳过（今日已签、冷却中或凭据过期）",
@@ -133,7 +133,7 @@ export const zh = {
   "trae.page.accounts.skipChecked": "跳过已签到",
   "trae.page.accounts.skipCheckedAria": "跳过今日已签到账号",
   "trae.page.accounts.checkinSettingsSaving": "正在保存签到设置",
-  "trae.page.accounts.checkinRefreshAll": "签到并刷新全部账号积分",
+  "trae.page.accounts.checkinRefreshAll": "签到并重新查询全部账号积分",
   "trae.page.accounts.autoCheckinSaveFailed": "自动签到设置保存失败",
   "trae.page.accounts.settingsSaveFailed": "设置保存失败",
   "trae.page.accounts.switchIncomplete": "切换未完成",
@@ -210,7 +210,8 @@ export const zh = {
   // =====================================================================
   "trae.page.settings.loadFailed": "无法读取 Trae 配置",
   "trae.page.settings.cancel": "取消",
-  "trae.page.settings.refresh": "刷新",
+  "trae.page.settings.refreshLogs": "重新读取日志",
+  "trae.page.settings.refreshClientSettings": "重新读取客户端设置",
   "trae.page.settings.copy": "复制",
   "trae.page.settings.exportCsv": "导出 CSV",
   "trae.page.settings.save": "保存",
@@ -256,11 +257,11 @@ export const zh = {
   "trae.page.settings.autoCheckinEnable": "启用自动签到",
   "trae.page.settings.autoCheckinDesc": "到点由后台调度器签一轮，覆盖国内版与国际版的全部 Trae 账号；应用启动时若当天还没签也会补一轮。默认关闭 —— 打开后本程序会主动访问 Trae 上游。",
   "trae.page.settings.checkinTimesLabel": "触发时间",
-  "trae.page.settings.checkinTimesDesc": "每天在这些时点各签一轮（时:分，可精确到分钟，可多个）。需要先打开上面的开关；手动签一轮用账号页工具栏的刷新按钮。",
+  "trae.page.settings.checkinTimesDesc": "每天在这些时点各签一轮（时:分，可精确到分钟，可多个）。需要先打开上面的开关；手动签一轮用账号页工具栏的「签到并重新查询全部账号积分」按钮。",
   "trae.page.settings.autoCheckinSaveFailed": "自动签到设置保存失败",
-  "trae.page.settings.jwtRefreshGroup": "自动刷新 JWT",
+  "trae.page.settings.jwtRefreshGroup": "自动换取新 JWT",
   "trae.page.settings.jwtRefreshEnable": "启用自动续期",
-  "trae.page.settings.jwtRefreshDesc": "JWT 剩余不足 24 小时时，用该账号的 refresh_token 自动换一份新的。到点由后台调度器执行，应用启动时若还没续也会补一轮。只有网页登录的账号有 refresh_token；默认开启，关掉后只能到账号卡片菜单里手动「刷新 JWT」。",
+  "trae.page.settings.jwtRefreshDesc": "JWT 剩余不足 24 小时时，用该账号的 refresh_token 自动换一份新的。到点由后台调度器执行，应用启动时若还没续也会补一轮。只有网页登录的账号有 refresh_token；默认开启，关掉后只能到账号卡片菜单里手动「换取新 JWT」。",
   "trae.page.settings.jwtRefreshTimesLabel": "检查时间",
   "trae.page.settings.jwtRefreshTimesDesc": "每天在这些时点各检查一轮（时:分，可精确到分钟，可多个）。只对快过期的账号发请求，没到期的一律跳过。",
   "trae.page.settings.jwtRefreshSaveFailed": "JWT 续期设置保存失败",
@@ -280,7 +281,7 @@ export const zh = {
   // ---- 设备标识 ----
   "trae.page.settings.deviceGroup": "设备标识",
   "trae.page.settings.resetLabel": "重置设备标识",
-  "trae.page.settings.deviceInterlockHint": "注意：Trae 同设备多账号切号时，上游可能按设备互踢会话，导致其他账号的令牌失效（签到/刷新返回 4014）—— 需要重新登录该账号并保存登录态。手动重置设备标识会改写本机全部账号共用的设备身份，可能让所有已保存的账号都要求重新授权；切号时可在确认框勾选「同时重置设备标识」按次联动重置。",
+  "trae.page.settings.deviceInterlockHint": "注意：Trae 同设备多账号切号时，上游可能按设备互踢会话，导致其他账号的令牌失效（签到/续期返回 4014）—— 需要重新登录该账号并保存登录态。手动重置设备标识会改写本机全部账号共用的设备身份，可能让所有已保存的账号都要求重新授权；切号时可在确认框勾选「同时重置设备标识」按次联动重置。",
   "trae.page.settings.resetDesc": "依次处理 6 层客户端设备标识：machineid 文件、storage.json 遥测与设备 ID、aha/TinyStorage、注册表 MachineGuid（仅 Windows）、WebView 追踪数据。操作前请确保已保存登录态快照。",
   "trae.page.settings.reset": "重置",
   "trae.page.settings.resetResultPrefix": "上次结果：",
@@ -319,8 +320,8 @@ export const zh = {
   "trae.page.settings.searchPlaceholder": "搜索关键字…",
   "trae.page.settings.search": "查询",
   "trae.page.settings.logsReset": "重置",
-  "trae.page.settings.autoRefreshAria": "自动刷新日志",
-  "trae.page.settings.autoRefresh": "自动刷新",
+  "trae.page.settings.autoRefreshAria": "自动读取日志",
+  "trae.page.settings.autoRefresh": "自动读取",
   "trae.page.settings.totalCount": "共 {count} 条",
   "trae.page.settings.kindCount": "{label} {count}",
   "trae.page.settings.logsLoadFailed": "读取日志失败",

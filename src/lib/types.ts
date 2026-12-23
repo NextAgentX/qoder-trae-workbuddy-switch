@@ -58,6 +58,27 @@ export interface AccountMeta {
   automationPausedReason?: string | null;
   /** 该账号所属版本（后端 region 化后返回；缺省视为 "cn"）。 */
   region?: Region;
+  /** issue #340：网页登录态托管摘要（仅国内版 codebuddy.cn 支持）。 */
+  webSession?: WebSessionSummary | null;
+}
+
+/** 账号绑定的 codebuddy.cn 网页登录态摘要（绝不含 cookie / UA）。 */
+export interface WebSessionSummary {
+  supported: boolean;
+  bound: boolean;
+  state: "unsupported" | "unbound" | "valid" | "expiring" | "expired" | "error";
+  daysLeft?: number | null;
+  savedAt?: number | null;
+  sessionExpiresAt?: number | null;
+  ssoExpiresAt?: number | null;
+  lastCheckedAt?: number | null;
+  lastCheckStatus?: number | null;
+  lastError?: string | null;
+  lastSuccessAt?: number | null;
+  lastRecoveryAt?: number | null;
+  lastRecoveryOk?: boolean | null;
+  hasSessionCookie?: boolean;
+  hasPreAuthCookie?: boolean;
 }
 
 /**

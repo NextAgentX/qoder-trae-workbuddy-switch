@@ -823,7 +823,7 @@ function ModelsView({
         description={t("wbStats.usage.empty.modelsHint")}
         action={
           <Button size="sm" variant="outline" onClick={onRefresh}>
-            {t("wbStats.usage.empty.refresh")}
+            {t("wbStats.usage.empty.refreshUsage")}
           </Button>
         }
       />

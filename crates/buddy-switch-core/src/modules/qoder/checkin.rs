@@ -793,7 +793,7 @@ fn record_cycle(region: QoderRegion, entry: Value, retry_at_ms: Option<i64>) {
             })
             .unwrap_or_default();
         message.push_str(&format!(
-            " · 今日实例已领完（上游 10:00 才刷新），已排 {at_text} 补跑"
+            " · 今日实例已领完（上游 10:00 才更新），已排 {at_text} 补跑"
         ));
     } else {
         message.push_str(" · 本轮无事可做");

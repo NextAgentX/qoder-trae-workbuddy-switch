@@ -140,7 +140,7 @@ export function CoverageStrip({
         detail={t("wbStats.usage.coverage.requests", { n: exactTokens(gatewayRequests) })}
       />
       {gatewayFailed > 0 ? (
-        <span className="rounded-[5px] bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning">
+        <span className="rounded-[5px] bg-warning-15 px-1.5 py-0.5 text-[11px] text-warning">
           {t("wbStats.usage.coverage.failed", { n: exactTokens(gatewayFailed) })}
         </span>
       ) : null}

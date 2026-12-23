@@ -116,6 +116,7 @@ fn spawn_background_loops() {
     // 「there is no reactor running」（2026-12-14 真机启动踩到）。
     tauri::async_runtime::spawn(async move {
         modules::external_doubao_checkin::ensure_scheduler();
+        modules::web_session::ensure_health_scheduler();
     });
 }
 
@@ -720,6 +721,9 @@ pub fn run() {
             commands::mark_external_credit_account_restored,
             commands::verify_external_credit_account,
             commands::get_external_doubao_checkin_status,
+            commands::get_external_checkin_status,
+            commands::run_external_checkin,
+            commands::set_external_checkin_schedule,
             commands::run_external_doubao_checkin,
             commands::set_external_doubao_checkin_schedule,
             commands::get_external_gateway_status,
@@ -756,6 +760,11 @@ pub fn run() {
             commands::save_schedule_config,
             commands::run_schedule_task,
             commands::refresh_account_token,
+            commands::get_web_session_status,
+            commands::bind_web_session,
+            commands::check_web_session,
+            commands::recover_web_session,
+            commands::clear_web_session,
             commands::get_auto_rotate_config,
             commands::save_auto_rotate_config,
             commands::rotate_status,

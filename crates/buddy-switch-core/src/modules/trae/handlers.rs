@@ -716,7 +716,7 @@ pub async fn run_jwt_refresh_cycle_filtered(
                     store::append_log(
                         &paths::checkin_log_file_for(target),
                         &format!(
-                            "JWT 自动刷新失败: user={user_id} 原因={}",
+                            "JWT 自动续期失败: user={user_id} 原因={}",
                             truncate_for_log(&error, 400)
                         ),
                     );

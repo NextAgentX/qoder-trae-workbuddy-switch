@@ -107,6 +107,7 @@ import type {
   TravelConfig,
   TravelStatus,
   UpdateInfo,
+  WebSessionSummary,
   VscodeCodebuddyPluginStatus,
   WbVariant,
 } from "./types";
@@ -185,6 +186,7 @@ const API_BASE =
 
 const DEMO_READ_COMMANDS = new Set([
   "get_status", "get_accounts",
+  "get_web_session_status",
   // P5 T03 · 参数化只读命令（前端改调它，故演示模式必须有对应数据）。
   "accounts_list",
   "credits",
@@ -201,6 +203,7 @@ const DEMO_READ_COMMANDS = new Set([
   "get_credit_expiry", "get_credit_statistics", "get_auto_checkin_config",
   "get_external_credit_accounts",
   "get_external_credit_accounts_for_provider",
+  "get_external_checkin_status",
   "get_external_doubao_checkin_status",
   "get_external_gateway_status",
   "get_external_gateway_models",
@@ -328,6 +331,12 @@ const ROUTES: Record<string, Route> = {
   accounts_list: { method: "GET", path: "/api/accounts/list" },
   account_remark: { method: "POST", path: "/api/accounts/remark" },
   account_delete: { method: "POST", path: "/api/accounts/delete" },
+  // issue #340：网页登录态托管（国内版 codebuddy.cn）。
+  get_web_session_status: { method: "GET", path: "/api/accounts/web-session" },
+  bind_web_session: { method: "POST", path: "/api/accounts/web-session/bind" },
+  check_web_session: { method: "POST", path: "/api/accounts/web-session/check" },
+  recover_web_session: { method: "POST", path: "/api/accounts/web-session/recover" },
+  clear_web_session: { method: "POST", path: "/api/accounts/web-session/clear" },
   // P5 §2.7 · 回收站 4 命令（**全新命令**，非参数化、无别名）。`scope` 决定平台与区域，
   // 从而决定读 / 写哪个 `*.trash.<region>.json`；非法 scope ⇒ 后端 4xx（fail-closed）。
   account_trash_list: { method: "GET", path: "/api/accounts/trash" },
@@ -485,11 +494,15 @@ const ROUTES: Record<string, Route> = {
   clear_external_credit_trash: { method: "POST", path: "/api/external-credits/accounts/trash/clear" },
   refresh_external_credits: { method: "POST", path: "/api/external-credits/refresh" },
   refresh_external_credit_provider: { method: "POST", path: "/api/external-credits/refresh/provider" },
-  // 账号治理 + 豆包每日签到（与 Tauri 命令同名，桌面端走 invoke、webui 走这里）
+  // 账号治理 + 每日签到（与 Tauri 命令同名，桌面端走 invoke、webui 走这里）
   set_external_credit_account_enabled: { method: "POST", path: "/api/external-credits/accounts/toggle" },
   set_external_credit_account_auto_checkin: { method: "POST", path: "/api/external-credits/accounts/auto-checkin" },
   mark_external_credit_account_restored: { method: "POST", path: "/api/external-credits/accounts/restored" },
   verify_external_credit_account: { method: "POST", path: "/api/external-credits/accounts/verify" },
+  get_external_checkin_status: { method: "GET", path: "/api/external-credits/checkin" },
+  run_external_checkin: { method: "POST", path: "/api/external-credits/checkin/run" },
+  set_external_checkin_schedule: { method: "POST", path: "/api/external-credits/checkin/schedule" },
+  // 旧豆包签到命令：保留别名兼容，新代码统一走上面三条（按 provider 分发）。
   get_external_doubao_checkin_status: { method: "GET", path: "/api/external-credits/doubao/checkin" },
   run_external_doubao_checkin: { method: "POST", path: "/api/external-credits/doubao/checkin/run" },
   set_external_doubao_checkin_schedule: { method: "POST", path: "/api/external-credits/doubao/checkin/schedule" },
@@ -845,6 +858,12 @@ export const ALIASES: Record<string, string> = {
   // **只读**客户端数据目录路径并交文件管理器打开，**不写**程序位状态 ⇒ 区域纯。
   open_workbuddy_data_dir: "open_data_dir",
   open_trae_data_dir: "open_data_dir",
+  // ── #331 · 外部平台每日签到按 provider 参数化（旧豆包命令 → 新命令）────────
+  // 旧命令固定操作豆包（等价于硬编码 provider=doubao），保留桌面端登记 /
+  // webui 旧路由 / 前端回退；新调用统一走 `get_external_checkin_status` 等三条。
+  get_external_doubao_checkin_status: "get_external_checkin_status",
+  run_external_doubao_checkin: "run_external_checkin",
+  set_external_doubao_checkin_schedule: "set_external_checkin_schedule",
 };
 
 function queryString(args?: Record<string, unknown>): string {
@@ -2464,7 +2483,7 @@ export function verifyExternalAccount(
   return call("verify_external_credit_account", { provider, accountId });
 }
 
-export type DoubaoCheckinStatus =
+export type ExternalCheckinStatus =
   | "submitting"
   | "claimed"
   | "done"
@@ -2478,9 +2497,11 @@ export type DoubaoCheckinStatus =
   | "error"
   | "";
 
-export interface DoubaoCheckinAttempt {
+export type DoubaoCheckinStatus = ExternalCheckinStatus;
+
+export interface ExternalCheckinAttempt {
   day: string;
-  status: DoubaoCheckinStatus;
+  status: ExternalCheckinStatus;
   at: number;
   claimedToday: boolean;
   rechecks: number;
@@ -2490,29 +2511,35 @@ export interface DoubaoCheckinAttempt {
   continuousDays: number | null;
 }
 
-export interface DoubaoCheckinAccount {
+export type DoubaoCheckinAttempt = ExternalCheckinAttempt;
+
+export interface ExternalCheckinAccount {
   id: string;
   name: string;
   enabled: boolean;
   state: string;
   autoCheckin: boolean;
   checkedInToday: boolean;
-  attempt: DoubaoCheckinAttempt | null;
+  attempt: ExternalCheckinAttempt | null;
 }
 
-export interface DoubaoCheckinRecord {
+export type DoubaoCheckinAccount = ExternalCheckinAccount;
+
+export interface ExternalCheckinRecord {
   accountId: string;
   accountName: string;
   at: number;
   day: string;
   source: string;
-  status: DoubaoCheckinStatus;
+  status: ExternalCheckinStatus;
   message: string;
   reward: number | null;
 }
 
-export interface DoubaoCheckinSnapshot {
-  provider: "doubao";
+export type DoubaoCheckinRecord = ExternalCheckinRecord;
+
+export interface ExternalCheckinSnapshot {
+  provider: ExternalCreditProvider;
   today: string;
   now: number;
   browser: { available: boolean; path: string | null };
@@ -2522,27 +2549,55 @@ export interface DoubaoCheckinSnapshot {
     nextAt: number | null;
     lastRunAt: number | null;
   };
-  accounts: DoubaoCheckinAccount[];
-  records: DoubaoCheckinRecord[];
+  accounts: ExternalCheckinAccount[];
+  records: ExternalCheckinRecord[];
 }
 
+export type DoubaoCheckinSnapshot = ExternalCheckinSnapshot;
+
+/** 各平台每日签到面板快照（豆包 / 小浣熊 / Loomy）。 */
+export function getExternalCheckinStatus(
+  provider: ExternalCreditProvider,
+): Promise<ExternalCheckinSnapshot> {
+  return call("get_external_checkin_status", { provider });
+}
+
+/** `source`：manual（签到）/ manualRetry（针对未确认结果手动重试）/ schedule（定时）。 */
+export function runExternalCheckin(
+  provider: ExternalCreditProvider,
+  accountId: string,
+  source: "manual" | "manualRetry" | "schedule" = "manual",
+): Promise<ExternalCheckinAttempt & { id: string; name: string; checkedInToday: boolean }> {
+  return call("run_external_checkin", { provider, accountId, source });
+}
+
+export function saveExternalCheckinSchedule(
+  provider: ExternalCreditProvider,
+  enabled: boolean,
+  time?: string,
+): Promise<ExternalCheckinSnapshot> {
+  return call("set_external_checkin_schedule", { provider, enabled, ...(time ? { time } : {}) });
+}
+
+/** @deprecated 使用 `getExternalCheckinStatus("doubao")`。 */
 export function getDoubaoCheckinStatus(): Promise<DoubaoCheckinSnapshot> {
-  return call("get_external_doubao_checkin_status");
+  return getExternalCheckinStatus("doubao");
 }
 
-/** `source`：manual（签到）/ manualRetry（针对未确认结果手动重试）。 */
+/** @deprecated 使用 `runExternalCheckin("doubao", accountId, source)`。 */
 export function runDoubaoCheckin(
   accountId: string,
   source: "manual" | "manualRetry" = "manual",
 ): Promise<DoubaoCheckinAttempt & { id: string; name: string; checkedInToday: boolean }> {
-  return call("run_external_doubao_checkin", { accountId, source });
+  return runExternalCheckin("doubao", accountId, source);
 }
 
+/** @deprecated 使用 `saveExternalCheckinSchedule("doubao", enabled, time)`。 */
 export function saveDoubaoCheckinSchedule(
   enabled: boolean,
   time?: string,
 ): Promise<DoubaoCheckinSnapshot> {
-  return call("set_external_doubao_checkin_schedule", { enabled, ...(time ? { time } : {}) });
+  return saveExternalCheckinSchedule("doubao", enabled, time);
 }
 
 /** 小浣熊网页登录授权：起本机一次性接收器，返回要打开的授权页。 */
@@ -2954,6 +3009,64 @@ export function refreshAccountToken(accountId: string, region?: Region): Promise
   return call<AccountMeta>("refresh_account_token", { accountId, ...regionArg(region) }).then(
     normalizeAccountMeta,
   );
+}
+
+// ---------------------------------------------------------------------------
+// issue #340：网页登录态（codebuddy.cn cookie jar）托管
+// ---------------------------------------------------------------------------
+
+export function getWebSessionStatus(
+  accountId: string,
+  region?: Region,
+): Promise<WebSessionSummary> {
+  return call<WebSessionSummary>("get_web_session_status", {
+    accountId,
+    ...regionArg(region),
+  });
+}
+
+export function bindWebSession(
+  accountId: string,
+  cookie: string,
+  userAgent: string,
+  region?: Region,
+): Promise<WebSessionSummary> {
+  return call<WebSessionSummary>("bind_web_session", {
+    accountId,
+    cookie,
+    userAgent,
+    ...regionArg(region),
+  });
+}
+
+export function checkWebSession(
+  accountId: string,
+  region?: Region,
+): Promise<WebSessionSummary> {
+  return call<WebSessionSummary>("check_web_session", {
+    accountId,
+    ...regionArg(region),
+  });
+}
+
+export function recoverWebSession(
+  accountId: string,
+  region?: Region,
+): Promise<AccountMeta> {
+  return call<AccountMeta>("recover_web_session", {
+    accountId,
+    ...regionArg(region),
+  }).then(normalizeAccountMeta);
+}
+
+export function clearWebSession(
+  accountId: string,
+  region?: Region,
+): Promise<WebSessionSummary> {
+  return call<WebSessionSummary>("clear_web_session", {
+    accountId,
+    ...regionArg(region),
+  });
 }
 
 // ---------------------------------------------------------------------------

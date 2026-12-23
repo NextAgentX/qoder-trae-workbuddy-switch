@@ -56,7 +56,7 @@ pub fn atomic_write_text(path: &Path, text: &str) -> Result<(), String> {
         let mut file = std::fs::File::create(&tmp).map_err(|e| format!("创建临时文件失败: {e}"))?;
         file.write_all(text.as_bytes())
             .map_err(|e| format!("写入失败: {e}"))?;
-        file.flush().map_err(|e| format!("刷新失败: {e}"))?;
+        file.flush().map_err(|e| format!("续期失败: {e}"))?;
         Ok(())
     })();
     if let Err(error) = write_result {

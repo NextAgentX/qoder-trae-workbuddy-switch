@@ -562,7 +562,7 @@ function ModelsView({
         action={
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => onRefresh())}>
             {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-            {t("wbStats.usage.empty.refresh")}
+            {t("wbStats.usage.empty.refreshUsage")}
           </Button>
         }
       />
@@ -673,7 +673,7 @@ function SessionsView({
         action={
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => onRefresh())}>
             {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-            {t("wbStats.usage.empty.refresh")}
+            {t("wbStats.usage.empty.refreshUsage")}
           </Button>
         }
       />
@@ -897,7 +897,7 @@ export default function TokenStatsPage({
               onClick={() => void runReload(() => setReload((value) => value + 1))}
             >
               {reloadBusy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-              {t("wbStats.usage.empty.refresh")}
+              {t("wbStats.usage.empty.refreshUsage")}
             </Button>
           }
         />
@@ -914,7 +914,7 @@ export default function TokenStatsPage({
               onClick={() => void runReload(() => setReload((value) => value + 1))}
             >
               {reloadBusy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-              {t("wbStats.usage.empty.refresh")}
+              {t("wbStats.usage.empty.refreshUsage")}
             </Button>
           }
         />

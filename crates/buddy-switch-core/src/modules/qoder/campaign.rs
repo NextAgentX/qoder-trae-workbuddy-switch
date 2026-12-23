@@ -72,7 +72,7 @@ pub const CAMPAIGNS_TTL: Duration = Duration::from_secs(20);
 pub const FAILURE_REASONS: &[(&str, &str)] = &[
     (
         "REDEMPTION_CODE_OUT_OF_STOCK",
-        "今日名额已发完（每日 10:00 刷新，次日再来）",
+        "今日名额已发完（每日 10:00 更新，次日再来）",
     ),
     (
         "ACHIEVEMENT_NOT_COMPLETED",

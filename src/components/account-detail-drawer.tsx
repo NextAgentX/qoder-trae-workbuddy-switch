@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { displayText } from "@/lib/display-text";
 import {
   isDrawerTab,
@@ -178,6 +179,8 @@ export interface DetailActions {
   showCheckin?: boolean;
   onExport?: () => void;
   onPermission?: () => void;
+  /** #340：打开 codebuddy.cn 网页登录态管理（仅国内版账号注入）。 */
+  onWebSession?: () => void;
   onDelete?: () => void;
   /** 凭据已过期 / 需重登 ⇒ 展示「不提供签到入口」的说明（与卡片 / 批量签到同口径）。 */
   credentialUnavailable?: boolean;
@@ -486,7 +489,8 @@ export function AccountDetailDrawer({
    * 同一个动作两处都有入口正是上一版被吐槽的「乱」（见 PLAN §3.3 与原型的分工表）。
    */
   const hasActions = Boolean(
-    actions && (actions.onRefresh || actions.onExport || actions.onPermission),
+    actions &&
+      (actions.onRefresh || actions.onExport || actions.onPermission || actions.onWebSession),
   );
   const isEmpty =
     packs.length === 0 &&
@@ -521,6 +525,7 @@ export function AccountDetailDrawer({
             size="icon"
             className="absolute top-3 right-3 z-10 size-8 rounded-lg text-muted-foreground hover:text-foreground"
             aria-label={t("shared.drawer.close")}
+            title={t("shared.drawer.close")}
           >
             <XIcon />
           </Button>
@@ -546,7 +551,7 @@ export function AccountDetailDrawer({
             </div>
             {/* 与卡片同口径的「当前登录」徽章（原型 :3475）。 */}
             {current && (
-              <Badge variant="secondary" className="shrink-0 border-transparent bg-primary/15 text-primary">
+              <Badge variant="secondary" className="shrink-0 border-transparent bg-primary-15 text-primary">
                 {t("shared.drawer.currentLogin")}
               </Badge>
             )}
@@ -572,19 +577,25 @@ export function AccountDetailDrawer({
                     <div className="flex items-center gap-1">
                       <span className="truncate text-[10.5px] text-muted-foreground">{stat.label}</span>
                       {stat.refreshKind && onRefreshPart && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => onRefreshPart(stat.refreshKind as AccountRefreshKind)}
-                          aria-label={stat.label}
-                          className="ml-auto grid size-5 shrink-0 place-items-center rounded-md text-muted-foreground opacity-60 transition-colors hover:bg-accent hover:text-foreground hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-60"
-                        >
-                          {busy ? (
-                            <Loader2 className="size-3 animate-spin" />
-                          ) : (
-                            <RefreshCw className="size-3" />
-                          )}
-                        </button>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => onRefreshPart(stat.refreshKind as AccountRefreshKind)}
+                              aria-label={t("shared.drawer.refreshMetric", { label: stat.label })}
+                              title={t("shared.drawer.refreshMetric", { label: stat.label })}
+                              className="ml-auto grid size-5 shrink-0 place-items-center rounded-md text-muted-foreground opacity-60 transition-colors hover:bg-accent hover:text-foreground hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring-40 focus-visible:outline-none disabled:opacity-60"
+                            >
+                              {busy ? (
+                                <Loader2 className="size-3 animate-spin" />
+                              ) : (
+                                <RefreshCw className="size-3" />
+                              )}
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">{t("shared.drawer.refreshMetric", { label: stat.label })}</TooltipContent>
+                        </Tooltip>
                       )}
                     </div>
                     <div className="mt-0.5 truncate text-base font-semibold tabular-nums">{stat.valueText}</div>
@@ -644,7 +655,7 @@ export function AccountDetailDrawer({
                   onClick={beginEdit}
                   title={savedRemark}
                   aria-label={t("shared.drawer.remark.editAria", { name })}
-                  className="-mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-xs leading-5 text-foreground/80 transition-colors hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                  className="-mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-xs leading-5 text-foreground/80 transition-colors hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring-40 focus-visible:outline-none"
                 >
                   <StickyNote className="size-3.5 shrink-0 stroke-[1.75] text-muted-foreground" aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate">{savedRemark}</span>
@@ -661,7 +672,7 @@ export function AccountDetailDrawer({
               <button
                 type="button"
                 onClick={beginEdit}
-                className="-mx-1 flex items-center gap-1.5 rounded-md px-1 text-left text-xs leading-5 text-muted-foreground/70 transition-colors hover:bg-foreground/[0.04] hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                className="-mx-1 flex items-center gap-1.5 rounded-md px-1 text-left text-xs leading-5 text-muted-foreground/70 transition-colors hover:bg-foreground/[0.04] hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring-40 focus-visible:outline-none"
               >
                 <Pencil className="size-3 shrink-0" aria-hidden="true" />
                 {t("shared.drawer.remark.add")}
@@ -708,7 +719,7 @@ export function AccountDetailDrawer({
                       size="sm"
                       className={cn(
                         "h-[26px] rounded-[8px] px-2 text-[11px]",
-                        target.current && "border-primary/40 bg-primary/15 text-primary",
+                        target.current && "border-primary-40 bg-primary-15 text-primary",
                         !target.available && "border-dashed text-muted-foreground",
                       )}
                       aria-pressed={target.current}
@@ -881,7 +892,7 @@ export function AccountDetailDrawer({
                           <div
                             className={cn(
                               "h-full rounded-full",
-                              pack.expired ? "bg-destructive/60" : pack.expiringSoon ? "bg-warning/80" : "bg-primary/75",
+                              pack.expired ? "bg-destructive-60" : pack.expiringSoon ? "bg-warning-80" : "bg-primary-75",
                             )}
                             style={{ width: `${Math.min(100, Math.max(0, pack.ratio))}%` }}
                           />
@@ -1040,7 +1051,7 @@ export function AccountDetailDrawer({
                                 {row.resultLabel}
                               </Badge>
                               {row.error ? (
-                                <p className="mt-0.5 max-w-[220px] break-words text-[10.5px] leading-4 text-destructive/80">
+                                <p className="mt-0.5 max-w-[220px] break-words text-[10.5px] leading-4 text-destructive-80">
                                   {row.error}
                                 </p>
                               ) : null}
@@ -1084,6 +1095,17 @@ export function AccountDetailDrawer({
                           <RefreshCw className="size-4" />
                         )}
                         {t("shared.drawer.actions.refresh")}
+                      </Button>
+                    )}
+                    {actions?.onWebSession && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={actions.onWebSession}
+                      >
+                        <ShieldCheck className="size-4" />
+                        {t("wbAccounts.webSession.action")}
                       </Button>
                     )}
                     {actions?.onPermission && (

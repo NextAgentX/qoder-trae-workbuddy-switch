@@ -308,7 +308,7 @@ function navLinkClass({ isActive, collapsed }: { isActive: boolean; collapsed?: 
        再留 `px-2.5` 会让图标偏左，六枚图标排成一列歪的。 */
     collapsed ? "w-[34px] justify-center px-0" : "w-full px-2.5",
     isActive
-      ? "bg-primary/16 font-[550] text-foreground [&>svg]:text-primary"
+      ? "bg-primary-16 font-[550] text-foreground [&>svg]:text-primary"
       : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground",
   );
 }
@@ -357,8 +357,8 @@ function SidebarNavItem({ item, collapsed }: { item: ScopedNavItem; collapsed: b
                 data-badge={item.dest === "sessions" ? "pending-sync" : `count-${item.dest}`}
                 className={cn(
                   "absolute -right-1.5 -top-1.5 grid h-[14px] min-w-[14px] place-items-center rounded-full px-1 text-[9px] tabular-nums ring-2 ring-sidebar",
-                  badge.warn ? "bg-warning/22 text-warning" : "bg-muted text-muted-foreground",
-                  isActive && "bg-primary/25 text-foreground",
+                  badge.warn ? "bg-warning-22 text-warning" : "bg-muted text-muted-foreground",
+                  isActive && "bg-primary-25 text-foreground",
                 )}
               >
                 {badge.n}
@@ -373,8 +373,8 @@ function SidebarNavItem({ item, collapsed }: { item: ScopedNavItem; collapsed: b
                   data-badge={item.dest === "sessions" ? "pending-sync" : `count-${item.dest}`}
                   className={cn(
                     "ml-auto grid h-[18px] min-w-[20px] place-items-center rounded-full px-1.5 text-[10.5px] tabular-nums",
-                    badge.warn ? "bg-warning/22 text-warning" : "bg-muted text-muted-foreground",
-                    isActive && "bg-primary/25 text-foreground",
+                    badge.warn ? "bg-warning-22 text-warning" : "bg-muted text-muted-foreground",
+                    isActive && "bg-primary-25 text-foreground",
                   )}
                 >
                   {badge.n}
@@ -455,7 +455,7 @@ function CompanionToggle() {
           className={cn(
             "size-5 shrink-0 rounded-full p-0",
             visible
-              ? "bg-primary text-primary-foreground hover:bg-primary/90"
+              ? "bg-primary text-primary-foreground hover:bg-primary-90"
               : "text-sidebar-foreground/40 hover:text-sidebar-foreground/70",
           )}
           aria-label={label}

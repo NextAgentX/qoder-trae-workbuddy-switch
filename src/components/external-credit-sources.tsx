@@ -37,6 +37,10 @@ import { externalAccountStateLabel } from "@/components/external-doubao-checkin"
 import type { AccountViewMode } from "@/lib/account-list-view";
 
 const PROVIDERS: api.ExternalCreditProvider[] = ["doubao", "loomy", "raccoon", "minimax"];
+const CHECKIN_PROVIDERS = new Set<api.ExternalCreditProvider>(["doubao", "loomy", "raccoon"]);
+function isCheckinProvider(provider: api.ExternalCreditProvider): boolean {
+  return CHECKIN_PROVIDERS.has(provider);
+}
 
 function providerLabel(provider: api.ExternalCreditProvider, t: (key: TranslationKey) => string) {
   return t(`wbStats.externalCredit.provider.${provider}` as TranslationKey);
@@ -154,9 +158,9 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
       .catch(() => { /* 用户名回填失败不影响账号列表 */ });
   }, [accounts, loading, reload]);
 
-  /* 豆包签到状态：账号页与概览卡读同一份快照，避免「卡片说已签、列表说未签」。
-     `accounts` 变化（添加 / 删除 / 刷新）后重读一次；非豆包平台不请求。 */
-  const [checkin, setCheckin] = useState<api.DoubaoCheckinSnapshot | null>(null);
+  /* 各平台签到状态：账号页与概览卡读同一份快照，避免「卡片说已签、列表说未签」。
+     `accounts` 变化（添加 / 删除 / 刷新）后重读一次；不支持签到的平台不请求。 */
+  const [checkinSnapshots, setCheckinSnapshots] = useState<Partial<Record<api.ExternalCreditProvider, api.ExternalCheckinSnapshot>>>({});
   const [checkinBusyId, setCheckinBusyId] = useState<string | null>(null);
   const [checkinBatchBusy, setCheckinBatchBusy] = useState(false);
   /* 批量签到结果条（与 WorkBuddy 同一条 `CheckinResultBar`）：成功数 + 失败账号名 + 重试。 */
@@ -166,20 +170,36 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     onRetry?: () => void;
   } | null>(null);
   useEffect(() => {
-    if (!accounts.some((account) => account.provider === "doubao")) {
-      setCheckin(null);
+    const providers = Array.from(new Set(accounts.map((account) => account.provider).filter(isCheckinProvider)));
+    if (!providers.length) {
+      setCheckinSnapshots({});
       return;
     }
     let alive = true;
-    void api.getDoubaoCheckinStatus()
-      .then((snapshot) => { if (alive) setCheckin(snapshot); })
+    void Promise.all(providers.map(async (candidate) => [candidate, await api.getExternalCheckinStatus(candidate)] as const))
+      .then((entries) => { if (alive) setCheckinSnapshots(Object.fromEntries(entries)); })
       .catch(() => { /* 签到状态不可读不影响账号列表本身 */ });
     return () => { alive = false; };
   }, [accounts]);
   const checkinOf = (account: api.ExternalCreditAccount) =>
-    account.provider === "doubao"
-      ? checkin?.accounts.find((item) => item.id === account.id) ?? null
+    isCheckinProvider(account.provider)
+      ? checkinSnapshots[account.provider]?.accounts.find((item) => item.id === account.id) ?? null
       : null;
+
+  const refreshBalancesAfterCheckin = async (provider: api.ExternalCreditProvider) => {
+    try {
+      const refreshed = await api.refreshExternalCreditProvider(provider);
+      if (lockedProvider) {
+        const next = refreshed.accounts ?? [];
+        setAccounts(next);
+        onAccountsChange?.(next);
+      } else {
+        await reload();
+      }
+    } catch {
+      await reload();
+    }
+  };
 
   /* 账号治理（对齐 magpie-doubao-egg）：待人工验证的账号先「试跑验证」，
      失败就保持隔离；启停开关直接写账号库，网关下一次选号即生效。 */
@@ -237,14 +257,14 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     }
   };
 
-  /* 单账号签到：与概览卡同一条后端链路（真实浏览器点击 + 状态机）。
+  /* 单账号签到：与概览卡同一条后端链路（豆包浏览器状态机 / 小浣熊 & Loomy HTTP 领取）。
      成功后重列账号（余额/状态可能变化），签到快照由 `accounts` 变化触发重读。 */
   const onCheckinAccount = async (account: api.ExternalCreditAccount) => {
     const attempt = checkinOf(account)?.attempt ?? null;
     const source = attempt && ["pending", "abnormal", "failed", "error"].includes(attempt.status) ? "manualRetry" : "manual";
     setCheckinBusyId(account.id);
     try {
-      const result = await api.runDoubaoCheckin(account.id, source);
+      const result = await api.runExternalCheckin(account.provider, account.id, source);
       if (result.checkedInToday) {
         toast.success(result.reward != null
           ? t("externalPlatforms.checkin.claimedWithReward", { reward: result.reward })
@@ -254,7 +274,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
       } else {
         toast.error(result.message || t("externalPlatforms.checkin.failedToast"));
       }
-      await reload();
+      await refreshBalancesAfterCheckin(account.provider);
     } catch (cause) {
       toast.error(api.asError(cause));
     } finally {
@@ -262,12 +282,12 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     }
   };
 
-  /* 批量签到：只处理「豆包 + 启用 + 今天未签」的选中账号，串行执行
+  /* 批量签到：只处理「支持签到 + 启用 + 今天未签」的选中账号，串行执行
      （后端每次会拉起一个浏览器，并发只会互相抢资源）。 */
   const onBatchCheckin = async () => {
     const targets = filteredAccounts.filter((account) =>
       selectedIds.has(account.id)
-      && account.provider === "doubao"
+      && isCheckinProvider(account.provider)
       && (account.enabled ?? true)
       && account.state !== "needs_login"
       && !checkinOf(account)?.checkedInToday
@@ -283,7 +303,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     try {
       for (const account of targets) {
         try {
-          const result = await api.runDoubaoCheckin(account.id, "manual");
+          const result = await api.runExternalCheckin(account.provider, account.id, "manual");
           if (result.checkedInToday || result.status === "pending") success += 1;
           else failedNames.push(account.name);
         } catch {
@@ -295,7 +315,8 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
         failedNames,
         onRetry: failedNames.length ? onBatchCheckin : undefined,
       });
-      await reload();
+      const providers = Array.from(new Set(targets.map((account) => account.provider)));
+      for (const targetProvider of providers) await refreshBalancesAfterCheckin(targetProvider);
     } finally {
       setCheckinBatchBusy(false);
     }
@@ -669,7 +690,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
         }
         return (b.remaining ?? -1) - (a.remaining ?? -1);
       });
-  }, [accounts, query, sort, lowBalanceThreshold, checkin]);
+  }, [accounts, query, sort, lowBalanceThreshold, checkinSnapshots]);
   const groups = useMemo(() => {
     if (group === "none") return [{ key: "all", label: "", accounts: filteredAccounts }];
     if (group === "state") {
@@ -706,7 +727,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
       { key: "attention", label: t("externalPlatforms.accounts.groupAttention"), accounts: attention },
       { key: "healthy", label: t("externalPlatforms.accounts.groupHealthy"), accounts: healthy },
     ].filter((bucket) => bucket.accounts.length > 0);
-  }, [filteredAccounts, group, lowBalanceThreshold, checkin, t]);
+  }, [filteredAccounts, group, lowBalanceThreshold, checkinSnapshots, t]);
   const displayedIds = filteredAccounts.map((account) => account.id);
   const selectedCount = displayedIds.filter((id) => selectedIds.has(id)).length;
   const allSelected = displayedIds.length > 0 && selectedCount === displayedIds.length;
@@ -720,7 +741,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     { value: "none", label: t("externalPlatforms.accounts.groupNone") },
     { value: "attention", label: t("externalPlatforms.accounts.groupAttention") },
     { value: "state", label: t("externalPlatforms.accounts.groupState") },
-    ...(lockedProvider === "doubao" || provider === "doubao" ? [{ value: "checkin", label: t("externalPlatforms.accounts.groupCheckin") }] : []),
+    ...(isCheckinProvider(lockedProvider ?? provider) ? [{ value: "checkin", label: t("externalPlatforms.accounts.groupCheckin") }] : []),
   ];
   const toggleAccountSelection = (id: string) => setSelectedIds((current) => {
     const next = new Set(current);
@@ -761,7 +782,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
                 (account.enabled ?? true) === false
                   ? "border-border bg-muted/40 text-muted-foreground"
                   : account.state === "needs_login"
-                    ? "border-destructive/30 bg-destructive/10 text-destructive"
+                    ? "border-destructive-30 bg-destructive-10 text-destructive"
                     : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
               }`}>
                 {t(stateLabel)}
@@ -798,7 +819,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
       key: "checkin",
       header: t("externalPlatforms.accounts.tableCheckin"),
       render: (account) => {
-        if (account.provider !== "doubao") return <span className="text-muted-foreground">—</span>;
+        if (!isCheckinProvider(account.provider)) return <span className="text-muted-foreground">—</span>;
         const checked = checkinOf(account)?.checkedInToday ?? false;
         return (
           <span className={checked ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}>
@@ -821,11 +842,11 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   const renderRowActions = (account: api.ExternalCreditAccount) => (
     <AccountMoreMenu
       accountName={account.name || providerLabel(account.provider, t)}
-      todayCheckedIn={account.provider === "doubao" ? checkinOf(account)?.checkedInToday ?? false : undefined}
+      todayCheckedIn={isCheckinProvider(account.provider) ? checkinOf(account)?.checkedInToday ?? false : undefined}
       needsRelogin={account.state === "needs_login"}
       onRefresh={() => void onRefreshAccount(account)}
       refreshLabel={t("externalPlatforms.checkin.refreshBalance")}
-      onCheckin={account.provider === "doubao" && (account.enabled ?? true) && !checkinBatchBusy ? () => void onCheckinAccount(account) : undefined}
+      onCheckin={isCheckinProvider(account.provider) && (account.enabled ?? true) && !checkinBatchBusy ? () => void onCheckinAccount(account) : undefined}
       onToggleAutomation={() => void toggleAutoCheckin(account)}
       automationPaused={!account.autoCheckin}
       onDelete={() => setRemoveTarget(account)}
@@ -833,7 +854,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     />
   );
 
-  const notices = error ? <div role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-xs text-destructive"><AlertCircle className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 flex-1">{error}</span><Button size="sm" variant="outline" onClick={() => void reload()} disabled={loading}>{t("wbStats.token.retry")}</Button></div> : null;
+  const notices = error ? <div role="alert" className="mb-3 flex items-start gap-2 rounded-lg border border-destructive-25 bg-destructive-5 px-3 py-2 text-xs text-destructive"><AlertCircle className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 flex-1">{error}</span><Button size="sm" variant="outline" onClick={() => void reload()} disabled={loading}>{t("wbStats.token.retry")}</Button></div> : null;
 
   const renderAccountCard = (account: api.ExternalCreditAccount) => {
     const stateLabel = externalAccountStateLabel(account);
@@ -843,18 +864,18 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     const checking = checkinBusyId === account.id;
     const refreshing = refreshingAccountId === account.id;
     const enabled = account.enabled ?? true;
-    const canCheckin = account.provider === "doubao" && enabled && account.state !== "needs_login" && !checkinBatchBusy;
+    const canCheckin = isCheckinProvider(account.provider) && enabled && account.state !== "needs_login" && !checkinBatchBusy;
     const stateTone = !enabled
       ? "border-border bg-muted/40 text-muted-foreground"
       : account.state === "needs_login"
-        ? "border-destructive/30 bg-destructive/10 text-destructive"
+        ? "border-destructive-30 bg-destructive-10 text-destructive"
         : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
     const checkinTone = checked
       ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
       : attempt && ["pending", "submitting", "abnormal"].includes(attempt.status)
         ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
         : attempt && ["auth", "failed", "error"].includes(attempt.status)
-          ? "border-destructive/30 bg-destructive/10 text-destructive"
+          ? "border-destructive-30 bg-destructive-10 text-destructive"
           : "border-border bg-muted/40 text-muted-foreground";
     const checkinLabel = checked
       ? t("externalPlatforms.checkin.done")
@@ -863,7 +884,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
         : t("externalPlatforms.checkin.status.idle");
     return (
       <article
-        className={`relative flex min-w-0 cursor-pointer flex-col gap-2.5 rounded-lg border border-border bg-card px-3.5 py-[13px] shadow-card transition-colors hover:border-primary/30 hover:bg-accent/20 ${enabled ? "" : "opacity-70"}`}
+        className={`relative flex min-w-0 cursor-pointer flex-col gap-2.5 rounded-lg border border-border bg-card px-3.5 py-[13px] shadow-card transition-colors hover:border-primary-30 hover:bg-accent/20 ${enabled ? "" : "opacity-70"}`}
         tabIndex={0}
         role="article"
         onClick={(event) => {
@@ -893,12 +914,12 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
               <span className="truncate text-[13.5px] font-semibold text-foreground">{account.name || providerLabel(account.provider, t)}</span>
               <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{providerLabel(account.provider, t)}</span>
               {stateLabel ? <span className={`rounded-md border px-1.5 py-0.5 text-[10px] ${stateTone}`}>{t(stateLabel)}</span> : null}
-              {account.provider === "doubao" ? <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] ${checkinTone}`}><CalendarCheck className="size-3" />{checkinLabel}</span> : null}
+              {isCheckinProvider(account.provider) ? <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] ${checkinTone}`}><CalendarCheck className="size-3" />{checkinLabel}</span> : null}
               {lowBalanceThreshold > 0 && account.remaining != null && account.remaining < lowBalanceThreshold ? <span className="inline-flex items-center gap-1 text-[10.5px] text-warning"><AlertTriangle className="size-3" />{t("externalPlatforms.settings.lowBalance")}</span> : null}
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
               <span>{account.updatedAt ? `${t("wbStats.externalCredit.updatedAt")} ${new Date(account.updatedAt).toLocaleString()}` : t("wbStats.externalCredit.notLoaded")}</span>
-              {account.autoCheckin ? <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">{t("externalPlatforms.checkin.autoShort")}</span> : null}
+              {account.autoCheckin ? <span className="rounded bg-primary-10 px-1.5 py-0.5 text-[10px] text-primary">{t("externalPlatforms.checkin.autoShort")}</span> : null}
               {attempt?.continuousDays != null ? <span>{t("externalPlatforms.checkin.continuous", { n: attempt.continuousDays })}</span> : null}
             </div>
           </div>
@@ -952,11 +973,11 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
             />
             <AccountMoreMenu
               accountName={account.name || providerLabel(account.provider, t)}
-              todayCheckedIn={account.provider === "doubao" ? checked : undefined}
+              todayCheckedIn={isCheckinProvider(account.provider) ? checked : undefined}
               needsRelogin={account.state === "needs_login"}
               onRefresh={() => void onRefreshAccount(account)}
               refreshLabel={t("externalPlatforms.checkin.refreshBalance")}
-              onCheckin={account.provider === "doubao" && enabled && !checking && !checkinBatchBusy ? () => void onCheckinAccount(account) : undefined}
+              onCheckin={isCheckinProvider(account.provider) && enabled && !checking && !checkinBatchBusy ? () => void onCheckinAccount(account) : undefined}
               onToggleAutomation={() => void toggleAutoCheckin(account)}
               automationPaused={!account.autoCheckin}
               onDelete={() => setRemoveTarget(account)}
@@ -970,8 +991,9 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
   const detailAccount = detailTarget
     ? accounts.find((account) => account.id === detailTarget.id) ?? detailTarget
     : null;
-  const detailCheckin = detailAccount
-    ? checkin?.accounts.find((account) => account.id === detailAccount.id) ?? null
+  const detailSnapshot = detailAccount ? checkinSnapshots[detailAccount.provider] : undefined;
+  const detailCheckin = detailAccount && isCheckinProvider(detailAccount.provider)
+    ? detailSnapshot?.accounts.find((account) => account.id === detailAccount.id) ?? null
     : null;
 
   const dialogs = (
@@ -981,13 +1003,13 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
         onOpenChange={(open) => !open && setDetailTarget(null)}
         account={detailAccount}
         checkin={detailCheckin}
-        records={checkin?.records ?? []}
+        records={detailSnapshot?.records ?? []}
         refreshing={detailAccount ? refreshingAccountId === detailAccount.id : false}
         checking={detailAccount ? checkinBusyId === detailAccount.id : false}
         verifying={detailAccount ? verifyingId === detailAccount.id : false}
         toggling={detailAccount ? togglingId === detailAccount.id : false}
         onRefresh={() => detailAccount && void onRefreshAccount(detailAccount)}
-        onCheckin={detailAccount && detailAccount.provider === "doubao" && (detailAccount.enabled ?? true) && detailAccount.state !== "needs_login" && !checkinBatchBusy
+        onCheckin={detailAccount && isCheckinProvider(detailAccount.provider) && (detailAccount.enabled ?? true) && detailAccount.state !== "needs_login" && !checkinBatchBusy
           ? () => void onCheckinAccount(detailAccount)
           : undefined}
         onVerify={detailAccount && detailAccount.state === "needs_verification"
@@ -1085,7 +1107,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           {
             key: "refresh",
             icon: RefreshCw,
-            label: t("wbStats.externalCredit.refresh"),
+            label: t("wbStats.externalCredit.refreshBalance"),
             disabled: refreshing || loading || accounts.length === 0,
             onClick: () => {
               setAddDrawerOpen(false);
@@ -1266,7 +1288,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     return (
       <>
         {notices ? <div className="mb-3">{notices}</div> : null}
-        {provider === "doubao" && checkin && !checkin.browser.available ? (
+        {provider === "doubao" && checkinSnapshots.doubao && !checkinSnapshots.doubao.browser.available ? (
           <div role="status" className="mb-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" />
             <span className="min-w-0 flex-1">{t("externalPlatforms.checkin.browserMissing")}</span>
@@ -1296,7 +1318,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           batch={{
             selectedCount,
             busy: refreshing || removing || checkinBatchBusy || checkinBusyId !== null,
-            onCheckin: provider === "doubao" ? () => void onBatchCheckin() : undefined,
+            onCheckin: isCheckinProvider(provider) ? () => void onBatchCheckin() : undefined,
             onRefresh: () => void onRefresh(),
             onExport: selectedCount > 0 ? () => {
               setExportSeed([...selectedIds]);
@@ -1342,7 +1364,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           <div className="flex shrink-0 items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => void onRefresh()} disabled={refreshing || loading}>
               {refreshing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-              {t("wbStats.externalCredit.refresh")}
+              {t("wbStats.externalCredit.refreshBalance")}
             </Button>
             <Button size="sm" onClick={() => setAddDrawerOpen(true)}><Plus />{t("wbStats.externalCredit.add")}</Button>
           </div>

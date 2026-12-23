@@ -21,8 +21,8 @@ export interface ExternalAccountDetailDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   account: api.ExternalCreditAccount | null;
-  checkin: api.DoubaoCheckinAccount | null;
-  records: api.DoubaoCheckinRecord[];
+  checkin: api.ExternalCheckinAccount | null;
+  records: api.ExternalCheckinRecord[];
   refreshing?: boolean;
   checking?: boolean;
   verifying?: boolean;
@@ -101,7 +101,7 @@ export function ExternalAccountDetailDrawer({
                     !enabled
                       ? "border-border bg-muted/40 text-muted-foreground"
                       : account.state === "needs_login"
-                        ? "border-destructive/30 bg-destructive/10 text-destructive"
+                        ? "border-destructive-30 bg-destructive-10 text-destructive"
                         : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
                   }`}>
                     {t(stateLabel)}
@@ -172,7 +172,7 @@ export function ExternalAccountDetailDrawer({
           </div>
 
           {account.error ? (
-            <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11px] text-destructive">
+            <div className="rounded-lg border border-destructive-30 bg-destructive-5 px-3 py-2 text-[11px] text-destructive">
               {account.error}
             </div>
           ) : null}
@@ -190,7 +190,7 @@ export function ExternalAccountDetailDrawer({
             />
           </div>
 
-          {account.provider === "doubao" ? (
+          {account.provider === "doubao" || account.provider === "loomy" || account.provider === "raccoon" ? (
             <div className="flex items-center justify-between rounded-lg border border-border/60 px-3 py-2">
               <div className="min-w-0">
                 <div className="text-xs font-medium">{t("externalPlatforms.checkin.autoLabel")}</div>
@@ -205,7 +205,7 @@ export function ExternalAccountDetailDrawer({
             </div>
           ) : null}
 
-          {account.provider === "doubao" ? (
+          {account.provider === "doubao" || account.provider === "loomy" || account.provider === "raccoon" ? (
             <div className="space-y-1.5">
               <div className="text-xs font-medium">{t("externalPlatforms.accountDetail.history")}</div>
               {history.length === 0 ? (
@@ -235,7 +235,7 @@ export function ExternalAccountDetailDrawer({
               {refreshing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
               {t("externalPlatforms.checkin.refreshBalance")}
             </Button>
-            {account.provider === "doubao" && onCheckin ? (
+            {onCheckin ? (
               <Button size="sm" disabled={checking || checked} onClick={onCheckin}>
                 {checking ? <Loader2 className="animate-spin" /> : <CalendarCheck />}
                 {checked ? t("externalPlatforms.checkin.done") : attempt && ["pending", "abnormal", "failed", "error"].includes(attempt.status) ? t("externalPlatforms.checkin.retry") : t("externalPlatforms.checkin.sign")}

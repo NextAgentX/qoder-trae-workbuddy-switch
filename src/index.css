@@ -58,6 +58,17 @@
    */
   --warning: oklch(0.62 0.14 65);
   --success: oklch(0.6 0.14 155);
+  /* ★ 语义色 RGB 通道（issue #333）：给 `bg-primary-18` 等显式 alpha 令牌做底，
+     不依赖 `color-mix()` / 嵌套 `@supports` —— macOS 12 的旧 WebKit 不认 `color-mix()`，
+     Tailwind 生成的 `bg-primary/18` 会退回 100% 不透明的 `var(--primary)`，
+     叠上同色的 `text-primary` 就是前景背景同色（文字隐形）。
+     值由上方同一枚 oklch 基色换算到 sRGB（8 位取整）。 */
+  --primary-rgb: 66 192 142;
+  --brand-rgb: 66 192 142;
+  --ring-rgb: 66 192 142;
+  --destructive-rgb: 231 0 11;
+  --warning-rgb: 190 113 0;
+  --success-rgb: 28 152 90;
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -133,6 +144,12 @@
   --brand-foreground: oklch(0.208 0.042 265.755);
   --warning: oklch(0.79 0.14 78);
   --success: oklch(0.72 0.15 155);
+  --primary-rgb: 0 188 125;
+  --brand-rgb: 0 188 125;
+  --ring-rgb: 0 188 125;
+  --destructive-rgb: 255 100 103;
+  --warning-rgb: 235 174 66;
+  --success-rgb: 67 192 122;
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
@@ -213,6 +230,12 @@
   --brand-foreground: oklch(0.14 0.01 265);
   --warning: oklch(0.79 0.14 78);
   --success: oklch(0.76 0.15 155);
+  --primary-rgb: 0 203 138;
+  --brand-rgb: 0 203 138;
+  --ring-rgb: 0 203 138;
+  --destructive-rgb: 255 100 103;
+  --warning-rgb: 235 174 66;
+  --success-rgb: 82 205 134;
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.74 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
@@ -268,6 +291,80 @@
   --color-success: var(--success);
   --color-brand: var(--brand);
   --color-brand-foreground: var(--brand-foreground);
+  /* ★ 语义色显式 alpha 令牌（issue #333）：`bg-primary-18` / `border-primary-40` / `ring-ring-50`
+     直接输出 `rgb(var(--primary-rgb) / 18%)`，不生成 color-mix() 降级分支。
+     macOS 12（WebKit 15.x）不认 color-mix，原来的 `bg-primary/18` 会退化成 100% 不透明底色，
+     叠上同色的 `text-primary` 就是前景背景同色（文字隐形）。
+     ⚠️ 新增语义色透明度请沿用这组令牌（`bg-<color>-<百分比>`），不要再写 `/N`。 */
+  --color-primary-5: rgb(var(--primary-rgb) / 5%);
+  --color-primary-8: rgb(var(--primary-rgb) / 8%);
+  --color-primary-10: rgb(var(--primary-rgb) / 10%);
+  --color-primary-12: rgb(var(--primary-rgb) / 12%);
+  --color-primary-13: rgb(var(--primary-rgb) / 13%);
+  --color-primary-15: rgb(var(--primary-rgb) / 15%);
+  --color-primary-16: rgb(var(--primary-rgb) / 16%);
+  --color-primary-18: rgb(var(--primary-rgb) / 18%);
+  --color-primary-20: rgb(var(--primary-rgb) / 20%);
+  --color-primary-25: rgb(var(--primary-rgb) / 25%);
+  --color-primary-30: rgb(var(--primary-rgb) / 30%);
+  --color-primary-35: rgb(var(--primary-rgb) / 35%);
+  --color-primary-40: rgb(var(--primary-rgb) / 40%);
+  --color-primary-45: rgb(var(--primary-rgb) / 45%);
+  --color-primary-50: rgb(var(--primary-rgb) / 50%);
+  --color-primary-55: rgb(var(--primary-rgb) / 55%);
+  --color-primary-65: rgb(var(--primary-rgb) / 65%);
+  --color-primary-70: rgb(var(--primary-rgb) / 70%);
+  --color-primary-75: rgb(var(--primary-rgb) / 75%);
+  --color-primary-90: rgb(var(--primary-rgb) / 90%);
+  --color-success-5: rgb(var(--success-rgb) / 5%);
+  --color-success-10: rgb(var(--success-rgb) / 10%);
+  --color-success-15: rgb(var(--success-rgb) / 15%);
+  --color-success-16: rgb(var(--success-rgb) / 16%);
+  --color-success-24: rgb(var(--success-rgb) / 24%);
+  --color-success-30: rgb(var(--success-rgb) / 30%);
+  --color-success-40: rgb(var(--success-rgb) / 40%);
+  --color-success-50: rgb(var(--success-rgb) / 50%);
+  --color-success-60: rgb(var(--success-rgb) / 60%);
+  --color-warning-5: rgb(var(--warning-rgb) / 5%);
+  --color-warning-8: rgb(var(--warning-rgb) / 8%);
+  --color-warning-10: rgb(var(--warning-rgb) / 10%);
+  --color-warning-15: rgb(var(--warning-rgb) / 15%);
+  --color-warning-16: rgb(var(--warning-rgb) / 16%);
+  --color-warning-18: rgb(var(--warning-rgb) / 18%);
+  --color-warning-22: rgb(var(--warning-rgb) / 22%);
+  --color-warning-25: rgb(var(--warning-rgb) / 25%);
+  --color-warning-28: rgb(var(--warning-rgb) / 28%);
+  --color-warning-30: rgb(var(--warning-rgb) / 30%);
+  --color-warning-35: rgb(var(--warning-rgb) / 35%);
+  --color-warning-40: rgb(var(--warning-rgb) / 40%);
+  --color-warning-45: rgb(var(--warning-rgb) / 45%);
+  --color-warning-60: rgb(var(--warning-rgb) / 60%);
+  --color-warning-70: rgb(var(--warning-rgb) / 70%);
+  --color-warning-80: rgb(var(--warning-rgb) / 80%);
+  --color-destructive-5: rgb(var(--destructive-rgb) / 5%);
+  --color-destructive-10: rgb(var(--destructive-rgb) / 10%);
+  --color-destructive-12: rgb(var(--destructive-rgb) / 12%);
+  --color-destructive-15: rgb(var(--destructive-rgb) / 15%);
+  --color-destructive-16: rgb(var(--destructive-rgb) / 16%);
+  --color-destructive-20: rgb(var(--destructive-rgb) / 20%);
+  --color-destructive-25: rgb(var(--destructive-rgb) / 25%);
+  --color-destructive-26: rgb(var(--destructive-rgb) / 26%);
+  --color-destructive-30: rgb(var(--destructive-rgb) / 30%);
+  --color-destructive-40: rgb(var(--destructive-rgb) / 40%);
+  --color-destructive-45: rgb(var(--destructive-rgb) / 45%);
+  --color-destructive-50: rgb(var(--destructive-rgb) / 50%);
+  --color-destructive-55: rgb(var(--destructive-rgb) / 55%);
+  --color-destructive-58: rgb(var(--destructive-rgb) / 58%);
+  --color-destructive-60: rgb(var(--destructive-rgb) / 60%);
+  --color-destructive-80: rgb(var(--destructive-rgb) / 80%);
+  --color-destructive-90: rgb(var(--destructive-rgb) / 90%);
+  --color-brand-5: rgb(var(--brand-rgb) / 5%);
+  --color-brand-15: rgb(var(--brand-rgb) / 15%);
+  --color-brand-30: rgb(var(--brand-rgb) / 30%);
+  --color-ring-20: rgb(var(--ring-rgb) / 20%);
+  --color-ring-22: rgb(var(--ring-rgb) / 22%);
+  --color-ring-40: rgb(var(--ring-rgb) / 40%);
+  --color-ring-50: rgb(var(--ring-rgb) / 50%);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -302,7 +399,7 @@
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring-50;
   }
   html {
     height: 100%;

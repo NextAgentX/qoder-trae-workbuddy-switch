@@ -179,6 +179,7 @@ fn spawn_background_loops() {
     // 故保留一个**两宿主都调用**的显式入口，并由 core 的
     // `both_hosts_start_external_checkin_scheduler` 源码护栏钉住（漏了会红）。
     buddy_switch_core::modules::external_doubao_checkin::ensure_scheduler();
+    buddy_switch_core::modules::web_session::ensure_health_scheduler();
 }
 
 /// 按注册表条目派生对应的后台循环。

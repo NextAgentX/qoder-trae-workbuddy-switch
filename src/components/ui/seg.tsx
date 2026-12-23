@@ -118,7 +118,7 @@ export function Seg<T extends string | number>({
                 ? cn(
                     "font-[550] shadow-sm",
                     tone === "book"
-                      ? "bg-primary/18 text-primary"
+                      ? "bg-primary-18 text-primary"
                       : "bg-card text-foreground",
                   )
                 : "text-muted-foreground hover:text-foreground",

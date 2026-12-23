@@ -1,7 +1,8 @@
 # 凭据健康台账（issue #259）
 
-> 状态：现行（2026-12-15）· WorkBuddy 已接入；Trae / Qoder 待接入
+> 状态：现行（2026-12-23）· WorkBuddy 已接入（含网页登录态托管，issue #340）；Trae / Qoder 待接入
 > 2026-12-15：追加池侧硬过滤（`needs_relogin`，issue #297）—— 见「与账号可用性的边界」。
+> 2026-12-23：追加以 codebuddy.cn 网页登录态静默换票（issue #340）—— 见「WorkBuddy 网页登录态托管与静默重登」。
 
 ## 它解决什么
 
@@ -113,6 +114,70 @@ RefreshTrigger` 是**编译期必填**参数（`Automatic` / `Manual`），每�
 
 - 账号卡片 / 表格「更多」菜单 →「暂停自动任务 / 恢复自动任务」；
 - 设置 → 日志 →「凭据健康」卡片（近 7 / 30 天、按账号的刷新 / 吊销 / 24h 内计数与归因）。
+
+## WorkBuddy 网页登录态托管与静默重登（issue #340）
+
+**适用范围**：仅 WorkBuddy 国内版（`codebuddy.cn`）；国际版明确返回 `unsupported`，不写文件。
+本机没有自动抓取浏览器 Cookie，由用户在账号详情 →「网页登录态」手动粘贴 **Cookie + User-Agent**
+完成绑定（issue 允许「至少让用户能手动绑定 / 更新」；内置 WebView / 本地浏览器自动捕获未实现）。
+
+### 存储与脱敏
+
+- 路径：`{store_dir}/web_sessions/{region}-{sanitized_account_id}.bin`，文件头魔数 `BSWS1`。
+- 加密：Windows 用 DPAPI `CryptProtectData / CryptUnprotectData`；其他平台用 AES-256-GCM，
+  密钥为同目录权限 `0600` 的 `.web_session.key`（32 字节）。账号库与导出包不包含 cookie / UA。
+- 摘要结构 `WebSessionSummary` 只包含 `supported / bound / state / daysLeft / savedAt /
+  sessionExpiresAt / ssoExpiresAt / lastCheckedAt / lastCheckStatus / lastError /
+  lastSuccessAt / lastRecoveryAt / lastRecoveryOk / hasSessionCookie / hasPreAuthCookie`，
+  **绝不返回 cookie / UA / token**。`account_meta_for` 统一在 `webSession` 字段内联该摘要。
+- 审计：账号记录内保留最近 24 条，同时写 `runtime_log`（scope `web_session`），只记录
+  `action / step / ok / status / requestId / detail`，不含 cookie 或 token。
+
+### Cookie 解析与有效期
+
+- 接受 `Cookie:` 请求头字符串、JSON cookie 数组、Playwright `{cookies:[...]}` 或
+  `{name:value}` 对象；只保留 `codebuddy.cn` 域，拒绝控制字符，必须至少含
+  `session / session_2 / _pre_auth_session / KEYCLOAK_SESSION` 之一。
+- 同名 cookie 按 name 合并覆盖；`Max-Age=0` 删除。`session / session_2` 从
+  `<cipher>|<10 位 unix 秒>|<sig>` 提取过期时刻或采用 Set-Cookie 的 `expires_at`；
+  `_pre_auth_session` 无显式过期时按 `saved_at + 8h` 估算。
+- 状态：`unsupported / unbound / valid / expiring（24h 内）/ expired / error（网络或协议失败）`。
+
+### 体检与静默重登
+
+- 校验：`GET https://www.codebuddy.cn/console/account`，禁止自动跟随重定向，只在
+  `codebuddy.cn` 域内手动跟随最多 8 跳并合并 Set-Cookie；JSON `code == 0 || 200` 且能取到
+  `uid`（`data.uid` / `data.account.uid` / `data.user.uid`）视为有效；401/403、认证码
+  401/403/12153、登录文案或 HTML 登录页判为 `expired`；网络错误与 5xx 记为 `error`，
+  不直接判死。返回登录页时错误文案提示「网页登录态已失效或 User-Agent 与登录时不一致」。
+- 静默重登按 `account_id` 单飞；跨账号的 `/console/auth/login` 流程再经全局互斥并保持至少 2 秒间隔，
+  失败后按账号指数退避（15s → 30s → … 上限 5 分钟，重新绑定或成功后清零）。自动入口（含 `refresh_account_token_for` 的 12153/401/403 恢复分支，
+  不论刷新 trigger 类型）始终遵守 `automation_paused`；只有用户在弹窗里显式点击「用网页登录态恢复」
+  （`recover_account`，`manual=true`）才允许对暂停账号执行。先拒绝已过期的服务端会话，不重试 12153；随后按以下顺序执行，**不调用**
+  `/v2/plugin/auth/token/refresh`，不提交旧 refresh token：
+  1. `POST {base}/v2/plugin/auth/state?platform=workbuddy`（带 Cookie / UA / X-Domain /
+     Origin / Referer）；
+  2. `GET https://www.codebuddy.cn/console/auth/login?platform=workbuddy&state=...&domain=www.codebuddy.cn`；
+  3. `GET {base}/v2/plugin/auth/token?state=...`（`X-No-Authorization: true`，pending 码
+     11217/100001/100002/100003 或「登录中」类文案时最多重试 6 次、间隔 300ms）；
+  4. `GET {base}/v2/plugin/login/account?state=...`（Bearer 新 access token），校验账号 uid、
+     记录 uid、profile uid 三方一致后回写账号并移除 `needs_relogin`。
+- 自动恢复接线：`refresh_account_token_for` 在非暂时性失败且错误码为 `12153 / 401 / 403`，
+  且该账号已绑定网页登录态时，调用 `silent_relogin`；成功则清除吊销退避、记录刷新成功、
+  解除风控暂停并同步客户端凭据。失败时保留 `needs_relogin` 并追加原因。
+- 低频体检：桌面与 Web 宿主启动后调用 `ensure_health_scheduler()`，首次延迟 60 秒，之后每 6 小时
+  对支持的区域执行一次体检；已处于 `needs_relogin` 且自动链路被短路时，用户可在弹窗里手动
+  「用网页登录态恢复」。
+
+### 接口与入口
+
+| 端 | 命令 / 路由 | 说明 |
+|:--|:--|:--|
+| 桌面 | `get_web_session_status / bind_web_session / check_web_session / recover_web_session / clear_web_session` | 均按 `account_id` 定位，摘要脱敏 |
+| webui | `GET /api/accounts/web-session`、`POST /api/accounts/web-session/{bind,check,recover,clear}` | body 用 `region / accountId / cookie / userAgent` |
+
+前端：账号卡片展示已绑定状态徽章（有效 / X 天后过期 / 已过期）；详情抽屉凭据页签提供
+「网页登录态」入口，弹窗内支持粘贴 Cookie 与 UA 绑定、体检、恢复与解除。
 
 ## 刻意不做
 

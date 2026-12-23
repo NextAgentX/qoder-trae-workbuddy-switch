@@ -1273,8 +1273,8 @@ export default function AggregateAccountsPage() {
                 return (
                   <section key={scope} className="min-w-0">
                     {renderGroupHead(scope, 0, 0, true)}
-                    <div className="flex items-center gap-2.5 rounded-xl border border-dashed border-destructive/45 bg-destructive/[0.06] px-3.5 py-3 text-[12.5px]">
-                      <span className="grid size-[26px] shrink-0 place-items-center rounded-lg bg-destructive/16 text-destructive">
+                    <div className="flex items-center gap-2.5 rounded-xl border border-dashed border-destructive-45 bg-destructive/[0.06] px-3.5 py-3 text-[12.5px]">
+                      <span className="grid size-[26px] shrink-0 place-items-center rounded-lg bg-destructive-16 text-destructive">
                         <AlertTriangle className="size-3.5" />
                       </span>
                       <span className="min-w-0 flex-1">
@@ -1788,7 +1788,7 @@ export default function AggregateAccountsPage() {
             onClick={() => (filterOpen ? setFilterOpen(false) : openFilter())}
             className={cn(
               visible !== null &&
-                "border-primary/55 bg-primary/12 text-primary hover:bg-primary/16 hover:text-primary",
+                "border-primary-55 bg-primary-12 text-primary hover:bg-primary-16 hover:text-primary",
             )}
           >
             <ListTree className="size-3.5" />
@@ -1848,7 +1848,7 @@ export default function AggregateAccountsPage() {
         <div className="flex-1" />
 
         {filtering ? (
-          <span className="inline-flex h-[30px] items-center gap-0.5 rounded-[9px] border border-primary/30 bg-primary/13 pl-2.5 pr-1 text-xs text-primary">
+          <span className="inline-flex h-[30px] items-center gap-0.5 rounded-[9px] border border-primary-30 bg-primary-13 pl-2.5 pr-1 text-xs text-primary">
             {t("aggregate.count.filtered", { shown: shown.length, total: accounts.length })}
             <Button variant="ghost" size="sm" className="h-6 px-2 text-primary" onClick={clearFilter}>
               {t("aggregate.count.showAll")}
@@ -1881,7 +1881,7 @@ export default function AggregateAccountsPage() {
 
       {/* ══ Q3 方案 C：新增账号提示（筛选生效期间看不见的那些）══ */}
       {newcomers.length > 0 ? (
-        <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2.5">
+        <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-primary-30 bg-primary-8 px-3.5 py-2.5">
           <span className="min-w-0 flex-1 truncate text-[12px] text-foreground/90">
             {t("aggregate.newcomer.title", { n: newcomers.length })}
           </span>
@@ -1908,7 +1908,7 @@ export default function AggregateAccountsPage() {
 
       {/* ══ 批量条（文档流内，与账号页一致）══ */}
       {selected.size > 0 ? (
-        <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-primary/35 bg-primary/10 px-3.5 py-2.5">
+        <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-primary-35 bg-primary-10 px-3.5 py-2.5">
           <Badge variant="secondary" className="h-5 border-0 px-1.5 text-[10.5px]">
             {t("aggregate.batch.selected", { n: selected.size })}
           </Badge>

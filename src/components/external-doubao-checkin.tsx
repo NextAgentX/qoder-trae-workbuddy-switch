@@ -24,17 +24,17 @@ function statusTone(status: string | undefined): string {
     return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
   }
   if (status === "auth" || status === "failed" || status === "error") {
-    return "border-destructive/30 bg-destructive/10 text-destructive";
+    return "border-destructive-30 bg-destructive-10 text-destructive";
   }
   return "border-border bg-muted/40 text-muted-foreground";
 }
 
-function canRetry(attempt: api.DoubaoCheckinAttempt | null): boolean {
+function canRetry(attempt: api.ExternalCheckinAttempt | null): boolean {
   return !!attempt && ["pending", "abnormal", "failed", "error"].includes(attempt.status);
 }
 
-function useDoubaoCheckin(enabled: boolean) {
-  const [snapshot, setSnapshot] = useState<api.DoubaoCheckinSnapshot | null>(null);
+function useExternalCheckin(provider: api.ExternalCreditProvider, enabled: boolean) {
+  const [snapshot, setSnapshot] = useState<api.ExternalCheckinSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -43,28 +43,28 @@ function useDoubaoCheckin(enabled: boolean) {
     setLoading(true);
     setError("");
     try {
-      setSnapshot(await api.getDoubaoCheckinStatus());
+      setSnapshot(await api.getExternalCheckinStatus(provider));
     } catch (cause) {
       setError(api.asError(cause));
     } finally {
       setLoading(false);
     }
-  }, [enabled]);
+  }, [enabled, provider]);
 
   useEffect(() => { void reload(); }, [reload]);
   return { snapshot, setSnapshot, loading, error, reload };
 }
 
 /**
- * 概览页的「每日签到」卡片。
+ * 概览页的「每日签到」卡片（豆包 / 小浣熊 / Loomy 共用）。
  *
- * 数据来自 core 的 `external_doubao_checkin`：状态机与 magpie-doubao-egg 对齐
- * （claimed / done / pending / abnormal / inactive / ineligible / auth / unavailable）。
- * 签到本身由后端拉起本机 Chrome/Edge 真点活动页完成，前端只轮询结果。
+ * 豆包由 core 的 `external_doubao_checkin` 拉起本机浏览器点击活动页；
+ * 小浣熊 / Loomy 由 `external_platform_checkin` 走官方 HTTP 接口直接领取。
+ * 两者共用同一份快照与状态机契约，前端只轮询结果。
  */
-export function DoubaoCheckinCard({ onAccountsChanged }: { onAccountsChanged?: () => void }) {
+export function ExternalCheckinCard({ provider, onAccountsChanged }: { provider: api.ExternalCreditProvider; onAccountsChanged?: () => void }) {
   const t = useT();
-  const { snapshot, setSnapshot, loading, error, reload } = useDoubaoCheckin(true);
+  const { snapshot, setSnapshot, loading, error, reload } = useExternalCheckin(provider, true);
   const [busy, setBusy] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [time, setTime] = useState("09:30");
@@ -83,7 +83,7 @@ export function DoubaoCheckinCard({ onAccountsChanged }: { onAccountsChanged?: (
   const saveSchedule = async (enabled: boolean, nextTime?: string) => {
     setSaving(true);
     try {
-      const next = await api.saveDoubaoCheckinSchedule(enabled, nextTime ?? time);
+      const next = await api.saveExternalCheckinSchedule(provider, enabled, nextTime ?? time);
       setSnapshot(next);
       toast.success(t("externalPlatforms.checkin.scheduleSaved"));
     } catch (cause) {
@@ -93,10 +93,10 @@ export function DoubaoCheckinCard({ onAccountsChanged }: { onAccountsChanged?: (
     }
   };
 
-  const run = async (account: api.DoubaoCheckinAccount, source: "manual" | "manualRetry" = "manual") => {
+  const run = async (account: api.ExternalCheckinAccount, source: "manual" | "manualRetry" = "manual") => {
     setBusy(account.id);
     try {
-      const result = await api.runDoubaoCheckin(account.id, source);
+      const result = await api.runExternalCheckin(provider, account.id, source);
       if (result.checkedInToday) {
         toast.success(
           result.reward != null
@@ -127,7 +127,7 @@ export function DoubaoCheckinCard({ onAccountsChanged }: { onAccountsChanged?: (
       for (const account of targets) {
         setBusy(account.id);
         try {
-          await api.runDoubaoCheckin(account.id, "manual");
+          await api.runExternalCheckin(provider, account.id, "manual");
         } catch (cause) {
           toast.error(`${account.name}：${api.asError(cause)}`);
         }
@@ -140,9 +140,9 @@ export function DoubaoCheckinCard({ onAccountsChanged }: { onAccountsChanged?: (
     }
   };
 
-  const toggleAuto = async (account: api.DoubaoCheckinAccount, enabled: boolean) => {
+  const toggleAuto = async (account: api.ExternalCheckinAccount, enabled: boolean) => {
     try {
-      await api.setExternalAccountAutoCheckin("doubao", account.id, enabled);
+      await api.setExternalAccountAutoCheckin(provider, account.id, enabled);
       setSnapshot((current) => current
         ? {
             ...current,
@@ -167,7 +167,7 @@ export function DoubaoCheckinCard({ onAccountsChanged }: { onAccountsChanged?: (
         </div>
         <Button size="sm" variant="ghost" onClick={() => void reload()} disabled={loading}>
           {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-          {t("wbStats.externalCredit.refresh")}
+          {t("wbStats.externalCredit.refreshCheckin")}
         </Button>
         <Button size="sm" variant="outline" onClick={() => void runAll()} disabled={bulkBusy || loading || pendingCount === 0}>
           {bulkBusy ? <Loader2 className="animate-spin" /> : <Gift />}
@@ -176,13 +176,13 @@ export function DoubaoCheckinCard({ onAccountsChanged }: { onAccountsChanged?: (
       </div>
 
       {error ? (
-        <div className="flex items-start gap-2 border-b border-destructive/20 bg-destructive/5 px-5 py-2.5 text-xs text-destructive">
+        <div className="flex items-start gap-2 border-b border-destructive-20 bg-destructive-5 px-5 py-2.5 text-xs text-destructive">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <span className="min-w-0 flex-1 break-words">{error}</span>
         </div>
       ) : null}
 
-      {snapshot && !snapshot.browser.available ? (
+      {snapshot && provider === "doubao" && !snapshot.browser.available ? (
         <div className="flex items-start gap-2 border-b border-amber-500/25 bg-amber-500/5 px-5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
           <ShieldAlert className="mt-0.5 size-4 shrink-0" />
           <span className="min-w-0 flex-1">{t("externalPlatforms.checkin.browserMissing")}</span>
@@ -297,9 +297,9 @@ export function DoubaoCheckinCard({ onAccountsChanged }: { onAccountsChanged?: (
 }
 
 /** 设置页的签到排程行（与概览卡片共用后端状态，不重复实现一套保存逻辑）。 */
-export function DoubaoCheckinSettings() {
+export function ExternalCheckinSettings({ provider }: { provider: api.ExternalCreditProvider }) {
   const t = useT();
-  const { snapshot, setSnapshot, loading } = useDoubaoCheckin(true);
+  const { snapshot, setSnapshot, loading } = useExternalCheckin(provider, true);
   const [time, setTime] = useState("09:30");
   const [saving, setSaving] = useState(false);
 
@@ -310,7 +310,7 @@ export function DoubaoCheckinSettings() {
   const save = async (enabled: boolean, nextTime: string) => {
     setSaving(true);
     try {
-      setSnapshot(await api.saveDoubaoCheckinSchedule(enabled, nextTime));
+      setSnapshot(await api.saveExternalCheckinSchedule(provider, enabled, nextTime));
       toast.success(t("externalPlatforms.checkin.scheduleSaved"));
     } catch (cause) {
       toast.error(api.asError(cause));
@@ -340,7 +340,7 @@ export function DoubaoCheckinSettings() {
         {loading ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
       </div>
       <p className="text-[11.5px] text-muted-foreground">{t("externalPlatforms.checkin.autoHint")}</p>
-      {snapshot && !snapshot.browser.available ? (
+      {snapshot && provider === "doubao" && !snapshot.browser.available ? (
         <p className="text-[11.5px] text-amber-700 dark:text-amber-300">{t("externalPlatforms.checkin.browserMissing")}</p>
       ) : null}
     </div>

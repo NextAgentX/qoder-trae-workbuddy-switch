@@ -2,7 +2,7 @@
 //!
 //! ## 为什么统计的是 credits，而不是 token
 //!
-//! 结论是**取证得来**、不是猜测：Qoder 客户端按 `credits` 计费，逐请求的 token 计数**恒为 0**。
+//! 结论是**取证得来**、不是猜测：Qoder 客户端按 `credits` 计费，逐请求的词元用量计数**恒为 0**。
 //! 三处互相独立的证据：
 //!
 //! 1. **会话文件**（`~/.qoder-cn/projects/{project}/{sessionId}.jsonl`）：`type=assistant` 的行里
@@ -105,8 +105,8 @@ pub const SOURCE_KIND: &str = "client-sessions";
 
 /// `source.note`：如实说明数据来源与局限（前端要展示给用户）。
 pub const SOURCE_NOTE: &str = "数据来自本机 Qoder 客户端的会话文件（projects/**/*.jsonl）。\
-该客户端按 credits 计费，逐请求的 token 计数恒为 0（input/output/cache 全为 0），\
-故本视图统计 credits 而非 token。仅统计能解析出 timestamp 且带数值 credits 的行；\
+该客户端按 credits 计费，逐请求的词元用量计数恒为 0（input/output/cache 全为 0），\
+故本视图统计 credits 而非词元用量。仅统计能解析出 timestamp 且带数值 credits 的行；\
 目录不存在时返回空序列，而非报错。";
 
 // ---------------------------------------------------------------------------

@@ -363,7 +363,7 @@ export default function CreditStatsPage({
               onClick={() => void run(() => load(region, true))}
             >
               {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-              {t("wbStats.usage.empty.refresh")}
+              {t("wbStats.usage.empty.refreshCredits")}
             </Button>
           }
         />
@@ -606,7 +606,7 @@ export default function CreditStatsPage({
                                     </span>
                                   </div>
                                   <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                                    <div className="h-full rounded-full bg-primary/75" style={{ width: `${ratio}%` }} />
+                                    <div className="h-full rounded-full bg-primary-75" style={{ width: `${ratio}%` }} />
                                   </div>
                                 </li>
                               );
@@ -628,7 +628,7 @@ export default function CreditStatsPage({
               description={t("wbStats.usage.empty.creditsHint")}
               action={
                 <Button size="sm" variant="outline" onClick={() => void load(region, true)}>
-                  {t("wbStats.usage.empty.refresh")}
+                  {t("wbStats.usage.empty.refreshCredits")}
                 </Button>
               }
             />

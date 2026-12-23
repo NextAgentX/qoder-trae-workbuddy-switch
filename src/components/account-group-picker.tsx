@@ -127,7 +127,7 @@ export function AccountGroupPicker({
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
           "-mx-1 flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-1 text-left text-xs leading-5",
-          "transition-colors hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+          "transition-colors hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring-40 focus-visible:outline-none",
           current ? "text-foreground/80" : "text-muted-foreground/70 hover:text-muted-foreground",
           disabled && "cursor-not-allowed opacity-60",
         )}

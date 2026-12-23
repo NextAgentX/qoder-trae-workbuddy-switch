@@ -675,7 +675,7 @@ check("★ P3 用量页视图参数条**只有一条**：由 `UsagePage` 渲染�
   }
   /* 账本色调的实现侧（原型 `.seg.book`，`demo.css:1362`）：
      `primary 18%` 底 + `primary` 文字，字重 550 与 `shadow-sm` 沿用默认选中态。 */
-  if (!/tone === "book"/.test(seg) || !/bg-primary\/18/.test(seg) || !/text-primary\b/.test(seg)) {
+  if (!/tone === "book"/.test(seg) || !/(?:bg-primary-18|bg-primary\/18)/.test(seg) || !/text-primary\b/.test(seg)) {
     throw new Error("`Seg` 没有 `book` 色调（原型 `.seg.book`：`primary 18%` 底 + `primary` 文字）");
   }
   /* ★ 窗口的类型与纯函数只有一处定义：`lib/usage-window.ts`。

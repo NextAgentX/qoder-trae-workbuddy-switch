@@ -203,7 +203,7 @@ export const PLATFORM_DESCRIPTORS: Record<Product, PlatformDescriptor> = {
    * 豆包 / Loomy / 商汤小浣熊 —— 第三方积分来源（**没有可切换客户端**）。
    *
    * 能力与 WorkBuddy 页面结构对齐，但只声明**确实已落地**的四项：
-   * - `checkin`：豆包每日签到（Loomy / 小浣熊无签到活动）；
+   * - `checkin`：豆包 / Loomy / 小浣熊每日签到（豆包走浏览器，Loomy / 小浣熊走官方接口）；
    * - `credits`：余额与积分快照；
    * - `oauth`：网页登录 / 本机客户端登录态导入；
    * - `gateway`：本地 OpenAI 兼容网关（含统一网关命名空间）。
@@ -223,14 +223,14 @@ export const PLATFORM_DESCRIPTORS: Record<Product, PlatformDescriptor> = {
     labelKey: "product.loomy",
     home: "/s/loomy-cn/overview",
     regions: ["cn"],
-    capabilities: ["credits", "oauth", "gateway"],
+    capabilities: ["checkin", "credits", "oauth", "gateway"],
   },
   raccoon: {
     id: "raccoon",
     labelKey: "product.raccoon",
     home: "/s/raccoon-cn/overview",
     regions: ["cn"],
-    capabilities: ["credits", "oauth", "gateway"],
+    capabilities: ["checkin", "credits", "oauth", "gateway"],
   },
   minimax: {
     id: "minimax",

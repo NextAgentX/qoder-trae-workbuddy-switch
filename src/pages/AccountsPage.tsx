@@ -44,6 +44,7 @@ import { ExportAccountsDialog } from "@/components/export-accounts-dialog";
 import { ImportAccountsDialog } from "@/components/import-accounts-dialog";
 import { ClientlessEmptyCard, ClientlessStrip } from "@/components/clientless-notice";
 import { PasteCredentialDialog } from "@/components/paste-credential-dialog";
+import { WebSessionDialog } from "@/components/web-session-dialog";
 import { OAuthLoginDialog } from "@/components/oauth-login-dialog";
 import { RecycleBinSheet } from "@/components/recycle-bin-sheet";
 import { RestartConfirmDialog } from "@/components/restart-confirm-dialog";
@@ -451,6 +452,8 @@ function RegionPanel({ region }: { region: Region }) {
    * 打开抽屉并**直接进入编辑态**（`autoEditRemark`）。
    */
   const [detailAccount, setDetailAccount] = useState<AccountMeta | null>(null);
+  /** #340：网页登录态管理弹窗的目标账号（与详情抽屉独立，可叠加在抽屉上方）。 */
+  const [webSessionTarget, setWebSessionTarget] = useState<AccountMeta | null>(null);
   /**
    * ★ B5：抽屉里的**签到积分详情**（按账号 id 缓存）。
    *
@@ -2367,6 +2370,7 @@ function RegionPanel({ region }: { region: Region }) {
           setExportOpen(true);
         },
         onPermission: () => onGuideToSetting(),
+        onWebSession: region === "cn" ? () => setWebSessionTarget(detail) : undefined,
         onDelete: () => onDelete(detail),
         credentialUnavailable: Boolean(detail.needsRelogin || detailExpired),
       }
@@ -3179,6 +3183,33 @@ function RegionPanel({ region }: { region: Region }) {
               {t("wbAccounts.empty.recheck")}
             </Button>
           ),
+        }}
+      />
+
+      {/* #340 网页登录态托管（codebuddy.cn）。 */}
+      <WebSessionDialog
+        open={webSessionTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setWebSessionTarget(null);
+        }}
+        account={webSessionTarget}
+        region={region}
+        onChanged={(updated, summary) => {
+          const targetId = webSessionTarget?.id;
+          if (updated) {
+            setWebSessionTarget(updated);
+            setDetailAccount((prev) => (prev && prev.id === updated.id ? updated : prev));
+          } else if (targetId) {
+            if (summary) {
+              setWebSessionTarget((prev) =>
+                prev && prev.id === targetId ? { ...prev, webSession: summary } : prev,
+              );
+              setDetailAccount((prev) =>
+                prev && prev.id === targetId ? { ...prev, webSession: summary } : prev,
+              );
+            }
+          }
+          void reconcileAccounts(region).catch(() => {});
         }}
       />
 

@@ -166,7 +166,7 @@ fn depth_exceeded(target: Scope) -> Response {
         axum::Json(serde_json::json!({
             "error": {
                 "message": format!(
-                    "降级目标 {} 需要再次跨平台，超过允许的嵌套层数（{}）",
+                    "模型降级目标 {} 需要再次跨平台，超过允许的嵌套层数（{}）",
                     target.as_str(),
                     MAX_CROSS_DEPTH
                 ),

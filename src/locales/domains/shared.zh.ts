@@ -213,22 +213,22 @@ export const zh = {
   "shared.gateway.fallback.badgeClosed": "已关闭",
   "shared.gateway.fallback.limit": "同作用域 · 最多 {max} 跳",
   "shared.gateway.fallback.notice": "仅在上游明确失败时触发。已开始向客户端输出的流不会回退，也不会把失败改写成成功 —— 客户端可通过响应头 X-Buddy-Fallback-To 得知实际使用的模型。",
-  "shared.gateway.fallback.enable": "启用降级",
+  "shared.gateway.fallback.enable": "启用模型降级",
   "shared.gateway.fallback.enableHint": "关掉后配置保留，但一次都不触发",
-  "shared.gateway.fallback.new": "新建降级链",
-  "shared.gateway.fallback.emptyTitle": "还没有降级链",
+  "shared.gateway.fallback.new": "新建模型降级链",
+  "shared.gateway.fallback.emptyTitle": "还没有模型降级链",
   "shared.gateway.fallback.emptyDesc": "当某个模型在上游明确失败（整体限流、被封禁、5xx）时，网关可以自动改用你指定的备用模型重发一次，而不是把错误直接抛给客户端。默认关闭，配置后才生效。",
   "shared.gateway.fallback.addTarget": "+ 备选",
   "shared.gateway.fallback.chainOff": "已停用",
   "shared.gateway.fallback.chainDisable": "停用",
   "shared.gateway.fallback.chainEnable": "启用",
-  "shared.gateway.fallback.footNote": "状态点读的是实时闸门与冷却（与账号池同源），不是配置快照。降级成功后主模型的闸门不解除 —— 它确实失败了；闸门到期后请求自然回到主模型，无需「回切」开关。",
+  "shared.gateway.fallback.footNote": "状态点读的是实时闸门与冷却（与账号池同源），不是配置快照。模型降级成功后主模型的闸门不解除 —— 它确实失败了；闸门到期后请求自然回到主模型，无需「回切」开关。",
   "shared.gateway.fallback.diag.gated": "第 {hop} 跳 {model} 正在闸门暂停中（剩 {secs}s）。期间该链会直接跳到下一跳；若都不行，返回原始错误，不会无限等待。",
   "shared.gateway.fallback.diag.disabled": "第 {hop} 跳 {model} 已被禁用，该跳会被跳过。",
   "shared.gateway.fallback.diag.noVision": "第 {hop} 跳 {model} 不支持图片输入，而主模型支持。带图片的请求会跳过这一跳，继续下一个备选 —— 而不是发出一个必然失败的请求。",
-  "shared.gateway.fallback.stats": "近 {days} 天：降级 {total} 次（成功 {ok} · 失败 {fail}）",
-  "shared.gateway.fallback.events": "降级流水",
-  "shared.gateway.fallback.eventsHide": "收起流水",
+  "shared.gateway.fallback.stats": "近 {days} 天：模型降级 {total} 次（成功 {ok} · 失败 {fail}）",
+  "shared.gateway.fallback.events": "模型降级流水",
+  "shared.gateway.fallback.eventsHide": "收起模型降级流水",
   "shared.gateway.fallback.expand": "展开",
   "shared.gateway.fallback.collapse": "收起",
   "shared.gateway.fallback.event.time": "时间",
@@ -237,13 +237,13 @@ export const zh = {
   "shared.gateway.fallback.event.account": "账号",
   "shared.gateway.fallback.event.cost": "耗时",
   "shared.gateway.fallback.event.result": "结果",
-  "shared.gateway.fallback.event.degraded": "已降级",
+  "shared.gateway.fallback.event.degraded": "已切换备选模型",
   "shared.gateway.fallback.event.failed": "备选也失败",
-  "shared.gateway.fallback.event.blocked": "按规则不降级",
-  "shared.gateway.fallback.event.empty": "最近还没有降级事件。",
-  "shared.gateway.fallback.event.note": "只有最近 {count} 条，且不参与任何统计口径：请求日志是环形缓冲（默认 200 条），繁忙时只覆盖十几分钟。需要「近 7 天降级率」时必须从账本另开一个维度，不能拿这张表算。",
-  "shared.gateway.fallback.drawer.new": "新建降级链",
-  "shared.gateway.fallback.drawer.edit": "编辑降级链 · {model}",
+  "shared.gateway.fallback.event.blocked": "按规则不切换备选模型",
+  "shared.gateway.fallback.event.empty": "最近还没有模型降级事件。",
+  "shared.gateway.fallback.event.note": "只有最近 {count} 条，且不参与任何统计口径：请求日志是环形缓冲（默认 200 条），繁忙时只覆盖十几分钟。需要「近 7 天模型降级率」时必须从账本另开一个维度，不能拿这张表算。",
+  "shared.gateway.fallback.drawer.new": "新建模型降级链",
+  "shared.gateway.fallback.drawer.edit": "编辑模型降级链 · {model}",
   "shared.gateway.fallback.field.from": "主模型",
   "shared.gateway.fallback.field.fromLocked": "主模型不可改。要换主模型请删掉这条链重配 —— 改 from 等于换了一条链。",
   "shared.gateway.fallback.field.crossModelPlaceholder": "填目标平台的模型 id",
@@ -271,7 +271,7 @@ export const zh = {
   "shared.gateway.fallback.short.server": "5xx",
   "shared.gateway.fallback.short.timeout": "超时",
   "shared.gateway.fallback.short.not_found": "404",
-  "shared.gateway.fallback.never.title": "固定不降级",
+  "shared.gateway.fallback.never.title": "固定不触发模型降级",
   "shared.gateway.fallback.never.desc": "参数错误 4xx：换模型救不了，只会把同一个错误翻译成更陌生的模型名；内容审核拒绝：换模型等于换一套审核尺度，效果上就是帮调用方绕过审核；402 余额不足：账号额度问题，换模型同样 402；Key 配额用尽：按 Key 计量，与模型无关。",
   "shared.gateway.fallback.sim.title": "模拟路径 · 按当前闸门与冷却预演",
   "shared.gateway.fallback.sim.primary": "主模型",
@@ -283,10 +283,10 @@ export const zh = {
   "shared.gateway.fallback.sim.allFail": "若所有跳都不可用，返回的是原始错误，不会无限等待，也不会把失败改写成成功。",
   "shared.gateway.fallback.save": "保存",
   "shared.gateway.fallback.cancel": "取消",
-  "shared.gateway.fallback.saveOk": "降级链已保存",
+  "shared.gateway.fallback.saveOk": "模型降级链已保存",
   "shared.gateway.fallback.saveOkDesc": "立即生效，无需重启网关",
   "shared.gateway.fallback.needTarget": "至少选一个备选模型",
-  "shared.gateway.fallback.needTargetDesc": "只配主模型不构成降级链",
+  "shared.gateway.fallback.needTargetDesc": "只配主模型不构成模型降级链",
   "shared.gateway.probe.title": "限流探测",
   "shared.gateway.probe.badge": "账号 × 模型 实探",
   "shared.gateway.probe.expand": "展开",
@@ -557,7 +557,7 @@ export const zh = {
   //    那是一句**没实现就写下的承诺**，照着它排查会白费功夫。
   "shared.companion.empty.description":
     "这里显示正在进行的账号切换，以及在「设置 → 客户端」开启会话监听后、客户端里发起的任务。",
-  "shared.companion.empty.refresh": "刷新",
+  "shared.companion.empty.refresh": "重新读取会话",
   // 读取失败的空态（区别于「确实没有会话」）。
   "shared.companion.error.title": "读取会话状态失败",
   // 首次加载的读屏提示（视觉上是骨架屏）。
@@ -670,7 +670,7 @@ export const zh = {
   "shared.demo.trae.log.checkinDone": "签到完成: 成功 {ok}/已签到 {already}/失败 {failed}/总计 {total}",
   "shared.demo.trae.log.thawed": "自动解冻账号 {uid}: 剩余积分 {credits}，冷却已清除",
   "shared.demo.trae.log.savedLogin": "保存登录态: user={uid} 文件数={count}",
-  "shared.demo.trae.log.jwtRefreshed": "JWT 自动刷新成功: user={uid} 新到期={hours}h",
+  "shared.demo.trae.log.jwtRefreshed": "JWT 自动续期成功: user={uid} 新到期={hours}h",
   "shared.demo.trae.log.deviceReset": "设备标识重置完成: {count} 项生效",
   // ---- Trae：平台做不到的维度（置灰卡） ----
   "shared.demo.cap.travel": "自动旅行",
@@ -699,7 +699,7 @@ export const zh = {
   "shared.demo.qoder.remark.intl": "国际版主号",
   // ---- Qoder：网关演示（池状态原因 / 清单来源 / 日志错误 / Key 名） ----
   // 原因文案与真机同义（真机的两处分别来自 `apply_error` 与 `unusable_reason`）。
-  "shared.demo.qoder.gateway.reasonSessionDead": "凭据失效（需刷新令牌）",
+  "shared.demo.qoder.gateway.reasonSessionDead": "凭据失效（需换取新令牌）",
   "shared.demo.qoder.gateway.reasonCooling": "上游暂时不可用（冷却中）",
   "shared.demo.qoder.gateway.catalogCached": "本次探测超时（8s），使用上次成功的结果",
   "shared.demo.qoder.gateway.modelRateLimited": "模型「MiniMax-M3」触及频率上限，已切到其它模型",
@@ -731,11 +731,11 @@ export const zh = {
   // 抽屉是**共享壳**：平台差异由调用方装配成 sections / packs / programs 注入，
   // 因此抽屉自身的文案（标题 / 备注 / 只读程序位 / 加载）放这里，不各写一份。
   // 卡片「更多」菜单：四项刷新 + 账号动作分组（三平台共用同一套文案，避免各自造词）。
-  "shared.cardMenu.refreshGroup": "刷新",
-  "shared.cardMenu.refresh.credits": "刷新积分",
-  "shared.cardMenu.refresh.tokens": "刷新今日 Token",
-  "shared.cardMenu.refresh.checkin": "刷新签到状态",
-  "shared.cardMenu.refresh.credential": "刷新凭据状态",
+  "shared.cardMenu.refreshGroup": "重新获取数据",
+  "shared.cardMenu.refresh.credits": "重新查询积分",
+  "shared.cardMenu.refresh.tokens": "重新读取今日词元用量",
+  "shared.cardMenu.refresh.checkin": "重新查询签到状态",
+  "shared.cardMenu.refresh.credential": "重新读取凭据状态",
   "shared.cardMenu.accountGroup": "账号",
   // 四项刷新各自的说明（菜单项的 title）：说清「读的是哪一层」，失败时用户才知道卡在哪。
   "shared.cardMenu.refresh.creditsHint": "向上游查询剩余积分与到期时间（最慢，可能被限流）",
@@ -748,25 +748,25 @@ export const zh = {
   "shared.cardMenu.checkedTodayHint": "今天已经签过，无需重复",
   "shared.cardMenu.needLogin": "需先登录",
   "shared.cardMenu.needLoginHint": "凭据已失效，先重新登录才能签到",
-  "shared.cardMenu.busy": "刷新中…",
+  "shared.cardMenu.busy": "获取中…",
   "shared.cardMenu.done": "已更新",
   // 单项刷新的结果（四项各自一句，别用「已刷新」糊住 —— 用户要知道刷的是哪一层）。
-  "shared.refreshPart.credits": "积分已刷新",
-  "shared.refreshPart.tokens": "今日 Token 已刷新",
-  "shared.refreshPart.checkin": "签到状态已刷新",
-  "shared.refreshPart.credential": "凭据状态已刷新",
-  "shared.refreshPart.fail": "刷新失败",
+  "shared.refreshPart.credits": "已重新查询积分",
+  "shared.refreshPart.tokens": "已重新读取今日词元用量",
+  "shared.refreshPart.checkin": "已重新查询签到状态",
+  "shared.refreshPart.credential": "已重新读取凭据状态",
+  "shared.refreshPart.fail": "重新获取失败",
   // 积分的自动刷新节拍与「上次刷新」（三平台积分视图共用，issue #133）。
   // ★ 两句文案对应**两种成本**（issue #133 复核 §3）：`autoEvery` 是「打上游」的视图，
   //   `autoFollow` 是「只读本地快照」的视图。有抖动之后「每 N 分钟」不再成立 ⇒ 用「约」。
   "shared.credit.autoEvery": "约每 {n} 分钟向官方查询一次",
   "shared.credit.autoFollow": "自动跟随后台同步",
-  "shared.credit.autoOff": "自动刷新已关闭（设置 · 通用可开启）",
+  "shared.credit.autoOff": "自动查询已关闭（设置 · 通用可开启）",
   /* 资源包明细里那一句「已用 X」。**四个装配点共用这一条**（issue #144 复核 §3.4）：
      它不属于任何平台的词条域，而此前渠道页写「已用 13.99」、聚合页与 Qoder 写裸数字
      —— 同一个抽屉里同一列有两种说法，用户无从判断那个数字是什么。 */
   "shared.credit.packUsed": "已用 {n}",
-  "shared.credit.lastRefresh": "上次刷新 {time}",
+  "shared.credit.lastRefresh": "上次查询 {time}",
   // 详情抽屉顶部的四个指标块（文本在页面侧格式化，这里只提供标签与固定短语）。
   "shared.stat.credits": "积分",
   "shared.stat.tokens": "今日 Token",
@@ -800,6 +800,7 @@ export const zh = {
      四条全部零引用。不要因为「以后可能用到」留死键 —— 留着只会让下一个人以为
      还有一处界面在用这种措辞。 */
   "shared.drawer.close": "关闭",
+  "shared.drawer.refreshMetric": "重新查询{label}",
   "shared.drawer.loading": "正在加载详情…",
   // 详情页签：把 7 段长滚动切成四块（概览 / 积分 / 签到 / 凭据）。只切「看」的部分，
   // 备注 / 分组 / 程序位切换固定在上方，不随页签隐藏。
@@ -851,7 +852,7 @@ export const zh = {
   // 头部「当前登录」徽章（原型 :3475）—— 与只读徽标 `program.current` 区分：后者是「该程序位的当前账号」。
   "shared.drawer.currentLogin": "当前登录",
   // 操作区（原型 drawerAccount :3518-3527）：刷新 / 手动签到 / 编辑备注 / 导出 / 权限诊断 / 删除。
-  "shared.drawer.actions.refresh": "刷新 Token",
+  "shared.drawer.actions.refresh": "换取新凭据",
   "shared.drawer.actions.export": "导出",
   "shared.drawer.actions.permission": "切换权限诊断",
   // 凭据不可用时的说明（原型 `.proto-note` :3526）—— 过期 / 需重登不给签到入口。
@@ -876,7 +877,7 @@ export const zh = {
   // §3.3 的「勾选 + 批量」本期只做**最小形态**：计数 + 三个动作 + 清除。
   "shared.batch.selected": "已选 {n} 项",
   "shared.batch.checkin": "批量签到",
-  "shared.batch.refresh": "刷新",
+  "shared.batch.refresh": "重新查询积分与今日词元用量",
   // 原型 `batch-export`：批量条上导出**所选**账号（不是全部 —— 全部有工具栏那个入口）。
   "shared.batch.export": "导出",
   "shared.batch.delete": "删除",
@@ -981,7 +982,7 @@ export const zh = {
   // 缺客户端不是故障，是**部署形态**：账号与网关只依赖凭据本身。
   // 旧文案把它渲染成红字 + 只留「重新检测 / 从本机导入」，等于告诉服务器用户「你用不了」。
   "shared.srv.badge": "无客户端",
-  "shared.srv.help": "降级说明",
+  "shared.srv.help": "无客户端时的功能差异",
   "shared.srv.strip.accounts": "未检测到 {scope} 客户端 —— 账号与网关不受影响：缺的只是程序位切换、客户端用量扫描与会话浏览。",
   "shared.srv.strip.gateway": "未检测到 {scope} 客户端 —— 网关照常可用：它只依赖账号池里的凭据。",
   "shared.srv.card.title": "本机没有 {platform} 客户端 —— 也能登录，也能开网关",
@@ -989,7 +990,7 @@ export const zh = {
   "shared.srv.capOk": "没有客户端也能用",
   "shared.srv.capOff": "需要客户端在场",
   "shared.srv.capOk.oauth": "浏览器授权登录（链接 / 二维码，任意设备）",
-  "shared.srv.capOk.accounts": "账号库、凭据刷新、签到与积分",
+  "shared.srv.capOk.accounts": "账号库、凭据续期、签到与积分",
   "shared.srv.capOk.gateway": "API 网关、密钥管理、请求日志",
   "shared.srv.capOk.context": "上下文档位：用内置默认值（不再向上游探测）",
   "shared.srv.capOff.local": "从客户端导入 —— 需要读客户端目录里的登录态",
@@ -997,14 +998,14 @@ export const zh = {
   "shared.srv.capOff.usage": "客户端用量扫描 —— 数据源是客户端会话文件",
   "shared.srv.capOff.sessions": "会话浏览与复制 —— 同上",
   "shared.srv.traeNote": "Trae 例外：授权与续期都依赖客户端里的设备私钥，纯浏览器登录走不通 —— 点「浏览器授权登录」看两条现实路径。",
-  "shared.srv.help.moveDesc": "在那台机器上导出备份（JSON），回到这里用「导入备份文件」。备份里含凭据，导入后刷新与网关立即生效，不需要再登录一次。",
+  "shared.srv.help.moveDesc": "在那台机器上导出备份（JSON），回到这里用「导入备份文件」。备份里含凭据，导入后账号立即可用于续期与网关转发，不需要再登录一次。",
   "shared.srv.paste.title": "粘贴授权凭据",
   "shared.srv.paste.desc": "从任意一台装了客户端的机器复制凭据，或在浏览器授权后手工粘贴。本机不需要装客户端。",
   "shared.srv.paste.verify": "验证并添加",
   "shared.srv.paste.empty": "凭据是空的",
   "shared.srv.paste.emptyDesc": "把 auth 文件内容或 refresh_token 粘进来",
   "shared.srv.paste.ok": "已添加 {name}",
-  "shared.srv.paste.okDesc": "凭据已入库 · 刷新与网关立即生效",
+  "shared.srv.paste.okDesc": "凭据已入库 · 账号立即可用于续期与网关转发",
   "shared.srv.paste.hint.wb": "粘贴 auth/workbuddy-desktop-ai.info 里的 JSON（access_token / refresh_token）",
   "shared.srv.localUnavailable": "本机没有客户端可读",
   "shared.srv.localUnavailableDesc": "改用「浏览器授权登录」或「粘贴授权凭据」；也可以在装了客户端的机器上导出备份再导入",

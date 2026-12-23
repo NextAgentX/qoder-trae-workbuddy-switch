@@ -10,10 +10,10 @@ use std::sync::Mutex;
 use buddy_switch_core::modules::{
     account, app_prefs, auth_file, backup, cache, capability, checkin, client_limits,
     client_settings, codebuddy_cli, codebuddy_memory, config, credential_health, credit_usage,
-    credits, diagnostics, export_import, external_credits, external_doubao_checkin, gateway_ledger,
-    migrate, oauth, process, programs, qoder, refresh, region::Region, region::RegionFilter,
-    rotate, runtime_log, session, session_bundle, skill, switch, token_daily, token_stats, trae,
-    travel, update, vscode_session,
+    credits, diagnostics, export_import, external_credits, external_doubao_checkin,
+    external_platform_checkin, gateway_ledger, migrate, oauth, process, programs, qoder, refresh,
+    region::Region, region::RegionFilter, rotate, runtime_log, session, session_bundle, skill,
+    switch, token_daily, token_stats, trae, travel, update, vscode_session, web_session,
 };
 use tauri::{Emitter, Manager};
 // P5 §2.5 第 (2) 条：capability **默认拒绝**。表数据只在 core（`product_spec`），本文件只查表。
@@ -2300,7 +2300,38 @@ pub async fn verify_external_credit_account(
     external_credits::verify_account(&provider, &account_id).await
 }
 
-/// 豆包签到面板快照（账号今日状态 / 排程 / 浏览器可用性）。
+/// 每日签到面板快照（豆包 / 小浣熊 / Loomy 共用；按 `provider` 区分）。
+#[tauri::command]
+pub fn get_external_checkin_status(provider: String) -> Result<Value, String> {
+    external_platform_checkin::snapshot(&provider)
+}
+
+/// 执行一次外部平台签到（`source`：manual / manualRetry / schedule）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn run_external_checkin(
+    provider: String,
+    account_id: String,
+    source: Option<String>,
+) -> Result<Value, String> {
+    external_platform_checkin::checkin(
+        &provider,
+        &account_id,
+        source.as_deref().unwrap_or("manual"),
+    )
+    .await
+}
+
+/// 保存外部平台签到排程（每个平台各自一份）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_external_checkin_schedule(
+    provider: String,
+    enabled: bool,
+    time: Option<String>,
+) -> Result<Value, String> {
+    external_platform_checkin::set_schedule(&provider, enabled, time.as_deref())
+}
+
+/// 豆包签到面板快照（旧命令名，保留兼容；新调用请用 `get_external_checkin_status`）。
 #[tauri::command]
 pub fn get_external_doubao_checkin_status() -> Result<Value, String> {
     external_doubao_checkin::snapshot()
@@ -2524,7 +2555,7 @@ pub async fn get_token_statistics(
         token_stats::get_statistics_for_filter(filter, days)
     })
     .await
-    .map_err(|error| format!("扫描 Token 统计失败: {error}"))
+    .map_err(|error| format!("扫描词元用量统计失败: {error}"))
 }
 
 /// 网关逐日用量趋势（读 `token_daily` 的 90 天落库历史；**只读**，不扫盘、不触发记录）。
@@ -2619,7 +2650,7 @@ pub async fn get_account_token_today(
         token_daily::account_token_today(region)
     })
     .await
-    .map_err(|error| format!("统计今日 Token 失败: {error}"))
+    .map_err(|error| format!("统计今日词元用量失败: {error}"))
 }
 
 /// POST /api/checkin —— 单账号立即签到（按 region）。
@@ -2794,6 +2825,65 @@ pub async fn refresh_account_token(
         return Err(error.to_string());
     }
     Ok(account::account_meta_for(region, &fresh))
+}
+
+// ---------------------------------------------------------------------------
+// issue #340：网页登录态（codebuddy.cn cookie jar）托管
+// ---------------------------------------------------------------------------
+
+/// GET /api/accounts/web-session —— 读取账号绑定的网页登录态摘要（不发起网络请求）。
+#[tauri::command]
+pub fn get_web_session_status(account_id: String, region: Option<String>) -> Result<Value, String> {
+    let region = parse_region(region.as_deref());
+    if account::find_account_for(region, &account_id).is_none() {
+        return Err("账号不存在".to_string());
+    }
+    web_session::public_status(region, &account_id)
+}
+
+/// POST /api/accounts/web-session/bind —— 加密保存并校验网页 cookie jar + UA。
+#[tauri::command]
+pub async fn bind_web_session(
+    account_id: String,
+    cookie: String,
+    user_agent: String,
+    region: Option<String>,
+) -> Result<Value, String> {
+    let region = parse_region(region.as_deref());
+    web_session::bind_session(region, &account_id, &cookie, &user_agent).await
+}
+
+/// POST /api/accounts/web-session/check —— 体检一次；仅剩 _pre_auth_session 时自动续出 session*。
+#[tauri::command]
+pub async fn check_web_session(
+    account_id: String,
+    region: Option<String>,
+) -> Result<Value, String> {
+    let region = parse_region(region.as_deref());
+    if account::find_account_for(region, &account_id).is_none() {
+        return Err("账号不存在".to_string());
+    }
+    web_session::health_check(region, &account_id).await
+}
+
+/// POST /api/accounts/web-session/recover —— 用网页登录态静默换发新的插件 token。
+#[tauri::command]
+pub async fn recover_web_session(
+    account_id: String,
+    region: Option<String>,
+) -> Result<Value, String> {
+    let region = parse_region(region.as_deref());
+    web_session::recover_account(region, &account_id).await
+}
+
+/// POST /api/accounts/web-session/clear —— 解除网页登录态绑定（删除密文文件）。
+#[tauri::command]
+pub fn clear_web_session(account_id: String, region: Option<String>) -> Result<Value, String> {
+    let region = parse_region(region.as_deref());
+    if account::find_account_for(region, &account_id).is_none() {
+        return Err("账号不存在".to_string());
+    }
+    web_session::clear_session(region, &account_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -4254,7 +4344,7 @@ pub async fn get_trae_account_token_today(
         trae::token_stats::account_token_today(variant, force)
     })
     .await
-    .map_err(|error| format!("读取今日 Token 失败: {error}"))
+    .map_err(|error| format!("读取今日词元用量失败: {error}"))
 }
 
 /// GET /api/trae/credits —— 剩余积分、明细、每日趋势。

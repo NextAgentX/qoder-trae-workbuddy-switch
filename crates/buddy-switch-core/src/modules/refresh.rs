@@ -520,7 +520,7 @@ fn sync_fresh_credentials_to_client(region: Region, account: &Value) {
         return;
     }
     if let Err(error) = crate::modules::auth_file::write_account_to_auth_file_for(region, account) {
-        eprintln!("[refresh] 回写客户端认证文件失败（不阻断刷新）：{error}");
+        eprintln!("[refresh] 回写客户端认证文件失败（不阻断续期）：{error}");
     } else {
         eprintln!(
             "[refresh] 已把新代凭据回写客户端认证文件 region={} uid={}",
@@ -634,7 +634,7 @@ fn is_transient_refresh_failure(code: i64) -> bool {
 ///   业务拒绝码照旧落 `needs_relogin` + 原因。抽成纯函数是为了让「断网 / 5xx 不误标」
 ///   能被单测直接断言，不必起网络（issue #171）。
 fn apply_refresh_failure(account: &mut Value, code: i64, message: &str) -> bool {
-    let reason = format!("刷新失败(code={code}): {message}");
+    let reason = format!("换取新凭据失败(code={code}): {message}");
     if is_transient_refresh_failure(code) {
         account["refresh_transient_error"] = json!(reason);
         false
@@ -767,7 +767,7 @@ fn persist_refresh_result(region: Region, account: &mut Value, expected: &Value,
         object.remove("refresh_store_error");
     }
     if let Err(error) = update_refresh_result_if_unchanged_for(region, expected, on_disk) {
-        account["refresh_store_error"] = json!(format!("刷新结果未能保存到账号库：{error}"));
+        account["refresh_store_error"] = json!(format!("续期结果未能保存到账号库：{error}"));
     }
 }
 
@@ -829,7 +829,7 @@ pub async fn refresh_account_token_for(
     //   退避只挂临时错误标记、不改写 needs_relogin 语义；令牌换掉或到期后自然放行。
     if let Some(until) = revocation_backoff_until(region, &account, now_ms()) {
         account["refresh_transient_error"] = json!(format!(
-            "凭据已被服务端吊销，退避至 {} 后再试（同一枚 refresh token 不再重复请求）",
+            "凭据已被服务端吊销，退避至 {} 后再试（同一枚 refresh_token 不再重复请求）",
             until
         ));
         return account;
@@ -843,6 +843,11 @@ pub async fn refresh_account_token_for(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .unwrap_or_default();
+    let account_id_owned = account
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     if rt.is_empty() {
         account["needs_relogin"] = json!(true);
         // ★ 先问「是不是加密信封」，再问「是不是真的没有」：信封是**对象**，
@@ -850,7 +855,7 @@ pub async fn refresh_account_token_for(
         //   （2026-09-24 用户截图）。两类原因的可读文案与修法都不同，
         //   见 `account::envelope_refresh_error`。
         account["needs_relogin_reason"] = json!(envelope_refresh_error(&account)
-            .unwrap_or_else(|| "缺少 refresh token，无法刷新，需重新登录".to_string()));
+            .unwrap_or_else(|| "缺少 refresh_token，无法换取新凭据，需重新登录".to_string()));
         let on_disk = account.clone();
         persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
         return account;
@@ -924,6 +929,72 @@ pub async fn refresh_account_token_for(
             .and_then(|v| v.as_str())
             .unwrap_or("未知错误");
         let transient = !apply_refresh_failure(&mut account, code, message);
+        // ★ issue #340：业务拒绝（12153 / 401 / 403）时，若该账号绑定了网页登录态，
+        //   先用官方插件协议静默重登换发新令牌族；不走旧 refresh 端点，也不在这里提交
+        //   已被拒绝的旧 refresh token。自动链路仍受 automationPausedAt 拦截。
+        if !transient
+            && matches!(code, 12153 | 401 | 403)
+            && !account_id_owned.is_empty()
+            && crate::modules::web_session::has_bound_session(region, &account_id_owned)
+        {
+            // ★ #340：静默重登属于自动动作，必须尊重 automationPausedAt —— 即使本次
+            //   刷新来自网关 401 兜底（RefreshTrigger::Manual），也不得为暂停账号生成新会话族；
+            //   用户显式点击「用网页登录态恢复」走 web_session::recover_account(manual=true)。
+            match crate::modules::web_session::silent_relogin(region, &account, false).await {
+                Ok(saved) => {
+                    let healed = saved;
+                    clear_revocation_backoff(region, &healed);
+                    if uid_owned != "<no-uid>" {
+                        let rt_fp_after = healed
+                            .get("refresh_token")
+                            .and_then(Value::as_str)
+                            .map(token_fingerprint)
+                            .unwrap_or_default();
+                        credential_health::record_refresh_success(
+                            "workbuddy",
+                            region.as_str(),
+                            &uid_owned,
+                            Some(&rt_fp_before),
+                            Some(&rt_fp_after),
+                        );
+                        if let Err(error) = crate::modules::risk_control::recover_platform_account(
+                            "workbuddy",
+                            region.as_str(),
+                            &uid_owned,
+                        ) {
+                            crate::modules::runtime_log::warn(
+                                "credential",
+                                format!(
+                                    "网页登录态恢复成功后解除账号暂停失败（{uid_owned}）：{error}"
+                                ),
+                            );
+                        }
+                    }
+                    eprintln!(
+                        "[refresh] 网页登录态静默重登成功 region={} account={} code={code}",
+                        region.as_str(),
+                        uid_owned
+                    );
+                    if cfg!(windows) && healed.get("refresh_store_error").is_none() {
+                        let _ = crate::modules::codebuddy_cli::sync_windows_env_for_account(
+                            &healed,
+                            previous_access_token.as_deref(),
+                        );
+                    }
+                    sync_fresh_credentials_to_client(region, &healed);
+                    return healed;
+                }
+                Err(error) => {
+                    let original = account
+                        .get("needs_relogin_reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("凭据被服务端拒绝")
+                        .to_string();
+                    account["needs_relogin_reason"] =
+                        json!(format!("{original}；网页登录态静默重登失败：{error}"));
+                }
+            }
+        }
         // ★ 凭据被拒时必须留痕（2026-12-01 事故）：
         //
         // 那次事故里 6 个账号同时被上游判 `invalid_grant: refresh token revoked`，
@@ -991,7 +1062,7 @@ pub async fn refresh_account_token_for(
         .map(|s| s.to_string());
     let Some(new_at) = new_at else {
         account["needs_relogin"] = json!(true);
-        account["needs_relogin_reason"] = json!("刷新响应缺少 accessToken");
+        account["needs_relogin_reason"] = json!("换取新凭据的响应缺少 accessToken");
         let on_disk = account.clone();
         persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
         return account;
@@ -1064,7 +1135,7 @@ pub async fn refresh_account_token_for(
         ) {
             crate::modules::runtime_log::warn(
                 "credential",
-                format!("刷新成功后解除账号暂停失败（{uid_owned}）：{error}"),
+                format!("换取新凭据成功后解除账号暂停失败（{uid_owned}）：{error}"),
             );
         }
     }
@@ -1242,7 +1313,7 @@ pub async fn run_keepalive_cycle_for_filtered(
             let envelope = envelope_refresh_error(&acc);
             let reason = envelope
                 .clone()
-                .unwrap_or_else(|| "缺少 refresh token，无法保活，需重新登录".to_string());
+                .unwrap_or_else(|| "缺少 refresh_token，无法续期，需重新登录".to_string());
             // ★ 已带同一条标记的账号：链条没变，别每晚重写一次 accounts.json、
             //   也别往排程日志里塞一条长得一模一样的失败。标记与原因都没变才跳过；
             //   原因变了（例如「刷新失败」变成「信封解不开」）仍要落盘更新。
@@ -1258,7 +1329,7 @@ pub async fn run_keepalive_cycle_for_filtered(
                     update_refresh_result_if_unchanged_for(region, &stored_snapshot, &acc)
                 {
                     acc["refresh_store_error"] =
-                        json!(format!("刷新状态未能保存到账号库：{error}"));
+                        json!(format!("续期状态未能保存到账号库：{error}"));
                 }
             }
             let store_error = acc
@@ -1422,11 +1493,11 @@ mod tests {
     ///
     /// 该账号（Andev）库里 `refresh_token` / `refreshExpiresAt` 都在，`as_str()` 却取不到
     /// 值 ⇒ 旧实现走「取不到字符串 = 缺少」这条短路，用户看到
-    /// 「Andev：需重新登录（缺少 refresh token，无法刷新）」—— 与事实相反，
+    /// 「Andev：需重新登录（缺少 refresh_token，无法换取新凭据）」—— 与事实相反，
     /// 用户照着「去补导入」查也查不出东西（东西一直都在，只是解不开）。
     ///
     /// 可证伪：把 `needs_relogin_reason` 改回字面量
-    /// 「缺少 refresh token，无法刷新，需重新登录」，第 1、2 条断言立刻红。
+    /// 「缺少 refresh_token，无法换取新凭据，需重新登录」，第 1、2 条断言立刻红。
     #[tokio::test]
     async fn envelope_refresh_token_reports_encrypted_not_missing() {
         // 本分支会 `upsert_account_for` 落盘 ⇒ 必须隔离 home，否则写真实账号库。
@@ -1471,7 +1542,7 @@ mod tests {
         .await;
         let reason2 = missing["needs_relogin_reason"].as_str().unwrap_or_default();
         assert!(
-            reason2.contains("缺少 refresh token"),
+            reason2.contains("缺少 refresh_token"),
             "真缺失应报「缺少」：{reason2}"
         );
         assert!(!reason2.contains("加密信封"), "真缺失不得报信封：{reason2}");

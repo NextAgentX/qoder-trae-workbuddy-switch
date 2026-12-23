@@ -254,7 +254,7 @@ impl IcubeError {
             ),
             IcubeError::DecryptFailed(detail) => format!(
                 "【{line}】的设备凭证解密失败（{detail}）；\
-                 客户端刚升级过时请重新启动一次以刷新凭证。"
+                 客户端刚升级过时请重新启动一次以重新读取设备凭证。"
             ),
             IcubeError::PublicKeyMissing => format!(
                 "【{line}】的设备凭证缺少公钥（信封形态可能已变化）；\
@@ -266,7 +266,7 @@ impl IcubeError {
             ),
             IcubeError::PrivateKeyInvalid(detail) => format!(
                 "【{line}】的设备私钥格式无效（{detail}），自动续期不可用；\
-                 请重新启动一次该客户端以刷新凭证。"
+                 请重新启动一次该客户端以重新读取设备凭证。"
             ),
             IcubeError::DeviceIdentityMissing => format!(
                 "【{line}】的 storage.json 中没有设备身份（iCubeAuthInfo://icube-dc）；\

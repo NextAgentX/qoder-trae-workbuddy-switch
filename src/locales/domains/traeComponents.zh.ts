@@ -130,8 +130,7 @@ export const zh = {
   "trae.comp.card.cooldown.hint.refreshDeadUsable":
     "续期凭据已被上游作废，但 JWT 还没过期：本机客户端在此之前照常可用。到期前重新登录即可；也可用菜单里的「延长本机可用期」让客户端不再提前换票",
   "trae.comp.card.cooldown.refreshDeadUntil": "本机可用至 {time}（JWT 到期即硬上限）",
-  "trae.comp.card.cooldown.hint.authRejected":
-    "上游拒了这份 access token，但没有作废会话 —— 多半是过期，保活刷新一轮就会自己恢复（约 60 秒）",
+  "trae.comp.card.cooldown.hint.authRejected": "上游拒了这份 access token，但没有作废会话 —— 多半是过期，保活续期一轮后就会自己恢复（约 60 秒）",
   "trae.comp.card.cooldown.hint.planLimit": "套餐额度已用尽，等额度重置或换一个账号",
   "trae.comp.card.cooldown.hint.transient":
     "限流或上游抖动，冷却到期后自动恢复；到期后第一条成功请求会立刻清掉它",
@@ -159,9 +158,9 @@ export const zh = {
   "trae.comp.card.manage.title": "更多账号操作",
   "trae.comp.card.selectAria": "选择账号 {name}",
   "trae.comp.card.menu.save": "保存登录态",
-  "trae.comp.card.menu.refreshJwt": "刷新 JWT",
+  "trae.comp.card.menu.refreshJwt": "换取新 JWT",
   "trae.comp.card.menu.extendAvailability": "延长本机可用期",
-  "trae.comp.card.menu.refreshCredits": "刷新积分",
+  "trae.comp.card.menu.refreshCredits": "重新查询积分",
   "trae.comp.card.menu.checkin": "手动签到",
   "trae.comp.card.menu.thaw": "解除冷却",
   "trae.comp.card.menu.remark": "编辑备注",
@@ -172,7 +171,7 @@ export const zh = {
   // issue #44：原文案让用户「点右上角菜单『刷新积分』」，而菜单里根本没有这一项 ——
   // 现在提示只说事实，出口是同一行右侧那枚真的能点的按钮。
   "trae.comp.card.credits.notQueried": "尚未查询到积分",
-  "trae.comp.card.credits.refresh": "刷新积分",
+  "trae.comp.card.credits.refresh": "重新查询积分",
   "trae.comp.card.package.fallback": "积分包",
   // P4：抽屉 `DetailPack` 的「已用 / 到期」文本（与 WorkBuddy 抽屉同形，各平台自持文案）。
   "trae.comp.card.package.expired": "已到期",
@@ -186,12 +185,12 @@ export const zh = {
   // 保存的目标只能是「该账号此刻登录着的那个程序位」—— 一个都没有时后端守卫也会拒绝，
   // 所以就地禁用并说明，别让用户点了再吃一句看不懂的拒绝。
   "trae.comp.card.action.saveNoLogin": "该账号当前没有登录在任何 Trae 客户端上 —— 先在客户端里登录它，再保存",
-  "trae.comp.card.action.refreshJwtTip": "用 refresh token 换一份新的 JWT",
+  "trae.comp.card.action.refreshJwtTip": "用 refresh_token 换取新 JWT",
   "trae.comp.card.action.extendAvailabilityTip":
     "换票已失效，但 JWT 还没过期：把本机登录态的有效期元数据续写到「现在」，让客户端别再尝试换票（上限仍是 JWT 的真实到期时间）",
   // issue #44：这条说明挂在两个入口上（积分提示行的按钮 / 菜单项）—— 要写清「只动这一个账号」，
   // 否则用户仍会以为必须全选账号才能刷。
-  "trae.comp.card.action.refreshCreditsTip": "只重新查询该账号的剩余积分，不必全选账号批量刷新",
+  "trae.comp.card.action.refreshCreditsTip": "只重新查询该账号的剩余积分，不必全选账号批量查询",
   "trae.comp.card.footer.updatedTip": "该账号在本地账号库中的最近更新时间",
 
   // ---- 卡片头部与指标行（原型 `.acct-top` / `.acct-metrics`）----
@@ -211,7 +210,7 @@ export const zh = {
   "trae.comp.card.detail.accountId": "账号 ID",
   "trae.comp.card.detail.creditsExpiry": "积分到期",
   "trae.comp.card.detail.jwtStatus": "JWT 状态",
-  "trae.comp.card.detail.jwtAutoRefresh": "自动刷新 JWT",
+  "trae.comp.card.detail.jwtAutoRefresh": "自动换取新 JWT",
   "trae.comp.card.detail.deviceId": "设备标识",
   "trae.comp.card.detail.cooldown": "冷却",
   "trae.comp.card.detail.deviceBound": "设备绑定",
@@ -221,8 +220,8 @@ export const zh = {
   "trae.comp.card.detail.notQueried": "未查询",
   "trae.comp.card.detail.jwtAutoOn": "本次将续期",
   "trae.comp.card.detail.jwtAutoOff": "到期前自动续期",
-  "trae.comp.card.detail.jwtAutoDisabled": "已关闭（仅可手动刷新）",
-  "trae.comp.card.detail.noRefreshToken": "无 refresh token",
+  "trae.comp.card.detail.jwtAutoDisabled": "已关闭（仅可手动换取新 JWT）",
+  "trae.comp.card.detail.noRefreshToken": "无 refresh_token",
 
   // =====================================================================
   // trae-oauth-login-dialog.tsx —— OAuth 网页登录
@@ -253,7 +252,7 @@ export const zh = {
   "trae.comp.oauth.pasteCallback.placeholder": "http://127.0.0.1:{port}/authorize?authCodeInfo=…",
   "trae.comp.oauth.pasteCallback.submit": "提交回调",
   "trae.comp.oauth.pasteCallback.busy": "正在兑换…",
-  "trae.comp.oauth.keyNote": "另外：Trae 的换 token 与续期都用客户端 storage.json 里的 icube 设备私钥。本机没有客户端就没有这把钥匙 —— 把装了客户端那台机器的 storage.json 拷到服务器同一路径，或改用「导入备份」（备份不含私钥，续期会失败，只能用到 access_token 过期）。",
+  "trae.comp.oauth.keyNote": "另外：Trae 的换取新 JWT 与续期都用客户端 storage.json 里的 icube 设备私钥。本机没有客户端就没有这把钥匙 —— 把装了客户端那台机器的 storage.json 拷到服务器同一路径，或改用「导入备份」（备份不含私钥，续期会失败，只能用到 access_token 过期）。",
   "trae.comp.oauth.launchOk": "已启动 {variant} 客户端。等它写完设备凭证（首次启动还会弹出登录页，按提示登录一次），再点「重新发起登录」。",
 
   // =====================================================================

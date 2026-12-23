@@ -20,9 +20,9 @@ import type { HeatmapMatrix } from "@/lib/usage-charts";
 
 const LEVEL_CLASS = [
   "bg-muted/70",
-  "bg-primary/20",
-  "bg-primary/40",
-  "bg-primary/65",
+  "bg-primary-20",
+  "bg-primary-40",
+  "bg-primary-65",
   "bg-primary",
 ] as const;
 

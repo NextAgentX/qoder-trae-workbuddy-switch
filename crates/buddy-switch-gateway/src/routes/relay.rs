@@ -666,7 +666,11 @@ async fn relay_hops(
                         &GatewayError::Upstream {
                             kind: buddy_switch_core::modules::upstream::UpstreamErrorKind::Client,
                             status: status.as_u16(),
-                            message: format!("降级目标 {} 返回 {}", target_scope.as_str(), status),
+                            message: format!(
+                                "模型降级目标 {} 返回 {}",
+                                target_scope.as_str(),
+                                status
+                            ),
                             attempts: Vec::new(),
                         },
                         None,
@@ -676,7 +680,11 @@ async fn relay_hops(
                         error: GatewayError::Upstream {
                             kind: buddy_switch_core::modules::upstream::UpstreamErrorKind::Client,
                             status: status.as_u16(),
-                            message: format!("降级目标 {} 返回 {}", target_scope.as_str(), status),
+                            message: format!(
+                                "模型降级目标 {} 返回 {}",
+                                target_scope.as_str(),
+                                status
+                            ),
                             attempts: Vec::new(),
                         },
                         account: String::new(),
@@ -691,7 +699,7 @@ async fn relay_hops(
                     error: GatewayError::Upstream {
                         kind,
                         status: status.as_u16(),
-                        message: format!("降级目标 {} 返回 {}", target_scope.as_str(), status),
+                        message: format!("模型降级目标 {} 返回 {}", target_scope.as_str(), status),
                         attempts: Vec::new(),
                     },
                     account: String::new(),
@@ -960,7 +968,7 @@ fn append_fallback_note(failure: &mut RelayFailure) {
     };
     let mut parts: Vec<String> = Vec::new();
     if !summary.tried.is_empty() {
-        parts.push(format!("已尝试降级到 {}", summary.tried.join(" → ")));
+        parts.push(format!("已尝试模型降级到 {}", summary.tried.join(" → ")));
     }
     if !summary.skipped.is_empty() {
         let list: Vec<String> = summary
@@ -982,7 +990,7 @@ fn append_fallback_note(failure: &mut RelayFailure) {
     if parts.is_empty() {
         return;
     }
-    let note = format!("；降级未成功：{}", parts.join("；"));
+    let note = format!("；模型降级未成功：{}", parts.join("；"));
     if let GatewayError::Upstream { message, .. } = &mut failure.error {
         message.push_str(&note);
     }
@@ -1012,10 +1020,10 @@ fn refresh_outcome(previous: &str, fresh: &Value) -> Result<String, String> {
     let after =
         buddy_switch_core::modules::account::get_str(fresh, "access_token").unwrap_or_default();
     if after.is_empty() {
-        return Err("刷新响应缺少 access_token".to_string());
+        return Err("换取新凭据的响应缺少 access_token".to_string());
     }
     if after == previous {
-        return Err("刷新返回的仍是同一个 access_token".to_string());
+        return Err("换取新凭据返回的仍是同一个 access_token".to_string());
     }
     Ok(format!(
         "令牌已更新（…{}）",
@@ -1635,7 +1643,7 @@ async fn relay_once(
                                 account: account_name.clone(),
                                 uid: uid.clone(),
                                 status,
-                                reason: format!("401 后已刷新凭证，重试同一账号：{fresh}"),
+                                reason: format!("401 后已换取新凭据，重试同一账号：{fresh}"),
                             });
                             // 刷新成功后**不**计这次 SessionDead（下面 continue 跳过），
                             // 且要清掉本轮已记录的 tried，允许再选它一次。
@@ -1648,7 +1656,7 @@ async fn relay_once(
                                 account: account_name.clone(),
                                 uid: uid.clone(),
                                 status,
-                                reason: format!("401 后刷新凭证失败：{reason}"),
+                                reason: format!("401 后换取新凭据失败：{reason}"),
                             });
                         }
                     }
@@ -2064,7 +2072,7 @@ fn describe_event(event: &UpstreamEvent) -> String {
         UpstreamEvent::SessionDead => "12153 会话失效 → 三振禁用".to_string(),
         // 401/403 是**该账号的凭据**被拒：冷却该账号，但当前请求不换号。
         UpstreamEvent::AuthRejected => {
-            "401/403 凭据被拒 → 冷却当前账号（不换号，保活刷新后可自愈）".to_string()
+            "401/403 凭据被拒 → 冷却当前账号（不换号，保活续期后可自愈）".to_string()
         }
         UpstreamEvent::Client => "4xx 调用方错误（不换号）".to_string(),
     }

@@ -101,7 +101,7 @@ export function TopBar({
            （作用域 300 + 运行态~65 + 三个图标钮 102 + 间距/内边距 ~78）已占 ~545px
            ⇒ 搜索钮再锁死 250px 就会把右侧的设置按钮挤出视口。
            故宽屏给 250px（与原型一致），窄屏退到 120px，内部的 `truncate` 负责省略。 */
-        className="flex h-[34px] w-[250px] min-w-[120px] items-center gap-2 rounded-[10px] border border-border bg-card-2 pl-2.5 pr-2 text-xs text-muted-foreground outline-none transition-colors hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/40 lg:w-auto"
+        className="flex h-[34px] w-[250px] min-w-[120px] items-center gap-2 rounded-[10px] border border-border bg-card-2 pl-2.5 pr-2 text-xs text-muted-foreground outline-none transition-colors hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring-40 lg:w-auto"
       >
         <Search className="size-4 shrink-0" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-left">{searchLabel}</span>

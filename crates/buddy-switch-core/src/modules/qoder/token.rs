@@ -165,7 +165,7 @@ impl CredentialShape {
         }
         match self.refresh {
             Some(kind) => parts.push(format!("刷新令牌({})", kind.as_str())),
-            None => parts.push("无刷新令牌".to_string()),
+            None => parts.push("无刷新令牌(refresh_token)".to_string()),
         }
         if self.pat {
             parts.push("PAT".to_string());

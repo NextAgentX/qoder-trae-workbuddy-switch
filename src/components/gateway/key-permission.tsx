@@ -136,8 +136,8 @@ export function KeyScopeChip({
         all
           ? "border-border bg-card text-muted-foreground hover:text-foreground"
           : count > 0
-            ? "border-primary/40 bg-primary/10 text-primary"
-            : "border-destructive/40 text-destructive",
+            ? "border-primary-40 bg-primary-10 text-primary"
+            : "border-destructive-40 text-destructive",
         className,
       )}
     >
@@ -462,7 +462,7 @@ export function KeyPermissionDrawer({
                           className={cn(
                             "inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-[11.5px] transition-colors",
                             on === members.length
-                              ? "border-primary/40 bg-primary/10 text-primary"
+                              ? "border-primary-40 bg-primary-10 text-primary"
                               : "border-border text-muted-foreground hover:text-foreground",
                           )}
                         >

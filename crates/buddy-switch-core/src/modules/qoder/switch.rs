@@ -225,7 +225,7 @@ where
         .is_none()
     {
         return Err(format!(
-            "账号 {uid} 没有访问令牌（token），无法写回登录态（仅刷新令牌不足以让客户端登录）。"
+            "账号 {uid} 没有 access_token，无法写回登录态（仅有 refresh_token 不足以让客户端登录）。"
         ));
     }
 

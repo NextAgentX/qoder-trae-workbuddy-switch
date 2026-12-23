@@ -87,8 +87,8 @@ export function ClientlessEmptyCard({
   return (
     <Card className="gap-0 overflow-hidden py-0">
       {/* 头部：一句话定性 —— 不是报错，是另一种部署形态 */}
-      <div className="border-b border-border bg-primary/5 px-5 py-5">
-        <span className="inline-flex items-center rounded-md border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+      <div className="border-b border-border bg-primary-5 px-5 py-5">
+        <span className="inline-flex items-center rounded-md border border-primary-30 bg-primary-10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
           {t("shared.srv.badge")}
         </span>
         <h2 className="mt-2.5 text-[15px] font-semibold leading-snug">
@@ -193,10 +193,10 @@ function PathCard({
       className={cn(
         "flex w-full items-start gap-2.5 rounded-[11px] border bg-card-2 px-3 py-3 text-left transition-all",
         "hover:border-border-strong hover:bg-accent",
-        primary ? "border-primary/45" : "border-border",
+        primary ? "border-primary-45" : "border-border",
       )}
     >
-      <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-primary/15 text-primary">
+      <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-primary-15 text-primary">
         {icon}
       </span>
       <span className="min-w-0 flex-1">
@@ -236,7 +236,7 @@ function CapColumn({
             <span
               className={cn(
                 "mt-1.5 size-1 shrink-0 rounded-full",
-                tone === "ok" ? "bg-primary/70" : "bg-warning/70",
+                tone === "ok" ? "bg-primary-70" : "bg-warning-70",
               )}
               aria-hidden="true"
             />
@@ -268,12 +268,12 @@ export function ClientlessStrip({
   return (
     <div
       className={cn(
-        "mb-3.5 flex items-start gap-2 rounded-xl border border-primary/30 bg-primary/[0.07] px-3 py-2.5 text-[12px] leading-relaxed",
+        "mb-3.5 flex items-start gap-2 rounded-xl border border-primary-30 bg-primary/[0.07] px-3 py-2.5 text-[12px] leading-relaxed",
         className,
       )}
       role="status"
     >
-      <span className="shrink-0 rounded-md border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10.5px] font-medium text-primary">
+      <span className="shrink-0 rounded-md border border-primary-30 bg-primary-10 px-1.5 py-0.5 text-[10.5px] font-medium text-primary">
         {t("shared.srv.badge")}
       </span>
       <span className="min-w-0">

@@ -15,7 +15,7 @@ import {
   requestTokens,
   type ExternalUsageRequest,
 } from "@/components/external-usage-views";
-import { DoubaoCheckinCard, DoubaoCheckinSettings, externalAccountStateLabel } from "@/components/external-doubao-checkin";
+import { ExternalCheckinCard, ExternalCheckinSettings, externalAccountStateLabel } from "@/components/external-doubao-checkin";
 import { SettingsSubnav, type SettingsSubnavItem } from "@/components/settings/settings-subnav";
 import { RuntimeLogCard } from "@/components/settings/runtime-log-card";
 import { GatewayShell } from "@/components/gateway/gateway-shell";
@@ -63,6 +63,9 @@ const PROVIDER_DETAILS: Record<api.ExternalCreditProvider, { unit: TranslationKe
   raccoon: { unit: "externalPlatforms.unit.credits", auth: "externalPlatforms.auth.raccoon" },
   minimax: { unit: "externalPlatforms.unit.credits", auth: "externalPlatforms.auth.minimax" },
 };
+
+/** 支持每日签到的外部平台（#331：豆包 / Loomy / 小浣熊）。 */
+export const CHECKIN_PROVIDERS = new Set<api.ExternalCreditProvider>(["doubao", "loomy", "raccoon"]);
 
 /** 路由 → provider。fail-closed：不是三家外部平台就返回 `null`，由页面渲染「不支持」空态。
  *  静默回落 `doubao` 会在新增第 4 个平台（或注册表 `home` 写错）时把豆包的账号和余额
@@ -151,7 +154,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   const [requestUsageLoading, setRequestUsageLoading] = useState(false);
   const [usageView, setUsageView] = useState<"trend" | "models" | "requests" | "keys" | "credits">("trend");
   const [viewWindow, setViewWindow] = useState<UsageWindow>({ kind: "preset", days: 14 });
-  const [checkinSnapshot, setCheckinSnapshot] = useState<api.DoubaoCheckinSnapshot | null>(null);
+  const [checkinSnapshot, setCheckinSnapshot] = useState<api.ExternalCheckinSnapshot | null>(null);
   const [checkinSnapshotLoading, setCheckinSnapshotLoading] = useState(false);
   const [checkinPendingBusy, setCheckinPendingBusy] = useState(false);
   /* 「其他作用域」卡需要的是**所有**外部平台账号；当前平台的账号已由 `accounts` 持有，
@@ -254,13 +257,13 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   /* 概览的「未签到」待办与签到卡共用同一份快照；签到卡自己也会拉，
      但待办需要在卡片之外拿到计数与账号 id，所以页面再取一次（只读、轻量）。 */
   const refreshCheckinSnapshot = useCallback(async () => {
-    if (provider !== "doubao") {
+    if (!CHECKIN_PROVIDERS.has(provider)) {
       setCheckinSnapshot(null);
       return;
     }
     setCheckinSnapshotLoading(true);
     try {
-      setCheckinSnapshot(await api.getDoubaoCheckinStatus());
+      setCheckinSnapshot(await api.getExternalCheckinStatus(provider));
     } catch {
       setCheckinSnapshot(null);
     } finally {
@@ -286,7 +289,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   }, [destination, refreshSiblingAccounts]);
 
   const checkinAllPending = async () => {
-    if (!checkinSnapshot || provider !== "doubao" || checkinPendingBusy) return;
+    if (!checkinSnapshot || !CHECKIN_PROVIDERS.has(provider) || checkinPendingBusy) return;
     const pending = checkinSnapshot.accounts.filter((account) => !account.checkedInToday);
     if (pending.length === 0) {
       toast.info(t("externalPlatforms.checkin.noPending"));
@@ -300,14 +303,14 @@ function ExternalProviderBody({ destination, provider }: { destination: External
         const account = accounts.find((candidate) => candidate.id === item.id);
         if (account && ((account.enabled ?? true) === false || account.state === "needs_login")) continue;
         try {
-          const result = await api.runDoubaoCheckin(item.id);
+          const result = await api.runExternalCheckin(provider, item.id);
           if (result.checkedInToday) success += 1;
           else failed += 1;
         } catch {
           failed += 1;
         }
       }
-      await reload();
+      await refresh();
       await refreshCheckinSnapshot();
       toast.success(t("externalPlatforms.overview.checkinDone", { success, failed }));
     } finally {
@@ -426,7 +429,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
             await refreshCheckinSnapshot();
           }
         })} disabled={refreshBusy || refreshing || loading}>
-          {refreshBusy || refreshing ? <Loader2 className="animate-spin" /> : <RefreshCw />}{t("wbStats.externalCredit.refresh")}
+          {refreshBusy || refreshing ? <Loader2 className="animate-spin" /> : <RefreshCw />}{t("wbStats.externalCredit.refreshBalance")}
         </Button>
       ) : null}
       <ScopeChip scope={scope} />
@@ -496,7 +499,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                         </dl>
                         <p className="text-[11.5px] text-muted-foreground">{t("externalPlatforms.gateway.poolNote")}</p>
                         {gatewayError ? (
-                          <div className="rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2">
+                          <div className="rounded-lg border border-destructive-25 bg-destructive-5 px-3 py-2">
                             <p className="text-[11.5px] text-muted-foreground">{t("externalPlatforms.gateway.lastError")}</p>
                             <p className="mt-1 break-words text-xs text-destructive">{gatewayError}</p>
                           </div>
@@ -515,14 +518,14 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                             <dt className="text-[11.5px] text-muted-foreground">{t("externalPlatforms.gateway.endpoint")}</dt>
                             <dd className="mt-1 flex items-center gap-2 rounded-lg border bg-muted/20 px-2.5 py-1.5">
                               <span className="min-w-0 flex-1 select-all break-all font-mono text-[12px]">{gateway.baseUrl}/v1</span>
-                              <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyEndpoint")} onClick={() => void copyText(`${gateway.baseUrl}/v1`, t("wbStats.gateway.baseUrlCopied"))}><Copy /></Button>
+                              <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyEndpoint")} title={t("externalPlatforms.gateway.copyEndpoint")} onClick={() => void copyText(`${gateway.baseUrl}/v1`, t("wbStats.gateway.baseUrlCopied"))}><Copy /></Button>
                             </dd>
                           </div>
                           <div>
                             <dt className="text-[11.5px] text-muted-foreground">{t("externalPlatforms.gateway.apiKey")}</dt>
                             <dd className="mt-1 flex items-center gap-2 rounded-lg border bg-muted/20 px-2.5 py-1.5">
                               <span className="min-w-0 flex-1 select-all break-all font-mono text-[12px]">{gateway.apiKey}</span>
-                              <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyKey")} onClick={() => void copyText(gateway.apiKey)}><Copy /></Button>
+                              <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyKey")} title={t("externalPlatforms.gateway.copyKey")} onClick={() => void copyText(gateway.apiKey)}><Copy /></Button>
                             </dd>
                           </div>
                         </dl>
@@ -536,7 +539,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                               key={row.key}
                               type="button"
                               onClick={() => navigateSection(row.key as GatewaySectionId)}
-                              className="flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40"
+                              className="flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring-40"
                             >
                               <span className="min-w-0 flex-1">
                                 <span className="block text-[11px] text-muted-foreground">{row.label}</span>
@@ -613,14 +616,14 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                       <Label>{t("externalPlatforms.gateway.endpoint")}</Label>
                       <div className="mt-1.5 flex items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2">
                         <code className="min-w-0 flex-1 select-all break-all font-mono text-[12px]">{gateway.baseUrl}/v1</code>
-                        <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyEndpoint")} onClick={() => void copyText(`${gateway.baseUrl}/v1`, t("wbStats.gateway.baseUrlCopied"))}><Copy /></Button>
+                        <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyEndpoint")} title={t("externalPlatforms.gateway.copyEndpoint")} onClick={() => void copyText(`${gateway.baseUrl}/v1`, t("wbStats.gateway.baseUrlCopied"))}><Copy /></Button>
                       </div>
                     </div>
                     <div>
                       <Label>{t("externalPlatforms.gateway.apiKey")}</Label>
                       <div className="mt-1.5 flex items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2">
                         <code className="min-w-0 flex-1 select-all break-all font-mono text-[12px]">{gateway.apiKey}</code>
-                        <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyKey")} onClick={() => void copyText(gateway.apiKey)}><Copy /></Button>
+                        <Button size="icon" variant="ghost" aria-label={t("externalPlatforms.gateway.copyKey")} title={t("externalPlatforms.gateway.copyKey")} onClick={() => void copyText(gateway.apiKey)}><Copy /></Button>
                         <Button size="sm" variant="outline" disabled={keyBusy} onClick={() => void rotateGatewayKey()}>
                           {keyBusy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
                           {t("externalPlatforms.gateway.rotateKey")}
@@ -667,7 +670,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                   <p className="min-w-0 grow text-[11.5px] text-muted-foreground">{t("externalPlatforms.usage.requestsNote")}</p>
                   <Button size="sm" variant="outline" onClick={() => void refreshRequestUsage()} disabled={requestUsageLoading}>
                     {requestUsageLoading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-                    {t("wbStats.externalCredit.refresh")}
+                    {t("wbStats.externalCredit.refreshRequestLogs")}
                   </Button>
                 </div>
                 {requestUsageLoading ? (
@@ -739,9 +742,9 @@ function ExternalProviderBody({ destination, provider }: { destination: External
 
           {settingsSection === "checkin" ? (
             <SettingsGroup id="external-platform-checkin" title={t("externalPlatforms.checkin.settingsLabel")}>
-              {provider === "doubao" ? (
+              {CHECKIN_PROVIDERS.has(provider) ? (
                 <SettingsFieldRow label={t("externalPlatforms.checkin.title")} description={t("externalPlatforms.checkin.settingsHelp")}>
-                  <DoubaoCheckinSettings />
+                  <ExternalCheckinSettings provider={provider} />
                 </SettingsFieldRow>
               ) : (
                 <SettingsFieldRow label={t("externalPlatforms.checkin.settingsLabel")}>
@@ -907,7 +910,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                 </div>
                 <Button size="sm" variant="outline" onClick={() => void refreshRequestUsage()} disabled={requestUsageLoading}>
                   {requestUsageLoading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-                  {t("wbStats.externalCredit.refresh")}
+                  {t("wbStats.externalCredit.refreshRequestLogs")}
                 </Button>
               </div>
               <div className="px-5 py-4">
@@ -965,7 +968,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
     }));
     const lowAccounts = accounts.filter(isLow);
     const erroredAccounts = accounts.filter((account) => account.error);
-    const uncheckedAccounts = provider === "doubao" && checkinSnapshot
+    const uncheckedAccounts = CHECKIN_PROVIDERS.has(provider) && checkinSnapshot
       ? checkinSnapshot.accounts.filter((account) => !account.checkedInToday)
       : [];
     const attentionCount = (accounts.length === 0 && !loading && !accountError ? 1 : 0)
@@ -1030,7 +1033,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                 {accounts.length === 0 && !accountError ? <div className="flex flex-wrap items-center gap-3 px-5 py-3"><div className="min-w-0 grow"><p className="text-[12.5px] font-[550]">{t("externalPlatforms.overview.noAccountsTitle")}</p><p className="mt-0.5 text-[11.5px] text-muted-foreground">{t("externalPlatforms.overview.noAccountsDescription")}</p></div><Button size="sm" onClick={() => navigate(`/s/${scope}/accounts`)}>{t("externalPlatforms.overview.addAccount")}</Button></div> : null}
                 {accountError ? <div className="flex flex-wrap items-center gap-3 px-5 py-3"><AlertTriangle className="size-4 shrink-0 text-destructive" /><div className="min-w-0 grow"><p className="text-[12.5px] font-[550]">{t("externalPlatforms.overview.refreshFailed")}</p><p className="mt-0.5 break-words text-[11.5px] text-destructive">{accountError}</p></div><Button size="sm" variant="outline" onClick={() => void runRefresh(() => reload())}>{t("wbStats.gateway.retry")}</Button></div> : null}
                 {uncheckedAccounts.length ? <div className="flex flex-wrap items-center gap-3 px-5 py-3"><CalendarCheck className="size-4 shrink-0 text-amber-600" /><div className="min-w-0 grow"><p className="text-[12.5px] font-[550]">{t("externalPlatforms.overview.uncheckedTitle", { n: uncheckedAccounts.length })}</p><p className="mt-0.5 text-[11.5px] text-muted-foreground">{t("externalPlatforms.overview.uncheckedDesc")}</p></div><Button size="sm" variant="outline" onClick={() => void checkinAllPending()} disabled={checkinPendingBusy || checkinSnapshotLoading}>{checkinPendingBusy ? <Loader2 className="animate-spin" /> : <CalendarCheck />}{t("externalPlatforms.overview.checkinAll")}</Button></div> : null}
-                {erroredAccounts.map((account) => <div key={`error-${account.id}`} className="flex flex-wrap items-center gap-3 px-5 py-3"><AlertTriangle className="size-4 shrink-0 text-destructive" /><div className="min-w-0 grow"><p className="text-[12.5px] font-[550]">{account.name}</p><p className="mt-0.5 break-words text-[11.5px] text-destructive">{account.error}</p></div><Button size="sm" variant="outline" onClick={() => void runRefresh(refresh)}>{t("wbStats.externalCredit.refresh")}</Button></div>)}
+                {erroredAccounts.map((account) => <div key={`error-${account.id}`} className="flex flex-wrap items-center gap-3 px-5 py-3"><AlertTriangle className="size-4 shrink-0 text-destructive" /><div className="min-w-0 grow"><p className="text-[12.5px] font-[550]">{account.name}</p><p className="mt-0.5 break-words text-[11.5px] text-destructive">{account.error}</p></div><Button size="sm" variant="outline" onClick={() => void runRefresh(refresh)}>{t("wbStats.externalCredit.refreshBalance")}</Button></div>)}
                 {lowAccounts.map((account) => <div key={`low-${account.id}`} className="flex flex-wrap items-center gap-3 px-5 py-3"><AlertTriangle className="size-4 shrink-0 text-amber-600" /><div className="min-w-0 grow"><p className="text-[12.5px] font-[550]">{t("externalPlatforms.overview.lowBalanceTitle", { account: account.name })}</p><p className="mt-0.5 text-[11.5px] text-muted-foreground">{formatCredits(account.remaining ?? 0)} / {formatCredits(settings.lowBalanceThreshold)} {t(PROVIDER_DETAILS[provider].unit)}</p></div><Button size="sm" variant="outline" onClick={() => navigate(`/s/${scope}/accounts`)}>{t("externalPlatforms.overview.manageAccount")}</Button></div>)}
                 {gatewayError ? <div className="flex flex-wrap items-center gap-3 px-5 py-3"><AlertTriangle className="size-4 shrink-0 text-destructive" /><div className="min-w-0 grow"><p className="text-[12.5px] font-[550]">{t("externalPlatforms.overview.gatewayUnavailable")}</p><p className="mt-0.5 break-words text-[11.5px] text-destructive">{gatewayError}</p></div><Button size="sm" variant="outline" onClick={() => void refreshGateway()}>{t("wbStats.gateway.retry")}</Button></div> : null}
               </div>}
@@ -1040,7 +1043,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
             与网关 / 设置两页同一份版式，而不是各写一套 `lg:` 断点。 */}
         <div data-split-layout className="min-w-0">
           <section className="min-w-0 flex-1 space-y-4">
-            {provider === "doubao" ? <DoubaoCheckinCard onAccountsChanged={() => { void reload(); void refreshCheckinSnapshot(); }} /> : null}
+            {CHECKIN_PROVIDERS.has(provider) ? <ExternalCheckinCard provider={provider} onAccountsChanged={() => { void reload(); void refreshCheckinSnapshot(); }} /> : null}
             <TokenTrendCard days={overviewDays} usageHref={`/s/${scope}/usage`} />
           </section>
           <aside className="flex w-full flex-col gap-4 lg:w-[290px] lg:shrink-0">
@@ -1055,7 +1058,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                     key={row.provider}
                     type="button"
                     onClick={() => goScope(row.scope)}
-                    className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40"
+                    className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring-40"
                   >
                     <ScopeMark product={row.provider} size={28} className="rounded-[9px]" />
                     <span className="flex min-w-0 flex-1 flex-col leading-tight">
@@ -1078,7 +1081,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                       key={candidate}
                       type="button"
                       onClick={() => goScope(candidate)}
-                      className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40"
+                      className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring-40"
                     >
                       <ScopeMark product={scopeParts(candidate).product} size={28} className="rounded-[9px]" />
                       <span className="flex min-w-0 flex-1 flex-col leading-tight">
@@ -1101,7 +1104,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                   <Badge
                     key={capability}
                     variant="outline"
-                    className="border-primary/30 bg-primary/15 font-normal text-primary"
+                    className="border-primary-30 bg-primary-15 font-normal text-primary"
                   >
                     {t(CAPABILITY_LABEL_KEY[capability])}
                   </Badge>

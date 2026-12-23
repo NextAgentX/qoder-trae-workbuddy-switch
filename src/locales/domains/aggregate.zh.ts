@@ -38,7 +38,7 @@ export const zh = {
   "aggregate.toolbar.flat": "平铺",
   "aggregate.toolbar.groupHint": "按作用域分组：找某个渠道的号、组内操作",
   "aggregate.toolbar.flatHint": "按紧迫度混排：扫全场的待处理项",
-  "aggregate.toolbar.refresh": "刷新全部作用域",
+  "aggregate.toolbar.refresh": "重新查询全部作用域的今日词元用量、签到状态与积分",
   "aggregate.count.total": "{n} 个账号 · {scopes} 个作用域",
   "aggregate.count.sorted": "{n} 个账号 · 按紧迫度排序",
   "aggregate.count.filtered": "筛选中 · 显示 {shown} / {total}",
@@ -102,7 +102,7 @@ export const zh = {
   "aggregate.toast.showAll": "已显示全部账号",
   "aggregate.toast.filterCleared": "筛选偏好已清除",
   "aggregate.toast.newcomerAdded": "已加入筛选（原有筛选保持不变）",
-  "aggregate.toast.refreshed": "已刷新 {n} 个作用域",
+  "aggregate.toast.refreshed": "已重新查询 {n} 个作用域的账号数据（积分、今日词元用量与签到状态）",
   "aggregate.toast.refreshedDesc": "{n} 个账号的状态已更新",
   /* ⚠️ 聚合页上**唯一会离开聚合页**的卡片动作（WB 程序位未装 ⇒ 去设置诊断）。
      文案必须标明，不能装作没这回事（issue #50 R3）。 */

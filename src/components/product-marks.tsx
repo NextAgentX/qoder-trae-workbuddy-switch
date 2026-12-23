@@ -312,7 +312,7 @@ export function AggregateMark({ size = 32, className }: MarkProps) {
       <WorkBuddyMark size={cell} className="!rounded-[18%]" />
       <TraeMark size={cell} className="!rounded-[18%]" />
       <QoderMark size={cell} className="!rounded-[18%]" />
-      <span className="grid place-items-center rounded-[18%] bg-primary/15">
+      <span className="grid place-items-center rounded-[18%] bg-primary-15">
         <span className="rounded-full bg-primary" style={{ width: cell * 0.34, height: cell * 0.34 }} />
       </span>
     </span>

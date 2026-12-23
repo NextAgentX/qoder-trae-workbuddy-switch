@@ -649,7 +649,7 @@ function PermissionCheckCard() {
           </Alert>
         )}
         {result && !result.ok && (
-          <div className="mx-4 mb-4 border-l-2 border-destructive/50 bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground sm:mx-5">
+          <div className="mx-4 mb-4 border-l-2 border-destructive-50 bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground sm:mx-5">
             <p className="mb-1 font-medium text-foreground">{t("wbSettings.permission.guideTitle")}</p>
             <ol className="list-decimal space-y-1 pl-4">
               <li>{t("wbSettings.permission.guideStep1")}</li>

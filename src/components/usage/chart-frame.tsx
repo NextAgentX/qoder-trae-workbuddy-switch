@@ -120,6 +120,7 @@ export function ChartFrame({
                   )}
                   aria-pressed={mode === "chart"}
                   aria-label={t("wbStats.usage.chart.chart")}
+                  title={t("wbStats.usage.chart.chart")}
                   onClick={() => setMode("chart")}
                 >
                   <BarChart3 className="size-3.5" aria-hidden="true" />
@@ -134,6 +135,7 @@ export function ChartFrame({
                   )}
                   aria-pressed={mode === "table"}
                   aria-label={t("wbStats.usage.chart.table")}
+                  title={t("wbStats.usage.chart.table")}
                   onClick={() => setMode("table")}
                 >
                   <Table2 className="size-3.5" aria-hidden="true" />
@@ -148,6 +150,7 @@ export function ChartFrame({
                 className="size-7 p-0 text-muted-foreground"
                 onClick={handleExport}
                 aria-label={t("wbStats.usage.chart.export")}
+                title={t("wbStats.usage.chart.export")}
               >
                 <Download className="size-3.5" />
               </Button>

@@ -158,7 +158,7 @@ export function AccountMoreMenu({
         )}
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          className="text-destructive focus:bg-destructive/5 focus:text-destructive"
+          className="text-destructive focus:bg-destructive-5 focus:text-destructive"
           onSelect={onDelete}
         >
           <Trash2 />
@@ -172,9 +172,10 @@ export function AccountMoreMenu({
 
 /** 演示模式下的占位（与卡片一致：菜单整体不可用）。 */
 export function AccountMoreMenuDemo() {
+  const t = useT();
   return (
     <DemoAction>
-      <Button variant="ghost" size="sm" className="!px-[10px]">
+      <Button variant="ghost" size="sm" className="!px-[10px]" aria-label={t("wbAccounts.card.moreActions")} title={t("wbAccounts.card.moreActions")}>
         <Ellipsis className="size-4" />
       </Button>
     </DemoAction>

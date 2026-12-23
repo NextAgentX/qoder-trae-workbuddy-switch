@@ -16,7 +16,7 @@ export const zh = {
   "skillManager.title": "Skill 管理",
   "skillManager.description": "扫描国内版 / 国际版的 skills 目录：启停、跨区搬迁、从本地导入。",
 
-  "skillManager.reload": "刷新",
+  "skillManager.reload": "重新读取技能列表",
   "skillManager.openDir": "打开目录",
   "skillManager.error": "加载失败：{message}",
 

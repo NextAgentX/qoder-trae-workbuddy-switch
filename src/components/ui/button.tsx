@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils";
  * —— 原型三档都比 shadcn 默认（36/32）矮，**全套下移 2px**。
  */
 const buttonVariants = cva(
-  "inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] text-[12.5px] font-medium transition-all disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-[14px] shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 aria-invalid:border-destructive",
+  "inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] text-[12.5px] font-medium transition-all disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-[14px] shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring-50 focus-visible:ring-[3px] aria-invalid:ring-destructive-20 aria-invalid:border-destructive",
   {
     variants: {
       variant: {
@@ -38,7 +38,7 @@ const buttonVariants = cva(
         default: "bg-primary text-primary-foreground hover:brightness-[1.08]",
         /* 原型 `.btn.danger`：描边式（字色 + 40% 描边，hover 才给 12% 底）。 */
         destructive:
-          "border border-destructive/40 bg-transparent text-destructive hover:bg-destructive/12 focus-visible:ring-destructive/20",
+          "border border-destructive-40 bg-transparent text-destructive hover:bg-destructive-12 focus-visible:ring-destructive-20",
         /* 原型 `.btn`：`--card-2` 底 + 边框；hover 换 `--accent` 底 + `--border-strong` 描边。 */
         outline:
           "border border-border bg-card-2 hover:border-border-strong hover:bg-accent hover:text-accent-foreground",

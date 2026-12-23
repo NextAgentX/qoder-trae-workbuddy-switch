@@ -81,8 +81,8 @@ export function ReconcileSheet({
           <div
             className={
               recon.verdict === "mixed"
-                ? "rounded-[10px] border border-warning/30 bg-warning/10 px-3.5 py-3 text-xs leading-relaxed"
-                : "rounded-[10px] border border-primary/25 bg-primary/10 px-3.5 py-3 text-xs leading-relaxed"
+                ? "rounded-[10px] border border-warning-30 bg-warning-10 px-3.5 py-3 text-xs leading-relaxed"
+                : "rounded-[10px] border border-primary-25 bg-primary-10 px-3.5 py-3 text-xs leading-relaxed"
             }
           >
             <h3 className={recon.verdict === "mixed" ? "mb-1 font-semibold text-warning" : "mb-1 font-semibold text-primary"}>

@@ -24,7 +24,7 @@ function Switch({ className, ...props }: React.ComponentProps<typeof SwitchPrimi
         "data-[state=checked]:border-transparent data-[state=checked]:bg-primary",
         /* 原型 `:388-389`：关闭态 `--muted` 底 + `--border` 描边 */
         "data-[state=unchecked]:border-border data-[state=unchecked]:bg-muted",
-        "focus-visible:border-ring focus-visible:ring-ring/20 focus-visible:ring-[3px]",
+        "focus-visible:border-ring focus-visible:ring-ring-20 focus-visible:ring-[3px]",
         "disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}

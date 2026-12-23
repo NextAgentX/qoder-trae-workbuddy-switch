@@ -59,7 +59,7 @@ export function DonateDialog({
         <button
           type="button"
           onClick={() => void openReleaseUrl(IFDIAN_URL)}
-          className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[12.5px] leading-relaxed text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+          className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[12.5px] leading-relaxed text-muted-foreground transition-colors hover:border-primary-40 hover:text-foreground"
         >
           <Heart className="size-3.5 shrink-0 text-rose-500" aria-hidden="true" />
           <span>{t("wbSettings.donate.ifdianLead")}</span>
@@ -73,7 +73,7 @@ export function DonateDialog({
         <button
           type="button"
           onClick={() => void openReleaseUrl(GITHUB_REPOSITORY_URL)}
-          className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[12.5px] leading-relaxed text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+          className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[12.5px] leading-relaxed text-muted-foreground transition-colors hover:border-primary-40 hover:text-foreground"
         >
           <Star className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
           <span>{t("wbSettings.donate.starLead")}</span>

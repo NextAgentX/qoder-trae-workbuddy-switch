@@ -97,6 +97,7 @@ export function TimesEditor({
               <button
                 type="button"
                 aria-label={t("wbSettings.schedule.timeRemoveAria", { time })}
+                title={t("wbSettings.schedule.timeRemoveAria", { time })}
                 className="rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
                 disabled={disabled}
                 onClick={() => onChange(times.filter((value) => value !== time))}

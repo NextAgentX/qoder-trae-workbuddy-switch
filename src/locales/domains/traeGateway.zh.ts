@@ -57,7 +57,7 @@ export const zh = {
   /* 与 WB 侧 `wbStats.gateway.requestLog` **逐字同文案**（含「最近 50 条」这个上限）——
      两平台的请求日志是同一种东西，标题不该一个说上限、一个说实际条数。 */
   "trae.gateway.log.clear": "清空",
-  "trae.gateway.log.refresh": "刷新",
+  "trae.gateway.log.refresh": "重新读取请求日志",
   "trae.gateway.log.empty": "暂无请求。网关启动后，客户端发来的每次调用都会记在这里（默认只记元数据，不记正文）。",
   "trae.gateway.log.col.time": "时间",
   "trae.gateway.log.col.account": "账号",

@@ -299,7 +299,7 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
         <div className="flex items-start gap-3 border-b border-border px-4 py-4">
           <span
             className={`grid size-[34px] shrink-0 place-items-center rounded-[10px] ${
-              stage === "error" ? "bg-warning/15 text-warning" : "bg-primary/15 text-primary"
+              stage === "error" ? "bg-warning-15 text-warning" : "bg-primary-15 text-primary"
             }`}
             aria-hidden="true"
           >
@@ -356,7 +356,7 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
 
           {stage === "ready" && (
             <>
-              <div className="rounded-md border border-success/30 bg-success/10 p-3 text-sm text-success">
+              <div className="rounded-md border border-success-30 bg-success-10 p-3 text-sm text-success">
                 {t("wbSettings.update.readyToRestart", { version: targetVersion })}
               </div>
               {/* 装好这一刻是「它确实帮到我了」的好感峰值：Star 零成本，打赏入口顺带。 */}
@@ -365,7 +365,7 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
           )}
 
           {stage === "error" && (
-            <div className="space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
+            <div className="space-y-2 rounded-md border border-destructive-30 bg-destructive-5 p-3 text-sm">
               <p className="text-destructive">{error || t("wbSettings.update.unknownError")}</p>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 {t("wbSettings.update.errorProxyHint")}

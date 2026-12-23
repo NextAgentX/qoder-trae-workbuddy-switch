@@ -64,7 +64,7 @@ pub fn plan_refresh(account: &RawAccount) -> Result<RefreshPlan, String> {
     {
         return Ok(RefreshPlan::PatExchange);
     }
-    Err("这条账号既没有可用的刷新令牌也没有 PAT —— 需要重新登录或重新导入".to_string())
+    Err("这条账号既没有可用的 refresh_token 也没有 PAT —— 需要重新登录或重新导入".to_string())
 }
 
 /// 刷新一条账号的令牌并回写账号库。返回面向命令面的视图（**不含令牌明文**）。
@@ -118,7 +118,9 @@ pub async fn refresh_for(region: QoderRegion, uid: &str) -> Result<Value, String
 
     // 空令牌一律拒绝回写 —— 写进去等于把账号静默打死。
     if refreshed.access_token.trim().is_empty() {
-        return Err("刷新响应没有携带新 access token —— 已拒绝回写（不写空令牌）".to_string());
+        return Err(
+            "换取新令牌的响应没有携带新 access_token，已拒绝回写（不写空令牌）".to_string(),
+        );
     }
 
     let found = account::set_tokens_for(

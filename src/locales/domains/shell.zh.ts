@@ -55,12 +55,12 @@ export const zh = {
   "topbar.run.stopped": "未运行",
   "topbar.run.missing": "未检测到",
   "topbar.search": "搜索账号、页面或动作",
-  "topbar.refresh": "刷新当前作用域",
+  "topbar.refresh": "重新读取当前作用域的账号与状态",
   // 刷新完成的 toast（原型 `doRefresh` 的成功提示）。文案从实：顶栏刷新重读的是
   // 账号列表 + 运行状态（原型文案提「积分」但本项目顶栏刷新不含积分口径）。
-  "topbar.refreshDone": "已刷新",
+  "topbar.refreshDone": "已重新读取",
   "topbar.refreshDoneDesc": "{scope} 的账号与状态已更新",
-  "topbar.refreshFailed": "刷新失败",
+  "topbar.refreshFailed": "重新读取失败",
   "topbar.theme": "切换主题",
   "topbar.appMenu": "全局设置",
 
@@ -200,7 +200,7 @@ export const zh = {
      而轮换每轮又重写一次 ⇒ 时好时坏。文案口径见 PR #117 的设计稿。 */
   "wbSettings.cli.stripDirect": "直连上游 · 由本工具按积分到期选号",
   "wbSettings.cli.stripGateway": "走本机网关 · 由网关按模型选号",
-  "wbSettings.cli.stripDirectSub": "上游 token 写在 ~/.codebuddy/settings.json，由本工具维护",
+  "wbSettings.cli.stripDirectSub": "上游登录凭据（access_token）写在 ~/.codebuddy/settings.json，由本工具维护",
   "wbSettings.cli.stripGatewaySub": "CLI 的请求打到 {url}，凭据是一把专用网关 Key",
   "wbSettings.cli.effective": "已生效",
   "wbSettings.cli.pendingRestart": "待重启 CLI",
@@ -238,13 +238,13 @@ export const zh = {
   "wbSettings.cli.wizardDirectTitle": "切回「直连上游」？",
   "wbSettings.cli.wizardIntro": "会改写 ~/.codebuddy/settings.json：",
   "wbSettings.cli.wizardGatewayCost1": "写入网关地址与一把新 Key（列表里叫「CodeBuddy CLI（网关）」）",
-  "wbSettings.cli.wizardGatewayCost2": "清掉现有的上游 token 与 apiKeyHelper",
+  "wbSettings.cli.wizardGatewayCost2": "清掉现有的上游登录凭据与 apiKeyHelper",
   "wbSettings.cli.wizardGatewayCost3": "关闭自动轮换（选号改由网关负责）",
   "wbSettings.cli.wizardDirectCost1": "删掉网关地址、CLI 专用 Key 与默认模型",
-  "wbSettings.cli.wizardDirectCost2": "按当前账号重新写入上游 token（或恢复 apiKeyHelper）",
+  "wbSettings.cli.wizardDirectCost2": "按当前账号重新写入上游登录凭据（或恢复 apiKeyHelper）",
   "wbSettings.cli.wizardDirectCost3": "自动轮换保持你上次的设置（不会自动开启）",
   "wbSettings.cli.wizardRestart": "改完需要重启终端与 CodeBuddy CLI 才生效（环境变量不热重载）。",
-  "wbSettings.cli.wizardTokenKept": "上游 token 只是不再写进 settings，账号库里仍有 —— 想切回来点「直连上游」即可，不需要重新登录。",
+  "wbSettings.cli.wizardTokenKept": "上游登录凭据只是不再写进 settings，账号库里仍有 —— 想切回来点「直连上游」即可，不需要重新登录。",
   "wbSettings.cli.wizardCancel": "取消",
   "wbSettings.cli.wizardConfirm": "确认切换",
   "wbSettings.cli.toastGateway": "已切到本机网关",
@@ -457,19 +457,16 @@ export const zh = {
   // ---- 设置页「日志」分区 · 凭据健康卡片（credential-health-card.tsx，issue #259）----
   // 只覆盖 WorkBuddy；台账是本地旁路记录，不是审计库 —— 文案必须把这层边界说清。
   "settings.credentialHealth.groupTitle": "凭据健康",
-  "settings.credentialHealth.intro":
-    "近 {days} 天每次刷新成功与被吊销的时间线（仅 WorkBuddy）。用来区分「刚换来的令牌被外部作废」与「我们复用了旧令牌」；只读本机台账，不触发任何上游请求。",
+  "settings.credentialHealth.intro": "近 {days} 天每次换取新凭据成功与被吊销的时间线（仅 WorkBuddy）。用来区分「刚换来的令牌被外部作废」与「我们复用了旧令牌」；只读本机台账，不触发任何上游请求。",
   "settings.credentialHealth.rangeDays": "近 {days} 天",
-  "settings.credentialHealth.refresh": "刷新",
+  "settings.credentialHealth.refresh": "重新读取凭据事件记录",
   "settings.credentialHealth.loading": "正在读取凭据台账…",
   "settings.credentialHealth.loadFail": "读取凭据台账失败",
-  "settings.credentialHealth.empty": "近 {days} 天没有刷新或吊销记录。",
-  "settings.credentialHealth.totals":
-    "账号 {accounts} · 刷新 {refreshes} · 吊销 {revocations} · 刷新后 24h 内 {within24h}",
-  "settings.credentialHealth.suspiciousHint":
-    "有 {count} 个账号出现「刚刷新就被吊销」—— 优先怀疑上游风控或多设备竞争，而不是本机令牌复用。",
+  "settings.credentialHealth.empty": "近 {days} 天没有换取或吊销记录。",
+  "settings.credentialHealth.totals": "账号 {accounts} · 换取 {refreshes} · 吊销 {revocations} · 换取后 24h 内 {within24h}",
+  "settings.credentialHealth.suspiciousHint": "有 {count} 个账号出现「刚换取就被吊销」—— 优先怀疑上游风控或多设备竞争，而不是本机令牌复用。",
   "settings.credentialHealth.colAccount": "账号",
-  "settings.credentialHealth.colRefreshes": "刷新",
+  "settings.credentialHealth.colRefreshes": "换取新凭据",
   "settings.credentialHealth.colRevocations": "吊销",
   "settings.credentialHealth.colWithin24h": "24h 内",
   "settings.credentialHealth.colVerdict": "归因",
@@ -477,7 +474,7 @@ export const zh = {
   "settings.credentialHealth.verdictExternal": "外部吊销",
   "settings.credentialHealth.verdictReuse": "疑似复用",
   "settings.credentialHealth.verdictUnknown": "无法归因",
-  "settings.credentialHealth.lastRefresh": "刷新：{time}",
+  "settings.credentialHealth.lastRefresh": "换取：{time}",
   "settings.credentialHealth.lastRevoke": "吊销：{time}",
   "settings.credentialHealth.lastRevokeReason": "吊销原因：{reason}",
 
@@ -496,9 +493,9 @@ export const zh = {
   "settings.runtimeLog.searchPlaceholder": "搜索来源或内容…",
   "settings.runtimeLog.search": "筛选",
   "settings.runtimeLog.reset": "重置",
-  "settings.runtimeLog.autoRefresh": "自动刷新",
-  "settings.runtimeLog.autoRefreshAria": "自动刷新运行日志",
-  "settings.runtimeLog.refresh": "刷新",
+  "settings.runtimeLog.autoRefresh": "自动读取",
+  "settings.runtimeLog.autoRefreshAria": "自动读取运行日志",
+  "settings.runtimeLog.refresh": "重新读取运行日志",
   "settings.runtimeLog.copy": "复制",
   "settings.runtimeLog.openDir": "打开目录",
   "settings.runtimeLog.openDirFailed": "打开日志目录失败",
@@ -529,7 +526,7 @@ export const zh = {
   "appSettings.scopeVisibility.onlyOneLeft": "只剩一个作用域可见——不能再隐藏更多",
 
   // ---- 积分自动刷新（app-settings.tsx；issue #133 复核 §3：打上游默认关）----
-  "appSettings.creditAutoRefresh.groupTitle": "积分自动刷新",
+  "appSettings.creditAutoRefresh.groupTitle": "积分自动查询",
   "appSettings.creditAutoRefresh.upstreamLabel": "自动向官方查询",
   "appSettings.creditAutoRefresh.upstreamDesc":
     "开启后每约 10 分钟向官方查询一次余额与用量。这是真的上游请求，默认关闭 —— 关闭时只在打开页面或手动点击时更新。",

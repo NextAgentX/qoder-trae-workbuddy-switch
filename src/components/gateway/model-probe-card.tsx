@@ -96,16 +96,16 @@ export function focusProbeModel(modelId: string): void {
 /** 状态 → 单元格底色 + 边框（颜色 + 图标双编码，色盲可用）。 */
 function stateCellClass(state: ModelProbeState | "unknown", kind: "probed" | "passive" | "unknown"): string {
   const tone: Record<string, string> = {
-    ok: "border-success/60 bg-success/24",
-    rate_limited_model: "border-warning/60 bg-warning/28",
-    rate_limited_account: "border-destructive/58 bg-destructive/26",
-    model_blocked: "border-destructive/58 bg-destructive/26",
-    auth_dead: "border-destructive/58 bg-destructive/26",
-    model_unavailable: "border-destructive/58 bg-destructive/26",
-    no_credits: "border-warning/40 bg-warning/16",
-    upstream_error: "border-warning/40 bg-warning/16",
-    upstream_queued: "border-warning/40 bg-warning/16",
-    transport_error: "border-warning/40 bg-warning/16",
+    ok: "border-success-60 bg-success-24",
+    rate_limited_model: "border-warning-60 bg-warning-28",
+    rate_limited_account: "border-destructive-58 bg-destructive-26",
+    model_blocked: "border-destructive-58 bg-destructive-26",
+    auth_dead: "border-destructive-58 bg-destructive-26",
+    model_unavailable: "border-destructive-58 bg-destructive-26",
+    no_credits: "border-warning-40 bg-warning-16",
+    upstream_error: "border-warning-40 bg-warning-16",
+    upstream_queued: "border-warning-40 bg-warning-16",
+    transport_error: "border-warning-40 bg-warning-16",
     skipped: "border-border bg-muted",
     unknown: "border-border bg-muted",
   };
@@ -682,7 +682,7 @@ function StepHeader(props: {
 }) {
   return (
     <div className="mb-2.5 flex items-center gap-2.5 text-[12.5px]">
-      <span className="grid size-[18px] shrink-0 place-items-center rounded-full bg-primary/18 text-[10.5px] font-semibold text-primary">
+      <span className="grid size-[18px] shrink-0 place-items-center rounded-full bg-primary-18 text-[10.5px] font-semibold text-primary">
         {props.n}
       </span>
       <b className="font-medium">{props.title}</b>
@@ -718,7 +718,7 @@ function PickGrid(props: {
             className={cn(
               "flex min-w-0 items-center gap-2.5 rounded-[9px] border px-2.5 py-2 text-left text-[12.5px] transition-colors",
               on
-                ? "border-primary/45 bg-primary/10 text-foreground"
+                ? "border-primary-45 bg-primary-10 text-foreground"
                 : "border-border text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground",
             )}
           >
@@ -991,7 +991,7 @@ function DoneBody(props: {
       {/* 空态横幅（§5.3）：全 ok / 全 skipped 各一条。 */}
       {allOk && (
         <p
-          className="mb-2.5 rounded-[8px] border border-success/40 bg-success/16 px-3 py-2 text-xs text-success"
+          className="mb-2.5 rounded-[8px] border border-success-40 bg-success-16 px-3 py-2 text-xs text-success"
           data-act="gw-probe-all-ok"
         >
           {t("shared.gateway.probe.emptyAllOk")}
@@ -1220,16 +1220,16 @@ function MatrixCell(props: {
 
 /* ── 统计点色（与矩阵/图例同色系） ── */
 const STAT_DOT: Record<string, string> = {
-  ok: "bg-success/50",
-  rate_limited_model: "bg-warning/60",
-  rate_limited_account: "bg-destructive/55",
-  model_blocked: "bg-destructive/55",
-  auth_dead: "bg-destructive/55",
-  model_unavailable: "bg-destructive/55",
-  no_credits: "bg-warning/35",
-  upstream_error: "bg-warning/35",
-  upstream_queued: "bg-warning/35",
-  transport_error: "bg-warning/35",
+  ok: "bg-success-50",
+  rate_limited_model: "bg-warning-60",
+  rate_limited_account: "bg-destructive-55",
+  model_blocked: "bg-destructive-55",
+  auth_dead: "bg-destructive-55",
+  model_unavailable: "bg-destructive-55",
+  no_credits: "bg-warning-35",
+  upstream_error: "bg-warning-35",
+  upstream_queued: "bg-warning-35",
+  transport_error: "bg-warning-35",
   skipped: "bg-muted",
   unknown: "bg-muted",
 };

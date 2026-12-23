@@ -63,7 +63,7 @@ export function ReleaseNotesView({ notes, current }: ReleaseNotesViewProps) {
         <div
           role="alert"
           data-release-notes="breaking"
-          className="rounded-xl border border-warning/35 bg-warning/[0.09] p-3"
+          className="rounded-xl border border-warning-35 bg-warning/[0.09] p-3"
         >
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-warning">
             <TriangleAlert className="size-3.5 shrink-0 self-center" aria-hidden="true" />

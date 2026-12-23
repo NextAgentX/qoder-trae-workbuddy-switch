@@ -208,8 +208,8 @@ export function LinkedSessionWorkspace({ client, onClientChange }: {
         <nav className="flex items-center justify-between gap-2" aria-label={t("sessions.workbench.pagination")}>
           <p className="text-xs text-muted-foreground">{t("sessions.workbench.range", { first: start + 1, last: Math.min(start + PAGE_SIZE, filtered.length), count: filtered.length })}</p>
           <div className="flex gap-2">
-            <Button variant="outline" size="icon" disabled={pageIndex === 1} onClick={() => setPage(pageIndex - 1)} aria-label={t("sessions.workbench.previous")}><ChevronLeft /></Button>
-            <Button variant="outline" size="icon" disabled={pageIndex === pages} onClick={() => setPage(pageIndex + 1)} aria-label={t("sessions.workbench.next")}><ChevronRight /></Button>
+            <Button variant="outline" size="icon" disabled={pageIndex === 1} onClick={() => setPage(pageIndex - 1)} aria-label={t("sessions.workbench.previous")} title={t("sessions.workbench.previous")}><ChevronLeft /></Button>
+            <Button variant="outline" size="icon" disabled={pageIndex === pages} onClick={() => setPage(pageIndex + 1)} aria-label={t("sessions.workbench.next")} title={t("sessions.workbench.next")}><ChevronRight /></Button>
           </div>
         </nav>
       ) : null}

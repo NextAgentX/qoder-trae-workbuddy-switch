@@ -337,7 +337,7 @@ export function TraeModelList({
                   title={t("trae.gateway.models.programTip", { label: source.label })}
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs outline-none transition-colors",
-                    "focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "focus-visible:ring-2 focus-visible:ring-ring-50",
                     selected
                       ? "bg-background font-medium text-foreground shadow-sm"
                       : "text-muted-foreground hover:bg-background/60 hover:text-foreground",
@@ -495,7 +495,7 @@ export function TraeModelList({
                     free={free}
                     extra={
                       discount && !free ? (
-                        <span className="rounded bg-warning/15 px-1 py-0.5 text-warning">
+                        <span className="rounded bg-warning-15 px-1 py-0.5 text-warning">
                           {discount}
                         </span>
                       ) : null

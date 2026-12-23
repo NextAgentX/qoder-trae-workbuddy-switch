@@ -233,7 +233,7 @@ export function RequestLog({ className }: { className?: string }) {
                         <TooltipTrigger asChild>
                           <button
                             type="button"
-                            className="cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                            className="cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-40"
                           >
                             {t("wbStats.gateway.log.col.credit")}
                           </button>
@@ -388,9 +388,9 @@ function LogDetail({ entry }: { entry: GatewayLogEntry }) {
         </dl>
 
         {entry.error ? (
-          <div className="mt-2.5 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2">
+          <div className="mt-2.5 rounded-md border border-destructive-30 bg-destructive-5 px-3 py-2">
             <p className="text-[11px] font-medium text-destructive">{t("wbStats.gateway.log.detailError")}</p>
-            <p className="mt-1 break-words font-mono text-[11.5px] leading-5 text-destructive/90">
+            <p className="mt-1 break-words font-mono text-[11.5px] leading-5 text-destructive-90">
               {entry.error}
             </p>
           </div>

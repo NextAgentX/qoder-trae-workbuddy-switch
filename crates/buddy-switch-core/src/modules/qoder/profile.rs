@@ -529,7 +529,7 @@ fn local_credential_invalid_reason(account: &RawAccount) -> Option<&'static str>
     if has_refresh || has_pat {
         return None;
     }
-    Some("访问令牌已过期，且没有可用的刷新令牌")
+    Some("访问令牌已过期，且没有可用的 refresh_token")
 }
 
 /// 由 PAT 构造一条账号记录（**纯本地**，不访问上游）。

@@ -356,7 +356,7 @@ pub fn record_refresh_success(
         new_rt_fp,
         now_ms(),
     ) {
-        crate::modules::runtime_log::warn("credential", format!("记录刷新成功失败: {error}"));
+        crate::modules::runtime_log::warn("credential", format!("记录凭据续期结果失败: {error}"));
     }
 }
 

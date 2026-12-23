@@ -1,7 +1,7 @@
 /** 概览工作台（PLAN §3.9 / P3 新增）。 */
 export const zh = {
   "wbOverview.title": "概览",
-  "wbOverview.refresh": "刷新",
+  "wbOverview.refresh": "重新读取概览",
 
   "wbOverview.pendingTitle": "待处理",
   "wbOverview.pending.count": "{n} 项",

@@ -375,7 +375,7 @@ export function ExtSessionDrawer({
               ) : null}
 
               {failures.length > 0 ? (
-                <div className="mt-3 rounded-[10px] border border-destructive/40 bg-destructive/5 p-3">
+                <div className="mt-3 rounded-[10px] border border-destructive-40 bg-destructive-5 p-3">
                   <b className="text-[12px] text-destructive">
                     {t("sessions.ext.failed", { count: failures.length })}
                   </b>

@@ -391,7 +391,7 @@ export function QoderAccountMenu({
         <DropdownMenuSeparator />
         {/* 删除是**危险动作**（虽可恢复，但会移出账号库）⇒ 落到页面统一弹确认。 */}
         <DropdownMenuItem
-          className="text-destructive focus:bg-destructive/5 focus:text-destructive"
+          className="text-destructive focus:bg-destructive-5 focus:text-destructive"
           onSelect={() => onDelete?.(account)}
         >
           <Trash2 />
@@ -767,7 +767,7 @@ export function QoderAccountCard({
                   className={cn(
                     "rounded-md border px-1.5 py-[2px] text-[11px] transition-colors",
                     active
-                      ? "border-primary/40 bg-primary/10 font-medium text-foreground"
+                      ? "border-primary-40 bg-primary-10 font-medium text-foreground"
                       : ready && onSwitch && !switchBusy
                         ? "border-border text-muted-foreground hover:border-border-strong hover:text-foreground"
                         : "border-dashed border-border text-muted-foreground/60",

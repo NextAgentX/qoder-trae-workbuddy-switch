@@ -282,7 +282,7 @@ export function TraeClientImport({
 
         {/* 后端读失败：先说结论，再给原因（`not_plaintext` / `unrecognized` / `no_usage` 各自不同）。 */}
         {readError ? (
-          <div className="space-y-1 rounded-[9px] border border-destructive/30 bg-destructive/5 px-3 py-2">
+          <div className="space-y-1 rounded-[9px] border border-destructive-30 bg-destructive-5 px-3 py-2">
             <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-destructive">
               <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
               {t("trae.stats.token.client.loadFailed")}
@@ -431,7 +431,7 @@ export function TraeClientImport({
           </p>
         ) : null}
         {vaultError ? (
-          <div className="space-y-1 rounded-[9px] border border-destructive/30 bg-destructive/5 px-3 py-2">
+          <div className="space-y-1 rounded-[9px] border border-destructive-30 bg-destructive-5 px-3 py-2">
             <p className="flex items-start gap-1.5 text-[12.5px] font-medium text-destructive">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
               <span className="break-all">{vaultErrorCopy(vaultError).title}</span>

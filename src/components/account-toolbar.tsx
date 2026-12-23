@@ -132,7 +132,7 @@ export function AccountToolbar({
             图标与输入**同处一个 32px 高的字段**里（`gap:6px` + `padding:0 10px`），
             不是「把图标绝对定位、再给输入框留 `pl-8`」——后者左内边距是 32px，
             比原型的 10+14+6=30px 多 2px，且图标与文字不在同一条基线上。 */}
-        <label className="flex h-8 min-w-[180px] flex-1 items-center gap-1.5 rounded-[9px] border border-border bg-card-2 px-2.5 text-muted-foreground focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20">
+        <label className="flex h-8 min-w-[180px] flex-1 items-center gap-1.5 rounded-[9px] border border-border bg-card-2 px-2.5 text-muted-foreground focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring-20">
           <Search className="size-3.5 shrink-0" aria-hidden="true" />
           <Input
             ref={searchInputRef}
@@ -251,6 +251,7 @@ export function AccountToolbar({
                     className="size-[34px] rounded-lg"
                     onClick={onOpenRecycleBin}
                     aria-label={t("recycleBin.title")}
+                    title={t("recycleBin.title")}
                   >
                     <Trash2 />
                   </Button>

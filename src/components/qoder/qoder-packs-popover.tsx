@@ -224,7 +224,7 @@ export function QoderPacksPopover({
                       <div
                         className={cn(
                           "h-full rounded-full",
-                          expiringSoon ? "bg-warning/80" : "bg-primary/75",
+                          expiringSoon ? "bg-warning-80" : "bg-primary-75",
                         )}
                         style={{ width: `${ratio}%` }}
                       />

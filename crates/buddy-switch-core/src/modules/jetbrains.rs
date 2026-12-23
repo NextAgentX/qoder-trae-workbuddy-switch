@@ -889,7 +889,7 @@ fn filter_targets_by_selection(
         .collect();
     if filtered.is_empty() {
         return Err(format!(
-            "所选 JetBrains IDE（{}）均未安装 CodeBuddy 插件，请刷新状态后重试。",
+            "所选 JetBrains IDE（{}）均未安装 CodeBuddy 插件，请重新检测状态后重试。",
             selected.join("、")
         ));
     }

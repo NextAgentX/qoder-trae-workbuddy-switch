@@ -79,7 +79,7 @@ const LEVEL_OPTIONS: { value: RuntimeLogLevel | "all"; labelKey: TranslationKey 
 
 /** 级别的视觉标记（**颜色 + 文字**双编码：不靠颜色单独传意，色盲可用）。 */
 const LEVEL_STYLE: Record<RuntimeLogLevel, { text: string; badge: string }> = {
-  error: { text: "text-destructive", badge: "bg-destructive/12 text-destructive" },
+  error: { text: "text-destructive", badge: "bg-destructive-12 text-destructive" },
   warn: { text: "text-amber-600 dark:text-amber-500", badge: "bg-amber-500/12 text-amber-600 dark:text-amber-500" },
   info: { text: "text-muted-foreground", badge: "bg-muted text-muted-foreground" },
   debug: { text: "text-muted-foreground/70", badge: "bg-muted/60 text-muted-foreground/80" },

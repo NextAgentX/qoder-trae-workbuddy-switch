@@ -92,7 +92,7 @@ async fn select_catalog_account(
     })
     .ok_or_else(|| {
         GatewayError::BadRequest(
-            "当前区域的账号池没有可用于刷新模型的凭据，请在「网关 → 账号池」检查账号状态或重新扫码授权"
+            "当前区域的账号池没有可用于重新获取模型列表的凭据，请在「网关 → 账号池」检查账号状态或重新扫码授权"
                 .into(),
         )
     })

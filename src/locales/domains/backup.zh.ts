@@ -13,20 +13,18 @@
 export const zh = {
   // ---- 导出 ----
   "backup.export.title": "导出备份",
-  "backup.export.intro":
-    "一次覆盖全部作用域。默认不含凭据 —— 文件里不会出现任何 token 字段。",
+  "backup.export.intro": "一次覆盖全部作用域。默认不含凭据 —— 文件里不会出现任何凭据字段。",
   "backup.export.scopeAria": "全选 {scope}",
   "backup.export.partAria": "{scope} 的{part}",
   "backup.export.part.accounts": "账号",
   "backup.export.part.config": "配置",
   "backup.export.part.gateway": "网关",
-  "backup.export.credsLabel": "包含登录凭据（token）",
+  "backup.export.credsLabel": "包含登录凭据（access_token / refresh_token）",
   "backup.export.credsDesc": "开启后文件可被他人直接用来登录你的账号",
   "backup.export.credsWarning":
     "文件将包含明文凭据，请只保存在可信位置，不要通过聊天工具发送。",
   "backup.export.credsConfirmTitle": "确认导出含凭据的备份？",
-  "backup.export.credsConfirmBody":
-    "文件将包含明文 token，任何拿到文件的人都能直接登录你的账号。请只保存在可信位置。",
+  "backup.export.credsConfirmBody": "文件将包含明文登录凭据，任何拿到文件的人都能直接登录你的账号。请只保存在可信位置。",
   "backup.export.credsConfirmOk": "仍然导出",
   "backup.export.credsConfirmCancel": "取消",
   "backup.export.estimate":
@@ -96,5 +94,5 @@ export const zh = {
   "backup.auto.loadFailed": "加载失败",
   "backup.auto.restored": "已从备份恢复",
   "backup.auto.restoreFailed": "恢复失败",
-  "backup.auto.refresh": "刷新",
+  "backup.auto.refresh": "重新读取自动备份列表",
 } as const;

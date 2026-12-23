@@ -133,7 +133,7 @@ export function CodebuddyCliCard() {
   /* ── 状态条：先回答「我现在是什么状态 / 生效了吗」 ── */
   const strip = conflict ? (
     <div
-      className="flex items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-3"
+      className="flex items-center gap-3 rounded-xl border border-warning-40 bg-warning-10 px-3.5 py-3"
       role="status"
     >
       <div className="min-w-0 flex-1">
@@ -152,7 +152,7 @@ export function CodebuddyCliCard() {
     <div
       className={cn(
         "flex items-center gap-3 rounded-xl border px-3.5 py-3",
-        gateway ? "border-primary/40 bg-primary/5" : "border-success/40 bg-success/5",
+        gateway ? "border-primary-40 bg-primary-5" : "border-success-40 bg-success-5",
       )}
       role="status"
     >
@@ -167,11 +167,11 @@ export function CodebuddyCliCard() {
         </p>
       </div>
       {pendingRestart ? (
-        <Badge variant="outline" className="border-warning/40 text-warning" title={t("wbSettings.cli.pendingRestartTip")}>
+        <Badge variant="outline" className="border-warning-40 text-warning" title={t("wbSettings.cli.pendingRestartTip")}>
           {t("wbSettings.cli.pendingRestart")}
         </Badge>
       ) : (
-        <Badge variant="outline" className="border-success/40 text-success">
+        <Badge variant="outline" className="border-success-40 text-success">
           {t("wbSettings.cli.effective")}
         </Badge>
       )}
@@ -187,7 +187,7 @@ export function CodebuddyCliCard() {
         key={mode}
         className={cn(
           "flex flex-col rounded-xl border p-3.5 transition-colors",
-          on ? "border-primary/50 bg-primary/5" : "border-border bg-muted/30",
+          on ? "border-primary-50 bg-primary-5" : "border-border bg-muted/30",
           blocked && "opacity-60",
         )}
         data-mode-card={mode}
@@ -212,7 +212,7 @@ export function CodebuddyCliCard() {
             </p>
           </div>
           {on ? (
-            <Badge variant="outline" className="shrink-0 border-success/40 text-success">
+            <Badge variant="outline" className="shrink-0 border-success-40 text-success">
               {t("wbSettings.cli.current")}
             </Badge>
           ) : null}
@@ -314,7 +314,7 @@ export function CodebuddyCliCard() {
                     {t("wbSettings.cli.rotateDescGateway")}
                   </p>
                 </div>
-                <Badge variant="outline" className="border-warning/40 text-warning">
+                <Badge variant="outline" className="border-warning-40 text-warning">
                   {t("wbSettings.cli.rotateOff")}
                 </Badge>
               </div>
@@ -333,8 +333,8 @@ export function CodebuddyCliCard() {
           className={cn(
             "rounded-lg border px-3 py-2 text-[11.5px]",
             notice.tone === "ok"
-              ? "border-success/40 bg-success/10 text-success"
-              : "border-destructive/40 bg-destructive/10 text-destructive",
+              ? "border-success-40 bg-success-10 text-success"
+              : "border-destructive-40 bg-destructive-10 text-destructive",
           )}
           role="status"
         >
@@ -370,7 +370,7 @@ export function CodebuddyCliCard() {
                 : t("wbSettings.cli.wizardDirectCost3")}
             </li>
           </ul>
-          <p className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[11.5px] leading-relaxed">
+          <p className="rounded-lg border border-warning-40 bg-warning-10 px-3 py-2 text-[11.5px] leading-relaxed">
             {t("wbSettings.cli.wizardRestart")}
             {wizard === "gateway" ? <span className="mt-1 block">{t("wbSettings.cli.wizardTokenKept")}</span> : null}
           </p>

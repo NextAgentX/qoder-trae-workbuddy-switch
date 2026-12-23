@@ -1,4 +1,5 @@
-import { Ban, Check, CircleCheck, Coins, Loader2, Pause, PlaneTakeoff, QrCode, RefreshCw } from "lucide-react";
+import type { ReactNode } from "react";
+import { Ban, Check, CircleCheck, Coins, Loader2, Pause, PlaneTakeoff, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 // P0 · 程序位表（含「计划新增 / 尚未支持」态）—— 展示侧镜像，与后端 `programs.rs` 逐字对齐。
@@ -69,9 +70,9 @@ const PLANNED_PROGRAM_CLASS = "cursor-not-allowed border-dashed opacity-50";
  *
  * ## 历史：曾试过「语义色 + `/15`」，已废弃
  *
- * 最早两条写作 `bg-success/15 text-success` / `bg-warning/15 text-warning`，
+ * 最早两条写作 `bg-success-15 text-success` / `bg-warning-15 text-warning`，
  * 依赖 `--success` / `--warning` 跟明暗主题走。实测（oklch → sRGB → WCAG）：
- * 亮色主题下 `text-success` 压在 `bg-success/15` 上仅 **3.11:1**、`text-warning` **3.17:1**，
+ * 亮色主题下 `text-success` 压在 `bg-success-15` 上仅 **3.11:1**、`text-warning` **3.17:1**，
  * 都低于 AA 4.5:1 ⇒ 头像首字（12.5px/640）读不清。**这一条教训仍然成立**：
  * 不要用「语义色 + 低透明度底」承载小字号文字。
  *
@@ -500,7 +501,7 @@ function ProductCurrentState({
       className={cn(
         /* 不用硬编码的 `inset 0 1px 0 rgba(255,255,255,.8)`：深色下那是一条刺眼的白线
            （原型 `.prog.on` 只有底色 + 描边，无内阴影）。 */
-        "inline-flex items-center justify-center border border-primary/40 bg-primary/18 text-primary font-semibold",
+        "inline-flex items-center justify-center border border-primary-40 bg-primary-18 text-primary font-semibold",
         /* ⚠️ 与程序位**同一 footprint**（原型 `.prog` 26px / 圆角 8px / `gap:4px`）。
            内容 = `✓ + 短名`（原型 `.prog.on` 逐字一致，**没有产品图标**）。 */
         "h-[26px] gap-1 rounded-[8px] px-2 text-[11px]",
@@ -777,6 +778,48 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
     <Badge variant="success" className={chipClass}><CircleCheck /> {t("wbAccounts.card.checkedIn")}</Badge>
   ) : null;
 
+  /* #340：网页登录态托管摘要（仅国内版已绑定时展示；绝不展示 cookie / UA）。 */
+  const webSession = account.webSession;
+  let webSessionChip: ReactNode = null;
+  if (
+    webSession?.bound &&
+    webSession.state !== "unbound" &&
+    webSession.state !== "unsupported"
+  ) {
+    const days = webSession.daysLeft;
+    let variant: "success" | "warning" | "destructive" = "success";
+    let label = t("wbAccounts.webSession.card.valid");
+    if (webSession.state === "expired") {
+      variant = "destructive";
+      label = t("wbAccounts.webSession.card.expired");
+    } else if (webSession.state === "error") {
+      variant = "warning";
+      label = t("wbAccounts.webSession.card.error");
+    } else if (days != null && days <= 0) {
+      variant = "warning";
+      label = t("wbAccounts.webSession.card.today");
+    } else if (days != null) {
+      variant = days <= 1 || webSession.state === "expiring" ? "warning" : "success";
+      label =
+        days <= 1
+          ? t("wbAccounts.webSession.card.expiring")
+          : t("wbAccounts.webSession.card.daysLeft", { days });
+    } else if (webSession.state === "expiring") {
+      variant = "warning";
+      label = t("wbAccounts.webSession.card.expiring");
+    }
+    webSessionChip = (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge variant={variant} className={chipClass} title={webSession.lastError ?? undefined}>
+            <ShieldCheck /> {label}
+          </Badge>
+        </TooltipTrigger>
+        <TooltipContent side="top">{t("wbAccounts.webSession.card.hint")}</TooltipContent>
+      </Tooltip>
+    );
+  }
+
   const statusChips = (
     <>
       {/* 顺序照原型 `.acct-chips`（`buddy-switch-prototype.html:2505-2508`）：
@@ -787,6 +830,7 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
         </Badge>
       )}
       {statusChip}
+      {webSessionChip}
       {account.automationPausedAt != null && (
         <Badge
           variant="outline"
@@ -968,7 +1012,7 @@ const workbuddyControl = workbuddyActive ? (
           title={t("wbAccounts.card.currentPlugin", { client: label })}
           className={cn(
             /* 与 `ProductCurrentState` 同一口径（同底色/描边，去掉了硬编码内阴影）。 */
-            "inline-flex items-center justify-center border border-primary/40 bg-primary/18 text-primary font-semibold",
+            "inline-flex items-center justify-center border border-primary-40 bg-primary-18 text-primary font-semibold",
             /* 与 `ProductCurrentState` 同一口径：26px / 圆角 8px。 */
             "h-[26px] gap-1 rounded-[8px] px-2 text-[11px]",
           )}
@@ -1182,7 +1226,7 @@ const workbuddyControl = workbuddyActive ? (
       ) : null}
       {/* ★ 原型 `.acct-top`（`buddy-switch-prototype.html:326`）：
          `display:flex; align-items:center; gap:10px` —— **就是一行**，且**没有底色**。
-         ⚠️ 2026-10-10：删掉了原先那条头部底色带（`bg-primary/5` / `bg-muted/30`）与幽灵水印。
+         ⚠️ 2026-10-10：删掉了原先那条头部底色带（`bg-primary-5` / `bg-muted/30`）与幽灵水印。
          原型 `.acct-top` 是**透明的**，整张卡一个底色；那条底色带把它变成了一条「页眉」，
          还让卡片看起来被切成了两半。 */}
       <header className="flex items-center gap-2.5">

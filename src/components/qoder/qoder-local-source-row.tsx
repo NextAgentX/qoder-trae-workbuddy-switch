@@ -41,7 +41,7 @@ export function QoderLocalSourceRow({ source }: { source: QoderLocalSource }) {
       <Badge
         className={`border-0 px-[7px] ${
           tone === "ok"
-            ? "bg-primary/15 text-primary"
+            ? "bg-primary-15 text-primary"
             : tone === "warn"
               ? "bg-[var(--warning)]/15 text-[var(--warning)]"
               : ""

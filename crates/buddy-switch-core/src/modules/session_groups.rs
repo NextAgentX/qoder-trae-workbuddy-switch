@@ -861,7 +861,7 @@ pub fn add_member(
         .iter()
         .find(|member| member.member_id == source_member_id && member.state == MemberState::Active)
         .cloned()
-        .ok_or_else(|| "来源成员已失效，请刷新会话组后重试".to_string())?;
+        .ok_or_else(|| "来源成员已失效，请重新读取会话组后重试".to_string())?;
     if member_matches_account(client, &group, &source, &target) {
         return Err("目标账号已是该会话组成员".to_string());
     }
@@ -916,7 +916,7 @@ pub fn add_member(
                 .find(|candidate| {
                     candidate.id == group_id && group_is_in_scope(client, scope, candidate)
                 })
-                .ok_or_else(|| "会话关联组已变化，请刷新后重试".to_string())?;
+                .ok_or_else(|| "会话关联组已变化，请重新读取会话列表后重试".to_string())?;
             if current_group
                 .members
                 .iter()
@@ -946,7 +946,7 @@ pub fn add_member(
                 &source.uid,
                 &source.session_id,
             )
-            .ok_or_else(|| "来源会话索引已不存在，请刷新后重试".to_string())?;
+            .ok_or_else(|| "来源会话索引已不存在，请重新读取会话列表后重试".to_string())?;
             if !matches!(content, ContentState::Ready(_)) {
                 return Err("来源会话内容缺失或无法确认，不能复制".to_string());
             }
@@ -1302,7 +1302,7 @@ fn remove_member_in(
         .iter()
         .any(|member| member.member_id == member_id)
     {
-        return Err("成员不存在，请刷新后重试".to_string());
+        return Err("成员不存在，请重新读取会话列表后重试".to_string());
     }
     group.members.retain(|member| member.member_id != member_id);
     group
@@ -1414,7 +1414,7 @@ fn resolve_pair(
                 .is_none_or(|active| active.member_id != member.member_id)
         })
     {
-        return Err("账号对应多个会话成员，请刷新会话组后重试".to_string());
+        return Err("账号对应多个会话成员，请重新读取会话组后重试".to_string());
     }
     validate_target_compatibility(client, scope, &target_account)?;
     Ok(PairContext {
@@ -3073,7 +3073,7 @@ mod tests {
             super::remove_member_in(link_store, SessionClient::Workbuddy, None, "g-1", "nope")
         })
         .unwrap_err();
-        assert_eq!(missing_member, "成员不存在，请刷新后重试");
+        assert_eq!(missing_member, "成员不存在，请重新读取会话列表后重试");
 
         // 失败的读改写不得落盘，更不得推进 revision。
         let saved = store.store();

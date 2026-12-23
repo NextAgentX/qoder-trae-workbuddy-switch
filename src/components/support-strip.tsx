@@ -39,7 +39,7 @@ export function SupportStrip({ className }: { className?: string }) {
   return (
     <div
       data-support-strip
-      className={cn("rounded-xl border border-primary/25 bg-primary/5 p-3", className)}
+      className={cn("rounded-xl border border-primary-25 bg-primary-5 p-3", className)}
     >
       <div className="flex gap-3.5">
         {/* 两张码：与完整打赏弹窗共用 `DonateQrGrid`（大图 / 小图两档，唯一实现）。 */}
@@ -52,7 +52,7 @@ export function SupportStrip({ className }: { className?: string }) {
             <span className="truncate text-[13px] font-semibold text-foreground">
               {t("wbSettings.support.title")}
             </span>
-            <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+            <span className="shrink-0 rounded-full bg-primary-10 px-2 py-0.5 text-[10px] font-medium text-primary">
               {t("wbSettings.support.badge")}
             </span>
           </div>
@@ -63,7 +63,7 @@ export function SupportStrip({ className }: { className?: string }) {
             <button
               type="button"
               onClick={() => void openReleaseUrl(IFDIAN_URL)}
-              className="flex items-center gap-1.5 rounded-md border border-border bg-background/60 px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+              className="flex items-center gap-1.5 rounded-md border border-border bg-background/60 px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-primary-40 hover:text-foreground"
             >
               <Coffee className="size-3 shrink-0 text-rose-500" aria-hidden="true" />
               {t("wbSettings.donate.ifdianCta")}
@@ -72,7 +72,7 @@ export function SupportStrip({ className }: { className?: string }) {
             <button
               type="button"
               onClick={() => void openReleaseUrl(GITHUB_REPOSITORY_URL)}
-              className="flex items-center gap-1.5 rounded-md border border-border bg-background/60 px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+              className="flex items-center gap-1.5 rounded-md border border-border bg-background/60 px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-primary-40 hover:text-foreground"
             >
               <Star className="size-3 shrink-0 text-amber-500" aria-hidden="true" />
               {t("wbSettings.donate.starCta")}

@@ -240,7 +240,7 @@ export function CompanionApp() {
           {waitingCount > 0 ? (
             <span
               data-tauri-drag-region
-              className="rounded-full bg-warning/15 px-1.5 text-[10px] font-medium leading-4 text-warning"
+              className="rounded-full bg-warning-15 px-1.5 text-[10px] font-medium leading-4 text-warning"
             >
               {t("shared.companion.badge.waiting", { count: waitingCount })}
             </span>
@@ -253,6 +253,7 @@ export function CompanionApp() {
             size="icon"
             className="size-5 shrink-0"
             aria-label={t("shared.companion.close")}
+            title={t("shared.companion.close")}
             onClick={handleClose}
           >
             <X className="size-3" aria-hidden="true" />

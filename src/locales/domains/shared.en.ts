@@ -733,6 +733,7 @@ export const en = {
      that tile now uses `shared.detail.creditsExpiring` on all three platforms, leaving
      all four keys unreferenced. */
   "shared.drawer.close": "Close",
+  "shared.drawer.refreshMetric": "Re-query {label}",
   "shared.drawer.loading": "Loading details…",
   "shared.drawer.tab.overview": "Overview",
   "shared.drawer.tab.credits": "Credits",

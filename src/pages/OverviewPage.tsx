@@ -528,7 +528,7 @@ export default function OverviewPage() {
                   key={s}
                   type="button"
                   onClick={() => goScope(s)}
-                  className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring-40"
                 >
                   <ScopeMark
                     product={scopeParts(s).product}
@@ -557,7 +557,7 @@ export default function OverviewPage() {
                 <Badge
                   key={cap}
                   variant="outline"
-                  className="border-primary/30 bg-primary/15 font-normal text-primary"
+                  className="border-primary-30 bg-primary-15 font-normal text-primary"
                 >
                   {t(CAPABILITY_LABEL_KEY[cap])}
                 </Badge>
