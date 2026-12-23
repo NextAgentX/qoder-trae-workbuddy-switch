@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   BuddySwitch 一键打包 —— Windows NSIS 安装包（.exe）。
 
@@ -185,7 +185,8 @@ if ([System.IO.Directory]::Exists($distDir)) {
 Write-Host "      已核对：spike 工具未进入打包产物。" -ForegroundColor DarkGray
 
 # ---------------------------------------------------------------- 2. 版本戳
-# 版本号在**打包时从系统时间推导**（`<YYYY>.<M>.<DHHMM>`），不手工 bump，详见
+# 版本号在**打包时从系统时间推导**（2026 及以前 `<YYYY>.<M>.<DHHMM>`；2027 起
+# `<YYYYMMDD>.<HH>.<MM>`），不手工 bump，详见
 # scripts/stamp-version.mjs。必须早于 tauri build：tauri 从 package.json /
 # tauri.conf.json 取版本，而 4 个 crate 的 `env!("CARGO_PKG_VERSION")` 在编译期嵌入，
 # 漏掉任何一处都会出现「安装包版本 ≠ API 服务页显示版本」。

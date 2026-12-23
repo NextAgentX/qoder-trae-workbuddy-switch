@@ -241,7 +241,7 @@ jobs:
           echo "$DMGBUILD_VENV/bin" >> "$GITHUB_PATH"
 
       # 版本号唯一来源：tag 触发时 tag 是唯一真相；非 tag 触发按打包时刻生成
-      # <YYYY>.<M>.<DHHMM>（与本地打包同一份规则，见 scripts/stamp-version.mjs）。
+      # 2026 及以前 <YYYY>.<M>.<DHHMM>，2027 起 <YYYYMMDD>.<HH>.<MM>（与本地打包同一份规则，见 scripts/stamp-version.mjs）。
       #
       # ⚠️ 必须**不带 `--print`** 调用。`--print` 是 printOnly：只打印、不写入任何
       # 版本载体。只取一个变量而不落盘时，Tauri 会继续用仓库里 committed 的旧版本
@@ -357,7 +357,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # 版本号由 scripts/stamp-version.sh 统一推导（本地与 CI 同一份规则）。
-          # tag 触发时 tag 是唯一真相；非 tag 触发按打包时刻生成 <YYYY>.<M>.<DHHMM>。
+          # tag 触发时 tag 是唯一真相；非 tag 触发按打包时刻生成（2026 及以前
+          # <YYYY>.<M>.<DHHMM>，2027 起 <YYYYMMDD>.<HH>.<MM>）。
           # 注意必须是 3 段：Cargo 拒绝 4 段 semver（`2026.9.18.1214` 会编译失败）。
           # VER 由前面的 `Stamp version` 步骤写入 GITHUB_ENV，本步骤直接读 $VER。
           # ⚠️ 不要在这里「重新推导」：`stamp-version.sh --print` **只打印不写入**，

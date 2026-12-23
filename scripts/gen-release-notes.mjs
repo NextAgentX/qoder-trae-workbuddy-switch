@@ -322,27 +322,46 @@ function fallbackBody({ tag, prev, repo, reason }) {
 /**
  * 版本号 → 构建时间分量（`{ year, month, day, hour, minute }`）；不是版本形则 `null`。
  *
- * 形态是 `<YYYY>.<M>.<D><HH><MM>`（由 `scripts/stamp-version.mjs` 生成）：
- * **「日」不补零**（补零会让 patch 段以 `0` 开头，semver 直接拒收），
- * 「时 / 分」补零。于是 patch 段长度是 **5 或 6 位**，取决于当天是几号：
+ * 支持两代版本形态：
  *
- * ```text
- * 2026.12.11643    day=1  → patch="1"+"1643"
- * 2026.12.101643   day=10 → patch="10"+"1643"
- * ```
+ * **2026 年及以前**：`<YYYY>.<M>.<D><HH><MM>`（如 `2026.12.11643`、`2026.12.101643`）
+ *   - 「日」不补零，时 / 分补零；patch 段长度 5 或 6 位由「日」是 1 位还是 2 位决定：
+ *     `2026.12.11643` → day=1；`2026.12.101643` → day=10。
  *
- * ⚠️ 不能只认 6 位（历史实现正是 `\d{2}\d{4}`）：**每月 1–9 日构建的版本全部**
- * 会被静默拒收 —— `docs/releases/` 里这类说明因此进不了应用内「更早的版本」，
- * 发布时间也一并变成空（issue #284 第八节当时实测 18 篇，本仓现有二十余篇）。
- * 这类失败没有日志，只能靠这里收口。
+ * **2027 年起**：`<YYYYMMDD>.<HH>.<MM>`（如 `20270101.9.30`、`20271010.10.30`）
+ *   - 第一段固定 8 位 `YYYYMMDD`；第二段是小时、第三段是分钟（均不补零，
+ *     00:05 → `0.5`）。
  *
- * 若将来换成定长排布（issue #284 的方案 K / L），**只改这一个函数**即可。
+ * 解析不出来返回 `null`（调用方据此把非版本形文本挡在 history 之外）。
  */
 function parseVersionStamp(version) {
-  const match = String(version ?? "")
+  const raw = String(version ?? "")
     .trim()
-    .replace(/^v/, "")
-    .match(/^(\d{4})\.(\d{1,2})\.(\d{5,6})$/);
+    .replace(/^v/, "");
+
+  /* 2027 起新格式：8 位日期.小时.分钟（时、分不补零） */
+  const modern = raw.match(/^(\d{4})(\d{2})(\d{2})\.(0|[1-9]\d?)\.(0|[1-9]\d?)$/);
+  if (modern) {
+    const [, year, monthText, dayText, hourText, minuteText] = modern;
+    const month = Number.parseInt(monthText, 10);
+    const day = Number.parseInt(dayText, 10);
+    const hour = Number.parseInt(hourText, 10);
+    const minute = Number.parseInt(minuteText, 10);
+    const daysInMonth = new Date(Date.UTC(Number(year), month, 0)).getUTCDate();
+    const inRange =
+      month >= 1 &&
+      month <= 12 &&
+      day >= 1 &&
+      day <= daysInMonth &&
+      hour >= 0 &&
+      hour <= 23 &&
+      minute >= 0 &&
+      minute <= 59;
+    return inRange ? { year, month, day, hour, minute } : null;
+  }
+
+  /* 2026 年及以前旧格式 */
+  const match = raw.match(/^(\d{4})\.(\d{1,2})\.(\d{5,6})$/);
   if (!match) return null;
   const [, year, monthText, patch] = match;
   /* patch 的长度唯一决定「日」的位数：5 位 ⇒ 1 位日，6 位 ⇒ 2 位日。 */
