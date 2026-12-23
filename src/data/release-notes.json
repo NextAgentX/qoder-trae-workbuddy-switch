@@ -1,24 +1,52 @@
 {
-  "version": "2026.12.230031",
-  "publishedAt": "2026-12-23T00:31:00+08:00",
+  "version": "2026.12.231351",
+  "publishedAt": "2026-12-23T13:51:00+08:00",
   "sections": [
+    {
+      "title": "新功能",
+      "items": [
+        "codebuddy.cn 网页登录态托管与失效静默重登（#340）：账号详情 → 凭据新增「网页登录态」入口，可粘贴浏览器 Cookie 与 User-Agent 绑定（加密独立保存，不写入账号库与导出包；界面与日志不暴露 Cookie / UA / token）；账号卡片展示有效 / 即将过期 / 已过期状态。插件 refresh token 被上游以 12153 / 401 / 403 拒绝时，自动用网页会话按官方插件协议静默换发一套新 token 并清除 needs_relogin，不调用旧 refresh 接口；支持体检时用 _pre_auth_session 经 302 自动续出新的 session*、后台低频体检、单账号锁 / 全局串行 / 失败指数退避。自动静默重登遵守「暂停自动任务」，仅页面显式点击「用网页登录态恢复」可手动执行。",
+        "豆包 / Loomy / 商汤小浣熊每日签到与账号治理（#331）：三平台完整接入每日签到协议，统一调度与独立状态文件，支持手动签到、签到结果写入账本、账号卡片与外部平台页面展示，以及 Loomy / 小浣熊的签到能力标记。"
+      ]
+    },
     {
       "title": "问题修复",
       "items": [
-        "刚登录的账号随即弹出 401、「该账号的登录凭据被服务端拒绝」（#335）：WorkBuddy 上游对 refresh token 做一次性轮换 + 重用检测（reuse detection）—— 同一令牌族只要有一方提交了已被轮换过的旧 refresh token，整个族会被一次吊销（12153 invalid_grant）。本次补齐四处缺口：① 官方 WorkBuddy 客户端正在运行并登录同一账号时，Buddy Switch 的自动刷新在发请求前直接跳过，本轮不提交 refresh token（不再把客户端手里的活会话一起带死）；② 刚 OAuth 登录 / 从客户端导入的账号写入 refreshedAt，最小自动刷新间隔闸门立即生效，保活不会把全新的 refresh token 立刻再轮换一次；③ 回写官方客户端认证文件前比较凭据代次（expiresAt），旧代不再盖回新代；④ 回写认证文件时 refreshExpiresAt 取账号库最新值、refreshExpiresIn 按 refresh 生命周期正确计算。",
-        "开启「请求风控」后账号被暂停就再也恢复不了（#336）：因 401/403 被请求风控记为暂停的账号，此前连 token 刷新也被准入拦截挡住，重新登录 / 从客户端导入新凭据也不会清除暂停，卡片上一直挂着 account automation paused: …，只能手动去「网关 → 账号池」点「解除暂停」。现在换代的凭据入库成功（OAuth 重新登录、从客户端导入、粘贴新凭据、切走前回捕客户端登录态、回收站显式恢复覆盖）会自动清除该 uid 的暂停；同一枚已被拒的旧凭据重复导入不清除，避免「清暂停 → 立刻再 401 → 再暂停」来回抖动。",
-        "风控暂停提示改为可操作的中英双语（#336）：暂停账号的准入错误不再是内部英文 account automation paused: …，而是说明「该账号已被请求风控暂停（原因：…），去「网关 → 账号池」点「解除暂停」，或重新登录 / 从客户端导入新凭据后自动恢复」；并按界面语言显示 —— 中文界面显示中文原文，英文界面显示英文模板（新增错误码 risk.account_paused）。网页版（webui）的非 2xx 错误响应同样按语言本地化；网关回给外部 LLM 客户端（OpenAI / Anthropic 兼容接口）的错误体保持纯中文，不泄漏错误码结构尾。"
+        "macOS 12 上语义色徽章 / 按钮文字不可见（#333）：修复 Tailwind v4 opacity 降级分支使前景背景同色的问题，统一语义色文字与组件的对比度。",
+        "界面文案与纯图标按钮无障碍（#339）：将含糊的「刷新」「token」「降级」等文案改为具体表述，并为纯图标按钮补充悬浮说明与读屏标签。",
+        "Issue 模板标题提示（#338）：Bug / 功能请求模板标题只预填 [Bug] / [feat]，并在正文提示补充摘要，避免新用户提交只有标签的标题。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "新增回归测试：官方客户端运行时不轮换 refresh token、新登录 / 导入写入 refreshedAt、回写代次防降级、refreshExpiresAt 取值与 refreshExpiresIn 计算；换代凭据入库清除风控暂停、旧凭据重复导入不清除、回收站显式恢复清除暂停；暂停准入错误带 risk.account_paused + reason 参数可解码、网关剥掉结构尾；前端 error-code.test.ts 覆盖 zh / en 两种语言、缺参数回落与嵌套字段改写。",
-        "本地 cargo test -p buddy-switch-core --lib（2175 通过）、cargo test -p buddy-switch-core --test risk_control（8 通过）、cargo test -p buddy-switch-gateway --lib risk_controls（3 通过）、cargo check -p buddy-switch-core --lib / cargo check -p buddy-switch-gateway、cargo fmt --check、tsc --noEmit、前端单测（115 通过）、API 契约检查均通过。"
+        "Rust：cargo test -p buddy-switch-core web_session 17 项通过，external_platform_checkin 6 项通过；cargo check 覆盖 core lib、Web 服务端与 Tauri 桌面宿主。",
+        "前端：npm run build 全部通过（tsc --noEmit、API 契约、hooks / store / scope 等检查、16 个测试文件、Vite 构建）。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.230031",
+      "publishedAt": "2026-12-23T00:31:00+08:00",
+      "sections": [
+        {
+          "title": "问题修复",
+          "items": [
+            "刚登录的账号随即弹出 401、「该账号的登录凭据被服务端拒绝」（#335）：WorkBuddy 上游对 refresh token 做一次性轮换 + 重用检测（reuse detection）—— 同一令牌族只要有一方提交了已被轮换过的旧 refresh token，整个族会被一次吊销（12153 invalid_grant）。本次补齐四处缺口：① 官方 WorkBuddy 客户端正在运行并登录同一账号时，Buddy Switch 的自动刷新在发请求前直接跳过，本轮不提交 refresh token（不再把客户端手里的活会话一起带死）；② 刚 OAuth 登录 / 从客户端导入的账号写入 refreshedAt，最小自动刷新间隔闸门立即生效，保活不会把全新的 refresh token 立刻再轮换一次；③ 回写官方客户端认证文件前比较凭据代次（expiresAt），旧代不再盖回新代；④ 回写认证文件时 refreshExpiresAt 取账号库最新值、refreshExpiresIn 按 refresh 生命周期正确计算。",
+            "开启「请求风控」后账号被暂停就再也恢复不了（#336）：因 401/403 被请求风控记为暂停的账号，此前连 token 刷新也被准入拦截挡住，重新登录 / 从客户端导入新凭据也不会清除暂停，卡片上一直挂着 account automation paused: …，只能手动去「网关 → 账号池」点「解除暂停」。现在换代的凭据入库成功（OAuth 重新登录、从客户端导入、粘贴新凭据、切走前回捕客户端登录态、回收站显式恢复覆盖）会自动清除该 uid 的暂停；同一枚已被拒的旧凭据重复导入不清除，避免「清暂停 → 立刻再 401 → 再暂停」来回抖动。",
+            "风控暂停提示改为可操作的中英双语（#336）：暂停账号的准入错误不再是内部英文 account automation paused: …，而是说明「该账号已被请求风控暂停（原因：…），去「网关 → 账号池」点「解除暂停」，或重新登录 / 从客户端导入新凭据后自动恢复」；并按界面语言显示 —— 中文界面显示中文原文，英文界面显示英文模板（新增错误码 risk.account_paused）。网页版（webui）的非 2xx 错误响应同样按语言本地化；网关回给外部 LLM 客户端（OpenAI / Anthropic 兼容接口）的错误体保持纯中文，不泄漏错误码结构尾。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "新增回归测试：官方客户端运行时不轮换 refresh token、新登录 / 导入写入 refreshedAt、回写代次防降级、refreshExpiresAt 取值与 refreshExpiresIn 计算；换代凭据入库清除风控暂停、旧凭据重复导入不清除、回收站显式恢复清除暂停；暂停准入错误带 risk.account_paused + reason 参数可解码、网关剥掉结构尾；前端 error-code.test.ts 覆盖 zh / en 两种语言、缺参数回落与嵌套字段改写。",
+            "本地 cargo test -p buddy-switch-core --lib（2175 通过）、cargo test -p buddy-switch-core --test risk_control（8 通过）、cargo test -p buddy-switch-gateway --lib risk_controls（3 通过）、cargo check -p buddy-switch-core --lib / cargo check -p buddy-switch-gateway、cargo fmt --check、tsc --noEmit、前端单测（115 通过）、API 契约检查均通过。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.221952",
       "publishedAt": "2026-12-22T19:52:00+08:00",
