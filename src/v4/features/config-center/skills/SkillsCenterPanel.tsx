@@ -1,27 +1,38 @@
 /**
  * Skills 中心 —— 移植 cc-switch `SkillsPage` / `UnifiedSkillsPanel`。
  *
- * 三个子页签：已安装（14 客户端矩阵 + 更新检查 / 更新全部 + 重新同步 + 同步方式 + 未管理导入）/
- * 发现（仓库管理与发现安装）/ skills.sh（搜索与安装）；另支持从 ZIP 安装。
+ * 四个子页签：已安装（17 客户端矩阵 + 更新检查 / 更新全部 + 重新同步 + 同步方式 + 未管理导入 +
+ * 缺失记录清理）/ 发现（仓库管理与发现安装 + 私有仓库访问令牌）/ skills.sh（搜索与安装）/
+ * 备份与存储（卸载备份恢复与删除、本地元数据刷新、存储位置迁移）；另支持从 ZIP 安装。
  * 数据与写操作全部走 `skill_center_*` 真实命令；样式沿用本仓 v4 Rhea 体系。
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { asError } from "@/lib/api/client";
 import {
   skillCenterAddRepo,
+  skillCenterBackups,
   skillCenterCheckUpdates,
   skillCenterDelete,
+  skillCenterDeleteBackup,
+  skillCenterDeleteRepoToken,
   skillCenterDiscover,
   skillCenterImportUnmanaged,
   skillCenterInstall,
   skillCenterInstallSh,
   skillCenterInstallZip,
   skillCenterList,
+  skillCenterMigrateStorage,
+  skillCenterMissing,
+  skillCenterRefreshMetadata,
+  skillCenterRemoveMissing,
   skillCenterRemoveRepo,
+  skillCenterRepoTokens,
   skillCenterResync,
+  skillCenterRestoreBackup,
   skillCenterSearchSh,
+  skillCenterSetRepoToken,
   skillCenterSetSettings,
   skillCenterToggleApp,
   skillCenterToggleRepo,
@@ -30,9 +41,13 @@ import {
   type DiscoverableSkill,
   type McpAppKey,
   type McpApps,
+  type MigrationResult,
+  type RepoTokenList,
+  type SkillBackupEntry,
   type SkillDiscoveryResult,
   type SkillRepo,
   type SkillRepoFailure,
+  type SkillStorageLocation,
   type SkillSyncMethod,
   type SkillUpdateInfo,
   type SkillsShSearchResult,
@@ -55,9 +70,12 @@ const ALL_APP_KEYS: McpAppKey[] = [
   "kimi",
   "codebuddy",
   "mcode",
+  "hermes",
+  "workbuddy",
   "pi",
   "omp",
   "zcode",
+  "qoder",
 ];
 
 function appsFromKeys(keys: readonly string[]): McpApps {
@@ -66,7 +84,7 @@ function appsFromKeys(keys: readonly string[]): McpApps {
   return out;
 }
 
-type SkillTab = "installed" | "discover" | "sh";
+type SkillTab = "installed" | "discover" | "sh" | "backup";
 
 export function SkillsCenterPanel() {
   const view = useAsyncData(skillCenterList);
@@ -106,15 +124,63 @@ export function SkillsCenterPanel() {
   const [zipBusy, setZipBusy] = useState(false);
   const [zipResult, setZipResult] = useState<ZipInstallResult | null>(null);
 
+  // 备份 / 存储 / 缺失记录 / 仓库令牌
+  const [backups, setBackups] = useState<SkillBackupEntry[]>([]);
+  const [backupsLoading, setBackupsLoading] = useState(false);
+  const [backupBusy, setBackupBusy] = useState<string | null>(null);
+  const [missingIds, setMissingIds] = useState<string[]>([]);
+  const [removingMissing, setRemovingMissing] = useState(false);
+  const [migrating, setMigrating] = useState(false);
+  const [migrationResult, setMigrationResult] = useState<MigrationResult | null>(null);
+  const [refreshingMeta, setRefreshingMeta] = useState(false);
+  const [tokens, setTokens] = useState<RepoTokenList>({ hosts: [], secureStorage: false });
+  const [tokenHost, setTokenHost] = useState("github.com");
+  const [tokenValue, setTokenValue] = useState("");
+  const [tokenBusy, setTokenBusy] = useState(false);
+
   const skills = data?.skills ?? [];
   const appInfos = data?.appInfos ?? [];
   const repos = data?.repos ?? [];
   const unmanaged = data?.unmanaged ?? [];
   const syncMethod: SkillSyncMethod = data?.settings.syncMethod === "symlink" ? "symlink" : "copy";
+  const storageLocation: SkillStorageLocation =
+    data?.settings.storageLocation === "unified" ? "unified" : "cc_switch";
 
   const reload = useCallback(async () => {
     await view.reload();
   }, [view]);
+
+  useEffect(() => {
+    skillCenterMissing()
+      .then((ids) => setMissingIds(Array.isArray(ids) ? ids : []))
+      .catch(() => undefined);
+  }, [data]);
+
+  const loadBackups = useCallback(async () => {
+    setBackupsLoading(true);
+    try {
+      const list = await skillCenterBackups();
+      setBackups(Array.isArray(list) ? list : []);
+    } catch (e) {
+      toast(`读取备份失败：${asError(e)}`);
+    } finally {
+      setBackupsLoading(false);
+    }
+  }, []);
+
+  const loadTokens = useCallback(async () => {
+    try {
+      const list = await skillCenterRepoTokens();
+      setTokens({ hosts: list.hosts ?? [], secureStorage: Boolean(list.secureStorage) });
+    } catch {
+      // 令牌清单读取失败不挡仓库管理
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "backup") void loadBackups();
+    if (tab === "discover") void loadTokens();
+  }, [tab, loadBackups, loadTokens]);
 
   const installedIds = useMemo(() => new Set(skills.map((skill) => skill.id)), [skills]);
   const updateById = useMemo(() => {
@@ -432,6 +498,122 @@ export function SkillsCenterPanel() {
     setZipResult(null);
   }
 
+  // ─── 备份 / 存储 / 缺失记录 / 仓库令牌 动作 ──────────────────────────────────
+
+  async function handleRestoreBackup(entry: SkillBackupEntry) {
+    if (!window.confirm(`确认从备份恢复 Skill「${entry.skill.name}」？`)) return;
+    setBackupBusy(`restore:${entry.backupId}`);
+    try {
+      const restored = await skillCenterRestoreBackup(entry.backupId);
+      toast(`已恢复「${restored.name}」，到已安装矩阵勾选要启用的客户端`);
+      await reload();
+    } catch (e) {
+      toast(`恢复备份失败：${asError(e)}`);
+    } finally {
+      setBackupBusy(null);
+    }
+  }
+
+  async function handleDeleteBackup(entry: SkillBackupEntry) {
+    if (!window.confirm(`确认删除「${entry.skill.name}」的这份备份？`)) return;
+    setBackupBusy(`delete:${entry.backupId}`);
+    try {
+      await skillCenterDeleteBackup(entry.backupId);
+      toast("备份已删除");
+      await loadBackups();
+    } catch (e) {
+      toast(`删除备份失败：${asError(e)}`);
+    } finally {
+      setBackupBusy(null);
+    }
+  }
+
+  async function handleRemoveMissing() {
+    if (missingIds.length === 0) return;
+    if (!window.confirm(`确认移除 ${missingIds.length} 条主副本已缺失的 Skill 记录？客户端目录里的真实目录会保留。`)) return;
+    setRemovingMissing(true);
+    try {
+      const removed = await skillCenterRemoveMissing(missingIds);
+      toast(`已清理 ${removed.length} 条缺失记录`);
+      setMissingIds([]);
+      await reload();
+    } catch (e) {
+      toast(`清理缺失记录失败：${asError(e)}`);
+    } finally {
+      setRemovingMissing(false);
+    }
+  }
+
+  async function handleRefreshMetadata() {
+    setRefreshingMeta(true);
+    try {
+      const result = await skillCenterRefreshMetadata();
+      toast(result.refreshed > 0 ? `已刷新 ${result.refreshed} 个本地 Skill 的元数据` : "本地 Skill 元数据均为最新");
+      if (result.refreshed > 0) await reload();
+    } catch (e) {
+      toast(`刷新本地元数据失败：${asError(e)}`);
+    } finally {
+      setRefreshingMeta(false);
+    }
+  }
+
+  async function handleMigrateStorage(target: SkillStorageLocation) {
+    if (target === storageLocation || migrating) return;
+    const label = target === "unified" ? "统一目录（~/.agents/skills）" : "应用数据目录";
+    if (!window.confirm(`确认把 Skill 主副本迁移到${label}？`)) return;
+    setMigrating(true);
+    setMigrationResult(null);
+    try {
+      const result = await skillCenterMigrateStorage(target);
+      setMigrationResult(result);
+      if (result.errors.length > 0) {
+        toast(`迁移完成：成功 ${result.migratedCount} 个，${result.errors.length} 个失败`);
+      } else {
+        toast(`已迁移 ${result.migratedCount} 个 Skill（跳过 ${result.skippedCount} 个）`);
+      }
+      await reload();
+    } catch (e) {
+      toast(`迁移存储位置失败：${asError(e)}`);
+    } finally {
+      setMigrating(false);
+    }
+  }
+
+  async function handleSaveToken() {
+    const host = tokenHost.trim();
+    const token = tokenValue.trim();
+    if (!host || !token) {
+      toast("请填写仓库主机与访问令牌");
+      return;
+    }
+    setTokenBusy(true);
+    try {
+      const saved = await skillCenterSetRepoToken(host, token);
+      setTokenValue("");
+      setTokenHost(saved.host);
+      await loadTokens();
+      toast(`已保存 ${saved.host} 的访问令牌`);
+    } catch (e) {
+      toast(`保存访问令牌失败：${asError(e)}`);
+    } finally {
+      setTokenBusy(false);
+    }
+  }
+
+  async function handleDeleteToken(host: string) {
+    if (!window.confirm(`确认删除 ${host} 的访问令牌？`)) return;
+    setTokenBusy(true);
+    try {
+      await skillCenterDeleteRepoToken(host);
+      await loadTokens();
+      toast(`已删除 ${host} 的访问令牌`);
+    } catch (e) {
+      toast(`删除访问令牌失败：${asError(e)}`);
+    } finally {
+      setTokenBusy(false);
+    }
+  }
+
   const tabs = [
     { id: "installed", label: "已安装", badge: skills.length },
     {
@@ -440,6 +622,7 @@ export function SkillsCenterPanel() {
       badge: discovery ? discovery.skills.filter((item) => !installedIds.has(item.key)).length : undefined,
     },
     { id: "sh", label: "skills.sh" },
+    { id: "backup", label: "备份与存储", badge: backups.length || undefined },
   ];
 
   return (
@@ -522,6 +705,25 @@ export function SkillsCenterPanel() {
                 存储目录：{data?.storeDir ?? "…"}
               </span>
             </div>
+
+            {missingIds.length > 0 ? (
+              <div className="notice bad" data-role="skills-missing-banner">
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <b>{missingIds.length} 条 Skill 记录的主副本已不在存储目录</b>
+                  <span className="tiny mono">{missingIds.join("、")}</span>
+                  <span className="grow" />
+                  <button
+                    type="button"
+                    className="btn sm"
+                    data-write=""
+                    disabled={removingMissing}
+                    onClick={() => void handleRemoveMissing()}
+                  >
+                    {removingMissing ? "清理中…" : "清理缺失记录"}
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
             {unmanaged.length > 0 ? (
               <div className="notice warn" data-role="skills-unmanaged-banner">
@@ -769,6 +971,54 @@ export function SkillsCenterPanel() {
               )}
             </div>
 
+            <div data-role="skills-repo-tokens">
+              <div className="card-sub" style={{ marginBottom: 6 }}>私有仓库访问令牌（按主机保存，仅本机）</div>
+              <div className="toolbar" style={{ marginBottom: 0 }}>
+                <div className="search-input" style={{ width: 170 }}>
+                  <Icon name="globe" size={13} />
+                  <input
+                    value={tokenHost}
+                    placeholder="主机，如 github.com"
+                    aria-label="仓库主机"
+                    onChange={(e) => setTokenHost(e.target.value)}
+                  />
+                </div>
+                <div className="search-input" style={{ width: 280 }}>
+                  <input
+                    type="password"
+                    value={tokenValue}
+                    placeholder="个人访问令牌（只读仓库权限即可）"
+                    aria-label="仓库访问令牌"
+                    autoComplete="off"
+                    onChange={(e) => setTokenValue(e.target.value)}
+                  />
+                </div>
+                <button type="button" className="btn sm" data-write="" disabled={tokenBusy} onClick={() => void handleSaveToken()}>
+                  {tokenBusy ? "保存中…" : "保存令牌"}
+                </button>
+                <span className="grow" />
+                {tokens.hosts.length === 0 ? (
+                  <span className="tiny">尚未设置访问令牌；公开仓库无需令牌。</span>
+                ) : (
+                  tokens.hosts.map((host) => (
+                    <span key={host} className="tiny" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <Chip ok>{host}</Chip>
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        data-write=""
+                        disabled={tokenBusy}
+                        aria-label={`删除 ${host} 的访问令牌`}
+                        onClick={() => void handleDeleteToken(host)}
+                      >
+                        <Icon name="trash" size={13} />
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+
             {discovery ? (
               <div data-role="skills-discovery-result">
                 <div className="card-sub" style={{ marginBottom: 6 }}>
@@ -875,6 +1125,117 @@ export function SkillsCenterPanel() {
                           {shInstalling === item.key ? "安装中…" : "安装"}
                         </button>
                       )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
+      {tab === "backup" ? (
+          <div className="stack" data-role="skills-backup-tab">
+            <div className="card-sub" style={{ marginBottom: 0 }}>存储位置</div>
+            <div className="notice" data-role="skills-storage-section">
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span>
+                  当前主副本目录：<span className="mono tiny">{data?.storeDir ?? "…"}</span>
+                </span>
+                <Chip outline>{storageLocation === "unified" ? "统一目录 ~/.agents/skills" : "应用数据目录"}</Chip>
+                <span className="grow" />
+                <span className="seg" role="group" aria-label="Skill 存储位置">
+                  <button
+                    type="button"
+                    className={storageLocation === "cc_switch" ? "on" : ""}
+                    disabled={migrating}
+                    data-write=""
+                    onClick={() => void handleMigrateStorage("cc_switch")}
+                  >
+                    应用数据目录
+                  </button>
+                  <button
+                    type="button"
+                    className={storageLocation === "unified" ? "on" : ""}
+                    disabled={migrating}
+                    data-write=""
+                    onClick={() => void handleMigrateStorage("unified")}
+                  >
+                    统一目录（~/.agents/skills）
+                  </button>
+                </span>
+                <button
+                  type="button"
+                  className="btn sm"
+                  data-write=""
+                  disabled={refreshingMeta}
+                  onClick={() => void handleRefreshMetadata()}
+                >
+                  <Icon name="refresh" size={13} /> {refreshingMeta ? "刷新中…" : "刷新本地元数据"}
+                </button>
+              </div>
+              {migrating ? <div className="tiny" style={{ marginTop: 6 }}>正在迁移 Skill 主副本…</div> : null}
+              {migrationResult ? (
+                <div className="tiny" style={{ marginTop: 6 }} data-role="skills-migration-result">
+                  迁移完成：成功 {migrationResult.migratedCount} 个，跳过 {migrationResult.skippedCount} 个
+                  {migrationResult.errors.length > 0 ? `，失败 ${migrationResult.errors.length} 个：${migrationResult.errors.join("；")}` : ""}
+                </div>
+              ) : null}
+              {storageLocation === "unified" ? (
+                <div className="tiny" style={{ marginTop: 6 }}>
+                  统一目录模式下主副本位于 ~/.agents/skills，可被支持该约定的 Agent 直接读取。
+                </div>
+              ) : null}
+            </div>
+
+            <div className="card-sub" style={{ marginBottom: 0 }}>
+              卸载备份（{backups.length}）
+              <span className="tiny" style={{ fontWeight: 400, marginLeft: 8 }}>
+                删除 Skill 时会自动保留主副本备份，最多保留 20 份
+              </span>
+            </div>
+            {backupsLoading && backups.length === 0 ? (
+              <div className="tiny" style={{ padding: "10px 4px" }}>正在读取备份…</div>
+            ) : backups.length === 0 ? (
+              <EmptyState icon="layers" title="还没有卸载备份" desc="删除已安装的 Skill 时，主副本会自动备份到这里，可在误删后恢复。" />
+            ) : (
+              <div className="stack">
+                {backups.map((entry) => (
+                  <div key={entry.backupId} className="inbox-item" data-backup-id={entry.backupId}>
+                    <div className="inbox-main">
+                      <div className="inbox-title">
+                        {entry.skill.name}
+                        {entry.skill.repoOwner && entry.skill.repoName ? (
+                          <Chip outline>{entry.skill.repoOwner}/{entry.skill.repoName}</Chip>
+                        ) : (
+                          <Chip outline>本地</Chip>
+                        )}
+                        <span className="tiny">
+                          {new Date(entry.createdAt * 1000).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="mw-id">{entry.skill.id} · {entry.skill.directory}</div>
+                      {entry.skill.description ? <div className="inbox-desc">{entry.skill.description}</div> : null}
+                    </div>
+                    <div className="inbox-act" style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        data-write=""
+                        disabled={backupBusy !== null}
+                        onClick={() => void handleRestoreBackup(entry)}
+                      >
+                        {backupBusy === `restore:${entry.backupId}` ? "恢复中…" : "恢复"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        title="删除备份"
+                        aria-label={`删除备份 ${entry.skill.name}`}
+                        data-write=""
+                        disabled={backupBusy !== null}
+                        onClick={() => void handleDeleteBackup(entry)}
+                      >
+                        <Icon name="trash" size={13} />
+                      </button>
                     </div>
                   </div>
                 ))}

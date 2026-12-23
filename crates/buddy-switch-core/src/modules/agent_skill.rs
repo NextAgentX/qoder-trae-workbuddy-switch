@@ -35,12 +35,15 @@ use super::mcp_center::{McpApp, McpApps};
 pub struct SkillSettings {
     /// `copy` | `symlink`
     pub sync_method: String,
+    /// `cc_switch`（本应用数据目录）| `unified`（`~/.agents/skills`）
+    pub storage_location: String,
 }
 
 impl Default for SkillSettings {
     fn default() -> Self {
         Self {
             sync_method: if cfg!(windows) { "copy".into() } else { "symlink".into() },
+            storage_location: "cc_switch".into(),
         }
     }
 }
@@ -217,6 +220,42 @@ pub struct SkillCenterView {
     pub repos: Vec<SkillRepo>,
 }
 
+/// 存储位置迁移结果（对应 cc-switch `MigrationResult`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationResult {
+    pub migrated_count: usize,
+    pub skipped_count: usize,
+    pub errors: Vec<String>,
+}
+
+/// 卸载备份条目（对应 cc-switch `SkillBackupEntry`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillBackupEntry {
+    pub backup_id: String,
+    pub backup_path: String,
+    pub created_at: u64,
+    pub skill: AgentSkill,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SkillBackupMetadata {
+    skill: AgentSkill,
+    backup_created_at: u64,
+    #[serde(default)]
+    source_path: String,
+}
+
+/// 设置了访问令牌的主机清单（不含令牌本身，对应 cc-switch `RepoTokenList`）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoTokenList {
+    pub hosts: Vec<String>,
+    pub secure_storage: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillAppInfo {
@@ -255,8 +294,19 @@ pub struct SkillsShSearchResult {
 fn skills_root() -> PathBuf {
     store_dir().join("agent-skills")
 }
+/// Skill 主副本目录：默认 `<数据目录>/agent-skills/store`，设为统一存储后是 `~/.agents/skills`。
 fn store_root() -> PathBuf {
-    skills_root().join("store")
+    if load_settings().storage_location == "unified" {
+        home_dir().join(".agents").join("skills")
+    } else {
+        skills_root().join("store")
+    }
+}
+fn backup_root() -> PathBuf {
+    skills_root().join("skill-backups")
+}
+fn repo_tokens_file() -> PathBuf {
+    skills_root().join("repo-tokens.json")
 }
 fn skills_file() -> PathBuf {
     skills_root().join("skills.json")
@@ -390,6 +440,18 @@ pub fn app_skills_dir(app: McpApp) -> PathBuf {
         McpApp::Omp => home.join(".omp").join("agent").join("skills"),
         McpApp::Zcode => home.join(".zcode").join("skills"),
         McpApp::Dsh => home.join(".dsh").join("skills"),
+        McpApp::Hermes => PathBuf::from(super::mcp_center_apps::app_config_path(McpApp::Hermes))
+            .parent()
+            .map(|p| p.join("skills"))
+            .unwrap_or_else(|| home.join(".hermes").join("skills")),
+        McpApp::WorkBuddy => PathBuf::from(super::mcp_center_apps::app_config_path(McpApp::WorkBuddy))
+            .parent()
+            .map(|p| p.join("skills"))
+            .unwrap_or_else(|| home.join(".workbuddy").join("skills")),
+        McpApp::Qoder => PathBuf::from(super::mcp_center_apps::app_config_path(McpApp::Qoder))
+            .parent()
+            .map(|p| p.join("skills"))
+            .unwrap_or_else(|| home.join(".qoder").join("skills")),
     }
 }
 
@@ -654,10 +716,11 @@ pub fn list_view() -> SkillCenterView {
     let mut skills = load_skills();
     skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
     let unmanaged = scan_unmanaged(&skills);
+    let settings = load_settings();
     SkillCenterView {
         skills,
         unmanaged,
-        settings: load_settings(),
+        settings,
         store_dir: store_root().to_string_lossy().into_owned(),
         app_infos: app_infos(),
         repos: get_repos(),
@@ -708,7 +771,7 @@ pub fn toggle_app(skill_id: &str, app_key: &str, enabled: bool) -> Result<AgentS
     Ok(skills[index].clone())
 }
 
-/// 卸载：移除所有客户端投影 → 删除主副本 → 删除记录。
+/// 卸载：移除所有客户端投影 → 备份主副本 → 删除主副本 → 删除记录。
 pub fn delete_skill(skill_id: &str) -> Result<(), String> {
     let mut skills = load_skills();
     let index = skills
@@ -727,7 +790,10 @@ pub fn delete_skill(skill_id: &str) -> Result<(), String> {
     if !failures.is_empty() {
         return Err(format!("移除客户端副本失败：{}", failures.join("；")));
     }
-    remove_path(&store_root().join(&skill.directory))?;
+    // 卸载前把主副本复制进备份目录（保留最近 N 份），失败则中止卸载。
+    let store_path = store_root().join(&skill.directory);
+    create_uninstall_backup(&skill, &store_path)?;
+    remove_path(&store_path)?;
     skills.remove(index);
     save_skills(&skills)
 }
@@ -819,15 +885,21 @@ async fn fetch_tree(owner: &str, repo: &str, branch: &str) -> Result<Vec<GitHubT
         urlencoding::encode(repo),
         urlencoding::encode(branch)
     );
-    let resp = client
+    let mut request = client
         .get(&url)
-        .header("Accept", "application/vnd.github+json")
+        .header("Accept", "application/vnd.github+json");
+    if let Some(token) = github_auth_token() {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let resp = request
         .send()
         .await
         .map_err(|e| format!("连接 GitHub 失败：{e}"))?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {
-        return Err(format!("仓库或分支不存在（{owner}/{repo}@{branch}）"));
+        return Err(format!(
+            "仓库或分支不存在（{owner}/{repo}@{branch}）；若是私有仓库，请先在仓库管理里为 github.com 设置访问令牌"
+        ));
     }
     if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err("GitHub API 触发限流，请稍后再试".into());
@@ -854,16 +926,42 @@ async fn fetch_tree_with_fallback(owner: &str, repo: &str, branch: &str) -> Resu
     }
 }
 
-async fn fetch_raw(client: &reqwest::Client, owner: &str, repo: &str, branch: &str, path: &str) -> Result<Vec<u8>, String> {
-    let url = format!(
-        "https://raw.githubusercontent.com/{}/{}/{}/{}",
-        urlencoding::encode(owner),
-        urlencoding::encode(repo),
-        urlencoding::encode(branch),
-        encode_path(path)
-    );
-    let resp = client
-        .get(&url)
+async fn fetch_raw(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    path: &str,
+    token: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let (url, accept) = match token {
+        // 私有仓库：raw.githubusercontent.com 不认令牌，走 GitHub API 的内容接口
+        Some(_) => (
+            format!(
+                "https://api.github.com/repos/{}/{}/contents/{}?ref={}",
+                urlencoding::encode(owner),
+                urlencoding::encode(repo),
+                encode_path(path),
+                urlencoding::encode(branch)
+            ),
+            "application/vnd.github.raw",
+        ),
+        None => (
+            format!(
+                "https://raw.githubusercontent.com/{}/{}/{}/{}",
+                urlencoding::encode(owner),
+                urlencoding::encode(repo),
+                urlencoding::encode(branch),
+                encode_path(path)
+            ),
+            "application/vnd.github+json",
+        ),
+    };
+    let mut request = client.get(&url).header("Accept", accept);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let resp = request
         .send()
         .await
         .map_err(|e| format!("下载 {} 失败：{e}", path))?;
@@ -871,6 +969,10 @@ async fn fetch_raw(client: &reqwest::Client, owner: &str, repo: &str, branch: &s
         return Err(format!("下载 {} 失败：HTTP {}", path, resp.status()));
     }
     Ok(resp.bytes().await.map_err(|e| e.to_string())?.to_vec())
+}
+
+fn github_auth_token() -> Option<String> {
+    get_repo_token("github.com")
 }
 
 /// 找到仓库里所有的 `SKILL.md`（返回 (目录全路径, 目录名, blob sha)）。
@@ -911,6 +1013,7 @@ async fn discover_repo(owner: &str, name: &str, branch: &str) -> Result<Vec<Disc
     let (tree, branch) = fetch_tree_with_fallback(owner, name, branch).await?;
     let entries = find_skill_md_entries(&tree);
     let client = http_client()?;
+    let token = github_auth_token();
     let mut skills = Vec::new();
     for chunk in entries.iter().take(120).collect::<Vec<_>>().chunks(6) {
         let jobs = chunk.iter().map(|(parent, dir, _sha)| {
@@ -920,13 +1023,16 @@ async fn discover_repo(owner: &str, name: &str, branch: &str) -> Result<Vec<Disc
             let branch = branch.clone();
             let parent = parent.clone();
             let dir = dir.clone();
+            let token = token.clone();
             async move {
                 let md_path = if parent.is_empty() {
                     "SKILL.md".to_string()
                 } else {
                     format!("{parent}/SKILL.md")
                 };
-                let raw = fetch_raw(&client, &owner, &name, &branch, &md_path).await.ok();
+                let raw = fetch_raw(&client, &owner, &name, &branch, &md_path, token.as_deref())
+                    .await
+                    .ok();
                 let (parsed_name, description) = raw
                     .as_ref()
                     .map(|bytes| parse_skill_md(&String::from_utf8_lossy(bytes)))
@@ -1100,13 +1206,14 @@ async fn download_to_temp(
     fs::create_dir_all(store_root()).map_err(|e| format!("创建 Skill 存储目录失败：{e}"))?;
     let tmp = store_root().join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
     let client = http_client()?;
+    let token = github_auth_token();
     let result: Result<(), String> = async {
         for entry in &files {
             let rel = &entry.path[prefix.len()..];
             if rel.is_empty() || rel.split('/').any(|seg| seg == ".." || seg.is_empty()) {
                 continue;
             }
-            let bytes = fetch_raw(&client, owner, repo, branch, &entry.path).await?;
+            let bytes = fetch_raw(&client, owner, repo, branch, &entry.path, token.as_deref()).await?;
             let target = tmp.join(rel);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -1605,6 +1712,534 @@ pub async fn search_skills_sh(query: &str, limit: usize, offset: usize) -> Resul
             .unwrap_or(query)
             .to_string(),
     })
+}
+
+// ---------------------------------------------------------------------------
+// 仓库访问令牌（按主机存，只在本机；对应 cc-switch `skill_repo_tokens`）
+// ---------------------------------------------------------------------------
+
+const GITHUB_HOST: &str = "github.com";
+const REPO_TOKEN_MAX_LEN: usize = 1024;
+
+fn normalize_token_host(host: &str) -> Result<String, String> {
+    let normalized = host.trim().to_ascii_lowercase();
+    if normalized == GITHUB_HOST {
+        Ok(normalized)
+    } else {
+        Err(format!("不支持的仓库主机：{host}（本应用仅支持 {GITHUB_HOST}）"))
+    }
+}
+
+fn validate_repo_token(token: &str) -> Result<String, String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err("访问令牌不能为空".into());
+    }
+    if trimmed.len() > REPO_TOKEN_MAX_LEN {
+        return Err(format!("访问令牌过长（最多 {REPO_TOKEN_MAX_LEN} 字符）"));
+    }
+    // 令牌会进 HTTP 头：只收可见 ASCII，引号、反斜杠、空白一律拒绝。
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_graphic() && c != '"' && c != '\'' && c != '\\')
+    {
+        return Err("访问令牌包含不支持的字符（引号、反斜杠或空白）".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn load_repo_token_map() -> BTreeMap<String, String> {
+    let Ok(text) = fs::read_to_string(repo_tokens_file()) else {
+        return BTreeMap::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return BTreeMap::new();
+    };
+    value
+        .get("hosts")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(host, entry)| {
+                    entry
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .map(|token| (host.clone(), token.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_repo_token_map(map: &BTreeMap<String, String>) -> Result<(), String> {
+    let mut hosts = serde_json::Map::new();
+    for (host, token) in map {
+        hosts.insert(host.clone(), serde_json::json!({ "token": token }));
+    }
+    let path = repo_tokens_file();
+    write_json(&path, &serde_json::json!({ "hosts": hosts }))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn invalidate_discovery_cache() {
+    let _ = fs::remove_file(discovered_cache_file());
+}
+
+/// 这台主机的访问令牌；没设置时返回 `None`。
+pub fn get_repo_token(host: &str) -> Option<String> {
+    let host = normalize_token_host(host).ok()?;
+    load_repo_token_map().get(&host).cloned()
+}
+
+pub fn repo_token_list() -> RepoTokenList {
+    RepoTokenList {
+        hosts: load_repo_token_map().into_keys().collect(),
+        secure_storage: false,
+    }
+}
+
+/// 保存（覆盖）一台主机的访问令牌，返回规范化后的主机名。
+pub fn set_repo_token(host: &str, token: &str) -> Result<String, String> {
+    let host = normalize_token_host(host)?;
+    let token = validate_repo_token(token)?;
+    let mut map = load_repo_token_map();
+    map.insert(host.clone(), token);
+    save_repo_token_map(&map)?;
+    invalidate_discovery_cache();
+    Ok(host)
+}
+
+/// 删除一台主机的访问令牌，返回规范化后的主机名。
+pub fn delete_repo_token(host: &str) -> Result<String, String> {
+    let host = normalize_token_host(host)?;
+    let mut map = load_repo_token_map();
+    if map.remove(&host).is_some() {
+        save_repo_token_map(&map)?;
+    }
+    invalidate_discovery_cache();
+    Ok(host)
+}
+
+// ---------------------------------------------------------------------------
+// 卸载备份（对应 cc-switch `services/skill/backup.rs`）
+// ---------------------------------------------------------------------------
+
+const SKILL_BACKUP_RETAIN_COUNT: usize = 20;
+
+fn sanitize_backup_segment(segment: &str) -> String {
+    let sanitized: String = segment
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => c,
+            _ => '-',
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    if sanitized.is_empty() {
+        "skill".to_string()
+    } else {
+        sanitized
+    }
+}
+
+fn backup_path_for_id(backup_id: &str) -> Result<PathBuf, String> {
+    if backup_id.trim().is_empty()
+        || backup_id.contains("..")
+        || backup_id.contains('/')
+        || backup_id.contains('\\')
+    {
+        return Err(format!("备份 ID 不合法：{backup_id}"));
+    }
+    Ok(backup_root().join(backup_id))
+}
+
+fn cleanup_old_skill_backups() -> Result<(), String> {
+    let dir = backup_root();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Ok(());
+    };
+    let mut dirs: Vec<(PathBuf, SystemTime)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            if !meta.is_dir() {
+                return None;
+            }
+            Some((entry.path(), meta.modified().unwrap_or(UNIX_EPOCH)))
+        })
+        .collect();
+    if dirs.len() <= SKILL_BACKUP_RETAIN_COUNT {
+        return Ok(());
+    }
+    dirs.sort_by_key(|(_, modified)| *modified);
+    let remove_count = dirs.len() - SKILL_BACKUP_RETAIN_COUNT;
+    for (path, _) in dirs.into_iter().take(remove_count) {
+        let _ = remove_path(&path);
+    }
+    Ok(())
+}
+
+/// 卸载前把主副本整目录复制进备份目录并写 `meta.json`；主副本不存在时不备份。
+fn create_uninstall_backup(skill: &AgentSkill, source: &Path) -> Result<Option<PathBuf>, String> {
+    if !source.is_dir() {
+        return Ok(None);
+    }
+    let root = backup_root();
+    fs::create_dir_all(&root).map_err(|e| format!("创建备份目录失败：{e}"))?;
+    let stamp = now_secs();
+    let slug = sanitize_backup_segment(&skill.directory);
+    let mut backup_path = root.join(format!("{stamp}_{slug}"));
+    let mut counter = 1;
+    while backup_path.exists() {
+        backup_path = root.join(format!("{stamp}_{slug}_{counter}"));
+        counter += 1;
+    }
+    let write = || -> Result<(), String> {
+        copy_dir_all(source, &backup_path.join("skill"))?;
+        let metadata = SkillBackupMetadata {
+            skill: skill.clone(),
+            backup_created_at: now_secs(),
+            source_path: source.to_string_lossy().into_owned(),
+        };
+        let text = serde_json::to_string_pretty(&metadata).map_err(|e| e.to_string())?;
+        fs::write(backup_path.join("meta.json"), text).map_err(|e| format!("写入备份元数据失败：{e}"))
+    };
+    if let Err(err) = write() {
+        let _ = remove_path(&backup_path);
+        return Err(err);
+    }
+    let _ = cleanup_old_skill_backups();
+    Ok(Some(backup_path))
+}
+
+fn read_backup_metadata(backup_path: &Path) -> Result<SkillBackupMetadata, String> {
+    let text = fs::read_to_string(backup_path.join("meta.json"))
+        .map_err(|e| format!("读取备份元数据失败：{e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("解析备份元数据失败：{e}"))
+}
+
+/// 列出全部卸载备份（新的在前）。
+pub fn list_backups() -> Result<Vec<SkillBackupEntry>, String> {
+    let root = backup_root();
+    let mut entries = Vec::new();
+    let Ok(read_dir) = fs::read_dir(&root) else {
+        return Ok(entries);
+    };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let backup_id = entry.file_name().to_string_lossy().to_string();
+        match read_backup_metadata(&path) {
+            Ok(metadata) => entries.push(SkillBackupEntry {
+                backup_id,
+                backup_path: path.to_string_lossy().into_owned(),
+                created_at: metadata.backup_created_at,
+                skill: metadata.skill,
+            }),
+            Err(_) => continue,
+        }
+    }
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.created_at));
+    Ok(entries)
+}
+
+pub fn delete_backup(backup_id: &str) -> Result<bool, String> {
+    let path = backup_path_for_id(backup_id)?;
+    let meta = fs::symlink_metadata(&path).map_err(|e| format!("备份不存在：{e}"))?;
+    if !meta.is_dir() {
+        return Err(format!("备份不是目录：{}", path.display()));
+    }
+    fs::remove_dir_all(&path).map_err(|e| format!("删除备份失败：{e}"))?;
+    Ok(true)
+}
+
+/// 从卸载备份恢复一个 Skill（`app` 给出时同时对该客户端启用）。
+pub fn restore_backup(backup_id: &str, app: Option<String>) -> Result<AgentSkill, String> {
+    let path = backup_path_for_id(backup_id)?;
+    let metadata = read_backup_metadata(&path)?;
+    let backup_skill_dir = path.join("skill");
+    if !backup_skill_dir.join("SKILL.md").is_file() {
+        return Err(format!(
+            "备份无效或缺少 SKILL.md：{}",
+            backup_skill_dir.display()
+        ));
+    }
+    let mut skills = load_skills();
+    if skills.iter().any(|s| s.id == metadata.skill.id)
+        || skills
+            .iter()
+            .any(|s| s.directory.eq_ignore_ascii_case(&metadata.skill.directory))
+    {
+        return Err(format!(
+            "同名 Skill 已存在，请先卸载当前版本：{}",
+            metadata.skill.directory
+        ));
+    }
+    let directory = metadata.skill.directory.trim().trim_matches('/').to_string();
+    if !valid_segment(&directory) {
+        return Err(format!("Skill 目录名不合法：{}", metadata.skill.directory));
+    }
+    let restore_path = store_root().join(&directory);
+    if restore_path.exists() || fs::symlink_metadata(&restore_path).is_ok() {
+        return Err(format!("恢复目标已存在：{}", restore_path.display()));
+    }
+    let selected_app = match app.as_deref() {
+        Some(key) => Some(
+            McpApp::parse(key)
+                .filter(|a| McpApp::SUPPORTED.contains(a))
+                .ok_or_else(|| format!("未知客户端：{key}"))?,
+        ),
+        None => None,
+    };
+    fs::create_dir_all(store_root()).map_err(|e| format!("创建 Skill 存储目录失败：{e}"))?;
+    copy_dir_all(&backup_skill_dir, &restore_path)?;
+
+    let mut restored = metadata.skill;
+    restored.directory = directory;
+    restored.installed_at = now_secs();
+    restored.updated_at = None;
+    restored.content_hash = hash_dir(&restore_path).ok();
+    restored.apps = McpApps::default();
+    if let Some(app) = selected_app {
+        if let Err(err) = sync_skill(&restored, app, &load_settings().sync_method) {
+            let _ = remove_path(&restore_path);
+            return Err(format!("{}：{err}", app.label()));
+        }
+        restored.apps.set(app, true);
+    }
+    skills.push(restored.clone());
+    if let Err(err) = save_skills(&skills) {
+        if let Some(app) = selected_app {
+            let _ = unsync_skill(&restored, app);
+        }
+        let _ = remove_path(&restore_path);
+        return Err(err);
+    }
+    Ok(restored)
+}
+
+// ---------------------------------------------------------------------------
+// 缺失记录清理 / 本地元数据刷新 / 存储位置迁移
+// ---------------------------------------------------------------------------
+
+fn main_copy_missing(skill: &AgentSkill) -> bool {
+    let dir = skill.directory.trim();
+    if !valid_segment(dir) {
+        return true;
+    }
+    !store_root().join(dir).is_dir()
+}
+
+/// 列出主副本已经不在的 Skill ID。
+pub fn list_missing() -> Vec<String> {
+    load_skills()
+        .into_iter()
+        .filter(main_copy_missing)
+        .map(|s| s.id)
+        .collect()
+}
+
+/// 只移除主副本已经不在的 Skill 记录（以及指向主副本的失效符号链接），返回实际移除的 ID。
+pub fn remove_missing(ids: &[String]) -> Vec<String> {
+    let mut skills = load_skills();
+    let mut removed = Vec::new();
+    let store = store_root();
+    let mut kept = Vec::with_capacity(skills.len());
+    for skill in skills.drain(..) {
+        if !ids.iter().any(|id| id == &skill.id) || !main_copy_missing(&skill) {
+            kept.push(skill);
+            continue;
+        }
+        let source = store.join(&skill.directory);
+        for app in McpApp::SUPPORTED {
+            let destination = app_skills_dir(app).join(&skill.directory);
+            if destination == source {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&destination) else {
+                continue;
+            };
+            if !meta.file_type().is_symlink() {
+                continue;
+            }
+            // 只清理指向已缺失主副本的链接；指向别处的链接是用户自己的，保留。
+            let target = fs::read_link(&destination).ok();
+            let points_to_store = target.is_some_and(|t| {
+                let resolved = if t.is_absolute() {
+                    t
+                } else {
+                    destination
+                        .parent()
+                        .map(|p| p.join(&t))
+                        .unwrap_or(t)
+                };
+                resolved == source || resolved.starts_with(&store)
+            });
+            if points_to_store {
+                let _ = remove_path(&destination);
+            }
+        }
+        removed.push(skill.id.clone());
+    }
+    if !removed.is_empty() && save_skills(&kept).is_ok() {
+        return removed;
+    }
+    if removed.is_empty() {
+        return removed;
+    }
+    Vec::new()
+}
+
+/// 刷新本地（非仓库安装）Skill 的元数据：手动改了 SKILL.md 后同步名称/描述/哈希。
+/// 返回实际更新的条数。
+pub fn refresh_local_skill_metadata() -> usize {
+    let mut skills = load_skills();
+    let store = store_root();
+    let mut refreshed = 0;
+    for skill in skills.iter_mut() {
+        if skill.repo_owner.is_some() {
+            continue;
+        }
+        let dir = skill.directory.trim();
+        if !valid_segment(dir) {
+            continue;
+        }
+        let local_dir = store.join(dir);
+        if !local_dir.join("SKILL.md").is_file() {
+            continue;
+        }
+        let Ok(new_hash) = hash_dir(&local_dir) else {
+            continue;
+        };
+        if skill.content_hash.as_deref() == Some(new_hash.as_str()) {
+            continue;
+        }
+        if let Ok((name, description)) = read_skill_md(&local_dir) {
+            if !name.is_empty() {
+                skill.name = name;
+            }
+            skill.description = description;
+        }
+        skill.content_hash = Some(new_hash);
+        refreshed += 1;
+    }
+    if refreshed > 0 {
+        let _ = save_skills(&skills);
+    }
+    refreshed
+}
+
+fn normalize_storage_location(target: &str) -> Result<String, String> {
+    match target {
+        "cc_switch" | "unified" => Ok(target.to_string()),
+        _ => Err("存储位置只能是 cc_switch 或 unified".into()),
+    }
+}
+
+/// 迁移 Skill 主副本存储位置（本应用数据目录 ↔ `~/.agents/skills`）。
+/// 安全策略：先移文件，后改设置；软错误逐条收集不中断。
+pub fn migrate_storage(target: &str) -> Result<MigrationResult, String> {
+    let target = normalize_storage_location(target)?;
+    let mut settings = load_settings();
+    let current = normalize_storage_location(&settings.storage_location)?;
+    let mut result = MigrationResult {
+        migrated_count: 0,
+        skipped_count: 0,
+        errors: Vec::new(),
+    };
+    if current == target {
+        return Ok(result);
+    }
+    let old_dir = if current == "unified" {
+        home_dir().join(".agents").join("skills")
+    } else {
+        skills_root().join("store")
+    };
+    let new_dir = if target == "unified" {
+        home_dir().join(".agents").join("skills")
+    } else {
+        skills_root().join("store")
+    };
+    fs::create_dir_all(&new_dir).map_err(|e| format!("创建目标目录失败：{e}"))?;
+    // 目标目录是符号链接或两个目录互为别名时，搬移会变成自我覆盖
+    if fs::symlink_metadata(&new_dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(format!("目标存储目录是符号链接，已拒绝：{}", new_dir.display()));
+    }
+    if let (Ok(old_canon), Ok(new_canon)) = (fs::canonicalize(&old_dir), fs::canonicalize(&new_dir)) {
+        if old_canon == new_canon {
+            return Err("目标存储目录与当前目录相同（可能是符号链接），已拒绝".into());
+        }
+    }
+    if new_dir.starts_with(&old_dir) || old_dir.starts_with(&new_dir) {
+        return Err("目标存储目录不能嵌套在当前存储目录内".into());
+    }
+
+    let skills = load_skills();
+    for skill in &skills {
+        let directory = skill.directory.trim();
+        if !valid_segment(directory) {
+            result
+                .errors
+                .push(format!("{}: 目录名不合法，已跳过", skill.directory));
+            continue;
+        }
+        let src = old_dir.join(directory);
+        let dst = new_dir.join(directory);
+        if !src.exists() {
+            result.skipped_count += 1;
+            continue;
+        }
+        if dst.exists() {
+            result.skipped_count += 1;
+            continue;
+        }
+        let moved = match fs::rename(&src, &dst) {
+            Ok(()) => Ok(()),
+            Err(_) => copy_dir_all(&src, &dst).and_then(|()| remove_path(&src)),
+        };
+        match moved {
+            Ok(()) => result.migrated_count += 1,
+            Err(err) => {
+                let _ = remove_path(&dst);
+                result.errors.push(format!("{directory}: {err}"));
+            }
+        }
+    }
+
+    settings.storage_location = target;
+    save_settings(&settings)?;
+
+    // 符号链接投影指向旧目录：逐个改指向新位置；复制出来的副本不受影响。
+    if settings.sync_method == "symlink" {
+        for skill in &skills {
+            for app in McpApp::SUPPORTED {
+                if !skill.apps.get(app) {
+                    continue;
+                }
+                let dst = app_skills_dir(app).join(&skill.directory);
+                let is_link = fs::symlink_metadata(&dst)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
+                if is_link {
+                    if let Err(err) = sync_skill(skill, app, "symlink") {
+                        result.errors.push(format!("{} / {}: {err}", app.label(), skill.directory));
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

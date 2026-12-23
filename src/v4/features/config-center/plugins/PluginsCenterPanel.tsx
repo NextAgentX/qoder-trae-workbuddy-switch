@@ -1,9 +1,11 @@
 /**
  * 插件中心 —— 移植 cc-switch `PluginsPage`。
  *
- * 按客户端切换（Claude Code / Codex / Grok Build / MiniMax Code），每个客户端三个子页签：
- * 已安装（启停 / 更新 / 卸载）、发现（可安装目录）、市场（添加 / 移除 / 刷新）。
- * 全部经对应 CLI（`claude` / `codex` / `grok` / `mcode`）真实执行；CLI 不在 PATH 时给出提示。
+ * 按客户端切换（Claude Code / Codex / Grok Build / MiniMax Code / OpenClaw / Pi / Antigravity），
+ * 每个客户端三个子页签：已安装（启停 / 更新 / 卸载）、发现（可安装目录）、市场（Claude Code /
+ * Codex / Grok Build 支持增删刷新，其余客户端只读展示说明）。
+ * 全部经对应 CLI（`claude` / `codex` / `grok` / `mcode` / `openclaw` / `pi` / `agy`）真实执行；
+ * CLI 不在 PATH 时给出提示。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -33,6 +35,9 @@ const PLUGIN_APPS: { id: PluginAppKey; label: string; cli: string }[] = [
   { id: "codex", label: "Codex", cli: "codex" },
   { id: "grokbuild", label: "Grok Build", cli: "grok" },
   { id: "mcode", label: "MiniMax Code", cli: "mcode" },
+  { id: "openclaw", label: "OpenClaw", cli: "openclaw" },
+  { id: "pi", label: "Pi", cli: "pi" },
+  { id: "agy", label: "Antigravity", cli: "agy" },
 ];
 
 type PluginTab = "installed" | "discover" | "market";

@@ -23,9 +23,12 @@ export type McpAppKey =
   | "kimi"
   | "codebuddy"
   | "mcode"
+  | "hermes"
+  | "workbuddy"
   | "pi"
   | "omp"
-  | "zcode";
+  | "zcode"
+  | "qoder";
 
 /** 每个客户端一个布尔开关（对应 core `mcp_center::McpApps`）。 */
 export type McpApps = Record<McpAppKey, boolean>;
@@ -155,9 +158,29 @@ export function mcpCenterDeleteUnreadable(id: string): Promise<string[]> {
 // ---------------------------------------------------------------------------
 
 export type SkillSyncMethod = "copy" | "symlink";
+export type SkillStorageLocation = "cc_switch" | "unified";
 
 export interface SkillSettings {
   syncMethod: SkillSyncMethod;
+  storageLocation: SkillStorageLocation;
+}
+
+export interface SkillBackupEntry {
+  backupId: string;
+  backupPath: string;
+  createdAt: number;
+  skill: AgentSkill;
+}
+
+export interface RepoTokenList {
+  hosts: string[];
+  secureStorage: boolean;
+}
+
+export interface MigrationResult {
+  migratedCount: number;
+  skippedCount: number;
+  errors: string[];
 }
 
 export interface AgentSkill {
@@ -380,11 +403,58 @@ export function skillCenterInstallSh(skill: SkillsShSkill, app?: string): Promis
   return call<AgentSkill>("skill_center_install_sh", { payload: { skill, app } });
 }
 
+export function skillCenterBackups(): Promise<SkillBackupEntry[]> {
+  return call<SkillBackupEntry[]>("skill_center_backups", { payload: {} });
+}
+
+export function skillCenterDeleteBackup(backupId: string): Promise<{ ok: boolean }> {
+  return call<{ ok: boolean }>("skill_center_delete_backup", { payload: { backupId } });
+}
+
+export function skillCenterRestoreBackup(backupId: string, app?: string): Promise<AgentSkill> {
+  return call<AgentSkill>("skill_center_restore_backup", { payload: { backupId, app } });
+}
+
+export function skillCenterMissing(): Promise<string[]> {
+  return call<string[]>("skill_center_missing", { payload: {} });
+}
+
+export function skillCenterRemoveMissing(ids: string[]): Promise<string[]> {
+  return call<string[]>("skill_center_remove_missing", { payload: { ids } });
+}
+
+export function skillCenterRefreshMetadata(): Promise<{ refreshed: number }> {
+  return call<{ refreshed: number }>("skill_center_refresh_metadata", { payload: {} });
+}
+
+export function skillCenterMigrateStorage(target: SkillStorageLocation): Promise<MigrationResult> {
+  return call<MigrationResult>("skill_center_migrate_storage", { payload: { target } });
+}
+
+export function skillCenterRepoTokens(): Promise<RepoTokenList> {
+  return call<RepoTokenList>("skill_center_repo_tokens", { payload: {} });
+}
+
+export function skillCenterSetRepoToken(host: string, token: string): Promise<{ host: string }> {
+  return call<{ host: string }>("skill_center_set_repo_token", { payload: { host, token } });
+}
+
+export function skillCenterDeleteRepoToken(host: string): Promise<{ host: string }> {
+  return call<{ host: string }>("skill_center_delete_repo_token", { payload: { host } });
+}
+
 // ---------------------------------------------------------------------------
 // 插件中心
 // ---------------------------------------------------------------------------
 
-export type PluginAppKey = "claude" | "codex" | "grokbuild" | "mcode";
+export type PluginAppKey =
+  | "claude"
+  | "codex"
+  | "grokbuild"
+  | "mcode"
+  | "openclaw"
+  | "pi"
+  | "agy";
 
 export interface PluginEntry {
   id: string;

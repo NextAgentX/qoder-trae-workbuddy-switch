@@ -368,3 +368,104 @@ pub async fn agent_plugins_refresh_marketplaces(payload: Value) -> Result<Value,
     let app = str_arg(&payload, "app")?;
     agent_plugin::refresh_marketplaces(&app).await.and_then(to_value)
 }
+
+// ---------------------------------------------------------------------------
+// Skills 中心 · 补齐能力（卸载备份 / 缺失清理 / 元数据刷新 / 存储迁移 / 仓库令牌）
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn skill_center_backups(payload: Value) -> Result<Value, String> {
+    let _ = payload;
+    tauri::async_runtime::spawn_blocking(|| agent_skill::list_backups().and_then(to_value))
+        .await
+        .map_err(|e| format!("读取 Skill 备份失败：{e}"))?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn skill_center_delete_backup(payload: Value) -> Result<Value, String> {
+    let backup_id = str_arg(&payload, "backupId")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_skill::delete_backup(&backup_id).map(|ok| json!({ "ok": ok }))
+    })
+    .await
+    .map_err(|e| format!("删除 Skill 备份失败：{e}"))?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn skill_center_restore_backup(payload: Value) -> Result<Value, String> {
+    let backup_id = str_arg(&payload, "backupId")?;
+    let app = opt_str(&payload, "app");
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_skill::restore_backup(&backup_id, app).and_then(to_value)
+    })
+    .await
+    .map_err(|e| format!("恢复 Skill 备份失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn skill_center_missing(payload: Value) -> Result<Value, String> {
+    let _ = payload;
+    tauri::async_runtime::spawn_blocking(|| to_value(agent_skill::list_missing()))
+        .await
+        .map_err(|e| format!("读取缺失 Skill 失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn skill_center_remove_missing(payload: Value) -> Result<Value, String> {
+    let ids = opt_str_list(&payload, "ids").unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || to_value(agent_skill::remove_missing(&ids)))
+        .await
+        .map_err(|e| format!("清理缺失 Skill 失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn skill_center_refresh_metadata(payload: Value) -> Result<Value, String> {
+    let _ = payload;
+    tauri::async_runtime::spawn_blocking(|| {
+        let refreshed = agent_skill::refresh_local_skill_metadata();
+        Ok::<Value, String>(json!({ "refreshed": refreshed }))
+    })
+    .await
+    .map_err(|e| format!("刷新本地 Skill 元数据失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn skill_center_migrate_storage(payload: Value) -> Result<Value, String> {
+    let target = str_arg(&payload, "target")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_skill::migrate_storage(&target).and_then(to_value)
+    })
+    .await
+    .map_err(|e| format!("迁移 Skill 存储位置失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn skill_center_repo_tokens(payload: Value) -> Result<Value, String> {
+    let _ = payload;
+    tauri::async_runtime::spawn_blocking(|| to_value(agent_skill::repo_token_list()))
+        .await
+        .map_err(|e| format!("读取仓库访问令牌失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn skill_center_set_repo_token(payload: Value) -> Result<Value, String> {
+    let host = str_arg(&payload, "host")?;
+    let token = str_arg(&payload, "token")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = agent_skill::set_repo_token(&host, &token)?;
+        Ok::<Value, String>(json!({ "host": host }))
+    })
+    .await
+    .map_err(|e| format!("保存仓库访问令牌失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn skill_center_delete_repo_token(payload: Value) -> Result<Value, String> {
+    let host = str_arg(&payload, "host")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = agent_skill::delete_repo_token(&host)?;
+        Ok::<Value, String>(json!({ "host": host }))
+    })
+    .await
+    .map_err(|e| format!("删除仓库访问令牌失败：{e}"))?
+}

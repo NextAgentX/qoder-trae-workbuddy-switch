@@ -1190,6 +1190,46 @@ fn api_routes() -> Router {
             "/api/center/skills/install-sh",
             post(api_skill_center_install_sh),
         )
+        .route(
+            "/api/center/skills/backups",
+            post(api_skill_center_backups),
+        )
+        .route(
+            "/api/center/skills/delete-backup",
+            post(api_skill_center_delete_backup),
+        )
+        .route(
+            "/api/center/skills/restore-backup",
+            post(api_skill_center_restore_backup),
+        )
+        .route(
+            "/api/center/skills/missing",
+            post(api_skill_center_missing),
+        )
+        .route(
+            "/api/center/skills/remove-missing",
+            post(api_skill_center_remove_missing),
+        )
+        .route(
+            "/api/center/skills/refresh-metadata",
+            post(api_skill_center_refresh_metadata),
+        )
+        .route(
+            "/api/center/skills/migrate-storage",
+            post(api_skill_center_migrate_storage),
+        )
+        .route(
+            "/api/center/skills/repo-tokens",
+            post(api_skill_center_repo_tokens),
+        )
+        .route(
+            "/api/center/skills/set-repo-token",
+            post(api_skill_center_set_repo_token),
+        )
+        .route(
+            "/api/center/skills/delete-repo-token",
+            post(api_skill_center_delete_repo_token),
+        )
         .route("/api/center/plugins/list", post(api_agent_plugins_list))
         .route(
             "/api/center/plugins/catalog",

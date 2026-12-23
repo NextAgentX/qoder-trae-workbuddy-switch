@@ -345,6 +345,94 @@ pub async fn api_skill_center_install_sh(Json(body): Json<Value>) -> Response {
 }
 
 // ---------------------------------------------------------------------------
+// Skills · 补齐能力（卸载备份 / 缺失清理 / 元数据刷新 / 存储迁移 / 仓库令牌）
+// ---------------------------------------------------------------------------
+
+pub async fn api_skill_center_backups(Json(_body): Json<Value>) -> Response {
+    ok!(agent_skill::list_backups())
+}
+
+pub async fn api_skill_center_delete_backup(Json(body): Json<Value>) -> Response {
+    let payload = payload_of(body);
+    let backup_id = match str_arg(&payload, "backupId") {
+        Ok(id) => id,
+        Err(error) => return err(error),
+    };
+    match agent_skill::delete_backup(&backup_id) {
+        Ok(ok) => json_ok(json!({ "ok": ok })),
+        Err(error) => err(error),
+    }
+}
+
+pub async fn api_skill_center_restore_backup(Json(body): Json<Value>) -> Response {
+    let payload = payload_of(body);
+    let backup_id = match str_arg(&payload, "backupId") {
+        Ok(id) => id,
+        Err(error) => return err(error),
+    };
+    let app = opt_str(&payload, "app");
+    match agent_skill::restore_backup(&backup_id, app) {
+        Ok(skill) => ok!(skill),
+        Err(error) => err(error),
+    }
+}
+
+pub async fn api_skill_center_missing(Json(_body): Json<Value>) -> Response {
+    ok!(agent_skill::list_missing())
+}
+
+pub async fn api_skill_center_remove_missing(Json(body): Json<Value>) -> Response {
+    let payload = payload_of(body);
+    let ids = opt_str_list(&payload, "ids").unwrap_or_default();
+    ok!(agent_skill::remove_missing(&ids))
+}
+
+pub async fn api_skill_center_refresh_metadata(Json(_body): Json<Value>) -> Response {
+    let refreshed = agent_skill::refresh_local_skill_metadata();
+    json_ok(json!({ "refreshed": refreshed }))
+}
+
+pub async fn api_skill_center_migrate_storage(Json(body): Json<Value>) -> Response {
+    let payload = payload_of(body);
+    let target = match str_arg(&payload, "target") {
+        Ok(target) => target,
+        Err(error) => return err(error),
+    };
+    match agent_skill::migrate_storage(&target) {
+        Ok(result) => ok!(result),
+        Err(error) => err(error),
+    }
+}
+
+pub async fn api_skill_center_repo_tokens(Json(_body): Json<Value>) -> Response {
+    ok!(agent_skill::repo_token_list())
+}
+
+pub async fn api_skill_center_set_repo_token(Json(body): Json<Value>) -> Response {
+    let payload = payload_of(body);
+    let (host, token) = match (str_arg(&payload, "host"), str_arg(&payload, "token")) {
+        (Ok(host), Ok(token)) => (host, token),
+        (Err(e), _) | (_, Err(e)) => return err(e),
+    };
+    match agent_skill::set_repo_token(&host, &token) {
+        Ok(host) => json_ok(json!({ "host": host })),
+        Err(error) => err(error),
+    }
+}
+
+pub async fn api_skill_center_delete_repo_token(Json(body): Json<Value>) -> Response {
+    let payload = payload_of(body);
+    let host = match str_arg(&payload, "host") {
+        Ok(host) => host,
+        Err(error) => return err(error),
+    };
+    match agent_skill::delete_repo_token(&host) {
+        Ok(host) => json_ok(json!({ "host": host })),
+        Err(error) => err(error),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 插件
 // ---------------------------------------------------------------------------
 

@@ -60,11 +60,17 @@ pub enum McpApp {
     Omp,
     #[serde(rename = "zcode")]
     Zcode,
+    #[serde(rename = "hermes")]
+    Hermes,
+    #[serde(rename = "workbuddy")]
+    WorkBuddy,
+    #[serde(rename = "qoder")]
+    Qoder,
 }
 
 impl McpApp {
-    /// 支持 MCP 矩阵的全部客户端（DeepSeek Harness 的 MCP 存在 YAML 补丁 profile 里，未纳入）。
-    pub const SUPPORTED: [McpApp; 13] = [
+    /// 支持 MCP 矩阵的全部客户端（17 个，与 cc-switch `McpApps` 字段一一对应）。
+    pub const SUPPORTED: [McpApp; 17] = [
         McpApp::Claude,
         McpApp::Codex,
         McpApp::Gemini,
@@ -75,9 +81,13 @@ impl McpApp {
         McpApp::Kimi,
         McpApp::Codebuddy,
         McpApp::Mcode,
+        McpApp::Hermes,
+        McpApp::Dsh,
+        McpApp::WorkBuddy,
         McpApp::Pi,
         McpApp::Omp,
         McpApp::Zcode,
+        McpApp::Qoder,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -96,6 +106,9 @@ impl McpApp {
             McpApp::Pi => "pi",
             McpApp::Omp => "omp",
             McpApp::Zcode => "zcode",
+            McpApp::Hermes => "hermes",
+            McpApp::WorkBuddy => "workbuddy",
+            McpApp::Qoder => "qoder",
         }
     }
 
@@ -115,13 +128,15 @@ impl McpApp {
             McpApp::Pi => "Pi",
             McpApp::Omp => "Oh My Pi",
             McpApp::Zcode => "ZCode",
+            McpApp::Hermes => "Hermes",
+            McpApp::WorkBuddy => "WorkBuddy",
+            McpApp::Qoder => "Qoder CLI",
         }
     }
 
     pub fn parse(value: &str) -> Option<McpApp> {
         McpApp::SUPPORTED
             .iter()
-            .chain(std::iter::once(&McpApp::Dsh))
             .find(|app| app.as_str() == value)
             .copied()
     }
@@ -145,6 +160,9 @@ pub struct McpApps {
     pub pi: bool,
     pub omp: bool,
     pub zcode: bool,
+    pub hermes: bool,
+    pub workbuddy: bool,
+    pub qoder: bool,
 }
 
 impl McpApps {
@@ -164,6 +182,9 @@ impl McpApps {
             McpApp::Pi => self.pi,
             McpApp::Omp => self.omp,
             McpApp::Zcode => self.zcode,
+            McpApp::Hermes => self.hermes,
+            McpApp::WorkBuddy => self.workbuddy,
+            McpApp::Qoder => self.qoder,
         }
     }
 
@@ -183,6 +204,9 @@ impl McpApps {
             McpApp::Pi => self.pi = value,
             McpApp::Omp => self.omp = value,
             McpApp::Zcode => self.zcode = value,
+            McpApp::Hermes => self.hermes = value,
+            McpApp::WorkBuddy => self.workbuddy = value,
+            McpApp::Qoder => self.qoder = value,
         }
     }
 
@@ -1101,7 +1125,11 @@ mod tests {
     fn parse_app_keys() {
         assert_eq!(McpApp::parse("grokbuild"), Some(McpApp::GrokBuild));
         assert_eq!(McpApp::parse("opencode"), Some(McpApp::OpenCode));
+        assert_eq!(McpApp::parse("dsh"), Some(McpApp::Dsh));
+        assert_eq!(McpApp::parse("hermes"), Some(McpApp::Hermes));
+        assert_eq!(McpApp::parse("workbuddy"), Some(McpApp::WorkBuddy));
+        assert_eq!(McpApp::parse("qoder"), Some(McpApp::Qoder));
         assert_eq!(McpApp::parse("nope"), None);
-        assert_eq!(McpApp::SUPPORTED.len(), 13);
+        assert_eq!(McpApp::SUPPORTED.len(), 17);
     }
 }

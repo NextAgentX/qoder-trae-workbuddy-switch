@@ -43,7 +43,7 @@ const DSH_LEGACY_ROUTE_APIKEY_ENV: &str = "BUDDY_API_KEY";
 
 /// dsh home 解析顺序：测试注入的 `base`（临时 home，最高优先，保证隔离）→
 /// `DSH_HOME` 环境变量（cc-switch `dsh_config.rs:33-39`）→ `~/.dsh`。
-fn dsh_home(base: Option<&Path>) -> PathBuf {
+pub(crate) fn dsh_home(base: Option<&Path>) -> PathBuf {
     if let Some(base) = base {
         return base.to_path_buf();
     }
@@ -67,7 +67,7 @@ fn env_path(home: &Path) -> PathBuf {
     home.join(".env")
 }
 
-fn profile_patch(home: &Path, profile: &str) -> PathBuf {
+pub(crate) fn profile_patch(home: &Path, profile: &str) -> PathBuf {
     home.join("profiles").join(profile).join("cordis.patch.yml")
 }
 
@@ -81,7 +81,7 @@ fn profile_patch(home: &Path, profile: &str) -> PathBuf {
 /// 处理或后续产品轮；`cleanup_legacy_dsh` 只遍历本函数返回的 profile，multica 文件
 /// 字节级不动（由 `agent_wiring.rs` 的 `dsh_cleanup_legacy_keeps_multica_profile_byte_unchanged`
 /// 单测固化）。
-fn writable_profiles(home: &Path) -> Vec<String> {
+pub(crate) fn writable_profiles(home: &Path) -> Vec<String> {
     DSH_PROFILES
         .iter()
         .copied()
@@ -529,7 +529,7 @@ impl<'a> YParser<'a> {
 }
 
 /// 解析 dsh 补丁根序列（结构保留用户全部条目）。
-pub(super) fn parse_root_seq(text: &str) -> Result<Value, String> {
+pub(crate) fn parse_root_seq(text: &str) -> Result<Value, String> {
     reject_complex(text)?;
     let lines = preprocess(text);
     let mut parser = YParser { lines: &lines, pos: 0 };
@@ -645,7 +645,7 @@ fn emit_array(items: &[Value], indent: usize, out: &mut String) {
     }
 }
 
-fn emit_root_seq(entries: &[Value]) -> String {
+pub(crate) fn emit_root_seq(entries: &[Value]) -> String {
     let mut out = String::new();
     emit_array(entries, 0, &mut out);
     out

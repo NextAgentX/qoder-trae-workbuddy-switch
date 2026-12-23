@@ -54,7 +54,7 @@ use super::error_code::{AppError, ErrorCode};
 use super::process;
 use super::runtime_log;
 
-mod dsh;
+pub(crate) mod dsh;
 
 // ---------------------------------------------------------------------------
 // 目标规格表

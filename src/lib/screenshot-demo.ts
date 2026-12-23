@@ -461,6 +461,16 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "skill_center_install_zip":
     case "skill_center_search_sh":
     case "skill_center_install_sh":
+    case "skill_center_backups":
+    case "skill_center_delete_backup":
+    case "skill_center_restore_backup":
+    case "skill_center_missing":
+    case "skill_center_remove_missing":
+    case "skill_center_refresh_metadata":
+    case "skill_center_migrate_storage":
+    case "skill_center_repo_tokens":
+    case "skill_center_set_repo_token":
+    case "skill_center_delete_repo_token":
     case "agent_plugins_list":
     case "agent_plugins_catalog":
     case "agent_plugins_install":

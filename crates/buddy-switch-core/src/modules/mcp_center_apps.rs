@@ -18,8 +18,10 @@
 //! | Pi | `~/.pi/agent/mcp.json` | `mcpServers` + `disabledServers` / `enabledServers` |
 //! | Oh My Pi | `~/.omp/agent/mcp.json` | 同 Pi |
 //! | ZCode | `~/.zcode/cli/config.json` | `mcp.servers` + `enabled` |
-//!
-//! DeepSeek Harness 的 MCP 写在 YAML 补丁 profile 里，本模块不处理（`McpApp::Dsh` 读空、写报错）。
+//! | Hermes | `~/.hermes/config.yaml`（`HERMES_HOME` / Windows `%LOCALAPPDATA%\hermes`） | `mcp_servers`（YAML，无 `type` 字段，`enabled` / `timeout` 等原生字段保留） |
+//! | WorkBuddy | `~/.workbuddy/mcp.json`（`WORKBUDDY_CONFIG_DIR`） | `mcpServers`（合并写，`managedBy: connector` 条目不碰） |
+//! | Qoder CLI | `~/.qoder/settings.json`（`QODER_CONFIG_DIR` / 国内版 `~/.qoder-cn`） | `mcpServers`（合并写，保留 `timeout` / `trust` 等原生字段） |
+//! | DeepSeek Harness | `~/.dsh/profiles/<profile>/cordis.patch.yml` | YAML 补丁序列里的 `@deepseek-ai/dsh-mcp-client` 插件条目 |
 
 use std::collections::BTreeMap;
 use std::env;
@@ -232,6 +234,86 @@ fn omp_mcp_path() -> PathBuf {
     omp_agent_dir().join("mcp.json")
 }
 
+/// Hermes 目录：`HERMES_HOME` → Windows `%LOCALAPPDATA%\hermes` / 其它平台 `~/.hermes`（对齐 cc-switch）。
+fn hermes_dir() -> PathBuf {
+    if let Some(raw) = env::var_os("HERMES_HOME") {
+        let text = raw.to_string_lossy().trim().to_string();
+        if !text.is_empty() {
+            return PathBuf::from(text);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local).join("hermes");
+        }
+        return home_dir().join("AppData").join("Local").join("hermes");
+    }
+    #[cfg(not(windows))]
+    {
+        home_dir().join(".hermes")
+    }
+}
+fn hermes_config_path() -> PathBuf {
+    hermes_dir().join("config.yaml")
+}
+
+/// WorkBuddy 配置根：`WORKBUDDY_CONFIG_DIR` → `~/.workbuddy`（国内版）/ `~/.workbuddy-ai`（国际版）。
+fn workbuddy_data_dir() -> PathBuf {
+    if let Some(raw) = env::var_os("WORKBUDDY_CONFIG_DIR") {
+        let text = raw.to_string_lossy().trim().to_string();
+        if !text.is_empty() {
+            return PathBuf::from(text);
+        }
+    }
+    let cn = home_dir().join(".workbuddy");
+    if cn.is_dir() {
+        return cn;
+    }
+    let global = home_dir().join(".workbuddy-ai");
+    if global.is_dir() {
+        return global;
+    }
+    cn
+}
+fn workbuddy_mcp_path() -> PathBuf {
+    workbuddy_data_dir().join("mcp.json")
+}
+
+/// Qoder CLI 配置根：`QODER_CONFIG_DIR` → `~/.qoder`（国际版）/ `~/.qoder-cn`（国内版）。
+fn qoder_data_dir() -> PathBuf {
+    if let Some(raw) = env::var_os("QODER_CONFIG_DIR") {
+        let text = raw.to_string_lossy().trim().to_string();
+        if !text.is_empty() {
+            return PathBuf::from(text);
+        }
+    }
+    let global = home_dir().join(".qoder");
+    if global.is_dir() {
+        return global;
+    }
+    let cn = home_dir().join(".qoder-cn");
+    if cn.is_dir() {
+        return cn;
+    }
+    global
+}
+fn qoder_settings_path() -> PathBuf {
+    qoder_data_dir().join("settings.json")
+}
+
+const DSH_MCP_PLUGIN: &str = "@deepseek-ai/dsh-mcp-client";
+
+fn dsh_home_dir() -> PathBuf {
+    super::agent_wiring::dsh::dsh_home(None)
+}
+fn dsh_profile_path(profile: &str) -> PathBuf {
+    super::agent_wiring::dsh::profile_patch(&dsh_home_dir(), profile)
+}
+fn dsh_profile_names() -> Vec<String> {
+    super::agent_wiring::dsh::writable_profiles(&dsh_home_dir())
+}
+
 /// 该客户端是否已安装 / 初始化（未安装时不创建文件，与 cc-switch 一致）。
 pub fn app_available(app: McpApp) -> bool {
     match app {
@@ -242,13 +324,16 @@ pub fn app_available(app: McpApp) -> bool {
         McpApp::Zcode => zcode_dir().exists(),
         McpApp::Pi => pi_agent_dir().is_dir(),
         McpApp::Omp => omp_agent_dir().is_dir(),
+        McpApp::Hermes => hermes_dir().exists(),
         McpApp::Codex
         | McpApp::Mcode
         | McpApp::Kimi
         | McpApp::Codebuddy
         | McpApp::Dsh
         | McpApp::Agy
-        | McpApp::Copilot => true,
+        | McpApp::Copilot
+        | McpApp::WorkBuddy
+        | McpApp::Qoder => true,
     }
 }
 
@@ -262,13 +347,16 @@ pub fn app_config_path(app: McpApp) -> String {
         McpApp::OpenCode => opencode_config_path(),
         McpApp::Agy => agy_mcp_path(),
         McpApp::Copilot => copilot_mcp_path(),
-        McpApp::Dsh => home_dir().join(".dsh"),
+        McpApp::Dsh => dsh_profile_path("web"),
         McpApp::Kimi => kimi_mcp_path(),
         McpApp::Codebuddy => codebuddy_config_path(),
         McpApp::Mcode => mcode_mcp_path(),
         McpApp::Pi => pi_mcp_path(),
         McpApp::Omp => omp_mcp_path(),
         McpApp::Zcode => zcode_cli_config_path(),
+        McpApp::Hermes => hermes_config_path(),
+        McpApp::WorkBuddy => workbuddy_mcp_path(),
+        McpApp::Qoder => qoder_settings_path(),
     };
     path.to_string_lossy().into_owned()
 }
@@ -951,6 +1039,700 @@ fn write_pi_server(path: &Path, id: &str, spec: Option<&Value>, enabled: bool) -
     write_json_doc(path, &doc)
 }
 
+// ── Hermes（YAML：<hermes>/config.yaml · mcp_servers） ──────────────────────
+
+const HERMES_EXTRA_FIELDS: [&str; 7] = [
+    "enabled",
+    "timeout",
+    "connect_timeout",
+    "tools",
+    "sampling",
+    "roots",
+    "auth",
+];
+
+fn read_hermes_doc(path: &Path) -> Result<serde_yaml::Value, String> {
+    let Some(text) = read_text_opt(path)? else {
+        return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    };
+    if text.trim().is_empty() {
+        return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    }
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(&text).map_err(|e| format!("解析 {} 失败：{e}", path.display()))?;
+    if value.is_null() {
+        return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    }
+    if !value.is_mapping() {
+        return Err(format!("{} 顶层必须是 YAML 映射", path.display()));
+    }
+    Ok(value)
+}
+
+fn hermes_yaml_to_json(value: &serde_yaml::Value) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| format!("转换 Hermes YAML 失败：{e}"))
+}
+
+fn hermes_yaml_entry_to_spec(id: &str, entry: &serde_yaml::Value) -> Result<Value, String> {
+    let value = hermes_yaml_to_json(entry)?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| format!("Hermes MCP 条目 '{id}' 必须为对象"))?;
+    let mut out = Map::new();
+    if obj.contains_key("command") {
+        out.insert("type".into(), json!("stdio"));
+        if let Some(command) = obj.get("command") {
+            out.insert("command".into(), command.clone());
+        }
+        if let Some(args) = obj.get("args").filter(|a| a.as_array().is_some_and(|a| !a.is_empty())) {
+            out.insert("args".into(), args.clone());
+        }
+        if let Some(env_map) = obj.get("env").filter(|e| e.as_object().is_some_and(|e| !e.is_empty())) {
+            out.insert("env".into(), env_map.clone());
+        }
+    } else if obj.contains_key("url") {
+        let typ = if obj.get("transport").and_then(Value::as_str) == Some("sse") {
+            "sse"
+        } else {
+            "http"
+        };
+        out.insert("type".into(), json!(typ));
+        if let Some(url) = obj.get("url") {
+            out.insert("url".into(), url.clone());
+        }
+        if let Some(headers) = obj.get("headers").filter(|h| h.as_object().is_some_and(|h| !h.is_empty())) {
+            out.insert("headers".into(), headers.clone());
+        }
+    } else {
+        return Err(format!("Hermes MCP 服务器 '{id}' 缺少 command / url 字段"));
+    }
+    Ok(Value::Object(out))
+}
+
+fn hermes_native_core(spec: &Value) -> Result<Value, String> {
+    let obj = spec.as_object().ok_or("MCP spec 必须为 JSON 对象")?;
+    let mut out = Map::new();
+    match spec_transport_type(spec) {
+        "stdio" => {
+            if let Some(command) = obj.get("command") {
+                out.insert("command".into(), command.clone());
+            }
+            if let Some(args) = obj.get("args").filter(|a| a.as_array().is_some_and(|a| !a.is_empty())) {
+                out.insert("args".into(), args.clone());
+            }
+            if let Some(env_map) = obj.get("env").filter(|e| e.as_object().is_some_and(|e| !e.is_empty())) {
+                out.insert("env".into(), env_map.clone());
+            }
+        }
+        "sse" | "http" => {
+            if let Some(url) = obj.get("url") {
+                out.insert("url".into(), url.clone());
+            }
+            if let Some(headers) = obj.get("headers").filter(|h| h.as_object().is_some_and(|h| !h.is_empty())) {
+                out.insert("headers".into(), headers.clone());
+            }
+        }
+        other => return Err(format!("未知 MCP 传输类型：{other}")),
+    }
+    out.insert("enabled".into(), json!(true));
+    Ok(Value::Object(out))
+}
+
+/// 合并写：保留 Hermes 原生字段（timeout / tools / auth 等）；sse 且原条目带 `transport: sse` 时保留之。
+fn hermes_merge(existing: Option<&Value>, hermes_spec: &Value, server_spec: &Value) -> Value {
+    let mut out = Map::new();
+    if let Some(obj) = existing.and_then(Value::as_object) {
+        for field in HERMES_EXTRA_FIELDS {
+            if let Some(v) = obj.get(field) {
+                out.insert(field.to_string(), v.clone());
+            }
+        }
+    }
+    if let Some(obj) = hermes_spec.as_object() {
+        for (k, v) in obj {
+            if HERMES_EXTRA_FIELDS.contains(&k.as_str()) && out.contains_key(k) {
+                continue;
+            }
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    if spec_transport_type(server_spec) == "sse"
+        && existing.and_then(|e| e.get("transport")).and_then(Value::as_str) == Some("sse")
+    {
+        out.insert("transport".into(), json!("sse"));
+    }
+    Value::Object(out)
+}
+
+fn hermes_servers_map(doc: &serde_yaml::Value) -> serde_yaml::Mapping {
+    doc.get("mcp_servers")
+        .and_then(|v| v.as_mapping())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// 只替换顶层 `mcp_servers:` 块（其余内容逐字保留；块不存在时追加）。
+fn splice_hermes_section(text: &str, servers: &serde_yaml::Mapping) -> Result<String, String> {
+    let mut doc = serde_yaml::Mapping::new();
+    doc.insert(
+        serde_yaml::Value::String("mcp_servers".into()),
+        serde_yaml::Value::Mapping(servers.clone()),
+    );
+    let section = serde_yaml::to_string(&serde_yaml::Value::Mapping(doc))
+        .map_err(|e| format!("序列化 Hermes mcp_servers 失败：{e}"))?;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut start: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        if line.starts_with("mcp_servers:") {
+            start = Some(i);
+            break;
+        }
+    }
+    let Some(start) = start else {
+        let mut next = text.to_string();
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        if !next.is_empty() && !next.ends_with("\n\n") {
+            next.push('\n');
+        }
+        next.push_str(&section);
+        return Ok(next);
+    };
+    let mut end = lines.len();
+    for (i, line) in lines.iter().enumerate().skip(start + 1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') || trimmed == "-" || line.starts_with("- ") {
+            continue;
+        }
+        end = i;
+        break;
+    }
+    let mut out = String::new();
+    for line in &lines[..start] {
+        out.push_str(line);
+    }
+    out.push_str(&section);
+    for line in &lines[end..] {
+        out.push_str(line);
+    }
+    Ok(out)
+}
+
+fn read_hermes_servers() -> Result<BTreeMap<String, (Value, bool)>, String> {
+    let path = hermes_config_path();
+    let doc = read_hermes_doc(&path)?;
+    let servers = hermes_servers_map(&doc);
+    let mut out = BTreeMap::new();
+    for (k, v) in servers {
+        let Some(id) = k.as_str() else { continue };
+        let Ok(spec) = hermes_yaml_entry_to_spec(id, &v) else { continue };
+        let enabled = v
+            .get("enabled")
+            .and_then(|e| e.as_bool())
+            .unwrap_or(true);
+        out.insert(id.to_string(), (spec, enabled));
+    }
+    Ok(out)
+}
+
+fn write_hermes_server(id: &str, spec: Option<&Value>) -> Result<(), String> {
+    if let Some(s) = spec {
+        validate_server_spec(s)?;
+    }
+    let path = hermes_config_path();
+    let text = read_text_opt(&path)?.unwrap_or_default();
+    let doc = read_hermes_doc(&path)?;
+    let mut servers = hermes_servers_map(&doc);
+    let key = serde_yaml::Value::String(id.to_string());
+    match spec {
+        Some(s) => {
+            let native = hermes_native_core(s)?;
+            let existing_json = match servers.get(&key) {
+                Some(v) => Some(hermes_yaml_to_json(v)?),
+                None => None,
+            };
+            let merged = hermes_merge(existing_json.as_ref(), &native, s);
+            let yaml = serde_yaml::to_value(&merged)
+                .map_err(|e| format!("转换 Hermes MCP 条目失败：{e}"))?;
+            servers.insert(key, yaml);
+        }
+        None => {
+            if servers.remove(&key).is_none() {
+                return Ok(());
+            }
+        }
+    }
+    let next = splice_hermes_section(&text, &servers)?;
+    write_text(&path, &next)
+}
+
+// ── WorkBuddy（~/.workbuddy/mcp.json · 合并写） ─────────────────────────────
+
+const WORKBUDDY_TRANSPORT_FIELDS: [&str; 7] =
+    ["type", "command", "args", "env", "cwd", "url", "headers"];
+
+fn is_workbuddy_connector(entry: &Value) -> bool {
+    entry.get("managedBy").and_then(Value::as_str) == Some("connector")
+}
+
+fn workbuddy_transport_spec(entry: &Value) -> Value {
+    let mut spec = entry.clone();
+    if let Some(obj) = spec.as_object_mut() {
+        obj.remove("disabled");
+        match obj.get("type").and_then(Value::as_str) {
+            Some("streamable-http" | "streamableHttp" | "remote") => {
+                obj.insert("type".into(), json!("http"));
+            }
+            Some(_) => {}
+            None if obj.contains_key("command") => {
+                obj.insert("type".into(), json!("stdio"));
+            }
+            None if obj.contains_key("url") => {
+                obj.insert("type".into(), json!("http"));
+            }
+            None => {}
+        }
+        obj.retain(|k, _| WORKBUDDY_TRANSPORT_FIELDS.contains(&k.as_str()));
+    }
+    spec
+}
+
+fn read_workbuddy_servers() -> Result<BTreeMap<String, (Value, bool)>, String> {
+    let doc = read_json_doc(&workbuddy_mcp_path())?;
+    let mut out = BTreeMap::new();
+    if let Some(map) = doc.get("mcpServers").and_then(Value::as_object) {
+        for (id, entry) in map {
+            if !entry.is_object() || is_workbuddy_connector(entry) {
+                continue;
+            }
+            let enabled = entry.get("disabled").and_then(Value::as_bool) != Some(true);
+            out.insert(id.clone(), (workbuddy_transport_spec(entry), enabled));
+        }
+    }
+    Ok(out)
+}
+
+fn write_workbuddy_server(path: &Path, id: &str, spec: Option<&Value>) -> Result<(), String> {
+    if let Some(s) = spec {
+        validate_server_spec(s)?;
+    }
+    let mut doc = read_json_doc(path)?;
+    if !doc.is_object() {
+        doc = json!({});
+    }
+    let root = doc.as_object_mut().unwrap();
+    let present = root
+        .get("mcpServers")
+        .and_then(|m| m.get(id))
+        .is_some();
+    if spec.is_none() && !present {
+        return Ok(());
+    }
+    if !root.get("mcpServers").is_some_and(Value::is_object) {
+        root.insert("mcpServers".into(), json!({}));
+    }
+    let servers = root.get_mut("mcpServers").and_then(Value::as_object_mut).unwrap();
+    if servers.get(id).is_some_and(is_workbuddy_connector) {
+        return Err(format!("WorkBuddy MCP 服务器 '{id}' 由 WorkBuddy connector 管理，不能在外部改写"));
+    }
+    match spec {
+        Some(s) => {
+            let mut native = native_std(s);
+            if let Some(obj) = native.as_object_mut() {
+                if obj.get("type").and_then(Value::as_str) == Some("streamable-http") {
+                    obj.insert("type".into(), json!("http"));
+                }
+            }
+            let mut merged = servers.get(id).cloned().unwrap_or_else(|| json!({}));
+            let object = merged
+                .as_object_mut()
+                .ok_or_else(|| format!("WorkBuddy MCP 条目 '{id}' 必须为对象"))?;
+            for field in WORKBUDDY_TRANSPORT_FIELDS {
+                object.remove(field);
+            }
+            object.remove("disabled");
+            object.extend(native.as_object().cloned().unwrap_or_default());
+            servers.insert(id.to_string(), merged);
+        }
+        None => {
+            servers.remove(id);
+        }
+    }
+    write_json_doc(path, &doc)
+}
+
+// ── Qoder CLI（settings.json · 合并写） ─────────────────────────────────────
+
+const QODER_TRANSPORT_FIELDS: [&str; 8] = [
+    "command",
+    "args",
+    "env",
+    "url",
+    "headers",
+    "type",
+    "transport",
+    "cwd",
+];
+
+fn qoder_unified_spec(entry: &Value) -> Value {
+    let mut spec = entry.clone();
+    if let Some(obj) = spec.as_object_mut() {
+        obj.remove("disabled");
+        if let Some(transport) = obj.remove("transport") {
+            obj.insert("type".into(), transport);
+        }
+        if obj.get("type").and_then(Value::as_str) == Some("streamable-http")
+            || (obj.get("type").is_none() && obj.get("url").is_some())
+        {
+            obj.insert("type".into(), json!("http"));
+        } else if obj.get("type").is_none() && obj.get("command").is_some() {
+            obj.insert("type".into(), json!("stdio"));
+        }
+        obj.retain(|k, _| QODER_TRANSPORT_FIELDS.contains(&k.as_str()));
+    }
+    spec
+}
+
+fn read_qoder_servers() -> Result<BTreeMap<String, (Value, bool)>, String> {
+    let doc = read_opencode_doc(&qoder_settings_path())?;
+    let mut out = BTreeMap::new();
+    if let Some(map) = doc.get("mcpServers").and_then(Value::as_object) {
+        for (id, entry) in map {
+            if !entry.is_object() {
+                continue;
+            }
+            let enabled = entry
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .map(|d| !d)
+                .unwrap_or(true);
+            out.insert(id.clone(), (qoder_unified_spec(entry), enabled));
+        }
+    }
+    Ok(out)
+}
+
+fn write_qoder_server(path: &Path, id: &str, spec: Option<&Value>) -> Result<(), String> {
+    if let Some(s) = spec {
+        validate_server_spec(s)?;
+    }
+    let mut doc = read_opencode_doc(path)?;
+    if !doc.is_object() {
+        doc = json!({});
+    }
+    let root = doc.as_object_mut().unwrap();
+    if !root.get("mcpServers").is_some_and(Value::is_object) {
+        root.insert("mcpServers".into(), json!({}));
+    }
+    let servers = root.get_mut("mcpServers").and_then(Value::as_object_mut).unwrap();
+    match spec {
+        Some(s) => {
+            let native = native_std(s);
+            let mut merged = servers.get(id).cloned().unwrap_or_else(|| json!({}));
+            let object = merged
+                .as_object_mut()
+                .ok_or_else(|| format!("Qoder MCP 条目 '{id}' 必须为对象"))?;
+            for field in QODER_TRANSPORT_FIELDS {
+                if field == "cwd" && native.get("type").and_then(Value::as_str) == Some("stdio") && native.get("cwd").is_none() {
+                    continue;
+                }
+                object.remove(field);
+            }
+            object.extend(native.as_object().cloned().unwrap_or_default());
+            servers.insert(id.to_string(), merged);
+        }
+        None => {
+            servers.remove(id);
+        }
+    }
+    write_json_doc(path, &doc)
+}
+
+// ── DeepSeek Harness（profiles/<name>/cordis.patch.yml） ────────────────────
+
+fn dsh_parse_profile(text: &str) -> Result<Value, String> {
+    if text.trim().is_empty() {
+        return Ok(json!([]));
+    }
+    let parsed = super::agent_wiring::dsh::parse_root_seq(text)?;
+    match parsed {
+        Value::Array(_) => Ok(parsed),
+        Value::Null => Ok(json!([])),
+        _ => Err("DeepSeek Harness profile 补丁顶层必须是 YAML 序列".into()),
+    }
+}
+
+fn dsh_emit_profile(doc: &Value) -> String {
+    let empty = Vec::new();
+    let arr = doc.as_array().unwrap_or(&empty);
+    if arr.is_empty() {
+        "[]\n".to_string()
+    } else {
+        super::agent_wiring::dsh::emit_root_seq(arr)
+    }
+}
+
+/// 补丁序列里所有插件条目：顶层条目 + 各 `insert` 数组里的条目（扁平迭代）。
+fn dsh_plugin_entries(doc: &Value) -> Vec<&Value> {
+    let mut out = Vec::new();
+    if let Some(arr) = doc.as_array() {
+        for item in arr {
+            out.push(item);
+            if let Some(inserts) = item.get("insert").and_then(Value::as_array) {
+                for entry in inserts {
+                    out.push(entry);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn dsh_entry_server_id(entry: &Value) -> Option<&str> {
+    if entry.get("name").and_then(Value::as_str) != Some(DSH_MCP_PLUGIN) {
+        return None;
+    }
+    entry
+        .get("config")
+        .and_then(|c| c.get("serverName"))
+        .and_then(Value::as_str)
+}
+
+fn dsh_config_to_spec(cfg: &Value) -> Option<Value> {
+    let obj = cfg.as_object()?;
+    let transport = obj
+        .get("transport")
+        .and_then(Value::as_str)
+        .unwrap_or(if obj.contains_key("url") { "streamable-http" } else { "stdio" });
+    let typ = match transport {
+        "stdio" => "stdio",
+        "streamable-http" | "streamable_http" | "http" => "http",
+        _ => return None,
+    };
+    let mut out = Map::new();
+    out.insert("type".into(), json!(typ));
+    for field in ["command", "args", "env", "cwd", "url", "headers"] {
+        if let Some(v) = obj.get(field).filter(|v| !v.is_null()) {
+            if field == "args" && v.as_array().is_some_and(|a| a.is_empty()) {
+                continue;
+            }
+            if (field == "env" || field == "headers") && v.as_object().is_some_and(|m| m.is_empty()) {
+                continue;
+            }
+            out.insert(field.into(), v.clone());
+        }
+    }
+    Some(Value::Object(out))
+}
+
+fn dsh_validate_spec(id: &str, spec: &Value) -> Result<(), String> {
+    validate_server_spec(spec)?;
+    if spec_transport_type(spec) == "sse" {
+        return Err("DeepSeek Harness 只支持 stdio 与 Streamable HTTP MCP，请改用 HTTP 端点而不是 SSE".into());
+    }
+    if id.is_empty()
+        || id.len() > 32
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("DeepSeek Harness MCP 名称只能包含 1–32 位字母、数字、'-' 或 '_'".into());
+    }
+    Ok(())
+}
+
+fn read_dsh_servers() -> Result<BTreeMap<String, (Value, bool)>, String> {
+    let mut out = BTreeMap::new();
+    for profile in dsh_profile_names() {
+        let path = dsh_profile_path(&profile);
+        let Some(text) = read_text_opt(&path)? else { continue };
+        let Ok(doc) = dsh_parse_profile(&text) else { continue };
+        for entry in dsh_plugin_entries(&doc) {
+            let Some(id) = dsh_entry_server_id(entry) else { continue };
+            if out.contains_key(id) {
+                continue;
+            }
+            let Some(cfg) = entry.get("config") else { continue };
+            let Some(spec) = dsh_config_to_spec(cfg) else { continue };
+            let enabled = entry.get("disabled").and_then(Value::as_bool) != Some(true);
+            out.insert(id.to_string(), (spec, enabled));
+        }
+    }
+    Ok(out)
+}
+
+/// 在补丁序列里定位 MCP 条目，返回 (顶层下标, insert 内下标或 None)。
+fn dsh_locate<'a>(doc: &'a Value, id: &str) -> Option<(usize, Option<usize>, &'a Value)> {
+    let arr = doc.as_array()?;
+    for (i, item) in arr.iter().enumerate() {
+        if dsh_entry_server_id(item) == Some(id) {
+            return Some((i, None, item));
+        }
+        if let Some(inserts) = item.get("insert").and_then(Value::as_array) {
+            for (j, entry) in inserts.iter().enumerate() {
+                if dsh_entry_server_id(entry) == Some(id) {
+                    return Some((i, Some(j), entry));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn write_dsh_server(id: &str, spec: Option<&Value>) -> Result<(), String> {
+    if let Some(s) = spec {
+        dsh_validate_spec(id, s)?;
+    }
+    let profiles = dsh_profile_names();
+    // 1) 读取全部目标 profile，并确认同名条目在各 profile 里一致。
+    let mut docs: Vec<(PathBuf, String, Value)> = Vec::new();
+    for profile in &profiles {
+        let path = dsh_profile_path(profile);
+        let text = read_text_opt(&path)?.unwrap_or_default();
+        let doc = dsh_parse_profile(&text)
+            .map_err(|e| format!("解析 {} 失败：{e}", path.display()))?;
+        docs.push((path, text, doc));
+    }
+    let mut source: Option<&Value> = None;
+    let mut source_profile = String::new();
+    for (profile, (_, _, doc)) in profiles.iter().zip(docs.iter()) {
+        if let Some((_, _, entry)) = dsh_locate(doc, id) {
+            match source {
+                Some(first) if first != entry => {
+                    return Err(format!(
+                        "MCP 服务器 '{id}' 在 profile '{source_profile}' 与 '{profile}' 里的配置不同；请先在 DeepSeek Harness 里改成一致，或手动编辑 profiles/{profile}/cordis.patch.yml"
+                    ));
+                }
+                None => {
+                    source = Some(entry);
+                    source_profile = profile.clone();
+                }
+                _ => {}
+            }
+        }
+    }
+    // 2) 逐 profile 改写（先全部算好，任一失败都不落盘）。
+    let mut outputs: Vec<(PathBuf, String, String)> = Vec::new();
+    for (path, text, mut doc) in docs {
+        let Some(arr) = doc.as_array_mut() else {
+            return Err("DeepSeek Harness profile 补丁顶层必须是 YAML 序列".into());
+        };
+        let location: Option<(usize, Option<usize>)> = dsh_locate(&Value::Array(arr.clone()), id)
+            .map(|(i, j, _)| (i, j));
+        match (spec, location) {
+            (Some(s), loc) => {
+                let existing = loc.map(|(i, j)| match j {
+                    Some(j) => arr[i]["insert"][j].clone(),
+                    None => arr[i].clone(),
+                });
+                let plugin_id = existing
+                    .as_ref()
+                    .and_then(|e| e.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("buddy-switch-mcp-{id}"));
+                if existing.is_some()
+                    && existing
+                        .as_ref()
+                        .and_then(|e| e.get("id"))
+                        .and_then(Value::as_str)
+                        .is_none()
+                {
+                    return Err("这个原生 MCP 条目缺少 id，请先在 DeepSeek Harness 里补上 id 再编辑".into());
+                }
+                // 插件 id 冲突检查（其它条目占用了同一 id）
+                let mut other_matches = 0usize;
+                for (i, item) in arr.iter().enumerate() {
+                    if loc != Some((i, None))
+                        && item.get("id").and_then(Value::as_str) == Some(plugin_id.as_str())
+                    {
+                        other_matches += 1;
+                    }
+                    if let Some(inserts) = item.get("insert").and_then(Value::as_array) {
+                        for (j, entry) in inserts.iter().enumerate() {
+                            if loc == Some((i, Some(j))) {
+                                continue;
+                            }
+                            if entry.get("id").and_then(Value::as_str) == Some(plugin_id.as_str()) {
+                                other_matches += 1;
+                            }
+                        }
+                    }
+                }
+                if other_matches > 0 {
+                    return Err(format!("DeepSeek Harness 插件 id '{plugin_id}' 已被占用"));
+                }
+                let mut config = existing
+                    .as_ref()
+                    .and_then(|e| e.get("config"))
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                for field in ["command", "args", "env", "cwd", "url", "headers", "transport"] {
+                    config.remove(field);
+                }
+                for (k, v) in s.as_object().map(|o| o.iter()).into_iter().flatten() {
+                    if k != "type" {
+                        config.insert(k.clone(), v.clone());
+                    }
+                }
+                config.insert("serverName".into(), json!(id));
+                config.insert(
+                    "transport".into(),
+                    json!(if s.get("url").is_some() { "streamable-http" } else { "stdio" }),
+                );
+                let entry = json!({
+                    "id": plugin_id,
+                    "name": DSH_MCP_PLUGIN,
+                    "config": Value::Object(config),
+                });
+                match loc {
+                    Some((i, Some(j))) => {
+                        if let Some(slot) = arr[i]
+                            .get_mut("insert")
+                            .and_then(Value::as_array_mut)
+                            .and_then(|a| a.get_mut(j))
+                        {
+                            *slot = entry;
+                        }
+                    }
+                    Some((i, None)) => {
+                        arr[i] = entry;
+                    }
+                    None => {
+                        arr.push(json!({ "insert": [entry] }));
+                    }
+                }
+            }
+            (None, Some((i, Some(j)))) => {
+                let empty = if let Some(inserts) = arr[i].get_mut("insert").and_then(Value::as_array_mut) {
+                    inserts.remove(j);
+                    inserts.is_empty()
+                } else {
+                    false
+                };
+                if empty {
+                    arr.remove(i);
+                }
+            }
+            (None, Some((i, None))) => {
+                arr.remove(i);
+            }
+            (None, None) => continue,
+        }
+        let next = dsh_emit_profile(&Value::Array(arr.clone()));
+        if next != text || !path.exists() {
+            outputs.push((path, text, next));
+        }
+    }
+    for (path, _, next) in outputs {
+        write_text(&path, &next)?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 对外：读 / 写 / 删
 // ---------------------------------------------------------------------------
@@ -1054,7 +1836,10 @@ pub fn read_app(app: McpApp) -> Result<BTreeMap<String, (Value, bool)>, String> 
             .collect()),
         McpApp::Pi => read_pi_servers(&pi_mcp_path()),
         McpApp::Omp => read_pi_servers(&omp_mcp_path()),
-        McpApp::Dsh => Ok(BTreeMap::new()),
+        McpApp::Dsh => read_dsh_servers(),
+        McpApp::Hermes => read_hermes_servers(),
+        McpApp::WorkBuddy => read_workbuddy_servers(),
+        McpApp::Qoder => read_qoder_servers(),
     }
 }
 
@@ -1253,12 +2038,15 @@ pub fn write_app(app: McpApp, id: &str, spec: Option<&Value>) -> Result<(), Stri
             }
             write_pi_server(&omp_mcp_path(), id, spec, spec.is_some())
         }
-        McpApp::Dsh => {
-            if spec.is_none() {
+        McpApp::Dsh => write_dsh_server(id, spec),
+        McpApp::Hermes => {
+            if !app_available(app) && spec.is_none() {
                 return Ok(());
             }
-            Err("DeepSeek Harness 的 MCP 配置为 YAML 补丁 profile，暂不支持自动写入".into())
+            write_hermes_server(id, spec)
         }
+        McpApp::WorkBuddy => write_workbuddy_server(&workbuddy_mcp_path(), id, spec),
+        McpApp::Qoder => write_qoder_server(&qoder_settings_path(), id, spec),
     }
 }
 

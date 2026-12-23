@@ -35,14 +35,23 @@ pub enum PluginApp {
     GrokBuild,
     #[serde(rename = "mcode")]
     Mcode,
+    #[serde(rename = "openclaw")]
+    Openclaw,
+    #[serde(rename = "pi")]
+    Pi,
+    #[serde(rename = "agy")]
+    Agy,
 }
 
 impl PluginApp {
-    pub const ALL: [PluginApp; 4] = [
+    pub const ALL: [PluginApp; 7] = [
         PluginApp::Claude,
         PluginApp::Codex,
         PluginApp::GrokBuild,
         PluginApp::Mcode,
+        PluginApp::Openclaw,
+        PluginApp::Pi,
+        PluginApp::Agy,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -51,6 +60,9 @@ impl PluginApp {
             PluginApp::Codex => "codex",
             PluginApp::GrokBuild => "grokbuild",
             PluginApp::Mcode => "mcode",
+            PluginApp::Openclaw => "openclaw",
+            PluginApp::Pi => "pi",
+            PluginApp::Agy => "agy",
         }
     }
 
@@ -60,6 +72,9 @@ impl PluginApp {
             PluginApp::Codex => "Codex",
             PluginApp::GrokBuild => "Grok Build",
             PluginApp::Mcode => "MiniMax Code",
+            PluginApp::Openclaw => "OpenClaw",
+            PluginApp::Pi => "Pi",
+            PluginApp::Agy => "Antigravity",
         }
     }
 
@@ -73,11 +88,15 @@ impl PluginApp {
             PluginApp::Codex => "codex",
             PluginApp::GrokBuild => "grok",
             PluginApp::Mcode => "mcode",
+            PluginApp::Openclaw => "openclaw",
+            PluginApp::Pi => "pi",
+            PluginApp::Agy => "agy",
         }
     }
 
+    /// 可增删刷新市场的客户端（Claude Code / Codex / Grok Build）；其余没有市场管理命令。
     pub fn supports_marketplace(self) -> bool {
-        !matches!(self, PluginApp::Mcode)
+        matches!(self, PluginApp::Claude | PluginApp::Codex | PluginApp::GrokBuild)
     }
 
     pub fn supports_update(self) -> bool {
@@ -531,6 +550,624 @@ fn write_codex_plugin_enabled(id: &str, enabled: bool) -> Result<bool, String> {
 }
 
 // ---------------------------------------------------------------------------
+// OpenClaw / Pi / Antigravity（cc-switch 另外三个 CLI 插件客户端）
+// ---------------------------------------------------------------------------
+
+fn strip_ansi_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn is_safe_cli_arg(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-' | '/' | ':' | '+' | '^')
+        })
+}
+
+fn pi_source_kind(source: &str) -> &'static str {
+    let lower = source.trim().to_ascii_lowercase();
+    if lower.starts_with("npm:") {
+        "npm"
+    } else if lower.starts_with("git:")
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ssh://")
+        || lower.starts_with("git://")
+    {
+        "git"
+    } else {
+        "local"
+    }
+}
+
+fn pi_terminal_hint(command: &str, source: &str) -> String {
+    format!("这个 Pi 包来源无法安全地从应用内传给 CLI（含空格、~、反斜杠等）；请在终端执行 `pi {command} {source}`")
+}
+
+fn pi_settings_path() -> PathBuf {
+    let dir = env::var_os("PI_CODING_AGENT_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".pi").join("agent"));
+    dir.join("settings.json")
+}
+
+fn read_pi_settings() -> Result<Value, String> {
+    let path = pi_settings_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let text = text.trim_start_matches('\u{feff}');
+            if text.trim().is_empty() {
+                Ok(serde_json::json!({}))
+            } else {
+                serde_json::from_str(text).map_err(|e| format!("解析 {} 失败：{e}", path.display()))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(e) => Err(format!("读取 {} 失败：{e}", path.display())),
+    }
+}
+
+fn write_pi_settings(doc: &Value) -> Result<(), String> {
+    let path = pi_settings_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
+    atomic_write(&path, &text).map_err(|e| format!("写入 {} 失败：{e}", path.display()))
+}
+
+fn pi_package_source(pkg: &Value) -> Option<&str> {
+    match pkg {
+        Value::String(s) => Some(s),
+        Value::Object(m) => m.get("source").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+const PI_RESOURCE_KEYS: [&str; 4] = ["extensions", "skills", "prompts", "themes"];
+const PI_STASH_KEY: &str = "ccSwitchFilters";
+
+fn pi_is_disabled(pkg: &Value) -> bool {
+    pkg.as_object().is_some_and(|map| {
+        PI_RESOURCE_KEYS.iter().all(|key| {
+            map.get(*key)
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        })
+    })
+}
+
+fn pi_disabled_entry(pkg: &Value) -> Option<Value> {
+    if pi_is_disabled(pkg) {
+        return None;
+    }
+    let mut map = match pkg {
+        Value::String(source) => {
+            let mut m = serde_json::Map::new();
+            m.insert("source".into(), Value::String(source.clone()));
+            m
+        }
+        Value::Object(m) => m.clone(),
+        _ => return None,
+    };
+    let stash: serde_json::Map<String, Value> = PI_RESOURCE_KEYS
+        .iter()
+        .filter_map(|key| map.get(*key).map(|v| (key.to_string(), v.clone())))
+        .collect();
+    if stash.is_empty() {
+        map.remove(PI_STASH_KEY);
+    } else {
+        map.insert(PI_STASH_KEY.into(), Value::Object(stash));
+    }
+    for key in PI_RESOURCE_KEYS {
+        map.insert(key.into(), Value::Array(Vec::new()));
+    }
+    Some(Value::Object(map))
+}
+
+fn pi_enabled_entry(pkg: &Value) -> Option<Value> {
+    if !pi_is_disabled(pkg) {
+        return None;
+    }
+    let mut map = pkg.as_object()?.clone();
+    for key in PI_RESOURCE_KEYS {
+        map.remove(key);
+    }
+    if let Some(Value::Object(stash)) = map.remove(PI_STASH_KEY) {
+        for key in PI_RESOURCE_KEYS {
+            if let Some(value) = stash.get(key) {
+                map.insert(key.into(), value.clone());
+            }
+        }
+    }
+    if map.len() == 1 {
+        if let Some(Value::String(source)) = map.get("source") {
+            return Some(Value::String(source.clone()));
+        }
+    }
+    Some(Value::Object(map))
+}
+
+fn write_pi_package(source: &str, edit: &str) -> Result<bool, String> {
+    let mut doc = read_pi_settings()?;
+    let root = doc.as_object_mut().ok_or("Pi settings.json 顶层必须是对象")?;
+    let packages = root
+        .entry("packages")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let arr = packages
+        .as_array_mut()
+        .ok_or("Pi settings.json 的 packages 必须是数组")?;
+    let Some(index) = arr
+        .iter()
+        .position(|pkg| pi_package_source(pkg) == Some(source))
+    else {
+        return Err(format!("Pi settings.json 里找不到包：{source}"));
+    };
+    match edit {
+        "remove" => {
+            arr.remove(index);
+            write_pi_settings(&doc)?;
+            Ok(true)
+        }
+        "enable" | "disable" => {
+            let next = if edit == "enable" {
+                pi_enabled_entry(&arr[index])
+            } else {
+                pi_disabled_entry(&arr[index])
+            };
+            match next {
+                Some(next) => {
+                    arr[index] = next;
+                    write_pi_settings(&doc)?;
+                    Ok(true)
+                }
+                None => Ok(false),
+            }
+        }
+        _ => Err("未知 Pi 包编辑动作".into()),
+    }
+}
+
+fn pi_name_from_source(source: &str) -> String {
+    let trimmed = source.trim();
+    if let Some(spec) = trimmed.strip_prefix("npm:") {
+        let spec = spec.trim();
+        if let Some(rest) = spec.strip_prefix('@') {
+            if let Some(i) = rest.find('@') {
+                return format!("@{}", &rest[..i]);
+            }
+            return format!("@{rest}");
+        }
+        if let Some(i) = spec.find('@') {
+            return spec[..i].to_string();
+        }
+        return spec.to_string();
+    }
+    let t = trimmed.trim_start_matches("git:").trim_end_matches(['/', '\\']);
+    let last = t.rsplit(['/', '\\']).next().unwrap_or(t);
+    let last = last.split('@').next().unwrap_or(last);
+    let last = last.trim_end_matches(".git");
+    if last.is_empty() {
+        source.to_string()
+    } else {
+        last.to_string()
+    }
+}
+
+fn pi_package_manifest(dir: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let path = PathBuf::from(dir).join("package.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return (None, None, None);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+        return (None, None, None);
+    };
+    (
+        str_field(&value, &["name"]),
+        str_field(&value, &["version"]),
+        str_field(&value, &["description"]),
+    )
+}
+
+/// 解析 `pi list` 文本输出：`User packages:` 段里两格缩进是来源，四格缩进是安装目录。
+fn parse_pi_list_output(stdout: &str) -> Result<Vec<(String, Option<String>)>, String> {
+    let text = strip_ansi_text(stdout);
+    let mut recognized = false;
+    let mut in_user = false;
+    let mut packages: Vec<(String, Option<String>)> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        let indent = trimmed.len() - trimmed.trim_start().len();
+        let content = trimmed.trim_start();
+        if indent == 0 {
+            if content == "User packages:" {
+                recognized = true;
+                in_user = true;
+            } else if content == "Project packages:" || content == "No packages installed." {
+                recognized = true;
+                in_user = false;
+            } else {
+                in_user = false;
+            }
+            continue;
+        }
+        if !in_user {
+            continue;
+        }
+        if indent >= 4 {
+            if let Some(last) = packages.last_mut() {
+                if last.1.is_none() {
+                    last.1 = Some(content.to_string());
+                }
+            }
+        } else {
+            let source = content.strip_suffix(" (filtered)").unwrap_or(content);
+            packages.push((source.to_string(), None));
+        }
+    }
+    if !recognized {
+        let preview = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("<空>");
+        return Err(format!(
+            "无法识别 `pi list` 输出（解析到的 pi 可能不是 Pi coding agent）：{preview}"
+        ));
+    }
+    Ok(packages)
+}
+
+fn parse_agy_installed(value: &Value) -> Vec<PluginEntry> {
+    let items = value.as_array().cloned().unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = str_field(item, &["name"])?;
+            let source = str_field(item, &["source"]);
+            let marketplace = source
+                .as_deref()
+                .filter(|s| !matches!(*s, "antigravity" | "claude" | "gemini"))
+                .map(str::to_string)
+                .unwrap_or_default();
+            let marketplace = (!marketplace.is_empty()).then_some(marketplace);
+            let install_path = str_field(item, &["path"]);
+            // 目录下的 plugin.json 可补全展示名与描述（容错读取，失败忽略）
+            let manifest = install_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(PathBuf::from(p).join("plugin.json")).ok())
+                .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok());
+            let display = manifest
+                .as_ref()
+                .and_then(|m| str_field(m, &["displayName", "name"]))
+                .or_else(|| str_field(item, &["displayName"]))
+                .filter(|n| n != &id);
+            let builtin = install_path
+                .as_deref()
+                .is_some_and(|p| p.replace('\\', "/").to_ascii_lowercase().contains("/builtin/plugins/"));
+            Some(PluginEntry {
+                id: id.clone(),
+                name: display.unwrap_or_else(|| id.clone()),
+                marketplace,
+                version: str_field(item, &["version"])
+                    .or_else(|| manifest.as_ref().and_then(|m| str_field(m, &["version"]))),
+                description: str_field(item, &["description"]).or_else(|| {
+                    manifest.as_ref().and_then(|m| str_field(m, &["description"]))
+                }),
+                author: None,
+                enabled: item.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+                installed: true,
+                installable: true,
+                removable: !builtin,
+                update_available: false,
+                location: install_path,
+                source,
+            })
+        })
+        .collect()
+}
+
+fn parse_agy_catalog_document(value: &Value, default_marketplace: &str) -> Vec<PluginEntry> {
+    let marketplace = str_field(value, &["name"]).unwrap_or_else(|| default_marketplace.to_string());
+    value
+        .get("plugins")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let name = str_field(item, &["name"])?;
+                    let id = format!("{name}@{marketplace}");
+                    Some(PluginEntry {
+                        id,
+                        name: str_field(item, &["displayName"]).unwrap_or_else(|| name.clone()),
+                        marketplace: Some(marketplace.clone()),
+                        version: str_field(item, &["version"]),
+                        description: str_field(item, &["description"]),
+                        author: None,
+                        enabled: false,
+                        installed: false,
+                        installable: true,
+                        removable: false,
+                        update_available: false,
+                        location: None,
+                        source: Some(name),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+const OPENCLAW_CATALOG_MARKETPLACE: &str = "clawhub";
+const AGY_OFFICIAL_MARKETPLACE: &str = "antigravity-plugins-official";
+const AGY_PARTNERS_MARKETPLACE: &str = "antigravity-plugins-partners";
+const AGY_OFFICIAL_CATALOG_URL: &str = "https://www.gstatic.com/antigravity/plugins/marketplace.json";
+const AGY_PARTNERS_CATALOG_URL: &str =
+    "https://www.gstatic.com/antigravity/plugins-partners/marketplace.json";
+const PI_REGISTRY_SEARCH_URL: &str = "https://registry.npmjs.org/-/v1/search";
+const PI_CATALOG_KEYWORD: &str = "keywords:pi-package";
+
+fn parse_openclaw_installed(value: &Value) -> Vec<PluginEntry> {
+    value
+        .get("plugins")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = str_field(item, &["id"])?;
+                    let display = str_field(item, &["name"]).filter(|n| n != &id);
+                    let origin = str_field(item, &["origin"]);
+                    Some(PluginEntry {
+                        id: id.clone(),
+                        name: display.unwrap_or_else(|| id.clone()),
+                        marketplace: None,
+                        version: str_field(item, &["version"]),
+                        description: str_field(item, &["description"]),
+                        author: None,
+                        enabled: item.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+                        installed: true,
+                        installable: true,
+                        removable: origin.as_deref() == Some("global"),
+                        update_available: false,
+                        location: str_field(item, &["rootDir"]),
+                        source: origin,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_openclaw_catalog(value: &Value) -> Vec<PluginEntry> {
+    value
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = str_field(item, &["id"])?;
+                    Some(PluginEntry {
+                        id: id.clone(),
+                        name: str_field(item, &["label"]).unwrap_or_else(|| id.clone()),
+                        marketplace: Some(OPENCLAW_CATALOG_MARKETPLACE.into()),
+                        version: str_field(item, &["version"]),
+                        description: str_field(item, &["description"]),
+                        author: None,
+                        enabled: false,
+                        installed: false,
+                        installable: true,
+                        removable: false,
+                        update_available: false,
+                        location: None,
+                        source: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn plugin_http_get_json(url: &str) -> Result<Value, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("buddy-switch")
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("请求 {url} 失败：{e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("请求 {url} 失败：HTTP {}", response.status()));
+    }
+    response
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析 {url} 响应失败：{e}"))
+}
+
+async fn fetch_agy_catalog() -> Result<Vec<PluginEntry>, String> {
+    let (official, partners) = tokio::join!(
+        plugin_http_get_json(AGY_OFFICIAL_CATALOG_URL),
+        plugin_http_get_json(AGY_PARTNERS_CATALOG_URL)
+    );
+    let mut out: Vec<PluginEntry> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    match official {
+        Ok(v) => out.extend(parse_agy_catalog_document(&v, AGY_OFFICIAL_MARKETPLACE)),
+        Err(e) => errors.push(e),
+    }
+    match partners {
+        Ok(v) => out.extend(parse_agy_catalog_document(&v, AGY_PARTNERS_MARKETPLACE)),
+        Err(e) => errors.push(e),
+    }
+    if out.is_empty() {
+        if errors.is_empty() {
+            return Err("Antigravity 插件目录为空".into());
+        }
+        return Err(errors.join("\n"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|e| seen.insert(e.id.clone()));
+    Ok(out)
+}
+
+async fn fetch_pi_catalog() -> Result<Vec<PluginEntry>, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("buddy-switch")
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let response = client
+        .get(PI_REGISTRY_SEARCH_URL)
+        .query(&[("text", PI_CATALOG_KEYWORD), ("size", "250")])
+        .send()
+        .await
+        .map_err(|e| format!("查询 npm pi-package 目录失败：{e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("查询 npm pi-package 目录失败：HTTP {}", response.status()));
+    }
+    let value: Value = response
+        .json()
+        .await
+        .map_err(|e| format!("解析 npm 目录响应失败：{e}"))?;
+    let entries = value
+        .get("objects")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let pkg = item.get("package")?;
+                    let name = str_field(pkg, &["name"])?;
+                    Some(PluginEntry {
+                        id: format!("npm:{name}"),
+                        name: name.clone(),
+                        marketplace: None,
+                        version: str_field(pkg, &["version"]),
+                        description: str_field(pkg, &["description"]),
+                        author: None,
+                        enabled: false,
+                        installed: false,
+                        installable: true,
+                        removable: false,
+                        update_available: false,
+                        location: None,
+                        source: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(entries)
+}
+
+/// OpenClaw / Pi / Antigravity 的已安装列表（各自的命令形态与其它 4 个客户端不同）。
+async fn list_installed_extended(app: PluginApp) -> Result<PluginListing, String> {
+    let value = match app {
+        PluginApp::Openclaw => parse_openclaw_installed(
+            &run_json(app, &["plugins", "list", "--json"], LIST_TIMEOUT).await?,
+        ),
+        PluginApp::Agy => parse_agy_installed(
+            &run_json(app, &["plugin", "list", "--json"], LIST_TIMEOUT).await?,
+        ),
+        PluginApp::Pi => {
+            let out = run_cli(app, &["list"], LIST_TIMEOUT).await?;
+            if !out.success {
+                return Err(friendly_failure(&failure_detail(&out)));
+            }
+            let listed = parse_pi_list_output(&out.stdout)?;
+            let packages = read_pi_settings()
+                .ok()
+                .and_then(|doc| doc.get("packages").and_then(Value::as_array).cloned())
+                .unwrap_or_default();
+            listed
+                .into_iter()
+                .map(|(source, install_path)| {
+                    let (pkg_name, version, description) = install_path
+                        .as_deref()
+                        .map(pi_package_manifest)
+                        .unwrap_or((None, None, None));
+                    let enabled = packages
+                        .iter()
+                        .find(|pkg| pi_package_source(pkg) == Some(source.as_str()))
+                        .map(|pkg| !pi_is_disabled(pkg))
+                        .unwrap_or(true);
+                    PluginEntry {
+                        id: source.clone(),
+                        name: pkg_name.unwrap_or_else(|| pi_name_from_source(&source)),
+                        marketplace: None,
+                        version,
+                        description,
+                        author: None,
+                        enabled,
+                        installed: true,
+                        installable: true,
+                        removable: true,
+                        update_available: false,
+                        location: install_path,
+                        source: Some(source),
+                    }
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    Ok(PluginListing {
+        app: app.as_str().into(),
+        label: app.label().into(),
+        cli_available: true,
+        supports_marketplace: app.supports_marketplace(),
+        supports_update: app.supports_update(),
+        installed: value,
+        marketplaces: Vec::new(),
+        error: None,
+    })
+}
+
+async fn list_catalog_extended(app: PluginApp) -> Result<PluginCatalog, String> {
+    let entries = match app {
+        PluginApp::Openclaw => parse_openclaw_catalog(
+            &run_json(
+                app,
+                &["plugins", "marketplace", "entries", "--json"],
+                NETWORK_TIMEOUT,
+            )
+            .await?,
+        ),
+        PluginApp::Agy => fetch_agy_catalog().await?,
+        PluginApp::Pi => fetch_pi_catalog().await?,
+        _ => Vec::new(),
+    };
+    Ok(PluginCatalog { entries })
+}
+
+// ---------------------------------------------------------------------------
 // 对外操作
 // ---------------------------------------------------------------------------
 
@@ -566,6 +1203,12 @@ pub async fn list_installed(app_key: &str) -> Result<PluginListing, String> {
             error: None,
         });
     }
+    if matches!(app, PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy) {
+        return Ok(match list_installed_extended(app).await {
+            Ok(listing) => listing,
+            Err(error) => listing_error(app, error),
+        });
+    }
     let installed = match run_json(app, &["plugin", "list", "--json"], LIST_TIMEOUT).await {
         Ok(value) => parse_listing(app, &value),
         Err(error) => return Ok(listing_error(app, error)),
@@ -597,6 +1240,16 @@ pub async fn list_installed(app_key: &str) -> Result<PluginListing, String> {
 /// 市场目录里的全部可安装插件（含已安装项；前端用「目录 − 已安装」得到发现）。
 pub async fn list_catalog(app_key: &str) -> Result<PluginCatalog, String> {
     let app = PluginApp::parse(app_key).ok_or_else(|| format!("未知插件客户端：{app_key}"))?;
+    if matches!(app, PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy) {
+        if app == PluginApp::Openclaw && !cli_available(app) {
+            return Err(format!(
+                "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
+                app.label(),
+                app.cli_name()
+            ));
+        }
+        return list_catalog_extended(app).await;
+    }
     if !cli_available(app) {
         return Err(format!(
             "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
@@ -683,6 +1336,22 @@ pub async fn install_plugin(app_key: &str, id: &str) -> Result<PluginActionOutco
         PluginApp::GrokBuild => {
             run_action(app, &["plugin", "install", id, "--confirm"], NETWORK_TIMEOUT).await
         }
+        PluginApp::Openclaw => {
+            let source = format!("clawhub:{id}");
+            run_action(
+                app,
+                &["plugins", "install", &source, "--accept-capabilities"],
+                NETWORK_TIMEOUT,
+            )
+            .await
+        }
+        PluginApp::Pi => {
+            if !is_safe_cli_arg(id) {
+                return Err(pi_terminal_hint("install", id));
+            }
+            run_action(app, &["install", id], NETWORK_TIMEOUT).await
+        }
+        PluginApp::Agy => run_action(app, &["plugin", "install", id], NETWORK_TIMEOUT).await,
     }
 }
 
@@ -712,6 +1381,23 @@ pub async fn uninstall_plugin(app_key: &str, id: &str) -> Result<PluginActionOut
         PluginApp::GrokBuild => {
             run_action(app, &["plugin", "uninstall", id, "--confirm"], ACTION_TIMEOUT).await
         }
+        PluginApp::Openclaw => {
+            run_action(app, &["plugins", "uninstall", id, "--force"], ACTION_TIMEOUT).await
+        }
+        PluginApp::Pi => {
+            if is_safe_cli_arg(id) {
+                run_action(app, &["remove", id], NETWORK_TIMEOUT).await
+            } else if pi_source_kind(id) == "local" {
+                let changed = write_pi_package(id, "remove")?;
+                Ok(PluginActionOutcome {
+                    changed,
+                    message: None,
+                })
+            } else {
+                Err(pi_terminal_hint("remove", id))
+            }
+        }
+        PluginApp::Agy => run_action(app, &["plugin", "uninstall", id], ACTION_TIMEOUT).await,
     }
 }
 
@@ -737,6 +1423,15 @@ pub async fn set_plugin_enabled(app_key: &str, id: &str, enabled: bool) -> Resul
         }
         PluginApp::Mcode => run_action(app, &["plugin", verb, id, "--json"], ACTION_TIMEOUT).await,
         PluginApp::GrokBuild => run_action(app, &["plugin", verb, id], ACTION_TIMEOUT).await,
+        PluginApp::Openclaw => run_action(app, &["plugins", verb, id], ACTION_TIMEOUT).await,
+        PluginApp::Pi => {
+            let changed = write_pi_package(id, verb)?;
+            Ok(PluginActionOutcome {
+                changed,
+                message: None,
+            })
+        }
+        PluginApp::Agy => run_action(app, &["plugin", verb, id], ACTION_TIMEOUT).await,
     }
 }
 
@@ -770,6 +1465,88 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
         }
         PluginApp::GrokBuild => run_action(app, &["plugin", "update", id], NETWORK_TIMEOUT).await,
         PluginApp::Mcode => Err("MiniMax Code 不支持插件更新".into()),
+        PluginApp::Openclaw => {
+            if !cli_available(app) {
+                return Err(format!(
+                    "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
+                    app.label(),
+                    app.cli_name()
+                ));
+            }
+            let out = run_cli(app, &["plugins", "update", id], NETWORK_TIMEOUT).await?;
+            if !out.success {
+                return Err(friendly_failure(&failure_detail(&out)));
+            }
+            let lower = strip_ansi_text(&out.stdout).to_ascii_lowercase();
+            let unchanged = lower.contains("skipping")
+                || lower.contains("up to date")
+                || lower.contains("up-to-date")
+                || lower.contains("already");
+            Ok(PluginActionOutcome {
+                changed: !unchanged,
+                message: unchanged.then(|| "已是最新版本".to_string()),
+            })
+        }
+        PluginApp::Pi => {
+            if pi_source_kind(id) == "local" {
+                return Ok(PluginActionOutcome {
+                    changed: false,
+                    message: Some("本地来源包无法通过 CLI 自动更新".into()),
+                });
+            }
+            if !is_safe_cli_arg(id) {
+                return Err(pi_terminal_hint("update", id));
+            }
+            if !cli_available(app) {
+                return Err(format!(
+                    "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
+                    app.label(),
+                    app.cli_name()
+                ));
+            }
+            let out = run_cli(app, &["update", id], NETWORK_TIMEOUT).await?;
+            if !out.success {
+                return Err(friendly_failure(&failure_detail(&out)));
+            }
+            let changed = strip_ansi_text(&out.stdout)
+                .lines()
+                .any(|line| line.trim_start().starts_with("Updating "));
+            Ok(PluginActionOutcome {
+                changed,
+                message: (!changed).then(|| "已是最新版本".to_string()),
+            })
+        }
+        PluginApp::Agy => {
+            let listing = list_installed(app_key).await?;
+            let installed = listing
+                .installed
+                .iter()
+                .find(|entry| entry.id == id)
+                .cloned()
+                .ok_or_else(|| format!("未找到已安装的 Antigravity 插件：{id}"))?;
+            let catalog = list_catalog(app_key).await?;
+            let remote = catalog
+                .entries
+                .iter()
+                .find(|entry| {
+                    entry.id == installed.id
+                        || (entry.source.as_deref() == Some(installed.id.as_str())
+                            && entry.marketplace == installed.marketplace)
+                        || entry
+                            .source
+                            .as_deref()
+                            .is_some_and(|name| name == installed.id)
+                })
+                .cloned()
+                .ok_or_else(|| "该插件不在 Antigravity 官方或合作伙伴市场目录中，无法自动更新".to_string())?;
+            if remote.version.is_some() && remote.version == installed.version {
+                return Ok(PluginActionOutcome {
+                    changed: false,
+                    message: Some("已是最新版本".into()),
+                });
+            }
+            run_action(app, &["plugin", "install", &remote.id], NETWORK_TIMEOUT).await
+        }
     }
 }
 
@@ -791,7 +1568,7 @@ pub async fn add_marketplace(app_key: &str, source: &str) -> Result<PluginAction
         PluginApp::GrokBuild => {
             run_action(app, &["plugin", "marketplace", "add", &source], NETWORK_TIMEOUT).await
         }
-        PluginApp::Mcode => Err("MiniMax Code 不支持市场管理".into()),
+        _ => Err(format!("{} 不支持市场管理", app.label())),
     }
 }
 
@@ -813,7 +1590,7 @@ pub async fn remove_marketplace(app_key: &str, name: &str) -> Result<PluginActio
         PluginApp::GrokBuild => {
             run_action(app, &["plugin", "marketplace", "remove", &name], ACTION_TIMEOUT).await
         }
-        PluginApp::Mcode => Err("MiniMax Code 不支持市场管理".into()),
+        _ => Err(format!("{} 不支持市场管理", app.label())),
     }
 }
 
@@ -839,7 +1616,7 @@ pub async fn refresh_marketplaces(app_key: &str) -> Result<PluginActionOutcome, 
             PluginApp::Claude => vec!["plugin", "marketplace", "update", &market.name, "--json"],
             PluginApp::Codex => vec!["plugin", "marketplace", "upgrade", &market.name, "--json"],
             PluginApp::GrokBuild => vec!["plugin", "marketplace", "update", &market.name],
-            PluginApp::Mcode => continue,
+            _ => continue,
         };
         if let Err(err) = run_action(app, &args, NETWORK_TIMEOUT).await {
             failures.push(format!("{}：{err}", market.name));

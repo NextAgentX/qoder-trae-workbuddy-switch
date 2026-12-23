@@ -22,6 +22,7 @@ import type {
   PluginListing,
   PluginMarketplace,
   SkillAppInfo,
+  SkillBackupEntry,
   SkillCenterView,
   SkillRepo,
   SkillsShSkill,
@@ -40,9 +41,12 @@ export const MCP_APP_LABELS: Record<McpAppKey, string> = {
   kimi: "Kimi Code",
   codebuddy: "CodeBuddy",
   mcode: "MiniMax Code",
+  hermes: "Hermes",
+  workbuddy: "WorkBuddy",
   pi: "Pi",
   omp: "OMP",
   zcode: "ZCode",
+  qoder: "Qoder CLI",
 };
 
 const ALL_MCP_APPS: McpAppKey[] = [
@@ -57,9 +61,12 @@ const ALL_MCP_APPS: McpAppKey[] = [
   "kimi",
   "codebuddy",
   "mcode",
+  "hermes",
+  "workbuddy",
   "pi",
   "omp",
   "zcode",
+  "qoder",
 ];
 
 function emptyApps(): McpApps {
@@ -296,6 +303,29 @@ const unmanagedSkills: UnmanagedSkill[] = [
 ];
 
 let skillSyncMethod: "copy" | "symlink" = "copy";
+let skillStorageLocation: "cc_switch" | "unified" = "cc_switch";
+let skillBackups: SkillBackupEntry[] = [
+  {
+    backupId: "1766000123_pdf",
+    backupPath: "/demo/home/.buddy-switch/agent-skills/skill-backups/1766000123_pdf",
+    createdAt: 1766000123,
+    skill: seedSkill(
+      "anthropics:skills:pdf",
+      "pdf",
+      "处理 PDF 文件的读写、拆分合并、表单填写与文本抽取。",
+      appsOf("claude"),
+      { owner: "anthropics", repo: "skills", directory: "pdf" },
+    ),
+  },
+];
+const missingSkillIds: string[] = [];
+const repoTokenHosts = new Set<string>(["github.com"]);
+
+function demoSkillsStoreDir(): string {
+  return skillStorageLocation === "unified"
+    ? "/demo/home/.agents/skills"
+    : "/demo/home/.buddy-switch/agent-skills/store";
+}
 
 function skillAppInfos(): SkillAppInfo[] {
   return SKILL_APPS.map((app) => ({
@@ -309,8 +339,8 @@ function skillView(): SkillCenterView {
   return {
     skills: agentSkills.map((s) => ({ ...s, apps: { ...s.apps } })),
     unmanaged: unmanagedSkills.map((u) => ({ ...u, foundIn: [...u.foundIn] })),
-    settings: { syncMethod: skillSyncMethod },
-    storeDir: "/demo/home/.buddy-switch/agent-skills",
+    settings: { syncMethod: skillSyncMethod, storageLocation: skillStorageLocation },
+    storeDir: demoSkillsStoreDir(),
     appInfos: skillAppInfos(),
     repos: skillRepos.map((r) => ({ ...r })),
   };
@@ -351,7 +381,58 @@ function skillCenter(args: Record<string, unknown> | undefined): unknown {
     case "skill_center_set_settings": {
       const method = argStr(args, "syncMethod");
       if (method === "copy" || method === "symlink") skillSyncMethod = method;
-      return { syncMethod: skillSyncMethod };
+      return { syncMethod: skillSyncMethod, storageLocation: skillStorageLocation };
+    }
+    case "skill_center_backups":
+      return skillBackups.map((b) => ({ ...b, skill: { ...b.skill, apps: { ...b.skill.apps } } }));
+    case "skill_center_delete_backup": {
+      const backupId = argStr(args, "backupId");
+      skillBackups = skillBackups.filter((b) => b.backupId !== backupId);
+      return { ok: true };
+    }
+    case "skill_center_restore_backup": {
+      const backupId = argStr(args, "backupId");
+      const backup = skillBackups.find((b) => b.backupId === backupId);
+      if (!backup) return undefined;
+      const restored: AgentSkill = {
+        ...backup.skill,
+        apps: emptyApps(),
+        installedAt: Math.floor(Date.now() / 1000),
+        updatedAt: null,
+      };
+      const app = argStr(args, "app") as McpAppKey;
+      if (app && app in restored.apps) restored.apps[app] = true;
+      if (!agentSkills.some((s) => s.id === restored.id)) agentSkills.push(restored);
+      return { ...restored, apps: { ...restored.apps } };
+    }
+    case "skill_center_missing":
+      return [...missingSkillIds];
+    case "skill_center_remove_missing": {
+      const ids = Array.isArray(args?.ids) ? (args?.ids as string[]) : [];
+      return ids.filter((id) => missingSkillIds.includes(id));
+    }
+    case "skill_center_refresh_metadata":
+      return { refreshed: 0 };
+    case "skill_center_migrate_storage": {
+      const target = argStr(args, "target");
+      let migratedCount = 0;
+      if ((target === "cc_switch" || target === "unified") && target !== skillStorageLocation) {
+        migratedCount = agentSkills.length;
+        skillStorageLocation = target;
+      }
+      return { migratedCount, skippedCount: 0, errors: [] };
+    }
+    case "skill_center_repo_tokens":
+      return { hosts: [...repoTokenHosts].sort(), secureStorage: false };
+    case "skill_center_set_repo_token": {
+      const host = argStr(args, "host").trim().toLowerCase() || "github.com";
+      repoTokenHosts.add(host);
+      return { host };
+    }
+    case "skill_center_delete_repo_token": {
+      const host = argStr(args, "host").trim().toLowerCase();
+      repoTokenHosts.delete(host);
+      return { host };
     }
     case "skill_center_import_unmanaged": {
       const imports = Array.isArray(args?.imports) ? (args?.imports as ImportSkillSelection[]) : [];
@@ -530,7 +611,7 @@ function skillCenter(args: Record<string, unknown> | undefined): unknown {
 }
 
 // ---------------------------------------------------------------------------
-// 插件夹具（claude / codex / grokbuild / mcode）
+// 插件夹具（claude / codex / grokbuild / mcode / openclaw / pi / agy）
 // ---------------------------------------------------------------------------
 
 const PLUGIN_LABELS: Record<PluginAppKey, string> = {
@@ -538,6 +619,9 @@ const PLUGIN_LABELS: Record<PluginAppKey, string> = {
   codex: "Codex",
   grokbuild: "Grok Build",
   mcode: "MiniMax Code",
+  openclaw: "OpenClaw",
+  pi: "Pi",
+  agy: "Antigravity",
 };
 
 interface DemoPluginState {
@@ -683,6 +767,91 @@ const demoPluginStates: Record<PluginAppKey, DemoPluginState> = {
     installed: [],
     marketplaces: [],
     catalog: [],
+  },
+  openclaw: {
+    cliAvailable: true,
+    supportsMarketplace: false,
+    supportsUpdate: true,
+    installed: [
+      pluginEntry({
+        id: "memory-lancedb",
+        name: "Memory LanceDB",
+        marketplace: null,
+        description: "为 OpenClaw 提供本地向量记忆存储。",
+        author: "OpenClaw",
+        version: "0.4.1",
+        removable: true,
+        source: "global",
+      }),
+    ],
+    marketplaces: [],
+    catalog: [
+      pluginEntry({
+        id: "web-search-plus",
+        name: "Web Search Plus",
+        marketplace: "clawhub",
+        description: "多引擎联网搜索插件。",
+        installed: false,
+        installable: true,
+        removable: false,
+      }),
+    ],
+  },
+  pi: {
+    cliAvailable: true,
+    supportsMarketplace: false,
+    supportsUpdate: true,
+    installed: [
+      pluginEntry({
+        id: "npm:pi-mcp-extension",
+        name: "pi-mcp-extension",
+        marketplace: null,
+        description: "在 Pi 中接入 MCP 服务器的扩展包。",
+        version: "1.2.0",
+        removable: true,
+        source: "npm:pi-mcp-extension",
+      }),
+    ],
+    marketplaces: [],
+    catalog: [
+      pluginEntry({
+        id: "npm:pi-git-tools",
+        name: "pi-git-tools",
+        marketplace: null,
+        description: "Git 工作流工具包。",
+        installed: false,
+        installable: true,
+        removable: false,
+      }),
+    ],
+  },
+  agy: {
+    cliAvailable: true,
+    supportsMarketplace: false,
+    supportsUpdate: true,
+    installed: [
+      pluginEntry({
+        id: "firebase",
+        name: "Firebase",
+        marketplace: "antigravity-plugins-official",
+        description: "Firebase 项目与部署辅助插件。",
+        version: "1.0.0",
+        removable: true,
+        source: "firebase",
+      }),
+    ],
+    marketplaces: [],
+    catalog: [
+      pluginEntry({
+        id: "supabase@antigravity-plugins-partners",
+        name: "Supabase",
+        marketplace: "antigravity-plugins-partners",
+        description: "Supabase 数据库与边缘函数插件。",
+        installed: false,
+        installable: true,
+        removable: false,
+      }),
+    ],
   },
 };
 
