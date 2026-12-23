@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
@@ -246,14 +247,6 @@ struct SkillBackupMetadata {
     backup_created_at: u64,
     #[serde(default)]
     source_path: String,
-}
-
-/// 设置了访问令牌的主机清单（不含令牌本身，对应 cc-switch `RepoTokenList`）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RepoTokenList {
-    pub hosts: Vec<String>,
-    pub secure_storage: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1008,6 +1001,110 @@ fn valid_gitlab_namespace(owner: &str) -> bool {
     !owner.is_empty() && owner.split('/').all(valid_segment)
 }
 
+/// 仓库主机平台（对应 cc-switch `RepoPlatform`）：github.com 是 GitHub，其余主机会探测是
+/// GitLab 还是 Gitea / Forgejo，探测不出或失败时按 GitLab 处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepoPlatform {
+    GitHub,
+    GitLab,
+    Gitea,
+}
+
+fn platform_cache() -> &'static Mutex<BTreeMap<String, RepoPlatform>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, RepoPlatform>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// 主机没探明时按什么平台处理：`github.com` 是 GitHub，其余按 GitLab。
+fn default_platform(host: &str) -> RepoPlatform {
+    if host == GITHUB_HOST {
+        RepoPlatform::GitHub
+    } else {
+        RepoPlatform::GitLab
+    }
+}
+
+fn forget_platform(host: &str) {
+    if let Ok(mut cache) = platform_cache().lock() {
+        cache.remove(host);
+    }
+}
+
+fn remember_platform(host: &str, platform: RepoPlatform) {
+    if let Ok(mut cache) = platform_cache().lock() {
+        cache.insert(host.to_string(), platform);
+    }
+}
+
+/// 把 `/api/v1/version` 探测响应归类（纯函数，便于单测）。
+///
+/// 只有 200 且是带 `version` 字符串的 JSON 才算 Gitea：自建 GitLab 前面常有统一登录或网关，
+/// 对任何地址都回 200 的网页，不能只看状态码。429 和 5xx 说明这次没问到，返回 `None` 不下结论。
+/// 带着令牌问到 401 也不下结论：Gitea / Forgejo 对无效令牌连版本查询都回 401；
+/// 匿名的 401 仍按 GitLab 处理。
+fn classify_platform_probe(status: u16, body: &[u8], authenticated: bool) -> Option<RepoPlatform> {
+    if status == 429 || status >= 500 || (authenticated && status == 401) {
+        return None;
+    }
+    const MAX_PROBE_BODY: usize = 4096;
+    let is_gitea = status == 200
+        && body.len() <= MAX_PROBE_BODY
+        && serde_json::from_slice::<Value>(body)
+            .is_ok_and(|value| value.get("version").is_some_and(Value::is_string));
+    Some(if is_gitea {
+        RepoPlatform::Gitea
+    } else {
+        RepoPlatform::GitLab
+    })
+}
+
+/// 向主机要 `/api/v1/version`：Gitea / Forgejo 不登录就返回 `{"version": "…"}`，
+/// GitLab 没有这个地址（404，或跳去登录页）。`None` 表示这次没探明。
+async fn probe_platform(host: &str, token: Option<&str>) -> Option<RepoPlatform> {
+    let client = reqwest::Client::builder()
+        .user_agent("buddy-switch")
+        .timeout(Duration::from_secs(6))
+        .build()
+        .ok()?;
+    let url = format!("https://{host}/api/v1/version");
+    let mut request = client.get(&url);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let mut response = request.send().await.ok()?;
+    let status = response.status().as_u16();
+    // 响应体来自用户填的任意主机：只读开头一小段，够放下版本号就行。
+    let mut body = Vec::new();
+    while body.len() < 4096 {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break,
+            Err(_) => return None,
+        }
+    }
+    classify_platform_probe(status, &body, token.is_some())
+}
+
+/// 判断主机跑的是 GitLab 还是 Gitea，每个主机每次启动只探测一次（对应 cc-switch `resolve_platform`）。
+async fn resolve_platform(host: &str) -> RepoPlatform {
+    if host == GITHUB_HOST || !is_valid_gitlab_host(host) {
+        return default_platform(host);
+    }
+    if let Ok(cache) = platform_cache().lock() {
+        if let Some(platform) = cache.get(host).copied() {
+            return platform;
+        }
+    }
+    let token = repo_auth_token(host);
+    match probe_platform(host, token.as_deref()).await {
+        Some(platform) => {
+            remember_platform(host, platform);
+            platform
+        }
+        None => RepoPlatform::GitLab,
+    }
+}
+
 fn repo_coords_ok_for(host: &str, owner: &str, name: &str) -> bool {
     if host == GITHUB_HOST {
         repo_coords_ok(owner, name)
@@ -1018,6 +1115,14 @@ fn repo_coords_ok_for(host: &str, owner: &str, name: &str) -> bool {
 
 fn repo_web_url(host: &str, owner: &str, name: &str) -> String {
     format!("https://{host}/{owner}/{name}")
+}
+
+/// 文档链接按平台拼：Gitea 是 `/{owner}/{repo}/src/branch/{branch}`，GitHub / GitLab 是仓库主页。
+fn repo_web_url_for(host: &str, owner: &str, name: &str, branch: &str, platform: RepoPlatform) -> String {
+    match platform {
+        RepoPlatform::Gitea => format!("https://{host}/{owner}/{name}/src/branch/{branch}"),
+        _ => repo_web_url(host, owner, name),
+    }
 }
 
 fn repo_auth_token(host: &str) -> Option<String> {
@@ -1097,16 +1202,143 @@ async fn gitlab_fetch_tree(
     Ok(out)
 }
 
+/// Gitea / Forgejo：`GET /api/v1/repos/{owner}/{repo}/git/trees/{branch}?recursive=true`（分页），
+/// 条目自带 blob `sha`，可直接复用 GitHub 的 `front_matter_sha` 比对更新。
+async fn gitea_fetch_tree(
+    host: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<Vec<GitHubTreeEntry>, String> {
+    // Gitea 没有嵌套分组：owner 只有一段，带 `/` 的是 GitLab 式路径，填进接口只会 404。
+    if owner.contains('/') {
+        return Err(format!(
+            "Gitea / Forgejo 仓库不支持嵌套分组（{owner}/{repo}）：请填写 owner/repo 两段路径"
+        ));
+    }
+    let client = http_client()?;
+    let token = repo_auth_token(host);
+    let mut out: Vec<GitHubTreeEntry> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for page in 1..=50 {
+        let url = format!(
+            "https://{host}/api/v1/repos/{}/{}/git/trees/{}?recursive=true&per_page=100&page={page}",
+            urlencoding::encode(owner),
+            urlencoding::encode(repo),
+            urlencoding::encode(branch)
+        );
+        let mut request = client.get(&url).header("Accept", "application/json");
+        if let Some(token) = &token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let resp = request
+            .send()
+            .await
+            .map_err(|e| format!("连接 {host} 失败：{e}"))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(format!(
+                "仓库或分支不存在（{owner}/{repo}@{branch}）；若是私有仓库，请先在仓库管理里为 {host} 设置访问令牌"
+            ));
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(format!(
+                "访问 {host} 被拒绝（HTTP {}）：请检查仓库是否私有以及访问令牌是否正确",
+                status.as_u16()
+            ));
+        }
+        if !status.is_success() {
+            return Err(format!("{host} API 返回 HTTP {}", status.as_u16()));
+        }
+        let value: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("解析 {host} 响应失败：{e}"))?;
+        let items: Vec<Value> = value
+            .get("tree")
+            .and_then(Value::as_array)
+            .cloned()
+            .or_else(|| value.as_array().cloned())
+            .unwrap_or_default();
+        if items.is_empty() {
+            break;
+        }
+        let mut added = 0usize;
+        for item in &items {
+            let Some(path) = item.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("blob");
+            let kind = if kind == "tree" { "tree".to_string() } else { "blob".to_string() };
+            if !seen.insert((path.to_string(), kind.clone())) {
+                continue;
+            }
+            added += 1;
+            out.push(GitHubTreeEntry {
+                path: path.to_string(),
+                kind,
+                sha: item
+                    .get("sha")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+        // Gitea 的 `truncated` 只表示「本次响应有截断」，不表示还有下一页；
+        // 是否翻页按本页条数判断（每页 100，满页继续下一页）。
+        if added == 0 || items.len() < 100 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Gitea / Forgejo 原始文件：`GET /api/v1/repos/{owner}/{repo}/raw/{path}?ref={branch}`。
+async fn gitea_fetch_raw(
+    client: &reqwest::Client,
+    host: &str,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    path: &str,
+) -> Result<Vec<u8>, String> {
+    if owner.contains('/') {
+        return Err(format!(
+            "Gitea / Forgejo 仓库不支持嵌套分组（{owner}/{repo}）：请填写 owner/repo 两段路径"
+        ));
+    }
+    let token = repo_auth_token(host);
+    let url = format!(
+        "https://{host}/api/v1/repos/{}/{}/raw/{}?ref={}",
+        urlencoding::encode(owner),
+        urlencoding::encode(repo),
+        encode_path(path),
+        urlencoding::encode(branch)
+    );
+    let mut request = client.get(&url);
+    if let Some(token) = &token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| format!("下载 {path} 失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载 {path} 失败：HTTP {}", resp.status().as_u16()));
+    }
+    Ok(resp.bytes().await.map_err(|e| e.to_string())?.to_vec())
+}
+
 async fn fetch_repo_tree(
     host: &str,
     owner: &str,
     repo: &str,
     branch: &str,
 ) -> Result<Vec<GitHubTreeEntry>, String> {
-    if host == GITHUB_HOST {
-        fetch_tree(owner, repo, branch).await
-    } else {
-        gitlab_fetch_tree(host, owner, repo, branch).await
+    match resolve_platform(host).await {
+        RepoPlatform::GitHub => fetch_tree(owner, repo, branch).await,
+        RepoPlatform::GitLab => gitlab_fetch_tree(host, owner, repo, branch).await,
+        RepoPlatform::Gitea => gitea_fetch_tree(host, owner, repo, branch).await,
     }
 }
 
@@ -1130,7 +1362,7 @@ async fn fetch_repo_tree_with_fallback(
     }
 }
 
-/// 按主机读取仓库内单个文件：GitHub 走 raw / contents 接口，GitLab 走 files/raw 接口。
+/// 按主机读取仓库内单个文件：GitHub 走 raw / contents 接口，GitLab 走 files/raw，Gitea 走 raw 接口。
 async fn fetch_repo_raw(
     client: &reqwest::Client,
     host: &str,
@@ -1139,29 +1371,34 @@ async fn fetch_repo_raw(
     branch: &str,
     path: &str,
 ) -> Result<Vec<u8>, String> {
-    if host == GITHUB_HOST {
-        let token = repo_auth_token(GITHUB_HOST);
-        return fetch_raw(client, owner, repo, branch, path, token.as_deref()).await;
+    match resolve_platform(host).await {
+        RepoPlatform::GitHub => {
+            let token = repo_auth_token(GITHUB_HOST);
+            fetch_raw(client, owner, repo, branch, path, token.as_deref()).await
+        }
+        RepoPlatform::GitLab => {
+            let token = repo_auth_token(host);
+            let url = format!(
+                "https://{host}/api/v4/projects/{}/repository/files/{}/raw?ref={}",
+                gitlab_project_id(owner, repo),
+                urlencoding::encode(path).into_owned(),
+                urlencoding::encode(branch)
+            );
+            let mut request = client.get(&url);
+            if let Some(token) = &token {
+                request = request.header("Authorization", format!("Bearer {token}"));
+            }
+            let resp = request
+                .send()
+                .await
+                .map_err(|e| format!("下载 {path} 失败：{e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("下载 {path} 失败：HTTP {}", resp.status().as_u16()));
+            }
+            Ok(resp.bytes().await.map_err(|e| e.to_string())?.to_vec())
+        }
+        RepoPlatform::Gitea => gitea_fetch_raw(client, host, owner, repo, branch, path).await,
     }
-    let token = repo_auth_token(host);
-    let url = format!(
-        "https://{host}/api/v4/projects/{}/repository/files/{}/raw?ref={}",
-        gitlab_project_id(owner, repo),
-        urlencoding::encode(path).into_owned(),
-        urlencoding::encode(branch)
-    );
-    let mut request = client.get(&url);
-    if let Some(token) = &token {
-        request = request.header("Authorization", format!("Bearer {token}"));
-    }
-    let resp = request
-        .send()
-        .await
-        .map_err(|e| format!("下载 {path} 失败：{e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("下载 {path} 失败：HTTP {}", resp.status().as_u16()));
-    }
-    Ok(resp.bytes().await.map_err(|e| e.to_string())?.to_vec())
 }
 
 fn skill_md_path(source_path: &str) -> String {
@@ -1228,7 +1465,8 @@ async fn discover_repo(host: &str, owner: &str, name: &str, branch: &str) -> Res
     let entries = find_skill_md_entries(&tree);
     let client = http_client()?;
     let mut skills = Vec::new();
-    let web_url = repo_web_url(host, owner, name);
+    let platform = resolve_platform(host).await;
+    let web_url = repo_web_url_for(host, owner, name, &branch, platform);
     let stored_host = (host != GITHUB_HOST).then(|| host.to_string());
     for chunk in entries.iter().take(120).collect::<Vec<_>>().chunks(6) {
         let jobs = chunk.iter().map(|(parent, dir, _sha)| {
@@ -1569,8 +1807,8 @@ pub async fn install_skill(skill: DiscoverableSkill, app: Option<String>) -> Res
         };
         source_path = parent;
     }
-    // GitHub 用 SKILL.md 的 blob sha；GitLab 等无 blob sha 的主机用内容 sha256 指纹。
-    let remote_sha = if host == GITHUB_HOST {
+    // GitHub 与 Gitea 用 SKILL.md 的 blob sha；GitLab 树接口不给 sha，用内容 sha256 指纹。
+    let remote_sha = if resolve_platform(&host).await != RepoPlatform::GitLab {
         front_matter_sha(&tree, &source_path, &directory).map(|(sha, _)| sha)
     } else {
         let client = http_client()?;
@@ -1688,7 +1926,7 @@ pub async fn check_updates() -> SkillUpdateCheckResult {
             Ok((tree, _)) => {
                 for skill in repo_skills {
                     let source_path = skill.source_path.clone().unwrap_or_default();
-                    let remote_sha = if host == GITHUB_HOST {
+                    let remote_sha = if resolve_platform(&host).await != RepoPlatform::GitLab {
                         front_matter_sha(&tree, &source_path, &skill.directory).map(|(sha, _)| sha)
                     } else {
                         let Some(client) = client.as_ref() else { continue };
@@ -1738,7 +1976,7 @@ pub async fn update_skill(skill_id: &str) -> Result<AgentSkill, String> {
             .map(|(_, parent)| parent)
             .ok_or_else(|| format!("未在 {owner}/{name}@{branch} 中找到目录 {}", skill.directory))?,
     };
-    let remote_sha = if host == GITHUB_HOST {
+    let remote_sha = if resolve_platform(&host).await != RepoPlatform::GitLab {
         front_matter_sha(&tree, &source_path, &skill.directory).map(|(sha, _)| sha)
     } else {
         let client = http_client()?;
@@ -2014,10 +2252,56 @@ pub async fn search_skills_sh(query: &str, limit: usize, offset: usize) -> Resul
 
 // ---------------------------------------------------------------------------
 // 仓库访问令牌（按主机存，只在本机；对应 cc-switch `skill_repo_tokens`）
+//
+// macOS 存钥匙串（`/usr/bin/security`，service `buddy-switch-skill-repo`）、Windows 存
+// 凭据管理器（普通凭据，目标名 `buddy-switch-skill-repo:<主机>`）；其他平台没有处处可用的
+// 钥匙串，令牌直接写在本机清单文件里（0600）。清单文件 `agent-skills/repo-tokens.json`
+// 在钥匙串平台上只记主机名（旧版内联的令牌会在读取时自动迁移进钥匙串）。
 // ---------------------------------------------------------------------------
 
 const GITHUB_HOST: &str = "github.com";
 const REPO_TOKEN_MAX_LEN: usize = 1024;
+/// 系统钥匙串条目的 service（macOS）/ 目标名前缀（Windows），account 是主机名
+const KEYCHAIN_SERVICE: &str = "buddy-switch-skill-repo";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoTokenList {
+    pub hosts: Vec<String>,
+    /// 令牌存在系统钥匙串里；为 false 时存在本机仅自己可读的文件里
+    pub secure_storage: bool,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct RepoTokenEntry {
+    /// 只在没有系统钥匙串的平台上有值
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct RepoTokenIndex {
+    #[serde(default)]
+    hosts: BTreeMap<String, RepoTokenEntry>,
+}
+
+/// 系统钥匙串里的那一条：按主机读、写、删（测试换成内存实现，别碰真实钥匙串）。
+trait TokenSecrets: Send + Sync {
+    fn read(&self, host: &str) -> Result<Option<String>, String>;
+    fn write(&self, host: &str, token: &str) -> Result<(), String>;
+    /// 条目不存在也算成功
+    fn delete(&self, host: &str) -> Result<(), String>;
+}
+
+struct RepoTokenStore {
+    index_path: PathBuf,
+    secrets: Option<Box<dyn TokenSecrets>>,
+    lock: Mutex<()>,
+}
+
+fn token_storage_error(host: &str) -> String {
+    format!("读写 {host} 的访问令牌失败：系统凭据存储不可用或清单文件无法写入")
+}
 
 fn normalize_token_host(host: &str) -> Result<String, String> {
     let normalized = host.trim().to_ascii_lowercase();
@@ -2025,7 +2309,7 @@ fn normalize_token_host(host: &str) -> Result<String, String> {
         Ok(normalized)
     } else {
         Err(format!(
-            "不支持的仓库主机：{host}（支持 {GITHUB_HOST} 或 GitLab 实例域名，例如 gitlab.com、git.example.com:8443）"
+            "不支持的仓库主机：{host}（支持 {GITHUB_HOST} 或自建仓库实例域名，例如 gitlab.com、git.example.com:8443）"
         ))
     }
 }
@@ -2038,52 +2322,319 @@ fn validate_repo_token(token: &str) -> Result<String, String> {
     if trimmed.len() > REPO_TOKEN_MAX_LEN {
         return Err(format!("访问令牌过长（最多 {REPO_TOKEN_MAX_LEN} 字符）"));
     }
-    // 令牌会进 HTTP 头：只收可见 ASCII，引号、反斜杠、空白一律拒绝。
+    // 令牌会进 HTTP 头，macOS 上还会进 `security -i` 的一行命令：只收各平台令牌实际用到的字符，
+    // 引号、反斜杠、空白一律拒绝（与 cc-switch 一致）。
     if !trimmed
         .chars()
-        .all(|c| c.is_ascii_graphic() && c != '"' && c != '\'' && c != '\\')
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '+' | '/' | '='))
     {
-        return Err("访问令牌包含不支持的字符（引号、反斜杠或空白）".into());
+        return Err("访问令牌包含不支持的字符（仅允许字母、数字与 - _ . ~ + / =）".into());
     }
     Ok(trimmed.to_string())
 }
 
-fn load_repo_token_map() -> BTreeMap<String, String> {
-    let Ok(text) = fs::read_to_string(repo_tokens_file()) else {
-        return BTreeMap::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return BTreeMap::new();
-    };
-    value
-        .get("hosts")
-        .and_then(Value::as_object)
-        .map(|map| {
-            map.iter()
-                .filter_map(|(host, entry)| {
-                    entry
-                        .get("token")
-                        .and_then(Value::as_str)
-                        .map(|token| (host.clone(), token.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+impl RepoTokenStore {
+    fn system() -> Self {
+        Self {
+            index_path: repo_tokens_file(),
+            secrets: system_token_secrets(),
+            lock: Mutex::new(()),
+        }
+    }
+
+    fn read_index(&self) -> Result<RepoTokenIndex, String> {
+        match fs::read_to_string(&self.index_path) {
+            Ok(text) => serde_json::from_str::<RepoTokenIndex>(&text)
+                .map_err(|e| format!("解析仓库令牌清单失败：{e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RepoTokenIndex::default()),
+            Err(e) => Err(format!("读取仓库令牌清单失败：{e}")),
+        }
+    }
+
+    fn write_index(&self, index: &RepoTokenIndex) -> Result<(), String> {
+        let path = &self.index_path;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("创建仓库令牌清单目录失败：{e}"))?;
+        }
+        let text = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
+        fs::write(path, text).map_err(|e| format!("写入仓库令牌清单失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    fn list(&self) -> RepoTokenList {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let hosts = self
+            .read_index()
+            .map(|index| index.hosts.into_keys().collect())
+            .unwrap_or_default();
+        RepoTokenList {
+            hosts,
+            secure_storage: self.secrets.is_some(),
+        }
+    }
+
+    /// 下载时用：这台主机的令牌，没设置就是 `None`。
+    /// 清单读不出来只当没有令牌（公开仓库不能因它失败）；钥匙串里找不到则返回 `None`。
+    fn get(&self, host: &str) -> Option<String> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.read_index().ok()?;
+        let inline = index.hosts.get(host).and_then(|entry| entry.token.clone());
+        if let Some(token) = inline {
+            if let Some(secrets) = &self.secrets {
+                // 旧版内联在清单里的令牌：读到时顺手迁移进系统钥匙串。
+                if secrets.write(host, &token).is_ok() {
+                    if let Some(slot) = index.hosts.get_mut(host) {
+                        slot.token = None;
+                    }
+                    let _ = self.write_index(&index);
+                }
+            }
+            return Some(token);
+        }
+        let secrets = self.secrets.as_ref()?;
+        match secrets.read(host) {
+            Ok(token) => token,
+            Err(_) => None,
+        }
+    }
+
+    /// 保存（覆盖）一台主机的令牌，返回规范化后的主机名。
+    fn set(&self, host: &str, token: &str) -> Result<String, String> {
+        let host = normalize_token_host(host)?;
+        let token = validate_repo_token(token)?;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.read_index().map_err(|_| token_storage_error(&host))?;
+        let entry = match &self.secrets {
+            Some(secrets) => {
+                secrets.write(&host, &token).map_err(|_| token_storage_error(&host))?;
+                RepoTokenEntry { token: None }
+            }
+            None => RepoTokenEntry { token: Some(token) },
+        };
+        index.hosts.insert(host.clone(), entry);
+        self.write_index(&index).map_err(|_| token_storage_error(&host))?;
+        Ok(host)
+    }
+
+    /// 删除一台主机的令牌，返回规范化后的主机名。没有登记也照常清一遍钥匙串。
+    fn remove(&self, host: &str) -> Result<String, String> {
+        let host = normalize_token_host(host)?;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.read_index().map_err(|_| token_storage_error(&host))?;
+        // 先删令牌、再撤登记：删令牌失败时登记还在，界面上能看到、能重试。
+        if let Some(secrets) = &self.secrets {
+            secrets.delete(&host).map_err(|_| token_storage_error(&host))?;
+        }
+        if index.hosts.remove(&host).is_some() {
+            self.write_index(&index).map_err(|_| token_storage_error(&host))?;
+        }
+        Ok(host)
+    }
 }
 
-fn save_repo_token_map(map: &BTreeMap<String, String>) -> Result<(), String> {
-    let mut hosts = serde_json::Map::new();
-    for (host, token) in map {
-        hosts.insert(host.clone(), serde_json::json!({ "token": token }));
+fn repo_token_store() -> RepoTokenStore {
+    RepoTokenStore::system()
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn system_token_secrets() -> Option<Box<dyn TokenSecrets>> {
+    Some(Box::new(SystemKeychain))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn system_token_secrets() -> Option<Box<dyn TokenSecrets>> {
+    None
+}
+
+#[cfg(any(target_os = "macos", windows))]
+struct SystemKeychain;
+
+#[cfg(target_os = "macos")]
+impl TokenSecrets for SystemKeychain {
+    fn read(&self, host: &str) -> Result<Option<String>, String> {
+        macos_keychain::read(KEYCHAIN_SERVICE, host)
     }
-    let path = repo_tokens_file();
-    write_json(&path, &serde_json::json!({ "hosts": hosts }))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    fn write(&self, host: &str, token: &str) -> Result<(), String> {
+        macos_keychain::write(KEYCHAIN_SERVICE, host, token)
     }
-    Ok(())
+    fn delete(&self, host: &str) -> Result<(), String> {
+        macos_keychain::delete(KEYCHAIN_SERVICE, host)
+    }
+}
+
+#[cfg(windows)]
+impl TokenSecrets for SystemKeychain {
+    fn read(&self, host: &str) -> Result<Option<String>, String> {
+        wincred::read(&wincred::target(host))
+    }
+    fn write(&self, host: &str, token: &str) -> Result<(), String> {
+        wincred::write(&wincred::target(host), host, token)
+    }
+    fn delete(&self, host: &str) -> Result<(), String> {
+        wincred::delete(&wincred::target(host))
+    }
+}
+
+/// 经 `/usr/bin/security` 读写：条目由它创建，访问控制里信任的也是它，以后读不会弹授权框。
+/// 主机名和令牌都已校验过字符集，可以放进引号里；令牌经 `security -i` 的标准输入传，不出现在进程参数里。
+#[cfg(target_os = "macos")]
+mod macos_keychain {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    const SECURITY: &str = "/usr/bin/security";
+    /// 找不到条目时的退出码（errSecItemNotFound）
+    const NOT_FOUND_EXIT: i32 = 44;
+
+    pub fn read(service: &str, account: &str) -> Result<Option<String>, String> {
+        let output = Command::new(SECURITY)
+            .args(["find-generic-password", "-s", service, "-a", account, "-w"])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("调用 security 失败：{e}"))?;
+        if output.status.code() == Some(NOT_FOUND_EXIT) {
+            return Ok(None);
+        }
+        if !output.status.success() {
+            return Err(format!("security 退出码 {:?}", output.status.code()));
+        }
+        let value = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+        let value = value.trim_end_matches(['\r', '\n']);
+        Ok((!value.is_empty()).then(|| value.to_string()))
+    }
+
+    pub fn write(service: &str, account: &str, value: &str) -> Result<(), String> {
+        let line = format!("add-generic-password -U -s \"{service}\" -a \"{account}\" -w \"{value}\"\n");
+        let mut child = Command::new(SECURITY)
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("调用 security 失败：{e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(line.as_bytes())
+                .map_err(|e| format!("写入 security 失败：{e}"))?;
+        }
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        // `security -i` 出错也可能退出 0，错误只写在 stderr。
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() || !stderr.trim().is_empty() {
+            return Err(format!(
+                "security 退出码 {:?}: {}",
+                output.status.code(),
+                stderr.trim()
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn delete(service: &str, account: &str) -> Result<(), String> {
+        let output = Command::new(SECURITY)
+            .args(["delete-generic-password", "-s", service, "-a", account])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|e| format!("调用 security 失败：{e}"))?;
+        if output.status.success() || output.status.code() == Some(NOT_FOUND_EXIT) {
+            Ok(())
+        } else {
+            Err(format!("security 退出码 {:?}", output.status.code()))
+        }
+    }
+}
+
+/// Windows 凭据管理器：普通凭据，目标名 `buddy-switch-skill-repo:<主机>`，用户名是主机。
+#[cfg(windows)]
+mod wincred {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+    use windows::Win32::Security::Credentials::{
+        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+        CRED_TYPE_GENERIC,
+    };
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn target(host: &str) -> String {
+        format!("{}:{host}", super::KEYCHAIN_SERVICE)
+    }
+
+    pub fn read(target: &str) -> Result<Option<String>, String> {
+        let target = wide(target);
+        let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: target 以 0 结尾、在调用期间存活；成功时 credential 指向系统分配的结构，用完即 CredFree。
+        let ok = unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, 0, &mut credential) };
+        if let Err(_err) = ok {
+            // SAFETY: 紧跟在失败的系统调用之后取错误码。
+            let code = unsafe { GetLastError() };
+            if code == ERROR_NOT_FOUND {
+                return Ok(None);
+            }
+            return Err(format!("CredReadW 失败（Windows 错误码 {code:?}）"));
+        }
+        // SAFETY: CredReadW 成功，credential 非空；blob 长度由系统给出，复制出来后再释放。
+        let bytes = unsafe {
+            let blob = &*credential;
+            let bytes = if blob.CredentialBlob.is_null() || blob.CredentialBlobSize == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(
+                    blob.CredentialBlob,
+                    blob.CredentialBlobSize as usize,
+                )
+                .to_vec()
+            };
+            CredFree(credential as *const core::ffi::c_void);
+            bytes
+        };
+        let value = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+        Ok((!value.is_empty()).then_some(value))
+    }
+
+    pub fn write(target: &str, user: &str, value: &str) -> Result<(), String> {
+        let blob = value.as_bytes();
+        let mut target = wide(target);
+        let mut user = wide(user);
+        let credential = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: windows::core::PWSTR(target.as_mut_ptr()),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_ptr() as *mut u8,
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            UserName: windows::core::PWSTR(user.as_mut_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: 结构里的指针都指向本函数里存活的缓冲区；CredWriteW 只读不写它们。
+        if unsafe { CredWriteW(&credential, 0) }.is_err() {
+            // SAFETY: 紧跟在失败的系统调用之后取错误码。
+            let code = unsafe { GetLastError() };
+            return Err(format!("CredWriteW 失败（Windows 错误码 {code:?}）"));
+        }
+        Ok(())
+    }
+
+    pub fn delete(target: &str) -> Result<(), String> {
+        let target = wide(target);
+        // SAFETY: target 以 0 结尾、在调用期间存活。
+        if unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, 0) }.is_err() {
+            // SAFETY: 紧跟在失败的系统调用之后取错误码。
+            let code = unsafe { GetLastError() };
+            if code != ERROR_NOT_FOUND {
+                return Err(format!("CredDeleteW 失败（Windows 错误码 {code:?}）"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn invalidate_discovery_cache() {
@@ -2093,36 +2644,27 @@ fn invalidate_discovery_cache() {
 /// 这台主机的访问令牌；没设置时返回 `None`。
 pub fn get_repo_token(host: &str) -> Option<String> {
     let host = normalize_token_host(host).ok()?;
-    load_repo_token_map().get(&host).cloned()
+    repo_token_store().get(&host)
 }
 
 pub fn repo_token_list() -> RepoTokenList {
-    RepoTokenList {
-        hosts: load_repo_token_map().into_keys().collect(),
-        secure_storage: false,
-    }
+    repo_token_store().list()
 }
 
 /// 保存（覆盖）一台主机的访问令牌，返回规范化后的主机名。
 pub fn set_repo_token(host: &str, token: &str) -> Result<String, String> {
-    let host = normalize_token_host(host)?;
-    let token = validate_repo_token(token)?;
-    let mut map = load_repo_token_map();
-    map.insert(host.clone(), token);
-    save_repo_token_map(&map)?;
+    let saved = repo_token_store().set(host, token)?;
+    forget_platform(&saved);
     invalidate_discovery_cache();
-    Ok(host)
+    Ok(saved)
 }
 
 /// 删除一台主机的访问令牌，返回规范化后的主机名。
 pub fn delete_repo_token(host: &str) -> Result<String, String> {
-    let host = normalize_token_host(host)?;
-    let mut map = load_repo_token_map();
-    if map.remove(&host).is_some() {
-        save_repo_token_map(&map)?;
-    }
+    let removed = repo_token_store().remove(host)?;
+    forget_platform(&removed);
     invalidate_discovery_cache();
-    Ok(host)
+    Ok(removed)
 }
 
 // ---------------------------------------------------------------------------
@@ -2670,5 +3212,72 @@ mod tests {
         );
         assert_eq!(skill_md_path(""), "SKILL.md");
         assert_eq!(sha256_hex(b"abc").len(), 64);
+    }
+
+    #[test]
+    fn platform_probe_classification() {
+        assert_eq!(classify_platform_probe(200, br#"{"version":"1.22.0"}"#, false), Some(RepoPlatform::Gitea));
+        assert_eq!(classify_platform_probe(200, br#"{"version":""}"#, false), Some(RepoPlatform::Gitea));
+        // 登录页 / 普通网页 / 没有版本号的 JSON 都不能认成 Gitea
+        assert_eq!(classify_platform_probe(200, b"<html>login</html>", false), Some(RepoPlatform::GitLab));
+        assert_eq!(classify_platform_probe(200, br#"{"message":"401 Unauthorized"}"#, false), Some(RepoPlatform::GitLab));
+        assert_eq!(classify_platform_probe(404, b"", false), Some(RepoPlatform::GitLab));
+        // 匿名 401 按 GitLab 处理；带令牌 401 说明令牌可能不对，不下结论
+        assert_eq!(classify_platform_probe(401, b"", false), Some(RepoPlatform::GitLab));
+        assert_eq!(classify_platform_probe(401, b"", true), None);
+        assert_eq!(classify_platform_probe(429, b"", false), None);
+        assert_eq!(classify_platform_probe(502, b"", false), None);
+        assert_eq!(classify_platform_probe(503, b"", true), None);
+        assert_eq!(default_platform(GITHUB_HOST), RepoPlatform::GitHub);
+        assert_eq!(default_platform("git.corp.example"), RepoPlatform::GitLab);
+        remember_platform("git.probe.example", RepoPlatform::Gitea);
+        assert_eq!(platform_cache().lock().unwrap().get("git.probe.example"), Some(&RepoPlatform::Gitea));
+        forget_platform("git.probe.example");
+        assert!(platform_cache().lock().unwrap().get("git.probe.example").is_none());
+    }
+
+    #[test]
+    fn token_store_keeps_secrets_out_of_manifest_and_migrates_inline_tokens() {
+        struct MemorySecrets(Mutex<BTreeMap<String, String>>);
+        impl TokenSecrets for MemorySecrets {
+            fn read(&self, host: &str) -> Result<Option<String>, String> {
+                Ok(self.0.lock().unwrap().get(host).cloned())
+            }
+            fn write(&self, host: &str, token: &str) -> Result<(), String> {
+                self.0.lock().unwrap().insert(host.to_string(), token.to_string());
+                Ok(())
+            }
+            fn delete(&self, host: &str) -> Result<(), String> {
+                self.0.lock().unwrap().remove(host);
+                Ok(())
+            }
+        }
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let index_path = std::env::temp_dir().join(format!("bs-skill-tokens-{}-{unique}.json", std::process::id()));
+        let secrets = MemorySecrets(Mutex::new(BTreeMap::new()));
+        let store = RepoTokenStore {
+            index_path: index_path.clone(),
+            secrets: Some(Box::new(secrets)),
+            lock: Mutex::new(()),
+        };
+        // 写入：令牌落钥匙串，清单里只有主机登记，不出现明文
+        let host = store.set("GitLab.COM", "glpat-abc_123").unwrap();
+        assert_eq!(host, "gitlab.com");
+        assert_eq!(store.get(&host).as_deref(), Some("glpat-abc_123"));
+        let manifest = std::fs::read_to_string(&index_path).unwrap();
+        assert!(!manifest.contains("glpat-abc_123"), "manifest leaked token: {manifest}");
+        assert!(store.list().secure_storage);
+        store.remove(&host).unwrap();
+        assert_eq!(store.get(&host), None);
+        assert!(!index_path.exists() || !std::fs::read_to_string(&index_path).unwrap().contains("gitlab.com"));
+        let _ = std::fs::remove_file(&index_path);
+        // 非法字符（会进 HTTP 头 / security 命令）一律拒绝
+        assert!(validate_repo_token("bad token").is_err());
+        assert!(validate_repo_token("bad\"token").is_err());
+        assert!(validate_repo_token("ok-token_1.~+/=").is_ok());
+        assert!(validate_repo_token("   ").is_err());
     }
 }

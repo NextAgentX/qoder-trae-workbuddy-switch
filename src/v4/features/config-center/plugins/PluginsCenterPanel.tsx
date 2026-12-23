@@ -29,6 +29,7 @@ import {
 } from "@/lib/api/center";
 import { Chip, EmptyState, Icon, SectionCard, SegTabs } from "../../../ui";
 import { Switch } from "../shared";
+import { describePluginError } from "./pluginErrors";
 
 const PLUGIN_APPS: { id: PluginAppKey; label: string; cli: string }[] = [
   { id: "claude", label: "Claude Code", cli: "claude" },
@@ -91,6 +92,7 @@ export function PluginsCenterPanel() {
     key: string,
     action: () => Promise<PluginActionOutcome>,
     fallback: string,
+    installId?: string,
   ) {
     setBusy(key);
     try {
@@ -101,7 +103,7 @@ export function PluginsCenterPanel() {
       else toast(outcome.message ?? "操作未完成：CLI 返回了未变更结果");
       await load(app, true);
     } catch (e) {
-      toast(`操作失败：${asError(e)}`);
+      toast(`操作失败：${describePluginError(asError(e), appMeta, installId)}`);
     } finally {
       setBusy(null);
     }
@@ -125,7 +127,12 @@ export function PluginsCenterPanel() {
   }
 
   function handleInstall(entry: PluginEntry) {
-    void runAction(`install:${entry.id}`, () => agentPluginsInstall(app, entry.id), `已安装 ${entry.name}`);
+    void runAction(
+      `install:${entry.id}`,
+      () => agentPluginsInstall(app, entry.id),
+      `已安装 ${entry.name}`,
+      entry.id,
+    );
   }
 
   function handleAddMarketplace() {
@@ -145,7 +152,7 @@ export function PluginsCenterPanel() {
         }
         await load(app, true);
       })
-      .catch((e) => toast(`添加市场失败：${asError(e)}`))
+      .catch((e) => toast(`添加市场失败：${describePluginError(asError(e), appMeta)}`))
       .finally(() => setBusy(null));
   }
 
@@ -186,7 +193,7 @@ export function PluginsCenterPanel() {
         {error ? (
           <div className="notice bad" data-role="plugins-load-error">
             <b>读取 {appMeta.label} 插件信息失败</b>
-            <div className="tiny" style={{ marginTop: 4 }}>{error}</div>
+            <div className="tiny" style={{ marginTop: 4 }}>{describePluginError(error, appMeta)}</div>
             <button type="button" className="btn sm" style={{ marginTop: 8 }} onClick={() => void load(app)}>重试</button>
           </div>
         ) : null}
@@ -199,7 +206,9 @@ export function PluginsCenterPanel() {
           <div className="notice warn" data-role="plugins-cli-missing" style={{ marginBottom: 10 }}>
             <b>未检测到 `{appMeta.cli}` 命令</b>
             <div className="tiny" style={{ marginTop: 4 }}>
-              {listing.error ?? `请先安装 ${appMeta.label} CLI 并确保它在 PATH 中可用，然后点右上角「刷新」。`}
+              {listing.error
+                ? describePluginError(listing.error, appMeta)
+                : `请先安装 ${appMeta.label} CLI 并确保它在 PATH 中可用，然后点右上角「刷新」。`}
             </div>
           </div>
         ) : null}

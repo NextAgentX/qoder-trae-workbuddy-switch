@@ -22,6 +22,23 @@ use serde_json::Value;
 use super::config::{atomic_write, home_dir};
 
 // ---------------------------------------------------------------------------
+// 错误码（对应 cc-switch `services/plugin_manager/mod.rs` 的常量）
+// ---------------------------------------------------------------------------
+
+/// 工具没装（或不在 PATH 里）时返回的错误码，前端据此显示安装提示。
+pub const PLUGIN_CLI_NOT_INSTALLED: &str = "PLUGIN_CLI_NOT_INSTALLED";
+/// CLI 要用户亲自在终端确认市场声明的命令时返回的错误码。
+pub const PLUGIN_NEEDS_TERMINAL_CONFIRM: &str = "PLUGIN_NEEDS_TERMINAL_CONFIRM";
+/// 插件目录正被同应用的其它进程占用（例如 Windows 下运行中的 Antigravity / agy 会话）。
+pub const PLUGIN_IN_USE: &str = "PLUGIN_IN_USE";
+/// 插件装在无法原地更新的位置（Antigravity 旧版的数字目录）时返回的错误码。
+pub const PLUGIN_UPDATE_NEEDS_REINSTALL: &str = "PLUGIN_UPDATE_NEEDS_REINSTALL";
+/// 插件不是从市场装的、查不了上游版本时返回的错误码。
+pub const PLUGIN_UPDATE_UNSUPPORTED_SOURCE: &str = "PLUGIN_UPDATE_UNSUPPORTED_SOURCE";
+/// CLI 要求先登录账号（原样来自 CLI 的 stderr），前端提示登录命令。
+pub const PLUGIN_AUTH_REQUIRED: &str = "PLUGIN_AUTH_REQUIRED";
+
+// ---------------------------------------------------------------------------
 // 客户端与数据模型
 // ---------------------------------------------------------------------------
 
@@ -245,29 +262,37 @@ fn failure_detail(out: &CliOutput) -> String {
     }
 }
 
+/// 把 CLI 失败输出归成错误码（与 cc-switch 一致：能识别的返回纯码，其余原样返回输出摘要）。
 fn friendly_failure(detail: &str) -> String {
-    if detail.contains("NEEDS_TERMINAL_CONFIRM") || detail.to_ascii_lowercase().contains("terminal") {
-        return "该插件需要你在终端里亲自确认，无法在应用内代为同意；请在终端运行相应 install 命令".into();
-    }
     let lower = detail.to_ascii_lowercase();
-    if detail.contains("PLUGIN_IN_USE")
+    if detail.contains(PLUGIN_AUTH_REQUIRED) || lower.contains("plugin_auth_required") {
+        return PLUGIN_AUTH_REQUIRED.into();
+    }
+    if detail.contains("NEEDS_TERMINAL_CONFIRM") || lower.contains("terminal") {
+        return PLUGIN_NEEDS_TERMINAL_CONFIRM.into();
+    }
+    // agy 在 Windows 上替换/移除被占用的插件目录时输出
+    // `plugin is in use by another process`；其它客户端可能用中文或 EBUSY。
+    if detail.contains(PLUGIN_IN_USE)
         || detail.contains("占用")
         || lower.contains("in use")
         || lower.contains("being used")
         || lower.contains("ebusy")
     {
-        return format!("插件正在被其它进程占用，请先关闭占用它的客户端或进程后重试（{detail}）");
+        return PLUGIN_IN_USE.into();
     }
     detail.to_string()
 }
 
+/// Antigravity 旧版从市场装进数字目录的插件（id 形如 `-1234567890`）。
+fn is_legacy_numeric_dir(id: &str) -> bool {
+    id.strip_prefix('-')
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+}
+
 async fn run_cli_raw(app: PluginApp, args: &[&str], timeout: Duration) -> Result<CliOutput, CliError> {
     let exe = find_command(app.cli_name()).ok_or_else(|| {
-        CliError::Missing(format!(
-            "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
-            app.label(),
-            app.cli_name()
-        ))
+        CliError::Missing(PLUGIN_CLI_NOT_INSTALLED.to_string())
     })?;
     let mut command = tokio::process::Command::new(&exe);
     command
@@ -1208,10 +1233,11 @@ const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn listing_error(app: PluginApp, error: String) -> PluginListing {
+    let missing = error == PLUGIN_CLI_NOT_INSTALLED;
     PluginListing {
         app: app.as_str().into(),
         label: app.label().into(),
-        cli_available: true,
+        cli_available: !missing,
         supports_marketplace: app.supports_marketplace(),
         supports_update: app.supports_update(),
         installed: Vec::new(),
@@ -1335,20 +1361,12 @@ pub async fn list_catalog(app_key: &str) -> Result<PluginCatalog, String> {
     let app = PluginApp::parse(app_key).ok_or_else(|| format!("未知插件客户端：{app_key}"))?;
     let mut catalog = if matches!(app, PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy) {
         if app == PluginApp::Openclaw && !cli_available(app) {
-            return Err(format!(
-                "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
-                app.label(),
-                app.cli_name()
-            ));
+            return Err(PLUGIN_CLI_NOT_INSTALLED.to_string());
         }
         list_catalog_extended(app).await?
     } else {
         if !cli_available(app) {
-            return Err(format!(
-                "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
-                app.label(),
-                app.cli_name()
-            ));
+            return Err(PLUGIN_CLI_NOT_INSTALLED.to_string());
         }
         let value = run_json(
             app,
@@ -1402,11 +1420,7 @@ fn validate_marketplace_input(source: &str) -> Result<String, String> {
 
 async fn run_action(app: PluginApp, args: &[&str], timeout: Duration) -> Result<PluginActionOutcome, String> {
     if !cli_available(app) {
-        return Err(format!(
-            "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
-            app.label(),
-            app.cli_name()
-        ));
+        return Err(PLUGIN_CLI_NOT_INSTALLED.to_string());
     }
     let out = run_cli(app, args, timeout).await?;
     if out.success {
@@ -1607,11 +1621,7 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
         PluginApp::Mcode => Err("MiniMax Code 不支持插件更新".into()),
         PluginApp::Openclaw => {
             if !cli_available(app) {
-                return Err(format!(
-                    "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
-                    app.label(),
-                    app.cli_name()
-                ));
+                return Err(PLUGIN_CLI_NOT_INSTALLED.to_string());
             }
             let out = run_cli(app, &["plugins", "update", id], NETWORK_TIMEOUT).await?;
             if !out.success {
@@ -1640,11 +1650,7 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
                 return Err(pi_terminal_hint("update", id));
             }
             if !cli_available(app) {
-                return Err(format!(
-                    "未检测到 {} CLI（{}），请先安装并确保它在 PATH 中",
-                    app.label(),
-                    app.cli_name()
-                ));
+                return Err(PLUGIN_CLI_NOT_INSTALLED.to_string());
             }
             let out = run_cli(app, &["update", id], NETWORK_TIMEOUT).await?;
             if !out.success {
@@ -1667,6 +1673,13 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
                 .find(|entry| entry.id == id)
                 .cloned()
                 .ok_or_else(|| format!("未找到已安装的 Antigravity 插件：{id}"))?;
+            // 旧版 Antigravity 从市场装进数字目录的插件：重装时 agy 按清单名建目录，不一定原地覆盖，
+            // 可能另装一份，所以不代为更新，让用户卸载后在「发现」里重装（对齐 cc-switch）。
+            if is_legacy_numeric_dir(&installed.id)
+                && !installed.marketplace.as_deref().unwrap_or("").is_empty()
+            {
+                return Err(PLUGIN_UPDATE_NEEDS_REINSTALL.into());
+            }
             let catalog = list_catalog(app_key).await?;
             let remote = catalog
                 .entries
@@ -1681,7 +1694,9 @@ pub async fn update_plugin(app_key: &str, id: &str) -> Result<PluginActionOutcom
                             .is_some_and(|name| name == installed.id)
                 })
                 .cloned()
-                .ok_or_else(|| "该插件不在 Antigravity 官方或合作伙伴市场目录中，无法自动更新".to_string())?;
+                // 不是从市场装的（GitHub 地址 / 本地目录 / 从其它工具导入）：查不到上游版本，
+                // 不报「已是最新」，让用户从原安装来源更新。
+                .ok_or_else(|| PLUGIN_UPDATE_UNSUPPORTED_SOURCE.to_string())?;
             if remote.version.is_some() && remote.version == installed.version {
                 return Ok(PluginActionOutcome {
                     needs_configuration: false,
@@ -1746,7 +1761,7 @@ pub async fn refresh_marketplaces(app_key: &str) -> Result<PluginActionOutcome, 
     }
     let listing = list_installed(app_key).await?;
     if !listing.cli_available {
-        return Err(format!("未检测到 {} CLI", app.label()));
+        return Err(PLUGIN_CLI_NOT_INSTALLED.to_string());
     }
     if listing.marketplaces.is_empty() {
         return Ok(PluginActionOutcome {
@@ -1901,5 +1916,32 @@ mod tests {
         mark_catalog_installed(PluginApp::Agy, &mut entries, &[agy_installed]);
         assert!(entries[0].installed);
         assert_eq!(entries[0].installed_id.as_deref(), Some("demo"));
+    }
+
+    #[test]
+    fn failure_outputs_map_to_plugin_error_codes() {
+        assert_eq!(friendly_failure("NEEDS_TERMINAL_CONFIRM: shownCommand"), PLUGIN_NEEDS_TERMINAL_CONFIRM);
+        assert_eq!(friendly_failure("plugin is in use by another process"), PLUGIN_IN_USE);
+        assert_eq!(friendly_failure("目录正被占用"), PLUGIN_IN_USE);
+        assert_eq!(friendly_failure("PLUGIN_AUTH_REQUIRED\n"), PLUGIN_AUTH_REQUIRED);
+        assert_eq!(friendly_failure("something else"), "something else");
+        // 错误码就是纯字符串，不带中文或附加输出
+        assert_eq!(PLUGIN_CLI_NOT_INSTALLED, "PLUGIN_CLI_NOT_INSTALLED");
+        assert_eq!(PLUGIN_UPDATE_NEEDS_REINSTALL, "PLUGIN_UPDATE_NEEDS_REINSTALL");
+        assert_eq!(PLUGIN_UPDATE_UNSUPPORTED_SOURCE, "PLUGIN_UPDATE_UNSUPPORTED_SOURCE");
+        // CLI 缺失时列表标记 cliAvailable = false
+        let listing = listing_error(PluginApp::Claude, PLUGIN_CLI_NOT_INSTALLED.into());
+        assert!(!listing.cli_available);
+        assert_eq!(listing.error.as_deref(), Some(PLUGIN_CLI_NOT_INSTALLED));
+        assert!(listing_error(PluginApp::Claude, "boom".into()).cli_available);
+    }
+
+    #[test]
+    fn legacy_numeric_antigravity_dirs_are_detected() {
+        assert!(is_legacy_numeric_dir("-1234567890"));
+        assert!(!is_legacy_numeric_dir("-"));
+        assert!(!is_legacy_numeric_dir("demo"));
+        assert!(!is_legacy_numeric_dir("-12a"));
+        assert!(!is_legacy_numeric_dir("123456"));
     }
 }

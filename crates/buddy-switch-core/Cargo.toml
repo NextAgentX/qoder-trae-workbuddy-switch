@@ -74,7 +74,7 @@ rsa = "0.9"
 rand_core = { version = "0.6", features = ["getrandom"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp"] }
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp"] }
 
 [target.'cfg(unix)'.dependencies]
 # WS-17：锁文件打开追加 O_NOFOLLOW（拒绝符号链接跟随）。libc 已在 Cargo.lock

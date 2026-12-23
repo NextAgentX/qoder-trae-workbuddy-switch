@@ -1076,6 +1076,11 @@ export function SkillsCenterPanel() {
                   ))
                 )}
               </div>
+              <div className="tiny" style={{ marginTop: 6 }} data-role="skills-repo-token-storage">
+                {tokens.secureStorage
+                  ? "令牌保存在系统钥匙串（Windows 凭据管理器 / macOS 钥匙串）；本机清单文件只记录主机名。"
+                  : "当前系统没有可用的系统钥匙串，令牌会写在本机清单文件里（仅当前用户可读）。"}
+              </div>
             </div>
 
             {discovery ? (
