@@ -264,6 +264,9 @@ pub enum MemberState {
     Stale,
     /// 已被同账号的更新成员替换，保留记录不自动复活。
     Superseded,
+    /// ★ issue #349：同一逻辑对话在同账号下的重复副本，已合并保留其余副本；
+    /// 保留记录不自动复活。
+    Duplicate,
 }
 
 impl MemberState {
@@ -273,6 +276,7 @@ impl MemberState {
             MemberState::Active => "active",
             MemberState::Stale => "stale",
             MemberState::Superseded => "superseded",
+            MemberState::Duplicate => "duplicate",
         }
     }
 }
@@ -1110,6 +1114,34 @@ pub fn with_link_store_write<T>(
             format!("同步记录保存失败：{error}")
         }
     })?;
+    Ok(outcome)
+}
+
+/// 愈合式写回（issue #349 合并重复副本专用）：读取时**跳过**一致性校验——历史膨胀产物
+/// 本来就可能带「同账号多条 Active 成员」的非法态，校验会把它拒在门外、无法自愈；
+/// 合并改动完成后再跑一次校验，只有修好的记录才允许落盘。
+pub(crate) fn heal_store_write<T>(
+    paths: &SessionPaths,
+    mutate: impl FnOnce(&mut LinkStore) -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = acquire_link_store_lock(paths)?;
+    let mut store = match std::fs::read_to_string(paths.session_links_file()) {
+        Ok(text) => serde_json::from_str::<LinkStore>(&text)
+            .map_err(|_| "同步记录已损坏，原文件已保留".to_string())?,
+        Err(error) if error.kind() == ErrorKind::NotFound => LinkStore::empty(),
+        Err(error) => return Err(format!("同步记录无法读取：{error}")),
+    };
+    backfill_member_variants(&mut store);
+    let outcome = mutate(&mut store)?;
+    validate_store(&store).map_err(|reason| format!("合并后记录仍不一致：{reason}"))?;
+    store.version = LINK_STORE_VERSION;
+    store.revision = store.revision.saturating_add(1);
+    let content = serde_json::to_string_pretty(&store).map_err(|error| error.to_string())?;
+    if let Some(parent) = paths.session_links_file().parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    session_backup::durable_write_str(&paths.session_links_file(), &content)
+        .map_err(|error| error.to_string())?;
     Ok(outcome)
 }
 

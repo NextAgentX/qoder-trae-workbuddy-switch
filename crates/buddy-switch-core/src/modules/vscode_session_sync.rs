@@ -917,6 +917,182 @@ pub(crate) fn claim_existing_replicas_in(
 }
 
 // ---------------------------------------------------------------------------
+// R1b：合并重复副本（issue #349）
+// ---------------------------------------------------------------------------
+
+/// ★ issue #349：合并重复副本。
+///
+/// 关联表里同一逻辑对话、同一账号下可能堆着多个 Active 副本（重复复制膨胀的产物：
+/// 同一对话被复制出 64 份、9 个账号各存一整套）。本函数：
+/// 1. 每个 (组, uid, 档位) 只保留一个 Active 成员，其余标记为 [`MemberState::Duplicate`]；
+/// 2. `perform_cleanup = true` 时，对被标记的重复副本：先把整目录备份到
+///    `<工具存储根>/backups/duplicate-replicas/<utc>/<uid>/<workspaceHash>/<sessionId>/`，
+///    再把历史目录删除，并从所在工作区 `index.json` 删掉对应条目（凭备份可手动回滚）。
+///
+/// 保留规则：同组同账号的 Active 成员里取 `last_synced_at` 最新者；同为空时取
+/// `member_id` 字典序最小者，保证结果确定可复现。
+pub(crate) fn merge_duplicate_replicas_in(
+    spec: SessionStoreSpec,
+    root: &Path,
+    paths: &SessionPaths,
+    perform_cleanup: bool,
+) -> Result<Value, String> {
+    // 阶段一：关联表标重复，收集待清理成员（不在这里动文件系统）。
+    // 历史膨胀产物可能带多条 Active 同账号成员，普通读路径校验会拒收，故走愈合式写回。
+    let duplicated: Vec<LinkMember> = session_link::heal_store_write(paths, |store| {
+        let mut duplicated = Vec::new();
+        for group in &mut store.groups {
+            let mut by_uid: std::collections::HashMap<(String, u8), Vec<usize>> =
+                std::collections::HashMap::new();
+            for (index, member) in group.members.iter().enumerate() {
+                if member.state != MemberState::Active {
+                    continue;
+                }
+                let variant_key = member.variant.map(|v| v as u8).unwrap_or(0);
+                by_uid
+                    .entry((member.uid.clone(), variant_key))
+                    .or_default()
+                    .push(index);
+            }
+            for (_, indices) in by_uid {
+                if indices.len() < 2 {
+                    continue;
+                }
+                // 保留：最近同步优先，其次 member_id 字典序最小。
+                let keep = *indices
+                    .iter()
+                    .min_by_key(|&&index| {
+                        let member = &group.members[index];
+                        (member.last_synced_at.unwrap_or(0), member.member_id.clone())
+                    })
+                    .expect("分桶非空");
+                for &index in &indices {
+                    if index == keep {
+                        continue;
+                    }
+                    let member = &mut group.members[index];
+                    member.state = MemberState::Duplicate;
+                    duplicated.push(member.clone());
+                }
+            }
+        }
+        Ok(duplicated)
+    })?;
+
+    // 阶段二：可选物理清理（备份 → 移出历史目录 → 删索引条目）。
+    let mut moved: Vec<Value> = Vec::new();
+    let mut errors: Vec<Value> = Vec::new();
+    let backup_root = crate::modules::config::backup_dir()
+        .join("duplicate-replicas")
+        .join(utc_iso());
+
+    if perform_cleanup {
+        for member in &duplicated {
+            let index = conversation_index(spec, root, &member.uid);
+            let Some(locator) = index.get(&member.session_id) else {
+                errors.push(json!({
+                    "uid": member.uid,
+                    "sessionId": member.session_id,
+                    "error": "会话在索引中找不到，未清理物理目录",
+                }));
+                continue;
+            };
+            let dir = conversation_dir(spec, root, &member.uid, &locator.workspace_hash, &member.session_id);
+            if !dir.is_dir() {
+                continue;
+            }
+            let member_backup = backup_root
+                .join(&member.uid)
+                .join(&locator.workspace_hash)
+                .join(&member.session_id);
+            if let Err(error) =
+                crate::modules::vscode_session::copy_dir_recursive(&dir, &member_backup)
+            {
+                errors.push(json!({
+                    "uid": member.uid,
+                    "sessionId": member.session_id,
+                    "error": format!("备份重复副本失败：{error}"),
+                }));
+                continue;
+            }
+            // 备份已落地 ⇒ 删除历史目录。
+            crate::modules::vscode_session::remove_dir_all_if_exists(&dir);
+            // 从工作区索引删掉条目（失败不回滚备份，如实记入 errors）。
+            if let Err(error) = prune_workspace_entry(
+                spec,
+                root,
+                &member.uid,
+                &locator.workspace_hash,
+                &member.session_id,
+            ) {
+                errors.push(json!({
+                    "uid": member.uid,
+                    "sessionId": member.session_id,
+                    "error": format!("删除工作区索引条目失败：{error}"),
+                }));
+            }
+            moved.push(json!({
+                "uid": member.uid,
+                "workspaceHash": locator.workspace_hash,
+                "sessionId": member.session_id,
+                "backup": member_backup.to_string_lossy(),
+            }));
+        }
+    }
+
+    Ok(json!({
+        "duplicatedMembers": duplicated.len(),
+        "movedCount": moved.len(),
+        "moved": moved,
+        "errors": errors,
+        "backupRoot": if perform_cleanup {
+            backup_root.to_string_lossy().to_string()
+        } else {
+            String::new()
+        },
+    }))
+}
+
+/// 从某账号某工作区的 `index.json` 里删掉指定会话条目（保留 `current` 有效性）。
+fn prune_workspace_entry(
+    spec: SessionStoreSpec,
+    root: &Path,
+    uid: &str,
+    workspace_hash: &str,
+    conversation_id: &str,
+) -> Result<(), String> {
+    let ws_dir = vscode_session::history_root_in(spec, root, uid).join(workspace_hash);
+    let index_path = ws_dir.join("index.json");
+    let mut index = crate::modules::vscode_session::read_json(&index_path).unwrap_or_else(|| json!({}));
+    let Some(conversations) = index.get("conversations").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    let before = conversations.len();
+    let kept: Vec<Value> = conversations
+        .iter()
+        .filter(|entry| entry.get("id").and_then(Value::as_str) != Some(conversation_id))
+        .cloned()
+        .collect();
+    if kept.len() == before {
+        return Ok(());
+    }
+    index["conversations"] = json!(kept);
+    // current 指向被删条目 ⇒ 悬空；若还有其余条目就指向第一条，否则置空。
+    if index.get("current").and_then(Value::as_str) == Some(conversation_id) {
+        index["current"] = kept
+            .first()
+            .and_then(|entry| entry.get("id").and_then(Value::as_str))
+            .map(|id| json!(id))
+            .unwrap_or(json!(null));
+    }
+    crate::modules::config::atomic_write(
+        &index_path,
+        &index.to_string(),
+    )
+    .map_err(|error| error.to_string())
+}
+
+// ---------------------------------------------------------------------------
 // R2：切换预览（design §4 / §6）
 // ---------------------------------------------------------------------------
 
@@ -2382,8 +2558,8 @@ mod tests {
         copy_and_register_for(fixture, CONV_SRC)
     }
 
-    /// 同上，但显式指定源会话 id（#244 的两代 id 用例需要）。
-    fn copy_and_register_for(fixture: &Fixture, conversation_id: &str) -> String {
+    /// 复制并登记，返回完整报告（issue #349 幂等复制：可能出现 skipped / updated / diverged）。
+    fn copy_and_register_report(fixture: &Fixture, conversation_id: &str) -> Value {
         let items = vec![CopyItem {
             workspace_hash: WS.to_string(),
             conversation_id: conversation_id.to_string(),
@@ -2393,6 +2569,12 @@ mod tests {
         let errors =
             register_copied_sessions(&fixture.root, &fixture.paths(), WbVariant::Cn, &report);
         assert!(errors.is_empty(), "登记失败：{errors:?}");
+        report
+    }
+
+    /// 同上，但显式指定源会话 id（#244 的两代 id 用例需要）。
+    fn copy_and_register_for(fixture: &Fixture, conversation_id: &str) -> String {
+        let report = copy_and_register_report(fixture, conversation_id);
         report["copied"][0]["newId"].as_str().unwrap().to_string()
     }
 
@@ -2691,9 +2873,13 @@ mod tests {
             .to_string(),
         );
 
-        // 用新 id 再登记一次：精确匹配必然失败（组里只有旧 id），
-        // 只能靠同源指纹并进原组。
-        copy_and_register_for(&fixture, CONV_GEN2);
+        // 用新 id 再登记一次：内容一致 ⇒ 幂等跳过既有副本；不新增成员，
+        // 同源指纹仍保证两代 id 落在同一个组。
+        let second = copy_and_register_report(&fixture, CONV_GEN2);
+        assert!(
+            second["copied"].as_array().unwrap().is_empty(),
+            "幂等：第二次不新增条目：{second}"
+        );
 
         let store = match session_link::load_store(&fixture.paths()) {
             StoreState::Ready(store) => store,
@@ -2712,7 +2898,7 @@ mod tests {
     fn copy_registers_one_group_and_does_not_duplicate() {
         let fixture = Fixture::new("register");
         seed_source(&fixture);
-        let first_copy = copy_and_register(&fixture);
+        let _first_copy = copy_and_register(&fixture);
 
         // 命名空间隔离：只写 VS Code 专属文件，WorkBuddy 的关联表不出现（AC6 的存储面）。
         assert!(fixture.store.join("vscode_session_links.json").is_file());
@@ -2738,15 +2924,23 @@ mod tests {
         assert!(group.members.iter().any(|member| member.uid == SRC_UID));
         assert!(group.members.iter().any(|member| member.uid == DST_UID));
 
-        // 再复制同一会话：仍然只有一个组（同账号旧的 active 成员转 superseded）。
-        let second_copy = copy_and_register(&fixture);
-        assert_ne!(first_copy, second_copy);
+        // ★ issue #349 幂等复制：内容一致的重复复制不再新增副本 / 成员，命中既有副本即跳过。
+        let second = copy_and_register_report(&fixture, CONV_SRC);
+        assert!(
+            second["copied"].as_array().unwrap().is_empty(),
+            "第二次复制不得新增条目：{second}"
+        );
+        assert_eq!(
+            second["skipped"].as_array().unwrap().len(),
+            1,
+            "应命中既有一致副本并跳过：{second}"
+        );
         let store = match session_link::load_store(&fixture.paths()) {
             StoreState::Ready(store) => store,
             other => panic!("关联表不可用：{other:?}"),
         };
         assert_eq!(store.groups.len(), 1, "重复复制不得产生第二个组");
-        assert_eq!(store.groups[0].members.len(), 3);
+        assert_eq!(store.groups[0].members.len(), 2, "幂等：不新增成员");
         assert_eq!(
             store.groups[0]
                 .members
@@ -3771,5 +3965,111 @@ mod tests {
         assert_eq!(again["alreadyLinkedGroups"], json!(1), "{again}");
         assert_eq!(again["linkedMembers"], json!(0), "{again}");
         assert_eq!(again["skippedDivergent"], json!(1), "{again}");
+    }
+
+    /// ★ issue #349：合并重复副本——同账号重复成员只留一个 Active，其余标 Duplicate；
+    /// cleanup=true 时备份后删除历史目录并从工作区索引删条目（可凭备份回滚）。
+    #[test]
+    fn merge_duplicate_replicas_marks_extras_and_backs_up_before_pruning() {
+        let fixture = Fixture::new("merge-dup");
+        let _home = crate::modules::config::HomeOverrideGuard::set(&fixture.store);
+        let conv_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let conv_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let uid = DST_UID;
+        // 同账号同工作区的两个重复副本（都有可读正文）。
+        seed_existing_replica(&fixture, uid, WS, conv_a, "2026-09-15T07:47:01.550Z", "重复对话", &["你好", "在的"]);
+        seed_existing_replica(&fixture, uid, WS, conv_b, "2026-09-15T07:47:01.550Z", "重复对话", &["你好", "在的"]);
+        // 第二个 helper 会覆盖 index.json：合并回两个条目。
+        let ws_dir = vscode_session::history_root(&fixture.root, uid).join(WS);
+        write(
+            &ws_dir.join("index.json"),
+            &json!({
+                "conversations": [
+                    {"id": conv_a, "type": "craft", "name": "重复对话", "createdAt": "2026-09-15T07:47:01.550Z"},
+                    {"id": conv_b, "type": "craft", "name": "重复对话", "createdAt": "2026-09-15T07:47:01.550Z"},
+                ],
+                "current": conv_a,
+            })
+            .to_string(),
+        );
+
+        // 关联表：一个组、两个 Active 成员（同账号、两个重复副本）。
+        // 两条 Active 同账号成员在校验规则下属于「待合并的重复副本」非法态，
+        // 这里直接写原始存储文件（绕过写入前校验），模拟历史膨胀产物。
+        let paths = fixture.paths();
+        let seed_store = LinkStore {
+            version: session_link::LINK_STORE_VERSION,
+            revision: 1,
+            groups: vec![LinkGroup {
+                id: "group-dup".to_string(),
+                variant: WbVariant::Cn,
+                created_at: now_ms(),
+                members: vec![
+                    LinkMember {
+                        member_id: format!("{uid}:{conv_a}"),
+                        account_id: Some("acc-dup".to_string()),
+                        uid: uid.to_string(),
+                        session_id: conv_a.to_string(),
+                        variant: Some(WbVariant::Cn),
+                        state: MemberState::Active,
+                        linked_at: now_ms(),
+                        last_synced_at: None,
+                    },
+                    LinkMember {
+                        member_id: format!("{uid}:{conv_b}"),
+                        account_id: Some("acc-dup".to_string()),
+                        uid: uid.to_string(),
+                        session_id: conv_b.to_string(),
+                        variant: Some(WbVariant::Cn),
+                        state: MemberState::Active,
+                        linked_at: now_ms(),
+                        last_synced_at: None,
+                    },
+                ],
+                pair_bases: Vec::new(),
+            }],
+        };
+        write(
+            &paths.session_links_file(),
+            &serde_json::to_string_pretty(&seed_store).unwrap(),
+        );
+
+        let report = merge_duplicate_replicas_in(VSCODE_STORE, &fixture.root, &paths, true).unwrap();
+        assert_eq!(report["duplicatedMembers"], json!(1), "{report}");
+        assert_eq!(report["movedCount"], json!(1), "{report}");
+        assert!(report["errors"].as_array().unwrap().is_empty(), "{report}");
+
+        let store = match session_link::load_store(&paths) {
+            StoreState::Ready(store) => store,
+            other => panic!("关联表不可用：{other:?}"),
+        };
+        let group = &store.groups[0];
+        let active: Vec<&LinkMember> = group
+            .members
+            .iter()
+            .filter(|member| member.state == MemberState::Active)
+            .collect();
+        let duplicates: Vec<&LinkMember> = group
+            .members
+            .iter()
+            .filter(|member| member.state == MemberState::Duplicate)
+            .collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(duplicates.len(), 1);
+
+        // 被清理的副本目录已删除，备份仍在；工作区索引只剩保留的那条。
+        let removed = duplicates[0].session_id.as_str();
+        assert!(!ws_dir.join(removed).is_dir(), "重复副本历史目录已移出");
+        let backup_root = fixture.store.join(".buddy-switch/backups/duplicate-replicas");
+        assert!(backup_root.exists(), "备份目录已落地：{backup_root:?}");
+        let after_index = crate::modules::vscode_session::read_json(&ws_dir.join("index.json")).unwrap();
+        let ids: Vec<&str> = after_index["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(ids[0], active[0].session_id);
     }
 }

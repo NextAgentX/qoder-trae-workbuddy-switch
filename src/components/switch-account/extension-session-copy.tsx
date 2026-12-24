@@ -17,6 +17,14 @@ function sessionKey(workspaceHash: string, id: string) {
   return `${workspaceHash}/${id}`;
 }
 
+/** 字节数 → 人类可读体积（issue #349 去重汇总用）。 */
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0";
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
 export function ExtensionSessionCopy({ client, sourceUid, selected, onChange }: ExtensionSessionCopyProps) {
   const t = useT();
   const [sessions, setSessions] = useState<ExtSession[]>([]);
@@ -30,14 +38,9 @@ export function ExtensionSessionCopy({ client, sourceUid, selected, onChange }: 
     void listExtSessions(client, sourceUid).then((result) => {
       if (!active) return;
       setSessions(result.sessions);
-      // issue #316：会话列表加载完后默认全选。用户在重启确认框里点确认本来就是显式动作；
-      // 默认一条不选会让人以为「切换会带会话」，实际却复制 0 条。
-      onChange(
-        result.sessions.map((session) => ({
-          workspaceHash: session.workspaceHash,
-          conversationId: session.id,
-        })),
-      );
+      // ★ issue #349：默认一条都不勾选。复制是写操作，用户必须显式勾选要带过去的会话；
+      // 旧的默认全选配合重复复制，是「同一对话被复制出 64 份」的直接诱因之一。
+      onChange([]);
     }).catch((reason) => {
       if (active) setError(asError(reason));
     }).finally(() => {
@@ -50,6 +53,10 @@ export function ExtensionSessionCopy({ client, sourceUid, selected, onChange }: 
   if (error) return <p role="alert" className="text-sm text-destructive">{error}</p>;
   if (sessions.length === 0) return null;
   const checked = new Set(selected.map((item) => sessionKey(item.workspaceHash, item.conversationId)));
+  /* ★ issue #349：去重汇总 —— 折叠后的一行是一个逻辑对话，N 条底层副本、M 个对话、总体积。 */
+  const checkedSessions = sessions.filter((session) => checked.has(sessionKey(session.workspaceHash, session.id)));
+  const checkedReplicas = checkedSessions.reduce((total, session) => total + (session.replicaCount ?? 1), 0);
+  const checkedBytes = checkedSessions.reduce((total, session) => total + (session.sizeBytes ?? 0), 0);
 
   return (
     <section className="space-y-2 rounded-lg border p-3">
@@ -70,11 +77,27 @@ export function ExtensionSessionCopy({ client, sourceUid, selected, onChange }: 
                   ? [...selected, { workspaceHash: session.workspaceHash, conversationId: session.id }]
                   : selected.filter((item) => sessionKey(item.workspaceHash, item.conversationId) !== key));
               }} />
-              <span className="truncate">{displayText(session.title) ?? session.id}</span>
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate">
+                <span className="truncate">{displayText(session.title) ?? session.id}</span>
+                {session.replicaCount && session.replicaCount > 1 ? (
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    {t("sessions.ext.replicas", { count: session.replicaCount })}
+                  </span>
+                ) : null}
+              </span>
             </label>
           );
         })}
       </div>
+      {checkedSessions.length > 0 ? (
+        <p className="text-[11.5px] text-muted-foreground" data-ext-dedup-summary>
+          {t("sessions.ext.dedupSummary", {
+            replicas: checkedReplicas,
+            groups: checkedSessions.length,
+            size: formatSize(checkedBytes),
+          })}
+        </p>
+      ) : null}
     </section>
   );
 }

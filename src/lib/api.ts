@@ -1901,9 +1901,9 @@ export function listExtSessions(client: ExtClientId, uid: string): Promise<ExtSe
  *
  * ## 语义（与桌面版的同步**不是一回事**）
  *
- * - **恒取新 id** ⇒ **加法**，**永不覆盖**目标已有会话；
+ * - issue #349 起**幂等 + 内容判重**：目标已有一致副本 ⇒ 跳过；落后 ⇒ 原地更新（保留目标 id）；分叉 ⇒ 不自动复制；判不出才退回加法；
  * - 消息 / 请求 id 会**递归精确重映射**（副本内部的互相引用跟着换，否则扩展显示空会话）；
- * - 逐条隔离 ⇒ 部分失败由 `errors[]` 如实表达。
+ * - 逐条隔离 ⇒ 部分失败由 `errors[]` 如实表达；报告按 `copied / skipped / updated / diverged` 分类。
  *
  * ⚠️ **写操作**：不进演示站的只读命令表（`DEMO_READ_COMMANDS`）。
  */

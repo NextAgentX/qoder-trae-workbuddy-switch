@@ -59,8 +59,11 @@ export const en = {
   "sessions.ext.noHistory": "no transcript",
   "sessions.ext.target": "Copy to",
   "sessions.ext.noTarget": "No other account in this region can be a target.",
-  "sessions.ext.additiveNote": "Copies are new sessions (new ids) — nothing already in the target account is touched.",
+  "sessions.ext.additiveNote": "A matching existing copy is skipped automatically; forked conversations are never overwritten. Stale duplicate copies can be merged in Linked Sessions.",
   "sessions.ext.copy": "Copy {count} session(s) to {target}",
+  /* ★ issue #349: dedup summary before confirming — N underlying replicas / M logical conversations / ~size. */
+  "sessions.ext.dedupSummary": "Will copy {replicas} item(s) · {groups} deduplicated conversation(s) · ~{size}",
+  "sessions.ext.replicas": "×{count} copies",
   /* issue #86: CodeBuddy IDE long-term memory can move along with the sessions (additive). */
   "sessions.ext.mergeMemory": "Also merge long-term memory",
   "sessions.ext.mergeMemoryHint": "(additive, never overwrites; CodeBuddy IDE only)",
