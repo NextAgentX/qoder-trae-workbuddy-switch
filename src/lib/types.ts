@@ -60,6 +60,17 @@ export interface AccountMeta {
   region?: Region;
   /** issue #340：网页登录态托管摘要（仅国内版 codebuddy.cn 支持）。 */
   webSession?: WebSessionSummary | null;
+  /**
+   * issue #342：是否被显式排除出网关账号池（只读；后端 join 排除表
+   * `gateway_pool_exclusions.json`）。缺省 / `false` = 未排除。
+   */
+  excluded?: boolean;
+  /** 排除备注（空串归一为 `null`）。 */
+  excludedNote?: string | null;
+  /** issue #342：是否处于风控暂停（只读；后端 join 风控暂停态 `risk_control.json`）。 */
+  riskPaused?: boolean;
+  /** 风控暂停原因（空串归一为 `null`）。 */
+  riskPausedReason?: string | null;
 }
 
 /** 账号绑定的 codebuddy.cn 网页登录态摘要（绝不含 cookie / UA）。 */

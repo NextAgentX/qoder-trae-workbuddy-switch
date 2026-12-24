@@ -79,7 +79,16 @@ fn trae_variant_of_region(region: TraeRegion) -> trae::variant::TraeVariant {
 fn wb_accounts_value(region: Region) -> Value {
     let metas: Vec<Value> = account::load_accounts_for(region)
         .iter()
-        .map(|a| account::account_meta_for(region, a))
+        .map(|a| {
+            let mut meta = account::account_meta_for(region, a);
+            let uid = meta
+                .get("uid")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            buddy_switch_gateway::pool_status::annotate_wb(&mut meta, region, &uid);
+            meta
+        })
         .collect();
     json!({ "region": region, "accounts": metas })
 }
@@ -256,7 +265,9 @@ pub async fn accounts_list(scope: String) -> Result<Value, String> {
         Product::Trae => {
             let variant = trae_variant_of_region(require_trae_region(scope)?);
             tauri::async_runtime::spawn_blocking(move || {
-                trae::handlers::accounts_overview_for(variant)
+                let mut overview = trae::handlers::accounts_overview_for(variant);
+                buddy_switch_gateway::pool_status::annotate_trae_overview(&mut overview, variant);
+                overview
             })
             .await
             .map_err(|error| format!("读取 Trae 账号总览失败: {error}"))
@@ -4298,9 +4309,13 @@ pub fn get_trae_capabilities() -> Value {
 #[tauri::command]
 pub async fn get_trae_accounts(variant: Option<String>) -> Result<Value, String> {
     let variant = parse_trae_variant(variant.as_deref());
-    tauri::async_runtime::spawn_blocking(move || trae::handlers::accounts_overview_for(variant))
-        .await
-        .map_err(|error| format!("读取 Trae 账号总览失败: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut overview = trae::handlers::accounts_overview_for(variant);
+        buddy_switch_gateway::pool_status::annotate_trae_overview(&mut overview, variant);
+        overview
+    })
+    .await
+    .map_err(|error| format!("读取 Trae 账号总览失败: {error}"))
 }
 
 /// GET /api/trae/checkin/status —— 最近一次签到摘要与冷却明细。
@@ -6233,9 +6248,13 @@ fn qoder_scope_not_applicable() -> Result<Value, String> {
 pub async fn get_qoder_accounts(scope: String) -> Result<Value, String> {
     let scope = resolve_scope_param(Some(&scope))?;
     let region = require_qoder_region(scope)?;
-    tauri::async_runtime::spawn_blocking(move || qoder::account::accounts_view_for(region))
-        .await
-        .map_err(|error| format!("读取 Qoder 账号失败: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut overview = qoder::account::accounts_view_for(region);
+        buddy_switch_gateway::pool_status::annotate_qoder_overview(&mut overview, region);
+        overview
+    })
+    .await
+    .map_err(|error| format!("读取 Qoder 账号失败: {error}"))
 }
 
 /// GET /api/qoder/local-sources —— 本机凭据来源探测（**只读、不落库**）。

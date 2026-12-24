@@ -554,6 +554,18 @@ export function AccountPoolCard({
                             {t("shared.poolStatus.riskPaused")}
                           </Badge>
                         )}
+                        {/* 与风控徽标同口径：`excluded` 标志与 `status` 不一致时兜底补一枚；
+                            排除备注有值时复述出来。 */}
+                        {account.excluded && account.status !== "excluded" && (
+                          <Badge variant="secondary" className="shrink-0">
+                            {t("shared.poolStatus.excluded")}
+                          </Badge>
+                        )}
+                        {account.excludedNote && (
+                          <span className="truncate text-xs text-muted-foreground">
+                            {account.excludedNote}
+                          </span>
+                        )}
                         {(account.status === "cooling" || account.status === "disabled") &&
                           account.cooldownReason && (
                             <span className="truncate text-xs text-muted-foreground">

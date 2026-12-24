@@ -1,4 +1,4 @@
-import { Check, CircleCheck, CircleSlash, Coins, Ellipsis, Info, KeyRound, Loader2, RefreshCw, Save, StickyNote, TimerReset, Trash2 } from "lucide-react";
+import { Ban, Check, CircleCheck, CircleSlash, Coins, Ellipsis, Info, KeyRound, Loader2, RefreshCw, Save, ShieldAlert, StickyNote, TimerReset, Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import {
   describeTraeCooldown,
 } from "@/lib/trae-cooldown";
 import { EXPIRY_TIP_MAX_HEIGHT, summarizeExpiring } from "@/lib/credit-expiry";
+import { describePoolStatus } from "@/lib/pool-status";
 import { formatAbsoluteTime, formatRelativeTime } from "@/lib/catalog-source";
 import { useT, type Translate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -491,6 +492,17 @@ export function TraeAccountCard({
         </Badge>
       )}
       {statusChip}
+      {/* issue #342：网关池治理态（风控暂停 / 已排除）。展示口径收在 `lib/pool-status.ts`；只读派生字段，缺省不渲染。 */}
+      {describePoolStatus(account).map((chip) => (
+        <Badge
+          key={chip.kind}
+          variant={chip.tone}
+          className={chipClass}
+          title={chip.hint ?? undefined}
+        >
+          {chip.kind === "riskPaused" ? <ShieldAlert /> : <Ban />} {t(chip.labelKey)}
+        </Badge>
+      ))}
       {expiringChip}
       {creditPriority ? (
         <Badge variant="info" className={chipClass} title={t("trae.comp.card.chip.priorityTip")}>

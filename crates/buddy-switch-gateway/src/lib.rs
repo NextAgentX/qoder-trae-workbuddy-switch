@@ -40,6 +40,7 @@ pub mod model_probe;
 pub mod model_route;
 pub mod outbound;
 pub mod pool;
+pub mod pool_status;
 pub mod protocol;
 // E1 · 代理 KPI 的真实计数（今日代理请求 / 今日换号；落盘，跨重启不丢）。
 /// MiniMax Code 网页版上游通道（外部网关家族成员 · 独立端口 57899，统一网关命名空间 `minimax` 默认关闭）。
