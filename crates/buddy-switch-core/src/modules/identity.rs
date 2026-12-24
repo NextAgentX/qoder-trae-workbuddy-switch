@@ -278,6 +278,13 @@ pub fn fallback_chat_identity(region: Region) -> ChatIdentity {
 
 /// 解析 chat 身份：已安装 App → 该 region 保存值 → 内置兜底。永不失败。
 pub fn resolve_chat_identity(region: Region) -> ChatIdentity {
+    if region == Region::Cn {
+        // CN chat UA 固定为客户端使用的三段式版本。
+        return ChatIdentity {
+            client_version: "5.13.2".to_string(),
+            cli_version: Some("2.185.0".to_string()),
+        };
+    }
     let info = resolve_app_version(region);
     let client_version = if valid_app_version(&info.version) {
         info.version.clone()
@@ -361,6 +368,23 @@ mod tests {
         // 无注入：真实文件系统上大概率无已安装 App，至少不会 panic 且版本合法。
         let info = resolve_app_version(Region::Global);
         assert!(valid_app_version(&info.version), "{info:?}");
+    }
+
+    /// issue #345：CN chat 身份钉死为客户端样本值，不随本机安装的 App 版本漂移。
+    #[test]
+    fn cn_chat_identity_is_pinned_to_client_versions() {
+        let identity = resolve_chat_identity(Region::Cn);
+        assert_eq!(identity.client_version, "5.13.2");
+        assert_eq!(identity.cli_version.as_deref(), Some("2.185.0"));
+        assert_eq!(
+            chat_user_agent(
+                Region::Cn,
+                &identity.client_version,
+                identity.cli_version.as_deref()
+            )
+            .unwrap(),
+            "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
+        );
     }
 
     #[test]

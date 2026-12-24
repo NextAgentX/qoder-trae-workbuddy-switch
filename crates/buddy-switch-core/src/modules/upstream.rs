@@ -17,9 +17,9 @@ use crate::modules::account;
 use crate::modules::catalog::{parse_credits_rate, CatalogModel, CatalogReasoning};
 use crate::modules::identity;
 use crate::modules::net;
-use crate::modules::region::{region_spec, CatalogUa, Region};
+use crate::modules::region::{region_spec, CatalogUa, Region, CN_WORKBUDDY_API_BASE};
 
-/// 共享 CLI 形态 UA（刷新 / CN 目录使用）。
+/// 共享 CLI 形态 UA（Global 刷新与目录兜底使用）。
 pub const CLIENT_UA: &str = "CLI/2.63.2 CodeBuddy/2.63.2";
 
 /// 错误响应体读取上限（字节）。
@@ -276,6 +276,14 @@ fn chat_body_for(region: Region, body_json: &str) -> String {
     match region {
         Region::Global => prepare_international_chat_body(body_json),
         Region::Cn => prepare_chat_body(body_json),
+    }
+}
+
+/// CN 客户端接口基址（chat / 刷新 / 模型目录共用，issue #345）。
+fn api_base_for(region: Region) -> &'static str {
+    match region {
+        Region::Cn => CN_WORKBUDDY_API_BASE,
+        Region::Global => region_spec(region).chat_base,
     }
 }
 
@@ -600,7 +608,8 @@ impl UpstreamClient {
             }
         };
 
-        let url = format!("{}/v2/chat/completions", region_spec(region).chat_base);
+        // CN 使用 CN_WORKBUDDY_API_BASE；Global 继续使用 chat_base。
+        let url = format!("{}/v2/chat/completions", api_base_for(region));
         let mut headers = account::build_chat_headers(region, acc);
         if let Some(extra) = extra_headers {
             for (key, value) in extra {
@@ -657,11 +666,14 @@ impl UpstreamClient {
         if refresh_token.is_empty() {
             return Err("缺少 refresh_token，无法换取新凭据".to_string());
         }
-        let url = format!(
-            "{}/v2/plugin/auth/token/refresh",
-            region_spec(region).chat_base
-        );
+        let url = format!("{}/v2/plugin/auth/token/refresh", api_base_for(region));
         let mut headers = common_headers(region);
+        if region == Region::Cn {
+            let ua = self
+                .resolve_chat_ua(region)
+                .unwrap_or_else(|_| CLIENT_UA.to_string());
+            headers.insert("User-Agent".to_string(), ua);
+        }
         headers.insert("X-Refresh-Token".to_string(), refresh_token);
         // ⚠️ **此值出处不明，且与外部实测记录冲突 —— 改动前必须先抓包确认。**
         //
@@ -745,8 +757,7 @@ impl UpstreamClient {
 
     /// GET 模型目录。
     ///
-    /// CN 走 `/console/enterprises/personal/models`（CLI 同款），Global 走
-    /// `/v3/config`（App 形态 UA，**无空格**）。
+    /// CN 走 `/console/enterprises/personal/models`（CN 客户端接口基址 + chat UA），Global 走 `/v3/config`（App 形态 UA，**无空格**）。
     pub async fn fetch_models(
         &self,
         region: Region,
@@ -766,10 +777,13 @@ impl UpstreamClient {
         })?;
         let spec = region_spec(region);
         let international = matches!(spec.catalog_ua, CatalogUa::App);
-        let url = format!("{}{}", spec.chat_base, spec.models_path);
+        let url = format!("{}{}", api_base_for(region), spec.models_path);
         let user_agent = if international {
             let info = identity::resolve_app_version(region);
             identity::app_user_agent(&info.version).unwrap_or_else(|_| CLIENT_UA.to_string())
+        } else if region == Region::Cn {
+            self.resolve_chat_ua(region)
+                .unwrap_or_else(|_| CLIENT_UA.to_string())
         } else {
             CLIENT_UA.to_string()
         };
@@ -1548,6 +1562,22 @@ mod tests {
     fn parse_model_catalog_errors_when_no_cli_agent() {
         let data = json!({"models": [{"id": "a", "maxInputTokens": 1, "maxOutputTokens": 1}]});
         assert!(parse_model_catalog(&data, false).is_err());
+    }
+
+    /// issue #345：CN 的 chat / 刷新 / 目录走 `www.workbuddy.cn`，Global 仍走各自 `chat_base`。
+    #[test]
+    fn api_base_routes_cn_to_workbuddy_cn_and_keeps_global_unchanged() {
+        assert_eq!(api_base_for(Region::Cn), "https://www.workbuddy.cn");
+        assert_eq!(
+            api_base_for(Region::Global),
+            region_spec(Region::Global).chat_base
+        );
+        // CN 其余端点（billing_base）不受影响。
+        assert_ne!(
+            region_spec(Region::Cn).billing_base,
+            api_base_for(Region::Cn),
+            "CN chat 基址与业务基址已分开，业务端点不得跟着改"
+        );
     }
 
     #[test]

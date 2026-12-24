@@ -1116,7 +1116,9 @@ async fn relay_once(
         || sticky_key.is_some();
     // 会话上下文：轮内所有重试复用同一实例。
     let context = ConversationContext {
-        conversation_id: session_headers::resolve_conversation_id(
+        // CN 的 X-Conversation-ID 使用 UUIDv4 形态，每轮重新生成；Global 沿用既有派生规则。
+        conversation_id: conversation_id_for_region(
+            request.region,
             request.conversation_id.as_deref(),
             sticky_key.as_deref(),
         ),
@@ -1435,7 +1437,8 @@ async fn relay_once(
         // ★ 出站按 `kind` 分派 —— **治理层（本函数其余部分：选号 / 在途 / 冷却 / 熔断 / 换号）完全共用**。
         let result = match &request.kind {
             RelayKind::Llm => {
-                let prepared_body = if uid.is_empty() {
+                // CN 不注入、不改写 `prompt_cache_key`，保留出站改写后的原样。
+                let prepared_body = if uid.is_empty() || request.region == Region::Cn {
                     request.prepared_body.clone()
                 } else {
                     outbound::rebind_prompt_cache_key(
@@ -2291,6 +2294,23 @@ fn sticky_key_of(request: &RelayRequest) -> Option<String> {
         &request.model,
         request.conversation_id.as_deref(),
     )
+}
+
+/// 解析本轮 `X-Conversation-ID`（issue #345）。
+///
+/// - CN：每轮生成全新 UUIDv4，不复用入站 `conversation_id` 与粘性键派生值
+///   （对齐 WorkBuddy 5.13.2 客户端；轮内重试仍复用同一 `ConversationContext`）；
+/// - Global：沿用既有派生规则（入站优先 → 粘性键派生 → 随机 32 hex）。
+fn conversation_id_for_region(
+    region: Region,
+    inbound_conversation_id: Option<&str>,
+    sticky_key: Option<&str>,
+) -> String {
+    if region == Region::Cn {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        session_headers::resolve_conversation_id(inbound_conversation_id, sticky_key)
+    }
 }
 
 /// [`sticky_key_of`] 的**路由层可用**版本（issue #129）。
@@ -3280,6 +3300,32 @@ mod tests {
             "cn|hy4|conv-1",
             "会话 id 前后空白要 trim（否则同一会话会派生出两个键）"
         );
+    }
+
+    /// issue #345：CN 的 `X-Conversation-ID` 每轮是全新 UUIDv4（不复用入站值或粘性键派生值），
+    /// Global 仍沿用既有派生规则。
+    #[test]
+    fn cn_conversation_id_is_fresh_uuid_v4_while_global_keeps_derivation() {
+        let first = conversation_id_for_region(Region::Cn, Some("conv-1"), Some("cn|hy4|conv-1"));
+        let second = conversation_id_for_region(Region::Cn, Some("conv-1"), Some("cn|hy4|conv-1"));
+        for id in [&first, &second] {
+            let parsed = uuid::Uuid::parse_str(id).expect("CN X-Conversation-ID 必须是 UUID 形态");
+            assert_eq!(parsed.get_version_num(), 4, "必须是 UUIDv4: {id}");
+            assert_ne!(id, "conv-1", "不得复用入站 conversation_id");
+        }
+        assert_ne!(first, second, "每轮重新生成");
+
+        assert_eq!(
+            conversation_id_for_region(Region::Global, Some("conv-1"), Some("global|hy4|conv-1")),
+            "conv-1",
+            "Global 仍透传入站 conversation_id"
+        );
+        let derived = conversation_id_for_region(Region::Global, None, Some("global|hy4|conv-1"));
+        assert_eq!(
+            derived,
+            session_headers::resolve_conversation_id(None, Some("global|hy4|conv-1"))
+        );
+        assert_eq!(derived.len(), 32, "Global 无入站值时仍派生 32 hex");
     }
 
     // ⚠️ 这里原本有两个用例守 `sticky_choice`（「粘性绝不导致失败」与「只探询被选中的
