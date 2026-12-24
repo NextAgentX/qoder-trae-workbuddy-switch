@@ -60,7 +60,7 @@ pub mod external_raccoon_login;
 pub mod identity;
 pub mod proxy_kpi_view;
 pub mod reconcile;
-// JetBrains IDE（IDEA / PyCharm）内 CodeBuddy 插件账号切换（secret-storage.xml）。
+// JetBrains IDE（IDEA / PyCharm / PhpStorm）内 CodeBuddy 插件账号切换（secret-storage.xml）。
 pub mod jetbrains;
 pub mod memory;
 pub mod migrate;

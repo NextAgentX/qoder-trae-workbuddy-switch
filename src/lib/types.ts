@@ -2095,9 +2095,9 @@ export interface VscodeCodebuddyPluginStatus {
   statePath?: string;
 }
 
-/** JetBrains IDE 里一个受支持产品的配置目录（IDEA / PyCharm，含社区版）。 */
+/** JetBrains IDE 里一个受支持产品的配置目录（IDEA / PyCharm / PhpStorm，含社区版）。 */
 export interface JetbrainsTargetStatus {
-  /** 配置目录名，如 `PyCharm2026.2`（= 切换时的选择键）。 */
+  /** 配置目录名，如 `PhpStorm2026.2`（= 切换时的选择键）。 */
   configDir: string;
   pluginInstalled: boolean;
   running: boolean;
@@ -2108,7 +2108,7 @@ export interface JetbrainsTargetStatus {
 /**
  * JetBrains IDE 内 CodeBuddy 插件状态。
  *
- * ⚠️ 与 VS Code 不同：本机**可能同时装多个 IDE**（IDEA + PyCharm），
+ * ⚠️ 与 VS Code 不同：本机**可能同时装多个 IDE**（IDEA + PyCharm + PhpStorm），
  * 一次切换会写入**全部装了插件**的产品 ⇒ 状态是「多目标」的（`targets`）。
  */
 export interface JetbrainsCodebuddyPluginStatus {
