@@ -768,7 +768,10 @@ mod record_platform_response_tests {
         let (_dir, _guard) = isolated_home();
         save_settings(&enabled_settings(60)).expect("save settings");
 
-        let now = now_ms();
+        // `record_platform_response` 内部自己取 `now_ms()`（可能比 `before` 晚若干毫秒），
+        // 因此用调用前后的时间区间夹逼冷却截止时刻，别拿单点 `now` 卡死 1ms 容差：
+        // 否则 `until_ms = 内部 now + 60s` 会随落盘耗时漂移，边界断言随机红。
+        let before = now_ms();
         record_platform_response(
             "workbuddy",
             "cn",
@@ -777,21 +780,26 @@ mod record_platform_response_tests {
             "401 Authorization Required".into(),
         )
         .expect("record 401");
+        let after = now_ms();
 
-        match read_state("acc-401", now) {
+        match read_state("acc-401", after) {
             AccountRiskState::Cooling { until_ms, reason } => {
-                assert!(until_ms > now, "冷却窗口必须晚于记录时刻");
+                assert!(until_ms > before, "冷却窗口必须晚于记录时刻");
                 assert!(
-                    until_ms - now <= 60_000 + 1_000,
-                    "冷却时长应等于配置的回退冷却（60s）"
+                    until_ms >= before + 60_000,
+                    "冷却截止 = 记录时刻 + 60s，不应早于 {before} + 60s"
+                );
+                assert!(
+                    until_ms <= after + 60_000,
+                    "冷却时长应等于配置的回退冷却（60s），不应晚于 {after} + 60s"
                 );
                 assert_eq!(reason, "401 Authorization Required");
             }
             other => panic!("裸 401 应为 Cooling，实际为 {other:?}"),
         }
 
-        // 冷却边界：到期后 state_at 自动清成 Active，不再是终态 Paused。
-        match read_state("acc-401", now + 60_001) {
+        // 冷却边界：`after + 60s` 已不早于任何可能的 `until_ms`，state_at 必清成 Active。
+        match read_state("acc-401", after + 60_001) {
             AccountRiskState::Active => {}
             other => panic!("冷却到期后应恢复 Active，实际为 {other:?}"),
         }

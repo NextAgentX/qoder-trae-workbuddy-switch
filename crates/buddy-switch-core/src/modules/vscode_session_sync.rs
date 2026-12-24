@@ -997,7 +997,13 @@ pub(crate) fn merge_duplicate_replicas_in(
                 }));
                 continue;
             };
-            let dir = conversation_dir(spec, root, &member.uid, &locator.workspace_hash, &member.session_id);
+            let dir = conversation_dir(
+                spec,
+                root,
+                &member.uid,
+                &locator.workspace_hash,
+                &member.session_id,
+            );
             if !dir.is_dir() {
                 continue;
             }
@@ -1063,7 +1069,8 @@ fn prune_workspace_entry(
 ) -> Result<(), String> {
     let ws_dir = vscode_session::history_root_in(spec, root, uid).join(workspace_hash);
     let index_path = ws_dir.join("index.json");
-    let mut index = crate::modules::vscode_session::read_json(&index_path).unwrap_or_else(|| json!({}));
+    let mut index =
+        crate::modules::vscode_session::read_json(&index_path).unwrap_or_else(|| json!({}));
     let Some(conversations) = index.get("conversations").and_then(Value::as_array) else {
         return Ok(());
     };
@@ -1085,11 +1092,8 @@ fn prune_workspace_entry(
             .map(|id| json!(id))
             .unwrap_or(json!(null));
     }
-    crate::modules::config::atomic_write(
-        &index_path,
-        &index.to_string(),
-    )
-    .map_err(|error| error.to_string())
+    crate::modules::config::atomic_write(&index_path, &index.to_string())
+        .map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -3977,8 +3981,24 @@ mod tests {
         let conv_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let uid = DST_UID;
         // 同账号同工作区的两个重复副本（都有可读正文）。
-        seed_existing_replica(&fixture, uid, WS, conv_a, "2026-09-15T07:47:01.550Z", "重复对话", &["你好", "在的"]);
-        seed_existing_replica(&fixture, uid, WS, conv_b, "2026-09-15T07:47:01.550Z", "重复对话", &["你好", "在的"]);
+        seed_existing_replica(
+            &fixture,
+            uid,
+            WS,
+            conv_a,
+            "2026-09-15T07:47:01.550Z",
+            "重复对话",
+            &["你好", "在的"],
+        );
+        seed_existing_replica(
+            &fixture,
+            uid,
+            WS,
+            conv_b,
+            "2026-09-15T07:47:01.550Z",
+            "重复对话",
+            &["你好", "在的"],
+        );
         // 第二个 helper 会覆盖 index.json：合并回两个条目。
         let ws_dir = vscode_session::history_root(&fixture.root, uid).join(WS);
         write(
@@ -4034,7 +4054,8 @@ mod tests {
             &serde_json::to_string_pretty(&seed_store).unwrap(),
         );
 
-        let report = merge_duplicate_replicas_in(VSCODE_STORE, &fixture.root, &paths, true).unwrap();
+        let report =
+            merge_duplicate_replicas_in(VSCODE_STORE, &fixture.root, &paths, true).unwrap();
         assert_eq!(report["duplicatedMembers"], json!(1), "{report}");
         assert_eq!(report["movedCount"], json!(1), "{report}");
         assert!(report["errors"].as_array().unwrap().is_empty(), "{report}");
@@ -4060,9 +4081,12 @@ mod tests {
         // 被清理的副本目录已删除，备份仍在；工作区索引只剩保留的那条。
         let removed = duplicates[0].session_id.as_str();
         assert!(!ws_dir.join(removed).is_dir(), "重复副本历史目录已移出");
-        let backup_root = fixture.store.join(".buddy-switch/backups/duplicate-replicas");
+        let backup_root = fixture
+            .store
+            .join(".buddy-switch/backups/duplicate-replicas");
         assert!(backup_root.exists(), "备份目录已落地：{backup_root:?}");
-        let after_index = crate::modules::vscode_session::read_json(&ws_dir.join("index.json")).unwrap();
+        let after_index =
+            crate::modules::vscode_session::read_json(&ws_dir.join("index.json")).unwrap();
         let ids: Vec<&str> = after_index["conversations"]
             .as_array()
             .unwrap()

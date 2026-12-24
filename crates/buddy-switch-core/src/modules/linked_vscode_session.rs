@@ -806,8 +806,7 @@ fn copy_one_conversation(
 ) -> Result<Value, String> {
     let source_index = read_json(&source_dir.join("index.json"))
         .ok_or_else(|| "源会话 index.json 缺失或损坏".to_string())?;
-    let source_ws_index =
-        read_json(&source_dir.parent().unwrap_or(source_dir).join("index.json"));
+    let source_ws_index = read_json(&source_dir.parent().unwrap_or(source_dir).join("index.json"));
     let source_entry = source_ws_index
         .as_ref()
         .and_then(|index| find_conversation(index, conversation_id));

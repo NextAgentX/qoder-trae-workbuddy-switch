@@ -1664,7 +1664,9 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock upstream");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock upstream");
         let addr = listener.local_addr().expect("local addr");
         let body = r#"{"code":0,"data":{"Packages":[{"PackageCode":"TCACA_code_007_nzdH5h4Nl0","PackageName":"活动赠送包","CycleCapacitySizePrecise":"100","CycleCapacityRemainPrecise":"75","DeductionEndTime":2000000000000,"Status":0}],"Accounts":[]}}"#;
         tokio::spawn(async move {
@@ -1709,13 +1711,22 @@ mod tests {
     fn paused_readonly_gate_distinguishes_usable_credentials() {
         let now = now_ms();
         let valid = json!({"access_token": "AT", "expiresAt": now + 3_600_000});
-        assert!(paused_readonly_usable(&valid), "未过期明文 token 应放行只读查询");
+        assert!(
+            paused_readonly_usable(&valid),
+            "未过期明文 token 应放行只读查询"
+        );
 
         let expired = json!({"access_token": "AT", "expiresAt": 1_i64});
-        assert!(!paused_readonly_usable(&expired), "过期 token 必须回落软未知");
+        assert!(
+            !paused_readonly_usable(&expired),
+            "过期 token 必须回落软未知"
+        );
 
         let missing = json!({"refresh_token": "RT"});
-        assert!(!paused_readonly_usable(&missing), "缺 access_token 必须回落软未知");
+        assert!(
+            !paused_readonly_usable(&missing),
+            "缺 access_token 必须回落软未知"
+        );
 
         let envelope = json!({"access_token": {"$wbEncrypted": 1, "envelope": "x"}});
         assert!(!paused_readonly_usable(&envelope), "加密信封必须回落软未知");
@@ -1758,20 +1769,36 @@ mod tests {
         let result = get_credit_expiry_for(Region::Cn, &paused).await;
         std::env::remove_var("BUDDY_SWITCH_TEST_BASE_URL");
 
-        assert_eq!(result["ok"], true, "有效 token 的暂停号应读到余额：{result}");
-        assert_eq!(result["totalRemaining"], json!(75.0), "余额应来自 mock 资源包：{result}");
+        assert_eq!(
+            result["ok"], true,
+            "有效 token 的暂停号应读到余额：{result}"
+        );
+        assert_eq!(
+            result["totalRemaining"],
+            json!(75.0),
+            "余额应来自 mock 资源包：{result}"
+        );
         assert!(
-            result["resources"].as_array().map(|r| !r.is_empty()).unwrap_or(false),
+            result["resources"]
+                .as_array()
+                .map(|r| !r.is_empty())
+                .unwrap_or(false),
             "应带回资源 / 到期积分：{result}"
         );
 
         // 账号库原样：没有换票、没有 refreshedAt、没有 needs_relogin。
-        let stored =
-            crate::modules::account::find_account_for(Region::Cn, "paused-credit-ok")
-                .expect("账号仍应在库中");
+        let stored = crate::modules::account::find_account_for(Region::Cn, "paused-credit-ok")
+            .expect("账号仍应在库中");
         assert_eq!(stored["access_token"], json!("AT-OK"), "不得换票：{stored}");
-        assert_eq!(stored["refresh_token"], json!("RT-OK"), "不得换票：{stored}");
-        assert!(stored.get("refreshedAt").is_none(), "不得落刷新时间：{stored}");
+        assert_eq!(
+            stored["refresh_token"],
+            json!("RT-OK"),
+            "不得换票：{stored}"
+        );
+        assert!(
+            stored.get("refreshedAt").is_none(),
+            "不得落刷新时间：{stored}"
+        );
         assert!(
             stored.get("needs_relogin").is_none(),
             "不得把暂停账号标成需重登：{stored}"
@@ -1829,13 +1856,16 @@ mod tests {
 
         // 账号库原样：两个号都没换票、没 needs_relogin、没 refreshedAt。
         for id in ["paused-expired", "paused-missing"] {
-            let stored = crate::modules::account::find_account_for(Region::Cn, id)
-                .expect("账号仍应在库中");
+            let stored =
+                crate::modules::account::find_account_for(Region::Cn, id).expect("账号仍应在库中");
             assert!(
                 stored.get("needs_relogin").is_none(),
                 "不得把暂停账号标成需重登：{stored}"
             );
-            assert!(stored.get("refreshedAt").is_none(), "不得落刷新时间：{stored}");
+            assert!(
+                stored.get("refreshedAt").is_none(),
+                "不得落刷新时间：{stored}"
+            );
         }
         assert_eq!(expired["refresh_token"], json!("RT-OLD"));
         assert_eq!(missing["refresh_token"], json!("RT-OLD"));
@@ -1873,19 +1903,25 @@ mod tests {
             .expect("seed paused account");
 
         let result = get_credit_expiry_for(Region::Cn, &paused).await;
-        assert_eq!(result["ok"], false, "信封凭据的暂停号应回落软未知：{result}");
+        assert_eq!(
+            result["ok"], false,
+            "信封凭据的暂停号应回落软未知：{result}"
+        );
         assert_eq!(
             result["reason"],
             json!(AUTOMATION_PAUSED_REASON),
             "暂停号信封走软未知，不得挂 encrypted_credential 出口：{result}"
         );
 
-        let stored =
-            crate::modules::account::find_account_for(Region::Cn, "paused-envelope")
-                .expect("账号仍应在库中");
+        let stored = crate::modules::account::find_account_for(Region::Cn, "paused-envelope")
+            .expect("账号仍应在库中");
         assert!(stored.get("needs_relogin").is_none());
         let health_file = crate::modules::config::store_dir().join("credential_health.json");
-        assert!(!health_file.exists(), "暂停号不得产生台账事件：{}", health_file.display());
+        assert!(
+            !health_file.exists(),
+            "暂停号不得产生台账事件：{}",
+            health_file.display()
+        );
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1927,8 +1963,16 @@ mod tests {
 
         let stored = crate::modules::account::find_account_for(Region::Cn, "paused-fail")
             .expect("账号仍应在库中");
-        assert_eq!(stored["access_token"], json!("AT-OLD"), "不得换票：{stored}");
-        assert_eq!(stored["refresh_token"], json!("RT-OLD"), "不得换票：{stored}");
+        assert_eq!(
+            stored["access_token"],
+            json!("AT-OLD"),
+            "不得换票：{stored}"
+        );
+        assert_eq!(
+            stored["refresh_token"],
+            json!("RT-OLD"),
+            "不得换票：{stored}"
+        );
         assert!(
             stored.get("needs_relogin").is_none(),
             "暂停号失败不得落 needs_relogin：{stored}"
@@ -1969,9 +2013,8 @@ mod tests {
         let revoked = json!({"code": 12153, "message": "invalid_grant: refresh token revoked"});
         let revoked_result = build_query_failure(Region::Cn, &normal, &revoked, false);
         assert_eq!(revoked_result["reason"], json!(SESSION_REVOKED_REASON));
-        let stored_revoked =
-            crate::modules::account::find_account_for(Region::Cn, "normal-fail")
-                .expect("账号仍应在库中");
+        let stored_revoked = crate::modules::account::find_account_for(Region::Cn, "normal-fail")
+            .expect("账号仍应在库中");
         assert_eq!(
             stored_revoked["needs_relogin"],
             json!(true),

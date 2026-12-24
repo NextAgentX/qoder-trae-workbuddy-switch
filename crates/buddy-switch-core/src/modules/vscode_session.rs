@@ -386,7 +386,10 @@ pub fn list_sessions_in(root: &Path, client: ExtClient, uid: &str) -> Value {
 ///
 /// 只做相等判断，不参与时间运算；认不出 ⇒ 空串（不臆造）。
 fn conversation_time_text(conversation: &Value) -> String {
-    match conversation.get("createdAt").or_else(|| conversation.get("created_at")) {
+    match conversation
+        .get("createdAt")
+        .or_else(|| conversation.get("created_at"))
+    {
         Some(Value::String(text)) => text.trim().to_string(),
         Some(Value::Number(number)) => number.to_string(),
         _ => String::new(),
@@ -422,9 +425,18 @@ fn fold_sessions(raw: Vec<Value>) -> Vec<Value> {
     let mut groups: BTreeMap<(String, String, String), Vec<Value>> = BTreeMap::new();
     for row in raw {
         let key = (
-            row.get("workspaceHash").and_then(Value::as_str).unwrap_or_default().to_string(),
-            row.get("createdAt").and_then(Value::as_str).unwrap_or_default().to_string(),
-            row.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),
+            row.get("workspaceHash")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            row.get("createdAt")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            row.get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
         );
         groups.entry(key).or_default().push(row);
     }
@@ -432,9 +444,7 @@ fn fold_sessions(raw: Vec<Value>) -> Vec<Value> {
     let mut out = Vec::with_capacity(groups.len());
     for (_, mut members) in groups {
         // 代表副本：最近更新的那条（同值保持原顺序，稳定可复现）。
-        members.sort_by_key(|member| {
-            member.get("updatedAt").and_then(Value::as_i64).unwrap_or(0)
-        });
+        members.sort_by_key(|member| member.get("updatedAt").and_then(Value::as_i64).unwrap_or(0));
         let mut representative = members.pop().unwrap();
         let replica_count = members.len() + 1;
         let size_bytes: u64 = members
@@ -1149,13 +1159,17 @@ pub fn copy_conversations_in(
         for item in items {
             fail(&mut errors, item, "账号 uid 不合法".to_string());
         }
-        return copy_report(source_uid, target_uid, copied, skipped, updated, diverged, errors);
+        return copy_report(
+            source_uid, target_uid, copied, skipped, updated, diverged, errors,
+        );
     }
     if source_uid == target_uid {
         for item in items {
             fail(&mut errors, item, "源账号与目标账号相同".to_string());
         }
-        return copy_report(source_uid, target_uid, copied, skipped, updated, diverged, errors);
+        return copy_report(
+            source_uid, target_uid, copied, skipped, updated, diverged, errors,
+        );
     }
 
     let backup_root = session_backup_root();
@@ -1361,7 +1375,9 @@ pub fn copy_conversations_in(
         }
     }
 
-    copy_report(source_uid, target_uid, copied, skipped, updated, diverged, errors)
+    copy_report(
+        source_uid, target_uid, copied, skipped, updated, diverged, errors,
+    )
 }
 
 /// 统一出口形状。
@@ -2331,7 +2347,10 @@ mod tests {
             ]),
         );
         // 给两个副本各造一个会话目录（sizeBytes 按目录统计）。
-        for id in ["11111111111111111111111111111111", "22222222222222222222222222222222"] {
+        for id in [
+            "11111111111111111111111111111111",
+            "22222222222222222222222222222222",
+        ] {
             let dir = ws_dir.join(id);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("index.json"), b"{}").unwrap();
@@ -2345,7 +2364,11 @@ mod tests {
             .iter()
             .find(|item| item["title"] == json!("同一个对话"))
             .expect("折叠后的逻辑对话");
-        assert_eq!(folded["id"], json!("22222222222222222222222222222222"), "代表副本取最近更新者");
+        assert_eq!(
+            folded["id"],
+            json!("22222222222222222222222222222222"),
+            "代表副本取最近更新者"
+        );
         assert_eq!(folded["replicaCount"], json!(2), "附带副本数");
         assert!(folded["sizeBytes"].as_u64().unwrap() >= 2, "体积按副本汇总");
 
@@ -2769,19 +2792,42 @@ mod tests {
         let (home, root) = fixture("repeat-legacy");
         seed_conversation(&root, ExtClient::Vscode, SRC_UID, WS, CONV);
 
-        let first = copy_conversations_in(&root, ExtClient::Vscode, SRC_UID, DST_UID, &[item(WS, CONV)]);
+        let first = copy_conversations_in(
+            &root,
+            ExtClient::Vscode,
+            SRC_UID,
+            DST_UID,
+            &[item(WS, CONV)],
+        );
         let first_copied = first["copied"].as_array().unwrap();
         assert_eq!(first_copied.len(), 1, "第一次复制新增一条");
         let first_id = first_copied[0]["newId"].as_str().unwrap().to_string();
 
-        let second = copy_conversations_in(&root, ExtClient::Vscode, SRC_UID, DST_UID, &[item(WS, CONV)]);
-        assert!(second["copied"].as_array().unwrap().is_empty(), "第二次不新增");
+        let second = copy_conversations_in(
+            &root,
+            ExtClient::Vscode,
+            SRC_UID,
+            DST_UID,
+            &[item(WS, CONV)],
+        );
+        assert!(
+            second["copied"].as_array().unwrap().is_empty(),
+            "第二次不新增"
+        );
         let skipped = second["skipped"].as_array().unwrap();
         assert_eq!(skipped.len(), 1, "判为已存在一致副本");
-        assert_eq!(skipped[0]["newId"].as_str().unwrap(), first_id, "跳过既有副本");
+        assert_eq!(
+            skipped[0]["newId"].as_str().unwrap(),
+            first_id,
+            "跳过既有副本"
+        );
 
-        let index = read_json(&history_root_in(&root, ExtClient::Vscode, DST_UID).join(WS).join("index.json"))
-            .unwrap();
+        let index = read_json(
+            &history_root_in(&root, ExtClient::Vscode, DST_UID)
+                .join(WS)
+                .join("index.json"),
+        )
+        .unwrap();
         let ids: Vec<&str> = index["conversations"]
             .as_array()
             .unwrap()
