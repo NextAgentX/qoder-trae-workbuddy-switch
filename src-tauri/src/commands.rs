@@ -81,8 +81,12 @@ fn wb_accounts_value(region: Region) -> Value {
         .iter()
         .map(|a| {
             let mut meta = account::account_meta_for(region, a);
-            let uid = meta.get("uid").and_then(|v| v.as_str()).unwrap_or("");
-            buddy_switch_gateway::pool_status::annotate_wb(&mut meta, region, uid);
+            let uid = meta
+                .get("uid")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            buddy_switch_gateway::pool_status::annotate_wb(&mut meta, region, &uid);
             meta
         })
         .collect();
