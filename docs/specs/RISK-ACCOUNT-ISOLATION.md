@@ -23,6 +23,8 @@ WorkBuddy 切换时向官方客户端写入当前账号的认证快照；账号�
 
 网关 LLM 请求在账号出站前执行准入；WorkBuddy、Trae、Qoder 的认证拒绝与账号级限流结果写入各平台的 `risk_control.json`。暂停与冷却会跨进程重启保留。受保护错误不触发换号重放。只有用户在官方渠道处理后，才应使用人工恢复入口清除对应平台/区域/账号的风险状态：
 
+后台归一化响应落盘（`record_platform_response`，issue #343）时区分 401 与 403：403 Forbidden 按封禁记终态暂停（Paused，人工解除暂停或换代凭据后恢复）；裸 401 Unauthorized 只表示凭据/会话未被接受（可能是 access token 过期、出站签名/请求头不符或边缘网关临时拒绝，账号在官方客户端可能仍可用），记按回退冷却时间到期自动恢复的短冷却（Cooling），不再打成终态暂停；原因里带 `12153` / `Offline user session not found` 等会话作废标记的 401 仍是真·凭据作废，记终态暂停；429 限流保持既有短冷却。
+
 - WorkBuddy 账号池恢复操作同时清除该 uid 的 CN/Global 风险状态。
 - 通用恢复命令：`recover_gateway_risk_account(platform, region, uid)`。
 - 本地管理 API：`POST /api/gateway/risk/recover`，JSON 字段为 `platform`、`region`、`uid`。

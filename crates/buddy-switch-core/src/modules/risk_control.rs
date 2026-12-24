@@ -545,8 +545,34 @@ pub async fn admit_platform_request(
     }
 }
 
+/// 响应原因里是否携带上游会话作废标记（12153 / Offline user session not found）。
+///
+/// 与 [`crate::modules::upstream::SESSION_DEAD_MARKERS`] 同源：先识别出真·凭据
+/// 作废，才有资格把裸 401 降级为可自愈的浅冷却（issue #108 的前置条件）。
+fn session_dead_reason(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    crate::modules::upstream::SESSION_DEAD_MARKERS
+        .iter()
+        .any(|marker| lower.contains(&marker.to_ascii_lowercase()))
+}
+
 /// Persist the small set of platform response outcomes that can be identified
 /// from the normalized HTTP helper response shape.
+///
+/// ## 401 / 403 区分（issue #343）
+///
+/// 此前 401 与 403 一律记为 `Banned → Paused`（终态暂停，需人工恢复）。但裸 401
+/// 并不等于账号被封禁：它只表示凭据/会话未被接受，成因常是 access token 过期、
+/// 网关签名/请求头不符（出站格式对齐见 issue #345）或边缘网关临时拒绝——账号在
+/// 官方客户端可能仍然可用。把这类可自愈问题打成终态，用户看到的是「号没坏却
+/// 再也用不了」。
+///
+/// - `401 Unauthorized`：记短 TTL 冷却（`RateLimited → Cooling`），冷却到期
+///   自动恢复可用，不再写终态 `Paused`；但原因里带会话作废标记（12153 / Offline
+///   user session not found）的是真·凭据作废，仍按封禁记终态暂停。
+/// - `403 Forbidden`：服务端理解请求但明确拒绝该账号/资源，按封禁记终态暂停
+///   （`Banned → Paused`），需人工「解除暂停」或换代凭据后恢复。
+/// - `429`：限流短冷却（既有行为不变）。
 pub fn record_platform_response(
     product: &str,
     region: &str,
@@ -554,15 +580,17 @@ pub fn record_platform_response(
     code: i64,
     reason: String,
 ) -> Result<(), String> {
-    if !platform_risk_settings(product, region)?.enabled {
+    let settings = platform_risk_settings(product, region)?;
+    if !settings.enabled {
         return Ok(());
     }
     let state_path = platform_state_path(product)?;
     let store = RiskStore::open_shared(state_path)?;
     let scope = RiskScope::new(product, region)?;
-    let now = now_ms().max(0) as u64;
+    let now = now_ms();
     match code {
-        401 | 403 => store.record_outcome_at(
+        // 403：明确拒绝，按封禁记终态暂停。
+        403 => store.record_outcome_at(
             &scope,
             account_id,
             RiskOutcome::Banned(reason),
@@ -570,17 +598,32 @@ pub fn record_platform_response(
             now,
             60,
         ),
-        429 => {
-            let cooldown = load_settings()?.fallback_cooldown_secs;
-            store.record_outcome_at(
-                &scope,
-                account_id,
-                RiskOutcome::RateLimited(reason),
-                None,
-                now,
-                cooldown,
-            )
-        }
+        // 401：凭据/会话未被接受，多为可自愈问题，记短 TTL 冷却，不进终态暂停。
+        // 例外：原因里带会话作废标记的是真·凭据作废，仍按封禁记终态暂停。
+        401 if session_dead_reason(&reason) => store.record_outcome_at(
+            &scope,
+            account_id,
+            RiskOutcome::Banned(reason),
+            None,
+            now,
+            60,
+        ),
+        401 => store.record_outcome_at(
+            &scope,
+            account_id,
+            RiskOutcome::RateLimited(reason),
+            None,
+            now,
+            settings.fallback_cooldown_secs,
+        ),
+        429 => store.record_outcome_at(
+            &scope,
+            account_id,
+            RiskOutcome::RateLimited(reason),
+            None,
+            now,
+            settings.fallback_cooldown_secs,
+        ),
         _ => Ok(()),
     }
 }
@@ -652,4 +695,202 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis()
         .min(u64::MAX as u128) as u64
+}
+
+#[cfg(test)]
+mod record_platform_response_tests {
+    use super::*;
+    use crate::modules::config::HomeOverrideGuard;
+
+    /// 隔离临时 home，避免读写真实 `~/.buddy-switch`。
+    fn isolated_home() -> (std::path::PathBuf, HomeOverrideGuard) {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-risk-343-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        // `store_dir()` 派生为 `<home>/.buddy-switch`；atomic_write 不建父目录，
+        // 这里先把它建好。
+        std::fs::create_dir_all(dir.join(".buddy-switch")).expect("create isolated store dir");
+        let guard = HomeOverrideGuard::set(&dir);
+        (dir, guard)
+    }
+
+    fn enabled_settings(cooldown_secs: u64) -> RiskControlSettings {
+        RiskControlSettings {
+            enabled: true,
+            requests_per_minute: 30,
+            max_in_flight_per_account: 1,
+            max_in_flight_global: 1,
+            min_account_gap_ms: 0,
+            max_transient_attempts: 1,
+            fallback_cooldown_secs: cooldown_secs,
+        }
+    }
+
+    fn read_state(account_id: &str, now: u64) -> AccountRiskState {
+        let store = RiskStore::open_shared(platform_state_path("workbuddy").unwrap())
+            .expect("open risk store");
+        let scope = RiskScope::new("workbuddy", "cn").expect("risk scope");
+        store.state_at(&scope, account_id, now)
+    }
+
+    /// issue #343：裸 401（凭据/会话未被接受，账号在官方客户端可能仍可用）只记短
+    /// TTL 冷却，不写终态 Paused；冷却到期后自动恢复 Active。
+    #[test]
+    fn bare_401_records_short_cooling_instead_of_paused() {
+        let (_dir, _guard) = isolated_home();
+        save_settings(&enabled_settings(60)).expect("save settings");
+
+        let now = now_ms();
+        record_platform_response(
+            "workbuddy",
+            "cn",
+            "acc-401",
+            401,
+            "401 Authorization Required".into(),
+        )
+        .expect("record 401");
+
+        match read_state("acc-401", now) {
+            AccountRiskState::Cooling { until_ms, reason } => {
+                assert!(until_ms > now, "冷却窗口必须晚于记录时刻");
+                assert!(
+                    until_ms - now <= 60_000 + 1_000,
+                    "冷却时长应等于配置的回退冷却（60s）"
+                );
+                assert_eq!(reason, "401 Authorization Required");
+            }
+            other => panic!("裸 401 应为 Cooling，实际为 {other:?}"),
+        }
+
+        // 冷却边界：到期后 state_at 自动清成 Active，不再是终态 Paused。
+        match read_state("acc-401", now + 60_001) {
+            AccountRiskState::Active => {}
+            other => panic!("冷却到期后应恢复 Active，实际为 {other:?}"),
+        }
+    }
+
+    /// 403 Forbidden 是服务端明确拒绝，按封禁记终态 Paused；越过冷却窗口也不自动
+    /// 恢复，只能人工解除暂停 / 换代凭据。
+    #[test]
+    fn bare_403_records_terminal_paused() {
+        let (_dir, _guard) = isolated_home();
+        save_settings(&enabled_settings(60)).expect("save settings");
+
+        let now = now_ms();
+        record_platform_response("workbuddy", "cn", "acc-403", 403, "403 Forbidden".into())
+            .expect("record 403");
+
+        match read_state("acc-403", now) {
+            AccountRiskState::Paused { reason } => {
+                assert_eq!(reason, "403 Forbidden");
+            }
+            other => panic!("403 应为 Paused，实际为 {other:?}"),
+        }
+
+        // 终态暂停不受冷却窗口约束：60s 之后仍是 Paused。
+        match read_state("acc-403", now + 60_001) {
+            AccountRiskState::Paused { .. } => {}
+            other => panic!("终态 Paused 到期前不应自动恢复，实际为 {other:?}"),
+        }
+    }
+
+    /// 401 但原因带会话作废标记（12153 / Offline user session not found）是真·凭据
+    /// 作废，仍记终态 Paused，不被浅冷却降级掩盖（issue #108 前置条件）。
+    #[test]
+    fn session_dead_marker_401_still_pauses() {
+        let (_dir, _guard) = isolated_home();
+        save_settings(&enabled_settings(60)).expect("save settings");
+
+        let now = now_ms();
+        record_platform_response(
+            "workbuddy",
+            "cn",
+            "acc-401-dead",
+            401,
+            "12153 Offline user session not found".into(),
+        )
+        .expect("record 401 with session-dead marker");
+
+        match read_state("acc-401-dead", now) {
+            AccountRiskState::Paused { reason } => {
+                assert_eq!(reason, "12153 Offline user session not found");
+            }
+            other => panic!("带作废标记的 401 应为 Paused，实际为 {other:?}"),
+        }
+        match read_state("acc-401-dead", now + 60_001) {
+            AccountRiskState::Paused { .. } => {}
+            other => panic!("终态 Paused 不应随冷却窗口自动恢复，实际为 {other:?}"),
+        }
+    }
+
+    /// 既有行为回归：429 限流记短冷却。
+    #[test]
+    fn bare_429_still_records_cooling() {
+        let (_dir, _guard) = isolated_home();
+        save_settings(&enabled_settings(60)).expect("save settings");
+
+        let now = now_ms();
+        record_platform_response(
+            "workbuddy",
+            "cn",
+            "acc-429",
+            429,
+            "too many requests".into(),
+        )
+        .expect("record 429");
+
+        assert!(matches!(
+            read_state("acc-429", now),
+            AccountRiskState::Cooling { .. }
+        ));
+    }
+
+    /// 非鉴权/限流状态码不落风控状态。
+    #[test]
+    fn other_codes_are_ignored() {
+        let (_dir, _guard) = isolated_home();
+        save_settings(&enabled_settings(60)).expect("save settings");
+
+        for code in [200, 204, 400, 500] {
+            record_platform_response(
+                "workbuddy",
+                "cn",
+                &format!("acc-{code}"),
+                code,
+                format!("status {code}"),
+            )
+            .expect("record non-risk code");
+            assert_eq!(
+                read_state(&format!("acc-{code}"), now_ms()),
+                AccountRiskState::Active,
+                "状态码 {code} 不应落风控状态"
+            );
+        }
+    }
+
+    /// 风控总开关关闭时，401/403 都不写持久化状态。
+    #[test]
+    fn disabled_settings_record_nothing() {
+        let (_dir, _guard) = isolated_home();
+        let mut settings = enabled_settings(60);
+        settings.enabled = false;
+        save_settings(&settings).expect("save settings");
+
+        for code in [401, 403] {
+            record_platform_response(
+                "workbuddy",
+                "cn",
+                &format!("acc-off-{code}"),
+                code,
+                format!("status {code}"),
+            )
+            .expect("record under disabled settings");
+            assert_eq!(
+                read_state(&format!("acc-off-{code}"), now_ms()),
+                AccountRiskState::Active,
+                "风控关闭时状态码 {code} 不应落状态"
+            );
+        }
+    }
 }
