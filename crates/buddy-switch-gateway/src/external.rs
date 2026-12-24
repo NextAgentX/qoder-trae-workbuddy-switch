@@ -32,6 +32,21 @@ const LOOMY_VERSION: &str = "0.9.38";
 const RACCOON_CHAT: &str = "https://xiaohuanxiong.com/api/web/llm/v2/chat/completions";
 const TIMEOUT: Duration = Duration::from_secs(180);
 
+// ── 小浣熊桌面客户端身份（issue #348，上游风控 200109）─────────────────────
+//
+// 小浣熊 token 由桌面端授权页签发（`login_source=desktop`，IAM 签发），请求必须
+// 呈现**桌面客户端**身份。此前照搬浏览器端逆向的一套（Chrome UA、
+// `x-client-device-id`、`Origin`/`Referer`）配在桌面签发的会话上自相矛盾，
+// 上游按「非官方客户端」定性，触发 200109「检测到异常调用行为」。身份头对齐
+// 官方 办公小浣熊客户端 逆向结果（参考 Agent2Providers
+// `providers/raccoon/client_identity.rs` / `conversation.rs`）。
+/// 官方桌面客户端版本（跟随官方客户端；上游升级后需同步更新）。
+const RACCOON_CLIENT_VERSION: &str = "v1.2.9";
+/// 桌面端内嵌 OpenAI Python SDK 版本（UA 与 `X-Stainless-Package-Version` 同源）。
+const RACCOON_SDK_VERSION: &str = "2.8.0";
+const RACCOON_PYTHON_VERSION: &str = "3.12.13";
+const RACCOON_CLIENT_NAME: &str = "@raccoon/office-desktop";
+
 // 豆包桌面端（DoubaoWork）客户端标识，对齐 147.0.7727.149 / 前端包 3.45.5 /
 // 应用 2.36.15 的取证结果（与参考实现 Doubao2API 的常量一致）。
 const DOUBAO_APP_ID: &str = "1044603";
@@ -126,6 +141,116 @@ pub fn rotate_api_key(provider: Provider) -> Result<String, String> {
     config::atomic_write(&key_path(provider), &key)
         .map_err(|e| format!("保存网关 API Key 失败：{e}"))?;
     Ok(key)
+}
+
+/// 小浣熊桌面客户端身份头（聊天转发使用；目录等只读接口只带 Authorization）。
+///
+/// 身份头不含本地网关标识，也不透传客户端（CodeBuddy）自身的 UA / Origin：
+/// 上游只认桌面客户端这一套指纹，混入浏览器或网关标识会被定性为非官方客户端。
+fn raccoon_desktop_headers(token: &str) -> Vec<(String, String)> {
+    let token = token.strip_prefix("Bearer ").unwrap_or(token).trim();
+    let desktop_os = match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "macos",
+        "linux" => "linux",
+        _ => "unknown",
+    };
+    let desktop_arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "x86" => "x86",
+        "aarch64" => "arm64",
+        "arm" => "arm",
+        _ => "unknown",
+    };
+    let stainless_os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "MacOS",
+        "linux" => "Linux",
+        _ => "Unknown",
+    };
+    // Python 的 platform.machine() 在 Windows x64 上返回 AMD64。
+    let stainless_arch = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "other:amd64",
+        (_, "x86_64") => "x64",
+        (_, "x86") => "x32",
+        (_, "aarch64") => "arm64",
+        (_, "arm") => "arm",
+        _ => "unknown",
+    };
+    vec![
+        ("Authorization".to_string(), format!("Bearer {token}")),
+        (
+            "User-Agent".to_string(),
+            format!("AsyncOpenAI/Python {RACCOON_SDK_VERSION}"),
+        ),
+        ("X-Stainless-Lang".to_string(), "python".to_string()),
+        (
+            "X-Stainless-Package-Version".to_string(),
+            RACCOON_SDK_VERSION.to_string(),
+        ),
+        ("X-Stainless-OS".to_string(), stainless_os.to_string()),
+        ("X-Stainless-Arch".to_string(), stainless_arch.to_string()),
+        ("X-Stainless-Runtime".to_string(), "CPython".to_string()),
+        (
+            "X-Stainless-Runtime-Version".to_string(),
+            RACCOON_PYTHON_VERSION.to_string(),
+        ),
+        ("X-Stainless-Async".to_string(), "async:asyncio".to_string()),
+        ("X-Stainless-Retry-Count".to_string(), "0".to_string()),
+        (
+            "X-Stainless-Read-Timeout".to_string(),
+            format!("{}.0", TIMEOUT.as_secs()),
+        ),
+        ("X-Client-Name".to_string(), RACCOON_CLIENT_NAME.to_string()),
+        (
+            "X-Client-Platform".to_string(),
+            format!("desktop-{desktop_os}-{desktop_arch}"),
+        ),
+        (
+            "X-Client-Version".to_string(),
+            RACCOON_CLIENT_VERSION.to_string(),
+        ),
+        ("X-Client-Channel".to_string(), "official".to_string()),
+    ]
+}
+
+/// 每轮对话必带的会话 / 轮次标识（官方桌面客户端行为）。
+///
+/// - `X-RACCOON-Session-ID`：同一段对话内稳定。按账号 + 首条用户消息的哈希派生，
+///   同一账号同一对话多次请求保持一致；不同对话得到不同 session id。
+/// - `X-RACCOON-Turn-ID`：每轮新生成，不复用历史轮次。
+fn raccoon_conversation_headers(
+    account: &external_credits::GatewayAccount,
+    body: &Value,
+) -> Vec<(String, String)> {
+    let mut session = Sha256::new();
+    session.update(account.id.as_bytes());
+    let first_user = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        });
+    match first_user {
+        Some(message) => session.update(message.to_string().as_bytes()),
+        None => session.update(body.to_string().as_bytes()),
+    }
+    let session_id = raccoon_uuid(&session.finalize());
+    let turn_id = uuid::Uuid::new_v4().to_string();
+    vec![
+        ("X-RACCOON-Session-ID".to_string(), session_id),
+        ("X-RACCOON-Turn-ID".to_string(), turn_id),
+    ]
+}
+
+/// 取 SHA-256 摘要前 16 字节构造标准 UUID 字符串（确定性会话标识用）。
+fn raccoon_uuid(digest: impl AsRef<[u8]>) -> String {
+    let bytes = digest.as_ref();
+    let mut uuid_bytes = [0u8; 16];
+    uuid_bytes.copy_from_slice(&bytes[..16]);
+    uuid::Uuid::from_bytes(uuid_bytes).to_string()
 }
 
 pub async fn models_snapshot(provider: Provider) -> Result<Value, String> {
@@ -248,12 +373,7 @@ async fn models(State(state): State<StateData>, headers: HeaderMap) -> Response 
             .client
             .get("https://xiaohuanxiong.com/api/web/llm/v2/model_catalog")
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .header(header::ORIGIN, "https://xiaohuanxiong.com")
-            .header(header::REFERER, "https://xiaohuanxiong.com/")
-            .header(header::USER_AGENT, "office-raccoon/1.0.0")
-            .header("x-client-platform", "desktop-windows")
-            .header("x-client-version", "v1.0.0")
-            .header("x-raccoon-language", "zh")
+            .header(header::ACCEPT, "application/json")
             .send()
             .await;
         if let Ok(response) = response {
@@ -1099,14 +1219,12 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
                     .credential
                     .strip_prefix("Bearer ")
                     .unwrap_or(&account.credential);
-                upstream = upstream
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                    .header(header::ORIGIN, "https://xiaohuanxiong.com")
-                    .header(header::REFERER, "https://xiaohuanxiong.com/")
-                    .header(header::USER_AGENT, "office-raccoon/1.0.0")
-                    .header("x-client-platform", "desktop-windows")
-                    .header("x-client-version", "v1.0.0")
-                    .header("x-raccoon-language", "zh");
+                for (name, value) in raccoon_desktop_headers(token) {
+                    upstream = upstream.header(name, value);
+                }
+                for (name, value) in raccoon_conversation_headers(account, &upstream_payload) {
+                    upstream = upstream.header(name, value);
+                }
             }
             Provider::Doubao => unreachable!(),
         }
@@ -2889,5 +3007,145 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids, vec!["sn-glm-5-3", "sn-kimi-k3"]);
+    }
+
+    fn raccoon_header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn raccoon_test_account(id: &str) -> external_credits::GatewayAccount {
+        external_credits::GatewayAccount {
+            id: id.to_string(),
+            provider: "raccoon".to_string(),
+            name: "测试账号".to_string(),
+            credential: "test-token".to_string(),
+            refresh_credential: String::new(),
+            enabled: true,
+            state: "ready".to_string(),
+            failure_at: None,
+            verification_restored: false,
+            auto_checkin: false,
+        }
+    }
+
+    /// issue #348：聊天转发必须呈现官方桌面客户端身份，不能再带浏览器/网关那套
+    /// 自相矛盾的标识（Origin / Referer / 伪造 UA / 设备 id），否则触发 200109。
+    #[test]
+    fn raccoon_desktop_headers_present_official_identity_and_no_web_markers() {
+        let headers = raccoon_desktop_headers("Bearer abc123");
+
+        assert_eq!(
+            raccoon_header_value(&headers, "Authorization"),
+            Some("Bearer abc123")
+        );
+        assert_eq!(
+            raccoon_header_value(&headers, "User-Agent"),
+            Some("AsyncOpenAI/Python 2.8.0")
+        );
+        assert_eq!(
+            raccoon_header_value(&headers, "X-Client-Channel"),
+            Some("official")
+        );
+        assert_eq!(
+            raccoon_header_value(&headers, "X-Client-Name"),
+            Some("@raccoon/office-desktop")
+        );
+        assert_eq!(
+            raccoon_header_value(&headers, "X-Client-Version"),
+            Some("v1.2.9")
+        );
+        let platform = raccoon_header_value(&headers, "X-Client-Platform").unwrap();
+        assert!(platform.starts_with("desktop-"), "平台头形态：{platform}");
+        assert_eq!(
+            raccoon_header_value(&headers, "X-Stainless-Lang"),
+            Some("python")
+        );
+        assert_eq!(
+            raccoon_header_value(&headers, "X-Stainless-Package-Version"),
+            Some("2.8.0")
+        );
+        assert_eq!(
+            raccoon_header_value(&headers, "X-Stainless-Runtime"),
+            Some("CPython")
+        );
+
+        // 旧的浏览器端 / 伪造标识一律不得出现在上游请求上。
+        for banned in [
+            "Origin",
+            "Referer",
+            "X-Client-Device-Id",
+            "X-Raccoon-Language",
+        ] {
+            assert!(
+                raccoon_header_value(&headers, banned).is_none(),
+                "上游请求不应再带 {banned}"
+            );
+        }
+        assert_ne!(
+            raccoon_header_value(&headers, "User-Agent"),
+            Some("office-raccoon/1.0.0")
+        );
+
+        // 裸 token（不带 Bearer 前缀）也应被正确规整，不能拼出双重前缀。
+        let bare = raccoon_desktop_headers("xyz");
+        assert_eq!(
+            raccoon_header_value(&bare, "Authorization"),
+            Some("Bearer xyz")
+        );
+    }
+
+    /// 会话 id 同一段对话内稳定、跨对话变化；轮次 id 每轮新生成；两者都是 UUID。
+    #[test]
+    fn raccoon_conversation_ids_are_stable_per_session_and_fresh_per_turn() {
+        let account = raccoon_test_account("acc-1");
+        let body_a = json!({"messages":[
+            {"role":"user","content":"你好"},
+            {"role":"assistant","content":"你好，有什么可以帮你？"},
+            {"role":"user","content":"继续"}
+        ]});
+        let body_b =
+            json!({"messages":[{"role":"user","content":"你好"},{"role":"user","content":"继续"}]});
+        let body_c = json!({"messages":[{"role":"user","content":"别的问题"}]});
+
+        let headers_a = raccoon_conversation_headers(&account, &body_a);
+        let headers_a2 = raccoon_conversation_headers(&account, &body_a);
+        let headers_b = raccoon_conversation_headers(&account, &body_b);
+        let headers_c = raccoon_conversation_headers(&account, &body_c);
+
+        let session = |h: &[(String, String)]| {
+            raccoon_header_value(h, "X-RACCOON-Session-ID")
+                .unwrap()
+                .to_string()
+        };
+        let turn = |h: &[(String, String)]| {
+            raccoon_header_value(h, "X-RACCOON-Turn-ID")
+                .unwrap()
+                .to_string()
+        };
+
+        assert_eq!(
+            session(&headers_a),
+            session(&headers_a2),
+            "同一会话 session id 稳定"
+        );
+        assert_eq!(
+            session(&headers_a),
+            session(&headers_b),
+            "首条用户消息相同即同一会话"
+        );
+        assert_ne!(
+            session(&headers_a),
+            session(&headers_c),
+            "不同对话 session id 不同"
+        );
+
+        assert_ne!(turn(&headers_a), turn(&headers_a2), "轮次 id 每轮新生成");
+
+        for id in [session(&headers_a), turn(&headers_a)] {
+            assert!(uuid::Uuid::parse_str(&id).is_ok(), "{id} 不是 UUID");
+        }
     }
 }
