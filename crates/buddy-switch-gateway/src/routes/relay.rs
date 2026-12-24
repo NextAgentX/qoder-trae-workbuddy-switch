@@ -1116,7 +1116,7 @@ async fn relay_once(
         || sticky_key.is_some();
     // 会话上下文：轮内所有重试复用同一实例。
     let context = ConversationContext {
-        // CN 的 X-Conversation-ID 使用 UUIDv4 形态，每轮重新生成；Global 沿用既有派生规则。
+        // CN 主对话的 X-Conversation-ID 按会话复用 UUIDv4；Global 沿用既有派生规则。
         conversation_id: conversation_id_for_region(
             request.region,
             request.conversation_id.as_deref(),
@@ -1125,7 +1125,11 @@ async fn relay_once(
         conversation_request_id: request.conversation_request_id.clone(),
         trace_id: request.trace_id.clone(),
     };
-    let message_id = session_headers::new_hex_id();
+    let message_id = if request.region == Region::Cn {
+        session_headers::new_hex_id_v7()
+    } else {
+        session_headers::new_hex_id()
+    };
     let route_diag = SessionRouteDiag::new(
         matches!(&request.kind, RelayKind::Llm),
         has_session_identity.then_some(context.conversation_id.as_str()),
@@ -2296,10 +2300,29 @@ fn sticky_key_of(request: &RelayRequest) -> Option<String> {
     )
 }
 
+/// 将 CN 会话标识归一化为 UUIDv4。
+///
+/// 入站值本身是 UUIDv4 时直接标准化沿用；其他非空值（自定义会话名、内容指纹等）
+/// 用 SHA-256 稳定映射。WorkBuddy 5.13.2 主对话样本的 `X-Conversation-ID`
+/// 均为 UUIDv4，且同一会话跨轮复用。
+fn cn_conversation_id(session_key: &str) -> String {
+    let key = session_key.trim();
+    if let Ok(parsed) = uuid::Uuid::parse_str(key) {
+        if parsed.get_version_num() == 4 {
+            return parsed.to_string();
+        }
+    }
+    let digest = Sha256::digest(format!("cn-conversation|{key}").as_bytes());
+    let mut bytes: [u8; 16] = digest[..16].try_into().expect("SHA-256 has enough bytes");
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(bytes).to_string()
+}
+
 /// 解析本轮 `X-Conversation-ID`（issue #345）。
 ///
-/// - CN：每轮生成全新 UUIDv4，不复用入站 `conversation_id` 与粘性键派生值
-///   （对齐 WorkBuddy 5.13.2 客户端；轮内重试仍复用同一 `ConversationContext`）；
+/// - CN：主对话按会话复用 UUIDv4（入站会话标识存在时标准化沿用，没有会话标识时
+///   才随机生成；轮内重试仍复用同一 `ConversationContext`）；
 /// - Global：沿用既有派生规则（入站优先 → 粘性键派生 → 随机 32 hex）。
 fn conversation_id_for_region(
     region: Region,
@@ -2307,6 +2330,13 @@ fn conversation_id_for_region(
     sticky_key: Option<&str>,
 ) -> String {
     if region == Region::Cn {
+        if let Some(key) = inbound_conversation_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| sticky_key.map(str::trim).filter(|value| !value.is_empty()))
+        {
+            return cn_conversation_id(key);
+        }
         uuid::Uuid::new_v4().to_string()
     } else {
         session_headers::resolve_conversation_id(inbound_conversation_id, sticky_key)
@@ -3302,18 +3332,33 @@ mod tests {
         );
     }
 
-    /// issue #345：CN 的 `X-Conversation-ID` 每轮是全新 UUIDv4（不复用入站值或粘性键派生值），
-    /// Global 仍沿用既有派生规则。
+    /// issue #345：CN 主对话的 `X-Conversation-ID` 按会话复用 UUIDv4（入站 UUIDv4 沿用，
+    /// 自定义会话标识稳定映射，无会话标识时才随机生成）；Global 仍沿用既有派生规则。
     #[test]
-    fn cn_conversation_id_is_fresh_uuid_v4_while_global_keeps_derivation() {
+    fn cn_conversation_id_is_session_scoped_uuid_v4_while_global_keeps_derivation() {
+        let inbound_v4 = "e05e13c6-d02e-4fe6-97be-0041d973ad56";
+        let preserved =
+            conversation_id_for_region(Region::Cn, Some(inbound_v4), Some("cn|hy4|conv-1"));
+        assert_eq!(preserved, inbound_v4, "入站 UUIDv4 直接沿用");
+
         let first = conversation_id_for_region(Region::Cn, Some("conv-1"), Some("cn|hy4|conv-1"));
         let second = conversation_id_for_region(Region::Cn, Some("conv-1"), Some("cn|hy4|conv-1"));
-        for id in [&first, &second] {
+        let other = conversation_id_for_region(Region::Cn, Some("conv-2"), Some("cn|hy4|conv-2"));
+        assert_eq!(first, second, "同一会话跨轮必须复用同一个 ID");
+        assert_ne!(first, other, "不同会话应生成不同 ID");
+        assert_ne!(first, "conv-1", "非 UUID 会话标识不得原样透传");
+        for id in [&first, &other] {
             let parsed = uuid::Uuid::parse_str(id).expect("CN X-Conversation-ID 必须是 UUID 形态");
             assert_eq!(parsed.get_version_num(), 4, "必须是 UUIDv4: {id}");
-            assert_ne!(id, "conv-1", "不得复用入站 conversation_id");
         }
-        assert_ne!(first, second, "每轮重新生成");
+
+        let random_a = conversation_id_for_region(Region::Cn, None, None);
+        let random_b = conversation_id_for_region(Region::Cn, None, None);
+        for id in [&random_a, &random_b] {
+            let parsed = uuid::Uuid::parse_str(id).expect("CN X-Conversation-ID 必须是 UUID 形态");
+            assert_eq!(parsed.get_version_num(), 4, "必须是 UUIDv4: {id}");
+        }
+        assert_ne!(random_a, random_b, "无会话标识时每次随机生成");
 
         assert_eq!(
             conversation_id_for_region(Region::Global, Some("conv-1"), Some("global|hy4|conv-1")),

@@ -13,13 +13,14 @@
 //! | `X-Conversation-Message-ID` / `X-Request-ID` | 单次请求 id（每条独立） |
 //! | `X-Root-Request-ID` | = 轮主键 |
 //! | `X-Trace-ID` | 调用方 trace 或轮主键 |
-//! | `X-B3-TraceId` | 轮主键（非法时回落单次请求 id） |
+//! | `X-B3-TraceId` | 合法 trace id 或轮主键（非法时回落单次请求 id） |
 //! | `X-B3-SpanId` | 单次请求 id 前 16 位 |
 //! | `X-B3-Sampled` | `1` |
 
 use std::collections::HashMap;
 
 use axum::http::HeaderMap;
+use buddy_switch_core::modules::region::Region;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -27,6 +28,38 @@ use uuid::Uuid;
 /// 单次请求 id：32 位十六进制（16 字节随机）。
 pub fn new_hex_id() -> String {
     Uuid::new_v4().simple().to_string()
+}
+
+/// CN 单次请求 / 轮次 id：无连字符 UUIDv7（32 位十六进制）。
+///
+/// 前 48 位编码当前毫秒时间戳，第 13 位为版本 7，第 17 位为 RFC 4122 variant；
+/// 对齐 WorkBuddy 5.13.2 客户端样本中 `X-Request-ID` 与
+/// `X-Conversation-Request-ID` 的形态。
+pub fn new_hex_id_v7() -> String {
+    let now_ms = crate::timeutil::now_ms() as u64;
+    let mut bytes = *Uuid::new_v4().as_bytes();
+    bytes[..6].copy_from_slice(&now_ms.to_be_bytes()[2..]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes).simple().to_string()
+}
+
+/// CN 在入站缺失时补一轮的稳定 id（UUIDv7）与独立随机 trace id（32 位十六进制）；
+/// 非 CN 原样返回调用方的入站值。由路由在一次用户请求开始时调用，供初始请求与
+/// 提示词降级重试共用，保证轮内复用。
+pub fn resolve_turn_ids_for_region(
+    region: Region,
+    inbound_request_id: Option<String>,
+    trace_id: Option<String>,
+) -> (Option<String>, Option<String>) {
+    if region == Region::Cn {
+        (
+            inbound_request_id.or_else(|| Some(new_hex_id_v7())),
+            trace_id.or_else(|| Some(new_hex_id())),
+        )
+    } else {
+        (inbound_request_id, trace_id)
+    }
 }
 
 /// B3 trace id 合法性：长度 16 或 32，且全为十六进制字符。
@@ -374,12 +407,20 @@ pub fn conversation_headers(
             .unwrap_or_else(|| context.conversation_request_id.clone()),
     );
 
-    // B3：trace id 非法（长度/字符不符）时回落单次请求 id，避免发上游无法解析的值。
-    let b3_trace = if valid_trace_id(&context.conversation_request_id) {
-        context.conversation_request_id.clone()
-    } else {
-        message_id.to_string()
-    };
+    // B3：trace id 合法时与 X-Trace-ID 保持一致；否则轮主键合法用轮主键，
+    // 都不合法时回落单次请求 id，避免发上游无法解析的值。
+    let b3_trace = context
+        .trace_id
+        .as_deref()
+        .filter(|value| valid_trace_id(value))
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if valid_trace_id(&context.conversation_request_id) {
+                context.conversation_request_id.clone()
+            } else {
+                message_id.to_string()
+            }
+        });
     headers.insert("X-B3-TraceId".to_string(), b3_trace);
     headers.insert(
         "X-B3-SpanId".to_string(),
@@ -577,6 +618,58 @@ mod tests {
         assert_eq!(first.len(), 32);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(first, second, "两次生成必须不同");
+    }
+
+    #[test]
+    fn new_hex_id_v7_has_expected_layout() {
+        let before = crate::timeutil::now_ms();
+        let id = new_hex_id_v7();
+        let after = crate::timeutil::now_ms();
+        assert_eq!(id.len(), 32);
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(&id[12..13], "7", "版本位必须是 7");
+        assert!(
+            matches!(id.as_bytes()[16], b'8'..=b'9' | b'a'..=b'b'),
+            "variant 位必须落在 8 至 b"
+        );
+        let ts = i64::from_str_radix(&id[..12], 16).expect("UUIDv7 前 48 位必须是十六进制时间戳");
+        assert!(before <= ts && ts <= after, "前 48 位应编码当前毫秒时间戳");
+    }
+
+    #[test]
+    fn cn_turn_ids_fill_uuid_v7_and_random_trace_only_for_cn() {
+        let (request_id, trace_id) = resolve_turn_ids_for_region(Region::Cn, None, None);
+        let request_id = request_id.expect("CN 应补轮次 id");
+        let trace_id = trace_id.expect("CN 应补 trace id");
+        assert_eq!(request_id.len(), 32);
+        assert_eq!(&request_id[12..13], "7");
+        assert_eq!(trace_id.len(), 32);
+        assert!(trace_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(request_id, trace_id);
+
+        let kept = resolve_turn_ids_for_region(
+            Region::Global,
+            Some("req-global".to_string()),
+            Some("trace-global".to_string()),
+        );
+        assert_eq!(kept.0.as_deref(), Some("req-global"));
+        assert_eq!(kept.1.as_deref(), Some("trace-global"));
+    }
+
+    #[test]
+    fn b3_trace_follows_valid_trace_id() {
+        let trace = "0123456789abcdef0123456789abcdef";
+        let context = ConversationContext::new(
+            None,
+            Some("cn-turn-id"),
+            None,
+            None,
+            Some(trace.to_string()),
+        );
+        let headers = conversation_headers(&context, "deadbeefdeadbeef");
+        assert_eq!(headers["X-Trace-ID"], trace);
+        assert_eq!(headers["X-B3-TraceId"], trace);
+        assert_eq!(headers["X-Root-Request-ID"], "cn-turn-id");
     }
 
     #[test]

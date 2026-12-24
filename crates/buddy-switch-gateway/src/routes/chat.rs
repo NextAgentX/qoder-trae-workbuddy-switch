@@ -159,6 +159,8 @@ pub async fn chat_for_region(
     let turn_key = session_headers::turn_key(&parsed);
     let inbound_request_id = header_of(&headers, "x-conversation-request-id");
     let trace_id = header_of(&headers, "x-trace-id");
+    let (inbound_request_id, trace_id) =
+        session_headers::resolve_turn_ids_for_region(region, inbound_request_id, trace_id);
 
     let key_ref = key.as_deref();
     let mut attempt = run(

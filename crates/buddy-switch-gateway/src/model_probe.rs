@@ -1319,11 +1319,17 @@ async fn probe_cell_wb(state: &GatewayState, region: Region, uid: &str, model: &
     );
 
     let mut context = ConversationContext::new(None, None, None, None, None);
-    if region == Region::Cn {
-        // CN 的 X-Conversation-ID 使用 UUIDv4 形态。
+    let message_id = if region == Region::Cn {
+        // CN 探测请求对齐客户端 ID 形态：会话 UUIDv4、轮次与单次请求 UUIDv7、
+        // trace 独立随机 32 位十六进制。
         context.conversation_id = uuid::Uuid::new_v4().to_string();
-    }
-    let extra = session_headers::conversation_headers(&context, &session_headers::new_hex_id());
+        context.conversation_request_id = session_headers::new_hex_id_v7();
+        context.trace_id = Some(session_headers::new_hex_id());
+        session_headers::new_hex_id_v7()
+    } else {
+        session_headers::new_hex_id()
+    };
+    let extra = session_headers::conversation_headers(&context, &message_id);
 
     let started = Instant::now();
     // ★ 单格硬超时：宿主客户端的总超时是 600s，对一格太长（一格挂住会拖死整轮）。
