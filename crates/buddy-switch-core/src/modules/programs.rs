@@ -235,7 +235,7 @@ impl ProgramAdapter for VscodeCodebuddyPluginAdapter {
     }
 }
 
-/// `jetbrains_codebuddy_plugin` 程序位 —— JetBrains IDE（IDEA / PyCharm）内 CodeBuddy 插件：
+/// `jetbrains_codebuddy_plugin` 程序位 —— JetBrains IDE（IDEA / PyCharm / PhpStorm）内 CodeBuddy 插件：
 /// 状态 / 切换 / 探测当前账号。
 ///
 /// ⚠️ 它**没有**「安装辅助」入口（插件由用户在 IDE 内自行安装），故 `install_helper`

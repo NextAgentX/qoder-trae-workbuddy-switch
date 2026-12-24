@@ -1,4 +1,4 @@
-//! JetBrains IDE（IntelliJ IDEA / PyCharm）内 CodeBuddy 插件账号切换。
+//! JetBrains IDE（IntelliJ IDEA / PyCharm / PhpStorm）内 CodeBuddy 插件账号切换。
 //!
 //! 插件（marketplace id 24379，安装目录 `coding-copilot-jetbrains`）把登录态存在
 //! **应用级配置目录** `options/secret-storage.xml`：插件自定义的 `SecretStorage`
@@ -10,8 +10,8 @@
 //! 直接复用 [`crate::modules::vscode_ext::build_ext_session_json`]。
 //!
 //! 支持的产品（按配置目录名前缀）：`IntelliJIdea`（IDEA 旗舰）、`IdeaIC`（社区）、
-//! `PyCharm`（专业）、`PyCharmCE`（社区）。扫描所有已安装产品，一次切换写入全部
-//! 装有插件的 IDE（多产品共用同一份账号）。
+//! `PyCharm`（专业）、`PyCharmCE`（社区）、`PhpStorm`（PHP 专业版）。扫描所有已安装
+//! 产品，一次切换写入全部装有插件的 IDE（多产品共用同一份账号）。
 //!
 //! 与 VS Code 端同一时序（运行中写入会被 IDE 内存态覆盖）：优雅退出 → 写 XML →
 //! 重新打开。IDE 进程与配置目录的对应关系用安装目录 `product-info.json` 的
@@ -40,11 +40,18 @@ const PLUGIN_DIR_PREFIX: &str = "coding-copilot";
 const SECRET_RELATIVE: &str = "options/secret-storage.xml";
 
 /// 支持的产品：配置目录 / `product-info.json#dataDirectoryName` 前缀。
-const PRODUCT_PREFIXES: [&str; 4] = ["IntelliJIdea", "IdeaIC", "PyCharm", "PyCharmCE"];
+const PRODUCT_PREFIXES: [&str; 5] = ["IntelliJIdea", "IdeaIC", "PyCharm", "PyCharmCE", "PhpStorm"];
 
 /// Windows 主进程映像名（`<product>64.exe`；zip / exe 安装通用）。
 #[cfg(target_os = "windows")]
-const WINDOWS_IMAGE_NAMES: [&str; 4] = ["idea64.exe", "pycharm64.exe", "idea.exe", "pycharm.exe"];
+const WINDOWS_IMAGE_NAMES: [&str; 6] = [
+    "idea64.exe",
+    "pycharm64.exe",
+    "phpstorm64.exe",
+    "idea.exe",
+    "pycharm.exe",
+    "phpstorm.exe",
+];
 
 fn state_path() -> PathBuf {
     store_dir().join(STATE_FILE)
@@ -359,7 +366,7 @@ fn running_ide_from_row(row: &process::WindowsProcessRow) -> RunningIde {
 fn windows_ide_process_rows() -> Vec<process::WindowsProcessRow> {
     let self_pid = std::process::id();
     let script = "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | \
-                  Where-Object { $_.Name -in 'idea64.exe','pycharm64.exe','idea.exe','pycharm.exe' } | \
+                  Where-Object { $_.Name -in 'idea64.exe','pycharm64.exe','phpstorm64.exe','idea.exe','pycharm.exe','phpstorm.exe' } | \
                   ForEach-Object { '{0}|{1}|{2}' -f $_.ProcessId, $_.Name, $_.ExecutablePath }";
     let mut rows: Vec<_> = process::ps_output(script, 8)
         .map(|stdout| {
@@ -373,7 +380,14 @@ fn windows_ide_process_rows() -> Vec<process::WindowsProcessRow> {
         .unwrap_or_default();
     if rows.is_empty() {
         // CIM 不可用时退回 tasklist（拿到 PID 关闭，但丢失 exe 路径 → 无法重开）。
-        for image in ["idea64.exe", "pycharm64.exe", "idea.exe", "pycharm.exe"] {
+        for image in [
+            "idea64.exe",
+            "pycharm64.exe",
+            "phpstorm64.exe",
+            "idea.exe",
+            "pycharm.exe",
+            "phpstorm.exe",
+        ] {
             rows.extend(process::windows_tasklist_image_rows(image));
         }
     }
@@ -399,12 +413,13 @@ fn running_ides() -> Vec<RunningIde> {
     {
         // 进程 cmdline 形如 `/Applications/IntelliJ IDEA.app/Contents/MacOS/idea`；
         // bundle 路径回溯后读 `Contents/Resources/product-info.json`。
-        // 产品名集合（.app 名）：IntelliJ IDEA、IntelliJ IDEA CE、PyCharm、PyCharm CE。
+        // 产品名集合（.app 名）：IntelliJ IDEA、IntelliJ IDEA CE、PyCharm、PyCharm CE、PhpStorm。
         let patterns: Vec<String> = [
             "IntelliJ IDEA.app/Contents/MacOS",
             "IntelliJ IDEA CE.app/Contents/MacOS",
             "PyCharm.app/Contents/MacOS",
             "PyCharm CE.app/Contents/MacOS",
+            "PhpStorm.app/Contents/MacOS",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -445,7 +460,7 @@ fn running_ides() -> Vec<RunningIde> {
                     _ => continue,
                 };
                 let lower = cmdline.to_ascii_lowercase();
-                if !["idea", "pycharm"].iter().any(|name| {
+                if !["idea", "pycharm", "phpstorm"].iter().any(|name| {
                     lower.contains(&format!("/bin/{name} "))
                         || lower.contains(&format!("/bin/{name}\""))
                         || lower.ends_with(&format!("/bin/{name}"))
@@ -489,7 +504,7 @@ const CLOSE_TIMEOUT_SECS: i64 = 60;
 
 /// 运行中 + 手动模式的报错文案。
 const RUNNING_MANUAL_HINT: &str =
-    "检测到 JetBrains IDE（IDEA / PyCharm）正在运行，请先完全退出后再切换，否则写入会被 IDE 覆盖。";
+    "检测到 JetBrains IDE（IDEA / PyCharm / PhpStorm）正在运行，请先完全退出后再切换，否则写入会被 IDE 覆盖。";
 
 fn close_timeout_error(alive: &[u32]) -> String {
     let pids: Vec<String> = alive.iter().map(|pid| pid.to_string()).collect();
@@ -775,9 +790,9 @@ fn launch_ide(inst: &RunningIde) -> Result<(), String> {
 /// 切换目标：一个装有（或可装）CodeBuddy 插件的产品配置目录。
 #[derive(Debug, Clone)]
 struct Target {
-    /// 产品配置目录（如 `%APPDATA%\JetBrains\PyCharm2026.2`）。
+    /// 产品配置目录（如 `%APPDATA%\JetBrains\PhpStorm2026.2`）。
     config_dir: PathBuf,
-    /// 配置目录名（如 `PyCharm2026.2`）。
+    /// 配置目录名（如 `PhpStorm2026.2`）。
     name: String,
     /// 是否安装了 CodeBuddy 插件。
     plugin_installed: bool,
@@ -918,7 +933,7 @@ fn validate_switch_target(
         .collect();
     if targets.is_empty() {
         return Err(
-            "未找到已安装 CodeBuddy 插件的 JetBrains IDE。请先在 IDEA / PyCharm 中安装「Tencent Cloud CodeBuddy」插件后重试。".to_string(),
+            "未找到已安装 CodeBuddy 插件的 JetBrains IDE。请先在 IDEA / PyCharm / PhpStorm 中安装「Tencent Cloud CodeBuddy」插件后重试。".to_string(),
         );
     }
     let targets = filter_targets_by_selection(targets, config_dirs)?;
@@ -1011,7 +1026,7 @@ fn relaunch_closed_on_error(closed: &[RunningIde], error: String) -> String {
     messages.join("\n\n")
 }
 
-/// 切换 JetBrains IDE（IDEA / PyCharm）CodeBuddy 插件账号。
+/// 切换 JetBrains IDE（IDEA / PyCharm / PhpStorm）CodeBuddy 插件账号。
 ///
 /// `config_dirs`：目标配置目录名列表（如 `["PyCharm2026.2"]`）。`None` / 空列表
 /// = 全部装了插件的 IDE；非空时只写所选目录、只关闭/重开这些目录的运行实例。
@@ -1106,6 +1121,7 @@ mod tests {
             "IdeaIC2025.1",
             "PyCharm2026.2",
             "PyCharmCE2025.1",
+            "PhpStorm2026.2",
         ] {
             assert!(is_supported_config_dir_name(name), "{name} 应被接受");
         }
@@ -1119,6 +1135,8 @@ mod tests {
             "PyCharmBackup",
             "IntelliJIdeaX",
             "PyCharm2026.2-backup",
+            "PhpStorm",
+            "PhpStorm2026.2-backup",
         ] {
             assert!(!is_supported_config_dir_name(name), "{name} 应被拒绝");
         }
