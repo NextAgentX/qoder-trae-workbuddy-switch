@@ -628,9 +628,13 @@ pub async fn run_jwt_refresh_cycle_filtered(
         // 不需要任何「清除冷却」的额外调用点。
         let cooldowns: crate::modules::trae::credits::CooldownsFile =
             store::read_json(&paths::cooldowns_file_for(target));
-        let active_client_user = crate::modules::trae::profile::extract_local_jwt_for(target)
-            .ok()
-            .map(|(user_id, _)| user_id);
+        // ★ issue #344：判定「客户端此刻活跃账号」必须只认信封，不走导入侧的明文日志兜底。
+        //   `extract_local_jwt_for` → `local_login_from_dir` 在信封不可用时会回落 `logs/`
+        //   里跨账号留存的 token；客户端切号后，上一账号的旧 token 可能仍躺在日志里。据此
+        //   把旧账号误判为活跃，要么跳过本该做的续期，要么反过来对客户端活会话提交旧
+        //   refresh_token（撞 reuse detection 把活会话一起判死）。这里改用与展示侧同源、
+        //   信封专属的 `client_login_uid_for`（解不出即 `None`，不猜）。
+        let active_client_user = crate::modules::trae::profile::client_login_uid_for(target);
         let mut results: Vec<Value> = Vec::new();
         let (mut refreshed, mut skipped, mut failed) = (0usize, 0usize, 0usize);
 
