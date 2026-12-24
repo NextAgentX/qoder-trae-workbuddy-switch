@@ -386,6 +386,62 @@ async fn spawn_header_probe() -> (String, HeaderProbe) {
     (format!("http://{addr}"), probe)
 }
 
+/// issue #347 第二轮：`llm_utils_chat` 被端点级拒绝（403 4011 `access_rejected [U002]`），
+/// 同账号的 agent v3（`create_agent_task`）仍可用。
+#[derive(Clone, Default)]
+struct V3Probe {
+    chat_hits: Arc<Mutex<usize>>,
+    v3_hits: Arc<Mutex<usize>>,
+    v3_requests: Arc<Mutex<Vec<(HeaderMap, serde_json::Value)>>>,
+}
+
+async fn v3_chat_rejected(State(probe): State<V3Probe>) -> Response {
+    *probe.chat_hits.lock().expect("lock chat hits") += 1;
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"code":4011,"message":"access_rejected [U002]"}"#,
+        ))
+        .expect("build rejected response")
+}
+
+async fn v3_task_upstream(
+    State(probe): State<V3Probe>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let get = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+    let pin = get("x-request-pin");
+    let at = get("x-requested-at");
+    let raw = String::from_utf8_lossy(&body).to_string();
+    let plain = buddy_switch_gateway::trae::agent_v3::unseal(&raw, &pin, &at)
+        .expect("v3 请求体必须能用 X-Request-Pin / X-Requested-At 解封");
+    let payload: serde_json::Value =
+        serde_json::from_str(&plain).expect("v3 解封后应是 JSON 请求体");
+    *probe.v3_hits.lock().expect("lock v3 hits") += 1;
+    probe
+        .v3_requests
+        .lock()
+        .expect("lock v3 requests")
+        .push((headers, payload));
+    let stream = "event: thought\ndata: {\"thought\":\"想一下\"}\n\n\
+                  event: output\ndata: {\"response\":\"v3-hello\",\"reasoning_content\":\"step\"}\n\n\
+                  event: token_usage\ndata: {\"usage\":{\"input_tokens\":5,\"output_tokens\":7}}\n\n\
+                  event: turn_completion\ndata: {\"finish_reason\":\"end_turn\"}\n\n";
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .body(Body::from(stream))
+        .expect("build v3 task response")
+}
+
 fn responses_request(key: &str, body: &serde_json::Value) -> Request<Body> {
     Request::builder()
         .method("POST")
@@ -805,6 +861,150 @@ async fn outbound_chat_headers_carry_reference_auth_and_identity_headers() {
         get("user-agent")
     );
     assert!(headers.get("referer").is_none(), "不应伪造 Referer");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// issue #347 第二轮：`llm_utils_chat` 被端点级拒绝（403 4011 `access_rejected [U002]`）
+/// 时自动回退 `create_agent_task`（agent v3）；成功后该账号 1 小时内直接走 v3；
+/// 且该 403 **不是账号问题** —— 不冷却、不暂停账号。
+#[tokio::test]
+async fn cn_llm_chat_access_rejected_falls_back_to_agent_v3_and_prefers_it() {
+    let _guard = guard();
+    let home = isolated_home("v3-fallback", &[("uid-a", "jwt-a")]);
+    let probe = V3Probe::default();
+    let app = axum::Router::new()
+        .route("/api/agent/v3/llm_utils_chat", post(v3_chat_rejected))
+        .route("/api/agent/v3/create_agent_task", post(v3_task_upstream))
+        .with_state(probe.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind v3 mock");
+    let addr = listener.local_addr().expect("v3 mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut state = TraeGatewayState::new(TraeGatewayConfig::default());
+    state.upstream = format!("http://{addr}");
+    let key = ensure_api_key(&state.key_store).expect("隔离 home 应生成一把网关 Key");
+    let body = r#"{"model":"m","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{}}}}],"stream":true}"#;
+
+    // ① 第一次：先撞 `llm_utils_chat` 的 403 access_rejected → 自动回退 v3，成功。
+    let response = router(state.clone())
+        .oneshot(chat_request(Some(&key), body))
+        .await
+        .expect("路由调用");
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "403 access_rejected 必须回退 agent v3"
+    );
+    let text = body_text(response).await;
+    assert!(
+        text.contains("v3-hello"),
+        "v3 正文必须转成 OpenAI SSE 输出\n{text}"
+    );
+    assert!(
+        text.contains("step"),
+        "v3 reasoning_content 必须转成思考输出\n{text}"
+    );
+    assert!(text.contains("[DONE]"), "{text}");
+
+    // ② 非流式：同一个 v3 事件流经 `sse::aggregate` 聚合成完整 JSON。
+    let response = router(state.clone())
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":false}"#,
+        ))
+        .await
+        .expect("路由调用");
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "非流式也应走 v3 回退/优先"
+    );
+    let text = body_text(response).await;
+    let json: serde_json::Value = serde_json::from_str(&text).expect("非流式应返回 JSON");
+    assert_eq!(
+        json["choices"][0]["message"]["content"], "想一下v3-hello",
+        "thought 事件正文 + output 正文都进 content\n{text}"
+    );
+    assert_eq!(
+        json["choices"][0]["message"]["reasoning_content"], "step",
+        "reasoning_content 单独进思考通道\n{text}"
+    );
+    assert_eq!(json["choices"][0]["finish_reason"], "stop", "{text}");
+    assert_eq!(json["usage"]["prompt_tokens"], 5, "{text}");
+    assert_eq!(json["usage"]["completion_tokens"], 7, "{text}");
+
+    // ③ 再发一次流式：该账号进入 v3 优先窗口 ⇒ 不再打被拒端点。
+    let response = router(state.clone())
+        .oneshot(chat_request(Some(&key), body))
+        .await
+        .expect("路由调用");
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = body_text(response).await;
+
+    assert_eq!(
+        *probe.chat_hits.lock().expect("lock chat hits"),
+        1,
+        "回退成功后的后续请求应直接走 v3，不再撞被拒端点"
+    );
+    assert_eq!(*probe.v3_hits.lock().expect("lock v3 hits"), 3);
+
+    // ③ v3 请求体 / 头符合协议（解封校验已在 mock 内完成）。
+    let requests = probe.v3_requests.lock().expect("lock v3 requests");
+    let (headers, payload) = requests.first().expect("v3 应收到请求");
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+    assert_eq!(header("authorization"), "Cloud-IDE-JWT jwt-a");
+    assert_eq!(header("x-ide-token"), "jwt-a");
+    assert_eq!(header("x-plugin-channel"), "stable_cn");
+    assert_eq!(header("user-agent"), "TraeClient/TTNet");
+    assert!(!header("x-request-pin").is_empty());
+    assert_eq!(payload["agent_version"], "v3");
+    // dsh：`function` 保留目录通道原值（CN 合并版默认 `chat_v3`），`agent_type` 统一 solo_agent。
+    assert_eq!(payload["agent_type"], "solo_agent");
+    assert!(
+        payload["function"].as_str().is_some_and(|f| !f.is_empty()),
+        "v3 请求体必须带 function 通道名: {payload}"
+    );
+    assert_eq!(payload["user_id"], "uid-a");
+    assert_eq!(payload["extra"]["auth_token"], "jwt-a");
+    assert_eq!(
+        payload["conversation_id"].as_str().unwrap().len(),
+        36,
+        "conversation_id 应为 UUID"
+    );
+    let prompt = payload["query"].as_str().unwrap();
+    assert!(prompt.contains("User: hi"), "{prompt}");
+    assert!(prompt.contains("Available tools: get_weather."), "{prompt}");
+    assert_eq!(
+        payload["mcp_tool_list"][0]["tools"][0]["name"],
+        "get_weather"
+    );
+
+    // ④ 端点级拒绝不是账号问题：不写冷却、不暂停账号。
+    let file = cooldowns(&home);
+    assert!(
+        file["cooldowns"].get("uid-a").is_none(),
+        "端点级拒绝不应冷却账号\n{file}"
+    );
+    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    assert!(
+        !buddy_switch_gateway::risk_controls::account_blocked(
+            &state.risk_store,
+            "trae",
+            "cn",
+            "uid-a",
+            now_ms
+        ),
+        "端点级拒绝不应暂停账号"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 

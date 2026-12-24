@@ -25,6 +25,8 @@
 //! 冷却文件（`account_cooldowns.json` / `account_cooldowns.trae_cn.json`），
 //! 与签到页的变体分家口径一致：两个页面看到的是同一份状态。
 
+/// Trae CN `create_agent_task`（agent v3）出站协议（issue #347 第二轮）。
+pub mod agent_v3;
 pub mod apikey;
 pub mod capture;
 pub mod catalog;
@@ -566,6 +568,10 @@ pub struct TraeGatewayState {
     /// 模型清单读取（SQLite / 缓存 JSON）不在每条聊天请求的热路径上重复执行，
     /// 详见 [`CANDIDATE_FUNCTIONS_TTL_MS`]。
     pub candidate_functions: Arc<RwLock<HashMap<(TraeVariant, String), (i64, Vec<String>)>>>,
+    /// issue #347：uid → 到期毫秒。`llm_utils_chat` 被端点级拒绝（403 4011
+    /// `access_rejected`）后改走 agent v3 成功 ⇒ 该账号在 TTL 内**直接走 v3**，
+    /// 不再每个请求都先撞一次 403。
+    pub agent_v3_preferred_until: Arc<RwLock<HashMap<String, i64>>>,
 }
 
 impl TraeGatewayState {
@@ -603,7 +609,35 @@ impl TraeGatewayState {
             session_usage_baselines: Arc::new(Mutex::new(HashMap::new())),
             resolved_functions: Arc::new(RwLock::new(HashMap::new())),
             candidate_functions: Arc::new(RwLock::new(HashMap::new())),
+            agent_v3_preferred_until: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// issue #347：该账号当前是否处于「agent v3 优先」窗口内。
+    pub async fn agent_v3_preferred(&self, uid: &str) -> bool {
+        let now = core_config::now_ms();
+        self.agent_v3_preferred_until
+            .read()
+            .await
+            .get(uid)
+            .is_some_and(|until| *until > now)
+    }
+
+    /// issue #347：记住「该账号的 `llm_utils_chat` 被端点级拒绝，v3 可通」，`ttl_ms` 内优先走 v3。
+    pub async fn remember_agent_v3_preferred(&self, uid: &str, ttl_ms: i64) {
+        if uid.trim().is_empty() || ttl_ms <= 0 {
+            return;
+        }
+        let until = core_config::now_ms() + ttl_ms;
+        self.agent_v3_preferred_until
+            .write()
+            .await
+            .insert(uid.to_string(), until);
+    }
+
+    /// issue #347：v3 优先窗口提前失效（v3 这次没通 ⇒ 下一轮回到先试 `llm_utils_chat`）。
+    pub async fn forget_agent_v3_preferred(&self, uid: &str) {
+        self.agent_v3_preferred_until.write().await.remove(uid);
     }
 
     pub async fn cached_function_for(&self, variant: TraeVariant, model: &str) -> Option<String> {

@@ -100,6 +100,13 @@ pub enum TraeErrKind {
     /// 开关 `plan_limit_model_scope` 打开后才可达：对外 403，**账号不冷却**，
     /// 只把该账号的**这个模型**罚 6 小时（模型级冷却，见 `model_cooldowns`）。
     PlanLimitModel,
+    /// **端点级拒绝**（`403 {"code":4011,"message":"access_rejected [U002]"}`，issue #347 第二轮）。
+    ///
+    /// Trae CN 网关 2026-12-21 起对 `llm_utils_chat` 做端点级拒绝：同一账号的官方客户端
+    /// 与 `create_agent_task`（agent v3）仍正常。**不是账号凭据问题** —— 不能归
+    /// `AuthRejected` 去 `pause_account`（那会把健康账号判成凭据被拒），也不冷却账号；
+    /// 对外 403 `permission_error`（不可重试），请求侧由 `routes` 自动回退 agent v3。
+    AccessRejected,
     /// 业务错误码。
     Business,
 }
@@ -213,6 +220,15 @@ fn client_error_of_kind(kind: TraeErrKind, auth_401: bool) -> crate::failover::C
             message: "该模型不在当前账号的套餐内：HTTP 403".to_string(),
         };
     }
+    // ★ issue #347：端点级拒绝（access_rejected）—— 账号没错，换号也没用，不可重试。
+    if kind == TraeErrKind::AccessRejected {
+        return crate::failover::ClientError {
+            status: 403,
+            kind: "permission_error",
+            message: "上游拒绝了该请求（access_rejected）：请求被端点级拦截，非账号凭据问题"
+                .to_string(),
+        };
+    }
     let event = match kind {
         // 额度/限流/会话失效/凭据被拒/会话过期 ⇒ 统一 429：
         // 对客户端都是「这个号不行了，换一个」。
@@ -233,6 +249,7 @@ fn client_error_of_kind(kind: TraeErrKind, auth_401: bool) -> crate::failover::C
         //   绝不能伪装成 429。
         TraeErrKind::BadRequest
         | TraeErrKind::ToolHistory
+        | TraeErrKind::AccessRejected
         | TraeErrKind::NotFound
         | TraeErrKind::Client
         | TraeErrKind::None => UpstreamEvent::Client,
@@ -283,6 +300,7 @@ impl TraeErrKind {
             // 对外 `error.code` 用的就是这个名字：客户端/前端按它显示「工具历史非法」。
             TraeErrKind::ToolHistory => "tool_history_invalid",
             TraeErrKind::PlanLimitModel => "PlanLimitModel",
+            TraeErrKind::AccessRejected => "AccessRejected",
             TraeErrKind::Business => "BusinessError",
         }
     }
@@ -311,12 +329,24 @@ impl TraeErrKind {
 ///
 /// 改造前 Trae 侧**完全不识别 `12153`**，所以「真正的作废」与「token 过期」只能共用
 /// 裸 401 这一个判据 —— 怎么选都错。先补识别，才有资格降级。
+/// 端点级拒绝判据（issue #347 第二轮）：`access_rejected`（`4011` / `[U002]`）。
+fn is_access_rejected(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("access_rejected") || lower.contains("\"code\":4011")
+}
+
 pub fn classify_http(status: u16, body: &str) -> TraeErrKind {
     if SESSION_DEAD_MARKERS
         .iter()
         .any(|marker| body.contains(marker))
     {
         return TraeErrKind::SessionDead;
+    }
+    // ★ issue #347 第二轮：Trae CN 对 `llm_utils_chat` 的端点级拒绝 ——
+    //   `403 {"code":4011,"message":"access_rejected [U002]"}`。账号本身没坏
+    //   （官方客户端 / agent v3 同账号可通），不能归 `AuthRejected` 去暂停账号。
+    if status == 403 && is_access_rejected(body) {
+        return TraeErrKind::AccessRejected;
     }
     match status {
         // 403 与 401 同族：凭据被拒，但未必是终态。
@@ -343,6 +373,11 @@ pub fn classify_solo(code: i64, message: &str) -> TraeErrKind {
         return TraeErrKind::SessionDead;
     }
     let lower = message.to_lowercase();
+    // ★ issue #347 第二轮：端点级拒绝（`4011 access_rejected [U002]`）—— 账号没错，
+    //   不冷却、不暂停；单列一档，避免落 `Business` 冷 5 分钟。
+    if is_access_rejected(&lower) || code == 4011 {
+        return TraeErrKind::AccessRejected;
+    }
     // ★ issue #154 D5：会话过期（不是「作废」）—— 浅冷却 + `relogin_required` 标记。
     //   文案兜底只认明确措辞，避免把 `login rate limit` 之类误判成过期。
     if code == 1001
@@ -1445,6 +1480,8 @@ fn cooldown_of(kind: TraeErrKind) -> (&'static str, i64) {
         TraeErrKind::ToolHistory => ("tool_history_invalid", 0),
         // 模型不在套餐内：账号没错 ⇒ 不冷却，改由模型级 6h（`limit_model`）。
         TraeErrKind::PlanLimitModel => ("PlanLimitModel", 0),
+        // 端点级拒绝（issue #347）：账号没错 ⇒ 0 秒不冷却（并清掉残留判定）。
+        TraeErrKind::AccessRejected => ("AccessRejected", 0),
         TraeErrKind::Business => ("BusinessError", 300),
     }
 }
@@ -1621,6 +1658,33 @@ mod tests {
         // ④ 冷却时长：浅档 60s、永久档 -1（`-1` 是落盘的「永久」语义）。
         assert_eq!(cooldown_of(TraeErrKind::AuthRejected), ("AuthRejected", 60));
         assert_eq!(cooldown_of(TraeErrKind::SessionDead), ("SessionDead", -1));
+    }
+
+    /// ★ issue #347 第二轮：`403 {"code":4011,"message":"access_rejected [U002]"}` 是
+    /// Trae CN 对 `llm_utils_chat` 的**端点级**拒绝 —— 不是账号凭据问题：
+    /// 单列 `AccessRejected`（不冷却、不永久），裸 403 的旧判读不受影响。
+    #[test]
+    fn access_rejected_403_is_its_own_non_account_kind() {
+        let body = r#"{"code":4011,"message":"access_rejected [U002]"}"#;
+        assert_eq!(classify_http(403, body), TraeErrKind::AccessRejected);
+        assert!(!classify_http(403, body).is_permanent());
+        assert_eq!(
+            cooldown_of(TraeErrKind::AccessRejected),
+            ("AccessRejected", 0),
+            "端点级拒绝不冷却账号"
+        );
+        // 流内同码同文案同判读。
+        assert_eq!(
+            classify_solo(4011, "access_rejected [U002]"),
+            TraeErrKind::AccessRejected
+        );
+        // 对外：403 permission_error（不可重试），但账号不被禁。
+        let error = client_error_of(4011, "access_rejected [U002]");
+        assert_eq!(error.status, 403);
+        assert_eq!(error.kind, "permission_error");
+        // 其它 403（无 access_rejected 标记）仍是 AuthRejected。
+        assert_eq!(classify_http(403, "forbidden"), TraeErrKind::AuthRejected);
+        assert_eq!(classify_http(401, body), TraeErrKind::AuthRejected);
     }
 
     #[test]
@@ -2172,6 +2236,11 @@ mod tests {
         assert_eq!(cooldown_of(TraeErrKind::SoftRate).1, 60);
         // ★ 调用方参数错：0 秒 ⇒ 不冷却（并且会顺手清掉该账号的旧判定）。
         assert_eq!(cooldown_of(TraeErrKind::BadRequest), ("BadRequest", 0));
+        // ★ issue #347：端点级拒绝（access_rejected）不是账号问题 ⇒ 0 秒不冷却。
+        assert_eq!(
+            cooldown_of(TraeErrKind::AccessRejected),
+            ("AccessRejected", 0)
+        );
         // 永久禁用只属于会话失效。
         for kind in [
             TraeErrKind::PlanLimit,
@@ -2180,6 +2249,7 @@ mod tests {
             TraeErrKind::Server,
             TraeErrKind::Client,
             TraeErrKind::BadRequest,
+            TraeErrKind::AccessRejected,
             TraeErrKind::Business,
             TraeErrKind::None,
         ] {

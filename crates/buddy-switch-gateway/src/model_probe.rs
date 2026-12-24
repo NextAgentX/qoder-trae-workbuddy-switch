@@ -659,6 +659,8 @@ pub fn probe_state_of_trae(kind: TraeErrKind) -> ProbeState {
         | TraeErrKind::Client
         | TraeErrKind::BadRequest
         | TraeErrKind::ToolHistory
+        // issue #347：端点级拒绝（access_rejected）不是账号的错 ⇒ 中性归类。
+        | TraeErrKind::AccessRejected
         | TraeErrKind::Business
         | TraeErrKind::None => ProbeState::UpstreamError,
     }

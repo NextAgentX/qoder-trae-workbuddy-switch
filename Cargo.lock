@@ -549,6 +549,7 @@ dependencies = [
 name = "buddy-switch-gateway"
 version = "2026.12.241814"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "async-stream",
  "axum",

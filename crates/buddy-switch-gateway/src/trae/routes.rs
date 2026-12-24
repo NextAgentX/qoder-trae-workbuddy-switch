@@ -50,6 +50,10 @@ use super::sse::{self, TokenUsage};
 
 /// issue #154 D7：模型不在套餐内时，只罚该账号的这个模型 6 小时。
 const PLAN_MODEL_COOLDOWN_SECS: i64 = 6 * 3600;
+/// issue #347 第二轮：`llm_utils_chat` 被端点级拒绝（403 4011 access_rejected）后
+/// 改走 agent v3 成功的账号，1 小时内**直接走 v3**（与 magpie 的 task 优先窗口一致），
+/// 不再每个请求都先撞一次 403。
+const AGENT_V3_PREFERRED_TTL_MS: i64 = 60 * 60 * 1000;
 use super::{
     ide_version, ide_version_code, now_secs, SessionUsageBaseline, TraeGatewayState, TRAE_APP_ID,
     TRAE_LLM_CHAT_PATH,
@@ -1905,7 +1909,73 @@ pub(crate) async fn chat_once_for_account_with_function(
     if let Some(capture) = capture {
         capture.request_pair(body, &converted);
     }
-    send_llm_chat(state, account, &converted, capture).await
+    // ★ issue #347 第二轮：Trae CN 自 2026-12-21 起对 `llm_utils_chat` 做端点级拒绝
+    //   （`403 {"code":4011,"message":"access_rejected [U002]"}`），同账号官方客户端走的
+    //   `create_agent_task`（agent v3）仍可用。这里接回退：
+    //   1. 该账号 v3 优先窗口内 ⇒ 直接试 v3，不通再照常走 `llm_utils_chat`；
+    //   2. `llm_utils_chat` 回 403 且带 access_rejected 标记 ⇒ 试 v3 一次；
+    //      成功则记 1 小时「v3 优先」并回成功响应，失败/不适用（带图等）回原错误。
+    let v3_ready = if variant.region() == TraeRegion::Cn {
+        match (
+            serde_json::from_slice::<Value>(body)
+                .ok()
+                .filter(Value::is_object),
+            serde_json::from_slice::<Value>(&converted)
+                .ok()
+                .filter(Value::is_object),
+        ) {
+            (Some(raw), Some(prepared)) => Some((raw, prepared)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let Some((raw, prepared)) = v3_ready else {
+        return send_llm_chat(state, account, &converted, capture).await;
+    };
+
+    let mut v3_tried = false;
+    if state.agent_v3_preferred(&account.uid).await {
+        v3_tried = true;
+        if let Some(Ok(response)) = send_agent_v3(state, account, &raw, &prepared, capture).await {
+            return Ok(response);
+        }
+        // v3 这次没通：清掉偏好，下面照常先试 `llm_utils_chat`。
+        state.forget_agent_v3_preferred(&account.uid).await;
+    }
+    match send_llm_chat(state, account, &converted, capture).await {
+        Ok(response) => Ok(response),
+        Err((status, detail))
+            if !v3_tried
+                && status == 403
+                && (detail.contains("access_rejected") || detail.contains("\"code\":4011")) =>
+        {
+            match send_agent_v3(state, account, &raw, &prepared, capture).await {
+                Some(Ok(response)) => {
+                    state
+                        .remember_agent_v3_preferred(&account.uid, AGENT_V3_PREFERRED_TTL_MS)
+                        .await;
+                    Ok(response)
+                }
+                Some(Err((v3_status, v3_detail))) => {
+                    // v3 也失败：把两段原因都带上；状态码优先用 v3 的（0 = 传输层失败，
+                    // 保留原 403 以走 `AccessRejected` 分类：不暂停、不冷却账号）。
+                    let combined = format!(
+                        "{detail}；agent v3 回退亦失败（HTTP {}）：{v3_detail}",
+                        if v3_status == 0 {
+                            "—".to_string()
+                        } else {
+                            v3_status.to_string()
+                        }
+                    );
+                    Err((if v3_status == 0 { status } else { v3_status }, combined))
+                }
+                // 带图 / 非 solo 通道等不适用 v3 ⇒ 保留原错误。
+                None => Err((status, detail)),
+            }
+        }
+        Err((status, detail)) => Err((status, detail)),
+    }
 }
 
 /// 发一次 `llm_utils_chat`：拿到响应头即返回，不读 body。
@@ -1988,6 +2058,66 @@ async fn send_llm_chat(
         capture.write("_upstream_http_error.txt", text.as_bytes());
     }
     Err((status, preview(&text, 300)))
+}
+
+/// 发一次 `create_agent_task`（agent v3，issue #347 第二轮）并把 v3 任务事件流
+/// 包装成 SOLO 事件流的合成响应（后续 `sse::stream_convert` / `sse::aggregate` 原样消费）。
+///
+/// 返回值：
+/// - `None`：本次请求不适合走 v3（带图 / 非 solo 通道 / 无有效消息）——调用方保留原错误；
+/// - `Some(Ok)`：v3 已接通，响应体是翻译后的 SOLO 事件流；
+/// - `Some(Err)`：v3 出站失败（非 2xx 或传输层错误）。
+async fn send_agent_v3(
+    state: &TraeGatewayState,
+    account: &PickedTraeAccount,
+    raw: &Value,
+    prepared: &Value,
+    capture: Option<&Capture>,
+) -> Option<Result<reqwest::Response, (u16, String)>> {
+    let now_ms = buddy_switch_core::modules::config::now_ms();
+    let body = super::agent_v3::build_v3_body(
+        raw,
+        prepared,
+        &account.uid,
+        &account.jwt,
+        &account.device_id,
+        now_ms,
+    )?;
+    let plain = serde_json::to_string(&body).ok()?;
+    let at = (now_ms.max(0) / 1000) as u64;
+    let sealed = super::agent_v3::seal(&plain, at)?;
+    let url = format!("{}{}", state.upstream, super::agent_v3::V3_PATH);
+    let mut request = state.http.post(&url);
+    for (name, value) in super::agent_v3::v3_headers(
+        &account.jwt,
+        &account.uid,
+        &account.device_id,
+        &account.machine_id,
+        &sealed,
+        now_ms,
+    ) {
+        request = request.header(name, value);
+    }
+    let response = match request.body(sealed.body).send().await {
+        Ok(response) => response,
+        Err(error) => return Some(Err((0, format!("agent v3 传输失败：{error}")))),
+    };
+    let status = response.status().as_u16();
+    if (200..300).contains(&status) {
+        let declared = super::agent_v3::declared_tool_names(raw);
+        let stream = super::agent_v3::v3_stream_to_solo(response, declared);
+        let synthetic = axum::http::Response::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .body(reqwest::Body::wrap_stream(stream))
+            .ok()?;
+        return Some(Ok(reqwest::Response::from(synthetic)));
+    }
+    let text = response.text().await.unwrap_or_default();
+    if let Some(capture) = capture {
+        capture.write("_agent_v3_http_error.txt", text.as_bytes());
+    }
+    Some(Err((status, preview(&text, 300))))
 }
 
 // ---------------------------------------------------------------------------
