@@ -3,6 +3,7 @@
 > 状态：现行（2026-12-23）· WorkBuddy 已接入（含网页登录态托管，issue #340）；Trae / Qoder 待接入
 > 2026-12-15：追加池侧硬过滤（`needs_relogin`，issue #297）—— 见「与账号可用性的边界」。
 > 2026-12-23：追加以 codebuddy.cn 网页登录态静默换票（issue #340）—— 见「WorkBuddy 网页登录态托管与静默重登」。
+> 2026-12-24：暂停号余额查询改为只读放开（issue #346）—— 凭据可用时照常展示，不可用才回落软未知。
 
 ## 它解决什么
 
@@ -74,7 +75,7 @@
 | 自动签到（`run_checkin_cycle_for`） | 跳过 |
 | 保活（`run_keepalive_cycle_for`） | 跳过 |
 | 网关后台余额轮询（`CoreCreditFetcher`） | 跳过 |
-| 账号页余额查询（`get_credit_expiry_for`：打开页面 / 自动轮询 / 手动「刷新积分」） | 入口短路，返回 `reason: "automation_paused"` 的未知态；不探测、不换票（issue #332） |
+| 账号页余额查询（`get_credit_expiry_for`：打开页面 / 自动轮询 / 手动「刷新积分」） | 凭据可用（明文、未过期、非信封）时走现有只读链路展示余额 / 到期积分；凭据缺失 / 过期 / 信封不可解 / 查询失败回落 `reason: "automation_paused"` 软未知；不换票、不吊销、不落 `needs_relogin`（issue #346，原 #332） |
 | 官方用量统计 / 活跃上报 / 夜猫子 / 旅行等自动链路 | 不换票（沿用现有 access token；过期就等上游 401，绝不再提交 refresh token） |
 | 手动刷新 Token / 手动签到 | **不受影响**（`RefreshTrigger::Manual`） |
 | 网关路由（含 401 兜底刷新） | **不受影响**（`RefreshTrigger::Manual`） |
@@ -93,10 +94,13 @@ RefreshTrigger` 是**编译期必填**参数（`Automatic` / `Manual`），每�
   直接原样返回：不提交 refresh token、不落盘、不记凭据台账、不做客户端回捕。
   重读之后再判，是为了挡住「调用方读快照之后用户才点暂停」的竞态。
 - `Manual`：手动刷新 Token、手动签到、网关路由 401 兜底（按上表不受 pause 约束）。
-- 余额查询另在公开入口 `get_credit_expiry_for` 先短路一次，返回
-  `{ ok: false, reason: "automation_paused", error: "已暂停自动任务，余额查询已跳过…" }`；
-  前端按 `reason`（不解析文案）把卡片 / 表格显示成「已暂停自动任务 · 余额未知」的
-  柔和提示，**不是**红色错误，更不是 0。
+- 余额查询（issue #346）：暂停号不再入口无条件短路。凭据可用（明文、未过期、非信封）时
+  继续走现有只读查询链路；链路内的刷新调用都是 `Automatic`，对暂停号在刷新原语内部自动
+  no-op。凭据缺失 / 过期 / 信封不可解 / 查询失败时，回落
+  `{ ok: false, reason: "automation_paused" }` 软未知；暂停号这条路径不调
+  `mark_session_revoked`、不写账号库、不落 `needs_relogin`、不记凭据台账。前端按
+  `reason`（不解析文案）把卡片 / 表格显示成「已暂停自动任务 · 余额未知」的柔和提示，
+  **不是**红色错误，更不是 0。
 
 ⚠️ 暂停期间不保活，refresh-token 可能因闲置被上游作废 —— 界面文案必须如实说明，
 不能让用户以为「暂停后随时回来都还能用」。

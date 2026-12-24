@@ -13,6 +13,7 @@ use std::collections::HashSet;
 
 use crate::modules::account::{
     account_display_name, automation_paused, build_auth_headers, envelope_token_error,
+    has_unexpired_plain_token,
 };
 use crate::modules::config::{http_request, load_checkin_config, now_ms, WORKBUDDY_API_ENDPOINT};
 use crate::modules::credit_usage;
@@ -676,9 +677,27 @@ fn new_resource_url(account: &Value, path: &str) -> String {
     format!("{}{path}", new_resource_endpoint(account))
 }
 
+/// 资源查询基址；仅 `#[cfg(test)]` 下可经环境变量 `BUDDY_SWITCH_TEST_BASE_URL` 指向
+/// 本地 mock 上游，用于离线回归（如 issue #346 暂停号只读查询用例）。生产构建恒走
+/// region / 账号域判定，不存在这条覆盖。
+#[cfg(test)]
+fn resource_base_for(region: Region, account: &Value) -> String {
+    if let Ok(url) = std::env::var("BUDDY_SWITCH_TEST_BASE_URL") {
+        if !url.trim().is_empty() {
+            return url;
+        }
+    }
+    new_resource_endpoint_for(region, account).to_string()
+}
+
+#[cfg(not(test))]
+fn resource_base_for(region: Region, account: &Value) -> String {
+    new_resource_endpoint_for(region, account).to_string()
+}
+
 /// 按 region 拼资源 URL。
 fn new_resource_url_for(region: Region, account: &Value, path: &str) -> String {
-    format!("{}{path}", new_resource_endpoint_for(region, account))
+    format!("{}{path}", resource_base_for(region, account))
 }
 
 struct NewResourceResponses {
@@ -1081,33 +1100,58 @@ pub const UNAUTHORIZED_REASON: &str = "unauthorized";
 /// 与两处 `=== "encrypted_credential"` 比较）。
 pub const ENCRYPTED_CREDENTIAL_REASON: &str = "encrypted_credential";
 
-/// 失败结果的**机器可读**原因：账号已暂停自动任务，余额查询被跳过（issue #332）。
+/// 失败结果的**机器可读**原因：账号已暂停自动任务，且凭据不可用 / 查询未成功，
+/// 余额回落为柔和的「已暂停 · 余额未知」（issue #346，原 #332）。
 ///
 /// 与 [`ENCRYPTED_CREDENTIAL_REASON`] 同守一条契约：前端按 `reason` 字段判断，
-/// 不解析中文文案。暂停账号的余额一律显示为「未知 / 已暂停」，**不是**红色错误，
+/// 不解析中文文案。暂停账号显示的是「未知 / 已暂停」，**不是**红色错误，
 /// 更不是假的 0。
 ///
-/// 为什么必须在余额查询入口就短路：账号页打开（`ensureCredits`）与自动轮询
-/// （`useCreditAutoRefresh`）都会对全部账号发起余额查询，而查询链路的
-/// `ensure_fresh_token_for`（惰性换票）与 401 兜底 `refresh_account_token_for`
-/// 会直接提交该账号的 refresh token。暂停账号的库内代次往往落后于客户端活会话
-/// （#313 的回捕缺口），一提交就撞 12153 reuse detection，把整族令牌判死。
+/// 口径演变（issue #346）：#332 曾在余额查询入口对暂停账号无条件短路，把只读的
+/// 余额 / 到期积分一并隐藏。#346 起改为：凭据可用（明文、未过期、非信封）时，暂停
+/// 账号继续走现有只读查询链路 —— 链路内所有刷新调用都是 `RefreshTrigger::Automatic`，
+/// 对暂停号在刷新原语内部自动 no-op（不提交 refresh token、不落盘、不记台账）；
+/// 仅当凭据缺失 / 过期 / 信封不可解 / 查询失败时，才回落本原因的软未知态。暂停号
+/// 这条只读路径绝不调用 `mark_session_revoked`：不写账号库、不落 `needs_relogin`。
 /// 与网关后台取数器（`credits_refresh.rs`）同一口径：返回未知、绝不写假数据、
 /// 不发探测、不发刷新。
 pub const AUTOMATION_PAUSED_REASON: &str = "automation_paused";
 
+/// 暂停账号是否还持有可供只读余额查询使用的凭据（issue #346）。
+///
+/// 判据与 [`account::has_unexpired_plain_token`] 一致：`access_token` 是非空明文、
+/// 且 `expiresAt` 未过期（缺 `expiresAt` 按有效）；加密信封对象取不到字符串，自然为 false。
+fn paused_readonly_usable(account: &Value) -> bool {
+    has_unexpired_plain_token(account)
+}
+
+/// 暂停账号的软未知结果（issue #346）：柔和提示，不是红色错误、也不是假的 0。
+///
+/// 这条路径绝不调用 [`mark_session_revoked`]：不写账号库、不落 `needs_relogin`、
+/// 不产生凭据台账刷新 / 吊销事件。`error` 为上游 / 凭据侧的补充说明，前端主文案按
+/// `reason`（不解析中文文案）走 i18n。
+fn paused_unknown_result(account: &Value, error: Option<String>) -> Value {
+    json!({
+        "ok": false,
+        "accountId": account.get("id").cloned().unwrap_or(Value::Null),
+        "accountName": account_display_name(account),
+        "reason": AUTOMATION_PAUSED_REASON,
+        "error": error.unwrap_or_else(|| {
+            "已暂停自动任务，余额暂无法读取（凭据缺失或已过期）".to_string()
+        }),
+    })
+}
+
 /// 按 region 查询单账号的积分资源及到期时间。
 pub async fn get_credit_expiry_for(region: Region, account: &Value) -> Value {
-    // ★ 暂停自动任务的账号短路（issue #332）：在信封短路之前先拦，暂停状态下
-    //   余额就是「未知」，连「凭据解不开」都不该催用户去处理。
-    if automation_paused(account) {
-        return json!({
-            "ok": false,
-            "accountId": account.get("id").cloned().unwrap_or(Value::Null),
-            "accountName": account_display_name(account),
-            "reason": AUTOMATION_PAUSED_REASON,
-            "error": "已暂停自动任务，余额查询已跳过（恢复自动任务后再试）",
-        });
+    let paused = automation_paused(account);
+
+    // ★ issue #346：暂停账号不再入口无条件短路。凭据可用（明文、未过期、非信封）时
+    //   继续走现有只读查询链路；链路内所有刷新调用均为 `RefreshTrigger::Automatic`，
+    //   对暂停号在刷新原语内部自动 no-op。凭据缺失 / 过期 / 信封不可解时，先回落
+    //   `automation_paused` 软未知态（不发探测、不换票、不写库）。
+    if paused && !paused_readonly_usable(account) {
+        return paused_unknown_result(account, None);
     }
 
     // ★ 加密信封凭据短路（2026-09-24 用户截图：卡片上显示
@@ -1141,6 +1185,10 @@ pub async fn get_credit_expiry_for(region: Region, account: &Value) -> Value {
         .get("refresh_store_error")
         .and_then(Value::as_str)
     {
+        // 暂停号回落软未知：刷新落库失败也不得吊销 / 写库（issue #346）。
+        if paused {
+            return paused_unknown_result(account, Some(error.to_string()));
+        }
         return json!({
             "ok": false,
             "accountId": account.get("id").cloned().unwrap_or(Value::Null),
@@ -1190,6 +1238,9 @@ pub async fn get_credit_expiry_for(region: Region, account: &Value) -> Value {
             .get("refresh_store_error")
             .and_then(Value::as_str)
         {
+            if paused {
+                return paused_unknown_result(account, Some(error.to_string()));
+            }
             return json!({
                 "ok": false,
                 "accountId": account_id,
@@ -1222,21 +1273,34 @@ pub async fn get_credit_expiry_for(region: Region, account: &Value) -> Value {
         return credit_result(account, vec![resource], now);
     }
 
+    build_query_failure(region, account, &response, paused)
+}
+
+/// 汇总一条失败的上游响应，生成失败结果（issue #346）。
+///
+/// 非暂停号（保持原行为）：12153 / invalid_grant 判吊销并落 `needs_relogin`
+/// （[`mark_session_revoked`]）；401 / 403 给 [`UNAUTHORIZED_REASON`]。
+/// 暂停号：一律回落 [`AUTOMATION_PAUSED_REASON`] 软未知 —— 不调 `mark_session_revoked`、
+/// 不写账号库、不落 `needs_relogin`、不记台账；不把 401 / 吊销信号抬到需要重登的出口。
+fn build_query_failure(region: Region, account: &Value, response: &Value, paused: bool) -> Value {
     let revoked = is_session_revoked(&response);
+    if paused {
+        return paused_unknown_result(account, Some(response_error(response)));
+    }
     if revoked {
         mark_session_revoked(region, account);
     }
     let mut failure = json!({
         "ok": false,
-        "accountId": account_id,
+        "accountId": account.get("id").cloned().unwrap_or(Value::Null),
         "accountName": account_display_name(account),
-        "error": response_error(&response),
+        "error": response_error(response),
     });
     // ★ 机器可读原因（issue #246）：前端据此在错误旁边挂「从本机导入 / 重新登录」出口。
     //   与 `encrypted_credential` 同一个契约字段，判据**不得**退化成匹配中文文案。
     if revoked {
         failure["reason"] = json!(SESSION_REVOKED_REASON);
-    } else if response_code(&response).is_some_and(|code| code == 401 || code == 403) {
+    } else if response_code(response).is_some_and(|code| code == 401 || code == 403) {
         failure["reason"] = json!(UNAUTHORIZED_REASON);
     }
     failure
@@ -1540,7 +1604,7 @@ mod tests {
     /// 401 重试），**不经过** `authenticated_post_for` 那道短路 ⇒ 必须在**它自己的入口**
     /// 再拦一次，否则信封被折成空 `Bearer` 发出去，把 openresty 的整页 HTML 回显到卡片。
     ///
-    /// 可证伪：删掉 `get_credit_expiry_for` 开头那段短路，本用例会真的发网络请求
+    /// 可证伪：删掉 `get_credit_expiry_for` 的信封凭据短路，本用例会真的发网络请求
     /// ⇒ 拿回 401 HTML ⇒ `error` 不再是可读中文 ⇒ 红。
     #[tokio::test]
     async fn credit_expiry_short_circuits_on_envelope_credential() {
@@ -1591,72 +1655,123 @@ mod tests {
         assert_eq!(ENCRYPTED_CREDENTIAL_REASON, "encrypted_credential");
     }
 
-    /// ★ issue #332 现场：暂停自动任务（`automationPausedAt`）的账号，账号页打开
-    /// 与自动轮询仍会发起余额查询；查询链路的 `ensure_fresh_token_for`（过期惰性换票）
-    /// 与 401 兜底 `refresh_account_token_for` 会直接提交它的 refresh token ——
-    /// 暂停账号的库内代次往往落后于客户端活会话，一提交就撞 12153 reuse detection，
-    /// 把客户端里的活会话一起判死。
+    /// 本地 mock 上游：任意路径都回一份带单个资源包的 200 JSON。
     ///
-    /// 本用例钉住：余额查询在**公开入口**就短路，返回 `automation_paused` 的未知态，
-    /// 不探测、不换票、不写库、不记凭据台账。
+    /// 仅用于 issue #346 的离线回归 —— 生产构建不存在这条链路；测试按
+    /// `RUST_TEST_THREADS=1` 串行跑，环境变量覆盖不会与其它用例竞争。
+    #[cfg(test)]
+    async fn spawn_mock_upstream() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock upstream");
+        let addr = listener.local_addr().expect("local addr");
+        let body = r#"{"code":0,"data":{"Packages":[{"PackageCode":"TCACA_code_007_nzdH5h4Nl0","PackageName":"活动赠送包","CycleCapacitySizePrecise":"100","CycleCapacityRemainPrecise":"75","DeductionEndTime":2000000000000,"Status":0}],"Accounts":[]}}"#;
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let body = body.to_string();
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        match stream.read(&mut buf).await {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                head.extend_from_slice(&buf[..n]);
+                                if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.flush().await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// 准入谓词：暂停账号的只读查询能不能继续走现有链路（issue #346）。
     ///
-    /// 可证伪：删掉 `get_credit_expiry_for` 开头的 `automation_paused` 分支，本用例
-    /// 会进入 `fetch_new_resource_responses` → `ensure_fresh_token_for`（`expiresAt`
-    /// 已过期且带 `RT-OLD` ⇒ 提交 refresh token 发网络请求）⇒ `ok` / `reason` 立刻红。
+    /// 可证伪：把 `paused_readonly_usable` 放宽成「有任何凭据就算可用」，过期 / 信封
+    /// 用例立刻红。
+    #[test]
+    fn paused_readonly_gate_distinguishes_usable_credentials() {
+        let now = now_ms();
+        let valid = json!({"access_token": "AT", "expiresAt": now + 3_600_000});
+        assert!(paused_readonly_usable(&valid), "未过期明文 token 应放行只读查询");
+
+        let expired = json!({"access_token": "AT", "expiresAt": 1_i64});
+        assert!(!paused_readonly_usable(&expired), "过期 token 必须回落软未知");
+
+        let missing = json!({"refresh_token": "RT"});
+        assert!(!paused_readonly_usable(&missing), "缺 access_token 必须回落软未知");
+
+        let envelope = json!({"access_token": {"$wbEncrypted": 1, "envelope": "x"}});
+        assert!(!paused_readonly_usable(&envelope), "加密信封必须回落软未知");
+
+        let blank = json!({"access_token": "  "});
+        assert!(!paused_readonly_usable(&blank), "空白 token 必须回落软未知");
+    }
+
+    /// 验收 #1：暂停账号 + 有效明文 access token 走现有只读查询链路，上游 200 ⇒
+    /// `ok: true`，余额 / 到期积分正常返回；全程不提交 refresh token、不写账号库、
+    /// 不产生凭据台账事件、不落 `needs_relogin`。
+    ///
+    /// 可证伪：把入口无条件短路恢复（issue #332 旧行为），本用例拿不到 200 ⇒ `ok` 红；
+    /// 若链路里有任何刷新落库，`stored` 的 token / `refreshedAt` 断言会红。
     #[tokio::test]
-    async fn paused_account_credit_query_short_circuits_without_refresh() {
+    async fn paused_account_with_valid_token_reads_balance_without_refresh() {
         let dir = std::env::temp_dir().join(format!(
-            "buddy-switch-credits-paused-{}",
+            "buddy-switch-credits-paused-ok-{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).expect("create dir");
         let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
 
         let paused = json!({
-            "id": "paused-credit",
-            "uid": "uid-paused-credit",
+            "id": "paused-credit-ok",
+            "uid": "uid-paused-credit-ok",
             "name": "暂停号",
             "domain": "www.workbuddy.cn",
-            "access_token": "AT-OLD",
-            "refresh_token": "RT-OLD",
-            "expiresAt": 1_i64,
+            "access_token": "AT-OK",
+            "refresh_token": "RT-OK",
+            "expiresAt": now_ms() + 24 * 3600 * 1000,
             "automationPausedAt": 1_800_000_000_000_i64,
         });
         crate::modules::account::save_accounts_for(Region::Cn, std::slice::from_ref(&paused))
             .expect("seed paused account");
 
+        let base = spawn_mock_upstream().await;
+        std::env::set_var("BUDDY_SWITCH_TEST_BASE_URL", &base);
+
         let result = get_credit_expiry_for(Region::Cn, &paused).await;
+        std::env::remove_var("BUDDY_SWITCH_TEST_BASE_URL");
 
-        assert_eq!(result["ok"], false, "暂停账号余额查询必须短路：{result}");
-        assert_eq!(
-            result["reason"],
-            json!(AUTOMATION_PAUSED_REASON),
-            "必须带回契约常量 reason，前端不能靠解析中文文案判断：{result}"
-        );
-        assert_eq!(result["accountId"], json!("paused-credit"));
-        let message = result["error"].as_str().unwrap_or_default();
+        assert_eq!(result["ok"], true, "有效 token 的暂停号应读到余额：{result}");
+        assert_eq!(result["totalRemaining"], json!(75.0), "余额应来自 mock 资源包：{result}");
         assert!(
-            message.contains("暂停"),
-            "文案应说明「已暂停自动任务而跳过」，而不是上游报错：{message}"
+            result["resources"].as_array().map(|r| !r.is_empty()).unwrap_or(false),
+            "应带回资源 / 到期积分：{result}"
         );
 
-        // 账号库原样：没有刷新、没有 needs_relogin、没有 refreshedAt。
-        let stored = crate::modules::account::find_account_for(Region::Cn, "paused-credit")
-            .expect("账号仍应在库中");
-        assert_eq!(
-            stored["access_token"],
-            json!("AT-OLD"),
-            "不得换票：{stored}"
-        );
-        assert_eq!(
-            stored["refresh_token"],
-            json!("RT-OLD"),
-            "不得换票：{stored}"
-        );
-        assert!(
-            stored.get("refreshedAt").is_none(),
-            "不得落刷新时间：{stored}"
-        );
+        // 账号库原样：没有换票、没有 refreshedAt、没有 needs_relogin。
+        let stored =
+            crate::modules::account::find_account_for(Region::Cn, "paused-credit-ok")
+                .expect("账号仍应在库中");
+        assert_eq!(stored["access_token"], json!("AT-OK"), "不得换票：{stored}");
+        assert_eq!(stored["refresh_token"], json!("RT-OK"), "不得换票：{stored}");
+        assert!(stored.get("refreshedAt").is_none(), "不得落刷新时间：{stored}");
         assert!(
             stored.get("needs_relogin").is_none(),
             "不得把暂停账号标成需重登：{stored}"
@@ -1666,19 +1781,209 @@ mod tests {
         let health_file = crate::modules::config::store_dir().join("credential_health.json");
         assert!(
             !health_file.exists(),
-            "暂停账号不得产生任何凭据台账事件：{}",
+            "暂停账号只读查询不得产生凭据台账事件：{}",
             health_file.display()
         );
 
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 验收 #3：暂停账号 token 过期 / 缺失 ⇒ 入口回落 `automation_paused` 软未知，
+    /// 不探测、不换票、不写库、不记台账。
+    #[tokio::test]
+    async fn paused_account_with_expired_or_missing_token_falls_back_soft_unknown() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-credits-paused-expired-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let expired = json!({
+            "id": "paused-expired",
+            "uid": "uid-paused-expired",
+            "access_token": "AT-OLD",
+            "refresh_token": "RT-OLD",
+            "expiresAt": 1_i64,
+            "automationPausedAt": 1_800_000_000_000_i64,
+        });
+        let missing = json!({
+            "id": "paused-missing",
+            "uid": "uid-paused-missing",
+            "refresh_token": "RT-OLD",
+            "automationPausedAt": 1_800_000_000_000_i64,
+        });
+        // `save_accounts_for` 是整表替换，两个号必须一次性写入。
+        crate::modules::account::save_accounts_for(Region::Cn, &[expired.clone(), missing.clone()])
+            .expect("seed paused accounts");
+        for account in [&expired, &missing] {
+            let result = get_credit_expiry_for(Region::Cn, account).await;
+            assert_eq!(result["ok"], false, "凭据不可用应回落软未知：{result}");
+            assert_eq!(
+                result["reason"],
+                json!(AUTOMATION_PAUSED_REASON),
+                "必须带回契约常量 reason：{result}"
+            );
+        }
+
+        // 账号库原样：两个号都没换票、没 needs_relogin、没 refreshedAt。
+        for id in ["paused-expired", "paused-missing"] {
+            let stored = crate::modules::account::find_account_for(Region::Cn, id)
+                .expect("账号仍应在库中");
+            assert!(
+                stored.get("needs_relogin").is_none(),
+                "不得把暂停账号标成需重登：{stored}"
+            );
+            assert!(stored.get("refreshedAt").is_none(), "不得落刷新时间：{stored}");
+        }
+        assert_eq!(expired["refresh_token"], json!("RT-OLD"));
+        assert_eq!(missing["refresh_token"], json!("RT-OLD"));
+
+        let health_file = crate::modules::config::store_dir().join("credential_health.json");
+        assert!(
+            !health_file.exists(),
+            "凭据不可用的暂停号不得产生台账事件：{}",
+            health_file.display()
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 验收 #3：暂停账号拿着加密信封 access_token ⇒ 回落 `automation_paused` 软未知，
+    /// 而不是 `encrypted_credential` 的「去扫码」出口（暂停号不催用户处理信封）。
+    #[tokio::test]
+    async fn paused_account_with_envelope_token_falls_back_soft_unknown() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-credits-paused-envelope-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let paused = json!({
+            "id": "paused-envelope",
+            "uid": "uid-paused-envelope",
+            "access_token": {"$wbEncrypted": 1, "envelope": "…"},
+            "refresh_token": {"$wbEncrypted": 1, "envelope": "…"},
+            "automationPausedAt": 1_800_000_000_000_i64,
+        });
+        crate::modules::account::save_accounts_for(Region::Cn, std::slice::from_ref(&paused))
+            .expect("seed paused account");
+
+        let result = get_credit_expiry_for(Region::Cn, &paused).await;
+        assert_eq!(result["ok"], false, "信封凭据的暂停号应回落软未知：{result}");
+        assert_eq!(
+            result["reason"],
+            json!(AUTOMATION_PAUSED_REASON),
+            "暂停号信封走软未知，不得挂 encrypted_credential 出口：{result}"
+        );
+
+        let stored =
+            crate::modules::account::find_account_for(Region::Cn, "paused-envelope")
+                .expect("账号仍应在库中");
+        assert!(stored.get("needs_relogin").is_none());
+        let health_file = crate::modules::config::store_dir().join("credential_health.json");
+        assert!(!health_file.exists(), "暂停号不得产生台账事件：{}", health_file.display());
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 验收 #3 / #2：暂停号在查询失败（401 / 吊销 12153）时，失败尾部不吊销、不写库、
+    /// 不落 `needs_relogin`，统一回落 `automation_paused` 软未知。
+    #[tokio::test]
+    async fn paused_query_failure_never_revokes_or_writes() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-credits-paused-fail-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let paused = json!({
+            "id": "paused-fail",
+            "uid": "uid-paused-fail",
+            "access_token": "AT-OLD",
+            "refresh_token": "RT-OLD",
+            "expiresAt": now_ms() + 24 * 3600 * 1000,
+            "automationPausedAt": 1_800_000_000_000_i64,
+        });
+        crate::modules::account::save_accounts_for(Region::Cn, std::slice::from_ref(&paused))
+            .expect("seed paused account");
+
+        let revoked = json!({"code": 12153, "message": "invalid_grant: refresh token revoked"});
+        let unauthorized = json!({"code": 401, "message": "unauthorized"});
+        for response in [revoked, unauthorized] {
+            let result = build_query_failure(Region::Cn, &paused, &response, true);
+            assert_eq!(result["ok"], false, "暂停号失败应软未知：{result}");
+            assert_eq!(
+                result["reason"],
+                json!(AUTOMATION_PAUSED_REASON),
+                "暂停号失败不得报 session_revoked / unauthorized：{result}"
+            );
+        }
+
+        let stored = crate::modules::account::find_account_for(Region::Cn, "paused-fail")
+            .expect("账号仍应在库中");
+        assert_eq!(stored["access_token"], json!("AT-OLD"), "不得换票：{stored}");
+        assert_eq!(stored["refresh_token"], json!("RT-OLD"), "不得换票：{stored}");
+        assert!(
+            stored.get("needs_relogin").is_none(),
+            "暂停号失败不得落 needs_relogin：{stored}"
+        );
+        assert!(stored.get("refreshedAt").is_none());
+        let health_file = crate::modules::config::store_dir().join("credential_health.json");
+        assert!(
+            !health_file.exists(),
+            "暂停号失败不得产生台账事件：{}",
+            health_file.display()
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 验收 #4：非暂停账号的失败语义不变 —— 12153 / invalid_grant 仍判吊销并落
+    /// `needs_relogin`，裸 401 / 403 仍报 `unauthorized`。
+    #[tokio::test]
+    async fn non_paused_query_failure_keeps_revocation_semantics() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-credits-normal-fail-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let normal = json!({
+            "id": "normal-fail",
+            "uid": "uid-normal-fail",
+            "access_token": "AT",
+            "refresh_token": "RT",
+            "expiresAt": now_ms() + 24 * 3600 * 1000,
+        });
+        crate::modules::account::save_accounts_for(Region::Cn, std::slice::from_ref(&normal))
+            .expect("seed normal account");
+
+        let revoked = json!({"code": 12153, "message": "invalid_grant: refresh token revoked"});
+        let revoked_result = build_query_failure(Region::Cn, &normal, &revoked, false);
+        assert_eq!(revoked_result["reason"], json!(SESSION_REVOKED_REASON));
+        let stored_revoked =
+            crate::modules::account::find_account_for(Region::Cn, "normal-fail")
+                .expect("账号仍应在库中");
+        assert_eq!(
+            stored_revoked["needs_relogin"],
+            json!(true),
+            "非暂停号被吊销仍应落 needs_relogin：{stored_revoked}"
+        );
+
+        let unauthorized = json!({"code": 401, "message": "unauthorized"});
+        let unauthorized_result = build_query_failure(Region::Cn, &normal, &unauthorized, false);
+        assert_eq!(unauthorized_result["reason"], json!(UNAUTHORIZED_REASON));
+
         // 契约常量本身也钉住：改值必须同步前端 `src/lib/types.ts` 的 `CreditExpiry.reason`。
         assert_eq!(AUTOMATION_PAUSED_REASON, "automation_paused");
-
-        // 阳性对照（不发网络请求）：没有 automationPausedAt 的账号不进这个分支。
-        let normal = json!({"id": "normal-credit", "access_token": "AT"});
-        assert!(
-            !automation_paused(&normal),
-            "未暂停账号不得被暂停短路命中（否则余额永远显示未知）"
-        );
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);

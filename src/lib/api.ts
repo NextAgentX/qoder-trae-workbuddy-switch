@@ -1007,12 +1007,13 @@ export const ENCRYPTED_CREDENTIAL_REASON = "encrypted_credential";
 export const SESSION_REVOKED_REASON = "session_revoked";
 
 /**
- * 后端 `credits::AUTOMATION_PAUSED_REASON` 的前端镜像（issue #332）。
+ * 后端 `credits::AUTOMATION_PAUSED_REASON` 的前端镜像（issue #332 / #346）。
  *
- * 表示该账号被用户「暂停自动任务」（`automationPausedAt`）：余额查询在入口直接短路，
- * 不探测、不换票 —— 余额显示为「未知 / 已暂停」，不是红色错误，更不是 0。
- * 与 `encrypted_credential` / `session_revoked` 同守一条契约：判据用这个字段，
- * **不要**匹配 `credit.error` 的中文文案。
+ * 表示该账号被用户「暂停自动任务」（`automationPausedAt`），且凭据不可用 / 查询未成功：
+ * 余额回落柔和的「已暂停 · 余额未知」，不是红色错误，更不是 0。
+ * 注意 #346 起：暂停号凭据可用时后端会走现有只读链路直接展示余额，只有凭据缺失 / 过期 /
+ * 信封不可解 / 查询失败时才带这个 reason。与 `encrypted_credential` / `session_revoked`
+ * 同守一条契约：判据用这个字段，**不要**匹配 `credit.error` 的中文文案。
  */
 export const AUTOMATION_PAUSED_REASON = "automation_paused";
 

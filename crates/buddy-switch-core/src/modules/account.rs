@@ -793,7 +793,7 @@ fn collected_has_identity(account: &Value) -> bool {
 /// 该记录是否持有**未过期的明文** `access_token`（OAuth 扫码所得、或我方 refresh 写入的形态）。
 ///
 /// 缺 `expiresAt` 时按**有效**处理：不能因为少一个字段就把明文凭据让给信封。
-fn has_unexpired_plain_token(acc: &Value) -> bool {
+pub fn has_unexpired_plain_token(acc: &Value) -> bool {
     let Some(Value::String(token)) = acc.get("access_token") else {
         return false;
     };

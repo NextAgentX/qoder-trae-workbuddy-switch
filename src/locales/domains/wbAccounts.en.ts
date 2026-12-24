@@ -129,7 +129,7 @@ export const en = {
   "wbAccounts.card.pauseAutomation": "Pause automation",
   "wbAccounts.card.resumeAutomation": "Resume automation",
   "wbAccounts.card.automationPaused": "Automation paused",
-  "wbAccounts.card.automationPausedHint": "Automatic check-in / keepalive / credit polling is paused for this account. Manual refresh, manual check-in, and gateway routing are unaffected. Tokens may expire while automation is paused.",
+  "wbAccounts.card.automationPausedHint": "Automatic check-in / keepalive / credit polling is paused for this account. With a valid credential, balance and expiry are still shown read-only; manual refresh, manual check-in, and gateway routing are unaffected. Tokens may expire while automation is paused.",
   "wbAccounts.automation.reasonUser": "Paused by user",
   "wbAccounts.automation.pausedToast": "Automation paused for this account",
   "wbAccounts.automation.resumedToast": "Automation resumed for this account",
@@ -366,8 +366,8 @@ export const en = {
   "wbAccounts.toast.checkinDone": "Check-in complete",
   "wbAccounts.toast.batchCheckinFail": "Batch check-in failed",
   "wbAccounts.toast.creditsRefreshed": "Credit expiry refreshed",
-  // issue #332: paused accounts short-circuit the balance query — do not claim it refreshed.
-  "wbAccounts.toast.creditsPaused": "Automation is paused for this account; balance not queried",
+  // issue #346: paused accounts fall back to automation_paused when the credential is unavailable — do not claim it refreshed.
+  "wbAccounts.toast.creditsPaused": "Automation is paused for this account; balance could not be read",
   "wbAccounts.toast.switchCliLoading": "Switching CodeBuddy CLI…",
   "wbAccounts.toast.switchCliLoadingDesc": "Setting the default account to {name}",
   "wbAccounts.toast.switchCliUpdated": "CodeBuddy CLI default account updated",
