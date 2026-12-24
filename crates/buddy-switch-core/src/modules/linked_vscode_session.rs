@@ -53,6 +53,7 @@ use crate::modules::vscode_session::{self, ExtClient};
 pub(crate) use crate::modules::vscode_session::{
     copy_dir_recursive, is_hex32, read_json, remove_dir_all_if_exists,
 };
+use crate::modules::vscode_session_link;
 use crate::modules::vscode_session_sync;
 
 /// 会话历史目录名。
@@ -350,6 +351,11 @@ pub(crate) fn copy_sessions_in_with(
     }
 
     let mut copied: Vec<Value> = Vec::new();
+    // ★ issue #349：幂等复制的非新增结果分类留存——已存在一致副本（跳过）、原地更新、
+    // 内容分叉（不自动复制）。它们都不写索引、不计入「新增」。
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut updated: Vec<Value> = Vec::new();
+    let mut diverged: Vec<Value> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
 
     for item in items {
@@ -389,7 +395,12 @@ pub(crate) fn copy_sessions_in_with(
             conversation_id,
             state,
         ) {
-            Ok(outcome) => copied.push(outcome),
+            Ok(outcome) => match outcome.get("outcome").and_then(Value::as_str) {
+                Some("skipped") => skipped.push(outcome),
+                Some("updated") => updated.push(outcome),
+                Some("diverged") => diverged.push(outcome),
+                _ => copied.push(outcome),
+            },
             Err(error) => errors.push(json!({
                 "workspaceHash": workspace_hash,
                 "conversationId": conversation_id,
@@ -454,6 +465,10 @@ pub(crate) fn copy_sessions_in_with(
         "sourceUid": source_uid,
         "targetUid": target_uid,
         "copied": copied,
+        "skipped": skipped,
+        "updated": updated,
+        "diverged": diverged,
+        "added": copied.len(),
         "backup": backup_root.to_string_lossy(),
     });
     if !errors.is_empty() {
@@ -791,6 +806,74 @@ fn copy_one_conversation(
 ) -> Result<Value, String> {
     let source_index = read_json(&source_dir.join("index.json"))
         .ok_or_else(|| "源会话 index.json 缺失或损坏".to_string())?;
+    let source_ws_index =
+        read_json(&source_dir.parent().unwrap_or(source_dir).join("index.json"));
+    let source_entry = source_ws_index
+        .as_ref()
+        .and_then(|index| find_conversation(index, conversation_id));
+
+    // ★ issue #349：写盘前内容判重（幂等复制）。已存在一致副本 ⇒ 跳过；同 id 落后 ⇒
+    // 原地更新；分叉 ⇒ 不自动复制。判不出来才走下面的加法复制路径。
+    let dedup = vscode_session_link::decide_conversation_dedup(
+        source_dir,
+        source_entry.as_ref(),
+        target_ws_dir,
+        &state.current,
+        conversation_id,
+    );
+    let messages_count = || {
+        source_index
+            .get("messages")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+    match dedup {
+        vscode_session_link::DedupDecision::SkipExisting(existing_id) => {
+            return Ok(json!({
+                "workspaceHash": workspace_hash,
+                "oldId": conversation_id,
+                "newId": existing_id,
+                "outcome": "skipped",
+                "messages": messages_count(),
+            }));
+        }
+        vscode_session_link::DedupDecision::Diverged(existing_id) => {
+            return Ok(json!({
+                "workspaceHash": workspace_hash,
+                "oldId": conversation_id,
+                "newId": existing_id,
+                "outcome": "diverged",
+                "messages": 0,
+            }));
+        }
+        vscode_session_link::DedupDecision::InPlaceUpdate(existing_id) => {
+            // 原地更新：保留目标既有会话 id，用源内容覆盖目标目录；不新增索引条目。
+            let tmp_dir = target_ws_dir.join(format!(".tmp-{existing_id}"));
+            remove_dir_all_if_exists(&tmp_dir);
+            if let Err(error) =
+                copy_conversation_keep(source_dir, &tmp_dir, conversation_id, &existing_id)
+            {
+                remove_dir_all_if_exists(&tmp_dir);
+                return Err(format!("写入临时会话目录失败：{error}"));
+            }
+            let final_dir = target_ws_dir.join(&existing_id);
+            // 先清空既有目录再提交，避免残留目标独有文件。
+            remove_dir_all_if_exists(&final_dir);
+            if let Err(error) = std::fs::rename(&tmp_dir, &final_dir) {
+                remove_dir_all_if_exists(&tmp_dir);
+                return Err(format!("提交会话目录失败：{error}"));
+            }
+            return Ok(json!({
+                "workspaceHash": workspace_hash,
+                "oldId": conversation_id,
+                "newId": existing_id,
+                "outcome": "updated",
+                "messages": messages_count(),
+            }));
+        }
+        vscode_session_link::DedupDecision::Fallback => {}
+    }
 
     let plan = match options.id_policy {
         CopyIdPolicy::AlwaysNew => Some(RemapPlan::build(&source_index, source_dir)),
@@ -826,10 +909,6 @@ fn copy_one_conversation(
     }
 
     // 3) 合并目标工作区索引；失败则回退目录与索引（仅本条）。
-    let source_ws_index = read_json(&source_dir.parent().unwrap_or(source_dir).join("index.json"));
-    let source_entry = source_ws_index
-        .as_ref()
-        .and_then(|index| find_conversation(index, conversation_id));
     let entry = conversation_entry(source_entry.as_ref(), &new_conversation_id);
 
     // ★ issue #243：这里**只合并内存**，落盘由调用方按工作区**一次**完成。
@@ -845,16 +924,13 @@ fn copy_one_conversation(
 
     let messages = match &plan {
         Some(plan) => plan.message_total,
-        None => source_index
-            .get("messages")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0),
+        None => messages_count(),
     };
     Ok(json!({
         "workspaceHash": workspace_hash,
         "oldId": conversation_id,
         "newId": new_conversation_id,
+        "outcome": "copied",
         "messages": messages,
     }))
 }

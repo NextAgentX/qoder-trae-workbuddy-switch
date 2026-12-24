@@ -181,6 +181,12 @@ enum GroupAction {
         restart: bool,
     },
     ClaimExistingReplicas {},
+    /// ★ issue #349：合并重复副本（同账号重复副本只留一个，其余标 duplicate；
+    /// `cleanup = true` 时备份后移出历史目录并删索引条目）。
+    MergeDuplicates {
+        #[serde(default)]
+        cleanup: bool,
+    },
     VscodeRestartPrecheck {
         target_account_ids: Vec<String>,
     },
@@ -300,6 +306,9 @@ impl GroupActionRequest {
                 restart,
             ),
             GroupAction::ClaimExistingReplicas {} => claim_existing_replicas(client, scope),
+            GroupAction::MergeDuplicates { cleanup } => {
+                merge_duplicate_replicas(client, scope, cleanup)
+            }
             GroupAction::VscodeRestartPrecheck { target_account_ids } => {
                 if client != SessionClient::VscodeExt {
                     return Err("仅 CodeBuddy 插件支持 VS Code 重启预检".to_string());
@@ -1224,6 +1233,38 @@ pub fn claim_existing_replicas(
         group_variant,
         &scan_accounts,
     )?;
+    Ok(json!({
+        "status": "ok",
+        "client": client.as_str(),
+        "variantScope": scope.map(WbVariant::as_str),
+        "report": report,
+    }))
+}
+
+/// ★ issue #349：合并重复副本。`cleanup = false` 只在关联表里把重复成员标 duplicate；
+/// `cleanup = true` 再备份后移出历史目录并删索引条目（后端入口；前端清理入口按需再挂）。
+pub fn merge_duplicate_replicas(
+    client: SessionClient,
+    scope: Option<WbVariant>,
+    cleanup: bool,
+) -> Result<Value, String> {
+    client.validate_scope(scope)?;
+    if client == SessionClient::Workbuddy {
+        return Err("当前客户端暂不支持合并重复副本".to_string());
+    }
+    let root = client.data_root().ok_or_else(|| {
+        if client == SessionClient::CodebuddyIde {
+            "未找到 CodeBuddy IDE 会话数据目录".to_string()
+        } else {
+            "未找到 VS Code CodeBuddy 插件数据目录".to_string()
+        }
+    })?;
+    let spec = client
+        .store_spec()
+        .ok_or_else(|| "客户端数据仓不可用".to_string())?;
+    let paths = client.initialized_store_paths()?;
+    let _operation_lock = session_link::try_acquire_client_ops_lock(&paths)?;
+    let report = vscode_session_sync::merge_duplicate_replicas_in(spec, &root, &paths, cleanup)?;
     Ok(json!({
         "status": "ok",
         "client": client.as_str(),
@@ -2190,6 +2231,10 @@ fn aggregate_group_state(
             MemberState::Superseded => {
                 view.version_status = "superseded";
                 view.reason = "该副本已被更新成员替代".to_string();
+            }
+            MemberState::Duplicate => {
+                view.version_status = "duplicate";
+                view.reason = "重复副本，已合并并保留其余副本".to_string();
             }
             MemberState::Active => match &view.content {
                 ContentState::Missing => {

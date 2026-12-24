@@ -1219,9 +1219,11 @@ mod tests {
         assert!(error.contains("相同"), "{error}");
     }
 
-    /// 多次复制同一会话：第一次沿用 id，之后每次都取新 id（加法，不覆盖既有副本）。
+    /// ★ issue #349：重复复制必须幂等——第二次复制内容一致的会话时跳过，**不新增条目、
+    /// 不新增目录、不取新 id**。旧语义（每次复制都取新 id）已废弃，那条加法路径正是
+    /// 一对话被复制出 64 份、9 个账号各存一整套的根因。
     #[test]
-    fn repeated_copy_never_overwrites_existing_copy() {
+    fn repeated_copy_is_idempotent_and_never_adds_duplicate() {
         let fixture = Fixture::new("repeat");
         seed_source(&fixture);
         let first = copy_once(&fixture, WS);
@@ -1232,12 +1234,19 @@ mod tests {
             .and_then(Value::as_str)
             .unwrap()
             .to_string();
-        let second_id = second.get("copied").and_then(Value::as_array).unwrap()[0]
-            .get("newId")
-            .and_then(Value::as_str)
-            .unwrap()
-            .to_string();
-        assert_ne!(first_id, second_id);
+        assert_eq!(first_id, CONV_OLD, "第一次沿用源会话 id");
+
+        // 第二次：内容一致 ⇒ 跳过，不计入新增。
+        let second_copied = second.get("copied").and_then(Value::as_array).unwrap();
+        assert!(second_copied.is_empty(), "重复复制不应再新增副本");
+        let skipped = second.get("skipped").and_then(Value::as_array).unwrap();
+        assert_eq!(skipped.len(), 1, "第二次应判为已存在一致副本");
+        assert_eq!(
+            skipped[0].get("newId").and_then(Value::as_str),
+            Some(CONV_OLD),
+            "跳过的是目标既有那条，不取新 id"
+        );
+
         let index = read_json(&fixture.dst_ws_dir().join("index.json")).unwrap();
         let ids: BTreeSet<String> = index
             .get("conversations")
@@ -1246,7 +1255,11 @@ mod tests {
             .iter()
             .map(|entry| entry.get("id").and_then(Value::as_str).unwrap().to_string())
             .collect();
-        assert_eq!(ids.len(), 2, "两次复制生成两条独立条目");
-        assert!(ids.contains(&first_id) && ids.contains(&second_id));
+        assert_eq!(ids.len(), 1, "两次复制后目标仍只有一条条目");
+        assert!(ids.contains(&first_id));
+        assert!(
+            fixture.dst_ws_dir().join(CONV_OLD).is_dir(),
+            "既有副本目录保留"
+        );
     }
 }

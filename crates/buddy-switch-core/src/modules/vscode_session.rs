@@ -47,6 +47,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 use crate::modules::config::home_dir;
+use crate::modules::vscode_session_link;
 
 /// 应用数据目录名（两棵树同根）。
 const APP_DIR: &str = "CodeBuddyExtension";
@@ -307,7 +308,7 @@ pub fn list_sessions_in(root: &Path, client: ExtClient, uid: &str) -> Value {
     }
 
     let history = history_root_in(root, client, uid);
-    let mut sessions: Vec<Value> = Vec::new();
+    let mut raw: Vec<Value> = Vec::new();
     let mut skipped = 0usize;
 
     if let Ok(entries) = std::fs::read_dir(&history) {
@@ -338,27 +339,35 @@ pub fn list_sessions_in(root: &Path, client: ExtClient, uid: &str) -> Value {
                 else {
                     continue;
                 };
+                let title = conversation
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or("(无标题)")
+                    .to_string();
                 let has_history =
                     conversation_has_indexed_messages(conversation) || history_ids.contains(id);
-                sessions.push(json!({
+                raw.push(json!({
                     "id": id,
                     "workspaceHash": workspace_hash,
-                    "title": conversation
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|text| !text.is_empty())
-                        .unwrap_or("(无标题)"),
+                    "title": title,
+                    "createdAt": conversation_time_text(conversation),
                     "updatedAt": conversation_updated_at(conversation),
                     "type": conversation.get("type").and_then(Value::as_str).unwrap_or(""),
                     // ★ issue #316：hasHistory 只做 O(1) 判断：
                     //   ① 工作区索引条目自带非空 messages ⇒ true；
                     //   ② 否则会话子目录存在 ⇒ true（不深入读取该目录的 index.json / messages/）。
                     "hasHistory": has_history,
+                    "sizeBytes": session_dir_size(&ws_dir.join(id)),
                 }));
             }
         }
     }
+
+    // ★ issue #349：按逻辑对话折叠（同工作区 + 同创建时刻 + 同标题的副本归并为一条），
+    //   同一逻辑对话只列代表副本，并附带副本数与总体积；前端只对逻辑对话勾选。
+    let mut sessions = fold_sessions(raw);
 
     // 最近更新的排前面（时间缺失的排末尾，且**稳定**：同值保持原顺序）。
     sessions.sort_by_key(|session| {
@@ -371,6 +380,76 @@ pub fn list_sessions_in(root: &Path, client: ExtClient, uid: &str) -> Value {
     });
 
     listing(uid, &sessions, skipped, Some(&data_root))
+}
+
+/// 会话条目的创建时刻原文（字符串 / 数字统一成文本），用于逻辑对话折叠的粗指纹。
+///
+/// 只做相等判断，不参与时间运算；认不出 ⇒ 空串（不臆造）。
+fn conversation_time_text(conversation: &Value) -> String {
+    match conversation.get("createdAt").or_else(|| conversation.get("created_at")) {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 递归统计会话目录占用字节数（只 stat，不读取消息正文；缺失/不可读按 0 计）。
+fn session_dir_size(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_file() {
+            total += metadata.len();
+        } else if metadata.is_dir() {
+            total += session_dir_size(&entry.path());
+        }
+    }
+    total
+}
+
+/// 把折叠后的逻辑对话行展开为前端列表行。
+///
+/// 分组键：`(workspaceHash, createdAt, title)` —— 与关联归并同源副本的粗指纹一致；
+/// 代表副本取 `updatedAt` 最近者。组内各副本的体积汇总到 `sizeBytes`，副本数记到
+/// `replicaCount`。粗指纹认不出（缺 createdAt）的条目各自成组，避免把无关会话误并。
+fn fold_sessions(raw: Vec<Value>) -> Vec<Value> {
+    use std::collections::BTreeMap;
+    let mut groups: BTreeMap<(String, String, String), Vec<Value>> = BTreeMap::new();
+    for row in raw {
+        let key = (
+            row.get("workspaceHash").and_then(Value::as_str).unwrap_or_default().to_string(),
+            row.get("createdAt").and_then(Value::as_str).unwrap_or_default().to_string(),
+            row.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),
+        );
+        groups.entry(key).or_default().push(row);
+    }
+
+    let mut out = Vec::with_capacity(groups.len());
+    for (_, mut members) in groups {
+        // 代表副本：最近更新的那条（同值保持原顺序，稳定可复现）。
+        members.sort_by_key(|member| {
+            member.get("updatedAt").and_then(Value::as_i64).unwrap_or(0)
+        });
+        let mut representative = members.pop().unwrap();
+        let replica_count = members.len() + 1;
+        let size_bytes: u64 = members
+            .iter()
+            .chain(std::iter::once(&representative))
+            .map(|member| member.get("sizeBytes").and_then(Value::as_u64).unwrap_or(0))
+            .sum();
+        if let Some(object) = representative.as_object_mut() {
+            object.remove("createdAt");
+            object.insert("replicaCount".to_string(), json!(replica_count));
+            object.insert("sizeBytes".to_string(), json!(size_bytes));
+        }
+        out.push(representative);
+    }
+    out
 }
 
 /// 统一出口形状（`dataRoot` 为 `None` ⇒ JSON `null`）。
@@ -1049,6 +1128,11 @@ pub fn copy_conversations_in(
     items: &[CopyItem],
 ) -> Value {
     let mut copied: Vec<Value> = Vec::new();
+    // ★ issue #349：幂等复制的非新增结果分类留存——已存在一致副本（跳过）、原地更新、
+    // 内容分叉（不自动复制）。它们都不写索引、不计入「新增」。
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut updated: Vec<Value> = Vec::new();
+    let mut diverged: Vec<Value> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
 
     let fail = |errors: &mut Vec<Value>, item: &CopyItem, reason: String| {
@@ -1065,13 +1149,13 @@ pub fn copy_conversations_in(
         for item in items {
             fail(&mut errors, item, "账号 uid 不合法".to_string());
         }
-        return copy_report(source_uid, target_uid, copied, errors);
+        return copy_report(source_uid, target_uid, copied, skipped, updated, diverged, errors);
     }
     if source_uid == target_uid {
         for item in items {
             fail(&mut errors, item, "源账号与目标账号相同".to_string());
         }
-        return copy_report(source_uid, target_uid, copied, errors);
+        return copy_report(source_uid, target_uid, copied, skipped, updated, diverged, errors);
     }
 
     let backup_root = session_backup_root();
@@ -1121,6 +1205,81 @@ pub fn copy_conversations_in(
                 fail(&mut errors, item, "源会话索引缺失或损坏".to_string());
                 continue;
             };
+            let source_ws_index = read_json(&source_ws_dir.join("index.json"));
+            let source_entry = source_ws_index
+                .as_ref()
+                .and_then(|index| find_conversation(index, conversation_id));
+            let messages_count = source_index
+                .get("messages")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+
+            // ★ issue #349：写盘前内容判重（幂等复制）。已存在一致副本 ⇒ 跳过；同 id 落后 ⇒
+            // 原地更新；分叉 ⇒ 不自动复制。判不出来才走下面的加法复制路径。
+            let dedup = vscode_session_link::decide_conversation_dedup(
+                &source_dir,
+                source_entry.as_ref(),
+                &target_ws_dir,
+                &target_index,
+                conversation_id,
+            );
+            match dedup {
+                vscode_session_link::DedupDecision::SkipExisting(existing_id) => {
+                    skipped.push(json!({
+                        "workspaceHash": workspace_hash,
+                        "sourceId": conversation_id,
+                        "newId": existing_id,
+                        "outcome": "skipped",
+                        "messages": messages_count,
+                    }));
+                    continue;
+                }
+                vscode_session_link::DedupDecision::Diverged(existing_id) => {
+                    diverged.push(json!({
+                        "workspaceHash": workspace_hash,
+                        "sourceId": conversation_id,
+                        "newId": existing_id,
+                        "outcome": "diverged",
+                        "messages": 0,
+                    }));
+                    continue;
+                }
+                vscode_session_link::DedupDecision::InPlaceUpdate(existing_id) => {
+                    // 原地更新：保留目标既有会话 id，用源内容覆盖目标目录；不新增索引条目。
+                    let tmp_dir = target_ws_dir.join(format!(".tmp-{existing_id}"));
+                    remove_dir_all_if_exists(&tmp_dir);
+                    if let Err(error) = copy_dir_recursive(&source_dir, &tmp_dir) {
+                        remove_dir_all_if_exists(&tmp_dir);
+                        errors.push(json!({
+                            "workspaceHash": workspace_hash,
+                            "conversationId": conversation_id,
+                            "error": format!("原地更新临时目录写入失败：{error}"),
+                        }));
+                        continue;
+                    }
+                    let final_dir = target_ws_dir.join(&existing_id);
+                    remove_dir_all_if_exists(&final_dir);
+                    if let Err(error) = std::fs::rename(&tmp_dir, &final_dir) {
+                        remove_dir_all_if_exists(&tmp_dir);
+                        errors.push(json!({
+                            "workspaceHash": workspace_hash,
+                            "conversationId": conversation_id,
+                            "error": format!("原地更新提交失败：{error}"),
+                        }));
+                        continue;
+                    }
+                    updated.push(json!({
+                        "workspaceHash": workspace_hash,
+                        "sourceId": conversation_id,
+                        "newId": existing_id,
+                        "outcome": "updated",
+                        "messages": messages_count,
+                    }));
+                    continue;
+                }
+                vscode_session_link::DedupDecision::Fallback => {}
+            }
 
             // ★ id 策略按客户端分家（见 [`CopyIdPolicy`]）：
             //   · `AlwaysNew`          ⇒ 恒取新 id，副本内部**全部** id 重映射；
@@ -1158,10 +1317,9 @@ pub fn copy_conversations_in(
                 fail(&mut errors, item, format!("提交会话目录失败：{error}"));
                 continue;
             }
-            let entry = conversation_entry(
-                find_conversation(&source_index, conversation_id).as_ref(),
-                &new_id,
-            );
+            // 条目元数据（标题 / createdAt 等）必须与判重时读到的 `source_entry` 同源，
+            // 否则目标副本的粗指纹与源对不上，幂等判重会退回到加法复制（issue #349）。
+            let entry = conversation_entry(source_entry.as_ref(), &new_id);
             created.push((final_dir, entry, new_id, conversation_id.to_string()));
         }
 
@@ -1203,7 +1361,7 @@ pub fn copy_conversations_in(
         }
     }
 
-    copy_report(source_uid, target_uid, copied, errors)
+    copy_report(source_uid, target_uid, copied, skipped, updated, diverged, errors)
 }
 
 /// 统一出口形状。
@@ -1211,10 +1369,14 @@ pub fn copy_conversations_in(
 /// 同时是 `backups/vscode-sessions/<utc>/` 自动保留的执行点：本函数的三个出口
 /// （两条早退 + 正常结束）覆盖 `copy_conversations_in` 的全部路径，放在这里
 /// 只需一处。显式清理入口见 `cache::clear`。
+#[allow(clippy::too_many_arguments)]
 fn copy_report(
     source_uid: &str,
     target_uid: &str,
     copied: Vec<Value>,
+    skipped: Vec<Value>,
+    updated: Vec<Value>,
+    diverged: Vec<Value>,
     errors: Vec<Value>,
 ) -> Value {
     crate::modules::cache::prune_session_backup_dirs(crate::modules::cache::SESSION_BACKUP_KEEP);
@@ -1222,6 +1384,10 @@ fn copy_report(
         "sourceUid": source_uid,
         "targetUid": target_uid,
         "copied": copied,
+        "skipped": skipped,
+        "updated": updated,
+        "diverged": diverged,
+        "added": copied.len(),
         "errors": errors,
         "copiedCount": copied.len(),
         "failCount": errors.len(),
@@ -2145,6 +2311,53 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
+    /// ★ issue #349：列表按逻辑对话折叠——同工作区 + 同创建时刻 + 同标题的多副本
+    /// 只列一条代表，附带副本数与总体积；不同标题 / 不同创建时刻的会话各自成组。
+    #[test]
+    fn list_folds_replicas_of_the_same_conversation() {
+        let (home, root) = fixture("fold");
+        let ws_dir = seed_workspace(
+            &root,
+            ExtClient::Vscode,
+            "uid-a",
+            "ws-1",
+            json!([
+                { "id": "11111111111111111111111111111111", "name": "同一个对话",
+                  "createdAt": "2026-10-01T00:00:00Z", "lastMessageAt": "2026-10-02T00:00:00Z" },
+                { "id": "22222222222222222222222222222222", "name": "同一个对话",
+                  "createdAt": "2026-10-01T00:00:00Z", "lastMessageAt": "2026-10-03T00:00:00Z" },
+                { "id": "33333333333333333333333333333333", "name": "另一个对话",
+                  "createdAt": "2026-10-01T00:00:00Z" }
+            ]),
+        );
+        // 给两个副本各造一个会话目录（sizeBytes 按目录统计）。
+        for id in ["11111111111111111111111111111111", "22222222222222222222222222222222"] {
+            let dir = ws_dir.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.json"), b"{}").unwrap();
+        }
+
+        let out = list_sessions_in(&root, ExtClient::Vscode, "uid-a");
+        let sessions = out["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 2, "两个副本折叠为一条，另一个对话单独一条");
+
+        let folded = sessions
+            .iter()
+            .find(|item| item["title"] == json!("同一个对话"))
+            .expect("折叠后的逻辑对话");
+        assert_eq!(folded["id"], json!("22222222222222222222222222222222"), "代表副本取最近更新者");
+        assert_eq!(folded["replicaCount"], json!(2), "附带副本数");
+        assert!(folded["sizeBytes"].as_u64().unwrap() >= 2, "体积按副本汇总");
+
+        let other = sessions
+            .iter()
+            .find(|item| item["title"] == json!("另一个对话"))
+            .expect("另一个对话");
+        assert_eq!(other["replicaCount"], json!(1));
+
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     /// ★ `hasHistory` 列表路径只读工作区索引 + 会话目录是否存在（issue #316）。
     ///
     /// 列表展示不再深入每个会话目录读 `index.json` / 枚举 `messages/`；
@@ -2546,6 +2759,37 @@ mod tests {
         let ws_index = read_json(&target_ws.join("index.json")).unwrap();
         assert_eq!(ws_index["current"].as_str().unwrap(), CONV);
         assert_eq!(ws_index["conversations"].as_array().unwrap().len(), 2);
+
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// ★ issue #349：重复复制幂等——第二次复制内容一致的会话时跳过，不新增条目 / 目录。
+    #[test]
+    fn repeated_legacy_copy_is_idempotent_and_skips_existing() {
+        let (home, root) = fixture("repeat-legacy");
+        seed_conversation(&root, ExtClient::Vscode, SRC_UID, WS, CONV);
+
+        let first = copy_conversations_in(&root, ExtClient::Vscode, SRC_UID, DST_UID, &[item(WS, CONV)]);
+        let first_copied = first["copied"].as_array().unwrap();
+        assert_eq!(first_copied.len(), 1, "第一次复制新增一条");
+        let first_id = first_copied[0]["newId"].as_str().unwrap().to_string();
+
+        let second = copy_conversations_in(&root, ExtClient::Vscode, SRC_UID, DST_UID, &[item(WS, CONV)]);
+        assert!(second["copied"].as_array().unwrap().is_empty(), "第二次不新增");
+        let skipped = second["skipped"].as_array().unwrap();
+        assert_eq!(skipped.len(), 1, "判为已存在一致副本");
+        assert_eq!(skipped[0]["newId"].as_str().unwrap(), first_id, "跳过既有副本");
+
+        let index = read_json(&history_root_in(&root, ExtClient::Vscode, DST_UID).join(WS).join("index.json"))
+            .unwrap();
+        let ids: Vec<&str> = index["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 1, "目标仍只有一条条目");
+        assert!(ids.contains(&first_id.as_str()));
 
         std::fs::remove_dir_all(home).unwrap();
     }

@@ -424,7 +424,14 @@ pub fn prune_session_backup_dirs(keep: usize) -> usize {
     }
     let backups = config::backup_dir();
     let mut removed = 0;
-    for root in ["sessions", "sessions-unify", "vscode-sessions"] {
+    // ★ issue #349：`codebuddy-ide-sessions` 是 CodeBuddy IDE 复制备份的根目录，
+    //   之前漏在清单外 ⇒ IDE 复制备份无限堆积；与 `vscode-sessions` 同口径纳入保留裁剪。
+    for root in [
+        "sessions",
+        "sessions-unify",
+        "vscode-sessions",
+        "codebuddy-ide-sessions",
+    ] {
         let dir = backups.join(root);
         let mut stamps: Vec<PathBuf> = match std::fs::read_dir(&dir) {
             Ok(entries) => entries
@@ -757,11 +764,22 @@ mod tests {
                 4096,
             );
         }
+        // ★ issue #349：codebuddy-ide-sessions 根也必须纳入裁剪（之前漏在清单外）。
+        let ide_root = store.join("backups/codebuddy-ide-sessions");
+        for i in 1..=12 {
+            write(
+                &ide_root.join(format!("2026-10-{i:02}T02-00-00Z/index.json")),
+                4096,
+            );
+        }
 
         assert_eq!(prune_session_backup_dirs(0), 0, "keep=0 是空操作，不是删光");
 
         let removed = prune_session_backup_dirs(SESSION_BACKUP_KEEP);
-        assert_eq!(removed, 2, "12 份留 10 ⇒ 删 2（unify 只有 3 份，不动）");
+        assert_eq!(
+            removed, 4,
+            "sessions 12 留 10 ⇒ 删 2；codebuddy-ide-sessions 12 留 10 ⇒ 删 2（unify 只有 3 份，不动）"
+        );
         assert!(
             !root.join("2026-10-01T01-06-16Z").exists(),
             "最旧的必须被删"
@@ -785,6 +803,14 @@ mod tests {
                 .join("backups/sessions-unify/2026-10-01T00-00-00Z")
                 .exists(),
             "unify 未超量不得被删"
+        );
+        assert!(
+            !ide_root.join("2026-10-01T02-00-00Z").exists(),
+            "IDE 备份最旧的必须被删"
+        );
+        assert!(
+            ide_root.join("2026-10-12T02-00-00Z").exists(),
+            "IDE 备份最新的必须保留"
         );
     }
 }

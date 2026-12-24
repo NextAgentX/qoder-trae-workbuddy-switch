@@ -114,6 +114,134 @@ pub fn read_session_content(conv_dir: &Path, conversation_id: &str) -> ContentSt
     })
 }
 
+/// 复制前的目标副本判重结果（issue #349 幂等复制；两条复制内核共用）。
+pub(crate) enum DedupDecision {
+    /// 目标已有内容一致的副本：跳过，不写目录、不加索引条目。
+    SkipExisting(String),
+    /// 目标同 id 内容落后：原地更新（保留目标 id），不加索引条目。
+    InPlaceUpdate(String),
+    /// 内容分叉：不自动复制，交由同步预览由用户决定。
+    Diverged(String),
+    /// 无法判读任一侧内容：退回旧的加法复制路径（不臆造）。
+    Fallback,
+}
+
+/// 工作区索引条目的粗指纹文本（创建时刻原文），用于同源副本归并。
+pub(crate) fn fingerprint_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 写盘前判重：扫描目标工作区里与源同源粗指纹（同标题 + 同创建时刻）的副本，
+/// 逐条比对归一化摘要，给出幂等处理决策。
+///
+/// 判据（与关联归并 / 同步预览同源）：
+/// - 两侧摘要完全一致 ⇒ 已有同内容副本，跳过；
+/// - 目标摘要是源的前缀（目标落后）⇒ 同 id 原地更新；不同 id 的旧副本跳过；
+/// - 源摘要是目标的前缀（目标已更多）⇒ 跳过，不回写；
+/// - 谁都不是谁的前缀（分叉）⇒ 不自动复制，标记 diverged；
+/// - 任一侧内容不可读 ⇒ 无法判重，退回加法复制（不臆造）。
+pub(crate) fn decide_conversation_dedup(
+    source_dir: &Path,
+    source_entry: Option<&Value>,
+    target_ws_dir: &Path,
+    target_index: &Value,
+    conversation_id: &str,
+) -> DedupDecision {
+    let source_state = read_session_content(source_dir, conversation_id);
+    let ContentState::Ready(source_snapshot) = source_state else {
+        return DedupDecision::Fallback;
+    };
+    let Some(source_entry) = source_entry else {
+        return DedupDecision::Fallback;
+    };
+    let source_created = fingerprint_text(
+        source_entry
+            .get("createdAt")
+            .or_else(|| source_entry.get("created_at")),
+    );
+    let source_title = source_entry
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("(无标题)");
+
+    // 目标候选：索引条目（带粗指纹）+ 磁盘上遗留的会话目录。
+    let mut candidates: Vec<(String, Option<Value>)> = Vec::new();
+    if let Some(conversations) = target_index.get("conversations").and_then(Value::as_array) {
+        for entry in conversations {
+            if let Some(id) = entry.get("id").and_then(Value::as_str) {
+                candidates.push((id.trim().to_string(), Some(entry.clone())));
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(target_ws_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if crate::modules::vscode_session::is_hex32(&name)
+                && !candidates.iter().any(|(id, _)| id == &name)
+            {
+                candidates.push((name, None));
+            }
+        }
+    }
+
+    let mut diverged: Option<String> = None;
+    for (existing_id, entry) in candidates {
+        let coarse_match = match &entry {
+            Some(workspace_entry) => {
+                let created = fingerprint_text(
+                    workspace_entry
+                        .get("createdAt")
+                        .or_else(|| workspace_entry.get("created_at")),
+                );
+                let title = workspace_entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or("(无标题)");
+                created == source_created && title == source_title
+            }
+            None => true, // 磁盘目录没有索引条目，按同 id 判定
+        };
+        if !coarse_match {
+            continue;
+        }
+        let existing_dir = target_ws_dir.join(&existing_id);
+        let target_state = read_session_content(&existing_dir, &existing_id);
+        let ContentState::Ready(target_snapshot) = target_state else {
+            continue;
+        };
+        let source_lines = &source_snapshot.normalized.line_digests;
+        let target_lines = &target_snapshot.normalized.line_digests;
+        if source_lines == target_lines {
+            return DedupDecision::SkipExisting(existing_id);
+        }
+        if session_link::is_strict_ordered_extension(target_lines, source_lines) {
+            // 目标是源的前缀：目标落后。同 id 原地更新；不同 id 的旧副本跳过。
+            if existing_id == conversation_id {
+                return DedupDecision::InPlaceUpdate(existing_id);
+            }
+            return DedupDecision::SkipExisting(existing_id);
+        }
+        if session_link::is_strict_ordered_extension(source_lines, target_lines) {
+            // 目标已有更多内容：不回写，跳过。
+            return DedupDecision::SkipExisting(existing_id);
+        }
+        diverged = Some(existing_id);
+    }
+
+    match diverged {
+        Some(id) => DedupDecision::Diverged(id),
+        None => DedupDecision::Fallback,
+    }
+}
+
 /// 长度编码后拼接：避免「两段内容边界不同」产生同一个原始摘要。
 fn push_len_prefixed(buffer: &mut Vec<u8>, bytes: &[u8]) {
     buffer.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
