@@ -617,6 +617,17 @@ struct IcubeLoginCandidate {
     nickname: Option<String>,
 }
 
+/// 信封归属与令牌归属是否一致（issue #344 归属校验的纯函数判定）。
+///
+/// - 两者都存在、归一化（去空白）后不等 ⇒ 不一致（信封串号 / 损坏），调用方不得采用；
+/// - 任一缺失 ⇒ 不构成冲突，沿用能取到的那个（既有回落口径，见 [`jwt::user_id_of`]）。
+fn envelope_token_uid_consistent(envelope_uid: Option<&str>, token_uid: Option<&str>) -> bool {
+    match (envelope_uid, token_uid) {
+        (Some(envelope), Some(token)) => envelope.trim() == token.trim(),
+        _ => true,
+    }
+}
+
 fn icube_login_candidate_from_dir(
     data_dir: &Path,
     variant: TraeVariant,
@@ -637,11 +648,22 @@ fn icube_login_candidate_from_dir(
     if exp > 0 && exp < chrono::Utc::now().timestamp() {
         return Ok(None);
     }
+    // 归属一致性校验（issue #344）：信封 `userId` 与 JWT 自身 `data.id` 都可取时必须一致。
+    // 客户端切号后残留的半旧信封、或两套凭据拼在一起，会让「信封归属」与「令牌归属」分家；
+    // 这份凭据一旦被采用，就会把账号 A 的凭据挂到账号 B 的记录上（或反之），属串号凭据，
+    // 必须拒绝采用、也不回落到明文日志（由 `local_login_from_dir` 的 R6 收口决定回落）。
+    let envelope_uid = info.user_id.filter(|value| !value.is_empty());
+    let token_uid = jwt::user_id_of(&header_value);
+    if !envelope_token_uid_consistent(envelope_uid.as_deref(), token_uid.as_deref()) {
+        return Err(format!(
+            "iCube 登录态副本的账号归属不一致（信封 {}，令牌 {}），已拒绝采用；请在 Trae 中重新登录后重试。",
+            store::mask(&envelope_uid.unwrap_or_default()),
+            store::mask(&token_uid.unwrap_or_default())
+        ));
+    }
     // `userId` 直接取（比从 JWT payload 猜更直接、且不依赖 payload 结构）；缺失时才解 token。
-    let uid = info
-        .user_id
-        .filter(|value| !value.is_empty())
-        .or_else(|| jwt::user_id_of(&header_value))
+    let uid = envelope_uid
+        .or(token_uid)
         .ok_or_else(|| "在 iCube 登录态副本中找到凭据，但无法确定账号归属".to_string())?;
     Ok(Some(IcubeLoginCandidate {
         user_id: uid,
@@ -4436,6 +4458,85 @@ mod tests {
             !error.contains(stale_uid),
             "错误里不得出现另一个账号的 uid：{error}"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // issue #344：信封归属与令牌归属一致性校验
+    // -----------------------------------------------------------------------
+
+    /// 归属一致性纯函数：两侧都存在才比对，任一缺失不构成冲突。
+    #[test]
+    fn envelope_token_uid_consistent_checks_both_sides() {
+        assert!(envelope_token_uid_consistent(Some("111"), Some("111")));
+        assert!(
+            envelope_token_uid_consistent(Some(" 111 "), Some("111")),
+            "两侧去空白后应视为相等"
+        );
+        assert!(!envelope_token_uid_consistent(Some("111"), Some("222")));
+        // 任一缺失 ⇒ 沿用能取到的那个，不判冲突。
+        assert!(envelope_token_uid_consistent(Some("111"), None));
+        assert!(envelope_token_uid_consistent(None, Some("222")));
+        assert!(envelope_token_uid_consistent(None, None));
+    }
+
+    /// 信封 `userId` 与令牌自身 uid 分家（串号 / 损坏信封）时，导入必须拒绝采用，
+    /// 不得把这份凭据挂到任一账号记录上。
+    #[cfg(windows)]
+    #[test]
+    fn import_rejects_envelope_when_envelope_and_token_uid_diverge() {
+        let now = chrono::Utc::now().timestamp();
+        let token_uid = "2222222222222222";
+        let envelope_uid = "1111111111111111";
+        let token = icube::test_support::bare_jwt(token_uid, now + 3600);
+        let plain = json!({
+            "token": token,
+            "refreshToken": "rt-mismatch",
+            "host": "https://api.trae.cn",
+            "userId": envelope_uid,
+            "expiredAt": now + 3600,
+        })
+        .to_string();
+        let sealed = icube::test_support::seal(plain.as_bytes());
+
+        let dir = std::env::temp_dir().join(format!("trae-uid-mismatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage_dir = dir.join("User").join("globalStorage");
+        std::fs::create_dir_all(&storage_dir).unwrap();
+        std::fs::write(
+            storage_dir.join("storage.json"),
+            json!({ icube::CLOUDIDE_KEY: sealed }).to_string(),
+        )
+        .unwrap();
+
+        let error = local_login_from_dir(&dir, TraeVariant::Trae)
+            .expect_err("信封归属与令牌归属不一致时必须拒绝采用");
+        assert!(
+            error.contains("归属不一致"),
+            "错误必须点明归属不一致：{error}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 活跃账号归属口径（刷新周期 / 展示侧同源）：信封里是当前账号、日志残留上一账号
+    /// 明文时，必须判定为信封账号，而不是被陈旧明文带偏。
+    #[cfg(windows)]
+    #[test]
+    fn client_login_uid_prefers_envelope_over_stale_plaintext() {
+        let now = chrono::Utc::now().timestamp();
+        let env = crate::modules::trae::test_support::TempEnv::empty();
+        let fixtures =
+            icube::test_support::write_cloudide_only_user_data(&env.appdata(), now + 600);
+        let work_uids = fixture_uids(&fixtures, TraeVariant::TraeWork);
+
+        // 上一账号的明文残留在每一个候选目录日志里（exp 更晚，刻意制造「旧凭据更新」的诱惑）。
+        let stale_uid = "1111222233334444";
+        write_stale_plaintext_logs(&env, TraeVariant::TraeWork, stale_uid, now + 86_400);
+
+        let uid = client_login_uid_for(TraeVariant::TraeWork);
+        let uid = uid.expect("有信封时应能读出当前登录账号");
+        assert!(work_uids.contains(&uid), "应取信封里的账号，实际：{uid}");
+        assert_ne!(uid, stale_uid, "不得读回日志里的上一账号");
     }
 
     /// ★【R6 / 护栏 #20】**守卫链同一处收口**：写侧目录的信封过期时，守卫必须 `Err`
