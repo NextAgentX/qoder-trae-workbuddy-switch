@@ -34,6 +34,7 @@ use tokio::sync::mpsc;
 
 use buddy_switch_core::modules::product::scope_of_trae_region;
 use buddy_switch_core::modules::trae::account;
+use buddy_switch_core::modules::trae::jwt;
 use buddy_switch_core::modules::trae::region::TraeRegion;
 use buddy_switch_core::modules::trae::variant::TraeVariant;
 
@@ -116,8 +117,11 @@ fn is_responses_endpoint(endpoint: &str) -> bool {
     endpoint == ENDPOINT_RESPONSES
 }
 
-/// 上游 UA。参考实现固定为 `TraeClient/TTNet`，改它没有好处。
-const TRAE_USER_AGENT: &str = "TraeClient/TTNet";
+/// 上游 UA：对齐参考实现 agent-task 档的 `Trae/<appVersion>`（`identity.appVersion`），
+/// 版本号走 [`super::ide_version`] 单点取值（可被环境变量覆盖）。
+fn trae_user_agent() -> String {
+    format!("Trae/{}", ide_version())
+}
 
 // ---------------------------------------------------------------------------
 // 处理器
@@ -1906,9 +1910,14 @@ pub(crate) async fn chat_once_for_account_with_function(
 
 /// 发一次 `llm_utils_chat`：拿到响应头即返回，不读 body。
 ///
-/// 头部逐字对齐参考实现（`x-ide-token` 用裸 JWT，**不带** `Cloud-IDE-JWT ` 前缀，
-/// 前缀只在 `Authorization` 场景使用）。`accept-encoding` 显式写 `identity`：
-/// 本 crate 的 reqwest 未开 gzip/br/zstd 特性，若上游压缩返回，读出来就是乱码。
+/// 出站头部对齐参考实现的 agent-task 档（`buildTraeHeaders`）：凭据同时走标准
+/// `Authorization: Cloud-IDE-JWT <jwt>` 与 `X-Ide-Token` 两条通道，`x-uid` /
+/// `X-Cloudide-Token` / `x-plugin-channel` / `x-trae-request-id` 一并补齐。
+/// 此前只发 `x-ide-token`、缺标准 `Authorization` 凭据头；Trae CN mchost 网关在收紧
+/// 鉴权校验后，对这批请求一律回 HTTP 403（issue #347，桌面端同账号正常、重登无效）。
+///
+/// `accept-encoding` 显式写 `identity`：本 crate 的 reqwest 未开 gzip/br/zstd 特性，
+/// 若上游压缩返回，读出来就是乱码。
 ///
 /// `capture` 为 `Some` 时，非 2xx 的完整错误体额外落盘一份
 /// （`_upstream_http_error.txt`）—— 回传给客户端的只有 300 字预览，
@@ -1921,16 +1930,20 @@ async fn send_llm_chat(
 ) -> Result<reqwest::Response, (u16, String)> {
     let url = format!("{}{TRAE_LLM_CHAT_PATH}", state.upstream);
     let trace_id = trace_id();
+    let request_id = format!("req_{}", uuid_like());
 
     let response = state
         .http
         .post(&url)
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "*/*")
+        .header(header::ACCEPT, "text/event-stream")
         .header(header::ACCEPT_ENCODING, "identity")
-        .header(header::USER_AGENT, TRAE_USER_AGENT)
-        .header(header::REFERER, &url)
+        .header(header::USER_AGENT, trae_user_agent())
+        .header("authorization", jwt::authorization_header(&account.jwt))
         .header("x-ide-token", &account.jwt)
+        .header("x-cloudide-token", &account.jwt)
+        .header("x-uid", &account.uid)
+        .header("x-plugin-channel", "icube-ai")
         .header("x-app-id", TRAE_APP_ID)
         .header("x-app-version", "default")
         .header("x-app-version-code", ide_version_code())
@@ -1956,7 +1969,8 @@ async fn send_llm_chat(
             format!("04-{}-{}-01", &trace_id[3..35], uuid_like()),
         )
         .header("x-tt-trace-id", &trace_id)
-        .header("x-request-id", format!("req_{}", uuid_like()))
+        .header("x-request-id", &request_id)
+        .header("x-trae-request-id", &request_id)
         .body(body.to_vec())
         .send()
         .await

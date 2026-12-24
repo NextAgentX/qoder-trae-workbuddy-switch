@@ -203,6 +203,8 @@ enum Behavior {
     Normal,
     /// 连接期直接 401，**响应体里没有**会话作废标记 ⇒ 浅冷却（可自愈）。
     Http401,
+    /// 连接期直接 403（凭据/权限被拒）⇒ 与裸 401 同族归 AuthRejected（issue #347 回归）。
+    Http403,
     /// 连接期直接 401，响应体带 `12153` ⇒ 真·会话作废（永久禁用）。
     Http401SessionDead,
     /// 连接期直接 429（限流）。
@@ -233,6 +235,7 @@ async fn mock_upstream(State(behavior): State<Behavior>, headers: HeaderMap) -> 
 
     match behavior {
         Behavior::Http401 => plain(StatusCode::UNAUTHORIZED, "unauthorized"),
+        Behavior::Http403 => plain(StatusCode::FORBIDDEN, "forbidden"),
         Behavior::Http401SessionDead => plain(
             StatusCode::UNAUTHORIZED,
             r#"{"code":12153,"message":"Offline user session not found"}"#,
@@ -335,6 +338,47 @@ async fn spawn_cache_probe() -> (String, CacheProbe) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind cache probe mock upstream");
+    let addr = listener.local_addr().expect("read mock address");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), probe)
+}
+
+/// 记录出站上游请求头（issue #347：对齐参考实现 agent-task 档的凭据/身份头）。
+#[derive(Clone, Default)]
+struct HeaderProbe {
+    headers: Arc<Mutex<Vec<HeaderMap>>>,
+}
+
+async fn header_probe_upstream(
+    State(probe): State<HeaderProbe>,
+    headers: HeaderMap,
+    _body: Bytes,
+) -> Response {
+    probe
+        .headers
+        .lock()
+        .expect("lock probe headers")
+        .push(headers);
+    let body = "id:1\nevent:output\ndata:{\"response\":\"ok\"}\n\n\
+               id:2\nevent:token_usage\ndata:{\"prompt_tokens\":11,\"completion_tokens\":22,\"total_tokens\":33}\n\n\
+               id:3\nevent:done\ndata:{\"finish_reason\":\"stop\"}\n\n";
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .body(Body::from(body))
+        .expect("build header probe response")
+}
+
+async fn spawn_header_probe() -> (String, HeaderProbe) {
+    let probe = HeaderProbe::default();
+    let app = axum::Router::new()
+        .route("/api/agent/v3/llm_utils_chat", post(header_probe_upstream))
+        .with_state(probe.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind header probe mock upstream");
     let addr = listener.local_addr().expect("read mock address");
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -670,6 +714,97 @@ async fn upstream_429_cools_the_account_without_disabling_it() {
         until > now && until < 9_999_999_999,
         "限流冷却时长不合理: {until}\n{file}"
     );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// issue #347：上游连接期直接 403 与裸 401 同族，归 `AuthRejected`；对外保留上游 403
+/// 终端态，不换号。风控落盘语义沿用 #343（403 仍由 `pause_account` 记终态暂停），
+/// 本用例只钉网关自身冷却文件的类别与浅冷却，不放宽任何风控语义。
+#[tokio::test]
+async fn upstream_403_is_auth_rejected_and_keeps_forbidden_status() {
+    let _guard = guard();
+    let home = isolated_home("denied-403", &[("uid-a", "jwt-a")]);
+    let (state, key) = gateway_for(Behavior::Http403).await;
+    let before = chrono::Utc::now().timestamp();
+
+    let response = router(state.clone())
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#,
+        ))
+        .await
+        .expect("路由调用");
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let file = cooldowns(&home);
+    let entry = &file["cooldowns"]["uid-a"];
+    assert_eq!(
+        entry["type"], "AuthRejected",
+        "裸 403 必须归 AuthRejected\n{file}"
+    );
+    let until = entry["until"].as_i64().expect("until 应为整数");
+    assert_ne!(
+        until, 9_999_999_999_i64,
+        "网关档裸 403 为浅冷却，不得写成永久\n{file}"
+    );
+    assert!(
+        until <= before + 120,
+        "浅冷却 ≈60s，实际 {until} vs {before}\n{file}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// issue #347：出站对话请求头必须对齐参考实现 agent-task 档的凭据/身份头——
+/// 标准 `Authorization: Cloud-IDE-JWT <jwt>` 与 `X-Ide-Token` 双通道，外加
+/// `x-uid` / `X-Cloudide-Token` / `x-plugin-channel` / `x-trae-request-id`；
+/// 且不再伪造与上游 URL 相同的 `Referer`。
+#[tokio::test]
+async fn outbound_chat_headers_carry_reference_auth_and_identity_headers() {
+    let _guard = guard();
+    let home = isolated_home("headers", &[("uid-a", "jwt-a")]);
+    let (base, probe) = spawn_header_probe().await;
+    let mut state = TraeGatewayState::new(TraeGatewayConfig::default());
+    state.upstream = base;
+    let key = ensure_api_key(&state.key_store).expect("隔离 home 应生成一把网关 Key");
+
+    let response = router(state)
+        .oneshot(chat_request(
+            Some(&key),
+            r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+        ))
+        .await
+        .expect("路由调用");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let headers = probe
+        .headers
+        .lock()
+        .expect("lock probe headers")
+        .first()
+        .expect("上游应收到一次请求")
+        .clone();
+    let get = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+
+    assert_eq!(get("authorization"), "Cloud-IDE-JWT jwt-a");
+    assert_eq!(get("x-ide-token"), "jwt-a");
+    assert_eq!(get("x-cloudide-token"), "jwt-a");
+    assert_eq!(get("x-uid"), "uid-a");
+    assert_eq!(get("x-plugin-channel"), "icube-ai");
+    assert!(!get("x-trae-request-id").is_empty());
+    assert_eq!(get("x-request-id"), get("x-trae-request-id"));
+    assert!(
+        get("user-agent").starts_with("Trae/"),
+        "UA 应对齐参考实现 `Trae/<version>`，实际 {}",
+        get("user-agent")
+    );
+    assert!(headers.get("referer").is_none(), "不应伪造 Referer");
     let _ = std::fs::remove_dir_all(&home);
 }
 
