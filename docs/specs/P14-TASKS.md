@@ -399,7 +399,7 @@ P13 的 **D37** 写：
 | 命令 | 路由 | 说明 |
 |:---|:---|:---|
 | `list_vscode_sessions` | `GET /api/vscode-sessions` | 只读枚举；`client` + `uid` **都必填** |
-| `copy_vscode_sessions` | `POST /api/vscode-sessions/copy` | 加法复制；body `{client, sourceUid, targetUid, items[]}` |
+| `copy_vscode_sessions` | `POST /api/vscode-sessions/copy` | 复制（issue #349 起幂等 + 内容判重：一致跳过 / 落后原地更新 / 分叉不复制；详见 [`SESSION-COPY-DEDUPE.md`](SESSION-COPY-DEDUPE.md)）；body `{client, sourceUid, targetUid, items[]}` |
 
 **三条设计决定（都写进注释）**
 
@@ -424,6 +424,8 @@ P13 的 **D37** 写：
 **★ 更正**：我上一轮写的「UI 入口 = 会话页的客户端 Tab（A4）」对**插件侧不成立**。
 原因是**实现时才看清的**：会话页的模型是**副本组**（有账本、可双向同步、有「谁落后 / 谁分叉」），
 而插件侧的复制是**一次性单向复制**（副本恒取新 id）⇒ **构不成可同步的副本组**。
+> ⚠️ issue #349 起，插件/IDE 复制已加幂等与内容判重（一致跳过 / 落后原地更新 / 分叉不复制），
+> 旧的「恒取新 id、纯加法」语义见 [`SESSION-COPY-DEDUPE.md`](SESSION-COPY-DEDUPE.md)。
 把它塞进 `SESSION_CLIENTS` 只会让会话页多出一个**永远空的组列表**（假客户端 Tab）。
 ⇒ 正确入口在**账号页**（对齐参考实现：插件/IDE 的会话复制随账号切换触发）。
 `demo-data.js` 里那句「将来有第二个客户端时**零改动**地出现」已就地更正。

@@ -784,6 +784,10 @@ export interface ExtSession {
   updatedAt: number;
   type: string;
   hasHistory: boolean;
+  /** ★ issue #349：同一逻辑对话在本账号下的副本数（折叠后 ≥1）；后端未返回时按 1。 */
+  replicaCount?: number;
+  /** ★ issue #349：该逻辑对话全部副本的目录占用字节数汇总。 */
+  sizeBytes?: number;
 }
 
 /** `list_vscode_sessions` 的返回。 */
@@ -819,10 +823,20 @@ export interface ExtCopyResponse {
     newId: string;
     /** 被改写的目标工作区索引的备份路径；目标原本没有索引时为 `null`。 */
     backup?: string | null;
+    /** 结果分类：`copied`（新增）/ `skipped`（已存在一致副本）/ `updated`（原地更新）/ `diverged`（分叉未复制）。 */
+    outcome?: "copied" | "skipped" | "updated" | "diverged";
   }>;
+  /** ★ issue #349：已存在一致副本、未新增的条目。 */
+  skipped?: ExtCopyResponse["copied"];
+  /** ★ issue #349：原地更新（保留目标 id）的条目。 */
+  updated?: ExtCopyResponse["copied"];
+  /** ★ issue #349：内容分叉、未自动复制的条目。 */
+  diverged?: ExtCopyResponse["copied"];
   errors: Array<{ workspaceHash: string; conversationId: string; error: string }>;
   copiedCount: number;
   failCount: number;
+  /** ★ issue #349：实际新增条数（与 `copied.length` 一致，便于文案使用）。 */
+  added?: number;
 }
 
 /**

@@ -72,8 +72,11 @@ export const zh = {
   "sessions.ext.noHistory": "无正文",
   "sessions.ext.target": "复制到",
   "sessions.ext.noTarget": "本区域没有其它账号可作为目标。",
-  "sessions.ext.additiveNote": "副本会新建会话（新 id）—— 目标账号原有的会话一个字都不会被动。",
+  "sessions.ext.additiveNote": "已存在一致副本的对话会自动跳过；内容分叉的对话不会被覆盖。历史重复副本可在「关联会话」里合并清理。",
   "sessions.ext.copy": "复制 {count} 个会话到 {target}",
+  /* ★ issue #349：确认前的去重汇总 —— N 条底层副本 / M 个去重对话 / 约 X 体积。 */
+  "sessions.ext.dedupSummary": "将复制 {replicas} 条 · 来自 {groups} 个去重对话 · 约 {size}",
+  "sessions.ext.replicas": "×{count} 份副本",
   /* ★ issue #86：CodeBuddy IDE 的长期记忆可以跟着会话一起搬（加法、只碰正文）。 */
   "sessions.ext.mergeMemory": "同时合并长期记忆",
   "sessions.ext.mergeMemoryHint": "（加法、不覆盖；只在 CodeBuddy IDE 有）",

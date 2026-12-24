@@ -29,6 +29,14 @@ function accountLabel(account: AccountMeta): string {
   return displayText(account.nickname) ?? displayText(account.email) ?? account.id;
 }
 
+/** 字节数 → 人类可读体积（issue #349 去重汇总用）。 */
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0";
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
 /**
  * P14 S4a · 插件侧「复制会话」抽屉（VS Code 插件 / CodeBuddy IDE）。
  *
@@ -116,8 +124,9 @@ export function ExtSessionDrawer({
     try {
       const res = await listExtSessions(client, sourceUid);
       setResponse(res);
-      // 默认**全选**：复制是加法（新 id、不覆盖）⇒ 默认带走全部是安全且省事的。
-      setPicked(new Set(res.sessions.map((session) => session.id)));
+      // ★ issue #349：默认一条都不勾选。复制是写操作，必须由用户显式选择；
+      // 旧的默认全选叠加重复复制，是「同一对话被复制出几十上百份」的诱因之一。
+      setPicked(new Set());
       // 预选目标（见 `initialTargetId`）；没有预选值时才回落第一个候选。
       const preferred = initialTargetId
         ? usableTargets.find((item) => item.id === initialTargetId)
@@ -138,6 +147,11 @@ export function ExtSessionDrawer({
   const sessions: ExtSession[] = response?.sessions ?? [];
   const target = usableTargets.find((item) => item.id === targetId) ?? null;
   const allPicked = sessions.length > 0 && picked.size === sessions.length;
+
+  /* ★ issue #349：去重汇总 —— 选中的是逻辑对话（折叠后的一行），N 条底层副本、M 个对话、总体积。 */
+  const pickedSessions = sessions.filter((session) => picked.has(session.id));
+  const pickedReplicas = pickedSessions.reduce((total, session) => total + (session.replicaCount ?? 1), 0);
+  const pickedBytes = pickedSessions.reduce((total, session) => total + (session.sizeBytes ?? 0), 0);
 
   /**
    * ★ issue #86：是否同时合并**长期记忆**。
@@ -302,7 +316,14 @@ export function ExtSessionDrawer({
                         }
                       />
                       <span className="min-w-0 flex-1">
-                        <b className="block truncate text-[12.5px] font-medium">{session.title}</b>
+                        <b className="flex items-center gap-1.5 truncate text-[12.5px] font-medium">
+                          <span className="truncate">{session.title}</span>
+                          {session.replicaCount && session.replicaCount > 1 ? (
+                            <Badge variant="secondary" className="shrink-0 text-[10px]">
+                              {t("sessions.ext.replicas", { count: session.replicaCount })}
+                            </Badge>
+                          ) : null}
+                        </b>
                         <i className="block truncate font-mono text-[11px] not-italic text-muted-foreground/70">
                           {session.workspaceHash}
                           {session.hasHistory ? "" : ` · ${t("sessions.ext.noHistory")}`}
@@ -357,6 +378,16 @@ export function ExtSessionDrawer({
                     </span>
                   </span>
                 </label>
+              ) : null}
+
+              {pickedSessions.length > 0 ? (
+                <p className="mt-2.5 text-[11.5px] text-muted-foreground" data-ext-dedup-summary>
+                  {t("sessions.ext.dedupSummary", {
+                    replicas: pickedReplicas,
+                    groups: pickedSessions.length,
+                    size: formatSize(pickedBytes),
+                  })}
+                </p>
               ) : null}
 
               <Button

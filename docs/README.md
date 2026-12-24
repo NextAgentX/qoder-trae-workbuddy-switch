@@ -106,6 +106,7 @@
 | [`P13-REFERENCE-PARITY.md`](specs/P13-REFERENCE-PARITY.md) | 参考实现对齐：把可纳入的能力排进期次 |
 | [`P14-TASKS.md`](specs/P14-TASKS.md) | 会话跨客户端 + 关联表升级（取证版任务拆分） |
 | [`P15-SPIKE-RESULTS.md`](specs/P15-SPIKE-RESULTS.md) | 外部 Agent 会话监听 spike 结论（S1–S4 已落地） |
+| [`SESSION-COPY-DEDUPE.md`](specs/SESSION-COPY-DEDUPE.md) | 会话复制幂等 / 内容判重 / 列表折叠 / 重复副本合并（issue #349） | 现行 · 2026-12-24 |
 
 ### 产品线与平台
 
