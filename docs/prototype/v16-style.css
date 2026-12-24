@@ -1,0 +1,140 @@
+/* ===== v16 层：额度页 3 tab 信息架构（docs/specs/QUOTA-PAGE-REDESIGN-2026-12.md）=====
+ *
+ * 与发货实现同名同构的样式（src/v4/features/usage/quota-redesign.css）：
+ *   账本覆盖条 .qcov*   tab 头 KPI 小签 .qkpi-*   网关流水账本 .qgw*   独立账本明细 .qext*
+ *   以及 v16 原型内部的布局辅助类 .q16-*（仅原型用）。
+ * 颜色 / 圆角 / 间距全部走 v15 既有主题变量，不新增主题。
+ */
+
+/* ---------- 额度页 3 tab 主体 ---------- */
+#view .q16-tabs { margin-top: 2px; }
+#view .quota-body { animation: q16-body-in .18s ease both; }
+@keyframes q16-body-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* ---------- 账本覆盖条（QuotaCoverageBar） ---------- */
+.qcov { border: 1px solid var(--border); background: var(--card); border-radius: 12px; padding: 8px 12px; margin: 0 0 12px; box-shadow: var(--shadow-sm); }
+.qcov-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.qcov-who { font-size: 12px; color: var(--muted-fg); }
+.qcov-who b { color: var(--foreground); font-weight: 640; }
+.qcov-label { font-size: 11px; color: var(--muted-fg); }
+.qcov-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.qcov-chip { height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--card-2); font-size: 11.5px; color: var(--foreground); cursor: pointer; white-space: nowrap; }
+.qcov-chip:hover { background: var(--accent, var(--card-2)); }
+.qcov-chip.off { opacity: .55; border-style: dashed; }
+.qcov-chip.on { border-color: var(--primary); color: var(--primary); background: color-mix(in oklch, var(--primary) 10%, transparent); font-weight: 620; }
+.qcov-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.qcov-none { font-size: 11.5px; color: var(--warning, #b54708); }
+.qcov-note { font-size: 11.5px; color: var(--muted-fg); }
+.qcov-asof { white-space: nowrap; }
+.qcov-detail { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.qcov-detail-note { color: var(--muted-fg); }
+
+/* ---------- tab 头 KPI（QuotaTabKpis）：账本小签 + 单位 + 截至 ---------- */
+.qkpi-strip.qkpi-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.qkpi-strip.qkpi-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.kpi .qkpi-label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--muted-fg); }
+.kpi .qkpi-ledger { display: inline-flex; align-items: center; height: 16px; padding: 0 5px; border-radius: 4px; font-size: 9.5px; font-weight: 640; letter-spacing: .02em; color: var(--primary); background: color-mix(in oklch, var(--primary) 12%, transparent); white-space: nowrap; }
+/* 基础层 .kpi span{display:block} 会把值 / 单位竖排，这里显式改回 inline 并禁止折行（「2,480 积分」一行） */
+.kpi b .qkpi-value { display: inline; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kpi b .qkpi-unit { display: inline; margin-left: 4px; font-size: 12px; font-weight: 520; color: var(--muted-fg); white-space: nowrap; }
+.kpi small .qkpi-sub { display: inline; }
+.kpi small .qkpi-asof { display: inline; color: var(--muted-fg); white-space: nowrap; }
+
+/* ---------- 额度 tab 布局 ---------- */
+.q16-2col { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+@media (max-width: 1100px) { .q16-2col { grid-template-columns: minmax(0, 1fr); } }
+.q16-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.q16-info { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--muted-fg); margin-bottom: 10px; }
+.q16-banner { border: 1px solid var(--border); border-radius: 10px; background: var(--card-2); padding: 9px 12px; font-size: 12px; color: var(--foreground); display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }
+.q16-banner b { font-weight: 640; }
+
+/* 14 天积分柱图（WB 积分账本） */
+.q16-chart { display: flex; align-items: flex-end; gap: 5px; height: 128px; padding: 4px 2px 0; }
+.q16-bar-col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; min-width: 0; height: 100%; }
+.q16-bar { width: 100%; max-width: 26px; border-radius: 5px 5px 2px 2px; background: color-mix(in oklch, var(--primary) 62%, transparent); }
+.q16-bar.today { background: var(--primary); }
+.q16-bar.missing { height: 3px !important; background: repeating-linear-gradient(90deg, var(--border) 0 3px, transparent 3px 6px); }
+.q16-bar-lbl { font-size: 9.5px; color: var(--muted-fg); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.q16-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--muted-fg); margin-top: 6px; }
+.q16-legend i { display: inline-block; width: 10px; height: 8px; border-radius: 2px; background: color-mix(in oklch, var(--primary) 62%, transparent); margin-right: 4px; vertical-align: -1px; }
+.q16-legend i.today { background: var(--primary); }
+.q16-legend i.missing { background: repeating-linear-gradient(90deg, var(--border) 0 3px, transparent 3px 6px); }
+.q16-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.q16-metric { border: 1px solid var(--border); border-radius: 10px; background: var(--card-2); padding: 8px 10px; min-width: 0; }
+.q16-metric b { display: block; font-size: 14px; font-weight: 680; font-variant-numeric: tabular-nums; }
+.q16-metric small { display: block; font-size: 10.5px; color: var(--muted-fg); margin-top: 2px; }
+
+/* 今日处方 / 到期日历 / 对账折叠 */
+.q16-rx-item { display: flex; gap: 10px; padding: 9px 0; border-top: 1px dashed var(--border); }
+.q16-rx-item:first-of-type { border-top: 0; }
+.q16-rx-ico { width: 28px; height: 28px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: color-mix(in oklch, var(--warning, #b54708) 14%, transparent); color: var(--warning, #b54708); font-size: 12px; font-weight: 700; }
+.q16-rx-ico.ok { background: color-mix(in oklch, var(--success) 14%, transparent); color: var(--success); }
+.q16-rx-main { flex: 1; min-width: 0; }
+.q16-rx-title { font-size: 12.5px; font-weight: 620; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.q16-rx-desc { font-size: 11.5px; color: var(--muted-fg); margin-top: 3px; }
+.q16-rx-more { margin-top: 6px; }
+.q16-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.q16-cal-day { border: 1px solid var(--border); border-radius: 10px; padding: 7px 8px; min-height: 62px; background: var(--card-2); min-width: 0; }
+.q16-cal-day.today { border-color: var(--primary); }
+.q16-cal-day .d { display: flex; flex-direction: column; gap: 1px; font-size: 11px; }
+.q16-cal-day .d span { font-size: 9.5px; color: var(--muted-fg); }
+.q16-cal-ev { display: block; font-size: 10px; line-height: 1.35; margin-top: 4px; padding: 2px 4px; border-radius: 5px; background: color-mix(in oklch, var(--warning, #b54708) 12%, transparent); color: var(--warning, #b54708); overflow: hidden; text-overflow: ellipsis; }
+.q16-cal-ev.none { background: transparent; color: var(--muted-fg); padding-left: 0; }
+.q16-kv { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 5px 0; border-top: 1px dashed var(--border); }
+.q16-kv:first-child { border-top: 0; }
+.q16-kv span { color: var(--muted-fg); }
+.q16-kv b { font-variant-numeric: tabular-nums; text-align: right; }
+
+/* 独立账本汇总 / 明细（IndependentLedgerDetails） */
+.q16-ext-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px dashed var(--border); font-size: 12px; }
+.q16-ext-row:first-child { border-top: 0; }
+.q16-ext-row .grow { flex: 1; }
+.q16-ext-tile { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 700; color: #fff; flex-shrink: 0; }
+.qext-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+@media (max-width: 900px) { .qext-details { grid-template-columns: minmax(0, 1fr); } }
+.qext-card { border: 1px solid var(--border); border-radius: 10px; background: var(--card-2); padding: 10px 12px; min-width: 0; }
+.qext-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.qext-head h4 { margin: 0; font-size: 13px; font-weight: 640; }
+.qext-head .tiny { color: var(--muted-fg); }
+.qext-spark { display: block; width: 100%; height: 44px; color: var(--primary); margin: 2px 0 6px; }
+.qext-spark svg { width: 100%; height: 100%; display: block; }
+.qext-trend-meta { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; font-size: 12px; margin-bottom: 2px; }
+.qext-trend-meta b { font-variant-numeric: tabular-nums; }
+.qext-up { color: var(--success); font-weight: 640; }
+.qext-down { color: var(--danger, #d92d20); font-weight: 640; }
+.qext-tbl th, .qext-tbl td { padding: 4px 6px; font-size: 12px; }
+
+/* 网关流水账本（QuotaGatewayLedger） */
+.qgw-list { display: flex; flex-direction: column; gap: 10px; }
+.qgw { padding: 12px 14px; }
+.qgw-badge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; border: 1px dashed var(--border); font-size: 11px; color: var(--muted-fg); white-space: nowrap; }
+.qgw-strip { margin: 8px 0 10px; gap: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.qgw-strip .kpi { padding: 8px 10px; }
+.qgw-strip .kpi b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.qgw-days { display: flex; flex-direction: column; gap: 4px; }
+.qgw-day { display: grid; grid-template-columns: 44px minmax(60px, 1fr) 64px 112px; align-items: center; gap: 8px; font-size: 12px; }
+.qgw-day-key { color: var(--muted-fg); font-variant-numeric: tabular-nums; }
+.qgw-bar { height: 8px; border-radius: 999px; background: var(--card-2, var(--muted, #e5e7eb)); overflow: hidden; }
+.qgw-bar i { display: block; height: 100%; border-radius: 999px; background: color-mix(in oklch, var(--primary) 65%, transparent); }
+.qgw-day-val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.qgw-day-req { color: var(--muted-fg); text-align: right; white-space: nowrap; }
+.qgw-foot { margin-top: 8px; color: var(--muted-fg); }
+.qgw-fold { margin-top: 12px; }
+
+/* 账期与成本预估卡（QuotaPeriodCard） */
+.q16-period-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.q16-period-settings { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+.q16-period-settings label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted-fg); }
+.q16-period-settings select { height: 30px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--foreground); padding: 0 8px; font-size: 12px; }
+
+/* 成本 tab：订阅台账行 / 模型定价入口 */
+.q16-sub-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px dashed var(--border); }
+.q16-sub-row:first-child { border-top: 0; }
+.q16-sub-tile { width: 30px; height: 30px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: #fff; flex-shrink: 0; }
+.q16-sub-main { flex: 1; min-width: 0; }
+.q16-sub-title { font-size: 12.5px; font-weight: 640; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.q16-sub-desc { font-size: 11.5px; color: var(--muted-fg); margin-top: 2px; }
+.q16-util { height: 4px; border-radius: 999px; background: var(--card-2); margin-top: 5px; overflow: hidden; max-width: 260px; }
+.q16-util i { display: block; height: 100%; border-radius: 999px; background: color-mix(in oklch, var(--primary) 65%, transparent); }
+.q16-sub-right { text-align: right; flex-shrink: 0; font-size: 11.5px; }
+.q16-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

@@ -22,6 +22,10 @@ const apiMocks = vi.hoisted(() => ({
   getCreditStatistics: vi.fn(),
   getQuotaForecast: vi.fn(),
   getV4Policies: vi.fn(),
+  getGatewayUsageDim: vi.fn(),
+  getTraeGatewayUsageDim: vi.fn(),
+  getQoderGatewayUsageDim: vi.fn(),
+  getExternalGatewayUsage: vi.fn(),
 }));
 
 vi.mock("@/lib/api", async () => {
@@ -187,12 +191,35 @@ async function clickTab(id: "quota" | "usage" | "cost") {
   });
 }
 
+const EMPTY_GATEWAY_DIM = { date: "2026-12-25", retentionDays: 30, days: [] };
+
+function gatewayDimDay(key: string, total: number, patch: Record<string, unknown> = {}) {
+  return {
+    key,
+    truncated: false,
+    partial: false,
+    models: [
+      { input: Math.floor(total / 2), output: total - Math.floor(total / 2), total, requests: 1, failed: 0, credit: 0.5 },
+    ],
+    accounts: [],
+    endpoints: [],
+    keys: [],
+    keysPartial: false,
+    ...patch,
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   accountsMocks.useV4AccountsShared.mockReturnValue({ accounts: ACCOUNTS, loading: false, reload: vi.fn() });
   apiMocks.getCreditStatistics.mockResolvedValue(CREDIT_STATS);
   apiMocks.getQuotaForecast.mockResolvedValue(FORECAST);
   apiMocks.getV4Policies.mockResolvedValue({ policies: POLICIES });
+  apiMocks.getGatewayUsageDim.mockResolvedValue(EMPTY_GATEWAY_DIM);
+  apiMocks.getTraeGatewayUsageDim.mockResolvedValue(EMPTY_GATEWAY_DIM);
+  apiMocks.getQoderGatewayUsageDim.mockResolvedValue(EMPTY_GATEWAY_DIM);
+  apiMocks.getExternalGatewayUsage.mockResolvedValue({ data: [] });
   useV4Store.setState({ quotaTab: "quota", qPriority: false, anno: false });
   useAgentPluginStore.setState({ enabled: defaultAgentEnabled(), quotaAgent: "all" });
 });
@@ -423,5 +450,162 @@ describe("QuotaPage 重设计 · 成本 tab", () => {
     await selectAgent("trae");
     await waitFor(() => expect(q('[data-role="quota-tab-body"]')?.getAttribute("data-tab")).toBe("cost"));
     expect(qa('[data-role="quota-tab-kpi"]').length).toBe(3);
+  });
+});
+
+describe("QuotaPage 重设计 · P2 增强", () => {
+  it("选 WorkBuddy：用量 tab 下方的网关流水账本合并 cn + global；只含落库日、缺日不补点", async () => {
+    apiMocks.getGatewayUsageDim.mockImplementation((region: string) =>
+      Promise.resolve(
+        region === "cn"
+          ? {
+              date: "2026-12-25",
+              retentionDays: 30,
+              days: [
+                {
+                  key: "2026-12-24",
+                  truncated: false,
+                  partial: false,
+                  models: [{ input: 400, output: 600, total: 1000, requests: 4, failed: 1, credit: 1.5 }],
+                  accounts: [],
+                  endpoints: [],
+                  keys: [],
+                  keysPartial: false,
+                },
+              ],
+            }
+          : {
+              date: "2026-12-25",
+              retentionDays: 30,
+              days: [gatewayDimDay("2026-12-24", 500), gatewayDimDay("2026-12-25", 200)],
+            },
+      ),
+    );
+    renderPage();
+    await selectAgent("workbuddy");
+    await clickTab("usage");
+    await waitFor(() => expect(q('[data-role="quota-gateway-ledger-kpis"]')).toBeTruthy());
+    const source = q('[data-role="quota-gateway-ledger-source"]')!;
+    expect(source.getAttribute("data-platform")).toBe("workbuddy");
+    expect(q('[data-role="quota-gateway-ledger"]')?.getAttribute("data-agent")).toBe("workbuddy");
+    // cn(12-24: 1000/4次/失败1) + global(12-24: 500/1次, 12-25: 200/1次)
+    expect(q('[data-role="quota-gateway-ledger-kpis"] [data-kpi="gateway-requests"]')?.textContent).toContain("6");
+    expect(q('[data-role="quota-gateway-ledger-kpis"] [data-kpi="gateway-tokens"]')?.textContent).toContain("1700");
+    expect(q('[data-role="quota-gateway-ledger-kpis"] [data-kpi="gateway-failed"]')?.textContent).toContain("1");
+    // 14 天窗口内只落了 2 天：只渲染 2 行，缺日不补 0
+    const dayKeys = qa('[data-role="quota-gateway-ledger-days"] .qgw-day').map((el) => el.getAttribute("data-day"));
+    expect(dayKeys).toEqual(["2026-12-24", "2026-12-25"]);
+    expect(q('[data-role="quota-gateway-ledger-kpis"]')?.textContent).toContain("覆盖 2/14 天");
+    expect(q('[data-role="quota-gateway-ledger-foot"]')?.textContent).toContain("最近落库 2026-12-25");
+    expect(q('[data-role="quota-gateway-ledger-foot"]')?.textContent).toContain("缺日 = 未记录");
+  });
+
+  it("选 Trae：网关流水账本走 getTraeGatewayUsageDim('all')；近 14 天无落库给空态（不是 0 值）", async () => {
+    renderPage();
+    await selectAgent("trae");
+    await clickTab("usage");
+    await waitFor(() => expect(q('[data-role="quota-gateway-ledger-source"][data-platform="trae"]')).toBeTruthy());
+    expect(apiMocks.getTraeGatewayUsageDim).toHaveBeenCalledWith("all");
+    await waitFor(() => expect(q('[data-role="quota-gateway-ledger-empty"]')).toBeTruthy());
+    expect(q('[data-role="quota-gateway-ledger-empty"]')?.textContent).toContain("缺日 = 未记录，不是 0");
+    expect(q('[data-role="quota-gateway-ledger-kpis"]')).toBeNull();
+  });
+
+  it("全部 Agent：网关流水账本折叠在用量 tab 底部（默认不发请求）；展开后三平台各一张卡", async () => {
+    apiMocks.getGatewayUsageDim.mockResolvedValue({
+      date: "2026-12-25",
+      retentionDays: 30,
+      days: [gatewayDimDay("2026-12-25", 300)],
+    });
+    apiMocks.getTraeGatewayUsageDim.mockResolvedValue({
+      date: "2026-12-25",
+      retentionDays: 30,
+      days: [gatewayDimDay("2026-12-24", 120)],
+    });
+    apiMocks.getQoderGatewayUsageDim.mockResolvedValue(EMPTY_GATEWAY_DIM);
+    renderPage();
+    await clickTab("usage");
+    await waitFor(() => expect(q('[data-role="quota-gateway-ledger-fold"]')).toBeTruthy());
+    expect(q('[data-role="quota-gateway-ledger"]')).toBeNull();
+    expect(apiMocks.getTraeGatewayUsageDim).not.toHaveBeenCalled();
+
+    await act(async () => fireEvent.click(q('[data-role="quota-gateway-ledger-toggle"]')!));
+    await waitFor(() => expect(qa('[data-role="quota-gateway-ledger-source"]').length).toBe(3));
+    expect(apiMocks.getTraeGatewayUsageDim).toHaveBeenCalledWith("all");
+    expect(apiMocks.getQoderGatewayUsageDim).toHaveBeenCalled();
+    const platforms = qa('[data-role="quota-gateway-ledger-source"]').map((el) => el.getAttribute("data-platform"));
+    expect(platforms).toEqual(["workbuddy", "trae", "qoder"]);
+    // 三平台各自成卡，不跨平台合并成一个数
+    await waitFor(() => expect(qa('[data-role="quota-gateway-ledger-kpis"]').length).toBe(2));
+    expect(q('[data-role="quota-gateway-ledger-empty"]')).toBeTruthy();
+  });
+
+  it("选豆包：额度 tab 单账本卡出现「余额趋势 + 最近请求」；刷新余额自动记录采样（首次只有 1 点，不画假折线）", async () => {
+    accountsMocks.useV4AccountsShared.mockReturnValue({
+      accounts: ACCOUNTS.map((a) =>
+        a.scope === "doubao-cn"
+          ? account({ ...(a as unknown as Record<string, unknown>), raw: { id: "d1", remaining: 88, unit: "积分", updatedAt: T0 } })
+          : a,
+      ),
+      loading: false,
+      reload: vi.fn(),
+    });
+    apiMocks.getExternalGatewayUsage.mockResolvedValue({
+      data: [
+        { id: "q1", protocol: "openai", model: "doubao-pro", status: 200, inputTokens: 100, outputTokens: 200, completedAt: T0 },
+        { id: "q2", protocol: "openai", model: "doubao-lite", status: 500, totalTokens: 50, completedAt: T0 - 1000 },
+      ],
+    });
+    renderPage();
+    await selectAgent("doubao");
+    await waitFor(() => expect(q('[data-role="quota-independent-details"]')).toBeTruthy());
+    expect(q('[data-role="quota-independent-details"]')?.getAttribute("data-provider")).toBe("doubao");
+
+    // 采样落盘（余额趋势下次刷新即可出点）
+    const stored = JSON.parse(localStorage.getItem("workbuddy.external-platforms.balance-samples.v1") ?? "{}");
+    expect(stored.doubao).toHaveLength(1);
+    expect(stored.doubao[0]).toMatchObject({ accountId: "d1", remaining: 88, sampledAt: T0 });
+    expect(q('[data-role="quota-independent-trend-empty"]')?.textContent).toContain("1/2");
+    expect(q('[data-role="quota-independent-spark"]')).toBeNull();
+
+    // 最近请求：按 completedAt 倒序；Token 优先 totalTokens，否则 input+output
+    await waitFor(() => expect(qa('[data-role="quota-independent-request-row"]').length).toBe(2));
+    expect(apiMocks.getExternalGatewayUsage).toHaveBeenCalledWith("doubao");
+    const rows = qa('[data-role="quota-independent-request-row"]');
+    expect(rows[0].textContent).toContain("doubao-pro");
+    expect(rows[0].textContent).toContain("300");
+    expect(rows[1].textContent).toContain("doubao-lite");
+    expect(rows[1].textContent).toContain("50");
+    expect(rows[1].querySelector(".chip")?.textContent).toBe("500");
+    expect(q('[data-role="quota-independent-requests"]')?.textContent).toContain("共 2 条 · 失败 1");
+  });
+
+  it("选豆包：本地已有多次余额采样时，单账本卡画出余额趋势（最早 / 最新 / 变化）", async () => {
+    localStorage.setItem(
+      "workbuddy.external-platforms.balance-samples.v1",
+      JSON.stringify({
+        doubao: [
+          { accountId: "d1", name: "豆包A", remaining: 12, sampledAt: T0 - 2 * DAY },
+          { accountId: "d1", name: "豆包A", remaining: 10, sampledAt: T0 - DAY },
+          { accountId: "d1", name: "豆包A", remaining: 8, sampledAt: T0 },
+        ],
+      }),
+    );
+    renderPage();
+    await selectAgent("doubao");
+    await waitFor(() => expect(q('[data-role="quota-independent-spark"]')).toBeTruthy());
+    const meta = q('[data-role="quota-independent-trend-meta"]')?.textContent ?? "";
+    expect(meta).toContain("最早 12");
+    expect(meta).toContain("最新 8");
+    expect(q('[data-role="quota-independent-trend-delta"]')?.textContent).toContain("-4");
+    expect(q('[data-role="quota-independent-trend-delta"]')?.textContent).toContain("-33.3%");
+    expect(q('[data-role="quota-independent-trend-empty"]')).toBeNull();
+  });
+
+  it("独立账本明细只在选中具体独立账本时出现；全部 Agent 的独立账本汇总卡不带明细", async () => {
+    renderPage();
+    await waitFor(() => expect(q('[data-role="independent-ledger-card"][data-agent="all"]')).toBeTruthy());
+    expect(q('[data-role="quota-independent-details"]')).toBeNull();
+    expect(apiMocks.getExternalGatewayUsage).not.toHaveBeenCalled();
   });
 });

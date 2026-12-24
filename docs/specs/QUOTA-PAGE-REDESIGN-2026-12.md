@@ -1,6 +1,6 @@
 # 额度页重新设计：信息架构 + 数据口径
 
-> 状态：**已落地（P0 + P1，2026-12-25）** —— 按 §7 推荐拍板（Q1–Q6 全采纳），落地范围与偏差见 §8「实施记录」。**验稿原型**：`docs/prototype/quota-page-redesign.html`（交互验稿，JSDOM 验收 21 项全过：`docs/prototype/verify-quota-page-redesign.cjs`；生成脚本 `docs/prototype/build-quota-page-redesign.cjs`）。正式迭代原型 `iteration-2026-12-v16` 未同步（仅代码落地）。
+> 状态：**已落地（P0 + P1 + P2，2026-12-25）** —— 按 §7 推荐拍板（Q1–Q6 全采纳），落地范围与偏差见 §8「实施记录」（P0+P1 → §8.1–8.4；P2 三项 + 原型 v16 同步 → §8.5）。**验稿原型**：`docs/prototype/quota-page-redesign.html`（交互验稿，JSDOM 验收 21 项全过：`docs/prototype/verify-quota-page-redesign.cjs`；生成脚本 `docs/prototype/build-quota-page-redesign.cjs`）。**正式迭代原型已同步**：`docs/prototype/iteration-2026-12-v16.html`（3 tab 额度页，JSDOM 验收 17 项全过：`docs/prototype/verify-iteration-2026-12-v16.cjs`；规格 `docs/specs/PROTOTYPE-V16-2026-12.md`）。
 > 范围：`src/v4/pages/QuotaPage.tsx` 与 `src/v4/features/usage/*`（含 `cc/`）。
 > 关联：`docs/specs/USAGE-GATEWAY-UI-REDESIGN.md`（「一个数字只属于一本账」原则）、`docs/specs/ITERATION-2026-12-FUNCTIONAL-LOGIC.md` §4.3、`docs/specs/PROTOTYPE-V12-2026-12.md`、`docs/prototype/iteration-2026-12-v15.html` 额度视图。
 
@@ -295,17 +295,17 @@ QuotaPage (src/v4/pages/QuotaPage.tsx)
 
 ### 验收清单（可逐条断言）
 
-- [ ] 页面不再出现 `quota-overview-mode`、`用量统计（cc-switch 新版）`、`旧版总览 / 余额对账`。
-- [ ] 页面只有一个 `usage_stats_sync` 入口；只会看到一套时间范围、一套应用筛选。
-- [ ] 页级 KPI 条 / 账期节奏 / 页底余额卡不再出现在 `quota-body` 之外；每个 tab 内 KPI 同账本、带单位、带截至时间。
-- [ ] 选「全部 Agent」→ 额度 tab 的「今日已用」带「WB 积分账本」chip 且单位是「积分」，不出现「全部 Agent 合计」字样。
-- [ ] 选 WorkBuddy → 用量 tab 顶部出现「网关流量不进入会话用量账本 → 看网关请求日志」说明，不显示 `"all"` 全量数据。
-- [ ] 选 Claude Code → 用量 tab 请求里 `appType=claude-code`，且界面没有 `claude` 死 chip。
-- [ ] 选 Trae → 额度 tab 无「WorkBuddy 账本」字样、无 WB 14 天积分图。
-- [ ] 同屏只有一个数字叫「本月…」；「本月预估成本」旁不再有「预计耗尽」。
-- [ ] 质量子页签：`totalRequests` 不等于两源之和；混合组不显示单一 `avgLatencyMs` / `estimatedCostUsd`。
-- [ ] 接口失败 → `—` + 原因；接口成功无消耗 → `0`；两者文案不同。
-- [ ] 任意 tab 切换、Agent 切换，页面不再有「选了 A 却显示 B 的数字」。
+- [x] 页面不再出现 `quota-overview-mode`、`用量统计（cc-switch 新版）`、`旧版总览 / 余额对账`。（旧仪表盘与 `overviewMode` 已删，退役清单见 §8.3）
+- [x] 页面只有一个 `usage_stats_sync` 入口；只会看到一套时间范围、一套应用筛选。（同步留在用量 tab 工具条，§8.2-1；16 个应用 chip 已删，应用范围跟随顶部 Agent 筛选）
+- [x] 页级 KPI 条 / 账期节奏 / 页底余额卡不再出现在 `quota-body` 之外；每个 tab 内 KPI 同账本、带单位、带截至时间。（`QuotaTabKpis`：账本小签 + 单位 + as-of，§8.1）
+- [x] 选「全部 Agent」→ 额度 tab 的「今日已用」带「WB 积分账本」chip 且单位是「积分」，不出现「全部 Agent 合计」字样。（落地为 4 KPI：可用积分 / 本周期已用 / 临期积分 / 下次到期，每张带「WB 积分」小签，单位「积分」；无「全部 Agent 合计」文案）
+- [x] 选 WorkBuddy → 用量 tab 顶部出现「网关流量不进入会话用量账本 → 看网关请求日志」说明，不显示 `"all"` 全量数据。（`QuotaUsageTab` credit / gateway 分支 notice + 「去网关请求日志」+ 网关流水账本，P2 后在下方直接看近 14 天流水，§8.5）
+- [x] 选 Claude Code → 用量 tab 请求里 `appType=claude-code`，且界面没有 `claude` 死 chip。（`UsageDashboard` 受控 `appType`，`KNOWN_APP_TYPES` 16 chip 已删，§8.1）
+- [x] 选 Trae → 额度 tab 无「WorkBuddy 账本」字样、无 WB 14 天积分图。（gateway 分支：账号池 4 KPI + 账号余额表 + 处方；`quota-credit-ledger` 只在 credit / all 渲染）
+- [x] 同屏只有一个数字叫「本月…」；「本月预估成本」旁不再有「预计耗尽」。（`QuotaPeriodCard` 改名「账期与成本预估」，删「预计耗尽 / 节奏徽标 / 进度条」，§8.1）
+- [x] 质量子页签：`totalRequests` 不等于两源之和；混合组不显示单一 `avgLatencyMs` / `estimatedCostUsd`。（`qualityRequestRange` 给区间 + `qual-split` 两源分列，`QualityLedgerPanel`）
+- [x] 接口失败 → `—` + 原因；接口成功无消耗 → `0`；两者文案不同。（`QuotaPageParts` / `QuotaGatewayLedger` / `IndependentLedgerDetails` 的 error 与 empty 分支分开）
+- [x] 任意 tab 切换、Agent 切换，页面不再有「选了 A 却显示 B 的数字」。（`QuotaPage.redesign.test.tsx` 24 用例 + 覆盖条按 Agent 重算；成本 tab 明确「不随顶部 Agent 筛选变化」）
 
 ---
 
@@ -322,7 +322,7 @@ QuotaPage (src/v4/pages/QuotaPage.tsx)
 
 ---
 
-## 8. 实施记录（2026-12-25 落地，P0 + P1）
+## 8. 实施记录（2026-12-25 落地，P0 + P1，同日续做 P2 + 原型 v16）
 
 按 §7 推荐全部采纳落地；只改前端（`src/v4/pages/QuotaPage.tsx`、`src/v4/features/usage/*`、`store.ts`、`page-help.ts`），后端 Rust 未动（复用既有 `get_credit_statistics` / `get_quota_forecast` / `get_v4_policies`）。
 
@@ -351,7 +351,7 @@ QuotaPage (src/v4/pages/QuotaPage.tsx)
 1. **「同步」按钮留在用量 tab 的 cc 工具条，不进页头**。方案 P1-14 写「单一同步入口（页头）」；实施保留在 `UsageDashboard` 页头（它刷新的就是会话用量账本，与其同屏），额度页 `PageHead` 的 actions 只放「仅本地统计」chip。理由：该同步只对会话用量账本生效，放页头会让额度 / 成本 tab 出现「同步什么」的歧义。入口仍只有一个。
 2. **WorkBuddy 的用量 tab 与 Trae / Qoder 同按「网关型」处理**。WorkBuddy 的 `kind` 是 `credit`（额度 tab 显示积分 KPI），但用量 tab 不显示空会话仪表盘，而是「网关流量不在会话用量账本 → 去网关请求日志」（`QuotaUsageTab` 对 `kind === "credit" || kind === "gateway"` 同分支）。
 3. **`store.quotaTab` 维持 `string` 且不持久化**；旧值 `calendar / overview / quality / subs` 仅由 `QuotaPage.normalizeQuotaTab` 在渲染时归一，不写迁移脚本。
-4. **P2 三项未做**（Q4 网关流水并入用量账本、独立账本余额趋势 / 请求明细、统一刷新令牌），留待二期。
+4. **P2 三项**（Q4 网关流水并入用量账本、独立账本余额趋势 / 请求明细、统一刷新令牌）在 P0+P1 落地时留待二期，**已于同日续做完成**（见 §8.5；其中 Q4 的落地方式是「分列只读、不并入会话用量成本」：网关流水账本在用量 tab 独立成卡，不进会话用量账本的 USD 合计）。
 
 ### 8.3 验证证据（2026-12-25）
 
@@ -362,8 +362,23 @@ QuotaPage (src/v4/pages/QuotaPage.tsx)
 - 门禁脚本：`check-docker` / `check-store-selectors` / `check-hooks-order` / `check-key-usage` / `check-cache-hit` / `check-credit-packs` / `check-gateway-url` / `check-npm-platforms` / `check-agent-sources` / `check-pages-base` / `check-prototype-behaviors` / `check-platforms` / `check-primary-buttons` 通过；3 个失败项均在本任务之外：`check-api-contract`（`agent-sessions` 的 `copy_text_to_clipboard` / `open_external` / `reveal_session_path` 未登记）、`check-drawer-registry`（`impact` 为既有 orphan 注册，HEAD 中即无额度相关打开点）、`check-scope-registry` B6（内置版本说明 v2026.12.241350 落后于 package version v2026.12.242302，需 `npm run notes:json`）。
 - 退役删除：旧源码 27 个（`UsageStatsTab` / `useUsageStatsData` / `UsageFilterBar` / `UsageKpiGrid` / `UsageTrendCard` / `UsageTrendChart` / `UsageLogTable` / `UsageStatTables` / `UsageOverviewStates` / `UsagePricingDrawer` / `UsageRequestDrawer` / `derive*` 4 个 / `usage-csv` / `usage-log-row` / `request-log-columns` / `RequestLogColumnsMenu` / `remembered-choice` / `usage.css` / `QuotaKpiStrip` / `QuotaCalendarPanel` / `QuotaCycleMeter` / `quota-kpi` / `quota-pace` / `ModelPriceOverridesCard`）与旧测试 17 个；保留 `balance-reconcile` / `format` / `quality-ledger` / `QualityLedgerPanel` / `subscriptions` / `SubscriptionsPanel.fix5/fix6` / `usage-events` / `useUsageRealtime.poll` 及其测试。
 
-### 8.4 待办
+### 8.4 待办与收尾（2026-12-25 晚更新：原 3 条待办已全部收口）
 
-- 未提交 git（仓库多会话共享工作树，提交时只取本任务相关 hunk）。
-- 正式迭代原型 `docs/prototype/iteration-2026-12-v16` 未同步本次 3 tab 结构；验稿原型 `quota-page-redesign.html` 保持原样。
-- P2 三项（见 §8.2-4）另立任务。
+- ~~未提交 git~~ → 已用独立 index + plumbing 提交（不 `git add -A`，不碰并行会话在途文件）：① P0+P1 → `eb3cf4de`「feat(usage): 额度页按 3 tab 信息架构重设计并统一账本口径」（64 文件：10 M + 20 A + 34 D）；② P2 + 原型 v16 + 文档 → 见本轮提交（`feat(usage): 额度页 P2 增强（网关流水账本 / 独立账本明细 / 统一刷新令牌）并同步迭代原型 v16`）。两次提交均**未 push**（等并行会话收口后统一推送）。
+- ~~正式迭代原型 `iteration-2026-12-v16` 未同步~~ → 已同步：`docs/prototype/iteration-2026-12-v16.html`（3 tab 额度页 + 账本覆盖条 + tab 头 KPI + 网关流水账本 + 独立账本明细），`verify-iteration-2026-12-v16.cjs` **17 项全过**；规格 `docs/specs/PROTOTYPE-V16-2026-12.md`。验稿原型 `quota-page-redesign.html` 保持原样（21 项仍全过）。
+- ~~P2 三项另立任务~~ → 已完成（§8.5）。
+- **遗留（不阻塞，已记录）**：`src/v4/features/usage/cc/useUsageData.ts` 的 P2-17 改动（`useUsageEventBridge` 改走令牌 + 共享传输）位于并行会话尚未提交的 untracked 目录 `src/v4/features/usage/cc/`，未随本轮提交入库；等该目录整体入库时一并带上（提交说明已注明）。
+- **遗留（验证范围）**：本轮 P2 只重跑相关子集（10 个测试文件 108 用例 + `tsc --noEmit` + `vite build`），未再跑全量 219 文件；合并 / 推送前由合并方统一跑一次全量 `vitest run` 与 `check:*` 门禁。
+- **遗留（v16 基线依赖）**：`build-iteration-2026-12-v16.cjs` 读取的 `iteration-2026-12-v15.html`（及其 v14 / v15 层文件）目前为并行会话的 untracked 产物；v16 提交包含生成好的 `iteration-2026-12-v16.html`，可独立打开与验收。
+
+### 8.5 P2 增强落地记录（2026-12-25，同日续做）
+
+| 方案条目 | 落地位置 |
+|:--|:--|
+| P2-15 网关流水并入用量账本（Q4：分列只读，不并入会话用量成本） | **`gateway-ledger.ts`**：`GATEWAY_LEDGER_WINDOW_DAYS = 14`；`gatewayLedgerSources(agentId)`（all → workbuddy / trae / qoder；workbuddy / trae / qoder → 各自；其余 []）、`sumGatewayDimDay`（取第一个非空的 models → accounts → endpoints → keys 求和）、`mergeGatewayDimList`（按日相加、date 取最大、retentionDays 取最大、truncated / partial 取或）、`shiftDayKey` / `gatewayWindowKeys(endKey, 14)`、`summarizeGatewayLedger`（只计窗口内落库日，给 recordedDays / totals / lastRecordedKey / truncatedDays / partialDays / retentionDays）、`barPercent`（>0 最小 2）、`loadGatewayDims` / `loadGatewayLedger`（WorkBuddy 国内 + 海外两区合并，两区全失败才抛「网关流水账本读取失败」；Trae `getTraeGatewayUsageDim("all")`；Qoder `getQoderGatewayUsageDim()`）、`formatGatewayCredit`（整数千分位、非整数最多 3 位小数）。**`QuotaGatewayLedger.tsx`**：每平台一张 `quota-gateway-ledger-source[data-platform]` 卡 —— 头「网关流水账本 · {name}」+ 徽标 `quota-gateway-ledger-badge`「只读 · 不进会话用量账本」；loading / error / empty（`quota-gateway-ledger-loading|error|empty`）三态；有数据时 4 KPI `quota-gateway-ledger-kpis`（`gateway-requests` 含「覆盖 N/14 天」/ `gateway-tokens` 输入输出 / `gateway-credit` 不折 USD / `gateway-failed` 成功率）+ `.qgw-days` 内 `.qgw-day[data-day]` 逐日落库日（被裁日标 ≥ 下界）+ 脚注 `quota-gateway-ledger-foot`「最近落库 · 账本保留 N 天 · 缺日 = 未记录，不是 0 · N 天日志被裁（≥ 为下界）」。**`QuotaUsageTab.tsx`**：credit / gateway 分支在原说明卡下直接渲染 `<QuotaGatewayLedger agentId={agent.id} />`；`kind === "all"` 分支在 `QuotaPeriodCard` 后加折叠 `quota-gateway-ledger-fold`（按钮 `quota-gateway-ledger-toggle`「查看 / 收起网关流水账本」，默认不请求、展开才挂 `<QuotaGatewayLedger agentId="all" />` 三平台 3 卡） |
+| P2-16 独立账本余额趋势 / 请求明细 | **`independent-ledger.ts`**：`INDEPENDENT_PROVIDERS`（doubao / loomy / raccoon）/ `independentProviderOf`、`BALANCE_TREND_MAX_POINTS = 30`、`buildBalanceTrend(samples, maxPoints)`（按 sampledAt 升序、同时间戳合并、按账号取最近已知余额累加、超长截尾）、`trendDelta`、`sparklinePolyline`、`formatBalanceNumber`、`INDEPENDENT_REQUEST_LIMIT = 8`、`requestTokens`（totalTokens 优先，否则 input + output，都没有 → null）、`summarizeIndependentRequests`（按 completedAt 倒序、total 计全部、failed = status ≥ 400、totalTokens 求和、ok = 200–399、空 model →「（未知模型）」）、`loadIndependentRequests`（`getExternalGatewayUsage(provider)`）。**`IndependentLedgerDetails.tsx`**：`quota-independent-trend` 余额趋势卡（≥2 点画 `<svg class="qext-spark" data-role="quota-independent-spark">` 折线 + `quota-independent-trend-meta` 最早 / 最新 + `quota-independent-trend-delta`（`qext-up` / `qext-down`）+ 覆盖账号数；<2 点 → `quota-independent-trend-empty`「余额采样不足（N/2）…」）+ `quota-independent-requests` 最近请求卡（头「共 N 条 · 失败 M」；loading / error / empty 三态；表 `quota-independent-requests-table` 列 时间 / 模型 / 状态 chip（ok · bad）/ Token（null → —）；行 `quota-independent-request-row`）。**`QuotaLedgerTab.tsx`**：`IndependentLedgerCard` 单账本分支在 note 后挂 `<IndependentLedgerDetails agentId={agent.id} unit=… />`（all 的 3 平台汇总卡不带明细）。**`useQuotaPageData.ts`**：`extBalances` 读取余额时为各 provider 调 `recordExternalBalanceSamples(provider, …)` 落本地采样（每次刷新余额多一个趋势点） |
+| P2-17 统一刷新令牌 + 节流 | **`usage-refresh-token.ts`**：`USAGE_REFRESH_THROTTLE_MS = 1000`；模块级 `token` / `lastEmitAt` / `trailingTimer` / `listeners`；`getUsageRefreshToken()` / `subscribeUsageRefreshToken(listener)` / `notifyUsageRefresh(now)`（首沿立即生效；窗口内合并成尾沿一次；已排期则丢弃）/ `retainUsageLogTransport()`（refcount 管理全页唯一一条 `subscribeUsageLogRecorded` 通道，全卸载才释放、释放函数幂等）/ `resetUsageRefreshTokenForTests()`。**`useUsageRealtime.ts`**：`useUsageLogRecorded` 改 `retainUsageLogTransport()` + `subscribeUsageRefreshToken(cbRef.current)`，保留 30s `USAGE_REALTIME_POLL_MS` 轮询与 `visibilitychange` 兜底。**`cc/useUsageData.ts`**：`useUsageEventBridge` 同改（不再各自直接 `subscribeUsageLogRecorded`；该文件位于并行会话 untracked 的 `cc/` 目录，未随本轮提交，见 §8.4） |
+| 样式 | `quota-redesign.css` 追加 `.qgw*`（网关流水账本）与 `.qext*`（独立账本明细）两段（`#v4-app` 前缀） |
+| 测试 | 新增 `__tests__/usage-refresh-token.test.tsx`（5 用例：多订阅方只开一条通道 / 全卸载才释放、paused 不占通道、一次事件各订阅方各触发一次、窗口内 5 条合并为首沿 + 尾沿两次、20 条风暴 ≤ 2 次、无订阅方 notify 不报错）、`__tests__/gateway-ledger.test.ts`（11 用例）、`__tests__/independent-ledger.test.ts`（11 用例）；`QuotaPage.redesign.test.tsx` 增 4 个网关 / 外部 API mock + `localStorage.clear()` + 「P2 增强」describe 6 用例（WorkBuddy cn+global 合并 6 请求 / 1700 Token / 覆盖 2/14 天只 2 行；Trae `getTraeGatewayUsageDim("all")` + 空态；all 折叠默认不请求、展开 3 平台 3 卡；豆包采样落盘 + 1 点不画折线 + 请求倒序 / 300 / 50 / 失败 1；豆包 3 采样点 最早 12 最新 8 → -4 / -33.3%；all 汇总卡不带明细）。合计 10 个相关测试文件 108 用例全过 |
+| 验证（2026-12-25） | `npx vitest run` 10 文件 → **10 passed / 108 tests passed**；`npx tsc --noEmit` → **0 error**；`npx vite build` → ✓ built in 14.87s（仅 chunk > 500KB 警告） |
+| 正式迭代原型 v16 | `docs/prototype/iteration-2026-12-v16.html`（**15,939 行 / 1,287 KB**，自包含；= v15 冻结基线 + 6 处版本锚点迁移 + 4 处 `quotaTab` 值锚点迁移（初始 `calendar → quota`、旧动作 `overview → usage` ×2、v9 守卫 ×2、v14 用量守卫 ×1）+ `<style id="v16-style">` + `<script id="v16-layer">`）：3 tab（额度 / 用量 / 成本，默认额度）+ 账本覆盖条（5 chip + 点开看数据源 / 覆盖 / 口径 / 单位 + 未命中去向）+ tab 头 KPI（账本小签 + 单位 + 截至）+ 额度 tab 四类分支（全部 / WB 积分 / 网关账号池 / 独立账本 / 接入型空态 / 无映射空态）+ 用量 tab（全部：v9 总览 + 账期与成本预估卡 + 底部折叠网关流水账本；网关平台：说明卡 + 内嵌网关流水账本；独立账本：提示回额度；无映射：空态）+ 成本 tab（3 KPI + 订阅台账 + 唯一定价入口 → v12 定价抽屉 + 汇率卡，不随 Agent 变）；`build-iteration-2026-12-v16.cjs` **幂等**（两次构建 SHA-256 一致 `B317EEAE…C536`）；`verify-iteration-2026-12-v16.cjs` **17 项全过**（V16-A…J：版本 / 3 tab 骨架 / 覆盖条随 Agent / KPI / 额度 tab 各分支 / 用量 tab 各分支 / 网关流水账本 / 独立账本明细 / 成本 tab 与定价抽屉 / tab 值归一 / v15 旧层回归 smoke / 20 Agent 口径模型）；另以无头 Chrome 截 6 个状态（全部额度 / 全部用量 / WorkBuddy 用量 / 豆包 / 成本 / Trae）走查，修 2 处：KPI 值 / 单位被基础层 `.kpi span{display:block}` 竖排 → 显式 inline + nowrap；独立账本趋势货币符号前置、卡头端口去重。规格见 `docs/specs/PROTOTYPE-V16-2026-12.md` |

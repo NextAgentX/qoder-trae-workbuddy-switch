@@ -11,6 +11,8 @@ import { useShallow } from "zustand/react/shallow";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import * as api from "@/lib/api";
+import type { ExternalCreditAccount } from "@/lib/api";
+import { recordExternalBalanceSamples } from "@/lib/external-platforms";
 import { useV4Store } from "../../store";
 import { useV4AccountsShared as useV4Accounts, type V4Account } from "../../useAccountsData";
 import { useV4Policies } from "../policies/useV4Policies";
@@ -24,6 +26,7 @@ import {
 import { accountCountForAgent, filterAccountsByAgent, resolveQuotaAgent } from "../plugins/agent-filter";
 import { readFinance, summarizeMonthlyCost } from "./subscriptions";
 import { shortDate } from "./QuotaPageParts";
+import { independentProviderOf } from "./independent-ledger";
 import { quotaLedgerKind } from "./quota-ledger";
 import {
   buildAccountKpis,
@@ -157,11 +160,32 @@ export function useQuotaPageData() {
   const coolingAccount = useMemo(() => quotaAccounts.find((a) => a.cooling), [quotaAccounts]);
 
   // 独立账本余额（豆包 / Loomy / 小浣熊）：从真实账号 raw.remaining 汇总。
+  // P2-16：顺手把这次看到的余额记进本地采样（按 accountId + updatedAt 去重、上限 5000 条），
+  // 让额度 tab 的「余额趋势」无需回到 legacy 外部平台页也能积累。
   const extBalances = useMemo(
     () =>
       AGENT_EXT_LEDGER_IDS.map((id) => {
         const meta = getAgentPlugin(id)!;
         const list = accounts.filter((a) => meta.accountScopes.includes(a.scope));
+        const provider = independentProviderOf(id);
+        if (provider && list.length > 0) {
+          recordExternalBalanceSamples(
+            provider,
+            list.map((a): ExternalCreditAccount => {
+              const raw = (a.raw ?? {}) as { id?: unknown; remaining?: unknown; updatedAt?: unknown };
+              return {
+                id: typeof raw.id === "string" && raw.id ? raw.id : a.ref,
+                provider,
+                name: a.name,
+                remaining: typeof raw.remaining === "number" && Number.isFinite(raw.remaining) ? raw.remaining : null,
+                dailyRemaining: null,
+                updatedAt:
+                  typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : null,
+                error: null,
+              };
+            }),
+          );
+        }
         const numbers = list
           .map((a) => (a.raw as { remaining?: unknown } | undefined)?.remaining)
           .filter((v): v is number => typeof v === "number" && Number.isFinite(v));

@@ -12,6 +12,7 @@ import type { V4Account } from "../../useAccountsData";
 import { AgentLogo } from "../plugins/AgentLogo";
 import type { AgentPlugin } from "../plugins/agent-plugins";
 import { BalanceReconcilePanel } from "./BalanceReconcilePanel";
+import { IndependentLedgerDetails } from "./IndependentLedgerDetails";
 import { QuotaTabKpis } from "./QuotaTabKpis";
 import { ClientAgentEmpty } from "./QuotaPageParts";
 import { CreditBars, fmtDate, fmtNum, formatExtBalance, type ExtBalanceItem } from "./QuotaPageParts";
@@ -277,6 +278,7 @@ export function IndependentLedgerCard({
         </div>
       </div>
       <div className="tiny" style={{ marginTop: 8 }}>{agent.note}</div>
+      <IndependentLedgerDetails agentId={agent.id} unit={b?.unit ?? ""} />
     </section>
   );
 }

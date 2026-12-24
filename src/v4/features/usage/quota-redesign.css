@@ -177,3 +177,95 @@
   transform: translateY(-2px);
   box-shadow: var(--shadow-md);
 }
+
+/* ── 网关流水账本（QuotaGatewayLedger，P2-15） ─────────────────────────── */
+#v4-app .qgw-list { display: flex; flex-direction: column; gap: 10px; }
+#v4-app .qgw { padding: 12px 14px; }
+#v4-app .qgw + .qgw { margin-top: 0; }
+#v4-app .qgw-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--border);
+  font-size: 11px;
+  color: var(--muted-fg);
+  white-space: nowrap;
+}
+#v4-app .qgw-strip { margin: 8px 0 10px; gap: 8px; }
+#v4-app .qgw-strip .kpi { padding: 8px 10px; }
+#v4-app .qgw-strip .kpi b { font-size: 18px; }
+#v4-app .qgw-days { display: flex; flex-direction: column; gap: 4px; }
+#v4-app .qgw-day {
+  display: grid;
+  grid-template-columns: 44px minmax(60px, 1fr) 64px 108px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+#v4-app .qgw-day-key { color: var(--muted-fg); font-variant-numeric: tabular-nums; }
+#v4-app .qgw-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--card-2, var(--muted));
+  overflow: hidden;
+}
+#v4-app .qgw-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--primary) 65%, transparent);
+}
+#v4-app .qgw-day-val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+#v4-app .qgw-day-req { color: var(--muted-fg); text-align: right; white-space: nowrap; }
+#v4-app .qgw-foot { margin-top: 8px; color: var(--muted-fg); }
+#v4-app .qgw-fold { margin-top: 12px; }
+
+/* ── 独立账本明细：余额趋势 + 最近请求（IndependentLedgerDetails，P2-16） ── */
+#v4-app .qext-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+@media (max-width: 900px) {
+  #v4-app .qext-details { grid-template-columns: minmax(0, 1fr); }
+}
+#v4-app .qext-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-2, var(--card));
+  padding: 10px 12px;
+  min-width: 0;
+}
+#v4-app .qext-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+#v4-app .qext-head h4 { margin: 0; font-size: 13px; font-weight: 640; }
+#v4-app .qext-head .tiny { color: var(--muted-fg); }
+#v4-app .qext-empty { padding: 6px 0; color: var(--muted-fg); }
+#v4-app .qext-spark {
+  display: block;
+  width: 100%;
+  height: 44px;
+  color: var(--primary);
+  margin: 2px 0 6px;
+}
+#v4-app .qext-trend-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+#v4-app .qext-trend-meta b { font-variant-numeric: tabular-nums; }
+#v4-app .qext-up { color: var(--success, var(--ok, var(--primary))); font-weight: 600; }
+#v4-app .qext-down { color: var(--danger, var(--destructive, var(--warning))); font-weight: 600; }
+#v4-app .qext-tbl th, #v4-app .qext-tbl td { padding: 4px 6px; font-size: 12px; }
+#v4-app .qext-tbl td.mono { font-variant-numeric: tabular-nums; white-space: nowrap; }

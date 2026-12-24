@@ -1,12 +1,16 @@
-// 用量记录实时刷新 hook：订阅 `usage-log-recorded`，新记录到达时触发回调。
+// 用量记录实时刷新 hook：消费「统一刷新令牌」，新记录到达时触发回调。
 //
-// 与具体数据获取解耦：useUsageStatsData / useQuotaPageData 传入「自增 tick」
-// 或直接 refetch，复用各自既有的竞态序号与 loading/error 状态，不另起轮询。
-// 订阅只在挂载时建立一次；回调通过 ref 持有最新闭包，避免重复订阅。
+// 与具体数据获取解耦：useQuotaPageData / QualityLedgerPanel / SubscriptionsPanel 传入
+// 「自增 tick」或直接 refetch，复用各自既有的竞态序号与 loading/error 状态，不另起轮询。
+// 事件通道全页只有一条（见 ./usage-refresh-token.ts），本 hook 只占一个引用计数并订阅令牌；
+// 回调通过 ref 持有最新闭包，避免重复订阅。
 
 import { useEffect, useRef } from "react";
 
-import { subscribeUsageLogRecorded } from "@/lib/api/usage-events";
+import {
+  retainUsageLogTransport,
+  subscribeUsageRefreshToken,
+} from "./usage-refresh-token";
 
 /**
  * 轮询兜底间隔（对齐 cc-switch `DEFAULT_REFETCH_INTERVAL_MS = 30000`）。
@@ -15,7 +19,7 @@ import { subscribeUsageLogRecorded } from "@/lib/api/usage-events";
 export const USAGE_REALTIME_POLL_MS = 30_000;
 
 /**
- * 订阅用量记录变更事件，并以 30s 轮询兜底；页面不可见时跳过轮询，恢复可见时立即补一次。
+ * 订阅用量记录变更（统一刷新令牌），并以 30s 轮询兜底；页面不可见时跳过轮询，恢复可见时立即补一次。
  * 回调通过 ref 持有最新闭包，避免重复订阅/重建定时器。
  *
  * `paused = true` 时暂停自动刷新：不订阅事件、不启动轮询（手动同步 / 切筛选仍可取数），
@@ -29,7 +33,8 @@ export function useUsageLogRecorded(onRecorded: () => void, enabled = true, paus
     if (!enabled || paused) {
       return;
     }
-    const unsubscribe = subscribeUsageLogRecorded(() => {
+    const releaseTransport = retainUsageLogTransport();
+    const unsubscribeToken = subscribeUsageRefreshToken(() => {
       callbackRef.current();
     });
     const poll = () => {
@@ -44,7 +49,8 @@ export function useUsageLogRecorded(onRecorded: () => void, enabled = true, paus
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
-      unsubscribe();
+      unsubscribeToken();
+      releaseTransport();
     };
   }, [enabled, paused]);
 }
