@@ -1177,28 +1177,10 @@ function RegionPanel({ region }: { region: Region }) {
         { description: accountDisplayName(a) },
       );
       await reconcileAccounts(region);
-      if (paused) {
-        // issue #332：暂停后余额立即按「已暂停 · 未知」展示 —— 既不显示暂停前的旧余额
-        // （会让人以为暂停后还在轮询），也不为了刷新显示去探测上游（后端入口会短路）。
-        useAccountsStore.setState((s) => {
-          const slice = region === "global" ? s.global : s;
-          const creditMap = {
-            ...slice.creditMap,
-            [a.id]: {
-              ok: false,
-              accountId: a.id,
-              accountName: accountDisplayName(a),
-              reason: AUTOMATION_PAUSED_REASON,
-            },
-          };
-          return region === "global"
-            ? { global: { ...s.global, creditMap } }
-            : { creditMap };
-        });
-      } else {
-        // 恢复自动任务后走正常链路查一次余额（此时允许探测 / 换票）。
-        void refreshCredits([a.id], { region });
-      }
+      // issue #346：暂停 / 恢复后统一重查一次该账号积分。暂停号凭据可用时后端走只读
+      // 链路直接展示余额 / 到期积分；凭据不可用才回落「已暂停 · 余额未知」软未知态 ——
+      // 不再在前端把旧余额立即置未知。
+      void refreshCredits([a.id], { region });
     } catch (e) {
       toast.error(t("wbAccounts.automation.failToast"), { description: api.asError(e) });
     }
@@ -1234,8 +1216,8 @@ function RegionPanel({ region }: { region: Region }) {
         try {
           if (kind === "credits") {
             await refreshCredits([a.id], { region });
-            // issue #332：暂停自动任务的账号余额查询会在后端入口短路 ⇒ 别报「已刷新」，
-            // 改成如实提示「已暂停、未查询」。
+            // issue #346：暂停号凭据不可用 / 查询失败时后端返回 `automation_paused` ⇒
+            // 别报「已刷新」，改成如实提示「已暂停、余额未读取到」。
             const s = useAccountsStore.getState();
             const fresh = (region === "global" ? s.global.creditMap : s.creditMap)[a.id];
             if (fresh?.reason === AUTOMATION_PAUSED_REASON) {

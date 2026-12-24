@@ -164,7 +164,7 @@ export const zh = {
   "wbAccounts.card.pauseAutomation": "暂停自动任务",
   "wbAccounts.card.resumeAutomation": "恢复自动任务",
   "wbAccounts.card.automationPaused": "自动任务已暂停",
-  "wbAccounts.card.automationPausedHint": "后台自动签到 / 保活 / 余额轮询已暂停；手动重新查询、手动签到与网关路由不受影响。暂停期间不保活，令牌可能因闲置失效。",
+  "wbAccounts.card.automationPausedHint": "后台自动签到 / 保活 / 余额轮询已暂停；现有凭据下余额与到期积分仍可只读展示，手动重新查询、手动签到与网关路由不受影响。暂停期间不保活，令牌可能因闲置失效。",
   "wbAccounts.automation.reasonUser": "用户手动暂停",
   "wbAccounts.automation.pausedToast": "已暂停该账号的自动任务",
   "wbAccounts.automation.resumedToast": "已恢复该账号的自动任务",
@@ -407,8 +407,8 @@ export const zh = {
   "wbAccounts.toast.checkinDone": "签到完成",
   "wbAccounts.toast.batchCheckinFail": "批量签到失败",
   "wbAccounts.toast.creditsRefreshed": "积分到期情况已重新查询",
-  // issue #332：暂停自动任务的账号在余额查询入口直接短路，不能报「已刷新」。
-  "wbAccounts.toast.creditsPaused": "该账号已暂停自动任务，未查询余额",
+  // issue #346：暂停号凭据不可用 / 查询失败时后端返回 automation_paused，不能报「已刷新」。
+  "wbAccounts.toast.creditsPaused": "该账号已暂停自动任务，余额暂未读取到",
   "wbAccounts.toast.switchCliLoading": "正在切换 CodeBuddy CLI…",
   "wbAccounts.toast.switchCliLoadingDesc": "正在将默认账号设为 {name}",
   "wbAccounts.toast.switchCliUpdated": "CodeBuddy CLI 默认账号已更新",
