@@ -482,6 +482,14 @@ export interface TraeAccount {
    * 手改出一段 JSON 对象就能让整棵树崩掉 —— 见 `display-text.ts` 的 issue #2）。
    */
   remark: string | null;
+  /** issue #342：是否被显式排除出网关账号池（只读；缺省 / `false` = 未排除）。 */
+  excluded?: boolean;
+  /** 排除备注（空串归一为 `null`）。 */
+  excludedNote?: string | null;
+  /** issue #342：是否处于风控暂停（只读）。 */
+  riskPaused?: boolean;
+  /** 风控暂停原因（空串归一为 `null`）。 */
+  riskPausedReason?: string | null;
 }
 
 /** 分组视图（含成员数）。 */

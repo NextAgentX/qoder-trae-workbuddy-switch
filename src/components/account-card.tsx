@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Ban, Check, CircleCheck, Coins, Loader2, Pause, PlaneTakeoff, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
+import { Ban, Check, CircleCheck, Coins, Loader2, Pause, PlaneTakeoff, QrCode, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 // P0 · 程序位表（含「计划新增 / 尚未支持」态）—— 展示侧镜像，与后端 `programs.rs` 逐字对齐。
@@ -21,6 +21,7 @@ import { compactTokens, exactTokens } from "@/components/usage/format";
 import { demoModeEnabled } from "@/lib/demo-mode";
 import { displayText } from "@/lib/display-text";
 import { EXPIRY_TIP_MAX_HEIGHT, summarizeExpiring } from "@/lib/credit-expiry";
+import { describePoolStatus } from "@/lib/pool-status";
 import { formatAbsoluteTime, formatRelativeTime } from "@/lib/catalog-source";
 import { useT, type Translate } from "@/lib/i18n";
 import type { AccountMeta, AccountTokenTodayEntry, CreditExpiry, TravelStatus } from "@/lib/types";
@@ -830,6 +831,17 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
         </Badge>
       )}
       {statusChip}
+      {/* issue #342：网关池治理态（风控暂停 / 已排除）。展示口径收在 `lib/pool-status.ts`；只读派生字段，缺省不渲染。 */}
+      {describePoolStatus(account).map((chip) => (
+        <Badge
+          key={chip.kind}
+          variant={chip.tone}
+          className={chipClass}
+          title={chip.hint ?? undefined}
+        >
+          {chip.kind === "riskPaused" ? <ShieldAlert /> : <Ban />} {t(chip.labelKey)}
+        </Badge>
+      ))}
       {webSessionChip}
       {account.automationPausedAt != null && (
         <Badge

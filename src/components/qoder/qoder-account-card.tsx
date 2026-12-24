@@ -35,6 +35,7 @@
  */
 
 import {
+  Ban,
   Check,
   CircleCheck,
   Download,
@@ -43,6 +44,7 @@ import {
   Globe,
   Info,
   PackageSearch,
+  ShieldAlert,
   Sparkles,
   StickyNote,
   Trash2,
@@ -79,6 +81,7 @@ import { shouldOpenAccountDetail } from "@/lib/account-open-guard";
 import type { QoderAccountView, QoderProgramStatus, QoderWebCreditPacks } from "@/lib/api";
 import { formatAbsoluteTime } from "@/lib/catalog-source";
 import { EXPIRY_TIP_MAX_HEIGHT } from "@/lib/credit-expiry";
+import { describePoolStatus } from "@/lib/pool-status";
 import { demoModeEnabled } from "@/lib/demo-mode";
 import { displayText } from "@/lib/display-text";
 import { useT, type Translate } from "@/lib/i18n";
@@ -203,6 +206,30 @@ export function QoderForeignBadge({ account }: { account: QoderAccountView }) {
     <Badge variant="warning" className={CHIP_CLASS} title={t("qoder.page.accounts.chip.foreignTip")}>
       {t("qoder.page.accounts.chip.foreign")}
     </Badge>
+  );
+}
+
+/**
+ * issue #342：网关池治理态徽章（风控暂停 / 已排除）。
+ *
+ * 与状态槽、归属异常**正交**；只读派生字段，缺省 / `false` 时不渲染。
+ * 卡片与表格行共用本组件，避免两处口径漂移。
+ */
+export function QoderPoolStatusBadge({ account }: { account: QoderAccountView }) {
+  const t = useT();
+  return (
+    <>
+      {describePoolStatus(account).map((chip) => (
+        <Badge
+          key={chip.kind}
+          variant={chip.tone}
+          className={CHIP_CLASS}
+          title={chip.hint ?? undefined}
+        >
+          {chip.kind === "riskPaused" ? <ShieldAlert /> : <Ban />} {t(chip.labelKey)}
+        </Badge>
+      ))}
+    </>
   );
 }
 
@@ -690,6 +717,7 @@ export function QoderAccountCard({
         )}
         <QoderStatusChips account={account} checkinToday={checkinToday} />
         <QoderForeignBadge account={account} />
+        <QoderPoolStatusBadge account={account} />
         {expiryChip}
         {creditPriority ? (
           <Badge variant="info" className={CHIP_CLASS} title={t("qoder.page.accounts.chip.priorityTip")}>

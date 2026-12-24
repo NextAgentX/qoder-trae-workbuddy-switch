@@ -1216,12 +1216,18 @@ fn trae_variant_from_scope_query(
 
 /// WorkBuddy 账号列表的**唯一实现**（旧 `api_accounts` 与参数化 `api_accounts_list` 共用）。
 fn wb_accounts_value(region: Region) -> Value {
+    let accounts: Vec<Value> = account::load_accounts_for(region)
+        .iter()
+        .map(|a| {
+            let mut meta = account::account_meta_for(region, a);
+            let uid = meta.get("uid").and_then(|v| v.as_str()).unwrap_or("");
+            buddy_switch_gateway::pool_status::annotate_wb(&mut meta, region, uid);
+            meta
+        })
+        .collect();
     json!({
         "region": region,
-        "accounts": account::load_accounts_for(region)
-            .iter()
-            .map(|a| account::account_meta_for(region, a))
-            .collect::<Vec<_>>(),
+        "accounts": accounts,
         "current": auth_file::read_auth_file_for(region)
             .and_then(|a| a.get("account").and_then(|x| x.get("uid")).and_then(|x| x.as_str()).map(String::from)),
     })
@@ -1254,9 +1260,12 @@ async fn api_accounts_list(RawQuery(query): RawQuery) -> Response {
             Err(error) => json_err(error, StatusCode::BAD_REQUEST),
         },
         Product::Trae => match require_trae_region(scope) {
-            Ok(region) => json_ok(trae::handlers::accounts_overview_for(
-                trae_variant_of_region(region),
-            )),
+            Ok(region) => {
+                let variant = trae_variant_of_region(region);
+                let mut overview = trae::handlers::accounts_overview_for(variant);
+                buddy_switch_gateway::pool_status::annotate_trae_overview(&mut overview, variant);
+                json_ok(overview)
+            }
             Err(error) => json_err(error, StatusCode::BAD_REQUEST),
         },
         Product::Qoder => qoder_scope_not_applicable(),
@@ -5358,7 +5367,9 @@ async fn api_trae_capabilities() -> Response {
 /// GET /api/trae/accounts —— 账号 + 分组 + 计数（`variant` 可选，缺省默认变体）。
 async fn api_trae_accounts(RawQuery(query): RawQuery) -> Response {
     let variant = parse_trae_variant(query_value(query.as_deref(), "variant").as_deref());
-    json_ok(trae::handlers::accounts_overview_for(variant))
+    let mut overview = trae::handlers::accounts_overview_for(variant);
+    buddy_switch_gateway::pool_status::annotate_trae_overview(&mut overview, variant);
+    json_ok(overview)
 }
 
 /// GET /api/trae/checkin/status —— 签到摘要与冷却（`variant` 可选）。
@@ -9483,7 +9494,11 @@ fn qoder_region_from_body(body: &Value) -> Result<QoderRegion, String> {
 /// GET /api/qoder/accounts —— 账号列表（**不含令牌明文**）。
 async fn api_qoder_accounts(RawQuery(query): RawQuery) -> Response {
     match qoder_region_from_query(query.as_deref()) {
-        Ok(region) => json_ok(qoder::account::accounts_view_for(region)),
+        Ok(region) => {
+            let mut overview = qoder::account::accounts_view_for(region);
+            buddy_switch_gateway::pool_status::annotate_qoder_overview(&mut overview, region);
+            json_ok(overview)
+        }
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }
 }

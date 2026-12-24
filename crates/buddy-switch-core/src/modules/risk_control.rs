@@ -460,6 +460,33 @@ pub fn recover_platform_account(
     store.recover_account(&RiskScope::new(product, region)?, account_id)
 }
 
+/// 只读查询：某平台/区域/账号当前是否处于**风控暂停**（`Paused`），命中时返回暂停原因。
+///
+/// ## 为什么单独成函数
+///
+/// 账号列表需要在卡片上展示「风控暂停」徽标（issue #342）。这是对 `RiskStore` 的
+/// **只读**旁路查询，不占用准入计数、不写状态；与 [`admit_platform_request`] 的写入侧分开。
+///
+/// ## fail-open
+///
+/// 状态文件缺失 / 损坏 / 打不开 / 作用域非法 ⇒ 一律返回 `None`（按「未暂停」降级）。
+/// 账号列表是高频只读路径，绝不能因为风控状态文件的小故障让整张列表报错。
+pub fn risk_paused_reason(product: &str, region: &str, account_id: &str) -> Option<String> {
+    if account_id.trim().is_empty() {
+        return None;
+    }
+    let path = platform_state_path(product).ok()?;
+    if !path.exists() {
+        return None;
+    }
+    let store = RiskStore::open_shared(path).ok()?;
+    let scope = RiskScope::new(product, region).ok()?;
+    match store.state_at(&scope, account_id, now_ms()) {
+        AccountRiskState::Paused { reason } => Some(reason),
+        _ => None,
+    }
+}
+
 fn shared_settings_path() -> PathBuf {
     crate::modules::config::store_dir().join("request_risk_settings.json")
 }

@@ -983,6 +983,8 @@ function normalizeAccountMeta(account: AccountMeta): AccountMeta {
     refreshTransientError: displayText(raw.refreshTransientError ?? raw.refresh_transient_error),
     remark: displayText(account.remark),
     groupName: displayText(account.groupName),
+    excludedNote: displayText(account.excludedNote),
+    riskPausedReason: displayText(account.riskPausedReason),
   };
 }
 
@@ -5573,6 +5575,14 @@ export interface QoderAccountView {
   credentialSummary: string;
   hasCredential: boolean;
   domainMismatch: boolean;
+  /** issue #342：是否被显式排除出网关账号池（只读；缺省 / `false` = 未排除）。 */
+  excluded?: boolean;
+  /** 排除备注（空串归一为 `null`）。 */
+  excludedNote?: string | null;
+  /** issue #342：是否处于风控暂停（只读）。 */
+  riskPaused?: boolean;
+  /** 风控暂停原因（空串归一为 `null`）。 */
+  riskPausedReason?: string | null;
   addedAt: string | null;
   updatedAt: string | null;
 }
