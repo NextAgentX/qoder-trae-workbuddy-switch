@@ -1,0 +1,179 @@
+/* 额度页重设计（docs/specs/QUOTA-PAGE-REDESIGN-2026-12.md）新增样式。
+   范围仅限 src/v4/features/usage/** 的新组件；颜色 / 圆角 / 间距全走 v4 主题变量，
+   不修改全局 v4.css / v4-extra.css。 */
+
+/* ── 账本覆盖条（QuotaCoverageBar） ───────────────────────────────────── */
+#v4-app .qcov {
+  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: 12px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-sm);
+}
+#v4-app .qcov-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#v4-app .qcov-who { font-size: 12px; color: var(--muted-fg); }
+#v4-app .qcov-who b { color: var(--foreground); font-weight: 640; }
+#v4-app .qcov-label { font-size: 11px; color: var(--muted-fg); }
+#v4-app .qcov-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+#v4-app .qcov-chip {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  font-size: 11.5px;
+  color: var(--foreground);
+  cursor: pointer;
+  white-space: nowrap;
+}
+#v4-app .qcov-chip:hover { background: var(--accent); }
+#v4-app .qcov-chip.on {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, transparent);
+  font-weight: 620;
+}
+#v4-app .qcov-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+#v4-app .qcov-none { font-size: 11.5px; color: var(--warning); }
+#v4-app .qcov-note { font-size: 11.5px; color: var(--muted-fg); }
+#v4-app .qcov-asof { white-space: nowrap; }
+#v4-app .qcov-detail {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+#v4-app .qcov-detail-note { color: var(--muted-fg); }
+
+/* ── tab 头部 KPI（QuotaTabKpis）：账本小签 + 单位 + 截至 ─────────────── */
+#v4-app .qkpi-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#v4-app .qkpi-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#v4-app .kpi .qkpi-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted-fg);
+}
+#v4-app .kpi .qkpi-ledger {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 620;
+  letter-spacing: .01em;
+  color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 12%, transparent);
+  border: 1px solid color-mix(in oklch, var(--primary) 30%, transparent);
+  white-space: nowrap;
+}
+#v4-app .kpi b .qkpi-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#v4-app .kpi b .qkpi-unit {
+  display: inline;
+  font-size: 11px;
+  font-weight: 520;
+  letter-spacing: 0;
+  color: var(--muted-fg);
+  margin-left: 4px;
+}
+#v4-app .kpi small .qkpi-sub { display: inline; }
+#v4-app .kpi small .qkpi-asof { white-space: nowrap; }
+
+/* ── 质量账本两源分列条（QualityLedgerPanel） ─────────────────────────── */
+#v4-app .qual-split {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-2);
+}
+#v4-app .qual-split-label { font-size: 11px; color: var(--muted-fg); }
+#v4-app .qual-split-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+#v4-app .qual-split-chip b { font-variant-numeric: tabular-nums; font-weight: 640; }
+#v4-app .qual-split-total { margin-left: auto; font-size: 12px; white-space: nowrap; }
+#v4-app .qual-split-total b { font-size: 13px; font-variant-numeric: tabular-nums; }
+#v4-app .qual-split-total em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--warning);
+  margin-left: 6px;
+}
+
+#v4-app .quota-body { margin-top: 2px; }
+
+@media (max-width: 900px) {
+  #v4-app .qkpi-4,
+  #v4-app .qkpi-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ==========================================================================
+   原 features/usage/usage.css 里的「额度页」动效（旧用量日志表退役后挪到这里，规则原样保留）。
+   只动 transform / opacity / 边框 / 阴影；颜色走既有 OKLCH token。
+   ========================================================================== */
+
+/* 页签切换：主体容器挂载时淡入 + 轻微上浮（延迟由页面 key=quotaTab 触发重挂载重放） */
+@keyframes quota-body-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+#v4-app [data-role="quota-page"] .quota-body {
+  animation: quota-body-in .18s var(--ease, cubic-bezier(.2,.7,.2,1)) both;
+}
+
+/* 14 天柱状图：入场从底部生长（仅 transform scaleY，不改 SVG 结构；transform-box 按自身填色盒对齐底边） */
+#v4-app .credit-bar {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: credit-bar-in .28s var(--ease, cubic-bezier(.2,.7,.2,1)) both;
+}
+@keyframes credit-bar-in {
+  from { transform: scaleY(0); }
+  to   { transform: scaleY(1); }
+}
+
+/* 指标卡 hover：作用域限额度页，避免影响路由 / 供应商 / 策略等其它页同名 .sim-tile */
+#v4-app [data-role="quota-page"] .kpi,
+#v4-app [data-role="quota-page"] .sim-tile {
+  transition:
+    transform .16s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    box-shadow .16s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    border-color .15s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+#v4-app [data-role="quota-page"] .kpi:hover,
+#v4-app [data-role="quota-page"] .sim-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}

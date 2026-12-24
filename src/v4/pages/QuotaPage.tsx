@@ -1,27 +1,41 @@
-// 额度页（QuotaPage）—— 容器组件：tab 分支编排 + 页面外壳渲染。
-// 重构（行为保持的纯文件拆分）：状态 / 取数 / 派生下沉到
-// ../features/usage/useQuotaPageData；内联展示组件拆到 QuotaPageParts.tsx，
-// 日历 tab 主体拆到 QuotaCalendarPanel.tsx。本文件保留 QuotaPage 具名导出与编排。
+// 额度页（QuotaPage）—— 重设计后的容器：3 个 tab（额度 / 用量 / 成本）+ 账本覆盖条。
+// 对应 docs/specs/QUOTA-PAGE-REDESIGN-2026-12.md §3（目标信息架构）。
+// - 页级 KPI 条 / 页级账期节奏条 / 页底余额卡 全部拆掉：KPI 归各 tab 头部，且带账本小签与单位；
+// - 「用量总览」两套仪表盘合一：只留有 appType 的单套 cc 仪表盘（旧 UsageStatsTab 退役）；
+// - 质量账本从并列 tab 降级为「用量 › 明细 › 质量」子页签；
+// - 模型定价三入口合一为「成本 › 模型定价」抽屉（本文件持有该抽屉）。
 
-import type { ReactNode } from "react";
+import { useCallback, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 
-import { PageHead, SegTabs } from "../ui";
-import { UsageStatsTab } from "../features/usage/UsageStatsTab";
-import { QuotaKpiStrip } from "../features/usage/QuotaKpiStrip";
+import { PageHead, SegTabs, V4Drawer } from "../ui";
 import { AgentFilterBar } from "../features/plugins/AgentFilterBar";
 import { AGENT_FILTER_ALL_ID } from "../features/plugins/agent-plugins";
-import {
-  ClientAgentEmpty,
-  ExtLedgerHint,
-  ExtLedgerNotice,
-  QuotaBalanceCard,
-  QuotaQualityPanel,
-  QuotaSubsPanel,
-} from "../features/usage/QuotaPageParts";
-import { QuotaCalendarPanel } from "../features/usage/QuotaCalendarPanel";
-import { QuotaCycleMeter } from "../features/usage/QuotaCycleMeter";
-import { BalanceReconcilePanel } from "../features/usage/BalanceReconcilePanel";
-import { isSoon, useQuotaPageData } from "../features/usage/useQuotaPageData";
+import { PricingConfigPanel } from "../features/usage/cc/PricingConfigPanel";
+import type { NotifyFn } from "../features/usage/cc/ui-kit";
+import { QuotaCostTab } from "../features/usage/QuotaCostTab";
+import { QuotaCoverageBar } from "../features/usage/QuotaCoverageBar";
+import { QuotaLedgerTab } from "../features/usage/QuotaLedgerTab";
+import { QuotaUsageTab } from "../features/usage/QuotaUsageTab";
+import { useQuotaPageData } from "../features/usage/useQuotaPageData";
+import "../features/usage/quota-redesign.css";
+
+export type QuotaTabId = "quota" | "usage" | "cost";
+
+export const QUOTA_TABS: { id: QuotaTabId; label: string }[] = [
+  { id: "quota", label: "额度" },
+  { id: "usage", label: "用量" },
+  { id: "cost", label: "成本" },
+];
+
+/** 旧 4-tab 值归一（calendar→quota / overview→usage / quality→usage / subs→cost）；未知值落回 quota。 */
+export function normalizeQuotaTab(raw: string | null | undefined): QuotaTabId {
+  if (raw === "quota" || raw === "usage" || raw === "cost") return raw;
+  if (raw === "overview" || raw === "quality") return "usage";
+  if (raw === "subs") return "cost";
+  return "quota";
+}
 
 export function QuotaPage() {
   const {
@@ -32,89 +46,108 @@ export function QuotaPage() {
     agentEnabled,
     setQuotaAgent,
     agent,
-    isClient,
-    isExt,
+    kind,
     quotaAccounts,
     accountCounts,
     creditStats,
     creditRefreshing,
     refreshCreditStats,
     statsLoading,
-    clientKpi,
+    creditError,
     dailyPoints,
-    statsError,
     expiringAccounts,
+    normalAccounts,
+    coolingAccount,
     extBalances,
     calendarDays,
     forecast,
-    kpiItems,
+    setForecast,
+    quotaKpis,
+    accountKpis,
+    costKpis,
+    coverageAsOf,
     togglePriority,
   } = useQuotaPageData();
+  const navigate = useNavigate();
+  const [pricingOpen, setPricingOpen] = useState(false);
 
-  // 余额卡：全部 = 三独立账本汇总；选中某个独立账本 = 单 Agent 卡；其它 Agent 不显示。
-  const balanceCard: ReactNode = (
-    <QuotaBalanceCard quotaAgent={quotaAgent} agent={agent ?? null} isExt={isExt} extBalances={extBalances} />
+  const tab = normalizeQuotaTab(store.quotaTab);
+  const goTab = useCallback(
+    (id: QuotaTabId) => {
+      store.set({ quotaTab: id });
+    },
+    [store],
   );
+  const viewAllAgents = useCallback(() => setQuotaAgent(AGENT_FILTER_ALL_ID), [setQuotaAgent]);
+  const gotoGatewayLogs = useCallback(() => {
+    store.set({ gwSub: "logs" });
+    navigate("/v4/gateway");
+  }, [navigate, store]);
 
-  let body: ReactNode = null;
-  if (store.quotaTab === "overview") {
-    if (isExt && agent) {
-      body = <ExtLedgerHint agent={agent} onViewAll={() => setQuotaAgent(AGENT_FILTER_ALL_ID)} />;
-    } else {
-      body = (
-        <div className="stack" style={{ gap: 12 }}>
-          <BalanceReconcilePanel
-            stats={creditStats}
-            refreshing={creditRefreshing}
-            onRefresh={() => void refreshCreditStats()}
-          />
-          <UsageStatsTab agentAppType={isClient ? agent?.appType ?? null : null} />
-        </div>
-      );
-    }
-  } else if (isClient && agent) {
+  const notify = useCallback<NotifyFn>((type, message) => {
+    if (type === "success") toast.success(message);
+    else if (type === "error") toast.error(message);
+    else if (type === "warning") toast.warning(message);
+    else toast(message);
+  }, []);
+
+  // 各 tab 头部 KPI：额度 tab 按 kind 取积分 / 账号余额；独立账本与用量型没有 tab 头 KPI。
+  const ledgerKpis = kind === "gateway" ? accountKpis : kind === "credit" || kind === "all" ? quotaKpis : [];
+  const ledgerKpiLoading = kind === "gateway" ? loading : statsLoading && !creditStats && !creditError;
+
+  let body = null;
+  if (tab === "quota") {
     body = (
-      <ClientAgentEmpty
-        agent={agent}
-        onViewUsage={() => store.set({ quotaTab: "overview" })}
-        onViewAll={() => setQuotaAgent(AGENT_FILTER_ALL_ID)}
-      />
-    );
-  } else if (store.quotaTab === "calendar") {
-    const normal = quotaAccounts.filter((a) => !isSoon(a) && !a.cooling && !a.needsRelogin && !a.external).slice(0, 2);
-    const cooling = quotaAccounts.find((a) => a.cooling);
-    const whoLabel = agent ? agent.name : "全部 Agent";
-    body = (
-      <QuotaCalendarPanel
+      <QuotaLedgerTab
+        kind={kind}
         agent={agent ?? null}
-        isExt={isExt}
-        expiringAccounts={expiringAccounts}
-        normal={normal}
-        cooling={cooling}
+        quotaAgent={quotaAgent}
+        kpis={ledgerKpis}
+        kpiLoading={ledgerKpiLoading}
+        accounts={quotaAccounts}
         loading={loading}
         creditStats={creditStats}
         dailyPoints={dailyPoints}
-        statsError={statsError}
+        statsError={creditError ? `积分统计：${creditError}` : null}
+        creditRefreshing={creditRefreshing}
+        onRefreshReconcile={() => void refreshCreditStats()}
+        expiringAccounts={expiringAccounts}
+        normalAccounts={normalAccounts}
+        coolingAccount={coolingAccount}
         calendarDays={calendarDays}
-        whoLabel={whoLabel}
         qPriority={store.qPriority}
         anno={store.anno}
         onTogglePriority={togglePriority}
+        extBalances={extBalances}
+        onViewUsage={() => goTab("usage")}
+        onViewAll={viewAllAgents}
+        onGotoGatewayLogs={gotoGatewayLogs}
       />
     );
-  } else if (store.quotaTab === "quality") {
-    body = <QuotaQualityPanel anno={store.anno} />;
+  } else if (tab === "usage") {
+    body = (
+      <QuotaUsageTab
+        kind={kind}
+        agent={agent ?? null}
+        forecast={forecast}
+        onForecastChange={setForecast}
+        onOpenPricing={() => setPricingOpen(true)}
+        onGotoGatewayLogs={gotoGatewayLogs}
+        onViewAll={viewAllAgents}
+        onGotoLedgerTab={() => goTab("quota")}
+      />
+    );
   } else {
-    body = <QuotaSubsPanel />;
+    body = <QuotaCostTab kpis={costKpis} onOpenPricing={() => setPricingOpen(true)} />;
   }
 
   return (
-    <div data-role="quota-page">
+    <div data-role="quota-page" data-tab={tab}>
       <PageHead
         eyebrow="工作台"
         anno={store.anno ? "X1 · X4 · X6" : undefined}
         title="额度"
-        subtitle="按 Agent 查看额度、用量成本与独立账本余额。"
+        subtitle="还剩多少、用在哪、值不值 —— 每本账各算各的，不相加。"
         actions={<span className="chip outline">仅本地统计 · 不调用任何大模型</span>}
       />
       <AgentFilterBar
@@ -124,22 +157,21 @@ export function QuotaPage() {
         accountCounts={accountCounts}
         totalAccounts={accounts.length}
       />
+      <QuotaCoverageBar agentId={quotaAgent} asOf={coverageAsOf} />
       <SegTabs
         actPrefix="quota-tab"
-        active={store.quotaTab}
-        onSelect={(id) => store.set({ quotaTab: id })}
-        tabs={[
-          { id: "calendar", label: "额度日历与预测" },
-          { id: "overview", label: "用量总览" },
-          { id: "quality", label: "质量账本" },
-          { id: "subs", label: "订阅台账" },
-        ]}
+        active={tab}
+        onSelect={(id) => goTab(id as QuotaTabId)}
+        tabs={QUOTA_TABS}
       />
-      {isExt && agent && store.quotaTab !== "overview" ? <ExtLedgerNotice agent={agent} /> : null}
-      <QuotaKpiStrip items={kpiItems} loading={statsLoading && !creditStats && !clientKpi} />
-      {!isExt || !agent ? <QuotaCycleMeter forecast={forecast} /> : null}
-      {body}
-      {balanceCard}
+      <div className="quota-body" key={tab} data-role="quota-tab-body" data-tab={tab}>
+        {body}
+      </div>
+      {pricingOpen ? (
+        <V4Drawer title="模型定价" onClose={() => setPricingOpen(false)} wide data-role="quota-pricing-drawer">
+          <PricingConfigPanel notify={notify} />
+        </V4Drawer>
+      ) : null}
     </div>
   );
 }

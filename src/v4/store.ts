@@ -336,7 +336,8 @@ export const useV4Store = create<V4State>()(
       accountSelected: [],
       accountAgent: "all",
       quotaPlatform: "all",
-      quotaTab: "calendar",
+      // 额度页重设计后的 3 tab：quota（额度）/ usage（用量）/ cost（成本）；旧值由 QuotaPage.normalizeQuotaTab 归一。
+      quotaTab: "quota",
       qPriority: false,
       sessionPlatform: "all",
       sessionSource: "platform",

@@ -1,31 +1,53 @@
-// 额度页（QuotaPage）数据 / 状态编排 hook —— 从 src/v4/pages/QuotaPage.tsx 纯搬移。
-// 保留全部 store 订阅、useState/useEffect/useMemo 与派生口径；QuotaPage 容器只负责
-// tab 分支编排与 JSX 渲染。所有 hook 均在任何早退 return 之前调用（本 hook 无早退分支）。
+// 额度页（QuotaPage）数据 / 状态编排 hook —— 重设计版（docs/specs/QUOTA-PAGE-REDESIGN-2026-12.md）。
+//
+// 与旧版的差别：
+// - 不再拉 token 统计 / 接入型 near-7d 概览（那是页级 KPI 条专用的"混账"数字）；用量 tab 自己取数；
+// - 页级 KPI 条 → 各 tab 头部 KPI（额度 / 成本由本 hook 派生；用量 tab 的 KPI 在 cc 仪表盘里）；
+// - 临期积分按 expiringAt 升序、取全部临期账号（不再只取数组第 0 个）；
+// - 统一返回 quotaLedgerKind，由 CountPage 按 kind 分支渲染。
+// 所有 hook 均在任何早退 return 之前调用（本 hook 无早退分支）。
 
 import { useShallow } from "zustand/react/shallow";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import * as api from "@/lib/api";
-import { PLATFORM_FILTERS, platformKeyOfScope, useV4Store } from "../../store";
+import { useV4Store } from "../../store";
 import { useV4AccountsShared as useV4Accounts, type V4Account } from "../../useAccountsData";
+import { useV4Policies } from "../policies/useV4Policies";
 import { useAgentPluginStore } from "../plugins/useAgentPluginStore";
 import { useAgentPluginPersistence } from "../plugins/useAgentPluginPersistence";
 import {
   AGENT_ACCOUNT_IDS,
   AGENT_EXT_LEDGER_IDS,
-  AGENT_FILTER_ALL_ID,
   getAgentPlugin,
 } from "../plugins/agent-plugins";
 import { accountCountForAgent, filterAccountsByAgent, resolveQuotaAgent } from "../plugins/agent-filter";
-import { buildQuotaKpiStrip, type QuotaKpiInput } from "./quota-kpi";
-import { rangeToQuery } from "./format";
+import { readFinance, summarizeMonthlyCost } from "./subscriptions";
 import { shortDate } from "./QuotaPageParts";
+import { quotaLedgerKind } from "./quota-ledger";
+import {
+  buildAccountKpis,
+  buildCostKpis,
+  buildCreditKpis,
+  formatAsOf,
+  formatAsOfDate,
+  nextRenewalInfo,
+} from "./quota-tab-kpi";
 import { useUsageLogRecorded } from "./useUsageRealtime";
 
 export const isSoon = (a: V4Account) => a.expiring && (a.expiringCredits ?? 0) > 0;
 
 function dateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** 临期账号按 expiringAt 升序（最早到期在前）；缺 expiringAt 的排最后。 */
+export function sortExpiringAccounts(list: V4Account[]): V4Account[] {
+  return [...list].sort((a, b) => {
+    const at = a.expiringAt ?? Number.POSITIVE_INFINITY;
+    const bt = b.expiringAt ?? Number.POSITIVE_INFINITY;
+    return at - bt;
+  });
 }
 
 export function useQuotaPageData() {
@@ -41,8 +63,7 @@ export function useQuotaPageData() {
   const setQuotaAgent = useAgentPluginStore(useShallow((s) => s.setQuotaAgent));
   const quotaAgent = resolveQuotaAgent(quotaAgentRaw, agentEnabled);
   const agent = getAgentPlugin(quotaAgent);
-  const isClient = quotaAgent !== AGENT_FILTER_ALL_ID && agent?.kind === "client";
-  const isExt = Boolean(agent?.externalLedger);
+  const kind = quotaLedgerKind(quotaAgent);
   // 挂载时把 v4-policies.json 的 Agent 开关权威合并进 store（demo 走 screenshot-demo 内存态）。
   useAgentPluginPersistence();
 
@@ -59,38 +80,37 @@ export function useQuotaPageData() {
 
   const [creditStats, setCreditStats] = useState<Awaited<ReturnType<typeof api.getCreditStatistics>> | null>(null);
   const [creditRefreshing, setCreditRefreshing] = useState(false);
-  const [tokenStats, setTokenStats] = useState<Awaited<ReturnType<typeof api.getTokenStatistics>> | null>(null);
-  const [statsError, setStatsError] = useState<string | null>(null);
+  const [creditError, setCreditError] = useState<string | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
-  // 接入 / 用量型 Agent（有 appType 扫描器）的页级 KPI：近 7 天 usage-stats 概览。
-  // 无 appType（kimi / zcode 等）拿不到 per-Agent 数据时保持 null → KPI 显示 "—"，不造假。
-  const [clientKpi, setClientKpi] = useState<{
-    todayCost: number | null;
-    cacheRatePct: number | null;
-    todayDeltaPct: number | null;
-  } | null>(null);
-  // A3：本月耗尽预测（get_quota_forecast）；加载中 / 失败保持 null，KPI 回退 "—"，不造假。
+  // 账期预估（get_quota_forecast）：用量 tab 的「账期与成本预估」卡与成本 tab 的「本月会话成本」共用。
   const [forecast, setForecast] = useState<api.QuotaForecast | null>(null);
-  // 用量记录实时事件（Tauri / SSE）：新记录到达后重取 clientKpi 与预测，不整页 reload。
+  const [forecastFailed, setForecastFailed] = useState(false);
+  // 用量记录实时事件（Tauri / SSE）：新记录到达后重取预测，不整页 reload。
   const [usageRealtimeTick, setUsageRealtimeTick] = useState(0);
   useUsageLogRecorded(() => setUsageRealtimeTick((tick) => tick + 1));
+
+  // 订阅 / 汇率台账（成本 tab 头部 KPI 用；SubscriptionsPanel 自己也会取一份）。
+  const { policies } = useV4Policies();
 
   useEffect(() => {
     let alive = true;
     setStatsLoading(true);
-    setStatsError(null);
-    void Promise.allSettled([api.getCreditStatistics(false, "all"), api.getTokenStatistics(7, "all")])
-      .then(([credit, token]) => {
+    setCreditError(null);
+    void api
+      .getCreditStatistics(false, "all")
+      .then((credit) => {
         if (!alive) return;
-        const errors: string[] = [];
-        if (credit.status === "fulfilled") setCreditStats(credit.value);
-        else errors.push(`积分统计：${api.asError(credit.reason)}`);
-        if (token.status === "fulfilled") setTokenStats(token.value);
-        else errors.push(`Token 统计：${api.asError(token.reason)}`);
-        setStatsError(errors.length ? errors.join("；") : null);
+        setCreditStats(credit);
       })
-      .finally(() => { if (alive) setStatsLoading(false); });
-    return () => { alive = false; };
+      .catch((reason) => {
+        if (alive) setCreditError(api.asError(reason));
+      })
+      .finally(() => {
+        if (alive) setStatsLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   // R1-2：手动触发上游余额对账（强制刷新上游资源接口）；失败保留既有统计并记错误。
@@ -99,74 +119,42 @@ export function useQuotaPageData() {
     try {
       const value = await api.getCreditStatistics(true, "all");
       setCreditStats(value);
+      setCreditError(null);
     } catch (e) {
-      setStatsError(`积分统计：${api.asError(e)}`);
+      setCreditError(api.asError(e));
     } finally {
       setCreditRefreshing(false);
     }
   }, []);
 
-  // A3：本月耗尽预测为全局自然月口径（入参 days 保留但 v1 不改变结果），挂载拉取一次；
-  // 失败静默回退 null（KPI 条显示「暂无预测数据」），不阻塞额度页其它数据。
   useEffect(() => {
     let alive = true;
+    setForecastFailed(false);
     void api
       .getQuotaForecast()
       .then((value) => {
         if (alive) setForecast(value);
       })
       .catch(() => {
-        if (alive) setForecast(null);
+        if (alive) {
+          setForecast(null);
+          setForecastFailed(true);
+        }
       });
     return () => {
       alive = false;
     };
   }, [usageRealtimeTick]);
 
-  // 选中接入 / 用量型 Agent 时，按 appType 拉取近 7 天用量概览派生 KPI（demo 同样走 mock）。
-  useEffect(() => {
-    if (!isClient || !agent?.appType) {
-      setClientKpi(null);
-      return;
-    }
-    let alive = true;
-    const query = { appType: agent.appType, ...rangeToQuery("7d") };
-    void api
-      .getUsageStatsOverview(query)
-      .then((ov) => {
-        if (!alive) return;
-        const todayKey = dateKey(new Date());
-        const yKey = dateKey(new Date(Date.now() - 86_400_000));
-        const costOf = (key: string): number | null => {
-          const d = ov.daily?.find((x) => x.date === key);
-          if (!d) return null;
-          const n = Number(d.totalCost);
-          return Number.isFinite(n) ? n : null;
-        };
-        const todayCost = costOf(todayKey);
-        const yestCost = costOf(yKey);
-        const todayDeltaPct =
-          todayCost != null && yestCost != null && yestCost > 0
-            ? ((todayCost - yestCost) / yestCost) * 100
-            : null;
-        setClientKpi({
-          todayCost,
-          // A2-22：后端未返回缓存命中率时传 null，KPI 条显示「—」，与客户端 Agent 路径一致；不得用 0 冒充。
-          cacheRatePct: ov.summary.cacheHitRate == null ? null : ov.summary.cacheHitRate * 100,
-          todayDeltaPct,
-        });
-      })
-      .catch(() => {
-        if (alive) setClientKpi(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [isClient, agent?.appType, usageRealtimeTick]);
-
   const summary = creditStats?.summary;
-  const expiringAccounts = quotaAccounts.filter(isSoon);
-  const expiringInView = expiringAccounts[0];
+  const expiringAccounts = useMemo(() => sortExpiringAccounts(quotaAccounts.filter(isSoon)), [quotaAccounts]);
+  const expiringTotal = expiringAccounts.reduce((sum, a) => sum + (a.expiringCredits ?? 0), 0);
+  const nextExpiryAt = expiringAccounts[0]?.expiringAt ?? null;
+  const normalAccounts = useMemo(
+    () => quotaAccounts.filter((a) => !isSoon(a) && !a.cooling && !a.needsRelogin && !a.external),
+    [quotaAccounts],
+  );
+  const coolingAccount = useMemo(() => quotaAccounts.find((a) => a.cooling), [quotaAccounts]);
 
   // 独立账本余额（豆包 / Loomy / 小浣熊）：从真实账号 raw.remaining 汇总。
   const extBalances = useMemo(
@@ -180,40 +168,11 @@ export function useQuotaPageData() {
         const unit = list
           .map((a) => (a.raw as { unit?: unknown } | undefined)?.unit)
           .find((u): u is string => typeof u === "string" && u.length > 0) ?? "";
-        const balance = numbers.length ? numbers.reduce((sum, v) => sum + v, 0) : null;
+        const balance = numbers.length ? numbers.reduce((s, v) => s + v, 0) : null;
         return { id, name: meta.name, port: meta.port ?? 0, count: list.length, balance, unit };
       }),
     [accounts],
   );
-
-  const tokenAgg = useMemo(() => {
-    const sources = tokenStats?.sources ?? [];
-    let total = 0;
-    let input = 0;
-    let output = 0;
-    let cacheRead = 0;
-    let cacheWrite = 0;
-    let uncached = 0;
-    let records = 0;
-    let activeSources = 0;
-    for (const s of sources) {
-      const r = s.summary;
-      total += r?.total ?? 0;
-      input += r?.input ?? 0;
-      output += r?.output ?? 0;
-      cacheRead += r?.cacheRead ?? 0;
-      cacheWrite += r?.cacheWrite ?? 0;
-      uncached += r?.uncachedInput ?? 0;
-      records += r?.records ?? 0;
-      if ((r?.records ?? 0) > 0) activeSources += 1;
-    }
-    const denom = cacheRead + uncached;
-    return {
-      total, input, output, cacheRead, cacheWrite, uncached, records, activeSources,
-      cacheRate: denom > 0 ? (cacheRead / denom) * 100 : null,
-      sourceCount: sources.length,
-    };
-  }, [tokenStats]);
 
   const dailyPoints = useMemo(() => {
     const map = new Map<string, number>();
@@ -227,16 +186,6 @@ export function useQuotaPageData() {
       out.push({ date: key, usage: map.has(key) ? (map.get(key) as number) : null });
     }
     return out;
-  }, [creditStats]);
-
-  // 全部 / 网关型 Agent 的「今日已用较昨日」环比（积分口径，来自 get_credit_statistics.daily）。
-  const creditTodayDeltaPct = useMemo(() => {
-    const todayKey = dateKey(new Date());
-    const yKey = dateKey(new Date(Date.now() - 86_400_000));
-    const todayUsage = creditStats?.daily.find((p) => p.date === todayKey)?.usage;
-    const yUsage = creditStats?.daily.find((p) => p.date === yKey)?.usage;
-    if (todayUsage == null || yUsage == null || yUsage <= 0) return null;
-    return ((todayUsage - yUsage) / yUsage) * 100;
   }, [creditStats]);
 
   const calendarDays = useMemo(() => {
@@ -261,70 +210,64 @@ export function useQuotaPageData() {
     });
   }, [expiringAccounts]);
 
-  // 页级 KPI 条：按选中 Agent 派生（原型 v10KpiStrip）。独立账本型 → "—" + 原型说明；
-  // 接入型 → usage-stats 美元口径（无 appType 时 "—"）；全部 / 网关型 → WB 积分真实统计。
-  const kpiItems = useMemo(() => {
-    const isExtSel = Boolean(isExt && agent);
-    const isClientSel = Boolean(isClient && agent);
-    const expiring = expiringInView
-      ? {
-          name: expiringInView.name.split("@")[0],
-          platform: PLATFORM_FILTERS[platformKeyOfScope(expiringInView.scope)]?.label ?? "—",
-          note: expiringInView.note || expiringInView.subtitle || "7 天内到期",
-          credits: expiringInView.expiringCredits ?? 0,
-        }
-      : null;
-    const input: QuotaKpiInput = {
-      agent: agent ?? null,
-      today: isExtSel
-        ? null
-        : isClientSel
-          ? clientKpi?.todayCost != null
-            ? { value: clientKpi.todayCost, prefix: "$" }
-            : null
-          : summary?.usageToday != null
-            ? { value: summary.usageToday }
-            : null,
-      todayDeltaPct: isExtSel
-        ? null
-        : isClientSel
-          ? (clientKpi?.todayDeltaPct ?? null)
-          : creditTodayDeltaPct,
-      monthUsed: isExtSel
-        ? null
-        : isClientSel
-          ? null // 接入型仅取近 7 天概览，无本月口径，不伪造
-          : summary?.usageThisMonth != null
-            ? { value: summary.usageThisMonth }
-            : null,
-      forecast: isExtSel ? null : forecast,
-      expiring,
-      cacheRatePct: isExtSel
-        ? null
-        : isClientSel
-          ? (clientKpi?.cacheRatePct ?? null)
-          : tokenAgg.cacheRate,
-    };
-    return buildQuotaKpiStrip(input);
-  }, [
-    agent,
-    isExt,
-    isClient,
-    expiringInView,
-    summary,
-    clientKpi,
-    forecast,
-    creditTodayDeltaPct,
-    tokenAgg.cacheRate,
-  ]);
+  /* ── Tab ① 额度 · 头部 KPI ─────────────────────────────────────────── */
+  const quotaKpis = useMemo(
+    () =>
+      buildCreditKpis({
+        summary: summary ?? null,
+        generatedAt: creditStats?.generatedAt ?? null,
+        error: creditError,
+        expiringTotal,
+        expiringCount: expiringAccounts.length,
+        nextExpiryAt,
+      }),
+    [summary, creditStats?.generatedAt, creditError, expiringTotal, expiringAccounts.length, nextExpiryAt],
+  );
 
-  // 今日处方「设为今日优先」：只读时拦截；写 store 并记审计（原内联 onClick 原样下沉）。
-  const togglePriority = (a: V4Account) => {
-    if (store.readonly) return;
-    const next = !store.qPriority;
-    store.set({ qPriority: next });
-    store.addAudit("额度", next ? `本地标记今日优先：${a.name}` : "取消今日优先标记", "成功");
-  };
+  const accountKpis = useMemo(() => {
+    const cooling = quotaAccounts.filter((a) => a.cooling).length;
+    const relogin = quotaAccounts.filter((a) => a.needsRelogin).length;
+    const usable = quotaAccounts.filter((a) => !a.cooling && !a.needsRelogin && !a.external).length;
+    return buildAccountKpis({
+      accountCount: quotaAccounts.length,
+      usableCount: usable,
+      coolingCount: cooling,
+      reloginCount: relogin,
+      expiringTotal,
+      expiringCount: expiringAccounts.length,
+      nextExpiryAt,
+    });
+  }, [quotaAccounts, expiringTotal, expiringAccounts.length, nextExpiryAt]);
+
+  /* ── Tab ③ 成本 · 头部 KPI（不随 Agent 变） ─────────────────────────── */
+  const costKpis = useMemo(() => {
+    const items = policies?.subscriptions?.items ?? [];
+    const finance = readFinance(policies);
+    const monthly = summarizeMonthlyCost(items, finance);
+    return buildCostKpis({
+      subscriptionCount: items.length,
+      monthlyTotalBase: monthly.totalBase,
+      baseCurrency: monthly.baseCurrency,
+      missingRateCurrencies: monthly.missing.length,
+      monthSessionCostUsd: forecast?.monthToDateUsd ?? null,
+      monthSessionAsOf: formatAsOfDate(forecast?.asOf),
+      nextRenew: nextRenewalInfo(items, new Date()),
+    });
+  }, [policies, forecast]);
+
+  // 覆盖条右侧的「数据截至」：只有命中 WB 积分账本时才拿 get_credit_statistics.generatedAt。
+  const coverageAsOf = kind === "credit" || kind === "all" ? formatAsOf(creditStats?.generatedAt) : null;
+
+  // 今日处方「设为今日优先」：只读时拦截；写 store 并记审计。
+  const togglePriority = useCallback(
+    (a: V4Account) => {
+      if (store.readonly) return;
+      const next = !store.qPriority;
+      store.set({ qPriority: next });
+      store.addAudit("额度", next ? `本地标记今日优先：${a.name}` : "取消今日优先标记", "成功");
+    },
+    [store],
+  );
 
   return {
     store,
@@ -334,22 +277,29 @@ export function useQuotaPageData() {
     agentEnabled,
     setQuotaAgent,
     agent,
-    isClient,
-    isExt,
+    kind,
     quotaAccounts,
     accountCounts,
     creditStats,
     creditRefreshing,
     refreshCreditStats,
     statsLoading,
-    clientKpi,
+    creditError,
     dailyPoints,
-    statsError,
     expiringAccounts,
+    expiringTotal,
+    nextExpiryAt,
+    normalAccounts,
+    coolingAccount,
     extBalances,
     calendarDays,
     forecast,
-    kpiItems,
+    setForecast,
+    forecastFailed,
+    quotaKpis,
+    accountKpis,
+    costKpis,
+    coverageAsOf,
     togglePriority,
   };
 }

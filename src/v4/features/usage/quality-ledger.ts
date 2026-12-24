@@ -79,3 +79,55 @@ export function formatQualitySourceMixedLabel(chips: readonly QualitySourceChip[
   if (chips.length <= 1) return chips[0]?.label ?? "";
   return `混合（${chips.map((chip) => chip.label).join(" / ")}）`;
 }
+
+// —— 额度页重设计 §4.4：请求数「分列 + 区间」口径（推荐 A）——
+// 后端 totalRequests = usage_count + gateway_count，两源无共享请求 id、无法去重（可能重复计一次）。
+// 所以两源并存时 totalRequests 只能当区间上界：
+//   - 单源（chips ≤ 1）：直接显示该源计数（或 totalRequests）；
+//   - 两源及以上且计数齐全：显示「max(单源计数) – 合计」；
+//   - 来源字段缺失（旧后端）：原样显示 totalRequests，不伪造区间。
+
+export interface QualityRequestRange {
+  kind: "single" | "range" | "unknown";
+  /** 单源 = 请求数；区间 = 下界（max 单源计数）；unknown = null。 */
+  low: number | null;
+  /** 区间上界 / unknown 时的 totalRequests。 */
+  high: number | null;
+  /** 表格里直接显示的文案（「26 – 236」/「26」/「—」）。 */
+  label: string;
+  /** 口径说明（title / 小字）。 */
+  note: string;
+}
+
+export function qualityRequestRange(group: unknown): QualityRequestRange {
+  const rawTotal = group && typeof group === "object" ? (group as { totalRequests?: unknown }).totalRequests : undefined;
+  const total = typeof rawTotal === "number" && Number.isFinite(rawTotal) ? rawTotal : null;
+  const chips = normalizeQualitySources(group);
+  const counted = chips.filter((chip): chip is QualitySourceChip & { count: number } => chip.count != null);
+
+  if (total == null) {
+    return { kind: "unknown", low: null, high: null, label: "—", note: "无请求数" };
+  }
+  if (chips.length === 0) {
+    return { kind: "unknown", low: null, high: total, label: String(total), note: "旧后端未区分来源：合计未去重，可能重复计一次" };
+  }
+  if (chips.length === 1) {
+    const only = chips[0].count ?? total;
+    return { kind: "single", low: only, high: only, label: String(only), note: `${chips[0].label}单源` };
+  }
+  if (counted.length === chips.length) {
+    const low = Math.max(...counted.map((chip) => chip.count));
+    const high = total;
+    if (low >= high) {
+      return { kind: "single", low: high, high, label: String(high), note: `两源合计（其一为 0）` };
+    }
+    return {
+      kind: "range",
+      low,
+      high,
+      label: `${low} – ${high}`,
+      note: `两源分列（${chips.map((chip) => `${chip.label} ${chip.count ?? "—"}`).join(" / ")}）；合计 ${high} 可能重复计一次，故给区间`,
+    };
+  }
+  return { kind: "unknown", low: null, high: total, label: String(total), note: "两源计数不全，仅显示合计（可能重复计一次）" };
+}

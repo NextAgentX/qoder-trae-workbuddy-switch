@@ -32,7 +32,6 @@ import {
   type FinanceFx,
   type SubscriptionDraft,
 } from "./subscriptions";
-import { ModelPriceOverridesCard } from "./ModelPriceOverridesCard";
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
@@ -649,9 +648,6 @@ export function SubscriptionsPanel() {
           ) : null}
         </>
       )}
-
-      {/* 第五轮：自定义模型价格覆盖（policies.pricing.modelOverrides），订阅台账 tab 底部可见。 */}
-      <ModelPriceOverridesCard />
     </section>
   );
 }

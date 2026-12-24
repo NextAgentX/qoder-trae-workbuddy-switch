@@ -1,6 +1,8 @@
-// A4 质量账本 tab：getQualityLedger（默认近 30 天）真实表格。
-// 按「模型 × 账号」渲染 groups（请求数 / 成功率 / 失败 / 平均延迟 / Token / 估算成本 / Top 错误）
-// 与 totals 汇总行；groups 为空时显示诚实空态（不是「尚未接入后端」）。
+// 质量账本 —— 原并列 tab 降级为「用量 › 明细 › 质量」子页签（docs/specs/QUOTA-PAGE-REDESIGN-2026-12.md §3.3 / §4.4）。
+// getQualityLedger（默认近 30 天）真实表格：按「模型 × 账号」渲染 groups。
+// 重设计口径（推荐 A「分列 + 区间」）：会话用量（usage_records）与网关流水（gateway_logs）是两个独立
+// 数据源、无共享请求 id、无法去重 —— 来源分列显示；totalRequests = 两源之和，只当区间上界展示
+// （「26 – 236」），不再相加成一个确定数。
 // 过期请求用 seq 序号守卫丢弃，避免快速切换 / 重试时旧响应覆盖新数据。
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -13,8 +15,10 @@ import {
   formatQualityLatency,
   formatQualitySourceMixedLabel,
   normalizeQualitySources,
+  qualityRequestRange,
   qualitySuccessTone,
 } from "./quality-ledger";
+import { QUALITY_SPLIT_NOTE } from "./quota-ledger";
 
 export function QualityLedgerPanel({ anno = false }: { anno?: boolean }) {
   const [ledger, setLedger] = useState<QualityLedger | null>(null);
@@ -52,17 +56,39 @@ export function QualityLedgerPanel({ anno = false }: { anno?: boolean }) {
 
   const groups = ledger?.groups ?? [];
   const totals = ledger?.totals;
+  const totalRange = totals ? qualityRequestRange(totals) : null;
+  const totalSources = totals ? normalizeQualitySources(totals) : [];
 
   return (
     <section className="card" data-role="quality-ledger-panel">
       <div className="card-head">
-        <h3>结果感知质量账本</h3>
+        <h3>质量账本 · 近 {ledger?.days ?? 30} 天</h3>
         <span className="card-sub">
-          按 模型 × 账号：每完成任务成本 · 失败归因 · 自动隔离；合并 usage 请求记录与网关环形日志
+          按 模型 × 账号：每完成任务成本 · 失败归因 · 自动隔离；会话用量与网关流水两源分列，合计只给区间
         </span>
         <span className="grow" />
         {anno ? <span className="anno">X4 · WP-G</span> : null}
       </div>
+
+      {totals ? (
+        <div className="qual-split" data-role="quality-source-split">
+          <span className="qual-split-label">两源分列</span>
+          {totalSources.length > 0 ? (
+            totalSources.map((source) => (
+              <span className="qual-split-chip" key={source.key} data-source={source.key} title={`${source.label}（独立数据源）`}>
+                {source.label}
+                <b>{source.count != null ? source.count : "—"}</b>
+              </span>
+            ))
+          ) : (
+            <span className="tiny">旧后端未返回来源拆分</span>
+          )}
+          <span className="qual-split-total" data-role="quality-total-range" title={totalRange?.note ?? ""}>
+            合计 <b>{totalRange?.label ?? "—"}</b>
+            {totalRange?.kind === "range" ? <em>区间 · 不合并</em> : null}
+          </span>
+        </div>
+      ) : null}
 
       {loading ? (
         <div className="empty" style={{ padding: 24 }}>
@@ -104,6 +130,7 @@ export function QualityLedgerPanel({ anno = false }: { anno?: boolean }) {
               <tbody>
                 {groups.map((group) => {
                   const sources = normalizeQualitySources(group);
+                  const range = qualityRequestRange(group);
                   return (
                   <tr
                     key={`${group.model}::${group.account}`}
@@ -132,7 +159,9 @@ export function QualityLedgerPanel({ anno = false }: { anno?: boolean }) {
                         </div>
                       ) : null}
                     </td>
-                    <td style={{ textAlign: "right" }}>{group.totalRequests}</td>
+                    <td style={{ textAlign: "right" }} data-role="quality-row-requests" data-range-kind={range.kind} title={range.note}>
+                      {range.label}
+                    </td>
                     <td>
                       <span className={`chip ${qualitySuccessTone(group.successRate)}`}>
                         {formatPercent(group.successRate)}
@@ -159,8 +188,8 @@ export function QualityLedgerPanel({ anno = false }: { anno?: boolean }) {
                     <td colSpan={2}>
                       <b>合计（近 {ledger?.days ?? 30} 天）</b>
                     </td>
-                    <td style={{ textAlign: "right" }}>
-                      <b>{totals.totalRequests}</b>
+                    <td style={{ textAlign: "right" }} data-role="quality-total-requests" data-range-kind={totalRange?.kind ?? "unknown"} title={totalRange?.note ?? ""}>
+                      <b>{totalRange?.label ?? totals.totalRequests}</b>
                     </td>
                     <td>
                       <b>{formatPercent(totals.successRate)}</b>
@@ -183,9 +212,12 @@ export function QualityLedgerPanel({ anno = false }: { anno?: boolean }) {
               ) : null}
             </table>
           </div>
-          <div className="tiny" style={{ marginTop: 8 }}>
+          <div className="tiny" style={{ marginTop: 8 }} data-role="quality-split-note">
+            {QUALITY_SPLIT_NOTE}
+          </div>
+          <div className="tiny" style={{ marginTop: 4 }}>
             成功率 = statusCode &lt; 400 占比；平均延迟仅统计有 latencyMs 的请求；Top 错误取失败记录中最高频的非空错误信息。
-            来源 chip 合并 usage 请求记录与网关环形日志；旧后端未输出 sources 时不显示来源标识。
+            旧后端未输出 sources 时只显示 totalRequests（可能重复计一次），不伪造区间。
           </div>
         </>
       )}
