@@ -134,12 +134,17 @@ pub fn prepare_outbound_body_report(
         .unwrap_or("")
         .to_string();
     if is_deepseek_model(&model) {
-        // ★ 优先使用用户配置，再回退到静态表
-        let default_effort = lookup_default_effort_with_config(region, &model, model_efforts);
-        inject_thinking(obj, &default_effort);
+        if region == Region::Global {
+            // ★ 优先使用用户配置，再回退到静态表
+            let default_effort = lookup_default_effort_with_config(region, &model, model_efforts);
+            inject_thinking(obj, &default_effort);
+        }
         normalize_effort_in_place(region, &model, obj);
-        backfill_reasoning_content(obj);
-    } else {
+        if region == Region::Global {
+            backfill_reasoning_content(obj);
+        }
+        // CN 不注入 `thinking`、不回填 `reasoning_content`，保留客户端原值。
+    } else if region == Region::Global {
         /* 非 DeepSeek 系模型：**只**补用户显式配置的默认档。
         `thinking` 注入与 `reasoning_content` 回填是 DeepSeek 通道专有参，
         对其它模型发过去会被判非法参数，故这里不碰它们。
@@ -183,8 +188,10 @@ pub fn prepare_outbound_body_report(
         }
     }
 
-    // 步骤 6：缓存键。
-    inject_prompt_cache_key(obj, &meta.uid, meta.conversation_id.as_deref());
+    // 步骤 6：缓存键。CN 不注入 `prompt_cache_key`，保留客户端原值。
+    if region == Region::Global {
+        inject_prompt_cache_key(obj, &meta.uid, meta.conversation_id.as_deref());
+    }
 
     // 步骤 7：国际版前置最小 system。
     if region == Region::Global {
@@ -546,15 +553,58 @@ mod tests {
         );
     }
 
+    /// issue #345：CN 不再注入 `thinking`、不再回填 `reasoning_content`，保留客户端原值；
+    /// 但 DeepSeek 的 `reasoning_effort` 归一仍生效。
     #[test]
-    fn deepseek_gets_thinking_effort_and_reasoning_backfill() {
+    fn cn_deepseek_keeps_client_values_without_thinking_or_reasoning_backfill() {
         let value = cn(r#"{"model":"deepseek-v4.1-flash","messages":[
                 {"role":"assistant","reasoning":"think","content":"a"},
                 {"role":"user","content":"b"}
             ]}"#);
+        assert!(
+            value.get("thinking").is_none(),
+            "CN 不得注入 thinking: {value}"
+        );
+        assert!(
+            value.get("reasoning_effort").is_none(),
+            "客户端没传档位时 CN 不得凭空补 reasoning_effort（归一仍由 effort_is_downgraded_for_deepseek_pro 覆盖）: {value}"
+        );
+        assert!(
+            value["messages"][0].get("reasoning_content").is_none(),
+            "CN 不得回填 reasoning_content: {value}"
+        );
+        assert_eq!(
+            value["messages"][0]["reasoning"],
+            json!("think"),
+            "客户端原值必须保留"
+        );
+    }
+
+    /// 对照：Global 仍保留 `thinking` 注入、`reasoning_effort` 归一与 `reasoning_content` 回填。
+    #[test]
+    fn global_deepseek_still_gets_thinking_effort_and_reasoning_backfill() {
+        let out = prepare_outbound_body(
+            Region::Global,
+            r#"{"model":"deepseek-v4.1-flash","messages":[
+                {"role":"assistant","reasoning":"think","content":"a"},
+                {"role":"user","content":"b"}
+            ]}"#,
+            &options(false, PromptSettings::default()),
+            &meta(),
+            false,
+            None,
+        );
+        let value: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(value["thinking"], json!({"type": "enabled"}));
         assert_eq!(value["reasoning_effort"], json!("high"));
-        assert_eq!(value["messages"][0]["reasoning_content"], json!("think"));
+        // Global 会前置一条最小 system，assistant 消息不在下标 0。
+        let assistant = value["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == json!("assistant"))
+            .expect("assistant 消息必须保留");
+        assert_eq!(assistant["reasoning_content"], json!("think"));
     }
 
     #[test]
@@ -567,7 +617,7 @@ mod tests {
         assert!(value.get("reasoning_effort").is_none());
     }
 
-    /// 用户为**非 DeepSeek** 模型配了默认档 ⇒ 必须补上 `reasoning_effort`，
+    /// 用户为**非 DeepSeek** 模型配了默认档 ⇒ Global 必须补上 `reasoning_effort`，
     /// 但**不得**连带注入 `thinking` / `reasoning_content`（那是 DeepSeek 专有参）。
     ///
     /// 阳性对照：把注入条件改回「只认 deepseek」⇒ 第一条断言必红。
@@ -575,10 +625,15 @@ mod tests {
     fn configured_effort_applies_to_non_deepseek_models_without_thinking_fields() {
         let mut configure = std::collections::HashMap::new();
         configure.insert("glm-5.3".to_string(), "low".to_string());
-        let value = cn_with_efforts(
+        let out = prepare_outbound_body(
+            Region::Global,
             r#"{"model":"glm-5.3","messages":[{"role":"user","content":"hi"}]}"#,
+            &options(false, PromptSettings::default()),
+            &meta(),
+            false,
             Some(&configure),
         );
+        let value: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
             value["reasoning_effort"],
             json!("low"),
@@ -594,15 +649,36 @@ mod tests {
         );
     }
 
+    /// issue #345：CN 不再补用户配置的默认档 —— 请求体只能有客户端自己传的字段。
+    #[test]
+    fn cn_does_not_inject_configured_effort_for_non_deepseek() {
+        let mut configure = std::collections::HashMap::new();
+        configure.insert("glm-5.3".to_string(), "low".to_string());
+        let value = cn_with_efforts(
+            r#"{"model":"glm-5.3","messages":[{"role":"user","content":"hi"}]}"#,
+            Some(&configure),
+        );
+        assert!(
+            value.get("reasoning_effort").is_none(),
+            "CN 不得注入用户配置的默认档: {value}"
+        );
+        assert_eq!(value["messages"][0]["role"], json!("user"));
+    }
+
     /// 客户端自己传了 `reasoning_effort` ⇒ 用户配置**不得覆盖**它（配置是默认值，不是强制值）。
     #[test]
     fn client_supplied_effort_wins_over_configured_default() {
         let mut configure = std::collections::HashMap::new();
         configure.insert("glm-5.3".to_string(), "low".to_string());
-        let value = cn_with_efforts(
+        let out = prepare_outbound_body(
+            Region::Global,
             r#"{"model":"glm-5.3","reasoning_effort":"max","messages":[]}"#,
+            &options(false, PromptSettings::default()),
+            &meta(),
+            false,
             Some(&configure),
         );
+        let value: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
             value["reasoning_effort"],
             json!("max"),
@@ -610,19 +686,23 @@ mod tests {
         );
     }
 
-    /// 静态表里没声明档位的模型（`kimi-k3` 的 efforts 为空）⇒ 不发这个参数，
-    /// 免得把一个它不认识的字段换回一个 400。
+    /// 静态表里没有档位信息的模型 ⇒ Global 不发这个参数，免得把模型不认识的字段换回 400。
     #[test]
-    fn configured_effort_is_dropped_when_model_declares_no_levels() {
+    fn configured_effort_is_dropped_when_model_is_unknown_to_static_table() {
         let mut configure = std::collections::HashMap::new();
-        configure.insert("kimi-k3".to_string(), "high".to_string());
-        let value = cn_with_efforts(
-            r#"{"model":"kimi-k3","messages":[{"role":"user","content":"hi"}]}"#,
+        configure.insert("unknown-model-x".to_string(), "high".to_string());
+        let out = prepare_outbound_body(
+            Region::Global,
+            r#"{"model":"unknown-model-x","messages":[{"role":"user","content":"hi"}]}"#,
+            &options(false, PromptSettings::default()),
+            &meta(),
+            false,
             Some(&configure),
         );
+        let value: Value = serde_json::from_str(&out).unwrap();
         assert!(
             value.get("reasoning_effort").is_none(),
-            "静态表标该模型无档位 ⇒ 不得注入: {value}"
+            "静态表无该模型 ⇒ 不得注入: {value}"
         );
     }
 
@@ -849,10 +929,23 @@ mod tests {
         );
     }
 
+    fn global_value(source: &str) -> Value {
+        let out = prepare_outbound_body(
+            Region::Global,
+            source,
+            &options(false, PromptSettings::default()),
+            &meta(),
+            false,
+            None,
+        );
+        serde_json::from_str(&out).expect("产出必须是合法 JSON")
+    }
+
     #[test]
     fn prompt_cache_key_prefers_body_metadata() {
-        let value =
-            cn(r#"{"model":"glm-5.2","metadata":{"conversation_id":"body-conv"},"messages":[]}"#);
+        let value = global_value(
+            r#"{"model":"glm-5.2","metadata":{"conversation_id":"body-conv"},"messages":[]}"#,
+        );
         let key = value["prompt_cache_key"].as_str().expect("字符串");
         assert!(key.starts_with("wb2a-u-123456-"), "uid 只取前 8 位: {key}");
         assert_eq!(key, prompt_cache_key("u-1234567890", "body-conv"));
@@ -860,14 +953,14 @@ mod tests {
 
     #[test]
     fn prompt_cache_key_falls_back_and_skips_when_absent() {
-        let value = cn(r#"{"model":"glm-5.2","messages":[]}"#);
+        let value = global_value(r#"{"model":"glm-5.2","messages":[]}"#);
         assert_eq!(
             value["prompt_cache_key"],
             json!(prompt_cache_key("u-1234567890", "conv-fallback"))
         );
 
         let out = prepare_outbound_body(
-            Region::Cn,
+            Region::Global,
             r#"{"model":"glm-5.2","messages":[]}"#,
             &options(false, PromptSettings::default()),
             &OutboundMeta::default(),
@@ -881,12 +974,20 @@ mod tests {
         );
     }
 
+    /// issue #345：CN 不注入 `prompt_cache_key`，客户端自带的值原样保留。
     #[test]
-    fn existing_prompt_cache_key_is_respected() {
-        let value = cn(
+    fn cn_never_injects_prompt_cache_key_and_keeps_client_value() {
+        let absent =
+            cn(r#"{"model":"glm-5.2","metadata":{"conversation_id":"body-conv"},"messages":[]}"#);
+        assert!(
+            absent.get("prompt_cache_key").is_none(),
+            "CN 不得注入 prompt_cache_key: {absent}"
+        );
+
+        let kept = cn(
             r#"{"model":"glm-5.2","prompt_cache_key":"mine","metadata":{"conversation_id":"c"},"messages":[]}"#,
         );
-        assert_eq!(value["prompt_cache_key"], json!("mine"));
+        assert_eq!(kept["prompt_cache_key"], json!("mine"));
     }
 
     #[test]

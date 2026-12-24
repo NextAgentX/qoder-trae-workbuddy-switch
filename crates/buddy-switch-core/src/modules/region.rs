@@ -168,6 +168,11 @@ pub struct RegionSpec {
     pub platform: &'static str,
 }
 
+/// CN 客户端接口基址，使用 `https://www.workbuddy.cn`。
+///
+/// 用于 CN 的 chat 发送、token 刷新与模型目录请求。
+pub const CN_WORKBUDDY_API_BASE: &str = "https://www.workbuddy.cn";
+
 /// CN 描述符。字段值 = 现有硬编码常量原值（`billing_base` 取自
 /// `WORKBUDDY_API_ENDPOINT = "https://www.codebuddy.cn"`）。
 const CN_SPEC: RegionSpec = RegionSpec {

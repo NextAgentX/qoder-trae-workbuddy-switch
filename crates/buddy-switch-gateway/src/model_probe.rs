@@ -1318,7 +1318,11 @@ async fn probe_cell_wb(state: &GatewayState, region: Region, uid: &str, model: &
         None,
     );
 
-    let context = ConversationContext::new(None, None, None, None, None);
+    let mut context = ConversationContext::new(None, None, None, None, None);
+    if region == Region::Cn {
+        // CN 的 X-Conversation-ID 使用 UUIDv4 形态。
+        context.conversation_id = uuid::Uuid::new_v4().to_string();
+    }
     let extra = session_headers::conversation_headers(&context, &session_headers::new_hex_id());
 
     let started = Instant::now();

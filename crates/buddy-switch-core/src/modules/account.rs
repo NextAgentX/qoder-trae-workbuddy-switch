@@ -1255,17 +1255,51 @@ pub fn build_auth_headers(account: &Value) -> HashMap<String, String> {
     headers
 }
 
-/// 构造 chat 请求头（region 化，含 X-No-* 缺省约定与 `X-Product: SaaS`）。
+/// 构造 chat 请求头（region 化）。
 ///
 /// 对照参考实现 `chatHeaders`。**安全红线：chat 请求绝不携带 refresh token。**
-/// 缺失的身份字段用官方 CLI 的 `X-No-*` 约定表达，而非省略 header。
+///
+/// - CN（issue #345）：对齐 WorkBuddy 5.13.2 客户端集合 —— 固定 `X-Domain: www.workbuddy.cn`，
+///   附带 `X-Agent-*` / `X-IDE-*` 客户端标识；**不再**发送 web 侧归属头（`Origin` / `Referer` /
+///   `Accept-Language` / `X-CodeBuddy-Request` / `X-Requested-With`）与企业 / 部门缺省头，
+///   缺失 `uid` 时直接不写 `X-User-Id`（不发 `X-No-User-Id`）。
+/// - Global：保持原实现（`X-No-*` 缺省约定 + `X-Product: SaaS`，`X-Domain` 取账号字段）。
 ///
 /// 与 [`build_auth_headers`] 的差异（对齐官方客户端行为）：
 /// - `Accept` 声明 `text/event-stream`（chat 端点恒为 SSE）；
-/// - 附带 `Accept-Language`（CN `zh-CN` / Global `en-US`）；
-/// - 附带 `X-CodeBuddy-Request: 1` 与 `X-Agent-Purpose: conversation` 归属头。
+/// - 附带 `X-Agent-Purpose: conversation` 归属头。
 pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, String> {
     let mut headers = HashMap::new();
+    if region == Region::Cn {
+        // CN chat 出站头采用客户端集合：去掉 web 侧归属头与企业/部门缺省头，
+        // 补充客户端的运行时与 IDE 标识，X-Domain 固定为 www.workbuddy.cn。
+        headers.insert(
+            "Accept".to_string(),
+            "application/json, text/event-stream".to_string(),
+        );
+        headers.insert("Content-Type".to_string(), "application/json".to_string());
+        headers.insert(
+            "Authorization".to_string(),
+            format!(
+                "Bearer {}",
+                get_str(account, "access_token").unwrap_or_default()
+            ),
+        );
+        headers.insert("X-Agent-Core".to_string(), "agent-cli".to_string());
+        headers.insert("X-Agent-Intent".to_string(), "craft".to_string());
+        headers.insert("X-Agent-Purpose".to_string(), "conversation".to_string());
+        headers.insert("X-Agent-Runtime".to_string(), "local-agent".to_string());
+        headers.insert("X-Agent-Type".to_string(), "main".to_string());
+        headers.insert("X-IDE-Name".to_string(), "WorkBuddy".to_string());
+        headers.insert("X-IDE-Type".to_string(), "WorkBuddy".to_string());
+        headers.insert("X-IDE-Version".to_string(), "5.13.2".to_string());
+        headers.insert("X-Domain".to_string(), "www.workbuddy.cn".to_string());
+        headers.insert("X-Product".to_string(), "SaaS".to_string());
+        if let Some(uid) = get_str(account, "uid") {
+            headers.insert("X-User-Id".to_string(), uid);
+        }
+        return headers;
+    }
     let origin = region_spec(region).billing_base;
     let accept_language = match region {
         Region::Global => "en-US",
@@ -1559,15 +1593,135 @@ mod tests {
         assert_eq!(meta["createdAt"], json!(456789));
     }
 
+    /// issue #345：CN chat 头对齐 WorkBuddy 5.13.2 客户端集合。
+    ///
+    /// 钉住三件事：① 键集合恰好 14 个（+ 会话头族 9 个 + UA = 上游看到的 24 个）；
+    /// ② 被移除的 web 侧 / 企业 / 部门缺省头一个都不能回来；③ 仍绝不携带 refresh token。
     #[test]
-    fn build_chat_headers_uses_no_star_conventions_and_never_carries_refresh_token() {
+    fn build_chat_headers_cn_matches_client_set_and_never_carries_refresh_token() {
+        let acc = json!({
+            "access_token": "AT",
+            "refresh_token": "SECRET_REFRESH",
+            "uid": "u1",
+            "domain": "www.codebuddy.cn",
+            "enterpriseId": "ent-1",
+        });
+        let headers = build_chat_headers(Region::Cn, &acc);
+        let mut keys: Vec<&str> = headers.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "Accept",
+                "Authorization",
+                "Content-Type",
+                "X-Agent-Core",
+                "X-Agent-Intent",
+                "X-Agent-Purpose",
+                "X-Agent-Runtime",
+                "X-Agent-Type",
+                "X-Domain",
+                "X-IDE-Name",
+                "X-IDE-Type",
+                "X-IDE-Version",
+                "X-Product",
+                "X-User-Id",
+            ]
+        );
+        assert_eq!(
+            headers.get("Accept").map(String::as_str),
+            Some("application/json, text/event-stream")
+        );
+        assert_eq!(
+            headers.get("Content-Type").map(String::as_str),
+            Some("application/json")
+        );
+        assert_eq!(
+            headers.get("Authorization").map(String::as_str),
+            Some("Bearer AT")
+        );
+        assert_eq!(headers.get("X-User-Id").map(String::as_str), Some("u1"));
+        // 账号 domain 是 www.codebuddy.cn，但 CN 出站固定为 www.workbuddy.cn。
+        assert_eq!(
+            headers.get("X-Domain").map(String::as_str),
+            Some("www.workbuddy.cn")
+        );
+        assert_eq!(headers.get("X-Product").map(String::as_str), Some("SaaS"));
+        assert_eq!(
+            headers.get("X-Agent-Purpose").map(String::as_str),
+            Some("conversation")
+        );
+        assert_eq!(
+            headers.get("X-Agent-Core").map(String::as_str),
+            Some("agent-cli")
+        );
+        assert_eq!(
+            headers.get("X-Agent-Intent").map(String::as_str),
+            Some("craft")
+        );
+        assert_eq!(
+            headers.get("X-Agent-Runtime").map(String::as_str),
+            Some("local-agent")
+        );
+        assert_eq!(
+            headers.get("X-Agent-Type").map(String::as_str),
+            Some("main")
+        );
+        assert_eq!(
+            headers.get("X-IDE-Name").map(String::as_str),
+            Some("WorkBuddy")
+        );
+        assert_eq!(
+            headers.get("X-IDE-Type").map(String::as_str),
+            Some("WorkBuddy")
+        );
+        assert_eq!(
+            headers.get("X-IDE-Version").map(String::as_str),
+            Some("5.13.2")
+        );
+        // 安全红线：chat 头绝不携带 refresh token。
+        assert!(!headers.contains_key("X-Refresh-Token"));
+        assert!(!headers.values().any(|v| v == "SECRET_REFRESH"));
+    }
+
+    /// CN 缺 `uid` / `domain` / 企业字段时：不发任何 `X-No-*` / 企业 / 部门缺省头，也不写空 `X-User-Id`。
+    #[test]
+    fn build_chat_headers_cn_omits_missing_identity_without_no_flags() {
+        let acc = json!({"access_token": "AT"});
+        let headers = build_chat_headers(Region::Cn, &acc);
+        for removed in [
+            "X-No-User-Id",
+            "X-No-Enterprise-Id",
+            "X-No-Department-Info",
+            "X-Enterprise-Id",
+            "Accept-Language",
+            "Origin",
+            "Referer",
+            "X-CodeBuddy-Request",
+            "X-Requested-With",
+        ] {
+            assert!(
+                !headers.contains_key(removed),
+                "CN 不得发送已移除的请求头 {removed}: {headers:?}"
+            );
+        }
+        assert!(!headers.contains_key("X-User-Id"), "缺 uid 时不写该头");
+        assert_eq!(
+            headers.get("X-Domain").map(String::as_str),
+            Some("www.workbuddy.cn"),
+            "X-Domain 不依赖账号 domain 字段"
+        );
+    }
+
+    #[test]
+    fn build_chat_headers_global_uses_no_star_conventions_and_never_carries_refresh_token() {
         let acc = json!({
             "access_token": "AT",
             "refresh_token": "SECRET_REFRESH",
             "uid": "u1",
             "domain": "www.codebuddy.cn",
         });
-        let headers = build_chat_headers(Region::Cn, &acc);
+        let headers = build_chat_headers(Region::Global, &acc);
         assert_eq!(headers.get("X-User-Id").map(String::as_str), Some("u1"));
         assert_eq!(
             headers.get("X-Domain").map(String::as_str),
@@ -1580,7 +1734,7 @@ mod tests {
         assert_eq!(headers.get("X-Product").map(String::as_str), Some("SaaS"));
         assert_eq!(
             headers.get("Origin").map(String::as_str),
-            Some("https://www.codebuddy.cn")
+            Some("https://www.workbuddy.ai")
         );
         assert_eq!(
             headers.get("Authorization").map(String::as_str),
