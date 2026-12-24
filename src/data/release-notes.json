@@ -1,35 +1,55 @@
 {
-  "version": "2026.12.241814",
-  "publishedAt": "2026-12-24T18:14:00+08:00",
+  "version": "2026.12.242344",
+  "publishedAt": "2026-12-24T23:44:00+08:00",
   "sections": [
-    {
-      "title": "新功能",
-      "items": [
-        "账号卡片展示「风控暂停 / 已排除」状态（#342）：WorkBuddy / Trae / Qoder 三平台账号主卡片直接显示该账号是否被网关账号池排除（附排除备注）以及是否处于风控暂停（附暂停原因），与网关「账号池」页的口径一致；状态读取失败时按「无此状态」降级，不影响账号列表加载。",
-        "支持 PhpStorm 内 CodeBuddy 插件账号切换（#341）：JetBrains 产品扫描补齐 PhpStorm（Windows / macOS / Linux），账号切换、运行中拦截提示与未安装插件引导文案一并覆盖。"
-      ]
-    },
     {
       "title": "问题修复",
       "items": [
-        "wb-cn 聊天「200 后立即 401」（#345）：wb-cn 的聊天、token 刷新与模型目录统一改走 www.workbuddy.cn，聊天请求头对齐 WorkBuddy 5.13.2 客户端集合（X-Domain、X-Agent-* / X-IDE-*、UA 固定 WorkBuddy/5.13.2 + CLI/2.185.0），X-Conversation-ID 改为每轮 UUIDv4；CN 不再注入 thinking / prompt_cache_key，也不再回填 reasoning_content，国际版行为不变。",
-        "请求风控不再把裸 401 误判为封禁（#343）：403 仍按封禁记终态暂停；裸 401 改为按「回退冷却时长」记短冷却（到期自动恢复可用），原因里带 12153 / Offline user session not found 会话作废标记的 401 仍记终态暂停；429 等其余行为不变。",
-        "Trae 国内版网关对话稳定 403（#347）：对话中继出站补齐标准 Authorization: Cloud-IDE-JWT <jwt> 凭据头与 X-Cloudide-Token / x-uid / x-plugin-channel / x-trae-request-id 身份头，UA 改为 Trae/<版本>，移除伪造的上游 Referer。",
-        "商汤小浣熊网关转发触发 200109 风控（#348）：转发请求对齐桌面客户端身份头（X-Client-* 与 X-Stainless-* 指纹、UA、按账号 + 首条用户消息派生稳定 Session-ID、每轮新 Turn-ID），移除浏览器端伪造标识；模型目录请求仅保留 Authorization 与 Accept。",
-        "Trae CN 客户端切号后 buddy-switch 同账号失效（#344）：客户端登录态导入时校验信封 userId 与 JWT 自身 uid 一致（串号 / 损坏信封不再采用，也不回落到跨账号明文日志）；刷新周期判定「客户端当前活跃账号」只认信封，避免旧账号被误判为活跃。",
-        "暂停自动任务账号的余额 / 到期积分被全部隐藏（#346）：暂停账号持有未过期明文 access token 时仍以只读方式展示余额与到期积分（不提交 refresh token、不写账号库、不落 needs_relogin）；凭据缺失 / 过期 / 查询失败时回落「已暂停 · 余额未知」的柔和提示；前端暂停 / 恢复后统一刷新余额。",
-        "会话复制重复膨胀（#349）：复制入口默认不再全选（先展示去重汇总与副本数，确认后才复制）；复制改为幂等（内容一致→跳过、落后→原地覆盖保留目标 id、分叉→标 diverged 不复制）；会话列表按指纹折叠重复副本并展示副本数；新增「合并重复副本」能力（先整目录备份再清理）；清理备份目录的根列表补齐 codebuddy-ide-sessions。"
+        "Trae 国内版网关仍报 403 access_rejected [U002]（#347 跟进）：12-21 起 Trae CN 对 llm_utils_chat 做端点级拒绝（同账号官方客户端仍正常），本轮新增 create_agent_task（agent v3）回退通道 —— CN 账号的 llm_utils_chat 回 403 且带 access_rejected 标记时自动改走 agent v3（请求体 AES-256-GCM 加封 + X-Request-Pin / X-Requested-At、TraeClient/TTNet 出站头、任务事件流转回网关既有 SOLO 事件流，支持正文 / 思考 / 工具调用 / usage）；回退成功后该账号 1 小时内直接走 v3，不再每个请求先撞一次 403。该 403 归为新类别 AccessRejected：不是账号凭据问题，不冷却、不再误暂停账号。带图片的消息与 git_ai / multimodal 通道暂不走 v3 回退（保留原错误）。",
+        "wb-cn 会话 / 请求 ID 语义对齐 5.13.2 客户端样本（#345 跟进）：CN 主对话的 X-Conversation-ID 按会话复用 UUIDv4（入站 UUIDv4 直接沿用，自定义会话标识按 SHA-256 稳定映射，无会话标识才每轮随机）；X-Request-ID / X-Conversation-Message-ID / X-Conversation-Request-ID 改为无连字符 UUIDv7，X-Trace-ID 与 X-B3-TraceId 用独立随机 32 位 hex；chat / messages / responses 三个入口与模型探测统一接入，国际版行为不变。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "Rust：cargo fmt --check、cargo clippy --workspace --all-targets、cargo test --workspace 全部通过（0 failed）；新增回归测试覆盖 401/403 风控落盘与冷却恢复、wb-cn 出站头集合、Trae / 小浣熊出站身份头、暂停账号只读余额、会话复制幂等判重与重复副本合并等。",
+        "Rust：cargo fmt --all -- --check、cargo test -p buddy-switch-gateway 全部通过（lib 1113 passed / 0 failed，2 ignored）；新增 trae::agent_v3 单测 11 条（加封 / 解封往返与篡改、v3 出站头、消息拍平、请求体形状与 Max 字段、参数分片合并与 run_mcp 解包、任务事件流翻译 / 缺 turn_completion / 流内 error）及端到端回归（mock 上游 llm_utils_chat 回 403 access_rejected、create_agent_task 解封校验并返回 v3 事件流：流式与非流式均成功、后续请求直接走 v3、不写冷却不暂停账号）；pool 新增 AccessRejected 分类 / 冷却回归与 session_headers 轮次 ID 单测。",
         "前端：npm run build 全部通过（tsc --noEmit、API 契约等检查、单元测试、Vite 构建）。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.241814",
+      "publishedAt": "2026-12-24T18:14:00+08:00",
+      "sections": [
+        {
+          "title": "新功能",
+          "items": [
+            "账号卡片展示「风控暂停 / 已排除」状态（#342）：WorkBuddy / Trae / Qoder 三平台账号主卡片直接显示该账号是否被网关账号池排除（附排除备注）以及是否处于风控暂停（附暂停原因），与网关「账号池」页的口径一致；状态读取失败时按「无此状态」降级，不影响账号列表加载。",
+            "支持 PhpStorm 内 CodeBuddy 插件账号切换（#341）：JetBrains 产品扫描补齐 PhpStorm（Windows / macOS / Linux），账号切换、运行中拦截提示与未安装插件引导文案一并覆盖。"
+          ]
+        },
+        {
+          "title": "问题修复",
+          "items": [
+            "wb-cn 聊天「200 后立即 401」（#345）：wb-cn 的聊天、token 刷新与模型目录统一改走 www.workbuddy.cn，聊天请求头对齐 WorkBuddy 5.13.2 客户端集合（X-Domain、X-Agent-* / X-IDE-*、UA 固定 WorkBuddy/5.13.2 + CLI/2.185.0），X-Conversation-ID 改为每轮 UUIDv4；CN 不再注入 thinking / prompt_cache_key，也不再回填 reasoning_content，国际版行为不变。",
+            "请求风控不再把裸 401 误判为封禁（#343）：403 仍按封禁记终态暂停；裸 401 改为按「回退冷却时长」记短冷却（到期自动恢复可用），原因里带 12153 / Offline user session not found 会话作废标记的 401 仍记终态暂停；429 等其余行为不变。",
+            "Trae 国内版网关对话稳定 403（#347）：对话中继出站补齐标准 Authorization: Cloud-IDE-JWT <jwt> 凭据头与 X-Cloudide-Token / x-uid / x-plugin-channel / x-trae-request-id 身份头，UA 改为 Trae/<版本>，移除伪造的上游 Referer。",
+            "商汤小浣熊网关转发触发 200109 风控（#348）：转发请求对齐桌面客户端身份头（X-Client-* 与 X-Stainless-* 指纹、UA、按账号 + 首条用户消息派生稳定 Session-ID、每轮新 Turn-ID），移除浏览器端伪造标识；模型目录请求仅保留 Authorization 与 Accept。",
+            "Trae CN 客户端切号后 buddy-switch 同账号失效（#344）：客户端登录态导入时校验信封 userId 与 JWT 自身 uid 一致（串号 / 损坏信封不再采用，也不回落到跨账号明文日志）；刷新周期判定「客户端当前活跃账号」只认信封，避免旧账号被误判为活跃。",
+            "暂停自动任务账号的余额 / 到期积分被全部隐藏（#346）：暂停账号持有未过期明文 access token 时仍以只读方式展示余额与到期积分（不提交 refresh token、不写账号库、不落 needs_relogin）；凭据缺失 / 过期 / 查询失败时回落「已暂停 · 余额未知」的柔和提示；前端暂停 / 恢复后统一刷新余额。",
+            "会话复制重复膨胀（#349）：复制入口默认不再全选（先展示去重汇总与副本数，确认后才复制）；复制改为幂等（内容一致→跳过、落后→原地覆盖保留目标 id、分叉→标 diverged 不复制）；会话列表按指纹折叠重复副本并展示副本数；新增「合并重复副本」能力（先整目录备份再清理）；清理备份目录的根列表补齐 codebuddy-ide-sessions。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "Rust：cargo fmt --check、cargo clippy --workspace --all-targets、cargo test --workspace 全部通过（0 failed）；新增回归测试覆盖 401/403 风控落盘与冷却恢复、wb-cn 出站头集合、Trae / 小浣熊出站身份头、暂停账号只读余额、会话复制幂等判重与重复副本合并等。",
+            "前端：npm run build 全部通过（tsc --noEmit、API 契约等检查、单元测试、Vite 构建）。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.231351",
       "publishedAt": "2026-12-23T13:51:00+08:00",
