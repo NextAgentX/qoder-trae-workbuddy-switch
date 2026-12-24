@@ -1,31 +1,63 @@
 {
-  "version": "2026.12.231351",
-  "publishedAt": "2026-12-23T13:51:00+08:00",
+  "version": "2026.12.241814",
+  "publishedAt": "2026-12-24T18:14:00+08:00",
   "sections": [
     {
       "title": "新功能",
       "items": [
-        "codebuddy.cn 网页登录态托管与失效静默重登（#340）：账号详情 → 凭据新增「网页登录态」入口，可粘贴浏览器 Cookie 与 User-Agent 绑定（加密独立保存，不写入账号库与导出包；界面与日志不暴露 Cookie / UA / token）；账号卡片展示有效 / 即将过期 / 已过期状态。插件 refresh token 被上游以 12153 / 401 / 403 拒绝时，自动用网页会话按官方插件协议静默换发一套新 token 并清除 needs_relogin，不调用旧 refresh 接口；支持体检时用 _pre_auth_session 经 302 自动续出新的 session*、后台低频体检、单账号锁 / 全局串行 / 失败指数退避。自动静默重登遵守「暂停自动任务」，仅页面显式点击「用网页登录态恢复」可手动执行。",
-        "豆包 / Loomy / 商汤小浣熊每日签到与账号治理（#331）：三平台完整接入每日签到协议，统一调度与独立状态文件，支持手动签到、签到结果写入账本、账号卡片与外部平台页面展示，以及 Loomy / 小浣熊的签到能力标记。"
+        "账号卡片展示「风控暂停 / 已排除」状态（#342）：WorkBuddy / Trae / Qoder 三平台账号主卡片直接显示该账号是否被网关账号池排除（附排除备注）以及是否处于风控暂停（附暂停原因），与网关「账号池」页的口径一致；状态读取失败时按「无此状态」降级，不影响账号列表加载。",
+        "支持 PhpStorm 内 CodeBuddy 插件账号切换（#341）：JetBrains 产品扫描补齐 PhpStorm（Windows / macOS / Linux），账号切换、运行中拦截提示与未安装插件引导文案一并覆盖。"
       ]
     },
     {
       "title": "问题修复",
       "items": [
-        "macOS 12 上语义色徽章 / 按钮文字不可见（#333）：修复 Tailwind v4 opacity 降级分支使前景背景同色的问题，统一语义色文字与组件的对比度。",
-        "界面文案与纯图标按钮无障碍（#339）：将含糊的「刷新」「token」「降级」等文案改为具体表述，并为纯图标按钮补充悬浮说明与读屏标签。",
-        "Issue 模板标题提示（#338）：Bug / 功能请求模板标题只预填 [Bug] / [feat]，并在正文提示补充摘要，避免新用户提交只有标签的标题。"
+        "wb-cn 聊天「200 后立即 401」（#345）：wb-cn 的聊天、token 刷新与模型目录统一改走 www.workbuddy.cn，聊天请求头对齐 WorkBuddy 5.13.2 客户端集合（X-Domain、X-Agent-* / X-IDE-*、UA 固定 WorkBuddy/5.13.2 + CLI/2.185.0），X-Conversation-ID 改为每轮 UUIDv4；CN 不再注入 thinking / prompt_cache_key，也不再回填 reasoning_content，国际版行为不变。",
+        "请求风控不再把裸 401 误判为封禁（#343）：403 仍按封禁记终态暂停；裸 401 改为按「回退冷却时长」记短冷却（到期自动恢复可用），原因里带 12153 / Offline user session not found 会话作废标记的 401 仍记终态暂停；429 等其余行为不变。",
+        "Trae 国内版网关对话稳定 403（#347）：对话中继出站补齐标准 Authorization: Cloud-IDE-JWT <jwt> 凭据头与 X-Cloudide-Token / x-uid / x-plugin-channel / x-trae-request-id 身份头，UA 改为 Trae/<版本>，移除伪造的上游 Referer。",
+        "商汤小浣熊网关转发触发 200109 风控（#348）：转发请求对齐桌面客户端身份头（X-Client-* 与 X-Stainless-* 指纹、UA、按账号 + 首条用户消息派生稳定 Session-ID、每轮新 Turn-ID），移除浏览器端伪造标识；模型目录请求仅保留 Authorization 与 Accept。",
+        "Trae CN 客户端切号后 buddy-switch 同账号失效（#344）：客户端登录态导入时校验信封 userId 与 JWT 自身 uid 一致（串号 / 损坏信封不再采用，也不回落到跨账号明文日志）；刷新周期判定「客户端当前活跃账号」只认信封，避免旧账号被误判为活跃。",
+        "暂停自动任务账号的余额 / 到期积分被全部隐藏（#346）：暂停账号持有未过期明文 access token 时仍以只读方式展示余额与到期积分（不提交 refresh token、不写账号库、不落 needs_relogin）；凭据缺失 / 过期 / 查询失败时回落「已暂停 · 余额未知」的柔和提示；前端暂停 / 恢复后统一刷新余额。",
+        "会话复制重复膨胀（#349）：复制入口默认不再全选（先展示去重汇总与副本数，确认后才复制）；复制改为幂等（内容一致→跳过、落后→原地覆盖保留目标 id、分叉→标 diverged 不复制）；会话列表按指纹折叠重复副本并展示副本数；新增「合并重复副本」能力（先整目录备份再清理）；清理备份目录的根列表补齐 codebuddy-ide-sessions。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "Rust：cargo test -p buddy-switch-core web_session 17 项通过，external_platform_checkin 6 项通过；cargo check 覆盖 core lib、Web 服务端与 Tauri 桌面宿主。",
-        "前端：npm run build 全部通过（tsc --noEmit、API 契约、hooks / store / scope 等检查、16 个测试文件、Vite 构建）。"
+        "Rust：cargo fmt --check、cargo clippy --workspace --all-targets、cargo test --workspace 全部通过（0 failed）；新增回归测试覆盖 401/403 风控落盘与冷却恢复、wb-cn 出站头集合、Trae / 小浣熊出站身份头、暂停账号只读余额、会话复制幂等判重与重复副本合并等。",
+        "前端：npm run build 全部通过（tsc --noEmit、API 契约等检查、单元测试、Vite 构建）。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.231351",
+      "publishedAt": "2026-12-23T13:51:00+08:00",
+      "sections": [
+        {
+          "title": "新功能",
+          "items": [
+            "codebuddy.cn 网页登录态托管与失效静默重登（#340）：账号详情 → 凭据新增「网页登录态」入口，可粘贴浏览器 Cookie 与 User-Agent 绑定（加密独立保存，不写入账号库与导出包；界面与日志不暴露 Cookie / UA / token）；账号卡片展示有效 / 即将过期 / 已过期状态。插件 refresh token 被上游以 12153 / 401 / 403 拒绝时，自动用网页会话按官方插件协议静默换发一套新 token 并清除 needs_relogin，不调用旧 refresh 接口；支持体检时用 _pre_auth_session 经 302 自动续出新的 session*、后台低频体检、单账号锁 / 全局串行 / 失败指数退避。自动静默重登遵守「暂停自动任务」，仅页面显式点击「用网页登录态恢复」可手动执行。",
+            "豆包 / Loomy / 商汤小浣熊每日签到与账号治理（#331）：三平台完整接入每日签到协议，统一调度与独立状态文件，支持手动签到、签到结果写入账本、账号卡片与外部平台页面展示，以及 Loomy / 小浣熊的签到能力标记。"
+          ]
+        },
+        {
+          "title": "问题修复",
+          "items": [
+            "macOS 12 上语义色徽章 / 按钮文字不可见（#333）：修复 Tailwind v4 opacity 降级分支使前景背景同色的问题，统一语义色文字与组件的对比度。",
+            "界面文案与纯图标按钮无障碍（#339）：将含糊的「刷新」「token」「降级」等文案改为具体表述，并为纯图标按钮补充悬浮说明与读屏标签。",
+            "Issue 模板标题提示（#338）：Bug / 功能请求模板标题只预填 [Bug] / [feat]，并在正文提示补充摘要，避免新用户提交只有标签的标题。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "Rust：cargo test -p buddy-switch-core web_session 17 项通过，external_platform_checkin 6 项通过；cargo check 覆盖 core lib、Web 服务端与 Tauri 桌面宿主。",
+            "前端：npm run build 全部通过（tsc --noEmit、API 契约、hooks / store / scope 等检查、16 个测试文件、Vite 构建）。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.230031",
       "publishedAt": "2026-12-23T00:31:00+08:00",
