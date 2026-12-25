@@ -1,6 +1,7 @@
 # 迭代原型 v17（2026-12）· 对齐当前 GUI
 
-> 状态：已实施 · 2026-12-25 · 现行（v16 冻结不动；v17 = v16 全文 + v17 层）
+> 状态：**已废止** · 2026-12-25（手写对齐层与 `src/v4` 真实前端的视觉 / 组件结构不一致，已被 [`PROTOTYPE-GUI-1TO1-2026-12.md`](PROTOTYPE-GUI-1TO1-2026-12.md) 的真实前端单文件构建取代；文件保留作历史，§2 差异清单仍有参考价值）
+> 原状态：已实施 · 2026-12-25 · 现行（v16 冻结不动；v17 = v16 全文 + v17 层）
 
 关联：[`QUOTA-PAGE-REDESIGN-2026-12.md`](QUOTA-PAGE-REDESIGN-2026-12.md) · [`PROTOTYPE-V16-2026-12.md`](PROTOTYPE-V16-2026-12.md) · [`ITERATION-2026-12-FUNCTIONAL-LOGIC.md`](ITERATION-2026-12-FUNCTIONAL-LOGIC.md)（v4 设计稿，已被本文件「现状口径」替代）
 
