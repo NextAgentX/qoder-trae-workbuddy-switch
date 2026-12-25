@@ -11,6 +11,7 @@ import { formatCreditNumber } from "../../accounts-credit";
 import type { V4Account } from "../../useAccountsData";
 import { AgentLogo } from "../plugins/AgentLogo";
 import type { AgentPlugin } from "../plugins/agent-plugins";
+import { displayNameWithScope, duplicatedBaseNames } from "./account-labels";
 import { BalanceReconcilePanel } from "./BalanceReconcilePanel";
 import { IndependentLedgerDetails } from "./IndependentLedgerDetails";
 import { QuotaTabKpis } from "./QuotaTabKpis";
@@ -23,7 +24,8 @@ import type { QuotaLedgerKind } from "./quota-ledger";
 export interface CalendarDayView {
   key: string;
   label: string;
-  events: { name: string; amount: number }[];
+  /** scope 用于同日重名账号（wb-cn / wb-global 同名）补「国内版 / 国际版」短标。 */
+  events: { name: string; amount: number; scope?: string }[];
 }
 
 export interface QuotaLedgerTabProps {
@@ -79,6 +81,10 @@ function PrescriptionCard({
   const total = expiringAccounts.length + rest;
   const visibleExpiring = expanded ? expiringAccounts : expiringAccounts.slice(0, 2);
   const hideCollapsed = !expanded && rest > 0;
+  /* wb-cn / wb-global 同名账号并存时只显示基础名会像重复条目 → 重名才补「（国内版 / 国际版）」。 */
+  const duplicated = duplicatedBaseNames(
+    [...expiringAccounts, ...normalAccounts, ...(coolingAccount ? [coolingAccount] : [])].map((a) => a.name),
+  );
 
   return (
     <section className="card" data-role="quota-prescription">
@@ -91,7 +97,7 @@ function PrescriptionCard({
           <div className="inbox-ico warn"><Icon name="clock" size={16} /></div>
           <div className="inbox-main">
             <div className="inbox-title">
-              {a.name.split("@")[0]} · 临期积分 {formatCreditNumber(a.expiringCredits ?? 0)} <PlatformChip scope={a.scope} />{" "}
+              {displayNameWithScope(a.name, a.scope, duplicated)} · 临期积分 {formatCreditNumber(a.expiringCredits ?? 0)} <PlatformChip scope={a.scope} />{" "}
               <span className="chip warn">7 天内到期</span>
             </div>
             <div className="inbox-desc">
@@ -119,7 +125,7 @@ function PrescriptionCard({
               <div className="inbox-ico ok"><Icon name="check" size={16} /></div>
               <div className="inbox-main">
                 <div className="inbox-title">
-                  {a.name.split("@")[0]} · 可用 {a.credits} <PlatformChip scope={a.scope} />
+                  {displayNameWithScope(a.name, a.scope, duplicated)} · 可用 {a.credits} <PlatformChip scope={a.scope} />
                 </div>
                 <div className="inbox-desc">
                   {a.note || a.subtitle || (a.checkedIn === true ? "今日已签到" : "凭证正常")}；当前账号无冷却或失效，可按计划承接任务。
@@ -133,7 +139,7 @@ function PrescriptionCard({
           <div className="inbox-ico"><Icon name="chart" size={16} /></div>
           <div className="inbox-main">
             <div className="inbox-title">
-              {coolingAccount.name.split("@")[0]} · 冷却中 <PlatformChip scope={coolingAccount.scope} />
+              {displayNameWithScope(coolingAccount.name, coolingAccount.scope, duplicated)} · 冷却中 <PlatformChip scope={coolingAccount.scope} />
             </div>
             <div className="inbox-desc">冷却结束后自动回到候选；当前建议避开高频任务，避免再次 429。</div>
           </div>
@@ -168,14 +174,22 @@ function ExpiryCalendarCard({ calendarDays, expiringCount }: { calendarDays: Cal
         <span className="card-sub">积分包到期 / 提醒（来自实时积分资源包）</span>
       </div>
       <div className="cal-grid">
-        {calendarDays.map((day, index) => (
-          <div className={`cal-day ${index === 0 ? "today" : ""}`} key={day.key}>
-            <div className="d"><b>{day.label}</b></div>
-            {day.events.length > 0
-              ? day.events.map((ev, i) => <span className="cal-ev warn" key={i}>{ev.name} · {formatCreditNumber(ev.amount)} 积分到期</span>)
-              : <span className="cal-ev">无到期事件</span>}
-          </div>
-        ))}
+        {calendarDays.map((day, index) => {
+          /* 同一天到期的同名账号（wb-cn / wb-global 各一个）补「（国内版 / 国际版）」，避免看起来像重复渲染。 */
+          const dup = duplicatedBaseNames(day.events.map((ev) => ev.name));
+          return (
+            <div className={`cal-day ${index === 0 ? "today" : ""}`} key={day.key}>
+              <div className="d"><b>{day.label}</b></div>
+              {day.events.length > 0
+                ? day.events.map((ev, i) => (
+                    <span className="cal-ev warn" key={i}>
+                      {displayNameWithScope(ev.name, ev.scope, dup)} · {formatCreditNumber(ev.amount)} 积分到期
+                    </span>
+                  ))
+                : <span className="cal-ev">无到期事件</span>}
+            </div>
+          );
+        })}
       </div>
       {expiringCount === 0 ? <div className="tiny" style={{ marginTop: 8 }}>当前筛选下没有 7 天内到期的积分包。</div> : null}
     </section>

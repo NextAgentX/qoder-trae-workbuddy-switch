@@ -76,6 +76,16 @@ export function ClientAgentEmpty({
   );
 }
 
+/** 柱状图 X 轴要标日期的柱序号：固定含最后一天，往前等间距取（约 5 个标签）。
+ *  旧逻辑「每 labelEvery 根标一根 + 末根补标」在 n=14 时最后两天会挨在一起（12-24 / 12-25）。 */
+export function creditBarLabelIndexes(n: number): number[] {
+  const count = Math.max(1, n);
+  const every = Math.max(1, Math.ceil(count / 5));
+  const out: number[] = [];
+  for (let i = count - 1; i >= 0; i -= every) out.push(i);
+  return out.reverse();
+}
+
 /** 真实积分逐日柱状图：只画后端 daily 返回的记录；缺日 = 未记录（不画 0）。 */
 export function CreditBars({ points }: { points: { date: string; usage: number | null }[] }) {
   const present = points.filter((p) => p.usage !== null) as { date: string; usage: number }[];
@@ -90,6 +100,7 @@ export function CreditBars({ points }: { points: { date: string; usage: number |
   const step = (right - left) / n;
   const barW = Math.max(6, Math.min(26, step - 8));
   const scaleY = (v: number) => (max <= 0 ? bottom : bottom - (v / max) * (bottom - top));
+  const labeledBars = new Set(creditBarLabelIndexes(points.length));
 
   return (
     <svg className="chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="近 14 天积分消耗柱状图">
@@ -108,7 +119,6 @@ export function CreditBars({ points }: { points: { date: string; usage: number |
         const isRecorded = p.usage !== null;
         const y = isRecorded ? scaleY(p.usage as number) : bottom;
         const h = isRecorded ? Math.max(0, bottom - y) : 0;
-        const labelEvery = Math.max(1, Math.ceil(n / 5));
         return (
           <g key={p.date}>
             {isRecorded ? (
@@ -116,7 +126,7 @@ export function CreditBars({ points }: { points: { date: string; usage: number |
             ) : (
               <line x1={x + barW / 2} y1={bottom - 2} x2={x + barW / 2} y2={bottom} stroke="currentColor" strokeOpacity=".2" />
             )}
-            {index % labelEvery === 0 || index === n - 1 ? (
+            {labeledBars.has(index) ? (
               <text x={x + barW / 2} y="178" textAnchor="middle" fill="currentColor" fillOpacity=".52" fontSize="10">{shortDate(p.date)}</text>
             ) : null}
           </g>

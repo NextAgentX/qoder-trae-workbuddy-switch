@@ -14,6 +14,7 @@ import { AGENT_PLUGINS, getAgentPlugin } from "../features/plugins/agent-plugins
 import { useAgentPluginStore } from "../features/plugins/useAgentPluginStore";
 import { agentIdForAccountScope, singleAgentIdForAccounts } from "../features/plugins/agent-inbox";
 import { StatTile } from "../features/shared/StatTile";
+import { displayNameWithScope, duplicatedBaseNames } from "../features/usage/account-labels";
 import {
   unifiedGatewayPort,
   useUnifiedGatewayRuntime,
@@ -134,6 +135,8 @@ export function OverviewPage() {
 
     /* 1. 临期积分：只以 7 天内真实到期的可用积分为准（expiryOf 计算）。 */
     if (expiringAccounts.length > 0) {
+      /* 同名账号跨 scope 并存（wb-cn / wb-global 各一个）时补「（国内版 / 国际版）」，避免收件箱里看起来像重复项。 */
+      const expiringDup = duplicatedBaseNames(expiringAccounts.map((a) => a.name));
       items.push({
         ico: "warn", icon: "clock", pending: true,
         agentId: agentIdForAccountScope(expiring?.scope),
@@ -143,7 +146,7 @@ export function OverviewPage() {
           <>
             {expiringAccounts.slice(0, 3).map((a, index) => (
               <span key={a.ref}>
-                {index > 0 ? "；" : ""}{a.name.split("@")[0]} <PlatformChip scope={a.scope} short /> {formatCreditNumber(a.expiringCredits ?? 0)}{a.expiringAt ? `（${fmtDate(a.expiringAt)} 到期）` : ""}
+                {index > 0 ? "；" : ""}{displayNameWithScope(a.name, a.scope, expiringDup)} <PlatformChip scope={a.scope} short /> {formatCreditNumber(a.expiringCredits ?? 0)}{a.expiringAt ? `（${fmtDate(a.expiringAt)} 到期）` : ""}
               </span>
             ))}
             {expiringAccounts.length > 3 ? ` 等 ${expiringAccounts.length} 个账号` : ""}。建议优先把批量任务安排给临期账号。
@@ -166,7 +169,8 @@ export function OverviewPage() {
       /* 同一账号可能同时「需重新登录」且带冷却标记（Trae 常见）⇒ 按 ref 去重，避免标题里出现两个同名账号。 */
       const issueAccounts = [...new Map([...unwell, ...cooling].map((a) => [a.ref, a])).values()];
       const first = issueAccounts[0];
-      const names = issueAccounts.map((a) => a.name.split("@")[0]);
+      const issueDup = duplicatedBaseNames(issueAccounts.map((a) => a.name));
+      const names = issueAccounts.map((a) => displayNameWithScope(a.name, a.scope, issueDup));
       items.push({
         ico: "bad", icon: "alert", pending: true,
         agentId: agentIdForAccountScope(first?.scope),
@@ -187,12 +191,13 @@ export function OverviewPage() {
 
     /* 3. 今日签到：展示真实签到结果；平台未开放 / 未读取时不计入未签到。 */
     if (uncheckedAccounts.length > 0) {
+      const uncheckedDup = duplicatedBaseNames(uncheckedAccounts.map((a) => a.name));
       items.push({
         ico: "warn", icon: "clock", pending: true,
         agentId: singleAgentIdForAccounts(uncheckedAccounts),
         title: <>今日签到：{uncheckedAccounts.length} 个账号尚未签到 <span className="chip outline">已签 {checkedAccounts.length}/{realAccounts.length}</span></>,
         chip: <span className="chip warn">中</span>, anno: "WP-I",
-        desc: `未签到账号：${uncheckedAccounts.slice(0, 4).map((a) => a.name.split("@")[0]).join("、")}${uncheckedAccounts.length > 4 ? " 等" : ""}。可到账号页逐个签到。`,
+        desc: `未签到账号：${uncheckedAccounts.slice(0, 4).map((a) => displayNameWithScope(a.name, a.scope, uncheckedDup)).join("、")}${uncheckedAccounts.length > 4 ? " 等" : ""}。可到账号页逐个签到。`,
         act: <button type="button" className="btn sm" data-act="nav|accounts" onClick={() => navigate("/v4/accounts")}>去签到</button>,
       });
     } else {

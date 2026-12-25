@@ -215,12 +215,13 @@ export function useQuotaPageData() {
   const calendarDays = useMemo(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const expiryByDay = new Map<string, { name: string; amount: number }[]>();
+    const expiryByDay = new Map<string, { name: string; amount: number; scope: string }[]>();
     for (const a of expiringAccounts) {
       if (!a.expiringAt) continue;
       const key = dateKey(new Date(a.expiringAt));
       const list = expiryByDay.get(key) ?? [];
-      list.push({ name: a.name.split("@")[0], amount: a.expiringCredits ?? 0 });
+      /* scope 随事件带下去：同名账号跨 scope 并存时由日历补「国内版 / 国际版」短标。 */
+      list.push({ name: a.name.split("@")[0], amount: a.expiringCredits ?? 0, scope: a.scope });
       expiryByDay.set(key, list);
     }
     return Array.from({ length: 7 }, (_, index) => {
