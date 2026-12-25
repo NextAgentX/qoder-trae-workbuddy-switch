@@ -104,7 +104,7 @@ available ──「立即升级」──▶ downloading ──进度 100%──�
 
 ```ts
 interface ReleaseNotes {
-  version: string;          // 与 APP_VERSION 同格式：≤2026 `<YYYY>.<M>.<DHHMM>`，2027 起 `<YYYYMMDD>.<HH>.<MM>`
+  version: string;          // 与 APP_VERSION 同格式：≤2026 `<YYYY>.<M>.<DHHMM>`，2027 起 `<YYYY>.<M><DD>.<HHMM>`
   publishedAt?: string;     // ISO；前端按当前语言 + 本地时区显示
   size?: number;            // 字节；缺失就不显示体积，不猜
   releaseUrl?: string;

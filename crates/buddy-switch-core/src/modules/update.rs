@@ -711,7 +711,7 @@ mod tests {
     }
 
     /// 打包版本号形态（2026 及以前 `<YYYY>.<M>.<DHHMM>`，2027 起
-    /// `<YYYYMMDD>.<HH>.<MM>`，issue #284）必须**严格单调递增**。
+    /// `<YYYY>.<M><DD>.<HHMM>`，issue #284）必须**严格单调递增**。
     ///
     /// 这是自动更新的正确性前提：若同日两次打包产生相等的版本号，
     /// 客户端会判定「已是最新」，当天推的修复永远收不到。
@@ -747,21 +747,21 @@ mod tests {
         // 反过来「旧格式的过去月份 vs 新格式的当前月」方向是对的：
         assert_eq!(compare_versions("2026.9.181216", "2026.8.20"), 1);
 
-        // 2027 起新格式 `<YYYYMMDD>.<HH>.<MM>`（时、分不补零）。
+        // 2027 起新格式 `<YYYY>.<M><DD>.<HHMM>`（每段无前导零）。
         // 跨年：新格式首日恒大于任何 2026 旧格式产物
-        assert_eq!(compare_versions("20270101.0.0", "2026.12.312359"), 1);
-        // 同日按小时、分钟各自数值比较（9.59 < 10.0）
-        assert_eq!(compare_versions("20270101.10.30", "20270101.9.30"), 1);
-        assert_eq!(compare_versions("20270101.9.30", "20270101.10.30"), -1);
-        assert_eq!(compare_versions("20270101.9.30", "20270101.9.30"), 0);
-        assert_eq!(compare_versions("20270101.10.0", "20270101.9.59"), 1);
-        assert_eq!(compare_versions("20270101.9.30", "20270101.9.5"), 1);
-        // 零点边界（00:00 → 0.0，00:05 → 0.5）与跨日
-        assert_eq!(compare_versions("20270101.0.5", "20270101.0.0"), 1);
-        assert_eq!(compare_versions("20270102.0.0", "20270101.23.59"), 1);
+        assert_eq!(compare_versions("2027.101.0", "2026.12.312359"), 1);
+        // 同日按小时、分钟数值比较（9:30 → 930 < 10:00 → 1000）
+        assert_eq!(compare_versions("2027.101.1030", "2027.101.930"), 1);
+        assert_eq!(compare_versions("2027.101.930", "2027.101.1030"), -1);
+        assert_eq!(compare_versions("2027.101.930", "2027.101.930"), 0);
+        assert_eq!(compare_versions("2027.101.1000", "2027.101.959"), 1);
+        assert_eq!(compare_versions("2027.101.930", "2027.101.905"), 1);
+        // 零点边界（00:00 → 0，00:05 → 5）与跨日
+        assert_eq!(compare_versions("2027.101.5", "2027.101.0"), 1);
+        assert_eq!(compare_versions("2027.102.0", "2027.101.2359"), 1);
         // 跨月（1 月 31 日 → 2 月 1 日、9 月 30 日 → 10 月 1 日）
-        assert_eq!(compare_versions("20270201.0.0", "20270131.23.59"), 1);
-        assert_eq!(compare_versions("20271001.0.0", "20270930.23.59"), 1);
-        assert_eq!(compare_versions("20271010.10.30", "20270101.9.30"), 1);
+        assert_eq!(compare_versions("2027.201.0", "2027.131.2359"), 1);
+        assert_eq!(compare_versions("2027.1001.0", "2027.930.2359"), 1);
+        assert_eq!(compare_versions("2027.1010.1030", "2027.101.930"), 1);
     }
 }

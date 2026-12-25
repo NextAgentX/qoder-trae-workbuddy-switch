@@ -3,7 +3,7 @@
  * `scripts/version-stamp.mjs` 单测：两代版本号的生成与解析。
  *
  * 运行：`node --test scripts/version-stamp.test.mjs`（已接入 `npm run test:unit`）。
- * 覆盖 issue #284 的跨年边界：2026 及以前逐字保持旧格式，2027 起切 `<YYYYMMDD>.<HH>.<MM>`。
+ * 覆盖 issue #284 的跨年边界：2026 及以前逐字保持旧格式，2027 起切 `<YYYY>.<M><DD>.<HHMM>`。
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -29,16 +29,18 @@ describe("versionFromClock（跨年边界）", () => {
     }
   });
 
-  it("2027 起切换新格式 <YYYYMMDD>.<HH>.<MM>（时、分不补零）", () => {
+  it("2027 起切换新格式 <YYYY>.<M><DD>.<HHMM>（无前导零）", () => {
     const modernCases = [
-      [at(2027, 0, 1, 0, 0), "20270101.0.0"],
-      [at(2027, 0, 1, 9, 30), "20270101.9.30"],
-      [at(2027, 0, 5, 8, 30), "20270105.8.30"],
-      [at(2027, 11, 1, 16, 43), "20271201.16.43"],
-      [at(2027, 9, 15, 13, 5), "20271015.13.5"],
-      [at(2027, 11, 31, 23, 59), "20271231.23.59"],
+      [at(2027, 0, 1, 0, 0), "2027.101.0"],
+      [at(2027, 0, 1, 9, 30), "2027.101.930"],
+      [at(2027, 0, 1, 0, 5), "2027.101.5"],
+      [at(2027, 0, 5, 8, 30), "2027.105.830"],
+      [at(2027, 11, 1, 16, 43), "2027.1201.1643"],
+      [at(2027, 9, 15, 13, 5), "2027.1015.1305"],
+      [at(2027, 9, 10, 10, 30), "2027.1010.1030"],
+      [at(2027, 11, 31, 23, 59), "2027.1231.2359"],
       // 闰年 2 月 29 日（2028）同样成立
-      [at(2028, 1, 29, 0, 0), "20280229.0.0"],
+      [at(2028, 1, 29, 0, 0), "2028.229.0"],
     ];
     for (const [now, expected] of modernCases) {
       assert.equal(versionFromClock(now), expected, now.toISOString());
@@ -48,7 +50,7 @@ describe("versionFromClock（跨年边界）", () => {
   it("切换点由 LEGACY_LAST_YEAR 按年份惰性决定", () => {
     assert.equal(LEGACY_LAST_YEAR, 2026);
     assert.equal(versionFromClock(at(2026, 11, 31, 23, 59)).startsWith("2026."), true);
-    assert.equal(versionFromClock(at(2027, 0, 1, 0, 0)).startsWith("20270101."), true);
+    assert.equal(versionFromClock(at(2027, 0, 1, 0, 0)).startsWith("2027.101."), true);
   });
 });
 
@@ -70,33 +72,41 @@ describe("parseVersionStamp（新旧双解析往返）", () => {
   });
 
   it("新格式（2027+）正确反推日期与时分", () => {
-    assert.deepEqual(parseVersionStamp("20270101.0.0"), {
+    assert.deepEqual(parseVersionStamp("2027.101.0"), {
       year: "2027", month: 1, day: 1, hour: 0, minute: 0,
     });
-    assert.deepEqual(parseVersionStamp("20270105.8.30"), {
+    assert.deepEqual(parseVersionStamp("2027.101.5"), {
+      year: "2027", month: 1, day: 1, hour: 0, minute: 5,
+    });
+    assert.deepEqual(parseVersionStamp("2027.101.930"), {
+      year: "2027", month: 1, day: 1, hour: 9, minute: 30,
+    });
+    assert.deepEqual(parseVersionStamp("2027.105.830"), {
       year: "2027", month: 1, day: 5, hour: 8, minute: 30,
     });
-    assert.deepEqual(parseVersionStamp("20271201.16.43"), {
+    assert.deepEqual(parseVersionStamp("2027.1201.1643"), {
       year: "2027", month: 12, day: 1, hour: 16, minute: 43,
     });
-    assert.deepEqual(parseVersionStamp("20271015.13.5"), {
+    assert.deepEqual(parseVersionStamp("2027.1015.1305"), {
       year: "2027", month: 10, day: 15, hour: 13, minute: 5,
     });
-    assert.deepEqual(parseVersionStamp("v20271231.23.59"), {
+    assert.deepEqual(parseVersionStamp("v2027.1231.2359"), {
       year: "2027", month: 12, day: 31, hour: 23, minute: 59,
     });
   });
 
   it("非法形态 / 越界分量 / 前导零返回 null", () => {
     const rejected = [
-      "20270101.09.30",   // 小时补零 ⇒ 段内前导零，semver 非法
-      "20270101.9.05",    // 分钟补零
-      "20271301.9.30",    // 月份 13
-      "20270230.9.30",    // 2027-02-30 不存在
-      "20270101.25.0",    // 小时 25
-      "20270101.9.61",    // 分钟 61
-      "20270101.9",       // 只有两段
-      "2027.101.90000",   // 旧方案 K 形态不再当作新格式
+      "2027.0101.930",    // 月份补零 ⇒ 段内前导零，semver 非法
+      "2027.101.0930",    // 时刻补零 ⇒ 段内前导零
+      "2027.0101.0930",   // 固定宽度补零写法不再接受
+      "2027.1301.930",    // 月份 13
+      "2027.230.930",     // 2027-02-30 不存在
+      "2027.101.2400",    // 小时 24
+      "2027.101.960",     // 分钟 60
+      "2027.101",         // 只有两段
+      "20270101.9.30",    // 上一版新格式不再当作有效版本戳
+      "2026.101.930",     // 2026 仍只认旧格式
       "2027.10.1.1643",   // 四段
       "main",
       "",
@@ -111,6 +121,7 @@ describe("parseVersionStamp（新旧双解析往返）", () => {
   it("新格式生成结果可被自身解析往返", () => {
     for (const now of [
       at(2027, 0, 1, 0, 0),
+      at(2027, 0, 1, 9, 30),
       at(2027, 0, 5, 8, 30),
       at(2027, 11, 1, 16, 43),
       at(2027, 9, 15, 13, 5),

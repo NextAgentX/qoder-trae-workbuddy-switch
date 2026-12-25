@@ -14,7 +14,7 @@
 #         sh scripts/stamp-version.sh --check      # 校验所有载体是否一致（不一致退出码 1）
 #
 # 版本形态与推导规则见 `scripts/version-stamp.mjs` 头部注释：
-#   2026 及以前 `<YYYY>.<M>.<DHHMM>`；2027 起 `<YYYYMMDD>.<HH>.<MM>`（必须 3 段）。
+#   2026 及以前 `<YYYY>.<M>.<DHHMM>`；2027 起 `<YYYY>.<M><DD>.<HHMM>`（必须 3 段）。
 set -e
 cd "$(dirname "$0")/.."
 
