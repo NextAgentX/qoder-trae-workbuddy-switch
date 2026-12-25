@@ -1,23 +1,46 @@
 {
-  "version": "2026.12.242344",
-  "publishedAt": "2026-12-24T23:44:00+08:00",
+  "version": "2026.12.251421",
+  "publishedAt": "2026-12-25T14:21:00+08:00",
   "sections": [
     {
       "title": "问题修复",
       "items": [
-        "Trae 国内版网关仍报 403 access_rejected [U002]（#347 跟进）：12-21 起 Trae CN 对 llm_utils_chat 做端点级拒绝（同账号官方客户端仍正常），本轮新增 create_agent_task（agent v3）回退通道 —— CN 账号的 llm_utils_chat 回 403 且带 access_rejected 标记时自动改走 agent v3（请求体 AES-256-GCM 加封 + X-Request-Pin / X-Requested-At、TraeClient/TTNet 出站头、任务事件流转回网关既有 SOLO 事件流，支持正文 / 思考 / 工具调用 / usage）；回退成功后该账号 1 小时内直接走 v3，不再每个请求先撞一次 403。该 403 归为新类别 AccessRejected：不是账号凭据问题，不冷却、不再误暂停账号。带图片的消息与 git_ai / multimodal 通道暂不走 v3 回退（保留原错误）。",
-        "wb-cn 会话 / 请求 ID 语义对齐 5.13.2 客户端样本（#345 跟进）：CN 主对话的 X-Conversation-ID 按会话复用 UUIDv4（入站 UUIDv4 直接沿用，自定义会话标识按 SHA-256 稳定映射，无会话标识才每轮随机）；X-Request-ID / X-Conversation-Message-ID / X-Conversation-Request-ID 改为无连字符 UUIDv7，X-Trace-ID 与 X-B3-TraceId 用独立随机 32 位 hex；chat / messages / responses 三个入口与模型探测统一接入，国际版行为不变。"
+        "Trae 国内版 agent v3 回退报 crypto decrypt failed（#347 / #343 跟进）：修正 v3 回退通道的 AES-256-GCM 根密钥常量 —— 原 base64 常量解码后与官方客户端 / 社区参考实现（magpie agentv3.mjs、trae2api-hub trae_agent_v3.py）不一致，导致 create_agent_task 请求体被上游解封失败，所有账号 / 模型统一回 HTTP 400 {\"error\":\"crypto decrypt failed\"}。现改为与参考实现逐字一致的 32 字节 hex 根密钥，并新增根密钥比对与固定 salt/nonce/at 的加封已知向量单测锁定线格式。",
+        "切换客户端账号面板显示「Trae CN（未检测到）/ 未安装」无法切换（#347 评论跟进）：Windows 下账号面板读取的已安装状态只靠固定安装根目录 × 目录名扫描 exe，客户端装在自定义目录时会落空（而设置弹窗走 settings.json + 进程名匹配显示已安装 / 运行中）。现固定根目录扫描落空时，若该变体正在运行，从运行进程映像路径定位真实 exe（按区域候选表精确匹配、跨区域拦截、辅助进程排除、失败 fail-closed）。",
+        "2027 年起版本号格式确定（#284）：scripts/version-stamp.mjs 统一生成与解析：2026 及以前保持 <YYYY>.<M>.<DHHMM>；2027-01-01 00:00 起切换 <YYYYMMDD>.<HH>.<MM>（如 20270101.0.0、20270101.9.30；小时、分钟各自为独立数值段且不补零，09.30 这类段内前导零仍被前置拦下）。gen-release-notes.mjs 的 tag 校验 / 历史说明解析 / publishedAt 反推兼容新旧两代；同步 update.rs 版本比较单测、打包脚本 / CI 注释与 docs/guides/DEVELOPMENT.md。",
+        "更新弹窗「发布于」归属歧义（#284 评论跟进）：说明态标题改为「发现新版本 vX · 发布于 …」，第二行只保留当前版本与包体积，不再把新版本的发布时间接在当前版本之后；中英文案、原型三件套与 docs/specs/UPDATE-NOTES-ARCH.md 已同步。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "Rust：cargo fmt --all -- --check、cargo test -p buddy-switch-gateway 全部通过（lib 1113 passed / 0 failed，2 ignored）；新增 trae::agent_v3 单测 11 条（加封 / 解封往返与篡改、v3 出站头、消息拍平、请求体形状与 Max 字段、参数分片合并与 run_mcp 解包、任务事件流翻译 / 缺 turn_completion / 流内 error）及端到端回归（mock 上游 llm_utils_chat 回 403 access_rejected、create_agent_task 解封校验并返回 v3 事件流：流式与非流式均成功、后续请求直接走 v3、不写冷却不暂停账号）；pool 新增 AccessRejected 分类 / 冷却回归与 session_headers 轮次 ID 单测。",
-        "前端：npm run build 全部通过（tsc --noEmit、API 契约等检查、单元测试、Vite 构建）。"
+        "Rust：cargo fmt --all -- --check、cargo test -p buddy-switch-gateway（lib 1115 passed / 0 failed，2 ignored）、cargo test -p buddy-switch-core --lib（2213 passed / 0 failed，10 ignored）全部通过。",
+        "前端 / 脚本：npm run build、npm run test:unit（vitest + scripts/version-stamp.test.mjs 7/7）、npm run check:proto（13 套件，verify-behaviors.cjs 175 passed）通过；npm run notes:json 无差异。",
+        "边界：本机没有真实 Trae CN 账号 / 3.x 客户端环境，v3 加封结果用公开参考实现的已知向量验证，客户端探测兜底未在真实自定义目录环境实测。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.242344",
+      "publishedAt": "2026-12-24T23:44:00+08:00",
+      "sections": [
+        {
+          "title": "问题修复",
+          "items": [
+            "Trae 国内版网关仍报 403 access_rejected [U002]（#347 跟进）：12-21 起 Trae CN 对 llm_utils_chat 做端点级拒绝（同账号官方客户端仍正常），本轮新增 create_agent_task（agent v3）回退通道 —— CN 账号的 llm_utils_chat 回 403 且带 access_rejected 标记时自动改走 agent v3（请求体 AES-256-GCM 加封 + X-Request-Pin / X-Requested-At、TraeClient/TTNet 出站头、任务事件流转回网关既有 SOLO 事件流，支持正文 / 思考 / 工具调用 / usage）；回退成功后该账号 1 小时内直接走 v3，不再每个请求先撞一次 403。该 403 归为新类别 AccessRejected：不是账号凭据问题，不冷却、不再误暂停账号。带图片的消息与 git_ai / multimodal 通道暂不走 v3 回退（保留原错误）。",
+            "wb-cn 会话 / 请求 ID 语义对齐 5.13.2 客户端样本（#345 跟进）：CN 主对话的 X-Conversation-ID 按会话复用 UUIDv4（入站 UUIDv4 直接沿用，自定义会话标识按 SHA-256 稳定映射，无会话标识才每轮随机）；X-Request-ID / X-Conversation-Message-ID / X-Conversation-Request-ID 改为无连字符 UUIDv7，X-Trace-ID 与 X-B3-TraceId 用独立随机 32 位 hex；chat / messages / responses 三个入口与模型探测统一接入，国际版行为不变。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "Rust：cargo fmt --all -- --check、cargo test -p buddy-switch-gateway 全部通过（lib 1113 passed / 0 failed，2 ignored）；新增 trae::agent_v3 单测 11 条（加封 / 解封往返与篡改、v3 出站头、消息拍平、请求体形状与 Max 字段、参数分片合并与 run_mcp 解包、任务事件流翻译 / 缺 turn_completion / 流内 error）及端到端回归（mock 上游 llm_utils_chat 回 403 access_rejected、create_agent_task 解封校验并返回 v3 事件流：流式与非流式均成功、后续请求直接走 v3、不写冷却不暂停账号）；pool 新增 AccessRejected 分类 / 冷却回归与 session_headers 轮次 ID 单测。",
+            "前端：npm run build 全部通过（tsc --noEmit、API 契约等检查、单元测试、Vite 构建）。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.241814",
       "publishedAt": "2026-12-24T18:14:00+08:00",
