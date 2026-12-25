@@ -56,7 +56,7 @@ mv dist dist.old.$$ && npm run build:fast
    门禁专门钉这件事（「打包内置的版本说明必须与当前版本一致」）。
    本次 v2026.10.300953 就是先 tag 后补，导致该门禁在 main 的 push 上红了一次。
    版本号形态见 `scripts/version-stamp.mjs`：2026 及以前 `<YYYY>.<M>.<DHHMM>`；2027 起
-   `<YYYY>.<M><DD>.9<HH><MM>`（issue #284 方案 K）。tag 必须是合法 semver 三段数字，
+   `<YYYYMMDD>.<HH>.<MM>`（issue #284；时、分各自为数值段且**不补零**，段内禁止前导零）。tag 必须是合法 semver 三段数字，
    `stamp-version.mjs` 会前置拦下前导零与四段形态。
 1. `npm run build:app:release` 生成 `.app.tar.gz` + `.sig`（Windows NSIS 构建会额外生成当前版本的 `*_x64-setup.exe` + `.exe.sig`）。CI 会先清掉 `target/**/release/bundle`，避免 cargo cache 把旧安装包带进 Release。
 2. macOS：`UPDATE_OS=macos UPDATE_ARCH=aarch64 sh scripts/gen-update-json.sh` 生成 `latest-macos-aarch64.json`；Intel 用 `UPDATE_ARCH=x86_64`
