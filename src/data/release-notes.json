@@ -1,26 +1,45 @@
 {
-  "version": "2026.12.251421",
-  "publishedAt": "2026-12-25T14:21:00+08:00",
+  "version": "2026.12.251734",
+  "publishedAt": "2026-12-25T17:34:00+08:00",
   "sections": [
     {
-      "title": "问题修复",
+      "title": "内部调整",
       "items": [
-        "Trae 国内版 agent v3 回退报 crypto decrypt failed（#347 / #343 跟进）：修正 v3 回退通道的 AES-256-GCM 根密钥常量 —— 原 base64 常量解码后与官方客户端 / 社区参考实现（magpie agentv3.mjs、trae2api-hub trae_agent_v3.py）不一致，导致 create_agent_task 请求体被上游解封失败，所有账号 / 模型统一回 HTTP 400 {\"error\":\"crypto decrypt failed\"}。现改为与参考实现逐字一致的 32 字节 hex 根密钥，并新增根密钥比对与固定 salt/nonce/at 的加封已知向量单测锁定线格式。",
-        "切换客户端账号面板显示「Trae CN（未检测到）/ 未安装」无法切换（#347 评论跟进）：Windows 下账号面板读取的已安装状态只靠固定安装根目录 × 目录名扫描 exe，客户端装在自定义目录时会落空（而设置弹窗走 settings.json + 进程名匹配显示已安装 / 运行中）。现固定根目录扫描落空时，若该变体正在运行，从运行进程映像路径定位真实 exe（按区域候选表精确匹配、跨区域拦截、辅助进程排除、失败 fail-closed）。",
-        "2027 年起版本号格式确定（#284）：scripts/version-stamp.mjs 统一生成与解析：2026 及以前保持 <YYYY>.<M>.<DHHMM>；2027-01-01 00:00 起切换 <YYYYMMDD>.<HH>.<MM>（如 20270101.0.0、20270101.9.30；小时、分钟各自为独立数值段且不补零，09.30 这类段内前导零仍被前置拦下）。gen-release-notes.mjs 的 tag 校验 / 历史说明解析 / publishedAt 反推兼容新旧两代；同步 update.rs 版本比较单测、打包脚本 / CI 注释与 docs/guides/DEVELOPMENT.md。",
-        "更新弹窗「发布于」归属歧义（#284 评论跟进）：说明态标题改为「发现新版本 vX · 发布于 …」，第二行只保留当前版本与包体积，不再把新版本的发布时间接在当前版本之后；中英文案、原型三件套与 docs/specs/UPDATE-NOTES-ARCH.md 已同步。"
+        "2027 年起版本号格式改为 <YYYY>.<M><DD>.<HHMM>（#284）：scripts/version-stamp.mjs 的新格式改为三段均无前导零的合法 semver —— 年份、日期数值（月×100+日）、时刻数值（时×100+分），例如 2027-01-01 00:00 → 2027.101.0、2027-01-01 09:30 → 2027.101.930、2027-12-01 16:43 → 2027.1201.1643。不再使用上一版发布说明中的 <YYYYMMDD>.<HH>.<MM>，也不接受 2027.0101.0930 这类带前导零、会被 Cargo / npm / tauri 拒绝的写法；2026 年及以前继续逐字沿用 <YYYY>.<M>.<DHHMM>。同步更新解析器、生成器、Rust 版本比较单测、打包脚本 / CI 注释与开发文档。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "Rust：cargo fmt --all -- --check、cargo test -p buddy-switch-gateway（lib 1115 passed / 0 failed，2 ignored）、cargo test -p buddy-switch-core --lib（2213 passed / 0 failed，10 ignored）全部通过。",
-        "前端 / 脚本：npm run build、npm run test:unit（vitest + scripts/version-stamp.test.mjs 7/7）、npm run check:proto（13 套件，verify-behaviors.cjs 175 passed）通过；npm run notes:json 无差异。",
-        "边界：本机没有真实 Trae CN 账号 / 3.x 客户端环境，v3 加封结果用公开参考实现的已知向量验证，客户端探测兜底未在真实自定义目录环境实测。"
+        "版本号：node --test scripts/version-stamp.test.mjs 7/7、npm run test:unit、Rust compare_versions_orders_build_stamped_versions、stamp-version.mjs --check、cargo fmt --check 全部通过。",
+        "边界：2027 年起的实际打包尚未发生（当前仍按 2026 旧格式生成版本号），新格式通过单测与固定时钟样例验证。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.251421",
+      "publishedAt": "2026-12-25T14:21:00+08:00",
+      "sections": [
+        {
+          "title": "问题修复",
+          "items": [
+            "Trae 国内版 agent v3 回退报 crypto decrypt failed（#347 / #343 跟进）：修正 v3 回退通道的 AES-256-GCM 根密钥常量 —— 原 base64 常量解码后与官方客户端 / 社区参考实现（magpie agentv3.mjs、trae2api-hub trae_agent_v3.py）不一致，导致 create_agent_task 请求体被上游解封失败，所有账号 / 模型统一回 HTTP 400 {\"error\":\"crypto decrypt failed\"}。现改为与参考实现逐字一致的 32 字节 hex 根密钥，并新增根密钥比对与固定 salt/nonce/at 的加封已知向量单测锁定线格式。",
+            "切换客户端账号面板显示「Trae CN（未检测到）/ 未安装」无法切换（#347 评论跟进）：Windows 下账号面板读取的已安装状态只靠固定安装根目录 × 目录名扫描 exe，客户端装在自定义目录时会落空（而设置弹窗走 settings.json + 进程名匹配显示已安装 / 运行中）。现固定根目录扫描落空时，若该变体正在运行，从运行进程映像路径定位真实 exe（按区域候选表精确匹配、跨区域拦截、辅助进程排除、失败 fail-closed）。",
+            "2027 年起版本号格式确定（#284）：scripts/version-stamp.mjs 统一生成与解析：2026 及以前保持 <YYYY>.<M>.<DHHMM>；2027-01-01 00:00 起切换 <YYYYMMDD>.<HH>.<MM>（如 20270101.0.0、20270101.9.30；小时、分钟各自为独立数值段且不补零，09.30 这类段内前导零仍被前置拦下）。gen-release-notes.mjs 的 tag 校验 / 历史说明解析 / publishedAt 反推兼容新旧两代；同步 update.rs 版本比较单测、打包脚本 / CI 注释与 docs/guides/DEVELOPMENT.md。",
+            "更新弹窗「发布于」归属歧义（#284 评论跟进）：说明态标题改为「发现新版本 vX · 发布于 …」，第二行只保留当前版本与包体积，不再把新版本的发布时间接在当前版本之后；中英文案、原型三件套与 docs/specs/UPDATE-NOTES-ARCH.md 已同步。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "Rust：cargo fmt --all -- --check、cargo test -p buddy-switch-gateway（lib 1115 passed / 0 failed，2 ignored）、cargo test -p buddy-switch-core --lib（2213 passed / 0 failed，10 ignored）全部通过。",
+            "前端 / 脚本：npm run build、npm run test:unit（vitest + scripts/version-stamp.test.mjs 7/7）、npm run check:proto（13 套件，verify-behaviors.cjs 175 passed）通过；npm run notes:json 无差异。",
+            "边界：本机没有真实 Trae CN 账号 / 3.x 客户端环境，v3 加封结果用公开参考实现的已知向量验证，客户端探测兜底未在真实自定义目录环境实测。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.242344",
       "publishedAt": "2026-12-24T23:44:00+08:00",
