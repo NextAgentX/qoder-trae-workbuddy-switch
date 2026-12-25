@@ -5887,18 +5887,18 @@ function fmtUpdDate(iso) {
 }
 
 function updHeadHtml() {
-  /* 查不到更新信息时**不摆**发布日期 / 包大小：那是上一次检查的旧值，
-     摆在失败态里等于告诉用户「这次也查到了」。 */
+  /* 发布时间只属于新版本：说明态标题与新版本号并列（issue #284 方案 1），
+     第二行只留当前版本与包体积。查不到更新信息时**不摆**包大小：那是上一次
+     检查的旧值，摆在失败态里等于告诉用户「这次也查到了」。 */
+  const when = state.update.stage === "error" ? "" : fmtUpdDate(APP_UPDATE.publishedAt);
   const meta = [`当前 v${esc(APP_UPDATE.current)}`];
   if (state.update.stage === "error") {
     meta.push("无法获取更新信息");
-  } else {
-    const when = fmtUpdDate(APP_UPDATE.publishedAt);
-    if (when) meta.push(`发布于 ${esc(when)}`);
-    if (APP_UPDATE.size) meta.push(esc(APP_UPDATE.size));
+  } else if (APP_UPDATE.size) {
+    meta.push(esc(APP_UPDATE.size));
   }
   const titles = {
-    available: `发现新版本 <b>v${esc(APP_UPDATE.latest)}</b>`,
+    available: `发现新版本 <b>v${esc(APP_UPDATE.latest)}</b>${when ? ` · 发布于 ${esc(when)}` : ""}`,
     downloading: `正在升级到 <b>v${esc(APP_UPDATE.latest)}</b>`,
     ready: `v${esc(APP_UPDATE.latest)} 已就绪`,
     error: "无法完成更新检查",

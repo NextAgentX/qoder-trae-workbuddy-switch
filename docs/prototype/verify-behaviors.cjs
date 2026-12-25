@@ -490,8 +490,13 @@ async function boot(query) {
     const text = box().textContent;
     if (!/v\d{4}\.\d+\.\d+/.test(text)) throw new Error("弹窗里没有版本号");
     if (!/当前 v/.test(text)) throw new Error("没说清「当前版本」是哪个 —— 用户不知道自己从哪一版升上来");
-    if (!/发布于/.test(text)) throw new Error("缺发布日期");
     if (!/MB/.test(text)) throw new Error("缺包大小 —— 判断不了这次要不要现在装");
+    /* 发布时间属于新版本：必须在标题行与新版本号并列，不能再接在「当前版本」之后
+       （issue #284 评论 8013741332 方案 1）。 */
+    const titleEl = box().querySelector("#upd-title");
+    const metaEl = box().querySelector(".upd-head-t p");
+    if (!titleEl || !/发布于/.test(titleEl.textContent)) throw new Error("发布日期没放到标题行与新版本号并列");
+    if (metaEl && /发布于/.test(metaEl.textContent)) throw new Error("发布日期仍接在当前版本之后，归属歧义未消除");
     return true;
   });
 

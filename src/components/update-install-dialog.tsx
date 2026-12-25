@@ -237,10 +237,18 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
     }
   }
 
+  /* 发布时间只属于新版本：说明态把它跟新版本号并列在标题行（issue #284 评论 8013741332
+     方案 1），不再接在「当前版本」后面造成归属歧义。其余阶段标题不带时间。 */
+  const published = stage === "error" ? null : formatNotesDate(notes?.publishedAt, locale);
+
   const title = (() => {
     switch (stage) {
-      case "available":
-        return t("wbSettings.update.titleAvailable", { version: latest ?? "?" });
+      case "available": {
+        const base = t("wbSettings.update.titleAvailable", { version: latest ?? "?" });
+        return published
+          ? `${base} · ${t("wbSettings.update.metaPublished", { date: published })}`
+          : base;
+      }
       case "checking":
         return t("wbSettings.update.titleChecking");
       case "downloading":
@@ -271,12 +279,10 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
     }
   })();
 
-  /* 页头第二行：当前版本在任何阶段都是事实；发布日期与体积只在有可信说明时显示 ——
-     失败态里它们来自上一次缓存，摆出来等于骗人。 */
+  /* 页头第二行：当前版本在任何阶段都是事实；包体积只在有可信说明时显示 ——
+     失败态里它来自上一次缓存，摆出来等于骗人。发布时间已移到说明态标题行，这里不再重复。 */
   const meta = (() => {
     const parts = [t("wbSettings.update.metaCurrent", { version: update?.current ?? "?" })];
-    const published = stage === "error" ? null : formatNotesDate(notes?.publishedAt, locale);
-    if (published) parts.push(t("wbSettings.update.metaPublished", { date: published }));
     const size = stage === "error" ? null : formatNotesSize(notes?.size);
     if (size) parts.push(size);
     return parts.join(" · ");
