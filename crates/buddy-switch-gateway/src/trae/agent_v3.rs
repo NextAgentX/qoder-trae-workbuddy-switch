@@ -47,17 +47,20 @@ const V3_CLIENT_VERSION: &str = "3.4.38";
 const V3_CLIENT_CODE: &str = "20261124";
 const V3_PLUGIN_CHANNEL: &str = "stable_cn";
 
-/// AES-256 根密钥（base64）。
+/// AES-256 根密钥（32 字节 hex）。
 ///
-/// 来源：magpie `agentv3.mjs` / dsh `trae-agent-task-wire.ts` 中的常量。它只是
-/// 客户端内置的混淆密钥，不是账号凭据；每次请求仍会与随机 salt XOR 派生会话密钥。
-const V3_BASE_KEY_B64: &str = "hxRQ1iHhoqJ4tM2pDHJ9b2XcyD7kDyDLK5vvqWgkyPM=";
+/// 来源：magpie `agentv3.mjs` 的 `BASE_KEY`，与公开实现 trae2api-hub
+/// `trae_agent_v3.py` 的 `DEFAULT_BASE_KEY_HEX` 逐字一致。它只是官方客户端
+/// 内置的混淆密钥，不是账号凭据；每次请求仍会与随机 salt XOR 派生会话密钥。
+///
+/// 以 hex 原样保存（与参考实现同形），避免再做一次编码转换时抄错：
+/// issue #347 第二轮曾把常量写成一个错误的 base64 值，导致服务端解封失败，
+/// 对 `create_agent_task` 一律回 `HTTP 400 {"error":"crypto decrypt failed"}`。
+const V3_BASE_KEY_HEX: &str = "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955";
 
 /// 解码后的 32 字节根密钥。
 fn base_key() -> [u8; 32] {
-    let raw = base64::engine::general_purpose::STANDARD
-        .decode(V3_BASE_KEY_B64)
-        .expect("v3 根密钥必须是合法 base64");
+    let raw = hex_decode(V3_BASE_KEY_HEX).expect("v3 根密钥必须是合法 hex");
     let mut key = [0u8; 32];
     key.copy_from_slice(&raw);
     key
@@ -1515,6 +1518,47 @@ mod tests {
         assert_ne!(a.body, b.body);
         assert_eq!(unseal(&a.body, &a.pin, &a.at).as_deref(), Some("payload"));
         assert_eq!(unseal(&b.body, &b.pin, &b.at).as_deref(), Some("payload"));
+    }
+
+    /// 根密钥必须与参考实现（magpie `agentv3.mjs` 的 `BASE_KEY` / trae2api-hub
+    /// `trae_agent_v3.py` 的 `DEFAULT_BASE_KEY_HEX`）逐字节一致。
+    /// issue #347 第三轮：常量曾写错一个字节都不对的值，上游解封阶段就回
+    /// `HTTP 400 {"error":"crypto decrypt failed"}`；本断言防止再次漂移。
+    #[test]
+    fn base_key_matches_reference_implementations() {
+        assert_eq!(
+            hex(base_key().iter().copied()),
+            "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955"
+        );
+    }
+
+    /// 已知向量：由参考实现（Node `node:crypto` 与 magpie `agentv3.mjs` 的 `seal`
+    /// 分别计算，结果一致）在固定 salt / nonce / at 下产出。两边必须逐字节相同
+    /// （含中文 UTF-8 正文），线格式也一并锁定。
+    #[test]
+    fn seal_with_matches_reference_known_answers() {
+        let salt = [1, 2, 3, 4, 5, 6, 7, 8];
+        let nonce = [9u8; 12];
+        let cases = [
+            (
+                "{\"hello\":\"v3\"}",
+                "CQkJCQkJCQkJCQkJfPZ7Mly1heOhm9+PIQ8QAscfQPfWFtsYs3X2S4JZ",
+            ),
+            (
+                "{\"msg\":\"你好，世界\"}",
+                "CQkJCQkJCQkJCQkJfPZ+JFf70ON/BAlZps90K3fRcs8u2sQvqpvOLzIOIf/65hPGdFE7AMw=",
+            ),
+        ];
+        for (plain, expected_body) in cases {
+            let sealed = seal_with(plain, 1_700_000_000, salt, nonce).expect("加封应成功");
+            assert_eq!(sealed.body, expected_body);
+            assert_eq!(sealed.pin, "0102030405060708");
+            assert_eq!(sealed.at, "1700000000");
+            assert_eq!(
+                unseal(&sealed.body, &sealed.pin, &sealed.at).as_deref(),
+                Some(plain)
+            );
+        }
     }
 
     #[test]
