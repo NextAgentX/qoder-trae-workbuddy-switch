@@ -224,12 +224,85 @@ pub fn detect_install_for(variant: super::variant::TraeVariant) -> InstallProbe 
         }
     }
 
+    #[cfg(windows)]
+    if let Some(image) = running_trae_image_for(variant) {
+        return InstallProbe {
+            installed: true,
+            version: version_from_exe(&image),
+            exe: Some(image),
+        };
+    }
+
     InstallProbe {
         installed: false,
         exe: None,
         version: None,
     }
 }
+
+/// 映像路径是否属于该变体：路径最后一段基名（去 `.exe`）与变体 exe 候选表逐字相等（忽略大小写）。
+///
+/// 跨区域仍然必须拦住：国际版 `Trae.exe` 不能因为名字里含 trae 就被算成国内版已安装 ——
+/// 与 [`detect_install_for`] 自定义路径分支同一纪律。
+#[cfg(windows)]
+fn exe_image_matches_variant(path: &Path, variant: super::variant::TraeVariant) -> bool {
+    let lossy = path.to_string_lossy();
+    let file_name = lossy.rsplit(['\\', '/']).next().unwrap_or("").trim();
+    let file_stem = strip_exe_suffix(file_name);
+    exe_names_for(variant).iter().any(|want| {
+        let want_stem = strip_exe_suffix(want);
+        file_stem.eq_ignore_ascii_case(want_stem)
+    })
+}
+
+/// 去掉 Windows `.exe` 后缀（大小写不敏感）；非 `.exe` 原样返回。
+///
+/// 按**字节**比较后缀：对含非 ASCII 字符的名字（进程路径可能带中文目录 / 文件名）
+/// 直接按字符边界切 `name[len - 4..]` 会 panic。
+#[cfg(windows)]
+fn strip_exe_suffix(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
+        name[..name.len() - 4].trim()
+    } else {
+        name
+    }
+}
+
+/// 固定根目录扫描落空时，从**正在运行**的客户端进程取映像路径（Windows 兜底）。
+///
+/// 与 WorkBuddy 的进程映像定位同源（复用 [`crate::modules::process::ps_output`] 与
+/// [`crate::modules::process::parse_windows_process_rows`]）：客户端装在自定义目录、或映像名
+/// 与候选表不完全一致时，目录扫描会落空，而进程自己的 `Path` 是最可靠的落点。
+///
+/// 仅在 [`is_running_for`] 已判定运行时才起 PowerShell —— 没装 / 没在跑的机器不该为这次
+/// 探测再付一个子进程。任何查询失败都返回 `None`，fail-closed，不把「读不到进程」说成「已装」。
+#[cfg(windows)]
+fn running_trae_image_for(variant: super::variant::TraeVariant) -> Option<PathBuf> {
+    if !is_running_for(variant) {
+        return None;
+    }
+    let stems = exe_names_for(variant)
+        .iter()
+        .map(|name| format!("'{}'", strip_exe_suffix(name)))
+        .collect::<Vec<_>>()
+        .join(",");
+    // 用占位符替换而不是 `format!`：模板里 `{0}|{1}|{2}` 是 PowerShell 的 `-f` 槽位，
+    // 直接进 `format!` 会被 Rust 当成缺失的位置参数。
+    let script = WINDOWS_TRAE_PROCESS_SCRIPT.replace("__PROCESS_NAMES__", &stems);
+    let stdout = crate::modules::process::ps_output(&script, 5)?;
+    for row in crate::modules::process::parse_windows_process_rows(&stdout) {
+        let Some(path) = row.exe_path else { continue };
+        if path.is_file() && exe_image_matches_variant(&path, variant) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Windows：运行中进程映像快照脚本（`__PROCESS_NAMES__` 替换为该变体的映像名列表）。
+#[cfg(windows)]
+const WINDOWS_TRAE_PROCESS_SCRIPT: &str = "Get-Process -Name __PROCESS_NAMES__ -ErrorAction SilentlyContinue | ForEach-Object { $p = ''; try { $p = $_.Path } catch {}; '{0}|{1}|{2}' -f $_.Id, $_.ProcessName, $p }";
 
 /// 「该变体没有数据目录」时的**用户可读原因**。
 ///
@@ -3336,5 +3409,57 @@ mod tests {
         assert_eq!(probe.exe.as_deref(), Some(exe.as_path()));
 
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// 进程映像兜底的区域匹配：映像名必须逐字命中本变体候选表，跨区域不得误判。
+    ///
+    /// 护栏：与目录扫描同一纪律 —— 国际版 `Trae.exe` 不能被当成国内版已安装，
+    /// crashpad 之类辅助进程也不能冒充主客户端。
+    #[cfg(windows)]
+    #[test]
+    fn exe_image_matcher_stays_in_region_and_rejects_helpers() {
+        use super::super::variant::TraeVariant;
+        let cn = TraeVariant::TraeMerged;
+        let global = TraeVariant::GlobalTraeMerged;
+
+        assert!(exe_image_matches_variant(
+            Path::new(r"D:\Programs\Trae CN\Trae CN.exe"),
+            cn
+        ));
+        assert!(exe_image_matches_variant(
+            Path::new(r"C:\Apps\Trae CN\trae CN.EXE"),
+            cn
+        ));
+        assert!(exe_image_matches_variant(
+            Path::new("C:/somewhere/Trae.exe"),
+            global
+        ));
+
+        // 跨区域隔离：国际版映像不能判成国内版，反之亦然。
+        assert!(!exe_image_matches_variant(
+            Path::new(r"D:\Programs\Trae CN\Trae CN.exe"),
+            global
+        ));
+        assert!(!exe_image_matches_variant(
+            Path::new("C:/somewhere/Trae.exe"),
+            cn
+        ));
+
+        // 辅助进程 / 其它名字不得命中。
+        assert!(!exe_image_matches_variant(
+            Path::new(r"D:\x\crashpad_handler.exe"),
+            cn
+        ));
+        assert!(!exe_image_matches_variant(
+            Path::new(r"D:\x\buddy-switch.exe"),
+            global
+        ));
+
+        // 非 ASCII 文件名不得因为按字节切 `.exe` 后缀而 panic。
+        assert!(!exe_image_matches_variant(Path::new(r"D:\程序\a你你"), cn));
+        assert!(!exe_image_matches_variant(
+            Path::new(r"D:\程序\客户端.EXE"),
+            global
+        ));
     }
 }
