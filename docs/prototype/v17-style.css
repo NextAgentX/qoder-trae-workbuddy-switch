@@ -1,0 +1,62 @@
+/* ===== v17 层：迭代原型对齐「当前 GUI」（docs/specs/PROTOTYPE-V17-2026-12.md）=====
+ *
+ * 仅补 v17 新增视图的布局辅助类（.v17-*）；颜色 / 圆角 / 间距全部走既有主题变量，不新增主题。
+ */
+
+/* ---------- 概览（v17-overview） ---------- */
+#view [data-role="v17-quick-actions"] .toolbar { flex-wrap: wrap; gap: 6px; }
+
+/* ---------- 账号（v17 账号卡 4 指标 + 客户端 chip + scope 分组） ---------- */
+.v17-acc-group { margin-top: 14px; }
+.v17-acc-group-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; }
+.v17-acc-logo { width: 22px; height: 22px; border-radius: 6px; color: #fff; font-size: 9.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; letter-spacing: .01em; }
+.v17-acc-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+.v17-acc-metrics .acct-metric b .chip { font-size: 10px; }
+.v17-clients { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 2px; }
+.v17-client { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--border); font-size: 10px; font-weight: 600; color: var(--muted-fg); background: var(--card-2); }
+.v17-client.on { color: var(--foreground); border-color: color-mix(in oklch, var(--primary) 45%, var(--border)); background: color-mix(in oklch, var(--primary) 10%, transparent); }
+
+/* ---------- 会话（v17 会话管理列表） ---------- */
+.v17-sess-list { padding: 6px 0 4px; }
+.v17-sess-group-label { padding: 8px 16px 4px; font-size: 11px; font-weight: 640; color: var(--muted-fg); letter-spacing: .02em; }
+.v17-sess-row { display: flex; align-items: center; gap: 10px; padding: 9px 16px; border-top: 1px solid color-mix(in oklch, var(--border) 55%, transparent); }
+.v17-sess-row:hover { background: var(--card-2); }
+.v17-sess-logo { width: 26px; height: 26px; flex: none; border-radius: 7px; background: var(--card-2); border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 700; }
+.v17-sess-main { flex: 1; min-width: 0; }
+.v17-sess-title { font-size: 12.8px; font-weight: 620; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v17-sess-last { font-size: 11.5px; color: var(--muted-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v17-sess-time { font-size: 11px; color: var(--muted-fg); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* ---------- 配置与接入（v17 MCP / Skills / 插件 / 通用能力） ---------- */
+.v17-subseg { margin: 8px 0 2px; }
+.v17-mx-tbl td { vertical-align: top; }
+.v17-mx { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 20px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--border); font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--muted-fg); background: var(--card-2); }
+.v17-mx.on { color: var(--primary); border-color: color-mix(in oklch, var(--primary) 45%, var(--border)); background: color-mix(in oklch, var(--primary) 10%, transparent); font-weight: 640; }
+
+/* ---------- 扩展（v17 Agent 插件 20 卡 / 功能插件 11 条） ---------- */
+.v17-plugin-grid { margin-top: 10px; }
+.v17-plugin-logo { width: 24px; height: 24px; border-radius: 7px; background: color-mix(in oklch, var(--primary) 16%, transparent); color: var(--primary); font-size: 9.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.v17-feat-row { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 4px; }
+.v17-feat-row .chip { font-size: 10px; }
+.v17-plugin-stats { margin-bottom: 4px; }
+
+/* ---------- Agent 绑定（v17 0 / 14 空态） ---------- */
+.v17-bind-empty { text-align: center; padding: 28px 16px 18px; }
+.v17-bind-icon { width: 44px; height: 44px; margin: 0 auto 10px; border-radius: 12px; border: 1px solid var(--border); background: var(--card-2); display: flex; align-items: center; justify-content: center; color: var(--muted-fg); }
+.v17-bind-empty h3 { margin: 0 0 6px; font-size: 14px; }
+.v17-bind-empty p { margin: 0 auto 12px; max-width: 620px; font-size: 12px; color: var(--muted-fg); }
+.v17-bind-cta { margin-bottom: 2px; }
+.v17-bind-steps { list-style: none; margin: 12px auto 12px; padding: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; width: max-content; }
+.v17-bind-steps li { font-size: 12px; color: var(--foreground); display: flex; align-items: center; gap: 8px; }
+.v17-bind-steps li b { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border); background: var(--card-2); font-size: 10px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted-fg); }
+.v17-bind-targets-btn { margin-top: 2px; }
+.v17-bind-targets { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; max-width: 660px; margin: 10px auto 0; }
+
+/* ---------- 供应商（v17 3 列卡片） ---------- */
+.v17-provider-grid { margin-top: 4px; }
+.v17-provider-card { padding: 12px; }
+.v17-provider-card.off { opacity: .78; }
+.v17-provider-card .card-head h3 { font-size: 13px; }
+.v17-provider-logo { width: 24px; height: 24px; border-radius: 7px; color: #fff; font-size: 9.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.v17-provider-card .kv { font-size: 11.5px; }
+.v17-provider-card .plugin-foot { margin-top: 8px; flex-wrap: wrap; gap: 5px; }
