@@ -133,6 +133,14 @@ interface GatewayState {
    */
   unifiedLogs: GatewayLogEntry[];
   /**
+   * 统一聚合日志最近一次**成功**加载的时刻（毫秒）；`0` = 尚未成功加载。
+   *
+   * 与 `lastLoadedAt`（旧版 `loadAll` 全量口径）**独立**：`loadAll` 不调用 `loadUnifiedLogs`，
+   * 故不能用 `lastLoadedAt` 判断 `unifiedLogs` 是否就绪。仅 `loadUnifiedLogs` 成功路径写入；
+   * 失败保留原值，下次重试成功后再更新。进程内状态，不持久化（与 `lastLoadedAt` 同生命周期）。
+   */
+  unifiedLogsLoadedAt: number;
+  /**
    * 最近一次（或进行中）的**限流探测作业**（方案 §3.1）。
    *
    * `null` = 从未跑过 / 已被换作用域清掉（后端以 `{ phase: "idle" }` 表示）。
@@ -276,6 +284,7 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
   strategies: defaultStrategies(),
   logs: [],
   unifiedLogs: [],
+  unifiedLogsLoadedAt: 0,
   // 探测未跑过（后端 `{ phase: "idle" }` 归一为 `null`）；被动底色懒加载，默认空表。
   probe: null,
   probeCells: {},
@@ -506,7 +515,8 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
           ...entry,
           decision: decisionForEntry(entry, byTrace),
         }));
-        set({ unifiedLogs: [...decorated].sort((a, b) => b.ts - a.ts) });
+        // 成功才置位加载标记；catch 分支不改 unifiedLogsLoadedAt（保留原值）。
+        set({ unifiedLogs: [...decorated].sort((a, b) => b.ts - a.ts), unifiedLogsLoadedAt: Date.now() });
       } catch (e) {
         set({ error: api.asError(e) });
       } finally {

@@ -318,17 +318,16 @@ export function OverviewPage() {
       }
     }
     return items;
-  }, [accounts, accountsLoading, checkedAccounts.length, cooling, demo, draftRules, gateway.loading, gateway.unifiedLogs.length, gwAddr, gwRunning, navigate, pendingPlugin, pluginStats, realAccounts.length, store, todayStats, uncheckedAccounts, unifiedError, unifiedLoaded, unifiedLoading, unwell.length]);
+  }, [accounts, accountsLoading, checkedAccounts.length, cooling, demo, draftRules, gateway.unifiedLogs.length, gwAddr, gwRunning, navigate, pendingPlugin, pluginStats, realAccounts.length, store, todayStats, uncheckedAccounts, unifiedError, unifiedLoaded, unifiedLoading, unwell.length]);
 
   const pending = inbox.filter((i) => i.pending).length;
-  const reqToday = demo ? (gwRunning ? "1,284" : "0") : (unifiedLoaded ? String(todayStats.total) : "—");
-  const reqSub = demo
-    ? (gwRunning ? "WorkBuddy 812 · Trae 334 · Qoder 138" : "网关已停止 · 不计账")
-    : unifiedLoaded
-      ? (todayStats.total > 0
-          ? `本地日志今日 ${todayStats.total} 条 · 成功率 ${todayStats.rate === null ? "—" : todayStats.rate.toFixed(1) + "%"}`
-          : (gwRunning ? "网关运行中 · 今日暂无请求" : "网关已停止 · 不计账"))
-      : (unifiedLoading ? "正在读取网关状态…" : "网关状态不可用");
+  const reqToday = unifiedLoaded ? String(todayStats.total) : "—";
+  // 演示与真实模式同口径：只认统一聚合日志 gateway.unifiedLogs 的今日 todayStats，不再用硬编码夹具。
+  const reqSub = unifiedLoaded
+    ? (todayStats.total > 0
+        ? `本地日志今日 ${todayStats.total} 条 · 成功率 ${todayStats.rate === null ? "—" : todayStats.rate.toFixed(1) + "%"}`
+        : (gwRunning ? "网关运行中 · 今日暂无请求" : "网关已停止 · 不计账"))
+    : (unifiedLoading ? "正在读取网关状态…" : "网关状态不可用");
 
   const platformScopes = new Set(groups.map((g) => g.scope));
   const manifestSummary = manifests.length
@@ -422,7 +421,7 @@ export function OverviewPage() {
             <div className="kv" data-role="overview-agent-plugins"><span className="k">Agent 插件</span><span className="v">{agentOnN} / 20 已打开{agentOnN < 20 ? <span className="chip">已关闭 {20 - agentOnN}</span> : <span className="chip ok">全部可用</span>} <button type="button" className="btn sm ghost" data-act="nav|plugins" onClick={() => navigate("/v4/plugins")}>管理</button></span></div>
             <div className="kv" data-role="overview-platforms"><span className="k">平台覆盖</span><span className="v">{manifests.length || (demo ? 3 : platformScopes.size)} 个平台插件 · {platformScopes.size} 个数据分区 <span className={`chip ${gwRunning ? "ok" : "bad"}`}>{unifiedLoaded ? (gwRunning ? "运行中" : "已停止") : (unifiedLoading ? "读取中" : "未知")}</span></span></div>
             <div className="kv" data-role="overview-plugin"><span className="k">平台插件贡献</span><span className="v">{manifestSummary} <span className="chip outline">进入功能页内按平台查看</span></span></div>
-            <div className="kv"><span className="k">网关请求（今日）</span><span className="v">{demo ? (gwRunning ? "1,284 · 成功率 98.7%" : "0") : (unifiedLoaded ? `${todayStats.total} 条${todayStats.rate === null ? "" : ` · 成功率 ${todayStats.rate.toFixed(1)}%`}` : "—")}</span></div>
+            <div className="kv"><span className="k">网关请求（今日）</span><span className="v">{unifiedLoaded ? `${todayStats.total} 条${todayStats.rate === null ? "" : ` · 成功率 ${todayStats.rate.toFixed(1)}%`}` : "—"}</span></div>
             <div className="kv"><span className="k">路由</span><span className="v">{demo ? <>{enabledRules} 启用 · {draftRules.length} 草稿</> : <>按平台默认策略 <span className="chip outline">规则编辑未接入</span></>}</span></div>
             <div className="kv"><span className="k">隐私遮罩</span><span className="v">{demo ? <>{store.maskOn ? (store.maskMode === "mask" ? "mask · 命中 42 处" : store.maskMode === "block" ? "block · 命中即拒绝" : "warn · 仅审计") : "关闭"} <span className="chip ok">原值 0 落盘</span></> : <>以「隐私与安全」页为准 <span className="chip outline">只读</span></>}</span></div>
             <div className="kv"><span className="k">扩展</span><span className="v">{pluginValue}</span></div>

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 
 import * as api from "@/lib/api";
 import { useGatewayStore } from "@/stores/gateway";
@@ -13,18 +13,35 @@ export function V4Companion({
   const demo = api.isDemoMode();
   const gwLogs = useGatewayStore((s) => s.logs);
   const gwLastLoadedAt = useGatewayStore((s) => s.lastLoadedAt);
+  // 演示模式的今日请求与概览页 / 网关页同源：统一聚合日志 gateway.unifiedLogs 的今日条数。
+  // 就绪判断走独立加载标记 unifiedLogsLoadedAt（0 = 尚未成功加载）：已加载但今日 0 条显示「0」，
+  // 未加载才显示「—」，不造假数字。
+  const unifiedLogs = useGatewayStore((s) => s.unifiedLogs);
+  const unifiedLogsLoadedAt = useGatewayStore((s) => s.unifiedLogsLoadedAt);
+  const loadUnifiedLogs = useGatewayStore((s) => s.loadUnifiedLogs);
 
-  // A1-05：demo 保持原夹具；真实模式复用网关当日请求日志口径（与 GatewayPage todayStats 一致），
-  // 网关数据尚未加载时显示「—」，不造假数字。
+  useEffect(() => {
+    if (demo && companion) void loadUnifiedLogs?.();
+  }, [companion, demo, loadUnifiedLogs]);
+
+  // A1-05：真实模式复用网关当日请求日志口径（与 GatewayPage todayStats 一致），
+  // 网关数据尚未加载时显示「—」，不造假数字；演示模式与概览页同源（unifiedLogs）。
   const todayRequests = useMemo(() => {
-    if (demo) return gwRunning ? "1,284" : "0";
+    if (demo) {
+      if (!unifiedLogsLoadedAt) return "—";
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      const startMs = start.getTime();
+      const count = unifiedLogs.filter((l) => l.ts >= startMs && l.ts < startMs + 86_400_000).length;
+      return String(count);
+    }
     if (!gwLastLoadedAt) return "—";
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     const startMs = start.getTime();
     const count = gwLogs.filter((l) => l.ts >= startMs && l.ts < startMs + 86_400_000).length;
     return String(count);
-  }, [demo, gwRunning, gwLogs, gwLastLoadedAt]);
+  }, [demo, gwLogs, gwLastLoadedAt, unifiedLogs, unifiedLogsLoadedAt]);
 
   // 在池账号按真实账号状态派生：需重登 / 冷却中 / 标记需处理的不计入可用池；无账号数据显「—」。
   const poolText = useMemo(() => {

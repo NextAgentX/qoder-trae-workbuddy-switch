@@ -18,7 +18,7 @@ export function demoRegionStatus(region: Region): AppStatus {
     appPath: isGlobal ? "/demo/WorkBuddy AI.app" : "/demo/WorkBuddy.app",
     /* ⚠️ 这是**本应用**的版本号（真机取自 `update::APP_VERSION`），侧栏与设置抽屉都显示它。
        演示值跟发行线走：截图会被直接放进 README，写着半年前的版本会让人以为项目停更了。 */
-    version: "2026.10.16",
+    version: "2026.12.242302",
     installed: true,
     regionMismatch: null,
     region,

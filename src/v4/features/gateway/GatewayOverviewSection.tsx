@@ -102,7 +102,7 @@ export function GatewayOverviewSection({
 
   return (
     <>
-      <div className="grid cols-2">
+      <div className="grid cols-2 v4gw-ov-grid">
         <section className="card">
           <div className="card-head">
             <h3>网关服务状态</h3>

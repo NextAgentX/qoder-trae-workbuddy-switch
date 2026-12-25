@@ -1,6 +1,10 @@
 /* S3 残余收口：网关页降级链 / 限流探测 / 接入向导 / 风控卡 专用样式。
    全部类名以 v4gw- 前缀，避免与 v4.css 及原型类冲突；颜色走 v4 主题变量。 */
 
+/* 概览双列：两列按内容高度顶对齐，左列「网关服务状态」卡不随右列三张卡拉伸，
+   避免卡片下半大片留白；仅作用于本 section 的 v4gw-ov-grid，不改全局 .grid/.cols-2。 */
+#v4-app .v4gw-ov-grid { align-items: flex-start; }
+
 .v4gw-stack { display: flex; flex-direction: column; gap: 12px; }
 
 /* ---------- 降级链 ---------- */

@@ -290,7 +290,7 @@ function V4Shell() {
               <span className="brand-mark">
                 <BrandMark size={26} title="Buddy Switch" />
               </span>
-              <span className="brand-copy"><b>Buddy Switch</b><i>{demo ? "功能逻辑与交互原型 · v13" : "本地 AI 账号与网关控制台"}</i></span>
+              <span className="brand-copy"><b>Buddy Switch</b><i>{demo ? "演示模式 · 交互原型" : "本地 AI 账号与网关控制台"}</i></span>
             </div>
             <nav className="nav" aria-label="目的地导航">
               {NAV.map((group) => (
@@ -340,7 +340,7 @@ function V4Shell() {
                 <span className="nav-ico"><Icon name="settings" /></span>
                 <span className="nav-label">设置</span>
               </button>
-              <div className="ver-row"><i className={`dot ${appVersion ? "" : "bad"}`} /><span>{appVersion ? `v${appVersion}` : "版本读取中"}</span><span className="grow" /><span>v13 · 侧栏迁入</span></div>
+              <div className="ver-row"><i className={`dot ${appVersion ? "" : "bad"}`} /><span>{appVersion ? `v${appVersion}` : "版本读取中"}</span><span className="grow" /><span>{demo ? "演示模式" : "本地控制台"}</span></div>
             </div>
           </aside>
 

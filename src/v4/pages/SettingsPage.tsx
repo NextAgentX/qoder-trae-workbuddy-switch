@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { PageHead } from "../ui";
 import { useV4Store } from "../store";
+import { useAccountsStore } from "@/stores/accounts";
 import { DemoBadge } from "../features/shared/DemoBadge";
 
 function SettingsDemoPage() {
@@ -16,6 +17,7 @@ function SettingsDemoPage() {
     theme: s.theme, sidebarCollapsed: s.sidebarCollapsed, companion: s.companion,
     readonly: s.readonly, addAudit: s.addAudit, set: s.set,
   })));
+  const appVersion = useAccountsStore((s) => s.status?.version ?? s.global.status?.version ?? "");
   const [prefs, setPrefs] = useState({ compact: false, autoStart: true, autoUpdate: true, tray: true });
   const [backupExported, setBackupExported] = useState(false);
 
@@ -94,7 +96,7 @@ function SettingsDemoPage() {
         <section className="card">
           <div className="card-head"><h3>备份与关于</h3><DemoBadge /><span className={`chip ${backupExported ? "ok" : ""}`}>{backupExported ? "已导出备份" : "加密备份就绪"}</span></div>
           <div className="kv"><span className="k">加密备份</span><span className="v"><span className="plugin-foot"><button type="button" className="btn sm" data-write="" data-act="export-backup" onClick={() => { if (guard()) { setBackupExported(true); store.addAudit("诊断", "导出加密备份 .buddy-backup", "成功"); toast("已导出加密备份 .buddy-backup（PBKDF2 + AES-256-GCM）"); } }}>导出 .buddy-backup</button><button type="button" className="btn sm" data-write="" data-act="open-backup-import" onClick={() => { if (guard()) toast("选择 .buddy-backup 文件：先预览变更，再事务导入"); }}>导入备份…</button></span></span></div>
-          <div className="kv"><span className="k">版本</span><span className="v">v2026.12.19 · v13 对齐</span></div>
+          <div className="kv"><span className="k">版本</span><span className="v">{appVersion ? `v${appVersion}` : "版本读取中"}</span></div>
           <div className="kv"><span className="k">设计稿</span><span className="v">docs/specs/ITERATION-2026-12-FUNCTIONAL-LOGIC.md</span></div>
         </section>
       </div>
