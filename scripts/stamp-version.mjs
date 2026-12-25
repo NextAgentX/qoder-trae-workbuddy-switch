@@ -11,9 +11,11 @@
  *   - `scripts/package-windows.ps1` → 直接 `node scripts/stamp-version.mjs`（Windows 一键打包）
  * 逻辑只有一份，不会出现「bash 侧改了、PS 侧没改」的漂移。
  *
- * ## 版本形态（两代）
+ * ## 版本形态（两代，issue #284 方案 K）
  *
- * **2026 年及以前**：`<YYYY>.<M>.<DHHMM>`
+ * 纯逻辑在 `scripts/version-stamp.mjs`（生成 + 解析共用），这里只做载体读写与校验。
+ *
+ * **2026 年及以前（旧格式）**：`<YYYY>.<M>.<日不补零><HH><MM>`
  *
  * 例：2026-09-20 18:45 → `2026.9.201845`；2026-10-01 10:19 → `2026.10.11019`
  *
@@ -29,23 +31,17 @@
  *     `error: invalid leading zero in patch version number`。
  *     反过来 **HH/MM 必须补零**，第三段的数值才等于 `日 × 10000 + 时 × 100 + 分`，
  *     跨日比较才单调（不补零时 `1`+`0`+`19` = `1019` < 前一天的 `11019`）。
- *   - 与 `update::version_tuple()` 严格单调递增语义兼容：同日内第三段递增，
- *     跨日/跨月因前两段递增而递增。
  *
- * **2027 年起**：`<YYYYMMDD>.<HH>.<MM>`
+ * **2027 年起（新格式）**：`<YYYY>.<M><DD>.<9><HH><MM>`
  *
- * 例：2027-01-01 09:30 → `20270101.9.30`；2027-10-10 10:30 → `20271010.10.30`
+ * 例：2027-01-05 08:30 → `2027.105.90830`；2027-12-01 16:43 → `2027.1201.91643`
  *
- *   - 第一段是 8 位日期 `YYYYMMDD`（如 `20270101`），第二段是小时，第三段是分钟；
- *     时、分**不补零**（09:30 → `9.30`，00:05 → `0.5`，00:00 → `0.0`）。
- *   - 日期采用定长 8 位，消除旧格式「日」占 1 位还是 2 位要靠数位数判断的歧义；
- *     小时、分钟各自作为独立数值段，`9.59 < 10.0` 按数值比较天然单调，不需要补零。
- *   - **★ 不能写成 `YYYYMMDD.09.30` / `YYYYMMDD.0.05` 这类带前导零的段**：
- *     semver 禁止数字段以 `0` 开头（单个 `0` 除外）；月日放进第一段中间，
- *     段首是年份，因此不会有前导零。
- *   - **跨年切换天然有序**：`20270101.x.y` 恒大于任何 `2026.x.x`（major 段
- *     `20270101 > 2026`），所以 `LEGACY_LAST_YEAR` 只需按年份判断，无需额外校验。
- *   - 时间段仍是分钟精度（同一分钟内多次打包会得到相同版本号，沿用旧格式的边界）。
+ *   - 第二段 = 月（不补零）+ 日（恒两位），日期信息集中在一处；第三段 = 固定前缀 `9`
+ *     + `HH` + `MM`，恒 5 位。`9` 占住段首后，时分才能补零成四位，「日」的边界
+ *     固定在第二段末两位，不再靠数位数判断。
+ *   - 三段纯数字、仍是合法 semver；**跨年切换天然有序**：`2027.x.x` 恒大于任何
+ *     `2026.x.x`（major 段 `2027 > 2026`），按年份惰性生效，无需额外校验版本大小。
+ *   - 切换点判断与范围校验见 `scripts/version-stamp.mjs` 的 `LEGACY_LAST_YEAR`。
  *
  * ## 用法
  *
@@ -59,6 +55,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { versionFromClock } from './version-stamp.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -84,49 +82,11 @@ for (let i = 2; i < process.argv.length; i++) {
   }
 }
 
-/**
- * 旧格式 `<YYYY>.<M>.<日不补零><HHMM>` 的最后一个年份。
- * 年份 **大于** 该值时使用 `<YYYYMMDD>.<HH>.<MM>`；等于或小于时沿用旧格式。
- *
- * ⚠️ 不要改小：旧格式第一段是年份（最大 `2026`），新格式第一段是 8 位日期
- * （最小 `20270101`）。一旦新格式上线，把本值调小会让新产出的旧格式版本号
- * **小于** 已发布的新格式版本，自动更新判定「已是最新」，修复推不出去。
- */
-const LEGACY_LAST_YEAR = 2026;
-
-/**
- * 从系统时间推导版本号。
- *
- * 2027 年起：`<YYYYMMDD>.<HH>.<MM>`，如 2027-01-01 09:30 → `20270101.9.30`；
- * 时、分各自数值不补零（00:05 → `0.5`），日期用算术拼成定长 8 位，避免段首前导零。
- *
- * 2026 年及以前：`<YYYY>.<M>.<DHHMM>`，如 `2026.12.11643`。
- * ⚠️ **日不补零**（补了会让每月 1–9 号生成 `…011019`，patch 段前导零 ⇒ semver 拒收，
- * 见文件头「版本形态」一节）；**时 / 分必须补零**（否则第三段的数值语义垮掉、跨日不单调）。
- */
-function versionFromClock(now = new Date()) {
-  const y = now.getFullYear();
-  const m = now.getMonth() + 1;
-  const d = now.getDate();
-  const hh = now.getHours();
-  const mi = now.getMinutes();
-
-  if (y > LEGACY_LAST_YEAR) {
-    const date = y * 10000 + m * 100 + d; // YYYYMMDD，8 位定长
-    return `${date}.${hh}.${mi}`; // 小时、分钟各自作为独立数值段，不补零
-  }
-
-  const dd = String(d); // ★ 不补零（patch 段最高位）
-  const hhText = String(hh).padStart(2, '0');
-  const miText = String(mi).padStart(2, '0');
-  return `${y}.${m}.${dd}${hhText}${miText}`;
-}
-
 const version = explicit ? explicit.replace(/^v/, '') : versionFromClock();
 
 if (!/^\d+\.\d+\.\d+$/.test(version)) {
   console.error(
-    `[stamp-version] 版本号必须是 3 段数字（2026 及以前 <YYYY>.<M>.<DHHMM>，2027 起 <YYYYMMDD>.<HH>.<MM>；Cargo 拒绝 4 段 semver），收到: ${version}`,
+    `[stamp-version] 版本号必须是 3 段数字（2026 及以前 <YYYY>.<M>.<DHHMM>，2027 起 <YYYY>.<M><DD>.9<HH><MM>；Cargo 拒绝 4 段 semver），收到: ${version}`,
   );
   process.exit(2);
 }

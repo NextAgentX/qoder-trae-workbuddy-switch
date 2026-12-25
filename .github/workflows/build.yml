@@ -241,7 +241,7 @@ jobs:
           echo "$DMGBUILD_VENV/bin" >> "$GITHUB_PATH"
 
       # 版本号唯一来源：tag 触发时 tag 是唯一真相；非 tag 触发按打包时刻生成
-      # 2026 及以前 <YYYY>.<M>.<DHHMM>，2027 起 <YYYYMMDD>.<HH>.<MM>（与本地打包同一份规则，见 scripts/stamp-version.mjs）。
+      # 2026 及以前 <YYYY>.<M>.<DHHMM>，2027 起 <YYYY>.<M><DD>.9<HH><MM>（issue #284 方案 K；与本地打包同一份规则，见 scripts/version-stamp.mjs）。
       #
       # ⚠️ 必须**不带 `--print`** 调用。`--print` 是 printOnly：只打印、不写入任何
       # 版本载体。只取一个变量而不落盘时，Tauri 会继续用仓库里 committed 的旧版本

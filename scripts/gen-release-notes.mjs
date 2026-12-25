@@ -38,6 +38,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { parseVersionStamp } from "./version-stamp.mjs";
+
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CUSTOM_NOTES_DIR = resolve(REPO_ROOT, "docs/releases");
 
@@ -319,66 +321,13 @@ function fallbackBody({ tag, prev, repo, reason }) {
   return `${lines.join("\n")}\n`;
 }
 
-/**
- * 版本号 → 构建时间分量（`{ year, month, day, hour, minute }`）；不是版本形则 `null`。
- *
- * 支持两代版本形态：
- *
- * **2026 年及以前**：`<YYYY>.<M>.<D><HH><MM>`（如 `2026.12.11643`、`2026.12.101643`）
- *   - 「日」不补零，时 / 分补零；patch 段长度 5 或 6 位由「日」是 1 位还是 2 位决定：
- *     `2026.12.11643` → day=1；`2026.12.101643` → day=10。
- *
- * **2027 年起**：`<YYYYMMDD>.<HH>.<MM>`（如 `20270101.9.30`、`20271010.10.30`）
- *   - 第一段固定 8 位 `YYYYMMDD`；第二段是小时、第三段是分钟（均不补零，
- *     00:05 → `0.5`）。
- *
- * 解析不出来返回 `null`（调用方据此把非版本形文本挡在 history 之外）。
- */
-function parseVersionStamp(version) {
-  const raw = String(version ?? "")
-    .trim()
-    .replace(/^v/, "");
-
-  /* 2027 起新格式：8 位日期.小时.分钟（时、分不补零） */
-  const modern = raw.match(/^(\d{4})(\d{2})(\d{2})\.(0|[1-9]\d?)\.(0|[1-9]\d?)$/);
-  if (modern) {
-    const [, year, monthText, dayText, hourText, minuteText] = modern;
-    const month = Number.parseInt(monthText, 10);
-    const day = Number.parseInt(dayText, 10);
-    const hour = Number.parseInt(hourText, 10);
-    const minute = Number.parseInt(minuteText, 10);
-    const daysInMonth = new Date(Date.UTC(Number(year), month, 0)).getUTCDate();
-    const inRange =
-      month >= 1 &&
-      month <= 12 &&
-      day >= 1 &&
-      day <= daysInMonth &&
-      hour >= 0 &&
-      hour <= 23 &&
-      minute >= 0 &&
-      minute <= 59;
-    return inRange ? { year, month, day, hour, minute } : null;
-  }
-
-  /* 2026 年及以前旧格式 */
-  const match = raw.match(/^(\d{4})\.(\d{1,2})\.(\d{5,6})$/);
-  if (!match) return null;
-  const [, year, monthText, patch] = match;
-  /* patch 的长度唯一决定「日」的位数：5 位 ⇒ 1 位日，6 位 ⇒ 2 位日。 */
-  const dayDigits = patch.length - 4;
-  const month = Number.parseInt(monthText, 10);
-  const day = Number.parseInt(patch.slice(0, dayDigits), 10);
-  const hour = Number.parseInt(patch.slice(dayDigits, dayDigits + 2), 10);
-  const minute = Number.parseInt(patch.slice(dayDigits + 2), 10);
-  const inRange =
-    month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59;
-  return inRange ? { year, month, day, hour, minute } : null;
-}
+/* `parseVersionStamp`（新旧两代版本号双解析）来自 `scripts/version-stamp.mjs`，
+ * 生成端与本脚本共用同一套口径，避免正则两边漂移。 */
 
 /**
  * 本次发布的 tag。
  *
- * 优先级：`--tag` > 形如 `v2026.10.171833` 的 `GITHUB_REF_NAME` > **`src-tauri/Cargo.toml`
+ * 优先级：`--tag` > 形如版本号（新旧两代都认）的 `GITHUB_REF_NAME` > **`src-tauri/Cargo.toml`
  * 的当前版本**。
  *
  * 为什么要读 Cargo：本地跑（`npm run notes:json`）时没有 tag，而 `GITHUB_REF_NAME`
@@ -453,9 +402,10 @@ function stripEmoji(text) {
 /**
  * 版本号 → 发布时间。
  *
- * 本仓的版本号**自带本地构建时间**（`2026.10.171833` = 2026-10-17 18:33，北京时间），
- * 所以不查任何外部数据就能给出一个**准确**的发布时间。解析不出来就返回 `undefined`
- * —— 宁可不显示，也不编一个时间。
+ * 本仓的版本号**自带本地构建时间**（≤2026 `2026.10.171833` = 2026-10-17 18:33；
+ * 2027 起 `2027.105.90830` = 2027-01-05 08:30，北京时间），所以不查任何外部数据
+ * 就能给出一个**准确**的发布时间。解析不出来就返回 `undefined` —— 宁可不显示，
+ * 也不编一个时间。
  */
 function publishedAtFromVersion(version) {
   const stamp = parseVersionStamp(version);
