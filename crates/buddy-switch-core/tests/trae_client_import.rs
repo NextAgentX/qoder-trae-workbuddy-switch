@@ -32,6 +32,7 @@ fn expected_date() -> String {
         .to_string()
 }
 
+#[allow(clippy::ptr_arg)]
 fn text_of(path: &PathBuf) -> String {
     path.to_string_lossy().to_string()
 }
@@ -252,6 +253,7 @@ fn table_without_usage_fields_is_reported_as_no_usage() {
 
 /// 5) 时间戳混用：同一张表里一行秒、一行毫秒 ⇒ 必须归到**同一个本地日**。
 #[test]
+#[allow(clippy::doc_lazy_continuation)]
 fn second_and_millisecond_timestamps_normalize_to_the_same_day() {
     let dir = tempfile::tempdir().expect("临时目录");
     let path = db_path(&dir, "mixed.db");
@@ -304,6 +306,7 @@ fn second_and_millisecond_timestamps_normalize_to_the_same_day() {
 /// 6) 没有会话列 / 列名与 `message` 完全不同（`chat.ts` + `chat.payload`）：
 /// 仍然要认得出，且会话数按「一行一个会话」保守估计并**如实标记**。
 #[test]
+#[allow(clippy::doc_lazy_continuation)]
 fn missing_session_column_falls_back_to_row_count() {
     let dir = tempfile::tempdir().expect("临时目录");
     let path = db_path(&dir, "chat.db");
@@ -352,6 +355,7 @@ fn missing_session_column_falls_back_to_row_count() {
 /// 7) 结构认得出来但**一行都没有**（导早了）：那是「空副本」，返回 0 才是诚实；
 /// 报 `unrecognized` / `no_usage` 都会把「还没聊过」说成「读不出」。
 #[test]
+#[allow(clippy::doc_lazy_continuation)]
 fn recognized_but_empty_table_returns_zero_with_a_note() {
     let dir = tempfile::tempdir().expect("临时目录");
     let path = db_path(&dir, "empty.db");

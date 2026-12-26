@@ -333,11 +333,12 @@ mod tests {
     fn jwt_refresh_window_keeps_both_clocks_safe() {
         assert_eq!(TRAE_JWT_WARN_HOURS, 240.0);
         const JWT_LIFETIME_HOURS: f64 = 336.0; // 14 天
+        #[allow(clippy::assertions_on_constants)]
         const REFRESH_TOKEN_IDLE_DEAD_HOURS: f64 = 192.0; // 实测约 8 天
                                                           // 1) 窗口必须早于 JWT 到期（否则换票时 JWT 已经死了）。
-        assert!(TRAE_JWT_WARN_HOURS < JWT_LIFETIME_HOURS);
+        const { assert!(TRAE_JWT_WARN_HOURS < JWT_LIFETIME_HOURS) };
         // 2) 窗口必须晚于「JWT 寿命 − rt 闲置线」，否则会在 rt 还健康时就把它闲置死。
-        assert!(TRAE_JWT_WARN_HOURS > JWT_LIFETIME_HOURS - REFRESH_TOKEN_IDLE_DEAD_HOURS);
+        const { assert!(TRAE_JWT_WARN_HOURS > JWT_LIFETIME_HOURS - REFRESH_TOKEN_IDLE_DEAD_HOURS) };
         // 3) 轮换间隔 = JWT 寿命 − 窗口，必须明显小于 rt 闲置线。
         let rotation_hours = JWT_LIFETIME_HOURS - TRAE_JWT_WARN_HOURS;
         assert!(

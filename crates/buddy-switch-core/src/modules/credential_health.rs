@@ -531,7 +531,7 @@ fn pending_alerts_at(path: &Path, minutes: i64, at: i64) -> Result<Value, String
         let Some((product, region, account_id)) = parse_key(key) else {
             continue;
         };
-        let Some(last) = health.events.iter().filter(|e| e.kind == "revoked").last() else {
+        let Some(last) = health.events.iter().rfind(|e| e.kind == "revoked") else {
             continue;
         };
         let within = last
@@ -839,7 +839,7 @@ mod tests {
             Some("bbbb0000"),
             "gateway",
             "old",
-            1 * day,
+            day,
         )
         .unwrap();
         let summary = summary_at(&path, "workbuddy", Some("cn"), 7, 11 * day).unwrap();

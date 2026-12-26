@@ -10,9 +10,11 @@
 //! 台账文件：`config::store_dir()/providers.json`（原子写；缺失返回空；损坏由
 //! `state_store::load_json_or_default` 兜底为空并 eprintln，不 panic）。
 //!
-//! 注意：`list` 返回的 provider **包含明文 apiKey**（§D Agent 绑定在
-//! `crate::modules::providers::list(json!({}))` 里直接读取 `apiKey` 字段），
-//! 前端展示时自行掩码；这里不做脱敏。
+//! 安全边界：对前端 / HTTP / Tauri 下发的 `list` / `save` 返回 **默认脱敏**
+//! （`apiKey`、`keys[].apiKey`、`slots.*.apiKey` 用 `mask_secret` 掩码）；
+//! 仅进程内可信消费方（§D Agent 绑定、独立端口对账）使用显式
+//! `list_with_secrets` / `runtime` 获取明文。编辑回填兼容：更新时不传或传空串保留旧密钥；
+//! 若误把掩码值回传，保存会以 `provider_key_masked` 拒绝，避免把掩码写进台账。
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,56 +26,619 @@ use serde_json::{json, Value};
 
 use crate::modules::config;
 use crate::modules::gateway_namespace;
+use crate::modules::gateway_sources;
+use crate::modules::routing_registry;
 use crate::modules::state_store;
 
-#[path = "providers_presets.rs"]
-mod presets;
+use crate::modules::providers_presets as presets;
 #[path = "providers_http.rs"]
-mod http;
+pub(crate) mod http;
+
+/// D4 多协议槽位（对齐 magpie `internal/provider/provider.go:109-118` 的
+/// Chat / Responses / Anthropic / Gemini 四套端点）。
+///
+/// 主槽位仍是记录顶层 `baseUrl` + `apiFormat` + `apiKey`（Chat Completions）；
+/// 其余协议（`responses` / `anthropic` / `gemini`）以 `slots` map 保存各自的
+/// baseUrl / modelsUrl / apiKey（apiKey 缺省回退主 key）与少量协议参数。
+/// 所有字段可选，旧 providers.json 反序列化不受影响（`#[serde(default)]`）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProtocolSlot {
+    /// 该协议的 API 根地址（如 Anthropic `https://api.anthropic.com`）。
+    pub base_url: Option<String>,
+    /// 该协议显式模型列表端点（缺省按 baseUrl 推导）。
+    pub models_url: Option<String>,
+    /// 该协议独立 API Key；`None` = 复用供应商主 apiKey。
+    pub api_key: Option<String>,
+    /// 协议级附加参数（如 `anthropic-version`、Gemini `api-version`），仅台账保存与校验。
+    pub params: BTreeMap<String, String>,
+}
+
+/// D4 模型目录过滤 / 映射（对齐 magpie `internal/provider/modelprefs.go:624-669`
+/// 的 per-model `Override`/`Upstream` 与通配过滤思路；本仓只做目录层的 include/exclude
+/// 通配与 id 映射，不做请求级改写——后者属统一网关 relay 域）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelFilterConfig {
+    /// 白名单通配模式（`*`/`?`，大小写不敏感）；非空时模型必须命中至少一条。
+    pub include: Vec<String>,
+    /// 黑名单通配模式；命中即剔除（include 之后再判 exclude）。
+    pub exclude: Vec<String>,
+    /// 模型 id 精确映射（上游 id → 展示/别名 id），拉取目录后应用。
+    pub mappings: BTreeMap<String, String>,
+}
+
+impl ModelFilterConfig {
+    /// 目录展示名：有映射别名取别名，否则原样返回上游 id。
+    pub fn display_model(&self, upstream_id: &str) -> String {
+        self.mappings
+            .get(upstream_id)
+            .cloned()
+            .unwrap_or_else(|| upstream_id.to_string())
+    }
+
+    /// 请求模型反查：入参是展示别名时返回对应上游 id（映射值命中），否则原样返回。
+    pub fn resolve_request_model(&self, requested: &str) -> String {
+        self.mappings
+            .iter()
+            .find(|(_, alias)| *alias == requested)
+            .map(|(upstream, _)| upstream.clone())
+            .unwrap_or_else(|| requested.to_string())
+    }
+}
+
+/// P5 供应商多 Key 池条目（camelCase：`apiKey` / `weight` / `enabled`）。
+///
+/// 主 `apiKey` 仍是兜底 key；池内启用的 key 按权重轮询，失败进入冷却（gateway 域）。
+///
+/// P3（docs/specs/AUTH-CENTER-MAGPIE-PROVIDER-PORT-2026-12.md §5.5）：**原地扩字段**——
+/// `id / name / protocol / plan / models / proxy / caps / spendCap` 全部可选（旧 `keys` 样本无损）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderKey {
+    pub api_key: String,
+    #[serde(default = "default_key_weight")]
+    pub weight: u32,
+    #[serde(default = "default_key_enabled")]
+    pub enabled: bool,
+    /// Key 级标识 / 名称（用于 `keySpendCaps`、日志归因）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 该 Key 允许走的协议槽位（`chat` / `responses` / `anthropic` / `gemini`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// 套餐名（展示与计费用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// 该 Key 限定的模型（空 = 全量）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// Key 级代理（覆盖供应商 `transport.proxy`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// Key 级限额（并发 / RPM / 金额）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<ProviderKeyCaps>,
+    /// Key 级累计消费封顶（金额，币种随账本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend_cap: Option<f64>,
+}
+
+/// Key 级限额（`keys[].caps`，全部可选；缺省 = 继承供应商 / 全局）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderKeyCaps {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rpm: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_amount: Option<f64>,
+}
+
+/// P3 B1 身份与元数据（`meta.*`，全部可选）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys_url: Option<String>,
+    /// 图标来源（`auto` = 自动抓取；其余为来源标记）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    /// 改名去向（与既有 `was` 合并解析为改名链）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gave: Vec<String>,
+}
+
+/// P3 B8 模型目录（`catalog.*`，全部可选；与旧 `models / modelsUrl / modelFilters` 合并解析）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderCatalog {
+    /// 关闭 `/models` 拉取，只用显式 `models` / `picked`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_off: Option<bool>,
+    /// 从模型清单隐藏（通配）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<String>,
+    /// 显式挑选保留的模型（非空时作为白名单）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picked: Vec<String>,
+    /// 已下架模型（通配，永不出现）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delisted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_every_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_in_family: Option<bool>,
+    /// 模型上下文窗口覆盖（模型 → tokens）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub contexts: BTreeMap<String, u64>,
+    /// 模型 → 家族名。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub families: BTreeMap<String, String>,
+    /// 模型别名（别名 → 真实模型 id）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aliases: BTreeMap<String, String>,
+    /// 模型 → 思考档覆盖（如 `high`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub effort_overrides: BTreeMap<String, String>,
+    /// 模型 → 价格倍率覆盖。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub price_overrides: BTreeMap<String, f64>,
+}
+
+/// P3/P4 B5 故障转移与首字门槛（`failover.*`，全部可选）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderFailover {
+    /// 显式降级链（`{sourceId}/model` 或 `{sourceId}/*`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_first: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_stand_in: Option<bool>,
+    /// 会话粘性有效期（毫秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affinity_ttl_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patience_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_timeout_ms: Option<u64>,
+}
+
+/// P4 B6 并发 / 限速 / 会话（`limits.*`，全部可选；缺省继承全局）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_accounts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_concurrency: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_wait_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rpm: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sessions: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_images: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_rest_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_reset_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_cap: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_rest_off: Option<bool>,
+}
+
+/// 余额探测配置（`quota.balanceProbe`）；`token` 是 secret，列表响应里必须掩码。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderBalanceProbe {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_own_balances: Option<bool>,
+}
+
+/// 额度告警（`quota.alerts[]`）：用量达到 `atPct` 时按渠道提醒。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderQuotaAlert {
+    pub at_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl Default for ProviderQuotaAlert {
+    fn default() -> Self {
+        Self { at_pct: 80.0, channel: None, enabled: Some(true) }
+    }
+}
+
+/// P5 B7 额度 / 余额 / 预算 / 签到 / 预热（`quota.*`，全部可选）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderQuota {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_probe: Option<ProviderBalanceProbe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_spend_caps: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alerts: Vec<ProviderQuotaAlert>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_daily: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkin: Option<bool>,
+}
+
+/// 分时价格窗口（`pricing.rateWindows[]`）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderRateWindow {
+    pub start: String,
+    pub end: String,
+    pub rate: f64,
+}
+
+impl Default for ProviderRateWindow {
+    fn default() -> Self {
+        Self { start: String::new(), end: String::new(), rate: 1.0 }
+    }
+}
+
+/// P4 B9 定价与计费（`pricing.*`，全部可选）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderPricing {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_free: Option<bool>,
+    /// `plan`（订阅）/ `payg`（按量）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rate_windows: Vec<ProviderRateWindow>,
+    /// P6 `pricing.topUpRate`：充值倍率（>0 且 `keyRateFactors[key]` 命中时参与 key 成本倍率计算）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_up_rate: Option<f64>,
+    /// P6 `pricing.keyPriceRates`：按 `key_ref`（小写）指定的固定成本倍率（优先级最高）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_price_rates: BTreeMap<String, f64>,
+    /// P6 `pricing.keyRateFactors`：按 `key_ref`（小写）指定的费率因子（与 `topUpRate` 相乘）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_rate_factors: BTreeMap<String, f64>,
+    /// P6 `pricing.endpointPriceRates`：按端点类型（chat/responses/anthropic/gemini）指定的成本倍率。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub endpoint_price_rates: BTreeMap<String, f64>,
+}
+
+/// P4 B10 请求形状与协议开关（`request.*`，全部可选；叠加在既有 requestHeaders / userAgent / slots 之上）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderRequest {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_body: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reply_headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass_headers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_errors: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searches: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_as_sent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flex: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_as_written: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_tools: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_compaction: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_upstream: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_files_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unredacted: Option<bool>,
+}
+
+/// P4/P6 B11 传输与网络（`transport.*`，全部可选；`proxy` 未设时回落旧 `proxyUrl`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderTransport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insecure_tls: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http1: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_cert: Option<String>,
+    /// PEM 私钥（secret：列表响应掩码）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_ca: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_pin: Option<String>,
+    /// P6 `transport.resolve`：host → 地址列表（`IP[:port]` 或 `dns:<name>`；等价 curl `--resolve`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolve: BTreeMap<String, Vec<String>>,
+    /// P6 `transport.addresses`：备用根 URL 列表（主 base 连接失败时按序替换前缀重试）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
+}
+
+/// P4 B4 账号池关联（`accountPool.*`：引用某 Agent 的账号池，不复制账号）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderAccountPool {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub account_caps: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub window_caps: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub amounts: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub account_models: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub account_proxies: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_switch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_login: Option<bool>,
+}
+
+/// 网关全局默认值（`gateway_unified.json` 既有 5 个参数的只读快照）。
+///
+/// 与 `crates/buddy-switch-gateway/src/unified/config.rs::UnifiedGatewayConfig` 的
+/// `source_max_concurrency / source_max_rpm / account_max_concurrency / account_max_rpm /
+/// queue_max_wait_ms / sticky_ttl_ms` 同名同义；`first_token_timeout_ms` 网关暂无全局项（None = 不设）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GlobalDefaults {
+    pub max_concurrency: u32,
+    pub max_rpm: u32,
+    pub account_concurrency: u32,
+    pub account_max_rpm: u32,
+    pub queue_wait_ms: u64,
+    pub sticky_ttl_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_timeout_ms: Option<u64>,
+}
+
+impl Default for GlobalDefaults {
+    fn default() -> Self {
+        // 与 UnifiedGatewayConfig::default() 的内置默认逐项一致。
+        Self {
+            max_concurrency: 8,
+            max_rpm: 0,
+            account_concurrency: 4,
+            account_max_rpm: 0,
+            queue_wait_ms: 30_000,
+            sticky_ttl_ms: 1_800_000,
+            first_token_timeout_ms: None,
+        }
+    }
+}
+
+impl GlobalDefaults {
+    /// 从 `gateway_unified.json` 的 JSON 视图读取全局值（缺失 / 类型不符回落内置默认）。
+    /// 字段名与 `UnifiedGatewayConfig` 的 serde 字段一致（snake_case）。
+    pub fn from_unified_config(cfg: &Value) -> Self {
+        let d = Self::default();
+        let u32_of = |key: &str, fallback: u32| {
+            cfg.get(key)
+                .and_then(Value::as_u64)
+                .map(|v| v.min(u32::MAX as u64) as u32)
+                .unwrap_or(fallback)
+        };
+        let u64_of = |key: &str, fallback: u64| cfg.get(key).and_then(Value::as_u64).unwrap_or(fallback);
+        Self {
+            max_concurrency: u32_of("source_max_concurrency", d.max_concurrency),
+            max_rpm: u32_of("source_max_rpm", d.max_rpm),
+            account_concurrency: u32_of("account_max_concurrency", d.account_concurrency),
+            account_max_rpm: u32_of("account_max_rpm", d.account_max_rpm),
+            queue_wait_ms: u64_of("queue_max_wait_ms", d.queue_wait_ms),
+            sticky_ttl_ms: u64_of("sticky_ttl_ms", d.sticky_ttl_ms),
+            first_token_timeout_ms: cfg
+                .get("first_token_timeout_ms")
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0),
+        }
+    }
+}
+
+/// 当前生效的全局默认（来自 `gateway_unified.json`；文件缺失 / 损坏 = 内置默认）。
+fn global_defaults() -> GlobalDefaults {
+    GlobalDefaults::from_unified_config(&load_unified_config())
+}
+
+fn default_key_weight() -> u32 {
+    1
+}
+fn default_key_enabled() -> bool {
+    true
+}
+
+/// 合法策略名格式：`[a-z0-9][a-z0-9-]{0,31}`（小写字母 / 数字开头，可含连字符，长度 ≤32）。
+///
+/// 注意：这只是**格式**判定；内置名 / 别名 / 保留名 / 已注册自定义名的归类统一走
+/// `routing_registry`，避免两处口径漂移。
+fn is_valid_provider_routing_name(raw: &str) -> bool {
+    let len = raw.len();
+    if len == 0 || len > 32 {
+        return false;
+    }
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_digit() || first.is_ascii_lowercase() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+impl Default for ProviderKey {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            weight: 1,
+            enabled: true,
+            id: None,
+            name: None,
+            protocol: None,
+            plan: None,
+            models: Vec::new(),
+            proxy: None,
+            caps: None,
+            spend_cap: None,
+        }
+    }
+}
 
 /// 台账记录（camelCase 序列化，与前端 `GatewayProvider` 字段契约一致，不得改名）。
+///
+/// P3（docs/specs/AUTH-CENTER-MAGPIE-PROVIDER-PORT-2026-12.md §5.5）：既有 26 字段一个不删不改名；
+/// 新增的 9 个能力域子对象（`meta / catalog / failover / limits / quota / pricing / request /
+/// transport / accountPool`）全部可选，**无 `*V2` 命名**。`pub` 供 gateway crate 在 P4 读扩展字段。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct ProviderRecord {
-    id: String,
-    name: String,
-    base_url: String,
-    api_key: String,
-    api_format: String,
-    models: Vec<String>,
-    preset_id: Option<String>,
-    enabled: bool,
-    notes: Option<String>,
-    created_at: Option<i64>,
-    updated_at: Option<i64>,
+pub struct ProviderRecord {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub api_format: String,
+    pub models: Vec<String>,
+    pub preset_id: Option<String>,
+    pub enabled: bool,
+    pub notes: Option<String>,
+    pub created_at: Option<i64>,
+    pub updated_at: Option<i64>,
     /// 最近一次连通性测试时间（RFC3339 UTC 秒精度字符串，如 `2026-12-20T08:00:00Z`；从未测试为 None）。
-    last_tested_at: Option<String>,
+    pub last_tested_at: Option<String>,
     /// 最近一次测试结果："ok" / "failed"（从未测试为 None）。
-    last_test_status: Option<String>,
+    pub last_test_status: Option<String>,
     /// A2 §13.5 独立端口（opt-in，默认关）：`None`=关；`Some(1024..=65535)` 为该 provider
     /// 专属本地监听端口（只回环、统一 Key 鉴权、裸模型名、共用同一 relay/配额）。
     /// 运行时起停 / 冲突 bind 由宿主（B2）的 DedicatedPortManager 负责，core 只存字段 + 校验。
     #[serde(default)]
-    dedicated_port: Option<u16>,
+    pub dedicated_port: Option<u16>,
     /// O5 显式模型列表 URL（camelCase `modelsUrl`）：`None`=按 baseUrl 自动推导候选；
     /// `Some(url)`=拉取 / 测试模型时只使用该地址（对齐 cc-switch modelsUrlOverride）。
     #[serde(default)]
-    models_url: Option<String>,
+    pub models_url: Option<String>,
     /// O6 自定义 Logo（camelCase `logoDataUrl`）：仅接受 `data:image/png;base64,` 内联 PNG，
     /// 保存时做前缀 / 大小 / magic bytes / IHDR 尺寸校验；`None`=使用确定性品牌瓦片。
     #[serde(default)]
-    logo_data_url: Option<String>,
+    pub logo_data_url: Option<String>,
     /// O5 自定义 User-Agent（camelCase `userAgent`）：`None`=用内置默认 UA；空串清除。
     #[serde(default)]
-    user_agent: Option<String>,
+    pub user_agent: Option<String>,
     /// O5 自定义请求头（camelCase `requestHeaders`）：name→value，≤64 条、名≤256B、值≤16KB；
     /// `None`=不附加自定义头；空对象清除。
     #[serde(default)]
-    request_headers: Option<BTreeMap<String, String>>,
+    pub request_headers: Option<BTreeMap<String, String>>,
     /// O5 是否保留图片 / 视频 / 向量等非聊天模型（camelCase `includeNonChatModels`）；
     /// `None`/`false`=抓取模型时过滤已知非聊天类型（仅当上游声明了对应 endpoint 类型）。
     #[serde(default)]
-    include_non_chat_models: Option<bool>,
+    pub include_non_chat_models: Option<bool>,
+    /// D4 多协议槽位（camelCase `slots`）：key ∈ `responses`/`anthropic`/`gemini`；
+    /// `None`=仅主槽位（Chat Completions）。
+    #[serde(default)]
+    pub slots: Option<BTreeMap<String, ProtocolSlot>>,
+    /// D4 供应商级代理（camelCase `proxyUrl`）：http/https/socks5/socks5h；`None`=直连/系统代理。
+    /// 仅作用于模型拉取 / 连通测试 / SSE 流检查（core HTTP 客户端真实使用）。
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    /// D4 单模型代理（camelCase `modelProxies`）：模型 id/通配 → 代理 URL 或
+    /// `direct`/`global` 标记。core 负责校验与解析纯函数；统一网关 relay 转发执行属
+    /// gateway 域（D4 报告未闭合项），故前端暂不提供编辑入口，避免“存了不生效”的假可用。
+    #[serde(default)]
+    pub model_proxies: Option<BTreeMap<String, String>>,
+    /// D4 模型目录过滤 / 映射（camelCase `modelFilters`）；`None`=不过滤。
+    #[serde(default)]
+    pub model_filters: Option<ModelFilterConfig>,
+    /// P5 多 Key 池（camelCase `keys`）：空 = 只用主 `apiKey`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<ProviderKey>,
+    /// P5+ Key 池路由策略（camelCase `routing`）：`order`/`rotate`/`usage`/`pace`/`weight`/
+    /// `fast`/`drain`/`pace-drain`/`cheap` 等；空 / `smart` = 沿用默认权重轮转。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<String>,
+    /// P5 改名史（camelCase `was`）：曾用供应商 id 列表；旧 `{oldId}/model` 仍解析到当前记录，
+    /// 日志 / 用量按当前 id 归因不断（学 magpie `Was / Gave`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub was: Vec<String>,
+    /// P3 B1 身份与元数据（camelCase `meta`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<ProviderMeta>,
+    /// P3 B8 模型目录（camelCase `catalog`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<ProviderCatalog>,
+    /// P4 B5 路由与故障转移（camelCase `failover`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover: Option<ProviderFailover>,
+    /// P4 B6 并发 / 限速 / 会话（camelCase `limits`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ProviderLimits>,
+    /// P5 B7 额度 / 余额 / 预算 / 签到 / 预热（camelCase `quota`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<ProviderQuota>,
+    /// P4 B9 定价与计费（camelCase `pricing`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ProviderPricing>,
+    /// P4 B10 请求形状与协议开关（camelCase `request`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<ProviderRequest>,
+    /// P4/P6 B11 传输与网络（camelCase `transport`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<ProviderTransport>,
+    /// P4 B4 账号池关联（camelCase `accountPool`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_pool: Option<ProviderAccountPool>,
 }
 
 impl Default for ProviderRecord {
@@ -98,6 +663,22 @@ impl Default for ProviderRecord {
             user_agent: None,
             request_headers: None,
             include_non_chat_models: None,
+            slots: None,
+            proxy_url: None,
+            model_proxies: None,
+            model_filters: None,
+            keys: Vec::new(),
+            routing: None,
+            was: Vec::new(),
+            meta: None,
+            catalog: None,
+            failover: None,
+            limits: None,
+            quota: None,
+            pricing: None,
+            request: None,
+            transport: None,
+            account_pool: None,
         }
     }
 }
@@ -263,8 +844,113 @@ fn ensure_not_platform(id: &str) -> Result<(), String> {
 // 宿主入口（签名固定为 `Result<Value, String>`，被 Tauri command 与 server handler 同步调用）
 // ---------------------------------------------------------------------------
 
-/// 列出全部供应商（含明文 apiKey）+ 内置预设。
+/// 对下发给前端 / API 的密钥做掩码：短串全掩码；长串保留前 4 / 后 4，中间 `••••`。
+/// 与前端 `maskApiKey` 口径一致（对已掩码串再次处理结果不变，回填展示幂等）。
+pub fn mask_secret(secret: &str) -> String {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return "•".repeat(chars.len());
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}••••{tail}")
+}
+
+/// 判断是否为掩码值（`••••` 中段或全 `•`）；用于拒绝把脱敏串回写到台账。
+pub(crate) fn is_masked_secret(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && (trimmed.contains("••••") || trimmed.chars().all(|c| c == '•'))
+}
+
+fn masked_record_value(record: &ProviderRecord) -> Value {
+    let mut value = serde_json::to_value(record).unwrap_or(Value::Null);
+    let Some(object) = value.as_object_mut() else {
+        return value;
+    };
+    if let Some(key) = object.get("apiKey").and_then(Value::as_str).map(str::to_string) {
+        object.insert("apiKey".to_string(), Value::String(mask_secret(&key)));
+    }
+    if let Some(keys) = object.get_mut("keys").and_then(Value::as_array_mut) {
+        for item in keys {
+            if let Some(entry) = item.as_object_mut() {
+                if let Some(key) = entry.get("apiKey").and_then(Value::as_str).map(str::to_string) {
+                    entry.insert("apiKey".to_string(), Value::String(mask_secret(&key)));
+                }
+            }
+        }
+    }
+    if let Some(slots) = object.get_mut("slots").and_then(Value::as_object_mut) {
+        for slot in slots.values_mut() {
+            if let Some(entry) = slot.as_object_mut() {
+                if let Some(key) = entry.get("apiKey").and_then(Value::as_str).map(str::to_string) {
+                    entry.insert("apiKey".to_string(), Value::String(mask_secret(&key)));
+                }
+            }
+        }
+    }
+    // P3：扩展域里的 secret（余额探测 token / 客户端证书私钥）同样掩码下发。
+    if let Some(token) = object
+        .get("quota")
+        .and_then(|q| q.get("balanceProbe"))
+        .and_then(|b| b.get("token"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    {
+        if let Some(probe) = object.get_mut("quota").and_then(|q| q.get_mut("balanceProbe")) {
+            probe["token"] = Value::String(mask_secret(&token));
+        }
+    }
+    if let Some(key) = object
+        .get("transport")
+        .and_then(|t| t.get("clientKey"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    {
+        if let Some(transport) = object.get_mut("transport") {
+            transport["clientKey"] = Value::String(mask_secret(&key));
+        }
+    }
+    value
+}
+
+/// 列出全部供应商（**密钥已脱敏**）+ 内置预设；前端 / HTTP / Tauri 的默认入口。
 pub fn list(_payload: Value) -> Result<Value, String> {
+    let records = load_records_at(&providers_file_path());
+    let preset_values: Vec<Value> = presets::all()
+        .iter()
+        .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
+        .collect();
+    // §13.2：platform 订阅账号池以只读投影进同一列表（不落 providers.json）。
+    let platform_providers = build_platform_projections();
+    let global = global_defaults();
+    let providers: Vec<Value> = records.iter().map(|r| attach_resolved(masked_record_value(r), r, &global)).collect();
+    Ok(json!({
+        "providers": providers,
+        "presets": preset_values,
+        "platformProviders": platform_providers,
+    }))
+}
+
+/// P3：把 `ProviderRecord::resolve()` 的「生效预览」挂到脱敏投影上（`resolved` 键；列表与保存响应同口径）。
+fn attach_resolved(mut value: Value, record: &ProviderRecord, global: &GlobalDefaults) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        let resolved = record.resolve(global);
+        obj.insert(
+            "resolved".to_string(),
+            serde_json::to_value(&resolved).unwrap_or(Value::Null),
+        );
+    }
+    value
+}
+
+/// 进程内显式明文通道：供 §D Agent 绑定写配置、独立端口对账等可信消费方使用。
+/// **不得**直接暴露为 HTTP / Tauri 列表接口。
+pub fn list_with_secrets(_payload: Value) -> Result<Value, String> {
     let records = load_records_at(&providers_file_path());
     let providers: Vec<Value> = records
         .iter()
@@ -274,13 +960,22 @@ pub fn list(_payload: Value) -> Result<Value, String> {
         .iter()
         .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
         .collect();
-    // §13.2：平台订阅账号池以只读投影进同一列表（不落 providers.json）。
     let platform_providers = build_platform_projections();
     Ok(json!({
         "providers": providers,
         "presets": preset_values,
         "platformProviders": platform_providers,
     }))
+}
+
+/// 保存 / 删除 / 测试供应商后清掉它在冷却台账里的 rest（幂等，失败静默）。
+fn clear_provider_rests(provider_id: &str) {
+    let id = provider_id.trim();
+    if id.is_empty() {
+        return;
+    }
+    crate::modules::gateway_rests::clear_member(id, id);
+    crate::modules::gateway_rests::clear_source(id);
 }
 
 /// 按 id upsert 一个供应商；返回保存后的完整记录。
@@ -290,8 +985,19 @@ pub fn save(payload: Value) -> Result<Value, String> {
     let id = incoming.get("id").and_then(Value::as_str).unwrap_or("");
     // §13.2：platform 投影只读，禁止编辑（返回稳定码 provider_readonly）。
     ensure_not_platform(id)?;
+    // 保留字冲突：平台 / 外部 / 上游作用域等内置命名空间 id 不得被供应商占用。
+    if gateway_sources::is_reserved(id) {
+        return Err(coded_error(
+            "provider_namespace_reserved",
+            format!("供应商 id「{id}」与内置命名空间保留字冲突，请改用其它 id"),
+        ));
+    }
     let record = upsert_record(&providers_file_path(), incoming)?;
-    serde_json::to_value(&record).map_err(|e| format!("序列化供应商失败：{e}"))
+    clear_provider_rests(&record.id);
+    gateway_sources::invalidate();
+    // 保存响应与列表同口径脱敏；调用方后续需要明文应走 `runtime` / `list_with_secrets`。
+    // P3：同时附带 `resolved`（生效预览），前端保存后直接用返回值刷新。
+    Ok(attach_resolved(masked_record_value(&record), &record, &global_defaults()))
 }
 
 /// 按 id 删除；不存在也返回 `{ ok: false }`，不报错崩溃。
@@ -303,6 +1009,10 @@ pub fn delete(payload: Value) -> Result<Value, String> {
     // §13.2：platform 投影只读，禁止删除（返回稳定码 provider_readonly）。
     ensure_not_platform(&id)?;
     let removed = delete_record_at(&providers_file_path(), &id)?;
+    if removed {
+        clear_provider_rests(&id);
+        gateway_sources::invalidate();
+    }
     Ok(json!({ "ok": removed }))
 }
 
@@ -325,7 +1035,7 @@ pub fn validate_dedicated_port(port: Option<u16>) -> Result<(), String> {
 /// 端口冲突检测（纯函数，入参用 `Value` 以便宿主直接复用 `list_providers` 的返回）：
 /// 1. 与其它 provider 的 `dedicatedPort` 冲突（`exclude_id` 为当前保存记录，排除自身）；
 /// 2. 与宿主传入的外部网关端口冲突（统一网关 57892 / 平台网关 57891/57894/57895 等）。
-///   返回可读冲突原因；无冲突返回 `None`。
+///    返回可读冲突原因；无冲突返回 `None`。
 pub fn dedicated_port_conflict(
     port: u16,
     exclude_id: Option<&str>,
@@ -434,6 +1144,368 @@ fn parse_request_headers(value: Option<&Value>) -> Result<Option<BTreeMap<String
     Ok(Some(headers))
 }
 
+// ---------------------------------------------------------------------------
+// D4 多协议槽位 / 代理 / 模型过滤解析与纯逻辑
+// ---------------------------------------------------------------------------
+
+/// 允许的协议槽位键（Chat 是顶层主槽位，不进 slots）。
+const SLOT_KEYS: &[&str] = &["responses", "anthropic", "gemini"];
+const MAX_SLOT_PARAMS: usize = 32;
+const MAX_MODEL_PROXIES: usize = 128;
+const MAX_FILTER_PATTERNS: usize = 64;
+const MAX_FILTER_MAPPINGS: usize = 128;
+
+/// 解析保存载荷里的 `slots`（D4）：null/缺省 → `Ok(None)`；键白名单；
+/// 每个槽位的 baseUrl/modelsUrl 走与主地址同口径校验，apiKey ≤256 字符，params 为字符串 map。
+/// 全空槽位跳过；最终无有效槽位 → `None`。
+fn parse_slots(value: Option<&Value>) -> Result<Option<BTreeMap<String, ProtocolSlot>>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(object) = value.as_object() else {
+        return Err(coded_error(
+            "provider_slots_invalid",
+            "协议槽位必须是对象（responses / anthropic / gemini → 槽位配置）",
+        ));
+    };
+    let mut out: BTreeMap<String, ProtocolSlot> = BTreeMap::new();
+    for (raw_key, raw_slot) in object {
+        let key = raw_key.trim().to_ascii_lowercase();
+        if !SLOT_KEYS.contains(&key.as_str()) {
+            return Err(coded_error(
+                "provider_slots_invalid",
+                format!("不支持的协议槽位「{raw_key}」（仅 responses / anthropic / gemini）"),
+            ));
+        }
+        if raw_slot.is_null() {
+            continue;
+        }
+        let Some(slot_object) = raw_slot.as_object() else {
+            return Err(coded_error(
+                "provider_slots_invalid",
+                format!("槽位 {key} 必须是对象"),
+            ));
+        };
+        let mut slot = ProtocolSlot::default();
+        if let Some(url) = slot_object.get("baseUrl").and_then(Value::as_str) {
+            let trimmed = url.trim();
+            if !trimmed.is_empty() {
+                slot.base_url = Some(http::validate_probe_url(trimmed).map_err(|e| {
+                    coded_error("provider_slots_invalid", format!("槽位 {key} baseUrl 非法：{e}"))
+                })?);
+            }
+        }
+        if let Some(url) = slot_object.get("modelsUrl").and_then(Value::as_str) {
+            let trimmed = url.trim();
+            if !trimmed.is_empty() {
+                slot.models_url = Some(http::validate_probe_url(trimmed).map_err(|e| {
+                    coded_error("provider_slots_invalid", format!("槽位 {key} modelsUrl 非法：{e}"))
+                })?);
+            }
+        }
+        if let Some(key_value) = slot_object.get("apiKey").and_then(Value::as_str) {
+            let trimmed = key_value.trim();
+            if !trimmed.is_empty() {
+                if is_masked_secret(trimmed) {
+                    return Err(coded_error(
+                        "provider_key_masked",
+                        format!("槽位 {key} 收到脱敏后的 apiKey；请留空保留旧密钥，或提交新的明文密钥"),
+                    ));
+                }
+                if trimmed.chars().count() > 256 {
+                    return Err(coded_error(
+                        "provider_slots_invalid",
+                        format!("槽位 {key} apiKey 过长（≤256 字符）"),
+                    ));
+                }
+                slot.api_key = Some(trimmed.to_string());
+            }
+        }
+        if let Some(params) = slot_object.get("params") {
+            if !params.is_null() {
+                let params_object = params.as_object().ok_or_else(|| {
+                    coded_error("provider_slots_invalid", format!("槽位 {key} params 必须是对象"))
+                })?;
+                if params_object.len() > MAX_SLOT_PARAMS {
+                    return Err(coded_error(
+                        "provider_slots_invalid",
+                        format!("槽位 {key} params 最多 {MAX_SLOT_PARAMS} 条"),
+                    ));
+                }
+                for (param_name, param_value) in params_object {
+                    let name = param_name.trim();
+                    let Some(value) = param_value.as_str() else {
+                        return Err(coded_error(
+                            "provider_slots_invalid",
+                            format!("槽位 {key} 参数「{name}」的值必须是字符串"),
+                        ));
+                    };
+                    if name.is_empty() || name.chars().count() > 64 || value.chars().count() > 2048 {
+                        return Err(coded_error(
+                            "provider_slots_invalid",
+                            format!("槽位 {key} 参数「{name}」名/值超长"),
+                        ));
+                    }
+                    slot.params.insert(name.to_string(), value.to_string());
+                }
+            }
+        }
+        if slot.base_url.is_none()
+            && slot.models_url.is_none()
+            && slot.api_key.is_none()
+            && slot.params.is_empty()
+        {
+            continue;
+        }
+        out.insert(key, slot);
+    }
+    Ok(if out.is_empty() { None } else { Some(out) })
+}
+
+/// 解析 `modelProxies`（D4 单模型代理台账）：null/空 → None；
+/// 值为 `direct`/`global` 标记或合法代理 URL。core 只校验 + 提供解析纯函数，
+/// 实际 relay 转发由 gateway 域消费（见 D4 报告未闭合项）。
+fn parse_model_proxies(value: Option<&Value>) -> Result<Option<BTreeMap<String, String>>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(object) = value.as_object() else {
+        return Err(coded_error(
+            "provider_model_proxy_invalid",
+            "单模型代理必须是对象（模型 id/通配 → 代理地址）",
+        ));
+    };
+    if object.len() > MAX_MODEL_PROXIES {
+        return Err(coded_error(
+            "provider_model_proxy_invalid",
+            format!("单模型代理最多 {MAX_MODEL_PROXIES} 条"),
+        ));
+    }
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for (raw_key, raw_value) in object {
+        let key = raw_key.trim();
+        if key.is_empty() || key.chars().count() > 200 {
+            return Err(coded_error(
+                "provider_model_proxy_invalid",
+                "单模型代理的模型名/通配不能为空且 ≤200 字符",
+            ));
+        }
+        let Some(raw) = raw_value.as_str() else {
+            return Err(coded_error(
+                "provider_model_proxy_invalid",
+                format!("模型「{key}」的代理值必须是字符串"),
+            ));
+        };
+        let trimmed = raw.trim();
+        // 仅对「标记词」做大小写不敏感匹配；URL 必须按原样保留（大小写敏感的
+        // userinfo / 密码 / 路径一旦被 to_ascii_lowercase 改写就是静默坏配置）。
+        let normalized = match trimmed.to_ascii_lowercase().as_str() {
+            "direct" | "none" | "off" | "no-proxy" => "direct".to_string(),
+            "global" | "system" | "default" | "provider" => "global".to_string(),
+            _ => http::validate_proxy_url(trimmed).map_err(|e| {
+                coded_error("provider_model_proxy_invalid", format!("模型「{key}」代理非法：{e}"))
+            })?,
+        };
+        out.insert(key.to_string(), normalized);
+    }
+    Ok(if out.is_empty() { None } else { Some(out) })
+}
+
+/// 解析 `modelFilters`（D4 模型目录 include/exclude 通配 + 精确映射）。
+fn parse_model_filters(value: Option<&Value>) -> Result<Option<ModelFilterConfig>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(object) = value.as_object() else {
+        return Err(coded_error(
+            "provider_model_filters_invalid",
+            "模型过滤必须是对象（include / exclude / mappings）",
+        ));
+    };
+    let mut config = ModelFilterConfig::default();
+    if let Some(include) = object.get("include") {
+        config.include = parse_filter_pattern_list(include, "include")?;
+    }
+    if let Some(exclude) = object.get("exclude") {
+        config.exclude = parse_filter_pattern_list(exclude, "exclude")?;
+    }
+    if let Some(mappings) = object.get("mappings") {
+        if !mappings.is_null() {
+            let mapping_object = mappings.as_object().ok_or_else(|| {
+                coded_error("provider_model_filters_invalid", "mappings 必须是对象（上游 id → 展示 id）")
+            })?;
+            if mapping_object.len() > MAX_FILTER_MAPPINGS {
+                return Err(coded_error(
+                    "provider_model_filters_invalid",
+                    format!("模型映射最多 {MAX_FILTER_MAPPINGS} 条"),
+                ));
+            }
+            for (raw_from, raw_to) in mapping_object {
+                let from = raw_from.trim();
+                let Some(to) = raw_to.as_str() else {
+                    return Err(coded_error(
+                        "provider_model_filters_invalid",
+                        format!("映射「{from}」的目标必须是字符串"),
+                    ));
+                };
+                let to = to.trim();
+                if from.is_empty() || to.is_empty() || from.chars().count() > 200 || to.chars().count() > 200 {
+                    return Err(coded_error(
+                        "provider_model_filters_invalid",
+                        "模型映射的源/目标 id 不能为空且 ≤200 字符",
+                    ));
+                }
+                // 别名不得携带命名空间分隔符：否则对外模型名会被切成两段前缀。
+                if to.contains('/') || to.contains(':') {
+                    return Err(coded_error(
+                        "provider_model_mapping_invalid",
+                        format!("模型映射别名「{to}」不得包含 / 或 :"),
+                    ));
+                }
+                config.mappings.insert(from.to_string(), to.to_string());
+            }
+        }
+    }
+    if config.include.is_empty() && config.exclude.is_empty() && config.mappings.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(config))
+    }
+}
+
+fn parse_filter_pattern_list(value: &Value, field: &str) -> Result<Vec<String>, String> {
+    let array = value.as_array().ok_or_else(|| {
+        coded_error("provider_model_filters_invalid", format!("{field} 必须是字符串数组"))
+    })?;
+    if array.len() > MAX_FILTER_PATTERNS {
+        return Err(coded_error(
+            "provider_model_filters_invalid",
+            format!("{field} 最多 {MAX_FILTER_PATTERNS} 条"),
+        ));
+    }
+    let mut out = Vec::new();
+    for item in array {
+        let pattern = item.as_str().ok_or_else(|| {
+            coded_error("provider_model_filters_invalid", format!("{field} 每项必须是字符串"))
+        })?;
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 100 {
+            return Err(coded_error(
+                "provider_model_filters_invalid",
+                format!("{field} 模式「{trimmed}」过长（≤100 字符）"),
+            ));
+        }
+        out.push(trimmed.to_string());
+    }
+    Ok(out)
+}
+
+/// 通配匹配（`*` 匹配任意序列、`?` 匹配单个字符；大小写不敏感）。纯函数，DP 实现。
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().flat_map(char::to_lowercase).collect();
+    let t: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let mut dp = vec![vec![false; t.len() + 1]; p.len() + 1];
+    dp[0][0] = true;
+    for i in 1..=p.len() {
+        if p[i - 1] == '*' {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+    for i in 1..=p.len() {
+        for j in 1..=t.len() {
+            if p[i - 1] == '*' {
+                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            } else if p[i - 1] == '?' || p[i - 1] == t[j - 1] {
+                dp[i][j] = dp[i - 1][j - 1];
+            }
+        }
+    }
+    dp[p.len()][t.len()]
+}
+
+/// 对拉取到的模型目录应用 include/exclude 通配与精确映射（D4）。
+/// 无过滤配置时原样返回；映射后去重保序、上限 500。
+pub fn apply_model_filters(models: &[String], filter: Option<&ModelFilterConfig>) -> Vec<String> {
+    let Some(config) = filter else {
+        return models.to_vec();
+    };
+    if config.include.is_empty() && config.exclude.is_empty() && config.mappings.is_empty() {
+        return models.to_vec();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for model in models {
+        if !config.include.is_empty() && !config.include.iter().any(|p| glob_match(p, model)) {
+            continue;
+        }
+        if config.exclude.iter().any(|p| glob_match(p, model)) {
+            continue;
+        }
+        let mapped = config.mappings.get(model).map(String::as_str).unwrap_or(model.as_str());
+        let mapped = mapped.trim();
+        if mapped.is_empty() || mapped.chars().count() > 200 {
+            continue;
+        }
+        if seen.insert(mapped.to_string()) {
+            out.push(mapped.to_string());
+        }
+    }
+    out.truncate(500);
+    out
+}
+
+/// 单模型代理解析结果（D4）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelProxyChoice {
+    /// 显式直连（覆盖供应商级代理）。
+    Direct,
+    /// 回退到供应商级代理（无则 None）。
+    Global,
+    /// 具体代理 URL。
+    Url(String),
+}
+
+/// 解析某个模型实际应使用的代理：精确键 → 最长通配键 → 供应商级代理。
+/// `direct` 显式直连；`global` 回退供应商代理；具体 URL 直接使用。
+pub fn resolve_model_proxy(
+    provider_proxy: Option<&str>,
+    model_proxies: Option<&BTreeMap<String, String>>,
+    model: &str,
+) -> Option<ModelProxyChoice> {
+    let entry = model_proxies.and_then(|map| {
+        if let Some(exact) = map.get(model) {
+            return Some(exact.clone());
+        }
+        map.iter()
+            .filter(|(key, _)| key.contains('*') || key.contains('?'))
+            .filter(|(key, _)| glob_match(key, model))
+            .max_by_key(|(key, _)| key.len())
+            .map(|(_, value)| value.clone())
+    });
+    let provider_choice = provider_proxy
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(|url| ModelProxyChoice::Url(url.to_string()));
+    match entry.as_deref().map(str::trim) {
+        Some("direct") => Some(ModelProxyChoice::Direct),
+        // `global` / 空串（历史数据）一律按「未指定」→ 回落 provider 级代理。
+        Some("global") | Some("") | None => provider_choice,
+        Some(url) => Some(ModelProxyChoice::Url(url.to_string())),
+    }
+}
+
 /// 连通性测试：探测 `GET {baseUrl}/v1/models`（按 apiFormat 带鉴权头）。
 ///
 /// 测试完成后**最佳努力**把 `lastTestedAt` / `lastTestStatus` 写回台账对应记录
@@ -457,14 +1529,47 @@ pub fn test(payload: Value) -> Result<Value, String> {
         // 与 backup.rs / crypto_at_rest.rs 的冻结时间同口径：RFC3339 UTC 秒精度。
         let tested_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         record_test_result_at(&providers_file_path(), &id, outcome.ok, tested_at);
+        // 用户主动测试 ⇒ 清掉该 member 的冷却/错误标记（§5.4）。
+        clear_provider_rests(&id);
     }
+    let filtered_models = apply_model_filters(
+        outcome.models.as_deref().unwrap_or(&[]),
+        target.model_filters.as_ref(),
+    );
     Ok(json!({
         "ok": outcome.ok,
         "status": outcome.status,
         "latencyMs": outcome.latency_ms,
         "message": outcome.message,
-        "models": outcome.models,
+        "models": filtered_models,
     }))
+}
+
+/// D4 真实 SSE 流检查（只读探测，不落盘）。
+///
+/// 入参（payload 平铺）：`id`（从台账补全）或 `baseUrl`/`apiFormat`/`apiKey`；
+/// 可选 `model`（缺省取台账第一个模型）、`modelsUrl`、`proxyUrl`、`slots`、`userAgent`、
+/// `requestHeaders`。返回序列化的 [`http::StreamProbeOutcome`]（camelCase）。
+/// 与 O2 `stream_check`（纯 GET 可达性）区分：本函数发最小流式 POST 并读首个 SSE 事件。
+pub fn stream_probe(payload: Value) -> Result<Value, String> {
+    let id = field_str(&payload, "id")
+        .or_else(|| payload.get("provider").and_then(|p| field_str(p, "id")))
+        .unwrap_or_default();
+    if !id.is_empty() {
+        ensure_not_platform(&id)?;
+    }
+    let target = resolve_probe_target(&payload)?;
+    let model = field_str(&payload, "model")
+        .or_else(|| target.models.first().cloned())
+        .filter(|m| !m.trim().is_empty());
+    let outcome = http::stream_probe(
+        &target.base_url,
+        &target.api_format,
+        &target.api_key,
+        model.as_deref(),
+        &target.options,
+    );
+    serde_json::to_value(outcome).map_err(|e| format!("序列化流检查结果失败：{e}"))
 }
 
 /// 抓取模型列表：解析 `data[].id` / `models[]` 等形态。
@@ -482,9 +1587,19 @@ pub fn models(payload: Value) -> Result<Value, String> {
         target.models_url.as_deref(),
         &target.options,
     );
+    let filtered_models = match id.is_empty() {
+        true => apply_model_filters(&outcome.models, target.model_filters.as_ref()),
+        false => match load_records_at(&providers_file_path()).into_iter().find(|r| r.id == id) {
+            Some(record) if record.catalog.is_some() => {
+                // P3：`catalog.listOff / picked / unlisted / delisted` 在拉取结果上立即生效。
+                crate::modules::provider_capabilities::apply_catalog_to_models(&record, &outcome.models)
+            }
+            _ => apply_model_filters(&outcome.models, target.model_filters.as_ref()),
+        },
+    };
     Ok(json!({
         "ok": outcome.ok,
-        "models": outcome.models,
+        "models": filtered_models,
         "message": outcome.message,
     }))
 }
@@ -566,7 +1681,9 @@ fn load_records_at(path: &Path) -> Vec<ProviderRecord> {
 
 fn save_records_at(path: &Path, records: &[ProviderRecord]) -> Result<(), String> {
     let file = ProvidersFile { version: 1, providers: records.to_vec() };
-    state_store::write_json_atomic(path, &file).map_err(|e| format!("写入 providers.json 失败：{e}"))
+    let result = state_store::write_json_atomic(path, &file).map_err(|e| format!("写入 providers.json 失败：{e}"));
+    invalidate_records_cache();
+    result
 }
 
 /// 删除指定 id；返回是否真的删除了记录。
@@ -580,6 +1697,279 @@ fn delete_record_at(path: &Path, id: &str) -> Result<bool, String> {
         save_records_at(path, &records)?;
     }
     Ok(removed)
+}
+
+// ---------------------------------------------------------------------------
+// 只读运行时视图（gateway_sources 合成注册表消费；台账结构不对外暴露）
+// ---------------------------------------------------------------------------
+
+/// 单协议槽位的公开视图（Chat 主槽位走顶层字段，不进 slots）。
+#[derive(Debug, Clone, Default)]
+pub struct ProviderSlot {
+    pub base_url: Option<String>,
+    pub models_url: Option<String>,
+    pub api_key: Option<String>,
+    pub params: BTreeMap<String, String>,
+}
+
+/// 供应商列表项摘要（不含明文密钥；`has_api_key` 只给有无判定）。
+#[derive(Debug, Clone)]
+pub struct ProviderSummary {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub api_format: String,
+    pub slot_keys: Vec<String>,
+    pub has_api_key: bool,
+    pub base_url: String,
+    pub models: Vec<String>,
+    /// P5 改名史（旧 id 仍可达当前供应商）。
+    pub was: Vec<String>,
+}
+
+/// 供应商运行时视图（含明文 apiKey；仅本机进程内 relay 装配使用，不下发前端列表）。
+///
+/// P4：`limits / failover / pricing / request / transport / account_pool` 是
+/// `ProviderRecord` 扩展子对象在网关执行层的直通引用（`runtime()` 从台账原样带入）。
+#[derive(Debug, Clone, Default)]
+pub struct ProviderRuntime {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub base_url: String,
+    pub api_key: String,
+    pub api_format: String,
+    pub models: Vec<String>,
+    pub models_url: Option<String>,
+    pub slots: BTreeMap<String, ProviderSlot>,
+    pub proxy_url: Option<String>,
+    pub model_proxies: Option<BTreeMap<String, String>>,
+    pub model_filters: Option<ModelFilterConfig>,
+    pub request_headers: Option<BTreeMap<String, String>>,
+    pub user_agent: Option<String>,
+    /// 拉取 `/models` 时是否保留非聊天模型（`false` = 按 `supported_endpoint_types` 过滤）。
+    pub include_non_chat_models: bool,
+    /// P4 模型目录偏好（`catalog.*`：别名 / 思考档 / 价格倍率覆盖等；网关 `resolve_model` 与计费读取）。
+    pub catalog: Option<ProviderCatalog>,
+    /// P5 多 Key 池（启用 + 权重；冷却由 gateway 运行时维护）。
+    pub keys: Vec<ProviderKey>,
+    /// P5+ Key 池路由策略（空 = 默认权重轮转）。
+    pub routing: Option<String>,
+    /// P4 B6 并发 / 限速 / 冷却（`limits.*`；缺省继承网关全局）。
+    pub limits: Option<ProviderLimits>,
+    /// P4 B5 故障转移与首字门槛（`failover.*`）。
+    pub failover: Option<ProviderFailover>,
+    /// P4 B9 定价与计费（`pricing.*`）。
+    pub pricing: Option<ProviderPricing>,
+    /// P4 B10 请求形状与协议开关（`request.*`）。
+    pub request: Option<ProviderRequest>,
+    /// P4/P6 B11 传输与网络（`transport.*`；`proxy` 未设回落旧 `proxy_url`）。
+    pub transport: Option<ProviderTransport>,
+    /// P4 B4 账号池关联（`accountPool.*`）。
+    pub account_pool: Option<ProviderAccountPool>,
+    /// P5 B7 额度 / 预算 / 签到 / 预热（`quota.*`；网关前检 `budget` / `keySpendCaps` 读取）。
+    pub quota: Option<ProviderQuota>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct RecordsCache {
+    mtime_ms: i64,
+    len: u64,
+    records: Vec<ProviderRecord>,
+}
+
+/// 台账读缓存（mtime + len 兜底刷新；stat 失败视为空缓存，下次重读）。
+static RECORDS_CACHE: Mutex<Option<RecordsCache>> = Mutex::new(None);
+
+fn invalidate_records_cache() {
+    if let Ok(mut cache) = RECORDS_CACHE.lock() {
+        *cache = None;
+    }
+}
+
+/// 清台账读缓存（`gateway_sources::invalidate` 调用；mtime+len 兜底刷新）。
+pub fn invalidate_cache() {
+    invalidate_records_cache();
+}
+
+fn cached_records() -> Vec<ProviderRecord> {
+    let path = providers_file_path();
+    let (mtime_ms, len) = match std::fs::metadata(&path) {
+        Ok(meta) => (
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0),
+            meta.len(),
+        ),
+        Err(_) => (0, 0),
+    };
+    if let Ok(mut guard) = RECORDS_CACHE.lock() {
+        if let Some(cache) = guard.as_ref() {
+            if cache.mtime_ms == mtime_ms && cache.len == len {
+                return cache.records.clone();
+            }
+        }
+        let records = load_records_at(&path);
+        *guard = Some(RecordsCache {
+            mtime_ms,
+            len,
+            records: records.clone(),
+        });
+        records
+    } else {
+        load_records_at(&path)
+    }
+}
+
+fn slot_view(slot: &ProtocolSlot) -> ProviderSlot {
+    ProviderSlot {
+        base_url: slot.base_url.clone(),
+        models_url: slot.models_url.clone(),
+        api_key: slot.api_key.clone(),
+        params: slot.params.clone(),
+    }
+}
+
+fn slots_view(record: &ProviderRecord) -> BTreeMap<String, ProviderSlot> {
+    let Some(slots) = &record.slots else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for key in SLOT_KEYS {
+        if let Some(slot) = slots.get(*key) {
+            out.insert((*key).to_string(), slot_view(slot));
+        }
+    }
+    out
+}
+
+fn record_has_api_key(record: &ProviderRecord) -> bool {
+    !record.api_key.is_empty()
+        || record.keys.iter().any(|key| key.enabled && !key.api_key.trim().is_empty())
+        || record
+            .slots
+            .as_ref()
+            .map(|slots| {
+                slots
+                    .values()
+                    .any(|slot| slot.api_key.as_deref().is_some_and(|k| !k.is_empty()))
+            })
+            .unwrap_or(false)
+}
+
+/// 全部供应商摘要（含未启用；保持文件顺序）。
+pub fn summaries() -> Vec<ProviderSummary> {
+    cached_records()
+        .iter()
+        .map(|r| ProviderSummary {
+            id: r.id.clone(),
+            name: r.name.clone(),
+            enabled: r.enabled,
+            api_format: r.api_format.clone(),
+            slot_keys: slots_view(r).into_keys().collect(),
+            has_api_key: record_has_api_key(r),
+            base_url: r.base_url.clone(),
+            models: r.models.clone(),
+            was: r.was.clone(),
+        })
+        .collect()
+}
+
+/// 模型清单 URL 候选（显式 `modelsUrl` 优先，否则按 `api_format` + base 推导）。
+pub fn models_url_candidates_for_format(
+    base_url: &str,
+    models_url: Option<&str>,
+    api_format: &str,
+) -> Vec<String> {
+    http::models_url_candidates_for_format(base_url, models_url, api_format)
+}
+
+/// 宽容解析 `/models` 响应（去重保序，按 `include_non_chat_models` 决定是否滤非聊天模型）。
+pub fn parse_models_response(body: &serde_json::Value, include_non_chat_models: bool) -> Vec<String> {
+    http::parse_models_response_filtered(body, include_non_chat_models)
+}
+
+/// 按 id 取供应商运行时视图；不存在返回 `None`。
+pub fn runtime(id: &str) -> Option<ProviderRuntime> {
+    let record = cached_records().into_iter().find(|r| r.id == id)?;
+    Some(ProviderRuntime {
+        id: record.id.clone(),
+        name: record.name.clone(),
+        enabled: record.enabled,
+        base_url: record.base_url.clone(),
+        api_key: record.api_key.clone(),
+        api_format: record.api_format.clone(),
+        models: record.models.clone(),
+        models_url: record.models_url.clone(),
+        slots: slots_view(&record),
+        proxy_url: record.proxy_url.clone(),
+        model_proxies: record.model_proxies.clone(),
+        model_filters: record.model_filters.clone(),
+        request_headers: record.request_headers.clone(),
+        user_agent: record.user_agent.clone(),
+        include_non_chat_models: record.include_non_chat_models.unwrap_or(false),
+        catalog: record.catalog.clone(),
+        keys: record.keys.clone(),
+        routing: record.routing.clone(),
+        limits: record.limits.clone(),
+        failover: record.failover.clone(),
+        pricing: record.pricing.clone(),
+        request: record.request.clone(),
+        transport: record.transport.clone(),
+        account_pool: record.account_pool.clone(),
+        quota: record.quota.clone(),
+    })
+}
+
+/// 按 id 取完整台账记录（含扩展字段与明文；仅本机进程内消费方使用，**不得**下发前端）。
+///
+/// P3 起 gateway 执行层（P4）通过本函数读取 `ProviderRecord` 的 9 个扩展子对象。
+pub fn get_record(id: &str) -> Option<ProviderRecord> {
+    cached_records().into_iter().find(|r| r.id == id)
+}
+
+/// P5 `providers_models_refresh` 的写回口：把刷新得到的模型目录写进既有记录的 `models`
+/// （同时刷新 `updatedAt`；其余字段原样保留，不做任何合并/清洗）。
+///
+/// - 记录不存在：`Ok(None)`（不新增记录）；
+/// - platform 只读投影：`Err([provider_readonly] …)`；
+/// - 写盘失败：`Err(写入 providers.json 失败：…)`。
+pub fn set_models(id: &str, models: &[String]) -> Result<Option<Value>, String> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    ensure_not_platform(id)?;
+    let _lock = STORE_LOCK.lock().map_err(|e| format!("台账锁中毒：{e}"))?;
+    let path = providers_file_path();
+    let mut records = load_records_at(&path);
+    {
+        let Some(record) = records.iter_mut().find(|record| record.id == id) else {
+            return Ok(None);
+        };
+        record.models = models.to_vec();
+        record.updated_at = Some(now_ms());
+    }
+    save_records_at(&path, &records)?;
+    gateway_sources::invalidate();
+    Ok(records.iter().find(|record| record.id == id).map(masked_record_value))
+}
+
+/// P3 校验用：代理 URL 校验（与保存路径同口径，供 `provider_capabilities::validate_provider_extensions` 调用）。
+pub(crate) fn validate_proxy_url_for_extension(raw: &str) -> Result<String, String> {
+    http::validate_proxy_url(raw)
+}
+
+/// P3 测试用：暴露掩码投影（`provider_capabilities` 单测断言扩展域 secret 不回传明文）。
+#[cfg(test)]
+pub(crate) fn masked_record_value_for_test(record: &ProviderRecord) -> Value {
+    masked_record_value(record)
+}
+
+/// 供应商是否启用（记录不存在按未启用处理）。
+pub fn is_enabled(id: &str) -> bool {
+    runtime(id).map(|r| r.enabled).unwrap_or(false)
 }
 
 /// 把一次测试结果合并进记录（纯函数，便于单测）。`tested_at` 为 RFC3339 UTC 字符串。
@@ -606,17 +1996,23 @@ fn record_test_result_at(path: &Path, id: &str, ok: bool, tested_at: String) {
     let _ = save_records_at(path, &records);
 }
 
-/// test/models 解析出的探测目标（含 O5 请求选项）。
+/// test/models/stream_probe 解析出的探测目标（含 O5 请求选项与 D4 槽位/代理/过滤）。
 struct ProbeTarget {
     base_url: String,
     api_format: String,
     api_key: String,
     models_url: Option<String>,
     options: http::ModelFetchOptions,
+    /// 台账模型目录（stream_probe 未显式传 model 时取第一个）。
+    models: Vec<String>,
+    /// D4 模型目录过滤 / 映射（拉取后应用）。
+    model_filters: Option<ModelFilterConfig>,
 }
 
 /// 解析 test/models 的有效目标：payload 字段优先；带 id 且密钥/地址缺失时从台账补全。
 /// `models_url` 为 O5 显式覆写（可空）；O5 自定义 UA / 头 / 过滤开关同样 payload 优先、台账补全。
+/// D4：激活协议非 Chat 且对应 `slots` 槽位提供端点时，用槽位 baseUrl/modelsUrl/apiKey；
+/// `proxyUrl` 注入 HTTP 客户端；`modelFilters` 供拉取后过滤。
 fn resolve_probe_target(payload: &Value) -> Result<ProbeTarget, String> {
     let id = field_str(payload, "id").unwrap_or_default();
     let stored = if !id.is_empty() {
@@ -624,17 +2020,44 @@ fn resolve_probe_target(payload: &Value) -> Result<ProbeTarget, String> {
     } else {
         None
     };
-    let base_url = field_str(payload, "baseUrl")
+    let mut base_url = field_str(payload, "baseUrl")
         .or_else(|| stored.as_ref().map(|r| r.base_url.clone()))
         .unwrap_or_default();
-    let api_format = field_str(payload, "apiFormat")
-        .or_else(|| stored.as_ref().map(|r| r.api_format.clone()))
-        .unwrap_or_else(|| "openai-chat".to_string());
-    let api_key = field_str(payload, "apiKey")
+    let api_format = normalize_api_format(
+        &field_str(payload, "apiFormat")
+            .or_else(|| stored.as_ref().map(|r| r.api_format.clone()))
+            .unwrap_or_else(|| "openai-chat".to_string()),
+    );
+    let mut api_key = field_str(payload, "apiKey")
         .or_else(|| stored.as_ref().map(|r| r.api_key.clone()))
         .unwrap_or_default();
-    let models_url = field_str(payload, "modelsUrl")
+    let mut models_url = field_str(payload, "modelsUrl")
         .or_else(|| stored.as_ref().and_then(|r| r.models_url.clone()));
+
+    // D4 协议槽位：payload 显式带 slots 时按保存口径解析（探测载荷可能只含部分槽位，
+    // parse_slots 对缺失字段宽容）；否则回退台账。
+    let effective_slots: Option<BTreeMap<String, ProtocolSlot>> = if payload.get("slots").is_some() {
+        parse_slots(payload.get("slots"))?
+    } else {
+        stored.as_ref().and_then(|r| r.slots.clone())
+    };
+    if let Some(slot_key) = slot_key_for_format(&api_format) {
+        if let Some(slot) = effective_slots.as_ref().and_then(|m| m.get(slot_key)) {
+            if let Some(url) = slot.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                base_url = http::normalize_base_url(url);
+            }
+            if models_url.is_none() {
+                if let Some(url) = slot.models_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    models_url = Some(url.to_string());
+                }
+            }
+            if api_key.is_empty() {
+                if let Some(key) = slot.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    api_key = key.to_string();
+                }
+            }
+        }
+    }
 
     // O5 userAgent：payload 显式给出时走保存同口径校验；否则回退台账。
     let user_agent = match field_str(payload, "userAgent") {
@@ -658,6 +2081,25 @@ fn resolve_probe_target(payload: &Value) -> Result<ProbeTarget, String> {
         .or_else(|| stored.as_ref().and_then(|r| r.include_non_chat_models))
         .unwrap_or(false);
 
+    // D4 供应商级代理：payload 显式给出（含空串=清除回退台账？探测场景空串视为不覆盖，
+    // 与其它可选字段一致；显式 null 也回退台账，避免测试按钮被部分更新载荷误清）。
+    let proxy_url = match field_str(payload, "proxyUrl") {
+        Some(raw) if !raw.trim().is_empty() => Some(
+            http::validate_proxy_url(raw.trim())
+                .map_err(|e| coded_error("provider_proxy_invalid", format!("代理地址非法：{e}")))?,
+        ),
+        _ => stored.as_ref().and_then(|r| r.proxy_url.clone()),
+    };
+
+    // D4 模型过滤 / 映射：payload 显式带 modelFilters 时解析；否则回退台账。
+    let model_filters = if payload.get("modelFilters").is_some() {
+        parse_model_filters(payload.get("modelFilters"))?
+    } else {
+        stored.as_ref().and_then(|r| r.model_filters.clone())
+    };
+
+    let models = stored.as_ref().map(|r| r.models.clone()).unwrap_or_default();
+
     Ok(ProbeTarget {
         base_url,
         api_format,
@@ -667,7 +2109,10 @@ fn resolve_probe_target(payload: &Value) -> Result<ProbeTarget, String> {
             user_agent,
             request_headers: request_headers.unwrap_or_default().into_iter().collect(),
             include_non_chat_models,
+            proxy_url,
         },
+        models,
+        model_filters,
     })
 }
 
@@ -688,12 +2133,43 @@ fn upsert_record(path: &Path, incoming: &Value) -> Result<ProviderRecord, String
         provided_id
     };
 
-    let existing_idx = records.iter().position(|r| r.id == id);
+    // P5 改名史：`previousId` / `oldId` 声明本次改名前的旧 id；也可显式传 `was` 数组。
+    let previous_id = incoming
+        .get("previousId")
+        .or_else(|| incoming.get("oldId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|old| !old.is_empty() && *old != id)
+        .map(str::to_string);
+
+    let existing_idx = records.iter().position(|r| r.id == id).or_else(|| {
+        previous_id
+            .as_ref()
+            .and_then(|old| records.iter().position(|r| r.id == *old))
+    });
     let mut merged = match existing_idx {
         Some(idx) => records[idx].clone(),
         None => ProviderRecord { id: id.clone(), ..ProviderRecord::default() },
     };
     merged.id = id.clone();
+    // 改名史：保留已有 was，并入显式 was 与 previousId；去掉当前 id 与重复项。
+    let mut was: Vec<String> = merged.was.clone();
+    if let Some(list) = incoming.get("was").and_then(Value::as_array) {
+        for old in list {
+            if let Some(old) = old.as_str() {
+                was.push(old.trim().to_string());
+            }
+        }
+    }
+    if let Some(old) = &previous_id {
+        was.push(old.clone());
+    }
+    let mut seen_was: HashSet<String> = HashSet::new();
+    merged.was = was
+        .into_iter()
+        .filter(|old| !old.is_empty() && *old != id)
+        .filter(|old| seen_was.insert(old.clone()))
+        .collect();
 
     // name：非空才覆盖（toggle 等部分更新不带 name，保留旧值）。
     if let Some(name) = field_str(incoming, "name") {
@@ -709,6 +2185,12 @@ fn upsert_record(path: &Path, incoming: &Value) -> Result<ProviderRecord, String
     }
     // apiKey：非空覆盖；空串/缺省保留旧 key（编辑时前端不必回传密钥）。
     if let Some(api_key) = field_str(incoming, "apiKey") {
+        if is_masked_secret(&api_key) {
+            return Err(coded_error(
+                "provider_key_masked",
+                "收到脱敏后的 apiKey；请留空保留旧密钥，或提交新的明文密钥".to_string(),
+            ));
+        }
         merged.api_key = api_key;
     }
     // models：字段存在即整体替换（兼容数组与换行/逗号分隔字符串）。
@@ -780,6 +2262,126 @@ fn upsert_record(path: &Path, incoming: &Value) -> Result<ProviderRecord, String
     if let Some(flag) = incoming.get("includeNonChatModels").and_then(Value::as_bool) {
         merged.include_non_chat_models = Some(flag);
     }
+    // D4 slots：字段存在即覆盖（null/空对象 → None 清除）；键白名单 + URL/Key/参数校验。
+    if incoming.get("slots").is_some() {
+        merged.slots = parse_slots(incoming.get("slots"))?;
+    }
+    // D4 proxyUrl：字段存在即覆盖（null/空白 → None 清除）；http/https/socks5 校验。
+    if incoming.get("proxyUrl").is_some() {
+        let raw = incoming.get("proxyUrl").and_then(Value::as_str).unwrap_or("");
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            merged.proxy_url = None;
+        } else {
+            merged.proxy_url = Some(
+                http::validate_proxy_url(trimmed)
+                    .map_err(|e| coded_error("provider_proxy_invalid", format!("代理地址非法：{e}")))?,
+            );
+        }
+    }
+    // D4 modelProxies：字段存在即覆盖（null/空对象 → None 清除）；core 只做校验与解析，
+    // 实际 relay 转发由 gateway 域消费（见 D4 报告未闭合项）。
+    if incoming.get("modelProxies").is_some() {
+        merged.model_proxies = parse_model_proxies(incoming.get("modelProxies"))?;
+    }
+    // D4 modelFilters：字段存在即覆盖（null/空 → None 清除）；include/exclude 通配 + 映射。
+    if incoming.get("modelFilters").is_some() {
+        merged.model_filters = parse_model_filters(incoming.get("modelFilters"))?;
+    }
+
+    // P3：9 个能力域子对象与 keys[] 是整体替换；域内 secret 收到空串 / 脱敏值时继承旧值
+    // （前端列表只拿到脱敏值，编辑同域其它字段时不至于把已保存的 token / 私钥 / Key 冲掉）。
+    let old_quota_token = merged
+        .quota
+        .as_ref()
+        .and_then(|q| q.balance_probe.as_ref())
+        .and_then(|b| b.token.clone());
+    let old_client_key = merged.transport.as_ref().and_then(|t| t.client_key.clone());
+    let old_keys = merged.keys.clone();
+
+    // P5 keys：字段存在即整体替换（null/空数组清除）；空 key 丢弃，weight 0..=100。
+    if incoming.get("keys").is_some() {
+        merged.keys = parse_provider_keys_merged(incoming.get("keys"), &old_keys)?;
+    }
+    // P5+ routing：字段存在即覆盖（null/空 → None 恢复默认）。
+    // 自定义策略名同口径 `[a-z0-9][a-z0-9-]{0,31}`；内置策略名照常放行，保留名拒绝。
+    if incoming.get("routing").is_some() {
+        let raw = incoming
+            .get("routing")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if raw.is_empty() {
+            merged.routing = None;
+        } else if !is_valid_provider_routing_name(&raw) {
+            return Err(coded_error(
+                "provider_routing_invalid",
+                "routing 必须是策略名（小写字母/数字开头，可含连字符，长度 ≤32）".to_string(),
+            ));
+        } else if routing_registry::is_reserved(&raw) {
+            // 旧配置兼容：smart/default/none/... 一直按「默认策略」解析（见 gateway
+            // `RoutingStrategy::parse`）。保存时归一为 None；保留名只禁止用于
+            // `custom_routings` 自定义注册，不拒绝老 provider 记录。
+            merged.routing = None;
+        } else if routing_registry::is_builtin(&raw)
+            || routing_registry::resolve_custom_base(&raw).is_some()
+        {
+            merged.routing = Some(raw);
+        } else {
+            // 格式合法但既非内置 / 别名，也未在共享注册表中注册：明确报错，不再静默
+            // 回落默认策略。注册表由 gateway 配置 `custom_routings` 加载 / 保存后同步。
+            return Err(coded_error(
+                "routing_strategy_unregistered",
+                format!("routing 策略 `{raw}` 未注册：需为内置策略或已注册的自定义策略名"),
+            ));
+        }
+    }
+
+    // P3（docs/specs/AUTH-CENTER-MAGPIE-PROVIDER-PORT-2026-12.md §5.5）：9 个能力域子对象。
+    // 字段存在即整体覆盖（null → None 清除）；缺省保留旧值（部分更新不丢配置）。
+    if incoming.get("meta").is_some() {
+        merged.meta = parse_extension_object::<ProviderMeta>(incoming.get("meta"), "meta")?;
+    }
+    if incoming.get("catalog").is_some() {
+        merged.catalog = parse_extension_object::<ProviderCatalog>(incoming.get("catalog"), "catalog")?;
+    }
+    if incoming.get("failover").is_some() {
+        merged.failover = parse_extension_object::<ProviderFailover>(incoming.get("failover"), "failover")?;
+    }
+    if incoming.get("limits").is_some() {
+        merged.limits = parse_extension_object::<ProviderLimits>(incoming.get("limits"), "limits")?;
+    }
+    if incoming.get("quota").is_some() {
+        merged.quota = parse_extension_object::<ProviderQuota>(incoming.get("quota"), "quota")?;
+    }
+    if incoming.get("pricing").is_some() {
+        merged.pricing = parse_extension_object::<ProviderPricing>(incoming.get("pricing"), "pricing")?;
+    }
+    if incoming.get("request").is_some() {
+        merged.request = parse_extension_object::<ProviderRequest>(incoming.get("request"), "request")?;
+    }
+    if incoming.get("transport").is_some() {
+        merged.transport = parse_extension_object::<ProviderTransport>(incoming.get("transport"), "transport")?;
+    }
+    if incoming.get("accountPool").is_some() {
+        merged.account_pool =
+            parse_extension_object::<ProviderAccountPool>(incoming.get("accountPool"), "accountPool")?;
+    }
+    // P3：扩展域 secret 继承（空串 / 掩码 → 旧值；旧值也没有则保持空 / None）。
+    if let Some(quota) = merged.quota.as_mut() {
+        if let Some(probe) = quota.balance_probe.as_mut() {
+            if matches!(probe.token.as_deref(), Some(v) if v.trim().is_empty() || is_masked_secret(v)) {
+                probe.token = old_quota_token.clone();
+            }
+        }
+    }
+    if let Some(transport) = merged.transport.as_mut() {
+        if matches!(transport.client_key.as_deref(), Some(v) if v.trim().is_empty() || is_masked_secret(v)) {
+            transport.client_key = old_client_key.clone();
+        }
+    }
+    crate::modules::provider_capabilities::validate_provider_extensions(&merged)?;
 
     // 合并后校验（支持只传 {id, enabled} 的启停更新）。
     if merged.name.trim().is_empty() {
@@ -826,11 +2428,109 @@ fn upsert_record(path: &Path, incoming: &Value) -> Result<ProviderRecord, String
     Ok(merged)
 }
 
+/// 解析 P3 扩展子对象：`null` → `None`（显式清除）；对象 → 反序列化；类型不符 → 稳定错误码。
+fn parse_extension_object<T: serde::de::DeserializeOwned>(
+    value: Option<&Value>,
+    field: &str,
+) -> Result<Option<T>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    if !value.is_object() {
+        return Err(coded_error(
+            format!("provider_{field}_invalid").as_str(),
+            format!("{field} 必须是对象（或 null 清除）"),
+        ));
+    }
+    serde_json::from_value::<T>(value.clone())
+        .map(Some)
+        .map_err(|e| coded_error(format!("provider_{field}_invalid").as_str(), format!("{field} 非法：{e}")))
+}
+
+/// P3：`keys[]` 整体替换时，`apiKey` 为空串或脱敏值的条目继承旧池明文 Key：
+/// - 带 `id` 的条目按 `id` 精确匹配（命中：空串 / 脱敏都继承旧明文；脱敏匹配不到 → `provider_key_masked`）；
+/// - 不带 `id` 的条目：空串按原位置继承（无旧位则丢弃）；脱敏值无 `id` 无法确认归属 → `provider_key_masked`。
+/// 合法的新明文照常写入；空 Key 丢弃；重复明文去重。
+fn parse_provider_keys_merged(value: Option<&Value>, existing: &[ProviderKey]) -> Result<Vec<ProviderKey>, String> {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = value.as_array() else {
+        return Err(coded_error("provider_keys_invalid", "keys 必须是数组".to_string()));
+    };
+    let mut out: Vec<ProviderKey> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (idx, item) in items.iter().enumerate() {
+        let key = match item {
+            Value::String(raw) => ProviderKey { api_key: raw.trim().to_string(), ..ProviderKey::default() },
+            Value::Object(_) => serde_json::from_value::<ProviderKey>(item.clone())
+                .map_err(|e| coded_error("provider_keys_invalid", format!("Key 条目非法：{e}")))?,
+            _ => return Err(coded_error("provider_keys_invalid", "Key 条目必须是字符串或对象".to_string())),
+        };
+        let mut key = ProviderKey { api_key: key.api_key.trim().to_string(), ..key };
+        if key.api_key.is_empty() || is_masked_secret(&key.api_key) {
+            let masked = is_masked_secret(&key.api_key);
+            let id_given = key.id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+            let inherited = match id_given {
+                Some(id) => existing.iter().find(|k| k.id.as_deref() == Some(id)).map(|k| k.api_key.clone()),
+                // 无 id：只有空串可按原位置继承；脱敏值归属不明，直接拒绝（不静默继承 / 不静默丢弃）。
+                None if masked => None,
+                None => existing.get(idx).map(|k| k.api_key.clone()),
+            };
+            match inherited {
+                Some(old) if !old.is_empty() => key.api_key = old,
+                _ if masked => {
+                    return Err(coded_error(
+                        "provider_key_masked",
+                        "keys 收到脱敏后的 apiKey；请带 id 匹配旧池 Key 继承，或提交新的明文密钥".to_string(),
+                    ));
+                }
+                _ => continue,
+            }
+        }
+        if is_masked_secret(&key.api_key) {
+            return Err(coded_error(
+                "provider_key_masked",
+                "keys 收到脱敏后的 apiKey；请省略/留空保留旧池，或提交新的明文密钥".to_string(),
+            ));
+        }
+        if key.api_key.is_empty() {
+            continue;
+        }
+        if key.api_key.len() > 4096 {
+            return Err(coded_error("provider_key_too_long", "Key 长度超过 4096".to_string()));
+        }
+        if key.weight > 100 {
+            return Err(coded_error("provider_key_weight_invalid", "Key 权重必须在 0..=100".to_string()));
+        }
+        if !seen.insert(key.api_key.clone()) {
+            continue;
+        }
+        out.push(key);
+    }
+    Ok(out)
+}
+
 fn normalize_api_format(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "anthropic" => "anthropic".to_string(),
+        "anthropic" | "claude" => "anthropic".to_string(),
         "openai-responses" | "responses" => "openai-responses".to_string(),
+        // D4：Gemini 原生协议（:streamGenerateContent / v1beta/models）。
+        "gemini" | "google" => "gemini".to_string(),
         _ => "openai-chat".to_string(),
+    }
+}
+
+/// 主协议格式 → `slots` map 的键（Chat 是顶层主槽位，不进 slots）。
+fn slot_key_for_format(api_format: &str) -> Option<&'static str> {
+    match api_format {
+        "openai-responses" => Some("responses"),
+        "anthropic" => Some("anthropic"),
+        "gemini" => Some("gemini"),
+        _ => None,
     }
 }
 
@@ -1162,6 +2862,98 @@ mod tests {
     }
 
     #[test]
+    fn upsert_inherits_masked_or_blank_secrets_in_extension_domains() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let cert_pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+        let key_pem = "-----BEGIN PRIVATE KEY-----\nPEM-SECRET\n-----END PRIVATE KEY-----";
+        upsert_record(
+            &path,
+            &json!({
+                "id": "p1", "name": "n", "baseUrl": "https://api.example.com/v1", "apiKey": "sk-main",
+                "quota": { "balanceProbe": { "url": "https://api.example.com/balance", "token": "tok-secret" }, "budget": 10.0 },
+                "transport": { "proxy": "http://127.0.0.1:7890", "clientCert": cert_pem, "clientKey": key_pem },
+                "keys": [
+                    { "apiKey": "sk-k1", "id": "k1", "name": "主 Key", "weight": 5 },
+                    { "apiKey": "sk-k2", "name": "次 Key" }
+                ]
+            }),
+        )
+        .unwrap();
+
+        // 模拟前端「列表只拿到脱敏值 → 编辑其它字段 → 整域提交」：secret 留空 / 带掩码。
+        let saved = upsert_record(
+            &path,
+            &json!({
+                "id": "p1",
+                "quota": { "balanceProbe": { "url": "https://api.example.com/balance2", "token": "" }, "budget": 20.0 },
+                "transport": { "proxy": "http://127.0.0.1:7890", "clientCert": cert_pem, "clientKey": "sk-••••CRET" },
+                "keys": [
+                    { "apiKey": "", "id": "k1", "name": "主 Key 改名", "weight": 7 },
+                    { "apiKey": "sk-new", "id": "k3", "name": "新增 Key" }
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved.quota.as_ref().unwrap().balance_probe.as_ref().unwrap().token.as_deref(), Some("tok-secret"));
+        assert_eq!(saved.quota.as_ref().unwrap().budget, Some(20.0));
+        assert_eq!(saved.transport.as_ref().unwrap().client_cert.as_deref(), Some(cert_pem));
+        assert_eq!(saved.transport.as_ref().unwrap().client_key.as_deref(), Some(key_pem));
+        assert_eq!(saved.keys.len(), 2);
+        assert_eq!(saved.keys[0].api_key, "sk-k1");
+        assert_eq!(saved.keys[0].weight, 7);
+        assert_eq!(saved.keys[0].name.as_deref(), Some("主 Key 改名"));
+        assert_eq!(saved.keys[1].api_key, "sk-new");
+        assert_eq!(saved.keys[1].id.as_deref(), Some("k3"));
+
+        // 彻底清除：域内不再带 balanceProbe → 整个域替换，旧 token 随之清除（不是继承）。
+        let cleared = upsert_record(&path, &json!({ "id": "p1", "quota": { "budget": 5.0 } })).unwrap();
+        assert!(cleared.quota.as_ref().unwrap().balance_probe.is_none());
+        // 找不到旧 Key 的掩码条目仍被拒绝。
+        let err = upsert_record(
+            &path,
+            &json!({ "id": "p1", "keys": [{ "apiKey": "sk-••••zzzz", "id": "ghost" }] }),
+        )
+        .unwrap_err();
+        assert!(err.contains("provider_key_masked"), "{err}");
+        // 无 id 的脱敏条目归属不明：直接拒绝，不按位置静默继承。
+        let err = upsert_record(
+            &path,
+            &json!({ "id": "p1", "keys": [{ "apiKey": "sk-••••k2", "name": "无 id 脱敏" }] }),
+        )
+        .unwrap_err();
+        assert!(err.contains("provider_key_masked"), "{err}");
+    }
+
+    #[test]
+    fn list_and_save_attach_resolved_preview() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let record = upsert_record(
+            &path,
+            &json!({
+                "id": "p1", "name": "n", "baseUrl": "https://api.example.com/v1",
+                "limits": { "maxConcurrency": 2 }, "meta": { "website": "https://example.com" }
+            }),
+        )
+        .unwrap();
+        let global = GlobalDefaults::default();
+        let value = attach_resolved(masked_record_value(&record), &record, &global);
+        assert_eq!(value["resolved"]["limits"]["maxConcurrency"], 2);
+        assert_eq!(value["resolved"]["limits"]["maxRpm"], 0);
+        assert_eq!(value["resolved"]["limits"]["queueWaitMs"], 30_000);
+        assert_eq!(value["resolved"]["limits"]["overridden"], json!(["maxConcurrency"]));
+        assert_eq!(value["resolved"]["catalog"]["models"], json!([]));
+        // 旧全局配置读取：gateway_unified.json 的 snake_case 字段覆盖内置默认。
+        let global2 = GlobalDefaults::from_unified_config(&json!({ "source_max_concurrency": 16, "queue_max_wait_ms": 5000 }));
+        let value2 = attach_resolved(masked_record_value(&record), &record, &global2);
+        assert_eq!(value2["resolved"]["limits"]["maxConcurrency"], 2, "供应商覆盖优先于全局");
+        assert_eq!(value2["resolved"]["limits"]["queueWaitMs"], 5000, "未覆盖字段跟随全局");
+        // 脱敏后的 secret 不进 resolved。
+        assert!(value["resolved"].get("quota").is_none());
+    }
+
+    #[test]
     fn upsert_preserves_created_at_and_api_key_when_blank() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("providers.json");
@@ -1185,6 +2977,35 @@ mod tests {
         upsert_record(&path, &json!({"id": "p1", "name": "n", "baseUrl": "https://api.example.com/v1", "apiKey": "sk-old"})).unwrap();
         let saved = upsert_record(&path, &json!({"id": "p1", "name": "n", "baseUrl": "https://api.example.com/v1", "apiKey": "sk-new"})).unwrap();
         assert_eq!(saved.api_key, "sk-new");
+    }
+
+    #[test]
+    fn upsert_rename_records_was_and_moves_record() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        upsert_record(
+            &path,
+            &json!({"id": "old-prov", "name": "旧名", "baseUrl": "https://api.example.com/v1", "apiKey": "sk-1"}),
+        )
+        .unwrap();
+        let saved = upsert_record(
+            &path,
+            &json!({
+                "id": "new-prov",
+                "previousId": "old-prov",
+                "name": "新名",
+                "baseUrl": "https://api.example.com/v1",
+                "apiKey": "sk-1",
+                "was": ["older-prov", "old-prov", "new-prov"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved.id, "new-prov");
+        assert_eq!(saved.was, vec!["older-prov".to_string(), "old-prov".to_string()]);
+        assert_eq!(saved.api_key, "sk-1", "改名应沿用旧记录密钥");
+        let records = load_records_at(&path);
+        assert_eq!(records.len(), 1, "旧 id 记录应被替换而不是并存");
+        assert_eq!(records[0].id, "new-prov");
     }
 
     #[test]
@@ -1244,9 +3065,20 @@ mod tests {
     #[test]
     fn normalize_api_format_maps_aliases() {
         assert_eq!(normalize_api_format("ANTHROPIC"), "anthropic");
+        assert_eq!(normalize_api_format("claude"), "anthropic");
         assert_eq!(normalize_api_format("responses"), "openai-responses");
         assert_eq!(normalize_api_format("openai-chat"), "openai-chat");
+        assert_eq!(normalize_api_format("gemini"), "gemini");
+        assert_eq!(normalize_api_format("google"), "gemini");
         assert_eq!(normalize_api_format("weird"), "openai-chat");
+    }
+
+    #[test]
+    fn slot_key_for_format_maps_non_chat_protocols() {
+        assert_eq!(slot_key_for_format("openai-responses"), Some("responses"));
+        assert_eq!(slot_key_for_format("anthropic"), Some("anthropic"));
+        assert_eq!(slot_key_for_format("gemini"), Some("gemini"));
+        assert_eq!(slot_key_for_format("openai-chat"), None);
     }
 
     #[test]
@@ -1697,5 +3529,301 @@ mod tests {
             custom_icons_upsert_at(&path, &json!({"name": "溢出", "data": extra})).unwrap_err();
         let (code, _) = split_coded_error(&err).expect("应带稳定码前缀");
         assert_eq!(code, "provider_custom_icons_full");
+    }
+
+    // ---- D4 多协议槽位 / 代理 / 模型过滤 ----------------------------------
+
+    #[test]
+    fn slots_upsert_roundtrip_validates_keys_and_urls() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let saved = upsert_record(
+            &path,
+            &json!({
+                "id": "p1", "name": "n", "baseUrl": "https://api.x.com/v1",
+                "slots": {
+                    "anthropic": {"baseUrl": "https://api.anthropic.com", "apiKey": "sk-ant-x"},
+                    "gemini": {"baseUrl": "https://generativelanguage.googleapis.com/v1beta", "modelsUrl": "https://generativelanguage.googleapis.com/v1beta/models"},
+                }
+            }),
+        )
+        .unwrap();
+        let slots = saved.slots.as_ref().unwrap();
+        assert_eq!(slots["anthropic"].base_url.as_deref(), Some("https://api.anthropic.com"));
+        assert_eq!(slots["anthropic"].api_key.as_deref(), Some("sk-ant-x"));
+        assert!(slots.contains_key("gemini"));
+        let value = serde_json::to_value(&saved).unwrap();
+        assert_eq!(value["slots"]["anthropic"]["baseUrl"], "https://api.anthropic.com");
+
+        // 未知槽位键被拒。
+        assert!(upsert_record(
+            &path,
+            &json!({"id": "p1", "slots": {"chat": {"baseUrl": "https://x.com"}}})
+        )
+        .is_err());
+        // 槽位 URL 非法被拒。
+        assert!(upsert_record(
+            &path,
+            &json!({"id": "p1", "slots": {"anthropic": {"baseUrl": "ftp://x.com"}}})
+        )
+        .is_err());
+        // null 清除。
+        let cleared = upsert_record(&path, &json!({"id": "p1", "slots": null})).unwrap();
+        assert_eq!(cleared.slots, None);
+    }
+
+    #[test]
+    fn proxy_url_upsert_validation_and_clear() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let saved = upsert_record(
+            &path,
+            &json!({"id": "p1", "name": "n", "baseUrl": "https://api.x.com/v1", "proxyUrl": "socks5://127.0.0.1:1080"}),
+        )
+        .unwrap();
+        assert_eq!(saved.proxy_url.as_deref(), Some("socks5://127.0.0.1:1080"));
+        // socks5h（由代理解析远端域名）与 socks5 同样合法。
+        let remote_dns = upsert_record(
+            &path,
+            &json!({"id": "p1", "proxyUrl": "  socks5h://Proxy.User:PaSs@127.0.0.1:1080  "}),
+        )
+        .unwrap();
+        assert_eq!(
+            remote_dns.proxy_url.as_deref(),
+            Some("socks5h://Proxy.User:PaSs@127.0.0.1:1080"),
+            "socks5h 合法且 userinfo 大小写原样保留"
+        );
+        // 非法协议被拒。
+        assert!(upsert_record(&path, &json!({"id": "p1", "proxyUrl": "ftp://x"})).is_err());
+        // 空串清除。
+        let cleared = upsert_record(&path, &json!({"id": "p1", "proxyUrl": ""})).unwrap();
+        assert_eq!(cleared.proxy_url, None);
+    }
+
+    #[test]
+    fn model_proxies_parse_markers_and_resolve_precedence() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let saved = upsert_record(
+            &path,
+            &json!({
+                "id": "p1", "name": "n", "baseUrl": "https://api.x.com/v1",
+                "proxyUrl": "http://global:7890",
+                "modelProxies": {
+                    "gpt-4o": "direct",
+                    "deepseek-*": "http://ds:8080",
+                    "global-model": "global",
+                }
+            }),
+        )
+        .unwrap();
+        let proxies = saved.model_proxies.as_ref().unwrap();
+        assert_eq!(proxies["gpt-4o"], "direct");
+        assert_eq!(proxies["deepseek-*"], "http://ds:8080");
+
+        // 精确键 → Direct（覆盖供应商代理）。
+        assert_eq!(
+            resolve_model_proxy(Some("http://global:7890"), Some(proxies), "gpt-4o"),
+            Some(ModelProxyChoice::Direct)
+        );
+        // 最长通配键 → 具体 URL。
+        assert_eq!(
+            resolve_model_proxy(Some("http://global:7890"), Some(proxies), "deepseek-chat"),
+            Some(ModelProxyChoice::Url("http://ds:8080".to_string()))
+        );
+        // global 标记回退供应商代理。
+        assert_eq!(
+            resolve_model_proxy(Some("http://global:7890"), Some(proxies), "global-model"),
+            Some(ModelProxyChoice::Url("http://global:7890".to_string()))
+        );
+        // 无条目 → 供应商代理。
+        assert_eq!(
+            resolve_model_proxy(Some("http://global:7890"), Some(proxies), "other-model"),
+            Some(ModelProxyChoice::Url("http://global:7890".to_string()))
+        );
+        // 无任何代理 → None。
+        assert_eq!(resolve_model_proxy(None, None, "m"), None);
+        // global 但无供应商代理 → None。
+        let only_global = BTreeMap::from([("m".to_string(), "global".to_string())]);
+        assert_eq!(resolve_model_proxy(None, Some(&only_global), "m"), None);
+        // 单模型代理 URL 的大小写敏感部分（userinfo/路径）不得被统一小写化。
+        let mixed_case = BTreeMap::from([(
+            "alias-model".to_string(),
+            "socks5h://User:SecRet@10.0.0.2:1080".to_string(),
+        )]);
+        assert_eq!(
+            resolve_model_proxy(None, Some(&mixed_case), "alias-model"),
+            Some(ModelProxyChoice::Url("socks5h://User:SecRet@10.0.0.2:1080".to_string()))
+        );
+        // 空串条目（历史数据）按未指定处理 → 回落供应商代理，而不是静默直连。
+        let blank = BTreeMap::from([("m".to_string(), "  ".to_string())]);
+        assert_eq!(
+            resolve_model_proxy(Some("http://global:7890"), Some(&blank), "m"),
+            Some(ModelProxyChoice::Url("http://global:7890".to_string()))
+        );
+    }
+
+    #[test]
+    fn glob_match_supports_star_question_and_case_insensitive() {
+        assert!(glob_match("deepseek-*", "DeepSeek-Chat"));
+        // `?` 仅匹配单个字符：gpt-4o? 命中 gpt-4o1，不命中更长的 gpt-4o-mini。
+        assert!(glob_match("gpt-4o?", "gpt-4o1"));
+        assert!(!glob_match("gpt-4o?", "gpt-4o-mini"));
+        assert!(glob_match("gpt-4o-*", "gpt-4o-mini"));
+        assert!(!glob_match("gpt-4o", "gpt-4o-mini"));
+        assert!(glob_match("*", "anything"));
+        assert!(!glob_match("claude-*", "gpt-4o"));
+    }
+
+    #[test]
+    fn apply_model_filters_include_exclude_mapping_dedupe() {
+        let models = vec![
+            "gpt-4o".to_string(),
+            "gpt-4o-mini".to_string(),
+            "deepseek-chat".to_string(),
+            "img-gen".to_string(),
+            "gpt-4o".to_string(),
+        ];
+        // 无配置原样返回（含重复，拉取层已去重，这里不额外处理）。
+        assert_eq!(apply_model_filters(&models, None), models);
+
+        let config = ModelFilterConfig {
+            include: vec!["gpt-*".to_string(), "deepseek-*".to_string()],
+            exclude: vec!["*-mini".to_string()],
+            mappings: BTreeMap::from([("deepseek-chat".to_string(), "ds-chat".to_string())]),
+        };
+        let filtered = apply_model_filters(&models, Some(&config));
+        assert_eq!(filtered, vec!["gpt-4o".to_string(), "ds-chat".to_string()]);
+
+        // 仅映射：不做 include/exclude，映射后去重。
+        let only_map = ModelFilterConfig {
+            include: vec![],
+            exclude: vec![],
+            mappings: BTreeMap::from([("gpt-4o".to_string(), "alias".to_string())]),
+        };
+        assert_eq!(
+            apply_model_filters(&models, Some(&only_map)),
+            vec!["alias".to_string(), "gpt-4o-mini".to_string(), "deepseek-chat".to_string(), "img-gen".to_string()]
+        );
+    }
+
+    #[test]
+    fn model_filters_upsert_validation_and_clear() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let saved = upsert_record(
+            &path,
+            &json!({
+                "id": "p1", "name": "n", "baseUrl": "https://api.x.com/v1",
+                "modelFilters": {
+                    "include": ["gpt-*"],
+                    "exclude": ["*-mini"],
+                    "mappings": {"old-id": "new-id"}
+                }
+            }),
+        )
+        .unwrap();
+        let filters = saved.model_filters.as_ref().unwrap();
+        assert_eq!(filters.include, vec!["gpt-*"]);
+        assert_eq!(filters.mappings["old-id"], "new-id");
+        // 非数组 include 被拒。
+        assert!(upsert_record(&path, &json!({"id": "p1", "modelFilters": {"include": "gpt-*"}})).is_err());
+        // 空对象清除。
+        let cleared = upsert_record(&path, &json!({"id": "p1", "modelFilters": {}})).unwrap();
+        assert_eq!(cleared.model_filters, None);
+    }
+
+    #[test]
+    fn list_and_save_mask_secrets_and_reject_masked_writeback() {
+        let dir = tempdir().unwrap();
+        let _guard = config::HomeOverrideGuard::set(dir.path());
+        std::fs::create_dir_all(dir.path().join(".buddy-switch")).unwrap();
+        let raw = "sk-secret-123456";
+        let pool_a = "key-aaaaaaaa-1111";
+        let pool_b = "key-bbbbbbbb-2222";
+        let slot_key = "sk-ant-secret-9999";
+        let saved = save(json!({
+            "id": "mask-prov",
+            "name": "脱敏测试",
+            "baseUrl": "https://api.example.com/v1",
+            "apiKey": raw,
+            "apiFormat": "openai-chat",
+            "keys": [pool_a, pool_b],
+            "slots": { "anthropic": { "apiKey": slot_key } },
+            "routing": "Order"
+        }))
+        .expect("保存供应商");
+        assert_eq!(saved["routing"].as_str(), Some("order"), "策略名归一为小写");
+        assert_ne!(saved["apiKey"].as_str(), Some(raw), "save 返回不泄露明文主密钥");
+        assert_eq!(saved["apiKey"].as_str(), Some(mask_secret(raw).as_str()));
+
+        let listed = list(json!({})).expect("列表");
+        let provider = &listed["providers"][0];
+        assert_eq!(provider["apiKey"].as_str(), Some(mask_secret(raw).as_str()));
+        assert_eq!(provider["keys"][0]["apiKey"].as_str(), Some(mask_secret(pool_a).as_str()));
+        assert_eq!(provider["keys"][1]["apiKey"].as_str(), Some(mask_secret(pool_b).as_str()));
+        assert_eq!(
+            provider["slots"]["anthropic"]["apiKey"].as_str(),
+            Some(mask_secret(slot_key).as_str())
+        );
+        let text = serde_json::to_string(&listed).unwrap();
+        assert!(!text.contains(raw) && !text.contains(pool_a) && !text.contains(slot_key));
+
+        // 显式内部明文通道仍可供独立端口 / Agent 绑定读取。
+        let internal = list_with_secrets(json!({})).expect("内部列表");
+        assert_eq!(internal["providers"][0]["apiKey"].as_str(), Some(raw));
+        assert_eq!(internal["providers"][0]["keys"][0]["apiKey"].as_str(), Some(pool_a));
+        assert_eq!(internal["providers"][0]["slots"]["anthropic"]["apiKey"].as_str(), Some(slot_key));
+
+        // 编辑回填兼容：空 / 缺省 apiKey 保留旧值；掩码回传被明确拒绝。
+        save(json!({
+            "id": "mask-prov", "name": "改名", "baseUrl": "https://api.example.com/v1", "apiKey": ""
+        }))
+        .expect("空 apiKey 保留旧值");
+        let err = save(json!({
+            "id": "mask-prov", "name": "改名", "baseUrl": "https://api.example.com/v1",
+            "apiKey": mask_secret(raw)
+        }))
+        .expect_err("掩码 apiKey 应拒绝");
+        assert!(err.contains("provider_key_masked"));
+        let err = save(json!({
+            "id": "mask-prov", "name": "改名", "baseUrl": "https://api.example.com/v1",
+            "keys": [mask_secret(pool_a)]
+        }))
+        .expect_err("掩码池 key 应拒绝");
+        assert!(err.contains("provider_key_masked"));
+        let internal_after = list_with_secrets(json!({})).expect("内部列表");
+        assert_eq!(internal_after["providers"][0]["apiKey"].as_str(), Some(raw), "拒绝后原密钥未被破坏");
+
+        // routing 非法字符拒绝、空串恢复默认。
+        let err = save(json!({"id": "mask-prov", "routing": "order;drop"})).expect_err("非法策略名");
+        assert!(err.contains("provider_routing_invalid"));
+        let cleared = save(json!({"id": "mask-prov", "routing": ""})).expect("空串清除策略");
+        assert!(cleared.get("routing").is_none());
+
+        // 未注册的自定义策略名：保存时明确报错，不再静默回落默认策略。
+        routing_registry::clear_custom_registry();
+        let unregistered = save(json!({"id": "mask-prov", "routing": "fast-pool-a"}))
+            .expect_err("未注册自定义策略名应拒绝");
+        assert!(unregistered.contains("routing_strategy_unregistered"));
+
+        // 注册后放行；内置别名 / 内置规范名放行；旧保留名（smart 等）按默认策略归一为 None。
+        routing_registry::register_custom_strategy("fast-pool-a", "fast").unwrap();
+        let custom = save(json!({"id": "mask-prov", "routing": "fast-pool-a"})).expect("已注册自定义策略名放行");
+        assert_eq!(custom["routing"].as_str(), Some("fast-pool-a"));
+        let alias = save(json!({"id": "mask-prov", "routing": "least-used"})).expect("内置别名放行");
+        assert_eq!(alias["routing"].as_str(), Some("least-used"));
+        let legacy = save(json!({"id": "mask-prov", "routing": "smart"})).expect("旧 smart 配置兼容");
+        assert!(legacy.get("routing").is_none(), "保留名归一为默认策略");
+        routing_registry::clear_custom_registry();
+    }
+
+    #[test]
+    fn stream_probe_host_entry_without_target_returns_structured_failure() {
+        let value = stream_probe(json!({})).unwrap();
+        assert_eq!(value["ok"], false);
+        assert!(value["message"].as_str().unwrap_or("").contains("Base URL"));
+        // platform 只读投影禁止流检查。
+        assert!(stream_probe(json!({"id": "wb-cn"})).is_err());
     }
 }

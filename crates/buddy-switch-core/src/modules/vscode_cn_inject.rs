@@ -677,6 +677,47 @@ fn dpapi_decrypt(encrypted: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// **仅测试用**（`cfg(all(test, windows))`）：DPAPI 加密，与 [`dpapi_decrypt`] 对称。
+///
+/// 生产构建**不编译**本函数 —— 生产特意不写回 DPAPI 密钥（见
+/// [`encrypt_electron_safe_storage`] 文档）。它只用于离线往返用例：在测试里把随机
+/// 32B 主密钥用 DPAPI 保护后写进隔离的 `Local State`（`os_crypt.encrypted_key`），
+/// 从而用**真实** DPAPI 解密路径跑通 `qoder::switch` 的桌面槽公开入口。
+#[cfg(all(test, windows))]
+pub(crate) fn dpapi_encrypt_for_test(plain: &[u8]) -> Result<Vec<u8>, String> {
+    use windows::Win32::Security::Cryptography::CryptProtectData;
+    if plain.is_empty() {
+        return Err("DPAPI plaintext 不能为空".to_string());
+    }
+    unsafe {
+        let data_in = CRYPT_INTEGER_BLOB {
+            cbData: plain.len() as u32,
+            pbData: plain.as_ptr() as *mut u8,
+        };
+        let mut data_out = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
+        CryptProtectData(
+            &data_in,
+            windows::core::PCWSTR::null(),
+            None,
+            None,
+            None,
+            0,
+            &mut data_out,
+        )
+        .map_err(|e| format!("DPAPI CryptProtectData failed: {e}"))?;
+        if data_out.pbData.is_null() || data_out.cbData == 0 {
+            return Err("DPAPI returned empty data".to_string());
+        }
+        let slice = std::slice::from_raw_parts(data_out.pbData, data_out.cbData as usize);
+        let result = slice.to_vec();
+        let _ = LocalFree(HLOCAL(data_out.pbData as _));
+        Ok(result)
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn get_windows_encryption_key(data_root: &Path) -> Result<Vec<u8>, String> {
     let local_state = get_local_state_path(data_root)?;

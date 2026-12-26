@@ -37,7 +37,7 @@ fn write_accounts_unlocked(path: &Path, accounts: &[Value]) -> std::io::Result<(
     // 首次把明文账号库落盘为密封信封前，强制备份原明文（迁移幂等：已密封文件不再备份）。
     backup_plaintext_if_pending(path)?;
     crate::modules::crypto_at_rest::seal_file(path, content.as_bytes())
-        .map_err(|error| Error::new(ErrorKind::Other, error.to_string()))
+        .map_err(|error| Error::other(error.to_string()))
 }
 
 /// 待迁移的明文账号库在密封落盘前先备份到 `backup_dir/`（与既有 UID 迁移同一备份目录）。
@@ -2929,7 +2929,7 @@ fn save_trash_to_path(path: &Path, entries: &[TrashEntry]) -> std::io::Result<()
     // 明文回收站首次密封前同样先备份（迁移幂等：已密封不再备份）。
     backup_plaintext_if_pending(path)?;
     crate::modules::crypto_at_rest::seal_file(path, content.as_bytes())
-        .map_err(|error| Error::new(ErrorKind::Other, error.to_string()))
+        .map_err(|error| Error::other(error.to_string()))
 }
 
 fn load_trash_checked_locked(path: &Path) -> std::io::Result<Vec<TrashEntry>> {

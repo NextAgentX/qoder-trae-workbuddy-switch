@@ -2438,6 +2438,38 @@ fn preferred_encoding() -> RefreshEncoding {
         .unwrap_or(RefreshEncoding::Json)
 }
 
+/// `cfg(test)` RAII：让离线测试**独占** 415 编码退避的进程级记忆 [`REFRESH_ENCODING`]。
+///
+/// 构造时把记忆抹回 `None`（= 默认先试 JSON 的初始态）并记下原值；drop 时还原原值。
+/// 只用于本地 mock 离线用例，防止「测完 form 记忆残留」污染其它用例。
+///
+/// 注意：`REFRESH_ENCODING` 是进程级全局状态，调用方应同时持有
+/// `crate::modules::auth_center::adapters::env_test_lock()`（覆盖窗口互斥）。
+#[cfg(test)]
+pub(crate) struct RefreshEncodingResetGuard {
+    previous: Option<RefreshEncoding>,
+}
+
+#[cfg(test)]
+impl RefreshEncodingResetGuard {
+    pub(crate) fn acquire() -> Self {
+        let slot = REFRESH_ENCODING.get_or_init(|| std::sync::Mutex::new(None));
+        let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = *guard;
+        *guard = None;
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for RefreshEncodingResetGuard {
+    fn drop(&mut self) {
+        let slot = REFRESH_ENCODING.get_or_init(|| std::sync::Mutex::new(None));
+        let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = self.previous;
+    }
+}
+
 /// 发一次刷新请求，返回 `(状态码, 响应体)`。网络失败转成 `Err`。
 async fn post_refresh(
     spec: &region::RealmSpec,
@@ -2446,7 +2478,7 @@ async fn post_refresh(
     encoding: RefreshEncoding,
 ) -> Result<(u16, String), String> {
     let client = shared_client()?;
-    let builder = client.post(format!("{}{path}", spec.openapi_base));
+    let builder = client.post(format!("{}{path}", super::openapi_base(spec.region)));
     let builder = match encoding {
         RefreshEncoding::Json => builder
             .header("Content-Type", "application/json")
@@ -2557,7 +2589,7 @@ pub async fn exchange_pat(
         client
             .post(format!(
                 "{}{}",
-                spec.openapi_base,
+                super::openapi_base(region),
                 super::PATH_JOB_TOKEN_EXCHANGE
             ))
             .json(&serde_json::json!({ "personal_token": personal_token })),
@@ -2598,13 +2630,12 @@ pub async fn checkin_status(
         crate::modules::risk_control::admit_platform_request("qoder", region.as_str(), uid)
             .await
             .map_err(|error| format!("风控准入拦截：{error}"))?;
-    let spec = region::realm_spec(region);
     let client = shared_client()?;
     let response = apply_headers(
         client
             .get(format!(
                 "{}{}",
-                spec.openapi_base,
+                super::openapi_base(region),
                 super::PATH_CHECKIN_STATUS
             ))
             .timeout(std::time::Duration::from_secs(15)),
@@ -2654,13 +2685,12 @@ pub async fn checkin_claim(
         crate::modules::risk_control::admit_platform_request("qoder", region.as_str(), uid)
             .await
             .map_err(|error| format!("风控准入拦截：{error}"))?;
-    let spec = region::realm_spec(region);
     let client = shared_client()?;
     let response = apply_headers(
         client
             .post(format!(
                 "{}{}",
-                spec.openapi_base,
+                super::openapi_base(region),
                 super::PATH_CHECKIN_CLAIM
             ))
             .json(&serde_json::json!({}))
@@ -2699,11 +2729,11 @@ pub async fn quota_usage(
         crate::modules::risk_control::admit_platform_request("qoder", region.as_str(), uid)
             .await
             .map_err(|error| format!("风控准入拦截：{error}"))?;
-    let spec = region::realm_spec(region);
+    let openapi_base = super::openapi_base(region);
     let client = shared_client()?;
     let response = apply_headers(
         client
-            .get(format!("{}{}", spec.openapi_base, super::PATH_QUOTA_USAGE))
+            .get(format!("{openapi_base}{}", super::PATH_QUOTA_USAGE))
             .timeout(std::time::Duration::from_secs(30)),
         &openapi_headers(region, uid, access_token),
     )
@@ -2741,11 +2771,11 @@ pub async fn user_plan(
         crate::modules::risk_control::admit_platform_request("qoder", region.as_str(), uid)
             .await
             .map_err(|error| format!("风控准入拦截：{error}"))?;
-    let spec = region::realm_spec(region);
+    let openapi_base = super::openapi_base(region);
     let client = shared_client()?;
     let response = apply_headers(
         client
-            .get(format!("{}{}", spec.openapi_base, super::PATH_USER_PLAN))
+            .get(format!("{openapi_base}{}", super::PATH_USER_PLAN))
             .timeout(std::time::Duration::from_secs(15)),
         &openapi_headers(region, uid, access_token),
     )

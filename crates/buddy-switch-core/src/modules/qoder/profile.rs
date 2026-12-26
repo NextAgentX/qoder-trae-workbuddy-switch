@@ -325,17 +325,7 @@ fn read_desktop_credential(region: QoderRegion) -> Result<Option<RawAccount>, Re
         return Ok(None);
     }
     let app_dir = paths::desktop_app_dir(region);
-    let plaintext = crate::modules::vscode_cn_inject::decrypt_electron_safe_storage(
-        &blob,
-        &app_dir,
-        "Qoder 桌面版",
-        // ★ macOS 钥匙串服务名**按区域查表**（issue #81）：国内版是
-        // `Qoder CN App Safe Storage`、国际版才是 `Qoder Safe Storage`。
-        // 曾经两侧都硬编码国际版的名字，国内版在 macOS 上永远查不到钥匙串条目。
-        realm_spec(region).macos_keychain_service,
-        LINUX_SECRET_TOOL_NAMES,
-    )
-    .map_err(|error| {
+    let plaintext = decrypt_desktop_blob(region, &app_dir, &blob).map_err(|error| {
         // ★ issue #153：带上**密文形态**（「格式变了」与「密钥不配套」是两种成因）。
         unreadable(format!(
             "{} 无法解密（密文 {}）：{error}（若刚升级过客户端，先在客户端里重新登录一次再试{}）",
@@ -352,6 +342,34 @@ fn read_desktop_credential(region: QoderRegion) -> Result<Option<RawAccount>, Re
         ))
     })?;
     Ok(account_from_record(region, &json, SOURCE_DESKTOP_APP))
+}
+
+/// 解密桌面 App 凭据密文。
+///
+/// `cfg(test)` 下若装了编解码替身（[`super::test_support::override_desktop_codec`]）就走替身，
+/// 否则走真实 Electron safeStorage（Windows DPAPI / macOS Keychain / Linux secret-tool）；
+/// 生产构建只编译真实分支。与 `switch::switch_desktop_via_entry` 的写回侧共用同一覆盖。
+fn decrypt_desktop_blob(
+    region: QoderRegion,
+    app_dir: &std::path::Path,
+    blob: &[u8],
+) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    if let Some((_, decode_override)) = super::test_support::desktop_codec_override() {
+        return decode_override(blob);
+    }
+    let _ = region;
+    let _ = app_dir;
+    crate::modules::vscode_cn_inject::decrypt_electron_safe_storage(
+        blob,
+        app_dir,
+        "Qoder 桌面版",
+        // ★ macOS 钥匙串服务名**按区域查表**（issue #81）：国内版是
+        // `Qoder CN App Safe Storage`、国际版才是 `Qoder Safe Storage`。
+        // 曾经两侧都硬编码国际版的名字，国内版在 macOS 上永远查不到钥匙串条目。
+        realm_spec(region).macos_keychain_service,
+        LINUX_SECRET_TOOL_NAMES,
+    )
 }
 
 /// Linux `secret-tool` 的应用名候选（按顺序尝试）。

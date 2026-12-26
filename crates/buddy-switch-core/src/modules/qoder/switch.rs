@@ -142,6 +142,11 @@ fn program_image(region: QoderRegion, program: QoderProgram) -> &'static str {
 /// 我们刚写的登录态」，误判成「在运行」的代价只是用户重试一次，误判成「已退出」的
 /// 代价是白写一遍甚至写坏。
 pub fn program_running(region: QoderRegion, program: QoderProgram) -> bool {
+    // `cfg(test)` 挂载点：本地离线测试可覆盖探测结果（不依赖本机是否真装了 Qoder）。
+    #[cfg(test)]
+    if let Some(running) = super::test_support::program_running_override() {
+        return running;
+    }
     program_running_with(region, program, crate::modules::process::is_image_running)
 }
 
@@ -178,6 +183,11 @@ pub fn switch_account_for(
     program: QoderProgram,
     uid: &str,
 ) -> Result<Value, String> {
+    // `cfg(test)` 挂载点：本地离线测试可覆盖守卫探测结果（与 `program_running` 同一覆盖）。
+    #[cfg(test)]
+    if let Some(running) = super::test_support::program_running_override() {
+        return switch_account_for_with(region, program, uid, |_| running);
+    }
     switch_account_for_with(
         region,
         program,
@@ -230,35 +240,7 @@ where
     }
 
     let outcome = match program {
-        QoderProgram::Desktop => {
-            let app_dir = paths::desktop_app_dir(region);
-            // ★ macOS 钥匙串服务名**按区域查表**（issue #81）：国内版是
-            // `Qoder CN App Safe Storage`、国际版才是 `Qoder Safe Storage`
-            // （真机取证 2026-09-23，`security dump-keychain`）。读写两侧
-            // （本模块与 `super::profile`）从同一张表取 —— 用不同服务名会各自拿到
-            // 不同的密钥，表现为「切换后客户端退登」。
-            let macos_service = realm_spec(region).macos_keychain_service;
-            let encode = move |plain: &[u8]| {
-                crate::modules::vscode_cn_inject::encrypt_electron_safe_storage(
-                    plain,
-                    &app_dir,
-                    DESKTOP_LABEL,
-                    macos_service,
-                    LINUX_SECRET_TOOL_NAMES,
-                )
-            };
-            let app_dir = paths::desktop_app_dir(region);
-            let decode = move |blob: &[u8]| {
-                crate::modules::vscode_cn_inject::decrypt_electron_safe_storage(
-                    blob,
-                    &app_dir,
-                    DESKTOP_LABEL,
-                    macos_service,
-                    LINUX_SECRET_TOOL_NAMES,
-                )
-            };
-            switch_desktop(region, &account, encode, decode)?
-        }
+        QoderProgram::Desktop => switch_desktop_via_entry(region, &account)?,
         QoderProgram::Cli => switch_cli(region, &account)?,
     };
 
@@ -270,6 +252,57 @@ where
         "backupPath": outcome.backup_path,
         "written": outcome.written,
     }))
+}
+
+/// 桌面槽写回的入口选择：`cfg(test)` 下若装了编解码替身（[`test_support::override_desktop_codec`]）
+/// 就走替身，否则走真实 DPAPI / Keychain 实现；生产构建**只**编译真实分支。
+fn switch_desktop_via_entry(
+    region: QoderRegion,
+    account: &RawAccount,
+) -> Result<SwitchWriteOutcome, String> {
+    #[cfg(test)]
+    if let Some((encode_override, decode_override)) =
+        super::test_support::desktop_codec_override()
+    {
+        let encode = move |plain: &[u8]| encode_override(plain);
+        let decode = move |blob: &[u8]| decode_override(blob);
+        return switch_desktop(region, account, encode, decode);
+    }
+    switch_desktop_with_real_codec(region, account)
+}
+
+/// 桌面槽写回的真实编解码实现（Electron safeStorage：Windows DPAPI / macOS Keychain / Linux secret-tool）。
+fn switch_desktop_with_real_codec(
+    region: QoderRegion,
+    account: &RawAccount,
+) -> Result<SwitchWriteOutcome, String> {
+    let app_dir = paths::desktop_app_dir(region);
+    // ★ macOS 钥匙串服务名**按区域查表**（issue #81）：国内版是
+    // `Qoder CN App Safe Storage`、国际版才是 `Qoder Safe Storage`
+    // （真机取证 2026-09-23，`security dump-keychain`）。读写两侧
+    // （本模块与 `super::profile`）从同一张表取 —— 用不同服务名会各自拿到
+    // 不同的密钥，表现为「切换后客户端退登」。
+    let macos_service = realm_spec(region).macos_keychain_service;
+    let encode = move |plain: &[u8]| {
+        crate::modules::vscode_cn_inject::encrypt_electron_safe_storage(
+            plain,
+            &app_dir,
+            DESKTOP_LABEL,
+            macos_service,
+            LINUX_SECRET_TOOL_NAMES,
+        )
+    };
+    let app_dir = paths::desktop_app_dir(region);
+    let decode = move |blob: &[u8]| {
+        crate::modules::vscode_cn_inject::decrypt_electron_safe_storage(
+            blob,
+            &app_dir,
+            DESKTOP_LABEL,
+            macos_service,
+            LINUX_SECRET_TOOL_NAMES,
+        )
+    };
+    switch_desktop(region, account, encode, decode)
 }
 
 /// 切换（**先关闭客户端再写回**）：客户端在跑时按映像名关掉它，确认进程消失后再切换。
@@ -1109,6 +1142,292 @@ mod tests {
         let first_json: Value = serde_json::from_slice(&first_plain).unwrap();
         let second_json: Value = serde_json::from_slice(&second_plain).unwrap();
         assert_eq!(first_json, second_json, "明文层必须逐字段相等");
+    }
+
+    /// ★ Global 桌面槽写回落 global 专属目录（`%APPDATA%\com.qoder.app.stable\auth.v1.dat`），
+    /// 未知字段保留，且不触碰国内版目录。
+    ///
+    /// 用注入编解码替身跑 `switch_desktop`（与既有 CN 桌面用例同款）；生产编码器走
+    /// Electron safeStorage ⇒ Windows 上是 DPAPI，测试造不出合法 `Local State`（见
+    /// `desktop_encrypt_entry_reports_missing_local_state`），故「经公开入口走真实编码器」
+    /// 的桌面写回无法离线成功。
+    #[test]
+    fn desktop_global_writeback_uses_global_app_dir_and_preserves_unknown_fields() {
+        let _env = TestEnv::new();
+        let path = seed_desktop(QoderRegion::Global, DESKTOP_PLAINTEXT);
+        assert!(
+            path.ends_with(PathBuf::from("com.qoder.app.stable").join("auth.v1.dat")),
+            "global 桌面凭据路径应来自 global 常量表: {}",
+            path.display()
+        );
+        let mut raw = account("u-g", "dt-g-new", "drt-g-new");
+        raw.domain = "qoder.com".to_string();
+
+        switch_desktop(QoderRegion::Global, &raw, identity_encode, identity_decode)
+            .expect("global 桌面写回应成功");
+
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["token"], json!("dt-g-new"));
+        assert_eq!(after["refreshToken"], json!("drt-g-new"));
+        assert_eq!(after["user"]["id"], json!("u-g"));
+        assert_eq!(after["user"]["name"], json!("新昵称"));
+        assert_eq!(
+            after["unknownField"],
+            json!({"nested":[1,2,3]}),
+            "未知字段必须保留"
+        );
+        assert_eq!(after["anotherUnknown"], json!("keep-me"));
+        // 国内版桌面凭据文件不得被创建 / 写入。
+        assert!(
+            !paths::desktop_auth_file(QoderRegion::Cn).exists(),
+            "global 桌面写回不得触碰 cn 桌面凭据"
+        );
+    }
+
+    // ── 公开入口（switch_account_for_with）+ 编解码覆盖：桌面槽成功写回离线闭环 ──
+
+    /// ★★ 桌面槽**公开入口成功写回**（Global）：走 `switch_account_for_with(Global, Desktop, uid, |_| false)`，
+    /// 用替身编解码覆盖真实 DPAPI/Keychain，写回 `com.qoder.app.stable/auth.v1.dat` 后**读路径同源**。
+    ///
+    /// 可证伪：把 `switch_desktop_via_entry` 里的覆盖分支删掉 ⇒ Windows 上会因缺合法 `Local State`
+    /// 在真实 DPAPI 入口报错，本用例立刻变红。
+    #[test]
+    fn desktop_writeback_succeeds_through_entry_with_overridden_codec() {
+        let _lock = crate::modules::auth_center::adapters::env_test_lock();
+        let _env = TestEnv::new();
+        let mut raw = account("u-g", "dt-g-new", "drt-g-new");
+        raw.domain = "qoder.com".to_string();
+        store_account(QoderRegion::Global, raw);
+        let path = seed_desktop(QoderRegion::Global, DESKTOP_PLAINTEXT);
+
+        let _codec =
+            super::super::test_support::override_desktop_codec(identity_encode, identity_decode);
+        let result =
+            switch_account_for_with(QoderRegion::Global, QoderProgram::Desktop, "u-g", |_| false)
+                .expect("公开入口桌面写回应成功（替身编解码）");
+
+        assert_eq!(result["ok"], json!(true));
+        assert_eq!(result["program"], json!("desktop-app"));
+        assert_eq!(result["region"], json!("global"));
+        assert_eq!(result["uid"], json!("u-g"));
+        assert_eq!(result["written"]["form"], json!("electron-safe-storage"));
+        assert_eq!(result["written"]["path"], json!(path.display().to_string()));
+        // 返回值只带掩码令牌，不泄漏明文。
+        let masked = result["written"]["tokenMasked"].as_str().unwrap_or_default();
+        assert!(
+            !masked.contains("dt-g-new"),
+            "返回值不得泄漏令牌明文: {masked}"
+        );
+        let backup = result["backupPath"].as_str().expect("写前应有备份");
+        assert!(PathBuf::from(backup).exists(), "备份文件应存在: {backup}");
+
+        // 写回文件（替身原样明文）：已知字段覆盖、未知字段保留。
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["token"], json!("dt-g-new"));
+        assert_eq!(after["refreshToken"], json!("drt-g-new"));
+        assert_eq!(after["user"]["id"], json!("u-g"));
+        assert_eq!(after["user"]["name"], json!("新昵称"));
+        assert_eq!(after["unknownField"], json!({"nested":[1,2,3]}));
+        assert_eq!(after["anotherUnknown"], json!("keep-me"));
+        assert_eq!(after["user"]["email"], json!("a@b.c"));
+
+        // 读路径同源（同一覆盖同时作用于 `profile::read_desktop_credential`）。
+        assert_eq!(
+            super::super::profile::current_uid_for(
+                QoderRegion::Global,
+                super::super::profile::KIND_DESKTOP
+            )
+            .as_deref(),
+            Some("u-g")
+        );
+        // 另一区域（CN）的桌面凭据文件未被创建 / 触碰。
+        assert!(
+            !paths::desktop_auth_file(QoderRegion::Cn).exists(),
+            "global 桌面写回不得触碰 cn 桌面凭据"
+        );
+    }
+
+    /// 守卫优先于编解码覆盖：覆盖存在时 `|_| true` 仍拒绝，文件原样未动。
+    #[test]
+    fn desktop_entry_guard_still_refuses_while_codec_override_is_active() {
+        let _lock = crate::modules::auth_center::adapters::env_test_lock();
+        let _env = TestEnv::new();
+        let mut raw = account("u-g", "dt-g-new", "drt-g-new");
+        raw.domain = "qoder.com".to_string();
+        store_account(QoderRegion::Global, raw);
+        let path = seed_desktop(QoderRegion::Global, DESKTOP_PLAINTEXT);
+
+        let _codec =
+            super::super::test_support::override_desktop_codec(identity_encode, identity_decode);
+        let error =
+            switch_account_for_with(QoderRegion::Global, QoderProgram::Desktop, "u-g", |_| true)
+                .unwrap_err();
+        assert!(error.contains("请先退出"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            DESKTOP_PLAINTEXT,
+            "拒绝时不得改写文件"
+        );
+    }
+
+    // ── Windows 真实 DPAPI / Electron safeStorage 公开入口往返（不装编解码覆盖） ──
+
+    /// ★★ 真实 DPAPI 往返（仅 Windows）：测试内用 `CryptProtectData` 把**随机 32B 主密钥**
+    /// 保护成 DPAPI 密文 → 写进隔离 `%APPDATA%` 下合法的 `com.qoder.app.stable/Local State`
+    /// （`os_crypt.encrypted_key` = base64("DPAPI" + 密文)）→ 用**真实**
+    /// `vscode_cn_inject::encrypt_electron_safe_storage` 生成 `auth.v1.dat` → **不装**
+    /// `override_desktop_codec`，直接调公开入口 `switch_account_for_with(Global, Desktop, uid, |_| false)`。
+    ///
+    /// 只隔离环境变量（`TestEnv` 改 `BUDDY_SWITCH_HOME` 与 `APPDATA` 指向临时目录），
+    /// 绝不读写用户真实 `%APPDATA%`。
+    ///
+    /// 可证伪：把 `switch_desktop_via_entry` 写成只走替身、或 `decrypt_desktop_blob` 不再走
+    /// 真实 DPAPI 分支 ⇒ 本用例在真实窗口加密/解密处失败变红。
+    #[cfg(all(test, windows))]
+    #[test]
+    fn desktop_writeback_roundtrips_with_real_windows_dpapi_local_state() {
+        use crate::modules::vscode_cn_inject::{
+            decrypt_electron_safe_storage, dpapi_encrypt_for_test, encrypt_electron_safe_storage,
+        };
+        use aes_gcm::aead::rand_core::RngCore;
+        use aes_gcm::aead::OsRng;
+        use base64::Engine as _;
+
+        let _lock = crate::modules::auth_center::adapters::env_test_lock();
+        let _env = TestEnv::new();
+        let mut raw = account("u-g", "dt-g-dpapi", "drt-g-dpapi");
+        raw.domain = "qoder.com".to_string();
+        store_account(QoderRegion::Global, raw);
+
+        let app_dir = paths::desktop_app_dir(QoderRegion::Global);
+        std::fs::create_dir_all(&app_dir).expect("创建隔离的 global 桌面目录");
+
+        // ① 随机 32B 主密钥 → DPAPI 加密 → base64("DPAPI" + 密文) 写入 Local State。
+        let mut master_key = [0u8; 32];
+        let mut rng = OsRng;
+        rng.fill_bytes(&mut master_key);
+        let protected = dpapi_encrypt_for_test(&master_key).expect("CryptProtectData 应成功");
+        let mut key_blob = b"DPAPI".to_vec();
+        key_blob.extend_from_slice(&protected);
+        let local_state = json!({
+            "os_crypt": {
+                "encrypted_key": base64::engine::general_purpose::STANDARD.encode(&key_blob),
+                "audit_enabled": true,
+            },
+            "leveldb": {"wal": {"recovery_mode": false}},
+        });
+        let local_state_path = paths::desktop_local_state_file(QoderRegion::Global);
+        std::fs::write(&local_state_path, local_state.to_string())
+            .expect("写入隔离的 Local State");
+
+        // ② 用真实生产加密器（同一个真实 DPAPI 解出的主密钥）生成 auth.v1.dat。
+        let old_plaintext = json!({
+            "schemaVersion": 1,
+            "token": "dt-old",
+            "refreshToken": "drt-old",
+            "expiresAt": "2026-01-01T00:00:00+00:00",
+            "refreshTokenExpiresAt": "2026-02-01T00:00:00+00:00",
+            "user": {"id": "u-old", "name": "旧名", "email": "a@b.c", "phone": "13800000000", "avatarUrl": "https://x/y.png"},
+            "unknownField": {"nested": [1, 2, 3]},
+            "anotherUnknown": "keep-me",
+        });
+        let seed_blob = encrypt_electron_safe_storage(
+            old_plaintext.to_string().as_bytes(),
+            &app_dir,
+            DESKTOP_LABEL,
+            "Qoder Safe Storage",
+            &["qoder", "Qoder"],
+        )
+        .expect("真实 safeStorage 加密应成功（DPAPI 解出 32B 主密钥）");
+        assert!(seed_blob.starts_with(b"v10"), "密文应为 v10 布局");
+        let auth_path = paths::desktop_auth_file(QoderRegion::Global);
+        std::fs::write(&auth_path, &seed_blob).expect("写入 auth.v1.dat");
+        // 自洽性：真实解密器能把刚写的密文还原成旧明文。
+        let roundtrip = decrypt_electron_safe_storage(
+            &seed_blob,
+            &app_dir,
+            DESKTOP_LABEL,
+            "Qoder Safe Storage",
+            &["qoder", "Qoder"],
+        )
+        .expect("刚写入的 v10 密文应能用真实 DPAPI 密钥解开");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&roundtrip).unwrap(),
+            old_plaintext
+        );
+
+        // ③ 不装 override_desktop_codec / override_program_running，直接走公开入口。
+        let result =
+            switch_account_for_with(QoderRegion::Global, QoderProgram::Desktop, "u-g", |_| false)
+                .expect("真实 DPAPI/safeStorage 往返：公开入口桌面写回应成功");
+
+        assert_eq!(result["ok"], json!(true));
+        assert_eq!(result["program"], json!("desktop-app"));
+        assert_eq!(result["region"], json!("global"));
+        assert_eq!(result["uid"], json!("u-g"));
+        assert_eq!(result["written"]["form"], json!("electron-safe-storage"));
+        assert_eq!(
+            result["written"]["path"],
+            json!(auth_path.display().to_string())
+        );
+        let masked = result["written"]["tokenMasked"].as_str().unwrap_or_default();
+        assert!(
+            !masked.contains("dt-g-dpapi"),
+            "返回值不得泄漏令牌明文: {masked}"
+        );
+        let backup = result["backupPath"].as_str().expect("写前应有备份");
+        assert!(PathBuf::from(backup).exists(), "备份文件应存在: {backup}");
+
+        // ④ 写回的是真正的 v10 密文（不是明文），真实解密后：已知字段覆盖、未知字段保留。
+        let written_blob = std::fs::read(&auth_path).expect("读回写后的 auth.v1.dat");
+        assert!(
+            written_blob.starts_with(b"v10"),
+            "写回后仍应是 v10 密文（而非明文）"
+        );
+        let decrypted = decrypt_electron_safe_storage(
+            &written_blob,
+            &app_dir,
+            DESKTOP_LABEL,
+            "Qoder Safe Storage",
+            &["qoder", "Qoder"],
+        )
+        .expect("写回密文应能用同一真实 DPAPI 主密钥解开");
+        let after: Value = serde_json::from_slice(&decrypted).expect("明文应是 JSON");
+        assert_eq!(after["token"], json!("dt-g-dpapi"));
+        assert_eq!(after["refreshToken"], json!("drt-g-dpapi"));
+        assert_eq!(after["user"]["id"], json!("u-g"));
+        assert_eq!(after["user"]["name"], json!("新昵称"));
+        assert_eq!(after["schemaVersion"], json!(1));
+        assert_eq!(after["unknownField"], json!({"nested": [1, 2, 3]}));
+        assert_eq!(after["anotherUnknown"], json!("keep-me"));
+        assert_eq!(after["user"]["email"], json!("a@b.c"));
+        assert_eq!(after["refreshTokenExpiresAt"], json!("2026-02-01T00:00:00+00:00"));
+
+        // ⑤ 读路径同源：真实 DPAPI 解密 + 真实 safeStorage 解密。
+        assert_eq!(
+            super::super::profile::current_uid_for(
+                QoderRegion::Global,
+                super::super::profile::KIND_DESKTOP
+            )
+            .as_deref(),
+            Some("u-g")
+        );
+
+        // ⑥ 备份内容是写前密文（同一密钥可解回旧明文）。
+        let backup_plain = decrypt_electron_safe_storage(
+            &std::fs::read(backup).expect("读备份"),
+            &app_dir,
+            DESKTOP_LABEL,
+            "Qoder Safe Storage",
+            &["qoder", "Qoder"],
+        )
+        .expect("备份应能用同一主密钥解开");
+        let backup_json: Value = serde_json::from_slice(&backup_plain).expect("备份明文应是 JSON");
+        assert_eq!(backup_json["token"], json!("dt-old"));
+
+        // ⑦ CN 的桌面凭据与 Local State 都未被创建 / 触碰。
+        assert!(!paths::desktop_auth_file(QoderRegion::Cn).exists());
+        assert!(!paths::desktop_local_state_file(QoderRegion::Cn).exists());
     }
 
     // ── 校验失败 ⇒ 回滚 ──

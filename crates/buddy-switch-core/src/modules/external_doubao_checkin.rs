@@ -88,6 +88,7 @@ pub const STATUS_ERROR: &str = "error";
 /// 单账号当天的签到尝试。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
 pub struct Attempt {
     pub day: String,
     pub status: String,
@@ -101,21 +102,6 @@ pub struct Attempt {
     pub continuous_days: Option<i64>,
 }
 
-impl Default for Attempt {
-    fn default() -> Self {
-        Self {
-            day: String::new(),
-            status: String::new(),
-            at: 0,
-            claimed_today: false,
-            rechecks: 0,
-            source: String::new(),
-            message: String::new(),
-            reward: None,
-            continuous_days: None,
-        }
-    }
-}
 
 impl Attempt {
     fn checked_in(&self) -> bool {
@@ -960,7 +946,7 @@ impl Cdp {
             payload["sessionId"] = json!(session);
         }
         self.ws
-            .send(Message::Text(payload.to_string().into()))
+            .send(Message::Text(payload.to_string()))
             .await
             .map_err(|error| format!("CDP {method} 发送失败：{error}"))?;
         loop {

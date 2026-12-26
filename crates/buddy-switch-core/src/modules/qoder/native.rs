@@ -93,6 +93,14 @@ pub fn disabled() -> bool {
 ///
 /// `force = true` 跳过缓存重新取值（服务端明确拒绝当前身份时的自愈路径用）。
 pub fn cached_identity(region: QoderRegion, uid: &str, force: bool) -> Option<NativeIdentity> {
+    // `cfg(test)` 挂载点：本地离线测试可覆盖「首次取身份 / 强刷身份」的返回值
+    // （不依赖真实 runtime-info 组件）。非 test 构建不编译本分支。
+    #[cfg(test)]
+    if let Some((initial, refresh)) =
+        crate::modules::qoder::test_support::native_identity_override()
+    {
+        return if force { refresh } else { initial };
+    }
     if disabled() {
         return None;
     }

@@ -1425,6 +1425,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn forward_times_out_waiting_for_response_header() {
         // env 锁：避免与同进程其它用例并发读写环境变量（core 测试同进程）。
         let _lock = crate::modules::config::env_lock();
@@ -1462,6 +1463,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn forward_times_out_reading_hung_response_body() {
         // env 锁：避免与同进程其它用例并发读写环境变量（core 测试同进程）。
         let _lock = crate::modules::config::env_lock();

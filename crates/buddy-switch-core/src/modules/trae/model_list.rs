@@ -1191,7 +1191,7 @@ pub fn parse_billing_features(features: Option<&Value>) -> Option<ClientModel> {
     } else {
         discount_rate.or(base)
     };
-    return Some(ClientModel {
+    Some(ClientModel {
         name: String::new(),
         display_name: String::new(),
         model_type: String::new(),
@@ -1257,7 +1257,7 @@ pub fn parse_billing_features(features: Option<&Value>) -> Option<ClientModel> {
         display_contact_config: None,
         is_invisible: false,
         config_switch_off: false,
-    });
+    })
 }
 /// 解析 `reasoning_effort_config` → `(可选档位, 默认档, 声明状态)`。
 ///

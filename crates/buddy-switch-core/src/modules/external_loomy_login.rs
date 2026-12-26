@@ -416,6 +416,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unnecessary_get_then_check)]
     fn dotenv_parses_only_upper_keys() {
         let env = parse_dotenv(
             "LOOMY_XFYUN_APP_ID=app-1\n# comment\nlower=skip\nVITE_XFYUN_BASE_URL=https://example\n\nEMPTY=\n",

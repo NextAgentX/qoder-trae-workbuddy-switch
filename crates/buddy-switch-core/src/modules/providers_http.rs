@@ -14,7 +14,7 @@
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// 连通性测试结果（序列化为前端 `ProviderTestResult`）。
 #[derive(Debug, Clone)]
@@ -56,16 +56,19 @@ const NON_CHAT_ENDPOINT_TYPES: &[&str] = &[
     "jina-rerank",
 ];
 
-/// 模型抓取 / 连通测试的可选请求选项（O5）。
+/// 模型抓取 / 连通测试的可选请求选项（O5 + D4 代理）。
 ///
 /// - `user_agent`：自定义 UA（`None` = 用客户端内置默认 UA）；
 /// - `request_headers`：已校验的自定义头 `(name, value)` 列表（保存时校验，抓取时直接附加）；
-/// - `include_non_chat_models`：`false` 时按 `supported_endpoint_types` 过滤已知非聊天模型。
+/// - `include_non_chat_models`：`false` 时按 `supported_endpoint_types` 过滤已知非聊天模型；
+/// - `proxy_url`：供应商级代理（D4，`None` = 直连 / 系统代理）；仅作用于模型拉取 / 探测，
+///   统一网关转发的单模型代理由 gateway 域在 relay 执行（见 D4 报告未闭合项）。
 #[derive(Debug, Clone, Default)]
 pub struct ModelFetchOptions {
     pub user_agent: Option<String>,
     pub request_headers: Vec<(String, String)>,
     pub include_non_chat_models: bool,
+    pub proxy_url: Option<String>,
 }
 
 /// 校验自定义 User-Agent：非空、长度受限、必须是合法 HTTP 头值（拒绝 CR/LF 注入）。
@@ -99,6 +102,31 @@ pub fn validate_custom_header(name: &str, value: &str) -> Result<(), String> {
     reqwest::header::HeaderValue::from_str(value)
         .map_err(|error| format!("请求头值非法（{name}）：{error}"))?;
     Ok(())
+}
+
+/// D4 代理 URL 校验：允许 `http://` / `https://` / `socks5://` / `socks5h://`
+/// （reqwest 已启用 socks feature；`socks5h` = 由代理解析远端域名），
+/// 必须有主机名；**允许** userinfo（`user:pass@host:port`，代理常需鉴权），与模型拉取 URL
+/// 的「禁止内嵌凭据」口径不同。长度 ≤512。
+pub fn validate_proxy_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err("代理地址不能为空".to_string());
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|_| {
+        "代理地址无效（需以 http://、https://、socks5:// 或 socks5h:// 开头）".to_string()
+    })?;
+    match parsed.scheme() {
+        "http" | "https" | "socks5" | "socks5h" => {}
+        other => return Err(format!("代理协议 {other} 不支持（仅 http/https/socks5/socks5h）")),
+    }
+    if parsed.host_str().is_none() {
+        return Err("代理地址缺少主机名".to_string());
+    }
+    if url.chars().count() > 512 {
+        return Err("代理地址过长（≤512 字符）".to_string());
+    }
+    Ok(url.to_string())
 }
 
 /// 把已知密钥（API Key + 自定义头值）从响应体片段中替换掉，避免上游错误回显泄漏。
@@ -228,6 +256,43 @@ pub fn models_url_candidates_with_override(
         }
     }
     unique
+}
+
+/// D4：按协议推导模型列表候选。
+///
+/// - 显式 `models_url_override` 非空时只返回该地址（与协议无关）；
+/// - `gemini`：`{base}/models`（base 通常已含 `/v1beta`）；缺版本段时先补 `/v1beta/models`
+///   再兜底 `/models`（magpie provider.go:112-117：`models/{model}:streamGenerateContent` 与
+///   `models` 列表都在 `/v1beta` 下）；
+/// - 其余协议沿用 OpenAI 风格候选 [`models_url_candidates_with_override`]。
+pub fn models_url_candidates_for_format(
+    base: &str,
+    models_url_override: Option<&str>,
+    api_format: &str,
+) -> Vec<String> {
+    if let Some(raw) = models_url_override {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return vec![trimmed.to_string()];
+        }
+    }
+    if api_format == "gemini" {
+        let b = normalize_base_url(base);
+        if b.is_empty() {
+            return Vec::new();
+        }
+        let mut candidates: Vec<String> = Vec::new();
+        if b.ends_with("/models") {
+            candidates.push(b);
+        } else if b.ends_with("/v1beta") || b.ends_with("/v1") {
+            candidates.push(format!("{b}/models"));
+        } else {
+            candidates.push(format!("{b}/v1beta/models"));
+            candidates.push(format!("{b}/models"));
+        }
+        return candidates;
+    }
+    models_url_candidates_with_override(base, None)
 }
 
 /// 由 baseUrl 推导模型列表端点（首选候选；保留旧签名，避免尾斜杠产生 `//`、也避免 `/v1` 被重复拼接）。
@@ -360,12 +425,25 @@ where
 }
 
 fn build_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    build_client_with_proxy(None)
+}
+
+/// 构造探测 / 拉取客户端；`proxy_url` 为供应商级代理（D4），非法 URL 直接报错（fail-closed，
+/// 绝不静默直连——magpie `modelproxy.go:17-18` 同口径： meant for a proxy never goes direct）。
+fn build_client_with_proxy(proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .connect_timeout(Duration::from_secs(5))
         .user_agent("buddy-switch-providers/1.0")
         // 不跟随跨主机重定向，避免用户填的地址被 302 引到内网/元数据地址。
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(raw) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let validated = validate_proxy_url(raw)?;
+        let proxy = reqwest::Proxy::all(&validated)
+            .map_err(|e| format!("代理配置无效：{e}"))?;
+        builder = builder.proxy(proxy);
+    }
+    builder
         .build()
         .map_err(|e| format!("HTTP 客户端初始化失败：{e}"))
 }
@@ -382,6 +460,9 @@ fn apply_auth(
     if api_format == "anthropic" {
         req.header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
+    } else if api_format == "gemini" {
+        // Gemini 官方 / 兼容端点：密钥走 `x-goog-api-key`（magpie provider.go:112-117）。
+        req.header("x-goog-api-key", api_key)
     } else {
         req.header("Authorization", format!("Bearer {api_key}"))
     }
@@ -425,7 +506,7 @@ pub fn probe(
     models_url: Option<&str>,
     options: &ModelFetchOptions,
 ) -> ProbeOutcome {
-    let candidates = models_url_candidates_with_override(base_url, models_url);
+    let candidates = models_url_candidates_for_format(base_url, models_url, api_format);
     if candidates.is_empty() {
         return ProbeOutcome {
             ok: false,
@@ -458,7 +539,7 @@ async fn probe_async(
     api_key: String,
     options: ModelFetchOptions,
 ) -> Result<ProbeOutcome, String> {
-    let client = build_client()?;
+    let client = build_client_with_proxy(options.proxy_url.as_deref())?;
     let secrets = fetch_secrets(&api_key, &options);
     let started = Instant::now();
     let mut last_err: Option<String> = None;
@@ -565,7 +646,7 @@ pub fn fetch_models(
     models_url: Option<&str>,
     options: &ModelFetchOptions,
 ) -> ModelsOutcome {
-    let candidates = models_url_candidates_with_override(base_url, models_url);
+    let candidates = models_url_candidates_for_format(base_url, models_url, api_format);
     if candidates.is_empty() {
         return ModelsOutcome {
             ok: false,
@@ -594,7 +675,7 @@ async fn fetch_async(
     api_key: String,
     options: ModelFetchOptions,
 ) -> Result<ModelsOutcome, String> {
-    let client = build_client()?;
+    let client = build_client_with_proxy(options.proxy_url.as_deref())?;
     let secrets = fetch_secrets(&api_key, &options);
     let mut last_err: Option<String> = None;
 
@@ -957,6 +1038,292 @@ fn classify_reachability_error(e: &reqwest::Error) -> (String, String) {
     } else {
         ("network".to_string(), "网络请求失败".to_string())
     }
+}
+
+// ---------------------------------------------------------------------------
+// D4 · 真实 SSE 流检查（POST 最小流式请求，读取首个 `data:` 事件）
+//
+// 与 O2 纯 GET 可达性探活（`reachability_check`，不发模型请求、不带鉴权）区分：
+// 这里按协议向 `/chat/completions`、`/responses`、`/v1/messages` 或 Gemini
+// `:streamGenerateContent?alt=sse` 发一个 `max_tokens=1` 的流式请求，验证鉴权、
+// 模型名与 SSE 通路真实可用（参考 magpie internal/provider/test.go:291-333 `tiny`、
+// test.go:395-432 `probeStreaming`）。
+// ---------------------------------------------------------------------------
+
+/// 流检查结果（序列化为前端 `StreamProbeResult`）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamProbeOutcome {
+    pub ok: bool,
+    pub status: Option<u16>,
+    pub latency_ms: u64,
+    pub message: String,
+    /// 响应是否为 SSE（content-type 含 text/event-stream，或读到 `data:` 事件）。
+    pub sse: bool,
+    /// 读到的首个 SSE data 负载（截断 200 字符；`[DONE]` 原样）。
+    pub first_event: Option<String>,
+    pub model: Option<String>,
+}
+
+/// 构造流式探测端点（纯函数，便于单测）。`model` 为空时 Gemini 无法构造路径。
+pub fn build_stream_endpoint(base_url: &str, api_format: &str, model: Option<&str>) -> Result<String, String> {
+    let base = normalize_base_url(base_url);
+    if base.is_empty() {
+        return Err("缺少 Base URL，无法进行流检查".to_string());
+    }
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
+    match api_format {
+        "anthropic" => {
+            if base.ends_with("/v1") {
+                Ok(format!("{base}/messages"))
+            } else {
+                Ok(format!("{base}/v1/messages"))
+            }
+        }
+        "openai-responses" | "responses" => Ok(format!("{base}/responses")),
+        "gemini" => {
+            let model = model.ok_or_else(|| "Gemini 流检查需要指定一个模型".to_string())?;
+            let encoded = urlencoding_encode(model);
+            let root = if base.ends_with("/v1beta") || base.ends_with("/v1") {
+                base
+            } else {
+                format!("{base}/v1beta")
+            };
+            Ok(format!("{root}/models/{encoded}:streamGenerateContent?alt=sse"))
+        }
+        // openai-chat 及其它 OpenAI 兼容格式。
+        _ => Ok(format!("{base}/chat/completions")),
+    }
+}
+
+/// 构造最小流式请求体（纯函数）。
+pub fn build_stream_body(api_format: &str, model: &str) -> Value {
+    let model = model.trim();
+    match api_format {
+        "anthropic" => json!({
+            "model": model,
+            "max_tokens": 1,
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}],
+        }),
+        "openai-responses" | "responses" => json!({
+            "model": model,
+            "input": "hi",
+            "max_output_tokens": 1,
+            "stream": true,
+        }),
+        "gemini" => json!({
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "generationConfig": {"maxOutputTokens": 1},
+        }),
+        _ => json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1,
+            "stream": true,
+        }),
+    }
+}
+
+/// 极简 percent-encode（仅编码模型 id 中常见的非 URL 安全字符；`-_.~` 与字母数字保留）。
+fn urlencoding_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// 从响应字节里识别首个 SSE `data:` 事件（纯函数）。只扫描前 4KB，避免读入超大 body。
+pub fn detect_sse_first_event(bytes: &[u8]) -> Option<String> {
+    let scan_len = bytes.len().min(4096);
+    let text = String::from_utf8_lossy(&bytes[..scan_len]);
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = rest.trim();
+        if payload.is_empty() {
+            continue;
+        }
+        let truncated: String = payload.chars().take(200).collect();
+        return Some(truncated);
+    }
+    None
+}
+
+/// 流检查同步入口（独立工作线程 + current-thread runtime，与 probe/fetch 同纪律）。
+pub fn stream_probe(
+    base_url: &str,
+    api_format: &str,
+    api_key: &str,
+    model: Option<&str>,
+    options: &ModelFetchOptions,
+) -> StreamProbeOutcome {
+    match run_blocking(stream_probe_async(
+        base_url.to_string(),
+        api_format.to_string(),
+        api_key.to_string(),
+        model.map(str::to_string),
+        options.clone(),
+    )) {
+        Ok(outcome) => outcome,
+        Err(message) => StreamProbeOutcome {
+            ok: false,
+            status: None,
+            latency_ms: 0,
+            message,
+            sse: false,
+            first_event: None,
+            model: model.map(str::to_string),
+        },
+    }
+}
+
+async fn stream_probe_async(
+    base_url: String,
+    api_format: String,
+    api_key: String,
+    model: Option<String>,
+    options: ModelFetchOptions,
+) -> Result<StreamProbeOutcome, String> {
+    let started = Instant::now();
+    let model_ref = model.as_deref().unwrap_or("");
+    let endpoint = match build_stream_endpoint(&base_url, &api_format, model.as_deref()) {
+        Ok(url) => url,
+        Err(message) => {
+            return Ok(StreamProbeOutcome {
+                ok: false,
+                status: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message,
+                sse: false,
+                first_event: None,
+                model,
+            });
+        }
+    };
+    let body = build_stream_body(&api_format, model_ref);
+    let client = build_client_with_proxy(options.proxy_url.as_deref())?;
+    let request = apply_fetch_options(
+        apply_auth(client.post(&endpoint).json(&body), &api_format, &api_key),
+        &options,
+    )
+    .header(reqwest::header::ACCEPT, "text/event-stream");
+
+    let mut response = match request.send().await {
+        Ok(resp) => resp,
+        Err(e) => {
+            return Ok(StreamProbeOutcome {
+                ok: false,
+                status: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: format!("无法连接：{}", classify_probe_error(&e)),
+                sse: false,
+                first_event: None,
+                model,
+            });
+        }
+    };
+    let status = response.status();
+    let status_code = status.as_u16();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let sse_content_type = content_type.contains("text/event-stream");
+
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        let snippet = redact_known_secrets(&text.chars().take(200).collect::<String>(), &[api_key]);
+        let message = if snippet.trim().is_empty() {
+            format!("上游返回 HTTP {status_code}")
+        } else {
+            format!("上游返回 HTTP {status_code}：{}", snippet.trim())
+        };
+        return Ok(StreamProbeOutcome {
+            ok: false,
+            status: Some(status_code),
+            latency_ms: started.elapsed().as_millis() as u64,
+            message,
+            sse: false,
+            first_event: None,
+            model,
+        });
+    }
+
+    // 读取首个 chunk（最多等 8s）；SSE 连接通常保持打开，读到首块即可判定通路。
+    let first_chunk = tokio::time::timeout(Duration::from_secs(8), response.chunk()).await;
+    let mut first_event: Option<String> = None;
+    let mut chunk_bytes: Vec<u8> = Vec::new();
+    match first_chunk {
+        Ok(Ok(Some(chunk))) => {
+            chunk_bytes.extend_from_slice(&chunk);
+            first_event = detect_sse_first_event(&chunk_bytes);
+        }
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => {
+            return Ok(StreamProbeOutcome {
+                ok: false,
+                status: Some(status_code),
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: format!("读取流响应失败：{}", classify_probe_error(&e)),
+                sse: false,
+                first_event: None,
+                model,
+            });
+        }
+        Err(_) => {
+            // 首块超时：若响应头已声明 SSE，说明流式端点接受了请求，仅首事件较慢。
+            if sse_content_type {
+                return Ok(StreamProbeOutcome {
+                    ok: true,
+                    status: Some(status_code),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    message: "SSE 连接已建立（首事件读取超时，模型可能仍在生成）".to_string(),
+                    sse: true,
+                    first_event: None,
+                    model,
+                });
+            }
+            return Ok(StreamProbeOutcome {
+                ok: false,
+                status: Some(status_code),
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "流响应首块超时且未声明 text/event-stream".to_string(),
+                sse: false,
+                first_event: None,
+                model,
+            });
+        }
+    }
+
+    let sse = sse_content_type || first_event.is_some();
+    let message = if sse {
+        match first_event.as_deref() {
+            Some(event) => format!("流式响应正常（首个事件：{}）", event.chars().take(60).collect::<String>()),
+            None => "流式响应正常（text/event-stream）".to_string(),
+        }
+    } else {
+        "HTTP 200，但响应不是 SSE 流（可能是普通 JSON 响应）".to_string()
+    };
+    Ok(StreamProbeOutcome {
+        ok: sse,
+        status: Some(status_code),
+        latency_ms: started.elapsed().as_millis() as u64,
+        message,
+        sse,
+        first_event,
+        model,
+    })
 }
 
 #[cfg(test)]
@@ -1363,6 +1730,7 @@ mod tests {
             user_agent: Some("MyCustomUA/9".to_string()),
             request_headers: vec![("X-Custom-Token".to_string(), "secret-value".to_string())],
             include_non_chat_models: false,
+            proxy_url: None,
         };
         let outcome = fetch_models(
             &format!("http://{addr}/v1"),
@@ -1376,5 +1744,174 @@ mod tests {
         let (has_ua, has_custom) = server.join().unwrap();
         assert!(has_ua, "自定义 UA 应随请求发出");
         assert!(has_custom, "自定义请求头应随请求发出");
+    }
+
+    // ---- D4 代理校验 ------------------------------------------------------
+
+    #[test]
+    fn proxy_url_validation_accepts_supported_schemes_and_userinfo() {
+        assert!(validate_proxy_url("http://127.0.0.1:7890").is_ok());
+        assert!(validate_proxy_url("https://proxy.example.com:8443").is_ok());
+        assert!(validate_proxy_url("socks5://127.0.0.1:1080").is_ok());
+        // 代理常需鉴权，允许 userinfo（与模型拉取 URL 的禁凭据口径不同）。
+        assert!(validate_proxy_url("http://user:pass@proxy.example.com:3128").is_ok());
+        assert!(validate_proxy_url("ftp://proxy.example.com").is_err());
+        assert!(validate_proxy_url("not-a-url").is_err());
+        assert!(validate_proxy_url("").is_err());
+        assert!(validate_proxy_url("http://").is_err());
+    }
+
+    // ---- D4 协议槽位：Gemini 模型候选 -------------------------------------
+
+    #[test]
+    fn gemini_model_candidates_use_v1beta_models() {
+        assert_eq!(
+            models_url_candidates_for_format(
+                "https://generativelanguage.googleapis.com/v1beta",
+                None,
+                "gemini"
+            ),
+            vec!["https://generativelanguage.googleapis.com/v1beta/models"]
+        );
+        let cands = models_url_candidates_for_format("https://generativelanguage.googleapis.com", None, "gemini");
+        assert!(cands[0].ends_with("/v1beta/models"), "{}", cands[0]);
+        // 显式 modelsUrl 覆写优先。
+        assert_eq!(
+            models_url_candidates_for_format("https://x.com/v1beta", Some("https://custom/models"), "gemini"),
+            vec!["https://custom/models"]
+        );
+        // 非 gemini 协议仍走 OpenAI 候选。
+        assert_eq!(
+            models_url_candidates_for_format("https://api.x.com/v1", None, "openai-chat"),
+            vec!["https://api.x.com/v1/models"]
+        );
+    }
+
+    // ---- D4 真实 SSE 流检查纯逻辑 -----------------------------------------
+
+    #[test]
+    fn stream_endpoint_builds_per_protocol() {
+        assert_eq!(
+            build_stream_endpoint("https://api.openai.com/v1", "openai-chat", Some("gpt-4o")).unwrap(),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            build_stream_endpoint("https://api.openai.com/v1", "openai-responses", Some("gpt-5")).unwrap(),
+            "https://api.openai.com/v1/responses"
+        );
+        assert_eq!(
+            build_stream_endpoint("https://api.anthropic.com", "anthropic", Some("claude-x")).unwrap(),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            build_stream_endpoint("https://api.anthropic.com/v1", "anthropic", Some("claude-x")).unwrap(),
+            "https://api.anthropic.com/v1/messages"
+        );
+        let gemini = build_stream_endpoint(
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini",
+            Some("gemini-2.5-flash"),
+        )
+        .unwrap();
+        assert!(gemini.starts_with("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"), "{gemini}");
+        // Gemini 缺模型名直接报错（路径无法构造）。
+        assert!(build_stream_endpoint("https://g.example.com/v1beta", "gemini", None).is_err());
+        // 空 base 报错。
+        assert!(build_stream_endpoint("", "openai-chat", Some("m")).is_err());
+    }
+
+    #[test]
+    fn stream_body_has_protocol_specific_shape() {
+        let chat = build_stream_body("openai-chat", "gpt-4o");
+        assert_eq!(chat["stream"], true);
+        assert_eq!(chat["max_tokens"], 1);
+        assert_eq!(chat["messages"][0]["role"], "user");
+        let responses = build_stream_body("openai-responses", "gpt-5");
+        assert_eq!(responses["input"], "hi");
+        assert_eq!(responses["max_output_tokens"], 1);
+        let anthropic = build_stream_body("anthropic", "claude-x");
+        assert_eq!(anthropic["max_tokens"], 1);
+        assert_eq!(anthropic["messages"][0]["content"], "hi");
+        let gemini = build_stream_body("gemini", "gemini-x");
+        assert_eq!(gemini["contents"][0]["parts"][0]["text"], "hi");
+    }
+
+    #[test]
+    fn detect_sse_first_event_parses_data_lines_and_done() {
+        let bytes = b"event: message\r\ndata: {\"choices\":[]}\r\n\r\n";
+        assert_eq!(detect_sse_first_event(bytes).as_deref(), Some("{\"choices\":[]}"));
+        let done = b"data: [DONE]\r\n\r\n";
+        assert_eq!(detect_sse_first_event(done).as_deref(), Some("[DONE]"));
+        // 空 data 行跳过，取后续非空事件。
+        let blank = b"data: \r\ndata: hello\r\n";
+        assert_eq!(detect_sse_first_event(blank).as_deref(), Some("hello"));
+        // 普通 JSON / 空体不是 SSE 事件。
+        assert!(detect_sse_first_event(b"{\"choices\":[]}").is_none());
+        assert!(detect_sse_first_event(b"").is_none());
+    }
+
+    #[tokio::test]
+    async fn stream_probe_async_reads_mock_sse_event() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\r\n\r\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let outcome = stream_probe_async(
+            format!("http://{addr}/v1"),
+            "openai-chat".to_string(),
+            "sk-test".to_string(),
+            Some("gpt-4o".to_string()),
+            ModelFetchOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(outcome.ok, "{}", outcome.message);
+        assert!(outcome.sse);
+        assert_eq!(outcome.status, Some(200));
+        assert!(outcome.first_event.as_deref().unwrap_or("").contains("choices"));
+    }
+
+    #[tokio::test]
+    async fn stream_probe_async_non_sse_json_is_not_ok() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"id":"x","choices":[]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let outcome = stream_probe_async(
+            format!("http://{addr}/v1"),
+            "openai-chat".to_string(),
+            "sk-test".to_string(),
+            Some("gpt-4o".to_string()),
+            ModelFetchOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.ok);
+        assert!(!outcome.sse);
+        assert_eq!(outcome.status, Some(200));
     }
 }

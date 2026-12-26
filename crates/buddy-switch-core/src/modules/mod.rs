@@ -94,6 +94,10 @@ pub mod region;
 // 统一网关的**模型命名空间**（新格式 `wb-cn/` / `trae-global/`，兼容旧 `:` 前缀）——
 // 派生层由 `Scope::all()` 生成 ⇒ 新增平台时命名空间自动出现；详见模块头。
 pub mod gateway_namespace;
+// 统一网关**全供给源注册表**合成底座（平台 / 外部 / 上游 / 供应商四类来源 + 就绪判定）。
+pub mod gateway_sources;
+// 统一网关**冷却台账**（按来源 × 成员记录限流 / 配额封禁的恢复时刻）。
+pub mod gateway_rests;
 // Trae / Qoder 的**网关逐日账本**（用量页「账本」视图的数据源）。
 // 与 `token_daily` 同源同语义，但它只记网关一本（这两个平台没有可解析的客户端落盘）。
 pub mod gateway_ledger;
@@ -169,8 +173,25 @@ pub mod pricing;
 pub mod usage_stats;
 pub mod agent_sessions;
 pub mod providers;
+// P6·预设表作为独立模块只编译一份（providers / providers_import 共用，避免 #[path] 重复测试）。
+pub(crate) mod providers_presets;
+// P5 B7 · 供应商额度 / 余额 / 预算 / 告警 / 签到 / 预热的执行层（`quota.*` 6 个宿主入口）。
+pub mod providers_quota;
+// P3 · 供应商能力域 manifest / 有效值解析 / 扩展字段校验（docs/specs/AUTH-CENTER-MAGPIE-PROVIDER-PORT-2026-12.md §5.5）。
+pub mod provider_capabilities;
 pub mod agent_bindings;
+// 第六轮 · 共享路由策略注册表（内置 / 别名 / 保留名 + 自定义策略名 → 基础策略映射）。
+pub mod routing_registry;
 // A4-08 · JSON Value 容错读取统一 helper（纯函数，无外部依赖）。
 pub mod jsonutil;
 // 第五轮 · 本机个人覆写层 profile.local.json（get/save 四件套的 core 纯逻辑）。
 pub mod local_profile;
+// 第六轮 R6-4 · 本机 CLI 配置 opt-in 导入为普通 Provider（只读 / 脱敏 / 失败降级；agy 红线阻断）。
+pub mod local_cli_import;
+// P6 · 供应商导入（cc-switch / Claude Code / Codex / Alma / 剪贴板 / 导入链接；只读来源、脱敏、不写授权账号）。
+pub mod providers_import;
+// 第八轮 R8 · 本机 CLI 配置开启后后台自动同步（默认关闭 / 指纹触发 / 只读授权来源 / 脱敏 / 不删台账）。
+pub mod local_cli_sync;
+// 授权中心 P0 执行层（spec docs/specs/AUTH-CENTER-MAGPIE-PROVIDER-PORT-2026-12.md §6.1）：
+// 登录 flow 状态机 + adapter（copilot / codex / xai）+ 统一账号投影 accounts_overview。
+pub mod auth_center;

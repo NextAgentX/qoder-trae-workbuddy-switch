@@ -685,6 +685,35 @@ mod tests {
     }
 
     #[test]
+    fn presets_match_magpie_reference_id_set() {
+        // 证据测试（P6 预设对比）：与 magpie `internal/provider/presets.go` 的顶层预设全集对齐。
+        // 参考侧 = 68 条内联 `{ID: "…"}` 顶层条目 + 7 条以常量/多行声明的 ID
+        // （google-vertex / azure / omlx / gpustack / mlx-serve / llamacpp / remote-magpie）= 75。
+        const MAGPIE_TOP_LEVEL_IDS: [&str; 75] = [
+            "anthropic", "openai", "google", "google-vertex", "deepseek", "xai", "meta",
+            "moonshot", "moonshot-cn", "kimi-code", "kimi-code-cn", "zhipu", "zai", "minimax",
+            "minimax-cn", "stepfun", "stepfun-cn", "xiaomi", "longcat", "teleai",
+            "baidu-qianfan", "tencent-cloud", "huaweicloud", "volcengine", "qwen", "qwen-cn",
+            "qwen-token-plan", "bailian-token-plan", "alibaba-token-plan", "qwencloud-token-plan",
+            "qwencloud", "mistral", "voyage", "groq", "bedrock", "bedrock-mantle", "azure",
+            "ollama-cloud", "nous", "openrouter", "vercel", "gmicloud", "nebius", "synthetic",
+            "aiand", "opencode-go", "clinepass", "opencode-zen", "kilo", "commandcode", "together",
+            "fireworks", "fireworks-nexus", "siliconflow", "nvidia", "modelscope", "aihubmix",
+            "pipellm", "302ai", "cherryin", "yylx", "aigocode", "typesafe", "vercel-jev",
+            "cloudflare-jev", "bailian-decision", "qwen-decision", "volcengine-decision",
+            "ollama", "lmstudio", "omlx", "gpustack", "mlx-serve", "llamacpp", "remote-magpie",
+        ];
+        let actual: HashSet<&str> = PRESETS.iter().map(|p| p.id).collect();
+        let expected: HashSet<&str> = MAGPIE_TOP_LEVEL_IDS.into_iter().collect();
+        let missing: Vec<&str> = expected.difference(&actual).copied().collect();
+        let extra: Vec<&str> = actual.difference(&expected).copied().collect();
+        assert!(missing.is_empty(), "缺少 magpie 参考预设：{missing:?}");
+        assert!(extra.is_empty(), "多出参考中不存在的预设：{extra:?}");
+        assert_eq!(PRESETS.len(), 75);
+        assert_eq!(actual.len(), 75);
+    }
+
+    #[test]
     fn presets_include_anthropic_and_local_entries() {
         let anthropic = PRESETS.iter().find(|p| p.id == "anthropic").expect("anthropic preset");
         assert_eq!(anthropic.api_format, "anthropic");

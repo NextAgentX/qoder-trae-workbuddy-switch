@@ -742,6 +742,7 @@ fn resolve_checkin_device(
 ///
 /// 签到日志会展示在前端「签到历史」里，不能把完整的机器级设备号写进去；
 /// 保留首尾足以让用户/维护者认出「是不是同一个号」，又不足以复现该值。
+#[allow(clippy::doc_lazy_continuation)]
 fn masked_device_id(device_id: &str) -> String {
     let chars: Vec<char> = device_id.chars().collect();
     if chars.len() <= 5 {
@@ -765,6 +766,7 @@ fn masked_device_id(device_id: &str) -> String {
 ///
 /// `plan` 保留原签名（只返回队列）供既有调用方/单测使用；`run_checkin` 用这个版本，
 /// 把跳过原因带进报告与摘要（issue #305）。
+#[allow(clippy::doc_lazy_continuation)]
 pub fn plan_with_skipped(
     accounts: Vec<(String, account::RawAccount)>,
     views: &[Value],
@@ -2668,6 +2670,7 @@ mod tests {
     /// ★ P2-7：9074（设备被拒）当日终态 → 用户执行「重置设备」→ 终态被清、缓存不再短路，
     /// 重试可继续。清除必须挂在既有的显式 reset 入口上，而不是读取路径自动触发。
     #[test]
+    #[allow(clippy::unnecessary_get_then_check)]
     fn terminal_9074_cleared_by_device_reset_allows_retry() {
         let (_dir, _guard) = isolated_home("reset-9074");
         let variant = TraeVariant::default();
@@ -2701,6 +2704,7 @@ mod tests {
     /// ★ P2-7：手动「解除冷却」（单账号 / 一键全部）也要连当日签到终态一起清，
     /// 且单账号清除不得误伤其它账号；一键清除限定在本变体内。
     #[test]
+    #[allow(clippy::unnecessary_get_then_check)]
     fn terminal_cleared_by_manual_cooldown_release() {
         let (_dir, _guard) = isolated_home("clear-cooldown");
         let variant = TraeVariant::default();

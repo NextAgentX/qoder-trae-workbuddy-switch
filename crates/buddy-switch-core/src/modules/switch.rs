@@ -60,6 +60,7 @@ pub fn preview_switch_session_links(
     }
 }
 
+#[allow(clippy::empty_line_after_doc_comments)]
 pub fn switch_linked_extension(
     client: &str,
     region: Region,
@@ -110,6 +111,7 @@ pub fn switch_linked_extension(
 
 /// 切换账号（CN）。copy_session_ids 非空时按路径 B 复制勾选会话（新 id，云端可同步）。
 
+#[allow(clippy::empty_line_after_doc_comments)]
 pub fn switch_account(
     progress_fn: Option<&ProgressFn>,
     account_id: &str,
@@ -211,14 +213,13 @@ pub fn switch_account_cross_with_sync(
         .filter(|uid| !uid.is_empty())
         .map(str::to_string);
     let current_uid = auth_file::import_from_auth_file_for(region)
-        .map(|v| {
+        .and_then(|v| {
             v.get("uid")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|uid| !uid.is_empty())
                 .map(str::to_string)
-        })
-        .flatten();
+        });
     // 用引用匹配，避免把 target_uid / current_uid 移动走：target_uid 还要在重启拉起后的
     // 登录态生效确认里复用（见下方 confirm_restart_launch）。
     if let (Some(target_uid), Some(current_uid)) = (&target_uid, &current_uid) {

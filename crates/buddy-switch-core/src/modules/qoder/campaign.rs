@@ -644,8 +644,8 @@ pub const PRO_PACK_REWARD: i64 = 1800;
 /// - `error`：真正的失败（网络 / 5xx），与「不可领」是两件事。
 pub async fn pro_pack_status(region: QoderRegion, uid: &str, access_token: &str) -> Value {
     let identity = native::cached_identity(region, uid, false);
-    let base = realm_spec(region).openapi_base;
-    pro_pack_status_at(region, uid, access_token, base, identity.as_ref()).await
+    let base = super::openapi_base(region);
+    pro_pack_status_at(region, uid, access_token, &base, identity.as_ref()).await
 }
 
 /// 带显式基址 / 身份的资格查询（单测指向本地 mock 上游）。
@@ -728,8 +728,8 @@ async fn pro_pack_status_at(
 /// 领取 Pro 升级包（**幂等**：已领过 ⇒ `ok=true, already=true`）。
 pub async fn claim_pro_pack(region: QoderRegion, uid: &str, access_token: &str) -> Value {
     let identity = native::cached_identity(region, uid, false);
-    let base = realm_spec(region).openapi_base;
-    claim_pro_pack_at(region, uid, access_token, base, identity.as_ref()).await
+    let base = super::openapi_base(region);
+    claim_pro_pack_at(region, uid, access_token, &base, identity.as_ref()).await
 }
 
 /// 带显式基址 / 身份的领取（单测指向本地 mock 上游）。
@@ -846,8 +846,8 @@ pub async fn fetch_campaigns(
     access_token: &str,
 ) -> CampaignsSnapshot {
     let identity = native::cached_identity(region, uid, false);
-    let base = realm_spec(region).openapi_base;
-    fetch_campaigns_with_identity(region, uid, access_token, base, identity.as_ref()).await
+    let base = super::openapi_base(region);
+    fetch_campaigns_with_identity(region, uid, access_token, &base, identity.as_ref()).await
 }
 
 /// 带显式身份的活动列表查询（区域基址取 [`realm_spec`]）。
@@ -1009,7 +1009,7 @@ pub async fn claim_campaign(
             Ok(permit) => permit,
             Err(error) => return ClaimOutcome::failed(format!("风控准入拦截：{error}")),
         };
-    let spec = realm_spec(region);
+    let openapi_base = super::openapi_base(region);
     let identity = native::cached_identity(region, uid, false);
     let (headers, _) = desktop_headers(region, uid, access_token, identity.as_ref());
     let path = super::PATH_CAMPAIGN_CLAIM_TEMPLATE.replace("{id}", campaign_id);
@@ -1018,7 +1018,7 @@ pub async fn claim_campaign(
         Err(error) => return ClaimOutcome::failed(error),
     };
     let response = client
-        .post(format!("{}{}", spec.openapi_base, path))
+        .post(format!("{openapi_base}{path}"))
         .timeout(Duration::from_secs(20))
         .headers(header_map(&headers))
         .json(&json!({}))
@@ -2189,5 +2189,136 @@ mod tests {
         let claim = claim_pro_pack_at(QoderRegion::Cn, "uid-1", "dt", &base, None).await;
         assert_eq!(claim["ok"], false);
         assert!(claim["message"].as_str().unwrap().contains("502"));
+    }
+
+    /// 外层重试**耗尽**：两发都是 404/405/410 才承认「整区没有活动平台」。
+    ///
+    /// 与 `transient_404_is_retried_before_concluding_the_region_is_unavailable`（404→200）
+    /// 互补：那一测证明「一次 404 不算数」，本测证明「两次都不可达才归因，且恰好重试 1 次」。
+    /// 可证伪：把 `fetch_campaigns_with_identity` 的重试删掉 ⇒ `hits == 1` 断言变红；
+    /// 把 404 分支改成 `failed(...)` ⇒ `available` / 错误文案断言变红。
+    #[tokio::test]
+    async fn two_unavailable_responses_conclude_the_region_has_no_campaign_platform() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = axum::Router::new().route(
+            super::super::PATH_CAMPAIGNS,
+            axum::routing::get(move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    (axum::http::StatusCode::NOT_FOUND, "not found".to_string())
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("绑定本地端口");
+        let addr = listener.local_addr().expect("取本地地址");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let snapshot = fetch_campaigns_with_identity(
+            QoderRegion::Cn,
+            "uid-1",
+            "dt-token",
+            &format!("http://{addr}"),
+            None,
+        )
+        .await;
+
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "判『整区没有』之前必须恰好重发 1 次");
+        assert!(!snapshot.available, "两次都 404 才归因为不可用");
+        assert!(!snapshot.ok);
+        assert!(snapshot.items.is_empty());
+        assert!(
+            snapshot
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("本区域没有活动平台接口（HTTP 404）"),
+            "错误文案应带 404 归因: {:?}",
+            snapshot.error
+        );
+    }
+
+    /// Pro 升级包 **403 分支**（此前既有用例只覆盖了 status 的 404/200、claim 的 409/`success:false`/502，
+    /// 403 未覆盖）：两个端点都把 403 定义为「活动不可用」——
+    /// - `pro_pack_status_at` 403 ⇒ `{available:false, eligible:false, error:null}`（同 404/410：查询成功、不可领）；
+    /// - `claim_pro_pack_at` 403 ⇒ `{ok:false, already:false, available:false, message:"Pro 升级包活动已下线或本区域不可用"}`；
+    /// - 两者都**无重试**：每次调用恰打 1 发。
+    ///
+    /// 可证伪：把 `pro_pack_status_at` 的 `403 | 404 | 410` 分支去掉 403 ⇒ `available` 变 true 且 `error` 非空，断言红。
+    #[tokio::test]
+    async fn pro_pack_403_means_unavailable_without_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let eligibility_hits = Arc::new(AtomicUsize::new(0));
+        let eligibility_counter = eligibility_hits.clone();
+        let claim_hits = Arc::new(AtomicUsize::new(0));
+        let claim_counter = claim_hits.clone();
+        let app = axum::Router::new()
+            .route(
+                PATH_PRO_ELIGIBILITY,
+                axum::routing::get(move || {
+                    let counter = eligibility_counter.clone();
+                    async move {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::FORBIDDEN,
+                            json!({"message": "forbidden"}).to_string(),
+                        )
+                    }
+                }),
+            )
+            .route(
+                PATH_PRO_CLAIM,
+                axum::routing::post(move || {
+                    let counter = claim_counter.clone();
+                    async move {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::FORBIDDEN,
+                            json!({"message": "forbidden"}).to_string(),
+                        )
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("绑定本地端口");
+        let addr = listener.local_addr().expect("取本地地址");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+
+        let status = pro_pack_status_at(QoderRegion::Cn, "uid-1", "dt", &base, None).await;
+        assert_eq!(status["available"], false, "403 视为活动不可用: {status}");
+        assert_eq!(status["eligible"], false, "403 ⇒ 不可领: {status}");
+        assert!(
+            status["error"].is_null(),
+            "403 不是错误（查询成功、不可领）: {status}"
+        );
+        assert_eq!(
+            eligibility_hits.load(Ordering::SeqCst),
+            1,
+            "资格查询 403 不重试"
+        );
+
+        let claim = claim_pro_pack_at(QoderRegion::Cn, "uid-1", "dt", &base, None).await;
+        assert_eq!(claim["ok"], false, "403 不是成功: {claim}");
+        assert_eq!(claim["already"], false, "403 不是幂等已领: {claim}");
+        assert_eq!(claim["available"], false, "403 ⇒ 活动不可用: {claim}");
+        assert_eq!(
+            claim["message"], "Pro 升级包活动已下线或本区域不可用",
+            "403 文案: {claim}"
+        );
+        assert_eq!(claim_hits.load(Ordering::SeqCst), 1, "领取 403 不重试");
     }
 }

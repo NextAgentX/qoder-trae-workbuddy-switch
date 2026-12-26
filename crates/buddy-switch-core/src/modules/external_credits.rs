@@ -1000,7 +1000,7 @@ async fn fetch_raccoon(client: &Client, account: &mut Account) -> Result<Balance
                 .map_err(|error| format!("小浣熊请求失败：{error}"))?,
         )
     };
-    if response.as_ref().map_or(true, |response| {
+    if response.as_ref().is_none_or(|response| {
         response.status() == StatusCode::UNAUTHORIZED
     }) && !account.refresh_credential.is_empty()
     {

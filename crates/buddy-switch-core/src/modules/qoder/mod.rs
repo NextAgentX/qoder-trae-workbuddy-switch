@@ -62,6 +62,23 @@ pub mod web_proxy;
 pub mod web_session;
 pub mod web_usage;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
+/// openapi 通道基址（`cfg(test)` 下可被 [`test_support::override_openapi_base`] 指向本地 mock）。
+///
+/// 生产构建恒为 `region::realm_spec(region).openapi_base`，与改动前逐字节一致。
+pub(crate) fn openapi_base(region: region::QoderRegion) -> String {
+    #[cfg(test)]
+    {
+        test_support::openapi_base_for(region)
+    }
+    #[cfg(not(test))]
+    {
+        region::realm_spec(region).openapi_base.to_string()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 上游 API 路径（两个区域共用；端点基址在 `region::realm_spec` 里按区查表）
 // ---------------------------------------------------------------------------

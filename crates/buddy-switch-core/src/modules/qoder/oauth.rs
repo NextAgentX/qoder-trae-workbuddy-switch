@@ -310,9 +310,9 @@ pub async fn login_poll_for(region: QoderRegion, login_id: &str) -> Value {
         Ok(client) => client,
         Err(error) => return json!({"done": true, "error": error}),
     };
+    let openapi_base = super::openapi_base(region);
     let url = format!(
-        "{}{PATH_DEVICE_TOKEN_POLL}?nonce={nonce}&verifier={verifier}&challenge_method=S256",
-        spec.openapi_base
+        "{openapi_base}{PATH_DEVICE_TOKEN_POLL}?nonce={nonce}&verifier={verifier}&challenge_method=S256",
     );
     let response = client
         .get(&url)
@@ -361,7 +361,7 @@ pub async fn login_poll_for(region: QoderRegion, login_id: &str) -> Value {
         .map(str::to_string);
 
     // ── 拉身份 ──
-    let userinfo = match fetch_userinfo(spec.openapi_base, spec.user_agent, &token).await {
+    let userinfo = match fetch_userinfo(&openapi_base, spec.user_agent, &token).await {
         Ok(userinfo) => userinfo,
         Err(error) => {
             mark_done(login_id, None, Some(error.clone()));
@@ -416,6 +416,22 @@ pub async fn login_poll_for(region: QoderRegion, login_id: &str) -> Value {
 /// 取消一次登录（**幂等**）。返回是否真的取消了（会话此前存在）。
 pub fn cancel_login(login_id: &str) -> bool {
     sessions().lock().unwrap().remove(login_id).is_some()
+}
+
+/// `cfg(test)` 测试挂载点：把某条会话的过期时刻拨到过去（用于离线验证「超时」分支）。
+///
+/// 只动 `expires_at`，不改会话其余字段，也不放宽生产逻辑（生产构建不存在本函数）。
+/// 返回该会话此前是否存在。
+#[cfg(test)]
+pub(crate) fn force_session_expired_for_test(login_id: &str) -> bool {
+    let mut map = sessions().lock().unwrap();
+    match map.get_mut(login_id) {
+        Some(session) => {
+            session.expires_at = now_secs() - 1;
+            true
+        }
+        None => false,
+    }
 }
 
 /// 取字段：先看顶层，再看 `data` 子对象（上游两种信封形态都兼容）。

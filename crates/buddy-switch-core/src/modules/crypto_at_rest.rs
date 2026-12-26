@@ -513,7 +513,7 @@ fn decode_key_hex(hex: &str) -> Result<[u8; MASTER_KEY_LEN], String> {
         ));
     }
     let mut key = [0u8; MASTER_KEY_LEN];
-    for (index, pair) in trimmed.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in trimmed.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = (pair[0] as char)
             .to_digit(16)
             .ok_or("钥材含非法十六进制字符")?;
