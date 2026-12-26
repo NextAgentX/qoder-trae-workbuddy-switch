@@ -120,6 +120,54 @@ pub fn pause_account(
     )
 }
 
+/// 网关 relay 鉴权失败（401 / 403）的风控写回（issue #351）。
+///
+/// 与 core [`buddy_switch_core::modules::risk_control::response_risk_outcome`]
+/// **同源判定**（即 `record_platform_response` 的那一份）：
+///
+/// - `403`：明确拒绝 → 终态暂停（`Paused`，需人工恢复 / 换代凭据）
+/// - `401` 且原因带会话作废标记（12153 / Offline user session not found）→ 终态暂停
+/// - `401`（无作废标记，例如边缘网关返回的裸 401 HTML）→ 短冷却（`Cooling`），
+///   到期自动恢复，不再把健康账号写进终态 `Paused`
+/// - 其它：不写
+///
+/// ## 为什么 relay 必须走这里而不是 [`pause_account`]（issue #351 / #343）
+///
+/// #343 的修复只覆盖了 `record_platform_response` 后台归一化路径；relay 主链路对
+/// `AuthRejected` 直接调 `pause_account` 无条件写 `Banned → Paused`，于是 APISIX
+/// 边缘返回的裸 401 HTML 仍把账号永久暂停。把 status + message 交给本函数后，
+/// 两条路径的判定不再分叉。
+pub fn record_auth_rejection(
+    store: &Result<RiskStore, String>,
+    product: &str,
+    region: &str,
+    account_id: &str,
+    status: u16,
+    reason: String,
+    now_ms: u64,
+) -> Result<(), String> {
+    use buddy_switch_core::modules::risk_control::response_risk_outcome;
+    let settings =
+        buddy_switch_core::modules::risk_control::platform_risk_settings(product, region)?;
+    if !settings.enabled {
+        return Ok(());
+    }
+    let Some(outcome) = response_risk_outcome(i64::from(status), &reason) else {
+        return Ok(());
+    };
+    let store = store
+        .as_ref()
+        .map_err(|error| format!("risk state unavailable: {error}"))?;
+    store.record_outcome_at(
+        &RiskScope::new(product, region)?,
+        account_id,
+        outcome,
+        None,
+        now_ms,
+        settings.fallback_cooldown_secs,
+    )
+}
+
 /// 把持久化风控暂停叠加到管理面账号池视图（issue #312）。
 ///
 /// 风控暂停的账号会被路由硬过滤（[`account_blocked`]），但它不在池条目里 ⇒
@@ -220,7 +268,7 @@ pub fn recover_account(
     product: &str,
     region: &str,
     account_id: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let store = store
         .as_ref()
         .map_err(|error| format!("risk state unavailable: {error}"))?;

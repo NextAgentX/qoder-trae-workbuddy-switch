@@ -1035,12 +1035,17 @@ pub async fn chat_for_region_once(
 
             let now_ms = buddy_switch_core::modules::config::now_ms().max(0) as u64;
             match kind {
+                // issue #351：与 core `response_risk_outcome` 同源判定——
+                // 403 终态暂停；裸 401（无 12153 / Offline user session not found）
+                // 只记短冷却（Qoder 选号忽略账号级 Cooling，由池的 auth_dead 30 分钟
+                // 冷却接管），不再写终态 Paused。
                 QoderErrKind::AuthDead => {
-                    let _ = crate::risk_controls::pause_account(
+                    let _ = crate::risk_controls::record_auth_rejection(
                         &state.risk_store,
                         "qoder",
                         region.as_str(),
                         &uid,
+                        status_code,
                         detail.clone(),
                         now_ms,
                     );

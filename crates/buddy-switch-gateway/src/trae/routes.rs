@@ -1763,7 +1763,21 @@ async fn attempt_once_for_function(
             let kind = classify_http(status, &detail);
             let now_ms = buddy_switch_core::modules::config::now_ms().max(0) as u64;
             match kind {
-                TraeErrKind::AuthRejected | TraeErrKind::SessionDead => {
+                // issue #351：与 core `response_risk_outcome` 同源判定——
+                // 403 终态暂停；裸 401（无 12153 / Offline user session not found）
+                // 只记短冷却，不再写终态 Paused。
+                TraeErrKind::AuthRejected => {
+                    let _ = crate::risk_controls::record_auth_rejection(
+                        &state.risk_store,
+                        "trae",
+                        region_key,
+                        &picked.uid,
+                        status,
+                        detail.clone(),
+                        now_ms,
+                    );
+                }
+                TraeErrKind::SessionDead => {
                     let _ = crate::risk_controls::pause_account(
                         &state.risk_store,
                         "trae",

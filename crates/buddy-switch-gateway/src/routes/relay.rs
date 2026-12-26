@@ -1680,7 +1680,35 @@ async fn relay_once(
 
                 if !uid.is_empty() {
                     match &event {
-                        UpstreamEvent::AuthRejected | UpstreamEvent::SessionDead => {
+                        // issue #351：relay 的 401/403 写回与 core `response_risk_outcome`
+                        // **同源判定**（与 `record_platform_response` 共用一份）：
+                        // 403 终态暂停；裸 401（无 12153 / Offline user session not found）
+                        // 只记短冷却，不再把健康账号写进终态 `Paused`（APISIX 边缘 401 HTML
+                        // 曾永久暂停账号）。
+                        UpstreamEvent::AuthRejected => {
+                            let _ = crate::risk_controls::record_auth_rejection(
+                                &state.risk_store,
+                                "workbuddy",
+                                request.region.as_str(),
+                                &uid,
+                                status,
+                                message.clone(),
+                                now_ms.max(0) as u64,
+                            );
+                            // issue #259：网关侧看到 401/403 时也落一条凭据台账（只记账）。
+                            // 这里**没有** refresh-token 指纹（网关不读凭据库），
+                            // 台账会按「最近一次刷新」给出时间间隔，指纹归因留 `unknown`。
+                            buddy_switch_core::modules::credential_health::record_revocation(
+                                "workbuddy",
+                                request.region.as_str(),
+                                &uid,
+                                None,
+                                None,
+                                "gateway",
+                                &message,
+                            );
+                        }
+                        UpstreamEvent::SessionDead => {
                             let _ = crate::risk_controls::pause_account(
                                 &state.risk_store,
                                 "workbuddy",
@@ -1689,9 +1717,6 @@ async fn relay_once(
                                 message.clone(),
                                 now_ms.max(0) as u64,
                             );
-                            // issue #259：网关侧看到 401/403/12153 时也落一条凭据台账。
-                            // 这里**没有** refresh-token 指纹（网关不读凭据库），
-                            // 台账会按「最近一次刷新」给出时间间隔，指纹归因留 `unknown`。
                             buddy_switch_core::modules::credential_health::record_revocation(
                                 "workbuddy",
                                 request.region.as_str(),
@@ -1920,7 +1945,7 @@ impl crate::protocol::usage_tap::StreamErrorSink for EnvelopeErrorSink {
         let sticky_key = self.sticky_key.clone();
         tokio::spawn(async move {
             // ① 冷却 / 熔断 / 模型闸门（既有唯一路径）。
-            note_envelope_failure(&state, region, &uid, &model, &error.event).await;
+            note_envelope_failure(&state, region, &uid, &model, &error).await;
             // ② 粘性解绑：这个号已经失败过，下一轮必须换。
             if let Some(key) = sticky_key.as_deref() {
                 state.sticky.write().await.unbind(key);
@@ -1969,14 +1994,37 @@ pub async fn note_envelope_failure(
     region: Region,
     uid: &str,
     model: &str,
-    event: &UpstreamEvent,
+    envelope: &crate::protocol::error_sniffer::SniffedError,
 ) {
     if uid.is_empty() {
         return;
     }
+    let event = &envelope.event;
     let now_ms = timeutil::now_ms();
     match event {
-        UpstreamEvent::AuthRejected | UpstreamEvent::SessionDead => {
+        // issue #351：与 HTTP 非 2xx 路径同一口径（core `response_risk_outcome`）：
+        // 信封内 401（无作废标记）只记短冷却；403 或带作废标记（SessionDead）仍暂停。
+        UpstreamEvent::AuthRejected => {
+            let _ = crate::risk_controls::record_auth_rejection(
+                &state.risk_store,
+                "workbuddy",
+                region.as_str(),
+                uid,
+                envelope.status,
+                describe_event(event),
+                now_ms.max(0) as u64,
+            );
+            buddy_switch_core::modules::credential_health::record_revocation(
+                "workbuddy",
+                region.as_str(),
+                uid,
+                None,
+                None,
+                "gateway",
+                &describe_event(event),
+            );
+        }
+        UpstreamEvent::SessionDead => {
             let _ = crate::risk_controls::pause_account(
                 &state.risk_store,
                 "workbuddy",
