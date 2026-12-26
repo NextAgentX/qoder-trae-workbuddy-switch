@@ -152,3 +152,24 @@ Responses 的 `input` / `instructions` 先转换为 chat `messages`，只规范�
   对外 502 / `type: "local"`。与 `status == 0` 的**传输层**失败（PR #285：按 `Server`
   处置，冷却 + 熔断）分开 —— 否则一次本机代理配错会让池里的号逐个进熔断，
   界面看起来像「上游全挂」。
+
+## 九、Trae `403 access_rejected [U002]`（code 4011）分类边界
+
+> 关联 issue #347；代码：`crates/buddy-switch-core/src/modules/trae/pool.rs`
+> （`TraeErrKind::AccessRejected`）、`crates/buddy-switch-gateway/src/trae/routes.rs`。
+
+- **判定为端点级拒绝，不做账号轮换**：`AccessRejected` 是**不可重试**错误，冷却 `0`、
+  不暂停账号、**不进入换号/降级循环**。现有证据：同一账号在官方客户端与签到链路正常，
+  换其它账号仍被同样拒绝 —— 拒绝发生在端点/版本/设备维度，不在凭据维度，换号无意义。
+  本轮未把 4011 翻成可轮换错误，也未翻转既有分类。
+- **失败当次已解绑粘性**：出站失败后会话粘性立即解绑（`routes.rs`），下一轮重新选号；
+  粘性是优化不是约束。
+- **错误诊断无条件落盘**：上游非 2xx 时把状态码 + 关键追踪响应头（`x-request-id` /
+  `x-trae-request-id` / `x-custom-trace-id` 等）+ 响应体写到固定文件名
+  `_last_upstream_http_error.txt` / `_last_agent_v3_http_error.txt`，**不依赖抓取开关**；
+  请求对（入口体 / 上游体 / 原始 SSE）仍受 `capture_enabled` 开关控制。
+- **配置热加载**：`api_gateway.json`（含 `preferred_uid`）在每次读快照前按**内容哈希**
+  比对，磁盘有改动即重新解析，无需重启；文件缺失/损坏保留内存现有配置。判定不依赖 mtime
+  精度（同毫秒同长度写回不能漏检），见 `trae/mod.rs::config_content_hash`。
+- **v3 出站版本动态解析**：agent v3 通道的 `ide_version` / `ide_version_code` 口径为
+  环境变量 > 本机客户端探测（≥ 默认值，防降级）> 回落常量，不再写死旧版本号。

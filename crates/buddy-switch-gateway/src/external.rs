@@ -1168,7 +1168,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         if protocol != Protocol::OpenAi {
             // Doubao's private web endpoint is text-only and does not expose the
             // stable tool-call semantics required by Anthropic/Responses.
-            if upstream_payload.get("tools").is_some() {
+            if has_nonempty_tools(&upstream_payload) {
                 return unsupported(
                     "豆包上游当前不支持工具调用，Anthropic/Responses 请求无法安全转换",
                 );
@@ -1801,7 +1801,7 @@ async fn doubao_chat(
             .get("role")
             .and_then(Value::as_str)
             .unwrap_or("user");
-        if role == "tool" || message.get("tool_calls").is_some() {
+        if message_has_tool_call(message) {
             return unsupported("豆包网页适配暂不支持工具调用消息");
         }
         let content = match message.get("content") {
@@ -2689,6 +2689,27 @@ fn unsupported(message: &str) -> Response {
     )
         .into_response()
 }
+
+/// payload 是否带**非空**工具声明：`tools` 缺失 / `null` / 空数组都视为未带工具。
+///
+/// issue #350：纯文本对话时部分客户端仍会发 `tools: []`；旧判断只看字段是否存在，
+/// 把空数组也当成工具调用，误回 501「豆包上游当前不支持工具调用」。
+fn has_nonempty_tools(payload: &Value) -> bool {
+    payload
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty())
+}
+
+/// 单条消息是否带工具调用：`role=tool`（工具结果）或非空 `tool_calls` 数组。
+/// 缺失 / `null` / 空数组视为没有。
+fn message_has_tool_call(message: &Value) -> bool {
+    message.get("role").and_then(Value::as_str) == Some("tool")
+        || message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .is_some_and(|calls| !calls.is_empty())
+}
 fn upstream_error() -> Response {
     (
         StatusCode::BAD_GATEWAY,
@@ -3147,5 +3168,28 @@ mod tests {
         for id in [session(&headers_a), turn(&headers_a)] {
             assert!(uuid::Uuid::parse_str(&id).is_ok(), "{id} 不是 UUID");
         }
+    }
+
+    /// issue #350：空 `tools: []` / `null` 不应被判成工具调用（误回 501）。
+    #[test]
+    fn empty_tools_and_tool_calls_are_not_tool_messages() {
+        let no_tools = json!({"messages": []});
+        assert!(!has_nonempty_tools(&no_tools));
+        assert!(!has_nonempty_tools(&json!({"tools": null})));
+        assert!(!has_nonempty_tools(&json!({"tools": []})));
+        assert!(has_nonempty_tools(
+            &json!({"tools": [{"type": "function", "function": {"name": "x"}}]})
+        ));
+
+        let user = json!({"role": "user", "content": "hi"});
+        assert!(!message_has_tool_call(&user));
+        let empty_calls = json!({"role": "assistant", "tool_calls": []});
+        assert!(!message_has_tool_call(&empty_calls));
+        let null_calls = json!({"role": "assistant", "tool_calls": null});
+        assert!(!message_has_tool_call(&null_calls));
+        let tool_result = json!({"role": "tool", "tool_call_id": "call_1", "content": "ok"});
+        assert!(message_has_tool_call(&tool_result));
+        let real_calls = json!({"role": "assistant", "tool_calls": [{"id": "call_1"}]});
+        assert!(message_has_tool_call(&real_calls));
     }
 }

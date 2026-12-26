@@ -6,10 +6,11 @@
 //!
 //! | 后缀 | 内容 | 何时写入 |
 //! |:---|:---|:---|
-//! | `_entry.json` | 入口请求体（见下方「入口体的确切含义」） | 出站前 |
-//! | `_upstream.json` | 改写后发往上游的 `llm_utils_chat` 请求体 | 出站前 |
-//! | `_upstream_resp.ndjson` | 上游返回的**原始 SSE 流**（逐块追加） | 流式消费时 |
-//! | `_upstream_http_error.txt` | 上游非 2xx 的错误响应体 | 连接期失败时 |
+//! | `_entry.json` | 入口请求体（见下方「入口体的确切含义」） | 出站前，受抓取开关控制 |
+//! | `_upstream.json` | 改写后发往上游的 `llm_utils_chat` 请求体 | 出站前，受抓取开关控制 |
+//! | `_upstream_resp.ndjson` | 上游返回的**原始 SSE 流**（逐块追加） | 流式消费时，受抓取开关控制 |
+//! | `_upstream_http_error.txt` / `_agent_v3_http_error.txt` | 上游非 2xx 的完整错误响应体 | 连接期失败时，受抓取开关控制 |
+//! | `_last_upstream_http_error.txt` / `_last_agent_v3_http_error.txt` | 上游非 2xx 的状态码 + 追踪响应头 + 响应体（固定文件名、覆盖上一次） | 连接期失败时，**不依赖抓取开关**（见 [`write_diagnostic`]） |
 //!
 //! 编号（文件名前缀）是「一次出站尝试」的关联键：换号重试时每次尝试各自
 //! 一组文件，同一次尝试的请求与响应流靠编号配对。
@@ -78,6 +79,19 @@ fn capture_root() -> PathBuf {
 #[cfg(test)]
 pub fn set_test_root(dir: Option<PathBuf>) {
     *TEST_ROOT.write().unwrap() = dir;
+}
+
+/// 无条件落盘一份上游错误诊断（**不依赖抓取开关**）。
+///
+/// issue #347 第三轮：非 2xx 的状态码 / 关键追踪响应头 / 响应体此前只在
+/// `capture_enabled=true` 时随 `_upstream_http_error.txt` / `_agent_v3_http_error.txt`
+/// 落盘；排查 403 时开关默认关闭，用户手里拿不到 `x-request-id` 等定位线索。
+/// 这里写到固定文件名（覆盖上一次），任何出站失败都可复核；请求对（含正文）
+/// 仍受抓取开关控制，不在此处落盘。IO 失败同样静默（旁路不影响主链路）。
+pub fn write_diagnostic(variant: TraeVariant, suffix: &str, content: &[u8]) {
+    let dir = capture_root().join(variant.as_str());
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(suffix), content);
 }
 
 /// 一次出站尝试的抓取句柄：目录在构造时解析并创建一次，编号同时是文件名前缀。

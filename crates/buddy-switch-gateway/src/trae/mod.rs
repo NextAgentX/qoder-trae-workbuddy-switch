@@ -272,8 +272,9 @@ pub struct TraeGatewayConfig {
     /// 默认 **false**：抓取会把对话正文（含提示词与响应）原样落盘，
     /// 属敏感内容，只在排查问题时手动打开；**无轮转、无上限**，用完请手工清理目录。
     ///
-    /// ★ 本字段没有界面开关，靠 `api_gateway.json` 手改 + 重启网关生效 ——
-    /// 因此它**必须**在管理面的整份保存里被原样带回：配置保存是「整份覆盖」，
+    /// ★ 本字段没有界面开关，靠 `api_gateway.json` 手改；配置已按磁盘指纹热加载
+    /// （[`TraeGatewayState::refresh_config_from_disk`]），改完无需重启 ——
+    /// 但它**必须**在管理面的整份保存里被原样带回：配置保存是「整份覆盖」，
     /// 缺键就回落 `false`（前端 `toTraeGatewayConfigRaw` 负责带上它）。
     /// 漏了这一步的后果不是报错，而是「用户以为还开着、其实已被静默关掉」。
     #[serde(alias = "captureEnabled")]
@@ -413,27 +414,33 @@ impl Default for TraeGatewayConfig {
 }
 
 impl TraeGatewayConfig {
+    /// 从 JSON 文本解析并套用与 [`Self::load`] 同口径的窄迁移；解析失败返回 `None`。
+    ///
+    /// 热加载（[`TraeGatewayState::refresh_config_from_disk`]）需要区分「文件缺失/损坏」
+    /// 与「正常配置」：损坏时必须保留内存现有配置，不能回落默认值把在用设置清空。
+    pub(crate) fn from_text(text: &str) -> Option<Self> {
+        let mut config: TraeGatewayConfig = serde_json::from_str(text).ok()?;
+        config.migrate_legacy_default_model();
+        // 存量用户文件里固化的旧默认 8 视为未设置，升级后自动获得新默认；
+        // 手工改过的其它值原样保留。
+        if config.max_body_mb == crate::state::LEGACY_DEFAULT_MAX_BODY_MB {
+            config.max_body_mb = crate::state::DEFAULT_MAX_BODY_MB;
+        }
+        // issue #310：旧版本把灰度开关 max_mode_wire 固化为 false（且界面没有入口），
+        // 导致升级后 Max Mode 仍只发 __dev + is_max_mode、上下文不生效。
+        // 统一迁移为 true；关闭 Max Mode 的总开关即可回到默认窗口。
+        if !config.max_mode_wire {
+            config.max_mode_wire = true;
+        }
+        Some(config)
+    }
+
     /// 从 `~/.buddy-switch/trae/api_gateway.json` 读取；缺失/损坏回落默认值。
     pub fn load() -> Self {
-        let file = paths::api_gateway_file();
-        if let Ok(text) = std::fs::read_to_string(&file) {
-            if let Ok(mut config) = serde_json::from_str::<TraeGatewayConfig>(&text) {
-                config.migrate_legacy_default_model();
-                // 存量用户文件里固化的旧默认 8 视为未设置，升级后自动获得新默认；
-                // 手工改过的其它值原样保留。
-                if config.max_body_mb == crate::state::LEGACY_DEFAULT_MAX_BODY_MB {
-                    config.max_body_mb = crate::state::DEFAULT_MAX_BODY_MB;
-                }
-                // issue #310：旧版本把灰度开关 max_mode_wire 固化为 false（且界面没有入口），
-                // 导致升级后 Max Mode 仍只发 __dev + is_max_mode、上下文不生效。
-                // 统一迁移为 true；关闭 Max Mode 的总开关即可回到默认窗口。
-                if !config.max_mode_wire {
-                    config.max_mode_wire = true;
-                }
-                return config;
-            }
-        }
-        TraeGatewayConfig::default()
+        std::fs::read_to_string(paths::api_gateway_file())
+            .ok()
+            .and_then(|text| Self::from_text(&text))
+            .unwrap_or_default()
     }
 
     /// **窄迁移**：把历史默认模型改写成当前默认（见 [`TRAE_DEFAULT_MODEL`] 的说明）。
@@ -572,6 +579,28 @@ pub struct TraeGatewayState {
     /// `access_rejected`）后改走 agent v3 成功 ⇒ 该账号在 TTL 内**直接走 v3**，
     /// 不再每个请求都先撞一次 403。
     pub agent_v3_preferred_until: Arc<RwLock<HashMap<String, i64>>>,
+    /// 配置文件磁盘状态缓存：`(mtime_ms, len, content_hash)`，热加载时比对。
+    ///
+    /// issue #347 第三轮：手改 `api_gateway.json`（如 `preferred_uid`）后运行期不生效、
+    /// 必须重启；这里在配置快照读取前热重载。
+    ///
+    /// 判定以**内容哈希**为准：早期只比 `(mtime_ms, len)`，同毫秒内写回长度相同的内容
+    /// （如 `uid-a` → `uid-b`）指纹不变，重载被漏掉（Linux CI 必现）。`mtime_ms/len` 仅作
+    /// 附带信息，不作为「内容未变」的唯一依据。
+    pub config_disk: Arc<RwLock<Option<(u64, u64, u64)>>>,
+}
+
+/// 配置文本的稳定 64 位哈希（FNV-1a），用于热加载的内容比对。
+///
+/// 只用来判断「文件内容是否变了」，不做加密；同文本必同哈希，不同文本（即使长度相同）
+/// 哈希必须不同，避免像 `(mtime_ms, len)` 指纹那样漏掉同毫秒同长度写回。
+fn config_content_hash(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 impl TraeGatewayState {
@@ -610,6 +639,7 @@ impl TraeGatewayState {
             resolved_functions: Arc::new(RwLock::new(HashMap::new())),
             candidate_functions: Arc::new(RwLock::new(HashMap::new())),
             agent_v3_preferred_until: Arc::new(RwLock::new(HashMap::new())),
+            config_disk: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -666,9 +696,71 @@ impl TraeGatewayState {
         }
     }
 
-    /// 读取配置快照。
+    /// 读取配置快照。读取前先按磁盘指纹热加载配置文件（见 [`refresh_config_from_disk`]）。
     pub async fn config_snapshot(&self) -> TraeGatewayConfig {
+        self.refresh_config_from_disk().await;
         self.config.read().await.clone()
+    }
+
+    /// 配置文件热加载（issue #347 第三轮）。
+    ///
+    /// 此前配置只在启动时读一次进内存；运行中直接改 `api_gateway.json`（典型场景：
+    /// 改 `preferred_uid` 换号）不生效，必须重启。这里在每次读快照前读取文件、按**内容
+    /// 哈希**比对：内容变了才重新解析，解析成功才覆盖内存配置；文件缺失 / 解析失败则
+    /// 保留内存现有配置（fail-open，不中断转发），并记下当前文本哈希避免每条请求反复
+    /// 重试坏文件。
+    ///
+    /// 判定不依赖 mtime 精度：同毫秒内写回长度相同的内容（如 `uid-a` → `uid-b`）只靠
+    /// `(mtime, len)` 指纹会漏检（Linux CI 必现），内容哈希是唯一依据。
+    ///
+    /// 日志保留条数 / 正文开关随内存配置一并刷到 [`RequestLog`]，与管理面保存路径一致。
+    async fn refresh_config_from_disk(&self) {
+        let file = paths::api_gateway_file();
+        let metadata = match std::fs::metadata(&file) {
+            Ok(metadata) => metadata,
+            Err(_) => return,
+        };
+        let mtime_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|time| {
+                time.duration_since(std::time::SystemTime::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_millis() as u64)
+            })
+            .unwrap_or(0);
+        let len = metadata.len();
+
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(_) => {
+                // 读不到文件：记下状态（哈希置 0），保留内存配置。
+                *self.config_disk.write().await = Some((mtime_ms, len, 0));
+                return;
+            }
+        };
+        let hash = config_content_hash(&text);
+
+        {
+            let cached = self.config_disk.read().await;
+            if cached
+                .as_ref()
+                .is_some_and(|(_, _, cached_hash)| *cached_hash == hash)
+            {
+                return; // 内容未变，跳过解析。
+            }
+        }
+
+        let loaded = TraeGatewayConfig::from_text(&text);
+        let Some(loaded) = loaded else {
+            // 解析失败：保留内存现有配置，记下当前文本哈希；文件改好后哈希变化会再次重载。
+            *self.config_disk.write().await = Some((mtime_ms, len, hash));
+            return;
+        };
+        self.log.set_keep(loaded.log_keep);
+        self.log.set_log_bodies(loaded.log_bodies);
+        *self.config.write().await = loaded;
+        *self.config_disk.write().await = Some((mtime_ms, len, hash));
     }
 
     /// Max Mode 当前是否开启（**同步**，供 `/v1/models` 与出站注入使用）。
@@ -1223,6 +1315,20 @@ pub fn log_file() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+
+    /// 配置哈希：同文本必同哈希；长度相同、仅一位不同的编辑也要得到不同哈希。
+    ///
+    /// 锁住「内容哈希是热加载唯一依据」——同毫秒同长度写回（`uid-a` → `uid-b`）
+    /// 不能再被 `(mtime, len)` 指纹漏掉。
+    #[test]
+    fn config_content_hash_is_stable_and_distinguishes_edits() {
+        let a = config_content_hash(r#"{"preferred_uid":"uid-a"}"#);
+        let b = config_content_hash(r#"{"preferred_uid":"uid-b"}"#);
+        let again = config_content_hash(r#"{"preferred_uid":"uid-a"}"#);
+        assert_eq!(a, again, "同文本必同哈希");
+        assert_ne!(a, b, "长度相同、仅一位不同也要得到不同哈希");
+        assert_ne!(config_content_hash(""), config_content_hash("x"));
+    }
 
     /// ★★ 护栏：默认模型**只在恰好等于历史值时**被迁移（其余值一律不动）。
     ///
