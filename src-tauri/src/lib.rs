@@ -124,6 +124,8 @@ fn spawn_background_loops() {
     // 「there is no reactor running」（2026-12-14 真机启动踩到）。
     tauri::async_runtime::spawn(async move {
         modules::external_doubao_checkin::ensure_scheduler();
+        // R8 · 本机 CLI 配置后台自动同步调度（默认关闭；tick 内部先读开关，关闭则不读 CLI 文件）。
+        modules::local_cli_sync::ensure_scheduler();
     });
 }
 
@@ -264,6 +266,15 @@ fn spawn_background_task(spec: TaskSpec) {
                         for region in modules::region::Region::all() {
                             let _ = modules::token_daily::record_gateway_today(region);
                         }
+                        // P5 `quota.warmupDaily` / `quota.checkin`：每日一次（按本地日幂等，
+                        // 已在 providers_quota_state.json 记过当日成功的跳过）；阻塞式 HTTP 放
+                        // spawn_blocking，避免占住 tokio 工作线程。
+                        let _ = tokio::task::spawn_blocking(|| {
+                            modules::providers_quota::run_daily_due(
+                                modules::config::now_ms(),
+                            )
+                        })
+                        .await;
                         tokio::time::sleep(Duration::from_millis(GATEWAY_USAGE_RECORD_INTERVAL_MS))
                             .await;
                     }
@@ -527,7 +538,12 @@ pub fn run() {
                 // 显式关闭 / 新鲜时直接 skip 且不触网；失败由 core 包成 ok:false，这里只写运行日志。
                 // --hidden 托盘静默启动同样触发（只读价表同步，非账号签到/保活）；
                 // 截图 demo 模式已被外层 `if !is_screenshot_demo()` 排除，不触网。
+                // P5 · models.dev KeepFresh 后台刷新（每小时 tick；离线失败保留缓存）。
+                // ⚠️ 必须在 Tauri 异步运行时上下文里调用：core 的 `spawn_models_dev_keepfresh`
+                // 内部用 `tokio::spawn`，而 Tauri `setup` 是同步主线程 —— 直接调用会 panic
+                // 「there is no reactor running」导致启动即退（exit 101）。
                 tauri::async_runtime::spawn(async {
+                    buddy_switch_core::modules::usage_stats::spawn_models_dev_keepfresh();
                     match buddy_switch_core::modules::usage_stats::models_dev_startup_sync().await {
                         Ok(value) if value.get("skipped").and_then(|v| v.as_bool()) == Some(true) => {
                             let reason = value
@@ -556,7 +572,7 @@ pub fn run() {
                                 .get("lastError")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("同步返回 ok=false");
-                            host_log(runtime_log::Level::Warn, "models-dev-sync", last_error.to_string());
+                            host_log(runtime_log::Level::Warn, "models-dev-sync", last_error);
                         }
                         Err(error) => {
                             host_log(runtime_log::Level::Warn, "models-dev-sync", error);
@@ -571,7 +587,7 @@ pub fn run() {
                 //   宿主照常可用；用户从哪里看得到？——设置页的监听开关会显示连接不上。
                 tauri::async_runtime::spawn(async {
                     if let Err(error) = buddy_switch_core::modules::agent_hook_rx::serve().await {
-                        host_log(runtime_log::Level::Error, "agent-hook", error.to_string());
+                        host_log(runtime_log::Level::Error, "agent-hook", &error);
                     }
                 });
                 // 按配置启动 API 网关独立监听（默认关闭；默认 127.0.0.1:57891）。
@@ -693,9 +709,26 @@ pub fn run() {
             commands::upstream_account_list,
             commands::upstream_account_delete,
             commands::upstream_account_set_disabled,
+            commands::upstream_account_update_weight,
+            commands::upstream_accounts_update_weights,
             // v15 R3：Copilot 设备码登录（发起 / 轮询换令牌，授权后落加密账本）。
             commands::upstream_device_start,
             commands::upstream_device_poll,
+            // Observer 外部配置（observers.json）管理面读写。
+            commands::get_external_observers,
+            commands::save_external_observers,
+            commands::list_routing_strategies,
+            commands::register_routing_strategy,
+            commands::delete_routing_strategy,
+            // R6-4：本机 CLI 配置 opt-in 预览 / 导入（只读、脱敏、失败降级）。
+            commands::preview_local_cli_providers,
+            commands::import_local_cli_providers,
+            commands::get_local_cli_auto_sync,
+            commands::save_local_cli_auto_sync,
+            commands::run_local_cli_auto_sync,
+            // P6 · 供应商导入预览 / 应用（只读来源、脱敏、id 冲突跳过、不写授权账号）。
+            commands::providers_import_preview,
+            commands::providers_import_apply,
             commands::get_codebuddy_cn_ide_status,
             commands::switch_codebuddy_cn_ide_account,
             commands::detect_codebuddy_cn_ide_account,
@@ -911,6 +944,7 @@ pub fn run() {
             commands::get_unified_gateway_models,
             commands::unified_gateway_pool_overview,
             commands::get_unified_gateway_logs,
+            commands::clear_unified_gateway_rests,
             commands::list_unified_api_keys,
             commands::create_unified_api_key,
             commands::save_unified_api_key_plaintext,
@@ -1115,11 +1149,24 @@ pub fn run() {
             // 功能 tab 移植：cc-switch 使用量 / 会话；magpie 供应商 / Agent 绑定。
             commands::usage_stats_overview,
             commands::usage_stats_logs,
+            // v18 D2：单条请求明细（对齐 cc-switch get_request_detail）。
+            commands::usage_stats_request_detail,
             commands::usage_stats_sync,
             commands::usage_stats_pricing,
             commands::usage_stats_save_pricing,
             // R1-3：models.dev 在线价同步（core usage_stats::models_dev_sync，已 .await）。
             commands::usage_stats_sync_models_dev,
+            // 工作流 A：cc-switch 1:1 补齐（删除定价 / models.dev 配置 / 目录 / 汇率 / 重建 Codex）。
+            commands::usage_stats_delete_pricing,
+            commands::usage_stats_models_dev_config,
+            commands::usage_stats_save_models_dev_config,
+            commands::usage_stats_record_models_dev_sync_result,
+            commands::usage_stats_models_dev_catalog,
+            commands::usage_stats_fetch_exchange_rates,
+            commands::usage_stats_rebuild_codex,
+            // A2 额度收尾：用量页偏好设置持久化（usageDisplay / 刷新间隔 / 会话自动同步）。
+            commands::usage_stats_settings_get,
+            commands::usage_stats_settings_save,
             // A3/A4 第二阶段：本月耗尽预测 / 质量账本（core usage_stats 纯函数）。
             commands::get_quota_forecast,
             commands::get_quality_ledger,
@@ -1129,8 +1176,24 @@ pub fn run() {
             commands::agent_sessions_list,
             commands::agent_sessions_messages,
             commands::agent_sessions_delete,
+            // v18 D3：跨会话正文搜索（只读）。
+            commands::agent_sessions_search_content,
             // v17 V3：Windows「在终端中续跑」入口（桌面专属；web 模式不可达，由前端 isDesktop() 守卫回退复制命令）。
             commands::agent_sessions_resume_terminal,
+            // 工作流 B：在文件管理器中显示会话源文件（桌面专属；web 降级复制路径）。
+            commands::agent_sessions_reveal_path,
+            // 工作流 B2：会话阅读器深度能力（图片 / 块全文 / 全文索引 / 批量删除）。
+            commands::agent_sessions_image,
+            commands::agent_sessions_block_content,
+            commands::agent_sessions_sync_index,
+            commands::agent_sessions_index_status,
+            commands::agent_sessions_clear_index,
+            commands::agent_sessions_cancel_content_search,
+            commands::agent_sessions_delete_many,
+            commands::agent_sessions_export_markdown,
+            // 工作流 B3：会话首选终端设置（持久化到 store_dir/agent_sessions_settings.json）。
+            commands::agent_sessions_settings_get,
+            commands::agent_sessions_settings_save,
             commands::gateway_providers_list,
             commands::gateway_providers_save,
             commands::gateway_providers_delete,
@@ -1139,6 +1202,15 @@ pub fn run() {
             // v17 V5 O1/O2：供应商测速 / 纯可达性探活（桌面专属；webui 由 wrapper 的 isWebui() 早退降级）。
             commands::gateway_providers_speedtest,
             commands::gateway_providers_stream_check,
+            // v18 D4：真实 SSE 流检查（双宿主；core providers::stream_probe）。
+            commands::gateway_providers_stream_probe,
+            // 波次八 P5 B7：供应商额度 / 余额 / 预算 / 告警 / 签到 / 预热（core providers_quota）。
+            commands::providers_balance_probe,
+            commands::providers_usage_probe,
+            commands::providers_budget_status,
+            commands::providers_models_refresh,
+            commands::providers_checkin,
+            commands::providers_warmup_now,
             // v17.2 V5 O6：「我的图标」库（core custom_icons.json；桌面专属，webui 不渲染入口）。
             commands::gateway_providers_custom_icons_list,
             commands::gateway_providers_custom_icons_upsert,
@@ -1194,6 +1266,21 @@ pub fn run() {
             commands::agent_plugins_add_marketplace,
             commands::agent_plugins_remove_marketplace,
             commands::agent_plugins_refresh_marketplaces,
+            // v18 · auth_center 跨 Agent 账号中心（与 server /api/accounts/* 与
+            // /api/upstream/accounts/* 路由同契约）。
+            commands::accounts_overview,
+            commands::accounts_login_start,
+            commands::accounts_login_poll,
+            commands::accounts_login_submit,
+            commands::accounts_login_cancel,
+            commands::accounts_collect,
+            commands::accounts_set_default,
+            commands::accounts_switch_app,
+            commands::accounts_relogin,
+            commands::accounts_remove_preview,
+            commands::accounts_remove,
+            commands::accounts_quota_refresh,
+            commands::accounts_open_terminal,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

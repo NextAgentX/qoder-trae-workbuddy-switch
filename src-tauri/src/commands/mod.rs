@@ -81,6 +81,10 @@ pub use policy_handlers::*;
 #[path = "providers.rs"]
 mod providers_handlers;
 pub use providers_handlers::*;
+// 波次八 P5 B7：供应商额度 / 余额 / 预算 / 告警 / 签到 / 预热（6 条命令）。
+#[path = "providers_quota.rs"]
+mod providers_quota_handlers;
+pub use providers_quota_handlers::*;
 #[path = "sessions.rs"]
 mod sessions_handlers;
 pub use sessions_handlers::*;
@@ -100,6 +104,20 @@ pub use webview_handlers::*;
 #[path = "upstream_accounts.rs"]
 mod upstream_accounts_handlers;
 pub use upstream_accounts_handlers::*;
+// Observer 外部配置（observers.json）管理面命令；校验 / reload 在 gateway observability。
+#[path = "observers.rs"]
+mod observers_handlers;
+pub use observers_handlers::*;
+// 自定义路由策略注册 / 列表 / 删除；校验与持久化在 gateway unified state。
+#[path = "routing.rs"]
+mod routing_handlers;
+pub use routing_handlers::*;
+// R6-4 · 本机 CLI 配置 opt-in 导入（只读 / 脱敏 / 失败降级；agy 红线阻断）。
+pub mod local_import;
+pub use local_import::*;
+// P6 · 供应商导入（cc-switch / Claude Code / Codex / Alma / 剪贴板 / 导入链接；只读、脱敏、不写授权账号）。
+pub mod providers_import;
+pub use providers_import::*;
 
 // ---- 共享 helper / 全局状态 / 测试模块（原 commands.rs 非命令 item，原样保留）----
 /// 解析 region 参数，缺省为 `cn`（保证旧行为）。
@@ -227,7 +245,7 @@ fn build_app_status(region: Region) -> AppStatus {
         Ok(auth) => (auth, None),
         Err(mismatch) => (None, Some(mismatch_json(&mismatch))),
     };
-    let current = auth.as_ref().and_then(|a| {
+    let current = auth.as_ref().map(|a| {
         let acct = a.get("account").cloned().unwrap_or_else(|| json!({}));
         // 展示字段先归一成「字符串或 null」再下发：认证文件里 `nickname` 可能是对象
         // （见 core `account::display_str` 的文档），裸透传会让前端整棵树崩掉
@@ -237,11 +255,11 @@ fn build_app_status(region: Region) -> AppStatus {
         // 读不到时若直接下发 null，界面就只能显示 uid（用户报障）。回落规则与
         // 「为什么账号库是同源的」全在 `account::current_nickname_for` 一处，
         // 这里**不要**自己再写一遍条件。
-        Some(json!({
+        json!({
             "uid": account::display_str(&acct, "uid"),
             "nickname": account::current_nickname_for(region, &acct),
             "email": account::display_str(&acct, "email"),
-        }))
+        })
     });
     AppStatus {
         running: process::is_workbuddy_running_for(region),

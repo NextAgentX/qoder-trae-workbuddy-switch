@@ -216,7 +216,7 @@ pub fn select_monitor_work_area(
     let mut best: Option<(u64, &MonitorInfo)> = None;
     for monitor in monitors {
         if let Some(area) = intersection_area(saved_work, monitor.work) {
-            if best.map_or(true, |(best_area, _)| area > best_area) {
+            if best.is_none_or(|(best_area, _)| area > best_area) {
                 best = Some((area, monitor));
             }
         }
@@ -444,7 +444,7 @@ fn write_saved(geometry: &SavedGeometry) {
 fn monitor_info_from_tauri(monitor: &Monitor) -> MonitorInfo {
     let work = monitor.work_area();
     MonitorInfo {
-        name: monitor.name().map(String::clone),
+        name: monitor.name().cloned(),
         work: WorkArea {
             x: work.position.x,
             y: work.position.y,
@@ -705,11 +705,10 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
         return;
     };
     // 隐藏态启动且保存为最大化：等窗口首次可见（show / focus / 尺寸事件）后再最大化。
-    if state.pending_maximize.load(Ordering::SeqCst) && window.is_visible().unwrap_or(false) {
-        if state.pending_maximize.swap(false, Ordering::SeqCst) {
+    if state.pending_maximize.load(Ordering::SeqCst) && window.is_visible().unwrap_or(false)
+        && state.pending_maximize.swap(false, Ordering::SeqCst) {
             let _ = window.maximize();
         }
-    }
     match event {
         WindowEvent::Resized(_) | WindowEvent::Moved(_) => track(window, state.inner()),
         WindowEvent::CloseRequested { .. } => flush_latest(state.inner()),
@@ -853,12 +852,12 @@ pub fn spawn_monitor_watch<R: Runtime>(app: AppHandle<R>) {
                 .current_monitor()
                 .ok()
                 .flatten()
-                .and_then(|monitor| monitor.name().map(String::clone));
+                .and_then(|monitor| monitor.name().cloned());
             let primary_name = window
                 .primary_monitor()
                 .ok()
                 .flatten()
-                .and_then(|monitor| monitor.name().map(String::clone));
+                .and_then(|monitor| monitor.name().cloned());
             let geometry = match (window.outer_position(), window.outer_size()) {
                 (Ok(position), Ok(size)) => SavedGeometry {
                     x: position.x,

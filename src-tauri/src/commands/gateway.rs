@@ -710,9 +710,25 @@ pub async fn unified_gateway_pool_overview() -> Value {
 /// （与 server 侧 `api_unified_gateway_logs` 同源，避免两宿主返回体分裂）。
 #[tauri::command]
 pub async fn get_unified_gateway_logs() -> Value {
-    tauri::async_runtime::spawn_blocking(|| buddy_switch_gateway::unified::admin::logs_payload())
+    tauri::async_runtime::spawn_blocking(buddy_switch_gateway::unified::admin::logs_payload)
         .await
         .unwrap_or_else(|_| json!({ "logs": [] }))
+}
+
+/// POST /api/unified-gateway/rests/clear —— 显式清除上游 / 供应商冷却错误（§5.4）。
+#[tauri::command]
+pub async fn clear_unified_gateway_rests(
+    source_id: Option<String>,
+    member: Option<String>,
+) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_gateway::unified::admin::clear_rests_payload(
+            source_id.as_deref(),
+            member.as_deref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "rests": {} }))
 }
 
 /// GET /api/unified-gateway/keys —— 统一密钥列表（**只出脱敏**，绝不含 hash/明文）。
@@ -743,7 +759,14 @@ pub async fn list_unified_api_keys() -> Value {
 /// `async` + `spawn_blocking`：本命令读 + 写密钥台账。**同步执行时它跑在 IPC 主线程
 /// 上**（同步命令默认 `Blocking`），而创建成功后前端还会连续调 list / usage-all /
 /// models 三条读命令 ⇒ 一串文件 IO 占住主线程，整窗卡死、任何地方点不动（issue #80）。
+/// Key 模型别名表（别名 → `{sourceId}/{model}` 或 `{sourceId}/*`）。
+/// 用单标识符类型别名，避免契约脚本按逗号切分泛型形参。
+pub type UnifiedApiKeyAliases = std::collections::BTreeMap<String, String>;
+/// Key 多窗口预算上限列表（单标识符别名，避免契约参数提取把 `BudgetWindowLimit` 误判为 Tauri 注入的 Window 参数）。
+pub type UnifiedApiKeyBudgetLimits = Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>;
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn create_unified_api_key(
     name: Option<String>,
     namespaces: Vec<String>,
@@ -752,14 +775,20 @@ pub async fn create_unified_api_key(
     client: Option<String>,
     model_plan: Option<String>,
     models: Vec<String>,
+    model_patterns: Option<Vec<String>>,
+    aliases: Option<UnifiedApiKeyAliases>,
+    budget_windows: Option<UnifiedApiKeyBudgetLimits>,
 ) -> Result<Value, String> {
     let name = name
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "未命名".to_string());
+    let model_patterns = model_patterns.unwrap_or_default();
+    let model_aliases = aliases.unwrap_or_default();
+    let budget_windows = budget_windows.unwrap_or_default();
     let state = unified_gateway::shared_state();
     tauri::async_runtime::spawn_blocking(move || {
-        let (record, plaintext) = state.keys.create_with_binding(
+        let (record, plaintext) = state.keys.create_with_binding_ext(
             name,
             namespaces,
             biz_namespace,
@@ -767,6 +796,9 @@ pub async fn create_unified_api_key(
             client,
             model_plan,
             models,
+            model_patterns,
+            model_aliases,
+            budget_windows,
         )?;
         Ok(json!({ "ok": true, "key": plaintext, "record": record.masked() }))
     })
@@ -783,12 +815,21 @@ pub async fn update_unified_api_key_client(
     client: Option<String>,
     model_plan: Option<String>,
     models: Vec<String>,
+    model_patterns: Option<Vec<String>>,
+    aliases: Option<UnifiedApiKeyAliases>,
 ) -> Result<Value, String> {
+    let model_patterns = model_patterns.unwrap_or_default();
+    let model_aliases = aliases.unwrap_or_default();
     let state = unified_gateway::shared_state();
     tauri::async_runtime::spawn_blocking(move || {
-        state
-            .keys
-            .update_client_binding(&id, client, model_plan, models)
+        state.keys.update_client_binding_ext(
+            &id,
+            client,
+            model_plan,
+            models,
+            model_patterns,
+            model_aliases,
+        )
     })
     .await
     .map_err(|error| format!("更新密钥客户端绑定失败: {error}"))?

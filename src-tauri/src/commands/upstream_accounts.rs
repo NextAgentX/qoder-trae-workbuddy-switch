@@ -30,6 +30,7 @@ pub async fn upstream_manual_add(
     credential: String,
     refresh_credential: Option<String>,
     note: Option<String>,
+    weight: Option<u32>,
 ) -> Result<Value, String> {
     let value = upstream_accounts::add(upstream_accounts::NewAccount {
         agent_id: &agent_id,
@@ -38,6 +39,7 @@ pub async fn upstream_manual_add(
         credential: &credential,
         refresh_credential: refresh_credential.as_deref(),
         note: note.as_deref(),
+        weight,
     })?;
     // 写后立即对账上游 2API 端口（新增账号起端口）。
     crate::dedicated_port::sync_after_mutation();
@@ -64,6 +66,42 @@ pub async fn upstream_account_delete(account_id: String) -> Result<Value, String
 pub async fn upstream_account_set_disabled(account_id: String, disabled: bool) -> Result<Value, String> {
     let value = upstream_accounts::set_enabled(&account_id, !disabled)?;
     // 写后立即对账（停用账号停端口、启用账号起端口）。
+    crate::dedicated_port::sync_after_mutation();
+    Ok(value)
+}
+
+/// 更新一条账号的路由权重（`weight` 为 `None` 清除；1..=100 生效）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn upstream_account_update_weight(
+    account_id: String,
+    weight: Option<u32>,
+) -> Result<Value, String> {
+    let value = upstream_accounts::update_weight(&account_id, weight)?;
+    // 写后立即对账（权重变更按既有账号变更模式同步端口）。
+    crate::dedicated_port::sync_after_mutation();
+    Ok(value)
+}
+
+/// 原子批量更新多条账号路由权重（`weight` 为 `None` 清除；1..=100 生效）。
+///
+/// 一次请求内全部校验通过才落盘；任一失败整体不改任何条目、不写盘。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn upstream_accounts_update_weights(
+    updates: Vec<Value>,
+) -> Result<Value, String> {
+    let parsed: Vec<(String, Option<u32>)> = updates
+        .iter()
+        .map(|entry| {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let weight = match entry.get("weight") {
+                Some(Value::Null) | None => None,
+                Some(value) => value.as_u64().map(|w| w.min(u32::MAX as u64) as u32),
+            };
+            (id, weight)
+        })
+        .collect();
+    let value = upstream_accounts::update_weights_batch(&parsed)?;
+    // 写后立即对账（权重变更按既有账号变更模式同步端口）。
     crate::dedicated_port::sync_after_mutation();
     Ok(value)
 }
@@ -142,6 +180,7 @@ pub async fn upstream_device_poll(
             credential: token.as_str(),
             refresh_credential: None,
             note: None,
+            weight: None,
         })?;
         // 设备码授权落库后立即对账上游 2API 端口。
         crate::dedicated_port::sync_after_mutation();
@@ -194,6 +233,9 @@ pub async fn upstream_gateway_status(agent_id: String) -> Result<Value, String> 
         "port": port,
         "addr": addr,
         "error": error,
+        "plannedEvidence": upstream_providers::planned_evidence(&meta.id),
+        "configEvidence": upstream_providers::config_evidence(&meta.id),
+        "alternative": upstream_providers::alternative_for(&meta.id),
         "baseUrl": adapter.as_ref().and_then(|a| a.base_url.clone()),
         "protocol": adapter.as_ref().map(|a| a.protocol.clone()),
         "models": adapter.map(|a| a.models).unwrap_or_default(),
@@ -203,4 +245,144 @@ pub async fn upstream_gateway_status(agent_id: String) -> Result<Value, String> 
         "checkin": meta.checkin,
         "checkinStatus": meta.checkin_status,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// v18 · auth_center 跨 Agent 账号中心（薄包装；与 server HTTP 路由同契约）。
+// core：`buddy_switch_core::modules::auth_center`；payload 一律 camelCase 键。
+// ---------------------------------------------------------------------------
+
+/// 账号总览（可选 agentId 过滤，只读）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_overview(agent_id: Option<String>) -> Result<Value, String> {
+    let payload = json!({ "agentId": agent_id });
+    buddy_switch_core::modules::auth_center::accounts_overview(payload)
+}
+
+/// 发起登录流。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_login_start(
+    agent_id: String,
+    method: String,
+    options: Option<Value>,
+) -> Result<Value, String> {
+    let payload = json!({
+        "agentId": agent_id,
+        "method": method,
+        "options": options,
+    });
+    buddy_switch_core::modules::auth_center::login_start(payload)
+}
+
+/// 轮询登录流（写后对账端口）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_login_poll(flow_id: String) -> Result<Value, String> {
+    let payload = json!({ "flowId": flow_id });
+    let value = buddy_switch_core::modules::auth_center::login_poll(payload)?;
+    crate::dedicated_port::sync_after_mutation();
+    Ok(value)
+}
+
+/// 提交验证码 / 回调 URL（写后对账端口）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_login_submit(
+    flow_id: String,
+    code_or_url: String,
+) -> Result<Value, String> {
+    let payload = json!({
+        "flowId": flow_id,
+        "codeOrUrl": code_or_url,
+    });
+    let value = buddy_switch_core::modules::auth_center::login_submit(payload)?;
+    crate::dedicated_port::sync_after_mutation();
+    Ok(value)
+}
+
+/// 取消登录流。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_login_cancel(flow_id: String) -> Result<Value, String> {
+    let payload = json!({ "flowId": flow_id });
+    buddy_switch_core::modules::auth_center::login_cancel(payload)
+}
+
+/// 收集账号（写后对账端口）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_collect(agent_id: String) -> Result<Value, String> {
+    let payload = json!({ "agentId": agent_id });
+    let value = buddy_switch_core::modules::auth_center::collect(payload)?;
+    crate::dedicated_port::sync_after_mutation();
+    Ok(value)
+}
+
+/// 设默认账号。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_set_default(
+    agent_id: String,
+    account_id: String,
+) -> Result<Value, String> {
+    let payload = json!({
+        "agentId": agent_id,
+        "accountId": account_id,
+    });
+    buddy_switch_core::modules::auth_center::set_default(payload)
+}
+
+/// 切换接入应用（写后对账端口）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_switch_app(
+    agent_id: String,
+    account_id: String,
+) -> Result<Value, String> {
+    let payload = json!({
+        "agentId": agent_id,
+        "accountId": account_id,
+    });
+    let value = buddy_switch_core::modules::auth_center::switch_app(payload)?;
+    crate::dedicated_port::sync_after_mutation();
+    Ok(value)
+}
+
+/// 重新登录。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_relogin(account_id: String) -> Result<Value, String> {
+    let payload = json!({ "accountId": account_id });
+    buddy_switch_core::modules::auth_center::relogin(payload)
+}
+
+/// 删除预览（只读）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_remove_preview(account_id: String) -> Result<Value, String> {
+    let payload = json!({ "accountId": account_id });
+    buddy_switch_core::modules::auth_center::remove_preview(payload)
+}
+
+/// 删除账号（写后对账端口）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_remove(account_id: String) -> Result<Value, String> {
+    let payload = json!({ "accountId": account_id });
+    let value = buddy_switch_core::modules::auth_center::remove(payload)?;
+    crate::dedicated_port::sync_after_mutation();
+    Ok(value)
+}
+
+/// 刷新额度。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_quota_refresh(
+    account_id: Option<String>,
+    agent_id: Option<String>,
+    all: Option<bool>,
+) -> Result<Value, String> {
+    let payload = json!({
+        "accountId": account_id,
+        "agentId": agent_id,
+        "all": all,
+    });
+    buddy_switch_core::modules::auth_center::quota_refresh(payload)
+}
+
+/// 打开终端。
+#[tauri::command(rename_all = "camelCase")]
+pub fn accounts_open_terminal(account_id: String) -> Result<Value, String> {
+    let payload = json!({ "accountId": account_id });
+    buddy_switch_core::modules::auth_center::open_terminal(payload)
 }

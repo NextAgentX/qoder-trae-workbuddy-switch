@@ -295,19 +295,43 @@ pub async fn gateway_providers_list(payload: Value) -> Result<Value, String> {
 #[tauri::command]
 pub async fn gateway_providers_save(payload: Value) -> Result<Value, String> {
     let result = buddy_switch_core::modules::providers::save(payload);
-    if result.is_ok() {
+    if let Ok(value) = &result {
         // A2：保存成功后热对账独立端口（新增 / 端口变更 / 启用 → 起停监听）。
         crate::dedicated_port::sync_after_mutation();
+        // 低 9：供应商配置保存后强制失效该供应商的模型目录缓存。
+        if let Some(id) = value.get("id").and_then(Value::as_str) {
+            buddy_switch_gateway::sources::provider::invalidate_models_cache(Some(id));
+        }
+        // DP-S2 单开关：启用/停用供应商自动同步到统一网关 `namespaces`。
+        if let Some(id) = value.get("id").and_then(Value::as_str) {
+            let enabled = value.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            buddy_switch_gateway::unified::config::sync_provider_namespace_after_change(id, enabled)
+                .await;
+        }
     }
     result
 }
 
 #[tauri::command]
 pub async fn gateway_providers_delete(payload: Value) -> Result<Value, String> {
+    let removed_id = payload
+        .get("provider")
+        .and_then(|provider| provider.get("id"))
+        .or_else(|| payload.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let result = buddy_switch_core::modules::providers::delete(payload);
-    if result.is_ok() {
+    if let Ok(value) = &result {
         // A2：删除成功后热对账（移除该 provider 的独立监听）。
         crate::dedicated_port::sync_after_mutation();
+        if value.get("ok").and_then(Value::as_bool).unwrap_or(false) && !removed_id.is_empty() {
+            buddy_switch_gateway::sources::provider::invalidate_models_cache(Some(&removed_id));
+            buddy_switch_gateway::unified::config::sync_provider_namespace_after_change(
+                &removed_id, false,
+            )
+            .await;
+        }
     }
     result
 }
@@ -316,6 +340,12 @@ pub async fn gateway_providers_delete(payload: Value) -> Result<Value, String> {
 pub async fn gateway_providers_test(payload: Value) -> Result<Value, String> {
     // A4-03：`providers::test` 内部起独立线程做阻塞 HTTP 探测并 `rx.recv()` 等待，
     // 直接在 async 命令里调用会卡住 tokio 工作线程；整体移入 spawn_blocking。
+    let provider_id = payload
+        .get("provider")
+        .and_then(|provider| provider.get("id"))
+        .or_else(|| payload.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let result = tauri::async_runtime::spawn_blocking(move || {
         buddy_switch_core::modules::providers::test(payload)
     })
@@ -326,6 +356,8 @@ pub async fn gateway_providers_test(payload: Value) -> Result<Value, String> {
             format!("供应商测试任务执行失败：{error}"),
         )
     })?;
+    // 低 9：测试（可能带着新配置）结束后强制失效目录缓存。
+    buddy_switch_gateway::sources::provider::invalidate_models_cache(provider_id.as_deref());
     result.map_err(|error| crate::error_envelope::legacy_err("provider.test_failed", error))
 }
 
@@ -381,6 +413,26 @@ pub async fn gateway_providers_stream_check(payload: Value) -> Result<Value, Str
         )
     })?;
     result.map_err(|error| crate::error_envelope::legacy_err("provider.stream_check_failed", error))
+}
+
+/// D4 真实 SSE 流检查（桌面 Tauri 命令；webui 同名 server handler 见
+/// `buddy-switch-server/src/api/providers.rs`，两端都调 `providers::stream_probe`）。
+///
+/// 与 O2 `gateway_providers_stream_check`（纯 GET 可达性）区分：本命令发最小流式 POST
+/// 并读取首个 `data:` 事件，验证鉴权 / 模型名 / SSE 通路。阻塞 HTTP 探测移入 spawn_blocking。
+#[tauri::command]
+pub async fn gateway_providers_stream_probe(payload: Value) -> Result<Value, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::providers::stream_probe(payload)
+    })
+    .await
+    .map_err(|error| {
+        crate::error_envelope::legacy_err(
+            "provider.stream_probe_failed",
+            format!("SSE 流检查任务执行失败：{error}"),
+        )
+    })?;
+    result.map_err(|error| crate::error_envelope::legacy_err("provider.stream_probe_failed", error))
 }
 
 /// O6 「我的图标」库列表（桌面 Tauri 命令；core 读 `custom_icons.json`）。
@@ -467,7 +519,7 @@ mod tests {
             let previous = std::env::var_os(BUDDY_SWITCH_HOME_ENV);
             std::env::set_var(BUDDY_SWITCH_HOME_ENV, &dir);
             // core 写盘走 `<home>/.buddy-switch/`，原子写不建父目录；预建避免种子写盘 os error 3。
-            std::fs::create_dir_all(&buddy_switch_core::modules::config::store_dir())
+            std::fs::create_dir_all(buddy_switch_core::modules::config::store_dir())
                 .expect("create isolated store dir");
             Self { dir, previous }
         }
@@ -499,6 +551,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn save_invalid_port_returns_coded_error_chain() {
         let _lock = crate::TEST_HOME_LOCK
             .lock()
@@ -518,6 +571,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn save_conflict_port_returns_coded_error_chain() {
         let _lock = crate::TEST_HOME_LOCK
             .lock()
@@ -538,6 +592,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn disable_existing_provider_command_path_does_not_panic() {
         let _lock = crate::TEST_HOME_LOCK
             .lock()
@@ -554,6 +609,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn delete_existing_and_missing_command_paths_do_not_panic() {
         let _lock = crate::TEST_HOME_LOCK
             .lock()

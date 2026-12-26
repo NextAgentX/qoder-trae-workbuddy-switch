@@ -511,6 +511,154 @@ pub async fn agent_sessions_delete(payload: Value) -> Result<Value, String> {
     .map_err(|error| format!("删除 Agent 会话失败: {error}"))?
 }
 
+/// 跨会话正文搜索（只读 v1，复用 core 解析器实时扫描；桌面/web 两端同契约）。
+/// 对齐参考 cc-switch `search_session_content`（commands/session_manager.rs:42-61）的最小子集；
+/// B2 起支持 requestId 取消、索引优先与 snippet.messageIndex（core 内实现）。
+#[tauri::command]
+pub async fn agent_sessions_search_content(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::search_content(payload)
+    })
+    .await
+    .map_err(|error| format!("搜索 Agent 会话正文失败: {error}"))?
+}
+
+// ── 工作流 B2：会话阅读器深度能力（图片 / 块全文 / 索引 / 批量删除 / 导出）────────
+
+/// 读取会话内联或本地图片，返回 `data:<mediaType>;base64,...`（core 做路径安全校验）。
+#[tauri::command]
+pub async fn agent_sessions_image(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::get_image(payload)
+    })
+    .await
+    .map_err(|error| format!("读取会话图片失败: {error}"))?
+}
+
+/// 按字符 offset/limit 读取消息块全文（超长块的 `full` ContentRef 按需回取）。
+#[tauri::command]
+pub async fn agent_sessions_block_content(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::block_content(payload)
+    })
+    .await
+    .map_err(|error| format!("读取块内容失败: {error}"))?
+}
+
+/// 后台构建 / 更新持久化全文索引，立即返回 syncing 状态。
+#[tauri::command]
+pub async fn agent_sessions_sync_index(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::sync_index(payload)
+    })
+    .await
+    .map_err(|error| format!("同步会话索引失败: {error}"))?
+}
+
+/// 查询全文索引构建状态。
+#[tauri::command]
+pub async fn agent_sessions_index_status(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::index_status(payload)
+    })
+    .await
+    .map_err(|error| format!("查询索引状态失败: {error}"))?
+}
+
+/// 清空全文索引（内存 + 磁盘 JSON）。
+#[tauri::command]
+pub async fn agent_sessions_clear_index(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::clear_index(payload)
+    })
+    .await
+    .map_err(|error| format!("清空会话索引失败: {error}"))?
+}
+
+/// 按 requestId 取消正在进行的正文搜索。
+#[tauri::command]
+pub async fn agent_sessions_cancel_content_search(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::cancel_content_search(payload)
+    })
+    .await
+    .map_err(|error| format!("取消搜索失败: {error}"))?
+}
+
+/// 批量删除会话（逐条复用单删安全逻辑，返回每条 outcome）。
+#[tauri::command]
+pub async fn agent_sessions_delete_many(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::delete_many(payload)
+    })
+    .await
+    .map_err(|error| format!("批量删除会话失败: {error}"))?
+}
+
+/// 桌面专属：弹出原生「另存为」对话框并把 Markdown 内容写入用户选择的路径。
+/// 取消对话框时返回 `{ saved: false }`（不报错）。依赖 `tauri-plugin-dialog`（已在 Cargo.toml + lib.rs 初始化）。
+#[tauri::command]
+pub async fn agent_sessions_export_markdown(
+    app: tauri::AppHandle,
+    payload: Value,
+) -> Result<Value, String> {
+    let default_name = payload
+        .get("defaultName")
+        .and_then(Value::as_str)
+        .unwrap_or("session.md")
+        .to_string();
+    let content = payload
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        use tauri_plugin_dialog::DialogExt;
+        let dialog = app_handle
+            .dialog()
+            .file()
+            .add_filter("Markdown", &["md"])
+            .set_file_name(&default_name);
+        let Some(file_path) = dialog.blocking_save_file() else {
+            return Ok(json!({ "saved": false }));
+        };
+        let path = file_path
+            .into_path()
+            .map_err(|error| format!("解析保存路径失败: {error}"))?;
+        std::fs::write(&path, content).map_err(|error| format!("写入 Markdown 失败: {error}"))?;
+        Ok(json!({
+            "saved": true,
+            "path": path.to_string_lossy().to_string(),
+        }))
+    })
+    .await
+    .map_err(|error| format!("导出 Markdown 任务失败: {error}"))?
+}
+
+// ── 工作流 B3：会话页偏好设置（首选终端，对齐 cc-switch preferredTerminal）────
+
+/// 读取会话页设置：`{}` → `{ preferredTerminal: "" | "wt" | "powershell" | "cmd" }`。
+#[tauri::command]
+pub async fn agent_sessions_settings_get(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::settings_get(payload)
+    })
+    .await
+    .map_err(|error| format!("读取会话设置失败: {error}"))?
+}
+
+/// 保存会话页设置：`{ settings: { preferredTerminal } }` → `{ saved: true }`；
+/// 非法取值由 core 以 `{ saved: false, error }` 返回（不报错、不写盘）。
+#[tauri::command]
+pub async fn agent_sessions_settings_save(payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::settings_save(payload)
+    })
+    .await
+    .map_err(|error| format!("保存会话设置失败: {error}"))?
+}
+
 // ── Agent 会话「在终端中续跑」（v17 V3）────────────────────────────────────
 //
 // 桌面专属能力：webui/demo 无本机终端，前端 wrapper（src/lib/api/agent-sessions.ts）
@@ -542,21 +690,59 @@ pub async fn agent_sessions_resume_terminal(payload: Value) -> Result<Value, Str
             .map(str::trim)
             .filter(|dir| !dir.is_empty())
             .map(std::path::PathBuf::from);
+        // B3：core 已合并 payload 显式值与已保存设置，这里只负责透传给 Windows 启动器。
+        let preferred = plan
+            .get("preferredTerminal")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         // 2) 启动本机终端（Windows 实现；其它平台显式 Err）。
-        launch_resume_terminal(&command, cwd.as_deref())
+        launch_resume_terminal(&command, cwd.as_deref(), &preferred)
     })
     .await
     .map_err(|error| format!("启动终端续跑失败: {error}"))?
 }
 
+/// 工作流 B：在系统文件管理器中显示会话源文件（对齐 cc-switch reveal_session_path）。
+/// 安全口径：仅接收 sourcePath；存在性校验后只打开其所在目录，不接受任意命令串。
+#[tauri::command]
+pub async fn agent_sessions_reveal_path(payload: Value) -> Result<Value, String> {
+    let source_path = payload
+        .get("sourcePath")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if source_path.is_empty() {
+        return Ok(json!({ "ok": false, "error": "缺少 sourcePath" }));
+    }
+    let path = std::path::Path::new(&source_path);
+    let target = if path.is_file() {
+        path.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    if !target.exists() {
+        return Ok(json!({ "ok": false, "error": "源路径不存在或已被删除" }));
+    }
+    super::reveal_dir(&target)?;
+    Ok(json!({ "ok": true }))
+}
+
 #[cfg(target_os = "windows")]
-fn launch_resume_terminal(command: &str, cwd: Option<&std::path::Path>) -> Result<Value, String> {
-    // 候选顺序：wt.exe → powershell.exe → cmd.exe；构造期按 exists 过滤，spawn 期再兜底。
+fn launch_resume_terminal(
+    command: &str,
+    cwd: Option<&std::path::Path>,
+    preferred: &str,
+) -> Result<Value, String> {
+    // 自动候选顺序：wt.exe → powershell.exe → cmd.exe；preferred 指定时把对应终端提到首位，
+    // 若该终端不存在则保持自动顺序兜底（构造期按 exists 过滤，spawn 期再逐个兜底）。
     let candidates = build_windows_terminal_candidates(
         command,
         cwd,
         &windows_terminal_exists,
         &std::path::Path::is_dir,
+        preferred,
     )?;
     let mut last_error = None;
     for launch in &candidates {
@@ -574,7 +760,11 @@ fn launch_resume_terminal(command: &str, cwd: Option<&std::path::Path>) -> Resul
 }
 
 #[cfg(not(target_os = "windows"))]
-fn launch_resume_terminal(_command: &str, _cwd: Option<&std::path::Path>) -> Result<Value, String> {
+fn launch_resume_terminal(
+    _command: &str,
+    _cwd: Option<&std::path::Path>,
+    _preferred: &str,
+) -> Result<Value, String> {
     // 本轮仅实现 Windows 终端拉起；macOS/Linux 后续轮再做，此处明确报错而非静默成功。
     Err("终端一键续跑本轮仅支持 Windows；请复制续跑命令后在终端粘贴运行。".to_string())
 }
@@ -587,6 +777,8 @@ struct WindowsTerminalLaunch {
     args: Vec<String>,
     cwd: Option<std::path::PathBuf>,
     terminal_name: &'static str,
+    /// 终端选择键：`wt` / `powershell` / `cmd`，用于按 preferredTerminal 排序。
+    key: &'static str,
 }
 
 #[cfg(target_os = "windows")]
@@ -639,19 +831,21 @@ fn build_windows_terminal_launch(
     exists: &dyn Fn(&str) -> bool,
     is_dir: &dyn Fn(&std::path::Path) -> bool,
 ) -> Result<WindowsTerminalLaunch, String> {
-    build_windows_terminal_candidates(command, cwd, exists, is_dir)?
+    build_windows_terminal_candidates(command, cwd, exists, is_dir, "")?
         .into_iter()
         .next()
         .ok_or_else(|| "未找到可用的 Windows 终端（wt/powershell/cmd）".to_string())
 }
 
-/// 构造按优先级排序的候选终端列表（wt → powershell → cmd），供 spawn 期兜底。
+/// 构造按优先级排序的候选终端列表（自动：wt → powershell → cmd；preferred 指定时提到首位），
+/// 供 spawn 期兜底。`preferred` 取值 `""`/`"wt"`/`"powershell"`/`"cmd"`。
 #[cfg(target_os = "windows")]
 fn build_windows_terminal_candidates(
     command: &str,
     cwd: Option<&std::path::Path>,
     exists: &dyn Fn(&str) -> bool,
     is_dir: &dyn Fn(&std::path::Path) -> bool,
+    preferred: &str,
 ) -> Result<Vec<WindowsTerminalLaunch>, String> {
     let command = command.trim();
     if command.is_empty() {
@@ -695,6 +889,7 @@ fn build_windows_terminal_candidates(
             args,
             cwd: cwd.clone(),
             terminal_name: "Windows Terminal",
+            key: "wt",
         });
     }
 
@@ -709,6 +904,7 @@ fn build_windows_terminal_candidates(
             ],
             cwd: cwd.clone(),
             terminal_name: "PowerShell",
+            key: "powershell",
         });
     }
 
@@ -718,11 +914,23 @@ fn build_windows_terminal_candidates(
             args: vec!["/K".to_string(), cmd_script],
             cwd,
             terminal_name: "cmd",
+            key: "cmd",
         });
     }
 
     if candidates.is_empty() {
         return Err("未找到可用的 Windows 终端（wt/powershell/cmd）".to_string());
+    }
+
+    // 首选终端：若指定且可用，稳定提到首位；指定终端不存在时保持自动顺序（回退兜底）。
+    let preferred = preferred.trim().to_lowercase();
+    if !preferred.is_empty() {
+        if let Some(pos) = candidates.iter().position(|candidate| candidate.key == preferred) {
+            if pos != 0 {
+                let chosen = candidates.remove(pos);
+                candidates.insert(0, chosen);
+            }
+        }
     }
     Ok(candidates)
 }
@@ -909,9 +1117,68 @@ mod tests {
             None,
             &always_exists,
             &existing_dir,
+            "",
         )
         .unwrap();
         let programs: Vec<&str> = candidates.iter().map(|c| c.program.as_str()).collect();
         assert_eq!(programs, vec!["wt.exe", "powershell.exe", "cmd.exe"]);
+    }
+
+    #[test]
+    fn preferred_powershell_moves_to_front() {
+        let candidates = build_windows_terminal_candidates(
+            "x",
+            None,
+            &always_exists,
+            &existing_dir,
+            "powershell",
+        )
+        .unwrap();
+        assert_eq!(candidates[0].key, "powershell");
+        assert_eq!(candidates[0].program, "powershell.exe");
+        // 其余候选仍保留，spawn 期可继续兜底。
+        assert_eq!(candidates.len(), 3);
+    }
+
+    #[test]
+    fn preferred_cmd_moves_to_front_even_when_wt_present() {
+        let candidates = build_windows_terminal_candidates(
+            "x",
+            None,
+            &always_exists,
+            &existing_dir,
+            "cmd",
+        )
+        .unwrap();
+        assert_eq!(candidates[0].key, "cmd");
+        assert_eq!(candidates[0].program, "cmd.exe");
+    }
+
+    #[test]
+    fn preferred_missing_terminal_falls_back_to_auto_order() {
+        // 仅 powershell 存在，但首选 wt：wt 不可用，保持自动顺序（powershell 首位）。
+        let candidates = build_windows_terminal_candidates(
+            "x",
+            None,
+            &only_powershell,
+            &existing_dir,
+            "wt",
+        )
+        .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].key, "powershell");
+    }
+
+    #[test]
+    fn preferred_unknown_value_ignored() {
+        let candidates = build_windows_terminal_candidates(
+            "x",
+            None,
+            &always_exists,
+            &existing_dir,
+            "wezterm",
+        )
+        .unwrap();
+        assert_eq!(candidates[0].key, "wt");
     }
 }

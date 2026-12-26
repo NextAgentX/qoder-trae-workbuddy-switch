@@ -428,6 +428,8 @@ pub fn save_v4_policies(policies: Value) -> Result<Value, String> {
     // A4-06：保存失败带稳定码 `policy.save_failed`（get_v4_policies 为 infallible 读取，无 Err 分支）。
     let saved = buddy_switch_core::modules::v4_policies::save_v4_policies(&policies)
         .map_err(|error| crate::error_envelope::legacy_err("policy.save_failed", error))?;
+    // 隐私遮罩开关 / 模式 / 自定义规则保存后立即热同步网关中间件链。
+    buddy_switch_gateway::privacy_mask::ensure_installed();
     Ok(json!({ "ok": true, "policies": saved }))
 }
 
@@ -512,6 +514,7 @@ const FX_RETRY_BACKOFF_MS: u64 = 200;
 /// - `BUDDY_SWITCH_FX_API_BASE` 存在 → 第一源改为 `{base}/v6/latest/{base}`（保留第五轮兼容）；
 /// - `BUDDY_SWITCH_FX_BACKUP_BASE` 存在 → 第二源改为 `{base}/latest?from={base}`。
 /// 覆盖只改 URL，`source_id` 保持默认（成功时写入 `finance.fxSource`）。
+#[allow(clippy::doc_lazy_continuation)]
 fn build_fx_sources(base: &str) -> Vec<(String, String)> {
     let mut sources: Vec<(String, String)> =
         buddy_switch_core::modules::v4_policies::FX_SOURCE_SPECS
@@ -704,8 +707,10 @@ pub async fn probe_start(
 /// 同步执行等于周期性占住 IPC 主线程（Linux 上即 GTK / WebKitGTK 事件循环
 /// 所在线程）—— issue #48 / #80 同根因类。
 #[tauri::command]
+#[allow(clippy::redundant_closure)]
 pub async fn probe_status(scope: String) -> Result<Value, String> {
     resolve_scope_param(Some(&scope))?;
+    // 源码契约测试按 `model_probe::status()` 文本扫描宿主接线，保留显式闭包。
     tauri::async_runtime::spawn_blocking(|| buddy_switch_gateway::model_probe::status())
         .await
         .map_err(|error| format!("读取探测状态失败: {error}"))
@@ -713,6 +718,7 @@ pub async fn probe_status(scope: String) -> Result<Value, String> {
 
 /// POST /api/gateway/probe/cancel —— 请求取消（逐格检查；已探到的格保留）。
 #[tauri::command]
+#[allow(clippy::redundant_closure)]
 pub async fn probe_cancel(scope: String) -> Result<Value, String> {
     resolve_scope_param(Some(&scope))?;
     tauri::async_runtime::spawn_blocking(|| buddy_switch_gateway::model_probe::cancel())
@@ -942,6 +948,7 @@ mod tests {
 
     /// 第六轮§1（tauri）：多源回退 + 每源 3 次尝试 + 重试分类 + 来源字段写出，5 场景。
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn fx_refresh_multi_source_retry_fallback_contract() {
         let (_lock, _home) = isolated_home("fx-multi");
         use std::sync::atomic::Ordering;

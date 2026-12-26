@@ -331,3 +331,67 @@ pub async fn get_quota_forecast(payload: Option<Value>) -> Result<Value, String>
 pub async fn get_quality_ledger(payload: Option<Value>) -> Result<Value, String> {
     buddy_switch_core::modules::usage_stats::quality_ledger(payload.unwrap_or(Value::Null))
 }
+
+/// 单条请求明细（对齐 cc-switch `get_request_detail`，commands/usage.rs）。
+///
+/// 入参 `{ requestId: string }`（snake_case `request_id` 兜底）；
+/// 返回 `{ found: bool, record: RequestLog | null }`，未命中时 `found=false`、
+/// `record=null`（诚实空态，不报错、不造记录）。
+#[tauri::command]
+pub async fn usage_stats_request_detail(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::request_detail(payload)
+}
+
+/// 删除一条用户自定义模型定价（cc-switch delete_model_pricing）。
+#[tauri::command]
+pub async fn usage_stats_delete_pricing(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::delete_pricing(payload)
+}
+
+/// 读取 models.dev 同步配置（自动同步 / 常用模型 / 选中与排除 key / 最近状态）。
+#[tauri::command]
+pub async fn usage_stats_models_dev_config(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::models_dev_config_get(payload)
+}
+
+/// 保存 models.dev 同步配置。
+#[tauri::command]
+pub async fn usage_stats_save_models_dev_config(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::save_models_dev_config(payload)
+}
+
+/// 回写一次 models.dev 同步结果（最近时间 / 错误）。
+#[tauri::command]
+pub async fn usage_stats_record_models_dev_sync_result(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::record_models_dev_sync_result(payload)
+}
+
+/// 拉取 models.dev 在线目录（模型选择器）。
+#[tauri::command]
+pub async fn usage_stats_models_dev_catalog(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::models_dev_catalog(payload).await
+}
+
+/// 获取 USD 基准汇率（open.er-api.com，失败回退 floatrates.com）。
+#[tauri::command]
+pub async fn usage_stats_fetch_exchange_rates(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::fetch_exchange_rates(payload).await
+}
+
+/// 重建 Codex 用量：清空 codex 记录后重新扫描会话目录。
+#[tauri::command]
+pub async fn usage_stats_rebuild_codex(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::rebuild_codex(payload)
+}
+
+/// 读取用量页偏好设置（A2：usageDisplay / 刷新间隔 / 会话自动同步）。
+#[tauri::command]
+pub async fn usage_stats_settings_get(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::settings_get(payload)
+}
+
+/// 保存用量页偏好设置（部分字段合并；usageDisplay 整体替换）。
+#[tauri::command]
+pub async fn usage_stats_settings_save(payload: Value) -> Result<Value, String> {
+    buddy_switch_core::modules::usage_stats::settings_save(payload)
+}
