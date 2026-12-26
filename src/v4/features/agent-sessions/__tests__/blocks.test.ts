@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentSessionMessage } from "@/lib/api/agent-sessions";
 import {
+  formatSessionUsage,
   messageMetaLine,
   normalizeBlock,
   normalizeMessage,
   normalizeMessages,
   roleLabel,
   summarizeInput,
+  summarizeSessionUsage,
 } from "../blocks";
 
 describe("agent-sessions blocks", () => {
@@ -54,9 +56,18 @@ describe("agent-sessions blocks", () => {
     expect(result.text).toBe("输出");
     expect(result.isError).toBe(true);
 
-    const unknown = normalizeBlock({ type: "image", text: "[image]" });
+    // B2：image 块是一等公民（结构化 ImageRef），不再降级为 other。
+    const image = normalizeBlock({
+      type: "image",
+      image: { source: { kind: "local_file", path: "C:/tmp/a.png" }, mediaType: "image/png", size: 123 },
+    });
+    expect(image.kind).toBe("image");
+    expect(image.image?.source.kind).toBe("local_file");
+
+    // 真正未知的类型仍降级为 other 并保留文本。
+    const unknown = normalizeBlock({ type: "future_block", text: "[future]" });
     expect(unknown.kind).toBe("other");
-    expect(unknown.text).toBe("[image]");
+    expect(unknown.text).toBe("[future]");
   });
 
   it("summarizeInput 字符串原样、对象 JSON 化、null 为空", () => {
@@ -121,5 +132,44 @@ describe("agent-sessions blocks", () => {
       }),
     ).toBe("模型 claude-x · 输入 10 / 输出 5");
     expect(messageMetaLine({ role: "user", text: "", blocks: [] })).toBe("");
+  });
+
+  it("summarizeSessionUsage 跨消息真实求和（含缓存 token），无上报时 hasUsage=false", () => {
+    const messages = normalizeMessages([
+      {
+        role: "assistant",
+        blocks: [{ type: "text", text: "a" }],
+        meta: { tokens: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 5 } },
+      },
+      {
+        role: "assistant",
+        blocks: [{ type: "text", text: "b" }],
+        meta: { tokens: { inputTokens: 30, outputTokens: 7, cacheWriteTokens: 2 } },
+      },
+      { role: "user", content: "无 usage" },
+    ]);
+    const summary = summarizeSessionUsage(messages);
+    expect(summary.hasUsage).toBe(true);
+    expect(summary.measuredMessages).toBe(2);
+    expect(summary.inputTokens).toBe(130);
+    expect(summary.outputTokens).toBe(27);
+    expect(summary.cacheReadTokens).toBe(5);
+    expect(summary.cacheWriteTokens).toBe(2);
+    expect(formatSessionUsage(summary)).toContain("输入 130");
+    expect(formatSessionUsage(summary)).toContain("输出 27");
+    expect(formatSessionUsage(summary)).toContain("缓存读 5");
+  });
+
+  it("summarizeSessionUsage 兼容 input/output 别名；全缺时不伪造零用量", () => {
+    const messages = normalizeMessages([
+      { role: "assistant", blocks: [{ type: "text", text: "a" }], meta: { tokens: { input: 10, output: 3 } } },
+    ]);
+    const summary = summarizeSessionUsage(messages);
+    expect(summary.inputTokens).toBe(10);
+    expect(summary.outputTokens).toBe(3);
+
+    const empty = summarizeSessionUsage(normalizeMessages([{ role: "user", content: "x" }]));
+    expect(empty.hasUsage).toBe(false);
+    expect(formatSessionUsage(empty)).toBeNull();
   });
 });

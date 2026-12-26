@@ -1,0 +1,221 @@
+/*
+ * v20 W3 · Agent 会话页交互深化（仅作用于 src/v4/features/agent-sessions/**）。
+ * 共享 token / 全局类（.v20-skeleton / .v20-num / .mono / .btn.danger / 全局 :focus-visible）
+ * 由 src/v4/v4-extra.css 提供，本文件只补本 feature 的布局与状态样式。
+ * 桌面控制台口径：Web WCAG 2.2 24×24 CSS px 热区，不照搬移动端 safe-area / 44pt。
+ */
+
+/* 长标题 / 路径 / 长 ID 可换行，不撑破卡片与抽屉（不对普通 prose 用 word-break: break-all）。 */
+#v4-app .as-wrap {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* 会话列表行：hover 与 :focus-visible 等价高亮；选中态除颜色外还有 aria-current + 勾选图标。 */
+#v4-app .as-session-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--foreground);
+  text-align: left;
+  transition:
+    background-color var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    border-color var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    transform var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1));
+}
+#v4-app .as-session-row:hover,
+#v4-app .as-session-row:focus-visible {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, var(--card-2));
+}
+#v4-app .as-session-row[data-active="true"] {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, var(--card-2));
+}
+#v4-app .as-session-row[data-active="true"]:hover,
+#v4-app .as-session-row[data-active="true"]:focus-visible {
+  background: color-mix(in oklch, var(--primary) 14%, var(--card-2));
+}
+#v4-app .as-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+#v4-app .as-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.6px;
+  font-weight: 650;
+}
+#v4-app .as-row-time {
+  flex: 0 0 auto;
+  color: var(--muted-fg);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+#v4-app .as-row-active-mark {
+  flex: 0 0 auto;
+  color: var(--primary);
+}
+#v4-app .as-row-project {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#v4-app .as-row-meta {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* 列表 / 消息滚动区：aria-busy 由组件挂在容器上，骨架保持稳定高度避免闪烁 / CLS。 */
+#v4-app .as-list-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(100vh - 300px);
+  min-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+#v4-app .as-messages-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: calc(100vh - 280px);
+  min-height: 300px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+#v4-app .as-list-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 2px;
+}
+#v4-app .as-skeleton-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-2);
+}
+#v4-app .as-messages-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 4px;
+}
+
+/* 详情标题 / 路径：允许换行，长 token 不撑破右栏。 */
+#v4-app .as-detail-title {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+#v4-app .as-detail-path {
+  margin-top: 6px;
+  max-width: 100%;
+}
+#v4-app .as-detail-meta-project {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 删除确认抽屉：会话名 / 项目 / 路径信息网格 + 危险影响提示。 */
+#v4-app .as-delete-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+#v4-app .as-delete-row {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 8px;
+  align-items: start;
+  font-size: 12.3px;
+  line-height: 1.55;
+}
+#v4-app .as-delete-label {
+  color: var(--muted-fg);
+}
+#v4-app .as-delete-value {
+  min-width: 0;
+}
+#v4-app .as-delete-impact {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklch, var(--destructive) 45%, var(--border));
+  background: color-mix(in oklch, var(--destructive) 10%, transparent);
+  color: var(--foreground);
+  font-size: 12.3px;
+  line-height: 1.6;
+  margin-bottom: 8px;
+}
+#v4-app .as-delete-impact svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--destructive);
+}
+#v4-app .as-delete-sidecar {
+  margin-bottom: 6px;
+  line-height: 1.6;
+}
+#v4-app .as-delete-permanent {
+  color: var(--muted-fg);
+  line-height: 1.6;
+}
+#v4-app .as-delete-error {
+  margin-top: 10px;
+}
+
+/* 720 窄屏：两栏改堆叠、min-width 归零、滚动区限高，长 token 换行，不横向溢出。 */
+@media (max-width: 760px) {
+  #v4-app .as-list-pane,
+  #v4-app .as-detail-pane {
+    flex-basis: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+  #v4-app .as-list-scroll {
+    max-height: 46vh;
+    min-height: 160px;
+  }
+  #v4-app .as-messages-scroll {
+    max-height: 52vh;
+    min-height: 220px;
+  }
+  #v4-app .as-delete-row {
+    grid-template-columns: 72px 1fr;
+  }
+}
+
+/* 详情区入场：挂载时轻量淡入上浮（仅 transform/opacity，时长 --dur-2）。 */
+@keyframes as-pane-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+#v4-app .as-detail-pane {
+  animation: as-pane-enter var(--dur-2, 180ms) var(--ease-out, cubic-bezier(.22, 1, .36, 1));
+}

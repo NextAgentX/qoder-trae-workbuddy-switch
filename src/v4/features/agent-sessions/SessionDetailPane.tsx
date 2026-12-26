@@ -1,7 +1,9 @@
 // 「Agent 会话」tab —— 右侧消息阅读区：会话元信息、导出/复制/删除操作、删除确认、消息列表。
 // 从 AgentSessionsTab.tsx 纯搬移；操作回调与消息数据由容器传入。
 
-import { Chip, EmptyState, Icon } from "../../ui";
+import { useMemo } from "react";
+
+import { Chip, EmptyState, Icon, V4Drawer } from "../../ui";
 import {
   basenameOfPath,
   resumeCommandFor,
@@ -11,9 +13,10 @@ import {
   providerLabel,
   deleteRestrictionReason,
   isDeleteRestricted,
+  deleteConfirmationCopy,
 } from "./format";
 import type { AgentSessionMeta, AgentSessionProviderInfo } from "@/lib/api/agent-sessions";
-import type { NormalizedMessage } from "./blocks";
+import { formatSessionUsage, summarizeSessionUsage, type NormalizedMessage } from "./blocks";
 import { MessageRow } from "./SessionMessageBlocks";
 
 export interface SessionDetailPaneProps {
@@ -22,8 +25,12 @@ export interface SessionDetailPaneProps {
   messages: NormalizedMessage[];
   messagesLoading: boolean;
   messagesError: string | null;
+  /** 删除确认抽屉是否打开（v20 W3：由内联二次确认改为 V4Drawer）。 */
   confirmDelete: boolean;
+  /** 删除请求在途：确认按钮禁用 + 文案切换，抽屉关闭被守卫。 */
   deleting: boolean;
+  /** 删除失败的持久内联错误（抽屉内 role=alert，可重试）。 */
+  deleteError: string | null;
   copying: boolean;
   onExport: () => void;
   onCopyResume: () => void;
@@ -32,7 +39,10 @@ export interface SessionDetailPaneProps {
   resumeTerminalError: string | null;
   desktopAvailable: boolean;
   onCopyProjectDir: () => void;
-  onDelete: () => void;
+  /** 点击「删除」打开确认抽屉（不调用 API）。 */
+  onRequestDelete: () => void;
+  /** 抽屉内「确认删除」：真正调用删除 API（容器内有单飞 / 竞态保护）。 */
+  onConfirmDelete: () => void;
   onCancelDelete: () => void;
   onRetryMessages: () => void;
 }
@@ -45,6 +55,7 @@ export function SessionDetailPane({
   messagesError,
   confirmDelete,
   deleting,
+  deleteError,
   copying,
   onExport,
   onCopyResume,
@@ -53,15 +64,20 @@ export function SessionDetailPane({
   resumeTerminalError,
   desktopAvailable,
   onCopyProjectDir,
-  onDelete,
+  onRequestDelete,
+  onConfirmDelete,
   onCancelDelete,
   onRetryMessages,
 }: SessionDetailPaneProps) {
   const resumeCmd = selected ? resumeCommandFor(selected) : null;
   const resumeable = resumeCmd !== null;
+  // 会话级 token 用量：仅汇总已加载消息里真实上报的 meta.tokens；无上报时为 null（诚实空态）。
+  const usageSummary = useMemo(() => summarizeSessionUsage(messages), [messages]);
+  const usageLine = formatSessionUsage(usageSummary);
+  const deleteCopy = selected ? deleteConfirmationCopy(selected.providerId, selected.sourcePath) : null;
   return (
     <section
-      className="card"
+      className="card as-detail-pane"
       style={{ flex: "2 1 440px", minWidth: 320, display: "flex", flexDirection: "column" }}
     >
       {!selected ? (
@@ -76,16 +92,7 @@ export function SessionDetailPane({
         <>
           <div className="card-head" style={{ flexWrap: "wrap", gap: 8 }}>
             <div style={{ minWidth: 0, flex: "1 1 260px" }}>
-              <h3
-                style={{
-                  margin: 0,
-                  fontSize: 14,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-                title={selected.title || selected.sessionId}
-              >
+              <h3 className="as-detail-title as-wrap" title={selected.title || selected.sessionId}>
                 {selected.title || selected.sessionId}
               </h3>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", marginTop: 6 }}>
@@ -106,7 +113,11 @@ export function SessionDetailPane({
                   </span>
                 ) : null}
                 {selected.projectDir ? (
-                  <span className="tiny" title={selected.projectDir} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                  <span
+                    className="tiny as-detail-meta-project"
+                    title={selected.projectDir}
+                    style={{ display: "inline-flex", gap: 4, alignItems: "center" }}
+                  >
                     <Icon name="file" size={11} />
                     {basenameOfPath(selected.projectDir)}
                   </span>
@@ -117,20 +128,33 @@ export function SessionDetailPane({
                   </span>
                 ) : null}
                 {typeof selected.messageCount === "number" ? (
-                  <span className="tiny">{selected.messageCount} 条消息</span>
+                  <span className="tiny v20-num">{selected.messageCount} 条消息</span>
                 ) : null}
                 {typeof selected.sizeBytes === "number" && selected.sizeBytes > 0 ? (
-                  <span className="tiny" data-role="agent-session-size" title="主会话文件大小">
+                  <span className="tiny v20-num" data-role="agent-session-size" title="主会话文件大小">
                     {formatBytes(selected.sizeBytes)}
                   </span>
                 ) : null}
               </div>
+              {usageLine ? (
+                <div
+                  className="tiny v20-num"
+                  data-role="agent-session-usage"
+                  title="由已加载消息的 meta.tokens 汇总；费用需定价表，本页不计算金额"
+                  style={{ marginTop: 6, color: "var(--muted-fg)" }}
+                >
+                  {usageLine}
+                </div>
+              ) : !messagesLoading && !selected.indexOnly ? (
+                <div className="tiny" data-role="agent-session-usage-empty" style={{ marginTop: 6, color: "var(--muted-fg)", opacity: 0.85 }}>
+                  本会话未上报 token 用量（该客户端解析器未提取 usage）；不做估算。
+                </div>
+              ) : null}
               {selected.sourcePath ? (
                 <div
-                  className="tiny mono"
+                  className="tiny mono as-wrap as-detail-path"
                   data-role="agent-session-source-path"
                   title={selected.sourcePath}
-                  style={{ marginTop: 6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}
                 >
                   {selected.sourcePath}
                 </div>
@@ -138,32 +162,10 @@ export function SessionDetailPane({
               <ContinuityAnchor selected={selected} />
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              {confirmDelete ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn sm danger"
-                    disabled={deleting}
-                    onClick={() => void onDelete()}
-                  >
-                    <Icon name="trash" size={12} />
-                    {deleting ? "删除中…" : "确认删除"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    disabled={deleting}
-                    onClick={onCancelDelete}
-                  >
-                    取消
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    data-act="export-agent-session-md"
+              <button
+                type="button"
+                className="btn sm"
+                data-act="export-agent-session-md"
                     onClick={onExport}
                     title="前端生成 Markdown（模型 / 时间 / 工具摘要）并下载"
                   >
@@ -239,37 +241,33 @@ export function SessionDetailPane({
                       客户端内续跑
                     </span>
                   )}
-                  {isDeleteRestricted(selected.providerId) ? (
-                    <span
-                      className="chip outline"
-                      title={deleteRestrictionReason(selected.providerId) ?? undefined}
-                      style={{ cursor: "default" }}
-                    >
-                      客户端内删除
-                    </span>
-                  ) : (
-                    <button type="button" className="btn sm danger" onClick={onDelete} title="删除该会话文件">
-                      <Icon name="trash" size={12} />
-                      删除
-                    </button>
-                  )}
-                </>
+              {isDeleteRestricted(selected.providerId) ? (
+                <span
+                  className="chip outline"
+                  title={deleteRestrictionReason(selected.providerId) ?? undefined}
+                  style={{ cursor: "default" }}
+                >
+                  客户端内删除
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn sm danger"
+                  data-act="request-delete-agent-session"
+                  onClick={onRequestDelete}
+                  title="删除该会话文件（需在确认抽屉中二次确认）"
+                >
+                  <Icon name="trash" size={12} />
+                  删除
+                </button>
               )}
             </div>
           </div>
 
           <div style={{ padding: "0 14px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
-            {confirmDelete ? (
-              <div className="notice warn">
-                将删除本机会话文件
-                <code className="code-inline" style={{ margin: "0 4px" }}>
-                  {selected.sourcePath}
-                </code>
-                ，此操作不可恢复。
-              </div>
-            ) : null}
-
             <div
+              className="as-messages-scroll"
+              aria-busy={messagesLoading}
               style={{
                 display: "flex",
                 flexDirection: "column",
@@ -293,8 +291,12 @@ export function SessionDetailPane({
                   ) : null}
                 </div>
               ) : messagesLoading ? (
-                <div className="tiny" style={{ padding: "24px 4px", textAlign: "center" }}>
-                  正在读取会话消息…
+                <div className="as-messages-skeleton" role="status" aria-label="正在读取会话消息">
+                  <div className="v20-skeleton" style={{ height: 14, width: "72%" }} />
+                  <div className="v20-skeleton" style={{ height: 12, width: "92%" }} />
+                  <div className="v20-skeleton" style={{ height: 12, width: "84%" }} />
+                  <div className="v20-skeleton" style={{ height: 14, width: "60%" }} />
+                  <div className="v20-skeleton" style={{ height: 12, width: "88%" }} />
                 </div>
               ) : messagesError ? (
                 <div className="notice warn">
@@ -314,6 +316,89 @@ export function SessionDetailPane({
               )}
             </div>
           </div>
+
+          {/* v20 W3：删除确认抽屉（焦点陷阱 / Esc / 关闭还焦 / 滚动锁由 V4Drawer 统一提供）。 */}
+          {confirmDelete && selected ? (
+            <V4Drawer
+              title="删除会话"
+              data-role="agent-session-delete-drawer"
+              closeDisabled={deleting}
+              busy={deleting}
+              onClose={() => {
+                // 删除在途时禁止 Esc / 遮罩 / 关闭按钮关闭，避免请求悬空与状态不一致。
+                if (!deleting) onCancelDelete();
+              }}
+              footer={
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={onCancelDelete}
+                    disabled={deleting}
+                    data-act="cancel-delete-agent-session"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    data-act="confirm-delete-agent-session"
+                    onClick={() => void onConfirmDelete()}
+                    disabled={deleting}
+                    aria-busy={deleting}
+                  >
+                    <Icon name="trash" size={12} />
+                    {deleting ? "删除中…" : "确认删除"}
+                  </button>
+                </>
+              }
+            >
+              <div className="as-delete-info">
+                <div className="as-delete-row">
+                  <span className="as-delete-label">会话名称</span>
+                  <span className="as-delete-value as-wrap" data-role="agent-session-delete-name">
+                    {selected.title || selected.sessionId}
+                  </span>
+                </div>
+                <div className="as-delete-row">
+                  <span className="as-delete-label">所属项目</span>
+                  <span className="as-delete-value as-wrap" data-role="agent-session-delete-project">
+                    {selected.projectDir || "未记录项目目录（仅会话文件路径）"}
+                  </span>
+                </div>
+                <div className="as-delete-row">
+                  <span className="as-delete-label">会话文件路径</span>
+                  <span className="as-delete-value mono as-wrap" data-role="agent-session-delete-path">
+                    {selected.sourcePath || selected.sessionId}
+                  </span>
+                </div>
+              </div>
+
+              <div className="as-delete-impact" role="note">
+                <Icon name="warn" size={14} />
+                <span>将同时删除本地会话文件，不可恢复。</span>
+              </div>
+
+              {deleteCopy?.sidecarNote ? (
+                <div className="tiny as-delete-sidecar" data-role="agent-session-delete-sidecar">
+                  {deleteCopy.sidecarNote}
+                </div>
+              ) : null}
+              {deleteCopy?.permanentNote ? (
+                <div className="tiny as-delete-permanent">{deleteCopy.permanentNote}</div>
+              ) : null}
+
+              {deleteError ? (
+                <div className="notice warn as-delete-error" role="alert" data-role="agent-session-delete-error">
+                  <b>删除失败</b>
+                  <div style={{ margin: "6px 0 0" }}>{deleteError}</div>
+                  <div className="tiny" style={{ marginTop: 6 }}>
+                    可点击「确认删除」重试；若文件被占用，请先关闭对应 Agent 客户端后再试。
+                  </div>
+                </div>
+              ) : null}
+            </V4Drawer>
+          ) : null}
         </>
       )}
     </section>

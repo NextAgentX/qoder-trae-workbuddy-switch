@@ -4,6 +4,7 @@ import { agentSessionProviderLabel } from "../../shared/agent-registry";
 import {
   basenameOfPath,
   buildResumeCommand,
+  deleteConfirmationCopy,
   deleteRestrictionReason,
   formatBytes,
   formatDateTime,
@@ -159,5 +160,32 @@ describe("agent-sessions format", () => {
     expect(formatBytes(null)).toBe("");
     expect(formatBytes(-1)).toBe("");
     expect(formatBytes(Number.NaN)).toBe("");
+  });
+
+  it("deleteConfirmationCopy：claude 说明同名附属目录，codex 说明客户端残留，默认通用", () => {
+    const claude = deleteConfirmationCopy(
+      "claude",
+      "C:\\Users\\demo\\.claude\\projects\\D--x\\sess-1.jsonl",
+    );
+    expect(claude.title).toContain("附属目录");
+    expect(claude.fileNote).toContain("sess-1.jsonl");
+    expect(claude.sidecarNote).toContain("tool-results");
+    expect(claude.permanentNote).toContain("无法撤销");
+
+    const codex = deleteConfirmationCopy("codex", "/home/demo/.codex/sessions/rollout.jsonl");
+    expect(codex.title).toContain("Codex");
+    expect(codex.sidecarNote).toBeNull();
+    expect(codex.permanentNote).toContain("任务列表");
+
+    const kimi = deleteConfirmationCopy("kimi", "/x/wire.jsonl");
+    expect(kimi.sidecarNote).toContain("会话目录");
+
+    const generic = deleteConfirmationCopy("pi", "/x/session.jsonl");
+    expect(generic.sidecarNote).toBeNull();
+    expect(generic.title).toContain("永久删除");
+
+    // 缺路径时不崩，文件名回退通用文案
+    const noPath = deleteConfirmationCopy("claude", null);
+    expect(noPath.fileNote).toContain("该会话文件");
   });
 });

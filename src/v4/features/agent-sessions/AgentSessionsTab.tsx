@@ -10,19 +10,23 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { deleteAgentSession, getAgentSessionMessages, listAgentSessions, resumeAgentSessionInTerminal } from "@/lib/api/agent-sessions";
+import { deleteAgentSession, getAgentSessionMessages, listAgentSessions, resumeAgentSessionInTerminal, searchAgentSessionsContent } from "@/lib/api/agent-sessions";
 import { isDesktop } from "@/lib/api/client/env";
 import type {
   AgentProjectGroup,
+  AgentSessionContentHit,
+  AgentSessionContentSearchPayload,
   AgentSessionMeta,
   AgentSessionProviderInfo,
 } from "@/lib/api/agent-sessions";
 import { ALL_PROVIDERS, buildProviderCounts, filterSessions, groupSessionsByProvider } from "./filter";
 import { resumeCommandFor, providerLabel } from "./format";
 import { normalizeMessages, type NormalizedMessage } from "./blocks";
+import { buildContentSearchRequest, findSessionForHit } from "./content-search";
 import { buildSessionMarkdown, downloadMarkdownFile, markdownFileName } from "./markdown";
 import { SessionListPane, sessionKey } from "./SessionListPane";
 import { SessionDetailPane } from "./SessionDetailPane";
+import "./agent-sessions.css";
 
 export interface AgentSessionsTabProps {
   /** 列表加载完成后上报会话总数，供外层「Agent 会话」tab 徽标使用（原型 v12SessionTabs）。 */
@@ -50,13 +54,32 @@ export function AgentSessionsTab({ onCountChange }: AgentSessionsTabProps = {}) 
   const [messagesError, setMessagesError] = useState<string | null>(null);
   const [msgReloadKey, setMsgReloadKey] = useState(0);
 
+  // v20 W3：删除确认改为 V4Drawer 抽屉；confirmDelete 表示抽屉打开，deleting 为删除在途单飞锁，
+  // deleteError 为抽屉内持久错误（失败可重试，不自动消失）。
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
   const [resumeTerminalLoading, setResumeTerminalLoading] = useState(false);
   const [resumeTerminalError, setResumeTerminalError] = useState<string | null>(null);
 
+  // D3.1 跨会话正文搜索（只读）：状态与请求竞态；结果按会话聚合，点击跳转选中。
+  const [contentActive, setContentActive] = useState(false);
+  const [contentQuery, setContentQuery] = useState("");
+  const [contentLoading, setContentLoading] = useState(false);
+  const [contentError, setContentError] = useState<string | null>(null);
+  const [contentPayload, setContentPayload] = useState<AgentSessionContentSearchPayload | null>(null);
+  const contentReqRef = useRef(0);
+
   const listReqRef = useRef(0);
+
+  // v20 W3：根容器用于删除成功后在本 feature 范围内找列表首项还焦；
+  // selectedRef 让删除在途 await 之后仍能读到「用户是否已切走」（A2-13 竞态保护的焦点侧补充）。
+  const tabRootRef = useRef<HTMLDivElement | null>(null);
+  const selectedRef = useRef<AgentSessionMeta | null>(selected);
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
 
   // 列表加载：请求序号忽略过期响应（刷新 / 卸载竞态）。
   const loadList = useCallback(async () => {
@@ -136,9 +159,71 @@ export function AgentSessionsTab({ onCountChange }: AgentSessionsTabProps = {}) 
 
   const handleSelect = useCallback((session: AgentSessionMeta) => {
     setSelected(session);
+    // 选中其它会话时关闭删除抽屉（含删除在途的合成点击场景）；错误状态一并重置。
     setConfirmDelete(false);
+    setDeleteError(null);
     setResumeTerminalError(null);
   }, []);
+
+  // S1 空态「清除搜索与筛选」：搜索词与 provider 过滤状态均由本容器持有，统一在此重置。
+  const handleClearSessionFilters = useCallback(() => {
+    setQuery("");
+    setProviderFilter(ALL_PROVIDERS);
+  }, []);
+
+  // D3.1 正文搜索：构造请求（复用当前 provider 过滤）、竞态忽略过期响应、真实错误上抛展示。
+  const runContentSearch = useCallback(async (queryOverride?: string) => {
+    const request = buildContentSearchRequest(queryOverride ?? contentQuery, providerFilter);
+    if (!request) {
+      setContentError("请输入要搜索的正文关键词");
+      setContentPayload(null);
+      return;
+    }
+    const reqId = ++contentReqRef.current;
+    setContentLoading(true);
+    setContentError(null);
+    try {
+      const payload = await searchAgentSessionsContent(request);
+      if (reqId !== contentReqRef.current) return;
+      setContentPayload(payload);
+    } catch (error) {
+      if (reqId !== contentReqRef.current) return;
+      setContentError(error instanceof Error ? error.message : "正文搜索失败");
+      setContentPayload(null);
+    } finally {
+      if (reqId === contentReqRef.current) setContentLoading(false);
+    }
+  }, [contentQuery, providerFilter]);
+
+  // 开关切换；关闭时作废在途请求并清空结果，避免残留命中。
+  const toggleContentSearch = useCallback(() => {
+    setContentActive((active) => !active);
+  }, []);
+
+  useEffect(() => {
+    if (contentActive) return;
+    contentReqRef.current += 1;
+    setContentLoading(false);
+    setContentError(null);
+    setContentPayload(null);
+    setContentQuery("");
+  }, [contentActive]);
+
+  // 点击命中：优先选中已加载列表中的完整 meta；否则用命中字段构造最小 meta，
+  // 详情区按 providerId/sourcePath/sessionId 拉取消息（不造假，字段均来自后端命中）。
+  const handleSelectContentHit = useCallback((hit: AgentSessionContentHit) => {
+    const existing = findSessionForHit(hit, sessions);
+    if (existing) {
+      handleSelect(existing);
+      return;
+    }
+    handleSelect({
+      providerId: hit.providerId,
+      sessionId: hit.sessionId,
+      title: hit.title || hit.sessionId,
+      sourcePath: hit.sourcePath,
+    });
+  }, [sessions, handleSelect]);
 
   const handleCopyResume = useCallback(async () => {
     if (!selected) return;
@@ -249,22 +334,38 @@ export function AgentSessionsTab({ onCountChange }: AgentSessionsTabProps = {}) 
     }
   }, [selected, messages, providers]);
 
-  const handleDelete = useCallback(async () => {
+  // 打开删除确认抽屉（不调用 API）；删除目标始终是当前选中会话。
+  const handleRequestDelete = useCallback(() => {
     if (!selected || !selected.sourcePath) {
       toast.error("缺少会话文件路径，无法删除");
       return;
     }
-    if (!confirmDelete) {
-      setConfirmDelete(true);
+    setDeleteError(null);
+    setConfirmDelete(true);
+  }, [selected]);
+
+  // 取消 / 关闭抽屉：删除在途时禁止关闭（按钮禁用 + V4Drawer onClose 守卫），避免状态悬空。
+  const handleCancelDelete = useCallback(() => {
+    if (deleting) return;
+    setConfirmDelete(false);
+    setDeleteError(null);
+  }, [deleting]);
+
+  // 确认删除：deleting 单飞锁防重复提交；保留 A2-13 选中竞态保护（在途切走不清空新选中）。
+  const handleConfirmDelete = useCallback(async () => {
+    const target = selected;
+    if (!target || !target.sourcePath) {
+      toast.error("缺少会话文件路径，无法删除");
       return;
     }
-    const target = selected;
+    if (deleting) return;
     setDeleting(true);
+    setDeleteError(null);
     try {
       const result = await deleteAgentSession({
         providerId: target.providerId,
         sessionId: target.sessionId,
-        sourcePath: target.sourcePath!,
+        sourcePath: target.sourcePath,
       });
       if (result.success) {
         toast.success("会话已删除");
@@ -275,21 +376,47 @@ export function AgentSessionsTab({ onCountChange }: AgentSessionsTabProps = {}) 
             : current,
         );
         setConfirmDelete(false);
+        setDeleteError(null);
         await loadList();
+        // 成功且当前选中被清空：原「删除」触发按钮已随详情空态卸载，焦点回到列表首项；
+        // 若用户在删除在途切到了其它会话（selectedRef 非空且不是目标），不抢焦点——
+        // V4Drawer 关闭还焦会把焦点还给新选中会话的删除按钮。
+        const currentAfter = selectedRef.current;
+        const switchedAway =
+          !!currentAfter &&
+          (currentAfter.sessionId !== target.sessionId || currentAfter.sourcePath !== target.sourcePath);
+        if (!switchedAway) {
+          window.setTimeout(() => {
+            const root = tabRootRef.current;
+            const firstRow = root?.querySelector<HTMLElement>('[data-role="agent-session-row"]');
+            if (firstRow) {
+              firstRow.focus();
+            } else {
+              root
+                ?.querySelector<HTMLInputElement>('[data-role="ag-sessions-search-input"]')
+                ?.focus();
+            }
+          }, 0);
+        }
       } else {
-        toast.error(result.error || "删除失败");
-        setConfirmDelete(false);
+        // 业务失败：抽屉保持打开，内联 role=alert 持久报错，确认按钮可再次点击重试。
+        const message = result.error || "删除失败";
+        setDeleteError(message);
+        toast.error(message);
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "删除失败");
-      setConfirmDelete(false);
+      // 网络 / 异常失败：同样保留抽屉与已填上下文，允许重试。
+      const message = error instanceof Error ? error.message : "删除失败";
+      setDeleteError(message);
+      toast.error(message);
     } finally {
       setDeleting(false);
     }
-  }, [selected, confirmDelete, loadList]);
+  }, [selected, deleting, loadList]);
 
   return (
     <div
+      ref={tabRootRef}
       data-role="agent-sessions-tab"
       style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-start" }}
     >
@@ -313,6 +440,19 @@ export function AgentSessionsTab({ onCountChange }: AgentSessionsTabProps = {}) 
         onProviderFilterChange={setProviderFilter}
         onSelect={handleSelect}
         onReload={() => void loadList()}
+        onClearFilters={handleClearSessionFilters}
+        contentSearch={{
+          active: contentActive,
+          query: contentQuery,
+          loading: contentLoading,
+          error: contentError,
+          payload: contentPayload,
+          selectedKey,
+        }}
+        onContentQueryChange={setContentQuery}
+        onContentSubmit={() => void runContentSearch()}
+        onContentToggle={toggleContentSearch}
+        onContentSelectHit={handleSelectContentHit}
       />
 
       {/* 右侧：消息阅读区 */}
@@ -324,6 +464,7 @@ export function AgentSessionsTab({ onCountChange }: AgentSessionsTabProps = {}) 
         messagesError={messagesError}
         confirmDelete={confirmDelete}
         deleting={deleting}
+        deleteError={deleteError}
         copying={copying}
         onExport={handleExportMarkdown}
         onCopyResume={handleCopyResume}
@@ -332,8 +473,9 @@ export function AgentSessionsTab({ onCountChange }: AgentSessionsTabProps = {}) 
         resumeTerminalError={resumeTerminalError}
         desktopAvailable={isDesktop()}
         onCopyProjectDir={handleCopyProjectDir}
-        onDelete={handleDelete}
-        onCancelDelete={() => setConfirmDelete(false)}
+        onRequestDelete={handleRequestDelete}
+        onConfirmDelete={() => void handleConfirmDelete()}
+        onCancelDelete={handleCancelDelete}
         onRetryMessages={() => setMsgReloadKey((key) => key + 1)}
       />
     </div>

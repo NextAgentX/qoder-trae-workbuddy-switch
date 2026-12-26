@@ -4,13 +4,15 @@
 // 两种视图：按 Provider 分组（既有）/ 按项目跨账本分组（平台会话 × Agent 会话，
 // 分组口径由 core `merge_project_groups` 下沉，前端只做展示）。
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Chip, EmptyState, Icon } from "../../ui";
 import { cn } from "@/lib/utils";
 import { ALL_PROVIDERS, type ProviderCount, type SessionGroup } from "./filter";
 import { basenameOfPath, formatRelativeTime, providerLabel, resumeCommandFor } from "./format";
+import { ContentSearchSection, ContentSearchToggle, type ContentSearchState } from "./ContentSearchSection";
 import type {
   AgentProjectGroup,
+  AgentSessionContentHit,
   AgentSessionMeta,
   AgentSessionProviderInfo,
 } from "@/lib/api/agent-sessions";
@@ -43,7 +45,24 @@ export interface SessionListPaneProps {
   onProviderFilterChange: (value: string) => void;
   onSelect: (session: AgentSessionMeta) => void;
   onReload: () => void;
+  /** 空态「清除搜索与筛选」：状态由父组件持有，通过回调上抛，保持单一数据源。 */
+  onClearFilters?: () => void;
+  /** D3.1 跨会话正文搜索状态与回调（面板内联展开，不遮挡既有列表/筛选）；可选，便于独立渲染本组件的旧测试。 */
+  contentSearch?: ContentSearchState;
+  onContentQueryChange?: (value: string) => void;
+  onContentSubmit?: () => void;
+  onContentToggle?: () => void;
+  onContentSelectHit?: (hit: AgentSessionContentHit) => void;
 }
+
+const DEFAULT_CONTENT_SEARCH: ContentSearchState = {
+  active: false,
+  query: "",
+  loading: false,
+  error: null,
+  payload: null,
+  selectedKey: "",
+};
 
 /** Agent 会话行（两种视图复用）；可选中打开右侧消息阅读区。 */
 function AgentSessionRow({
@@ -60,50 +79,23 @@ function AgentSessionRow({
   return (
     <button
       type="button"
+      data-role="agent-session-row"
+      data-active={active ? "true" : undefined}
+      aria-current={active ? "true" : undefined}
       onClick={() => onSelect(session)}
-      style={{
-        textAlign: "left",
-        width: "100%",
-        display: "flex",
-        flexDirection: "column",
-        gap: 4,
-        padding: "9px 10px",
-        borderRadius: 10,
-        border: `1px solid ${active ? "var(--primary)" : "var(--border)"}`,
-        background: active
-          ? "color-mix(in oklch, var(--primary) 10%, var(--card-2))"
-          : "var(--card-2)",
-        cursor: "pointer",
-        fontFamily: "inherit",
-        color: "var(--foreground)",
-      }}
+      className="as-session-row"
     >
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
-        <span
-          style={{
-            fontSize: 12.6,
-            fontWeight: 650,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {session.title || session.sessionId}
-        </span>
-        <span className="tiny" style={{ flexShrink: 0 }}>
-          {formatRelativeTime(session.lastActiveAt)}
-        </span>
+      <div className="as-row-head">
+        <span className="as-row-title as-wrap">{session.title || session.sessionId}</span>
+        {active ? <Icon name="check" size={12} className="as-row-active-mark" /> : null}
+        <span className="tiny as-row-time">{formatRelativeTime(session.lastActiveAt)}</span>
       </div>
-      <div
-        className="tiny"
-        title={session.projectDir ?? session.sourcePath}
-        style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-      >
+      <div className="tiny as-row-project" title={session.projectDir ?? session.sourcePath}>
         {session.projectDir
           ? basenameOfPath(session.projectDir)
           : basenameOfPath(session.sourcePath) || session.sessionId}
       </div>
-      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+      <div className="as-row-meta">
         <span
           data-role="agent-session-provider"
           data-provider={session.providerId}
@@ -123,7 +115,7 @@ function AgentSessionRow({
           </span>
         ) : null}
         {typeof session.messageCount === "number" ? (
-          <span className="tiny">{session.messageCount} 条消息</span>
+          <span className="tiny v20-num">{session.messageCount} 条消息</span>
         ) : null}
       </div>
     </button>
@@ -166,7 +158,7 @@ function PlatformSessionRow({ session }: { session: AgentSessionMeta }) {
         </span>
       </div>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-        <Chip outline className="chip-count">平台</Chip>
+        <Chip outline className="chip-count">账号</Chip>
         {session.hasHistory === false ? <span className="tiny">无历史正文</span> : null}
       </div>
     </div>
@@ -210,31 +202,17 @@ function ProjectGroupBlock({
           <Icon name={expanded ? "chevronDown" : "chevronRight"} size={13} />
         </button>
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div
-            style={{
-              fontSize: 12.6,
-              fontWeight: 650,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-            title={group.projectDir}
-          >
+          <div className="as-wrap" style={{ fontSize: 12.6, fontWeight: 650 }} title={group.projectDir}>
             {basenameOfPath(group.projectDir) || group.projectDir}
           </div>
-          <div
-            className="tiny"
-            style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-          >
-            {group.projectDir}
-          </div>
+          <div className="tiny as-wrap">{group.projectDir}</div>
         </div>
         <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", flexShrink: 0 }}>
           <span className="chip outline" data-role="agent-project-platform-count">
-            平台 {group.counts.platform}
+            账号 {group.counts.platform}
           </span>
           <span className="chip outline" data-role="agent-project-agent-count">
-            Agent {group.counts.agent}
+            本机 {group.counts.agent}
           </span>
           {group.continuity.resumeable ? (
             <span className="chip info" data-role="agent-project-resumeable">
@@ -243,7 +221,7 @@ function ProjectGroupBlock({
           ) : null}
           {group.continuity.platformOnly ? (
             <span className="chip outline" data-role="agent-project-platform-only">
-              仅平台
+              仅账号
             </span>
           ) : null}
           {group.providers.map((providerId) => (
@@ -293,10 +271,20 @@ export function SessionListPane({
   onProviderFilterChange,
   onSelect,
   onReload,
+  onClearFilters = () => {},
+  contentSearch = DEFAULT_CONTENT_SEARCH,
+  onContentQueryChange = () => {},
+  onContentSubmit = () => {},
+  onContentToggle = () => {},
+  onContentSelectHit = () => {},
 }: SessionListPaneProps) {
+  // 元数据搜索输入框：清除按钮点击后回焦；正文搜索开关：面板 Esc 关闭后还原焦点。
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const contentToggleRef = useRef<HTMLButtonElement | null>(null);
+
   return (
     <section
-      className="card"
+      className="card as-list-pane"
       style={{ flex: "1 1 340px", minWidth: 280, maxWidth: 430, display: "flex", flexDirection: "column" }}
     >
       <div className="card-head">
@@ -319,36 +307,90 @@ export function SessionListPane({
       </div>
 
       <div style={{ padding: "0 14px 12px", display: "flex", flexDirection: "column", gap: 8 }}>
-        <div style={{ position: "relative" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
+            <span
+              style={{
+                position: "absolute",
+                left: 9,
+                top: "50%",
+                transform: "translateY(-50%)",
+                color: "var(--muted-fg)",
+                display: "inline-flex",
+                pointerEvents: "none",
+              }}
+            >
+              <Icon name="search" size={13} />
+            </span>
+            <input
+              ref={searchInputRef}
+              data-role="ag-sessions-search-input"
+              value={query}
+              onChange={(event) => onQueryChange(event.target.value)}
+              onKeyDown={(event) => {
+                // 有值时 Esc 清空并保持焦点；无值时不做事（不拦截，避免误关抽屉/页面）。
+                if (event.key === "Escape" && query) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onQueryChange("");
+                }
+              }}
+              placeholder="搜索标题 / 项目 / 路径 / sessionId"
+              aria-label="搜索会话标题、项目或路径"
+              style={{
+                width: "100%",
+                height: 30,
+                borderRadius: 8,
+                border: "1px solid var(--border)",
+                background: "var(--background)",
+                color: "var(--foreground)",
+                padding: query ? "0 30px 0 28px" : "0 9px 0 28px",
+                fontSize: 12.3,
+                boxSizing: "border-box",
+                fontFamily: "inherit",
+              }}
+            />
+            {query ? (
+              <button
+                type="button"
+                data-role="ag-sessions-search-clear"
+                aria-label="清除会话搜索"
+                title="清除会话搜索"
+                onClick={() => {
+                  onQueryChange("");
+                  searchInputRef.current?.focus();
+                }}
+                style={{
+                  position: "absolute",
+                  right: 5,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: 20,
+                  height: 20,
+                  padding: 0,
+                  border: "none",
+                  borderRadius: 6,
+                  background: "transparent",
+                  color: "var(--muted-fg)",
+                  cursor: "pointer",
+                }}
+              >
+                <Icon name="close" size={11} />
+              </button>
+            ) : null}
+          </div>
           <span
-            style={{
-              position: "absolute",
-              left: 9,
-              top: "50%",
-              transform: "translateY(-50%)",
-              color: "var(--muted-fg)",
-              display: "inline-flex",
-            }}
+            className="tiny v20-num"
+            data-role="ag-sessions-result-count"
+            aria-live="polite"
+            title="当前过滤后会话数 / 全部会话数"
+            style={{ flexShrink: 0, color: "var(--muted-fg)", whiteSpace: "nowrap" }}
           >
-            <Icon name="search" size={13} />
+            {filteredSessions.length} / {sessions.length} 条会话
           </span>
-          <input
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            placeholder="搜索标题 / 项目 / 路径 / sessionId"
-            style={{
-              width: "100%",
-              height: 30,
-              borderRadius: 8,
-              border: "1px solid var(--border)",
-              background: "var(--background)",
-              color: "var(--foreground)",
-              padding: "0 9px 0 28px",
-              fontSize: 12.3,
-              boxSizing: "border-box",
-              fontFamily: "inherit",
-            }}
-          />
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -368,6 +410,11 @@ export function SessionListPane({
           >
             按项目
           </button>
+          <ContentSearchToggle
+            active={contentSearch.active}
+            onClick={onContentToggle}
+            buttonRef={contentToggleRef}
+          />
           <span className="grow" />
           {viewMode === "byProvider" ? (
             <>
@@ -408,6 +455,18 @@ export function SessionListPane({
           ) : null}
         </div>
 
+        {contentSearch.active ? (
+          <ContentSearchSection
+            state={contentSearch}
+            providers={providers}
+            onQueryChange={onContentQueryChange}
+            onSubmit={onContentSubmit}
+            onClose={onContentToggle}
+            onSelectHit={onContentSelectHit}
+            toggleRef={contentToggleRef}
+          />
+        ) : null}
+
         {ledgerWarning ? (
           <div className="notice warn" data-role="agent-sessions-ledger-warning">
             {ledgerWarning}
@@ -415,6 +474,8 @@ export function SessionListPane({
         ) : null}
 
         <div
+          className="as-list-scroll"
+          aria-busy={listLoading}
           style={{
             display: "flex",
             flexDirection: "column",
@@ -426,8 +487,14 @@ export function SessionListPane({
           }}
         >
           {listLoading ? (
-            <div className="tiny" style={{ padding: "24px 4px", textAlign: "center" }}>
-              正在扫描本地会话…
+            <div className="as-list-skeleton" role="status" aria-label="正在扫描本地会话">
+              {[0, 1, 2, 3].map((index) => (
+                <div className="as-skeleton-row" key={index}>
+                  <div className="v20-skeleton" style={{ height: 13, width: index === 0 ? "58%" : "46%" }} />
+                  <div className="v20-skeleton" style={{ height: 11, width: index === 0 ? "82%" : "70%" }} />
+                  <div className="v20-skeleton" style={{ height: 10, width: "38%" }} />
+                </div>
+              ))}
             </div>
           ) : listError ? (
             <div className="notice warn">
@@ -475,7 +542,29 @@ export function SessionListPane({
               }
             />
           ) : filteredSessions.length === 0 ? (
-            <div className="notice">没有匹配「{query}」的会话，试试更换关键词或切换 provider。</div>
+            <div className="notice" data-role="ag-sessions-empty">
+              <div>没有匹配「{query}」的会话，试试更换关键词或切换 provider。</div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  data-role="ag-sessions-empty-clear"
+                  onClick={onClearFilters}
+                >
+                  清除搜索与筛选
+                </button>
+                {providerFilter !== ALL_PROVIDERS ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    data-role="ag-sessions-empty-all-providers"
+                    onClick={() => onProviderFilterChange(ALL_PROVIDERS)}
+                  >
+                    切换到全部来源
+                  </button>
+                ) : null}
+              </div>
+            </div>
           ) : (
             groups.map((group) => (
               <div key={group.providerId} style={{ display: "flex", flexDirection: "column", gap: 6 }}>

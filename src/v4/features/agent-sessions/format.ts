@@ -57,6 +57,67 @@ export function deleteRestrictionReason(providerId: string): string | null {
   return "该会话由对应客户端自行管理，会话页不提供删除；请在客户端内删除以保持历史一致。";
 }
 
+/** 删除二次确认文案（对齐 cc-switch SessionDialogs.tsx:30-103 的「删了什么 / 没删什么」口径）。 */
+export interface DeleteConfirmationCopy {
+  /** 确认框标题。 */
+  title: string;
+  /** 主会话文件说明（含文件名）。 */
+  fileNote: string;
+  /** 附属目录 / 客户端残留说明；无则 null。 */
+  sidecarNote: string | null;
+  /** 不可恢复 / 客户端列表残留提示。 */
+  permanentNote: string;
+}
+
+/**
+ * 按 provider 生成删除确认文案。只陈述后端 `delete` 真实会做的事：
+ * - claude：core 会在扫描根内额外清理同名 `<stem>/` 附属目录（tool-results 等），
+ *   但 Claude Code 的 Agents 面板可能仍保留一条记录（参考 SessionDialogs.tsx:57）。
+ * - codex：只删会话文件，Codex 桌面任务列表可能仍显示（参考 SessionDialogs.tsx:62）。
+ * - kimi / grokbuild：后端 delete_handler 在扫描根内移除整个会话目录。
+ * - 其余：通用永久删除提示，不臆造附属目录。
+ * 受客户端自管的 provider（isDeleteRestricted）在 UI 上不展示删除按钮，不会走到这里。
+ */
+export function deleteConfirmationCopy(
+  providerId: string,
+  sourcePath?: string | null,
+): DeleteConfirmationCopy {
+  const fileName = sourcePath ? basenameOfPath(sourcePath) : "该会话文件";
+  const permanent = "删除不经过废纸篓，无法撤销。";
+  switch (providerId) {
+    case "claude":
+      return {
+        title: "将删除 Claude Code 会话文件及其同名附属目录",
+        fileNote: `主会话文件：${fileName}`,
+        sidecarNote:
+          "同目录下的同名附属目录（<会话ID>/，存放 tool-results 等落盘文件）会一并删除；Claude Code 的 Agents 面板里可能仍保留一条历史记录。",
+        permanentNote: permanent,
+      };
+    case "codex":
+      return {
+        title: "将删除 Codex 会话文件",
+        fileNote: `会话文件：${fileName}`,
+        sidecarNote: null,
+        permanentNote: `${permanent} Codex 桌面版任务列表里可能仍显示该会话，点开后会提示无法继续。`,
+      };
+    case "kimi":
+    case "grokbuild":
+      return {
+        title: "将删除该 Agent 会话目录",
+        fileNote: `会话文件：${fileName}`,
+        sidecarNote: "后端会在本机扫描根内移除该会话目录及其历史记录文件。",
+        permanentNote: permanent,
+      };
+    default:
+      return {
+        title: "将永久删除该会话文件",
+        fileNote: `会话文件：${fileName}`,
+        sidecarNote: null,
+        permanentNote: `${permanent} 若该客户端自行管理会话历史，请在对应客户端内确认删除结果。`,
+      };
+  }
+}
+
 /**
  * provider 展示名：优先后端 providers[].label，其次会话域内置表（claude / codex），
  * 再走 agent-registry 单一来源（gemini → Gemini CLI / antigravity → Antigravity 等），

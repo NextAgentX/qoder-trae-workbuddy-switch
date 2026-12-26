@@ -112,14 +112,14 @@ describe("AgentSessionsTab · R2b 跨账本项目分组", () => {
     expect(groups.length).toBe(2);
 
     const mixed = groups[0];
-    expect(mixed.querySelector('[data-role="agent-project-platform-count"]')?.textContent).toContain("平台 1");
-    expect(mixed.querySelector('[data-role="agent-project-agent-count"]')?.textContent).toContain("Agent 2");
+    expect(mixed.querySelector('[data-role="agent-project-platform-count"]')?.textContent).toContain("账号 1");
+    expect(mixed.querySelector('[data-role="agent-project-agent-count"]')?.textContent).toContain("本机 2");
     expect(mixed.querySelector('[data-role="agent-project-resumeable"]')?.textContent).toContain("可续跑 2");
     expect(mixed.querySelector('[data-role="agent-project-platform-only"]')).toBeNull();
 
     const platformOnly = groups[1];
-    expect(platformOnly.querySelector('[data-role="agent-project-platform-count"]')?.textContent).toContain("平台 1");
-    expect(platformOnly.querySelector('[data-role="agent-project-agent-count"]')?.textContent).toContain("Agent 0");
+    expect(platformOnly.querySelector('[data-role="agent-project-platform-count"]')?.textContent).toContain("账号 1");
+    expect(platformOnly.querySelector('[data-role="agent-project-agent-count"]')?.textContent).toContain("本机 0");
     expect(platformOnly.querySelector('[data-role="agent-project-resumeable"]')).toBeNull();
     expect(platformOnly.querySelector('[data-role="agent-project-platform-only"]')).toBeTruthy();
 
