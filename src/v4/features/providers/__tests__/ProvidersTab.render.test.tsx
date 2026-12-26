@@ -19,6 +19,7 @@ import {
   upsertCustomIcon,
   type GatewayProvider,
 } from "@/lib/api/providers";
+import { useV4Store } from "../../../store";
 import { ProvidersTab } from "../ProvidersTab";
 
 // 渲染级测试：供应商卡片 / chips / 启用开关 / 空态 / 平台只读卡 / 抽屉。
@@ -151,7 +152,11 @@ beforeEach(() => {
   vi.mocked(deleteCustomIcon).mockResolvedValue({ ok: true });
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  // 命令面板跨页动作是瞬态：每个用例后复位，避免污染同文件后续渲染。
+  useV4Store.getState().set({ pendingAction: null });
+});
 
 describe("ProvidersTab · 卡片渲染与启用开关", () => {
   it("渲染汇总 tile、供应商卡片与模型 chips；开关点击调用 saveGatewayProvider", async () => {
@@ -179,6 +184,19 @@ describe("ProvidersTab · 卡片渲染与启用开关", () => {
     await waitFor(() =>
       expect(saveGatewayProvider).toHaveBeenCalledWith(expect.objectContaining({ id: "p1", enabled: false })),
     );
+
+    // P2：唯一来源卡网格（5 种 kind 同网格）；授权订阅 10 张 + 外部 3 张 + 可编辑供应商卡；无独立「订阅来源 / Agent 账号池」分区。
+    const grid = document.querySelector('[data-role="pv-source-grid"]');
+    expect(grid).toBeTruthy();
+    expect(grid?.querySelectorAll('[data-source-kind="provider"]').length).toBe(3);
+    expect(grid?.querySelectorAll('[data-source-kind="subscription"]').length).toBe(10);
+    expect(grid?.querySelectorAll('[data-source-kind="external"]').length).toBe(3);
+    expect(document.querySelector('[data-source-kind="subscription"][data-agent="codex"]')).toBeTruthy();
+    // chips 过滤：切到「授权订阅」后只剩 10 张授权订阅卡（可编辑供应商卡隐藏）。
+    fireEvent.click(screen.getByRole("button", { name: /^授权订阅/ }));
+    expect(grid?.querySelectorAll('[data-source-kind="subscription"]').length).toBe(10);
+    expect(grid?.querySelector('[data-source-kind="provider"]')).toBeNull();
+    expect(grid?.querySelector('[data-source-kind="external"]')).toBeNull();
   });
 
   it("卡片「连接测试」行展示后端 lastTestedAt；无值回退「未测试」（A2-11）", async () => {
@@ -580,7 +598,7 @@ describe("ProvidersTab · O5 表单高级请求（UA / 请求头 / 非聊天开�
 
     fireEvent.click(within(drawer).getByRole("switch", { name: "抓取模型时保留非聊天模型" }));
 
-    fireEvent.click(within(drawer).getByRole("button", { name: /^保存$/ }));
+    fireEvent.click(within(drawer).getByRole("button", { name: /保存供应商/ }));
 
     await waitFor(() =>
       expect(saveGatewayProvider).toHaveBeenCalledWith(
@@ -608,7 +626,7 @@ describe("ProvidersTab · O5 表单高级请求（UA / 请求头 / 非聊天开�
     fireEvent.change(within(drawer).getByLabelText("请求头名称"), { target: { value: "Bad Name" } });
     fireEvent.change(within(drawer).getByLabelText("请求头值"), { target: { value: "v" } });
 
-    fireEvent.click(within(drawer).getByRole("button", { name: /^保存$/ }));
+    fireEvent.click(within(drawer).getByRole("button", { name: /保存供应商/ }));
 
     // 同一错误同时出现在字段内联提示与顶部 formError 横幅，至少一处即可。
     const errorNodes = await within(drawer).findAllByText(/非法字符/);
@@ -647,5 +665,97 @@ describe("ProvidersTab · O6 图标库最小形态（桌面端）", () => {
 
     fireEvent.click(within(drawer).getByRole("button", { name: "删除图标 我的图标" }));
     await waitFor(() => expect(deleteCustomIcon).toHaveBeenCalledWith("i1"));
+  });
+});
+
+describe("ProvidersTab · v19 P1/P2 抽屉反馈与命令面板入口", () => {
+  async function openAddDrawer() {
+    fireEvent.click(screen.getByRole("button", { name: /添加供应商/ }));
+    return screen.findByRole("dialog", { name: "添加供应商" });
+  }
+
+  it("P1 预设计数随过滤变化；0 结果显示空态与「改为自定义供应商」并切回自定义模式", async () => {
+    render(<ProvidersTab />);
+    await waitFor(() => expect(screen.getByText("DeepSeek 国内")).toBeTruthy());
+    const drawer = await openAddDrawer();
+
+    // 初始计数：mock 预设数组长度 1（总数取实际长度，不写死 76）。
+    const count = drawer.querySelector('[data-role="pv-preset-count"]') as HTMLElement;
+    expect(count.textContent).toContain("匹配 1 / 1 条预设");
+
+    // 打开预设浮层并输入无匹配关键字。
+    fireEvent.click(within(drawer).getByLabelText("选择供应商预设"));
+    const search = await screen.findByLabelText("搜索供应商预设");
+    fireEvent.change(search, { target: { value: "zzz-no-match" } });
+
+    await waitFor(() => expect(document.querySelector('[data-role="pv-preset-empty"]')).toBeTruthy());
+    const empty = document.querySelector('[data-role="pv-preset-empty"]') as HTMLElement;
+    expect(empty.textContent).toContain("没有匹配「zzz-no-match」的预设");
+
+    const customBtn = document.querySelector('[data-role="pv-preset-custom"]') as HTMLButtonElement;
+    expect(customBtn.textContent).toContain("改为自定义供应商");
+    fireEvent.click(customBtn);
+
+    // 点击后切回自定义表单模式：触发器显示「自定义（不使用预设）」，浮层关闭。
+    await waitFor(() => {
+      const trigger = within(drawer).getByLabelText("选择供应商预设");
+      expect(trigger.textContent ?? "").toContain("自定义");
+    });
+    expect(document.querySelector('[data-role="pv-preset-empty"]')).toBeNull();
+  });
+
+  it("P2 空表单进度 0/2 并列出缺失字段；填完后进度 2/2 且原因条消失；保存按钮文案与 aria-disabled 同步", async () => {
+    render(<ProvidersTab />);
+    await waitFor(() => expect(screen.getByText("DeepSeek 国内")).toBeTruthy());
+    const drawer = await openAddDrawer();
+
+    const progress = drawer.querySelector('[data-role="pv-form-progress"]') as HTMLElement;
+    expect(progress.textContent).toContain("必填项 0 / 2 已填完");
+
+    const reason = drawer.querySelector('[data-role="pv-form-block-reason"]') as HTMLElement;
+    expect(reason.textContent).toContain("供应商名称");
+    expect(reason.textContent).toContain("接口地址");
+
+    const submit = within(drawer).getByRole("button", { name: /保存供应商/ }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    expect(submit.getAttribute("aria-disabled")).toBe("false");
+
+    fireEvent.change(within(drawer).getByLabelText("供应商名称"), {
+      target: { value: "测试 P2" },
+    });
+    fireEvent.change(within(drawer).getByLabelText("Base URL"), {
+      target: { value: "https://api.example.com/v1" },
+    });
+
+    await waitFor(() => expect(progress.textContent).toContain("必填项 2 / 2 已填完"));
+    expect(drawer.querySelector('[data-role="pv-form-block-reason"]')).toBeNull();
+  });
+
+  it("v19 P2：新建空表单不立刻整屏报红；点击保存后才显示字段级错误", async () => {
+    render(<ProvidersTab />);
+    await waitFor(() => expect(screen.getByText("DeepSeek 国内")).toBeTruthy());
+    const drawer = await openAddDrawer();
+
+    // 初始：只有温和的进度 + 阻塞原因条，没有字段级红色错误。
+    expect(drawer.querySelectorAll(".pv-field-error").length).toBe(0);
+    expect(drawer.querySelector('[data-role="pv-form-progress"]')?.textContent).toContain("必填项 0 / 2");
+
+    // 点保存后：字段级错误出现，且仍保留可见阻塞原因。
+    const submit = within(drawer).getByRole("button", { name: /保存供应商/ });
+    fireEvent.click(submit);
+    await waitFor(() => {
+      const errors = Array.from(drawer.querySelectorAll(".pv-field-error")).map((el) => el.textContent ?? "");
+      expect(errors.join("|")).toContain("请填写供应商名称");
+      expect(errors.join("|")).toContain("请填写 Base URL");
+    });
+  });
+
+  it("共用命令面板入口：pendingAction=provider-add 时自动打开添加抽屉并清空 store", async () => {
+    useV4Store.getState().set({ pendingAction: "provider-add" });
+    render(<ProvidersTab />);
+
+    const drawer = await screen.findByRole("dialog", { name: "添加供应商" });
+    expect(drawer).toBeTruthy();
+    await waitFor(() => expect(useV4Store.getState().pendingAction).toBeNull());
   });
 });

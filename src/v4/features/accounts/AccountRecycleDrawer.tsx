@@ -59,7 +59,7 @@ export function AccountRecycleDrawer({ onClose, onChanged, scopes = ALL_ACCOUNT_
     setLoadFailedScopes(failedScopes);
     // 仅当所有作用域都失败时才显著报错；部分失败在抽屉内列出失败作用域。
     if (fulfilled === 0) {
-      setLoadError("回收站读取失败：所有账号作用域均不可用（部分平台可能不支持回收站）。");
+      setLoadError("回收站读取失败：所有账号作用域均不可用（部分 Agent 可能不支持回收站）。");
     } else {
       setLoadError("");
     }

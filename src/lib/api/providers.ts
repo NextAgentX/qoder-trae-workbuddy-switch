@@ -4,7 +4,261 @@
 // `src/lib/api/usage-stats.ts` 文件头。
 import { call, isWebui } from "./client";
 
-export type ProviderApiFormat = "anthropic" | "openai-chat" | "openai-responses" | string;
+export type ProviderApiFormat =
+  | "anthropic"
+  | "openai-chat"
+  | "openai-responses"
+  | "gemini"
+  | string;
+
+/**
+ * D4 多协议槽位（对齐 core `ProtocolSlot` / magpie provider.go:109-118）。
+ * Chat Completions 是顶层主槽位（baseUrl/apiKey/apiFormat）；其余协议以 slots 保存。
+ * 所有字段可选，旧 demo 夹具 / 旧台账反序列化不受影响。
+ */
+export interface ProviderProtocolSlot {
+  baseUrl?: string | null;
+  modelsUrl?: string | null;
+  /** 槽位独立 Key；缺省回退供应商主 apiKey。 */
+  apiKey?: string | null;
+  params?: Record<string, string> | null;
+}
+
+/** D4 模型目录过滤 / 映射（对齐 core `ModelFilterConfig`）。 */
+export interface ProviderModelFilterConfig {
+  /** 白名单通配（`*`/`?`，大小写不敏感）；非空时模型须命中至少一条。 */
+  include?: string[];
+  /** 黑名单通配；命中即剔除。 */
+  exclude?: string[];
+  /** 上游模型 id → 展示/别名 id 精确映射。 */
+  mappings?: Record<string, string>;
+}
+
+/**
+ * P3（docs/specs/AUTH-CENTER-MAGPIE-PROVIDER-PORT-2026-12.md §5.5）供应商原地扩展：
+ * 9 个可选子对象 + `keys[]` 扩字段。字段名与 core `ProviderRecord`（camelCase）逐项对齐；
+ * 全部可选，旧 `providers.json` / 旧 demo 夹具零迁移。
+ * 字段语义与生效阶段见 `capabilities.generated.ts`（由 Rust capability manifest 生成）。
+ */
+export interface ProviderKeyCaps {
+  maxConcurrency?: number;
+  maxRpm?: number;
+  dailyAmount?: number;
+  monthlyAmount?: number;
+}
+
+export interface ProviderKeyRecord {
+  apiKey: string;
+  weight?: number;
+  enabled?: boolean;
+  /** P3 扩字段（全部可选）。 */
+  id?: string;
+  name?: string;
+  protocol?: string;
+  plan?: string;
+  models?: string[];
+  proxy?: string;
+  caps?: ProviderKeyCaps;
+  spendCap?: number;
+}
+
+export interface ProviderMeta {
+  website?: string;
+  keysUrl?: string;
+  iconFrom?: string;
+  hidden?: boolean;
+  gave?: string[];
+}
+
+export interface ProviderCatalog {
+  listOff?: boolean;
+  unlisted?: string[];
+  picked?: string[];
+  delisted?: string[];
+  refreshEverySec?: number;
+  freeOnly?: boolean;
+  bestInFamily?: boolean;
+  contexts?: Record<string, number>;
+  families?: Record<string, string>;
+  aliases?: Record<string, string>;
+  effortOverrides?: Record<string, string>;
+  priceOverrides?: Record<string, number>;
+}
+
+export interface ProviderFailover {
+  fallback?: string[];
+  sink?: string;
+  useFirst?: boolean;
+  noStandIn?: boolean;
+  affinityTtlMs?: number;
+  patienceMs?: number;
+  firstTokenTimeoutMs?: number;
+}
+
+export interface ProviderLimits {
+  maxConcurrency?: number;
+  maxAccounts?: number;
+  accountConcurrency?: number;
+  queueLimit?: number;
+  queueWaitMs?: number;
+  maxRpm?: number;
+  maxSessions?: number;
+  maxImages?: number;
+  quotaRestSec?: number;
+  quotaResetAt?: number;
+  restCap?: number;
+  limitRestOff?: boolean;
+}
+
+export interface ProviderBalanceProbe {
+  url?: string;
+  path?: string;
+  method?: string;
+  token?: string;
+  auth?: string;
+  keyOwnBalances?: boolean;
+}
+
+export interface ProviderQuotaAlert {
+  atPct: number;
+  channel?: string;
+  enabled?: boolean;
+}
+
+export interface ProviderQuota {
+  balanceProbe?: ProviderBalanceProbe;
+  budget?: number;
+  keySpendCaps?: Record<string, number>;
+  alerts?: ProviderQuotaAlert[];
+  warmupDaily?: boolean;
+  checkin?: boolean;
+}
+
+export interface ProviderRateWindow {
+  start: string;
+  end: string;
+  rate: number;
+}
+
+export interface ProviderPricing {
+  priceRate?: number;
+  countFree?: boolean;
+  billing?: string;
+  rateWindows?: ProviderRateWindow[];
+  /** P6：充值倍率（>0 且拿到 key_ref 时 `topUpRate × keyRateFactors[key]` 参与成本倍率）。 */
+  topUpRate?: number;
+  /** P6：按 key_ref（小写）指定的固定成本倍率（优先级最高）。 */
+  keyPriceRates?: Record<string, number>;
+  /** P6：按 key_ref（小写）指定的费率因子（与 topUpRate 相乘，缺省 1）。 */
+  keyRateFactors?: Record<string, number>;
+  /** P6：按请求 API（chat/responses/anthropic/gemini）指定的成本倍率。 */
+  endpointPriceRates?: Record<string, number>;
+}
+
+export interface ProviderRequest {
+  extraBody?: Record<string, unknown>;
+  replyHeaders?: Record<string, string>;
+  passHeaders?: string[];
+  passErrors?: boolean;
+  streamOff?: boolean;
+  searches?: boolean;
+  codexAsSent?: boolean;
+  flex?: boolean;
+  promptAsWritten?: boolean;
+  additionalTools?: unknown[];
+  nativeCompaction?: boolean;
+  pinUpstream?: boolean;
+  imageFilesOff?: boolean;
+  unredacted?: boolean;
+}
+
+export interface ProviderTransport {
+  proxy?: string;
+  insecureTls?: boolean;
+  http1?: boolean;
+  clientCert?: string;
+  clientKey?: string;
+  serverCa?: string;
+  serverPin?: string;
+  /** P6：host → 地址列表（`IP[:port]` 或 `dns:<name>`；仅无显式代理时生效）。 */
+  resolve?: Record<string, string[]>;
+  /** P6：备用根 URL 列表（主 base 连接失败时按序替换前缀回退）。 */
+  addresses?: string[];
+}
+
+export interface ProviderAccountPool {
+  agentId?: string;
+  scopes?: string[];
+  accountIds?: string[];
+  accountCaps?: Record<string, number>;
+  windowCaps?: Record<string, number>;
+  amounts?: Record<string, number>;
+  accountModels?: Record<string, string[]>;
+  accountProxies?: Record<string, string>;
+  autoSwitch?: boolean;
+  keepLogin?: boolean;
+}
+
+/** `ProviderRecord::resolve()` 的生效预览（列表 / 保存响应随记录以 `resolved` 下发）。 */
+export interface ResolvedProvider {
+  limits: {
+    maxConcurrency: number;
+    maxRpm: number;
+    accountConcurrency: number;
+    accountMaxRpm: number;
+    queueWaitMs: number;
+    stickyTtlMs: number;
+    firstTokenTimeoutMs?: number | null;
+    maxAccounts?: number;
+    queueLimit?: number;
+    maxSessions?: number;
+    maxImages?: number;
+    quotaRestSec?: number;
+    quotaResetAt?: number;
+    restCap?: number;
+    limitRestOff: boolean;
+    /** 被供应商覆盖的字段名（其余继承全局）。 */
+    overridden: string[];
+  };
+  failover: {
+    fallback: string[];
+    sink?: string | null;
+    useFirst: boolean;
+    noStandIn: boolean;
+    affinityTtlMs: number;
+    patienceMs?: number | null;
+    firstTokenTimeoutMs?: number | null;
+  };
+  catalog: {
+    listOff: boolean;
+    models: string[];
+    unlisted: string[];
+    picked: string[];
+    delisted: string[];
+    freeOnly: boolean;
+    bestInFamily: boolean;
+    aliases: Record<string, string>;
+    contexts: Record<string, number>;
+    families: Record<string, string>;
+    effortOverrides: Record<string, string>;
+    priceOverrides: Record<string, number>;
+  };
+  proxy?: string | null;
+  renameChain: string[];
+  accountPoolAgentId?: string | null;
+}
+
+/** D4 真实 SSE 流检查结果（对齐 core `StreamProbeOutcome`）。 */
+export interface StreamProbeResult {
+  ok: boolean;
+  status?: number | null;
+  latencyMs: number;
+  message: string;
+  /** 响应是否为 SSE（content-type 或首个 data: 事件）。 */
+  sse: boolean;
+  firstEvent?: string | null;
+  model?: string | null;
+}
 
 export interface GatewayProvider {
   id: string;
@@ -36,6 +290,34 @@ export interface GatewayProvider {
   requestHeaders?: Record<string, string> | null;
   /** O5：是否保留图片/视频/向量等非聊天模型；null/false = 抓取时按 endpoint 类型过滤。 */
   includeNonChatModels?: boolean | null;
+  /** D4：多协议槽位（responses/anthropic/gemini）；null/缺省 = 仅主 Chat 槽位。 */
+  slots?: Record<string, ProviderProtocolSlot> | null;
+  /** D4：供应商级代理（http/https/socks5/socks5h）；仅作用于模型拉取/探测/SSE 流检查。 */
+  proxyUrl?: string | null;
+  /** D4：单模型代理台账（模型 id/通配 → 代理 URL 或 direct/global）；core 校验，relay 执行待 gateway 域接线。 */
+  modelProxies?: Record<string, string> | null;
+  /** D4：模型目录 include/exclude 通配 + 精确映射；null/缺省 = 不过滤。 */
+  modelFilters?: ProviderModelFilterConfig | null;
+  /** P5+ Key 池路由策略（camelCase `routing`）；null/空串 = 默认权重轮转。 */
+  routing?: string | null;
+  /** P3：改名史（旧 id 链；与 `meta.gave` 合并解析）。 */
+  was?: string[];
+  /** P5：多 Key 池（原地扩字段，见 `ProviderKeyRecord`）；null = 清空。 */
+  keys?: ProviderKeyRecord[] | null;
+  /** P3：9 个能力域子对象（全部可选；原地扩展，无 `*V2`）。 */
+  meta?: ProviderMeta | null;
+  catalog?: ProviderCatalog | null;
+  failover?: ProviderFailover | null;
+  limits?: ProviderLimits | null;
+  quota?: ProviderQuota | null;
+  pricing?: ProviderPricing | null;
+  request?: ProviderRequest | null;
+  transport?: ProviderTransport | null;
+  accountPool?: ProviderAccountPool | null;
+  /** P3 只读投影：`ProviderRecord::resolve()` 的生效预览（后端 list / save 附带，前端只读不提交）。 */
+  resolved?: ResolvedProvider | null;
+  /** P4：与内置保留命名空间冲突（后端下发；前端缺省再按保留字本地复核）。 */
+  conflict?: boolean;
 }
 
 /** O6「我的图标」库条目（core `custom_icons.json`；data 为内联 PNG data URI）。 */
@@ -275,6 +557,21 @@ export function streamCheckGatewayProvider(input: {
 }
 
 /**
+ * D4 真实 SSE 流检查（Tauri 命令 `gateway_providers_stream_probe` + webui server 路由
+ * `POST /api/gateway/providers/stream-probe`，两端同一 core 函数 `providers::stream_probe`）。
+ *
+ * 与 O2 `streamCheckGatewayProvider`（纯 GET 可达性、桌面专属）区分：本调用发最小流式
+ * POST 并读取首个 `data:` 事件，验证鉴权 / 模型名 / SSE 通路。**不做 isWebui 早退**——
+ * server handler 已在 `buddy-switch-server/src/api/providers.rs` 实现；路由由 Organizer
+ * 在 `api/mod.rs` 注册、`client.ts` ROUTES 登记后全链路可用。
+ */
+export function streamProbeGatewayProvider(
+  input: Partial<GatewayProvider> & { model?: string },
+): Promise<StreamProbeResult> {
+  return call<StreamProbeResult>("gateway_providers_stream_probe", { payload: input });
+}
+
+/**
  * O6「我的图标」库列表（桌面 Tauri 命令 `gateway_providers_custom_icons_list`；
  * core 读 `custom_icons.json`）。桌面专属、无 server 路由；wrapper 内 `isWebui()` 早退，
  * 命令名已登记 `scripts/check-api-contract.cjs` 的 `ROUTE_EXEMPT_COMMANDS`。
@@ -318,3 +615,6 @@ export function deleteCustomIcon(id: string): Promise<CustomIconDeleteResult> {
   }
   return call<CustomIconDeleteResult>("gateway_providers_custom_icons_delete", { payload: { id } });
 }
+
+// 波次八 P5 B7 的 6 条配额命令（额度/余额/预算/告警/签到/预热）在独立模块，这里回导保持 @/lib/api/providers 既有入口。
+export * from "./providers-quota";

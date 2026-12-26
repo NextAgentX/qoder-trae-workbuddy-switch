@@ -19,6 +19,7 @@ import {
   saveGatewayProvider,
   speedtestGatewayProviders,
   streamCheckGatewayProvider,
+  streamProbeGatewayProvider,
   testGatewayProvider,
   type DedicatedPortStatus,
   type GatewayProvider,
@@ -27,6 +28,7 @@ import {
   type ProviderTestResult,
   type ReachabilityResult,
   type SpeedtestResult,
+  type StreamProbeResult,
 } from "@/lib/api/providers";
 import {
   AGENT_TARGET_COUNT,
@@ -46,6 +48,7 @@ import {
   formFromProvider,
   formatLatency,
   groupPresetsByCategory,
+  buildModelFiltersPayload,
   mapDedicatedPortSaveError,
   mergePlatformProjections,
   modelsToText,
@@ -111,6 +114,9 @@ export function useProvidersTab() {
   const [streamCheckingId, setStreamCheckingId] = useState<string | null>(null);
   const [speedtestResults, setSpeedtestResults] = useState<Record<string, SpeedtestResult>>({});
   const [reachabilityResults, setReachabilityResults] = useState<Record<string, ReachabilityResult>>({});
+  // D4 真实 SSE 流检查（双宿主；server handler 已建，路由接线后 webui 也可用）。
+  const [streamProbingId, setStreamProbingId] = useState<string | null>(null);
+  const [streamProbeResults, setStreamProbeResults] = useState<Record<string, StreamProbeResult>>({});
 
   // 竞态保护：只接受最后一次 load 的结果。
   const loadSeq = useRef(0);
@@ -157,7 +163,7 @@ export function useProvidersTab() {
       setGatewayPools([]);
       setPoolProjectionKnown(false);
       if (options.silent) {
-        toast.error(`平台账号池总览加载失败：${asError(poolResult.reason)}`);
+        toast.error(`Agent 账号池总览加载失败：${asError(poolResult.reason)}`);
       }
     }
     // A2：桌面端拉取独立端口运行状态（dedicated_port_status 仅桌面注册）；
@@ -331,6 +337,10 @@ export function useProvidersTab() {
         // O5：抽屉里显式填写的模型列表 URL 优先（后端 modelsUrl 覆写候选）。
         modelsUrl: form.modelsUrlText.trim() || undefined,
         id: editingId ?? undefined,
+        // D4：槽位端点 / 供应商代理 / 模型过滤随抓取请求生效（core resolve_probe_target）。
+        slots: form.slots,
+        proxyUrl: form.proxyUrl.trim() || undefined,
+        modelFilters: buildModelFiltersPayload(form) ?? undefined,
       });
       if (!result.ok) {
         setFormError(result.message ?? "抓取模型失败");
@@ -539,6 +549,37 @@ export function useProvidersTab() {
     [streamCheckingId],
   );
 
+  // D4：真实 SSE 流检查（发最小流式 POST 并读首个 data: 事件；双宿主全链路）。
+  const runStreamProbe = useCallback(
+    async (provider: GatewayProvider) => {
+      if (streamProbingId) return;
+      if (!provider.baseUrl.trim()) {
+        toast.error("该供应商缺少 Base URL，无法进行 SSE 流检查");
+        return;
+      }
+      setStreamProbingId(provider.id);
+      try {
+        const result = await streamProbeGatewayProvider(provider);
+        setStreamProbeResults((prev) => ({ ...prev, [provider.id]: result }));
+        if (result.ok && result.sse) {
+          toast.success(`「${provider.name}」SSE 流正常（${result.latencyMs} ms）`);
+        } else {
+          toast.error(`「${provider.name}」SSE 流检查未通过：${result.message}`);
+        }
+      } catch (reason) {
+        const message = asError(reason);
+        setStreamProbeResults((prev) => ({
+          ...prev,
+          [provider.id]: { ok: false, latencyMs: 0, message, sse: false },
+        }));
+        toast.error(`SSE 流检查失败：${message}`);
+      } finally {
+        setStreamProbingId(null);
+      }
+    },
+    [streamProbingId],
+  );
+
   const confirmDelete = useCallback(async () => {
     if (!deleteTarget || deleting) return;
     const target = deleteTarget;
@@ -559,6 +600,11 @@ export function useProvidersTab() {
           return next;
         });
         setReachabilityResults((prev) => {
+          const next = { ...prev };
+          delete next[target.id];
+          return next;
+        });
+        setStreamProbeResults((prev) => {
           const next = { ...prev };
           delete next[target.id];
           return next;
@@ -608,6 +654,8 @@ export function useProvidersTab() {
     streamCheckingId,
     speedtestResults,
     reachabilityResults,
+    streamProbingId,
+    streamProbeResults,
     deleteImpact,
     agentTargetLabel,
     load,
@@ -641,5 +689,6 @@ export function useProvidersTab() {
     fetchModels,
     runSpeedtest,
     runStreamCheck,
+    runStreamProbe,
   };
 }

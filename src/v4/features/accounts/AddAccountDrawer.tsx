@@ -64,7 +64,12 @@ export function agentTileSub(agent: AgentPlugin): string {
   const scopePart = `${n} 个${n > 1 ? "区域" : "作用域"}`;
   if (agent.externalLedger) return `${scopePart} · 外部只读`;
   if (agent.kind === "account") return `${scopePart} · ${agent.gateway ? "网关账号池" : "外部只读"}`;
-  const api2Part = agent.api2Status === "planned" ? "2API 适配位（待接线）" : "2API";
+  const api2Part =
+    agent.api2Status === "planned"
+      ? "2API 适配位（待接线）"
+      : agent.api2Status === "config"
+        ? "2API 按本地配置"
+        : "2API";
   return `${scopePart} · 接入客户端 · ${api2Part}`;
 }
 
@@ -74,9 +79,9 @@ export function agentLoginHint(agent: AgentPlugin, mode: string): string {
     workbuddy: "WorkBuddy：浏览器 OAuth 登录后写入本机凭据库；国内版与国际版分区独立，互不混用。",
     trae: "Trae：使用 Trae 登录 / 导入已有凭据文件；国内版与国际版账号库互不混用。",
     qoder: "Qoder：浏览器登录后在弹窗中选择区域（国内版 / 国际版）；需本机已安装 Qoder 客户端。",
-    doubao: "豆包：网页 Cookie / 应用内浏览器登录；账号与余额只读聚合，不参与平台签到或网关账号池。请到「额度」页查看对应平台的外部登录入口。",
-    loomy: "Loomy：客户端导入 / 短信验证码登录；外部只读聚合，不参与平台签到或网关账号池。",
-    raccoon: "小浣熊：网页授权 / xhx_token 登录；外部只读聚合，不参与平台签到或网关账号池。",
+    doubao: "豆包：网页 Cookie / 应用内浏览器登录；账号与余额只读聚合，不参与签到或网关账号池。请到「额度」页查看对应 Agent 的外部登录入口。",
+    loomy: "Loomy：客户端导入 / 短信验证码登录；外部只读聚合，不参与签到或网关账号池。",
+    raccoon: "小浣熊：网页授权 / xhx_token 登录；外部只读聚合，不参与签到或网关账号池。",
   };
   const text = base[agent.id] ?? `${agent.name}：选择登录方式并填写账号标识。`;
   if (mode === LOGIN_MODES[0]) return text;
@@ -320,7 +325,7 @@ export function AddAccountDrawer({
         <label className="field"><span>账号邮箱 / 标识</span><input id="acc-email" placeholder="name@example.com" value={email} onChange={(e) => { setEmail(e.target.value); setError(""); setTestMsg(null); }} /></label>
         <label className="field"><span>备注</span><input id="acc-note" placeholder="例如：团队共享号 / 备用号" value={note} onChange={(e) => setNote(e.target.value)} /></label>
         <div className="notice">写操作不猜作用域：已选 Agent「{agent.name}」，账号会写入所选区域 / 作用域对应的数据分区，且只影响该区域当前账号。<br />凭据只存本机 keychain，不进入 Profile、备份与诊断包；添加后可立即测通。</div>
-        {external ? <div className="notice">外部平台的账号与余额只读聚合，不参与平台签到或网关账号池。请到「额度」页查看对应平台的外部登录入口。</div> : null}
+        {external ? <div className="notice">外部 Agent 的账号与余额只读聚合，不参与签到或网关账号池。请到「额度」页查看对应 Agent 的外部登录入口。</div> : null}
         {testMsg ? <div className={`notice ${testMsg.ok ? "ok" : "warn"}`} style={{ marginTop: 8 }}>{testMsg.text}</div> : null}
         <div id="acc-test-result" />
         {error ? <div className="notice bad" role="alert">{error}</div> : null}

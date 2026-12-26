@@ -1,0 +1,41 @@
+/* 路由页（规则卡 / 中间件管线 / What-if 仿真）v4 UI/UX 打磨。
+   选择器统一挂 #v4-app 前缀；颜色走 v4 主题 token，不硬编码浅色 / 品牌 primary 绿；
+   动效只用 transform / opacity，enter 180ms ease-out，全局 reduced-motion 规则已统一关闭。 */
+
+/* ---------- 规则卡：hover 提亮与内置（锁定）态区分 ---------- */
+#v4-app .rule-card {
+  transition: border-color .15s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    background .15s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+
+#v4-app .rule-card:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in oklch, var(--foreground) 3%, var(--card-2));
+}
+
+/* 内置规则（locked）：不可关闭 / 不可编辑，卡片以更稳的边框与低饱和底色区分于草稿 / 普通规则；
+   锁定语义同时由「内置」chip 文字承载，不靠颜色单传。 */
+#v4-app .rule-card.is-locked {
+  border-color: var(--border-strong);
+  background: color-mix(in oklch, var(--accent) 6%, var(--card-2));
+}
+#v4-app .rule-card.is-locked:hover {
+  background: color-mix(in oklch, var(--accent) 9%, var(--card-2));
+}
+
+/* ---------- 中间件管线：on 高亮克制过渡，无脉冲 ---------- */
+#v4-app .pipe-node {
+  transition: border-color .15s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    background .15s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    color .15s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+/* .pipe-node.on 沿用 v4.css 的主色描边 / 底色；这里只补过渡，不叠加动画 / 脉冲。 */
+
+/* ---------- What-if 仿真结果：揭示式淡入 ---------- */
+@keyframes v4-route-sim-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+#v4-app .v4-route-sim-reveal {
+  animation: v4-route-sim-in var(--dur-2, 180ms) var(--ease, cubic-bezier(.2,.7,.2,1)) both;
+}

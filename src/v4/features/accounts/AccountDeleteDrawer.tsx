@@ -122,7 +122,7 @@ export function AccountDeleteDrawer({ accounts, onClose, onDeleted }: AccountDel
               </li>
               <li>
                 {single.current ? (
-                  <><b>当前账号</b>：会自动切到同平台 / 作用域的下一个账号</>
+                  <><b>当前账号</b>：会自动切到同 Agent / 作用域的下一个账号</>
                 ) : (
                   <><b>非当前账号</b>：不影响正在使用的账号</>
                 )}

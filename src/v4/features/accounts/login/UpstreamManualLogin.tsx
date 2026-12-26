@@ -193,6 +193,7 @@ export function UpstreamManualLogin(props: RealLoginProps) {
   const [credential, setCredential] = useState("");
   const [refreshCredential, setRefreshCredential] = useState("");
   const [note, setNote] = useState("");
+  const [weight, setWeight] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [testNotice, setTestNotice] = useState<LoginNotice | null>(null);
@@ -236,6 +237,11 @@ export function UpstreamManualLogin(props: RealLoginProps) {
       failValidation("请填写 token / cookie / API Key");
       return;
     }
+    const weightValue = weight.trim() === "" ? undefined : Number(weight);
+    if (weightValue !== undefined && (!Number.isInteger(weightValue) || weightValue < 1 || weightValue > 100)) {
+      failValidation("路由权重必须是 1–100 的整数");
+      return;
+    }
     const displayName = name.trim() || agent.name;
     setBusy(true);
     setError("");
@@ -247,6 +253,7 @@ export function UpstreamManualLogin(props: RealLoginProps) {
         credential: credentialValue,
         ...(refreshCredential.trim() ? { refreshCredential: refreshCredential.trim() } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
+        ...(weightValue !== undefined ? { weight: weightValue } : {}),
       });
       toast.success(`${agent.name} 账号已添加`);
       notifyChanged(onChanged);
@@ -262,7 +269,7 @@ export function UpstreamManualLogin(props: RealLoginProps) {
 
   const hint = interactive
     ? `${agent.name} 的${LOGIN_KIND_LABELS[kind]}流程正在按 provider 协议接线；当前可先手动粘贴凭据入库，交互流程落地后可重新登录切换。`
-    : `${agent.name}：粘贴从对应客户端 / 平台后台取得的 token / cookie / API Key，凭据只保存在本机。`;
+    : `${agent.name}：粘贴从对应客户端 / 官网后台取得的 token / cookie / API Key，凭据只保存在本机。`;
 
   return (
     <AgentLoginFrame
@@ -315,7 +322,7 @@ export function UpstreamManualLogin(props: RealLoginProps) {
         <>
           {interactive ? (
             <div className="notice" data-role="upstream-interactive-notice">
-              {LOGIN_KIND_LABELS[kind]}需要平台交互确认（设备码 / OAuth 回调 / CLI 拉起 / 短信）；
+              {LOGIN_KIND_LABELS[kind]}需要 Agent 侧交互确认（设备码 / OAuth 回调 / CLI 拉起 / 短信）；
               未接线前可在下方手动粘贴凭据兜底导入。
             </div>
           ) : null}
@@ -360,6 +367,18 @@ export function UpstreamManualLogin(props: RealLoginProps) {
               autoComplete="off"
               placeholder="仅用于本机区分账号"
               onChange={(event) => setNote(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>路由权重（可选，1–100；weight 策略按权重轮转）</span>
+            <input
+              id="acc-weight"
+              type="number"
+              min={1}
+              max={100}
+              value={weight}
+              placeholder="留空使用默认权重"
+              onChange={(event) => setWeight(event.target.value)}
             />
           </label>
         </>

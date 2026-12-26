@@ -192,7 +192,7 @@ describe("AddAccountDrawer · 第 2 步：登录方式与字段", () => {
     expect(scopeSel.value).toBe("doubao-cn");
     expect(Array.from(scopeSel.options).map((o) => o.value)).toEqual(["", "doubao-cn"]);
     expect(document.body.textContent).toContain("只读聚合");
-    expect(document.body.textContent).toContain("不参与平台签到或网关账号池");
+    expect(document.body.textContent).toContain("不参与签到或网关账号池");
   });
 });
 

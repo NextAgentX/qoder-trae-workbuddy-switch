@@ -314,3 +314,148 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* —— WorkBuddy 账号程序位行（WB / IDE / CLI / VSC / JB）——
+   对应旧版账号卡页脚的 .progs：高 26px / 圆角 8px / 字号 11px；
+   三态：当前（.on 主色浅底 + ✓）/ 可切（透明底）/ 未检测到（.off 虚线，可点引导）。 */
+#v4-app .acct-progs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 9px;
+}
+#v4-app .acct-progs .prog {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-fg);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .14s, background .14s, color .14s;
+}
+#v4-app .acct-progs .prog:hover:not(:disabled):not(.on) {
+  border-color: var(--border-strong);
+  background: var(--accent);
+  color: var(--foreground);
+}
+#v4-app .acct-progs .prog.on {
+  border-color: color-mix(in oklch, var(--primary) 40%, var(--border));
+  background: color-mix(in oklch, var(--primary) 18%, transparent);
+  color: var(--primary);
+  font-weight: 650;
+  cursor: default;
+}
+#v4-app .acct-progs .prog.off {
+  border-style: dashed;
+}
+#v4-app .acct-progs .prog:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+/* 在途态（切换中…）：与全局 .btn.is-busy 同一口径——不置灰到像「不可用」，鼠标显示等待。 */
+#v4-app .acct-progs .prog.is-busy:disabled {
+  opacity: .72;
+  cursor: progress;
+}
+#v4-app .acct-progs .prog svg {
+  width: 11px;
+  height: 11px;
+}
+/* 确认抽屉里的「自动重开」勾选行 */
+#v4-app .prog-confirm-auto {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 12.2px;
+  cursor: pointer;
+}
+#v4-app .prog-confirm-auto input {
+  accent-color: var(--primary);
+}
+
+/* 详情抽屉里的「程序位 · 切换到此账号」区块 */
+#v4-app .acct-progs-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+#v4-app .acct-progs-title {
+  margin-bottom: 8px;
+  font-size: 11.6px;
+  font-weight: 650;
+  color: var(--muted-fg);
+}
+
+/* ==========================================================================
+   v4 UX 打磨 · 账号页（B 组）
+   卡片浮起 / 异常态澄清 / 视图切换淡入 / 按压反馈 / 异步按钮 pending 视觉。
+   只动 transform / opacity / 边框 / 阴影；颜色走既有 OKLCH token，不写死浅色。
+   ========================================================================== */
+
+/* 卡片：hover 上浮 2px + 柔和阴影；按下轻微回缩，不改变布局 */
+#v4-app .acct-card {
+  transition:
+    border-color .15s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    transform .18s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    box-shadow .18s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+#v4-app .acct-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+#v4-app .acct-card:active {
+  transform: translateY(0) scale(.99);
+}
+/* 异常卡（需重新登录 / 状态 bad）：语义红描边 + 极浅底色，与当前卡的主色描边区分 */
+#v4-app .acct-card.is-bad {
+  border-color: color-mix(in oklch, var(--destructive) 38%, var(--border));
+  background: color-mix(in oklch, var(--destructive) 5%, var(--card-2));
+}
+#v4-app .acct-card.is-bad:hover {
+  border-color: color-mix(in oklch, var(--destructive) 52%, var(--border));
+}
+
+/* 视图切换 / 分组入场：淡入 + 轻微上浮；分组阶梯延迟由页面内联 style 给出 */
+@keyframes acct-view-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+#v4-app .acct-group,
+#v4-app .acct-view {
+  animation: acct-view-in .18s var(--ease, cubic-bezier(.2,.7,.2,1)) both;
+}
+
+/* 按压反馈：筛选 chip / 分段切换 / 页内按钮 / 程序位按钮（作用域限账号页，不动全局壳层） */
+#v4-app .aaf-bar .agp-chip:active { transform: scale(.96); }
+#v4-app [data-role="accounts-page"] .seg button:active { transform: scale(.96); }
+#v4-app [data-role="accounts-page"] .btn:active { transform: scale(.97); }
+#v4-app .acct-progs .prog:active:not(:disabled):not(.on) { transform: scale(.96); }
+
+/* 异步按钮 pending：批量签到在途（文案「签到中…」+ disabled 已存在，这里补 spinner 与降透明度） */
+#v4-app .btn.is-busy { opacity: .72; }
+#v4-app .acct-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in oklch, var(--primary) 28%, transparent);
+  border-top-color: var(--primary);
+  animation: acct-spin .8s linear infinite;
+  flex: none;
+}
+@keyframes acct-spin {
+  to { transform: rotate(360deg); }
+}

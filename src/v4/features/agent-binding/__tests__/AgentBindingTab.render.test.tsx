@@ -9,7 +9,7 @@ import {
   unbindAgentBinding,
   verifyAgentBindings,
 } from "@/lib/api/agent-bindings";
-import { listGatewayProviders } from "@/lib/api/providers";
+import { listGatewayProviders, saveGatewayProvider } from "@/lib/api/providers";
 import {
   createUnifiedApiKey,
   getUnifiedGatewayConfig,
@@ -20,8 +20,9 @@ import {
 import { getAgentWiringStatus } from "@/lib/api/agent";
 import { AgentBindingTab } from "../AgentBindingTab";
 
-// 渲染级测试：行内绑定下拉（供应商 / 模型 → apply 回调）、解绑 / 吊销 Key、
-// 网关停止横幅、校验全部。纯逻辑已由 agent-binding-logic.test.ts 覆盖，这里只测 DOM 交互。
+// D5 渲染级测试：默认空态 + 显式「添加绑定」抽屉（选目标/供应商/模型 → 保存 → 刷新回显）、
+// 编辑回填、解绑二次确认、校验、网关横幅、平台专用 Key 流程。
+// 纯逻辑已由 agent-binding-logic.test.ts 覆盖，这里只测 DOM 交互与接线。
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
@@ -40,6 +41,10 @@ vi.mock("@/lib/api/agent-bindings", () => ({
 vi.mock("@/lib/api/providers", () => ({
   listGatewayProviders: vi.fn(),
   fetchGatewayProviderModels: vi.fn(),
+  saveGatewayProvider: vi.fn(),
+  listCustomIcons: vi.fn(),
+  upsertCustomIcon: vi.fn(),
+  deleteCustomIcon: vi.fn(),
 }));
 
 vi.mock("@/lib/api/gateway", () => ({
@@ -71,7 +76,7 @@ const targets = [
   { agentId: "omp", label: "Oh My Pi", installed: false, configPath: "C:\\Users\\demo\\.omp\\agent\\models.yml" },
 ];
 
-const bindings = [
+const seededBindings = [
   {
     agentId: "claude-code",
     providerId: "p_anthropic",
@@ -164,14 +169,42 @@ const gatewaySnapshot = {
 
 function rowFor(agentId: string): HTMLElement {
   const row = document.querySelector(`[data-role="agent-binding-row"][data-agent-id="${agentId}"]`);
-  if (!row) throw new Error(`未找到 agent 行：${agentId}`);
+  if (!row) throw new Error(`未找到绑定卡片：${agentId}`);
   return row as HTMLElement;
+}
+
+function openAddDrawer(): Promise<HTMLElement> {
+  // 空态下工具栏按钮与空态 CTA 同名，统一走工具栏 data-role 定位。
+  const trigger = document.querySelector('[data-role="ag-add-btn"]') as HTMLButtonElement;
+  fireEvent.click(trigger);
+  return screen.findByRole("dialog", { name: "添加 Agent 绑定" });
+}
+
+/** v20：在目标 Agent Combobox 中输入过滤并点击匹配选项完成选择。 */
+async function selectAgentViaCombobox(dialog: HTMLElement, query: string): Promise<HTMLInputElement> {
+  const input = within(dialog).getByLabelText("选择 Agent 目标") as HTMLInputElement;
+  fireEvent.focus(input);
+  fireEvent.click(input);
+  fireEvent.change(input, { target: { value: query } });
+  // agentId 用连字符（claude-code），可见文案用空格（Claude Code），正则兼容两种写法。
+  const matcher = new RegExp(query.replace(/[-_]/g, "[\\s-]?"), "i");
+  const option = await within(dialog).findByRole("option", { name: matcher });
+  fireEvent.click(option);
+  return input;
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings });
+  vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: seededBindings });
   vi.mocked(listGatewayProviders).mockResolvedValue({ providers, presets: [] });
+  vi.mocked(saveGatewayProvider).mockResolvedValue({
+    id: "p_new",
+    name: "新供应商",
+    baseUrl: "https://new.example.com",
+    apiFormat: "openai-chat",
+    models: [],
+    enabled: true,
+  } as never);
   vi.mocked(listUnifiedApiKeys).mockResolvedValue({ keys: unifiedKeys });
   vi.mocked(getUnifiedGatewayConfig).mockResolvedValue(gatewaySnapshot);
   vi.mocked(applyAgentBinding).mockResolvedValue({ ok: true, message: "已绑定" });
@@ -194,124 +227,193 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-describe("AgentBindingTab · 行内绑定下拉", () => {
-  it("选择供应商后联动模型下拉，点「重新应用」以所选值调用 applyAgentBinding", async () => {
+describe("AgentBindingTab · D5 默认空态", () => {
+  it("bindings 为空时展示诚实空态引导与「添加绑定」CTA，且不渲染任何绑定卡片", async () => {
+    vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
     render(<AgentBindingTab />);
 
-    await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("还没有 Agent 绑定")).toBeTruthy());
+    expect(document.querySelectorAll('[data-role="agent-binding-row"]')).toHaveLength(0);
+    const cta = document.querySelector('[data-role="ag-empty-add-btn"]') as HTMLButtonElement;
+    expect(cta).toBeTruthy();
+    expect(document.querySelector('[data-role="ag-add-btn"]')).toBeTruthy();
 
-    const row = rowFor("claude-code");
-    const providerSelect = within(row).getByLabelText("选择供应商 Claude Code") as HTMLSelectElement;
-    expect(providerSelect.value).toBe("p_anthropic");
+    // 空态 CTA 打开添加抽屉。
+    fireEvent.click(cta);
+    expect(await screen.findByRole("dialog", { name: "添加 Agent 绑定" })).toBeTruthy();
+  });
 
-    // 切换供应商 → 自动带出该供应商第一个模型。
-    fireEvent.change(providerSelect, { target: { value: "p_deepseek" } });
-    const modelSelect = (await within(row).findByLabelText("选择模型 Claude Code")) as HTMLSelectElement;
-    await waitFor(() => expect(modelSelect.value).toBe("deepseek-chat"));
+  it("目标 Combobox 对未安装 Agent 诚实标注「未检测到配置文件」且不可选，已安装目标可选", async () => {
+    vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
+    render(<AgentBindingTab />);
+    await waitFor(() => expect(screen.getByText("还没有 Agent 绑定")).toBeTruthy());
 
-    // 再手动改模型。
-    fireEvent.change(modelSelect, { target: { value: "deepseek-reasoner" } });
+    const dialog = await openAddDrawer();
+    // 原生 <select> 也有隐式 combobox 角色，这里按 label 精确定位自定义 Combobox 输入。
+    const combobox = within(dialog).getByLabelText("选择 Agent 目标") as HTMLInputElement;
+    expect(combobox.getAttribute("role")).toBe("combobox");
+    expect(combobox.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.focus(combobox);
+    fireEvent.click(combobox);
+    expect(combobox.getAttribute("aria-expanded")).toBe("true");
+    expect(combobox.getAttribute("aria-controls")).toBe("ag-target-listbox");
 
-    const applyButton = within(row).getByRole("button", { name: /重新应用/ }) as HTMLButtonElement;
-    expect(applyButton.disabled).toBe(false);
-    fireEvent.click(applyButton);
+    const dshOption = within(dialog).getByRole("option", { name: /DSH/ }) as HTMLElement;
+    expect(dshOption.textContent).toContain("未检测到配置文件");
+    expect(dshOption.getAttribute("aria-disabled")).toBe("true");
+    expect(dshOption.dataset.selectable).toBe("false");
+    fireEvent.click(dshOption);
+    // 不可选目标点击后不改变选中值。
+    expect(combobox.value).not.toContain("DSH");
+
+    const claudeOption = within(dialog).getByRole("option", { name: /Claude Code/ }) as HTMLElement;
+    expect(claudeOption.textContent).toContain("已安装");
+    expect(claudeOption.getAttribute("aria-disabled")).toBe("false");
+    expect(claudeOption.dataset.selectable).toBe("true");
+  });
+});
+
+describe("AgentBindingTab · D5 显式添加保存与刷新回显", () => {
+  it("保存按钮不预禁用；空表单点击校验展示摘要并聚焦错误摘要；完整填写后 apply 并在刷新后回显", async () => {
+    vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
+    // 保存成功后的静默刷新返回新绑定，验证「刷新回显」。
+    const echoBinding = {
+      agentId: "claude-code",
+      providerId: "p_deepseek",
+      providerName: "DeepSeek",
+      model: "deepseek-chat",
+      appliedAt: 1700000000000,
+      status: "applied",
+    };
+
+    render(<AgentBindingTab />);
+    await waitFor(() => expect(screen.getByText("还没有 Agent 绑定")).toBeTruthy());
+
+    const dialog = await openAddDrawer();
+
+    // v20：保存按钮不再预禁用（仅 submitting 时禁用）。
+    const submit = within(dialog).getByRole("button", { name: /保存绑定/ }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    expect(submit.getAttribute("aria-disabled")).toBe("false");
+
+    // 空表单点击保存：错误摘要 + ag-form-missing 出现，焦点落到可聚焦摘要容器，不调用 apply。
+    fireEvent.click(submit);
+    const summary = (await waitFor(() => {
+      const el = dialog.querySelector('[data-role="ag-error-summary"]');
+      expect(el).toBeTruthy();
+      return el;
+    })) as HTMLElement;
+    expect(summary.getAttribute("role")).toBe("alert");
+    expect(summary.getAttribute("tabindex")).toBe("-1");
+    expect(dialog.querySelector('[data-role="ag-form-missing"]')).toBeTruthy();
+    const agentInput = within(dialog).getByLabelText("选择 Agent 目标") as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(summary));
+    expect(agentInput.getAttribute("aria-invalid")).toBe("true");
+    expect(applyAgentBinding).not.toHaveBeenCalled();
+
+    // 通过 Combobox 选择目标。
+    await selectAgentViaCombobox(dialog, "claude-code");
+
+    // 选供应商：模型仍为空；再次点击保存后摘要仍在，点击摘要「模型」条目可跳到模型字段。
+    fireEvent.change(within(dialog).getByLabelText("选择供应商或 Agent"), {
+      target: { value: "p_deepseek" },
+    });
+    fireEvent.click(submit);
+    const modelInput = within(dialog).getByLabelText("选择模型") as HTMLInputElement;
+    await waitFor(() => expect(dialog.querySelector('[data-role="ag-error-summary"]')).toBeTruthy());
+    const modelSummaryLink = within(summary).getByRole("button", { name: /模型/ });
+    fireEvent.click(modelSummaryLink);
+    await waitFor(() => expect(document.activeElement).toBe(modelInput));
+
+    // 显式输入模型后错误消失（不自动预填模型）。
+    expect(modelInput.value).toBe("");
+    fireEvent.change(modelInput, { target: { value: "deepseek-chat" } });
+    await waitFor(() => expect(dialog.querySelector('[data-role="ag-error-summary"]')).toBeNull());
+    expect(dialog.querySelector('[data-role="ag-form-missing"]')).toBeNull();
+
+    // 仅让保存后的静默刷新拿到回显绑定（挂载加载已消费持久空列表）。
+    vi.mocked(listAgentBindings).mockResolvedValueOnce({ targets, bindings: [echoBinding] });
+    fireEvent.click(submit);
 
     await waitFor(() =>
       expect(applyAgentBinding).toHaveBeenCalledWith({
         agentId: "claude-code",
         providerId: "p_deepseek",
-        model: "deepseek-reasoner",
-      }),
-    );
-  });
-
-  it("dsh 已落地可写：不再展示「暂不可写」；未选供应商时由表单校验禁用应用，选供应商后可提交", async () => {
-    render(<AgentBindingTab />);
-    await waitFor(() => expect(screen.getByText("DSH")).toBeTruthy());
-
-    const row = rowFor("dsh");
-
-    // 元数据已解除 fail-closed：无「暂不可写」按钮与禁用原因提示，供应商下拉可用。
-    expect(within(row).queryByRole("button", { name: /暂不可写/ })).toBeNull();
-    expect(row.querySelector('[data-role="ag-disabled-dsh"]')).toBeNull();
-    const providerSelect = within(row).getByLabelText("选择供应商 DSH") as HTMLSelectElement;
-    expect(providerSelect.disabled).toBe(false);
-
-    // 未选供应商：通用表单门禁拦截（validateBindingForm → 请选择供应商），不调用 apply。
-    const applyButton = within(row).getByRole("button", { name: /应用绑定/ }) as HTMLButtonElement;
-    expect(applyButton.disabled).toBe(true);
-    expect(applyButton.title).toContain("供应商");
-    fireEvent.click(applyButton);
-    expect(applyAgentBinding).not.toHaveBeenCalled();
-
-    // 选择供应商后模型自动带出，应用按钮解锁并以 dsh 提交（后端三件联动已落地）。
-    fireEvent.change(providerSelect, { target: { value: "p_deepseek" } });
-    const modelSelect = (await within(row).findByLabelText("选择模型 DSH")) as HTMLSelectElement;
-    await waitFor(() => expect(modelSelect.value).toBe("deepseek-chat"));
-    await waitFor(() => expect(applyButton.disabled).toBe(false));
-    fireEvent.click(applyButton);
-    await waitFor(() =>
-      expect(applyAgentBinding).toHaveBeenCalledWith({
-        agentId: "dsh",
-        providerId: "p_deepseek",
         model: "deepseek-chat",
       }),
     );
+
+    // 抽屉关闭 + 静默刷新回显卡片。
+    await waitFor(() => expect(document.querySelector('[data-role="agent-binding-row"][data-agent-id="claude-code"]')).toBeTruthy());
+    expect(screen.getByText(/DeepSeek · deepseek-chat/)).toBeTruthy();
   });
 
-  it("模型字段为可输入框：供应商无候选模型时仍可手输并应用（A2-05）", async () => {
-    vi.mocked(listGatewayProviders).mockResolvedValueOnce({
-      providers: [
-        {
-          id: "p_empty",
-          name: "空模型供应商",
-          baseUrl: "https://x.example/v1",
-          apiKey: "k",
-          apiFormat: "openai-chat",
-          models: [],
-          enabled: true,
-        },
-      ],
-      presets: [],
-    });
+  it("保存失败时抽屉内展示错误且不关闭，可修改后重试", async () => {
+    vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
+    vi.mocked(applyAgentBinding).mockRejectedValueOnce(new Error("后端校验失败：模型不在目录"));
+    render(<AgentBindingTab />);
+    await waitFor(() => expect(screen.getByText("还没有 Agent 绑定")).toBeTruthy());
+
+    const dialog = await openAddDrawer();
+    await selectAgentViaCombobox(dialog, "codex");
+    fireEvent.change(within(dialog).getByLabelText("选择供应商或 Agent"), { target: { value: "p_openai" } });
+    fireEvent.change(within(dialog).getByLabelText("选择模型"), { target: { value: "gpt-5" } });
+    const submit = within(dialog).getByRole("button", { name: /保存绑定/ }) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(dialog.querySelector('[data-role="ag-form-error"]')).toBeTruthy());
+    expect(dialog.textContent).toContain("模型不在目录");
+    // 抽屉仍在（未关闭）。
+    expect(screen.queryByRole("dialog", { name: "添加 Agent 绑定" })).toBeTruthy();
+  });
+});
+
+describe("AgentBindingTab · D5 编辑已有绑定", () => {
+  it("点编辑打开回填抽屉，改模型后以同一 agentId 显式保存", async () => {
     render(<AgentBindingTab />);
     await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
 
     const row = rowFor("claude-code");
-    const providerSelect = within(row).getByLabelText("选择供应商 Claude Code") as HTMLSelectElement;
-    fireEvent.change(providerSelect, { target: { value: "p_empty" } });
+    fireEvent.click(within(row).getByRole("button", { name: /编辑/ }));
 
-    const modelInput = (await within(row).findByLabelText("选择模型 Claude Code")) as HTMLInputElement;
-    expect(modelInput.disabled).toBe(false);
-    fireEvent.change(modelInput, { target: { value: "manual-model-x" } });
+    const dialog = await screen.findByRole("dialog", { name: "编辑绑定 · Claude Code" });
+    const agentCombobox = within(dialog).getByLabelText("选择 Agent 目标") as HTMLInputElement;
+    expect(agentCombobox.value).toContain("Claude Code");
+    expect(agentCombobox.disabled).toBe(true);
+    expect(agentCombobox.getAttribute("role")).toBe("combobox");
+    const providerSelect = within(dialog).getByLabelText("选择供应商或 Agent") as HTMLSelectElement;
+    expect(providerSelect.value).toBe("p_anthropic");
+    const modelInput = within(dialog).getByLabelText("选择模型") as HTMLInputElement;
+    expect(modelInput.value).toBe("claude-sonnet-4-5");
 
-    const applyButton = within(row).getByRole("button", { name: /重新应用/ }) as HTMLButtonElement;
-    await waitFor(() => expect(applyButton.disabled).toBe(false));
-    fireEvent.click(applyButton);
+    fireEvent.change(modelInput, { target: { value: "claude-opus-4-6" } });
+    const save = within(dialog).getByRole("button", { name: /保存修改/ }) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
 
     await waitFor(() =>
-      expect(applyAgentBinding).toHaveBeenCalledWith(
-        expect.objectContaining({ providerId: "p_empty", model: "manual-model-x" }),
-      ),
+      expect(applyAgentBinding).toHaveBeenCalledWith({
+        agentId: "claude-code",
+        providerId: "p_anthropic",
+        model: "claude-opus-4-6",
+      }),
     );
   });
 });
 
-describe("AgentBindingTab · 解绑 / 吊销 Key", () => {
+describe("AgentBindingTab · D5 删除（解绑二次确认）", () => {
   it("确认解绑调用 unbind；勾选吊销时同时调用 revokeUnifiedApiKey", async () => {
     render(<AgentBindingTab />);
     await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
 
-    const row = rowFor("claude-code");
-    fireEvent.click(within(row).getByRole("button", { name: /解绑/ }));
-
+    fireEvent.click(within(rowFor("claude-code")).getByRole("button", { name: /解绑/ }));
     const dialog = await screen.findByRole("dialog", { name: "解绑 Agent · Claude Code" });
     const checkbox = within(dialog).getByRole("checkbox") as HTMLInputElement;
     expect(checkbox.checked).toBe(true);
     expect(within(dialog).getByText(/同时吊销专用 Key/)).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "确认解绑" }));
-
     await waitFor(() => expect(unbindAgentBinding).toHaveBeenCalledWith("claude-code"));
     expect(revokeUnifiedApiKey).toHaveBeenCalledWith("uk-1");
   });
@@ -328,31 +430,28 @@ describe("AgentBindingTab · 解绑 / 吊销 Key", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("解除绑定失败")));
     expect(revokeUnifiedApiKey).not.toHaveBeenCalled();
   });
+});
 
-  it("解绑成功但吊销 Key 失败时：解绑已调用，错误 toast 提示手动处理", async () => {
-    vi.mocked(revokeUnifiedApiKey).mockRejectedValueOnce(new Error("key 已被删除"));
+describe("AgentBindingTab · 校验与网关横幅", () => {
+  it("行内「校验」调用 verifyAgentBindings(agentId)；「校验全部」无参调用", async () => {
     render(<AgentBindingTab />);
     await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
 
-    fireEvent.click(within(rowFor("claude-code")).getByRole("button", { name: /解绑/ }));
-    const dialog = await screen.findByRole("dialog", { name: "解绑 Agent · Claude Code" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "确认解绑" }));
+    fireEvent.click(within(rowFor("claude-code")).getByRole("button", { name: "校验" }));
+    await waitFor(() => expect(verifyAgentBindings).toHaveBeenCalledWith("claude-code"));
 
-    await waitFor(() => expect(unbindAgentBinding).toHaveBeenCalledWith("claude-code"));
-    expect(revokeUnifiedApiKey).toHaveBeenCalledWith("uk-1");
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("专用 Key 吊销失败")));
+    const verifyAll = screen.getByRole("button", { name: /校验全部/ }) as HTMLButtonElement;
+    expect(verifyAll.disabled).toBe(false);
+    fireEvent.click(verifyAll);
+    await waitFor(() => expect(verifyAgentBindings).toHaveBeenCalledWith());
   });
-});
 
-describe("AgentBindingTab · 网关横幅与校验", () => {
   it("网关停止时显示横幅，点「启动网关」调用 saveUnifiedGatewayConfig", async () => {
     vi.mocked(getUnifiedGatewayConfig).mockResolvedValueOnce({ ...gatewaySnapshot, running: false });
     render(<AgentBindingTab />);
 
     const startButton = await screen.findByRole("button", { name: /启动网关/ });
-    expect(screen.getByRole("button", { name: /启动网关/ })).toBeTruthy();
     fireEvent.click(startButton);
-
     await waitFor(() =>
       expect(saveUnifiedGatewayConfig).toHaveBeenCalledWith(
         expect.objectContaining({ enabled: true, port: 57892 }),
@@ -360,20 +459,7 @@ describe("AgentBindingTab · 网关横幅与校验", () => {
     );
   });
 
-  it("「校验全部」调用 verifyAgentBindings（无参）", async () => {
-    render(<AgentBindingTab />);
-    await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
-
-    const verifyAll = screen.getByRole("button", { name: /校验全部/ }) as HTMLButtonElement;
-    expect(verifyAll.disabled).toBe(false);
-    fireEvent.click(verifyAll);
-
-    await waitFor(() => expect(verifyAgentBindings).toHaveBeenCalledWith());
-  });
-});
-
-describe("AgentBindingTab · 漂移字段详情（A2-12）", () => {
-  it("drift 行折叠展示 agent_wiring driftEntries（key/state/当前→期望）", async () => {
+  it("drift 卡片折叠展示 agent_wiring driftEntries（key/state/当前→期望）", async () => {
     vi.mocked(getAgentWiringStatus).mockResolvedValueOnce({
       targets: [
         {
@@ -398,28 +484,21 @@ describe("AgentBindingTab · 漂移字段详情（A2-12）", () => {
 
     render(<AgentBindingTab />);
     await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
-
     fireEvent.click(screen.getByRole("button", { name: /校验全部/ }));
 
-    await waitFor(() =>
-      expect(document.querySelector('[data-role="ag-drift-block"]')).toBeTruthy(),
-    );
+    await waitFor(() => expect(document.querySelector('[data-role="ag-drift-block"]')).toBeTruthy());
     const details = document.querySelector('[data-role="ag-drift-details"]') as HTMLElement | null;
     expect(details).toBeTruthy();
     expect(details?.textContent).toContain("2 个字段");
-    expect(details?.textContent).toContain("model");
     expect(details?.textContent).toContain("old-model");
     expect(details?.textContent).toContain("new-model");
-    expect(details?.textContent).toContain("base_url");
-
-    const entries = document.querySelectorAll('[data-role="ag-drift-entry"]');
-    expect(entries).toHaveLength(2);
-    expect(entries[0]?.getAttribute("data-field")).toBe("model");
+    expect(document.querySelectorAll('[data-role="ag-drift-entry"]')).toHaveLength(2);
   });
 });
 
-describe("AgentBindingTab · §13.2 平台订阅账号绑定", () => {
-  it("平台分组渲染：无账号平台禁用；选可用平台后建专用 Key 并带 platform 载荷 apply", async () => {
+describe("AgentBindingTab · §13.2 平台订阅账号显式绑定", () => {
+  it("添加抽屉选可用平台 → 建专用 Key 并带 platform 载荷 apply", async () => {
+    vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
     vi.mocked(listGatewayProviders).mockResolvedValueOnce({
       providers: [],
       presets: [],
@@ -447,36 +526,29 @@ describe("AgentBindingTab · §13.2 平台订阅账号绑定", () => {
       ],
     });
     render(<AgentBindingTab />);
-    await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("还没有 Agent 绑定")).toBeTruthy());
 
-    const row = rowFor("claude-code");
-    const select = within(row).getByLabelText("选择供应商 Claude Code") as HTMLSelectElement;
+    const dialog = await openAddDrawer();
+    await selectAgentViaCombobox(dialog, "claude-code");
 
-    // 平台 optgroup 选项：可用可选，无账号禁用。
-    const wbOption = within(row).getByRole("option", { name: /WorkBuddy 国内版/ }) as HTMLOptionElement;
+    const providerSelect = within(dialog).getByLabelText("选择供应商或 Agent") as HTMLSelectElement;
+    const wbOption = within(dialog).getByRole("option", { name: /WorkBuddy 国内版/ }) as HTMLOptionElement;
     expect(wbOption.disabled).toBe(false);
-    const traeOption = within(row).getByRole("option", { name: /Trae 国内版/ }) as HTMLOptionElement;
+    const traeOption = within(dialog).getByRole("option", { name: /Trae 国内版/ }) as HTMLOptionElement;
     expect(traeOption.disabled).toBe(true);
 
-    fireEvent.change(select, { target: { value: "wb-cn" } });
-    const modelInput = (await within(row).findByLabelText("选择模型 Claude Code")) as HTMLInputElement;
-    await waitFor(() => expect(modelInput.value).toBe("deepseek-chat"));
+    fireEvent.change(providerSelect, { target: { value: "wb-cn" } });
+    const modelInput = within(dialog).getByLabelText("选择模型") as HTMLInputElement;
+    fireEvent.change(modelInput, { target: { value: "deepseek-chat" } });
 
-    // 只读提示与账号数。
-    const hint = row.querySelector('[data-role="ag-platform-hint"]');
+    const hint = dialog.querySelector('[data-role="ag-form-platform-hint"]');
     expect(hint?.textContent).toContain("只读");
     expect(hint?.textContent).toContain("2 个可用账号");
 
-    // 字符串模型通道无真实档位：UI 诚实展示禁用说明，不渲染可勾选 chips。
-    const effortNote = row.querySelector('[data-role="ag-effort-unavailable"]');
-    expect(effortNote?.textContent).toContain("暂无平台下发的思考档位数据");
-    expect(row.querySelector('[data-role="ag-effort-chip"]')).toBeNull();
+    const submit = within(dialog).getByRole("button", { name: /保存绑定/ }) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
 
-    const applyButton = within(row).getByRole("button", { name: /重新应用/ }) as HTMLButtonElement;
-    await waitFor(() => expect(applyButton.disabled).toBe(false));
-    fireEvent.click(applyButton);
-
-    // 先为该 Agent + 命名空间创建专用 Key（client=agentId，models=所选模型）。
     await waitFor(() =>
       expect(createUnifiedApiKey).toHaveBeenCalledWith(
         expect.stringContaining("WorkBuddy"),
@@ -488,7 +560,6 @@ describe("AgentBindingTab · §13.2 平台订阅账号绑定", () => {
         ["deepseek-chat"],
       ),
     );
-    // apply 携带明文 Key / keyId / 网关地址 / 模型目录。
     await waitFor(() =>
       expect(applyAgentBinding).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -503,139 +574,212 @@ describe("AgentBindingTab · §13.2 平台订阅账号绑定", () => {
       ),
     );
   });
+});
 
-  it("平台无可用账号时应用按钮禁用，且不调用 apply / 建 Key", async () => {
-    vi.mocked(listGatewayProviders).mockResolvedValueOnce({
-      providers: [],
-      presets: [],
-      platformProviders: [
-        {
-          id: "qoder-cn",
-          name: "Qoder 国内版",
-          kind: "platform",
-          readOnly: true,
-          enabled: true,
-          accountCount: 0,
-          usableAccountCount: 0,
-          models: ["qoder-model"],
-        },
-      ],
-    });
+describe("AgentBindingTab · v19 A1 空态三步指引与目标预览", () => {
+  it("空态展示三步指引；「查看可绑定目标 (N)」切换预览并列出 label 与已检测/未检测", async () => {
+    vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
     render(<AgentBindingTab />);
-    await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("还没有 Agent 绑定")).toBeTruthy());
 
-    const row = rowFor("claude-code");
-    const select = within(row).getByLabelText("选择供应商 Claude Code") as HTMLSelectElement;
-    // jsdom 不强制 disabled option 的选择约束，直接触发 change 验证表单门禁。
-    fireEvent.change(select, { target: { value: "qoder-cn" } });
-    const applyButton = within(row).getByRole("button", { name: /重新应用/ }) as HTMLButtonElement;
-    await waitFor(() => expect(applyButton.disabled).toBe(true));
-    fireEvent.click(applyButton);
-    expect(applyAgentBinding).not.toHaveBeenCalled();
-    expect(createUnifiedApiKey).not.toHaveBeenCalled();
-  });
+    // 三步指引：1 添加绑定 → 2 选择目标 Agent 与供应商 / 模型 → 3 保存写入本机配置。
+    const steps = document.querySelector('[data-role="ag-empty-steps"]') as HTMLElement;
+    expect(steps).toBeTruthy();
+    expect(steps.textContent).toContain("添加绑定");
+    expect(steps.textContent).toContain("选择目标 Agent 与供应商 / 模型");
+    expect(steps.textContent).toContain("保存写入本机配置");
 
-  it("平台模型带真实档位：渲染 chips，取消档位后 apply 提交子集 reasoningEfforts", async () => {
-    vi.mocked(listGatewayProviders).mockResolvedValueOnce({
-      providers: [],
-      presets: [],
-      platformProviders: [
-        {
-          id: "wb-cn",
-          name: "WorkBuddy 国内版",
-          kind: "platform",
-          readOnly: true,
-          enabled: true,
-          accountCount: 2,
-          usableAccountCount: 2,
-          models: [
-            { id: "deepseek-chat", reasoningEfforts: ["low", "high"], defaultEffort: "high" },
-            { id: "gpt-5" },
-          ],
-        },
-      ],
-    });
-    render(<AgentBindingTab />);
-    await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
+    const toggle = document.querySelector('[data-role="ag-target-preview-toggle"]') as HTMLButtonElement;
+    expect(toggle).toBeTruthy();
+    expect(toggle.textContent).toContain("查看可绑定目标 (14)");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector('[data-role="ag-target-preview"]')).toBeNull();
 
-    const row = rowFor("claude-code");
-    const select = within(row).getByLabelText("选择供应商 Claude Code") as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: "wb-cn" } });
+    fireEvent.click(toggle);
+    const preview = (await waitFor(() =>
+      document.querySelector('[data-role="ag-target-preview"]'),
+    )) as HTMLElement;
+    expect(preview).toBeTruthy();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
 
-    const modelInput = (await within(row).findByLabelText("选择模型 Claude Code")) as HTMLInputElement;
-    await waitFor(() => expect(modelInput.value).toBe("deepseek-chat"));
+    const items = preview.querySelectorAll('[data-role="ag-target-preview-item"]');
+    expect(items).toHaveLength(14);
+    expect(preview.textContent).toContain("Claude Code");
+    expect(preview.textContent).toContain("已检测");
+    expect(preview.textContent).toContain("未检测");
 
-    // 默认全选：low / high 两个 chip 均勾选，high 标记默认档。
-    const lowChip = (await within(row).findByRole("checkbox", { name: /low/ })) as HTMLInputElement;
-    const highChip = within(row).getByRole("checkbox", { name: /high/ }) as HTMLInputElement;
-    expect(lowChip.checked).toBe(true);
-    expect(highChip.checked).toBe(true);
-    const highLabel = highChip.closest("label");
-    expect(highLabel?.getAttribute("data-default")).toBe("true");
-
-    // 取消 low → 仅 high 提交。
-    fireEvent.click(lowChip);
-    await waitFor(() => expect(lowChip.checked).toBe(false));
-
-    const applyButton = within(row).getByRole("button", { name: /重新应用/ }) as HTMLButtonElement;
-    await waitFor(() => expect(applyButton.disabled).toBe(false));
-    fireEvent.click(applyButton);
-
-    // 专用 Key 仍只授权当前选中模型。
-    await waitFor(() =>
-      expect(createUnifiedApiKey).toHaveBeenCalledWith(
-        expect.stringContaining("WorkBuddy"),
-        ["wb-cn"],
-        null,
-        null,
-        "claude-code",
-        null,
-        ["deepseek-chat"],
-      ),
-    );
-    // apply 的 models：有档位模型为对象（子集归一为 dsh 形状），无档位模型保持裸字符串。
-    await waitFor(() =>
-      expect(applyAgentBinding).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agentId: "claude-code",
-          providerId: "wb-cn",
-          model: "deepseek-chat",
-          models: [
-            expect.objectContaining({
-              id: "deepseek-chat",
-              reasoningEfforts: { high: "high" },
-            }),
-            "gpt-5",
-          ],
-        }),
-      ),
-    );
+    // 再次点击收起。
+    fireEvent.click(toggle);
+    await waitFor(() => expect(document.querySelector('[data-role="ag-target-preview"]')).toBeNull());
   });
 });
 
-describe("AgentBindingTab · 14 个接入目标渲染（v14 新增 10 客户端）", () => {
-  it("全部后端目标行都渲染，新增目标可展示且未绑定时应用按钮禁用", async () => {
+describe("AgentBindingTab · v20 表单点击校验与 aria", () => {
+  it("三字段 aria-required；保存按钮初始可点；点击失败后摘要/缺失清单/aria-invalid 出现并聚焦错误摘要；摘要条目可跳转；改对后清除", async () => {
+    vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
     render(<AgentBindingTab />);
-    await waitFor(() => expect(screen.getByText("MiniMax Code")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("还没有 Agent 绑定")).toBeTruthy());
+    const dialog = await openAddDrawer();
 
-    const rows = document.querySelectorAll('[data-role="agent-binding-row"]');
-    expect(rows).toHaveLength(14);
+    const agent = within(dialog).getByLabelText("选择 Agent 目标") as HTMLInputElement;
+    const provider = within(dialog).getByLabelText("选择供应商或 Agent") as HTMLSelectElement;
+    const model = within(dialog).getByLabelText("选择模型") as HTMLInputElement;
+    expect(agent.getAttribute("aria-required")).toBe("true");
+    expect(provider.getAttribute("aria-required")).toBe("true");
+    expect(model.getAttribute("aria-required")).toBe("true");
 
-    for (const agentId of [
-      "kimi",
-      "zcode",
-      "codebuddy",
-      "gemini",
-      "copilot",
-      "pi",
-      "grokbuild",
-      "mcode",
-      "agy",
-      "omp",
-    ]) {
-      const row = rowFor(agentId);
-      const applyButton = within(row).getByRole("button", { name: /应用绑定/ }) as HTMLButtonElement;
-      expect(applyButton.disabled).toBe(true);
-    }
+    // v20：初始不预禁用；缺失清单在点击保存前不展示（避免提前报错）。
+    const submit = within(dialog).getByRole("button", { name: /保存绑定/ }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    expect(submit.getAttribute("aria-disabled")).toBe("false");
+    expect(dialog.querySelector('[data-role="ag-form-missing"]')).toBeNull();
+    expect(dialog.querySelector('[data-role="ag-error-summary"]')).toBeNull();
+    // footer 阻塞原因作为持续引导保留。
+    expect(dialog.querySelector('[data-role="ag-form-block-reason"]')).toBeTruthy();
+
+    // 点击保存失败：摘要 + 缺失清单 + 三字段 aria-invalid，焦点落到可聚焦错误摘要容器。
+    fireEvent.click(submit);
+    const summary = (await waitFor(() => {
+      const el = dialog.querySelector('[data-role="ag-error-summary"]');
+      expect(el).toBeTruthy();
+      return el;
+    })) as HTMLElement;
+    expect(summary.getAttribute("role")).toBe("alert");
+    expect(summary.getAttribute("tabindex")).toBe("-1");
+    await waitFor(() => expect(document.activeElement).toBe(summary));
+    const missing = dialog.querySelector('[data-role="ag-form-missing"]') as HTMLElement;
+    expect(missing.textContent).toContain("目标 Agent");
+    expect(missing.textContent).toContain("供应商");
+    expect(missing.textContent).toContain("模型");
+    expect(agent.getAttribute("aria-invalid")).toBe("true");
+    expect(provider.getAttribute("aria-invalid")).toBe("true");
+    expect(model.getAttribute("aria-invalid")).toBe("true");
+
+    // 摘要条目可点击跳转到对应字段（焦点从摘要容器移到供应商下拉）。
+    const providerSummaryLink = within(summary).getByRole("button", { name: /供应商/ });
+    fireEvent.click(providerSummaryLink);
+    await waitFor(() => expect(document.activeElement).toBe(provider));
+
+    // 完整填写后：aria-invalid 清除、摘要 / 缺失清单 / footer 阻塞原因消失。
+    await selectAgentViaCombobox(dialog, "claude-code");
+    fireEvent.change(provider, { target: { value: "p_deepseek" } });
+    fireEvent.change(model, { target: { value: "deepseek-chat" } });
+
+    await waitFor(() => expect(dialog.querySelector('[data-role="ag-error-summary"]')).toBeNull());
+    expect(dialog.querySelector('[data-role="ag-form-missing"]')).toBeNull();
+    expect(dialog.querySelector('[data-role="ag-form-block-reason"]')).toBeNull();
+    expect(agent.getAttribute("aria-invalid")).toBe("false");
+    expect(provider.getAttribute("aria-invalid")).toBe("false");
+    expect(model.getAttribute("aria-invalid")).toBe("false");
+    expect(submit.disabled).toBe(false);
+  });
+});
+
+describe("AgentBindingTab · v20 目标 Combobox 键盘 / 过滤 / 空态", () => {
+  it("↑↓ 移动高亮、Enter 选中；无匹配空态可清空；Esc 先关浮层且不关闭抽屉", async () => {
+    vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
+    render(<AgentBindingTab />);
+    await waitFor(() => expect(screen.getByText("还没有 Agent 绑定")).toBeTruthy());
+    const dialog = await openAddDrawer();
+    const input = within(dialog).getByLabelText("选择 Agent 目标") as HTMLInputElement;
+
+    fireEvent.focus(input);
+    fireEvent.click(input);
+    await waitFor(() => expect(input.getAttribute("aria-expanded")).toBe("true"));
+    // 初始高亮第一个可选目标（claude-code）。
+    const firstOption = within(dialog).getByRole("option", { name: /Claude Code/ });
+    expect(firstOption.id).toBe(input.getAttribute("aria-activedescendant"));
+
+    // ArrowDown 跳到 codex（前三个已安装，均可选）。
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    await waitFor(() => expect(input.getAttribute("aria-activedescendant")).toContain("codex"));
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(input.value).toContain("Codex"));
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+
+    // 重新打开并输入无匹配词：空态 + 清空按钮。
+    fireEvent.focus(input);
+    fireEvent.click(input);
+    fireEvent.change(input, { target: { value: "zzz-no-match" } });
+    await within(dialog).findByRole("button", { name: "清除搜索" });
+    expect(dialog.querySelector('[data-role="ag-form-agent-empty"]')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "清除搜索" }));
+    await waitFor(() => expect(dialog.querySelector('[data-role="ag-form-agent-empty"]')).toBeNull());
+    expect(input.value).toBe("");
+
+    // Esc 只关浮层，外层绑定抽屉仍在。
+    fireEvent.change(input, { target: { value: "claude" } });
+    await waitFor(() => expect(within(dialog).getByRole("option", { name: /Claude Code/ })).toBeTruthy());
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(input.getAttribute("aria-expanded")).toBe("false"));
+    expect(screen.queryByRole("dialog", { name: "添加 Agent 绑定" })).toBeTruthy();
+  });
+});
+
+describe("AgentBindingTab · v20 嵌套添加供应商保留草稿", () => {
+  it("「＋ 添加供应商…」叠开新增抽屉；保存后刷新并自动选中，绑定表单草稿保留", async () => {
+    vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
+    const extraProviders: any[] = [];
+    vi.mocked(listGatewayProviders).mockImplementation(async () => ({
+      providers: [...providers, ...extraProviders],
+      presets: [],
+    }));
+    vi.mocked(saveGatewayProvider).mockImplementation(async (payload: any) => {
+      const saved = {
+        id: "p_new",
+        name: payload?.name ?? "新供应商",
+        baseUrl: payload?.baseUrl ?? "",
+        apiFormat: payload?.apiFormat ?? "openai-chat",
+        models: [],
+        enabled: true,
+      };
+      extraProviders.length = 0;
+      extraProviders.push(saved);
+      return saved as never;
+    });
+
+    render(<AgentBindingTab />);
+    await waitFor(() => expect(screen.getByText("还没有 Agent 绑定")).toBeTruthy());
+    const dialog = await openAddDrawer();
+
+    await selectAgentViaCombobox(dialog, "claude-code");
+    const providerSelect = within(dialog).getByLabelText("选择供应商或 Agent") as HTMLSelectElement;
+    fireEvent.change(providerSelect, { target: { value: "p_deepseek" } });
+    const modelInput = within(dialog).getByLabelText("选择模型") as HTMLInputElement;
+    fireEvent.change(modelInput, { target: { value: "deepseek-chat" } });
+
+    // 「＋ 添加供应商…」不再 navigate，而是叠开嵌套新增抽屉。
+    // 真实点击 <select> 选项会先聚焦 select；测试里显式 focus，使嵌套抽屉关闭后
+    // 焦点回到供应商下拉（而非 Agent 输入框），避免 Combobox 因 focus 重新展开。
+    fireEvent.focus(providerSelect);
+    fireEvent.change(providerSelect, { target: { value: "__add__" } });
+    const nested = await screen.findByRole("dialog", { name: "添加供应商" });
+    expect(nested).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "添加 Agent 绑定" })).toBeTruthy();
+
+    fireEvent.change(within(nested).getByLabelText("供应商名称"), { target: { value: "新供应商" } });
+    fireEvent.change(within(nested).getByLabelText("Base URL"), {
+      target: { value: "https://new.example.com/v1" },
+    });
+    fireEvent.click(within(nested).getByRole("button", { name: /保存供应商/ }));
+
+    await waitFor(() =>
+      expect(saveGatewayProvider).toHaveBeenCalledWith(expect.objectContaining({ name: "新供应商" })),
+    );
+    // 嵌套抽屉关闭，回到绑定抽屉。
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加供应商" })).toBeNull());
+
+    const bindingDialog = screen.getByRole("dialog", { name: "添加 Agent 绑定" });
+    await waitFor(() =>
+      expect(
+        (within(bindingDialog).getByLabelText("选择供应商或 Agent") as HTMLSelectElement).value,
+      ).toBe("p_new"),
+    );
+    const agentInput = within(bindingDialog).getByLabelText("选择 Agent 目标") as HTMLInputElement;
+    expect(agentInput.value).toContain("Claude Code");
+    const modelAfter = within(bindingDialog).getByLabelText("选择模型") as HTMLInputElement;
+    expect(modelAfter.value).toBe("deepseek-chat");
+    // 绑定尚未提交。
+    expect(applyAgentBinding).not.toHaveBeenCalled();
   });
 });

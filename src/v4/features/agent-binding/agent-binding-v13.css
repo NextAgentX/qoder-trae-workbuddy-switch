@@ -72,3 +72,349 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* D5 添加 / 编辑绑定抽屉表单：V4Drawer 内联渲染于 #v4-app 内，用 #v4-app 前缀（不绑 tab 子树 scope）。 */
+#v4-app .ag-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+#v4-app .ag-form-stack .ag-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+#v4-app .ag-form-stack .ag-field-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted-foreground);
+}
+
+#v4-app .ag-form-stack .ag-model-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+#v4-app .ag-form-stack .ag-form-hint {
+  line-height: 1.6;
+  font-size: 11.5px;
+}
+
+#v4-app .ag-form-stack .ag-form-hint.warn {
+  color: var(--warning);
+}
+
+#v4-app .ag-form-stack .ag-form-hint.bad {
+  color: var(--destructive);
+}
+
+/* v19 A1：空态三步指引 + 可绑定目标预览（空态在 tab 容器内，使用 scope 选择器） */
+#v4-app [data-role="agent-binding-tab"] .ag-empty-action {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-empty-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-empty-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-empty-step-no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-target-preview {
+  width: min(440px, 100%);
+  max-height: 240px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-2);
+  text-align: left;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-target-preview-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-target-preview-label {
+  font-weight: 600;
+  min-width: 0;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-target-preview-item .chip {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+}
+
+#v4-app [data-role="agent-binding-tab"] .ag-target-preview-disabled {
+  color: var(--destructive);
+  font-size: 11px;
+}
+
+/* v19 A2：表单内缺失清单 + footer 阻塞原因（抽屉内联于 #v4-app，沿用 #v4-app 前缀口径） */
+#v4-app .ag-form-missing {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklch, var(--warning) 35%, transparent);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--warning) 8%, transparent);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--warning);
+}
+
+#v4-app .ag-form-missing-item b {
+  font-weight: 650;
+}
+
+#v4-app .ag-form-block-reason {
+  flex: 1 1 100%;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--destructive);
+  text-align: left;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in oklch, var(--destructive) 35%, transparent);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--destructive) 8%, transparent);
+}
+
+/* v20 W1③：字段内联错误（aria-describedby 关联） */
+#v4-app .ag-field-error {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--destructive);
+}
+
+/* v20 W1③：点击保存失败后的可聚焦错误摘要（role=alert + tabIndex=-1） */
+#v4-app .ag-error-summary {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklch, var(--destructive) 45%, transparent);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--destructive) 9%, transparent);
+  color: var(--destructive);
+  outline: none;
+}
+
+#v4-app .ag-error-summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+#v4-app .ag-error-summary h3 {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+#v4-app .ag-error-summary-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#v4-app .ag-error-summary-link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+#v4-app .ag-error-summary-link:hover {
+  background: color-mix(in oklch, var(--destructive) 12%, transparent);
+  text-decoration: underline;
+}
+
+#v4-app .ag-error-summary-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* v20 W1③：目标 Agent 可搜索 Combobox */
+#v4-app .ag-combobox {
+  position: relative;
+  min-width: 0;
+}
+
+#v4-app .ag-combobox > input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  color: var(--foreground);
+  font-size: 12.2px;
+  box-sizing: border-box;
+}
+
+#v4-app .ag-combobox > input[aria-invalid="true"] {
+  border-color: var(--destructive);
+}
+
+#v4-app .ag-combobox > input:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+#v4-app .ag-combobox-listbox {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 80;
+  max-height: 248px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+}
+
+#v4-app .ag-combobox-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+#v4-app .ag-combobox-option.is-active {
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
+}
+
+#v4-app .ag-combobox-option.is-selected {
+  font-weight: 650;
+}
+
+#v4-app .ag-combobox-option.is-disabled {
+  color: var(--muted-foreground);
+  cursor: not-allowed;
+  background: transparent;
+}
+
+#v4-app .ag-combobox-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#v4-app .ag-combobox-option-tag {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+#v4-app .ag-combobox-option-tag.is-selected-tag {
+  color: var(--primary);
+  border-color: color-mix(in oklch, var(--primary) 45%, transparent);
+}
+
+#v4-app .ag-combobox-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+#v4-app .ag-combobox-empty .btn.sm {
+  align-self: flex-end;
+}
+
+/* ---------- v4 UI/UX 打磨：行反馈 / 选项过渡 / 卡片在途反馈 ----------
+   颜色走 v4 token；动效只用 transform / opacity；全局 reduced-motion 已统一关闭。 */
+
+/* 绑定卡片行：hover 给低饱和底色反馈，过渡与全局 .btn 节奏一致；
+   行本身的 border-top / 内边距由组件内联样式承载，这里只补背景与过渡。 */
+#v4-app [data-role="agent-binding-tab"] .ag-row {
+  transition: background .15s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+#v4-app [data-role="agent-binding-tab"] .ag-row:hover {
+  background: color-mix(in oklch, var(--foreground) 3%, var(--card));
+}
+
+/* Combobox 选项：高亮切换平滑过渡，不叠加动画。 */
+#v4-app .ag-combobox-option {
+  transition: background .12s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+
+/* 思考档位选择项：未选中 hover 给主色描边反馈；选中态由内联样式 + 主色承载。 */
+#v4-app [data-role="ag-form-effort-chip"] {
+  transition: border-color .12s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    background .12s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+#v4-app [data-role="ag-form-effort-chip"]:not([data-checked="true"]):hover {
+  border-color: color-mix(in oklch, var(--primary) 55%, var(--border));
+}
+
+/* 异步动作（校验 / 解绑 / 校验全部 / 刷新 / 启动网关）在途图标旋转：
+   统一由 v4-extra.css 全局规则（#v4-app .btn.is-busy svg / .btn[aria-busy="true"] svg → v21-busy-spin）提供，本文件不再重复定义。 */

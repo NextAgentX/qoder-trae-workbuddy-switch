@@ -41,9 +41,10 @@ export function UnbindDrawer({
           </button>
           <button
             type="button"
-            className="btn danger"
+            className={`btn danger${unbinding ? " is-busy" : ""}`}
             onClick={() => void onConfirm()}
             disabled={unbinding}
+            aria-busy={unbinding || undefined}
           >
             <Icon name="trash" size={14} />
             {unbinding ? "解绑中…" : "确认解绑"}

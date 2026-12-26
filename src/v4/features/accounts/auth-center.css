@@ -1,0 +1,137 @@
+/* 账号页 · 授权中心视图与共享件（AccountRow / SourceCard / CapacityMeter / LoginFlowCard）样式。
+   设计依据：docs/specs/AUTH-CENTER-MAGPIE-PROVIDER-PORT-2026-12.md §5.10 / §7.1。
+   只使用 Rhea 主题 token（--card / --card-2 / --border / --primary / --success / --warning / --destructive）。 */
+
+#v4-app .chip.accent {
+  color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 14%, transparent);
+  border-color: color-mix(in oklch, var(--primary) 32%, transparent);
+}
+#v4-app .chip.danger {
+  color: var(--destructive);
+  background: color-mix(in oklch, var(--destructive) 14%, transparent);
+  border-color: color-mix(in oklch, var(--destructive) 30%, transparent);
+}
+
+/* ---- 授权中心视图头部 ---- */
+#v4-app [data-role="auth-center-view"] .ac-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, color-mix(in oklch, var(--card) 92%, var(--primary) 8%), var(--card));
+}
+#v4-app [data-role="auth-center-view"] .ac-prefbar {
+  margin-bottom: 0;
+  flex-wrap: wrap;
+}
+#v4-app [data-role="auth-center-view"] .ac-pill-x {
+  margin-left: 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 2px;
+  border-radius: 4px;
+}
+#v4-app [data-role="auth-center-view"] .ac-pill-x:hover {
+  background: var(--accent);
+}
+
+/* ---- 管理显示 / 排序 ---- */
+#v4-app [data-role="auth-center-view"] .ac-manage {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card-2);
+}
+#v4-app [data-role="auth-center-view"] .ac-manage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+#v4-app [data-role="auth-center-view"] .ac-manage-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 8px;
+}
+#v4-app [data-role="auth-center-view"] .ac-manage-list li:hover {
+  background: var(--accent);
+}
+
+/* ---- 授权服务卡片网格（与供应商页 SourceCard 网格同口径） ---- */
+#v4-app [data-role="auth-center-view"] .ac-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+/* ---- AccountRow ---- */
+#v4-app .ac-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+}
+#v4-app .ac-row:hover {
+  border-color: var(--border-strong);
+}
+#v4-app .ac-row .ac-dot {
+  margin-top: 5px;
+}
+#v4-app .ac-row-name-btn {
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-weight: 600;
+  font-size: 12.5px;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#v4-app .ac-row .ac-act-danger {
+  color: var(--destructive);
+}
+
+/* ---- 登录方式菜单 ---- */
+#v4-app [data-role="auth-center-view"] .ac-method-menu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-strong);
+  background: var(--card-2);
+}
+
+/* ---- 删除影响清单 ---- */
+#v4-app .ac-impact-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+}

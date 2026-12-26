@@ -152,7 +152,7 @@ export function AccountImportDrawer({ onClose, onChanged, defaultScope = "wb-cn"
     >
       <>
           <div className="notice">
-            只接受 buddy-switch / accounts JSON：按「平台 + 作用域」写入对应数据分区；与现有账号同名（同作用域）的条目会跳过，不会覆盖。
+            只接受 buddy-switch / accounts JSON：按「Agent + 作用域」写入对应数据分区；与现有账号同名（同作用域）的条目会跳过，不会覆盖。
           </div>
 
           <div className="acct-drawer-field" style={{ marginTop: 10 }}>

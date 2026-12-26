@@ -150,7 +150,7 @@ export function AgentLoginFrame({
         <div className="drawer-note">
           {scoped
             ? `真实登录会写入 ${scopeLabelOf(scope)} 对应的凭据库与账号库；凭据只保存在本机，不进入 Profile、备份与诊断包。`
-            : "真实账号由对应平台的登录流程写入凭据库；不会写入本地演示数据或创建占位账号。"}
+            : "真实账号由对应 Agent 的登录流程写入凭据库；不会写入本地演示数据或创建占位账号。"}
         </div>
       </div>
     </V4Drawer>

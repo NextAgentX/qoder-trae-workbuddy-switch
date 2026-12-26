@@ -1,12 +1,15 @@
 // §C 供应商 tab 卡片：单个供应商卡（启停 / 测试 / 拉取模型 / 编辑 / 删除）与平台账号池只读卡。
 // 纯展示 + 回调 props；状态与编排见 useProvidersTab.ts。JSX 自 ProvidersTab.tsx 原样搬移。
 import { Chip, Icon, Toggle } from "../../ui";
+import { useT } from "@/lib/i18n";
+import { isReservedGatewayNamespace } from "@/lib/scope";
 import type {
   DedicatedPortStatus,
   GatewayProvider,
   ProviderTestResult,
   ReachabilityResult,
   SpeedtestResult,
+  StreamProbeResult,
 } from "@/lib/api/providers";
 import {
   formatLatency,
@@ -17,7 +20,7 @@ import {
   type ProviderPlatformProjection,
 } from "./providers-logic";
 import { ProviderLogo } from "./providers-logos";
-import { describeReachability, summarizeSpeedtest } from "./providers-probe";
+import { describeReachability, describeStreamProbe, summarizeSpeedtest } from "./providers-probe";
 
 interface ProviderCardProps {
   provider: GatewayProvider;
@@ -35,6 +38,9 @@ interface ProviderCardProps {
   isStreamChecking?: boolean;
   speedtestResult?: SpeedtestResult | null;
   reachabilityResult?: ReachabilityResult | null;
+  /** D4 真实 SSE 流检查（双宿主全链路；server handler 已建，路由由 Organizer 接线）。 */
+  isStreamProbing?: boolean;
+  streamProbeResult?: StreamProbeResult | null;
   onToggle: (provider: GatewayProvider, next: boolean) => void;
   onTest: (provider: GatewayProvider) => void;
   onFetchModels: (provider: GatewayProvider) => void;
@@ -43,6 +49,7 @@ interface ProviderCardProps {
   onRestartPort?: (provider: GatewayProvider) => void;
   onSpeedtest?: (provider: GatewayProvider) => void;
   onStreamCheck?: (provider: GatewayProvider) => void;
+  onStreamProbe?: (provider: GatewayProvider) => void;
 }
 
 export function ProviderCard({
@@ -59,6 +66,8 @@ export function ProviderCard({
   isStreamChecking = false,
   speedtestResult = null,
   reachabilityResult = null,
+  isStreamProbing = false,
+  streamProbeResult = null,
   onToggle,
   onTest,
   onFetchModels,
@@ -67,13 +76,17 @@ export function ProviderCard({
   onRestartPort,
   onSpeedtest,
   onStreamCheck,
+  onStreamProbe,
 }: ProviderCardProps) {
+  const t = useT();
   const extended = provider as ProviderExtendedRecord;
   const dedicatedPort = extended.dedicatedPort;
   // A2：桌面投影优先，其次列表自带 dedicatedStatus。
   const effectiveDedicatedStatus = dedicatedStatus ?? provider.dedicatedStatus ?? null;
   const authState = providerAuthState(extended);
   const visibleModels = provider.models.slice(0, 3);
+  // P4：与内置保留命名空间冲突（后端 conflict 字段优先；缺省本地按保留字复核）。
+  const conflict = provider.conflict === true || isReservedGatewayNamespace(provider.id);
   return (
     <article
       key={provider.id}
@@ -111,6 +124,9 @@ export function ProviderCard({
         <span className="chip outline mono" title="命名空间即模型 id 前缀">
           {provider.id}/
         </span>
+        {conflict ? (
+          <Chip tone="warn" data-role="pv-conflict">{t("unifiedGateway.provider.conflictWarn")}</Chip>
+        ) : null}
         {dedicatedPort ? (
           effectiveDedicatedStatus?.running ? (
             <Chip tone="ok">运行中 :{dedicatedPort}</Chip>
@@ -127,8 +143,27 @@ export function ProviderCard({
         ) : authState.kind === "local" ? (
           <Chip outline>本机免鉴权</Chip>
         ) : null}
+        {provider.proxyUrl ? (
+          <Chip tone="info" outline>代理</Chip>
+        ) : null}
+        {provider.slots && Object.keys(provider.slots).length > 0 ? (
+          <Chip outline>
+            协议槽位 ×{Object.keys(provider.slots).length}
+          </Chip>
+        ) : null}
+        {provider.modelFilters &&
+        ((provider.modelFilters.include?.length ?? 0) +
+          (provider.modelFilters.exclude?.length ?? 0) +
+          Object.keys(provider.modelFilters.mappings ?? {}).length >
+          0) ? (
+          <Chip outline>模型过滤</Chip>
+        ) : null}
       </div>
 
+      <div className="pv-kv">
+        <span>命名空间</span>
+        <b className="mono" title={provider.id}>{t("unifiedGateway.provider.namespaceHint", { id: provider.id })}</b>
+      </div>
       <div className="pv-kv">
         <span>Base URL</span>
         <b className="mono" title={provider.baseUrl}>{provider.baseUrl}</b>
@@ -180,10 +215,28 @@ export function ProviderCard({
           </span>
         </div>
       </div>
-      {speedtestResult || reachabilityResult ? (
+      {speedtestResult || reachabilityResult || streamProbeResult ? (
         <div className="pv-kv" data-role="pv-probe-result">
           <span>网络探测</span>
           <div className="pv-test-col">
+            {streamProbeResult ? (
+              (() => {
+                const display = describeStreamProbe(streamProbeResult);
+                return (
+                  <span
+                    className={`pv-test ${display.tone === "bad" ? "bad" : display.tone === "ok" ? "ok" : ""}`}
+                    style={display.tone === "warn" ? { color: "var(--warning, #b7791f)" } : undefined}
+                    data-role="pv-stream-probe-result"
+                  >
+                    <Icon
+                      name={display.tone === "bad" ? "xCircle" : "checkCircle"}
+                      size={12}
+                    />
+                    {display.text}
+                  </span>
+                );
+              })()
+            ) : null}
             {speedtestResult ? (
               <span
                 className={speedtestResult.ok ? "pv-test ok" : "pv-test bad"}
@@ -226,8 +279,9 @@ export function ProviderCard({
       <div className="pv-foot">
         <button
           type="button"
-          className="btn sm"
+          className={`btn sm${isTesting ? " is-busy" : ""}`}
           disabled={isTesting}
+          aria-busy={isTesting || undefined}
           onClick={() => onTest(provider)}
           title="探测 GET {baseUrl}/v1/models"
         >
@@ -236,21 +290,35 @@ export function ProviderCard({
         </button>
         <button
           type="button"
-          className="btn sm ghost"
+          className={`btn sm ghost${isFetchingModels ? " is-busy" : ""}`}
           disabled={isFetchingModels}
+          aria-busy={isFetchingModels || undefined}
           onClick={() => onFetchModels(provider)}
           title="抓取上游模型列表并回填保存"
         >
           <Icon name="layers" size={13} />
           {isFetchingModels ? "拉取中…" : "拉取模型"}
         </button>
+        <button
+          type="button"
+          className={`btn sm ghost${isStreamProbing ? " is-busy" : ""}`}
+          data-act="stream-probe"
+          disabled={isStreamProbing}
+          aria-busy={isStreamProbing || undefined}
+          onClick={() => onStreamProbe?.(provider)}
+          title="真实 SSE 流检查：发最小流式请求并读取首个 data: 事件，验证鉴权 / 模型名 / SSE 通路"
+        >
+          <Icon name="activity" size={13} />
+          {isStreamProbing ? "流检查中…" : "SSE 流检查"}
+        </button>
         {probeSupported ? (
           <>
             <button
               type="button"
-              className="btn sm ghost"
+              className={`btn sm ghost${isSpeedtesting ? " is-busy" : ""}`}
               data-act="speedtest"
               disabled={isSpeedtesting}
+              aria-busy={isSpeedtesting || undefined}
               onClick={() => onSpeedtest?.(provider)}
               title="并发测速：请求 Base URL 测延迟与 HTTP 状态（桌面端）"
             >
@@ -259,9 +327,10 @@ export function ProviderCard({
             </button>
             <button
               type="button"
-              className="btn sm ghost"
+              className={`btn sm ghost${isStreamChecking ? " is-busy" : ""}`}
               data-act="stream-check"
               disabled={isStreamChecking}
+              aria-busy={isStreamChecking || undefined}
               onClick={() => onStreamCheck?.(provider)}
               title="纯可达性探活：任意 HTTP 状态即可达，不发模型请求、不带鉴权（桌面端）"
             >
@@ -273,9 +342,10 @@ export function ProviderCard({
         {dedicatedPort && restartSupported ? (
           <button
             type="button"
-            className="btn sm ghost"
+            className={`btn sm ghost${isRestartingPort ? " is-busy" : ""}`}
             data-act="restart-dedicated-port"
             disabled={isRestartingPort}
+            aria-busy={isRestartingPort || undefined}
             onClick={() => onRestartPort?.(provider)}
             title="重启该供应商的独立端口监听"
           >

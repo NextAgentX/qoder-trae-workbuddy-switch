@@ -14,16 +14,28 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  transition: border-color 0.15s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    transform 0.15s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    box-shadow 0.15s var(--ease, cubic-bezier(.2,.7,.2,1));
 }
 
+/* hover：轻微上浮 + 边框提亮 + 低阴影，层级提升克制；transform 只做位移，不引起重排。 */
 #v4-app [data-role="providers-tab"] .pv-card:hover {
   border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-2px);
 }
 
+/* 停用卡：整体弱化（降低不透明度 + 去一点底色对比）；仍可操作以重新启用。 */
 #v4-app [data-role="providers-tab"] .pv-card.is-off {
-  opacity: 0.72;
+  opacity: 0.62;
 }
+#v4-app [data-role="providers-tab"] .pv-card.is-off:hover {
+  transform: none;
+}
+
+/* 卡片 / 抽屉内异步动作按钮在途视觉：图标旋转与禁用视觉统一由 v4-extra.css 全局规则
+   （#v4-app .btn.is-busy svg / .btn[aria-busy="true"] svg → v21-busy-spin）提供，本文件不再重复定义。 */
 
 #v4-app [data-role="providers-tab"] .pv-head {
   display: flex;
@@ -32,30 +44,8 @@
   min-width: 0;
 }
 
-/* 品牌 logo 瓦片：品牌色圆角底 + monogram；兜底图标走中性色变量。
-   选择器不挂 #v4-app 前缀：预设浮层经 Radix Portal 挂到 body，后代选择器会失效。 */
-.pv-logo {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  font-weight: 700;
-  line-height: 1;
-  letter-spacing: 0.02em;
-  user-select: none;
-}
-
-.pv-logo.is-generic {
-  background: var(--accent);
-  color: var(--muted-fg);
-}
-
-.pv-logo.is-off {
-  opacity: 0.55;
-}
-
 /* 抽屉表单分区 */
-.pv-form-section {
+#v4-app .pv-form-section {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -65,7 +55,7 @@
   background: var(--card-2);
 }
 
-.pv-section-label {
+#v4-app .pv-section-label {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -73,27 +63,27 @@
   text-transform: uppercase;
 }
 
-.pv-field-error {
+#v4-app .pv-field-error {
   font-size: 11px;
   color: var(--destructive);
   line-height: 1.4;
 }
 
 /* 删除确认抽屉头部：logo + 名称 / 命名空间 */
-.pv-delete-head {
+#v4-app .pv-delete-head {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
-.pv-delete-title {
+#v4-app .pv-delete-title {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 
-.pv-delete-title b {
+#v4-app .pv-delete-title b {
   font-size: 13.2px;
   font-weight: 680;
   white-space: nowrap;
@@ -101,14 +91,14 @@
   text-overflow: ellipsis;
 }
 
-.pv-delete-title .tiny {
+#v4-app .pv-delete-title .tiny {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 /* 预设选择器触发按钮 */
-.pv-preset-trigger {
+#v4-app .pv-preset-trigger {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -123,11 +113,11 @@
   text-align: left;
 }
 
-.pv-preset-trigger:hover {
+#v4-app .pv-preset-trigger:hover {
   border-color: var(--border-strong);
 }
 
-.pv-preset-trigger-text {
+#v4-app .pv-preset-trigger-text {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -135,7 +125,7 @@
   gap: 2px;
 }
 
-.pv-preset-trigger-text b {
+#v4-app .pv-preset-trigger-text b {
   font-size: 12.6px;
   font-weight: 600;
   white-space: nowrap;
@@ -143,41 +133,7 @@
   text-overflow: ellipsis;
 }
 
-.pv-preset-trigger .tiny {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pv-preset-pop {
-  width: min(340px, var(--radix-popover-content-available-width));
-  padding: 6px;
-}
-
-.pv-preset-empty {
-  padding: 18px 12px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--muted-fg);
-}
-
-.pv-preset-pop .pv-preset-item-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.pv-preset-pop .pv-preset-item-text b {
-  font-size: 12.6px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pv-preset-pop .pv-preset-item-text .tiny {
+#v4-app .pv-preset-trigger .tiny {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -286,4 +242,257 @@
   #v4-app [data-role="providers-tab"] .pv-kv {
     grid-template-columns: 62px minmax(0, 1fr);
   }
+}
+
+/* v19 P1：预设区计数行（抽屉预设区头部，非浮层内） */
+#v4-app .pv-preset-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#v4-app .pv-preset-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-fg);
+  white-space: nowrap;
+}
+
+/* v19 P2：抽屉底部必填进度与可见阻塞原因 */
+#v4-app .pv-form-progress {
+  font-size: 11.5px;
+  color: var(--muted-fg);
+}
+
+#v4-app .pv-form-block-reason {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--destructive);
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklch, var(--destructive) 35%, transparent);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--destructive) 8%, transparent);
+}
+
+/* v20：提交失败可聚焦错误摘要（role=alert + tabIndex=-1；条目点击跳字段） */
+#v4-app .pv-error-summary {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklch, var(--destructive) 45%, transparent);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--destructive) 9%, transparent);
+  color: var(--destructive);
+  outline: none;
+}
+
+#v4-app .pv-error-summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+#v4-app .pv-error-summary h3 {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+#v4-app .pv-error-summary-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#v4-app .pv-error-summary-link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+#v4-app .pv-error-summary-link:hover {
+  background: color-mix(in oklch, var(--destructive) 12%, transparent);
+  text-decoration: underline;
+}
+
+#v4-app .pv-error-summary-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* ==========================================================================
+   Radix Portal 例外：以下选择器**故意不加** `#v4-app` 前缀
+   --------------------------------------------------------------------------
+   这些节点经 `ProviderFormDrawer` 的 Radix Popover（`<PopoverPrimitive.Portal>`）
+   挂载到 document.body，位于 #v4-app 子树之外；后代选择器若带 `#v4-app`
+   前缀将匹配失效，因此本块规则必须保持无前缀（共 10 条，见守卫测试）。
+
+   前提：预设选择浮层仍由该 Radix Popover 渲染。若后续把浮层改挂到 #v4-app
+   内（需先让 src/components/ui/popover.tsx 转发 Radix Portal 的 container
+   入口），必须同步复核本块 10 条规则的前缀归属，并删除本注释块。
+
+   守卫测试：src/v4/features/providers/__tests__/providers-portal-css.test.tsx
+   ========================================================================== */
+
+/* 品牌 logo 瓦片：同一组件（ProviderLogo）同时用于卡片与浮层预设项；浮层实例在 Portal 内，故整体无前缀。 */
+.pv-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.pv-logo.is-generic {
+  background: var(--accent);
+  color: var(--muted-fg);
+}
+
+.pv-logo.is-off {
+  opacity: 0.55;
+}
+
+/* 浮层容器与条目文本（PopoverContent 内容，Portal 到 body）。 */
+.pv-preset-pop {
+  width: min(340px, var(--radix-popover-content-available-width));
+  padding: 6px;
+}
+
+.pv-preset-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted-fg);
+}
+
+.pv-preset-pop .pv-preset-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pv-preset-pop .pv-preset-item-text b {
+  font-size: 12.6px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-preset-pop .pv-preset-item-text .tiny {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 浮层空态里的「改为自定义供应商」按钮（Popover 内）。 */
+.pv-preset-empty .pv-preset-custom-btn {
+  margin-top: 9px;
+}
+
+/* Radix Popper 包裹层（Portal 外一层）：提升到抽屉遮罩之上，保持浮层可交互。 */
+[data-radix-popper-content-wrapper]:has(.pv-preset-pop){z-index:80 !important}
+
+/* R6-4 · 本机 CLI 配置导入面板：候选行 / 来源块布局。 */
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-name {
+  font-weight: 600;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-url {
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-key {
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-evidence {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-skipped {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  opacity: 0.85;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-skipped li {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-skipped .pv-local-cli-key {
+  opacity: 0.75;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-sync {
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-sync-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-sync select {
+  margin-left: 8px;
+}
+
+#v4-app [data-role="pv-local-cli"] .pv-local-cli-sync .btn {
+  margin-left: 8px;
 }

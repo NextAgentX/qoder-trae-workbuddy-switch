@@ -4,6 +4,7 @@
 import type {
   ReachabilityResult,
   SpeedtestEndpointResult,
+  StreamProbeResult,
 } from "@/lib/api/providers";
 
 /**
@@ -71,4 +72,27 @@ export function describeReachability(result: ReachabilityResult): ReachabilityDi
     return { tone: "warn", text: `可达但较慢（${status}${ms}）` };
   }
   return { tone: "ok", text: `${status}${ms}` };
+}
+
+export interface StreamProbeDisplay {
+  tone: "ok" | "warn" | "bad";
+  text: string;
+}
+
+/**
+ * D4 把真实 SSE 流检查结果映射为卡片展示色调与文案。
+ * ok=true 且 sse=true → 成功（带延迟与首个事件摘要）；HTTP 200 但非 SSE → warn；
+ * 其余失败 → bad。不伪造事件内容：firstEvent 缺省时只显示「SSE 已建立」。
+ */
+export function describeStreamProbe(result: StreamProbeResult): StreamProbeDisplay {
+  const ms = result.latencyMs != null ? ` · ${result.latencyMs} ms` : "";
+  const status = result.status != null ? `HTTP ${result.status}` : "";
+  if (result.ok && result.sse) {
+    const event = result.firstEvent ? ` · 首事件 ${result.firstEvent.slice(0, 48)}` : "";
+    return { tone: "ok", text: `SSE 流正常${status ? `（${status}${ms}）` : ms}${event}` };
+  }
+  if (result.ok && !result.sse) {
+    return { tone: "warn", text: result.message || "响应不是 SSE 流" };
+  }
+  return { tone: "bad", text: result.message || `SSE 流检查失败${status ? `（${status}）` : ""}` };
 }

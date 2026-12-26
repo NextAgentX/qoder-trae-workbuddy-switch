@@ -4,3 +4,4 @@ export * from "./agent-binding-status";
 export * from "./agent-binding-draft";
 export * from "./agent-binding-efforts";
 export * from "./agent-binding-verify";
+export * from "./agent-binding-auth";

@@ -32,6 +32,11 @@ export interface AgentBinding {
   keyId?: string | null;
   /** platform 绑定写入的统一网关 base URL（含 /v1）。 */
   gatewayBaseUrl?: string | null;
+  /**
+   * 绑定来源：`manual`（用户显式添加 / 编辑保存，默认）| `auto`（旧自动默认，可被清理）。
+   * 旧台账无该字段时后端 list 回退为 `manual`。
+   */
+  origin?: "manual" | "auto" | string;
 }
 
 export interface AgentBindingsPayload {

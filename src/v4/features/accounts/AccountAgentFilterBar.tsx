@@ -1,11 +1,11 @@
-// 账号页 Agent 筛选条（S6 残余收口）：
+// 账号页 Agent 筛选条（S6 残余收口；账号页只列出可登录 Agent）：
 // 原型依据：docs/prototype/iteration-2026-12-v13.html
 //   - v10AgentBar（第 11317–11340 行）：容器 data-role="v10-agent-filter"，
 //     按钮 data-act="v10-agent|<id>" / data-agent-chip，「全部」带账号总数；
 //   - 账号页 v10ViewAccounts（第 11103–11185 行）：账号型 Agent 与卡片分组同级，
 //     「删除外部平台（6）摘要行」，6 个账号型 Agent 同级展示（spec PROTOTYPE-V13 §账号页）。
-// 与额度页 AgentFilterBar 的区别：本组件只渲染 6 个账号型 Agent，且 chip 带名称 + 账号数
-// （任务要求 logo bar 22px 与账号数）；关闭的插件由 agentBarGroups 过滤，不出现、其账号隐藏。
+// 与额度页 AgentFilterBar 的区别：本组件只渲染可登录 Agent（账号型 6 + 可登录接入型）；
+// 与额度页一致，不分组、不画分隔线（2026-12-24 用户指示：所有 Agent 都不需要分隔）。
 // A1-14/A2-23：骨架收敛到 features/shared/AgentChipBar，本文件保留原导出名与 props。
 
 import { useMemo } from "react";
@@ -46,14 +46,14 @@ export function AccountAgentFilterBar({ active, onSelect, enabled, accounts }: A
 
   return (
     <AgentChipBar
-      variant="name-count"
+      variant="logo"
       containerClassName="aaf-bar"
       active={active}
       onSelect={onSelect}
       allCount={total}
-      ariaLabel="按 Agent 插件筛选账号"
-      allTitle="全部可登录 Agent"
-      sections={[{ key: "accounts", label: "可登录 Agent", agents: loginable, forceRender: true }]}
+      ariaLabel="按 Agent 筛选账号"
+      allTitle="全部 Agent"
+      agents={loginable}
       counts={counts}
       chipTitle={(agent) => agentFilterTitle(agent, counts[agent.id] ?? 0)}
     />

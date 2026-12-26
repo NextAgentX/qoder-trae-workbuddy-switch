@@ -1,20 +1,23 @@
 import { describe, expect, it } from "vitest";
 
-import type { AgentBinding, AgentBindingVerifyItem } from "@/lib/api/agent-bindings";
+import type { AgentBinding, AgentBindingTarget, AgentBindingVerifyItem } from "@/lib/api/agent-bindings";
 import type { UnifiedApiKeyView } from "@/lib/api/gateway";
 import type { GatewayProvider, PlatformProviderProjection } from "@/lib/api/providers";
 import {
   AGENT_TARGET_COUNT,
   agentPageCount,
+  agentTargetOptionLabel,
   applyBindingButtonLabel,
   bindingForTarget,
   bindingSummary,
+  bindingToFormState,
   buildBindingCandidates,
   buildPlatformApplyModels,
   countBoundBindings,
   countDriftBindings,
   deriveBindingStatus,
   effectiveAgentDraft,
+  emptyBindingForm,
   enabledProviders,
   findBindingCandidate,
   findCandidateModelInfo,
@@ -23,9 +26,11 @@ import {
   findProvider,
   formatAppliedAt,
   formatConfigPath,
+  groupAgentTargets,
   isApiKeyMissing,
   isDraftDirty,
   mapBindingStatus,
+  missingBindingFields,
   modelCandidates,
   normalizeBaseUrl,
   platformModelEffortOptions,
@@ -251,6 +256,98 @@ describe("validateBindingForm", () => {
     // 供应商无模型但用户手输了模型，也合法。
     const empty = [makeProvider({ models: [] })];
     expect(validateBindingForm({ providerId: "p1", model: "custom", providers: empty })).toBeNull();
+  });
+});
+
+describe("missingBindingFields（v19 A2 表单逐字段缺失清单）", () => {
+  function makePlatform(overrides: Partial<PlatformProviderProjection> = {}): PlatformProviderProjection {
+    return {
+      id: "wb-cn",
+      name: "WorkBuddy 国内版",
+      kind: "platform",
+      readOnly: true,
+      namespace: "wb-cn",
+      enabled: true,
+      accountCount: 2,
+      usableAccountCount: 2,
+      models: ["wb-cn/deepseek-chat", "wb-cn/gpt-5"],
+      ...overrides,
+    };
+  }
+
+  it("空表单收集三个必填字段（目标 Agent / 供应商 / 模型）", () => {
+    const missing = missingBindingFields({
+      agentId: "",
+      providerId: "",
+      model: "",
+      providers: [makeProvider()],
+    });
+    expect(missing.map((item) => item.field)).toEqual(["agent", "provider", "model"]);
+    expect(missing[0].label).toBe("目标 Agent");
+    expect(missing[1].label).toContain("供应商");
+    expect(missing[2].label).toBe("模型");
+  });
+
+  it("目标 Agent 不可写时给出 wiring meta 原因", () => {
+    const missing = missingBindingFields({
+      agentId: "omp",
+      providerId: "p1",
+      model: "deepseek-chat",
+      providers: [makeProvider()],
+      targetDisabled: true,
+      targetDisabledReason: "该 Agent 仅支持只读检测",
+    });
+    const agent = missing.find((item) => item.field === "agent");
+    expect(agent?.detail).toContain("只读检测");
+  });
+
+  it("平台无可用账号 / 无模型目录分别给出中文原因", () => {
+    const noAccount = missingBindingFields({
+      agentId: "claude-code",
+      providerId: "wb-cn",
+      model: "wb-cn/m1",
+      providers: [],
+      platformProviders: [makePlatform({ usableAccountCount: 0, accountCount: 0, models: ["m1"] })],
+    });
+    expect(noAccount.find((item) => item.field === "provider")?.detail).toContain("暂无可用账号");
+
+    const noModels = missingBindingFields({
+      agentId: "claude-code",
+      providerId: "wb-cn",
+      model: "x",
+      providers: [],
+      platformProviders: [makePlatform({ models: [] })],
+    });
+    expect(noModels.find((item) => item.field === "provider")?.detail).toContain("暂无可用模型");
+  });
+
+  it("供应商被删除 / 平台模型不在目录时标记对应字段", () => {
+    const ghost = missingBindingFields({
+      agentId: "claude-code",
+      providerId: "ghost",
+      model: "m",
+      providers: [makeProvider()],
+    });
+    expect(ghost.find((item) => item.field === "provider")?.detail).toContain("不存在");
+
+    const badModel = missingBindingFields({
+      agentId: "claude-code",
+      providerId: "wb-cn",
+      model: "wb-cn/not-in-catalog",
+      providers: [],
+      platformProviders: [makePlatform()],
+    });
+    expect(badModel.find((item) => item.field === "model")?.detail).toContain("不在该 Agent 当前可用模型目录");
+  });
+
+  it("完整合法表单返回空数组", () => {
+    const missing = missingBindingFields({
+      agentId: "claude-code",
+      providerId: "p1",
+      model: "deepseek-chat",
+      providers: [makeProvider()],
+    });
+    expect(missing).toEqual([]);
   });
 });
 
@@ -509,7 +606,7 @@ describe("§13.2 平台订阅账号候选与表单校验", () => {
       providers: [],
       platformProviders: [platform],
     });
-    expect(bad).toContain("不在该平台当前可用模型目录");
+    expect(bad).toContain("不在该 Agent 当前可用模型目录");
     const ok = validateBindingForm({
       providerId: "wb-cn",
       model: "wb-cn/gpt-5",
@@ -528,7 +625,7 @@ describe("§13.2 平台订阅账号候选与表单校验", () => {
       providers: [makeProvider()],
       platformProviders: [makePlatform()],
     });
-    expect(message).toBe("请选择平台模型");
+    expect(message).toBe("请选择 Agent 模型");
   });
 });
 
@@ -718,6 +815,71 @@ describe("§13.2 平台思考档位选择（v17.2 方案 A）", () => {
       providers: [],
       platformProviders: [platform],
     });
-    expect(bad).toContain("不在该平台当前可用模型目录");
+    expect(bad).toContain("不在该 Agent 当前可用模型目录");
+  });
+});
+
+describe("D5 显式添加 / 编辑抽屉表单状态", () => {
+  function makeTarget(overrides: Partial<AgentBindingTarget> = {}): AgentBindingTarget {
+    return {
+      agentId: "claude-code",
+      label: "Claude Code",
+      installed: true,
+      configPath: "~/.claude/settings.json",
+      supportsModel: true,
+      ...overrides,
+    };
+  }
+
+  it("emptyBindingForm 初始全空：不预填目标 / 供应商 / 模型", () => {
+    expect(emptyBindingForm()).toEqual({ agentId: "", providerId: "", model: "" });
+  });
+
+  it("bindingToFormState 用已有绑定回填编辑表单（agentId 固定）", () => {
+    const form = bindingToFormState(makeBinding({ agentId: "codex", model: "gpt-5" }));
+    expect(form).toMatchObject({ agentId: "codex", providerId: "p1", model: "gpt-5" });
+  });
+
+  it("agentTargetOptionLabel 诚实标注安装检测结果", () => {
+    expect(agentTargetOptionLabel(makeTarget({ installed: true }))).toContain("已安装");
+    expect(agentTargetOptionLabel(makeTarget({ installed: false }))).toContain("未检测到配置文件");
+  });
+
+  it("groupAgentTargets 按安装状态分组且保持后端顺序", () => {
+    const groups = groupAgentTargets([
+      makeTarget({ agentId: "a", installed: true }),
+      makeTarget({ agentId: "b", installed: false }),
+      makeTarget({ agentId: "c", installed: true }),
+    ]);
+    expect(groups.installed.map((t) => t.agentId)).toEqual(["a", "c"]);
+    expect(groups.notInstalled.map((t) => t.agentId)).toEqual(["b"]);
+  });
+
+  it("validateBindingForm：抽屉流程必须先选目标；不可写目标被拦截；完整表单通过", () => {
+    const providers = [makeProvider()];
+    // 未选目标（agentId 传空串）
+    expect(
+      validateBindingForm({ agentId: "", providerId: "p1", model: "m", providers }),
+    ).toContain("选择要绑定的 Agent");
+    // 目标被静态元数据标记不可写（fail-closed）
+    expect(
+      validateBindingForm({
+        agentId: "claude-code",
+        providerId: "p1",
+        model: "m",
+        providers,
+        targetDisabled: true,
+        targetDisabledReason: "该 Agent 暂不支持写入",
+      }),
+    ).toContain("暂不支持写入");
+    // 完整显式表单通过
+    expect(
+      validateBindingForm({
+        agentId: "claude-code",
+        providerId: "p1",
+        model: "deepseek-chat",
+        providers,
+      }),
+    ).toBeNull();
   });
 });

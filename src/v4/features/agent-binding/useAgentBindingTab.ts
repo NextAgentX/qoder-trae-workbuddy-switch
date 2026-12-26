@@ -1,7 +1,10 @@
-// §D Agent 绑定 tab 状态与编排 hook：列表加载 / 行内草稿 / 应用 / 解绑 / 校验 / 网关横幅。
-// 由 AgentBindingTab.tsx 容器调用；纯搬移自原 AgentBindingTab 组件体，行为保持一致。
+// §D Agent 绑定 tab 状态与编排 hook：列表加载 / 显式添加·编辑抽屉 / 提交保存 /
+// 解绑确认 / 校验 / 网关横幅。
+//
+// D5 语义：默认无任何绑定（demo 种子与前端草稿均不再预填）；用户必须点「添加绑定」
+// 在抽屉里显式选择目标 Agent / 供应商·平台 / 模型 / 思考档并点「保存」，apply 成功后
+// 静默刷新回显。编辑复用同一抽屉（按 agentId upsert）；删除走 UnbindDrawer 二次确认。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { asError } from "@/lib/api/client";
@@ -32,13 +35,15 @@ import {
   saveUnifiedGatewayConfig,
   type UnifiedApiKeyView,
 } from "@/lib/api/gateway";
+import { wiringTargetMeta } from "@/lib/agent-wiring";
 import { extractPlatformProjections } from "../providers/providers-impact";
 import {
+  bindingToFormState,
   buildBindingCandidates,
   buildPlatformApplyModels,
   countBoundBindings,
   countDriftBindings,
-  effectiveAgentDraft,
+  emptyBindingForm,
   findBindingCandidate,
   findDedicatedKeyForAgent,
   findDedicatedKeyForAgentNamespace,
@@ -46,7 +51,7 @@ import {
   validateBindingForm,
   verifyAllApplied,
   verifyResultMap,
-  type AgentDraft,
+  type AgentBindingFormState,
 } from "./agent-binding-logic";
 
 function dispatchBadgeRefresh(): void {
@@ -58,9 +63,9 @@ interface LoadOptions {
   silent?: boolean;
 }
 
-export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPayload) => void) {
-  const navigate = useNavigate();
+export type BindingFormMode = "add" | "edit";
 
+export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPayload) => void) {
   // ---- 数据状态 ----
   const [payload, setPayload] = useState<AgentBindingsPayload | null>(null);
   const [providers, setProviders] = useState<GatewayProvider[]>([]);
@@ -77,13 +82,18 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
   // agent_wiring 漂移字段明细（只读增强；失败不阻塞绑定页）。
   const [wiringTargets, setWiringTargets] = useState<WiringTargetStatus[]>([]);
 
-  // ---- 行内绑定草稿（按 agentId 保存；未编辑时回退台账绑定） ----
-  const [drafts, setDrafts] = useState<Record<string, AgentDraft>>({});
-  const [applyingId, setApplyingId] = useState<string | null>(null);
-  const [fetchingModelsId, setFetchingModelsId] = useState<string | null>(null);
+  // ---- 添加 / 编辑抽屉（显式保存；表单初始全空） ----
+  const [formOpen, setFormOpen] = useState(false);
+  const [formMode, setFormMode] = useState<BindingFormMode>("add");
+  const [editingBinding, setEditingBinding] = useState<AgentBinding | null>(null);
+  const [form, setForm] = useState<AgentBindingFormState>(emptyBindingForm());
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
 
   // ---- 解绑确认抽屉 ----
   const [unbindTarget, setUnbindTarget] = useState<AgentBindingTarget | null>(null);
+  const [unbindBinding, setUnbindBinding] = useState<AgentBinding | null>(null);
   const [unbinding, setUnbinding] = useState(false);
   const [unbindRevoke, setUnbindRevoke] = useState(true);
 
@@ -120,19 +130,6 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
         const value = bindingsResult.value;
         setPayload(value);
         onBindingsLoaded?.(value);
-        // 首次加载 / 新增绑定后补草稿；用户已编辑过的草稿不被静默刷新覆盖。
-        setDrafts((prev) => {
-          const next = { ...prev };
-          for (const binding of value.bindings ?? []) {
-            if (!next[binding.agentId]) {
-              next[binding.agentId] = {
-                providerId: binding.providerId,
-                model: binding.model,
-              };
-            }
-          }
-          return next;
-        });
       } else {
         const message = asError(bindingsResult.reason);
         if (options.silent) {
@@ -198,6 +195,12 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
     return map;
   }, [bindings]);
 
+  const targetByAgent = useMemo(() => {
+    const map = new Map<string, AgentBindingTarget>();
+    for (const target of targets) map.set(target.agentId, target);
+    return map;
+  }, [targets]);
+
   // agent_wiring 目标按 target（与 agentId 同词汇）索引，供漂移行展示 driftEntries。
   const wiringByAgent = useMemo(() => {
     const map = new Map<string, WiringTargetStatus>();
@@ -205,163 +208,201 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
     return map;
   }, [wiringTargets]);
 
-  // ---- 行内草稿更新 ----
-  const updateDraft = useCallback((agentId: string, patch: Partial<AgentDraft>) => {
-    setDrafts((prev) => {
-      const current = prev[agentId] ?? { providerId: "", model: "" };
-      return { ...prev, [agentId]: { ...current, ...patch } };
-    });
+  // ---- 添加 / 编辑抽屉 ----
+  const openAdd = useCallback(() => {
+    setFormMode("add");
+    setEditingBinding(null);
+    setForm(emptyBindingForm());
+    setFormError(null);
+    setFormOpen(true);
   }, []);
 
-  const onProviderChange = useCallback(
-    (target: AgentBindingTarget, providerId: string) => {
+  const openEdit = useCallback((binding: AgentBinding) => {
+    setFormMode("edit");
+    setEditingBinding(binding);
+    setForm(bindingToFormState(binding));
+    setFormError(null);
+    setFormOpen(true);
+  }, []);
+
+  const closeForm = useCallback(() => {
+    if (submitting) return;
+    setFormOpen(false);
+    setFormError(null);
+  }, [submitting]);
+
+  const updateForm = useCallback((patch: Partial<AgentBindingFormState>) => {
+    setForm((prev) => ({ ...prev, ...patch }));
+    setFormError(null);
+  }, []);
+
+  const onFormProviderChange = useCallback(
+    (providerId: string) => {
       if (providerId === "__add__") {
-        // 原型「＋ 添加供应商…」：跳供应商页；不改动当前草稿。
-        navigate("/v4/providers");
+        // v20 W1④：「＋ 添加供应商…」由 BindingFormDrawer 拦截并叠开嵌套新增抽屉，
+        // 不再 navigate 离开绑定表单；此处兜底避免 __add__ 污染 providerId。
         return;
       }
-      // API Key 供应商与平台命名空间统一候选；选中后自动带出第一个模型。
-      const candidates = buildBindingCandidates(providers, platformProviders);
-      const candidate = findBindingCandidate(candidates, providerId);
-      // 切换供应商 / 平台时清空旧通道的档位选择，避免把 A 平台的子集带到 B 平台。
-      updateDraft(target.agentId, {
-        providerId,
-        model: candidate?.models?.[0] ?? "",
-        effortSelection: {},
-      });
+      // 切换供应商 / 平台时清空旧通道的模型与档位选择，避免把 A 平台的子集带到 B 平台；
+      // 模型不自动预填，由用户在下拉 / 输入框显式选择（保存前不落盘）。
+      updateForm({ providerId, model: "", effortSelection: {} });
     },
-    [navigate, providers, platformProviders, updateDraft],
+    [updateForm],
   );
 
-  const fetchModelsForRow = useCallback(
-    async (target: AgentBindingTarget, provider: GatewayProvider) => {
-      if (fetchingModelsId) return;
-      setFetchingModelsId(target.agentId);
-      try {
-        const result = await fetchGatewayProviderModels(provider);
-        if (!result.ok) {
-          toast.error(`抓取模型失败：${result.message ?? "未知错误"}`);
-          return;
-        }
-        if (result.models.length === 0) {
-          toast.info(result.message ?? "未解析到模型");
-          return;
-        }
-        setProviders((prev) =>
-          prev.map((item) => (item.id === provider.id ? { ...item, models: result.models } : item)),
-        );
-        setDrafts((prev) => {
-          const current = prev[target.agentId] ?? { providerId: provider.id, model: "" };
-          if (current.providerId !== provider.id) return prev;
-          return {
-            ...prev,
-            [target.agentId]: {
-              ...current,
-              model: current.model || result.models[0] || "",
-            },
-          };
-        });
-        toast.success(`已抓取 ${result.models.length} 个模型，可在下拉中选择`);
-      } catch (error) {
-        toast.error(`抓取模型失败：${asError(error)}`);
-      } finally {
-        setFetchingModelsId(null);
-      }
+  // v20 W1④：嵌套「添加供应商」保存成功后，静默刷新供应商列表并自动选中新供应商；
+  // 仅替换 providerId，已填的目标 Agent / 模型 / 思考强度草稿保留。
+  const handleProviderCreated = useCallback(
+    async (providerId: string) => {
+      await load({ silent: true });
+      setForm((prev) => ({ ...prev, providerId }));
     },
-    [fetchingModelsId],
+    [load],
   );
 
-  const applyInline = useCallback(
-    async (target: AgentBindingTarget) => {
-      const binding = bindingByAgent.get(target.agentId);
-      const draft = effectiveAgentDraft(binding, drafts[target.agentId]);
-      const providerId = draft.providerId.trim();
-      const model = draft.model.trim();
-      const candidates = buildBindingCandidates(providers, platformProviders);
-      const candidate = findBindingCandidate(candidates, providerId);
-      const validation = validateBindingForm({
-        providerId,
-        model,
-        providers,
-        platformProviders,
-      });
-      if (validation) {
-        toast.error(validation);
+  const fetchModelsForForm = useCallback(async () => {
+    if (fetchingModels) return;
+    const provider = providers.find((item) => item.id === form.providerId);
+    if (!provider) {
+      toast.error("请先选择 API 供应商，再抓取模型");
+      return;
+    }
+    setFetchingModels(true);
+    try {
+      const result = await fetchGatewayProviderModels(provider);
+      if (!result.ok) {
+        toast.error(`抓取模型失败：${result.message ?? "未知错误"}`);
         return;
       }
-      setApplyingId(target.agentId);
-      try {
-        // §13.2 平台订阅账号模型：core 不持有统一 Key 明文，前端先确保一把
-        // 「client=agentId、授权该命名空间、模型清单=所选模型」的专用 Key，
-        // 再把明文 / keyId / 网关地址随 apply 传给 core 写 wiring 与台账。
-        const applyArgs: AgentBindingApplyArgs = {
-          agentId: target.agentId,
-          providerId,
-          model,
-        };
-        if (candidate?.kind === "platform") {
-          const namespace = candidate.namespace ?? candidate.id;
-          let dedicated = findDedicatedKeyForAgentNamespace(unifiedKeys, target.agentId, namespace);
-          let apiKey = typeof dedicated?.plaintext === "string" ? dedicated.plaintext : null;
-          let keyId = dedicated?.id ?? null;
-          if (!apiKey) {
-            const created = await createUnifiedApiKey(
-              `${target.label} · ${candidate.name}`,
-              [namespace],
-              null,
-              null,
-              target.agentId,
-              null,
-              [model],
-            );
-            if (!created.ok || !created.key) {
-              throw new Error(created.error || "创建平台专用 Key 失败");
-            }
-            apiKey = created.key;
-            keyId = created.record?.id ?? null;
-          }
-          applyArgs.apiKey = apiKey ?? undefined;
-          applyArgs.keyId = keyId ?? undefined;
-          applyArgs.gatewayBaseUrl = gwBaseUrl ?? undefined;
-          // 平台投影通道：有真实档位的模型构造 WiringModelInput 对象（档位子集经
-          // normalizeReasoningEfforts 归一），无档位模型保持裸 id 字符串；
-          // API 供应商 / 实时抓取通道不走此分支（无结构化档位数据源，不造假）。
-          applyArgs.models = buildPlatformApplyModels(candidate, draft);
-        }
-        const result = await applyAgentBinding(applyArgs);
-        toast.success(result.message || `已绑定 ${target.label}`);
-        setDrafts((prev) => ({
-          ...prev,
-          [target.agentId]: { providerId, model },
-        }));
-        dispatchBadgeRefresh();
-        await load({ silent: true });
-      } catch (error) {
-        toast.error(`绑定失败：${asError(error)}`);
-      } finally {
-        setApplyingId(null);
+      if (result.models.length === 0) {
+        toast.info(result.message ?? "未解析到模型");
+        return;
       }
-    },
-    [
-      bindingByAgent,
-      drafts,
+      setProviders((prev) =>
+        prev.map((item) => (item.id === provider.id ? { ...item, models: result.models } : item)),
+      );
+      setForm((prev) =>
+        prev.providerId === provider.id && !prev.model
+          ? { ...prev, model: result.models[0] ?? "" }
+          : prev,
+      );
+      toast.success(`已抓取 ${result.models.length} 个模型，可在下拉中选择`);
+    } catch (error) {
+      toast.error(`抓取模型失败：${asError(error)}`);
+    } finally {
+      setFetchingModels(false);
+    }
+  }, [fetchingModels, providers, form.providerId]);
+
+  const submitForm = useCallback(async () => {
+    if (submitting) return;
+    const agentId = form.agentId.trim();
+    const providerId = form.providerId.trim();
+    const model = form.model.trim();
+    const target = targetByAgent.get(agentId);
+    const wiringMeta = wiringTargetMeta(agentId);
+    const targetDisabled = wiringMeta?.disabled === true;
+
+    const validation = validateBindingForm({
+      agentId,
+      providerId,
+      model,
       providers,
       platformProviders,
-      unifiedKeys,
-      gwBaseUrl,
-      load,
-    ],
-  );
+      targetDisabled,
+      targetDisabledReason: wiringMeta?.disabledReason,
+    });
+    if (!agentId || !target) {
+      setFormError("请选择有效的 Agent 目标");
+      return;
+    }
+    if (validation) {
+      setFormError(validation);
+      return;
+    }
+
+    const candidates = buildBindingCandidates(providers, platformProviders);
+    const candidate = findBindingCandidate(candidates, providerId);
+
+    setSubmitting(true);
+    try {
+      // §13.2 平台订阅账号模型：core 不持有统一 Key 明文，前端先确保一把
+      // 「client=agentId、授权该命名空间、模型清单=所选模型」的专用 Key，
+      // 再把明文 / keyId / 网关地址随 apply 传给 core 写 wiring 与台账。
+      const applyArgs: AgentBindingApplyArgs = { agentId, providerId, model };
+      if (candidate?.kind === "platform") {
+        const namespace = candidate.namespace ?? candidate.id;
+        let dedicated = findDedicatedKeyForAgentNamespace(unifiedKeys, agentId, namespace);
+        let apiKey = typeof dedicated?.plaintext === "string" ? dedicated.plaintext : null;
+        let keyId = dedicated?.id ?? null;
+        if (!apiKey) {
+          const created = await createUnifiedApiKey(
+            `${target.label} · ${candidate.name}`,
+            [namespace],
+            null,
+            null,
+            agentId,
+            null,
+            [model],
+          );
+          if (!created.ok || !created.key) {
+            throw new Error(created.error || "创建 Agent 专用 Key 失败");
+          }
+          apiKey = created.key;
+          keyId = created.record?.id ?? null;
+        }
+        applyArgs.apiKey = apiKey ?? undefined;
+        applyArgs.keyId = keyId ?? undefined;
+        applyArgs.gatewayBaseUrl = gwBaseUrl ?? undefined;
+        // 平台投影通道：有真实档位的模型构造 WiringModelInput 对象（档位子集经
+        // normalizeReasoningEfforts 归一），无档位模型保持裸 id 字符串；
+        // API 供应商 / 实时抓取通道不走此分支（无结构化档位数据源，不造假）。
+        applyArgs.models = buildPlatformApplyModels(candidate, form);
+      }
+
+      const result = await applyAgentBinding(applyArgs);
+      toast.success(result.message || `已保存 ${target.label} 的绑定`);
+      setFormOpen(false);
+      setEditingBinding(null);
+      setForm(emptyBindingForm());
+      setFormError(null);
+      dispatchBadgeRefresh();
+      await load({ silent: true });
+    } catch (error) {
+      const message = asError(error);
+      setFormError(message);
+      toast.error(`保存绑定失败：${message}`);
+    } finally {
+      setSubmitting(false);
+    }
+  }, [
+    submitting,
+    form,
+    targetByAgent,
+    providers,
+    platformProviders,
+    unifiedKeys,
+    gwBaseUrl,
+    load,
+  ]);
 
   // ---- 解绑 ----
-  const openUnbindDrawer = useCallback((target: AgentBindingTarget) => {
-    setUnbindTarget(target);
-    setUnbindRevoke(true);
-  }, []);
+  const openUnbindDrawer = useCallback(
+    (binding: AgentBinding) => {
+      const target =
+        targetByAgent.get(binding.agentId) ??
+        ({ agentId: binding.agentId, label: binding.providerName || binding.agentId } as AgentBindingTarget);
+      setUnbindTarget(target);
+      setUnbindBinding(binding);
+      setUnbindRevoke(true);
+    },
+    [targetByAgent],
+  );
 
   const closeUnbindDrawer = useCallback(() => {
     if (unbinding) return;
     setUnbindTarget(null);
+    setUnbindBinding(null);
   }, [unbinding]);
 
   const confirmUnbind = useCallback(async () => {
@@ -385,7 +426,7 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
         toast.success(result.message || `已解除 ${target.label} 的绑定`);
       }
       setUnbindTarget(null);
-      setDrafts((prev) => ({ ...prev, [target.agentId]: { providerId: "", model: "" } }));
+      setUnbindBinding(null);
       dispatchBadgeRefresh();
       setVerifyMap((prev) => {
         const next = { ...prev };
@@ -452,7 +493,6 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
   const unbindKey = unbindTarget
     ? findDedicatedKeyForAgent(unifiedKeys, unbindTarget.agentId)
     : undefined;
-  const unbindBinding = unbindTarget ? bindingByAgent.get(unbindTarget.agentId) : undefined;
 
   // v13 ag-gw-stopped 横幅内联启动：复用网关页同款 saveUnifiedGatewayConfig(enabled:true)。
   const startGateway = useCallback(async () => {
@@ -492,16 +532,22 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
     verifyAllSummary,
     wiringByAgent,
     bindingByAgent,
-    // 草稿 / 行内操作
-    drafts,
-    applyingId,
-    fetchingModelsId,
-    verifyingId,
-    verifyingAll,
-    updateDraft,
-    onProviderChange,
-    fetchModelsForRow,
-    applyInline,
+    // 添加 / 编辑抽屉
+    formOpen,
+    formMode,
+    editingBinding,
+    form,
+    formError,
+    submitting,
+    fetchingModels,
+    openAdd,
+    openEdit,
+    closeForm,
+    updateForm,
+    onFormProviderChange,
+    handleProviderCreated,
+    fetchModelsForForm,
+    submitForm,
     // 解绑
     unbindTarget,
     unbinding,
@@ -519,6 +565,8 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
     boundCount,
     driftCount,
     hasBindings,
+    verifyingId,
+    verifyingAll,
     verifyOne,
     verifyAll,
     load,

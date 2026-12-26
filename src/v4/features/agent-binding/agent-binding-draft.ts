@@ -1,5 +1,5 @@
 // Agent 绑定 tab 纯逻辑 · 草稿/供应商选择/表单校验/URL 归一化域。
-import type { AgentBinding } from "@/lib/api/agent-bindings";
+import type { AgentBinding, AgentBindingTarget } from "@/lib/api/agent-bindings";
 import type { GatewayProvider, PlatformModelInfo, PlatformProviderProjection } from "@/lib/api/providers";
 import { normalizePlatformModelInfo, platformModelId } from "../providers/providers-impact";
 
@@ -57,10 +57,23 @@ export interface BindingFormInput {
   providers: GatewayProvider[];
   /** §13.2 平台订阅账号只读投影（wb-cn / trae-cn / …）。 */
   platformProviders?: PlatformProviderProjection[];
+  /** 添加 / 编辑抽屉选中的目标 agentId；传入（含空串）时参与必填校验。 */
+  agentId?: string;
+  /** 目标是否被静态元数据标记为不可写（fail-closed）。 */
+  targetDisabled?: boolean;
+  /** 不可写原因（与后端 agent.wiring.unsupported 口径一致）。 */
+  targetDisabledReason?: string;
 }
 
 /** 绑定表单校验；返回中文错误信息，null 表示通过。 */
 export function validateBindingForm(input: BindingFormInput): string | null {
+  // 抽屉显式流程：必须先选目标 Agent；未选 / 目标不可写时在供应商校验之前拦截。
+  if (input.agentId !== undefined && !input.agentId.trim()) {
+    return "请选择要绑定的 Agent";
+  }
+  if (input.targetDisabled) {
+    return input.targetDisabledReason?.trim() || "该 Agent 当前不支持写入绑定";
+  }
   const providerId = input.providerId.trim();
   if (!providerId) return "请选择供应商";
 
@@ -69,17 +82,17 @@ export function validateBindingForm(input: BindingFormInput): string | null {
   if (platform) {
     const usable = platform.usableAccountCount ?? platform.accountCount ?? 0;
     if (usable <= 0) {
-      return "该平台暂无可用账号，请先到账号页登录";
+      return "该 Agent 暂无可用账号，请先到账号页登录";
     }
     // models 兼容 string[] 与对象数组（v17.2 投影富化）；校验只认裸 id。
     const modelIds = (platform.models ?? []).map(platformModelId).filter(Boolean);
     if (modelIds.length === 0) {
-      return "该平台暂无可用模型，请先在模型目录导入";
+      return "该 Agent 暂无可用模型，请先在模型目录导入";
     }
     const model = input.model.trim();
-    if (!model) return "请选择平台模型";
+    if (!model) return "请选择 Agent 模型";
     if (!modelIds.includes(model)) {
-      return "模型不在该平台当前可用模型目录中";
+      return "模型不在该 Agent 当前可用模型目录中";
     }
     return null;
   }
@@ -94,6 +107,66 @@ export function validateBindingForm(input: BindingFormInput): string | null {
     return "请选择或输入模型名";
   }
   return null;
+}
+
+/** v19 A2：表单缺失 / 非法字段键（与抽屉三个必填控件一一对应）。 */
+export type BindingMissingFieldKey = "agent" | "provider" | "model";
+
+export interface BindingMissingField {
+  field: BindingMissingFieldKey;
+  label: string;
+  detail: string;
+}
+
+/**
+ * v19 A2：逐字段收集当前缺失 / 非法项（validateBindingForm 只返回第一条阻塞原因，
+ * 本 helper 供抽屉 `ag-form-missing` 清单与单测使用）。口径与 validateBindingForm 对齐：
+ * 目标 Agent 未选 / 不可写、供应商未选 / 平台账号或模型不可用 / 供应商缺失、模型未填 / 不在平台目录。
+ */
+export function missingBindingFields(input: BindingFormInput): BindingMissingField[] {
+  const result: BindingMissingField[] = [];
+
+  const agentId = input.agentId?.trim() ?? "";
+  if (input.agentId !== undefined && !agentId) {
+    result.push({ field: "agent", label: "目标 Agent", detail: "未选择目标 Agent" });
+  } else if (input.targetDisabled) {
+    result.push({
+      field: "agent",
+      label: "目标 Agent",
+      detail: input.targetDisabledReason?.trim() || "该 Agent 当前不支持写入绑定",
+    });
+  }
+
+  const providerId = input.providerId.trim();
+  const platform = findPlatformProvider(input.platformProviders ?? [], providerId);
+  if (!providerId) {
+    result.push({ field: "provider", label: "供应商 / 命名空间", detail: "未选择供应商 / 命名空间" });
+  } else if (platform) {
+    const usable = platform.usableAccountCount ?? platform.accountCount ?? 0;
+    const modelIds = (platform.models ?? []).map(platformModelId).filter(Boolean);
+    if (usable <= 0) {
+      result.push({ field: "provider", label: "供应商 / 命名空间", detail: "该 Agent 暂无可用账号，请先到账号页登录" });
+    } else if (modelIds.length === 0) {
+      result.push({ field: "provider", label: "供应商 / 命名空间", detail: "该 Agent 暂无可用模型，请先在模型目录导入" });
+    }
+  } else {
+    const provider = findProvider(input.providers, providerId);
+    if (!provider) {
+      result.push({ field: "provider", label: "供应商 / 命名空间", detail: "供应商不存在或已被删除，请重新选择" });
+    }
+  }
+
+  const model = input.model.trim();
+  if (!model) {
+    result.push({ field: "model", label: "模型", detail: "未填写模型" });
+  } else if (platform) {
+    const modelIds = (platform.models ?? []).map(platformModelId).filter(Boolean);
+    if (modelIds.length > 0 && !modelIds.includes(model)) {
+      result.push({ field: "model", label: "模型", detail: "模型不在该 Agent 当前可用模型目录中" });
+    }
+  }
+
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -256,4 +329,52 @@ export function isDraftDirty(draft: AgentDraft, binding: AgentBinding | undefine
   const model = draft.model.trim();
   if (!binding) return providerId !== "" || model !== "";
   return providerId !== binding.providerId || model !== (binding.model ?? "");
+}
+
+// ---------------------------------------------------------------------------
+// D5 显式「添加绑定」抽屉：表单状态（初始全空，保存前不落盘）
+// ---------------------------------------------------------------------------
+
+/** 添加 / 编辑绑定抽屉的表单状态；显式点「保存」才会调用 apply 写入。 */
+export interface AgentBindingFormState {
+  agentId: string;
+  providerId: string;
+  model: string;
+  /** 每模型已选思考档位（仅平台投影通道；undefined = 未初始化）。 */
+  effortSelection?: Record<string, string[]>;
+}
+
+/** 新增抽屉初始状态：目标 / 供应商 / 模型全部为空，不预填任何默认条目。 */
+export function emptyBindingForm(): AgentBindingFormState {
+  return { agentId: "", providerId: "", model: "" };
+}
+
+/** 编辑抽屉：用已有绑定记录回填表单（agentId 固定，供应商 / 模型可改）。 */
+export function bindingToFormState(binding: AgentBinding): AgentBindingFormState {
+  return {
+    agentId: binding.agentId,
+    providerId: binding.providerId,
+    model: binding.model ?? "",
+    effortSelection: undefined,
+  };
+}
+
+/** 目标下拉选项文案：诚实标注安装检测结果（未检测到配置不等于不支持，但要明示）。 */
+export function agentTargetOptionLabel(target: AgentBindingTarget): string {
+  const install = target.installed ? "已安装" : "未检测到配置文件";
+  return `${target.label}（${install}）`;
+}
+
+/** 目标按安装状态分组：已检测到配置在前，未检测到的在后（组内保持后端顺序）。 */
+export function groupAgentTargets(targets: readonly AgentBindingTarget[]): {
+  installed: AgentBindingTarget[];
+  notInstalled: AgentBindingTarget[];
+} {
+  const installed: AgentBindingTarget[] = [];
+  const notInstalled: AgentBindingTarget[] = [];
+  for (const target of targets) {
+    if (target.installed) installed.push(target);
+    else notInstalled.push(target);
+  }
+  return { installed, notInstalled };
 }

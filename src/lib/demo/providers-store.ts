@@ -1,6 +1,5 @@
 // 第四轮 B4 拆分：从 ./shared.ts 按域搬移（纯搬移，行为不变）。
 // 导出名经 shared.ts re-export；域 barrel 与 screenshot-demo 导入路径不变。
-import { atLocalTime } from "./_core-time";
 import type { GatewayProvidersPayload, GatewayProvider, GatewayProviderPreset, DedicatedPortStatus } from "../api/providers";
 import type { AgentBindingsPayload, AgentBindingTarget, AgentBinding } from "../api/agent-bindings";
 import { WIRING_TARGETS } from "../agent-wiring";
@@ -142,7 +141,12 @@ export function demoDedicatedPortStatus(): Record<string, DedicatedPortStatus> {
 /** 演示模式下已安装的接入目标（与接入面板 fixture 口径一致：旧 3 目标已装，其余未装）。 */
 const INSTALLED_DEMO_AGENTS: ReadonlySet<string> = new Set(["claude-code", "codex", "opencode"]);
 
-/** Agent 绑定演示：14 个接入目标（与 `WIRING_TARGETS` 同源）+ 4 条绑定（3 applied + 1 drift）。 */
+/**
+ * Agent 绑定演示载荷（D5 起）：14 个接入目标（与 `WIRING_TARGETS` 同源）保留，
+ * 但 `bindings` 恒为空数组 —— 默认不预置任何绑定，首次进入展示诚实空态，
+ * 由用户在 UI 显式「添加绑定」并保存。旧 demo 种子（4 条 seeded 绑定）已移除；
+ * 其指纹同时作为 core 台账旧自动默认数据的清理依据（见 agent_bindings.rs）。
+ */
 export function demoAgentBindingsPayload(): AgentBindingsPayload {
   const targets: AgentBindingTarget[] = WIRING_TARGETS.map((meta) => ({
     agentId: meta.id,
@@ -151,40 +155,8 @@ export function demoAgentBindingsPayload(): AgentBindingsPayload {
     configPath: `~/${meta.pathRel.join("/")}`,
     supportsModel: true,
   }));
-  const bindings: AgentBinding[] = [
-    {
-      agentId: "claude-code",
-      providerId: "prov_demo_anthropic",
-      providerName: "Anthropic",
-      model: "claude-sonnet-4-5",
-      appliedAt: atLocalTime(0, 8, 15),
-      status: "applied",
-    },
-    {
-      agentId: "codex",
-      providerId: "prov_demo_openai",
-      providerName: "OpenAI",
-      model: "gpt-5",
-      appliedAt: atLocalTime(0, 8, 20),
-      status: "applied",
-    },
-    {
-      agentId: "opencode",
-      providerId: "prov_demo_deepseek",
-      providerName: "DeepSeek",
-      model: "deepseek-chat",
-      appliedAt: atLocalTime(1, 19, 40),
-      status: "drift",
-    },
-    {
-      agentId: "dsh",
-      providerId: "prov_demo_siliconflow",
-      providerName: "SiliconFlow",
-      model: "deepseek-ai/DeepSeek-V3.2",
-      appliedAt: atLocalTime(2, 11, 5),
-      status: "applied",
-    },
-  ];
+  // D5：demo 不再携带任何默认绑定条目；显式保存走 apply（demo 写命令本就不可用，保持诚实）。
+  const bindings: AgentBinding[] = [];
   return { targets, bindings };
 }
 

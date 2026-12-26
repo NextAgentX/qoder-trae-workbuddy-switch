@@ -24,6 +24,7 @@ import {
   normalizeBaseUrl,
   parseModelsText,
   presetToForm,
+  providerFormProgress,
   validateProviderForm,
   validateProviderFormFields,
 } from "./providers-logic";
@@ -194,6 +195,48 @@ describe("validateProviderForm", () => {
     expect(
       validateProviderForm({ ...emptyForm(), name: "n", baseUrl: "https://api.x.com/v1/" }),
     ).toBeNull();
+  });
+});
+
+describe("providerFormProgress（v19 P2 抽屉进度与阻塞字段）", () => {
+  it("空表单：0 / 2，阻塞清单含名称与接口地址（API Key 非必填）", () => {
+    const progress = providerFormProgress(emptyForm());
+    expect(progress.total).toBe(2);
+    expect(progress.filled).toBe(0);
+    expect(progress.blockedLabels).toContain("供应商名称");
+    expect(progress.blockedLabels).toContain("接口地址（Base URL）");
+    expect(progress.blockedLabels).not.toContain("API Key");
+  });
+
+  it("名称 + 合法 Base URL 填完即 2 / 2，空 API Key 不阻塞", () => {
+    const progress = providerFormProgress({
+      ...emptyForm(),
+      name: "DeepSeek",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKey: "",
+    });
+    expect(progress.filled).toBe(2);
+    expect(progress.blockedLabels).toEqual([]);
+  });
+
+  it("非法 Base URL 不计入已填完并列入阻塞清单", () => {
+    const progress = providerFormProgress({
+      ...emptyForm(),
+      name: "DeepSeek",
+      baseUrl: "ftp://x/v1",
+    });
+    expect(progress.filled).toBe(1);
+    expect(progress.blockedLabels).toContain("接口地址（Base URL）");
+  });
+
+  it("高级字段非法值也进入阻塞清单（中文友好名）", () => {
+    const progress = providerFormProgress({
+      ...emptyForm(),
+      name: "DeepSeek",
+      baseUrl: "https://api.deepseek.com/v1",
+      dedicatedPortText: "99999",
+    });
+    expect(progress.blockedLabels).toContain("独立端口");
   });
 });
 

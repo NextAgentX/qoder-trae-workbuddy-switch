@@ -40,12 +40,51 @@ export function UpstreamApi2Status({ account }: { account: V4Account }) {
     );
   }
 
-  // planned 适配位：不呈现可用端点，只给真实原因。
+  // planned 适配位：不呈现可用端点，只给真实原因与可执行替代路径。
   if (account.upstreamPlanned) {
     return (
-      <div className="tiny" data-role="upstream-api2" title="该客户端 2API 转发尚未接线">
-        <span className="chip outline">2API 待接线</span>{" "}
-        {account.upstreamError ?? "适配位：缺少可用上游地址 / 协议，转发待接线"}
+      <div
+        className="tiny"
+        data-role="upstream-api2"
+        style={{ display: "grid", gap: 2 }}
+        title="该客户端 2API 转发尚未接线"
+      >
+        <span>
+          <span className="chip outline">2API 待接线</span>{" "}
+          {account.upstreamError ?? "适配位：缺少可用上游地址 / 协议，转发待接线"}
+        </span>
+        {account.upstreamAlternative ? (
+          <span data-role="upstream-alternative" style={{ color: "var(--muted-fg)" }}>
+            替代：{account.upstreamAlternative}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+
+  // config 位：base 按本地 CLI 配置或显式覆盖发现；未发现前不呈现可用端点，只给发现规则与替代路径。
+  if (account.upstreamConfig && !account.upstreamReady) {
+    return (
+      <div
+        className="tiny"
+        data-role="upstream-api2"
+        style={{ display: "grid", gap: 2 }}
+        title="按本地 CLI 配置或显式覆盖发现上游"
+      >
+        <span>
+          <span className="chip outline">2API 待配置</span>{" "}
+          {account.upstreamError ?? "需在本机 CLI 配置或 upstream_adapters.json 提供 base 后接入"}
+        </span>
+        {account.upstreamConfigEvidence ? (
+          <span data-role="upstream-config-evidence" style={{ color: "var(--muted-fg)" }}>
+            {account.upstreamConfigEvidence}
+          </span>
+        ) : null}
+        {account.upstreamAlternative ? (
+          <span data-role="upstream-alternative" style={{ color: "var(--muted-fg)" }}>
+            替代：{account.upstreamAlternative}
+          </span>
+        ) : null}
       </div>
     );
   }

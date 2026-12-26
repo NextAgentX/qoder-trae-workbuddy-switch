@@ -1,131 +1,63 @@
-// §D Agent 绑定单行：身份/状态/漂移明细 + 行内供应商/模型草稿与应用 + 校验/解绑入口。
-// 纯展示 + 回调 props；状态与编排见 useAgentBindingTab.ts。JSX 自 AgentBindingTab.tsx 原样搬移。
-import { useMemo, type CSSProperties } from "react";
-
+// D5 Agent 绑定卡片：已保存绑定的身份 / 状态 / 漂移明细 + 编辑 / 校验 / 解绑入口。
+// 纯展示 + 回调 props；添加 / 编辑表单在 BindingFormDrawer，状态与编排见 useAgentBindingTab.ts。
 import { Chip, Icon } from "../../ui";
 import { AgentLogo } from "../plugins/AgentLogo";
 import { wiringLogoId, wiringTargetMeta } from "@/lib/agent-wiring";
 import type { AgentBinding, AgentBindingTarget, AgentBindingVerifyItem } from "@/lib/api/agent-bindings";
-import type { GatewayProvider, PlatformProviderProjection } from "@/lib/api/providers";
 import type { UnifiedApiKeyView } from "@/lib/api/gateway";
 import type { WiringTargetStatus } from "@/lib/api/agent";
 import {
-  applyBindingButtonLabel,
+  authAgentForBindingTarget,
   bindingSummary,
-  buildBindingCandidates,
   deriveBindingStatus,
-  findBindingCandidate,
-  findCandidateModelInfo,
   findDedicatedKeyForAgent,
   formatAppliedAt,
   formatConfigPath,
   formatWiringEntryValue,
-  isDraftDirty,
-  modelCandidates,
-  platformModelEffortOptions,
-  platformOptionDisabled,
-  platformOptionLabel,
-  providerOptionLabel,
-  providerSelectOptions,
-  selectedEffortOptions,
   statusMeta,
-  toggleEffortSelection,
-  validateBindingForm,
-  type AgentDraft,
 } from "./agent-binding-logic";
 
-const formControlStyle: CSSProperties = {
-  width: "100%",
-  height: 32,
-  padding: "0 10px",
-  borderRadius: 8,
-  border: "1px solid var(--border)",
-  background: "var(--card-2)",
-  color: "var(--foreground)",
-  fontSize: 12.2,
-  boxSizing: "border-box",
-};
-
 interface AgentBindingRowProps {
-  target: AgentBindingTarget;
-  binding?: AgentBinding;
+  binding: AgentBinding;
+  target?: AgentBindingTarget;
   liveStatus?: string;
   verifyItem?: AgentBindingVerifyItem;
-  draft: AgentDraft;
-  providers: GatewayProvider[];
-  /** §13.2 平台订阅账号只读投影。 */
-  platformProviders: PlatformProviderProjection[];
-  unifiedKeys: UnifiedApiKeyView[];
   wiringTarget?: WiringTargetStatus;
+  unifiedKeys: UnifiedApiKeyView[];
   isVerifying: boolean;
-  isApplying: boolean;
-  isFetchingModels: boolean;
   unbinding: boolean;
+  onEdit: (binding: AgentBinding) => void;
   onVerify: (agentId: string) => void;
-  onUnbind: (target: AgentBindingTarget) => void;
-  onProviderChange: (target: AgentBindingTarget, providerId: string) => void;
-  onUpdateDraft: (agentId: string, patch: Partial<AgentDraft>) => void;
-  onFetchModels: (target: AgentBindingTarget, provider: GatewayProvider) => void;
-  onApply: (target: AgentBindingTarget) => void;
+  onUnbind: (binding: AgentBinding) => void;
+  /** 「使用官方登录」：跳 `?view=auth&agent=x`（仅授权中心接入的 Agent 显示）。 */
+  onOfficialLogin?: (authAgentId: string) => void;
 }
 
 export function AgentBindingRow({
-  target,
   binding,
+  target,
   liveStatus,
   verifyItem,
-  draft,
-  providers,
-  platformProviders,
-  unifiedKeys,
   wiringTarget,
+  unifiedKeys,
   isVerifying,
-  isApplying,
-  isFetchingModels,
   unbinding,
+  onEdit,
   onVerify,
   onUnbind,
-  onProviderChange,
-  onUpdateDraft,
-  onFetchModels,
-  onApply,
+  onOfficialLogin,
 }: AgentBindingRowProps) {
   const status = deriveBindingStatus(binding, liveStatus);
   const meta = statusMeta(status);
-  // API Key 供应商 + §13.2 平台订阅账号统一候选；平台项只读、不可编辑/删除。
-  const candidates = useMemo(
-    () => buildBindingCandidates(providers, platformProviders),
-    [providers, platformProviders],
-  );
-  const selectedCandidate = findBindingCandidate(candidates, draft.providerId);
-  const selectedProvider = providers.find((provider) => provider.id === draft.providerId);
-  const isPlatformSelected = selectedCandidate?.kind === "platform";
-  const modelOptions = modelCandidates(selectedCandidate, draft.model);
-  // 当前选中模型的真实思考档位（仅平台投影通道可能有数据）；无数据时 UI 诚实禁用并说明。
-  const selectedModelInfo = isPlatformSelected
-    ? findCandidateModelInfo(selectedCandidate, draft.model)
-    : undefined;
-  const effortOptions = platformModelEffortOptions(selectedModelInfo);
-  const selectedEfforts = selectedEffortOptions(effortOptions, draft.effortSelection?.[draft.model]);
-  const effortDefault = selectedModelInfo?.defaultEffort;
-  const dirty = isDraftDirty(draft, binding);
-  const applyBlock = validateBindingForm({
-    providerId: draft.providerId,
-    model: draft.model,
-    providers,
-    platformProviders,
-  });
-  // fail-closed 目标：真实结构当前框架无法安全落盘，禁用写入并展示原因。
-  const wiringMeta = wiringTargetMeta(target.agentId);
-  const disabled = wiringMeta?.disabled === true;
-  const applyDisabled = (isApplying || applyBlock !== null) || disabled;
-  // 台账 BindingRecord 无 keyId；用统一 Key 的 client 标记推导该 Agent 的专用 Key（只读展示）。
-  const dedicatedKey = binding ? findDedicatedKeyForAgent(unifiedKeys, target.agentId) : undefined;
+  const authAgent = authAgentForBindingTarget(binding.agentId);
+  const dedicatedKey = findDedicatedKeyForAgent(unifiedKeys, binding.agentId);
+  const wiringMeta = wiringTargetMeta(binding.agentId);
+  const displayLabel = target?.label ?? wiringMeta?.name ?? binding.agentId;
 
   return (
     <div
       data-role="agent-binding-row"
-      data-agent-id={target.agentId}
+      data-agent-id={binding.agentId}
       data-status={status}
       className={`ag-row ag-row-${status}`}
       style={{ padding: "12px 0", borderTop: "1px solid var(--border)" }}
@@ -148,19 +80,21 @@ export function AgentBindingRow({
               flexWrap: "wrap",
             }}
           >
-            <AgentLogo id={wiringLogoId(target.agentId)} size="bar" title={target.label} />
-            <b style={{ fontSize: 13 }}>{target.label}</b>
-            <span className="tiny mono">{target.agentId}</span>
-            <Chip tone={target.installed ? "ok" : "warn"} outline={!target.installed}>
-              {target.installed ? "已安装" : "未检测到配置"}
-            </Chip>
+            <AgentLogo id={wiringLogoId(binding.agentId)} size="bar" title={displayLabel} />
+            <b style={{ fontSize: 13 }}>{displayLabel}</b>
+            <span className="tiny mono">{binding.agentId}</span>
+            {target ? (
+              <Chip tone={target.installed ? "ok" : "warn"} outline={!target.installed}>
+                {target.installed ? "已安装" : "未检测到配置"}
+              </Chip>
+            ) : null}
           </div>
           <div
             className="tiny mono"
-            title={target.configPath}
+            title={target?.configPath}
             style={{ marginTop: 5, wordBreak: "break-all" }}
           >
-            {formatConfigPath(target.configPath, 64)}
+            {formatConfigPath(target?.configPath, 64)}
           </div>
         </div>
 
@@ -177,25 +111,22 @@ export function AgentBindingRow({
               flexWrap: "wrap",
             }}
           >
-            <span style={{ fontSize: 12.3, fontWeight: 600 }}>
-              {bindingSummary(binding)}
-            </span>
-            <Chip
-              tone={meta.tone === "outline" ? "" : meta.tone}
-              outline={meta.tone === "outline"}
-            >
+            <span style={{ fontSize: 12.3, fontWeight: 600 }}>{bindingSummary(binding)}</span>
+            <Chip tone={meta.tone === "outline" ? "" : meta.tone} outline={meta.tone === "outline"}>
               {meta.label}
             </Chip>
+            {binding.origin === "auto" ? (
+              <Chip tone="warn" outline>
+                旧自动默认
+              </Chip>
+            ) : null}
           </div>
           {verifyItem?.detail ? (
             <div
               className="tiny"
               style={{
                 marginTop: 5,
-                color:
-                  verifyItem.status === "applied"
-                    ? "var(--success)"
-                    : "var(--warning)",
+                color: verifyItem.status === "applied" ? "var(--success)" : "var(--warning)",
               }}
             >
               {verifyItem.detail}
@@ -203,7 +134,7 @@ export function AgentBindingRow({
           ) : null}
           {status === "drift" ? (
             <div className="notice warn" data-role="ag-drift-block" style={{ marginTop: 7, padding: "8px 10px" }}>
-              配置已漂移：重新应用会覆盖为期望值，保留其它用户配置。
+              配置已漂移：编辑后重新保存会覆盖为期望值，保留其它用户配置。
               {wiringTarget && wiringTarget.driftEntries.length > 0 ? (
                 <details
                   className="ag-drift-details"
@@ -236,7 +167,7 @@ export function AgentBindingRow({
               ) : null}
             </div>
           ) : null}
-          {binding?.appliedAt ? (
+          {binding.appliedAt ? (
             <div className="tiny" style={{ marginTop: 4 }}>
               绑定时间：{formatAppliedAt(binding.appliedAt)}
             </div>
@@ -248,7 +179,7 @@ export function AgentBindingRow({
           ) : null}
         </div>
 
-        {/* 右：校验 / 解绑 */}
+        {/* 右：编辑 / 校验 / 解绑 */}
         <div
           style={{
             display: "flex",
@@ -257,235 +188,56 @@ export function AgentBindingRow({
             alignItems: "center",
           }}
         >
+          {authAgent && onOfficialLogin ? (
+            <button
+              type="button"
+              className="btn sm ghost"
+              data-role="ag-official-login"
+              data-agent-id={binding.agentId}
+              onClick={() => onOfficialLogin(authAgent)}
+              title="到账号页的授权中心视图使用官方登录（不写入本机绑定配置）"
+            >
+              <Icon name="user" size={13} />
+              使用官方登录
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn sm"
+            data-role="ag-edit-btn"
+            data-agent-id={binding.agentId}
+            disabled={unbinding}
+            onClick={() => onEdit(binding)}
+            title="编辑该 Agent 的绑定（供应商 / 模型 / 档位）"
+          >
+            <Icon name="settings2" size={13} />
+            编辑
+          </button>
+          <button
+            type="button"
+            className={`btn sm${isVerifying ? " is-busy" : ""}`}
             disabled={isVerifying}
-            onClick={() => onVerify(target.agentId)}
+            aria-busy={isVerifying || undefined}
+            onClick={() => onVerify(binding.agentId)}
           >
             <Icon name="refresh" size={13} />
             {isVerifying ? "校验中…" : "校验"}
           </button>
           <button
             type="button"
-            className="btn sm ghost"
+            className={`btn sm ghost${unbinding ? " is-busy" : ""}`}
             data-role="ag-unbind-btn"
-            data-agent-id={target.agentId}
-            disabled={!binding || unbinding}
-            onClick={() => onUnbind(target)}
-            title={binding ? "解除绑定并还原配置" : "尚未绑定"}
+            data-agent-id={binding.agentId}
+            disabled={unbinding}
+            aria-busy={unbinding || undefined}
+            onClick={() => onUnbind(binding)}
+            title="解除绑定并还原配置"
           >
             <Icon name="trash" size={13} />
             解绑…
           </button>
         </div>
       </div>
-
-      {/* 行内：供应商 / 模型下拉 + 应用 / 重新应用 */}
-      <div className="ag-body-grid" data-role={`ag-body-${target.agentId}`}>
-        <label className="ag-field">
-          <span className="ag-field-label">供应商 / 命名空间</span>
-          <select
-            value={draft.providerId}
-            onChange={(event) => onProviderChange(target, event.target.value)}
-            style={formControlStyle}
-            aria-label={`选择供应商 ${target.label}`}
-            data-role={`ag-provider-${target.agentId}`}
-            data-agent-provider={target.agentId}
-            disabled={disabled}
-          >
-            <option value="">请选择供应商 / 命名空间</option>
-            <optgroup label="我的供应商（API Key）">
-              {providerSelectOptions(providers).map((provider) => (
-                <option key={provider.id} value={provider.id}>
-                  {providerOptionLabel(provider)}
-                </option>
-              ))}
-            </optgroup>
-            {platformProviders.length > 0 ? (
-              <optgroup label="平台订阅账号（只读）">
-                {platformProviders.map((platform) => (
-                  <option
-                    key={platform.id}
-                    value={platform.id}
-                    disabled={platformOptionDisabled(platform)}
-                    data-role="ag-platform-option"
-                    data-platform-id={platform.id}
-                  >
-                    {platformOptionLabel(platform)}
-                  </option>
-                ))}
-              </optgroup>
-            ) : null}
-            {draft.providerId && !selectedCandidate ? (
-              <option value={draft.providerId}>
-                当前供应商（已删除或不可用）：{draft.providerId}
-              </option>
-            ) : null}
-            <option value="__add__">＋ 添加供应商…</option>
-          </select>
-          {isPlatformSelected && selectedCandidate ? (
-            <div
-              className="tiny"
-              data-role="ag-platform-hint"
-              style={{ marginTop: 4, color: "var(--muted-foreground)" }}
-            >
-              平台订阅账号（只读，不可编辑/删除）·{" "}
-              {selectedCandidate.usableAccountCount ?? selectedCandidate.accountCount ?? 0} 个可用账号
-              {selectedCandidate.enabled === false ? " · 应用时自动启用该命名空间" : ""}
-            </div>
-          ) : null}
-        </label>
-
-        <label className="ag-field">
-          <span className="ag-field-label">模型</span>
-          <div className="ag-model-row">
-            <input
-              type="text"
-              list={`ag-model-options-${target.agentId}`}
-              value={draft.model}
-              onChange={(event) => onUpdateDraft(target.agentId, { model: event.target.value })}
-              style={{ ...formControlStyle, flex: "1 1 auto" }}
-              disabled={disabled || !selectedCandidate}
-              placeholder={
-                selectedCandidate
-                  ? isPlatformSelected
-                    ? "选择平台模型（命名空间内模型）"
-                    : "可选择候选，也可直接输入模型名"
-                  : "请先选择供应商 / 平台"
-              }
-              aria-label={`选择模型 ${target.label}`}
-              data-role={`ag-model-${target.agentId}`}
-              data-agent-model={target.agentId}
-              autoComplete="off"
-            />
-            <datalist id={`ag-model-options-${target.agentId}`}>
-              {modelOptions.map((model) => (
-                <option key={model} value={model} />
-              ))}
-            </datalist>
-            {selectedProvider ? (
-              <button
-                type="button"
-                className="btn sm ghost"
-                disabled={isFetchingModels}
-                onClick={() => void onFetchModels(target, selectedProvider)}
-                title="从上游抓取模型列表并回填到本页下拉"
-              >
-                <Icon name="layers" size={13} />
-                {isFetchingModels ? "抓取中…" : "抓取模型"}
-              </button>
-            ) : null}
-          </div>
-        </label>
-
-        {selectedCandidate ? (
-          <div
-            className="ag-effort-field"
-            data-role="ag-effort-group"
-            data-agent-id={target.agentId}
-            data-model={draft.model}
-            style={{ gridColumn: "1 / -1", display: "flex", flexDirection: "column", gap: 5 }}
-          >
-            <span className="ag-field-label">思考档位</span>
-            {isPlatformSelected && effortOptions.length > 0 ? (
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                {effortOptions.map((effort) => {
-                  const checked = selectedEfforts.includes(effort);
-                  const isDefault = effort === effortDefault;
-                  return (
-                    <label
-                      key={effort}
-                      data-role="ag-effort-chip"
-                      data-effort={effort}
-                      data-checked={checked}
-                      data-default={isDefault ? "true" : undefined}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 5,
-                        fontSize: 12,
-                        padding: "3px 10px",
-                        borderRadius: 999,
-                        border: `1px solid ${checked ? "var(--primary)" : "var(--border)"}`,
-                        background: "var(--card-2)",
-                        color: "var(--foreground)",
-                        fontWeight: checked ? 600 : 400,
-                        cursor: disabled ? "not-allowed" : "pointer",
-                        opacity: disabled ? 0.6 : 1,
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={disabled}
-                        onChange={() =>
-                          onUpdateDraft(target.agentId, {
-                            effortSelection: toggleEffortSelection(
-                              draft.effortSelection,
-                              draft.model,
-                              effortOptions,
-                              effort,
-                            ),
-                          })
-                        }
-                        style={{ margin: 0 }}
-                      />
-                      <span>{effort}</span>
-                      {isDefault ? (
-                        <span className="tiny" style={{ opacity: 0.75 }}>
-                          默认
-                        </span>
-                      ) : null}
-                    </label>
-                  );
-                })}
-              </div>
-            ) : (
-              <span
-                className="tiny"
-                data-role="ag-effort-unavailable"
-                style={{ color: "var(--muted-foreground)" }}
-              >
-                {isPlatformSelected
-                  ? "该模型暂无平台下发的思考档位数据，将按网关默认档位提交（不臆造档位）。"
-                  : "API 供应商通道仅提交模型 id，思考档位由上游默认处理（当前无档位数据源）。"}
-              </span>
-            )}
-          </div>
-        ) : null}
-
-        <div className="ag-actions">
-          <button
-            type="button"
-            className={`btn sm ag-apply-btn${dirty ? " is-dirty" : ""}`}
-            data-role="ag-apply-btn"
-            data-agent-id={target.agentId}
-            disabled={applyDisabled}
-            onClick={() => void onApply(target)}
-            title={disabled ? wiringMeta?.disabledReason : applyBlock ?? undefined}
-          >
-            <Icon name="plug" size={13} />
-            {disabled ? "暂不可写" : isApplying ? "应用中…" : applyBindingButtonLabel(binding)}
-          </button>
-        </div>
-      </div>
-
-      {disabled ? (
-        <div
-          className="tiny ag-block-hint"
-          data-role={`ag-disabled-${target.agentId}`}
-          style={{ color: "var(--warning)" }}
-        >
-          {wiringMeta?.disabledReason}
-        </div>
-      ) : null}
-
-      {applyBlock && draft.providerId ? (
-        <div className="tiny ag-block-hint" data-role={`ag-block-${target.agentId}`}>
-          {applyBlock}
-        </div>
-      ) : null}
     </div>
   );
 }

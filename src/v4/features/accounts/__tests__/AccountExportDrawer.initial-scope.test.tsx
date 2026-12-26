@@ -48,7 +48,7 @@ describe("AccountExportDrawer · A2-14 初始作用域自动校正", () => {
   it("账号异步到达且只有 trae/qoder 时，从空 wb-cn 自动切到首个有账号的 trae-cn", async () => {
     const { rerender } = render(<AccountExportDrawer onClose={vi.fn()} accounts={[]} />);
 
-    const scopeSelect = screen.getByLabelText("导出平台范围") as HTMLSelectElement;
+    const scopeSelect = screen.getByLabelText("导出 Agent 范围") as HTMLSelectElement;
     // 账号未到达时回退到首个网关作用域 wb-cn（空态）。
     expect(scopeSelect.value).toBe("wb-cn");
 
@@ -63,7 +63,7 @@ describe("AccountExportDrawer · A2-14 初始作用域自动校正", () => {
   it("首帧即只有 qoder 账号时，初始 scope 直接是 qoder-cn（不停在 wb-cn）", () => {
     render(<AccountExportDrawer onClose={vi.fn()} accounts={[qoderAccount]} />);
 
-    const scopeSelect = screen.getByLabelText("导出平台范围") as HTMLSelectElement;
+    const scopeSelect = screen.getByLabelText("导出 Agent 范围") as HTMLSelectElement;
     expect(scopeSelect.value).toBe("qoder-cn");
     expect(screen.getByLabelText("选择导出 Qoder 账号")).toBeTruthy();
   });

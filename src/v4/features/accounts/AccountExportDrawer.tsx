@@ -165,7 +165,7 @@ export function AccountExportDrawer({ onClose, accounts }: AccountExportDrawerPr
           </div>
 
           <div className="acct-drawer-field" style={{ marginTop: 10 }}>
-            <label htmlFor="account-export-scope">导出平台范围</label>
+            <label htmlFor="account-export-scope">导出 Agent 范围</label>
             <select id="account-export-scope" value={scope} onChange={(e) => setScope(e.target.value as Scope)}>
               {scopeOptions.map((s) => (
                 <option key={s} value={s}>{s}</option>
