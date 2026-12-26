@@ -1,0 +1,67 @@
+name: issue-management
+
+# issue 管理相关的自动化统一放这里，后续其他 issue 管理规则也作为独立 job 加进来。
+#
+# 当前 job：
+#   · close-unchecked —— `issues.opened`：新 issue 保留有未勾选的「我搜索过现有 issue」
+#                        声明时，先回说明再关闭（issue #338 补充）。
+#
+# ⚠️ workflow 只在默认分支（main）上生效。
+# ⚠️ workflow 级事件（on）为当前所有 job 共用；后续其他 job 用到新事件时按需在 on 下追加。
+
+on:
+  issues:
+    types: [opened]
+
+jobs:
+  close-unchecked:
+    name: Close issue with unchecked dedup checkbox
+    # 本 job 只处理 issue 的 opened 事件，且不针对 PR；将来 workflow 增加其他事件时不影响它。
+    if: >-
+      github.event_name == 'issues' &&
+      github.event.action == 'opened' &&
+      github.event.issue.pull_request == null
+    # 只申请 issue 写权限：回评论与关闭 issue 用不到仓库内容 / 密钥权限，其余一律不申请。
+    permissions:
+      issues: write
+    runs-on: ubuntu-latest
+    # 为什么放在 workflow 而不是模板里：issue 模板是纯 Markdown，复选框只是普通任务列表文本，
+    # GitHub 不会校验是否勾选。本 job 只认行首任务列表项「- [ ] 我搜索过现有 issue…」，
+    # 针对所有提交者生效；已勾选 / 删掉该行 / 空白 issue / 非模板正文均不关。
+    # 用 GITHUB_TOKEN 关闭 issue 不会再触发 issues.closed，reopen-issue-command.yml 的
+    # hint-on-close 不会补发提示，所以关闭说明里自带 /reopen 用法。
+    steps:
+      - name: 检查查重复选框
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = context.payload.issue.body || '';
+            // 只认行首任务列表项里的未勾选查重项；x / X 不算未勾选。
+            const unchecked = /^[ \t]*[-*+][ \t]+\[[ \t]*\][ \t]*我搜索过现有 issue/m.test(body);
+            if (!unchecked) {
+              core.info('未发现未勾选的「我搜索过现有 issue」声明，跳过');
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            // 评论正文是固定文案，不拼接 issue 标题 / 正文等用户输入，避免 Markdown 注入。
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body: [
+                '检测到本 issue 保留有未勾选的「我搜索过现有 issue」声明，已自动关闭。',
+                '',
+                '请先在 Issues 中（含 open 和 closed）按报错原文、字段名或界面文案搜索，确认已有 issue 中没有与你相同或相关的问题；确认不是重复后，编辑本 issue 正文，把该行的 `[ ]` 改为 `[x]`（即 `- [x] 我搜索过现有 issue...`）并补全内容。',
+                '编辑完成后需要重新打开时，可由本 issue 的提交者或协作者发表一条以 `/reopen` 开头的评论。',
+              ].join('\n'),
+            });
+            await github.rest.issues.update({
+              owner,
+              repo,
+              issue_number,
+              state: 'closed',
+              state_reason: 'not_planned',
+            });
+            core.info(`#${issue_number} 因保留有未勾选的查重声明已关闭`);
