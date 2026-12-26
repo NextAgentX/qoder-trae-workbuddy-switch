@@ -246,7 +246,7 @@ S0 只做「注册、影子校验、零回归」，不改执行语义 —— 现
 | 顺序 | id | 钩子 | 作用 | 默认 | 关键点 |
 |:--|:--|:--|:--|:--|:--|
 | 0 | `mw-model-map` | on_request | 别名 / 重定向（`/pattern/` 支持正则）；回复仍报请求时的模型名 | 关 | 扩展现有 `model_route::resolve_alias`（当前默认空表）；映射表来自 options |
-| 10 | `mw-privacy-mask` | on_request / on_event / on_response | 隐私遮罩 / 回填（见 WP-B） | 关（原型中隐私预设可开） | **fail-closed**：`onError: "reject"`，异常 503 |
+| 10 | `mw-privacy-mask` | on_request / on_event / on_response | 隐私遮罩 / 回填（见 WP-B） | **开**（内置插件默认启用；控制面可关闭） | **fail-closed**：`onError: "reject"`，异常 503 |
 | 20 | `mw-system-prompt` | on_request | 按 client / 模型注入固定指令（append / prepend / replace） | 关 | 不允许覆盖已有 system 之外的内容（仅追加；整体替换需显式） |
 | 30 | `mw-param-override` | on_request | 按模型 / 条件覆盖 `max_tokens`、`temperature`、`top_p`、`reasoning_effort`；支持 set / delete | 关 | 仅改数值 / 枚举白名单字段，不改结构 |
 | 40 | `mw-history-trim` | on_request | 折叠空行；去重系统提示；去重连续重复消息；`maxToolLength` 截断超长工具结果（词边界） | 关 | 不动 `tool_call` 与 `tool_result` 配对；截断处加明确标记 |
@@ -278,7 +278,9 @@ S0 只做「注册、影子校验、零回归」，不改执行语义 —— 现
 上游回复 → 文本/流式 delta/tool_calls.arguments 增量回填 → 返回客户端
 ```
 
-**配置** `privacy_mask.json`（store 根）：`{ enabled: false, mode: "mask" | "warn" | "block", builtinRules: {...}, custom: [{name, pattern, flags, action}], allowlist: [...], auditRetentionDays: 30 }`。三态：`mask` 替换继续；`warn` 仅记审计继续（调试用）；`block` 命中即拒绝（422 `err.privacy.blocked`，不发给上游）。
+**配置**（`v4-policies.json` 的 `privacy` 段，控制面热更新）：`{ maskOn: true, maskMode: "mask" | "warn" | "block", maskModel: false, maskCustom: [{label, pattern, mode}], egress: [] }`。`maskOn` 默认 **true**（内置插件 `mw-privacy-mask` 默认启用，`onError=reject`），`maskModel` 默认 false（与 Magpie `RedactModel` 默认一致，开启后自动下载 AstrLink Guard 权重）；`pattern` 在控制面是字面量（按字面量 / 词边界匹配，不是正则），规则级 `mode: "block"` 优先于全局 `maskMode`。三态：`mask` 替换继续；`warn` 仅记审计继续（调试用）；`block` 命中即拒绝（422 `err.privacy.blocked`，不发给上游）。
+
+**实施状态（2026-12-25）**：Magpie 规则版脱敏已落地并接入数据面：`crates/buddy-switch-gateway/src/privacy_mask/engine.rs`（规则表、校验器、占位符 HMAC + 进程内映射、mask / preview / restore / scrub / RestoreWriter、phone / orderID 误报启发式、内嵌 IANA TLD + 文档文件名 + 文件后缀等邮箱判定、`allowkept` 已发送文本白名单记忆、`cleanmemo` 长文本零命中缓存、`scrubMemo` 两代记忆化、`shape` 伪形密钥与 USERNAME/IP stand-in 及跨 chunk 回填）与 `mod.rs`（JSON 树脱敏 / 回填、SSE 跨事件缓冲、`mw-privacy-mask` 中间件、HTTP 兜底 `http_privacy_guard`、maskrec 写 `<store_dir>/masking/YYYY-MM-DD.jsonl` 且不记原值）。图片脱敏在 `privacy_mask/images.rs`：识别 data URL 与 `{media_type|mimeType, data}` 图片对象，Windows 走本机 `Windows.Media.Ocr` 读字、按文本规则命中后涂黑词框并重编码为 PNG；读不出文字/无 OCR 语言包时按 Magpie 语义保持原图并记为 unread。默认 / 统一 / Trae / Qoder 路由均已接线，保存策略或网关启动时 `ensure_installed()` 热同步；`redact.key` 首次生成 UUID 后落 store 根。本地小模型在 `privacy_mask/local_model.rs`：1:1 移植 Magpie `internal/pii/astrlink.go` + `internal/pii/guard`（AstrLink Guard，QuantumNous/astrlink-guard，Apache-2.0）：SentencePiece Precompiled 归一化 + Unigram 分词、ONNX 权重读取、12 层 int8 BERT 前向（DynamicQuantizeLinear + AVX2/标量 kernel）、512 窗口重叠解码 BIO span；模型三个文件（约 39 MB）按 Magpie 固定 revision `7216b6a3b897` 与 sha256 下载到 `<store_dir>/privacy_models/astrlink-guard/7216b6a3b897/`（可用 `BUDDY_SWITCH_GUARD_DIR` 指向离线目录），`maskModel=true` 时在规则之后补充 PERSON / ADDRESS / PHONE / EMAIL / ACCOUNT / SECRET 命中（阈值 0.8，重叠规则优先），对应 Magpie `redact/model.go` 的 `modelKinds` / `modelTakes` / `modelFits` 核心过滤；权重或加载失败时退回仅规则脱敏并记录错误。`allowkept` 已按 Magpie `keptText(route, s)` 语义包含路由（`MaskOptions.route`，中间件按 协议|客户端|命名空间|模型 组合），同一文本在路由 A 遮罩过的值在路由 A 保持遮罩，换路由 / 新文本按 allow 放行。
 
 **关键设计**
 
@@ -289,7 +291,7 @@ S0 只做「注册、影子校验、零回归」，不改执行语义 —— 现
 - **审计视图**（观测 › 遮罩）：按请求 / 按值两条视角，显示「厂商实际收到了什么」（遮罩后的文本快照，仅内存最近 N 条 / 审计只留元数据）；保留 30 天；原值 0 落盘。
 - **与其它中间件关系**：顺序在 `model-map` 之后、其他改写之前；`warn` 模式不修改 body。
 
-**落点**：`gateway/src/middleware/privacy_mask.rs`；`core/src/modules/plugin_host/privacy_mask.rs`（配置 / 审计 / 统计）；前端 `src/components/gateway/privacy-mask-view.tsx` + 观测页签；设置页卡片。`route_decisions` 记 `privacyMasked: n`。
+**落点**：`crates/buddy-switch-gateway/src/privacy_mask/{engine.rs,mod.rs}`（实际实现）；`crates/buddy-switch-core/src/modules/plugin_host/builtin.rs` 注册 `mw-privacy-mask`（默认启用）；前端 `src/v4/features/policies/TrustPoliciesPanels.tsx` 控制面开关（保存即热生效）。后续若补审计页签 / 路由解释，再接 `route_decisions` 的 `privacyMasked: n`。
 
 **验收**：五条链回填测试（Chat / Messages / Responses × 流式 / 非流式 + `tool_calls` + thinking 不破坏）；同值同占位；缓存前缀稳定性；fail-closed 503；审计原值 0 命中；`warn` 不改 body；`block` 422 不发上游。
 

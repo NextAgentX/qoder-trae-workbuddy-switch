@@ -5,8 +5,8 @@
 <h1 align="center">Buddy Switch</h1>
 
 <p align="center">
-  <b>WorkBuddy · CodeBuddy · TraeWork · Qoder multi-account workbench</b><br />
-  Turn “which account am I signed in with?” into one click
+  <b>A local workbench for 20 Agent plugins · accounts / quota / sessions / gateway / routing / extensions</b><br />
+  “Which agent, which account, how much quota is left” — all in one local panel
 </p>
 
 <p align="center">
@@ -21,24 +21,22 @@
   <strong>English</strong>
 </p>
 
-# Buddy Switch
-
-A **local-first** multi-account workbench: it gathers accounts from four product lines — **WorkBuddy / CodeBuddy / TraeWork / Qoder** — and **6 scopes** into one place. QR / device-code sign-in, one-click login-state switching, check-in and credits, usage analytics, session-replica syncing — plus exposing your model quota to other local AI tools through OpenAI / Anthropic compatible endpoints.
+A **local-first** multi-agent workbench: it gathers **20 Agent plugins** — 6 account agents (WorkBuddy / Trae / Qoder / Doubao / Loomy / Raccoon) and 14 integration agents (Claude Code / Codex / Gemini and more) — into one place for accounts, quota, sessions, gateway, providers, routing, configuration and extensions. All data stays on your own machine.
 
 |  |  |
 | --- | --- |
-| 🪪 **6 scopes, one place** | Three product lines × CN / Global, each with its own account store. Switching shows live progress and rolls back automatically on a failed write. |
-| ✅ **The to-do list writes itself** | Overview lists what needs attention — re-login, today's check-in, expiring credits, client not running — each with an inline action. |
-| 📊 **Usage and rate limits, visible** | Tokens, credits, per-account model limits, and which session replica lags or diverged — all on one screen. |
-| 🔌 **Feed the quota to your other tools** | Expose it as an OpenAI / Anthropic compatible endpoint and drop it into Cursor, Claude Code or OpenWebUI. |
+| 🪪 **20 Agent plugins, one pane** | The 6 account agents each have their own account store and 2API port; the 14 integration agents contribute wiring and usage. Toggle any plugin on the Extensions page — the whole app follows. |
+| ✅ **The to-do list writes itself** | Overview ranks “expiring credits / re-login needed / not checked in today / config drift / plugins awaiting permission” by impact × urgency in the action inbox; every item carries an agent badge and jumps straight to its fix. |
+| 🔀 **One gateway for supply and routing** | Unified gateway on `127.0.0.1:57892`: 76 built-in provider presets + custom endpoints, namespaced models, keys / model catalog / account pool / request logs with decision explanations; rules, middleware and what-if simulation live on the Routing page. |
+| 🧩 **Configuration and extensions beyond accounts** | MCP servers (17-client matrix), Skills (master copy + multi-repo discovery), plugins (7 client CLIs), project config `.buddy/profile.json`, and 14 agents with bind / drift / rollback. |
 
 > **Scope and intended use**
 >
-> This project is the author's **personal, self-use and learning** work — written to solve their own multi-account switching friction. **You are welcome to read, fork and improve it, but it comes with no maintenance commitment**: no commercial support, no SLA, and no guarantee of compatibility with any specific client version.
+> This project is the author's **personal, self-use and learning** work — written to solve their own multi-account, multi-agent friction. **You are welcome to read, fork and improve it, but it comes with no maintenance commitment**: no commercial support, no SLA, and no guarantee of compatibility with any specific client version.
 >
 > Licensed under **PolyForm Noncommercial 1.0.0**: **personal, noncommercial use only — any commercial use is prohibited** (including internal commercial projects, SaaS / hosted services, resale and bundled distribution). Commercial use requires prior written permission from the author.
 
-> ⚠️ **Unofficial · Noncommercial**: not affiliated with, authorized, sponsored or endorsed by WorkBuddy, CodeBuddy, TraeWork, Qoder or their rights holders; **commercial use is not permitted**. It reads and writes local clients' authentication data, sends automated requests on the schedule you configure, and can forward your quota through a local port. Read the **[Disclaimer](docs/policies/DISCLAIMER.en.md)** before use.
+> ⚠️ **Unofficial · Noncommercial**: not affiliated with, authorized, sponsored or endorsed by WorkBuddy, CodeBuddy, Trae, Qoder, Doubao, Loomy, Raccoon or their rights holders; **commercial use is not permitted**. It reads and writes local clients' authentication and configuration files, sends automated requests on the schedule you configure, and can forward quota through local ports. Read the **[Disclaimer](docs/policies/DISCLAIMER.en.md)** before use.
 
 ## Screenshots
 
@@ -48,32 +46,32 @@ A **local-first** multi-account workbench: it gathers accounts from four product
   </thead>
   <tbody>
     <tr>
-      <td><img src="docs/images/overview-light.png" alt="Overview, light" /></td>
-      <td><img src="docs/images/overview-dark.png" alt="Overview, dark" /></td>
+      <td><img src="docs/images/v4/overview-light.png" alt="Overview, light" /></td>
+      <td><img src="docs/images/v4/overview-dark.png" alt="Overview, dark" /></td>
     </tr>
   </tbody>
 </table>
 
 <table>
   <thead>
-    <tr><th>WorkBuddy accounts (light)</th><th>WorkBuddy accounts (dark)</th></tr>
+    <tr><th>Accounts (light)</th><th>Accounts (dark)</th></tr>
   </thead>
   <tbody>
     <tr>
-      <td><img src="docs/images/workbuddy-accounts-light.png" alt="WorkBuddy accounts, light" /></td>
-      <td><img src="docs/images/workbuddy-accounts-dark.png" alt="WorkBuddy accounts, dark" /></td>
+      <td><img src="docs/images/v4/accounts-light.png" alt="Accounts, light" /></td>
+      <td><img src="docs/images/v4/accounts-dark.png" alt="Accounts, dark" /></td>
     </tr>
   </tbody>
 </table>
 
 <table>
   <thead>
-    <tr><th>Usage · trend (light)</th><th>Usage · trend (dark)</th></tr>
+    <tr><th>Quota (light)</th><th>Quota (dark)</th></tr>
   </thead>
   <tbody>
     <tr>
-      <td><img src="docs/images/usage-trend-light.png" alt="Usage trend, light" /></td>
-      <td><img src="docs/images/usage-trend-dark.png" alt="Usage trend, dark" /></td>
+      <td><img src="docs/images/v4/quota-light.png" alt="Quota, light" /></td>
+      <td><img src="docs/images/v4/quota-dark.png" alt="Quota, dark" /></td>
     </tr>
   </tbody>
 </table>
@@ -84,26 +82,26 @@ A **local-first** multi-account workbench: it gathers accounts from four product
   </thead>
   <tbody>
     <tr>
-      <td><img src="docs/images/api-service-light.png" alt="Gateway, light" /></td>
-      <td><img src="docs/images/api-service-dark.png" alt="Gateway, dark" /></td>
+      <td><img src="docs/images/v4/gateway-light.png" alt="Gateway, light" /></td>
+      <td><img src="docs/images/v4/gateway-dark.png" alt="Gateway, dark" /></td>
     </tr>
   </tbody>
 </table>
 
 <table>
   <thead>
-    <tr><th>Qoder gateway (light)</th><th>Qoder gateway (dark)</th></tr>
+    <tr><th>Extensions (light)</th><th>Extensions (dark)</th></tr>
   </thead>
   <tbody>
     <tr>
-      <td><img src="docs/images/qoder-gateway-light.png" alt="Qoder gateway (light)" /></td>
-      <td><img src="docs/images/qoder-gateway-dark.png" alt="Qoder gateway (dark)" /></td>
+      <td><img src="docs/images/v4/plugins-light.png" alt="Extensions, light" /></td>
+      <td><img src="docs/images/v4/plugins-dark.png" alt="Extensions, dark" /></td>
     </tr>
   </tbody>
 </table>
 
 <details>
-<summary><b>More screenshots (sessions / settings / TraeWork / Qoder)</b></summary>
+<summary><b>More screenshots (Sessions / Config & Wiring / Providers / Agent bindings / Routing / Automation / Privacy & security / Settings)</b></summary>
 
 <table>
   <thead>
@@ -111,8 +109,80 @@ A **local-first** multi-account workbench: it gathers accounts from four product
   </thead>
   <tbody>
     <tr>
-      <td><img src="docs/images/sessions-light.png" alt="Sessions (light)" /></td>
-      <td><img src="docs/images/sessions-dark.png" alt="Sessions (dark)" /></td>
+      <td><img src="docs/images/v4/sessions-light.png" alt="Sessions, light" /></td>
+      <td><img src="docs/images/v4/sessions-dark.png" alt="Sessions, dark" /></td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr><th>Config & wiring (light)</th><th>Config & wiring (dark)</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><img src="docs/images/v4/config-light.png" alt="Config and wiring, light" /></td>
+      <td><img src="docs/images/v4/config-dark.png" alt="Config and wiring, dark" /></td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr><th>Providers (light)</th><th>Providers (dark)</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><img src="docs/images/v4/providers-light.png" alt="Providers, light" /></td>
+      <td><img src="docs/images/v4/providers-dark.png" alt="Providers, dark" /></td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr><th>Agent bindings (light)</th><th>Agent bindings (dark)</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><img src="docs/images/v4/agent-binding-light.png" alt="Agent bindings, light" /></td>
+      <td><img src="docs/images/v4/agent-binding-dark.png" alt="Agent bindings, dark" /></td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr><th>Routing (light)</th><th>Routing (dark)</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><img src="docs/images/v4/routing-light.png" alt="Routing, light" /></td>
+      <td><img src="docs/images/v4/routing-dark.png" alt="Routing, dark" /></td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr><th>Automation (light)</th><th>Automation (dark)</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><img src="docs/images/v4/automation-light.png" alt="Automation, light" /></td>
+      <td><img src="docs/images/v4/automation-dark.png" alt="Automation, dark" /></td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr><th>Privacy & security (light)</th><th>Privacy & security (dark)</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><img src="docs/images/v4/trust-light.png" alt="Privacy and security, light" /></td>
+      <td><img src="docs/images/v4/trust-dark.png" alt="Privacy and security, dark" /></td>
     </tr>
   </tbody>
 </table>
@@ -123,273 +193,268 @@ A **local-first** multi-account workbench: it gathers accounts from four product
   </thead>
   <tbody>
     <tr>
-      <td><img src="docs/images/settings-light.png" alt="Settings (light)" /></td>
-      <td><img src="docs/images/settings-dark.png" alt="Settings (dark)" /></td>
-    </tr>
-  </tbody>
-</table>
-
-<table>
-  <thead>
-    <tr><th>TraeWork accounts (light)</th><th>TraeWork accounts (dark)</th></tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><img src="docs/images/trae-accounts-light.png" alt="TraeWork accounts (light)" /></td>
-      <td><img src="docs/images/trae-accounts-dark.png" alt="TraeWork accounts (dark)" /></td>
-    </tr>
-  </tbody>
-</table>
-
-<table>
-  <thead>
-    <tr><th>Qoder accounts (light)</th><th>Qoder accounts (dark)</th></tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><img src="docs/images/qoder-accounts-light.png" alt="Qoder accounts (light)" /></td>
-      <td><img src="docs/images/qoder-accounts-dark.png" alt="Qoder accounts (dark)" /></td>
+      <td><img src="docs/images/v4/settings-light.png" alt="Settings, light" /></td>
+      <td><img src="docs/images/v4/settings-dark.png" alt="Settings, dark" /></td>
     </tr>
   </tbody>
 </table>
 
 </details>
 
-> Generated by `scripts/gen-readme-shots.mjs` from the demo build (`VITE_DEMO_MODE=1`); accounts, credits and request records are fictional. Re-run it once after a UI change.
+> Screenshots are generated by `scripts/gen-readme-shots.mjs` from the demo build (`VITE_DEMO_MODE=1`); all accounts, credits and request records are fictional. Re-run it after a UI redesign.
 
 ## The big picture
 
 ```mermaid
 flowchart TB
-    subgraph SRC["3 product lines · 6 scopes"]
+    subgraph AG["20 Agent plugins"]
         direction LR
-        WB["WorkBuddy<br/>CN / Global"]
-        TR["TraeWork<br/>CN / Global"]
-        QD["Qoder<br/>CN / Global"]
+        AC["6 account agents<br/>WorkBuddy · Trae · Qoder<br/>Doubao · Loomy · Raccoon"]
+        CL["14 integration agents<br/>Claude Code · Codex · Gemini …"]
     end
     subgraph CORE["Local core · ~/.buddy-switch/"]
         direction LR
-        AC["Account stores<br/>credentials · recycle bin"]
+        ACC["Account stores<br/>credentials · trash · health"]
         AU["Automation<br/>check-in · keepalive · rotation"]
-        US["Usage<br/>tokens / credits"]
-        SE["Session replicas<br/>content fingerprint · additive sync"]
-        GW["Quota gateway<br/>OpenAI / Anthropic compatible"]
+        QU["Five ledgers<br/>credits · tokens · sessions · gateway · external"]
+        SE["Sessions<br/>browse · search · resume"]
+        GW["Unified gateway<br/>providers · keys · routing"]
+        CF["Config center<br/>MCP · Skills · plugins"]
     end
-    WB --> AC
-    TR --> AC
-    QD --> AC
-    AC --- AU --- US --- SE
-    US --> GW
-    GW --> OUT["Other local AI tools<br/>Cursor · Claude Code · OpenWebUI"]
+    subgraph UI["13 destinations"]
+        direction LR
+        P1["Workspace<br/>Overview · Accounts · Quota · Sessions"]
+        P2["Connect<br/>Gateway · Providers · Agent · Routing"]
+        P3["Config / Security & extensions<br/>Config & wiring · Automation · Extensions · Privacy & security · Settings"]
+    end
+    AC --> ACC
+    AC --> GW
+    CL --> CF
+    CL --> GW
+    ACC --- AU --- QU
+    ACC --- SE
+    GW --- QU
+    CF --- UI
+    ACC --- UI
 ```
 
-**Three hard rules** hold everywhere: data stays on this machine, credentials are only written into client login state (no proxy login, no upstream protocol hacks), and every write is backed up first.
+**Three hard rules** across every feature: data stays on this machine; credentials stay on this machine (OS keychain / encrypted at rest); always back up before writing (a failed write rolls back).
 
 ## Four forms
 
 | Form | How to get it | Notes |
 | --- | --- | --- |
-| **Desktop app** | Download from [GitHub Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) | Packaged with Tauri; recommended for daily use |
-| **webui** | [CLI binary from Releases](docs/guides/LINUX-WEBUI-FALLBACK.md) or build from source (below) | Same frontend bundle as the desktop app, served over local HTTP |
-| **Docker** | Pull the prebuilt image `ghcr.io/nextagentx/buddy-switch` (amd64 / arm64) | The container runs the **headless server** (webui + API gateways), **not** the desktop switcher; see [Docker deployment](docs/guides/DOCKER.md) |
+| **Desktop app** | Download from [GitHub Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) | Tauri app; recommended for everyday use |
+| **webui** | [CLI bare binary from Releases](docs/guides/LINUX-WEBUI-FALLBACK.md) or build from source (below) | Same frontend bundle as the desktop app, over the local HTTP channel |
+| **Docker** | Pull `ghcr.io/nextagentx/buddy-switch` (amd64 / arm64) | Runs the **headless server** (webui + API gateway) — **not** the desktop switcher; see [Docker deployment](docs/guides/DOCKER.md) |
 | **Online demo** | [GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/) | Read-only demo; accounts and usage are fictional |
 
-> Linux desktop **Create API Key** dialog not showing? See the [local WebUI fallback guide](docs/guides/LINUX-WEBUI-FALLBACK.md) (Chinese).
+> On Linux, if the desktop “create key” dialog does not respond, use the [local WebUI fallback](docs/guides/LINUX-WEBUI-FALLBACK.md).
 >
-> The npm package is not published yet, so `npm i -g` will not install it; use a prebuilt CLI binary from Releases or the source build steps below for webui.
+> No npm package is published yet (`npm i -g` will not find it); use the CLI bare binary from Releases, or build webui from source below.
 >
-> The Docker form is **server-only**: switching client login state, launching the client, the tray and the floating window all need a **graphical client on the same machine**, so none of them work inside the container.
+> The Docker form only runs the **server**: capabilities that depend on a graphical client on the same machine (switching client login state, launching clients, tray, companion window) are unavailable in a container (the webui shows them as unavailable / no data).
 
 ## Quick start
 
 **Desktop app**: download the installer for your platform from Releases.
 
-| Platform | Installer | Install |
+| Platform | Asset | Install |
 | --- | --- | --- |
 | macOS Apple Silicon (arm64) | `BuddySwitch_<version>_aarch64.dmg` | Open the DMG, drag `BuddySwitch.app` into Applications |
-| macOS Intel (x86_64) | `BuddySwitch_<version>_x86_64.dmg` | Same as above |
+| macOS Intel (x86_64) | `BuddySwitch_<version>_x86_64.dmg` | Same |
 | Windows x64 | `BuddySwitch_<version>_x64-setup.exe` | Run the installer |
 | Linux x64 | `BuddySwitch_<version>_amd64.deb` / `.AppImage` | Install the `.deb`, or make the AppImage executable and run it |
 
-> **Picked the wrong file?** The release also ships `buddy-switch-cli-*` — those are the **command-line (webui) binaries**, **not installers**. They have no extension and are ~30 MB; double-clicking does nothing (the download drops the execute bit). To use one, `chmod +x` it first — see [local WebUI fallback](docs/guides/LINUX-WEBUI-FALLBACK.md). Desktop installers always carry a `.dmg` / `-setup.exe` / `.deb` / `.AppImage` extension.
+> **Downloaded the wrong thing?** The release assets also include `buddy-switch-cli-*` files — those are the **webui command-line binary** (bare binary), **not installers**. They have no extension and are around 30 MB; they will not open by double-click (the download strips the executable bit). To use one, `chmod +x` it first — see the [local WebUI fallback](docs/guides/LINUX-WEBUI-FALLBACK.md). A desktop installer always ends in `.dmg` / `-setup.exe` / `.deb` / `.AppImage`.
 
-**webui (build from source)**: the frontend bundle is embedded into the server **at compile time** (`rust-embed`), so the order matters.
+**webui (build from source)**: the frontend is embedded into the server **at compile time** (`rust-embed`), so the order matters.
 
 ```bash
 npm install
 npm run build                                    # 1) frontend → dist/
 cargo build --release -p buddy-switch-server     # 2) build the server (embeds dist/)
-./target/release/buddy-switch                    # 3) serve + open browser (127.0.0.1:57890)
+./target/release/buddy-switch                    # 3) serve and open the browser (127.0.0.1:57890 by default)
 ```
 
 ```bash
-buddy-switch              # serve + open browser
-buddy-switch serve        # serve only (--port to override)
-buddy-switch status       # print the current account in the terminal
-buddy-switch version      # version
+buddy-switch              # serve + open the browser
+buddy-switch serve        # serve only (--port to change the port)
+buddy-switch status       # show the current account in the terminal
+buddy-switch version      # version number
 ```
 
 <details>
-<summary><b>macOS: "app is damaged" / "cannot verify developer" / "no permission" when switching</b></summary>
+<summary><b>macOS: “damaged” / “unverified developer” / no permission when switching</b></summary>
 
-- **"BuddySwitch is damaged and can't be opened"** — Gatekeeper says this (not "cannot verify developer") for a downloaded, unsigned app.
-  After dragging it into Applications, run `xattr -dr com.apple.quarantine /Applications/BuddySwitch.app` and open it normally.
-  The command only removes the "downloaded from the internet" flag; it does not modify the app.
-- Cannot verify developer: in Finder, Control-click the app → Open, or go to System Settings → Privacy & Security → "Open Anyway".
-- Switching accounts writes the client's auth file: grant BuddySwitch **App Management** (or **Full Disk Access**) in System Settings → Privacy & Security, then restart the app. The in-app "permission check" verifies it any time.
-- In webui form, permissions follow the terminal process that started the service.
-- **macOS keeps asking to allow Keychain access** — the client's (Qoder / CodeBuddy IDE) Safe Storage master key lives in the login keychain, so the first read always needs one approval; choose "Always Allow". It is read once per process (cached, see issue #104).
-  If it prompts on every action, the app was probably moved or reinstalled and its signing identity changed — delete the item in Keychain Access, then reopen the client and BuddySwitch once to re-authorize.
+- **“BuddySwitch is damaged and can't be opened”** (Gatekeeper says this for **downloaded, unsigned** apps, not “unverified developer”):
+  drag the app into Applications, run `xattr -dr com.apple.quarantine /Applications/BuddySwitch.app`, then open it normally.
+  This only removes the “downloaded from the internet” flag; it does not modify the app itself.
+- Unverified developer: Control-click the app in Finder → Open, or go to System Settings → Privacy & Security → Open Anyway.
+- Switching accounts writes client auth files: grant BuddySwitch access in System Settings → Privacy & Security → App Management (or Full Disk Access), then restart the app. The permission check on the Settings page verifies it at any time.
+- For webui, permissions follow the terminal process that started the server.
+- **Repeated Keychain prompts on macOS**: the client's (Qoder / CodeBuddy IDE) Safe Storage master key lives in the system keychain; the first read necessarily needs one approval — click “Always Allow”. It is read only once per process (cached, see issue #104).
+  If every operation prompts, the app has usually been moved or re-signed: delete the entry in Keychain Access, reopen the client and Buddy Switch, and approve once again.
 
 </details>
 
-## 6 scopes (platform × region)
+## The 20 Agent plugins
 
-The scope selector at the top-left decides which set of accounts you are managing. The scope lives in the URL (`/s/wb-cn/accounts`), so refresh, sharing and back/forward all stay put; `⌘K` / `Ctrl+K` searches across scopes, `⌘1`–`⌘6` switches directly.
+**Every agent is a plugin, just with a different feature set.** The Extensions page lays out all 20 cards uniformly: the first 6 provide accounts and 2API, the other 14 provide wiring and usage. Each card carries feature chips (2API / check-in / quota / config / automation / privacy / wiring / usage) and a toggle. Turning a plugin off hides its accounts, filter chips, usage records and bindings across the app — without deleting accounts, config, keys or history.
 
-| Scope | Platform | Region | Clients managed |
-| --- | --- | --- | --- |
-| `wb-cn` | WorkBuddy | CN | WorkBuddy desktop, CodeBuddy CN IDE / CLI, CodeBuddy plugins for VS Code / JetBrains |
-| `wb-global` | WorkBuddy | Global | Same clients (global builds) |
-| `trae-cn` | TraeWork | CN | Trae CN |
-| `trae-global` | TraeWork | Global | Trae |
-| `qoder-cn` | Qoder | CN | Qoder CN desktop / CLI |
-| `qoder-global` | Qoder | Global | Qoder desktop / CLI |
+| Agent | Account scope | 2API port | Login methods | Check-in |
+| --- | --- | --- | --- | :---: |
+| **WorkBuddy** | `wb-cn` / `wb-global` | `57891` | Browser OAuth · paste credential · local import | ✅ |
+| **Trae** | `trae-cn` / `trae-global` | `57894` | Browser OAuth · paste credential · local import | ✅ |
+| **Qoder** | `qoder-cn` / `qoder-global` | `57895` | Device code · paste credential · local import | ✅ |
+| **Doubao** | `doubao-cn` | `57896` | Browser OAuth · paste credential · local import | ✅ |
+| **Loomy** | `loomy-cn` | `57897` | SMS code · local import | — |
+| **Raccoon** | `raccoon-cn` | `57898` | OAuth callback · paste credential | — |
 
-The six scopes are **fully independent**: separate account stores, separate clients, separate config, separate gateway keys. Trae's two legacy program lines (TraeWork / TraeCode) were merged upstream into one client; the old ids remain for compatibility only.
+The 6 account agents each have their own account store and ledger (WorkBuddy / Trae / Qoder on platform credits and tokens; Doubao / Loomy / Raccoon on external ledgers). `wb-*`, `trae-*` and `qoder-*` never share account stores, config or gateway keys.
 
-## 6 sidebar destinations
+**14 integration agents**: Claude Code · Codex · OpenCode · DSH · Kimi · ZCode · CodeBuddy · Gemini · GitHub Copilot · Pi · Grok Build · MiniMax Code · Antigravity · Oh My Pi. They contribute **wiring** and **usage** by default; Kimi / ZCode / Gemini / GitHub Copilot / Pi / MiniMax Code are already wired as 2API upstreams (MiniMax Code also supports daily check-in). The rest are placeholders waiting for an adapter and will not show up as available.
 
-Identical item for item across all three platforms: **Overview · Accounts · Usage · Sessions · Gateway · Settings**. Entries are gated by **capability** (not by platform branch): no capability, no entry — and a direct URL still yields a structured empty state.
+## The 13 destinations
 
-| Destination | In one line |
-| --- | --- |
-| **Overview** | Things needing attention (re-login / today's check-in / expiring credits / client not running) + stat cards + 14-day token chart + a glance at other scopes |
-| **Accounts** | Card and table views, program slots, QR or device-code sign-in, local import, check-in, recycle bin (30 days), client rate-limit ledger (WorkBuddy only) |
-| **Usage** | One workbench, four views: trend · models · sessions · credits; a single parameter bar (range + data source) |
-| **Sessions** | Replicas of the same session across accounts: who lags, who diverged, sync to whom (**WorkBuddy only**) |
-| **Gateway** | Independent gateways (one per scope) and the unified gateway (one provider across scopes) |
-| **Settings** | Nine sections: general · account & login · check-in & credits · gateway · schedules · client · permissions & diagnostics · logs · backup & restore |
+The sidebar groups 12 destinations into 4 groups, plus Settings at the bottom; the “?” in each page header explains what the page is, how to use it and where its boundaries are.
 
-### Capability matrix
+| Group | Destination | In one line |
+| --- | --- | --- |
+| Workspace | **Overview** | Action inbox + today's status cards + per-agent health + quick actions (daily check-in / route simulation / diagnostic bundle / automation rules / command palette) |
+| Workspace | **Accounts** | Agent filter bar, search and state filters, card / table views, multi-select batch actions, import / export, login, set current (liveness check), trash (30 days) |
+| Workspace | **Quota** | Tabs Quota / Usage / Cost; a ledger coverage bar shows which ledgers were hit and what was left out; the five ledgers never add up together |
+| Workspace | **Sessions** | Local session records from every agent: app filter, group by time / project, reader, resume in terminal, copy resume command, full-text search and batch delete |
+| Connect | **Gateway** | 6 sub-views: Overview · Namespaces · Keys · Model catalog · Account pool · Request logs |
+| Connect | **Providers** | Supply side: API key / OAuth / local models; 76 built-in presets + custom endpoints; read-only view of agent account pools |
+| Connect | **Agent** | Demand side (agent bindings): point local agents' base URL / key / model at a provider namespace; wired / drifted / not wired |
+| Connect | **Routing** | Rules · middleware pipeline · route groups · what-if simulation; a draft must pass simulation and replay checks before it can be applied |
+| Config | **Config & wiring** | MCP servers · Skills · plugins · general (project config / agent wiring / content library / preset packs) |
+| Config | **Automation** | Per-agent scheduled tasks and check-in policies; general: automation rules / notification channels / run history |
+| Security & extensions | **Extensions** | 20 unified agent-plugin cards + function plugins; filter by purpose, review permissions before granting third-party plugins |
+| Security & extensions | **Privacy & security** | General: privacy mask / audit / diagnostic bundle / egress monitor / sync & remote / dangerous actions; per-agent: permissions & diagnostics / logs / storage & cache |
+| Bottom | **Settings** | Appearance (light / dark), compact mode, sidebar collapse, desktop companion window, startup & updates, backup & about |
 
-| Capability | WorkBuddy | TraeWork | Qoder |
-| --- | :---: | :---: | :---: |
-| Account store / sign-in / local import | ✅ QR + import | ✅ Web login + JWT | ✅ Device code + PAT |
-| Program slots | ✅ 5 (4 switchable + 1 read-only probe) | ✅ 1 (merged client) | ✅ 2 (desktop / CLI) |
-| Check-in / credits | ✅ incl. auto-travel, auto-rotation | ✅ | ✅ daily check-in + plan / quota |
-| Usage analytics | ✅ tokens + credits | ✅ tokens + credits | ✅ credits only — the client stores token counts as 0 |
-| Session replica sync | ✅ content fingerprint + additive | — | — |
-| Quota gateway | ✅ `:57891` | ✅ `:57894` | ✅ `:57895` |
+### The five ledgers behind the Quota page
 
-## How switching an account works
+The Quota page has just **Quota / Usage / Cost** tabs, and the agent filter at the top (All + 20 agent icons) is the single “who” filter shared by all three tabs. The ledger coverage bar lists the ledgers currently hit: **WB credits ledger** (credits), **unified token ledger** (tokens, reference only), **session usage ledger** (USD), **gateway traffic ledger** (tokens / credits), and **external ledger** (Doubao / Loomy / Raccoon's own quota). They come from different sources, so **they are never summed**; blank ≠ 0 (loading shows “…”, not collected shows “—” with a reason).
 
-```mermaid
-flowchart LR
-    A["Pick an account"] --> B["Back up current login state"] --> C["Quit the client"] --> D["Write target account"] --> E["Verify and restart"]
-    D -->|"optional"| F["Also: copy sessions<br/>merge memory and connectors"]
-```
-
-- **Backup before write**: auth files, Trae login snapshots and session overwrites all leave a rollback copy first.
-- **Verify after write**: a failed write is reverted automatically; a running client is refused, so it cannot write its in-memory state back over yours.
-- **Delete is soft**: accounts go to the recycle bin for 30 days and can be restored; permanent deletion also removes credentials and snapshots.
-
-## Model quota gateway
-
-Expose the current account's quota to local tools: OpenAI compatible (`/v1/models`, `/v1/chat/completions`, `/v1/responses`) and Anthropic compatible (`/v1/messages`), both with SSE streaming. Loopback-only by default.
+## How account switching works
 
 ```mermaid
 flowchart LR
-    C["Local AI tools"] -->|"sk-wb-…"| G1[":57891<br/>WorkBuddy gateway"]
-    C -->|"sk-trae-…"| G2[":57894<br/>Trae gateway"]
-    C -->|"sk-qoder-…"| G3[":57895<br/>Qoder gateway"]
-    C -->|"sk-uni-…"| G4[":57892<br/>Unified gateway"]
-    G1 --> P1["wb-cn / wb-global pools"]
-    G2 --> P2["trae-cn / trae-global pools"]
-    G3 --> P3["qoder-cn / qoder-global pools"]
-    G4 -->|"model name carries a namespace prefix"| P1
-    G4 --> P2
-    G4 --> P3
+    A["Pick an account"] --> B["Back up current login state"] --> C["Refresh credential"] --> D["Upstream returns 200"] --> E["Write and verify login state"] --> F["Switch confirmed"]
+    E -->|failure| G["Restore automatically"]
 ```
 
-- **Four independent listeners**: ports form one **`5789x` block** — `57890` UI · `57891` WorkBuddy · `57892` unified · `57893` session hook · `57894` Trae · `57895` Qoder. Turning the unified gateway off affects no existing client; the `/v1/*` routes overlap verbatim, so they **cannot** be merged into one Router.
-- **Key prefixes are one family**: `sk-wb-` · `sk-trae-` · **`sk-qoder-`** · `sk-uni-` — the prefix alone tells you which port to configure.
-- **Key lifecycle**: revoke · restore · delete (only revoked keys can be deleted). The plaintext is returned once at creation; the store keeps sha256 plus the first/last 4 characters.
-- **Key quota & allowlist**: each key can cap its consumption (limit × reset window — unit is either tokens or request count; window: none / daily / weekly / calendar month) and be restricted to a chosen set of accounts (whole groups can be picked at once). Over-quota returns 429 `quota_exceeded`; when every allowlisted account is unavailable it returns 401 `no_credential` (same code as an empty pool; the `message` states how many accounts the allowlist covers and why they are unusable) and **does not fall back to the full pool**.
-- **Account pool**: picks accounts by balance and rate-limit state, can exclude unusable ones, probes "account × model" limits, and revives them with one click.
+- **Current account is per agent**: each agent / scope keeps its own “current”; setting an account as current only affects its own scope.
+- **Liveness first**: credential refresh → upstream 200 → login state verified. Only after all three pass is the default committed; the “switch confirmed” badge means liveness / login state has been verified.
+- **Back up before writing**: auth files, Trae login-state snapshots and session overrides all keep a rollback copy first.
+- **Verify after writing**: a failed write restores automatically; writes are refused while the client is running, so its in-memory old state cannot overwrite the new one on exit.
+- **Deleting is soft**: accounts go to the trash for 30 days, isolated per scope and restorable at any time; only permanent deletion removes credentials and snapshots.
+- **Credential health**: refresh successes and revocations are recorded in local `credential_health.json` (SHA-256 fingerprints only, never tokens) and attributed to “external revocation / reuse suspected / unknown”; each account can also “pause automation”.
 
-The **unified gateway** solves "the same model name overwriting itself across platforms": model names become `<namespace>/<model-id>`, where namespaces derive from the scope registry (currently six: `wb-cn` / `wb-global` / `trae-cn` / `trae-global` / `qoder-cn` / `qoder-global`). Requests using the legacy colon format remain supported.
+## The model-quota gateway
 
-| Rule | Behaviour |
+It exposes account quota, providers and integration-agent accounts as **compatible endpoints**: OpenAI compatible (`/v1/models`, `/v1/chat/completions`, `/v1/responses`) and Anthropic compatible (`/v1/messages`), both with SSE streaming. It listens on `127.0.0.1` only, and a key is required.
+
+```mermaid
+flowchart LR
+    C["Local AI tools / CLIs"] --> G["Unified gateway<br/>127.0.0.1:57892"]
+    C -.-> W["WorkBuddy gateway :57891"]
+    C -.-> T["Trae gateway :57894"]
+    C -.-> Q["Qoder gateway :57895"]
+    C -.-> E["External-ledger 2API<br/>Doubao :57896 · Loomy :57897 · Raccoon :57898"]
+    G --> S["Supply sources<br/>provider namespaces · platform account pools<br/>integration-agent accounts (57910–57929, one port each)"]
+```
+
+| Port | Purpose |
 | --- | --- |
-| Bare model name (no prefix) | **400** with the list of valid prefixes (no guessing a default and silently hitting the wrong pool) |
-| Separator | New model IDs use `/`; requests from existing clients using `:` remain supported |
-| Namespace parsing | **Whole-segment exact match only** (`trae` / `traework` / `traecode` are prefixes of one another) |
-| One key, many platforms | A single `sk-uni-` key can authorize several platforms at once |
-| `/v1/responses` | Served for every namespace (Trae joined on 2026-10-22; Qoder translates to chat internally) |
-| Default state | **Off**; enable it in the Gateway page's "Unified gateway" type |
+| `57890` | webui admin panel |
+| `57891` / `57894` / `57895` | WorkBuddy / Trae / Qoder dedicated gateways (legacy client compatibility) |
+| `57892` | **Unified gateway**: one entry across scopes and providers |
+| `57893` | Client session hook (receiver) |
+| `57896` / `57897` / `57898` | Doubao / Loomy / Raccoon external-ledger 2API |
+| `57910`–`57929` | Upstream 2API ports for integration-agent accounts (one port per account) |
 
-> Architecture: [UNIFIED-GATEWAY-ARCH.md](docs/specs/UNIFIED-GATEWAY-ARCH.md) · Client snippets: [guides/GATEWAY-CLIENT-INTEGRATION.md](docs/guides/GATEWAY-CLIENT-INTEGRATION.md)
+- **Key prefix family**: `sk-uni-` · `sk-wb-` · `sk-trae-` · `sk-qoder-` — one glance tells you which port to use. The plaintext is returned once at creation; only the sha256 plus the first 4 / last 4 characters are stored.
+- **Key states and quotas**: revoke · restore · delete (only revoked keys can be deleted). Each key can carry a “limit × reset period” (unit: tokens or requests; period: never / daily / weekly / calendar month) and restrict which accounts it can hit (whole groups selectable). Over limit → 429 `quota_exceeded`; if no account in the allowlist is available → 401 `no_credential`, **never falling back to the whole pool**.
+- **Namespaces**: model names are `<namespace>/<model>` — provider namespaces come from the provider id, platform namespaces from the scope (`wb-cn` / `wb-global` / `trae-cn` / …). A bare model name returns 400 and lists available prefixes; the old `:` form still works for legacy clients.
+- **Providers**: pick one of **76 built-in presets** or define a custom OpenAI / Anthropic-compatible endpoint; saving creates a `<id>/` namespace. Each card can test connectivity, fetch models, enable / disable, edit or delete (deletion lists affected agent bindings and keys first).
+- **Account pool**: picks an account by balance and rate-limit state; exclude unavailable accounts, probe “account × model” rate limits, and revive with one click once recovered.
+- **Routing and explainability**: deterministic rules (built-in hard constraints before any rule, first match by order, zero model calls) + middleware pipeline + route groups + what-if simulation. Request logs record the facts of each request; click “Explain” for the decision timeline.
+- **Agent bindings (14 managed targets)**: pick a provider and model, then “Apply binding” — writes a managed block and mints a dedicated agent key. External edits show as drift with a diff and a “Re-apply” action; changes take effect on the next new session, and other user config stays untouched.
+
+> Architecture and decisions: [UNIFIED-GATEWAY-ARCH.md](docs/specs/UNIFIED-GATEWAY-ARCH.md) · [GATEWAY-ALL-SOURCES.md](docs/specs/GATEWAY-ALL-SOURCES.md) · client snippets: [guides/GATEWAY-CLIENT-INTEGRATION.md](docs/guides/GATEWAY-CLIENT-INTEGRATION.md)
 
 ## Automation
 
-Schedules support **minute-level** times (e.g. `09:37`), multiple times per task, and **random jitter** (±5/15/30 minutes) so runs scatter instead of firing on the hour.
+Scheduled tasks support **minute-granularity** times (e.g. `09:37`), multiple times per day, and **random jitter** so actual trigger times spread out instead of firing at the top of the hour. A failed scheduled task retries at most once; every run goes into run history (last 50) and the audit log.
 
 | Side | Tasks |
 | --- | --- |
-| WorkBuddy (5) | Check-in · cat travel · activity map · token keepalive · night owl |
-| Trae (2) | Check-in · automatic JWT renewal |
-| Qoder (2) | Check-in · token keepalive |
+| WorkBuddy (5 kinds) | Auto check-in · auto travel (cat) · activity map report · token keepalive · night-owl claim |
+| WorkBuddy (loop) | Auto travel / auto rotation (an independent background loop, not a schedule entry) |
+| Trae (2 kinds) | Auto check-in (off by default, opt-in) · JWT auto-refresh (on by default) |
+| Qoder (2 kinds) | Auto check-in (off by default, opt-in) · token keepalive (on by default) |
+| Doubao | Auto check-in |
+| MiniMax Code | Daily check-in |
 
-Auto-rotation (WorkBuddy only) is a separate background loop, not a schedule entry — see below.
+In general capabilities, **automation rules** allow exactly four actions: send notification, switch default account, pause automation, generate diagnostic bundle. Rules are off by default. **Notification channels** are shared by all agents (`notify.json`, off by default, excluded from diagnostic bundles).
 
 <details>
 <summary><b>Auto-rotation policy (WorkBuddy, prevents credit expiry)</b></summary>
 
-A background loop sets the account used by **subsequent CodeBuddy CLI launches** to the most urgent one (earliest expiry with credits left). Decision order:
+A background job sets the default account for **future session starts** to the most urgent one (earliest expiry with credits remaining). It checks, in order: valid account (query succeeded, not expired, has credits) → urgency → whether it is already the target → cooldown → active protection (skip accounts with recent conversations) → minimum remaining credits → debounce.
 
-1. Valid account (query ok, not expired, credits left)
-2. Urgency (if even the most urgent has more than `min_urgency_hours` left, default 72h → no switch)
-3. Already the target → no switch
-4. Cooldown (`cooldown_minutes`, default 120)
-5. Active guard (conversation within the last `active_guard_minutes`, default 30 → no switch)
-6. Value filter (remaining credits below `min_remaining_credits` → not worth it)
-7. Anti-jitter (gap smaller than `min_gap_hours`, default 24 → no switch)
-
-**Boundary**: only the default account for future sessions changes; the running session is not hot-swapped — reload via ACP or restart the CLI.
+**Boundary**: it only updates the default for future sessions and never hot-switches the current session — reload the session or restart the CLI. It reads and writes the same backend config as the Accounts and Automation pages, so the two cannot drift.
 
 </details>
 
-<details>
-<summary><b>App-level capabilities (shared by all six scopes)</b></summary>
+## Config & wiring
 
-| Capability | Notes |
+| Section | What it does |
 | --- | --- |
-| App settings (⚙) | Theme (light / dark / pure black OLED / system), UI language (简体中文 / English), silent start to tray, close-to-tray, auto-update |
-| Global backup & restore | Covers every scope at once, selectable by accounts / config / gateway, **no credentials by default** |
-| Skill manager | Scans `skills/*/SKILL.md`, toggles each entry (line-level rewrite, other bytes preserved), moves entries across regions, imports from zip |
-| Client settings hosting | Reads and writes the upstream client's own `settings.json`: six-slot spec table, format fingerprint, minimal byte-level patch, backup / restore / diff |
-| Session overlay (desktop only) | A small always-on-top window with cross-source task states; read-only, click to focus the original session |
-| Client session watching (off by default) | Installs a hook into WorkBuddy's `settings.json` and streams task states into the overlay (receiver `127.0.0.1:57893`) |
-| Runtime log | This tool's **own** log (`~/.buddy-switch/logs/runtime-YYYY-MM-DD.log`), readable in Settings → logs with level / date / keyword filters, copy, open-folder and clear. Kept 7 days, capped at 4 MiB per part and 4 parts per day; credentials are redacted before writing. Set `BUDDY_SWITCH_LOG_LEVEL=debug` (then restart) for per-request detail |
+| **MCP servers** | One unified MCP library (`mcp_center.json`) written into each client's native config through a **17-client matrix** (JSON / JSONC / TOML / YAML, in-place edits); discovery and import of unmanaged entries, batch connectivity tests, write-failure ledger with retry |
+| **Skills** | Master copy (default `agent-skills/store`, movable to `~/.agents/skills`) + copy / symlink projection to 17 clients; discovery and install from GitHub / GitLab / Gitea / Forgejo / skills.sh, ZIP install, uninstall backups (last 20 kept), repo tokens in the OS keychain |
+| **Plugins** | Manage installed / discover / marketplace through 7 client CLIs (Claude Code / Codex / Grok Build / MiniMax Code / OpenClaw / Pi / Antigravity); if a CLI is not on PATH the UI says so, with no degraded read/write |
+| **General** | **Project config**: `.buddy/profile.json` inheritance chain + personal override layer `profile.local.json` (safe to commit, no secrets); **Agent wiring**: plan / apply / verify / restore for 14 managed targets, drift details and rollback; **Content library** and **preset packs** |
 
-</details>
+The 17 clients: Claude · Codex · Gemini · Grok Build · OpenCode · Agy · Copilot · Kimi · CodeBuddy · MiniMax Code · Hermes · DSH · WorkBuddy · Pi · Oh My Pi · ZCode · Qoder CLI.
+
+## Extensions
+
+**Agent plugins**: all 20 shown as unified cards without grouping. **Function plugins**: filter by purpose (platform adapter / client wiring / protocol / middleware / routing engine / wiring / summary export) — built-in ones ship with the app; third-party sidecar plugins must have their permissions reviewed and granted first.
+
+Governance: both platforms and plugins use declarative manifests (`platforms/<id>/manifest.json`, `plugins/<id>/manifest.json`) with per-permission declarations (`readConfig` / `writeConfig` / `switchAccount` / `checkin`). Untrusted plugins never run, hash-pinning mismatches are rejected, and every decision is audited (`plugin_audit.jsonl`). There is no remote plugin marketplace at this stage: plugins come only from what ships in the repo or a local external directory. See the [plugin and platform manifest contribution guide](docs/guides/plugins.md).
+
+## Privacy & security
+
+- **Privacy mask**: `mask` / `warn` / `block` modes, applied before egress; same value → same placeholder (`{{KIND_8位}}`), original values never hit disk; an egress monitor shows hits.
+- **Audit**: metadata only, never original values; automation runs, dangerous actions and plugin decisions are all recorded.
+- **Diagnostic bundle**: written to a local file only, never uploaded automatically; no plaintext account credentials or raw private values.
+- **Credential health**: refresh success / revocation timeline per account with attribution; “pause automation” per account.
+- **Dangerous actions**: irreversible operations such as resetting client state or device identity are collected here with a second confirmation and an audit entry.
+- **Sync & remote**: GitHub repo / proxy config and sync-boundary policies (local policy config only for now; multi-device sync and remote read-only are not wired to v4 yet, and the page offers no fake toggle).
+- **Per-agent sections**: WorkBuddy / Trae permissions & diagnostics, logs, credential health, and WorkBuddy storage & cache cleanup.
 
 ## Data and privacy
 
-- Everything lives in `~/.buddy-switch/` on this machine; nothing is uploaded. UI preferences stay local too.
-- Account stores are per scope (e.g. `accounts.json` / `accounts.global.json`, `trae/checkin_accounts*.json`).
-- Exported backups contain **no tokens by default**; plaintext tokens require an explicit checkbox plus a second confirmation, with a warning that the file can be used to sign in directly.
-- Gateway keys store only a hash and a prefix; **local data is never committed**, and token patterns are scanned before release.
-- The runtime log stays on this machine and **redacts credentials before writing** (token parameters, `Bearer` values and JWTs). Local paths are kept as-is, since that is what makes a bug report actionable.
+- Everything lives in `~/.buddy-switch/` on this machine; nothing is uploaded to any third party. UI preferences stay local.
+- Account stores and snapshots are encrypted at rest (AES-256-GCM; the `master.key` is restricted to the current user); accounts are split per agent and scope.
+- Credentials live in the OS keychain (Windows Credential Manager / macOS Keychain / Linux `secret-tool`, falling back to a user-only-readable file), and never enter backups or diagnostic bundles.
+- **Encrypted backup** `.buddy-backup`: PBKDF2-HMAC-SHA256 (600,000 rounds) + AES-256-GCM; import is two-phase (read-only preview → transactional import); supports a migration freeze marker for moving machines.
+- Exported backups **exclude tokens by default**; plaintext is written only after an explicit checkbox and a second confirmation, with a warning that the file can be used to sign in.
+- Gateway keys store only a sha256 digest and a prefix; local data is never committed, and token patterns are scanned before release.
+- Runtime logs stay local and **redact credentials before writing** (token parameters, `Bearer` values, JWTs); kept for 7 days, 4 MiB per part, at most 4 parts per day. Local paths are kept as-is — that is what makes a bug report actionable.
 
 ## Development
 
 ```mermaid
 flowchart TB
-    FE["src/ · React 19 + Vite<br/>6 destinations · api.ts dual channel"] --> H["Hosts: Tauri commands | HTTP (axum)"]
-    H --> CORE["crates/buddy-switch-core<br/>accounts · auth · check-in · sessions · scopes"]
-    H --> GW["crates/buddy-switch-gateway<br/>WB / Trae / Qoder / unified"]
+    FE["src/ · React 19 + Vite<br/>v4 shell · 13 destinations · src/lib/api dual channel"] --> H["Hosts: Tauri commands | HTTP (axum)"]
+    H --> CORE["crates/buddy-switch-core<br/>accounts · auth · providers · config center · agent bindings · sessions"]
+    H --> GW["crates/buddy-switch-gateway<br/>WB / Trae / Qoder / unified gateway / supply sources"]
     CORE --> DATA[("~/.buddy-switch/")]
     GW --> DATA
 ```
@@ -397,18 +462,23 @@ flowchart TB
 ```bash
 npm install
 npm run tauri dev     # desktop development
-npm run build         # frontend build + contract / scope / platform gates
+npm run dev:demo      # frontend-only demo mode
+npm run build         # type check + contract / scope / platform / prototype gates + unit tests + vite build
 npm run check:api     # API contract check only
+npm run test:unit     # full vitest suite
 ```
 
 ```
 crates/
-  buddy-switch-core/     # accounts, auth, OAuth, processes, switching, sessions, check-in, regions, Trae / Qoder modules
-  buddy-switch-gateway/  # OpenAI / Anthropic compatible gateways (four implementations)
-  buddy-switch-server/   # HTTP server + CLI (axum API + rust-embed frontend)
+  buddy-switch-core/     # accounts, auth, providers, config center, agent bindings, automation, sessions, encryption
+  buddy-switch-gateway/  # OpenAI / Anthropic compatible gateways + supply sources (unified / WB / Trae / Qoder)
+  buddy-switch-server/   # HTTP server + CLI (axum API + rust-embed embedded frontend)
+  buddy-switch-vault/    # SQLCipher decrypt channel (only this crate builds SQLCipher)
 src-tauri/               # desktop host (thin Tauri wrappers + tray + gateway hosts)
-src/                     # frontend: components / pages / lib / locales
-npm/                     # npm packages (not published yet)
+src/                     # frontend: v4 (shell / pages / features), legacy pages, lib, locales
+platforms/               # manifests for the 6 account agents (manifest.json)
+plugins/                 # external plugin directory (only examples in the repo)
+npm/                     # npm package (not published yet)
 ```
 
 ## Docs
@@ -420,20 +490,25 @@ The full index lives in [docs/README.md](docs/README.md) — split by lifecycle:
 | [guides/DEVELOPMENT.md](docs/guides/DEVELOPMENT.md) | Requirements, local development, gate list, release process, layout conventions |
 | [guides/DOCKER.md](docs/guides/DOCKER.md) | Container deployment: prebuilt image / source build, ports and security, troubleshooting |
 | [guides/GATEWAY-CLIENT-INTEGRATION.md](docs/guides/GATEWAY-CLIENT-INTEGRATION.md) | Wiring Codex / Claude Code / other clients to the local gateway |
-| [specs/](docs/specs/) | Living architecture and decisions (read before changing code) |
-| [policies/](docs/policies/) | License and disclaimer |
+| [guides/plugins.md](docs/guides/plugins.md) | Adding a new platform / plugin via a declarative manifest |
+| [specs/EXTENSION-GUIDE.md](docs/specs/EXTENSION-GUIDE.md) | Living architecture + extension guide: adding API commands / pages / providers / agent plugins |
+| [specs/ITERATION-2026-12-FUNCTIONAL-LOGIC.md](docs/specs/ITERATION-2026-12-FUNCTIONAL-LOGIC.md) | Functional logic overview: 13 destinations, module logic and state models |
+| [specs/UNIFIED-GATEWAY-ARCH.md](docs/specs/UNIFIED-GATEWAY-ARCH.md) | Unified gateway: namespace model and multi-listener compatibility |
+| [specs/GATEWAY-ALL-SOURCES.md](docs/specs/GATEWAY-ALL-SOURCES.md) | Four supply sources: providers / platform account pools / external ledgers / integration accounts |
+| [specs/AT-REST-ENCRYPTION.md](docs/specs/AT-REST-ENCRYPTION.md) | Credentials encrypted at rest and encrypted backups |
+| [specs/](docs/specs/) / [policies/](docs/policies/) | Living architecture and decisions / license and disclaimer |
 
 ## Contributing
 
-**This project has grown through contributions**: the Qoder platform, the unified gateway, schedule jitter and the multilingual READMEs all came from issues and pull requests. You do not need to be an expert to help.
+**This project has grown through contributions**: Qoder, the unified gateway, schedule jitter, multi-agent plugins and the multilingual READMEs all came from issues and pull requests. You do not need to be an expert to help.
 
-| | |
+| What you can do | Where to start |
 | --- | --- |
-| 🐞 **Report a bug** | Include the version and a screenshot of the log: [open an issue](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues/new) |
-| 🧩 **Add a platform** | Platform differences are declared once in `src/lib/platforms/registry.ts` and `product.rs`; page components stay untouched. |
-| 🌍 **Fix translations** | UI copy lives in `src/locales/domains/*.zh.ts` ↔ `*.en.ts`; corrections to the eight READMEs are welcome too. |
-| 📸 **Refresh screenshots** | One command re-shoots every light/dark image — see the header of `scripts/gen-readme-shots.mjs`. |
-| 🧪 **Add a test** | Most guard tests in this repo were added by contributors; start from the gate list in `docs/guides/DEVELOPMENT.md`. |
+| 🐞 **Report a bug** (with version + log screenshot) | [Open an issue](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues/new) |
+| 🧩 **Add a platform / plugin** | Add `platforms/<id>/manifest.json` (or `plugins/<id>/manifest.json`) + one adapter file; see the [plugin and platform manifest contribution guide](docs/guides/plugins.md) |
+| 🌍 **Fix translations / add a language** | UI copy lives in `src/locales/domains/*.zh.ts` ↔ `*.en.ts`; corrections to both READMEs are welcome too |
+| 📸 **Refresh screenshots** | `node scripts/gen-readme-shots.mjs` re-shoots all 13 pages in light / dark (see the header comment) |
+| 🧪 **Add a test** | Many guard tests in this repo were added by contributors; start from the gate list in `docs/guides/DEVELOPMENT.md` |
 
 Full guide (what to work on, PR checklist, code conventions): **[CONTRIBUTING.en.md](CONTRIBUTING.en.md)** ([简体中文](CONTRIBUTING.md)).
 

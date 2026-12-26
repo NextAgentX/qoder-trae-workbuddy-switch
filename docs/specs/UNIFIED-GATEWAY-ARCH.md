@@ -837,4 +837,15 @@ core 的 `product_spec_matches_frontend_registry_slug_and_capabilities` 校验�
 而 `Scope` 是 `${PlatformSlug}-${Region}`。
 ⇒ 若新平台的区域取值**超出 `cn` / `global`**（例如 `us` / `sg`），要么映射到既有两个值，
 要么**先扩 `Region`**（影响面：core `region.rs` + 前端 `lib/region.ts` + `SCOPES` + 全站 URL）。
+
+### H. 全供给源注册表（2026-12-25 起，见 `GATEWAY-ALL-SOURCES.md`）
+- 统一入口的「在册命名空间」不再是静态表，而是 `core::modules::gateway_sources::all_sources()` 现场合成：
+  平台 6 → 外部 3（`doubao` / `loomy` / `raccoon`）→ 上游账本 ready 作用域 → `providers.json` 全部供应商。
+- 新增**平台**仍然按 A–F 走（派生层 + 静态 `NamespaceSpec`）；新增**供给类型**则：
+  1) 在 `gateway_sources.rs` 的 `SourceKind` / `SourceRef` / `all_sources()` 里加来源与协议能力；
+  2) 在 `gateway/sources/` 写一个 driver（或复用平台中继），并在 `unified/routes.rs::dispatch_one` 的 `match spec.relay_target()` 补分支（禁 `_ =>`）；
+  3) 命名空间保留字冲突由 `gateway_sources::is_reserved` 统一拦截（供应商侧报 `provider_namespace_reserved`）。
+- 配额 / 预算闸、token / USD 记账统一在 `sources::{gate_before_request, bill_after_response}`；
+  独立端口薄壳不再持有第二份鉴权 / 记账逻辑。
+- 路由决策的 `policy` 字段对上游/供应商来源记为 `source:upstream` / `source:provider`。
 **这不是本次要改的**，只是接入时不要踩空。

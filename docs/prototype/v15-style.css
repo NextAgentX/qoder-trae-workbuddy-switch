@@ -1,0 +1,249 @@
+/* ===== v15 层：v20 交互深化（模态栈 / 焦点管理 / 表单错误 / 三态 / Combobox / 确认抽屉 / 无障碍）=====
+ *
+ * 设计依据：ui-ux-pro-max（ui-ux-pro-max/SKILL.md + references/quick-reference.md §1–§3/§5/§7/§8–§9、
+ * references/pro-rules.md）本轮检索：
+ *   search-1-modal-focus.txt（dialog-focus：入内 / Tab 循环 / Esc / 还焦）
+ *   search-2-unsaved-guard.txt（unsaved-changes-guard：dirty 才询问，保存成功后不询问）
+ *   search-3-combobox.txt（keyboard-nav / empty-states：完整键盘 + 空态）
+ *   search-4-error-summary.txt（error-summary：可聚焦摘要 + 字段链接 + 保留内联错误）
+ * 桌面控制台口径：不照搬移动端 safe-area / 44pt；指针目标按 WCAG 2.2 AA 24px 下限并取 28px 热区。
+ *
+ * z-index 层级表（与既有层对齐，v15 只新增 v15- 前缀令牌与 v15 浮层）：
+ *   --v15-z-sticky:5        页内粘性条（既有 .v6-batch-bar=5 / v14 池表首列=2~3）
+ *   --v15-z-topbar:30       顶栏（既有 .topbar=30）
+ *   --v15-z-popover:50      弹层 / 下拉 / Combobox 列表（既有 .ctx-menu=50 / .v9-menu=45）
+ *   --v15-z-drawer:60       抽屉 / 模态遮罩（既有 .overlay=60）
+ *   --v15-z-drawer-nested:80 抽屉内嵌套浮层（绑定 → 添加供应商；v15 新增）
+ *   --v15-z-toast:90        Toast（既有 .toasts=90）
+ *   --v15-z-skip:200        跳转链接（最高，键盘可达）
+ */
+:root {
+  --v15-z-sticky: 5;
+  --v15-z-topbar: 30;
+  --v15-z-popover: 50;
+  --v15-z-drawer: 60;
+  --v15-z-drawer-nested: 80;
+  --v15-z-toast: 90;
+  --v15-z-skip: 200;
+  --v15-danger: #d92d20;
+  --v15-danger-soft: color-mix(in oklch, #d92d20 12%, var(--card));
+  --v15-warn: #b54708;
+  --v15-ok: #067647;
+}
+
+/* ---------- 1. 全局焦点可见（§1 focus-states / focus-appearance；hover+focus 等价） ---------- */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible,
+[role="combobox"]:focus-visible,
+[role="option"]:focus-visible {
+  outline: 2px solid var(--ring, #2f6fed);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+/* 交互行 hover 与键盘 focus 等价反馈（§2 hover-vs-tap / §4 state-clarity） */
+.tbl tbody tr:hover,
+.tbl tbody tr:focus-within,
+.v15-hover-focus:hover,
+.v15-hover-focus:focus-visible {
+  background: color-mix(in oklch, var(--primary, #2f6fed) 8%, var(--card-2, var(--card)));
+}
+.v15-hover-focus:focus-visible { outline: 2px solid var(--ring, #2f6fed); outline-offset: -2px; }
+
+/* ---------- 2. Skip link（§1 skip-links） ---------- */
+.v15-skip-link {
+  position: fixed;
+  left: 12px;
+  top: -48px;
+  z-index: var(--v15-z-skip);
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: var(--primary, #2f6fed);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: none;
+  transition: top .15s ease;
+}
+.v15-skip-link:focus-visible { top: 12px; outline: 2px solid #fff; outline-offset: 2px; }
+.main#main-content:focus { outline: none; }
+
+/* ---------- 3. 28px 最小热区（桌面 WCAG 2.2 AA 24px 下限 + 控制台密度取 28px；不照搬 44pt） ---------- */
+.icon-btn { min-width: 28px; min-height: 28px; }
+.btn.sm { min-height: 28px; }
+.v15-icon-btn { min-width: 28px; min-height: 28px; display: inline-grid; place-items: center; }
+
+/* ---------- 4. 数字等宽 + 长 Token 换行（§6 number-tabular / long-token-wrapping） ---------- */
+.v15-tnum,
+.tbl td.r,
+.v12-kpi b,
+.sim-tile b,
+.v9-kpi b,
+.v15-kpi b { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+.mono,
+.token-mono,
+.v15-wrap,
+.ag-path,
+.v15-token {
+  overflow-wrap: anywhere;
+  word-break: normal;
+  min-width: 0;
+}
+.v15-token-cell { max-width: 220px; }
+
+/* ---------- 5. 模态打开时背景滚动锁（§5 fixed-element-offset / 模态栈） ---------- */
+body.v15-modal-open { overflow: hidden; }
+body.v15-modal-open .main { overflow: hidden; }
+body.v15-modal-open .sidebar { pointer-events: none; }
+
+/* ---------- 6. 模态栈：v15 自管浮层（嵌套抽屉 / 丢弃确认） ---------- */
+.v15-overlay-root { position: fixed; inset: 0; z-index: var(--v15-z-drawer-nested); pointer-events: none; }
+.v15-overlay {
+  position: fixed; inset: 0; z-index: var(--v15-z-drawer-nested);
+  display: flex; justify-content: flex-end;
+  pointer-events: auto;
+}
+.v15-overlay-backdrop {
+  position: absolute; inset: 0;
+  background: rgba(15, 23, 42, .46);
+  backdrop-filter: blur(1px);
+}
+.v15-overlay-panel {
+  position: relative;
+  width: 540px; max-width: 94vw; height: 100%;
+  background: var(--card);
+  border-left: 1px solid var(--border-strong, var(--border));
+  box-shadow: var(--shadow-lg, 0 18px 48px rgba(0,0,0,.32));
+  display: flex; flex-direction: column;
+  animation: v15-slide-in .2s var(--ease, ease);
+}
+.v15-overlay-panel.wide { width: 640px; }
+.v15-overlay-head { display: flex; align-items: center; gap: 8px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+.v15-overlay-title { font-weight: 680; font-size: 14.4px; flex: 1; min-width: 0; }
+.v15-overlay-body { padding: 18px; overflow-y: auto; flex: 1; }
+.v15-overlay-foot { padding: 13px 18px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; background: color-mix(in oklch, var(--card-2) 46%, transparent); }
+
+/* 居中确认对话框（未保存离开 / 危险确认） */
+.v15-confirm-overlay {
+  position: fixed; inset: 0; z-index: calc(var(--v15-z-drawer-nested) + 10);
+  display: grid; place-items: center; padding: 20px;
+  pointer-events: auto;
+}
+.v15-confirm-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, .5); }
+.v15-confirm-dialog {
+  position: relative; width: 440px; max-width: 94vw;
+  background: var(--card); border: 1px solid var(--border-strong, var(--border));
+  border-radius: 14px; box-shadow: var(--shadow-lg, 0 24px 64px rgba(0,0,0,.4));
+  padding: 18px 20px 16px;
+  animation: v15-pop-in .16s var(--ease, ease);
+}
+.v15-confirm-dialog h3 { margin: 0 0 8px; font-size: 15px; font-weight: 700; }
+.v15-confirm-dialog p { margin: 0 0 14px; font-size: 13px; line-height: 1.65; color: var(--muted-fg); }
+.v15-confirm-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+
+/* ---------- 7. 错误摘要 + 字段错误（§8 error-summary / error-placement / focus-management） ---------- */
+.v15-error-summary {
+  border: 1px solid color-mix(in oklch, var(--v15-danger) 55%, var(--border));
+  background: var(--v15-danger-soft);
+  border-radius: 12px; padding: 11px 14px; margin: 0 0 14px;
+  font-size: 12.8px;
+}
+.v15-error-summary:focus { outline: 2px solid var(--ring, #2f6fed); outline-offset: 2px; }
+.v15-error-summary h4 { margin: 0 0 6px; font-size: 13px; font-weight: 700; color: var(--v15-danger); }
+.v15-error-summary ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
+.v15-error-summary a { color: var(--v15-danger); font-weight: 650; text-decoration: underline; }
+.v15-field-error { color: var(--v15-danger); font-size: 12px; line-height: 1.5; margin-top: 4px; font-weight: 550; }
+.v15-field-hint { font-size: 11.5px; color: var(--muted-fg); margin-top: 4px; line-height: 1.5; }
+[aria-invalid="true"] { border-color: var(--v15-danger) !important; }
+.v15-field-required { color: var(--v15-danger); margin-left: 2px; }
+
+/* ---------- 8. 可搜索 Combobox（§1 keyboard-nav / §8 input-labels；APG combobox 语义） ---------- */
+.v15-combobox { position: relative; }
+.v15-combobox-input { width: 100%; padding: 8px 34px 8px 10px; border: 1px solid var(--border-strong, var(--border)); border-radius: 9px; background: var(--card); color: var(--foreground); font: inherit; font-size: 13px; }
+.v15-combobox-clear {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  width: 24px; height: 24px; border: 0; background: transparent; color: var(--muted-fg);
+  border-radius: 6px; cursor: pointer; display: grid; place-items: center; font-size: 14px;
+}
+.v15-combobox-clear:hover { background: var(--card-2); color: var(--foreground); }
+.v15-combobox-list {
+  position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: var(--v15-z-popover);
+  max-height: 264px; overflow-y: auto; margin: 0; padding: 5px; list-style: none;
+  background: var(--popover, var(--card)); border: 1px solid var(--border-strong, var(--border));
+  border-radius: 11px; box-shadow: var(--shadow-lg, 0 16px 40px rgba(0,0,0,.28));
+}
+.v15-combobox-opt {
+  display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 8px;
+  cursor: pointer; font-size: 12.8px; line-height: 1.35;
+}
+.v15-combobox-opt .v15-opt-mark { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex: none; font-size: 10.5px; font-weight: 750; background: color-mix(in oklch, var(--primary, #2f6fed) 16%, var(--card)); color: var(--primary, #2f6fed); }
+.v15-combobox-opt .v15-opt-name { font-weight: 650; min-width: 0; }
+.v15-combobox-opt .v15-opt-meta { color: var(--muted-fg); font-size: 11px; overflow-wrap: anywhere; min-width: 0; }
+.v15-combobox-opt .v15-opt-tag { margin-left: auto; flex: none; font-size: 10.5px; font-weight: 650; padding: 2px 7px; border-radius: 99px; background: var(--card-2); color: var(--muted-fg); border: 1px solid var(--border); }
+.v15-combobox-opt.active,
+.v15-combobox-opt:hover { background: color-mix(in oklch, var(--primary, #2f6fed) 12%, var(--card)); }
+.v15-combobox-opt[aria-selected="true"] { background: color-mix(in oklch, var(--primary, #2f6fed) 20%, var(--card)); }
+.v15-combobox-opt[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.v15-combobox-opt[aria-disabled="true"]:hover { background: transparent; }
+.v15-combobox-empty { padding: 14px 12px; text-align: center; color: var(--muted-fg); font-size: 12.5px; display: grid; gap: 8px; justify-items: center; }
+
+/* ---------- 9. 账号池三态（§3 loading-states / §8 error-recovery / empty-states；状态文字化） ---------- */
+.v15-pool-state-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; padding: 8px 10px; border: 1px dashed var(--border-strong, var(--border)); border-radius: 11px; background: color-mix(in oklch, var(--card-2) 55%, transparent); }
+.v15-pool-state-bar .v15-pool-state-label { font-size: 11.5px; font-weight: 650; color: var(--muted-fg); }
+.v15-pool-state-btn { min-height: 28px; padding: 4px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--muted-fg); font-size: 12px; font-weight: 600; cursor: pointer; }
+.v15-pool-state-btn[aria-pressed="true"] { background: var(--primary, #2f6fed); border-color: var(--primary, #2f6fed); color: #fff; }
+.v15-pool-state-panel { margin: 10px 0 4px; }
+.v15-pool-loading { padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.v15-skeleton-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.v15-skeleton { height: 13px; border-radius: 6px; background: linear-gradient(90deg, var(--muted, #e5e7eb) 25%, var(--card-2, #f3f4f6) 37%, var(--muted, #e5e7eb) 63%); background-size: 400% 100%; animation: v15-shimmer 1.25s ease infinite; }
+.v15-pool-error,
+.v15-pool-forbidden { padding: 16px 18px; border-radius: 12px; border: 1px solid var(--border); display: grid; gap: 8px; justify-items: start; }
+.v15-pool-error { border-color: color-mix(in oklch, var(--v15-danger) 45%, var(--border)); background: var(--v15-danger-soft); }
+.v15-pool-forbidden { border-color: color-mix(in oklch, var(--v15-warn) 40%, var(--border)); background: color-mix(in oklch, var(--v15-warn) 9%, var(--card)); }
+.v15-pool-error h4, .v15-pool-forbidden h4 { margin: 0; font-size: 13.5px; }
+.v15-pool-error p, .v15-pool-forbidden p { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--muted-fg); }
+.v15-pool-state-text { font-size: 12px; font-weight: 650; }
+.v15-pool-state-text.is-loading { color: var(--primary, #2f6fed); }
+.v15-pool-state-text.is-error { color: var(--v15-danger); }
+.v15-pool-state-text.is-forbidden { color: var(--v15-warn); }
+
+/* ---------- 10. 请求明细失败重试（§8 timeout-feedback / error-recovery） ---------- */
+.v15-req-retry { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 14px; padding: 10px 12px; border: 1px solid color-mix(in oklch, var(--v15-danger) 40%, var(--border)); border-radius: 11px; background: var(--v15-danger-soft); }
+.v15-req-retry-state { font-size: 12px; color: var(--muted-fg); }
+
+/* ---------- 11. 会话删除确认抽屉（§8 confirmation-dialogs / destructive-emphasis） ---------- */
+.v15-session-delete-meta { display: grid; gap: 8px; margin: 0 0 12px; }
+.v15-session-delete-meta .kv { margin: 0; }
+.v15-danger-btn { background: var(--v15-danger) !important; border-color: var(--v15-danger) !important; color: #fff !important; }
+.v15-danger-btn:hover { filter: brightness(1.05); }
+
+/* ---------- 12. 绑定抽屉内嵌套供应商表单 ---------- */
+.v15-nested-pv-note { font-size: 11.8px; color: var(--muted-fg); line-height: 1.55; margin: 0 0 12px; }
+.v15-nested-pv .field { margin-bottom: 11px; }
+
+/* ---------- 13. Toast aria-live 不抢焦点（§8 toast-accessibility） ---------- */
+#toasts[aria-live="polite"] { pointer-events: none; }
+#toasts .toast { pointer-events: auto; }
+
+/* ---------- 14. 动效：仅 transform/opacity，reduced-motion 全关（§7 excessive-motion / reduced-motion） ---------- */
+@keyframes v15-slide-in { from { transform: translateX(24px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+@keyframes v15-pop-in { from { transform: scale(.97); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes v15-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .v15-overlay-panel, .v15-confirm-dialog { animation: none !important; }
+}
+
+/* ---------- 15. 窄屏兜底（桌面控制台为主，仅保证不横向溢出） ---------- */
+@media (max-width: 720px) {
+  .v15-overlay-panel { width: 100%; max-width: 100%; }
+  .v15-confirm-dialog { width: 100%; }
+}

@@ -53,7 +53,7 @@
 
 ### dsh 三件联动落地口径（v16 收尾，`agent_wiring/dsh.rs`）
 
-- **多 profile 补丁序列**：写 `~/.dsh/profiles/{web,desktop}/cordis.patch.yml`（首次创建），`headless` / `acp` 仅在目录已存在时写；补丁为顶层 YAML 序列，路由挂在 `llm-pi-ai` 条目 `config.providers.buddy-switch` 下，字段 `displayName/apiKeyEnv/api/baseURL/models`（`api` 由 `wire_api` 映射：`responses → openai-responses`，其余 `openai-completions`）。子集解析器支持嵌套 map / 块序列 / flow 标量；upsert 保留其它条目与外路由，restore 移除本工具路由并剪枝空 `providers/config/条目`。
+- **多 profile 补丁序列**：写 `~/.dsh/profiles/{web,desktop}/cordis.patch.yml`（首次创建），`headless` / `acp` 仅在目录已存在时写；补丁为顶层 YAML 序列，路由挂在 `llm-pi-ai` 条目 `config.providers.buddy-switch` 下，字段 `displayName/apiKeyEnv/api/baseURL/models`（`api` 由 `wire_api` 映射：`responses → openai-responses`，其余 `openai-completions`）。子集解析器支持嵌套 map / 块序列 / flow 标量；dsh 自身写出的多行 plain / 引号标量按 YAML 折叠规则并为单行，另支持行内 `#` 注释、浮点数与引号键（如 `"off": none`）。upsert 保留其它条目与外路由，restore 移除本工具路由并剪枝空 `providers/config/条目`。
 - **凭据双写**：`.credentials.yaml` 仅做顶层 `refs` 文本增删改（`BUDDY_SWITCH_DSH_KEY → sk-…`），`records`（dsh 自有 OAuth grant store，含 access/refresh）逐行原样保留；`.env` 写同名 `BUDDY_SWITCH_DSH_KEY=…`（兼容 `export ` 前缀）。三处引用同名，verify 逐槽位子集比对。
 - **遮蔽拒绝**：home 级 `~/.dsh/cordis.patch.yml` 若存在非 null `llm-pi-ai` `config`（cc-switch `dsh_config.rs:688-691` 口径），apply 以 `agent.wiring.parse_failed` 拒绝且 0 写入；只读 verify 仍返回 `not-wired`。
 - **备份 / 回滚 / 回读**：多文件同名 `cordis.patch.yml` 按相对 home 路径拼名备份到状态目录，避免同时间戳覆盖；apply 写后逐文件回读（profile 路由子集 + refs/env 值相等），失败回滚原字节；restore 先备份、仅重写含本工具路由 / refs / env 的文件，失败回滚。

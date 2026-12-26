@@ -25,7 +25,7 @@
   - Hermes：`config.yaml` 的 `mcp_servers`（YAML，无 `type` 字段，透传 `enabled/timeout/...` 原生字段；`transport: sse` 按原条目保留）。
   - WorkBuddy：`mcp.json` 的 `mcpServers`（合并写保留原生字段；`managedBy: connector` 条目不导入也不覆盖）。
   - Qoder CLI：`settings.json`（JSONC）的 `mcpServers`（保留 `timeout/trust/oauth/includeTools`，stdio 保留原 `cwd`）。
-  - DSH：`~/.dsh/profiles/{web,desktop,headless,acp}/cordis.patch.yml` 顶层 YAML 序列的 `@deepseek-ai/dsh-mcp-client` 插件条目；写全部 profile，跨 profile 同名条目内容不一致时拒绝，不支持 sse。
+  - DSH：`~/.dsh/profiles/{web,desktop,headless,acp}/cordis.patch.yml` 顶层 YAML 序列的 `@deepseek-ai/dsh-mcp-client` 插件条目；写全部 profile，跨 profile 同名条目内容不一致时拒绝，不支持 sse。profile 含 dsh 自身写出的多行标量（长 `descriptionEn`）、浮点、引号键与行内注释时按 YAML 折叠规则解析（2026-12-25 修复）；覆盖前同目录留 `cordis.patch.yml.bak-<epoch_ms>`，文档无变化的 profile 不重写。
 - **Skills**：同 17 客户端矩阵（`app_skills_dir` 覆盖 17 个客户端目录，含 WorkBuddy / Hermes / Qoder CLI）。
 - **插件**：7 客户端（`claude` / `codex` / `grokbuild` / `mcode` / `openclaw` / `pi` / `agy`）。
   - OpenClaw：`openclaw plugins list --json` / `plugins install clawhub:<id> --accept-capabilities` / `plugins uninstall|enable|disable|update`；目录来自 `plugins marketplace entries --json`。

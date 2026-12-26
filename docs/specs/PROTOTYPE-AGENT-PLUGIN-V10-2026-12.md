@@ -241,6 +241,10 @@ Agent  [ 全部 18 ] │ (WB)(TR)(QD)(DB)(LM)(RC) │ (CC)(CX)(OC)(DS)(KM)(ZC)(C
 - 选中态：主色描边 + 主色 14% 底色 + 外圈 2px 光环；未选中透明底，hover 给 accent 底。
 - 状态与联动完全沿用 v10：`state.v9.agent` 仍唯一真源，`data-act="v10-agent|<id>"`、`data-agent-chip`、`.v10-agchip-logo` 不变；关插件后对应 logo chip 消失（`v10AgentBar` 原逻辑不变）。
 
+> **v4 实现口径（2026-12-24 用户指示「整个项目的所有 agent 都不需要分隔」）**：`docs/prototype/**` 冻结不改（上面的 2 分隔 / 6+14 两组、扩展页 6 大卡 + 14 紧凑卡仍是对原型的描述）；v4 生产界面的 Agent 展示一律不再分组、不画分隔线——
+> - 筛选条（`src/v4/features/shared/AgentChipBar.tsx`）：额度页 `AgentFilterBar` 与账号页 `AccountAgentFilterBar` 共用扁平行「全部 + 当前可见 Agent logo」，删除 `.agp-bar-sep` / 嵌套 `.agp-bar-grp`（`全部` 之后也不留分隔线），`agentBarGroups` 收敛为 `visibleAgents`。
+> - 扩展页（`src/v4/features/plugins/PluginsAgentTab.tsx`）：去掉「提供账号与 2API」「接入与用量」两段分组标题与两套网格，20 个 Agent 插件统一为一张卡片列表（同一套大卡布局；统计行按能力如实给出）；页头「N 个提供 2API · N 个支持签到」按全部 Agent 的 `api2` / `checkin` 真实可用状态计数。
+
 ### 10.5 落地方式（`build-v11.cjs`，幂等）
 
 - 读 `iteration-2026-12-v10.html` → 写 `iteration-2026-12-v11.html`（约 11,869 行 / 1,049 KB）：版本标识（title / body `data-prototype-version` / 顶栏说明按钮 title / 顶栏与侧栏版本行 / 设置版本行 / 设计说明标题与 hero / 命令面板菜单 / 侧栏 sr）、hero 增加 v11 段、设计说明条目列表插入 NOTE24。

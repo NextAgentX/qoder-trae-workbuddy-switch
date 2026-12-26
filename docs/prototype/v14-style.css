@@ -1,0 +1,121 @@
+/* ===== v14 层样式：交互优化（C 命令面板 / G 账号池 / P 供应商 / A Agent 绑定 / U 用量 / S 会话） =====
+ * 仅补少量细节，主体样式全部复用既有层与 Rhea 主题 token（--card / --card-2 / --border / --muted-fg / --success / --warning / --destructive / --primary）。
+ * 不改动既有表格列宽与对齐；账号池首列粘性只做 position/sticky 与背景，不改变布局尺寸。
+ */
+
+/* ---------- C1 命令面板底部信息条 + 空态清空 ---------- */
+.v14-pal-foot {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 14px; border-top: 1px solid var(--border);
+  background: var(--card-2); font-size: 11px; color: var(--muted-fg);
+}
+.v14-pal-foot [data-role="palette-count"] {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  font-weight: 600; white-space: nowrap;
+}
+.v14-pal-foot .v14-pal-hint { white-space: nowrap; }
+.v14-pal-foot .v14-pal-hint kbd {
+  display: inline-block; padding: 0 5px; margin: 0 1px; border-radius: 5px;
+  border: 1px solid var(--border-strong); background: var(--card); font-size: 10px;
+}
+#palette-list .pal-empty [data-role="palette-clear"] { margin-top: 10px; }
+
+/* ---------- C4 折叠侧栏：nav-item 原生 title 提示（无额外布局） ---------- */
+#sidebar.collapsed .nav-item[title] { position: relative; }
+
+/* ---------- G 网关账号池：筛选条 + 横向滑动提示 + 首列粘性 ---------- */
+.v14-pool-filter {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--card-2);
+}
+.v14-pool-filter-input {
+  flex: 1 1 180px; min-width: 150px; padding: 6px 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground);
+}
+.v14-pool-filter-status {
+  flex: 0 0 auto; padding: 6px 8px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--card); color: var(--foreground);
+}
+.v14-pool-filter-count { font-size: 12px; color: var(--muted-fg); white-space: nowrap; }
+.v14-pool-filter-clear { flex: 0 0 auto; }
+.v14-pool-scroll-hint {
+  text-align: center; font-size: 11px; color: var(--muted-fg);
+  margin: 2px 0 8px; letter-spacing: .02em;
+}
+.v14-pool-empty {
+  padding: 18px 12px; text-align: center; font-size: 12px; color: var(--muted-fg);
+  border: 1px dashed var(--border); border-radius: 10px; margin-top: 8px;
+}
+.v14-pool-card .tbl-wrap { overflow-x: auto; }
+.v14-pool-card .tbl th:first-child,
+.v14-pool-card .tbl td:first-child {
+  position: sticky; left: 0; z-index: 2; background: var(--card);
+  box-shadow: inset -1px 0 0 var(--border);
+}
+.v14-pool-card .tbl thead th:first-child { z-index: 3; background: var(--card-2); }
+
+/* ---------- P 供应商添加抽屉：预设计数 + 空态自定义 + 表单进度 ---------- */
+.v14-pv-count { margin-left: 6px; }
+.v14-pv-empty-custom { margin-top: 10px; }
+.v14-pv-progress { margin-top: 12px; font-size: 12px; color: var(--muted-fg); }
+.v14-pv-block {
+  margin-top: 6px; padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.55;
+  border: 1px solid var(--border);
+}
+.v14-pv-block.warn { color: var(--warning); background: color-mix(in oklch, var(--warning) 12%, transparent); border-color: color-mix(in oklch, var(--warning) 35%, transparent); }
+.v14-pv-block.ok { color: var(--success); background: color-mix(in oklch, var(--success) 10%, transparent); border-color: color-mix(in oklch, var(--success) 30%, transparent); }
+
+/* ---------- A Agent 绑定：空态三步 + 目标预览 + 行内表单缺失/阻断 ---------- */
+.v14-ag-empty {
+  padding: 20px 16px; border: 1px dashed var(--border-strong); border-radius: 12px;
+  text-align: center; background: var(--card-2);
+}
+.v14-ag-empty-steps { text-align: left; max-width: 460px; margin: 0 auto 14px; }
+.v14-ag-empty-steps ol { margin: 0; padding-left: 20px; line-height: 2; }
+.v14-ag-empty .btn { margin: 0 6px 10px; }
+.v14-ag-target-preview {
+  margin-top: 12px; text-align: left; display: grid; gap: 6px;
+  padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--card);
+}
+.v14-ag-target-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px;
+}
+.v14-ag-target-row .tiny { color: var(--muted-fg); }
+.v14-ag-target {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--muted-fg); margin-bottom: 6px;
+}
+.v14-ag-missing { font-size: 12px; color: var(--warning); margin: 6px 0 2px; }
+.v14-ag-block-reason {
+  font-size: 12px; margin-top: 6px; padding: 6px 9px; border-radius: 8px;
+  color: var(--warning); background: color-mix(in oklch, var(--warning) 12%, transparent);
+  border: 1px solid color-mix(in oklch, var(--warning) 30%, transparent);
+}
+
+/* ---------- U 用量请求日志：筛选汇总 + 空态清除 ---------- */
+.v14-usage-summary {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--card-2); font-size: 12px; color: var(--foreground);
+}
+.v14-usage-summary .btn { margin-left: auto; }
+.v14-usage-log-clear-status { margin-top: 10px; }
+
+/* ---------- S Agent 会话：结果计数 + 搜索清除 + 空态清除 ---------- */
+.v14-sessions-count { margin-left: 8px; }
+.v14-sessions-search { position: relative; }
+.v14-sessions-search input { padding-right: 30px; }
+.v14-sessions-search-clear {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  border: 0; background: transparent; color: var(--muted-fg); cursor: pointer;
+  font-size: 15px; line-height: 1; padding: 2px 5px; border-radius: 6px;
+}
+.v14-sessions-search-clear:hover { color: var(--foreground); background: var(--accent); }
+.v12-as-nomatch [data-role="v14-sessions-empty-clear"] { margin-top: 10px; }
+
+/* ---------- 通用：aria-disabled 视觉（不使用原生 disabled，保留既有校验点击链路） ---------- */
+.btn[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.btn[aria-disabled="true"]:hover { filter: none; }
