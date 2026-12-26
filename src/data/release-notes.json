@@ -1,22 +1,54 @@
 {
-  "version": "2026.12.251734",
-  "publishedAt": "2026-12-25T17:34:00+08:00",
+  "version": "2026.12.261518",
+  "publishedAt": "2026-12-26T15:18:00+08:00",
   "sections": [
     {
-      "title": "内部调整",
+      "title": "新功能",
       "items": [
-        "2027 年起版本号格式改为 <YYYY>.<M><DD>.<HHMM>（#284）：scripts/version-stamp.mjs 的新格式改为三段均无前导零的合法 semver —— 年份、日期数值（月×100+日）、时刻数值（时×100+分），例如 2027-01-01 00:00 → 2027.101.0、2027-01-01 09:30 → 2027.101.930、2027-12-01 16:43 → 2027.1201.1643。不再使用上一版发布说明中的 <YYYYMMDD>.<HH>.<MM>，也不接受 2027.0101.0930 这类带前导零、会被 Cargo / npm / tauri 拒绝的写法；2026 年及以前继续逐字沿用 <YYYY>.<M>.<DHHMM>。同步更新解析器、生成器、Rust 版本比较单测、打包脚本 / CI 注释与开发文档。"
+        "全局网络请求诊断转储开关（#354，第一版）：新增 core/net_dump 模块 —— 进程内存态开关（缺省关闭、不写配置不持久化，重启回到关闭），开启后把接入的出站 HTTP 请求 / 响应按本地日落到 ~/.buddy-switch/net_dumps/YYYY-MM-DD/：一次请求一个三行 JSONL 文件（meta / request / response），单条请求或响应体超过 2 MiB 截断并标 truncated，日目录只保留 3 天。第一版接入 core 通用 HTTP 助手（凭证 / 积分 / 目录等）与 WB 上游通用出站，命令面为 net_dump_status / net_dump_set_enabled(enabled) / net_dump_open_dir()。⚠️ 转储原样保存请求头与体（含 Authorization / X-Refresh-Token），目录里是活凭据，不可外发；独立 reqwest 调用点、流式成功响应分块正文、前端设置页入口与 UUIDv7 关联等留待后续分期。",
+        "Issue 管理自动化（#338）：新增 .github/workflows/issue-management.yml —— 新开 issue 正文保留行首未勾选的「我搜索过现有 issue」声明时，先回复查重指引与 /reopen 用法，再以 not_planned 自动关闭（已勾选、删除该行、空白或非模板正文不触发）；issue 模板头部注释补充「先在 Issues（含 open 和 closed）查重，确认非重复后把 [ ] 改为 [x]」与自动关闭说明。"
+      ]
+    },
+    {
+      "title": "问题修复",
+      "items": [
+        "wb-cn 网关 relay 裸 401 误写终态暂停（#351 / #343 跟进）：新增 risk_control::response_risk_outcome 作为 401 / 403 / 429 风控结论的唯一判定点，网关 relay 主链路、200 信封 / 流内错误以及 Trae / Qoder 的鉴权拒绝写回统一走 record_auth_rejection —— 403 仍终态暂停；带 12153 / Offline user session not found 作废标记的 401 仍终态暂停；APISIX / openresty 边缘返回的裸 401 HTML 只记短冷却、到期自动恢复。同步修正 /api/gateway/risk/recover 的 recovered 返回为布尔值，并在 Tauri 命令中补齐该字段。",
+        "Trae 国内版 v3 出站客户端版本过旧（#347）：agent v3 通道此前把 IDE 版本 / 版本码写死为 3.4.38 / 20261124；现与清单拉取同口径动态解析 —— 环境变量（BUDDY_SWITCH_TRAE_V3_IDE_VERSION / BUDDY_SWITCH_TRAE_V3_IDE_VERSION_CODE）> 本机已安装客户端探测（不低于常量、防降级）> 回落常量，出站头与请求体 ide_version 同源。",
+        "Trae 上游非 2xx 诊断落盘不再依赖抓取开关（#347）：上游错误时无条件写入 _last_upstream_http_error.txt / _last_agent_v3_http_error.txt（状态码 + 追踪响应头 + 完整错误体），即使 capture_enabled=false 也能拿到 x-request-id 等定位线索；请求 / 响应正文抓取仍受 capture_enabled 控制。",
+        "Trae 网关 api_gateway.json 修改热加载（#347）：preferred_uid 等配置改完下一条请求即生效、无需重启；按文件内容哈希（FNV-1a）比对，同毫秒同长度改写不漏检；文件缺失或写坏时保留内存现有配置，不回落默认值清空在用设置。",
+        "豆包出口纯文本请求误报 501（#350）：tools: [] / tools: null / 空 tool_calls 不再被判成工具调用；仅非空 tools / tool_calls 或 role: \"tool\" 消息才返回 501「豆包上游当前不支持工具调用」。",
+        "上游交互日志补全（#353）：降级重试的首次失败以 degrade-retry-prelude 加入请求日志 attempts 链；降级门真正开闸写 warn（含截止时间）；失败出口写带账号 / 状态码 / 模型 / 原因的运行日志，被覆盖的旧 last_error 留痕；[wb-chat] 错误行追加上游消息摘要；刷新成功、本机客户端代次回捕、积分 / 用量查询成功各补一条 info。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "版本号：node --test scripts/version-stamp.test.mjs 7/7、npm run test:unit、Rust compare_versions_orders_build_stamped_versions、stamp-version.mjs --check、cargo fmt --check 全部通过。",
-        "边界：2027 年起的实际打包尚未发生（当前仍按 2026 旧格式生成版本号），新格式通过单测与固定时钟样例验证。"
+        "各 PR 门禁与 main 的 pr-check 全部通过（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows）。",
+        "新增回归测试：relay 风控 6 例（wb_relay_auth_pause_e2e）、v3 版本解析回落与防降级、空 tools 非工具消息、配置热加载（内容哈希）端到端、net_dump 转储 5 例。",
+        "边界：本机无真实上游账号，裸 401 / v3 403 / 诊断转储链路未对真实上游实测；#347、#350、#344、#323、#355 等仍待反馈方升级后复测并回传日志。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.251734",
+      "publishedAt": "2026-12-25T17:34:00+08:00",
+      "sections": [
+        {
+          "title": "内部调整",
+          "items": [
+            "2027 年起版本号格式改为 <YYYY>.<M><DD>.<HHMM>（#284）：scripts/version-stamp.mjs 的新格式改为三段均无前导零的合法 semver —— 年份、日期数值（月×100+日）、时刻数值（时×100+分），例如 2027-01-01 00:00 → 2027.101.0、2027-01-01 09:30 → 2027.101.930、2027-12-01 16:43 → 2027.1201.1643。不再使用上一版发布说明中的 <YYYYMMDD>.<HH>.<MM>，也不接受 2027.0101.0930 这类带前导零、会被 Cargo / npm / tauri 拒绝的写法；2026 年及以前继续逐字沿用 <YYYY>.<M>.<DHHMM>。同步更新解析器、生成器、Rust 版本比较单测、打包脚本 / CI 注释与开发文档。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "版本号：node --test scripts/version-stamp.test.mjs 7/7、npm run test:unit、Rust compare_versions_orders_build_stamped_versions、stamp-version.mjs --check、cargo fmt --check 全部通过。",
+            "边界：2027 年起的实际打包尚未发生（当前仍按 2026 旧格式生成版本号），新格式通过单测与固定时钟样例验证。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.251421",
       "publishedAt": "2026-12-25T14:21:00+08:00",
