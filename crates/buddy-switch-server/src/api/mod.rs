@@ -16,7 +16,7 @@ pub(crate) use axum::body::Body;
 pub(crate) use axum::extract::RawQuery;
 pub(crate) use axum::http::{header, StatusCode, Uri};
 pub(crate) use axum::response::{IntoResponse, Response};
-pub(crate) use axum::routing::{get, post};
+pub(crate) use axum::routing::{delete, get, post};
 pub(crate) use axum::{Json, Router};
 pub(crate) use rust_embed::RustEmbed;
 pub(crate) use serde_json::{json, Value};
@@ -77,6 +77,14 @@ pub use misc_handlers::*;
 #[path = "policy.rs"]
 mod policy_handlers;
 pub use policy_handlers::*;
+// v18 D4：供应商域新增能力（stream-probe）。独立文件避免与 gateway.rs 既有 handler 冲突。
+#[path = "providers.rs"]
+mod providers_handlers;
+pub use providers_handlers::*;
+// 波次八 P5 B7：供应商额度 / 余额 / 预算 / 告警 / 签到 / 预热（6 条命令）。
+#[path = "providers_quota.rs"]
+mod providers_quota_handlers;
+pub use providers_quota_handlers::*;
 #[path = "qoder.rs"]
 mod qoder_handlers;
 pub use qoder_handlers::*;
@@ -99,6 +107,22 @@ pub use usage_events_handlers::*;
 #[path = "upstream_accounts.rs"]
 mod upstream_accounts_handlers;
 pub use upstream_accounts_handlers::*;
+// Observer 外部配置（observers.json）管理面读写；校验 / reload 在 gateway observability。
+#[path = "observers.rs"]
+mod observers_handlers;
+pub use observers_handlers::*;
+// 自定义路由策略注册 / 列表 / 删除；校验与持久化在 gateway unified state。
+#[path = "routing.rs"]
+mod routing_handlers;
+pub use routing_handlers::*;
+// R6-4 · 本机 CLI 配置 opt-in 导入（只读 / 脱敏 / 失败降级；agy 红线阻断）。
+#[path = "local_import.rs"]
+mod local_import_handlers;
+pub use local_import_handlers::*;
+// P6 · 供应商导入（cc-switch / Claude Code / Codex / Alma / 剪贴板 / 导入链接；只读、脱敏、不写授权账号）。
+#[path = "providers_import.rs"]
+mod providers_import_handlers;
+pub use providers_import_handlers::*;
 
 // ---- 路由装配（router 外层中间件 + api_routes 路由表，原样保留）----
 /// webui 对外路由。
@@ -674,11 +698,102 @@ fn api_routes() -> Router {
         .route("/api/upstream/accounts/list", post(api_upstream_account_list))
         .route("/api/upstream/accounts/delete", post(api_upstream_account_delete))
         .route("/api/upstream/accounts/set-disabled", post(api_upstream_account_set_disabled))
+        .route(
+            "/api/upstream/accounts/update-weight",
+            post(api_upstream_account_update_weight),
+        )
+        // R6-3：一次校验全部条目后原子落盘的批量权重接口。
+        .route(
+            "/api/upstream/accounts/update-weights",
+            post(api_upstream_accounts_update_weights),
+        )
         .route("/api/upstream/checkin", post(api_upstream_checkin))
         .route("/api/upstream/gateway/status", post(api_upstream_gateway_status))
         // v15 R3：Copilot 设备码登录（发起 / 轮询换令牌，授权后落加密账本）。
         .route("/api/upstream/device/start", post(api_upstream_device_start))
         .route("/api/upstream/device/poll", post(api_upstream_device_poll))
+        // v18 · auth_center 跨 Agent 账号中心（与 Tauri accounts_* 命令一一对应）。
+        .route("/api/accounts/overview", post(api_accounts_overview))
+        .route(
+            "/api/upstream/accounts/login/start",
+            post(api_accounts_login_start),
+        )
+        .route(
+            "/api/upstream/accounts/login/poll",
+            post(api_accounts_login_poll),
+        )
+        .route(
+            "/api/upstream/accounts/login/submit",
+            post(api_accounts_login_submit),
+        )
+        .route(
+            "/api/upstream/accounts/login/cancel",
+            post(api_accounts_login_cancel),
+        )
+        .route("/api/upstream/accounts/collect", post(api_accounts_collect))
+        .route(
+            "/api/upstream/accounts/set-default",
+            post(api_accounts_set_default),
+        )
+        .route(
+            "/api/upstream/accounts/switch-app",
+            post(api_accounts_switch_app),
+        )
+        .route("/api/upstream/accounts/relogin", post(api_accounts_relogin))
+        .route(
+            "/api/upstream/accounts/remove/preview",
+            post(api_accounts_remove_preview),
+        )
+        .route("/api/upstream/accounts/remove", post(api_accounts_remove))
+        .route(
+            "/api/upstream/accounts/quota/refresh",
+            post(api_accounts_quota_refresh),
+        )
+        .route(
+            "/api/upstream/accounts/terminal",
+            post(api_accounts_open_terminal),
+        )
+        // Observer 外部配置（observers.json）：GET 读取 / POST 保存并 reload。
+        .route("/api/external-observers", get(api_external_observers_list))
+        .route("/api/external-observers", post(api_external_observers_save))
+        // 自定义路由策略：GET 清单 / POST 注册 / DELETE 删除（与 Tauri 命令一一对应）。
+        .route("/api/routing/strategies", get(api_routing_strategies_list))
+        .route("/api/routing/strategies", post(api_routing_strategies_register))
+        .route(
+            "/api/routing/strategies/:name",
+            delete(api_routing_strategies_delete),
+        )
+        // R6-4：本机 CLI 配置预览 / 导入（用户显式触发，只读、脱敏、失败降级）。
+        .route(
+            "/api/providers/local-cli/preview",
+            get(api_local_cli_preview),
+        )
+        .route(
+            "/api/providers/local-cli/import",
+            post(api_local_cli_import),
+        )
+        // R8 · 本机 CLI 配置后台自动同步：读状态 / 保存开关 / 显式立即执行一次。
+        .route(
+            "/api/providers/local-cli/auto-sync",
+            get(api_local_cli_auto_sync_status),
+        )
+        .route(
+            "/api/providers/local-cli/auto-sync",
+            post(api_local_cli_auto_sync_save),
+        )
+        .route(
+            "/api/providers/local-cli/auto-sync/run",
+            post(api_local_cli_auto_sync_run),
+        )
+        // P6 · 供应商导入：预览 / 应用（只读来源、脱敏、id 冲突跳过、不写授权账号）。
+        .route(
+            "/api/providers/import/preview",
+            post(api_providers_import_preview),
+        )
+        .route(
+            "/api/providers/import/apply",
+            post(api_providers_import_apply),
+        )
         // 图片能力声明 / 覆盖（issue #101）：同一路径两种方法，与 Tauri 命令一一对应。
         .route(
             "/api/gateway/model-image-caps",
@@ -731,6 +846,11 @@ fn api_routes() -> Router {
         .route(
             "/api/unified-gateway/logs",
             get(api_unified_gateway_logs),
+        )
+        // §5.4 清除错误：按 sourceId / member 清冷却台账（都空 = 全清）。
+        .route(
+            "/api/unified-gateway/rests/clear",
+            post(api_unified_gateway_clear_rests),
         )
         .route(
             "/api/unified-gateway/keys",
@@ -1108,14 +1228,46 @@ fn api_routes() -> Router {
         .route("/api/usage-stats/forecast", post(api_usage_stats_forecast))
         .route("/api/usage-stats/quality-ledger", post(api_usage_stats_quality_ledger))
         .route("/api/usage-stats/events", get(api_usage_stats_events))
+        .route("/api/usage-stats/request-detail", post(api_usage_stats_request_detail))
+        // 工作流 A：cc-switch 1:1 补齐（删除定价 / models.dev 配置 / 目录 / 汇率 / 重建 Codex）。
+        .route("/api/usage-stats/delete-pricing", post(api_usage_stats_delete_pricing))
+        .route("/api/usage-stats/models-dev-config", post(api_usage_stats_models_dev_config))
+        .route("/api/usage-stats/save-models-dev-config", post(api_usage_stats_save_models_dev_config))
+        .route("/api/usage-stats/record-models-dev-sync", post(api_usage_stats_record_models_dev_sync_result))
+        .route("/api/usage-stats/models-dev-catalog", post(api_usage_stats_models_dev_catalog))
+        .route("/api/usage-stats/exchange-rates", post(api_usage_stats_fetch_exchange_rates))
+        .route("/api/usage-stats/rebuild-codex", post(api_usage_stats_rebuild_codex))
+        // A2 额度收尾：用量页偏好设置读写（handler 定义在 usage_events.rs）。
+        .route("/api/usage-stats/settings-get", post(api_usage_stats_settings_get))
+        .route("/api/usage-stats/settings-save", post(api_usage_stats_settings_save))
         .route("/api/agent-sessions/list", post(api_agent_sessions_list))
         .route("/api/agent-sessions/messages", post(api_agent_sessions_messages))
         .route("/api/agent-sessions/delete", post(api_agent_sessions_delete))
+        .route("/api/agent-sessions/search-content", post(api_agent_sessions_search_content))
+        // 工作流 B2：会话阅读器深度能力（图片 / 块全文 / 全文索引 / 批量删除）。
+        .route("/api/agent-sessions/image", post(api_agent_sessions_image))
+        .route("/api/agent-sessions/block-content", post(api_agent_sessions_block_content))
+        .route("/api/agent-sessions/sync-index", post(api_agent_sessions_sync_index))
+        .route("/api/agent-sessions/index-status", post(api_agent_sessions_index_status))
+        .route("/api/agent-sessions/clear-index", post(api_agent_sessions_clear_index))
+        .route("/api/agent-sessions/cancel-content-search", post(api_agent_sessions_cancel_content_search))
+        .route("/api/agent-sessions/delete-many", post(api_agent_sessions_delete_many))
+        // 工作流 B3：会话首选终端设置（持久化到 store_dir/agent_sessions_settings.json）。
+        .route("/api/agent-sessions/settings-get", post(api_agent_sessions_settings_get))
+        .route("/api/agent-sessions/settings-save", post(api_agent_sessions_settings_save))
         .route("/api/gateway/providers/list", post(api_gateway_providers_list))
         .route("/api/gateway/providers/save", post(api_gateway_providers_save))
         .route("/api/gateway/providers/delete", post(api_gateway_providers_delete))
         .route("/api/gateway/providers/test", post(api_gateway_providers_test))
         .route("/api/gateway/providers/models", post(api_gateway_providers_models))
+        .route("/api/gateway/providers/stream-probe", post(api_gateway_providers_stream_probe))
+        // 波次八 P5 B7：供应商额度 / 余额 / 预算 / 告警 / 签到 / 预热。
+        .route("/api/providers/quota/balance-probe", post(api_providers_balance_probe))
+        .route("/api/providers/quota/usage-probe", post(api_providers_usage_probe))
+        .route("/api/providers/quota/budget-status", post(api_providers_budget_status))
+        .route("/api/providers/quota/models-refresh", post(api_providers_models_refresh))
+        .route("/api/providers/quota/checkin", post(api_providers_checkin))
+        .route("/api/providers/quota/warmup-now", post(api_providers_warmup_now))
         // A2 §13.5：热重启某个供应商的独立端口监听（B4 需补 api/demo/DEMO_READ）。
         .route(
             "/api/unified-gateway/providers/dedicated/restart",
@@ -1266,6 +1418,7 @@ fn api_routes() -> Router {
         )
         .route(
             "/api/center/plugins/refresh-marketplaces",
+            post(api_agent_plugins_refresh_marketplaces),
         )
 }
 

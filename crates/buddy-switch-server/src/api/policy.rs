@@ -11,7 +11,7 @@ pub async fn api_status(RawQuery(query): RawQuery) -> Response {
         Ok(auth) => (auth, Value::Null),
         Err(mismatch) => (None, mismatch_json(&mismatch)),
     };
-    let current = auth.as_ref().and_then(|a| {
+    let current = auth.as_ref().map(|a| {
         let acct = a.get("account").cloned().unwrap_or_else(|| json!({}));
         // 展示字段先归一成「字符串或 null」再下发：认证文件里 `nickname` 可能是对象
         // （见 core `account::display_str` 的文档），裸透传会让前端整棵树崩掉
@@ -21,11 +21,11 @@ pub async fn api_status(RawQuery(query): RawQuery) -> Response {
         // 读不到时若直接下发 null，界面就只能显示 uid（用户报障）。回落规则与
         // 「为什么账号库是同源的」全在 `account::current_nickname_for` 一处，
         // 这里**不要**自己再写一遍条件。
-        Some(json!({
+        json!({
             "uid": account::display_str(&acct, "uid"),
             "nickname": account::current_nickname_for(region, &acct),
             "email": account::display_str(&acct, "email"),
-        }))
+        })
     });
     json_ok(json!({
         "running": cached_workbuddy_running(region),
@@ -493,7 +493,11 @@ pub async fn api_get_v4_policies() -> Response {
 pub async fn api_save_v4_policies(Json(body): Json<Value>) -> Response {
     let raw = body.get("policies").cloned().unwrap_or(body);
     match buddy_switch_core::modules::v4_policies::save_v4_policies(&raw) {
-        Ok(saved) => json_ok(json!({ "ok": true, "policies": saved })),
+        Ok(saved) => {
+            // 隐私遮罩开关 / 模式 / 自定义规则保存后立即热同步中间件链（无需重启网关）。
+            buddy_switch_gateway::privacy_mask::ensure_installed();
+            json_ok(json!({ "ok": true, "policies": saved }))
+        }
         Err(error) => json_err_in("policy", error, StatusCode::BAD_REQUEST),
     }
 }
@@ -591,6 +595,7 @@ pub async fn api_save_project_local_profile(Json(body): Json<Value>) -> Response
 
 /// 第六轮§1：汇率刷新默认超时（秒）与生产重试退避基数（毫秒）。
 const FX_TIMEOUT_SECS: u64 = 10;
+#[allow(clippy::doc_lazy_continuation)]
 const FX_RETRY_BACKOFF_MS: u64 = 200;
 
 /// 由 core 默认来源规格构建 `(source_id, url)`，并用 env 覆盖前两源 host（契约 §1）。
@@ -598,6 +603,7 @@ const FX_RETRY_BACKOFF_MS: u64 = 200;
 /// - `BUDDY_SWITCH_FX_API_BASE` 存在 → 第一源改为 `{base}/v6/latest/{base}`（保留第五轮兼容）；
 /// - `BUDDY_SWITCH_FX_BACKUP_BASE` 存在 → 第二源改为 `{base}/latest?from={base}`。
 /// 覆盖只改 URL，`source_id` 保持默认（成功时写入 `finance.fxSource`）。
+#[allow(clippy::doc_lazy_continuation)]
 fn build_fx_sources(base: &str) -> Vec<(String, String)> {
     let mut sources: Vec<(String, String)> =
         buddy_switch_core::modules::v4_policies::FX_SOURCE_SPECS

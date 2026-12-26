@@ -582,3 +582,183 @@ pub async fn api_agent_sessions_delete(Json(body): Json<Value>) -> Response {
         ),
     }
 }
+
+/// 跨会话正文搜索（只读 v1）：与桌面 `agent_sessions_search_content` 同 core 函数、同契约。
+pub async fn api_agent_sessions_search_content(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::search_content(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("搜索会话正文任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// B2：读取会话内联 / 本地图片（core 做路径安全校验，返回 dataUrl）。
+pub async fn api_agent_sessions_image(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::get_image(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("读取会话图片任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// B2：按字符 offset/limit 读取消息块全文。
+pub async fn api_agent_sessions_block_content(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::block_content(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("读取块内容任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// B2：后台构建 / 更新持久化全文索引，立即返回 syncing 状态。
+pub async fn api_agent_sessions_sync_index(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::sync_index(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("同步会话索引任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// B2：查询全文索引构建状态。
+pub async fn api_agent_sessions_index_status(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::index_status(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("查询索引状态任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// B2：清空全文索引。
+pub async fn api_agent_sessions_clear_index(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::clear_index(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("清空会话索引任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// B2：按 requestId 取消正在进行的正文搜索。
+pub async fn api_agent_sessions_cancel_content_search(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::cancel_content_search(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("取消搜索任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// B2：批量删除会话（逐条复用单删安全逻辑）。
+pub async fn api_agent_sessions_delete_many(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::delete_many(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("批量删除会话任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// B3：读取会话页设置（当前仅 preferredTerminal）。
+pub async fn api_agent_sessions_settings_get(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::settings_get(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("读取会话设置任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}
+
+/// B3：保存会话页设置（preferredTerminal；非法值由 core 以 saved:false 返回）。
+pub async fn api_agent_sessions_settings_save(Json(body): Json<Value>) -> Response {
+    let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || {
+        buddy_switch_core::modules::agent_sessions::settings_save(payload)
+    })
+    .await
+    {
+        Ok(Ok(value)) => json_ok(value),
+        Ok(Err(error)) => json_err_in("sessions", error, StatusCode::BAD_REQUEST),
+        Err(join_error) => json_err_in(
+            "sessions",
+            format!("保存会话设置任务执行失败: {join_error}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    }
+}

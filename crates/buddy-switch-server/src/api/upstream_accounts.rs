@@ -34,6 +34,10 @@ pub async fn api_upstream_manual_add(Json(body): Json<Value>) -> Response {
     let credential = body.get("credential").and_then(Value::as_str).unwrap_or("");
     let refresh_credential = body.get("refreshCredential").and_then(Value::as_str);
     let note = body.get("note").and_then(Value::as_str);
+    let weight = body
+        .get("weight")
+        .and_then(Value::as_u64)
+        .map(|value| value.min(u32::MAX as u64) as u32);
     match upstream_accounts::add(upstream_accounts::NewAccount {
         agent_id,
         scope,
@@ -41,6 +45,7 @@ pub async fn api_upstream_manual_add(Json(body): Json<Value>) -> Response {
         credential,
         refresh_credential,
         note,
+        weight,
     }) {
         Ok(value) => {
             // 写后立即对账上游 2API 端口（新增账号起端口）。
@@ -83,6 +88,66 @@ pub async fn api_upstream_account_set_disabled(Json(body): Json<Value>) -> Respo
             json_ok(value)
         }
         Err(error) => json_err_in("upstream", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/update-weight —— 更新一条账号的路由权重（weight 为 null / 缺省 = 清除）。
+pub async fn api_upstream_account_update_weight(Json(body): Json<Value>) -> Response {
+    let account_id = body.get("accountId").and_then(Value::as_str).unwrap_or("");
+    let weight = match body.get("weight") {
+        Some(Value::Null) | None => None,
+        Some(value) => value.as_u64().map(|w| w.min(u32::MAX as u64) as u32),
+    };
+    match upstream_accounts::update_weight(account_id, weight) {
+        Ok(value) => {
+            // 写后立即对账（权重变更只影响选号，仍按既有账号变更模式同步端口）。
+            crate::dedicated_port::sync_after_mutation();
+            json_ok(value)
+        }
+        Err(error) => json_err_in("upstream", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/update-weights —— 原子批量更新多条账号路由权重（weight 为 null / 缺省 = 清除）。
+///
+/// 与单条 `update-weight` 同口径；一次请求内全部校验通过才落盘，任一失败整体不改任何条目。
+pub async fn api_upstream_accounts_update_weights(Json(body): Json<Value>) -> Response {
+    let Some(updates_raw) = body.get("updates").and_then(Value::as_array) else {
+        return json_err_in("upstream", "updates 必须是数组".to_string(), StatusCode::BAD_REQUEST);
+    };
+    let mut updates: Vec<(String, Option<u32>)> = Vec::with_capacity(updates_raw.len());
+    for entry in updates_raw {
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            return json_err_in("upstream", "每条更新必须包含字符串 id".to_string(), StatusCode::BAD_REQUEST);
+        };
+        let weight = match entry.get("weight") {
+            Some(Value::Null) | None => None,
+            Some(value) => value.as_u64().map(|w| w.min(u32::MAX as u64) as u32),
+        };
+        updates.push((id.to_string(), weight));
+    }
+    match upstream_accounts::update_weights_batch(&updates) {
+        Ok(value) => {
+            // 写后立即对账（权重变更按既有账号变更模式同步端口）。
+            crate::dedicated_port::sync_after_mutation();
+            json_ok(value)
+        }
+        Err(error) => {
+            // 带 `[code]` 前缀的稳定码（upstream_weights_invalid / upstream_account_not_found /
+            // upstream_weights_duplicate）走精确码；其余回落域码。
+            if let Some((code, message)) =
+                buddy_switch_core::modules::providers::split_coded_error(&error)
+            {
+                crate::error_envelope::json_err_code(
+                    StatusCode::BAD_REQUEST,
+                    code.to_string(),
+                    message.to_string(),
+                )
+                .into_response()
+            } else {
+                json_err_in("upstream", error, StatusCode::BAD_REQUEST)
+            }
+        }
     }
 }
 
@@ -201,6 +266,7 @@ pub async fn api_upstream_device_poll(Json(body): Json<Value>) -> Response {
             credential: token.as_str(),
             refresh_credential: None,
             note: None,
+            weight: None,
         });
         if let Err(error) = add {
             return json_err_in("upstream", error, StatusCode::BAD_REQUEST);
@@ -264,6 +330,9 @@ pub async fn api_upstream_gateway_status(Json(body): Json<Value>) -> Response {
         "port": port,
         "addr": addr,
         "error": error,
+        "plannedEvidence": upstream_providers::planned_evidence(&meta.id),
+        "configEvidence": upstream_providers::config_evidence(&meta.id),
+        "alternative": upstream_providers::alternative_for(&meta.id),
         "baseUrl": adapter.as_ref().and_then(|a| a.base_url.clone()),
         "protocol": adapter.as_ref().map(|a| a.protocol.clone()),
         "models": adapter.map(|a| a.models).unwrap_or_default(),
@@ -273,4 +342,129 @@ pub async fn api_upstream_gateway_status(Json(body): Json<Value>) -> Response {
         "checkin": meta.checkin,
         "checkinStatus": meta.checkin_status,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// v18 · auth_center 跨 Agent 账号中心（HTTP 出口；薄包装直透 core
+// `buddy_switch_core::modules::auth_center`，Tauri 侧同契约命令见
+// `src-tauri/src/commands/upstream_accounts.rs`）。请求体保持扁平 camelCase。
+// ---------------------------------------------------------------------------
+
+/// POST /api/accounts/overview —— 账号总览（可选 agentId 过滤，只读）。
+pub async fn api_accounts_overview(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::accounts_overview(body) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/login/start —— 发起登录流。
+pub async fn api_accounts_login_start(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::login_start(body) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/login/poll —— 轮询登录流（写后对账端口）。
+pub async fn api_accounts_login_poll(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::login_poll(body) {
+        Ok(value) => {
+            crate::dedicated_port::sync_after_mutation();
+            json_ok(value)
+        }
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/login/submit —— 提交验证码 / 回调 URL（写后对账端口）。
+pub async fn api_accounts_login_submit(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::login_submit(body) {
+        Ok(value) => {
+            crate::dedicated_port::sync_after_mutation();
+            json_ok(value)
+        }
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/login/cancel —— 取消登录流。
+pub async fn api_accounts_login_cancel(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::login_cancel(body) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/collect —— 收集账号（写后对账端口）。
+pub async fn api_accounts_collect(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::collect(body) {
+        Ok(value) => {
+            crate::dedicated_port::sync_after_mutation();
+            json_ok(value)
+        }
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/set-default —— 设默认账号。
+pub async fn api_accounts_set_default(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::set_default(body) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/switch-app —— 切换接入应用（写后对账端口）。
+pub async fn api_accounts_switch_app(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::switch_app(body) {
+        Ok(value) => {
+            crate::dedicated_port::sync_after_mutation();
+            json_ok(value)
+        }
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/relogin —— 重新登录。
+pub async fn api_accounts_relogin(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::relogin(body) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/remove/preview —— 删除预览（只读）。
+pub async fn api_accounts_remove_preview(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::remove_preview(body) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/remove —— 删除账号（写后对账端口）。
+pub async fn api_accounts_remove(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::remove(body) {
+        Ok(value) => {
+            crate::dedicated_port::sync_after_mutation();
+            json_ok(value)
+        }
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/quota/refresh —— 刷新额度。
+pub async fn api_accounts_quota_refresh(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::quota_refresh(body) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// POST /api/upstream/accounts/terminal —— 打开终端。
+pub async fn api_accounts_open_terminal(Json(body): Json<Value>) -> Response {
+    match buddy_switch_core::modules::auth_center::open_terminal(body) {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err_in("accounts", error, StatusCode::BAD_REQUEST),
+    }
 }

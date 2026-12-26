@@ -45,8 +45,8 @@ use buddy_switch_core::modules::background::{TaskKind, TaskSpec, TASKS};
 use buddy_switch_core::modules::health_check;
 use buddy_switch_core::modules::product::Product;
 use buddy_switch_core::modules::{
-    account, auth_file, backup, config, gateway_ledger, process, region::Region, rotate,
-    runtime_log, schedule, scheduler, token_daily, trae, update,
+    account, auth_file, backup, config, gateway_ledger, process, providers_quota, region::Region,
+    rotate, runtime_log, schedule, scheduler, token_daily, trae, update,
 };
 
 fn default_port() -> u16 {
@@ -344,6 +344,15 @@ fn spawn_background_task(spec: TaskSpec) {
                         for region in Region::all() {
                             let _ = token_daily::record_gateway_today(region);
                         }
+                        // P5 `quota.warmupDaily` / `quota.checkin`：每日一次（按本地日幂等，
+                        // 已在 providers_quota_state.json 记过当日成功的跳过）；阻塞式 HTTP 放
+                        // spawn_blocking，避免占住 tokio 工作线程。
+                        let _ = tokio::task::spawn_blocking(|| {
+                            providers_quota::run_daily_due(
+                                buddy_switch_core::modules::config::now_ms(),
+                            )
+                        })
+                        .await;
                         tokio::time::sleep(std::time::Duration::from_millis(
                             GATEWAY_USAGE_RECORD_INTERVAL_MS,
                         ))
@@ -661,6 +670,9 @@ async fn serve(args: &[String]) {
 
     spawn_background_loops();
 
+    // R8 · 本机 CLI 配置后台自动同步调度（默认关闭；tick 内部先读开关，关闭则不读任何 CLI 文件）。
+    buddy_switch_core::modules::local_cli_sync::ensure_scheduler();
+
     // V17 · models.dev 启动级自动同步（后台 tokio::spawn、静默、绝不阻断 webui）。
     // 与桌面端同一 core helper（`usage_stats::models_dev_startup_sync`）；固定 force=false，
     // core 内部尊重 autoSyncEnabled=false 与 6h 新鲜窗口，显式关闭 / 新鲜时直接 skip 不触网。
@@ -681,6 +693,8 @@ async fn serve(args: &[String]) {
             Err(error) => runtime_log::error("models-dev-sync", error),
         }
     });
+    // P5 · models.dev KeepFresh 后台刷新（每小时 tick；6h 新鲜窗口 / 开关由 core 决策）。
+    buddy_switch_core::modules::usage_stats::spawn_models_dev_keepfresh();
 
     // P15 · 外部 Agent hook 接收端（与桌面宿主 `src-tauri/src/lib.rs` 同款）。
     // ★ 只绑 `127.0.0.1:57893`，**事件驱动**（不是周期任务 ⇒ 不进 `background.rs` 的注册表）。
@@ -688,7 +702,7 @@ async fn serve(args: &[String]) {
     //   而「客户端 hook 指向哪一个」由用户最后装的 hook 决定。
     tokio::spawn(async {
         if let Err(error) = buddy_switch_core::modules::agent_hook_rx::serve().await {
-            runtime_log::error("agent-hook", error.to_string());
+            runtime_log::error("agent-hook", &error);
         }
     });
 

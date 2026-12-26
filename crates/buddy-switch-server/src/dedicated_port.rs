@@ -26,26 +26,18 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use axum::body::Body;
 use axum::extract::State;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, oneshot};
-use futures_util::StreamExt;
 
 use buddy_switch_gateway::dedicated;
 use buddy_switch_gateway::unified::{UnifiedApiKeyRecord, UnifiedApiKeyStore, UnifiedGatewayConfig};
-use buddy_switch_core::modules::{
-    upstream_accounts, upstream_providers,
-    upstream_relay::{
-        anthropic_delta_text, classify_error, gemini_delta_text, non_api_reply_reason,
-        normalize_non_stream, openai_delta_text, plan_request, RelayProtocol,
-    },
-};
+use buddy_switch_core::modules::{upstream_accounts, upstream_providers};
 
 /// 单个供应商的运行时句柄。
 struct RunningPort {
@@ -109,7 +101,7 @@ pub fn sync_after_mutation() {
 
 /// 读 core 台账并对账：起停 / 重启 / 删除 / 端口变更。
 pub async fn sync_all() -> Result<(), String> {
-    let list = buddy_switch_core::modules::providers::list(json!({}))
+    let list = buddy_switch_core::modules::providers::list_with_secrets(json!({}))
         .unwrap_or_else(|_| json!({ "providers": [] }));
     let providers = list
         .get("providers")
@@ -378,6 +370,7 @@ fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({ "error": { "code": code, "message": message } }))).into_response()
 }
 
+#[allow(clippy::result_large_err)]
 fn authorize(headers: &HeaderMap, keys: &UnifiedApiKeyStore) -> Result<UnifiedApiKeyRecord, Response> {
     let token = bearer_token(headers).ok_or_else(|| {
         error_response(
@@ -411,7 +404,37 @@ async fn list_models(State(state): State<DedicatedState>, headers: HeaderMap) ->
     Json(json!({ "object": "list", "data": data })).into_response()
 }
 
-/// `POST /v1/chat/completions`：鉴权 → 模型校验 → 转发供应商上游。
+/// 薄壳专用：把端口启动时快照的供应商字段投影成 `ProviderRuntime`，交给
+/// `sources::provider::relay_runtime`（协议选择 / 映射 / SSE / usage 与统一入口同一实现）。
+fn provider_runtime_from_state(
+    state: &DedicatedState,
+) -> buddy_switch_core::modules::providers::ProviderRuntime {
+    buddy_switch_core::modules::providers::ProviderRuntime {
+        id: state.provider_id.clone(),
+        name: state.provider_id.clone(),
+        enabled: true,
+        base_url: state.base_url.clone(),
+        api_key: state.api_key.clone(),
+        api_format: "openai-chat".to_string(),
+        models: state.models.clone(),
+        models_url: None,
+        slots: Default::default(),
+        proxy_url: None,
+        model_proxies: None,
+        model_filters: None,
+        request_headers: None,
+        user_agent: None,
+        include_non_chat_models: false,
+        keys: Vec::new(),
+        routing: None,
+        ..Default::default()
+    }
+}
+
+/// `POST /v1/chat/completions`：鉴权 → 模型校验 → 统一管线闸 → `sources::provider` 薄壳。
+///
+/// 转发 / 映射 / SSE / usage 记账的唯一实现在 `buddy_switch_gateway::sources::provider`；
+/// 本函数只保留「独立端口鉴权 + 裸模型清单校验 + 既有错误码兼容」。
 async fn chat_completions(
     State(state): State<DedicatedState>,
     headers: HeaderMap,
@@ -423,11 +446,12 @@ async fn chat_completions(
     };
 
     let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let model = parsed.get("model").and_then(Value::as_str).unwrap_or("").trim();
+    let model = parsed.get("model").and_then(Value::as_str).unwrap_or("").trim().to_string();
     if model.is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "bad_request", "请求体缺少 model 字段");
     }
-    if !state.models.iter().any(|m| m == model) {
+    // 空模型表 ⇒ 直通（与上游端口 / 统一入口同口径：目录只是发现手段，不按目录存在性拒绝）。
+    if !state.models.is_empty() && !state.models.iter().any(|m| m == &model) {
         return error_response(
             StatusCode::NOT_FOUND,
             "model_not_found",
@@ -435,7 +459,7 @@ async fn chat_completions(
         );
     }
     // 统一 Key 自身的模型白名单（空 = 不限制）。
-    if !record.models.is_empty() && !record.models.iter().any(|m| m == model) {
+    if !record.models.is_empty() && !record.models.iter().any(|m| m == &model) {
         return error_response(
             StatusCode::FORBIDDEN,
             "forbidden",
@@ -443,9 +467,6 @@ async fn chat_completions(
         );
     }
 
-    // 三.2 统一 Key 本地配额/预算判定：与主统一网关共用同一份 `KeyUsageStore` 与
-    // `unified` 作用域（`KeyActor::check_quota_and_count` 原子「判定 + 记一次请求」，
-    // 口径与 `unified/routes.rs` 完全一致）。超限直接 429 + 稳定 code；无配额限制放行。
     let shared = state.shared.clone();
     let actor = buddy_switch_gateway::apikey::KeyActor::new(
         record.id.clone(),
@@ -453,168 +474,33 @@ async fn chat_completions(
         shared.key_usage.clone(),
         "unified",
     );
-    if let Some(message) =
-        actor.check_quota_and_count(buddy_switch_core::modules::config::now_ms())
-    {
-        return error_response(StatusCode::TOO_MANY_REQUESTS, "key.budget_exceeded", &message);
-    }
-    // USD 日/月预算水位（Key 记录上的 budgetUsdDaily/Monthly；只读判定。独立端口背后是
-    // 供应商自身上游 Key，美元成本回写扩展点见模块头注释；并发水位需 acquire/release，
-    // 此处不本地持有在途，故 max_concurrency 置 None）。
-    let budget_policy = buddy_switch_core::modules::pricing::BudgetPolicy {
-        daily_usd: record.budget_usd_daily,
-        monthly_usd: record.budget_usd_monthly,
-        max_concurrency: None,
-    };
-    if matches!(
-        shared.budget.check_scoped("unified", &record.id, &budget_policy),
-        buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(_)
-    ) {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "key.budget_exceeded",
-            "统一 Key 的日/月美元预算已超限",
-        );
-    }
-
-    let base = state.base_url.trim_end_matches('/');
-    let url = if base.ends_with("/v1") {
-        format!("{base}/chat/completions")
-    } else {
-        format!("{base}/v1/chat/completions")
-    };
-
-    let client = reqwest::Client::builder()
-        .redirect(buddy_switch_gateway::upstream_http::upstream_redirect_policy())
-        .build()
-        .unwrap_or_default();
-
-    let upstream = client
-        .post(&url)
-        .header(AUTHORIZATION, format!("Bearer {}", state.api_key))
-        .header(CONTENT_TYPE, "application/json")
-        .body(body.to_vec())
-        .send()
-        .await;
-
-    match upstream {
-        Ok(response) => {
-            let status = response.status();
-            let content_type = response.headers().get(CONTENT_TYPE).cloned();
-            let is_sse = content_type
-                .as_ref()
-                .and_then(|value| value.to_str().ok())
-                .map(|value| value.contains("text/event-stream"))
-                .unwrap_or(false);
-            if is_sse {
-                // 流式 SSE：边转发边维护末段 tail（不延迟透传、不整条缓冲），流末复用
-                // B1 公开的 `usage_breakdown_from_sse_tail` 解析 usage 并记账（token + USD），
-                // 不在本 crate 写本地 SSE 兜底解析。
-                let actor_sse = actor.clone();
-                let shared_sse = shared.clone();
-                let record_id_sse = record.id.clone();
-                let model_sse = model.to_string();
-                let now_ms = buddy_switch_core::modules::config::now_ms();
-                let upstream = Box::pin(response.bytes_stream());
-                let stream = futures_util::stream::unfold(
-                    SseForward {
-                        upstream,
-                        tail: String::new(),
-                        actor: actor_sse,
-                        shared: shared_sse,
-                        record_id: record_id_sse,
-                        model: model_sse,
-                        now_ms,
-                        finished: false,
-                    },
-                    |mut st| async move {
-                        match st.upstream.next().await {
-                            Some(Ok(bytes)) => {
-                                append_sse_tail(&mut st.tail, &String::from_utf8_lossy(&bytes));
-                                Some((Ok(bytes), st))
-                            }
-                            Some(Err(error)) => {
-                                // 上游报错：尽力按已累积 tail 记账一次，再把错误透传给客户端。
-                                if !st.finished {
-                                    st.finished = true;
-                                    record_sse_tail_usage(&st.actor, &st.tail, st.now_ms);
-                                }
-                                Some((Err(error), st))
-                            }
-                            None => {
-                                if !st.finished {
-                                    st.finished = true;
-                                    if let Some(usage) =
-                                        record_sse_tail_usage(&st.actor, &st.tail, st.now_ms)
-                                    {
-                                        let usd = st.shared.prices.cost_usd(
-                                            &st.model,
-                                            usage.prompt,
-                                            usage.completion,
-                                            usage.cached,
-                                        );
-                                        if usd > 0.0 {
-                                            st.shared
-                                                .budget_record_cost_scoped(&st.record_id, usd);
-                                        }
-                                    }
-                                }
-                                None
-                            }
-                        }
-                    },
-                );
-                let mut builder = Response::builder().status(status);
-                if let Some(content_type) = content_type {
-                    builder = builder.header(CONTENT_TYPE, content_type);
-                }
-                builder
-                    .body(Body::from_stream(stream))
-                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-            } else {
-                // 非流式 JSON：取完 body，解析 usage 记账（token + 与主网关同口径 USD），
-                // 再把原始字节原样回包（状态码 / Content-Type 保留）。
-                match response.bytes().await {
-                    Ok(bytes) => {
-                        if let Some(usage) = record_usage_to_actor(
-                            &actor,
-                            &bytes,
-                            buddy_switch_core::modules::config::now_ms(),
-                        ) {
-                            // USD 复用主统一网关同一热更新价格表（SharedPrices::cost_usd），
-                            // 不自造价格公式；计入 `unified:{id}` 日/月预算账。
-                            let usd = shared
-                                .prices
-                                .cost_usd(&model, usage.input, usage.output, usage.cached);
-                            if usd > 0.0 {
-                                shared.budget_record_cost_scoped(&record.id, usd);
-                            }
-                        }
-                        let mut builder = Response::builder().status(status);
-                        if let Some(content_type) = content_type {
-                            builder = builder.header(CONTENT_TYPE, content_type);
-                        }
-                        builder
-                            .body(Body::from(bytes))
-                            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-                    }
-                    Err(error) => error_response(
-                        StatusCode::BAD_GATEWAY,
-                        "upstream_error",
-                        &format!("读取供应商「{}」响应失败：{error}", state.provider_id),
-                    ),
-                }
-            }
+    // 统一闸（请求配额 + 日/月 USD 预算）；独立端口保留既有 `key.budget_exceeded` 码。
+    let _permit = match buddy_switch_gateway::sources::gate_before_request(&actor, &shared) {
+        Ok(permit) => permit,
+        Err(rejected) => {
+            return error_response(rejected.status, "key.budget_exceeded", &rejected.message);
         }
-        Err(error) => error_response(
-            StatusCode::BAD_GATEWAY,
-            "upstream_error",
-            &format!("转发到供应商「{}」失败：{error}", state.provider_id),
-        ),
+    };
+
+    let runtime = provider_runtime_from_state(&state);
+    match buddy_switch_gateway::sources::provider::relay_runtime(
+        &shared,
+        &runtime,
+        buddy_switch_gateway::sources::InboundProtocol::Chat,
+        &headers,
+        body,
+        &model,
+        &actor,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(error) => error_response(error.status, &error.code, &error.message),
     }
 }
 
-/// 非流式 JSON 响应解析出的 token 用量（OpenAI chat / Responses 同口径）。
+/// 测试专用：非流式 JSON 响应解析出的 token 用量（旧独立端口测试用，生产改用 sources::provider 统一管线）。
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct NonStreamUsage {
     input: u64,
@@ -622,8 +508,8 @@ struct NonStreamUsage {
     cached: u64,
 }
 
-/// 从非流式 JSON 响应体解析 usage；无 usage / 解析失败 / input+output 全 0 时返回 `None`
-/// （媒体生成、上游未回用量等场景绝不外推、不写 0 样本）。
+/// 测试专用：从非流式 JSON 响应体解析 usage；无 usage / 解析失败 / input+output 全 0 时返回 `None`。
+#[cfg(test)]
 fn parse_non_stream_usage(bytes: &[u8]) -> Option<NonStreamUsage> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let usage = value.get("usage")?;
@@ -654,8 +540,8 @@ fn parse_non_stream_usage(bytes: &[u8]) -> Option<NonStreamUsage> {
     })
 }
 
-/// 把解析出的 token 用量记入统一 Key 账本（`KeyActor::record_tokens` 内部判 0 跳过），
-/// 返回解析结果供调用方按同一价格表折算 USD；无 usage 返回 `None`。
+/// 测试专用：把解析出的 token 用量记入统一 Key 账本。
+#[cfg(test)]
 fn record_usage_to_actor(
     actor: &buddy_switch_gateway::apikey::KeyActor,
     bytes: &[u8],
@@ -669,12 +555,14 @@ fn record_usage_to_actor(
     Some(usage)
 }
 
-/// SSE tail 滚动缓冲上限：超过 128KB 时只保留末 64KB（与主网关 unified/routes.rs 同口径），
-/// 避免长流无限累积；usage 事件总在流末，保留末段足够解析。
+/// 测试专用：SSE tail 滚动缓冲上限（超 128KB 只保留末 64KB，与主网关同口径）。
+#[cfg(test)]
 const SSE_TAIL_MAX: usize = 128 * 1024;
+#[cfg(test)]
 const SSE_TAIL_KEEP: usize = 64 * 1024;
 
-/// 把一个 SSE chunk 追加进 tail，并在超限时按字符边界截断保留末段。
+/// 测试专用：把一个 SSE chunk 追加进 tail，超限时按字符边界截断保留末段。
+#[cfg(test)]
 fn append_sse_tail(tail: &mut String, chunk: &str) {
     tail.push_str(chunk);
     if tail.len() > SSE_TAIL_MAX {
@@ -686,8 +574,8 @@ fn append_sse_tail(tail: &mut String, chunk: &str) {
     }
 }
 
-/// 流末 SSE tail → 复用 B1 公开解析；total>0 时记 token，返回明细供调用方折 USD。
-/// 无 usage / 全 0（B1 返回 `None`）不入账；`KeyActor::record_tokens` 内部也判 0 跳过。
+/// 测试专用：流末 SSE tail → 复用公开解析；total>0 时记 token。
+#[cfg(test)]
 fn record_sse_tail_usage(
     actor: &buddy_switch_gateway::apikey::KeyActor,
     tail: &str,
@@ -698,20 +586,6 @@ fn record_sse_tail_usage(
         actor.record_tokens(usage.total, now_ms);
     }
     Some(usage)
-}
-
-/// SSE 转发流的 unfold 状态：上游字节流 + 滚动 tail + 记账上下文（均为 owned，可跨 await）。
-struct SseForward {
-    upstream: std::pin::Pin<
-        Box<dyn futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Send>,
-    >,
-    tail: String,
-    actor: buddy_switch_gateway::apikey::KeyActor,
-    shared: buddy_switch_gateway::unified::UnifiedGatewayState,
-    record_id: String,
-    model: String,
-    now_ms: i64,
-    finished: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -731,10 +605,15 @@ fn upstream_manager() -> &'static Mutex<HashMap<String, RunningPort>> {
 
 #[derive(Clone)]
 struct UpstreamState {
+    /// 统一网关命名空间 id（账号的 `scope`，如 `kimi-cn`）—— 决策台账用。
+    source_id: String,
     agent_id: String,
     account_id: String,
     adapter: upstream_providers::UpstreamAdapter,
     token: String,
+    /// 账号的 OAuth 秘密封装（JSON 文本，如 copilot 的 `{"domain":"ghe.example.com"}`）：
+    /// 由 `relay_fixed` 透传给 `AccountRuntime.secret_envelope`，供 GHES 域解析 token 端点。
+    secret_envelope: Option<String>,
     models: Vec<String>,
     keys: std::sync::Arc<UnifiedApiKeyStore>,
     shared: buddy_switch_gateway::unified::UnifiedGatewayState,
@@ -754,10 +633,17 @@ fn token_fingerprint(token: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// 读账本启用凭据，构造期望的上游监听清单；无固定上游 base 的 planned 客户端不起端口。
+/// 读账本启用凭据，构造期望的上游监听清单；无上游 base 的 planned / 未配置 config 客户端不起端口。
 fn desired_upstream() -> HashMap<String, UpstreamState> {
     let mut out = HashMap::new();
     let shared = crate::unified_gateway_host::shared_state();
+    // 账号运行时视图：作用域（`kimi-cn` 等，供薄壳查 `gateway_sources::resolve(source_id)`）+
+    // OAuth `secret_envelope`（copilot GHES 域等，传给 `relay_fixed` → `AccountRuntime`）。
+    let accounts: HashMap<String, upstream_accounts::AccountRuntime> =
+        upstream_accounts::runtime_accounts()
+            .into_iter()
+            .map(|account| (account.id.clone(), account))
+            .collect();
     for (account_id, agent_id, token) in upstream_accounts::list_enabled_credentials() {
         let Some(adapter) = upstream_providers::adapter_for(&agent_id) else {
             continue;
@@ -766,13 +652,30 @@ fn desired_upstream() -> HashMap<String, UpstreamState> {
             continue;
         }
         let models = adapter.models.clone();
+        let secret_envelope = accounts
+            .get(&account_id)
+            .and_then(|account| account.secret_envelope.clone());
+        let source_id = accounts
+            .get(&account_id)
+            .map(|account| account.scope.clone())
+            .filter(|scope| buddy_switch_core::modules::gateway_sources::resolve(scope).is_some())
+            .unwrap_or_else(|| {
+                // 兜底：该 agent 的第一个作用域（上游账号只属于本 agent 的账本作用域）。
+                upstream_providers::registry()
+                    .into_iter()
+                    .find(|meta| meta.id == agent_id)
+                    .and_then(|meta| meta.account_scopes.into_iter().next())
+                    .unwrap_or_default()
+            });
         out.insert(
             upstream_key(&agent_id, &account_id),
             UpstreamState {
+                source_id,
                 agent_id: agent_id.clone(),
                 account_id: account_id.clone(),
                 adapter,
                 token,
+                secret_envelope,
                 models,
                 keys: shared.keys.clone(),
                 shared: shared.clone(),
@@ -831,6 +734,7 @@ async fn start_upstream(state: UpstreamState, port: u16) -> Result<RunningPort, 
 }
 
 /// 对账上游账本监听：停掉已删除/停用账号的端口，为新启用账号起端口。
+#[allow(clippy::unnecessary_get_then_check)]
 async fn sync_upstream() -> Result<(), String> {
     let desired = desired_upstream();
     let mut map = upstream_manager().lock().await;
@@ -905,186 +809,10 @@ async fn upstream_models(State(state): State<UpstreamState>, headers: HeaderMap)
     Json(json!({ "object": "list", "data": data })).into_response()
 }
 
-/// 从一条上游 SSE 事件解析增量文本，组装成 OpenAI `chat.completion.chunk` 帧；无可转发文本返回 None。
-fn upstream_event_frame(
-    id: &str,
-    protocol: RelayProtocol,
-    event: &str,
-) -> Option<String> {
-    let data: String = event
-        .lines()
-        .filter(|line| line.trim_start().starts_with("data:"))
-        .map(|line| line.trim_start()[5..].trim().to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if data.is_empty() {
-        return None;
-    }
-    if data == "[DONE]" {
-        return Some("data: [DONE]\n\n".to_string());
-    }
-    let value: Value = serde_json::from_str(&data).ok()?;
-    let text = match protocol {
-        RelayProtocol::OpenAi => openai_delta_text(&value),
-        RelayProtocol::Anthropic => {
-            let event_type = event
-                .lines()
-                .find(|line| line.trim_start().starts_with("event:"))
-                .map(|line| line.trim_start()[6..].trim().to_string())
-                .unwrap_or_default();
-            anthropic_delta_text(&event_type, &value)
-        }
-        RelayProtocol::Gemini => gemini_delta_text(&value),
-        RelayProtocol::Mixed => None,
-    }?;
-    if text.is_empty() {
-        return None;
-    }
-    let chunk = json!({
-        "id": id,
-        "object": "chat.completion.chunk",
-        "choices": [{ "index": 0, "delta": { "content": text }, "finish_reason": null }],
-    });
-    Some(format!("data: {}\n\n", chunk.to_string()))
-}
-
-/// 上游 SSE 转发流状态：字节流 + 滚动事件缓冲 + 协议标识 + 流末标记。
-struct UpstreamSse {
-    upstream: std::pin::Pin<
-        Box<dyn futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Send>,
-    >,
-    buf: String,
-    id: String,
-    protocol: RelayProtocol,
-    done: bool,
-}
-
-async fn upstream_stream_response(
-    state: UpstreamState,
-    response: reqwest::Response,
-) -> Response {
-    let protocol = RelayProtocol::parse(&state.adapter.protocol);
-    let id = format!("upstream-{}-{}", state.agent_id, state.account_id);
-    let upstream = Box::pin(response.bytes_stream());
-
-    let stream = futures_util::stream::unfold(
-        UpstreamSse {
-            upstream,
-            buf: String::new(),
-            id,
-            protocol,
-            done: false,
-        },
-        |mut st| async move {
-            if st.done {
-                return None;
-            }
-            loop {
-                // 缓冲中已有完整事件则先取一帧，避免流结束时残留事件被丢弃。
-                let sep = if let Some(pos) = st.buf.find("\r\n\r\n") {
-                    Some(("\r\n\r\n", pos))
-                } else if let Some(pos) = st.buf.find("\n\n") {
-                    Some(("\n\n", pos))
-                } else {
-                    None
-                };
-                if let Some((sep, pos)) = sep {
-                    let event: String = st.buf[..pos].to_string();
-                    st.buf = st.buf[pos + sep.len()..].to_string();
-                    if let Some(frame) = upstream_event_frame(&st.id, st.protocol, &event) {
-                        return Some((Ok(axum::body::Bytes::from(frame)), st));
-                    }
-                    continue;
-                }
-                match st.upstream.next().await {
-                    Some(Ok(bytes)) => {
-                        st.buf.push_str(&String::from_utf8_lossy(&bytes));
-                    }
-                    Some(Err(error)) => {
-                        st.done = true;
-                        return Some((Err(error), st));
-                    }
-                    None => {
-                        st.done = true;
-                        return Some((
-                            Ok(axum::body::Bytes::from("data: [DONE]\n\n")),
-                            st,
-                        ));
-                    }
-                }
-            }
-        },
-    );
-
-    let mut builder = Response::builder().status(StatusCode::OK);
-    builder = builder.header(CONTENT_TYPE, "text/event-stream");
-    builder
-        .body(Body::from_stream(stream))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-}
-
-async fn upstream_non_stream_response(
-    state: UpstreamState,
-    response: reqwest::Response,
-    model: String,
-    actor: buddy_switch_gateway::apikey::KeyActor,
-    shared: buddy_switch_gateway::unified::UnifiedGatewayState,
-    record_id: String,
-) -> Response {
-    // 先在读取 body 前取出状态与内容类型：`response.bytes()` 会按值消费响应体。
-    let reply_status = response.status().as_u16();
-    let reply_ct = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let bytes = match response.bytes().await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return error_response(
-                StatusCode::BAD_GATEWAY,
-                "upstream_error",
-                &format!("读取上游响应失败：{error}"),
-            );
-        }
-    };
-    // 上游 2xx 若是网页登录页/挑战页/空体/非 JSON，按 502 失败，不透传成空答案。
-    let head = &bytes[..bytes.len().min(64)];
-    if let Some(reason) = non_api_reply_reason(reply_status, reply_ct.as_deref(), head) {
-        return error_response(StatusCode::BAD_GATEWAY, "upstream_error", reason);
-    }
-    let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    let completion = normalize_non_stream(RelayProtocol::parse(&state.adapter.protocol), &value);
-
-    if let Some(usage) = completion.usage {
-        let total = usage.prompt.saturating_add(usage.completion);
-        if total > 0 {
-            actor.record_tokens(total, buddy_switch_core::modules::config::now_ms());
-        }
-        let usd = shared.prices.cost_usd(&model, usage.prompt, usage.completion, usage.cached);
-        if usd > 0.0 {
-            shared.budget_record_cost_scoped(&record_id, usd);
-        }
-    }
-
-    let usage = completion.usage;
-    let out = json!({
-        "id": format!("upstream-{}-{}", state.agent_id, state.account_id),
-        "object": "chat.completion",
-        "choices": [{
-            "index": 0,
-            "message": { "role": "assistant", "content": completion.content },
-            "finish_reason": "stop",
-        }],
-        "usage": {
-            "prompt_tokens": usage.map(|u| u.prompt).unwrap_or(0),
-            "completion_tokens": usage.map(|u| u.completion).unwrap_or(0),
-            "total_tokens": usage.map(|u| u.prompt.saturating_add(u.completion)).unwrap_or(0),
-        },
-    });
-    (StatusCode::OK, Json(out)).into_response()
-}
-
+/// `POST /v1/chat/completions`：鉴权 → 模型校验 → 统一管线闸 → `sources::upstream::relay_fixed` 薄壳。
+///
+/// 固定账号（端口 = agent + account）、不选号 / 不冷却 / 不轮换；协议适配、SSE、usage 记账的唯一
+/// 实现在 `buddy_switch_gateway::sources::upstream`。本函数只保留鉴权、裸模型校验与旧错误码兼容。
 async fn upstream_chat(
     State(state): State<UpstreamState>,
     headers: HeaderMap,
@@ -1127,87 +855,44 @@ async fn upstream_chat(
         shared.key_usage.clone(),
         "unified",
     );
-    if let Some(message) =
-        actor.check_quota_and_count(buddy_switch_core::modules::config::now_ms())
+    let _permit = match buddy_switch_gateway::sources::gate_before_request(&actor, &shared) {
+        Ok(permit) => permit,
+        Err(rejected) => {
+            return error_response(rejected.status, "key.budget_exceeded", &rejected.message);
+        }
+    };
+
+    match buddy_switch_gateway::sources::upstream::relay_fixed(
+        &shared,
+        &state.source_id,
+        &state.agent_id,
+        &state.account_id,
+        &state.token,
+        state.secret_envelope.as_deref(),
+        &state.adapter,
+        buddy_switch_gateway::sources::InboundProtocol::Chat,
+        &headers,
+        body,
+        &model,
+        &actor,
+    )
+    .await
     {
-        return error_response(StatusCode::TOO_MANY_REQUESTS, "key.budget_exceeded", &message);
-    }
-    let budget_policy = buddy_switch_core::modules::pricing::BudgetPolicy {
-        daily_usd: record.budget_usd_daily,
-        monthly_usd: record.budget_usd_monthly,
-        max_concurrency: None,
-    };
-    if matches!(
-        shared.budget.check_scoped("unified", &record.id, &budget_policy),
-        buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(_)
-    ) {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "key.budget_exceeded",
-            "统一 Key 的日/月美元预算已超限",
-        );
-    }
-
-    let stream = parsed.get("stream").and_then(Value::as_bool).unwrap_or(false);
-    let relay = match plan_request(&state.adapter, &model, &parsed, stream) {
-        Ok(relay) => relay,
+        Ok(response) => response,
         Err(error) => {
-            return error_response(StatusCode::BAD_GATEWAY, "upstream_error", &error);
-        }
-    };
-
-    let token = state.token.clone();
-    let auth_value = match &state.adapter.auth_scheme {
-        Some(scheme) => format!("{scheme} {token}"),
-        None => token,
-    };
-    let mut request = reqwest::Client::builder()
-        .redirect(buddy_switch_gateway::upstream_http::upstream_redirect_policy())
-        .build()
-        .unwrap_or_default()
-        .post(&relay.url);
-    for (header, value) in &relay.headers {
-        request = request.header(header, value);
-    }
-    request = request.header(state.adapter.auth_header.clone(), auth_value);
-
-    let upstream = request.json(&relay.body).send().await;
-
-    match upstream {
-        Ok(response) => {
-            let status = response.status();
-            if status.is_client_error() || status.is_server_error() {
-                let (code, machine) = classify_error(status.as_u16());
-                let message = response.text().await.unwrap_or_default();
-                let message = if message.is_empty() {
-                    format!("上游返回 {status}")
-                } else {
-                    message
-                };
-                return error_response(
-                    StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
-                    machine,
-                    &message,
-                );
+            // 旧独立端口对外沿用既有的错误信封：上游 401/403 → 401 `auth`；
+            // 4xx 客户端错误保留原状态码；其余（5xx / 网络 / 候选耗尽）沿用 `upstream_error`。
+            if error.code == "upstream_account_unauthorized" {
+                return error_response(StatusCode::UNAUTHORIZED, "auth", &error.message);
             }
-            let content_type = response.headers().get(CONTENT_TYPE).cloned();
-            let is_sse = stream
-                || content_type
-                    .as_ref()
-                    .and_then(|value| value.to_str().ok())
-                    .map(|value| value.contains("text/event-stream"))
-                    .unwrap_or(false);
-            if is_sse {
-                upstream_stream_response(state, response).await
+            let code = if error.status.is_client_error() && error.status != StatusCode::TOO_MANY_REQUESTS
+            {
+                error.code.as_str()
             } else {
-                upstream_non_stream_response(state, response, model, actor, shared, record.id).await
-            }
+                "upstream_error"
+            };
+            error_response(error.status, code, &error.message)
         }
-        Err(error) => error_response(
-            StatusCode::BAD_GATEWAY,
-            "upstream_error",
-            &format!("转发到上游「{}」失败：{error}", state.agent_id),
-        ),
     }
 }
 
@@ -1254,6 +939,7 @@ mod tests {
     #[test]
     fn budget_policy_maps_record_usd_fields() {
         let policy = buddy_switch_core::modules::pricing::BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: Some(5.0),
             monthly_usd: Some(100.0),
             max_concurrency: None,
@@ -1485,8 +1171,7 @@ mod tests {
         let ns = buddy_switch_gateway::unified::known_ids()
             .first()
             .cloned()
-            .unwrap_or("wb")
-            .to_string();
+            .unwrap_or_else(|| "wb".to_string());
         let (record, plaintext) = keys_store
             .create_with_key(
                 "dp-test".to_string(),
@@ -1709,6 +1394,7 @@ data: [DONE]\n\n"
     /// 读回注入预算账本中 `unified:{key_id}` 的当日 USD 花费。
     fn budget_spent_today(fx: &DpFixture) -> f64 {
         let policy = buddy_switch_core::modules::pricing::BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: None,
             monthly_usd: None,
             max_concurrency: None,
@@ -1722,6 +1408,7 @@ data: [DONE]\n\n"
 
     /// ① 非流式 JSON：input 1M tokens × 覆盖 inputPer1M=2.5 → 2.5 USD 入预算账。
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn http_forward_v4_override_price_non_stream_records_usd() {
         let _env_lock = super::SERVER_TEST_HOME_LOCK
             .lock()
@@ -1746,6 +1433,7 @@ data: [DONE]\n\n"
 
     /// ② SSE 流末：同样按覆盖价入账（input 1M × 2.5）。
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn http_forward_v4_override_price_sse_records_usd_at_stream_end() {
         let _env_lock = super::SERVER_TEST_HOME_LOCK
             .lock()
@@ -1776,6 +1464,7 @@ data: [DONE]\n\n"
 
     /// ③ 未配置覆盖的未知模型：`cost_usd=0`，handler 不写预算账。
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn http_forward_unknown_model_records_zero_usd_no_budget() {
         let _env_lock = super::SERVER_TEST_HOME_LOCK
             .lock()
@@ -1807,6 +1496,7 @@ data: [DONE]\n\n"
 
     /// 凭据覆盖复用同一账号 id 时，对账按凭据指纹热重启端口（旧端口不再持旧 token）。
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn upstream_sync_restarts_port_when_token_fingerprint_changes() {
         let _env_lock = super::SERVER_TEST_HOME_LOCK
             .lock()
@@ -1834,6 +1524,7 @@ data: [DONE]\n\n"
             credential: "old-token",
             refresh_credential: None,
             note: None,
+            weight: None,
         })
         .expect("add ledger account");
         sync_upstream().await.expect("sync after add");
@@ -1861,6 +1552,7 @@ data: [DONE]\n\n"
             credential: "new-token-xyz",
             refresh_credential: None,
             note: None,
+            weight: None,
         })
         .expect("overwrite credential");
         sync_upstream().await.expect("sync after credential overwrite");
@@ -1873,5 +1565,81 @@ data: [DONE]\n\n"
             "重启后端口应持有新凭据指纹"
         );
         assert!(entry.shutdown.is_some(), "重启后端口应仍在运行");
+    }
+
+    /// 波次九：copilot 账号的 `secret_envelope`（GHES `domain`）须从 `runtime_accounts` 带进
+    /// `UpstreamState`，最终经 `relay_fixed` 落到 `AccountRuntime.secret_envelope`，让
+    /// `copilot_token_url_for_envelope` 解析到 GHES token 端点（而非 github.com）。
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn desired_upstream_carries_copilot_secret_envelope_for_ghes_domain() {
+        let _env_lock = super::SERVER_TEST_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "dp-copilot-ghes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create ghes fixture dir");
+        let prev = std::env::var(buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV).ok();
+        std::env::set_var(buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV, &dir);
+        let _guard = HomeEnvGuard { prev };
+
+        let envelope = r#"{"domain":"https://ghe.example.com"}"#;
+        let saved = upstream_accounts::add_authorized(upstream_accounts::AuthorizedAccountInput {
+            agent_id: "copilot",
+            scope: "copilot-cn",
+            name: "Copilot GHES",
+            credential_kind: "oauth",
+            secret_kind: "copilot-oauth",
+            credential: "gho_test_token",
+            refresh_credential: None,
+            secret_envelope: Some(envelope),
+            identity: None,
+            quota: None,
+            expires_at: None,
+            native_slot: None,
+            relogin_account_id: None,
+        })
+        .expect("add copilot ghes account");
+        let account_id = saved["id"].as_str().expect("account id").to_string();
+
+        let desired = desired_upstream();
+        let state = desired
+            .get(&upstream_key("copilot", &account_id))
+            .expect("copilot 账号应有专用端口状态");
+        assert_eq!(state.agent_id, "copilot");
+        assert_eq!(state.source_id, "copilot-cn");
+        assert_eq!(
+            state.secret_envelope.as_deref(),
+            Some(envelope),
+            "GHES domain envelope 必须从 runtime_accounts 带入 UpstreamState"
+        );
+        assert_eq!(state.token, "gho_test_token");
+
+        // 对照：无 envelope 的账号不伪造（这里同一账本再种一个无 envelope 的 kimi 账号）。
+        upstream_accounts::add(upstream_accounts::NewAccount {
+            agent_id: "kimi",
+            scope: "kimi-cn",
+            name: "Kimi Plain",
+            credential: "kimi-token",
+            refresh_credential: None,
+            note: None,
+            weight: None,
+        })
+        .expect("add plain kimi account");
+        let desired_after = desired_upstream();
+        let plain = desired_after
+            .values()
+            .find(|state| state.agent_id == "kimi")
+            .expect("kimi 账号应入 desired");
+        assert!(
+            plain.secret_envelope.is_none(),
+            "无 secret_envelope 的账号必须保持 None，不伪造"
+        );
     }
 }

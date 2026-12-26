@@ -1134,6 +1134,17 @@ pub async fn api_unified_gateway_logs() -> Response {
     json_ok(buddy_switch_gateway::unified::admin::logs_payload())
 }
 
+/// POST /api/unified-gateway/rests/clear —— 显式清除上游 / 供应商冷却错误（§5.4）。
+///
+/// 入参 `{ sourceId?, member? }`：只给 source 清整个来源，给 member 清单个成员，皆空清全部。
+pub async fn api_unified_gateway_clear_rests(Json(body): Json<Value>) -> Response {
+    let source = body.get("sourceId").and_then(Value::as_str);
+    let member = body.get("member").and_then(Value::as_str);
+    json_ok(buddy_switch_gateway::unified::admin::clear_rests_payload(
+        source, member,
+    ))
+}
+
 /// GET /api/unified-gateway/keys —— 统一密钥列表（**只出脱敏**）。
 pub async fn api_unified_gateway_list_keys() -> Response {
     json_ok(buddy_switch_gateway::unified::admin::keys_list_payload(
@@ -1188,9 +1199,49 @@ pub async fn api_unified_gateway_create_key(Json(body): Json<Value>) -> Response
                 .collect()
         })
         .unwrap_or_default();
+    // P5：模式化模型授权（`modelPatterns`，兼容 snake_case）与模型别名（`aliases`）。
+    let model_patterns: Vec<String> = body
+        .get("modelPatterns")
+        .or_else(|| body.get("model_patterns"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let model_aliases: std::collections::BTreeMap<String, String> = body
+        .get("aliases")
+        .and_then(Value::as_object)
+        .map(|object| {
+            object
+                .iter()
+                .filter_map(|(key, value)| value.as_str().map(|v| (key.clone(), v.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let budget_windows = match body
+        .get("budgetWindows")
+        .or_else(|| body.get("budget_windows"))
+        .cloned()
+    {
+        Some(value) if !value.is_null() => match serde_json::from_value(value) {
+            Ok(windows) => windows,
+            Err(error) => {
+                return json_err_in(
+                    "gateway",
+                    format!("预算窗口字段不合法: {error}"),
+                    StatusCode::BAD_REQUEST,
+                )
+            }
+        },
+        _ => Vec::new(),
+    };
     match crate::unified_gateway_host::shared_state()
         .keys
-        .create_with_binding(
+        .create_with_binding_ext(
             name,
             namespaces,
             biz_namespace,
@@ -1198,6 +1249,9 @@ pub async fn api_unified_gateway_create_key(Json(body): Json<Value>) -> Response
             client,
             model_plan,
             models,
+            model_patterns,
+            model_aliases,
+            budget_windows,
         ) {
         Ok((record, plaintext)) => {
             json_ok(json!({ "ok": true, "key": plaintext, "record": record.masked() }))
@@ -1292,10 +1346,38 @@ pub async fn api_unified_gateway_update_key_client(Json(body): Json<Value>) -> R
                 .collect()
         })
         .unwrap_or_default();
+    let model_patterns: Vec<String> = body
+        .get("modelPatterns")
+        .or_else(|| body.get("model_patterns"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let model_aliases: std::collections::BTreeMap<String, String> = body
+        .get("aliases")
+        .and_then(Value::as_object)
+        .map(|object| {
+            object
+                .iter()
+                .filter_map(|(key, value)| value.as_str().map(|v| (key.clone(), v.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
     match crate::unified_gateway_host::shared_state()
         .keys
-        .update_client_binding(id, client, model_plan, models)
-    {
+        .update_client_binding_ext(
+            id,
+            client,
+            model_plan,
+            models,
+            model_patterns,
+            model_aliases,
+        ) {
         Ok(()) => json_ok(json!({ "ok": true })),
         Err(error) => json_err_in("gateway", error, StatusCode::BAD_REQUEST),
     }
@@ -1629,8 +1711,18 @@ pub async fn api_gateway_providers_save(Json(body): Json<Value>) -> Response {
     let payload = body.get("payload").cloned().unwrap_or(Value::Null);
     let result = buddy_switch_core::modules::providers::save(payload);
     // A2：保存成功后热对账（端口变更 / 新增 / 启用 → 起停监听）；失败不影响保存响应。
-    if result.is_ok() {
+    if let Ok(value) = &result {
         crate::dedicated_port::sync_after_mutation();
+        // 低 9：供应商配置保存后强制失效该供应商的模型目录缓存，下次拉目录即重取。
+        if let Some(id) = value.get("id").and_then(Value::as_str) {
+            buddy_switch_gateway::sources::provider::invalidate_models_cache(Some(id));
+        }
+        // DP-S2 单开关：启用/停用供应商自动同步到统一网关 `namespaces`。
+        if let Some(id) = value.get("id").and_then(Value::as_str) {
+            let enabled = value.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            buddy_switch_gateway::unified::config::sync_provider_namespace_after_change(id, enabled)
+                .await;
+        }
     }
     match result {
         Ok(value) => json_ok(value),
@@ -1640,10 +1732,24 @@ pub async fn api_gateway_providers_save(Json(body): Json<Value>) -> Response {
 
 pub async fn api_gateway_providers_delete(Json(body): Json<Value>) -> Response {
     let payload = body.get("payload").cloned().unwrap_or(Value::Null);
+    let removed_id = payload
+        .get("provider")
+        .and_then(|provider| provider.get("id"))
+        .or_else(|| payload.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let result = buddy_switch_core::modules::providers::delete(payload);
     // A2：删除成功后热对账（移除该 provider 的独立监听）。
-    if result.is_ok() {
+    if let Ok(value) = &result {
         crate::dedicated_port::sync_after_mutation();
+        if value.get("ok").and_then(Value::as_bool).unwrap_or(false) && !removed_id.is_empty() {
+            buddy_switch_gateway::sources::provider::invalidate_models_cache(Some(&removed_id));
+            buddy_switch_gateway::unified::config::sync_provider_namespace_after_change(
+                &removed_id, false,
+            )
+            .await;
+        }
     }
     match result {
         Ok(value) => json_ok(value),
@@ -1653,7 +1759,16 @@ pub async fn api_gateway_providers_delete(Json(body): Json<Value>) -> Response {
 
 pub async fn api_gateway_providers_test(Json(body): Json<Value>) -> Response {
     let payload = body.get("payload").cloned().unwrap_or(Value::Null);
-    match buddy_switch_core::modules::providers::test(payload) {
+    let provider_id = payload
+        .get("provider")
+        .and_then(|provider| provider.get("id"))
+        .or_else(|| payload.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let result = buddy_switch_core::modules::providers::test(payload);
+    // 低 9：测试（可能带着新配置）结束后强制失效目录缓存。
+    buddy_switch_gateway::sources::provider::invalidate_models_cache(provider_id.as_deref());
+    match result {
         Ok(value) => json_ok(value),
         Err(error) => json_err_in("gateway", error, StatusCode::BAD_REQUEST),
     }
