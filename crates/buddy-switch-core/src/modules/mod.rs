@@ -65,6 +65,7 @@ pub mod jetbrains;
 pub mod memory;
 pub mod migrate;
 pub mod net;
+pub mod net_dump;
 pub mod oauth;
 pub mod official_usage;
 pub mod process;

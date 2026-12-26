@@ -578,6 +578,13 @@ async fn post_with_account_tenant_policy(
         code,
         reason,
     );
+    // issue #353：积分 / 用量查询成功此前不写运行日志，成功链路在日志里不可见。
+    if is_success(&response) {
+        crate::modules::runtime_log::info(
+            "credits",
+            format!("账号 {uid} 积分/用量查询成功（region={}）", region.as_str()),
+        );
+    }
     response
 }
 

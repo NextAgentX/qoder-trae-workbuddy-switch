@@ -9,6 +9,8 @@ use axum::response::Response;
 
 use buddy_switch_core::modules::product::scope_of_wb_region;
 use buddy_switch_core::modules::region::Region;
+use buddy_switch_core::modules::runtime_log;
+use serde_json::Value;
 
 use crate::logging::RequestMeta;
 use crate::outbound::PromptMode;
@@ -176,6 +178,10 @@ pub async fn chat_for_region(
     )
     .await;
 
+    // 降级重试前的首次失败尝试摘要（issue #353）：第二次 run() 覆盖第一次的换号链，
+    // 这里把第一次失败记下来，拼进最终请求日志的 attempts 链。
+    let mut prelude: Option<Value> = None;
+
     // 内容拦截自救：passthrough 模式下换中性提示词重试一次。
     // custom 模式不降级（用户已显式指定提示词，网关不应擅自替换）；
     // 已在降级期内也不重试（避免无意义的上游往返）。
@@ -188,6 +194,14 @@ pub async fn chat_for_region(
             && relay::should_degrade_retry(status, &failure.upstream_message, failure.sanitized)
             && relay::trip_degrade(&state).await
         {
+            prelude = Some(relay::degrade_prelude_attempt(failure));
+            runtime_log::warn(
+                "wb-chat",
+                format!(
+                    "首次尝试失败，触发降级提示词重试 account={} uid={} status={} reason={}",
+                    failure.account, failure.uid, status, failure.upstream_message
+                ),
+            );
             attempt = run(
                 &state,
                 region,
@@ -268,8 +282,8 @@ pub async fn chat_for_region(
                     credit: 0.0,
                     stream: wants_stream,
                     error: Some(error),
-                    // ★ 换号链（空 = 零换号）；成功请求也记。
-                    attempts: Vec::new(),
+                    // ★ 换号链（空 = 零换号）；成功请求也记。降级前的首次失败拼在最前。
+                    attempts: prelude.into_iter().collect(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
                 }
@@ -287,10 +301,13 @@ pub async fn chat_for_region(
             selection_reason,
         }) => {
             // ★ 换号链与选号原因带进日志：成功请求此前看不到「试了谁 / 为什么是它」。
-            let log_attempts: Vec<_> = attempts
+            let mut log_attempts: Vec<_> = attempts
                 .iter()
                 .map(crate::error::UpstreamAttempt::to_value)
                 .collect();
+            if let Some(prelude) = prelude {
+                log_attempts.insert(0, prelude);
+            }
             // ★ 降级后**实际使用的模型**：账本与日志都记它。
             //   记客户端请求的 origin 会让用量页的模型维度骗人 ——
             //   「claude 名下记着 glm 的消耗」是账本最不该犯的错。

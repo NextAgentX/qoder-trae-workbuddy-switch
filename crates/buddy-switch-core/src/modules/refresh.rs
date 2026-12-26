@@ -822,6 +822,18 @@ pub async fn refresh_account_token_for(
         let mut reconciled = reconciled;
         let on_disk = reconciled.clone();
         persist_refresh_result(region, &mut reconciled, &refresh_snapshot, &on_disk);
+        // issue #353：本机客户端代次回捕此前静默返回，运行日志看不到这条成功路径。
+        let reconciled_uid = reconciled
+            .get("uid")
+            .and_then(Value::as_str)
+            .unwrap_or("<no-uid>");
+        crate::modules::runtime_log::info(
+            "credential",
+            format!(
+                "账号 {reconciled_uid} 已从本机客户端回捕到更新一代凭据（region={}）",
+                region.as_str()
+            ),
+        );
         return reconciled;
     }
     // ★ issue #317：已被上游吊销、且仍持有同一枚作废 rt 的账号，在退避窗口内不再拿
@@ -1141,6 +1153,16 @@ pub async fn refresh_account_token_for(
     }
     // 凭据已恢复：清掉之前记的吊销退避。
     clear_revocation_backoff(region, &account);
+    // issue #353：刷新成功此前只落台账、不写运行日志，成功链路在运行日志里不可见。
+    if uid_owned != "<no-uid>" {
+        crate::modules::runtime_log::info(
+            "credential",
+            format!(
+                "账号 {uid_owned} 刷新凭据成功（region={}）",
+                region.as_str()
+            ),
+        );
+    }
     let on_disk = account.clone();
     persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
     // Windows 不执行 apiKeyHelper；当前 CLI 账号刷新后同步 settings env。

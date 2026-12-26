@@ -1232,10 +1232,37 @@ pub async fn http_request_with_proxy(
     /* ★ 未显式指定出口时使用 `direct_client()`：不读环境代理、不做“代理失败后直连”
     的隐式重试。显式代理失败也**绝不回落到直连** —— 否则同一账号的请求会在
     另一个公网出口再出现一次，正好破坏风控隔离。 */
+    // issue #354：诊断转储（开关关闭时 `capture` 为 no-op，不影响本链路）。
+    let dump_request = super::net_dump::DumpRequest {
+        method: method.to_string(),
+        url: url.to_string(),
+        headers: headers.cloned().unwrap_or_default(),
+        body: body.as_ref().map(Value::to_string).unwrap_or_default(),
+        source: "core-http",
+        trace: None,
+    };
     match sent {
         Ok(resp) => {
             let status = resp.status();
+            let resp_headers: HashMap<String, String> = resp
+                .headers()
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.as_str().to_string(),
+                        v.to_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect();
             let text = resp.text().await.unwrap_or_default();
+            super::net_dump::capture(
+                dump_request,
+                super::net_dump::DumpResponse {
+                    status: status.as_u16(),
+                    headers: resp_headers,
+                    body: Some(text.clone()),
+                },
+            );
             if status.is_success() {
                 serde_json::from_str(&text).unwrap_or(Value::Null)
             } else {
@@ -1247,7 +1274,17 @@ pub async fn http_request_with_proxy(
                 })
             }
         }
-        Err(e) => json!({"code": -1, "message": e.to_string()}),
+        Err(e) => {
+            super::net_dump::capture(
+                dump_request,
+                super::net_dump::DumpResponse {
+                    status: 0,
+                    headers: HashMap::new(),
+                    body: Some(e.to_string()),
+                },
+            );
+            json!({"code": -1, "message": e.to_string()})
+        }
     }
 }
 

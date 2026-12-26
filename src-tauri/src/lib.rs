@@ -780,6 +780,10 @@ pub fn run() {
             commands::runtime_logs,
             commands::clear_runtime_logs,
             commands::open_runtime_logs_dir,
+            // 诊断转储开关（issue #354）：状态 / 开关 / 打开目录。
+            commands::net_dump_status,
+            commands::net_dump_set_enabled,
+            commands::net_dump_open_dir,
             // 凭据健康台账（issue #259）：刷新成功 / 被吊销的聚合。
             commands::credential_health_summary,
             // 前端 invoke 计时超阈值时的诊断上报（issue #80：卡死类报障需要「哪个命令慢」）。
