@@ -237,6 +237,7 @@ mod tests {
     use super::*;
     use crate::modules::plugins::{PluginPermissions, PluginRuntimeKind};
 
+    #[allow(clippy::field_reassign_with_default)]
     fn manifest(endpoints: Vec<&str>, read_config: bool, write_config: bool) -> PluginManifest {
         let mut m = PluginManifest::default();
         m.id = "broker-test".into();

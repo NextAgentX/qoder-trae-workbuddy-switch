@@ -187,6 +187,19 @@ pub(crate) fn parse_sqlite_messages(
                                     part.get("input").or_else(|| part.get("arguments")),
                                 ));
                             }
+                            // 图片/文件分块（对齐 opencode_blocks.rs：file mime=image/* 的 data:/file://）。
+                            Some("file") | Some("image") => {
+                                blocks.extend(super::content::extract_content_images(&part));
+                            }
+                            // cc-switch model.rs::Step：step-start / step-finish 归一为 event{kind:"step"}。
+                            Some(ty @ ("step-start" | "step_finish" | "step-finish")) => {
+                                let phase = if ty.contains("start") { "start" } else { "finish" };
+                                blocks.push(json!({
+                                    "type": "event",
+                                    "kind": "step",
+                                    "phase": phase,
+                                }));
+                            }
                             _ => {}
                         }
                     }
@@ -203,6 +216,8 @@ pub(crate) fn parse_sqlite_messages(
                             blocks.push(b);
                         }
                     }
+                    // 兜底 content 数组里的图片/文件块。
+                    blocks.extend(super::content::extract_content_images(&Value::Array(parts.clone())));
                 }
                 Some(Value::String(text)) => {
                     if let Some(b) = text_block(text) {

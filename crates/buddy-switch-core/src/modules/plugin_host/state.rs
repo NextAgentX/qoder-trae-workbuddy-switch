@@ -249,6 +249,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn external_plugin_defaults_to_disabled_and_untrusted() {
         let mut manifest = PluginManifest::default();
         manifest.id = "external-x".into();
@@ -260,6 +261,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn builtin_defaults_to_enabled_and_trusted() {
         let mut manifest = PluginManifest::default();
         manifest.id = "builtin-x".into();
@@ -271,6 +273,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn state_override_disables_builtin() {
         let mut manifest = PluginManifest::default();
         manifest.id = "builtin-x".into();
@@ -280,6 +283,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn options_validation_checks_type_and_enum() {
         let mut manifest = PluginManifest::default();
         manifest.id = "mw-x".into();
@@ -306,6 +310,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn options_validation_enforces_bounds_required_and_nested() {
         let mut manifest = PluginManifest::default();
         manifest.id = "mw-nested".into();

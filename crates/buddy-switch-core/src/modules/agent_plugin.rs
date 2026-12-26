@@ -565,7 +565,7 @@ fn write_codex_plugin_enabled(id: &str, enabled: bool) -> Result<bool, String> {
             .map_err(|e| format!("解析 Codex config.toml 失败：{e}"))?
     };
     let before = codex_plugin_enabled_in_text(&doc.to_string(), id);
-    if doc.get("plugins").map(|item| item.is_table_like()).unwrap_or(false) == false {
+    if !doc.get("plugins").map(|item| item.is_table_like()).unwrap_or(false) {
         if doc.get("plugins").is_some() {
             return Err("Codex config.toml 的 plugins 不是表，无法修改".into());
         }
@@ -575,7 +575,7 @@ fn write_codex_plugin_enabled(id: &str, enabled: bool) -> Result<bool, String> {
         .get_mut("plugins")
         .and_then(|item| item.as_table_like_mut())
         .ok_or_else(|| "Codex config.toml 的 plugins 不是表".to_string())?;
-    if plugins.get(id).map(|item| item.is_table_like()).unwrap_or(false) == false {
+    if !plugins.get(id).map(|item| item.is_table_like()).unwrap_or(false) {
         if plugins.get(id).is_some() {
             return Err(format!("Codex config.toml 的 plugins.{id} 不是表，无法修改"));
         }
@@ -602,8 +602,8 @@ fn strip_ansi_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            if chars.peek() == Some(&'[') {
+        if c == '\u{1b}'
+            && chars.peek() == Some(&'[') {
                 chars.next();
                 for n in chars.by_ref() {
                     if n.is_ascii_alphabetic() {
@@ -612,7 +612,6 @@ fn strip_ansi_text(input: &str) -> String {
                 }
                 continue;
             }
-        }
         out.push(c);
     }
     out
@@ -1869,7 +1868,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            catalog_entry_installed_in(PluginApp::Agy, &agy_catalog, &[agy_installed.clone()]).as_deref(),
+            catalog_entry_installed_in(PluginApp::Agy, &agy_catalog, std::slice::from_ref(&agy_installed)).as_deref(),
             Some("demo")
         );
         assert_eq!(catalog_entry_installed_in(PluginApp::Agy, &agy_catalog, &[other_market]), None);

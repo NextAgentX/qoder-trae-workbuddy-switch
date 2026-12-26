@@ -390,6 +390,10 @@ pub(crate) fn parse_messages(path: &Path) -> Result<(Vec<Value>, Option<Value>),
                 ));
             }
         }
+        // cc-switch agy.rs::media_images：record.media[] 内联 base64 / data URL / 本地 uri。
+        if let Some(media) = record.get("media") {
+            blocks.extend(super::content::extract_media_images(media));
+        }
 
         if blocks.is_empty() {
             return;
@@ -536,6 +540,7 @@ mod tests {
         conn
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_summary(
         conn: &Connection,
         id: &str,

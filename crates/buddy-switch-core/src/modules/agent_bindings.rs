@@ -67,6 +67,14 @@ pub struct BindingRecord {
     /// platform 绑定写入的统一网关 base URL（含 `/v1`）。
     #[serde(default)]
     pub gateway_base_url: Option<String>,
+    /// 绑定来源标记：`manual`（用户在 UI 显式添加 / 编辑保存，apply 恒写此值）|
+    /// `auto`（旧自动默认 / 迁移标记，可被幂等清理）。
+    ///
+    /// 用 `Option` 而非带默认值的 `String`：旧台账记录没有该字段时反序列化为 `None`，
+    /// 清理函数据此区分「无标记的历史记录」（fail-safe 保留，仅命中旧 demo 种子指纹才清）
+    /// 与显式 `manual` / `auto`。`list` 出参对 `None` 统一回退为 `"manual"`。
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// 台账文件根结构。
@@ -150,6 +158,73 @@ fn remove_record_at(path: &Path, agent_id: &str) -> Result<bool, String> {
         save_ledger_at(path, &ledger)?;
     }
     Ok(removed)
+}
+
+// ---------------------------------------------------------------------------
+// 旧自动默认数据迁移 / 清理（幂等；绝不误删用户显式绑定）
+// ---------------------------------------------------------------------------
+
+/// 历史 demo 种子指纹（D5 之前 `src/lib/demo/providers-store.ts` 的
+/// `demoAgentBindingsPayload().bindings` 四条 seeded 绑定）。
+///
+/// 真实 core 台账历史上**没有**自动写绑定的路径（缺文件即空台账，apply 仅由显式命令触发）；
+/// 这些指纹仅用于识别「demo 种子曾被写入本机台账」这一理论上的旧自动默认来源。
+/// 清理必须同时满足：无 `origin` 显式标记（旧台账）且三元组与指纹逐字一致。
+const LEGACY_AUTO_SEED_FINGERPRINTS: &[(&str, &str, &str)] = &[
+    ("claude-code", "prov_demo_anthropic", "claude-sonnet-4-5"),
+    ("codex", "prov_demo_openai", "gpt-5"),
+    ("opencode", "prov_demo_deepseek", "deepseek-chat"),
+    ("dsh", "prov_demo_siliconflow", "deepseek-ai/DeepSeek-V3.2"),
+];
+
+/// 判定一条台账记录是否为「可确认的旧自动默认条目」。
+///
+/// 规则（fail-safe：证据不足一律保留）：
+/// 1. `origin == "auto"`：来源标记本身即权威证据（apply 显式保存恒写 `manual`），清理；
+/// 2. `origin == "manual"`：用户显式绑定，永不清理；
+/// 3. `origin == None`（旧台账无该字段）：仅当 `(agentId, providerId, model)` 与历史
+///    demo 种子指纹逐字一致时才清理；近似命中（同 agent/provider 但模型不同等）保留；
+/// 4. 其它未知 `origin` 值：前向兼容，保留并交由未来版本处理。
+fn is_confirmed_auto_default(record: &BindingRecord) -> bool {
+    match record.origin.as_deref() {
+        Some("auto") => true,
+        Some("manual") => false,
+        None => LEGACY_AUTO_SEED_FINGERPRINTS.iter().any(|(agent_id, provider_id, model)| {
+            record.agent_id == *agent_id
+                && record.provider_id == *provider_id
+                && record.model == *model
+        }),
+        Some(_) => false,
+    }
+}
+
+/// 对已加载台账执行一次幂等清理：移除确认的旧自动默认条目；有删除时原子落盘。
+/// 返回被移除的记录（供调用方日志 / 单测断言）。无删除时不写盘，保证重复调用幂等。
+fn cleanup_ledger_at(
+    path: &Path,
+    ledger: &mut Ledger,
+) -> Result<Vec<BindingRecord>, String> {
+    let removed: Vec<BindingRecord> = ledger
+        .bindings
+        .iter()
+        .filter(|record| is_confirmed_auto_default(record))
+        .cloned()
+        .collect();
+    if removed.is_empty() {
+        return Ok(Vec::new());
+    }
+    ledger
+        .bindings
+        .retain(|record| !is_confirmed_auto_default(record));
+    save_ledger_at(path, ledger)?;
+    Ok(removed)
+}
+
+/// 公开迁移入口：读真实台账 → 幂等清理 → 落盘。`list` 每次加载时也会内联执行一次。
+pub fn cleanup_legacy_auto_bindings() -> Result<Vec<BindingRecord>, String> {
+    let path = ledger_path();
+    let mut ledger = load_ledger_at(&path);
+    cleanup_ledger_at(&path, &mut ledger)
 }
 
 // ---------------------------------------------------------------------------
@@ -249,7 +324,7 @@ pub fn normalize_base_url(raw: &str) -> Result<(String, String), String> {
 /// 使台账展示的 providerName 对两种来源都能解析。
 /// 供应商模块异常时由调用方决定传播还是降级。
 fn fetch_providers() -> Result<Vec<Value>, String> {
-    match providers::list(json!({})) {
+    match providers::list_with_secrets(json!({})) {
         Ok(value) => {
             let mut out = Vec::new();
             for key in ["providers", "platformProviders"] {
@@ -488,8 +563,20 @@ fn drift_detail(report: &Value) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// `agent_bindings_list`：targets + 台账 bindings（补供应商名与实时状态）。
+///
+/// 每次 list 先对台账执行一次幂等的旧自动默认清理（见 [`cleanup_ledger_at`]），
+/// 清理结果落盘；清理失败不阻塞列表展示（仅 eprintln，沿用损坏兜底口径）。
 pub fn list(_payload: Value) -> Result<Value, String> {
-    let ledger = load_ledger_at(&ledger_path());
+    let path = ledger_path();
+    let mut ledger = load_ledger_at(&path);
+    if let Ok(removed) = cleanup_ledger_at(&path, &mut ledger) {
+        if !removed.is_empty() {
+            eprintln!(
+                "[agent_bindings] 已清理 {} 条旧自动默认绑定记录（origin=auto / 旧 demo 种子指纹）",
+                removed.len()
+            );
+        }
+    }
     // 供应商模块异常（如并行开发中骨架未就绪）不阻塞 targets / 台账展示。
     let providers = fetch_providers().unwrap_or_default();
 
@@ -510,6 +597,8 @@ pub fn list(_payload: Value) -> Result<Value, String> {
             "modelId": record.model_id,
             "keyId": record.key_id,
             "gatewayBaseUrl": record.gateway_base_url,
+            // 旧台账无 origin 字段时按显式 manual 回退展示（清理判定在内部 Option 上完成）。
+            "origin": record.origin.clone().unwrap_or_else(|| "manual".to_string()),
         }));
     }
 
@@ -690,6 +779,8 @@ fn apply_inner(payload: Value, ledger_path: &Path, deps: &BindingDeps) -> Result
         model_id: None,
         key_id: None,
         gateway_base_url: None,
+        // apply 只由用户显式「保存」触发：来源恒为 manual，旧 auto 清理不会误删。
+        origin: Some("manual".to_string()),
     };
     let saved = upsert_record_at(ledger_path, record)?;
 
@@ -844,6 +935,8 @@ fn apply_platform_binding(
         model_id: Some(model_id.clone()),
         key_id: key_id.clone(),
         gateway_base_url: Some(base_url.clone()),
+        // 平台绑定同样只由用户显式保存触发：来源恒为 manual。
+        origin: Some("manual".to_string()),
     };
     let saved = upsert_record_at(ledger_path, record)?;
 
@@ -1077,6 +1170,25 @@ mod tests {
             model_id: None,
             key_id: None,
             gateway_base_url: None,
+            origin: Some("manual".to_string()),
+        }
+    }
+
+    /// 构造一条旧台账记录（无 origin 字段，模拟 D5 之前落盘的数据）。
+    fn legacy_record(agent_id: &str, provider_id: &str, model: &str) -> BindingRecord {
+        BindingRecord {
+            agent_id: agent_id.to_string(),
+            provider_id: provider_id.to_string(),
+            provider_name: provider_id.to_string(),
+            model: model.to_string(),
+            applied_at: 1_700_000_000_000,
+            status: "applied".to_string(),
+            kind: Some("api".to_string()),
+            namespace: None,
+            model_id: None,
+            key_id: None,
+            gateway_base_url: None,
+            origin: None,
         }
     }
 
@@ -1211,6 +1323,137 @@ mod tests {
         assert_eq!(value["providerName"], "DeepSeek");
         assert_eq!(value["appliedAt"], 1_700_000_000_000_i64);
         assert_eq!(value["status"], "applied");
+        assert_eq!(value["origin"], "manual");
+    }
+
+    // ---- 旧自动默认数据迁移 / 清理（D5） ----------------------------------
+
+    #[test]
+    fn cleanup_removes_marked_auto_keeps_manual_and_unknown_origin() {
+        let dir = temp_dir("cleanup-marker");
+        let path = dir.join(LEDGER_FILE);
+        let mut ledger = Ledger::default();
+        let mut auto = sample_record("a1", "m");
+        auto.origin = Some("auto".to_string());
+        let manual = sample_record("a2", "m");
+        let mut unknown = sample_record("a3", "m");
+        unknown.origin = Some("future".to_string());
+        ledger.bindings = vec![auto, manual, unknown];
+        save_ledger_at(&path, &ledger).unwrap();
+
+        let mut loaded = load_ledger_at(&path);
+        let removed = cleanup_ledger_at(&path, &mut loaded).unwrap();
+        assert_eq!(removed.len(), 1, "origin=auto 必须被清理");
+        assert_eq!(removed[0].agent_id, "a1");
+
+        let after = load_ledger_at(&path);
+        assert_eq!(after.bindings.len(), 2);
+        assert!(after.bindings.iter().any(|r| r.agent_id == "a2"), "manual 必须保留");
+        assert!(after.bindings.iter().any(|r| r.agent_id == "a3"), "未知 origin fail-safe 保留");
+    }
+
+    #[test]
+    fn cleanup_removes_legacy_demo_seed_fingerprint_without_origin() {
+        let dir = temp_dir("cleanup-legacy");
+        let path = dir.join(LEDGER_FILE);
+        let ledger = Ledger {
+            bindings: vec![
+                legacy_record("claude-code", "prov_demo_anthropic", "claude-sonnet-4-5"),
+                legacy_record("codex", "prov_demo_openai", "gpt-5"),
+                legacy_record("opencode", "prov_demo_deepseek", "deepseek-chat"),
+                legacy_record("dsh", "prov_demo_siliconflow", "deepseek-ai/DeepSeek-V3.2"),
+            ],
+            ..Ledger::default()
+        };
+        save_ledger_at(&path, &ledger).unwrap();
+
+        let mut loaded = load_ledger_at(&path);
+        let removed = cleanup_ledger_at(&path, &mut loaded).unwrap();
+        assert_eq!(removed.len(), 4, "四条旧 demo 种子指纹应全部识别");
+        assert!(load_ledger_at(&path).bindings.is_empty());
+    }
+
+    #[test]
+    fn cleanup_keeps_near_miss_legacy_and_explicit_manual_fingerprint() {
+        let dir = temp_dir("cleanup-keep");
+        let path = dir.join(LEDGER_FILE);
+        let mut ledger = Ledger::default();
+        // 同 agent/provider 但模型不同：证据不足，保留。
+        ledger.bindings.push(legacy_record(
+            "claude-code",
+            "prov_demo_anthropic",
+            "claude-opus-4-6",
+        ));
+        // 完全命中指纹但显式 manual：用户显式绑定，绝不误删。
+        let mut explicit = legacy_record("codex", "prov_demo_openai", "gpt-5");
+        explicit.origin = Some("manual".to_string());
+        ledger.bindings.push(explicit);
+        // 无 origin 且非指纹的普通旧记录：fail-safe 保留。
+        ledger.bindings.push(legacy_record("kimi", "p1", "kimi-model"));
+        save_ledger_at(&path, &ledger).unwrap();
+
+        let mut loaded = load_ledger_at(&path);
+        let removed = cleanup_ledger_at(&path, &mut loaded).unwrap();
+        assert!(removed.is_empty(), "近似命中 / 显式 manual / 普通旧记录都不得清理");
+        assert_eq!(load_ledger_at(&path).bindings.len(), 3);
+    }
+
+    #[test]
+    fn cleanup_is_idempotent_and_does_not_rewrite_when_nothing_removed() {
+        let dir = temp_dir("cleanup-idem");
+        let path = dir.join(LEDGER_FILE);
+        let mut ledger = Ledger::default();
+        let mut auto = sample_record("a1", "m");
+        auto.origin = Some("auto".to_string());
+        ledger.bindings = vec![auto, sample_record("a2", "m")];
+        save_ledger_at(&path, &ledger).unwrap();
+
+        let mut first = load_ledger_at(&path);
+        let removed = cleanup_ledger_at(&path, &mut first).unwrap();
+        assert_eq!(removed.len(), 1);
+        let text_after_first = fs::read_to_string(&path).unwrap();
+
+        // 第二次清理：无删除、不写盘，内容逐字不变。
+        let mut second = load_ledger_at(&path);
+        let removed_again = cleanup_ledger_at(&path, &mut second).unwrap();
+        assert!(removed_again.is_empty());
+        let text_after_second = fs::read_to_string(&path).unwrap();
+        assert_eq!(text_after_first, text_after_second);
+        assert_eq!(load_ledger_at(&path).bindings.len(), 1);
+    }
+
+    #[test]
+    fn apply_writes_manual_origin() {
+        let dir = temp_dir("apply-origin");
+        let path = dir.join(LEDGER_FILE);
+        let deps = BindingDeps {
+            fetch_providers: Box::new(|| {
+                Ok(vec![json!({
+                    "id": "p1",
+                    "name": "DeepSeek",
+                    "baseUrl": "https://api.deepseek.com/v1",
+                    "apiKey": "sk-test",
+                    "apiFormat": "openai-chat",
+                    "models": ["m1"],
+                })])
+            }),
+            ..test_deps()
+        };
+
+        apply_inner(
+            json!({ "agentId": "claude-code", "providerId": "p1", "model": "m1" }),
+            &path,
+            &deps,
+        )
+        .expect("显式保存应成功");
+
+        let ledger = load_ledger_at(&path);
+        assert_eq!(ledger.bindings.len(), 1);
+        assert_eq!(
+            ledger.bindings[0].origin.as_deref(),
+            Some("manual"),
+            "apply 显式保存必须写 manual"
+        );
     }
 
     #[test]
@@ -1355,6 +1598,7 @@ mod tests {
         assert_eq!(record.model_id.as_deref(), Some("wb-cn/deepseek-x"));
         assert_eq!(record.key_id.as_deref(), Some("key-1"));
         assert_eq!(record.gateway_base_url.as_deref(), Some("http://127.0.0.1:57892/v1"));
+        assert_eq!(record.origin.as_deref(), Some("manual"), "平台绑定显式保存也必须写 manual");
 
         // 返回体带 platform 字段。
         assert_eq!(result["binding"]["kind"], "platform");

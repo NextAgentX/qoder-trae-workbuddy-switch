@@ -517,11 +517,10 @@ fn project_skill(src: &Path, dst: &Path, method: &str) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录 {} 失败：{e}", parent.display()))?;
     }
     remove_path(dst)?;
-    if method == "symlink" {
-        if symlink_dir(src, dst).is_ok() {
+    if method == "symlink"
+        && symlink_dir(src, dst).is_ok() {
             return Ok(());
         }
-    }
     copy_dir_all(src, dst)
 }
 
@@ -639,12 +638,11 @@ fn slugify_dir(name: &str) -> String {
         if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
             last_dash = false;
-        } else if ch == '-' || ch == '_' || ch == '.' || ch.is_whitespace() || !ch.is_ascii() {
-            if !last_dash && !out.is_empty() {
+        } else if (ch == '-' || ch == '_' || ch == '.' || ch.is_whitespace() || !ch.is_ascii())
+            && !last_dash && !out.is_empty() {
                 out.push('-');
                 last_dash = true;
             }
-        }
     }
     let trimmed = out.trim_matches('-').to_string();
     if trimmed.is_empty() {
@@ -2189,6 +2187,7 @@ pub fn import_unmanaged(imports: Vec<ImportSkillSelection>) -> Result<Vec<AgentS
 // skills.sh 搜索
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::manual_clamp)]
 pub async fn search_skills_sh(query: &str, limit: usize, offset: usize) -> Result<SkillsShSearchResult, String> {
     let client = http_client()?;
     let resp = client
@@ -2380,6 +2379,7 @@ impl RepoTokenStore {
 
     /// 下载时用：这台主机的令牌，没设置就是 `None`。
     /// 清单读不出来只当没有令牌（公开仓库不能因它失败）；钥匙串里找不到则返回 `None`。
+    #[allow(clippy::manual_unwrap_or_default)]
     fn get(&self, host: &str) -> Option<String> {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut index = self.read_index().ok()?;

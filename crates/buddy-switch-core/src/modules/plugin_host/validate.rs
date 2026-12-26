@@ -360,6 +360,7 @@ mod tests {
     use super::*;
     use crate::modules::plugins::{OnError, PluginKind, PluginManifest, PluginRuntimeKind};
 
+    #[allow(clippy::field_reassign_with_default)]
     fn middleware_manifest() -> PluginManifest {
         let mut m = PluginManifest::default();
         m.schema_version = Some(2);

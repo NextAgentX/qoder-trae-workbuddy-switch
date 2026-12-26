@@ -3,8 +3,15 @@
 //! ## 范围
 //!
 //! - 渠道：通用 Webhook、飞书、钉钉、企业微信、Telegram、ntfy；
-//! - 事件：定时任务结果（`schedule_result`）、凭据失效告警（`credential_alert`）；
+//! - 事件：定时任务结果（`schedule_result`）、凭据失效告警（`credential_alert`）、
+//!   供应商额度告警（`quota_alert`，由 `providers_quota.rs` 在 `quota.alerts[]` 阈值触发时派发）；
 //! - 配置落盘 `<store_dir>/notify.json`，投递历史追加到 `<store_dir>/notify_log.jsonl`。
+//!
+//! ## 定向渠道（`alert.channel`）
+//!
+//! 供应商额度告警的 `alert.channel` 可以指向某个通知渠道：见 [`select_channels_for_target`]（纯函数）——
+//! 命中启用渠道的 `name` / `kind`（如 `feishu`）/ `id`（忽略大小写与首尾空白）则只发那些渠道；
+//! 缺省 / `inapp` / 未匹配一律回落**全部启用渠道**（未匹配不静默丢通知）。
 //!
 //! ## 红线
 //!
@@ -13,6 +20,8 @@
 //! - 出站请求仅 POST，10s 超时；错误信息截断，避免把响应体整段回显到 UI / 日志。
 //!
 //! 本模块只做配置校验、请求构造、发送与记录；调度 / 凭据台账在各自的调用点接入。
+//! 供应商额度告警由 `providers_quota.rs` 在 `quota.alerts[]` 阈值触发时经
+//! [`dispatch_event_targeted`] / [`spawn_async_event_targeted`]（事件 [`EVENT_QUOTA_ALERT`]）接入。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -30,6 +39,8 @@ use super::state_store;
 
 pub const EVENT_SCHEDULE_RESULT: &str = "schedule_result";
 pub const EVENT_CREDENTIAL_ALERT: &str = "credential_alert";
+/// 供应商额度告警（`quota.alerts[]` 阈值触发；派发点：`providers_quota.rs`）。
+pub const EVENT_QUOTA_ALERT: &str = "quota_alert";
 pub const EVENT_TEST: &str = "test";
 
 const MAX_CHANNELS: usize = 50;
@@ -94,6 +105,9 @@ pub struct NotifyEvents {
     pub schedule_result: bool,
     #[serde(default = "default_true")]
     pub credential_alert: bool,
+    /// 供应商额度告警（JSON `quotaAlert`）；缺省 `true`（旧 `notify.json` 无该字段时按开启处理）。
+    #[serde(default = "default_true")]
+    pub quota_alert: bool,
 }
 
 impl Default for NotifyEvents {
@@ -101,6 +115,7 @@ impl Default for NotifyEvents {
         Self {
             schedule_result: true,
             credential_alert: true,
+            quota_alert: true,
         }
     }
 }
@@ -142,9 +157,49 @@ impl NotifyConfig {
         match event {
             EVENT_SCHEDULE_RESULT => self.events.schedule_result,
             EVENT_CREDENTIAL_ALERT => self.events.credential_alert,
+            EVENT_QUOTA_ALERT => self.events.quota_alert,
             EVENT_TEST => true,
             _ => false,
         }
+    }
+}
+
+/// 按 `alert.channel` 目标选择本次通知渠道（**纯函数**，可单测）。
+///
+/// - `target` 为 `None` / 空白 / `"inapp"`（`evaluate_alerts` 的缺省占位 = 未指定具体渠道）
+///   ⇒ 返回**全部启用渠道**；
+/// - 否则在启用渠道里按 `id` / `name` / `kind`（`feishu`、`dingtalk` …）忽略大小写与首尾空白精确匹配，
+///   命中 ⇒ 只返回命中的那些渠道；
+/// - 未命中（或只命中了已停用渠道）⇒ 回落**全部启用渠道**（未匹配不静默丢通知）。
+///
+/// 停用渠道永远不出现在返回值里。
+pub fn select_channels_for_target(config: &NotifyConfig, target: Option<&str>) -> Vec<NotifyChannel> {
+    let enabled: Vec<NotifyChannel> = config
+        .channels
+        .iter()
+        .filter(|channel| channel.enabled)
+        .cloned()
+        .collect();
+    let Some(needle) = target.map(str::trim).filter(|value| !value.is_empty()) else {
+        return enabled;
+    };
+    let needle = needle.to_ascii_lowercase();
+    if needle == "inapp" || needle == "*" || needle == "all" {
+        return enabled;
+    }
+    let matched: Vec<NotifyChannel> = enabled
+        .iter()
+        .filter(|channel| {
+            channel.id.trim().to_ascii_lowercase() == needle
+                || channel.name.trim().to_ascii_lowercase() == needle
+                || channel.kind.as_str() == needle
+        })
+        .cloned()
+        .collect();
+    if matched.is_empty() {
+        enabled
+    } else {
+        matched
     }
 }
 
@@ -590,6 +645,17 @@ async fn dispatch_with_config(
         .filter(|channel| channel.enabled)
         .cloned()
         .collect();
+    dispatch_with_channels(channels, event, title, body, fields).await
+}
+
+/// 向**给定渠道列表**派发（调用方已完成总开关 / 事件开关 / 渠道筛选）；空列表 ⇒ skipped。
+async fn dispatch_with_channels(
+    channels: Vec<NotifyChannel>,
+    event: &str,
+    title: &str,
+    body: &str,
+    fields: Value,
+) -> NotifyDispatchOutcome {
     let at = now_ms();
     let log_id = uuid::Uuid::new_v4().to_string();
     if channels.is_empty() {
@@ -687,6 +753,48 @@ pub async fn dispatch_event(
     dispatch_with_config(&config, event, title, body, fields).await
 }
 
+/// 按 `target`（`alert.channel`）定向发送一条事件通知：闸门与 [`dispatch_event`] 相同
+/// （总开关 / 事件开关 / 是否有启用渠道，任一关闭 ⇒ `skipped=true` + 0 出站），
+/// 渠道选择走 [`select_channels_for_target`]（未指定 / `inapp` / 未匹配 ⇒ 全部启用渠道）。
+pub async fn dispatch_event_targeted(
+    event: &str,
+    target: Option<&str>,
+    title: &str,
+    body: &str,
+    fields: Value,
+) -> NotifyDispatchOutcome {
+    let config = load_notify_config();
+    if !config.enabled {
+        return NotifyDispatchOutcome {
+            ok: true,
+            skipped: Some(true),
+            reason: Some("disabled".to_string()),
+            log_id: String::new(),
+            results: Vec::new(),
+        };
+    }
+    if !config.event_enabled(event) {
+        return NotifyDispatchOutcome {
+            ok: true,
+            skipped: Some(true),
+            reason: Some("event_disabled".to_string()),
+            log_id: String::new(),
+            results: Vec::new(),
+        };
+    }
+    if !config.has_enabled_channel() {
+        return NotifyDispatchOutcome {
+            ok: true,
+            skipped: Some(true),
+            reason: Some("no_channels".to_string()),
+            log_id: String::new(),
+            results: Vec::new(),
+        };
+    }
+    let channels = select_channels_for_target(&config, target);
+    dispatch_with_channels(channels, event, title, body, fields).await
+}
+
 /// 发送一条测试通知到单个渠道（不要求已保存配置），并写入投递记录。
 pub async fn send_test_channel(mut channel: NotifyChannel) -> Result<NotifyDispatchOutcome, String> {
     channel.name = channel.name.trim().to_string();
@@ -750,6 +858,42 @@ pub fn spawn_async_event(event: &'static str, title: String, body: String, field
     });
 }
 
+/// 同步调用方用的**定向**异步派发（按 `alert.channel` 目标选渠道，见 [`select_channels_for_target`]）。
+///
+/// 返回 `None` = 已交给 tokio 任务派发（结果写 `notify_log.jsonl`）；返回 `Some(reason)` =
+/// **0 出站跳过**，原因：`"disabled"`（通知总开关关闭）/ `"event_disabled"`（该事件开关关闭）/
+/// `"no_channels"`（没有启用的渠道）/ `"no_runtime"`（当前不在 tokio 运行时内）。
+/// 调用方据此决定是否把告警记成「已通知」（跳过的不得记为已通知）。
+pub fn spawn_async_event_targeted(
+    event: &'static str,
+    target: Option<&str>,
+    title: String,
+    body: String,
+    fields: Value,
+) -> Option<&'static str> {
+    let config = load_notify_config();
+    if !config.enabled {
+        return Some("disabled");
+    }
+    if !config.event_enabled(event) {
+        return Some("event_disabled");
+    }
+    if !config.has_enabled_channel() {
+        return Some("no_channels");
+    }
+    let channels = select_channels_for_target(&config, target);
+    if channels.is_empty() {
+        return Some("no_channels");
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return Some("no_runtime");
+    };
+    handle.spawn(async move {
+        let _ = dispatch_with_channels(channels, event, &title, &body, fields).await;
+    });
+    None
+}
+
 fn schedule_task_label(task: &str) -> &str {
     match task {
         "checkin" => "WorkBuddy 签到",
@@ -778,11 +922,10 @@ fn result_has_failure(value: &Value) -> bool {
                     _ => true,
                 };
             }
-            if matches!(key.as_str(), "failed" | "failures" | "failCount") {
-                if child.as_u64().is_some_and(|count| count > 0) {
+            if matches!(key.as_str(), "failed" | "failures" | "failCount")
+                && child.as_u64().is_some_and(|count| count > 0) {
                     return true;
                 }
-            }
             result_has_failure(child)
         }),
         Value::Array(items) => items.iter().any(result_has_failure),
@@ -1165,13 +1308,140 @@ mod tests {
             events: NotifyEvents {
                 schedule_result: false,
                 credential_alert: true,
+                quota_alert: false,
             },
             channels: vec![channel(NotifyKind::Generic, "https://example.com/hook")],
             ..NotifyConfig::default()
         };
         assert!(!config.event_enabled(EVENT_SCHEDULE_RESULT));
         assert!(config.event_enabled(EVENT_CREDENTIAL_ALERT));
+        assert!(!config.event_enabled(EVENT_QUOTA_ALERT));
         assert!(config.event_enabled(EVENT_TEST));
         assert!(!config.event_enabled("unknown"));
+
+        // 默认：三个真实事件开关全开（quota_alert 新增后缺省 true）。
+        let defaults = NotifyEvents::default();
+        assert!(defaults.schedule_result && defaults.credential_alert && defaults.quota_alert);
+        assert!(NotifyConfig::default().event_enabled(EVENT_QUOTA_ALERT));
+    }
+
+    #[test]
+    fn quota_alert_event_defaults_true_for_legacy_config_json() {
+        // 旧版 notify.json（没有 quotaAlert 字段）⇒ 反序列化后按 true 处理。
+        let legacy: NotifyConfig =
+            serde_json::from_value(json!({"version": 1, "enabled": true})).expect("旧配置可读");
+        assert!(legacy.events.quota_alert, "缺省 quotaAlert 必须为 true");
+        assert!(legacy.event_enabled(EVENT_QUOTA_ALERT));
+
+        // 显式 false 必须被尊重，且 JSON 键名为 camelCase `quotaAlert`。
+        let off: NotifyEvents =
+            serde_json::from_value(json!({"scheduleResult": true, "credentialAlert": true, "quotaAlert": false}))
+                .expect("事件开关可读");
+        assert!(!off.quota_alert);
+        let round = serde_json::to_value(NotifyEvents::default()).expect("序列化");
+        assert_eq!(round["quotaAlert"], json!(true));
+        assert_eq!(round["scheduleResult"], json!(true));
+        assert_eq!(round["credentialAlert"], json!(true));
+    }
+
+    #[test]
+    fn select_channels_for_target_matches_name_kind_or_falls_back_to_all_enabled() {
+        let mut feishu = channel(NotifyKind::Feishu, "https://example.com/feishu");
+        feishu.id = "c-feishu".to_string();
+        feishu.name = "飞书主渠道".to_string();
+        let mut generic = channel(NotifyKind::Generic, "https://example.com/hook");
+        generic.id = "c-ops".to_string();
+        generic.name = "Ops Hook".to_string();
+        let mut disabled = channel(NotifyKind::Dingtalk, "https://example.com/ding");
+        disabled.id = "c-off".to_string();
+        disabled.name = "停用钉钉".to_string();
+        disabled.enabled = false;
+        let config = NotifyConfig {
+            enabled: true,
+            channels: vec![feishu.clone(), generic.clone(), disabled],
+            ..NotifyConfig::default()
+        };
+        let ids = |channels: Vec<NotifyChannel>| -> Vec<String> {
+            channels.into_iter().map(|channel| channel.id).collect()
+        };
+
+        // 未指定 / "inapp" / 通配 ⇒ 全部启用渠道（停用渠道永不出现）。
+        assert_eq!(ids(select_channels_for_target(&config, None)), vec!["c-feishu", "c-ops"]);
+        assert_eq!(ids(select_channels_for_target(&config, Some(""))), vec!["c-feishu", "c-ops"]);
+        assert_eq!(ids(select_channels_for_target(&config, Some("inapp"))), vec!["c-feishu", "c-ops"]);
+        assert_eq!(ids(select_channels_for_target(&config, Some("ALL"))), vec!["c-feishu", "c-ops"]);
+
+        // 按名称（忽略大小写与首尾空白）、按类型、按 id 定向。
+        assert_eq!(ids(select_channels_for_target(&config, Some("飞书主渠道"))), vec!["c-feishu"]);
+        assert_eq!(ids(select_channels_for_target(&config, Some("  ops hook "))), vec!["c-ops"]);
+        assert_eq!(ids(select_channels_for_target(&config, Some("feishu"))), vec!["c-feishu"]);
+        assert_eq!(ids(select_channels_for_target(&config, Some("GENeric"))), vec!["c-ops"]);
+        assert_eq!(ids(select_channels_for_target(&config, Some("c-ops"))), vec!["c-ops"]);
+
+        // 未匹配 / 只命中停用渠道 ⇒ 回落全部启用渠道（不静默丢通知）。
+        assert_eq!(ids(select_channels_for_target(&config, Some("不存在的渠道"))), vec!["c-feishu", "c-ops"]);
+        assert_eq!(ids(select_channels_for_target(&config, Some("dingtalk"))), vec!["c-feishu", "c-ops"]);
+        assert_eq!(ids(select_channels_for_target(&config, Some("停用钉钉"))), vec!["c-feishu", "c-ops"]);
+    }
+
+    #[tokio::test]
+    async fn quota_alert_gates_skip_with_zero_outbound() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _guard = super::super::config::HomeOverrideGuard::set(dir.path());
+        std::fs::create_dir_all(dir.path().join(".buddy-switch")).unwrap();
+
+        // ① 默认配置（总开关关）⇒ skipped / disabled，0 出站（渠道 URL 指向不可达地址也绝不发）。
+        let outcome = dispatch_event_targeted(
+            EVENT_QUOTA_ALERT,
+            Some("飞书主渠道"),
+            "t",
+            "b",
+            json!({}),
+        )
+        .await;
+        assert!(outcome.skipped == Some(true));
+        assert_eq!(outcome.reason.as_deref(), Some("disabled"));
+        assert!(outcome.results.is_empty());
+        assert_eq!(
+            spawn_async_event_targeted(EVENT_QUOTA_ALERT, None, "t".into(), "b".into(), json!({})),
+            Some("disabled")
+        );
+
+        // ② 总开关开、quotaAlert 事件开关关 ⇒ event_disabled，0 出站。
+        save_notify_config(NotifyConfig {
+            enabled: true,
+            events: NotifyEvents {
+                schedule_result: true,
+                credential_alert: true,
+                quota_alert: false,
+            },
+            channels: vec![channel(NotifyKind::Generic, "http://127.0.0.1:1/never-called")],
+            ..NotifyConfig::default()
+        })
+        .expect("保存通知配置");
+        let outcome = dispatch_event_targeted(EVENT_QUOTA_ALERT, None, "t", "b", json!({})).await;
+        assert_eq!(outcome.skipped, Some(true));
+        assert_eq!(outcome.reason.as_deref(), Some("event_disabled"));
+        assert!(outcome.results.is_empty());
+        assert_eq!(
+            spawn_async_event_targeted(EVENT_QUOTA_ALERT, Some("feishu"), "t".into(), "b".into(), json!({})),
+            Some("event_disabled")
+        );
+
+        // ③ 事件开但没有任何启用渠道 ⇒ no_channels，0 出站。
+        save_notify_config(NotifyConfig {
+            enabled: true,
+            events: NotifyEvents::default(),
+            channels: Vec::new(),
+            ..NotifyConfig::default()
+        })
+        .expect("保存通知配置");
+        let outcome = dispatch_event_targeted(EVENT_QUOTA_ALERT, None, "t", "b", json!({})).await;
+        assert_eq!(outcome.reason.as_deref(), Some("no_channels"));
+        assert!(outcome.results.is_empty());
+        assert_eq!(
+            spawn_async_event_targeted(EVENT_QUOTA_ALERT, None, "t".into(), "b".into(), json!({})),
+            Some("no_channels")
+        );
     }
 }

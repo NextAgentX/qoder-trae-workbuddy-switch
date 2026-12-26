@@ -18,16 +18,24 @@
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config::home_dir;
 use super::region::Region;
 use super::session;
+
+#[path = "agent_sessions_content.rs"]
+mod content;
+#[path = "agent_sessions_search_index.rs"]
+mod search_index;
+#[path = "agent_sessions_settings.rs"]
+mod settings;
 
 #[path = "agent_sessions_claude.rs"]
 mod claude;
@@ -83,6 +91,13 @@ pub(crate) struct ProviderSpec {
     /// 列表索引缓存的额外依赖文件（如 Gemini 精简份依赖同目录完整份是否存在）。
     /// 依赖文件的 mtime/size 并入缓存指纹，依赖增删改也会使该条索引失效。
     pub list_cache_deps: Option<fn(path: &Path) -> Vec<PathBuf>>,
+    /// 全量扫描并保留增量续扫状态：返回 `(列表 meta, 私有状态 JSON)`；有状态 provider（codex）
+    /// 用于追加写入的活跃会话下次只扫尾部，其余 provider 为 `None`。
+    pub scan_with_state: Option<fn(path: &Path) -> Option<(Value, Value)>>,
+    /// 增量追加扫描：基于旧状态从旧长度偏移读取新增行，返回 `(meta, 新状态)`；不可增量时
+    /// 返回 `None` 回退全量。
+    pub scan_incremental:
+        Option<fn(path: &Path, old_state: &Value, old_len: u64) -> Option<(Value, Value)>>,
 }
 
 /// 已登记的 provider 注册表（顺序即前端 chip 顺序）。
@@ -98,6 +113,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: None,
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: codex::PROVIDER_ID,
@@ -109,6 +126,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: None,
             list_cache_deps: None,
+            scan_with_state: Some(codex::scan_with_state),
+            scan_incremental: Some(codex::scan_incremental),
         },
         ProviderSpec {
             id: gemini::PROVIDER_ID,
@@ -120,6 +139,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: None,
             list_cache_deps: Some(gemini::list_cache_deps),
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: opencode::PROVIDER_ID,
@@ -131,6 +152,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: Some(opencode::parse_sqlite_messages),
             delete_handler: Some(opencode::delete_handler),
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: kimi::PROVIDER_ID,
@@ -142,6 +165,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: Some(kimi::delete_handler),
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: zcode::PROVIDER_ID,
@@ -153,6 +178,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: Some(zcode::parse_sqlite_messages),
             delete_handler: Some(zcode::delete_handler),
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: codebuddy::PROVIDER_ID,
@@ -164,6 +191,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: Some(codebuddy::delete_handler),
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: copilot::PROVIDER_ID,
@@ -175,6 +204,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: Some(copilot::delete_handler),
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: pi::PROVIDER_ID,
@@ -186,6 +217,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: None,
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: pi::OMP_PROVIDER_ID,
@@ -197,6 +230,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: None,
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: grokbuild::PROVIDER_ID,
@@ -208,6 +243,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: Some(grokbuild::delete_handler),
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: mcode::PROVIDER_ID,
@@ -219,6 +256,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: Some(mcode::parse_sqlite_messages),
             delete_handler: Some(mcode::delete_handler),
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: agy::PROVIDER_ID,
@@ -230,6 +269,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: Some(agy::delete_handler),
             list_cache_deps: Some(agy::list_cache_deps),
+            scan_with_state: None,
+            scan_incremental: None,
         },
         ProviderSpec {
             id: dsh::PROVIDER_ID,
@@ -241,6 +282,8 @@ fn providers() -> Vec<ProviderSpec> {
             parse_sqlite_messages: None,
             delete_handler: Some(dsh::delete_handler),
             list_cache_deps: None,
+            scan_with_state: None,
+            scan_incremental: None,
         },
     ]
 }
@@ -606,6 +649,76 @@ fn platform_rows_from_ledger(resp: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// 平台账本进程级缓存：按 `region + uid + 源指纹` 复用。
+///
+/// 源指纹随数据来源切换：
+/// - db 可读：`workbuddy.db(mtime, len)`；
+/// - db 缺失 / 为空走 `projects/**/*.jsonl` 回退：回退源文件集轻量指纹
+///   （`文件数量, 总字节, 最大 mtime`，两层目录，与 `scan_sessions_from_jsonl_for` 口径对齐）。
+/// 任一源变更即失效重取。
+#[allow(clippy::doc_lazy_continuation)]
+struct LedgerCache {
+    region: Region,
+    uid: String,
+    source: String,
+    db_fp: Option<(i64, u64)>,
+    fb_fp: (usize, u64, i64),
+    resp: Value,
+}
+
+static LEDGER_CACHE: LazyLock<Mutex<Option<LedgerCache>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn workbuddy_db_fingerprint(region: Region) -> Option<(i64, u64)> {
+    let path = session::workbuddy_db_path_for(region);
+    let meta = fs::metadata(&path).ok()?;
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Some((mtime_ms, meta.len()))
+}
+
+/// 回退源（`projects/` 根层 + 一层子目录下的 `.jsonl`）轻量指纹：`(数量, 总字节, 最大 mtime)`。
+/// 用于 db 不可读、改从 jsonl 扫描时，回退文件新增 / 修改 / 删除都能让账本缓存失效。
+fn projects_fallback_fingerprint(region: Region) -> (usize, u64, i64) {
+    let projects = session::session_data_dir(region).join("projects");
+    let mut count: usize = 0;
+    let mut total_len: u64 = 0;
+    let mut max_mtime: i64 = 0;
+    let mut visit = |path: &Path| {
+        let ext = path.extension().and_then(|e| e.to_str());
+        if ext != Some("jsonl") {
+            return;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            return;
+        };
+        count += 1;
+        total_len += meta.len();
+        if let Ok(Ok(mt)) = meta.modified().map(|t| t.duration_since(UNIX_EPOCH)) {
+            max_mtime = max_mtime.max(mt.as_millis() as i64);
+        }
+    };
+    if let Ok(entries) = std::fs::read_dir(&projects) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if let Ok(children) = std::fs::read_dir(&p) {
+                    for child in children.flatten() {
+                        visit(&child.path());
+                    }
+                }
+            } else {
+                visit(&p);
+            }
+        }
+    }
+    (count, total_len, max_mtime)
+}
+
 /// 拉取平台会话账本（当前 region 认证账号）；任何失败都降级为空平台行 + warning，
 /// 绝不让平台账本读不动拖垮整份 Agent 会话列表。
 ///
@@ -617,11 +730,46 @@ fn platform_ledger_rows(region: Region) -> (Vec<Value>, Option<String>) {
             Some("未登录当前版本账号，平台会话未并入跨账本分组".to_string()),
         );
     };
+    {
+        let cache = LEDGER_CACHE.lock().unwrap();
+        if let Some(c) = cache.as_ref() {
+            let same_source = match c.source.as_str() {
+                "scan" => c.fb_fp == projects_fallback_fingerprint(region),
+                _ => c.db_fp == workbuddy_db_fingerprint(region),
+            };
+            if c.region == region && c.uid == uid && same_source {
+                let warning = c
+                    .resp
+                    .get("warning")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                return (platform_rows_from_ledger(&c.resp), warning);
+            }
+        }
+    }
     let resp = session::list_sessions_with_fallback_for(region, &uid);
+    let source = resp
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("db")
+        .to_string();
+    let (db_fp, fb_fp) = if source == "scan" {
+        (None, projects_fallback_fingerprint(region))
+    } else {
+        (workbuddy_db_fingerprint(region), (0, 0, 0))
+    };
     let warning = resp
         .get("warning")
         .and_then(Value::as_str)
         .map(str::to_string);
+    *LEDGER_CACHE.lock().unwrap() = Some(LedgerCache {
+        region,
+        uid: uid.clone(),
+        source,
+        db_fp,
+        fb_fp,
+        resp: resp.clone(),
+    });
     (platform_rows_from_ledger(&resp), warning)
 }
 
@@ -777,19 +925,6 @@ pub(crate) fn fingerprint_of(path: &Path) -> Option<FileFingerprint> {
     fs::metadata(path).ok().map(|meta| FileFingerprint::of_metadata(&meta))
 }
 
-/// 计算主文件 + 额外依赖文件的合成指纹。依赖缺失不计入；存在但为空时额外 +1，
-/// 使“依赖被删除”与“依赖是空文件”指纹不同。
-fn fingerprint_with_deps(path: &Path, deps: &[PathBuf]) -> Option<FileFingerprint> {
-    let mut fp = fingerprint_of(path)?;
-    for dep in deps {
-        if let Some(dep_fp) = fingerprint_of(dep) {
-            fp.merge(dep_fp);
-            fp.len = fp.len.wrapping_add(1);
-        }
-    }
-    Some(fp)
-}
-
 /// SQLite 源（如 OpenCode `opencode.db`）的指纹：主库 + `-wal`（WAL 模式新写入先落 wal）。
 fn sqlite_fingerprint(db: &Path) -> FileFingerprint {
     let mut fp = fingerprint_of(db).unwrap_or(FileFingerprint {
@@ -805,55 +940,357 @@ fn sqlite_fingerprint(db: &Path) -> FileFingerprint {
     fp
 }
 
-// ── 列表索引缓存：避免每次刷新都全量逐行解析 1.2GB jsonl ──────────────────
+// ── 列表索引缓存：进程内 overlay + 磁盘持久化，避免重复逐行解析 3GB+ jsonl ──
 
-struct CachedListEntry {
-    fp: FileFingerprint,
-    /// `None` = 已确认该文件不是会话（空 / 坏行 / 被跳过），负缓存避免重复全量解析。
+/// 列表扫描并发上限（不新增依赖；实际并发 ≤ `available_parallelism()`）。
+const MAX_LIST_PARALLELISM: usize = 12;
+
+/// 依赖文件指纹：存在性 + mtime/长度；依赖被删除与空文件区分开。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+struct DepFp {
+    exists: bool,
+    mtime_ms: i64,
+    len: u64,
+}
+
+/// 列表条目指纹：主文件 mtime/长度 + 依赖文件指纹列表。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct ListFp {
+    mtime_ms: i64,
+    len: u64,
+    deps: Vec<DepFp>,
+}
+
+/// 列表缓存条目：provider + 指纹 + 解析 meta（`None` = 负缓存，空/坏行/被跳过）。
+#[derive(Serialize, Deserialize, Clone)]
+struct ListEntry {
+    provider: String,
+    fp: ListFp,
     meta: Option<Value>,
+    /// provider 私有的增量续扫状态（序列化 JSON）；旧缓存 / 无状态 provider 为 `None`。
+    /// `#[serde(default)]` 兼容旧版本落盘条目（无该字段按无状态处理）。
+    #[serde(default)]
+    state: Option<Value>,
 }
 
-struct ListIndexCache {
-    entries: HashMap<PathBuf, CachedListEntry>,
+/// 磁盘缓存文件结构（带 schema 版本号；损坏 / 旧版本一律按空缓存处理）。
+#[derive(Serialize, Deserialize, Default)]
+struct ListDiskFile {
+    version: u32,
+    saved_at: Option<i64>,
+    entries: HashMap<String, ListEntry>,
 }
 
-impl ListIndexCache {
-    fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-        }
-    }
-
-    fn get(&self, path: &Path, fp: FileFingerprint) -> Option<Option<Value>> {
-        self.entries
-            .get(path)
-            .and_then(|entry| (entry.fp == fp).then(|| entry.meta.clone()))
-    }
-
-    fn put(&mut self, path: PathBuf, fp: FileFingerprint, meta: Option<Value>) {
-        self.entries.insert(path, CachedListEntry { fp, meta });
-    }
-
-    /// 删除某 home 下已不在本次扫描集合中的条目（文件被删 / 移动），不影响其它 home。
-    fn prune_under(&mut self, home: &Path, keep: &std::collections::HashSet<PathBuf>) {
-        self.entries
-            .retain(|path, _| !path.starts_with(home) || keep.contains(path));
-    }
-
-    fn remove(&mut self, path: &Path) {
-        self.entries.remove(path);
-    }
+/// 单个 home 的内存 overlay；`dirty` 表示相较磁盘已有未写回变更。
+struct ListCacheStore {
+    entries: HashMap<PathBuf, ListEntry>,
+    dirty: bool,
 }
 
-fn lock_list_cache() -> std::sync::MutexGuard<'static, ListIndexCache> {
-    static CACHE: LazyLock<Mutex<ListIndexCache>> =
-        LazyLock::new(|| Mutex::new(ListIndexCache::new()));
-    CACHE.lock().unwrap_or_else(|poisoned| {
+static LIST_CACHES: LazyLock<Mutex<HashMap<PathBuf, ListCacheStore>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 列表缓存磁盘路径：按 `home` 派生（`home/.buddy-switch/agent_sessions_list_cache.json`），
+/// 测试用临时 home 隔离，互不污染。
+fn list_cache_path(home: &Path) -> PathBuf {
+    home.join(".buddy-switch").join("agent_sessions_list_cache.json")
+}
+
+/// 首次访问某 home 时从磁盘懒加载；文件缺失 / 损坏 / 版本不符一律按空缓存（崩溃安全）。
+fn ensure_list_cache_loaded(home: &Path, map: &mut HashMap<PathBuf, ListCacheStore>) {
+    if map.contains_key(home) {
+        return;
+    }
+    let entries = fs::read_to_string(list_cache_path(home))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<ListDiskFile>(&raw).ok())
+        .map(|file| {
+            file.entries
+                .into_iter()
+                .map(|(k, v)| (PathBuf::from(k), v))
+                .collect()
+        })
+        .unwrap_or_default();
+    map.insert(
+        home.to_path_buf(),
+        ListCacheStore {
+            entries,
+            dirty: false,
+        },
+    );
+}
+
+fn list_cache_lock() -> std::sync::MutexGuard<'static, HashMap<PathBuf, ListCacheStore>> {
+    LIST_CACHES.lock().unwrap_or_else(|poisoned| {
         let mut guard = poisoned.into_inner();
-        guard.entries.clear();
-        CACHE.clear_poison();
+        guard.clear();
+        LIST_CACHES.clear_poison();
         guard
     })
+}
+
+/// 计算主文件 + 依赖文件的合成指纹；主文件不存在返回 `None`。
+#[cfg_attr(not(test), allow(dead_code))]
+fn list_fingerprint(path: &Path, deps: &[PathBuf]) -> Option<ListFp> {
+    list_fingerprint_with_main(path, deps, None)
+}
+
+/// 同 [`list_fingerprint`]，但复用枚举时顺带拿到的主文件元数据；`main` 为 `None` 时再单独 stat。
+fn list_fingerprint_with_main(
+    path: &Path,
+    deps: &[PathBuf],
+    main: Option<FileFingerprint>,
+) -> Option<ListFp> {
+    let main = main.or_else(|| fingerprint_of(path))?;
+    let deps_fp = deps
+        .iter()
+        .map(|dep| match fs::metadata(dep) {
+            Ok(meta) => DepFp {
+                exists: true,
+                mtime_ms: FileFingerprint::of_metadata(&meta).mtime_ms,
+                len: meta.len(),
+            },
+            Err(_) => DepFp {
+                exists: false,
+                mtime_ms: 0,
+                len: 0,
+            },
+        })
+        .collect();
+    Some(ListFp {
+        mtime_ms: main.mtime_ms,
+        len: main.len,
+        deps: deps_fp,
+    })
+}
+
+/// 纯追加判定：新指纹主文件更长、mtime 不回退、依赖指纹一致（codex 依赖为空）。
+/// 不满足任一条即不是纯追加，回退全量扫描。
+fn is_append_only(old: &ListFp, new: &ListFp) -> bool {
+    new.len > old.len && new.mtime_ms >= old.mtime_ms && old.deps == new.deps
+}
+
+/// 缓存命中返回克隆的 meta（含负缓存 `None`）；指纹不一致 / 缺失返回 `None`。
+/// 主路径在主线程一次持锁批量查询；本函数保留给单测直接验证缓存命中 / 失效语义。
+#[cfg_attr(not(test), allow(dead_code))]
+fn list_cache_get(home: &Path, path: &Path, fp: &ListFp) -> Option<Option<Value>> {
+    let mut map = list_cache_lock();
+    ensure_list_cache_loaded(home, &mut map);
+    map.get(home)
+        .and_then(|store| store.entries.get(path))
+        .and_then(|entry| (entry.fp == *fp).then(|| entry.meta.clone()))
+}
+
+/// 写入一条缓存并标记脏（无私有状态的 provider 用本入口）。
+#[cfg_attr(not(test), allow(dead_code))]
+fn list_cache_put(home: &Path, path: PathBuf, provider: &str, fp: ListFp, meta: Option<Value>) {
+    list_cache_put_state(home, path, provider, fp, meta, None)
+}
+
+/// 写入一条带私有增量状态的缓存条目并标记脏。
+fn list_cache_put_state(
+    home: &Path,
+    path: PathBuf,
+    provider: &str,
+    fp: ListFp,
+    meta: Option<Value>,
+    state: Option<Value>,
+) {
+    let mut map = list_cache_lock();
+    ensure_list_cache_loaded(home, &mut map);
+    if let Some(store) = map.get_mut(home) {
+        store.entries.insert(
+            path,
+            ListEntry {
+                provider: provider.to_string(),
+                fp,
+                meta,
+                state,
+            },
+        );
+        store.dirty = true;
+    }
+}
+
+/// 增量续扫成功：用新指纹 / meta / 状态覆盖旧缓存条目并标记脏。
+fn list_cache_apply_incremental(
+    home: &Path,
+    path: &Path,
+    provider: &str,
+    new_fp: ListFp,
+    meta: Value,
+    state: Value,
+) {
+    let mut map = list_cache_lock();
+    ensure_list_cache_loaded(home, &mut map);
+    if let Some(store) = map.get_mut(home) {
+        store.entries.insert(
+            path.to_path_buf(),
+            ListEntry {
+                provider: provider.to_string(),
+                fp: new_fp,
+                meta: Some(meta),
+                state: Some(state),
+            },
+        );
+        store.dirty = true;
+    }
+}
+
+/// 清理本 home 下已不在本次扫描集合中的条目（文件被删 / 移动），不影响其它 home。
+/// 仅在确实移除条目时标记脏，避免稳定 warm 列表把整份缓存重新序列化落盘。
+fn list_cache_prune(home: &Path, keep: &std::collections::HashSet<PathBuf>) {
+    let mut map = list_cache_lock();
+    ensure_list_cache_loaded(home, &mut map);
+    if let Some(store) = map.get_mut(home) {
+        let before = store.entries.len();
+        store
+            .entries
+            .retain(|path, _| !path.starts_with(home) || keep.contains(path));
+        if store.entries.len() != before {
+            store.dirty = true;
+        }
+    }
+}
+
+/// 删除单条缓存（删除会话后调用）。
+fn list_cache_remove(home: &Path, path: &Path) {
+    let mut map = list_cache_lock();
+    ensure_list_cache_loaded(home, &mut map);
+    if let Some(store) = map.get_mut(home) {
+        store.entries.remove(path);
+        store.dirty = true;
+    }
+}
+
+/// 测试辅助：清掉某 home 的内存 overlay 与磁盘缓存文件，模拟「冷启动」。
+#[cfg(test)]
+#[cfg(test)]
+#[allow(dead_code)]
+fn list_cache_reset_home(home: &Path) {
+    let mut map = list_cache_lock();
+    map.remove(home);
+    let _ = fs::remove_file(list_cache_path(home));
+}
+
+/// 脏标记未落盘时原子写回（temp + rename）；写失败静默保留内存缓存，下次再试。
+fn persist_list_cache(home: &Path) {    let mut map = list_cache_lock();
+    let Some(store) = map.get_mut(home) else {
+        return;
+    };
+    if !store.dirty {
+        return;
+    }
+    let file = ListDiskFile {
+        version: 1,
+        saved_at: Some(now_ms()),
+        entries: store
+            .entries
+            .iter()
+            .map(|(p, e)| (p.to_string_lossy().into_owned(), e.clone()))
+            .collect(),
+    };
+    let path = list_cache_path(home);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let Ok(raw) = serde_json::to_string(&file) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, raw).is_ok() && fs::rename(&tmp, &path).is_ok() {
+        store.dirty = false;
+    } else {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// 枚举 / 指纹 / 缓存查询阶段的临时探针：指纹在并行线程内写入自己的槽位，
+/// 缓存命中结果由主线程统一持锁回填；`old` 保留指纹不一致时的旧缓存条目用于增量续扫。
+struct Probe {
+    path: PathBuf,
+    /// 枚举时顺带拿到的主文件元数据（Windows 复用目录枚举缓存）；复用后不再二次 stat。
+    main: Option<FileFingerprint>,
+    fp: Option<ListFp>,
+    cached: Option<Option<Value>>,
+    old: Option<ListEntry>,
+}
+
+/// 一个待解析的会话文件：缓存未命中时进入并行批次。
+struct FileJob {
+    path: PathBuf,
+    fp: ListFp,
+    parsed: Option<Value>,
+    /// 全量扫描保留的私有增量状态（codex）；其余 provider 为 `None`。
+    parsed_state: Option<Value>,
+}
+
+/// 解析单个文件：全量扫描 → 补 sizeBytes（直接用指纹已 stat 到的长度，不再二次 metadata）→ enrich_resume。
+/// 有状态 provider 同时把私有状态写入 `job.parsed_state`，供下次追加增量续扫。
+fn parse_one_job(home: &Path, spec: &ProviderSpec, job: &mut FileJob) -> Option<Value> {
+    let (mut meta, state) = if let Some(scan_with_state) = spec.scan_with_state {
+        let (m, s) = scan_with_state(&job.path)?;
+        (m, Some(s))
+    } else {
+        let scan_file = spec.scan_file?;
+        (scan_file(&job.path)?, None)
+    };
+    if let Some(object) = meta.as_object_mut() {
+        object.insert("sizeBytes".into(), json!(job.fp.len));
+    }
+    enrich_resume(&mut meta, home);
+    job.parsed_state = state;
+    Some(meta)
+}
+
+/// 未命中文件并行解析（`std::thread::scope`，扫描在锁外；结果 join 后锁内汇总写缓存）。
+/// 结果按原始文件顺序归并，排序 / 去重 / 分组语义与串行路径一致（顺序无关）。
+fn parse_jobs_parallel(home: &Path, spec: &ProviderSpec, jobs: &mut [FileJob]) {
+    #[cfg(test)]
+    {
+        let mut misses = LIST_SCAN_MISSES.lock().unwrap();
+        for job in jobs.iter() {
+            *misses.entry(job.path.clone()).or_insert(0) += 1;
+        }
+    }
+    let parallelism = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, MAX_LIST_PARALLELISM);
+    if jobs.len() <= 1 || parallelism <= 1 {
+        for job in jobs.iter_mut() {
+            job.parsed = parse_one_job(home, spec, job);
+        }
+    } else {
+        std::thread::scope(|s| {
+            let chunk = jobs.len().div_ceil(parallelism).max(1);
+            for chunk_jobs in jobs.chunks_mut(chunk) {
+                s.spawn(move || {
+                    for job in chunk_jobs.iter_mut() {
+                        job.parsed = parse_one_job(home, spec, job);
+                    }
+                });
+            }
+        });
+    }
+    // 汇总写缓存（锁内）；命中重放不再重复 enrich。
+    for job in jobs.iter() {
+        list_cache_put_state(
+            home,
+            job.path.clone(),
+            spec.id,
+            job.fp.clone(),
+            job.parsed.clone(),
+            job.parsed_state.clone(),
+        );
+    }
 }
 
 // ── 详情解析缓存：同一会话重复打开 / 刷新时不重复解析大文件 ────────────────
@@ -865,20 +1302,34 @@ struct CachedTranscript {
     fp: FileFingerprint,
     messages: Vec<Value>,
     meta: Option<Value>,
-    /// 全部消息序列化后的字节估算（LRU 容量控制）。
+    /// 全部消息序列化后的字节估算（LRU 容量控制，廉价递归估算，量级对齐序列化长度）。
     approx_bytes: usize,
+}
+
+/// 递归估算 JSON 值的序列化字节数：字符串按字符长度、数字按其文本长度、容器按键值
+/// 累加并加括号 / 分隔符固定开销。不做真正序列化，避免为 LRU 估算把整份大转录再编码一遍。
+/// 用途只是容量淘汰的量级控制，允许与真实序列化长度有小幅偏差。
+fn value_approx_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null => 0,
+        Value::Bool(_) => 5,
+        Value::Number(n) => n.to_string().len(),
+        Value::String(s) => s.len() + 2,
+        Value::Array(items) => {
+            items.iter().map(value_approx_bytes).sum::<usize>() + items.len() * 2
+        }
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| k.len() + 2 + value_approx_bytes(v))
+            .sum::<usize>()
+            + map.len() * 2,
+    }
 }
 
 impl CachedTranscript {
     fn new(fp: FileFingerprint, messages: Vec<Value>, meta: Option<Value>) -> Self {
-        let approx_bytes = messages
-            .iter()
-            .map(|m| serde_json::to_vec(m).map(|b| b.len()).unwrap_or(0))
-            .sum::<usize>()
-            + meta
-                .as_ref()
-                .and_then(|m| serde_json::to_vec(m).map(|b| b.len()).ok())
-                .unwrap_or(0);
+        let approx_bytes = messages.iter().map(value_approx_bytes).sum::<usize>()
+            + meta.as_ref().map(value_approx_bytes).unwrap_or(0);
         Self {
             fp,
             messages,
@@ -980,42 +1431,44 @@ where
     Ok(entry)
 }
 
-/// 对全量消息做 offset/limit 范围切片；返回 `(本页消息, 总数, 是否还有后续)`。
-fn paginate_messages(
-    messages: &[Value],
-    offset: usize,
-    limit: Option<usize>,
-) -> (Vec<Value>, usize, bool) {
-    let total = messages.len();
-    let start = offset.min(total);
-    let end = match limit {
-        Some(n) => start.saturating_add(n).min(total),
-        None => total,
-    };
-    let page = messages[start..end].to_vec();
-    (page, total, end < total)
-}
+/// 加载（或命中详情缓存）某会话的完整转录；jsonl 与 SQLite 两类 provider 统一入口。
+///
+/// 供 `messages` 与 B2 的 `agent_sessions_block_content` / `agent_sessions_image` 复用，
+/// 保证块全文 / 内联图片回取与消息列表走同一份缓存与源文件校验。
+fn load_cached_transcript(
+    provider_id: &str,
+    source_path: &str,
+    session_id: &str,
+    home: &Path,
+) -> Result<Arc<CachedTranscript>, String> {
+    let spec = provider_by_id(provider_id)
+        .ok_or_else(|| format!("未知 provider：{provider_id}"))?;
 
-/// 组装详情响应：未分页时保持 `{messages, meta}` 旧形状；分页时附加 `total/hasMore`。
-fn build_messages_response(
-    entry: &Arc<CachedTranscript>,
-    offset: usize,
-    limit: Option<usize>,
-    paginate: bool,
-) -> Value {
-    let meta = entry.meta.clone().unwrap_or(Value::Null);
-    if !paginate {
-        let messages = serde_json::to_value(&entry.messages).unwrap_or_else(|_| json!([]));
-        return json!({ "messages": messages, "meta": meta });
+    // SQLite 类 provider：sourcePath 是库文件，sessionId 标识库内会话。
+    if let Some(parse_sqlite) = spec.parse_sqlite_messages {
+        let db_path =
+            resolve_within_roots_ex(provider_id, source_path, home, &["db", "sqlite", "sqlite3"])?;
+        let fp = sqlite_fingerprint(&db_path);
+        let key = (
+            provider_id.to_string(),
+            db_path.to_string_lossy().into_owned(),
+            session_id.to_string(),
+        );
+        return detail_cache_get_or_load(key, fp, || parse_sqlite(&db_path, session_id));
     }
-    let (page, total, has_more) = paginate_messages(&entry.messages, offset, limit);
-    let messages = serde_json::to_value(&page).unwrap_or_else(|_| json!([]));
-    json!({
-        "messages": messages,
-        "meta": meta,
-        "total": total,
-        "hasMore": has_more,
-    })
+
+    let canonical = resolve_within_roots_ex(provider_id, source_path, home, &["jsonl", "zstd", "zst"])?;
+    let parse_messages = spec
+        .parse_messages
+        .ok_or_else(|| format!("{provider_id} 不支持 jsonl 消息读取"))?;
+    let fp = fingerprint_of(&canonical)
+        .ok_or_else(|| "无法读取会话文件元信息（文件可能已被删除）".to_string())?;
+    let key = (
+        provider_id.to_string(),
+        canonical.to_string_lossy().into_owned(),
+        String::new(),
+    );
+    detail_cache_get_or_load(key, fp, || parse_messages(&canonical))
 }
 
 #[cfg(test)]
@@ -1028,6 +1481,41 @@ static DETAIL_PARSE_MISSES: LazyLock<Mutex<HashMap<DetailCacheKey, u64>>> =
 /// 递归收集目录下所有 `.jsonl` 普通文件（不跟随符号链接目录，深度上限 16 层防环）。
 pub(crate) fn collect_jsonl_files(root: &Path, out: &mut Vec<PathBuf>) {
     collect_jsonl_files_depth(root, out, 0);
+}
+
+/// 枚举结果：路径 + 枚举时顺带拿到的主文件元数据（Windows 上 `DirEntry::metadata` 复用
+/// `FindNextFileW` 缓存，无额外 syscall）；拿不到时为 `None`，指纹阶段再单独 stat。
+pub(crate) type FileWithMeta = (PathBuf, Option<FileFingerprint>);
+
+/// 同 [`collect_jsonl_files`]，但顺带返回枚举时拿到的主文件元数据，避免 warm 阶段逐文件二次 stat。
+pub(crate) fn collect_jsonl_files_with_meta(root: &Path, out: &mut Vec<FileWithMeta>) {
+    collect_depth_meta(root, out, 0);
+}
+
+fn collect_depth_meta(dir: &Path, out: &mut Vec<FileWithMeta>, depth: u32) {
+    if depth > 16 {
+        return;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return, // 目录不存在 / 无权限：当作空清单
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if file_type.is_dir() {
+            collect_depth_meta(&path, out, depth + 1);
+        } else if file_type.is_file() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if is_transcript_name(name) {
+                let meta = entry.metadata().ok().map(|m| FileFingerprint::of_metadata(&m));
+                out.push((path, meta));
+            }
+        }
+    }
 }
 
 /// 文件名是否为会话转录：明文 `.jsonl`，或 dsh 的压缩 `.jsonl.zstd` / `.jsonl.zst`。
@@ -1060,20 +1548,88 @@ fn collect_jsonl_files_depth(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
     }
 }
 
-/// 逐行读取 JSONL：空行 / 坏行跳过，回调收到解析成功的 [`Value`]。
-pub(crate) fn for_each_jsonl<F: FnMut(&Value)>(path: &Path, mut f: F) -> std::io::Result<()> {
-    let file = fs::File::open(path)?;
-    let reader = BufReader::new(file);
-    for line in reader.lines() {
-        let line = line?;
-        let trimmed = line.trim();
+/// 逐行读取 JSONL：空行 / 坏行（含非法 UTF-8）跳过，回调收到解析成功的 [`Value`]。
+///
+/// 复用同一块 `Vec<u8>` 缓冲（`read_until` 每行 `clear` 后回填），按字节切片直接
+/// `serde_json::from_slice`，避免每行一次 `String` 分配与整行 UTF-8 校验。
+/// 大文件并行分段解析阈值（字节）；低于此值走串行流式解析。
+const PARSE_PARALLEL_MIN_BYTES: u64 = 16 * 1024 * 1024;
+/// 并行解析最大段数（线程预算 ≤12）。
+const PARSE_PARALLEL_MAX_SEGMENTS: usize = 12;
+
+/// 解析一段 JSONL 字节（按 `\n` 切行，空行 / 坏行 / 非法 UTF-8 跳过），保序返回。
+fn parse_jsonl_lines(chunk: &[u8]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for line in chunk.split(|b| *b == b'\n') {
+        let trimmed = line.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
-        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-            f(&value);
+        if let Ok(value) = serde_json::from_slice::<Value>(trimmed) {
+            out.push(value);
         }
     }
+    out
+}
+
+/// 在换行边界把字节切成 ≤ `max_segments` 个完整行段；返回 (start, end) 字节区间，
+/// 每段都不包含半截行，段与段之间不重不漏。
+fn split_jsonl_segments(data: &[u8], max_segments: usize) -> Vec<(usize, usize)> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+    let n = data.len();
+    let segment = (n / max_segments).max(1);
+    let mut segments = Vec::new();
+    let mut start = 0;
+    while start < n {
+        let mut end = (start + segment).min(n);
+        if end < n {
+            // 推进到下一个换行之后，保证段内都是完整行。
+            match data[end..].iter().position(|b| *b == b'\n') {
+                Some(rel) => end = (end + rel + 1).min(n),
+                None => end = n,
+            }
+        }
+        segments.push((start, end));
+        start = end;
+    }
+    segments
+}
+
+/// 解析字节缓冲；`parallel` 控制是否分段并行（小文件 / 单测串行口径传 `false`）。
+/// 两种路径产出的 Value 序列保序等价。
+fn parse_jsonl_bytes<F: FnMut(&Value)>(data: &[u8], parallel: bool, mut f: F) {
+    if !parallel {
+        for value in parse_jsonl_lines(data) {
+            f(&value);
+        }
+        return;
+    }
+    let segments = split_jsonl_segments(data, PARSE_PARALLEL_MAX_SEGMENTS);
+    let per_segment: Vec<Vec<Value>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(segments.len());
+        for (start, end) in segments {
+            let chunk = &data[start..end];
+            handles.push(s.spawn(move || parse_jsonl_lines(chunk)));
+        }
+        handles
+            .drain(..)
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    for values in per_segment {
+        for value in &values {
+            f(value);
+        }
+    }
+}
+
+pub(crate) fn for_each_jsonl<F: FnMut(&Value)>(path: &Path, mut f: F) -> std::io::Result<()> {
+    let bytes = fs::read(path)?;
+    // 小文件保持串行；大文件按换行边界分段并行解析，结果按段顺序拼回，保序等价。
+    let parallel = (bytes.len() as u64) >= PARSE_PARALLEL_MIN_BYTES;
+    parse_jsonl_bytes(&bytes, parallel, |value| f(value));
     Ok(())
 }
 
@@ -1191,115 +1747,238 @@ pub fn list(payload: Value) -> Result<Value, String> {
 
 /// 列表核心：显式传入 home，便于单测用临时目录隔离。
 ///
-/// 性能：jsonl 类 provider 的每个文件按 `(mtime, size)` 走进程级索引缓存
-/// （[`lock_list_cache`]）。首次扫描全量逐行解析；之后刷新只做 `stat` + 缓存命中，
-/// 不再重复解析 ~1.2GB 转录。缓存未命中的解析在锁外执行，不阻塞其它文件 / 会话。
-fn list_with_home(home: &Path, region: Region) -> Result<Value, String> {
-    let mut sessions: Vec<Value> = Vec::new();
-    let mut providers_out: Vec<Value> = Vec::new();
-    // 本次扫描实际枚举到的文件，用于清理本 home 下已删除文件的陈旧缓存。
-    let mut scanned_paths: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+/// 单个 provider 处理后的产出；主线程按 [`providers()`] 原顺序归并，保证输出顺序确定性。
+struct ProviderOut {
+    sessions: Vec<Value>,
+    scanned: Vec<PathBuf>,
+    meta: Value,
+}
 
-    for spec in providers() {
-        let mut count = 0usize;
-        if let Some(scan_sqlite) = spec.scan_sqlite {
-            // SQLite 类 provider（如 OpenCode）：一个库文件内有多条会话，由扫描器一次性返回。
-            let metas = scan_sqlite(home)
-                .into_iter()
-                .map(|mut meta| {
-                    enrich_resume(&mut meta, home);
-                    meta
-                })
-                .collect::<Vec<Value>>();
-            count = metas.len();
-            sessions.extend(metas);
-        } else if let Some(scan_file) = spec.scan_file {
+/// 处理一个 provider：枚举 → 指纹 → 缓存查询 → 命中重放 / 未命中并行解析。
+///
+/// 可在 provider 级并行线程内调用；缓存写入经由 [`list_cache_put`] 内部加锁，线程安全。
+/// 未命中文件的内部并行解析与外层 provider 并行共享同一并发预算（[`MAX_LIST_PARALLELISM`]），
+/// 不额外叠加线程数。
+fn process_provider(home: &Path, spec: &ProviderSpec) -> ProviderOut {
+    let mut sessions: Vec<Value> = Vec::new();
+    let mut scanned: Vec<PathBuf> = Vec::new();
+    let mut count = 0usize;
+
+    if let Some(scan_sqlite) = spec.scan_sqlite {
+        // SQLite 类 provider（如 OpenCode）：一个库文件内有多条会话，由扫描器一次性返回。
+        let metas = scan_sqlite(home)
+            .into_iter()
+            .map(|mut meta| {
+                enrich_resume(&mut meta, home);
+                meta
+            })
+            .collect::<Vec<Value>>();
+        count = metas.len();
+        sessions = metas;
+    } else if spec.scan_file.is_some() {
+        // 1) 枚举本 provider 全部文件；顺带拿到主文件 metadata（R1-b），避免 warm 逐文件二次 stat。
+        // gemini 走定向探测，避免 brain 全量递归遍历。
+        let mut files: Vec<FileWithMeta> = Vec::new();
+        if spec.id == gemini::PROVIDER_ID {
+            let mut paths = Vec::new();
+            gemini::collect_transcripts(home, &mut paths);
+            files.extend(paths.into_iter().map(|p| (p, None)));
+        } else {
             for root in (spec.roots)(home) {
-                if !root.is_dir() {
-                    continue;
+                if root.is_dir() {
+                    collect_jsonl_files_with_meta(&root, &mut files);
                 }
-                let mut files = Vec::new();
-                collect_jsonl_files(&root, &mut files);
-                for file in files {
-                    scanned_paths.insert(file.clone());
-                    let deps = spec.list_cache_deps.map(|f| f(&file)).unwrap_or_default();
-                    let Some(fp) = fingerprint_with_deps(&file, &deps) else {
-                        // 枚举后被删除 / 无权限：跳过，不缓存。
-                        continue;
-                    };
-                    let cached = {
-                        let cache = lock_list_cache();
-                        cache.get(&file, fp)
-                    };
-                    let meta = match cached {
-                        Some(meta) => meta,
-                        None => {
-                            #[cfg(test)]
-                            {
-                                let mut misses = LIST_SCAN_MISSES.lock().unwrap();
-                                *misses.entry(file.clone()).or_insert(0) += 1;
-                            }
-                            let own_len = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-                            let parsed = scan_file(&file);
-                            let parsed = match parsed {
-                                Some(mut meta) => {
-                                    if let Some(object) = meta.as_object_mut() {
-                                        // 前端详情区已预留 sizeBytes 展示；顺手带上主文件字节数。
-                                        object.insert("sizeBytes".into(), json!(own_len));
-                                    }
-                                    enrich_resume(&mut meta, home);
-                                    Some(meta)
-                                }
-                                None => None,
-                            };
-                            let mut cache = lock_list_cache();
-                            cache.put(file.clone(), fp, parsed.clone());
-                            parsed
+            }
+        }
+        scanned.extend(files.iter().map(|(p, _)| p.clone()));
+
+        // 2) 并行计算指纹（主文件复用枚举 metadata + 依赖文件 metadata）；线程只写自己的槽位，不加缓存锁。
+        let parallelism = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, MAX_LIST_PARALLELISM);
+        let deps_fn = spec.list_cache_deps;
+        let mut probes: Vec<Probe> = files
+            .into_iter()
+            .map(|(path, main)| Probe {
+                path,
+                main,
+                fp: None,
+                cached: None,
+                old: None,
+            })
+            .collect();
+        if probes.len() > 1 && parallelism > 1 {
+            std::thread::scope(|s| {
+                let chunk = probes.len().div_ceil(parallelism).max(1);
+                for chunk in probes.chunks_mut(chunk) {
+                    s.spawn(move || {
+                        for probe in chunk.iter_mut() {
+                            let deps = deps_fn.map(|f| f(&probe.path)).unwrap_or_default();
+                            probe.fp = list_fingerprint_with_main(&probe.path, &deps, probe.main);
                         }
-                    };
-                    if let Some(meta) = meta {
-                        sessions.push(meta);
-                        count += 1;
+                    });
+                }
+            });
+        } else {
+            for probe in probes.iter_mut() {
+                let deps = deps_fn.map(|f| f(&probe.path)).unwrap_or_default();
+                probe.fp = list_fingerprint_with_main(&probe.path, &deps, probe.main);
+            }
+        }
+
+        // 3) 本 provider 线程一次持锁完成全部缓存查询，避免逐文件加解锁争用。
+        // 指纹不一致时保留旧条目（含私有状态），供后续增量续扫判定。
+        {
+            let mut map = list_cache_lock();
+            ensure_list_cache_loaded(home, &mut map);
+            if let Some(store) = map.get(home) {
+                for probe in probes.iter_mut() {
+                    if let Some(fp) = &probe.fp {
+                        match store.entries.get(&probe.path) {
+                            Some(entry) if entry.fp == *fp => {
+                                probe.cached = Some(entry.meta.clone());
+                            }
+                            Some(entry) => {
+                                probe.old = Some(entry.clone());
+                            }
+                            None => {}
+                        }
                     }
                 }
             }
         }
-        // agy 额外索引源：conversation_summaries.db（转录文件缺失时的索引-only 会话）。
-        // 与转录行按 sessionId 去重，转录行优先（对齐 cc-switch agy.rs:334-356 的
-        // “index-only entry yields to a later root holding the transcript”）。
-        if spec.id == agy::PROVIDER_ID {
-            let mut known: std::collections::HashSet<String> = sessions
-                .iter()
-                .filter(|m| m.get("providerId").and_then(Value::as_str) == Some(agy::PROVIDER_ID))
-                .filter_map(|m| m.get("sessionId").and_then(Value::as_str).map(str::to_string))
-                .collect();
-            for mut meta in agy::scan_index(home) {
-                let id = meta
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if id.is_empty() || known.contains(&id) {
-                    continue;
+
+        // 4) 命中直接重放；纯追加先尝试增量续扫；其余进并行全量解析批次。
+        let mut jobs: Vec<FileJob> = Vec::new();
+        for probe in probes {
+            if let Some(meta) = probe.cached {
+                if let Some(meta) = meta {
+                    sessions.push(meta);
+                    count += 1;
+                }
+                continue;
+            }
+            let Some(new_fp) = probe.fp.clone() else {
+                continue; // 枚举后被删除 / 无权限：跳过，不缓存
+            };
+            // 增量追加续扫：旧条目存在、指纹为纯追加、私有状态可恢复时，只读尾部新增字节。
+            let incremental = probe.old.as_ref().and_then(|old| {
+                let inc = spec.scan_incremental?;
+                if !is_append_only(&old.fp, &new_fp) {
+                    return None;
+                }
+                let state = old.state.as_ref()?;
+                inc(&probe.path, state, old.fp.len)
+            });
+            if let Some((mut meta, state)) = incremental {
+                // 与全量解析对齐：补 sizeBytes（取指纹已 stat 到的长度）并做 resume 装饰。
+                if let Some(object) = meta.as_object_mut() {
+                    object.insert("sizeBytes".into(), json!(new_fp.len));
                 }
                 enrich_resume(&mut meta, home);
-                known.insert(id);
+                list_cache_apply_incremental(home, &probe.path, spec.id, new_fp, meta.clone(), state);
                 sessions.push(meta);
                 count += 1;
+                continue;
+            }
+            jobs.push(FileJob {
+                path: probe.path,
+                fp: new_fp,
+                parsed: None,
+                parsed_state: None,
+            });
+        }
+        if !jobs.is_empty() {
+            parse_jobs_parallel(home, spec, &mut jobs);
+            for job in &jobs {
+                if let Some(meta) = &job.parsed {
+                    sessions.push(meta.clone());
+                    count += 1;
+                }
             }
         }
-        providers_out.push(json!({
-            "providerId": spec.id,
-            "label": spec.label,
-            "count": count,
-        }));
+    }
+
+    // agy 额外索引源：conversation_summaries.db（转录文件缺失时的索引-only 会话）。
+    // 与转录行按 sessionId 去重，转录行优先（对齐 cc-switch agy.rs:334-356 的
+    // “index-only entry yields to a later root holding the transcript”）。
+    if spec.id == agy::PROVIDER_ID {
+        let mut known: std::collections::HashSet<String> = sessions
+            .iter()
+            .filter(|m| m.get("providerId").and_then(Value::as_str) == Some(agy::PROVIDER_ID))
+            .filter_map(|m| m.get("sessionId").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        for mut meta in agy::scan_index(home) {
+            let id = meta
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() || known.contains(&id) {
+                continue;
+            }
+            enrich_resume(&mut meta, home);
+            known.insert(id);
+            sessions.push(meta);
+            count += 1;
+        }
+    }
+
+    let meta = json!({
+        "providerId": spec.id,
+        "label": spec.label,
+        "count": count,
+    });
+    ProviderOut {
+        sessions,
+        scanned,
+        meta,
+    }
+}
+
+/// 列表核心：显式传入 home，便于单测用临时目录隔离。
+///
+/// 性能：jsonl 类 provider 的每个文件按 `(mtime, size, deps)` 指纹走进程级 overlay
+/// （[`list_cache_get`]），并懒加载 / 原子写回磁盘持久缓存（[`persist_list_cache`]）。
+/// 首次扫描并行逐行解析；之后刷新只做 `stat` + 缓存命中，不再重复解析数 GB 转录。
+/// 未命中文件的解析在锁外并行执行（[`parse_jobs_parallel`]），不阻塞其它文件 / 会话。
+fn list_with_home(home: &Path, region: Region) -> Result<Value, String> {
+    let specs = providers();
+    let parallelism = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, MAX_LIST_PARALLELISM);
+
+    // Provider 级并行：互不依赖的 provider 枚举 / 指纹 / 缓存查询放进同一 scope；
+    // 按并发预算分块，块内并行、块间串行，避免线程数超过预算。产出按 specs 原顺序归并。
+    let mut outs: Vec<ProviderOut> = Vec::with_capacity(specs.len());
+    for chunk in specs.chunks(parallelism) {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|spec| s.spawn(move || process_provider(home, spec)))
+                .collect();
+            for handle in handles {
+                outs.push(handle.join().unwrap());
+            }
+        });
+    }
+
+    let mut sessions: Vec<Value> = Vec::new();
+    // 本次扫描实际枚举到的文件，用于清理本 home 下已删除文件的陈旧缓存。
+    let mut scanned_paths: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut providers_out: Vec<Value> = Vec::new();
+    for out in outs {
+        sessions.extend(out.sessions);
+        scanned_paths.extend(out.scanned);
+        providers_out.push(out.meta);
     }
 
     // 清理本 home 下已删除 / 移走文件的索引条目（按 home 前缀隔离，不影响其它 home）。
-    {
-        let mut cache = lock_list_cache();
-        cache.prune_under(home, &scanned_paths);
-    }
+    list_cache_prune(home, &scanned_paths);
+    // 脏标记原子写回磁盘缓存；崩溃 / 损坏下次按空缓存重建。
+    persist_list_cache(home);
 
     // 按 lastActiveAt 倒序；缺失时回退 createdAt，再缺失排最后。
     sessions.sort_by(|a, b| {
@@ -1387,11 +2066,14 @@ pub fn resume_terminal_plan(payload: Value) -> Result<Value, String> {
         .map(str::trim)
         .filter(|dir| !dir.is_empty())
         .map(str::to_string);
+    // B3：payload 可选 preferredTerminal（"" / wt / powershell / cmd）；缺省回退已保存设置 / 自动。
+    let preferred_terminal = settings::resolve_preferred_terminal(&payload, &home);
     Ok(json!({
         "providerId": provider_id,
         "sessionId": session_id,
         "command": command,
         "cwd": cwd,
+        "preferredTerminal": preferred_terminal,
     }))
 }
 
@@ -1432,9 +2114,6 @@ fn messages_with_home(payload: Value, home: &Path) -> Result<Value, String> {
     if source_path.trim().is_empty() {
         return Err("缺少 sourcePath".to_string());
     }
-    let spec = provider_by_id(provider_id)
-        .ok_or_else(|| format!("未知 provider：{provider_id}"))?;
-
     // 可选范围读取：offset/limit 对归一化后的消息做切片；缺省 = 全量（旧协议兼容）。
     let session_id = payload
         .get("sessionId")
@@ -1452,44 +2131,642 @@ fn messages_with_home(payload: Value, home: &Path) -> Result<Value, String> {
         .map(|n| n as usize);
     let paginate = offset > 0 || limit.is_some();
 
-    // SQLite 类 provider：sourcePath 是库文件，sessionId 标识库内会话。
-    if let Some(parse_sqlite) = spec.parse_sqlite_messages {
-        let db_path =
-            resolve_within_roots_ex(provider_id, source_path, home, &["db", "sqlite", "sqlite3"])?;
-        let fp = sqlite_fingerprint(&db_path);
-        let key = (
-            provider_id.to_string(),
-            db_path.to_string_lossy().into_owned(),
-            session_id.clone(),
-        );
-        let transcript = detail_cache_get_or_load(key, fp, || {
-            parse_sqlite(&db_path, &session_id)
-        })?;
-        return Ok(build_messages_response(
-            &transcript,
-            offset,
-            limit,
-            paginate,
-        ));
+    let transcript = load_cached_transcript(provider_id, source_path, &session_id, home)?;
+
+    // 只切页 → 只装饰本页切片；全量消息仍留在详情缓存（Arc）里，不做全量克隆 / 全量装饰。
+    let total = transcript.messages.len();
+    let start = offset.min(total);
+    let end = match limit {
+        Some(n) => start.saturating_add(n).min(total),
+        None => total,
+    };
+    let mut page = transcript.messages[start..end].to_vec();
+    // 传全局 base 偏移，使 full ContentRef 的 messageIndex/blockIndex 与全量装饰口径一致。
+    content::decorate_messages(&mut page, start);
+    let meta = transcript.meta.clone().unwrap_or(Value::Null);
+
+    if !paginate {
+        return Ok(json!({
+            "messages": serde_json::to_value(&page).unwrap_or_else(|_| json!([])),
+            "meta": meta,
+        }));
+    }
+    let has_more = end < total;
+    Ok(json!({
+        "messages": serde_json::to_value(&page).unwrap_or_else(|_| json!([])),
+        "meta": meta,
+        "total": total,
+        "offset": offset,
+        "limit": limit.unwrap_or(page.len()),
+        "hasMore": has_more,
+    }))
+}
+
+/// 跨会话正文搜索（只读 v1）：复用各 provider 解析器实时扫描，不建持久索引。
+///
+/// 对齐参考 cc-switch `session_manager::search::search`（`src-tauri/src/session_manager/search.rs:983`）
+/// 的最小可用子集：query 按空白分词（AND、大小写不敏感），在会话消息正文里匹配并按会话聚合命中片段。
+///
+/// 与参考的差异（如实记录，不伪装成等价）：参考用 SQLite 全文索引 + 增量 revision
+/// （`search.rs:288-1096`、`search_revision.rs`）承担性能、取消与索引状态；本实现每次实时
+/// 解析全部 jsonl，正确性优先、无索引加速，超大本机库（~1.2GB）下较慢。SQLite 类 provider
+/// （opencode/zcode/mcode，消息在共享库内）v1 不参与正文搜索，诚实跳过而非伪造命中。
+pub fn search_content(payload: Value) -> Result<Value, String> {
+    search_content_with_home(payload, &home_dir())
+}
+
+fn search_content_with_home(payload: Value, home: &Path) -> Result<Value, String> {
+    // B2：requestId 取消令牌注册（实时扫描与索引搜索共用），结束时注销。
+    let request_id = payload
+        .get("requestId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let cancel = search_index::register_search(&request_id);
+    let result = search_content_inner(payload, home, cancel.as_deref());
+    search_index::unregister_search(&request_id);
+    result
+}
+
+fn search_content_inner(
+    payload: Value,
+    home: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<Value, String> {
+    let query = payload
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if query.is_empty() {
+        return Err("缺少 query".to_string());
+    }
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    if tokens.is_empty() {
+        return Err("query 分词后为空".to_string());
+    }
+    let provider_filter: Option<Vec<String>> = payload
+        .get("providerIds")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        });
+    let limit = payload
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(200)
+        .clamp(1, 500);
+
+    // B2：索引就绪时优先走持久化内存索引（命中 snippet 带 messageIndex）；
+    // 索引未就绪 / 无数据 / 被取消时回退并行实时扫描。
+    match search_index::search_index(&query, &tokens, &provider_filter, limit, cancel) {
+        search_index::IndexSearchResult::Ready(mut value) => {
+            annotate_index_status(&mut value);
+            return Ok(value);
+        }
+        search_index::IndexSearchResult::Cancelled => {
+            return Ok(json!({
+                "query": query,
+                "total": 0,
+                "scannedFiles": 0,
+                "hits": [],
+                "cancelled": true,
+                "indexBuilding": false,
+                "indexState": "idle",
+            }));
+        }
+        search_index::IndexSearchResult::NotReady => {}
     }
 
-    let canonical = resolve_within_roots_ex(provider_id, source_path, home, &["jsonl", "zstd", "zst"])?;
-    let parse_messages = spec
-        .parse_messages
-        .ok_or_else(|| format!("{provider_id} 不支持 jsonl 消息读取"))?;
-    let fp = fingerprint_of(&canonical)
-        .ok_or_else(|| "无法读取会话文件元信息（文件可能已被删除）".to_string())?;
-    let key = (
-        provider_id.to_string(),
-        canonical.to_string_lossy().into_owned(),
-        String::new(),
-    );
-    let transcript = detail_cache_get_or_load(key, fp, || parse_messages(&canonical))?;
-    Ok(build_messages_response(
-        &transcript,
-        offset,
-        limit,
-        paginate,
+    // 索引未就绪：自动在后台建立持久化索引（幂等，`SYNC_RUNNING` 防重）；
+    // 本轮搜索仍用并行扫描兜底，响应带上索引状态供前端提示「正在建立索引…」后自动重试。
+    // 单元测试下不起真实后台扫描线程（避免扫到测试进程的真实 home）；release 构建自动触发。
+    #[cfg(not(test))]
+    if !search_index::status_value()
+        .get("indexReady")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        search_index::start_sync(&json!({}));
+    }
+
+    // 收集候选会话文件（仅 jsonl 类 provider；SQLite 共享库来源 v1 跳过，见函数文档）。
+    let mut jobs: Vec<SearchJob> = Vec::new();
+    for spec in providers() {
+        if let Some(filter) = &provider_filter {
+            if !filter.iter().any(|id| id == spec.id) {
+                continue;
+            }
+        }
+        let (Some(scan_file), Some(parse_messages)) = (spec.scan_file, spec.parse_messages) else {
+            continue;
+        };
+        for root in (spec.roots)(home) {
+            if !root.is_dir() {
+                continue;
+            }
+            let mut files = Vec::new();
+            collect_jsonl_files(&root, &mut files);
+            for file in files {
+                jobs.push(SearchJob {
+                    provider_id: spec.id,
+                    scan_file,
+                    parse_messages,
+                    file,
+                });
+            }
+        }
+    }
+    let scanned_files = jobs.len();
+
+    // 并行扫描：`std::thread::scope`，解析在锁外；命中结果锁内汇总。
+    let hits: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    let tokens_ref = &tokens;
+    let hits_ref = &hits;
+    let parallelism = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, MAX_LIST_PARALLELISM);
+    std::thread::scope(|s| {
+        let chunk = jobs.len().div_ceil(parallelism).max(1);
+        for chunk_jobs in jobs.chunks(chunk) {
+            s.spawn(move || {
+                let mut local: Vec<Value> = Vec::new();
+                for job in chunk_jobs {
+                    if let Some(hit) = scan_search_job(job, tokens_ref, cancel) {
+                        local.push(hit);
+                    }
+                }
+                hits_ref.lock().unwrap().append(&mut local);
+            });
+        }
+    });
+
+    let mut hits = hits.into_inner().unwrap_or_default();
+    hits.sort_by(|a, b| {
+        let ca = a.get("matchCount").and_then(Value::as_u64).unwrap_or(0);
+        let cb = b.get("matchCount").and_then(Value::as_u64).unwrap_or(0);
+        cb.cmp(&ca)
+    });
+    if hits.len() > limit {
+        hits.truncate(limit);
+    }
+
+    let status = search_index::status_value();
+    let index_state = status
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("idle")
+        .to_string();
+    let index_building = index_state == "syncing";
+    let cancelled = cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    let mut resp = json!({
+        "query": query,
+        "total": hits.len(),
+        "scannedFiles": scanned_files,
+        "hits": hits,
+        "indexBuilding": index_building,
+        "indexState": index_state,
+    });
+    // 与旧串行路径口径一致：被取消时才带 `cancelled: true` 字段，未取消不输出该字段。
+    if cancelled {
+        resp["cancelled"] = json!(true);
+    }
+    Ok(resp)
+}
+
+/// 给索引命中响应补充可选的索引状态字段（既有字段不变；前端可据 `indexBuilding` 提示重试）。
+fn annotate_index_status(value: &mut Value) {
+    let status = search_index::status_value();
+    let state = status
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("idle")
+        .to_string();
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("indexBuilding".into(), json!(state == "syncing"));
+        obj.insert("indexState".into(), json!(state));
+    }
+}
+
+/// 一个待扫描的候选会话文件（并行搜索兜底批次）。
+#[allow(clippy::type_complexity)]
+struct SearchJob {
+    provider_id: &'static str,
+    scan_file: fn(&Path) -> Option<Value>,
+    parse_messages: fn(&Path) -> Result<(Vec<Value>, Option<Value>), String>,
+    file: PathBuf,
+}
+
+/// 解析单个候选文件并做多 token AND 匹配；无命中 / 解析失败返回 `None`。
+fn scan_search_job(
+    job: &SearchJob,
+    tokens: &[String],
+    cancel: Option<&AtomicBool>,
+) -> Option<Value> {
+    // 实时扫描在文件粒度响应取消（对齐 cc-switch cancel_search）。
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return None;
+    }
+    let meta = (job.scan_file)(&job.file)?;
+    let session_id = meta
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let title = meta
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let source_path = meta
+        .get("sourcePath")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| job.file.to_string_lossy().into_owned());
+    let (messages, _meta) = (job.parse_messages)(&job.file).ok()?;
+
+    let mut match_count = 0usize;
+    let mut snippets: Vec<Value> = Vec::new();
+    for (message_index, message) in messages.iter().enumerate() {
+        let text = message_search_text(message);
+        if text.is_empty() {
+            continue;
+        }
+        let lower = text.to_lowercase();
+        if !tokens.iter().all(|token| lower.contains(token)) {
+            continue;
+        }
+        match_count += 1;
+        if snippets.len() < 5 {
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let ts = message
+                .get("ts")
+                .or_else(|| message.get("timestamp"))
+                .cloned();
+            snippets.push(json!({
+                "messageIndex": message_index,
+                "role": role,
+                "ts": ts,
+                "text": make_search_snippet(&text, tokens),
+            }));
+        }
+    }
+
+    if match_count == 0 {
+        return None;
+    }
+    Some(json!({
+        "providerId": job.provider_id,
+        "sessionId": session_id,
+        "title": title,
+        "sourcePath": source_path,
+        "matchCount": match_count,
+        "snippets": snippets,
+    }))
+}
+
+/// 把一条归一化消息投影为可搜索纯文本：`content`（字符串 / 块数组 / 对象）+ `blocks[].text`。
+fn message_search_text(message: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(content) = message.get("content") {
+        let text = extract_plain_text(content);
+        if !text.trim().is_empty() {
+            parts.push(text);
+        }
+    }
+    if let Some(blocks) = message.get("blocks").and_then(Value::as_array) {
+        for block in blocks {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                if !text.trim().is_empty() {
+                    parts.push(text.to_string());
+                }
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+/// 截取首个命中 token 周围的片段（按字符边界，前后约 40/80 字符），折叠空白；无命中回退前缀。
+fn make_search_snippet(text: &str, tokens: &[String]) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = collapsed.to_lowercase();
+    let byte_pos = tokens.iter().filter_map(|token| lower.find(token)).min();
+    let chars: Vec<char> = collapsed.chars().collect();
+    let char_pos = match byte_pos {
+        Some(byte) => collapsed[..byte].chars().count(),
+        None => 0,
+    };
+    let start = char_pos.saturating_sub(40);
+    let end = (char_pos + 80).min(chars.len());
+    let mut snippet: String = chars[start..end].iter().collect();
+    if start > 0 {
+        snippet.insert(0, '…');
+    }
+    if end < chars.len() {
+        snippet.push('…');
+    }
+    snippet
+}
+
+// ── B2：会话阅读器深度能力（图片 / 块全文 / 批量删除 / 全文索引）──────────────
+
+/// `agent_sessions_image`：读取会话内联（base64）或本地图片，返回 `data:<mt>;base64,...`。
+///
+/// 业务失败统一返回 `Ok({ ok: false, error })`（契约要求），仅意外错误走 `Err`。
+pub fn get_image(payload: Value) -> Result<Value, String> {
+    get_image_with_home(payload, &home_dir())
+}
+
+/// 测试可注入 home 的图片读取入口。
+pub(crate) fn get_image_with_home(payload: Value, home: &Path) -> Result<Value, String> {
+    match get_image_inner(&payload, home) {
+        Ok(value) => Ok(value),
+        Err(error) => Ok(json!({ "ok": false, "error": error })),
+    }
+}
+
+fn get_image_inner(payload: &Value, home: &Path) -> Result<Value, String> {
+    let provider_id = payload.get("providerId").and_then(Value::as_str).unwrap_or("");
+    let source_path = payload.get("sourcePath").and_then(Value::as_str).unwrap_or("");
+    let image = payload.get("image").ok_or("缺少 image")?;
+    let image_obj = image.as_object().ok_or("image 必须是对象")?;
+    let source = image_obj.get("source").ok_or("缺少 image.source")?;
+    let source_obj = source.as_object().ok_or("image.source 必须是对象")?;
+    let media_type = image_obj
+        .get("mediaType")
+        .and_then(Value::as_str)
+        .unwrap_or("image/png");
+    if !media_type.starts_with("image/") || media_type == "image/svg+xml" {
+        return Err("仅支持位图图片（png/jpeg/gif/webp/bmp）".to_string());
+    }
+    let spec = provider_by_id(provider_id).ok_or_else(|| format!("未知 provider：{provider_id}"))?;
+    let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("");
+
+    let (bytes, final_media_type) = match source_obj.get("kind").and_then(Value::as_str) {
+        Some("inline") => {
+            let content = source_obj.get("content").ok_or("缺少 inline content")?;
+            let bytes = resolve_inline_image(provider_id, source_path, session_id, home, content)?;
+            (bytes, media_type.to_string())
+        }
+        Some("local_file") => {
+            let path = source_obj
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or("缺少 local_file.path")?;
+            // 允许目录：provider 扫描根 + 会话源文件所在目录 + 同名 sidecar 目录 + 用户 home。
+            let mut allowed: Vec<PathBuf> = (spec.roots)(home);
+            if let Ok(canonical_source) = resolve_within_roots_ex(
+                provider_id,
+                source_path,
+                home,
+                &["jsonl", "zstd", "zst", "db", "sqlite", "sqlite3"],
+            ) {
+                if let Some(parent) = canonical_source.parent() {
+                    allowed.push(parent.to_path_buf());
+                }
+                let sidecar = canonical_source.with_extension("");
+                if sidecar.is_dir() {
+                    allowed.push(sidecar);
+                }
+            }
+            allowed.push(home.to_path_buf());
+            let canonical = content::validate_local_image_path(path, &allowed)?;
+            let bytes = fs::read(&canonical).map_err(|e| format!("读取图片失败：{e}"))?;
+            let derived = content::image_media_type_from_ext(&canonical).to_string();
+            let final_mt = if media_type.starts_with("image/") && media_type != "image/svg+xml" {
+                media_type.to_string()
+            } else {
+                derived
+            };
+            (bytes, final_mt)
+        }
+        _ => return Err("image.source.kind 仅支持 inline / local_file".to_string()),
+    };
+
+    if bytes.len() as u64 > content::MAX_IMAGE_BYTES {
+        return Err(format!("图片超过 {} 字节上限", content::MAX_IMAGE_BYTES));
+    }
+    let data_url = content::build_data_url(&final_media_type, &bytes);
+    Ok(json!({
+        "ok": true,
+        "dataUrl": data_url,
+        "mediaType": final_media_type,
+        "size": bytes.len(),
+    }))
+}
+
+/// 解析 inline 图片 ContentRef（本仓 `agent_image` 变体走详情缓存回取 `_data`；
+/// 也兼容直接携带 data 的 `agent_inline_data`）。
+fn resolve_inline_image(
+    provider_id: &str,
+    source_path: &str,
+    session_id: &str,
+    home: &Path,
+    content_ref: &Value,
+) -> Result<Vec<u8>, String> {
+    match content_ref.get("kind").and_then(Value::as_str) {
+        Some("agent_image") => {
+            let message_index = content_ref
+                .get("messageIndex")
+                .and_then(Value::as_u64)
+                .ok_or("agent_image 缺少 messageIndex")? as usize;
+            let block_index = content_ref
+                .get("blockIndex")
+                .and_then(Value::as_u64)
+                .ok_or("agent_image 缺少 blockIndex")? as usize;
+            let transcript = load_cached_transcript(provider_id, source_path, session_id, home)?;
+            let block = transcript
+                .messages
+                .get(message_index)
+                .and_then(|m| m.get("blocks"))
+                .and_then(Value::as_array)
+                .and_then(|blocks| blocks.get(block_index))
+                .ok_or("图片引用已过期（消息块不存在），请重新打开会话")?;
+            let data = block
+                .get("image")
+                .and_then(|img| img.get("_data"))
+                .and_then(Value::as_str)
+                .or_else(|| block.get("_data").and_then(Value::as_str))
+                .ok_or("图片内联数据缺失")?;
+            content::decode_image_data(data)
+        }
+        Some("agent_inline_data") | Some("inline_data") => {
+            let data = content_ref
+                .get("data")
+                .and_then(Value::as_str)
+                .ok_or("inline content 缺少 data")?;
+            content::decode_image_data(data)
+        }
+        Some("jsonl") | Some("file") | Some("sidecar") | Some("sqlite") => Err(
+            "本仓暂不支持该 ContentRef 形态的图片回取，请使用 agent_image 引用".to_string(),
+        ),
+        _ => Err("不支持的 inline ContentRef 类型".to_string()),
+    }
+}
+
+/// `agent_sessions_block_content`：按字符 offset/limit 读取块全文。
+pub fn block_content(payload: Value) -> Result<Value, String> {
+    block_content_with_home(payload, &home_dir())
+}
+
+/// 测试可注入 home 的块全文读取入口。
+pub(crate) fn block_content_with_home(payload: Value, home: &Path) -> Result<Value, String> {
+    let provider_id = payload.get("providerId").and_then(Value::as_str).unwrap_or("");
+    let source_path = payload.get("sourcePath").and_then(Value::as_str).unwrap_or("");
+    let content_ref = payload.get("contentRef").ok_or("缺少 contentRef")?;
+    let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    let offset = payload
+        .get("offset")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(0);
+    let limit = payload
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(content::DEFAULT_BLOCK_LIMIT);
+
+    let transcript = load_cached_transcript(provider_id, source_path, session_id, home)?;
+    let full = resolve_block_text(&transcript.messages, content_ref)?;
+    let (text, total, limit_used, has_more) = content::paginate_chars(&full, offset, limit);
+    Ok(json!({
+        "text": text,
+        "total": total,
+        "offset": offset,
+        "limit": limit_used,
+        "hasMore": has_more,
+    }))
+}
+
+/// 解析 `agent_block` ContentRef 为完整文本。
+fn resolve_block_text(messages: &[Value], content_ref: &Value) -> Result<String, String> {
+    match content_ref.get("kind").and_then(Value::as_str) {
+        Some("agent_block") => {
+            let message_index = content_ref
+                .get("messageIndex")
+                .and_then(Value::as_u64)
+                .ok_or("agent_block 缺少 messageIndex")? as usize;
+            let block_index = content_ref
+                .get("blockIndex")
+                .and_then(Value::as_u64)
+                .ok_or("agent_block 缺少 blockIndex")? as usize;
+            let block = messages
+                .get(message_index)
+                .and_then(|m| m.get("blocks"))
+                .and_then(Value::as_array)
+                .and_then(|blocks| blocks.get(block_index))
+                .ok_or("块引用已过期（消息块不存在），请重新打开会话")?;
+            content::block_text_from_message_block(block)
+                .ok_or_else(|| "该块没有可读取的文本内容".to_string())
+        }
+        Some("agent_image") => Err("图片引用请调用 agent_sessions_image".to_string()),
+        _ => Err("不支持的 contentRef 类型（本仓使用 agent_block 变体）".to_string()),
+    }
+}
+
+/// `agent_sessions_delete_many`：逐条复用单删安全逻辑，单条失败不中断。
+pub fn delete_many(payload: Value) -> Result<Value, String> {
+    delete_many_with_home(payload, &home_dir())
+}
+
+/// 测试可注入 home 的批量删除入口。
+pub(crate) fn delete_many_with_home(payload: Value, home: &Path) -> Result<Value, String> {
+    let items = payload
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut outcomes = Vec::with_capacity(items.len());
+    for item in items {
+        let provider_id = item.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let session_id = item.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let source_path = item.get("sourcePath").and_then(Value::as_str).unwrap_or("");
+        let push_failure = |error: &str| {
+            json!({
+                "providerId": provider_id,
+                "sessionId": session_id,
+                "success": false,
+                "error": error,
+            })
+        };
+        if provider_id.is_empty() || session_id.is_empty() {
+            outcomes.push(push_failure("缺少 providerId/sessionId"));
+            continue;
+        }
+        if source_path.trim().is_empty() {
+            outcomes.push(push_failure("缺少 sourcePath"));
+            continue;
+        }
+        match delete_with_home(
+            json!({
+                "providerId": provider_id,
+                "sessionId": session_id,
+                "sourcePath": source_path,
+            }),
+            home,
+        ) {
+            Ok(result) => {
+                let success = result.get("success").and_then(Value::as_bool).unwrap_or(false);
+                let error = result.get("error").and_then(Value::as_str).map(str::to_string);
+                outcomes.push(json!({
+                    "providerId": provider_id,
+                    "sessionId": session_id,
+                    "success": success,
+                    "error": error,
+                }));
+            }
+            Err(error) => outcomes.push(push_failure(&error)),
+        }
+    }
+    Ok(json!({ "outcomes": outcomes }))
+}
+
+/// `agent_sessions_sync_index`：立即返回状态，后台线程构建 / 更新持久化全文索引。
+pub fn sync_index(payload: Value) -> Result<Value, String> {
+    Ok(search_index::start_sync(&payload))
+}
+
+/// `agent_sessions_index_status`：索引构建状态。
+pub fn index_status(_payload: Value) -> Result<Value, String> {
+    Ok(search_index::status_value())
+}
+
+/// `agent_sessions_clear_index`：清空内存与磁盘索引。
+pub fn clear_index(_payload: Value) -> Result<Value, String> {
+    Ok(search_index::clear_index())
+}
+
+/// `agent_sessions_cancel_content_search`：按 requestId 取消正在进行的搜索。
+pub fn cancel_content_search(payload: Value) -> Result<Value, String> {
+    let request_id = payload.get("requestId").and_then(Value::as_str).unwrap_or("");
+    Ok(json!({ "cancelled": search_index::cancel_content_search(request_id) }))
+}
+
+/// `agent_sessions_settings_get`：读取会话页偏好设置（当前仅 preferredTerminal）。
+pub fn settings_get(_payload: Value) -> Result<Value, String> {
+    Ok(settings::settings_get_in(&super::config::store_dir()))
+}
+
+/// `agent_sessions_settings_save`：保存会话页偏好设置（原子写 `agent_sessions_settings.json`）。
+pub fn settings_save(payload: Value) -> Result<Value, String> {
+    Ok(settings::settings_save_in(
+        &super::config::store_dir(),
+        &payload,
     ))
 }
 
@@ -1523,7 +2800,8 @@ fn delete_with_home(payload: Value, home: &Path) -> Result<Value, String> {
     match fs::remove_file(&canonical) {
         Ok(()) => {
             // 失效该会话的列表索引与详情解析缓存，避免删除后仍被缓存命中。
-            lock_list_cache().remove(&canonical);
+            list_cache_remove(home, &canonical);
+            persist_list_cache(home);
             lock_detail_cache().remove(provider_id, &canonical.to_string_lossy());
             // Claude 会话的附属目录 `<stem>/`（tool-results 等落盘文件）随主文件一并清理。
             if provider_id == claude::PROVIDER_ID {
@@ -1582,6 +2860,68 @@ mod tests {
     use serde_json::json;
     use std::io::Write;
     use tempfile::tempdir;
+
+    #[test]
+    fn parallel_parse_matches_serial_order_and_skips_bad_lines() {
+        // 含空行 / 坏行 / 无尾换行 / 多字节 UTF-8 的 JSONL 字节缓冲。
+        let lines: Vec<String> = (0..500)
+            .map(|i| format!(r#"{{"index":{i},"text":"中文消息 {i} 🚀"}}"#))
+            .collect();
+        let mut body = lines.join("\n");
+        body.push_str("\n{\"bad json{{{\n"); // 坏行
+        body.push_str("\n\n"); // 空行
+        // 最后一条无尾换行
+        body.push_str(r#"{"index":500,"text":"最后一条"}"#);
+        let data = body.as_bytes();
+
+        let serial: Vec<Value> = {
+            let mut out = Vec::new();
+            parse_jsonl_bytes(data, false, |v| out.push(v.clone()));
+            out
+        };
+        let parallel: Vec<Value> = {
+            let mut out = Vec::new();
+            parse_jsonl_bytes(data, true, |v| out.push(v.clone()));
+            out
+        };
+        assert_eq!(serial, parallel, "并行与串行逐条相等");
+        // 坏行 / 空行跳过：0..500 + 末条 500 共 501 条。
+        assert_eq!(serial.len(), 501);
+        assert_eq!(serial[0]["index"], 0);
+        assert_eq!(serial.last().unwrap()["index"], 500);
+    }
+
+    #[test]
+    fn split_segments_are_disjoint_complete_line_ranges() {
+        let data = (0..200).map(|i| format!("line-{}\n", i)).collect::<String>();
+        let bytes = data.as_bytes();
+        let segments = split_jsonl_segments(bytes, PARSE_PARALLEL_MAX_SEGMENTS);
+        let mut covered = 0usize;
+        for (start, end) in &segments {
+            assert!(end > start);
+            assert_eq!(*start, covered);
+            covered = *end;
+        }
+        assert_eq!(covered, bytes.len());
+    }
+
+    #[test]
+    fn for_each_jsonl_reads_file_in_order_skipping_bad_lines() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let jsonl = [
+            r#"{"index":0,"text":"第一条"}"#,
+            "坏行 {{{",
+            r#"{"index":1,"text":"第二条"}"#,
+        ]
+        .join("\n");
+        fs::write(&path, format!("{jsonl}\n")).unwrap();
+        let mut got: Vec<Value> = Vec::new();
+        for_each_jsonl(&path, |v| got.push(v.clone())).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["index"], 0);
+        assert_eq!(got[1]["index"], 1);
+    }
 
     #[test]
     fn resolve_rejects_traversal_outside_roots_and_non_jsonl() {
@@ -1760,6 +3100,51 @@ mod tests {
     }
 
     #[test]
+    fn search_content_finds_body_marker_and_respects_provider_filter() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let root = home.join(".claude").join("projects").join("demo");
+        fs::create_dir_all(&root).unwrap();
+        let jsonl = [
+            r#"{"type":"user","sessionId":"sess-search-1","cwd":"/proj/demo","timestamp":"2026-03-06T10:00:00Z","message":{"role":"user","content":"请处理唯一标记 zzq-search-marker-42 的需求"}}"#,
+            r#"{"type":"assistant","sessionId":"sess-search-1","timestamp":"2026-03-06T10:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"已收到 zzq-search-marker-42"}]}}"#,
+        ]
+        .join("\n");
+        fs::write(root.join("sess-search-1.jsonl"), jsonl).unwrap();
+
+        let resp = search_content_with_home(json!({ "query": "zzq-search-marker-42" }), home).unwrap();
+        assert_eq!(resp["total"], 1, "应聚合出 1 个命中会话：{resp}");
+        let hit = &resp["hits"][0];
+        assert_eq!(hit["providerId"], "claude");
+        assert_eq!(hit["sessionId"], "sess-search-1");
+        assert!(hit["matchCount"].as_u64().unwrap() >= 1);
+        let snippet_text = hit["snippets"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            snippet_text.contains("zzq-search-marker-42"),
+            "片段应含命中词：{snippet_text}"
+        );
+
+        // provider 过滤排除 claude → 0 命中（不伪造其它 provider）
+        let filtered = search_content_with_home(
+            json!({ "query": "zzq-search-marker-42", "providerIds": ["codex"] }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(filtered["total"], 0);
+
+        // 无命中词 → 空 hits
+        let none = search_content_with_home(
+            json!({ "query": "完全不存在的词 qqq-nonexistent-99" }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(none["total"], 0);
+
+        // 空 query 报错（不返回全量）
+        assert!(search_content_with_home(json!({ "query": "  " }), home).is_err());
+    }
+
+    #[test]
     fn codebuddy_empty_projects_jsonl_and_candidate_shape_guard() {
         let dir = tempdir().unwrap();
         let home = dir.path();
@@ -1863,34 +3248,35 @@ mod tests {
     #[test]
     fn list_index_cache_fingerprint_invalidation_negative_and_prune() {
         let dir = tempdir().unwrap();
-        let file = dir.path().join("s.jsonl");
+        let home = dir.path();
+        let file = home.join("s.jsonl");
         fs::write(&file, "{}\n").unwrap();
-        let fp1 = fingerprint_of(&file).unwrap();
+        let fp1 = list_fingerprint(&file, &[]).unwrap();
 
-        let mut cache = ListIndexCache::new();
         // 未命中。
-        assert!(cache.get(&file, fp1).is_none());
+        assert!(list_cache_get(home, &file, &fp1).is_none());
         // 正缓存命中。
-        cache.put(file.clone(), fp1, Some(json!({ "sessionId": "s1" })));
+        list_cache_put(home, file.clone(), "codex", fp1.clone(), Some(json!({ "sessionId": "s1" })));
         assert_eq!(
-            cache.get(&file, fp1).and_then(|m| m.map(|v| v["sessionId"].as_str().unwrap().to_string())),
+            list_cache_get(home, &file, &fp1)
+                .and_then(|m| m.map(|v| v["sessionId"].as_str().unwrap().to_string())),
             Some("s1".to_string())
         );
         // 负缓存（None）也命中，避免空/坏文件重复全量解析。
-        let empty = dir.path().join("empty.jsonl");
+        let empty = home.join("empty.jsonl");
         fs::write(&empty, "").unwrap();
-        let fp_empty = fingerprint_of(&empty).unwrap();
-        cache.put(empty.clone(), fp_empty, None);
-        assert_eq!(cache.get(&empty, fp_empty), Some(None));
+        let fp_empty = list_fingerprint(&empty, &[]).unwrap();
+        list_cache_put(home, empty.clone(), "codex", fp_empty.clone(), None);
+        assert_eq!(list_cache_get(home, &empty, &fp_empty), Some(None));
 
         // 仅改 mtime（长度不变）也失效。
         let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
         let f = fs::File::options().write(true).open(&file).unwrap();
         f.set_modified(future).unwrap();
         drop(f);
-        let fp_mtime = fingerprint_of(&file).unwrap();
+        let fp_mtime = list_fingerprint(&file, &[]).unwrap();
         assert_ne!(fp_mtime, fp1);
-        assert!(cache.get(&file, fp_mtime).is_none());
+        assert!(list_cache_get(home, &file, &fp_mtime).is_none());
 
         // 追加内容（size 变化）失效。
         fs::OpenOptions::new()
@@ -1899,20 +3285,32 @@ mod tests {
             .unwrap()
             .write_all(b"{\"x\":1}\n")
             .unwrap();
-        let fp_size = fingerprint_of(&file).unwrap();
+        let fp_size = list_fingerprint(&file, &[]).unwrap();
         assert_ne!(fp_size, fp_mtime);
 
-        // prune_under：本 home 下不在 keep 集合的条目被清，其它 home（独立临时目录）保留。
+        // prune：本 home 下不在 keep 集合的条目被清，其它 home（独立临时目录）保留。
         let other_dir = tempdir().unwrap();
         let other_file = other_dir.path().join("o.jsonl");
         fs::write(&other_file, "{}").unwrap();
-        let fp_other = fingerprint_of(&other_file).unwrap();
-        cache.put(other_file.clone(), fp_other, Some(json!({})));
+        let fp_other = list_fingerprint(&other_file, &[]).unwrap();
+        list_cache_put(
+            other_dir.path(),
+            other_file.clone(),
+            "codex",
+            fp_other.clone(),
+            Some(json!({})),
+        );
         let mut keep = std::collections::HashSet::new();
         keep.insert(file.clone());
-        cache.prune_under(dir.path(), &keep);
-        assert!(cache.get(&empty, fp_empty).is_none(), "已删除/未枚举的本 home 条目应被清理");
-        assert!(cache.get(&other_file, fp_other).is_some(), "其它 home 条目不得被误删");
+        list_cache_prune(home, &keep);
+        assert!(
+            list_cache_get(home, &empty, &fp_empty).is_none(),
+            "已删除/未枚举的本 home 条目应被清理"
+        );
+        assert!(
+            list_cache_get(other_dir.path(), &other_file, &fp_other).is_some(),
+            "其它 home 条目不得被误删"
+        );
     }
 
     #[test]
@@ -1926,7 +3324,7 @@ mod tests {
             r#"{"type":"response_item","timestamp":"2026-03-06T10:00:01Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"第一条用户消息"}]}}"#,
         ]
         .join("\n");
-        fs::write(&file, initial).unwrap();
+        fs::write(&file, format!("{initial}\n")).unwrap();
 
         // 首次：全量解析一次。
         let first = list_with_home(dir.path(), Region::Cn).unwrap();
@@ -1938,20 +3336,101 @@ mod tests {
         assert_eq!(second["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(list_scan_misses(&file), 1, "未变化文件不得重复全量解析");
 
-        // 追加一条新的用户消息（mtime/size 变化）：失效重扫，摘要（取最后一条 user 文本）更新。
+        // 追加一条新的用户消息（mtime/size 变化）：codex 走增量续扫（只读尾部新增行），
+        // 不再全量重扫；摘要（取最后一条 user 文本）随增量更新。
         let appended = r#"{"type":"response_item","timestamp":"2026-03-06T10:00:02Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"追加的用户提问"}]}}"#;
         fs::OpenOptions::new()
             .append(true)
             .open(&file)
             .unwrap()
-            .write_all(format!("\n{appended}").as_bytes())
+            .write_all(format!("\n{appended}\n").as_bytes())
             .unwrap();
         let third = list_with_home(dir.path(), Region::Cn).unwrap();
         assert_eq!(third["sessions"].as_array().unwrap().len(), 1);
-        assert_eq!(list_scan_misses(&file), 2, "文件变更后应失效重扫");
+        assert_eq!(list_scan_misses(&file), 1, "追加走增量续扫，不再全量重扫");
         let summary = third["sessions"][0]["summary"].as_str().unwrap_or("");
         assert!(summary.contains("追加的用户提问"), "摘要应反映最新 user 记录：{summary}");
         assert_eq!(third["sessions"][0]["sizeBytes"].as_u64(), Some(fs::metadata(&file).unwrap().len()));
+    }
+
+    #[test]
+    fn list_concurrent_invocations_return_equivalent_sessions() {
+        let dir = tempdir().unwrap();
+        let codex_root = dir.path().join(".codex").join("sessions");
+        fs::create_dir_all(&codex_root).unwrap();
+        let make = |name: &str, cid: &str| {
+            let file = codex_root.join(name);
+            let line = format!(
+                r#"{{"type":"session_meta","timestamp":"2026-03-06T10:00:00Z","payload":{{"id":"{cid}","cwd":"/proj/{cid}"}}}}"#
+            );
+            fs::write(&file, line).unwrap();
+        };
+        make(
+            "rollout-2026-03-06T10-00-00-aaa-1111-2222-3333-444444444444.jsonl",
+            "cid-A",
+        );
+        make(
+            "rollout-2026-03-06T10-00-00-bbb-1111-2222-3333-555555555555.jsonl",
+            "cid-B",
+        );
+
+        // 基线：单线程一次。
+        let baseline = list_with_home(dir.path(), Region::Cn).unwrap();
+        let mut baseline_ids: Vec<String> = baseline["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.get("sessionId").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        baseline_ids.sort();
+
+        // 多线程并发重复列表：缓存读 / 未命中解析都必须返回等价结果，不得漏条 / 重复。
+        let home = dir.path().to_path_buf();
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let home = home.clone();
+            handles.push(std::thread::spawn(move || {
+                let out = list_with_home(&home, Region::Cn).unwrap();
+                let mut ids: Vec<String> = out["sessions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|m| m.get("sessionId").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+                ids.sort();
+                ids
+            }));
+        }
+        for h in handles {
+            let ids = h.join().unwrap();
+            assert_eq!(ids, baseline_ids, "并发列表结果必须与基线等价");
+        }
+    }
+
+    #[test]
+    fn ledger_fallback_fingerprint_invalidates_on_add_or_change() {
+        let dir = tempdir().unwrap();
+        let _guard = crate::modules::config::HomeOverrideGuard::set(dir.path());
+        let ws = dir.path().join(".workbuddy").join("projects").join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        let a = ws.join("cid-A.jsonl");
+        fs::write(&a, r#"{"cwd":"/proj/alpha"}"#).unwrap();
+
+        // 未变化：指纹稳定（同一目录两次读取一致）。
+        let fp1 = projects_fallback_fingerprint(Region::Cn);
+        let fp2 = projects_fallback_fingerprint(Region::Cn);
+        assert_eq!(fp1, fp2, "未变化的回退源指纹必须稳定");
+
+        // 新增 jsonl：文件数量变化，指纹失效。
+        let b = ws.join("cid-B.jsonl");
+        fs::write(&b, r#"{"cwd":"/proj/beta"}"#).unwrap();
+        let fp_added = projects_fallback_fingerprint(Region::Cn);
+        assert_ne!(fp_added, fp1, "新增回退 jsonl 后指纹应变化");
+
+        // 修改既有 jsonl：字节长度 / mtime 变化，指纹再次失效。
+        fs::write(&a, r#"{"cwd":"/proj/alpha","title":"改后的标题"}"#).unwrap();
+        let fp_changed = projects_fallback_fingerprint(Region::Cn);
+        assert_ne!(fp_changed, fp_added, "修改回退 jsonl 后指纹应变化");
     }
 
     #[test]
@@ -2367,5 +3846,402 @@ mod tests {
         // 列表 meta 已补 resumeCommand（claude 契约）。
         let meta = &value["sessions"][0];
         assert_eq!(meta["resumeCommand"], "claude --resume grp-1");
+    }
+
+    // ── B2：消息块装饰 / 块全文分页 / 图片 / 批量删除 ──────────────────────
+
+    #[test]
+    fn messages_decorates_long_text_with_full_ref_and_block_content_paginates() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let project = home.join(".claude").join("projects").join("proj-b2");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join("sess-long.jsonl");
+        let long_text = "A".repeat(20_001);
+        let record = json!({
+            "type": "assistant",
+            "sessionId": "sess-long",
+            "timestamp": "2026-12-23T10:00:00Z",
+            "message": { "role": "assistant", "content": [{"type": "text", "text": long_text}] }
+        });
+        fs::write(&file, record.to_string()).unwrap();
+
+        let resp = messages_with_home(
+            json!({ "providerId": "claude", "sourcePath": file.to_str().unwrap(), "limit": 100 }),
+            home,
+        )
+        .unwrap();
+        let block = &resp["messages"][0]["blocks"][0];
+        assert_eq!(block["text"].as_str().unwrap().chars().count(), 20_000);
+        let full = block["full"].clone();
+        assert_eq!(full["kind"], "agent_block");
+        assert_eq!(full["messageIndex"], 0);
+        assert_eq!(full["blockIndex"], 0);
+        assert_eq!(full["field"], "text");
+
+        // 第一页 5000 字符，hasMore。
+        let page1 = block_content_with_home(
+            json!({
+                "providerId": "claude",
+                "sourcePath": file.to_str().unwrap(),
+                "contentRef": full,
+                "offset": 0,
+                "limit": 5000,
+            }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(page1["total"], 20_001);
+        assert_eq!(page1["text"].as_str().unwrap().chars().count(), 5000);
+        assert_eq!(page1["offset"], 0);
+        assert_eq!(page1["limit"], 5000);
+        assert_eq!(page1["hasMore"], true);
+
+        // 越界 offset 返回空 text，total 仍为全文长度。
+        let over = block_content_with_home(
+            json!({
+                "providerId": "claude",
+                "sourcePath": file.to_str().unwrap(),
+                "contentRef": full,
+                "offset": 99_999,
+                "limit": 5000,
+            }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(over["text"], "");
+        assert_eq!(over["total"], 20_001);
+        assert_eq!(over["hasMore"], false);
+    }
+
+    #[test]
+    fn get_image_inline_claude_tool_result_returns_data_url() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let project = home.join(".claude").join("projects").join("proj-img");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join("sess-img.jsonl");
+        let record = json!({
+            "type": "user",
+            "sessionId": "sess-img",
+            "timestamp": "2026-12-23T10:00:00Z",
+            "message": { "role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AQID"}}
+                ]}
+            ]}
+        });
+        fs::write(&file, record.to_string()).unwrap();
+
+        let resp = messages_with_home(
+            json!({ "providerId": "claude", "sourcePath": file.to_str().unwrap() }),
+            home,
+        )
+        .unwrap();
+        let image_block = resp["messages"][0]["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["type"] == "image")
+            .expect("应抽出 image 块");
+        assert_eq!(image_block["image"]["source"]["kind"], "inline");
+        assert_eq!(image_block["image"]["source"]["content"]["kind"], "agent_image");
+
+        let result = get_image_with_home(
+            json!({
+                "providerId": "claude",
+                "sourcePath": file.to_str().unwrap(),
+                "image": image_block["image"].clone(),
+            }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["mediaType"], "image/png");
+        assert_eq!(result["size"], 3);
+        assert!(result["dataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert!(result["dataUrl"].as_str().unwrap().contains("AQID"));
+    }
+
+    #[test]
+    fn get_image_local_file_enforces_home_and_extension() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let project = home.join(".claude").join("projects").join("proj-loc");
+        fs::create_dir_all(&project).unwrap();
+        let session = project.join("sess-loc.jsonl");
+        fs::write(&session, "{}").unwrap();
+        let inside = home.join("shot.png");
+        fs::write(&inside, [0x89u8, 0x50, 0x4E, 0x47]).unwrap();
+
+        // home 内位图放行。
+        let ok = get_image_with_home(
+            json!({
+                "providerId": "claude",
+                "sourcePath": session.to_str().unwrap(),
+                "image": {"source": {"kind": "local_file", "path": inside.to_str().unwrap()}, "mediaType": "image/png", "size": 4}
+            }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(ok["ok"], true, "home 内图片应放行：{ok}");
+
+        // home 外文件拒绝。
+        let outside_dir = tempdir().unwrap();
+        let outside = outside_dir.path().join("evil.png");
+        fs::write(&outside, [1u8, 2, 3]).unwrap();
+        let denied = get_image_with_home(
+            json!({
+                "providerId": "claude",
+                "sourcePath": session.to_str().unwrap(),
+                "image": {"source": {"kind": "local_file", "path": outside.to_str().unwrap()}, "mediaType": "image/png", "size": 3}
+            }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(denied["ok"], false);
+        assert!(denied["error"].as_str().unwrap().contains("允许"));
+
+        // 非位图扩展名拒绝。
+        let exe = home.join("evil.exe");
+        fs::write(&exe, b"x").unwrap();
+        let bad_ext = get_image_with_home(
+            json!({
+                "providerId": "claude",
+                "sourcePath": session.to_str().unwrap(),
+                "image": {"source": {"kind": "local_file", "path": exe.to_str().unwrap()}, "mediaType": "image/png", "size": 1}
+            }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(bad_ext["ok"], false);
+    }
+
+    #[test]
+    fn get_image_sqlite_opencode_inline_and_local_file_return_data_url() {
+        // B3：SQLite 来源 provider（opencode）的 inline base64 与 local_file 两种 kind 都要能真实回取。
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let db_dir = home.join(".local").join("share").join("opencode");
+        fs::create_dir_all(&db_dir).unwrap();
+        let db = db_dir.join("opencode.db");
+        let shot = db_dir.join("shot.png");
+        fs::write(&shot, [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A]).unwrap();
+
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT, model TEXT,
+                time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, directory TEXT,
+                slug TEXT NOT NULL DEFAULT 's', version TEXT NOT NULL DEFAULT '1');
+             CREATE TABLE session_message (
+                id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id,project_id,title,model,time_created,time_updated,directory)
+             VALUES ('ses-img','p','图',NULL,1,2,'/p')",
+            [],
+        )
+        .unwrap();
+        let local_url = format!("file:///{}", shot.to_string_lossy().replace('\\', "/"));
+        let data_json = json!({
+            "text": "看图",
+            "content": [
+                { "type": "file", "mime": "image/png", "url": "data:image/png;base64,AQID" },
+                { "type": "file", "mime": "image/png", "url": local_url }
+            ]
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO session_message (id,session_id,type,seq,time_created,time_updated,data)
+             VALUES ('m1','ses-img','user',1,1,1,?1)",
+            rusqlite::params![data_json],
+        )
+        .unwrap();
+        drop(conn);
+
+        let resp = messages_with_home(
+            json!({
+                "providerId": "opencode",
+                "sourcePath": db.to_str().unwrap(),
+                "sessionId": "ses-img",
+            }),
+            home,
+        )
+        .unwrap();
+        let blocks = resp["messages"][0]["blocks"].as_array().unwrap();
+        let inline = blocks
+            .iter()
+            .find(|b| b["image"]["source"]["kind"] == "inline")
+            .expect("应抽出 inline 图片块");
+        let local = blocks
+            .iter()
+            .find(|b| b["image"]["source"]["kind"] == "local_file")
+            .expect("应抽出 local_file 图片块");
+        assert_eq!(inline["image"]["source"]["content"]["kind"], "agent_image");
+
+        let inline_resp = get_image_with_home(
+            json!({
+                "providerId": "opencode",
+                "sourcePath": db.to_str().unwrap(),
+                "sessionId": "ses-img",
+                "image": inline["image"].clone(),
+            }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(inline_resp["ok"], true, "inline 回取失败：{inline_resp}");
+        assert!(inline_resp["dataUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert!(inline_resp["dataUrl"].as_str().unwrap().contains("AQID"));
+
+        let local_resp = get_image_with_home(
+            json!({
+                "providerId": "opencode",
+                "sourcePath": db.to_str().unwrap(),
+                "sessionId": "ses-img",
+                "image": local["image"].clone(),
+            }),
+            home,
+        )
+        .unwrap();
+        assert_eq!(local_resp["ok"], true, "local_file 回取失败：{local_resp}");
+        assert_eq!(local_resp["size"], 6);
+    }
+
+    #[test]
+    fn delete_many_reuses_single_delete_and_reports_per_item() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let codex_root = home.join(".codex").join("sessions");
+        fs::create_dir_all(&codex_root).unwrap();
+        let f1 = codex_root.join("rollout-1.jsonl");
+        let f2 = codex_root.join("rollout-2.jsonl");
+        fs::write(&f1, "{}").unwrap();
+        fs::write(&f2, "{}").unwrap();
+
+        let result = delete_many_with_home(
+            json!({ "items": [
+                {"providerId": "codex", "sessionId": "s1", "sourcePath": f1.to_str().unwrap()},
+                {"providerId": "codex", "sessionId": "s2", "sourcePath": f2.to_str().unwrap()},
+                {"providerId": "codex", "sessionId": "s3"}
+            ]}),
+            home,
+        )
+        .unwrap();
+        let outcomes = result["outcomes"].as_array().unwrap();
+        assert_eq!(outcomes.len(), 3);
+        assert_eq!(outcomes[0]["success"], true);
+        assert_eq!(outcomes[1]["success"], true);
+        assert_eq!(outcomes[2]["success"], false);
+        assert!(outcomes[2]["error"].as_str().unwrap().contains("sourcePath"));
+        assert!(!f1.exists());
+        assert!(!f2.exists());
+    }
+
+    #[test]
+    fn list_disk_cache_replay_matches_live_scan() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let project = home.join(".claude").join("projects").join("p");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join("eq.jsonl");
+        let records = [
+            r#"{"type":"user","sessionId":"eq1","timestamp":"2026-03-06T10:00:00Z","message":{"role":"user","content":"缓存等价校验 A"}}"#,
+            r#"{"type":"assistant","sessionId":"eq1","timestamp":"2026-03-06T10:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"缓存等价校验 B"}]}}"#,
+        ]
+        .join("\n");
+        fs::write(&file, records).unwrap();
+
+        // 冷解析一次：填充内存 overlay 并原子写回磁盘缓存。
+        let cold = list_with_home(home, Region::Cn).unwrap();
+
+        // 只清内存 overlay、保留磁盘文件：下次由磁盘缓存重放（模拟新进程冷启动命中磁盘缓存）。
+        {
+            let mut map = list_cache_lock();
+            map.remove(home);
+        }
+        let replay = list_with_home(home, Region::Cn).unwrap();
+
+        // 缓存重放与全量实时扫描：排序 / 去重 / 分组 / 计数字段逐字节一致。
+        assert_eq!(
+            serde_json::to_string(&cold).unwrap(),
+            serde_json::to_string(&replay).unwrap()
+        );
+    }
+
+    #[test]
+    fn messages_paginated_decoration_matches_full_decoration() {
+        let dir = tempdir().unwrap();
+        let project = dir.path().join(".claude").join("projects").join("p");
+        fs::create_dir_all(&project).unwrap();
+        let file = project.join("page-eq.jsonl");
+        let long = "x".repeat(content::BLOCK_PREVIEW_CHARS + 20);
+        let mut records = Vec::new();
+        for i in 0..6 {
+            if i == 2 {
+                records.push(format!(
+                    r#"{{"type":"assistant","sessionId":"pe","timestamp":"2026-03-06T10:00:{i:02}Z","message":{{"role":"assistant","content":[{{"type":"text","text":"{long}"}}]}}}}"#
+                ));
+            } else if i == 5 {
+                records.push(r#"{"type":"user","sessionId":"pe","timestamp":"2026-03-06T10:00:05Z","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}}]}}"#.to_string());
+            } else {
+                records.push(format!(
+                    r#"{{"type":"user","sessionId":"pe","timestamp":"2026-03-06T10:00:{i:02}Z","message":{{"role":"user","content":"第 {i} 条"}}}}"#
+                ));
+            }
+        }
+        fs::write(&file, records.join("\n")).unwrap();
+        let path = file.to_string_lossy().into_owned();
+
+        let full = messages_with_home(
+            json!({ "providerId": "claude", "sourcePath": path }),
+            dir.path(),
+        )
+        .unwrap();
+        let page_a = messages_with_home(
+            json!({ "providerId": "claude", "sourcePath": path, "offset": 0, "limit": 3 }),
+            dir.path(),
+        )
+        .unwrap();
+        let page_b = messages_with_home(
+            json!({ "providerId": "claude", "sourcePath": path, "offset": 3, "limit": 3 }),
+            dir.path(),
+        )
+        .unwrap();
+
+        let mut reconstructed: Vec<Value> = Vec::new();
+        reconstructed.extend(page_a["messages"].as_array().unwrap().iter().cloned());
+        reconstructed.extend(page_b["messages"].as_array().unwrap().iter().cloned());
+
+        // 分页局部装饰（带全局 base 偏移）与全量装饰逐消息一致：ContentRef 索引、预览、图片引用。
+        assert_eq!(full["messages"].as_array().unwrap().clone(), reconstructed);
+
+        // 长文本块 full 引用 messageIndex 必须是全局下标 2；图片块 agent_image 引用 messageIndex = 5。
+        let full_block = &full["messages"][2]["blocks"][0];
+        assert_eq!(full_block["full"]["messageIndex"], 2);
+        let img_block = &full["messages"][5]["blocks"][0];
+        assert_eq!(img_block["image"]["source"]["content"]["messageIndex"], 5);
+    }
+
+    #[test]
+    fn search_fallback_exposes_index_status_fields() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join(".claude").join("projects").join("p");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("s-search.jsonl");
+        fs::write(
+            &file,
+            r#"{"type":"user","sessionId":"sf","timestamp":"2026-03-06T10:00:00Z","message":{"role":"user","content":"zzq-status-marker-77"}}"#,
+        )
+        .unwrap();
+        let resp = search_content_with_home(json!({ "query": "zzq-status-marker-77" }), dir.path()).unwrap();
+        assert!(resp.get("indexBuilding").and_then(Value::as_bool).is_some());
+        assert!(resp.get("indexState").and_then(Value::as_str).is_some());
+        assert_eq!(resp["hits"].as_array().unwrap().len(), 1);
     }
 }

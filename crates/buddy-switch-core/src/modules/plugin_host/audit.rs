@@ -94,13 +94,7 @@ pub struct HostAuditEntry {
 
 /// 自由文本字段红线：夹带凭据键名则丢弃（Option 置 None；普通串替换为 `[redacted]`）。
 fn redact_option(value: Option<String>) -> Option<String> {
-    value.and_then(|v| {
-        if contains_credential_key(&v) {
-            None
-        } else {
-            Some(v)
-        }
-    })
+    value.filter(|v| !contains_credential_key(v))
 }
 
 impl HostAuditEntry {
@@ -144,17 +138,15 @@ impl HostAuditEntry {
         if !self.event.is_empty() && !ALL_EVENTS.contains(&self.event.as_str()) {
             return Err(format!("未知审计事件「{}」", self.event));
         }
-        for text in [
+        for t in [
             self.hook.as_deref(),
             self.reason.as_deref(),
             self.decision.as_deref(),
             Some(self.event.as_str()),
             Some(self.plugin_id.as_str()),
-        ] {
-            if let Some(t) = text {
-                if contains_credential_key(t) {
-                    return Err("审计条目夹带凭据键名，已拒绝落盘".to_string());
-                }
+        ].into_iter().flatten() {
+            if contains_credential_key(t) {
+                return Err("审计条目夹带凭据键名，已拒绝落盘".to_string());
             }
         }
         for field in &self.fields {

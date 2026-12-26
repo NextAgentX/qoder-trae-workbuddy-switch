@@ -214,7 +214,13 @@ pub(crate) fn parse_sqlite_messages(
         match mtype.as_str() {
             "user" => {
                 let text = extract_user_text(&data);
-                if text.trim().is_empty() {
+                // 用户消息可能只带 files 图片（data.files / data.content），不能因无文本而丢弃。
+                let image_source = data
+                    .get("files")
+                    .or_else(|| data.get("content"))
+                    .unwrap_or(&Value::Null);
+                let images = super::content::extract_content_images(image_source);
+                if text.trim().is_empty() && images.is_empty() {
                     continue;
                 }
                 turn += 1;
@@ -225,6 +231,9 @@ pub(crate) fn parse_sqlite_messages(
                 }
                 msg.insert("turnId".into(), json!(format!("t{turn}")));
                 msg.insert("content".into(), json!(text));
+                if !images.is_empty() {
+                    msg.insert("blocks".into(), json!(images));
+                }
                 messages.push(Value::Object(msg));
             }
             "assistant" => {
@@ -306,6 +315,11 @@ fn assistant_blocks(data: &Value) -> Vec<Value> {
         };
         blocks.push(json!({ "type": mapped, "text": text }));
     }
+    // opencode_blocks.rs::push_file_block：content 数组里的 {type:"file",mime,url}
+    // （data: 内联 / file:// 本地）；与文本块并存。
+    blocks.extend(super::content::extract_content_images(
+        data.get("content").unwrap_or(&Value::Null),
+    ));
     blocks
 }
 

@@ -335,6 +335,11 @@ fn parse(d: &Dialect, path: &Path) -> Result<(Vec<Value>, Option<Value>), String
                                     part.get("arguments").or_else(|| part.get("input")),
                                 ));
                             }
+                            // pi_blocks.rs::inline_image：{type:"image",data,mimeType}；
+                            // 兼容 path/uri 本地引用（由 agent_sessions_image 安全校验后读取）。
+                            Some("image") => {
+                                blocks.extend(super::content::extract_content_images(part));
+                            }
                             _ => {}
                         }
                     }

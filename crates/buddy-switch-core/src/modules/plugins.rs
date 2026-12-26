@@ -82,8 +82,10 @@ pub enum PluginLevel {
 /// 注：状态运行时结构体仍名 [`PluginRuntime`]，本枚举描述清单声明的执行形态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum PluginRuntimeKind {
     /// 内置 Rust trait 实现，可进热路径（与核心同等信任）。
+    #[default]
     Builtin,
     /// 纯清单 + 配置，只有数据没有执行；宿主 schema 校验；默认关。
     Declarative,
@@ -93,25 +95,17 @@ pub enum PluginRuntimeKind {
     Wasm,
 }
 
-impl Default for PluginRuntimeKind {
-    fn default() -> Self {
-        Self::Builtin
-    }
-}
 
 /// 中间件失败语义：`keep`（fail-open，保持原请求 / 事件）或 `reject`（fail-closed，返回错误）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum OnError {
+    #[default]
     Keep,
     Reject,
 }
 
-impl Default for OnError {
-    fn default() -> Self {
-        Self::Keep
-    }
-}
 
 /// 插件风险标签（WP-I S0：low / medium / high + 风险说明 + 官方替代标注）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +174,7 @@ pub struct PluginPermissions {
 
 /// 信任策略（E3）：未信任不执行；哈希钉扎不符拒绝。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct TrustPolicy {
     /// 是否显式信任。
     #[serde(default)]
@@ -189,14 +184,6 @@ pub struct TrustPolicy {
     pub sha256: Option<String>,
 }
 
-impl Default for TrustPolicy {
-    fn default() -> Self {
-        Self {
-            trusted: false,
-            sha256: None,
-        }
-    }
-}
 
 /// 宿主 API 版本（清单 `apiVersion` 兼容判定基准；v1 清单缺省按本版本读入）。
 pub const HOST_API_VERSION: u32 = 1;

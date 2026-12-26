@@ -96,7 +96,10 @@ pub(crate) fn writable_profiles(home: &Path) -> Vec<String> {
 // YAML 子集解析 / 渲染
 //
 // 仅覆盖 dsh 补丁实际形态：顶层序列 / 嵌套 map / 块序列（标量或 map）/ 行内 flow
-// 集合 / 引号标量 / bool / null / 数字。不支持锚点、别名、YAML 标签（见 reject_complex）。
+// 集合 / 引号标量 / bool / null / 数字。dsh 自身会写出多行 plain / 引号标量（如长
+// `descriptionEn` 折行）、行内 `#` 注释、浮点数（`creditMultiplier: 0.72`）和引号键
+// （`"off": none`），解析时分别做折叠 / 剥离 / 浮点化 / 解包。不支持锚点、别名、YAML
+// 标签（见 reject_complex）。
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
@@ -157,6 +160,128 @@ fn preprocess(text: &str) -> Vec<YLine> {
         .collect()
 }
 
+/// 去掉行尾注释：引号外的 `#` 且位于行首或紧跟在空白之后才算注释（YAML 规则）。
+/// 例：`name: 'dsh-connect-doubao' # dsh-market` → `name: 'dsh-connect-doubao' `。
+fn strip_inline_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut prev_ws = true;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            prev_ws = ch.is_whitespace();
+            continue;
+        }
+        if in_single {
+            // 单引号里的 `''` 转义会连续翻转两次，净状态不变，不影响注释判定。
+            if ch == '\'' {
+                in_single = false;
+            }
+            prev_ws = ch.is_whitespace();
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' if prev_ws => return &line[..idx],
+            _ => {}
+        }
+        prev_ws = ch.is_whitespace();
+    }
+    line
+}
+
+/// 从 `trimmed` 首字符的引号开始找配对的闭合引号，返回闭合引号的字节下标。
+fn find_closing_quote(trimmed: &str, quote: char) -> Option<usize> {
+    let mut iter = trimmed.char_indices();
+    let (_, first) = iter.next()?;
+    if first != quote {
+        return None;
+    }
+    let mut chars = iter.peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if quote == '"' {
+            if ch == '\\' {
+                chars.next();
+                continue;
+            }
+            if ch == '"' {
+                return Some(idx);
+            }
+        } else if ch == '\'' {
+            if chars.peek().map(|(_, c)| *c) == Some('\'') {
+                chars.next();
+                continue;
+            }
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// 标量以引号起始且到末尾仍未闭合时返回该引号；已闭合或非引号标量返回 `None`。
+fn scalar_quote_open(s: &str) -> Option<char> {
+    let quote = s.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    find_closing_quote(s, quote).is_none().then_some(quote)
+}
+
+/// 整段恰为一个引号标量时解包：双引号反转义 `\\ \" \n \r \t \0 \/`，单引号 `'' → '`。
+/// 不是完整引号标量（未闭合 / 尾部还有内容）时返回 `None`，调用方按 plain 标量处理。
+fn unquote_scalar(trimmed: &str) -> Option<String> {
+    let quote = trimmed.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let end = find_closing_quote(trimmed, quote)?;
+    if end + quote.len_utf8() != trimmed.len() {
+        return None;
+    }
+    let inner = &trimmed[quote.len_utf8()..end];
+    if quote == '\'' {
+        return Some(inner.replace("''", "'"));
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('/') => out.push('/'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    Some(out)
+}
+
+/// map 键解包：`"off"` → `off`。dsh 补丁里确有引号键（`reasoningEfforts."off": none`），
+/// 不去引号会让 `entry.get("off")` 之类的读取对不上，写回时也会带引号重排。
+fn parse_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    unquote_scalar(trimmed).unwrap_or_else(|| trimmed.to_string())
+}
+
 /// 拆分 `key: value`（冒号后须为空白或行尾；引号内冒号忽略）。
 fn split_kv(line: &str) -> Result<(String, String), String> {
     let chars: Vec<char> = line.chars().collect();
@@ -169,7 +294,7 @@ fn split_kv(line: &str) -> Result<(String, String), String> {
             ':' if !in_single && !in_double => {
                 let next = chars.get(i + 1).copied();
                 if next.is_none() || next == Some(' ') || next == Some('\t') {
-                    let key = line[..i].trim().to_string();
+                    let key = parse_key(line[..i].trim());
                     let value = line[i + 1..].trim().to_string();
                     if key.is_empty() {
                         return Err("YAML 键为空".to_string());
@@ -183,26 +308,45 @@ fn split_kv(line: &str) -> Result<(String, String), String> {
     Err(format!("无法解析 YAML 键值行：{line}"))
 }
 
+/// 仅接受十进制浮点写法（`0.72` / `1.2e-3` / `.5`），不把 `inf` / `nan` / 十六进制等
+/// Rust `f64::from_str` 额外接受的文本误转成数字。
+fn parse_yaml_float(s: &str) -> Option<f64> {
+    if !s.contains(['.', 'e', 'E']) {
+        return None;
+    }
+    if !s
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'))
+    {
+        return None;
+    }
+    s.parse::<f64>().ok().filter(|f| f.is_finite())
+}
+
 fn parse_scalar(raw: &str) -> Value {
     let trimmed = raw.trim();
-    let unquoted = trimmed
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')));
-    let inner = unquoted.unwrap_or(trimmed);
-    if unquoted.is_some() {
+    if let Some(text) = unquote_scalar(trimmed) {
         // 引号标量一律按字符串（不做 bool/数字转换）。
-        return Value::String(inner.to_string());
+        return Value::String(text);
     }
-    match inner {
+    match trimmed {
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
         "null" | "~" => Value::Null,
-        _ => inner
-            .parse::<i64>()
-            .map(|n| Value::Number(n.into()))
-            .or_else(|_| inner.parse::<u64>().map(|n| Value::Number(n.into())))
-            .unwrap_or_else(|_| Value::String(inner.to_string())),
+        _ => {
+            if let Ok(n) = trimmed.parse::<i64>() {
+                return Value::Number(n.into());
+            }
+            if let Ok(n) = trimmed.parse::<u64>() {
+                return Value::Number(n.into());
+            }
+            if let Some(f) = parse_yaml_float(trimmed) {
+                if let Some(n) = serde_json::Number::from_f64(f) {
+                    return Value::Number(n);
+                }
+            }
+            Value::String(trimmed.to_string())
+        }
     }
 }
 
@@ -415,6 +559,51 @@ impl<'a> YParser<'a> {
         Ok(Value::Null)
     }
 
+    /// 折叠多行标量续行（YAML 折叠规则：行间换行 → 单个空格，续行首尾空白去掉）。
+    /// `base_indent` 为键所在列（`- key:` 取 `- ` 之后的内容列）。
+    /// - 引号标量：读到配对的闭合引号为止，引号内的 `#` 不是注释；
+    /// - plain 标量：非空值之后缩进更深的行都算续行，逐行剥离行尾注释；
+    /// - flow 集合（`[...]` / `{...}`）不做跨行折叠，原样交给 `parse_flow`。
+    fn fold_continuations(&mut self, raw: String, base_indent: usize) -> String {
+        if raw.starts_with('{') || raw.starts_with('[') {
+            return raw;
+        }
+        let quoted = raw.starts_with('"') || raw.starts_with('\'');
+        if quoted && scalar_quote_open(&raw).is_none() {
+            return raw; // 同一行已闭合
+        }
+        let mut out = raw;
+        while let Some(line) = self.lines.get(self.pos) {
+            if line.indent <= base_indent {
+                break;
+            }
+            if quoted {
+                out.push(' ');
+                out.push_str(&line.text);
+                self.pos += 1;
+                if scalar_quote_open(&out).is_none() {
+                    break;
+                }
+            } else {
+                let piece = strip_inline_comment(&line.text).trim().to_string();
+                self.pos += 1;
+                if piece.is_empty() {
+                    continue;
+                }
+                out.push(' ');
+                out.push_str(&piece);
+            }
+        }
+        out
+    }
+
+    /// 解析非空原始值：剥行尾注释 → 折叠多行续行 → 标量或 flow 集合。
+    fn parse_value_text(&mut self, raw: &str, base_indent: usize) -> Result<Value, String> {
+        let cleaned = strip_inline_comment(raw).trim().to_string();
+        let folded = self.fold_continuations(cleaned, base_indent);
+        parse_scalar_or_flow(&folded)
+    }
+
     fn parse_map(&mut self, indent: usize) -> Result<Value, String> {
         let mut map = Map::new();
         while self.pos < self.lines.len() {
@@ -438,7 +627,7 @@ impl<'a> YParser<'a> {
                     Value::Null
                 }
             } else {
-                parse_scalar_or_flow(&raw)?
+                self.parse_value_text(&raw, indent)?
             };
             map.insert(key, value);
         }
@@ -453,9 +642,9 @@ impl<'a> YParser<'a> {
                 break;
             }
             let rest = if line.text == "-" {
-                ""
+                String::new()
             } else {
-                line.text[2..].trim()
+                line.text[2..].trim().to_string()
             };
             self.pos += 1;
 
@@ -471,7 +660,7 @@ impl<'a> YParser<'a> {
             }
 
             // 行内首个键值（`- id: x`）：作为 map 首键，后续同条目续行并入。
-            if let Ok((first_key, first_raw)) = split_kv(rest) {
+            if let Ok((first_key, first_raw)) = split_kv(&rest) {
                 let content_indent = indent + 2;
                 let mut map = Map::new();
                 let first_value = if first_raw.is_empty() {
@@ -483,45 +672,48 @@ impl<'a> YParser<'a> {
                         Value::Null
                     }
                 } else {
-                    parse_scalar_or_flow(&first_raw)?
+                    self.parse_value_text(&first_raw, content_indent)?
                 };
                 map.insert(first_key, first_value);
 
                 while self.pos < self.lines.len() {
-                    let next = &self.lines[self.pos];
-                    if next.indent <= indent {
+                    let (next_indent, next_text, next_item) = {
+                        let next = &self.lines[self.pos];
+                        (next.indent, next.text.clone(), next.item)
+                    };
+                    if next_indent <= indent {
                         break; // 下一个同级序列项或去缩进
                     }
-                    if next.item && next.indent == indent {
+                    if next_item && next_indent == indent {
                         break;
                     }
-                    if next.indent < content_indent {
+                    if next_indent < content_indent {
                         break;
                     }
-                    if next.item {
+                    if next_item {
                         // 嵌套序列项（如 `- insert:` 的值为序列），由空值递归处理；
                         // 走到这里说明首键值已被消费，防御性跳出避免吞行。
                         break;
                     }
-                    let (key, raw) = split_kv(&next.text)?;
+                    let (key, raw) = split_kv(&next_text)?;
                     self.pos += 1;
                     let value = if raw.is_empty() {
                         if self.pos < self.lines.len()
-                            && Self::child_block_present(&self.lines[self.pos], next.indent)
+                            && Self::child_block_present(&self.lines[self.pos], next_indent)
                         {
                             self.parse_block(self.lines[self.pos].indent)?
                         } else {
                             Value::Null
                         }
                     } else {
-                        parse_scalar_or_flow(&raw)?
+                        self.parse_value_text(&raw, next_indent)?
                     };
                     map.insert(key, value);
                 }
                 items.push(Value::Object(map));
             } else {
-                // 标量序列项（`- text`）。
-                items.push(parse_scalar_or_flow(rest)?);
+                // 标量序列项（`- text`，可折行）。
+                items.push(self.parse_value_text(&rest, indent)?);
             }
         }
         Ok(Value::Array(items))
@@ -559,10 +751,24 @@ fn yaml_needs_quote(s: &str) -> bool {
     ) {
         return true;
     }
-    if s.contains(": ") || s.contains(" #") || s.contains('\n') || s.contains('\t') {
+    if s.contains(": ") || s.ends_with(':') || s.contains(" #") || s.contains('\n') || s.contains('\t') {
+        return true;
+    }
+    // `reject_complex` 会把引号外的 `&` / `*` / `!!` 当作锚点 / 别名 / 标签拒绝，
+    // 字符串里含这些字符时须加引号，否则写回后下一次解析会被自己拒绝。
+    if s.contains('&') || s.contains('*') || s.contains("!!") {
         return true;
     }
     s.chars().any(char::is_control)
+}
+
+/// map 键渲染：`off` / `true` / 含空白等键按标量规则加引号，其余原样。
+fn yaml_key(key: &str) -> String {
+    if yaml_needs_quote(key) {
+        quote_yaml_string(key)
+    } else {
+        key.to_string()
+    }
 }
 
 fn quote_yaml_string(s: &str) -> String {
@@ -594,6 +800,7 @@ fn yaml_scalar(value: &Value) -> String {
 fn emit_map(map: &Map<String, Value>, indent: usize, out: &mut String) {
     let pad = " ".repeat(indent);
     for (key, value) in map {
+        let key = yaml_key(key);
         match value {
             Value::Object(nested) if !nested.is_empty() => {
                 out.push_str(&format!("{pad}{key}:\n"));
@@ -617,6 +824,7 @@ fn emit_array(items: &[Value], indent: usize, out: &mut String) {
             Value::Object(map) => {
                 let mut first = true;
                 for (key, value) in map {
+                    let key = yaml_key(key);
                     let prefix = if first { "- " } else { "  " };
                     first = false;
                     let key_col = indent + 2;
@@ -1878,4 +2086,80 @@ pub(crate) fn cleanup_legacy_dsh(
         },
         "removedCount": removed_count,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaml_multiline_scalars_fold_like_yaml() {
+        let text = "\
+- id: llm-pi-ai
+  config:
+    providers:
+      workbuddy:
+        models:
+          - id: deep-model
+            descriptionEn: Prioritizes depth and accuracy for complex analysis and
+              high-stakes tasks
+            descriptionEnQuoted: \"Alibaba's Qwen4-series flagship model: 2.4T sparse MoE
+              architecture, natively multimodal, with a 1M-token context
+              window.\"
+            descriptionEnSingle: 'Kimi''s model wraps onto
+              two lines'
+          - id: next-model
+            name: Next Model
+        creditMultiplier: 0.72
+        \"off\": none
+        quickQuotaMode: off
+        color: \"#009273\"
+        name: 'dsh-connect-doubao' # dsh-market
+";
+        let doc = parse_root_seq(text).expect("多行标量补丁必须可解析");
+        let cfg = &doc[0]["config"]["providers"]["workbuddy"];
+        let model = &cfg["models"][0];
+        assert_eq!(
+            model["descriptionEn"],
+            json!("Prioritizes depth and accuracy for complex analysis and high-stakes tasks")
+        );
+        assert_eq!(
+            model["descriptionEnQuoted"],
+            json!("Alibaba's Qwen4-series flagship model: 2.4T sparse MoE architecture, natively multimodal, with a 1M-token context window.")
+        );
+        assert_eq!(
+            model["descriptionEnSingle"],
+            json!("Kimi's model wraps onto two lines")
+        );
+        assert_eq!(cfg["models"][1]["id"], json!("next-model"));
+        assert_eq!(model["id"], json!("deep-model"));
+        // 浮点保持数字、引号键解包、引号标量类型不漂移、行内注释剥离。
+        assert_eq!(cfg["creditMultiplier"].as_f64(), Some(0.72));
+        assert_eq!(cfg["off"], json!("none"));
+        assert_eq!(cfg["quickQuotaMode"], json!("off"));
+        assert_eq!(cfg["color"], json!("#009273"));
+        assert_eq!(cfg["name"], json!("dsh-connect-doubao"));
+
+        // 写回 → 再解析 → 再写回：语义与文本均幂等。
+        let emitted = emit_root_seq(doc.as_array().unwrap());
+        assert!(emitted.contains("creditMultiplier: 0.72"), "{emitted}");
+        assert!(emitted.contains("\"off\": none"), "{emitted}");
+        let reparsed = parse_root_seq(&emitted).expect("写回产物必须可再解析");
+        assert_eq!(reparsed, doc);
+        let emitted_again = emit_root_seq(reparsed.as_array().unwrap());
+        assert_eq!(emitted_again, emitted);
+    }
+
+    #[test]
+    fn yaml_emitter_quotes_values_rejected_by_reject_complex() {
+        let doc = json!([
+            {"id": "x", "name": "R&D *team*", "note": "ends:", "off": "off"}
+        ]);
+        let emitted = emit_root_seq(doc.as_array().unwrap());
+        assert!(emitted.contains("name: \"R&D *team*\""), "{emitted}");
+        assert!(emitted.contains("note: \"ends:\""), "{emitted}");
+        assert!(emitted.contains("\"off\": \"off\""), "{emitted}");
+        let reparsed = parse_root_seq(&emitted).expect("写回产物不得被 reject_complex 拒绝");
+        assert_eq!(reparsed, doc);
+    }
 }

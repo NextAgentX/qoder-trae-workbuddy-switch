@@ -510,6 +510,7 @@ fn normalize_optional(value: Option<&String>) -> Option<String> {
 }
 
 /// 新增或编辑服务器：先写各客户端原生配置，全部成功后才落库；任一客户端写失败则不改库。
+#[allow(clippy::if_same_then_else)]
 pub fn save_server(draft: McpServerDraft) -> Result<McpServer, String> {
     let id = draft.id.trim().to_string();
     if id.is_empty() {

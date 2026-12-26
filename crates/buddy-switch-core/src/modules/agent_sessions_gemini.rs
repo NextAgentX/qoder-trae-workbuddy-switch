@@ -16,6 +16,7 @@
 //! `<ADDITIONAL_METADATA>` / `<USER_SETTINGS_CHANGE>` 注入块）；不伪造 CLI resume 命令
 //! （Antigravity 为 GUI，无稳定 `gemini --resume` 契约），故 meta 不输出 `resumeCommand`。
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
@@ -28,9 +29,45 @@ pub(crate) const LABEL: &str = "Gemini / Antigravity";
 const TITLE_MAX_CHARS: usize = 80;
 const SUMMARY_MAX_CHARS: usize = 160;
 
-/// Gemini / Antigravity 扫描根：`~/.gemini/antigravity/brain`（递归收集 transcript*.jsonl）。
+/// Gemini / Antigravity 扫描根：`~/.gemini/antigravity/brain`。
 pub(crate) fn roots(home: &Path) -> Vec<PathBuf> {
     vec![home.join(".gemini").join("antigravity").join("brain")]
+}
+
+/// 定向枚举：按文档化布局 `<brain>/<uuid>/.system_generated/logs/{transcript.jsonl,transcript_full.jsonl}`
+/// 直接探测两份转录，不再对 brain 全量递归。
+///
+/// 真机 brain 下除 uuid 目录外还有 `tempmediaStorage` 等构建 / 缓存目录（数百个子目录、上千个
+/// 非转录文件），旧的全量 `read_dir` 递归遍历是 list 阶段最大单点。这里只读 brain 一级子目录，
+/// 对每个目录拼出 logs 路径后用 `metadata` 判文件存在；两份转录同时存在时由 [`scan_file`] 按
+/// 完整份去重，与旧递归扫描语义一致。
+///
+/// 覆盖范围：文档化布局 `<uuid>/.system_generated/logs/transcript{,_full}.jsonl`。非标准嵌套
+/// 布局（转录被放到其它层级目录）不在覆盖范围内；若后续发现新布局，需在此补充探测路径。
+pub(crate) fn collect_transcripts(home: &Path, out: &mut Vec<PathBuf>) {
+    let brain = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("brain");
+    let Ok(entries) = fs::read_dir(brain) else {
+        return; // brain 不存在 / 无权限：当作空清单
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let logs = path.join(".system_generated").join("logs");
+        for name in ["transcript_full.jsonl", "transcript.jsonl"] {
+            let candidate = logs.join(name);
+            if candidate.is_file() {
+                out.push(candidate);
+            }
+        }
+    }
 }
 
 /// 仅识别会话转录文件名；步骤产物 `000000xx.jsonl` 等返回 `None`。
@@ -406,6 +443,78 @@ mod tests {
 
         let bad = write_transcript(dir.path(), "b3", "transcript.jsonl", "{not json\n");
         assert!(scan_file(&bad).is_none());
+    }
+
+    #[test]
+    fn enumerate_targets_full_and_short_transcripts() {
+        let dir = tempdir().unwrap();
+        let short = write_transcript(dir.path(), "b1", "transcript.jsonl", SAMPLE);
+        let full = write_transcript(dir.path(), "b1", "transcript_full.jsonl", SAMPLE);
+
+        let mut files = Vec::new();
+        collect_transcripts(dir.path(), &mut files);
+        // 定向枚举同时列出两份；scan_file 按完整份去重（精简份被跳过）。
+        assert!(files.contains(&short));
+        assert!(files.contains(&full));
+        assert_eq!(files.len(), 2);
+        assert!(scan_file(&short).is_none());
+        assert!(scan_file(&full).is_some());
+    }
+
+    #[test]
+    fn enumerate_collects_only_short_transcript() {
+        let dir = tempdir().unwrap();
+        let short = write_transcript(dir.path(), "b1", "transcript.jsonl", SAMPLE);
+
+        let mut files = Vec::new();
+        collect_transcripts(dir.path(), &mut files);
+        assert_eq!(files, vec![short.clone()]);
+        assert!(scan_file(&short).is_some());
+    }
+
+    #[test]
+    fn enumerate_mixed_full_and_short_across_brains() {
+        let dir = tempdir().unwrap();
+        let full = write_transcript(dir.path(), "b1", "transcript_full.jsonl", SAMPLE);
+        let short = write_transcript(dir.path(), "b2", "transcript.jsonl", SAMPLE);
+
+        let mut files = Vec::new();
+        collect_transcripts(dir.path(), &mut files);
+        assert_eq!(files.len(), 2);
+        assert!(files.contains(&full));
+        assert!(files.contains(&short));
+    }
+
+    #[test]
+    fn enumerate_ignores_other_jsonl_under_brain() {
+        let dir = tempdir().unwrap();
+        let logs = dir
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("brain")
+            .join("b1")
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        // 步骤产物 / 嵌套目录里的 jsonl 都不应被定向枚举收进来。
+        fs::write(logs.join("00000000.jsonl"), r#"{"source":"MODEL"}"#).unwrap();
+        let nested = logs.join("scratch").join("extra.jsonl");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(&nested, r#"{"source":"MODEL"}"#).unwrap();
+        // 非 uuid 形态的缓存目录（真机 tempmediaStorage）同样不递归。
+        let media = dir
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("brain")
+            .join("tempmediaStorage");
+        fs::create_dir_all(&media).unwrap();
+        fs::write(media.join("cached.jsonl"), r#"{"source":"MODEL"}"#).unwrap();
+
+        let mut files = Vec::new();
+        collect_transcripts(dir.path(), &mut files);
+        assert!(files.is_empty(), "非 transcript*.jsonl 一律不收：{files:?}");
     }
 
     #[test]

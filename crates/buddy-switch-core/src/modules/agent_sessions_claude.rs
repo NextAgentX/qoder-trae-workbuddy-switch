@@ -234,7 +234,56 @@ pub(crate) fn scan_file(path: &Path) -> Option<Value> {
     state.into_meta(path)
 }
 
-/// 读取 Claude 会话消息，归一化为简化 blocks：text / thinking / tool_call / tool_result。
+/// 从 Claude `content`（块数组 / 单个 image 对象）抽取图片块。
+///
+/// 对齐 cc-switch `providers/claude.rs::image_ref`：
+/// - `{type:"image", source:{type:"base64", media_type, data}}` → 内联占位块
+///   （装饰阶段改写为 opaque `agent_image` 引用，`agent_sessions_image` 回取 base64）；
+/// - `source.type=="file"` 且带 `path`/`file_path` → 本地文件块（由 image 命令做安全校验）。
+fn extract_claude_image_blocks(content: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let items: Vec<&Value> = match content {
+        Value::Array(items) => items.iter().collect(),
+        Value::Object(_) => vec![content],
+        _ => return out,
+    };
+    for item in items {
+        if item.get("type").and_then(Value::as_str) != Some("image") {
+            continue;
+        }
+        let Some(source) = item.get("source").and_then(Value::as_object) else {
+            continue;
+        };
+        let media_type = source
+            .get("media_type")
+            .and_then(Value::as_str)
+            .unwrap_or("image/png");
+        match source.get("type").and_then(Value::as_str) {
+            Some("base64") => {
+                if let Some(data) = source.get("data").and_then(Value::as_str) {
+                    if !data.is_empty() {
+                        out.push(super::content::inline_image_block(media_type, data, None));
+                    }
+                }
+            }
+            Some("file") => {
+                let path = source
+                    .get("path")
+                    .or_else(|| source.get("file_path"))
+                    .and_then(Value::as_str);
+                if let Some(path) = path {
+                    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                    let mt = super::content::image_media_type_from_ext(Path::new(path));
+                    out.push(super::content::local_image_block(path, mt, size, None));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 读取 Claude 会话消息，归一化为简化 blocks：text / thinking / tool_call / tool_result / image。
 pub(crate) fn parse_messages(path: &Path) -> Result<(Vec<Value>, Option<Value>), String> {
     let mut messages: Vec<Value> = Vec::new();
     let mut session_id: Option<String> = None;
@@ -327,6 +376,14 @@ pub(crate) fn parse_messages(path: &Path) -> Result<(Vec<Value>, Option<Value>),
                                     "text": text,
                                     "isError": is_error,
                                 }));
+                                // tool_result.content 可能是图片数组（Claude 工具返回图片）。
+                                blocks.extend(extract_claude_image_blocks(
+                                    item.get("content").unwrap_or(&Value::Null),
+                                ));
+                            }
+                            Some("image") => {
+                                // 用户 / 助手消息 content 数组里的直接图片块。
+                                blocks.extend(extract_claude_image_blocks(item));
                             }
                             _ => {}
                         }

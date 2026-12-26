@@ -75,6 +75,7 @@ pub const PRIVACY_MIDDLEWARE: &[&str] = &["mw-privacy-mask"];
 
 // 内置清单表驱动构造器：每个入参对应清单一个显式维度，局部放行 too_many_arguments。
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::field_reassign_with_default)]
 fn v2(
     id: &str,
     name: &str,
@@ -137,7 +138,7 @@ fn middleware(
     manifest.permissions.gateway_body = hooks
         .iter()
         .any(|h| *h == "on_request" || *h == "on_response");
-    manifest.permissions.gateway_stream = hooks.iter().any(|h| *h == "on_event");
+    manifest.permissions.gateway_stream = hooks.contains(&"on_event");
     manifest
 }
 

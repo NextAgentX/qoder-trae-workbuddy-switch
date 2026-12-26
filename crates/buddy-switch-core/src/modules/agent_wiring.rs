@@ -2340,6 +2340,7 @@ impl ProbeClass {
 }
 
 /// 纯分类器：按 HTTP 状态码 + 响应体文案归类。`status = None` 表示传输层失败。
+#[allow(clippy::if_same_then_else)]
 pub fn classify_probe(status: Option<u16>, body: &str) -> ProbeClass {
     let Some(code) = status else {
         return ProbeClass::Unreachable;

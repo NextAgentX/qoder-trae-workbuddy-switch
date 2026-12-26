@@ -199,6 +199,7 @@ mod tests {
         manifest.trust.trusted = true;
     }
 
+    #[allow(clippy::field_reassign_with_default)]
     fn v2_middleware() -> PluginManifest {
         let mut m = PluginManifest::default();
         m.schema_version = Some(2);

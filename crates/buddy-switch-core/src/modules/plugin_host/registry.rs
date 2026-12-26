@@ -128,6 +128,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn external_conflicting_with_builtin_is_dropped_and_recorded() {
         let mut registry = PluginRegistry::builtin_shadow();
         let mut external = PluginManifest::default();

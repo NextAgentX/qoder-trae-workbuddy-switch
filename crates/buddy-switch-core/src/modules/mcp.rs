@@ -881,7 +881,7 @@ fn backup_original(
         .collect::<String>();
     let mut dir = backups_root.join(target.as_str()).join(stamp);
     if dir.exists() {
-        dir = dir.join(uuid::Uuid::new_v4().simple().to_string()[..8].to_string());
+        dir = dir.join(&uuid::Uuid::new_v4().simple().to_string()[..8]);
     }
     std::fs::create_dir_all(&dir).map_err(|error| format!("创建 MCP 备份目录失败：{error}"))?;
     let filename = target_path

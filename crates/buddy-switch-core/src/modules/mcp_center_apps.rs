@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use super::config::{atomic_write, home_dir, store_dir};
+use super::config::{atomic_write, home_dir, now_ms, store_dir};
 use super::mcp_center::McpApp;
 
 // ---------------------------------------------------------------------------
@@ -247,7 +247,7 @@ fn hermes_dir() -> PathBuf {
         if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
             return PathBuf::from(local).join("hermes");
         }
-        return home_dir().join("AppData").join("Local").join("hermes");
+        home_dir().join("AppData").join("Local").join("hermes")
     }
     #[cfg(not(windows))]
     {
@@ -1616,6 +1616,7 @@ fn write_dsh_server(id: &str, spec: Option<&Value>) -> Result<(), String> {
     // 2) 逐 profile 改写（先全部算好，任一失败都不落盘）。
     let mut outputs: Vec<(PathBuf, String, String)> = Vec::new();
     for (path, text, mut doc) in docs {
+        let before = doc.clone();
         let Some(arr) = doc.as_array_mut() else {
             return Err("DeepSeek Harness profile 补丁顶层必须是 YAML 序列".into());
         };
@@ -1722,10 +1723,26 @@ fn write_dsh_server(id: &str, spec: Option<&Value>) -> Result<(), String> {
             }
             (None, None) => continue,
         }
-        let next = dsh_emit_profile(&Value::Array(arr.clone()));
+        // 该 profile 的文档没有实际变化就不重写：避免把只含注释 / 原始排版的既有文件规范化。
+        if doc == before && path.exists() {
+            continue;
+        }
+        let next = dsh_emit_profile(&doc);
         if next != text || !path.exists() {
             outputs.push((path, text, next));
         }
+    }
+    // 覆盖前保留原字节：同目录 `cordis.patch.yml.bak-<epoch_ms>`（与 dsh 自身的备份命名一致）。
+    for (path, text, _) in &outputs {
+        if !path.exists() {
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("cordis.patch.yml");
+        let backup = path.with_file_name(format!("{file_name}.bak-{}", now_ms()));
+        fs::write(&backup, text).map_err(|e| format!("备份 {} 失败：{e}", backup.display()))?;
     }
     for (path, _, next) in outputs {
         write_text(&path, &next)?;
@@ -2140,5 +2157,120 @@ mod tests {
         let parsed: Value = serde_json::from_str(&strip_jsonc(text)).unwrap();
         assert_eq!(parsed["a"], "http://x//y");
         assert_eq!(parsed["b"][1], 2);
+    }
+
+    /// 回归（真实 desktop profile 形态）：补丁含多行 `descriptionEn`、浮点、引号键与行内注释时，
+    /// dsh MCP 读写不再报「无法解析 YAML 键值行」；写回语义保留、写前留备份、文档未变不重写。
+    #[test]
+    fn dsh_write_survives_multiline_scalar_profile() {
+        struct EnvGuard {
+            _lock: std::sync::MutexGuard<'static, ()>,
+            prev: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match self.prev.take() {
+                    Some(value) => std::env::set_var("DSH_HOME", value),
+                    None => std::env::remove_var("DSH_HOME"),
+                }
+            }
+        }
+        let lock = super::super::config::env_lock();
+        let prev = std::env::var_os("DSH_HOME");
+        let home = std::env::temp_dir().join(format!("bs-dsh-mcp-test-{}", now_ms()));
+        let _ = fs::remove_dir_all(&home);
+        let web_dir = home.join("profiles").join("web");
+        let desktop_dir = home.join("profiles").join("desktop");
+        fs::create_dir_all(&web_dir).unwrap();
+        fs::create_dir_all(&desktop_dir).unwrap();
+        let profile_text = "\
+# dsh profile patch
+- id: llm-pi-ai
+  config:
+    providers:
+      workbuddy:
+        displayName: WorkBuddy
+        models:
+          - id: deep-model
+            name: 极致
+            descriptionEn: Prioritizes depth and accuracy for complex analysis and
+              high-stakes tasks
+            creditMultiplier: 0.72
+            reasoningEfforts:
+              \"off\": none
+        quickQuotaMode: off
+        name: 'dsh-connect-doubao' # dsh-market
+- insert:
+    - id: cc-switch-mcp-codegraph
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        command: codegraph
+        args:
+          - serve
+          - --mcp
+        serverName: codegraph
+        transport: stdio
+";
+        fs::write(desktop_dir.join("cordis.patch.yml"), profile_text).unwrap();
+        fs::write(web_dir.join("cordis.patch.yml"), profile_text).unwrap();
+        std::env::set_var("DSH_HOME", &home);
+        let _guard = EnvGuard { _lock: lock, prev };
+
+        let servers = read_dsh_servers().expect("多行标量 profile 必须可读");
+        assert!(servers.contains_key("codegraph"), "既有 MCP 条目应被识别");
+
+        let spec = json!({
+            "type": "stdio",
+            "command": "npx",
+            "args": ["-y", "artemis-mcp"],
+            "env": {"TOKEN": "a b"}
+        });
+        write_dsh_server("artemis", Some(&spec)).expect("写入 dsh MCP 不得失败");
+
+        for dir in [&desktop_dir, &web_dir] {
+            let path = dir.join("cordis.patch.yml");
+            let text = fs::read_to_string(&path).unwrap();
+            let doc = crate::modules::agent_wiring::dsh::parse_root_seq(&text)
+                .expect("写回的 profile 必须可再解析");
+            let cfg = &doc[0]["config"]["providers"]["workbuddy"];
+            assert_eq!(
+                cfg["models"][0]["descriptionEn"],
+                json!("Prioritizes depth and accuracy for complex analysis and high-stakes tasks")
+            );
+            assert_eq!(cfg["models"][0]["creditMultiplier"].as_f64(), Some(0.72));
+            assert_eq!(cfg["models"][0]["reasoningEfforts"]["off"], json!("none"));
+            assert_eq!(cfg["quickQuotaMode"], json!("off"));
+            assert_eq!(cfg["name"], json!("dsh-connect-doubao"));
+            assert!(text.contains("buddy-switch-mcp-artemis"), "{text}");
+            assert!(text.contains("serverName: artemis"), "{text}");
+            let backups = fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("cordis.patch.yml.bak-"))
+                .count();
+            assert_eq!(backups, 1, "覆盖前应保留一份原文件备份");
+        }
+        let after = read_dsh_servers().unwrap();
+        assert!(after.contains_key("artemis") && after.contains_key("codegraph"));
+
+        // 同一 spec 再写一次：文档无变化 → 跳过重写、不新增备份。
+        let desktop_path = desktop_dir.join("cordis.patch.yml");
+        let text_before = fs::read_to_string(&desktop_path).unwrap();
+        let backups_before = fs::read_dir(&desktop_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("cordis.patch.yml.bak-"))
+            .count();
+        write_dsh_server("artemis", Some(&spec)).unwrap();
+        assert_eq!(fs::read_to_string(&desktop_path).unwrap(), text_before);
+        let backups_after = fs::read_dir(&desktop_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("cordis.patch.yml.bak-"))
+            .count();
+        assert_eq!(backups_after, backups_before, "无变化不应重写或新增备份");
+
+        drop(_guard);
+        let _ = fs::remove_dir_all(&home);
     }
 }
