@@ -1034,9 +1034,9 @@ mod tests {
         let today = Local::now().date_naive();
         Local
             .with_ymd_and_hms(
-                today.year() as i32,
-                today.month() as u32,
-                today.day() as u32,
+                today.year(),
+                today.month(),
+                today.day(),
                 hour,
                 0,
                 0,

@@ -89,13 +89,29 @@ static TRAE_PROGRAM_NAMESPACES: [NamespaceSpec; 0] = [];
 /// - 只登记**已经能在统一入口转发**的平台；没有后端接线的平台不进来（fail-closed）。
 /// - `default_on = false`：外部平台网关有自己的开关与端口，不能因为升级就悄悄
 ///   把豆包加进所有存量用户的统一入口。
-static EXTERNAL_NAMESPACES: [NamespaceSpec; 1] = [NamespaceSpec {
-    id: "doubao",
-    product: NamespaceProduct::External,
-    label_key: "gateway.namespace.doubao",
-    target: NamespaceTarget::External("doubao"),
-    default_on: false,
-}];
+static EXTERNAL_NAMESPACES: [NamespaceSpec; 3] = [
+    NamespaceSpec {
+        id: "doubao",
+        product: NamespaceProduct::External,
+        label_key: "gateway.namespace.doubao",
+        target: NamespaceTarget::External("doubao"),
+        default_on: false,
+    },
+    NamespaceSpec {
+        id: "loomy",
+        product: NamespaceProduct::External,
+        label_key: "gateway.namespace.loomy",
+        target: NamespaceTarget::External("loomy"),
+        default_on: false,
+    },
+    NamespaceSpec {
+        id: "raccoon",
+        product: NamespaceProduct::External,
+        label_key: "gateway.namespace.raccoon",
+        target: NamespaceTarget::External("raccoon"),
+        default_on: false,
+    },
+];
 
 /// 命名空间展示分组。
 ///
@@ -337,7 +353,10 @@ pub fn trae_variant_of(spec: &NamespaceSpec) -> Option<TraeVariant> {
 }
 
 /// 该命名空间要落到哪个中继（统一网关的分派目标）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// ★ 不派生 `Copy`：[`Self::Upstream`] / [`Self::Provider`] 持有 `String`，
+/// 整表复制会逼调用方克隆；需要副本时显式 `clone()`。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelayTarget {
     /// 交给 WorkBuddy 中继（按区域选池）。
     Wb(Region),
@@ -347,6 +366,10 @@ pub enum RelayTarget {
     Qoder(QoderRegion),
     /// 交给外部平台自己的本地网关（豆包等）。
     External(&'static str),
+    /// 交给上游账本 2API 中继（按 agent_id 选账号池）。
+    Upstream(String),
+    /// 交给供应商 Key 中继（按 provider_id 选装配）。
+    Provider(String),
 }
 
 /// 命名空间 → 中继目标。
@@ -400,6 +423,23 @@ pub fn account_count(spec: &NamespaceSpec) -> usize {
                 .map(|rows| rows.len())
                 .unwrap_or(0)
         }
+        RelayTarget::Upstream(agent_id) => crate::modules::upstream_accounts::runtime_accounts()
+            .iter()
+            .filter(|a| a.agent_id == agent_id && a.enabled && !a.credential.is_empty())
+            .count(),
+        RelayTarget::Provider(provider_id) => match crate::modules::providers::runtime(&provider_id) {
+            Some(runtime)
+                if runtime.enabled
+                    && (!runtime.api_key.is_empty()
+                        || runtime
+                            .slots
+                            .values()
+                            .any(|slot| slot.api_key.as_deref().is_some_and(|k| !k.is_empty()))) =>
+            {
+                1
+            }
+            _ => 0,
+        },
     }
 }
 
@@ -424,15 +464,15 @@ fn scope_label_key(scope: Scope) -> &'static str {
 mod tests {
     use super::*;
 
-    /// 表规模：**6 派生 + 1 外部 = 7**。**硬编码** —— 与数据源比较会两端同源，失去回归价值。
+    /// 表规模：**6 派生 + 3 外部 = 9**。**硬编码** —— 与数据源比较会两端同源，失去回归价值。
     #[test]
-    fn table_is_six_derived_with_one_external_namespace() {
+    fn table_is_six_derived_with_three_external_namespaces() {
         // ★ issue #28：Trae 的四条扩展命名空间（老程序线）随程序位一并退役，
-        //   扩展层清空；豆包作为第一条外部命名空间接入统一网关。
+        //   扩展层清空；豆包 / Loomy / 小浣熊作为外部命名空间接入统一网关。
         assert_eq!(
             all_specs().len(),
-            7,
-            "命名空间总数应为 7（6 条派生层 + 1 条外部 doubao）"
+            9,
+            "命名空间总数应为 9（6 条派生层 + 3 条外部 doubao/loomy/raccoon）"
         );
         assert_eq!(
             default_specs().count(),
@@ -449,6 +489,8 @@ mod tests {
                 "qoder-cn",
                 "qoder-global",
                 "doubao",
+                "loomy",
+                "raccoon",
             ],
             "命名空间 id 序列变更需同步更新本断言"
         );
@@ -491,17 +533,19 @@ mod tests {
         }
     }
 
-    /// ★ 豆包：统一网关的外部命名空间，**默认不启用**、落到外部中继。
+    /// ★ 外部平台（豆包 / Loomy / 小浣熊）：默认不启用、落到外部中继。
     #[test]
-    fn doubao_namespace_targets_the_external_relay_without_joining_defaults() {
-        let spec = parse("doubao").expect("doubao 必须在册");
-        assert_eq!(spec.target, NamespaceTarget::External("doubao"));
-        assert_eq!(relay_target_of(spec), RelayTarget::External("doubao"));
-        assert_eq!(spec.product, NamespaceProduct::External);
-        assert!(!spec.default_on, "外部命名空间不得进默认启用集");
-        assert_eq!(program_of(spec), None);
-        assert_eq!(trae_variant_of(spec), None);
-        assert_eq!(wb_region_of(spec), None);
+    fn external_namespaces_target_the_external_relay_without_joining_defaults() {
+        for id in ["doubao", "loomy", "raccoon"] {
+            let spec = parse(id).unwrap_or_else(|| panic!("{id} 必须在册"));
+            assert_eq!(spec.target, NamespaceTarget::External(id));
+            assert_eq!(relay_target_of(spec), RelayTarget::External(id));
+            assert_eq!(spec.product, NamespaceProduct::External);
+            assert!(!spec.default_on, "外部命名空间不得进默认启用集");
+            assert_eq!(program_of(spec), None);
+            assert_eq!(trae_variant_of(spec), None);
+            assert_eq!(wb_region_of(spec), None);
+        }
     }
 
     /// ★ 派生层：**每个 `Scope` 都必须能解析到命名空间**。

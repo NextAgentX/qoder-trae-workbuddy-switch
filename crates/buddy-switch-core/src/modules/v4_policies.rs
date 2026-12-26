@@ -38,7 +38,7 @@ pub const FX_SOURCE_SPECS: &[(&str, &str)] = &[
     ("api.frankfurter.app", "https://api.frankfurter.app/latest?from={base}"),
 ];
 
-/// 规范默认结构：所有集合为空、保守开关（遮罩关、紧凑模式关）。
+/// 规范默认结构：所有集合为空；隐私遮罩是内置默认启用的插件，其余保守开关关闭。
 ///
 /// 前端 `src/lib/api/policies.ts` 的 `V4Policies` 类型与 `screenshot-demo.ts`
 /// 的 `get_v4_policies` 演示返回必须与本结构逐段对齐。
@@ -57,8 +57,9 @@ pub fn default_policies() -> Value {
             "autoRuns": []
         },
         "privacy": {
-            "maskOn": false,
+            "maskOn": true,
             "maskMode": "mask",
+            "maskModel": false,
             "maskCustom": [],
             "egress": []
         },
@@ -270,8 +271,9 @@ pub fn normalize(input: &Value) -> Value {
             "autoRuns": as_array(automation, "autoRuns")
         },
         "privacy": {
-            "maskOn": as_bool(privacy, "maskOn", false),
+            "maskOn": as_bool(privacy, "maskOn", true),
             "maskMode": as_mask_mode(privacy, "maskMode", "mask"),
+            "maskModel": as_bool(privacy, "maskModel", false),
             "maskCustom": as_array(privacy, "maskCustom"),
             "egress": as_array(privacy, "egress")
         },
@@ -619,7 +621,8 @@ mod tests {
         assert!(d["routing"]["routeGroups"].as_array().unwrap().is_empty());
         assert!(d["automation"]["autoRules"].as_array().unwrap().is_empty());
         assert!(d["privacy"]["maskCustom"].as_array().unwrap().is_empty());
-        assert_eq!(d["privacy"]["maskOn"], false);
+        // 隐私遮罩是内置默认插件（mw-privacy-mask enabled=true），新装 / 缺省即开启。
+        assert_eq!(d["privacy"]["maskOn"], true);
         assert_eq!(d["privacy"]["maskMode"], "mask");
         assert_eq!(d["ui"]["compact"], false);
         assert!(d["agentPlugins"]["enabled"].as_object().unwrap().is_empty());
@@ -984,7 +987,7 @@ mod tests {
         let normalized = normalize(&input);
         assert!(normalized["routing"]["rules"].as_array().unwrap().is_empty());
         assert!(normalized["routing"]["middlewareTimeout"].as_object().unwrap().is_empty());
-        assert_eq!(normalized["privacy"]["maskOn"], false);
+        assert_eq!(normalized["privacy"]["maskOn"], true);
         assert_eq!(normalized["privacy"]["maskMode"], "mask");
         assert_eq!(normalized["ui"]["compact"], false);
     }

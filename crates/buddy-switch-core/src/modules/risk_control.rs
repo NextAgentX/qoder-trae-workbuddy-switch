@@ -101,17 +101,14 @@ impl RiskScope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
+#[derive(Default)]
 pub enum AccountRiskState {
+    #[default]
     Active,
     Cooling { until_ms: u64, reason: String },
     Paused { reason: String },
 }
 
-impl Default for AccountRiskState {
-    fn default() -> Self {
-        Self::Active
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RiskOutcome {
@@ -411,7 +408,7 @@ fn platform_config_path(product: &str) -> Result<PathBuf, String> {
         "workbuddy" => Ok(crate::modules::region::gateway_config_file()),
         "trae" => Ok(crate::modules::trae::paths::api_gateway_file()),
         "qoder" => Ok(crate::modules::qoder::paths::gateway_config_file()),
-        _ => return Err("unknown risk-control product".into()),
+        _ => Err("unknown risk-control product".into()),
     }
 }
 
@@ -497,7 +494,7 @@ fn try_admit_platform_request(
         &scope,
         account_id,
         &settings,
-        now_ms().max(0) as u64,
+        now_ms(),
     )
 }
 
@@ -520,7 +517,7 @@ pub async fn admit_platform_request(
         match try_admit_platform_request(product, region, account_id) {
             Ok(permit) => return Ok(permit),
             Err(error) if error == "minimum account request gap not elapsed" => {
-                let now = now_ms().max(0) as u64;
+                let now = now_ms();
                 let delay = store.remaining_gap_ms(&scope, account_id, &settings, now)?;
                 tokio::time::sleep(std::time::Duration::from_millis(delay.max(1))).await;
             }
@@ -544,7 +541,7 @@ pub fn record_platform_response(
     let state_path = platform_state_path(product)?;
     let store = RiskStore::open_shared(state_path)?;
     let scope = RiskScope::new(product, region)?;
-    let now = now_ms().max(0) as u64;
+    let now = now_ms();
     match code {
         401 | 403 => store.record_outcome_at(
             &scope,

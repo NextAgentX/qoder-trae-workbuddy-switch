@@ -378,7 +378,7 @@ pub(crate) fn build_quality_ledger(store: &UsageStore, payload: Value) -> Result
         .map(|value| value as u32)
         .unwrap_or(DEFAULT_DAYS)
         .clamp(1, MAX_DAYS);
-    let snapshot = store.load_records();
+    let snapshot = store.load_records_arc();
     let gateway_entries = load_gateway_usage_entries();
     Ok(aggregate_quality_with_gateway(
         &snapshot.records,
@@ -423,6 +423,7 @@ mod tests {
             output_cost_usd: 0.0,
             cache_read_cost_usd: 0.0,
             cache_creation_cost_usd: 0.0,
+            cost_multiplier: 1.0,
             total_cost_usd: cost,
             latency_ms: latency,
             status_code: status,

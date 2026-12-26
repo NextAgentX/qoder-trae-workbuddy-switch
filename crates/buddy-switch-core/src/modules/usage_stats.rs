@@ -19,9 +19,9 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use usage_stats_aggregate::{build_logs, build_overview};
+use usage_stats_aggregate::{build_logs, build_overview, build_request_detail};
 use usage_stats_forecast::build_forecast;
-use usage_stats_model::{money6, parse_price, PricingEntry, UsageStore};
+use usage_stats_model::{money6, parse_price, PricingEntry, PricingSyncMeta, UsageStore};
 use usage_stats_pricing::effective_pricing_entries;
 use usage_stats_quality::build_quality_ledger;
 use usage_stats_scan::{reprice_all_records, scan_and_merge};
@@ -40,6 +40,8 @@ mod usage_stats_forecast;
 mod usage_stats_quality;
 #[path = "usage_stats_models_dev.rs"]
 mod usage_stats_models_dev;
+#[path = "usage_stats_settings.rs"]
+mod usage_stats_settings;
 #[path = "usage_stats_events.rs"]
 pub mod events;
 
@@ -52,6 +54,12 @@ pub fn overview(payload: Value) -> Result<Value, String> {
 /// 请求明细分页：`{ filters?, page?, pageSize? }` → `{ data, total, page, pageSize }`。
 pub fn logs(payload: Value) -> Result<Value, String> {
     build_logs(&UsageStore::default_store(), payload)
+}
+
+/// 单条请求明细（对齐 cc-switch `get_request_detail`）：`{ requestId }` →
+/// `{ found, record }`；找不到时 `found=false`、`record=null`（诚实空态，不报错、不造记录）。
+pub fn request_detail(payload: Value) -> Result<Value, String> {
+    build_request_detail(&UsageStore::default_store(), payload)
 }
 
 /// A3 本月耗尽预测：`{ days? }`（days 前向兼容保留，v1 固定自然月口径）→
@@ -206,4 +214,360 @@ pub async fn models_dev_sync(payload: Value) -> Result<Value, String> {
 /// 宿主侧只需 `if let Err(e) = … { 记录日志 }`。
 pub async fn models_dev_startup_sync() -> Result<Value, String> {
     usage_stats_models_dev::models_dev_startup_sync().await
+}
+
+/// P5 models.dev KeepFresh 后台任务：每小时检查一次（6h 新鲜度由 core 决策），失败不抛出。
+///
+/// 宿主在启动级同步 spawn 之后调用即可；重复调用无额外保护（宿主只调用一次）。
+pub fn spawn_models_dev_keepfresh() {
+    tokio::spawn(async {
+        let period = std::time::Duration::from_secs(
+            usage_stats_models_dev::MODELS_DEV_KEEPFRESH_INTERVAL_SECS,
+        );
+        let mut ticker = tokio::time::interval(period);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let result = usage_stats_models_dev::models_dev_keepfresh_tick().await;
+            if result.get("ran").and_then(Value::as_bool) == Some(true)
+                && result
+                    .get("result")
+                    .and_then(|r| r.get("ok"))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+            {
+                crate::modules::runtime_log::warn(
+                    "models-dev-keepfresh",
+                    "后台刷新失败，保留本地缓存与价表（离线兜底）",
+                );
+            }
+        }
+    });
+}
+
+/// P5 models.dev KeepFresh 单次 tick（宿主后台任务定时调用）。
+pub use usage_stats_models_dev::MODELS_DEV_KEEPFRESH_INTERVAL_SECS;
+
+pub async fn models_dev_keepfresh_tick() -> Value {
+    usage_stats_models_dev::models_dev_keepfresh_tick().await
+}
+
+/* ────────────────────────────────────────────────────────────────────────
+ * 工作流 A（cc-switch 1:1）补齐命令：
+ * 删除定价 / 汇率 / 重建 Codex / models.dev 配置读写 / 同步结果记录 / 在线目录。
+ * 全部复用既有 store_dir()/usage_stats/ 存储，不引入新依赖、不改 Cargo.toml。
+ * ──────────────────────────────────────────────────────────────────────── */
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 删除一条用户自定义定价覆盖（modelId 大小写不敏感）。
+/// 命中后按最新有效价表重算存量成本并通知前端；未命中返回 `deleted:false`（不报错）。
+pub fn delete_pricing(payload: Value) -> Result<Value, String> {
+    let model_id = payload
+        .get("modelId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if model_id.is_empty() {
+        return Err("modelId 不能为空".to_string());
+    }
+    let store = UsageStore::default_store();
+    let mut file = store.load_pricing_overrides();
+    let deleted = retain_pricing_entry(&mut file.entries, model_id);
+    if deleted {
+        store.save_pricing(&file)?;
+        let repriced = reprice_with_store(&store, &crate::modules::v4_policies::load_v4_policies())?;
+        events::notify_records_changed();
+        return Ok(json!({ "deleted": true, "modelId": model_id, "repriced": repriced }));
+    }
+    Ok(json!({ "deleted": false, "modelId": model_id }))
+}
+
+/// 纯函数：从覆盖价列表中移除指定 modelId（大小写不敏感），返回是否移除。
+fn retain_pricing_entry(entries: &mut Vec<PricingEntry>, model_id: &str) -> bool {
+    let before = entries.len();
+    entries.retain(|e| !e.model_id.eq_ignore_ascii_case(model_id));
+    entries.len() < before
+}
+
+/// 读取 models.dev 同步配置（自动同步开关 / 常用模型 / 选中与排除 key / 最近同步状态）。
+pub fn models_dev_config_get(_payload: Value) -> Result<Value, String> {
+    let store = UsageStore::default_store();
+    let file = store.load_pricing_overrides();
+    let meta = file.meta.as_ref();
+    Ok(json!({
+        "config": {
+            "autoSyncEnabled": meta.and_then(|m| m.auto_sync_enabled).unwrap_or(true),
+            "includeCommonModels": meta.and_then(|m| m.include_common_models).unwrap_or(true),
+            "selectedModelKeys": meta.and_then(|m| m.selected_model_keys.clone()).unwrap_or_default(),
+            "excludedCommonModelKeys": meta.and_then(|m| m.excluded_common_model_keys.clone()).unwrap_or_default(),
+            "lastSyncAt": meta.and_then(|m| m.last_sync_at),
+            "lastSyncError": meta.and_then(|m| m.last_error.clone()),
+        },
+        "configPath": store.dir().join("pricing.json").to_string_lossy(),
+    }))
+}
+
+/// 保存 models.dev 同步配置（部分字段合并；数组整体替换）。
+pub fn save_models_dev_config(payload: Value) -> Result<Value, String> {
+    let config = payload.get("config").ok_or("缺少 config 字段")?;
+    let store = UsageStore::default_store();
+    let mut file = store.load_pricing_overrides();
+    let meta = file.meta.get_or_insert_with(PricingSyncMeta::default);
+    apply_models_dev_config(meta, config);
+    store.save_pricing(&file)?;
+    Ok(json!({ "saved": true }))
+}
+
+/// 纯函数：把前端 config 合并进持久化 meta（仅更新出现的字段）。
+fn apply_models_dev_config(meta: &mut PricingSyncMeta, config: &Value) {
+    if let Some(v) = config.get("autoSyncEnabled").and_then(Value::as_bool) {
+        meta.auto_sync_enabled = Some(v);
+    }
+    if let Some(v) = config.get("includeCommonModels").and_then(Value::as_bool) {
+        meta.include_common_models = Some(v);
+    }
+    if let Some(arr) = config.get("selectedModelKeys").and_then(Value::as_array) {
+        meta.selected_model_keys = Some(
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        );
+    }
+    if let Some(arr) = config.get("excludedCommonModelKeys").and_then(Value::as_array) {
+        meta.excluded_common_model_keys = Some(
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        );
+    }
+}
+
+/// 记录一次 models.dev 同步结果（手动同步 / 后台同步后回写最近时间与错误）。
+/// `syncedAt` 为 null 时不更新时间；`error` 为 null 时清空错误。
+pub fn record_models_dev_sync_result(payload: Value) -> Result<Value, String> {
+    let synced_at = payload.get("syncedAt").and_then(Value::as_i64);
+    let error = payload.get("error").and_then(Value::as_str).map(str::to_string);
+    let store = UsageStore::default_store();
+    let mut file = store.load_pricing_overrides();
+    let meta = file.meta.get_or_insert_with(PricingSyncMeta::default);
+    if let Some(ts) = synced_at {
+        meta.last_sync_at = Some(ts);
+    }
+    meta.last_error = error;
+    store.save_pricing(&file)?;
+    Ok(json!({ "recorded": true }))
+}
+
+/// 读取用量页偏好设置（A2：usageDisplay / 刷新间隔 / 会话自动同步）。
+pub fn settings_get(payload: Value) -> Result<Value, String> {
+    usage_stats_settings::settings_get(payload)
+}
+
+/// 保存用量页偏好设置（部分字段合并；usageDisplay 整体替换）。
+pub fn settings_save(payload: Value) -> Result<Value, String> {
+    usage_stats_settings::settings_save(payload)
+}
+
+/// 拉取 models.dev 在线目录（供模型选择器）：
+/// `{ providers: [{ id, name, models:[{ key, id, normalizedId, name, releaseDate, common, input, output, cacheRead, cacheWrite }] }], fetchedAt }`。
+/// `common` 由 core 按 cc-switch 家族规则计算，前端选择器据此打「常见」标记。
+pub async fn models_dev_catalog(payload: Value) -> Result<Value, String> {
+    let store = UsageStore::default_store();
+    let result = usage_stats_models_dev::catalog_models_dev_cached(&store, &payload).await?;
+    let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let stale = result.get("stale").and_then(Value::as_bool).unwrap_or(false);
+    let last_error = result.get("lastError").and_then(Value::as_str).map(str::to_string);
+    if !ok && !stale {
+        return Err(last_error.unwrap_or_else(|| "models.dev 响应无法解析".to_string()));
+    }
+    let mut catalog = result.get("catalog").cloned().unwrap_or_else(|| json!({ "providers": [] }));
+    if let Some(obj) = catalog.as_object_mut() {
+        obj.insert(
+            "fetchedAt".to_string(),
+            result.get("fetchedAt").cloned().unwrap_or_else(|| json!(now_ms())),
+        );
+        obj.insert("stale".to_string(), json!(stale));
+        obj.insert("ok".to_string(), json!(ok));
+        obj.insert(
+            "source".to_string(),
+            result.get("source").cloned().unwrap_or_else(|| json!("models.dev")),
+        );
+        if let Some(error) = last_error {
+            obj.insert("lastError".to_string(), json!(error));
+        }
+    }
+    Ok(catalog)
+}
+
+/// 获取 USD 基准汇率：优先 open.er-api.com，失败回退 floatrates.com；都失败返回错误（不造假）。
+pub async fn fetch_exchange_rates(_payload: Value) -> Result<Value, String> {
+    let primary = crate::modules::config::http_request(
+        "https://open.er-api.com/v6/latest/USD",
+        "GET",
+        None,
+        None,
+    )
+    .await;
+    if let Some((rates, source)) = parse_open_er_rates(&primary) {
+        return Ok(json!({ "rates": rates, "fetchedAt": now_ms(), "source": source }));
+    }
+    let fallback = crate::modules::config::http_request(
+        "https://www.floatrates.com/daily/usd.json",
+        "GET",
+        None,
+        None,
+    )
+    .await;
+    if let Some(rates) = parse_floatrates(&fallback) {
+        return Ok(json!({ "rates": rates, "fetchedAt": now_ms(), "source": "floatrates.com" }));
+    }
+    Err("汇率服务暂不可用，请稍后重试或在设置中手动填写汇率".to_string())
+}
+
+/// 解析 open.er-api.com 响应（兼容 `{code,data}` 信封与裸对象）。
+fn parse_open_er_rates(body: &Value) -> Option<(serde_json::Map<String, Value>, &'static str)> {
+    let root = body.get("data").filter(|d| d.is_object()).unwrap_or(body);
+    let rates = root.get("rates").and_then(Value::as_object)?;
+    let mut out = serde_json::Map::new();
+    for (k, v) in rates {
+        if let Some(n) = v.as_f64() {
+            if n.is_finite() && n > 0.0 {
+                out.insert(k.clone(), json!(n));
+            }
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some((out, "open.er-api.com"))
+    }
+}
+
+/// 解析 floatrates.com 每日 USD 响应：`{ CODE: { rate: number } }`（跳过 USD 自身）。
+fn parse_floatrates(body: &Value) -> Option<serde_json::Map<String, Value>> {
+    let root = body.get("data").filter(|d| d.is_object()).unwrap_or(body);
+    let map = root.as_object()?;
+    let mut out = serde_json::Map::new();
+    for (code, v) in map {
+        if code == "USD" {
+            continue;
+        }
+        if let Some(rate) = v.get("rate").and_then(Value::as_f64) {
+            if rate.is_finite() && rate > 0.0 {
+                out.insert(code.clone(), json!(rate));
+            }
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// 重建 Codex 用量：先从快照移除全部 Codex 记录，再重新扫描 `~/.codex/sessions`。
+/// 只影响本机用量统计，不修改原始会话文件。
+pub fn rebuild_codex(_payload: Value) -> Result<Value, String> {
+    let store = UsageStore::default_store();
+    let mut snapshot = store.load_records();
+    let before = snapshot.records.len();
+    snapshot
+        .records
+        .retain(|r| !is_codex_record(&r.app_type, &r.provider_id));
+    let removed = before - snapshot.records.len();
+    store.save_records(&snapshot)?;
+
+    // 增量扫描缓存会让「文件未变」的 Codex 日志直接命中跳过，重建前必须清掉
+    // Codex 相关缓存条目，否则刚移除的记录不会被重新导入。
+    let mut cache = store.load_scan_cache();
+    let cached_before = cache.files.len();
+    cache
+        .files
+        .retain(|key, _| !key.replace('\\', "/").contains("/.codex/"));
+    if cache.files.len() != cached_before {
+        store.save_scan_cache(&cache)?;
+    }
+
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let outcome = scan_and_merge(&store, &home)?;
+    events::notify_records_changed();
+
+    let mut value = serde_json::to_value(outcome).map_err(|e| format!("序列化重建结果失败：{e}"))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("removed".to_string(), json!(removed));
+    }
+    Ok(value)
+}
+
+/// 判定一条记录是否属于 Codex 会话导入（app_type=codex 或 provider_id 含 codex）。
+fn is_codex_record(app_type: &str, provider_id: &str) -> bool {
+    app_type.eq_ignore_ascii_case("codex") || provider_id.to_lowercase().contains("codex")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entry(id: &str) -> PricingEntry {
+        PricingEntry {
+            model_id: id.to_string(),
+            display_name: id.to_string(),
+            input_cost_per_million: "1".to_string(),
+            output_cost_per_million: "2".to_string(),
+            cache_read_cost_per_million: "0.1".to_string(),
+            cache_creation_cost_per_million: "0.2".to_string(),
+        }
+    }
+
+    #[test]
+    fn delete_pricing_is_case_insensitive() {
+        let mut entries = vec![sample_entry("gpt-4o"), sample_entry("claude-sonnet")];
+        assert!(retain_pricing_entry(&mut entries, "GPT-4O"));
+        assert_eq!(entries.len(), 1);
+        assert!(!retain_pricing_entry(&mut entries, "missing"));
+    }
+
+    #[test]
+    fn apply_models_dev_config_merges_partial() {
+        let mut meta = PricingSyncMeta::default();
+        let cfg = json!({ "autoSyncEnabled": false, "selectedModelKeys": ["a", "b"] });
+        apply_models_dev_config(&mut meta, &cfg);
+        assert_eq!(meta.auto_sync_enabled, Some(false));
+        assert_eq!(
+            meta.selected_model_keys,
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+        assert!(meta.include_common_models.is_none());
+    }
+
+    #[test]
+    fn parse_open_er_rates_extracts() {
+        let body = json!({ "result": "success", "rates": { "CNY": 7.1, "USD": 1 } });
+        let (rates, source) = parse_open_er_rates(&body).expect("rates");
+        assert_eq!(source, "open.er-api.com");
+        assert_eq!(rates.get("CNY").and_then(Value::as_f64), Some(7.1));
+    }
+
+    #[test]
+    fn parse_floatrates_skips_usd() {
+        let body = json!({ "CNY": { "rate": 7.2 }, "USD": { "rate": 1 } });
+        let rates = parse_floatrates(&body).expect("rates");
+        assert!(rates.contains_key("CNY"));
+        assert!(!rates.contains_key("USD"));
+    }
+
+    #[test]
+    fn codex_predicate_matches_app_and_provider() {
+        assert!(is_codex_record("codex", "codex-sessions"));
+        assert!(is_codex_record("other", "x-codex-y"));
+        assert!(!is_codex_record("claude", "claude-code-sessions"));
+    }
 }

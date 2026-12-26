@@ -11,6 +11,7 @@
 //! 3. 去掉结尾 `-YYYYMMDD` 日期后缀后精确匹配（日志里常见带日期的模型 id）；
 //! 4. 已知 id 的最长前缀匹配（兼容 `claude-sonnet-4-6-20260217` 之类变体）。
 //!   都不命中时返回 `None`，该条记录成本按 0 计（token 仍统计）。
+#![allow(clippy::doc_lazy_continuation)]
 
 use serde_json::Value;
 
@@ -58,7 +59,9 @@ pub(crate) fn builtin_pricing() -> Vec<PricingEntry> {
         // DeepSeek V4.1 Flash 家族（参考 cc-switch schema.rs seed；claude-code 会话经第三方
         // 网关回传 deepseek-v4.1-flash / -max / -1017 / -1214 等 id，缺价会静默按 0 计费）。
         // 生产种子价 0.3/1.2/0.006（dsh 测试里的 1/2/0.1 只是测试覆写，不是种子价）。
-        entry("deepseek-flash", "DeepSeek V4.1 Flash", "0.3", "1.2", "0.006", "0"),
+        // `deepseek-flash` 是网关/Codex 回传的旧 id：cc-switch `model_pricing` 里为
+        // "DeepSeek V4.1 Flash 1214" 档，单价 0.15/0.6/0.003（比 v4.1-flash 低一半）。
+        entry("deepseek-flash", "DeepSeek V4.1 Flash 1214", "0.15", "0.6", "0.003", "0"),
         entry("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "0.3", "1.2", "0.006", "0"),
         entry("deepseek-v4-flash", "DeepSeek V4 Flash", "0.3", "1.2", "0.006", "0"),
         entry("deepseek-v4-flash-0731", "DeepSeek V4 Flash", "0.3", "1.2", "0.006", "0"),
@@ -662,7 +665,6 @@ mod tests {
             "deepseek-v4.1-flash-max",
             "deepseek-v4.1-flash-1017",
             "deepseek-v4.1-flash-1214",
-            "deepseek-flash",
         ] {
             let price = find_price(&entries, model)
                 .unwrap_or_else(|| panic!("{model} 应命中内置价表"));
@@ -675,6 +677,10 @@ mod tests {
             // input 0.3 + output 1.2 = 1.5 / Mtok，必须非零（回归 deepseek 成本全 0）。
             assert!((c.total_cost - 1.5).abs() < 1e-9, "model={model} cost={}", c.total_cost);
         }
+        // deepseek-flash 旧 id：对齐 cc-switch 的 1214 档价 0.15/0.6/0.003。
+        let c = cost_breakdown(&entries, "deepseek/deepseek-flash", "codex", 1_000_000, 1_000_000, 0, 0);
+        assert!((c.total_cost - 0.75).abs() < 1e-9, "cost={}", c.total_cost);
+        assert_eq!(c.pricing_model.as_deref(), Some("deepseek-flash"));
     }
 
     #[test]

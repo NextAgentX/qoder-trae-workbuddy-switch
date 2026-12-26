@@ -382,6 +382,8 @@ pub enum BudgetReason {
     MonthlyBudget,
     /// 超出并发上限。
     Concurrency,
+    /// 超出多窗口 / 账号窗口预算（P5 Limit/More）。
+    WindowBudget,
 }
 
 impl BudgetReason {
@@ -391,6 +393,7 @@ impl BudgetReason {
             BudgetReason::DailyBudget => "daily_budget",
             BudgetReason::MonthlyBudget => "monthly_budget",
             BudgetReason::Concurrency => "concurrency",
+            BudgetReason::WindowBudget => "window_budget",
         }
     }
 
@@ -400,14 +403,85 @@ impl BudgetReason {
             "daily_budget" => Some(BudgetReason::DailyBudget),
             "monthly_budget" => Some(BudgetReason::MonthlyBudget),
             "concurrency" => Some(BudgetReason::Concurrency),
+            "window_budget" => Some(BudgetReason::WindowBudget),
             _ => None,
         }
     }
 }
 
+/// P5 多窗口预算：窗口 / 指标 / 可选账号维度（magpie Limit/More 对齐）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetWindowKind {
+    Day,
+    Week,
+    Month,
+    Total,
+}
+
+impl BudgetWindowKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Week => "week",
+            Self::Month => "month",
+            Self::Total => "total",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetMetric {
+    Usd,
+    Tokens,
+    Requests,
+    CacheReads,
+}
+
+impl BudgetMetric {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Usd => "usd",
+            Self::Tokens => "tokens",
+            Self::Requests => "requests",
+            Self::CacheReads => "cache_reads",
+        }
+    }
+}
+
+/// 单条窗口预算限额。`account: Some(uid)` 时是账号窗口（按账号独立累计）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetWindowLimit {
+    pub window: BudgetWindowKind,
+    pub metric: BudgetMetric,
+    /// 限额值（USD / token 数 / 请求数 / cache-read token 数），必须 > 0。
+    pub amount: f64,
+    /// 可选账号维度（上游账号 / 供应商 Key id）；`None` = 全局窗口。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+/// 单条窗口预算的实时水位与已用百分比。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetWindowUsage {
+    pub window: BudgetWindowKind,
+    pub metric: BudgetMetric,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    pub limit: f64,
+    pub used: f64,
+    pub remaining: f64,
+    /// 已用百分比（0–100+；超限可 > 100）。
+    pub used_pct: f64,
+}
+
 /// Key 预算策略：三条闸均可单独关闭（`None` = 不限）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct BudgetPolicy {
     /// 日美元预算（`None` = 不限）。
     #[serde(default)]
@@ -418,18 +492,11 @@ pub struct BudgetPolicy {
     /// 并发上限（`None` = 不限）。
     #[serde(default)]
     pub max_concurrency: Option<u32>,
+    /// P5 多窗口 / 账号窗口预算（空 = 未配置）。
+    #[serde(default)]
+    pub windows: Vec<BudgetWindowLimit>,
 }
 
-impl Default for BudgetPolicy {
-    fn default() -> Self {
-        // 默认保守：不设预算 / 并发闸（沿用既有行为，新开关默认关）。
-        Self {
-            daily_usd: None,
-            monthly_usd: None,
-            max_concurrency: None,
-        }
-    }
-}
 
 /// 某把 Key 的预算 / 并发运行水位。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -578,6 +645,7 @@ mod tests {
     #[test]
     fn within_budget_passes() {
         let policy = BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: Some(10.0),
             monthly_usd: Some(200.0),
             max_concurrency: Some(4),
@@ -598,6 +666,7 @@ mod tests {
     #[test]
     fn daily_budget_exceeded_is_detected() {
         let policy = BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: Some(5.0),
             monthly_usd: None,
             max_concurrency: None,
@@ -616,6 +685,7 @@ mod tests {
     #[test]
     fn monthly_budget_exceeded_is_detected() {
         let policy = BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: None,
             monthly_usd: Some(100.0),
             max_concurrency: None,
@@ -634,6 +704,7 @@ mod tests {
     #[test]
     fn concurrency_limit_exceeded_is_detected() {
         let policy = BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: None,
             monthly_usd: None,
             max_concurrency: Some(3),

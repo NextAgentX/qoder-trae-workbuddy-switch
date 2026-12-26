@@ -208,7 +208,7 @@ fn sanitize_scope(scope: &str) -> &str {
         && scope
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    ok.then_some(scope).unwrap_or("default")
+    if ok { scope } else { "default" }
 }
 
 /// 解析决策日志文件路径：`~/.buddy-switch/<scope>/route_decisions.jsonl`。

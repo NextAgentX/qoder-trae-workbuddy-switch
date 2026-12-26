@@ -540,7 +540,7 @@ fn subscription_anchor_spec(
 /// 否则读 `v4_policies.forecast.billingCycleStartDay`，均非法回落 1（自然月）。
 /// 命令名 / 路由不变；`payload.days` 仍为前向兼容保留参数。
 pub(crate) fn build_forecast(store: &UsageStore, payload: Value) -> Result<Value, String> {
-    let snapshot = store.load_records();
+    let snapshot = store.load_records_arc();
     let policy = crate::modules::v4_policies::load_v4_policies();
     let today = chrono::Local::now().date_naive();
     let spec = resolve_anchor_spec(&policy, &payload, today);
@@ -579,6 +579,7 @@ mod tests {
             output_cost_usd: 0.0,
             cache_read_cost_usd: 0.0,
             cache_creation_cost_usd: 0.0,
+            cost_multiplier: 1.0,
             total_cost_usd: cost,
             latency_ms: None,
             status_code: 200,

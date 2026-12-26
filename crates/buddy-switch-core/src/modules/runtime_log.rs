@@ -653,6 +653,7 @@ fn parse_line(line: &str) -> Option<Entry> {
 ///
 /// 返回：`{ entries, dates, counts, logDir, level }`。`entries` 按时间**降序**
 /// （最新在前）—— 排查时第一眼要的是「刚才发生了什么」。
+#[allow(clippy::unnecessary_sort_by)]
 pub fn read(params: &Value) -> Value {
     let level_filter = params
         .get("level")

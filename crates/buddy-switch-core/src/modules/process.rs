@@ -2107,6 +2107,7 @@ mod tests {
     /// 这条在**所有平台**都跑：它挡的是「测试数据撞上运行环境」这一类错误 ——
     /// macOS 那两条用例本身是 `cfg(macos)`，在 Windows 上编译不到，只有这条能兜住。
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn fake_pids_never_collide_with_the_real_one() {
         let self_pid = std::process::id();
         assert!(

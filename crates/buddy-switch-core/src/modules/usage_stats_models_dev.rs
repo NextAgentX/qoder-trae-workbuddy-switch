@@ -13,7 +13,7 @@
 //!   同步时间原样保留（离线兜底 = 明确错误，不臆造价格、不清空缓存）。
 //! - 解析得到 0 个可计价模型时同样视为本轮失败，不写空表覆盖本地价表。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -62,48 +62,81 @@ fn cost_opt(cost: &Value, key: &str) -> Option<f64> {
         .filter(|v| v.is_finite() && *v >= 0.0)
 }
 
-/// 模型是否应进入计价表：未弃用、非非文本标记、输出模态含 text（或缺省放行）。
+/// models.dev 目录扁平化后的单条模型（保留原始 `providerId/modelId` key 与发布日期，
+/// 供 common 家族筛选 / 选择器 / 定价转换共用；对齐 cc-switch `ModelsDevEntry`）。
+#[derive(Debug, Clone)]
+pub(crate) struct ModelsDevEntry {
+    /// 原始键 `providerId/modelId`（选择器 selectedModelKeys / excludedCommonModelKeys 用它精确匹配）。
+    pub key: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub model_id: String,
+    pub normalized_id: String,
+    pub model_name: String,
+    pub release_date: String,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+}
+
+/// 模型是否应进入计价表（对齐 cc-switch `isTextPricingModel`）：
+/// 未弃用；输出模态显式给出时必须含 text 且不含 audio/image/video；
+/// 名称 / id 不含非文本标记（audio / embedding / image / video / tts / transcribe /
+/// deprecated / moderation / realtime）。
 fn is_text_pricing_model(model_id: &str, model: &Value) -> bool {
-    if model.get("status").and_then(Value::as_str) == Some("deprecated") {
+    if model
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("deprecated"))
+    {
         return false;
     }
-    let name = model.get("name").and_then(Value::as_str).unwrap_or("");
-    let haystack = format!("{model_id} {name}").to_lowercase();
-    if NON_TEXT_MARKERS.iter().any(|marker| haystack.contains(marker)) {
-        return false;
-    }
-    // 输出模态：显式给出但不含 text → 跳过；未给出（旧条目）按文本放行。
+    // 输出模态：显式给出时，不含 text 或混入 audio/image/video 都跳过；未给出按文本放行。
     if let Some(output) = model
         .get("modalities")
         .and_then(|m| m.get("output"))
         .and_then(Value::as_array)
     {
-        let has_text = output.iter().any(|modality| {
-            modality
-                .as_str()
-                .map(|s| s.eq_ignore_ascii_case("text"))
-                .unwrap_or(false)
-        });
-        if !has_text {
-            return false;
+        let modalities: Vec<String> = output
+            .iter()
+            .filter_map(|m| m.as_str().map(str::to_lowercase))
+            .collect();
+        if !modalities.is_empty() {
+            let has_text = modalities.iter().any(|m| m == "text");
+            let has_non_text = modalities
+                .iter()
+                .any(|m| matches!(m.as_str(), "audio" | "image" | "video"));
+            if !has_text || has_non_text {
+                return false;
+            }
         }
     }
-    true
+    let name = model.get("name").and_then(Value::as_str).unwrap_or("");
+    let haystack = format!("{model_id} {name}").to_lowercase();
+    !NON_TEXT_MARKERS.iter().any(|marker| haystack.contains(marker))
 }
 
-/// 纯解析：models.dev 响应体 → 本仓定价条目（规范化 id 去重，第一家供应商胜出）。
+/// 纯解析：models.dev 响应体 → 扁平化条目（不触网、不落盘）。
 ///
-/// 不触网、不落盘；网络 / 形状容错由 [`sync_models_dev`] 包裹。
-pub fn parse_models_dev_pricing(body: &Value) -> Vec<PricingEntry> {
+/// 与 cc-switch `flattenModels` 同口径：
+/// - 输入 / 输出成本都缺失（null）才跳过；只缺其一时按 0 计；缓存价缺省 0；
+/// - 规范化 id 为空丢弃；
+/// - 按发布日期倒序、模型名升序排序（common 家族每族取前 6 依赖此顺序）。
+pub fn flatten_models_dev(body: &Value) -> Vec<ModelsDevEntry> {
     let Some(providers) = body.as_object() else {
         return Vec::new();
     };
-    let mut by_id: HashMap<String, PricingEntry> = HashMap::new();
-    for (_provider_id, provider) in providers {
-        let Some(models) = provider
-            .get("models")
-            .and_then(Value::as_object)
-        else {
+    let mut entries = Vec::new();
+    for (provider_id, provider) in providers {
+        let Some(provider_obj) = provider.as_object() else {
+            continue;
+        };
+        let provider_name = provider_obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(provider_id);
+        let Some(models) = provider_obj.get("models").and_then(Value::as_object) else {
             continue;
         };
         for (raw_model_id, model) in models {
@@ -111,35 +144,315 @@ pub fn parse_models_dev_pricing(body: &Value) -> Vec<PricingEntry> {
                 continue;
             }
             let cost = model.get("cost").unwrap_or(&Value::Null);
-            let Some(input) = cost_opt(cost, "input") else { continue };
-            let Some(output) = cost_opt(cost, "output") else { continue };
-            // 输入 / 输出都为 0 的条目不计价；缓存价缺省按 0。
-            if input == 0.0 && output == 0.0 {
+            let input = cost_opt(cost, "input");
+            let output = cost_opt(cost, "output");
+            // 输入 / 输出都缺失（null / 非法）才跳过；只缺一个按 0 计（对齐 cc-switch）。
+            if input.is_none() && output.is_none() {
                 continue;
             }
-            let normalized = normalize_model_id(raw_model_id);
-            if normalized.is_empty() || by_id.contains_key(&normalized) {
+            let normalized_id = normalize_model_id(raw_model_id);
+            if normalized_id.is_empty() {
                 continue;
             }
-            let display_name = model
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(raw_model_id)
-                .to_string();
-            by_id.insert(
-                normalized.clone(),
-                PricingEntry {
-                    model_id: normalized,
-                    display_name,
-                    input_cost_per_million: money6(input),
-                    output_cost_per_million: money6(output),
-                    cache_read_cost_per_million: money6(cost_opt(cost, "cache_read").unwrap_or(0.0)),
-                    cache_creation_cost_per_million: money6(cost_opt(cost, "cache_write").unwrap_or(0.0)),
-                },
-            );
+            entries.push(ModelsDevEntry {
+                key: format!("{provider_id}/{raw_model_id}"),
+                provider_id: provider_id.clone(),
+                provider_name: provider_name.to_string(),
+                model_id: raw_model_id.clone(),
+                normalized_id,
+                model_name: model
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(raw_model_id)
+                    .to_string(),
+                release_date: model
+                    .get("release_date")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                input: input.unwrap_or(0.0),
+                output: output.unwrap_or(0.0),
+                cache_read: cost_opt(cost, "cache_read").unwrap_or(0.0),
+                cache_write: cost_opt(cost, "cache_write").unwrap_or(0.0),
+            });
         }
     }
+    entries.sort_by(|a, b| {
+        b.release_date
+            .cmp(&a.release_date)
+            .then_with(|| a.model_name.cmp(&b.model_name))
+    });
+    entries
+}
+
+/// 每个家族最多挑 6 个近期常见模型（对齐 cc-switch `COMMON_MODEL_LIMIT_PER_FAMILY`）。
+const COMMON_MODEL_LIMIT_PER_FAMILY: usize = 6;
+
+/// 常见模型家族规则：provider 精确匹配 + 模型 id 小写前缀匹配（对齐 cc-switch）。
+struct CommonFamilyRule {
+    /// 家族标识（仅文档 / 调试用，选择逻辑不读取）。
+    #[allow(dead_code)]
+    id: &'static str,
+    providers: &'static [&'static str],
+    prefixes: &'static [&'static str],
+}
+
+const COMMON_FAMILY_RULES: &[CommonFamilyRule] = &[
+    CommonFamilyRule { id: "claude", providers: &["anthropic"], prefixes: &["claude-"] },
+    CommonFamilyRule {
+        id: "gpt",
+        providers: &["openai"],
+        prefixes: &["gpt-", "o1-", "o3-", "o4-"],
+    },
+    CommonFamilyRule { id: "gemini", providers: &["google"], prefixes: &["gemini-"] },
+    CommonFamilyRule { id: "grok", providers: &["xai"], prefixes: &["grok-"] },
+    CommonFamilyRule { id: "deepseek", providers: &["deepseek"], prefixes: &["deepseek-"] },
+    CommonFamilyRule { id: "qwen", providers: &["alibaba"], prefixes: &["qwen"] },
+    CommonFamilyRule { id: "mimo", providers: &["xiaomi"], prefixes: &["mimo-"] },
+    CommonFamilyRule { id: "longcat", providers: &["longcat"], prefixes: &["longcat-"] },
+    CommonFamilyRule { id: "kimi", providers: &["moonshotai"], prefixes: &["kimi-"] },
+    CommonFamilyRule { id: "minimax", providers: &["minimax-cn"], prefixes: &["minimax-m"] },
+    CommonFamilyRule { id: "glm", providers: &["zai"], prefixes: &["glm-"] },
+];
+
+/// 挑选有界、规范的近期热门聊天 / 编程模型集合（对齐 cc-switch `getCommonModelKeys`）。
+///
+/// 入参条目需已按发布日期倒序排列（[`flatten_models_dev`] 保证）；每族按序取前 6 个。
+pub fn get_common_model_keys(entries: &[ModelsDevEntry]) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for rule in COMMON_FAMILY_RULES {
+        let mut count = 0usize;
+        for entry in entries {
+            let provider_match = rule
+                .providers
+                .iter()
+                .any(|p| *p == entry.provider_id);
+            if !provider_match {
+                continue;
+            }
+            let model_lower = entry.model_id.to_lowercase();
+            let prefix_match = rule.prefixes.iter().any(|prefix| model_lower.starts_with(prefix));
+            if prefix_match {
+                keys.insert(entry.key.clone());
+                count += 1;
+                if count >= COMMON_MODEL_LIMIT_PER_FAMILY {
+                    break;
+                }
+            }
+        }
+    }
+    keys
+}
+
+/// 模型范围选择（对齐 cc-switch `resolveModelsDevSelection`）：
+/// - 显式 `selectedModelKeys`（原始 `provider/model` 键，精确匹配）始终保留，**不受排除影响**；
+/// - 否则当 `include_common_models=true` 时，命中 common 家族且不在 `excludedCommonModelKeys`
+///   （原始键精确匹配）中的模型保留；
+/// - `include_common_models=false` 且无显式选择时结果为空。
+pub fn resolve_models_dev_selection(
+    entries: &[ModelsDevEntry],
+    include_common: bool,
+    selected_keys: &[String],
+    excluded_keys: &[String],
+) -> Vec<ModelsDevEntry> {
+    let explicit: HashSet<&str> = selected_keys.iter().map(String::as_str).collect();
+    let excluded: HashSet<&str> = excluded_keys.iter().map(String::as_str).collect();
+    let common = if include_common {
+        get_common_model_keys(entries)
+    } else {
+        HashSet::new()
+    };
+    entries
+        .iter()
+        .filter(|entry| {
+            explicit.contains(entry.key.as_str())
+                || (common.contains(&entry.key) && !excluded.contains(entry.key.as_str()))
+        })
+        .cloned()
+        .collect()
+}
+
+/// 扁平化条目 → 本仓定价条目：按规范化 id 去重，第一家供应商胜出（对齐 `toModelPricing`）。
+pub fn entries_to_pricing(entries: &[ModelsDevEntry]) -> Vec<PricingEntry> {
+    let mut by_id: HashMap<String, PricingEntry> = HashMap::new();
+    for entry in entries {
+        if by_id.contains_key(&entry.normalized_id) {
+            continue;
+        }
+        by_id.insert(
+            entry.normalized_id.clone(),
+            PricingEntry {
+                model_id: entry.normalized_id.clone(),
+                display_name: entry.model_name.clone(),
+                input_cost_per_million: money6(entry.input),
+                output_cost_per_million: money6(entry.output),
+                cache_read_cost_per_million: money6(entry.cache_read),
+                cache_creation_cost_per_million: money6(entry.cache_write),
+            },
+        );
+    }
     by_id.into_values().collect()
+}
+
+/// 纯解析：models.dev 响应体 → 本仓定价条目（全量文本模型，规范化 id 去重，第一家胜出）。
+///
+/// 不触网、不落盘；网络 / 形状容错由 [`sync_models_dev`] 包裹。
+/// 生产同步走 [`flatten_models_dev`] + [`resolve_models_dev_selection`]；此函数保留给
+/// 单测与潜在的离线全量解析入口。
+#[allow(dead_code)]
+pub fn parse_models_dev_pricing(body: &Value) -> Vec<PricingEntry> {
+    entries_to_pricing(&flatten_models_dev(body))
+}
+
+/// 目录选择器数据：在扁平化基础上标注 `key`（provider/model 原始键）、`common`
+/// （是否命中常见家族）、价格与发布日期，供前端 ModelsDevPickerDialog 使用。
+pub fn catalog_models_dev(body: &Value) -> Value {
+    let entries = flatten_models_dev(body);
+    let common = get_common_model_keys(&entries);
+    let mut providers: BTreeMap<String, Value> = BTreeMap::new();
+    for entry in &entries {
+        let provider = providers
+            .entry(entry.provider_id.clone())
+            .or_insert_with(|| {
+                json!({
+                    "id": entry.provider_id,
+                    "name": entry.provider_name,
+                    "models": [],
+                })
+            });
+        if let Some(models) = provider.get_mut("models").and_then(Value::as_array_mut) {
+            models.push(json!({
+                "key": entry.key,
+                "id": entry.model_id,
+                "normalizedId": entry.normalized_id,
+                "name": entry.model_name,
+                "releaseDate": entry.release_date,
+                "common": common.contains(&entry.key),
+                "input": entry.input,
+                "output": entry.output,
+                "cacheRead": entry.cache_read,
+                "cacheWrite": entry.cache_write,
+            }));
+        }
+    }
+    json!({ "providers": providers.into_values().collect::<Vec<_>>() })
+}
+
+/// 全量目录本地缓存路径（离线兜底）：`store_dir()/models_dev_catalog.json`。
+fn catalog_cache_path() -> std::path::PathBuf {
+    crate::modules::config::store_dir().join("models_dev_catalog.json")
+}
+
+/// 全量目录缓存信封：`{ fetchedAt, body }`，`body` 是 models.dev 原始 `api.json`。
+fn cached_catalog_envelope(body: &Value, fetched_at: i64) -> Value {
+    json!({ "fetchedAt": fetched_at, "body": body })
+}
+
+/// 读取本地缓存的全量目录；文件缺失 / 损坏 / 非对象一律返回 `None`（不报错）。
+pub fn load_cached_models_dev_catalog() -> Option<(i64, Value)> {
+    let bytes = std::fs::read(catalog_cache_path()).ok()?;
+    let envelope: Value = serde_json::from_slice(&bytes).ok()?;
+    let fetched_at = envelope.get("fetchedAt").and_then(Value::as_i64).unwrap_or(0);
+    let body = envelope.get("body")?.clone();
+    body.is_object().then_some((fetched_at, body))
+}
+
+/// 写入全量目录缓存（best-effort；失败只返回错误，不影响在线结果）。
+pub fn save_cached_models_dev_catalog(body: &Value) -> Result<(), String> {
+    let dir = crate::modules::config::store_dir();
+    std::fs::create_dir_all(&dir).map_err(|error| format!("创建目录缓存失败：{error}"))?;
+    let bytes = serde_json::to_vec(&cached_catalog_envelope(body, now_ms()))
+        .map_err(|error| format!("序列化目录缓存失败：{error}"))?;
+    crate::modules::state_store::write_bytes_atomic(catalog_cache_path(), &bytes)
+        .map_err(|error| format!("写入目录缓存失败：{error}"))
+}
+
+/// 离线兜底：在线拉取失败时用缓存目录回包（`ok:false` 但带 `catalog` 与 `stale:true`）。
+pub fn offline_catalog_fallback(cached: Option<&Value>, last_error: &str) -> Value {
+    let catalog = cached.map(catalog_models_dev).unwrap_or_else(|| json!({ "providers": [] }));
+    json!({
+        "ok": false,
+        "stale": cached.is_some(),
+        "source": "offline-fallback",
+        "lastError": last_error,
+        "catalog": catalog,
+    })
+}
+
+/// P5 models.dev **全量目录**入口（带本地缓存与离线兜底）。
+///
+/// - `refresh=true`：强制在线拉取，成功后写缓存；
+/// - `refresh=false`：优先返回本地缓存（不触网），无缓存才在线拉取；
+/// - 在线失败：有缓存则回 `offline_catalog_fallback`（`ok:false, stale:true, catalog`），
+///   无缓存返回 `ok:false, catalog:{providers:[]}`，绝不崩、不清空缓存。
+pub async fn catalog_models_dev_cached(store: &UsageStore, payload: &Value) -> Result<Value, String> {
+    let _ = store;
+    let refresh = payload.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+    let cached = load_cached_models_dev_catalog();
+    if !refresh {
+        if let Some((fetched_at, body)) = cached.clone() {
+            return Ok(json!({
+                "ok": true,
+                "stale": false,
+                "source": "cache",
+                "fetchedAt": fetched_at,
+                "lastError": Value::Null,
+                "catalog": catalog_models_dev(&body),
+            }));
+        }
+    }
+    let body = crate::modules::config::http_request(MODELS_DEV_API_URL, "GET", None, None).await;
+    let transport_code = body.get("code").and_then(Value::as_i64);
+    let transport_failed = !transport_code.is_some_and(|code| (200..400).contains(&code));
+    if transport_failed || !body.is_object() {
+        let last_error = body
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("models.dev 响应无法解析")
+            .to_string();
+        return Ok(offline_catalog_fallback(cached.as_ref().map(|(_, body)| body), &last_error));
+    }
+    let _ = save_cached_models_dev_catalog(&body);
+    Ok(json!({
+        "ok": true,
+        "stale": false,
+        "source": "models.dev",
+        "fetchedAt": now_ms(),
+        "lastError": Value::Null,
+        "catalog": catalog_models_dev(&body),
+    }))
+}
+
+/// KeepFresh 后台刷新间隔：每小时检查一次新鲜度（6h 窗口由 `startup_sync_decision` 把关）。
+pub const MODELS_DEV_KEEPFRESH_INTERVAL_SECS: u64 = 60 * 60;
+
+/// KeepFresh 单次 tick：按 6h 新鲜度 / 开关判定，Due 时触发一次 `sync_models_dev`；
+/// 离线失败会落在 `ok:false`，不抛错、不清本地价表与目录缓存。
+pub async fn module_keepfresh_tick(store: &UsageStore) -> Value {
+    let file = store.load_pricing_overrides();
+    let meta = file.meta.as_ref();
+    let decision = startup_sync_decision(
+        meta.and_then(|m| m.auto_sync_enabled),
+        meta.and_then(|m| m.last_sync_at),
+        now_ms(),
+    );
+    match decision {
+        StartupSyncDecision::Disabled => json!({ "ran": false, "decision": "disabled" }),
+        StartupSyncDecision::Fresh => json!({ "ran": false, "decision": "fresh" }),
+        StartupSyncDecision::Due => {
+            let result = sync_models_dev(store, &json!({ "force": false })).await;
+            json!({
+                "ran": true,
+                "decision": "due",
+                "result": result.unwrap_or_else(|error| json!({ "ok": false, "lastError": error })),
+            })
+        }
+    }
+}
+
+/// 默认 store 的 KeepFresh 单次 tick（宿主 / 测试使用）。
+pub async fn models_dev_keepfresh_tick() -> Value {
+    module_keepfresh_tick(&UsageStore::default_store()).await
 }
 
 /// 未强制时的跳过判定：显式关闭 或 6h 内已同步过 → 不打目录接口。
@@ -192,6 +505,9 @@ pub fn startup_sync_decision(
 /// 截图 demo 模式由宿主外层守卫（`src-tauri/src/lib.rs` setup 的 `if !is_screenshot_demo()`）
 /// 排除，不在本函数职责内。v17.2 产品裁决 A：`--hidden` 保留触发 models.dev 同步
 /// （只读价表同步，非账号签到 / 保活），但仍尊重开关与新鲜窗口。
+// 宿主接线（src-tauri/src/lib.rs 启动流程）属共享文件，整合前在 core lib 内暂无调用方；
+// 保留 pub 纯函数与单测，整合后即被使用。
+#[allow(dead_code)]
 pub fn should_trigger_startup_sync(
     hidden: bool,
     auto_sync_enabled: Option<bool>,
@@ -297,14 +613,41 @@ pub async fn sync_models_dev(store: &UsageStore, payload: &Value) -> Result<Valu
         }));
     }
 
-    let parsed = parse_models_dev_pricing(&body);
+    // 应用 ModelsDevAutoSyncPanel / PickerDialog 持久化的模型范围（对齐 cc-switch
+    // resolveModelsDevSelection，键为原始 `providerId/modelId`）：
+    // - selectedModelKeys：显式勾选，始终保留（不受 excluded 影响）；
+    // - includeCommonModels：开启时纳入每族前 6 个常见模型；
+    // - excludedCommonModelKeys：仅对 common 集合生效的排除黑名单。
+    let entries = flatten_models_dev(&body);
+    let include_common = file
+        .meta
+        .as_ref()
+        .and_then(|m| m.include_common_models)
+        .unwrap_or(true);
+    let selected_keys = file
+        .meta
+        .as_ref()
+        .and_then(|m| m.selected_model_keys.clone())
+        .unwrap_or_default();
+    let excluded_keys = file
+        .meta
+        .as_ref()
+        .and_then(|m| m.excluded_common_model_keys.clone())
+        .unwrap_or_default();
+    let selected_entries = resolve_models_dev_selection(
+        &entries,
+        include_common,
+        &selected_keys,
+        &excluded_keys,
+    );
+    let parsed: Vec<PricingEntry> = entries_to_pricing(&selected_entries);
     if parsed.is_empty() {
         return Ok(json!({
             "ok": false,
             "skipped": false,
             "source": "models.dev",
             "lastSyncAt": existing.last_sync_at,
-            "lastError": "models.dev 响应中无可计价模型（目录为空或形状不匹配）",
+            "lastError": "models.dev 响应中无可计价模型（目录为空、形状不匹配或选中范围过滤后为空）",
             "imported": 0,
             "changed": 0,
             "repriced": 0,
@@ -332,11 +675,16 @@ pub async fn sync_models_dev(store: &UsageStore, payload: &Value) -> Result<Valu
         }
     }
 
+    // 保留用户在选择器 / 设置里维护的模型范围配置，仅刷新同步状态字段。
+    let prev_meta = file.meta.as_ref();
     file.meta = Some(PricingSyncMeta {
         last_sync_at: Some(now_ms()),
         source: Some("models.dev".to_string()),
         last_error: None,
         auto_sync_enabled,
+        include_common_models: prev_meta.and_then(|m| m.include_common_models),
+        selected_model_keys: prev_meta.and_then(|m| m.selected_model_keys.clone()),
+        excluded_common_model_keys: prev_meta.and_then(|m| m.excluded_common_model_keys.clone()),
     });
     store.save_pricing(&file)?;
 
@@ -429,11 +777,48 @@ mod tests {
                 "models": {
                     "gpt-4o": { "name": "GPT-4o", "cost": { "input": 2.5, "output": 10.0 } },
                     "whisper-1": { "name": "Whisper 1", "modalities": { "output": ["audio"] }, "cost": { "input": 0.006, "output": 0.006 } },
-                    "bad-model": { "name": "Bad", "cost": { "input": "nope", "output": 2.0 } },
+                    "bad-model": { "name": "Bad", "cost": { "input": "nope", "output": "nope" } },
                     "deprecated-model": { "name": "Old", "status": "deprecated", "cost": { "input": 1.0, "output": 2.0 } }
                 }
             }
         })
+    }
+
+    #[test]
+    fn catalog_cached_offline_fallback_keeps_catalog_and_marks_stale() {
+        let body = fixture();
+        let catalog = catalog_models_dev(&body);
+        let providers = catalog["providers"].as_array().expect("providers 数组");
+        assert_eq!(providers.len(), 2, "全量目录包含全部 provider（不按选择器裁剪）");
+        let all_models: Vec<&str> = providers
+            .iter()
+            .flat_map(|provider| provider["models"].as_array().into_iter().flatten())
+            .filter_map(|model| model["key"].as_str())
+            .collect();
+        assert!(all_models.iter().any(|key| key.ends_with("/gpt-4o")));
+        assert!(all_models.iter().any(|key| key.ends_with("/claude-opus-4")));
+
+        let fallback = offline_catalog_fallback(Some(&body), "network down");
+        assert_eq!(fallback["ok"], false);
+        assert_eq!(fallback["stale"], true);
+        assert_eq!(fallback["source"], "offline-fallback");
+        assert_eq!(fallback["lastError"], "network down");
+        assert_eq!(fallback["catalog"]["providers"].as_array().unwrap().len(), 2);
+
+        let empty = offline_catalog_fallback(None, "network down");
+        assert_eq!(empty["ok"], false);
+        assert_eq!(empty["stale"], false);
+        assert_eq!(empty["catalog"]["providers"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn catalog_envelope_roundtrips_body_and_timestamp() {
+        let body = fixture();
+        let envelope = cached_catalog_envelope(&body, 1234);
+        assert_eq!(envelope["fetchedAt"], 1234);
+        assert_eq!(envelope["body"], body);
+        let parsed: Value = serde_json::from_slice(&serde_json::to_vec(&envelope).unwrap()).unwrap();
+        assert_eq!(parsed["body"]["openai"]["models"]["gpt-4o"]["name"], "GPT-4o");
     }
 
     #[test]
@@ -507,6 +892,7 @@ mod tests {
                 source: Some("models.dev".to_string()),
                 last_error: None,
                 auto_sync_enabled: None,
+                ..Default::default()
             }),
         };
         store.save_pricing(&file).expect("写既有定价文件");
@@ -529,6 +915,7 @@ mod tests {
                 source: Some("models.dev".to_string()),
                 last_error: None,
                 auto_sync_enabled: Some(false),
+                ..Default::default()
             }),
         };
         store.save_pricing(&file).expect("写既有定价文件");
@@ -571,6 +958,7 @@ mod tests {
                 source: Some("models.dev".to_string()),
                 last_error: None,
                 auto_sync_enabled: Some(false),
+                ..Default::default()
             }),
         };
         store.save_pricing(&file).expect("写既有定价文件");
@@ -713,6 +1101,7 @@ mod tests {
                     source: Some("models.dev".to_string()),
                     last_error: None,
                     auto_sync_enabled: Some(false),
+                    ..Default::default()
                 }),
             })
             .expect("写定价文件");
@@ -740,6 +1129,7 @@ mod tests {
                     last_error: None,
                     // 缺省启用，但 6h 内已同步 ⇒ 新鲜跳过。
                     auto_sync_enabled: None,
+                    ..Default::default()
                 }),
             })
             .expect("写定价文件");
@@ -750,5 +1140,167 @@ mod tests {
         assert_eq!(result["skipped"], serde_json::Value::Bool(true));
         assert_eq!(result["reason"], serde_json::Value::String("fresh".to_string()));
         assert_eq!(result["lastSyncAt"], serde_json::Value::from(fresh_ts));
+    }
+
+    /* ── A2 任务2：include_common_models / selected / excluded 同口径单测 ── */
+
+    fn provider_body(pid: &str, pname: &str, models: Vec<(String, Value)>) -> Value {
+        let mut model_map = serde_json::Map::new();
+        for (mid, m) in models {
+            model_map.insert(mid, m);
+        }
+        let mut provider = serde_json::Map::new();
+        provider.insert("name".to_string(), json!(pname));
+        provider.insert("models".to_string(), Value::Object(model_map));
+        let mut root = serde_json::Map::new();
+        root.insert(pid.to_string(), Value::Object(provider));
+        Value::Object(root)
+    }
+
+    fn dev_model(name: &str, release: &str, input: f64, output: f64) -> Value {
+        json!({
+            "name": name,
+            "release_date": release,
+            "cost": { "input": input, "output": output }
+        })
+    }
+
+    #[test]
+    fn common_family_picks_at_most_six_recent_per_family() {
+        let mut models = Vec::new();
+        // 8 个 claude 模型，发布日期递增；flatten 按日期倒序，每族只取前 6。
+        for i in 0..8 {
+            models.push((
+                format!("claude-{i}"),
+                dev_model(&format!("Claude {i}"), &format!("2026-01-{:02}", i + 1), 1.0, 2.0),
+            ));
+        }
+        let body = provider_body("anthropic", "Anthropic", models);
+        let entries = flatten_models_dev(&body);
+        assert_eq!(entries.len(), 8);
+        let common = get_common_model_keys(&entries);
+        assert_eq!(common.len(), 6);
+        assert!(common.contains("anthropic/claude-7"));
+        assert!(!common.contains("anthropic/claude-0"));
+    }
+
+    #[test]
+    fn common_family_requires_provider_and_prefix() {
+        let body = json!({
+            "anthropic": { "name": "Anthropic", "models": {
+                "gpt-4o": { "name": "GPT", "cost": { "input": 1.0, "output": 2.0 } },
+                "claude-opus-4": { "name": "Opus", "cost": { "input": 1.0, "output": 2.0 } }
+            }},
+            "openai": { "name": "OpenAI", "models": {
+                "claude-3-5-sonnet": { "name": "Claude", "cost": { "input": 1.0, "output": 2.0 } },
+                "gpt-4o": { "name": "GPT", "cost": { "input": 1.0, "output": 2.0 } }
+            }}
+        });
+        let entries = flatten_models_dev(&body);
+        let common = get_common_model_keys(&entries);
+        assert!(common.contains("anthropic/claude-opus-4"));
+        assert!(common.contains("openai/gpt-4o"));
+        // 跨 provider / 跨前缀的组合不得命中。
+        assert!(!common.contains("anthropic/gpt-4o"));
+        assert!(!common.contains("openai/claude-3-5-sonnet"));
+    }
+
+    #[test]
+    fn selection_explicit_keys_bypass_excluded_and_common_switch() {
+        let body = json!({
+            "anthropic": { "name": "Anthropic", "models": {
+                "claude-opus-4": { "name": "Opus", "cost": { "input": 1.0, "output": 2.0 } },
+                "claude-haiku-4": { "name": "Haiku", "cost": { "input": 1.0, "output": 2.0 } }
+            }}
+        });
+        let entries = flatten_models_dev(&body);
+
+        // include_common=true + excluded 排除 opus → 只剩 haiku（excluded 仅作用于 common）。
+        let selected = resolve_models_dev_selection(
+            &entries,
+            true,
+            &[],
+            &["anthropic/claude-opus-4".to_string()],
+        );
+        let keys: Vec<&str> = selected.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, vec!["anthropic/claude-haiku-4"]);
+
+        // 显式 selected 不受 excluded 影响：opus 同时在排除名单仍保留；
+        // include_common=true 时未被排除的 common（haiku）仍按并集自动纳入。
+        let selected = resolve_models_dev_selection(
+            &entries,
+            true,
+            &["anthropic/claude-opus-4".to_string()],
+            &["anthropic/claude-opus-4".to_string()],
+        );
+        let keys: Vec<&str> = selected.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains(&"anthropic/claude-opus-4"));
+        assert!(keys.contains(&"anthropic/claude-haiku-4"));
+
+        // include_common=false 且无显式选择 → 空。
+        assert!(resolve_models_dev_selection(&entries, false, &[], &[]).is_empty());
+
+        // include_common=false 但显式选择 → 保留。
+        let selected = resolve_models_dev_selection(
+            &entries,
+            false,
+            &["anthropic/claude-haiku-4".to_string()],
+            &[],
+        );
+        assert_eq!(selected.len(), 1);
+    }
+
+    #[test]
+    fn flatten_sorts_by_release_date_desc_then_name() {
+        let body = json!({
+            "openai": { "name": "OpenAI", "models": {
+                "gpt-old": { "name": "Zeta", "release_date": "2025-01-01", "cost": { "input": 1.0, "output": 2.0 } },
+                "gpt-new": { "name": "Alpha", "release_date": "2026-01-01", "cost": { "input": 1.0, "output": 2.0 } },
+                "gpt-mid": { "name": "Mid", "release_date": "2026-01-01", "cost": { "input": 1.0, "output": 2.0 } }
+            }}
+        });
+        let entries = flatten_models_dev(&body);
+        let ids: Vec<&str> = entries.iter().map(|e| e.model_id.as_str()).collect();
+        assert_eq!(ids, vec!["gpt-new", "gpt-mid", "gpt-old"]);
+    }
+
+    #[test]
+    fn entries_to_pricing_dedupes_normalized_first_wins() {
+        let body = json!({
+            "provider-a": { "models": { "shared-model": { "name": "A", "cost": { "input": 1.0, "output": 2.0 } } } },
+            "provider-b": { "models": { "shared-model": { "name": "B", "cost": { "input": 9.0, "output": 8.0 } } } }
+        });
+        let entries = flatten_models_dev(&body);
+        let pricing = entries_to_pricing(&entries);
+        assert_eq!(pricing.len(), 1);
+        assert_eq!(pricing[0].input_cost_per_million, "1.000000");
+    }
+
+    #[test]
+    fn catalog_marks_key_common_and_costs() {
+        let body = json!({
+            "anthropic": { "name": "Anthropic", "models": {
+                "claude-opus-4": { "name": "Claude Opus 4", "release_date": "2026-01-01", "cost": { "input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75 } }
+            }}
+        });
+        let catalog = catalog_models_dev(&body);
+        let providers = catalog["providers"].as_array().expect("providers 数组");
+        assert_eq!(providers.len(), 1);
+        let model = &providers[0]["models"][0];
+        assert_eq!(model["key"], "anthropic/claude-opus-4");
+        assert_eq!(model["common"], true);
+        assert_eq!(model["input"], 15.0);
+        assert_eq!(model["cacheWrite"], 18.75);
+    }
+
+    #[test]
+    fn text_modality_with_audio_is_rejected() {
+        let body = json!({
+            "openai": { "models": {
+                "gpt-voice": { "name": "Voice", "modalities": { "output": ["text", "audio"] }, "cost": { "input": 1.0, "output": 2.0 } }
+            }}
+        });
+        assert!(flatten_models_dev(&body).is_empty());
     }
 }

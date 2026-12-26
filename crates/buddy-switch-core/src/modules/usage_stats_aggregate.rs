@@ -9,16 +9,18 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::usage_stats_model::{
-    money6, ms_to_date_string, opt_i64_any, opt_str_any, UsageRecord, UsageStore,
+    canonical_cache_key, derived_cache_get, derived_cache_put, money6, ms_to_date_string,
+    opt_i64_any, opt_str_any, DerivedKind, UsageRecord, UsageStore,
 };
 
 /// 按查询条件过滤记录（overview 与 logs 共用）。
 ///
+/// 返回记录**引用**而非深拷贝：71k+ 条记录的热路径不再逐条 `.cloned()`。
 /// 支持键（camelCase 优先，snake_case 兜底）：
 /// `startDate/start_date`、`endDate/end_date`（毫秒时间戳，闭区间）、
 /// `appType/app_type`、`providerName/provider_name`、`model`（大小写不敏感精确匹配）、
 /// `statusCode/status_code`。
-pub(crate) fn filter_records(records: &[UsageRecord], query: &Value) -> Vec<UsageRecord> {
+pub(crate) fn filter_records<'a>(records: &'a [UsageRecord], query: &Value) -> Vec<&'a UsageRecord> {
     let start = opt_i64_any(query, &["startDate", "start_date"]);
     let end = opt_i64_any(query, &["endDate", "end_date"]);
     let app_type = opt_str_any(query, &["appType", "app_type"]).map(str::to_lowercase);
@@ -67,13 +69,62 @@ pub(crate) fn filter_records(records: &[UsageRecord], query: &Value) -> Vec<Usag
             }
             true
         })
-        .cloned()
         .collect()
+}
+
+/// 估算速度的输出门槛（对齐 cc-switch SPEED_ESTIMATE_MIN_OUTPUT_TOKENS）：
+/// 输出越少首字等待占比越大，200 token 以下不估速度。
+const SPEED_ESTIMATE_MIN_OUTPUT_TOKENS: u64 = 200;
+/// 估算耗时短于 1s 不估速度（输出 200+ 却不到 1 秒多半是起点取晚了）。
+const SPEED_ESTIMATE_MIN_DURATION_MS: u64 = 1000;
+/// 速度上限（tok/s）：超过视为整包突发 / 异常计时，不计入汇总。
+const SPEED_MAX_TPS: u64 = 10_000;
+
+/// 本仓记录全部来自会话日志导入（无 proxy 流式 `first_token_ms` 精确计时），
+/// 因此只能走 cc-switch 的「估算速度」口径：成功 2xx、输出 ≥200、耗时 ≥1s、
+/// 且未超过 10000 tok/s 异常上限。精确速度（speedOutputTokens/speedGenerationMs）
+/// 与首字中位数在本仓无数据源，出口固定为 0 / null，前端以 ≈ 估算值展示。
+fn speed_estimate_eligible(r: &UsageRecord) -> bool {
+    let Some(latency) = r.latency_ms else {
+        return false;
+    };
+    r.status_code >= 200
+        && r.status_code < 300
+        && r.output_tokens >= SPEED_ESTIMATE_MIN_OUTPUT_TOKENS
+        && latency >= SPEED_ESTIMATE_MIN_DURATION_MS
+        && r.output_tokens * 1000 <= SPEED_MAX_TPS * latency
+}
+
+/// 汇总速度：Σ输出 ÷ Σ耗时（毫秒）→ tok/s；分母为 0 返回 None。
+/// 生产出口只给分子/分母（前端按参考口径计算），此纯函数供单测锁定口径。
+#[cfg(test)]
+pub(crate) fn aggregate_tokens_per_second(output_tokens: u64, duration_ms: u64) -> Option<f64> {
+    if output_tokens == 0 || duration_ms == 0 {
+        return None;
+    }
+    let tps = output_tokens as f64 / (duration_ms as f64 / 1000.0);
+    if tps.is_finite() && tps > 0.0 {
+        Some(tps)
+    } else {
+        None
+    }
 }
 
 /// `overview` 入口：`{ startDate?, endDate?, appType?, providerName?, model? }`。
 pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value, String> {
-    let snapshot = store.load_records();
+    // 扫描缓存里的 lastSync 每轮同步都会刷新（即使本轮没有新记录、没重写 records.json），
+    // 把它纳入缓存 key，界面「最近同步」展示才能保持新鲜。
+    let sync_marker = store.last_sync_marker();
+    let cache_key = format!(
+        "{}|{}|{}",
+        store.records_fingerprint_key(),
+        sync_marker.unwrap_or(0),
+        canonical_cache_key(&payload)
+    );
+    if let Some(cached) = derived_cache_get(DerivedKind::Overview, &cache_key) {
+        return Ok(cached);
+    }
+    let snapshot = store.load_records_arc();
     let all = &snapshot.records;
     let filtered = filter_records(all, &payload);
 
@@ -156,6 +207,10 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
             acc.latency_sum += latency;
             acc.latency_count += 1;
         }
+        if speed_estimate_eligible(r) {
+            acc.est_speed_output += r.output_tokens;
+            acc.est_speed_duration += r.latency_ms.unwrap_or(0);
+        }
     }
     let mut providers: Vec<ProviderAcc> = provider_map.into_values().collect();
     providers.sort_by(|a, b| {
@@ -178,6 +233,14 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
                 "avgLatencyMs": p.latency_sum.checked_div(p.latency_count).unwrap_or(0),
                 "cacheReadTokens": p.cache_read,
                 "cacheableInputTokens": p.cacheable_input,
+                // 精确速度 / 首字：本仓无 proxy 流式首字计时，固定 0 / null；
+                // 估算速度来自会话日志 latency_ms + output_tokens（见 speed_estimate_eligible）。
+                "speedOutputTokens": 0,
+                "speedGenerationMs": 0,
+                "estSpeedOutputTokens": p.est_speed_output,
+                "estSpeedDurationMs": p.est_speed_duration,
+                "firstTokenMedianMs": Value::Null,
+                "estFirstTokenMedianMs": Value::Null,
             })
         })
         .collect();
@@ -197,6 +260,10 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
         acc.cacheable_input += r.input_tokens + r.cache_creation_tokens + r.cache_read_tokens;
         if r.status_code < 400 {
             acc.success_count += 1;
+        }
+        if speed_estimate_eligible(r) {
+            acc.est_speed_output += r.output_tokens;
+            acc.est_speed_duration += r.latency_ms.unwrap_or(0);
         }
     }
     let mut models: Vec<ModelAcc> = model_map.into_values().collect();
@@ -223,6 +290,12 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
                 "successRate": rate(m.success_count, m.request_count),
                 "cacheReadTokens": m.cache_read,
                 "cacheableInputTokens": m.cacheable_input,
+                "speedOutputTokens": 0,
+                "speedGenerationMs": 0,
+                "estSpeedOutputTokens": m.est_speed_output,
+                "estSpeedDurationMs": m.est_speed_duration,
+                "firstTokenMedianMs": Value::Null,
+                "estFirstTokenMedianMs": Value::Null,
             })
         })
         .collect();
@@ -245,10 +318,13 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
     let last_sync = if all.is_empty() {
         None
     } else {
-        snapshot.last_sync
+        match (snapshot.last_sync, sync_marker) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
     };
 
-    Ok(json!({
+    let result = json!({
         "summary": {
             "totalRequests": total_requests,
             "totalCost": money6(total_cost),
@@ -266,13 +342,23 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
         "appTypes": app_types,
         "firstDate": first_date,
         "lastSync": last_sync,
-    }))
+    });
+    derived_cache_put(DerivedKind::Overview, cache_key, result.clone());
+    Ok(result)
 }
 
 /// `logs` 入口：`{ filters?, page?, pageSize? }` 或 `{ filters?, offset?, limit? }`
 /// → `{ data, total, page, pageSize, offset, limit, hasMore }`（page/pageSize 旧契约不变）。
 pub(crate) fn build_logs(store: &UsageStore, payload: Value) -> Result<Value, String> {
-    let snapshot = store.load_records();
+    let cache_key = format!(
+        "{}|{}",
+        store.records_fingerprint_key(),
+        canonical_cache_key(&payload)
+    );
+    if let Some(cached) = derived_cache_get(DerivedKind::Logs, &cache_key) {
+        return Ok(cached);
+    }
+    let snapshot = store.load_records_arc();
 
     let filters = payload
         .get("filters")
@@ -307,7 +393,7 @@ pub(crate) fn build_logs(store: &UsageStore, payload: Value) -> Result<Value, St
     };
 
     let end = (start + page_size as usize).min(filtered.len());
-    let page_records = if start >= filtered.len() {
+    let page_records: Vec<&UsageRecord> = if start >= filtered.len() {
         Vec::new()
     } else {
         filtered[start..end].to_vec()
@@ -315,9 +401,9 @@ pub(crate) fn build_logs(store: &UsageStore, payload: Value) -> Result<Value, St
     // hasMore：本页之后是否还有记录（越界页恒为 false）。
     let has_more = (start as u64) + page_size < total;
 
-    let data: Vec<Value> = page_records.iter().map(record_to_json).collect();
+    let data: Vec<Value> = page_records.iter().map(|r| record_to_json(r)).collect();
 
-    Ok(json!({
+    let result = json!({
         "data": data,
         "total": total,
         "page": page,
@@ -325,7 +411,26 @@ pub(crate) fn build_logs(store: &UsageStore, payload: Value) -> Result<Value, St
         "offset": offset,
         "limit": page_size,
         "hasMore": has_more,
-    }))
+    });
+    derived_cache_put(DerivedKind::Logs, cache_key, result.clone());
+    Ok(result)
+}
+
+/// `request_detail` 入口：`{ requestId }` → `{ found, record }`。
+///
+/// 对齐 cc-switch `get_request_detail`（commands/usage.rs）：按 requestId 在全量快照中
+/// 精确查找。找不到（含空 requestId）时返回 `found=false, record=null`，
+/// 不抛错、不伪造明细；record 出口与 `logs` 分页同形（成本为 6 位字符串）。
+pub(crate) fn build_request_detail(store: &UsageStore, payload: Value) -> Result<Value, String> {
+    let request_id = opt_str_any(&payload, &["requestId", "request_id"]).unwrap_or_default();
+    if request_id.trim().is_empty() {
+        return Ok(json!({ "found": false, "record": null }));
+    }
+    let snapshot = store.load_records_arc();
+    match snapshot.records.iter().find(|r| r.request_id == request_id) {
+        Some(record) => Ok(json!({ "found": true, "record": record_to_json(record) })),
+        None => Ok(json!({ "found": false, "record": null })),
+    }
 }
 
 /// 记录 → 前端 `RequestLog` JSON（成本为 6 位字符串）。
@@ -390,6 +495,8 @@ struct ProviderAcc {
     latency_count: u64,
     cache_read: u64,
     cacheable_input: u64,
+    est_speed_output: u64,
+    est_speed_duration: u64,
 }
 
 #[derive(Default)]
@@ -401,6 +508,8 @@ struct ModelAcc {
     success_count: u64,
     cache_read: u64,
     cacheable_input: u64,
+    est_speed_output: u64,
+    est_speed_duration: u64,
 }
 
 #[cfg(test)]
@@ -426,6 +535,7 @@ mod tests {
             output_cost_usd: cost * 0.5,
             cache_read_cost_usd: 0.0,
             cache_creation_cost_usd: 0.0,
+            cost_multiplier: 1.0,
             total_cost_usd: cost,
             latency_ms: Some(120),
             status_code: status,
@@ -506,6 +616,75 @@ mod tests {
     }
 
     #[test]
+    fn overview_derived_cache_refreshes_after_records_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(dir.path());
+        seed_store(
+            &store,
+            vec![rec("r1", "claude-code", "m1", 1_700_000_000_000, 1.0, 200)],
+        );
+        let ov1 = build_overview(&store, json!({})).unwrap();
+        assert_eq!(ov1["summary"]["totalRequests"], json!(1));
+
+        // 再落盘一条：派生缓存若被错误保留，会继续返回旧的 1。
+        seed_store(
+            &store,
+            vec![
+                rec("r1", "claude-code", "m1", 1_700_000_000_000, 1.0, 200),
+                rec("r2", "codex", "m2", 1_700_000_001_000, 2.0, 200),
+            ],
+        );
+        let ov2 = build_overview(&store, json!({})).unwrap();
+        assert_eq!(ov2["summary"]["totalRequests"], json!(2));
+    }
+
+    #[test]
+    fn overview_cache_key_normalizes_property_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(dir.path());
+        seed_store(
+            &store,
+            vec![rec("r1", "claude-code", "m1", 1_700_000_000_000, 1.0, 200)],
+        );
+        // 同一组过滤条件，仅键序不同。
+        let payload_a = json!({ "page": 1, "pageSize": 50, "provider": "x" });
+        let payload_b = json!({ "provider": "x", "pageSize": 50, "page": 1 });
+
+        let before = super::super::usage_stats_model::derived_cache_len(DerivedKind::Overview);
+        let ov_a = build_overview(&store, payload_a).unwrap();
+        let after_first = super::super::usage_stats_model::derived_cache_len(DerivedKind::Overview);
+        let ov_b = build_overview(&store, payload_b).unwrap();
+        let after_second = super::super::usage_stats_model::derived_cache_len(DerivedKind::Overview);
+        assert_eq!(ov_a, ov_b);
+        // 键序归一化：第二次调用命中同一条目，派生缓存条数不增长。
+        assert!(after_first > before);
+        assert_eq!(after_first, after_second);
+    }
+
+    #[test]
+    fn logs_cache_key_normalizes_nested_filter_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(dir.path());
+        seed_store(
+            &store,
+            vec![rec("r1", "claude-code", "m1", 1_700_000_000_000, 1.0, 200)],
+        );
+        // 嵌套 filters 对象键序不同；外层分页字段同样归一化。
+        let payload_a = json!({ "page": 1, "pageSize": 20, "filters": { "statusCode": 200, "providerName": "x" } });
+        let payload_b = json!({ "filters": { "providerName": "x", "statusCode": 200 }, "pageSize": 20, "page": 1 });
+
+        let before = super::super::usage_stats_model::derived_cache_len(DerivedKind::Logs);
+        let logs_a = build_logs(&store, payload_a).unwrap();
+        let after_first = super::super::usage_stats_model::derived_cache_len(DerivedKind::Logs);
+        let logs_b = build_logs(&store, payload_b).unwrap();
+        let after_second = super::super::usage_stats_model::derived_cache_len(DerivedKind::Logs);
+        assert_eq!(logs_a, logs_b);
+        // 嵌套 filters 键序归一化：第二次调用命中同一条目，条数不增长。
+        assert!(after_first > before);
+        assert_eq!(after_first, after_second);
+    }
+
+    #[test]
     fn logs_pagination_filters_and_order() {
         let dir = tempfile::tempdir().unwrap();
         let store = UsageStore::new(dir.path());
@@ -568,5 +747,107 @@ mod tests {
         assert_eq!(off["data"].as_array().unwrap().len(), 2);
         // 倒序下 offset=2 取第 3、4 条（r2、r1）。
         assert_eq!(off["data"][0]["requestId"], json!("r2"));
+    }
+
+    #[test]
+    fn request_detail_finds_record_and_reports_missing_honestly() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(dir.path());
+        seed_store(
+            &store,
+            vec![
+                rec("r1", "claude-code", "m1", 1000, 1.0, 200),
+                rec("r2", "codex", "m2", 2000, 2.0, 500),
+            ],
+        );
+
+        // 命中：found=true 且 record 字段与 logs 出口同形（成本字符串）。
+        let found = build_request_detail(&store, json!({"requestId": "r2"})).unwrap();
+        assert_eq!(found["found"], json!(true));
+        assert_eq!(found["record"]["requestId"], json!("r2"));
+        assert_eq!(found["record"]["model"], json!("m2"));
+        assert!(found["record"]["totalCostUsd"].is_string());
+
+        // 未命中：found=false、record=null，不报错。
+        let missing = build_request_detail(&store, json!({"requestId": "nope"})).unwrap();
+        assert_eq!(missing["found"], json!(false));
+        assert!(missing["record"].is_null());
+
+        // 空 requestId：同样诚实空态。
+        let empty_id = build_request_detail(&store, json!({})).unwrap();
+        assert_eq!(empty_id["found"], json!(false));
+        assert!(empty_id["record"].is_null());
+
+        // snake_case 入参兜底。
+        let snake = build_request_detail(&store, json!({"request_id": "r1"})).unwrap();
+        assert_eq!(snake["found"], json!(true));
+        assert_eq!(snake["record"]["requestId"], json!("r1"));
+    }
+
+    #[test]
+    fn speed_estimate_aggregation_filters_and_sums() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(dir.path());
+        let mk = |id: &str, model: &str, output: u64, latency: u64, status: u32| UsageRecord {
+            request_id: id.into(),
+            provider_id: "test-sessions".into(),
+            provider_name: "测试会话".into(),
+            app_type: "claude-code".into(),
+            model: model.into(),
+            request_model: None,
+            pricing_model: None,
+            input_tokens: 100,
+            fresh_input_tokens: Some(100),
+            output_tokens: output,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            input_cost_usd: 0.0,
+            output_cost_usd: 0.0,
+            cache_read_cost_usd: 0.0,
+            cache_creation_cost_usd: 0.0,
+            cost_multiplier: 1.0,
+            total_cost_usd: 0.0,
+            latency_ms: Some(latency),
+            status_code: status,
+            error_message: None,
+            created_at: 1_700_000_000_000,
+            data_source: "test".into(),
+        };
+        seed_store(
+            &store,
+            vec![
+                mk("s1", "m1", 1000, 2000, 200), // 500 tok/s，合格
+                mk("s2", "m1", 100, 1000, 200),   // 输出 <200，不合格
+                mk("s3", "m1", 5000, 100, 200),   // 耗时 <1s，不合格
+                mk("s4", "m1", 1000, 2000, 500),  // 失败状态，不合格
+                mk("s5", "m2", 2000, 4000, 200),  // 500 tok/s，合格
+            ],
+        );
+
+        let overview = build_overview(&store, json!({})).unwrap();
+        let providers = overview["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 1);
+        let p = &providers[0];
+        // 同一 provider 下合格样本合计（s1 + s5）。
+        assert_eq!(p["estSpeedOutputTokens"], json!(3000));
+        assert_eq!(p["estSpeedDurationMs"], json!(6000));
+        // 无 proxy 精确计时：精确速度为 0、首字为 null。
+        assert_eq!(p["speedOutputTokens"], json!(0));
+        assert_eq!(p["speedGenerationMs"], json!(0));
+        assert!(p["firstTokenMedianMs"].is_null());
+        assert!(p["estFirstTokenMedianMs"].is_null());
+
+        let models = overview["models"].as_array().unwrap();
+        let m1 = models.iter().find(|m| m["model"] == "m1").unwrap();
+        assert_eq!(m1["estSpeedOutputTokens"], json!(1000));
+        assert_eq!(m1["estSpeedDurationMs"], json!(2000));
+        let m2 = models.iter().find(|m| m["model"] == "m2").unwrap();
+        assert_eq!(m2["estSpeedOutputTokens"], json!(2000));
+        assert_eq!(m2["estSpeedDurationMs"], json!(4000));
+
+        // 纯函数口径。
+        assert_eq!(aggregate_tokens_per_second(3000, 6000), Some(500.0));
+        assert_eq!(aggregate_tokens_per_second(0, 1000), None);
+        assert_eq!(aggregate_tokens_per_second(1000, 0), None);
     }
 }
