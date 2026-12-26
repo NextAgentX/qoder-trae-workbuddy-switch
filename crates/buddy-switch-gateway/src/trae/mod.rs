@@ -579,11 +579,28 @@ pub struct TraeGatewayState {
     /// `access_rejected`）后改走 agent v3 成功 ⇒ 该账号在 TTL 内**直接走 v3**，
     /// 不再每个请求都先撞一次 403。
     pub agent_v3_preferred_until: Arc<RwLock<HashMap<String, i64>>>,
-    /// 配置文件磁盘指纹 `(mtime_ms, len)` 缓存：热加载时比对，避免每条请求都 stat + 解析。
+    /// 配置文件磁盘状态缓存：`(mtime_ms, len, content_hash)`，热加载时比对。
     ///
     /// issue #347 第三轮：手改 `api_gateway.json`（如 `preferred_uid`）后运行期不生效、
-    /// 必须重启；这里在配置快照读取前按指纹热重载。
-    pub config_disk: Arc<RwLock<Option<(u64, u64)>>>,
+    /// 必须重启；这里在配置快照读取前热重载。
+    ///
+    /// 判定以**内容哈希**为准：早期只比 `(mtime_ms, len)`，同毫秒内写回长度相同的内容
+    /// （如 `uid-a` → `uid-b`）指纹不变，重载被漏掉（Linux CI 必现）。`mtime_ms/len` 仅作
+    /// 附带信息，不作为「内容未变」的唯一依据。
+    pub config_disk: Arc<RwLock<Option<(u64, u64, u64)>>>,
+}
+
+/// 配置文本的稳定 64 位哈希（FNV-1a），用于热加载的内容比对。
+///
+/// 只用来判断「文件内容是否变了」，不做加密；同文本必同哈希，不同文本（即使长度相同）
+/// 哈希必须不同，避免像 `(mtime_ms, len)` 指纹那样漏掉同毫秒同长度写回。
+fn config_content_hash(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 impl TraeGatewayState {
@@ -688,10 +705,13 @@ impl TraeGatewayState {
     /// 配置文件热加载（issue #347 第三轮）。
     ///
     /// 此前配置只在启动时读一次进内存；运行中直接改 `api_gateway.json`（典型场景：
-    /// 改 `preferred_uid` 换号）不生效，必须重启。这里在每次读快照前比对文件
-    /// `(mtime_ms, len)` 指纹：磁盘有更新才重新解析，解析成功才覆盖内存配置；
-    /// 文件缺失 / 解析失败则保留内存现有配置（fail-open，不中断转发），并记下指纹
-    /// 避免每条请求反复重试坏文件。
+    /// 改 `preferred_uid` 换号）不生效，必须重启。这里在每次读快照前读取文件、按**内容
+    /// 哈希**比对：内容变了才重新解析，解析成功才覆盖内存配置；文件缺失 / 解析失败则
+    /// 保留内存现有配置（fail-open，不中断转发），并记下当前文本哈希避免每条请求反复
+    /// 重试坏文件。
+    ///
+    /// 判定不依赖 mtime 精度：同毫秒内写回长度相同的内容（如 `uid-a` → `uid-b`）只靠
+    /// `(mtime, len)` 指纹会漏检（Linux CI 必现），内容哈希是唯一依据。
     ///
     /// 日志保留条数 / 正文开关随内存配置一并刷到 [`RequestLog`]，与管理面保存路径一致。
     async fn refresh_config_from_disk(&self) {
@@ -700,41 +720,47 @@ impl TraeGatewayState {
             Ok(metadata) => metadata,
             Err(_) => return,
         };
-        let fingerprint = (
-            metadata
-                .modified()
-                .ok()
-                .and_then(|time| {
-                    time.duration_since(std::time::SystemTime::UNIX_EPOCH)
-                        .ok()
-                        .map(|d| d.as_millis() as u64)
-                })
-                .unwrap_or(0),
-            metadata.len(),
-        );
-        {
-            let cached = self.config_disk.read().await;
-            if cached.as_ref() == Some(&fingerprint) {
-                return;
-            }
-        }
-        let loaded = match std::fs::read_to_string(&file) {
-            Ok(text) => TraeGatewayConfig::from_text(&text),
+        let mtime_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|time| {
+                time.duration_since(std::time::SystemTime::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_millis() as u64)
+            })
+            .unwrap_or(0);
+        let len = metadata.len();
+
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
             Err(_) => {
-                // 读不到文件：记下指纹，避免反复 stat；保留内存配置。
-                *self.config_disk.write().await = Some(fingerprint);
+                // 读不到文件：记下状态（哈希置 0），保留内存配置。
+                *self.config_disk.write().await = Some((mtime_ms, len, 0));
                 return;
             }
         };
+        let hash = config_content_hash(&text);
+
+        {
+            let cached = self.config_disk.read().await;
+            if cached
+                .as_ref()
+                .is_some_and(|(_, _, cached_hash)| *cached_hash == hash)
+            {
+                return; // 内容未变，跳过解析。
+            }
+        }
+
+        let loaded = TraeGatewayConfig::from_text(&text);
         let Some(loaded) = loaded else {
-            // 解析失败：同样记下指纹，保留内存现有配置。
-            *self.config_disk.write().await = Some(fingerprint);
+            // 解析失败：保留内存现有配置，记下当前文本哈希；文件改好后哈希变化会再次重载。
+            *self.config_disk.write().await = Some((mtime_ms, len, hash));
             return;
         };
         self.log.set_keep(loaded.log_keep);
         self.log.set_log_bodies(loaded.log_bodies);
         *self.config.write().await = loaded;
-        *self.config_disk.write().await = Some(fingerprint);
+        *self.config_disk.write().await = Some((mtime_ms, len, hash));
     }
 
     /// Max Mode 当前是否开启（**同步**，供 `/v1/models` 与出站注入使用）。
@@ -1289,6 +1315,20 @@ pub fn log_file() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+
+    /// 配置哈希：同文本必同哈希；长度相同、仅一位不同的编辑也要得到不同哈希。
+    ///
+    /// 锁住「内容哈希是热加载唯一依据」——同毫秒同长度写回（`uid-a` → `uid-b`）
+    /// 不能再被 `(mtime, len)` 指纹漏掉。
+    #[test]
+    fn config_content_hash_is_stable_and_distinguishes_edits() {
+        let a = config_content_hash(r#"{"preferred_uid":"uid-a"}"#);
+        let b = config_content_hash(r#"{"preferred_uid":"uid-b"}"#);
+        let again = config_content_hash(r#"{"preferred_uid":"uid-a"}"#);
+        assert_eq!(a, again, "同文本必同哈希");
+        assert_ne!(a, b, "长度相同、仅一位不同也要得到不同哈希");
+        assert_ne!(config_content_hash(""), config_content_hash("x"));
+    }
 
     /// ★★ 护栏：默认模型**只在恰好等于历史值时**被迁移（其余值一律不动）。
     ///
