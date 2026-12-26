@@ -5,7 +5,7 @@
  * 写入失败重试横幅 + 不可读条目清理 + 行操作（测试 / 复制 JSON / 编辑 / 删除）+ 新增 / 编辑抽屉。
  * 数据与写操作全部走 `mcp_center_*` 真实命令；样式沿用本仓 v4 Rhea 体系。
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
 
 import { asError } from "@/lib/api/client";
@@ -26,7 +26,7 @@ import {
 } from "@/lib/api/center";
 import { useAsyncData } from "../../../useAsyncData";
 import { Chip, EmptyState, Icon, SectionCard } from "../../../ui";
-import { Switch } from "../shared";
+import { ClientMatrixHead, Switch } from "../shared";
 import { McpServerDialog } from "./McpServerDialog";
 import { summaryOfSpec } from "./mcpDraft";
 
@@ -63,6 +63,7 @@ export function McpCenterPanel() {
   const [checking, setChecking] = useState<Record<string, boolean>>({});
   const [checkingAll, setCheckingAll] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [pathsOpen, setPathsOpen] = useState(false);
   const [importing, setImporting] = useState(false);
 
   const servers = data?.servers ?? [];
@@ -479,32 +480,32 @@ export function McpCenterPanel() {
           <EmptyState icon="search" title="没有匹配的服务器" desc={`没有名称 / ID / 描述包含「${query.trim()}」的服务器。`} />
         ) : (
           <div className="tbl-wrap">
-            <table className="tbl" data-role="mcp-matrix-table">
+            <table
+              className="tbl mx-table"
+              data-role="mcp-matrix-table"
+              style={{ "--mx-cols": appInfos.length } as CSSProperties}
+            >
               <thead>
                 <tr>
-                  <th style={{ minWidth: 220 }}>服务器</th>
+                  <th className="mx-server">服务器</th>
                   {appInfos.map((info) => {
                     const app = info.app as McpAppKey;
                     const enabledCount = servers.filter((server) => server.apps[app]).length;
-                    const allOn = servers.length > 0 && enabledCount === servers.length;
-                    const columnBusy = busyCell === `column:${app}`;
                     return (
-                      <th key={info.app} style={{ textAlign: "center", minWidth: 64 }} title={`${info.label}：${info.path}`}>
-                        <div style={{ whiteSpace: "nowrap" }}>{info.label}</div>
-                        <button
-                          type="button"
-                          className="tiny"
-                          style={{ cursor: servers.length === 0 ? "default" : "pointer", color: "var(--primary)", fontWeight: 500 }}
-                          disabled={servers.length === 0 || columnBusy || !info.available}
-                          aria-label={`${allOn ? "全部停用" : "全部启用"} ${info.label}`}
-                          onClick={() => void handleColumnToggle(app, info.label, !allOn)}
-                        >
-                          {columnBusy ? "…" : allOn ? `全部停用 (${enabledCount})` : `全部启用 (${enabledCount})`}
-                        </button>
-                      </th>
+                      <ClientMatrixHead
+                        key={info.app}
+                        app={info.app}
+                        label={info.label}
+                        path={info.path}
+                        available={info.available}
+                        enabledCount={enabledCount}
+                        total={servers.length}
+                        busy={busyCell === `column:${app}`}
+                        onToggle={() => void handleColumnToggle(app, info.label, enabledCount < servers.length)}
+                      />
                     );
                   })}
-                  <th style={{ textAlign: "right", minWidth: 132 }}>操作</th>
+                  <th className="mx-actions">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -514,7 +515,7 @@ export function McpCenterPanel() {
                   const isChecking = Boolean(checking[server.id]);
                   return (
                     <tr key={server.id} data-server-id={server.id}>
-                      <td>
+                      <td className="mx-server">
                         <div className="mw-title">
                           {server.name}
                           {connMeta ? (
@@ -537,7 +538,7 @@ export function McpCenterPanel() {
                         const app = info.app as McpAppKey;
                         const cellKey = `${server.id}:${app}`;
                         return (
-                          <td key={info.app} style={{ textAlign: "center" }}>
+                          <td key={info.app} className="mx-cell">
                             <Switch
                               on={Boolean(server.apps[app])}
                               label={`${server.name} · ${info.label}`}
@@ -547,7 +548,8 @@ export function McpCenterPanel() {
                           </td>
                         );
                       })}
-                      <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                      <td className="mx-actions">
+                        <div className="mx-actions-row">
                         <button
                           type="button"
                           className="btn sm ghost"
@@ -616,6 +618,7 @@ export function McpCenterPanel() {
                         >
                           <Icon name="trash" size={13} />
                         </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -626,9 +629,26 @@ export function McpCenterPanel() {
         )}
 
         {appInfos.length > 0 ? (
-          <div className="tiny" style={{ marginTop: 10, lineHeight: 1.7 }}>
-            客户端配置位置：
-            {appInfos.map((info) => `${info.label} → ${info.path}`).join("；")}
+          <div className="mx-paths" data-role="mcp-config-paths">
+            <button
+              type="button"
+              className="mx-paths-toggle"
+              aria-expanded={pathsOpen}
+              onClick={() => setPathsOpen((v) => !v)}
+            >
+              <Icon name={pathsOpen ? "chevronDown" : "chevronRight"} size={12} />
+              各客户端配置位置（{appInfos.length}）
+            </button>
+            {pathsOpen ? (
+              <ul className="mx-paths-list">
+                {appInfos.map((info) => (
+                  <li key={info.app}>
+                    <span className="mx-paths-name">{info.label}</span>
+                    <span className="mx-paths-path mono">{info.path}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         ) : null}
       </SectionCard>

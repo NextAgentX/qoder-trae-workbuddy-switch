@@ -101,13 +101,14 @@ describe("Agent 插件统一模型（v13 原型对齐）", () => {
         expect(p.features).toContain("bind");
       }
       // v14 meta 与 features 口径一致：api2 / checkin 的 **ready** 标志与功能集同步；
-      // 客户端的 api2 功能集为「适配位（planned）」，保留徽标但 api2=false、api2Status="planned"。
+      // 客户端 api2 为 true 时状态为 ready（已接通）或 config（按本地配置/显式覆盖发现 base）；
+      // 其余可登录客户端为「适配位（planned）」，api2=false、api2Status="planned"。
       expect(p.features.includes("checkin")).toBe(p.checkin);
       if (p.kind === "account") {
         expect(p.api2).toBe(true);
         expect(p.api2Status).toBe("ready");
       } else if (p.api2) {
-        expect(p.api2Status).toBe("ready");
+        expect(["ready", "config"]).toContain(p.api2Status);
       } else if (p.loginable) {
         expect(p.api2).toBe(false);
         expect(p.api2Status).toBe("planned");
@@ -242,12 +243,13 @@ describe("Agent 插件统一模型（v13 原型对齐）", () => {
     expect(isLoginableAgent("claude")).toBe(false);
     expect(isLoginableAgent("not-exist")).toBe(false);
 
-    // 6 个账号型 + 6 个参考有固定上游事实的客户端 2API 已接通（ready）；其余 4 个客户端为 planned。
+    // 6 个账号型 + 6 个参考有固定上游事实的客户端 2API 已接通（ready）；codebuddy/grokbuild/omp 为
+    // config 位（本地配置/显式覆盖发现 base）；agy 为合规阻断 planned。
     for (const p of loginableAgents()) {
       expect(p.upstreamProtocol).not.toBeNull();
       expect(p.loginKinds.length).toBeGreaterThan(0);
       if (p.api2) {
-        expect(p.api2Status).toBe("ready");
+        expect(["ready", "config"]).toContain(p.api2Status);
       } else {
         expect(p.api2).toBe(false);
         expect(p.api2Status).toBe("planned");
@@ -259,9 +261,13 @@ describe("Agent 插件统一模型（v13 原型对齐）", () => {
       ["doubao", "mcode", "qoder", "trae", "workbuddy"].sort(),
     );
     // 已接通 2API：6 个账号型 + 6 个客户端（kimi/zcode/gemini/copilot/pi/mcode）；
-    // 4 个客户端（codebuddy/grokbuild/agy/omp）参考无固定 base，保持 planned 适配位。
-    expect(agentsWithApi2()).toHaveLength(12);
-    expect(plannedApi2Agents()).toHaveLength(4);
+    // config 位：codebuddy/grokbuild/omp（api2=true，按本地配置发现 base）；
+    // 合规阻断 planned：agy 一个。
+    expect(agentsWithApi2()).toHaveLength(15);
+    expect(plannedApi2Agents().map((p) => p.id)).toEqual(["agy"]);
+    expect(
+      AGENT_PLUGINS.filter((p) => p.api2Status === "config").map((p) => p.id).sort(),
+    ).toEqual(["codebuddy", "grokbuild", "omp"].sort());
 
     // 签到真实状态：MiniMax Code 为 ready；其余 planned 客户端为 planned。
     expect(getAgentPlugin("mcode")!.checkinStatus).toBe("ready");

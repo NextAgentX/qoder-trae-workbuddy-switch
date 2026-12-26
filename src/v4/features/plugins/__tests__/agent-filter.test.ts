@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { AGENT_FILTER_ALL_ID } from "../agent-plugins";
 import {
   accountCountForAgent,
-  agentBarGroups,
   defaultAgentEnabled,
   filterAccountsByAgent,
   isClientSelection,
@@ -12,6 +11,7 @@ import {
   resolveQuotaAgent,
   totalAccountCount,
   visibleAgentIds,
+  visibleAgents,
 } from "../agent-filter";
 
 function makeAccounts() {
@@ -64,22 +64,24 @@ describe("Agent 插件开关表", () => {
   });
 });
 
-describe("筛选条分组 agentBarGroups", () => {
-  it("默认 6 账号 + 14 接入", () => {
-    const groups = agentBarGroups(defaultAgentEnabled());
-    expect(groups.accounts).toHaveLength(6);
-    expect(groups.clients).toHaveLength(14);
+describe("筛选条可见 Agent visibleAgents", () => {
+  it("默认 20 个全部可见，保持模型顺序（账号型在前、接入型在后）", () => {
+    const agents = visibleAgents(defaultAgentEnabled());
+    expect(agents).toHaveLength(20);
+    expect(agents[0].id).toBe("workbuddy");
+    expect(agents[5].id).toBe("raccoon");
+    expect(agents[6].id).toBe("claude");
+    expect(agents[19].id).toBe("omp");
   });
 
-  it("关闭的插件不进筛选条（账号型与接入型分别过滤）", () => {
+  it("关闭的插件不进筛选条（不再区分两组）", () => {
     const enabled = defaultAgentEnabled();
     enabled.trae = false;
     enabled.gemini = false;
-    const groups = agentBarGroups(enabled);
-    expect(groups.accounts.map((a) => a.id)).not.toContain("trae");
-    expect(groups.accounts).toHaveLength(5);
-    expect(groups.clients.map((a) => a.id)).not.toContain("gemini");
-    expect(groups.clients).toHaveLength(13);
+    const agents = visibleAgents(enabled);
+    expect(agents).toHaveLength(18);
+    expect(agents.map((a) => a.id)).not.toContain("trae");
+    expect(agents.map((a) => a.id)).not.toContain("gemini");
   });
 });
 

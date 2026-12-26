@@ -51,6 +51,13 @@
   opacity: 0.42;
   filter: grayscale(0.85);
 }
+/* 无官方 logo 的客户端（如 MCP 矩阵里的 hermes）用首字母文字瓦片兜底：与 logo 瓦片同白底、同圆角。 */
+.agp-logo-text {
+  color: #0b0b0d;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
 
 /* ============ 额度页：logo-only Agent 筛选条（v11） ============ */
 .agp-bar {
@@ -93,10 +100,16 @@
   color: var(--foreground);
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+  transition:
+    background-color var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    border-color var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    box-shadow var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    color var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    transform var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1));
   font-family: inherit;
 }
 #v4-app .agp-chip:hover { background: var(--accent); }
+#v4-app .agp-chip:active { transform: scale(0.96); }
 #v4-app .agp-chip:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
   outline-offset: 1px;
@@ -129,15 +142,8 @@
   color: var(--primary);
 }
 .agp-chip-all.on .agp-chip-n {
-  background: color-mix(in srgb, #fff 26%, transparent);
+  background: color-mix(in oklch, var(--primary-fg) 16%, transparent);
   color: inherit;
-}
-.agp-bar-sep {
-  width: 1px;
-  height: 20px;
-  background: var(--border);
-  margin: 0 5px;
-  flex: none;
 }
 .agp-bar-grp {
   display: inline-flex;
@@ -152,7 +158,15 @@
   justify-content: center;
   border-radius: 8px;
 }
-.agp-chip-logo .agp-logo { pointer-events: none; }
+#v4-app .agp-chip-logo .agp-logo {
+  pointer-events: none;
+  transition: transform var(--dur-1, 120ms) var(--ease-out, cubic-bezier(.22, 1, .36, 1));
+}
+#v4-app .agp-chip-logo:hover .agp-logo { transform: scale(1.08); }
+#v4-app .agent-chip-stack .agp-logo {
+  transition: transform var(--dur-1, 120ms) var(--ease-out, cubic-bezier(.22, 1, .36, 1));
+}
+#v4-app .agp-chip:hover .agent-chip-stack .agp-logo { transform: scale(1.06); }
 
 /* ============ 功能集 chips（v10-feat） ============ */
 .agp-feats {
@@ -199,31 +213,7 @@
   background: color-mix(in srgb, var(--warning) 8%, transparent);
 }
 
-/* ============ 扩展页：分组标题 ============ */
-.agp-group-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 0 0 8px;
-}
-.agp-group-head h3 {
-  font-size: 13.4px;
-  font-weight: 680;
-  letter-spacing: -0.01em;
-  margin: 0;
-}
-.agp-group-n {
-  font-size: 10.8px;
-  color: var(--muted-fg);
-  font-weight: 600;
-  padding: 1px 7px;
-  border-radius: 99px;
-  background: color-mix(in oklch, var(--muted) 68%, transparent);
-}
-.agp-group-hint { font-size: 11.5px; color: var(--muted-fg); }
-
-/* ============ 扩展页：6 张大卡 ============ */
+/* ============ 扩展页：Agent 插件卡片（20 个统一大卡，不再分两组） ============ */
 .agp-big-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -231,7 +221,7 @@
 }
 @media (max-width: 1100px) { .agp-big-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 720px) { .agp-big-grid { grid-template-columns: 1fr; } }
-.agp-big-card {
+#v4-app .agp-big-card {
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -239,10 +229,18 @@
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--card);
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition:
+    border-color var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    background-color var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    box-shadow var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    transform var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1));
 }
-.agp-big-card:hover { border-color: var(--border-strong, var(--border)); }
-.agp-big-card.is-off {
+#v4-app .agp-big-card:hover:not(.is-off) {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-2px);
+}
+#v4-app .agp-big-card.is-off {
   border-style: dashed;
   background: color-mix(in oklch, var(--card-2) 82%, transparent);
 }
@@ -297,51 +295,6 @@
   background: color-mix(in srgb, var(--success) 9%, transparent);
 }
 
-/* ============ 扩展页：14 张紧凑卡 ============ */
-.agp-client-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-@media (max-width: 900px) { .agp-client-grid { grid-template-columns: 1fr; } }
-.agp-client-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-  transition: border-color 0.15s;
-}
-.agp-client-card:hover { border-color: var(--border-strong, var(--border)); }
-.agp-client-card.is-off {
-  border-style: dashed;
-  background: color-mix(in oklch, var(--card-2) 82%, transparent);
-}
-.agp-client-card.is-off .agp-client-main { opacity: 0.6; }
-.agp-client-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.agp-client-name {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 12.8px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  line-height: 1.25;
-}
-.agp-client-role { font-size: 10.6px; font-weight: 500; color: var(--muted-fg); }
-.agp-client-feats { display: flex; gap: 4px; flex-wrap: wrap; }
-.agp-client-state { font-size: 10.8px; color: var(--muted-fg); white-space: nowrap; }
-.agp-client-state.ok { color: var(--success); }
-
 /* ============ 开关 ============ */
 /* 注：`#v4-app button` 复位规则（background:none;border:0;padding:0）优先级高于单个 class，
    这里用 `#v4-app .agp-switch` 前缀确保轨道背景 / 边框 / 内边距不被复位。 */
@@ -351,13 +304,13 @@
   width: 34px;
   height: 20px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--muted);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in oklch, var(--foreground) 9%, var(--card-2));
   cursor: pointer;
   padding: 0;
   transition: background 0.15s, border-color 0.15s;
 }
-.agp-switch::after {
+#v4-app .agp-switch::after {
   content: "";
   position: absolute;
   top: 2px;
@@ -365,17 +318,17 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  transition: transform 0.15s;
+  background: var(--muted-fg);
+  box-shadow: 0 1px 2px oklch(0 0 0 / .35);
+  transition: transform 0.15s, background-color 0.15s;
 }
 #v4-app .agp-switch.on {
   background: var(--primary);
   border-color: transparent;
 }
-.agp-switch.on::after { transform: translateX(14px); }
+#v4-app .agp-switch.on::after { transform: translateX(14px); background: var(--primary-fg); }
 #v4-app .agp-switch:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
@@ -444,7 +397,7 @@
 .agp-func-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 @media (max-width: 1100px) { .agp-func-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 720px) { .agp-func-grid { grid-template-columns: 1fr; } }
-.agp-func-card {
+#v4-app .agp-func-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -452,10 +405,68 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--card);
+  transition:
+    border-color var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    background-color var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    transform var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1));
 }
-.agp-func-card.external { border-style: dashed; }
+#v4-app .agp-func-card:hover {
+  border-color: var(--border-strong);
+  background: var(--card-2);
+}
+#v4-app .agp-func-card.external { border-style: dashed; }
+/* 页面插件关闭态：整卡降透明度（仍可点开关重新打开） */
+#v4-app .agp-func-card.is-off { opacity: .68; background: color-mix(in oklch, var(--card) 70%, var(--card-2)); }
+#v4-app .agp-func-card.is-off .agp-func-name { color: var(--muted-fg); }
+#v4-app .agp-func-card[data-role="page-plugin-card"] .agp-switch { align-self: center; }
 .agp-func-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .agp-func-name { font-size: 13px; font-weight: 650; }
 .agp-func-id { font-size: 10.8px; color: var(--muted-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .agp-func-desc { font-size: 12px; line-height: 1.6; color: var(--muted-fg); margin: 0; }
 .agp-func-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; flex-wrap: wrap; }
+
+/* ============ Agent logo 内联标识（名称 / 区域放悬停 title） ============ */
+.agent-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  flex: none;
+}
+.agent-chip-stack {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.agent-chip-stack > .agp-logo + .agp-logo { margin-left: -6px; }
+.overview-agent-kv {
+  flex-wrap: wrap;
+}
+
+.overview-agent-meta {
+  white-space: nowrap;
+}
+
+.overview-agent-count {
+  white-space: nowrap;
+}
+
+.overview-agent-strip {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: 2px;
+}
+
+/* ============ 页签切换：卡片网格挂载淡入（仅 transform/opacity） ============ */
+@keyframes agp-grid-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+#v4-app .agp-big-grid,
+#v4-app .agp-func-grid {
+  animation: agp-grid-enter var(--dur-2, 180ms) var(--ease-out, cubic-bezier(.22, 1, .36, 1));
+}

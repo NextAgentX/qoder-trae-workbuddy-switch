@@ -1,0 +1,79 @@
+/* 配置中心（MCP 服务器 / Skills / 插件）矩阵样式。
+ *
+ * 2026-12-24 重做：列头从「客户端名字 + 全部启用 (N)」文字改成 22px 官方 logo 瓦片 + 「已启用/总数」，
+ * 列宽收到 42px，单元格与行操作改成紧凑形态。
+ * 2026-12-25 修复窄窗口「全部挤在一起」：之前 table-layout:fixed + width:100% 在窗口装不下
+ * 17 个客户端列时，会把服务器列压到只剩几十像素（名字 / 路径被挤成逐字竖排）。现在整表有保底宽度
+ * （服务器列 232px + 客户端列 42px × N + 操作列 158px = 17 客户端时 1104px，1440 视口正好放下）；
+ * 窗口更窄时由外层 .tbl-wrap 横向滚动查看，服务器列 sticky 固定在左侧，左右滑动开关时名字始终可见。
+ * 颜色全部走 v4.css 里的主题变量（灰黑）。 */
+
+/* 保底宽度：--mx-cols 由表格内联样式传入（客户端列数）。
+   ⚠️ 42px / 158px / 232px 分别对应下方 th.mx-col / th.mx-actions / 服务器列最小宽。 */
+#v4-app .mx-table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: calc(var(--mx-cols, 0) * 42px + 158px + 232px);
+}
+#v4-app .mx-table th,
+#v4-app .mx-table td { padding: 8px 4px; }
+#v4-app .mx-table th.mx-server,
+#v4-app .mx-table td.mx-server {
+  text-align: left; padding-left: 6px; padding-right: 10px;
+  position: sticky; left: 0; z-index: 1; background: var(--card);
+}
+#v4-app .mx-table tbody tr:hover td.mx-server {
+  background: color-mix(in oklch, var(--foreground) 2.5%, var(--card));
+}
+#v4-app .mx-table th.mx-actions,
+#v4-app .mx-table td.mx-actions { text-align: right; padding: 0 2px 0 0; white-space: nowrap; width: 158px; }
+
+/* ── 列头：logo + 计数 = 一个整列开关按钮 ── */
+#v4-app .mx-table th.mx-col { text-align: center; vertical-align: bottom; padding: 6px 0 5px; width: 42px; }
+#v4-app .mx-col-btn {
+  display: inline-flex; flex-direction: column; align-items: center; gap: 4px;
+  min-width: 42px; padding: 4px 3px 3px; border-radius: 9px;
+}
+#v4-app .mx-col-btn .agp-logo { transition: border-color .14s, transform .14s, opacity .14s; }
+#v4-app .mx-col-btn:hover:not(:disabled) { background: color-mix(in oklch, var(--foreground) 7%, transparent); }
+#v4-app .mx-col-btn:hover:not(:disabled) .agp-logo { border-color: var(--border-strong); transform: translateY(-1px); }
+#v4-app .mx-col-btn:hover:not(:disabled) .mx-col-count { color: var(--foreground); }
+#v4-app .mx-col-btn:disabled { cursor: default; opacity: .55; }
+#v4-app .mx-col-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+#v4-app .mx-col-count {
+  font-size: 10.5px; font-weight: 600; line-height: 1; letter-spacing: .01em;
+  color: var(--muted-fg); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+#v4-app .mx-col.is-on .mx-col-count { color: var(--foreground); }
+#v4-app .mx-col.is-off .agp-logo { filter: grayscale(1); }
+
+/* ── 开关单元格：居中、垂直对齐 ── */
+#v4-app .mx-table td.mx-cell { text-align: center; padding: 8px 0; }
+#v4-app .mx-table td.mx-cell .switch { vertical-align: middle; }
+
+/* ── 行操作：紧凑图标按钮（25×26，无描边，悬停才显底），5~6 个只占 ~155px ── */
+#v4-app .mx-actions-row { display: inline-flex; align-items: center; justify-content: flex-end; gap: 1px; }
+#v4-app .mx-actions-row .btn.sm {
+  width: 25px; min-height: 26px; height: 26px; padding: 0;
+  border-color: transparent; background: transparent; color: var(--muted-fg);
+}
+#v4-app .mx-table tr:hover .mx-actions-row .btn.sm { color: var(--foreground); }
+#v4-app .mx-actions-row .btn.sm:hover:not(:disabled) {
+  background: var(--accent); border-color: var(--border); color: var(--foreground);
+}
+
+/* ── 表尾：客户端配置位置（默认折叠，避免 17 条路径糊成一大段文字） ── */
+#v4-app .mx-paths { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); }
+#v4-app .mx-paths-toggle {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 4px;
+  font-size: 11.5px; color: var(--muted-fg); border-radius: 6px;
+}
+#v4-app .mx-paths-toggle:hover { color: var(--foreground); background: color-mix(in oklch, var(--foreground) 6%, transparent); }
+#v4-app .mx-paths-toggle svg { width: 12px; height: 12px; }
+#v4-app .mx-paths-list {
+  list-style: none; margin: 8px 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 4px 18px;
+}
+#v4-app .mx-paths-list li { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 11.2px; line-height: 1.6; }
+#v4-app .mx-paths-name { flex: none; min-width: 92px; color: var(--foreground); font-weight: 550; }
+#v4-app .mx-paths-path { color: var(--muted-fg); font-size: 10.8px; overflow-wrap: anywhere; }

@@ -1,7 +1,8 @@
-// 额度页顶部 logo-only Agent 筛选条（v11 原型 1:1 对齐）。
+// 额度页顶部 logo-only Agent 筛选条。
 // 原型依据：v13 html 第 11820–11845 行 v11AgentBar（容器 data-role="v10-agent-filter"，
-// 按钮 data-act="v10-agent|<id>" / data-agent-chip）；v10 版见第 11323–11340 行。
-// 结构：全部（带账号总数）+ 分隔 + 6 个账号型 logo + 分隔 + 14 个接入/用量型 logo。
+// 按钮 data-act="v10-agent|<id>" / data-agent-chip）。
+// 结构（2026-12-24 用户指示：所有 Agent 都不需要分隔）：全部（带账号总数）+ 20 个 Agent logo
+// 平铺一行，不分组、不画分隔线；关闭的插件不出现。
 // 无文字 chip；名称 / 功能集 / 账号数放 title 与 aria-label（spec §10.4）。
 // A1-14/A2-23：骨架收敛到 features/shared/AgentChipBar，本文件保留原导出名与 props。
 
@@ -9,7 +10,7 @@ import { useMemo } from "react";
 
 import { AgentChipBar } from "../shared/AgentChipBar";
 import { AGENT_FILTER_ALL_ID, getAgentPlugin, agentFilterTitle } from "./agent-plugins";
-import { agentBarGroups, type AgentEnabledMap } from "./agent-filter";
+import { visibleAgents, type AgentEnabledMap } from "./agent-filter";
 
 export interface AgentFilterBarProps {
   /** 当前选中："all" 或 Agent id。 */
@@ -17,7 +18,7 @@ export interface AgentFilterBarProps {
   onSelect: (id: string) => void;
   /** 插件开关表（关闭的插件不出现）。 */
   enabled: AgentEnabledMap;
-  /** 每个账号型 Agent 的真实账号数（title 用）。 */
+  /** 每个 Agent 的真实账号数（title 用）。 */
   accountCounts?: Record<string, number>;
   /** 「全部」徽标账号总数；缺省取 accountCounts.all。 */
   totalAccounts?: number;
@@ -30,7 +31,7 @@ export function AgentFilterBar({
   accountCounts,
   totalAccounts,
 }: AgentFilterBarProps) {
-  const groups = useMemo(() => agentBarGroups(enabled), [enabled]);
+  const agents = useMemo(() => visibleAgents(enabled), [enabled]);
   const allCount = totalAccounts ?? accountCounts?.all ?? 0;
 
   return (
@@ -41,10 +42,7 @@ export function AgentFilterBar({
       allCount={allCount}
       ariaLabel="按 Agent 插件筛选额度与用量"
       allTitle="全部 Agent"
-      sections={[
-        { key: "accounts", label: "账号型 Agent", agents: groups.accounts },
-        { key: "clients", label: "接入 / 用量型 Agent", agents: groups.clients },
-      ]}
+      agents={agents}
       chipTitle={(agent) => {
         const plugin = getAgentPlugin(agent.id);
         if (!plugin) return agent.id;

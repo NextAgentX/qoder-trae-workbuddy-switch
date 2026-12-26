@@ -64,23 +64,14 @@ export function mergeRemoteAgentEnabled(
   return base;
 }
 
+/** 当前开启的插件列表（保持模型顺序；关闭的插件不进筛选条）。 */
+export function visibleAgents(enabled: AgentEnabledMap): AgentPlugin[] {
+  return AGENT_PLUGINS.filter((p) => enabled[p.id] !== false);
+}
+
 /** 当前开启的插件 id（保持模型顺序；关闭的插件不进筛选条）。 */
 export function visibleAgentIds(enabled: AgentEnabledMap): string[] {
-  return AGENT_PLUGINS.filter((p) => enabled[p.id] !== false).map((p) => p.id);
-}
-
-export interface AgentBarGroups {
-  accounts: AgentPlugin[];
-  clients: AgentPlugin[];
-}
-
-/** 筛选条两组控件（账号型 6 / 接入型 14），均过滤掉已关闭插件。 */
-export function agentBarGroups(enabled: AgentEnabledMap): AgentBarGroups {
-  const visible = new Set(visibleAgentIds(enabled));
-  return {
-    accounts: AGENT_PLUGINS.filter((p) => p.kind === "account" && visible.has(p.id)),
-    clients: AGENT_PLUGINS.filter((p) => p.kind === "client" && visible.has(p.id)),
-  };
+  return visibleAgents(enabled).map((p) => p.id);
 }
 
 /**
@@ -100,13 +91,16 @@ export function resolveQuotaAgent(
 
 export interface ScopeBearer {
   scope: string;
+  /** 上游账本 / 统一授权投影归属的 Agent id（客户端 Agent 作用域之外的第二匹配键）。 */
+  upstreamAgentId?: string;
+  unifiedAgentId?: string;
 }
 
 /**
  * 按选中 Agent 过滤真实账号：
  * - all：原样返回；
  * - 账号型：命中模型 accountScopes（wb-cn / doubao-cn …）；
- * - 接入/用量型：无账号池，返回空数组（额度页显示客户端空态）；
+ * - 接入/用量型：按 `upstreamAgentId` / `unifiedAgentId` 匹配上游账本与授权账号；
  * - 未知 id：fail-open 返回全部（正常路径已被 resolveQuotaAgent 拦截）。
  */
 export function filterAccountsByAgent<T extends ScopeBearer>(
@@ -116,9 +110,13 @@ export function filterAccountsByAgent<T extends ScopeBearer>(
   if (agentId === AGENT_FILTER_ALL_ID) return [...accounts];
   const agent = getAgentPlugin(agentId);
   if (!agent) return [...accounts];
-  if (agent.accountScopes.length === 0) return [];
   const scopes = new Set(agent.accountScopes);
-  return accounts.filter((a) => scopes.has(a.scope));
+  return accounts.filter(
+    (a) =>
+      scopes.has(a.scope) ||
+      a.upstreamAgentId === agentId ||
+      a.unifiedAgentId === agentId,
+  );
 }
 
 /** 某 Agent 名下账号数（筛选条 title 与「全部」徽标用）。 */

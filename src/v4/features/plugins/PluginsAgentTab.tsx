@@ -1,7 +1,10 @@
-// 扩展页 · Agent 插件 tab（v13 原型 1:1 对齐）。
+// 扩展页 · Agent 插件 tab。
 // 原型依据：v13 html 第 10962–11039 行（v10PlatCard / v10ClientCard / v10ViewPlugins），
 // logo 瓦片见第 11796–11818 行（v11LogoTile）。
-// 6 张账号型大卡 + 14 张接入/用量型紧凑卡；开关默认写入 useAgentPluginStore（localStorage 持久化）。
+// 2026-12-24 用户指示「整个项目的所有 agent 都不需要分隔」：去掉「提供账号与 2API」
+// 与「接入与用量」两段分组标题与各自网格，20 个 Agent 插件统一成一张卡片列表
+// （同一套大卡布局，能力差异由功能集徽标与统计行如实表达）。
+// 开关默认写入 useAgentPluginStore（localStorage 持久化）。
 // 能映射到旧后端插件目录（listPlugins / setPluginEnabled）的条目走真实 API：当前仅
 // mcode → minimax-code（显式别名，见 ./agent-backend-map），其余 19 个仅本地；
 // 成功后 dispatch v4:refresh-badges，失败回退本地并 toast（不新增后端命令）。
@@ -14,9 +17,7 @@ import { useV4AccountsShared } from "../../useAccountsData";
 import { AgentLogo } from "./AgentLogo";
 import {
   AGENT_PLUGINS,
-  accountAgents,
   agentFeatureChips,
-  clientAgents,
   type AgentPlugin,
 } from "./agent-plugins";
 import { accountCountForAgent } from "./agent-filter";
@@ -70,6 +71,69 @@ function Switch({
   );
 }
 
+/** 卡片统计行：按 Agent 能力如实给出（网关：账号 / 分区 / 页面；独立账本：账号 / 签到 / 端口；其余：账号（可登录时）/ 2API / 签到）。 */
+function AgentStats({
+  agent,
+  accN,
+  sectionN,
+}: {
+  agent: AgentPlugin;
+  accN: number;
+  sectionN: number;
+}) {
+  if (agent.gateway) {
+    return (
+      <div className="agp-big-stats">
+        <span>
+          <b>{accN}</b> 个账号
+        </span>
+        <span>
+          <b>{sectionN}</b> 个分区
+        </span>
+        <span>
+          <b>{agent.features.includes("config") ? 1 : 0}</b> 个页面
+        </span>
+      </div>
+    );
+  }
+  if (agent.externalLedger) {
+    return (
+      <div className="agp-big-stats">
+        <span>
+          <b>{accN}</b> 个账号
+        </span>
+        <span>
+          <b>{agent.features.includes("checkin") ? "每日" : "—"}</b>
+          {agent.features.includes("checkin") ? "签到" : "无签到"}
+        </span>
+        <span>
+          <b className="mono">:{agent.port}</b> 2API 端口
+        </span>
+      </div>
+    );
+  }
+  const api2Text =
+    agent.api2Status === "ready"
+      ? "2API 已接通"
+      : agent.api2Status === "planned"
+        ? "2API 待接线"
+        : agent.api2Status === "config"
+          ? "2API 按配置发现"
+          : "无 2API";
+  const checkinText = agent.checkin ? "每日签到" : agent.checkinStatus === "planned" ? "签到待接线" : "无签到";
+  return (
+    <div className="agp-big-stats">
+      {agent.loginable ? (
+        <span>
+          <b>{accN}</b> 个账号
+        </span>
+      ) : null}
+      <span>{api2Text}</span>
+      <span>{checkinText}</span>
+    </div>
+  );
+}
+
 export function PluginsAgentTab() {
   const navigate = useNavigate();
   const { accounts } = useV4AccountsShared();
@@ -81,11 +145,7 @@ export function PluginsAgentTab() {
   // 挂载时以 v4-policies.json agentPlugins.enabled 权威合并（后端映射 Agent 除外）。
   useAgentPluginPersistence({ catalog: backendSync.catalog });
 
-  const accountAgentsList = accountAgents();
-  const clientAgentsList = clientAgents();
-  const accOn = accountAgentsList.filter((a) => enabled[a.id] !== false).length;
-  const cliOn = clientAgentsList.filter((a) => enabled[a.id] !== false).length;
-  const onN = accOn + cliOn;
+  const onN = AGENT_PLUGINS.filter((a) => enabled[a.id] !== false).length;
 
   function handleToggle(agent: AgentPlugin, next: boolean) {
     // 本地乐观更新 + 可映射条目走真实 setPluginEnabled（失败回退本地并 toast），
@@ -133,15 +193,8 @@ export function PluginsAgentTab() {
         </div>
       ) : null}
 
-      <div className="agp-group-head" data-role="agent-group-account">
-        <h3>提供账号与 2API</h3>
-        <span className="agp-group-n">{accOn} / 6 已打开</span>
-        <span className="agp-group-hint">
-          账号池、2API 端口、签到与余额都在这一组；WorkBuddy / Trae / Qoder 另有配置、自动化、隐私分区
-        </span>
-      </div>
       <div className="agp-big-grid" data-role="platform-plugin-group">
-        {accountAgentsList.map((agent) => {
+        {AGENT_PLUGINS.map((agent) => {
           const on = enabled[agent.id] !== false;
           const accN = accountCountForAgent(accounts, agent.id);
           const sectionN = (["config", "automation", "privacy"] as const).filter((f) =>
@@ -172,31 +225,7 @@ export function PluginsAgentTab() {
               </div>
               <div className="agp-big-body">
                 <FeatureChips agent={agent} />
-                <div className="agp-big-stats">
-                  <span>
-                    <b>{accN}</b> 个账号
-                  </span>
-                  {agent.gateway ? (
-                    <>
-                      <span>
-                        <b>{sectionN}</b> 个分区
-                      </span>
-                      <span>
-                        <b>{agent.features.includes("config") ? 1 : 0}</b> 个页面
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span>
-                        <b>{agent.features.includes("checkin") ? "每日" : "—"}</b>
-                        {agent.features.includes("checkin") ? "签到" : "无签到"}
-                      </span>
-                      <span>
-                        <b className="mono">:{agent.port}</b> 2API 端口
-                      </span>
-                    </>
-                  )}
-                </div>
+                <AgentStats agent={agent} accN={accN} sectionN={sectionN} />
                 <p className="agp-big-note">
                   {on ? agent.note : "已隐藏入口、账号与筛选；数据仍保留，重新打开即恢复。"}
                 </p>
@@ -213,45 +242,6 @@ export function PluginsAgentTab() {
                   </button>
                 </div>
               ) : null}
-            </article>
-          );
-        })}
-      </div>
-
-      <div className="agp-group-head" data-role="agent-group-client" style={{ marginTop: 18 }}>
-        <h3>接入与用量</h3>
-        <span className="agp-group-n">{cliOn} / 14 已打开</span>
-        <span className="agp-group-hint">
-          客户端接入与用量统计：打开后才出现在网关绑定与统一 Token 账本（额度 › 用量总览）里
-        </span>
-      </div>
-      <div className="agp-client-grid" data-role="agent-client-group">
-        {clientAgentsList.map((agent) => {
-          const on = enabled[agent.id] !== false;
-          return (
-            <article
-              key={agent.id}
-              className={`agp-client-card${on ? "" : " is-off"}`}
-              data-plugin-group={agent.id}
-              data-plugin-enabled={on}
-            >
-              <AgentLogo id={agent.id} size="compact" dimmed={!on} title={agent.name} />
-              <div className="agp-client-main">
-                <div className="agp-client-name">
-                  {agent.name}
-                  <span className="agp-client-role">{agent.role}</span>
-                </div>
-                <div className="agp-client-feats">
-                  <FeatureChips agent={agent} />
-                </div>
-              </div>
-              <span className={`agp-client-state${on ? " ok" : ""}`}>{on ? "已打开" : "已关闭"}</span>
-              <Switch
-                agent={agent}
-                on={on}
-                disabled={backendSync.isPending(agent.id)}
-                onToggle={(next) => void handleToggle(agent, next)}
-              />
             </article>
           );
         })}

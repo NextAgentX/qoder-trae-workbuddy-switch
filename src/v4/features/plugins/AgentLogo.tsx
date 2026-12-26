@@ -29,6 +29,8 @@ export interface AgentLogoProps {
   className?: string;
   /** 传入则作为 img alt / 容器 title；不传时装饰性隐藏。 */
   title?: string;
+  /** 无官方 logo 的客户端（如 MCP 矩阵里的 hermes）兜底用的显示名：取首字母做文字瓦片，不传则照旧返回 null。 */
+  fallback?: string;
 }
 
 export const AgentLogo = memo(function AgentLogo({
@@ -37,10 +39,34 @@ export const AgentLogo = memo(function AgentLogo({
   dimmed = false,
   className,
   title,
+  fallback,
 }: AgentLogoProps) {
   const src = AGENT_LOGOS[id];
   const px = SIZE_PX[size];
-  if (!src) return null;
+  if (!src) {
+    const letter = fallback?.trim().slice(0, 1).toUpperCase();
+    if (!letter) return null;
+    const fbCls = [
+      "agp-logo",
+      `agp-logo-${size}`,
+      "agp-logo-text",
+      dimmed ? "is-off" : "",
+      className ?? "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return (
+      <span
+        className={fbCls}
+        style={{ width: px, height: px, borderRadius: Math.round(px * 0.28), fontSize: Math.round(px * 0.5) }}
+        title={title}
+        data-logo={id}
+        aria-hidden={title ? undefined : true}
+      >
+        {letter}
+      </span>
+    );
+  }
   const cls = [
     "agp-logo",
     `agp-logo-${size}`,

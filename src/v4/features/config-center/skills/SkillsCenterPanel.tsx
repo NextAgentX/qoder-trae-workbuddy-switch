@@ -6,7 +6,7 @@
  * 备份与存储（卸载备份恢复与删除、本地元数据刷新、存储位置迁移）；另支持从 ZIP 安装。
  * 数据与写操作全部走 `skill_center_*` 真实命令；样式沿用本仓 v4 Rhea 体系。
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
 
 import { asError } from "@/lib/api/client";
@@ -58,7 +58,7 @@ import {
 } from "@/lib/api/center";
 import { useAsyncData } from "../../../useAsyncData";
 import { Chip, EmptyState, Icon, SectionCard, SegTabs, V4Drawer } from "../../../ui";
-import { Switch } from "../shared";
+import { ClientMatrixHead, Switch } from "../shared";
 
 const ALL_APP_KEYS: McpAppKey[] = [
   "claude",
@@ -856,32 +856,31 @@ export function SkillsCenterPanel() {
               <EmptyState icon="search" title="没有匹配的 Skill" desc={`没有名称 / ID / 描述包含「${query.trim()}」的 Skill。`} />
             ) : (
               <div className="tbl-wrap">
-                <table className="tbl" data-role="skills-matrix-table">
+                <table
+                  className="tbl mx-table"
+                  data-role="skills-matrix-table"
+                  style={{ "--mx-cols": appInfos.length } as CSSProperties}
+                >
                   <thead>
                     <tr>
-                      <th style={{ minWidth: 240 }}>Skill</th>
+                      <th className="mx-server">Skill</th>
                       {appInfos.map((info) => {
                         const app = info.app as McpAppKey;
                         const enabledCount = skills.filter((skill) => skill.apps[app]).length;
-                        const allOn = skills.length > 0 && enabledCount === skills.length;
-                        const columnBusy = busyCell === `column:${app}`;
                         return (
-                          <th key={info.app} style={{ textAlign: "center", minWidth: 64 }} title={`${info.label}：${info.path}`}>
-                            <div style={{ whiteSpace: "nowrap" }}>{info.label}</div>
-                            <button
-                              type="button"
-                              className="tiny"
-                              style={{ cursor: "pointer", color: "var(--primary)", fontWeight: 500 }}
-                              disabled={columnBusy}
-                              aria-label={`${allOn ? "全部停用" : "全部启用"} ${info.label}`}
-                              onClick={() => void handleColumnToggle(app, info.label, !allOn)}
-                            >
-                              {columnBusy ? "…" : allOn ? `全部停用 (${enabledCount})` : `全部启用 (${enabledCount})`}
-                            </button>
-                          </th>
+                          <ClientMatrixHead
+                            key={info.app}
+                            app={info.app}
+                            label={info.label}
+                            path={info.path}
+                            enabledCount={enabledCount}
+                            total={skills.length}
+                            busy={busyCell === `column:${app}`}
+                            onToggle={() => void handleColumnToggle(app, info.label, enabledCount < skills.length)}
+                          />
                         );
                       })}
-                      <th style={{ textAlign: "right", minWidth: 108 }}>操作</th>
+                      <th className="mx-actions">操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -890,7 +889,7 @@ export function SkillsCenterPanel() {
                       const repo = skill.repoOwner && skill.repoName ? `${skill.repoOwner}/${skill.repoName}` : "本地来源";
                       return (
                         <tr key={skill.id} data-skill-id={skill.id}>
-                          <td>
+                          <td className="mx-server">
                             <div className="mw-title">
                               {skill.name}
                               {update ? <Chip warn>可更新</Chip> : null}
@@ -907,7 +906,7 @@ export function SkillsCenterPanel() {
                             const app = info.app as McpAppKey;
                             const cellKey = `${skill.id}:${app}`;
                             return (
-                              <td key={info.app} style={{ textAlign: "center" }}>
+                              <td key={info.app} className="mx-cell">
                                 <Switch
                                   on={Boolean(skill.apps[app])}
                                   label={`${skill.name} · ${info.label}`}
@@ -917,7 +916,8 @@ export function SkillsCenterPanel() {
                               </td>
                             );
                           })}
-                          <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                          <td className="mx-actions">
+                            <div className="mx-actions-row">
                             {update ? (
                               <button
                                 type="button"
@@ -940,6 +940,7 @@ export function SkillsCenterPanel() {
                             >
                               <Icon name="trash" size={13} />
                             </button>
+                            </div>
                           </td>
                         </tr>
                       );

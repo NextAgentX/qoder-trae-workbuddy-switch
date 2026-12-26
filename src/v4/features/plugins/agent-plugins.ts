@@ -87,8 +87,8 @@ export interface AgentPlugin {
   loginKinds: LoginKind[];
   /** v14：账号是否可被转换为 2API 上游（仅指已接通可调度；适配位未接线为 false）。 */
   api2: boolean;
-  /** v14：2API 真实状态：`ready`（已接通）/ `planned`（适配位，转发待接线）/ null。 */
-  api2Status?: "ready" | "planned" | null;
+  /** v14：2API 真实状态：`ready`（已接通）/ `planned`（适配位，转发待接线）/ `config`（按本地 CLI 配置或显式覆盖发现 base）/ null。 */
+  api2Status?: "ready" | "planned" | "config" | null;
   /** v14：是否存在真实可调度的签到动作。 */
   checkin: boolean;
   /** v14：签到真实状态：`ready` / `planned` / null。 */
@@ -403,18 +403,18 @@ export const AGENT_PLUGINS: AgentPlugin[] = [
     kind: "client",
     features: ["bind", "usage", "api2"],
     role: "接入 · 用量 · 2API",
-    note: "腾讯 CodeBuddy；账号可经 CLI 登录或手动凭据导入，经 2API 网关作为上游，用量与请求日志归入本 Agent。",
+    note: "腾讯 CodeBuddy；账号可经 CLI 登录或手动凭据导入。2API 按本机 models.json（~/.codebuddy/models.json 或 CODEBUDDY_CONFIG_DIR）发现 base 与模型，也可在 upstream_adapters.json / 环境变量显式覆盖；发现后经 2API 网关作为上游。",
     mono: "CB",
     color: "#0EA5E9",
     accountScopes: ["codebuddy-cn"],
     appType: null,
     loginable: true,
     loginKinds: ["cli-signin", "manual-credential", "local-import"],
-    api2: false,
-    api2Status: "planned",
+    api2: true,
+    api2Status: "config",
     checkin: false,
     checkinStatus: "planned",
-    upstreamProtocol: "anthropic",
+    upstreamProtocol: "openai",
     upstreamBase: null,
     checkinEndpoint: null,
   },
@@ -487,15 +487,15 @@ export const AGENT_PLUGINS: AgentPlugin[] = [
     kind: "client",
     features: ["bind", "usage", "api2"],
     role: "接入 · 用量 · 2API",
-    note: "xAI Grok Build；CLI 本机登录，凭据经 2API 网关作为上游，用量与请求日志归入本 Agent。",
+    note: "xAI Grok Build；2API 按 ~/.grok/config.toml（或 GROK_HOME）中自带 api_key 的模型条目发现 base 与模型，也可显式覆盖；Responses 后端暂不支持。订阅走外部插件，固定端点未公开源码。",
     mono: "GB",
     color: "#000000",
     accountScopes: ["grokbuild-cn"],
     appType: null,
     loginable: true,
-    loginKinds: ["cli-signin", "local-import"],
-    api2: false,
-    api2Status: "planned",
+    loginKinds: ["cli-signin", "manual-credential", "local-import"],
+    api2: true,
+    api2Status: "config",
     checkin: false,
     checkinStatus: "planned",
     upstreamProtocol: "openai",
@@ -530,7 +530,7 @@ export const AGENT_PLUGINS: AgentPlugin[] = [
     kind: "client",
     features: ["bind", "usage", "api2"],
     role: "接入 · 用量 · 2API",
-    note: "Google Antigravity（Agy）；Google OAuth 登录态（antigravity-cli）导入，经 2API 网关作为上游，用量与请求日志归入本 Agent。",
+    note: "Google Antigravity（Agy）；走 Google OAuth 与私有 /v1internal RPC，属合规阻断位：不读取登录态、不模拟桌面客户端协议，2API 暂不可接线，替代路径见状态页证据。",
     mono: "Agy",
     color: "#3B82F6",
     accountScopes: ["agy-cn"],
@@ -551,15 +551,15 @@ export const AGENT_PLUGINS: AgentPlugin[] = [
     kind: "client",
     features: ["bind", "usage", "api2"],
     role: "接入 · 用量 · 2API",
-    note: "Oh My Pi 终端 Agent；当前仅支持手动导入凭据（上游协议待对接），可占位为 2API 上游，用量与请求日志归入本 Agent。",
+    note: "Oh My Pi 终端 Agent；2API 按本地 models.yml / models.json（~/.omp 或 PI_CONFIG_DIR / PI_CODING_AGENT_DIR）provider 表发现 base 与模型，也可显式覆盖；Responses 后端暂不支持。",
     mono: "OMP",
     color: "#111827",
     accountScopes: ["omp-cn"],
     appType: null,
     loginable: true,
-    loginKinds: ["manual-credential"],
-    api2: false,
-    api2Status: "planned",
+    loginKinds: ["manual-credential", "local-import"],
+    api2: true,
+    api2Status: "config",
     checkin: false,
     checkinStatus: "planned",
     upstreamProtocol: "openai",
@@ -618,12 +618,12 @@ export function loginableAgents(): AgentPlugin[] {
   return AGENT_PLUGINS.filter((p) => p.loginable);
 }
 
-/** v14：2API 已接通可调度的 Agent（不含仅适配位、转发待接线的 planned 客户端）。 */
+/** v14：2API 具备上游能力的 Agent（含 ready 已接通与 config 待配置；不含 planned 适配位）。 */
 export function agentsWithApi2(): AgentPlugin[] {
   return AGENT_PLUGINS.filter((p) => p.api2);
 }
 
-/** v14：2API 仅为适配位、转发待接线的 Agent（徽标按 planned 置灰，不得呈现为可用）。 */
+/** v14：2API 仍为合规阻断 / 转发待接线的 Agent（徽标按 planned 置灰，不得呈现为可用；config 不入此列）。 */
 export function plannedApi2Agents(): AgentPlugin[] {
   return AGENT_PLUGINS.filter((p) => p.api2Status === "planned");
 }

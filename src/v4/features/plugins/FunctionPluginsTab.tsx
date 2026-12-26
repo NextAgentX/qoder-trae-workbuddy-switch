@@ -3,11 +3,14 @@
 // 平台类插件（platform kind）已由「Agent 插件」tab 的 6 张大卡承接，这里按原型过滤掉。
 
 import { useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 
 import { Icon, SegTabs } from "../../ui";
 import { useV4Store } from "../../store";
+import { PAGE_PLUGINS } from "./page-plugins";
+import { usePagePluginStore } from "./usePagePluginStore";
 
 const PLUGINS = [
   { id: "platform-workbuddy", name: "WorkBuddy 平台", kind: "platform", ver: "1.0", builtin: true, status: "on", desc: "平台声明与经宿主代理的签到 / 额度 / 切号适配；账号库与凭据归内核。" },
@@ -23,11 +26,26 @@ const PLUGINS = [
   { id: "feishu-bridge", name: "feishu-bridge", kind: "entry", ver: "0.3.1", builtin: false, status: "external", desc: "外部 sidecar：把自动化结果桥接到飞书通知渠道，需要 CapabilityBroker 授权。" },
 ];
 
-/** 功能插件区条目数（平台类由 Agent 插件 tab 承接，原型 v10ViewPlugins 中 funcs 过滤 platform）。 */
-export const FUNCTION_PLUGIN_COUNT = PLUGINS.filter((p) => p.kind !== "platform").length;
+/** 页面插件卡片（「会话」「Agent 绑定」）：内置功能插件，默认打开，带独立开关。 */
+const PAGE_PLUGIN_ROWS = PAGE_PLUGINS.map((p) => ({
+  id: p.id,
+  name: p.name,
+  kind: "page" as const,
+  ver: p.ver,
+  builtin: true as const,
+  status: "on" as const,
+  desc: p.desc,
+}));
+
+/** 功能插件区全部条目（平台类由 Agent 插件 tab 承接，原型 v10ViewPlugins 中 funcs 过滤 platform）；页面插件排最前便于发现。 */
+const FUNC_PLUGINS = [...PAGE_PLUGIN_ROWS, ...PLUGINS.filter((p) => p.kind !== "platform")];
+
+/** 功能插件区条目数（含 2 个页面插件）。 */
+export const FUNCTION_PLUGIN_COUNT = FUNC_PLUGINS.length;
 
 const PLUGIN_GROUPS: Record<string, { label: string; kinds: string[] | null }> = {
   all: { label: "全部", kinds: null },
+  pages: { label: "页面", kinds: ["page"] },
   accounts: { label: "账号与平台", kinds: ["platform"] },
   connect: { label: "接入与协议", kinds: ["entry", "protocol", "wiring"] },
   routing: { label: "路由与隐私", kinds: ["routing", "middleware"] },
@@ -36,6 +54,7 @@ const PLUGIN_GROUPS: Record<string, { label: string; kinds: string[] | null }> =
 
 const KIND_LABEL: Record<string, string> = {
   platform: "平台适配",
+  page: "页面",
   export: "导出",
   entry: "客户端接入",
   protocol: "协议",
@@ -56,8 +75,22 @@ export function FunctionPluginsTab() {
     })),
   );
   const [reloadedAt, setReloadedAt] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const pageEnabled = usePagePluginStore((s) => s.enabled);
+  const setPagePluginEnabled = usePagePluginStore((s) => s.setPagePluginEnabled);
 
-  const funcs = PLUGINS.filter((p) => p.kind !== "platform");
+  const funcs = FUNC_PLUGINS;
+  const pagePluginOn = (id: string) => pageEnabled[id] !== false;
+  const togglePagePlugin = (id: string, next: boolean) => {
+    const def = PAGE_PLUGINS.find((p) => p.id === id);
+    setPagePluginEnabled(id, next);
+    if (!def) return;
+    toast(
+      next
+        ? `已打开「${def.name}」插件，侧栏入口已恢复`
+        : `已关闭「${def.name}」插件，侧栏入口已隐藏（数据不受影响）`,
+    );
+  };
   const statusLabel =
     store.pluginConsent === "once"
       ? { text: "已授权（仅本次）", cls: "ok" }
@@ -103,10 +136,72 @@ export function FunctionPluginsTab() {
           <span className="tiny">技术类型收在详情里</span>
         </div>
         <div className="tiny" style={{ marginBottom: 10 }}>
-          同一用途下可能包含不同技术扩展点；点「查看详情 → 技术信息」看 kind / runtime，不拿开发术语铺导航。
+          同一用途下可能包含不同技术扩展点；点「查看详情 → 技术信息」看 kind / runtime，不拿开发术语铺导航。「页面」插件控制侧栏入口，默认打开。
         </div>
         <div className="agp-func-grid">
           {filtered.map((p) => {
+            if (p.kind === "page") {
+              const on = pagePluginOn(p.id);
+              const def = PAGE_PLUGINS.find((x) => x.id === p.id);
+              return (
+                <div
+                  className={`agp-func-card${on ? "" : " is-off"}`}
+                  data-plugin={p.id}
+                  data-role="page-plugin-card"
+                  key={p.id}
+                >
+                  <div className="agp-func-top">
+                    <span className="kind">{KIND_LABEL[p.kind]}</span>
+                    <span className="chip">内置</span>
+                    <span className="grow" />
+                    <span className={`chip ${on ? "ok" : ""}`} data-role="page-plugin-status">
+                      {on ? "已打开" : "已关闭"}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={on}
+                      aria-label={`${on ? "关闭" : "打开"}「${p.name}」页面插件`}
+                      title={on ? "关闭后隐藏侧栏入口" : "打开后显示侧栏入口"}
+                      className={`agp-switch${on ? " on" : ""}`}
+                      data-act={`page-plugin-toggle|${p.id}`}
+                      onClick={() => togglePagePlugin(p.id, !on)}
+                    />
+                  </div>
+                  <div>
+                    <div className="agp-func-name">{p.name}</div>
+                    <div className="agp-func-id">
+                      {p.id} · v{p.ver}
+                    </div>
+                  </div>
+                  <p className="agp-func-desc">{p.desc}</p>
+                  <div className="tiny">
+                    {on ? "内置页面插件 · 默认打开；关闭后隐藏侧栏入口" : "已关闭 · 侧栏入口已隐藏，数据不受影响"}
+                  </div>
+                  <div className="agp-func-foot">
+                    <span className="grow" />
+                    {on && def ? (
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        data-act={`page-plugin-open|${p.id}`}
+                        onClick={() => navigate(`/v4/${def.dest}`)}
+                      >
+                        打开页面
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      data-act={`plugin-detail|${p.id}`}
+                      onClick={() => store.set({ drawer: { type: "plugin-detail", payload: p.id } })}
+                    >
+                      查看详情
+                    </button>
+                  </div>
+                </div>
+              );
+            }
             if (p.builtin) {
               const on = p.status === "on";
               const controlOnly = p.status === "control-only";

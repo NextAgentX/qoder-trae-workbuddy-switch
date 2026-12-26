@@ -87,4 +87,23 @@ describe("PluginsAgentTab · 全部打开", () => {
     expect(backendIdFor).toHaveBeenCalled();
     expect(useAgentPluginBackendSync).toHaveBeenCalled();
   });
+
+  it("所有 Agent 共用一个卡片列表：20 张卡同一网格，无分组标题（2026-12-24 用户指示：不再分隔）", () => {
+    useAgentPluginStore.setState({
+      enabled: Object.fromEntries(AGENT_PLUGINS.map((a) => [a.id, true])),
+      quotaAgent: "all",
+    });
+    const { container } = render(<PluginsAgentTab />);
+
+    expect(container.querySelectorAll('[data-role="platform-plugin-group"]')).toHaveLength(1);
+    const cards = Array.from(container.querySelectorAll("[data-plugin-group]"));
+    expect(cards).toHaveLength(20);
+    expect(cards[0].getAttribute("data-plugin-group")).toBe("workbuddy");
+    expect(cards[5].getAttribute("data-plugin-group")).toBe("raccoon");
+    expect(cards[6].getAttribute("data-plugin-group")).toBe("claude");
+    expect(cards[19].getAttribute("data-plugin-group")).toBe("omp");
+    // 原两组标题不再出现
+    expect(container.textContent).not.toContain("提供账号与 2API");
+    expect(container.textContent).not.toContain("接入与用量");
+  });
 });
