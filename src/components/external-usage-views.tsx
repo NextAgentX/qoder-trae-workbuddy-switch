@@ -51,6 +51,18 @@ import { dateKey, type UsageWindow } from "@/lib/usage-window";
 import type { TranslationKey } from "@/locales/zh";
 
 /** 网关请求账本的一行（与 `getExternalGatewayUsage` 的返回同形）。 */
+/** 单次上游尝试的明细（由后端换号循环写入 `attempts` 字段）。 */
+export interface ExternalUsageAttempt {
+  accountId?: string;
+  accountName?: string;
+  status?: number;
+  latencyMs?: number;
+  outcome?: string;
+  attempt?: number;
+  detail?: string;
+  action?: string;
+}
+
 export interface ExternalUsageRequest {
   id: string;
   protocol: string;
@@ -61,6 +73,29 @@ export interface ExternalUsageRequest {
   totalTokens?: number;
   completedAt: number;
   error?: string;
+  attempts?: ExternalUsageAttempt[];
+}
+
+/** 切号链路文案：单次尝试返回 null（不干扰原有单行展示），多次尝试返回 `尝试 n 次：402→200`。 */
+export function attemptChainLabel(
+  row: ExternalUsageRequest,
+  t: (key: TranslationKey, vars?: Record<string, string | number>) => string,
+): string | null {
+  const list = row.attempts ?? [];
+  if (list.length < 2) return null;
+  const chain = list.map((item) => item.status ?? 0).join("→");
+  return t("externalPlatforms.usage.requestTable.attemptsChain", { n: list.length, chain });
+}
+
+/** 悬停详情：逐条列出 `序号. 账号：HTTP 状态（耗时 ms）`，便于分辨是哪个号被限流/没额度。 */
+export function attemptChainTitle(row: ExternalUsageRequest): string {
+  return (row.attempts ?? [])
+    .map((item, index) => {
+      const name = item.accountName || item.accountId || "—";
+      const latency = item.latencyMs != null ? ` · ${item.latencyMs}ms` : "";
+      return `${index + 1}. ${name}: HTTP ${item.status ?? "?"}${latency}`;
+    })
+    .join("\n");
 }
 
 export interface ExternalBalanceSampleView {
@@ -600,7 +635,17 @@ export function ExternalRequestLogTable({ rows }: { rows: ExternalUsageRequest[]
                   {row.error ? <div className="max-w-[220px] truncate text-[10.5px] font-normal text-destructive-90" title={row.error}>{row.error}</div> : null}
                 </td>
                 <td className="px-3 py-2 text-muted-foreground">{row.protocol}</td>
-                <td className={`px-3 py-2 tabular-nums ${row.status >= 400 ? "text-destructive" : "text-muted-foreground"}`}>HTTP {row.status}</td>
+                <td className={`px-3 py-2 tabular-nums ${row.status >= 400 ? "text-destructive" : "text-muted-foreground"}`}>
+                  HTTP {row.status}
+                  {attemptChainLabel(row, t) ? (
+                    <div
+                      className="mt-0.5 whitespace-nowrap text-[10.5px] font-normal text-muted-foreground"
+                      title={attemptChainTitle(row)}
+                    >
+                      {attemptChainLabel(row, t)}
+                    </div>
+                  ) : null}
+                </td>
                 <td className="px-3 py-2 text-right tabular-nums">{tokens == null ? "—" : compactTokens(tokens)}</td>
               </tr>
             );

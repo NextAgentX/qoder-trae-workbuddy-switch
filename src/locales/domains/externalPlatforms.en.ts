@@ -288,6 +288,7 @@ export const en = {
   "externalPlatforms.usage.requestTable.protocol": "Protocol",
   "externalPlatforms.usage.requestTable.status": "Status",
   "externalPlatforms.usage.requestTable.tokens": "Tokens",
+  "externalPlatforms.usage.requestTable.attemptsChain": "{n} attempts: {chain}",
   "externalPlatforms.accounts.tableCheckin": "Check-in",
   "externalPlatforms.accounts.trashed": "Moved to the recycle bin; you can restore it later",
 

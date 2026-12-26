@@ -288,6 +288,7 @@ export const zh = {
   "externalPlatforms.usage.requestTable.protocol": "协议",
   "externalPlatforms.usage.requestTable.status": "状态",
   "externalPlatforms.usage.requestTable.tokens": "词元用量",
+  "externalPlatforms.usage.requestTable.attemptsChain": "尝试 {n} 次：{chain}",
   "externalPlatforms.accounts.tableCheckin": "签到",
   "externalPlatforms.accounts.trashed": "已移入回收站，可在回收站恢复",
 
