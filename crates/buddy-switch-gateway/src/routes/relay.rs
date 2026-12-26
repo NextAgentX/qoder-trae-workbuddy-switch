@@ -457,17 +457,24 @@ pub async fn relay(
         }
     }
 
+    let request_model = request.model.clone();
     let probe_tag = next_probe_tag();
     let outcome = relay_hops(state, request, &probe_tag).await;
     // 唯一失败出口 ⇒ 在这里记一次，覆盖全部失败路径（含无可用账号、含 biz）。
     // 上游原文优先于错误码文案：用户排查时「402 余额不足」比「no_credential」有用。
     if let Err(failure) = &outcome {
         state
-            .note_last_error(if failure.upstream_message.is_empty() {
-                failure.error.message()
-            } else {
-                failure.upstream_message.clone()
-            })
+            .note_last_error_with_context(
+                &failure.account,
+                &failure.uid,
+                failure.error.status(),
+                &request_model,
+                if failure.upstream_message.is_empty() {
+                    failure.error.message()
+                } else {
+                    failure.upstream_message.clone()
+                },
+            )
             .await;
     }
     // 验证票是**请求级**的（与模型无关）：整轮含所有跳结束后才归还一次。
@@ -1953,7 +1960,13 @@ impl crate::protocol::usage_tap::StreamErrorSink for EnvelopeErrorSink {
             // ③ 管理面「最近一次失败」：流中途失败不经过 `relay()` 的唯一失败出口，
             //    不写这里的话账号池卡片能看到冷却、而「最近一次失败」却还停在上一次。
             state
-                .note_last_error(format!("账号「{uid}」流内失败：{}", error.message))
+                .note_last_error_with_context(
+                    &uid,
+                    &uid,
+                    0,
+                    &model,
+                    format!("账号「{uid}」流内失败：{}", error.message),
+                )
                 .await;
         });
     }
@@ -2808,6 +2821,22 @@ pub fn is_content_blocked(status: u16, message: &str) -> bool {
 pub fn should_degrade_retry(status: u16, message: &str, sanitized: bool) -> bool {
     is_content_blocked(status, message)
         || (status == 400 && sanitized && is_channel_invalid(message))
+}
+
+/// 降级重试前的「首次失败尝试」摘要（issue #353）。
+///
+/// 降级重试是第二次 `run()`：第二次结果覆盖了第一次的换号链，请求日志里只剩最终一次
+/// 尝试。这里把第一次失败记成一条带 `source` 标记的 prelude 条目，由各入口拼进最终
+/// 日志的 `attempts` 链，避免首次失败从日志里消失。
+pub fn degrade_prelude_attempt(failure: &RelayFailure) -> Value {
+    serde_json::json!({
+        "account": failure.account,
+        "uid": failure.uid,
+        "status": failure.error.status(),
+        "reason": failure.upstream_message.chars().take(200).collect::<String>(),
+        "source": "degrade-retry-prelude",
+        "note": "首次尝试失败后触发降级提示词重试；本条为降级前的失败尝试",
+    })
 }
 
 /// 账号池的用量回报接收方（流式路径专用）。

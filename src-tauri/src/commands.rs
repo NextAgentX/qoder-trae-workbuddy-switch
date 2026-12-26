@@ -11,9 +11,9 @@ use buddy_switch_core::modules::{
     account, app_prefs, auth_file, backup, cache, capability, checkin, client_limits,
     client_settings, codebuddy_cli, codebuddy_memory, config, credential_health, credit_usage,
     credits, diagnostics, export_import, external_credits, external_doubao_checkin,
-    external_platform_checkin, gateway_ledger, migrate, oauth, process, programs, qoder, refresh,
-    region::Region, region::RegionFilter, rotate, runtime_log, session, session_bundle, skill,
-    switch, token_daily, token_stats, trae, travel, update, vscode_session, web_session,
+    external_platform_checkin, gateway_ledger, migrate, net_dump, oauth, process, programs, qoder,
+    refresh, region::Region, region::RegionFilter, rotate, runtime_log, session, session_bundle,
+    skill, switch, token_daily, token_stats, trae, travel, update, vscode_session, web_session,
 };
 use tauri::{Emitter, Manager};
 // P5 §2.5 第 (2) 条：capability **默认拒绝**。表数据只在 core（`product_spec`），本文件只查表。
@@ -3061,6 +3061,35 @@ pub async fn open_runtime_logs_dir() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(runtime_log::open_logs_dir)
         .await
         .map_err(|error| format!("打开日志目录失败: {error}"))?
+}
+
+/// GET 诊断转储开关状态（issue #354：内存态、重启复位，不持久化）。
+#[tauri::command]
+pub fn net_dump_status() -> Value {
+    json!({
+        "enabled": net_dump::is_enabled(),
+        "dir": net_dump::dump_root().to_string_lossy(),
+    })
+}
+
+/// POST 诊断转储开关（issue #354）。
+///
+/// 默认关闭；开启后把本期接入的出站请求完整请求头/体 + 响应头/体落盘到
+/// `~/.buddy-switch/net_dumps/YYYY-MM-DD/`。开关只挂内存，重启回到关闭。
+/// ⚠️ 转储**不脱敏**（含活凭据），目录不可外发；详见 `docs/specs/` 诊断转储条目。
+#[tauri::command]
+pub fn net_dump_set_enabled(enabled: bool) -> Result<Value, String> {
+    net_dump::set_enabled(enabled);
+    Ok(json!({
+        "enabled": enabled,
+        "dir": net_dump::dump_root().to_string_lossy(),
+    }))
+}
+
+/// POST 打开诊断转储目录（issue #354）。
+#[tauri::command]
+pub fn net_dump_open_dir() -> Result<Value, String> {
+    net_dump::open_dump_dir()
 }
 
 /// POST /api/logs/runtime/slow-call —— 前端上报「慢 IPC 命令」（best-effort 诊断，issue #80）。

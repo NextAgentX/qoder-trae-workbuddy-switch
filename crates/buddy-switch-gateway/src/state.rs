@@ -24,6 +24,7 @@ use buddy_switch_core::modules::catalog::CatalogStore;
 use buddy_switch_core::modules::config as core_config;
 use buddy_switch_core::modules::region::{self, Region};
 use buddy_switch_core::modules::risk_control::RiskStore;
+use buddy_switch_core::modules::runtime_log;
 use buddy_switch_core::modules::upstream::UpstreamClient;
 
 use crate::account_strategy::{load_strategies, AccountStrategy};
@@ -536,6 +537,30 @@ impl GatewayState {
         *self.last_error.write().await = Some(message.into());
     }
 
+    /// 记下失败原因并写一条带上下文的运行日志（issue #353）。
+    ///
+    /// 与 [`Self::note_last_error`] 的区别：内存态 `last_error` 仍是单值（供管理面展示，
+    /// 后写覆盖前写），但同时把「账号 / uid / 状态码 / 模型 / 时间」落到运行日志里——
+    /// 否则被覆盖掉的那次失败在日志里不留任何痕迹，事后无法 join 是哪个号、哪次请求。
+    pub async fn note_last_error_with_context(
+        &self,
+        account: &str,
+        uid: &str,
+        status: u16,
+        model: &str,
+        message: impl Into<String>,
+    ) {
+        let message = message.into();
+        *self.last_error.write().await = Some(message.clone());
+        runtime_log::warn(
+            "wb-chat",
+            format!(
+                "请求失败 account={} uid={} status={} model={} reason={}",
+                account, uid, status, model, message
+            ),
+        );
+    }
+
     /// 读取配置快照。
     pub async fn config_snapshot(&self) -> GatewayConfig {
         self.config.read().await.clone()
@@ -558,7 +583,20 @@ impl GatewayState {
 
     /// 尝试开启降级期；返回 `true` 表示本次开启了（已在期内则 `false`，不续期）。
     pub async fn trip_degrade(&self, now_ms: i64) -> bool {
-        self.degrade.write().await.trigger(now_ms)
+        let opened = self.degrade.write().await.trigger(now_ms);
+        if opened {
+            // issue #353：降级门开启此前既不打运行日志、也不落盘，开了还是关了无从
+            // 查证。这里在「本次真正开闸」时记一条；期内重复触发不续期、不重复打。
+            let until = self.degrade.read().await.until_ms();
+            runtime_log::warn(
+                "wb-chat",
+                format!(
+                    "内容拦截降级门已开启，降级期截止至 {until_ms:?}",
+                    until_ms = until
+                ),
+            );
+        }
+        opened
     }
 
     /// 本次请求的出站改写选项（配置 + 生效提示词）。

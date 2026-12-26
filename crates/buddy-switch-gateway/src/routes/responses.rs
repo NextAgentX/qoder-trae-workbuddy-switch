@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use buddy_switch_core::modules::product::scope_of_wb_region;
 use buddy_switch_core::modules::region::Region;
+use buddy_switch_core::modules::runtime_log;
 
 use crate::logging::RequestMeta;
 use crate::outbound::PromptMode;
@@ -185,6 +186,9 @@ pub async fn responses_for_region(
     )
     .await;
 
+    // 降级重试前的首次失败尝试摘要（issue #353）。
+    let mut prelude: Option<Value> = None;
+
     // 与 chat 端点同一套降级策略。
     if let Err(failure) = &attempt {
         let status = failure.error.status();
@@ -195,6 +199,14 @@ pub async fn responses_for_region(
             && relay::should_degrade_retry(status, &failure.upstream_message, failure.sanitized)
             && relay::trip_degrade(&state).await
         {
+            prelude = Some(relay::degrade_prelude_attempt(failure));
+            runtime_log::warn(
+                "wb-chat",
+                format!(
+                    "首次尝试失败，触发降级提示词重试 account={} uid={} status={} reason={}",
+                    failure.account, failure.uid, status, failure.upstream_message
+                ),
+            );
             attempt = run(
                 &state,
                 region,
@@ -275,8 +287,8 @@ pub async fn responses_for_region(
                     credit: 0.0,
                     stream: wants_stream,
                     error: Some(error),
-                    // ★ 换号链（空 = 零换号）；成功请求也记。
-                    attempts: Vec::new(),
+                    // ★ 换号链（空 = 零换号）；成功请求也记。降级前的首次失败拼在最前。
+                    attempts: prelude.into_iter().collect(),
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
                 }
@@ -294,10 +306,13 @@ pub async fn responses_for_region(
             selection_reason,
         }) => {
             // ★ 换号链与选号原因带进日志（成功请求此前不可见）。
-            let log_attempts: Vec<_> = attempts
+            let mut log_attempts: Vec<_> = attempts
                 .iter()
                 .map(crate::error::UpstreamAttempt::to_value)
                 .collect();
+            if let Some(prelude) = prelude {
+                log_attempts.insert(0, prelude);
+            }
             // ★ 降级后记**实际使用的模型**（账本与日志同口径，见 chat 路由的同名注释）。
             let model = fallback
                 .as_ref()

@@ -478,6 +478,17 @@ impl UpstreamClient {
     ) -> UpstreamChatResult {
         headers.insert("User-Agent".to_string(), user_agent.to_string());
 
+        // issue #354：诊断转储（开关关闭时 `capture` 为 no-op）。流式成功响应的分块正文
+        // 本期不追截，`body` 留 `None`；错误路径的响应体已读全，落盘原文。
+        let dump_request = super::net_dump::DumpRequest {
+            method: method.to_string(),
+            url: url.to_string(),
+            headers: headers.clone(),
+            body: body.clone(),
+            source: "wb-upstream",
+            trace: None,
+        };
+
         let request = http
             .request(method, url)
             .headers(header_map(&headers))
@@ -502,17 +513,43 @@ impl UpstreamClient {
 
         match response {
             Ok(response) => {
+                let resp_headers: std::collections::HashMap<String, String> = response
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.as_str().to_string(),
+                            v.to_str().unwrap_or_default().to_string(),
+                        )
+                    })
+                    .collect();
                 if response.status().is_success() {
+                    super::net_dump::capture(
+                        dump_request,
+                        super::net_dump::DumpResponse {
+                            status: response.status().as_u16(),
+                            headers: resp_headers,
+                            body: None,
+                        },
+                    );
                     UpstreamChatResult::Ok(UpstreamChatOk { response })
                 } else {
                     let status = response.status().as_u16();
                     let text = response.text().await.unwrap_or_default();
-                    let text = text.chars().take(ERROR_BODY_LIMIT).collect::<String>();
-                    let kind = classify_upstream_error(status, &text);
+                    let trimmed = text.chars().take(ERROR_BODY_LIMIT).collect::<String>();
+                    super::net_dump::capture(
+                        dump_request,
+                        super::net_dump::DumpResponse {
+                            status,
+                            headers: resp_headers,
+                            body: Some(text),
+                        },
+                    );
+                    let kind = classify_upstream_error(status, &trimmed);
                     UpstreamChatResult::Err {
                         status,
                         kind,
-                        message: text,
+                        message: trimmed,
                     }
                 }
             }
@@ -524,12 +561,22 @@ impl UpstreamClient {
                 } else {
                     UpstreamErrorKind::Server
                 };
+                let transport_message =
+                    format!("transport error: {}", net::describe_transport_error(&error));
+                super::net_dump::capture(
+                    dump_request,
+                    super::net_dump::DumpResponse {
+                        status: 0,
+                        headers: std::collections::HashMap::new(),
+                        body: Some(transport_message.clone()),
+                    },
+                );
                 UpstreamChatResult::Err {
                     status: 0,
                     kind,
                     // 走统一出口：只有顶层一行「error sending request for url (…)」
                     // 是没法排障的，网关日志需要看到具体原因（超时/拒绝/TLS）。
-                    message: format!("transport error: {}", net::describe_transport_error(&error)),
+                    message: transport_message,
                 }
             }
         }
@@ -642,13 +689,17 @@ impl UpstreamClient {
                 reqwest::Method::POST,
             )
             .await;
-        if let UpstreamChatResult::Err { status, .. } = &result {
+        if let UpstreamChatResult::Err {
+            status, message, ..
+        } = &result
+        {
             if *status >= 400 {
                 crate::modules::runtime_log::warn(
                     "wb-chat",
                     format!(
-                        "region={} url={url} status={status} outbound={role_summary}",
-                        region.as_str()
+                        "region={} url={url} status={status} outbound={role_summary} message={}",
+                        region.as_str(),
+                        message.chars().take(200).collect::<String>()
                     ),
                 );
             }
