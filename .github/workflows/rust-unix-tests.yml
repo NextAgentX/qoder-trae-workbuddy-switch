@@ -5,10 +5,15 @@ name: rust-unix-tests
 # 分工：
 #   · pr-check.yml 的 `rust` job（ubuntu）与 `rust-macos` job（macos-15）已在 PR 上
 #     跑 `buddy-switch-core` 的 lib 测试（ubuntu 为 `--workspace`，macos 为 core lib）；
+#     ubuntu 的 `--workspace` 同时覆盖 gateway 的 Unix 专有测试（含 `#[cfg(unix)]`
+#     的 observer 进程树 killpg 用例）；
 #   · 本 workflow 只在每日定时 / 手动触发时，在 `ubuntu-latest` 与 `macos-15` 矩阵上
-#     聚焦跑 `state_store` 过滤测试，专门覆盖 WS-17/WS-20 的 Unix 专有锁逻辑
-#     （`O_NOFOLLOW`/`ELOOP`、`fchmod` 收敛 0600、锁权限失败映射），用夜间时间换
-#     Linux/macOS 运行时覆盖。
+#     聚焦跑：① core `state_store` 过滤测试，覆盖 WS-17/WS-20 的 Unix 专有锁逻辑
+#     （`O_NOFOLLOW`/`ELOOP`、`fchmod` 收敛 0600、锁权限失败映射）；② 调用本地与 CI
+#     共用脚本 `scripts/check-linux-wsl.sh`：gateway 全部 target 编译检查（含
+#     `#[cfg(unix)]` 测试）、observer `kill_process_tree` 进程组实测（`process_group(0)`
+#     + `killpg` 连子孙一起终止）、WB Ready 日志 / socket 字节单测、core lib 编译检查
+#     （Linux 与 macOS 矩阵都走同一 Unix 脚本）。用夜间时间换 Linux/macOS 运行时覆盖。
 #
 # 触发器刻意**不含 pull_request**：与 rust-windows-tests.yml 一致，夜间红只产生失败
 # 通知、不阻断 PR；`workflow_dispatch` 供需要时手动复跑。
@@ -26,7 +31,7 @@ permissions:
 
 jobs:
   rust-unix-tests:
-    name: Rust state_store tests on Unix (ubuntu + macos)
+    name: Rust unix tests (state_store + gateway Unix checks) on ubuntu/macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -72,3 +77,13 @@ jobs:
       # 不加 continue-on-error：夜间红必须可见，但它不挂 PR。
       - name: Test state_store (lib, single-threaded)
         run: cargo test -p buddy-switch-core --lib -- state_store -- --test-threads=1
+
+      # 网关的 observer 子进程在 Unix 放进独立进程组（`process_group(0)`）并用
+      # `killpg(SIGKILL)` 连子孙进程一起终止；这条路径在 Windows 本机无法编译/运行。
+      # 与本地 Windows WSL 共用同一份脚本（`scripts/check-linux-wsl.sh`，由
+      # `scripts/check-linux-wsl.ps1` 在 Windows 一键调用）：gateway 全部 target 的
+      # Linux 编译检查（含 #[cfg(unix)] 测试）、observer 进程组 killpg 实测、WB Ready
+      # 日志 / socket 字节单测、core lib 编译检查。CI 上未设 CARGO_TARGET_DIR 时脚本
+      # 使用仓库内 target，仍能吃到上面的 cargo 缓存。
+      - name: Linux/WSL Unix checks (scripts/check-linux-wsl.sh)
+        run: bash scripts/check-linux-wsl.sh

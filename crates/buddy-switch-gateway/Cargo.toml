@@ -1,6 +1,6 @@
 [package]
 name = "buddy-switch-gateway"
-version = "2026.12.211808"
+version = "2026.12.262129"
 edition = "2021"
 description = "WorkBuddy API 网关：把 WorkBuddy 模型额度暴露为 OpenAI / Anthropic 兼容端点"
 
@@ -8,8 +8,11 @@ description = "WorkBuddy API 网关：把 WorkBuddy 模型额度暴露为 OpenAI
 buddy-switch-core = { path = "../buddy-switch-core" }
 axum = "0.7"
 async-stream = "0.3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream"] }
+# 自建 accept loop + 连接层 socket 写字字节计数（R8）：复用 axum 内部同款 hyper 自动连接构建器。
+hyper = { version = "1.11", default-features = false, features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1.20", default-features = false, features = ["server-auto", "tokio", "service"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "socks", "stream"] }
 base64 = "0.22"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -19,7 +22,29 @@ uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 anyhow = "1"
 regex = "1"
+unicode-segmentation = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Security_Cryptography",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+] }
+
+[target.'cfg(unix)'.dependencies]
+# 外部 Observer 子进程按独立进程组拉起，超时用 killpg(SIGKILL) 连子孙进程一起终止。
+# libc 已在 Cargo.lock（core 传递依赖，0.2.189 全仓唯一版本）。
+libc = "0.2"
 
 [dev-dependencies]
 # `tower` 已在 Cargo.lock（axum 0.7 的传递依赖），仅用于路由级测试的 `oneshot` 驱动。
 tower = { version = "0.5", features = ["util"] }
+# 离线真实 TLS 握手测试（`upstream_tls` 的 serverPin / serverCa 校验）：起本地回环 rustls 服务端。
+# 已在 Cargo.lock（tokio-rustls 0.26.4 / rustls 0.23.43 / ring），仅启用 ring 后端，不引新 crate。
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

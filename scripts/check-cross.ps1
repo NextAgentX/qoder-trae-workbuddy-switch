@@ -38,6 +38,20 @@
 .PARAMETER IncludeDesktop
   额外检查 src-tauri（仅对 macOS 目标生效）。
 
+.PARAMETER Packages
+  要检查的 Cargo 包，默认 `buddy-switch-server`（会连带编译 core/gateway/vault）。
+  Linux 目标下 server 会拉起 `buddy-switch-vault` 的 vendored OpenSSL，其 build script
+  在 Windows 上需要真实 `perl`/`make`；若本机没有，可改用
+  `-Packages buddy-switch-gateway -AllTargets -AllowWarnings` 检查含 `#[cfg(unix)]`
+  测试代码的 gateway（以及 `-Packages buddy-switch-core` 检查 core lib，不带 dev-deps）。
+  完整全 Workspace 的 Linux 实测请走 `scripts/check-linux-wsl.ps1`。
+
+.PARAMETER AllTargets
+  给 `cargo check` 追加 `--all-targets`（含测试 / 示例 target）。
+
+.PARAMETER AllowWarnings
+  不把 build warnings 升为 deny（默认保持严格；仓内已有少量既有 dead_code 时会用到）。
+
 .EXAMPLE
   检查三个目标（默认）：
     powershell -ExecutionPolicy Bypass -File scripts/check-cross.ps1
@@ -45,6 +59,10 @@
 .EXAMPLE
   只查 Linux：
     powershell -ExecutionPolicy Bypass -File scripts/check-cross.ps1 -Targets x86_64-unknown-linux-gnu
+
+.EXAMPLE
+  在 Windows 上交叉 check Linux 目标的 gateway（含 `#[cfg(unix)]` 测试，不需要 perl/make）：
+    pwsh -File scripts/check-cross.ps1 -Targets x86_64-unknown-linux-gnu -Packages buddy-switch-gateway -AllTargets -AllowWarnings
 
 .EXAMPLE
   连桌面端一起查（仅 macOS 目标）：
@@ -57,7 +75,10 @@ param(
     "aarch64-apple-darwin",
     "x86_64-apple-darwin"
   ),
-  [switch]$IncludeDesktop
+  [string[]]$Packages = @("buddy-switch-server"),
+  [switch]$IncludeDesktop,
+  [switch]$AllTargets,
+  [switch]$AllowWarnings
 )
 
 $ErrorActionPreference = "Stop"
@@ -130,7 +151,12 @@ foreach ($t in $Targets) {
 
 # 刻意比 CI 更严格：把警告当错误（CI 并不这么做，详见文件头「原理」第 3 条）。
 # 目的只是让「非 Windows 上才出现的警告」在本地就被看见，别等到 CI。
-$env:CARGO_BUILD_WARNINGS = "deny"
+# -AllowWarnings 用于仓内已有历史 dead_code 时只验证目标平台可编译。
+if ($AllowWarnings) {
+  $env:CARGO_BUILD_WARNINGS = "allow"
+} else {
+  $env:CARGO_BUILD_WARNINGS = "deny"
+}
 $env:CARGO_INCREMENTAL = "0"
 
 # ---------------------------------------------------------------- 逐个目标检查
@@ -141,7 +167,7 @@ foreach ($t in $Targets) {
   Set-Item -Path "Env:CC_$key" -Value $stubExe
   Set-Item -Path "Env:AR_$key" -Value $stubExe
 
-  $pkgs = @("buddy-switch-server")
+  $pkgs = @($Packages)
   $isMac = $t -like "*apple-darwin*"
   if ($IncludeDesktop -and $isMac) {
     # Linux 桌面端依赖 pkg-config（gtk/webkit2gtk），本机无法检查 —— 故只加 macOS。
@@ -152,12 +178,15 @@ foreach ($t in $Targets) {
   }
 
   foreach ($pkg in $pkgs) {
+    $checkArgs = @("check", "-p", $pkg)
+    if ($AllTargets) { $checkArgs += "--all-targets" }
+    $checkArgs += @("--target", $t)
     Write-Host ""
-    Write-Host "=== cargo check -p $pkg --target $t ==="
-    Write-Host "(CARGO_BUILD_WARNINGS=deny —— 比 CI 更严格，刻意如此；本地红未必等于 CI 会红)"
+    Write-Host "=== cargo $($checkArgs -join ' ') ==="
+    Write-Host "(CARGO_BUILD_WARNINGS=$(if ($AllowWarnings) { 'allow' } else { 'deny' })；默认比 CI 更严格，-AllowWarnings 可放宽)"
     Push-Location $repoRoot
     try {
-      & $cargo check -p $pkg --target $t
+      & $cargo @checkArgs
       $code = $LASTEXITCODE
     } finally {
       Pop-Location
@@ -187,5 +216,9 @@ if ($failed -gt 0) {
   Write-Host "  · 『拒绝访问 (os error 5)』→ 本机权限/沙箱拦截，不是代码问题，换普通终端重跑。"
   exit 1
 }
-Write-Host "全部通过：这些 crate 在对应的非 Windows 目标上零警告编过。" -ForegroundColor Green
+if ($AllowWarnings) {
+  Write-Host "全部通过：这些 crate 在对应的非 Windows 目标上编译通过（已按 -AllowWarnings 放宽 warning deny；请核对输出中既有警告）。" -ForegroundColor Green
+} else {
+  Write-Host "全部通过：这些 crate 在对应的非 Windows 目标上零警告编过。" -ForegroundColor Green
+}
 exit 0

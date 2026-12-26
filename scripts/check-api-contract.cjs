@@ -105,6 +105,12 @@ const ROUTE_EXEMPT_COMMANDS = new Set([
   // v17 V3 Agent 会话「在终端中续跑」：桌面专属 Tauri 命令（无 server 路由；web 模式浏览器
   // 无法在本机起终端，保持复制命令降级）。wrapper 内 isDesktop() 守卫，webui/demo 不发起 call。
   "agent_sessions_resume_terminal",
+  // 工作流 B：Agent 会话「在文件管理器中显示源文件」：桌面专属 Tauri 命令（无 server 路由；
+  // wrapper 内 isDesktop() 守卫，webui/demo 降级复制路径）。
+  "agent_sessions_reveal_path",
+  // 工作流 B2：会话导出 Markdown（桌面专属 Tauri 命令；后端弹 tauri-plugin-dialog 保存框，
+  // 无 server 路由；wrapper 内 isDesktop() 守卫，webui/demo 走前端 Blob 导出降级）。
+  "agent_sessions_export_markdown",
   // v17 V5 O1/O2：桌面专属测速 / 纯可达性探活命令（无 server 路由）；wrapper 内 isWebui()
   // 早退返回 unsupported 结构化结果（见 src/lib/api/providers.ts）。
   "gateway_providers_speedtest",
