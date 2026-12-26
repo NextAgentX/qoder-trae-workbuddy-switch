@@ -2008,3 +2008,41 @@ async fn cross_function_4001_retries_fallback_function_and_caches_for_stream_and
     assert_eq!(cooldowns(&home), serde_json::json!({}));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// issue #347 第三轮：运行中直接改 `api_gateway.json`（如 `preferred_uid`）应热加载生效，
+/// 无需重启；文件被写坏时保留内存现有配置，不回落默认值清空在用设置。
+#[tokio::test]
+async fn config_file_hot_reload_picks_up_edits_without_restart() {
+    let _guard = guard();
+    let home = isolated_home("config-hot-reload", &[("uid-a", "jwt-a")]);
+    let config_file = home
+        .join(".buddy-switch")
+        .join("trae")
+        .join("api_gateway.json");
+
+    let mut config = TraeGatewayConfig::default();
+    config.preferred_uid = "uid-a".to_string();
+    config.capture_enabled = true;
+    std::fs::write(&config_file, serde_json::to_string_pretty(&config).unwrap())
+        .expect("写入初始配置");
+
+    let state = TraeGatewayState::new(TraeGatewayConfig::default());
+    let snapshot = state.config_snapshot().await;
+    assert_eq!(snapshot.preferred_uid, "uid-a");
+    assert!(snapshot.capture_enabled);
+
+    // 运行中直接改文件：`preferred_uid` 换成 uid-b，下一次读快照即生效。
+    config.preferred_uid = "uid-b".to_string();
+    std::fs::write(&config_file, serde_json::to_string_pretty(&config).unwrap())
+        .expect("改写配置文件");
+    let snapshot = state.config_snapshot().await;
+    assert_eq!(snapshot.preferred_uid, "uid-b");
+
+    // 文件被写坏：保留内存现有配置（不回落默认值），避免坏文件清空在用设置。
+    std::fs::write(&config_file, "{not-json").expect("写入损坏配置");
+    let snapshot = state.config_snapshot().await;
+    assert_eq!(snapshot.preferred_uid, "uid-b");
+    assert!(snapshot.capture_enabled);
+
+    let _ = std::fs::remove_dir_all(&home);
+}

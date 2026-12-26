@@ -42,10 +42,19 @@ use super::TRAE_APP_ID;
 /// v3 端点路径（拼在 `state.upstream` 之后）。
 pub const V3_PATH: &str = "/api/agent/v3/create_agent_task";
 
-/// 线协议客户端版本 / 版本码（与官方客户端 3.4.x 对齐）。
-const V3_CLIENT_VERSION: &str = "3.4.38";
-const V3_CLIENT_CODE: &str = "20261124";
+/// v3 插件渠道头。
 const V3_PLUGIN_CHANNEL: &str = "stable_cn";
+
+/// 出站 IDE 版本（issue #347 第三轮）：优先读本机已安装客户端版本，探测不到或更旧才
+/// 回落核心层常量；解析口径见 `buddy_switch_core::modules::trae::versions`。
+fn v3_client_version() -> String {
+    buddy_switch_core::modules::trae::versions::v3_ide_version()
+}
+
+/// 出站配套版本码（口径与 [`v3_client_version`] 同）。
+fn v3_client_code() -> String {
+    buddy_switch_core::modules::trae::versions::v3_ide_version_code()
+}
 
 /// AES-256 根密钥（32 字节 hex）。
 ///
@@ -190,6 +199,8 @@ pub fn v3_headers(
     let trace = format!("{}{}", &a[..16], &b[..16]);
     let span = &c[..16];
     let request_uuid = uuid::Uuid::new_v4().to_string();
+    let ide_version = v3_client_version();
+    let ide_version_code = v3_client_code();
     vec![
         ("Content-Type", "application/json".to_string()),
         ("Accept", "text/event-stream".to_string()),
@@ -200,11 +211,11 @@ pub fn v3_headers(
         ("X-Ide-Token", jwt.to_string()),
         ("X-Uid", uid.to_string()),
         ("X-App-Id", TRAE_APP_ID.to_string()),
-        ("App-Version", V3_CLIENT_VERSION.to_string()),
-        ("X-App-Version", V3_CLIENT_VERSION.to_string()),
-        ("X-Ide-Version", V3_CLIENT_VERSION.to_string()),
-        ("X-Ide-Version-Code", V3_CLIENT_CODE.to_string()),
-        ("X-App-Version-Code", V3_CLIENT_CODE.to_string()),
+        ("App-Version", ide_version.clone()),
+        ("X-App-Version", ide_version.clone()),
+        ("X-Ide-Version", ide_version.clone()),
+        ("X-Ide-Version-Code", ide_version_code.clone()),
+        ("X-App-Version-Code", ide_version_code.clone()),
         ("X-Ide-Version-Type", "stable".to_string()),
         ("X-Plugin-Channel", V3_PLUGIN_CHANNEL.to_string()),
         ("Package-Type", "stable_cn".to_string()),
@@ -724,7 +735,7 @@ pub fn build_v3_body(
     body.insert("session_id".into(), json!(session_id));
     body.insert("user_id".into(), json!(uid));
     body.insert("device_id".into(), json!(device_id));
-    body.insert("ide_version".into(), json!(V3_CLIENT_VERSION));
+    body.insert("ide_version".into(), json!(v3_client_version()));
     body.insert("plugin_channel".into(), json!(V3_PLUGIN_CHANNEL));
     body.insert("agent_type".into(), json!(agent_type));
     body.insert("function".into(), json!(function));
@@ -1589,8 +1600,14 @@ mod tests {
         assert_eq!(get("X-Request-Pin"), sealed.pin);
         assert_eq!(get("X-Requested-At"), "1700000000");
         assert_eq!(get("X-Requested-At-Ms"), "1700000000123");
-        assert_eq!(get("X-Ide-Version"), "3.4.38");
-        assert_eq!(get("X-Ide-Version-Code"), "20261124");
+        assert_eq!(
+            get("X-Ide-Version"),
+            buddy_switch_core::modules::trae::versions::v3_ide_version()
+        );
+        assert_eq!(
+            get("X-Ide-Version-Code"),
+            buddy_switch_core::modules::trae::versions::v3_ide_version_code()
+        );
         assert_eq!(get("X-App-Id"), TRAE_APP_ID);
         let trace = get("X-Custom-Trace-Id");
         assert_eq!(trace.len(), 32, "trace 应为 32 hex: {trace}");
@@ -1671,6 +1688,10 @@ mod tests {
         );
         assert_eq!(body["user_id"], "uid-a");
         assert_eq!(body["device_id"], "dev-1");
+        assert_eq!(
+            body["ide_version"],
+            buddy_switch_core::modules::trae::versions::v3_ide_version()
+        );
         assert_eq!(body["session_id"].as_str().unwrap().len(), 24);
         assert_eq!(body["user_input"]["id"].as_str().unwrap().len(), 24);
         // tool_choice 指定了 get_weather ⇒ 只留它。

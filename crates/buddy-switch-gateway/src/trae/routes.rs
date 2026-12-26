@@ -41,7 +41,7 @@ use buddy_switch_core::modules::trae::variant::TraeVariant;
 use crate::protocol::anthropic;
 use crate::sticky;
 
-use super::capture::Capture;
+use super::capture::{self, Capture};
 use super::payload;
 use super::pool::{
     classify_http, classify_solo_with_plan, PickedTraeAccount, TraeErrKind, TraePool,
@@ -1945,26 +1945,28 @@ pub(crate) async fn chat_once_for_account_with_function(
         None
     };
     let Some((raw, prepared)) = v3_ready else {
-        return send_llm_chat(state, account, &converted, capture).await;
+        return send_llm_chat(state, account, &converted, variant, capture).await;
     };
 
     let mut v3_tried = false;
     if state.agent_v3_preferred(&account.uid).await {
         v3_tried = true;
-        if let Some(Ok(response)) = send_agent_v3(state, account, &raw, &prepared, capture).await {
+        if let Some(Ok(response)) =
+            send_agent_v3(state, account, &raw, &prepared, variant, capture).await
+        {
             return Ok(response);
         }
         // v3 这次没通：清掉偏好，下面照常先试 `llm_utils_chat`。
         state.forget_agent_v3_preferred(&account.uid).await;
     }
-    match send_llm_chat(state, account, &converted, capture).await {
+    match send_llm_chat(state, account, &converted, variant, capture).await {
         Ok(response) => Ok(response),
         Err((status, detail))
             if !v3_tried
                 && status == 403
                 && (detail.contains("access_rejected") || detail.contains("\"code\":4011")) =>
         {
-            match send_agent_v3(state, account, &raw, &prepared, capture).await {
+            match send_agent_v3(state, account, &raw, &prepared, variant, capture).await {
                 Some(Ok(response)) => {
                     state
                         .remember_agent_v3_preferred(&account.uid, AGENT_V3_PREFERRED_TTL_MS)
@@ -2003,13 +2005,49 @@ pub(crate) async fn chat_once_for_account_with_function(
 /// `accept-encoding` 显式写 `identity`：本 crate 的 reqwest 未开 gzip/br/zstd 特性，
 /// 若上游压缩返回，读出来就是乱码。
 ///
-/// `capture` 为 `Some` 时，非 2xx 的完整错误体额外落盘一份
-/// （`_upstream_http_error.txt`）—— 回传给客户端的只有 300 字预览，
-/// 排查时真正要看的是完整原文。
+/// 非 2xx 时落盘两份错误材料：`capture` 为 `Some` 时把完整错误体写入编号前缀的
+/// `_upstream_http_error.txt`（受抓取开关控制）；另按 [`capture::write_diagnostic`]
+/// 无条件写固定文件名的 `_last_upstream_http_error.txt`（状态码 + 追踪头 + 响应体，
+/// 不依赖抓取开关）。回传给客户端的只有 300 字预览，排查时真正要看的是落盘原文。
+///
+/// 组装无条件落盘的上游错误诊断文本：状态码 + 关键追踪响应头 + 响应体。
+///
+/// 响应头只挑排查定位用得到的追踪字段（`x-request-id` / `x-trae-request-id` /
+/// `x-custom-trace-id` / trace 链），不落 JWT 等凭据头。
+fn upstream_error_diagnostic(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+) -> String {
+    const TRACE_HEADERS: &[&str] = &[
+        "x-request-id",
+        "x-trae-request-id",
+        "x-custom-trace-id",
+        "traceparent",
+        "x-flow-traceparent",
+        "x-tt-trace-id",
+        "x-request-pin",
+    ];
+    let mut text = String::new();
+    text.push_str(&format!("status: {status}\n"));
+    for name in TRACE_HEADERS {
+        if let Some(value) = headers.get(*name) {
+            text.push_str(&format!(
+                "{name}: {}\n",
+                value.to_str().unwrap_or("<非 UTF8>")
+            ));
+        }
+    }
+    text.push_str("\nbody:\n");
+    text.push_str(body);
+    text
+}
+
 async fn send_llm_chat(
     state: &TraeGatewayState,
     account: &PickedTraeAccount,
     body: &[u8],
+    variant: TraeVariant,
     capture: Option<&Capture>,
 ) -> Result<reqwest::Response, (u16, String)> {
     let url = format!("{}{TRAE_LLM_CHAT_PATH}", state.upstream);
@@ -2065,12 +2103,21 @@ async fn send_llm_chat(
         return Ok(response);
     }
 
+    // 先留响应头（追踪 ID），再取响应体；`response.text()` 消费体但不影响头。
+    let headers = response.headers().clone();
     // 错误体可能很长（含堆栈），截断后再回传与落日志。
     let text = response.text().await.unwrap_or_default();
     // 抓取（诊断旁路）：完整错误体另存一份（回传客户端的只是截断预览）。
     if let Some(capture) = capture {
         capture.write("_upstream_http_error.txt", text.as_bytes());
     }
+    // issue #347 第三轮：诊断落盘不依赖抓取开关 —— 状态码 / 追踪头 / 错误体写到固定文件，
+    // 排查 403 时即使 capture_enabled=false 也能复核 request-id 等线索。
+    capture::write_diagnostic(
+        variant,
+        "_last_upstream_http_error.txt",
+        upstream_error_diagnostic(status, &headers, &text).as_bytes(),
+    );
     Err((status, preview(&text, 300)))
 }
 
@@ -2086,6 +2133,7 @@ async fn send_agent_v3(
     account: &PickedTraeAccount,
     raw: &Value,
     prepared: &Value,
+    variant: TraeVariant,
     capture: Option<&Capture>,
 ) -> Option<Result<reqwest::Response, (u16, String)>> {
     let now_ms = buddy_switch_core::modules::config::now_ms();
@@ -2127,10 +2175,17 @@ async fn send_agent_v3(
             .ok()?;
         return Some(Ok(reqwest::Response::from(synthetic)));
     }
+    let headers = response.headers().clone();
     let text = response.text().await.unwrap_or_default();
     if let Some(capture) = capture {
         capture.write("_agent_v3_http_error.txt", text.as_bytes());
     }
+    // issue #347 第三轮：v3 错误诊断同样不依赖抓取开关（口径见 `send_llm_chat`）。
+    capture::write_diagnostic(
+        variant,
+        "_last_agent_v3_http_error.txt",
+        upstream_error_diagnostic(status, &headers, &text).as_bytes(),
+    );
     Some(Err((status, preview(&text, 300))))
 }
 
@@ -3267,7 +3322,7 @@ mod tests {
             body["model_name"] = serde_json::json!(model_name);
             let encoded = serde_json::to_vec(&body).expect("序列化");
 
-            match send_llm_chat(&state, &picked, &encoded, None).await {
+            match send_llm_chat(&state, &picked, &encoded, TraeVariant::TraeWork, None).await {
                 Ok(mut response) => {
                     // 累积若干块，直到看见 `event:metadata`（上游认了）或 `event:error`（上游拒了）。
                     // ⚠️ 只看**首块**会把 `event:progress_notice`（排队中）误判成结论 —— 踩过。
@@ -3374,7 +3429,7 @@ mod tests {
             body["model_name"] = serde_json::json!(model_name);
             let encoded = serde_json::to_vec(&body).expect("序列化");
 
-            match send_llm_chat(&state, &picked, &encoded, None).await {
+            match send_llm_chat(&state, &picked, &encoded, TraeVariant::TraeWork, None).await {
                 Ok(mut response) => {
                     let mut buffer = String::new();
                     let mut verdict = "超时".to_string();
