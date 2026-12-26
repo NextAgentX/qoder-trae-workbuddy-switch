@@ -84,7 +84,7 @@ function WbAccountSection() {
             <Row label="当前账号置顶" desc="pin_current_account · 来自 switch_config.json"><Switch on={cfg.pin_current_account} label="当前账号置顶" disabled={busy} onChange={() => void toggle("pin_current_account")} /></Row>
           </>
         ) : null}
-        <div className="v4-note">切换配置真实读写 <span className="code-inline">switch_config.json</span>；账号库凭据归内核，平台插件不直接操作密钥。</div>
+        <div className="v4-note">切换配置真实读写 <span className="code-inline">switch_config.json</span>；账号库凭据归内核，Agent 插件不直接操作密钥。</div>
       </section>
       <section className="card">
         <div className="card-head"><h3>版本账号管理</h3><span className="chip outline">VersionAccounts</span></div>
@@ -127,7 +127,7 @@ function WbClientSection() {
       <section className="card">
         <div className="card-head"><h3>Hook 槽位状态</h3><span className="card-sub">来自 get_agent_hook_status</span></div>
         {slots.length ? (
-          <div className="tbl-wrap"><table className="tbl"><thead><tr><th>来源</th><th>客户端</th><th>运行中</th><th>Hook</th></tr></thead><tbody>
+          <div className="tbl-wrap"><table className="tbl" style={{ minWidth: 560 }}><thead><tr><th>来源</th><th>客户端</th><th>运行中</th><th>Hook</th></tr></thead><tbody>
             {slots.map((s) => (
               <tr key={s.slot}><td>{s.source}<div className="tiny mono">{s.slot}</div></td><td>{s.clientInstalled ? "已安装" : "未安装"}</td><td>{s.clientRunning ? <span className="chip warn">运行中</span> : "否"}</td><td>{s.installed ? <span className="chip ok">已安装 {s.events.length} 事件</span> : <span className="chip">未安装</span>}</td></tr>
             ))}
@@ -299,7 +299,7 @@ function QoderProgramsSection({ showAccounts }: { showAccounts?: boolean }) {
           <>
             <Row label="客户端版本"><span>{view.clientVersion ?? "未探测到"}</span></Row>
             {showAccounts ? <Row label={`${label}账号`}><span>{accounts.filter((a) => a.scope === scope).length} 个{accounts.find((a) => a.scope === scope && a.current) ? ` · 当前 ${accounts.find((a) => a.scope === scope && a.current)?.name}` : ""}</span></Row> : null}
-            <div className="tbl-wrap"><table className="tbl"><thead><tr><th>程序位</th><th>状态</th><th>运行</th><th>当前 UID</th><th>说明</th></tr></thead><tbody>
+            <div className="tbl-wrap"><table className="tbl" style={{ minWidth: 660 }}><thead><tr><th>程序位</th><th>状态</th><th>运行</th><th>当前 UID</th><th>说明</th></tr></thead><tbody>
               {view.programs.map((p) => (
                 <tr key={p.id}><td><b>{p.label}</b><div className="tiny mono">{p.id}</div></td><td><span className={`chip ${p.state === "ready" ? "ok" : "warn"}`}>{p.state}</span></td><td>{p.running ? "运行中" : "—"}</td><td className="mono tiny">{p.currentUid ?? "—"}</td><td className="tiny">{p.detail ?? "—"}</td></tr>
               ))}
@@ -531,9 +531,10 @@ export function WbNotificationsSection() {
         <StateLine loading={st.loading} error={st.error} />
         {cfg ? (
           <>
-            <Row label="总开关" desc="定时任务结果 / 凭据告警的通知投递"><Switch on={cfg.enabled} label="通知总开关" onChange={() => setCfg({ ...cfg, enabled: !cfg.enabled })} /></Row>
+            <Row label="总开关" desc="定时任务结果 / 凭据告警 / 额度告警的通知投递"><Switch on={cfg.enabled} label="通知总开关" onChange={() => setCfg({ ...cfg, enabled: !cfg.enabled })} /></Row>
             <Row label="定时任务结果通知"><Switch on={cfg.events.scheduleResult} label="定时任务结果通知" onChange={() => setCfg({ ...cfg, events: { ...cfg.events, scheduleResult: !cfg.events.scheduleResult } })} /></Row>
             <Row label="凭据告警通知"><Switch on={cfg.events.credentialAlert} label="凭据告警通知" onChange={() => setCfg({ ...cfg, events: { ...cfg.events, credentialAlert: !cfg.events.credentialAlert } })} /></Row>
+            <Row label="额度告警通知" desc="供应商额度阈值（quota.alerts）触达时派发"><Switch on={cfg.events.quotaAlert ?? true} label="额度告警通知" onChange={() => setCfg({ ...cfg, events: { ...cfg.events, quotaAlert: !(cfg.events.quotaAlert ?? true) } })} /></Row>
             <div className="tbl-wrap" style={{ marginTop: 8 }}><table className="tbl"><thead><tr><th>渠道</th><th>状态</th><th /></tr></thead><tbody>
               {channels.length ? channels.map((ch) => (
                 <tr key={ch.id}><td><b>{ch.name}</b><div className="tiny mono">{ch.kind}{ch.url ? ` · ${ch.url}` : " · 未配置地址"}</div></td><td><span className={`chip ${ch.enabled ? "ok" : ""}`}>{ch.enabled ? "已启用" : "未启用"}</span></td><td><button type="button" className="btn sm ghost" data-write="" disabled={busy === ch.id} onClick={() => void test(ch)}>测试</button></td></tr>
@@ -618,7 +619,7 @@ function WbLogsSection() {
       {d ? (
         <>
           <div className="kv"><span className="k">日志级别 / 目录</span><span className="v">{d.level} · <span className="mono tiny">{d.logDir}</span></span></div>
-          <div className="tbl-wrap"><table className="tbl"><thead><tr><th>时间</th><th>级别</th><th>来源</th><th>消息</th></tr></thead><tbody>
+          <div className="tbl-wrap"><table className="tbl" style={{ minWidth: 560 }}><thead><tr><th>时间</th><th>级别</th><th>来源</th><th>消息</th></tr></thead><tbody>
             {d.entries.length ? d.entries.map((e, i) => (
               <tr key={`${e.ts}-${i}`}><td className="mono tiny">{e.time}</td><td><span className={`chip ${e.level === "error" ? "bad" : e.level === "warn" ? "warn" : "outline"}`}>{e.level}</span></td><td>{e.scope || "—"}</td><td className="tiny" style={{ wordBreak: "break-word", maxWidth: 480 }}>{e.message}</td></tr>
             )) : <tr><td colSpan={4} className="tiny">当前筛选下没有运行日志。</td></tr>}
@@ -678,7 +679,7 @@ function TraeDiagnosticsSection() {
   return (
     <div className="v4-grid-2">
       <section className="card">
-        <div className="card-head"><h3>Trae 平台能力</h3><span className="card-sub">来自 get_trae_capabilities</span><span className="grow" /><button type="button" className="btn sm ghost" onClick={() => void st.reload()}>刷新</button></div>
+        <div className="card-head"><h3>Trae Agent 能力</h3><span className="card-sub">来自 get_trae_capabilities</span><span className="grow" /><button type="button" className="btn sm ghost" onClick={() => void st.reload()}>刷新</button></div>
         <StateLine loading={st.loading} error={st.error} />
         {d ? (
           <>

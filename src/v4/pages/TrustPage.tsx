@@ -8,6 +8,7 @@ import { PlatformDestinationTabs, type GenericSection } from "../PlatformDestina
 import { Icon } from "../ui";
 import { useV4Store } from "../store";
 import { DemoBadge } from "../features/shared/DemoBadge";
+import "./v4-owned-pages.css";
 
 const ORIGINAL = "请检查 Authorization: Bearer sk-live-7f3a9c2e 对应账号 jackey@example.com，证件 440305199001011234，结果发到 13800138000。";
 
@@ -111,7 +112,7 @@ function TrustDemoPage() {
         {store.auditQuery ? <button type="button" className="btn sm ghost" data-act="audit-clear" onClick={() => store.set({ auditQuery: "", auditFilter: "all" })}>清空</button> : null}
       </div>
       {auditRows.length ? (
-        <div className="tbl-wrap"><table className="tbl" data-role="audit-table"><thead><tr><th>时间</th><th>类型</th><th>摘要</th><th>结果</th></tr></thead><tbody>
+        <div className="tbl-wrap"><table className="tbl" data-role="audit-table" style={{ minWidth: 560 }}><thead><tr><th>时间</th><th>类型</th><th>摘要</th><th>结果</th></tr></thead><tbody>
           {auditRows.map((a, i) => (
             <tr data-audit={a.kind} key={`${a.time}-${i}`}><td className="mono" style={{ fontSize: 11 }}>{a.time}</td><td><span className="chip">{a.kind}</span></td><td>{a.text}</td><td>{a.result}</td></tr>
           ))}
@@ -156,7 +157,7 @@ function TrustDemoPage() {
     <section className="card">
       <div className="card-head"><h3>出站连接监视</h3><span className="card-sub">默认零出站；任何新增外联都会出现在这里</span><span className="grow" /><span className="chip outline">最近检查：{egressChecked}</span>
         <button type="button" className="btn sm" data-write="" data-act="egress-refresh" onClick={() => { if (guard()) { setEgressChecked("今天 11:24"); store.addAudit("诊断", "刷新出站连接监视", "成功"); toast("已刷新出站连接列表"); } }}><Icon name="refresh" size={12} /> 刷新</button></div>
-      <div className="tbl-wrap"><table className="tbl"><thead><tr><th>域名</th><th>用途</th><th>触发方式</th><th>状态</th><th>允许</th></tr></thead><tbody>
+      <div className="tbl-wrap"><table className="tbl" style={{ minWidth: 640 }}><thead><tr><th>域名</th><th>用途</th><th>触发方式</th><th>状态</th><th>允许</th></tr></thead><tbody>
         {store.egress.map((e) => (
           <tr data-egress={e.id} key={e.id}>
             <td className="mono tiny">{e.domain}</td>

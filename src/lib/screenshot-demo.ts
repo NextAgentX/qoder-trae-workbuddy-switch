@@ -8,7 +8,7 @@ import { t } from "./i18n";
 import type { CompanionSnapshot } from "./companion";
 import type { AgentHookStatus, QoderWebProxyConfig, QoderWebWindowCookies } from "./api";
 import type { PaginatedLogs, UsageStatsOverview } from "./api/usage-stats";
-import type { AgentSessionsListPayload } from "./api/agent-sessions";
+import type { AgentSessionsListPayload, AgentSessionContentSearchPayload } from "./api/agent-sessions";
 import type { GatewayProvidersPayload } from "./api/providers";
 import type { V4Policies } from "./api/policies";
 import type { UnifiedGatewaySnapshot, McpServersView } from "./api/gateway";
@@ -16,19 +16,22 @@ import { demoTraeEnv, demoTraeVariants, demoTraeCapabilities, demoTraeAccounts, 
 import { demoQoderAccounts, demoQoderPrograms, demoQoderUsage, demoQoderCredits, demoQoderWebPacks, demoQoderLocalSources, demoQoderGatewayConfig, demoQoderGatewayQuota, demoQoderGatewayStatus, demoQoderGatewayModels, demoQoderApiKeys, demoQoderGatewayLogs, demoQoderCheckinLogs, demoQoderCheckinStatusMap } from "./demo/qoder";
 import { DEMO_AGENT_SESSIONS, demoAgentSessionsPayload, demoAgentSessionMessagesPayload } from "./demo/sessions";
 import { demoGatewayProvidersPayload, demoDedicatedPortStatus, demoAgentBindingsPayload } from "./demo/providers";
+import { demoProvidersImportPreview, demoProvidersImportApply } from "./demo/providers-import";
+import { demoProviderQuota } from "./demo/quota";
 import { demoRuntimeLogs, demoBackupEnvelope, demoAutoBackups } from "./demo/backup";
 import { demoV4Policies, demoClone } from "./demo/v4-policies";
 import { demoRiskControlSettings, setDemoRiskControlSettings } from "./demo/risk-controls";
 import { demoSkills, demoClientSettingsSlots, demoClientSettingsRead, demoClientSettingsBackups, demoClientSettingsDiff, demoCacheScan, demoAgentWiringStatus, demoAgentWiringPlan, demoAgentWiringTest, demoAgentWiringApply, demoAgentWiringRestore, demoPluginCatalog, demoPlatformManifests } from "./demo/plugins";
 import { demoActiveCliAccountId, setDemoActiveCliAccountId } from "./demo/codebuddy";
 import { hydratedAccounts, DEMO_ACCOUNT_SCOPE, demoAccountStore, demoTrashEntryOf, demoParseAccountsJson, demoDisplayStr, demoAccountTokenToday, demoAccountIds } from "./demo/accounts";
-import { creditExpiry, buildStatistics, demoTokenStatistics, demoUsageReconcile, demoPayload, DEMO_USAGE_PRICING, demoUsageOverview, demoUsageLogsPage, demoQuotaForecast, demoQualityLedger } from "./demo/usage";
+import { creditExpiry, buildStatistics, demoTokenStatistics, demoUsageReconcile, demoPayload, DEMO_USAGE_PRICING, demoUsageOverview, demoUsageLogsPage, demoUsageRequestDetail, demoQuotaForecast, demoQualityLedger } from "./demo/usage";
 import { demoUnifiedGatewaySnapshot, demoUnifiedGatewayKeys, demoUnifiedGatewayPool, demoUnifiedGatewayModels, demoMcpServersView, demoApplyMcpSync, demoPlanMcpSync, demoProbeMcpServer, demoRegionStatus, demoGatewayConfig, demoGatewayStatus, demoApiKeys, demoCatalog, demoStrategyMap, demoGatewayLogs, demoSessions, demoSessionReplicas, demoGatewayTokenTrend, demoGatewayUsageDim, demoClientLimits } from "./demo/gateway";
 import { atLocalTime, futureAt, checkinConfig, travelConfig, travelStatus, rotateConfig, checkinLogs, rotateLogs } from "./demo/checkin-travel";
 import { demoAppPrefs, demoSaveV4Policies, setDemoAppPrefs } from "./demo/system";
 import { demoCenter } from "./demo/center";
 import { demoRefreshFxRates } from "./demo/policies-store";
 import { demoGetLocalProfile, demoSaveLocalProfile, demoGetProjectLocalProfile, demoSaveProjectLocalProfile } from "./demo/config-store";
+import { demoAccountsAuth } from "./demo/accounts-auth";
 
 export { screenshotDemoEnabled } from "./demo/shared";
 
@@ -329,7 +332,7 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "rotate_status": return rotateStatus;
     case "get_rotate_logs": return { logs: rotateLogs() };
     case "get_github_config": return githubConfig;
-    case "check_update": return { ok: true, current: "2026.9.16", latest: "2026.9.17", latestTag: "v2026.9.17", hasUpdate: true, releaseName: t("shared.demo.updateTitle"), releaseUrl: "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/tag/v2026.9.17" };
+    case "check_update": return { ok: true, current: "2026.12.242302", latest: "2026.12.242302", latestTag: "v2026.12.242302", hasUpdate: false, releaseUrl: "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases" };
     case "get_launch_at_login_enabled": return true;
     /* 应用级偏好（宿主也要读的那一类）。演示站里「关闭窗口」本来就没有真窗口，
        但开关必须能显示、也必须能记住 → 读写同一份会话内状态，归一化规则与后端
@@ -792,6 +795,8 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
        真实后端同形且非空；写操作不进 DEMO_READ_COMMANDS（见 client.ts）。 */
     case "usage_stats_overview": return demoUsageOverview(demoPayload(args)) satisfies UsageStatsOverview;
     case "usage_stats_logs": return demoUsageLogsPage(demoPayload(args)) satisfies PaginatedLogs;
+    /* v18 D2：单条请求明细（只读；命中 demo 日志返回同形记录，未命中诚实 found:false）。 */
+    case "usage_stats_request_detail": return demoUsageRequestDetail(String(args?.requestId ?? demoPayload(args).requestId ?? ""));
     case "usage_stats_pricing": return DEMO_USAGE_PRICING;
     /* A3/A4：本月耗尽预测 / 质量账本（只读；demo 给确定性零值 / 空组，不伪造用量）。 */
     case "get_quota_forecast": return demoQuotaForecast();
@@ -801,14 +806,29 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     /* A4 会话删除：对齐后端 agent_sessions::delete 的 { success, error? }（失败不抛）。
        demo 从内存种子按 sessionId / sourcePath 移除；空参或未命中返回 success:false（冒烟不抛）。 */
     case "agent_sessions_delete": {
-      const sessionId = String(args?.sessionId ?? "");
-      const sourcePath = String(args?.sourcePath ?? "");
+      // call() 按桌面 payload:Value 约定包一层 { payload }；与其它 demo 命令一致解包，
+      // 否则演示模式下删除永远命中失败分支（v20 B5/B13 浏览器复验时发现）。
+      const body = demoPayload(args);
+      const sessionId = String(body?.sessionId ?? "");
+      const sourcePath = String(body?.sourcePath ?? "");
       const index = DEMO_AGENT_SESSIONS.findIndex(
         (session) => session.sessionId === sessionId || (sourcePath !== "" && session.sourcePath === sourcePath),
       );
       if (index < 0) return { success: false, error: "演示会话不存在或已被删除" };
       const [removed] = DEMO_AGENT_SESSIONS.splice(index, 1);
       return { success: true, removed: 1, sessionId: removed.sessionId } satisfies { success: boolean; removed: number; sessionId: string };
+    }
+    /* v18 D3：跨会话正文搜索 demo —— 只读、确定性空结果，不伪造会话正文片段。 */
+    case "agent_sessions_search_content": {
+      // v19 修复：call() 按桌面 payload:Value 约定包一层 { payload }，这里与其它 demo 命令一样兼容
+      // { payload: { query } } 与平铺 { query }，避免回显 query 为空串。
+      const body = ((args as { payload?: unknown } | undefined)?.payload ?? args) as { query?: unknown } | undefined;
+      return {
+        query: String(body?.query ?? (args as { query?: unknown } | undefined)?.query ?? ""),
+        total: 0,
+        scannedFiles: 0,
+        hits: [],
+      } satisfies AgentSessionContentSearchPayload;
     }
     case "gateway_providers_list": return demoGatewayProvidersPayload() satisfies GatewayProvidersPayload;
     /* A2 独立端口：status 只读投影；restart 为 demo 内存态模拟动作（同 account_delete 先例，不触真实进程）。 */
@@ -866,6 +886,36 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
       const force = body?.force === true;
       return demoSaveProjectLocalProfile(projectId, content, force);
     }
+    // 授权中心 P0+P1 · 跨 Agent 账号族（10 家服务；夹具见 ./demo/accounts-auth.ts）。
+    case "accounts_overview":
+    case "accounts_login_start":
+    case "accounts_login_poll":
+    case "accounts_login_submit":
+    case "accounts_login_cancel":
+    case "accounts_collect":
+    case "accounts_set_default":
+    case "accounts_switch_app":
+    case "accounts_relogin":
+    case "accounts_remove_preview":
+    case "accounts_remove":
+    case "accounts_quota_refresh":
+    case "accounts_open_terminal":
+      return demoAccountsAuth(command, args);
+    // P6 · 供应商导入：preview 只读（DEMO_READ_COMMANDS），apply 模拟写（DEMO_SIMULATED_WRITE_COMMANDS）。
+    // 夹具见 ./demo/providers-import.ts：纯内存，不读真实文件 / 剪贴板，不写真实台账 / 授权账号。
+    case "providers_import_preview":
+      return demoProvidersImportPreview(args);
+    case "providers_import_apply":
+      return demoProvidersImportApply(args);
+    // 波次八 P5 B7 · 供应商额度 / 余额 / 预算 / 告警 / 签到 / 预热：固定夹具（DEMO_SIMULATED_WRITE_COMMANDS）。
+    // 夹具见 ./demo/quota.ts：纯内存，不读真实文件 / 不触网络 / 不写 providers_quota_state.json。
+    case "providers_balance_probe":
+    case "providers_usage_probe":
+    case "providers_budget_status":
+    case "providers_models_refresh":
+    case "providers_checkin":
+    case "providers_warmup_now":
+      return demoProviderQuota(command, args);
     default: throw new Error(t("shared.demo.error.missingReadOnly", { command }));
   }
 }

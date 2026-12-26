@@ -1,6 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import * as api from "@/lib/api";
@@ -11,15 +11,33 @@ import { platformKeyOfScope, scopeLabelOf, useV4Store, type V4AccountOverrides }
 import { useV4AccountsShared as useV4Accounts, type V4Account } from "../useAccountsData";
 import { useAgentPluginStore } from "../features/plugins/useAgentPluginStore";
 import { AGENT_FILTER_ALL_ID, getAgentPlugin, loginableAgents } from "../features/plugins/agent-plugins";
+import { AgentLogo } from "../features/plugins/AgentLogo";
+import { agentIdForAccountScope } from "../features/plugins/agent-inbox";
 import { filterAccountsByAgent, resolveQuotaAgent } from "../features/plugins/agent-filter";
 import { AccountAgentFilterBar } from "../features/accounts/AccountAgentFilterBar";
+import { AuthCenterView } from "../features/accounts/AuthCenterView";
 import { AccountImportDrawer } from "../features/accounts/AccountImportDrawer";
 import { AccountExportDrawer } from "../features/accounts/AccountExportDrawer";
 import { AccountRecycleDrawer } from "../features/accounts/AccountRecycleDrawer";
 import { AccountDeleteDrawer } from "../features/accounts/AccountDeleteDrawer";
+import {
+  WbProgramConfirmDrawer,
+  WbProgramRow,
+  switchWbMainAccount,
+  useWbProgramSwitcher,
+} from "../features/accounts/wb-program-switch";
 import { UpstreamApi2Status } from "../features/accounts/UpstreamApi2Status";
-import { ALL_ACCOUNT_SCOPES } from "../features/accounts/accounts-shared";
-import { deleteUpstreamAccount, runUpstreamCheckin, setUpstreamAccountDisabled } from "@/lib/api/upstream-accounts";
+import { UpstreamWeightEditor } from "../features/accounts/UpstreamWeightEditor";
+import { UpstreamWeightBatchBar } from "../features/accounts/UpstreamWeightBatchBar";
+import {
+  ALL_ACCOUNT_SCOPES,
+  checkinStateOf,
+  formatTodayTokens,
+  todayTokensBreakdown,
+} from "../features/accounts/accounts-shared";
+import { deleteUpstreamAccount, runUpstreamCheckin, setUpstreamAccountDisabled, updateUpstreamAccountWeights, accountsSetDefault } from "@/lib/api/upstream-accounts";
+import { CapacityMeter } from "../features/shared/CapacityMeter";
+import { quotaViewOf } from "../features/accounts/accounts-auth-model";
 
 function accountSoon(a: V4Account): boolean {
   return a.expiring || a.state.includes("临期") || a.state.includes("即将过期");
@@ -44,6 +62,7 @@ type AccountDrawerState =
 
 export function AccountsPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const store = useV4Store(useShallow((s) => ({
     accountFilter: s.accountFilter, accountOverrides: s.accountOverrides,
     accountQuery: s.accountQuery, accountView: s.accountView, accountSelected: s.accountSelected,
@@ -53,6 +72,40 @@ export function AccountsPage() {
   const enabled = useAgentPluginStore((s) => s.enabled);
   const { accounts, loading, reload } = useV4Accounts();
   const demo = api.isDemoMode();
+
+  // 账号页三视图（服务视图 / 授权中心 / 表格）：三者是同一份账号投影的「看法」，不是三个页面。
+  // 视图参数写 `?view=service|auth|table`（L5，不进路径）；深链 `#/v4/accounts?view=auth&agent=codex` 可用。
+  const viewParams = new URLSearchParams(location.search);
+  const urlView = viewParams.get("view");
+  const urlAgent = viewParams.get("agent");
+  const activeView: "service" | "auth" | "table" =
+    urlView === "auth" ? "auth" : store.accountView === "table" || urlView === "table" ? "table" : "service";
+
+  function setPageView(next: "service" | "auth" | "table") {
+    const params = new URLSearchParams(location.search);
+    if (next === "auth") {
+      params.set("view", "auth");
+    } else {
+      params.delete("view");
+      params.delete("agent");
+      store.set({ accountView: next === "table" ? "table" : "cards" });
+    }
+    const search = params.toString();
+    navigate({ pathname: location.pathname, search: search ? `?${search}` : "" });
+  }
+
+  function setAuthAgentFilter(agentId: string | null) {
+    const params = new URLSearchParams(location.search);
+    params.set("view", "auth");
+    if (agentId) params.set("agent", agentId);
+    else params.delete("agent");
+    const search = params.toString();
+    navigate({ pathname: location.pathname, search: search ? `?${search}` : "" });
+  }
+
+  // WorkBuddy 外部程序位（IDE / CLI / VS Code 扩展 / JetBrains 插件）状态与切换流程。
+  // 旧版账号卡页脚的 WB / IDE / CLI / VSC / JB 程序位行在 v4 补齐；切换成功后重取账号列表。
+  const wbPrograms = useWbProgramSwitcher(() => { void reload(); });
 
   /** 「重新登录」：不再只开账号详情，而是打开同一个两步式登录抽屉并预选 Agent / 作用域。 */
   function openRelogin(a: V4Account) {
@@ -70,6 +123,21 @@ export function AccountsPage() {
   const [batchChecking, setBatchChecking] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [drawer, setDrawer] = useState<AccountDrawerState>(null);
+  // 上游账号权重批量选择（键 = upstreamId）；与既有删除多选 `selected` 相互独立。
+  const [weightSelected, setWeightSelected] = useState<Set<string>>(() => new Set());
+
+  // 单卡「设为当前 / 签到」在途态：键为账号 ref（组件既有唯一键），值为在途动作。
+  // 同一账号在途期间防重复提交；其它账号按钮不受影响。仅驱动视觉与 early return，不改业务数据流。
+  const [pendingActions, setPendingActions] = useState<Record<string, "switch" | "checkin">>({});
+  const markPending = (ref: string, action: "switch" | "checkin") =>
+    setPendingActions((prev) => (prev[ref] ? prev : { ...prev, [ref]: action }));
+  const clearPending = (ref: string) =>
+    setPendingActions((prev) => {
+      if (!(ref in prev)) return prev;
+      const next = { ...prev };
+      delete next[ref];
+      return next;
+    });
 
   // 「更多 › 回收站」入口计数徽标（原型 v10ViewAccounts：回收站（N））：
   // 与抽屉同口径聚合各作用域回收站条数，allSettled 容错；抽屉关闭后刷新，操作后徽标同步。
@@ -101,8 +169,13 @@ export function AccountsPage() {
     [loginable],
   );
   const enabledAccounts = useMemo(
-    () => accounts.filter((a) => enabledAccountScopes.has(a.scope)),
-    [accounts, enabledAccountScopes],
+    () => accounts.filter((a) => {
+      if (enabledAccountScopes.has(a.scope)) return true;
+      // P2：授权中心 / 上游账本账号按 Agent 绑定归属纳入可见集合（codex/claude/dsh 等无旧作用域的客户端 Agent）。
+      const agentId = a.unifiedAgentId ?? a.upstreamAgentId;
+      return Boolean(agentId && enabled[agentId] !== false && getAgentPlugin(agentId));
+    }),
+    [accounts, enabledAccountScopes, enabled],
   );
   const agentScoped = useMemo(
     () => filterAccountsByAgent(enabledAccounts, activeAgent),
@@ -122,6 +195,38 @@ export function AccountsPage() {
       return true;
     });
   }, [agentScoped, store.accountFilter, store.accountQuery]);
+
+  // 上游账号权重批量编辑：当前筛选可见的上游账号。
+  const shownUpstream = useMemo(() => shown.filter((a) => a.upstreamId), [shown]);
+  const toggleWeightSelection = (id: string) =>
+    setWeightSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  const selectAllVisibleUpstream = () =>
+    setWeightSelected(new Set(shownUpstream.map((a) => a.upstreamId ?? a.ref)));
+  const clearWeightSelection = () => setWeightSelected(new Set());
+
+  /** 批量权重一次调用后端原子批量接口；失败 toast 一次并保持原权重，完成后重载账号数据。 */
+  async function applyBatchWeight(weight: number | null) {
+    const targets = shownUpstream.filter((a) => weightSelected.has(a.upstreamId ?? a.ref));
+    if (targets.length === 0) return;
+    const updates = targets.map((a) => ({ id: a.upstreamId!, weight }));
+    try {
+      await updateUpstreamAccountWeights(updates);
+    } catch (e) {
+      toast.error(`批量更新权重失败：${api.asError(e)}`);
+      return;
+    }
+    toast.success(weight == null ? `已清除 ${targets.length} 个上游账号权重` : `已设置 ${targets.length} 个上游账号权重`);
+    clearWeightSelection();
+    await reload();
+  }
 
   const statusCounts = useMemo(() => ({
     all: agentScoped.length,
@@ -172,12 +277,31 @@ export function AccountsPage() {
 
   async function setCurrent(account: V4Account) {
     if (store.readonly) { toast("只读模式下不可切换账号"); return; }
-    if (account.external) { toast("外部平台账号只读，不参与平台切换"); return; }
+    // P2：授权账号（accounts_overview 统一投影）的「设为默认」写授权默认账号，不走平台切号。
+    if (account.unifiedAgentId && account.unifiedAccountId) {
+      if (account.current) { toast(`${account.name} 已是默认账号`); return; }
+      if (pendingActions[account.ref]) return;
+      markPending(account.ref, "switch");
+      try {
+        await accountsSetDefault(account.unifiedAgentId, account.unifiedAccountId);
+        store.addAudit("账号", `设默认授权账号：${account.name}`, "成功");
+        toast(`已设为默认：${account.name}`);
+        await reload();
+      } catch (e) {
+        toast(`设为默认失败：${api.asError(e)}`);
+      } finally {
+        clearPending(account.ref);
+      }
+      return;
+    }
+    if (account.external) { toast("该 Agent 账号只读，不参与切换"); return; }
+    if (pendingActions[account.ref]) return;
     const id = account.rawId || account.ref.split(":")[1] || account.ref;
+    markPending(account.ref, "switch");
     try {
       if (!demo) {
         if (account.platform === "workbuddy") {
-          await api.switchAccount({ accountId: id, region: account.scope.endsWith("global") ? "global" : "cn" });
+          await switchWbMainAccount(account);
         } else if (account.platform === "trae") {
           const variant = traeVariantOf(account.scope as never);
           await api.traeSwitchAccount({ userId: id, variant });
@@ -202,19 +326,23 @@ export function AccountsPage() {
       } else {
         await reload();
       }
-      store.addAudit("账号", `切换 ${scopeLabelOf(account.scope)} 当前账号为 ${account.name}（仅影响该平台 / 区域）`, "成功");
-      toast(`已切换 ${scopeLabelOf(account.scope)} 当前账号：${account.name} · 仅影响该平台 / 区域`);
+      store.addAudit("账号", `切换 ${scopeLabelOf(account.scope)} 当前账号为 ${account.name}（仅影响该 Agent / 区域）`, "成功");
+      toast(`已切换 ${scopeLabelOf(account.scope)} 当前账号：${account.name} · 仅影响该 Agent / 区域`);
     } catch (e) {
       toast(`切换失败：${api.asError(e)}`);
+    } finally {
+      clearPending(account.ref);
     }
   }
 
   /** 返回单账号签到结果，供批量汇总（A1-10）；卡片 / 表格按钮忽略返回值。 */
   async function checkinOne(account: V4Account): Promise<"ok" | "fail" | "skip"> {
+    if (pendingActions[account.ref]) return "skip";
     if (store.readonly) { toast("只读模式下不可签到"); return "skip"; }
     if (account.upstreamId) {
       if (!account.upstreamCheckinReady) { toast("该 Agent 暂无签到协议"); return "skip"; }
       if (account.upstreamDisabled) { toast("账号已停用，请先启用"); return "skip"; }
+      markPending(account.ref, "checkin");
       try {
         const result = await runUpstreamCheckin({
           agentId: account.upstreamAgentId ?? "",
@@ -233,22 +361,25 @@ export function AccountsPage() {
       } catch (e) {
         toast(`签到失败：${api.asError(e)}`);
         return "fail";
+      } finally {
+        clearPending(account.ref);
       }
     }
-    if (account.external) { toast("外部平台账号无平台签到能力，请到「额度」页查看余额"); return "skip"; }
+    if (account.external) { toast("该 Agent 账号无签到能力，请到「额度」页查看余额"); return "skip"; }
     if (account.needsRelogin) { toast("账号需重新登录，无法签到"); return "skip"; }
     if (account.checkedIn === true) { toast("今日已签到"); return "skip"; }
-    if (account.checkinDetail?.unsupported) { toast("该平台 / 区域未开放签到"); return "skip"; }
+    if (account.checkinDetail?.unsupported) { toast("该 Agent / 区域未开放签到"); return "skip"; }
     if (account.platform === "qoder" && (account.checkinDetail?.active === false || account.checkinDetail?.status === "DISABLED")) {
       toast("Qoder 当前区域未开放签到");
       return "skip";
     }
     const id = account.rawId || account.ref.split(":")[1] || account.ref;
+    markPending(account.ref, "checkin");
     try {
       if (!api.isDemoMode()) {
         if (account.platform === "workbuddy") {
           const result = await api.checkin(id, account.scope.endsWith("global") ? "global" : "cn");
-          if (result?.unsupported) throw new Error(result.error ?? "该平台 / 区域未开放签到");
+          if (result?.unsupported) throw new Error(result.error ?? "该 Agent / 区域未开放签到");
           if (result?.error) throw new Error(result.error);
         } else if (account.platform === "trae") {
           const variant = traeVariantOf(account.scope as never);
@@ -276,6 +407,8 @@ export function AccountsPage() {
     } catch (e) {
       toast(`签到失败：${api.asError(e)}`);
       return "fail";
+    } finally {
+      clearPending(account.ref);
     }
   }
 
@@ -310,27 +443,11 @@ export function AccountsPage() {
     }
   }
 
+  /** 账号卡顶部的作用域元信息（分组标题 / 表格 / 签到状态共用）。 */
   const scopeMeta = (scope: string) => {
     const [platform, region] = scopeLabelOf(scope).split(" · ");
     return { platform: platform ?? scope, region: region ?? "", key: platformKeyOfScope(scope) };
   };
-
-  /** 签到状态文案（卡片与表格共用，口径与原型 v7AcctCard / v6AccountsTable 对齐）。 */
-  function checkinLabelOf(a: V4Account): string {
-    const isExternal = a.external || scopeMeta(a.scope).key === "external";
-    const checkinBlocked = Boolean(a.checkinDetail?.unsupported)
-      || (a.platform === "qoder" && (a.checkinDetail?.active === false || a.checkinDetail?.status === "DISABLED"));
-    if (a.upstreamId) {
-      if (a.upstreamDisabled) return "已停用";
-      if (!a.upstreamCheckinReady) return "未开放";
-    }
-    if (a.checkedIn === true) return "已签到";
-    if (checkinBlocked) return "平台未开放";
-    if (a.checkedIn === false) return "未签到";
-    if (isExternal) return "不适用";
-    if (a.cooling) return "冷却中";
-    return "—";
-  }
 
   function toggleSelect(ref: string) {
     const next = new Set(store.accountSelected);
@@ -396,21 +513,93 @@ export function AccountsPage() {
     setDrawer({ type: "delete", accounts: targets });
   }
 
+  /** P2 统一投影动作：设为默认（写授权默认账号）+ 去授权中心管理（深链 ?view=auth&agent=）。 */
+  function unifiedActions(a: V4Account) {
+    if (!a.unifiedAgentId || !a.unifiedAccountId) return null;
+    const busy = pendingActions[a.ref] === "switch";
+    return (
+      <>
+        {a.current ? (
+          <span className="chip ok" data-role="account-unified-default">默认</span>
+        ) : (
+          <button
+            type="button"
+            className={`btn sm ${busy ? "is-busy" : ""}`}
+            data-write=""
+            data-act={`account-default|${a.ref}`}
+            disabled={busy}
+            aria-busy={busy || undefined}
+            onClick={() => void setCurrent(a)}
+          >
+            {busy ? (<><span className="acct-spinner" aria-hidden="true" /> 保存中…</>) : "设为默认"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn sm ghost"
+          data-act={`account-auth-center|${a.ref}`}
+          onClick={() => navigate(`/v4/accounts?view=auth&agent=${encodeURIComponent(a.unifiedAgentId!)}`)}
+        >
+          授权中心
+        </button>
+      </>
+    );
+  }
+
   return (
     <div data-role="accounts-page">
       <PageHead
-        eyebrow="工作台 · 全部平台聚合"
+        eyebrow="工作台 · 全部 Agent 聚合"
         anno={store.anno ? "WP-I 风险标签 · 页内 Agent 筛选" : undefined}
         title="账号"
         subtitle="管理各 Agent 插件提供的账号：切换当前账号并处理异常。"
         actions={(
           <>
+            <div className="seg" data-role="account-page-view-switch" role="tablist" aria-label="账号视图">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === "service"}
+                className={activeView === "service" ? "on" : ""}
+                data-view="service"
+                data-act="account-page-view|service"
+                onClick={() => setPageView("service")}
+              >
+                服务视图
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === "auth"}
+                className={activeView === "auth" ? "on" : ""}
+                data-view="auth"
+                data-act="account-page-view|auth"
+                onClick={() => setPageView("auth")}
+              >
+                授权中心
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === "table"}
+                className={activeView === "table" ? "on" : ""}
+                data-view="table"
+                data-act="account-page-view|table"
+                onClick={() => setPageView("table")}
+              >
+                表格
+              </button>
+            </div>
             <button type="button" className="btn" data-write="" data-act="checkin-all" onClick={() => store.set({ drawer: { type: "batch-checkin" } })}><Icon name="check" size={14} /> 批量签到</button>
             <button type="button" className="btn primary" data-write="" data-act="open-add-account" onClick={() => store.set({ drawer: { type: "add-account" } })}><Icon name="user" size={14} /> 登录</button>
           </>
         )}
       />
 
+      {activeView === "auth" ? (
+        <AuthCenterView agentFilter={urlAgent} onAgentFilterChange={setAuthAgentFilter} />
+      ) : (
+        <>
       <AccountAgentFilterBar active={activeAgent} onSelect={(id) => store.set({ accountAgent: id })} enabled={enabled} accounts={enabledAccounts} />
 
       <div className="toolbar" data-role="account-toolbar">
@@ -419,7 +608,7 @@ export function AccountsPage() {
           <input
             id="account-search"
             type="text"
-            placeholder="搜索邮箱 / 备注 / 状态 / 平台…"
+            placeholder="搜索邮箱 / 备注 / 状态 / Agent…"
             value={store.accountQuery}
             onChange={(e) => store.set({ accountQuery: e.target.value })}
           />
@@ -479,9 +668,9 @@ export function AccountsPage() {
         <span
           className="chip outline"
           data-role="account-current-hint"
-          title="当前账号按 Agent 分区独立维护：每个账号池各有一个当前账号；设为当前只更新该账号所属的数据分区。"
+          title="当前账号按 Agent 独立维护：每个 Agent 各有一个当前账号；设为当前只更新该 Agent 所属的数据分区。"
         >
-          当前按 Agent / 平台分区独立维护
+          当前账号按 Agent 独立维护
         </span>
         <span className={`chip ${lastSwitched ? "ok" : "outline"}`} data-role="switch-survival" title="切号先确认凭据刷新、上游 200 存活与登录态生效">{lastSwitched ? `最近切号：${lastSwitched.name.split("@")[0]} · 存活 / 登录态已确认` : "切号存活确认 · 开启"}</span>
       </div>
@@ -492,8 +681,8 @@ export function AccountsPage() {
           <button type="button" className="btn sm" data-act="account-select-all" onClick={toggleSelectAllShown}>
             {shown.length > 0 && shown.every((a) => selected.has(a.ref)) ? "取消全选" : "全选当前"}
           </button>
-          <button type="button" className="btn sm" data-write="" data-act="account-batch-checkin" disabled={batchChecking || selected.size === 0} onClick={() => void batchCheckin()}>
-            {batchChecking ? "签到中…" : "签到所选"}
+          <button type="button" className={`btn sm ${batchChecking ? "is-busy" : ""}`} data-write="" data-act="account-batch-checkin" disabled={batchChecking || selected.size === 0} aria-busy={batchChecking || undefined} onClick={() => void batchCheckin()}>
+            {batchChecking ? (<><span className="acct-spinner" aria-hidden="true" /> 签到中…</>) : "签到所选"}
           </button>
           <button type="button" className="btn sm ghost" data-write="" data-act="account-batch-delete" disabled={selected.size === 0} onClick={openBatchDelete}>
             删除所选
@@ -510,7 +699,7 @@ export function AccountsPage() {
           <EmptyState
             icon="user"
             title="提供账号的 Agent 插件都已关闭"
-            desc="打开任意一个可登录 Agent 插件（WorkBuddy / Trae / Qoder / 豆包 / Loomy / 小浣熊及各客户端 Agent）后，这里会显示对应账号。"
+            desc="打开任意一个可登录的 Agent 插件后，这里会显示对应账号。"
             action={<button type="button" className="btn" data-act="nav|plugins" onClick={() => navigate("/v4/plugins")}>去扩展打开</button>}
           />
         </div>
@@ -527,8 +716,19 @@ export function AccountsPage() {
         </div>
       ) : null}
 
+      {shownUpstream.length > 0 ? (
+        <UpstreamWeightBatchBar
+          visibleUpstream={shownUpstream}
+          selectedIds={weightSelected}
+          readonly={store.readonly}
+          onSelectAllVisible={selectAllVisibleUpstream}
+          onClearSelection={clearWeightSelection}
+          onApply={applyBatchWeight}
+        />
+      ) : null}
+
       {shown.length > 0 && store.accountView === "table" ? (
-        <div className="card" data-role="accounts-table">
+        <div className="card acct-view" data-role="accounts-table">
           <div className="card-head" style={{ marginBottom: 6 }}>
             <h3>账号表格</h3>
             <span className="card-sub">共 {shown.length} 个账号{accountMulti ? " · 勾选后可批量签到 / 删除" : " · 打开「多选」可批量签到 / 删除"}</span>
@@ -543,7 +743,7 @@ export function AccountsPage() {
                     </th>
                   ) : null}
                   <th>账号</th>
-                  <th>平台 / 区域</th>
+                  <th>Agent / 区域</th>
                   <th>状态</th>
                   <th>积分 / 余额</th>
                   <th>今日签到</th>
@@ -555,8 +755,11 @@ export function AccountsPage() {
               <tbody>
                 {shown.map((a) => {
                   const isExternal = a.external || scopeMeta(a.scope).key === "external";
+                  const checkinState = checkinStateOf(a, isExternal);
                   const checkinBlocked = Boolean(a.checkinDetail?.unsupported)
                     || (a.platform === "qoder" && (a.checkinDetail?.active === false || a.checkinDetail?.status === "DISABLED"));
+                  const switchBusy = pendingActions[a.ref] === "switch";
+                  const checkinBusy = pendingActions[a.ref] === "checkin";
                   return (
                     <tr key={a.ref} data-account={a.ref} data-scope={a.scope} className={a.current ? "current" : ""}>
                       {accountMulti ? (
@@ -565,19 +768,20 @@ export function AccountsPage() {
                         </td>
                       ) : null}
                       <td><b>{a.name}</b><div className="tiny">{a.note || a.subtitle || "—"}</div>{a.upstreamId ? <UpstreamApi2Status account={a} /> : null}</td>
-                      <td><PlatformChip scope={a.scope} /><div className="tiny">{scopeLabelOf(a.scope)}</div></td>
+                      <td><PlatformChip scope={a.scope} /></td>
                       <td><span className={`chip ${a.tone}`}>{a.state}</span></td>
                       <td>
                         {a.credits}
                         {a.creditError ? <div className="tiny" style={{ color: "var(--bad, #c0392b)" }} title={a.creditError}>读取失败</div> : null}
                       </td>
-                      <td>{checkinLabelOf(a)}</td>
+                      <td><span className={checkinState.className}>{checkinState.label}</span></td>
                       <td>{a.risk ?? "低"}</td>
                       <td>{a.current ? <span className="chip ok">当前</span> : null}</td>
                       <td style={{ whiteSpace: "nowrap" }}>
                         <button type="button" className="btn sm ghost" data-act={`open-account|${a.ref}`} onClick={() => store.set({ drawer: { type: "account", payload: a.ref } })}>详情</button>
                         {a.upstreamId ? (
                           <>
+                            {unifiedActions(a)}
                             <button
                               type="button"
                               className="btn sm ghost"
@@ -602,14 +806,34 @@ export function AccountsPage() {
                               a.upstreamDisabled ? (
                                 <button type="button" className="btn sm ghost" disabled data-act={`account-checkin|${a.ref}`}>已停用</button>
                               ) : (
-                                <button type="button" className="btn sm ghost" data-write="" data-act={`account-checkin|${a.ref}`} onClick={() => void checkinOne(a)}>签到</button>
+                                <button
+                                  type="button"
+                                  className={`btn sm ghost ${checkinBusy ? "is-busy" : ""}`}
+                                  data-write=""
+                                  data-act={`account-checkin|${a.ref}`}
+                                  disabled={checkinBusy}
+                                  aria-busy={checkinBusy || undefined}
+                                  onClick={() => void checkinOne(a)}
+                                >
+                                  {checkinBusy ? (<><span className="acct-spinner" aria-hidden="true" /> 签到中…</>) : "签到"}
+                                </button>
                               )
                             ) : (
                               <button type="button" className="btn sm ghost" disabled data-act={`account-checkin|${a.ref}`}>未开放</button>
                             )}
+                            <input
+                              type="checkbox"
+                              data-role="upstream-weight-check"
+                              aria-label={`选择 ${a.name} 批量设置权重`}
+                              checked={weightSelected.has(a.upstreamId ?? a.ref)}
+                              onChange={() => toggleWeightSelection(a.upstreamId ?? a.ref)}
+                              disabled={store.readonly}
+                            />
+                            <UpstreamWeightEditor account={a} readonly={store.readonly} onSaved={() => void reload()} />
                           </>
                         ) : (
                           <>
+                            {unifiedActions(a)}
                             {!isExternal ? (
                               <button
                                 type="button"
@@ -626,7 +850,17 @@ export function AccountsPage() {
                               ? <span className="chip outline">外部只读</span>
                               : a.current
                                 ? <span className="chip ok">使用中</span>
-                                : <button type="button" className="btn sm" data-write="" data-act={`account-use|${a.ref}`} onClick={() => void setCurrent(a)}>设为当前</button>}
+                                : <button
+                                    type="button"
+                                    className={`btn sm ${switchBusy ? "is-busy" : ""}`}
+                                    data-write=""
+                                    data-act={`account-use|${a.ref}`}
+                                    disabled={switchBusy}
+                                    aria-busy={switchBusy || undefined}
+                                    onClick={() => void setCurrent(a)}
+                                  >
+                                    {switchBusy ? (<><span className="acct-spinner" aria-hidden="true" /> 切换中…</>) : "设为当前"}
+                                  </button>}
                             {a.needsRelogin || (isExternal && a.tone !== "ok")
                               ? <button type="button" className="btn sm" data-write="" data-act={`account-relogin|${a.ref}`} onClick={() => openRelogin(a)}>重新登录</button>
                               : isExternal
@@ -635,7 +869,17 @@ export function AccountsPage() {
                                   ? <button type="button" className="btn sm ghost" disabled data-act={`account-checkin|${a.ref}`}>未开放</button>
                                   : a.checkedIn === true
                                     ? <button type="button" className="btn sm ghost" disabled data-act={`account-checkin|${a.ref}`}>今日已签到</button>
-                                    : <button type="button" className="btn sm ghost" data-write="" data-act={`account-checkin|${a.ref}`} onClick={() => void checkinOne(a)}>签到</button>}
+                                    : <button
+                                        type="button"
+                                        className={`btn sm ghost ${checkinBusy ? "is-busy" : ""}`}
+                                        data-write=""
+                                        data-act={`account-checkin|${a.ref}`}
+                                        disabled={checkinBusy}
+                                        aria-busy={checkinBusy || undefined}
+                                        onClick={() => void checkinOne(a)}
+                                      >
+                                        {checkinBusy ? (<><span className="acct-spinner" aria-hidden="true" /> 签到中…</>) : "签到"}
+                                      </button>}
                           </>
                         )}
                       </td>
@@ -648,13 +892,17 @@ export function AccountsPage() {
         </div>
       ) : null}
 
-      {shown.length > 0 && store.accountView !== "table" && visibleGroups.map((g) => {
+      {shown.length > 0 && store.accountView !== "table" && visibleGroups.map((g, groupIndex) => {
         const s = scopeMeta(g.scope);
         const cur = g.list.find((a) => a.current);
+        const groupAgentId = agentIdForAccountScope(g.scope) ?? g.list.find((a) => a.unifiedAgentId ?? a.upstreamAgentId)?.unifiedAgentId ?? g.list.find((a) => a.upstreamAgentId)?.upstreamAgentId ?? null;
         return (
-          <div className="acct-group" data-scope={g.scope} data-platform={s.key} key={g.scope} style={{ marginBottom: 14 }}>
+          <div className="acct-group" data-scope={g.scope} data-platform={s.key} key={g.scope} style={{ marginBottom: 14, animationDelay: `${Math.min(groupIndex, 4) * 40}ms` }}>
             <div className="card-head" style={{ margin: "4px 0 8px" }}>
-              <h3>{s.platform} <span style={{ color: "var(--muted-fg)", fontWeight: 500 }}>· {s.region}</span></h3>
+              <h3 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                {groupAgentId ? <AgentLogo id={groupAgentId} size="compact" title={`${s.platform} · ${s.region}`} /> : null}
+                <span style={{ color: groupAgentId ? "var(--muted-fg)" : undefined, fontWeight: groupAgentId ? 500 : undefined }}>{groupAgentId ? s.region : `${s.platform} · ${s.region}`}</span>
+              </h3>
               <span className="chip outline mono">{g.scope}</span>
               <span className="card-sub">{g.list.length} 个账号{cur ? ` · 当前 ${cur.name}` : ""}</span>
             </div>
@@ -662,13 +910,18 @@ export function AccountsPage() {
               {g.list.map((a) => {
                 const isExternal = a.external || s.key === "external";
                 const relogin = a.needsRelogin;
+                const isBad = a.tone === "bad" || a.needsRelogin;
                 const recentlySwitched = lastSwitched?.name === a.name && lastSwitched?.scope === a.scope;
                 const stateLabel = a.state;
                 const checkinBlocked = Boolean(a.checkinDetail?.unsupported)
                   || (a.platform === "qoder" && (a.checkinDetail?.active === false || a.checkinDetail?.status === "DISABLED"));
-                const checkinLabel = checkinLabelOf(a);
+                const checkinState = checkinStateOf(a, isExternal);
+                const todayTokensTruncated = Boolean(a.todayTokensTruncated);
+                const todayTokensTitle = todayTokensBreakdown(a.todayTokens, todayTokensTruncated) || undefined;
+                const switchBusy = pendingActions[a.ref] === "switch";
+                const checkinBusy = pendingActions[a.ref] === "checkin";
                 return (
-                  <section className={`acct-card ${a.current ? "current" : ""}`} data-account={a.ref} data-scope={a.scope} key={a.ref}>
+                  <section className={`acct-card ${a.current ? "current" : ""} ${isBad ? "is-bad" : ""}`} data-account={a.ref} data-scope={a.scope} key={a.ref}>
                     <div className="acct-top">
                       {accountMulti ? (
                         <input
@@ -682,21 +935,55 @@ export function AccountsPage() {
                       ) : null}
                       <div className="avatar">{a.name.slice(0, 2).toUpperCase()}</div>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="acct-name">{a.name} {a.current ? <span className="chip ok">当前 · 本平台</span> : null}{recentlySwitched ? <> <span className="chip info">切号已确认</span></> : null}</div>
-                        <div className="acct-email"><PlatformChip scope={a.scope} />{(a.note || a.subtitle) ? <span className="tiny">{a.note || a.subtitle}</span> : null}</div>
+                        <div className="acct-name">{a.name} {a.current ? <span className="chip ok">当前</span> : null}{recentlySwitched ? <> <span className="chip info">切号已确认</span></> : null}</div>
+                        {(a.note || a.subtitle) ? <div className="acct-email"><span className="tiny">{a.note || a.subtitle}</span></div> : null}
                       </div>
                       <span className={`chip ${a.tone}`}>{stateLabel}</span>
                     </div>
                     <div className="acct-metrics">
                       <div className="acct-metric"><span>{isExternal ? "可用余额" : "可用积分"}</span><b>{a.credits}</b>{a.creditError ? <div className="tiny" style={{ color: "var(--bad, #c0392b)" }} title={a.creditError}>读取失败</div> : null}</div>
-                      <div className="acct-metric"><span>今日签到</span><b>{checkinLabel}</b></div>
+                      <div className="acct-metric" title={todayTokensTitle} data-role="account-today-tokens"><span>今日消耗 Token</span><b>{formatTodayTokens(a.todayTokens, todayTokensTruncated)}</b></div>
+                      <div className="acct-metric"><span>今日签到</span><b className={checkinState.className} data-role="account-checkin-state" data-tone={checkinState.tone}>{checkinState.label}</b></div>
                       <div className="acct-metric"><span>风险标签</span><b>{a.risk ?? "低"}</b></div>
                     </div>
+                    {a.unified?.quota ? (() => {
+                      const qv = quotaViewOf(a.unified.quota);
+                      if (qv.lines.length === 0) return null;
+                      return (
+                        <div data-role="account-unified-quota" style={{ display: "grid", gap: 4, marginBottom: 8 }}>
+                          {qv.lines.map((line) => (
+                            <CapacityMeter
+                              key={line.label}
+                              label={line.label}
+                              used={line.used}
+                              limit={line.limit}
+                              resetAt={line.resetAt}
+                              unit={line.unit}
+                              compact
+                            />
+                          ))}
+                        </div>
+                      );
+                    })() : null}
                     {a.upstreamId ? <UpstreamApi2Status account={a} /> : null}
+                    {a.platform === "workbuddy" ? (
+                      <WbProgramRow
+                        account={a}
+                        statuses={wbPrograms.statuses}
+                        availability={wbPrograms.availability}
+                        busy={wbPrograms.busy}
+                        wbActive={a.current}
+                        wbBusy={switchBusy}
+                        onSwitchWb={() => void setCurrent(a)}
+                        onRequest={(slot) => wbPrograms.request(a, slot)}
+                        onGuide={wbPrograms.guide}
+                      />
+                    ) : null}
                     <div className="plugin-foot">
                       <button type="button" className="btn sm" data-act={`open-account|${a.ref}`} onClick={() => store.set({ drawer: { type: "account", payload: a.ref } })}>账号详情</button>
                       {a.upstreamId ? (
                         <>
+                          {unifiedActions(a)}
                           <button
                             type="button"
                             className="btn sm ghost"
@@ -721,14 +1008,34 @@ export function AccountsPage() {
                             a.upstreamDisabled ? (
                               <button type="button" className="btn sm ghost" disabled data-act={`account-checkin|${a.ref}`}>已停用</button>
                             ) : (
-                              <button type="button" className="btn sm ghost" data-write="" data-act={`account-checkin|${a.ref}`} onClick={() => void checkinOne(a)}>签到</button>
+                              <button
+                                type="button"
+                                className={`btn sm ghost ${checkinBusy ? "is-busy" : ""}`}
+                                data-write=""
+                                data-act={`account-checkin|${a.ref}`}
+                                disabled={checkinBusy}
+                                aria-busy={checkinBusy || undefined}
+                                onClick={() => void checkinOne(a)}
+                              >
+                                {checkinBusy ? (<><span className="acct-spinner" aria-hidden="true" /> 签到中…</>) : "签到"}
+                              </button>
                             )
                           ) : (
                             <button type="button" className="btn sm ghost" disabled data-act={`account-checkin|${a.ref}`}>未开放</button>
                           )}
+                          <input
+                            type="checkbox"
+                            data-role="upstream-weight-check"
+                            aria-label={`选择 ${a.name} 批量设置权重`}
+                            checked={weightSelected.has(a.upstreamId ?? a.ref)}
+                            onChange={() => toggleWeightSelection(a.upstreamId ?? a.ref)}
+                            disabled={store.readonly}
+                          />
+                          <UpstreamWeightEditor account={a} readonly={store.readonly} onSaved={() => void reload()} />
                         </>
                       ) : (
                         <>
+                          {unifiedActions(a)}
                           {!isExternal ? (
                             <button
                               type="button"
@@ -744,17 +1051,37 @@ export function AccountsPage() {
                           {isExternal
                             ? <span className="chip outline">外部只读账号</span>
                             : a.current
-                              ? <span className="chip ok">本平台正在使用</span>
-                              : <button type="button" className="btn sm" data-write="" data-act={`account-use|${a.ref}`} onClick={() => void setCurrent(a)}>设为当前</button>}
+                              ? <span className="chip ok">使用中</span>
+                              : <button
+                                  type="button"
+                                  className={`btn sm ${switchBusy ? "is-busy" : ""}`}
+                                  data-write=""
+                                  data-act={`account-use|${a.ref}`}
+                                  disabled={switchBusy}
+                                  aria-busy={switchBusy || undefined}
+                                  onClick={() => void setCurrent(a)}
+                                >
+                                  {switchBusy ? (<><span className="acct-spinner" aria-hidden="true" /> 切换中…</>) : "设为当前"}
+                                </button>}
                           {relogin || (isExternal && a.tone !== "ok")
                             ? <button type="button" className="btn sm" data-write="" data-act={`account-relogin|${a.ref}`} onClick={() => openRelogin(a)}>重新登录</button>
                             : isExternal
                               ? <button type="button" className="btn sm ghost" data-act="nav|quota" onClick={() => navigate("/v4/quota")}>在额度页查看余额</button>
                               : checkinBlocked
-                                ? <button type="button" className="btn sm ghost" disabled data-act={`account-checkin|${a.ref}`}>平台未开放签到</button>
+                                ? <button type="button" className="btn sm ghost" disabled data-act={`account-checkin|${a.ref}`}>未开放签到</button>
                                 : a.checkedIn === true
                                   ? <button type="button" className="btn sm ghost" disabled data-act={`account-checkin|${a.ref}`}>今日已签到</button>
-                                  : <button type="button" className="btn sm ghost" data-write="" data-act={`account-checkin|${a.ref}`} onClick={() => void checkinOne(a)}>签到</button>}
+                                  : <button
+                                      type="button"
+                                      className={`btn sm ghost ${checkinBusy ? "is-busy" : ""}`}
+                                      data-write=""
+                                      data-act={`account-checkin|${a.ref}`}
+                                      disabled={checkinBusy}
+                                      aria-busy={checkinBusy || undefined}
+                                      onClick={() => void checkinOne(a)}
+                                    >
+                                      {checkinBusy ? (<><span className="acct-spinner" aria-hidden="true" /> 签到中…</>) : "签到"}
+                                    </button>}
                         </>
                       )}
                       <span className="anno" style={{ display: store.anno ? undefined : "none" }}>签到 / 风险 / 质量</span>
@@ -766,6 +1093,8 @@ export function AccountsPage() {
           </div>
         );
       })}
+        </>
+      )}
 
       {drawer?.type === "import" ? (
         <AccountImportDrawer onClose={() => setDrawer(null)} onChanged={() => void reload()} />
@@ -779,6 +1108,13 @@ export function AccountsPage() {
       {drawer?.type === "delete" ? (
         <AccountDeleteDrawer accounts={drawer.accounts} onClose={() => setDrawer(null)} onDeleted={() => void reload()} />
       ) : null}
+
+      {/* WorkBuddy 外部程序位的统一重启确认（IDE / VS Code 扩展 / JetBrains 插件需重启；CLI 会话会中断）。 */}
+      <WbProgramConfirmDrawer
+        pending={wbPrograms.pending}
+        onCancel={wbPrograms.cancel}
+        onConfirm={(restart) => void wbPrograms.confirm(restart)}
+      />
     </div>
   );
 }

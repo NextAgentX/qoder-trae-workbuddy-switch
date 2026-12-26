@@ -17,6 +17,7 @@ export * from "./api/gateway";
 export * from "./api/plugins";
 export * from "./api/policies";
 export * from "./api/providers";
+export * from "./api/local-import";
 export * from "./api/qoder";
 export * from "./api/sessions";
 export * from "./api/system";

@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import * as api from "@/lib/api";
 import { useT } from "@/lib/i18n";
@@ -55,6 +55,9 @@ export function PlatformDestinationTabs({
   const t = useT();
   const store = useV4Store(useShallow((s) => ({ set: s.set, v4Tabs: s.v4Tabs, anno: s.anno })));
   const enabled = useAgentPluginStore(useShallow((s) => s.enabled));
+  // 分区切换动画节拍：不重挂载 DOM（保留分区内草稿 / 滚动），仅递增 tick，
+  // 由 CSS 按奇偶交替 animation-name 重播入场动画。
+  const [enterTick, setEnterTick] = useState(0);
 
   // 动态派生：列出所有声明了该目的地功能集、且未被关闭的 Agent 插件；
   // 只有真正贡献了分区的插件才进入选择器（关闭插件开关即消失，不造假分区）。
@@ -90,7 +93,10 @@ export function PlatformDestinationTabs({
   const genericActive = generic.find((g) => `gen:${g.id}` === active) ?? generic[0];
 
   function select(key: string) {
+    // 重复点击当前已激活分区：不回写 store、不递增 tick、不重播入场动画。
+    if (active !== null && key === active) return;
     store.set({ v4Tabs: { ...store.v4Tabs, [dest]: key } });
+    setEnterTick((n) => n + 1);
   }
 
   const sectionItems = isGeneric
@@ -195,13 +201,24 @@ export function PlatformDestinationTabs({
       </div>
 
       {!isGeneric && activePlatform && activeSection ? (
-        <div data-role="platform-section" data-plugin={activePlatform.product} data-section={activeSection.id}>
+        <div
+          data-role="platform-section"
+          data-plugin={activePlatform.product}
+          data-section={activeSection.id}
+          data-enter={enterTick}
+          data-enter-parity={enterTick % 2 === 0 ? "even" : "odd"}
+        >
           {api.isDemoMode() ? (platformSectionNode(activePlatform.product, dest, activeSection.id) ?? <FallbackSection component={activeSection.component} />) : <RealPlatformSection product={activePlatform.product} dest={dest} sectionId={activeSection.id} />}
         </div>
       ) : null}
 
       {isGeneric && genericActive ? (
-        <div data-role="generic-section" data-section={genericActive.id}>
+        <div
+          data-role="generic-section"
+          data-section={genericActive.id}
+          data-enter={enterTick}
+          data-enter-parity={enterTick % 2 === 0 ? "even" : "odd"}
+        >
           {genericActive.node}
         </div>
       ) : null}

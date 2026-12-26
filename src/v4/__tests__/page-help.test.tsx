@@ -67,6 +67,24 @@ describe("PageHead（v7 模板）", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("v19：本页说明抽屉带 data-role / aria-modal，关闭后焦点还原到「?」按钮", () => {
+    render(
+      <V4DestContext.Provider value={"providers" as V4Dest}>
+        <PageHead title="供应商" subtitle="上游供给" />
+      </V4DestContext.Provider>,
+    );
+    const helpBtn = screen.getByRole("button", { name: "本页说明：供应商" });
+    helpBtn.focus();
+    fireEvent.click(helpBtn);
+    const dialog = screen.getByRole("dialog", { name: "本页说明 · 供应商" });
+    expect(dialog.getAttribute("data-role")).toBe("page-help-drawer");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("关闭本页说明");
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(helpBtn);
+  });
+
   it("显式传 help 时优先于当前 dest；不传 dest 也不传 help 时不出「?」", () => {
     render(<PageHead title="自定义" help={PAGE_HELP.settings} />);
     expect(screen.getByRole("button", { name: "本页说明：自定义" }).getAttribute("data-help")).toBe("settings");

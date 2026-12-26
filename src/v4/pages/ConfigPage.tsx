@@ -11,6 +11,7 @@
  * （verify-iteration-2026-12-v13.cjs 仍 88/88）。
  */
 import { RealConfigPage } from "../RealPages";
+import "./v4-owned-pages.css";
 
 export function ConfigPage() {
   return <RealConfigPage />;

@@ -542,6 +542,31 @@ export const zh = {
   "unifiedGateway.source.live": "实时",
   "unifiedGateway.source.cached": "已保存",
   "unifiedGateway.source.builtin": "内置",
+  /* P4 · 全供给源：命名空间展示 labelKey（外部平台 / 上游账本账号）。 */
+  "gateway.namespace.doubao": "豆包",
+  "gateway.namespace.loomy": "Loomy",
+  "gateway.namespace.raccoon": "商汤小浣熊",
+  "gateway.namespace.upstream.kimi": "Kimi Code",
+  "gateway.namespace.upstream.zcode": "ZCode",
+  "gateway.namespace.upstream.gemini": "Gemini CLI",
+  "gateway.namespace.upstream.copilot": "GitHub Copilot",
+  "gateway.namespace.upstream.pi": "Pi",
+  "gateway.namespace.upstream.mcode": "MiniMax Code",
+  /* P4 · 供给源四组分组标题（平台账号池 / 外部平台 / 上游账本账号 / 供应商）。 */
+  "unifiedGateway.sourceGroup.platform": "平台账号池",
+  "unifiedGateway.sourceGroup.external": "外部平台",
+  "unifiedGateway.sourceGroup.upstream": "上游账本账号",
+  "unifiedGateway.sourceGroup.provider": "供应商",
+  /* P4 · 供给源健康态：无凭据 / 需重新授权 / 命名空间冲突。 */
+  "unifiedGateway.health.noCredential": "无凭据",
+  "unifiedGateway.health.noCredentialHint": "该供给源还没有可用凭据 —— 去对应平台导入 / 登录一个账号。",
+  "unifiedGateway.health.needsReauth": "需重新授权",
+  "unifiedGateway.health.needsReauthHint": "凭据已失效或过期，需要重新授权后才能调用。",
+  "unifiedGateway.health.conflict": "命名空间冲突",
+  "unifiedGateway.health.conflictHint": "该命名空间与内置保留段冲突，需要更换 id。",
+  "unifiedGateway.source.providerReadOnlyHint": "供应商在「供应商」页启停与配置，这里只展示，不单独勾选。",
+  "unifiedGateway.provider.namespaceHint": "命名空间 {id}/…（模型 id 前缀）",
+  "unifiedGateway.provider.conflictWarn": "与内置命名空间冲突",
 
   // ---- C4 · 价格表（price-table 编辑对话框；单价单位：美元 / 百万 token）----
   "priceTable.title": "价格表",
@@ -775,6 +800,7 @@ export const zh = {
   "settings.notify.kind.ntfy": "ntfy",
   "settings.notify.event.scheduleResult": "定时任务结果",
   "settings.notify.event.credentialAlert": "凭据失效告警",
+  "settings.notify.event.quotaAlert": "额度告警",
   "settings.notify.event.test": "测试通知",
   "settings.notify.event.unknown": "其他事件",
 

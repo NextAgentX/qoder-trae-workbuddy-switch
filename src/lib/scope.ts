@@ -140,6 +140,80 @@ export interface ScopeParts {
   readonly region: Region;
 }
 
+/* ============================================================================
+ * 统一网关命名空间注册表（P4 · 全供给源接入）
+ *
+ * 口径对齐 `docs/specs/GATEWAY-ALL-SOURCES.md` §4.2 / §9.1：管理面把供给源分成
+ * 四组 —— 平台账号池（core 6 条）/ 外部平台（doubao / loomy / raccoon）/
+ * 上游账本账号（ready 6 条客户端 Agent）/ 供应商（用户自建，id 不与内置冲突）。
+ *
+ * ⚠️ 这里的「命名空间 id」与账号作用域不是一回事：外部平台在网关侧是裸 id
+ * （`doubao` / `loomy` / `raccoon`，没有账号作用域的 `-cn` 后缀）；上游账本
+ * 沿用客户端 Agent 作用域（`kimi-cn` 等）。上方 `Scope` / `SCOPES` 等既有
+ * 导出保持不变，本组常量与 helper 是纯增量，被别处依赖时向后兼容。
+ * ==========================================================================*/
+
+/** 外部平台网关命名空间（裸 id，顺序即展示顺序）。 */
+export const EXTERNAL_GATEWAY_NAMESPACES = ["doubao", "loomy", "raccoon"] as const;
+
+/** 上游账本 ready 命名空间（§4.2 六个已就绪客户端 Agent；planned 暂不在此列）。 */
+export const UPSTREAM_READY_NAMESPACES = [
+  "kimi-cn",
+  "zcode-cn",
+  "gemini-cn",
+  "copilot-cn",
+  "pi-cn",
+  "mcode-cn",
+] as const;
+
+/** 供给源四组（与后端 `sources[].kind` 字面量一致）。 */
+export type GatewayNamespaceKind = "platform" | "external" | "upstream" | "provider";
+
+const EXTERNAL_GATEWAY_SET: ReadonlySet<string> = new Set<string>(EXTERNAL_GATEWAY_NAMESPACES);
+const UPSTREAM_READY_SET: ReadonlySet<string> = new Set<string>(UPSTREAM_READY_NAMESPACES);
+
+/**
+ * 把任意命名空间 id 归入四组之一；内置三组都不命中时归为 `provider`。
+ * 未知 id 一律回落 `provider`，不抛错。
+ */
+export function gatewayNamespaceKind(id: string): GatewayNamespaceKind {
+  if (CORE_SCOPES.includes(id as (typeof CORE_SCOPES)[number])) return "platform";
+  if (EXTERNAL_GATEWAY_SET.has(id)) return "external";
+  if (UPSTREAM_READY_SET.has(id)) return "upstream";
+  return "provider";
+}
+
+/**
+ * 命名空间展示用 labelKey（与后端 `sources[].labelKey` 同口径）。
+ * 外部平台：`gateway.namespace.<id>`；上游账本：`gateway.namespace.upstream.<agentId>`；
+ * 其余（平台 core / 供应商）没有固定 labelKey，返回 `null` 由调用方回落本地元数据。
+ */
+export function gatewayNamespaceLabelKey(id: string): string | null {
+  if (EXTERNAL_GATEWAY_SET.has(id)) return `gateway.namespace.${id}`;
+  if (UPSTREAM_READY_SET.has(id)) {
+    const meta = CLIENT_AGENT_SCOPE_META[id as (typeof CLIENT_AGENT_SCOPES)[number]];
+    if (meta) return `gateway.namespace.upstream.${meta.agentId}`;
+  }
+  return null;
+}
+
+/** 内置保留命名空间：供应商 id 与之冲突时不可注册（§4.2 / §5.5）。 */
+export const RESERVED_GATEWAY_NAMESPACE_IDS: readonly string[] = [
+  ...CORE_SCOPES,
+  ...EXTERNAL_SCOPES,
+  ...CLIENT_AGENT_SCOPES,
+  ...EXTERNAL_GATEWAY_NAMESPACES,
+  "v1", "api", "group", "auto",
+] as const;
+
+const RESERVED_SET: ReadonlySet<string> = new Set<string>(RESERVED_GATEWAY_NAMESPACE_IDS);
+
+/** id 是否与内置保留命名空间冲突（大小写不敏感，去首尾空白）。 */
+export function isReservedGatewayNamespace(id: string): boolean {
+  const normalized = String(id ?? "").trim().toLowerCase();
+  return normalized.length > 0 && RESERVED_SET.has(normalized);
+}
+
 /**
  * 解析作用域字符串 —— **fail-closed**（§2.5）。
  *

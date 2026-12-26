@@ -1,7 +1,7 @@
 // 物理拆分（B6）：client.ts 的共享类型集中到此；仅搬移，不改定义。
 import type { SessionGroupClient, WbVariant, QuotaMode, QuotaUnit, QuotaPeriod, ScopeMode } from "../../types";
 
-export type Route = { method: "GET" | "POST"; path: string };
+export type Route = { method: "GET" | "POST" | "DELETE"; path: string };
 
 export type SessionGroupsInput = Record<string, unknown>;
 
@@ -62,8 +62,33 @@ export interface KeyPolicy {
   scopeAccounts: string[];
   /** 允许访问的**分组** id（与 `scopeAccounts` 取并集）—— 组内换号时策略不用改。 */
   scopeGroups: string[];
+  /** 日 / 月美元预算、并发与 P5 多窗口 / 账号窗口预算（旧后端可缺省）。 */
+  budgetUsdDaily?: number | null;
+  budgetUsdMonthly?: number | null;
+  concurrency?: number | null;
+  budgetWindows?: BudgetWindowLimit[];
 }
 
+
+/** P5 多窗口 / 账号窗口预算（对齐后端口径；account 非空 = 只统计该账号）。
+ * 窗口：day / week / month / total；指标：usd / tokens / requests / cacheReads。 */
+export interface BudgetWindowLimit {
+  window: "day" | "week" | "month" | "total";
+  metric: "usd" | "tokens" | "requests" | "cacheReads";
+  amount: number;
+  account?: string | null;
+}
+
+/** 预算窗口水位（snapshot.windows）。 */
+export interface BudgetWindowUsage {
+  window: BudgetWindowLimit["window"];
+  metric: BudgetWindowLimit["metric"];
+  account?: string | null;
+  limit: number;
+  used: number;
+  remaining: number;
+  usedPct: number;
+}
 
 /** C4 · 按 Key 的预算水位（日 / 月花费、剩余、上限、在途）。 */
 export interface KeyBudgetSnapshot {
@@ -74,6 +99,11 @@ export interface KeyBudgetSnapshot {
   dailyLimit: number | null;
   monthlyLimit: number | null;
   inFlight: number;
+  /** P5：日 / 月已用百分比（0..=100；未配置对应预算为 null）。 */
+  dailyUsedPct?: number | null;
+  monthlyUsedPct?: number | null;
+  /** P5 多窗口 / 账号窗口水位。 */
+  windows?: BudgetWindowUsage[];
 }
 
 

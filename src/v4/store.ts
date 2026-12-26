@@ -18,11 +18,11 @@ export type { V4Dest } from "./route-registry";
 export type V4PlatformKey = "all" | "workbuddy" | "trae" | "qoder" | "external";
 
 export const PLATFORM_FILTERS: Record<V4PlatformKey, { label: string }> = {
-  all: { label: "全部平台" },
+  all: { label: "全部 Agent" },
   workbuddy: { label: "WorkBuddy" },
   trae: { label: "Trae" },
   qoder: { label: "Qoder" },
-  external: { label: "外部平台" },
+  external: { label: "外部 Agent" },
 };
 
 // A2-24 / A1-16：NAV / ALL_DESTS / DEST_LABEL 已迁至 ./route-registry 单表；
@@ -57,9 +57,9 @@ export function scopeLabelOf(scope: string): string {
     "trae-global": "Trae · 国际版",
     "qoder-cn": "Qoder · 国内版",
     "qoder-global": "Qoder · 国际版",
-    "doubao-cn": "豆包 · 外部平台",
-    "loomy-cn": "Loomy · 外部平台",
-    "raccoon-cn": "Raccoon · 外部平台",
+    "doubao-cn": "豆包 · 外部 Agent",
+    "loomy-cn": "Loomy · 外部 Agent",
+    "raccoon-cn": "Raccoon · 外部 Agent",
   };
   return map[scope] ?? scope;
 }
@@ -161,6 +161,8 @@ interface V4State {
   companion: boolean;
   drawer: V4Drawer | null;
   paletteOpen: boolean;
+  /** v19：命令面板触发的跨页瞬态动作（如「添加供应商…」→ providers 页消费后打开添加抽屉并清空）；不持久化。 */
+  pendingAction: "provider-add" | null;
   showDesignNotes: boolean;
   activeProject: string | null;
 
@@ -327,6 +329,7 @@ export const useV4Store = create<V4State>()(
       companion: false,
       drawer: null,
       paletteOpen: false,
+      pendingAction: null,
       showDesignNotes: true,
       activeProject: "workbuddy-switch",
       accountPlatform: "all",
@@ -377,7 +380,7 @@ export const useV4Store = create<V4State>()(
         { name: "playwright", transport: "http", target: "http://127.0.0.1:8931/mcp", status: "not-wired", clients: [], desc: "浏览器自动化" },
       ],
       prompts: [
-        { id: "code-review-style", name: "代码评审风格", target: "CLAUDE.md", installed: true, origin: "平台 / 区域 · WorkBuddy 国内版", desc: "先给结论，再列证据与文件路径" },
+        { id: "code-review-style", name: "代码评审风格", target: "CLAUDE.md", installed: true, origin: "Agent / 区域 · WorkBuddy 国内版", desc: "先给结论，再列证据与文件路径" },
         { id: "commit-convention", name: "提交信息规范", target: "AGENTS.md", installed: true, origin: "内置", desc: "Conventional Commits，正文中文" },
         { id: "agents-fragment", name: "AGENTS 片段", target: "AGENTS.md", installed: true, origin: "项目 workbuddy-switch", desc: "项目约定与常用命令" },
       ],

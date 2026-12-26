@@ -82,38 +82,41 @@ describe("WindowControls 自定义窗口按钮", () => {
   });
 });
 
-describe("TopbarDrag 拖动区", () => {
+describe("TopbarDrag 顶栏拖拽层", () => {
   it("非桌面环境不挂 data-tauri-drag-region", () => {
     clearEnv();
     const { container } = render(
-      <TopbarDrag>
+      <TopbarDrag className="topbar" data-testid="topbar">
         <span>x</span>
       </TopbarDrag>,
     );
-    expect(
-      container.querySelector(".topbar-drag")?.hasAttribute("data-tauri-drag-region"),
-    ).toBe(false);
+    const header = container.querySelector("header.topbar");
+    expect(header).not.toBeNull();
+    expect(header?.hasAttribute("data-tauri-drag-region")).toBe(false);
   });
 
-  it("Tauri Windows 挂 data-tauri-drag-region=\"deep\"，不注册双击兜底", async () => {
+  it("Tauri Windows 整条顶栏挂 data-tauri-drag-region=\"deep\"，不注册双击兜底", async () => {
     setTauriWindows("Windows NT 10.0");
     const { container } = render(
-      <TopbarDrag>
-        <span>x</span>
+      <TopbarDrag className="topbar" data-testid="topbar">
+        <button type="button">按钮</button>
+        <div className="grow" />
       </TopbarDrag>,
     );
+    const header = container.querySelector("header.topbar");
 
     await waitFor(() =>
-      expect(
-        container
-          .querySelector(".topbar-drag")
-          ?.getAttribute("data-tauri-drag-region"),
-      ).toBe("deep"),
+      expect(header?.getAttribute("data-tauri-drag-region")).toBe("deep"),
     );
+
+    // 拖动属性挂在整条顶栏（header）上，而不是只挂在品牌分组上——
+    // 顶栏空白处 / .grow 等非可点击区域同样可拖（deep 模式由注入脚本跳过可点击元素）。
+    expect(container.querySelector("button")?.hasAttribute("data-tauri-drag-region")).toBe(false);
+    expect(container.querySelector(".grow")?.hasAttribute("data-tauri-drag-region")).toBe(false);
 
     // 双击最大化由 Tauri 注入脚本（internal_toggle_maximize）处理，
     // React 侧不得再挂 onDoubleClick 兜底，避免双 toggle。
-    fireEvent.doubleClick(container.querySelector(".topbar-drag")!);
+    fireEvent.doubleClick(header!);
     expect(winMock.toggleMaximize).not.toHaveBeenCalled();
   });
 });

@@ -3,7 +3,11 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import * as api from "@/lib/api";
+import { useT } from "@/lib/i18n";
 import { traeVariantOf } from "@/pages/aggregate-accounts-page-helpers";
+import {
+  SOURCE_GROUP_ORDER, sourceGroupLabelKey, sourceKindOf, sourceLabel, type SourceKind,
+} from "./features/gateway/gateway-source-model";
 import { V4Drawer, Chip, KV } from "./ui";
 import {
   PLATFORM_FILTERS,
@@ -20,6 +24,7 @@ import {
 } from "./V4ExtraDrawers";
 
 import { AddAccountDrawer } from "./features/accounts/AddAccountDrawer";
+import { WbProgramSection } from "./features/accounts/wb-program-switch";
 
 const REAL_SCOPES = [
   "wb-cn", "wb-global", "trae-cn", "trae-global", "qoder-cn", "qoder-global",
@@ -63,7 +68,7 @@ function BatchCheckinDrawer({ accounts, onClose, reload }: { accounts: V4Account
             const id = account.rawId ?? (account.ref.includes(":") ? account.ref.slice(account.ref.indexOf(":") + 1) : account.ref);
             try {
               const result = await api.checkin(id, scope.endsWith("global") ? "global" : "cn");
-              if (result?.unsupported) errors.push(`${scope}: ${result.error ?? "平台未开放签到"}`);
+              if (result?.unsupported) errors.push(`${scope}: ${result.error ?? "未开放签到"}`);
               else if (result?.error) errors.push(`${scope}: ${result.error}`);
               else checked.add(account.ref);
             } catch (e) { errors.push(`${scope}: ${api.asError(e)}`); }
@@ -112,7 +117,7 @@ function BatchCheckinDrawer({ accounts, onClose, reload }: { accounts: V4Account
       data-role="batch-checkin"
       footer={<><button type="button" className="btn" data-act="close-drawer" onClick={onClose}>取消</button><button type="button" className="btn primary" data-write="" data-act="checkin-batch-confirm" data-testid="batch-checkin-confirm" disabled={busy || total === 0} onClick={() => void run()}>{busy ? "执行中…" : `确认批量签到（${total} 个账号）`}</button></>}
     >
-      <div className="notice warn">这是跨作用域批量写操作：将按账号所属的平台 / 区域分别提交，不会改变其他配置或当前账号。请确认以下影响范围（当前账号页筛选：<b>{PLATFORM_FILTERS[activePlatform].label}</b>）。</div>
+      <div className="notice warn">这是跨作用域批量写操作：将按账号所属的 Agent / 区域分别提交，不会改变其他配置或当前账号。请确认以下影响范围（当前账号页筛选：<b>{PLATFORM_FILTERS[activePlatform].label}</b>）。</div>
       <div style={{ marginTop: 10 }}>
         {scopes.map((s) => {
           const list = visible.filter((a) => a.scope === s);
@@ -122,8 +127,8 @@ function BatchCheckinDrawer({ accounts, onClose, reload }: { accounts: V4Account
       </div>
       <div className="notice" style={{ marginTop: 10 }}>
         {total
-          ? <>冷却中、需重新登录的账号将跳过；外部平台不参与批量签到；将对 <b>{total}</b> 个账号分别发起所属平台的签到，积分以签到后平台返回为准，并分别写入对应作用域的审计。</>
-          : "当前筛选范围内没有可签到的账号（外部平台账号不支持批量签到）。"}
+          ? <>冷却中、需重新登录的账号将跳过；外部 Agent 不参与批量签到；将对 <b>{total}</b> 个账号分别发起所属 Agent 的签到，积分以签到后返回为准，并分别写入对应作用域的审计。</>
+          : "当前筛选范围内没有可签到的账号（外部 Agent 账号不支持批量签到）。"}
       </div>
     </V4Drawer>
   );
@@ -134,14 +139,20 @@ function listChecked(set: Set<string>, scope: string): string[] {
 }
 
 function KeyNewDrawer({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const store = useV4Store(useShallow((s) => ({ addAudit: s.addAudit, localKeys: s.localKeys, set: s.set })));
   const demo = api.isDemoMode();
   const [name, setName] = useState("");
   const [scope, setScope] = useState("");
   const [nsOptions, setNsOptions] = useState<string[]>([]);
+  const [nsGrouped, setNsGrouped] = useState<Record<SourceKind, Array<{ id: string; labelKey?: string | null }>>>({
+    platform: [], external: [], upstream: [], provider: [],
+  });
   const [nsSel, setNsSel] = useState<string[]>([]);
   const [budget, setBudget] = useState("");
   const [conc, setConc] = useState("4");
+  const [modelPatternsText, setModelPatternsText] = useState("");
+  const [aliasesText, setAliasesText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
@@ -152,7 +163,19 @@ function KeyNewDrawer({ onClose }: { onClose: () => void }) {
     api.getUnifiedGatewayConfig().then((snap) => {
       if (cancelled) return;
       const avail = snap.allNamespaces.filter((ns) => (snap.namespaceAccounts[ns] ?? 0) > 0 || snap.config.namespaces.includes(ns));
+      const availSet = new Set(avail);
+      const grouped: Record<SourceKind, Array<{ id: string; labelKey?: string | null }>> = {
+        platform: [], external: [], upstream: [], provider: [],
+      };
+      if (snap.sources?.length) {
+        for (const source of snap.sources) {
+          if (availSet.has(source.id)) grouped[sourceKindOf(source.id)].push({ id: source.id, labelKey: source.labelKey });
+        }
+      } else {
+        for (const id of avail) grouped[sourceKindOf(id)].push({ id });
+      }
       setNsOptions(avail);
+      setNsGrouped(grouped);
       setNsSel(snap.config.namespaces.filter((ns) => avail.includes(ns)).slice(0, 1));
     }).catch((e) => { if (!cancelled) setError(api.asError(e)); });
     return () => { cancelled = true; };
@@ -167,7 +190,7 @@ function KeyNewDrawer({ onClose }: { onClose: () => void }) {
     const keyName = name.trim();
     if (!keyName) { setError("请填写 Key 名称"); toast("请填写 Key 名称"); return; }
     if (demo) {
-      if (!scope) { setError("请选择授权作用域（平台 · 区域）"); toast("请选择授权作用域（平台 · 区域）"); return; }
+      if (!scope) { setError("请选择授权作用域（Agent · 区域）"); toast("请选择授权作用域（Agent · 区域）"); return; }
       const token = `bs_live_${Math.random().toString(16).slice(2, 14)}`;
       store.set({
         localKeys: [...store.localKeys, {
@@ -185,7 +208,16 @@ function KeyNewDrawer({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError("");
     try {
-      const res = await api.createUnifiedApiKey(keyName, nsSel, null);
+      const modelPatterns = modelPatternsText.split("\n").map((line) => line.trim()).filter(Boolean);
+      const aliases: Record<string, string> = {};
+      for (const raw of aliasesText.split("\n")) {
+        const line = raw.trim();
+        if (!line) continue;
+        const eq = line.indexOf("=");
+        if (eq <= 0) throw new Error(`别名行格式应为 别名=目标：${line}`);
+        aliases[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+      }
+      const res = await api.createUnifiedApiKey(keyName, nsSel, null, null, null, null, [], modelPatterns, aliases);
       if (!res.ok) throw new Error(res.error ?? "创建失败");
       const token = res.key ?? res.record?.plaintext ?? "";
       store.addAudit("密钥", `新建统一网关 Key ${keyName}（${nsSel.join("、")}）`, "成功");
@@ -232,11 +264,22 @@ function KeyNewDrawer({ onClose }: { onClose: () => void }) {
         {demo ? (
           <div className="tiny">演示模式：使用下方作用域选择</div>
         ) : nsOptions.length ? (
-          <div className="chips" data-role="key-ns-select">
-            {nsOptions.map((ns) => {
-              const on = nsSel.includes(ns);
+          <div data-role="key-ns-select">
+            {SOURCE_GROUP_ORDER.map((kind) => {
+              const list = nsGrouped[kind];
+              if (list.length === 0) return null;
               return (
-                <button type="button" key={ns} className={`chip ${on ? "ok" : "outline"}`} data-act={`key-ns|${ns}`} onClick={() => toggleNs(ns)}>{on ? "✓ " : ""}{ns}</button>
+                <div key={kind} style={{ margin: "6px 0" }}>
+                  <div className="tiny" style={{ marginBottom: 4 }}>{t(sourceGroupLabelKey(kind))} · {list.length}</div>
+                  <div className="chips">
+                    {list.map((entry) => {
+                      const on = nsSel.includes(entry.id);
+                      return (
+                        <button type="button" key={entry.id} className={`chip ${on ? "ok" : "outline"}`} data-act={`key-ns|${entry.id}`} onClick={() => toggleNs(entry.id)}>{on ? "✓ " : ""}{sourceLabel(entry, t)}</button>
+                      );
+                    })}
+                  </div>
+                </div>
               );
             })}
           </div>
@@ -247,11 +290,13 @@ function KeyNewDrawer({ onClose }: { onClose: () => void }) {
       {demo ? (
         <label className="field"><span>授权作用域（演示）</span>
           <select id="key-scope" data-testid="key-scope" data-role="key-scope-select" value={scope} onChange={(e) => { setScope(e.target.value); setError(""); }}>
-            <option value="">请选择平台 · 区域…</option>
+            <option value="">请选择 Agent · 区域…</option>
             {REAL_SCOPES.map((s) => <option key={s} value={s}>{scopeLabelOf(s)}（{s}）</option>)}
           </select>
         </label>
       ) : null}
+      <label className="field"><span>模型授权模式 modelPatterns（可选，每行一条；支持 * 通配与 re:正则）</span><textarea id="key-model-patterns" rows={2} className="mono" placeholder={'prov-a/gpt-4o\nprov-b/re:^claude-.*\n*'} value={modelPatternsText} onChange={(e) => setModelPatternsText(e.target.value)} /></label>
+      <label className="field"><span>模型别名 aliases（可选，每行 别名=目标）</span><textarea id="key-aliases" rows={2} className="mono" placeholder="fast=prov-a/gpt-4o" value={aliasesText} onChange={(e) => setAliasesText(e.target.value)} /></label>
       <label className="field"><span>月度预算（可选，仅记录展示）</span><input id="key-budget" placeholder="$20 / 月" value={budget} onChange={(e) => setBudget(e.target.value)} /></label>
       <label className="field"><span>最大并发（仅记录展示）</span><input id="key-conc" value={conc} inputMode="numeric" onChange={(e) => setConc(e.target.value)} /></label>
       <div className="notice">新 Key 只会授权所选命名空间；创建调用统一网关真实接口。创建后只在本次显示完整 token，请立即保存。</div>
@@ -396,13 +441,13 @@ export function V4Drawers({ accounts, navigate, reload }: { accounts: V4Account[
           {account ? (
             <>
               <KV k="账号">{account.name}</KV>
-              <KV k="平台 · 区域">{scopeLabelOf(account.scope)}</KV>
+              <KV k="Agent · 区域">{scopeLabelOf(account.scope)}</KV>
               <KV k="状态"><Chip tone={account.tone}>{account.state}</Chip>{account.needsRelogin ? <Chip tone="bad">需重新登录</Chip> : null}{account.cooling ? <Chip tone="warn">冷却中</Chip> : null}</KV>
               <KV k="可用额度">{account.credits}</KV>
-              <KV k="当前账号">{account.external ? "外部平台无当前账号概念" : account.current ? "本平台当前账号" : "非当前"}</KV>
+              <KV k="当前账号">{account.external ? "外部 Agent 无当前账号概念" : account.current ? "该 Agent 当前账号" : "非当前"}</KV>
               {account.groupName ? <KV k="分组 / 企业">{account.groupName}</KV> : null}
               {!account.external ? (
-                <KV k="今日签到">{account.checkedIn === true ? "已签到" : account.checkedIn === false ? "未签到" : account.checkinDetail?.unsupported || (account.platform === "qoder" && account.checkinDetail?.active === false) ? "平台未开放" : "—"}
+                <KV k="今日签到">{account.checkedIn === true ? "已签到" : account.checkedIn === false ? "未签到" : account.checkinDetail?.unsupported || (account.platform === "qoder" && account.checkinDetail?.active === false) ? "未开放" : "—"}
                   {account.checkinDetail?.todayCredit != null ? <span className="tiny"> · 今日 +{account.checkinDetail.todayCredit}</span> : null}
                   {account.checkinDetail?.streakDays != null ? <span className="tiny"> · 连续 {account.checkinDetail.streakDays} 天</span> : null}
                 </KV>
@@ -423,6 +468,10 @@ export function V4Drawers({ accounts, navigate, reload }: { accounts: V4Account[
               {account.creditUpdatedAt ? <KV k="积分更新时间">{new Date(account.creditUpdatedAt).toLocaleString("zh-CN")}</KV> : null}
               <KV k="说明">{account.note || account.subtitle || "—"}</KV>
               {account.risk ? <KV k="风险提示">{account.risk === "高" ? "凭据失效 / 需重新登录" : account.risk === "中" ? "冷却或临期，需关注" : "低"}</KV> : null}
+              {/* 旧版详情抽屉的「切换到此账号」程序位（WB / IDE / CLI / VSC / JB）——仅 WorkBuddy 账号。 */}
+              {account.platform === "workbuddy" && !account.external ? (
+                <WbProgramSection account={account} onSwitched={() => { void reload?.(); }} />
+              ) : null}
               <div className="drawer-note">状态变更与写操作（切换、签到、重新登录）均作用于该账号所属作用域：{scopeLabelOf(account.scope)}。</div>
               <button type="button" className="btn" onClick={() => { navigate("accounts"); close(); }}>到账号页查看</button>
             </>
@@ -436,13 +485,13 @@ export function V4Drawers({ accounts, navigate, reload }: { accounts: V4Account[
         <V4Drawer title={`请求追踪 · ${drawer.payload}`} onClose={close} data-role="trace-drawer">
           {log ? (
             <>
-              <KV k="平台 / 区域"><Chip outline>{scopeLabelOf(log.scope)}</Chip></KV>
+              <KV k="Agent / 区域"><Chip outline>{scopeLabelOf(log.scope)}</Chip></KV>
               <KV k="模型" mono>{log.model}</KV>
               <KV k="账号">{log.account}</KV>
               <KV k="命中规则">{log.rule}</KV>
               <KV k="结果">{log.result} · {log.latency}</KV>
               <KV k="隐私遮罩">{log.masked} 处</KV>
-              <div className="drawer-note">该请求的授权作用域是 {scopeLabelOf(log.scope)}。平台 / 区域在请求进入时即固定，路由与换号不会跨作用域。</div>
+              <div className="drawer-note">该请求的授权作用域是 {scopeLabelOf(log.scope)}。Agent / 区域在请求进入时即固定，路由与换号不会跨作用域。</div>
             </>
           ) : <div className="notice">未找到请求记录。</div>}
         </V4Drawer>
@@ -466,7 +515,7 @@ export function V4Drawers({ accounts, navigate, reload }: { accounts: V4Account[
             <>
               <KV k="会话">{title || "未命名会话"}</KV>
               <KV k="会话 ID" mono>{sessionId}</KV>
-              <KV k="平台 · 区域">{scope ? scopeLabelOf(scope) : "—"}</KV>
+              <KV k="Agent · 区域">{scope ? scopeLabelOf(scope) : "—"}</KV>
               <KV k="该作用域当前账号">{current ? current.name : "未返回当前账号"}</KV>
               <KV k="作用域账号数">{scopeAccounts.length}</KV>
               <div className="drawer-note">这里只展示会话在当前作用域内的账号归属与索引信息；会话索引不含缓存命中 / 轮次字段，因此不预测换号对缓存的影响，也不会修改账号凭据。</div>
@@ -497,7 +546,7 @@ export function V4Drawers({ accounts, navigate, reload }: { accounts: V4Account[
       );
     }
     case "help":
-      return <V4Drawer title="帮助" onClose={close}><div className="drawer-note">v4 采用页内聚合与页内平台筛选；如需边界说明请打开「边界说明 · 平台 / 配置 / 扩展」。</div></V4Drawer>;
+      return <V4Drawer title="帮助" onClose={close}><div className="drawer-note">v4 采用页内聚合与页内 Agent 筛选；如需边界说明请打开「边界说明 · Agent / 配置 / 扩展」。</div></V4Drawer>;
     default:
       return null;
   }

@@ -20,6 +20,7 @@ import {
 import { variantArgs } from "./client/trae";
 import type {
   CheckinStatusEntry,
+  BudgetWindowLimit,
   GatewayPoolExclusionItem,
   KeyBudgetSnapshot,
   KeyPolicy,
@@ -83,6 +84,8 @@ const DEMO_READ_COMMANDS = new Set([
   "get_status", "get_accounts",
   // P5 T03 · 参数化只读命令（前端改调它，故演示模式必须有对应数据）。
   "accounts_list",
+  // 授权中心 P0 · 跨 Agent 账号族只读两条：总览 + 删除影响预览（preview 零副作用）。
+  "accounts_overview", "accounts_remove_preview",
   // 账号缓存扫描（accounts.ts 的 cache_scan）：只读，demo 返回虚构扫描结果。
   "cache_scan",
   "credits",
@@ -203,13 +206,18 @@ const DEMO_READ_COMMANDS = new Set([
   //    例外：agent_sessions_delete 已在 screenshot-demo 提供内存态删除 case（见 agent_sessions_delete），
   //    与 account_delete 同属「demo 可响应的模拟写命令」，故登记在本集合。
   "usage_stats_overview", "usage_stats_logs", "usage_stats_pricing",
+  // v18 D2：单条请求明细（只读；demo 命中夹具记录或诚实 found:false）。
+  "usage_stats_request_detail",
   // A3/A4：本月耗尽预测 / 质量账本（只读；demo 返回确定性空/样例快照）。
   "get_quota_forecast", "get_quality_ledger",
   // A2 独立端口：status 只读；restart 为 demo 内存态模拟动作（同 account_delete 先例，
   // 登记在 DEMO_READ 以通过 6b「每个 demo case 必属白名单」），不触真实进程。
   "dedicated_port_status", "dedicated_port_restart",
   "agent_sessions_list", "agent_sessions_messages", "agent_sessions_delete",
+  "agent_sessions_search_content",
   "gateway_providers_list",
+  // P6 · 供应商导入预览：只读（cc-switch / claude-code / codex / alma / clipboard / link 单源快照）。
+  "providers_import_preview",
   "agent_bindings_list",
   // 二.14/第四轮 Config 页 MCP 中心 + 客户端接入：只读四件（get_mcp_servers / status / plan / test）。
   // agent_wiring_apply / agent_wiring_restore 是 demo 内存态模拟写（同 account_delete 先例，
@@ -277,6 +285,12 @@ export const DEMO_SIMULATED_WRITE_COMMANDS = new Set([
   // demo 下由 screenshot-demo.ts 的 demoApplyMcpSync 内存态承接（写入目标视图 + 持久化 demo store），
   // 非只读；真实模式仍走 invoke/httpCall 的 POST /api/mcp/apply。
   "apply_mcp_sync",
+  // P6 · 供应商导入应用：demo 下由 src/lib/demo/providers-import.ts 内存态承接（不写真实台账 / 授权账号）。
+  "providers_import_apply",
+  // 授权中心 P0 · 跨 Agent 账号族模拟写：登录流 / 采集 / 设默认 / 切应用 / 重登 / 删除 / 限额刷新 / 终端。
+  "accounts_login_start", "accounts_login_poll", "accounts_login_submit", "accounts_login_cancel",
+  "accounts_collect", "accounts_set_default", "accounts_switch_app", "accounts_relogin",
+  "accounts_remove", "accounts_quota_refresh", "accounts_open_terminal",
   // v18 · 配置与接入三中心（cc-switch MCP / Skills / 插件移植）：写 / 动作命令，demo 由
   // src/lib/demo/center.ts 的会话内内存态承接（不触真实文件 / CLI / 网络）。
   "mcp_center_save", "mcp_center_delete", "mcp_center_toggle_app", "mcp_center_import",
@@ -291,6 +305,10 @@ export const DEMO_SIMULATED_WRITE_COMMANDS = new Set([
   "agent_plugins_install", "agent_plugins_uninstall", "agent_plugins_set_enabled",
   "agent_plugins_update", "agent_plugins_add_marketplace", "agent_plugins_remove_marketplace",
   "agent_plugins_refresh_marketplaces",
+  // 波次八 P5 B7：供应商额度 / 余额 / 预算 / 告警 / 签到 / 预热（探测 / 写回 / 状态落盘类动作，demo 走
+  // src/lib/demo/quota.ts 的会话内夹具；真实模式仍走 invoke / server 路由）。
+  "providers_balance_probe", "providers_usage_probe", "providers_budget_status",
+  "providers_models_refresh", "providers_checkin", "providers_warmup_now",
 ]);
 
 /**
@@ -353,6 +371,20 @@ const ROUTES: Record<string, Route> = {
   // 粘贴授权凭据（issue #62，无客户端部署）：只接 WorkBuddy —— 另两家各有专用入口
   // （Qoder 粘贴 PAT、Trae 粘贴 JWT）。凭据落库走与 `accounts_import_local` 同一条链。
   accounts_paste_credential: { method: "POST", path: "/api/accounts/paste-credential" },
+  // 授权中心 P0 · 跨 Agent 账号族 13 条（前端包装层见 api/upstream-accounts.ts）。
+  accounts_overview: { method: "POST", path: "/api/accounts/overview" },
+  accounts_login_start: { method: "POST", path: "/api/upstream/accounts/login/start" },
+  accounts_login_poll: { method: "POST", path: "/api/upstream/accounts/login/poll" },
+  accounts_login_submit: { method: "POST", path: "/api/upstream/accounts/login/submit" },
+  accounts_login_cancel: { method: "POST", path: "/api/upstream/accounts/login/cancel" },
+  accounts_collect: { method: "POST", path: "/api/upstream/accounts/collect" },
+  accounts_set_default: { method: "POST", path: "/api/upstream/accounts/set-default" },
+  accounts_switch_app: { method: "POST", path: "/api/upstream/accounts/switch-app" },
+  accounts_relogin: { method: "POST", path: "/api/upstream/accounts/relogin" },
+  accounts_remove_preview: { method: "POST", path: "/api/upstream/accounts/remove/preview" },
+  accounts_remove: { method: "POST", path: "/api/upstream/accounts/remove" },
+  accounts_quota_refresh: { method: "POST", path: "/api/upstream/accounts/quota/refresh" },
+  accounts_open_terminal: { method: "POST", path: "/api/upstream/accounts/terminal" },
   // 打开客户端数据目录（只读路径）：`scope` 决定平台与区域；旧路由 `open_workbuddy_data_dir`
   // / `open_trae_data_dir` 保留为别名（见 ALIASES）。
   open_data_dir: { method: "POST", path: "/api/data-dir/open" },
@@ -612,6 +644,7 @@ const ROUTES: Record<string, Route> = {
   unified_gateway_pool_overview: { method: "GET", path: "/api/unified-gateway/pool-overview" },
   // 统一网关请求日志：WB/Trae/Qoder 三产品日志环聚合只读投影（唯一构造点在 gateway crate）。
   get_unified_gateway_logs: { method: "GET", path: "/api/unified-gateway/logs" },
+  clear_unified_gateway_rests: { method: "POST", path: "/api/unified-gateway/rests/clear" },
   save_unified_gateway_config: { method: "POST", path: "/api/unified-gateway/config" },
   list_unified_api_keys: { method: "GET", path: "/api/unified-gateway/keys" },
   create_unified_api_key: { method: "POST", path: "/api/unified-gateway/keys" },
@@ -668,11 +701,31 @@ const ROUTES: Record<string, Route> = {
   upstream_account_list: { method: "POST", path: "/api/upstream/accounts/list" },
   upstream_account_delete: { method: "POST", path: "/api/upstream/accounts/delete" },
   upstream_account_set_disabled: { method: "POST", path: "/api/upstream/accounts/set-disabled" },
+  upstream_account_update_weight: { method: "POST", path: "/api/upstream/accounts/update-weight" },
+  upstream_accounts_update_weights: { method: "POST", path: "/api/upstream/accounts/update-weights" },
   upstream_checkin: { method: "POST", path: "/api/upstream/checkin" },
   upstream_gateway_status: { method: "POST", path: "/api/upstream/gateway/status" },
   // v15 R3：Copilot 设备码登录（发起 / 轮询换令牌）。
   upstream_device_start: { method: "POST", path: "/api/upstream/device/start" },
   upstream_device_poll: { method: "POST", path: "/api/upstream/device/poll" },
+  // Observer 外部配置（observers.json）：GET 读取 / POST 保存并 reload。
+  get_external_observers: { method: "GET", path: "/api/external-observers" },
+  save_external_observers: { method: "POST", path: "/api/external-observers" },
+  // 自定义路由策略（custom_routings）：GET 清单 / POST 注册 / DELETE 删除。
+  // DELETE 路径参数 `:name` 由 httpCall 按 args.name 占位替换（见 resolveRoutePath）。
+  list_routing_strategies: { method: "GET", path: "/api/routing/strategies" },
+  register_routing_strategy: { method: "POST", path: "/api/routing/strategies" },
+  delete_routing_strategy: { method: "DELETE", path: "/api/routing/strategies/:name" },
+  // R6-4：本机 CLI 配置 opt-in 预览 / 导入（只读、脱敏、失败降级）。
+  preview_local_cli_providers: { method: "GET", path: "/api/providers/local-cli/preview" },
+  import_local_cli_providers: { method: "POST", path: "/api/providers/local-cli/import" },
+  // R8 · 本机 CLI 配置后台自动同步：读状态 / 保存开关 / 显式立即执行一次。
+  get_local_cli_auto_sync: { method: "GET", path: "/api/providers/local-cli/auto-sync" },
+  save_local_cli_auto_sync: { method: "POST", path: "/api/providers/local-cli/auto-sync" },
+  run_local_cli_auto_sync: { method: "POST", path: "/api/providers/local-cli/auto-sync/run" },
+  // P6 · 供应商导入（cc-switch / Claude Code / Codex / Alma / 剪贴板 / 导入链接）：预览 / 应用。
+  providers_import_preview: { method: "POST", path: "/api/providers/import/preview" },
+  providers_import_apply: { method: "POST", path: "/api/providers/import/apply" },
   // 模型降级链（P13）：配置独立文件，保存即生效。
   get_model_fallback: { method: "GET", path: "/api/gateway/model-fallback" },
   save_model_fallback: { method: "POST", path: "/api/gateway/model-fallback" },
@@ -866,11 +919,23 @@ const ROUTES: Record<string, Route> = {
   // ---- 功能 tab 移植（cc-switch 使用量 / 会话；magpie 供应商 / Agent 绑定）----
   usage_stats_overview: { method: "POST", path: "/api/usage-stats/overview" },
   usage_stats_logs: { method: "POST", path: "/api/usage-stats/logs" },
+  usage_stats_request_detail: { method: "POST", path: "/api/usage-stats/request-detail" },
   usage_stats_sync: { method: "POST", path: "/api/usage-stats/sync" },
   usage_stats_pricing: { method: "POST", path: "/api/usage-stats/pricing" },
   usage_stats_save_pricing: { method: "POST", path: "/api/usage-stats/pricing/save" },
   // R1-3：models.dev 在线价同步（写动作，不进 DEMO_READ_COMMANDS）。
   usage_stats_sync_models_dev: { method: "POST", path: "/api/usage-stats/models-dev-sync" },
+  // 工作流 A：cc-switch 1:1 补齐（删除定价 / models.dev 配置 / 目录 / 汇率 / 重建 Codex）。
+  usage_stats_delete_pricing: { method: "POST", path: "/api/usage-stats/delete-pricing" },
+  usage_stats_models_dev_config: { method: "POST", path: "/api/usage-stats/models-dev-config" },
+  usage_stats_save_models_dev_config: { method: "POST", path: "/api/usage-stats/save-models-dev-config" },
+  usage_stats_record_models_dev_sync_result: { method: "POST", path: "/api/usage-stats/record-models-dev-sync" },
+  usage_stats_models_dev_catalog: { method: "POST", path: "/api/usage-stats/models-dev-catalog" },
+  usage_stats_fetch_exchange_rates: { method: "POST", path: "/api/usage-stats/exchange-rates" },
+  usage_stats_rebuild_codex: { method: "POST", path: "/api/usage-stats/rebuild-codex" },
+  // A2 额度收尾：用量页偏好设置读写（server 路由 /api/usage-stats/settings-get|settings-save）。
+  usage_stats_settings_get: { method: "POST", path: "/api/usage-stats/settings-get" },
+  usage_stats_settings_save: { method: "POST", path: "/api/usage-stats/settings-save" },
   // A3/A4：本月耗尽预测 / 质量账本（B2 已落地 server 路由；POST body 取 payload 字段）。
   get_quota_forecast: { method: "POST", path: "/api/usage-stats/forecast" },
   get_quality_ledger: { method: "POST", path: "/api/usage-stats/quality-ledger" },
@@ -880,11 +945,29 @@ const ROUTES: Record<string, Route> = {
   agent_sessions_list: { method: "POST", path: "/api/agent-sessions/list" },
   agent_sessions_messages: { method: "POST", path: "/api/agent-sessions/messages" },
   agent_sessions_delete: { method: "POST", path: "/api/agent-sessions/delete" },
+  agent_sessions_search_content: { method: "POST", path: "/api/agent-sessions/search-content" },
+  agent_sessions_image: { method: "POST", path: "/api/agent-sessions/image" },
+  agent_sessions_block_content: { method: "POST", path: "/api/agent-sessions/block-content" },
+  agent_sessions_sync_index: { method: "POST", path: "/api/agent-sessions/sync-index" },
+  agent_sessions_index_status: { method: "POST", path: "/api/agent-sessions/index-status" },
+  agent_sessions_clear_index: { method: "POST", path: "/api/agent-sessions/clear-index" },
+  agent_sessions_cancel_content_search: { method: "POST", path: "/api/agent-sessions/cancel-content-search" },
+  agent_sessions_delete_many: { method: "POST", path: "/api/agent-sessions/delete-many" },
+  agent_sessions_settings_get: { method: "POST", path: "/api/agent-sessions/settings-get" },
+  agent_sessions_settings_save: { method: "POST", path: "/api/agent-sessions/settings-save" },
   gateway_providers_list: { method: "POST", path: "/api/gateway/providers/list" },
   gateway_providers_save: { method: "POST", path: "/api/gateway/providers/save" },
   gateway_providers_delete: { method: "POST", path: "/api/gateway/providers/delete" },
   gateway_providers_test: { method: "POST", path: "/api/gateway/providers/test" },
   gateway_providers_models: { method: "POST", path: "/api/gateway/providers/models" },
+  gateway_providers_stream_probe: { method: "POST", path: "/api/gateway/providers/stream-probe" },
+  // 波次八 P5 B7：供应商额度 / 余额 / 预算 / 告警 / 签到 / 预热（双宿主；core providers_quota）。
+  providers_balance_probe: { method: "POST", path: "/api/providers/quota/balance-probe" },
+  providers_usage_probe: { method: "POST", path: "/api/providers/quota/usage-probe" },
+  providers_budget_status: { method: "POST", path: "/api/providers/quota/budget-status" },
+  providers_models_refresh: { method: "POST", path: "/api/providers/quota/models-refresh" },
+  providers_checkin: { method: "POST", path: "/api/providers/quota/checkin" },
+  providers_warmup_now: { method: "POST", path: "/api/providers/quota/warmup-now" },
   agent_bindings_list: { method: "POST", path: "/api/agent-bindings/list" },
   agent_bindings_apply: { method: "POST", path: "/api/agent-bindings/apply" },
   agent_bindings_unbind: { method: "POST", path: "/api/agent-bindings/unbind" },
@@ -1016,20 +1099,39 @@ function queryString(args?: Record<string, unknown>): string {
   return text ? `?${text}` : "";
 }
 
+/**
+ * 解析路径占位符（`:name` → `encodeURIComponent(args.name)`），并把已被路径消费的键从
+ * 后续 body / query 里剔除。当前仅 DELETE 策略删除路由使用路径参数；无占位符时原样透传。
+ */
+function resolveRoutePath(
+  path: string,
+  args?: Record<string, unknown>,
+): { path: string; bodyArgs: Record<string, unknown> | undefined } {
+  if (!path.includes(":")) return { path, bodyArgs: args };
+  const bodyArgs: Record<string, unknown> = { ...(args ?? {}) };
+  const resolved = path.replace(/:([A-Za-z0-9_]+)/g, (_match, key: string) => {
+    const raw = bodyArgs[key];
+    delete bodyArgs[key];
+    return encodeURIComponent(String(raw ?? ""));
+  });
+  return { path: resolved, bodyArgs: Object.keys(bodyArgs).length > 0 ? bodyArgs : undefined };
+}
+
 
 export async function httpCall<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const route = ROUTES[cmd];
   if (!route) throw new Error(t("shared.api.unsupportedInWebui", { cmd }));
+  const { path: resolvedPath, bodyArgs } = resolveRoutePath(route.path, args);
   let res: Response;
   try {
     const url =
       route.method === "GET"
-        ? `${API_BASE}${route.path}${queryString(args)}`
-        : `${API_BASE}${route.path}`;
+        ? `${API_BASE}${resolvedPath}${queryString(bodyArgs)}`
+        : `${API_BASE}${resolvedPath}`;
     res = await fetch(url, {
       method: route.method,
       headers: { "Content-Type": "application/json" },
-      body: route.method === "POST" ? JSON.stringify(args ?? {}) : undefined,
+      body: route.method === "POST" ? JSON.stringify(bodyArgs ?? {}) : undefined,
     });
   } catch {
     throw new Error(t("shared.api.unreachable", { base: API_BASE }));
@@ -1170,6 +1272,7 @@ export {
 };
 export { variantArgs };
 export type {
+  BudgetWindowLimit,
   CheckinStatusEntry,
   GatewayPoolExclusionItem,
   KeyBudgetSnapshot,

@@ -1,36 +1,22 @@
 {
-  "version": "2026.12.211808",
-  "publishedAt": "2026-12-21T18:08:00+08:00",
+  "version": "2026.12.262129",
+  "publishedAt": "2026-12-26T21:29:00+08:00",
   "sections": [
-    {
-      "title": "问题修复",
-      "items": [
-        "v4：修正账号积分与外部余额的数据口径",
-        "web：消除筛选面板嵌套 button 并补齐聚合页遗留测试",
-        "core：加固 Unix 锁文件防 symlink 与权限 fail-closed",
-        "core：Unix 锁文件收敛为 0600 权限",
-        "core,web：收口旧插件信任来源并补齐 v2 选项与决策台账契约",
-        "core：收口旧闸门来源裁决并对齐清单规则",
-        "shell：补齐只读放行标记（应用设置抽屉入口与 Sheet 关闭钮）",
-        "shell：IR-1 只读守卫加固、设置页精简与旧深链重定向修复",
-        "gateway：打通中间件挂点语义与审计落盘",
-        "plugin-host：补全 manifest v2 校验与插件闸门修复",
-        "shell：M-2 加固只读拦截覆盖并补 Trae 旧深链重定向",
-        "plugin-host：隐私中间件 Rust 侧强制 fail-closed 并交叉校验内置 id 镜像",
-        "gateway：中间件挂点未触达 body 时逐字节透传原始请求体",
-        "修复开发模式 Vite 扫描大目录导致窗口空白",
-        "收口 R5 次要项（C4 标题层级 / Qoder 探测与审计措辞对齐 / Linux 钥匙串退出码区分与子进程回收）",
-        "gateway：R2-13 区分请求体超限与流读取失败，R2-15 收口 HOME 测试隔离",
-        "overview：版本待办只认客户端版本，非 WB 探测缺失回落 null",
-        "core：合并 R3 后补齐 AuthFileManifest 的 Serialize 派生（manifest 回写兼容）",
-        "crypto：修复 Windows 主密钥 DACL 收紧的 icacls 参数错误",
-        "health：修复 F2 令牌类型不匹配并收紧体检/CLI 次要项",
-        "wiring：修正回读校验口径与 TOML 漂移比对"
-      ]
-    },
     {
       "title": "新功能",
       "items": [
+        "v4：R2 优化——今日请求口径统一、网关左卡留白与版本文案修正",
+        "v4：R1 优化——同名跨 scope 账号短标与积分柱图 X 轴标签",
+        "prototype：当前 GUI 1:1 单文件交互原型（构建 src/v4 真实前端）",
+        "prototype：迭代原型 v17 对齐 src/v4 当前 GUI（7 页重写 + 侧栏）",
+        "usage：额度页 P2 增强（网关流水账本 / 独立账本明细 / 统一刷新令牌）并同步迭代原型 v16",
+        "usage：额度页按 3 tab 信息架构重设计并统一账本口径",
+        "config-center：补齐 Skills 平台探测 / 钥匙串令牌与插件 PLUGIN_* 错误码",
+        "config-center：补齐 MCP / Skills / 插件 相对 cc-switch 的剩余能力",
+        "config-center：补齐三中心剩余客户端与 Skills 备份/令牌/存储迁移",
+        "config-center：完整移植 cc-switch 的 MCP 服务器 / Skills / 插件三中心",
+        "next：落地 v17.2 九项裁决（demo 模拟写分类/dsh 清理入口/绑定档位/供应商增强/窗口 DPI 热插拔）",
+        "next：收口 v17 未闭合项并归档 next_version 工作树累计改动",
         "v4：按迭代原型 v4 严格实现十一页与交互逻辑",
         "将平台功能收回独立平台插件（WorkBuddy/Qoder/Trae）",
         "prototype：重新设计交互原型 v3 并补齐 Wave 10 能力",
@@ -115,6 +101,32 @@
         "platforms：E1/A3 平台 manifest 化与插件裁决骨架",
         "server,desktop：F2 管理令牌鉴权并接线 A1 doctor 出口",
         "health：A1 doctor 体检后端与 A2 切号写前预检"
+      ]
+    },
+    {
+      "title": "问题修复",
+      "items": [
+        "v4：修正账号积分与外部余额的数据口径",
+        "web：消除筛选面板嵌套 button 并补齐聚合页遗留测试",
+        "core：加固 Unix 锁文件防 symlink 与权限 fail-closed",
+        "core：Unix 锁文件收敛为 0600 权限",
+        "core,web：收口旧插件信任来源并补齐 v2 选项与决策台账契约",
+        "core：收口旧闸门来源裁决并对齐清单规则",
+        "shell：补齐只读放行标记（应用设置抽屉入口与 Sheet 关闭钮）",
+        "shell：IR-1 只读守卫加固、设置页精简与旧深链重定向修复",
+        "gateway：打通中间件挂点语义与审计落盘",
+        "plugin-host：补全 manifest v2 校验与插件闸门修复",
+        "shell：M-2 加固只读拦截覆盖并补 Trae 旧深链重定向",
+        "plugin-host：隐私中间件 Rust 侧强制 fail-closed 并交叉校验内置 id 镜像",
+        "gateway：中间件挂点未触达 body 时逐字节透传原始请求体",
+        "修复开发模式 Vite 扫描大目录导致窗口空白",
+        "收口 R5 次要项（C4 标题层级 / Qoder 探测与审计措辞对齐 / Linux 钥匙串退出码区分与子进程回收）",
+        "gateway：R2-13 区分请求体超限与流读取失败，R2-15 收口 HOME 测试隔离",
+        "overview：版本待办只认客户端版本，非 WB 探测缺失回落 null",
+        "core：合并 R3 后补齐 AuthFileManifest 的 Serialize 派生（manifest 回写兼容）",
+        "crypto：修复 Windows 主密钥 DACL 收紧的 icacls 参数错误",
+        "health：修复 F2 令牌类型不匹配并收紧体检/CLI 次要项",
+        "wiring：修正回读校验口径与 TOML 漂移比对"
       ]
     },
     {

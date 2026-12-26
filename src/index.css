@@ -19,17 +19,18 @@
    * `accent` 是**悬停态**；`card-2` 是「静止时就在 card 上、但要比 card 深一层」的容器。
    * 之前没有这个令牌，组件各写 `bg-muted/40`、`bg-black/10` 之类 ⇒ 深浅不一。
    */
-  --card-2: oklch(0.985 0.003 264);
-  --card-foreground: oklch(0.21 0.01 264);
+  --card-2: oklch(0.975 0.002 270);
+  --card-foreground: oklch(0.2 0.003 270);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.21 0.01 264);
-  --primary: oklch(0.725 0.133 163.03);
-  --primary-foreground: oklch(0.99 0.002 247.839);
-  --secondary: oklch(0.96 0.004 264);
-  --secondary-foreground: oklch(0.32 0.01 264);
-  --muted: oklch(0.96 0.004 264);
-  --muted-foreground: oklch(0.52 0.012 264);
-  --accent: oklch(0.955 0.004 264);
+  --popover-foreground: oklch(0.2 0.003 270);
+  /* 2026-12-24 用户指示：主题色改灰黑（不用墨绿）。浅色主题主色 = 近黑单色强调。 */
+  --primary: oklch(0.215 0.003 270);
+  --primary-foreground: oklch(0.985 0.001 270);
+  --secondary: oklch(0.96 0.002 270);
+  --secondary-foreground: oklch(0.3 0.003 270);
+  --muted: oklch(0.96 0.002 270);
+  --muted-foreground: oklch(0.5 0.004 270);
+  --accent: oklch(0.955 0.002 270);
   /**
    * ★ 骨架屏两档色（`--skeleton-base` 底色 / `--skeleton-hi` 扫光高光）。
    *
@@ -49,9 +50,9 @@
   /** ★ `--border-strong`：**悬停 / 强调态**的描边（原型 `:65`）——比 `border` 深一档。 */
   --border-strong: oklch(0.85 0.008 264);
   --input: oklch(0.91 0.006 264);
-  --ring: oklch(0.725 0.133 163.03);
-  --brand: oklch(0.725 0.133 163.03);
-  --brand-foreground: oklch(0.985 0.002 247.839);
+  --ring: oklch(0.45 0.003 270);
+  --brand: oklch(0.215 0.003 270);
+  --brand-foreground: oklch(0.985 0.001 270);
   /**
    * ★ `--warning` / `--success`：**语义色**（原型 `:68-69`）。
    *
@@ -68,12 +69,12 @@
   --radius: 0.75rem;
   --sidebar: oklch(0.973 0.003 264);
   --sidebar-foreground: oklch(0.24 0.01 264);
-  --sidebar-primary: oklch(0.725 0.133 163.03);
-  --sidebar-primary-foreground: oklch(0.99 0.002 247.839);
-  --sidebar-accent: oklch(0.93 0.004 264);
-  --sidebar-accent-foreground: oklch(0.21 0.01 264);
-  --sidebar-border: oklch(0.91 0.006 264);
-  --sidebar-ring: oklch(0.725 0.133 163.03);
+  --sidebar-primary: oklch(0.215 0.003 270);
+  --sidebar-primary-foreground: oklch(0.985 0.001 270);
+  --sidebar-accent: oklch(0.93 0.002 270);
+  --sidebar-accent-foreground: oklch(0.2 0.003 270);
+  --sidebar-border: oklch(0.91 0.002 270);
+  --sidebar-ring: oklch(0.45 0.003 270);
   /**
    * ★ 三级阴影（原型 `:72-74`）：**静止 / 悬停 / 浮层**三档，全站只用这三条。
    *
@@ -97,42 +98,41 @@
 
 .dark {
   color-scheme: dark;
-  --background: oklch(0.208 0.042 265.755);
-  --foreground: oklch(0.929 0.013 255.508);
-  --card: oklch(0.279 0.041 260.031);
-  /* 深色下「凹陷面」= 原型的 `--card-2`（与侧栏同值，比 card 更深一层）。 */
-  --card-2: oklch(0.245 0.041 262);
-  --card-foreground: oklch(0.929 0.013 255.508);
-  --popover: oklch(0.279 0.041 260.031);
-  --popover-foreground: oklch(0.929 0.013 255.508);
-  --primary: oklch(0.696 0.17 162.48);
-  --primary-foreground: oklch(0.208 0.042 265.755);
-  --secondary: oklch(0.279 0.041 260.031);
-  --secondary-foreground: oklch(0.929 0.013 255.508);
-  --muted: oklch(0.279 0.041 260.031);
-  --muted-foreground: oklch(0.704 0.04 256.788);
+  /* 2026-12-24 用户指示：深色主题改中性灰黑（石墨黑），去掉墨绿主色与藏蓝底色，与 src/v4/v4.css #v4-app 保持一致。 */
+  --background: oklch(0.148 0.002 270);
+  --foreground: oklch(0.955 0.002 270);
+  --card: oklch(0.205 0.002 270);
+  /* 深色下「凹陷面」= 原型的 `--card-2`（比 card 更深一层）。 */
+  --card-2: oklch(0.182 0.002 270);
+  --card-foreground: oklch(0.955 0.002 270);
+  --popover: oklch(0.225 0.002 270);
+  --popover-foreground: oklch(0.955 0.002 270);
+  --primary: oklch(0.93 0.002 270);
+  --primary-foreground: oklch(0.165 0.002 270);
+  --secondary: oklch(0.225 0.002 270);
+  --secondary-foreground: oklch(0.955 0.002 270);
+  --muted: oklch(0.248 0.002 270);
+  --muted-foreground: oklch(0.695 0.003 270);
   /**
    * ★ 骨架屏两档色 —— 深色下 `--muted` 与 `--card` 同值（1.000:1），
-   * 骨架块在卡片 / 抽屉里**根本不存在**，因此底色主动抬到 card 之上（0.279 → 0.33）。
-   * 抬升幅度只取「刚好能看出边界」（1.199:1），不加到抢注意力。
+   * 骨架块在卡片 / 抽屉里**根本不存在**，因此底色主动抬到 card 之上（0.205 → 0.3）。
+   * 抬升幅度只取「刚好能看出边界」，不加到抢注意力。
    */
-  --skeleton-base: oklch(0.33 0.041 260.031); /* #29364b，vs card 1.199:1 */
-  --skeleton-hi: oklch(0.42 0.041 260.031); /* #404e64，vs base 1.445:1 */
+  --skeleton-base: oklch(0.3 0.002 270);
+  --skeleton-hi: oklch(0.4 0.002 270);
   /**
-   * ⚠️ 原型的深色 `--accent` 是 `oklch(0.33 0.041 260)` —— **比 `muted` 亮一档**，
-   * 因为它的唯一职责是「悬停底色」，必须能与静止态（`card` / `card-2`）区分开。
-   * 旧值 `0.279`（= muted = card）导致 hover 几乎看不出变化。
+   * ⚠️ `--accent` 是「悬停底色」，必须比静止态（`card` / `card-2`）亮一档。
    */
-  --accent: oklch(0.33 0.041 260);
-  --accent-foreground: oklch(0.929 0.013 255.508);
+  --accent: oklch(0.272 0.002 270);
+  --accent-foreground: oklch(0.955 0.002 270);
   --destructive: oklch(0.704 0.191 22.216);
-  --destructive-foreground: oklch(0.985 0.002 247.839);
-  --border: oklch(1 0 0 / 10%);
-  --border-strong: oklch(1 0 0 / 18%);
+  --destructive-foreground: oklch(0.985 0.001 270);
+  --border: oklch(1 0 0 / 9%);
+  --border-strong: oklch(1 0 0 / 17%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.696 0.17 162.48);
-  --brand: oklch(0.696 0.17 162.48);
-  --brand-foreground: oklch(0.208 0.042 265.755);
+  --ring: oklch(0.74 0.002 270);
+  --brand: oklch(0.93 0.002 270);
+  --brand-foreground: oklch(0.165 0.002 270);
   --warning: oklch(0.79 0.14 78);
   --success: oklch(0.72 0.15 155);
   --chart-1: oklch(0.488 0.243 264.376);
@@ -141,21 +141,19 @@
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
   /**
-   * ⚠️ 原型的深色 `--sidebar` 是 `oklch(0.245 0.041 262)` —— **比 `background` 亮、比 `card` 暗**，
-   * 这样侧栏、内容底色、卡片三者才有层次。旧值与 `card` 同值（0.279）⇒ 侧栏和卡片糊成一片
-   * （这是截图里最直观的一处不一致）。
+   * `--sidebar` 比 `background` 亮、比 `card` 暗 —— 侧栏、内容底色、卡片三者之间才有层次。
    */
-  --sidebar: oklch(0.245 0.041 262);
-  --sidebar-foreground: oklch(0.929 0.013 255.508);
-  --sidebar-primary: oklch(0.696 0.17 162.48);
-  --sidebar-primary-foreground: oklch(0.208 0.042 265.755);
-  --sidebar-accent: oklch(0.33 0.041 260);
-  --sidebar-accent-foreground: oklch(0.929 0.013 255.508);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.696 0.17 162.48);
-  --elevation-1: 0 1px 2px oklch(0 0 0 / 0.25);
-  --elevation-2: 0 4px 16px oklch(0 0 0 / 0.3);
-  --elevation-3: 0 24px 60px oklch(0 0 0 / 0.45);
+  --sidebar: oklch(0.172 0.002 270);
+  --sidebar-foreground: oklch(0.955 0.002 270);
+  --sidebar-primary: oklch(0.93 0.002 270);
+  --sidebar-primary-foreground: oklch(0.165 0.002 270);
+  --sidebar-accent: oklch(0.272 0.002 270);
+  --sidebar-accent-foreground: oklch(0.955 0.002 270);
+  --sidebar-border: oklch(1 0 0 / 9%);
+  --sidebar-ring: oklch(0.74 0.002 270);
+  --elevation-1: 0 1px 2px oklch(0 0 0 / 0.3);
+  --elevation-2: 0 4px 16px oklch(0 0 0 / 0.36);
+  --elevation-3: 0 24px 60px oklch(0 0 0 / 0.5);
   --data-series-emerald: oklch(0.73 0.13 163);
   --data-series-teal: oklch(0.76 0.1 190);
   --data-series-indigo: oklch(0.77 0.11 265);
@@ -169,66 +167,66 @@
 /**
  * ★ **纯黑（OLED）主题**：与 `.dark` **同时存在**（`theme.ts::applyTheme` 两个类一起挂）。
  *
- * 定位：深色是「石墨蓝」，纯黑是「关灯后只亮字」——背景压到 `oklch(0)`，
- * 面板改用极低亮度差（0.105 / 0.145 / 0.165）分层，靠**描边与微亮差**而不是靠色相区分。
+ * 定位：深色是「石墨灰黑」（2026-12-24 起，中性无彩），纯黑是「关灯后只亮字」——背景压到 `oklch(0)`，
+ * 面板改用极低亮度差分层，靠**描边与微亮差**区分。
  *
  * 三条刻意的调整（直接抄 `.dark` 会「看起来没生效」）：
- * 1. **不能只覆盖 background**：`--card` / `--popover` / `--sidebar` 若仍是深色的 0.279/0.245，
- *    纯黑底上会浮起一片明显的灰蓝板子，比原深色更突兀。这里三个面全部下压。
- * 2. **描边要更亮**（12% / 20%，深色是 10% / 18%）：纯黑把阴影吃干，层次几乎只能由描边承担。
- * 3. **`--primary` 提亮到 0.74**：深色的 0.696 绿在 0 亮度背景上偏灰、按钮显得「熄火」。
+ * 1. **不能只覆盖 background**：`--card` / `--popover` / `--sidebar` 若仍是深色的 0.205/0.172，
+ *    纯黑底上会浮起一片明显的灰板子，比原深色更突兀。这里三个面全部下压。
+ * 2. **描边要更亮**（12% / 20%，深色是 9% / 17%）：纯黑把阴影吃干，层次几乎只能由描边承担。
+ * 3. **`--primary` 提亮到 0.95**：深色主色 0.93 在 0 亮度背景上仍要足够亮，主按钮/开关才不显「熄火」。
  *
  * ⚠️ 本块必须排在 `.dark` **之后**：同特异性下靠源码顺序取胜（已由门禁 `check:theme` 钉住）。
  */
 .black {
   color-scheme: dark;
   --background: oklch(0 0 0);
-  --foreground: oklch(0.945 0.004 264);
-  --card: oklch(0.145 0.006 264);
+  --foreground: oklch(0.95 0.002 270);
+  --card: oklch(0.145 0.002 270);
   /* 凹陷面：比 card 更深、比背景更亮 —— 与深色保持同一套「凹陷」语义。 */
-  --card-2: oklch(0.105 0.006 264);
-  --card-foreground: oklch(0.945 0.004 264);
-  --popover: oklch(0.165 0.006 264);
-  --popover-foreground: oklch(0.945 0.004 264);
-  --primary: oklch(0.74 0.17 162.48);
-  --primary-foreground: oklch(0.14 0.01 265);
-  --secondary: oklch(0.175 0.006 264);
-  --secondary-foreground: oklch(0.945 0.004 264);
-  --muted: oklch(0.145 0.006 264);
-  --muted-foreground: oklch(0.68 0.018 260);
+  --card-2: oklch(0.105 0.002 270);
+  --card-foreground: oklch(0.95 0.002 270);
+  --popover: oklch(0.165 0.002 270);
+  --popover-foreground: oklch(0.95 0.002 270);
+  --primary: oklch(0.95 0.002 270);
+  --primary-foreground: oklch(0.145 0.002 270);
+  --secondary: oklch(0.175 0.002 270);
+  --secondary-foreground: oklch(0.95 0.002 270);
+  --muted: oklch(0.145 0.002 270);
+  --muted-foreground: oklch(0.69 0.003 270);
   /**
    * ★ 骨架屏两档色 —— 与深色同因：`--muted` = `--card`（0.145）⇒ 隐形。
    * 底色抬到 0.245（vs card 1.220:1）；纯黑下 `--card-2`(0.105) 比 card 更暗、方向不对，故不复用它。
    */
-  --skeleton-base: oklch(0.245 0.008 264); /* #1e2024，vs card 1.220:1 */
-  --skeleton-hi: oklch(0.34 0.01 264); /* #35383d，vs base 1.380:1 */
+  --skeleton-base: oklch(0.245 0.002 270);
+  --skeleton-hi: oklch(0.34 0.002 270);
   /* 悬停态必须明显亮于 card(0.145)，否则纯黑下 hover 反馈等于没有。 */
-  --accent: oklch(0.215 0.012 264);
-  --accent-foreground: oklch(0.98 0.002 250);
+  --accent: oklch(0.215 0.002 270);
+  --accent-foreground: oklch(0.98 0.001 270);
   --destructive: oklch(0.704 0.191 22.216);
-  --destructive-foreground: oklch(0.985 0.002 247.839);
+  --destructive-foreground: oklch(0.985 0.001 270);
   --border: oklch(1 0 0 / 12%);
   --border-strong: oklch(1 0 0 / 20%);
   --input: oklch(1 0 0 / 16%);
-  --ring: oklch(0.74 0.17 162.48);
-  --brand: oklch(0.74 0.17 162.48);
-  --brand-foreground: oklch(0.14 0.01 265);
+  --ring: oklch(0.78 0.002 270);
+  --brand: oklch(0.95 0.002 270);
+  --brand-foreground: oklch(0.145 0.002 270);
   --warning: oklch(0.79 0.14 78);
   --success: oklch(0.76 0.15 155);
   --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.74 0.17 162.48);
+  --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
   /* 侧栏比背景亮一档、比 card 暗一档 —— 与深色同构的三层关系（底色 / 侧栏 / 卡片）。 */
-  --sidebar: oklch(0.115 0.006 264);
-  --sidebar-foreground: oklch(0.945 0.004 264);
-  --sidebar-primary: oklch(0.74 0.17 162.48);
-  --sidebar-primary-foreground: oklch(0.14 0.01 265);
-  --sidebar-accent: oklch(0.215 0.012 264);
-  --sidebar-accent-foreground: oklch(0.98 0.002 250);
+  --sidebar: oklch(0.115 0.002 270);
+  --sidebar-foreground: oklch(0.95 0.002 270);
+  --sidebar-primary: oklch(0.95 0.002 270);
+  --sidebar-primary-foreground: oklch(0.145 0.002 270);
+  --sidebar-accent: oklch(0.215 0.002 270);
+  --sidebar-accent-foreground: oklch(0.98 0.001 270);
   --sidebar-border: oklch(1 0 0 / 12%);
-  --sidebar-ring: oklch(0.74 0.17 162.48);
+  --sidebar-ring: oklch(0.78 0.002 270);
   /* 纯黑上阴影天然不可见 ⇒ 加深压重，只作「贴住背景」的收边，不承担层次。 */
   --elevation-1: 0 1px 2px oklch(0 0 0 / 0.6);
   --elevation-2: 0 6px 20px oklch(0 0 0 / 0.7);
@@ -608,4 +606,306 @@
     width: 100%;
     position: static;
   }
+}
+
+/* ==========================================================================
+ * cc-switch 会话阅读器（1:1 移植）—— 独立 token 与作用域
+ * 说明：阅读器内部所有颜色/圆角/字号都按 cc-switch v7 设计稿取值；
+ * 变量一律带 `--cc-` 前缀，并只在 `.cc-reader-root` / `.cc-reader-portal` 内生效，
+ * 不影响应用其余页面。
+ * ========================================================================== */
+@theme inline {
+  --color-app: var(--cc-bg-app);
+  --color-subtle: var(--cc-bg-subtle);
+  --color-selected: var(--cc-bg-selected);
+  --color-surface: var(--cc-bg-card);
+  --color-fg-1: var(--cc-text-1);
+  --color-fg-2: var(--cc-text-2);
+  --color-fg-3: var(--cc-text-3);
+  --color-action: var(--cc-action-bg);
+  --color-action-fg: var(--cc-action-fg);
+  --color-action-hover: var(--cc-action-hover);
+  --color-action-text: var(--cc-action-text);
+  --color-action-soft: var(--cc-action-soft);
+  --color-inverse: var(--cc-inverse-bg);
+  --color-inverse-fg: var(--cc-inverse-fg);
+  --color-inverse-hover: var(--cc-inverse-hover);
+  --color-overlay: var(--cc-overlay);
+  --color-control-off: var(--cc-control-off);
+  --color-direct: var(--cc-direct-fill);
+  --color-direct-text: var(--cc-direct-text);
+  --color-direct-soft: var(--cc-direct-soft);
+  --color-direct-solid: var(--cc-direct-solid);
+  --color-direct-on: var(--cc-direct-on);
+  --color-direct-border: var(--cc-direct-border);
+  --color-route: var(--cc-route-fill);
+  --color-route-text: var(--cc-route-text);
+  --color-route-soft: var(--cc-route-soft);
+  --color-route-solid: var(--cc-route-solid);
+  --color-route-on: var(--cc-route-on);
+  --color-route-border: var(--cc-route-border);
+  --color-stack: var(--cc-stack-fill);
+  --color-stack-text: var(--cc-stack-text);
+  --color-stack-soft: var(--cc-stack-soft);
+  --color-stack-solid: var(--cc-stack-solid);
+  --color-stack-on: var(--cc-stack-on);
+  --color-stack-border: var(--cc-stack-border);
+  --color-success-text: var(--cc-success-text);
+  --color-success-soft: var(--cc-success-soft);
+  --color-warning-text: var(--cc-warning-text);
+  --color-warning-soft: var(--cc-warning-soft);
+  --color-danger: var(--cc-danger);
+  --color-danger-text: var(--cc-danger-text);
+  --color-danger-soft: var(--cc-danger-soft);
+  --color-agent-claude: var(--cc-agent-claude);
+  --color-agent-codex: var(--cc-agent-codex);
+  --color-agent-gemini: var(--cc-agent-gemini);
+  --color-agent-opencode: var(--cc-agent-opencode);
+  --color-agent-pi: var(--cc-agent-pi);
+  --color-agent-generic: var(--cc-agent-generic);
+  --color-diff-add: var(--cc-diff-add-bg);
+  --color-diff-del: var(--cc-diff-del-bg);
+
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-dialog: 14px;
+
+  --text-badge: var(--cc-fs-badge);
+  --text-badge--line-height: var(--cc-lh-badge);
+  --text-badge--font-weight: 500;
+  --text-caption: var(--cc-fs-caption);
+  --text-caption--line-height: var(--cc-lh-caption);
+  --text-body: var(--cc-fs-body);
+  --text-body--line-height: var(--cc-lh-body);
+  --text-strong: var(--cc-fs-strong);
+  --text-strong--line-height: var(--cc-lh-strong);
+  --text-strong--font-weight: 500;
+  --text-section: var(--cc-fs-section);
+  --text-section--line-height: var(--cc-lh-section);
+  --text-section--font-weight: 600;
+  --text-title: var(--cc-fs-title);
+  --text-title--line-height: var(--cc-lh-title);
+  --text-title--font-weight: 600;
+  --text-page: var(--cc-fs-page);
+  --text-page--line-height: var(--cc-lh-page);
+  --text-page--font-weight: 600;
+  --text-metric: 24px;
+  --text-metric--line-height: 32px;
+  --text-metric--font-weight: 600;
+
+  --spacing-control: var(--cc-h-control);
+  --spacing-control-sm: var(--cc-h-control-sm);
+  --spacing-nav-row: var(--cc-h-nav-row);
+  --spacing-card-y: var(--cc-card-py);
+  --spacing-rail-item: var(--cc-w-sidebar-rail-item);
+
+  --shadow-v7-sm: var(--cc-shadow-sm);
+  --shadow-v7-md: var(--cc-shadow-md);
+  --shadow-v7-lg: var(--cc-shadow-lg);
+}
+
+.cc-reader-root,
+.cc-reader-portal {
+  --cc-fs-badge: 11px;
+  --cc-lh-badge: 16px;
+  --cc-fs-caption: 12px;
+  --cc-lh-caption: 18px;
+  --cc-fs-body: 13px;
+  --cc-lh-body: 20px;
+  --cc-fs-strong: 14px;
+  --cc-lh-strong: 20px;
+  --cc-fs-section: 15px;
+  --cc-lh-section: 22px;
+  --cc-fs-title: 16px;
+  --cc-lh-title: 24px;
+  --cc-fs-page: 18px;
+  --cc-lh-page: 26px;
+  --cc-fs-xs: 12px;
+  --cc-lh-xs: 16px;
+  --cc-h-control: 32px;
+  --cc-h-control-sm: 28px;
+  --cc-h-nav-row: 28px;
+  --cc-card-py: 10px;
+  --cc-w-sidebar-rail-item: 36px;
+
+  /* 浅色 */
+  --cc-bg-app: #ffffff;
+  --cc-bg-subtle: #efeff2;
+  --cc-bg-selected: #e4e4ea;
+  --cc-bg-card: #ffffff;
+  --cc-text-1: #18181b;
+  --cc-text-2: #52525b;
+  --cc-text-3: #65656e;
+  --cc-action-bg: #f97316;
+  --cc-action-fg: #ffffff;
+  --cc-action-hover: #ea620a;
+  --cc-action-text: #c2410c;
+  --cc-action-soft: #fff1e6;
+  --cc-inverse-bg: #18181b;
+  --cc-inverse-fg: #ffffff;
+  --cc-inverse-hover: #2e2e33;
+  --cc-overlay: rgba(9, 9, 11, 0.36);
+  --cc-control-off: #888890;
+  --cc-direct-fill: #0a84ff;
+  --cc-direct-text: #0063c7;
+  --cc-direct-soft: #eaf3ff;
+  --cc-direct-solid: #0066cc;
+  --cc-direct-on: #ffffff;
+  --cc-direct-border: var(--cc-direct-fill);
+  --cc-route-fill: #0d9488;
+  --cc-route-text: #06726b;
+  --cc-route-soft: #e7f6f4;
+  --cc-route-solid: #0f766e;
+  --cc-route-on: #ffffff;
+  --cc-route-border: var(--cc-route-fill);
+  --cc-stack-fill: #7c3aed;
+  --cc-stack-text: #6d28d9;
+  --cc-stack-soft: #f2ecfe;
+  --cc-stack-solid: #6d28d9;
+  --cc-stack-on: #ffffff;
+  --cc-stack-border: var(--cc-stack-fill);
+  --cc-success: #16a34a;
+  --cc-success-text: #007634;
+  --cc-success-soft: #e8f7ee;
+  --cc-warning: #d97706;
+  --cc-warning-text: #a64a00;
+  --cc-warning-soft: #fef3c7;
+  --cc-danger: #dc2626;
+  --cc-danger-text: #b91c1c;
+  --cc-danger-soft: #fee2e2;
+  --cc-agent-claude: #c2613f;
+  --cc-agent-codex: #3f3f46;
+  --cc-agent-gemini: #3367d6;
+  --cc-agent-opencode: #0f766e;
+  --cc-agent-pi: #7c3aed;
+  --cc-agent-generic: var(--cc-text-2);
+  --cc-diff-add-bg: var(--cc-success-soft);
+  --cc-diff-del-bg: var(--cc-danger-soft);
+  --cc-shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --cc-shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08), 0 1px 3px rgba(16, 24, 40, 0.06);
+  --cc-shadow-lg: 0 20px 40px rgba(16, 24, 40, 0.16), 0 4px 12px rgba(16, 24, 40, 0.08);
+
+  /* 把本应用的基础色名在阅读器作用域内改指 cc-switch 的对应值（border/ring/card/popover/...） */
+  --border: #e4e4e7;
+  --ring: #f97316;
+  --card: #ffffff;
+  --card-foreground: #18181b;
+  --popover: #ffffff;
+  --popover-foreground: #18181b;
+  --primary: #18181b;
+  --primary-foreground: #ffffff;
+  --secondary: #efeff2;
+  --secondary-foreground: #18181b;
+  --muted: #efeff2;
+  --muted-foreground: #52525b;
+  --accent: #efeff2;
+  --accent-foreground: #18181b;
+  --destructive: #dc2626;
+  --destructive-foreground: #fafafa;
+  --border-strong: #cfcfd6;
+  --success: var(--cc-success);
+  --warning: var(--cc-warning);
+}
+
+.dark .cc-reader-root,
+.dark .cc-reader-portal,
+.cc-reader-root.dark,
+.cc-reader-portal.dark {
+  --cc-bg-app: #1c1c1e;
+  --cc-bg-subtle: #26262a;
+  --cc-bg-selected: #313136;
+  --cc-bg-card: #2e2e33;
+  --cc-text-1: #e4e4e7;
+  --cc-text-2: #ababb3;
+  --cc-text-3: #9a9aa2;
+  --cc-action-bg: #ea580c;
+  --cc-action-fg: #ffffff;
+  --cc-action-hover: #f06d1f;
+  --cc-action-text: #fb923c;
+  --cc-action-soft: rgba(249, 115, 21, 0.12);
+  --cc-inverse-bg: #f4f4f5;
+  --cc-inverse-fg: #18181b;
+  --cc-inverse-hover: #e4e4e7;
+  --cc-overlay: rgba(0, 0, 0, 0.55);
+  --cc-control-off: #6f6f77;
+  --cc-direct-fill: #4a8fd9;
+  --cc-direct-text: #8fb8e6;
+  --cc-direct-soft: rgba(74, 143, 217, 0.12);
+  --cc-direct-solid: #2f6db3;
+  --cc-direct-on: #ffffff;
+  --cc-direct-border: color-mix(in srgb, var(--cc-direct-fill) 50%, transparent);
+  --cc-route-fill: #2a9d8f;
+  --cc-route-text: #7cc4ba;
+  --cc-route-soft: rgba(42, 157, 143, 0.12);
+  --cc-route-solid: #1f7d72;
+  --cc-route-on: #ffffff;
+  --cc-route-border: color-mix(in srgb, var(--cc-route-fill) 50%, transparent);
+  --cc-stack-fill: #8b74d6;
+  --cc-stack-text: #b5a6e3;
+  --cc-stack-soft: rgba(139, 116, 214, 0.12);
+  --cc-stack-solid: #6a52bf;
+  --cc-stack-on: #ffffff;
+  --cc-stack-border: color-mix(in srgb, var(--cc-stack-fill) 50%, transparent);
+  --cc-success: #4ade80;
+  --cc-success-text: #4ade80;
+  --cc-success-soft: #0f2b1a;
+  --cc-warning: #fbbf24;
+  --cc-warning-text: #fcd34d;
+  --cc-warning-soft: #33260a;
+  --cc-danger: #f87171;
+  --cc-danger-text: #fca5a5;
+  --cc-danger-soft: #3a1414;
+  --cc-agent-claude: #e08a6a;
+  --cc-agent-codex: #d4d4d8;
+  --cc-agent-gemini: #8ab4f8;
+  --cc-agent-opencode: #5eead4;
+  --cc-agent-pi: #c4b5fd;
+  --cc-agent-generic: var(--cc-text-2);
+  --cc-diff-add-bg: var(--cc-success-soft);
+  --cc-diff-del-bg: var(--cc-danger-soft);
+  --cc-shadow-sm: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.4);
+  --cc-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --cc-shadow-lg: 0 20px 40px rgba(0, 0, 0, 0.5), 0 4px 12px rgba(0, 0, 0, 0.4);
+
+  --border: #36363c;
+  --ring: #d8783a;
+  --card: #2e2e33;
+  --card-foreground: #e4e4e7;
+  --popover: #2e2e33;
+  --popover-foreground: #e4e4e7;
+  --primary: #f4f4f5;
+  --primary-foreground: #18181b;
+  --secondary: #26262a;
+  --secondary-foreground: #e4e4e7;
+  --muted: #26262a;
+  --muted-foreground: #ababb3;
+  --accent: #26262a;
+  --accent-foreground: #e4e4e7;
+  --destructive: #7f1d1d;
+  --destructive-foreground: #fafafa;
+  --border-strong: #4a4a52;
+  --success: var(--cc-success);
+  --warning: var(--cc-warning);
+  color-scheme: dark;
+}
+
+.cc-reader-root {
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Hiragino Sans GB", "Segoe UI Variable Text", "Segoe UI",
+    "Microsoft YaHei UI", "Microsoft YaHei", Roboto, "Helvetica Neue", Arial,
+    system-ui, sans-serif;
+  color: var(--cc-text-1);
+  line-height: 1.5;
+}
+
+.cc-reader-root .scroll-stable {
+  overflow-y: scroll;
+}
+
+.cc-reader-root .cc-selectable,
+.cc-reader-root pre,
+.cc-reader-root code {
+  user-select: text;
+  -webkit-user-select: text;
 }

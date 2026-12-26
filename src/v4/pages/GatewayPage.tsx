@@ -14,6 +14,7 @@ import { GatewayKeysSection } from "../features/gateway/GatewayKeysSection";
 import { GatewayModelsSection } from "../features/gateway/GatewayModelsSection";
 import { GatewayNamespacesSection } from "../features/gateway/GatewayNamespacesSection";
 import { GatewayPoolSection } from "../features/gateway/GatewayPoolSection";
+import { GatewayAuthPoolCard } from "../features/gateway/GatewayAuthPoolCard";
 import { GatewayTraceDrawer } from "../features/gateway/GatewayTraceDrawer";
 import { deriveLogScope } from "../features/gateway/agent-scope";
 import { useGatewayLogsLive } from "../features/gateway/useGatewayLogsLive";
@@ -59,19 +60,34 @@ export function GatewayPage() {
   const refreshUnifiedGateway = useUnifiedGatewayRuntime((s) => s.refresh);
   const [unifiedKeys, setUnifiedKeys] = useState<Awaited<ReturnType<typeof api.listUnifiedApiKeys>>["keys"]>([]);
   const [unifiedPool, setUnifiedPool] = useState<Awaited<ReturnType<typeof api.getUnifiedGatewayPoolOverview>> | null>(null);
+  // v20：账号池三态真实接线 —— 首次加载骨架（aria-busy）、失败错误卡 + 重试；刷新已有数据时不闪骨架。
+  const [poolLoading, setPoolLoading] = useState(true);
+  const [poolError, setPoolError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   /* 请求日志「解释」→ 页内决策时间线抽屉（共享 trace 抽屉只读 store.localLogs，网关日志走这里） */
   const [traceLogId, setTraceLogId] = useState<string | null>(null);
 
   const loadUnified = useCallback(async () => {
-    await refreshUnifiedGateway();
-    const [keys, pool] = await Promise.all([
-      api.listUnifiedApiKeys().then((r) => r.keys).catch(() => []),
-      api.getUnifiedGatewayPoolOverview().catch(() => null),
-    ]);
-    setUnifiedKeys(keys);
-    setUnifiedPool(pool);
+    setPoolLoading(true);
+    try {
+      await refreshUnifiedGateway();
+      const [keysResult, poolResult] = await Promise.allSettled([
+        api.listUnifiedApiKeys().then((r) => r.keys),
+        api.getUnifiedGatewayPoolOverview(),
+      ]);
+      setUnifiedKeys(keysResult.status === "fulfilled" ? keysResult.value : []);
+      if (poolResult.status === "fulfilled") {
+        setUnifiedPool(poolResult.value);
+        setPoolError(null);
+      } else {
+        setPoolError(api.asError(poolResult.reason));
+      }
+    } catch (error) {
+      setPoolError(api.asError(error));
+    } finally {
+      setPoolLoading(false);
+    }
   }, [refreshUnifiedGateway]);
 
   useEffect(() => {
@@ -140,7 +156,10 @@ export function GatewayPage() {
     created: k.createdAt ? new Date(k.createdAt).toLocaleDateString("zh-CN") : "—",
     revoked: k.revoked,
     client: k.client ?? null,
+    modelPlan: k.modelPlan ?? null,
     models: k.models ?? [],
+    modelPatterns: k.modelPatterns ?? [],
+    aliases: k.aliases ?? {},
   })), [unifiedKeys]);
 
   const traceLog = traceLogId ? logRows.find((l) => l.id === traceLogId) ?? null : null;
@@ -211,11 +230,18 @@ export function GatewayPage() {
     );
   } else if (sub === "u-pool") {
     body = (
-      <GatewayPoolSection
-        unifiedPool={unifiedPool}
-        onChanged={loadUnified}
-        readonly={store.readonly}
-      />
+      <>
+        <GatewayAuthPoolCard onManage={(agentId) => navigate(`/v4/accounts?view=auth&agent=${encodeURIComponent(agentId)}`)} />
+        <GatewayPoolSection
+          unifiedPool={unifiedPool}
+          onChanged={loadUnified}
+          onRetry={() => void loadUnified()}
+          loading={poolLoading && !unifiedPool}
+          error={poolError}
+          forbidden={store.readonly}
+          readonly={store.readonly}
+        />
+      </>
     );
   }
 
@@ -234,9 +260,13 @@ export function GatewayPage() {
         )}
       />
       <SegTabs actPrefix="gw-sub" active={sub} onSelect={(id) => store.set({ gwSub: id })} tabs={secs.map(([id, label]) => ({ id, label }))} dataRole="v7-gw-tabs" />
-      {/* A1-12：网关各子视图再包一层，单个分区渲染异常只隔离该分区，页头/子导航与抽屉仍可用。 */}
+      {/* A1-12：网关各子视图再包一层，单个分区渲染异常只隔离该分区，页头/子导航与抽屉仍可用。
+          key={sub} 让子视图切换时整棵子树重挂载，配合 .v4gw-sub-body 做淡入 + 轻微上移；
+          ErrorBoundary resetKey 契约保持不变。 */}
       <ErrorBoundary resetKey={`gw-${sub}`} dataRole="v4-gateway-section-boundary">
-        {body}
+        <div key={sub} className="v4gw-sub-body" data-role="v4gw-sub-body">
+          {body}
+        </div>
       </ErrorBoundary>
       {traceLog ? <GatewayTraceDrawer log={traceLog} onClose={() => setTraceLogId(null)} /> : null}
     </div>

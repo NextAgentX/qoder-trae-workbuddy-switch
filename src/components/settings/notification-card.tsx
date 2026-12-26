@@ -45,6 +45,8 @@ function eventLabelKey(event: string): string {
       return "settings.notify.event.scheduleResult";
     case "credential_alert":
       return "settings.notify.event.credentialAlert";
+    case "quota_alert":
+      return "settings.notify.event.quotaAlert";
     case "test":
       return "settings.notify.event.test";
     default:
@@ -63,7 +65,7 @@ function timeText(at: number): string {
 /**
  * 通知中心（设置 → 定时任务分区内）。
  *
- * 把定时任务结果与凭据失效告警推送到 Webhook / 飞书 / 钉钉 / 企微 / Telegram / ntfy。
+ * 把定时任务结果、凭据失效告警与供应商额度告警推送到 Webhook / 飞书 / 钉钉 / 企微 / Telegram / ntfy。
  * 默认关闭；渠道配置与投递历史仅落本机，所有发送逻辑在 core 侧。
  */
 export function NotificationCard() {
@@ -232,6 +234,19 @@ export function NotificationCard() {
                 void persist({
                   ...config,
                   events: { ...config.events, credentialAlert: checked === true },
+                })
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3 rounded-md border border-border/60 px-3 py-2 text-xs">
+            <span>{t("settings.notify.event.quotaAlert")}</span>
+            <Switch
+              checked={config.events.quotaAlert ?? true}
+              disabled={busy}
+              onCheckedChange={(checked) =>
+                void persist({
+                  ...config,
+                  events: { ...config.events, quotaAlert: checked === true },
                 })
               }
             />

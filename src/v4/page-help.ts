@@ -29,7 +29,7 @@ export const PAGE_HELP: Record<PageHelpKey, PageHelp> = {
     title: "账号",
     what: "管理各 Agent 插件的账号：切换当前账号、签到、处理异常。",
     how: [
-      "顶部工具条一行完成：搜索、状态筛选、卡片 / 表格切换、多选与导入导出；Agent 筛选在工具条上方（6 个账号型 Agent 同级）。",
+      "顶部工具条一行完成：搜索、状态筛选、卡片 / 表格切换、多选与导入导出；Agent 筛选条在工具条上方（全部 + 可登录 Agent 平铺一行，不分组、无分隔线）。",
       "「当前」按 Agent 分区分别维护：把某账号设为当前，只影响它所属的分区。",
       "设为当前后先确认凭据刷新、上游 200 存活与登录态，账号卡出现「切号已确认」徽标即表示存活 / 登录态已确认。",
       "删除先进回收站，保留 30 天。",
@@ -59,15 +59,14 @@ export const PAGE_HELP: Record<PageHelpKey, PageHelp> = {
   },
   "sessions": {
     title: "会话",
-    what: "查看各客户端会话的连续性，并在需要时续跑。",
+    what: "查看本机各 Agent 的会话记录，搜索、阅读与续跑。",
     how: [
-      "默认按卡片浏览，可切换为项目树；支持按 Agent、缓存暖度与关键词筛选。",
-      "每条会话的「续跑 ▾」里可选「续跑会话」或「复制终端续跑命令」；「⋯」里是换号影响。",
-      "终端续跑只对可判定客户端（Claude Code / Codex）提供：生成 claude --resume <id> 或 codex resume <id>；其它客户端不猜测、不显示入口。",
+      "应用筛选下拉带各应用官方 logo 与数量；支持按时间 / 按项目分组，搜索标题、项目或会话 ID。",
+      "点击会话行打开阅读器；行内操作可终端续跑、复制恢复命令 / 会话 ID、定位源文件或删除。",
+      "「更多」里可进入多选批量删除、开启正文搜索、管理正文搜索索引、首选终端设置与会话记录位置。",
     ],
     edge: [
-      "会话来自网关平台（WorkBuddy / Trae / Qoder）的账号池；没有会话数据的 Agent 不出现在筛选条里。",
-      "会话内容只读聚合，不改写客户端文件。导出为 Markdown（含模型 / 时间 / 工具摘要），只写本地。",
+      "会话来自本机各 Agent CLI / IDE 的记录；删除会移除对应会话文件，请谨慎操作。",
     ],
   },
   "gateway": {
@@ -76,7 +75,7 @@ export const PAGE_HELP: Record<PageHelpKey, PageHelp> = {
     how: [
       "「概览」查看运行状态与接入说明；「命名空间」「密钥」「模型目录」「账号池」「请求日志」管理模型、凭据与流量。",
       "「供应商」与「Agent 绑定」已迁到左侧「连接」分组，作为独立入口管理供给与需求两端。",
-      "「模型目录」按平台切换 WorkBuddy / Trae / Qoder：每个平台有自己的模型表与降级链，WorkBuddy 还有限流探测矩阵。",
+      "「模型目录」按 Agent 切换 WorkBuddy / Trae / Qoder：每个 Agent 有自己的模型表与降级链，WorkBuddy 还有限流探测矩阵。",
       "「请求日志」记录每条请求的事实，点「解释」看决策时间线。",
     ],
     edge: [
@@ -86,11 +85,11 @@ export const PAGE_HELP: Record<PageHelpKey, PageHelp> = {
   },
   "providers": {
     title: "供应商",
-    what: "网关的上游供给：API Key / OAuth / 本机模型，以及平台账号池的只读视图。",
+    what: "网关的上游供给：API Key / OAuth / 本机模型，以及 Agent 账号池的只读视图。",
     how: [
       "「添加供应商」从 76 条内置预设挑一个，或自定义 OpenAI / Anthropic 兼容端点；保存后生成命名空间 <id>/。",
       "每张卡片可测试连接、拉取模型、启停命名空间、编辑或删除；删除前会列出受影响的 Agent 绑定与 Key。",
-      "「平台账号池 · 只读」由 Agent 插件与账号池派生，账号与额度在「账号」页维护。",
+      "「Agent 账号池 · 只读」由 Agent 插件与账号池派生，账号与额度在「账号」页维护。",
     ],
     edge: [
       "Key 只保存在本机凭据存储，不回显原值。",
@@ -115,7 +114,7 @@ export const PAGE_HELP: Record<PageHelpKey, PageHelp> = {
     what: "用规则、中间件与路由组决定请求走哪个模型。",
     how: [
       "「策略规则」管理命中顺序；「中间件管线」编排请求处理；「What-if 仿真」在应用前对比影响。",
-      "平台差异用规则条件（platform / scope）表达，而不是拆成多套规则。",
+      "Agent 差异用规则条件（platform / scope）表达，而不是拆成多套规则。",
     ],
     edge: [
       "规则保存为草稿，必须通过仿真与 fixture 校验后才能应用。",
@@ -149,9 +148,9 @@ export const PAGE_HELP: Record<PageHelpKey, PageHelp> = {
   },
   "plugins": {
     title: "扩展",
-    what: "所有平台都是 Agent 插件，只是适配的功能集不同；另有功能插件扩展网关与自动化能力。",
+    what: "所有 Agent 都是插件，只是适配的功能集不同；另有功能插件扩展网关与自动化能力。",
     how: [
-      "Agent 插件 20 个：6 个「提供账号与 2API」（WorkBuddy / Trae / Qoder / 豆包 / Loomy / 小浣熊）+ 14 个「接入与用量」（Claude Code / Codex / OpenCode / DSH / Kimi 等）。",
+      "Agent 插件 20 个统一平铺、不再分组：6 个提供账号与 2API（WorkBuddy / Trae / Qoder / 豆包 / Loomy / 小浣熊）与 14 个接入与用量（Claude Code / Codex / OpenCode / DSH / Kimi 等）同级展示。",
       "每张卡都带功能集 chips（2API / 签到 / 额度 / 配置 / 自动化 / 隐私 / 接入 / 用量）与开关，打开或关闭立即生效。",
       "功能插件：按用途筛选；内置插件随应用提供，第三方插件先审阅权限再授权。",
     ],

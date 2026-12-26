@@ -3,6 +3,7 @@
  */
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { Coffee } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
 
@@ -10,11 +11,13 @@ import * as api from "@/lib/api";
 import type { AppPrefs } from "@/lib/types/system";
 import { IFDIAN_URL } from "@/lib/donate";
 import { useAccountsStore } from "@/stores/accounts";
+import { DonateDialog } from "@/components/donate-dialog";
 import { PageHead } from "../ui";
 import { useV4Store } from "../store";
 import { useAsync } from "../useAsyncData";
 import { CompactModePanel } from "../features/policies/SettingsCompactPanel";
-import { LoadState, Switch, pick } from "./real-shared";
+import { AutoCheckUpdateRow, UpdateCheckRow } from "../features/updates/UpdateSettingsRows";
+import { LoadState, Switch } from "./real-shared";
 
 export function RealSettingsPage() {
   const store = useV4Store(
@@ -27,7 +30,7 @@ export function RealSettingsPage() {
   const cat = useAsync(() => api.listPlugins());
   const backup = useAsync(() => api.getAutoBackupConfig());
   const [busy, setBusy] = useState<string | null>(null);
-  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [donateOpen, setDonateOpen] = useState(false);
 
   async function savePrefs(patch: Partial<AppPrefs>) {
     if (!prefs.data) return;
@@ -65,14 +68,6 @@ export function RealSettingsPage() {
       toast(`导出失败：${api.asError(e)}`);
     } finally { setBusy(null); }
   }
-  async function checkUpdate() {
-    setBusy("update"); setUpdateMsg(null);
-    try {
-      const res = await api.checkUpdate();
-      setUpdateMsg(pick(res, ["message", "status", "latestVersion", "latest", "version", "error"], JSON.stringify(res).slice(0, 180)));
-      toast("已检查更新");
-    } catch (e) { const msg = api.asError(e); setUpdateMsg(msg); toast(`检查更新失败：${msg}`); } finally { setBusy(null); }
-  }
 
   const navigate = useNavigate();
   const appPrefs = prefs.data;
@@ -81,7 +76,7 @@ export function RealSettingsPage() {
 
   return (
     <div data-role="settings-page">
-      <PageHead eyebrow="系统" title="全局设置" subtitle="管理外观、启动等应用级偏好。" actions={<span className="chip outline">应用级 · 对全部平台生效</span>} />
+      <PageHead eyebrow="系统" title="全局设置" subtitle="管理外观、启动等应用级偏好。" actions={<span className="chip outline">应用级 · 对全部 Agent 生效</span>} />
       <div className="grid cols-2">
         <section className="card">
           <div className="card-head"><h3>外观</h3></div>
@@ -107,6 +102,7 @@ export function RealSettingsPage() {
           {launch.data != null ? (
             <div className="kv"><span className="k">开机自启<div className="tiny" style={{ fontWeight: 400 }}>登录系统后自动启动应用与托盘</div></span><span className="v"><Switch on={launch.data} label="开机自启" disabled={busy === "launch"} onChange={() => void toggleLaunch()} /></span></div>
           ) : null}
+          <AutoCheckUpdateRow />
         </section>
 
         <section className="card">
@@ -138,11 +134,16 @@ export function RealSettingsPage() {
         <section className="card" data-role="settings-donate">
           <div className="card-head"><h3>支持 Buddy Switch</h3><span className="chip outline">自愿支持</span></div>
           <div className="tiny" style={{ lineHeight: 1.65 }}>
-            如果本工具帮你节省了时间，欢迎通过爱发电支持作者持续维护；微信 / 支付宝二维码可在应用外壳侧栏的「打赏」入口查看。
+            如果本工具帮你节省了时间，欢迎扫码或通过爱发电请作者喝杯饮料；不打赏也完全不影响使用。
           </div>
           <div className="plugin-foot" style={{ marginTop: 10 }}>
-            <a className="btn sm primary" href={IFDIAN_URL} target="_blank" rel="noreferrer">前往爱发电支持</a>
+            <button type="button" className="btn sm primary" data-act="open-donate" onClick={() => setDonateOpen(true)}>
+              <Coffee aria-hidden="true" />
+              请作者喝杯饮料
+            </button>
+            <a className="btn sm" href={IFDIAN_URL} target="_blank" rel="noreferrer">前往爱发电支持</a>
           </div>
+          <DonateDialog open={donateOpen} onOpenChange={setDonateOpen} />
         </section>
 
         <section className="card">
@@ -150,7 +151,7 @@ export function RealSettingsPage() {
           {backup.data ? <div className="kv"><span className="k">自动备份</span><span className="v"><Switch on={backup.data.enabled} label="自动备份" disabled={busy === "backup"} onChange={() => void toggleBackup()} /></span></div> : null}
           <div className="kv"><span className="k">全局备份（不含凭据）</span><span className="v"><button type="button" className="btn sm" data-write="" disabled={busy === "backup-export"} onClick={() => void exportBackup()}>{busy === "backup-export" ? "导出中…" : "导出 JSON 备份"}</button><span className="tiny" style={{ marginLeft: 8 }}>凭据已剥离，导入后需重新登录；加密备份 / 事务导入待接入</span></span></div>
           <div className="kv"><span className="k">版本</span><span className="v">{version ? `v${version}` : "读取中…"}</span></div>
-          <div className="kv"><span className="k">检查更新</span><span className="v"><button type="button" className="btn sm" disabled={busy === "update"} onClick={() => void checkUpdate()}>{busy === "update" ? "检查中…" : "检查更新"}</button>{updateMsg ? <span className="tiny" style={{ marginLeft: 8 }}>{updateMsg}</span> : null}</span></div>
+          <UpdateCheckRow />
           <div className="kv"><span className="k">数据目录</span><span className="v"><button type="button" className="btn sm ghost" onClick={() => { void api.openAccountsDir().catch((e) => toast(`打开失败：${api.asError(e)}`)); }}>打开账号库目录</button></span></div>
         </section>
       </div>

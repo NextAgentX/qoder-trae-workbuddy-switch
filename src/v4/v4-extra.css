@@ -18,10 +18,10 @@
 #v4-app .v4-subtab.on { color: var(--foreground); border-color: color-mix(in oklch, var(--primary) 45%, var(--border)); background: color-mix(in oklch, var(--primary) 12%, var(--card)); }
 #v4-app .v4-dest-content { min-width: 0; }
 #v4-app .v4-plugin-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border: 1px dashed var(--border-strong); border-radius: 10px; margin-bottom: 10px; background: var(--card-2); }
-#v4-app .v4-toggle { width: 34px; height: 19px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--muted); position: relative; cursor: pointer; flex: none; padding: 0; }
-#v4-app .v4-toggle span { position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--muted-fg); transition: transform .14s, background .14s; }
-#v4-app .v4-toggle.on { background: color-mix(in oklch, var(--primary) 45%, var(--card)); border-color: color-mix(in oklch, var(--primary) 55%, var(--border)); }
-#v4-app .v4-toggle.on span { transform: translateX(15px); background: var(--primary); }
+#v4-app .v4-toggle { width: 34px; height: 20px; border-radius: 999px; border: 1px solid var(--border-strong); background: color-mix(in oklch, var(--foreground) 9%, var(--card-2)); position: relative; cursor: pointer; flex: none; padding: 0; }
+#v4-app .v4-toggle span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted-fg); box-shadow: 0 1px 2px oklch(0 0 0 / .35); transition: transform .14s, background .14s; }
+#v4-app .v4-toggle.on { background: var(--primary); border-color: transparent; }
+#v4-app .v4-toggle.on span { transform: translateX(15px); background: var(--primary-fg); }
 #v4-app .v4-toggle:disabled { opacity: .45; cursor: not-allowed; }
 #v4-app .v4-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 28px 16px; color: var(--muted-fg); text-align: center; }
 #v4-app .v4-empty b { color: var(--foreground); font-size: 13px; }
@@ -121,9 +121,14 @@
   #v4-app .v4-rule-body { grid-template-columns: 1fr; }
   #v4-app .v4-quick-grid { grid-template-columns: 1fr 1fr; }
 }
-/* 原型提示条不拦截指针，避免遮挡抽屉底部主按钮 */
-section[aria-label="Notifications alt+T"]{pointer-events:none!important}
-section[aria-label="Notifications alt+T"] [data-sonner-toast]{pointer-events:none!important}
+/* v20 B3：真实 sonner toaster 选择器（移除旧死选择器 section[aria-label="Notifications alt+T"]，
+   改为 [data-sonner-toaster]）；仅限制装饰性容器不遮挡抽屉，保留 toast 自身可交互（可点击 action / 关闭按钮）。 */
+[data-sonner-toaster]{z-index:var(--z-toast,100)!important}
+[data-sonner-toaster][data-y-position="bottom"]{pointer-events:none!important}
+[data-sonner-toaster] [data-sonner-toast]{pointer-events:auto!important}
+/* v20 B5：确认/删除在途时头部关闭按钮视觉禁用，避免点击无反应。 */
+#v4-app .drawer-head .icon-btn:disabled,
+#v4-app .drawer-head .icon-btn[aria-disabled="true"]{opacity:.4;cursor:not-allowed}
 /* ===== v7 页头模板（副标题 ≤30 字、主按钮 ≤1、h1 旁「?」本页说明） ===== */
 #v4-app .page-head.v7-head{align-items:center;margin-bottom:14px}
 #v4-app .v7-head-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -139,3 +144,335 @@ section[aria-label="Notifications alt+T"] [data-sonner-toast]{pointer-events:non
 #v4-app .v7-confirm-impact li b{font-weight:650}
 #v4-app .v7-confirm-impact li.warn{color:var(--warning)}
 #v4-app .nav-badge.info, #v4-app .nav-badge.warn{font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* v19 · 交互优化：命令面板底部信息条 / 空态清空 / 焦点可见性（与原型 v14 同口径） */
+#v4-app .palette-foot{display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px solid var(--border);background:var(--card-2);font-size:11px;color:var(--muted-fg)}
+#v4-app .palette-foot .pal-key-hint{white-space:nowrap;letter-spacing:.01em}
+#v4-app .pal-empty{display:flex;flex-direction:column;align-items:center;gap:10px}
+#v4-app .palette-overlay .palette{max-height:76vh;display:flex;flex-direction:column}
+#v4-app .palette-overlay .palette-list{flex:1;min-height:0}
+
+/* ==========================================================================
+   v20 · 交互深化（ui-ux-pro-max：键盘 / 焦点 / 层级 / 动效 / 可读性）
+   与原型 v15 同口径；所有值仍用本应用 OKLCH 主题 token，不引入新配色体系。
+   ========================================================================== */
+#v4-app{
+  /* 层级表（小→大）：sticky 10 < topbar 30 < popover 50 < companion 55 < drawer/palette 60 < 抽屉内浮层 80 < toast 100 < skip 200 */
+  --z-sticky:10;
+  --z-topbar:30;
+  --z-popover:50;
+  --z-companion:55;
+  --z-drawer:60;
+  --z-drawer-popover:80;
+  --z-toast:100;
+  --z-skip:200;
+}
+#v4-app .overlay{z-index:var(--z-drawer)}
+#v4-app .companion{z-index:var(--z-companion)}
+#v4-app .ctx-menu{z-index:var(--z-popover)}
+#v4-app .topbar{z-index:var(--z-topbar)}
+
+/* 可见 focus ring：键盘全流程统一 2px 主色描边 + 2px 偏移（鼠标点击不出现）。 */
+#v4-app :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible{
+  outline:2px solid var(--ring);
+  outline-offset:2px;
+}
+#v4-app :where(input, select, textarea):focus-visible{outline-offset:1px}
+/* 主内容区仅作为路由切换后的程序化焦点落点，不画描边。 */
+#v4-app main#main-content:focus{outline:none}
+
+/* 跳到主要内容：平时移出视口，Tab 聚焦时滑入。 */
+#v4-app .v20-skip-link{
+  position:fixed;left:10px;top:-48px;z-index:var(--z-skip);
+  padding:8px 12px;border-radius:9px;background:var(--primary);color:var(--primary-fg);
+  font-size:12.5px;font-weight:650;text-decoration:none;box-shadow:var(--shadow-md);
+  transition:transform .14s ease, opacity .14s ease;opacity:0;transform:translateY(-8px);
+}
+#v4-app .v20-skip-link:focus-visible{top:10px;opacity:1;transform:none;outline:2px solid var(--foreground);outline-offset:2px}
+
+/* 模态滚动锁：抽屉 / 命令面板打开时背景不滚动。 */
+body.v4-modal-locked, body.v4-palette-open{overflow:hidden!important}
+
+/* 动效只用 transform / opacity，且可被后续状态覆盖（无 forwards 锁死）。 */
+@keyframes v20-fade-in{from{opacity:0}to{opacity:1}}
+@keyframes v20-drawer-in{from{opacity:.55;transform:translateX(22px)}to{opacity:1;transform:none}}
+@keyframes v20-palette-in{from{opacity:0;transform:translateY(-6px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes v20-pulse{0%,100%{opacity:.5}50%{opacity:.9}}
+#v4-app .overlay{animation:v20-fade-in .14s ease-out both}
+#v4-app .drawer{animation:v20-drawer-in .18s cubic-bezier(.2,.7,.2,1) both}
+#v4-app .palette{animation:v20-palette-in .16s cubic-bezier(.2,.7,.2,1) both}
+#v4-app .v20-skeleton{background:var(--muted);border-radius:6px;min-height:12px;opacity:.55;animation:v20-pulse 1.3s ease-in-out infinite;pointer-events:none}
+#v4-app .v20-skeleton + .v20-skeleton{margin-top:6px}
+
+/* 未保存修改离开确认层（V4Drawer / PageHelpDrawer 共用）。 */
+#v4-app .v20-discard-layer{
+  position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;
+  padding:18px;background:oklch(0 0 0 / .58);backdrop-filter:blur(1.5px);
+  animation:v20-fade-in .12s ease-out both;
+}
+#v4-app .v20-discard-confirm{
+  width:min(340px,100%);display:grid;grid-template-columns:auto 1fr;gap:10px 12px;align-items:start;
+  padding:14px 15px;border-radius:13px;border:1px solid var(--border-strong);
+  background:var(--popover);box-shadow:var(--shadow-lg);
+}
+#v4-app .v20-discard-icon{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:var(--warning);background:color-mix(in oklch,var(--warning) 16%,transparent)}
+#v4-app .v20-discard-copy h3{margin:0;font-size:13.2px;font-weight:650}
+#v4-app .v20-discard-copy p{margin:4px 0 0;font-size:12px;line-height:1.6;color:var(--muted-fg)}
+#v4-app .v20-discard-actions{grid-column:1 / -1;display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
+#v4-app .btn.danger,
+#v4-app .btn.destructive{
+  border-color:color-mix(in oklch,var(--destructive) 55%,var(--border));
+  background:color-mix(in oklch,var(--destructive) 18%,transparent);
+  color:var(--destructive);
+}
+#v4-app .btn.danger:hover,
+#v4-app .btn.destructive:hover{background:color-mix(in oklch,var(--destructive) 28%,transparent);border-color:var(--destructive)}
+
+/* 小按钮 / 图标热区：桌面 WCAG 2.2 AA 最小 24×24 CSS px，这里统一到 28×28（不照搬移动端 44pt）。 */
+#v4-app .icon-btn{min-width:28px;min-height:28px;display:inline-flex;align-items:center;justify-content:center}
+#v4-app .btn.sm{min-height:28px}
+#v4-app .v7-help-btn{width:24px;height:24px;min-width:24px;min-height:24px}
+#v4-app .switch{min-width:30px;min-height:24px}
+#v4-app button[role="switch"]{position:relative}
+#v4-app .usage-log-table tbody tr[role="button"]{cursor:pointer}
+#v4-app .usage-log-table tbody tr[role="button"]:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
+
+/* 数值等宽：表格数值列 / 计数 / 账本类数字不抖动。 */
+#v4-app .mono,
+#v4-app .chip-count,
+#v4-app .sim-tile b,
+#v4-app .ver-row,
+#v4-app .v4gw-pool-table td,
+#v4-app .v4gw-pool-table th,
+#v4-app .usage-log-table td,
+#v4-app .usage-log-table th,
+#v4-app .v20-num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+
+/* 长 ID / URL / 路径可换行，不撑破表格或抽屉。 */
+#v4-app .mono,
+#v4-app code,
+#v4-app kbd,
+#v4-app .kv .v,
+#v4-app .v4gw-pool-table td,
+#v4-app .usage-log-table td,
+#v4-app .pv-url{overflow-wrap:anywhere;word-break:break-word}
+#v4-app .v4gw-pool-table td.cell-actions,
+#v4-app .v4gw-pool-table td.cell-status,
+#v4-app .usage-log-table td.cell-actions{overflow-wrap:normal;word-break:normal}
+
+/* 表单错误：靠近字段、持久可恢复；错误摘要可聚焦。 */
+#v4-app .v20-error-summary{
+  margin:0 0 10px;padding:9px 11px;border-radius:10px;border:1px solid color-mix(in oklch,var(--destructive) 50%,var(--border));
+  background:color-mix(in oklch,var(--destructive) 12%,transparent);color:var(--foreground);font-size:12.2px;
+}
+#v4-app .v20-error-summary:focus-visible{outline:2px solid var(--destructive);outline-offset:2px}
+#v4-app .v20-error-summary h4{margin:0 0 4px;font-size:12px;color:var(--destructive);font-weight:650}
+#v4-app .v20-error-summary ul{margin:0;padding-left:17px;line-height:1.65}
+#v4-app .v20-error-summary button{color:var(--destructive);text-decoration:underline;text-underline-offset:2px;text-align:left}
+#v4-app [aria-invalid="true"]{border-color:var(--destructive)!important}
+#v4-app [aria-invalid="true"]:focus-visible{outline-color:var(--destructive)}
+
+/* toast 层：不拦截焦点、层级最高之一；aria-live 由 sonner 区域提供。 */
+[data-sonner-toaster]{z-index:var(--z-toast,#100)!important}
+
+/* 状态不只靠颜色：Chip / 行内状态都带文字标签；图标状态点由各域保留 aria-label 文本。 */
+
+/* ==========================================================================
+   v21 · 壳层与全局动效基础（A 组）
+   - 语义时长 token 见 v4.css #v4-app：--dur-1/120ms · --dur-2/180ms · --dur-3/220ms
+     + --ease-out（进入减速）· --ease-in-out · --ease-spring（物理回弹）
+   - 过渡只覆盖颜色 / 阴影 / transform / opacity，不触发布局回流
+   - 文件末尾全局 prefers-reduced-motion 规则把时长压到 ~0，无需逐条重复
+   ========================================================================== */
+
+/* 1) 交互控件统一过渡节奏（替代散落的 .12s/.14s/.15s/.16s/.18s/.22s） */
+#v4-app .btn,
+#v4-app .icon-btn,
+#v4-app .nav-item,
+#v4-app .tab,
+#v4-app .seg button,
+#v4-app .switch,
+#v4-app .ctx-item,
+#v4-app .pal-item,
+#v4-app .win-btn,
+#v4-app [data-prototype-version="v4"] .v4-radio,
+#v4-app [data-prototype-version="v4"] .v4-subtab,
+#v4-app .v4-seg button,
+#v4-app .search-btn,
+#v4-app .scope-btn,
+#v4-app .project-btn,
+#v4-app .side-status,
+#v4-app .menu-link,
+#v4-app .v4-toggle{
+  transition:
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-2) var(--ease-out),
+    filter var(--dur-1) var(--ease-out),
+    opacity var(--dur-1) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+
+/* 2) 克制的按压反馈（仅 transform / 颜色，不改布局与主按钮阴影） */
+#v4-app .btn:not(:disabled):active{transform:translateY(.5px) scale(.985)}
+#v4-app .btn:not(.primary):not(.danger):not(.destructive):not(:disabled):active{
+  background-color:color-mix(in oklch,var(--foreground) 8%,var(--card-2));
+}
+#v4-app .btn.primary:not(:disabled):active{filter:brightness(.97)}
+#v4-app .icon-btn:not(:disabled):active{transform:scale(.92);background-color:var(--accent)}
+#v4-app .win-btn:not(:disabled):active{transform:scale(.92);background-color:var(--accent)}
+#v4-app .nav-item:active{transform:scale(.985)}
+#v4-app .tab:active{transform:scale(.98)}
+#v4-app .seg button:active{transform:scale(.96)}
+#v4-app .ctx-item:active, #v4-app .menu-link:active, #v4-app .pal-item:active{transform:scale(.99)}
+#v4-app [data-prototype-version="v4"] .v4-radio:active{transform:scale(.99)}
+#v4-app [data-prototype-version="v4"] .v4-subtab:active{transform:scale(.98)}
+#v4-app .search-btn:active, #v4-app .scope-btn:active, #v4-app .project-btn:active, #v4-app .side-status:active{transform:scale(.99)}
+
+/* 3) 开关：轨道 ::before 做颜色过渡，滑块 ::after 走 spring 缓动，按压微缩 */
+#v4-app .switch::before{
+  transition:background-color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out);
+}
+#v4-app .switch::after{transition:transform var(--dur-2) var(--ease-spring),background-color var(--dur-2) var(--ease-out)}
+#v4-app .switch:active:not(.static)::after{transform:scale(.9)}
+#v4-app .switch.on:active:not(.static)::after{transform:translateX(14px) scale(.9)}
+/* 另一套 v4-toggle（v4-extra 早期样式）统一同一节奏 */
+#v4-app .v4-toggle span{transition:transform var(--dur-2) var(--ease-spring),background-color var(--dur-1) var(--ease-out)}
+#v4-app .v4-toggle:active:not(:disabled) span{transform:scale(.92)}
+#v4-app .v4-toggle.on:active:not(:disabled) span{transform:translateX(15px) scale(.92)}
+
+/* 4) 页签：2026-12-24 起改成胶囊分段（.tabs 轨道 + .tab 独立胶囊），不再用底边指示条；
+   按压反馈保留轻微缩放（上面的 .tab:active），这里只给选中胶囊补一条进入过渡。 */
+#v4-app .tab{position:relative}
+#v4-app .tab.on{animation:tab-pill-in var(--dur-2) var(--ease-out)}
+@keyframes tab-pill-in{from{opacity:.72;transform:scale(.97)}to{opacity:1;transform:none}}
+
+/* 5) 侧栏：宽度平滑切换；当前项左侧指示条由 ::before 缩放进入（替代静态 inset 阴影） */
+#v4-app .sidebar{
+  transition:width var(--dur-3) var(--ease-out),border-color var(--dur-2) var(--ease-out),background-color var(--dur-2) var(--ease-out);
+}
+#v4-app .nav-item::before{
+  content:"";position:absolute;left:0;top:7px;bottom:7px;width:2.5px;border-radius:0 2px 2px 0;
+  background:var(--primary);opacity:0;transform:scaleY(.4);transform-origin:center;
+  transition:opacity var(--dur-2) var(--ease-out),transform var(--dur-2) var(--ease-spring);
+  pointer-events:none;
+}
+#v4-app .nav-item.active::before{opacity:1;transform:scaleY(1)}
+#v4-app .nav-item.active{
+  box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--primary) 18%,transparent);
+}
+#v4-app .nav-item .nav-ico{transition:color var(--dur-1) var(--ease-out),opacity var(--dur-1) var(--ease-out)}
+
+/* 6) 顶栏：搜索入口文字不换行、窄屏只留图标 + kbd；图标按钮唯一化（无字符字形） */
+#v4-app .search-btn{min-width:0}
+#v4-app .search-btn .search-label{
+  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;
+}
+#v4-app .search-btn kbd{flex-shrink:0}
+@media (max-width:1100px){
+  #v4-app .search-btn{width:auto;min-width:36px;padding:0 9px;gap:6px}
+  #v4-app .search-btn .search-label{display:none}
+  #v4-app .search-btn kbd{margin-left:0}
+}
+
+/* 7) 路由切换：克制的 view-in（opacity + translateY 4px），Suspense 用统一骨架 */
+@keyframes v21-view-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+#v4-app .v4-page-enter{animation:v21-view-in var(--dur-3) var(--ease-out) both}
+#v4-app .v4-page-loading{display:flex;flex-direction:column;gap:10px;padding:4px 0}
+#v4-app .v4-page-loading .v20-skeleton{min-height:0}
+#v4-app .v4-sr-only{
+  position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0 0 0 0);white-space:nowrap;border:0;
+}
+
+/* 8) 桌面悬浮窗：挂载时从下方轻推入 */
+@keyframes v21-companion-in{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+#v4-app .companion{animation:v21-companion-in var(--dur-2) var(--ease-out) both}
+
+/* 9) 命令面板：选中项更清晰（左侧主色指示 + 图标提亮），列表滚动不影响外层 */
+#v4-app .palette-list{overscroll-behavior:contain}
+#v4-app .pal-item .pal-ico{transition:color var(--dur-1) var(--ease-out)}
+#v4-app .pal-item:hover:not(.active){background:color-mix(in oklch,var(--foreground) 5%,transparent)}
+#v4-app .pal-item.active{
+  background:var(--accent);
+  box-shadow:inset 2px 0 0 var(--primary), inset 0 0 0 1px color-mix(in oklch,var(--primary) 16%,transparent);
+}
+#v4-app .pal-item.active .pal-ico{color:var(--primary)}
+
+/* 10) 空态统一层级：EmptyState(.v4-empty) 与旧 .empty 共用图标容器 / 标题 / 描述节奏 */
+#v4-app .v4-empty{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  padding:32px 18px;margin:0 auto;max-width:520px;text-align:center;color:var(--muted-fg);
+}
+#v4-app .v4-empty > svg{
+  width:20px;height:20px;padding:9px;box-sizing:content-box;border-radius:12px;flex:none;
+  background:color-mix(in oklch,var(--foreground) 5%,transparent);
+  border:1px solid var(--border);color:var(--muted-fg);
+}
+#v4-app .v4-empty b{color:var(--foreground);font-size:13.5px;font-weight:650;letter-spacing:-.01em}
+#v4-app .v4-empty p{margin:0;max-width:440px;font-size:12px;line-height:1.62;color:var(--muted-fg)}
+#v4-app .v4-empty .btn{margin-top:4px}
+#v4-app .empty{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:32px 16px;color:var(--muted-fg);text-align:center;
+}
+#v4-app .empty > svg{
+  width:20px;height:20px;padding:9px;box-sizing:content-box;border-radius:12px;flex:none;
+  background:color-mix(in oklch,var(--foreground) 5%,transparent);
+  border:1px solid var(--border);color:var(--muted-fg);
+}
+#v4-app .empty h3{color:var(--foreground);margin:8px 0 4px;font-size:13.5px;font-weight:650}
+#v4-app .empty p{margin:0 auto 12px;max-width:440px;font-size:12px;line-height:1.62}
+
+/* 11) 对比度（WCAG AA）：
+   - 深色 .chip.bad 实测 4.34（略低于 4.5）：仅提亮文字 14% 白，不动 .btn.danger 与语义 token。
+   - 浅色侧栏徽标底色很浅，文字按 72% 语义色 + 28% 前景加深；不改暗色主题观感。 */
+#v4-app.dark .chip.bad{color:color-mix(in oklch,var(--destructive) 86%,white)}
+#v4-app:not(.dark) .nav-badge.warn{color:color-mix(in oklch,var(--warning) 72%,var(--foreground))}
+#v4-app:not(.dark) .nav-badge.info{color:color-mix(in oklch,var(--info) 72%,var(--foreground))}
+#v4-app:not(.dark) .nav-badge.ok{color:color-mix(in oklch,var(--success) 72%,var(--foreground))}
+
+/* 12) 异步按钮在途（全局共享）：任意位置（含 Agent 绑定抽屉内嵌的 ProviderQuickAddDrawer）的
+   .btn.is-busy / .btn[aria-busy="true"] 图标旋转 + 禁用视觉与 cursor 一致。
+   仅 loading 指示允许的无限动画；reduced-motion 下由文件末尾全局规则停转。
+   局部 CSS 不再重复定义 keyframes / 旋转规则。 */
+@keyframes v21-busy-spin{to{transform:rotate(360deg)}}
+#v4-app .btn.is-busy svg,
+#v4-app .btn[aria-busy="true"] svg{animation:v21-busy-spin .9s linear infinite}
+#v4-app .btn.is-busy:not(:disabled),
+#v4-app .btn[aria-busy="true"]:not(:disabled){cursor:progress}
+#v4-app .btn.is-busy:disabled,
+#v4-app .btn[aria-busy="true"]:disabled{opacity:.72;cursor:progress}
+
+/* 全局 reduced-motion：尊重系统偏好，关闭所有非必要动效（过渡与动画近似瞬时）。 */
+@media (prefers-reduced-motion: reduce){
+  #v4-app *, #v4-app *::before, #v4-app *::after{
+    animation-duration:.001ms!important;
+    animation-iteration-count:1!important;
+    transition-duration:.001ms!important;
+    scroll-behavior:auto!important;
+  }
+}
+
+/* 13) 旧版弹窗复用（打赏 DonateDialog / 升级 UpdateInstallDialog）：
+   Radix Portal 渲染到 body 下（不在 #v4-app 内），Tailwind 默认 z-50 会被 v4 抽屉遮罩（--z-drawer:60）
+   盖住。V4Shell 挂载期间给 body 加 .v4-active，把弹窗抬到抽屉之上、提示条（--z-toast:100）之下。 */
+body.v4-active [data-slot="dialog-overlay"],
+body.v4-active [data-slot="dialog-content"]{z-index:75}
+
+/* 侧栏底部「请作者喝杯饮料」入口（复用 nav-item 造型；折叠态由 .sidebar.collapsed 规则收成图标）。 */
+#v4-app .sidebar-donate{margin-top:2px}
+#v4-app .sidebar-donate .nav-ico{color:var(--muted-fg)}
+#v4-app .sidebar-donate:hover .nav-ico{color:inherit}
+
+/* 侧栏版本行的「有新版本」升级入口：有更新才出现，点击打开升级说明弹窗。 */
+#v4-app .ver-update{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:20px;height:20px;border-radius:99px;flex-shrink:0;
+  background:var(--primary);color:var(--primary-fg);
+  transition:filter .15s var(--ease),transform .15s var(--ease);
+}
+#v4-app .ver-update svg{width:11px;height:11px}
+#v4-app .ver-update:hover{filter:brightness(1.08)}
+#v4-app .ver-update:focus-visible{outline:2px solid var(--ring);outline-offset:2px}

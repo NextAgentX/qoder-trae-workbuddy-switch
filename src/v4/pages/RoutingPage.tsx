@@ -6,7 +6,9 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { Icon, PageHead, SegTabs } from "../ui";
+import { AgentLogo } from "../features/plugins/AgentLogo";
 import { PLATFORM_FILTERS, useV4Store, type V4PlatformKey } from "../store";
+import "../features/routing/routing.css";
 
 const SAMPLE_COUNTS: Record<V4PlatformKey, [string, string]> = {
   all: ["428 条", "63 条"],
@@ -96,7 +98,7 @@ function RoutingDemoPage() {
     const rules = [...store.rules].sort((a, b) => a.order - b.order);
     body = (
       <>
-        <div className="notice"><b>跨平台统一规则：</b>路由规则、中间件与路由组全局管理，不随平台切换；平台 / 区域差异用规则条件 <span className="code-inline">platform = workbuddy</span> / <span className="code-inline">scope = wb-cn</span> 表达，或在 What-if 中按样本平台筛选。固定字段白名单（<span className="code-inline">protocol / client / platform / scope / tokensGte / hasImage / reasoning / compact / cwdPrefix / timeRange / weekdays</span>）· 按 order 首条命中 · 模型调用为零 · <b>不支持任意表达式</b>（DP-6）。</div>
+        <div className="notice"><b>跨 Agent 统一规则：</b>路由规则、中间件与路由组全局管理，不随 Agent 切换；Agent / 区域差异用规则条件 <span className="code-inline">platform = workbuddy</span> / <span className="code-inline">scope = wb-cn</span> 表达，或在 What-if 中按样本 Agent 筛选。固定字段白名单（<span className="code-inline">protocol / client / platform / scope / tokensGte / hasImage / reasoning / compact / cwdPrefix / timeRange / weekdays</span>）· 按 order 首条命中 · 模型调用为零 · <b>不支持任意表达式</b>（DP-6）。</div>
         <div className="card-head" style={{ marginTop: 12 }}>
           <h3>确定性规则</h3>
           <span className="card-sub">{rules.length} 条 · 已启用 {rules.filter((r) => r.enabled && !r.locked).length} · 草稿 {draftRules.length} · 命中信息写入 route_decisions.rules</span>
@@ -107,7 +109,7 @@ function RoutingDemoPage() {
             const statusChip = r.locked ? <span className="chip outline">内置</span> : r.draft ? <span className="chip info">草稿</span> : r.enabled ? <span className="chip ok">已启用</span> : <span className="chip">已停用</span>;
             const meta = r.locked ? "内置 · 先于一切规则 · 不可关闭" : r.draft ? "草稿 · 需仿真 + fixture 后应用" : r.match;
             return (
-              <div className="rule-card" data-rule={r.id} key={r.id}>
+              <div className={`rule-card${r.locked ? " is-locked" : ""}`} data-rule={r.id} key={r.id}>
                 <div className="rule-top">
                   <span className="rule-order">order {r.order}</span>
                   <span className="rule-name">{r.name}</span>
@@ -222,12 +224,33 @@ function RoutingDemoPage() {
           <section className="card">
             <div className="card-head"><h3>回放样本</h3><span className="card-sub">本地账本 · 不出本机</span></div>
             <div className="toolbar" style={{ margin: "0 0 8px" }}>
-              <span className="tiny" style={{ fontWeight: 600 }}>样本平台</span>
-              {(Object.keys(PLATFORM_FILTERS) as V4PlatformKey[]).map((k) => (
-                <button type="button" className={`chip ${simP === k ? "info" : "outline"}`} style={{ cursor: "pointer" }} data-act={`sim-platform|${k}`} key={k} onClick={() => { store.set({ simPlatform: k }); }}>
-                  {PLATFORM_FILTERS[k].label}
-                </button>
-              ))}
+              <span className="tiny" style={{ fontWeight: 600 }}>样本 Agent</span>
+              {(Object.keys(PLATFORM_FILTERS) as V4PlatformKey[]).map((k) => {
+                const label = PLATFORM_FILTERS[k].label;
+                const on = simP === k;
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`agp-chip${k === "all" ? " agp-chip-all" : " agp-chip-logo"}${on ? " on" : ""}`}
+                    data-act={`sim-platform|${k}`}
+                    aria-pressed={on}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => { store.set({ simPlatform: k }); }}
+                  >
+                    {k === "all" ? (
+                      <span>全部</span>
+                    ) : k === "external" ? (
+                      <span className="agent-chip-stack" aria-hidden="true">
+                        {["doubao", "loomy", "raccoon"].map((id) => <AgentLogo key={id} id={id} size="log" />)}
+                      </span>
+                    ) : (
+                      <AgentLogo id={k} size="bar" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
             <div className="plugin-foot">
               <button type="button" className="btn sm" aria-pressed={!simSample && simSampleRange === "7d"} data-act="sim-sample|7d" onClick={() => { setSimSample(null); setSimSampleRange("7d"); }}>近 7 天 · {SAMPLE_COUNTS[simP][0]}</button>
@@ -274,7 +297,7 @@ function RoutingDemoPage() {
             ))}
           </div>
           {simOn && b.after ? (
-            <div style={{ marginTop: 12 }}>
+            <div className="v4-route-sim-reveal" style={{ marginTop: 12 }}>
               <div className="tiny" style={{ marginBottom: 4 }}>命中账号分布（仿真后）</div>
               {b.after.map(([name, val]) => (
                 <div className="bar-row" key={name}><span className="name">{name}</span><span className="bar-track"><span className="bar-fill alt" style={{ width: `${val}%` }} /></span><span className="val">{val}%</span></div>

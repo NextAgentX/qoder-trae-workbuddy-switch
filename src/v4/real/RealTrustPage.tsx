@@ -62,7 +62,7 @@ export function RealTrustPage() {
       <div className="card-head"><h3>路由决策审计</h3><span className="card-sub">来自 route_decisions_recent · 最近 50 条</span><span className="grow" /><button type="button" className="btn sm ghost" onClick={() => void decisions.reload()}>刷新</button></div>
       <LoadState loading={decisions.loading} error={decisions.error} />
       {decisions.data ? (list.length ? (
-        <div className="tbl-wrap"><table className="tbl"><thead><tr><th>时间</th><th>作用域</th><th>账号</th><th>模型</th><th>决策</th></tr></thead><tbody>
+        <div className="tbl-wrap"><table className="tbl" style={{ minWidth: 680 }}><thead><tr><th>时间</th><th>作用域</th><th>账号</th><th>模型</th><th>决策</th></tr></thead><tbody>
           {list.map((d, i) => {
             const summary = decisionSummary(d);
             return <tr key={i}><td className="mono tiny">{decisionTime(d)}</td><td className="tiny">{decisionScope(d)}</td><td>{decisionAccount(d)}</td><td className="mono tiny">{pick(d, ["model", "modelId", "endpoint"])}</td><td className="tiny">{summary}</td></tr>;
@@ -102,7 +102,7 @@ export function RealTrustPage() {
             <div className="kv"><span className="k">网关基地址</span><span className="v mono">{proxy.data.gatewayBase ?? "—"}</span></div>
           </>
         ) : null}
-        <div className="tiny" style={{ marginTop: 8 }}>当前隐私边界：网关只监听本机回环（除非显式允许非回环）；上游请求由各平台适配器按平台域名发起。</div>
+        <div className="tiny" style={{ marginTop: 8 }}>当前隐私边界：网关只监听本机回环（除非显式允许非回环）；上游请求由各 Agent 适配器按对应域名发起。</div>
       </section>
     </div>
   );
@@ -129,7 +129,7 @@ export function RealTrustPage() {
     <section className="card" data-role="trust-danger">
       <div className="card-head"><h3>危险操作</h3><span className="chip warn">不可逆 · 需二次确认</span></div>
       <div className="tiny" style={{ lineHeight: 1.65, marginBottom: 10 }}>
-        重置客户端状态、重置设备标识等不可逆动作由对应 Agent 插件分区提供真实实现（例如 Trae 平台能力中的设备标识重置）；v4 通用控制面暂无对应后端命令，这里不伪造执行、不写假审计。
+        重置客户端状态、重置设备标识等不可逆动作由对应 Agent 插件分区提供真实实现（例如 Trae Agent 能力中的设备标识重置）；v4 通用控制面暂无对应后端命令，这里不伪造执行、不写假审计。
       </div>
       <div className="plugin-foot" style={{ gap: 10, flexWrap: "wrap" }}>
         <button type="button" className="btn sm danger" disabled title="v4 通用控制面未接入该命令">重置客户端状态（未接入）</button>

@@ -94,7 +94,7 @@ function wbAccount() {
         <div className="kv"><span className="k">国内版</span><span className="v">{cn ? cn.name : "jackey@example.com"} <span className="chip ok">当前</span></span></div>
         <div className="kv"><span className="k">国际版</span><span className="v">{gl ? gl.name : "jackey-global@example.com"} <span className="chip">{gl?.current ? "当前" : "已保存"}</span></span></div>
         <div className="kv"><span className="k">隔离规则</span><span className="v">国内版 / 国际版账号库互不混用</span></div>
-        <div className="v4-note">账号库与凭据归内核；平台插件只贡献账号设置界面与字段声明。</div>
+        <div className="v4-note">账号库与凭据归内核；Agent 插件只贡献账号设置界面与字段声明。</div>
       </section>
     </div>
   );
@@ -376,14 +376,14 @@ function traeDiagnostics() {
         {resetDone ? <div className="v4-note"><span className="chip ok">重置完成 · 2 / 3 层成功</span>第 3 层不支持，已跳过并记录原因。</div> : null}
       </section>
       <section className="card">
-        <div className="card-head"><h3>平台能力矩阵</h3><span className="chip outline">capabilities</span></div>
+        <div className="card-head"><h3>Agent 能力矩阵</h3><span className="chip outline">capabilities</span></div>
         <div className="v4-ok-list">
           <div className="v4-ok-row"><span className="ico"><Icon name="check" size={12} /></span><span>客户端检测 <span className="chip ok">支持</span></span></div>
           <div className="v4-ok-row"><span className="ico"><Icon name="check" size={12} /></span><span>进程控制 <span className="chip ok">支持</span></span></div>
           <div className="v4-ok-row"><span className="ico"><Icon name="check" size={12} /></span><span>定时任务 <span className="chip ok">支持</span></span></div>
           <div className="v4-ok-row"><span className="ico"><Icon name="check" size={12} /></span><span>机器标识重置 <span className="chip warn">仅 Trae CN</span></span></div>
         </div>
-        <div className="v4-note">不支持的能力显示原因与适用平台，不提供假开关。</div>
+        <div className="v4-note">不支持的能力显示原因与适用 Agent，不提供假开关。</div>
       </section>
     </div>
   );
@@ -427,7 +427,7 @@ function qoderNetwork() {
     <section className="card">
       <div className="card-head"><h3>出站代理</h3><span className="chip outline">CN / Global 分区</span></div>
       <PField k="qoderProxyCn" label="国内版出站代理" desc="只影响 Qoder 国内版上游请求；留空为直连。" placeholder="http://127.0.0.1:7890" />
-      <PField k="qoderProxyGlobal" label="国际版出站代理" desc="与国内版独立；不改变其他平台代理设置。" placeholder="系统代理" />
+      <PField k="qoderProxyGlobal" label="国际版出站代理" desc="与国内版独立；不改变其他 Agent 的代理设置。" placeholder="系统代理" />
     </section>
   );
 }

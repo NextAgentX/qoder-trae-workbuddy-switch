@@ -20,6 +20,7 @@ import {
   useUnifiedGatewayRuntime,
 } from "../features/gateway/unified-runtime";
 import { useGatewayLogsLive } from "../features/gateway/useGatewayLogsLive";
+import "./overview.css";
 
 function todayLabel(): string {
   const d = new Date();
@@ -159,7 +160,7 @@ export function OverviewPage() {
         ico: "ok", icon: "check", pending: false,
         title: <>临期积分：当前没有检测到 7 天内到期的可用积分 <span className="chip ok">已处理</span></>,
         anno: "X1",
-        desc: accountsLoading ? "正在读取各平台积分资源包…" : "所有平台账号的积分都在有效期内，无需额外排期。",
+        desc: accountsLoading ? "正在读取各 Agent 积分资源包…" : "所有 Agent 账号的积分都在有效期内，无需额外排期。",
         act: <button type="button" className="btn sm" data-act="nav|quota" onClick={() => navigate("/v4/quota")}>查看额度</button>,
       });
     }
@@ -182,7 +183,7 @@ export function OverviewPage() {
     } else {
       items.push({
         ico: "ok", icon: "check", pending: false,
-        title: <>账号健康：{accountsLoading ? "正在检查账号状态…" : "全部平台暂无冷却或失效账号"} <span className="chip ok">已处理</span></>,
+        title: <>账号健康：{accountsLoading ? "正在检查账号状态…" : "全部 Agent 暂无冷却或失效账号"} <span className="chip ok">已处理</span></>,
         anno: "WP-I",
         desc: "所有账号凭证有效且不在冷却期，可参与网关选号。",
         act: <button type="button" className="btn sm" data-act="nav|accounts" onClick={() => navigate("/v4/accounts")}>看账号</button>,
@@ -207,8 +208,8 @@ export function OverviewPage() {
         title: <>今日签到：已签到 {checkedAccounts.length}/{realAccounts.length} 个账号 <span className="chip ok">已读取</span></>,
         anno: "WP-I",
         desc: checkedAccounts.length > 0
-          ? "已签到账号的积分已计入上方额度；未开放签到的平台不显示为异常。"
-          : "各平台暂未返回可签到状态，稍后刷新或到账号页查看。",
+          ? "已签到账号的积分已计入上方额度；未开放签到的 Agent 不显示为异常。"
+          : "各 Agent 暂未返回可签到状态，稍后刷新或到账号页查看。",
         act: <button type="button" className="btn sm" data-act="nav|accounts" onClick={() => navigate("/v4/accounts")}>看账号</button>,
       });
     }
@@ -277,7 +278,7 @@ export function OverviewPage() {
         items.push({
           ico: "ok", icon: "check", pending: false,
           agentId: "workbuddy",
-          title: <>额度处方已执行：已把优先任务排给临期账号 <span className="chip outline">WorkBuddy · 国内版</span></>,
+          title: <>额度处方已执行：已把优先任务排给临期账号 <PlatformChip scope="wb-cn" short /></>,
           chip: <span className="chip ok">已处理</span>,
           desc: "今日优先已写入本地偏好；可用「额度 › 额度日历与预测」查看后续 7 天安排，或再次点击可取消。",
           act: <button type="button" className="btn sm" data-act="nav|quota" onClick={() => navigate("/v4/quota")}>查看处方</button>,
@@ -287,7 +288,7 @@ export function OverviewPage() {
         items.push({
           ico: "info", icon: "settings2", pending: true,
           agentId: "codex",
-          title: <>配置漂移：Codex 的 MCP 配置被外部修改 <span className="chip outline">项目配置 · 跨平台</span></>,
+          title: <>配置漂移：Codex 的 MCP 配置被外部修改 <span className="chip outline">项目配置 · 外部修改</span></>,
           chip: <span className="chip warn">中</span>, anno: "X5 · WP-F",
           desc: <>项目 profile 期望 3 个 MCP 服务器，Codex 当前只有 2 个（<span className="code-inline">github</span> 托管块缺失）。点击前往「配置与接入 › 客户端接入」查看漂移并预检 / 应用。</>,
           act: <button type="button" className="btn sm" data-act="open-diff" data-role="overview-open-diff" onClick={() => {
@@ -375,7 +376,7 @@ export function OverviewPage() {
         <StatTile
           label="临期额度"
           value={expiringAccounts.length > 0 ? <>{formatCreditNumber(expiringTotal)} <small style={{ display: "inline", fontSize: 11, color: "var(--muted-fg)" }}>积分</small></> : "—"}
-          sub={expiringAccounts.length > 0 ? `${expiringAccounts.length} 个账号 · ${PLATFORM_FILTERS[platformKeyOfScope(expiring?.scope ?? "wb-cn")].label}${expiring?.expiringAt ? ` · 最早 ${fmtDate(expiring.expiringAt)} 到期` : ""}` : "全部平台无临期积分"}
+          sub={expiringAccounts.length > 0 ? `${expiringAccounts.length} 个账号 · ${PLATFORM_FILTERS[platformKeyOfScope(expiring?.scope ?? "wb-cn")].label}${expiring?.expiringAt ? ` · 最早 ${fmtDate(expiring.expiringAt)} 到期` : ""}` : "全部 Agent 无临期积分"}
         />
         <StatTile label="行动收件箱" value={pending} sub={`共 ${inbox.length} 项 · ${pending} 待处理 · ${inbox.length - pending} 已处理`} />
         <StatTile
@@ -387,9 +388,9 @@ export function OverviewPage() {
 
       <div className="grid split-2">
         <section className="card">
-          <div className="card-head"><h3>行动收件箱</h3><span className="card-sub">按影响 × 紧急度排序 · 每项带平台徽标并直达对应页面</span><span className="grow" /><span className="chip outline">{inbox.length} 项 · {pending} 待处理</span></div>
+          <div className="card-head"><h3>行动收件箱</h3><span className="card-sub">按影响 × 紧急度排序 · 每项带 Agent 徽标并直达对应页面</span><span className="grow" /><span className="chip outline">{inbox.length} 项 · {pending} 待处理</span></div>
           {inbox.map((it, index) => (
-            <div className={`inbox-item ${it.ico === "ok" ? "muted-block" : ""}`} key={index}>
+            <div className={`inbox-item ${it.ico === "ok" ? "muted-block" : ""}`} key={index} style={{ animationDelay: `${Math.min(index, 5) * 30}ms` }}>
               <div className={`inbox-ico ${it.ico}`}><Icon name={it.icon as never} size={16} /></div>
               <div className="inbox-main">
                 <div className="inbox-title">
@@ -417,12 +418,38 @@ export function OverviewPage() {
 
         <div className="stack">
           <section className="card">
-            <div className="card-head"><h3>运行状态</h3><span className="card-sub">跨平台事实与内核状态</span><span className="grow" /><button type="button" className="btn sm ghost" data-act="open-companion" onClick={() => store.set({ companion: true })}>悬浮窗预览</button></div>
-            <div className="kv" data-role="overview-agent-plugins"><span className="k">Agent 插件</span><span className="v">{agentOnN} / 20 已打开{agentOnN < 20 ? <span className="chip">已关闭 {20 - agentOnN}</span> : <span className="chip ok">全部可用</span>} <button type="button" className="btn sm ghost" data-act="nav|plugins" onClick={() => navigate("/v4/plugins")}>管理</button></span></div>
-            <div className="kv" data-role="overview-platforms"><span className="k">平台覆盖</span><span className="v">{manifests.length || (demo ? 3 : platformScopes.size)} 个平台插件 · {platformScopes.size} 个数据分区 <span className={`chip ${gwRunning ? "ok" : "bad"}`}>{unifiedLoaded ? (gwRunning ? "运行中" : "已停止") : (unifiedLoading ? "读取中" : "未知")}</span></span></div>
-            <div className="kv" data-role="overview-plugin"><span className="k">平台插件贡献</span><span className="v">{manifestSummary} <span className="chip outline">进入功能页内按平台查看</span></span></div>
+            <div className="card-head"><h3>运行状态</h3><span className="card-sub">各 Agent 与内核状态</span><span className="grow" /><button type="button" className="btn sm ghost" data-act="open-companion" onClick={() => store.set({ companion: true })}>悬浮窗预览</button></div>
+            <div className="kv overview-agent-kv" data-role="overview-agent-plugins">
+              <span className="k">Agent</span>
+              <span className="v overview-agent-meta">
+                <span className="overview-agent-count">{agentOnN} / 20 已打开</span>
+                {agentOnN < 20 ? <span className="chip">已关闭 {20 - agentOnN}</span> : <span className="chip ok">全部可用</span>} <button type="button" className="btn sm ghost" data-act="nav|plugins" onClick={() => navigate("/v4/plugins")}>管理</button>
+              </span>
+              <span className="overview-agent-strip">
+                {AGENT_PLUGINS.map((p) => {
+                  const on = agentEnabled[p.id] !== false;
+                  return (
+                    <AgentLogo key={p.id} id={p.id} size="log" dimmed={!on} title={`${p.name}${on ? "" : "（已关闭）"}`} />
+                  );
+                })}
+              </span>
+            </div>
+            <div className="kv" data-role="overview-platforms"><span className="k">数据分区</span><span className="v">{manifests.length || (demo ? 3 : platformScopes.size)} 个 Agent 提供 · {platformScopes.size} 个分区 <span className={`chip ${gwRunning ? "ok" : "bad"}`}>{unifiedLoaded ? (gwRunning ? "运行中" : "已停止") : (unifiedLoading ? "读取中" : "未知")}</span></span></div>
+            <div className="kv" data-role="overview-plugin">
+              <span className="k">Agent 分区</span>
+              <span className="v">
+                {manifests.length ? (
+                  <span className="overview-agent-strip">
+                    {manifests.map((m) => (
+                      <AgentLogo key={m.id} id={m.id} size="log" title={`${m.displayName} · ${m.scopes.length} 分区 · ${m.capabilities.length} 能力`} />
+                    ))}
+                  </span>
+                ) : <span>{manifestSummary}</span>}
+                <span className="chip outline">进入功能页内按 Agent 查看</span>
+              </span>
+            </div>
             <div className="kv"><span className="k">网关请求（今日）</span><span className="v">{unifiedLoaded ? `${todayStats.total} 条${todayStats.rate === null ? "" : ` · 成功率 ${todayStats.rate.toFixed(1)}%`}` : "—"}</span></div>
-            <div className="kv"><span className="k">路由</span><span className="v">{demo ? <>{enabledRules} 启用 · {draftRules.length} 草稿</> : <>按平台默认策略 <span className="chip outline">规则编辑未接入</span></>}</span></div>
+            <div className="kv"><span className="k">路由</span><span className="v">{demo ? <>{enabledRules} 启用 · {draftRules.length} 草稿</> : <>按 Agent 默认策略 <span className="chip outline">规则编辑未接入</span></>}</span></div>
             <div className="kv"><span className="k">隐私遮罩</span><span className="v">{demo ? <>{store.maskOn ? (store.maskMode === "mask" ? "mask · 命中 42 处" : store.maskMode === "block" ? "block · 命中即拒绝" : "warn · 仅审计") : "关闭"} <span className="chip ok">原值 0 落盘</span></> : <>以「隐私与安全」页为准 <span className="chip outline">只读</span></>}</span></div>
             <div className="kv"><span className="k">扩展</span><span className="v">{pluginValue}</span></div>
             <div className="kv"><span className="k">上游 TLS</span><span className="v">{demo ? <>{store.tls.mode === "custom" ? "企业 CA · " + store.tls.loaded + " 张根证书" : "系统根证书 · 零配置"}<span className={`chip ${store.tls.mode === "custom" ? "ok" : ""}`}>{store.tls.mode === "custom" ? "自定义 CA" : "默认"}</span>{store.tls.lastError ? <span className="chip bad">上次校验失败</span> : null}</> : <>系统根证书 · 由内核管理 <span className="chip outline">默认</span></>}</span></div>

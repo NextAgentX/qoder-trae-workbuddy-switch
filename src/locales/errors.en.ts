@@ -37,7 +37,17 @@ export type ErrorCodeId =
   | "crypto.backup.decrypt_failed"
   | "crypto.backup.encrypt_failed"
   | "crypto.migration.frozen"
-  | "err.key.budget_exceeded";
+  | "err.key.budget_exceeded"
+  | "provider_namespace_reserved"
+  | "provider_namespace_conflict"
+  | "provider_disabled"
+  | "provider_not_found"
+  | "provider_unauthorized"
+  | "provider_upstream_error"
+  | "upstream_no_account"
+  | "upstream_account_unauthorized"
+  | "upstream_all_accounts_failed"
+  | "source_protocol_unsupported";
 
 export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "net.transport.timeout": "Connection timed out: {chain}",
@@ -69,6 +79,19 @@ export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
     "Migration frozen: background refresh and check-ins are paused on this device until you unfreeze.",
   "err.key.budget_exceeded":
     "This API key is over its budget or concurrency limit ({reason}). Reduce usage or raise the limit, then retry.",
+  /* P4 · 全供给源接入（§5.5）：供应商 / 上游账本 / 协议类错误码。 */
+  "provider_namespace_reserved":
+    "Namespace `{namespace}` is reserved for a built-in source; pick another id.",
+  "provider_namespace_conflict":
+    "Namespace `{namespace}` conflicts with another source; pick another id.",
+  "provider_disabled": "Provider `{id}` is disabled.",
+  "provider_not_found": "Provider `{id}` was not found.",
+  "provider_unauthorized": "Provider `{id}` rejected the request (401/403).",
+  "provider_upstream_error": "Provider `{id}` returned an upstream error.",
+  "upstream_no_account": "Upstream `{namespace}` has no account.",
+  "upstream_account_unauthorized": "The upstream account for `{namespace}` is unauthorized; re-authorize.",
+  "upstream_all_accounts_failed": "All accounts behind `{namespace}` failed.",
+  "source_protocol_unsupported": "Protocol `{protocol}` is not supported by source `{namespace}`.",
 };
 
 /** 运行期校验：把后端下发的任意字符串收紧为本版本认识的码。 */

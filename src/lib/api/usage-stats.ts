@@ -41,6 +41,15 @@ export interface ProviderStats {
   avgLatencyMs: number;
   cacheReadTokens: number;
   cacheableInputTokens: number;
+  /** 精确速度（proxy 流式首字计时）；本仓无该数据源，恒为 0。 */
+  speedOutputTokens?: number;
+  speedGenerationMs?: number;
+  /** 估算速度（会话日志 latency_ms + output_tokens 聚合）。 */
+  estSpeedOutputTokens?: number;
+  estSpeedDurationMs?: number;
+  /** 首字延迟中位数（精确 / 估算）；本仓无 first_token 字段，恒为 null。 */
+  firstTokenMedianMs?: number | null;
+  estFirstTokenMedianMs?: number | null;
 }
 
 export interface ModelStats {
@@ -52,6 +61,12 @@ export interface ModelStats {
   successRate: number;
   cacheReadTokens: number;
   cacheableInputTokens: number;
+  speedOutputTokens?: number;
+  speedGenerationMs?: number;
+  estSpeedOutputTokens?: number;
+  estSpeedDurationMs?: number;
+  firstTokenMedianMs?: number | null;
+  estFirstTokenMedianMs?: number | null;
 }
 
 export interface RequestLog {
@@ -159,6 +174,19 @@ export function getUsageStatsLogs(
   } = {},
 ) {
   return call<PaginatedLogs>("usage_stats_logs", { payload: args });
+}
+
+/** 单条请求明细结果（对齐 cc-switch get_request_detail）；未命中时 record=null。 */
+export interface UsageRequestDetailResult {
+  found: boolean;
+  record: RequestLog | null;
+}
+
+/** 按 requestId 拉取单条请求明细（桌面 tauri / webui server 双宿主同形）。 */
+export function getUsageStatsRequestDetail(requestId: string) {
+  return call<UsageRequestDetailResult>("usage_stats_request_detail", {
+    payload: { requestId },
+  });
 }
 
 export function syncUsageStats() {
@@ -290,4 +318,110 @@ export function getQuotaForecast(args: { days?: number; billingCycleStartDay?: n
 /** A4：质量账本（只读；`days` 默认 30）。 */
 export function getQualityLedger(args: { days?: number } = {}) {
   return call<QualityLedger>("get_quality_ledger", { payload: args });
+}
+
+/* ── 工作流 A：cc-switch 1:1 补齐（删除定价 / 汇率 / 重建 Codex / models.dev 配置与目录） ── */
+
+export interface ModelsDevSyncConfig {
+  autoSyncEnabled: boolean;
+  includeCommonModels: boolean;
+  selectedModelKeys: string[];
+  excludedCommonModelKeys: string[];
+  lastSyncAt: number | null;
+  lastSyncError: string | null;
+}
+
+export interface ModelsDevSyncState {
+  config: ModelsDevSyncConfig;
+  configPath: string;
+}
+
+export interface ModelsDevCatalogModel {
+  /** 复合原始键 `providerId/modelId`，选择器与 selected/excluded 均以此为准。 */
+  key: string;
+  id: string;
+  name: string;
+  normalizedId?: string;
+  releaseDate?: string | null;
+  /** 是否命中常见模型家族（claude/gpt/gemini 等 11 族）。 */
+  common?: boolean;
+  input?: number | null;
+  output?: number | null;
+  cacheRead?: number | null;
+  cacheWrite?: number | null;
+}
+export interface ModelsDevCatalogProvider {
+  id: string;
+  name: string;
+  models: ModelsDevCatalogModel[];
+}
+
+export interface FetchedExchangeRates {
+  rates: Record<string, number>;
+  fetchedAt: number;
+  source: string;
+}
+
+export function deleteUsageStatsPricing(modelId: string) {
+  return call<{ deleted: boolean; modelId: string }>("usage_stats_delete_pricing", {
+    payload: { modelId },
+  });
+}
+
+export function fetchUsageExchangeRates() {
+  return call<FetchedExchangeRates>("usage_stats_fetch_exchange_rates", { payload: {} });
+}
+
+export function getModelsDevSyncConfig() {
+  return call<ModelsDevSyncState>("usage_stats_models_dev_config", { payload: {} });
+}
+
+export function saveModelsDevSyncConfig(config: ModelsDevSyncConfig) {
+  return call<{ saved: boolean }>("usage_stats_save_models_dev_config", { payload: { config } });
+}
+
+export function recordModelsDevSyncResult(syncedAt: number | null, error: string | null) {
+  return call<{ recorded: boolean }>("usage_stats_record_models_dev_sync_result", {
+    payload: { syncedAt, error },
+  });
+}
+
+export function fetchModelsDevCatalog() {
+  return call<{ providers: ModelsDevCatalogProvider[]; fetchedAt: number }>(
+    "usage_stats_models_dev_catalog",
+    { payload: {} },
+  );
+}
+
+export function rebuildCodexUsage() {
+  return call<SessionSyncResult>("usage_stats_rebuild_codex", { payload: {} });
+}
+
+/* ── A2：用量页偏好设置持久化（对齐 cc-switch settings.json 同义字段） ── */
+
+/**
+ * 用量页偏好设置（后端落盘 `store_dir()/usage_stats/settings.json`）。
+ * 三个字段均可能为 `null`（从未持久化），由前端合并默认值。
+ */
+export interface UsageStatsSettings {
+  /** 后端原样存取的显示偏好对象（UsageDisplaySettings 的 JSON 形态）。 */
+  usageDisplay?: unknown;
+  usageDashboardRefreshIntervalMs?: number | null;
+  sessionAutoSyncEnabled?: boolean | null;
+  configPath?: string;
+}
+
+export function fetchUsageStatsSettings() {
+  return call<UsageStatsSettings>("usage_stats_settings_get", { payload: {} });
+}
+
+export function saveUsageStatsSettings(settings: {
+  usageDisplay?: unknown;
+  usageDashboardRefreshIntervalMs?: number;
+  sessionAutoSyncEnabled?: boolean;
+}) {
+  return call<{ saved: boolean; settings: UsageStatsSettings }>(
+    "usage_stats_settings_save",
+    { payload: settings },
+  );
 }

@@ -31,6 +31,15 @@ import {
   isExternalAccountBroken,
 } from "./accounts-credit";
 import { useV4Store } from "./store";
+import { useAgentAccounts } from "./features/accounts/useAgentAccounts";
+import {
+  authScopeForAgent,
+  mergeUnifiedAccounts,
+  unifiedCreditsText,
+  unifiedBadgesOf,
+} from "./features/accounts/unified-v4-accounts";
+import { accountDisplayName, accountRowSub } from "./features/accounts/accounts-auth-model";
+import type { AccountView } from "@/lib/api/upstream-accounts";
 
 export interface V4Account {
   ref: string;
@@ -63,6 +72,8 @@ export interface V4Account {
   programLabel?: string;
   groupName?: string;
   todayTokens?: AccountTokenTodayEntry;
+  /** 网关今日日志可能被裁 ⇒ `todayTokens` 的网关部分只是下界，展示串须带 `≥`。 */
+  todayTokensTruncated?: boolean;
   /** v14 W9：归属上游账本（图2 客户端手动导入账号）。存在即表示可走账本删除 / 停用 / 签到。 */
   upstreamId?: string;
   upstreamAgentId?: string;
@@ -81,8 +92,61 @@ export interface V4Account {
   upstreamError?: string | null;
   /** 2API 仅为适配位（planned），转发待接线。 */
   upstreamPlanned?: boolean;
+  /** planned 适配位不可接线的 magpie 源码证据（仅后端提供）。 */
+  upstreamPlannedEvidence?: string | null;
+  /** 2API 按本地 CLI 配置 / 显式覆盖发现 base（config 位；未发现前不可直接调度）。 */
+  upstreamConfig?: boolean;
+  /** config 位的本地配置发现规则 / 支持协议 / 跳过原因（仅后端提供）。 */
+  upstreamConfigEvidence?: string | null;
+  /** planned 适配位的可执行替代路径。 */
+  upstreamAlternative?: string | null;
+  /** 上游账本账号的路由权重（1..=100；null = 默认权重）。 */
+  upstreamWeight?: number | null;
   /** 该账号最近一次实际查询积分的时间（earliest updatedAt 等），仅用于详情。 */
   creditUpdatedAt?: number | null;
+  /** P2 统一投影（accounts_overview）：授权账号的额度 / 默认 / 待重登 / 徽标以同一投影为准。 */
+  unified?: AccountView;
+  unifiedAgentId?: string;
+  unifiedAccountId?: string;
+}
+
+/** 把统一投影里的授权账号（旧账号列表里没有）适配为 V4Account，保证登录后立即可见。 */
+function unifiedToV4Account(agentId: string, account: AccountView, _index: number): V4Account {
+  const scope = authScopeForAgent(agentId);
+  const platform: V4Account["platform"] =
+    scope.startsWith("wb-") ? "workbuddy" : scope.startsWith("qoder-") ? "qoder" : "external";
+  const name = accountDisplayName(account);
+  const sub = accountRowSub(account);
+  const agentName = getAgentPlugin(agentId)?.name ?? agentId;
+  const needsRelogin = account.needsRelogin;
+  const badges = unifiedBadgesOf(account).map((b) => b.label).join(" · ");
+  return {
+    ref: `${scope}:${account.id}`,
+    scope,
+    platform,
+    name,
+    subtitle: sub || agentName,
+    credits: unifiedCreditsText(account.quota) ?? "—",
+    state: needsRelogin ? "待重登" : "正常",
+    tone: needsRelogin ? "bad" : "ok",
+    note: badges || "授权登录 · 授权中心统一管理",
+    current: account.inUse || account.default,
+    cooling: false,
+    needsRelogin,
+    external: platform === "external",
+    risk: needsRelogin ? "高" : "低",
+    rawId: account.id,
+    raw: account,
+    checkedIn: null,
+    checkinDetail: undefined,
+    expiring: false,
+    expiringCredits: null,
+    expiringAt: null,
+    groupName: agentName,
+    unified: account,
+    unifiedAgentId: agentId,
+    unifiedAccountId: account.id,
+  };
 }
 
 import type { AppStatus } from "@/lib/types";
@@ -187,12 +251,16 @@ function adaptAggregate(
     programLabel,
     groupName,
     todayTokens: todayTokensOf(signals, account),
+    todayTokensTruncated: signals?.todayTokensTruncated ?? false,
     creditUpdatedAt,
   };
 }
 
 export function useV4Accounts() {
   const aggregate = useAggregateAccounts();
+  // P2：账号页三视图共用统一账号投影（accounts_overview）——服务视图 / 表格视图的授权账号
+  // 额度、待重登、默认与在用状态都以此为准；旧聚合数据源继续提供平台账号池与外部账号。
+  const unified = useAgentAccounts();
   const demo = api.isDemoMode();
   const overrides = useV4Store((s) => s.accountOverrides);
   const cnCredits = useAccountsStore((s) => s.creditMap);
@@ -296,7 +364,7 @@ export function useV4Accounts() {
           credits: amount,
           state: broken ? "需处理" : "正常",
           tone: broken ? "warn" : "ok",
-          note: "外部平台 · 独立计费",
+          note: "外部 Agent · 独立计费",
           current: false,
           cooling: false,
           needsRelogin: false,
@@ -348,6 +416,7 @@ export function useV4Accounts() {
       const disabled = !item.enabled;
       const status = statuses.get(item.agentId);
       const planned = status?.api2Status === "planned" || status?.status === "planned";
+      const config = status?.api2Status === "config" || status?.status === "config";
       const port = status?.port ?? null;
       const endpoint =
         status?.running && port ? `http://127.0.0.1:${port}/v1` : undefined;
@@ -382,8 +451,13 @@ export function useV4Accounts() {
         upstreamRunning: status?.running ?? false,
         upstreamModelCount: status?.models?.length ?? 0,
         upstreamReady: Boolean(status?.running),
-        upstreamError: status?.error ?? null,
+        upstreamError: status?.error ?? status?.plannedEvidence ?? null,
         upstreamPlanned: planned,
+        upstreamPlannedEvidence: status?.plannedEvidence ?? null,
+        upstreamConfig: config,
+        upstreamConfigEvidence: status?.configEvidence ?? null,
+        upstreamAlternative: status?.alternative ?? null,
+        upstreamWeight: item.weight ?? null,
       };
     });
   }, []);
@@ -450,17 +524,19 @@ export function useV4Accounts() {
         )
       : [];
     const external = Object.values(externalAccounts).flat();
+    const legacyAccounts = [...core, ...added, ...external, ...upstreamAccounts];
     return {
-      accounts: [...core, ...added, ...external, ...upstreamAccounts],
+      accounts: mergeUnifiedAccounts(legacyAccounts, unified.overview, unifiedToV4Account),
       failed: aggregate.failed,
-      loading: aggregate.loading || externalLoading || upstreamLoading,
+      loading: aggregate.loading || externalLoading || upstreamLoading || unified.loading,
     };
-  }, [aggregate.accounts, aggregate.failed, aggregate.loading, cnCredits, globalCredits, qoderCredits, externalAccounts, externalLoading, upstreamAccounts, upstreamLoading, overrides, demo, cnStatus, globalStatus, signalsState.byScope]);
+  }, [aggregate.accounts, aggregate.failed, aggregate.loading, cnCredits, globalCredits, qoderCredits, externalAccounts, externalLoading, upstreamAccounts, upstreamLoading, overrides, demo, cnStatus, globalStatus, signalsState.byScope, unified.overview, unified.loading]);
 
   const aggregateReload = aggregate.reload;
   const qoderRefresh = qoderResource.refresh;
   const externalRefresh = externalResource.refresh;
   const upstreamRefresh = upstreamResource.refresh;
+  const unifiedReload = unified.reload;
   const reload = useCallback(async () => {
     await Promise.allSettled([
       aggregateReload(),
@@ -471,8 +547,9 @@ export function useV4Accounts() {
       qoderRefresh(),
       externalRefresh(),
       upstreamRefresh(),
+      unifiedReload({ silent: true }),
     ]);
-  }, [aggregateReload, refreshAllStatus, signalsReload, wbCnIds, wbGlobalIds, refreshCredits, qoderRefresh, externalRefresh, upstreamRefresh]);
+  }, [aggregateReload, refreshAllStatus, signalsReload, wbCnIds, wbGlobalIds, refreshCredits, qoderRefresh, externalRefresh, upstreamRefresh, unifiedReload]);
 
   const groups = useMemo(() => {
     const order = [
@@ -481,6 +558,8 @@ export function useV4Accounts() {
       // v14 W9：图2 客户端 Agent 的作用域（手动导入账号入库后的分组）。
       "kimi-cn", "zcode-cn", "codebuddy-cn", "gemini-cn", "copilot-cn",
       "pi-cn", "grokbuild-cn", "mcode-cn", "agy-cn", "omp-cn",
+      // P2：授权中心接入的其余客户端 Agent（登录后账号在服务视图 / 表格视图可见）。
+      "codex-cn", "claude-cn", "dsh-cn",
     ];
     const byScope = new Map<string, V4Account[]>();
     for (const account of accounts.accounts) {

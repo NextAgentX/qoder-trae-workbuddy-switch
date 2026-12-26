@@ -12,6 +12,7 @@ export function Toaster(props: ToasterProps) {
     <SonnerToaster
       position="bottom-right"
       closeButton
+      containerAriaLabel="通知"
       gap={8}
       visibleToasts={4}
       icons={{

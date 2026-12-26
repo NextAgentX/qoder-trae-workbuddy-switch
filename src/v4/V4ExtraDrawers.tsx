@@ -44,7 +44,7 @@ export function DesignNotesDrawer({ onClose }: { onClose: () => void }) {
 export function AxesDrawer({ onClose }: { onClose: () => void }) {
   return (
     <V4Drawer
-      title="边界说明 · 平台 / 配置 / 扩展"
+      title="边界说明 · Agent / 配置 / 扩展"
       onClose={onClose}
       wide
       data-role="axes-drawer"
@@ -52,9 +52,9 @@ export function AxesDrawer({ onClose }: { onClose: () => void }) {
     >
       <div className="axes-grid">
         <div className="axis-card" data-axis="data">
-          <div className="axis-head"><span className="chip info">数据</span><b>平台与数据作用域</b></div>
-          <p>回答「数据属于谁」：scope = 平台 × 区域（如 WorkBuddy 国内版 / 国际版、Trae 国内版、Qoder 国内版、豆包外部平台），承载账号、凭据、额度账本与网关数据源。</p>
-          <ul className="axis-list"><li>默认聚合展示所有平台，平台筛选 / 分组在功能页内完成</li><li>后端仍按 scope 隔离；行内写操作携带行所属 scope</li><li>不设顶栏全局账号空间切换器，也不作为插件</li></ul>
+          <div className="axis-head"><span className="chip info">数据</span><b>Agent 与数据作用域</b></div>
+          <p>回答「数据属于谁」：scope = Agent × 区域（如 WorkBuddy 国内版 / 国际版、Trae 国内版、Qoder 国内版、豆包等外部 Agent），承载账号、凭据、额度账本与网关数据源。</p>
+          <ul className="axis-list"><li>默认聚合展示所有 Agent，Agent 筛选 / 分组在功能页内完成</li><li>后端仍按 scope 隔离；行内写操作携带行所属 scope</li><li>不设顶栏全局账号空间切换器，也不作为插件</li></ul>
           <div className="axis-foot">功能页内筛选 · 写操作显式作用域 · 不是顶栏开关</div>
         </div>
         <div className="axis-card" data-axis="config">
@@ -65,13 +65,13 @@ export function AxesDrawer({ onClose }: { onClose: () => void }) {
         </div>
         <div className="axis-card" data-axis="cap">
           <div className="axis-head"><span className="chip info">能力</span><b>扩展</b></div>
-          <p>回答「谁来做这件事」：平台适配、协议、入口、中间件、路由、导出、Wiring；平台插件的功能以页内平台 tab / 分组呈现。</p>
-          <ul className="axis-list"><li>内置随应用受信；外部默认不加载</li><li>最小权限逐项授权，可一键停用</li><li>卸载不丢账号与配置；未注册平台不产生占位页</li></ul>
-          <div className="axis-foot">侧栏「扩展」· 全局插件清单 + 平台插件分组</div>
+          <p>回答「谁来做这件事」：Agent 适配、协议、入口、中间件、路由、导出、Wiring；Agent 插件的功能以页内 Agent tab / 分组呈现。</p>
+          <ul className="axis-list"><li>内置随应用受信；外部默认不加载</li><li>最小权限逐项授权，可一键停用</li><li>卸载不丢账号与配置；未注册 Agent 不产生占位页</li></ul>
+          <div className="axis-foot">侧栏「扩展」· 全局插件清单 + Agent 插件分组</div>
         </div>
       </div>
       <div className="axes-not-plugins" style={{ marginTop: 12 }}>
-        <div className="notice"><b>不是插件：</b>平台 / 区域数据作用域、项目配置、界面偏好、凭据保险箱、审计 —— 它们是数据与配置边界，没有「安装 / 卸载」概念。</div>
+        <div className="notice"><b>不是插件：</b>Agent / 区域数据作用域、项目配置、界面偏好、凭据保险箱、审计 —— 它们是数据与配置边界，没有「安装 / 卸载」概念。</div>
         <div className="notice ok"><b>才是插件：</b>贡献「能力」的适配器与处理器；只能通过宿主与 CapabilityBroker 调用内核，不能直读账号库。</div>
       </div>
     </V4Drawer>
@@ -106,6 +106,8 @@ const PLUGINS_META: Record<string, { name: string; kind: string; ver: string; bu
   "routing-rule-engine": { name: "确定性规则引擎", kind: "routing", ver: "1.0", builtin: true, status: "on", desc: "route_rules.json 纯函数求值；首条命中，零模型调用。", group: "路由与隐私" },
   "middleware-privacy-mask": { name: "隐私遮罩中间件", kind: "middleware", ver: "1.0", builtin: true, status: "on", desc: "fail-closed；同值同占位 {{KIND_8位}}；原值 0 落盘。", group: "路由与隐私" },
   "wiring-agent": { name: "Agent Wiring 2.0", kind: "wiring", ver: "1.0", builtin: true, status: "on", desc: "字节保真 · overlay 启动器 · 漂移检测与还原。", group: "接入与协议" },
+  "page-sessions": { name: "会话", kind: "page", ver: "1.0", builtin: true, status: "on", desc: "侧栏「会话」页面入口（页面插件）：默认打开，关闭后隐藏侧栏入口与命令面板项，数据不受影响。", group: "页面" },
+  "page-agent-binding": { name: "Agent 绑定", kind: "page", ver: "1.0", builtin: true, status: "on", desc: "侧栏「Agent」页面入口（页面插件）：默认打开，关闭后隐藏侧栏入口与命令面板项，数据不受影响。", group: "页面" },
   "feishu-bridge": { name: "feishu-bridge", kind: "entry", ver: "0.3.1", builtin: false, status: "external", desc: "外部 sidecar：把自动化结果桥接到飞书通知渠道，需要 CapabilityBroker 授权。", group: "接入与协议" },
 };
 
@@ -113,11 +115,11 @@ export function PluginDetailDrawer({ id, onClose }: { id: string; onClose: () =>
   const store = useV4Store(useShallow((s) => ({ consent: s.pluginConsent, set: s.set })));
   const p = PLUGINS_META[id] ?? PLUGINS_META["platform-workbuddy"];
   const status = p.builtin ? (p.status === "on" ? "已注册" : "规划中") : store.consent === "always" ? "已授权（始终）" : store.consent === "once" ? "已授权（仅本次）" : store.consent === "denied" ? "已拒绝" : "未加载 · 待授权";
-  const ext = p.kind === "protocol" ? "ProtocolAdapter" : p.kind === "middleware" ? "middleware chain" : p.kind === "routing" ? "routing rule engine" : p.kind === "wiring" ? "wiring target" : p.kind === "export" ? "export handler" : p.kind === "platform" ? "platform adapter" : "entry";
+  const ext = p.kind === "page" ? "page route" : p.kind === "protocol" ? "ProtocolAdapter" : p.kind === "middleware" ? "middleware chain" : p.kind === "routing" ? "routing rule engine" : p.kind === "wiring" ? "wiring target" : p.kind === "export" ? "export handler" : p.kind === "platform" ? "platform adapter" : "entry";
   return (
     <V4Drawer title={`扩展详情 · ${p.name}`} onClose={onClose} data-role="plugin-detail"
       footer={<><button type="button" className="btn" data-act="close-drawer" onClick={onClose}>关闭</button>{!p.builtin ? <button type="button" className="btn primary" data-act="open-consent" onClick={() => store.set({ drawer: { type: "consent" } })}>审阅权限</button> : null}</>}>
-      <div className="plugin-foot" style={{ marginBottom: 10 }}><span className="kind">{p.kind === "platform" ? "平台适配" : p.kind === "entry" ? "客户端接入" : p.kind === "protocol" ? "协议" : p.kind === "middleware" ? "中间件" : p.kind === "routing" ? "路由引擎" : p.kind === "wiring" ? "Wiring" : "导出"}</span><span className={`chip ${p.builtin ? "" : "warn"}`}>{p.builtin ? "内置" : "外部 · sidecar"}</span><span className="chip">v{p.ver}</span></div>
+      <div className="plugin-foot" style={{ marginBottom: 10 }}><span className="kind">{p.kind === "page" ? "页面" : p.kind === "platform" ? "平台适配" : p.kind === "entry" ? "客户端接入" : p.kind === "protocol" ? "协议" : p.kind === "middleware" ? "中间件" : p.kind === "routing" ? "路由引擎" : p.kind === "wiring" ? "Wiring" : "导出"}</span><span className={`chip ${p.builtin ? "" : "warn"}`}>{p.builtin ? "内置" : "外部 · sidecar"}</span><span className="chip">v{p.ver}</span></div>
       <div className="kv"><span className="k">扩展 id</span><span className="v mono">{id}</span></div>
       <div className="kv"><span className="k">状态</span><span className="v">{status}</span></div>
       <div className="kv"><span className="k">描述</span><span className="v">{p.desc}</span></div>

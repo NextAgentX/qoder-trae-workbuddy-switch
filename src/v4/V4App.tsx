@@ -1,24 +1,35 @@
 import { useShallow } from "zustand/react/shallow";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { ArrowUp, Coffee } from "lucide-react";
 import { toast } from "sonner";
 
 import * as api from "@/lib/api";
+import { DonateDialog } from "@/components/donate-dialog";
+import { UpdateInstallDialog } from "@/components/update-install-dialog";
+import { useT } from "@/lib/i18n";
+import { useV4Updater, V4UpdateContext } from "./features/updates/v4-updater";
 import { listAgentBindings } from "@/lib/api/agent-bindings";
 import { listPlugins } from "@/lib/api/plugins";
 import { listGatewayProviders } from "@/lib/api/providers";
 import { AGENT_PLUGINS } from "./features/plugins/agent-plugins";
 import { useAgentPluginStore } from "./features/plugins/useAgentPluginStore";
 import { useAgentPluginPersistence } from "./features/plugins/useAgentPluginPersistence";
+import {
+  filterNavByPagePlugins,
+  isPagePluginDestEnabled,
+  pagePluginForDest,
+  type PagePluginDef,
+} from "./features/plugins/page-plugins";
+import { usePagePluginStore } from "./features/plugins/usePagePluginStore";
 import { useAccountsStore } from "@/stores/accounts";
-import { Icon, V4DestContext } from "./ui";
+import { hasOpenModal, Icon, V4DestContext } from "./ui";
 import { useV4Store } from "./store";
 import { ALL_DESTS, NAV, PAGES, type V4Dest } from "./route-registry";
 import { useV4Accounts, V4AccountsContext } from "./useAccountsData";
 import { useGatewayStore } from "@/stores/gateway";
 import {
   unifiedGatewayAddress,
-  unifiedGatewayPort,
   useUnifiedGatewayRuntime,
 } from "./features/gateway/unified-runtime";
 import { V4CommandPalette } from "./V4CommandPalette";
@@ -59,14 +70,27 @@ function V4Shell() {
   const store = useV4Store(useShallow((s) => ({ anno: s.anno, companion: s.companion, pluginConsent: s.pluginConsent, readonly: s.readonly, rules: s.rules, set: s.set, sidebarCollapsed: s.sidebarCollapsed, theme: s.theme, tls: s.tls })));
   const accounts = useV4Accounts();
   const agentEnabled = useAgentPluginStore((s) => s.enabled);
+  const pagePluginEnabled = usePagePluginStore((s) => s.enabled);
+  const setPagePluginEnabled = usePagePluginStore((s) => s.setPagePluginEnabled);
+  // 页面插件（「会话」「Agent 绑定」）关闭时隐藏侧栏入口；默认全开 → 与独立插件化之前一致。
+  const visibleNav = useMemo(
+    () => filterNavByPagePlugins(NAV, pagePluginEnabled),
+    [pagePluginEnabled],
+  );
+  const offPagePlugin = pagePluginForDest(dest);
+  const pageBlockedByPlugin =
+    offPagePlugin !== null && !isPagePluginDestEnabled(dest, pagePluginEnabled);
   const unifiedGw = useUnifiedGatewayRuntime((s) => s.snapshot);
   const refreshUnifiedGw = useUnifiedGatewayRuntime((s) => s.refresh);
   const loadGateway = useGatewayStore((s) => s.loadAll);
   const appVersion = useAccountsStore((s) => s.status?.version ?? s.global.status?.version ?? "");
   const gwRunning = unifiedGw?.running ?? false;
-  const gwPort = unifiedGatewayPort(unifiedGw);
   const gwAddr = unifiedGatewayAddress(unifiedGw);
   const demo = api.isDemoMode();
+  const t = useT();
+  // 版本检测 / 升级（旧版 AppFooter 同源规则）与打赏弹窗（旧版 DonateDialog 复用）。
+  const updater = useV4Updater();
+  const [donateOpen, setDonateOpen] = useState(false);
   const PluginPage = PAGES[dest] ?? PAGES.overview;
   /* 根级 hydration：任意页首屏都把 v4-policies.json 的 agentPlugins.enabled 合并进 store
      （真实模式落盘 / demo 走 screenshot-demo 内存态）；localStorage 仅作首屏缓存。 */
@@ -118,10 +142,19 @@ function V4Shell() {
     document.body.classList.toggle("readonly", store.readonly);
   }, [store.theme, store.anno, store.readonly]);
 
+  // 让复用自旧版的 Radix 弹窗（DonateDialog / UpdateInstallDialog，Portal 到 body）
+  // 在 v4 抽屉 / 悬浮窗 / 提示条之上（v4-extra.css 的 body.v4-active 规则）。
+  useEffect(() => {
+    document.body.classList.add("v4-active");
+    return () => document.body.classList.remove("v4-active");
+  }, []);
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const mod = event.metaKey || event.ctrlKey;
       if (!mod) return;
+      // v20：任意抽屉 / 模态打开时禁止 ⌘K 叠开命令面板、⌘B 折叠侧栏（避免焦点逃逸到被遮罩的背景）。
+      if (hasOpenModal()) return;
       if (event.key.toLowerCase() === "k") {
         event.preventDefault();
         store.set({ paletteOpen: true });
@@ -137,14 +170,30 @@ function V4Shell() {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
+        // v20：模态栈内 Esc 由 useModalLayer（栈顶）处理，壳层不重复关闭底层抽屉。
+        if (hasOpenModal()) return;
         const s = useV4Store.getState();
         if (s.drawer) s.set({ drawer: null });
-        else if (s.paletteOpen) s.set({ paletteOpen: false });
+        // v19：命令面板输入框自己处理 Esc（有输入先清空、无输入再关），全局处理器不抢先关闭。
+        else if (s.paletteOpen && (event.target as HTMLElement | null)?.id !== "palette-input") s.set({ paletteOpen: false });
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // v20：路由切换（键盘走查 / 点导航）后把焦点移入主内容区，读屏与 Tab 顺序从新页面开始。
+  // v21：.main 是持久 DOM，切换目的地时把滚动位置复位到顶部，避免新页面停在上一页的半截位置。
+  const mainRef = useRef<HTMLElement>(null);
+  const firstRouteRef = useRef(true);
+  useEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+    if (firstRouteRef.current) {
+      firstRouteRef.current = false;
+      return;
+    }
+    mainRef.current?.focus({ preventScroll: true });
+  }, [dest]);
 
   /* 账号徽标（原型 v8+ badgeFor）：只统计已打开的 Agent 插件分区里的异常账号 → 「N 异常」warn */
   const enabledAccountScopes = useMemo(() => {
@@ -178,132 +227,61 @@ function V4Shell() {
   }, [accounts.accounts, demo, enabledAccountScopes, sideCounts.bindingsDrift, sideCounts.externalPending, sideCounts.providersOff, sideCounts.routingDrafts, store.pluginConsent, store.rules]);
 
   function go(id: V4Dest) {
-    store.set({ drawer: null });
+    store.set({ drawer: null, paletteOpen: false });
     navigate(`/v4/${id}`);
   }
 
   return (
+    <V4UpdateContext.Provider value={updater}>
     <div id="v4-app" className={store.theme === "dark" ? "dark" : ""} data-v4-app="true" data-prototype-version="v4">
       <div className="app" data-prototype-version="v4">
-        <header className="topbar" id="topbar" data-testid="v4-topbar">
-          <button
-            type="button"
-            className="icon-btn"
-            data-act="toggle-sidebar"
-            title="折叠 / 展开侧栏"
-            aria-label="折叠侧栏"
-            onClick={() => store.set({ sidebarCollapsed: !store.sidebarCollapsed })}
-          >
-            {store.sidebarCollapsed ? "»" : "«"}
-          </button>
-          <TopbarDrag>
-            <span className="topbar-brand" title="Buddy Switch" aria-label="Buddy Switch">
-              <BrandMark size={20} />
+        {/* v20：跳过导航直达主内容（键盘 / 读屏），点击时不改变 HashRouter 路由。 */}
+        <a
+          href="#main-content"
+          className="v20-skip-link"
+          data-role="skip-link"
+          onClick={(event) => {
+            event.preventDefault();
+            mainRef.current?.focus();
+          }}
+        >
+          跳到主要内容
+        </a>
+        <aside className={`sidebar ${store.sidebarCollapsed ? "collapsed" : ""}`} id="sidebar">
+          <TopbarDrag className="brand" title="Buddy Switch">
+            <span className="brand-mark">
+              <BrandMark size={26} title="Buddy Switch" />
             </span>
-            <span className="run-pill" title="网关运行状态">
-              <i className={`dot ${gwRunning ? "" : "bad"}`} />
-              <span>{gwRunning ? `运行中 · :${gwPort}` : "网关已停止"}</span>
-            </span>
-          </TopbarDrag>
-          <div className="grow" />
-          <button
-            type="button"
-            className="search-btn"
-            data-act="open-palette"
-            aria-label="打开命令面板"
-            onClick={() => store.set({ paletteOpen: true })}
-          >
-            <Icon name="search" />
-            <span>搜索、跳转或执行动作…</span>
-            <kbd>⌘K</kbd>
-          </button>
-          <button
-            type="button"
-            className={`icon-btn ${store.companion ? "on" : ""}`}
-            data-act="toggle-companion"
-            title="桌面悬浮窗（只读速览）"
-            aria-pressed={store.companion}
-            onClick={() => {
-              const next = !store.companion;
-              store.set({ companion: next });
-              toast(next ? "桌面悬浮窗已开启（只读速览）" : "桌面悬浮窗已关闭");
-            }}
-          >
-            ◫
-          </button>
-          <button
-            type="button"
-            className={`icon-btn ${store.anno ? "on" : ""}`}
-            data-act="toggle-anno"
-            title="显示 / 隐藏规格标注（S / WP / X 编号）"
-            aria-pressed={store.anno}
-            onClick={() => store.set({ anno: !store.anno })}
-          >
-            {store.anno ? "标注·开" : "标注"}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            data-act="open-design-notes"
-            title="v4 设计说明与功能逻辑覆盖"
-            aria-label="重设计说明"
-            onClick={() => store.set({ drawer: { type: "design-notes" } })}
-          >
-            说明
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            data-act="open-help"
-            title="帮助 / 快捷键"
-            aria-label="帮助"
-            onClick={() => store.set({ drawer: { type: "help" } })}
-          >
-            帮助
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            data-act="toggle-theme"
-            title="切换明暗主题"
-            aria-label="切换主题"
-            onClick={() => store.set({ theme: store.theme === "dark" ? "light" : "dark" })}
-          >
-            {store.theme === "dark" ? "☾" : "☀"}
-          </button>
-          <WindowControls />
-        </header>
-
-        {store.readonly ? (
-          <div className="readonly-bar" id="readonly-bar">
-            <Icon name="lock" />
-            <span><b>只读模式</b> · {demo ? "当前会话来自远程只读连接（局域网 + 配对码，已验证）—— 写操作已禁用，原因会逐项提示" : "本地只读预览 · 写操作已禁用（真实模式不会模拟未接入的写命令，写操作由后端命令执行）"}</span>
-            <button type="button" className="btn sm" data-act="toggle-readonly" onClick={() => store.set({ readonly: false })}>
-              退出只读预览
+            <span className="brand-copy"><b>Buddy Switch</b><i>{demo ? "演示模式 · 交互原型" : "本地 AI 账号与网关控制台"}</i></span>
+            <button
+              type="button"
+              className="icon-btn sidebar-toggle"
+              data-act="toggle-sidebar"
+              title={store.sidebarCollapsed ? "展开侧栏" : "折叠侧栏"}
+              aria-label={store.sidebarCollapsed ? "展开侧栏" : "折叠侧栏"}
+              aria-expanded={!store.sidebarCollapsed}
+              onClick={() => store.set({ sidebarCollapsed: !store.sidebarCollapsed })}
+            >
+              <Icon name={store.sidebarCollapsed ? "panelLeft" : "panelLeftClose"} size={15} />
             </button>
-          </div>
-        ) : null}
-
-        <div className="body">
-          <aside className={`sidebar ${store.sidebarCollapsed ? "collapsed" : ""}`} id="sidebar">
-            <div className="brand" title="Buddy Switch">
-              <span className="brand-mark">
-                <BrandMark size={26} title="Buddy Switch" />
-              </span>
-              <span className="brand-copy"><b>Buddy Switch</b><i>{demo ? "演示模式 · 交互原型" : "本地 AI 账号与网关控制台"}</i></span>
-            </div>
-            <nav className="nav" aria-label="目的地导航">
-              {NAV.map((group) => (
+          </TopbarDrag>
+          <nav className="nav" aria-label="目的地导航">
+              {visibleNav.map((group) => (
                 <div className="nav-group" key={group.group}>
                   <div className="nav-group-label">{group.group}</div>
                   {group.items.map((item) => {
                     const badge = badgeFor(item.id);
+                    const badgeText = badge ? (typeof badge === "object" ? badge.text : String(badge)) : "";
+                    const navLabel = badgeText ? `${item.label}（${badgeText}）` : item.label;
                     return (
                       <button
                         key={item.id}
                         type="button"
                         className={`nav-item ${dest === item.id ? "active" : ""}`}
                         data-act={`nav|${item.id}`}
+                        data-role="nav-item"
+                        title={navLabel}
+                        aria-label={navLabel}
                         aria-current={dest === item.id ? "page" : undefined}
                         onClick={() => go(item.id)}
                       >
@@ -335,26 +313,165 @@ function V4Shell() {
                 type="button"
                 className={`nav-item ${dest === "settings" ? "active" : ""}`}
                 data-act="nav|settings"
+                title="设置"
+                aria-label="设置"
+                aria-current={dest === "settings" ? "page" : undefined}
                 onClick={() => go("settings")}
               >
                 <span className="nav-ico"><Icon name="settings" /></span>
                 <span className="nav-label">设置</span>
               </button>
-              <div className="ver-row"><i className={`dot ${appVersion ? "" : "bad"}`} /><span>{appVersion ? `v${appVersion}` : "版本读取中"}</span><span className="grow" /><span>{demo ? "演示模式" : "本地控制台"}</span></div>
+              <button
+                type="button"
+                className="nav-item sidebar-donate"
+                data-act="open-donate"
+                title={t("wbSettings.donate.trigger")}
+                aria-label={t("wbSettings.donate.trigger")}
+                onClick={() => setDonateOpen(true)}
+              >
+                <span className="nav-ico"><Coffee aria-hidden="true" /></span>
+                <span className="nav-label">{t("wbSettings.donate.trigger")}</span>
+              </button>
+              <div className="ver-row">
+                <i className={`dot ${appVersion ? "" : "bad"}`} />
+                <span>{appVersion ? `v${appVersion}` : "版本读取中"}</span>
+                <span className="grow" />
+                {updater.hasUpdate ? (
+                  <button
+                    type="button"
+                    className="ver-update"
+                    data-act="open-update"
+                    data-role="update-badge"
+                    title={`发现新版本 v${updater.info?.latest ?? ""}，查看更新内容`}
+                    aria-label={`发现新版本 v${updater.info?.latest ?? ""}，查看更新内容`}
+                    onClick={updater.openDialog}
+                  >
+                    <ArrowUp aria-hidden="true" />
+                  </button>
+                ) : null}
+                <span>{demo ? "演示模式" : "本地控制台"}</span>
+              </div>
             </div>
           </aside>
 
-          <main className="main">
+        <div className="workspace">
+          <TopbarDrag className="topbar" id="topbar" data-testid="v4-topbar">
+            <div className="grow" />
+            <button
+              type="button"
+              className="search-btn"
+              data-act="open-palette"
+              aria-label="打开命令面板"
+              onClick={() => store.set({ paletteOpen: true })}
+            >
+              <Icon name="search" />
+              <span className="search-label">搜索、跳转或执行动作…</span>
+              <kbd>⌘K</kbd>
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${store.companion ? "on" : ""}`}
+              data-act="toggle-companion"
+              title="桌面悬浮窗（只读速览）"
+              aria-label={store.companion ? "关闭桌面悬浮窗" : "开启桌面悬浮窗"}
+              aria-pressed={store.companion}
+              onClick={() => {
+                const next = !store.companion;
+                store.set({ companion: next });
+                toast(next ? "桌面悬浮窗已开启（只读速览）" : "桌面悬浮窗已关闭");
+              }}
+            >
+              <Icon name="monitor" />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${store.anno ? "on" : ""}`}
+              data-act="toggle-anno"
+              title="显示 / 隐藏规格标注（S / WP / X 编号）"
+              aria-label={store.anno ? "隐藏规格标注" : "显示规格标注"}
+              aria-pressed={store.anno}
+              onClick={() => store.set({ anno: !store.anno })}
+            >
+              <Icon name="tag" />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              data-act="open-design-notes"
+              title="v4 设计说明与功能逻辑覆盖"
+              aria-label="重设计说明"
+              onClick={() => store.set({ drawer: { type: "design-notes" } })}
+            >
+              <Icon name="bookOpen" />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              data-act="open-help"
+              title="帮助 / 快捷键"
+              aria-label="帮助"
+              onClick={() => store.set({ drawer: { type: "help" } })}
+            >
+              <Icon name="help" />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              data-act="toggle-theme"
+              title="切换明暗主题"
+              aria-label="切换主题"
+              onClick={() => store.set({ theme: store.theme === "dark" ? "light" : "dark" })}
+            >
+              <Icon name={store.theme === "dark" ? "moon" : "sun"} />
+            </button>
+            <WindowControls />
+          </TopbarDrag>
+
+          {store.readonly ? (
+            <div className="readonly-bar" id="readonly-bar">
+              <Icon name="lock" />
+              <span><b>只读模式</b> · {demo ? "当前会话来自远程只读连接（局域网 + 配对码，已验证）—— 写操作已禁用，原因会逐项提示" : "本地只读预览 · 写操作已禁用（真实模式不会模拟未接入的写命令，写操作由后端命令执行）"}</span>
+              <button type="button" className="btn sm" data-act="toggle-readonly" onClick={() => store.set({ readonly: false })}>
+                退出只读预览
+              </button>
+            </div>
+          ) : null}
+
+          <main className="main" id="main-content" ref={mainRef} tabIndex={-1}>
             <div id="view" data-dest={dest} className={`view${store.readonly ? " readonly-view" : ""}`}>
-              <Suspense fallback={<div className="v4-empty">加载中…</div>}>
-                <V4AccountsContext.Provider value={accounts}>
-                  <V4DestContext.Provider value={dest}>
-                    {/* A1-12：整页级错误边界；resetKey=dest 使切页自动复位，避免崩溃后停在旧兜底卡。 */}
-                    <ErrorBoundary resetKey={dest} dataRole="v4-page-boundary">
-                      <PluginPage />
-                    </ErrorBoundary>
-                  </V4DestContext.Provider>
-                </V4AccountsContext.Provider>
+              <Suspense
+                fallback={
+                  <div className="v4-page-loading" role="status" aria-live="polite" aria-label="页面加载中">
+                    <div className="v20-skeleton" style={{ height: 18, width: 168 }} />
+                    <div className="v20-skeleton" style={{ height: 34, width: "46%" }} />
+                    <div className="v20-skeleton" style={{ height: 132 }} />
+                    <div className="v20-skeleton" style={{ height: 132 }} />
+                    <span className="v4-sr-only">加载中…</span>
+                  </div>
+                }
+              >
+                {/* v21：key={dest} 让每次切页重新挂载并触发克制的 view-in（opacity + translateY 4px）；保留 #view[data-dest] 与 ErrorBoundary/data-role 契约。 */}
+                <div className="v4-page-enter" key={dest} data-role="v4-page-enter">
+                  <V4AccountsContext.Provider value={accounts}>
+                    <V4DestContext.Provider value={dest}>
+                      {/* A1-12：整页级错误边界；resetKey=dest 使切页自动复位，避免崩溃后停在旧兜底卡。 */}
+                      <ErrorBoundary resetKey={dest} dataRole="v4-page-boundary">
+                        {pageBlockedByPlugin && offPagePlugin ? (
+                          <PagePluginOffNotice
+                            plugin={offPagePlugin}
+                            onEnable={() => {
+                              setPagePluginEnabled(offPagePlugin.id, true);
+                              toast(`已重新打开「${offPagePlugin.name}」插件`);
+                            }}
+                            onOpenPlugins={() => go("plugins")}
+                          />
+                        ) : (
+                          <PluginPage />
+                        )}
+                      </ErrorBoundary>
+                    </V4DestContext.Provider>
+                  </V4AccountsContext.Provider>
+                </div>
               </Suspense>
             </div>
           </main>
@@ -363,6 +480,52 @@ function V4Shell() {
         <V4Drawers accounts={accounts.accounts} navigate={go} reload={accounts.reload} />
         <V4CommandPalette accounts={accounts.accounts} navigate={go} />
         <V4Companion accounts={accounts.accounts} gwRunning={gwRunning} navigate={go} />
+        {/* 旧版打赏弹窗（收款码 + 爱发电 + Star）与升级弹窗（版本说明 → 下载 → 安装 → 重启）原样复用。 */}
+        <DonateDialog open={donateOpen} onOpenChange={setDonateOpen} />
+        <UpdateInstallDialog
+          open={updater.dialogOpen}
+          onOpenChange={updater.setDialogOpen}
+          update={updater.info}
+        />
+      </div>
+    </div>
+    </V4UpdateContext.Provider>
+  );
+}
+
+/** 页面插件被关闭后的深链兜底：说明状态并可原地重新打开（数据不受影响）。 */
+function PagePluginOffNotice({
+  plugin,
+  onEnable,
+  onOpenPlugins,
+}: {
+  plugin: PagePluginDef;
+  onEnable: () => void;
+  onOpenPlugins: () => void;
+}) {
+  return (
+    <div
+      className="v4-empty"
+      role="status"
+      data-role="page-plugin-off"
+      data-plugin={plugin.id}
+      style={{ padding: "42px 18px" }}
+    >
+      <Icon name="plug" size={22} />
+      <b>「{plugin.name}」插件已关闭</b>
+      <p>这个页面已作为页面插件关闭：侧栏入口已隐藏，数据与配置不受影响。重新打开即可继续使用。</p>
+      <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+        <button
+          type="button"
+          className="btn primary"
+          data-act={`page-plugin-enable|${plugin.id}`}
+          onClick={onEnable}
+        >
+          重新打开
+        </button>
+        <button type="button" className="btn" data-act="nav|plugins" onClick={onOpenPlugins}>
+          去扩展页
+        </button>
       </div>
     </div>
   );

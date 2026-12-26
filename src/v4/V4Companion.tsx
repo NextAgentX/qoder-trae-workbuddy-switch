@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 
 import * as api from "@/lib/api";
 import { useGatewayStore } from "@/stores/gateway";
+import { Icon } from "./ui";
 import { useV4Store, type V4Dest } from "./store";
 import type { V4Account } from "./useAccountsData";
 
@@ -59,9 +60,9 @@ export function V4Companion({
       <div className="companion-head">
         <span className={`chip ${gwRunning ? "ok" : "bad"}`} style={{ padding: "1px 6px" }}>{gwRunning ? "网关运行中" : "网关已停止"}</span>
         <span className="grow" />
-        <button type="button" className="icon-btn" data-act="toggle-companion" aria-label="关闭悬浮窗" onClick={() => set({ companion: false })}>×</button>
+        <button type="button" className="icon-btn" data-act="toggle-companion" aria-label="关闭悬浮窗" title="关闭悬浮窗" onClick={() => set({ companion: false })}><Icon name="x" /></button>
       </div>
-      <div className="companion-row">平台范围<b>全部平台（WorkBuddy · Trae · Qoder · 外部）</b></div>
+      <div className="companion-row">Agent 范围<b>全部 Agent（WorkBuddy · Trae · Qoder · 外部）</b></div>
       <div className="companion-row">今日请求<b>{todayRequests}</b></div>
       <div className="companion-row">临期积分<b>{soonCredits || 0}{expiring.length ? ` · ${expiring.length} 个账号` : ""}</b></div>
       <div className="companion-row">在池账号<b>{poolText}</b></div>

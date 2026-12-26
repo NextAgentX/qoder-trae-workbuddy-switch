@@ -1,6 +1,6 @@
-// 扩展页（v13 原型 1:1 对齐）。
+// 扩展页（v13 原型 1:1 对齐；2026-12-24 用户指示：Agent 之间不再分隔）。
 // 原型依据：docs/prototype/iteration-2026-12-v13.html 第 11006–11044 行 v10ViewPlugins。
-// 两个顶层 tab：Agent 插件（6 大卡 + 14 紧凑卡，见 features/plugins/PluginsAgentTab）
+// 两个顶层 tab：Agent 插件（20 张统一大卡，不再分组，见 features/plugins/PluginsAgentTab）
 // 与功能插件（按用途筛选，见 features/plugins/FunctionPluginsTab）。
 // 开关状态由 features/plugins/useAgentPluginStore 持久化，不修改 src/v4/store.ts。
 
@@ -12,6 +12,7 @@ import { PluginsAgentTab } from "../features/plugins/PluginsAgentTab";
 import { FunctionPluginsTab, FUNCTION_PLUGIN_COUNT } from "../features/plugins/FunctionPluginsTab";
 import { AGENT_PLUGINS } from "../features/plugins/agent-plugins";
 import { useAgentPluginStore } from "../features/plugins/useAgentPluginStore";
+import "./v4-owned-pages.css";
 
 type PluginPageTab = "platform" | "functions";
 
@@ -20,20 +21,17 @@ export function PluginsPage() {
   const enabled = useAgentPluginStore(useShallow((s) => s.enabled));
 
   const onN = AGENT_PLUGINS.filter((p) => enabled[p.id] !== false).length;
-  const apiN = AGENT_PLUGINS.filter(
-    (p) => p.kind === "account" && enabled[p.id] !== false && p.features.includes("api2"),
-  ).length;
-  const chkN = AGENT_PLUGINS.filter(
-    (p) => p.kind === "account" && enabled[p.id] !== false && p.features.includes("checkin"),
-  ).length;
+  // 全部 Agent 同一口径：只计真实已接通 / 可用的（planned 适配位不呈现为可用，v14 口径）。
+  const apiN = AGENT_PLUGINS.filter((p) => enabled[p.id] !== false && p.api2).length;
+  const chkN = AGENT_PLUGINS.filter((p) => enabled[p.id] !== false && p.checkin).length;
   const functionsN = FUNCTION_PLUGIN_COUNT;
 
   return (
-    <>
+    <div data-role="plugins-page">
       <PageHead
         eyebrow="安全与扩展"
         title="扩展"
-        subtitle="平台即 Agent 插件，功能集不同；开关立即生效。"
+        subtitle="所有 Agent 都是插件，功能集不同；开关立即生效。"
         actions={
           <>
             <span
@@ -60,6 +58,6 @@ export function PluginsPage() {
         />
       </div>
       {tab === "platform" ? <PluginsAgentTab /> : <FunctionPluginsTab />}
-    </>
+    </div>
   );
 }

@@ -37,10 +37,10 @@ export function RealPluginsPage() {
 
   return (
     <div data-role="plugins-page">
-      <PageHead eyebrow="系统 · 扩展生态 · 真实插件目录" title="扩展" subtitle="插件清单、启停与顺序来自后端真实插件目录；平台插件清单来自 list_platform_manifests。外部插件不再弹出假授权流程。" actions={<button type="button" className="btn" onClick={() => { void cat.reload(); void manifests.reload(); }}><Icon name="refresh" size={14} /> 刷新目录</button>} />
+      <PageHead eyebrow="系统 · 扩展生态 · 真实插件目录" title="扩展" subtitle="插件清单、启停与顺序来自后端真实插件目录；Agent 插件清单来自真实 manifest 注册。外部插件不再弹出假授权流程。" actions={<button type="button" className="btn" onClick={() => { void cat.reload(); void manifests.reload(); }}><Icon name="refresh" size={14} /> 刷新目录</button>} />
       <div className="grid cols-3" style={{ marginBottom: 12 }}>
         <div className="sim-tile"><span>插件总数</span><b>{cat.data ? list.length : "—"}</b><em>已启用 {cat.data ? enabledCount : "—"} · 外部 {cat.data ? external : "—"}</em></div>
-        <div className="sim-tile"><span>平台插件清单</span><b>{manifests.data ? manifests.data.length : "—"}</b><em>真实 manifest 注册</em></div>
+        <div className="sim-tile"><span>Agent 插件清单</span><b>{manifests.data ? manifests.data.length : "—"}</b><em>真实 manifest 注册</em></div>
         <div className="sim-tile"><span>目录状态</span><b>{cat.data?.loadError ? "有错误" : cat.data ? "正常" : "读取中"}</b><em>{cat.data?.scanErrors?.length ? `${cat.data.scanErrors.length} 条扫描错误` : "无扫描错误"}</em></div>
       </div>
       {cat.data?.loadError ? <div className="notice bad">插件目录读取错误：{cat.data.loadError}</div> : null}
@@ -50,7 +50,7 @@ export function RealPluginsPage() {
         <LoadState loading={cat.loading} error={cat.error} />
         {cat.data ? (list.length ? (
           <div className="tbl-wrap">
-            <table className="tbl">
+            <table className="tbl" style={{ minWidth: 920 }}>
               <thead><tr><th>顺序</th><th>插件</th><th>来源 / 级别</th><th>信任</th><th>权限</th><th>裁决</th><th>启用</th><th>排序</th></tr></thead>
               <tbody>
                 {list.map((p, i) => {
@@ -75,7 +75,7 @@ export function RealPluginsPage() {
         <div className="notice" style={{ marginTop: 10 }}>权限列只读展示清单声明的权限位；启用不可信外部插件时由后端按策略裁决，失败会在此提示。</div>
       </section>
       <section className="card" style={{ marginTop: 12 }}>
-        <div className="card-head"><h3>平台插件清单</h3><span className="card-sub">来自 list_platform_manifests</span></div>
+        <div className="card-head"><h3>Agent 插件清单</h3><span className="card-sub">来自真实 manifest 注册</span></div>
         <LoadState loading={manifests.loading} error={manifests.error} />
         {manifests.data ? (manifests.data.length ? (
           <div className="v4-grid-2">
@@ -88,7 +88,7 @@ export function RealPluginsPage() {
               </div>
             ))}
           </div>
-        ) : <div className="empty" style={{ padding: 20 }}><p>未注册任何平台插件清单。</p></div>) : null}
+        ) : <div className="empty" style={{ padding: 20 }}><p>未注册任何 Agent 插件清单。</p></div>) : null}
       </section>
     </div>
   );

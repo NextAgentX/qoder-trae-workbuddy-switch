@@ -2,7 +2,7 @@
 // 导出名经 shared.ts re-export；域 barrel 与 screenshot-demo 导入路径不变。
 import { atLocalTime, localDate } from "./_core-time";
 import { demoCost, demoDateOf, demoNumber, demoString, demoRate } from "./_core-format";
-import type { DailyStats, LogFilters, ModelPricing, ModelStats, PaginatedLogs, QualityLedger, QuotaForecast, ProviderStats, RequestLog, UsageStatsOverview, UsageSummary } from "../api/usage-stats";
+import type { DailyStats, LogFilters, ModelPricing, ModelStats, PaginatedLogs, QualityLedger, QuotaForecast, ProviderStats, RequestLog, UsageRequestDetailResult, UsageStatsOverview, UsageSummary } from "../api/usage-stats";
 export const DEMO_USAGE_PRICING: ModelPricing[] = [
   { modelId: "claude-sonnet-4-5", displayName: "Claude Sonnet 4.5", inputCostPerMillion: "3.000000", outputCostPerMillion: "15.000000", cacheReadCostPerMillion: "0.300000", cacheCreationCostPerMillion: "3.750000" },
   { modelId: "claude-opus-4-6", displayName: "Claude Opus 4.6", inputCostPerMillion: "5.000000", outputCostPerMillion: "25.000000", cacheReadCostPerMillion: "0.500000", cacheCreationCostPerMillion: "6.250000" },
@@ -282,6 +282,16 @@ export function demoUsageLogsPage(payload: Record<string, unknown>): PaginatedLo
   const data = rows.slice(offset, offset + limit);
   const hasMore = offset + limit < total;
   return { data, total, page, pageSize, offset, limit, hasMore };
+}
+
+/**
+ * 单条请求明细 demo（对齐 usage_stats_request_detail 后端契约）：
+ * 仅当 requestId 命中 demoUsageLogs() 时返回 found=true + 同形记录；
+ * 未命中返回 found=false / record=null（与真实后端一致的诚实空态，不编造明细）。
+ */
+export function demoUsageRequestDetail(requestId: string): UsageRequestDetailResult {
+  const hit = demoUsageLogs().find((log) => log.requestId === requestId);
+  return hit ? { found: true, record: hit } : { found: false, record: null };
 }
 
 /** A3 本月耗尽预测 demo：确定性零值快照（日期按当前月计算；无本地用量记录，不造假）。 */

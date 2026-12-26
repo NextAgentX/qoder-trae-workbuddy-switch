@@ -57,7 +57,7 @@ export function RealRoutingPage() {
           <div className="card-head"><h3>最近路由决策</h3><span className="card-sub">来自 route_decisions_recent · 最多 50 条</span><span className="grow" /><button type="button" className="btn sm ghost" onClick={() => void decisions.reload()}>刷新</button></div>
           <LoadState loading={decisions.loading} error={decisions.error} />
           {decisions.data ? (list.length ? (
-            <div className="tbl-wrap"><table className="tbl"><thead><tr><th>时间</th><th>作用域</th><th>账号</th><th>模型</th><th>决策 / 规则</th></tr></thead><tbody>
+            <div className="tbl-wrap"><table className="tbl" style={{ minWidth: 680 }}><thead><tr><th>时间</th><th>作用域</th><th>账号</th><th>模型</th><th>决策 / 规则</th></tr></thead><tbody>
               {list.map((d, i) => (
                 <tr key={i}><td className="mono tiny">{decisionTime(d)}</td><td className="tiny">{decisionScope(d)}</td><td>{decisionAccount(d)}</td><td className="mono tiny">{pick(d, ["model", "modelId", "endpoint"])}</td><td className="tiny">{decisionSummary(d)}</td></tr>
               ))}

@@ -4,12 +4,16 @@ import { IFDIAN_URL } from "@/lib/donate";
 import { RealSettingsPage } from "../RealPages";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { Coffee } from "lucide-react";
 import { toast } from "sonner";
 
 import { PageHead } from "../ui";
 import { useV4Store } from "../store";
 import { useAccountsStore } from "@/stores/accounts";
+import { DonateDialog } from "@/components/donate-dialog";
+import { AutoCheckUpdateRow, UpdateCheckRow } from "../features/updates/UpdateSettingsRows";
 import { DemoBadge } from "../features/shared/DemoBadge";
+import "./v4-owned-pages.css";
 
 function SettingsDemoPage() {
   const navigate = useNavigate();
@@ -18,8 +22,9 @@ function SettingsDemoPage() {
     readonly: s.readonly, addAudit: s.addAudit, set: s.set,
   })));
   const appVersion = useAccountsStore((s) => s.status?.version ?? s.global.status?.version ?? "");
-  const [prefs, setPrefs] = useState({ compact: false, autoStart: true, autoUpdate: true, tray: true });
+  const [prefs, setPrefs] = useState({ compact: false, autoStart: true, tray: true });
   const [backupExported, setBackupExported] = useState(false);
+  const [donateOpen, setDonateOpen] = useState(false);
 
   const guard = () => {
     if (store.readonly) { toast("只读模式下不可执行写操作"); return false; }
@@ -43,12 +48,12 @@ function SettingsDemoPage() {
   );
 
   return (
-    <>
+    <div data-role="settings-page">
       <PageHead
         eyebrow="系统"
         title="全局设置"
         subtitle="管理外观、启动等应用级偏好。"
-        actions={<span className="chip outline">应用级 · 对全部平台生效</span>}
+        actions={<span className="chip outline">应用级 · 对全部 Agent 生效</span>}
       />
       <div className="grid cols-2">
         <section className="card">
@@ -63,7 +68,7 @@ function SettingsDemoPage() {
         <section className="card">
           <div className="card-head"><h3>启动与更新</h3><DemoBadge /></div>
           {prefRow("autoStart", "开机自启", "登录系统后自动启动网关与托盘")}
-          {prefRow("autoUpdate", "自动检查更新", "只检查并提示，不静默安装")}
+          <AutoCheckUpdateRow />
           {prefRow("tray", "最小化到托盘", "关闭主窗口时保留后台网关")}
         </section>
         <section className="card">
@@ -88,19 +93,25 @@ function SettingsDemoPage() {
         </section>
         <section className="card" data-role="settings-donate">
           <div className="card-head"><h3>支持 Buddy Switch</h3><span className="chip outline">自愿支持</span></div>
-          <div className="tiny" style={{ lineHeight: 1.65 }}>如果本工具帮你节省了时间，欢迎通过爱发电支持作者持续维护；微信 / 支付宝二维码可在应用外壳侧栏的「打赏」入口查看。</div>
+          <div className="tiny" style={{ lineHeight: 1.65 }}>如果本工具帮你节省了时间，欢迎扫码或通过爱发电请作者喝杯饮料；不打赏也完全不影响使用。</div>
           <div className="plugin-foot" style={{ marginTop: 10 }}>
-            <a className="btn sm primary" href={IFDIAN_URL} target="_blank" rel="noreferrer">前往爱发电支持</a>
+            <button type="button" className="btn sm primary" data-act="open-donate" onClick={() => setDonateOpen(true)}>
+              <Coffee aria-hidden="true" />
+              请作者喝杯饮料
+            </button>
+            <a className="btn sm" href={IFDIAN_URL} target="_blank" rel="noreferrer">前往爱发电支持</a>
           </div>
+          <DonateDialog open={donateOpen} onOpenChange={setDonateOpen} />
         </section>
         <section className="card">
           <div className="card-head"><h3>备份与关于</h3><DemoBadge /><span className={`chip ${backupExported ? "ok" : ""}`}>{backupExported ? "已导出备份" : "加密备份就绪"}</span></div>
           <div className="kv"><span className="k">加密备份</span><span className="v"><span className="plugin-foot"><button type="button" className="btn sm" data-write="" data-act="export-backup" onClick={() => { if (guard()) { setBackupExported(true); store.addAudit("诊断", "导出加密备份 .buddy-backup", "成功"); toast("已导出加密备份 .buddy-backup（PBKDF2 + AES-256-GCM）"); } }}>导出 .buddy-backup</button><button type="button" className="btn sm" data-write="" data-act="open-backup-import" onClick={() => { if (guard()) toast("选择 .buddy-backup 文件：先预览变更，再事务导入"); }}>导入备份…</button></span></span></div>
           <div className="kv"><span className="k">版本</span><span className="v">{appVersion ? `v${appVersion}` : "版本读取中"}</span></div>
+          <UpdateCheckRow />
           <div className="kv"><span className="k">设计稿</span><span className="v">docs/specs/ITERATION-2026-12-FUNCTIONAL-LOGIC.md</span></div>
         </section>
       </div>
-    </>
+    </div>
   );
 }
 

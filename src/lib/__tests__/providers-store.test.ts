@@ -2,14 +2,14 @@
  * demo 供应商 / 绑定台账纯函数单测。
  *
  * 覆盖：`demoAgentBindingsPayload` 的目标清单与 `WIRING_TARGETS` 14 条同源一致；
- * 绑定条目指向台账内存在的供应商，不编造超出模型的字段。
+ * D5 起 `bindings` 恒为空数组（默认不预置绑定，首次进入为诚实空态，由用户显式添加保存）。
  */
 import { describe, expect, it } from "vitest";
 
 import { WIRING_TARGETS } from "@/lib/agent-wiring";
-import { demoAgentBindingsPayload, demoGatewayProvidersPayload } from "@/lib/demo/providers-store";
+import { demoAgentBindingsPayload } from "@/lib/demo/providers-store";
 
-describe("demo Agent 绑定种子（R6-1）", () => {
+describe("demo Agent 绑定载荷（D5 默认为空）", () => {
   it("目标清单与 WIRING_TARGETS 14 条逐字对齐（id / 展示名 / 配置路径）", () => {
     const payload = demoAgentBindingsPayload();
 
@@ -36,19 +36,15 @@ describe("demo Agent 绑定种子（R6-1）", () => {
     }
   });
 
-  it("绑定条目都挂到台账内存在的供应商，且模型 / 时间字段非空", () => {
+  it("D5 默认为空：bindings 恒为 []，不携带任何 seeded 绑定 / 供应商指纹", () => {
     const payload = demoAgentBindingsPayload();
-    const providerIds = new Set(demoGatewayProvidersPayload().providers.map((p) => p.id));
 
-    expect(payload.bindings.length).toBeGreaterThan(0);
+    expect(payload.bindings).toEqual([]);
+    expect(payload.bindings.length).toBe(0);
+    // 空态下不应出现旧种子的 providerId / model 指纹。
+    const legacyFingerprints = ["prov_demo_anthropic", "prov_demo_openai", "prov_demo_deepseek", "prov_demo_siliconflow"];
     for (const binding of payload.bindings) {
-      const target = payload.targets.find((item) => item.agentId === binding.agentId);
-      expect(target, `绑定目标 ${binding.agentId} 应在目标清单内`).toBeDefined();
-      expect(providerIds.has(binding.providerId)).toBe(true);
-      expect(binding.providerName).toBeTruthy();
-      expect(binding.model).toBeTruthy();
-      expect(binding.appliedAt).toBeTruthy();
-      expect(["applied", "drift"]).toContain(binding.status);
+      expect(legacyFingerprints).not.toContain(binding.providerId);
     }
   });
 });

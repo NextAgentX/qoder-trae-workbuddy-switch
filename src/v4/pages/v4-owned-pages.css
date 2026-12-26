@@ -1,0 +1,140 @@
+/*
+ * D 组归属页面共享打磨层（会话 / 扩展 / 设置 / 配置 / 自动化 / 隐私）。
+ * 仅作用于下方列出的页面根容器；复用 v4 主题 token 与 --dur-1/2/3、--ease、--ease-out，
+ * 不新增配色，不动业务结构。动效只走 transform / opacity，全局 prefers-reduced-motion
+ * 已在 v4.css / v4-extra.css 统一关闭，这里不重复声明。
+ */
+
+/* ---------- 进入淡入：切换顶层页签 / 目的地分区后，内容容器挂载时的轻量入场 ---------- */
+@keyframes v4-owned-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 分区切换：不重挂载 DOM（保留分区内草稿 / 滚动），按 enterTick 奇偶交替
+   animation-name 重播入场。同名 animation-name 在属性不变时不会重播，故拆 a/b 两组同效 keyframes。 */
+@keyframes v4-owned-enter-a {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes v4-owned-enter-b {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+#v4-app [data-role="platform-section"][data-enter-parity="even"],
+#v4-app [data-role="generic-section"][data-enter-parity="even"] {
+  animation: v4-owned-enter-a var(--dur-3, 220ms) var(--ease-out, cubic-bezier(.22, 1, .36, 1));
+}
+#v4-app [data-role="platform-section"][data-enter-parity="odd"],
+#v4-app [data-role="generic-section"][data-enter-parity="odd"] {
+  animation: v4-owned-enter-b var(--dur-3, 220ms) var(--ease-out, cubic-bezier(.22, 1, .36, 1));
+}
+
+/* 会话页：本机 Agent 会话管理挂载时轻量淡入。 */
+#v4-app [data-role="sessions-page"] .sm-page {
+  animation: v4-owned-enter var(--dur-2, 180ms) var(--ease-out, cubic-bezier(.22, 1, .36, 1));
+}
+
+/* ---------- 会话阅读页：占满内容区（对齐 cc-switch，阅读器内部自己滚动） ---------- */
+#v4-app .view:has([data-role="sessions-page"].is-reading) {
+  max-width: none;
+  padding: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+/* 页面外层还套了一层 .v4-page-enter（块级、无高度），会成为 flex 链的断点：
+   阅读器拿不到受限高度 → 内部滚动容器被撑到内容高度，再叠加 overscroll-contain 吞掉滚轮，
+   表现为阅读页完全无法下滑。阅读态让包装层也参与伸缩并把 min-height:0 传下去。 */
+#v4-app .view:has([data-role="sessions-page"].is-reading) > .v4-page-enter {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+#v4-app [data-role="sessions-page"].is-reading {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+#v4-app [data-role="sessions-page"].is-reading .sm-page {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  animation: none;
+}
+
+/* ---------- 会话页：连续性提示卡长文本不再被裁切 ---------- */
+/* grid 子项默认 min-width:auto，长文本会把列撑破；归零后由换行规则收口。 */
+#v4-app [data-role="sessions-page"] .grid > * { min-width: 0; }
+#v4-app [data-role="sessions-page"] .notice,
+#v4-app [data-role="sessions-page"] .resume-rule {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#v4-app [data-role="sessions-page"] .resume-rule > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#v4-app [data-role="sessions-page"] .resume-rule svg { flex: 0 0 auto; }
+
+/* ---------- 会话页：卡片 / 项目树行 hover 与过渡 ---------- */
+#v4-app [data-role="sessions-page"] .session-card {
+  transition:
+    border-color var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    background-color var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    box-shadow var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    transform var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1));
+}
+#v4-app [data-role="sessions-page"] .session-card:hover {
+  border-color: var(--border-strong);
+  background: var(--card-2);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
+}
+#v4-app [data-role="sessions-page"] .tree-session .list-row {
+  transition:
+    background-color var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    border-color var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1));
+}
+#v4-app [data-role="sessions-page"] .tree-session .list-row:hover { background: var(--card-2); }
+
+/* ---------- 归属页面：卡片 / 列表行 hover 节奏统一 ---------- */
+/* 卡片为静态容器，只做边框过渡，不做上浮；表格行 hover 沿用全局 .tbl tbody tr 规则。 */
+#v4-app [data-role="settings-page"] .card,
+#v4-app [data-role="automation-page"] .card,
+#v4-app [data-role="trust-page"] .card,
+#v4-app [data-role="config-center-page"] .card,
+#v4-app [data-role="plugins-page"] .card {
+  transition:
+    border-color var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    background-color var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1)),
+    box-shadow var(--dur-2, 180ms) var(--ease, cubic-bezier(.2, .7, .2, 1));
+}
+#v4-app [data-role="settings-page"] .card:hover,
+#v4-app [data-role="automation-page"] .card:hover,
+#v4-app [data-role="trust-page"] .card:hover,
+#v4-app [data-role="config-center-page"] .card:hover,
+#v4-app [data-role="plugins-page"] .card:hover {
+  border-color: var(--border-strong);
+}
+
+/* .kv 信息行：hover 底色与全局表格行 hover 同色（前景 2.5% 混色），保持全站一致。 */
+#v4-app [data-role="settings-page"] .kv,
+#v4-app [data-role="automation-page"] .kv,
+#v4-app [data-role="trust-page"] .kv,
+#v4-app [data-role="config-center-page"] .kv,
+#v4-app [data-role="plugins-page"] .kv {
+  transition: background-color var(--dur-1, 120ms) var(--ease, cubic-bezier(.2, .7, .2, 1));
+}
+#v4-app [data-role="settings-page"] .kv:hover,
+#v4-app [data-role="automation-page"] .kv:hover,
+#v4-app [data-role="trust-page"] .kv:hover,
+#v4-app [data-role="config-center-page"] .kv:hover,
+#v4-app [data-role="plugins-page"] .kv:hover {
+  background: color-mix(in oklch, var(--foreground) 2.5%, transparent);
+}

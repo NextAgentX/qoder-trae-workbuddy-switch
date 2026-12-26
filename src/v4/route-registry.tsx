@@ -73,7 +73,7 @@ export const ROUTES: RouteDef[] = [
   // —— 连接 ——
   { dest: "gateway", label: "网关", icon: "server", group: "连接", inNav: true, helpKey: "gateway", component: GatewayPage },
   { dest: "providers", label: "供应商", icon: "providers", group: "连接", inNav: true, helpKey: "providers", component: ProvidersPage },
-  { dest: "agent-binding", label: "Agent 绑定", icon: "agent-binding", group: "连接", inNav: true, helpKey: "agent-binding", component: AgentBindingPage },
+  { dest: "agent-binding", label: "Agent", icon: "agent-binding", group: "连接", inNav: true, helpKey: "agent-binding", component: AgentBindingPage },
   { dest: "routing", label: "路由", icon: "route", group: "连接", inNav: true, helpKey: "routing", component: RoutingPage },
   // —— 配置 ——
   { dest: "config", label: "配置与接入", icon: "settings2", group: "配置", inNav: true, helpKey: "config", component: ConfigPage },

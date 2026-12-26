@@ -531,6 +531,31 @@ export const en = {
   "unifiedGateway.source.live": "Live",
   "unifiedGateway.source.cached": "Cached",
   "unifiedGateway.source.builtin": "Built-in",
+  /* P4 · all sources: namespace display labelKey (external platforms / upstream ledger accounts). */
+  "gateway.namespace.doubao": "Doubao",
+  "gateway.namespace.loomy": "Loomy",
+  "gateway.namespace.raccoon": "Raccoon",
+  "gateway.namespace.upstream.kimi": "Kimi Code",
+  "gateway.namespace.upstream.zcode": "ZCode",
+  "gateway.namespace.upstream.gemini": "Gemini CLI",
+  "gateway.namespace.upstream.copilot": "GitHub Copilot",
+  "gateway.namespace.upstream.pi": "Pi",
+  "gateway.namespace.upstream.mcode": "MiniMax Code",
+  /* P4 · source group titles: platform pools / external platforms / upstream ledger accounts / providers. */
+  "unifiedGateway.sourceGroup.platform": "Platform pools",
+  "unifiedGateway.sourceGroup.external": "External platforms",
+  "unifiedGateway.sourceGroup.upstream": "Upstream ledger accounts",
+  "unifiedGateway.sourceGroup.provider": "Providers",
+  /* P4 · source health: no credential / needs re-auth / namespace conflict. */
+  "unifiedGateway.health.noCredential": "No credential",
+  "unifiedGateway.health.noCredentialHint": "This source has no usable credential yet — import or log in on the platform that owns it.",
+  "unifiedGateway.health.needsReauth": "Re-authorization needed",
+  "unifiedGateway.health.needsReauthHint": "The credential has expired or been revoked; re-authorize before calling.",
+  "unifiedGateway.health.conflict": "Namespace conflict",
+  "unifiedGateway.health.conflictHint": "This namespace collides with a built-in reserved segment; rename the id.",
+  "unifiedGateway.source.providerReadOnlyHint": "Providers are enabled and configured on the Providers page; they are listed here read-only.",
+  "unifiedGateway.provider.namespaceHint": "Namespace {id}/… (model id prefix)",
+  "unifiedGateway.provider.conflictWarn": "Conflicts with a built-in namespace",
 
   // ---- C4 · Price table (price-table dialog; prices in USD per million tokens) ----
   "priceTable.title": "Price table",
@@ -764,6 +789,7 @@ export const en = {
   "settings.notify.kind.ntfy": "ntfy",
   "settings.notify.event.scheduleResult": "Scheduled task result",
   "settings.notify.event.credentialAlert": "Credential failure alert",
+  "settings.notify.event.quotaAlert": "Quota alert",
   "settings.notify.event.test": "Test notification",
   "settings.notify.event.unknown": "Other event",
 

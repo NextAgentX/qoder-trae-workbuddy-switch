@@ -137,7 +137,7 @@ describe("GatewayPage · v13 单一统一网关", () => {
     fireEvent.click(document.querySelector('[data-act="gw-sub|u-models"]') as HTMLButtonElement);
 
     await waitFor(() => expect(document.querySelector('[data-role="gw-models-platform"]')).toBeTruthy());
-    expect([...document.querySelectorAll('[data-role="gw-models-platform"] .seg button')].map((e) => e.textContent?.trim()))
+    expect([...document.querySelectorAll('[data-role="gw-models-platform"] .agp-chip-logo')].map((e) => e.getAttribute("aria-label")))
       .toEqual(["WorkBuddy", "Trae", "Qoder"]);
     expect(document.querySelector('[data-role="probe-card"]')).toBeTruthy();
     expect(document.querySelector('[data-role="fallback-card"]')).toBeTruthy();

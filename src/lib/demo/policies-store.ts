@@ -9,7 +9,7 @@ export function demoV4PoliciesDefault(): V4Policies {
     forecast: { billingCycleStartDay: 1, followSubscriptionId: null },
     routing: { rules: [], middleware: [], middlewareOrder: [], middlewareTimeout: {}, routeGroups: [] },
     automation: { autoRules: [], autoRuns: [] },
-    privacy: { maskOn: false, maskMode: "mask", maskCustom: [], egress: [] },
+    privacy: { maskOn: true, maskMode: "mask", maskModel: false, maskCustom: [], egress: [] },
     ui: { compact: false },
     agentPlugins: { enabled: {} },
     config: { activeProject: "", projects: [] },

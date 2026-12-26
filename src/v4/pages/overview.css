@@ -1,0 +1,54 @@
+/* ==========================================================================
+   v4 UX 打磨 · 概览页（B 组）
+   收件箱反馈 / 快捷操作按压 / KPI 微动效 / 首挂 stagger / Agent logo strip 微亮。
+   只动 transform / opacity / 边框 / 阴影；颜色走既有 OKLCH token，不写死浅色。
+   选择器均带 #v4-app 前缀；作用域限定 data-role="overview"，不影响额度页同名 .kpi。
+   ========================================================================== */
+
+@keyframes ov-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* 行动收件箱：hover 上浮 1px + 轻阴影；按下回缩；首挂 30ms 阶梯淡入（延迟由页面内联 style 给出） */
+#v4-app [data-role="overview"] .inbox-item {
+  transition:
+    border-color .15s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    transform .16s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    box-shadow .16s var(--ease, cubic-bezier(.2,.7,.2,1));
+  animation: ov-in .18s var(--ease, cubic-bezier(.2,.7,.2,1)) both;
+}
+#v4-app [data-role="overview"] .inbox-item:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+#v4-app [data-role="overview"] .inbox-item:active {
+  transform: translateY(0) scale(.995);
+}
+
+/* KPI 瓦片：首挂同节奏淡入（30ms 阶梯）；hover 沿用全局 1px 上浮，补一层轻阴影 */
+#v4-app [data-role="overview"] .kpi {
+  animation: ov-in .18s var(--ease, cubic-bezier(.2,.7,.2,1)) both;
+}
+#v4-app [data-role="overview"] .kpi-strip .kpi:nth-child(2) { animation-delay: 30ms; }
+#v4-app [data-role="overview"] .kpi-strip .kpi:nth-child(3) { animation-delay: 60ms; }
+#v4-app [data-role="overview"] .kpi-strip .kpi:nth-child(4) { animation-delay: 90ms; }
+#v4-app [data-role="overview"] .kpi:hover {
+  box-shadow: var(--shadow-md);
+}
+
+/* 快捷操作 / 页内按钮：按压回缩（作用域限概览页，不动全局壳层按钮） */
+#v4-app [data-role="overview"] .btn:active { transform: scale(.97); }
+
+/* 右侧 Agent logo strip：hover 微亮 + 轻放大；两行布局（plugins.css 的 flex-basis:100%）保持不变 */
+#v4-app .overview-agent-strip .agp-logo {
+  transition:
+    transform .15s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    filter .15s var(--ease, cubic-bezier(.2,.7,.2,1)),
+    opacity .15s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+#v4-app .overview-agent-strip .agp-logo:hover {
+  transform: scale(1.12);
+  filter: brightness(1.08);
+}

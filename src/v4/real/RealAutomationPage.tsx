@@ -42,7 +42,7 @@ export function RealAutomationPage() {
 
   const rulesNode = (
     <div className="stack">
-      <div className="notice">真实定时任务与备份配置如下；「条件 → 动作」规则与运行历史在「自动化规则」分区（本机 v4-policies.json 持久化，离线试跑不触发真实任务），通知渠道在「通知渠道」分区。平台 tab 另提供 WorkBuddy / Trae / Qoder / 豆包签到与定时策略。</div>
+      <div className="notice">真实定时任务与备份配置如下；「条件 → 动作」规则与运行历史在「自动化规则」分区（本机 v4-policies.json 持久化，离线试跑不触发真实任务），通知渠道在「通知渠道」分区。各 Agent 分区另提供 WorkBuddy / Trae / Qoder / 豆包签到与定时策略。</div>
       <section className="card">
         <div className="card-head"><h3>内核定时任务总览</h3><span className="card-sub">来自 get_schedule_config</span><span className="grow" /><button type="button" className="btn sm ghost" onClick={() => void sched.reload()}>刷新</button></div>
         <LoadState loading={sched.loading} error={sched.error} />
@@ -53,7 +53,7 @@ export function RealAutomationPage() {
               <div className="tbl-wrap"><table className="tbl"><thead><tr><th>任务</th><th>执行时点</th></tr></thead><tbody>
                 {enabledTasks.map(([label, , times]) => <tr key={String(label)}><td>{String(label)}</td><td className="mono">{(times as string[]).join("、") || "—"}</td></tr>)}
               </tbody></table></div>
-            ) : <div className="tiny">当前没有启用任何定时任务；可在上方平台 tab 中配置。</div>}
+            ) : <div className="tiny">当前没有启用任何定时任务；可在上方 Agent 分区中配置。</div>}
           </>
         ) : null}
       </section>
@@ -88,7 +88,7 @@ export function RealAutomationPage() {
           })}
         </tbody></table></div>
       ) : <div className="empty" style={{ padding: 20 }}><p>还没有自动备份记录。</p></div>) : null}
-      <div className="notice" style={{ marginTop: 10 }}>运行历史（签到 / 轮换 / 通知日志）分别在对应平台 tab 与通知中心查看；「条件→动作」规则运行历史尚未接入 v4 后端。</div>
+      <div className="notice" style={{ marginTop: 10 }}>运行历史（签到 / 轮换 / 通知日志）分别在对应 Agent 分区与通知中心查看；「条件→动作」规则运行历史尚未接入 v4 后端。</div>
     </section>
   );
 

@@ -8,6 +8,7 @@ import { NotifyTable } from "../PlatformSections";
 import { Icon } from "../ui";
 import { useV4Store } from "../store";
 import { DemoBadge } from "../features/shared/DemoBadge";
+import "./v4-owned-pages.css";
 
 function nowTime() {
   const d = new Date();

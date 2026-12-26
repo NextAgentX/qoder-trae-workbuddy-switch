@@ -19,6 +19,7 @@ import { QuotaCoverageBar } from "../features/usage/QuotaCoverageBar";
 import { QuotaLedgerTab } from "../features/usage/QuotaLedgerTab";
 import { QuotaUsageTab } from "../features/usage/QuotaUsageTab";
 import { useQuotaPageData } from "../features/usage/useQuotaPageData";
+import { AuthAccountQuotaLayer } from "../features/accounts/AuthAccountQuotaLayer";
 import "../features/usage/quota-redesign.css";
 
 export type QuotaTabId = "quota" | "usage" | "cost";
@@ -98,8 +99,11 @@ export function QuotaPage() {
   let body = null;
   if (tab === "quota") {
     body = (
-      <QuotaLedgerTab
-        kind={kind}
+      <>
+        {/* P2：额度 tab 顶部统一授权账号层（同一 CapacityMeter / AccountRow / accounts_overview） */}
+        <AuthAccountQuotaLayer agentFilter={quotaAgent} />
+        <QuotaLedgerTab
+          kind={kind}
         agent={agent ?? null}
         quotaAgent={quotaAgent}
         kpis={ledgerKpis}
@@ -123,6 +127,7 @@ export function QuotaPage() {
         onViewAll={viewAllAgents}
         onGotoGatewayLogs={gotoGatewayLogs}
       />
+      </>
     );
   } else if (tab === "usage") {
     body = (
