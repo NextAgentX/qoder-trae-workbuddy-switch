@@ -219,35 +219,41 @@ pub async fn responses_for_region(
         //   不是「没消耗」；目标平台自己的账本会记它那一边的真实用量。
         Ok(RelayOutcome::Ready { response, model }) => {
             let elapsed = started.elapsed().as_millis() as i64;
-            state.log.record(
-                RequestMeta {
-                    endpoint: "/v1/responses",
-                    key_id: key.as_deref().map(|actor| actor.key_id.clone()),
-                    key_scope: key.as_deref().map(|actor| actor.scope),
-                    method: "POST",
-                    region,
-                    account: String::new(),
-                    account_uid: String::new(),
-                    model,
-                    status: response.status().as_u16(),
-                    latency_ms: elapsed,
-                    total_ms: elapsed,
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                    cached_tokens: None,
-                    credit: 0.0,
-                    stream: true,
-                    // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
-                    error: None,
-                    // ★ 换号链（空 = 零换号）；成功请求也记。
-                    attempts: Vec::new(),
-                    // ★ 选号原因（诊断开启时才会被填）。
-                    selection_reason: None,
-                    trace_id: trace_id.clone(),
-                }
-                .to_value(),
-            );
-            return response;
+            let template = RequestMeta {
+                endpoint: "/v1/responses",
+                key_id: key.as_deref().map(|actor| actor.key_id.clone()),
+                key_scope: key.as_deref().map(|actor| actor.scope),
+                namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                source_kind: key.as_deref().and_then(|actor| actor.source_kind),
+                method: "POST",
+                region,
+                account: String::new(),
+                account_uid: String::new(),
+                model,
+                status: response.status().as_u16(),
+                latency_ms: elapsed,
+                total_ms: elapsed,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cached_tokens: None,
+                credit: 0.0,
+                stream: true,
+                // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
+                error: None,
+                // ★ 换号链（空 = 零换号）；成功请求也记。
+                attempts: Vec::new(),
+                // ★ 选号原因（诊断开启时才会被填）。
+                selection_reason: None,
+                trace_id: trace_id.clone(),
+                request_bytes: raw.len() as u64,
+                // body 三项统计由 tap 随流结束回填；占位 0。
+                response_bytes: 0,
+                sse_events: 0,
+                stream_chunks: 0,
+                socket_write_bytes: None,
+                socket_write_scope: None,
+            };
+            relay::attach_ready_log(response, state.log.clone(), template)
         }
         Err(failure) => {
             // 先取轨迹：下面的日志会把 `failure.uid` move 走，之后再借整条 `failure` 就晚了。
@@ -261,6 +267,8 @@ pub async fn responses_for_region(
                     endpoint: "/v1/responses",
                     key_id: key.as_deref().map(|actor| actor.key_id.clone()),
                     key_scope: key.as_deref().map(|actor| actor.scope),
+                    namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                    source_kind: key.as_deref().and_then(|actor| actor.source_kind),
                     method: "POST",
                     region,
                     account: failure.account,
@@ -281,6 +289,12 @@ pub async fn responses_for_region(
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
                     trace_id: trace_id.clone(),
+                    request_bytes: raw.len() as u64,
+                    response_bytes: 0,
+                    sse_events: 0,
+                    stream_chunks: 0,
+                    socket_write_bytes: None,
+                    socket_write_scope: None,
                 }
                 .to_value(),
             );
@@ -316,12 +330,15 @@ pub async fn responses_for_region(
             let mut resp = if wants_stream {
                 // ★ 流式请求的日志**推迟到流结束**才写（与 chat / messages 同源）：
                 //   写日志时用量还没到达，此前只能写死 0（实测本机 200/200 条全 0）。
+                let stats = std::sync::Arc::new(crate::logging::SharedStreamStats::default());
                 let sinks = relay::stream_sinks(
                     &state,
                     RequestMeta {
                         endpoint: "/v1/responses",
                         key_id: key.as_deref().map(|actor| actor.key_id.clone()),
                         key_scope: key.as_deref().map(|actor| actor.scope),
+                        namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                        source_kind: key.as_deref().and_then(|actor| actor.source_kind),
                         method: "POST",
                         region,
                         // 留给 `with_failover` 的对外文案（下面还要读一次）。
@@ -345,6 +362,12 @@ pub async fn responses_for_region(
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason: selection_reason.clone(),
                         trace_id: trace_id.clone(),
+                        request_bytes: raw.len() as u64,
+                        response_bytes: 0,
+                        sse_events: 0,
+                        stream_chunks: 0,
+                        socket_write_bytes: None,
+                        socket_write_scope: None,
                     },
                     started,
                     &uid,
@@ -353,6 +376,7 @@ pub async fn responses_for_region(
                     key.as_deref(),
                     // ★ issue #129：日志据此写真实状态码（不是恒 200）。
                     Some(failure.clone()),
+                    Some(&stats),
                 );
                 sse_response(
                     ResponsesSseStream::new(
@@ -360,10 +384,13 @@ pub async fn responses_for_region(
                             crate::middleware::sse::wrap_event_stream(
                                 crate::middleware::current_chain(),
                                 "responses",
-                                relay::prefix_with_keepalive(
-                                    prefix,
-                                    response,
-                                    relay::keepalive_interval(),
+                                relay::counted_stream(
+                                    relay::prefix_with_keepalive(
+                                        prefix,
+                                        response,
+                                        relay::keepalive_interval(),
+                                    ),
+                                    stats.clone(),
                                 ),
                             ),
                             sinks,
@@ -397,6 +424,8 @@ pub async fn responses_for_region(
                             endpoint: "/v1/responses",
                             key_id: key.as_deref().map(|actor| actor.key_id.clone()),
                             key_scope: key.as_deref().map(|actor| actor.scope),
+                            namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                            source_kind: key.as_deref().and_then(|actor| actor.source_kind),
                             method: "POST",
                             region,
                             account,
@@ -417,6 +446,12 @@ pub async fn responses_for_region(
                             // ★ 选号原因（诊断开启时才会被填）。
                             selection_reason: None,
                             trace_id: trace_id.clone(),
+                            request_bytes: raw.len() as u64,
+                            response_bytes: text.len() as u64,
+                            sse_events: 0,
+                            stream_chunks: 0,
+                            socket_write_bytes: None,
+                            socket_write_scope: None,
                         }
                         .to_value(),
                     );
@@ -484,6 +519,8 @@ pub async fn responses_for_region(
                             endpoint: "/v1/responses",
                             key_id: key.as_deref().map(|actor| actor.key_id.clone()),
                             key_scope: key.as_deref().map(|actor| actor.scope),
+                            namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                            source_kind: key.as_deref().and_then(|actor| actor.source_kind),
                             method: "POST",
                             region,
                             account,
@@ -506,6 +543,12 @@ pub async fn responses_for_region(
                             attempts: log_attempts,
                             selection_reason,
                             trace_id: trace_id.clone(),
+                            request_bytes: raw.len() as u64,
+                            response_bytes: text.len() as u64,
+                            sse_events: 0,
+                            stream_chunks: 0,
+                            socket_write_bytes: None,
+                            socket_write_scope: None,
                         }
                         .to_value(),
                     );
@@ -516,6 +559,8 @@ pub async fn responses_for_region(
                         endpoint: "/v1/responses",
                         key_id: key.as_deref().map(|actor| actor.key_id.clone()),
                         key_scope: key.as_deref().map(|actor| actor.scope),
+                        namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                        source_kind: key.as_deref().and_then(|actor| actor.source_kind),
                         method: "POST",
                         region,
                         account,
@@ -539,6 +584,12 @@ pub async fn responses_for_region(
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason,
                         trace_id: trace_id.clone(),
+                        request_bytes: raw.len() as u64,
+                        response_bytes: text.len() as u64,
+                        sse_events: 0,
+                        stream_chunks: 0,
+                        socket_write_bytes: None,
+                        socket_write_scope: None,
                     }
                     .to_value(),
                 );
@@ -593,7 +644,7 @@ async fn run(
             conversation_id,
             trace_id,
             key_policy: key.map(|actor| actor.policy.clone()),
-            key_id: key.as_deref().map(|actor| actor.key_id.clone()),
+            key_id: key.map(|actor| actor.key_id.clone()),
             client: key.and_then(|actor| actor.client.clone()),
         },
     )

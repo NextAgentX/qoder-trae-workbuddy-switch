@@ -155,6 +155,8 @@ impl RequestCtx {
 /// 流式事件上下文：单条事件 O(1) 轻操作；不缓冲整段。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EventCtx {
+    /// 所属流式响应 id（同一 SSE 流内稳定；供跨事件有状态回填使用）。
+    pub stream_id: u64,
     /// 入站协议：`chat` / `messages` / `responses`。
     pub protocol: String,
     /// 事件序号（便于审计定位；不含正文）。
@@ -243,6 +245,11 @@ pub trait Middleware: Send + Sync + 'static {
     /// 响应收尾钩子：默认放行、不触达字段。
     fn on_response(&self, _ctx: &mut ResponseCtx) -> MiddlewareInvoke {
         MiddlewareInvoke::default()
+    }
+
+    /// SSE 流结束钩子：返回尚未写完、需要原样 flush 的尾部（默认无）。
+    fn on_stream_end(&self, _stream_id: u64) -> String {
+        String::new()
     }
 }
 

@@ -55,6 +55,10 @@ pub mod pool;
 pub mod protocol;
 // E1 · 代理 KPI 的真实计数（今日代理请求 / 今日换号；落盘，跨重启不丢）。
 pub mod proxy_kpi;
+// P4 · 供应商扩展域（limits / pricing / request / transport）→ 网关执行策略（纯函数）。
+pub mod provider_policy;
+// P4 · 供应商 `request.*` 出站整形策略（searches / codexAsSent / promptAsWritten / nativeCompaction / imageFilesOff / unredacted）。
+pub mod provider_request;
 // C3 · 路由观测看板聚合：由账本复算成功率 / failover 占比 / TTFB 分位。
 pub mod observability;
 // C2 · 路由决策台账接线：把候选快照落进环形 route_decisions.jsonl。
@@ -65,12 +69,18 @@ pub mod remote_readonly;
 // C5 · 网关健壮性策略面：413 判定 / 超时拆分 / keepalive / 错误信封脱敏。
 /// Qoder 的 OpenAI / Anthropic 兼容网关（**平行第三套实现**，独立端口 57895）。
 pub mod qoder;
+/// 隐私遮罩 / 脱敏：Magpie `internal/redact` 移植 + `mw-privacy-mask` 中间件 + HTTP 兜底层。
+pub mod privacy_mask;
 /// 三平台网关对共享风控准入与持久化状态的接线。
 pub mod risk_controls;
 pub mod rng;
 pub mod robustness;
 pub mod routes;
 pub mod session_headers;
+/// 连接层 socket 写字字节计数：自建 accept loop 的 CountingIO + task_local 归因槽（R8）。
+pub mod socket_stats;
+/// 统一入口四类来源的横切管线与 Upstream / Provider driver（GATEWAY-ALL-SOURCES §5/§6）。
+pub mod sources;
 pub mod state;
 pub mod sticky;
 #[cfg(test)]
@@ -157,6 +167,8 @@ where
 /// 鉴权在各自 handler 内完成（Key 绑定 region）；健康检查免鉴权。
 pub fn router(state: GatewayState) -> axum::Router {
     use axum::routing::{get, post};
+    // 内置隐私遮罩插件默认启用：网关启动即把 `mw-privacy-mask` 装入中间件链（幂等）。
+    crate::privacy_mask::ensure_installed();
     // ⚠️ 禁用 axum 默认的 2MB 裸 413（它在 handler 前直接拒绝为空体，客户端拿不到
     // 可读原因与下一步）。改由 `body_limit_envelope` 中间件受控有界读取，超限返回
     // 项目统一 JSON 信封（`payload_too_large` + 可读文案 + next step）。上限仍取自
@@ -183,6 +195,10 @@ pub fn router(state: GatewayState) -> axum::Router {
             "/biz/*path",
             get(routes::biz::handler).post(routes::biz::handler),
         )
+        // 隐私遮罩兜底层：只对开启 maskOn 的 JSON 请求 / 非流式响应生效，未命中字节不变。
+        .layer(axum::middleware::from_fn(
+            crate::privacy_mask::http_privacy_guard,
+        ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             body_limit_envelope,
@@ -360,11 +376,10 @@ pub async fn spawn_listener_with_state(state: GatewayState) -> anyhow::Result<Ga
 
     let (tx, rx) = oneshot::channel::<()>();
     let join = tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-            })
-            .await;
+        crate::socket_stats::serve_router(listener, app, async move {
+            let _ = rx.await;
+        })
+        .await;
     });
 
     Ok(GatewayHandle {

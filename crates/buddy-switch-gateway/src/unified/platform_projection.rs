@@ -16,7 +16,6 @@
 
 use std::collections::HashMap;
 
-use buddy_switch_core::modules::gateway_namespace;
 use serde_json::{json, Value};
 
 use super::routes;
@@ -122,7 +121,7 @@ pub async fn enrich_platform_projection(value: &mut Value) {
     // `models_preview` 只含已启用且可用的命名空间；§13.2 平台绑定允许选择尚未启用的
     // 平台（apply 时自动启用命名空间）。对已有账号但尚未出现在预览里的平台补拉一次，
     // 避免前端因 models 为空把可绑定平台误禁用。
-    let missing: Vec<&'static gateway_namespace::NamespaceSpec> = value
+    let missing: Vec<buddy_switch_core::modules::gateway_sources::SourceSpec> = value
         .get("platformProviders")
         .and_then(Value::as_array)
         .map(|providers| {
@@ -142,7 +141,7 @@ pub async fn enrich_platform_projection(value: &mut Value) {
                     provider
                         .get("id")
                         .and_then(Value::as_str)
-                        .and_then(gateway_namespace::parse)
+                        .and_then(buddy_switch_core::modules::gateway_sources::resolve)
                 })
                 .collect()
         })

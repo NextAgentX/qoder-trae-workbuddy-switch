@@ -4631,6 +4631,7 @@ mod tests {
     /// 反向对照：让 `pick_account_sticky` 直接转调 `pick_account` ⇒ 首条断言变 `sticky`，
     /// 又回到 issue 报的「粘性绕过权重、临期额度放到过期」。
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn sticky_pick_yields_to_a_significantly_more_urgent_account() {
         let build = || {
             let mut config = PoolConfig::default();
@@ -4687,6 +4688,7 @@ mod tests {
     /// 账号删除后池条目仍在，选中它取不到凭据；调用方把它记入 `skipped` 后重选，
     /// 因此需要保证累积 `tried` 能穷尽候选，而不是反复返回同一个。
     #[test]
+    #[allow(clippy::while_let_loop)]
     fn pick_account_skips_each_tried_uid_until_exhausted() {
         let mut pool = Pool::new(PoolConfig::default());
         for uid in ["a", "b", "c"] {

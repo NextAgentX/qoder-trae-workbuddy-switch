@@ -63,6 +63,7 @@ impl UnifiedGatewayState {
         keys: UnifiedApiKeyStore,
         key_usage: crate::key_usage::KeyUsageStore,
     ) -> Self {
+        crate::sources::routing::sync_custom_strategies(&config.custom_routings);
         Self {
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
             config: Arc::new(RwLock::new(config)),
@@ -81,7 +82,34 @@ impl UnifiedGatewayState {
 
     /// 写回配置（管理面保存后调用；**不**重启监听 —— 端口/上限的生效边界由调用方说明）。
     pub async fn set_config(&self, config: UnifiedGatewayConfig) {
+        crate::sources::routing::sync_custom_strategies(&config.custom_routings);
         *self.config.write().await = config;
+    }
+
+    /// 注册 / 覆盖一条自定义策略：纯变更 → 整份配置校验 → 落盘 → `set_config` 同步注册表。
+    ///
+    /// 校验 / 纯变更口径在 [`UnifiedGatewayConfig::insert_custom_routing`]；本方法只做
+    /// 读快照、落盘、写回的薄包装。
+    pub async fn register_custom_strategy(&self, name: &str, base: &str) -> Result<(), String> {
+        let mut config = self.config_snapshot().await;
+        config.insert_custom_routing(name, base)?;
+        config.validate()?;
+        config.save()?;
+        self.set_config(config).await;
+        Ok(())
+    }
+
+    /// 删除一条自定义策略：引用检查 → 整份配置校验 → 落盘 → `set_config` 同步注册表。
+    ///
+    /// 内置 / 保留名 / 不存在 → `routing_strategy_not_found`；被 `upstream_routing` 引用
+    /// → `routing_strategy_in_use`（口径见 [`UnifiedGatewayConfig::remove_custom_routing`]）。
+    pub async fn remove_custom_strategy(&self, name: &str) -> Result<(), String> {
+        let mut config = self.config_snapshot().await;
+        config.remove_custom_routing(name)?;
+        config.validate()?;
+        config.save()?;
+        self.set_config(config).await;
+        Ok(())
     }
 
     /// C4：按 `unified:{id}` 作用域判定预算 / 并发水位（不改水位）。

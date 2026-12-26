@@ -24,7 +24,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -58,6 +58,120 @@ pub(crate) fn request_failure_detail(
     detail
 }
 
+/// 跨 chunk 的 SSE 事件计数缓冲解析器（按 **SSE 事件边界**计数，对齐 WHATWG 事件流）。
+///
+/// - 事件由**空行**（LF / CRLF）结束；一个事件可包含多行 `data:`，合并视为 **1 个事件**；
+/// - 只有至少含一行 `data:` 的事件才计数；纯 `event` / `id` / `retry` 事件不计数；
+/// - 注释行（`:` 开头，含 `: heartbeat` / keep-alive）忽略，且不结束当前事件；
+/// - 兼容 LF / CRLF；一行被 TCP 拆到多个 chunk 时先拼回完整行再解析；
+/// - 流结束 / 中断时 flush 未以空行收尾的尾事件（有 data 才 +1），`finish()` 幂等。
+#[derive(Default)]
+pub(crate) struct SseEventCounter {
+    buffer: String,
+    /// 当前尚未结束的事件是否已出现过 `data:` 字段。
+    has_data: bool,
+    events: u64,
+}
+
+impl SseEventCounter {
+    /// 喂入一个 chunk（可在任意字节边界切开；非 UTF-8 字节按 lossy 替换，不影响行解析）。
+    pub(crate) fn push(&mut self, chunk: &[u8]) {
+        self.buffer.push_str(&String::from_utf8_lossy(chunk));
+        while let Some(line_end) = self.buffer.find('\n') {
+            let line: String = self.buffer.drain(..=line_end).collect();
+            self.consume_line(line);
+        }
+    }
+
+    /// 解析一条完整行（已去掉行尾换行；LF / CRLF 的 `\r` 在此剥离）。
+    fn consume_line(&mut self, raw: String) {
+        let without_nl = raw.strip_suffix('\n').unwrap_or(&raw);
+        let line = without_nl.strip_suffix('\r').unwrap_or(without_nl);
+        // SSE 规范：行首恰好一个空格 / 制表符去掉（续行 / 前导空白）。
+        let line = line.strip_prefix(' ').or_else(|| line.strip_prefix('\t')).unwrap_or(line);
+        // 空行：结束当前事件；有 data 才计数。
+        if line.is_empty() {
+            if self.has_data {
+                self.events = self.events.saturating_add(1);
+            }
+            self.has_data = false;
+            return;
+        }
+        // 注释行（`: ...`，允许前导空白）：忽略，不结束事件。
+        if line.starts_with(':') {
+            return;
+        }
+        // 字段名 = 第一个 ':' 之前的部分；无冒号时整行即字段名。仅关心 `data` 字段。
+        let field = line.split(':').next().unwrap_or(line);
+        if field == "data" {
+            self.has_data = true;
+        }
+    }
+
+    /// 流结束：flush 未以空行收尾的尾事件（有 data 才 +1），返回累计事件条数。
+    /// 复位标志保证重复调用幂等（不会把同一残事件计两次）。
+    ///
+    /// 尾事件有两种形态：最后一条已喂入但尚未遇到换行的残行（留在 `buffer`），或最后一个
+    /// 已解析事件尚未被空行闭合（`has_data` 仍为 true）。两者任一携带 data 才计 1。
+    pub(crate) fn finish(&mut self) -> u64 {
+        let tail = std::mem::take(&mut self.buffer);
+        let tail_has_data = !tail.is_empty() && line_declares_data(&tail);
+        if self.has_data || tail_has_data {
+            self.events = self.events.saturating_add(1);
+        }
+        self.has_data = false;
+        self.events
+    }
+}
+
+/// 判断一条原始（未去换行）SSE 行是否声明了 `data` 字段（供 `finish` 检查残行）。
+fn line_declares_data(raw: &str) -> bool {
+    let line = raw
+        .strip_suffix('\n')
+        .map(|v| v.strip_suffix('\r').unwrap_or(v))
+        .unwrap_or(raw);
+    let line = line.strip_prefix(' ').or_else(|| line.strip_prefix('\t')).unwrap_or(line);
+    let field = line.split(':').next().unwrap_or(line);
+    field == "data"
+}
+
+/// 流式响应逐 chunk 的累计统计（响应字节 / SSE 事件 / chunk 数），跨流包装层与日志 sink 共享。
+///
+/// 流包装器在每个 chunk 上 [`SharedStreamStats::push_chunk`]；日志 sink 在流结束（含中途失败 /
+/// 被丢弃）时 [`SharedStreamStats::snapshot`] 取值回填。
+#[derive(Default)]
+pub(crate) struct SharedStreamStats {
+    response_bytes: AtomicU64,
+    stream_chunks: AtomicU64,
+    counter: Mutex<SseEventCounter>,
+}
+
+impl SharedStreamStats {
+    /// 喂入一个响应 chunk：累计字节数、chunk 数，并把内容送进 SSE 行缓冲解析器。
+    pub(crate) fn push_chunk(&self, chunk: &[u8]) {
+        self.response_bytes
+            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        self.stream_chunks.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut counter) = self.counter.lock() {
+            counter.push(chunk);
+        }
+    }
+
+    /// 流结束（含失败 / 丢弃）：flush 尾部残行，返回 `(response_bytes, sse_events, stream_chunks)`。
+    pub(crate) fn snapshot(&self) -> (u64, u64, u64) {
+        let events = self
+            .counter
+            .lock()
+            .map(|mut counter| counter.finish())
+            .unwrap_or(0);
+        (
+            self.response_bytes.load(Ordering::Relaxed),
+            events,
+            self.stream_chunks.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// 一次请求的元数据（不含 prompt/response 正文）。
 #[derive(Debug, Clone)]
 pub struct RequestMeta {
@@ -79,6 +193,10 @@ pub struct RequestMeta {
     /// 与产品线自己的 Key id 混在同一个字段。没有这个标签，产品线的「按密钥看用量」
     /// 会把网关的 Key 当成一把「已删除的本地 Key」（显示成短 id），用户永远对不上。
     pub key_scope: Option<&'static str>,
+    /// ★ 统一入口来源观测字段：来源命名空间 / 来源类型（platform/external/upstream/provider）。
+    /// 老日志条目没有这两个键，前端按缺省兼容。
+    pub namespace: Option<String>,
+    pub source_kind: Option<&'static str>,
     pub model: String,
     pub status: u16,
     /// **上游首字节延迟**（请求进入 → 上游响应头到达）。
@@ -142,12 +260,30 @@ pub struct RequestMeta {
     /// 与路由决策台账（`route_decisions.jsonl`）按 `traceId` 对齐用：台账记的是选号
     /// 归因（为什么是这个号 / 排除了谁），日志行按这个键把决策附回来。
     pub trace_id: Option<String>,
+    /// 请求体字节数（未读到 / 失败路径记 0；老条目缺键按 0 兼容）。
+    pub request_bytes: u64,
+    /// 响应体字节数（流式累计；未读到 / 失败路径记 0）。
+    pub response_bytes: u64,
+    /// SSE 事件条数（`data:` 帧计数；非流式记 0）。
+    pub sse_events: u64,
+    /// 流式分块数（收到的 chunk 条数；非流式记 0）。
+    pub stream_chunks: u64,
+    /// ★ 连接层**实际写入 socket 成功**的 wire bytes（响应头 + body 帧；R8）。
+    ///
+    /// 与 [`Self::response_bytes`]（body yield 口径）不同：这个数来自连接层 `AsyncWrite`
+    /// 返回成功后的计数。`None` = 无连接上下文（`oneshot` 测试 / 不经自建监听入口的直接调用），
+    /// 老条目缺键按兼容处理。
+    pub socket_write_bytes: Option<u64>,
+    /// ★ [`Self::socket_write_bytes`] 的归因边界：
+    /// `"response"` = HTTP/1 按响应归因；`"connection"` = HTTP/2 按连接归因。
+    /// `None` = 无连接上下文。
+    pub socket_write_scope: Option<&'static str>,
 }
 
 impl RequestMeta {
     /// 序列化为日志条目。
     pub fn to_value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "ts": core_config::now_ms(),
             "endpoint": self.endpoint,
             "method": self.method,
@@ -170,6 +306,8 @@ impl RequestMeta {
             "keyId": self.key_id,
             // ★ 归属台账（`null` = 老条目 / 无 Key）。与 `keyId` **同生同空**。
             "keyScope": self.key_scope,
+            "namespace": self.namespace,
+            "sourceKind": self.source_kind,
             // 发流前 / 流中失败摘要（`null` = 正常结束 / 老条目）。
             //   与 `keyId` 同一纪律：**键固定存在、无值写 `null`**。
             "error": self.error,
@@ -179,7 +317,20 @@ impl RequestMeta {
             "selectionReason": self.selection_reason,
             // ★ 调用方 trace id（`null` = 无头部 / 老条目）；与决策台账按 traceId 对齐。
             "traceId": self.trace_id,
-        })
+            // ★ 字节级统计（老条目缺键按 0 兼容）。
+            "requestBytes": self.request_bytes,
+            "responseBytes": self.response_bytes,
+            "sseEvents": self.sse_events,
+            "streamChunks": self.stream_chunks,
+        });
+        // ★ R8 连接层 socket 写字字节：仅在有连接上下文时落键；老口径 responseBytes 不变。
+        if let Some(bytes) = self.socket_write_bytes {
+            value["socketWriteBytes"] = json!(bytes);
+        }
+        if let Some(scope) = self.socket_write_scope {
+            value["socketWriteScope"] = json!(scope);
+        }
+        value
     }
 }
 
@@ -209,6 +360,8 @@ pub struct StreamingLogSink {
     /// 必须在 `finish` 里读：`UsageTap` 在**上报之前**已把失败写进这个槽，
     /// 所以「流中途断流」的日志能写真实状态码，而不是硬编码的 200。
     failure: Option<Arc<crate::failover::StreamFailure>>,
+    /// 流式逐 chunk 累计统计（响应字节 / SSE 事件 / chunk 数）；`None` = 旧路由未接入。
+    stats: Option<Arc<SharedStreamStats>>,
 }
 
 impl StreamingLogSink {
@@ -220,6 +373,7 @@ impl StreamingLogSink {
             template,
             started,
             failure: None,
+            stats: None,
         }
     }
 
@@ -227,6 +381,12 @@ impl StreamingLogSink {
     /// 并附错误摘要，而不是把这次请求记成「200 成功」。
     pub fn with_failure(mut self, failure: Option<Arc<crate::failover::StreamFailure>>) -> Self {
         self.failure = failure;
+        self
+    }
+
+    /// 接入流式逐 chunk 统计累计器；流结束时据此回填响应字节 / SSE 事件 / chunk 数。
+    pub(crate) fn with_stats(mut self, stats: Option<Arc<SharedStreamStats>>) -> Self {
+        self.stats = stats;
         self
     }
 }
@@ -253,6 +413,19 @@ impl UsageSink for StreamingLogSink {
             Some(failure) => (failure.status, Some(failure.detail.clone())),
             None => (self.template.status, None),
         };
+        // ★ 流式逐 chunk 统计：流结束（含中途失败 / 被丢弃）时回填已累计的字节 / 事件 / 分块。
+        let (response_bytes, sse_events, stream_chunks) = self
+            .stats
+            .as_ref()
+            .map(|stats| {
+                let (response_bytes, sse_events, stream_chunks) = stats.snapshot();
+                (response_bytes, sse_events, stream_chunks)
+            })
+            .unwrap_or((
+                self.template.response_bytes,
+                self.template.sse_events,
+                self.template.stream_chunks,
+            ));
         self.log.record(
             RequestMeta {
                 prompt_tokens,
@@ -264,6 +437,9 @@ impl UsageSink for StreamingLogSink {
                 // ★ 只补总耗时；`latency_ms` 保留 `template` 里的 TTFB —— 覆盖它正是
                 //   2026-10-15 那次「日志数字放大 10~100 倍」的事故来源。
                 total_ms: self.started.elapsed().as_millis() as i64,
+                response_bytes,
+                sse_events,
+                stream_chunks,
                 ..self.template.clone()
             }
             .to_value(),
@@ -344,6 +520,8 @@ impl RequestLog {
     pub fn record(&self, entry: Value) {
         /* 先写流水、再入环形缓冲：流水是统计事实源，早一步落盘就早一步
         可被 `token_daily` 读到；两者之间没有锁嵌套（`usage_dir` 与 `entries` 独立）。 */
+        // P5 Observer 插件 / TTFT 时延账本：所有日志落盘入口统一广播（best-effort）。
+        let _ = crate::observability::emit_from_log_entry(&entry);
         self.append_usage(&entry);
         {
             let mut entries = self.entries.lock().unwrap();
@@ -521,6 +699,8 @@ mod tests {
             account_uid: "uid-b".to_string(),
             key_id: None,
             key_scope: None,
+            namespace: None,
+            source_kind: None,
             model: "hy4".to_string(),
             status: 200,
             latency_ms: 12,
@@ -537,6 +717,12 @@ mod tests {
             // ★ 选号原因（诊断开启时才会被填）。
             selection_reason: None,
             trace_id: None,
+            request_bytes: 0,
+            response_bytes: 0,
+            sse_events: 0,
+            stream_chunks: 0,
+            socket_write_bytes: None,
+            socket_write_scope: None,
         };
 
         let value = meta.to_value();
@@ -547,6 +733,122 @@ mod tests {
         );
         assert_eq!(value["latencyMs"], 12, "latencyMs = 首字节延迟（TTFB）");
         assert_eq!(value["totalMs"], 3456, "totalMs = 总耗时");
+    }
+
+    /// §5.5：`namespace` / `sourceKind` 观测字段原样序列化；未设置时为 null（老条目缺键由前端兼容）。
+    #[test]
+    fn request_meta_serializes_namespace_and_source_kind_observability_fields() {
+        let mut template = streaming_template();
+        let value = template.to_value();
+        assert!(value["namespace"].is_null());
+        assert!(value["sourceKind"].is_null());
+        template.namespace = Some("my-provider".to_string());
+        template.source_kind = Some("provider");
+        let value = template.to_value();
+        assert_eq!(value["namespace"], "my-provider");
+        assert_eq!(value["sourceKind"], "provider");
+    }
+
+    /// §A：字节级统计（请求 / 响应字节、SSE 事件数、流式分块数）以 camelCase 落日志；
+    /// 默认模板缺省为 0（老条目兼容）。
+    #[test]
+    fn request_meta_serializes_byte_stats() {
+        let mut template = streaming_template();
+        let value = template.to_value();
+        assert_eq!(value["requestBytes"], 0);
+        assert_eq!(value["responseBytes"], 0);
+        assert_eq!(value["sseEvents"], 0);
+        assert_eq!(value["streamChunks"], 0);
+
+        template.request_bytes = 1024;
+        template.response_bytes = 2048;
+        template.sse_events = 6;
+        template.stream_chunks = 11;
+        let value = template.to_value();
+        assert_eq!(value["requestBytes"], 1024);
+        assert_eq!(value["responseBytes"], 2048);
+        assert_eq!(value["sseEvents"], 6);
+        assert_eq!(value["streamChunks"], 11);
+    }
+
+    #[test]
+    fn sse_counter_counts_by_event_boundary_across_chunks() {
+        // ① 两个完整事件拆到多个 chunk（含被切开的换行）：各计 1 次。
+        let mut counter = SseEventCounter::default();
+        for chunk in [
+            "data: {\"a\":1}",
+            "\n",
+            "\n",
+            "data: {\"b\":2}",
+            "\n\n",
+        ] {
+            counter.push(chunk.as_bytes());
+        }
+        assert_eq!(counter.finish(), 2, "空行边界结束的两个事件各计 1");
+
+        // ② 同一事件内多行 `data:` 合并为 1 个事件。
+        let mut counter = SseEventCounter::default();
+        counter.push(b"data: line-1\ndata: line-2\n\n");
+        assert_eq!(counter.finish(), 1, "多行 data 属于同一事件");
+
+        // ③ 纯 event/id/retry 无 data：不计数。
+        let mut counter = SseEventCounter::default();
+        counter.push(b"event: foo\nid: 42\nretry: 100\n\n");
+        assert_eq!(counter.finish(), 0, "不含 data 的事件不得计数");
+
+        // ④ 注释 / 心跳行忽略，且不结束当前事件。
+        let mut counter = SseEventCounter::default();
+        counter.push(b": heartbeat\n: keepalive\n\n");
+        assert_eq!(counter.finish(), 0, "纯注释事件不计");
+
+        // ⑤ 注释夹在事件之间：注释不打断事件分组。
+        let mut counter = SseEventCounter::default();
+        counter.push(b"data: first\n\n: note\ndata: second\n\n");
+        assert_eq!(counter.finish(), 2);
+
+        // ⑥ CRLF 换行兼容，且 `\r\n` 被切到两个 chunk 之间。
+        let mut counter = SseEventCounter::default();
+        counter.push(b"data: {\"a\":1}\r");
+        counter.push(b"\n");
+        assert_eq!(counter.finish(), 1);
+
+        // ⑦ 尾部未以空行结束的事件：finish flush 时计数。
+        let mut counter = SseEventCounter::default();
+        counter.push(b"data: {\"a\":1}\n\ndata: [DONE]");
+        assert_eq!(counter.finish(), 2, "尾部残事件不得被丢掉");
+
+        // ⑧ 行内出现的 `data:` 子串只是字段值，不额外计数。
+        let mut counter = SseEventCounter::default();
+        counter.push(b"data: {\"note\":\"data: nested\"}\n\n");
+        assert_eq!(counter.finish(), 1);
+
+        // ⑨ finish 幂等：重复调用不把残事件计两次。
+        let mut counter = SseEventCounter::default();
+        counter.push(b"data: x\n\ndata: y");
+        assert_eq!(counter.finish(), 2);
+        assert_eq!(counter.finish(), 2, "二次 finish 不得重复计数");
+    }
+
+    /// 流中途失败 / 被丢弃时回填：只喂了部分 chunk，已累计的字节 / 事件 / 分块不得丢。
+    #[test]
+    fn shared_stream_stats_snapshot_keeps_accumulated_values_on_partial_stream() {
+        let stats = SharedStreamStats::default();
+        let first = b"data: {\"a\":1}\n";
+        let second = b"data: {\"b\":2}"; // 尾部未换行、也未空行收尾（流被中断）
+        stats.push_chunk(first);
+        stats.push_chunk(second);
+        let (response_bytes, sse_events, stream_chunks) = stats.snapshot();
+        assert_eq!(stream_chunks, 2);
+        assert_eq!(response_bytes, first.len() as u64 + second.len() as u64);
+        // 两行 data 之间没有空行，按事件边界属于同一未收尾事件，flush 计 1。
+        assert_eq!(sse_events, 1, "失败回填：尾部残事件按边界 flush 计数");
+    }
+
+    /// 空流（上游错误 / 无 chunk）快照必须全 0，不产生脏数据。
+    #[test]
+    fn shared_stream_stats_empty_snapshot_is_zero() {
+        let stats = SharedStreamStats::default();
+        assert_eq!(stats.snapshot(), (0, 0, 0));
     }
 
     /// 日志条目的**键集合钉死** —— 防止字段被悄悄增删（前端按名读，`token_daily` 也读）。
@@ -581,6 +883,9 @@ mod tests {
                 // ★ issue #76：调用方 Key id 与**归属台账**（`null` = 无 Key / 老条目）。
                 "keyId",
                 "keyScope",
+                // §5.5：统一逐请求日志的来源观测字段（namespace / sourceKind）。
+                "namespace",
+                "sourceKind",
                 // ★ issue #129：流中途失败摘要。
                 "error",
                 // ★ 换号链（空数组 = 零换号）与选号原因（`null` = 未开诊断）。
@@ -589,6 +894,10 @@ mod tests {
                 "selectionReason",
                 // ★ 调用方 trace id（与决策台账按 traceId 对齐）。
                 "traceId",
+                "requestBytes",
+                "responseBytes",
+                "sseEvents",
+                "streamChunks",
             ]),
             "键集合变了就要同步前端 GatewayLogEntry 与 token_daily 的读法"
         );
@@ -646,6 +955,8 @@ mod tests {
             account_uid: "uid-1".to_string(),
             key_id: None,
             key_scope: None,
+            namespace: None,
+            source_kind: None,
             model: "hy4".to_string(),
             status: 200,
             latency_ms: 37,
@@ -662,6 +973,12 @@ mod tests {
             // ★ 选号原因（诊断开启时才会被填）。
             selection_reason: None,
             trace_id: None,
+            request_bytes: 0,
+            response_bytes: 0,
+            sse_events: 0,
+            stream_chunks: 0,
+            socket_write_bytes: None,
+            socket_write_scope: None,
         }
     }
 

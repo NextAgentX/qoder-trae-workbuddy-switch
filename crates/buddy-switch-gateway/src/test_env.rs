@@ -84,6 +84,51 @@ impl Drop for EnvVarGuard {
     }
 }
 
+/// 同时隔离 `BUDDY_SWITCH_HOME` 与若干额外 env 键（与 HomeEnvGuard / EnvVarGuard 共用同一把锁，
+/// 因此**不能**与它们嵌套持有——同一用例内需要 home + 额外 env 时用本守卫一次设齐）。
+/// drop 时按逆序还原全部 env 并清理临时 home 目录。
+#[cfg(test)]
+pub(crate) struct IsolatedEnvGuard {
+    _lock: MutexGuard<'static, ()>,
+    previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    pub(crate) home: std::path::PathBuf,
+}
+
+#[cfg(test)]
+impl IsolatedEnvGuard {
+    pub(crate) fn set(home: std::path::PathBuf, vars: &[(&'static str, String)]) -> Self {
+        let lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::fs::create_dir_all(&home).ok();
+        let mut previous = Vec::with_capacity(vars.len() + 1);
+        previous.push(("BUDDY_SWITCH_HOME", std::env::var_os("BUDDY_SWITCH_HOME")));
+        std::env::set_var("BUDDY_SWITCH_HOME", &home);
+        for (key, value) in vars {
+            previous.push((*key, std::env::var_os(key)));
+            std::env::set_var(key, value);
+        }
+        Self {
+            _lock: lock,
+            previous,
+            home,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for IsolatedEnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.previous.drain(..).rev() {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
 /// 测试专用：拼接某目录下所有 `.rs` 文件（按文件名排序），模拟 B2 目录化拆分后的源码集合。
 ///
 /// 背景：`src-tauri/src/commands.rs` 与 `crates/buddy-switch-server/src/api.rs` 已被

@@ -76,6 +76,7 @@ fn chat_request(key: &str, model: &str) -> Request<Body> {
 ///   （状态码变 401、`type` 变 `no_credential`）；
 /// - 把 `ModelGatePaused` 的 `status()` 改回 401 ⇒ 本用例红。
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn paused_model_gate_returns_503_with_retry_after_instead_of_401() {
     let _guard = guard();
     let home = isolated_home("pause");
@@ -186,6 +187,7 @@ async fn paused_model_gate_returns_503_with_retry_after_instead_of_401() {
 ///
 /// 变异验证：把 `relay()` 外层那句 `release_probe` 删掉 ⇒ 本条红。
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn abandoned_probe_is_returned_when_the_request_has_no_model_verdict() {
     let _guard = guard();
     let home = isolated_home("probe-release");
@@ -256,6 +258,7 @@ async fn abandoned_probe_is_returned_when_the_request_has_no_model_verdict() {
 ///   恰好都等于 1），但「A 模型冷却、请求 B 模型」会误报 503 —— 那条由
 ///   `pool::pick::tests::model_cooling_until_ignores_other_models` 钉住。
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn single_account_model_cooldown_returns_503_instead_of_401() {
     use buddy_switch_gateway::pool::{RealmTag, UpstreamEvent};
 

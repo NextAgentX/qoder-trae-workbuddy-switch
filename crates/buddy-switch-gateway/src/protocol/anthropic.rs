@@ -110,7 +110,7 @@ fn text_tokens(text: &str) -> u64 {
             narrow += 1;
         }
     }
-    wide + (narrow + 2) / 3
+    wide + narrow.div_ceil(3)
 }
 
 /// 单个 content block 的 token 估算。

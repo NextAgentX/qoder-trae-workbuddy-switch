@@ -509,6 +509,7 @@ pub const ENTERPRISE_CONSOLE_UNAVAILABLE_CODE: i64 = 4245;
 ///    `probe_state_of_trae` 穷尽 match，以及本文件 `client_error_of_kind` / `as_str` /
 ///    `cooldown_of` 补臂；在那之前保持独立类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::doc_lazy_continuation)]
 pub enum EnterpriseConsoleFallback {
     /// 企业 console 不可聊 → 回退到 consumer 变体池。
     ConsumerFallback,

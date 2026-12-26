@@ -566,7 +566,7 @@ impl QoderPool {
         for entry in self.entries.values().filter(|entry| {
             !tried.contains(&entry.uid)
                 && !excluded.contains(&entry.uid)
-                && allowed.map_or(true, |only| only.contains(&entry.uid))
+                && allowed.is_none_or(|only| only.contains(&entry.uid))
                 && !entry.needs_intervention()
                 && entry.cooldown_until <= now
         }) {

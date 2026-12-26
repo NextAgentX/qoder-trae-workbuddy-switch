@@ -94,6 +94,7 @@ impl FallbackLoop {
     }
 
     /// 一共几跳（含主模型）。
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.plan.len()
     }

@@ -18,6 +18,7 @@
 //! 审计（`invoke / timeout / crash / deny`）在流结束（或中断）时批量落盘，见 [`audit`]。
 
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -26,6 +27,21 @@ use serde_json::{json, Value};
 
 use super::audit::persist_host_audit;
 use super::{EventCtx, Hook, MiddlewareAuditRecord, MiddlewareChain, MiddlewareOutcome};
+
+/// 进程内流 id 分配器（仅用于有状态中间件关联同一条 SSE 流的事件）。
+static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
+
+/// 流被提前 drop（客户端断开）时清理有状态中间件的缓冲。
+struct StreamEndGuard {
+    chain: Arc<MiddlewareChain>,
+    stream_id: u64,
+}
+
+impl Drop for StreamEndGuard {
+    fn drop(&mut self) {
+        let _ = self.chain.finish_stream(self.stream_id);
+    }
+}
 
 /// 一条解析完成的 SSE 帧。
 struct SseFrame {
@@ -122,11 +138,16 @@ where
     }
 
     let protocol = protocol.to_string();
+    let stream_id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed);
     Box::pin(async_stream::stream! {
         let mut buffer = String::new();
         let mut upstream = Box::pin(upstream);
         let mut index: u64 = 0;
         let mut event_audit: Vec<MiddlewareAuditRecord> = Vec::new();
+        let _cleanup = StreamEndGuard {
+            chain: chain.clone(),
+            stream_id,
+        };
 
         while let Some(item) = upstream.next().await {
             match item {
@@ -141,6 +162,7 @@ where
                         let parsed: Option<Value> = serde_json::from_str(&frame.data).ok();
                         let event_value = parsed.clone().unwrap_or(Value::Null);
                         let mut ctx = EventCtx {
+                            stream_id,
                             protocol: protocol.clone(),
                             index,
                             event: event_value,
@@ -148,7 +170,11 @@ where
                         index += 1;
 
                         let result = chain.run_event(&mut ctx).await;
-                        event_audit.extend(result.audit);
+                        // 仅记录有实际动作的事件（改写 / 拒绝 / 错误），避免关闭态每帧写审计。
+                        event_audit.extend(result.audit.into_iter().filter(|record| {
+                            !matches!(record.status, super::MiddlewareAuditStatus::Continue)
+                                || !record.fields.is_empty()
+                        }));
 
                         match result.outcome {
                             MiddlewareOutcome::Reject { code, message } => {
@@ -161,7 +187,7 @@ where
                                     }
                                 });
                                 let error_frame =
-                                    format!("event: error\ndata: {}\n\n", payload.to_string());
+                                    format!("event: error\ndata: {}\n\n", payload);
                                 persist_host_audit(&event_audit);
                                 yield Ok(Bytes::from(error_frame));
                                 return;
@@ -190,6 +216,11 @@ where
             yield Ok(Bytes::from(buffer.clone()));
             buffer.clear();
         }
+        // 有状态中间件（如占位符回填）的跨事件缓冲尾部：flush 后结束流。
+        let tail = chain.finish_stream(stream_id);
+        if !tail.is_empty() {
+            yield Ok(Bytes::from(tail));
+        }
         persist_host_audit(&event_audit);
     })
 }
@@ -213,6 +244,7 @@ mod tests {
     }
 
     impl TestEventMw {
+        #[allow(clippy::new_ret_no_self)]
         fn new(id: &str, action: Action) -> Arc<dyn Middleware> {
             Arc::new(Self {
                 meta: MiddlewareMeta {

@@ -21,7 +21,6 @@ use sha2::{Digest, Sha256};
 
 use buddy_switch_core::modules::account;
 use buddy_switch_core::modules::config as core_config;
-use buddy_switch_core::modules::pricing::BudgetVerdict;
 use buddy_switch_core::modules::region::Region;
 use buddy_switch_core::modules::upstream::UpstreamChatResult;
 
@@ -306,6 +305,117 @@ pub fn prefix_stream(
     futures_util::stream::iter(head).chain(response.bytes_stream())
 }
 
+/// 把上游字节流包装成「逐 chunk 喂入统计累计器」的透明流：**不改字节**，只观测
+/// 响应字节数 / chunk 数 / SSE `data:` 事件数。
+pub(crate) fn counted_stream<S, E>(
+    stream: S,
+    stats: std::sync::Arc<crate::logging::SharedStreamStats>,
+) -> futures_util::stream::BoxStream<'static, Result<axum::body::Bytes, E>>
+where
+    S: futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Send + 'static,
+    E: std::fmt::Debug,
+{
+    use futures_util::StreamExt;
+    stream
+        .map(move |item| {
+            if let Ok(ref chunk) = item {
+                stats.push_chunk(chunk);
+            }
+            item
+        })
+        .boxed()
+}
+
+/// Ready 响应外层日志的一次性回填守卫。
+///
+/// 跨作用域降级返回的是成型 `axum::Response`（SSE / JSON / 错误体），外层 WB 入口拿不到
+/// 内层统计句柄；这里在响应 body 上挂透明 tap，随 body 耗尽 / 被 Drop 时把已累计的响应字节 /
+/// SSE 事件 / 分块回填进外层日志条目。重复 `finish` 幂等（只写一条）。
+///
+/// 口径：统计的是「已交给 body 流产出（yield）的部分」——每个 chunk 在交出一刻计入，
+/// 客户端断开 / 提前 Drop 时只回填已产出的帧，未拉取的帧不计。handler 层无法感知内核
+/// socket 实际写成功字节，这里不做伪精确（不承诺对端已收齐）。
+pub(crate) struct ReadyLogGuard {
+    log: Arc<crate::logging::RequestLog>,
+    template: crate::logging::RequestMeta,
+    stats: Arc<crate::logging::SharedStreamStats>,
+    done: Arc<std::sync::atomic::AtomicBool>,
+    /// 连接层统计句柄（无连接上下文 = `None`，如 oneshot 测试 / 直接调用）。
+    conn: Option<Arc<crate::socket_stats::ConnectionByteStats>>,
+}
+
+impl ReadyLogGuard {
+    /// 回填外层日志（幂等）：快照统计后覆盖模板里的三项 body 统计，其余字段原样保留。
+    pub(crate) fn finish(&self) {
+        if self
+            .done
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let (response_bytes, sse_events, stream_chunks) = self.stats.snapshot();
+        // R8：有连接上下文时先挂到连接统计上，待连接收尾、socket 字节写完后再回填落盘；
+        // 无连接上下文（oneshot 测试 / 直接调用）保持即时落盘。
+        let meta = crate::logging::RequestMeta {
+            response_bytes,
+            sse_events,
+            stream_chunks,
+            ..self.template.clone()
+        };
+        match &self.conn {
+            Some(conn) => conn.push_pending(crate::socket_stats::PendingEntry {
+                log: self.log.clone(),
+                meta,
+            }),
+            None => self.log.record(meta.to_value()),
+        };
+    }
+}
+
+impl Drop for ReadyLogGuard {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// 给一条成型 Ready 响应挂外层 body 统计 tap，并在流结束 / 被丢弃时回填外层日志。
+///
+/// 返回的新响应字节与顺序与原响应完全一致；tap 只观测、不改写。守卫由被包装的流持有，
+/// body 耗尽或被提前 Drop 时随流一起释放，触发 [`ReadyLogGuard::finish`] 回填。
+/// 统计口径同 [`ReadyLogGuard`]：只计已 yield 给 body 流的部分，不承诺 socket 写成功。
+pub(crate) fn attach_ready_log(
+    response: axum::response::Response,
+    log: Arc<crate::logging::RequestLog>,
+    template: crate::logging::RequestMeta,
+) -> axum::response::Response {
+    use futures_util::StreamExt;
+    let stats = Arc::new(crate::logging::SharedStreamStats::default());
+    // R8：取当前连接统计句柄；HTTP/1 下注册一个响应槽，供回填时按响应归因 socket 字节。
+    let conn = crate::socket_stats::current_connection();
+    if let Some(conn) = &conn {
+        conn.register_response();
+    }
+    let guard = Arc::new(ReadyLogGuard {
+        log,
+        template,
+        stats: stats.clone(),
+        done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        conn,
+    });
+    let (parts, body) = response.into_parts();
+    // 守卫由闭包持有，随被包装的流一起 Drop（`map` 闭包无方法调用，仅作 keep-alive）。
+    let guard_keep = guard.clone();
+    let tapped = body.into_data_stream().map(move |item| {
+        if let Ok(ref chunk) = item {
+            stats.push_chunk(chunk);
+        }
+        let _ = &guard_keep;
+        item
+    });
+    let new_body = axum::body::Body::from_stream(tapped);
+    axum::response::Response::from_parts(parts, new_body)
+}
+
 /// WorkBuddy CN 流式请求的上游字节 idle 超时环境变量。
 pub const STREAM_IDLE_TIMEOUT_SECS_ENV: &str = "BUDDY_SWITCH_STREAM_IDLE_TIMEOUT_SECS";
 /// 缺省的上游字节 idle 超时（秒）。
@@ -339,7 +449,7 @@ where
 
     let stream = stream
         .map(|item| {
-            item.map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))
+            item.map_err(|error| std::io::Error::other(error.to_string()))
         })
         .boxed();
     if timeout.is_zero() {
@@ -417,7 +527,7 @@ pub fn prefix_with_keepalive(
 ) -> futures_util::stream::BoxStream<'static, Result<axum::body::Bytes, std::io::Error>> {
     use futures_util::StreamExt;
     let mapped = prefix_stream(prefix, response).map(|item| {
-        item.map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))
+        item.map_err(|error| std::io::Error::other(error.to_string()))
     });
     keepalive_ping(mapped, interval)
 }
@@ -492,7 +602,7 @@ pub async fn relay(
         // `check_and_record` 本来就实现了正确口径（同一把锁、超限不记），
         // `KeyActor::check_quota_and_count` 也一直用它 —— 只有这条主路径是手写的两步版。
         if let Some((used, limit, unit, period)) =
-            state.key_usage.check_and_record(&key_id, policy, now)
+            state.key_usage.check_and_record(key_id, policy, now)
         {
             return Err(RelayFailure {
                 error: GatewayError::KeyQuotaExceeded {
@@ -514,33 +624,30 @@ pub async fn relay(
     }
 
     // C4 · 预算 / 并发闸（同样在选号之前；超限不占在途、不发请求）。
-    let budget_key: Option<String> = request
-        .key_policy
-        .as_ref()
-        .map(|_| request.key_id_for_policy().to_string());
+    let mut _budget_permit: Option<crate::key_budget::BudgetPermit> = None;
     if let Some(policy) = request.key_policy.as_ref() {
         let key_id = request.key_id_for_policy();
         let budget_policy = policy.budget_policy();
-        if let BudgetVerdict::Exceeded(reason) = state.budget_check(key_id, &budget_policy) {
-            return Err(RelayFailure {
-                error: GatewayError::KeyBudgetExceeded { reason },
-                account: String::new(),
-                uid: String::new(),
-                upstream_message: String::new(),
-                sanitized: false,
-                event: None,
-                fallback: None,
-            });
-        }
-        state.budget_acquire(key_id);
+        // 原子「判定 + 占槽」：避免 check 与 acquire 之间的竞态；permit drop 自动归还。
+        _budget_permit = match state.budget_try_acquire_scoped("", key_id, &budget_policy) {
+            Ok(permit) => Some(permit),
+            Err(reason) => {
+                return Err(RelayFailure {
+                    error: GatewayError::KeyBudgetExceeded { reason },
+                    account: String::new(),
+                    uid: String::new(),
+                    upstream_message: String::new(),
+                    sanitized: false,
+                    event: None,
+                    fallback: None,
+                });
+            }
+        };
     }
 
     let probe_tag = next_probe_tag();
     let outcome = relay_hops(state, request, &probe_tag).await;
-    // 在途配平：请求结束（成功或失败）归还并发槽位，与既有在途租约同一边界。
-    if let Some(key_id) = &budget_key {
-        state.budget_release(key_id);
-    }
+    // 在途配平：`_budget_permit` 在函数返回时 drop 自动归还并发槽位。
     // 唯一失败出口 ⇒ 在这里记一次，覆盖全部失败路径（含无可用账号、含 biz）。
     // 上游原文优先于错误码文案：用户排查时「402 余额不足」比「no_credential」有用。
     if let Err(failure) = &outcome {
@@ -1355,9 +1462,9 @@ async fn relay_once(
                     diag_strategy.as_ref(),
                     attempt,
                     preferred_uid.as_deref(),
-                    sticky_reason.as_deref(),
+                    sticky_reason,
                     previous_uid.as_deref(),
-                    previous_reason.as_deref(),
+                    previous_reason,
                     None,
                     "no_eligible_account",
                 );
@@ -1464,16 +1571,15 @@ async fn relay_once(
                     if preferred_uid
                         .as_deref()
                         .is_some_and(|preferred| preferred != uid)
-                        && sticky_reason.as_deref() == Some("usable")
+                        && sticky_reason == Some("usable")
                     {
                         "session_sticky_ignored_by_sequential"
                     } else if previous_uid.as_deref() == Some(uid.as_str()) {
                         "kept_sequential_account"
                     } else if previous_reason
-                        .as_deref()
                         .is_some_and(|reason| reason != "usable")
                     {
-                        previous_reason.as_deref().unwrap_or("previous_unavailable")
+                        previous_reason.unwrap_or("previous_unavailable")
                     } else if previous_uid.is_some() {
                         "selection_changed_while_previous_usable"
                     } else {
@@ -1482,7 +1588,7 @@ async fn relay_once(
                 } else if preferred_uid.as_deref() == Some(uid.as_str()) {
                     "kept_session_account"
                 } else if preferred_uid.is_some() {
-                    let sticky = sticky_reason.as_deref();
+                    let sticky = sticky_reason;
                     if sticky == Some("usable")
                         && matches!(diag_strategy.as_ref(), Some(AccountStrategy::Current))
                     {
@@ -1504,9 +1610,9 @@ async fn relay_once(
                 diag_strategy.as_ref(),
                 attempt,
                 preferred_uid.as_deref(),
-                sticky_reason.as_deref(),
+                sticky_reason,
                 previous_uid.as_deref(),
-                previous_reason.as_deref(),
+                previous_reason,
                 Some(&uid),
                 selection_reason,
             );
@@ -2231,6 +2337,7 @@ async fn acquire_with_wait(
 ///
 /// ★ 展开**只增不删**：`scope_accounts` 里的 uid 即使账号库已删除也保留 ——
 ///   那是用户显式写进去的，删掉会让「改完策略发现少一个号」无从解释。
+#[allow(clippy::empty_line_after_doc_comments)]
 fn allowed_uids_for(policy: &crate::apikey::KeyPolicy, region: Region) -> Option<HashSet<String>> {
     // ★ 安全审计 P1-7：判定与展开由 `apikey::scope_allows` **唯一提供**。
     //   这里只负责「从 WB 账号库取 (uid, 分组)」—— 分组字段是自由文本 `groupName`。
@@ -2257,6 +2364,7 @@ fn allowed_uids_for(policy: &crate::apikey::KeyPolicy, region: Region) -> Option
 ///
 /// 日志级别为 INFO；开关本身不绕过 `BUDDY_SWITCH_LOG_LEVEL`（缺省 Info）。
 /// 诊断契约见 `docs/specs/CACHE-HIT-RATE-PLAN.md`。
+#[allow(clippy::empty_line_after_doc_comments)]
 struct SessionRouteDiag {
     enabled: bool,
     request_id: String,
@@ -2671,6 +2779,7 @@ pub fn realm_of(region: Region) -> RealmTag {
 ///
 /// 账本是「免费/便宜的账号优先」的依据，只在拿到真实 token 数时才写入——
 /// 宁可不写，也不要写 0 成本样本把好账号误标成免费。
+#[allow(clippy::too_many_arguments)]
 pub async fn record_ledger(
     state: &GatewayState,
     uid: &str,
@@ -2947,7 +3056,8 @@ impl crate::protocol::usage_tap::UsageSink for KeyUsageSink {
 /// 各自拼一份就会出现「修了两条、漏了一条」。
 ///
 /// `meta` 的 token / 耗时字段是**占位**，由 sink 在流结束时覆盖。
-pub fn stream_sinks(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stream_sinks(
     state: &GatewayState,
     meta: crate::logging::RequestMeta,
     started: std::time::Instant,
@@ -2958,11 +3068,14 @@ pub fn stream_sinks(
     key: Option<&crate::apikey::KeyActor>,
     // ★ issue #129：流中途失败信号（日志据此写真实状态码而非恒 200）。
     failure: Option<std::sync::Arc<crate::failover::StreamFailure>>,
+    // 流式逐 chunk 累计统计；`None` = 未接入（响应字节 / 事件 / 分块回填 0）。
+    stats: Option<&std::sync::Arc<crate::logging::SharedStreamStats>>,
 ) -> Vec<std::sync::Arc<dyn crate::protocol::usage_tap::UsageSink>> {
     let mut sinks: Vec<std::sync::Arc<dyn crate::protocol::usage_tap::UsageSink>> =
         vec![std::sync::Arc::new(
             crate::logging::StreamingLogSink::new(state.log.clone(), meta, started)
-                .with_failure(failure),
+                .with_failure(failure)
+                .with_stats(stats.cloned()),
         )];
     if let Some(ledger) = pool_usage_sink(state, uid, model) {
         sinks.push(ledger);
@@ -3716,5 +3829,231 @@ mod fault_injection_tests {
             !message.trim().is_empty(),
             "错误信息不能为空（连接重置原因被吞）"
         );
+    }
+
+    /// B：跨作用域 Ready 外层日志必须回填真实的响应字节 / SSE 事件 / 分块，不再恒 0。
+    ///
+    /// tap 只观测不改写：客户端收到的字节必须与原响应逐字节一致；守卫随 body 落盘后
+    /// 只写一条外层日志，三项统计取实际快照。
+    #[tokio::test]
+    async fn attach_ready_log_records_real_body_stats_and_preserves_bytes() {
+        use axum::body::Body;
+        use axum::response::Response;
+        use crate::logging::{RequestLog, RequestMeta};
+        use buddy_switch_core::modules::region::Region;
+
+        const BODY: &str = "data: {\"a\":1}\n\ndata: [DONE]\n\n";
+        let dir = std::env::temp_dir().join(format!(
+            "bs-ready-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = std::sync::Arc::new(RequestLog::new(dir.join("gateway_logs.json"), 50, false));
+
+        let template = RequestMeta {
+            endpoint: "/v1/chat/completions",
+            method: "POST",
+            region: Region::Cn,
+            account: String::new(),
+            account_uid: String::new(),
+            key_id: None,
+            key_scope: None,
+            namespace: None,
+            source_kind: None,
+            model: "demo-model".to_string(),
+            status: 200,
+            latency_ms: 7,
+            total_ms: 7,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cached_tokens: None,
+            credit: 0.0,
+            stream: true,
+            error: None,
+            attempts: Vec::new(),
+            selection_reason: None,
+            trace_id: None,
+            request_bytes: 10,
+            response_bytes: 0,
+            sse_events: 0,
+            stream_chunks: 0,
+            socket_write_bytes: None,
+            socket_write_scope: None,
+        };
+
+        let response =
+            crate::routes::relay::attach_ready_log(Response::new(Body::from(BODY)), log.clone(), template);
+        let body = response.into_body();
+        let collected = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .expect("tap 后的 body 必须可读完");
+        assert_eq!(&collected[..], BODY.as_bytes(), "tap 不得改写或丢失正文字节");
+
+        let entries = log.list();
+        assert_eq!(entries.len(), 1, "守卫只写一条外层日志（幂等，不多不少）");
+        let entry = &entries[0];
+        assert_eq!(entry["responseBytes"], BODY.len() as u64, "响应字节必须真实");
+        assert_eq!(entry["sseEvents"], 2, "两个 data 事件各计 1");
+        assert_eq!(entry["streamChunks"], 1, "单帧 body 记 1 个分块");
+        assert_eq!(entry["requestBytes"], 10, "请求体字节沿用模板，不被 tap 改写");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B：部分消费后提前 Drop（客户端断开）只回填**已产出**的帧，未拉取的帧不计；
+    /// 守卫仍只写一条日志。
+    ///
+    /// 三帧各自独立成 chunk，只 poll 第一帧就丢弃剩余流：`responseBytes` 只含第一帧字节，
+    /// `sseEvents` / `streamChunks` 与已产出部分对齐，后两帧既不计字节也不计事件。
+    #[tokio::test]
+    async fn attach_ready_log_partial_drop_counts_only_yielded_frames() {
+        use axum::body::{Body, Bytes};
+        use axum::response::Response;
+        use crate::logging::{RequestLog, RequestMeta};
+        use buddy_switch_core::modules::region::Region;
+        use futures_util::StreamExt;
+
+        const FRAMES: [&str; 3] = [
+            "data: {\"a\":1}\n\n",
+            "data: {\"b\":2}\n\n",
+            "data: [DONE]\n\n",
+        ];
+        let dir = std::env::temp_dir().join(format!(
+            "bs-ready-log-partial-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = std::sync::Arc::new(RequestLog::new(dir.join("gateway_logs.json"), 50, false));
+
+        let template = RequestMeta {
+            endpoint: "/v1/chat/completions",
+            method: "POST",
+            region: Region::Cn,
+            account: String::new(),
+            account_uid: String::new(),
+            key_id: None,
+            key_scope: None,
+            namespace: None,
+            source_kind: None,
+            model: "demo-model".to_string(),
+            status: 200,
+            latency_ms: 7,
+            total_ms: 7,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cached_tokens: None,
+            credit: 0.0,
+            stream: true,
+            error: None,
+            attempts: Vec::new(),
+            selection_reason: None,
+            trace_id: None,
+            request_bytes: 10,
+            response_bytes: 0,
+            sse_events: 0,
+            stream_chunks: 0,
+            socket_write_bytes: None,
+            socket_write_scope: None,
+        };
+
+        let inner = futures_util::stream::iter(FRAMES.iter().copied().map(
+            |f| Ok::<Bytes, axum::Error>(Bytes::from(f)),
+        ));
+        let response =
+            crate::routes::relay::attach_ready_log(Response::new(Body::from_stream(inner)), log.clone(), template);
+        let mut stream = response.into_body().into_data_stream();
+        let first = stream.next().await.expect("至少一帧");
+        assert!(first.is_ok(), "首帧必须成功产出");
+        // 丢弃剩余流（模拟客户端断开）：未 poll 的后两帧不得计入。
+        drop(stream);
+
+        let entries = log.list();
+        assert_eq!(entries.len(), 1, "提前 Drop 仍只写一条外层日志");
+        let entry = &entries[0];
+        assert_eq!(
+            entry["responseBytes"],
+            FRAMES[0].len() as u64,
+            "响应字节只计已产出的第一帧"
+        );
+        assert_eq!(entry["sseEvents"], 1, "第一帧含一个完整 data 事件");
+        assert_eq!(entry["streamChunks"], 1, "只产出一个分块");
+        assert_eq!(entry["requestBytes"], 10, "请求体字节沿用模板");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B：body 未被 poll 就 Drop（握手阶段断开）：三项 body 统计记 0，仍落一条日志、不丢统计。
+    #[tokio::test]
+    async fn attach_ready_log_drop_without_poll_records_zero_and_one_entry() {
+        use axum::body::Body;
+        use axum::response::Response;
+        use crate::logging::{RequestLog, RequestMeta};
+        use buddy_switch_core::modules::region::Region;
+
+        const BODY: &str = "data: {\"a\":1}\n\ndata: [DONE]\n\n";
+        let dir = std::env::temp_dir().join(format!(
+            "bs-ready-log-zero-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = std::sync::Arc::new(RequestLog::new(dir.join("gateway_logs.json"), 50, false));
+
+        let template = RequestMeta {
+            endpoint: "/v1/chat/completions",
+            method: "POST",
+            region: Region::Cn,
+            account: String::new(),
+            account_uid: String::new(),
+            key_id: None,
+            key_scope: None,
+            namespace: None,
+            source_kind: None,
+            model: "demo-model".to_string(),
+            status: 200,
+            latency_ms: 7,
+            total_ms: 7,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cached_tokens: None,
+            credit: 0.0,
+            stream: true,
+            error: None,
+            attempts: Vec::new(),
+            selection_reason: None,
+            trace_id: None,
+            request_bytes: 10,
+            response_bytes: 0,
+            sse_events: 0,
+            stream_chunks: 0,
+            socket_write_bytes: None,
+            socket_write_scope: None,
+        };
+
+        let response =
+            crate::routes::relay::attach_ready_log(Response::new(Body::from(BODY)), log.clone(), template);
+        // 未 poll 任何帧直接丢弃 body。
+        drop(response.into_body());
+
+        let entries = log.list();
+        assert_eq!(entries.len(), 1, "未消费也必须落一条日志");
+        let entry = &entries[0];
+        assert_eq!(entry["responseBytes"], 0, "未产出任何字节");
+        assert_eq!(entry["sseEvents"], 0, "未产出任何事件");
+        assert_eq!(entry["streamChunks"], 0, "未产出任何分块");
+        assert_eq!(entry["requestBytes"], 10, "请求体字节沿用模板");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

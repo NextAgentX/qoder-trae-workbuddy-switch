@@ -169,7 +169,7 @@ pub async fn biz_for_region(
         // 直接返回，不再做协议转换或聚合。
         // 业务请求（签到 / 积分 / 旅行）没有模型概念，不会产生跨作用域降级 ——
         // 这个分支只为穷尽 match。
-        Ok(RelayOutcome::Ready { response, .. }) => return response,
+        Ok(RelayOutcome::Ready { response, .. }) => response,
         Ok(RelayOutcome::Ok { response, .. }) => {
             // ⑤ **透传响应**（状态码 + 正文），**不做协议转换**。
             let status = response.status();

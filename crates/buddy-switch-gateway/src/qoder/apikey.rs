@@ -156,6 +156,7 @@ impl QoderApiKeyRecord {
             budget_usd_daily: self.budget_usd_daily,
             budget_usd_monthly: self.budget_usd_monthly,
             concurrency: self.concurrency,
+            budget_windows: Vec::new(),
         }
     }
 

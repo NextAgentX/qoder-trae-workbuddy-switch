@@ -187,6 +187,7 @@ impl TraeApiKeyRecord {
             budget_usd_daily: self.budget_usd_daily,
             budget_usd_monthly: self.budget_usd_monthly,
             concurrency: self.concurrency,
+            budget_windows: Vec::new(),
         }
     }
 }
@@ -642,6 +643,7 @@ mod tests {
 
     /// 建一个隔离 home 并返回 `(guard, store)`；store 指向隔离目录下的
     /// `api_gateway_keys.json`。
+    #[allow(clippy::empty_line_after_doc_comments)]
     fn isolated(tag: &str) -> (crate::test_env::HomeEnvGuard, TraeApiKeyStore) {
         let home = std::env::temp_dir().join(format!(
             "trae-apikey-{tag}-{}-{:?}",

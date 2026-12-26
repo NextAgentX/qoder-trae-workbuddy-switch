@@ -16,6 +16,7 @@ use buddy_switch_core::modules::{config, external_credits};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{
@@ -132,6 +133,290 @@ pub async fn models_snapshot(provider: Provider) -> Result<Value, String> {
         .json()
         .await
         .map_err(|_| "上游模型清单格式无效".to_string())
+}
+
+// ─────────────────────────── 外部平台模型目录 ───────────────────────────
+
+/// 外部平台模型目录快照（与 `sources::upstream::ModelsCatalog` 同口径）。
+#[derive(Debug, Clone, Default)]
+pub struct ExternalCatalog {
+    /// 模型 ids；`None` = 拿不到（`unavailable`）。
+    pub ids: Option<Vec<String>>,
+    /// `live`（本次实时拉取）/ `cached`（命中缓存或上次成功值）/ `builtin`（静态表）/ `unavailable`。
+    pub source: &'static str,
+    pub fetched_at: Option<i64>,
+    pub note: Option<String>,
+}
+
+const EXTERNAL_CATALOG_TTL_SUCCESS_MS: i64 = 10 * 60 * 1000;
+const EXTERNAL_CATALOG_TTL_FAILURE_MS: i64 = 60 * 1000;
+
+#[derive(Clone)]
+struct ExternalCatalogEntry {
+    fetched_at: i64,
+    last_success_at: Option<i64>,
+    models: Option<Vec<String>>,
+    failed: bool,
+}
+
+static CATALOG_CACHE: OnceLock<Mutex<HashMap<String, ExternalCatalogEntry>>> = OnceLock::new();
+
+/// 某外部平台的模型目录：进程内缓存（成功 10min / 失败 60s 负缓存），`refresh` 跳过缓存强制重拉。
+///
+/// 失败一律返回空清单 + 真实来源标记（`unavailable`）与可读原因；不从内置表伪造模型 id。
+/// 豆包清单来自内置静态表；Loomy / 小浣熊实时拉取上游目录接口。供统一入口目录接口接线调用。
+pub async fn models_catalog(provider: Provider, refresh: bool) -> ExternalCatalog {
+    let unavailable = |note: &str| ExternalCatalog {
+        ids: None,
+        source: "unavailable",
+        fetched_at: None,
+        note: Some(note.to_string()),
+    };
+
+    // 豆包清单来自本地桌面偏好缓存（凭据内不含），目录走内置静态表。
+    if provider == Provider::Doubao {
+        return ExternalCatalog {
+            ids: Some(DOUBAO_CHAT_MODELS.iter().map(|id| id.to_string()).collect()),
+            source: "builtin",
+            fetched_at: None,
+            note: None,
+        };
+    }
+
+    let accounts = match external_credits::gateway_accounts(provider.key()) {
+        Ok(accounts) => accounts,
+        Err(error) => return unavailable(&format!("读取外部平台账号失败：{error}")),
+    };
+    let Some(account) = accounts
+        .iter()
+        .find(|account| account.enabled && !account.credential.is_empty())
+    else {
+        return unavailable("当前平台没有已添加的账号凭据");
+    };
+
+    let now = config::now_ms();
+    let cache_key = format!("{}|{:016x}", provider.key(), fnv1a_text(&account.credential));
+
+    if !refresh {
+        if let Some(entry) = catalog_cache_get(&cache_key) {
+            let ttl = if entry.failed {
+                EXTERNAL_CATALOG_TTL_FAILURE_MS
+            } else {
+                EXTERNAL_CATALOG_TTL_SUCCESS_MS
+            };
+            if now - entry.fetched_at < ttl {
+                return match entry.models {
+                    Some(ids) => ExternalCatalog {
+                        ids: Some(ids),
+                        source: "cached",
+                        fetched_at: entry.last_success_at.or(Some(entry.fetched_at)),
+                        note: entry
+                            .failed
+                            .then(|| "外部平台模型目录刷新失败，使用上次缓存".to_string()),
+                    },
+                    None => unavailable("外部平台模型清单不可用（上游未提供模型目录或适配器未就绪）"),
+                };
+            }
+        }
+    }
+
+    let client = match reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(8))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            catalog_cache_put(&cache_key, now, None, None, true);
+            return unavailable(&format!("创建目录客户端失败：{error}"));
+        }
+    };
+
+    let fetched = match provider {
+        Provider::Loomy => fetch_loomy_catalog(&client, &account.credential).await,
+        Provider::Raccoon => fetch_raccoon_catalog(&client, &account.credential).await,
+        Provider::Doubao => unreachable!("豆包走静态表分支，不会到达这里"),
+    };
+
+    let previous = catalog_cache_get(&cache_key);
+    let previous_models = previous.as_ref().and_then(|entry| entry.models.clone());
+    let previous_success = previous
+        .as_ref()
+        .and_then(|entry| entry.last_success_at.or(entry.models.as_ref().map(|_| entry.fetched_at)));
+
+    match fetched {
+        Ok(ids) if !ids.is_empty() => {
+            catalog_cache_put(&cache_key, now, Some(now), Some(ids.clone()), false);
+            ExternalCatalog {
+                ids: Some(ids),
+                source: "live",
+                fetched_at: Some(now),
+                note: None,
+            }
+        }
+        Ok(_) => {
+            catalog_cache_put(&cache_key, now, previous_success, previous_models.clone(), true);
+            match previous_models {
+                Some(ids) => ExternalCatalog {
+                    ids: Some(ids),
+                    source: "cached",
+                    fetched_at: previous_success,
+                    note: Some("上游模型目录为空，使用上次缓存".to_string()),
+                },
+                None => unavailable("上游模型目录未返回可用模型"),
+            }
+        }
+        Err(error) => {
+            catalog_cache_put(&cache_key, now, previous_success, previous_models.clone(), true);
+            match previous_models {
+                Some(ids) => ExternalCatalog {
+                    ids: Some(ids),
+                    source: "cached",
+                    fetched_at: previous_success,
+                    note: Some("外部平台模型目录刷新失败，使用上次缓存".to_string()),
+                },
+                None => unavailable(&error),
+            }
+        }
+    }
+}
+
+/// 清空外部平台目录缓存（供主动失效 / 测试使用；`None` 清全部）。
+pub fn invalidate_external_catalog(provider_key: Option<&str>) {
+    let Some(cache) = CATALOG_CACHE.get() else {
+        return;
+    };
+    if let Ok(mut guard) = cache.lock() {
+        match provider_key {
+            Some(key) => {
+                let prefix = format!("{key}|");
+                guard.retain(|cache_key, _| !cache_key.starts_with(&prefix));
+            }
+            None => guard.clear(),
+        }
+    }
+}
+
+fn catalog_cache_get(key: &str) -> Option<ExternalCatalogEntry> {
+    CATALOG_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()?
+        .get(key)
+        .cloned()
+}
+
+fn catalog_cache_put(
+    key: &str,
+    fetched_at: i64,
+    last_success_at: Option<i64>,
+    models: Option<Vec<String>>,
+    failed: bool,
+) {
+    if let Ok(mut guard) = CATALOG_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        guard.insert(
+            key.to_string(),
+            ExternalCatalogEntry {
+                fetched_at,
+                last_success_at,
+                models,
+                failed,
+            },
+        );
+    }
+}
+
+fn fnv1a_text(text: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+async fn fetch_loomy_catalog(
+    client: &reqwest::Client,
+    credential: &str,
+) -> Result<Vec<String>, String> {
+    let response = client
+        .get("https://loomyad.xunfei.cn/api/v1/models")
+        .header(header::AUTHORIZATION, format!("Bearer {credential}"))
+        .header("token", credential)
+        .header("traceparent", new_traceparent())
+        .header("loomy-version", LOOMY_VERSION)
+        .send()
+        .await
+        .map_err(|error| format!("网络错误：{error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("读取模型清单失败（HTTP {}）", response.status()));
+    }
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|_| "上游模型清单格式无效".to_string())?;
+    let mut ids = Vec::new();
+    collect_openai_model_ids(&body, &mut ids);
+    Ok(dedup_sort(ids))
+}
+
+async fn fetch_raccoon_catalog(
+    client: &reqwest::Client,
+    credential: &str,
+) -> Result<Vec<String>, String> {
+    let token = credential.strip_prefix("Bearer ").unwrap_or(credential);
+    let response = client
+        .get("https://xiaohuanxiong.com/api/web/llm/v2/model_catalog")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::ORIGIN, "https://xiaohuanxiong.com")
+        .header(header::REFERER, "https://xiaohuanxiong.com/")
+        .header(header::USER_AGENT, "office-raccoon/1.0.0")
+        .header("x-client-platform", "desktop-windows")
+        .header("x-client-version", "v1.0.0")
+        .header("x-raccoon-language", "zh")
+        .send()
+        .await
+        .map_err(|error| format!("网络错误：{error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("读取模型清单失败（HTTP {}）", response.status()));
+    }
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|_| "上游模型清单格式无效".to_string())?;
+    let mut ids = Vec::new();
+    collect_raccoon_models(&body, &mut ids);
+    Ok(dedup_sort(ids))
+}
+
+/// OpenAI 形态目录：`data[].id` / `models[].id` / `models[].name`。
+fn collect_openai_model_ids(value: &Value, ids: &mut Vec<String>) {
+    let Some(items) = value
+        .get("data")
+        .or_else(|| value.get("models"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for item in items {
+        let id = item
+            .get("id")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str);
+        if let Some(id) = id.filter(|id| !id.trim().is_empty()) {
+            ids.push(id.trim().to_string());
+        }
+    }
+}
+
+fn dedup_sort(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 pub fn router(provider: Provider, key: String) -> Result<Router, String> {
@@ -861,6 +1146,16 @@ fn collect_raccoon_models(value: &Value, ids: &mut Vec<String>) {
     }
 }
 
+/// 下行可选账号响应头：本地外部网关把实际命中的账号 id 告知统一入口（仅观测用，不暴露凭据）。
+pub const ACCOUNT_RESPONSE_HEADER: &str = "x-buddy-external-account";
+
+fn tag_account(mut response: Response, account_id: &str) -> Response {
+    if let Ok(value) = HeaderValue::from_str(account_id) {
+        response.headers_mut().insert(ACCOUNT_RESPONSE_HEADER, value);
+    }
+    response
+}
+
 async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Request) -> Response {
     if !authorized(&state, &headers) {
         return auth_error();
@@ -953,7 +1248,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         .filter(|account| {
             allowed
                 .as_ref()
-                .map_or(true, |ids| ids.contains(account.id.as_str()))
+                .is_none_or(|ids| ids.contains(account.id.as_str()))
         })
         .collect::<Vec<_>>();
     if accounts.is_empty() {
@@ -998,9 +1293,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         .take(accounts.len())
         .collect::<Vec<_>>();
     if state.provider == Provider::Doubao {
-        upstream_payload.as_object_mut().map(|object| {
-            object.remove("stream_options");
-        });
+        if let Some(object) = upstream_payload.as_object_mut() { object.remove("stream_options"); }
         if protocol != Protocol::OpenAi {
             // Doubao's private web endpoint is text-only and does not expose the
             // stable tool-call semantics required by Anthropic/Responses.
@@ -1011,18 +1304,25 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
             }
         }
         let mut last = upstream_error();
+        let mut last_account = String::new();
         for account in ordered_accounts {
+            last_account = account.id.clone();
             let response = doubao_chat(&state, account, upstream_payload.clone()).await;
             if response.status().is_success() || !retryable_status(response.status()) {
                 /* ⚠️ OpenAI 协议也要走 `adapt_doubao_response`：上游被强制 `stream=true`，
                 直接透传会让 `"stream": false` 的调用方收到 SSE 原文。
                 适配器对 OpenAI 的非流式分支会把增量聚合成一个 `chat.completion` 对象。 */
-                return adapt_doubao_response(response, protocol, &model, client_stream, &payload)
-                    .await;
+                let adapted =
+                    adapt_doubao_response(response, protocol, model, client_stream, &payload)
+                        .await;
+                return tag_account(adapted, &account.id);
             }
             last = response;
         }
-        return tap_axum_response(last, state.provider, protocol, &model);
+        return tag_account(
+            tap_axum_response(last, state.provider, protocol, model),
+            &last_account,
+        );
     }
     let url = match state.provider {
         Provider::Loomy => LOOMY_CHAT,
@@ -1030,7 +1330,10 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         Provider::Doubao => unreachable!(),
     };
     let mut response_result = Err(());
+    let mut last_account_id = String::new();
     for account in ordered_accounts {
+        let account_id = account.id.clone();
+        last_account_id = account_id.clone();
         let mut upstream = state
             .client
             .post(url)
@@ -1071,15 +1374,16 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
                 response_result = Ok(response);
             }
             Ok(response) => {
-                return adapt_response(
+                let adapted = adapt_response(
                     response,
                     state.provider,
                     protocol,
-                    &model,
+                    model,
                     client_stream,
                     &payload,
                 )
-                .await
+                .await;
+                return tag_account(adapted, &account_id);
             }
             Err(_) => response_result = Err(()),
         }
@@ -1090,7 +1394,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
             save_usage_record(
                 state.provider,
                 protocol,
-                &model,
+                model,
                 StatusCode::BAD_GATEWAY,
                 None,
                 None,
@@ -1098,15 +1402,16 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
             return upstream_error();
         }
     };
-    adapt_response(
+    let adapted = adapt_response(
         response,
         state.provider,
         protocol,
-        &model,
+        model,
         client_stream,
         &payload,
     )
-    .await
+    .await;
+    tag_account(adapted, &last_account_id)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1304,6 +1609,7 @@ async fn adapt_response(
     Json(body).into_response()
 }
 
+#[allow(clippy::redundant_locals)]
 fn record_stream<S, E>(
     stream: S,
     provider: Provider,
@@ -2418,5 +2724,77 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids, vec!["sn-glm-5-3", "sn-kimi-k3"]);
+    }
+
+    #[test]
+    fn openai_model_ids_collect_data_and_models_fields() {
+        let mut ids = Vec::new();
+        collect_openai_model_ids(
+            &json!({"data":[{"id":"gpt-x"},{"name":"gpt-y"},{"id":"  gpt-z  "},{"id":""}]}),
+            &mut ids,
+        );
+        assert_eq!(ids, vec!["gpt-x", "gpt-y", "gpt-z"]);
+
+        let mut alt = Vec::new();
+        collect_openai_model_ids(&json!({"models":[{"name":"glm-5.3"}]}), &mut alt);
+        assert_eq!(alt, vec!["glm-5.3"]);
+
+        let mut empty = Vec::new();
+        collect_openai_model_ids(&json!({"error":"no models"}), &mut empty);
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn catalog_dedup_sort_deduplicates_and_sorts() {
+        assert_eq!(
+            dedup_sort(vec!["b".into(), "a".into(), "b".into()]),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_doubao_returns_static_builtin_list() {
+        invalidate_external_catalog(None);
+        let catalog = models_catalog(Provider::Doubao, true).await;
+        assert_eq!(catalog.source, "builtin");
+        let expected: Vec<String> = DOUBAO_CHAT_MODELS.iter().map(|id| id.to_string()).collect();
+        assert_eq!(catalog.ids.as_deref(), Some(expected.as_slice()));
+        assert!(catalog.note.is_none());
+    }
+
+    #[tokio::test]
+    async fn catalog_platform_without_account_is_unavailable_with_real_note() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-external-catalog-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(home);
+        invalidate_external_catalog(None);
+
+        for provider in [Provider::Loomy, Provider::Raccoon] {
+            let catalog = models_catalog(provider, true).await;
+            assert_eq!(catalog.source, "unavailable");
+            assert!(catalog.ids.is_none());
+            assert!(catalog.note.as_deref().is_some_and(|note| !note.is_empty()));
+        }
+    }
+
+    #[test]
+    fn catalog_cache_roundtrip_and_credential_fingerprint_key() {
+        invalidate_external_catalog(None);
+        let now = config::now_ms();
+        catalog_cache_put("loomy|0123", now, Some(now), Some(vec!["m1".into()]), false);
+        let entry = catalog_cache_get("loomy|0123").expect("成功条目应命中缓存");
+        assert_eq!(entry.models.as_deref(), Some(vec!["m1".to_string()]).as_deref());
+        assert!(!entry.failed);
+
+        // 换号（凭据指纹不同）不命中旧条目。
+        assert!(catalog_cache_get("loomy|9999").is_none());
+
+        // 失败负缓存条目保留 None 模型，供上层降级为 unavailable。
+        catalog_cache_put("raccoon|abcd", now, None, None, true);
+        let failed = catalog_cache_get("raccoon|abcd").expect("负缓存条目应命中");
+        assert!(failed.failed);
+        assert!(failed.models.is_none());
     }
 }

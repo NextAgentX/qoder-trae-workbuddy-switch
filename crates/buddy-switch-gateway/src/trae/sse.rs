@@ -501,7 +501,7 @@ impl ReasoningGate {
         let start = self.emitted_len - overlap;
         incoming
             .get(start..self.emitted_len)
-            .map_or(false, |segment| segment == self.tail)
+            .is_some_and(|segment| segment == self.tail)
     }
 
     /// 累计帧：`incoming` 本身就是完整累计文本，直接刷新长度与窗口。
@@ -997,11 +997,11 @@ pub(crate) fn request_declares_tools(body: &Value) -> bool {
     let has_tools = body
         .get("tools")
         .and_then(Value::as_array)
-        .map_or(false, |tools| !tools.is_empty())
+        .is_some_and(|tools| !tools.is_empty())
         || body
             .get("functions")
             .and_then(Value::as_array)
-            .map_or(false, |functions| !functions.is_empty());
+            .is_some_and(|functions| !functions.is_empty());
     if !has_tools {
         return false;
     }
@@ -1149,6 +1149,7 @@ pub async fn stream_convert(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::field_reassign_with_default)]
 pub async fn stream_convert_from_parts(
     prefix: Vec<Bytes>,
     stream: UpstreamByteStream,
@@ -1306,6 +1307,7 @@ fn mark_incomplete_tools(error: &mut Option<SoloFailure>, tools: &ToolCallAccumu
 }
 
 /// 把一个事件转成 0..N 个 OpenAI chunk 并发送。返回 `Err` 表示发送端已关闭。
+#[allow(clippy::too_many_arguments)]
 async fn emit(
     event: &SoloEvent,
     sender: mpsc::Sender<Result<Bytes, io::Error>>,
@@ -1396,7 +1398,7 @@ async fn emit(
             // ★ issue #154 B03：`length` + 调用残缺 ⇒ **丢弃**这些调用（不发坏调用），
             //   并把 `has_calls` 一并按「已丢弃」处理，否则 `finish_reason` 还会指向
             //   一个客户端根本没见过的调用。
-            let drop_truncated = drops_truncated_tools(&finish, &state.tools);
+            let drop_truncated = drops_truncated_tools(finish, &state.tools);
             if drop_truncated {
                 state.tool_pending.clear();
             }
@@ -2209,7 +2211,7 @@ mod tests {
 
         let mut joined = String::new();
         while let Some(item) = rx.recv().await {
-            joined.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
+            joined.push_str(core::str::from_utf8(&item.unwrap()).unwrap());
         }
 
         let chunks: Vec<Value> = joined
@@ -2237,6 +2239,7 @@ mod tests {
 
     /// ★★ 护栏（B03）：EOF 在结束标记前 ⇒ 502（让客户端重试），而不是伪造「说完了」。
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn truncated_stream_is_reported_as_502() {
         let mut outcome = StreamOutcome::default();
         mark_truncated(&mut outcome);
@@ -2804,6 +2807,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::field_reassign_with_default)]
     async fn text_tool_scan_disabled_passes_body_verbatim() {
         let (tx, mut rx) = mpsc::channel(16);
         let mut state = StreamState::default();
@@ -2828,7 +2832,7 @@ mod tests {
         drop(tx);
         let mut joined = String::new();
         while let Some(item) = rx.recv().await {
-            joined.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
+            joined.push_str(core::str::from_utf8(&item.unwrap()).unwrap());
         }
         assert!(
             joined.contains("<tool_call>"),
@@ -2841,6 +2845,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::field_reassign_with_default)]
     async fn text_tool_scan_enabled_parses_tag_into_tool_calls() {
         let (tx, mut rx) = mpsc::channel(16);
         let mut state = StreamState::default();
@@ -2865,7 +2870,7 @@ mod tests {
         drop(tx);
         let mut joined = String::new();
         while let Some(item) = rx.recv().await {
-            joined.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
+            joined.push_str(core::str::from_utf8(&item.unwrap()).unwrap());
         }
         assert!(
             joined.contains("\"tool_calls\""),
@@ -2879,6 +2884,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::field_reassign_with_default)]
     async fn thought_event_tags_are_not_scanned() {
         let (tx, mut rx) = mpsc::channel(16);
         let mut state = StreamState::default();
@@ -2905,7 +2911,7 @@ mod tests {
         drop(tx);
         let mut joined = String::new();
         while let Some(item) = rx.recv().await {
-            joined.push_str(&String::from_utf8(item.unwrap().to_vec()).unwrap());
+            joined.push_str(core::str::from_utf8(&item.unwrap()).unwrap());
         }
         assert!(
             !joined.contains("tool_calls"),

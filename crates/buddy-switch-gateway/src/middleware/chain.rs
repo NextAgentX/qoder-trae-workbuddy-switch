@@ -126,6 +126,11 @@ impl MiddlewareChain {
         self.items.is_empty()
     }
 
+    /// 链内是否包含指定 id 的中间件。
+    pub fn has_id(&self, id: &str) -> bool {
+        self.items.iter().any(|item| item.meta().id == id)
+    }
+
     /// 链内是否有中间件声明了指定钩子。
     ///
     /// 流式 / 响应挂点据此在空链或未声明钩子时**零解析、零分配**地透传字节。
@@ -157,6 +162,17 @@ impl MiddlewareChain {
     pub async fn run_response(&self, ctx: &mut ResponseCtx) -> ChainResult {
         self.run_hook(Hook::OnResponse, ctx, |mw, ctx| mw.on_response(ctx))
             .await
+    }
+
+    /// SSE 流结束：让声明了 `on_event` 的中间件 flush 跨事件缓冲，返回需要补发的尾部。
+    pub fn finish_stream(&self, stream_id: u64) -> String {
+        let mut tail = String::new();
+        for item in &self.items {
+            if item.meta().declares(Hook::OnEvent) {
+                tail.push_str(&item.on_stream_end(stream_id));
+            }
+        }
+        tail
     }
 
     async fn run_hook<Ctx, F>(
@@ -350,6 +366,7 @@ mod tests {
     }
 
     impl TestMw {
+        #[allow(clippy::new_ret_no_self)]
         fn new(id: &str, order: i32, on_error: OnError, action: TestAction) -> Arc<dyn Middleware> {
             Arc::new(Self {
                 meta: MiddlewareMeta {

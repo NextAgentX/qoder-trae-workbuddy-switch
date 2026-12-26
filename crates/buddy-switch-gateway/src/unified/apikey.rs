@@ -40,6 +40,7 @@ use crate::apikey::{
 };
 use buddy_switch_core::modules::agent_wiring;
 use buddy_switch_core::modules::gateway_namespace;
+use buddy_switch_core::modules::gateway_sources;
 
 use super::config::unified_keys_file;
 use crate::apikey::{constant_time_eq, sha256_hex};
@@ -121,6 +122,15 @@ pub struct UnifiedApiKeyRecord {
     /// 该客户端 Key 可用的模型清单（空 ⇒ 不限制）；模型方案映射的落点。
     #[serde(default)]
     pub models: Vec<String>,
+    /// P5 模式化授权：`{sourceId}/{model}`、`{sourceId}/*` 或裸 `model`（支持 `*` 通配），与 `models` 取并集。
+    #[serde(default)]
+    pub model_patterns: Vec<String>,
+    /// P5 模型别名：别名（或 `{sourceId}/别名`）→ 目标 `{sourceId}/{model}`；命中后按目标重新把关。
+    #[serde(default, rename = "aliases")]
+    pub model_aliases: std::collections::BTreeMap<String, String>,
+    /// P5 多窗口 / 账号窗口预算（magpie Limit/More 对齐）；旧记录缺省为空。
+    #[serde(default)]
+    pub budget_windows: Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>,
 }
 
 impl UnifiedApiKeyRecord {
@@ -129,9 +139,9 @@ impl UnifiedApiKeyRecord {
         self.revoked_at.is_none()
     }
 
-    /// 该 Key 是否被授权使用某个命名空间（**精确匹配**，与命名空间表的解析口径一致）。
+    /// 该 Key 是否被授权使用某个命名空间（精确匹配；`namespaces` 含 `*` = 全部命名空间）。
     pub fn authorizes(&self, namespace: &str) -> bool {
-        self.namespaces.iter().any(|id| id == namespace)
+        self.namespaces.iter().any(|id| id == "*" || id == namespace)
     }
 
     /// 列表视图（**不含 `hash`**，含可空 `plaintext`）。
@@ -162,6 +172,9 @@ impl UnifiedApiKeyRecord {
             "client": self.client,
             "modelPlan": self.model_plan,
             "models": self.models,
+            "modelPatterns": self.model_patterns,
+            "aliases": self.model_aliases,
+            "budgetWindows": self.budget_windows,
         })
     }
 
@@ -178,6 +191,7 @@ impl UnifiedApiKeyRecord {
             budget_usd_daily: self.budget_usd_daily,
             budget_usd_monthly: self.budget_usd_monthly,
             concurrency: self.concurrency,
+            budget_windows: self.budget_windows.clone(),
         }
     }
 }
@@ -232,7 +246,10 @@ impl UnifiedApiKeyStore {
             return Err("至少要授权一个命名空间".to_string());
         }
         for id in namespaces {
-            if gateway_namespace::parse(id).is_none() {
+            if id == "*" {
+                continue;
+            }
+            if gateway_namespace::parse(id).is_none() && gateway_sources::resolve(id).is_none() {
                 return Err(format!(
                     "命名空间「{id}」不在册。当前在册：{}",
                     super::config::known_ids().join(" / ")
@@ -246,7 +263,7 @@ impl UnifiedApiKeyStore {
                     super::config::known_ids().join(" / ")
                 )
             })?;
-            if !namespaces.iter().any(|id| id == biz) {
+            if !namespaces.iter().any(|id| id == "*" || id == biz) {
                 return Err(format!(
                     "业务转发命名空间「{biz}」必须也在本 Key 的授权集内"
                 ));
@@ -284,6 +301,87 @@ impl UnifiedApiKeyStore {
         }
         if models.iter().any(|model| model.trim().is_empty()) {
             return Err("模型清单不能含空值".to_string());
+        }
+        Ok(())
+    }
+
+    /// P5：校验模型模式（`{sourceId}/{model}`、`{sourceId}/*`、裸模型或 `*`）。
+    pub fn validate_model_patterns(patterns: &[String]) -> Result<(), String> {
+        for raw in patterns {
+            let pattern = raw.trim();
+            if pattern.is_empty() {
+                return Err("模型模式不能包含空值".to_string());
+            }
+            if pattern == "*" {
+                continue;
+            }
+            crate::model_binding::validate_model_pattern_regex(pattern)?;
+            let (source, model) = match pattern.split_once('/') {
+                Some((source, model)) => (source.trim(), model.trim()),
+                None => ("", pattern),
+            };
+            if source == "group" || source == "auto" {
+                if model.is_empty() {
+                    return Err(format!("模型模式 `{pattern}` 缺少模型名"));
+                }
+                continue;
+            }
+            if source == "re" {
+                // 兼容旧写法 `re/<expr>`？拒绝并提示标准 `re:<expr>`。
+                return Err(format!(
+                    "模型模式 `{pattern}` 的正则写法应为 `re:<正则>` 或 `{{sourceId}}/re:<正则>`"
+                ));
+            }
+            if model.is_empty() {
+                return Err(format!("模型模式 `{pattern}` 缺少模型名"));
+            }
+            crate::model_binding::validate_model_pattern_regex(pattern)?;
+        }
+        Ok(())
+    }
+
+    /// P5：校验多窗口预算（金额必须有限且 > 0；账号维度非空）。
+    pub fn validate_budget_windows(
+        windows: &[buddy_switch_core::modules::pricing::BudgetWindowLimit],
+    ) -> Result<(), String> {
+        for limit in windows {
+            if !limit.amount.is_finite() || limit.amount <= 0.0 {
+                return Err(format!(
+                    "预算窗口 `{}`/`{}` 的限额必须大于 0",
+                    limit.window.as_str(),
+                    limit.metric.as_str()
+                ));
+            }
+            if let Some(account) = &limit.account {
+                if account.trim().is_empty() {
+                    return Err("账号窗口预算的账号标识不能为空".to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// P5：校验模型别名：别名非空、目标为 `{sourceId}/{model}`、不得自指或链式别名。
+    pub fn validate_model_aliases(
+        aliases: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        for (alias, target) in aliases {
+            let alias = alias.trim();
+            let target = target.trim();
+            if alias.is_empty() || target.is_empty() {
+                return Err("模型名不能为空".to_string());
+            }
+            if alias == target {
+                return Err(format!("模型「{alias}」不能指向自身"));
+            }
+            if !target.contains('/') {
+                return Err(format!(
+                    "别名 `{alias}` 的目标必须是 `{{命名空间}}/{{模型}}`，收到 `{target}`"
+                ));
+            }
+            if aliases.contains_key(target) {
+                return Err(format!("模型「{alias}」的目标不能是另一个别名"));
+            }
         }
         Ok(())
     }
@@ -356,6 +454,7 @@ impl UnifiedApiKeyStore {
     }
 
     /// 生成 / 接收 Key，并带上客户端绑定（D3：每客户端独立 Key + 模型方案）。
+    #[allow(clippy::too_many_arguments)]
     pub fn create_with_binding(
         &self,
         name: String,
@@ -366,9 +465,41 @@ impl UnifiedApiKeyStore {
         model_plan: Option<String>,
         models: Vec<String>,
     ) -> Result<(UnifiedApiKeyRecord, String), String> {
+        self.create_with_binding_ext(
+            name,
+            namespaces,
+            biz_namespace,
+            custom_key,
+            client,
+            model_plan,
+            models,
+            Vec::new(),
+            std::collections::BTreeMap::new(),
+            Vec::new(),
+        )
+    }
+
+    /// P5：创建 Key 并附带模式化授权（`model_patterns`）与模型别名（`aliases`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with_binding_ext(
+        &self,
+        name: String,
+        namespaces: Vec<String>,
+        biz_namespace: Option<String>,
+        custom_key: Option<String>,
+        client: Option<String>,
+        model_plan: Option<String>,
+        models: Vec<String>,
+        model_patterns: Vec<String>,
+        model_aliases: std::collections::BTreeMap<String, String>,
+        budget_windows: Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>,
+    ) -> Result<(UnifiedApiKeyRecord, String), String> {
         self.ensure_custom_key_available(custom_key.as_deref())?;
         Self::validate_authorization(&namespaces, biz_namespace.as_deref())?;
         Self::validate_client_binding(client.as_deref(), model_plan.as_deref(), &models)?;
+        Self::validate_model_patterns(&model_patterns)?;
+        Self::validate_model_aliases(&model_aliases)?;
+        Self::validate_budget_windows(&budget_windows)?;
         let (plaintext, prefix, suffix) = resolve_key_plaintext(
             custom_key,
             || format!("{UNIFIED_KEY_PREFIX}{}", uuid::Uuid::new_v4().simple()),
@@ -400,6 +531,9 @@ impl UnifiedApiKeyStore {
             client,
             model_plan,
             models,
+            model_patterns,
+            model_aliases,
+            budget_windows,
         };
         let mut records = self.load();
         records.push(record.clone());
@@ -446,7 +580,29 @@ impl UnifiedApiKeyStore {
         model_plan: Option<String>,
         models: Vec<String>,
     ) -> Result<(), String> {
+        self.update_client_binding_ext(
+            id,
+            client,
+            model_plan,
+            models,
+            Vec::new(),
+            std::collections::BTreeMap::new(),
+        )
+    }
+
+    /// P5：改绑模型清单，并同步模式化授权与别名。
+    pub fn update_client_binding_ext(
+        &self,
+        id: &str,
+        client: Option<String>,
+        model_plan: Option<String>,
+        models: Vec<String>,
+        model_patterns: Vec<String>,
+        model_aliases: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
         Self::validate_client_binding(client.as_deref(), model_plan.as_deref(), &models)?;
+        Self::validate_model_patterns(&model_patterns)?;
+        Self::validate_model_aliases(&model_aliases)?;
         let mut records = self.load();
         let mut found = false;
         for record in records.iter_mut() {
@@ -457,6 +613,8 @@ impl UnifiedApiKeyStore {
             record.client = client;
             record.model_plan = model_plan;
             record.models = models;
+            record.model_patterns = model_patterns;
+            record.model_aliases = model_aliases;
             break;
         }
         if !found {
@@ -520,6 +678,7 @@ impl UnifiedApiKeyStore {
     /// ★ 命名空间不在这里改：它是「能访问哪些平台」，与配额是**两个维度**，
     /// 混进同一个更新入口会让「只改配额」的调用意外清掉授权。
     pub fn update_policy(&self, id: &str, policy: KeyPolicy) -> Result<(), String> {
+        Self::validate_budget_windows(&policy.budget_windows)?;
         let policy = policy.normalized()?;
         let mut records = self.load();
         let mut found = false;
@@ -535,6 +694,7 @@ impl UnifiedApiKeyStore {
                 record.budget_usd_daily = policy.budget_usd_daily;
                 record.budget_usd_monthly = policy.budget_usd_monthly;
                 record.concurrency = policy.concurrency;
+                record.budget_windows = policy.budget_windows.clone();
                 found = true;
                 break;
             }
@@ -994,6 +1154,36 @@ mod tests {
             Some("wb-global"),
         )
         .unwrap();
+    }
+
+    /// 波次九：授权集必须接受动态来源命名空间（上游 OAuth 作用域、供应商来源），
+    /// 不再强迫用户用 `*` 通配；未知 id 仍拒绝；业务转发依旧只允许 WB。
+    #[test]
+    fn authorization_validation_accepts_upstream_and_provider_source_namespaces() {
+        for id in ["codex", "codex-cn", "copilot-cn", "kimi-cn"] {
+            assert!(
+                gateway_sources::resolve(id).is_some(),
+                "前提：{id} 应是已注册的动态来源名称"
+            );
+        }
+        UnifiedApiKeyStore::validate_authorization(
+            &["codex".into(), "codex-cn".into(), "copilot-cn".into()],
+            None,
+        )
+        .unwrap();
+        let error = UnifiedApiKeyStore::validate_authorization(
+            &["no-such-source".into()],
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("no-such-source"), "{error}");
+        // 动态来源不能充当业务转发命名空间（业务转发只有 WB）。
+        let error = UnifiedApiKeyStore::validate_authorization(
+            &["codex".into(), "wb-cn".into()],
+            Some("codex"),
+        )
+        .unwrap_err();
+        assert!(error.contains("不在册"), "{error}");
     }
 
     /// `create` 的校验发生在**落盘之前** —— 不能留下「一把废 Key」。

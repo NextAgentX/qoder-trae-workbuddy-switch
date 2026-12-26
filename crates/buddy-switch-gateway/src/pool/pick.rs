@@ -507,11 +507,10 @@ pub fn model_cooling_until<E: PoolEntryLike>(
         if input.tried.contains(entry.uid()) {
             continue;
         }
-        if input
+        if !input
             .realm
             .map(|wanted| entry.realm() == Some(wanted))
             .unwrap_or(true)
-            == false
         {
             continue;
         }

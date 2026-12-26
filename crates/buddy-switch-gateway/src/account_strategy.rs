@@ -10,7 +10,9 @@ use buddy_switch_core::modules::account;
 use buddy_switch_core::modules::auth_file;
 use buddy_switch_core::modules::config as core_config;
 use buddy_switch_core::modules::credits;
+use buddy_switch_core::modules::providers::ProviderAccountPool;
 use buddy_switch_core::modules::region::{self, Region, RegionMismatch};
+use buddy_switch_core::modules::upstream_accounts::AccountRuntime;
 
 use crate::error::{GatewayError, NoCredentialCause};
 
@@ -269,6 +271,113 @@ pub fn save_strategies(map: &HashMap<Region, AccountStrategy>) -> Result<(), Str
     core_config::atomic_write(&file, &content).map_err(|error| error.to_string())
 }
 
+// ─────────────────────────── P4 账号池（`accountPool.*`）纯函数 ───────────────────────────
+
+/// `keepLogin` 凭据临近过期的默认阈值（毫秒）：`expires_at` 距当前不足该值即视为待续期。
+pub const KEEP_LOGIN_REFRESH_THRESHOLD_MS: i64 = 120_000;
+
+/// 模型通配匹配：`*` 全匹配；`前缀*` 前缀匹配；其余按模型 id 精确匹配（忽略大小写）。
+pub fn model_pattern_matches(pattern: &str, model: &str) -> bool {
+    let pattern = pattern.trim();
+    let model = model.trim();
+    if pattern.is_empty() || pattern == "*" {
+        return true;
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        let prefix = prefix.to_ascii_lowercase();
+        return model.to_ascii_lowercase().starts_with(&prefix);
+    }
+    model.eq_ignore_ascii_case(pattern)
+}
+
+/// 账号是否通过账号池静态筛选（`scopes` / `account_ids` / `account_models`）。
+///
+/// - `scopes` 非空：账号 `scope` 必须命中其一；
+/// - `account_ids` 非空：账号 `id` 必须命中其一；
+/// - `account_models`：账号在 map 中时，请求模型必须匹配其任一通配模式；不在 map 中 = 不限制。
+pub fn pool_account_eligible(
+    account: &AccountRuntime,
+    pool: &ProviderAccountPool,
+    model: &str,
+) -> bool {
+    if !pool.scopes.is_empty() && !pool.scopes.iter().any(|scope| scope == &account.scope) {
+        return false;
+    }
+    if !pool.account_ids.is_empty() && !pool.account_ids.iter().any(|id| id == &account.id) {
+        return false;
+    }
+    if let Some(patterns) = pool.account_models.get(&account.id) {
+        if !patterns.iter().any(|pattern| model_pattern_matches(pattern, model)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// 按静态约束过滤账号列表（保持原顺序）。
+pub fn filter_pool_accounts(
+    accounts: &[AccountRuntime],
+    pool: &ProviderAccountPool,
+    model: &str,
+) -> Vec<AccountRuntime> {
+    accounts
+        .iter()
+        .filter(|account| pool_account_eligible(account, pool, model))
+        .cloned()
+        .collect()
+}
+
+/// `account_caps`：账号并发上限；缺省 / 非正数回落全局默认。
+pub fn pool_account_concurrency(
+    pool: &ProviderAccountPool,
+    account_id: &str,
+    default: usize,
+) -> usize {
+    pool.account_caps
+        .get(account_id)
+        .copied()
+        .filter(|cap| *cap > 0.0)
+        .map(|cap| cap as usize)
+        .unwrap_or(default)
+}
+
+/// `auto_switch == Some(false)` ⇒ 不自动换号（仅尝试首个选中账号）；`None` / `Some(true)` 沿用轮换。
+pub fn pool_auto_switch_off(pool: &ProviderAccountPool) -> bool {
+    pool.auto_switch == Some(false)
+}
+
+/// `account_proxies`：账号专属代理 URL（缺省 `None` = 跟随全局上游代理）。
+pub fn pool_account_proxy(pool: &ProviderAccountPool, account_id: &str) -> Option<String> {
+    pool.account_proxies
+        .get(account_id)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// `keep_login`：账号凭据是否临近/已过期且具备刷新凭据。
+///
+/// `expires_at` 缺失 → 无法判断，不续期；`refresh_credential` 为空 → 无可刷新令牌，不续期。
+pub fn pool_needs_refresh(account: &AccountRuntime, now_ms: i64, threshold_ms: i64) -> bool {
+    if account.refresh_credential.trim().is_empty() {
+        return false;
+    }
+    match account.expires_at {
+        Some(expires) => expires - now_ms <= threshold_ms,
+        None => false,
+    }
+}
+
+/// 账号池转发约束：relay 内部携带供应商维度 + 池配置（`accountPool.*`）。
+#[derive(Debug, Clone)]
+pub struct PoolRelayConstraint {
+    /// 供应商 id（记账 / 封顶作用域 `pool:{provider_id}`）。
+    pub provider_id: String,
+    /// 账号池原始配置（来自 `ProviderRuntime.account_pool`）。
+    pub pool: ProviderAccountPool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,5 +465,137 @@ mod tests {
             message.contains("WORKBUDDY_AUTH_FILE"),
             "含环境变量名: {message}"
         );
+    }
+
+    // ── P4 账号池纯函数 ──
+
+    fn pool_account(id: &str, scope: &str) -> AccountRuntime {
+        AccountRuntime {
+            id: id.to_string(),
+            agent_id: "agent-test".to_string(),
+            scope: scope.to_string(),
+            credential: "tok".to_string(),
+            ..AccountRuntime::default()
+        }
+    }
+
+    #[test]
+    fn pool_model_pattern_matches_wildcard_prefix_and_exact() {
+        assert!(model_pattern_matches("*", "gpt-5-codex"));
+        assert!(model_pattern_matches("", "gpt-5-codex"));
+        assert!(model_pattern_matches("gpt-*", "gpt-5-codex"));
+        assert!(model_pattern_matches("GPT-*", "gpt-5-codex"), "前缀匹配忽略大小写");
+        assert!(!model_pattern_matches("claude-*", "gpt-5-codex"));
+        assert!(model_pattern_matches("gpt-5-codex", "GPT-5-Codex"), "精确匹配忽略大小写");
+        assert!(!model_pattern_matches("gpt-4", "gpt-5-codex"));
+    }
+
+    #[test]
+    fn pool_filter_scopes_and_account_ids() {
+        let alice = pool_account("alice", "cn");
+        let bob = pool_account("bob", "global");
+
+        let pool = ProviderAccountPool {
+            scopes: vec!["cn".to_string()],
+            account_ids: Vec::new(),
+            ..Default::default()
+        };
+        let eligible = filter_pool_accounts(&[alice.clone(), bob.clone()], &pool, "m");
+        assert_eq!(eligible.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["alice"]);
+
+        let pool = ProviderAccountPool {
+            account_ids: vec!["bob".to_string()],
+            ..Default::default()
+        };
+        let eligible = filter_pool_accounts(&[alice, bob], &pool, "m");
+        assert_eq!(eligible.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["bob"]);
+
+        // 空约束不过滤。
+        let empty = ProviderAccountPool::default();
+        assert_eq!(filter_pool_accounts(&[pool_account("x", "cn")], &empty, "m").len(), 1);
+    }
+
+    #[test]
+    fn pool_filter_account_models_restricts_only_listed_accounts() {
+        let mut models = std::collections::BTreeMap::new();
+        models.insert("alice".to_string(), vec!["gpt-*".to_string()]);
+        let pool = ProviderAccountPool {
+            account_models: models,
+            ..Default::default()
+        };
+        let alice = pool_account("alice", "cn");
+        let bob = pool_account("bob", "cn");
+        assert!(pool_account_eligible(&alice, &pool, "gpt-5"));
+        assert!(!pool_account_eligible(&alice, &pool, "claude-3"));
+        // 账号不在 map 中 = 不限制模型。
+        assert!(pool_account_eligible(&bob, &pool, "claude-3"));
+    }
+
+    #[test]
+    fn pool_account_concurrency_falls_back_to_default() {
+        let mut caps = std::collections::BTreeMap::new();
+        caps.insert("alice".to_string(), 3.0);
+        caps.insert("bob".to_string(), 0.0);
+        let pool = ProviderAccountPool {
+            account_caps: caps,
+            ..Default::default()
+        };
+        assert_eq!(pool_account_concurrency(&pool, "alice", 4), 3);
+        assert_eq!(pool_account_concurrency(&pool, "bob", 4), 4, "0 视为未设");
+        assert_eq!(pool_account_concurrency(&pool, "missing", 4), 4);
+    }
+
+    #[test]
+    fn pool_auto_switch_off_only_when_explicitly_false() {
+        assert!(pool_auto_switch_off(&ProviderAccountPool {
+            auto_switch: Some(false),
+            ..Default::default()
+        }));
+        assert!(!pool_auto_switch_off(&ProviderAccountPool {
+            auto_switch: Some(true),
+            ..Default::default()
+        }));
+        assert!(!pool_auto_switch_off(&ProviderAccountPool::default()));
+    }
+
+    #[test]
+    fn pool_account_proxy_passthrough_and_blank() {
+        let mut proxies = std::collections::BTreeMap::new();
+        proxies.insert("alice".to_string(), "socks5h://127.0.0.1:1080".to_string());
+        proxies.insert("bob".to_string(), "   ".to_string());
+        let pool = ProviderAccountPool {
+            account_proxies: proxies,
+            ..Default::default()
+        };
+        assert_eq!(
+            pool_account_proxy(&pool, "alice").as_deref(),
+            Some("socks5h://127.0.0.1:1080")
+        );
+        assert_eq!(pool_account_proxy(&pool, "bob"), None);
+        assert_eq!(pool_account_proxy(&pool, "missing"), None);
+    }
+
+    #[test]
+    fn pool_needs_refresh_requires_expiry_and_refresh_token() {
+        let now = 100_000;
+        let mut account = pool_account("alice", "cn");
+        account.refresh_credential = "rt-1".to_string();
+
+        // 临近过期（阈值内）⇒ 需要续期。
+        account.expires_at = Some(now + 60_000);
+        assert!(pool_needs_refresh(&account, now, KEEP_LOGIN_REFRESH_THRESHOLD_MS));
+        // 已过期 ⇒ 需要续期。
+        account.expires_at = Some(now - 1);
+        assert!(pool_needs_refresh(&account, now, KEEP_LOGIN_REFRESH_THRESHOLD_MS));
+        // 仍在有效期内且超出阈值 ⇒ 不续期。
+        account.expires_at = Some(now + 10 * 60_000);
+        assert!(!pool_needs_refresh(&account, now, KEEP_LOGIN_REFRESH_THRESHOLD_MS));
+        // 无刷新凭据 ⇒ 不续期。
+        account.refresh_credential = String::new();
+        assert!(!pool_needs_refresh(&account, now, KEEP_LOGIN_REFRESH_THRESHOLD_MS));
+        // 无过期时间 ⇒ 无法判断，不续期。
+        account.refresh_credential = "rt-1".to_string();
+        account.expires_at = None;
+        assert!(!pool_needs_refresh(&account, now, KEEP_LOGIN_REFRESH_THRESHOLD_MS));
     }
 }

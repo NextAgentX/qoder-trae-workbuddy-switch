@@ -505,6 +505,7 @@ pub struct SessionUsageBaseline {
 
 /// 可 `Arc` 共享的 Trae 网关状态。
 #[derive(Clone)]
+#[allow(clippy::type_complexity)]
 pub struct TraeGatewayState {
     /// 运行配置。
     pub config: Arc<RwLock<TraeGatewayConfig>>,
@@ -624,6 +625,18 @@ impl TraeGatewayState {
             resolved_functions: Arc::new(RwLock::new(HashMap::new())),
             candidate_functions: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// C4：原子判定 + 占槽（`trae:{id}` 作用域），返回 RAII 许可（drop 自动归还并发槽）。
+    pub fn budget_try_acquire_scoped(
+        &self,
+        key_id: &str,
+        policy: &buddy_switch_core::modules::pricing::BudgetPolicy,
+    ) -> Result<
+        crate::key_budget::BudgetPermit,
+        buddy_switch_core::modules::pricing::BudgetReason,
+    > {
+        self.budget.try_acquire_permit("trae", key_id, policy)
     }
 
     /// C4：按 `trae:{id}` 作用域判定预算 / 并发水位（不改水位）。
@@ -781,6 +794,14 @@ impl TraeGatewayState {
         // ★ 归属台账（`"trae"` / `"unified"` / `None`）—— 统一网关转发来的请求
         //   带的是网关的 Key，没有这个标签会与本产品线的 Key 混淆。
         key_scope: Option<&'static str>,
+        // ★ §5.5：统一入口来源观测字段（namespace + sourceKind）；非统一入口为 None。
+        namespace: Option<&str>,
+        source_kind: Option<&'static str>,
+        // ★ 字节级统计（与 WB `RequestMeta::to_value` 同 camelCase 口径）；缺省 0。
+        request_bytes: u64,
+        response_bytes: u64,
+        sse_events: u64,
+        stream_chunks: u64,
     ) {
         self.total_requests.fetch_add(1, Ordering::Relaxed);
         self.log.record(serde_json::json!({
@@ -809,6 +830,13 @@ impl TraeGatewayState {
             //   升级前写入的老条目确实没有这个键 ⇒ 前端两种都要容忍。
             "keyId": key_id,
             "keyScope": key_scope,
+            "namespace": namespace,
+            "sourceKind": source_kind,
+            // ★ 字节级统计（老日志缺键按 0 兼容；observability 侧同口径聚合）。
+            "requestBytes": request_bytes,
+            "responseBytes": response_bytes,
+            "sseEvents": sse_events,
+            "streamChunks": stream_chunks,
         }));
         if let Some(message) = error {
             *self.last_error.write().await = Some(message);
@@ -1092,6 +1120,7 @@ pub async fn status_view(
 /// 鉴权由 [`routes::bearer_auth`] 统一处理，健康检查免鉴权。
 pub fn router(state: TraeGatewayState) -> axum::Router {
     use axum::routing::{get, post};
+    crate::privacy_mask::ensure_installed();
     let body_limit = state.body_limit_bytes;
     axum::Router::new()
         .merge(crate::health_routes(routes::health))
@@ -1103,6 +1132,9 @@ pub fn router(state: TraeGatewayState) -> axum::Router {
         // Responses 协议入口：同样只换协议层（入站 Responses → chat、出站 chat SSE
         // → Responses 事件流），中继与 `/v1/chat/completions` 是同一份。
         .route("/v1/responses", post(routes::responses))
+        .layer(axum::middleware::from_fn(
+            crate::privacy_mask::http_privacy_guard,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             routes::bearer_auth,
@@ -1498,5 +1530,49 @@ mod tests {
             ..Default::default()
         };
         assert!(capability_warnings(&full, TraeVariant::TraeMerged).is_empty());
+    }
+
+    /// ★ 字节级统计必须随 record_request 落进日志 JSON（camelCase，与 WB `RequestMeta` 对齐）。
+    #[tokio::test]
+    async fn record_request_emits_byte_stats_fields() {
+        let state = TraeGatewayState::new(TraeGatewayConfig::default());
+        state.log.clear();
+        state
+            .record_request(
+                "chat",
+                "model-x",
+                200,
+                "uid-1",
+                12,
+                true,
+                8,
+                16,
+                None,
+                "unknown",
+                Some(1.5),
+                None,
+                false,
+                None,
+                TraeVariant::TraeWork,
+                None,
+                None,
+                None,
+                None,
+                412,
+                768,
+                5,
+                3,
+            )
+            .await;
+        let entries = state.log.list();
+        assert_eq!(entries.len(), 1, "应恰好落一条日志");
+        let entry = &entries[0];
+        assert_eq!(entry["requestBytes"], 412);
+        assert_eq!(entry["responseBytes"], 768);
+        assert_eq!(entry["sseEvents"], 5);
+        assert_eq!(entry["streamChunks"], 3);
+        // 既有字段不得被影响。
+        assert_eq!(entry["accountUid"], "uid-1");
+        assert_eq!(entry["stream"], true);
     }
 }

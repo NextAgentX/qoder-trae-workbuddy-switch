@@ -376,6 +376,18 @@ impl QoderGatewayState {
         }
     }
 
+    /// C4：原子判定 + 占槽（`qoder:{id}` 作用域），返回 RAII 许可（drop 自动归还并发槽）。
+    pub fn budget_try_acquire_scoped(
+        &self,
+        key_id: &str,
+        policy: &buddy_switch_core::modules::pricing::BudgetPolicy,
+    ) -> Result<
+        crate::key_budget::BudgetPermit,
+        buddy_switch_core::modules::pricing::BudgetReason,
+    > {
+        self.budget.try_acquire_permit("qoder", key_id, policy)
+    }
+
     /// C4：按 `qoder:{id}` 作用域判定预算 / 并发水位（不改水位）。
     pub fn budget_check_scoped(
         &self,
@@ -598,6 +610,14 @@ impl QoderGatewayState {
         key_id: Option<&str>,
         // ★ 归属台账（`"qoder"` / `"unified"` / `None`）。
         key_scope: Option<&'static str>,
+        // ★ §5.5：统一入口来源观测字段（namespace + sourceKind）；非统一入口为 None。
+        namespace: Option<&str>,
+        source_kind: Option<&'static str>,
+        // ★ 字节级统计（与 WB `RequestMeta::to_value` 同 camelCase 口径）；缺省 0。
+        request_bytes: u64,
+        response_bytes: u64,
+        sse_events: u64,
+        stream_chunks: u64,
     ) {
         self.total_requests.fetch_add(1, Ordering::Relaxed);
         self.log.record(serde_json::json!({
@@ -620,6 +640,13 @@ impl QoderGatewayState {
             // ★ issue #76：调用方 Key id（无 Key 写 `null`，键固定）。
             "keyId": key_id,
             "keyScope": key_scope,
+            "namespace": namespace,
+            "sourceKind": source_kind,
+            // ★ 字节级统计（老日志缺键按 0 兼容；observability 侧同口径聚合）。
+            "requestBytes": request_bytes,
+            "responseBytes": response_bytes,
+            "sseEvents": sse_events,
+            "streamChunks": stream_chunks,
         }));
         // ★ 限额护栏的唯一计数入口：**就在记账一处**累加，别在别处再记一次
         //   （记两次会把「当日已用」算成两倍，护栏提前触发）。
@@ -765,6 +792,7 @@ pub async fn status_view(
 /// 组装 Qoder 网关路由（**不含 fallback**）。
 pub fn router(state: QoderGatewayState) -> axum::Router {
     use axum::routing::{get, post};
+    crate::privacy_mask::ensure_installed();
     let body_limit = state.body_limit_bytes;
     axum::Router::new()
         .merge(crate::health_routes(routes::health))
@@ -773,6 +801,9 @@ pub fn router(state: QoderGatewayState) -> axum::Router {
         .route("/v1/chat/completions", post(routes::chat_completions))
         .route("/v1/messages", post(routes::messages))
         .route("/v1/responses", post(routes::responses))
+        .layer(axum::middleware::from_fn(
+            crate::privacy_mask::http_privacy_guard,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             routes::bearer_auth,
@@ -1016,5 +1047,46 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ★ 字节级统计必须随 record_request 落进日志 JSON（camelCase，与 WB `RequestMeta` 对齐）。
+    #[tokio::test]
+    async fn record_request_emits_byte_stats_fields() {
+        let state = QoderGatewayState::new(QoderGatewayConfig::default());
+        state.log.clear();
+        state
+            .record_request(
+                "chat",
+                QoderRegion::Cn,
+                "model-x",
+                200,
+                "uid-1",
+                12,
+                false,
+                8,
+                16,
+                None,
+                1.5,
+                None,
+                None,
+                None,
+                None,
+                None,
+                412,
+                768,
+                5,
+                3,
+            )
+            .await;
+        let entries = state.log.list();
+        assert_eq!(entries.len(), 1, "应恰好落一条日志");
+        let entry = &entries[0];
+        assert_eq!(entry["requestBytes"], 412);
+        assert_eq!(entry["responseBytes"], 768);
+        assert_eq!(entry["sseEvents"], 5);
+        assert_eq!(entry["streamChunks"], 3);
+        // 既有字段不得被影响。
+        assert_eq!(entry["accountUid"], "uid-1");
+        assert_eq!(entry["stream"], false);
     }
 }

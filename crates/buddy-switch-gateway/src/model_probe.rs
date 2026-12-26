@@ -1264,7 +1264,7 @@ async fn finish(phase: ProbePhase, target: &ProbeTarget) {
     /* ★ 并入**跨重启台账**（与作业槽的分工见 [`ledger_snapshot`]）：
     作业槽只回答「本轮跑到哪」，而账号页要的是「这些格最近一次怎么样」——
     不落盘的话重启即空，两处「同步」就只剩本次会话。 */
-    record_ledger(&target.scope(), &cells);
+    record_ledger(target.scope(), &cells);
 }
 
 /// 探一格（WB）：**单账号、单次、零重试、有硬超时**。
@@ -1673,7 +1673,7 @@ async fn probe_cell_trae(
     //   `event:error` 或流结束；只把「拿响应头」纳入超时的话，上游中途挂住会永久卡住整轮。
     let outcome = tokio::time::timeout(Duration::from_secs(PROBE_CELL_TIMEOUT_SECS), async {
         // 探测不是客户端流量：不落抓取（`None`），否则会把号池探测混进排查材料里。
-        let response =
+        let (response, _request_body_len) =
             trae_chat_once_for_account(state, &account, variant, model, &raw, None).await?;
         let status = response.status().as_u16();
         // ★ HTTP 2xx **不代表成功**：Trae 上游把业务错误放在 SSE 的 `event:error` 里。
@@ -2263,6 +2263,7 @@ mod tests {
     /// 变异：把 `merge` 改成「先清空再插入」⇒ 第二条「第二轮只剩 1 格」断言红；
     /// 去掉作用域键 ⇒ 隔离断言红。
     #[test]
+    #[allow(clippy::unnecessary_get_then_check)]
     fn ledger_merges_without_erasing_and_keeps_scopes_apart() {
         let mut ledger = LedgerFile::default();
         assert!(ledger.merge("wb-cn", &[test_cell("u1", "m1", ProbeState::Ok)]));

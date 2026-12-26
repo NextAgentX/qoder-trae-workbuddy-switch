@@ -177,6 +177,7 @@ pub fn open_log(home: &std::path::Path, scope: &str, keep: usize) -> RouteDecisi
 ///
 /// `scope` 非空时只读该作用域的台账；为空时枚举 `<home>/*/route_decisions.jsonl`
 /// 合并各作用域最近记录（前端请求日志不按作用域分家，归因视图也要跨域看最近选择）。
+#[allow(clippy::unnecessary_sort_by)]
 pub fn read_recent(home: &std::path::Path, scope: &str, n: usize) -> Vec<RouteDecision> {
     let mut records: Vec<RouteDecision> = Vec::new();
     let mut push_file = |path: &std::path::Path| {

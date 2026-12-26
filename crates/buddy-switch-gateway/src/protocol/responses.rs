@@ -548,7 +548,7 @@ fn log_expiration_summary(
 
 fn log_state_insert_snapshot(states: &HashMap<ResponseStateKey, ResponseStateEntry>) {
     let insertions = RESPONSE_STATE_INSERTIONS.fetch_add(1, Ordering::Relaxed) + 1;
-    if insertions % RESPONSE_STATE_METRICS_EVERY_INSERTS == 0 {
+    if insertions.is_multiple_of(RESPONSE_STATE_METRICS_EVERY_INSERTS) {
         eprintln!(
             "[gateway] Responses state snapshot: entries={} estimated_bytes={} insertions={insertions} cumulative_evictions={} expired_total={} rejected_total={}",
             states.len(),

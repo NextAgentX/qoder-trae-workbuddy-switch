@@ -138,7 +138,7 @@ fn days_from_civil(year: i64, month: u64, day: u64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = (y - era * 400) as u64;
-    let mp = (if month > 2 { month - 3 } else { month + 9 }) as u64; // [0, 11]
+    let mp = if month > 2 { month - 3 } else { month + 9 }; // [0, 11]
     let doy = (153 * mp + 2) / 5 + day - 1; // [0, 365]
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
     era * 146_097 + doe as i64 - 719_468
@@ -416,6 +416,7 @@ impl ApiKeyRecord {
             budget_usd_daily: self.budget_usd_daily,
             budget_usd_monthly: self.budget_usd_monthly,
             concurrency: self.concurrency,
+            budget_windows: Vec::new(),
         }
     }
 
@@ -476,6 +477,9 @@ pub struct KeyPolicy {
     /// 并发上限（`None` = 不限）。
     #[serde(default)]
     pub concurrency: Option<u32>,
+    /// P5 多窗口 / 账号窗口预算（空 = 未配置）。
+    #[serde(default)]
+    pub budget_windows: Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>,
 }
 
 /// **跨产品线共享的「调用者」抽象**（issue #76）。
@@ -515,6 +519,18 @@ pub struct KeyActor {
     /// ★ D3：绑定的接入客户端 id（`claude-code` / `codex` / …）；`None` = 通用 Key。
     /// 随 actor 带进中继，供鉴权 / 记账 / 决策元数据读取，不在台账层另存一份。
     pub client: Option<String>,
+    /// P5：多窗口 / 账号窗口预算（仅 unified Key 台账设置）。
+    pub budget_windows: Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>,
+    /// ★ 统一入口来源命名空间（`wb-cn` / `doubao` / 上游 scope / provider id）；`None` = 非统一入口。
+    pub namespace: Option<String>,
+    /// ★ 统一入口来源类型（`platform` / `external` / `upstream` / `provider`）；`None` = 非统一入口。
+    pub source_kind: Option<&'static str>,
+    /// 低 8：调用方 trace id（`x-trace-id` / `x-request-id`），用于日志与决策台账对齐。
+    pub trace_id: Option<String>,
+    /// 低 8：本次请求的中间件审计记录（司机完成点写单条 selection 时一并带上）。
+    pub middleware: Vec<buddy_switch_core::modules::route_decision::MiddlewareRecord>,
+    /// 低 8：主备回落结果（dispatch 层共享写入，决策台账在完成点回填）。
+    pub model_fallback: std::sync::Arc<std::sync::Mutex<Option<buddy_switch_core::modules::route_decision::ModelFallback>>>,
 }
 
 impl KeyActor {
@@ -530,7 +546,56 @@ impl KeyActor {
             usage,
             scope,
             client: None,
+            budget_windows: Vec::new(),
+            namespace: None,
+            source_kind: None,
+            trace_id: None,
+            middleware: Vec::new(),
+            model_fallback: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    /// 带上本次请求的 trace id 与中间件审计（低 8）。
+    pub fn with_request_context(
+        mut self,
+        trace_id: Option<String>,
+        middleware: Vec<buddy_switch_core::modules::route_decision::MiddlewareRecord>,
+    ) -> Self {
+        self.trace_id = trace_id;
+        self.middleware = middleware;
+        self
+    }
+
+    /// 记录主备回落结果（dispatch 层写，决策台账在完成点读取）。
+    pub fn set_model_fallback(&self, fallback: Option<buddy_switch_core::modules::route_decision::ModelFallback>) {
+        if let Ok(mut guard) = self.model_fallback.lock() {
+            *guard = fallback;
+        }
+    }
+
+    /// 读取主备回落结果（克隆；驱动完成点写台账用）。
+    pub fn model_fallback(&self) -> Option<buddy_switch_core::modules::route_decision::ModelFallback> {
+        self.model_fallback.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    /// 带上统一入口来源元数据（命名空间 + 来源类型），供请求日志观测字段使用。
+    /// 附加多窗口 / 账号窗口预算策略（`gate_before_request` 会并入 `BudgetPolicy.windows`）。
+    pub fn with_budget_windows(
+        mut self,
+        windows: Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>,
+    ) -> Self {
+        self.budget_windows = windows;
+        self
+    }
+
+    pub fn with_source(
+        mut self,
+        namespace: Option<String>,
+        source_kind: Option<&'static str>,
+    ) -> Self {
+        self.namespace = namespace;
+        self.source_kind = source_kind;
+        self
     }
 
     /// 带上绑定的接入客户端（builder 风格，不改既有 `new` 调用点）。
@@ -597,6 +662,7 @@ impl KeyPolicy {
     /// 转成 core 预算 / 并发策略（None 不限 = 沿用既有行为）。
     pub fn budget_policy(&self) -> BudgetPolicy {
         BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: self.budget_usd_daily,
             monthly_usd: self.budget_usd_monthly,
             max_concurrency: self.concurrency,

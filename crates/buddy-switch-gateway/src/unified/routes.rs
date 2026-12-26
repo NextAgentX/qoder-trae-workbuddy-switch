@@ -27,14 +27,16 @@ use std::future::Future;
 use std::pin::Pin;
 
 use buddy_switch_core::modules::catalog::CatalogSource;
-use buddy_switch_core::modules::gateway_namespace::{self, NamespaceSpec, RelayTarget};
+use buddy_switch_core::modules::gateway_namespace::{self, RelayTarget};
+use buddy_switch_core::modules::gateway_sources::{self, SourceKind, SourceRef, SourceSpec};
+use buddy_switch_core::modules::providers::{self, ProviderRuntime};
 use buddy_switch_core::modules::route_decision::{MiddlewareRecord, ModelFallback};
 
 use super::apikey::UnifiedApiKeyRecord;
 use super::config::{known_ids, UnifiedGatewayConfig};
 use super::state::UnifiedGatewayState;
 use crate::disabled_models::is_disabled;
-use crate::model_binding::model_allowed;
+use crate::model_binding::{model_allowed_extended, resolve_model_alias};
 use crate::routes::json_response;
 
 /// `GET /health`：存活探针，**免鉴权**（与 WB 网关同名同义；`/healthz` 是兼容别名，
@@ -50,7 +52,7 @@ pub async fn health(State(state): State<UnifiedGatewayState>) -> Response {
             "running": true,
             "enabled": config.enabled,
             "port": config.port,
-            "namespaces": config.enabled_namespaces().iter().map(|s| s.id).collect::<Vec<_>>(),
+            "namespaces": config.enabled_namespaces().iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
             "keys": { "total": keys.len(), "active": keys.iter().filter(|k| k.is_active()).count() },
         }),
     )
@@ -64,11 +66,11 @@ pub async fn status(State(state): State<UnifiedGatewayState>, headers: HeaderMap
     };
     let config = state.config_snapshot().await;
     // 只列**本 Key 可用**的命名空间（未授权的对它等于不存在）
-    let available: Vec<&str> = config
+    let available: Vec<String> = config
         .enabled_namespaces()
         .iter()
-        .filter(|spec| record.authorizes(spec.id))
-        .map(|spec| spec.id)
+        .filter(|spec| record.authorizes(&spec.id))
+        .map(|spec| spec.id.clone())
         .collect();
     json_response(
         StatusCode::OK,
@@ -100,16 +102,16 @@ pub async fn models(State(state): State<UnifiedGatewayState>, headers: HeaderMap
     let config = state.config_snapshot().await;
     // ★ 只列**有账号**的命名空间（`usable_namespaces`）：启用一个无账号的命名空间仍会
     //   让客户端把它当成可用来源刷进清单（见 `usable_namespaces` 文档）。
-    let specs: Vec<&'static NamespaceSpec> = config
+    let specs: Vec<SourceSpec> = config
         .usable_namespaces()
         .into_iter()
-        .filter(|spec| record.authorizes(spec.id))
+        .filter(|spec| record.authorizes(&spec.id))
         .collect();
     // 监听端口**不触发重识别**（`refresh = false`）：它给客户端用，不该由一次拉清单
     // 触发上游探测。「重新识别」只在管理面（`models_preview(true)`）。
     let mut entries = collect_namespace_models(&specs, false).await;
-    // D3：按该 Key 的 `models` 清单过滤模型（空清单 = 不限）；裸名匹配口径与请求侧一致。
-    filter_entries_by_binding(&mut entries, &record.models);
+    // D3/P5：按该 Key 的 `models` + `model_patterns` 过滤模型（都空 = 不限）；裸名匹配口径与请求侧一致。
+    filter_entries_by_binding(&mut entries, &record.models, &record.model_patterns);
     json_response(StatusCode::OK, build_models_response(&entries))
 }
 
@@ -157,6 +159,15 @@ impl LlmEndpoint {
             Self::Chat => "chat",
             Self::Messages => "messages",
             Self::Responses => "responses",
+        }
+    }
+
+    /// 入站协议（driver 层口径）。
+    fn inbound(self) -> crate::sources::InboundProtocol {
+        match self {
+            Self::Chat => crate::sources::InboundProtocol::Chat,
+            Self::Messages => crate::sources::InboundProtocol::Messages,
+            Self::Responses => crate::sources::InboundProtocol::Responses,
         }
     }
 }
@@ -214,15 +225,17 @@ async fn relay_llm(
         Err(error) => return endpoint_error(endpoint, error),
     };
 
-    // ② 命名空间把关（**唯一实现**：解析 → 非空 → 启用 → 授权）
-    let (spec, bare) = match guard_namespace(&config, &record, &requested) {
-        Ok(pair) => pair,
+    // ② 命名空间把关 + P5 虚拟来源（group/auto）/ 别名 / 显式降级链解析
+    let resolved = match resolve_route_target(&config, &record, &requested) {
+        Ok(resolved) => resolved,
         Err(error) => return endpoint_error(endpoint, error),
     };
+    let spec = resolved.spec.clone();
+    let bare = resolved.bare.clone();
+    let mut extra_fallbacks = resolved.fallbacks;
 
-    // ②' D3：模型清单把关 —— 该 Key 的 `models` 非空时，请求模型必须落在清单内。
-    // 与 `disabled_models` 同档：机器可读、按裸名判定；空清单 = 不限。
-    if !model_allowed(&record.models, bare) {
+    // ②' D3/P5：模型清单 / 模式化授权把关 —— 精确清单与 `model_patterns` 取并集；都空 = 不限。
+    if !model_allowed_extended(&record.models, &record.model_patterns, &spec.id, &bare) {
         return endpoint_error(
             endpoint,
             HttpError {
@@ -259,7 +272,7 @@ async fn relay_llm(
         let mut middleware_request = crate::middleware::RequestCtx {
             protocol: endpoint.protocol_label().to_string(),
             client: record.client.clone(),
-            namespace: Some(spec.id.to_string()),
+            namespace: Some(effective_spec.id.clone()),
             model: bare.to_string(),
             body: serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null),
             trace_id: None,
@@ -288,9 +301,14 @@ async fn relay_llm(
                 .trim()
                 .to_string();
             if !rewritten_model.is_empty() {
-                match guard_namespace(&config, &record, &rewritten_model) {
+                match resolve_route_target(&config, &record, &rewritten_model) {
                     Ok(rewritten) => {
-                        if !model_allowed(&record.models, rewritten.1) {
+                        if !model_allowed_extended(
+                            &record.models,
+                            &record.model_patterns,
+                            &rewritten.spec.id,
+                            &rewritten.bare,
+                        ) {
                             return endpoint_error(
                                 endpoint,
                                 HttpError {
@@ -299,13 +317,14 @@ async fn relay_llm(
                                     code: "model_not_allowed".to_string(),
                                     message: format!(
                                         "模型 `{}` 不在该 API Key 允许的清单内。",
-                                        rewritten.1
+                                        rewritten.bare
                                     ),
                                 },
                             );
                         }
-                        effective_spec = rewritten.0;
-                        effective_bare = rewritten.1.to_string();
+                        effective_spec = rewritten.spec;
+                        effective_bare = rewritten.bare;
+                        extra_fallbacks = rewritten.fallbacks;
                     }
                     Err(error) => return endpoint_error(endpoint, error),
                 }
@@ -335,22 +354,34 @@ async fn relay_llm(
             state.key_usage.clone(),
             "unified",
         )
-        .with_client(record.client.clone()),
+        .with_client(record.client.clone())
+        .with_budget_windows(record.budget_windows.clone())
+        .with_source(
+            Some(effective_spec.id.clone()),
+            Some(crate::sources::source_kind_str(effective_spec.kind)),
+        )
+        // 低 8：trace id 与中间件审计随 actor 带进 driver 完成点的单条决策记录。
+        .with_request_context(trace_id_from_headers(&headers), middleware_records.clone()),
     );
 
     // ④ D3：按绑定清单解析主备模型并执行「主模型先试一次 → 可重试失败仅回落一次」。
     //    `models[0]`=主、`models[1]`=备；`model_plan=="backup"` 首选 `models[1]` 且不再二次回落；
     //    空清单 / null / default 保持现状。出站接缝见 [`dispatch_with_fallback`]。
-    // 决策台账：把本次请求的中间件审计写进统一作用域 `route_decisions.jsonl`（best-effort）。
-    record_unified_selection(&record, &effective_bare, &middleware_records);
+    // 低 8：Driver 源（外部 / 上游 / 供应商）的决策记录归并到 driver 完成点（由 driver 写一次，
+    // 带 actor 上的 trace/middleware/fallback）；平台源仍在此写统一作用域审计。
+    if matches!(effective_spec.kind, SourceKind::Platform) {
+        record_unified_selection(&record, &effective_bare, &middleware_records);
+    }
 
     let plan = plan_models(&record.models, &record.model_plan);
     dispatch_with_fallback(
         &plan,
+        &state,
         &config,
         &record,
-        effective_spec,
+        &effective_spec,
         &effective_bare,
+        &extra_fallbacks,
         &headers,
         endpoint,
         &request_body,
@@ -432,6 +463,7 @@ fn fallback_reason(status: StatusCode) -> String {
 
 /// D3：判定首次响应是否触发一次回落 —— 有备用模型且状态可重试。
 /// 回落只发生一次（外层无循环），故总尝试 ≤ 2。
+#[cfg(test)]
 fn should_fallback(plan: &PlanModels, first_status: StatusCode) -> bool {
     plan.backup.is_some() && retryable_status(first_status)
 }
@@ -442,12 +474,17 @@ fn should_fallback(plan: &PlanModels, first_status: StatusCode) -> bool {
 /// 「主模型先试一次、可重试失败仅回落一次、总出站 ≤ 2、不第三跳」。
 trait UpstreamSender: Send + Sync {
     /// 把一次（已改写模型的）请求发到目标中继，返回上游响应。
+    #[allow(clippy::too_many_arguments)]
     fn send<'a>(
         &'a self,
-        spec: &'static NamespaceSpec,
+        state: &'a UnifiedGatewayState,
+        config: &'a UnifiedGatewayConfig,
+        spec: &'a SourceSpec,
         body: Bytes,
         headers: &'a HeaderMap,
         endpoint: LlmEndpoint,
+        bare: &'a str,
+        gated: bool,
         actor: &'a std::sync::Arc<crate::apikey::KeyActor>,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>>;
 }
@@ -458,13 +495,19 @@ struct RealUpstream;
 impl UpstreamSender for RealUpstream {
     fn send<'a>(
         &'a self,
-        spec: &'static NamespaceSpec,
+        state: &'a UnifiedGatewayState,
+        config: &'a UnifiedGatewayConfig,
+        spec: &'a SourceSpec,
         body: Bytes,
         headers: &'a HeaderMap,
         endpoint: LlmEndpoint,
+        bare: &'a str,
+        gated: bool,
         actor: &'a std::sync::Arc<crate::apikey::KeyActor>,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
-        Box::pin(dispatch_one(headers, endpoint, spec, body, actor))
+        Box::pin(dispatch_one(
+            state, config, headers, endpoint, spec, body, bare, gated, actor,
+        ))
     }
 }
 
@@ -473,12 +516,15 @@ impl UpstreamSender for RealUpstream {
 /// - 回落只走这一条分支，外层无循环 ⇒ 不会无限重试，也不与账号轮换叠加；
 /// - `model_plan == "backup"` 由 [`plan_models`] 把 `backup` 置 `None`，故不再二次回落；
 /// - 回落事件经 [`record_model_fallback`] best-effort 写进 unified 作用域决策台账。
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_with_fallback<S: UpstreamSender>(
     plan: &PlanModels,
+    state: &UnifiedGatewayState,
     config: &UnifiedGatewayConfig,
     record: &UnifiedApiKeyRecord,
-    primary_spec: &'static NamespaceSpec,
+    primary_spec: &SourceSpec,
     primary_bare: &str,
+    extra_fallbacks: &[(SourceSpec, String)],
     headers: &HeaderMap,
     endpoint: LlmEndpoint,
     raw: &str,
@@ -487,6 +533,41 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
     send: &S,
 ) -> Response {
     let first_bare = plan.primary.as_deref().unwrap_or(primary_bare);
+    // 候选链：主目标 → 模型主备（仅一次）→ 显式跨来源 / group / auto 备用链（按顺序，首字节前换）。
+    let mut targets: Vec<(SourceSpec, String)> =
+        vec![(primary_spec.clone(), first_bare.to_string())];
+    if let Some(backup_model) = plan.backup.as_ref() {
+        if let Ok((backup_spec, backup_bare)) =
+            guard_namespace(config, record, backup_model.as_str())
+        {
+            targets.push((backup_spec, backup_bare.to_string()));
+        }
+    }
+    targets.extend(extra_fallbacks.iter().cloned());
+
+    // 统一并发 / 预算闸只在这里执行一次（不再在每个 driver 分支重复执行）：
+    // 只要链上有一跳是 Driver 源（External / Upstream / Provider），整条请求就占一次槽、记一次请求数；
+    // `GatePermit` 持有到本函数返回（含所有回落尝试）后 drop 自动归还。
+    let needs_gate = targets.iter().any(|(spec, _)| !matches!(spec.kind, SourceKind::Platform));
+    let _gate_permit = if needs_gate {
+        match crate::sources::gate_before_request(actor, state) {
+            Ok(permit) => Some(permit),
+            Err(rejected) => {
+                return endpoint_error(
+                    endpoint,
+                    HttpError {
+                        status: rejected.status,
+                        kind: rejected.kind,
+                        code: rejected.code.to_string(),
+                        message: rejected.message,
+                    },
+                );
+            }
+        }
+    } else {
+        None
+    };
+
     // 中间件改写过 body：保留改写后的模型 / 字段，不再强制回写到 plan 主模型；
     // 未触达（含空链）维持旧行为：按 plan 主模型规范 body。
     let first_body = if body_touched {
@@ -494,32 +575,71 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
     } else {
         Bytes::from(crate::model_route::rewrite_body_model(raw, first_bare))
     };
+    // request.pass_errors：主来源 Provider 要求错误透传时，其错误响应（非 2xx）
+    // 不再尝试降级链 / 组内下一个成员，直接把该响应返回调用方。
+    let primary_passthrough_errors = primary_passthrough_errors(primary_spec);
     let mut response = send
-        .send(primary_spec, first_body, headers, endpoint, actor)
+        .send(
+            state,
+            config,
+            primary_spec,
+            first_body,
+            headers,
+            endpoint,
+            first_bare,
+            needs_gate,
+            actor,
+        )
         .await;
     let mut fallback: Option<ModelFallback> = None;
 
-    if let Some(backup_model) = plan.backup.as_ref() {
-        if should_fallback(plan, response.status()) {
-            if let Ok((backup_spec, backup_bare)) =
-                guard_namespace(config, record, backup_model.as_str())
-            {
-                let backup_body =
-                    Bytes::from(crate::model_route::rewrite_body_model(raw, backup_bare));
-                let backup_response = send
-                    .send(backup_spec, backup_body, headers, endpoint, actor)
-                    .await;
-                fallback = Some(ModelFallback {
-                    from: Some(first_bare.to_string()),
-                    to: backup_bare.to_string(),
-                    reason: fallback_reason(response.status()),
-                });
-                response = backup_response;
-            }
+    for (backup_spec, backup_bare) in targets.iter().skip(1) {
+        // pass_errors：主来源错误响应直接透传，不进入降级链。
+        if primary_passthrough_errors && !response.status().is_success() {
+            break;
         }
+        if !retryable_status(response.status()) {
+            break;
+        }
+        // 回落可能跨命名空间（A 源主模型 → B 源备用模型）：日志 / 配额归因要换成备用来源，
+        // 不能继续沿用主来源的 namespace / sourceKind。
+        let backup_actor = if backup_spec.id != primary_spec.id
+            || backup_spec.kind != primary_spec.kind
+        {
+            std::sync::Arc::new((**actor).clone().with_source(
+                Some(backup_spec.id.clone()),
+                Some(crate::sources::source_kind_str(backup_spec.kind)),
+            ))
+        } else {
+            actor.clone()
+        };
+        let backup_body = if body_touched {
+            Bytes::from(raw.to_string())
+        } else {
+            Bytes::from(crate::model_route::rewrite_body_model(raw, backup_bare))
+        };
+        fallback = Some(ModelFallback {
+            from: Some(first_bare.to_string()),
+            to: backup_bare.clone(),
+            reason: fallback_reason(response.status()),
+        });
+        response = send
+            .send(
+                state,
+                config,
+                backup_spec,
+                backup_body,
+                headers,
+                endpoint,
+                backup_bare.as_str(),
+                needs_gate,
+                &backup_actor,
+            )
+            .await;
     }
 
-    if let Some(fb) = fallback {
+    if let Some(fb) = fallback.clone() {
+        actor.set_model_fallback(Some(fb.clone()));
         record_model_fallback(record, fb);
     }
 
@@ -593,15 +713,294 @@ async fn apply_response_middleware(response: Response, endpoint: LlmEndpoint) ->
     }
 }
 
-/// 分派一次请求到目标产品线中继（统一入口不复制选号 / 换号 / 流式实现）。
+/// §5.5：统一入口 driver（外部 / 上游 / 供应商）逐请求日志上下文。
+///
+/// 写入 WB 日志环（`get_unified_gateway_logs` 的聚合来源之一），带 `keyScope=unified` +
+/// `namespace` + `sourceKind` + `account`；平台来源的这几项由各产品线中继从 `KeyActor` 透传。
+///
+/// 观测时机：非流式在读完响应体后解析 `usage` 再落日志；流式在 SSE 结束时从尾部解析
+/// usage 帧再落日志（与产品线中继同口径），避免「拿到响应头就记 0 token」。
+/// 非流式响应体 → 统一 usage 口径（JSON 解析失败 / 无 usage ⇒ 全 0）。
+fn source_usage_from_response_bytes(bytes: &[u8]) -> crate::sources::UsageTokens {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .as_ref()
+        .and_then(crate::sources::usage_from_json)
+        .unwrap_or_default()
+}
+
+/// 低 8：调用方 trace id（`x-trace-id` 优先，其次 `x-request-id`）。
+fn trace_id_from_headers(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-trace-id")
+        .or_else(|| headers.get("x-request-id"))
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// 低 8：从 driver 响应内部头取出尝试摘要与选择原因（取后即删，不泄漏给客户端）。
+fn take_decision_headers(
+    headers: &mut HeaderMap,
+    fallback_member: &str,
+    fallback_reason: &str,
+) -> (Vec<Value>, Option<String>) {
+    let attempts = headers
+        .remove(crate::sources::INTERNAL_ATTEMPTS_HEADER)
+        .and_then(|value| value.to_str().ok().map(str::to_string))
+        .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
+        .filter(|list| !list.is_empty())
+        .unwrap_or_else(|| {
+            vec![json!({
+                "member": fallback_member,
+                "reason": fallback_reason,
+                "chosen": true,
+            })]
+        });
+    let selection_reason = headers
+        .remove(crate::sources::INTERNAL_SELECTION_REASON_HEADER)
+        .and_then(|value| value.to_str().ok().map(str::to_string))
+        .or_else(|| Some(fallback_reason.to_string()));
+    (attempts, selection_reason)
+}
+
+#[derive(Clone)]
+struct SourceLogContext {
+    spec_id: String,
+    source_kind: &'static str,
+    endpoint: &'static str,
+    label: &'static str,
+    model: String,
+    stream: bool,
+    started: std::time::Instant,
+    key_id: String,
+    key_scope: &'static str,
+    account: String,
+    status: u16,
+    error: Option<String>,
+    /// 低 8：driver 完成点回填摘要（尝试列表 / 选择原因 / trace id）。
+    attempts: Vec<Value>,
+    selection_reason: Option<String>,
+    trace_id: Option<String>,
+    /// 请求体字节数（未读到 / 失败路径记 0）。
+    request_bytes: u64,
+    /// 响应体字节数（流式累计；未读到 / 失败路径记 0）。
+    response_bytes: u64,
+    /// SSE 事件条数（`data:` 帧计数；非流式记 0）。
+    sse_events: u64,
+    /// 流式分块数（收到的 chunk 条数；非流式记 0）。
+    stream_chunks: u64,
+}
+
+impl SourceLogContext {
+    fn new(
+        spec: &SourceSpec,
+        endpoint: LlmEndpoint,
+        label: &'static str,
+        model: &str,
+        stream: bool,
+        started: std::time::Instant,
+        actor: &crate::apikey::KeyActor,
+    ) -> Self {
+        Self {
+            spec_id: spec.id.clone(),
+            source_kind: crate::sources::source_kind_str(spec.kind),
+            endpoint: endpoint.path(),
+            label,
+            model: model.to_string(),
+            stream,
+            started,
+            key_id: actor.key_id.clone(),
+            key_scope: actor.scope,
+            account: String::new(),
+            status: 0,
+            error: None,
+            attempts: Vec::new(),
+            selection_reason: None,
+            trace_id: None,
+            request_bytes: 0,
+            response_bytes: 0,
+            sse_events: 0,
+            stream_chunks: 0,
+        }
+    }
+
+    /// 回填请求体字节数（未读到 / 失败路径保持 0）。
+    fn with_request_bytes(mut self, request_bytes: u64) -> Self {
+        self.request_bytes = request_bytes;
+        self
+    }
+
+    fn with_decision(
+        mut self,
+        attempts: Vec<Value>,
+        selection_reason: Option<String>,
+        trace_id: Option<String>,
+    ) -> Self {
+        self.attempts = attempts;
+        self.selection_reason = selection_reason;
+        self.trace_id = trace_id;
+        self
+    }
+
+    fn with_outcome(mut self, account: impl Into<String>, status: u16, error: Option<String>) -> Self {
+        self.account = account.into();
+        self.status = status;
+        self.error = error;
+        self
+    }
+
+    fn to_meta(&self, usage: crate::sources::UsageTokens, elapsed_ms: i64) -> crate::logging::RequestMeta {
+        crate::logging::RequestMeta {
+            endpoint: self.endpoint,
+            method: "POST",
+            region: buddy_switch_core::modules::region::Region::Cn,
+            account: self.account.clone(),
+            account_uid: self.account.clone(),
+            key_id: Some(self.key_id.clone()),
+            key_scope: Some(self.key_scope),
+            namespace: Some(self.spec_id.clone()),
+            source_kind: Some(self.source_kind),
+            model: self.model.clone(),
+            status: self.status,
+            latency_ms: elapsed_ms,
+            total_ms: elapsed_ms,
+            prompt_tokens: usage.input,
+            completion_tokens: usage.output,
+            cached_tokens: (usage.cached > 0).then_some(usage.cached),
+            credit: 0.0,
+            stream: self.stream,
+            error: self.error.clone(),
+            attempts: self.attempts.clone(),
+            selection_reason: self.selection_reason.clone(),
+            trace_id: self.trace_id.clone(),
+            request_bytes: self.request_bytes,
+            response_bytes: self.response_bytes,
+            sse_events: self.sse_events,
+            stream_chunks: self.stream_chunks,
+            socket_write_bytes: None,
+            socket_write_scope: None,
+        }
+    }
+
+    fn record_now(&self, usage: crate::sources::UsageTokens) {
+        let elapsed = self.started.elapsed().as_millis() as i64;
+        let wb = <crate::WbGateway as crate::GatewayProduct>::shared_state();
+        wb.log.record(self.to_meta(usage, elapsed).to_value());
+    }
+
+
+    /// 观测一次 driver 响应：非流式读完整包解析 usage；流式包装 body 在结束时解析。
+    async fn observe(mut self, response: Response) -> Response {
+        let status = response.status();
+        self.status = status.as_u16();
+        if !status.is_success() && self.error.is_none() {
+            self.error = Some(format!("{}返回 HTTP {}", self.label, self.status));
+        }
+        let (parts, body) = response.into_parts();
+        let is_sse = self.stream
+            && parts
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(|value| value.contains("text/event-stream"))
+                .unwrap_or(false);
+        if !is_sse {
+            let bytes = match axum::body::to_bytes(body, 32 * 1024 * 1024).await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    let mut ctx = self;
+                    ctx.status = StatusCode::BAD_GATEWAY.as_u16();
+                    ctx.error = Some(format!("读取响应体失败：{error}"));
+                    ctx.record_now(crate::sources::UsageTokens::default());
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({"error":{"message":"读取上游响应体失败","type":"api_error"}})),
+                    )
+                        .into_response();
+                }
+            };
+            let usage = source_usage_from_response_bytes(&bytes);
+            self.response_bytes = bytes.len() as u64;
+            self.record_now(usage);
+            return Response::from_parts(parts, Body::from(bytes));
+        }
+
+        let ctx = self;
+        let stream_ctx = ctx.clone();
+        let stream_stats = std::sync::Arc::new(crate::logging::SharedStreamStats::default());
+        let stream = async_stream::stream! {
+            let mut body = body.into_data_stream();
+            let mut tail = String::new();
+            while let Some(item) = body.next().await {
+                match item {
+                    Ok(chunk) => {
+                        // 响应字节 / chunk 数 / SSE 事件按行缓冲解析累计（跨 chunk 拼行）。
+                        stream_stats.push_chunk(&chunk);
+                        tail.push_str(&String::from_utf8_lossy(&chunk));
+                        if tail.len() > 128 * 1024 {
+                            let keep = tail.len() - 64 * 1024;
+                            tail.drain(..keep);
+                        }
+                        yield Ok::<Bytes, axum::Error>(chunk);
+                    }
+                    Err(error) => {
+                        let (response_bytes, sse_events, stream_chunks) =
+                            stream_stats.snapshot();
+                        let mut failed = stream_ctx.clone();
+                        failed.response_bytes = response_bytes;
+                        failed.sse_events = sse_events;
+                        failed.stream_chunks = stream_chunks;
+                        failed.error = Some(format!("读取响应流失败：{error}"));
+                        failed.record_now(crate::sources::UsageTokens::default());
+                        yield Err(error);
+                        return;
+                    }
+                }
+            }
+            let usage = usage_breakdown_from_sse_tail(&tail)
+                .map(|breakdown| crate::sources::UsageTokens {
+                    input: breakdown.prompt,
+                    output: breakdown.completion,
+                    cached: breakdown.cached,
+                })
+                .unwrap_or_default();
+            let (response_bytes, sse_events, stream_chunks) = stream_stats.snapshot();
+            let mut finished = stream_ctx;
+            finished.response_bytes = response_bytes;
+            finished.sse_events = sse_events;
+            finished.stream_chunks = stream_chunks;
+            finished.record_now(usage);
+        };
+        Response::from_parts(parts, Body::from_stream(stream))
+    }
+}
+fn request_is_stream(body: &Bytes) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("stream").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// 分派一次请求到目标中继 / driver（统一入口不复制选号 / 换号 / 流式实现）。
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_one(
+    state: &UnifiedGatewayState,
+    config: &UnifiedGatewayConfig,
     headers: &HeaderMap,
     endpoint: LlmEndpoint,
-    spec: &'static NamespaceSpec,
+    spec: &SourceSpec,
     rewritten: Bytes,
+    bare: &str,
+    gated: bool,
     actor: &std::sync::Arc<crate::apikey::KeyActor>,
 ) -> Response {
-    match gateway_namespace::relay_target_of(spec) {
+    let started = std::time::Instant::now();
+    let stream = request_is_stream(&rewritten);
+    // 请求体字节数（`rewritten` 随后被 move 进中继，先在此留快照）。
+    let request_bytes = rewritten.len() as u64;
+    match spec.relay_target() {
         RelayTarget::Wb(region) => {
             use crate::routes::chat::PrefixPolicy::AlreadyResolved;
             let wb = <crate::WbGateway as crate::GatewayProduct>::shared_state();
@@ -726,21 +1125,26 @@ async fn dispatch_one(
         统一入口不重复实现豆包的选号 / 签名 / SSE 解析 —— 那些只在
         `external.rs` 里有一份；这里只做「认证 + 命名空间 + 配额」后转发。 */
         RelayTarget::External(provider) => {
-            // 外部中继没有 `KeyActor` 记账钩子，请求数配额在这里判；
+            // 外部中继没有 `KeyActor` 记账钩子：请求数配额 + 预算闸在这里统一判；
             // token 配额仍由外部网关自己的请求日志统计（见 EXTERNAL-CREDITS）。
-            if let Some(message) =
-                actor.check_quota_and_count(buddy_switch_core::modules::config::now_ms())
-            {
-                return endpoint_error(
-                    endpoint,
-                    HttpError {
-                        status: StatusCode::TOO_MANY_REQUESTS,
-                        kind: "rate_limit_error",
-                        code: "key_quota_exceeded".to_string(),
-                        message,
-                    },
-                );
-            }
+            let _permit = if gated {
+                None
+            } else {
+                match crate::sources::gate_before_request(actor, state) {
+                    Ok(permit) => Some(permit),
+                    Err(rejected) => {
+                        return endpoint_error(
+                            endpoint,
+                            HttpError {
+                                status: rejected.status,
+                                kind: rejected.kind,
+                                code: rejected.code.to_string(),
+                                message: rejected.message,
+                            },
+                        );
+                    }
+                }
+            };
             let allowed = if matches!(actor.policy.scope_mode, crate::apikey::ScopeMode::Selected) {
                 if !actor.policy.scope_accounts.is_empty() {
                     Some(actor.policy.scope_accounts.join(","))
@@ -755,16 +1159,214 @@ async fn dispatch_one(
             } else {
                 None
             };
-            forward_external(
+            let trace_id = trace_id_from_headers(headers);
+            let response = forward_external(
                 provider,
                 endpoint,
-                &headers,
+                headers,
                 rewritten,
                 allowed,
                 Some(actor.clone()),
+                state,
+                bare,
+            )
+            .await;
+            let status = response.status().as_u16();
+            // 下游本地网关通过可选响应头回传实际命中的账号 id；未回传时退回来源 id。
+            let account = response
+                .headers()
+                .get(crate::external::ACCOUNT_RESPONSE_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| spec.id.clone());
+            // 低 8：External 源在完成点写一条来源决策（带 trace/middleware）。
+            crate::sources::record_source_decision(
+                spec,
+                bare,
+                &[(account.clone(), "external")],
+                (status < 400).then_some(account.as_str()),
+                Some(actor),
+            );
+            let attempts = crate::sources::attempts_summary_json(
+                &[(account.clone(), "external")],
+                (status < 400).then_some(account.as_str()),
+            );
+            SourceLogContext::new(spec, endpoint, "外部平台", bare, stream, started, actor)
+                .with_request_bytes(request_bytes)
+                .with_outcome(account, status, None)
+                .with_decision(attempts, Some("external".to_string()), trace_id)
+                .observe(response)
+                .await
+        }
+        /* ★ 上游账本（P2）：多账号选号 + 冷却 + 三协议入站，唯一实现在 `sources::upstream`。 */
+        RelayTarget::Upstream(_agent_id) => {
+            let _permit = if gated {
+                None
+            } else {
+                match crate::sources::gate_before_request(actor, state) {
+                    Ok(permit) => Some(permit),
+                    Err(rejected) => {
+                        return endpoint_error(
+                            endpoint,
+                            HttpError {
+                                status: rejected.status,
+                                kind: rejected.kind,
+                                code: rejected.code.to_string(),
+                                message: rejected.message,
+                            },
+                        );
+                    }
+                }
+            };
+            let options = crate::sources::upstream::RelayOptions {
+                fixed_account: None,
+                account_whitelist: crate::sources::upstream_account_whitelist(actor),
+                max_rotate: config.max_rotate.max(1),
+                sticky_ttl_ms: config.sticky_ttl_ms,
+            };
+            match crate::sources::upstream::relay(
+                state,
+                spec,
+                endpoint.inbound(),
+                headers,
+                rewritten,
+                bare,
+                actor,
+                options,
             )
             .await
+            {
+                Ok(mut response) => {
+                    let account = response
+                        .headers_mut()
+                        .remove(crate::sources::upstream::ACCOUNT_HEADER)
+                        .and_then(|value| value.to_str().ok().map(str::to_string))
+                        .unwrap_or_default();
+                    let status = response.status().as_u16();
+                    let (attempts, selection_reason) = take_decision_headers(
+                        response.headers_mut(),
+                        &account,
+                        "upstream",
+                    );
+                    SourceLogContext::new(spec, endpoint, "上游", bare, stream, started, actor)
+                        .with_request_bytes(request_bytes)
+                        .with_outcome(account, status, None)
+                        .with_decision(attempts, selection_reason, trace_id_from_headers(headers))
+                        .observe(response)
+                        .await
+                }
+                Err(error) => {
+                    let account = error.account.clone().unwrap_or_default();
+                    let attempts = vec![json!({
+                        "member": account,
+                        "reason": "upstream_error",
+                        "chosen": false,
+                    })];
+                    let http = source_error_to_http(error);
+                    let status = http.status.as_u16();
+                    let message = http.message.clone();
+                    SourceLogContext::new(spec, endpoint, "上游", bare, stream, started, actor)
+                        .with_request_bytes(request_bytes)
+                        .with_outcome(account, status, Some(message))
+                        .with_decision(
+                            attempts,
+                            Some("upstream_error".to_string()),
+                            trace_id_from_headers(headers),
+                        )
+                        .record_now(crate::sources::UsageTokens::default());
+                    endpoint_error(endpoint, http)
+                }
+            }
         }
+        /* ★ API Key 供应商（P3）：协议选择 / 映射 / 代理 / SSE / usage，唯一实现在 `sources::provider`。 */
+        RelayTarget::Provider(_provider_id) => {
+            let _permit = if gated {
+                None
+            } else {
+                match crate::sources::gate_before_request(actor, state) {
+                    Ok(permit) => Some(permit),
+                    Err(rejected) => {
+                        return endpoint_error(
+                            endpoint,
+                            HttpError {
+                                status: rejected.status,
+                                kind: rejected.kind,
+                                code: rejected.code.to_string(),
+                                message: rejected.message,
+                            },
+                        );
+                    }
+                }
+            };
+            match crate::sources::provider::relay(
+                state,
+                spec,
+                endpoint.inbound(),
+                headers,
+                rewritten,
+                bare,
+                actor,
+            )
+            .await
+            {
+                Ok(mut response) => {
+                    let status = response.status().as_u16();
+                    let (attempts, selection_reason) = take_decision_headers(
+                        response.headers_mut(),
+                        &spec.id,
+                        "single",
+                    );
+                    SourceLogContext::new(spec, endpoint, "供应商", bare, stream, started, actor)
+                        .with_request_bytes(request_bytes)
+                        .with_outcome(spec.id.clone(), status, None)
+                        .with_decision(attempts, selection_reason, trace_id_from_headers(headers))
+                        .observe(response)
+                        .await
+                }
+                Err(error) => {
+                    let account = error
+                        .account
+                        .clone()
+                        .unwrap_or_else(|| spec.id.clone());
+                    let attempts = vec![json!({
+                        "member": account,
+                        "reason": "single",
+                        "chosen": false,
+                    })];
+                    let http = source_error_to_http(error);
+                    let status = http.status.as_u16();
+                    let message = http.message.clone();
+                    SourceLogContext::new(spec, endpoint, "供应商", bare, stream, started, actor)
+                        .with_request_bytes(request_bytes)
+                        .with_outcome(account, status, Some(message))
+                        .with_decision(
+                            attempts,
+                            Some("single".to_string()),
+                            trace_id_from_headers(headers),
+                        )
+                        .record_now(crate::sources::UsageTokens::default());
+                    endpoint_error(endpoint, http)
+                }
+            }
+        }
+    }
+}
+
+/// driver 错误 → 统一入口的错误体（按端点选信封形状由 `endpoint_error` 完成）。
+fn source_error_to_http(error: crate::sources::SourceError) -> HttpError {
+    let (status, kind, code, message) = crate::sources::normalize_source_error(
+        error.status,
+        error.kind,
+        &error.code,
+        &error.message,
+    );
+    HttpError {
+        status,
+        kind,
+        code: if code == "dynamic" { error.code } else { code.to_string() },
+        message,
     }
 }
 
@@ -799,6 +1401,7 @@ fn record_model_fallback(record: &UnifiedApiKeyRecord, fb: ModelFallback) {
 /// - **不复制** Chat 协议：外部网关已经处理 OpenAI / Anthropic / Responses 三种入站；
 /// - 自动拉起：外部网关没启动时先 `runtime().start()`，失败给出可操作提示；
 /// - 流式：原样把上游 body 以 stream 返回，不做缓冲。
+#[allow(clippy::too_many_arguments)]
 async fn forward_external(
     provider_id: &str,
     endpoint: LlmEndpoint,
@@ -806,6 +1409,8 @@ async fn forward_external(
     body: Bytes,
     allowed_accounts: Option<String>,
     actor: Option<std::sync::Arc<crate::apikey::KeyActor>>,
+    state: &UnifiedGatewayState,
+    model: &str,
 ) -> Response {
     let provider = match crate::external::Provider::parse(provider_id) {
         Ok(provider) => provider,
@@ -891,12 +1496,35 @@ async fn forward_external(
         .to_str()
         .map(|value| value.contains("text/event-stream"))
         .unwrap_or(false);
+    // 上游响应头（request-id / cache-control 等）除逐跳与长度/编码头外原样回传；
+    // body 已被本层重新封装（非流式读完 / 流式重包装），content-length 与 content-encoding 已不可信。
+    let passthrough_headers: Vec<(HeaderName, HeaderValue)> = upstream
+        .headers()
+        .iter()
+        .filter(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "content-type"
+                    | "content-length"
+                    | "content-encoding"
+                    | "transfer-encoding"
+                    | "connection"
+                    | "keep-alive"
+                    | "upgrade"
+                    | "trailer"
+            )
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
 
     /* 统一 Key 的 token 配额要和 WB / Trae / Qoder 同口径：
     非流式先取完 body 再回包（响应是 JSON；媒体生成不计 token，解析不到就不记）；
-    流式边转发边扫描 `usage`，**不缓冲整条 SSE**，客户端看到的字节不变。 */
+    流式边转发边扫描 `usage`，**不缓冲整条 SSE**，客户端看到的字节不变。
+    记账走 bill_after_response：同时记 prompt/completion/cached token 与日/月 USD 预算。 */
     let mut response = if is_sse {
         let usage_actor = actor.clone();
+        let usage_state = state.clone();
+        let usage_model = model.to_string();
         let now = buddy_switch_core::modules::config::now_ms();
         let protocol = endpoint.protocol_label().to_string();
         let middleware_chain = crate::middleware::current_chain();
@@ -931,8 +1559,19 @@ async fn forward_external(
             /* 流结束才记账：Anthropic 的 `message_start` 只有 input_tokens、
                `message_delta` 只有 output_tokens，中途记会把一段当成总量。 */
             if let Some(key) = usage_actor.as_ref() {
-                if let Some(total) = usage_total_from_sse_tail(&tail) {
-                    key.record_tokens(total, now);
+                if let Some(breakdown) = usage_breakdown_from_sse_tail(&tail) {
+                    let usage = crate::sources::UsageTokens {
+                        input: breakdown.prompt,
+                        output: breakdown.completion,
+                        cached: breakdown.cached,
+                    };
+                    crate::sources::bill_after_response(
+                        key,
+                        &usage_state,
+                        &usage_model,
+                        usage,
+                        now,
+                    );
                 }
             }
         };
@@ -941,9 +1580,13 @@ async fn forward_external(
         match upstream.bytes().await {
             Ok(bytes) => {
                 if let Some(key) = actor.as_ref() {
-                    if let Some(total) = usage_total_from_json(&bytes) {
-                        key.record_tokens(
-                            total,
+                    let usage = source_usage_from_response_bytes(&bytes);
+                    if usage.total() > 0 {
+                        crate::sources::bill_after_response(
+                            key,
+                            state,
+                            model,
+                            usage,
                             buddy_switch_core::modules::config::now_ms(),
                         );
                     }
@@ -960,6 +1603,9 @@ async fn forward_external(
         }
     };
     *response.status_mut() = status;
+    for (name, value) in passthrough_headers {
+        response.headers_mut().insert(name, value);
+    }
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, content_type);
@@ -967,11 +1613,13 @@ async fn forward_external(
 }
 
 /// 从 OpenAI / Anthropic / Responses 三种响应里取 `usage.total_tokens`。
+#[cfg(test)]
 fn usage_total_from_json(bytes: &[u8]) -> Option<u64> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     usage_total_of(&value)
 }
 
+#[cfg(test)]
 fn usage_total_of(value: &Value) -> Option<u64> {
     let usage = value.get("usage")?;
     if let Some(total) = usage.get("total_tokens").and_then(Value::as_u64) {
@@ -1120,6 +1768,331 @@ fn requested_model_of(raw: &str) -> Result<String, HttpError> {
         .to_string())
 }
 
+/// P5：解析后的路由目标（真实来源 + 裸模型 + 首字节前可切换的显式备用链）。
+struct ResolvedRoute {
+    spec: SourceSpec,
+    bare: String,
+    fallbacks: Vec<(SourceSpec, String)>,
+}
+
+/// P5 改名史：来源是否启用（当前 id 或任一旧 id 在 `config.namespaces` 里）。
+fn source_enabled_with_aliases(config: &UnifiedGatewayConfig, source_id: &str) -> bool {
+    if config.is_enabled(source_id) {
+        return true;
+    }
+    gateway_sources::aliases_of(source_id)
+        .iter()
+        .any(|old| config.namespaces.iter().any(|entry| entry == old))
+}
+
+/// P5 改名史：Key 是否授权该来源（当前 id 或任一旧 id；`*` 仍最高优先）。
+fn record_authorizes_with_aliases(record: &UnifiedApiKeyRecord, source_id: &str) -> bool {
+    if record.authorizes(source_id) {
+        return true;
+    }
+    gateway_sources::aliases_of(source_id)
+        .iter()
+        .any(|old| record.authorizes(old))
+}
+
+/// 取来源对应的供应商运行时（仅 Provider 来源返回 `Some`；台账读不到也返回 `None`）。
+fn provider_runtime_of(spec: &SourceSpec) -> Option<ProviderRuntime> {
+    match &spec.source {
+        SourceRef::Provider { provider_id } => providers::runtime(provider_id),
+        _ => None,
+    }
+}
+
+/// 主来源的 `failover.*` 策略快照（只读；主来源不是 Provider ⇒ `None`）。
+struct PrimaryFailover {
+    /// `failover.fallback` 显式降级链（`{sourceId}/model` 或 `{sourceId}/*`）。
+    fallback: Vec<String>,
+    /// `failover.sink`：链尾追加模式（`{sourceId}/model` 或 `{sourceId}/*`）。
+    sink: Option<String>,
+    /// 主来源自身是否标记 `no_stand_in`。
+    no_stand_in: bool,
+}
+
+fn primary_failover(spec: &SourceSpec) -> Option<PrimaryFailover> {
+    let rt = provider_runtime_of(spec)?;
+    let fo = rt.failover?;
+    Some(PrimaryFailover {
+        fallback: fo.fallback,
+        sink: fo.sink,
+        no_stand_in: fo.no_stand_in == Some(true),
+    })
+}
+
+/// `failover.no_stand_in` 约束：候选是 Provider 且标记 `no_stand_in == Some(true)`，
+/// 而主来源未标记（或主来源不是 Provider）⇒ 该候选不得作为替补，跳过；主来源也标记 ⇒ 允许。
+fn candidate_stand_in_allowed(candidate: &SourceSpec, primary_no_stand_in: bool) -> bool {
+    match &candidate.source {
+        SourceRef::Provider { provider_id } => {
+            if primary_no_stand_in {
+                return true;
+            }
+            providers::runtime(provider_id)
+                .and_then(|rt| rt.failover)
+                .and_then(|fo| fo.no_stand_in)
+                != Some(true)
+        }
+        _ => true,
+    }
+}
+
+/// `failover.use_first`：`auto` / `group` 候选中标记 `use_first == Some(true)` 的 Provider
+/// 稳定排到前面，其余候选保持原有相对顺序（`sort_by_key` 为稳定排序）。
+fn sort_use_first(candidates: &mut [(SourceSpec, String)]) {
+    candidates.sort_by_key(|(spec, _)| {
+        !matches!(&spec.source, SourceRef::Provider { provider_id }
+            if providers::runtime(provider_id)
+                .and_then(|rt| rt.failover)
+                .and_then(|fo| fo.use_first) == Some(true))
+    });
+}
+
+/// `request.pass_errors`：主来源 Provider 记录 `pass_errors == Some(true)` 时，
+/// 其错误响应（非 2xx）不再触发降级链 / 组内下一个成员。
+fn primary_passthrough_errors(spec: &SourceSpec) -> bool {
+    match &spec.source {
+        SourceRef::Provider { provider_id } => providers::runtime(provider_id)
+            .and_then(|rt| rt.request)
+            .and_then(|r| r.pass_errors) == Some(true),
+        _ => false,
+    }
+}
+
+/// 把配置里的成员模式（`{sourceId}/{model}` 或 `{sourceId}/*`）解析成 `(spec, bare)`。
+fn expand_source_pattern(
+    config: &UnifiedGatewayConfig,
+    record: &UnifiedApiKeyRecord,
+    pattern: &str,
+    requested_model: &str,
+) -> Option<(SourceSpec, String)> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return None;
+    }
+    let (source_id, bare) = match pattern.split_once('/') {
+        Some((source_id, model)) => {
+            let model = model.trim();
+            if model == "*" {
+                (source_id.trim(), requested_model.trim())
+            } else {
+                (source_id.trim(), model)
+            }
+        }
+        None => (pattern, requested_model.trim()),
+    };
+    if source_id.is_empty() || bare.is_empty() {
+        return None;
+    }
+    let spec = gateway_sources::resolve(source_id)?;
+    if !source_enabled_with_aliases(config, &spec.id)
+        || !record_authorizes_with_aliases(record, &spec.id)
+    {
+        return None;
+    }
+    if !model_allowed_extended(&record.models, &record.model_patterns, &spec.id, bare) {
+        return None;
+    }
+    Some((spec, bare.to_string()))
+}
+
+/// P5：`group/<id>/<model>` 虚拟来源、`auto/<model>` 自动来源、别名与显式跨来源降级链的统一解析。
+///
+/// - 普通 `{sourceId}/{model}`：先按 Key 别名表改写，再走既有 `guard_namespace`；
+/// - `group/<id>/<model>`：按配置 `groups[id]` 顺序展开成候选链（仅首字节前换）；
+/// - `auto/<model>`：在已启用且该 Key 已授权的来源中按顺序自动选（首个可用为主，其余为备）；
+/// - 主来源可带 `fallback_chains[sourceId]` 显式备用链；总链路最多 5 跳。
+fn resolve_route_target(
+    config: &UnifiedGatewayConfig,
+    record: &UnifiedApiKeyRecord,
+    requested: &str,
+) -> Result<ResolvedRoute, HttpError> {
+    let requested = resolve_model_alias(&record.model_aliases, requested);
+    let requested = requested.trim();
+
+    if let Some(rest) = requested.strip_prefix("group/") {
+        let (group_id, requested_model) = match rest.split_once('/') {
+            Some((gid, model)) => (gid.trim(), model.trim()),
+            None => (rest.trim(), ""),
+        };
+        if !record.authorizes("group") && !record.authorizes(&format!("group/{group_id}")) {
+            return Err(HttpError {
+                status: StatusCode::FORBIDDEN,
+                kind: "permission_error",
+                code: "namespace_forbidden".to_string(),
+                message: format!(
+                    "该 API Key 未被授权使用虚拟来源 `group/{group_id}`（需授权 `group/{group_id}` 或通配 `*`）。"
+                ),
+            });
+        }
+        let Some(members) = config.groups.get(group_id) else {
+            return Err(HttpError {
+                status: StatusCode::BAD_REQUEST,
+                kind: "invalid_request_error",
+                code: "group_not_found".to_string(),
+                message: format!("虚拟来源 `group/{group_id}` 未在配置中定义（groups）。"),
+            });
+        };
+        let mut resolved: Vec<(SourceSpec, String)> = members
+            .iter()
+            .filter_map(|m| expand_source_pattern(config, record, m, requested_model))
+            .collect();
+        // failover.use_first：标记的 Provider 成员稳定排到前面（保持其余相对顺序）。
+        sort_use_first(&mut resolved);
+        if resolved.is_empty() {
+            return Err(HttpError {
+                status: StatusCode::FORBIDDEN,
+                kind: "permission_error",
+                code: "model_not_allowed".to_string(),
+                message: format!(
+                    "虚拟来源 `group/{group_id}` 没有该 Key 可用的成员（检查成员启用 / 授权 / 模型模式）。"
+                ),
+            });
+        }
+        let (spec, bare) = resolved.remove(0);
+        // 主来源先定，其余组成员按主来源的 no_stand_in 约束过滤。
+        let primary_no_stand_in = primary_failover(&spec)
+            .map(|p| p.no_stand_in)
+            .unwrap_or(false);
+        let mut fallbacks: Vec<(SourceSpec, String)> = resolved
+            .into_iter()
+            .filter(|candidate| candidate_stand_in_allowed(&candidate.0, primary_no_stand_in))
+            .collect();
+        append_chain_fallbacks(config, record, &spec, &bare, &mut fallbacks);
+        fallbacks.truncate(4);
+        return Ok(ResolvedRoute {
+            spec,
+            bare,
+            fallbacks,
+        });
+    }
+
+    if let Some(bare) = requested.strip_prefix("auto/") {
+        let bare = bare.trim();
+        if bare.is_empty() {
+            return Err(HttpError {
+                status: StatusCode::BAD_REQUEST,
+                kind: "invalid_request_error",
+                code: "empty_model_name".to_string(),
+                message: "`auto/<model>` 缺少模型名。".to_string(),
+            });
+        }
+        let mut candidates: Vec<(SourceSpec, String)> = config
+            .enabled_namespaces()
+            .into_iter()
+            .filter(|spec| record_authorizes_with_aliases(record, &spec.id))
+            .filter(|spec| {
+                model_allowed_extended(&record.models, &record.model_patterns, &spec.id, bare)
+            })
+            .map(|spec| (spec, bare.to_string()))
+            .collect();
+        // failover.use_first：标记的 Provider 稳定排到前面（保持其余相对顺序）。
+        sort_use_first(&mut candidates);
+        if candidates.is_empty() {
+            return Err(HttpError {
+                status: StatusCode::FORBIDDEN,
+                kind: "permission_error",
+                code: "model_not_allowed".to_string(),
+                message: format!("`auto/{bare}` 找不到已启用且该 Key 可用的来源。"),
+            });
+        }
+        let (spec, bare) = candidates.remove(0);
+        // 主来源先定，其余候选按主来源的 no_stand_in 约束过滤。
+        let primary_no_stand_in = primary_failover(&spec)
+            .map(|p| p.no_stand_in)
+            .unwrap_or(false);
+        let mut fallbacks: Vec<(SourceSpec, String)> = candidates
+            .into_iter()
+            .filter(|candidate| candidate_stand_in_allowed(&candidate.0, primary_no_stand_in))
+            .collect();
+        append_chain_fallbacks(config, record, &spec, &bare, &mut fallbacks);
+        fallbacks.truncate(4);
+        return Ok(ResolvedRoute {
+            spec,
+            bare,
+            fallbacks,
+        });
+    }
+
+    let (spec, bare) = guard_namespace(config, record, requested)?;
+    let bare = bare.to_string();
+    let mut fallbacks = Vec::new();
+    append_chain_fallbacks(config, record, &spec, &bare, &mut fallbacks);
+    fallbacks.truncate(4);
+    Ok(ResolvedRoute {
+        spec,
+        bare,
+        fallbacks,
+    })
+}
+
+/// 展开主来源的显式降级链（含 `failover.fallback` / `failover.sink` / 全局 `fallback_chains`）。
+///
+/// - `failover.fallback` 非空 ⇒ **替换** `config.fallback_chains[source_id]`（不是追加）；空 ⇒ 沿用全局链；
+/// - `failover.sink` 非空 ⇒ 把其模式展开追加到链尾（去重）；
+/// - 展开复用 [`expand_source_pattern`]（只保留启用 / 授权 / 模型放行的目标，去重）；
+/// - 所有候选都受 `failover.no_stand_in` 约束（主来源标记时放行，否则跳过标记的替补 Provider）。
+fn append_chain_fallbacks(
+    config: &UnifiedGatewayConfig,
+    record: &UnifiedApiKeyRecord,
+    primary: &SourceSpec,
+    bare: &str,
+    out: &mut Vec<(SourceSpec, String)>,
+) {
+    let primary_policy = primary_failover(primary);
+    let primary_no_stand_in = primary_policy
+        .as_ref()
+        .map(|p| p.no_stand_in)
+        .unwrap_or(false);
+
+    // failover.fallback 非空 ⇒ 用它替换全局链；空 ⇒ 沿用 config.fallback_chains[source_id]。
+    let chain_entries: Vec<&String> = match &primary_policy {
+        Some(policy) if !policy.fallback.is_empty() => policy.fallback.iter().collect(),
+        _ => config
+            .fallback_chains
+            .get(&primary.id)
+            .into_iter()
+            .flatten()
+            .collect(),
+    };
+    for entry in chain_entries {
+        if let Some(target) = expand_source_pattern(config, record, entry, bare) {
+            if !candidate_stand_in_allowed(&target.0, primary_no_stand_in) {
+                continue;
+            }
+            if target.0.id == primary.id && target.1 == bare {
+                continue;
+            }
+            if out
+                .iter()
+                .any(|(spec, model)| spec.id == target.0.id && *model == target.1)
+            {
+                continue;
+            }
+            out.push(target);
+        }
+    }
+
+    // failover.sink：主 Provider 把 sink 模式展开追加到链尾（去重；同样受 no_stand_in 约束）。
+    if let Some(policy) = &primary_policy {
+        if let Some(pattern) = &policy.sink {
+            if let Some(target) = expand_source_pattern(config, record, pattern, bare) {
+                if candidate_stand_in_allowed(&target.0, primary_no_stand_in)
+                    && !(target.0.id == primary.id && target.1 == bare)
+                    && !out
+                        .iter()
+                        .any(|(spec, model)| spec.id == target.0.id && *model == target.1)
+                {
+                    out.push(target);
+                }
+            }
+        }
+    }
+}
+
 /// 命名空间把关 —— **鉴权之后、分派之前的唯一实现**。
 ///
 /// 四道，顺序**不能换**：
@@ -1133,15 +2106,27 @@ fn guard_namespace<'a>(
     config: &UnifiedGatewayConfig,
     record: &UnifiedApiKeyRecord,
     requested: &'a str,
-) -> Result<(&'static NamespaceSpec, &'a str), HttpError> {
-    let split = gateway_namespace::split(requested);
+) -> Result<(SourceSpec, &'a str), HttpError> {
+    let split = gateway_sources::split(requested);
+    // 冲突让路的供应商：模型前缀命中它时明确报 `provider_namespace_conflict`，
+    // 不静默走错源（§4.3）。
+    if let Some(conflict_id) = split.conflict.clone() {
+        return Err(HttpError {
+            status: StatusCode::BAD_REQUEST,
+            kind: "invalid_request_error",
+            code: "provider_namespace_conflict".to_string(),
+            message: format!(
+                "供应商命名空间 `{conflict_id}` 与内置命名空间冲突，已让路、不可经统一入口调用。请到供应商页复制为新的 id。"
+            ),
+        });
+    }
     // ★★ 安全审计 P2-9：`default_namespace` 此前是**死开关** —— 持久化、`validate()`
     // 校验、`/unified/config` 回显都做了，**唯独请求路径从不读它** ⇒ 设成 `"wb-cn"`
     // 之后发裸模型名仍然是 400 `namespace_prefix_required`。
     //
     // 现在：配置了默认命名空间（且在册）⇒ 裸模型名落到它；没配置 ⇒ 维持原来的
     // 明确拒绝（`None` = 不猜，这是模块头写死的安全默认）。
-    let (spec, bare) = match split.spec {
+    let (spec, mut bare) = match split.source {
         Some(spec) => (spec, split.bare),
         None => {
             let default_id = config
@@ -1149,7 +2134,7 @@ fn guard_namespace<'a>(
                 .as_deref()
                 .map(str::trim)
                 .filter(|id| !id.is_empty());
-            match default_id.and_then(gateway_namespace::parse) {
+            match default_id.and_then(gateway_sources::resolve) {
                 Some(spec) => (spec, split.bare),
                 None => {
                     return Err(HttpError {
@@ -1164,14 +2149,22 @@ fn guard_namespace<'a>(
                             config
                                 .enabled_namespaces()
                                 .first()
-                                .map(|spec| spec.id)
-                                .unwrap_or("wb-cn")
+                                .map(|spec| spec.id.clone())
+                                .unwrap_or_else(|| "wb-cn".to_string())
                         ),
                     });
                 }
             }
         }
     };
+    // 兼容旧 `/v1/models` 曾对外广播的双前缀（`doubao/doubao/doubao-pro`）：
+    // 外部命名空间的裸名里若还带重复 `<id>/` 前缀，这里剥到单层，路由仍落在同一外部源。
+    if matches!(spec.kind, buddy_switch_core::modules::gateway_sources::SourceKind::External) {
+        let prefix = format!("{}/", spec.id);
+        while let Some(rest) = bare.strip_prefix(&prefix) {
+            bare = rest;
+        }
+    }
     if bare.trim().is_empty() {
         return Err(HttpError {
             status: StatusCode::BAD_REQUEST,
@@ -1183,7 +2176,18 @@ fn guard_namespace<'a>(
             ),
         });
     }
-    if !config.is_enabled(spec.id) {
+    if !source_enabled_with_aliases(config, &spec.id) {
+        if spec.kind == SourceKind::Provider {
+            return Err(HttpError {
+                status: StatusCode::BAD_REQUEST,
+                kind: "invalid_request_error",
+                code: "provider_disabled".to_string(),
+                message: format!(
+                    "供应商 `{}` 未启用（请到供应商页开启；启用会自动同步到统一网关命名空间）。",
+                    spec.id
+                ),
+            });
+        }
         return Err(HttpError {
             status: StatusCode::BAD_REQUEST,
             kind: "invalid_request_error",
@@ -1194,7 +2198,7 @@ fn guard_namespace<'a>(
             ),
         });
     }
-    if !record.authorizes(spec.id) {
+    if !record_authorizes_with_aliases(record, &spec.id) {
         return Err(HttpError {
             status: StatusCode::FORBIDDEN,
             kind: "permission_error",
@@ -1234,12 +2238,15 @@ pub async fn biz(
         Err(error) => return error,
     };
     // ★ issue #76：收敛成 `KeyActor`（业务转发同样要判请求数配额）。
-    let actor = std::sync::Arc::new(crate::apikey::KeyActor::new(
-        record.id.clone(),
-        record.policy(),
-        state.key_usage.clone(),
-        "unified",
-    ));
+    let actor = std::sync::Arc::new(
+        crate::apikey::KeyActor::new(
+            record.id.clone(),
+            record.policy(),
+            state.key_usage.clone(),
+            "unified",
+        )
+        .with_budget_windows(record.budget_windows.clone()),
+    );
 
     // ① 该 Key 必须显式指定业务转发命名空间
     let Some(namespace) = record.biz_namespace.clone() else {
@@ -1299,6 +2306,7 @@ pub async fn biz(
     }
 
     // ③ 业务转发**只有 WorkBuddy 有这条通道**（Trae 业务域不可配）
+    let source_id = spec.id;
     let Some(region) = gateway_namespace::wb_region_of(spec) else {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -1324,7 +2332,9 @@ pub async fn biz(
 
     // ⑤ 分派（复用既有的白名单 + `relay` 治理层，**不另写轮换逻辑**）
     let wb = <crate::WbGateway as crate::GatewayProduct>::shared_state();
-    // ★ 业务转发同样带 Key（**否则它是配额的绕过口**）。
+    // ★ 业务转发同样带 Key（**否则它是配额的绕过口**）；来源归因与 LLM 端点一致。
+    let actor =
+        std::sync::Arc::new((*actor).clone().with_source(Some(source_id.to_string()), Some("platform")));
     crate::routes::biz::biz_for_region(wb, region, path, body, biz_method, Some(actor)).await
 }
 
@@ -1332,6 +2342,10 @@ pub async fn biz(
 ///
 /// Anthropic 形状里保留一个非标准的 `code` 字段：Anthropic 客户端会忽略未知字段，
 /// 而用户/日志能拿到精确代码 —— 只给一个笼统的 `invalid_request_error` 回答不了「怎么办」。
+/// 按入站协议整形错误信封（P5）：
+/// - `/v1/messages`（Anthropic）：`{"type":"error","error":{"type","message","code"}}`；
+/// - `/v1/chat/completions`（OpenAI Chat）：`{"error":{"message","type","code","param":null}}`；
+/// - `/v1/responses`（OpenAI Responses）：与 OpenAI 错误体同形（含 `param` 键，客户端按固定键集解析）。
 fn endpoint_error(endpoint: LlmEndpoint, error: HttpError) -> Response {
     if endpoint == LlmEndpoint::Messages {
         return (
@@ -1383,7 +2397,7 @@ fn enabled_prefixes(config: &UnifiedGatewayConfig) -> String {
 /// ⚠️ 监听端口上的 `/v1/models` **不走这条路**（`refresh = false`）：它给客户端用。
 pub async fn models_preview(refresh: bool) -> Value {
     let config = super::state::shared_state().config_snapshot().await;
-    let specs: Vec<&'static NamespaceSpec> = config.usable_namespaces();
+    let specs: Vec<SourceSpec> = config.usable_namespaces();
     models_preview_for(&specs, refresh).await
 }
 
@@ -1392,7 +2406,7 @@ pub async fn models_preview(refresh: bool) -> Value {
 /// `models_preview` 只覆盖「已启用且有账号」的命名空间（客户端 `/v1/models` 口径）；
 /// Agent 绑定需要看到尚未启用但已有账号的平台（绑定后会自动启用命名空间），
 /// 因此允许调用方显式传入全部命名空间。
-pub(super) async fn models_preview_for(specs: &[&'static NamespaceSpec], refresh: bool) -> Value {
+pub(super) async fn models_preview_for(specs: &[SourceSpec], refresh: bool) -> Value {
     let entries = collect_namespace_models(specs, refresh).await;
     build_models_response(&entries)
 }
@@ -1401,7 +2415,7 @@ pub(super) async fn models_preview_for(specs: &[&'static NamespaceSpec], refresh
 #[derive(Debug, Clone)]
 pub struct NamespaceModels {
     /// 命名空间 id。
-    pub namespace: &'static str,
+    pub namespace: String,
     /// 来源：`live` / `cached` / `builtin`（与两个既有网关、以及模型页**同一套词**）。
     pub source: &'static str,
     /// 识别时间（毫秒）；`builtin` 为 `None`。
@@ -1437,7 +2451,7 @@ pub fn build_models_response(entries: &[NamespaceModels]) -> Value {
                     .unwrap_or_default();
                 object.insert(
                     "id".to_string(),
-                    Value::String(gateway_namespace::compose(entry.namespace, bare)),
+                    Value::String(gateway_namespace::compose(&entry.namespace, bare)),
                 );
                 object.insert(
                     "namespace".to_string(),
@@ -1462,15 +2476,16 @@ pub fn build_models_response(entries: &[NamespaceModels]) -> Value {
 ///
 /// - 清单**为空**（不限）⇒ 原样保留；
 /// - 清单**非空** ⇒ 只保留裸名命中的模型；匹配口径与请求侧 [`model_allowed`] 完全一致。
+///
 /// 命名空间条目即使模型被滤空也保留（与既有「空段仍出现在 source map」行为一致）。
-fn filter_entries_by_binding(entries: &mut [NamespaceModels], allowed: &[String]) {
+fn filter_entries_by_binding(entries: &mut [NamespaceModels], allowed: &[String], patterns: &[String]) {
     for entry in entries.iter_mut() {
         entry.models.retain(|model| {
             let bare = model
                 .get("id")
                 .and_then(|value| value.as_str())
                 .unwrap_or_default();
-            model_allowed(allowed, bare)
+            model_allowed_extended(allowed, patterns, &entry.namespace, bare)
         });
     }
 }
@@ -1484,7 +2499,7 @@ fn filter_entries_by_binding(entries: &mut [NamespaceModels], allowed: &[String]
 /// 再按原路径读取；Trae 无缓存（直读客户端文件）。失败一律**静默降级**到缓存 / 内置，
 /// 原因由各产品线自己的 `note` 如实给出（契约：非 `live` ⇒ note 非空）。
 async fn collect_namespace_models(
-    specs: &[&'static NamespaceSpec],
+    specs: &[SourceSpec],
     refresh: bool,
 ) -> Vec<NamespaceModels> {
     if specs.is_empty() {
@@ -1501,7 +2516,7 @@ async fn collect_namespace_models(
     这里用 for 循环逐项 await（`.map` 的闭包不是 async）。顺序保持不变。 */
     let mut collected: Vec<NamespaceModels> = Vec::with_capacity(specs.len());
     for spec in specs.iter() {
-        collected.push(match gateway_namespace::relay_target_of(spec) {
+        collected.push(match spec.relay_target() {
             RelayTarget::Wb(region) => {
                 if refresh {
                     // 管理面「重新识别」：唯一探测入口（内部只用该 region 自己的凭据）。
@@ -1534,7 +2549,7 @@ async fn collect_namespace_models(
                     })
                     .collect();
                 NamespaceModels {
-                    namespace: spec.id,
+                    namespace: spec.id.clone(),
                     source: catalog_source_str(snapshot.source),
                     fetched_at: snapshot.fetched_at,
                     note: snapshot.note.clone(),
@@ -1586,7 +2601,7 @@ async fn collect_namespace_models(
                     ("cached", list.note)
                 };
                 NamespaceModels {
-                    namespace: spec.id,
+                    namespace: spec.id.clone(),
                     source,
                     fetched_at: Some(list.read_at),
                     note,
@@ -1618,7 +2633,7 @@ async fn collect_namespace_models(
                 .unwrap_or_default();
                 drop(disabled);
                 NamespaceModels {
-                    namespace: spec.id,
+                    namespace: spec.id.clone(),
                     source: if catalog.models.is_empty() {
                         "unavailable"
                     } else {
@@ -1630,31 +2645,114 @@ async fn collect_namespace_models(
                 }
             }
             RelayTarget::External(id) => {
-                let provider = crate::external::Provider::parse(id).ok();
-                let ids = provider.map(crate::external::chat_model_ids).unwrap_or(&[]);
-                let models = ids
+                let catalog = match crate::external::Provider::parse(id) {
+                    Ok(provider) => crate::external::models_catalog(provider, refresh).await,
+                    Err(_) => crate::external::ExternalCatalog {
+                        ids: None,
+                        source: "unavailable",
+                        fetched_at: None,
+                        note: Some(format!("未知外部平台：{id}")),
+                    },
+                };
+                let models = catalog
+                    .ids
+                    .unwrap_or_default()
                     .iter()
                     .map(|model| {
                         json!({
-                            "id": format!("{}/{}", spec.id, model),
+                            "id": model,
                             "object": "model",
                             "owned_by": id,
                             "namespace": spec.id,
                         })
                     })
                     .collect::<Vec<_>>();
-                NamespaceModels {
-                    namespace: spec.id,
-                    source: if models.is_empty() {
-                        "unavailable"
-                    } else {
-                        "builtin"
-                    },
-                    fetched_at: None,
-                    note: models
+                let source = if models.is_empty() && catalog.source != "unavailable" {
+                    "unavailable"
+                } else {
+                    catalog.source
+                };
+                let note = catalog.note.or_else(|| {
+                    models
                         .is_empty()
-                        .then(|| "该外部平台尚未接入统一网关".to_string()),
+                        .then(|| "该外部平台暂无可用模型（拉取失败或未提供目录）".to_string())
+                });
+                NamespaceModels {
+                    namespace: spec.id.clone(),
+                    source,
+                    fetched_at: catalog.fetched_at,
+                    note,
                     models,
+                }
+            }
+            /* P2 上游账本：`/models` 探测（10min 缓存 + 60s 负缓存），拿不到给空清单+note。 */
+            RelayTarget::Upstream(agent_id) => {
+                let catalog = crate::sources::upstream::models(&spec.id).await;
+                match catalog.ids {
+                    Some(ids) if !ids.is_empty() => {
+                        let models = ids
+                            .iter()
+                            .map(|model| {
+                                json!({
+                                    "id": model,
+                                    "object": "model",
+                                    "owned_by": agent_id,
+                                    "namespace": spec.id,
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        NamespaceModels {
+                            namespace: spec.id.clone(),
+                            source: catalog.source,
+                            fetched_at: catalog.fetched_at,
+                            note: catalog.note,
+                            models,
+                        }
+                    }
+                    _ => NamespaceModels {
+                        namespace: spec.id.clone(),
+                        source: "unavailable",
+                        fetched_at: None,
+                        note: catalog.note.or_else(|| {
+                            Some("上游模型清单不可用（上游未提供 /models 或适配器未就绪）".to_string())
+                        }),
+                        models: Vec::new(),
+                    },
+                }
+            }
+            /* P3 供应商：静态 `models` 经过滤映射（别名优先）；动态清单见 `models_catalog`。 */
+            RelayTarget::Provider(_provider_id) => {
+                let catalog = crate::sources::provider::models_catalog(spec).await;
+                let ids = catalog.ids.unwrap_or_default();
+                let models = ids
+                    .iter()
+                    .map(|model| {
+                        json!({
+                            "id": model,
+                            "object": "model",
+                            "owned_by": spec.id,
+                            "namespace": spec.id,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if models.is_empty() {
+                    NamespaceModels {
+                        namespace: spec.id.clone(),
+                        source: "unavailable",
+                        fetched_at: None,
+                        note: catalog.note.or_else(|| {
+                            Some("供应商未提供模型清单（请在供应商页填写模型列表并刷新）".to_string())
+                        }),
+                        models,
+                    }
+                } else {
+                    NamespaceModels {
+                        namespace: spec.id.clone(),
+                        source: catalog.source,
+                        fetched_at: catalog.fetched_at,
+                        note: catalog.note,
+                        models,
+                    }
                 }
             }
         });
@@ -1744,7 +2842,7 @@ fn error_response(
     (
         status,
         axum::Json(json!({
-            "error": { "message": message.into(), "type": kind, "code": code }
+            "error": { "message": message.into(), "type": kind, "code": code, "param": null }
         })),
     )
         .into_response()
@@ -1753,6 +2851,7 @@ fn error_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model_binding::model_allowed;
     use std::sync::Arc;
 
     fn record_authorized(namespaces: &[&str]) -> crate::unified::apikey::UnifiedApiKeyRecord {
@@ -1781,6 +2880,9 @@ mod tests {
             client: None,
             model_plan: None,
             models: Vec::new(),
+            model_patterns: Vec::new(),
+            model_aliases: std::collections::BTreeMap::new(),
+            budget_windows: Vec::new(),
         }
     }
 
@@ -1789,7 +2891,7 @@ mod tests {
         config: &UnifiedGatewayConfig,
         record: &crate::unified::apikey::UnifiedApiKeyRecord,
         requested: &'a str,
-    ) -> Result<(&'static gateway_namespace::NamespaceSpec, &'a str), HttpError> {
+    ) -> Result<(SourceSpec, &'a str), HttpError> {
         guard_namespace(config, record, requested)
     }
 
@@ -1806,7 +2908,7 @@ mod tests {
         assert_eq!(spec.id, "doubao");
         assert_eq!(bare, "doubao-pro");
         assert_eq!(
-            gateway_namespace::relay_target_of(spec),
+            spec.relay_target(),
             RelayTarget::External("doubao")
         );
 
@@ -1821,6 +2923,30 @@ mod tests {
         let error = expect_guard(&enabled, &unauthorized, "doubao/doubao-pro")
             .expect_err("未授权的外部命名空间必须被拒绝");
         assert_eq!(error.code, "namespace_forbidden");
+    }
+
+    #[test]
+    fn external_models_get_single_namespace_prefix_and_legacy_double_prefix_still_routes() {
+        let entries = vec![NamespaceModels {
+            namespace: "doubao".into(),
+            source: "builtin",
+            fetched_at: None,
+            note: None,
+            models: vec![json!({ "id": "doubao-pro", "object": "model", "owned_by": "doubao" })],
+        }];
+        let response = build_models_response(&entries);
+        assert_eq!(response["data"][0]["id"], "doubao/doubao-pro");
+        assert_eq!(response["data"][0]["namespace"], "doubao");
+
+        let record = record_authorized(&["doubao"]);
+        let enabled = UnifiedGatewayConfig {
+            namespaces: vec!["doubao".into()],
+            ..Default::default()
+        };
+        let (spec, bare) = expect_guard(&enabled, &record, "doubao/doubao/doubao-pro")
+            .unwrap_or_else(|error| panic!("旧双前缀应兼容：{}", error.message));
+        assert_eq!(spec.id, "doubao");
+        assert_eq!(bare, "doubao-pro");
     }
 
     /// 统一 Key 的 token 记账：OpenAI / Anthropic / Responses 三种 usage 都要取到。
@@ -2001,7 +3127,7 @@ mod tests {
 
     fn entry(namespace: &'static str, source: &'static str, models: &[&str]) -> NamespaceModels {
         NamespaceModels {
-            namespace,
+            namespace: namespace.to_string(),
             source,
             fetched_at: Some(1_760_400_000_000),
             note: None,
@@ -2021,7 +3147,7 @@ mod tests {
             &["glm-5.3", "deepseek-v4-flash", "Kimi-K2"],
         )];
         let allowed = vec!["  GLM-5.3  ".to_string(), "kimi-k2".to_string()];
-        filter_entries_by_binding(&mut entries, &allowed);
+        filter_entries_by_binding(&mut entries, &allowed, &[]);
         let kept: Vec<&str> = entries[0]
             .models
             .iter()
@@ -2035,7 +3161,7 @@ mod tests {
     #[test]
     fn empty_binding_allowlist_keeps_all_models() {
         let mut entries = vec![entry("wb-cn", "live", &["glm-5.3", "deepseek-v4-flash"])];
-        filter_entries_by_binding(&mut entries, &[]);
+        filter_entries_by_binding(&mut entries, &[], &[]);
         assert_eq!(entries[0].models.len(), 2);
     }
 
@@ -2111,7 +3237,7 @@ mod tests {
     #[test]
     fn each_namespace_carries_its_own_source_and_reason() {
         let with_reason = NamespaceModels {
-            namespace: "trae-cn",
+            namespace: "trae-cn".to_string(),
             source: "builtin",
             fetched_at: None,
             note: Some("客户端未拉取过模型清单".to_string()),
@@ -2162,7 +3288,7 @@ mod tests {
     #[test]
     fn a_model_without_an_id_does_not_panic() {
         let dirty = NamespaceModels {
-            namespace: "wb-cn",
+            namespace: "wb-cn".to_string(),
             source: "live",
             fetched_at: None,
             note: None,
@@ -2555,6 +3681,8 @@ mod tests {
     #[derive(Clone, Debug)]
     struct MockAttempt {
         model: String,
+        namespace: Option<String>,
+        source_kind: Option<&'static str>,
     }
 
     /// 计数器 mock 上游：按尝试序号返回编排好的状态，并记录每次出站的模型。
@@ -2575,11 +3703,15 @@ mod tests {
     impl UpstreamSender for MockUpstream {
         fn send<'a>(
             &'a self,
-            _spec: &'static NamespaceSpec,
+            _state: &'a UnifiedGatewayState,
+            _config: &'a UnifiedGatewayConfig,
+            _spec: &'a SourceSpec,
             body: Bytes,
             _headers: &'a HeaderMap,
             _endpoint: LlmEndpoint,
-            _actor: &'a std::sync::Arc<crate::apikey::KeyActor>,
+            _bare: &'a str,
+            _gated: bool,
+            actor: &'a std::sync::Arc<crate::apikey::KeyActor>,
         ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
             let attempts = self.attempts.clone();
             let idx = attempts.lock().unwrap().len();
@@ -2592,7 +3724,11 @@ mod tests {
                 .ok()
                 .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(String::from))
                 .unwrap_or_default();
-            attempts.lock().unwrap().push(MockAttempt { model });
+            attempts.lock().unwrap().push(MockAttempt {
+                model,
+                namespace: actor.namespace.clone(),
+                source_kind: actor.source_kind,
+            });
             Box::pin(async move { (status, Json(json!({"ok": true}))).into_response() })
         }
     }
@@ -2623,24 +3759,30 @@ mod tests {
         let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
         let usage =
             std::sync::Arc::new(crate::key_usage::KeyUsageStore::new(dir.join("usage.json")));
-        let actor = std::sync::Arc::new(
-            crate::apikey::KeyActor::new(record.id.clone(), record.policy(), usage, "unified")
-                .with_client(record.client.clone()),
-        );
         let config = UnifiedGatewayConfig::default();
         let (spec, bare) = match guard_namespace(&config, record, requested) {
             Ok(pair) => pair,
             Err(error) => panic!("主模型命名空间应通过把关：{}", error.message),
         };
+        let actor = std::sync::Arc::new(
+            crate::apikey::KeyActor::new(record.id.clone(), record.policy(), usage, "unified")
+                .with_client(record.client.clone())
+                .with_source(
+                    Some(spec.id.clone()),
+                    Some(crate::sources::source_kind_str(spec.kind)),
+                ),
+        );
         let raw = serde_json::to_string(&json!({"model": requested})).unwrap();
         let plan = plan_models(&record.models, &record.model_plan);
         let mock = MockUpstream::new(responses);
         let response = dispatch_with_fallback(
             &plan,
+            crate::unified::state::shared_state(),
             &config,
             record,
-            spec,
+            &spec,
             bare,
+            &[],
             &HeaderMap::new(),
             LlmEndpoint::Chat,
             &raw,
@@ -2676,6 +3818,7 @@ mod tests {
     }
 
     impl TestChainMw {
+        #[allow(clippy::new_ret_no_self)]
         fn new(id: &str, action: TestChainAction) -> Arc<dyn crate::middleware::Middleware> {
             let hooks = match action {
                 TestChainAction::RewriteRequestModel { .. }
@@ -2797,10 +3940,12 @@ mod tests {
         let mock = MockUpstream::new(vec![StatusCode::OK]);
         let response = dispatch_with_fallback(
             &plan,
+            crate::unified::state::shared_state(),
             &config,
             &record,
-            spec,
+            &spec,
             bare,
+            &[],
             &HeaderMap::new(),
             LlmEndpoint::Chat,
             &raw,
@@ -2900,10 +4045,12 @@ mod tests {
         let mock = MockUpstream::new(vec![StatusCode::OK]);
         let response = dispatch_with_fallback(
             &plan,
+            crate::unified::state::shared_state(),
             &config,
             &record,
-            spec,
+            &spec,
             bare,
+            &[],
             &HeaderMap::new(),
             LlmEndpoint::Chat,
             &raw,
@@ -2950,10 +4097,12 @@ mod tests {
         let mock = MockUpstream::new(vec![StatusCode::OK]);
         let response = dispatch_with_fallback(
             &plan,
+            crate::unified::state::shared_state(),
             &config,
             &record,
-            spec,
+            &spec,
             bare,
+            &[],
             &HeaderMap::new(),
             LlmEndpoint::Chat,
             &raw,
@@ -3042,6 +4191,38 @@ mod tests {
         assert_eq!(fb.reason, "status_503");
     }
 
+    /// 回落跨命名空间（wb-cn → trae-cn）时，第二次出站的 actor 必须换成备用来源的
+    /// namespace / sourceKind，不能沿用主来源（否则日志归因写错源）。
+    #[tokio::test]
+    async fn fallback_to_backup_in_another_namespace_switches_actor_source() {
+        let record = record_with_binding(
+            &["wb-cn", "trae-cn"],
+            None,
+            vec!["wb-cn:model-a".into(), "trae-cn:model-b".into()],
+        );
+        let (status, attempts, fallback) = run_fallback_case(
+            &record,
+            "wb-cn:model-a",
+            vec![StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK],
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0].model, "wb-cn:model-a");
+        assert_eq!(attempts[0].namespace.as_deref(), Some("wb-cn"));
+        assert_eq!(attempts[0].source_kind, Some("platform"));
+        assert_eq!(attempts[1].model, "model-b");
+        assert_eq!(attempts[1].namespace.as_deref(), Some("trae-cn"));
+        assert_eq!(
+            attempts[1].source_kind,
+            Some("platform"),
+            "跨命名空间回落必须更新 actor 来源归因"
+        );
+        let fb = fallback.expect("应写入回落台账");
+        assert_eq!(fb.to, "model-b");
+    }
+
     /// 备份再失败 ⇒ 返回错误，**不再第三跳**（计数器证明只发了两次）。
     #[tokio::test]
     async fn backup_failure_does_not_trigger_a_third_attempt() {
@@ -3128,6 +4309,98 @@ mod tests {
         assert!(fallback.is_none(), "backup 方案无回落事件");
     }
 
+    /// §5.5：统一 driver 日志在响应观测后落点，token 用量与失败账号不再恒为 0 / 空。
+    #[test]
+    fn source_log_context_carries_usage_account_and_source_fields() {
+        let ctx = SourceLogContext {
+            spec_id: "p-openai".into(),
+            source_kind: "provider",
+            endpoint: LlmEndpoint::Chat.path(),
+            label: "供应商",
+            model: "gpt-x".into(),
+            stream: false,
+            started: std::time::Instant::now(),
+            key_id: "k1".into(),
+            key_scope: "unified",
+            account: "acct-1".into(),
+            status: 200,
+            error: None,
+            attempts: Vec::new(),
+            selection_reason: None,
+            trace_id: None,
+            request_bytes: 0,
+            response_bytes: 0,
+            sse_events: 0,
+            stream_chunks: 0,
+        };
+        let value = ctx
+            .to_meta(
+                crate::sources::UsageTokens {
+                    input: 12,
+                    output: 7,
+                    cached: 3,
+                },
+                42,
+            )
+            .to_value();
+        assert_eq!(value["namespace"], "p-openai");
+        assert_eq!(value["sourceKind"], "provider");
+        assert_eq!(value["account"], "acct-1");
+        assert_eq!(value["promptTokens"], 12);
+        assert_eq!(value["completionTokens"], 7);
+        assert_eq!(value["cachedTokens"], 3);
+        assert_eq!(value["totalMs"], 42);
+        // 字节级统计随日志条目透出（camelCase）。
+        assert_eq!(value["requestBytes"], 0);
+        assert_eq!(value["responseBytes"], 0);
+        assert_eq!(value["sseEvents"], 0);
+        assert_eq!(value["streamChunks"], 0);
+        let ctx = SourceLogContext {
+            request_bytes: 512,
+            response_bytes: 1024,
+            sse_events: 5,
+            stream_chunks: 8,
+            ..ctx
+        };
+        let value = ctx
+            .to_meta(crate::sources::UsageTokens::default(), 42)
+            .to_value();
+        assert_eq!(value["requestBytes"], 512);
+        assert_eq!(value["responseBytes"], 1024);
+        assert_eq!(value["sseEvents"], 5);
+        assert_eq!(value["streamChunks"], 8);
+    }
+
+    #[test]
+    fn source_usage_from_response_bytes_reads_json_usage() {
+        let openai = br#"{"usage":{"prompt_tokens":5,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":2}}}"#;
+        let usage = source_usage_from_response_bytes(openai);
+        assert_eq!((usage.input, usage.output, usage.cached), (5, 3, 2));
+
+        let anthropic = br#"{"usage":{"input_tokens":9,"output_tokens":4,"cache_read_input_tokens":6}}"#;
+        let usage = source_usage_from_response_bytes(anthropic);
+        assert_eq!((usage.input, usage.output, usage.cached), (9, 4, 6));
+
+        assert_eq!(
+            source_usage_from_response_bytes(b"not-json"),
+            crate::sources::UsageTokens::default()
+        );
+    }
+
+    /// §5.5：上游全失败时错误携带最后尝试的账号，统一日志不再记空 account。
+    #[test]
+    fn source_error_with_account_preserves_observation_account() {
+        let error = crate::sources::SourceError::new(
+            StatusCode::BAD_GATEWAY,
+            "api_error",
+            "upstream_all_accounts_failed",
+            "boom",
+        )
+        .with_account(Some("acct-last".into()));
+        assert_eq!(error.account.as_deref(), Some("acct-last"));
+        assert_eq!(error.code, "upstream_all_accounts_failed");
+    }
+
     /// 无备用模型（清单仅一条）⇒ 主模型失败只尝试一次，不写回落台账。
     #[tokio::test]
     async fn no_backup_list_only_attempts_primary_once() {
@@ -3142,5 +4415,808 @@ mod tests {
         assert_eq!(attempts.len(), 1, "无备份清单不得回落");
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(fallback.is_none());
+    }
+
+    // ───────────────────────── P5：group / auto / fallback 链 / 别名 / 错误信封 ─────────────────────────
+
+    #[test]
+    fn p5_group_expands_members_then_explicit_fallback_chain() {
+        let record = record_authorized(&["wb-cn", "trae-cn", "group/fast"]);
+        let mut groups = std::collections::BTreeMap::new();
+        groups.insert(
+            "fast".to_string(),
+            vec!["wb-cn/*".to_string(), "trae-cn/*".to_string()],
+        );
+        let mut fallback_chains = std::collections::BTreeMap::new();
+        fallback_chains.insert("wb-cn".to_string(), vec!["trae-cn/model-b".to_string()]);
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["wb-cn".into(), "trae-cn".into()],
+            groups,
+            fallback_chains,
+            ..Default::default()
+        };
+        let resolved = match resolve_route_target(&config, &record, "group/fast/model-a") {
+            Ok(r) => r,
+            Err(e) => panic!("应可解析 group：{} {}", e.status, e.message),
+        };
+        assert_eq!(resolved.spec.id, "wb-cn");
+        assert_eq!(resolved.bare, "model-a");
+        let chain: Vec<(String, String)> = resolved
+            .fallbacks
+            .iter()
+            .map(|(spec, bare)| (spec.id.clone(), bare.clone()))
+            .collect();
+        assert_eq!(
+            chain,
+            vec![
+                ("trae-cn".to_string(), "model-a".to_string()),
+                ("trae-cn".to_string(), "model-b".to_string()),
+            ],
+            "组成员按配置顺序展开；显式 fallback 链去重后追加"
+        );
+    }
+
+    #[test]
+    fn p5_group_requires_authorization() {
+        let record = record_authorized(&["wb-cn"]);
+        let mut groups = std::collections::BTreeMap::new();
+        groups.insert("fast".to_string(), vec!["wb-cn/*".to_string()]);
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["wb-cn".into()],
+            groups,
+            ..Default::default()
+        };
+        let error = match resolve_route_target(&config, &record, "group/fast/model-a") {
+            Ok(_) => panic!("未授权 group 应被拒绝"),
+            Err(e) => e,
+        };
+        assert_eq!(error.status, StatusCode::FORBIDDEN);
+        assert_eq!(error.code, "namespace_forbidden");
+    }
+
+    #[test]
+    fn p5_auto_and_wildcard_key_and_aliases() {
+        let record = record_authorized(&["*"]);
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["wb-cn".into(), "trae-cn".into()],
+            fallback_chains: std::collections::BTreeMap::from([(
+                "wb-cn".to_string(),
+                vec!["trae-cn/*".to_string()],
+            )]),
+            ..Default::default()
+        };
+        let resolved = match resolve_route_target(&config, &record, "auto/model-x") {
+            Ok(r) => r,
+            Err(e) => panic!("应可解析 auto：{} {}", e.status, e.message),
+        };
+        assert_eq!(resolved.spec.id, "wb-cn");
+        assert_eq!(resolved.bare, "model-x");
+        assert!(
+            resolved.fallbacks.iter().any(|(s, b)| s.id == "trae-cn" && b == "model-x"),
+            "auto 自动把其余已授权来源作为备用，且显式链去重"
+        );
+
+        // 别名：请求侧写别名 → 解析到目标 {source}/{model}。
+        let mut aliased = record_authorized(&["*"]);
+        aliased
+            .model_aliases
+            .insert("fast".to_string(), "wb-cn/model-alias".to_string());
+        let resolved = match resolve_route_target(&config, &aliased, "fast") {
+            Ok(r) => r,
+            Err(e) => panic!("应可解析别名：{} {}", e.status, e.message),
+        };
+        assert_eq!(resolved.spec.id, "wb-cn");
+        assert_eq!(resolved.bare, "model-alias");
+    }
+
+    #[tokio::test]
+    async fn error_envelope_matches_inbound_protocol() {
+        let error = || HttpError {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            kind: "rate_limit_error",
+            code: "source_rate_limited".to_string(),
+            message: "排队超时".to_string(),
+        };
+        let chat = endpoint_error(LlmEndpoint::Chat, error());
+        assert_eq!(chat.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(chat.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["error"]["type"], "rate_limit_error");
+        assert_eq!(body["error"]["code"], "source_rate_limited");
+        assert_eq!(body["error"]["param"], Value::Null);
+        assert!(body.get("type").is_none());
+
+        let messages = endpoint_error(LlmEndpoint::Messages, error());
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(messages.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["type"], "error", "Messages 入站用 Anthropic 信封");
+        assert_eq!(body["error"]["type"], "rate_limit_error");
+        assert_eq!(body["error"]["message"], "排队超时");
+
+        let responses = endpoint_error(LlmEndpoint::Responses, error());
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(responses.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["error"]["code"], "source_rate_limited");
+        assert_eq!(body["error"]["param"], Value::Null);
+    }
+
+    #[test]
+    fn decision_headers_are_extracted_and_removed_for_logs() {
+        let mut response = Response::new(Body::empty());
+        let attempts = vec![
+            ("acc-1".to_string(), "sticky"),
+            ("acc-2".to_string(), "round_robin"),
+        ];
+        crate::sources::attach_decision_headers(&mut response, &attempts, Some("acc-2"));
+        let (summary, reason) = take_decision_headers(
+            response.headers_mut(),
+            "fallback",
+            "fallback",
+        );
+        assert_eq!(summary.len(), 2);
+        assert_eq!(summary[1]["member"], "acc-2");
+        assert_eq!(summary[1]["chosen"], true);
+        assert_eq!(reason.as_deref(), Some("round_robin"));
+        assert!(!response
+            .headers()
+            .contains_key(crate::sources::INTERNAL_ATTEMPTS_HEADER));
+        assert!(!response
+            .headers()
+            .contains_key(crate::sources::INTERNAL_SELECTION_REASON_HEADER));
+
+        // 没有内部头时退回默认摘要。
+        let mut empty = HeaderMap::new();
+        let (summary, reason) = take_decision_headers(&mut empty, "p1", "single");
+        assert_eq!(summary[0]["member"], "p1");
+        assert_eq!(reason.as_deref(), Some("single"));
+    }
+
+    #[test]
+    fn trace_id_prefers_x_trace_id_then_request_id() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-request-id", "req-1".parse().unwrap());
+        assert_eq!(trace_id_from_headers(&headers).as_deref(), Some("req-1"));
+        headers.insert("x-trace-id", "trace-1".parse().unwrap());
+        assert_eq!(trace_id_from_headers(&headers).as_deref(), Some("trace-1"));
+        let empty = HeaderMap::new();
+        assert_eq!(trace_id_from_headers(&empty), None);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn renamed_provider_old_id_enables_source_and_authorizes_key() {
+        let dir = std::env::temp_dir().join(format!("alias-route-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _home = crate::test_env::HomeEnvGuard::set(dir.clone());
+        let store = buddy_switch_core::modules::config::store_dir();
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(
+            store.join("providers.json"),
+            serde_json::json!({
+                "version": 1,
+                "providers": [{
+                    "id": "new-prov",
+                    "name": "改名供应商",
+                    "baseUrl": "https://api.example.com/v1",
+                    "apiKey": "sk-x",
+                    "apiFormat": "openai-chat",
+                    "was": ["old-prov"]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        gateway_sources::invalidate();
+        let mut config = UnifiedGatewayConfig::default();
+        config.namespaces = vec!["old-prov".to_string()];
+        assert!(source_enabled_with_aliases(&config, "new-prov"), "配置只写旧 id 也应启用当前供应商");
+        assert!(!config.is_enabled("old-prov"), "旧 id 本身不在命名空间表里");
+        let record = record_authorized(&["old-prov"]);
+        assert!(record_authorizes_with_aliases(&record, "new-prov"), "Key 只授权旧 id 仍应对当前来源生效");
+        let other = record_authorized(&["unrelated"]);
+        assert!(!record_authorizes_with_aliases(&other, "new-prov"));
+        let current = record_authorized(&["new-prov"]);
+        assert!(record_authorizes_with_aliases(&current, "new-prov"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ───────────────────── P4：unified 路由层 failover（fallback / sink / useFirst / noStandIn / passErrors）───
+
+    /// 构造一条最小供应商记录（离线台账；`failover` / `request` 为可选扩展对象）。
+    fn provider_record_json(
+        id: &str,
+        failover: Option<Value>,
+        request: Option<Value>,
+    ) -> Value {
+        let mut record = json!({
+            "id": id,
+            "name": id,
+            "baseUrl": "https://api.example.com/v1",
+            "apiKey": "sk-x",
+            "apiFormat": "openai-chat",
+        });
+        if let Some(failover) = failover {
+            record["failover"] = failover;
+        }
+        if let Some(request) = request {
+            record["request"] = request;
+        }
+        record
+    }
+
+    /// 写隔离台账的 `providers.json` 并失效读缓存（纯本地文件，不联网）。
+    fn seed_providers(records: &[Value]) {
+        let store = buddy_switch_core::modules::config::store_dir();
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(
+            store.join("providers.json"),
+            serde_json::json!({ "version": 1, "providers": records }).to_string(),
+        )
+        .unwrap();
+        gateway_sources::invalidate();
+    }
+
+    /// 从 `ResolvedRoute` 取 `(来源 id, 裸模型)` 降级链快照。
+    fn fallback_chain(resolved: &ResolvedRoute) -> Vec<(String, String)> {
+        resolved
+            .fallbacks
+            .iter()
+            .map(|(spec, bare)| (spec.id.clone(), bare.clone()))
+            .collect()
+    }
+
+    /// `resolve_route_target` 的测试便捷解包（`HttpError` 未实现 `Debug`，不能用 `.expect`）。
+    fn expect_resolved(
+        config: &UnifiedGatewayConfig,
+        record: &UnifiedApiKeyRecord,
+        requested: &str,
+    ) -> ResolvedRoute {
+        match resolve_route_target(config, record, requested) {
+            Ok(route) => route,
+            Err(error) => panic!("`{requested}` 路由解析失败：{} {}", error.status, error.message),
+        }
+    }
+
+    /// `failover.fallback` 非空 ⇒ 替换全局 `fallback_chains[sourceId]`；空 ⇒ 沿用全局链。
+    #[test]
+    fn p4_provider_failover_fallback_replaces_global_chain() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4-fallback-{}-",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        seed_providers(&[
+            provider_record_json(
+                "p-a",
+                Some(json!({ "fallback": ["p-b/model-pf"] })),
+                None,
+            ),
+            provider_record_json("p-b", None, None),
+        ]);
+        let record = record_authorized(&["p-a", "p-b"]);
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["p-a".into(), "p-b".into()],
+            fallback_chains: std::collections::BTreeMap::from([(
+                "p-a".into(),
+                vec!["p-b/model-global".into()],
+            )]),
+            ..Default::default()
+        };
+        let resolved = expect_resolved(&config, &record, "p-a/model-a");
+        assert_eq!(
+            fallback_chain(&resolved),
+            vec![("p-b".into(), "model-pf".into())],
+            "failover.fallback 必须替换全局链，而不是追加"
+        );
+    }
+
+    /// 主来源未配 `failover.fallback` ⇒ 沿用全局 `fallback_chains`（既有行为零变化）。
+    #[test]
+    fn p4_provider_without_fallback_keeps_global_chain() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4-fallback-global-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        seed_providers(&[
+            provider_record_json("p-a", None, None),
+            provider_record_json("p-b", None, None),
+        ]);
+        let record = record_authorized(&["p-a", "p-b"]);
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["p-a".into(), "p-b".into()],
+            fallback_chains: std::collections::BTreeMap::from([(
+                "p-a".into(),
+                vec!["p-b/model-global".into()],
+            )]),
+            ..Default::default()
+        };
+        let resolved = expect_resolved(&config, &record, "p-a/model-a");
+        assert_eq!(
+            fallback_chain(&resolved),
+            vec![("p-b".into(), "model-global".into())],
+            "未配 failover.fallback 时必须沿用全局链"
+        );
+    }
+
+    /// `failover.sink` 非空 ⇒ 其模式展开追加到最终降级链末尾（去重）。
+    #[test]
+    fn p4_provider_failover_sink_appended_at_chain_tail() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4-sink-{}-",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        seed_providers(&[
+            provider_record_json(
+                "p-a",
+                Some(json!({ "sink": "p-b/*" })),
+                None,
+            ),
+            provider_record_json("p-b", None, None),
+        ]);
+        let record = record_authorized(&["p-a", "p-b"]);
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["p-a".into(), "p-b".into()],
+            fallback_chains: std::collections::BTreeMap::from([(
+                "p-a".into(),
+                vec!["p-b/model-chain".into()],
+            )]),
+            ..Default::default()
+        };
+        let resolved = expect_resolved(&config, &record, "p-a/model-a");
+        assert_eq!(
+            fallback_chain(&resolved),
+            vec![
+                ("p-b".into(), "model-chain".into()),
+                ("p-b".into(), "model-a".into()),
+            ],
+            "sink 模式（通配展开为请求模型）必须追加到链尾"
+        );
+    }
+
+    /// `failover.use_first`：`group` 候选中标记 `useFirst == true` 的成员稳定排到前面。
+    #[test]
+    fn p4_group_use_first_members_stably_sorted_front() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4-use-first-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        seed_providers(&[
+            provider_record_json("p-a", None, None),
+            provider_record_json(
+                "p-b",
+                Some(json!({ "useFirst": true })),
+                None,
+            ),
+            provider_record_json("p-c", None, None),
+        ]);
+        let record = record_authorized(&["p-a", "p-b", "p-c", "group/fast"]);
+        let mut groups = std::collections::BTreeMap::new();
+        groups.insert(
+            "fast".into(),
+            vec!["p-a/*".into(), "p-b/*".into(), "p-c/*".into()],
+        );
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["p-a".into(), "p-b".into(), "p-c".into()],
+            groups,
+            ..Default::default()
+        };
+        let resolved = expect_resolved(&config, &record, "group/fast/model-a");
+        assert_eq!(resolved.spec.id, "p-b", "useFirst=true 的成员必须排到组内首位");
+        assert_eq!(
+            fallback_chain(&resolved),
+            vec![
+                ("p-a".into(), "model-a".into()),
+                ("p-c".into(), "model-a".into()),
+            ],
+            "其余成员保持配置原有相对顺序"
+        );
+    }
+
+    /// `failover.use_first`：`auto` 候选中标记 `useFirst == true` 的成员同样稳定排到前面。
+    #[test]
+    fn p4_auto_use_first_members_stably_sorted_front() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4-auto-use-first-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        seed_providers(&[
+            provider_record_json("p-a", None, None),
+            provider_record_json(
+                "p-b",
+                Some(json!({ "useFirst": true })),
+                None,
+            ),
+            provider_record_json("p-c", None, None),
+        ]);
+        let record = record_authorized(&["*"]);
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["p-a".into(), "p-b".into(), "p-c".into()],
+            ..Default::default()
+        };
+        let resolved = expect_resolved(&config, &record, "auto/model-a");
+        assert_eq!(resolved.spec.id, "p-b", "auto 候选中 useFirst=true 的成员必须排到首位");
+        assert_eq!(
+            fallback_chain(&resolved),
+            vec![
+                ("p-a".into(), "model-a".into()),
+                ("p-c".into(), "model-a".into()),
+            ],
+            "其余 auto 候选保持原有相对顺序"
+        );
+    }
+
+    /// `failover.no_stand_in`：候选标记且主来源未标记（或非 Provider）⇒ 跳过；主来源也标记 ⇒ 允许。
+    #[test]
+    fn p4_no_stand_in_candidates_skipped_relative_to_primary() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4-no-stand-in-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+
+        // 场景 A：主来源 p-a 未标记；p-b 标记 noStandIn ⇒ 不得作为替补；p-c 放行。
+        seed_providers(&[
+            provider_record_json("p-a", None, None),
+            provider_record_json(
+                "p-b",
+                Some(json!({ "noStandIn": true })),
+                None,
+            ),
+            provider_record_json("p-c", None, None),
+        ]);
+        let record = record_authorized(&["p-a", "p-b", "p-c"]);
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["p-a".into(), "p-b".into(), "p-c".into()],
+            fallback_chains: std::collections::BTreeMap::from([(
+                "p-a".into(),
+                vec!["p-b/*".into(), "p-c/*".into()],
+            )]),
+            ..Default::default()
+        };
+        let resolved = expect_resolved(&config, &record, "p-a/model-a");
+        assert_eq!(
+            fallback_chain(&resolved),
+            vec![("p-c".into(), "model-a".into())],
+            "主来源未标记时，noStandIn 候选必须跳过"
+        );
+
+        // 场景 B：主来源 p-a 也标记 noStandIn ⇒ 同为 noStandIn 的 p-b 允许作为替补。
+        seed_providers(&[
+            provider_record_json(
+                "p-a",
+                Some(json!({ "noStandIn": true })),
+                None,
+            ),
+            provider_record_json(
+                "p-b",
+                Some(json!({ "noStandIn": true })),
+                None,
+            ),
+        ]);
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["p-a".into(), "p-b".into()],
+            fallback_chains: std::collections::BTreeMap::from([(
+                "p-a".into(),
+                vec!["p-b/*".into()],
+            )]),
+            ..Default::default()
+        };
+        let resolved = expect_resolved(&config, &record, "p-a/model-a");
+        assert_eq!(
+            fallback_chain(&resolved),
+            vec![("p-b".into(), "model-a".into())],
+            "主来源自身标记 noStandIn 时，候选同标记应允许"
+        );
+    }
+
+    /// `request.passErrors`：主来源 Provider 返回错误响应（非 2xx）时，不再尝试降级链 /
+    /// 组内下一个成员，直接返回该错误响应。
+    #[tokio::test]
+    async fn p4_pass_errors_does_not_fallback_on_provider_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4-pass-errors-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        seed_providers(&[provider_record_json(
+            "p-a",
+            None,
+            Some(json!({ "passErrors": true })),
+        )]);
+        let record = record_with_binding(
+            &["p-a"],
+            None,
+            vec!["p-a/model-a".into(), "p-a/model-b".into()],
+        );
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["p-a".into()],
+            ..Default::default()
+        };
+        let (spec, bare) = expect_guard(&config, &record, "p-a/model-a")
+            .unwrap_or_else(|error| panic!("Provider 把关失败：{}", error.message));
+        let usage = std::sync::Arc::new(crate::key_usage::KeyUsageStore::new(
+            dir.join("usage.json"),
+        ));
+        let actor = std::sync::Arc::new(
+            crate::apikey::KeyActor::new(record.id.clone(), record.policy(), usage, "unified")
+                .with_source(Some(spec.id.clone()), Some("provider")),
+        );
+        let raw = serde_json::to_string(&json!({ "model": "p-a/model-a" })).unwrap();
+        let plan = plan_models(&record.models, &record.model_plan);
+        // 编排 mock：主来源回 503（非 2xx），备用位预备 200；passErrors 下不得触达备用位。
+        let mock = MockUpstream::new(vec![
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::OK,
+        ]);
+        let response = dispatch_with_fallback(
+            &plan,
+            crate::unified::state::shared_state(),
+            &config,
+            &record,
+            &spec,
+            bare,
+            &[],
+            &HeaderMap::new(),
+            LlmEndpoint::Chat,
+            &raw,
+            false,
+            &actor,
+            &mock,
+        )
+        .await;
+        let attempts = mock.attempts.lock().unwrap().clone();
+        assert_eq!(attempts.len(), 1, "passErrors 下错误响应不得触发降级链");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "错误响应原样返回");
+    }
+
+    /// 对照：未配 `passErrors` 时，503 属可重试状态，既有行为仍回落一次到备用位。
+    #[tokio::test]
+    async fn p4_without_pass_errors_falls_back_on_retryable() {
+        let dir = std::env::temp_dir().join(format!(
+            "p4-pass-errors-off-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        seed_providers(&[provider_record_json("p-a", None, None)]);
+        let record = record_with_binding(
+            &["p-a"],
+            None,
+            vec!["p-a/model-a".into(), "p-a/model-b".into()],
+        );
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["p-a".into()],
+            ..Default::default()
+        };
+        let (spec, bare) = expect_guard(&config, &record, "p-a/model-a")
+            .unwrap_or_else(|error| panic!("Provider 把关失败：{}", error.message));
+        let usage = std::sync::Arc::new(crate::key_usage::KeyUsageStore::new(
+            dir.join("usage.json"),
+        ));
+        let actor = std::sync::Arc::new(
+            crate::apikey::KeyActor::new(record.id.clone(), record.policy(), usage, "unified")
+                .with_source(Some(spec.id.clone()), Some("provider")),
+        );
+        let raw = serde_json::to_string(&json!({ "model": "p-a/model-a" })).unwrap();
+        let plan = plan_models(&record.models, &record.model_plan);
+        let mock = MockUpstream::new(vec![
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::OK,
+        ]);
+        let response = dispatch_with_fallback(
+            &plan,
+            crate::unified::state::shared_state(),
+            &config,
+            &record,
+            &spec,
+            bare,
+            &[],
+            &HeaderMap::new(),
+            LlmEndpoint::Chat,
+            &raw,
+            false,
+            &actor,
+            &mock,
+        )
+        .await;
+        let attempts = mock.attempts.lock().unwrap().clone();
+        assert_eq!(attempts.len(), 2, "未配 passErrors 时 503 既有行为应回落一次");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    /// 波次九：`codex/<model>` 经**统一入口 router** 选中 Codex OAuth 账号并走到本地 mock 上游
+    /// （离线），校验 Bearer、JWT `chatgpt-account-id`、`/responses` 注入 + Responses→Chat 回包转换；
+    /// 同时验证 `codex-cn/` 兼容前缀仍解析到同一 codex 上游与同一账号。
+    #[tokio::test]
+    async fn codex_namespace_unified_entry_routes_to_oauth_account_via_responses() {
+        use base64::Engine as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-unified-codex-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 本地 mock 上游：依次处理 2 个连接（`codex/` 与 `codex-cn/` 各一次），记录原始请求。
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock_task = tokio::spawn(async move {
+            let mut requests: Vec<String> = Vec::new();
+            let response_body = r#"{"id":"resp_codex_e2e","model":"gpt-5-codex","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong from codex"}]}],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}"#;
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = socket.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let content_length = head
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            if name.eq_ignore_ascii_case("content-length") {
+                                value.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= head_end + 4 + content_length {
+                        break;
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                    response_body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.flush().await;
+                requests.push(String::from_utf8_lossy(&buf).to_string());
+            }
+            requests
+        });
+
+        // 隔离 home（账本/日志）+ 把 codex adapter 的 base 覆盖到本地 mock（保留 `/responses` 拼接）。
+        let home = dir.join("home");
+        let _guard = crate::test_env::IsolatedEnvGuard::set(
+            home.clone(),
+            &[(
+                "BUDDY_SWITCH_UPSTREAM_CODEX_BASE_URL",
+                format!("http://{addr}/backend-api/codex"),
+            )],
+        );
+
+        // 带 `chatgpt_account_id` claim 的 JWT access token（codex OAuth 凭据）。
+        let encode = |value: &Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(value).unwrap())
+        };
+        let jwt = format!(
+            "{}.{}.sig",
+            encode(&json!({"alg": "none", "typ": "JWT"})),
+            encode(&json!({
+                "email": "dev@example.com",
+                "https://api.openai.com/auth": {"chatgpt_account_id": "acct-e2e-1"}
+            }))
+        );
+
+        // 种一个启用中的 codex OAuth 账号（expires_at 远离临期窗口：本用例不触发自动续期）。
+        let saved = buddy_switch_core::modules::upstream_accounts::add_authorized(
+            buddy_switch_core::modules::upstream_accounts::AuthorizedAccountInput {
+                agent_id: "codex",
+                scope: "codex-cn",
+                name: "codex-e2e@example.com",
+                credential_kind: "oauth",
+                secret_kind: "codex-oauth",
+                credential: &jwt,
+                refresh_credential: Some("rt-codex-e2e"),
+                secret_envelope: None,
+                identity: None,
+                quota: None,
+                expires_at: Some(buddy_switch_core::modules::config::now_ms() + 3_600_000),
+                native_slot: None,
+                relogin_account_id: None,
+            },
+        )
+        .expect("seed codex oauth account");
+        assert!(saved["id"].is_string(), "seed 应返回账号 id: {saved}");
+        gateway_sources::invalidate_upstream_accounts();
+
+        // 统一网关配置：启用 `codex` 与兼容 `codex-cn` 两个命名空间。
+        let config = UnifiedGatewayConfig {
+            namespaces: vec!["codex".into(), "codex-cn".into()],
+            ..Default::default()
+        };
+        let mut state = UnifiedGatewayState::with_parts(
+            config,
+            UnifiedApiKeyStore::new(dir.join("keys.json")),
+            crate::key_usage::KeyUsageStore::new(dir.join("usage.json")),
+        );
+        state.budget = Arc::new(crate::key_budget::BudgetStore::new(dir.join("budgets.json")));
+        // Key 显式授权 codex / codex-cn（动态来源命名空间走 validate_authorization 的
+        // gateway_sources::resolve 分支）；命名空间是否启用仍由 `config.namespaces` 单独把关。
+        let (_record, plaintext) = state
+            .keys
+            .create(
+                "codex-e2e".to_string(),
+                vec!["codex".to_string(), "codex-cn".to_string()],
+                None,
+            )
+            .unwrap();
+        let app = super::super::router(state);
+
+        for prefix in ["codex", "codex-cn"] {
+            let body = json!({
+                "model": format!("{prefix}/gpt-5-codex"),
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 16
+            });
+            let (status, response) = post(&app, Some(&plaintext), &body.to_string()).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{prefix}/ 命名空间经统一入口应 200: {response}"
+            );
+            assert_eq!(
+                response["choices"][0]["message"]["content"],
+                json!("pong from codex"),
+                "Responses 回包应转成 Chat 形状: {response}"
+            );
+            assert_eq!(response["usage"]["total_tokens"], json!(5), "{response}");
+        }
+
+        let requests = mock_task.await.unwrap();
+        assert_eq!(requests.len(), 2, "两个前缀各转发一次");
+        for (index, raw) in requests.iter().enumerate() {
+            let head = raw.split("\r\n\r\n").next().unwrap_or("");
+            let first_line = head.lines().next().unwrap_or("");
+            assert!(
+                first_line.starts_with("POST /backend-api/codex/responses "),
+                "连接 {index} 必须命中 codex 的 `/responses` 注入: {first_line}"
+            );
+            let lower = raw.to_ascii_lowercase();
+            assert!(
+                lower.contains(&format!("authorization: bearer {}", jwt.to_ascii_lowercase())),
+                "连接 {index} 必须用账号凭据做 Bearer 注入: {head}"
+            );
+            assert!(
+                lower.contains("chatgpt-account-id: acct-e2e-1"),
+                "连接 {index} 必须注入 JWT claim 推出的 chatgpt-account-id: {head}"
+            );
+            let body_raw = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+            let body_json: Value = serde_json::from_str(body_raw).unwrap_or(Value::Null);
+            assert_eq!(
+                body_json["model"],
+                json!("gpt-5-codex"),
+                "model 必须剥掉命名空间前缀: {body_json}"
+            );
+            assert!(
+                body_json["input"].is_array(),
+                "Chat 入站应转换为 Responses `input` 数组: {body_json}"
+            );
+            assert!(
+                body_json.get("messages").is_none(),
+                "转换后不应残留 Chat `messages`: {body_json}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

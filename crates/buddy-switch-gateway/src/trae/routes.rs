@@ -327,6 +327,7 @@ pub async fn chat_for_variant(
 ) -> Response {
     let started = Instant::now();
     // ★ issue #76：配额判定（选号前）—— 超限直接 429，一步都不发。
+    let mut _budget_permit: Option<crate::key_budget::BudgetPermit> = None;
     if let Some(actor) = key.as_deref() {
         // 判定 + 请求数记账都在 `KeyActor` 里（四条产品线同一份实现）。
         if let Some(message) =
@@ -338,19 +339,19 @@ pub async fn chat_for_variant(
                 &message,
             );
         }
-        // C4 · 预算 / 并发闸（选号前；超限不占在途、不发请求）。作用域 `trae:{id}`。
-        let budget_verdict =
-            state.budget_check_scoped(&actor.key_id, &actor.policy.budget_policy());
-        if let buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(reason) = budget_verdict
-        {
-            return openai_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "key_budget_exceeded",
-                &format!(
-                    "{}预算已用尽，请稍后再试或调整预算。",
-                    trae_budget_reason_label(reason)
-                ),
-            );
+        // C4 · 预算 / 并发闸（选号前；原子占槽 + RAII 许可持有到请求结束）。作用域 `trae:{id}`。
+        match state.budget_try_acquire_scoped(&actor.key_id, &actor.policy.budget_policy()) {
+            Ok(permit) => _budget_permit = Some(permit),
+            Err(reason) => {
+                return openai_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "key_budget_exceeded",
+                    &format!(
+                        "{}预算或并发已用尽，请稍后再试或调整预算。",
+                        trae_budget_reason_label(reason)
+                    ),
+                );
+            }
         }
     }
     let mut parsed: Value = match serde_json::from_slice(&body) {
@@ -1087,12 +1088,14 @@ async fn stream_chat(
     // ★ P2-6：原始请求体是否声明了可用工具 —— 整轮算一次（请求体整轮不变）。
     // 解析失败按「未声明」处理：宁可把正文原样透传，也不擅自把文本改成工具调用。
     let declares_tools = serde_json::from_slice::<serde_json::Value>(body)
-        .map_or(false, |body| sse::request_declares_tools(&body));
+        .is_ok_and(|body| sse::request_declares_tools(&body));
     let candidates = resolve_candidate_functions(state, variant, model).await;
     let mut fn_idx = 0usize;
     let mut tried: HashSet<String> = HashSet::new();
     let mut last: Option<UpstreamFailure> = None;
     let mut rotate_attempts = 0usize;
+    // 最后一次出站尝试实际发出的请求体字节数；计划级失败（未出站）保持 0。
+    let mut last_request_body_len: u64 = 0;
 
     while rotate_attempts < max_rotate {
         let active_fn = candidates[fn_idx].clone();
@@ -1118,7 +1121,11 @@ async fn stream_chat(
                 fn_idx += 1;
                 continue;
             }
-            Some(AttemptResult::Failed { failure, .. }) => {
+            Some(AttemptResult::Failed {
+                failure,
+                request_body_len,
+                ..
+            }) => {
                 rotate_attempts += 1;
                 let terminal = matches!(failure.status, 401 | 402 | 403 | 429)
                     || failure.code == "upstream_unreachable"
@@ -1128,6 +1135,7 @@ async fn stream_chat(
                     || failure.code == TraeErrKind::ToolHistory.as_str()
                     || failure.code == TraeErrKind::PlanLimitModel.as_str();
                 last = Some(failure);
+                last_request_body_len = request_body_len as u64;
                 if terminal {
                     break;
                 }
@@ -1137,9 +1145,10 @@ async fn stream_chat(
                 response,
                 capture,
                 risk_permit,
+                request_body_len,
             }) => {
                 let middleware_chain = crate::middleware::current_chain();
-                let (prefix, upstream_stream): (Vec<Bytes>, sse::UpstreamByteStream) =
+                let (prefix, upstream_raw): (Vec<Bytes>, sse::UpstreamByteStream) =
                     if has_more_functions {
                         match sse::peek_function_mismatch(response, capture.as_ref()).await {
                             sse::PeekedFirstFrame::FunctionMismatch(_) => {
@@ -1168,11 +1177,18 @@ async fn stream_chat(
                             ),
                         )
                     };
+                // ★ 流式累计器：在转换器上游逐 chunk 统计响应字节 / SSE 事件 / 分块数。
+                let stats = std::sync::Arc::new(crate::logging::SharedStreamStats::default());
+                let upstream_stream: sse::UpstreamByteStream = Box::pin(
+                    crate::routes::relay::counted_stream(upstream_raw, stats.clone()),
+                );
                 let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
                 let task_state = state.clone();
                 let task_model = model.to_string();
                 let task_active_fn = active_fn.clone();
                 let task_chat_id = chat_id.to_string();
+                let task_request_bytes = request_body_len as u64;
+                let task_stats = stats.clone();
                 // issue #154 D5 / D7：对外错误策略 —— 在 spawn 前取一次快照。
                 let policy = {
                     let config = state.config.read().await;
@@ -1212,7 +1228,12 @@ async fn stream_chat(
                         variant,
                         task_key.as_ref().map(|actor| actor.key_id.as_str()),
                         task_key.as_ref().map(|actor| actor.scope),
+                        task_key.as_ref().and_then(|actor| actor.namespace.as_deref()),
+                        task_key.as_ref().and_then(|actor| actor.source_kind),
                         task_session_key.as_deref(),
+                        task_request_bytes,
+                        0,
+                        Some(task_stats),
                     )
                     .await;
                     /* ★ issue #76：按密钥 token 记账 —— 挂在**流结束**这个同一时点
@@ -1275,6 +1296,9 @@ async fn stream_chat(
         variant,
         key.map(|actor| actor.key_id.as_str()),
         key.map(|actor| actor.scope),
+        key.and_then(|actor| actor.namespace.as_deref()),
+        key.and_then(|actor| actor.source_kind),
+        last_request_body_len,
     )
     .await;
     openai_error(
@@ -1310,17 +1334,19 @@ async fn aggregate_payload(
     let allowed = key.and_then(|actor| allowed_uids_for(&actor.policy, variant));
     // ★ P2-6：同流式路径 —— 原始请求体是否声明了工具，决定正文文本标签是否还原。
     let declares_tools = serde_json::from_slice::<serde_json::Value>(body)
-        .map_or(false, |body| sse::request_declares_tools(&body));
+        .is_ok_and(|body| sse::request_declares_tools(&body));
     let candidates = resolve_candidate_functions(state, variant, model).await;
     let mut fn_idx = 0usize;
     let mut tried: HashSet<String> = HashSet::new();
     let mut last: Option<UpstreamFailure> = None;
     let mut rotate_attempts = 0usize;
+    // 最后一次出站尝试实际发出的请求体字节数；计划级失败（未出站）保持 0。
+    let mut last_request_body_len: u64 = 0;
 
     while rotate_attempts < max_rotate {
         let active_fn = candidates[fn_idx].clone();
         let has_more_functions = fn_idx + 1 < candidates.len();
-        let (account, response, capture, _risk_permit) = match attempt_once_for_function(
+        let (account, response, capture, _risk_permit, request_body_len) = match attempt_once_for_function(
             state,
             body,
             default_model,
@@ -1341,11 +1367,16 @@ async fn aggregate_payload(
                 fn_idx += 1;
                 continue;
             }
-            Some(AttemptResult::Failed { failure, .. }) => {
+            Some(AttemptResult::Failed {
+                failure,
+                request_body_len,
+                ..
+            }) => {
                 rotate_attempts += 1;
                 let terminal = matches!(failure.status, 401 | 402 | 403 | 429)
                     || failure.code == "upstream_unreachable";
                 last = Some(failure);
+                last_request_body_len = request_body_len as u64;
                 if terminal {
                     break;
                 }
@@ -1356,8 +1387,11 @@ async fn aggregate_payload(
                 response,
                 capture,
                 risk_permit,
-            }) => (account, response, capture, risk_permit),
+                request_body_len,
+            }) => (account, response, capture, risk_permit, request_body_len),
         };
+        // Ok 分支：请求已出站，记录本次请求体字节（流内失败 / 空流也据此回填失败日志）。
+        last_request_body_len = request_body_len as u64;
 
         let (payload, error, usage) =
             sse::aggregate(response, chat_id, model, capture.as_ref(), declares_tools).await;
@@ -1367,6 +1401,10 @@ async fn aggregate_payload(
                 state
                     .remember_function_for(variant, model, &active_fn)
                     .await;
+                // 非流式：响应体字节取最终完成 JSON 的序列化长度；SSE 事件 / 分块为 0。
+                let response_bytes = serde_json::to_vec(&payload)
+                    .map(|v| v.len() as u64)
+                    .unwrap_or(0);
                 settle(
                     state,
                     &account,
@@ -1379,7 +1417,12 @@ async fn aggregate_payload(
                     variant,
                     key.map(|actor| actor.key_id.as_str()),
                     key.map(|actor| actor.scope),
+                    key.and_then(|actor| actor.namespace.as_deref()),
+                    key.and_then(|actor| actor.source_kind),
                     sticky_key,
+                    request_body_len as u64,
+                    response_bytes,
+                    None,
                 )
                 .await;
                 return Ok(payload);
@@ -1433,6 +1476,9 @@ async fn aggregate_payload(
         variant,
         key.map(|actor| actor.key_id.as_str()),
         key.map(|actor| actor.scope),
+        key.and_then(|actor| actor.namespace.as_deref()),
+        key.and_then(|actor| actor.source_kind),
+        last_request_body_len,
     )
     .await;
     Err(failure)
@@ -1611,6 +1657,7 @@ fn is_http_function_mismatch(status: u16, detail: &str) -> bool {
 }
 
 /// 一次出站尝试的结果。
+#[allow(clippy::large_enum_variant)]
 enum AttemptResult {
     /// 上游返回 2xx（响应体尚未读取）。
     Ok {
@@ -1621,6 +1668,8 @@ enum AttemptResult {
         capture: Option<Capture>,
         /// 在整个响应体被消费完之前保留并发额度。
         risk_permit: buddy_switch_core::modules::risk_control::RiskPermit,
+        /// 发往上游的改写后请求体字节数（用于日志 `requestBytes`）。
+        request_body_len: usize,
     },
     /// 当前 `function` 不支持该模型（且仍有候选 `function` 可回退；账号未受惩罚）。
     FunctionMismatch { account: PickedTraeAccount },
@@ -1629,6 +1678,8 @@ enum AttemptResult {
         #[allow(dead_code)]
         account: PickedTraeAccount,
         failure: UpstreamFailure,
+        /// 本次尝试实际序列化并发出的请求体字节数；计划级失败（未出站）为 0。
+        request_body_len: usize,
     },
 }
 
@@ -1759,6 +1810,8 @@ async fn attempt_once_for_function(
                     code: "risk_control_blocked".into(),
                     message: format!("请求被风控准入拦截：{error}"),
                 },
+                // 风控在出站前拦截：请求体尚未发出，记 0。
+                request_body_len: 0,
             });
         }
     };
@@ -1783,7 +1836,7 @@ async fn attempt_once_for_function(
     )
     .await
     {
-        Ok(response) => {
+        Ok((response, request_body_len)) => {
             // 会话粘性：**只在成功之后**绑定，让下一轮优先复用这个账号。
             state.bind_sticky(sticky_key, &picked.uid).await;
             Some(AttemptResult::Ok {
@@ -1791,15 +1844,16 @@ async fn attempt_once_for_function(
                 response,
                 capture,
                 risk_permit,
+                request_body_len,
             })
         }
-        Err((status, detail))
+        Err((status, detail, _len))
             if has_more_functions && is_http_function_mismatch(status, &detail) =>
         {
             drop(risk_permit);
             Some(AttemptResult::FunctionMismatch { account: picked })
         }
-        Err((status, detail)) => {
+        Err((status, detail, len)) => {
             let kind = classify_http(status, &detail);
             let now_ms = buddy_switch_core::modules::config::now_ms().max(0) as u64;
             match kind {
@@ -1870,6 +1924,7 @@ async fn attempt_once_for_function(
             Some(AttemptResult::Failed {
                 account: picked,
                 failure,
+                request_body_len: len,
             })
         }
     }
@@ -1901,9 +1956,13 @@ pub(crate) async fn chat_once_for_account(
     default_model: &str,
     body: &[u8],
     capture: Option<&Capture>,
-) -> Result<reqwest::Response, (u16, String)> {
-    chat_once_for_account_with_function(state, account, variant, default_model, body, capture, None)
+) -> Result<(reqwest::Response, usize), (u16, String)> {
+    match chat_once_for_account_with_function(state, account, variant, default_model, body, capture, None)
         .await
+    {
+        Ok(value) => Ok(value),
+        Err((status, detail, _len)) => Err((status, detail)),
+    }
 }
 
 pub(crate) async fn chat_once_for_account_with_function(
@@ -1914,7 +1973,7 @@ pub(crate) async fn chat_once_for_account_with_function(
     body: &[u8],
     capture: Option<&Capture>,
     function_override: Option<&str>,
-) -> Result<reqwest::Response, (u16, String)> {
+) -> Result<(reqwest::Response, usize), (u16, String, usize)> {
     let requested = payload::requested_model(body, default_model);
     let resolved_fn = match function_override.map(str::trim).filter(|s| !s.is_empty()) {
         Some(explicit) => explicit.to_string(),
@@ -1956,7 +2015,11 @@ pub(crate) async fn chat_once_for_account_with_function(
     if let Some(capture) = capture {
         capture.request_pair(body, &converted);
     }
-    send_llm_chat(state, account, &converted, capture).await
+    let request_body_len = converted.len();
+    match send_llm_chat(state, account, &converted, capture).await {
+        Ok(response) => Ok((response, request_body_len)),
+        Err((status, detail)) => Err((status, detail, request_body_len)),
+    }
 }
 
 /// 发一次 `llm_utils_chat`：拿到响应头即返回，不读 body。
@@ -2051,11 +2114,26 @@ async fn settle(
     key_id: Option<&str>,
     // ★ 归属台账（统一网关转发来的请求带的是网关的 Key）。
     key_scope: Option<&'static str>,
+    // ★ §5.5：统一入口来源观测字段（namespace + sourceKind）。
+    namespace: Option<&str>,
+    source_kind: Option<&'static str>,
     // ★ A03：会话稳定标识（粘性键），供结算回读探针按会话维护基线；None = 无会话，跳过。
     session_key: Option<&str>,
+    // ★ 字节级统计：请求体字节；非流式响应体字节；流式累计器（None = 非流式）。
+    request_bytes: u64,
+    response_bytes: u64,
+    stream_stats: Option<std::sync::Arc<crate::logging::SharedStreamStats>>,
 ) {
     let latency_ms = started.elapsed().as_millis() as i64;
     let policy = super::pool::ClientPolicy::of(&*state.config.read().await);
+    // 流式路径由累计器快照回填响应字节 / SSE 事件 / 分块；非流式用显式响应字节，SSE/分块为 0。
+    let (response_bytes, sse_events, stream_chunks) = match &stream_stats {
+        Some(stats) => {
+            let (rb, ev, ch) = stats.snapshot();
+            (rb, ev, ch)
+        }
+        None => (response_bytes, 0u64, 0u64),
+    };
 
     let message = error.as_ref().map(|failure| {
         format!(
@@ -2140,6 +2218,12 @@ async fn settle(
             variant,
             key_id,
             key_scope,
+            namespace,
+            source_kind,
+            request_bytes,
+            response_bytes,
+            sse_events,
+            stream_chunks,
         )
         .await;
 
@@ -2199,6 +2283,7 @@ async fn record_stream_error(
 }
 
 /// 落一条失败请求日志（用于「网关页能看到最近为什么全失败」）。
+#[allow(clippy::too_many_arguments)]
 async fn settle_failure(
     state: &TraeGatewayState,
     model: &str,
@@ -2209,6 +2294,10 @@ async fn settle_failure(
     variant: TraeVariant,
     key_id: Option<&str>,
     key_scope: Option<&'static str>,
+    namespace: Option<&str>,
+    source_kind: Option<&'static str>,
+    // ★ 字节级统计：请求体字节；上游失败未产生响应体，响应侧全 0。
+    request_bytes: u64,
 ) {
     state
         .record_request(
@@ -2231,6 +2320,12 @@ async fn settle_failure(
             variant,
             key_id,
             key_scope,
+            namespace,
+            source_kind,
+            request_bytes,
+            0,
+            0,
+            0,
         )
         .await;
 }
@@ -2572,6 +2667,7 @@ fn trae_budget_reason_label(
         DailyBudget => "日美元",
         MonthlyBudget => "月美元",
         Concurrency => "并发",
+        WindowBudget => "窗口预算",
     }
 }
 
@@ -2748,6 +2844,48 @@ mod tests {
     /// - 产品线：两条线的账号库分家，同名会话粘到一起会指向另一条线的账号；
     /// - 模型：同一会话切模型时应允许落到各自最合适的账号，否则「模型级限流只封锁该模型」
     ///   的优势会被粘性抵消。
+    /// 传输失败（上游不可达）也要记录**实际序列化并尝试发出**的请求体字节，而不是 0；
+    /// 只有出站前的计划失败（风控准入拦截等）才记 0。
+    ///
+    /// 把出站打到一个不可达的回环端口，连接被拒；请求体已在本地序列化，`Err` 携带的
+    /// `request_body_len` 必须 > 0。
+    #[tokio::test]
+    async fn outbound_transport_failure_records_serialized_body_bytes() {
+        let mut state = TraeGatewayState::new(TraeGatewayConfig::default());
+        state.upstream = "http://127.0.0.1:1".to_string();
+        let account = PickedTraeAccount {
+            uid: "uid-fail".into(),
+            name: "fail".into(),
+            jwt: "jwt".into(),
+            device_id: "dev".into(),
+            machine_id: "mac".into(),
+        };
+        let body = serde_json::to_vec(&json!({
+            "model": "demo-model",
+            "messages": [{"role": "user", "content": "ping"}],
+        }))
+        .unwrap();
+
+        let err = chat_once_for_account_with_function(
+            &state,
+            &account,
+            TraeVariant::TraeWork,
+            "demo-model",
+            &body,
+            None,
+            None,
+        )
+        .await;
+
+        let Err((_status, _detail, request_body_len)) = err else {
+            panic!("不可达上游必须返回 Err");
+        };
+        assert!(
+            request_body_len > 0,
+            "传输失败也应记录实际发出的请求体字节，而不是 0"
+        );
+    }
+
     #[test]
     fn sticky_key_carries_variant_and_model() {
         let body = json!({"metadata": {"conversation_id": "conv-1"}});

@@ -16,6 +16,20 @@ pub struct StickyBinding {
     pub uid: String,
     /// 绑定时刻（毫秒）。
     pub bound_at_ms: i64,
+    /// 本条绑定独立 TTL（毫秒）；`None` ⇒ 跟随表 TTL。
+    pub ttl_ms: Option<i64>,
+}
+
+impl StickyBinding {
+    /// 生效 TTL：条目自带 TTL 优先，缺省回落表 TTL。
+    fn effective_ttl(&self, table_ttl: i64) -> i64 {
+        self.ttl_ms.unwrap_or(table_ttl)
+    }
+
+    /// 该绑定在 `now_ms` 是否仍未过期。
+    fn alive(&self, now_ms: i64, table_ttl: i64) -> bool {
+        now_ms.saturating_sub(self.bound_at_ms) < self.effective_ttl(table_ttl)
+    }
 }
 
 /// 粘性绑定表（带 TTL 的 LRU 语义简化版：只按时间淘汰）。
@@ -77,11 +91,11 @@ impl StickyTable {
     /// **生效中**的绑定数（不含已过期条目）。
     ///
     /// `/status` 用的是这一条：那个数字的语义是「此刻还粘着多少个会话」，
-    /// 而不是「表里堆了多少条」。
+    /// 而不是「表里堆了多少条」。每条绑定按各自独立 TTL 判定过期。
     pub fn len_active(&self, now_ms: i64) -> usize {
         self.bindings
             .values()
-            .filter(|binding| now_ms.saturating_sub(binding.bound_at_ms) < self.ttl_ms)
+            .filter(|binding| binding.alive(now_ms, self.ttl_ms))
             .count()
     }
 
@@ -90,21 +104,40 @@ impl StickyTable {
         self.bindings.is_empty()
     }
 
-    /// 查询绑定；已过期视为不存在。
+    /// 查询绑定；已过期视为不存在（按条目各自 TTL 判定）。
     pub fn get(&self, key: &str, now_ms: i64) -> Option<&str> {
         self.bindings
             .get(key)
-            .filter(|binding| now_ms.saturating_sub(binding.bound_at_ms) < self.ttl_ms)
+            .filter(|binding| binding.alive(now_ms, self.ttl_ms))
             .map(|binding| binding.uid.as_str())
     }
 
-    /// 写入/刷新绑定。
+    /// 写入/刷新绑定（沿用表 TTL）。
     ///
     /// 顺带做**摊销 GC**（见 [`StickyTable`] 的文档）：达到阈值才清理，清理后按当前规模
     /// 上抬阈值 —— 因此「条目大多未过期」时不会退化成每次全表扫描。
     pub fn bind(&mut self, key: &str, uid: &str, now_ms: i64) {
+        self.bind_with_ttl(key, uid, now_ms, None);
+    }
+
+    /// 写入/刷新绑定（每条绑定独立 TTL）。
+    ///
+    /// - `ttl_ms = None` ⇒ 跟随表 TTL；
+    /// - `ttl_ms = Some(<= 0)` ⇒ 不绑定（视为无效配置）。
+    pub fn bind_with_ttl(
+        &mut self,
+        key: &str,
+        uid: &str,
+        now_ms: i64,
+        ttl_ms: Option<i64>,
+    ) {
         if key.is_empty() || uid.is_empty() {
             return;
+        }
+        if let Some(ttl) = ttl_ms {
+            if ttl <= 0 {
+                return;
+            }
         }
         if self.bindings.len() >= self.gc_at {
             self.gc(now_ms);
@@ -120,8 +153,47 @@ impl StickyTable {
             StickyBinding {
                 uid: uid.to_string(),
                 bound_at_ms: now_ms,
+                ttl_ms,
             },
         );
+    }
+
+    /// 带会话上限的绑定：已绑定的会话续期放行；新会话到达上限则拒绝。
+    ///
+    /// - `key` 已有**活跃**绑定 ⇒ 刷新绑定并返回 `true`（旧绑定续期不占新名额）；
+    /// - 新绑定：当前活跃会话数（去重 key 数）达到 `max_sessions` ⇒ 不绑定返回 `false`；
+    /// - `max_sessions = None` / `Some(0)` ⇒ 不限；
+    /// - `ttl_ms` 语义同 [`Self::bind_with_ttl`]（`Some(<= 0)` 不绑定）。
+    pub fn bind_with_limit(
+        &mut self,
+        key: &str,
+        uid: &str,
+        now_ms: i64,
+        ttl_ms: Option<i64>,
+        max_sessions: Option<usize>,
+    ) -> bool {
+        if key.is_empty() || uid.is_empty() {
+            return false;
+        }
+        if let Some(ttl) = ttl_ms {
+            if ttl <= 0 {
+                return false;
+            }
+        }
+        // 已绑定（活跃）⇒ 续期放行。
+        if self.get(key, now_ms).is_some() {
+            self.bind_with_ttl(key, uid, now_ms, ttl_ms);
+            return true;
+        }
+        let unlimited = matches!(max_sessions, None | Some(0));
+        if !unlimited {
+            let active = self.len_active(now_ms);
+            if active >= max_sessions.unwrap() {
+                return false;
+            }
+        }
+        self.bind_with_ttl(key, uid, now_ms, ttl_ms);
+        true
     }
 
     /// 解绑（换号时调用；下次请求重新绑定）。
@@ -153,12 +225,12 @@ impl StickyTable {
         before - self.bindings.len()
     }
 
-    /// 清理过期条目，返回清理数量。
+    /// 清理过期条目，返回清理数量（按条目各自 TTL 判定）。
     pub fn gc(&mut self, now_ms: i64) -> usize {
         let ttl = self.ttl_ms;
         let before = self.bindings.len();
         self.bindings
-            .retain(|_, binding| now_ms.saturating_sub(binding.bound_at_ms) < ttl);
+            .retain(|_, binding| binding.alive(now_ms, ttl));
         before - self.bindings.len()
     }
 
@@ -379,5 +451,78 @@ mod tests {
         assert_eq!(StickyTable::new(0).ttl_ms(), 30 * 60 * 1000);
         assert_eq!(StickyTable::new(-1).ttl_ms(), 30 * 60 * 1000);
         assert_eq!(StickyTable::new(1234).ttl_ms(), 1234, "正数原样保留");
+    }
+
+    #[test]
+    fn per_binding_ttl_expires_independently() {
+        let mut table = StickyTable::new(1_000);
+        table.bind_with_ttl("short", "u1", NOW, Some(200));
+        table.bind_with_ttl("long", "u2", NOW, Some(5_000));
+        // 短 TTL 已过期，长 TTL 仍有效；表 TTL 兜底的条目不受影响。
+        let later = NOW + 300;
+        assert_eq!(table.get("short", later), None);
+        assert_eq!(table.get("long", later), Some("u2"));
+        assert_eq!(table.len_active(later), 1);
+        // 长 TTL 到期后全部失效。
+        assert_eq!(table.get("long", NOW + 5_000), None);
+        assert_eq!(table.len_active(NOW + 5_000), 0);
+    }
+
+    #[test]
+    fn bind_with_ttl_non_positive_is_ignored() {
+        let mut table = StickyTable::new(1_000);
+        table.bind_with_ttl("zero", "u1", NOW, Some(0));
+        table.bind_with_ttl("neg", "u2", NOW, Some(-5));
+        assert!(table.is_empty());
+        assert_eq!(table.get("zero", NOW), None);
+        assert_eq!(table.get("neg", NOW), None);
+        // None 沿用表 TTL，正常绑定。
+        table.bind_with_ttl("ok", "u3", NOW, None);
+        assert_eq!(table.get("ok", NOW + 999), Some("u3"));
+    }
+
+    #[test]
+    fn bind_with_limit_rejects_new_session_when_full_and_renews_existing() {
+        let mut table = StickyTable::new(10_000);
+        assert!(table.bind_with_limit("k1", "u1", NOW, None, Some(2)));
+        assert!(table.bind_with_limit("k2", "u2", NOW, None, Some(2)));
+        // 已达上限：新会话被拒，不写入。
+        assert!(!table.bind_with_limit("k3", "u3", NOW, None, Some(2)));
+        assert_eq!(table.len_active(NOW), 2);
+        assert_eq!(table.get("k3", NOW), None);
+        // 已绑定会话续期放行，名额不增加。
+        assert!(table.bind_with_limit("k1", "u1", NOW + 1_000, None, Some(2)));
+        assert_eq!(table.len_active(NOW + 1_000), 2);
+        // 其中一条过期后，新会话可以补位。
+        let later = NOW + 10_001;
+        assert!(table.bind_with_limit("k3", "u3", later, None, Some(2)));
+        assert_eq!(table.get("k3", later), Some("u3"));
+    }
+
+    #[test]
+    fn bind_with_limit_none_and_zero_are_unlimited() {
+        let mut table = StickyTable::new(10_000);
+        for index in 0..5 {
+            assert!(table.bind_with_limit(&format!("k{index}"), "u", NOW, None, None));
+        }
+        assert_eq!(table.len_active(NOW), 5);
+        let mut limited = StickyTable::new(10_000);
+        for index in 0..5 {
+            // Some(0) 视同不限。
+            assert!(limited.bind_with_limit(&format!("k{index}"), "u", NOW, None, Some(0)));
+        }
+        assert_eq!(limited.len_active(NOW), 5);
+    }
+
+    #[test]
+    fn expired_stale_entries_do_not_consume_session_slots() {
+        let mut table = StickyTable::new(1_000);
+        table.bind_with_limit("stale", "u1", NOW, None, Some(2));
+        table.bind_with_limit("fresh", "u2", NOW, None, Some(2));
+        // 两条都过期后，新会话只看到 0 个活跃绑定。
+        let later = NOW + 5_000;
+        assert_eq!(table.len_active(later), 0);
+        assert!(table.bind_with_limit("new", "u3", later, None, Some(2)));
+        assert_eq!(table.len_active(later), 1);
     }
 }

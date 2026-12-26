@@ -760,6 +760,7 @@ mod tests {
     /// 注意：生产 [`install`] 是按 region **整图替换**（`guard.insert(key, map)`），
     /// 若分多次调用 `install_function_entries`，后一次会把前一次的 function 桶抹掉。
     /// 要在同一 region 下同时保留多个 function，必须像这样在**同一个 catalog** 里一次装入。
+    #[allow(clippy::type_complexity)]
     fn install_multi_function(
         variant: TraeVariant,
         entries: Vec<(&str, &str, Option<i64>, Option<i64>, bool)>,

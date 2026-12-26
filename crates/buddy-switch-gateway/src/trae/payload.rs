@@ -1164,6 +1164,7 @@ fn normalize_messages(object: &mut Map<String, Value>, tools_suppressed: bool) {
 ///   合并会把多个 call 与结果搅进一条消息，上游序列校验（`11148`）直接判死；
 /// - `role:"tool"` 消息本身就是结果，参与合并会破坏 `tool_call_id` 配对。
 /// 合并方式：content 块数组按顺序拼接；保留首条消息的其余字段（如 `name`）。
+#[allow(clippy::doc_lazy_continuation)]
 fn merge_adjacent_same_role_messages(messages: &mut Vec<Value>) {
     if messages.len() < 2 {
         return;

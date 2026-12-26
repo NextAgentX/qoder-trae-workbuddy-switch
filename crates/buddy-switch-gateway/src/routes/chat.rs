@@ -212,35 +212,41 @@ pub async fn chat_for_region(
         //   不是「没消耗」；目标平台自己的账本会记它那一边的真实用量。
         Ok(RelayOutcome::Ready { response, model }) => {
             let elapsed = started.elapsed().as_millis() as i64;
-            state.log.record(
-                RequestMeta {
-                    endpoint: "/v1/chat/completions",
-                    key_id: key.as_deref().map(|actor| actor.key_id.clone()),
-                    key_scope: key.as_deref().map(|actor| actor.scope),
-                    method: "POST",
-                    region,
-                    account: String::new(),
-                    account_uid: String::new(),
-                    model,
-                    status: response.status().as_u16(),
-                    latency_ms: elapsed,
-                    total_ms: elapsed,
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                    cached_tokens: None,
-                    credit: 0.0,
-                    stream: true,
-                    // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
-                    error: None,
-                    // ★ 换号链（空 = 零换号）；成功请求也记。
-                    attempts: Vec::new(),
-                    // ★ 选号原因（诊断开启时才会被填）。
-                    selection_reason: None,
-                    trace_id: trace_id.clone(),
-                }
-                .to_value(),
-            );
-            return response;
+            let template = RequestMeta {
+                endpoint: "/v1/chat/completions",
+                key_id: key.as_deref().map(|actor| actor.key_id.clone()),
+                key_scope: key.as_deref().map(|actor| actor.scope),
+                namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                source_kind: key.as_deref().and_then(|actor| actor.source_kind),
+                method: "POST",
+                region,
+                account: String::new(),
+                account_uid: String::new(),
+                model,
+                status: response.status().as_u16(),
+                latency_ms: elapsed,
+                total_ms: elapsed,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cached_tokens: None,
+                credit: 0.0,
+                stream: true,
+                // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
+                error: None,
+                // ★ 换号链（空 = 零换号）；成功请求也记。
+                attempts: Vec::new(),
+                // ★ 选号原因（诊断开启时才会被填）。
+                selection_reason: None,
+                trace_id: trace_id.clone(),
+                request_bytes: raw.len() as u64,
+                // body 三项统计由 tap 随流结束回填；占位 0。
+                response_bytes: 0,
+                sse_events: 0,
+                stream_chunks: 0,
+                socket_write_bytes: None,
+                socket_write_scope: None,
+            };
+            relay::attach_ready_log(response, state.log.clone(), template)
         }
         Err(failure) => {
             // 先取轨迹：下面的日志会把 `failure.uid` move 走，之后再借整条 `failure` 就晚了。
@@ -254,6 +260,8 @@ pub async fn chat_for_region(
                     endpoint: "/v1/chat/completions",
                     key_id: key.as_deref().map(|actor| actor.key_id.clone()),
                     key_scope: key.as_deref().map(|actor| actor.scope),
+                    namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                    source_kind: key.as_deref().and_then(|actor| actor.source_kind),
                     method: "POST",
                     region,
                     account: failure.account,
@@ -274,6 +282,12 @@ pub async fn chat_for_region(
                     // ★ 选号原因（诊断开启时才会被填）。
                     selection_reason: None,
                     trace_id: trace_id.clone(),
+                    request_bytes: raw.len() as u64,
+                    response_bytes: 0,
+                    sse_events: 0,
+                    stream_chunks: 0,
+                    socket_write_bytes: None,
+                    socket_write_scope: None,
                 }
                 .to_value(),
             );
@@ -314,13 +328,16 @@ pub async fn chat_for_region(
             let mut resp = if wants_stream {
                 // ★ 流式请求的日志**推迟到流结束**才写（`StreamingLogSink`）：写日志的
                 //   那一刻用量还没到达，此前只能把 token 写死 0（实测本机 200/200 条全 0）。
-                //   账本同理 —— 两者共用 `UsageTap` 的结束回调。
+                //   账本同理 —— 两处共用 `UsageTap` 的结束回调。
+                let stats = std::sync::Arc::new(crate::logging::SharedStreamStats::default());
                 let sinks = relay::stream_sinks(
                     &state,
                     RequestMeta {
                         endpoint: "/v1/chat/completions",
                         key_id: key.as_deref().map(|actor| actor.key_id.clone()),
                         key_scope: key.as_deref().map(|actor| actor.scope),
+                        namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                        source_kind: key.as_deref().and_then(|actor| actor.source_kind),
                         method: "POST",
                         region,
                         // 留给 `with_failover` 的对外文案（下面还要读一次）。
@@ -344,6 +361,12 @@ pub async fn chat_for_region(
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason: selection_reason.clone(),
                         trace_id: trace_id.clone(),
+                        request_bytes: raw.len() as u64,
+                        response_bytes: 0,
+                        sse_events: 0,
+                        stream_chunks: 0,
+                        socket_write_bytes: None,
+                        socket_write_scope: None,
                     },
                     started,
                     &uid,
@@ -352,13 +375,14 @@ pub async fn chat_for_region(
                     key.as_deref(),
                     // ★ issue #129：日志据此写真实状态码（不是恒 200）。
                     Some(failure.clone()),
+                    Some(&stats),
                 );
                 let forwarded_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let middleware_chain = crate::middleware::current_chain();
                 let upstream = crate::middleware::sse::wrap_event_stream(
                     middleware_chain,
                     "wb",
-                    relay::prefix_stream(prefix, response),
+                    relay::counted_stream(relay::prefix_stream(prefix, response), stats.clone()),
                 );
                 let stream = if region == Region::Cn {
                     relay::stream_with_idle_timeout(
@@ -369,11 +393,7 @@ pub async fn chat_for_region(
                 } else {
                     use futures_util::StreamExt;
                     upstream
-                        .map(|item| {
-                            item.map_err(|error| {
-                                std::io::Error::new(std::io::ErrorKind::Other, error.to_string())
-                            })
-                        })
+                        .map(|item| item.map_err(|error| std::io::Error::other(error.to_string())))
                         .boxed()
                 };
                 // 组合顺序：上游字节流 -> keepalive 心跳 -> UsageTap (旁观原始字节 + 结束回报) -> ReasoningDelta
@@ -425,6 +445,8 @@ pub async fn chat_for_region(
                         &uid,
                         &model,
                         envelope,
+                        raw.len() as u64,
+                        text.len() as u64,
                     )
                     .await;
                     if let Some(info) = fallback.as_ref() {
@@ -455,6 +477,8 @@ pub async fn chat_for_region(
                         endpoint: "/v1/chat/completions",
                         key_id: key.as_deref().map(|actor| actor.key_id.clone()),
                         key_scope: key.as_deref().map(|actor| actor.scope),
+                        namespace: key.as_deref().and_then(|actor| actor.namespace.clone()),
+                        source_kind: key.as_deref().and_then(|actor| actor.source_kind),
                         method: "POST",
                         region,
                         account,
@@ -478,6 +502,12 @@ pub async fn chat_for_region(
                         // ★ 选号原因（诊断开启时才会被填）。
                         selection_reason,
                         trace_id: trace_id.clone(),
+                        request_bytes: raw.len() as u64,
+                        response_bytes: text.len() as u64,
+                        sse_events: 0,
+                        stream_chunks: 0,
+                        socket_write_bytes: None,
+                        socket_write_scope: None,
                     }
                     .to_value(),
                 );
@@ -514,6 +544,8 @@ async fn envelope_error_response(
     uid: &str,
     model: &str,
     envelope: crate::protocol::error_sniffer::SniffedError,
+    request_bytes: u64,
+    response_bytes: u64,
 ) -> Response {
     use crate::error::GatewayError;
 
@@ -530,6 +562,8 @@ async fn envelope_error_response(
             // 就没进过成功记账路径。
             key_id: None,
             key_scope: None,
+            namespace: None,
+            source_kind: None,
             method: "POST",
             region,
             account: account.to_string(),
@@ -551,6 +585,12 @@ async fn envelope_error_response(
             // ★ 选号原因（诊断开启时才会被填）。
             selection_reason: None,
             trace_id: None,
+            request_bytes,
+            response_bytes,
+            sse_events: 0,
+            stream_chunks: 0,
+            socket_write_bytes: None,
+            socket_write_scope: None,
         }
         .to_value(),
     );
@@ -604,7 +644,7 @@ async fn run(
             conversation_id,
             trace_id,
             key_policy: key.map(|actor| actor.policy.clone()),
-            key_id: key.as_deref().map(|actor| actor.key_id.clone()),
+            key_id: key.map(|actor| actor.key_id.clone()),
             client: key.and_then(|actor| actor.client.clone()),
         },
     )

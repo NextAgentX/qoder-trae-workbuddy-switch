@@ -415,21 +415,43 @@ fn v4_policies_path() -> PathBuf {
     core_config::store_dir().join(buddy_switch_core::modules::v4_policies::FILE_NAME)
 }
 
-/// v4 文件签名 `(mtime, len)`；文件缺失返回 `None`（用于热更新缓存比对）。
-fn v4_file_signature(path: &std::path::Path) -> Option<(Option<std::time::SystemTime>, u64)> {
-    std::fs::metadata(path)
-        .ok()
-        .map(|meta| (meta.modified().ok(), meta.len()))
+/// v4 文件内容签名 `(len, FNV-1a 64)`。
+///
+/// 不用 `(mtime, len)`：同一毫秒内**等长改写**（如 `1.0` → `9.0`）mtime 粒度内无法区分，
+/// 热更新会漏读（并行测试负载下表现为偶发）。内容指纹与时钟/文件系统粒度无关。
+type V4FileSignature = (usize, u64);
+
+/// FNV-1a 64 位内容指纹（v4 策略文件只有几 KB，单次读 + 指纹开销可忽略）。
+fn v4_content_signature(text: &str) -> V4FileSignature {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (text.len(), hash)
+}
+
+/// 读取 v4 策略文件：返回 `(签名, 原文)`；文件缺失 / 不可读返回 `None`（视作空覆盖层）。
+fn read_v4_policy_file(path: &std::path::Path) -> Option<(V4FileSignature, String)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let signature = v4_content_signature(&text);
+    Some((signature, text))
 }
 
 /// 读取并经 core 归一化 `v4_policies.pricing.modelOverrides` 为网关 v4 覆盖条目；
 /// 复用 core normalize（非法条目/档位剔除、cached 回落、tiers 排序去重），并保留
 /// `cacheWritePer1M` 与 `tiers`（第六轮 §2）。文件缺失 / 损坏 / 无有效条目返回空 Vec。
+#[cfg(test)]
 fn load_v4_model_overrides(path: &std::path::Path) -> Vec<V4OverrideEntry> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Some((_, text)) = read_v4_policy_file(path) else {
         return Vec::new();
     };
-    let Ok(raw) = serde_json::from_str::<serde_json::Value>(&text) else {
+    parse_v4_model_overrides(&text)
+}
+
+/// 解析 v4 策略原文（`load_v4_model_overrides` 的纯文本半边，热更新复用同一次读取）。
+fn parse_v4_model_overrides(text: &str) -> Vec<V4OverrideEntry> {
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(text) else {
         return Vec::new();
     };
     let normalized = buddy_switch_core::modules::v4_policies::normalize(&raw);
@@ -561,10 +583,10 @@ impl V4OverrideEntry {
     }
 }
 
-/// v4 覆盖价缓存层：按 `(path, mtime, len)` 签名失效重读，变更即热更新。
+/// v4 覆盖价缓存层：按 `(path, 内容签名)` 失效重读，变更即热更新。
 struct V4OverrideLayer {
     path: PathBuf,
-    signature: Option<(Option<std::time::SystemTime>, u64)>,
+    signature: Option<V4FileSignature>,
     entries: Vec<V4OverrideEntry>,
 }
 
@@ -592,8 +614,9 @@ impl SharedPrices {
 
     fn from_parts(entries: Vec<PriceEntry>, catalog: PriceCatalog) -> Self {
         let v4_path = v4_policies_path();
-        let v4_signature = v4_file_signature(&v4_path);
-        let v4_entries = load_v4_model_overrides(&v4_path);
+        let (v4_signature, v4_entries) = read_v4_policy_file(&v4_path)
+            .map(|(signature, text)| (Some(signature), parse_v4_model_overrides(&text)))
+            .unwrap_or((None, Vec::new()));
         Self {
             inner: std::sync::RwLock::new(PriceTable::new(entries)),
             catalog: std::sync::RwLock::new(catalog),
@@ -663,13 +686,14 @@ impl SharedPrices {
     }
 
     /// 每次 cost_usd 前调用：解析当前 v4 路径（生产按 `store_dir()`，env 生效），
-    /// 签名 `(mtime, len)` 变化（含 env 改路径 / 文件改写）即重读，变更即热更新。
+    /// 内容签名变化（含 env 改路径 / 文件改写，即使等长同粒度 mtime）即重读。
     fn refresh_v4_if_changed(&self) {
         let path = self
             .v4_path_override
             .clone()
             .unwrap_or_else(v4_policies_path);
-        let signature = v4_file_signature(&path);
+        let read = read_v4_policy_file(&path);
+        let signature = read.as_ref().map(|(signature, _)| *signature);
         let needs_reload = {
             let layer = self.v4.read().unwrap_or_else(|err| err.into_inner());
             layer.path != path || layer.signature != signature
@@ -677,7 +701,9 @@ impl SharedPrices {
         if !needs_reload {
             return;
         }
-        let entries = load_v4_model_overrides(&path);
+        let entries = read
+            .map(|(_, text)| parse_v4_model_overrides(&text))
+            .unwrap_or_default();
         let mut layer = self.v4.write().unwrap_or_else(|err| err.into_inner());
         layer.path = path;
         layer.signature = signature;
@@ -1019,6 +1045,17 @@ impl GatewayState {
     /// 记下「最近一次请求失败」的可读原因（管理面 `last_error`）。
     pub async fn note_last_error(&self, message: impl Into<String>) {
         *self.last_error.write().await = Some(message.into());
+    }
+
+    /// 预算 / 并发闸：原子判定并占槽，返回 RAII 许可（drop 自动归还）。`scope` 空串 = WB 既有账本键。
+    /// 超限时返回 [`BudgetReason`]，不占槽。
+    pub fn budget_try_acquire_scoped(
+        &self,
+        scope: &str,
+        key_id: &str,
+        policy: &BudgetPolicy,
+    ) -> Result<crate::key_budget::BudgetPermit, buddy_switch_core::modules::pricing::BudgetReason> {
+        self.budget.try_acquire_permit(scope, key_id, policy)
     }
 
     /// 预算 / 并发闸判定（不改水位）。`policy` 由 Key 策略派生。
@@ -1398,6 +1435,7 @@ mod tests {
         let store = test_budget_store();
         store.record_cost("k1", 6.0);
         let policy = BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: Some(5.0),
             monthly_usd: None,
             max_concurrency: None,
@@ -1413,6 +1451,7 @@ mod tests {
         let store = test_budget_store();
         store.record_cost("k2", 100.0);
         let policy = BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: None,
             monthly_usd: Some(100.0),
             max_concurrency: None,
@@ -1427,6 +1466,7 @@ mod tests {
     fn budget_gate_blocks_concurrency_after_limit_and_reopens_on_release() {
         let store = test_budget_store();
         let policy = BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: None,
             monthly_usd: None,
             max_concurrency: Some(2),
@@ -1460,6 +1500,7 @@ mod tests {
     fn mirror_scoped_request_records_cost_and_blocks_over_daily_limit() {
         let store = test_budget_store();
         let policy = BudgetPolicy {
+            windows: Vec::new(),
             daily_usd: Some(5.0),
             monthly_usd: None,
             max_concurrency: None,
@@ -1656,27 +1697,29 @@ mod tests {
     #[test]
     fn v4_overrides_tiers_hot_reload_after_rewrite() {
         let path = temp_v4_path("tiers-hot");
-        write_v4_policies(
-            &path,
-            &serde_json::json!({
-                "pricing": {"modelOverrides": {
-                    "tier-hot": {"inputPer1M": 1.0, "outputPer1M": 0.0,
-                        "tiers": [{"aboveInputTokens": 1000, "inputPer1M": 3.0, "outputPer1M": 0.0}]}
-                }}
-            }),
+        let before = serde_json::json!({
+            "pricing": {"modelOverrides": {
+                "tier-hot": {"inputPer1M": 1.0, "outputPer1M": 0.0,
+                    "tiers": [{"aboveInputTokens": 1000, "inputPer1M": 3.0, "outputPer1M": 0.0}]}
+            }}
+        });
+        // 改写前后等长（1.0 → 9.0）：只有内容指纹能识别，`(mtime, len)` 在时钟粒度内会漏读。
+        let after = serde_json::json!({
+            "pricing": {"modelOverrides": {
+                "tier-hot": {"inputPer1M": 1.0, "outputPer1M": 0.0,
+                    "tiers": [{"aboveInputTokens": 1000, "inputPer1M": 9.0, "outputPer1M": 0.0}]}
+            }}
+        });
+        assert_eq!(
+            serde_json::to_vec(&before).unwrap().len(),
+            serde_json::to_vec(&after).unwrap().len(),
+            "本用例必须等长改写，才能覆盖同 mtime 粒度下的热更新"
         );
+        write_v4_policies(&path, &before);
         let prices = SharedPrices::from_entries_with_v4(vec![], path.clone());
         assert!((prices.cost_usd("tier-hot", 1500, 0, 0) - 0.0045).abs() < 1e-9);
-        // 改写档位单价（len 变化触发签名失效），同实例立即按新档计价。
-        write_v4_policies(
-            &path,
-            &serde_json::json!({
-                "pricing": {"modelOverrides": {
-                    "tier-hot": {"inputPer1M": 1.0, "outputPer1M": 0.0,
-                        "tiers": [{"aboveInputTokens": 1000, "inputPer1M": 9.0, "outputPer1M": 0.0}]}
-                }}
-            }),
-        );
+        // 改写档位单价（内容变化触发签名失效），同实例立即按新档计价 —— 不等时钟、不 sleep。
+        write_v4_policies(&path, &after);
         let cost = prices.cost_usd("tier-hot", 1500, 0, 0);
         assert!((cost - 0.0135).abs() < 1e-9, "改写后必须按新档，实际 {cost}");
     }

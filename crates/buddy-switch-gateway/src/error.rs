@@ -1,6 +1,11 @@
 //! 网关错误类型与「上游类别 → HTTP 状态码 / 协议错误体」映射（P0-7）。
 
+use axum::body::Body;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::Response;
 use serde_json::{json, Value};
+
+use crate::sources::InboundProtocol;
 
 use crate::robustness::sanitize_error_message;
 use buddy_switch_core::modules::pricing::BudgetReason;
@@ -14,6 +19,33 @@ use buddy_switch_core::modules::upstream::UpstreamErrorKind;
 /// 本机量级是亚秒到几秒；2s 与 relay 排队等待的默认量级一致，足以避开
 /// 「立刻重试 → 把刚空出来的额度又打满」的抖动。
 const POOL_BUSY_RETRY_AFTER_SECS: u64 = 2;
+
+/// P4 `request.passErrors`：把上游错误响应**原样透传**给调用方。
+///
+/// 保留上游状态码、原始 body 字节与 `content-type`（`retry-after` 若有也随带），
+/// 不重新包装成统一错误信封。`inbound_protocol` 目前仅在上游缺省 content-type 时用于
+/// 选默认类型（三种协议一致为 JSON）；入参保留是为后续协议差异化预留。
+pub fn provider_passthrough_response(
+    status: StatusCode,
+    upstream_headers: &HeaderMap,
+    upstream_body: &[u8],
+    inbound_protocol: InboundProtocol,
+) -> Response {
+    let mut headers = HeaderMap::new();
+    let content_type = upstream_headers
+        .get(header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+    headers.insert(header::CONTENT_TYPE, content_type);
+    if let Some(retry_after) = upstream_headers.get("retry-after") {
+        headers.insert("retry-after", retry_after.clone());
+    }
+    let _ = inbound_protocol;
+    let mut response = Response::new(Body::from(upstream_body.to_vec()));
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    response
+}
 
 /// 网关统一错误。
 #[derive(Debug, Clone)]
@@ -420,6 +452,7 @@ impl GatewayError {
                     BudgetReason::DailyBudget => "日美元预算",
                     BudgetReason::MonthlyBudget => "月美元预算",
                     BudgetReason::Concurrency => "并发上限",
+                    BudgetReason::WindowBudget => "窗口预算",
                 };
                 format!(
                     "这把 API Key 已达{reason_text}（{}）；换号与重试不会好转 —— 限额按密钥计。请调高预算 / 并发上限，或改用其它密钥",
@@ -1368,5 +1401,56 @@ mod tests {
         }
         .message();
         assert!(!clean.contains("只因该模型被限流"), "{clean}");
+    }
+
+    #[tokio::test]
+    async fn passthrough_response_preserves_status_body_and_content_type() {
+        use crate::sources::InboundProtocol;
+        let body = r#"{"error":{"message":"upstream boom"}}"#.as_bytes();
+        // 上游未给 content-type：默认 JSON，body 字节原样保留。
+        let resp = provider_passthrough_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &HeaderMap::new(),
+            body,
+            InboundProtocol::Chat,
+        );
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&bytes[..], body);
+
+        // 上游给了 content-type 与 retry-after：原样随带，body 不被改写。
+        let mut upstream_headers = HeaderMap::new();
+        upstream_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+        upstream_headers.insert("retry-after", HeaderValue::from_static("10"));
+        let resp = provider_passthrough_response(
+            StatusCode::BAD_GATEWAY,
+            &upstream_headers,
+            body,
+            InboundProtocol::Messages,
+        );
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(resp.headers().get("retry-after").unwrap(), "10");
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&bytes[..], body);
+
+        // 2xx 同样原样透传（透传入口不按状态码改写字节）。
+        let ok_body = r#"{"ok":true}"#.as_bytes();
+        let resp = provider_passthrough_response(
+            StatusCode::OK,
+            &HeaderMap::new(),
+            ok_body,
+            InboundProtocol::Responses,
+        );
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&bytes[..], ok_body);
     }
 }

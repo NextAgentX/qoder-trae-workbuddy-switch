@@ -123,6 +123,7 @@ async fn pause_gate(state: &GatewayState, model: &str) {
 /// - 把 `trigger_for` 里 `ModelGatePaused` 的 `Gate` 分支删掉 ⇒ 同上，红；
 /// - 把 `allowed && plan.len() > hop + 1` 的 `allowed` 恒设 false ⇒ 同上，红。
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn gate_paused_primary_falls_back_to_next_hop() {
     let _guard = guard();
     let _home = isolated_home("fallback");
@@ -185,6 +186,7 @@ async fn gate_paused_primary_falls_back_to_next_hop() {
 /// `pool_unavailable_error` 不是 `Trigger` 里的任何一档（它连上游都没打到），
 /// 所以必须原样抛出，错误里不能出现「降级未成功」这种误导性文案。
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn unavailable_pool_does_not_trigger_fallback() {
     let _guard = guard();
     let _home = isolated_home("nofallback");

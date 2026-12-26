@@ -111,7 +111,10 @@ impl GatewayProduct for UnifiedGateway {
 pub mod admin {
     use serde_json::{json, Value};
 
-    use buddy_switch_core::modules::gateway_namespace::{self, NamespaceSpec, RelayTarget};
+    use buddy_switch_core::modules::gateway_namespace::RelayTarget;
+    use buddy_switch_core::modules::gateway_sources::{
+        self, ReadyState, SourceKind, SourceSpec,
+    };
     use buddy_switch_core::modules::product::{
         scope_of_qoder_region, scope_of_trae_region, scope_of_wb_region,
     };
@@ -142,13 +145,55 @@ pub mod admin {
         let keys = state.keys.list();
         // 每个在册命名空间**此刻有几个账号**（全部在册，不只是已启用）——
         // 界面据此把「无账号」的命名空间标出来、不让勾选 / 不让授权给 Key。
-        let accounts: serde_json::Map<String, Value> = gateway_namespace::all_specs()
+        let all_sources = gateway_sources::all_sources();
+        // 每个在册来源**此刻有几个账号**（全部在册，不只是已启用）——
+        // 界面据此把「无账号」的命名空间标出来、不让勾选 / 不让授权给 Key。
+        let accounts: serde_json::Map<String, Value> = all_sources
             .iter()
             .map(|spec| {
                 (
-                    spec.id.to_string(),
-                    json!(gateway_namespace::account_count(spec)),
+                    spec.id.clone(),
+                    json!(gateway_sources::account_count(spec)),
                 )
+            })
+            .collect();
+        // §9.1 四类来源统一载荷：前端命名空间页 / 密钥抽屉据此分 4 组、直接读健康态。
+        let sources: Vec<Value> = all_sources
+            .iter()
+            .map(|spec| {
+                let ready = gateway_sources::ready_state(spec);
+                let models_count = match &spec.source {
+                    buddy_switch_core::modules::gateway_sources::SourceRef::Provider { provider_id } => {
+                        buddy_switch_core::modules::providers::runtime(provider_id).map(|rt| {
+                            let filters = rt.model_filters.as_ref();
+                            let mut shown: Vec<String> = rt
+                                .models
+                                .iter()
+                                .map(|model| {
+                                    filters
+                                        .map(|f| f.display_model(model))
+                                        .unwrap_or_else(|| model.clone())
+                                })
+                                .collect();
+                            shown.sort();
+                            shown.dedup();
+                            shown.len()
+                        })
+                    }
+                    _ => None,
+                };
+                json!({
+                    "id": spec.id,
+                    "kind": spec.kind.as_str(),
+                    "labelKey": spec.label_key,
+                    "enabled": config.is_enabled(&spec.id),
+                    "usable": ready == ReadyState::Ok,
+                    "readyState": ready.as_str(),
+                    "accountCount": gateway_sources::account_count(spec),
+                    "protocols": spec.protocols.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+                    "modelsCount": models_count,
+                    "conflict": spec.conflict,
+                })
             })
             .collect();
         json!({
@@ -157,10 +202,11 @@ pub mod admin {
             "namespaces": config
                 .usable_namespaces()
                 .iter()
-                .map(|spec| spec.id)
+                .map(|spec| spec.id.clone())
                 .collect::<Vec<_>>(),
             "allNamespaces": super::config::known_ids(),
             "namespaceAccounts": Value::Object(accounts),
+            "sources": sources,
             // 只给计数：明细走专门的 keys 命令（一个命令不承担两件事）
             "keys": {
                 "total": keys.len(),
@@ -180,12 +226,14 @@ pub mod admin {
     /// 一组「已启用命名空间 → 同一个池」的归并结果。
     #[derive(Debug, Clone, PartialEq)]
     pub struct PoolGroup {
-        /// 池标识 —— 作用域字面量（`wb-cn` / `trae-global` / `qoder-cn` …）。
-        pub target: &'static str,
+        /// 池标识 —— 作用域字面量（`wb-cn` / `trae-global` / `qoder-cn` / `doubao` / `kimi-cn` / 供应商 id）。
+        pub target: String,
         /// 指向该池的**已启用**命名空间（命名空间表顺序；分组依据 = 去重后的 target）。
-        pub namespaces: Vec<&'static str>,
+        pub namespaces: Vec<String>,
         /// 该组**首个**命名空间的中继目标 —— 取池数据时的依据。
         pub relay: RelayTarget,
+        /// 来源类型（`platform` / `external` / `upstream` / `provider`）—— 决定池的 `platform` 字段。
+        pub kind: SourceKind,
     }
 
     /// 中继目标 → **池标识**（唯一折算点；不另建映射表）。
@@ -195,45 +243,56 @@ pub mod admin {
     /// （core `trae::paths::scoped_file` → `scoped_file_for_region`），
     /// `traework-*` / `traecode-*` 只是同一本区域库的另外两条程序线
     /// ⇒ 它们与 `trae-*` 必须是**同一个池**（否则「看池」会列出两份互相打架的账号）。
-    pub fn pool_target_of(relay: RelayTarget) -> &'static str {
+    pub fn pool_target_of(relay: &RelayTarget) -> String {
         match relay {
-            RelayTarget::Wb(region) => scope_of_wb_region(region).as_str(),
-            RelayTarget::Trae(variant) => scope_of_trae_region(variant.region()).as_str(),
-            RelayTarget::Qoder(region) => scope_of_qoder_region(region).as_str(),
-            RelayTarget::External(provider) => provider,
+            RelayTarget::Wb(region) => scope_of_wb_region(*region).as_str().to_string(),
+            RelayTarget::Trae(variant) => scope_of_trae_region(variant.region()).as_str().to_string(),
+            RelayTarget::Qoder(region) => scope_of_qoder_region(*region).as_str().to_string(),
+            RelayTarget::External(provider) => provider.to_string(),
+            // 上游账本 / 供应商：调用方在 `group_pools` 里用命名空间 id 作为 target，
+            // 这里回退到内部 id（仅单测可能直接调用）。
+            RelayTarget::Upstream(agent_id) => agent_id.clone(),
+            RelayTarget::Provider(provider_id) => provider_id.clone(),
         }
     }
 
-    /// 已启用命名空间按池归并（**纯函数**；顺序 = 命名空间表顺序 = 首次出现顺序）。
+    /// 已启用来源按池归并（**纯函数**；顺序 = 注册表顺序 = 首次出现顺序）。
     ///
-    /// 归并依据一律来自 [`gateway_namespace::relay_target_of`]（+ [`pool_target_of`]），
+    /// 归并依据一律来自 [`SourceSpec::relay_target`]（+ [`pool_target_of`]），
     /// ⇒ 「哪条命名空间落在哪个池」与真实分派**同源**，不存在第二份映射。
-    pub fn group_pools(specs: &[&'static NamespaceSpec]) -> Vec<PoolGroup> {
+    pub fn group_pools(specs: &[SourceSpec]) -> Vec<PoolGroup> {
         let mut groups: Vec<PoolGroup> = Vec::new();
         for spec in specs {
-            let relay = gateway_namespace::relay_target_of(spec);
-            let target = pool_target_of(relay);
+            let relay = spec.relay_target();
+            let target = match &relay {
+                RelayTarget::Upstream(_) | RelayTarget::Provider(_) => spec.id.clone(),
+                other => pool_target_of(other),
+            };
             match groups.iter_mut().find(|group| group.target == target) {
-                Some(group) => group.namespaces.push(spec.id),
+                Some(group) => group.namespaces.push(spec.id.clone()),
                 None => groups.push(PoolGroup {
                     target,
-                    namespaces: vec![spec.id],
+                    namespaces: vec![spec.id.clone()],
                     relay,
+                    kind: spec.kind,
                 }),
             }
         }
         groups
     }
 
-    /// 平台稳定标识：`wb` / `trae` / `qoder` / `external`（前端按它分组与决定可用操作）。
-    ///
-    /// 由 target 前缀派生（`wb-cn` → `wb` …），不引入新的作用域枚举。
-    fn platform_slug(target: &str) -> &'static str {
-        match target {
-            t if t.starts_with("wb-") => "wb",
-            t if t.starts_with("trae-") => "trae",
-            t if t.starts_with("qoder-") => "qoder",
-            _ => "external",
+    /// 平台稳定标识：`wb` / `trae` / `qoder` / `external` / `upstream` / `provider`。
+    fn platform_slug(target: &str, kind: SourceKind) -> &'static str {
+        match kind {
+            SourceKind::Upstream => "upstream",
+            SourceKind::Provider => "provider",
+            SourceKind::External => "external",
+            SourceKind::Platform => match target {
+                t if t.starts_with("wb-") => "wb",
+                t if t.starts_with("trae-") => "trae",
+                t if t.starts_with("qoder-") => "qoder",
+                _ => "external",
+            },
         }
     }
 
@@ -270,11 +329,12 @@ pub mod admin {
     /// `credits: null` 必须保持 `null`：0 会被读成「这个账号没额度了」，而真相是「不可知」。
     pub fn pool_object(
         target: &str,
-        namespaces: &[&'static str],
+        namespaces: &[String],
         summary: Value,
         accounts: Vec<Value>,
+        kind: SourceKind,
     ) -> Value {
-        let platform = platform_slug(target);
+        let platform = platform_slug(target, kind);
         let normalized: Vec<Value> = accounts.into_iter().map(normalize_account_row).collect();
         let mut object = serde_json::Map::new();
         object.insert("target".to_string(), json!(target));
@@ -314,13 +374,120 @@ pub mod admin {
 
     /// 取一个池的状态并组装（分派依据 = 分组时记下的 `relay`）。
     async fn pool_of(group: &PoolGroup) -> Value {
-        let (summary, accounts) = match group.relay {
-            RelayTarget::Wb(region) => wb_pool(region).await,
-            RelayTarget::Trae(variant) => trae_pool(variant).await,
-            RelayTarget::Qoder(region) => qoder_pool(region).await,
+        let (summary, accounts) = match &group.relay {
+            RelayTarget::Wb(region) => wb_pool(*region).await,
+            RelayTarget::Trae(variant) => trae_pool(*variant).await,
+            RelayTarget::Qoder(region) => qoder_pool(*region).await,
             RelayTarget::External(provider) => external_pool(provider).await,
+            RelayTarget::Upstream(agent_id) => upstream_pool(&group.target, agent_id).await,
+            RelayTarget::Provider(provider_id) => provider_pool(provider_id).await,
         };
-        pool_object(group.target, &group.namespaces, summary, accounts)
+        pool_object(
+            &group.target,
+            &group.namespaces,
+            summary,
+            accounts,
+            group.kind,
+        )
+    }
+
+    /// 上游账本（P2）：行 = 该 agent 的账号（凭据不落出来），冷却取 `gateway_rests` 快照。
+    async fn upstream_pool(source_id: &str, agent_id: &str) -> (Value, Vec<Value>) {
+        use buddy_switch_core::modules::gateway_rests;
+        let now = buddy_switch_core::modules::config::now_ms();
+        let accounts = gateway_sources::upstream_accounts(agent_id);
+        let resting = gateway_rests::resting_until_ms(source_id, now);
+        let mut total = 0usize;
+        let mut available = 0usize;
+        let mut cooling = 0usize;
+        let mut disabled = 0usize;
+        let mut expired = 0usize;
+        let mut rows = Vec::new();
+        for account in accounts {
+            total += 1;
+            let has_credential = !account.credential.trim().is_empty();
+            let status = if !account.enabled {
+                disabled += 1;
+                "disabled"
+            } else if !has_credential {
+                expired += 1;
+                "expired"
+            } else if resting.contains_key(&account.id) {
+                cooling += 1;
+                "cooling"
+            } else {
+                available += 1;
+                "available"
+            };
+            rows.push(json!({
+                "uid": account.id,
+                "name": account.name,
+                "credits": null,
+                "status": status,
+                "cooling": resting.contains_key(&account.id),
+                "disabled": !account.enabled,
+                "excluded": false,
+                "needsRelogin": account
+                    .last_error
+                    .as_deref()
+                    .map(buddy_switch_core::modules::gateway_sources::is_auth_error)
+                    .unwrap_or(false),
+                "lastError": account.last_error,
+            }));
+        }
+        (
+            json!({
+                "total": total,
+                "available": available,
+                "cooling": cooling,
+                "disabled": disabled,
+                "expired": expired,
+                "zero_credits": 0,
+                "total_credits": 0.0,
+            }),
+            rows,
+        )
+    }
+
+    /// 供应商（P3）：单凭据，一行；额度不可知（`credits: null`）。
+    async fn provider_pool(provider_id: &str) -> (Value, Vec<Value>) {
+        let Some(runtime) = buddy_switch_core::modules::providers::runtime(provider_id) else {
+            return (json!({"total": 0, "available": 0}), Vec::new());
+        };
+        let has_key = !runtime.api_key.trim().is_empty()
+            || runtime
+                .slots
+                .values()
+                .any(|slot| slot.api_key.as_deref().map(str::trim).is_some_and(|k| !k.is_empty()));
+        let (status, available, disabled, expired) = if !runtime.enabled {
+            ("disabled", 0, 1, 0)
+        } else if !has_key {
+            ("expired", 0, 0, 1)
+        } else {
+            ("available", 1, 0, 0)
+        };
+        let rows = vec![json!({
+            "uid": runtime.id,
+            "name": runtime.name,
+            "credits": null,
+            "status": status,
+            "cooling": false,
+            "disabled": !runtime.enabled,
+            "excluded": false,
+            "needsRelogin": runtime.enabled && !has_key,
+        })];
+        (
+            json!({
+                "total": 1,
+                "available": available,
+                "cooling": 0,
+                "disabled": disabled,
+                "expired": expired,
+                "zero_credits": 0,
+                "total_credits": 0.0,
+            }),
+            rows,
+        )
     }
 
     /// 外部平台（豆包）：直接读积分来源账号库，**不碰凭据**。
@@ -518,11 +685,30 @@ pub mod admin {
             .list();
         json!({ "logs": merge_log_lists(wb, trae, qoder) })
     }
+
+    /// `POST /api/unified-gateway/rests/clear` 的响应体：显式清掉上游 / 供应商冷却台账里的 rest。
+    ///
+    /// - `source_id` + `member` 都非空 ⇒ 只清该成员；
+    /// - 只有 `source_id` ⇒ 清该来源全部成员；
+    /// - 都为空 ⇒ 清全部（管理面「清除错误」显式操作，§5.4）。
+    pub fn clear_rests_payload(source_id: Option<&str>, member: Option<&str>) -> Value {
+        use buddy_switch_core::modules::gateway_rests;
+        let source = source_id.map(str::trim).filter(|s| !s.is_empty());
+        let member = member.map(str::trim).filter(|s| !s.is_empty());
+        match (source, member) {
+            (Some(source), Some(member)) => gateway_rests::clear_member(source, member),
+            (Some(source), None) => gateway_rests::clear_source(source),
+            (None, None) => gateway_rests::clear_all(),
+            (None, Some(_)) => {}
+        }
+        json!({ "ok": true, "rests": gateway_rests::snapshot() })
+    }
 }
 
 /// 组装统一网关的路由（**只挂 [`UnifiedGateway::OWNED_PATHS`] 里声明过的路径**）。
 pub fn router(state: UnifiedGatewayState) -> axum::Router {
     use axum::routing::{get, post};
+    crate::privacy_mask::ensure_installed();
     // 请求体上限在 **router 构建期**固化：改配置需重启（与两个既有网关同款语义）。
     let body_limit = state.body_limit_bytes;
     axum::Router::new()
@@ -578,11 +764,10 @@ pub async fn spawn_listener_with_state(
 
     let (tx, rx) = oneshot::channel::<()>();
     let join = tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-            })
-            .await;
+        crate::socket_stats::serve_router(listener, app, async move {
+            let _ = rx.await;
+        })
+        .await;
     });
 
     Ok(GatewayHandle::new(local, tx, join))
@@ -592,6 +777,48 @@ pub async fn spawn_listener_with_state(
 mod tests {
     use super::*;
     use crate::GatewayProduct;
+    use buddy_switch_core::modules::gateway_sources::{SourceKind, SourceSpec};
+
+    /// §5.4：显式清除入口按 source + member 清掉对应 rest，返回 `{ ok, rests }` 形状。
+    #[test]
+    fn clear_rests_payload_clears_member_and_source() {
+        use buddy_switch_core::modules::gateway_rests::{self, RestReason};
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-rests-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::test_env::HomeEnvGuard::set(dir.clone());
+        let source = format!("test-clear-rests-{}", uuid::Uuid::new_v4().simple());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        gateway_rests::note_failure(&source, "m1", RestReason::RateLimit, Some(600), now);
+        gateway_rests::note_failure(&source, "m2", RestReason::Quota, Some(600), now);
+
+        let payload = super::admin::clear_rests_payload(Some(&source), Some("m1"));
+        assert_eq!(payload["ok"], true);
+        assert!(payload["rests"].is_object());
+        let left = gateway_rests::snapshot();
+        let members = left["rests"][source.as_str()].as_object();
+        assert!(
+            members.map(|m| !m.contains_key("m1")).unwrap_or(true),
+            "m1 的 rest 应被清除：{left}"
+        );
+        assert!(
+            members.map(|m| m.contains_key("m2")).unwrap_or(false),
+            "未指定的 m2 应保留：{left}"
+        );
+
+        let payload = super::admin::clear_rests_payload(Some(&source), None);
+        assert_eq!(payload["ok"], true);
+        let left = gateway_rests::snapshot();
+        assert!(
+            left["rests"].get(source.as_str()).is_none(),
+            "只给 source 时整源清除：{left}"
+        );
+    }
 
     fn temp_state(tag: &str) -> (UnifiedGatewayState, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
@@ -634,6 +861,7 @@ mod tests {
             "namespaces",
             "allNamespaces",
             "namespaceAccounts",
+            "sources",
             "keys",
         ] {
             assert!(
@@ -648,6 +876,21 @@ mod tests {
             "namespaceAccounts 必须是 `{{ 命名空间 id → 账号数 }}` 对象：{config}"
         );
         // 每个在册命名空间都有一格计数（前端据此禁用无账号命名空间的勾选 / 授权）。
+        // §9.1 四类来源载荷：每条至少含 id / kind / readyState / protocols / conflict。
+        let sources = config["sources"].as_array().expect("sources 必须是数组");
+        assert!(
+            sources.len() >= 9,
+            "至少含平台 6 + 外部 3：{}",
+            sources.len()
+        );
+        for source in sources {
+            for field in ["id", "kind", "labelKey", "enabled", "usable", "readyState", "protocols", "conflict"] {
+                assert!(
+                    source.get(field).is_some(),
+                    "sources 条目缺字段 `{field}`：{source}"
+                );
+            }
+        }
         for id in config["allNamespaces"].as_array().unwrap() {
             let id = id.as_str().unwrap();
             assert!(
@@ -679,13 +922,18 @@ mod tests {
     #[test]
     fn pool_groups_merge_extension_namespaces_into_the_trae_region_pools() {
         use buddy_switch_core::modules::gateway_namespace;
+        use buddy_switch_core::modules::gateway_sources::all_sources;
 
-        // 默认启用集 = 派生层 6 条 ⇒ 6 个池，每条命名空间一个。
-        let defaults: Vec<&'static gateway_namespace::NamespaceSpec> =
-            gateway_namespace::default_specs().collect();
+        // 默认启用集 = 平台默认 6 条 ⇒ 6 个池，每条命名空间一个。
+        let all_sources = all_sources();
+        let defaults: Vec<SourceSpec> = all_sources
+            .iter()
+            .filter(|spec| spec.default_on)
+            .cloned()
+            .collect();
         let groups = super::admin::group_pools(&defaults);
         assert_eq!(
-            groups.iter().map(|group| group.target).collect::<Vec<_>>(),
+            groups.iter().map(|group| group.target.clone()).collect::<Vec<_>>(),
             vec![
                 "wb-cn",
                 "wb-global",
@@ -694,49 +942,57 @@ mod tests {
                 "qoder-cn",
                 "qoder-global"
             ],
-            "池标识必须是作用域字面量（由 relay_target_of 折算，不另建映射表）"
+            "池标识必须是作用域字面量（由 relay_target 折算，不另建映射表）"
         );
         assert!(
             groups.iter().all(|group| group.namespaces.len() == 1),
             "默认集里不该有两条命名空间共用一个池"
         );
 
-        // ★ issue #28：Trae 的四条扩展层命名空间随程序位**一并退役**（扩展层已空）
-        //   ⇒ 全量表 = 6 条派生层，且**每个命名空间自成一个池**（不再有「多个命名空间
-        //   共用一个池」这种归并关系可断言）。退役后仍留着它们 = 给已卸载的客户端开入口。
-        let all: Vec<&'static gateway_namespace::NamespaceSpec> =
-            gateway_namespace::all_specs().iter().collect();
-        assert_eq!(all.len(), 7, "全量命名空间 = 6 条派生层 + 1 条外部 doubao");
-        assert!(
-            all.iter()
-                .filter(|spec| !spec.default_on)
-                .map(|spec| spec.id)
-                .collect::<Vec<_>>()
-                == vec!["doubao"],
-            "只有外部 doubao 不进默认集"
+        // 静态表 = 6 条平台 + 3 条外部（豆包 / Loomy / 小浣熊）；每条各成一个池。
+        let static_specs: Vec<SourceSpec> = all_sources
+            .iter()
+            .filter(|spec| matches!(spec.kind, SourceKind::Platform | SourceKind::External))
+            .cloned()
+            .collect();
+        assert_eq!(
+            static_specs.len(),
+            9,
+            "静态命名空间 = 6 条平台 + 3 条外部（doubao / loomy / raccoon）"
         );
-        let groups = super::admin::group_pools(&all);
+        assert_eq!(
+            static_specs
+                .iter()
+                .filter(|spec| !spec.default_on)
+                .map(|spec| spec.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["doubao", "loomy", "raccoon"],
+            "只有外部 3 条不进默认集"
+        );
+        let groups = super::admin::group_pools(&static_specs);
         assert_eq!(
             groups.len(),
-            7,
+            9,
             "每个作用域 / 外部平台各成一个池：{:?}",
-            groups.iter().map(|group| group.target).collect::<Vec<_>>()
+            groups.iter().map(|group| group.target.clone()).collect::<Vec<_>>()
         );
         let trae_cn = groups
             .iter()
             .find(|group| group.target == "trae-cn")
             .unwrap();
-        assert_eq!(trae_cn.namespaces, vec!["trae-cn"]);
+        assert_eq!(trae_cn.namespaces, vec!["trae-cn".to_string()]);
         let trae_global = groups
             .iter()
             .find(|group| group.target == "trae-global")
             .unwrap();
-        assert_eq!(trae_global.namespaces, vec!["trae-global"]);
-        let doubao = groups
-            .iter()
-            .find(|group| group.target == "doubao")
-            .expect("doubao 必须自成一个池");
-        assert_eq!(doubao.namespaces, vec!["doubao"]);
+        assert_eq!(trae_global.namespaces, vec!["trae-global".to_string()]);
+        for external in ["doubao", "loomy", "raccoon"] {
+            let group = groups
+                .iter()
+                .find(|group| group.target == external)
+                .unwrap_or_else(|| panic!("{external} 必须自成一个池"));
+            assert_eq!(group.namespaces, vec![external.to_string()]);
+        }
         // 退役的四条**不得**再出现（它们指向已卸载的客户端）。
         for retired in [
             "traework-cn",
@@ -760,7 +1016,7 @@ mod tests {
     fn pool_object_flattens_summary_and_keeps_null_credits() {
         let object = super::admin::pool_object(
             "qoder-cn",
-            &["qoder-cn"],
+            &["qoder-cn".to_string()],
             serde_json::json!({
                 "total": 2,
                 "available": 1,
@@ -777,6 +1033,7 @@ mod tests {
                 "status": "available",
                 "credits": serde_json::Value::Null,
             })],
+            SourceKind::Platform,
         );
         assert!(
             object.is_object(),

@@ -180,7 +180,7 @@ fn earliest_marker(buffer: &str) -> Option<(usize, Marker)> {
     let mut best: Option<(usize, Marker)> = None;
     for marker in MARKERS {
         if let Some(index) = buffer.find(marker) {
-            if best.map_or(true, |(current, _)| index < current) {
+            if best.is_none_or(|(current, _)| index < current) {
                 best = Some((index, marker_of(marker)));
             }
         }

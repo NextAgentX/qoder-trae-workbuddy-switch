@@ -24,7 +24,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use buddy_switch_core::modules::config as core_config;
-use buddy_switch_core::modules::gateway_namespace::{self, NamespaceSpec};
+use buddy_switch_core::modules::gateway_namespace;
+use buddy_switch_core::modules::gateway_sources::{self, ReadyState, SourceSpec};
+use buddy_switch_core::modules::routing_registry;
 
 /// 默认监听端口。`5789x` 一段的分配：57890 界面本体 · 57891 WB 网关 · **57892 本入口** ·
 /// 57893 hook · 57894 Trae 网关 · 57895 Qoder 网关；另有 8899 Trae 登录代理。
@@ -33,6 +35,16 @@ pub const DEFAULT_UNIFIED_PORT: u16 = 57892;
 pub const DEFAULT_MAX_BODY_MB: usize = 64;
 /// 会话粘性默认有效期（30 分钟）。
 pub const DEFAULT_STICKY_TTL_MS: i64 = 30 * 60 * 1000;
+
+fn default_source_max_concurrency() -> usize {
+    8
+}
+fn default_account_max_concurrency() -> usize {
+    4
+}
+fn default_queue_max_wait_ms() -> u64 {
+    30_000
+}
 
 /// 统一网关配置。
 ///
@@ -67,10 +79,48 @@ pub struct UnifiedGatewayConfig {
     pub sticky_ttl_ms: i64,
     /// 请求体大小上限（MB）。★ 在 **router 构建期**固化 ⇒ 改值需重启。
     pub max_body_mb: usize,
+    /// 上游账本出站代理：`None` / 空 = 跟随系统代理；`direct` = 显式直连；其余按 URL（http/https/socks5/socks5h）。
+    #[serde(default)]
+    pub upstream_proxy: Option<String>,
+    /// 上游账本出站连接超时（毫秒）；0 / 缺省 = 15000。
+    #[serde(default)]
+    pub upstream_connect_timeout_ms: u64,
+    /// 上游账本出站读间隔超时（毫秒）；0 / 缺省 = 300000（不设总超时，长 SSE 合法）。
+    #[serde(default)]
+    pub upstream_read_timeout_ms: u64,
     /// 启用的命名空间 id 列表。
     pub namespaces: Vec<String>,
     /// 裸模型名的默认命名空间；`None` = 拒绝。
     pub default_namespace: Option<String>,
+    /// 单来源最大并发（0 = 不限）；默认 8。Upstream / Provider 共用。
+    #[serde(default = "default_source_max_concurrency")]
+    pub source_max_concurrency: usize,
+    /// 单来源每分钟请求上限（0 = 不限）；默认 0。
+    #[serde(default)]
+    pub source_max_rpm: u32,
+    /// 单账号最大并发（0 = 不限）；默认 4。Upstream 按账号、Provider 按供应商。
+    #[serde(default = "default_account_max_concurrency")]
+    pub account_max_concurrency: usize,
+    /// 单账号每分钟请求上限（0 = 不限）；默认 0。
+    #[serde(default)]
+    pub account_max_rpm: u32,
+    /// 排队闸最长等待（毫秒）；默认 30000。
+    #[serde(default = "default_queue_max_wait_ms")]
+    pub queue_max_wait_ms: u64,
+    /// 虚拟来源 `group/<id>` 定义：id → 成员模型列表（`{sourceId}/model` 或 `{sourceId}/*`）。
+    #[serde(default)]
+    pub groups: std::collections::BTreeMap<String, Vec<String>>,
+    /// 显式跨来源降级链：主来源 id → 备用模型列表（`{sourceId}/model` 或 `{sourceId}/*`），仅首字节前换。
+    #[serde(default)]
+    pub fallback_chains: std::collections::BTreeMap<String, Vec<String>>,
+    /// 上游账号池路由策略：来源 id → 策略名（`order`/`rotate`/`usage`/`pace`/`weight`/`fast`/
+    /// `drain`/`pace-drain`/`cheap` 等）；未配置 = 沿用原有额度比例 + sticky/LRU 选号。
+    #[serde(default)]
+    pub upstream_routing: std::collections::BTreeMap<String, String>,
+    /// 自定义策略映射：自定义策略名 → 内置基础策略名（`[a-z0-9][a-z0-9-]{0,31}`，
+    /// 不得占用内置 / 保留名）；加载 / 保存后同步到 gateway 路由注册表。
+    #[serde(default)]
+    pub custom_routings: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for UnifiedGatewayConfig {
@@ -95,6 +145,18 @@ impl Default for UnifiedGatewayConfig {
                 .map(|spec| spec.id.to_string())
                 .collect(),
             default_namespace: None,
+            upstream_proxy: None,
+            upstream_connect_timeout_ms: 15_000,
+            upstream_read_timeout_ms: 300_000,
+            source_max_concurrency: default_source_max_concurrency(),
+            source_max_rpm: 0,
+            account_max_concurrency: default_account_max_concurrency(),
+            account_max_rpm: 0,
+            queue_max_wait_ms: default_queue_max_wait_ms(),
+            groups: std::collections::BTreeMap::new(),
+            fallback_chains: std::collections::BTreeMap::new(),
+            upstream_routing: std::collections::BTreeMap::new(),
+            custom_routings: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -138,7 +200,7 @@ impl UnifiedGatewayConfig {
     /// 「明明加了却没生效」；明确报错并给出在册清单，一次就说清。
     pub fn validate(&self) -> Result<(), String> {
         for id in &self.namespaces {
-            if gateway_namespace::parse(id).is_none() {
+            if gateway_sources::resolve(id).is_none() {
                 return Err(format!(
                     "命名空间「{id}」不在册。当前在册：{}",
                     known_ids().join(" / ")
@@ -146,13 +208,72 @@ impl UnifiedGatewayConfig {
             }
         }
         if let Some(default) = &self.default_namespace {
-            if gateway_namespace::parse(default).is_none() {
+            if gateway_sources::resolve(default).is_none() {
                 return Err(format!(
                     "默认命名空间「{default}」不在册。当前在册：{}",
                     known_ids().join(" / ")
                 ));
             }
         }
+        for (name, base) in &self.custom_routings {
+            routing_registry::validate_custom_name(name)?;
+            routing_registry::validate_base_strategy(base)?;
+        }
+        // `upstream_routing` 引用校验：空 / 内置 / 别名 / 保留默认值照旧放行；格式合法的
+        // 自定义名必须在 `custom_routings` 中存在，否则保存时明确报错（不再静默回落默认）。
+        for (source, value) in &self.upstream_routing {
+            let value = value.trim().to_ascii_lowercase();
+            if value.is_empty()
+                || routing_registry::is_builtin(&value)
+                || routing_registry::is_reserved(&value)
+                || self.custom_routings.contains_key(&value)
+            {
+                continue;
+            }
+            return Err(routing_registry::coded_error(
+                "routing_strategy_unregistered",
+                format!("upstream_routing.{source} 引用未注册策略 `{value}`：需为内置策略或已注册的自定义策略名"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 纯变更：注册 / 覆盖一条自定义策略（**不落盘**；调用方负责 `validate` + `save` +
+    /// `set_config` 同步注册表）。基础策略别名归一为规范名。
+    pub fn insert_custom_routing(&mut self, name: &str, base: &str) -> Result<(), String> {
+        routing_registry::validate_custom_name(name)?;
+        let canonical = routing_registry::validate_base_strategy(base)?;
+        self.custom_routings
+            .insert(name.to_string(), canonical.to_string());
+        Ok(())
+    }
+
+    /// 纯变更：删除一条自定义策略（**不落盘**）。
+    ///
+    /// - 内置 / 保留名 / 不存在 → `routing_strategy_not_found`；
+    /// - 仍被 `upstream_routing` 引用 → `routing_strategy_in_use`，先改引用再删。
+    pub fn remove_custom_routing(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if routing_registry::is_builtin(name)
+            || routing_registry::is_reserved(name)
+            || !self.custom_routings.contains_key(name)
+        {
+            return Err(routing_registry::coded_error(
+                "routing_strategy_not_found",
+                format!("自定义策略 `{name}` 不存在或为内置 / 保留名"),
+            ));
+        }
+        let in_use = self
+            .upstream_routing
+            .values()
+            .any(|v| v.trim().to_ascii_lowercase() == name);
+        if in_use {
+            return Err(routing_registry::coded_error(
+                "routing_strategy_in_use",
+                format!("自定义策略 `{name}` 仍被 upstream_routing 引用，请先修改引用后再删除"),
+            ));
+        }
+        self.custom_routings.remove(name);
         Ok(())
     }
 
@@ -165,20 +286,19 @@ impl UnifiedGatewayConfig {
     /// 空数组会让统一入口变成一个「怎么调都 400」的死入口，而用户本来只想「先清空再勾几个」——
     /// 中途保存过一次空配置就自锁了。UI 已经禁止取消最后一条，这里对**手改配置文件**
     /// 也做同样的兜底，并打一行说明（不静默）。
-    pub fn enabled_namespaces(&self) -> Vec<&'static NamespaceSpec> {
+    pub fn enabled_namespaces(&self) -> Vec<SourceSpec> {
         let enabled = self.effective_namespaces();
         // 只有「配置里确实一条都没落上」时才提示（否则每次 `/v1/models` 都会刷一行）。
-        if enabled.len() != self.namespaces.len() || enabled.is_empty() {
-            if self
+        if (enabled.len() != self.namespaces.len() || enabled.is_empty())
+            && self
                 .namespaces
                 .iter()
-                .all(|id| !enabled.iter().any(|spec| spec.id == id))
-            {
-                eprintln!(
-                    "[unified-gateway] namespaces 里没有任何在册项 ⇒ 回落默认集（{}），否则统一入口会变成「怎么调都 400」的死入口",
-                    enabled.iter().map(|spec| spec.id).collect::<Vec<_>>().join(" / ")
-                );
-            }
+                .all(|id| !enabled.iter().any(|spec| spec.id == *id))
+        {
+            eprintln!(
+                "[unified-gateway] namespaces 里没有任何在册项 ⇒ 回落默认集（{}），否则统一入口会变成「怎么调都 400」的死入口",
+                enabled.iter().map(|spec| spec.id.as_str()).collect::<Vec<_>>().join(" / ")
+            );
         }
         enabled
     }
@@ -196,13 +316,15 @@ impl UnifiedGatewayConfig {
     ///
     /// ⇒ 一个**无法自我诊断**的死入口。这里把它收敛成一份：凡是问「启没启用」的地方
     /// 都读 [`Self::effective_namespaces`]。
-    fn effective_namespaces(&self) -> Vec<&'static NamespaceSpec> {
-        let enabled: Vec<&'static NamespaceSpec> = gateway_namespace::all_specs()
+    fn effective_namespaces(&self) -> Vec<SourceSpec> {
+        let all = gateway_sources::all_sources();
+        let enabled: Vec<SourceSpec> = all
             .iter()
-            .filter(|spec| self.namespaces.iter().any(|id| id == spec.id))
+            .filter(|spec| !spec.conflict && self.namespaces.iter().any(|id| id == &spec.id))
+            .cloned()
             .collect();
         if enabled.is_empty() {
-            return gateway_namespace::default_specs().collect();
+            return all.into_iter().filter(|spec| spec.default_on).collect();
         }
         enabled
     }
@@ -227,20 +349,74 @@ impl UnifiedGatewayConfig {
     /// ⚠️ 只影响**对外可见性**（清单 / 预览 / 池总览）；请求路由仍以 [`Self::is_enabled`]
     /// 为准，调用方会从目标产品线的池里拿到明确的「无可用账号」错误，不会被静默改路由。
     /// 也**不改写配置**：`namespaces` 里仍保留用户的启用记录，导入账号后自动重新可见。
-    pub fn usable_namespaces(&self) -> Vec<&'static NamespaceSpec> {
+    pub fn usable_namespaces(&self) -> Vec<SourceSpec> {
         self.enabled_namespaces()
             .into_iter()
-            .filter(|spec| gateway_namespace::has_accounts(spec))
+            .filter(|spec| gateway_sources::ready_state(spec) == ReadyState::Ok)
             .collect()
+    }
+
+    /// 启用一个命名空间（**唯一写 `namespaces` 的入口**，§4.5 种子规则）。
+    ///
+    /// `namespaces == []` 的语义是「回落默认 6 条平台」；若第一次给供应商 / 上游命名空间
+    /// 打勾时直接 push，会把默认 6 条挤掉。因此这里先把默认集写实，再追加 `id`。
+    pub fn enable_namespace(&mut self, id: &str) {
+        if self.namespaces.is_empty() {
+            self.namespaces = gateway_namespace::default_specs()
+                .map(|spec| spec.id.to_string())
+                .collect();
+        }
+        if !self.namespaces.iter().any(|existing| existing == id) {
+            self.namespaces.push(id.to_string());
+        }
+    }
+
+    /// 禁用命名空间：移除 `id`；结果为空就保持空（= 回落默认 6 条平台，等价「平台默认开、其余关」）。
+    pub fn disable_namespace(&mut self, id: &str) {
+        self.namespaces.retain(|existing| existing != id);
     }
 }
 
 /// 在册命名空间 id（用于错误文案，避免用户对着空白猜）。
-pub fn known_ids() -> Vec<&'static str> {
-    gateway_namespace::all_specs()
-        .iter()
+///
+/// 来源 = 合成注册表 `gateway_sources::all_sources()`（平台 6 + 外部 3 + 上游 ready + 供应商）。
+pub fn known_ids() -> Vec<String> {
+    gateway_sources::all_sources()
+        .into_iter()
+        .filter(|spec| !spec.conflict)
         .map(|spec| spec.id)
         .collect()
+}
+
+/// 供应商启用/停用后，把 `{providerId}` 同步进 `gateway_unified.namespaces`（DP-S2 单开关）。
+///
+/// 同时更新磁盘配置与进程内共享状态（`UnifiedGatewayState`），保证独立监听立刻生效。
+pub async fn sync_provider_namespace_live(
+    state: &super::state::UnifiedGatewayState,
+    provider_id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut config = state.config_snapshot().await;
+    if enabled {
+        config.enable_namespace(provider_id);
+    } else {
+        config.disable_namespace(provider_id);
+    }
+    config.save()?;
+    state.set_config(config).await;
+    Ok(())
+}
+
+/// 供应商保存 / 删除 / 启停后，把统一网关命名空间同步到 `{providerId}` 的启用态。
+///
+/// 与 [`sync_provider_namespace_live`] 的差别：失败只打印日志（不阻断供应商保存响应）。
+pub async fn sync_provider_namespace_after_change(provider_id: &str, enabled: bool) {
+    let state = super::state::shared_state();
+    if let Err(err) = sync_provider_namespace_live(state, provider_id, enabled).await {
+        eprintln!(
+            "[unified-gateway] 同步供应商 `{provider_id}` 的统一网关命名空间失败：{err}"
+        );
+    }
 }
 
 /// 统一网关配置文件路径。
@@ -294,6 +470,19 @@ mod tests {
             "port",
             "sanitize_fingerprints",
             "sticky_ttl_ms",
+            // 本轮新增：来源 / 账号并发与 RPM 队列、上游出站代理与超时、group / 跨来源回落链。
+            "account_max_concurrency",
+            "account_max_rpm",
+            "queue_max_wait_ms",
+            "source_max_concurrency",
+            "source_max_rpm",
+            "upstream_connect_timeout_ms",
+            "upstream_proxy",
+            "upstream_read_timeout_ms",
+            "groups",
+            "fallback_chains",
+            "upstream_routing",
+            "custom_routings",
         ];
         expected.sort_unstable();
         assert_eq!(keys, expected);
@@ -360,7 +549,11 @@ mod tests {
             namespaces: vec!["trae-global".into(), "wb-cn".into()],
             ..Default::default()
         };
-        let ids: Vec<&str> = config.enabled_namespaces().iter().map(|s| s.id).collect();
+        let ids: Vec<String> = config
+            .enabled_namespaces()
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
         assert_eq!(ids, vec!["wb-cn", "trae-global"], "顺序应取自命名空间表");
     }
 
@@ -369,7 +562,7 @@ mod tests {
     fn empty_namespaces_fall_back_to_defaults() {
         let mut config = UnifiedGatewayConfig::default();
         config.namespaces.clear();
-        let ids: Vec<&str> = config.enabled_namespaces().iter().map(|s| s.id).collect();
+        let ids = config.enabled_namespaces();
         assert_eq!(ids.len(), 6, "空列表必须回落默认集，不能变成死入口");
     }
 
@@ -414,11 +607,15 @@ mod tests {
             "空列表会回落默认集 ⇒ 请求必须被放行（否则清单说可用、请求全 400）"
         );
         // 逐条对齐：`is_enabled` 与 `enabled_namespaces()` 对每个在册 id 的结论必须一致。
-        let enabled: Vec<&str> = config.enabled_namespaces().iter().map(|s| s.id).collect();
+        let enabled: Vec<String> = config
+            .enabled_namespaces()
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
         for id in known_ids() {
             assert_eq!(
-                config.is_enabled(id),
-                enabled.contains(&id),
+                config.is_enabled(&id),
+                enabled.iter().any(|entry| entry == &id),
                 "`{id}` 在两个入口上的结论必须一致"
             );
         }
@@ -436,7 +633,7 @@ mod tests {
             namespaces: vec!["wb-cnx".into(), "typo".into()],
             ..Default::default()
         };
-        let ids: Vec<&str> = config.enabled_namespaces().iter().map(|s| s.id).collect();
+        let ids = config.enabled_namespaces();
         assert_eq!(ids.len(), 6, "全是未知 id 等价于空列表");
         assert!(
             config.is_enabled("wb-cn"),
@@ -458,5 +655,93 @@ mod tests {
         );
         // 两者必须同在 store 根下（同一个父目录），否则「一份配置一处备份」的假设就破了
         assert_eq!(unified_config_file().parent(), unified_keys_file().parent());
+    }
+
+    /// ★ §4.5 种子规则：空 `namespaces`（= 回落默认 6 条平台）上第一次启用新来源时，
+    /// 必须先把默认 6 条写实再追加，不能把默认集挤掉；停用后为空则保持空（仍回落默认集）。
+    #[test]
+    fn enable_namespace_seeds_defaults_before_first_push() {
+        let mut config = UnifiedGatewayConfig::default();
+        config.namespaces.clear();
+        config.enable_namespace("kimi-cn");
+        assert_eq!(config.namespaces.len(), 7, "默认 6 条 + 新来源");
+        assert!(config.namespaces.iter().any(|id| id == "wb-cn"));
+        assert!(config.namespaces.iter().any(|id| id == "kimi-cn"));
+        assert!(config.is_enabled("kimi-cn"));
+        // 幂等：重复启用不重复追加
+        config.enable_namespace("kimi-cn");
+        assert_eq!(
+            config.namespaces.iter().filter(|id| *id == "kimi-cn").count(),
+            1
+        );
+
+        // 停用：移除指定 id；结果为空保持空 = 回落默认集
+        let mut only = UnifiedGatewayConfig {
+            namespaces: vec!["kimi-cn".into()],
+            ..Default::default()
+        };
+        only.disable_namespace("kimi-cn");
+        assert!(only.namespaces.is_empty());
+        assert!(only.is_enabled("wb-cn"), "空列表回落默认集");
+        assert!(!only.is_enabled("kimi-cn"));
+    }
+
+    /// `upstream_routing` 引用校验：内置 / 别名 / 保留名 / 已注册自定义放行；未注册自定义
+    /// 保存时明确报错（`routing_strategy_unregistered`），不再静默回落默认。
+    #[test]
+    fn upstream_routing_unregistered_custom_strategy_is_rejected() {
+        let mut config = UnifiedGatewayConfig {
+            upstream_routing: std::collections::BTreeMap::from([
+                ("a".into(), "order".into()),
+                ("b".into(), "least-used".into()),
+                ("c".into(), "smart".into()),
+            ]),
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok(), "内置 / 别名 / 保留名放行");
+
+        // 已注册自定义放行。
+        config.custom_routings =
+            std::collections::BTreeMap::from([("pool-a".into(), "fast".into())]);
+        config.upstream_routing =
+            std::collections::BTreeMap::from([("d".into(), "pool-a".into())]);
+        assert!(config.validate().is_ok());
+
+        // 未注册自定义 → 明确错误码并回显名字。
+        config.upstream_routing =
+            std::collections::BTreeMap::from([("e".into(), "missing-pool".into())]);
+        let err = config.validate().expect_err("未注册策略必须被拒绝");
+        assert!(err.contains("routing_strategy_unregistered"), "{err}");
+        assert!(err.contains("missing-pool"), "{err}");
+    }
+
+    /// 纯变更：插入 / 删除自定义策略；别名基础策略归一为规范名；引用中 / 不存在 / 内置
+    /// 分别返回明确错误码。
+    #[test]
+    fn insert_and_remove_custom_routing_pure_mutations() {
+        let mut config = UnifiedGatewayConfig::default();
+        config.insert_custom_routing("pool-a", "fastest").unwrap();
+        assert_eq!(config.custom_routings["pool-a"], "fast", "别名归一为规范名");
+        assert!(config.insert_custom_routing("smart", "fast").is_err());
+        assert!(config.insert_custom_routing("pool-b", "nope").is_err());
+
+        // 被 upstream_routing 引用时拒绝删除。
+        config.upstream_routing =
+            std::collections::BTreeMap::from([("x".into(), "pool-a".into())]);
+        let err = config
+            .remove_custom_routing("pool-a")
+            .expect_err("引用中不可删");
+        assert!(err.contains("routing_strategy_in_use"), "{err}");
+
+        config.upstream_routing.clear();
+        config.remove_custom_routing("pool-a").unwrap();
+        assert!(config.custom_routings.is_empty());
+
+        // 不存在 / 内置 → not_found。
+        let err = config
+            .remove_custom_routing("pool-a")
+            .expect_err("不存在的策略");
+        assert!(err.contains("routing_strategy_not_found"), "{err}");
+        assert!(config.remove_custom_routing("order").is_err());
     }
 }

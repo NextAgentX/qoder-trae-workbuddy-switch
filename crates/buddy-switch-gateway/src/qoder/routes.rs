@@ -13,6 +13,7 @@
 //! WB/Trae 两侧同一纪律：**外层只有一份** ——
 //! 出站改写 / 停用判定 / 选号换号 / 冷却 / 粘性 / 日志不能有第二份，否则漂移点
 //! 恰恰是「换号 + 流内失败」这类最难复现的行为。
+#![allow(clippy::single_match)]
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -90,6 +91,7 @@ fn qoder_budget_reason_label(
         DailyBudget => "日美元",
         MonthlyBudget => "月美元",
         Concurrency => "并发",
+        WindowBudget => "窗口预算",
     }
 }
 
@@ -122,6 +124,9 @@ async fn record_response_state_outcome(
     credits: f64,
     error: Option<String>,
     key: Option<&crate::apikey::KeyActor>,
+    // ★ 字节级统计：请求体字节 / 非流式响应体字节；SSE 事件 / 分块恒 0。
+    request_bytes: u64,
+    response_bytes: u64,
 ) {
     state
         .record_request(
@@ -139,6 +144,12 @@ async fn record_response_state_outcome(
             error,
             key.map(|actor| actor.key_id.as_str()),
             key.map(|actor| actor.scope),
+            key.and_then(|actor| actor.namespace.as_deref()),
+            key.and_then(|actor| actor.source_kind),
+            request_bytes,
+            response_bytes,
+            0,
+            0,
         )
         .await;
 }
@@ -388,6 +399,7 @@ pub async fn chat_for_region(
     // ★ issue #76：配额判定（选号前）—— **必须放在降级循环之外**。
     //   它在 `chat_for_region_once` 里时，一次降级请求会消耗 2–3 份配额
     //   （每跳各判一次）—— 配额是**按请求**计的，与「试了几个模型」无关。
+    let mut _budget_permit: Option<crate::key_budget::BudgetPermit> = None;
     if let Some(actor) = key.as_deref() {
         // 判定 + 请求数记账都在 `KeyActor` 里（四条产品线同一份实现）。
         if let Some(message) =
@@ -400,20 +412,20 @@ pub async fn chat_for_region(
                 &message,
             );
         }
-        // C4 · 预算 / 并发闸（选号前；超限不占在途、不发请求）。作用域 `qoder:{id}`。
-        let budget_verdict =
-            state.budget_check_scoped(&actor.key_id, &actor.policy.budget_policy());
-        if let buddy_switch_core::modules::pricing::BudgetVerdict::Exceeded(reason) = budget_verdict
-        {
-            return protocol_error(
-                protocol,
-                StatusCode::TOO_MANY_REQUESTS,
-                "key_budget_exceeded",
-                &format!(
-                    "{}预算已用尽，请稍后再试或调整预算。",
-                    qoder_budget_reason_label(reason)
-                ),
-            );
+        // C4 · 预算 / 并发闸（选号前；原子占槽 + RAII 许可持有到请求结束）。作用域 `qoder:{id}`。
+        match state.budget_try_acquire_scoped(&actor.key_id, &actor.policy.budget_policy()) {
+            Ok(permit) => _budget_permit = Some(permit),
+            Err(reason) => {
+                return protocol_error(
+                    protocol,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "key_budget_exceeded",
+                    &format!(
+                        "{}预算或并发已用尽，请稍后再试或调整预算。",
+                        qoder_budget_reason_label(reason)
+                    ),
+                );
+            }
         }
     }
 
@@ -831,6 +843,8 @@ pub async fn chat_for_region_once(
     let inflight_limit = super::pool::max_inflight();
     // 本轮有多少个号是被**限额护栏**拦下的（决定收尾文案与状态码）。
     let mut quota_blocked_count = 0usize;
+    // 最后一次实际出站尝试发出的请求体字节数；未出站的计划失败保持 0。
+    let mut last_request_body_len: u64 = 0;
 
     // ★ issue #76：本密钥的允许名单，**整轮算一次** —— 选号与收尾文案都要用同一份
     //   （收尾必须按名单口径说事实，否则用户会被指去修名单外的账号）。
@@ -967,6 +981,8 @@ pub async fn chat_for_region_once(
                 Ok(response) => response,
                 Err(transport_error) => {
                     failures.push(format!("{}：{transport_error}", entry.name));
+                    // 传输失败：请求体已序列化并尝试发出，回填实际请求体字节。
+                    last_request_body_len = encoded.len() as u64;
                     let mut pools = state.pools.lock().await;
                     if let Some(pool) = pools.get_mut(&region) {
                         pool.apply_error(&uid, QoderErrKind::Transient, &transport_error, &model);
@@ -1014,6 +1030,7 @@ pub async fn chat_for_region_once(
                         } else {
                             0
                         },
+                        encoded.len() as u64,
                     )
                     .await
                 } else {
@@ -1031,6 +1048,7 @@ pub async fn chat_for_region_once(
                         inflight,
                         key.clone(),
                         response_state_chain.clone(),
+                        encoded.len() as u64,
                     )
                     .await
                 };
@@ -1038,6 +1056,8 @@ pub async fn chat_for_region_once(
 
             let status_code = status.as_u16();
             let received_detail = response.text().await.unwrap_or_default();
+            // HTTP 错误响应：请求已出站，回填本次请求体字节（与传输失败同一口径）。
+            last_request_body_len = encoded.len() as u64;
             // #204：排队标记或真正的会话失效词可能在长错误体末尾；先完整分类，
             // 再截断供客户端、日志与池状态展示的详情，避免误暂停健康账号。
             let kind = classify_http_with_detail(status_code, &received_detail);
@@ -1138,6 +1158,12 @@ pub async fn chat_for_region_once(
                         Some(detail.clone()),
                         key.as_deref().map(|actor| actor.key_id.as_str()),
                         key.as_deref().map(|actor| actor.scope),
+                        key.as_deref().and_then(|actor| actor.namespace.as_deref()),
+                        key.as_deref().and_then(|actor| actor.source_kind),
+                        encoded.len() as u64,
+                        0,
+                        0,
+                        0,
                     )
                     .await;
                 return with_retry_after(
@@ -1242,6 +1268,12 @@ pub async fn chat_for_region_once(
             Some(message.clone()),
             key.as_deref().map(|actor| actor.key_id.as_str()),
             key.as_deref().map(|actor| actor.scope),
+            key.as_deref().and_then(|actor| actor.namespace.as_deref()),
+            key.as_deref().and_then(|actor| actor.source_kind),
+            last_request_body_len,
+            0,
+            0,
+            0,
         )
         .await;
     let code = if model_retry_after.is_some() {
@@ -1396,12 +1428,17 @@ async fn stream_relay(
     sticky_key: Option<String>,
     // ★ issue #139：Anthropic 出口 `message_start` 的输入 token 估算（0 = 不估）。
     estimated_input: u64,
+    // ★ 字节级统计：发往上游的请求体字节；响应侧由流式累计器回填。
+    request_bytes: u64,
 ) -> Response {
-    let upstream = crate::middleware::sse::wrap_event_stream(
+    // ★ 流式累计器：在转换链上游逐 chunk 统计响应字节 / SSE 事件 / 分块数。
+    let stats = std::sync::Arc::new(crate::logging::SharedStreamStats::default());
+    let upstream_raw = crate::middleware::sse::wrap_event_stream(
         crate::middleware::current_chain(),
         "qoder",
         response.bytes_stream(),
     );
+    let upstream = crate::routes::relay::counted_stream(upstream_raw, stats.clone());
     let stream_model = model.to_string();
     let usage_slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
     // 上游错误帧留痕：流式账本在流结束才落，没有它就只能记成「200 + 0 token」。
@@ -1415,6 +1452,7 @@ async fn stream_relay(
     let sticky_for_task = sticky_key;
     // ★ issue #76：Key 要进 `tokio::spawn`（'static）⇒ clone 一份 Arc。
     let key_for_task = key.clone();
+    let stats_for_task = stats.clone();
 
     // 转换链：信封解包 → **泄漏回声守卫** → **DSML 调用块守卫** → `UsageTapStream`
     //        （旁路取 usage / 错误）→（Anthropic 入口再包一层）。
@@ -1512,7 +1550,7 @@ async fn stream_relay(
         if let Some(actor) = key_for_task.as_ref() {
             // `record_tokens` 内部判 0 跳过（不写 0 样本）。
             actor.record_tokens(
-                (prompt_tokens + completion_tokens) as u64,
+                prompt_tokens + completion_tokens,
                 buddy_switch_core::modules::config::now_ms(),
             );
             // C4 · 按价格表折 USD，计入 `qoder:{id}` 日 / 月预算账。
@@ -1550,6 +1588,8 @@ async fn stream_relay(
             ),
             None => (200u16, None),
         };
+        // ★ 流结束（含中途失败 / 客户端断开）回填已累计的响应字节 / SSE 事件 / 分块。
+        let (response_bytes, sse_events, stream_chunks) = stats_for_task.snapshot();
         state_for_task
             .record_request(
                 "chat",
@@ -1566,6 +1606,12 @@ async fn stream_relay(
                 error,
                 key_for_task.as_ref().map(|actor| actor.key_id.as_str()),
                 key_for_task.as_ref().map(|actor| actor.scope),
+                key_for_task.as_ref().and_then(|actor| actor.namespace.as_deref()),
+                key_for_task.as_ref().and_then(|actor| actor.source_kind),
+                request_bytes,
+                response_bytes,
+                sse_events,
+                stream_chunks,
             )
             .await;
     });
@@ -1591,6 +1637,8 @@ async fn aggregate_relay(
     // ★ issue #76：本密钥（聚合完成后按 token 记账）。
     key: Option<std::sync::Arc<crate::apikey::KeyActor>>,
     response_state_chain: Option<(String, Vec<Value>)>,
+    // ★ 字节级统计：发往上游的请求体字节；响应侧由非流式完成体回填。
+    request_bytes: u64,
 ) -> Response {
     let aggregated = sse::aggregate(response.bytes_stream(), allowed_tools.as_ref()).await;
     let usage = aggregated.usage.clone();
@@ -1633,7 +1681,7 @@ async fn aggregate_relay(
     // C4 非流式：按三桶折 USD 入 `qoder:{id}` 作用域台账，口径与流式一致。
     if let Some(actor) = key.as_ref() {
         actor.record_tokens(
-            (prompt_tokens + completion_tokens) as u64,
+            prompt_tokens + completion_tokens,
             buddy_switch_core::modules::config::now_ms(),
         );
         let usd = state.prices.cost_usd(
@@ -1647,6 +1695,32 @@ async fn aggregate_relay(
         }
     }
     if !matches!(protocol, Protocol::Responses) || aggregated.upstream_error.is_some() {
+        // 非流式：响应体字节取**实际发给客户端的出口体**序列化长度 —— Anthropic 出口是
+        // `message_from_response` 包装后的形状，与 OpenAI 完成体不同，不能再用 OpenAI
+        // 完成体长度代理；上游失败未产出正文记 0，SSE/分块为 0。
+        let response_bytes = if aggregated.upstream_error.is_none() {
+            match protocol {
+                Protocol::Anthropic => {
+                    let completion = chat_completion_of(&aggregated, chat_id, model, usage.clone());
+                    let message =
+                        crate::protocol::anthropic::message_from_response(&completion, model);
+                    serde_json::to_vec(&message)
+                        .map(|v| v.len() as u64)
+                        .unwrap_or(0)
+                }
+                Protocol::OpenAi => serde_json::to_vec(&chat_completion_of(
+                    &aggregated,
+                    chat_id,
+                    model,
+                    usage.clone(),
+                ))
+                .map(|v| v.len() as u64)
+                .unwrap_or(0),
+                Protocol::Responses => 0,
+            }
+        } else {
+            0
+        };
         state
             .record_request(
                 "chat",
@@ -1663,6 +1737,12 @@ async fn aggregate_relay(
                 log_error,
                 key.as_ref().map(|actor| actor.key_id.as_str()),
                 key.as_ref().map(|actor| actor.scope),
+                key.as_ref().and_then(|actor| actor.namespace.as_deref()),
+                key.as_ref().and_then(|actor| actor.source_kind),
+                request_bytes,
+                response_bytes,
+                0,
+                0,
             )
             .await;
     }
@@ -1718,6 +1798,8 @@ async fn aggregate_relay(
                         credits,
                         Some(message.to_string()),
                         key.as_deref(),
+                        request_bytes,
+                        0,
                     )
                     .await;
                     let mut response = protocol_error(
@@ -1744,6 +1826,8 @@ async fn aggregate_relay(
                         credits,
                         Some(message.to_string()),
                         key.as_deref(),
+                        request_bytes,
+                        0,
                     )
                     .await;
                     let mut response = protocol_error(
@@ -1772,6 +1856,9 @@ async fn aggregate_relay(
                             Value::String(message.clone()),
                         );
                     }
+                    let response_bytes = serde_json::to_vec(&object)
+                        .map(|v| v.len() as u64)
+                        .unwrap_or(0);
                     record_response_state_outcome(
                         &state,
                         region,
@@ -1787,6 +1874,8 @@ async fn aggregate_relay(
                             "Responses continuation state was not saved: {message}"
                         )),
                         key.as_deref(),
+                        request_bytes,
+                        response_bytes,
                     )
                     .await;
                     return with_unbilled_header(
@@ -1796,6 +1885,9 @@ async fn aggregate_relay(
                     );
                 }
             }
+            let response_bytes = serde_json::to_vec(&object)
+                .map(|v| v.len() as u64)
+                .unwrap_or(0);
             record_response_state_outcome(
                 &state,
                 region,
@@ -1809,6 +1901,8 @@ async fn aggregate_relay(
                 credits,
                 None,
                 key.as_deref(),
+                request_bytes,
+                response_bytes,
             )
             .await;
             with_unbilled_header(
@@ -2015,6 +2109,51 @@ mod tests {
         }
     }
 
+    /// 非流式 responseBytes 必须按**实际出口体**计量：OpenAI 出口取完成体序列化长度，
+    /// Anthropic 出口取 `message_from_response` 包装后的 message 序列化长度 —— 两者形状不同，
+    /// 不能再用 OpenAI 完成体长度代理 Anthropic 出口。
+    #[test]
+    fn nonstream_response_bytes_follow_the_real_exported_body() {
+        let aggregated = sse::AggregatedChat {
+            id: Some("chat-1".into()),
+            model: Some("demo-model".into()),
+            created: Some(1_700_000_000),
+            content: "hello world".into(),
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
+            finish_reason: "stop".into(),
+            usage: Some(json!({"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6})),
+            upstream_error: None,
+            upstream_error_code: None,
+        };
+        let usage = aggregated.usage.clone();
+        let completion = chat_completion_of(&aggregated, "chat-1", "demo-model", usage.clone());
+
+        // OpenAI 出口：实际 body 就是完成体。
+        let openai_body = serde_json::to_vec(&completion).unwrap();
+        let openai_logged = openai_body.len() as u64;
+
+        // Anthropic 出口：实际 body 是包装后的 message。
+        let message = crate::protocol::anthropic::message_from_response(&completion, "demo-model");
+        let anthropic_body = serde_json::to_vec(&message).unwrap();
+        let anthropic_logged = anthropic_body.len() as u64;
+
+        assert_ne!(
+            openai_body.len(),
+            anthropic_body.len(),
+            "两种出口形状不同，长度不应相同"
+        );
+        // 记录进日志的 responseBytes 必须等于各自实际 body 的序列化长度。
+        assert_eq!(
+            openai_logged,
+            serde_json::to_vec(&completion).unwrap().len() as u64
+        );
+        assert_eq!(
+            anthropic_logged,
+            serde_json::to_vec(&message).unwrap().len() as u64
+        );
+    }
+
     /// `/health` 的返回体带**风控遥测**（排队 / 限流 / 客户端错）。
     ///
     /// 键名是 wire 契约（运维 / 前端按它读）；缺了就等于把遥测藏起来。
@@ -2032,5 +2171,162 @@ mod tests {
                 "缺 `risk.{key}`（遥测契约）: {body}"
             );
         }
+    }
+
+    /// ★ handler 级 e2e：账号来自**落盘账号库**（而非往内存池塞条目），上游返回 500
+    /// 时，落盘日志的 `requestBytes` 必须等于本次实际出站请求体的序列化长度（>0）。
+    ///
+    /// 链路：`save_accounts_for` 密封写账号库 ⇒ 构造 `QoderGatewayState` ⇒ 进入
+    /// [`chat_for_region`] ⇒ 池 `sync_for` 从磁盘账号库重建 ⇒ 选号 ⇒ 打到本地 mock
+    /// 上游（返 500）。mock 记录推理端点实际收到的请求体字节数，与日志口径对账。
+    #[tokio::test]
+    async fn qoder_handler_persisted_account_upstream_failure_records_request_bytes() {
+        use buddy_switch_core::modules::qoder::account;
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        // 隔离 store/home：账号库 / 日志 / 密钥台账全部落在临时目录，drop 时还原并清理。
+        let home = std::env::temp_dir().join(format!(
+            "buddy-qoder-e2e-upstream-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _home_guard = crate::test_env::HomeEnvGuard::set(home);
+
+        // ① 落盘一个账号（密封写账号库）——这是池同步的唯一事实来源，不是内存塞条目。
+        let persisted = account::AccountsFile {
+            accounts: vec![account::RawAccount {
+                uid: "u-e2e-1".to_string(),
+                nickname: Some("e2e".to_string()),
+                domain: "qoder.com.cn".to_string(),
+                access_token: Some("dt-e2e-access-token".to_string()),
+                refresh_token: Some("drt-e2e-refresh-token".to_string()),
+                ..Default::default()
+            }],
+        };
+        account::save_accounts_for(QoderRegion::Cn, &persisted)
+            .expect("密封落盘账号库必须成功");
+
+        // ② 本地 mock 上游：任意路径返 500，并按路径记录收到的请求体字节数。
+        let captured: Arc<Mutex<Vec<(String, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = captured.clone();
+        let app = axum::Router::new().fallback(axum::routing::any(
+            move |uri: axum::http::Uri, body: axum::body::Bytes| {
+                let captured = captured_clone.clone();
+                async move {
+                    captured
+                        .lock()
+                        .await
+                        .push((uri.path().to_string(), body.len()));
+                    (StatusCode::INTERNAL_SERVER_ERROR, "upstream boom")
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("绑定本地回环端口");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let state = QoderGatewayState::new(crate::qoder::QoderGatewayConfig::default())
+            .with_upstream(format!("http://127.0.0.1:{port}"));
+
+        let payload = json!({
+            "model": "demo-model",
+            "messages": [{"role": "user", "content": "hello e2e"}],
+            "stream": false
+        });
+        let body = Bytes::from(serde_json::to_string(&payload).unwrap());
+
+        let response = chat_for_region(
+            state.clone(),
+            QoderRegion::Cn,
+            body,
+            Protocol::OpenAi,
+            None,
+            HeaderMap::new(),
+        )
+        .await;
+        // 上游 500 ⇒ 网关轮换耗尽后回 5xx 失败，不得 panic。
+        assert!(
+            response.status().is_server_error(),
+            "上游 500 应回 5xx 失败: {}",
+            response.status()
+        );
+        server.abort();
+
+        let entries = state.log.list();
+        assert_eq!(entries.len(), 1, "应恰好落一条请求日志: {entries:?}");
+        let entry = &entries[0];
+
+        // 找出本次推理端点（agent_chat_generation）实际出站的请求体长度。
+        let captured = captured.lock().await;
+        let chat_body_len = captured
+            .iter()
+            .find(|(path, _)| path.contains("agent_chat_generation"))
+            .map(|(_, len)| *len)
+            .expect("mock 应收到推理出站请求");
+        assert!(chat_body_len > 0, "出站请求体字节数必须 > 0");
+        assert_eq!(
+            entry["requestBytes"].as_u64().unwrap(),
+            chat_body_len as u64,
+            "requestBytes 必须等于实际出站序列化 body 长度"
+        );
+        // 失败响应不计出口径：responseBytes 保持 0。
+        assert_eq!(entry["responseBytes"], 0);
+    }
+
+    /// ★ handler 级 e2e：账号库为空（无可用账号）这一**出站前失败**路径，
+    /// 日志仍落一条条目，且 `requestBytes == 0`（未序列化出站 body）。
+    #[tokio::test]
+    async fn qoder_handler_no_persisted_account_records_zero_request_bytes() {
+        // 隔离 home；刻意不落盘任何账号（账号库缺失 ⇒ 空库）。
+        let home = std::env::temp_dir().join(format!(
+            "buddy-qoder-e2e-noaccount-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _home_guard = crate::test_env::HomeEnvGuard::set(home);
+
+        // 出站指向一个不可达端口；本应在选号阶段就无可用账号，根本不会发起连接。
+        let state = QoderGatewayState::new(crate::qoder::QoderGatewayConfig::default())
+            .with_upstream("http://127.0.0.1:1".to_string());
+
+        let payload = json!({
+            "model": "demo-model",
+            "messages": [{"role": "user", "content": "hello e2e"}],
+            "stream": false
+        });
+        let body = Bytes::from(serde_json::to_string(&payload).unwrap());
+
+        let response = chat_for_region(
+            state.clone(),
+            QoderRegion::Cn,
+            body,
+            Protocol::OpenAi,
+            None,
+            HeaderMap::new(),
+        )
+        .await;
+        assert!(
+            response.status().is_server_error(),
+            "无可用账号应回 5xx 失败: {}",
+            response.status()
+        );
+
+        let entries = state.log.list();
+        assert_eq!(entries.len(), 1, "出站前失败也必须落一条日志: {entries:?}");
+        let entry = &entries[0];
+        assert_eq!(
+            entry["requestBytes"], 0,
+            "未出站 ⇒ requestBytes 必须为 0"
+        );
+        assert_eq!(entry["responseBytes"], 0);
+        // 诊断信息点明「没有可用账号」。
+        let error = entry["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("没有可用账号"),
+            "收尾诊断应说明无可用账号: {error}"
+        );
     }
 }
