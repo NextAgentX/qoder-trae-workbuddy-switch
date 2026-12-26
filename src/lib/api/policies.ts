@@ -102,6 +102,8 @@ export interface V4EgressEntry {
 export interface V4PrivacyPolicies {
   maskOn: boolean;
   maskMode: V4MaskMode;
+  /** 本地小模型 PII 检测（AstrLink Guard，默认关；开启后自动下载固定 sha256 权重）。 */
+  maskModel?: boolean;
   maskCustom: V4MaskCustomRule[];
   /** 本机维护的出站允许策略记录（非实时连接监视；实时状态见 proxy_status）。 */
   egress: V4EgressEntry[];
@@ -384,7 +386,7 @@ export function emptyV4Policies(): V4Policies {
       routeGroups: [],
     },
     automation: { autoRules: [], autoRuns: [] },
-    privacy: { maskOn: false, maskMode: "mask", maskCustom: [], egress: [] },
+    privacy: { maskOn: true, maskMode: "mask", maskModel: false, maskCustom: [], egress: [] },
     ui: { compact: false },
     agentPlugins: { enabled: {} },
     config: { activeProject: "", projects: [] },

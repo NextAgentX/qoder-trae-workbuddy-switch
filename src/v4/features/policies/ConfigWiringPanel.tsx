@@ -280,7 +280,7 @@ export function ConfigWiringPanel() {
       <LoadState loading={loading} error={error} />
       {!loading && !error && targets.length ? (
         <div className="tbl-wrap">
-          <table className="tbl" data-role="config-wiring-table">
+          <table className="tbl" data-role="config-wiring-table" style={{ minWidth: 780 }}>
             <thead><tr><th>客户端</th><th>状态</th><th>指纹</th><th>配置文件</th><th>漂移项</th><th>操作</th></tr></thead>
             <tbody>
               {targets.map((t) => (

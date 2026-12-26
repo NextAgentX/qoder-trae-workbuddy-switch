@@ -80,6 +80,12 @@ export interface KeyView {
   client?: string | null;
   /** 统一密钥的模型白名单（UnifiedApiKeyView.models；空 = 不限制）。 */
   models?: string[];
+  /** P5：模型方案（primary / backup / default）。 */
+  modelPlan?: string | null;
+  /** P5：模式化模型授权（含 `*` 通配与 `re:` 正则）。 */
+  modelPatterns?: string[];
+  /** P5：模型别名表（别名 → `{sourceId}/{model}`）。 */
+  aliases?: Record<string, string>;
 }
 
 export function mapKey(k: ApiKeyRecord): KeyView {

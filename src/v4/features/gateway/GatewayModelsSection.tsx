@@ -9,6 +9,7 @@ import type { Scope } from "@/lib/scope";
 import * as api from "@/lib/api";
 import { Icon } from "../../ui";
 import { FallbackEditorCard } from "./FallbackEditorCard";
+import { AgentLogo } from "../plugins/AgentLogo";
 import { ProbeMatrixCard } from "./ProbeMatrixCard";
 import { QoderQuotaGuardCard } from "./QoderQuotaGuardCard";
 import { QoderModelsCard, TraeModelsCard } from "./PlatformModelTables";
@@ -77,14 +78,25 @@ export function GatewayModelsSection({
 
   return (
     <>
-      <div className="v7-gw-models-head" data-role="gw-models-platform" role="group" aria-label="模型目录平台" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
-        <span className="tiny" style={{ fontWeight: 600 }}>平台</span>
-        <div className="seg">
+      <div className="v7-gw-models-head" data-role="gw-models-platform" role="group" aria-label="模型目录 Agent" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+        <span className="tiny" style={{ fontWeight: 600 }}>Agent</span>
+        <div className="agp-bar-grp" style={{ gap: 4 }}>
           {MODEL_PLATFORMS.map(([key, label]) => (
-            <button key={key} type="button" className={modelPlatform === key ? "on" : ""} data-act={`gw-models-platform|${key}`} aria-pressed={modelPlatform === key} onClick={() => setModelPlatform(key)}>{label}</button>
+            <button
+              key={key}
+              type="button"
+              className={`agp-chip agp-chip-logo${modelPlatform === key ? " on" : ""}`}
+              data-act={`gw-models-platform|${key}`}
+              aria-pressed={modelPlatform === key}
+              aria-label={label}
+              title={label}
+              onClick={() => setModelPlatform(key)}
+            >
+              <AgentLogo id={key} size="bar" />
+            </button>
           ))}
         </div>
-        <span className="tiny">各平台有自己的模型清单与降级链{modelPlatform === "workbuddy" ? "（WorkBuddy 另有限流探测矩阵）" : ""}；密钥统一在「密钥」里按授权范围区分。</span>
+        <span className="tiny">各 Agent 有自己的模型清单与降级链{modelPlatform === "workbuddy" ? "（WorkBuddy 另有限流探测矩阵）" : ""}；密钥统一在「密钥」里按授权范围区分。</span>
       </div>
       {modelPlatform === "workbuddy" ? (<>
         <section className="card">
@@ -110,16 +122,16 @@ export function GatewayModelsSection({
           </div>
           {modelRows.length ? (
             <div className="tbl-wrap">
-              <table className="tbl">
+              <table className="tbl" style={{ minWidth: 740 }}>
                 <thead><tr><th>模型 id</th><th>区域</th><th>contextWindow</th><th>能力</th><th className="r">积分倍率</th><th>启用</th></tr></thead>
                 <tbody>
                   {modelRows.map((m) => (
                     <tr data-model={m.id} key={`${m.region}-${m.id}`}>
                       <td className="mono" style={{ fontSize: 11.5 }}>{m.id}</td>
-                      <td>{m.region === "cn" ? "国内版" : "国际版"}</td>
-                      <td>{m.context}</td>
+                      <td className="nowrap">{m.region === "cn" ? "国内版" : "国际版"}</td>
+                      <td className="nowrap">{m.context}</td>
                       <td>{m.vision ? <span className="chip info">vision</span> : null} {m.reasoning ? <span className="chip">reasoning</span> : null} {!m.vision && !m.reasoning ? <span className="chip outline">chat</span> : null}</td>
-                      <td className="r">{m.creditsRate}</td>
+                      <td className="r nowrap">{m.creditsRate}</td>
                       <td><button type="button" className={`switch ${m.enabled ? "on" : ""}`} data-write="" disabled={busy} data-act={`model-toggle|${m.id}`} role="switch" aria-label={`启用模型 ${m.id}`} aria-checked={m.enabled} onClick={() => void toggleModel(m.scope, m.id, m.enabled)} /></td>
                     </tr>
                   ))}
@@ -127,7 +139,7 @@ export function GatewayModelsSection({
               </table>
             </div>
           ) : (
-            <div className="empty"><h3>模型目录为空</h3><p>点右上角「刷新模型目录」从网关读取当前平台模型快照。</p></div>
+            <div className="empty"><h3>模型目录为空</h3><p>点右上角「刷新模型目录」从网关读取当前 Agent 模型快照。</p></div>
           )}
           </section>
       </>) : modelPlatform === "trae" ? (

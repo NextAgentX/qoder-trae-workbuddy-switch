@@ -939,6 +939,10 @@ export interface GatewayLogEntry {
    * 混在同一字段。`null` = 老条目 / 无 Key；`undefined` = 升级前的日志。
    */
   keyScope?: string | null;
+  /** §5.5 观测字段：来源命名空间（平台完整 scope / external 短名 / 接入源或供应商 id）；旧日志缺键。 */
+  namespace?: string | null;
+  /** §5.5 观测字段：来源类别（"platform" | "external" | "upstream" | "provider"）；旧日志缺键。 */
+  sourceKind?: string | null;
   account: string | null;
   model: string | null;
   status: number;

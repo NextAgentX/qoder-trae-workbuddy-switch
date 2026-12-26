@@ -5,7 +5,7 @@ import { normalizeRiskControlSettings } from "@/lib/risk-controls";
 import type { AccountStrategy, AccountStrategyMap, ApiKeyRecord, CatalogSnapshot, CreateApiKeyResult, ModelProbeJob, ModelProbeLedger, GatewayConfig, RiskControlSettings, GatewayLogEntry, GatewayStatus, GatewayTokenTrend, GatewayUsageDim, GatewayUsageRecon, ProxyStatus, Region, FallbackPreview, FallbackStats, ModelFallbackView, RouteDecisionRecord, ScopeFallbackConfig, SwitchConfig } from "../types";
 import type { RouteMetrics } from "../route-metrics";
 import { type Scope } from "../scope";
-import { type GatewayPoolExclusionItem, type KeyPolicy, type KeyUsageSnapshot, call } from "./client";
+import { type BudgetWindowLimit, type GatewayPoolExclusionItem, type KeyPolicy, type KeyUsageSnapshot, call } from "./client";
 
 
 
@@ -203,6 +203,30 @@ export interface UnifiedGatewayConfigView {
 }
 
 
+/** 供给源类别（§9.1：平台账号池 / 外部平台 / 上游账本 / 供应商）。 */
+export type GatewaySourceKind = "platform" | "external" | "upstream" | "provider";
+
+/** 供给源健康态（与后端 `ready_state` 字面量一致）。 */
+export type GatewaySourceReadyState = "ok" | "no_credential" | "needs_reauth" | "conflict";
+
+/**
+ * 统一网关供给源条目（§9.1 `/unified/config.sources[]`）。
+ * 全部展示字段在后端缺省 / 旧 payload 上都可回落，前端按可选处理。
+ */
+export interface GatewaySource {
+  id: string;
+  kind: GatewaySourceKind;
+  /** 后端下发的展示文案 key（如 `gateway.namespace.upstream.kimi`）；缺省时前端按 id 回落。 */
+  labelKey?: string | null;
+  enabled: boolean;
+  usable: boolean;
+  readyState?: GatewaySourceReadyState | null;
+  accountCount?: number;
+  protocols?: Array<"chat" | "responses" | "anthropic" | "gemini" | string>;
+  modelsCount?: number;
+  conflict?: boolean;
+}
+
 /** `GET /api/unified-gateway/config` 的响应：配置 + 运行状态 + 命名空间 + 密钥计数。 */
 export interface UnifiedGatewaySnapshot {
   config: UnifiedGatewayConfigView;
@@ -215,6 +239,8 @@ export interface UnifiedGatewaySnapshot {
   running: boolean;
   addr: string | null;
   keys: { total: number; active: number };
+  /** §9.1 全供给源分组载荷；旧后端不返回，缺省时前端回退 `namespaces` / `allNamespaces` 渲染。 */
+  sources?: GatewaySource[];
 }
 
 
@@ -250,6 +276,12 @@ export interface UnifiedApiKeyView {
   modelPlan?: string | null;
   /** 该客户端 Key 可用的模型清单（空 ⇒ 不限制）。 */
   models?: string[];
+  /** P5：模式化模型授权（`{sourceId}/{model}` / `{sourceId}/*` / 裸名，支持 `*` 与 `re:` 正则）。 */
+  modelPatterns?: string[];
+  /** P5：模型别名表（别名 → `{sourceId}/{model}`）。 */
+  aliases?: Record<string, string>;
+  /** P5：多窗口 / 账号窗口预算。 */
+  budgetWindows?: BudgetWindowLimit[];
 }
 
 
@@ -380,6 +412,17 @@ export function getUnifiedGatewayLogs(): Promise<{ logs: GatewayLogEntry[] }> {
   return call("get_unified_gateway_logs");
 }
 
+/** 显式清除上游 / 供应商冷却错误（§5.4）：给 member 清单个成员，只给 sourceId 清整个来源，皆空清全部。 */
+export function clearUnifiedGatewayRests(
+  sourceId?: string | null,
+  member?: string | null,
+): Promise<{ ok: boolean; rests: Record<string, unknown> }> {
+  return call("clear_unified_gateway_rests", {
+    sourceId: sourceId ?? null,
+    member: member ?? null,
+  });
+}
+
 
 export function saveUnifiedGatewayConfig(
   config: UnifiedGatewayConfigView,
@@ -404,6 +447,8 @@ export function listUnifiedApiKeys(): Promise<{ keys: UnifiedApiKeyView[] }> {
  *
  * `bizNamespace` 传 `null` 表示该 Key 不做业务转发（调用 `/biz/*` 会被明确拒绝）。
  */
+export type UnifiedApiKeyAliases = Record<string, string>;
+
 export function createUnifiedApiKey(
   name: string,
   namespaces: string[],
@@ -412,6 +457,9 @@ export function createUnifiedApiKey(
   client?: string | null,
   modelPlan?: string | null,
   models?: string[],
+  modelPatterns?: string[],
+  aliases?: UnifiedApiKeyAliases,
+  budgetWindows?: BudgetWindowLimit[],
 ): Promise<CreateApiKeyResult> {
   return call("create_unified_api_key", {
     name,
@@ -421,6 +469,9 @@ export function createUnifiedApiKey(
     client: client ?? null,
     modelPlan: modelPlan ?? null,
     models: models ?? [],
+    modelPatterns: modelPatterns ?? [],
+    aliases: aliases ?? {},
+    budgetWindows: budgetWindows ?? [],
   });
 }
 
@@ -431,8 +482,17 @@ export function updateUnifiedApiKeyClient(
   client: string | null,
   modelPlan: string | null,
   models: string[],
+  modelPatterns?: string[],
+  aliases?: UnifiedApiKeyAliases,
 ): Promise<{ ok: boolean }> {
-  return call("update_unified_api_key_client", { id, client, modelPlan, models });
+  return call("update_unified_api_key_client", {
+    id,
+    client,
+    modelPlan,
+    models,
+    modelPatterns: modelPatterns ?? [],
+    aliases: aliases ?? {},
+  });
 }
 
 
@@ -547,7 +607,7 @@ export function syncPriceCatalog(): Promise<{ ok: boolean; catalog: PriceCatalog
 }
 
 
-/* ─────────── 通知中心（定时任务 / 凭据告警 → Webhook / IM）─────────── */
+/* ─────────── 通知中心（定时任务 / 凭据告警 / 供应商额度告警 → Webhook / IM）─────────── */
 
 export type NotifyKind = "generic" | "feishu" | "dingtalk" | "wecom" | "telegram" | "ntfy";
 
@@ -567,6 +627,8 @@ export interface NotifyChannel {
 export interface NotifyEvents {
   scheduleResult: boolean;
   credentialAlert: boolean;
+  /** 供应商额度告警（`quota.alerts[]` 阈值触发；后端事件名 `quota_alert`，缺省 true）。 */
+  quotaAlert: boolean;
 }
 
 

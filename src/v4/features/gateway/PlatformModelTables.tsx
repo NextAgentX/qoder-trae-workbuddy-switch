@@ -88,7 +88,7 @@ export function TraeModelsCard({ onModelsChange }: { onModelsChange?: (names: st
       {data?.note ? <div className="notice" style={{ marginBottom: 10 }}>{data.note}</div> : null}
       {data ? <div className="tiny" style={{ marginBottom: 8 }}>程序位：{data.variantLabel || data.variant || "—"}{data.dataDir ? ` · ${data.dataDir}` : ""}</div> : null}
 
-      {loading && !data ? <div className="tiny" style={{ padding: "8px 2px" }}>读取 Trae 客户端模型清单…</div> : null}
+      {loading && !data ? <div className="v4gw-state-loading" data-role="trae-models-loading">读取 Trae 客户端模型清单…</div> : null}
       {error ? (
         <div className="notice bad">
           读取 Trae 模型失败：{error}
@@ -98,7 +98,7 @@ export function TraeModelsCard({ onModelsChange }: { onModelsChange?: (names: st
 
       {!loading && !error && data && rows.length ? (
         <div className="tbl-wrap">
-          <table className="tbl">
+          <table className="tbl" style={{ minWidth: 840 }}>
             <thead>
               <tr><th>模型 id</th><th>展示名</th><th>类型 / 分组</th><th>多模态</th><th className="r">上下文</th><th className="r">积分倍率</th><th>默认</th></tr>
             </thead>
@@ -228,7 +228,7 @@ export function QoderModelsCard({ onModelsChange }: { onModelsChange?: (scope: s
 
       {data?.note ? <div className="notice" style={{ marginBottom: 10 }}>{data.note}</div> : null}
 
-      {loading && !data ? <div className="tiny" style={{ padding: "8px 2px" }}>读取 Qoder 网关模型…</div> : null}
+      {loading && !data ? <div className="v4gw-state-loading" data-role="qoder-models-loading">读取 Qoder 网关模型…</div> : null}
       {error ? (
         <div className="notice bad">
           读取 Qoder 模型失败：{error}
@@ -238,7 +238,7 @@ export function QoderModelsCard({ onModelsChange }: { onModelsChange?: (scope: s
 
       {!loading && !error && data && data.rows.length ? (
         <div className="tbl-wrap">
-          <table className="tbl">
+          <table className="tbl" style={{ minWidth: 720 }}>
             <thead>
               <tr><th>模型 id</th><th>展示名</th><th>推理</th><th className="r">上下文</th><th className="r">价格倍率</th><th>状态</th></tr>
             </thead>

@@ -73,7 +73,7 @@ export function AutoRulesPanel({ api }: { api: V4PoliciesApi }) {
       </div>
       <PolicyState loading={api.loading} error={api.error} />
       <PolicyNote>
-        规则保存在本机控制面，<b>不会被调度器执行</b>；真实定时任务与签到策略在「内核任务与备份」分区及 WorkBuddy / Trae / Qoder 平台 tab。
+        规则保存在本机控制面，<b>不会被调度器执行</b>；真实定时任务与签到策略在「内核任务与备份」分区及各 Agent 分区。
         「离线试跑」只写一条模拟运行历史，便于在原型阶段验证规则表达。
       </PolicyNote>
 
@@ -94,7 +94,7 @@ export function AutoRulesPanel({ api }: { api: V4PoliciesApi }) {
 
       {rules.length ? (
         <div className="tbl-wrap" style={{ marginTop: 10 }}>
-          <table className="tbl">
+          <table className="tbl" style={{ minWidth: 760 }}>
             <thead><tr><th>规则</th><th>条件</th><th>动作</th><th>最近试跑</th><th>启用</th><th>操作</th></tr></thead>
             <tbody>
               {rules.map((r) => (
@@ -119,7 +119,7 @@ export function AutoRulesPanel({ api }: { api: V4PoliciesApi }) {
           </table>
         </div>
       ) : (
-        !draft ? <PolicyEmpty>还没有自动化规则。点击「新建规则」记录条件 → 动作策略；真实调度请使用上方内核任务与平台分区。</PolicyEmpty> : null
+        !draft ? <PolicyEmpty>还没有自动化规则。点击「新建规则」记录条件 → 动作策略；真实调度请使用上方内核任务与 Agent 分区。</PolicyEmpty> : null
       )}
     </section>
   );

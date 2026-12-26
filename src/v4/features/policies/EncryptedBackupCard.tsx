@@ -263,7 +263,7 @@ export function EncryptedBackupCard() {
             {preview.needRelogin > 0 ? <span className="chip warn">{preview.needRelogin} 个账号需重新登录</span> : null}
           </span></div>
           {preview.scopes.length ? (
-            <div className="tbl-wrap"><table className="tbl">
+            <div className="tbl-wrap"><table className="tbl" style={{ minWidth: 620 }}>
               <thead><tr><th>作用域</th><th>新增</th><th>覆盖</th><th>跳过</th><th>冲突</th><th>状态</th></tr></thead>
               <tbody>
                 {preview.scopes.map((r) => (
@@ -289,7 +289,7 @@ export function EncryptedBackupCard() {
           </span></div>
           <div className="kv"><span className="k">导入前快照</span><span className="v mono tiny">{summary.snapshotPath || "—"}</span></div>
           {summary.perScope.length ? (
-            <div className="tbl-wrap"><table className="tbl">
+            <div className="tbl-wrap"><table className="tbl" style={{ minWidth: 560 }}>
               <thead><tr><th>作用域</th><th>新增</th><th>覆盖</th><th>跳过</th><th>状态</th></tr></thead>
               <tbody>
                 {summary.perScope.map((r) => (

@@ -1,14 +1,14 @@
 /* S3 残余收口：网关页降级链 / 限流探测 / 接入向导 / 风控卡 专用样式。
    全部类名以 v4gw- 前缀，避免与 v4.css 及原型类冲突；颜色走 v4 主题变量。 */
 
+#v4-app .v4gw-stack { display: flex; flex-direction: column; gap: 12px; }
+
 /* 概览双列：两列按内容高度顶对齐，左列「网关服务状态」卡不随右列三张卡拉伸，
    避免卡片下半大片留白；仅作用于本 section 的 v4gw-ov-grid，不改全局 .grid/.cols-2。 */
 #v4-app .v4gw-ov-grid { align-items: flex-start; }
 
-.v4gw-stack { display: flex; flex-direction: column; gap: 12px; }
-
 /* ---------- 降级链 ---------- */
-.v4gw-fb-chain {
+#v4-app .v4gw-fb-chain {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px 14px;
@@ -17,10 +17,10 @@
   flex-direction: column;
   gap: 10px;
 }
-.v4gw-fb-chain.is-off { opacity: 0.62; }
-.v4gw-fb-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.v4gw-fb-path { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.v4gw-fb-node {
+#v4-app .v4gw-fb-chain.is-off { opacity: 0.62; }
+#v4-app .v4gw-fb-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+#v4-app .v4gw-fb-path { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#v4-app .v4gw-fb-node {
   display: inline-flex; align-items: center; gap: 6px;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px; font-weight: 600;
@@ -28,86 +28,348 @@
   border: 1px solid var(--border-strong); background: var(--card);
   white-space: nowrap;
 }
-.v4gw-fb-node.is-from { border-color: var(--primary); color: var(--primary); }
-.v4gw-fb-arrow { color: var(--muted-fg); font-size: 12px; }
-.v4gw-fb-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none; }
-.v4gw-fb-dot.is-gated { background: var(--warning); }
-.v4gw-fb-dot.is-bad { background: var(--destructive); }
-.v4gw-fb-dot.is-muted { background: var(--muted-fg); }
-.v4gw-fb-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
-.v4gw-fb-triggers { display: flex; gap: 6px; flex-wrap: wrap; }
-.v4gw-fb-events { border-top: 1px dashed var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-.v4gw-fb-event { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted-fg); }
-.v4gw-fb-event .v4gw-fb-event-time { font-family: var(--mono, monospace); flex: none; }
-.v4gw-fb-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.v4gw-fb-stat { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--card-2); }
-.v4gw-fb-stat b { display: block; font-size: 17px; line-height: 1.2; }
-.v4gw-fb-stat span { font-size: 11px; color: var(--muted-fg); }
-.v4gw-fb-bars { display: flex; align-items: flex-end; gap: 4px; height: 44px; padding-top: 4px; }
-.v4gw-fb-bar { flex: 1; min-width: 6px; border-radius: 3px 3px 0 0; background: var(--primary); opacity: 0.75; position: relative; }
-.v4gw-fb-bar.is-zero { background: var(--border-strong); opacity: 0.5; height: 3px !important; }
-.v4gw-fb-bar:hover { opacity: 1; }
-.v4gw-fb-editor { border: 1px solid var(--border-strong); border-radius: 10px; padding: 12px 14px; background: var(--card-2); display: flex; flex-direction: column; gap: 10px; }
-.v4gw-fb-targets { display: flex; flex-direction: column; gap: 6px; }
-.v4gw-fb-target-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.v4gw-fb-target-row .v4gw-fb-order { font-family: var(--mono, monospace); font-size: 11px; color: var(--muted-fg); width: 18px; flex: none; text-align: center; }
-.v4gw-fb-target-row select { flex: 1; min-width: 160px; }
-.v4gw-fb-checks { display: flex; gap: 10px; flex-wrap: wrap; }
-.v4gw-fb-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--foreground); cursor: pointer; }
-.v4gw-fb-preview { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--card); display: flex; flex-direction: column; gap: 5px; }
-.v4gw-fb-step { display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
-.v4gw-fb-step .v4gw-fb-step-act { font-family: var(--mono, monospace); font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-strong); flex: none; }
-.v4gw-fb-step-act.is-try { color: var(--success); border-color: var(--success); }
-.v4gw-fb-step-act.is-skip { color: var(--warning); border-color: var(--warning); }
+#v4-app .v4gw-fb-node.is-from { border-color: var(--primary); color: var(--primary); }
+#v4-app .v4gw-fb-arrow { color: var(--muted-fg); font-size: 12px; }
+#v4-app .v4gw-fb-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none; }
+#v4-app .v4gw-fb-dot.is-gated { background: var(--warning); }
+#v4-app .v4gw-fb-dot.is-bad { background: var(--destructive); }
+#v4-app .v4gw-fb-dot.is-muted { background: var(--muted-fg); }
+#v4-app .v4gw-fb-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+#v4-app .v4gw-fb-triggers { display: flex; gap: 6px; flex-wrap: wrap; }
+#v4-app .v4gw-fb-events { border-top: 1px dashed var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+#v4-app .v4gw-fb-event { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted-fg); }
+#v4-app .v4gw-fb-event .v4gw-fb-event-time { font-family: var(--mono, monospace); flex: none; }
+#v4-app .v4gw-fb-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+#v4-app .v4gw-fb-stat { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--card-2); }
+#v4-app .v4gw-fb-stat b { display: block; font-size: 17px; line-height: 1.2; }
+#v4-app .v4gw-fb-stat span { font-size: 11px; color: var(--muted-fg); }
+#v4-app .v4gw-fb-bars { display: flex; align-items: flex-end; gap: 4px; height: 44px; padding-top: 4px; }
+#v4-app .v4gw-fb-bar { flex: 1; min-width: 6px; border-radius: 3px 3px 0 0; background: var(--primary); opacity: 0.75; position: relative; }
+#v4-app .v4gw-fb-bar.is-zero { background: var(--border-strong); opacity: 0.5; height: 3px !important; }
+#v4-app .v4gw-fb-bar:hover { opacity: 1; }
+#v4-app .v4gw-fb-editor { border: 1px solid var(--border-strong); border-radius: 10px; padding: 12px 14px; background: var(--card-2); display: flex; flex-direction: column; gap: 10px; }
+#v4-app .v4gw-fb-targets { display: flex; flex-direction: column; gap: 6px; }
+#v4-app .v4gw-fb-target-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#v4-app .v4gw-fb-target-row .v4gw-fb-order { font-family: var(--mono, monospace); font-size: 11px; color: var(--muted-fg); width: 18px; flex: none; text-align: center; }
+#v4-app .v4gw-fb-target-row select { flex: 1; min-width: 160px; }
+#v4-app .v4gw-fb-checks { display: flex; gap: 10px; flex-wrap: wrap; }
+#v4-app .v4gw-fb-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--foreground); cursor: pointer; }
+#v4-app .v4gw-fb-preview { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--card); display: flex; flex-direction: column; gap: 5px; }
+#v4-app .v4gw-fb-step { display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
+#v4-app .v4gw-fb-step .v4gw-fb-step-act { font-family: var(--mono, monospace); font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-strong); flex: none; }
+#v4-app .v4gw-fb-step-act.is-try { color: var(--success); border-color: var(--success); }
+#v4-app .v4gw-fb-step-act.is-skip { color: var(--warning); border-color: var(--warning); }
 
 /* ---------- 限流探测矩阵 ---------- */
-.v4gw-probe-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.v4gw-probe-pick { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.v4gw-probe-pick-label { font-size: 12px; color: var(--muted-fg); flex: none; }
-.v4gw-probe-matrix-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
-.v4gw-probe-matrix { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 12px; }
-.v4gw-probe-matrix th, .v4gw-probe-matrix td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 6px 8px; text-align: left; white-space: nowrap; }
-.v4gw-probe-matrix th:last-child, .v4gw-probe-matrix td:last-child { border-right: none; }
-.v4gw-probe-matrix thead th { position: sticky; top: 0; background: var(--card-2); font-weight: 600; z-index: 1; }
-.v4gw-probe-matrix tbody tr:last-child td { border-bottom: none; }
-.v4gw-probe-cell { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid transparent; cursor: default; }
-.v4gw-probe-cell.is-ok { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); border-color: color-mix(in srgb, var(--success) 35%, transparent); }
-.v4gw-probe-cell.is-warn { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); border-color: color-mix(in srgb, var(--warning) 35%, transparent); }
-.v4gw-probe-cell.is-bad { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 14%, transparent); border-color: color-mix(in srgb, var(--destructive) 35%, transparent); }
-.v4gw-probe-cell.is-muted { color: var(--muted-fg); background: var(--card-2); border-color: var(--border); }
-.v4gw-probe-cell .v4gw-probe-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
-.v4gw-probe-job { display: flex; flex-direction: column; gap: 8px; }
-.v4gw-probe-progress { height: 6px; border-radius: 999px; background: var(--muted); overflow: hidden; }
-.v4gw-probe-progress > i { display: block; height: 100%; background: var(--primary); border-radius: 999px; transition: width .25s ease; }
-.v4gw-probe-ledger { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
-.v4gw-probe-ledger-item { display: flex; gap: 8px; align-items: baseline; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-2); }
-.v4gw-probe-ledger-item .v4gw-probe-ledger-time { font-family: var(--mono, monospace); color: var(--muted-fg); flex: none; font-size: 11px; }
+#v4-app .v4gw-probe-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#v4-app .v4gw-probe-pick { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+#v4-app .v4gw-probe-pick-label { font-size: 12px; color: var(--muted-fg); flex: none; }
+#v4-app .v4gw-probe-matrix-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+#v4-app .v4gw-probe-matrix { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 12px; }
+#v4-app .v4gw-probe-matrix th, #v4-app .v4gw-probe-matrix td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 6px 8px; text-align: left; white-space: nowrap; }
+#v4-app .v4gw-probe-matrix th:last-child, #v4-app .v4gw-probe-matrix td:last-child { border-right: none; }
+#v4-app .v4gw-probe-matrix thead th { position: sticky; top: 0; background: var(--card-2); font-weight: 600; z-index: 1; }
+#v4-app .v4gw-probe-matrix tbody tr:last-child td { border-bottom: none; }
+#v4-app .v4gw-probe-cell { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid transparent; cursor: default; }
+#v4-app .v4gw-probe-cell.is-ok { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); border-color: color-mix(in srgb, var(--success) 35%, transparent); }
+#v4-app .v4gw-probe-cell.is-warn { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); border-color: color-mix(in srgb, var(--warning) 35%, transparent); }
+#v4-app .v4gw-probe-cell.is-bad { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 14%, transparent); border-color: color-mix(in srgb, var(--destructive) 35%, transparent); }
+#v4-app .v4gw-probe-cell.is-muted { color: var(--muted-fg); background: var(--card-2); border-color: var(--border); }
+#v4-app .v4gw-probe-cell .v4gw-probe-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+#v4-app .v4gw-probe-job { display: flex; flex-direction: column; gap: 8px; }
+#v4-app .v4gw-probe-progress { height: 6px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+#v4-app .v4gw-probe-progress > i { display: block; height: 100%; background: var(--primary); border-radius: 999px; transition: width .25s ease; }
+#v4-app .v4gw-probe-ledger { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+#v4-app .v4gw-probe-ledger-item { display: flex; gap: 8px; align-items: baseline; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-2); }
+#v4-app .v4gw-probe-ledger-item .v4gw-probe-ledger-time { font-family: var(--mono, monospace); color: var(--muted-fg); flex: none; font-size: 11px; }
 
 /* ---------- 接入向导 ---------- */
-.v4gw-guide-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-.v4gw-guide-pre {
+#v4-app .v4gw-guide-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+#v4-app .v4gw-guide-pre {
   margin: 0; padding: 12px 14px; border-radius: 10px;
   background: var(--card-2); border: 1px solid var(--border);
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all;
   max-height: 260px; overflow: auto; color: var(--foreground);
 }
-.v4gw-guide-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
-.v4gw-guide-field label { display: block; font-size: 11px; color: var(--muted-fg); margin-bottom: 4px; }
-.v4gw-guide-field select, .v4gw-guide-field input { width: 100%; }
+#v4-app .v4gw-guide-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+#v4-app .v4gw-guide-field label { display: block; font-size: 11px; color: var(--muted-fg); margin-bottom: 4px; }
+#v4-app .v4gw-guide-field select, #v4-app .v4gw-guide-field input { width: 100%; }
 
 /* ---------- 风控卡 ---------- */
-.v4gw-risk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
-.v4gw-risk-field label { display: block; font-size: 11px; color: var(--muted-fg); margin-bottom: 4px; }
-.v4gw-risk-field input { width: 100%; }
-.v4gw-risk-summary { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+#v4-app .v4gw-risk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+#v4-app .v4gw-risk-field label { display: block; font-size: 11px; color: var(--muted-fg); margin-bottom: 4px; }
+#v4-app .v4gw-risk-field input { width: 100%; }
+#v4-app .v4gw-risk-summary { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 /* 卡内指标砖（对齐原型 .v6-rule-tile：标签在上、加粗数值在下） */
-.v4gw-risk-tile { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--card-2); display: flex; flex-direction: column; gap: 4px; }
-.v4gw-risk-tile span { font-size: 11px; color: var(--muted-fg); }
-.v4gw-risk-tile b { font-size: 15px; font-weight: 700; line-height: 1.25; }
-.v4gw-risk-enable { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 13px; cursor: pointer; }
-.v4gw-risk-enable input { width: auto; flex: none; }
+#v4-app .v4gw-risk-tile { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--card-2); display: flex; flex-direction: column; gap: 4px; }
+#v4-app .v4gw-risk-tile span { font-size: 11px; color: var(--muted-fg); }
+#v4-app .v4gw-risk-tile b { font-size: 15px; font-weight: 700; line-height: 1.25; }
+#v4-app .v4gw-risk-enable { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 13px; cursor: pointer; }
+#v4-app .v4gw-risk-enable input { width: auto; flex: none; }
 
 /* ---------- 日志行 logo ---------- */
-.v4gw-log-logo { display: inline-flex; align-items: center; justify-content: center; margin-right: 7px; vertical-align: middle; flex: none; }
-.v4gw-log-source { display: inline-flex; align-items: center; }
+#v4-app .v4gw-log-logo { display: inline-flex; align-items: center; justify-content: center; margin-right: 7px; vertical-align: middle; flex: none; }
+#v4-app .v4gw-log-source { display: inline-flex; align-items: center; }
+
+/* ---------- 账号池（跨平台统一入口）：跨池固定列模板 / 空异常态 / 响应式 ----------
+   背景：各池表原为 table-layout:auto 且无 colgroup，列宽按内容自适应，导致
+   状态 / 积分 / 操作表头与行单元格跨池错位、操作按钮换行被裁切。
+   方案：所有池共用同一套 colgroup + 固定列宽（table-layout:fixed），列边界跨池一致；
+   窄容器由 .tbl-wrap 横向滚动兜底，@media 再收紧列宽并允许操作组在固定列内换行。
+   注意：只在本文件新增 v4gw- 前缀规则，不改全局 v4.css 的 .tbl / .chip。 */
+
+/* 外层滚动容器：沿用全局 .tbl-wrap 的 overflow-x:auto，这里仅补账号池专用钩子 */
+#v4-app .v4gw-pool-wrap { overflow-x: auto; }
+
+/* 固定布局表：min-width 保证列不被压碎；容器更窄时由 .v4gw-pool-wrap 横向滚动 */
+#v4-app .v4gw-pool-table {
+  width: 100%;
+  min-width: 620px;
+  table-layout: fixed;
+}
+
+/* 列宽模板（与 GatewayPoolSection.tsx 内 <colgroup> 逐字对应；col 类名跨池一致）：
+   账号列弹性吃剩余宽度；状态 / 积分 / 操作固定宽，操作列容下 3 个 .btn.sm 单行。 */
+#v4-app .v4gw-pool-table .v4gw-col-account { width: auto; }
+#v4-app .v4gw-pool-table .v4gw-col-status { width: 124px; }
+#v4-app .v4gw-pool-table .v4gw-col-credits { width: 96px; }
+#v4-app .v4gw-pool-table .v4gw-col-actions { width: 176px; }
+
+#v4-app .v4gw-pool-table th, #v4-app .v4gw-pool-table td { vertical-align: middle; }
+
+/* 账号列：长 uid / 邮箱在固定列内可断行，不撑破列宽 */
+#v4-app .v4gw-pool-table td.v4gw-col-account { overflow-wrap: anywhere; }
+
+/* 状态列：chip 与 excludedNote 纵向堆叠、左对齐，跨池水平起点一致 */
+#v4-app .v4gw-pool-status-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+#v4-app .v4gw-pool-status-cell .chip { flex: none; }
+#v4-app .v4gw-pool-status-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted-fg);
+  opacity: 0.72;
+  overflow-wrap: anywhere;
+}
+
+/* 积分 / 额度列：右对齐 + 等宽数字，表头与数值对齐一致 */
+#v4-app .v4gw-pool-credits {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 操作列：按钮组单行不换行、按钮不收缩不裁切，整体右对齐统一 */
+#v4-app .v4gw-pool-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  justify-content: flex-end;
+  align-items: center;
+}
+#v4-app .v4gw-pool-actions .btn {
+  flex: none;
+  white-space: nowrap;
+}
+/* 只读 / 无操作时的说明文案：与按钮组同一右对齐基线 */
+#v4-app .v4gw-pool-action-note {
+  display: inline-block;
+  max-width: 100%;
+  text-align: right;
+  color: var(--muted-fg);
+  opacity: 0.55;
+  overflow-wrap: anywhere;
+}
+
+/* 池内无账号：整行占位（colSpan=4），colgroup 与列边界保持不变 */
+#v4-app .v4gw-pool-empty-cell {
+  text-align: center !important;
+  color: var(--muted-fg);
+  padding: 14px 8px !important;
+}
+
+/* 空态 / 异常态（无池 / 数据未加载或失败）：复用全局 .empty 居中版式，补重试按钮间距 */
+#v4-app .v4gw-pool-state .btn { margin-top: 12px; }
+
+/* 响应式：窄视口收紧固定列宽与表最小宽度；操作组允许在固定操作列内换行兜底，
+   列边界仍由 table-layout:fixed 保证，不出现跨池错位。 */
+@media (max-width: 760px) {
+  #v4-app .v4gw-pool-table { min-width: 560px; }
+  #v4-app .v4gw-pool-table .v4gw-col-status { width: 108px; }
+  #v4-app .v4gw-pool-table .v4gw-col-credits { width: 84px; }
+  #v4-app .v4gw-pool-table .v4gw-col-actions { width: 168px; }
+  #v4-app .v4gw-pool-actions { flex-wrap: wrap; }
+}
+@media (max-width: 560px) {
+  #v4-app .v4gw-pool-table { min-width: 520px; }
+  #v4-app .v4gw-pool-table .v4gw-col-status { width: 96px; }
+  #v4-app .v4gw-pool-table .v4gw-col-actions { width: 158px; }
+  #v4-app .v4gw-pool-actions { gap: 5px; }
+}
+
+/* ---------- v19 G1 池内筛选条（搜索 / 状态 / 计数 / 清除） ---------- */
+#v4-app .v4gw-pool-filter-bar {
+  margin-bottom: 10px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#v4-app .v4gw-pool-filter-input {
+  height: 30px;
+  font-size: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  color: var(--foreground);
+  padding: 0 10px;
+  min-width: 200px;
+  max-width: 260px;
+}
+#v4-app .v4gw-pool-filter-status {
+  height: 30px;
+  font-size: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  color: var(--foreground);
+  padding: 0 8px;
+}
+#v4-app .v4gw-pool-filter-count {
+  color: var(--muted-fg);
+  white-space: nowrap;
+}
+
+/* ---------- v19 G2 横向滚动提示 + 账号首列 sticky ----------
+   提示默认隐藏，仅窄视口（与上方 760px 响应式断点一致）显示；宽屏正常态不出现。 */
+#v4-app .v4gw-pool-scroll-hint {
+  display: none;
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--muted-fg);
+  text-align: center;
+  user-select: none;
+}
+@media (max-width: 760px) {
+  #v4-app .v4gw-pool-scroll-hint { display: block; }
+}
+
+/* 账号首列横向吸附：table-layout:fixed + colgroup 下不改变列宽与对齐；
+   用 inset box-shadow 画右侧分隔线，规避 border-collapse:collapse 下 sticky 单元格边框丢失。
+   背景必须不透明，否则横向滚动时后续列内容会透过吸附列。 */
+#v4-app .v4gw-pool-table th.v4gw-col-account, #v4-app .v4gw-pool-table td.v4gw-col-account {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--card);
+  box-shadow: inset -1px 0 0 var(--border);
+}
+#v4-app .v4gw-pool-table thead th.v4gw-col-account { z-index: 3; }
+#v4-app .v4gw-pool-table tbody tr:hover td.v4gw-col-account, #v4-app .v4gw-pool-table tbody tr:focus-within td.v4gw-col-account {
+  background: color-mix(in oklch, var(--foreground) 2.5%, var(--card));
+}
+
+/* ---------- v20 W2 账号池三态：loading 骨架 / error 错误卡 / 只读提示 ---------- */
+/* 骨架容器给稳定最小高度，骨架出现/消失不引起卡片高度跳动（CLS）；.v20-skeleton 脉冲由共享 CSS 提供。 */
+#v4-app .v4gw-pool-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 14px;
+  min-height: 224px;
+}
+#v4-app .v4gw-pool-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#v4-app .v4gw-pool-skeleton-row .v20-skeleton { flex: none; }
+
+/* 错误卡重试按钮与空态按钮同一间距口径 */
+#v4-app .v4gw-pool-error-state .btn { margin-top: 12px; }
+
+/* 只读 / 无权限提示条 */
+#v4-app .v4gw-pool-readonly-notice { margin: 10px 0 12px; }
+
+/* v20 B11：有旧数据时刷新失败的紧凑错误条（复用 .notice.warn 的边框/底色 token，不引新配色）；
+   文案弹性换行，重试按钮固定不收缩，窄屏自动换行。 */
+#v4-app .v4gw-pool-error-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 10px 0 12px;
+}
+#v4-app .v4gw-pool-error-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#v4-app .v4gw-pool-error-banner .btn { flex: none; }
+
+/* 行 hover 与键盘 :focus-within 等价高亮：操作按钮自身另有全局 :focus-visible ring，
+   这里保证键盘 Tab 到行内按钮时整行背景与鼠标悬停一致。 */
+#v4-app .v4gw-pool-table tbody tr:hover td, #v4-app .v4gw-pool-table tbody tr:focus-within td {
+  background: color-mix(in oklch, var(--foreground) 2.5%, var(--card));
+}
+
+/* ---------- v4 UI/UX 打磨：子视图进入动效 / 控件按压反馈 / 统一加载态 ----------
+   动效只用 transform / opacity；时长语义化（enter 180ms ease-out）；全局
+   prefers-reduced-motion 规则（v4-extra.css）已统一关闭过渡与动画，这里不重复处理。 */
+
+/* 子视图切换：整棵子树重挂载后淡入 + 轻微上移（hierarchy-motion：从下方进入）。 */
+@keyframes v4gw-sub-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+#v4-app .v4gw-sub-body {
+  animation: v4gw-sub-in var(--dur-2, 180ms) var(--ease, cubic-bezier(.2,.7,.2,1)) both;
+}
+
+/* 模型目录 Agent logo 选择按钮：插件 chips 已有 hover / focus 反馈，这里补按压反馈，
+   并把 transform 纳入过渡（plugins.css 不挂 transform 过渡，本域内补全）。 */
+#v4-app .v7-gw-models-head .agp-chip-logo {
+  transition: background .12s, border-color .12s, box-shadow .12s, transform .12s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+#v4-app .v7-gw-models-head .agp-chip-logo:active {
+  transform: scale(.95);
+}
+
+/* 密钥复制 / 池表操作按钮：按压时轻微下沉，与全局 .btn 过渡节奏一致；
+   hover 提亮与 focus-visible ring 沿用全局规则，不重复声明。 */
+#v4-app .v4gw-pool-action-btn, 
+#v4-app [data-act^="key-copy|"] {
+  transition: border-color .12s, background .12s, transform .12s var(--ease, cubic-bezier(.2,.7,.2,1));
+}
+#v4-app .v4gw-pool-action-btn:active, 
+#v4-app [data-act^="key-copy|"]:active {
+  transform: scale(.96);
+}
+
+/* 统一加载态：模型表读取中的占位文案，与 .empty / .notice 错误态同一色系与节奏；
+   不再用无层级的裸 .tiny。 */
+#v4-app .v4gw-state-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 2px;
+  font-size: 12px;
+  color: var(--muted-fg);
+}
+#v4-app .v4gw-state-loading::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  border-top-color: var(--primary);
+  animation: v4gw-state-spin .8s linear infinite;
+}
+@keyframes v4gw-state-spin {
+  to { transform: rotate(360deg); }
+}

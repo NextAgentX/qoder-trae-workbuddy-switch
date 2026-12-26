@@ -59,6 +59,7 @@ export interface GatewayLogScopeInput {
   scope?: unknown;
   namespace?: unknown;
   keyScope?: unknown;
+  sourceKind?: unknown;
   region?: unknown;
   variant?: unknown;
 }
@@ -108,6 +109,13 @@ function deriveRegionSuffix(log: GatewayLogScopeInput): "cn" | "global" | null {
  */
 export function deriveLogScope(log: GatewayLogScopeInput): string {
   const explicit = asTrimmedString(log.scope) || asTrimmedString(log.namespace);
+  const sourceKind = asTrimmedString(log.sourceKind).toLowerCase();
+  if (explicit && !isKnownPlatformScope(explicit)) {
+    // §5.5 统一逐请求日志：external 的 namespace 是平台短名（doubao/loomy/raccoon，无区域后缀），
+    // 补回已知的 `-cn` 完整 scope；upstream / provider 的 namespace 是接入源 / 供应商 id，原样作为行来源。
+    if (sourceKind === "external" && isKnownPlatformScope(`${explicit}-cn`)) return `${explicit}-cn`;
+    if (sourceKind === "upstream" || sourceKind === "provider") return explicit;
+  }
   if (explicit && isKnownPlatformScope(explicit)) return explicit;
 
   const keyScope = asTrimmedString(log.keyScope).toLowerCase();

@@ -1,5 +1,6 @@
 // RealTrustPage 的隐私遮罩策略与出站允许策略面板（v4-policies.json 持久化）。
-// 诚实边界：遮罩 / 出站条目是本机控制面策略记录 + 前端预览，**不是网关数据面执行**；
+// 隐私遮罩策略由网关 `mw-privacy-mask` 中间件热加载执行（请求脱敏 + 响应/SSE 回填）；
+// 下方预览是浏览器内按相同规则语义的本地演示。
 // 实时代理 / 网关状态在同页「出站监视」分区的 proxy_status 卡片展示。
 import { useMemo, useState } from "react";
 
@@ -33,9 +34,10 @@ export function MaskPanel({ api }: { api: V4PoliciesApi }) {
   const [preview, setPreview] = useState("sk-1234567890abcdef 这是一段包含密钥的示例文本。");
 
   // useMemo 必须在早退之前（hooks 顺序门禁）；policies 未加载时用保守默认值。
-  const maskOn = policies?.privacy.maskOn ?? false;
+  const maskOn = policies?.privacy.maskOn ?? true;
   const maskCustom = policies?.privacy.maskCustom ?? [];
   const maskMode = policies?.privacy.maskMode ?? "mask";
+  const maskModel = policies?.privacy.maskModel ?? false;
   const previewOutput = useMemo(() => {
     if (!maskOn) return "（遮罩总开关关闭，预览不生效）";
     let text = preview;
@@ -92,8 +94,8 @@ export function MaskPanel({ api }: { api: V4PoliciesApi }) {
       </div>
       <PolicyState loading={api.loading} error={api.error} />
       <PolicyNote>
-        遮罩策略保存在本机控制面，<b>当前不会被网关数据面执行</b>；下方预览仅在浏览器内按自定义规则做字符串替换。
-        真实请求体脱敏待网关中间件接入；网关请求体日志开关见同页「隐私遮罩」分区的网关配置卡。
+        遮罩策略保存在本机控制面，<b>保存后立即由网关 `mw-privacy-mask` 中间件热加载执行</b>：请求发往上游前自动脱敏为占位符，响应与流式事件回填原值；下方预览仅在浏览器内按自定义规则做字符串替换。
+        网关请求体日志开关见同页「隐私遮罩」分区的网关配置卡。
       </PolicyNote>
 
       <div className="kv" style={{ marginTop: 8 }}>
@@ -111,6 +113,14 @@ export function MaskPanel({ api }: { api: V4PoliciesApi }) {
               {MASK_MODE_LABEL[m]}
             </button>
           ))}
+        </span>
+      </div>
+
+      <div className="kv" style={{ marginTop: 8 }}>
+        <span className="k">本地小模型 PII 检测</span>
+        <span className="v">
+          <PolicySwitch on={maskModel} label="启用本地小模型" disabled={saving || !maskOn} onChange={() => void patch({ maskModel: !maskModel })} />
+          <span className="tiny" style={{ marginLeft: 8 }}>AstrLink Guard（37 MB，开启后按固定 sha256 自动下载；关闭时仅规则脱敏）</span>
         </span>
       </div>
 
@@ -138,7 +148,7 @@ export function MaskPanel({ api }: { api: V4PoliciesApi }) {
 
       {maskCustom.length ? (
         <div className="tbl-wrap" style={{ marginTop: 10 }}>
-          <table className="tbl">
+          <table className="tbl" style={{ minWidth: 560 }}>
             <thead><tr><th>名称</th><th>匹配文本</th><th>方式</th><th>操作</th></tr></thead>
             <tbody>
               {maskCustom.map((r, i) => (
@@ -153,7 +163,7 @@ export function MaskPanel({ api }: { api: V4PoliciesApi }) {
           </table>
         </div>
       ) : (
-        <PolicyEmpty>还没有自定义遮罩规则。内置敏感字段遮罩待网关中间件接入；当前可先记录本机规则。</PolicyEmpty>
+        <PolicyEmpty>还没有自定义遮罩规则。内置敏感字段遮罩已由网关中间件执行；这里可继续追加自定义字面量规则。</PolicyEmpty>
       )}
 
       <div style={{ marginTop: 12 }}>
@@ -228,7 +238,7 @@ export function EgressPanel({ api }: { api: V4PoliciesApi }) {
 
       {egress.length ? (
         <div className="tbl-wrap" style={{ marginTop: 10 }}>
-          <table className="tbl">
+          <table className="tbl" style={{ minWidth: 840 }}>
             <thead><tr><th>域名</th><th>用途</th><th>触发</th><th>状态</th><th>可疑</th><th>允许</th><th>操作</th></tr></thead>
             <tbody>
               {egress.map((e) => (

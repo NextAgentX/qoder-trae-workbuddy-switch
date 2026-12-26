@@ -488,7 +488,7 @@ export function ConfigLibrarySection() {
         {mcp.data ? (
           mcp.data.servers.length ? (
             <div className="tbl-wrap">
-              <table className="tbl">
+              <table className="tbl" style={{ minWidth: 620 }}>
                 <thead><tr><th>名称</th><th>传输</th><th>命令 / 地址</th><th>状态</th></tr></thead>
                 <tbody>
                   {mcp.data.servers.map((s) => (
@@ -516,7 +516,7 @@ export function ConfigLibrarySection() {
         {mcp.data ? (
           mcp.data.targets.length ? (
             <div className="tbl-wrap">
-              <table className="tbl">
+              <table className="tbl" style={{ minWidth: 660 }}>
                 <thead><tr><th>目标</th><th>状态</th><th>配置文件</th><th>托管服务</th><th /></tr></thead>
                 <tbody>
                   {mcp.data.targets.map((t) => (
@@ -560,7 +560,7 @@ export function ConfigLibrarySection() {
         {skills.data ? (
           skills.data.skills.length ? (
             <div className="tbl-wrap">
-              <table className="tbl">
+              <table className="tbl" style={{ minWidth: 640 }}>
                 <thead><tr><th>技能</th><th>目录</th><th>版本</th><th>状态</th><th>来源</th></tr></thead>
                 <tbody>
                   {skills.data.skills.map((s: SkillEntry) => (

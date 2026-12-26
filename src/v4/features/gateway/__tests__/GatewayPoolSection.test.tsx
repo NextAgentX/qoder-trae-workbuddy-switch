@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
@@ -87,11 +89,14 @@ function renderSection(readonly = false) {
 }
 
 describe("GatewayPoolSection · 统一分组与列", () => {
-  it("按平台分组渲染，统一列：账号 / 状态 / 积分 / 操作", () => {
+  it("按 Agent 分组渲染（logo + target），统一列：账号 / 状态 / 积分 / 操作", () => {
     renderSection();
-    expect(document.body.textContent ?? "").toContain("WorkBuddy");
-    expect(document.body.textContent ?? "").toContain("Trae");
-    expect(document.body.textContent ?? "").toContain("Qoder");
+    for (const id of ["workbuddy", "trae", "qoder", "doubao"]) {
+      expect(document.querySelector(`[data-logo="${id}"]`)).toBeTruthy();
+    }
+    expect(document.body.textContent ?? "").toContain("wb-cn");
+    expect(document.body.textContent ?? "").toContain("trae-cn");
+    expect(document.body.textContent ?? "").toContain("qoder-cn");
     const headers = [...document.querySelectorAll("thead th")].map((th) => th.textContent?.trim());
     // 每个池一张表，列头逐表一致。
     for (let i = 0; i < 4; i += 1) {
@@ -103,6 +108,48 @@ describe("GatewayPoolSection · 统一分组与列", () => {
     renderSection();
     const dbRow = document.querySelector('[data-pool="db-ok"]');
     expect(dbRow?.querySelectorAll("button")).toHaveLength(0);
+  });
+
+  it("每个池表使用固定布局与逐字一致的 colgroup（4 列 + 固定列类）", () => {
+    renderSection();
+    const tables = [...document.querySelectorAll("table.v4gw-pool-table")];
+    expect(tables).toHaveLength(4);
+    const expectedCols = [
+      "v4gw-col-account",
+      "v4gw-col-status",
+      "v4gw-col-credits",
+      "v4gw-col-actions",
+    ];
+    for (const table of tables) {
+      const colgroup = table.querySelector("colgroup");
+      expect(colgroup).toBeTruthy();
+      const colClasses = [...colgroup!.querySelectorAll("col")].map((col) => col.className);
+      expect(colClasses).toEqual(expectedCols);
+      // 表头 4 列，列类与 colgroup 一一对应（跨池列边界一致）。
+      const headClasses = [...table.querySelectorAll("thead th")].map((th) => th.className);
+      expect(headClasses).toHaveLength(4);
+      for (const col of expectedCols) {
+        expect(headClasses.some((cls) => cls.split(/\s+/).includes(col))).toBe(true);
+      }
+    }
+  });
+
+  it("状态 chip / 积分数值 / 操作按钮分别落在正确的 td，操作组为 nowrap 结构", () => {
+    renderSection();
+    const row = document.querySelector('[data-pool="wb-ok"]') as HTMLTableRowElement;
+    const cells = row.querySelectorAll("td");
+    expect(cells).toHaveLength(4);
+    expect(cells[0].classList.contains("v4gw-col-account")).toBe(true);
+    expect(cells[1].classList.contains("v4gw-col-status")).toBe(true);
+    expect(cells[1].querySelector(".chip")?.textContent).toContain("可用");
+    expect(cells[2].classList.contains("v4gw-col-credits")).toBe(true);
+    expect(cells[2].textContent).toContain("10");
+    expect(cells[3].classList.contains("v4gw-col-actions")).toBe(true);
+    const actionButtons = cells[3].querySelectorAll("button[data-act^='pool-']");
+    expect(actionButtons).toHaveLength(3);
+    const group = cells[3].querySelector(".v4gw-pool-actions");
+    expect(group).toBeTruthy();
+    expect(group?.querySelectorAll("button")).toHaveLength(3);
   });
 });
 
@@ -209,5 +256,65 @@ describe("GatewayPoolSection · 逐账号操作与持久化分派", () => {
   it("只读模式隐藏全部操作按钮", () => {
     renderSection(true);
     expect(document.querySelectorAll("button[data-act^='pool-']")).toHaveLength(0);
+  });
+});
+
+describe("GatewayPoolSection · 空态 / 异常态 / 响应式结构", () => {
+  it("unifiedPool=null（未加载或加载失败）渲染统一异常态、不渲染池表，重试触发 onChanged", () => {
+    const onChanged = vi.fn(async () => undefined);
+    render(<GatewayPoolSection unifiedPool={null} onChanged={onChanged} />);
+    expect(document.querySelector("[data-role='v4gw-pool-unavailable']")).toBeTruthy();
+    expect(document.querySelectorAll("table.v4gw-pool-table")).toHaveLength(0);
+    expect(document.querySelector("[data-role='v4gw-pool-count-chip']")?.textContent).toContain("未加载");
+    const retry = document.querySelector("[data-role='v4gw-pool-retry']") as HTMLButtonElement;
+    expect(retry).toBeTruthy();
+    fireEvent.click(retry);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("unifiedPool 已加载但 pools 为空 → 保留「没有启用的账号池」空态", () => {
+    render(<GatewayPoolSection unifiedPool={{ pools: [] }} onChanged={vi.fn()} />);
+    expect(document.querySelector("[data-role='v4gw-pool-empty']")).toBeTruthy();
+    expect(document.querySelectorAll("table.v4gw-pool-table")).toHaveLength(0);
+  });
+
+  it("池存在但 rows 为空 → 表内 colSpan=4 占位行，colgroup 仍为 4 列", () => {
+    render(
+      <GatewayPoolSection
+        unifiedPool={{
+          pools: [
+            { target: "wb-cn", namespaces: ["wb-cn"], total: 0, available: 0, cooling: 0, disabled: 0, accounts: [] },
+          ],
+        }}
+        onChanged={vi.fn()}
+      />,
+    );
+    const table = document.querySelector("table.v4gw-pool-table");
+    expect(table).toBeTruthy();
+    expect(table?.querySelectorAll("colgroup col")).toHaveLength(4);
+    const emptyRow = document.querySelector("[data-role='v4gw-pool-empty-row']");
+    expect(emptyRow).toBeTruthy();
+    expect(emptyRow?.querySelector("td[colspan='4']")).toBeTruthy();
+  });
+
+  it("只读模式下操作列渲染说明文案而非按钮", () => {
+    renderSection(true);
+    const cell = document.querySelector('[data-pool="wb-ok"] td.v4gw-col-actions');
+    expect(cell?.querySelectorAll("button")).toHaveLength(0);
+    expect(cell?.textContent).toContain("—");
+  });
+
+  it("gateway.css 含跨池固定列模板、nowrap、最小宽度与 @media 响应式规则", () => {
+    const cssPath = path.resolve(process.cwd(), "src/v4/features/gateway/gateway.css");
+    const css = readFileSync(cssPath, "utf8");
+    expect(css).toContain("table-layout: fixed");
+    expect(css).toContain("min-width: 620px");
+    expect(css).toContain(".v4gw-pool-actions");
+    expect(css).toContain("flex-wrap: nowrap");
+    expect(css).toContain("white-space: nowrap");
+    expect(css).toMatch(/@media[^{]*max-width:\s*760px/);
+    for (const col of ["v4gw-col-account", "v4gw-col-status", "v4gw-col-credits", "v4gw-col-actions"]) {
+      expect(css).toContain(col);
+    }
   });
 });

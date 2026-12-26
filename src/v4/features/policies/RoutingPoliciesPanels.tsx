@@ -118,7 +118,7 @@ export function RoutingRulesPanel({ api }: { api: V4PoliciesApi }) {
 
       {rules.length ? (
         <div className="tbl-wrap" style={{ marginTop: 10 }}>
-          <table className="tbl">
+          <table className="tbl" style={{ minWidth: 760 }}>
             <thead><tr><th>顺序</th><th>规则</th><th>命中条件</th><th>动作</th><th>启用</th><th>操作</th></tr></thead>
             <tbody>
               {[...rules].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map((r) => (
@@ -237,7 +237,7 @@ export function MiddlewarePanel({ api }: { api: V4PoliciesApi }) {
 
       {ordered.length ? (
         <div className="tbl-wrap" style={{ marginTop: 10 }}>
-          <table className="tbl">
+          <table className="tbl" style={{ minWidth: 840 }}>
             <thead><tr><th>顺序</th><th>中间件</th><th>hook</th><th>超时</th><th>标记</th><th>启用</th><th>排序 / 删除</th></tr></thead>
             <tbody>
               {ordered.map((m, i) => (
@@ -332,7 +332,7 @@ export function RouteGroupsPanel({ api }: { api: V4PoliciesApi }) {
 
       {groups.length ? (
         <div className="tbl-wrap" style={{ marginTop: 10 }}>
-          <table className="tbl">
+          <table className="tbl" style={{ minWidth: 640 }}>
             <thead><tr><th>路由组</th><th>策略</th><th>成员</th><th>启用</th><th>操作</th></tr></thead>
             <tbody>
               {groups.map((g) => (
@@ -422,7 +422,7 @@ export function WhatIfPanel({ api }: { api: V4PoliciesApi }) {
         <section className="card">
           <div className="card-head"><h3>回放结果</h3><span className="card-sub">首条命中即停止；未命中样本走默认选号</span></div>
           <div className="tbl-wrap">
-            <table className="tbl">
+            <table className="tbl" style={{ minWidth: 600 }}>
               <thead><tr><th>样本</th><th>命中规则</th><th>命中条件</th><th>未满足 / 不可解析</th></tr></thead>
               <tbody>
                 {report.results.map((r) => {

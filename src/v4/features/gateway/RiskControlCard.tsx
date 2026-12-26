@@ -35,7 +35,7 @@ interface RiskField {
 const RISK_FIELDS: RiskField[] = [
   { key: "requests_per_minute", id: "risk-rpm", label: "每账号每分钟请求上限", min: 0, max: 600, unit: "次 / 分钟", hint: "0 表示只约束并发，不限制速率。" },
   { key: "max_in_flight_per_account", id: "risk-conc-acct", label: "单账号并发上限", min: 1, max: 256, unit: "个", hint: "同一账号同时进行中的请求数。" },
-  { key: "max_in_flight_global", id: "risk-conc-global", label: "平台区域总并发上限", min: 1, max: 256, unit: "个", hint: "同一平台区域内所有账号合计的并发请求数。" },
+  { key: "max_in_flight_global", id: "risk-conc-global", label: "Agent 区域总并发上限", min: 1, max: 256, unit: "个", hint: "同一 Agent 区域内所有账号合计的并发请求数。" },
   { key: "min_account_gap_ms", id: "risk-gap", label: "账号级最小请求间隔", min: 0, max: 3600000, unit: "毫秒", hint: "连续命中同一账号时强制等待的时间。" },
   { key: "max_transient_attempts", id: "risk-retry", label: "Qoder 临时故障额外重试", min: 0, max: 10, unit: "次", hint: "只对 Qoder 402 / 400 的临时故障生效。" },
   { key: "fallback_cooldown_secs", id: "risk-cooldown", label: "限流默认冷却时间", min: 1, max: 2592000, unit: "秒", hint: "上游未给出恢复时间时使用；与项目 / 账号冷却取最严。" },
@@ -225,7 +225,7 @@ export function RiskControlCard() {
           </div>
           <div className="tiny" style={{ marginTop: 8 }}>
             {enabled ? "当前生效：" : "未启用（仅展示默认值）；启用后："}
-            每账号每分钟最多 {view.requests_per_minute} 次、单账号并发 ≤ {view.max_in_flight_per_account}、平台区域总并发 ≤ {view.max_in_flight_global}、同一账号两次请求至少间隔 {view.min_account_gap_ms} ms；上游未给出恢复时间时冷却 {view.fallback_cooldown_secs} 秒。
+            每账号每分钟最多 {view.requests_per_minute} 次、单账号并发 ≤ {view.max_in_flight_per_account}、Agent 区域总并发 ≤ {view.max_in_flight_global}、同一账号两次请求至少间隔 {view.min_account_gap_ms} ms；上游未给出恢复时间时冷却 {view.fallback_cooldown_secs} 秒。
           </div>
         </>
       ) : null}

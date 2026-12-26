@@ -96,6 +96,26 @@ describe("deriveLogScope（真实后端日志口径：keyScope 短名 + region/v
   });
 });
 
+describe("deriveLogScope · §5.5 观测字段 namespace + sourceKind", () => {
+  it("platform 来源沿用完整 scope 推导", () => {
+    expect(deriveLogScope({ namespace: "wb-cn", sourceKind: "platform", keyScope: "wb", region: "cn" })).toBe("wb-cn");
+  });
+
+  it("external 的短名 namespace 补成已知 -cn scope", () => {
+    expect(deriveLogScope({ namespace: "doubao", sourceKind: "external", keyScope: "unified" })).toBe("doubao-cn");
+  });
+
+  it("upstream / provider 原样用 namespace 作为行来源", () => {
+    expect(deriveLogScope({ namespace: "relay-a", sourceKind: "upstream", keyScope: "unified" })).toBe("relay-a");
+    expect(deriveLogScope({ namespace: "p-openai", sourceKind: "provider", keyScope: "unified" })).toBe("p-openai");
+  });
+
+  it("旧日志缺 namespace / sourceKind 时保持原行为", () => {
+    expect(deriveLogScope({ keyScope: "unified", region: "cn" })).toBe("unified");
+    expect(deriveLogScope({ keyScope: "wb", region: "cn" })).toBe("wb-cn");
+  });
+});
+
 describe("scopeMatchesPlatform / hasAnyPlatformScope（筛选与计数）", () => {
   it("完整 scope 精确命中平台列表", () => {
     expect(scopeMatchesPlatform("wb-cn", "workbuddy")).toBe(true);

@@ -14,6 +14,8 @@ import { Icon } from "../../ui";
 import { IntegrationGuideCard } from "./IntegrationGuideCard";
 import { PolicyGatewayDiffCard } from "./PolicyGatewayDiffCard";
 import { RiskControlCard } from "./RiskControlCard";
+import { GatewayRoutingPolicyCard } from "./GatewayRoutingPolicyCard";
+import { ExternalObserversCard } from "./ExternalObserversCard";
 import { quickEntryStyle, type GatewaySlice, type GatewayStoreSlice, type KeyView } from "./gateway-page-helpers";
 
 type UnifiedConfig = Awaited<ReturnType<typeof api.getUnifiedGatewayConfig>>;
@@ -145,7 +147,7 @@ export function GatewayOverviewSection({
               <button type="button" className="pv-entry" data-role="gw-quick-providers" data-act="nav|providers" onClick={() => navigate("/v4/providers")} style={quickEntryStyle}>
                 <span>我的供应商</span>
                 <b>{quick ? `${quick.provEnabled} / ${quick.provTotal} 已启用` : "读取中…"}</b>
-                <em>{platformNsCount != null ? `另有 ${platformNsCount} 个平台账号池命名空间（只读）` : "API Key / OAuth / 本机模型 · 平台账号池只读"}</em>
+                <em>{platformNsCount != null ? `另有 ${platformNsCount} 个 Agent 账号池命名空间（只读）` : "API Key / OAuth / 本机模型 · Agent 账号池只读"}</em>
               </button>
               <button type="button" className="pv-entry" data-role="gw-quick-agents" data-act="nav|agent-binding" onClick={() => navigate("/v4/agent-binding")} style={quickEntryStyle}>
                 <span>Agent 绑定</span>
@@ -197,6 +199,14 @@ export function GatewayOverviewSection({
       {/* 请求风控卡（原型 v6RiskCardHtml + v6RiskDrawerHtml；真实 get/save_risk_control_settings） */}
       <div style={{ marginTop: 12 }}>
         <RiskControlCard />
+      </div>
+      {/* P5：路由组 / 降级链 / 代理与限流配置编辑 */}
+      <div style={{ marginTop: 12 }}>
+        <GatewayRoutingPolicyCard unified={unified} busy={busy} guardWrite={guardWrite} setBusy={setBusy} loadUnified={loadUnified} />
+      </div>
+      {/* 外部 Observer（observers.json）增删改与保存 */}
+      <div style={{ marginTop: 12 }}>
+        <ExternalObserversCard busy={busy} guardWrite={guardWrite} setBusy={setBusy} />
       </div>
       {/* A7：策略 ↔ 网关数据面对账（纯函数 policy-diff；真实/demo 同一结果） */}
       <div style={{ marginTop: 12 }}>

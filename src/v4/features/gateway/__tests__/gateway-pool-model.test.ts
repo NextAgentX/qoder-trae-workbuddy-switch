@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   normalizePool,
+  normalizePools,
   normalizeRow,
   platformOfTarget,
   regionOfTarget,
@@ -125,5 +126,54 @@ describe("gateway-pool-model · 整池计数归一", () => {
     expect(pool.excluded).toBe(1);
     expect(pool.available).toBe(1);
     expect(pool.rows).toHaveLength(3);
+  });
+});
+
+describe("gateway-pool-model · null / 空 overview 保守归一", () => {
+  it("unifiedPool=null 与 {pools:[]} 都归一为空池数组（不伪造数据）", () => {
+    expect(normalizePools(null)).toEqual([]);
+    expect(normalizePools({ pools: [] })).toEqual([]);
+  });
+});
+
+describe("gateway-pool-model · 上游 / 供应商冷却清除错误入口", () => {
+  it("冷却 / 需重登行给 clear_error，普通行保持只读汇总", () => {
+    const cooling = normalizeRow("upstream", {
+      uid: "acct-1",
+      name: "acct-1",
+      status: "cooling",
+      credits: null,
+      cooling: true,
+    });
+    expect(cooling.actions).toEqual(["clear_error"]);
+    expect(cooling.actionNote).toBeNull();
+
+    const providerCooling = normalizeRow("provider", {
+      uid: "prov-1",
+      name: "prov-1",
+      status: "cooling",
+      credits: null,
+      cooling: true,
+    });
+    expect(providerCooling.actions).toEqual(["clear_error"]);
+
+    const normal = normalizeRow("upstream", {
+      uid: "acct-2",
+      name: "acct-2",
+      status: "available",
+      credits: null,
+    });
+    expect(normal.actions).toEqual([]);
+    expect(normal.actionNote).toBe("上游账本账号为只读汇总");
+
+    const external = normalizeRow("external", {
+      uid: "doubao-1",
+      name: "doubao-1",
+      status: "cooling",
+      credits: null,
+      cooling: true,
+    });
+    expect(external.actions).toEqual([]);
+    expect(external.actionNote).toBe("外部 Agent 账号为只读汇总");
   });
 });

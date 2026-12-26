@@ -11,7 +11,7 @@ import type {
   UnifiedPoolAccount,
 } from "@/lib/api/gateway";
 
-export type PoolPlatform = "wb" | "trae" | "qoder" | "external";
+export type PoolPlatform = "wb" | "trae" | "qoder" | "external" | "upstream" | "provider";
 
 /** 行内可执行的操作（与后端既有命令一一对应）。 */
 export type PoolRowAction =
@@ -20,6 +20,7 @@ export type PoolRowAction =
   | "disable"
   | "enable"
   | "revive"
+  | "clear_error"
   | "pin"
   | "unpin";
 
@@ -27,8 +28,13 @@ export const PLATFORM_LABEL: Record<PoolPlatform, string> = {
   wb: "WorkBuddy",
   trae: "Trae",
   qoder: "Qoder",
-  external: "外部平台",
+  external: "外部 Agent",
+  upstream: "上游账本",
+  provider: "供应商",
 };
+
+/** 后端 `pool.platform` 字段可接受的已知平台字面量；未知值回落 target 前缀派生。 */
+const KNOWN_POOL_PLATFORMS: ReadonlySet<string> = new Set(Object.keys(PLATFORM_LABEL));
 
 /** 状态 → 中文徽标（覆盖三产品线视图出现过的全部状态字面量）。 */
 export const POOL_STATUS_LABEL: Record<string, string> = {
@@ -131,8 +137,17 @@ export function normalizeRow(
 
   let actions: PoolRowAction[] = [];
   let actionNote: string | null = null;
-  if (platform === "external") {
-    actionNote = "外部平台账号为只读汇总";
+  if (platform === "upstream" || platform === "provider") {
+    // 上游账本 / 供应商：普通行保持只读汇总；处于冷却 / 需重登时提供显式「清除错误」
+    // （§5.4：清 gateway_rests 中该 member 的 rest，不动账号池其它字段）。
+    if (cooling || needsRelogin) {
+      actions = ["clear_error"];
+    } else {
+      actionNote = platform === "upstream" ? "上游账本账号为只读汇总" : "供应商账号为只读汇总";
+    }
+  } else if (platform === "external") {
+    // 外部平台是只读投影：不在本页提供排除、禁用、指定等写操作。
+    actionNote = "外部 Agent 账号为只读汇总";
   } else if (excluded) {
     // 排除是用户显式意图；先给「取消排除」，WB 已禁用的号同时给「启用」。
     actions = platform === "wb" && disabled ? ["unexclude", "enable"] : ["unexclude"];
@@ -179,7 +194,10 @@ export function normalizePool(
   pool: UnifiedGatewayPool,
   preferredUid?: string | null,
 ): PoolView {
-  const platform = platformOfTarget(pool.target);
+  // P4：后端显式 `platform`（upstream / provider …）优先；缺省或未知值回落 target 前缀派生。
+  const platform: PoolPlatform = KNOWN_POOL_PLATFORMS.has(pool.platform ?? "")
+    ? (pool.platform as PoolPlatform)
+    : platformOfTarget(pool.target);
   const rows = (pool.accounts ?? []).map((raw) => normalizeRow(platform, raw, preferredUid));
   const excluded = rows.filter((row) => row.excluded).length;
   return {
