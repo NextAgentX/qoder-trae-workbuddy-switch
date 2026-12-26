@@ -4693,7 +4693,7 @@ async fn api_gateway_revive_account(Json(body): Json<Value>) -> Response {
         "cn",
         uid,
     ) {
-        Ok(()) => true,
+        Ok(recovered) => recovered,
         Err(error) => return json_err(error, StatusCode::INTERNAL_SERVER_ERROR),
     };
     let risk_recovered_global = match buddy_switch_gateway::risk_controls::recover_account(
@@ -4702,7 +4702,7 @@ async fn api_gateway_revive_account(Json(body): Json<Value>) -> Response {
         "global",
         uid,
     ) {
-        Ok(()) => true,
+        Ok(recovered) => recovered,
         Err(error) => return json_err(error, StatusCode::INTERNAL_SERVER_ERROR),
     };
     json_ok(
@@ -4751,6 +4751,8 @@ async fn api_gateway_risk_recover(Json(body): Json<Value>) -> Response {
         _ => unreachable!(),
     };
     match buddy_switch_gateway::risk_controls::recover_account(&store, &platform, &region, uid) {
+        // issue #351 / #343：`recovered` 是「是否真的清掉了一条风险状态」的布尔值，
+        // 不再是把 `Result<(), _>` 的 `()` 序列化出来的 `null`。
         Ok(recovered) => json_ok(
             json!({ "ok": true, "recovered": recovered, "platform": platform, "region": region, "uid": uid }),
         ),

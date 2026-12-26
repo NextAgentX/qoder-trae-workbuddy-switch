@@ -3520,7 +3520,7 @@ export function recoverGatewayRiskAccount(
   platform: "workbuddy" | "trae" | "qoder",
   region: "cn" | "global",
   uid: string,
-): Promise<{ ok: boolean; recovered?: boolean; platform: string; region: string; uid: string }> {
+): Promise<{ ok: boolean; recovered: boolean; platform: string; region: string; uid: string }> {
   return call("recover_gateway_risk_account", { platform, region, uid });
 }
 

@@ -404,7 +404,10 @@ impl RiskStore {
         Ok(())
     }
 
-    pub fn recover_account(&self, scope: &RiskScope, account_id: &str) -> Result<(), String> {
+    /// 清除某账号的持久化风险状态，返回**是否真的清掉了一条记录**（issue #343 / #351：
+    /// `/api/gateway/risk/recover` 的 `recovered` 字段此前恒为 `null`，调用方无法区分
+    /// 「确实解除了一条暂停」与「本来就没有状态」）。
+    pub fn recover_account(&self, scope: &RiskScope, account_id: &str) -> Result<bool, String> {
         let mut runtime = self
             .inner
             .runtime
@@ -412,13 +415,14 @@ impl RiskStore {
             .map_err(|_| "risk state lock poisoned".to_string())?;
         let key = key(scope, account_id);
         let previous = runtime.states.remove(&key);
+        let removed = previous.is_some();
         if let Err(error) = persist(&self.inner.path, &runtime.states) {
             if let Some(old) = previous {
                 runtime.states.insert(key, old);
             }
             return Err(error);
         }
-        Ok(())
+        Ok(removed)
     }
 }
 
@@ -457,7 +461,9 @@ pub fn recover_platform_account(
         return Ok(());
     }
     let store = RiskStore::open_shared(path)?;
-    store.recover_account(&RiskScope::new(product, region)?, account_id)
+    store
+        .recover_account(&RiskScope::new(product, region)?, account_id)
+        .map(|_| ())
 }
 
 /// 只读查询：某平台/区域/账号当前是否处于**风控暂停**（`Paused`），命中时返回暂停原因。
@@ -600,6 +606,26 @@ fn session_dead_reason(reason: &str) -> bool {
 /// - `403 Forbidden`：服务端理解请求但明确拒绝该账号/资源，按封禁记终态暂停
 ///   （`Banned → Paused`），需人工「解除暂停」或换代凭据后恢复。
 /// - `429`：限流短冷却（既有行为不变）。
+/// 由一次上游响应 `(status, reason)` 推出应落的风控结论（issue #343 / #351 的唯一判定点）。
+///
+/// 后台归一化路径（[`record_platform_response`]）与网关 relay 失败写回
+/// （`buddy_switch_gateway::risk_controls::record_auth_rejection`）共用这一份判定，
+/// 避免再出现「后台已按 #343 降级、relay 仍无条件写终态 Paused」的分叉：
+///
+/// - `403`：服务端明确拒绝 → `Banned`（终态暂停，需人工恢复 / 换代凭据）
+/// - `401` 且原因带会话作废标记（12153 / Offline user session not found）→ `Banned`
+/// - `401`（无作废标记）→ `RateLimited`（短冷却，到期自动恢复）
+/// - `429`：限流 → `RateLimited`（短冷却）
+/// - 其它：`None`（不落风控状态）
+pub fn response_risk_outcome(code: i64, reason: &str) -> Option<RiskOutcome> {
+    match code {
+        403 => Some(RiskOutcome::Banned(reason.to_string())),
+        401 if session_dead_reason(reason) => Some(RiskOutcome::Banned(reason.to_string())),
+        401 | 429 => Some(RiskOutcome::RateLimited(reason.to_string())),
+        _ => None,
+    }
+}
+
 pub fn record_platform_response(
     product: &str,
     region: &str,
@@ -611,48 +637,21 @@ pub fn record_platform_response(
     if !settings.enabled {
         return Ok(());
     }
+    let Some(outcome) = response_risk_outcome(code, &reason) else {
+        return Ok(());
+    };
     let state_path = platform_state_path(product)?;
     let store = RiskStore::open_shared(state_path)?;
     let scope = RiskScope::new(product, region)?;
     let now = now_ms();
-    match code {
-        // 403：明确拒绝，按封禁记终态暂停。
-        403 => store.record_outcome_at(
-            &scope,
-            account_id,
-            RiskOutcome::Banned(reason),
-            None,
-            now,
-            60,
-        ),
-        // 401：凭据/会话未被接受，多为可自愈问题，记短 TTL 冷却，不进终态暂停。
-        // 例外：原因里带会话作废标记的是真·凭据作废，仍按封禁记终态暂停。
-        401 if session_dead_reason(&reason) => store.record_outcome_at(
-            &scope,
-            account_id,
-            RiskOutcome::Banned(reason),
-            None,
-            now,
-            60,
-        ),
-        401 => store.record_outcome_at(
-            &scope,
-            account_id,
-            RiskOutcome::RateLimited(reason),
-            None,
-            now,
-            settings.fallback_cooldown_secs,
-        ),
-        429 => store.record_outcome_at(
-            &scope,
-            account_id,
-            RiskOutcome::RateLimited(reason),
-            None,
-            now,
-            settings.fallback_cooldown_secs,
-        ),
-        _ => Ok(()),
-    }
+    store.record_outcome_at(
+        &scope,
+        account_id,
+        outcome,
+        None,
+        now,
+        settings.fallback_cooldown_secs,
+    )
 }
 
 pub struct RiskPermit {
@@ -927,5 +926,75 @@ mod record_platform_response_tests {
                 "风控关闭时状态码 {code} 不应落状态"
             );
         }
+    }
+
+    /// issue #351：`response_risk_outcome` 是后台归一化路径与网关 relay 失败写回的
+    /// **唯一判定点**——两条路径的 401/403/429 结论必须一致。
+    #[test]
+    fn response_risk_outcome_is_the_shared_judgement() {
+        assert!(matches!(
+            response_risk_outcome(403, "403 Forbidden"),
+            Some(RiskOutcome::Banned(_))
+        ));
+        assert!(matches!(
+            response_risk_outcome(401, "12153 Offline user session not found"),
+            Some(RiskOutcome::Banned(_))
+        ));
+        assert!(matches!(
+            response_risk_outcome(
+                401,
+                "<html><title>401 Authorization Required</title>openresty</html>"
+            ),
+            Some(RiskOutcome::RateLimited(_))
+        ));
+        assert!(matches!(
+            response_risk_outcome(429, "too many requests"),
+            Some(RiskOutcome::RateLimited(_))
+        ));
+        assert!(response_risk_outcome(500, "server error").is_none());
+        assert!(response_risk_outcome(200, "ok").is_none());
+    }
+
+    /// issue #351 / #343：`recover_account` 返回「是否真的清掉了一条持久化状态」，
+    /// 供 `/api/gateway/risk/recover` 的 `recovered` 字段如实回传。
+    #[test]
+    fn recover_account_reports_whether_state_was_removed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = RiskStore::open(dir.path().join("risk.json")).expect("open risk store");
+        let scope = RiskScope::new("workbuddy", "cn").expect("risk scope");
+
+        assert!(
+            !store
+                .recover_account(&scope, "uid-recover")
+                .expect("recover empty"),
+            "没有状态时 recovered 必须是 false"
+        );
+        store
+            .record_outcome_at(
+                &scope,
+                "uid-recover",
+                RiskOutcome::Banned("403 Forbidden".into()),
+                None,
+                1_000,
+                60,
+            )
+            .expect("record pause");
+        assert!(
+            store
+                .recover_account(&scope, "uid-recover")
+                .expect("recover paused"),
+            "存在暂停时 recovered 必须是 true"
+        );
+        assert_eq!(
+            store.state(&scope, "uid-recover"),
+            AccountRiskState::Active,
+            "解除后应恢复 Active"
+        );
+        assert!(
+            !store
+                .recover_account(&scope, "uid-recover")
+                .expect("recover again"),
+            "重复解除应幂等地返回 false"
+        );
     }
 }

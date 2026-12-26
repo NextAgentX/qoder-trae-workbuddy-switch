@@ -3799,19 +3799,23 @@ pub async fn revive_gateway_account(uid: String) -> Result<Value, String> {
     }
     let revived = pool.revive(&uid);
     drop(pool);
-    buddy_switch_gateway::risk_controls::recover_account(
+    let risk_recovered_cn = buddy_switch_gateway::risk_controls::recover_account(
         &state.risk_store,
         "workbuddy",
         "cn",
         &uid,
     )?;
-    buddy_switch_gateway::risk_controls::recover_account(
+    let risk_recovered_global = buddy_switch_gateway::risk_controls::recover_account(
         &state.risk_store,
         "workbuddy",
         "global",
         &uid,
     )?;
-    Ok(json!({ "ok": true, "revived": revived, "risk_recovered": true }))
+    Ok(json!({
+        "ok": true,
+        "revived": revived,
+        "risk_recovered": risk_recovered_cn || risk_recovered_global,
+    }))
 }
 
 /// 清除某产品、区域下人工确认后的持久化风险暂停/冷却。
@@ -3833,8 +3837,16 @@ pub async fn recover_gateway_risk_account(
         "qoder" => qoder_gateway::shared_state().risk_store,
         _ => return Err("platform 只支持 workbuddy、trae、qoder".into()),
     };
-    buddy_switch_gateway::risk_controls::recover_account(&store, &platform, &region, uid)?;
-    Ok(json!({ "ok": true, "platform": platform, "region": region, "uid": uid }))
+    let recovered =
+        buddy_switch_gateway::risk_controls::recover_account(&store, &platform, &region, uid)?;
+    // issue #351 / #343：Tauri 命令返回与 HTTP 路由同形，`recovered` 为布尔值。
+    Ok(json!({
+        "ok": true,
+        "recovered": recovered,
+        "platform": platform,
+        "region": region,
+        "uid": uid,
+    }))
 }
 
 /// GET /api/gateway/models —— 模型列表 + 来源（按 region）。

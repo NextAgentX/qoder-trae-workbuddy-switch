@@ -1,4 +1,5 @@
 > 状态：现行（2026-11-13）
+> 2026-12-26：网关 relay 鉴权拒绝写回改走与 `record_platform_response` 同源的判定（issue #351），并修正 `recover` 返回的 `recovered` 字段类型 —— 见「请求节奏与账号暂停」。
 
 # 账号与出口处理
 
@@ -25,9 +26,17 @@ WorkBuddy 切换时向官方客户端写入当前账号的认证快照；账号�
 
 后台归一化响应落盘（`record_platform_response`，issue #343）时区分 401 与 403：403 Forbidden 按封禁记终态暂停（Paused，人工解除暂停或换代凭据后恢复）；裸 401 Unauthorized 只表示凭据/会话未被接受（可能是 access token 过期、出站签名/请求头不符或边缘网关临时拒绝，账号在官方客户端可能仍可用），记按回退冷却时间到期自动恢复的短冷却（Cooling），不再打成终态暂停；原因里带 `12153` / `Offline user session not found` 等会话作废标记的 401 仍是真·凭据作废，记终态暂停；429 限流保持既有短冷却。
 
+网关 relay 的鉴权拒绝写回与上述判定同源（issue #351）：core 暴露 `response_risk_outcome(status, reason)` 作为唯一判定点，后台归一化路径与网关 `risk_controls::record_auth_rejection` 共用它 ——
+
+- WorkBuddy relay 主链路（HTTP 非 2xx 的 401/403）、200 信封 / 流内错误（`routes::relay::note_envelope_failure`，`chat` / `messages` / `responses` 与 `EnvelopeErrorSink` 共用）、Trae relay 的 `AuthRejected` 与 Qoder relay 的 `AuthDead` 都改用 `record_auth_rejection`：403 终态暂停；带作废标记的 401 / 信封（`SessionDead`）终态暂停；裸 401（无 12153 / `Offline user session not found`，如 APISIX / openresty 边缘 401 HTML）只记短冷却（`fallback_cooldown_secs`），到期自动恢复，不再把健康账号写进终态 `Paused`。
+- Qoder 的选号与 `account_blocked` 忽略账号级 `Cooling`：裸 401 的短冷却对其无阻断效果，由 Qoder 池的 `auth_dead`（30 分钟冷却 + 需刷新令牌）接管；403 仍写终态暂停。
+- Trae `403 access_rejected [U002]`（`AccessRejected`）与 Qoder `Queued` 不进入该写回，维持不惩罚账号。
+- 凭据健康台账（`credential_health::record_revocation`）对 gateway 401/403/12153 的记账口径不变（只记账，不做治理动作）。
+- 恢复入口返回值：`recover_account` 返回是否真的清掉了一条持久化状态（`bool`），`POST /api/gateway/risk/recover` 的 `recovered` 字段与 Tauri `recover_gateway_risk_account` / `revive_gateway_account` 的 `recovered` / `risk_recovered` 如实回传该布尔值（此前 `recovered` 是把 `()` 序列化出来的 `null`）。
+
 - WorkBuddy 账号池恢复操作同时清除该 uid 的 CN/Global 风险状态。
-- 通用恢复命令：`recover_gateway_risk_account(platform, region, uid)`。
-- 本地管理 API：`POST /api/gateway/risk/recover`，JSON 字段为 `platform`、`region`、`uid`。
+- 通用恢复命令：`recover_gateway_risk_account(platform, region, uid)`，返回 `{ ok, recovered, platform, region, uid }`。
+- 本地管理 API：`POST /api/gateway/risk/recover`，JSON 字段为 `platform`、`region`、`uid`；响应 `recovered` 为 boolean（是否确实清掉了一条状态）。
 
 除人工恢复入口外，两类「凭据已换代」的证据也会自动清除该 uid 的暂停（issue #259 / #336）：
 

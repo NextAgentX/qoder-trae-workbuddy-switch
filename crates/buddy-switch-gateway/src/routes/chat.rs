@@ -499,7 +499,7 @@ async fn envelope_error_response(
 
     // 治理副作用与 HTTP 非 2xx 走**同一条**路径（冷却口径、熔断、模型闸门都一致），
     // 收在 `relay::note_envelope_failure` 里供三条路由共用。
-    relay::note_envelope_failure(state, region, uid, model, &envelope.event).await;
+    relay::note_envelope_failure(state, region, uid, model, &envelope).await;
 
     let elapsed_ms = started.elapsed().as_millis() as i64;
     state.log.record(
