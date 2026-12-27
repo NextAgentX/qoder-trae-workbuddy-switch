@@ -71,7 +71,9 @@ issue #349 记录的膨胀事故：同一逻辑对话在单账号内被复制出
 
 ## P0-5 备份目录裁剪
 
-`cache::prune_session_backup_dirs` 的根列表补齐 `codebuddy-ide-sessions`（此前只有 `sessions / sessions-unify / vscode-sessions`），IDE 复制备份不再无限堆积。
+`cache::prune_session_backup_dirs` 的根列表补齐 `codebuddy-ide-sessions`（此前只有 `sessions / sessions-unify / vscode-sessions`），IDE 复制备份不再无限堆积；`duplicate-replicas`（P0-4 合并重复副本时的整目录备份根，同 `<utc>` 戳分目录）同样纳入自动保留，避免清理合并后换一种方式无限堆积。
+
+`cache` 的 `session_backups` 分类目标（扫描统计 + 手动清除）与裁剪根列表对齐：补齐 `codebuddy-ide-sessions` 与 `duplicate-replicas`（此前漏在类别清单外，用户手动清「会话复制备份」时清不到）。
 
 ## P1 遗留项（未落地，按需排期）
 
