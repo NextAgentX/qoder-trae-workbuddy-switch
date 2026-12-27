@@ -504,7 +504,7 @@ async fn exchange(code: &str) -> Result<Credential, String> {
 }
 
 /// 读 JWT 载荷（只用于取 `iss` / `sub` / `exp` / 昵称，绝不落日志）。
-fn jwt_claims(token: &str) -> Option<Value> {
+pub(crate) fn jwt_claims(token: &str) -> Option<Value> {
     let mut parts = token.split('.');
     let _header = parts.next()?;
     let payload = parts.next()?.trim_end_matches('=');
@@ -513,7 +513,7 @@ fn jwt_claims(token: &str) -> Option<Value> {
 }
 
 /// 官方 `iamTokenIsValid` 的复述：同一 issuer、`sub` 非空、`exp` 在未来。
-fn iam_token_is_valid(token: &str) -> bool {
+pub(crate) fn iam_token_is_valid(token: &str) -> bool {
     let Some(claims) = jwt_claims(token) else {
         return false;
     };
@@ -538,6 +538,18 @@ fn iam_token_is_valid(token: &str) -> bool {
         .and_then(Value::as_i64)
         .is_some_and(|expiry| expiry > now_seconds);
     issuer_ok && subject_ok && expiry_ok
+}
+
+/// 从 IAM JWT 载荷取用户 ID（`sub`，形如 `pu-...`）。给「从客户端导入」起名用；
+/// 读不到返回 `None`（调用方回落到默认名）。绝不落日志。
+pub(crate) fn jwt_subject(token: &str) -> Option<String> {
+    let claims = jwt_claims(token)?;
+    claims
+        .get("sub")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|subject| !subject.is_empty())
+        .map(str::to_string)
 }
 
 /// 昵称：先看响应字段，再回落到 JWT 的 `nickname` / `name`。

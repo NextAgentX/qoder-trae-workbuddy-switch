@@ -464,6 +464,9 @@ async fn forward_external(
         HeaderName::from_static("anthropic-version"),
         HeaderName::from_static("anthropic-beta"),
         HeaderName::from_static("x-stainless-lang"),
+        HeaderName::from_static("x-claude-code-session-id"),
+        HeaderName::from_static("x-session-id"),
+        HeaderName::from_static("x-conversation-id"),
     ] {
         if let Some(value) = headers.get(&name) {
             request = request.header(name, value);

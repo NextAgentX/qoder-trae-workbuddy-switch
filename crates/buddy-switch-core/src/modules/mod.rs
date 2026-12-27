@@ -56,6 +56,7 @@ pub mod external_login;
 pub mod external_loomy_import;
 pub mod external_loomy_login;
 pub mod external_platform_checkin;
+pub mod external_raccoon_import;
 pub mod external_raccoon_login;
 pub mod identity;
 pub mod proxy_kpi_view;

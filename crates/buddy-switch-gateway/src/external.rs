@@ -95,13 +95,111 @@ impl Provider {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccountPolicy {
+    #[default]
+    RoundRobin,
+    SessionSwitch,
+}
+
+impl AccountPolicy {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "round_robin" => Ok(Self::RoundRobin),
+            "session_switch" => Ok(Self::SessionSwitch),
+            _ => Err("不支持的账号调用机制".into()),
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Self::RoundRobin => "round_robin",
+            Self::SessionSwitch => "session_switch",
+        }
+    }
+}
+
+#[derive(Default)]
+struct RaccoonSessionBindings {
+    entries: std::collections::HashMap<String, (String, u64)>,
+    clock: u64,
+}
+
+impl RaccoonSessionBindings {
+    fn get(&mut self, key: &str) -> Option<String> {
+        self.clock += 1;
+        let now = self.clock;
+        let entry = self.entries.get_mut(key)?;
+        entry.1 = now;
+        Some(entry.0.clone())
+    }
+
+    fn bind(&mut self, key: String, account_id: String) {
+        self.clock += 1;
+        if !self.entries.contains_key(&key) && self.entries.len() >= 1024 {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(key, _)| key.clone())
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(key, (account_id, self.clock));
+    }
+}
+
 #[derive(Clone)]
 struct StateData {
     provider: Provider,
     api_key: Arc<String>,
     client: reqwest::Client,
     cursor: Arc<AtomicUsize>,
+    account_policy: Arc<std::sync::RwLock<AccountPolicy>>,
+    session_bindings: Arc<Mutex<RaccoonSessionBindings>>,
 }
+
+fn account_policy_path() -> PathBuf {
+    config::store_dir().join("external_gateway_raccoon_policy.json")
+}
+
+pub fn account_policy(provider: Provider) -> Result<Value, String> {
+    if provider != Provider::Raccoon {
+        return Err("仅小浣熊网关支持账号调用机制配置".into());
+    }
+    let stored = std::fs::read_to_string(account_policy_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("accountPolicy")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    let policy = stored
+        .as_deref()
+        .map(AccountPolicy::parse)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(json!({"provider":provider.key(),"accountPolicy":policy.key()}))
+}
+
+pub fn set_account_policy(provider: Provider, value: &str) -> Result<Value, String> {
+    if provider != Provider::Raccoon {
+        return Err("仅小浣熊网关支持账号调用机制配置".into());
+    }
+    let policy = AccountPolicy::parse(value)?;
+    config::ensure_private_dir(&config::store_dir()).map_err(|e| e.to_string())?;
+    let content = serde_json::to_string_pretty(&json!({"accountPolicy":policy.key()}))
+        .map_err(|e| e.to_string())?;
+    config::atomic_write(&account_policy_path(), &content).map_err(|e| e.to_string())?;
+    if let Some(state) = RACCOON_STATE.get() {
+        *state.account_policy.write().unwrap() = policy;
+    }
+    account_policy(provider)
+}
+
+static RACCOON_STATE: OnceLock<StateData> = OnceLock::new();
 
 fn key_path(provider: Provider) -> PathBuf {
     config::store_dir().join(format!("external_gateway_{}.key", provider.key()))
@@ -292,7 +390,24 @@ pub fn router(provider: Provider, key: String) -> Result<Router, String> {
         api_key: Arc::new(key),
         client,
         cursor: Arc::new(AtomicUsize::new(0)),
+        account_policy: Arc::new(std::sync::RwLock::new(AccountPolicy::RoundRobin)),
+        session_bindings: Arc::new(Mutex::new(RaccoonSessionBindings::default())),
     };
+    let initial_policy = account_policy(provider)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("accountPolicy")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .map(|value| AccountPolicy::parse(&value))
+        .transpose()?
+        .unwrap_or_default();
+    *state.account_policy.write().unwrap() = initial_policy;
+    if provider == Provider::Raccoon {
+        let _ = RACCOON_STATE.set(state.clone());
+    }
     Ok(Router::new()
         .route("/health", get(|| async { Json(json!({"ok": true})) }))
         .route("/v1/models", get(models))
@@ -1154,7 +1269,37 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         )
             .into_response();
     }
-    let index = state.cursor.fetch_add(1, Ordering::Relaxed) % accounts.len();
+    let session_key = if state.provider == Provider::Raccoon
+        && *state.account_policy.read().unwrap() == AccountPolicy::SessionSwitch
+    {
+        crate::session_headers::session_key_or_content_identity(
+            &payload,
+            &headers,
+            &upstream_payload,
+        )
+    } else {
+        None
+    };
+    let index = if let Some(key) = session_key.as_deref() {
+        // 同一把锁覆盖「查找 → 轮询分配 → 绑定」，避免并发首请求为同会话选到不同账号。
+        let mut bindings = state.session_bindings.lock().unwrap();
+        if let Some(bound) = bindings.get(key) {
+            // 绑定账号被删除、过滤或冷却时，不推进新会话游标，从其余可用账号重试。
+            accounts
+                .iter()
+                .position(|account| account.id == bound)
+                .unwrap_or_else(|| {
+                    bindings.bind(key.to_string(), accounts[0].id.clone());
+                    0
+                })
+        } else {
+            let index = state.cursor.fetch_add(1, Ordering::Relaxed) % accounts.len();
+            bindings.bind(key.to_string(), accounts[index].id.clone());
+            index
+        }
+    } else {
+        state.cursor.fetch_add(1, Ordering::Relaxed) % accounts.len()
+    };
     let ordered_accounts = accounts
         .iter()
         .cycle()
@@ -1235,6 +1380,13 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
                 response_result = Ok(response);
             }
             Ok(response) => {
+                if let Some(key) = session_key.as_deref() {
+                    state
+                        .session_bindings
+                        .lock()
+                        .unwrap()
+                        .bind(key.to_string(), account.id.clone());
+                }
                 return adapt_response(
                     response,
                     state.provider,
@@ -1243,7 +1395,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
                     client_stream,
                     &payload,
                 )
-                .await
+                .await;
             }
             Err(_) => response_result = Err(()),
         }
@@ -2878,6 +3030,43 @@ mod tests {
         // No real account store is touched by this test. Reaching the account-pool
         // gate proves the correct Bearer key passed auth; the route then fails closed.
         assert_eq!(accepted.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn account_policy_defaults_and_accepts_only_the_two_supported_values() {
+        assert_eq!(
+            AccountPolicy::parse("round_robin").unwrap(),
+            AccountPolicy::RoundRobin
+        );
+        assert_eq!(
+            AccountPolicy::parse("session_switch").unwrap(),
+            AccountPolicy::SessionSwitch
+        );
+        assert!(AccountPolicy::parse("sticky").is_err());
+    }
+
+    #[test]
+    fn session_binding_reuses_account_and_successful_failover_rebinds() {
+        let mut table = RaccoonSessionBindings::default();
+        table.bind("session-a".into(), "account-a".into());
+        assert_eq!(table.get("session-a").as_deref(), Some("account-a"));
+        table.bind("session-a".into(), "account-b".into());
+        assert_eq!(table.get("session-a").as_deref(), Some("account-b"));
+        table.bind("session-b".into(), "account-b".into());
+        assert_eq!(table.get("session-b").as_deref(), Some("account-b"));
+    }
+
+    #[test]
+    fn session_binding_evicts_least_recently_used_session() {
+        let mut table = RaccoonSessionBindings::default();
+        for index in 0..1024 {
+            table.bind(format!("session-{index}"), "account-a".into());
+        }
+        assert_eq!(table.get("session-0").as_deref(), Some("account-a"));
+        table.bind("session-new".into(), "account-b".into());
+        assert!(table.get("session-1").is_none());
+        assert_eq!(table.get("session-0").as_deref(), Some("account-a"));
+        assert_eq!(table.entries.len(), 1024);
     }
 
     #[test]

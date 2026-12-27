@@ -441,6 +441,10 @@ fn api_routes() -> Router {
             post(api_external_credit_raccoon_authorize_cancel),
         )
         .route(
+            "/api/external-credits/raccoon/import",
+            post(api_external_credit_raccoon_import),
+        )
+        .route(
             "/api/external-credits/loomy/import",
             post(api_external_credit_loomy_import),
         )
@@ -493,6 +497,10 @@ fn api_routes() -> Router {
         .route(
             "/api/external-gateway/status",
             get(api_external_gateway_status),
+        )
+        .route(
+            "/api/external-gateway/account-policy",
+            get(api_external_gateway_account_policy).post(api_external_gateway_save_account_policy),
         )
         .route(
             "/api/external-gateway/models",
@@ -4015,6 +4023,11 @@ async fn api_external_credit_raccoon_authorize_cancel(Json(body): Json<Value>) -
     ))
 }
 
+/// 从本机小浣熊桌面客户端只读导入登录态（读 box-agent `auth.json`，落库前先验证余额）。
+async fn api_external_credit_raccoon_import() -> Response {
+    json_ok(buddy_switch_core::modules::external_raccoon_import::import_verified().await)
+}
+
 /// 从本机 Loomy 桌面客户端只读导入登录态（「没装客户端」是 `imported:false`，不是错误）。
 async fn api_external_credit_loomy_import() -> Response {
     json_ok(buddy_switch_core::modules::external_loomy_import::import())
@@ -4175,6 +4188,30 @@ async fn api_external_gateway_status(RawQuery(query): RawQuery) -> Response {
     match buddy_switch_gateway::external::Provider::parse(&provider)
         .and_then(|provider| buddy_switch_gateway::external::runtime().status(provider))
     {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_gateway_account_policy(RawQuery(query): RawQuery) -> Response {
+    let provider = query_value(query.as_deref(), "provider").unwrap_or_default();
+    match buddy_switch_gateway::external::Provider::parse(&provider)
+        .and_then(buddy_switch_gateway::external::account_policy)
+    {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_gateway_save_account_policy(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let policy = body
+        .get("accountPolicy")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let result = buddy_switch_gateway::external::Provider::parse(provider)
+        .and_then(|provider| buddy_switch_gateway::external::set_account_policy(provider, policy));
+    match result {
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }

@@ -143,6 +143,8 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   const [requestUsageError, setRequestUsageError] = useState("");
   const [settings, setSettings] = useState<ExternalPlatformSettings>(() => getExternalPlatformSettings(provider));
   const [gateway, setGateway] = useState<api.ExternalGatewayStatus | null>(null);
+  const [accountPolicy, setAccountPolicy] = useState<api.ExternalGatewayAccountPolicy>("round_robin");
+  const [policyBusy, setPolicyBusy] = useState(false);
   const [gatewayLoading, setGatewayLoading] = useState(false);
   const [gatewayBusy, setGatewayBusy] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
@@ -201,6 +203,7 @@ function ExternalProviderBody({ destination, provider }: { destination: External
     setAccounts([]);
     setAccountError("");
     setGateway(null);
+    setAccountPolicy("round_robin");
     setGatewayModels([]);
     setGatewayError("");
     setRequestUsage([]);
@@ -216,6 +219,9 @@ function ExternalProviderBody({ destination, provider }: { destination: External
     try {
       const status = await api.getExternalGatewayStatus(provider);
       setGateway(status);
+      if (provider === "raccoon") {
+        setAccountPolicy((await api.getExternalGatewayAccountPolicy(provider)).accountPolicy);
+      }
       if (status.running) {
         setModelsLoading(true);
         try { setGatewayModels((await api.getExternalGatewayModels(provider)).data.map((model) => model.id)); }
@@ -401,6 +407,19 @@ function ExternalProviderBody({ destination, provider }: { destination: External
   }, [accounts]);
   const totalBalance = accounts.reduce((sum, account) => sum + (account.remaining ?? 0), 0);
   const hasBalance = accounts.some((account) => account.remaining != null);
+  const changeAccountPolicy = async (next: api.ExternalGatewayAccountPolicy) => {
+    if (provider !== "raccoon") return;
+    setPolicyBusy(true);
+    setGatewayError("");
+    try {
+      setAccountPolicy((await api.setExternalGatewayAccountPolicy(provider, next)).accountPolicy);
+    } catch (cause) {
+      setGatewayError(api.asError(cause));
+    } finally {
+      setPolicyBusy(false);
+    }
+  };
+
   const accountShortcut = <Button size="sm" variant="outline" onClick={() => navigate(`/s/${scope}/accounts`)}>{t("nav.accounts")}</Button>;
   const pageTitle = destination === "settings"
     ? t("settings.page.title", { scope: scopeLabel(t, scope) })
@@ -506,6 +525,20 @@ function ExternalProviderBody({ destination, provider }: { destination: External
                         ) : null}
                       </div>
                     </div>
+
+                    {provider === "raccoon" ? (
+                      <SettingsGroup id="raccoon-account-policy" title={t("externalPlatforms.gateway.accountPolicy")}>
+                        <SettingsFieldRow label={t("externalPlatforms.gateway.accountPolicy")} description={t("externalPlatforms.gateway.accountPolicyDescription")}>
+                          <Select value={accountPolicy} disabled={policyBusy} onValueChange={(value) => void changeAccountPolicy(value as api.ExternalGatewayAccountPolicy)}>
+                            <SelectTrigger className="h-8 w-full sm:w-[240px]"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="round_robin">{t("externalPlatforms.gateway.accountPolicyRoundRobin")}</SelectItem>
+                              <SelectItem value="session_switch">{t("externalPlatforms.gateway.accountPolicySessionSwitch")}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </SettingsFieldRow>
+                      </SettingsGroup>
+                    ) : null}
 
                     {/* ② 接入地址卡（对应 WorkBuddy 的「接入地址 + 三行深链」卡）。 */}
                     <div className="rounded-lg border">
