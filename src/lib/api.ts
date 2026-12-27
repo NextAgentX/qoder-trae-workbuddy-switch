@@ -2339,6 +2339,10 @@ export interface ExternalCreditAccount {
   name: string;
   remaining: number | null;
   dailyRemaining: number | null;
+  /** 小浣熊官方积分流水的当日实际消耗；未采集或读取失败为 null。 */
+  dailyConsumed?: number | null;
+  dailyConsumedAt?: number | null;
+  dailyConsumedError?: string | null;
   updatedAt: number | null;
   error: string | null;
   ok?: boolean;

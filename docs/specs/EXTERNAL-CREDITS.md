@@ -1,6 +1,6 @@
 # 第三方积分来源
 
-> 状态：现行 · 2026-12-23 · 三家余额查询、OpenAI / Anthropic / Responses 本机网关及五入口共享 UI 规范已实现；豆包图片/视频/音乐生成接口已接入；三家登录方式已补齐（网页登录授权 / 从本机导入 / 导入备份文件，见「登录方式」）；**豆包 / Loomy / 小浣熊每日签到、账号治理状态机、网关选号降级、账号卡片同构与详情、独立网关分区与统一网关 `doubao` 命名空间（含 token 配额回写）已接入**；**2026-12-15 完成五页与 WorkBuddy 的 1:1 视觉/交互对齐，并补齐账号回收站（软删除 / 恢复 / 30 天自动清理）**
+> 状态：现行 · 2026-12-27 · 三家余额查询、OpenAI / Anthropic / Responses 本机网关及五入口共享 UI 规范已实现；豆包图片/视频/音乐生成接口已接入；三家登录方式已补齐（网页登录授权 / 从本机导入 / 导入备份文件，见「登录方式」）；**豆包 / Loomy / 小浣熊每日签到、账号治理状态机、网关选号降级、账号卡片同构与详情、独立网关分区与统一网关 `doubao` 命名空间（含 token 配额回写）已接入**；**2026-12-15 完成五页与 WorkBuddy 的 1:1 视觉/交互对齐，并补齐账号回收站（软删除 / 恢复 / 30 天自动清理）**；**2026-12-27 小浣熊账号页接入官方当日积分消耗**
 
 ## 与 WorkBuddy 的 1:1 对齐边界
 
@@ -240,12 +240,12 @@ Loomy 有**两族**凭据，不能混：
 
 账号治理字段随账号库保存：`enabled / state / upstreamCode / failureAt / lastRequestId / verificationRestored / autoCheckin`。网关选号只使用 `enabled` 且可路由的账号：`needs_login` 直接跳过；`needs_verification` 仅在用户点过「我已验证」后允许单次试跑；`rate_limited` 冷却 5 分钟。上游 HTTP 200 但返回 JSON 错误体（而非 SSE）时同样识别业务码并写回状态，避免客户端收到空回复。账号卡片显示状态徽标，可启停账号；待人工验证的账号提供「试跑验证」，成功后才恢复 `ready`。全部账号不可用时网关返回 503 与可操作提示，而不是继续透传。
 
-账号卡片与 WorkBuddy 账号页同构：头像、状态 chips、四项指标（余额 / 今日剩余 / 连签 / 今日奖励）、页脚操作（签到、刷新、启停、更多菜单）。卡片、表格行与批量条共用同一套动作：
+账号卡片与 WorkBuddy 账号页同构：头像、状态 chips、指标区、页脚操作（签到、刷新、启停、更多菜单）。指标区按平台能力裁剪；小浣熊额外显示「今日积分消耗」，其他平台保持原有余额 / 今日剩余 / 连签 / 今日奖励。卡片、表格行与批量条共用同一套动作：
 
 - **签到**：单账号按钮按回执状态自动在「签到 / 重试」之间切换；选中多个支持签到的账号可批量串行签到（豆包每次会拉起一个浏览器，不并发抢资源；小浣熊 / Loomy 直接调接口）。
 - **刷新**：单账号刷新只重读该平台余额；工具栏保留整页刷新。刷新成功不会清除 `needs_verification` —— 余额能读不代表聊天风控已解除（与参考实现同一区分）。
 - **更多菜单**：与 WorkBuddy 共用 `AccountMoreMenu`（签到三态、刷新、自动任务暂停、删除）；外部平台把「刷新 Token」文案覆盖为「刷新余额」。
-- **详情**：点卡片空白处或表格行打开 `ExternalAccountDetailDrawer`（右侧 Sheet，与 WorkBuddy 的 `AccountDetailDrawer` 同形态；内容按外部字段裁剪）。详情里只读展示余额、今日剩余、连签、今日奖励、最近请求 ID、上游业务码、失败时间与最近签到记录，动作按钮与卡片同源。卡片与表格行共用 `shouldOpenAccountDetail` 判据，菜单/开关/按钮不会误开详情；表格的动作列由 `AccountTable` 的 `data-row-actions` 标记隔离。
+- **详情**：点卡片空白处或表格行打开 `ExternalAccountDetailDrawer`（右侧 Sheet，与 WorkBuddy 的 `AccountDetailDrawer` 同形态；内容按外部字段裁剪）。详情里只读展示余额、今日剩余、连签、今日奖励、小浣熊今日积分消耗、最近请求 ID、上游业务码、失败时间与最近签到记录，动作按钮与卡片同源。卡片与表格行共用 `shouldOpenAccountDetail` 判据，菜单/开关/按钮不会误开详情；表格的动作列由 `AccountTable` 的 `data-row-actions` 标记隔离。
 - **回收站**：删除账号是**软删除**（写 `deleted_at`），账号从列表 / 网关账号池 / 导出中消失，但凭据与余额快照保留 30 天；账号页「回收站」入口可恢复或永久删除，过期条目在下次读取时自动清理。重新添加 / 导入同一凭据会恢复该账号，并按「新导入」计数，避免「添加成功但列表没有」的鬼故事。
 
 ## 数据来源
@@ -254,9 +254,17 @@ Loomy 有**两族**凭据，不能混：
 |:--|:--|:--|
 | 豆包 | 网页 Cookie | `POST www.doubao.com/alice/ug/campaign/v3/detail/` 的 `data.progress.total_amount` |
 | Loomy | Web session token | `GET loomyad.xunfei.cn/api/v1/points/records` 的 `availableBalance`；缺失时按 `balance + dailyBalance` 计算 |
-| 商汤小浣熊 | `xhx_token`（或包含该 Cookie 的整段 Cookie） | `GET xiaohuanxiong.com/api/web/points/v1/balance` 的 `available_points` |
+| 商汤小浣熊 | `xhx_token`（或包含该 Cookie 的整段 Cookie） | 余额：`GET xiaohuanxiong.com/api/web/points/v1/balance` 的 `available_points`；当日积分消耗：`GET /api/web/points/v2/bills?type=expense&paging.limit=100` |
 
 小浣熊兼容旧版 `raccoon_refresh_token` Cookie：需要时调用同站 `/api/web/auth/v1/refresh`，并保存轮换后的 refresh token。新式 `xhx_token` 作为 Bearer 直接查询；不需要也不应强制用户提供 refresh token。
+
+小浣熊「今日积分消耗」以官方积分流水为准，不使用余额差值或本机网关账本推算：
+
+- 余额刷新成功后，用当前有效凭据读取 `points/v2/bills` 的支出记录；按 `has_more / next_cursor` 游标分页，游标原样回传。
+- `points` 为负数才表示扣减；按 `created_at` 的北京时间自然日筛选，只汇总今天且 `points < 0` 的记录。
+- 过期清零与退款扣除虽然也是负数，但不属于 AI 任务实际消耗，不计入该指标。
+- 官方成功返回但没有今日消费时显示真实 `0`；网络、登录态、字段或分页不完整时显示 `—`，记录独立采集错误，不把未知伪装成 0，也不影响已成功的余额更新。
+- 快照按账号和北京时间自然日保存；跨日后不得把昨日值显示为今日消耗。官方说明最新消耗记录可能延迟数分钟，因此该指标表示官方当前已入账的合计，不承诺任务完成即实时出现。
 
 ## 安全与失败处理
 
