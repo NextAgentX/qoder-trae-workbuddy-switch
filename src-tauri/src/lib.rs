@@ -728,6 +728,8 @@ pub fn run() {
             commands::run_external_doubao_checkin,
             commands::set_external_doubao_checkin_schedule,
             commands::get_external_gateway_status,
+            commands::get_external_gateway_account_policy,
+            commands::set_external_gateway_account_policy,
             commands::get_external_gateway_models,
             commands::get_external_gateway_usage,
             commands::probe_external_gateway_chat,

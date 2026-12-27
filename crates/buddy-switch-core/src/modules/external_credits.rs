@@ -29,6 +29,9 @@ const DOUBAO_CHAT_URL: &str = "https://www.doubao.com/chat/";
 const LOOMY_RECORDS: &str =
     "https://loomyad.xunfei.cn/api/v1/points/records?pageNo=1&pageSize=1&recordType=all";
 const RACCOON_BALANCE: &str = "https://xiaohuanxiong.com/api/web/points/v1/balance";
+const RACCOON_USER_INFO: &str = "https://xiaohuanxiong.com/api/web/auth/v1/user_info";
+/// 早期本机导入未取到 JWT sub 时使用的占位名。
+pub const RACCOON_LOCAL_PLACEHOLDER: &str = "小浣熊（本机客户端）";
 const RACCOON_REFRESH: &str = "https://xiaohuanxiong.com/api/web/auth/v1/refresh";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -455,6 +458,32 @@ pub fn upsert_account_entry(
     if credential.is_empty() {
         return Err("凭据不能为空".into());
     }
+    upsert_account_entry_inner(&provider, name, credential, refresh_credential, false)
+        .map(|(id, created, _)| (id, created))
+}
+
+/// 小浣熊本机导入专用：资料可用时纠正旧占位名，但绝不覆盖用户自定义名称。
+pub fn upsert_raccoon_import_entry(
+    name: &str,
+    credential: &str,
+    refresh_credential: &str,
+) -> Result<(String, bool, String), String> {
+    upsert_account_entry_inner("raccoon", name, credential, refresh_credential, true)
+}
+
+fn upsert_account_entry_inner(
+    provider: &str,
+    name: &str,
+    credential: &str,
+    refresh_credential: &str,
+    preserve_raccoon_custom_name: bool,
+) -> Result<(String, bool, String), String> {
+    let provider = provider.trim().to_ascii_lowercase();
+    provider_label(&provider).ok_or("暂不支持该积分来源")?;
+    let credential = credential.trim();
+    if credential.is_empty() {
+        return Err("凭据不能为空".into());
+    }
     /* MiniMax：登录收割 / 备份导入也走同一份归一化与校验，否则会绕过
     `add_account` 的四字段 + 纯数字 userId 校验，把坏 blob 写进账号库。 */
     let credential = if provider == "minimax" {
@@ -483,14 +512,19 @@ pub fn upsert_account_entry(
             changed = true;
         }
         let trimmed = name.trim();
-        if !trimmed.is_empty() && trimmed != existing.name {
+        if !trimmed.is_empty()
+            && trimmed != existing.name
+            && (!preserve_raccoon_custom_name
+                || is_raccoon_placeholder_name(&existing.name, &credential))
+        {
             existing.name = trimmed.to_string();
             changed = true;
         }
+        let stored_name = existing.name.clone();
         if changed {
             save_store(&store)?;
         }
-        return Ok((id, restored));
+        return Ok((id, restored, stored_name));
     }
     let label = provider_label(&provider).unwrap_or_default();
     let id = uuid::Uuid::new_v4().to_string();
@@ -518,7 +552,8 @@ pub fn upsert_account_entry(
         deleted_at: None,
     });
     save_store(&store)?;
-    Ok((id, true))
+    let stored_name = store.accounts.last().expect("刚插入的账号").name.clone();
+    Ok((id, true, stored_name))
 }
 
 /// 软删除：移入回收站，保留凭据与余额快照，等待用户恢复或彻底删除。
@@ -776,9 +811,12 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 account.last_error = refreshed.last_error.clone();
                 // 显示名同理：刷新时可能刚把占位名换成上游用户名。只在「盘上仍是占位名、
                 // 本轮已拿到真名」时合并，免得把刷新期间用户/导入更新的名字盖回去。
-                if account.provider == "doubao"
+                if (account.provider == "doubao"
                     && is_doubao_placeholder_name(&account.name)
-                    && !is_doubao_placeholder_name(&refreshed.name)
+                    && !is_doubao_placeholder_name(&refreshed.name))
+                    || (account.provider == "raccoon"
+                        && is_raccoon_placeholder_name(&account.name, &account.credential)
+                        && !is_raccoon_placeholder_name(&refreshed.name, &refreshed.credential))
                 {
                     account.name = refreshed.name.clone();
                 }
@@ -977,7 +1015,9 @@ pub async fn probe_raccoon_credential(credential: &str) -> Result<f64, String> {
         auto_checkin: false,
         deleted_at: None,
     };
-    fetch_raccoon(&client, &mut account).await.map(|balance| balance.remaining)
+    fetch_raccoon(&client, &mut account)
+        .await
+        .map(|balance| balance.remaining)
 }
 
 /// 该错误是否属于「凭据本身被拒」，而不是网络 / 上游临时故障。
@@ -986,6 +1026,92 @@ pub async fn probe_raccoon_credential(credential: &str) -> Result<f64, String> {
 /// 网络故障 ⇒ 落库但把警告带回前端（不能让一次断网把用户挡在门外）。
 pub fn is_credential_rejected(error: &str) -> bool {
     error.contains("登录凭据已失效") || error.contains("登录态已失效")
+}
+
+/// 只识别本机导入曾生成的占位名，避免刷新或重复导入覆盖用户自定义名称。
+pub fn is_raccoon_placeholder_name(name: &str, credential: &str) -> bool {
+    name == RACCOON_LOCAL_PLACEHOLDER
+        || super::external_raccoon_login::jwt_subject(credential)
+            .is_some_and(|subject| name == format!("小浣熊 {subject}"))
+}
+
+fn raccoon_masked_phone(value: &str) -> Option<String> {
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    (digits.len() >= 7).then(|| format!("{}****{}", &digits[..3], &digits[digits.len() - 4..]))
+}
+
+fn raccoon_masked_email(value: &str) -> Option<String> {
+    let cleaned: String = value.chars().filter(|ch| !ch.is_control()).collect();
+    let (local, domain) = cleaned.trim().split_once('@')?;
+    let initial = local.chars().next()?;
+    (!domain.trim().is_empty()).then(|| format!("{initial}***@{}", domain.trim()))
+}
+
+/// 将小浣熊 user_info 响应转换成列表展示名；昵称缺失时只用脱敏资料。
+fn parse_raccoon_account_name(body: &Value) -> Result<String, String> {
+    let code = body.get("code").map(code_string).unwrap_or_default();
+    if code != "0" {
+        return Err(format!("小浣熊用户资料接口返回异常（code {code}）"));
+    }
+    let data = body.get("data").ok_or("小浣熊用户资料响应缺少 data")?;
+    if let Some(name) = data.get("name").and_then(Value::as_str) {
+        let cleaned: String = name.chars().filter(|ch| !ch.is_control()).collect();
+        let cleaned = cleaned.trim();
+        if !cleaned.is_empty() {
+            return Ok(cleaned.chars().take(64).collect());
+        }
+    }
+    if let Some(phone) = data
+        .get("phone")
+        .and_then(Value::as_str)
+        .and_then(raccoon_masked_phone)
+    {
+        return Ok(format!("小浣熊 {phone}"));
+    }
+    if let Some(email) = data
+        .get("email")
+        .and_then(Value::as_str)
+        .and_then(raccoon_masked_email)
+    {
+        return Ok(format!("小浣熊 {email}"));
+    }
+    let id = data.get("id").map(code_string).unwrap_or_default();
+    let id = id.trim();
+    if !id.is_empty() && !id.chars().any(char::is_control) {
+        return Ok(format!(
+            "小浣熊 {}",
+            id.chars().take(64).collect::<String>()
+        ));
+    }
+    Err("小浣熊用户资料响应缺少可用名称".into())
+}
+
+/// 读取上游用户资料。失败仅意味着暂时沿用占位名，不能阻断有效凭据导入。
+pub async fn fetch_raccoon_account_name(credential: &str) -> Option<String> {
+    let token = raccoon_token(credential).unwrap_or(credential);
+    if token.is_empty() {
+        return None;
+    }
+    let client = Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let response = client
+        .get(RACCOON_USER_INFO)
+        .header(header::ACCEPT, "application/json")
+        .header(header::ORIGIN, "https://xiaohuanxiong.com")
+        .header(header::REFERER, "https://xiaohuanxiong.com/work/home")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::COOKIE, format!("xhx_token={token}"))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = response.json::<Value>().await.ok()?;
+    parse_raccoon_account_name(&body).ok()
 }
 
 /// 账号名是否仍是旧版写死的合成名（[`DOUBAO_LOCAL_PLACEHOLDER`] /
@@ -1162,6 +1288,12 @@ async fn fetch_raccoon(client: &Client, account: &mut Account) -> Result<Balance
     let data = body.get("data").unwrap_or(&body);
     let remaining =
         number(data.get("available_points")).ok_or("小浣熊响应缺少可用积分字段，未更新余额")?;
+    // 余额查询可能已续期并轮换凭据；成功后再取资料可使用最新 token。
+    if is_raccoon_placeholder_name(&account.name, &account.credential) {
+        if let Some(name) = fetch_raccoon_account_name(&account.credential).await {
+            account.name = name;
+        }
+    }
     Ok(Balance {
         remaining,
         daily_remaining: None,
@@ -1431,6 +1563,90 @@ pub fn minimax_blob_from_checkin_all() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn raccoon_jwt(subject: &str) -> String {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"none","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(json!({"sub": subject}).to_string());
+        format!("{header}.{payload}.sig")
+    }
+
+    #[test]
+    fn raccoon_profile_name_uses_nickname_and_sanitizes_it() {
+        let body = json!({"code": 0, "data": {"name": "  小\n浣熊  ", "id": "u-1"}});
+        assert_eq!(parse_raccoon_account_name(&body).unwrap(), "小浣熊");
+        let long_name = "名".repeat(80);
+        let body = json!({"code": "0", "data": {"name": long_name}});
+        assert_eq!(
+            parse_raccoon_account_name(&body).unwrap().chars().count(),
+            64
+        );
+    }
+
+    #[test]
+    fn raccoon_profile_name_falls_back_without_leaking_contact_details() {
+        let body = json!({
+            "code": 0,
+            "data": {"name": " ", "phone": "13812345678", "email": "user@example.com", "id": "u-1"}
+        });
+        let name = parse_raccoon_account_name(&body).unwrap();
+        assert_eq!(name, "小浣熊 138****5678");
+        assert!(!name.contains("13812345678"));
+        let body =
+            json!({"code": 0, "data": {"phone": "", "email": "user@example.com", "id": "u-1"}});
+        assert_eq!(
+            parse_raccoon_account_name(&body).unwrap(),
+            "小浣熊 u***@example.com"
+        );
+        let body = json!({"code": 0, "data": {"id": "u-1"}});
+        assert_eq!(parse_raccoon_account_name(&body).unwrap(), "小浣熊 u-1");
+    }
+
+    #[test]
+    fn raccoon_profile_name_rejects_bad_envelopes_and_empty_fields() {
+        for body in [
+            json!({"code": 500, "data": {"name": "不该采用"}}),
+            json!({"data": {"name": "不该采用"}}),
+            json!({"code": 0}),
+            json!({"code": 0, "data": {"name": "\n", "phone": "12", "email": "bad", "id": " "}}),
+        ] {
+            assert!(parse_raccoon_account_name(&body).is_err());
+        }
+    }
+
+    #[test]
+    fn raccoon_placeholder_detection_is_strict() {
+        let token = raccoon_jwt("pu-test");
+        assert!(is_raccoon_placeholder_name(
+            RACCOON_LOCAL_PLACEHOLDER,
+            &token
+        ));
+        assert!(is_raccoon_placeholder_name("小浣熊 pu-test", &token));
+        assert!(!is_raccoon_placeholder_name("小浣熊 我的账号", &token));
+        assert!(!is_raccoon_placeholder_name("小浣熊 pu-other", &token));
+    }
+
+    #[test]
+    fn raccoon_import_only_replaces_generated_names() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-raccoon-name-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&home).expect("create isolated home");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+        let token = raccoon_jwt("pu-import-test");
+        let (id, created, name) =
+            upsert_raccoon_import_entry("小浣熊 pu-import-test", &token, "").unwrap();
+        assert!(created);
+        assert_eq!(name, "小浣熊 pu-import-test");
+        let (same_id, created, name) = upsert_raccoon_import_entry("真实昵称", &token, "").unwrap();
+        assert_eq!(same_id, id);
+        assert!(!created);
+        assert_eq!(name, "真实昵称");
+        let (_, _, name) = upsert_raccoon_import_entry("另一昵称", &token, "").unwrap();
+        assert_eq!(name, "真实昵称", "重复导入不能覆盖自定义名称");
+    }
 
     /// 豆包用户名来自 `/chat/` 的 SSR `window._ROUTER_DATA`；后面还有别的 `<script>`
     /// 时必须只解析前一段 JSON。

@@ -2522,6 +2522,21 @@ pub fn get_external_gateway_status(provider: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub fn get_external_gateway_account_policy(provider: String) -> Result<Value, String> {
+    let provider = buddy_switch_gateway::external::Provider::parse(&provider)?;
+    buddy_switch_gateway::external::account_policy(provider)
+}
+
+#[tauri::command]
+pub fn set_external_gateway_account_policy(
+    provider: String,
+    account_policy: String,
+) -> Result<Value, String> {
+    let provider = buddy_switch_gateway::external::Provider::parse(&provider)?;
+    buddy_switch_gateway::external::set_account_policy(provider, &account_policy)
+}
+
+#[tauri::command]
 pub async fn get_external_gateway_models(provider: String) -> Result<Value, String> {
     let provider = buddy_switch_gateway::external::Provider::parse(&provider)?;
     buddy_switch_gateway::external::models_snapshot(provider).await

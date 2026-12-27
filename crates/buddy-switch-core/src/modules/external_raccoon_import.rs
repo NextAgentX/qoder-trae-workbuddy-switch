@@ -81,7 +81,10 @@ pub fn candidates() -> Vec<PathBuf> {
 /// 「没装客户端 / 未登录」是 `imported:false`，不是错误。
 pub async fn import_verified() -> Value {
     let candidates = candidates();
-    let probed: Vec<String> = candidates.iter().map(|path| path.display().to_string()).collect();
+    let probed: Vec<String> = candidates
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
     let mut first_problem: Option<String> = None;
     for path in &candidates {
         if !path.is_file() {
@@ -124,8 +127,7 @@ struct ParsedAuth {
 /// IAM 型令牌必须 `iss/sub/exp` 合法；非 IAM 型必须带 refresh_token（否则是无法
 /// 续期的半对凭据，拒收）。
 fn read_auth_file(path: &Path) -> Result<ParsedAuth, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("读取失败（{error}）"))?;
+    let text = std::fs::read_to_string(path).map_err(|error| format!("读取失败（{error}）"))?;
     parse_auth_content(&text)
 }
 
@@ -143,7 +145,12 @@ fn parse_auth_content(text: &str) -> Result<ParsedAuth, String> {
     }
     let refresh = text_field(record.get("refresh_token")).map(str::to_string);
     let is_iam = external_raccoon_login::jwt_claims(&access)
-        .and_then(|claims| claims.get("iss").and_then(Value::as_str).map(str::to_string))
+        .and_then(|claims| {
+            claims
+                .get("iss")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .is_some_and(|issuer| {
             let bare = issuer
                 .trim_start_matches("https://")
@@ -158,7 +165,9 @@ fn parse_auth_content(text: &str) -> Result<ParsedAuth, String> {
             );
         }
     } else if refresh.is_none() {
-        return Err("客户端登录态缺少 refresh_token（非 IAM 型凭据无法续期），请重新登录".to_string());
+        return Err(
+            "客户端登录态缺少 refresh_token（非 IAM 型凭据无法续期），请重新登录".to_string(),
+        );
     }
     let subject = external_raccoon_login::jwt_subject(&access);
     Ok(ParsedAuth {
@@ -186,9 +195,14 @@ fn label_for(parsed: &ParsedAuth) -> String {
 
 /// 落库前真打一次余额端点（见模块头「验证纪律」）。
 async fn store_import(path: &Path, parsed: &ParsedAuth, probed: Vec<String>) -> Value {
-    let name = label_for(parsed);
+    let placeholder = label_for(parsed);
     match external_credits::probe_raccoon_credential(&parsed.access).await {
-        Ok(remaining) => store(parsed, &name, path, Some(remaining), None),
+        Ok(remaining) => {
+            let name = external_credits::fetch_raccoon_account_name(&parsed.access)
+                .await
+                .unwrap_or(placeholder);
+            store(parsed, &name, path, Some(remaining), None)
+        }
         Err(error) if external_credits::is_credential_rejected(&error) => json!({
             "imported": false,
             "problem": "从小浣熊客户端读到的登录态已失效。请在客户端里确认登录的是要用的账号（必要时退出重登），再点一次「从客户端导入」。",
@@ -197,7 +211,7 @@ async fn store_import(path: &Path, parsed: &ParsedAuth, probed: Vec<String>) -> 
         }),
         Err(error) => store(
             parsed,
-            &name,
+            &placeholder,
             path,
             None,
             Some(format!("已导入，但暂时无法验证余额：{error}")),
@@ -213,16 +227,15 @@ fn store(
     remaining: Option<f64>,
     warning: Option<String>,
 ) -> Value {
-    match external_credits::upsert_account_entry(
-        "raccoon",
+    match external_credits::upsert_raccoon_import_entry(
         name,
         &parsed.access,
         parsed.refresh.as_deref().unwrap_or_default(),
     ) {
-        Ok((id, created)) => json!({
+        Ok((id, created, stored_name)) => json!({
             "imported": true,
             "accountId": id,
-            "name": name,
+            "name": stored_name,
             "created": created,
             "remaining": remaining,
             "warning": warning,
@@ -276,12 +289,36 @@ mod tests {
     }
 
     #[test]
+    fn profile_failure_still_stores_with_temporary_name() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-raccoon-import-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&home).expect("create isolated home");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+        let parsed = ParsedAuth {
+            access: iam_token(chrono::Utc::now().timestamp() + 3600, "pu-offline"),
+            refresh: None,
+            subject: Some("pu-offline".into()),
+        };
+        let result = store(
+            &parsed,
+            &label_for(&parsed),
+            Path::new("auth.json"),
+            None,
+            Some("暂时无法验证余额".into()),
+        );
+        assert_eq!(result["imported"], true);
+        assert_eq!(result["name"], "小浣熊 pu-offline");
+        assert_eq!(result["warning"], "暂时无法验证余额");
+    }
+
+    #[test]
     fn token_key_aliases_are_accepted() {
         let now = chrono::Utc::now().timestamp();
         let token = iam_token(now + 3600, "pu-1");
         for key in TOKEN_KEYS {
-            let parsed =
-                read_auth_file_content(&json!({ key: token }).to_string()).unwrap();
+            let parsed = read_auth_file_content(&json!({ key: token }).to_string()).unwrap();
             assert_eq!(parsed.access, token);
         }
     }
@@ -308,7 +345,10 @@ mod tests {
             Ok(_) => panic!("无 refresh 的非 IAM 令牌应被拒绝"),
             Err(error) => error,
         };
-        assert!(error.contains("refresh_token"), "错误应提到「refresh_token」：{error}");
+        assert!(
+            error.contains("refresh_token"),
+            "错误应提到「refresh_token」：{error}"
+        );
     }
 
     #[test]

@@ -478,6 +478,8 @@ const ROUTES: Record<string, Route> = {
   get_external_credit_accounts: { method: "GET", path: "/api/external-credits/accounts" },
   get_external_credit_accounts_for_provider: { method: "GET", path: "/api/external-credits/accounts/provider" },
   get_external_gateway_status: { method: "GET", path: "/api/external-gateway/status" },
+  get_external_gateway_account_policy: { method: "GET", path: "/api/external-gateway/account-policy" },
+  set_external_gateway_account_policy: { method: "POST", path: "/api/external-gateway/account-policy" },
   get_external_gateway_models: { method: "GET", path: "/api/external-gateway/models" },
   get_external_gateway_usage: { method: "GET", path: "/api/external-gateway/usage" },
   probe_external_gateway_chat: { method: "GET", path: "/api/external-gateway/chat-probe" },
@@ -2835,6 +2837,23 @@ export interface ExternalGatewayStatus {
 
 export function getExternalGatewayStatus(provider: ExternalCreditProvider): Promise<ExternalGatewayStatus> {
   return call("get_external_gateway_status", { provider });
+}
+
+export type ExternalGatewayAccountPolicy = "round_robin" | "session_switch";
+
+export interface ExternalGatewayAccountPolicyStatus {
+  provider: "raccoon";
+  accountPolicy: ExternalGatewayAccountPolicy;
+}
+
+export function getExternalGatewayAccountPolicy(provider: "raccoon"): Promise<ExternalGatewayAccountPolicyStatus> {
+  if (demoModeEnabled) return Promise.resolve({ provider, accountPolicy: "round_robin" });
+  return call("get_external_gateway_account_policy", { provider });
+}
+
+export function setExternalGatewayAccountPolicy(provider: "raccoon", accountPolicy: ExternalGatewayAccountPolicy): Promise<ExternalGatewayAccountPolicyStatus> {
+  if (demoModeEnabled) return Promise.resolve({ provider, accountPolicy });
+  return call("set_external_gateway_account_policy", { provider, accountPolicy });
 }
 
 export function getExternalGatewayModels(provider: ExternalCreditProvider): Promise<{ data: { id: string }[] }> {

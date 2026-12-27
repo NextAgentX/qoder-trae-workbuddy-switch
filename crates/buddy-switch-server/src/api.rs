@@ -499,6 +499,10 @@ fn api_routes() -> Router {
             get(api_external_gateway_status),
         )
         .route(
+            "/api/external-gateway/account-policy",
+            get(api_external_gateway_account_policy).post(api_external_gateway_save_account_policy),
+        )
+        .route(
             "/api/external-gateway/models",
             get(api_external_gateway_models),
         )
@@ -4184,6 +4188,30 @@ async fn api_external_gateway_status(RawQuery(query): RawQuery) -> Response {
     match buddy_switch_gateway::external::Provider::parse(&provider)
         .and_then(|provider| buddy_switch_gateway::external::runtime().status(provider))
     {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_gateway_account_policy(RawQuery(query): RawQuery) -> Response {
+    let provider = query_value(query.as_deref(), "provider").unwrap_or_default();
+    match buddy_switch_gateway::external::Provider::parse(&provider)
+        .and_then(buddy_switch_gateway::external::account_policy)
+    {
+        Ok(value) => json_ok(value),
+        Err(error) => json_err(error, StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn api_external_gateway_save_account_policy(Json(body): Json<Value>) -> Response {
+    let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    let policy = body
+        .get("accountPolicy")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let result = buddy_switch_gateway::external::Provider::parse(provider)
+        .and_then(|provider| buddy_switch_gateway::external::set_account_policy(provider, policy));
+    match result {
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),
     }
