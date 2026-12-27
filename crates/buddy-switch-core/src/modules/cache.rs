@@ -12,7 +12,7 @@
 //!
 //! | id | 内容 | 清除后果 |
 //! |:--|:--|:--|
-//! | `session_backups` | `backups/sessions`、`sessions-unify`、`vscode-sessions` | 失去会话复制/分歧处理的回滚点 |
+//! | `session_backups` | `backups/sessions`、`sessions-unify`、`vscode-sessions`、`codebuddy-ide-sessions`、`duplicate-replicas` | 失去会话复制/分歧处理的回滚点 |
 //! | `snapshots` | 自动备份、导入前快照、`*.info` 认证快照、`backups/skills\|client-settings\|memory` | 失去对应恢复入口 |
 //! | `caches` | `session-fingerprints.bin`、`official_usage_cache*`、`gateway_models.*`、扫描缓存、`travel_cache.json` | 下次扫描/查询重新取数 |
 //! | `logs` | `gateway_logs.json`、签到/轮换日志、`trae/logs` | 失去排查用的历史日志 |
@@ -40,14 +40,15 @@ use std::sync::Mutex;
 
 use crate::modules::config;
 
-/// 会话复制备份的自动保留份数：`backups/{sessions,sessions-unify,vscode-sessions}`
+/// 会话复制备份的自动保留份数：`backups/{sessions,sessions-unify,vscode-sessions,codebuddy-ide-sessions,duplicate-replicas}`
 /// 每个根只保留最新 N 份，更旧的在下一次复制流程里被清掉。
 ///
-/// 选 10 的理由：回滚需求集中在**最近几次**操作；每份约 10MB ⇒ 上限约 30MB/根，
+/// 选 10 的理由：回滚需求集中在**最近几次**操作；每份约 10MB ⇒ 上限约 50MB/根，
 /// 相比无界增长（现场 18GB）是可接受的回滚深度。
 pub const SESSION_BACKUP_KEEP: usize = 10;
 
-/// 类别 id：会话复制备份（`backups/sessions`、`sessions-unify`、`vscode-sessions`）。
+/// 类别 id：会话复制备份（`backups/sessions`、`sessions-unify`、`vscode-sessions`、
+/// `codebuddy-ide-sessions`、`duplicate-replicas`）。
 pub const CATEGORY_SESSION_BACKUPS: &str = "session_backups";
 /// 类别 id：备份快照（自动备份 / 导入前快照 / 认证文件快照 / 客户端设置·技能·记忆备份）。
 pub const CATEGORY_SNAPSHOTS: &str = "snapshots";
@@ -92,6 +93,11 @@ fn category_targets(id: &str) -> Result<Vec<PathBuf>, String> {
             backups.join("sessions"),
             backups.join("sessions-unify"),
             backups.join("vscode-sessions"),
+            // issue #349：与 `prune_session_backup_dirs` 的根列表保持一致 —— 早先漏了
+            // `codebuddy-ide-sessions`，用户手动清「会话复制备份」时清不到它；
+            // `duplicate-replicas` 是合并重复副本时的整目录备份根，同样属于本类别。
+            backups.join("codebuddy-ide-sessions"),
+            backups.join("duplicate-replicas"),
         ],
         CATEGORY_SNAPSHOTS => {
             let mut paths = config::managed_backup_files();
@@ -414,7 +420,7 @@ pub fn clear(categories: &[String]) -> Result<Value, String> {
 ///
 /// 排序依据是**目录名**（`YYYY-MM-DDTHH-MM-SSZ`，字典序即时序）—— 与
 /// [`config::prune_managed_backups` 用 mtime 不同：那里的两类前缀混排会乱序，
-/// 而这里三个根的目录名全是同一格式的 UTC 戳，名字排序更稳（不依赖 FS 时间戳）。
+/// 而这里各个根的目录名全是同一格式的 UTC 戳，名字排序更稳（不依赖 FS 时间戳）。
 ///
 /// `keep == 0` 是**空操作**（不删任何东西）：0 会被误读成「删光」，而保留策略的
 /// 本意绝不是清空备份（与 `prune_managed_backups` 同义）。
@@ -426,11 +432,14 @@ pub fn prune_session_backup_dirs(keep: usize) -> usize {
     let mut removed = 0;
     // ★ issue #349：`codebuddy-ide-sessions` 是 CodeBuddy IDE 复制备份的根目录，
     //   之前漏在清单外 ⇒ IDE 复制备份无限堆积；与 `vscode-sessions` 同口径纳入保留裁剪。
+    //   `duplicate-replicas` 是合并重复副本的整目录备份根（`vscode_session_sync`），
+    //   同样按 UTC 戳分目录，一并纳入自动保留，避免清理合并后换一种方式无限堆积。
     for root in [
         "sessions",
         "sessions-unify",
         "vscode-sessions",
         "codebuddy-ide-sessions",
+        "duplicate-replicas",
     ] {
         let dir = backups.join(root);
         let mut stamps: Vec<PathBuf> = match std::fs::read_dir(&dir) {
@@ -561,17 +570,34 @@ mod tests {
             &store.join("backups/sessions/2026-10-13T01-06-15Z/workbuddy.db"),
             4096,
         );
+        // 同属「会话复制备份」类别：IDE 复制备份根与合并重复副本的备份根也要一起清掉。
+        write(
+            &store.join("backups/codebuddy-ide-sessions/2026-10-13T01-06-16Z/conv/a"),
+            4096,
+        );
+        write(
+            &store.join("backups/duplicate-replicas/2026-10-13T01-06-17Z/uid/ws/conv/index.json"),
+            1024,
+        );
         write(&store.join("backups/auto-backup-2026-10-19.json"), 2048);
         write(&store.join("session-fingerprints.bin"), 1024);
         write(&store.join("accounts.json"), 16);
         write(&store.join("state.json"), 16);
 
         let out = clear(&[CATEGORY_SESSION_BACKUPS.to_string()]).unwrap();
-        assert_eq!(out["freedBytes"].as_u64().unwrap(), 8192);
+        assert_eq!(out["freedBytes"].as_u64().unwrap(), 8192 + 4096 + 1024);
         assert!(out["errors"].as_array().unwrap().is_empty());
         assert!(
             !store.join("backups/sessions").exists(),
             " sessions 备份必须被清掉"
+        );
+        assert!(
+            !store.join("backups/codebuddy-ide-sessions").exists(),
+            "codebuddy-ide-sessions 备份必须被清掉"
+        );
+        assert!(
+            !store.join("backups/duplicate-replicas").exists(),
+            "duplicate-replicas 备份必须被清掉"
         );
         assert!(
             store.join("backups/auto-backup-2026-10-19.json").exists(),
@@ -772,13 +798,28 @@ mod tests {
                 4096,
             );
         }
+        // duplicate-replicas 是合并重复副本的整目录备份根：顶层 <utc>/，内部 <uid>/<ws>/<conv>/，
+        // 同样必须纳入自动保留（之前漏在清单外 ⇒ 换一种方式无限堆积）。
+        let dup_root = store.join("backups/duplicate-replicas");
+        for i in 1..=12 {
+            write(
+                &dup_root
+                    .join(format!("2026-10-{i:02}T03-00-00Z"))
+                    .join("uid-a")
+                    .join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1")
+                    .join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+                    .join("index.json"),
+                512,
+            );
+        }
 
         assert_eq!(prune_session_backup_dirs(0), 0, "keep=0 是空操作，不是删光");
 
         let removed = prune_session_backup_dirs(SESSION_BACKUP_KEEP);
         assert_eq!(
-            removed, 4,
-            "sessions 12 留 10 ⇒ 删 2；codebuddy-ide-sessions 12 留 10 ⇒ 删 2（unify 只有 3 份，不动）"
+            removed, 6,
+            "sessions 12 留 10 ⇒ 删 2；codebuddy-ide-sessions 12 留 10 ⇒ 删 2；\
+             duplicate-replicas 12 留 10 ⇒ 删 2（unify 只有 3 份，不动）"
         );
         assert!(
             !root.join("2026-10-01T01-06-16Z").exists(),
@@ -811,6 +852,27 @@ mod tests {
         assert!(
             ide_root.join("2026-10-12T02-00-00Z").exists(),
             "IDE 备份最新的必须保留"
+        );
+        assert!(
+            !dup_root.join("2026-10-01T03-00-00Z").exists(),
+            "duplicate-replicas 最旧的必须被删"
+        );
+        assert!(
+            !dup_root.join("2026-10-02T03-00-00Z").exists(),
+            "duplicate-replicas 第二旧的必须被删"
+        );
+        assert!(
+            dup_root.join("2026-10-03T03-00-00Z").exists(),
+            "duplicate-replicas 第 3 旧起必须保留"
+        );
+        assert!(
+            dup_root.join("2026-10-12T03-00-00Z").exists(),
+            "duplicate-replicas 最新的必须保留"
+        );
+        assert_eq!(
+            std::fs::read_dir(&dup_root).unwrap().count(),
+            10,
+            "duplicate-replicas 留下的必须正好是保留份数"
         );
     }
 }
