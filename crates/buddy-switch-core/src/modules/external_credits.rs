@@ -3,14 +3,16 @@
 //! 这些服务不是 WorkBuddy Switch 的可切换客户端平台；本模块只保管用户提供的会话，
 //! 查询余额并把脱敏结果呈现在「用量 → 积分」。凭据文件沿用本仓 owner-only 原子写入。
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use reqwest::{header, Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use super::config::{atomic_write, ensure_private_dir, store_dir};
+use super::cst;
 
 const FILE_NAME: &str = "external_credit_accounts.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -29,7 +31,20 @@ const DOUBAO_CHAT_URL: &str = "https://www.doubao.com/chat/";
 const LOOMY_RECORDS: &str =
     "https://loomyad.xunfei.cn/api/v1/points/records?pageNo=1&pageSize=1&recordType=all";
 const RACCOON_BALANCE: &str = "https://xiaohuanxiong.com/api/web/points/v1/balance";
+const RACCOON_BILLS: &str = "https://xiaohuanxiong.com/api/web/points/v2/bills";
 const RACCOON_REFRESH: &str = "https://xiaohuanxiong.com/api/web/auth/v1/refresh";
+const RACCOON_BILL_MAX_PAGES: usize = 100;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DailyConsumption {
+    day: String,
+    #[serde(default)]
+    consumed: Option<f64>,
+    updated_at: i64,
+    #[serde(default)]
+    error: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +60,9 @@ pub(crate) struct Account {
     pub(crate) remaining: Option<f64>,
     #[serde(default)]
     pub(crate) daily_remaining: Option<f64>,
+    /// 小浣熊官方积分流水的当日消耗快照；跨日后不得作为今日值展示。
+    #[serde(default)]
+    daily_consumption: Option<DailyConsumption>,
     #[serde(default)]
     pub(crate) updated_at: Option<i64>,
     #[serde(default)]
@@ -232,6 +250,29 @@ fn provider_label(provider: &str) -> Option<&'static str> {
     }
 }
 
+fn raccoon_today() -> String {
+    cst::cst_date_str(Utc::now().timestamp_millis())
+}
+
+/// 只暴露今天的官方消耗快照；失败与未采集都保持未知，不能回落为 0。
+fn daily_consumption_snapshot(
+    account: &Account,
+) -> (Option<f64>, Option<i64>, Option<String>) {
+    let today = raccoon_today();
+    account
+        .daily_consumption
+        .as_ref()
+        .filter(|snapshot| snapshot.day == today)
+        .map(|snapshot| {
+            (
+                snapshot.consumed,
+                Some(snapshot.updated_at),
+                snapshot.error.clone(),
+            )
+        })
+        .unwrap_or_default()
+}
+
 /// 返回不包含任何凭据的账号列表与最后一次余额快照。
 pub fn list_accounts() -> Result<Value, String> {
     list_accounts_for(None)
@@ -250,23 +291,30 @@ pub fn list_accounts_for(provider: Option<&str>) -> Result<Value, String> {
         "accounts": store.accounts.iter()
             .filter(|account| provider.is_none_or(|provider| account.provider == provider))
             .filter(|account| account.deleted_at.is_none())
-            .map(|account| json!({
-            "id": account.id,
-            "provider": account.provider,
-            "name": account.name,
-            "remaining": account.remaining,
-            "dailyRemaining": account.daily_remaining,
-            "unit": match account.provider.as_str() { "doubao" => "额度", _ => "积分" },
-            "updatedAt": account.updated_at,
-            "error": account.last_error,
-            "enabled": account.enabled,
-            "state": account.normalized_state(),
-            "upstreamCode": account.upstream_code,
-            "failureAt": account.failure_at,
-            "lastRequestId": account.last_request_id,
-            "verificationRestored": account.verification_restored,
-            "autoCheckin": account.auto_checkin,
-        })).collect::<Vec<_>>(),
+            .map(|account| {
+                let (daily_consumed, daily_consumed_at, daily_consumed_error) =
+                    daily_consumption_snapshot(account);
+                json!({
+                    "id": account.id,
+                    "provider": account.provider,
+                    "name": account.name,
+                    "remaining": account.remaining,
+                    "dailyRemaining": account.daily_remaining,
+                    "dailyConsumed": daily_consumed,
+                    "dailyConsumedAt": daily_consumed_at,
+                    "dailyConsumedError": daily_consumed_error,
+                    "unit": match account.provider.as_str() { "doubao" => "额度", _ => "积分" },
+                    "updatedAt": account.updated_at,
+                    "error": account.last_error,
+                    "enabled": account.enabled,
+                    "state": account.normalized_state(),
+                    "upstreamCode": account.upstream_code,
+                    "failureAt": account.failure_at,
+                    "lastRequestId": account.last_request_id,
+                    "verificationRestored": account.verification_restored,
+                    "autoCheckin": account.auto_checkin,
+                })
+            }).collect::<Vec<_>>(),
     }))
 }
 
@@ -382,6 +430,7 @@ pub fn add_account(
         refresh_credential,
         remaining: None,
         daily_remaining: None,
+        daily_consumption: None,
         updated_at: None,
         last_error: None,
         enabled: true,
@@ -506,6 +555,7 @@ pub fn upsert_account_entry(
         refresh_credential: refresh_credential.trim().to_string(),
         remaining: None,
         daily_remaining: None,
+        daily_consumption: None,
         updated_at: None,
         last_error: None,
         enabled: true,
@@ -685,6 +735,8 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 if account.last_error.as_deref() == Some("未知积分来源") {
                     account.last_error = None;
                 }
+                let (daily_consumed, daily_consumed_at, daily_consumed_error) =
+                    daily_consumption_snapshot(account);
                 rows.push(json!({
                     "id": account.id,
                     "provider": account.provider,
@@ -693,6 +745,9 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     "skipped": true,
                     "remaining": account.remaining,
                     "dailyRemaining": account.daily_remaining,
+                    "dailyConsumed": daily_consumed,
+                    "dailyConsumedAt": daily_consumed_at,
+                    "dailyConsumedError": daily_consumed_error,
                     "unit": match account.provider.as_str() { "doubao" => "额度", _ => "积分" },
                     "updatedAt": account.updated_at,
                     "state": account.normalized_state(),
@@ -703,6 +758,27 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 account.daily_remaining = balance.daily_remaining;
                 account.updated_at = Some(Utc::now().timestamp_millis());
                 account.last_error = None;
+                if account.provider == "raccoon" {
+                    let day = raccoon_today();
+                    let updated_at = Utc::now().timestamp_millis();
+                    // 流水采集与余额解耦：官方消耗暂时不可读时，仍保留本次余额刷新成果。
+                    account.daily_consumption = Some(
+                        match fetch_raccoon_daily_consumed(&client, account, &day).await {
+                            Ok(consumed) => DailyConsumption {
+                                day,
+                                consumed: Some(consumed),
+                                updated_at,
+                                error: None,
+                            },
+                            Err(error) => DailyConsumption {
+                                day,
+                                consumed: None,
+                                updated_at,
+                                error: Some(error),
+                            },
+                        },
+                    );
+                }
                 // 余额能读出来 ⇒ 登录态是通的，可以解除 needs_login。
                 // ⚠️ 但**不能**因此解除 needs_verification：豆包的人机验证只作用于
                 // 聊天/领奖链路，余额接口照样能读（参考实现同样保留了这一区分）。
@@ -714,6 +790,8 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     account.last_request_id = None;
                     account.verification_restored = false;
                 }
+                let (daily_consumed, daily_consumed_at, daily_consumed_error) =
+                    daily_consumption_snapshot(account);
                 rows.push(json!({
                     "id": account.id,
                     "provider": account.provider,
@@ -721,6 +799,9 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     "ok": true,
                     "remaining": balance.remaining,
                     "dailyRemaining": balance.daily_remaining,
+                    "dailyConsumed": daily_consumed,
+                    "dailyConsumedAt": daily_consumed_at,
+                    "dailyConsumedError": daily_consumed_error,
                     "unit": balance.unit,
                     "updatedAt": account.updated_at,
                     "state": account.normalized_state(),
@@ -736,6 +817,8 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     account.verification_restored = false;
                 }
                 account.last_error = Some(error.clone());
+                let (daily_consumed, daily_consumed_at, daily_consumed_error) =
+                    daily_consumption_snapshot(account);
                 rows.push(json!({
                     "id": account.id,
                     "provider": account.provider,
@@ -743,6 +826,9 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     "ok": false,
                     "remaining": account.remaining,
                     "dailyRemaining": account.daily_remaining,
+                    "dailyConsumed": daily_consumed,
+                    "dailyConsumedAt": daily_consumed_at,
+                    "dailyConsumedError": daily_consumed_error,
                     "updatedAt": account.updated_at,
                     "error": error,
                     "state": account.normalized_state(),
@@ -772,6 +858,7 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
             {
                 account.remaining = refreshed.remaining;
                 account.daily_remaining = refreshed.daily_remaining;
+                account.daily_consumption = refreshed.daily_consumption.clone();
                 account.updated_at = refreshed.updated_at;
                 account.last_error = refreshed.last_error.clone();
                 // 显示名同理：刷新时可能刚把占位名换成上游用户名。只在「盘上仍是占位名、
@@ -928,6 +1015,7 @@ pub async fn probe_doubao_credential(credential: &str) -> Result<f64, String> {
         refresh_credential: String::new(),
         remaining: None,
         daily_remaining: None,
+        daily_consumption: None,
         updated_at: None,
         last_error: None,
         enabled: true,
@@ -1131,6 +1219,127 @@ async fn fetch_raccoon(client: &Client, account: &mut Account) -> Result<Balance
         daily_remaining: None,
         unit: "积分",
     })
+}
+
+async fn fetch_raccoon_daily_consumed(
+    client: &Client,
+    account: &Account,
+    day: &str,
+) -> Result<f64, String> {
+    let token = raccoon_token(&account.credential).unwrap_or(account.credential.as_str());
+    if token.is_empty() {
+        return Err("小浣熊缺少登录凭据，无法读取官方积分流水".into());
+    }
+    let mut cursor = None::<String>;
+    let mut seen_cursors = HashSet::new();
+    let mut total = 0.0;
+    for _ in 0..RACCOON_BILL_MAX_PAGES {
+        let mut url = reqwest::Url::parse(RACCOON_BILLS)
+            .map_err(|error| format!("小浣熊积分流水地址无效：{error}"))?;
+        url.query_pairs_mut()
+            .append_pair("type", "expense")
+            .append_pair("paging.limit", "100");
+        if let Some(cursor) = cursor.as_deref() {
+            url.query_pairs_mut().append_pair("cursor", cursor);
+        }
+        let response = client
+            .get(url)
+            .header(header::ACCEPT, "application/json")
+            .header(header::ORIGIN, "https://xiaohuanxiong.com")
+            .header(header::REFERER, "https://xiaohuanxiong.com/work/home")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::COOKIE, format!("xhx_token={token}"))
+            .send()
+            .await
+            .map_err(|error| format!("小浣熊积分流水请求失败：{error}"))?;
+        if matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            return Err("小浣熊登录态已失效，无法读取官方积分流水".into());
+        }
+        let body = body_json(response, "小浣熊积分流水").await?;
+        let code = body
+            .get("code")
+            .map(code_string)
+            .unwrap_or_else(|| "0".to_string());
+        if matches!(code.as_str(), "200001" | "200003") {
+            return Err("小浣熊登录态已失效，无法读取官方积分流水".into());
+        }
+        if code != "0" {
+            return Err(format!("小浣熊积分流水接口返回异常（code {code}）"));
+        }
+        let data = body
+            .get("data")
+            .ok_or("小浣熊积分流水响应缺少 data")?;
+        let (page_total, reached_previous_day) = raccoon_bill_page_consumed(data, day)?;
+        total += page_total;
+        if reached_previous_day || data.get("has_more").and_then(Value::as_bool) != Some(true) {
+            return Ok(total);
+        }
+        let next = data
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or("小浣熊积分流水缺少下一页游标，未生成不完整消耗合计")?;
+        if !seen_cursors.insert(next.to_string()) {
+            return Err("小浣熊积分流水游标重复，未生成不完整消耗合计".into());
+        }
+        cursor = Some(next.to_string());
+    }
+    Err("小浣熊积分流水分页超过安全上限，未生成不完整消耗合计".into())
+}
+
+/// 汇总一页官方支出流水。返回（本页今日消耗，是否已遇到昨日记录）。
+/// 过期清零与退款扣除虽然也是负数，但不属于 AI 任务实际消耗。
+fn raccoon_bill_page_consumed(data: &Value, day: &str) -> Result<(f64, bool), String> {
+    let items = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or("小浣熊积分流水响应缺少 items")?;
+    let mut consumed = 0.0;
+    let mut reached_previous_day = false;
+    for item in items {
+        let created_at = item
+            .get("created_at")
+            .and_then(Value::as_str)
+            .ok_or("小浣熊积分流水缺少 created_at，未生成不完整消耗合计")?;
+        let timestamp = DateTime::parse_from_rfc3339(created_at)
+            .map_err(|_| "小浣熊积分流水时间格式无效，未生成不完整消耗合计")?
+            .timestamp_millis();
+        let item_day = cst::cst_date_str(timestamp);
+        if item_day.as_str() < day {
+            reached_previous_day = true;
+            break;
+        }
+        if item_day != day {
+            continue;
+        }
+        let points = number(item.get("points"))
+            .ok_or("小浣熊积分流水缺少 points，未生成不完整消耗合计")?;
+        if points >= 0.0 || raccoon_bill_is_non_consumption(item) {
+            continue;
+        }
+        consumed += -points;
+    }
+    Ok((consumed, reached_previous_day))
+}
+
+fn raccoon_bill_is_non_consumption(item: &Value) -> bool {
+    let biz_type = item
+        .get("biz_type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let event_name = item
+        .get("event_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    biz_type.ends_with("_expire")
+        || biz_type.contains("refund")
+        || event_name.contains("过期")
+        || event_name.contains("退款")
 }
 
 fn raccoon_token(raw: &str) -> Option<&str> {
@@ -1395,6 +1604,165 @@ pub fn minimax_blob_from_checkin_all() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bill(biz_type: &str, event_name: &str, points: Value, created_at: &str) -> Value {
+        json!({
+            "bill_id": format!("bill-{biz_type}-{points}"),
+            "biz_type": biz_type,
+            "event_name": event_name,
+            "points": points,
+            "created_at": created_at,
+        })
+    }
+
+    #[test]
+    fn raccoon_bills_sum_only_today_actual_consumption_in_cst() {
+        let data = json!({"items": [
+            bill("desktop", "桌面端 LLM 对话消耗", json!(-1.5), "2026-12-27T00:00:01+08:00"),
+            bill("desktop", "桌面端 LLM 对话消耗", json!("-2.5"), "2026-12-27T23:59:59+08:00"),
+            bill("daily_expire", "每日积分过期", json!(-300), "2026-12-27T12:00:00+08:00"),
+            bill("refund_deduct", "退款扣除", json!(-50), "2026-12-27T12:00:00+08:00"),
+            bill("daily_grant", "每日积分发放", json!(300), "2026-12-27T12:00:00+08:00"),
+            bill("desktop", "昨日消耗", json!(-99), "2026-12-26T23:59:59+08:00"),
+            bill("desktop", "不应继续读取", json!(-100), "2026-12-26T12:00:00+08:00"),
+        ]});
+        let (consumed, previous) =
+            raccoon_bill_page_consumed(&data, "2026-12-27").expect("汇总官方流水");
+        assert_eq!(consumed, 4.0);
+        assert!(previous, "遇到昨日记录后应停止本页汇总");
+    }
+
+    #[test]
+    fn raccoon_bills_empty_page_is_real_zero() {
+        let data = json!({"items": []});
+        assert_eq!(
+            raccoon_bill_page_consumed(&data, "2026-12-27"),
+            Ok((0.0, false))
+        );
+    }
+
+    #[test]
+    fn raccoon_bills_reject_incomplete_rows_instead_of_partial_totals() {
+        for data in [
+            json!({}),
+            json!({"items": [{"points": -1}]}),
+            json!({"items": [{"created_at": "bad", "points": -1}]}),
+            json!({"items": [{"created_at": "2026-12-27T12:00:00+08:00"}]}),
+        ] {
+            assert!(
+                raccoon_bill_page_consumed(&data, "2026-12-27").is_err(),
+                "不完整数据不得被当成完整消耗：{data}"
+            );
+        }
+    }
+
+    #[test]
+    fn raccoon_daily_consumption_walks_cursors_until_previous_day() {
+        // 与 `fetch_raccoon_daily_consumed` 同一判据的纯走查：has_more + next_cursor ⇒ 续页，
+        // 遇到昨日记录 ⇒ 停止；重复游标 ⇒ 报错（不产出半截合计）。
+        let page1 = json!({
+            "items": [bill("desktop", "第一笔", json!(-1.5), "2026-12-27T23:00:00+08:00")],
+            "has_more": true, "next_cursor": "cursor-2",
+        });
+        let page2 = json!({
+            "items": [
+                bill("desktop", "第二笔", json!(-2.5), "2026-12-27T12:00:00+08:00"),
+                bill("desktop", "昨日消耗", json!(-100), "2026-12-26T23:00:00+08:00"),
+            ],
+            "has_more": true, "next_cursor": "cursor-3",
+        });
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut total = 0.0;
+        let mut walked = 0usize;
+        for page in [page1, page2] {
+            let (page_total, reached_previous_day) =
+                raccoon_bill_page_consumed(&page, "2026-12-27").expect("汇总页");
+            total += page_total;
+            walked += 1;
+            if reached_previous_day || page.get("has_more").and_then(Value::as_bool) != Some(true) {
+                break;
+            }
+            let next = page
+                .get("next_cursor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .expect("next_cursor");
+            assert!(seen.insert(next.to_string()), "重复游标必须被识别：{next}");
+        }
+        assert_eq!(walked, 2, "昨日记录后停止翻页");
+        assert_eq!(total, 4.0);
+    }
+
+    #[test]
+    fn raccoon_daily_consumption_rejects_has_more_without_cursor() {
+        // has_more=true 但缺 next_cursor ⇒ fetch 侧必须报错，不能返回半截合计。
+        let broken = json!({
+            "items": [bill("desktop", "消耗", json!(-1), "2026-12-27T12:00:00+08:00")],
+            "has_more": true,
+        });
+        let next = broken
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        assert!(next.is_none(), "缺游标时 fetch 侧报错，不产出合计");
+    }
+
+    #[test]
+    fn daily_consumption_is_scoped_to_its_cst_day_and_preserves_unknown() {
+        let home = std::env::temp_dir().join(format!(
+            "buddy-switch-raccoon-daily-consumption-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&home).expect("create isolated home");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+        let added = add_account("raccoon", "小浣熊", "test-token", None).expect("添加账号");
+        let id = added["id"].as_str().expect("账号 ID").to_string();
+        {
+            let mut store = load_store().expect("读取账号");
+            let account = store.accounts.first_mut().expect("小浣熊账号");
+            account.daily_consumption = Some(DailyConsumption {
+                day: raccoon_today(),
+                consumed: None,
+                updated_at: 123,
+                error: Some("官方流水暂不可用".into()),
+            });
+            save_store(&store).expect("保存今日失败快照");
+        }
+        let listed = list_accounts_for(Some("raccoon")).expect("读取今日快照");
+        assert_eq!(listed["accounts"][0]["id"], id);
+        assert!(listed["accounts"][0]["dailyConsumed"].is_null());
+        assert_eq!(listed["accounts"][0]["dailyConsumedAt"], 123);
+        assert_eq!(
+            listed["accounts"][0]["dailyConsumedError"],
+            "官方流水暂不可用"
+        );
+        {
+            let mut store = load_store().expect("读取账号");
+            store.accounts[0].daily_consumption = Some(DailyConsumption {
+                day: "2000-01-01".into(),
+                consumed: Some(88.0),
+                updated_at: 456,
+                error: None,
+            });
+            save_store(&store).expect("保存昨日快照");
+        }
+        let listed = list_accounts_for(Some("raccoon")).expect("读取昨日快照");
+        assert!(listed["accounts"][0]["dailyConsumed"].is_null());
+        assert!(listed["accounts"][0]["dailyConsumedAt"].is_null());
+        assert!(listed["accounts"][0]["dailyConsumedError"].is_null());
+    }
+
+    #[test]
+    fn old_account_json_without_daily_consumption_still_deserializes() {
+        let old = json!({
+            "id": "old", "provider": "raccoon", "name": "旧账号", "credential": "token"
+        });
+        let account: Account = serde_json::from_value(old).expect("兼容旧账号 JSON");
+        assert!(account.daily_consumption.is_none());
+        assert!(account.enabled);
+    }
 
     /// 豆包用户名来自 `/chat/` 的 SSR `window._ROUTER_DATA`；后面还有别的 `<script>`
     /// 时必须只解析前一段 JSON。

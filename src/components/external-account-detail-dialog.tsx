@@ -114,7 +114,7 @@ export function ExternalAccountDetailDrawer({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/30 px-3 py-2.5 text-[11px] sm:grid-cols-4">
+          <div className={`grid grid-cols-2 gap-2 rounded-lg bg-muted/30 px-3 py-2.5 text-[11px] ${account.provider === "raccoon" ? "sm:grid-cols-3" : "sm:grid-cols-4"}`}>
             <div>
               <div className="text-[10px] text-muted-foreground">{t("externalPlatforms.overview.balance")}</div>
               <div className="truncate text-sm font-semibold tabular-nums">
@@ -127,6 +127,21 @@ export function ExternalAccountDetailDrawer({
                 {account.dailyRemaining == null ? "—" : formatCredits(account.dailyRemaining)}
               </div>
             </div>
+            {account.provider === "raccoon" ? (
+              <div>
+                <div className="text-[10px] text-muted-foreground">{t("externalPlatforms.accounts.dailyConsumed")}</div>
+                <div className="truncate text-sm font-semibold tabular-nums" title={account.dailyConsumedError ?? t("externalPlatforms.accounts.dailyConsumedHint")}>
+                  {account.dailyConsumed == null ? "—" : formatCredits(account.dailyConsumed)}
+                </div>
+                <div className="text-[9.5px] text-muted-foreground">
+                  {account.dailyConsumedError
+                    ? t("externalPlatforms.accounts.dailyConsumedUnavailable")
+                    : account.dailyConsumedAt
+                      ? new Date(account.dailyConsumedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                      : t("externalPlatforms.accounts.dailyConsumedPending")}
+                </div>
+              </div>
+            ) : null}
             <div>
               <div className="text-[10px] text-muted-foreground">{t("externalPlatforms.checkin.continuousMetric")}</div>
               <div className="truncate text-sm font-semibold tabular-nums">
@@ -156,6 +171,11 @@ export function ExternalAccountDetailDrawer({
             <Row label={t("wbStats.externalCredit.updatedAt")}>
               {account.updatedAt ? new Date(account.updatedAt).toLocaleString() : t("wbStats.externalCredit.notLoaded")}
             </Row>
+            {account.dailyConsumedError ? (
+              <Row label={t("externalPlatforms.accounts.dailyConsumed")}>
+                <span className="text-destructive">{account.dailyConsumedError}</span>
+              </Row>
+            ) : null}
             {account.lastRequestId ? (
               <Row label={t("externalPlatforms.accountDetail.lastRequestId")}>
                 <span className="truncate" title={account.lastRequestId}>{account.lastRequestId}</span>

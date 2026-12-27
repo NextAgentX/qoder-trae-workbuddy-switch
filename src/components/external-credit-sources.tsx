@@ -130,6 +130,18 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
 
   useEffect(() => { void reload(); }, [reload]);
 
+  /* 小浣熊的当日消耗来自官方积分流水。旧版本没有当天快照时自动补采一次；
+     以账号 ID 去重，失败也只显示未知，不因渲染循环反复请求上游。 */
+  const dailyConsumptionBackfillTried = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (lockedProvider !== "raccoon" || loading || refreshing) return;
+    const pending = accounts.filter((account) =>
+      account.dailyConsumedAt == null && !dailyConsumptionBackfillTried.current.has(account.id));
+    if (!pending.length) return;
+    pending.forEach((account) => dailyConsumptionBackfillTried.current.add(account.id));
+    void onRefresh();
+  }, [accounts, loading, refreshing, lockedProvider]);
+
   /* 存量账号的显示名还是旧版写死的「豆包（本机客户端）/（网页登录）」——旧版导入
      没读用户名。这里静默刷新一次豆包来源，由后端把占位名换成上游用户名；失败就
      保持原样，不 toast、不阻塞列表。`sessionStorage` 保证每个会话最多试一次，
@@ -815,6 +827,16 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
         </span>
       ),
     },
+    ...(lockedProvider === "raccoon" ? [{
+      key: "dailyConsumed",
+      header: t("externalPlatforms.accounts.dailyConsumed"),
+      align: "right" as const,
+      render: (account: api.ExternalCreditAccount) => (
+        <span className="tabular-nums" title={account.dailyConsumedError ?? t("externalPlatforms.accounts.dailyConsumedHint")}>
+          {account.dailyConsumed == null ? "—" : formatCredits(account.dailyConsumed)}
+        </span>
+      ),
+    }] : []),
     {
       key: "checkin",
       header: t("externalPlatforms.accounts.tableCheckin"),
@@ -925,7 +947,7 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 rounded-md bg-muted/30 px-2.5 py-2 text-[11px] sm:grid-cols-4">
+        <div className={`grid grid-cols-2 gap-2 rounded-md bg-muted/30 px-2.5 py-2 text-[11px] ${account.provider === "raccoon" ? "sm:grid-cols-3" : "sm:grid-cols-4"}`}>
           <div className="min-w-0">
             <div className="text-[10px] text-muted-foreground">{t("externalPlatforms.overview.balance")}</div>
             <div className="truncate text-[13px] font-semibold tabular-nums">{account.remaining == null ? "—" : formatCredits(account.remaining)}</div>
@@ -935,6 +957,21 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
             <div className="text-[10px] text-muted-foreground">{t("wbStats.externalCredit.dailyRemaining")}</div>
             <div className="truncate text-[13px] font-semibold tabular-nums">{account.dailyRemaining == null ? "—" : formatCredits(account.dailyRemaining)}</div>
           </div>
+          {account.provider === "raccoon" ? (
+            <div className="min-w-0">
+              <div className="text-[10px] text-muted-foreground">{t("externalPlatforms.accounts.dailyConsumed")}</div>
+              <div className="truncate text-[13px] font-semibold tabular-nums" title={account.dailyConsumedError ?? t("externalPlatforms.accounts.dailyConsumedHint")}>
+                {account.dailyConsumed == null ? "—" : formatCredits(account.dailyConsumed)}
+              </div>
+              <div className="text-[9.5px] text-muted-foreground">
+                {account.dailyConsumedError
+                  ? t("externalPlatforms.accounts.dailyConsumedUnavailable")
+                  : account.dailyConsumedAt
+                    ? new Date(account.dailyConsumedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                    : t("externalPlatforms.accounts.dailyConsumedPending")}
+              </div>
+            </div>
+          ) : null}
           <div className="min-w-0">
             <div className="text-[10px] text-muted-foreground">{t("externalPlatforms.checkin.continuousMetric")}</div>
             <div className="truncate text-[13px] font-semibold tabular-nums">{attempt?.continuousDays == null ? "—" : t("externalPlatforms.checkin.daysShort", { n: attempt.continuousDays })}</div>
