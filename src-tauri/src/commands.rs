@@ -2487,6 +2487,13 @@ pub fn import_external_credit_accounts(
     buddy_switch_core::modules::external_accounts_backup::import_accounts(&file_text, &indices)
 }
 
+/// 从本机小浣熊桌面客户端只读导入登录态（读 box-agent `auth.json`，落库前先验证余额）。
+/// 「没装客户端 / 未登录」是 `imported:false`，不是错误。
+#[tauri::command]
+pub async fn import_external_credit_raccoon() -> Value {
+    buddy_switch_core::modules::external_raccoon_import::import_verified().await
+}
+
 /// 从本机 Loomy 桌面客户端只读导入登录态（「没装客户端」是 `imported:false`，不是错误）。
 #[tauri::command]
 pub fn import_external_credit_loomy() -> Value {

@@ -441,6 +441,10 @@ fn api_routes() -> Router {
             post(api_external_credit_raccoon_authorize_cancel),
         )
         .route(
+            "/api/external-credits/raccoon/import",
+            post(api_external_credit_raccoon_import),
+        )
+        .route(
             "/api/external-credits/loomy/import",
             post(api_external_credit_loomy_import),
         )
@@ -4013,6 +4017,11 @@ async fn api_external_credit_raccoon_authorize_cancel(Json(body): Json<Value>) -
     json_ok(buddy_switch_core::modules::external_raccoon_login::cancel(
         login_id,
     ))
+}
+
+/// 从本机小浣熊桌面客户端只读导入登录态（读 box-agent `auth.json`，落库前先验证余额）。
+async fn api_external_credit_raccoon_import() -> Response {
+    json_ok(buddy_switch_core::modules::external_raccoon_import::import_verified().await)
 }
 
 /// 从本机 Loomy 桌面客户端只读导入登录态（「没装客户端」是 `imported:false`，不是错误）。

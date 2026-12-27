@@ -944,6 +944,42 @@ pub async fn probe_doubao_credential(credential: &str) -> Result<f64, String> {
         .map(|balance| balance.remaining)
 }
 
+/// 只验证一枚小浣熊凭据（access token）能不能读出余额（**不写库**）。
+///
+/// 与 [probe_doubao_credential] 同一纪律：从本机客户端读到的 token 可能**已过期**
+/// 或属于**别的账号**。落库前真打一次余额端点——
+/// - 读得出 ⇒ 返回剩余积分（前端立刻有数）；
+/// - 明确被判「登录态已失效」（HTTP 401/403 或信封码 200001/200003）⇒ 由
+///   [is_credential_rejected] 识别（fetch_raccoon 的失效文案含「登录态已失效」），调用方**不落库**；
+/// - 网络 / 上游临时故障 ⇒ 调用方仍落库但带警告。
+pub async fn probe_raccoon_credential(credential: &str) -> Result<f64, String> {
+    let client = Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("创建积分查询客户端失败：{error}"))?;
+    let mut account = Account {
+        id: String::new(),
+        provider: "raccoon".to_string(),
+        name: String::new(),
+        credential: credential.to_string(),
+        refresh_credential: String::new(),
+        remaining: None,
+        daily_remaining: None,
+        updated_at: None,
+        last_error: None,
+        enabled: true,
+        state: String::new(),
+        upstream_code: None,
+        failure_at: None,
+        last_request_id: None,
+        verification_restored: false,
+        auto_checkin: false,
+        deleted_at: None,
+    };
+    fetch_raccoon(&client, &mut account).await.map(|balance| balance.remaining)
+}
+
 /// 该错误是否属于「凭据本身被拒」，而不是网络 / 上游临时故障。
 ///
 /// 只用于决定**要不要落库**：凭据被拒 ⇒ 不落库并说清原因；

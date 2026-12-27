@@ -534,14 +534,19 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
         }
         return;
       }
-      // 小浣熊：桌面客户端的登录态（与「网页登录授权」同一条链路，
-      // 但走的是**已经登录过的客户端**）。
-      const started = await api.startExternalCreditLogin();
-      setPendingLoginId(started.loginId);
-      void closeAuthPage(loginWindowLabel);
-      const label = await openAuthPage("external-raccoon", started.authorizeUrl);
-      setLoginWindowLabel(label);
-      await waitRaccoonLogin(started.loginId);
+      // 小浣熊：读本机桌面客户端的 box-agent `auth.json`（只读，不写客户端文件）。
+      // 落库前后端会真打一次余额端点验证这枚 token。
+      const result = await api.importExternalCreditRaccoon();
+      if (result.imported) {
+        if (result.warning) {
+          toast.warning(result.warning);
+        } else {
+          toast.success(t("externalPlatforms.login.done"));
+        }
+        await finishLogin();
+      } else {
+        toast.error(result.problem || t("externalPlatforms.login.failed"));
+      }
     } catch (cause) {
       toast.error(api.asError(cause) || t("externalPlatforms.login.failed"));
     } finally {

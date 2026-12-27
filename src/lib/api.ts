@@ -509,6 +509,7 @@ const ROUTES: Record<string, Route> = {
   start_external_credit_login: { method: "POST", path: "/api/external-credits/raccoon/authorize/start" },
   poll_external_credit_login: { method: "GET", path: "/api/external-credits/raccoon/authorize/status" },
   cancel_external_credit_login: { method: "POST", path: "/api/external-credits/raccoon/authorize/cancel" },
+  import_external_credit_raccoon: { method: "POST", path: "/api/external-credits/raccoon/import" },
   import_external_credit_loomy: { method: "POST", path: "/api/external-credits/loomy/import" },
   send_external_credit_loomy_code: { method: "POST", path: "/api/external-credits/loomy/sms/send" },
   verify_external_credit_loomy_code: { method: "POST", path: "/api/external-credits/loomy/sms/verify" },
@@ -2629,6 +2630,26 @@ export function pollExternalCreditLogin(loginId: string): Promise<ExternalCredit
 
 export function cancelExternalCreditLogin(loginId: string): Promise<{ ok: boolean }> {
   return call("cancel_external_credit_login", { loginId });
+}
+
+/** 从本机小浣熊桌面客户端只读导入登录态（读 box-agent `auth.json`，落库前先验证余额）。 */
+export interface ExternalCreditRaccoonImport {
+  imported: boolean;
+  accountId?: string;
+  name?: string;
+  path?: string;
+  problem?: string;
+  candidates?: string[];
+  /** `true` = 新建；`false` = 命中同凭据的既有账号。 */
+  created?: boolean;
+  /** 读得到余额时直接带回，UI 无需再刷一次。 */
+  remaining?: number | null;
+  /** 非致命提示：入库成功但暂时验不了余额（如断网）。 */
+  warning?: string | null;
+}
+
+export function importExternalCreditRaccoon(): Promise<ExternalCreditRaccoonImport> {
+  return call("import_external_credit_raccoon");
 }
 
 /** 从本机 Loomy 桌面客户端只读导入登录态。 */

@@ -164,6 +164,27 @@ Loomy 有**两族**凭据，不能混：
 ★ 授权页现在在**应用内浏览器**打开（用户 2026-12-01 的明确要求），失败自动退回
 系统浏览器——授权页照常能完成。
 
+### 小浣熊：从本机客户端导入（box-agent `auth.json`）
+
+「从客户端导入」不再误走网页登录链路，而是**只读**本机 `@raccoon/office-desktop`
+同步给内置 box-agent 运行时的登录态（实现：`external_raccoon_import`，对齐豆包 #273
+的「落库前先验证」纪律）：
+
+- **位置**：`BOX_AGENT_CONFIG_DIR` → `BOX_AGENT_HOME/config` →
+  `~/.box-agent/config` → `~/.office-raccoon/agent/config`（Windows 实测；非 Windows
+  另探 `office-raccoon`），取第一个存在的 `auth.json`。键名兼容
+  `access_token` / `token` / `auth_token`（与客户端 `boxAgentAuthFile.js` 的
+  `AUTH_FILE_KEYS` 一致）。
+- **校验门与换码同规**：IAM 型令牌（`iss` 以 `/iam` 结尾）校验 `iss/sub/exp`；
+  非 IAM 型必须带 `refresh_token`，否则是到期即死的半对凭据，拒收。IAM 型客户端
+  实测**不落** refresh_token——续期靠客户端自身，本工具只读当前这一枚。
+- **验证后入库**：`probe_raccoon_credential` 真打一次余额端点。被明确判失效 ⇒
+  不落库并给出可操作原因；网络抖动 ⇒ 落库但带回 warning。按凭据 upsert，客户端
+  换账号后重新导入即得新账号，天然支持多账号池。
+- **三条纪律**（同 Loomy 导入）：永不写入客户端文件；错误/日志绝不打印令牌；
+  「没装客户端 / 未登录」返回 `imported:false` + 候选路径清单，不是错误。
+- 账号名取 JWT `sub`（`小浣熊 pu-…`），客户端切账号后重新导入名字随之更新。
+
 ### 导入 / 导出备份文件
 
 外部平台的账号与凭据可以导出成 JSON 备份文件（**换机 / 备份**用），

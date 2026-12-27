@@ -705,6 +705,7 @@ pub fn run() {
             commands::export_external_credit_accounts_to_path,
             commands::preview_import_external_credit_accounts,
             commands::import_external_credit_accounts,
+            commands::import_external_credit_raccoon,
             commands::import_external_credit_loomy,
             commands::send_external_credit_loomy_code,
             commands::verify_external_credit_loomy_code,
