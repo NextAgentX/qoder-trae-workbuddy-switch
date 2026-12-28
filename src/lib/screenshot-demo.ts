@@ -1356,16 +1356,17 @@ function demoUsageReconcile(): GatewayUsageRecon {
  *   该条同时演示 `occurrences > 1`（同一次限流扇出到多个会话文件）；
  * - `account` / `model` 为 `null` 的条目表示 join 失败（未知兜底）。
  */
-function demoClientLimits(): ClientLimitsResponse {
+function demoClientLimits(region: Region): ClientLimitsResponse {
   const now = Date.now();
   return {
-    region: "cn",
+    region,
     since: now - 7 * 24 * 60 * 60 * 1000,
     now,
     // `entries` 必须等于 `limits.length`（后端保证两者一致）；写错会让汇总条与列表自相矛盾。
     counts: { scanned: 7, entries: 3, active: 1, unknown: 1, skipped: 3 },
     limits: [
       {
+        source: region === "cn" ? "codebuddy" : "workbuddy",
         account: "demo-user-001",
         accountUid: "demo-user-001",
         model: "deepseek-v4.1-flash",
@@ -1381,7 +1382,7 @@ function demoClientLimits(): ClientLimitsResponse {
         sessionId: "demo-session-1",
         cwd: "/demo/projects/alpha",
         agent: "cli",
-        region: "cn",
+        region,
       },
       {
         account: null,
@@ -1399,7 +1400,7 @@ function demoClientLimits(): ClientLimitsResponse {
         sessionId: "demo-session-2",
         cwd: null,
         agent: "Explore",
-        region: "cn",
+        region,
       },
       {
         account: "demo-user-002",
@@ -1418,7 +1419,7 @@ function demoClientLimits(): ClientLimitsResponse {
         sessionId: "demo-session-3",
         cwd: "/demo/projects/beta",
         agent: "cli",
-        region: "cn",
+        region,
       },
     ],
   };
@@ -3633,7 +3634,7 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
       return demoSessionReplicas();
     /* 客户端限流台账（只读观测）。演示数据为**虚构**：一条仍受限 + 一条已恢复，
        用于呈现「仍受限置顶 / 已恢复灰显」的排序与状态（不伪造真实账号数据）。 */
-    case "client_limits": return demoClientLimits();
+    case "client_limits": return demoClientLimits(args?.region === "global" ? "global" : "cn");
     /* 「今日 Token」按账号聚合（只读）。演示数据**如实演示三条诚实边界**：
        demo-user-002 **刻意缺席** ⇒ 卡片渲染「—」（今日无记录/未知，非 0）；
        demo-user-003 值为**全 0** ⇒ 渲染真实 `0`；`gatewayTruncated: true` ⇒ 渲染下界 `≥N`。 */

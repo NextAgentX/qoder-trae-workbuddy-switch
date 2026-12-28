@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 
 import * as api from "@/lib/api";
+import { DEFAULT_LIMIT_DAYS } from "@/lib/client-limits";
 import {
   DEFAULT_GATEWAY_CONFIG,
   normalizeGatewayConfig,
@@ -13,6 +14,7 @@ import type {
   AccountStrategyView,
   ApiKeyRecord,
   CatalogSnapshot,
+  ClientLimitsResponse,
   CreateApiKeyResult,
   GatewayConfig,
   GatewayLogEntry,
@@ -169,7 +171,7 @@ interface GatewayState {
    * 消费方（探测卡 / 模型表列）**只读那份派生值**，别再各自拼一份。
    * 键是**账号 uid**（与池条目同键），内层键是**模型名**。
    */
-  probePassive: Record<string, Record<string, ModelProbeState>>;
+  probePassive: Partial<Record<Region, Record<string, Record<string, ModelProbeState>>>>;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -233,7 +235,7 @@ interface GatewayState {
   /** 取消剩余格（保留已探到的部分结果）。 */
   cancelProbe: (scope: Scope) => Promise<void>;
   /** 读取该 region 的**被动底色**（客户端台账；失败静默为空表）。 */
-  loadProbePassive: (region: Region) => Promise<void>;
+  loadProbePassive: (region: Region, snapshot?: ClientLimitsResponse) => Promise<void>;
   /**
    * 拉某作用域的**实测台账**（后端落盘、跨重启）并入 `probeCells`。
    *
@@ -537,22 +539,24 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
     }
   },
 
-  async loadProbePassive(region) {
+  async loadProbePassive(region, snapshot) {
     try {
-      const res = await api.clientLimits(region);
+      const res = snapshot ?? await api.clientLimits(region);
+      if (res.region !== region) return;
       const map: Record<string, Record<string, ModelProbeState>> = {};
       for (const entry of res.limits ?? []) {
         // 只认**仍受限**（`active`）的条目：`unknown` 推不出「仍受限」，`recovered` 已恢复。
-        if (entry.state !== "active") continue;
+        // 账号页切到更长的历史窗口时，网关仍使用默认的近 7 天。
+        if (entry.state !== "active" || entry.occurredAt < res.now - DEFAULT_LIMIT_DAYS * 86_400_000) continue;
         const uid = entry.accountUid;
         const model = entry.model;
         if (!uid || !model) continue;
         (map[uid] ??= {})[model] = "rate_limited_model";
       }
-      set({ probePassive: map });
+      set((s) => ({ probePassive: { ...s.probePassive, [region]: map } }));
     } catch {
       // 被动底色是**加分项**：拉不到就当空表，绝不让它污染主流程的错误条。
-      set({ probePassive: {} });
+      set((s) => ({ probePassive: { ...s.probePassive, [region]: {} } }));
     }
   },
 
@@ -676,10 +680,10 @@ export function useProbeCells(scope: Scope): Record<string, Record<string, Model
  * @param region 只取该区域池条目的冷却（Trae / Qoder 无 `modelCoolings` ⇒ 缺省空）。
  */
 export function useProbePassive(region: Region): Record<string, Record<string, ProbePassiveInfo>> {
-  const ledger = useGatewayStore((s) => s.probePassive);
+  const ledger = useGatewayStore((s) => s.probePassive[region]);
   const status = useGatewayStore((s) => s.status);
   return useMemo(
-    () => unionProbePassive(poolOf(status, region).accounts, ledger),
+    () => unionProbePassive(poolOf(status, region).accounts, ledger ?? {}),
     [ledger, status, region],
   );
 }
