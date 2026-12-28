@@ -236,6 +236,9 @@ export const zh = {
   // Client-scoped linked-session workbench.
   "sessions.workbench.clients": "会话客户端",
   "sessions.workbench.ideScope": "CodeBuddy IDE 版本",
+  "sessions.workbench.codebuddyCn": "CodeBuddy CN",
+  "sessions.workbench.codebuddyIde": "CodeBuddy IDE",
+  "sessions.workbench.codebuddyCnRestartNotice": "复制到目标账号时，若 CodeBuddy CN 正在运行，客户端可能自动重启。请先保存工作。",
   "sessions.workbench.directory": "关联组",
   "sessions.workbench.showSidebar": "在侧栏显示会话入口",
   "sessions.workbench.local": "本地 WorkBuddy 工具",

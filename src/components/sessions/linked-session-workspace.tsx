@@ -19,7 +19,8 @@ import { SessionGroupActions } from "./session-group-actions";
 import { NewSessionLinkDialog } from "./new-session-link-dialog";
 import { SessionActionDialog } from "./linked-session-ui";
 
-const CLIENTS: SessionGroupClient[] = ["workbuddy", "vscodeExt", "codebuddyIde"];
+type ClientTab = "workbuddy" | "vscodeExt" | "codebuddyCn" | "codebuddyIde";
+const CLIENTS: ClientTab[] = ["workbuddy", "vscodeExt", "codebuddyCn", "codebuddyIde"];
 const PAGE_SIZE = 8;
 
 export function LinkedSessionWorkspace({ client, onClientChange }: {
@@ -29,6 +30,9 @@ export function LinkedSessionWorkspace({ client, onClientChange }: {
   const t = useT();
   const [ideVariant, setIdeVariant] = useState<WbVariant>("cn");
   const variantScope = client === "codebuddyIde" ? ideVariant : undefined;
+  const activeTab: ClientTab = client === "codebuddyIde"
+    ? (ideVariant === "cn" ? "codebuddyCn" : "codebuddyIde")
+    : client;
   const contextKey = client + ":" + (variantScope ?? "");
   const [directory, setDirectory] = useState<{ key: string; list?: SessionGroupList; error?: string }>();
   const [revision, setRevision] = useState(0);
@@ -129,12 +133,12 @@ export function LinkedSessionWorkspace({ client, onClientChange }: {
   return (
     <section className="mx-auto w-full max-w-[1240px] space-y-5 px-7 py-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
-        <h1 className="text-[28px] font-[640] tracking-tight">{t("sessions.workbench.title", { client: clientLabel(t, client) })}</h1>
+        <h1 className="text-[28px] font-[640] tracking-tight">{t("sessions.workbench.title", { client: activeTab === "codebuddyCn" ? t("sessions.workbench.codebuddyCn") : clientLabel(t, client) })}</h1>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" onClick={() => setRevision((value) => value + 1)}>
             <RefreshCw aria-hidden />{t("sessions.workbench.refresh")}
           </Button>
-          {client !== "workbuddy" ? (
+          {client !== "workbuddy" && !(client === "codebuddyIde" && variantScope === "cn") ? (
             <Button variant="outline" onClick={() => void scanReplicas()} disabled={Boolean(storeError) || scanning} title={t("sessions.workbench.scanHint")}>
               <Search aria-hidden />{scanning ? t("sessions.workbench.working") : t("sessions.workbench.scanReplicas")}
             </Button>
@@ -145,19 +149,20 @@ export function LinkedSessionWorkspace({ client, onClientChange }: {
         </div>
       </header>
       <div className="flex flex-wrap items-center gap-3">
-        <Tabs value={client} onValueChange={(value) => changeContext(value as SessionGroupClient)}>
+        <Tabs value={activeTab} onValueChange={(value) => {
+          const tab = value as ClientTab;
+          if (tab === "codebuddyCn") changeContext("codebuddyIde", "cn");
+          else if (tab === "codebuddyIde") changeContext("codebuddyIde", "ai");
+          else changeContext(tab);
+        }}>
           <TabsList aria-label={t("sessions.workbench.clients")}>
-            {CLIENTS.map((item) => <TabsTrigger key={item} value={item}>{clientLabel(t, item)}</TabsTrigger>)}
+            {CLIENTS.map((item) => <TabsTrigger key={item} value={item}>
+              {item === "codebuddyCn" ? t("sessions.workbench.codebuddyCn")
+                : item === "codebuddyIde" ? t("sessions.workbench.codebuddyIde")
+                  : clientLabel(t, item)}
+            </TabsTrigger>)}
           </TabsList>
         </Tabs>
-        {client === "codebuddyIde" ? (
-          <Tabs value={ideVariant} onValueChange={(value) => changeContext(client, value as WbVariant)}>
-            <TabsList aria-label={t("sessions.workbench.ideScope")}>
-              <TabsTrigger value="cn">{t("sessions.links.region.cn")}</TabsTrigger>
-              <TabsTrigger value="ai">{t("sessions.links.region.global")}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        ) : null}
         {states.length > 1 || filter !== "all" ? (
           <Select value={filter} onValueChange={(value) => { setFilter(value as typeof filter); setPage(1); }}>
             <SelectTrigger aria-label={t("sessions.workbench.filter")}><SelectValue /></SelectTrigger>

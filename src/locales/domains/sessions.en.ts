@@ -221,6 +221,9 @@ export const en = {
   // Client-scoped linked-session workbench.
   "sessions.workbench.clients": "Session client",
   "sessions.workbench.ideScope": "CodeBuddy IDE edition",
+  "sessions.workbench.codebuddyCn": "CodeBuddy CN",
+  "sessions.workbench.codebuddyIde": "CodeBuddy IDE",
+  "sessions.workbench.codebuddyCnRestartNotice": "CodeBuddy CN may restart when copying to the target account. Save your work first.",
   "sessions.workbench.directory": "Session groups",
   "sessions.workbench.showSidebar": "Show Sessions in the sidebar",
   "sessions.workbench.local": "Local WorkBuddy tools",

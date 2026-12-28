@@ -408,7 +408,12 @@ fn empty_session_list(uid: Option<&str>, data_root: Option<&std::path::Path>) ->
 ///
 /// 两个都会在关闭 IDE **之前**校验，避免「注定失败却已关掉用户的 IDE」。
 pub(crate) fn copy_source(flavor: IdeFlavor) -> Result<(PathBuf, String), String> {
-    let root = ide_data_root().ok_or_else(|| {
+    let root = (if flavor == IdeFlavor::Cn {
+        crate::modules::codebuddy_cn_session::data_root()
+    } else {
+        ide_data_root()
+    })
+    .ok_or_else(|| {
         "未找到 CodeBuddy IDE 数据目录，无法复制会话。请先打开 CodeBuddy IDE 并登录一次。"
             .to_string()
     })?;
@@ -494,6 +499,11 @@ fn switch_ide_with_copy(
     items: &[CopyItem],
     sync_selections: &[SyncSelection],
 ) -> Result<Value, String> {
+    if flavor == IdeFlavor::Cn && !sync_selections.is_empty() {
+        return Err(
+            "CodeBuddy 国内版暂不支持同步会话内容，请使用「复制会话」创建新的关联副本".to_string(),
+        );
+    }
     if items.is_empty() && sync_selections.is_empty() {
         return flavor.switch_account(account_id, restart);
     }
@@ -519,9 +529,14 @@ fn switch_ide_with_copy(
     // 关闭前只做确定失败的检查。源 uid 的权威读取放在关闭之后：IDE 运行时
     // `state.vscdb` 可能被占用，此时回退状态文件会误判成「上次用本工具切过的账号」。
     if !items.is_empty() {
-        if ide_data_root().is_none() {
+        let data_root_available = if flavor == IdeFlavor::Cn {
+            crate::modules::codebuddy_cn_session::data_root().is_some()
+        } else {
+            ide_data_root().is_some()
+        };
+        if !data_root_available {
             return Err(
-                "未找到 CodeBuddy IDE 数据目录，无法复制会话。请先打开 CodeBuddy IDE 并登录一次。"
+                "未找到 CodeBuddy 会话数据目录，无法复制会话。请先打开客户端并登录一次。"
                     .to_string(),
             );
         }
@@ -566,15 +581,46 @@ fn switch_ide_with_copy(
             relaunch_if_closed(flavor, closed, launch_path.as_deref());
             return Err("源账号与目标账号相同，无需复制会话".to_string());
         }
-        match copy_codebuddy_ide_sessions(&root, &source_uid, &target_uid, items) {
+        let copy_result = if flavor == IdeFlavor::Cn {
+            let session_ids = items
+                .iter()
+                .map(|item| item.conversation_id.clone())
+                .collect::<Vec<_>>();
+            match crate::modules::codebuddy_cn_session::data_root() {
+                Some(root) => {
+                    let backup_root = backup_dir()
+                        .join(CODEBUDDY_IDE_STORE.backup_kind)
+                        .join(utc_iso());
+                    crate::modules::codebuddy_cn_session::copy_sessions_at(
+                        &root,
+                        &backup_root,
+                        &source_uid,
+                        &target_uid,
+                        &session_ids,
+                    )
+                }
+                None => Err("未找到 CodeBuddy 国内版会话数据目录（~/.codebuddy）".to_string()),
+            }
+        } else {
+            copy_codebuddy_ide_sessions(&root, &source_uid, &target_uid, items)
+        };
+        match copy_result {
             Ok(mut report) => {
                 // 复制成功即登记「源 ↔ 副本」关联；登记失败不回滚复制，只写进报告。
-                let link_errors = codebuddy_ide_session_sync::register_copied_sessions(
-                    &root,
-                    &SessionPaths::for_codebuddy_ide(),
-                    crate::modules::linked_workbuddy::WbVariant::for_region(flavor.region()),
-                    &report,
-                );
+                let link_errors = if flavor == IdeFlavor::Cn {
+                    crate::modules::codebuddy_cn_session::register_copied_sessions(
+                        &SessionPaths::for_codebuddy_ide(),
+                        None,
+                        &report,
+                    )
+                } else {
+                    codebuddy_ide_session_sync::register_copied_sessions(
+                        &root,
+                        &SessionPaths::for_codebuddy_ide(),
+                        crate::modules::linked_workbuddy::WbVariant::for_region(flavor.region()),
+                        &report,
+                    )
+                };
                 if !link_errors.is_empty() {
                     report["linkErrors"] = json!(link_errors);
                 }

@@ -20,9 +20,9 @@ use crate::modules::session_link::{
     ContentState, LinkGroup, LinkMember, MemberState, StoreState, SyncVerdict,
 };
 use crate::modules::{
-    account, codebuddy_ide_session, codebuddy_ide_session_sync, config, linked_vscode_session,
-    linked_workbuddy, process, region::Region, session, session_link, switch, vscode_ext,
-    vscode_session_sync,
+    account, codebuddy_cn_session, codebuddy_ide_session, codebuddy_ide_session_sync, config,
+    linked_vscode_session, linked_workbuddy, process, region::Region, session, session_link,
+    switch, vscode_ext, vscode_session_sync,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,9 +59,12 @@ impl SessionClient {
         }
     }
 
-    fn initialized_store_paths(self) -> Result<SessionPaths, String> {
+    fn initialized_store_paths(self, scope: Option<WbVariant>) -> Result<SessionPaths, String> {
         match self {
             Self::Workbuddy => session::ensure_link_store(),
+            // CodeBuddy 国内版的会话数据在 `~/.codebuddy`（SQLite + JSONL），没有旧
+            // `CodeBuddyExtension` 数据仓可迁移：只取关联存储路径，不跑旧仓的 legacy 迁移。
+            Self::CodebuddyIde if uses_codebuddy_cn(self, scope) => Ok(self.store_paths()),
             Self::CodebuddyIde | Self::VscodeExt => {
                 let paths = self.store_paths();
                 if let (Some(spec), Some(root)) = (self.store_spec(), self.data_root()) {
@@ -352,6 +355,9 @@ fn list_account_sessions(
     let uid = account::get_str(&account, "uid")
         .filter(|uid| linked_vscode_session::is_safe_uid(uid))
         .ok_or("账号缺少有效的 uid")?;
+    if uses_codebuddy_cn(client, scope) {
+        return Ok(codebuddy_cn_session::list_sessions_for_uid(&uid));
+    }
     let Some(spec) = client.store_spec() else {
         return Err("当前客户端未提供会话目录".to_string());
     };
@@ -385,7 +391,7 @@ pub fn list(client: SessionClient, scope: Option<WbVariant>) -> Result<Value, St
         "storeStatus": "missing",
         "groups": [],
     });
-    let paths = match client.initialized_store_paths() {
+    let paths = match client.initialized_store_paths(scope) {
         Ok(paths) => paths,
         Err(reason) => {
             result["storeStatus"] = json!("unavailable");
@@ -424,7 +430,7 @@ pub fn detail(
     group_id: &str,
 ) -> Result<Value, String> {
     client.validate_scope(scope)?;
-    let paths = client.initialized_store_paths()?;
+    let paths = client.initialized_store_paths(scope)?;
     let store = match session_link::load_store(&paths) {
         StoreState::Ready(store) => store,
         StoreState::Missing => return Err("会话关联组不存在".to_string()),
@@ -450,6 +456,9 @@ pub fn preview_pair(
     source_member_id: &str,
     target_member_id: &str,
 ) -> Result<Value, String> {
+    if uses_codebuddy_cn(client, scope) {
+        return Err(CODEBUDDY_CN_SYNC_UNSUPPORTED.to_string());
+    }
     let context = resolve_pair(client, scope, group_id, source_member_id, target_member_id)?;
     preview_resolved_pair(client, scope, &context)
 }
@@ -466,6 +475,9 @@ pub fn sync_pair(
     mode: &str,
     restart: bool,
 ) -> Result<Value, String> {
+    if uses_codebuddy_cn(client, scope) {
+        return Err(CODEBUDDY_CN_SYNC_UNSUPPORTED.to_string());
+    }
     let context = resolve_pair(client, scope, group_id, source_member_id, target_member_id)?;
     if preview_token.trim().is_empty() {
         return Err("缺少会话同步预览凭据".to_string());
@@ -503,6 +515,9 @@ pub fn sync_unify_batch(
     targets: &[GroupUnifyTarget],
     restart: bool,
 ) -> Result<Value, String> {
+    if uses_codebuddy_cn(client, scope) {
+        return Err(CODEBUDDY_CN_SYNC_UNSUPPORTED.to_string());
+    }
     match client {
         SessionClient::Workbuddy => {
             sync_unify_batch_workbuddy(scope, group_id, source_member_id, targets)
@@ -715,6 +730,9 @@ pub fn sync_safe_batch(
     group_id: &str,
     restart: bool,
 ) -> Result<Value, String> {
+    if uses_codebuddy_cn(client, scope) {
+        return Err(CODEBUDDY_CN_SYNC_UNSUPPORTED.to_string());
+    }
     let detail = detail(client, scope, group_id)?;
     let source_member_id = detail
         .get("safeSourceMemberId")
@@ -840,7 +858,7 @@ pub fn add_member(
     restart: bool,
 ) -> Result<Value, String> {
     client.validate_scope(scope)?;
-    let paths = client.initialized_store_paths()?;
+    let paths = client.initialized_store_paths(scope)?;
     let accounts = load_group_accounts();
     let target = accounts
         .iter()
@@ -909,6 +927,9 @@ pub fn add_member(
             }))
         }
         SessionClient::CodebuddyIde | SessionClient::VscodeExt => {
+            if uses_codebuddy_cn(client, scope) {
+                return add_codebuddy_cn_member(&paths, &source, &target, &target_uid, group_id);
+            }
             let variant = scope.unwrap_or_else(|| account_variant(&target));
             let _operation_lock = session_link::try_acquire_client_ops_lock(&paths)?;
             // Recheck under the operation lock: the underlying IDE/plugin copy kernels are not idempotent.
@@ -1047,7 +1068,7 @@ pub fn copy_linked_sessions(
     if session_ids.is_empty() {
         return Err("缺少要复制的会话".to_string());
     }
-    let paths = client.initialized_store_paths()?;
+    let paths = client.initialized_store_paths(scope)?;
     let accounts = load_group_accounts();
     let in_scope = |item: &&Value| scope.is_none_or(|variant| account_variant(item) == variant);
     let source = accounts
@@ -1075,6 +1096,9 @@ pub fn copy_linked_sessions(
     }
     if source_uid == target_uid {
         return Err("来源账号与目标账号相同，无需复制会话".to_string());
+    }
+    if uses_codebuddy_cn(client, scope) {
+        return copy_codebuddy_cn_linked_sessions(&paths, &source_uid, &target_uid, session_ids);
     }
     let root = client.data_root().ok_or_else(|| {
         if client == SessionClient::CodebuddyIde {
@@ -1196,6 +1220,9 @@ pub fn claim_existing_replicas(
     if client == SessionClient::Workbuddy {
         return Err("当前客户端暂不支持扫描已有会话副本，请使用新建关联".to_string());
     }
+    if uses_codebuddy_cn(client, scope) {
+        return Err("CodeBuddy 国内版暂不支持扫描已有会话副本，请使用新建关联".to_string());
+    }
     let root = client.data_root().ok_or_else(|| {
         if client == SessionClient::CodebuddyIde {
             "未找到 CodeBuddy IDE 会话数据目录".to_string()
@@ -1206,7 +1233,7 @@ pub fn claim_existing_replicas(
     let spec = client
         .store_spec()
         .ok_or_else(|| "客户端数据仓不可用".to_string())?;
-    let paths = client.initialized_store_paths()?;
+    let paths = client.initialized_store_paths(scope)?;
     let _operation_lock = session_link::try_acquire_client_ops_lock(&paths)?;
     let accounts = load_group_accounts();
     let scan_accounts: Vec<vscode_session_sync::ReplicaScanAccount> = accounts
@@ -1252,6 +1279,9 @@ pub fn merge_duplicate_replicas(
     if client == SessionClient::Workbuddy {
         return Err("当前客户端暂不支持合并重复副本".to_string());
     }
+    if uses_codebuddy_cn(client, scope) {
+        return Err("CodeBuddy 国内版暂不支持合并重复副本".to_string());
+    }
     let root = client.data_root().ok_or_else(|| {
         if client == SessionClient::CodebuddyIde {
             "未找到 CodeBuddy IDE 会话数据目录".to_string()
@@ -1262,7 +1292,7 @@ pub fn merge_duplicate_replicas(
     let spec = client
         .store_spec()
         .ok_or_else(|| "客户端数据仓不可用".to_string())?;
-    let paths = client.initialized_store_paths()?;
+    let paths = client.initialized_store_paths(scope)?;
     let _operation_lock = session_link::try_acquire_client_ops_lock(&paths)?;
     let report = vscode_session_sync::merge_duplicate_replicas_in(spec, &root, &paths, cleanup)?;
     Ok(json!({
@@ -1285,7 +1315,7 @@ pub fn remove_member(
     member_id: &str,
 ) -> Result<Value, String> {
     client.validate_scope(scope)?;
-    let paths = client.initialized_store_paths()?;
+    let paths = client.initialized_store_paths(scope)?;
     let _locks = lock_group_removal(client, &paths, group_id)?;
     // 单次存储锁内完成读改写：失败不写盘、不推进 revision（`with_link_store_write` 契约）。
     let (group_removed, remaining) = session_link::with_link_store_write(&paths, |store| {
@@ -1364,7 +1394,7 @@ pub fn delete_group(
     group_id: &str,
 ) -> Result<Value, String> {
     client.validate_scope(scope)?;
-    let paths = client.initialized_store_paths()?;
+    let paths = client.initialized_store_paths(scope)?;
     let _locks = lock_group_removal(client, &paths, group_id)?;
     // 单次存储锁内完成读改写：失败不写盘、不推进 revision（`with_link_store_write` 契约）。
     let removed = session_link::with_link_store_write(&paths, |store| {
@@ -1412,7 +1442,7 @@ fn resolve_pair(
     target_member_id: &str,
 ) -> Result<PairContext, String> {
     client.validate_scope(scope)?;
-    let paths = client.initialized_store_paths()?;
+    let paths = client.initialized_store_paths(scope)?;
     let store = match session_link::load_store(&paths) {
         StoreState::Ready(store) => store,
         StoreState::Missing => return Err("会话关联组不存在".to_string()),
@@ -1503,6 +1533,9 @@ fn preview_resolved_pair(
     scope: Option<WbVariant>,
     pair: &PairContext,
 ) -> Result<Value, String> {
+    if uses_codebuddy_cn(client, scope) {
+        return Err(CODEBUDDY_CN_SYNC_UNSUPPORTED.to_string());
+    }
     let paths = client.store_paths();
     let report = match client {
         SessionClient::Workbuddy => {
@@ -1764,6 +1797,9 @@ fn run_pair_sync(
     selections: &[SyncSelection],
     editor_prepared: bool,
 ) -> Result<Value, String> {
+    if uses_codebuddy_cn(client, scope) {
+        return Err(CODEBUDDY_CN_SYNC_UNSUPPORTED.to_string());
+    }
     let paths = client.store_paths();
     let report = match client {
         SessionClient::Workbuddy => linked_workbuddy::sync_sessions_cross(
@@ -1886,6 +1922,214 @@ fn validate_target_compatibility(
         // The plugin uses one account-scoped store across account regions.
         SessionClient::VscodeExt => Ok(()),
     }
+}
+
+/// CodeBuddy 桌面客户端国内版（`variantScope = cn`）的会话数据根是 `~/.codebuddy`，
+/// 与旧 `CodeBuddyExtension` 数据仓（国际版 / 旧 IDE 会话仓）无关：列表、复制与组内快照
+/// 都走 [`codebuddy_cn_session`]。
+fn uses_codebuddy_cn(client: SessionClient, scope: Option<WbVariant>) -> bool {
+    client == SessionClient::CodebuddyIde && scope == Some(WbVariant::Cn)
+}
+
+/// 国内版暂不支持改写既有会话的内容同步入口（只支持「复制会话」创建新副本）。
+const CODEBUDDY_CN_SYNC_UNSUPPORTED: &str =
+    "CodeBuddy 国内版暂不支持同步会话内容，请使用「复制会话」创建新的关联副本";
+
+/// 国内版「复制会话」：复制到目标账号并登记关联（无现成组则新建）。
+fn copy_codebuddy_cn_linked_sessions(
+    paths: &SessionPaths,
+    source_uid: &str,
+    target_uid: &str,
+    session_ids: &[String],
+) -> Result<Value, String> {
+    let root = codebuddy_cn_session::data_root()
+        .ok_or_else(|| "未找到 CodeBuddy 国内版会话数据目录（~/.codebuddy）".to_string())?;
+    let _operation_lock = session_link::try_acquire_client_ops_lock(paths)?;
+    let backup_root = paths
+        .backup_root()
+        .join(CODEBUDDY_IDE_STORE.backup_kind)
+        .join(config::utc_iso());
+    let report = codebuddy_cn_session::copy_sessions_at(
+        &root,
+        &backup_root,
+        source_uid,
+        target_uid,
+        session_ids,
+    )?;
+    let count = |key: &str| {
+        report
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let copied = count("copied");
+    let already = count("alreadyLinked");
+    let skipped = report
+        .get("skipped")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let client = SessionClient::CodebuddyIde.as_str();
+    if copied == 0 {
+        return Ok(json!({
+            "status": if already > 0 { "alreadyLinked" } else { "failed" },
+            "client": client,
+            "report": report,
+            "skipped": skipped,
+        }));
+    }
+    let link_errors = codebuddy_cn_session::register_copied_sessions(paths, None, &report);
+    if !link_errors.is_empty() {
+        return Ok(json!({
+            "status": "copiedUnlinked",
+            "client": client,
+            "report": report,
+            "linkErrors": link_errors,
+            "skipped": skipped,
+        }));
+    }
+    Ok(json!({
+        "status": "linked",
+        "client": client,
+        "report": report,
+        "linkErrors": [],
+        "skipped": skipped,
+    }))
+}
+
+/// 国内版「把来源成员复制给目标账号」并登记进指定关联组。
+fn add_codebuddy_cn_member(
+    paths: &SessionPaths,
+    source: &LinkMember,
+    target: &Value,
+    target_uid: &str,
+    group_id: &str,
+) -> Result<Value, String> {
+    let client = SessionClient::CodebuddyIde.as_str();
+    let root = codebuddy_cn_session::data_root()
+        .ok_or_else(|| "未找到 CodeBuddy 国内版会话数据目录（~/.codebuddy）".to_string())?;
+    let _operation_lock = session_link::try_acquire_client_ops_lock(paths)?;
+    // 带锁复核：目标账号此刻不能已是该组的 active 成员。
+    let current = match session_link::load_store(paths) {
+        StoreState::Ready(store) => store,
+        StoreState::Missing => return Err("会话关联组不存在".to_string()),
+        StoreState::Unavailable(reason) => return Err(format!("会话关联组暂不可用：{reason}")),
+    };
+    let current_group = current
+        .groups
+        .iter()
+        .find(|candidate| candidate.id == group_id && candidate.variant == WbVariant::Cn)
+        .ok_or_else(|| "会话关联组已变化，请重新读取会话列表后重试".to_string())?;
+    if current_group
+        .members
+        .iter()
+        .any(|member| member.uid == target_uid && member.state == MemberState::Active)
+    {
+        return Ok(json!({
+            "status": "alreadyLinked",
+            "client": client,
+            "groupId": group_id,
+            "targetAccountId": target.get("id").cloned().unwrap_or(Value::Null),
+        }));
+    }
+    let backup_root = paths
+        .backup_root()
+        .join(CODEBUDDY_IDE_STORE.backup_kind)
+        .join(config::utc_iso());
+    let report = codebuddy_cn_session::copy_sessions_at(
+        &root,
+        &backup_root,
+        &source.uid,
+        target_uid,
+        std::slice::from_ref(&source.session_id),
+    )?;
+    let copied = report
+        .get("copied")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if copied == 0 {
+        let already = report
+            .get("alreadyLinked")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        return Ok(json!({
+            "status": if already > 0 { "alreadyLinked" } else { "failed" },
+            "client": client,
+            "groupId": group_id,
+            "report": report,
+        }));
+    }
+    let link_errors =
+        codebuddy_cn_session::register_copied_sessions(paths, Some(group_id), &report);
+    if !link_errors.is_empty() {
+        return Ok(json!({
+            "status": "copiedUnlinked",
+            "client": client,
+            "groupId": group_id,
+            "report": report,
+            "linkErrors": link_errors,
+        }));
+    }
+    Ok(json!({
+        "status": "linked",
+        "client": client,
+        "groupId": group_id,
+        "report": report,
+        "linkErrors": [],
+    }))
+}
+
+/// 国内版会话组成员快照（标题 / 项目标签 / 更新时间 / 正文状态）。
+fn codebuddy_cn_member_snapshot(
+    member: &LinkMember,
+    cache: &mut HashMap<(String, String), Vec<Value>>,
+) -> (String, String, i64, ContentState) {
+    let rows = cache
+        .entry((WbVariant::Cn.as_str().to_string(), member.uid.clone()))
+        .or_insert_with(|| {
+            codebuddy_cn_session::list_sessions_for_uid(&member.uid)
+                .get("sessions")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        });
+    let row = rows
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(member.session_id.as_str()));
+    let title = row
+        .and_then(|row| row.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("会话标题暂不可用")
+        .to_string();
+    let cwd = row
+        .and_then(|row| row.get("cwd"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let project = basename(cwd);
+    let updated_at = row
+        .and_then(|row| row.get("updatedAt"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let content = if row.is_none()
+        || row
+            .and_then(|row| row.get("hasHistory"))
+            .and_then(Value::as_bool)
+            == Some(false)
+    {
+        ContentState::Missing
+    } else {
+        codebuddy_cn_session::session_content_state(&member.session_id)
+    };
+    (
+        title,
+        if project.is_empty() {
+            String::new()
+        } else {
+            format!("项目 {project}")
+        },
+        updated_at,
+        content,
+    )
 }
 
 fn group_is_in_scope(client: SessionClient, scope: Option<WbVariant>, group: &LinkGroup) -> bool {
@@ -2322,6 +2566,12 @@ fn member_snapshot(
     member: &LinkMember,
     cache: &mut HashMap<(String, String), Vec<Value>>,
 ) -> (String, String, i64, ContentState) {
+    // CodeBuddy 国内版：会话数据在 `~/.codebuddy`（与旧 IDE 数据仓无关），按 CN 口径取快照。
+    if client == SessionClient::CodebuddyIde
+        && session_link::member_variant(group, member) == WbVariant::Cn
+    {
+        return codebuddy_cn_member_snapshot(member, cache);
+    }
     match client {
         SessionClient::Workbuddy => {
             let variant = session_link::member_variant(group, member);
@@ -2763,7 +3013,7 @@ mod tests {
         // issue #316：CodeBuddy IDE 已接入整组统一，不再被「仅支持插件」文案拒绝。
         let error = sync_unify_batch(
             SessionClient::CodebuddyIde,
-            Some(WbVariant::Cn),
+            Some(WbVariant::Ai),
             "group",
             "source",
             &[],
@@ -2772,6 +3022,18 @@ mod tests {
         .unwrap_err();
         assert!(!error.contains("仅 WorkBuddy"), "{error}");
         assert!(error.contains("没有需要同步的目标副本"), "{error}");
+
+        // 国内版（cn）暂不支持内容同步：显式文案拒绝，而不是落进旧数据仓报「找不到目录」。
+        let error = sync_unify_batch(
+            SessionClient::CodebuddyIde,
+            Some(WbVariant::Cn),
+            "group",
+            "source",
+            &[],
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error, CODEBUDDY_CN_SYNC_UNSUPPORTED);
     }
 
     fn member_view(

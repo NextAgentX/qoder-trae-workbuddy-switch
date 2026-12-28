@@ -34,6 +34,8 @@ pub mod client_settings;
 pub mod codebuddy_cli;
 // issue #86：CodeBuddy IDE 长期记忆（`~/.codebuddy/memery/`）的合并 —— **认清结构才写**。
 pub mod codebuddy_cn_ide;
+// CodeBuddy 国内版桌面客户端（WorkBuddy Code CN）的会话列表 / 复制 / 关联登记（`~/.codebuddy`）。
+pub mod codebuddy_cn_session;
 pub mod codebuddy_memory;
 // P9 · 桌面悬浮窗的**只读**数据模型 + provider（跨来源的会话 / 任务状态）。
 pub mod companion;

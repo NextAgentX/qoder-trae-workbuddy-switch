@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
-import { asError, listExtSessions } from "@/lib/api";
+import { asError, listAccountSessions, listExtSessions } from "@/lib/api";
 import { displayText } from "@/lib/display-text";
 import { useT } from "@/lib/i18n";
 import type { ExtClientId, ExtCopyItem, ExtSession } from "@/lib/types";
@@ -9,6 +9,7 @@ import type { ExtClientId, ExtCopyItem, ExtSession } from "@/lib/types";
 interface ExtensionSessionCopyProps {
   client: ExtClientId;
   sourceUid: string;
+  codebuddyCnAccountId?: string;
   selected: ExtCopyItem[];
   onChange: (items: ExtCopyItem[]) => void;
 }
@@ -25,7 +26,7 @@ function formatSize(bytes: number): string {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
-export function ExtensionSessionCopy({ client, sourceUid, selected, onChange }: ExtensionSessionCopyProps) {
+export function ExtensionSessionCopy({ client, sourceUid, codebuddyCnAccountId, selected, onChange }: ExtensionSessionCopyProps) {
   const t = useT();
   const [sessions, setSessions] = useState<ExtSession[]>([]);
   const [busy, setBusy] = useState(true);
@@ -35,7 +36,17 @@ export function ExtensionSessionCopy({ client, sourceUid, selected, onChange }: 
     setBusy(true);
     setError(undefined);
     onChange([]);
-    void listExtSessions(client, sourceUid).then((result) => {
+    const loadSessions = codebuddyCnAccountId
+      ? listAccountSessions(codebuddyCnAccountId, "codebuddyIde", "cn").then((result) => ({ sessions: result.sessions.map((session) => ({
+          id: session.id,
+          workspaceHash: session.workspaceHash ?? "",
+          title: session.title,
+          updatedAt: session.updatedAt,
+          type: "conversation",
+          hasHistory: session.hasHistory,
+        })) }))
+      : listExtSessions(client, sourceUid);
+    void loadSessions.then((result) => {
       if (!active) return;
       setSessions(result.sessions);
       // ★ issue #349：默认一条都不勾选。复制是写操作，用户必须显式勾选要带过去的会话；
@@ -47,7 +58,7 @@ export function ExtensionSessionCopy({ client, sourceUid, selected, onChange }: 
       if (active) setBusy(false);
     });
     return () => { active = false; };
-  }, [client, sourceUid, onChange]);
+  }, [client, sourceUid, codebuddyCnAccountId, onChange]);
 
   if (busy) return <Skeleton className="h-12 w-full" />;
   if (error) return <p role="alert" className="text-sm text-destructive">{error}</p>;
@@ -89,7 +100,7 @@ export function ExtensionSessionCopy({ client, sourceUid, selected, onChange }: 
           );
         })}
       </div>
-      {checkedSessions.length > 0 ? (
+      {checkedSessions.length > 0 && !codebuddyCnAccountId ? (
         <p className="text-[11.5px] text-muted-foreground" data-ext-dedup-summary>
           {t("sessions.ext.dedupSummary", {
             replicas: checkedReplicas,

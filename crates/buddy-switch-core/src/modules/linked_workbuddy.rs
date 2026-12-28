@@ -503,25 +503,31 @@ fn list_sessions_for_user_at(paths: &SessionPaths, uid: &str) -> Value {
     }
     let has_custom = column_exists(&conn, "sessions", "custom_title");
     let has_playground = column_exists(&conn, "sessions", "is_playground");
-    let sql = match (has_custom, has_playground) {
-        (true, true) => {
-            "SELECT id, cwd, title, custom_title, updated_at, is_playground FROM sessions \
-             WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC"
-        }
-        (true, false) => {
-            "SELECT id, cwd, title, custom_title, updated_at, 0 FROM sessions \
-             WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC"
-        }
-        (false, true) => {
-            "SELECT id, cwd, title, NULL, updated_at, is_playground FROM sessions \
-             WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC"
-        }
-        (false, false) => {
-            "SELECT id, cwd, title, NULL, updated_at, 0 FROM sessions \
-             WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC"
-        }
+    // ★ 与 `session.rs::query_session_rows` 同口径：cwd 已注册为空间路径 ⇒ 归为「工作区」，
+    //   无视 sessions.is_playground 的错标（客户端在新工作区里创建的会话会被错标为 playground）。
+    let has_spaces = table_exists(&conn, "spaces") && table_exists(&conn, "space_folders");
+    let cwd_is_space_expr = if has_spaces {
+        "EXISTS( \
+            SELECT 1 FROM space_folders sf JOIN spaces sp ON sp.id = sf.space_id \
+            WHERE sp.user_id = sessions.user_id \
+              AND replace(sf.path, '\\', '/') = replace(sessions.cwd, '\\', '/') \
+        )"
+    } else {
+        "0"
     };
-    let mut stmt = match conn.prepare(sql) {
+    let base_cols = match (has_custom, has_playground) {
+        (true, true) => "id, cwd, title, custom_title, updated_at, is_playground",
+        (true, false) => "id, cwd, title, custom_title, updated_at, 0",
+        (false, true) => "id, cwd, title, NULL, updated_at, is_playground",
+        (false, false) => "id, cwd, title, NULL, updated_at, 0",
+    };
+    let sql = format!(
+        "SELECT {base_cols}, {cwd_is_space} FROM sessions \
+         WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC",
+        base_cols = base_cols,
+        cwd_is_space = cwd_is_space_expr
+    );
+    let mut stmt = match conn.prepare(&sql) {
         Ok(s) => s,
         Err(_) => return json!([]),
     };
@@ -533,25 +539,31 @@ fn list_sessions_for_user_at(paths: &SessionPaths, uid: &str) -> Value {
             row.get::<_, Option<String>>(3)?,
             row.get::<_, Option<i64>>(4)?,
             row.get::<_, Option<i64>>(5)?,
+            row.get::<_, Option<i64>>(6)?,
         ))
     });
 
     let mut sessions: Vec<Value> = Vec::new();
     if let Ok(iter) = rows {
         for r in iter.flatten() {
-            let (cid, cwd, title, custom_title, updated_at, is_playground) = r;
+            let (cid, cwd, title, custom_title, updated_at, is_playground, cwd_is_space) = r;
             let cid = cid.unwrap_or_default();
             let cwd = cwd.unwrap_or_default();
             if is_claw_workspace(&cwd) {
                 continue;
             }
+            let playground = if cwd_is_space.unwrap_or(0) != 0 {
+                false
+            } else {
+                is_playground.unwrap_or(0) != 0
+            };
             sessions.push(json!({
                 "id": cid,
                 "title": session_display_title(title, custom_title),
                 "cwd": cwd,
                 "updatedAt": updated_at.unwrap_or(0),
                 "hasHistory": find_project_jsonl(paths, &cid).is_some(),
-                "isPlayground": is_playground.unwrap_or(0) != 0,
+                "isPlayground": playground,
             }));
         }
     }

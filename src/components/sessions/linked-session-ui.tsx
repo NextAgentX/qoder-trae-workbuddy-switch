@@ -55,8 +55,11 @@ export function matchesPreview(
     && preview.sourceMemberId === sourceId && preview.targetMemberId === targetId;
 }
 
-export function restartNotice(t: Translate, client: SessionGroupClient): string {
+export function restartNotice(t: Translate, client: SessionGroupClient, variantScope?: WbVariant): string {
   if (client === "vscodeExt") return t("sessions.workbench.restartVsCode");
+  if (client === "codebuddyIde" && variantScope === "cn") {
+    return t("sessions.workbench.codebuddyCnRestartNotice");
+  }
   return t(client === "codebuddyIde" ? "sessions.workbench.ideClose" : "sessions.workbench.restartWorkBuddy");
 }
 
