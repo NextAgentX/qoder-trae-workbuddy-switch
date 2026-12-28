@@ -445,6 +445,8 @@ export const en = {
   "wbAccounts.limits.emptyNoLedgerDesc": "Pick accounts and models in the gateway's rate-limit probe (costs are stated there); one round is enough for the results to show up here.",
   "wbAccounts.limits.emptyNoLimitNoLedger": "No limited cells in the probe results.",
   "wbAccounts.limits.emptyNoLimitNoLedgerDesc": "All available is good news — the full matrix (including available cells and their latency) lives in the gateway probe.",
+  "wbAccounts.limits.accountActive": "Still rate-limited",
+  "wbAccounts.limits.accountPending": "Rate limit reported, unconfirmed",
   "wbAccounts.limits.active": "Limited",
   "wbAccounts.limits.recovered": "Recovered",
   // "Reset time unknown" is a third state — neither "limited" nor "recovered".
@@ -462,7 +464,7 @@ export const en = {
   "wbAccounts.limits.summarySkipped": " · {skipped} non-limit errors excluded",
   "wbAccounts.limits.skippedHint": "Network-class errors inside the range (502 unreachable, ECONNRESET aborted, …) are not upstream rate limits, so they are excluded from this ledger — only their count is reported.",
   "wbAccounts.limits.occurrences": "{count} records",
-  "wbAccounts.limits.occurrencesHint": "This row merges {count} raw records (same account · model · code · reset time). A single upstream limit fans out into several session files, so this is often > 1.",
+  "wbAccounts.limits.occurrencesHint": "This row merges {count} raw records (same client · account · model · code · reset time). A single upstream limit fans out into several session files, so this is often > 1.",
   "wbAccounts.limits.code": "Code {code}",
   "wbAccounts.limits.queued": "Queued",
   "wbAccounts.limits.queuedHint": "Upstream queue-class error (6020 / 6022): the model is busy or your usage limit is reached. Exact wording is pending confirmation; shown as the raw code for now.",

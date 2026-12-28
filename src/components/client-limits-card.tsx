@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Gauge, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 
-import { clientLimits } from "@/lib/api";
+import { clientName, limitRowKey } from "@/lib/client-limits";
+import type { useClientLimits, WindowKey } from "@/lib/use-client-limits";
 import { formatDate } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import {
@@ -18,7 +19,7 @@ import {
 } from "@/lib/limit-link";
 import { scopeFromLegacy } from "@/lib/scope";
 import type { TranslationKey } from "@/locales/zh";
-import type { ClientLimitEntry, ClientLimitsResponse, ModelProbeCell, Region } from "@/lib/types";
+import type { ClientLimitEntry, ModelProbeCell, Region } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useGatewayStore, useProbeCells } from "@/stores/gateway";
 import { Badge } from "@/components/ui/badge";
@@ -28,11 +29,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-
-/** 扫描范围：`7` / `30` / `all`（`all` = 全量）。 */
-type WindowKey = "7" | "30" | "all";
-
-const WINDOW_DAYS: Record<WindowKey, number> = { "7": 7, "30": 30, all: 0 };
 
 const WINDOW_LABELS: Record<WindowKey, TranslationKey> = {
   "7": "wbAccounts.limits.window.7",
@@ -78,7 +74,7 @@ const TONE_VARIANTS = {
 /**
  * 客户端限流台账卡片：**账号 × 模型 × 恢复时刻**（**只读**观测）。
  *
- * 数据源是客户端自身落盘的三张只读表 join（见 core `client_limits.rs`）——
+ * 数据源是客户端会话日志与只读元数据（见 core `client_limits.rs`）——
  * **不依赖网关、不代理客户端流量、不要求客户端配合**。后端已把「仍受限 → 未知 → 已恢复」
  * 排好序，本组件只负责渲染（PRD S4）。
  *
@@ -100,24 +96,11 @@ const TONE_VARIANTS = {
  */
 export function ClientLimitsCard({
   region,
-  ledger = true,
+  ledger,
 }: {
   region: Region;
-  /**
-   * 本平台**是否有「客户端限流台账」**（默认 `true`）。
-   *
-   * 台账来自 core `client_limits`：它扫的是 **WorkBuddy 客户端**落盘的会话 jsonl。
-   * Qoder / Trae 没有这份日志 ⇒ 传 `false`：
-   *
-   * - **不发** `client_limits` 请求（⚠️ 传了也不会报错，只会把 **WB 的**限流记录画到别的平台上
-   *   —— 串台比空表坏得多）；
-   * - 不画窗口 Tabs（没有台账可切窗口）；
-   * - 卡头「实测 N 格」的目标改由**已探出的限流格**给出；主列表 = 这些格
-   *   （WB 里它们收在卡尾「实测独有」折叠里，因为 WB 的主列表是台账）。
-   *
-   * 其余（行结构、恢复/实测时刻、入口、汇总）与 WB **完全同一套**。
-   */
-  ledger?: boolean;
+  /** WorkBuddy 账号页共享台账。Qoder 和 Trae 显式禁用，只展示实测结论。 */
+  ledger: ReturnType<typeof useClientLimits> | false;
 }) {
   const t = useT();
   const location = useLocation();
@@ -128,10 +111,9 @@ export function ClientLimitsCard({
   );
   const probePath = `/s/${scope}/gateway?type=independent&sub=models`;
 
-  const [windowKey, setWindowKey] = useState<WindowKey>("7");
-  const [data, setData] = useState<ClientLimitsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const data = ledger ? ledger.data : undefined;
+  const loading = ledger && ledger.loading;
+  const error = ledger && ledger.error;
   const [starting, setStarting] = useState(false);
 
   /* ── 探测数据（与网关卡同源） ── */
@@ -140,47 +122,10 @@ export function ClientLimitsCard({
   const startProbe = useGatewayStore((s) => s.startProbe);
   const refreshProbeStatus = useGatewayStore((s) => s.refreshProbeStatus);
   const cancelProbe = useGatewayStore((s) => s.cancelProbe);
-  /** 台账刷新后同步网关侧的「被动底色」——否则网关卡/模型表那一列会停在旧台账上。 */
-  const loadProbePassive = useGatewayStore((s) => s.loadProbePassive);
   /** 拉**落盘台账**（跨重启的实测结论）：账号页是它的主要读者（网卡矩阵也读同一份）。 */
   const loadProbeLedger = useGatewayStore((s) => s.loadProbeLedger);
   /** 落盘台账的最近写入时刻（只用于汇总条文案）。 */
   const ledgerAt = useGatewayStore((s) => s.probeLedgerAt[scope]);
-
-  // 竞态防护：切 region / 切窗口时旧请求可能后到，用序号丢弃过期响应。
-  const requestSeq = useRef(0);
-
-  const load = useCallback(async () => {
-    /* 无台账平台：这个请求它没有意义（见 `ledger` 的文档）。显式短路，别让「空表」伪装成
-       「窗口内没有限流」。 */
-    if (!ledger) {
-      requestSeq.current += 1;
-      setData(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-    const seq = ++requestSeq.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await clientLimits(region, WINDOW_DAYS[windowKey]);
-      if (seq !== requestSeq.current) return;
-      setData(next);
-      /* 两侧共用一份台账口径：刷新完顺手让网关侧被动底色跟上（拉不到就静默，
-         它是加分项，不该污染本卡错误条）。 */
-      void loadProbePassive(region);
-    } catch (cause) {
-      if (seq !== requestSeq.current) return;
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
-    }
-  }, [region, windowKey, ledger, loadProbePassive]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   /* 进入本卡就对齐一次实测快照：可能是网关页刚发起的探测（同一份数据）。
      store 在 `running` 时会自己续轮询（单实例），故这里只拉第一枪。 */
@@ -190,7 +135,7 @@ export function ClientLimitsCard({
     void loadProbeLedger(scope);
   }, [scope, refreshProbeStatus, loadProbeLedger]);
 
-  const limits = useMemo(() => (ledger ? data?.limits ?? [] : []), [data, ledger]);
+  const limits = useMemo(() => data?.limits ?? [], [data]);
   /* ★ 作业槽是**进程级单槽**（`probe_status` 后端不按作用域过滤）⇒ 必须判 scope，
      否则 A 平台的进度会画到 B 平台的卡上。 */
   const running = probe?.phase === "running" && probe.scope === scope;
@@ -327,7 +272,7 @@ export function ClientLimitsCard({
 
         <div className="flex flex-wrap items-center gap-2">
           {ledger ? (
-            <Tabs value={windowKey} onValueChange={(next) => setWindowKey(next as WindowKey)}>
+            <Tabs value={ledger.windowKey} onValueChange={(next) => ledger.setWindowKey(next as WindowKey)}>
               <TabsList aria-label={t("wbAccounts.limits.windowLabel")}>
                 {(Object.keys(WINDOW_LABELS) as WindowKey[]).map((key) => (
                   <TabsTrigger key={key} value={key}>
@@ -383,7 +328,7 @@ export function ClientLimitsCard({
           <Button
             size="sm"
             variant="outline"
-            onClick={() => void (ledger ? load() : reloadProbe())}
+            onClick={() => void (ledger ? ledger.load() : reloadProbe())}
             disabled={loading}
           >
             {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />}
@@ -512,17 +457,6 @@ export function ClientLimitsCard({
       </div>
     </Card>
   );
-}
-
-/**
- * React key：必须把**错误码**也编进去。
- *
- * 后端按 `(uid, model, code, reset_at)` 分桶 ⇒ 同一账号同模型下**不同错误码**的条目
- * `resetAt` 可能同为 `null`，只用 `uid:model:resetAt` 会撞出重复 key（列表渲染错位）。
- */
-function limitRowKey(entry: ClientLimitEntry): string {
-  const code = entry.code ?? entry.codeText ?? "?";
-  return `${entry.accountUid ?? "?"}:${entry.model ?? "?"}:${code}:${entry.resetAt ?? "?"}`;
 }
 
 /**
@@ -669,6 +603,7 @@ function LimitRow({
           <span className="truncate text-sm font-medium" title={entry.accountUid ?? undefined}>
             {account}
           </span>
+          <Badge variant="outline">{clientName(entry)}</Badge>
           <Badge variant="secondary" className="shrink-0">
             {model}
           </Badge>
