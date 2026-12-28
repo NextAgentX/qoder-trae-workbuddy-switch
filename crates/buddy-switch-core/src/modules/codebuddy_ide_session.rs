@@ -1191,9 +1191,10 @@ mod tests {
         assert!(error.contains("账号不存在"), "{error}");
     }
 
-    /// 只勾同步（不勾复制）时也走编排 wrapper，且同样先校验账号再决定关闭。
+    /// 国内版已隐藏「同步会话内容」入口：旧调用方若仍传入同步选择，也在校验/关闭 IDE 之前
+    /// 明确拒绝，并指向「复制会话」；不触碰任何进程。
     #[test]
-    fn switch_with_sync_only_validates_before_closing_ide() {
+    fn switch_with_sync_only_is_rejected_for_cn_before_closing_ide() {
         let missing = format!("no-such-account-{}", uuid::Uuid::new_v4().simple());
         let selections = [SyncSelection {
             group_id: "group-1".to_string(),
@@ -1202,7 +1203,8 @@ mod tests {
         }];
         let error =
             switch_codebuddy_cn_ide_with_copy(&missing, true, &[], &selections).unwrap_err();
-        assert!(error.contains("账号不存在"), "{error}");
+        assert!(error.contains("暂不支持同步会话内容"), "{error}");
+        assert!(error.contains("复制会话"), "{error}");
     }
 
     /// 国际版入口与国内版共用同一编排内核：账号不存在时同样在关闭 IDE **之前**失败
