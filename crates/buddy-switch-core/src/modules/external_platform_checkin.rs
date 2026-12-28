@@ -447,6 +447,14 @@ async fn http_checkin(provider: &str, account_id: &str, source: &str) -> Result<
         );
     } else if attempt.checked_in() {
         let _ = external_credits::mark_account_success(provider, account_id);
+        // 签到成功后立即刷新该账号的余额写回账号库，避免卡片上的「剩余积分 / 每日剩余」
+        // 继续显示签到前的旧值（此前只写签到记录、不更新余额字段）。
+        if let Err(error) = external_credits::refresh_account_balance(provider, account_id).await {
+            super::runtime_log::warn(
+                "external-checkin",
+                format!("签到后刷新 {provider} 账号余额失败（不影响签到结果）：{error}"),
+            );
+        }
     }
     Ok(attempt_json(account_id, &account.name, &attempt))
 }
@@ -955,21 +963,39 @@ fn parse_loomy_outcome(body: &Value) -> ClaimOutcome {
     let already = data.get("alreadyProcessed").and_then(Value::as_bool);
     let quota = data.get("dailyQuota").and_then(as_f64_value);
     let consumed = data.get("dailyConsumed").and_then(as_f64_value);
-    let balance = data.get("dailyBalance").and_then(as_f64_value);
-    if already.is_none() && quota.is_none() && consumed.is_none() && balance.is_none() {
+    let daily_balance = data.get("dailyBalance").and_then(as_f64_value);
+    // 剩余积分口径：优先取上游 total 字段 `currentBalance`（永久 + 每日），
+    // 兼容未返回该字段的旧响应回落 `balance` / `dailyBalance`。
+    // 之前只取 `dailyBalance`，有永久积分的账号签到后「剩余积分」会少算全部永久积分。
+    let balance = data
+        .get("currentBalance")
+        .and_then(as_f64_value)
+        .or_else(|| data.get("balance").and_then(as_f64_value))
+        .or(daily_balance);
+    if already.is_none() && quota.is_none() && consumed.is_none() && daily_balance.is_none() {
         return ClaimOutcome::failed("Loomy 签到响应缺少每日额度字段");
     }
-    if already == Some(true) {
-        let message = match (balance, quota) {
-            (Some(balance), Some(quota)) => format!(
-                "今日已刷新，剩余 {} 积分（每日额度 {} 积分）",
-                format_points(balance),
+    // 明细后缀：明确区分「总可用剩余」与「每日免费额度剩余」，不再混为一谈。
+    let quota_detail = match (daily_balance, quota) {
+        (Some(daily), Some(quota)) => {
+            format!(
+                "，含每日额度剩余 {} / {} 积分",
+                format_points(daily),
                 format_points(quota)
-            ),
-            (Some(balance), None) => {
-                format!("今日已刷新，剩余 {} 积分", format_points(balance))
+            )
+        }
+        (Some(daily), None) => format!("，含每日额度剩余 {} 积分", format_points(daily)),
+        _ => String::new(),
+    };
+    if already == Some(true) {
+        let message = match balance {
+            Some(balance) => {
+                format!(
+                    "今日已刷新，剩余 {} 积分{quota_detail}",
+                    format_points(balance)
+                )
             }
-            _ => "今日已刷新".to_string(),
+            None => format!("今日已刷新{quota_detail}"),
         };
         return ClaimOutcome {
             status: STATUS_DONE,
@@ -986,12 +1012,15 @@ fn parse_loomy_outcome(body: &Value) -> ClaimOutcome {
         status: STATUS_CLAIMED,
         message: match (reward, balance) {
             (Some(points), Some(balance)) => format!(
-                "签到成功，获得 {points} 积分（剩余 {} 积分）",
+                "签到成功，获得 {points} 积分（剩余 {} 积分{quota_detail}）",
                 format_points(balance)
             ),
             (Some(points), None) => format!("签到成功，获得 {points} 积分"),
             (None, Some(balance)) => {
-                format!("签到成功（剩余 {} 积分）", format_points(balance))
+                format!(
+                    "签到成功（剩余 {} 积分{quota_detail}）",
+                    format_points(balance)
+                )
             }
             (None, None) => "签到成功".to_string(),
         },
@@ -1111,7 +1140,7 @@ mod tests {
     fn loomy_outcome_distinguishes_first_and_repeat_refresh() {
         let claimed = parse_loomy_outcome(&json!({
             "code": "000000",
-            "data": { "data": { "alreadyProcessed": false, "dailyQuota": 100, "dailyConsumed": 0, "dailyBalance": 100 } }
+            "data": { "data": { "alreadyProcessed": false, "dailyQuota": 100, "dailyConsumed": 0, "dailyBalance": 100, "currentBalance": 100 } }
         }));
         assert_eq!(claimed.status, STATUS_CLAIMED);
         assert_eq!(claimed.reward, Some(100));
@@ -1119,11 +1148,62 @@ mod tests {
 
         let repeated = parse_loomy_outcome(&json!({
             "code": "000000",
-            "data": { "alreadyProcessed": true, "dailyQuota": 100, "dailyConsumed": 40, "dailyBalance": 60 }
+            "data": { "alreadyProcessed": true, "dailyQuota": 100, "dailyConsumed": 40, "dailyBalance": 60, "currentBalance": 60 }
         }));
         assert_eq!(repeated.status, STATUS_DONE);
         assert_eq!(repeated.reward, None);
         assert!(repeated.message.contains("60"));
+    }
+
+    /// 回归：账号有永久积分时，「剩余积分」必须显示总余额 currentBalance（永久+每日），
+    /// 而不是只显示每日免费额度 dailyBalance，并单独标注每日额度明细。
+    #[test]
+    fn loomy_outcome_prefers_current_balance_over_daily_quota() {
+        // 取自 2026-12-28 实测上游真实返回结构
+        let body = json!({
+            "code": "000000",
+            "data": {
+                "alreadyProcessed": true,
+                "currentBalance": 10542,
+                "permanentBalance": 5542,
+                "dailyBalance": 5000,
+                "dailyQuota": 5000,
+                "dailyConsumed": 0
+            }
+        });
+        let outcome = parse_loomy_outcome(&body);
+        assert_eq!(outcome.status, STATUS_DONE);
+        assert!(
+            outcome.message.contains("剩余 10542 积分"),
+            "应显示总可用余额: {}",
+            outcome.message
+        );
+        assert!(
+            outcome.message.contains("每日额度剩余 5000 / 5000 积分"),
+            "应单独标注每日额度: {}",
+            outcome.message
+        );
+
+        // 首次领取：奖励仍是每日额度增量，但剩余显示总余额
+        let mut first_body = body.clone();
+        first_body["data"]["alreadyProcessed"] = json!(false);
+        first_body["data"]["dailyQuota"] = json!(2000);
+        first_body["data"]["dailyBalance"] = json!(2000);
+        first_body["data"]["currentBalance"] = json!(6621);
+        let first = parse_loomy_outcome(&first_body);
+        assert_eq!(first.reward, Some(2000));
+        assert!(
+            first.message.contains("剩余 6621 积分"),
+            "首次领取也要显示总余额: {}",
+            first.message
+        );
+
+        // 兼容旧响应（无 currentBalance）：回落 dailyBalance，不报错
+        let legacy = parse_loomy_outcome(&json!({
+            "code": "000000",
+            "data": { "alreadyProcessed": true, "dailyQuota": 5000, "dailyConsumed": 0, "dailyBalance": 5000 }
+        }));
+        assert!(legacy.message.contains("剩余 5000 积分"));
     }
 
     #[test]

@@ -722,6 +722,76 @@ pub async fn refresh_all() -> Result<Value, String> {
     refresh_provider(None).await
 }
 
+/// 单账号余额刷新：只重读一个账号的余额并按 id 合并落盘，不影响其它账号，
+/// 供签到成功后立即刷新「剩余积分 / 每日剩余」，避免卡片停留在签到前的旧值。
+/// 刷新失败时不阻断签到结果，仅把错误记录到该账号的 `last_error`。
+pub async fn refresh_account_balance(provider: &str, account_id: &str) -> Result<Value, String> {
+    provider_label(provider).ok_or("暂不支持该积分来源")?;
+    let target = {
+        let store = load_store()?;
+        store
+            .accounts
+            .into_iter()
+            .find(|a| a.provider == provider && a.id == account_id && a.deleted_at.is_none())
+            .ok_or_else(|| format!("未找到账号 {account_id}"))?
+    };
+
+    let client = Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("创建积分查询客户端失败：{error}"))?;
+
+    let result: Result<Option<Balance>, String> = match provider {
+        "loomy" => fetch_loomy(&client, &target).await.map(Some),
+        "doubao" => fetch_doubao(&client, &target).await.map(Some),
+        "raccoon" => {
+            let mut copy = target.clone();
+            fetch_raccoon(&client, &mut copy).await.map(Some)
+        }
+        _ => return Ok(json!({"ok": true, "skipped": true})),
+    };
+
+    let _guard = lock_store();
+    let mut latest = load_store()?;
+    if let Some(slot) = latest
+        .accounts
+        .iter_mut()
+        .find(|a| a.provider == provider && a.id == account_id && a.deleted_at.is_none())
+    {
+        match result {
+            Ok(Some(balance)) => {
+                slot.remaining = Some(balance.remaining);
+                slot.daily_remaining = balance.daily_remaining;
+                slot.updated_at = Some(Utc::now().timestamp_millis());
+                slot.last_error = None;
+                if slot.state != "needs_verification" {
+                    slot.state = "ready".to_string();
+                    slot.upstream_code = None;
+                    slot.failure_at = None;
+                    slot.last_request_id = None;
+                    slot.verification_restored = false;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                slot.last_error = Some(error);
+            }
+        }
+        let out = json!({
+            "ok": slot.last_error.is_none(),
+            "remaining": slot.remaining,
+            "dailyRemaining": slot.daily_remaining,
+            "updatedAt": slot.updated_at,
+            "error": slot.last_error,
+        });
+        save_store(&latest)?;
+        Ok(out)
+    } else {
+        Ok(json!({"ok": false, "error": "账号已被删除"}))
+    }
+}
+
 pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
     if let Some(provider) = provider {
         provider_label(provider).ok_or("暂不支持该积分来源")?;
