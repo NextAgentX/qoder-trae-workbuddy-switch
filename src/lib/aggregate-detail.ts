@@ -46,7 +46,7 @@ import { packState } from "@/lib/qoder-packs";
 import { displayText } from "@/lib/display-text";
 import { formatCredits } from "@/components/usage/format";
 import type { Translate } from "@/lib/i18n";
-import { aggregateNeedsAttention, type AggregateAccount } from "@/lib/aggregate-accounts";
+import { aggregateNeedsAttention, type CoreAggregateAccount } from "@/lib/aggregate-accounts";
 
 /** 抽屉装配需要的外部事实（页面已经有的，不为了打开抽屉再发一轮请求）。 */
 export interface AggregateDetailContext {
@@ -114,7 +114,7 @@ export interface AggregateDetailContext {
  * 由页面按账号装配后传入。
  */
 export function aggregateDetailPrograms(
-  account: AggregateAccount,
+  account: CoreAggregateAccount,
   ctx: AggregateDetailContext,
 ): DetailProgramBadge[] {
   const { t } = ctx;
@@ -165,7 +165,7 @@ export function aggregateDetailPrograms(
 
 /** 顶部指标块。**只给有真值的项**（缺数据不渲染那一格）。 */
 export function aggregateDetailStats(
-  account: AggregateAccount,
+  account: CoreAggregateAccount,
   ctx: AggregateDetailContext,
 ): DetailStat[] {
   const { t } = ctx;
@@ -239,7 +239,7 @@ function isoText(iso: string | null | undefined): string | null {
   return iso.slice(0, 16).replace("T", " ");
 }
 
-function lastUsedText(account: AggregateAccount): string | null {
+function lastUsedText(account: CoreAggregateAccount): string | null {
   if (account.platform === "workbuddy") {
     const ts = account.data.lastUsedAt;
     return typeof ts === "number" && ts > 0 ? formatAbsoluteTime(ts) : null;
@@ -252,7 +252,7 @@ function lastUsedText(account: AggregateAccount): string | null {
 
 /** 信息区块：身份 + 凭据。 */
 export function aggregateDetailSections(
-  account: AggregateAccount,
+  account: CoreAggregateAccount,
   ctx: AggregateDetailContext,
 ): DetailSection[] {
   const { t } = ctx;
@@ -354,7 +354,7 @@ export function aggregateDetailSections(
  * 与「该账号没有包」在界面上靠「有没有区块」区分不了，真正的引导放在 Qoder 账号页。
  */
 export function aggregateDetailPacks(
-  account: AggregateAccount,
+  account: CoreAggregateAccount,
   ctx: AggregateDetailContext,
 ): DetailPack[] {
   const { t } = ctx;

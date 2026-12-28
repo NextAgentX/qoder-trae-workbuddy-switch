@@ -148,6 +148,7 @@ export const zh = {
   "aggregate.export.platform.workbuddy": "WorkBuddy",
   "aggregate.export.platform.trae": "Trae",
   "aggregate.export.platform.qoder": "Qoder",
+  "aggregate.export.platform.raccoon": "小浣熊",
   "aggregate.export.done": "已导出 {n} 个账号",
   "aggregate.toast.switching": "正在切换…",
   // 删除确认（issue #89 · 2.3）：撤销 toast 只是事后补救，不能替代「删之前问一句」。

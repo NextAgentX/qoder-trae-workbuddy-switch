@@ -133,6 +133,7 @@ export const en = {
   "aggregate.export.platform.workbuddy": "WorkBuddy",
   "aggregate.export.platform.trae": "Trae",
   "aggregate.export.platform.qoder": "Qoder",
+  "aggregate.export.platform.raccoon": "Raccoon",
   "aggregate.export.done": "Exported {n} accounts",
   "aggregate.toast.switching": "Switching…",
   // Delete confirmation (issue #89 · 2.3): the undo toast is a remedy, not a substitute

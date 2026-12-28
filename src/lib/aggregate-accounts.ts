@@ -26,7 +26,7 @@
  */
 
 import type { AccountMeta } from "@/lib/types";
-import type { QoderAccountView } from "@/lib/api";
+import type { ExternalCreditAccount, QoderAccountView } from "@/lib/api";
 import type { TraeAccount, TraeJwtStatus } from "@/lib/trae-types";
 import { cooldownNeedsAttention } from "@/lib/trae-cooldown";
 import { qoderCredentialExpired } from "@/lib/qoder-credential";
@@ -35,11 +35,18 @@ import { PLATFORM_SLUG, type PlatformSlug } from "@/lib/platforms/registry";
 
 /* ══════════════════════ 形状 ══════════════════════ */
 
-/** 三个平台在聚合页里的统一形状。`data` 保留各自的原始类型（卡片按平台分派时要用原字段）。 */
+/** 聚合页实际读取的作用域；核心作用域集合不变，避免扩大备份等其他功能边界。 */
+export const AGGREGATE_SCOPES: readonly Scope[] = [...CORE_SCOPES, "raccoon-cn"];
+
+/** 各平台在聚合页里的统一形状。`data` 保留原始类型，卡片按平台分派时使用原字段。 */
 export type AggregateAccount =
   | { ref: string; scope: Scope; platform: "workbuddy"; data: AccountMeta }
   | { ref: string; scope: Scope; platform: "trae"; data: TraeAccount }
-  | { ref: string; scope: Scope; platform: "qoder"; data: QoderAccountView };
+  | { ref: string; scope: Scope; platform: "qoder"; data: QoderAccountView }
+  | { ref: string; scope: Scope; platform: "raccoon"; data: ExternalCreditAccount };
+
+/** 核心三平台详情仍走 `aggregate-detail.ts`；外部账号使用自己的详情抽屉。 */
+export type CoreAggregateAccount = Exclude<AggregateAccount, { platform: "raccoon" }>;
 
 /** 分组视图的一组（`scope` 一定是有账号的作用域）。 */
 export interface AggregateGroup {
@@ -66,7 +73,7 @@ export function parseAggregateRef(ref: string): { scope: Scope; key: string } | 
   const scope = ref.slice(0, i) as Scope;
   const key = ref.slice(i + 1);
   if (!key) return null;
-  if (!(CORE_SCOPES as readonly string[]).includes(scope)) return null;
+  if (!(AGGREGATE_SCOPES as readonly string[]).includes(scope)) return null;
   return { scope, key };
 }
 
@@ -79,21 +86,25 @@ export function aggregateAccountKey(account: AggregateAccount): string {
       return account.data.userId;
     case "qoder":
       return account.data.uid;
+    case "raccoon":
+      return account.data.id;
   }
 }
 
 /** 由 scope + 平台 + 原始数据造一条 `AggregateAccount`（取数层用）。 */
 export function makeAggregateAccount(
   scope: Scope,
-  platform: "workbuddy" | "trae" | "qoder",
-  data: AccountMeta | TraeAccount | QoderAccountView,
+  platform: "workbuddy" | "trae" | "qoder" | "raccoon",
+  data: AccountMeta | TraeAccount | QoderAccountView | ExternalCreditAccount,
 ): AggregateAccount {
   const key =
     platform === "workbuddy"
       ? (data as AccountMeta).id
       : platform === "trae"
         ? (data as TraeAccount).userId
-        : (data as QoderAccountView).uid;
+        : platform === "qoder"
+          ? (data as QoderAccountView).uid
+          : (data as ExternalCreditAccount).id;
   return { ref: aggregateRef(scope, key), scope, platform, data } as AggregateAccount;
 }
 
@@ -112,7 +123,9 @@ export function aggregateDisplayName(account: AggregateAccount): string {
       ? (account.data.nickname ?? account.data.uid ?? account.data.id)
       : account.platform === "trae"
         ? account.data.name
-        : (account.data.nickname ?? account.data.name ?? account.data.uid);
+        : account.platform === "qoder"
+          ? (account.data.nickname ?? account.data.name ?? account.data.uid)
+          : account.data.name;
   const text = typeof raw === "string" ? raw.trim() : "";
   return text || aggregateAccountKey(account);
 }
@@ -125,6 +138,7 @@ export function aggregateSubtitle(account: AggregateAccount): string {
   if (account.platform === "qoder") {
     return (account.data.domain ?? "").trim() || (account.data.remark ?? "").trim();
   }
+  if (account.platform === "raccoon") return "";
   return (account.data.remark ?? "").trim();
 }
 
@@ -135,8 +149,10 @@ export function aggregateSearchText(account: AggregateAccount): string {
     parts.push(account.data.groupName ?? "", account.data.enterpriseName ?? "");
   } else if (account.platform === "trae") {
     parts.push(account.data.groupId ?? "");
-  } else {
+  } else if (account.platform === "qoder") {
     parts.push(account.data.group ?? "");
+  } else {
+    parts.push(account.data.id, account.data.provider);
   }
   return parts.join(" ").toLowerCase();
 }
@@ -184,6 +200,7 @@ export function credentialNeedsRelogin(account: AggregateAccount): boolean {
     //   必须进「待处理」；其余冷却会自己到期，算进来会让这个数字永不为 0。
     return cooldownNeedsAttention(a.cooldownType);
   }
+  if (account.platform === "raccoon") return account.data.state === "needs_login";
   const a = account.data;
   // 与 `qoder-account-card` 的 `credentialDead` 同口径：`unrecognized` 是「有东西但认不出」，
   // 一样只能重新登录 / 导入，漏掉它会让卡片显示「需先登录」而聚合页显示「一切正常」。
@@ -201,6 +218,12 @@ export function aggregateNeedsAttention(account: AggregateAccount, now: number =
   // 过期时间轴仍逐平台取，不合并成一个字段：WB/Qoder 用 `expiresAt`，Trae 用 `jwtExpTimestamp`。
   if (account.platform === "workbuddy") return expiredAt(account.data.expiresAt, now);
   if (account.platform === "trae") return expiredAt(account.data.jwtExpTimestamp, now);
+  if (account.platform === "raccoon") {
+    const a = account.data;
+    return Boolean(a.error)
+      || (a.enabled ?? true) === false
+      || ["needs_login", "needs_verification", "rate_limited"].includes(a.state ?? "");
+  }
   /* Qoder 走 `lib/qoder-credential.ts`（与卡片红徽章、抽屉「凭据」块**同一个函数**）：
      它的 `expiresAt` 单位未取证，`expiredAt` 那种「当成毫秒直接比」在秒值上会恒判过期 ——
      而 WB / Trae 那两个字段都有后端 `now_ms` 佐证，可以放心比。 */
@@ -227,6 +250,14 @@ export function aggregateUrgency(account: AggregateAccount, now: number = Date.n
     if (a.jwtStatus === "expired") return 0;
     if (a.jwtStatus === "warn") return 2;
     if (!a.checkedToday) return 2;
+    return 4;
+  }
+  if (account.platform === "raccoon") {
+    const a = account.data;
+    if (a.state === "needs_login") return 0;
+    if (a.error || (a.enabled ?? true) === false || ["needs_verification", "rate_limited"].includes(a.state ?? "")) {
+      return 2;
+    }
     return 4;
   }
   const a = account.data;
@@ -338,7 +369,7 @@ export function groupAggregateAccounts(all: readonly AggregateAccount[]): Aggreg
     if (bucket) bucket.push(account);
     else byScope.set(account.scope, [account]);
   }
-  return CORE_SCOPES.filter((scope) => byScope.has(scope)).map((scope) => ({
+  return AGGREGATE_SCOPES.filter((scope) => byScope.has(scope)).map((scope) => ({
     scope,
     items: byScope.get(scope) ?? [],
   }));
@@ -349,7 +380,7 @@ export function sortByUrgency(
   all: readonly AggregateAccount[],
   now: number = Date.now(),
 ): AggregateAccount[] {
-  const scopeOrder = new Map<string, number>(CORE_SCOPES.map((scope, i) => [scope, i]));
+  const scopeOrder = new Map<string, number>(AGGREGATE_SCOPES.map((scope, i) => [scope, i]));
   return [...all].sort((x, y) => {
     const u = aggregateUrgency(x, now) - aggregateUrgency(y, now);
     if (u !== 0) return u;
@@ -378,7 +409,8 @@ export function aggregateTotals(
 export type AggregateSource =
   | { scope: Scope; platform: "workbuddy"; region: "cn" | "global" }
   | { scope: Scope; platform: "trae"; variant: "trae_merged" | "global_trae_merged" }
-  | { scope: Scope; platform: "qoder" };
+  | { scope: Scope; platform: "qoder" }
+  | { scope: "raccoon-cn"; platform: "raccoon"; provider: "raccoon" };
 
 /** Trae 作用域 → 账号库变体 id（与 `use-scope-status.ts` 的两条快照同源）。 */
 const TRAE_VARIANT: Record<string, "trae_merged" | "global_trae_merged"> = {
@@ -386,7 +418,7 @@ const TRAE_VARIANT: Record<string, "trae_merged" | "global_trae_merged"> = {
   "trae-global": "global_trae_merged",
 };
 
-export const AGGREGATE_SOURCES: readonly AggregateSource[] = CORE_SCOPES.map((scope) => {
+const CORE_AGGREGATE_SOURCES: readonly AggregateSource[] = CORE_SCOPES.map((scope) => {
   const { product, region } = scopeParts(scope);
   if (product === "workbuddy") {
     return { scope, platform: "workbuddy", region: region as "cn" | "global" };
@@ -396,6 +428,11 @@ export const AGGREGATE_SOURCES: readonly AggregateSource[] = CORE_SCOPES.map((sc
   }
   return { scope, platform: "qoder" };
 });
+
+export const AGGREGATE_SOURCES: readonly AggregateSource[] = [
+  ...CORE_AGGREGATE_SOURCES,
+  { scope: "raccoon-cn", platform: "raccoon", provider: "raccoon" },
+];
 
 /** 平台短标识（用于 `platformOfScope` 这类判断，避免各处再 `scopeParts` 一遍）。 */
 export function platformOfScope(scope: Scope): PlatformSlug {

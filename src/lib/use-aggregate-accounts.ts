@@ -30,6 +30,7 @@ import { useEffect, useMemo } from "react";
 import * as api from "@/lib/api";
 import {
   AGGREGATE_SOURCES,
+  aggregateTotals,
   makeAggregateAccount,
   type AggregateAccount,
 } from "@/lib/aggregate-accounts";
@@ -67,6 +68,10 @@ async function loadOne(source: (typeof AGGREGATE_SOURCES)[number]): Promise<Aggr
   if (source.platform === "trae") {
     const overview = await api.getTraeAccounts(source.variant);
     return overview.accounts.map((account) => makeAggregateAccount(source.scope, "trae", account));
+  }
+  if (source.platform === "raccoon") {
+    const accounts = await api.getExternalCreditProviderAccounts(source.provider);
+    return accounts.map((account) => makeAggregateAccount(source.scope, "raccoon", account));
   }
   const view = await api.getQoderAccounts(source.scope);
   return view.accounts.map((account) => makeAggregateAccount(source.scope, "qoder", account));
@@ -126,6 +131,8 @@ export interface AggregateAccountsState {
 export function useAggregateAccountTotal(enabled: boolean): {
   /** 账号总数；`null` = 还没取到（**不是 0**）。 */
   total: number | null;
+  /** 与聚合页同口径的需处理数；`null` = 还没取到。 */
+  attention: number | null;
   /** 取数失败时的文案（`null` = 没有错误）。 */
   error: string | null;
 } {
@@ -147,6 +154,7 @@ export function useAggregateAccountTotal(enabled: boolean): {
   const value = entry?.value;
   return {
     total: value ? value.accounts.length : null,
+    attention: value ? aggregateTotals(value.accounts).attention : null,
     error: entry?.error == null ? null : api.asError(entry.error),
   };
 }

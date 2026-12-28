@@ -23,8 +23,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { ScopeMark } from "@/components/scope-chip";
 import { useT } from "@/lib/i18n";
-import { CORE_SCOPES, scopeParts, type Scope } from "@/lib/scope";
+import { scopeParts, type Scope } from "@/lib/scope";
 import {
+  AGGREGATE_SCOPES,
   aggregateDisplayName,
   aggregateSearchText,
   type AggregateAccount,
@@ -70,7 +71,7 @@ export function AggregateFilterPanel({
 }: AggregateFilterPanelProps) {
   const t = useT();
 
-  /** 作用域 → 它名下的账号（保持 `CORE_SCOPES` 顺序；外部平台不参与聚合）。 */
+  /** 作用域 → 它名下的账号（保持 `AGGREGATE_SCOPES` 顺序）。 */
   const byScope = useMemo(() => {
     const map = new Map<Scope, AggregateAccount[]>();
     for (const account of accounts) {
@@ -155,7 +156,7 @@ export function AggregateFilterPanel({
 
         <div className="my-1 h-px bg-border" />
 
-        {CORE_SCOPES.map((scope) => {
+        {AGGREGATE_SCOPES.map((scope) => {
           const items = byScope.get(scope) ?? [];
           const keys = items.map((account) => account.ref);
           const state = rowState(keys, draft);
@@ -195,9 +196,11 @@ export function AggregateFilterPanel({
                     <span className="block text-[10.5px] text-muted-foreground">
                       {keys.length
                         ? t("aggregate.filter.selected", { n: on, total: keys.length })
-                        : installed
+                        : scope === "raccoon-cn"
                           ? t("aggregate.filter.noAccounts")
-                          : t("aggregate.filter.noClient")}
+                          : installed
+                            ? t("aggregate.filter.noAccounts")
+                            : t("aggregate.filter.noClient")}
                     </span>
                   </span>
                   {keys.length ? (
