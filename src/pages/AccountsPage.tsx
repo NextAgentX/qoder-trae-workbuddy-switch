@@ -2992,17 +2992,20 @@ function RegionPanel({ region }: { region: Region }) {
               <ExtensionSessionCopy
                 client={restartConfirm.client === "ide" ? "codebuddy-ide" : "vscode"}
                 sourceUid={extensionSwitchSourceUid}
+                codebuddyCnAccountId={restartConfirm.client === "ide" ? extensionSwitchSource ?? undefined : undefined}
                 selected={extensionCopies}
                 onChange={setExtensionCopies}
               />
             ) : null}
-            <LinkedSessions
-              client={restartConfirm.client === "ide" ? "codebuddyIde" : "vscodeExt"}
-              accountId={restartConfirm.account.id}
-              region={region}
-              selected={extensionSelections}
-              onChange={setExtensionSelections}
-            />
+            {restartConfirm.client === "vscode" ? (
+              <LinkedSessions
+                client="vscodeExt"
+                accountId={restartConfirm.account.id}
+                region={region}
+                selected={extensionSelections}
+                onChange={setExtensionSelections}
+              />
+            ) : null}
             {extensionCopies.length === 0 && extensionSelections.length === 0 ? (
               <p role="status" className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
                 {t("sessions.switchLinks.nothingSelected")}

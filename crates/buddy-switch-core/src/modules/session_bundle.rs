@@ -296,7 +296,7 @@ fn import_one(
         return Err("索引行的列与值数量不一致".to_string());
     }
     if let Err(reason) =
-        session::insert_session_row(conn, dst_cols, &columns, &values, &new_cid, uid)
+        session::insert_session_row(conn, dst_cols, &columns, &values, &new_cid, uid, None)
     {
         // ★ 行写失败 ⇒ 删掉刚写的正文：留着它对客户端不可见，只是白占盘。
         let _ = std::fs::remove_file(&target);

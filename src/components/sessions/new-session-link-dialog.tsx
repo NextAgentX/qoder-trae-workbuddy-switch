@@ -161,7 +161,7 @@ export function NewSessionLinkDialog({ client, variantScope, onClose, onChanged 
             ))}
           </div>
         ) : null}
-        <p className="text-xs text-muted-foreground">{restartNotice(t, client)}</p>
+        <p className="text-xs text-muted-foreground">{restartNotice(t, client, variantScope)}</p>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={busy}>{t("sessions.workbench.cancel")}</Button>
           <Button disabled={!target || selected.size === 0 || busy} onClick={() => void submit()}>

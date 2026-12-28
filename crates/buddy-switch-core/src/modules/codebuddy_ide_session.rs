@@ -408,7 +408,12 @@ fn empty_session_list(uid: Option<&str>, data_root: Option<&std::path::Path>) ->
 ///
 /// 两个都会在关闭 IDE **之前**校验，避免「注定失败却已关掉用户的 IDE」。
 pub(crate) fn copy_source(flavor: IdeFlavor) -> Result<(PathBuf, String), String> {
-    let root = ide_data_root().ok_or_else(|| {
+    let root = (if flavor == IdeFlavor::Cn {
+        crate::modules::codebuddy_cn_session::data_root()
+    } else {
+        ide_data_root()
+    })
+    .ok_or_else(|| {
         "未找到 CodeBuddy IDE 数据目录，无法复制会话。请先打开 CodeBuddy IDE 并登录一次。"
             .to_string()
     })?;
@@ -494,6 +499,11 @@ fn switch_ide_with_copy(
     items: &[CopyItem],
     sync_selections: &[SyncSelection],
 ) -> Result<Value, String> {
+    if flavor == IdeFlavor::Cn && !sync_selections.is_empty() {
+        return Err(
+            "CodeBuddy 国内版暂不支持同步会话内容，请使用「复制会话」创建新的关联副本".to_string(),
+        );
+    }
     if items.is_empty() && sync_selections.is_empty() {
         return flavor.switch_account(account_id, restart);
     }
@@ -519,9 +529,14 @@ fn switch_ide_with_copy(
     // 关闭前只做确定失败的检查。源 uid 的权威读取放在关闭之后：IDE 运行时
     // `state.vscdb` 可能被占用，此时回退状态文件会误判成「上次用本工具切过的账号」。
     if !items.is_empty() {
-        if ide_data_root().is_none() {
+        let data_root_available = if flavor == IdeFlavor::Cn {
+            crate::modules::codebuddy_cn_session::data_root().is_some()
+        } else {
+            ide_data_root().is_some()
+        };
+        if !data_root_available {
             return Err(
-                "未找到 CodeBuddy IDE 数据目录，无法复制会话。请先打开 CodeBuddy IDE 并登录一次。"
+                "未找到 CodeBuddy 会话数据目录，无法复制会话。请先打开客户端并登录一次。"
                     .to_string(),
             );
         }
@@ -566,15 +581,46 @@ fn switch_ide_with_copy(
             relaunch_if_closed(flavor, closed, launch_path.as_deref());
             return Err("源账号与目标账号相同，无需复制会话".to_string());
         }
-        match copy_codebuddy_ide_sessions(&root, &source_uid, &target_uid, items) {
+        let copy_result = if flavor == IdeFlavor::Cn {
+            let session_ids = items
+                .iter()
+                .map(|item| item.conversation_id.clone())
+                .collect::<Vec<_>>();
+            match crate::modules::codebuddy_cn_session::data_root() {
+                Some(root) => {
+                    let backup_root = backup_dir()
+                        .join(CODEBUDDY_IDE_STORE.backup_kind)
+                        .join(utc_iso());
+                    crate::modules::codebuddy_cn_session::copy_sessions_at(
+                        &root,
+                        &backup_root,
+                        &source_uid,
+                        &target_uid,
+                        &session_ids,
+                    )
+                }
+                None => Err("未找到 CodeBuddy 国内版会话数据目录（~/.codebuddy）".to_string()),
+            }
+        } else {
+            copy_codebuddy_ide_sessions(&root, &source_uid, &target_uid, items)
+        };
+        match copy_result {
             Ok(mut report) => {
                 // 复制成功即登记「源 ↔ 副本」关联；登记失败不回滚复制，只写进报告。
-                let link_errors = codebuddy_ide_session_sync::register_copied_sessions(
-                    &root,
-                    &SessionPaths::for_codebuddy_ide(),
-                    crate::modules::linked_workbuddy::WbVariant::for_region(flavor.region()),
-                    &report,
-                );
+                let link_errors = if flavor == IdeFlavor::Cn {
+                    crate::modules::codebuddy_cn_session::register_copied_sessions(
+                        &SessionPaths::for_codebuddy_ide(),
+                        None,
+                        &report,
+                    )
+                } else {
+                    codebuddy_ide_session_sync::register_copied_sessions(
+                        &root,
+                        &SessionPaths::for_codebuddy_ide(),
+                        crate::modules::linked_workbuddy::WbVariant::for_region(flavor.region()),
+                        &report,
+                    )
+                };
                 if !link_errors.is_empty() {
                     report["linkErrors"] = json!(link_errors);
                 }
@@ -1145,9 +1191,10 @@ mod tests {
         assert!(error.contains("账号不存在"), "{error}");
     }
 
-    /// 只勾同步（不勾复制）时也走编排 wrapper，且同样先校验账号再决定关闭。
+    /// 国内版已隐藏「同步会话内容」入口：旧调用方若仍传入同步选择，也在校验/关闭 IDE 之前
+    /// 明确拒绝，并指向「复制会话」；不触碰任何进程。
     #[test]
-    fn switch_with_sync_only_validates_before_closing_ide() {
+    fn switch_with_sync_only_is_rejected_for_cn_before_closing_ide() {
         let missing = format!("no-such-account-{}", uuid::Uuid::new_v4().simple());
         let selections = [SyncSelection {
             group_id: "group-1".to_string(),
@@ -1156,7 +1203,8 @@ mod tests {
         }];
         let error =
             switch_codebuddy_cn_ide_with_copy(&missing, true, &[], &selections).unwrap_err();
-        assert!(error.contains("账号不存在"), "{error}");
+        assert!(error.contains("暂不支持同步会话内容"), "{error}");
+        assert!(error.contains("复制会话"), "{error}");
     }
 
     /// 国际版入口与国内版共用同一编排内核：账号不存在时同样在关闭 IDE **之前**失败

@@ -285,9 +285,28 @@ fn query_session_rows(
     uid: &str,
     projects: &HashMap<String, PathBuf>,
 ) -> Vec<Value> {
+    // ★ `is_playground` 联合判定（新工作区可见性修复）：客户端在「新工作区」里创建的
+    //   会话会被错标 `is_playground = 1`（本机实测 14/14），而真正的 playground 会话的
+    //   `cwd` **不会**被注册进 `spaces` / `space_folders`。因此：
+    //   cwd 已注册为空间路径 ⇒ 一律归为「工作区」（`isPlayground: false`），
+    //   无论 sessions 表里的原始标记是什么。
+    //   库无 spaces / space_folders 表（老版本）⇒ `cwd_is_space` 恒为 false，行为与旧版一致。
+    let has_spaces = table_exists(conn, "spaces") && table_exists(conn, "space_folders");
+    let cwd_is_space_expr = if has_spaces {
+        "EXISTS( \
+            SELECT 1 FROM space_folders sf JOIN spaces sp ON sp.id = sf.space_id \
+            WHERE sp.user_id = sessions.user_id \
+              AND replace(sf.path, '\\', '/') = replace(sessions.cwd, '\\', '/') \
+        )"
+    } else {
+        "0"
+    };
     let sql = format!(
-        "SELECT {columns} FROM sessions WHERE {scope} AND deleted_at IS NULL \
-         ORDER BY updated_at DESC"
+        "SELECT {columns}, {cwd_is_space} FROM sessions WHERE {scope} AND deleted_at IS NULL \
+         ORDER BY updated_at DESC",
+        columns = columns,
+        cwd_is_space = cwd_is_space_expr,
+        scope = scope
     );
     let Ok(mut stmt) = conn.prepare(&sql) else {
         return Vec::new();
@@ -300,6 +319,7 @@ fn query_session_rows(
             row.get::<_, Option<String>>(3)?,
             row.get::<_, Option<i64>>(4)?,
             row.get::<_, Option<i64>>(5)?,
+            row.get::<_, Option<i64>>(6)?,
         ))
     }) else {
         return Vec::new();
@@ -307,19 +327,25 @@ fn query_session_rows(
 
     let mut sessions: Vec<Value> = Vec::new();
     for r in rows.flatten() {
-        let (cid, cwd, title, custom_title, updated_at, is_playground) = r;
+        let (cid, cwd, title, custom_title, updated_at, is_playground, cwd_is_space) = r;
         let cid = cid.unwrap_or_default();
         let cwd = cwd.unwrap_or_default();
         if is_claw_workspace(&cwd) {
             continue;
         }
+        // cwd 已注册为空间路径 ⇒ 「工作区」；否则沿用 sessions.is_playground 的原始口径。
+        let playground = if cwd_is_space.unwrap_or(0) != 0 {
+            false
+        } else {
+            is_playground.unwrap_or(0) != 0
+        };
         sessions.push(json!({
             "id": cid,
             "title": session_display_title(title, custom_title),
             "cwd": cwd,
             "updatedAt": updated_at.unwrap_or(0),
             "hasHistory": projects.contains_key(&cid),
-            "isPlayground": is_playground.unwrap_or(0) != 0,
+            "isPlayground": playground,
         }));
     }
     sessions
@@ -2222,6 +2248,35 @@ impl CopyBatch {
         read_session_row(conn, cid, &source_uid)
     }
 
+    /// 在目标账号下检查 / 创建与源 cwd 对应的 space（新工作区可见性修复）。
+    ///
+    /// 拆成方法是为了绕开 `dst_conn()` 与 `src_conn()` 的双重可变借用：
+    /// 两个字段同一函数里顺序调用，借用不重叠。
+    fn link_target_space(&mut self, cwd: &str) -> Result<Option<String>, String> {
+        if cwd.trim().is_empty() {
+            return Ok(None);
+        }
+        if self.dst_conn.is_none() {
+            let path = workbuddy_db_path_for(self.target_region);
+            if !path.is_file() {
+                return Ok(None);
+            }
+            self.dst_conn = open_db(&path, false);
+        }
+        if self.src_conn.is_none() {
+            self.src_conn = open_db(&workbuddy_db_path_for(self.source_region), true);
+        }
+        let target_uid = self.target_uid.clone();
+        let source_uid = self.source_uid.clone();
+        ensure_target_space(
+            self.dst_conn.as_ref().unwrap(),
+            self.src_conn.as_ref(),
+            &source_uid,
+            &target_uid,
+            cwd,
+        )
+    }
+
     /// 目标账号下该副本是否仍存活（去重判据的一半）。
     fn session_exists(&mut self, cid: &str, uid: &str) -> bool {
         let Some(conn) = self.dst_conn() else {
@@ -2622,16 +2677,44 @@ fn run_copy_batch(
         // 备份整批只做一次：在**第一个**真正复制的会话之前拍快照。
         let backup = batch.ensure_backup();
         let columns = batch.dst_columns();
-        // ★ issue #146：源行缺失（全新账号 / 仅 jsonl 存在）时**合成**最小索引行。
-        //   跳过写库 = 目标账号在客户端里永远「暂无任务」，且下次切换会把刚复制出的
-        //   副本当成源会话再复制一遍（雪崩，见 #147）。
+        // ★ 新工作区可见性：先把目标账号下的 space 关联备好，再插 sessions 行。
+        //   只插 sessions 不补 space ⇒ 目标账号客户端侧栏不认识这个空间路径，
+        //   复制「成功」但用户在客户端里看不到（新工作区 bug 根因）。
+        let cwd_for_space = plan
+            .row
+            .as_ref()
+            .and_then(|(cols, vals)| session_row_cwd(cols, vals))
+            .or_else(|| {
+                plan.jsonl_src
+                    .as_deref()
+                    .and_then(read_jsonl_meta)
+                    .map(|meta| meta.cwd)
+            })
+            .unwrap_or_default();
+        // 空间补建失败不阻塞复制：sessions 行照常写入，space_id 置空（行为退化为修复前）。
+        let target_space_id: Option<String> =
+            batch.link_target_space(&cwd_for_space).ok().flatten();
         let session_row = match (plan.row.as_ref(), batch.dst_conn()) {
-            (Some((cols, vals)), Some(dst)) => {
-                insert_session_row(dst, &columns, cols, vals, &plan.new_cid, &target_uid)
-            }
+            (Some((cols, vals)), Some(dst)) => insert_session_row(
+                dst,
+                &columns,
+                cols,
+                vals,
+                &plan.new_cid,
+                &target_uid,
+                target_space_id.as_deref(),
+            ),
             (None, Some(dst)) => {
                 let (cols, vals) = synthesize_session_row(&columns, plan);
-                insert_session_row(dst, &columns, &cols, &vals, &plan.new_cid, &target_uid)
+                insert_session_row(
+                    dst,
+                    &columns,
+                    &cols,
+                    &vals,
+                    &plan.new_cid,
+                    &target_uid,
+                    target_space_id.as_deref(),
+                )
             }
             (_, None) => Err("目标库不可用（workbuddy.db 不存在）".to_string()),
         };
@@ -2854,6 +2937,135 @@ fn synthesize_session_row(dst_cols: &[String], plan: &CopyPlan) -> SessionRow {
     (cols, vals)
 }
 
+/// 规范化 cwd 用于路径比较：正反斜杠统一为 `/`、去尾部分隔符、小写盘符不处理（Windows 大小写不敏感由路径自身保证）。
+fn normalize_space_path(path: &str) -> String {
+    path.replace('\\', "/").trim_end_matches('/').to_string()
+}
+
+/// 从源行读出 cwd（列序与 `cols` 对齐）；无该列 / 值为空 ⇒ None。
+fn session_row_cwd(cols: &[String], vals: &[rusqlite::types::Value]) -> Option<String> {
+    let idx = cols.iter().position(|c| c == "cwd")?;
+    match vals.get(idx) {
+        Some(rusqlite::types::Value::Text(s)) if !s.trim().is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// 源库里 cwd 对应的 space id（限源账号；空归属行的 cwd 用任一账号匹配均可，取首个）。
+/// 库无 spaces / space_folders 表 ⇒ None（老库不补空间关联）。
+fn lookup_source_space_id(conn: &Connection, source_uid: &str, cwd: &str) -> Option<String> {
+    if !table_exists(conn, "spaces") || !table_exists(conn, "space_folders") {
+        return None;
+    }
+    let norm = normalize_space_path(cwd);
+    conn.query_row(
+        "SELECT sp.id FROM spaces sp JOIN space_folders sf ON sf.space_id = sp.id \
+         WHERE sp.user_id = ?1 AND replace(sf.path, '\\', '/') = ?2 LIMIT 1",
+        rusqlite::params![source_uid, norm],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+}
+
+/// 把 space 名 / device_id 从源行带过来；源库没有这条 space 时给兜底值。
+fn source_space_meta(conn: &Connection, space_id: &str) -> (Option<String>, Option<String>) {
+    if !table_exists(conn, "spaces") {
+        return (None, None);
+    }
+    conn.query_row(
+        "SELECT name, device_id FROM spaces WHERE id = ?1",
+        rusqlite::params![space_id],
+        |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        },
+    )
+    .ok()
+    .unwrap_or((None, None))
+}
+
+/// 在目标账号下「检查 / 创建」与源 cwd 对应的 space 行，并保证 `space_folders` 映射存在。
+///
+/// ## 为什么复制时必须补建
+///
+/// 客户端新建的「空间型工作区」（`spaces.source_kind = 'user'`）只在**创建它的账号**下有
+/// space 行 —— 跨账号复制会话时，仅把 sessions 行插进目标库是不够的：目标账号的客户端
+/// 侧栏按 space 树渲染，不认识这个空间路径，于是「复制成功但客户端里看不到」。
+/// 本函数把 space 关联一并落到目标账号（`source_kind = 'seed'`，与客户端自身的兜底 seed
+/// 形态对齐），且**幂等**：已存在同路径 space 时直接复用，绝不产生重复行。
+///
+/// 返回目标账号下的 space id；目标库无 spaces 表 / cwd 为空 ⇒ `Ok(None)`（跳过关联，不阻塞复制）。
+fn ensure_target_space(
+    dst: &Connection,
+    src: Option<&Connection>,
+    source_uid: &str,
+    target_uid: &str,
+    cwd: &str,
+) -> Result<Option<String>, String> {
+    if cwd.trim().is_empty() || !table_exists(dst, "spaces") {
+        return Ok(None);
+    }
+    let norm = normalize_space_path(cwd);
+    // ① 幂等：目标账号已有同路径 space ⇒ 复用（连 space_folders 都不用动）。
+    if let Some(existing) = dst
+        .query_row(
+            "SELECT sp.id FROM spaces sp JOIN space_folders sf ON sf.space_id = sp.id \
+             WHERE sp.user_id = ?1 AND replace(sf.path, '\\', '/') = ?2 LIMIT 1",
+            rusqlite::params![target_uid, norm.clone()],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+    {
+        return Ok(Some(existing));
+    }
+    // ② 目标账号没有 ⇒ 补建。元数据（space 名 / device_id）尽量从源库带过来。
+    let (name, device_id) = match src {
+        Some(conn) => {
+            let src_space = lookup_source_space_id(conn, source_uid, cwd);
+            match src_space.as_deref() {
+                Some(id) => source_space_meta(conn, id),
+                None => (None, None),
+            }
+        }
+        None => (None, None),
+    };
+    let fallback_name = norm
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("工作区")
+        .to_string();
+    let space_id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    dst.execute(
+        "INSERT INTO spaces \
+         (id, user_id, device_id, name, primary_folder_path, create_folder_path, \
+          pinned, sort_order, status, transport, deleted_at, created_at, updated_at, \
+          source_kind, last_activity_at) \
+         VALUES (?1, ?2, ?3, ?4, NULL, NULL, 0, NULL, 'active', 'local', -1, ?5, ?5, 'seed', ?5)",
+        rusqlite::params![
+            space_id,
+            target_uid,
+            device_id.unwrap_or_default(),
+            name.filter(|n| !n.trim().is_empty())
+                .unwrap_or(fallback_name),
+            now,
+        ],
+    )
+    .map_err(|e| format!("写入空间索引失败：{e}"))?;
+    if table_exists(dst, "space_folders") {
+        dst.execute(
+            "INSERT INTO space_folders (space_id, path, sort_order, type, display_name) \
+             VALUES (?1, ?2, 0, 'local', NULL)",
+            rusqlite::params![space_id, cwd],
+        )
+        .map_err(|e| format!("写入空间目录映射失败：{e}"))?;
+    }
+    Ok(Some(space_id))
+}
+
 /// 把**已读出的源行**写入目标库（动态列，覆盖 id/user_id/时间戳）。
 ///
 /// 源与目标可以是两个版本的 db。目标库缺某一列时**丢弃该列**而不是整条失败 ——
@@ -2876,6 +3088,7 @@ pub(crate) fn insert_session_row(
     vals: &[rusqlite::types::Value],
     new_cid: &str,
     target_uid: &str,
+    space_id: Option<&str>,
 ) -> Result<(), String> {
     if !table_exists(dst, "sessions") {
         return Err("目标库没有 sessions 表".to_string());
@@ -2891,6 +3104,13 @@ pub(crate) fn insert_session_row(
             "user_id" => rusqlite::types::Value::Text(target_uid.to_string()),
             "created_at" | "updated_at" => rusqlite::types::Value::Integer(now_ms()),
             "deleted_at" => rusqlite::types::Value::Null,
+            // ★ 空间归属改写：源 space_id 属于源账号，目标账号下不存在 ⇒
+            //   一律换成目标账号名下的 space（由调用方 `ensure_target_space` 给出）；
+            //   目标库没补出 space（老库 / cwd 为空）时置空，避免挂到源账号的 space 上。
+            "space_id" => match space_id {
+                Some(id) => rusqlite::types::Value::Text(id.to_string()),
+                None => rusqlite::types::Value::Null,
+            },
             _ => v.clone(),
         };
         insert_cols.push(col.as_str());
@@ -2957,7 +3177,48 @@ fn insert_session_copy(
         return Ok(false);
     };
     let dst_cols = table_columns(&dst, "sessions");
-    insert_session_row(&dst, &dst_cols, &cols, &vals, new_cid, target_uid).map(|()| true)
+    insert_session_row(&dst, &dst_cols, &cols, &vals, new_cid, target_uid, None).map(|()| true)
+}
+
+/// `#[cfg(test)]`：验证「复制含空间关联的会话」时，目标库会补建目标账号名下的
+/// space / space_folders 行，并把新 sessions 行的 `space_id` 指向它（幂等复用）。
+#[cfg(test)]
+fn insert_session_copy_with_space(
+    src_db_path: &Path,
+    dst_db_path: &Path,
+    new_cid: &str,
+    cid: &str,
+    source_uid: &str,
+    target_uid: &str,
+) -> Result<bool, String> {
+    if !src_db_path.is_file() {
+        return Ok(false);
+    }
+    let Some(src) = open_db(src_db_path, true) else {
+        return Ok(false);
+    };
+    let Some((cols, vals)) = read_session_row(&src, cid, source_uid)? else {
+        return Ok(false);
+    };
+    if !dst_db_path.is_file() {
+        return Ok(false);
+    }
+    let Some(dst) = open_db(dst_db_path, false) else {
+        return Ok(false);
+    };
+    let cwd = session_row_cwd(&cols, &vals).unwrap_or_default();
+    let space_id = ensure_target_space(&dst, Some(&src), source_uid, target_uid, &cwd)?;
+    let dst_cols = table_columns(&dst, "sessions");
+    insert_session_row(
+        &dst,
+        &dst_cols,
+        &cols,
+        &vals,
+        new_cid,
+        target_uid,
+        space_id.as_deref(),
+    )
+    .map(|()| true)
 }
 
 /// 把新会话注册进 edge_sync_mapping（云端归属关键）。失败不致命，返回 False。
@@ -4645,6 +4906,210 @@ mod tests {
         assert_eq!(src_rows, 1, "源库不得被写入");
     }
 
+    /// 复制含空间关联的会话：目标库补建 space / space_folders，space_id 指向目标账号名下。
+    #[test]
+    fn insert_session_copy_creates_target_space_and_links() {
+        let src_db = temp_db("src-space");
+        let dst_db = temp_db("dst-space");
+        for db in [&src_db, &dst_db] {
+            let conn = Connection::open(db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT, cwd TEXT,
+                    space_id TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER
+                );",
+            )
+            .unwrap();
+            create_spaces_tables(db);
+            drop(conn);
+        }
+        // 源账号的 space（space_folders.path 用反斜杠，验证路径归一化）。
+        let conn = Connection::open(&src_db).unwrap();
+        conn.execute(
+            "INSERT INTO spaces (id, user_id, name, deleted_at, source_kind)
+             VALUES ('sp-src', 'uid-a', '真实空间名', -1, 'user')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO space_folders (space_id, path, sort_order, type)
+             VALUES ('sp-src', 'D:\\workbuddySpace\\ws-1', 0, 'local')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, title, cwd, space_id, created_at, updated_at, deleted_at)
+             VALUES ('src-1', 'uid-a', '空间会话', 'D:/workbuddySpace/ws-1', 'sp-src', 1000, 2000, NULL)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        insert_session_copy_with_space(&src_db, &dst_db, "new-1", "src-1", "uid-a", "uid-b")
+            .unwrap();
+
+        let conn = Connection::open(&dst_db).unwrap();
+        let (sid, suser): (String, String) = conn
+            .query_row(
+                "SELECT space_id, user_id FROM sessions WHERE id = 'new-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(suser, "uid-b");
+        assert!(!sid.is_empty(), "space_id 必须指向补建的 space");
+        assert_ne!(sid, "sp-src", "不得直接引用源账号的 space_id");
+        let (sp_owner, sp_kind): (String, String) = conn
+            .query_row(
+                "SELECT user_id, source_kind FROM spaces WHERE id = ?1",
+                [&sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sp_owner, "uid-b", "补建的 space 必须属于目标账号");
+        assert_eq!(sp_kind, "seed");
+        let folder_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM space_folders WHERE space_id = ?1",
+                [&sid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(folder_count, 1, "space_folders 映射必须存在");
+        // space 名从源带过来。
+        let name: String = conn
+            .query_row("SELECT name FROM spaces WHERE id = ?1", [&sid], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, "真实空间名");
+
+        std::fs::remove_file(&src_db).ok();
+        std::fs::remove_file(&dst_db).ok();
+    }
+
+    /// 幂等：目标账号已有同路径 space ⇒ 直接复用，不产生重复行。
+    #[test]
+    fn insert_session_copy_reuses_existing_target_space() {
+        let src_db = temp_db("src-space2");
+        let dst_db = temp_db("dst-space2");
+        for db in [&src_db, &dst_db] {
+            let conn = Connection::open(db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT, cwd TEXT,
+                    space_id TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER
+                );",
+            )
+            .unwrap();
+            create_spaces_tables(db);
+            drop(conn);
+        }
+        let conn = Connection::open(&src_db).unwrap();
+        conn.execute(
+            "INSERT INTO spaces (id, user_id, name, deleted_at, source_kind)
+             VALUES ('sp-src', 'uid-a', '空间名', -1, 'user')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO space_folders (space_id, path, sort_order, type)
+             VALUES ('sp-src', 'D:/workbuddySpace/ws-1', 0, 'local')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, title, cwd, space_id, created_at, updated_at, deleted_at)
+             VALUES ('src-1', 'uid-a', '空间会话', 'D:/workbuddySpace/ws-1', 'sp-src', 1000, 2000, NULL)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        // 目标账号已有一条同路径 space（反斜杠写法，验证归一化比对）。
+        let conn = Connection::open(&dst_db).unwrap();
+        conn.execute(
+            "INSERT INTO spaces (id, user_id, name, deleted_at, source_kind)
+             VALUES ('sp-dst', 'uid-b', '既有空间', -1, 'seed')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO space_folders (space_id, path, sort_order, type)
+             VALUES ('sp-dst', 'D:\\workbuddySpace\\ws-1', 0, 'local')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        insert_session_copy_with_space(&src_db, &dst_db, "new-1", "src-1", "uid-a", "uid-b")
+            .unwrap();
+
+        let conn = Connection::open(&dst_db).unwrap();
+        let sid: String = conn
+            .query_row(
+                "SELECT space_id FROM sessions WHERE id = 'new-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sid, "sp-dst", "必须复用目标账号的既有 space，不得重复建");
+        let space_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM spaces WHERE user_id = 'uid-b'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(space_count, 1, "不得产生重复 space 行");
+
+        std::fs::remove_file(&src_db).ok();
+        std::fs::remove_file(&dst_db).ok();
+    }
+
+    /// 目标库无 spaces 表（老版本）⇒ 跳过空间关联，sessions 行照常写入（不阻塞复制）。
+    #[test]
+    fn insert_session_copy_without_spaces_table_still_writes() {
+        let src_db = temp_db("src-nospace");
+        let dst_db = temp_db("dst-nospace");
+        for db in [&src_db, &dst_db] {
+            let conn = Connection::open(db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT, cwd TEXT,
+                    space_id TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER
+                );",
+            )
+            .unwrap();
+            drop(conn);
+        }
+        let conn = Connection::open(&src_db).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, title, cwd, space_id, created_at, updated_at, deleted_at)
+             VALUES ('src-1', 'uid-a', '普通会话', 'E:/proj', 'sp-src', 1000, 2000, NULL)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        insert_session_copy_with_space(&src_db, &dst_db, "new-1", "src-1", "uid-a", "uid-b")
+            .unwrap();
+
+        let conn = Connection::open(&dst_db).unwrap();
+        let (sid, suser): (Option<String>, String) = conn
+            .query_row(
+                "SELECT space_id, user_id FROM sessions WHERE id = 'new-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(suser, "uid-b");
+        assert!(sid.is_none(), "无 spaces 表时 space_id 应置空，不阻塞复制");
+
+        std::fs::remove_file(&src_db).ok();
+        std::fs::remove_file(&dst_db).ok();
+    }
+
     #[test]
     fn insert_edge_sync_mapping_registers_channel() {
         let db = temp_db("edge");
@@ -5191,6 +5656,7 @@ mod tests {
                 user_id TEXT NOT NULL,
                 title TEXT,
                 cwd TEXT,
+                is_playground INTEGER DEFAULT 0,
                 created_at INTEGER,
                 updated_at INTEGER,
                 deleted_at INTEGER
@@ -5198,9 +5664,10 @@ mod tests {
         )
         .unwrap();
         for (cid, cwd, title) in rows {
+            // is_playground 默认 0；需要错标场景的用例直接 UPDATE。
             conn.execute(
-                "INSERT INTO sessions (id, user_id, title, cwd, created_at, updated_at, deleted_at)
-                 VALUES (?1, ?2, ?3, ?4, 1000, 2000, NULL)",
+                "INSERT INTO sessions (id, user_id, title, cwd, is_playground, created_at, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, 0, 1000, 2000, NULL)",
                 rusqlite::params![cid, uid, title, cwd],
             )
             .unwrap();
@@ -5318,6 +5785,108 @@ mod tests {
             "db 源不应标 degraded"
         );
         assert!(resp.get("warning").is_none(), "db 源不应有 warning");
+        cleanup_temp_home(&home);
+    }
+
+    /// 在临时库建 spaces / space_folders 表（复刻本机真实 schema 子集）。
+    fn create_spaces_tables(db: &Path) {
+        let conn = Connection::open(db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS spaces (
+                id TEXT PRIMARY KEY,
+                user_id TEXT,
+                device_id TEXT,
+                name TEXT,
+                primary_folder_path TEXT,
+                create_folder_path TEXT,
+                pinned INTEGER,
+                sort_order INTEGER,
+                status TEXT,
+                transport TEXT,
+                deleted_at INTEGER,
+                created_at INTEGER,
+                updated_at INTEGER,
+                source_kind TEXT,
+                last_activity_at INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS space_folders (
+                space_id TEXT,
+                path TEXT,
+                sort_order INTEGER,
+                type TEXT,
+                display_name TEXT
+            );",
+        )
+        .unwrap();
+    }
+
+    /// 新工作区可见性（核心修复）：cwd 已注册为空间路径 ⇒ 归为「工作区」，
+    /// 无视 sessions.is_playground = 1 的错标；未注册路径保持原有口径。
+    #[test]
+    fn list_sessions_misclassified_new_workspace_goes_to_spaces() {
+        let home = make_temp_home("workspace-space");
+        let _g = crate::modules::config::HomeOverrideGuard::set(&home);
+        let db = home.join(".workbuddy").join("workbuddy.db");
+        create_sessions_db(
+            &db,
+            "uid-mine",
+            &[
+                (
+                    "cid-space",
+                    "D:/workbuddySpace/2026-12-27-09-46-33",
+                    "空间会话",
+                ),
+                (
+                    "cid-play",
+                    "D:/workbuddySpace/2026-12-27-09-46-10",
+                    "对话会话",
+                ),
+            ],
+        );
+        create_spaces_tables(&db);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE sessions SET is_playground = 1 WHERE id IN ('cid-space', 'cid-play')",
+            [],
+        )
+        .unwrap();
+        // 只有 cid-space 的路径注册为空间。
+        conn.execute(
+            "INSERT INTO spaces (id, user_id, device_id, name, deleted_at, created_at, updated_at, source_kind)
+             VALUES ('space-1', 'uid-mine', 'dev', '空间名', -1, 1000, 1000, 'user')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO space_folders (space_id, path, sort_order, type)
+             VALUES ('space-1', 'D:\\workbuddySpace\\2026-12-27-09-46-33', 0, 'local')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let resp = list_sessions_with_fallback_for(Region::Cn, "uid-mine");
+        let sessions = resp.get("sessions").and_then(Value::as_array).unwrap();
+        assert_eq!(sessions.len(), 2, "两条会话都必须列出");
+        let by_id: std::collections::HashMap<&str, bool> = sessions
+            .iter()
+            .map(|s| {
+                (
+                    s.get("id").and_then(Value::as_str).unwrap(),
+                    s.get("isPlayground").and_then(Value::as_bool).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            by_id.get("cid-space").copied(),
+            Some(false),
+            "已注册为空间的 cwd ⇒ 必须归为工作区（修复错标）"
+        );
+        assert_eq!(
+            by_id.get("cid-play").copied(),
+            Some(true),
+            "未注册为空间的 cwd ⇒ 保持原 is_playground 口径"
+        );
         cleanup_temp_home(&home);
     }
 
