@@ -498,14 +498,16 @@ export const zh = {
   "wbAccounts.limits.emptyNoLedgerDesc": "账号 × 模型 的选择在网关「限流探测」里做（那里会明示成本）；跑完一轮，结论就同步到这里。",
   "wbAccounts.limits.emptyNoLimitNoLedger": "实测结论里没有限流的格。",
   "wbAccounts.limits.emptyNoLimitNoLedgerDesc": "全部可用是好事 —— 完整矩阵（含可用格与各自的耗时）在网关「限流探测」里看。",
+  "wbAccounts.limits.accountActive": "仍受限",
+  "wbAccounts.limits.accountPending": "发生过限流，待确认",
   "wbAccounts.limits.active": "仍受限",
   "wbAccounts.limits.recovered": "已恢复",
   // 「恢复时间未知」是**第三种状态**，既不是「仍受限」也不是「已恢复」。
   "wbAccounts.limits.unknown": "状态未知",
   "wbAccounts.limits.accountUnknown": "未知账号",
   "wbAccounts.limits.modelUnknown": "未知模型",
-  "wbAccounts.limits.resetAt": "恢复于 {time}",
-  "wbAccounts.limits.resetUnknown": "恢复时间未知",
+  "wbAccounts.limits.resetAt": "{time} 重置",
+  "wbAccounts.limits.resetUnknown": "重置时间未知",
   // ⚠️ 上游文案里的「恢复于」是**配额窗口**重置时刻，不是解锁时刻（实测报 429 后 16 分钟即恢复产出）。
   // 有实测实证时改显实证时刻，避免「已恢复」与「恢复于 明天 09:04」自相矛盾。
   "wbAccounts.limits.resetHint": "上游文案里的恢复时刻是**配额窗口**的重置时间，不等于解锁时刻；判状态以右侧徽章为准。",
@@ -516,7 +518,7 @@ export const zh = {
   "wbAccounts.limits.summarySkipped": " · 已排除 {skipped} 条非限流错误",
   "wbAccounts.limits.skippedHint": "窗口内的网络类错误（502 网络不可达、ECONNRESET 断连等）不是上游限流，不计入本台账，这里只报数。",
   "wbAccounts.limits.occurrences": "{count} 条记录",
-  "wbAccounts.limits.occurrencesHint": "该条目合并了 {count} 条原始记录（同一账号 · 模型 · 错误码 · 恢复时刻）。同一次上游限流会**扇出**到多个会话文件，故条数常大于 1。",
+  "wbAccounts.limits.occurrencesHint": "该条目合并了 {count} 条原始记录（同一客户端 · 账号 · 模型 · 错误码 · 重置时间）。同一次上游限流会**扇出**到多个会话文件，故条数常大于 1。",
   "wbAccounts.limits.code": "错误码 {code}",
   "wbAccounts.limits.queued": "排队中",
   "wbAccounts.limits.queuedHint": "上游排队类错误（6020 / 6022）：模型资源紧张或已达使用上限，等待恢复。精确文案待确认，暂按 code 原样标注。",

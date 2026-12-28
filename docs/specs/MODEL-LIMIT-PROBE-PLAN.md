@@ -477,6 +477,10 @@ Trae 现在没有模型级冷却。三选一：
 
 ### 5.9 ★★ 与账号页「客户端限流」的联动（2026-10-22 落地）
 
+国内版账号页同时扫描 WorkBuddy 和 CodeBuddy IDE / CLI 的本地 JSONL。台账条目的 `source` 为 `workbuddy` 或 `codebuddy`，旧版缺省视作 WorkBuddy。Global 只扫描自己的 WorkBuddy 目录。CodeBuddy 使用 `~/.codebuddy/codebuddy.db` 的 `conversations` 表关联账号，按 `id` 或 `runtime_session_id` 匹配 `user_id`。模型取出错记录的 `requestModelId` 或 `model`，缺失时只回看同一请求的记录。无法确定时保留未知，换模型后的成功不会解除原模型的限流。
+
+账号卡片、表格、台账共享所选窗口的读取结果。每个来源分别按账号、模型、错误码和重置时间聚合。账号提示优先显示仍受限的条目，缺乏重试证据时显示「发生过限流，待确认」。重置时重新读取本地台账，已恢复条目只在列表保留。网关被动标记仅使用近七天有明确账号和模型的 `active` 条目。刷新不会主动发起探测。
+
 需求原话：「账号中的客户端限流要和网关中的模型限流探测关联起来，数据要同步。账号中的客户端限流也可以加入限流探测的入口。」
 
 **两块界面回答同一个问题的两种证据**：台账是**日志反推**（哪一格报过 429、何时恢复），探测是**真发一次最小请求**的实判。此前各自成篇（网关卡单向把台账里 `active` 的格当「被动底色」），现在按 `(uid, model)` 对齐。
@@ -497,7 +501,7 @@ Trae 现在没有模型级冷却。三选一：
 | **只有三档算限流** | `LIMIT_STATES` = `rate_limited_model` / `rate_limited_account` / `model_blocked`；`no_credits`（402）在行内显式写「**不是限流**：额度用尽，等解锁没用」。`lib/limit-link.ts` 的 `LIMIT_STATES` 被门禁钉住（混进 402 即红）。 |
 | **作业位单例** | 任意入口在跑时，另一侧入口变进度 + 取消（后端拒绝第二个作业时如实 toast，并顺手对齐一次快照）。
 | **跨重启** | 作业槽是进程内的，所以另有 `probe_ledger`（`GET /api/gateway/probe/ledger?scope=`，落盘 `~/.buddy-switch/probe_results.json`）。两张卡进入时都拉一次并 merge 进 `probeCells`；作业收尾时也会回读一次对齐。**空 `cells` = 没探过**，不是「全可用」。 |
-| **Qoder / Trae 账号页用同一张限流卡**（2026-10-27） | 三平台共用 `ClientLimitsCard`，差异只有一个开关 `ledger`：那两个平台**没有可反推的客户端限流台账**（`client_limits` 只扫 WorkBuddy 的会话 jsonl）⇒ 传 `ledger={false}`，它**不发** `client_limits` 请求（⚠️ 传了不报错，只会把 WB 的限流记录画到 Qoder/Trae 页上 —— 串台比空表坏）、不画窗口 Tabs（没有台账可切窗口）、卡头「实测 N 格」的目标改由**已探出的限流格**给出（`probeTargetsOfPairs`），主列表也换成这些格。行结构（`ProbeLimitRow`）与行尾「实测」按钮与台账行同构，时间口径共用 `upstream_reset_at_ms ?? reset_at_ms` / `probed_at_ms`。 |
+| **Qoder / Trae 账号页用同一张限流卡**（2026-10-27） | 三平台共用 `ClientLimitsCard`，差异只有一个开关 `ledger`：那两个平台**没有可反推的客户端限流台账**（`client_limits` 读取 WorkBuddy 和国内版 CodeBuddy 的会话 jsonl）⇒ 传 `ledger={false}`，它**不发** `client_limits` 请求（⚠️ 传了不报错，只会把 WB 的限流记录画到 Qoder/Trae 页上 —— 串台比空表坏）、不画窗口 Tabs（没有台账可切窗口）、卡头「实测 N 格」的目标改由**已探出的限流格**给出（`probeTargetsOfPairs`），主列表也换成这些格。行结构（`ProbeLimitRow`）与行尾「实测」按钮与台账行同构，时间口径共用 `upstream_reset_at_ms ?? reset_at_ms` / `probed_at_ms`。 |
 | **`cells` 与两根轴互斥** | 后端 `prepare` 先判 `cells`：有则忽略 `uids` / `models`，只探点名的格（去重保序、超 `MAX_CELLS` 直接报错而不是截断 —— 用户点名的格被悄悄丢掉更糟）。网卡「开始探测」仍走两根轴（那里用户显式勾了账号与模型，笛卡尔积正是他要的）。 |
 
 产物：

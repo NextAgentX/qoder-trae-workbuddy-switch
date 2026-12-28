@@ -22,8 +22,11 @@ fn summarize(value: &serde_json::Value) -> String {
             .unwrap_or(0)
     };
     let mut states = std::collections::BTreeMap::new();
+    let mut by_source = std::collections::BTreeMap::new();
     if let Some(limits) = value.get("limits").and_then(|v| v.as_array()) {
         for entry in limits {
+            let source = entry["source"].as_str().unwrap_or("workbuddy");
+            *by_source.entry(source).or_insert(0u64) += entry["occurrences"].as_u64().unwrap_or(0);
             let state = entry
                 .get("state")
                 .and_then(|v| v.as_str())
@@ -33,7 +36,7 @@ fn summarize(value: &serde_json::Value) -> String {
         }
     }
     format!(
-        "scanned={:<5} entries={:<4} active={:<3} unknown={:<3} skipped={:<5} states={:?}",
+        "scanned={:<5} entries={:<4} active={:<3} unknown={:<3} skipped={:<5} states={:?} raw={by_source:?}",
         get("scanned"),
         get("entries"),
         get("active"),
@@ -82,7 +85,8 @@ fn main() {
                     .flatten()
                 {
                     println!(
-                        "    {:<9} {:<8} {:<22} code={:<6} reset={:<14} occurred={:<14} evidence={:<14} x{} {}",
+                        "    {:<10} {:<9} {:<8} {:<22} code={:<6} reset={:<14} occurred={:<14} evidence={:<14} x{} {}",
+                        entry.get("source").and_then(|v| v.as_str()).unwrap_or("workbuddy"),
                         entry.get("state").and_then(|v| v.as_str()).unwrap_or("?"),
                         entry.get("account").and_then(|v| v.as_str()).unwrap_or("未知"),
                         entry.get("model").and_then(|v| v.as_str()).unwrap_or("未知"),

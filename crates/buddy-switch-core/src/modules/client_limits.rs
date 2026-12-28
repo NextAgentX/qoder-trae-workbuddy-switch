@@ -1,14 +1,8 @@
 //! 客户端限流可视化：**账号 × 模型 × 恢复时刻**（纯只读观测）。
 //!
-//! 三张已有的本地表 join 即得，**不依赖网关、不代理客户端流量、不要求客户端配合**：
-//!
-//! | # | 数据源 | 内容 |
-//! |---|---|---|
-//! | ① | `{data_dir}/projects/**/*.jsonl` | 限流错误本体 + 发生时刻 + `sessionId` |
-//! | ② | `{data_dir}/workbuddy.db` → `sessions`（**只读**） | `model` + `user_id` |
-//! | ③ | 账号库 `accounts.json` / `accounts.global.json` | `uid` → `nickname` |
-//!
-//! `{data_dir}` = CN `~/.workbuddy`、Global `~/.workbuddy-ai`（见 [`session_data_dir`]）。
+//! WorkBuddy 读取对应区域的 projects/**/*.jsonl 和 workbuddy.db 的 sessions。
+//! 国内版另读 ~/.codebuddy/projects 及 codebuddy.db 的 conversations，按请求识别模型。
+//! 两个来源分别聚合，用同一区域的账号库把云端 UID 映射到显示名，最后合并排序。
 //!
 //! 完整背景与验收口径见 `.trellis/tasks/09-22-client-rate-limit-visibility/prd.md`。
 //!
@@ -75,6 +69,8 @@
 //! 3. **去重键含错误码**，每条带 `occurrences`（合并了多少条原始记录）。
 //! 4. **`reset_at` 解析不出时状态是「未知」，不是「已恢复」**（[`LimitState`]）。
 
+mod codebuddy;
+
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -120,11 +116,21 @@ const RATE_LIMIT_MARKERS: [&str; 6] = [
     "queue.",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClientSource {
+    WorkBuddy,
+    CodeBuddy,
+}
+
 /// 一条从 jsonl 提取的**原始**限流错误（未 join、未聚合）。
 ///
 /// `Serialize` / `Deserialize` 只服务于扫描缓存（[`ScanCacheEntry`]）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RawClientError {
+    /// CodeBuddy 同一会话可切换模型，须在错误发生时按请求解析。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_model: Option<String>,
     session_id: String,
     timestamp: i64,
     /// 数值错误码（`6004`）；字符串码为 `None`。
@@ -136,12 +142,12 @@ struct RawClientError {
     agent: Option<String>,
     cwd: Option<String>,
     reset_at: Option<i64>,
-    /// 本条错误**所在文件**中，「该错误之后仍有过成功模型活动」的最早时刻（`0` = 无）。
+    /// WorkBuddy 同文件或 CodeBuddy 同账号同模型的最近成功时刻（`0` = 无）。
     ///
     /// 派生字段：缓存里按文件存一份，装载时回填（[`ScanCacheEntry::to_scan`]）。
     #[serde(skip)]
     file_success_ms: i64,
-    /// 本条错误**所在文件**中，「用户/客户端在它之后**又试过**」的最晚时刻（`0` = 没再试）。
+    /// 同一范围内最近的尝试时刻（`0` = 无）。
     ///
     /// 「又试过」= 又出现一条用户消息或又一次错误。见 [`is_attempt_record`]。
     #[serde(skip)]
@@ -185,6 +191,7 @@ impl LimitState {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientLimitEntry {
+    pub source: ClientSource,
     /// 账号昵称（join 失败为 `null`）。
     pub account: Option<String>,
     /// 原始 `user_id`（= 云端 uid），便于排障；join 失败为 `null`。
@@ -243,11 +250,19 @@ pub fn client_limits_for(region: Region, since_days: Option<i64>) -> Value {
     let now = now_ms();
     let since_ms = resolve_since_ms(since_days, now);
     let scans = scan_client_errors_for(region, since_ms);
-    let (errors, skipped) = collect_rate_limit_errors(scans);
-    let scanned = errors.len();
+    let (errors, mut skipped) = collect_rate_limit_errors(scans);
+    let mut scanned = errors.len();
     let meta = load_session_meta_for(region);
     let names = load_uid_nicknames_for(region);
-    let limits = build_limits(region, errors, &meta, &names, now);
+    let mut limits = build_limits(region, errors, &meta, &names, now);
+    if region == Region::Cn {
+        let root = crate::modules::config::home_dir().join(".codebuddy");
+        let (entries, count, excluded) = codebuddy::limits_in(&root, since_ms, &names, now);
+        scanned += count;
+        skipped += excluded;
+        limits.extend(entries);
+        sort_limits(&mut limits);
+    }
     let active = limits
         .iter()
         .filter(|entry| entry.state == LimitState::Active)
@@ -366,6 +381,9 @@ fn is_success_record(value: &Value) -> bool {
 /// 单文件的扫描结果（= 扫描缓存的载荷）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FileScan {
+    /// CodeBuddy 限流证据按模型分开保存，包括没有发生错误的会话。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    model_activity: HashMap<String, codebuddy::Activity>,
     /// 文件所属会话（取文件内任意记录的 `sessionId`，回落文件名 stem）。
     session_id: String,
     /// 窗口内错误记录。
@@ -410,11 +428,15 @@ fn scan_client_errors_for(region: Region, since_ms: i64) -> Vec<FileScan> {
 
 /// [`scan_client_errors_for`] 的可注入目录版本（单测用临时目录驱动整条扫描链）。
 fn scan_client_errors_in(projects: &Path, since_ms: i64) -> Vec<FileScan> {
+    scan_source(projects, since_ms, ClientSource::WorkBuddy)
+}
+
+fn scan_source(projects: &Path, since_ms: i64, source: ClientSource) -> Vec<FileScan> {
     let mut files: Vec<FileEntry> = Vec::new();
     collect_jsonl_files(projects, since_ms, &mut files);
     // `read_dir` 的返回顺序**不保证稳定** ⇒ 先按路径排序，让缓存与结果都可复现。
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    scan_entries(&files, since_ms)
+    scan_entries(&files, since_ms, source)
 }
 
 /// 文件条目：路径 + 一次 `stat` 拿到的指纹（`mtime` 同时用于窗口预筛与缓存校验）。
@@ -485,7 +507,8 @@ fn file_stamp(meta: &std::fs::Metadata) -> Option<(i64, u64)> {
 /// （半行里的嵌套秒级时间戳，见 [`jsonl_tail::complete_lines_reach_before`]）。
 /// 旧缓存里的条目是**按被截断的窗口**解析出来的，却声称「对 `ts >= covered` 完整」——
 /// 那正是本字段要挡住的「读出错值」。不 +1 的话，旧条目会一直被命中，漏掉的记录永远补不回来。
-const SCAN_CACHE_VERSION: u32 = 2;
+/// v3 增加 CodeBuddy 的请求模型和分模型活动时间。
+const SCAN_CACHE_VERSION: u32 = 3;
 
 /// 单文件的缓存条目。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -657,7 +680,7 @@ fn worker_count(pending: usize) -> usize {
 }
 
 /// **先查缓存，未命中的并行解析**，按 `files` 顺序返回（顺序保证输出可复现）。
-fn scan_entries(files: &[FileEntry], since_ms: i64) -> Vec<FileScan> {
+fn scan_entries(files: &[FileEntry], since_ms: i64, source: ClientSource) -> Vec<FileScan> {
     ensure_cache_loaded();
 
     let mut slots: Vec<Option<FileScan>> = (0..files.len()).map(|_| None).collect();
@@ -697,7 +720,7 @@ fn scan_entries(files: &[FileEntry], since_ms: i64) -> Vec<FileScan> {
                     break;
                 };
                 let file = &files[index];
-                let (scan, covered_from_ms) = scan_one_file(&file.path, since_ms);
+                let (scan, covered_from_ms) = scan_one_file(&file.path, since_ms, source);
                 parsed.lock().unwrap().push((index, scan, covered_from_ms));
             });
         }
@@ -793,7 +816,7 @@ fn tail_is_complete_json(text: &str) -> bool {
 /// 覆盖标记恒为 `Some(since_ms)`：只要这次解析用了窗口 `since_ms`，结果对
 /// `ts >= since_ms` 就是完整的（尾部读取只是少读了窗口外的前缀）。
 /// 读失败 ⇒ `None` ⇒ **不写缓存**，下次重试。
-fn scan_one_file(path: &Path, since_ms: i64) -> (FileScan, Option<i64>) {
+fn scan_one_file(path: &Path, since_ms: i64, source: ClientSource) -> (FileScan, Option<i64>) {
     let Some(text) = read_window_text(path, since_ms) else {
         return (FileScan::default(), None);
     };
@@ -803,7 +826,7 @@ fn scan_one_file(path: &Path, since_ms: i64) -> (FileScan, Option<i64>) {
         .unwrap_or_default()
         .to_string();
     (
-        parse_records(&text, since_ms, &fallback_session),
+        parse_records(&text, since_ms, &fallback_session, source),
         Some(since_ms),
     )
 }
@@ -832,12 +855,18 @@ fn line_may_matter(line: &str) -> bool {
 }
 
 /// 从一份 jsonl 文本里抽出：窗口内的错误记录 + 窗口内最早的成功时刻 + 会话 ID。
-fn parse_records(text: &str, since_ms: i64, fallback_session: &str) -> FileScan {
+fn parse_records(
+    text: &str,
+    since_ms: i64,
+    fallback_session: &str,
+    source: ClientSource,
+) -> FileScan {
     let mut scan = FileScan {
         session_id: fallback_session.to_string(),
         ..FileScan::default()
     };
     let mut session_seen = false;
+    let mut requests = codebuddy::Requests::default();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || !line.contains("\"timestamp\"") {
@@ -864,6 +893,10 @@ fn parse_records(text: &str, since_ms: i64, fallback_session: &str) -> FileScan 
         if !in_window(timestamp, since_ms) {
             continue;
         }
+        if source == ClientSource::CodeBuddy {
+            requests.observe(&mut scan, &value, timestamp);
+            continue;
+        }
         if is_attempt_record(&value) && timestamp > scan.last_attempt_ms {
             scan.last_attempt_ms = timestamp;
         }
@@ -884,18 +917,31 @@ fn parse_records(text: &str, since_ms: i64, fallback_session: &str) -> FileScan 
     scan
 }
 
-/// 从一行里构造 [`RawClientError`]；`code` 缺失或为 `null` 返回 `None`。
+/// 从一行里构造 [`RawClientError`]。WorkBuddy 仍要求业务码，CodeBuddy 允许仅返回 HTTP 429。
 ///
 /// ⚠️ `code` 既可能是数值（`6004`）也可能是字符串（实测 `"ECONNRESET"`）。只认数值会把
 /// 字符串码的记录整条丢掉（违反 R6「不静默丢弃」），故两者都收。
 fn parse_error_record(value: &Value, error: &Value, timestamp: i64) -> Option<RawClientError> {
-    let code_value = error.get("code")?;
+    parse_source_error(value, error, timestamp, ClientSource::WorkBuddy)
+}
+
+fn parse_source_error(
+    value: &Value,
+    error: &Value,
+    timestamp: i64,
+    source: ClientSource,
+) -> Option<RawClientError> {
+    let status = error.get("status").and_then(Value::as_i64);
+    let code_value = error.get("code").unwrap_or(&Value::Null);
     let code = code_value.as_i64();
     let code_text = match code_value {
         Value::String(text) => Some(text.trim().to_string()).filter(|text| !text.is_empty()),
         _ => None,
     };
-    if code.is_none() && code_text.is_none() {
+    if code.is_none()
+        && code_text.is_none()
+        && !(source == ClientSource::CodeBuddy && status == Some(429))
+    {
         return None;
     }
     let message = error
@@ -904,6 +950,7 @@ fn parse_error_record(value: &Value, error: &Value, timestamp: i64) -> Option<Ra
         .unwrap_or_default()
         .to_string();
     Some(RawClientError {
+        request_model: None,
         session_id: value
             .get("sessionId")
             .and_then(Value::as_str)
@@ -912,7 +959,7 @@ fn parse_error_record(value: &Value, error: &Value, timestamp: i64) -> Option<Ra
         timestamp,
         code,
         code_text,
-        status: error.get("status").and_then(Value::as_i64),
+        status,
         reset_at: parse_reset_at_ms(&message),
         message,
         agent: value
@@ -1150,12 +1197,25 @@ fn build_limits(
     names: &HashMap<String, String>,
     now: i64,
 ) -> Vec<ClientLimitEntry> {
-    // 先按会话 / 账号×模型汇总「成功活动的最早时刻」，供 `evidence_ms` 取反证。
+    build_source_limits(ClientSource::WorkBuddy, region, errors, meta, names, now)
+}
+
+type SessionMeta = HashMap<String, (Option<String>, Option<String>)>;
+
+fn build_source_limits(
+    source: ClientSource,
+    region: Region,
+    errors: Vec<RawClientError>,
+    meta: &SessionMeta,
+    names: &HashMap<String, String>,
+    now: i64,
+) -> Vec<ClientLimitEntry> {
+    // WorkBuddy 按会话 / 账号×模型汇总。CodeBuddy 已在扫描后按模型收集证据。
     let mut success_by_session: HashMap<String, i64> = HashMap::new();
     let mut success_by_account_model: HashMap<(Option<String>, Option<String>), i64> =
         HashMap::new();
     for error in &errors {
-        if error.file_success_ms <= 0 {
+        if source == ClientSource::CodeBuddy || error.file_success_ms <= 0 {
             continue;
         }
         let (model, uid) = meta.get(&error.session_id).cloned().unwrap_or((None, None));
@@ -1175,7 +1235,8 @@ fn build_limits(
 
     let mut map: HashMap<LimitKey, ClientLimitEntry> = HashMap::new();
     for error in errors {
-        let (model, uid) = meta.get(&error.session_id).cloned().unwrap_or((None, None));
+        let (session_model, uid) = meta.get(&error.session_id).cloned().unwrap_or_default();
+        let model = error.request_model.clone().or(session_model);
         let key = limit_key(&uid, &model, &error);
         let evidence = evidence_ms(
             &error,
@@ -1187,6 +1248,7 @@ fn build_limits(
         match map.get_mut(&key) {
             None => {
                 let entry = ClientLimitEntry {
+                    source,
                     account: uid.as_ref().and_then(|value| names.get(value).cloned()),
                     account_uid: uid,
                     model,
@@ -1248,6 +1310,11 @@ fn build_limits(
             entry
         })
         .collect();
+    sort_limits(&mut limits);
+    limits
+}
+
+fn sort_limits(limits: &mut [ClientLimitEntry]) {
     // **完全排序**（含并列 tie-break）⇒ 输出与 `HashMap` 遍历顺序无关，刷新结果稳定。
     limits.sort_by(|a, b| {
         a.state
@@ -1260,8 +1327,8 @@ fn build_limits(
             .then(a.code.cmp(&b.code))
             .then(a.code_text.cmp(&b.code_text))
             .then(a.session_id.cmp(&b.session_id))
+            .then(a.source.cmp(&b.source))
     });
-    limits
 }
 
 /// 汇总「模型确实工作过」的时刻：**取最晚**（见 [`FileScan::last_success_ms`] 的说明）。
@@ -1354,6 +1421,7 @@ mod tests {
         reset_at: Option<i64>,
     ) -> RawClientError {
         RawClientError {
+            request_model: None,
             session_id: session_id.to_string(),
             timestamp,
             code: Some(code),
@@ -2071,7 +2139,7 @@ mod tests {
             !text.contains("429 老记录"),
             "停在窗口边界 ⇒ 窗口外的前缀根本没被读进来"
         );
-        let scan = parse_records(&text, since, "s1");
+        let scan = parse_records(&text, since, "s1", ClientSource::WorkBuddy);
         assert_eq!(scan.errors.len(), 1, "只留下窗口内那条");
         assert_eq!(scan.errors[0].message, "429 新记录");
 
@@ -2122,6 +2190,7 @@ mod tests {
                 covered_from_ms: Some(333),
                 scan: FileScan {
                     session_id: "s1".to_string(),
+                    model_activity: HashMap::new(),
                     last_success_ms: 444,
                     last_attempt_ms: 666,
                     errors: vec![raw("s1", 555, 6004, "429 x", None)],
@@ -2470,6 +2539,7 @@ mod tests {
         message: &str,
     ) -> RawClientError {
         RawClientError {
+            request_model: None,
             session_id: "s".to_string(),
             timestamp: 0,
             code,

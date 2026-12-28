@@ -2038,9 +2038,8 @@ export function syncExtSession(
 /**
  * 客户端限流台账（**只读**观测）：账号 × 模型 × 恢复时刻。
  *
- * 从客户端自身落盘的三张只读表 join 得出 —— **不依赖网关、不代理客户端流量**：
- * ① `projects` 下递归的 `.jsonl`（限流错误本体）② `workbuddy.db` sessions（model + user_id，**只读**）
- * ③ 账号库（uid → nickname）。详见 core `client_limits.rs`。
+ * 只读汇总 WorkBuddy 和国内版 CodeBuddy 的 projects 日志、会话库与账号库。
+ * 模型归属及恢复判据见 core `client_limits.rs`。不触发网关探测。
  *
  * @param sinceDays `0` = 全量扫描；缺省 = 近 7 天（有界扫描，PRD R10）。
  */
