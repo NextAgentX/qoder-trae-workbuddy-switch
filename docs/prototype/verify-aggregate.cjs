@@ -164,14 +164,14 @@ function check(name, fn) {
     const name = txt("#scope-name");
     if (!name.includes("聚合")) throw new Error("顶栏没切到聚合：" + name);
     const sub = txt("#scope-sub");
-    const total = ev("Object.keys(SCOPES).reduce((n,id)=>n+SCOPES[id].accounts.length,0)");
+    const total = ev("aggAll().length");
     if (!sub.includes(String(total))) throw new Error(`副标题没汇总总数（期望 ${total}）：` + sub);
     return name + " / " + sub;
   });
 
   /* ══════════ R1 一屏看全 ══════════ */
-  check("★ 渲染 6 个作用域的全部账号（卡片数 = 账号总数）", () => {
-    const total = ev("Object.keys(SCOPES).reduce((n,id)=>n+SCOPES[id].accounts.length,0)");
+  check("★ 渲染 7 个聚合来源的全部账号（卡片数 = 账号总数）", () => {
+    const total = ev("aggAll().length");
     const cards = $$(".acct").length;
     if (cards !== total) throw new Error(`卡片 ${cards} ≠ 账号 ${total}`);
     return cards + " 张卡";
@@ -185,16 +185,18 @@ function check(name, fn) {
       }
       /* 卡内可点区：勾选 / 程序位 / 更多 —— 与账号页同一份模板，聚合页不许加控件。 */
       const acts = new Set([...c.querySelectorAll("[data-act]")].map((n) => n.dataset.act.split("|")[0]));
-      for (const a of acts) if (!["acct-select", "acct-prog", "acct-more", "acct-open"].includes(a)) throw new Error("卡片里出现了新动作：" + a);
+      for (const a of acts) if (!["acct-select", "acct-prog", "acct-more", "acct-open", "act"].includes(a)) throw new Error("卡片里出现了新动作：" + a);
     }
     return cards.length + " 张卡结构一致";
   });
 
-  check("★ 分组视图的组标题承担「这是哪个渠道」，卡上因此不加 chip", () => {
-    const heads = $$(".agg-group-head").length;
-    if (heads < 1) throw new Error("没有组标题");
+  check("★ 第 7 个来源小浣熊排在最后，组标题承担渠道归属", () => {
+    const ids = ev("aggScopeIds()");
+    if (ids.length !== 7 || ids[6] !== "raccoon-cn") throw new Error("第 7 个聚合来源不是 raccoon-cn");
+    const heads = $$(".agg-group-head");
+    if (!heads.length || !heads[heads.length - 1].textContent.includes("商汤小浣熊")) throw new Error("最后一组不是商汤小浣熊");
     if ($$(".acct-scope-line").length) throw new Error("分组视图里卡片出现了 scope-line（与组标题重复）");
-    return heads + " 个组";
+    return "7 个聚合来源（6 个非空组，末组小浣熊）";
   });
 
   /* ══════════ R4 两个选择集互不写入 ══════════ */
@@ -256,7 +258,7 @@ function check(name, fn) {
     const raw = ev("localStorage.getItem('buddy-switch:v1:aggregate-visible')");
     if (raw !== null) throw new Error("选满后仍存着键：" + raw);
     if (ev("state.aggVisible") !== null) throw new Error("aggVisible 没回到 null");
-    const total = ev("Object.keys(SCOPES).reduce((n,id)=>n+SCOPES[id].accounts.length,0)");
+    const total = ev("aggAll().length");
     if ($$(".acct").length !== total) throw new Error("选满后没有恢复全量");
     return "键已删除 · 回到全量";
   });
@@ -285,6 +287,59 @@ function check(name, fn) {
     if (ev("readAggVisible()") !== null) throw new Error("全失效键没有回退全量");
     ev("localStorage.clear()");
     return "损坏 / 全失效 ⇒ null";
+  });
+
+  /* ══════════ 第 7 个来源：计数 / 筛选 / 搜索 / 卡片动作 ══════════ */
+  check("★ 顶栏与工具栏计数包含小浣熊，作用域数为 7", () => {
+    const total = ev("aggAll().length");
+    if (!txt("#agg-count").includes(String(total)) || !txt("#agg-count").includes("7 个作用域")) {
+      throw new Error("工具栏计数不对：" + txt("#agg-count"));
+    }
+    if (!txt("#scope-sub").includes(String(total))) throw new Error("顶栏总数未包含小浣熊：" + txt("#scope-sub"));
+    click("#scope-trigger");
+    const entry = $("#scope-menu .agg-entry");
+    if (!entry || !entry.textContent.includes("跨 7 个作用域")) throw new Error("作用域菜单仍不是跨 7 个作用域");
+    doc.body.click();
+    return `${total} 个账号 · 跨 7 个作用域`;
+  });
+
+  check("★ 筛选面板含 raccoon-cn，可单独筛出小浣熊账号", () => {
+    click("#agg-filter-btn");
+    click('[data-act="agg-fp-all"]');
+    click('[data-act="agg-fp-toggle|raccoon-cn"]');
+    click('[data-act="agg-fp-apply"]');
+    const count = ev("AGGREGATE_EXTERNAL_SCOPES['raccoon-cn'].accounts.length");
+    const cards = $$(".acct");
+    if (cards.length !== count) throw new Error(`筛选后 ${cards.length} 张卡 ≠ ${count}`);
+    for (const card of cards) if (!card.dataset.act.startsWith("acct-open|raccoon-cn:")) throw new Error("筛出了其它作用域卡片");
+    click('[data-act="agg-clear-filter"]');
+    return count + " 张小浣熊卡片";
+  });
+
+  check("★ 搜索命中 raccoon 名称后只保留对应账号", () => {
+    const input = $("#agg-q");
+    input.value = "Raccoon-Studio";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    const cards = $$(".acct");
+    if (cards.length !== 1 || !cards[0].dataset.act.includes("raccoon-cn:rc-1")) throw new Error("搜索小浣熊名称失败");
+    input.value = "";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    return "搜索与清空正常";
+  });
+
+  check("★ 小浣熊卡片原地签到并打开外部详情（显示今日消耗）", () => {
+    const card = $('[data-act="acct-open|raccoon-cn:rc-1"]');
+    if (!card) throw new Error("找不到 rc-1 卡片");
+    const action = card.querySelector('[data-act="act|checkin|raccoon-cn:rc-1"]');
+    if (!action) throw new Error("卡片没有签到动作");
+    action.click();
+    if (!ev("refAccount('raccoon-cn:rc-1').checkedIn")) throw new Error("签到没有更新该账号");
+    $(`[data-act="acct-open|raccoon-cn:rc-1"]`).click();
+    if (!txt("#drawer-title").includes("小浣熊") || !$("#drawer-body").textContent.includes("今日消耗")) {
+      throw new Error("打开的不是小浣熊外部详情");
+    }
+    click("#drawer-close");
+    return "原地签到 + 外部详情";
   });
 
   /* ══════════ 三种「空」互斥 ══════════ */

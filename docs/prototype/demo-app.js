@@ -238,11 +238,17 @@ const expiredCount = (s) => s.accounts.filter((a) => a.expired || a.needsRelogin
 const refOf = (scope, id) => `${scope}:${id}`;
 const refScope = (ref) => (String(ref).includes(":") ? String(ref).slice(0, String(ref).indexOf(":")) : state.scope);
 const refId = (ref) => (String(ref).includes(":") ? String(ref).slice(String(ref).indexOf(":") + 1) : String(ref));
-const refAccount = (ref) => SCOPES[refScope(ref)].accounts.find((x) => x.id === refId(ref)) || null;
-const refPlatform = (ref) => PLATFORMS[SCOPES[refScope(ref)].platform];
+const aggScope = (id) => SCOPES[id] || AGGREGATE_EXTERNAL_SCOPES[id] || null;
+const aggScopeIds = () => [...Object.keys(SCOPES), ...Object.keys(AGGREGATE_EXTERNAL_SCOPES)];
+const aggPlatformForScope = (id) => {
+  const s = aggScope(id);
+  return s ? (s.external ? AGGREGATE_EXTERNAL_PLATFORMS[s.platform] : PLATFORMS[s.platform]) : null;
+};
+const refAccount = (ref) => { const s = aggScope(refScope(ref)); return s ? s.accounts.find((x) => x.id === refId(ref)) || null : null; };
+const refPlatform = (ref) => aggPlatformForScope(refScope(ref));
 
-/* 聚合页的账号全集（顺序 = SCOPES 声明顺序，因此分组视图的组序稳定）。 */
-const aggAll = () => Object.keys(SCOPES).flatMap((sid) => SCOPES[sid].accounts.map((a) => ({ scope: sid, a, ref: refOf(sid, a.id) })));
+/* 聚合页的账号全集：核心作用域在前，独立外部来源在后；SCOPES 本身不变。 */
+const aggAll = () => aggScopeIds().flatMap((sid) => aggScope(sid).accounts.map((a) => ({ scope: sid, a, ref: refOf(sid, a.id) })));
 const aggAllRefs = () => new Set(aggAll().map((x) => x.ref));
 /* 「需处理」= 过期 / 需重登 / 未签到。与账号页 `expiredCount` 的口径**不同**：
    后者只数凭据问题（侧栏徽章说的是「凭据待处理」），聚合页顶部说的是「今天有事要做」。 */
@@ -905,7 +911,8 @@ function renderAccountList() {
 function accountCard(a, opts) {
   const o = opts || {};
   const scopeId = o.scope || state.scope;
-  const p = PLATFORMS[SCOPES[scopeId].platform];
+  const p = aggPlatformForScope(scopeId);
+  const isExternal = a.externalProvider === "raccoon";
   const ref = o.scope ? refOf(o.scope, a.id) : a.id;
   const sel = state.selected.has(ref);
   const menuOpen = state.acctMenu === ref;
@@ -928,12 +935,13 @@ function accountCard(a, opts) {
       ${a.priority ? `<span class="badge info">优先</span>` : ""}
     </div>
     <div class="acct-metrics">
-      <span>积分 <b>${fmt(a.credits)}</b></span>
-      <span>今日 <b>${fmtTok(a.todayTokens)}</b></span>
-      <span class="muted">${esc(a.lastUsed)}</span>
+      ${isExternal
+        ? `<span>余额 <b>${fmt(a.credits)}</b></span><span>今日消耗 <b>${fmt(a.dailyConsumed)}</b></span><span class="muted">${esc(a.lastUsed)}</span>`
+        : `<span>积分 <b>${fmt(a.credits)}</b></span><span>今日 <b>${fmtTok(a.todayTokens)}</b></span><span class="muted">${esc(a.lastUsed)}</span>`}
     </div>
     <div class="acct-actions">
       <div class="progs">
+        ${isExternal ? `<button class="prog" data-act="act|checkin|${ref}" title="签到">签到</button>` : ""}
         ${p.programs.map((pg) => {
           const on = Boolean(a.programs[pg.id]);
           /* 未检测到的程序位**不禁用**：禁用按钮既不给 tooltip 也不给解释，
@@ -1085,7 +1093,7 @@ function viewAggregate() {
 function aggCountInner() {
   const total = aggAll().length;
   if (!aggFiltering()) {
-    return `<b>${total}</b> 个账号 · ${state.aggMode === "flat" ? "按紧迫度排序" : `${Object.keys(SCOPES).length} 个作用域`}`;
+    return `<b>${total}</b> 个账号 · ${state.aggMode === "flat" ? "按紧迫度排序" : `${aggScopeIds().length} 个作用域`}`;
   }
   return `筛选中 · 显示 <b>${aggShown().length}</b> / ${total}
     <button class="btn ghost xs" data-act="agg-clear-filter">显示全部</button>`;
@@ -1097,7 +1105,7 @@ function aggCountInner() {
  */
 function aggGroupShell(sid, count, inner, att, failed) {
   if (!count) return inner;
-  const p = PLATFORMS[SCOPES[sid].platform];
+  const p = aggPlatformForScope(sid);
   /* ⚠️ 取数失败时**不能**写「N 个账号」：那 N 个账号的数据根本没拿到，写数量等于拿旧值撒谎。 */
   const meta = failed
     ? `<span style="color:var(--destructive)">加载失败</span>`
@@ -1114,7 +1122,7 @@ function aggGroupShell(sid, count, inner, att, failed) {
 }
 
 function aggNoteHtml(sid) {
-  const s = SCOPES[sid], p = PLATFORMS[s.platform];
+  const s = aggScope(sid), p = aggPlatformForScope(sid);
   const text = s.installed ? "该作用域还没有账号" : `这台机器没有检测到 ${esc(p.label)} 客户端，因此这里没有可管理的账号`;
   return `<div class="agg-note">
     <span class="scope-chip"><span class="scope-mark" style="background:color-mix(in oklab, ${p.accent} 18%, transparent);color:${p.accent}">${p.mark}</span>${scopeLabel(sid)}</span>
@@ -1157,15 +1165,16 @@ function aggListHtml() {
     return `<div class="agg-grid" style="margin-top:14px">${sorted.map((x) => accountCard(x.a, { scope: x.scope, scopeLine: true })).join("")}</div>`;
   }
 
-  return Object.keys(SCOPES).map((sid) => {
+  return aggScopeIds().map((sid) => {
+    const scope = aggScope(sid);
     const items = shown.filter((x) => x.scope === sid);
     if (!items.length) {
       /* 筛选 / 搜索生效时空组整组不出现：用户是在「已有账号」里缩小范围，
          一个从未有过账号的作用域不属于这次筛选的范围，摆出来只会被误读成「被筛空了」。 */
-      if (!SCOPES[sid].accounts.length && !aggFiltering()) return aggNoteHtml(sid);
+      if (!scope.accounts.length && !aggFiltering()) return aggNoteHtml(sid);
       return "";
     }
-    if (state.aggFailed.has(sid)) return aggGroupShell(sid, SCOPES[sid].accounts.length, aggFailHtml(sid), 0, true);
+    if (state.aggFailed.has(sid)) return aggGroupShell(sid, scope.accounts.length, aggFailHtml(sid), 0, true);
     const att = items.filter((x) => aggNeedsAttention(x.a)).length;
     return aggGroupShell(sid, items.length, `<div class="agg-grid">${items.map((x) => accountCard(x.a, { scope: sid })).join("")}</div>`, att, false);
   }).join("");
@@ -1229,8 +1238,8 @@ function renderAggList() {
 function aggFilterPanelHtml() {
   const draft = state.aggDraft || new Set();
   const all = aggAllRefs();
-  const rows = Object.keys(SCOPES).map((sid) => {
-    const s = SCOPES[sid], p = PLATFORMS[s.platform];
+  const rows = aggScopeIds().map((sid) => {
+    const s = aggScope(sid), p = aggPlatformForScope(sid);
     const refs = s.accounts.map((a) => refOf(sid, a.id));
     const on = refs.filter((r) => draft.has(r)).length;
     const st = !refs.length || !on ? "" : on === refs.length ? "on" : "part";
@@ -5173,8 +5182,26 @@ function accountDrawerFoot(a) {
  *   最难发现的一类 bug）。而 `erAccount` 全程不触发主内容区重绘（`openDrawer` 只写抽屉 DOM），
  *   所以在这一个入口上临时切换、`finally` 还原，是改动面最小且不会漏的写法。
  */
+function drawerExternalAccount(ref) {
+  const a = refAccount(ref);
+  if (!a) return;
+  state.drawer = { kind: "account", id: ref, scope: refScope(ref), tab: "overview" };
+  openDrawer(`
+    <div class="acct-hd"><span class="avatar" style="width:44px;height:44px;border-radius:13px;background:${avatarTone(a.name)}">${initials(a.name)}</span>
+      <span class="who"><b>${esc(a.name)}</b><span>商汤小浣熊 · 账号 ID ${esc(a.id)}</span></span></div>
+    <div class="kv"><div><span>余额</span><b>${fmt(a.credits)}</b></div><div><span>今日消耗</span><b>${fmt(a.dailyConsumed)}</b></div></div>
+    <p class="muted" style="margin-top:12px">签到状态：${a.checkedIn ? "今日已签到" : "今日未签到"}</p>`,
+    "小浣熊账号详情",
+    `<button class="btn" data-act="act|checkin|${ref}">${a.checkedIn ? "今日已签到" : "签到"}</button>
+     <button class="btn ghost" data-act="act|export|${ref}">导出</button>`);
+}
+
 function drawerAccount(ref, editing) {
   const scopeId = refScope(ref);
+  if (AGGREGATE_EXTERNAL_SCOPES[scopeId]) {
+    drawerExternalAccount(ref);
+    return;
+  }
   const prev = state.scope;
   state.scope = scopeId;
   try {
@@ -6163,7 +6190,7 @@ function renderScopeMenu() {
     <button class="scope-item agg-entry${state.agg ? " on" : ""}" data-act="scope|aggregate">
       <span class="scope-mark" style="background:color-mix(in oklab, var(--primary) 20%, transparent);color:var(--primary)">${ICON.grid}</span>
       <span class="t"><b>聚合 <span class="dim">· 全部账号</span></b>
-        <span>${all.length} 个账号${attention ? ` · ${attention} 个需处理` : ""} · 跨 ${ids.length} 个作用域</span></span>
+        <span>${all.length} 个账号${attention ? ` · ${attention} 个需处理` : ""} · 跨 ${aggScopeIds().length} 个作用域</span></span>
     </button>
     <div class="sep"></div>`;
   $("#scope-menu").innerHTML = aggItem + `<div class="grp">作用域（平台 × 区域）</div>` + ids.map((id, i) => {
@@ -6190,7 +6217,7 @@ function enterAggregate() {
   state.aggQ = "";
   closeAcctMenu();
   renderAll();
-  toast("ok", "已进入聚合视图", `${aggAll().length} 个账号 · 6 个作用域铺在一屏`);
+  toast("ok", "已进入聚合视图", `${aggAll().length} 个账号 · 7 个作用域铺在一屏`);
 }
 
 function switchScope(id, silent) {
@@ -6648,7 +6675,7 @@ document.addEventListener("click", (e) => {
     /* 勾选与展开是**两个**命中区（见 `aggFilterPanelHtml` 的注释）。 */
     case "agg-fp-toggle": {
       stop();
-      const refs = SCOPES[a1].accounts.map((x) => refOf(a1, x.id));
+      const refs = aggScope(a1).accounts.map((x) => refOf(a1, x.id));
       const allOn = refs.length > 0 && refs.every((r) => state.aggDraft.has(r));
       refs.forEach((r) => (allOn ? state.aggDraft.delete(r) : state.aggDraft.add(r)));
       renderAggFilterPop();
@@ -7514,7 +7541,7 @@ document.addEventListener("click", (e) => {
       closeAcctMenu();
       /* a2 可能是裸 id 或 `scope:id`：统一解析成 (账号, 所属作用域)，
          聚合页因此能在原地签到 / 删除别的作用域的账号，不需要先切过去。 */
-      const sc = SCOPES[refScope(a2)];
+      const sc = aggScope(refScope(a2));
       const acc = refAccount(a2);
       if (a1 === "delete") {
         if (!acc) break;

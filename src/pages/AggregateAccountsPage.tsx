@@ -35,6 +35,8 @@ import { toast } from "sonner";
 import { AccountCard, type GuideTarget } from "@/components/account-card";
 import { TraeAccountCard } from "@/components/trae-account-card";
 import { QoderAccountCard } from "@/components/qoder/qoder-account-card";
+import { ExternalAccountCard } from "@/components/external-account-card";
+import { ExternalAccountDetailDrawer } from "@/components/external-account-detail-dialog";
 import { AggregateFilterPanel } from "@/components/aggregate/aggregate-filter-panel";
 import {
   AggregateExportButton,
@@ -68,6 +70,7 @@ import { Input } from "@/components/ui/input";
 import * as api from "@/lib/api";
 import { checkinCreditsOf } from "@/lib/api";
 import {
+  AGGREGATE_SCOPES,
   AGGREGATE_SOURCES,
   aggregateAccountKey,
   aggregateDisplayName,
@@ -86,6 +89,7 @@ import { useAggregateAccounts } from "@/lib/use-aggregate-accounts";
 import { qoderPackKey, qoderPacksNotice, useQoderWebPacks } from "@/lib/use-qoder-web-packs";
 import {
   checkinTodayOf,
+  externalCheckinOf,
   signalKeyOf,
   todayTokensOf,
   traeProgramsOf,
@@ -101,7 +105,7 @@ import {
   type AggregateDetailContext,
 } from "@/lib/aggregate-detail";
 import { useT } from "@/lib/i18n";
-import { CORE_SCOPES, scopeParts, type Scope } from "@/lib/scope";
+import { scopeParts, type Scope } from "@/lib/scope";
 import type { AccountMeta, CheckinLog, CreditStatsEvent, Region } from "@/lib/types";
 import { isWorkbuddyCurrent } from "@/lib/account-current";
 import { pickPriorityAccountId, creditExpiryFromPacks } from "@/lib/credit-priority";
@@ -280,7 +284,7 @@ export default function AggregateAccountsPage() {
         const list = traeGroups.get(account.scope) ?? [];
         list.push(account.data);
         traeGroups.set(account.scope, list);
-      } else {
+      } else if (account.platform === "qoder") {
         const list = qoderGroups.get(account.scope) ?? [];
         list.push(account.data);
         qoderGroups.set(account.scope, list);
@@ -451,8 +455,10 @@ export default function AggregateAccountsPage() {
           await useAccountsStore.getState().deleteAccount(key, scopeParts(scope).region);
         } else if (account.platform === "trae") {
           await api.traeDeleteAccount(key, false, traeVariantOf(scope));
-        } else {
+        } else if (account.platform === "qoder") {
           await api.qoderDeleteAccount(scope, key);
+        } else if (account.platform === "raccoon") {
+          await api.removeExternalCreditProviderAccount("raccoon", key);
         }
         setSelected((prev) => {
           const next = new Set(prev);
@@ -460,21 +466,27 @@ export default function AggregateAccountsPage() {
           return next;
         });
         await reload();
+        await reloadSignals();
         showUndoToast({
           title: t("undo.deletedTitle"),
           description: name,
           undoLabel: t("undo.action"),
           undoneTitle: t("undo.undone"),
           undo: async () => {
-            await api.accountRestore(scope, key);
+            if (account.platform === "raccoon") {
+              await api.restoreExternalCreditAccount("raccoon", key);
+            } else {
+              await api.accountRestore(scope, key);
+            }
             await reload();
+            await reloadSignals();
           },
         });
       } catch (error) {
         toast.error(t("wbAccounts.toast.deleteFail"), { description: api.asError(error) });
       }
     },
-    [reload, t],
+    [reload, reloadSignals, t],
   );
 
   /* ── 备注 / 分组：就地保存（抽屉负责收起编辑器）──────────────────
@@ -489,8 +501,10 @@ export default function AggregateAccountsPage() {
           await api.setAccountRemark(account.data.id, remark, scopeParts(account.scope).region);
         } else if (account.platform === "trae") {
           await api.traeSetAccountRemark(account.data.userId, remark, traeVariantOf(account.scope));
-        } else {
+        } else if (account.platform === "qoder") {
           await api.qoderSetAccountRemark(account.scope, account.data.uid, remark || null);
+        } else {
+          return false;
         }
         await reload();
         return true;
@@ -510,7 +524,7 @@ export default function AggregateAccountsPage() {
         } else if (account.platform === "qoder") {
           await api.qoderSetAccountGroup(account.scope, account.data.uid, group || null);
         } else {
-          /* Trae 的分组是 `groupId`（不是自由文本）⇒ 抽屉不渲染该区块，走到这里说明调用方传错了。 */
+          /* Trae / 外部账号没有自由分组；抽屉也不会渲染该区块。 */
           return false;
         }
         await reload();
@@ -529,40 +543,73 @@ export default function AggregateAccountsPage() {
        · Trae：`traeCheckin({ userIds, variant })` —— **真批量**，一次调用；
        · Qoder：只有单账号 `qoderCheckinClaim(scope, uid)` ⇒ 前端循环。
      把三者写成「都循环一遍」会让 Trae 侧白白发 N 次请求。 */
+  type RaccoonAction = "refresh" | "checkin" | "verify" | "enabled" | "auto";
+  const [raccoonBusy, setRaccoonBusy] = useState<{ ref: string; action: RaccoonAction } | null>(null);
+  const [raccoonBatchBusy, setRaccoonBatchBusy] = useState(false);
+
   const batchCheckin = useCallback(async () => {
-    const targets = accounts.filter((account) => selected.has(account.ref));
-    if (targets.length === 0) return;
+    const selectedTargets = accounts.filter((account) => selected.has(account.ref));
+    const targets = selectedTargets.filter(
+      (account) =>
+        account.platform !== "raccoon" ||
+        ((account.data.enabled ?? true) &&
+          account.data.state !== "needs_login" &&
+          !(externalCheckinOf(signalsByScope.get(account.scope), account)?.checkedInToday)),
+    );
+    if (targets.length === 0) {
+      if (selectedTargets.some((account) => account.platform === "raccoon")) {
+        toast.message(t("externalPlatforms.checkin.noPending"));
+      }
+      return;
+    }
     let ok = 0;
     let fail = 0;
-    for (const account of targets) {
-      try {
-        if (account.platform === "workbuddy") {
-          await api.checkin(account.data.id, scopeParts(account.scope).region);
-        } else if (account.platform === "qoder") {
-          await api.qoderCheckinClaim(account.scope, account.data.uid);
+    const hasRaccoon = targets.some((account) => account.platform === "raccoon");
+    if (hasRaccoon) setRaccoonBatchBusy(true);
+    try {
+      for (const account of targets) {
+        try {
+          if (account.platform === "workbuddy") {
+            await api.checkin(account.data.id, scopeParts(account.scope).region);
+          } else if (account.platform === "qoder") {
+            await api.qoderCheckinClaim(account.scope, account.data.uid);
+          } else if (account.platform === "raccoon") {
+            const attempt = externalCheckinOf(signalsByScope.get(account.scope), account)?.attempt;
+            const source = attempt && ["pending", "abnormal", "failed", "error"].includes(attempt.status) ? "manualRetry" : "manual";
+            const result = await api.runExternalCheckin("raccoon", account.data.id, source);
+            if (result.checkedInToday || result.status === "pending") ok += 1;
+            else fail += 1;
+            continue;
+          }
+          /* Trae 在循环外按作用域统一发一次。 */
+          if (account.platform !== "trae") ok += 1;
+        } catch {
+          if (account.platform !== "trae") fail += 1;
         }
-        /* Trae 在循环外统一发一次（见下）。 */
-        if (account.platform !== "trae") ok += 1;
-      } catch {
-        if (account.platform !== "trae") fail += 1;
       }
-    }
-    const traeTargets = targets.filter((account) => account.platform === "trae");
-    for (const scope of new Set(traeTargets.map((account) => account.scope))) {
-      const userIds = traeTargets.filter((account) => account.scope === scope).map((account) => account.data.userId);
-      try {
-        const report = await api.traeCheckin({ scope: "selected", userIds, variant: traeVariantOf(scope) });
-        ok += (report.totalOk ?? 0) + (report.already ?? 0);
-        fail += report.failed ?? 0;
-      } catch {
-        fail += userIds.length;
+      const traeTargets = targets.filter((account) => account.platform === "trae");
+      for (const scope of new Set(traeTargets.map((account) => account.scope))) {
+        const userIds = traeTargets.filter((account) => account.scope === scope).map((account) => account.data.userId);
+        try {
+          const report = await api.traeCheckin({ scope: "selected", userIds, variant: traeVariantOf(scope) });
+          ok += (report.totalOk ?? 0) + (report.already ?? 0);
+          fail += report.failed ?? 0;
+        } catch {
+          fail += userIds.length;
+        }
       }
+      if (hasRaccoon) {
+        await api.refreshExternalCreditProvider("raccoon").catch(() => undefined);
+      }
+      await reload();
+      await reloadSignals();
+    } finally {
+      setRaccoonBatchBusy(false);
     }
-    await reload();
     if (fail > 0) toast.error(t("aggregate.toast.checkinPartial", { ok, fail }));
     else toast.success(t("aggregate.toast.checkinDone", { n: ok }));
     setSelected(new Set());
-  }, [accounts, reload, selected, t]);
+  }, [accounts, reload, reloadSignals, selected, signalsByScope, t]);
 
   /**
    * Trae 的非切换类动作（签到 / 保存登录态 / 刷新 JWT / 解冷却）的忙标记。
@@ -676,6 +723,98 @@ export default function AggregateAccountsPage() {
     [reload, reloadSignals, t],
   );
 
+  const runRaccoonAction = useCallback(
+    async (
+      item: AggregateAccount,
+      action: RaccoonAction,
+      task: () => Promise<void>,
+    ): Promise<void> => {
+      if (item.platform !== "raccoon") return;
+      setRaccoonBusy({ ref: item.ref, action });
+      try {
+        await task();
+        await reload();
+        await reloadSignals();
+      } catch (error) {
+        toast.error(api.asError(error), { description: aggregateDisplayName(item) });
+      } finally {
+        setRaccoonBusy(null);
+      }
+    },
+    [reload, reloadSignals],
+  );
+
+  const refreshRaccoon = useCallback(
+    (item: AggregateAccount) =>
+      runRaccoonAction(item, "refresh", async () => {
+        await api.refreshExternalCreditProvider("raccoon");
+        toast.success(t("wbStats.externalCredit.refreshed"), {
+          description: aggregateDisplayName(item),
+        });
+      }),
+    [runRaccoonAction, t],
+  );
+
+  const checkinRaccoon = useCallback(
+    (item: AggregateAccount) => {
+      if (item.platform !== "raccoon") return;
+      const attempt = externalCheckinOf(signalsByScope.get(item.scope), item)?.attempt;
+      const source = attempt && ["pending", "abnormal", "failed", "error"].includes(attempt.status) ? "manualRetry" : "manual";
+      void runRaccoonAction(item, "checkin", async () => {
+        const result = await api.runExternalCheckin("raccoon", item.data.id, source);
+        if (result.checkedInToday) {
+          toast.success(
+            result.reward != null
+              ? t("externalPlatforms.checkin.claimedWithReward", { reward: result.reward })
+              : t("externalPlatforms.checkin.claimed"),
+          );
+        } else if (result.status === "pending") {
+          toast.message(t("externalPlatforms.checkin.pendingToast"));
+        } else {
+          toast.error(result.message || t("externalPlatforms.checkin.failedToast"));
+        }
+        await api.refreshExternalCreditProvider("raccoon").catch(() => undefined);
+      });
+    },
+    [runRaccoonAction, signalsByScope, t],
+  );
+
+  const verifyRaccoon = useCallback(
+    (item: AggregateAccount) => {
+      if (item.platform !== "raccoon") return;
+      void runRaccoonAction(item, "verify", async () => {
+        await api.verifyExternalAccount("raccoon", item.data.id);
+        toast.success(t("externalPlatforms.accountState.verified"));
+      });
+    },
+    [runRaccoonAction, t],
+  );
+
+  const toggleRaccoon = useCallback(
+    (item: AggregateAccount) => {
+      if (item.platform !== "raccoon") return;
+      void runRaccoonAction(item, "enabled", async () => {
+        const next = !(item.data.enabled ?? true);
+        await api.setExternalAccountEnabled("raccoon", item.data.id, next);
+        toast.success(
+          next ? t("externalPlatforms.accountState.enabledToast") : t("externalPlatforms.accountState.disabledToast"),
+          { description: aggregateDisplayName(item) },
+        );
+      });
+    },
+    [runRaccoonAction, t],
+  );
+
+  const toggleRaccoonAuto = useCallback(
+    (item: AggregateAccount) => {
+      if (item.platform !== "raccoon") return;
+      void runRaccoonAction(item, "auto", async () => {
+        await api.setExternalAccountAutoCheckin("raccoon", item.data.id, !item.data.autoCheckin);
+      });
+    },
+    [runRaccoonAction],
+  );
+
   /**
    * 单账号刷 Trae 积分（issue #89 · C3）。
    *
@@ -768,12 +907,14 @@ export default function AggregateAccountsPage() {
             source.variant,
             items.filter((item) => item.platform === "trae").map((item) => item.data.userId),
           );
-        } else {
+        } else if (source.platform === "qoder") {
           await api.qoderCheckinStatusMap(
             scope,
             items.filter((item) => item.platform === "qoder").map((item) => item.data.uid),
           );
           await api.qoderCredits(scope);
+        } else if (source.platform === "raccoon") {
+          await api.refreshExternalCreditProvider(source.provider);
         }
       }
       await reload();
@@ -797,8 +938,10 @@ export default function AggregateAccountsPage() {
           await useAccountsStore.getState().deleteAccount(account.data.id, scopeParts(account.scope).region);
         } else if (account.platform === "trae") {
           await api.traeDeleteAccount(account.data.userId, false, traeVariantOf(account.scope));
-        } else {
+        } else if (account.platform === "qoder") {
           await api.qoderDeleteAccount(account.scope, account.data.uid);
+        } else if (account.platform === "raccoon") {
+          await api.removeExternalCreditProviderAccount("raccoon", account.data.id);
         }
         deleted.push(account);
       } catch {
@@ -807,6 +950,7 @@ export default function AggregateAccountsPage() {
     }
     setSelected(new Set());
     await reload();
+    await reloadSignals();
     if (fail > 0) toast.error(t("aggregate.toast.deletePartial", { fail }));
     if (deleted.length > 0) {
       showUndoToast({
@@ -816,13 +960,18 @@ export default function AggregateAccountsPage() {
         /* 撤销逐个恢复：一个失败不阻断其余（与账号页 `offerUndo` 同口径）。 */
         undo: async () => {
           for (const account of deleted) {
-            await api.accountRestore(account.scope, aggregateAccountKey(account));
+            if (account.platform === "raccoon") {
+              await api.restoreExternalCreditAccount("raccoon", account.data.id);
+            } else {
+              await api.accountRestore(account.scope, aggregateAccountKey(account));
+            }
           }
           await reload();
+          await reloadSignals();
         },
       });
     }
-  }, [accounts, reload, selected, t]);
+  }, [accounts, reload, reloadSignals, selected, t]);
 
   /**
    * 单项刷新（四项各自独立）—— 与账号页**同一条路径**。
@@ -867,7 +1016,7 @@ export default function AggregateAccountsPage() {
             } else {
               await reload();
             }
-          } else {
+          } else if (account.platform === "qoder") {
             /* Qoder **没有 token 概念**（见 `qoder::usage` 模块头）⇒ 卡片的刷新项里
                本来就没有「今日 Token」，这里也不会收到。 */
             if (kind === "credits") {
@@ -1050,6 +1199,32 @@ export default function AggregateAccountsPage() {
           />
         );
       }
+      if (item.platform === "raccoon") {
+        const busyAction = raccoonBusy?.ref === item.ref ? raccoonBusy.action : null;
+        return (
+          <ExternalAccountCard
+            key={item.ref}
+            account={item.data}
+            checkin={externalCheckinOf(signals, item)}
+            selected={selected.has(item.ref)}
+            onToggleSelect={() => toggleSelect(item.ref)}
+            onOpenDetail={() => openDetail(item.ref)}
+            checking={busyAction === "checkin"}
+            refreshing={busyAction === "refresh"}
+            verifying={busyAction === "verify"}
+            toggling={busyAction === "enabled" || busyAction === "auto"}
+            checkinBatchBusy={raccoonBatchBusy}
+            onRefresh={() => void refreshRaccoon(item)}
+            onCheckin={() => checkinRaccoon(item)}
+            onVerify={() => verifyRaccoon(item)}
+            onToggleEnabled={() => toggleRaccoon(item)}
+            onToggleAutoCheckin={() => toggleRaccoonAuto(item)}
+            onDelete={() => setConfirmDelete({ kind: "one", account: item })}
+            onExport={() => setExportTarget(item)}
+          />
+        );
+      }
+      if (item.platform !== "qoder") return null;
       const creditsRow = signals?.qoderCredits.get(item.data.uid);
       const qoderPrograms = signals?.qoderPrograms ?? [];
       return (
@@ -1093,7 +1268,14 @@ export default function AggregateAccountsPage() {
       qoderSwitch.switchBusy,
       refreshBusy,
       refreshPart,
+      refreshRaccoon,
       refreshTraeCredits,
+      checkinRaccoon,
+      verifyRaccoon,
+      toggleRaccoon,
+      toggleRaccoonAuto,
+      raccoonBusy,
+      raccoonBatchBusy,
       runTraeAction,
       traeBusy,
       reload,
@@ -1199,7 +1381,7 @@ export default function AggregateAccountsPage() {
       return (
         <div className="mt-4 flex flex-col items-center gap-3 py-16 text-muted-foreground">
           <RotateCw className="size-5 animate-spin" />
-          <span className="text-[12.5px]">{t("aggregate.loading", { n: CORE_SCOPES.length })}</span>
+          <span className="text-[12.5px]">{t("aggregate.loading", { n: AGGREGATE_SCOPES.length })}</span>
         </div>
       );
     }
@@ -1266,7 +1448,7 @@ export default function AggregateAccountsPage() {
 
         {/* 失败 / 未安装：**筛选生效时整组不出现**（用户是在已有账号里缩小范围）。 */}
         {!filtering
-          ? CORE_SCOPES.filter((scope) => !groups.some((group) => group.scope === scope)).map((scope) => {
+          ? AGGREGATE_SCOPES.filter((scope) => !groups.some((group) => group.scope === scope)).map((scope) => {
               const isFailed = failed.has(scope);
               const empty = !accounts.some((account) => account.scope === scope);
               if (isFailed) {
@@ -1303,7 +1485,7 @@ export default function AggregateAccountsPage() {
                     {scopeLabel(t, scope)}
                   </span>
                   <span>
-                    {CORE_SCOPES.includes(scope as (typeof CORE_SCOPES)[number]) && !empty
+                    {scope === "raccoon-cn"
                       ? t("aggregate.note.noAccounts")
                       : t("aggregate.note.noClient", { client })}
                   </span>
@@ -1337,6 +1519,15 @@ export default function AggregateAccountsPage() {
     return { ...base, data: { ...base.data, creditPackages: packs } };
   }, [accounts, detailRef, signalsByScope]);
 
+  const coreDetailAccount = detailAccount?.platform === "raccoon" ? undefined : detailAccount;
+  const externalDetailAccount = detailAccount?.platform === "raccoon" ? detailAccount : undefined;
+  const externalDetailSignals = externalDetailAccount
+    ? signalsByScope.get(externalDetailAccount.scope)
+    : undefined;
+  const raccoonDetailBusy = externalDetailAccount && raccoonBusy?.ref === externalDetailAccount.ref
+    ? raccoonBusy.action
+    : null;
+
   /**
    * 打开抽屉时按需拉 Qoder 逐包。
    *
@@ -1357,7 +1548,7 @@ export default function AggregateAccountsPage() {
    * （`qoderCredits`）—— 那一条留空，抽屉就不会渲染「积分」那一格，而不是画一个 0。
    */
   const detailContext = useMemo<AggregateDetailContext | null>(() => {
-    if (!detailAccount) return null;
+    if (!detailAccount || detailAccount.platform === "raccoon") return null;
     const region = scopeParts(detailAccount.scope).region;
     const signals = signalsByScope.get(detailAccount.scope);
     const todayEntry = todayTokensOf(signals, detailAccount);
@@ -1455,7 +1646,7 @@ export default function AggregateAccountsPage() {
    * 此前聚合页的抽屉一律不显示，于是「这个号是不是正登着」只能退回卡片上看。
    */
   const detailCurrent = useMemo(() => {
-    if (!detailAccount) return false;
+    if (!detailAccount || detailAccount.platform === "raccoon") return false;
     if (detailAccount.platform === "workbuddy") return Boolean(detailContext?.currentProgram);
     if (detailAccount.platform === "trae") {
       return (detailContext?.traePrograms ?? []).some((program) => program.current);
@@ -1478,7 +1669,7 @@ export default function AggregateAccountsPage() {
    * 一句说明文案，不影响按钮是否出现。
    */
   const detailActions = useMemo<DetailActions | null>(() => {
-    if (!detailAccount) return null;
+    if (!detailAccount || detailAccount.platform === "raccoon") return null;
     const checkedIn = checkinTodayOf(signalsByScope.get(detailAccount.scope), detailAccount);
     return {
       onRefresh: () => {
@@ -1519,7 +1710,7 @@ export default function AggregateAccountsPage() {
    * `state === "ready" && !running`）—— 两处判据不同就会出现「卡片说能切、抽屉说不能」。
    */
   const detailSwitchTargets = useMemo<DetailSwitchTarget[]>(() => {
-    if (!detailAccount) return [];
+    if (!detailAccount || detailAccount.platform === "raccoon") return [];
     if (detailAccount.platform === "workbuddy") {
       const id = detailAccount.data.id;
       const region = scopeParts(detailAccount.scope).region;
@@ -1628,7 +1819,7 @@ export default function AggregateAccountsPage() {
    * 与聚合页「按作用域批量取、绝不逐账号」的取数纪律冲突。
    */
   const detailCheckin = useMemo(() => {
-    if (!detailAccount) return null;
+    if (!detailAccount || detailAccount.platform === "raccoon") return null;
     const entry = signalsByScope
       .get(detailAccount.scope)
       ?.checkinDetail.get(signalKeyOf(detailAccount));
@@ -1748,7 +1939,7 @@ export default function AggregateAccountsPage() {
    * Trae 的分组是 `groupId` 而非自由文本 ⇒ 不给候选（与 `onSaveGroup` 的取舍一致）。
    */
   const detailGroups = useMemo(() => {
-    if (!detailAccount || detailAccount.platform === "trae") return undefined;
+    if (!detailAccount || detailAccount.platform === "trae" || detailAccount.platform === "raccoon") return undefined;
     const names = new Set<string>();
     for (const account of accounts) {
       if (account.scope !== detailAccount.scope) continue;
@@ -1858,7 +2049,7 @@ export default function AggregateAccountsPage() {
           <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
             {mode === "flat"
               ? t("aggregate.count.sorted", { n: totals.total })
-              : t("aggregate.count.total", { n: totals.total, scopes: CORE_SCOPES.length })}
+              : t("aggregate.count.total", { n: totals.total, scopes: AGGREGATE_SCOPES.length })}
           </span>
         )}
 
@@ -2072,9 +2263,43 @@ export default function AggregateAccountsPage() {
         }}
       />
 
+      <ExternalAccountDetailDrawer
+        open={externalDetailAccount !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setDetailRef(null);
+        }}
+        account={externalDetailAccount?.data ?? null}
+        checkin={externalDetailAccount ? externalCheckinOf(externalDetailSignals, externalDetailAccount) : null}
+        records={externalDetailSignals?.externalCheckin?.records ?? []}
+        refreshing={raccoonDetailBusy === "refresh"}
+        checking={raccoonDetailBusy === "checkin"}
+        verifying={raccoonDetailBusy === "verify"}
+        toggling={raccoonDetailBusy === "enabled" || raccoonDetailBusy === "auto"}
+        onRefresh={() => {
+          if (externalDetailAccount) void refreshRaccoon(externalDetailAccount);
+        }}
+        onCheckin={() => {
+          if (externalDetailAccount) checkinRaccoon(externalDetailAccount);
+        }}
+        onVerify={() => {
+          if (externalDetailAccount) verifyRaccoon(externalDetailAccount);
+        }}
+        onToggleEnabled={() => {
+          if (externalDetailAccount) toggleRaccoon(externalDetailAccount);
+        }}
+        onToggleAutoCheckin={() => {
+          if (externalDetailAccount) toggleRaccoonAuto(externalDetailAccount);
+        }}
+        onDelete={() => {
+          if (!externalDetailAccount) return;
+          setDetailRef(null);
+          setConfirmDelete({ kind: "one", account: externalDetailAccount });
+        }}
+      />
+
       {/* ══ 详情抽屉（`accountKey` 恰好就是 `${scope}:${key}`，与 ref 同源）══ */}
       <AccountDetailDrawer
-        open={detailRef !== null}
+        open={coreDetailAccount != null}
         onOpenChange={(open) => {
           if (!open) {
             setDetailRef(null);
@@ -2086,41 +2311,41 @@ export default function AggregateAccountsPage() {
         autoEditGroup={detailAutoEditGroup}
         /* `accountKey` 恰好就是 `${scope}:${key}` —— 与 ref 同源，抽屉用它记「上次停在哪个页签」。 */
         accountKey={detailRef ?? ""}
-        name={detailAccount ? aggregateDisplayName(detailAccount) : ""}
-        subtitle={detailAccount ? aggregateSubtitle(detailAccount) : ""}
-        avatarSeed={detailAccount ? aggregateDisplayName(detailAccount) : ""}
+        name={coreDetailAccount ? aggregateDisplayName(coreDetailAccount) : ""}
+        subtitle={coreDetailAccount ? aggregateSubtitle(coreDetailAccount) : ""}
+        avatarSeed={coreDetailAccount ? aggregateDisplayName(coreDetailAccount) : ""}
         remark={
-          detailAccount && detailAccount.platform !== "qoder"
-            ? (detailAccount.data.remark ?? "")
-            : (detailAccount?.data.remark ?? "")
+          coreDetailAccount && coreDetailAccount.platform !== "qoder"
+            ? (coreDetailAccount.data.remark ?? "")
+            : (coreDetailAccount?.data.remark ?? "")
         }
         /* 分组：Trae 是 `groupId`（不是自由文本）⇒ 不注入 `onSaveGroup`，抽屉就不渲染那一块。 */
         group={
-          detailAccount?.platform === "workbuddy"
-            ? (detailAccount.data.groupName ?? "")
-            : detailAccount?.platform === "qoder"
-              ? (detailAccount.data.group ?? "")
+          coreDetailAccount?.platform === "workbuddy"
+            ? (coreDetailAccount.data.groupName ?? "")
+            : coreDetailAccount?.platform === "qoder"
+              ? (coreDetailAccount.data.group ?? "")
               : undefined
         }
         onSaveRemark={
-          detailAccount ? (remark: string) => saveRemark(detailAccount, remark) : undefined
+          coreDetailAccount ? (remark: string) => saveRemark(coreDetailAccount, remark) : undefined
         }
         onSaveGroup={
-          detailAccount && detailAccount.platform !== "trae"
-            ? (group: string) => saveGroup(detailAccount, group)
+          coreDetailAccount && coreDetailAccount.platform !== "trae"
+            ? (group: string) => saveGroup(coreDetailAccount, group)
             : undefined
         }
-        stats={detailAccount && detailContext ? aggregateDetailStats(detailAccount, detailContext) : []}
-        sections={detailAccount && detailContext ? aggregateDetailSections(detailAccount, detailContext) : []}
-        packs={detailAccount && detailContext ? aggregateDetailPacks(detailAccount, detailContext) : []}
+        stats={coreDetailAccount && detailContext ? aggregateDetailStats(coreDetailAccount, detailContext) : []}
+        sections={coreDetailAccount && detailContext ? aggregateDetailSections(coreDetailAccount, detailContext) : []}
+        packs={coreDetailAccount && detailContext ? aggregateDetailPacks(coreDetailAccount, detailContext) : []}
         /* ★ issue #144 复核 §4.5：聚合页此前**没有**这条引导 —— 逐包为空时用户只看到
            一个空白区块，分不清「没登录」与「真的没有包」。文案与动作与 Qoder 账号页同源。 */
         packsNotice={
-          detailAccount?.platform === "qoder"
-            ? qoderPacksNotice(t, qoderWebPacks, detailAccount.scope, detailAccount.data.uid)
+          coreDetailAccount?.platform === "qoder"
+            ? qoderPacksNotice(t, qoderWebPacks, coreDetailAccount.scope, coreDetailAccount.data.uid)
             : null
         }
-        programs={detailAccount && detailContext ? aggregateDetailPrograms(detailAccount, detailContext) : []}
+        programs={coreDetailAccount && detailContext ? aggregateDetailPrograms(coreDetailAccount, detailContext) : []}
         /* ★ issue #89 · 4.3：这三项的数据与回调**都已经在页面里**（`refreshPart` 是卡片
            正在用的同一个函数），此前只是没传给抽屉 ⇒ 抽屉只能看不能刷。 */
         current={detailCurrent}
@@ -2129,19 +2354,19 @@ export default function AggregateAccountsPage() {
         checkinHistory={detailCheckinHistory}
         switchTargets={detailSwitchTargets}
         onWizardSwitch={
-          detailAccount?.platform === "workbuddy"
+          coreDetailAccount?.platform === "workbuddy"
             ? () =>
                 setWbSwitchDialog({
-                  account: (detailAccount as { platform: "workbuddy"; data: AccountMeta }).data,
-                  region: scopeParts(detailAccount.scope).region,
+                  account: (coreDetailAccount as { platform: "workbuddy"; data: AccountMeta }).data,
+                  region: scopeParts(coreDetailAccount.scope).region,
                 })
             : undefined
         }
         groups={detailGroups}
         loading={loading}
-        refreshingKinds={detailAccount ? refreshBusy.kindsOf(detailAccount.ref) : []}
+        refreshingKinds={coreDetailAccount ? refreshBusy.kindsOf(coreDetailAccount.ref) : []}
         onRefreshPart={
-          detailAccount ? (kind) => void refreshPart(detailAccount, kind) : undefined
+          coreDetailAccount ? (kind) => void refreshPart(coreDetailAccount, kind) : undefined
         }
         snapshots={[]}
         /* 与三个渠道页的抽屉一致：恒 `false`，写操作交给 `api.ts` 统一拦截并说明

@@ -9526,7 +9526,7 @@ check("★ 自动检查更新：开关必须接到轮询（摆了开关不等于
  * 下面锁住它最容易做歪的五件事：
  *   ① 「聚合」不是第 7 个作用域（`Scope` 是封闭字面量，塞进去三处门禁一起红）；
  *   ② 它**没有侧栏**（那 6 个目的地全是单作用域概念）；
- *   ③ 卡片是**同一张三张卡**（不新建第四种，卡内不加控件）；
+ *   ③ 卡片是**四张现有账号页卡片**（不新建聚合专用卡，卡内不加控件）；
  *   ④ 账号键**必须带作用域**（裸主键跨区域会串号）；
  *   ⑤ 筛选偏好是**纯函数 + 规范化**（选满 ⇒ 删键，否则新增账号永远看不见）。
  */
@@ -9542,7 +9542,7 @@ check("★ 聚合不是作用域：SCOPES 含 10 个平台作用域、不含 agg
   if (!/"doubao-cn" \| "loomy-cn" \| "raccoon-cn" \| "minimax-cn"/.test(scopeSrc)) {
     throw new Error("外部平台作用域必须保持 CN-only");
   }
-  return "9 个平台作用域 · 无 aggregate · 外部平台 CN-only";
+  return "10 个平台作用域 · 无 aggregate · 外部平台 CN-only";
 });
 
 check("★ 聚合走独立路由 /aggregate，且**不在** SCOPED_ROUTES 里", () => {
@@ -9565,20 +9565,61 @@ check("★ 聚合页没有左侧导航栏：Layout 在裸壳路由下**不渲染
   return "bareShell ⇒ 无 aside";
 });
 
-check("★★ 聚合页复用三张卡，**不新建第四种**（卡内也不加控件）", () => {
+check("★★ 聚合页复用四张现有账号卡，**页面内不建卡**", () => {
   const page = readCode("src/pages/AggregateAccountsPage.tsx");
-  for (const card of ["AccountCard", "TraeAccountCard", "QoderAccountCard"]) {
-    if (!new RegExp(`\\b${card}\\b`).test(page)) throw new Error(`聚合页没有用 ${card}`);
+  for (const card of ["AccountCard", "TraeAccountCard", "QoderAccountCard", "ExternalAccountCard"]) {
+    if (!page.includes(`<${card}`)) throw new Error(`聚合页没有用 ${card}`);
   }
-  /* 自己定义一个 `function XxxCard(` 就是「第四种卡」——那会让三处卡片的样式与动作开始分叉。 */
   if (/function \w*Card\s*\(/.test(page)) {
-    throw new Error("聚合页自己定义了卡片组件 —— 卡片必须复用账号页那三张");
+    throw new Error("聚合页自己定义了卡片组件 —— 卡片必须复用四张现有账号页卡片");
   }
-  /* 页面内不得出现作用域选择器：切作用域的**唯一**入口是顶栏（与 `:991` 同一条纪律）。 */
+  const externalSource = readCode("src/components/external-credit-sources.tsx");
+  const externalCard = readCode("src/components/external-account-card.tsx");
+  if (!/<ExternalAccountCard\b/.test(externalSource) || !/export function ExternalAccountCard\(/.test(externalCard)) {
+    throw new Error("外部账号页与聚合页没有共用 ExternalAccountCard");
+  }
   if (/ScopeSelector/.test(page)) {
     throw new Error("聚合页里出现了 ScopeSelector —— 页面内不得有第二个作用域入口");
   }
-  return "三张卡按平台分派 · 无自建卡 · 无 ScopeSelector";
+  return "四张卡按平台分派 · 外部卡同源 · 无自建卡 · 无 ScopeSelector";
+});
+
+check("★★ 聚合接入 raccoon-cn：取数、签到、治理、外部恢复与导出", () => {
+  const lib = readCode("src/lib/aggregate-accounts.ts");
+  const hook = readCode("src/lib/use-aggregate-accounts.ts");
+  const signals = readCode("src/lib/use-aggregate-signals.ts");
+  const page = readCode("src/pages/AggregateAccountsPage.tsx");
+  const exportButton = readCode("src/components/aggregate/aggregate-export-button.tsx");
+  const filterPanel = readCode("src/components/aggregate/aggregate-filter-panel.tsx");
+
+  if (!lib.includes('export const AGGREGATE_SCOPES') || !lib.includes('...CORE_SCOPES, "raccoon-cn"')) {
+    throw new Error("聚合范围没有显式包含 raccoon-cn");
+  }
+  if (!hook.includes('getExternalCreditProviderAccounts(source.provider)') || !hook.includes('source.platform === "raccoon"')) {
+    throw new Error("聚合取数没有接 getExternalCreditProviderAccounts(raccoon)");
+  }
+  if (!signals.includes('getExternalCheckinStatus(source.provider)') || !signals.includes('signals.externalCheckin = snapshot')) {
+    throw new Error("聚合信号层没有保存小浣熊完整 ExternalCheckinSnapshot");
+  }
+  for (const cmd of [
+    "refreshExternalCreditProvider",
+    "runExternalCheckin",
+    "verifyExternalAccount",
+    "setExternalAccountEnabled",
+    "setExternalAccountAutoCheckin",
+    "removeExternalCreditProviderAccount",
+    "restoreExternalCreditAccount",
+    "accountRestore",
+    "ExternalAccountDetailDrawer",
+  ]) {
+    if (!page.includes(cmd)) throw new Error(`聚合页缺少小浣熊能力：${cmd}`);
+  }
+  if (!/item\.platform === "qoder"/.test(page)) throw new Error("Qoder 卡片仍是默认 else 分支");
+  if (!exportButton.includes("ExternalExportAccountsDialog") || !exportButton.includes("initialSelectedIds") || !exportButton.includes("AGGREGATE_SCOPES")) {
+    throw new Error("导出没有为小浣熊接 ExternalExportAccountsDialog 或预选目标");
+  }
+  if (!filterPanel.includes("AGGREGATE_SCOPES")) throw new Error("筛选面板没有遍历 AGGREGATE_SCOPES");
+  return "聚合 7 来源 · 外部取数/签到/治理 · 双路径恢复与详情 · 外部导出";
 });
 
 check("★★ 账号键带作用域（裸主键在 6 个作用域共存时必然串号）", () => {
@@ -9725,7 +9766,13 @@ check("★★ 顶栏「聚合」入口的账号数与聚合页**同源**（两�
   if (!/AGGREGATE_RESOURCE_KEY/.test(hook)) {
     throw new Error("useAggregateAccountTotal 没有用聚合的资源键 —— 读的不是同一份快照");
   }
-  return "顶栏与聚合页读同一份快照";
+  if (!/attention: value \? aggregateTotals\(value\.accounts\)\.attention/.test(hook)) {
+    throw new Error("顶栏需处理数没有从同一聚合快照计算");
+  }
+  if (!selector.includes("AGGREGATE_SCOPES.length")) {
+    throw new Error("顶栏聚合项的作用域数量没有改为 7");
+  }
+  return "顶栏与聚合页读同一份快照（含 7 来源需处理数）";
 });
 
 check("★★ 聚合页的写动作必须落到**真实命令**（不许摆假按钮）", () => {

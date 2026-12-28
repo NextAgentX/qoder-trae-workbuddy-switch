@@ -26,6 +26,7 @@ import { useMemo, useState } from "react";
 import { Download } from "lucide-react";
 
 import { ExportAccountsDialog } from "@/components/export-accounts-dialog";
+import { ExternalExportAccountsDialog } from "@/components/external-accounts-dialogs";
 import { TraeExportAccountsDialog } from "@/components/trae-export-accounts-dialog";
 import { ScopeMark, scopeLabel } from "@/components/scope-chip";
 import { Button } from "@/components/ui/button";
@@ -36,9 +37,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/lib/i18n";
-import { CORE_SCOPES, scopeParts, type Scope } from "@/lib/scope";
+import { scopeParts, type Scope } from "@/lib/scope";
+import type { ExternalCreditAccount } from "@/lib/api";
 import type { TraeAccount } from "@/lib/trae-types";
-import { AGGREGATE_SOURCES, aggregateDisplayName, type AggregateAccount } from "@/lib/aggregate-accounts";
+import { AGGREGATE_SCOPES, AGGREGATE_SOURCES, aggregateDisplayName, type AggregateAccount } from "@/lib/aggregate-accounts";
 
 /** 一次导出的目标：一个作用域 + 该作用域下的账号。 */
 export interface ExportTarget {
@@ -122,7 +124,9 @@ export function AggregateExportButton({
                     ? t("aggregate.export.platform.trae")
                     : source?.platform === "qoder"
                       ? t("aggregate.export.platform.qoder")
-                      : t("aggregate.export.platform.workbuddy")}
+                      : source?.platform === "raccoon"
+                        ? t("aggregate.export.platform.raccoon")
+                        : t("aggregate.export.platform.workbuddy")}
                 </span>
               </DropdownMenuItem>
             );
@@ -161,6 +165,21 @@ export function AggregateExportDialog({
   onExported?: (count: number) => void;
 }) {
   if (!target) return null;
+  if (target.accounts[0]?.platform === "raccoon") {
+    return (
+      <ExternalExportAccountsDialog
+        open
+        onOpenChange={onOpenChange}
+        accounts={target.accounts.flatMap((account) =>
+          account.platform === "raccoon" ? [account.data as ExternalCreditAccount] : [],
+        )}
+        initialSelectedIds={target.accounts.flatMap((account) =>
+          account.platform === "raccoon" ? [account.data.id] : [],
+        )}
+        onExported={onExported}
+      />
+    );
+  }
   return target.accounts[0]?.platform === "trae" ? (
     <TraeExportAccountsDialog
       open
@@ -177,12 +196,7 @@ export function AggregateExportDialog({
       onOpenChange={onOpenChange}
       scope={target.scope}
       accounts={target.accounts.map((account) => ({
-        id:
-          account.platform === "workbuddy"
-            ? account.data.id
-            : account.platform === "qoder"
-              ? account.data.uid
-              : "",
+        id: account.platform === "workbuddy" ? account.data.id : (account.data as { uid: string }).uid,
         label: aggregateDisplayName(account),
       }))}
       onExported={onExported}
@@ -206,8 +220,8 @@ export function groupExportTargets(
     if (bucket) bucket.push(account);
     else map.set(account.scope, [account]);
   }
-  /* 顺序按 `CORE_SCOPES`（与页面上的分组顺序一致；外部平台不参与聚合）。 */
-  return CORE_SCOPES.filter((scope) => map.has(scope)).map((scope) => ({
+  /* 顺序按 `AGGREGATE_SCOPES`（与页面上的分组顺序一致）。 */
+  return AGGREGATE_SCOPES.filter((scope) => map.has(scope)).map((scope) => ({
     scope,
     accounts: map.get(scope) ?? [],
   }));

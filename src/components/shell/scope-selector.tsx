@@ -12,7 +12,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/lib/i18n";
 import { AGGREGATE_SHORTCUT_HINT } from "@/lib/scope-shortcuts";
-import { CORE_SCOPES, SCOPES, type Scope, scopeParts } from "@/lib/scope";
+import { SCOPES, type Scope, scopeParts } from "@/lib/scope";
+import { AGGREGATE_SCOPES } from "@/lib/aggregate-accounts";
 import type { Product } from "@/lib/platforms/registry";
 import type { ScopeStatus, ScopeStatusMap } from "@/lib/use-scope-status";
 import { cn } from "@/lib/utils";
@@ -61,7 +62,7 @@ export function ScopeSelector({
   /** 菜单是否展开（只在展开时才去取聚合总数）。 */
   const [menuOpen, setMenuOpen] = useState(false);
   /* 聚合账号总数：与聚合页**同一份快照**（见 use-aggregate-accounts.ts 的说明）。 */
-  const { total: aggregateTotal } = useAggregateAccountTotal(menuOpen);
+  const { total: aggregateTotal, attention: aggregateAttention } = useAggregateAccountTotal(menuOpen);
 
   /**
    * 聚合项的副标题：**跨 6 个作用域**。
@@ -74,9 +75,6 @@ export function ScopeSelector({
    * ⚠️ `attentionCount` 任一为 `null`/缺失（未知）⇒ **不显示需处理数**，而不是当 0 求和。
    * 拿未知冒充 0 会让「9 个需处理」在某些时刻**变小**，而用户无从知道原因。
    */
-  const aggregateAttention = CORE_SCOPES.every((item) => statuses[item]?.attentionCount != null)
-    ? CORE_SCOPES.reduce((sum, item) => sum + (statuses[item]?.attentionCount ?? 0), 0)
-    : null;
 
   const nameOf = (s: Scope): string => scopeLabel(t, s);
 
@@ -107,12 +105,11 @@ export function ScopeSelector({
    *
    * @param total 账号总数（`null` = 还没取到 ⇒ **不显示数字**，而不是显示 0）
    */
-  /* 聚合项只覆盖 core 六个作用域（外部平台没有账号池，不参与聚合）。数字用 `CORE_SCOPES`，
-     否则会显示「跨 9 个作用域」而账号总数仍按 6 个算 —— 两个数对不上。 */
+  /* 聚合项覆盖 6 个核心作用域 + raccoon-cn；数量与 AGGREGATE_SOURCES 同源。 */
   function aggregateSub(total: number | null, attention: number | null): string {
     const base = total === null
-      ? t("aggregate.scopeMenu.entrySubUnknown", { scopes: CORE_SCOPES.length })
-      : t("aggregate.scopeMenu.entrySub", { n: total, scopes: CORE_SCOPES.length });
+      ? t("aggregate.scopeMenu.entrySubUnknown", { scopes: AGGREGATE_SCOPES.length })
+      : t("aggregate.scopeMenu.entrySub", { n: total, scopes: AGGREGATE_SCOPES.length });
     return attention != null && attention > 0
       ? `${base} · ${t("aggregate.scopeMenu.entryAttention", { n: attention })}`
       : base;

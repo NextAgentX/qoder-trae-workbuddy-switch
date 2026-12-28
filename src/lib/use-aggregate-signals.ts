@@ -30,7 +30,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import * as api from "@/lib/api";
 import type { AccountTokenTodayEntry, Region, TravelStatus } from "@/lib/types";
-import type { CheckinStatusEntry } from "@/lib/api";
+import type { CheckinStatusEntry, ExternalCheckinAccount, ExternalCheckinSnapshot } from "@/lib/api";
 import type { QoderProgramStatus, QoderCreditsRow } from "@/lib/api";
 import type {
   TraeAccount,
@@ -68,6 +68,8 @@ export interface ScopeSignals {
    * 存整条而不是在页面侧再取一次：**同一份数据不该发两次请求**。
    */
   checkinDetail: Map<string, CheckinStatusEntry>;
+  /** 小浣熊的完整签到快照，供共用卡片与外部详情抽屉使用。 */
+  externalCheckin: ExternalCheckinSnapshot | null;
   /**
    * Trae 程序位的**探测结果**（跨区域一次探测，逐区域过滤）。
    *
@@ -121,6 +123,7 @@ const EMPTY: ScopeSignals = {
   todayTokensTruncated: false,
   checkin: new Map(),
   checkinDetail: new Map(),
+  externalCheckin: null,
   traeStatuses: [],
   traeLogins: {},
   qoderPrograms: [],
@@ -143,6 +146,7 @@ export function signalKeyOf(account: AggregateAccount): string {
 function primaryKey(account: AggregateAccount): string {
   if (account.platform === "workbuddy") return account.data.id;
   if (account.platform === "trae") return account.data.userId;
+  if (account.platform === "raccoon") return account.data.id;
   return account.data.uid;
 }
 
@@ -257,7 +261,7 @@ export function useAggregateSignals(accounts: readonly AggregateAccount[]): Aggr
                 return entry ? [[primaryKey(item), entry] as const] : [];
               }),
             );
-          } else {
+          } else if (source.platform === "qoder") {
             const ids = items.map((item) => primaryKey(item));
             const map = await api.qoderCheckinStatusMap(source.scope, ids);
             /* ⚠️ Qoder 的签到是**三档**：`active === false` ⇒ 该区域未开放活动。
@@ -278,6 +282,13 @@ export function useAggregateSignals(accounts: readonly AggregateAccount[]): Aggr
                 if (!entry || entry.active === false) return [];
                 return [[primaryKey(item), entry] as const];
               }),
+            );
+          } else if (source.platform === "raccoon") {
+            const snapshot = await api.getExternalCheckinStatus(source.provider);
+            signals.externalCheckin = snapshot;
+            const byId = new Map(snapshot.accounts.map((entry) => [entry.id, entry]));
+            signals.checkin = new Map(
+              items.map((item) => [primaryKey(item), byId.get(primaryKey(item))?.checkedInToday ?? null]),
             );
           }
         } catch {
@@ -375,6 +386,16 @@ export function checkinTodayOf(
 ): boolean | null {
   if (!signals) return null;
   return signals.checkin.get(primaryKey(account)) ?? null;
+}
+
+/** 小浣熊卡片 / 抽屉的签到状态；未请求或该账号无记录时为 `null`。 */
+export function externalCheckinOf(
+  signals: ScopeSignals | undefined,
+  account: AggregateAccount,
+): ExternalCheckinAccount | null {
+  if (account.platform !== "raccoon") return null;
+  const id = account.data.id;
+  return signals?.externalCheckin?.accounts.find((entry) => entry.id === id) ?? null;
 }
 
 /** 取某账号的 Trae 程序位（**按账号判 `current`**，与 Trae 账号页共用 `traeProgramsFor`）。 */

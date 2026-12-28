@@ -8,6 +8,7 @@ const MARK = {
   workbuddy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 20.5 12 12 21.4 3.5 12Z"/><path d="M12 7.6 16.6 12 12 16.4 7.4 12Z"/></svg>`,
   trae: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8 21.2 20H2.8Z"/><path d="M12 9.6 16.4 17H7.6Z"/></svg>`,
   qoder: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="4.2"/><path d="m15.3 15.3 4.1 4.1"/></svg>`,
+  raccoon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8 3 4l5 2 4-2 4 2 5-2-2 4"/><circle cx="12" cy="14" r="7"/><path d="M8 13h.01M16 13h.01M10 17h4"/></svg>`,
 };
 
 const ICON = {
@@ -419,6 +420,41 @@ const SCOPES = {
         remark: "", credits: 240, creditsTotal: 1000, expireInDays: 22,
         checkedIn: false, programs: { qoder_app: false, qoder_cli: false },
         lastUsed: "5 天前", todayTokens: 3400, totalTokens: 41200,
+      }),
+    ],
+  },
+};
+
+/* 仅参与聚合页的外部来源；刻意不放进 SCOPES / PLATFORMS，避免污染核心作用域、
+   快捷键序号和全局备份。 */
+const AGGREGATE_EXTERNAL_PLATFORMS = {
+  raccoon: {
+    id: "raccoon",
+    label: "商汤小浣熊",
+    mark: MARK.raccoon,
+    accent: "oklch(0.64 0.16 48)",
+    programs: [],
+    capabilities: ["checkin", "credits"],
+  },
+};
+
+const AGGREGATE_EXTERNAL_SCOPES = {
+  "raccoon-cn": {
+    id: "raccoon-cn",
+    platform: "raccoon",
+    region: "cn",
+    label: "商汤小浣熊",
+    external: true,
+    installed: true,
+    running: false,
+    accounts: [
+      makeAccount("rc-1", "Raccoon-Studio", "raccoon@example.com", {
+        externalProvider: "raccoon", remark: "小浣熊主力", credits: 860, dailyConsumed: 32,
+        checkedIn: false, programs: {}, todayTokens: 0, lastUsed: "今天签到",
+      }),
+      makeAccount("rc-2", "Raccoon-Backup", "raccoon2@example.com", {
+        externalProvider: "raccoon", remark: "备用积分", credits: 420, dailyConsumed: 18,
+        checkedIn: true, programs: {}, todayTokens: 0, lastUsed: "12 分钟前",
       }),
     ],
   },
@@ -1306,7 +1342,9 @@ const SETTINGS = [
    ⚠️ 也不许再写一份：`SCOPES[id]` 上**没有** `label` 字段，曾经写成
    `SCOPES[id].label` ⇒ 每行都渲染成空串（连 `aria-label` 都退化成「全选 」）。 */
 const scopeDisplayName = (id) => {
-  const s = SCOPES[id];
+  const s = SCOPES[id] || AGGREGATE_EXTERNAL_SCOPES[id];
+  if (!s) return id;
+  if (s.label) return s.label;
   const p = PLATFORMS[s.platform];
   return `${p.label} ${p.regions.find((r) => r.id === s.region).label}`;
 };
