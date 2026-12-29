@@ -1,6 +1,6 @@
 {
   "name": "@nextagentx/buddy-switch-darwin-x64",
-  "version": "2026.12.272336",
+  "version": "2026.12.290929",
   "description": "Buddy Switch platform binary (darwin-x64)",
   "os": [
     "darwin"

@@ -1,22 +1,52 @@
 {
-  "version": "2026.12.272336",
-  "publishedAt": "2026-12-27T23:36:00+08:00",
+  "version": "2026.12.290929",
+  "publishedAt": "2026-12-29T09:29:00+08:00",
   "sections": [
+    {
+      "title": "新功能",
+      "items": [
+        "聚合账号页支持商汤小浣熊（#372）：聚合账号页新增商汤小浣熊平台入口与展示，补齐对应平台模型与账号信息的解析，复用现有聚合页的账号卡片、用量与状态展示。",
+        "CodeBuddy CN 会话复制与工作区可见性（#373）：支持国内版 CodeBuddy 会话复制并在新工作区可见；同步入口在关闭 IDE 前显式校验，避免旧断言与静默失败。",
+        "CodeBuddy 客户端限流信息修复（#374）：修正 CodeBuddy 限流信息未能正确进入客户端限流列表的问题，补齐限流窗口解析与合并逻辑。"
+      ]
+    },
     {
       "title": "问题修复",
       "items": [
-        "会话复制备份的「清除缓存」分类与自动保留补齐两个备份根（#349 跟进）：session_backups 分类（扫描统计 + 手动清除）此前漏了 backups/codebuddy-ide-sessions 与 backups/duplicate-replicas，prune_session_backup_dirs 的裁剪根列表漏了 duplicate-replicas（合并重复副本时的整目录备份根）—— 手动清「会话复制备份」清不到这两根，合并清理后的备份也会换一种方式无限堆积。现两处清单与根列表对齐：duplicate-replicas 按 UTC 戳目录名只保留最新 10 份（SESSION_BACKUP_KEEP），两类备份一并计入「会话复制备份」并可一键清除。"
+        "Trae CN agent v3 403 access_rejected（#367 / #378，PR #379）：Trae CN 2026-12-26 起校验 available_tool_list 数量（0–9 项返回 403 4011 access_rejected [U002]）。现按 dsh-connect-trae 4.20.2 的 schema 发送字符串数组：真实工具发 client_<name>，不足 16 项用 __trae_client_tool_slot_<index> 占位补齐；响应侧过滤占位前缀名，tool_choice = none 时同样保留 16 项占位。",
+        "WorkBuddy 会话切号复制补齐 space 并归一 cwd（#375 部分，PR #380）：linked_workbuddy::insert_session_copy 复制会话时不再照抄源账号 space_id，改为在目标账号下按 cwd 复用/补建 spaces + space_folders，并把 cwd 统一为 / 分隔，修复切换后后台有记录但侧栏不显示/空间分裂的问题；内容判重、空壳跳过、列表折叠与重复副本合并仍留在 #375 跟进。",
+        "定时任务抖动加入设备盐并细化到毫秒（#308，PR #377）：调度器按设备盐生成毫秒级抖动，避免多设备/多任务在同一时刻集中触发。",
+        "更新弹窗页头拆分为三行（#284，PR #376）：标题改为「发现新版本」，下方分行展示现版本与大小、新版本与发布时间，长版本号不再撑破页头；同步 zh/en 文案、原型与行为断言。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "PR #368 的 pr-check 全部通过（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows）。",
-        "回归测试：clear_session_backups_only_removes_that_category 覆盖 codebuddy-ide-sessions / duplicate-replicas 的清除与 freedBytes；prune_session_backup_dirs_keeps_newest_and_zero_is_noop 覆盖 duplicate-replicas 12 留 10 删 2。"
+        "PR #374 / #373 / #372 合并前 CI 全部通过；PR #376 / #377 / #379 / #380 合并前 Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust check on Windows 均通过（macOS runner 仅为平台队列延迟）。",
+        "回归测试：client_limits 36 passed、client-limits.test.ts 3 passed；codebuddy_ide_session 21 passed、codebuddy_cn_session 11 passed、session_groups 29 passed；schedule 44 passed、scheduler 7 passed；agent_v3 13 passed；linked_workbuddy 116 passed；verify-aggregate.cjs 28 passed、verify-behaviors.cjs 175 passed。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.272336",
+      "publishedAt": "2026-12-27T23:36:00+08:00",
+      "sections": [
+        {
+          "title": "问题修复",
+          "items": [
+            "会话复制备份的「清除缓存」分类与自动保留补齐两个备份根（#349 跟进）：session_backups 分类（扫描统计 + 手动清除）此前漏了 backups/codebuddy-ide-sessions 与 backups/duplicate-replicas，prune_session_backup_dirs 的裁剪根列表漏了 duplicate-replicas（合并重复副本时的整目录备份根）—— 手动清「会话复制备份」清不到这两根，合并清理后的备份也会换一种方式无限堆积。现两处清单与根列表对齐：duplicate-replicas 按 UTC 戳目录名只保留最新 10 份（SESSION_BACKUP_KEEP），两类备份一并计入「会话复制备份」并可一键清除。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "PR #368 的 pr-check 全部通过（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows）。",
+            "回归测试：clear_session_backups_only_removes_that_category 覆盖 codebuddy-ide-sessions / duplicate-replicas 的清除与 freedBytes；prune_session_backup_dirs_keeps_newest_and_zero_is_noop 覆盖 duplicate-replicas 12 留 10 删 2。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.261518",
       "publishedAt": "2026-12-26T15:18:00+08:00",
