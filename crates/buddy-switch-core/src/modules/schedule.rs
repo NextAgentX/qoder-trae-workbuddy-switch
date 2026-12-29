@@ -623,7 +623,8 @@ pub fn next_fire(times: &[TimeOfDay], now_ms: i64) -> Option<i64> {
     next_fire_with_jitter(times, 0, "", now_ms)
 }
 
-/// 抖动偏移（分钟）：由 `(salt, 日期, 幅度)` 派生的**确定性**伪随机，落在 `[-jitter, +jitter]`。
+/// 抖动偏移（毫秒）：由 `(salt, 日期, 幅度)` 派生的**确定性**伪随机，落在
+/// `[-jitter, +jitter]` 分钟内，但取值展开到毫秒而非整分钟。
 ///
 /// ## 为什么不用随机源
 ///
@@ -633,21 +634,21 @@ pub fn next_fire(times: &[TimeOfDay], now_ms: i64) -> Option<i64> {
 ///
 /// 幅度参与哈希：用户把 ±15 调成 ±30 时偏移应当整体变化，而不是把旧偏移按比例放大
 /// （按比例放大等于「放大后仍落在同一侧」，看久了会被当成固定偏移）。
-fn jitter_offset_minutes(salt: &str, date: chrono::NaiveDate, jitter: u32) -> i32 {
+fn jitter_offset_ms(salt: &str, date: chrono::NaiveDate, jitter: u32) -> i64 {
     if jitter == 0 {
         return 0;
     }
-    // FNV-1a（与原型 `docs/prototype/demo-app.js` 的 `jitterOffset` 同一形状，
-    // 便于拿原型里的数字核对实现）。
+    // FNV-1a（与原型 `docs/prototype/demo-app.js` 的 `jitterOffset` 同一哈希形状；
+    // 这里把取模空间展开到毫秒，避免结果全部落在整分钟）。
     let key = format!("{salt}|{}|{jitter}", date.format("%Y-%m-%d"));
     let hash = key.bytes().fold(2_166_136_261u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(16_777_619)
     });
-    let span = jitter * 2 + 1;
-    (hash % span) as i32 - jitter as i32
+    let span = u64::from(jitter) * 2 * 60_000 + 1;
+    (u64::from(hash) % span) as i64 - i64::from(jitter) * 60_000
 }
 
-/// 带抖动的「下一次触发」：时点 + `[-jitter, +jitter]` 分钟的确定性偏移。
+/// 带抖动的「下一次触发」：时点 + `[-jitter, +jitter]` 分钟的确定性偏移（毫秒精度）。
 ///
 /// `jitter == 0` 时与 [`next_fire`] 完全等价（偏移恒为 0）。
 ///
@@ -671,7 +672,7 @@ pub fn next_fire_with_jitter(
             let Some(base) = cst::cst_hm_ms(day, time.hour(), time.minute()) else {
                 continue;
             };
-            let at = base + i64::from(jitter_offset_minutes(salt, day, jitter)) * 60_000;
+            let at = base + jitter_offset_ms(salt, day, jitter);
             if at > now_ms {
                 earliest = Some(match earliest {
                     Some(existing) => existing.min(at),
@@ -1608,7 +1609,7 @@ mod tests {
 
     /// 偏移必须落在 ±jitter 内、同一 `(salt, 日期)` 恒定、换 salt 得到另一条序列。
     ///
-    /// 可证伪性：把 `jitter_offset_minutes` 改成「恒为 0」⇒ 第三条断言（换 salt 后
+    /// 可证伪性：把 `jitter_offset_ms` 改成「恒为 0」⇒ 第三条断言（换 salt 后
     /// 序列不同）会红；改成 `Math.random` 式的每次不同 ⇒ 第二条断言会红。
     #[test]
     fn jitter_is_bounded_deterministic_and_salt_specific() {
@@ -1621,14 +1622,14 @@ mod tests {
                 .map(|d| {
                     let now = day0 + d * 86_400_000;
                     let at = next_fire_with_jitter(&[base], jitter, salt, now).expect("有候选时点");
-                    (at - cst_ms(2026, 10, 17 + d as u32, 9, 0)) / 60_000
+                    at - cst_ms(2026, 10, 17 + d as u32, 9, 0)
                 })
                 .collect()
         };
 
         let a = offsets("checkin");
         assert!(
-            a.iter().all(|off| off.abs() <= i64::from(jitter)),
+            a.iter().all(|off| off.abs() <= i64::from(jitter) * 60_000),
             "偏移越界: {a:?}"
         );
         assert_eq!(a, offsets("checkin"), "同一 salt 必须恒定（可复现）");
@@ -1639,11 +1640,11 @@ mod tests {
             .map(|d| {
                 let now = day0 + d * 86_400_000;
                 let at = next_fire_with_jitter(&[base], 10, "checkin", now).unwrap();
-                (at - cst_ms(2026, 10, 17 + d as u32, 9, 0)) / 60_000
+                at - cst_ms(2026, 10, 17 + d as u32, 9, 0)
             })
             .collect();
         assert!(
-            b.iter().all(|off| off.abs() <= 10),
+            b.iter().all(|off| off.abs() <= 10 * 60_000),
             "小幅度下偏移越界: {b:?}"
         );
         assert_ne!(a, b, "换幅度后偏移序列应当变化");
@@ -1679,7 +1680,7 @@ mod tests {
             .map(|d| {
                 let now = day0 + d * 86_400_000;
                 let at = next_fire_with_jitter(&[t(9, 0)], 30, "checkin", now).unwrap();
-                (at - cst_ms(2026, 10, 17 + d as u32, 9, 0)) / 60_000
+                at - cst_ms(2026, 10, 17 + d as u32, 9, 0)
             })
             .collect();
         let distinct: std::collections::HashSet<&i64> = offsets.iter().collect();
@@ -1691,6 +1692,14 @@ mod tests {
             distinct.len() >= 3,
             "偏移几乎不变，看起来像固定偏移: {offsets:?}"
         );
+    }
+
+    /// 抖动偏移必须展开到毫秒，而不是全部停在整分钟。
+    #[test]
+    fn jitter_offset_uses_millisecond_granularity() {
+        let at =
+            next_fire_with_jitter(&[t(9, 0)], 30, "checkin", cst_ms(2026, 10, 17, 0, 0)).unwrap();
+        assert_ne!(at % 60_000, 0, "抖动偏移不应总落在整分钟");
     }
 
     /// `next_wake` 必须用**抖动后**的时刻（否则 UI 的「下次唤醒」与实际触发对不上）。
