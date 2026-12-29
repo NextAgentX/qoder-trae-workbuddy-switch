@@ -2555,6 +2555,7 @@ export interface ExternalCheckinSnapshot {
   scheduler: {
     enabled: boolean;
     time: string;
+    jitterMaxMinutes?: number;
     nextAt: number | null;
     lastRunAt: number | null;
   };
@@ -2584,8 +2585,14 @@ export function saveExternalCheckinSchedule(
   provider: ExternalCreditProvider,
   enabled: boolean,
   time?: string,
+  jitterMaxMinutes?: number,
 ): Promise<ExternalCheckinSnapshot> {
-  return call("set_external_checkin_schedule", { provider, enabled, ...(time ? { time } : {}) });
+  return call("set_external_checkin_schedule", {
+    provider,
+    enabled,
+    ...(time ? { time } : {}),
+    ...(jitterMaxMinutes != null ? { jitterMaxMinutes } : {}),
+  });
 }
 
 /** @deprecated 使用 `getExternalCheckinStatus("doubao")`。 */

@@ -3960,8 +3960,12 @@ async fn api_external_checkin_schedule(Json(body): Json<Value>) -> Response {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let time = body.get("time").and_then(Value::as_str);
+    let jitter_max_minutes = body
+        .get("jitterMaxMinutes")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
     match buddy_switch_core::modules::external_platform_checkin::set_schedule(
-        provider, enabled, time,
+        provider, enabled, time, jitter_max_minutes,
     ) {
         Ok(value) => json_ok(value),
         Err(error) => json_err(error, StatusCode::BAD_REQUEST),

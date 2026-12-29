@@ -73,11 +73,15 @@ export function ExternalCheckinCard({ provider, onAccountsChanged }: { provider:
   const [busy, setBusy] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [time, setTime] = useState("09:30");
+  const [jitterMax, setJitterMax] = useState("30");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (snapshot) setTime(snapshot.scheduler.time);
-  }, [snapshot?.scheduler.time]);
+    if (snapshot) {
+      setTime(snapshot.scheduler.time);
+      setJitterMax(String(snapshot.scheduler.jitterMaxMinutes ?? 30));
+    }
+  }, [snapshot?.scheduler.time, snapshot?.scheduler.jitterMaxMinutes]);
 
   const accounts = snapshot?.accounts ?? [];
   const pendingCount = useMemo(
@@ -85,10 +89,11 @@ export function ExternalCheckinCard({ provider, onAccountsChanged }: { provider:
     [accounts],
   );
 
-  const saveSchedule = async (enabled: boolean, nextTime?: string) => {
+  const saveSchedule = async (enabled: boolean, nextTime?: string, nextJitter?: string) => {
     setSaving(true);
     try {
-      const next = await api.saveExternalCheckinSchedule(provider, enabled, nextTime ?? time);
+      const jitterVal = Math.max(0, Math.min(240, Number.parseInt(nextJitter ?? jitterMax, 10) || 0));
+      const next = await api.saveExternalCheckinSchedule(provider, enabled, nextTime ?? time, jitterVal);
       setSnapshot(next);
       toast.success(t("externalPlatforms.checkin.scheduleSaved"));
     } catch (cause) {
@@ -213,10 +218,36 @@ export function ExternalCheckinCard({ provider, onAccountsChanged }: { provider:
           }}
           aria-label={t("externalPlatforms.checkin.timeLabel")}
         />
+        {provider === "loomy" ? (
+          <span className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+            <span>{t("externalPlatforms.checkin.jitterLabel")}</span>
+            <Input
+              className="h-8 w-[64px]"
+              type="number"
+              min={0}
+              max={240}
+              value={jitterMax}
+              disabled={!snapshot || saving}
+              onChange={(event) => setJitterMax(event.target.value)}
+              onBlur={() => {
+                const normalized = String(Math.max(0, Math.min(240, Number.parseInt(jitterMax, 10) || 0)));
+                if (normalized !== String(snapshot?.scheduler.jitterMaxMinutes ?? 30)) {
+                  void saveSchedule(snapshot?.scheduler.enabled ?? false, time, normalized);
+                } else {
+                  setJitterMax(normalized);
+                }
+              }}
+              aria-label={t("externalPlatforms.checkin.jitterLabel")}
+            />
+            <span>{t("externalPlatforms.checkin.jitterUnit")}</span>
+          </span>
+        ) : null}
         <span className="text-[11.5px] text-muted-foreground">
-          {snapshot?.scheduler.enabled && snapshot.scheduler.nextAt
-            ? t("externalPlatforms.checkin.nextAt", { time: new Date(snapshot.scheduler.nextAt).toLocaleString() })
-            : t("externalPlatforms.checkin.autoHint")}
+          {provider === "loomy"
+            ? t("externalPlatforms.checkin.loomyJitterHint")
+            : snapshot?.scheduler.enabled && snapshot.scheduler.nextAt
+              ? t("externalPlatforms.checkin.nextAt", { time: new Date(snapshot.scheduler.nextAt).toLocaleString() })
+              : t("externalPlatforms.checkin.autoHint")}
         </span>
       </div>
 
@@ -306,16 +337,21 @@ export function ExternalCheckinSettings({ provider }: { provider: api.ExternalCr
   const t = useT();
   const { snapshot, setSnapshot, loading } = useExternalCheckin(provider, true);
   const [time, setTime] = useState("09:30");
+  const [jitterMax, setJitterMax] = useState("30");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (snapshot) setTime(snapshot.scheduler.time);
-  }, [snapshot?.scheduler.time]);
+    if (snapshot) {
+      setTime(snapshot.scheduler.time);
+      setJitterMax(String(snapshot.scheduler.jitterMaxMinutes ?? 30));
+    }
+  }, [snapshot?.scheduler.time, snapshot?.scheduler.jitterMaxMinutes]);
 
-  const save = async (enabled: boolean, nextTime: string) => {
+  const save = async (enabled: boolean, nextTime: string, nextJitter?: string) => {
     setSaving(true);
     try {
-      setSnapshot(await api.saveExternalCheckinSchedule(provider, enabled, nextTime));
+      const jitterVal = Math.max(0, Math.min(240, Number.parseInt(nextJitter ?? jitterMax, 10) || 0));
+      setSnapshot(await api.saveExternalCheckinSchedule(provider, enabled, nextTime, jitterVal));
       toast.success(t("externalPlatforms.checkin.scheduleSaved"));
     } catch (cause) {
       toast.error(api.asError(cause));
@@ -342,9 +378,35 @@ export function ExternalCheckinSettings({ provider }: { provider: api.ExternalCr
           onChange={(event) => setTime(event.target.value)}
           onBlur={() => { if (snapshot && time !== snapshot.scheduler.time) void save(snapshot.scheduler.enabled, time); }}
         />
+        {provider === "loomy" ? (
+          <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+            <span>{t("externalPlatforms.checkin.jitterLabel")}</span>
+            <Input
+              className="h-8 w-[64px]"
+              type="number"
+              min={0}
+              max={240}
+              value={jitterMax}
+              disabled={!snapshot || saving}
+              onChange={(event) => setJitterMax(event.target.value)}
+              onBlur={() => {
+                const normalized = String(Math.max(0, Math.min(240, Number.parseInt(jitterMax, 10) || 0)));
+                if (normalized !== String(snapshot?.scheduler.jitterMaxMinutes ?? 30)) {
+                  void save(snapshot?.scheduler.enabled ?? false, time, normalized);
+                } else {
+                  setJitterMax(normalized);
+                }
+              }}
+              aria-label={t("externalPlatforms.checkin.jitterLabel")}
+            />
+            <span>{t("externalPlatforms.checkin.jitterUnit")}</span>
+          </span>
+        ) : null}
         {loading ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
       </div>
-      <p className="text-[11.5px] text-muted-foreground">{t("externalPlatforms.checkin.autoHint")}</p>
+      <p className="text-[11.5px] text-muted-foreground">
+        {provider === "loomy" ? t("externalPlatforms.checkin.loomyJitterHint") : t("externalPlatforms.checkin.autoHint")}
+      </p>
       {snapshot && provider === "doubao" && !snapshot.browser.available ? (
         <p className="text-[11.5px] text-amber-700 dark:text-amber-300">{t("externalPlatforms.checkin.browserMissing")}</p>
       ) : null}

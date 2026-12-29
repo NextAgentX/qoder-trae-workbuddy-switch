@@ -2338,8 +2338,9 @@ pub fn set_external_checkin_schedule(
     provider: String,
     enabled: bool,
     time: Option<String>,
+    jitter_max_minutes: Option<u32>,
 ) -> Result<Value, String> {
-    external_platform_checkin::set_schedule(&provider, enabled, time.as_deref())
+    external_platform_checkin::set_schedule(&provider, enabled, time.as_deref(), jitter_max_minutes)
 }
 
 /// 豆包签到面板快照（旧命令名，保留兼容；新调用请用 `get_external_checkin_status`）。

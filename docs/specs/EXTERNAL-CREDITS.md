@@ -253,7 +253,10 @@ Loomy 有**两族**凭据，不能混：
 - **Loomy（官方每日积分签到）**：与客户端首页「每日积分签到 · 立即领取」同源，走 `https://loomy.xunfei.cn/api/workspace`（请求头只带 `token: <session>` 与 `Origin: https://loomy.xunfei.cn`，不带 `Authorization`）。**严禁**再用 `loomyad.xunfei.cn/api/v1/points/first-login`——那是首登/基础额度刷新接口，`alreadyProcessed` 只代表基础池刷新，不代表签到成功。
   - **查状态**：`GET /api/workspace/auth/points-summary`，读 `data.dailyCheckIn.status`（`claimed` 已签 / `available` 可领未签）与 `data.permanent`（永久积分）、`data.daily`（今日签到剩余，当日有效）。
   - **领取**：`POST /api/workspace/points/daily-check-in`，body `{"businessDate": <summary 的 businessDate>}`。返回 `dailyCheckIn.status == "claimed"` 才算成功，记 `claimed` 与奖励 `amount`；HTTP 409 / `code` 含 `VERIFICATION` 表示官方要求滑块人机验证，记 `failed`（文案提示去客户端完成滑块）并把账号标 `needs_verification`，绝不伪报已签到；`DAILY_CHECK_IN_DATE_CHANGED` 重查业务日期再试一次；登录失效（HTTP 401/403 或 `020002`/`100002`）记 `auth` 并标 `needs_login`。
-  - **6 分钟错峰队列**：只有真正需要发起领取且「距上次实际领取不足 6 分钟」或「队列非空」时才进入后台串行队列（进程内存队列，应用/容器重启即清空），账号之间间隔 `LOOMY_DEFAULT_GAP_MS = 360000`（6 分钟，队尾再顺延 6 分钟，队列空且已间隔满则不白等）；排队中的账号 `status` 复用 `pending`（前端显示「错峰排队中」，`checkedInToday=false`），绝不打「已签到」。已在官方签到的账号直接同步为 `claimed` 立即返回，不进队列。
+  - **定时随机起始 + 6~9 分钟抖动错峰**：定时签到在设定的固定时间 T（`scheduler.time`）首次到点时，从 `jitterMaxMinutes`（`scheduler.jitterMaxMinutes`，前端可设，默认 30、范围 0–240，0 表示到点立即执行）抽取随机偏移 `Δ ∈ [0, jitterMaxMinutes]` 分钟，推迟到 `T + Δ` 才开始签到。**每日触发时间计划只在内存中保存（`daily_trigger`），不落盘**：服务在 T 之后才启动/重启（超过 T+2 分钟）不重抽、不补跑，由用户手动点签到补领。
+  - **账号随机排序**：每次定时触发时，对当天启用且开 `autoCheckin` 的账号池做一次 Fisher-Yates 洗牌，按随机顺序依次错峰执行。
+  - **6~9 分钟抖动间隔队列**：定时/自动领取进入进程内串行队列（重启即清空），每个号分配的执行间隔为「6 分钟基础间隔 + 0~3 分钟随机抖动」（即 6~9 分钟随机、保底不低于 6 分钟），避免精确的等距节拍被识别为机器。排队中的账号 `status` 复用 `pending`（前端显示「错峰排队中」，`checkedInToday=false`），绝不打「已签到」。已在官方签到的账号直接同步为 `claimed` 立即返回，不进队列。
+  - **手动签到立即执行**：手动点击单个「签到」（`source=manual`）或重试（`manualRetry`）不走随机延迟与错峰队列，立即向官方发起领取（若该号已在队列中则先从队列移除），方便用户补签。
   - **定时对账**：`tick("loomy")` 每轮按 60 秒节流调用 `reconcile_loomy_statuses` 核对官方 `points-summary`：官方已签但本地未标 → 同步 `claimed`；官方 `available` 未签但本地误标已签 → 清除 `claimed_today` 纠正假绿（覆盖历史脏数据与用户在客户端手动签/未签的双向同步）。
   - **余额口径**：Loomy 余额刷新（`fetch_loomy` / `refresh_account_balance`）同样使用 `points-summary`：`remaining` = `permanent + daily`（客户端「可用积分」合计），`dailyRemaining` = `daily`（客户端「今日签到剩余」），不再用 `points/records` 的基础池 `dailyBalance`。签到成功后立即调 `refresh_account_balance` 把新余额落库。
 

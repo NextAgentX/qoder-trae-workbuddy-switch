@@ -35,6 +35,11 @@ use super::external_doubao_checkin::{
 const RECORD_LIMIT: usize = 60;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_SCHEDULE_TIME: &str = "09:30";
+const DEFAULT_JITTER_MAX_MINUTES: u32 = 30;
+const MAX_JITTER_MAX_MINUTES: u32 = 240;
+fn default_jitter_max_minutes() -> u32 {
+    DEFAULT_JITTER_MAX_MINUTES
+}
 
 const RACCOON_HOST: &str = "https://xiaohuanxiong.com";
 const RACCOON_SETTING_URL: &str = "https://xiaohuanxiong.com/api/web/office/v3/setting_info";
@@ -45,7 +50,6 @@ const RACCOON_REFRESH_URL: &str = "https://xiaohuanxiong.com/api/web/auth/v1/ref
 const RACCOON_CLIENT_VERSION: &str = "v1.3.3";
 const RACCOON_DESKTOP_PLATFORM: &str = "desktop-windows";
 
-const LOOMY_WORKSPACE_BASE: &str = "https://loomy.xunfei.cn/api/workspace";
 const LOOMY_SUMMARY_URL: &str = "https://loomy.xunfei.cn/api/workspace/auth/points-summary";
 const LOOMY_DAILY_CHECKIN_URL: &str = "https://loomy.xunfei.cn/api/workspace/points/daily-check-in";
 /// 官方防风控：两次实际发起 Loomy 领取之间至少间隔 6 分钟。
@@ -113,6 +117,9 @@ pub struct Record {
 struct Store {
     scheduler_enabled: bool,
     scheduler_time: String,
+    /// Loomy 定时签到的随机延迟上限（分钟）：到固定时间点抽 [0, jitter_max_minutes]。
+    #[serde(default = "default_jitter_max_minutes")]
+    jitter_max_minutes: u32,
     last_run_at: Option<i64>,
     attempts: BTreeMap<String, Attempt>,
     records: Vec<Record>,
@@ -123,11 +130,31 @@ impl Default for Store {
         Self {
             scheduler_enabled: false,
             scheduler_time: DEFAULT_SCHEDULE_TIME.to_string(),
+            jitter_max_minutes: default_jitter_max_minutes(),
             last_run_at: None,
             attempts: BTreeMap::new(),
             records: Vec::new(),
         }
     }
+}
+
+fn rand_range_inclusive(min: u32, max: u32) -> u32 {
+    use rand_core::RngCore as _;
+    if max <= min {
+        return min;
+    }
+    let span = max - min + 1;
+    min + (rand_core::OsRng.next_u32() % span)
+}
+
+/// Fisher-Yates 洗牌（仅用于每日 Loomy 账号随机执行顺序）。
+fn shuffled_strings(mut items: Vec<String>) -> Vec<String> {
+    use rand_core::RngCore as _;
+    for i in (1..items.len()).rev() {
+        let j = (rand_core::OsRng.next_u32() as usize) % (i + 1);
+        items.swap(i, j);
+    }
+    items
 }
 
 fn provider_label(provider: &str) -> &'static str {
@@ -304,7 +331,12 @@ pub async fn checkin(provider: &str, account_id: &str, source: &str) -> Result<V
 }
 
 /// 保存排程（每个平台各自一份，互不影响）。
-pub fn set_schedule(provider: &str, enabled: bool, time: Option<&str>) -> Result<Value, String> {
+pub fn set_schedule(
+    provider: &str,
+    enabled: bool,
+    time: Option<&str>,
+    jitter_max_minutes: Option<u32>,
+) -> Result<Value, String> {
     let provider = normalize_provider(provider)?;
     if provider == "doubao" {
         return super::external_doubao_checkin::set_schedule(enabled, time);
@@ -317,6 +349,14 @@ pub fn set_schedule(provider: &str, enabled: bool, time: Option<&str>) -> Result
     }
     store.scheduler_enabled = enabled;
     store.scheduler_time = time;
+    if let Some(jm) = jitter_max_minutes {
+        if jm > MAX_JITTER_MAX_MINUTES {
+            return Err(format!(
+                "随机延迟上限不能超过 {MAX_JITTER_MAX_MINUTES} 分钟"
+            ));
+        }
+        store.jitter_max_minutes = jm;
+    }
     save_store(provider, &mut store)?;
     drop(_guard);
     http_snapshot(provider)
@@ -354,6 +394,7 @@ fn http_snapshot(provider: &str) -> Result<Value, String> {
         "scheduler": {
             "enabled": store.scheduler_enabled,
             "time": store.scheduler_time,
+            "jitterMaxMinutes": store.jitter_max_minutes,
             "nextAt": if store.scheduler_enabled { next_fire_ms(&store.scheduler_time, now) } else { None },
             "lastRunAt": store.last_run_at,
         },
@@ -418,8 +459,17 @@ struct LoomyQueuedItem {
     due_at_ms: i64,
 }
 
+#[derive(Default, Debug, Clone)]
+struct DailyTriggerPlan {
+    day: String,
+    base_at_ms: i64,
+    trigger_at_ms: i64,
+    fired: bool,
+}
+
 #[derive(Default)]
 struct LoomyQueueState {
+    daily_trigger: Option<DailyTriggerPlan>,
     /// 上次实际向官方发起领取的时刻（只有真正 POST 领取才推进它）。
     last_claim_started_ms: i64,
     last_reconcile_ms: i64,
@@ -427,13 +477,21 @@ struct LoomyQueueState {
     worker_running: bool,
 }
 
-/// 错峰排程纯函数：本次领取不能早于「上次实际领取 + 间隔」，也不能早于「队列中已有的最晚时刻」。
+/// 生成一次随机错峰间隔：6 分钟基础间隔 + 0~3 分钟随机抖动（即 6~9 分钟随机，保底 6 分钟）。
+fn sample_loomy_gap_ms() -> i64 {
+    let base = if std::env::var("BUDDY_SWITCH_LOOMY_GAP_MS").is_ok() {
+        loomy_gap_ms()
+    } else {
+        6 * 60 * 1000
+    };
+    base.saturating_add((rand_range_inclusive(0, 180) as i64) * 1000)
+}
+
+/// 错峰排程纯函数：给定本次随机间隔 `gap_ms`，计算下一个槽位的执行时刻。
 fn next_loomy_due_ms(last_claim_ms: i64, queue_max_due_ms: i64, now_ms: i64, gap_ms: i64) -> i64 {
     if queue_max_due_ms > 0 {
-        // 队列非空：排在队尾之后一个完整间隔。
         queue_max_due_ms.saturating_add(gap_ms).max(now_ms)
     } else {
-        // 队列为空：距上次实际领取满一个间隔即可，避免白等一轮。
         last_claim_ms.saturating_add(gap_ms).max(now_ms)
     }
 }
@@ -455,44 +513,6 @@ fn lock_loomy_queue() -> std::sync::MutexGuard<'static, LoomyQueueState> {
     loomy_queue_state()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-}
-
-/// 计算该账号预计执行时刻并加入串行队列（已在队列则更新 due_at，去重）。
-fn enqueue_loomy_claim(account_id: &str, name: &str, source: &str, now: i64) -> i64 {
-    let gap = loomy_gap_ms();
-    let mut state = lock_loomy_queue();
-    let queue_max_due = state
-        .queue
-        .iter()
-        .map(|item| item.due_at_ms)
-        .max()
-        .unwrap_or(0);
-    let next_slot = next_loomy_due_ms(state.last_claim_started_ms, queue_max_due, now, gap);
-    let due_at = next_slot;
-    if let Some(existing) = state
-        .queue
-        .iter_mut()
-        .find(|item| item.account_id == account_id)
-    {
-        existing.due_at_ms = due_at;
-    } else {
-        state.queue.push(LoomyQueuedItem {
-            account_id: account_id.to_string(),
-            name: name.to_string(),
-            source: source.to_string(),
-            due_at_ms: due_at,
-        });
-    }
-    state.queue.sort_by_key(|item| item.due_at_ms);
-    let should_spawn = !state.worker_running;
-    if should_spawn {
-        state.worker_running = true;
-    }
-    drop(state);
-    if should_spawn {
-        spawn_loomy_worker();
-    }
-    due_at
 }
 
 fn spawn_loomy_worker() {
@@ -632,24 +652,51 @@ pub async fn tick(provider: &str) -> Result<(), String> {
     if provider == "loomy" {
         reconcile_loomy_statuses(false).await;
     }
-    for account in accounts {
-        if !account.enabled {
-            continue;
-        }
-        let attempt = store
-            .attempts
-            .get(&account.id)
-            .filter(|attempt| attempt.day == today);
-        let already_done = attempt.is_some_and(Attempt::checked_in);
-        let queued = attempt.is_some_and(|a| a.status == STATUS_QUEUED);
-        if provider == "loomy" {
-            // 定时签到：对尚未签到的可启用账号按 6 分钟错峰规则入队。
-            // 即使不在排程时间点后新加进来的账号，下一轮也会按 due 条件补齐。
-            if account.auto_checkin && due && !already_done && !queued {
-                let _ = loomy_checkin_scheduled(&account, "schedule").await;
+    if provider == "loomy" {
+        // 纯内存每日触发计划（不落盘）：到达设定固定时间 T 的那一刻，抽一次随机分钟 Δ ∈ [0, jitter_max_minutes]，
+        // 在 T + Δ 才真正执行签到；随机抽取结果只在内存中保留，重启后不补跑旧计划（可手动点签到补领）。
+        let trigger_ready = evaluate_loomy_daily_trigger(
+            store.scheduler_enabled,
+            &store.scheduler_time,
+            store.jitter_max_minutes,
+            &today,
+            now,
+        );
+        if trigger_ready {
+            // 当天参与自动签到的候选池做一次随机排序（洗牌后逐个错峰入队）。
+            let mut candidates: Vec<String> = accounts
+                .iter()
+                .filter(|a| a.enabled && a.auto_checkin)
+                .map(|a| a.id.clone())
+                .collect();
+            candidates = shuffled_strings(candidates);
+            let by_id: std::collections::HashMap<&str, &external_credits::GatewayAccount> =
+                accounts.iter().map(|a| (a.id.as_str(), a)).collect();
+            for acc_id in candidates {
+                if let Some(acc) = by_id.get(acc_id.as_str()) {
+                    let already_done = store
+                        .attempts
+                        .get(&acc.id)
+                        .filter(|attempt| attempt.day == today)
+                        .is_some_and(Attempt::checked_in);
+                    if !already_done {
+                        let _ = loomy_checkin_scheduled(acc, "schedule").await;
+                    }
+                }
             }
-        } else if account.auto_checkin && due && attempt.is_none() {
-            let _ = http_checkin(provider, &account.id, "schedule").await;
+        }
+    } else {
+        for account in accounts {
+            if !account.enabled {
+                continue;
+            }
+            let attempt = store
+                .attempts
+                .get(&account.id)
+                .filter(|attempt| attempt.day == today);
+            if account.auto_checkin && due && attempt.is_none() {
+                let _ = http_checkin(provider, &account.id, "schedule").await;
+            }
         }
     }
     {
@@ -659,6 +706,85 @@ pub async fn tick(provider: &str) -> Result<(), String> {
         save_store(provider, &mut store)?;
     }
     Ok(())
+}
+
+/// 计算「固定时间点 + 随机偏移分钟」后的触发时刻。
+fn compute_loomy_trigger_at(
+    scheduler_time: &str,
+    jitter_max_minutes: u32,
+    offset_minutes: u32,
+    today: &str,
+) -> Option<i64> {
+    let (hour, minute) = parse_hm(scheduler_time)?;
+    let day = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").ok()?;
+    let base = cst::cst_hm_ms(day, hour, minute)?;
+    Some(base.saturating_add((offset_minutes.min(jitter_max_minutes) as i64) * 60_000))
+}
+
+/// 评估今天的内存触发计划：只在 `now` 首次跨过设定时间 T 时抽取随机偏移并记住执行时刻；
+/// 若服务启动时今日 T 早已过去（未在内存中抽过签），不补跑（由用户手动签到补领）。
+fn evaluate_loomy_daily_trigger(
+    enabled: bool,
+    scheduler_time: &str,
+    jitter_max_minutes: u32,
+    today: &str,
+    now: i64,
+) -> bool {
+    let mut state = lock_loomy_queue();
+    let base_at = match compute_loomy_trigger_at(scheduler_time, jitter_max_minutes, 0, today) {
+        Some(v) => v,
+        None => return false,
+    };
+
+    let need_new_plan = match &state.daily_trigger {
+        Some(plan) if plan.day == today && plan.base_at_ms == base_at => false,
+        _ => true,
+    };
+    if need_new_plan {
+        if !enabled {
+            state.daily_trigger = None;
+            return false;
+        }
+        if now > base_at.saturating_add(2 * 60 * 1000) {
+            state.daily_trigger = Some(DailyTriggerPlan {
+                day: today.to_string(),
+                base_at_ms: base_at,
+                trigger_at_ms: now,
+                fired: true,
+            });
+            return false;
+        }
+        let offset = if jitter_max_minutes == 0 {
+            0
+        } else {
+            rand_range_inclusive(0, jitter_max_minutes)
+        };
+        let trigger_at = base_at.saturating_add((offset as i64) * 60_000);
+        super::runtime_log::info(
+            "external-checkin",
+            format!(
+                "Loomy 定时签到随机延迟：固定时间 {scheduler_time}，本次随机偏移 {offset} 分钟，预计 {} 开始",
+                format_hm_ms(trigger_at)
+            ),
+        );
+        state.daily_trigger = Some(DailyTriggerPlan {
+            day: today.to_string(),
+            base_at_ms: base_at,
+            trigger_at_ms: trigger_at,
+            fired: false,
+        });
+    }
+
+    if !enabled {
+        return false;
+    }
+    if let Some(plan) = state.daily_trigger.as_mut() {
+        if !plan.fired && now >= plan.trigger_at_ms {
+            plan.fired = true;
+            return true;
+        }
+    }
+    false
 }
 
 fn tick_lock() -> &'static tokio::sync::Mutex<()> {
@@ -1111,7 +1237,6 @@ struct LoomySummary {
     permanent: f64,
     daily: f64,
     checkin_status: String,
-    amount: i64,
     business_date: String,
 }
 
@@ -1152,7 +1277,6 @@ fn parse_loomy_summary_body(
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string();
-    let amount = dc.get("amount").and_then(as_f64_value).unwrap_or(0.0) as i64;
     let business_date = dc
         .get("businessDate")
         .and_then(Value::as_str)
@@ -1162,7 +1286,6 @@ fn parse_loomy_summary_body(
         permanent,
         daily,
         checkin_status,
-        amount,
         business_date,
     })
 }
@@ -1199,8 +1322,8 @@ async fn fetch_loomy_summary(client: &Client, token: &str) -> Result<LoomySummar
 
 /// 官方领取结果。
 enum LoomyClaimResult {
-    Claimed { amount: i64, business_date: String },
-    AlreadyClaimed { amount: i64 },
+    Claimed { amount: i64 },
+    AlreadyClaimed,
     NeedVerification { message: String },
     Auth(String),
     Retryable(String),
@@ -1273,17 +1396,15 @@ async fn post_loomy_daily_checkin(
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or("claimed");
-        let amount = dc.get("amount").and_then(as_f64_value).unwrap_or(0.0) as i64;
         let bd = dc
             .get("businessDate")
             .and_then(Value::as_str)
             .unwrap_or(business_date)
             .to_string();
         if dc_status == "claimed" {
-            return LoomyClaimResult::Claimed {
-                amount,
-                business_date: bd,
-            };
+            let amount = dc.get("amount").and_then(as_f64_value).unwrap_or(0.0) as i64;
+            let _ = bd;
+            return LoomyClaimResult::Claimed { amount };
         }
         return LoomyClaimResult::Retryable(format!("签到响应状态异常（{dc_status}）"));
     }
@@ -1297,20 +1418,23 @@ async fn post_loomy_daily_checkin(
         .to_string();
     // 重复领取类冲突按幂等已领处理，再回查 summary 确认。
     if status == StatusCode::CONFLICT && (code.contains("ALREADY") || msg.contains("已")) {
-        return LoomyClaimResult::AlreadyClaimed { amount: 0 };
+        return LoomyClaimResult::AlreadyClaimed;
     }
     LoomyClaimResult::Retryable(format!("{msg}（HTTP {}）", status.as_u16()))
 }
 
 /// Loomy 单账号签到入口（带 6 分钟错峰队列）。
+/// Loomy 单账号签到入口。
+/// - 手动触发（`manual` / `manualRetry`）：立即领取，不排队、不等 6 分钟间隔（方便补签）。
+/// - 定时/批量（`schedule`）：按 6~9 分钟随机错峰队列执行；已在官方签到的直接同步状态。
 async fn loomy_checkin_scheduled(
     account: &external_credits::GatewayAccount,
     source: &str,
 ) -> Result<Value, String> {
     let now = now_ms();
     let client = http_client()?;
+    let is_manual = source != "schedule";
 
-    // 先向官方核实真实签到状态（本地历史脏数据在此同步纠正）。
     let summary = match fetch_loomy_summary(&client, &account.credential).await {
         Ok(s) => s,
         Err(outcome) => {
@@ -1328,11 +1452,6 @@ async fn loomy_checkin_scheduled(
     };
 
     if summary.checkin_status == "claimed" {
-        let amount = if summary.daily > 0.0 {
-            summary.daily as i64
-        } else {
-            summary.amount
-        };
         let attempt = update_attempt("loomy", &account.id, &account.name, |a| {
             a.status = STATUS_CLAIMED.to_string();
             a.at = now;
@@ -1340,8 +1459,7 @@ async fn loomy_checkin_scheduled(
             a.claimed_today = true;
             a.rechecks = 0;
             a.message = format!(
-                "今日已签到（官方已领 {} 积分；永久 {} 积分，今日签到剩余 {} 积分）",
-                format_points(amount as f64),
+                "今日已签到（永久 {} 积分，今日签到剩余 {} 积分）",
                 format_points(summary.permanent),
                 format_points(summary.daily)
             );
@@ -1351,48 +1469,103 @@ async fn loomy_checkin_scheduled(
         return Ok(attempt_json(&account.id, &account.name, &attempt));
     }
 
-    // 检查队列错峰：计算距离下一次可领取还需等待多久。
-    let wait_ms = {
-        let state = lock_loomy_queue();
-        if state.queue.iter().any(|item| item.account_id == account.id) {
-            // 已在队列中：保持原位，不重复入队
-            let due = state
-                .queue
-                .iter()
-                .find(|item| item.account_id == account.id)
-                .map(|i| i.due_at_ms)
-                .unwrap_or(now);
-            return Ok(attempt_json(
-                &account.id,
-                &account.name,
-                &update_attempt("loomy", &account.id, &account.name, |a| {
-                    a.status = STATUS_QUEUED.to_string();
-                    a.source = source.to_string();
-                    a.claimed_today = false;
-                    a.message = format!("已排队等待错峰领取（预计 {} 执行）", format_hm_ms(due));
-                })?,
-            ));
+    // 手动签到：立即执行领取（不走 6 分钟错峰队列），方便补签。
+    if is_manual {
+        // 若此前在队列里排着呢，先把队列项移除，避免 worker 到点又重复领一次。
+        {
+            let mut state = lock_loomy_queue();
+            state.queue.retain(|item| item.account_id != account.id);
         }
-        (state.last_claim_started_ms.saturating_add(loomy_gap_ms()) - now).max(0)
-    };
-
-    if wait_ms > 0 {
-        let due_at = enqueue_loomy_claim(&account.id, &account.name, source, now);
-        let attempt = update_attempt("loomy", &account.id, &account.name, |a| {
-            a.status = STATUS_QUEUED.to_string();
-            a.at = now;
-            a.source = source.to_string();
-            a.claimed_today = false;
-            a.message = format!(
-                "已加入错峰签到队列（间隔 6 分钟防风控），预计 {} 领取",
-                format_hm_ms(due_at)
-            );
-            a.reward = None;
-        })?;
-        return Ok(attempt_json(&account.id, &account.name, &attempt));
+        return run_loomy_claim_direct(&account.id, &account.name, source).await;
     }
 
-    run_loomy_claim_direct(&account.id, &account.name, source).await
+    // 定时/自动：检查错峰队列间隔（6~9 分钟随机）。
+    let already_in_queue = {
+        let state = lock_loomy_queue();
+        state.queue.iter().any(|item| item.account_id == account.id)
+    };
+    if already_in_queue {
+        let existing_attempt = load_store("loomy")?
+            .attempts
+            .get(&account.id)
+            .cloned()
+            .unwrap_or_default();
+        return Ok(attempt_json(&account.id, &account.name, &existing_attempt));
+    }
+
+    let next_due = {
+        let state = lock_loomy_queue();
+        let queue_max = state
+            .queue
+            .iter()
+            .map(|item| item.due_at_ms)
+            .max()
+            .unwrap_or(0);
+        next_loomy_due_ms(
+            state.last_claim_started_ms,
+            queue_max,
+            now,
+            sample_loomy_gap_ms(),
+        )
+    };
+    // 若队列为空且距上次实际领取已超过最小间隔（6 分钟）或从未领过，可立即执行；
+    // 否则按计算出的随机间隔排入队列。
+    let can_run_now = {
+        let state = lock_loomy_queue();
+        state.queue.is_empty()
+            && (state.last_claim_started_ms == 0
+                || now - state.last_claim_started_ms >= loomy_gap_ms())
+    };
+    let due_at = if can_run_now {
+        now
+    } else {
+        enqueue_loomy_claim_at(&account.id, &account.name, source, next_due)
+    };
+
+    if due_at <= now {
+        return run_loomy_claim_direct(&account.id, &account.name, source).await;
+    }
+    let attempt = update_attempt("loomy", &account.id, &account.name, |a| {
+        a.status = STATUS_QUEUED.to_string();
+        a.at = now;
+        a.source = source.to_string();
+        a.claimed_today = false;
+        a.message = format!(
+            "已加入错峰签到队列（间隔 6~9 分钟随机抖动），预计 {} 领取",
+            format_hm_ms(due_at)
+        );
+        a.reward = None;
+    })?;
+    Ok(attempt_json(&account.id, &account.name, &attempt))
+}
+
+/// 按指定的目标执行时刻入队（worker 按 `due_at_ms` 触发）。
+fn enqueue_loomy_claim_at(account_id: &str, name: &str, source: &str, due_at: i64) -> i64 {
+    let mut state = lock_loomy_queue();
+    if let Some(existing) = state
+        .queue
+        .iter_mut()
+        .find(|item| item.account_id == account_id)
+    {
+        existing.due_at_ms = due_at;
+    } else {
+        state.queue.push(LoomyQueuedItem {
+            account_id: account_id.to_string(),
+            name: name.to_string(),
+            source: source.to_string(),
+            due_at_ms: due_at,
+        });
+    }
+    state.queue.sort_by_key(|item| item.due_at_ms);
+    let should_spawn = !state.worker_running;
+    if should_spawn {
+        state.worker_running = true;
+    }
+    drop(state);
+    if should_spawn {
+        spawn_loomy_worker();
+    }
+    due_at
 }
 
 /// 立即向官方发起一次领取（内部调用前必须已完成错峰节流）。
@@ -1461,10 +1634,7 @@ async fn run_loomy_claim_direct(
 
     let now = now_ms();
     let outcome = match claim {
-        LoomyClaimResult::Claimed {
-            amount,
-            business_date: _,
-        } => {
+        LoomyClaimResult::Claimed { amount } => {
             // 回查一次 summary 拿真实 daily，确保与客户端一致；失败也不把领取成功抹掉。
             let after = fetch_loomy_summary(&client, &account.credential).await.ok();
             let daily_now = after.as_ref().map(|s| s.daily).unwrap_or(amount as f64);
@@ -1483,7 +1653,7 @@ async fn run_loomy_claim_direct(
                 reward: Some(amount.max(0)),
             }
         }
-        LoomyClaimResult::AlreadyClaimed { .. } => {
+        LoomyClaimResult::AlreadyClaimed => {
             if let Ok(s2) = fetch_loomy_summary(&client, &account.credential).await {
                 if s2.checkin_status == "claimed" {
                     ClaimOutcome {
@@ -1565,28 +1735,41 @@ async fn reconcile_loomy_statuses(force: bool) {
         let Ok(summary) = fetch_loomy_summary(&client, &account.credential).await else {
             continue;
         };
-        if summary.checkin_status == "claimed" && !local_says_done {
+        if summary.checkin_status == "claimed"
+            && local_attempt
+                .as_ref()
+                .is_some_and(|a| a.status == STATUS_DONE && a.message.contains("含每日额度剩余"))
+        {
+            let _ = update_attempt("loomy", &account.id, &account.name, |a| {
+                a.status = STATUS_CLAIMED.to_string();
+                a.claimed_today = true;
+                a.message = format!(
+                    "今日已签到（永久 {} 积分，今日签到剩余 {} 积分）",
+                    format_points(summary.permanent),
+                    format_points(summary.daily)
+                );
+            });
+        } else if summary.checkin_status == "claimed" && !local_says_done {
             let _ = update_attempt("loomy", &account.id, &account.name, |a| {
                 a.status = STATUS_CLAIMED.to_string();
                 a.at = now_ms();
                 a.claimed_today = true;
                 a.message = format!(
-                    "今日已签到（官方核对已领；今日签到剩余 {} 积分）",
+                    "今日已签到（永久 {} 积分，今日签到剩余 {} 积分）",
+                    format_points(summary.permanent),
                     format_points(summary.daily)
                 );
             });
         } else if summary.checkin_status == "available" {
-            // 官方明确未签：清除本地误标「已签到」状态，避免假绿。
             if local_says_done
                 || local_attempt
                     .as_ref()
-                    .is_some_and(|a| a.status == STATUS_CLAIMED || a.status == STATUS_DONE)
+                    .is_some_and(|a| matches!(a.status.as_str(), STATUS_CLAIMED | STATUS_DONE))
             {
                 let _ = update_attempt("loomy", &account.id, &account.name, |a| {
-                    a.status = STATUS_QUEUED.to_string();
+                    a.status = STATUS_FAILED.to_string();
                     a.claimed_today = false;
-                    a.message = "官方核验今日尚未签到（已纠正本地误标状态），按错峰队列等待领取"
-                        .to_string();
+                    a.message = "官方核验今日尚未签到（已纠正本地误标状态），可手动点签到立即领取或等待定时错峰".to_string();
                     a.reward = None;
                 });
             }
@@ -1676,7 +1859,6 @@ mod tests {
         assert_eq!(available.permanent, 4598.0);
         assert_eq!(available.daily, 0.0);
         assert_eq!(available.checkin_status, "available");
-        assert_eq!(available.amount, 2000);
         assert_eq!(available.business_date, "2026-12-29");
 
         let claimed = parse_loomy_summary_body(
@@ -1731,6 +1913,44 @@ mod tests {
         let q2 = next_loomy_due_ms(0, q1, now, gap);
         assert_eq!(q1 - q0, gap);
         assert_eq!(q2 - q1, gap);
+    }
+
+    #[test]
+    fn loomy_random_trigger_offset_and_jitter_stay_in_bounds() {
+        let base = compute_loomy_trigger_at("09:30", 30, 0, "2026-12-30").unwrap();
+        // 0 分钟偏移等于设定时间
+        assert_eq!(
+            compute_loomy_trigger_at("09:30", 30, 0, "2026-12-30").unwrap(),
+            base
+        );
+        // 上限 30 分钟时传入 999 会被夹到 30
+        assert_eq!(
+            compute_loomy_trigger_at("09:30", 30, 999, "2026-12-30").unwrap(),
+            base + 30 * 60_000
+        );
+        // 跨午夜也能正确顺延（23:50 + 30 分钟 = 次日 00:20）
+        let late_base = compute_loomy_trigger_at("23:50", 30, 0, "2026-12-30").unwrap();
+        let late_off = compute_loomy_trigger_at("23:50", 30, 30, "2026-12-30").unwrap();
+        assert_eq!(late_off - late_base, 30 * 60_000);
+
+        // 抖动间隔最小 6 分钟、最大不超过 9 分钟（抽样 50 次验证范围）
+        for _ in 0..50 {
+            let g = sample_loomy_gap_ms();
+            assert!(
+                g >= 6 * 60 * 1000 && g <= 9 * 60 * 1000,
+                "抖动间隔越界: {g}"
+            );
+        }
+
+        // 洗牌保留全部元素且不丢不重
+        let items: Vec<String> = (0..20).map(|i| format!("acc-{i}")).collect();
+        let shuffled = shuffled_strings(items.clone());
+        assert_eq!(shuffled.len(), items.len());
+        let mut sorted = shuffled.clone();
+        sorted.sort();
+        let mut sorted_orig = items.clone();
+        sorted_orig.sort();
+        assert_eq!(sorted, sorted_orig);
     }
 
     #[test]
