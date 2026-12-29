@@ -462,6 +462,7 @@ pub fn import_backup(
 
     let mut per_scope: Vec<Value> = Vec::new();
     let mut retryable_scopes: Vec<String> = Vec::new();
+    let mut quarantined_stores: Vec<Value> = Vec::new();
     let mut failed = 0usize;
 
     for (scope_key, scope_value) in envelope_scopes(&envelope) {
@@ -498,6 +499,19 @@ pub fn import_backup(
                 };
                 if !wanted_section(selection, &scope_key, spec.id) {
                     continue;
+                }
+                if spec.id == "accounts" {
+                    // ★ 本地账号库读不出来（旧版/未知加密格式、非 UTF-8、损坏 JSON）时，
+                    // 先另存原文并从原路径移走，避免各产品的「拒绝覆盖损坏账号库」保护
+                    // 让备份导入永远失败。原文完整保存在 backups/accounts-corrupt-*.
+                    if let Some(quarantined) =
+                        crate::modules::backup_sections::quarantine_unreadable_account_store(scope)?
+                    {
+                        quarantined_stores.push(json!({
+                            "scope": scope_key.clone(),
+                            "path": quarantined,
+                        }));
+                    }
                 }
                 if spec.id == "accounts" && scope.product() == Product::Workbuddy {
                     let section =
@@ -549,6 +563,7 @@ pub fn import_backup(
         // 与 `retryableScopes` 同义（前端读后者即可拿到要回传的具体 id）。
         "retryable": retryable_scopes.len(),
         "retryableScopes": retryable_scopes,
+        "quarantinedStores": quarantined_stores,
         "snapshotPath": snapshot_path,
     }))
 }
@@ -1662,6 +1677,133 @@ mod tests {
             config::managed_backup_files().is_empty(),
             "损坏文件不得产生快照"
         );
+
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 本地账号库不可解析（非 UTF-8 / 非 JSON / 旧加密封装）时，导入不应被永久挡住：
+    /// 先把损坏原文另存到 `backups/accounts-corrupt-*`，再从空库重建导入的账号。
+    #[test]
+    fn import_backup_quarantines_unreadable_account_stores_and_recovers() {
+        let home = isolated_home("corrupt-store");
+        let _guard = crate::modules::config::HomeOverrideGuard::set(&home);
+        let store = config::store_dir();
+        let corrupt = b"BSWL\x00\xff\xfe\xfdnot-json";
+        let wb_cn = store.join("accounts.json");
+        let wb_global = store.join("accounts.global.json");
+        let trae_cn = crate::modules::trae::paths::accounts_file_for_region(
+            Scope::TraeCn.trae_region().expect("trae cn region"),
+        );
+        let qoder_cn = crate::modules::qoder::paths::accounts_file_for(
+            Scope::QoderCn.qoder_region().expect("qoder cn region"),
+        );
+        let corrupt_paths = [
+            wb_cn.clone(),
+            wb_global.clone(),
+            trae_cn.clone(),
+            qoder_cn.clone(),
+        ];
+        for path in &corrupt_paths {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, corrupt).unwrap();
+        }
+
+        let text = json!({
+            "kind": BACKUP_KIND,
+            "formatVersion": SUPPORTED_FORMAT_VERSION,
+            "includesCredentials": false,
+            "scopes": {
+                "wb-cn": { "accounts": [{ "id": "a-cn", "uid": "u-cn", "nickname": "甲" }] },
+                "wb-global": { "accounts": [{ "id": "a-gl", "uid": "u-gl", "nickname": "乙" }] },
+                "trae-cn": { "accounts": [{ "id": "t-cn", "uid": "t-cn", "nickname": "丙" }] },
+                "qoder-cn": { "accounts": [{ "id": "q-cn", "uid": "q-cn", "nickname": "丁" }] },
+            }
+        })
+        .to_string();
+
+        // 预览必须只读：不得提前移走损坏账号库。
+        let preview = preview_import_backup(&text, ConflictPolicy::KeepLocal).unwrap();
+        assert_eq!(preview["needRelogin"], json!(4), "{preview}");
+        for path in &corrupt_paths {
+            assert_eq!(
+                std::fs::read(path).unwrap(),
+                corrupt,
+                "预览不得改动损坏账号库"
+            );
+        }
+
+        let summary = import_backup(
+            &text,
+            ConflictPolicy::KeepLocal,
+            &BackupSelection::default(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            summary["failed"],
+            json!(0),
+            "损坏账号库不应再让导入失败：{summary}"
+        );
+        assert_eq!(
+            summary["quarantinedStores"].as_array().unwrap().len(),
+            4,
+            "{summary}"
+        );
+        for path in &corrupt_paths {
+            assert!(
+                path.is_file(),
+                "导入后应在原路径写出新的账号库：{}",
+                path.display()
+            );
+            assert_ne!(
+                std::fs::read(path).unwrap(),
+                corrupt,
+                "原路径不应仍是损坏内容"
+            );
+        }
+        let quarantined: Vec<String> = summary["quarantinedStores"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap().to_string())
+            .collect();
+        for saved in &quarantined {
+            let saved_path = std::path::Path::new(saved);
+            assert!(saved_path.starts_with(config::backup_dir()), "{saved}");
+            assert!(saved_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("accounts-corrupt-"));
+            assert_eq!(
+                std::fs::read(saved_path).unwrap(),
+                corrupt,
+                "原文必须完整保留"
+            );
+        }
+        assert_eq!(
+            crate::modules::account::load_accounts_for(crate::modules::region::Region::Cn).len(),
+            1
+        );
+        assert_eq!(
+            crate::modules::account::load_accounts_for(crate::modules::region::Region::Global)
+                .len(),
+            1
+        );
+        assert!(wb_cn.is_file() && wb_global.is_file());
+        let trae_file = serde_json::from_slice::<crate::modules::trae::account::AccountsFile>(
+            &std::fs::read(&trae_cn).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(trae_file.accounts.len(), 1);
+        let qoder_file = serde_json::from_slice::<crate::modules::qoder::account::AccountsFile>(
+            &std::fs::read(&qoder_cn).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(qoder_file.accounts.len(), 1);
 
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
