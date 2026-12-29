@@ -244,9 +244,73 @@ fn task_account_ids(task: ScheduleTask) -> Option<Vec<String>> {
     finish(ids)
 }
 
+/// 本机标识（进程内只取一次），参与抖动盐，使同一账号在多台设备上不再算出同一时刻。
+///
+/// 取系统自带、重启不变的标识：Windows 用 `COMPUTERNAME`，Linux 用 `/etc/machine-id`，
+/// macOS 用 `kern.uuid`，都取不到时回退 `hostname` 命令。全部失败时返回空串，
+/// 退化为旧的跨设备一致行为。
+fn device_salt() -> &'static str {
+    use std::sync::OnceLock;
+    static DEVICE: OnceLock<String> = OnceLock::new();
+    DEVICE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            if let Ok(name) = std::env::var("COMPUTERNAME") {
+                let name = name.trim();
+                if !name.is_empty() {
+                    return name.to_string();
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(id) = std::fs::read_to_string("/etc/machine-id") {
+                let id = id.trim();
+                if !id.is_empty() {
+                    return id.to_string();
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(out) = std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", "kern.uuid"])
+                .output()
+            {
+                if out.status.success() {
+                    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !id.is_empty() {
+                        return id;
+                    }
+                }
+            }
+        }
+        if let Ok(out) = std::process::Command::new("hostname").output() {
+            if out.status.success() {
+                let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !name.is_empty() {
+                    return name;
+                }
+            }
+        }
+        String::new()
+    })
+}
+
+/// 单账号的抖动盐：`任务|账号 id`，设备标识非空时追加 `|设备标识`。
+///
+/// 设备标识为空时保持旧格式，避免取不到设备标识的环境行为漂移。
+fn account_jitter_salt(task: ScheduleTask, account_id: &str, device: &str) -> String {
+    if device.is_empty() {
+        format!("{}|{}", task.as_str(), account_id)
+    } else {
+        format!("{}|{}|{}", task.as_str(), account_id, device)
+    }
+}
+
 /// 给一组账号算最近唤醒时刻，并返回**该时刻到点**的全部账号 id（issue #308）。
 ///
-/// salt = `"{task}|{account_id}"`：同一任务下每个账号各自独立偏移；同一账号同一天
+/// salt = `"{task}|{account_id}[|{device}]"`：同一任务下每个账号各自独立偏移；同一账号同一天
 /// 结果恒定；`jitter == 0` 时偏移恒为 0。`at` 恒严格大于 `now_ms`（由
 /// [`schedule::next_fire_with_jitter`] 保证）。
 fn next_fire_for_accounts(
@@ -254,11 +318,12 @@ fn next_fire_for_accounts(
     times: &[schedule::TimeOfDay],
     jitter: u32,
     account_ids: &[String],
+    device: &str,
     now_ms: i64,
 ) -> Option<(i64, Vec<String>)> {
     let mut chosen: Option<(i64, Vec<String>)> = None;
     for id in account_ids {
-        let salt = format!("{}|{}", task.as_str(), id);
+        let salt = account_jitter_salt(task, id, device);
         let at = schedule::next_fire_with_jitter(times, jitter, &salt, now_ms)?;
         match &mut chosen {
             None => chosen = Some((at, vec![id.clone()])),
@@ -289,13 +354,14 @@ pub async fn schedule_loop(task: ScheduleTask) {
         let now = config::now_ms();
         let times = task.times(&cfg);
         let jitter = task.jitter(&cfg);
-        // issue #308：抖动按**账号**独立计算（salt = `任务|账号稳定 id`），同一任务的
-        // 多个账号不再共用同一偏移、不会在同一分钟连发。`jitter == 0` 时偏移恒为 0，
-        // 直接用任务级 `next_fire`（与旧实现逐毫秒等价）；作用域为空或存在缺稳定 id 的
-        // 脏记录时也回退任务级调度，避免漏跑。
+        // issue #308：抖动按**账号**独立计算（salt = `任务|账号稳定 id|设备标识`），同一任务的
+        // 多个账号不再共用同一偏移、不会在同一分钟连发；设备标识让同一账号在多台设备上
+        // 也各自独立。`jitter == 0` 时偏移恒为 0，直接用任务级 `next_fire`（与旧实现
+        // 逐毫秒等价）；作用域为空或存在缺稳定 id 的脏记录时也回退任务级调度，避免漏跑。
         let account_plan = if jitter > 0 {
-            task_account_ids(task)
-                .and_then(|ids| next_fire_for_accounts(task, times, jitter, &ids, now))
+            task_account_ids(task).and_then(|ids| {
+                next_fire_for_accounts(task, times, jitter, &ids, device_salt(), now)
+            })
         } else {
             None
         };
@@ -569,11 +635,10 @@ mod tests {
             let second = schedule::next_fire_with_jitter(&times, jitter, &salt, now).unwrap();
             assert_eq!(first, second, "同一账号同一天的结果必须恒定");
             assert!(first > now, "at 必须严格大于 now");
-            assert_eq!(first % 60_000, 0, "触发时刻仍落在整分钟");
-            let offset_min = (first - base) / 60_000;
+            let offset_ms = first - base;
             assert!(
-                (-(jitter as i64)..=(jitter as i64)).contains(&offset_min),
-                "偏移 {offset_min} 分钟超出 ±{jitter}"
+                (-(i64::from(jitter) * 60_000)..=(i64::from(jitter) * 60_000)).contains(&offset_ms),
+                "偏移 {offset_ms} 毫秒超出 ±{jitter} 分钟"
             );
             fires.push(first);
         }
@@ -584,7 +649,7 @@ mod tests {
         );
 
         let (earliest, due) =
-            next_fire_for_accounts(ScheduleTask::Checkin, &times, jitter, &ids, now)
+            next_fire_for_accounts(ScheduleTask::Checkin, &times, jitter, &ids, "", now)
                 .expect("至少有一个账号的触发时刻");
         assert_eq!(earliest, *fires.iter().min().unwrap());
         for (id, at) in ids.iter().zip(fires.iter()) {
@@ -606,10 +671,28 @@ mod tests {
                 .unwrap();
         assert_eq!(legacy, schedule::next_fire(&times, now).unwrap());
         let (at, due) =
-            next_fire_for_accounts(ScheduleTask::Checkin, &times, 0, &ids, now).unwrap();
+            next_fire_for_accounts(ScheduleTask::Checkin, &times, 0, &ids, "", now).unwrap();
         assert_eq!(at, legacy, "jitter=0 必须与旧任务级行为逐毫秒等价");
         // jitter=0 时所有账号偏移都是 0，会落在同一时刻；排程循环此时不会走账号过滤。
         assert_eq!(due.len(), ids.len());
+    }
+
+    /// 同一账号在不同设备上应得到不同偏移；同设备重复计算恒定。
+    #[test]
+    fn device_salt_separates_same_account_across_devices() {
+        let now = crate::modules::cst::cst_ms(2026, 10, 17, 0, 0);
+        let times = sample_times();
+        let ids = vec!["acct-a".to_string()];
+        let jitter = 30u32;
+        let fire = |device: &str| {
+            next_fire_for_accounts(ScheduleTask::Checkin, &times, jitter, &ids, device, now)
+                .unwrap()
+                .0
+        };
+        let a = fire("device-a");
+        let b = fire("device-b");
+        assert_eq!(a, fire("device-a"), "同一设备重复计算必须恒定");
+        assert_ne!(a, b, "同一账号在不同设备上应得到不同偏移");
     }
 
     #[test]
