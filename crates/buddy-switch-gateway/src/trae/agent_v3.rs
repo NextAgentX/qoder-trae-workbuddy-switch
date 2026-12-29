@@ -504,6 +504,36 @@ fn tool_note(names: &[String]) -> Option<String> {
 /// 避免模型反复以相同参数重调同一工具。
 const TOOL_RESULT_FOLLOWUP_NOTE: &str = "[System] The tool result(s) above are the completed results of the tool calls made for this turn. Do NOT call the same tool with the same arguments again. If you now have enough information to answer the user, reply directly in plain text.";
 
+/// Trae CN 2026-12-26 起对 `available_tool_list` 做数量校验：实测 0–9 项 → 403
+/// `access_rejected [U002]`，10 项及以上 → 200（对照实现见 dsh-connect-trae 4.20.2）。
+/// 该字段是**工具名字符串列表**：真实工具用 `client_<name>`（与 `mcp_tool_list` 的
+/// `full_label` 对应），不足 16 项时用占位名补齐。取 16 比最低阈值 10 更稳。
+const AGENT_V3_AVAILABLE_TOOL_SLOTS: usize = 16;
+const AGENT_V3_TOOL_SLOT_PREFIX: &str = "__trae_client_tool_slot_";
+
+fn available_tool_list_for_upstream(tool_names: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in tool_names {
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let label = format!("client_{name}");
+        if !names.contains(&label) {
+            names.push(label);
+        }
+    }
+    let length = AGENT_V3_AVAILABLE_TOOL_SLOTS.max(names.len());
+    (0..length)
+        .map(|index| {
+            names
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| format!("{AGENT_V3_TOOL_SLOT_PREFIX}{index}"))
+        })
+        .collect()
+}
+
 fn has_tool_result(messages: &[Value]) -> bool {
     messages.iter().any(|message| {
         matches!(
@@ -776,9 +806,10 @@ pub fn build_v3_body(
             "query": user_query,
         }),
     );
+    let available_tool_list = available_tool_list_for_upstream(&tool_names);
     body.insert("history_id_list".into(), json!([]));
     body.insert("missing_history".into(), Value::Null);
-    body.insert("available_tool_list".into(), json!([]));
+    body.insert("available_tool_list".into(), json!(available_tool_list));
     body.insert("mcp_tool_list".into(), mcp_tool_list);
     body.insert("mcp_tool_name".into(), mcp_tool_name);
     body.insert(
@@ -1216,7 +1247,7 @@ impl V3Parser {
         };
 
         name = declared_name(&name, &self.declared);
-        if name.trim().is_empty() {
+        if name.trim().is_empty() || name.starts_with(AGENT_V3_TOOL_SLOT_PREFIX) {
             return None;
         }
         let id = if call.id.trim().is_empty() {
@@ -1704,6 +1735,12 @@ mod tests {
             .unwrap()
             .contains("\"city\""));
         assert_eq!(body["mcp_tool_name"]["client"], json!(["get_weather"]));
+        // available_tool_list 至少 10 项（0–9 项会 403）：真实工具用 client_ 前缀，其余占位补齐到 16。
+        let available = body["available_tool_list"].as_array().unwrap();
+        assert_eq!(available.len(), 16);
+        assert_eq!(available[0], "client_get_weather");
+        assert_eq!(available[1], "__trae_client_tool_slot_1");
+        assert_eq!(available[15], "__trae_client_tool_slot_15");
         // prompt 带工具提示（没有 tool 结果，不带 followup）。
         // render_context.variables 是 JSON 字符串。
         let variables: Value =
@@ -1759,9 +1796,13 @@ mod tests {
         assert_eq!(body["prompt_max_tokens"], 936_000);
         assert_eq!(body["model_selection_strategy"], "max");
         assert_eq!(body["model_auto_selection"]["strategy"], "max");
-        // tool_choice = none ⇒ 不带工具。
+        // tool_choice = none ⇒ 不带真实工具；但 available_tool_list 仍发 16 个占位名（防 4011）。
         assert_eq!(body["mcp_tool_list"], json!([]));
         assert_eq!(body["mcp_tool_name"], json!({}));
+        let placeholders: Vec<String> = (0..16)
+            .map(|index| format!("__trae_client_tool_slot_{index}"))
+            .collect();
+        assert_eq!(body["available_tool_list"], json!(placeholders));
         assert!(!body["query"].as_str().unwrap().contains("Available tools"));
 
         // 带图 ⇒ None（走原路径）。
