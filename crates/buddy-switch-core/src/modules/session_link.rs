@@ -26,10 +26,12 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use crate::modules::config::{atomic_write, now_ms};
 use crate::modules::linked_workbuddy::SessionPaths;
@@ -158,11 +160,14 @@ pub fn normalize_jsonl(text: &str, own_session_id: &str) -> Result<NormalizedCon
         if line.trim().is_empty() {
             return Err(format!("第 {} 行为空，内容可能不完整", index + 1));
         }
-        serde_json::from_str::<serde_json::Value>(line)
+        let _: serde::de::IgnoredAny = serde_json::from_str(line)
             .map_err(|_| format!("第 {} 行的格式无法识别，内容可能不完整", index + 1))?;
-        line_digests.push(line_digest_of(
-            &line.replace(own_session_id, SESSION_ID_MARKER),
-        ));
+        let digest = if line.contains(own_session_id) {
+            line_digest_of(&line.replace(own_session_id, SESSION_ID_MARKER))
+        } else {
+            line_digest_of(line)
+        };
+        line_digests.push(digest);
     }
     let total_digest = total_digest_of(&line_digests);
     Ok(NormalizedContent {
@@ -170,6 +175,69 @@ pub fn normalize_jsonl(text: &str, own_session_id: &str) -> Result<NormalizedCon
         line_digests,
         total_digest,
     })
+}
+
+/// 预览 / 判重用的正文摘要缓存（**不保存正文**）。
+///
+/// 517+ 个会话正文合计数百 MB，预览一遍就全量读盘 + 逐行解析；文件 `size + mtime`
+/// 未变时直接复用上次算好的摘要，二次打开切换抽屉不再重复读全文。
+struct CachedDigest {
+    len: u64,
+    modified: Option<SystemTime>,
+    state: ContentState,
+}
+
+fn digest_cache() -> &'static Mutex<HashMap<(PathBuf, String), CachedDigest>> {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), CachedDigest>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 读取正文摘要（`text` 恒为空串）并缓存；**只供预览 / 判定使用，禁止用于写入或复制**。
+///
+/// 命中缓存的条件：路径 + 会话 id 相同且 `len + mtime` 未变；失效后重新全量读盘。
+pub(crate) fn read_content_snapshot_digest_cached(
+    path: &Path,
+    own_session_id: &str,
+) -> ContentState {
+    let before = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return ContentState::Missing,
+        Err(error) => return ContentState::Unavailable(format!("内容无法读取：{error}")),
+    };
+    let len = before.len();
+    let modified = before.modified().ok();
+    let key = (path.to_path_buf(), own_session_id.to_string());
+    if let Ok(cache) = digest_cache().lock() {
+        if let Some(entry) = cache.get(&key) {
+            if entry.len == len && entry.modified == modified {
+                return entry.state.clone();
+            }
+        }
+    }
+    match read_content_snapshot(path, own_session_id) {
+        ContentState::Ready(snapshot) => {
+            let state = ContentState::Ready(ContentSnapshot {
+                text: String::new(),
+                full_digest: snapshot.full_digest,
+                normalized: snapshot.normalized,
+            });
+            if let Ok(mut cache) = digest_cache().lock() {
+                if cache.len() >= 4096 {
+                    cache.clear();
+                }
+                cache.insert(
+                    key,
+                    CachedDigest {
+                        len,
+                        modified,
+                        state: state.clone(),
+                    },
+                );
+            }
+            state
+        }
+        other => other,
+    }
 }
 
 /// 读取正文快照并做完整性校验；读取期间文件被改动时判定为不可验证。
@@ -1292,17 +1360,67 @@ pub fn save_baseline(
     // 基线属于业务完成门禁：必须走会话专用持久化写（design §4）。
     session_backup::durable_write_str(&baseline_file(paths, baseline_ref), &content)
         .map_err(|error| error.to_string())?;
+    if let Ok(mut cache) = baseline_cache().lock() {
+        cache.remove(&baseline_file(paths, baseline_ref));
+    }
     Ok(record)
 }
 
+struct CachedBaseline {
+    len: u64,
+    modified: Option<SystemTime>,
+    record: Option<BaselineRecord>,
+}
+
+fn baseline_cache() -> &'static Mutex<HashMap<PathBuf, CachedBaseline>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedBaseline>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// 读取配对基线；缺失/损坏/版本不符/归一化版本不符一律视为不可验证（None）。
+///
+/// 按 `len + mtime` 做进程内缓存：预览会反复读同一批 500+ 个基线文件，未变更时
+/// 直接复用解析结果（写入基线时 `save_baseline` 主动失效对应缓存）。
 pub fn load_baseline(paths: &SessionPaths, baseline_ref: &str) -> Option<BaselineRecord> {
-    let text = std::fs::read_to_string(baseline_file(paths, baseline_ref)).ok()?;
-    let record: BaselineRecord = serde_json::from_str(&text).ok()?;
-    if !record.is_self_consistent() || record.normalization_version != NORMALIZATION_VERSION {
-        return None;
+    let path = baseline_file(paths, baseline_ref);
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(_) => {
+            if let Ok(mut cache) = baseline_cache().lock() {
+                cache.remove(&path);
+            }
+            return None;
+        }
+    };
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    if let Ok(cache) = baseline_cache().lock() {
+        if let Some(entry) = cache.get(&path) {
+            if entry.len == len && entry.modified == modified {
+                return entry.record.clone();
+            }
+        }
     }
-    Some(record)
+    let record = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<BaselineRecord>(&text).ok())
+        .filter(|record| {
+            record.is_self_consistent() && record.normalization_version == NORMALIZATION_VERSION
+        });
+    if let Ok(mut cache) = baseline_cache().lock() {
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(
+            path,
+            CachedBaseline {
+                len,
+                modified,
+                record: record.clone(),
+            },
+        );
+    }
+    record
 }
 
 /// 由来源内容向新成员继承配对基线：要求来源内容有序前缀包含该基线，否则不推断。
@@ -3397,5 +3515,37 @@ mod tests {
             load_pair_baseline(&paths, &group, "m-uid-a-sess-1", "m-uid-b-sess-b"),
             BaselineState::Unverifiable(_)
         ));
+    }
+
+    #[test]
+    fn digest_cache_matches_fresh_snapshot_and_invalidates_on_change() {
+        let dir = TempDir::new("digest-cache");
+        let path = dir.path().join("sess.jsonl");
+        std::fs::write(&path, "{\"sessionId\":\"sess\",\"text\":\"a\"}\n").unwrap();
+        let cached1 = read_content_snapshot_digest_cached(&path, "sess");
+        let fresh1 = read_content_snapshot(&path, "sess");
+        match (&cached1, &fresh1) {
+            (ContentState::Ready(cached), ContentState::Ready(fresh)) => {
+                assert!(cached.text.is_empty(), "缓存态不保留正文");
+                assert_eq!(cached.full_digest, fresh.full_digest);
+                assert_eq!(cached.normalized, fresh.normalized);
+            }
+            other => panic!("期望 Ready，实际 {other:?}"),
+        }
+        std::fs::write(&path, "{\"sessionId\":\"sess\",\"text\":\"ab\"}\n").unwrap();
+        let cached2 = read_content_snapshot_digest_cached(&path, "sess");
+        match (&cached1, &cached2) {
+            (ContentState::Ready(before), ContentState::Ready(after)) => {
+                assert_ne!(
+                    before.full_digest, after.full_digest,
+                    "文件变更必须失效缓存"
+                );
+            }
+            other => panic!("期望 Ready，实际 {other:?}"),
+        }
+        assert_eq!(
+            read_content_snapshot_digest_cached(&dir.path().join("missing.jsonl"), "x"),
+            ContentState::Missing
+        );
     }
 }
