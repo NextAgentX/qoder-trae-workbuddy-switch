@@ -169,6 +169,8 @@ pub fn merge_import_record(
 
 **第 2 步 · 结果**：走 §3.6 **部分失败态**（汇总条 + 「重试失败项」+ 可展开明细），**不许只 toast 一句「导入完成」**（断言）。
 
+**损坏 / 不可解析的本地账号库（恢复路径）**：若本地 `accounts[.global].json`、`trae/checkin_accounts[.global].json` 或 `qoder/accounts[.cn].json` 读不出来（非 UTF-8、非法 JSON、未知加密封装等），各产品的写路径会拒绝覆盖以保护现场，但这会让备份导入永远失败、用户无法靠备份恢复。`import_backup` 在写 `accounts` 分区前调用 `backup_sections::quarantine_unreadable_account_store(scope)`：仅当该文件存在且无法被对应产品严格解析时，把原文完整另存为 `backups/accounts-corrupt-<scope>-<utc>-<uuid>.bak`，再从原路径移走，随后按「本地无账号库」继续合并并写出导入账号；返回 JSON 增加 `quarantinedStores`（`[{scope,path}]`）。预览仍只读、不做隔离；可解析的正常账号库不会触发该路径。
+
 ### 1.8 可撤销：导入前强制快照 + 定时备份
 
 - **导入前自动快照**（D18，**强制不可关**）：导入**先**把当前全量写入 `backup_dir()`（`config.rs:280` 已有该目录），**再**落盘；并提供「**从自动备份恢复**」入口。这是「导入可撤销」的**后端支撑**——UI 才敢承诺撤销（§2.5 第 3 条：不许承诺后端做不到的撤销）。

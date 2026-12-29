@@ -3035,6 +3035,11 @@ export interface ImportSummary {
    * 即可「只重试失败项」。未知 scope（键名非法）**不在**此列——重试必然再失败。
    */
   retryableScopes?: string[];
+  /**
+   * 本地账号库损坏/不可解析时的隔离记录（原文另存到 `backups/accounts-corrupt-*` 后，
+   * 按空库重建并继续导入）。正常导入时为空数组。
+   */
+  quarantinedStores?: { scope: string; path: string }[];
   /** 导入前强制快照的路径（D18；可「从自动备份恢复」）。 */
   snapshotPath: string;
 }
