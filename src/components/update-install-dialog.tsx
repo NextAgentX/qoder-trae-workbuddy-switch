@@ -237,18 +237,14 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
     }
   }
 
-  /* 发布时间只属于新版本：说明态把它跟新版本号并列在标题行（issue #284 评论 8013741332
-     方案 1），不再接在「当前版本」后面造成归属歧义。其余阶段标题不带时间。 */
+  /* 发布时间只属于新版本：说明态单独一行「新版本：vA，发布于 …」，标题保持短句
+     「发现新版本」，当前版本另起一行（issue #284 评论 8145983047）。其余阶段不显示发布时间。 */
   const published = stage === "error" ? null : formatNotesDate(notes?.publishedAt, locale);
 
   const title = (() => {
     switch (stage) {
-      case "available": {
-        const base = t("wbSettings.update.titleAvailable", { version: latest ?? "?" });
-        return published
-          ? `${base} · ${t("wbSettings.update.metaPublished", { date: published })}`
-          : base;
-      }
+      case "available":
+        return t("wbSettings.update.titleAvailable");
       case "checking":
         return t("wbSettings.update.titleChecking");
       case "downloading":
@@ -280,12 +276,19 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
   })();
 
   /* 页头第二行：当前版本在任何阶段都是事实；包体积只在有可信说明时显示 ——
-     失败态里它来自上一次缓存，摆出来等于骗人。发布时间已移到说明态标题行，这里不再重复。 */
+     失败态里它来自上一次缓存，摆出来等于骗人。发布时间只出现在说明态的新版本行。 */
   const meta = (() => {
     const parts = [t("wbSettings.update.metaCurrent", { version: update?.current ?? "?" })];
     const size = stage === "error" ? null : formatNotesSize(notes?.size);
     if (size) parts.push(size);
     return parts.join(" · ");
+  })();
+
+  /* 说明态第三行：新版本号与发布时间同句，主语明确；其它阶段为 null（不渲染）。 */
+  const latestMeta = (() => {
+    if (stage !== "available") return null;
+    const base = t("wbSettings.update.metaLatest", { version: latest ?? "?" });
+    return published ? `${base}${t("wbSettings.update.metaPublished", { date: published })}` : base;
   })();
 
   return (
@@ -314,6 +317,7 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
           <div className="min-w-0 flex-1">
             <DialogTitle>{title}</DialogTitle>
             <DialogDescription className="mt-1 tabular-nums">{meta}</DialogDescription>
+            {latestMeta ? <DialogDescription className="mt-0.5 tabular-nums">{latestMeta}</DialogDescription> : null}
             <DialogDescription className="mt-0.5">{description}</DialogDescription>
           </div>
         </div>
