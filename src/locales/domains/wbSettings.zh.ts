@@ -235,10 +235,11 @@ export const zh = {
   "wbSettings.update.restartNow": "立即重启",
 
   // ---- 升级前说明（版本内容）：先说明，再由用户决定是否现在装 ----
-  "wbSettings.update.titleAvailable": "发现新版本 v{version}",
-  "wbSettings.update.descAvailable": "先看清这一版改了什么，再决定要不要现在升级。",
-  "wbSettings.update.metaCurrent": "当前 v{version}",
-  "wbSettings.update.metaPublished": "发布于 {date}",
+  "wbSettings.update.titleAvailable": "发现新版本",
+  "wbSettings.update.descAvailable": "这一版本的更新说明如下，你可以根据更新内容决定要不要现在升级。",
+  "wbSettings.update.metaCurrent": "现版本：v{version}",
+  "wbSettings.update.metaLatest": "新版本：v{version}",
+  "wbSettings.update.metaPublished": "，发布于 {date}",
   "wbSettings.update.startNow": "立即升级",
   "wbSettings.update.later": "稍后升级",
   "wbSettings.update.breakingTitle": "升级前必读",

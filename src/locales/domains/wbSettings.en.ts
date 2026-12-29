@@ -228,10 +228,11 @@ export const en = {
   "wbSettings.update.restartNow": "Restart now",
 
   // ---- Pre-upgrade notes: show what changed before anything is installed ----
-  "wbSettings.update.titleAvailable": "New version v{version} available",
-  "wbSettings.update.descAvailable": "See what changed in this release before deciding to upgrade now.",
-  "wbSettings.update.metaCurrent": "Current v{version}",
-  "wbSettings.update.metaPublished": "Published {date}",
+  "wbSettings.update.titleAvailable": "New version available",
+  "wbSettings.update.descAvailable": "Here are the release notes for this version — use them to decide whether to upgrade now.",
+  "wbSettings.update.metaCurrent": "Current: v{version}",
+  "wbSettings.update.metaLatest": "New version: v{version}",
+  "wbSettings.update.metaPublished": ", published {date}",
   "wbSettings.update.startNow": "Upgrade now",
   "wbSettings.update.later": "Later",
   "wbSettings.update.breakingTitle": "Read before upgrading",
