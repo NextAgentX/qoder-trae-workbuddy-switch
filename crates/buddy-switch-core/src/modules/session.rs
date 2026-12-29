@@ -2938,7 +2938,7 @@ fn synthesize_session_row(dst_cols: &[String], plan: &CopyPlan) -> SessionRow {
 }
 
 /// 规范化 cwd 用于路径比较：正反斜杠统一为 `/`、去尾部分隔符、小写盘符不处理（Windows 大小写不敏感由路径自身保证）。
-fn normalize_space_path(path: &str) -> String {
+pub(crate) fn normalize_space_path(path: &str) -> String {
     path.replace('\\', "/").trim_end_matches('/').to_string()
 }
 
@@ -2997,7 +2997,7 @@ fn source_space_meta(conn: &Connection, space_id: &str) -> (Option<String>, Opti
 /// 形态对齐），且**幂等**：已存在同路径 space 时直接复用，绝不产生重复行。
 ///
 /// 返回目标账号下的 space id；目标库无 spaces 表 / cwd 为空 ⇒ `Ok(None)`（跳过关联，不阻塞复制）。
-fn ensure_target_space(
+pub(crate) fn ensure_target_space(
     dst: &Connection,
     src: Option<&Connection>,
     source_uid: &str,

@@ -42,6 +42,7 @@ use crate::modules::auth_file;
 use crate::modules::config::{now_ms, store_dir};
 use crate::modules::process;
 use crate::modules::region::{region_of, region_spec, Region};
+use crate::modules::session;
 use crate::modules::session_backup::{
     self, BackupLifecycle, CleanupOutcome, CLEANUP_STATE_SAFE_TERMINATED,
     OPERATION_LIFECYCLE_VERSION,
@@ -691,6 +692,25 @@ fn insert_session_copy(
     // 写事务的提交必须可靠持久：在本次实际写连接上确认 synchronous ≥ FULL。
     session_backup::ensure_full_synchronous(&conn)?;
     let target_cols = session_table_columns(&conn)?;
+    let source_cwd = source_row
+        .iter()
+        .find(|(name, _)| name == "cwd")
+        .and_then(|(_, value)| match value {
+            rusqlite::types::Value::Text(path) if !path.trim().is_empty() => Some(path.clone()),
+            _ => None,
+        });
+    let normalized_cwd = source_cwd.as_deref().map(session::normalize_space_path);
+    // #375 P0-2：目标账号下按 cwd 复用/补建 space（禁止照抄源账号 space_id）；
+    // 目标库无 spaces 表或补建失败时置 NULL，不阻塞复制。
+    let target_space_id = session::ensure_target_space(
+        &conn,
+        None,
+        source_uid,
+        target_uid,
+        normalized_cwd.as_deref().unwrap_or_default(),
+    )
+    .ok()
+    .flatten();
 
     let mut cols: Vec<String> = Vec::with_capacity(target_cols.len());
     let mut vals: Vec<rusqlite::types::Value> = Vec::with_capacity(target_cols.len());
@@ -711,6 +731,13 @@ fn insert_session_copy(
             "user_id" => rusqlite::types::Value::Text(target_uid.to_string()),
             "created_at" | "updated_at" => rusqlite::types::Value::Integer(now_ms()),
             "deleted_at" => rusqlite::types::Value::Null,
+            "cwd" if normalized_cwd.is_some() => {
+                rusqlite::types::Value::Text(normalized_cwd.clone().unwrap_or_default())
+            }
+            "space_id" => match &target_space_id {
+                Some(id) => rusqlite::types::Value::Text(id.clone()),
+                None => rusqlite::types::Value::Null,
+            },
             _ => value,
         };
         cols.push(col.clone());
@@ -5746,6 +5773,59 @@ mod tests {
         assert_eq!(mixed["errors"][0]["error"], "会话内容不存在，未复制");
         // 复用/失败都不算未完成写入。
         assert!(mixed.get("needsRecovery").is_none());
+    }
+
+    /// #375 P0-2：复制到目标账号时，目标账号下按 cwd 复用/补建 space，space_id 不得照抄源账号；
+    /// 同时把 cwd 归一为 `/` 分隔，避免同一目录在 WorkBuddy 侧栏分裂成两个空间。
+    #[test]
+    fn copy_remaps_space_id_to_target_account_and_normalizes_cwd() {
+        let env = ready_env("space-remap");
+        let conn = Connection::open(env.paths.workbuddy_db()).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN space_id TEXT;
+             CREATE TABLE spaces (
+                 id TEXT PRIMARY KEY, user_id TEXT, device_id TEXT, name TEXT,
+                 primary_folder_path TEXT, create_folder_path TEXT, pinned INTEGER,
+                 sort_order INTEGER, status TEXT, transport TEXT, deleted_at INTEGER,
+                 created_at INTEGER, updated_at INTEGER, source_kind TEXT, last_activity_at INTEGER
+             );
+             CREATE TABLE space_folders (
+                 space_id TEXT, path TEXT, sort_order INTEGER, type TEXT, display_name TEXT
+             );
+             UPDATE sessions SET cwd = 'D:\\workbuddy\\ws-a', space_id = 'sp-src' WHERE id = 'sess-1';
+             INSERT INTO spaces (id, user_id, name, deleted_at, source_kind)
+                 VALUES ('sp-src', 'uid-a', '源空间', -1, 'user');
+             INSERT INTO space_folders (space_id, path, sort_order, type)
+                 VALUES ('sp-src', 'D:/workbuddy/ws-a', 0, 'local');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let report = copy(&env, "uid-b", &["sess-1"]);
+        assert_eq!(report["copied"].as_array().unwrap().len(), 1);
+        let new_id = env.first_copy_id(&report);
+
+        let conn = Connection::open(env.paths.workbuddy_db()).unwrap();
+        let (cwd, space_id): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT cwd, space_id FROM sessions WHERE id = ?1",
+                [&new_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cwd.as_deref(), Some("D:/workbuddy/ws-a"));
+        let target_space = space_id.expect("应指向目标账号的 space");
+        assert_ne!(target_space, "sp-src", "不得照抄源账号的 space_id");
+        let (owner, path): (String, String) = conn
+            .query_row(
+                "SELECT sp.user_id, sf.path FROM spaces sp \
+                 JOIN space_folders sf ON sf.space_id = sp.id WHERE sp.id = ?1",
+                [&target_space],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(owner, "uid-b");
+        assert_eq!(path, "D:/workbuddy/ws-a");
     }
 
     // ---------------------------------------------------------------------------

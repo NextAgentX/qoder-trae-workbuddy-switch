@@ -80,6 +80,7 @@ issue #349 记录的膨胀事故：同一逻辑对话在单账号内被复制出
 - **P1-6 关联优先替代物理复制**：复制时优先建关联（组 + 对称基线），只有目标确实要继续该对话（或用户显式要求离线可用）才 materialize 副本；后续更新走 `fast_forward` 追加，不再复制拷贝。`AlwaysNew`（VS Code 插件）接同一套判重 / 幂等策略。
 - **P1-7 现有膨胀清理向导 / 诊断**：后端合并命令已具备清理能力，尚缺前端向导与「可释放空间估算」展示；本机 77.3 GiB 现场需经该向导收敛到单份。
 - **P1-8 WorkBuddy 侧同款收敛**：复制前按 `originCid`（已有 #147）+ 内容摘要判重；`sessions` 表同 origin 多副本折叠展示 / 一键合并。
+  已先行落地（2026-12-29，#375 部分）：`linked_workbuddy::insert_session_copy` 复制时把 `cwd` 统一为 `/` 分隔，并在目标账号下按 cwd 复用/补建 `spaces` + `space_folders`（`session::ensure_target_space`），`space_id` 改写为目标账号的 space，补不出时置 NULL；内容判重、空壳跳过、列表折叠与合并入口仍待做。
 
 ## 回归防线
 
