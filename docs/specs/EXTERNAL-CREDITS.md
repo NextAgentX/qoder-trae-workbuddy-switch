@@ -250,7 +250,12 @@ Loomy 有**两族**凭据，不能混：
 **Loomy / 小浣熊**无需浏览器，由 `external_platform_checkin` 纯 HTTP 领取：
 
 - **小浣熊（两步领取）**：先 `GET https://xiaohuanxiong.com/api/web/office/v3/setting_info` 激活当日 Web 会话并读取 `data.daily_point_claim`（`enabled` / `status` / `claimed`），今日已领或不启用时直接记 `done` / `ineligible`；否则尽力调用 `POST /api/web/auth/v1/devices_current_heartbeat` 延长额度有效期，再 `POST /api/web/desktop/v1/login/points/grant` 领取。`data.granted=true` 记 `claimed`，`false` 或字段缺失但无错误记 `done`（幂等已领）。请求同时携带 `Authorization: Bearer <token>` 与 `Cookie: xhx_token=<token>`，并带 `x-client-platform` / `x-client-version` / 稳定设备 ID 等客户端头（设备 ID 按账号 ID 派生，不落盘）。HTTP 401/403、业务码 `200001` / `200003` 或消息含 `authorization` 判为登录失效：若账号存有 `refresh_credential`，自动调用 `POST /api/web/auth/v1/refresh` 换取新 token，持久化后重试一次；仍失败则记 `auth` 并把账号标为 `needs_login`。
-- **Loomy**：签到即客户端登录时调用的 `POST https://loomyad.xunfei.cn/api/v1/points/first-login`，请求头同时带 `token` 与 `Authorization: Bearer <credential>`。业务码 `000000` / `0` 为成功，`020002` / `100002` 或 HTTP 401/403 为登录失效；按 `data.alreadyProcessed` 区分今日首次刷新（`claimed`，奖励取 `max(0, round(dailyQuota - dailyConsumed))`）与重复刷新（`done`）。文案中的「剩余积分」取上游总可用余额 `currentBalance`（永久 + 每日，缺省回落 `balance` → `dailyBalance`），并单独附「含每日额度剩余 `{dailyBalance}` / `{dailyQuota}` 积分」明细，避免把仅含每日免费额度的数字误当总余额。签到成功后同步调用 `external_credits::refresh_account_balance` 按单账号重读 `points/records` 余额并合并写回 `external_credit_accounts.json`（`remaining` 总可用、`dailyRemaining` 每日剩余），失败只记日志不影响签到结果。登录失效记 `auth` 并把账号标为 `needs_login`。
+- **Loomy（官方每日积分签到）**：与客户端首页「每日积分签到 · 立即领取」同源，走 `https://loomy.xunfei.cn/api/workspace`（请求头只带 `token: <session>` 与 `Origin: https://loomy.xunfei.cn`，不带 `Authorization`）。**严禁**再用 `loomyad.xunfei.cn/api/v1/points/first-login`——那是首登/基础额度刷新接口，`alreadyProcessed` 只代表基础池刷新，不代表签到成功。
+  - **查状态**：`GET /api/workspace/auth/points-summary`，读 `data.dailyCheckIn.status`（`claimed` 已签 / `available` 可领未签）与 `data.permanent`（永久积分）、`data.daily`（今日签到剩余，当日有效）。
+  - **领取**：`POST /api/workspace/points/daily-check-in`，body `{"businessDate": <summary 的 businessDate>}`。返回 `dailyCheckIn.status == "claimed"` 才算成功，记 `claimed` 与奖励 `amount`；HTTP 409 / `code` 含 `VERIFICATION` 表示官方要求滑块人机验证，记 `failed`（文案提示去客户端完成滑块）并把账号标 `needs_verification`，绝不伪报已签到；`DAILY_CHECK_IN_DATE_CHANGED` 重查业务日期再试一次；登录失效（HTTP 401/403 或 `020002`/`100002`）记 `auth` 并标 `needs_login`。
+  - **6 分钟错峰队列**：只有真正需要发起领取且「距上次实际领取不足 6 分钟」或「队列非空」时才进入后台串行队列（进程内存队列，应用/容器重启即清空），账号之间间隔 `LOOMY_DEFAULT_GAP_MS = 360000`（6 分钟，队尾再顺延 6 分钟，队列空且已间隔满则不白等）；排队中的账号 `status` 复用 `pending`（前端显示「错峰排队中」，`checkedInToday=false`），绝不打「已签到」。已在官方签到的账号直接同步为 `claimed` 立即返回，不进队列。
+  - **定时对账**：`tick("loomy")` 每轮按 60 秒节流调用 `reconcile_loomy_statuses` 核对官方 `points-summary`：官方已签但本地未标 → 同步 `claimed`；官方 `available` 未签但本地误标已签 → 清除 `claimed_today` 纠正假绿（覆盖历史脏数据与用户在客户端手动签/未签的双向同步）。
+  - **余额口径**：Loomy 余额刷新（`fetch_loomy` / `refresh_account_balance`）同样使用 `points-summary`：`remaining` = `permanent + daily`（客户端「可用积分」合计），`dailyRemaining` = `daily`（客户端「今日签到剩余」），不再用 `points/records` 的基础池 `dailyBalance`。签到成功后立即调 `refresh_account_balance` 把新余额落库。
 
 排程与记录：
 
@@ -273,7 +278,7 @@ Loomy 有**两族**凭据，不能混：
 | 服务 | 凭据 | 余额接口 / 字段 |
 |:--|:--|:--|
 | 豆包 | 网页 Cookie | `POST www.doubao.com/alice/ug/campaign/v3/detail/` 的 `data.progress.total_amount` |
-| Loomy | Web session token | `GET loomyad.xunfei.cn/api/v1/points/records` 的 `availableBalance`；缺失时按 `balance + dailyBalance` 计算 |
+| Loomy | Web session token | `GET loomy.xunfei.cn/api/workspace/auth/points-summary`：`permanent + daily` 为可用积分合计，`daily` 为「每日剩余」（与客户端「永久 / 今日签到剩余」一致） |
 | 商汤小浣熊 | `xhx_token`（或包含该 Cookie 的整段 Cookie） | 余额：`GET xiaohuanxiong.com/api/web/points/v1/balance` 的 `available_points`；当日积分消耗：`GET /api/web/points/v2/bills?type=expense&paging.limit=100` |
 
 小浣熊兼容旧版 `raccoon_refresh_token` Cookie：需要时调用同站 `/api/web/auth/v1/refresh`，并保存轮换后的 refresh token。新式 `xhx_token` 作为 Bearer 直接查询；不需要也不应强制用户提供 refresh token。

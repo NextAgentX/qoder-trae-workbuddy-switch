@@ -28,8 +28,9 @@ pub const DOUBAO_WEB_PLACEHOLDER: &str = "豆包（网页登录）";
 /// 豆包账号资料的 SSR 页面：会话有效时，首屏 HTML 内联的 `window._ROUTER_DATA`
 /// 里带着当前登录账号的 `name` / `screen_name` / 脱敏手机号。
 const DOUBAO_CHAT_URL: &str = "https://www.doubao.com/chat/";
-const LOOMY_RECORDS: &str =
-    "https://loomyad.xunfei.cn/api/v1/points/records?pageNo=1&pageSize=1&recordType=all";
+/// 官方客户端积分详情使用的汇总接口（与客户端左下角「永久 / 今日签到剩余」同源）。
+pub const LOOMY_POINTS_SUMMARY_URL: &str =
+    "https://loomy.xunfei.cn/api/workspace/auth/points-summary";
 const RACCOON_BALANCE: &str = "https://xiaohuanxiong.com/api/web/points/v1/balance";
 const RACCOON_USER_INFO: &str = "https://xiaohuanxiong.com/api/web/auth/v1/user_info";
 /// 早期本机导入未取到 JWT sub 时使用的占位名。
@@ -1342,8 +1343,9 @@ pub async fn fetch_doubao_username(credential: &str) -> Option<String> {
 
 async fn fetch_loomy(client: &Client, account: &Account) -> Result<Balance, String> {
     let response = client
-        .get(LOOMY_RECORDS)
+        .get(LOOMY_POINTS_SUMMARY_URL)
         .header("token", &account.credential)
+        .header(header::ACCEPT, "application/json")
         .send()
         .await
         .map_err(|error| format!("Loomy 请求失败：{error}"))?;
@@ -1351,24 +1353,27 @@ async fn fetch_loomy(client: &Client, account: &Account) -> Result<Balance, Stri
         return Err("Loomy 登录态已失效，请重新添加 session".into());
     }
     let body = body_json(response, "Loomy").await?;
-    let code = body.get("code").map(code_string).unwrap_or_default();
-    if code == "100002" || code == "020002" {
-        return Err("Loomy 登录态已失效，请重新添加 session".into());
+    if body.get("success").and_then(Value::as_bool) != Some(true) {
+        let code = body.get("code").map(code_string).unwrap_or_default();
+        let msg = body.get("error").and_then(Value::as_str).unwrap_or("");
+        if code == "100002" || code == "020002" || code == "UNAUTHORIZED" {
+            return Err("Loomy 登录态已失效，请重新添加 session".into());
+        }
+        return Err(if msg.is_empty() {
+            "Loomy 积分接口返回失败".to_string()
+        } else {
+            format!("Loomy 接口返回异常：{msg}")
+        });
     }
-    if !matches!(code.as_str(), "000000" | "0") {
-        return Err(format!("Loomy 接口返回异常（code {code}）"));
-    }
-    let data = body
-        .pointer("/data/data")
-        .or_else(|| body.get("data"))
-        .unwrap_or(&body);
-    let permanent = number(data.get("balance")).ok_or("Loomy 响应缺少余额字段，未更新积分")?;
-    let daily = number(data.get("dailyBalance"));
-    let remaining =
-        number(data.get("availableBalance")).unwrap_or(permanent + daily.unwrap_or(0.0));
+    // 与官方客户端左下角一致：永久积分 = data.permanent，今日签到剩余 = data.daily
+    // （daily 只统计当日已领取的每日签到积分，未签到时为 0；不再用 records 里的基础池 dailyBalance）。
+    let data = body.get("data").unwrap_or(&body);
+    let permanent =
+        number(data.get("permanent")).ok_or("Loomy 响应缺少永久积分字段，未更新积分")?;
+    let daily = number(data.get("daily")).unwrap_or(0.0);
     Ok(Balance {
-        remaining,
-        daily_remaining: daily,
+        remaining: permanent + daily,
+        daily_remaining: Some(daily),
         unit: "积分",
     })
 }

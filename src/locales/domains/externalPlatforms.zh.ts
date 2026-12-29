@@ -223,7 +223,7 @@ export const zh = {
   "externalPlatforms.checkin.status.submitting": "提交中",
   "externalPlatforms.checkin.status.claimed": "已领取",
   "externalPlatforms.checkin.status.done": "已签到",
-  "externalPlatforms.checkin.status.pending": "待确认",
+  "externalPlatforms.checkin.status.pending": "错峰排队中",
   "externalPlatforms.checkin.status.abnormal": "待人工确认",
   "externalPlatforms.checkin.status.inactive": "暂无活动",
   "externalPlatforms.checkin.status.ineligible": "无资格",

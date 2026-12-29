@@ -223,7 +223,7 @@ export const en = {
   "externalPlatforms.checkin.status.submitting": "Submitting",
   "externalPlatforms.checkin.status.claimed": "Claimed",
   "externalPlatforms.checkin.status.done": "Checked in",
-  "externalPlatforms.checkin.status.pending": "Awaiting receipt",
+  "externalPlatforms.checkin.status.pending": "Queued (staggered)",
   "externalPlatforms.checkin.status.abnormal": "Needs manual confirmation",
   "externalPlatforms.checkin.status.inactive": "No activity",
   "externalPlatforms.checkin.status.ineligible": "Not eligible",

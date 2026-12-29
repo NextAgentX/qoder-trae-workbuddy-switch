@@ -4,8 +4,11 @@
 //!   Web 会话并读取 `daily_point_claim`，再 `POST /api/web/desktop/v1/login/points/grant`
 //!   领取当日积分；`data.granted=true` 表示本次领到，`false` 表示今日已领过（幂等）。
 //!   接口与头字段对齐 `AIcivilization/dsh-checkin-all` 的 `xiaohuanxiong.js`。
-//! - **Loomy**：签到即客户端每次登录都会调的 `POST /api/v1/points/first-login`；
-//!   服务端每天只发放一次，响应里的 `alreadyProcessed` 区分「今日首次刷新」与重复调用。
+//! - **Loomy**：签到为官方「每日积分签到」（客户端首页「立即领取」按钮），
+//!   状态读取 `GET https://loomy.xunfei.cn/api/workspace/auth/points-summary`，
+//!   领取调用 `POST https://loomy.xunfei.cn/api/workspace/points/daily-check-in`
+//!   （请求体 `{"businessDate":"YYYY-MM-DD"}`）。注意：模型网关下的 `points/first-login`
+//!   是首登/基础额度刷新接口，**不是**每日签到，绝不可混用。
 //!
 //! 豆包的浏览器签到状态机仍在 `external_doubao_checkin.rs`；本模块负责
 //! 小浣熊 / Loomy 的 HTTP 领取、签到场次记录与排程，并作为统一分发入口
@@ -42,7 +45,16 @@ const RACCOON_REFRESH_URL: &str = "https://xiaohuanxiong.com/api/web/auth/v1/ref
 const RACCOON_CLIENT_VERSION: &str = "v1.3.3";
 const RACCOON_DESKTOP_PLATFORM: &str = "desktop-windows";
 
-const LOOMY_FIRST_LOGIN_URL: &str = "https://loomyad.xunfei.cn/api/v1/points/first-login";
+const LOOMY_WORKSPACE_BASE: &str = "https://loomy.xunfei.cn/api/workspace";
+const LOOMY_SUMMARY_URL: &str = "https://loomy.xunfei.cn/api/workspace/auth/points-summary";
+const LOOMY_DAILY_CHECKIN_URL: &str = "https://loomy.xunfei.cn/api/workspace/points/daily-check-in";
+/// 官方防风控：两次实际发起 Loomy 领取之间至少间隔 6 分钟。
+/// 测试可通过设置环境变量 `BUDDY_SWITCH_LOOMY_GAP_MS` 缩短（生产不设）。
+const LOOMY_DEFAULT_GAP_MS: i64 = 6 * 60 * 1000;
+/// 两次状态对账请求之间的最小间隔，避免 tick 高频请求官方接口。
+const LOOMY_RECONCILE_INTERVAL_MS: i64 = 60_000;
+/// 排队错峰状态复用前端已识别的 `pending` 值。
+const STATUS_QUEUED: &str = "pending";
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -398,6 +410,139 @@ fn http_client() -> Result<Client, String> {
         .map_err(|error| format!("创建外部平台签到客户端失败：{error}"))
 }
 
+#[derive(Debug, Clone)]
+struct LoomyQueuedItem {
+    account_id: String,
+    name: String,
+    source: String,
+    due_at_ms: i64,
+}
+
+#[derive(Default)]
+struct LoomyQueueState {
+    /// 上次实际向官方发起领取的时刻（只有真正 POST 领取才推进它）。
+    last_claim_started_ms: i64,
+    last_reconcile_ms: i64,
+    queue: Vec<LoomyQueuedItem>,
+    worker_running: bool,
+}
+
+/// 错峰排程纯函数：本次领取不能早于「上次实际领取 + 间隔」，也不能早于「队列中已有的最晚时刻」。
+fn next_loomy_due_ms(last_claim_ms: i64, queue_max_due_ms: i64, now_ms: i64, gap_ms: i64) -> i64 {
+    if queue_max_due_ms > 0 {
+        // 队列非空：排在队尾之后一个完整间隔。
+        queue_max_due_ms.saturating_add(gap_ms).max(now_ms)
+    } else {
+        // 队列为空：距上次实际领取满一个间隔即可，避免白等一轮。
+        last_claim_ms.saturating_add(gap_ms).max(now_ms)
+    }
+}
+
+fn loomy_gap_ms() -> i64 {
+    std::env::var("BUDDY_SWITCH_LOOMY_GAP_MS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v >= 0)
+        .unwrap_or(LOOMY_DEFAULT_GAP_MS)
+}
+
+fn loomy_queue_state() -> &'static std::sync::Mutex<LoomyQueueState> {
+    static STATE: OnceLock<std::sync::Mutex<LoomyQueueState>> = OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(LoomyQueueState::default()))
+}
+
+fn lock_loomy_queue() -> std::sync::MutexGuard<'static, LoomyQueueState> {
+    loomy_queue_state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// 计算该账号预计执行时刻并加入串行队列（已在队列则更新 due_at，去重）。
+fn enqueue_loomy_claim(account_id: &str, name: &str, source: &str, now: i64) -> i64 {
+    let gap = loomy_gap_ms();
+    let mut state = lock_loomy_queue();
+    let queue_max_due = state
+        .queue
+        .iter()
+        .map(|item| item.due_at_ms)
+        .max()
+        .unwrap_or(0);
+    let next_slot = next_loomy_due_ms(state.last_claim_started_ms, queue_max_due, now, gap);
+    let due_at = next_slot;
+    if let Some(existing) = state
+        .queue
+        .iter_mut()
+        .find(|item| item.account_id == account_id)
+    {
+        existing.due_at_ms = due_at;
+    } else {
+        state.queue.push(LoomyQueuedItem {
+            account_id: account_id.to_string(),
+            name: name.to_string(),
+            source: source.to_string(),
+            due_at_ms: due_at,
+        });
+    }
+    state.queue.sort_by_key(|item| item.due_at_ms);
+    let should_spawn = !state.worker_running;
+    if should_spawn {
+        state.worker_running = true;
+    }
+    drop(state);
+    if should_spawn {
+        spawn_loomy_worker();
+    }
+    due_at
+}
+
+fn spawn_loomy_worker() {
+    tokio::spawn(async move {
+        loop {
+            let wait_ms = {
+                let state = lock_loomy_queue();
+                match state.queue.first() {
+                    Some(first) => (first.due_at_ms - now_ms()).max(0) as u64,
+                    None => 0,
+                }
+            };
+            if wait_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(wait_ms.min(5_000))).await;
+                continue;
+            }
+            let item = {
+                let mut state = lock_loomy_queue();
+                if state.queue.is_empty() {
+                    state.worker_running = false;
+                    None
+                } else {
+                    Some(state.queue.remove(0))
+                }
+            };
+            let Some(item) = item else { break };
+            let result = run_loomy_claim_direct(&item.account_id, &item.name, &item.source).await;
+            if let Ok(value) = &result {
+                if value.get("status").and_then(Value::as_str) == Some("queued") {
+                    // 极端情况下再次被判定需排队，重新放回队列。
+                    if let Some(due) = value.get("nextDueAtMs").and_then(Value::as_i64) {
+                        let mut st = lock_loomy_queue();
+                        st.queue.push(LoomyQueuedItem {
+                            account_id: item.account_id.clone(),
+                            name: item.name.clone(),
+                            source: item.source.clone(),
+                            due_at_ms: due,
+                        });
+                        st.queue.sort_by_key(|i| i.due_at_ms);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn format_hm_ms(ms: i64) -> String {
+    cst::cst_datetime(ms).format("%H:%M").to_string()
+}
+
 async fn http_checkin(provider: &str, account_id: &str, source: &str) -> Result<Value, String> {
     let label = provider_label(provider);
     let account = external_credits::gateway_accounts(provider)?
@@ -407,6 +552,12 @@ async fn http_checkin(provider: &str, account_id: &str, source: &str) -> Result<
     if !account.enabled {
         return Err("该账号已停用，启用后才能签到".into());
     }
+
+    // Loomy 走独立错峰与官方状态核验逻辑。
+    if provider == "loomy" {
+        return loomy_checkin_scheduled(&account, source).await;
+    }
+
     let today = cst::cst_date_str(now_ms());
     let existing = load_store(provider)?
         .attempts
@@ -422,7 +573,6 @@ async fn http_checkin(provider: &str, account_id: &str, source: &str) -> Result<
     let client = http_client()?;
     let outcome = match provider {
         "raccoon" => raccoon_checkin(&client, &account).await,
-        "loomy" => loomy_checkin(&client, &account).await,
         _ => ClaimOutcome::error("该平台暂不支持每日签到"),
     };
 
@@ -436,6 +586,11 @@ async fn http_checkin(provider: &str, account_id: &str, source: &str) -> Result<
         attempt.reward = outcome.reward;
         attempt.continuous_days = None;
     })?;
+    persist_loomy_like_attempt_status(provider, account_id, &attempt).await;
+    Ok(attempt_json(account_id, &account.name, &attempt))
+}
+
+async fn persist_loomy_like_attempt_status(provider: &str, account_id: &str, attempt: &Attempt) {
     if attempt.status == STATUS_AUTH {
         let _ = external_credits::mark_account_failure(
             provider,
@@ -447,8 +602,6 @@ async fn http_checkin(provider: &str, account_id: &str, source: &str) -> Result<
         );
     } else if attempt.checked_in() {
         let _ = external_credits::mark_account_success(provider, account_id);
-        // 签到成功后立即刷新该账号的余额写回账号库，避免卡片上的「剩余积分 / 每日剩余」
-        // 继续显示签到前的旧值（此前只写签到记录、不更新余额字段）。
         if let Err(error) = external_credits::refresh_account_balance(provider, account_id).await {
             super::runtime_log::warn(
                 "external-checkin",
@@ -456,7 +609,6 @@ async fn http_checkin(provider: &str, account_id: &str, source: &str) -> Result<
             );
         }
     }
-    Ok(attempt_json(account_id, &account.name, &attempt))
 }
 
 /// 一轮 HTTP 平台调度：到点的自动签到（每个账号每天只自动尝试一次）。
@@ -477,6 +629,9 @@ pub async fn tick(provider: &str) -> Result<(), String> {
     let now = now_ms();
     let today = cst::cst_date_str(now);
     let due = store.scheduler_enabled && scheduled_today_ms(&store.scheduler_time, now).is_some();
+    if provider == "loomy" {
+        reconcile_loomy_statuses(false).await;
+    }
     for account in accounts {
         if !account.enabled {
             continue;
@@ -485,7 +640,15 @@ pub async fn tick(provider: &str) -> Result<(), String> {
             .attempts
             .get(&account.id)
             .filter(|attempt| attempt.day == today);
-        if account.auto_checkin && due && attempt.is_none() {
+        let already_done = attempt.is_some_and(Attempt::checked_in);
+        let queued = attempt.is_some_and(|a| a.status == STATUS_QUEUED);
+        if provider == "loomy" {
+            // 定时签到：对尚未签到的可启用账号按 6 分钟错峰规则入队。
+            // 即使不在排程时间点后新加进来的账号，下一轮也会按 due 条件补齐。
+            if account.auto_checkin && due && !already_done && !queued {
+                let _ = loomy_checkin_scheduled(&account, "schedule").await;
+            }
+        } else if account.auto_checkin && due && attempt.is_none() {
             let _ = http_checkin(provider, &account.id, "schedule").await;
         }
     }
@@ -942,140 +1105,494 @@ fn format_points(value: f64) -> String {
     }
 }
 
-fn parse_loomy_outcome(body: &Value) -> ClaimOutcome {
-    let code = value_code(body);
-    if matches!(code.as_str(), "020002" | "100002") {
-        return ClaimOutcome::auth("Loomy 登录态已失效，请重新添加 session");
-    }
-    if !matches!(code.as_str(), "000000" | "0") {
-        let message = api_message(body);
-        return ClaimOutcome::failed(if message.is_empty() {
-            format!("Loomy 接口返回异常（code {code}）")
-        } else {
-            format!("Loomy 签到失败：{message}")
-        });
-    }
-    let data = body
-        .pointer("/data/data")
-        .filter(|value| value.is_object())
-        .or_else(|| body.get("data").filter(|value| value.is_object()))
-        .unwrap_or(body);
-    let already = data.get("alreadyProcessed").and_then(Value::as_bool);
-    let quota = data.get("dailyQuota").and_then(as_f64_value);
-    let consumed = data.get("dailyConsumed").and_then(as_f64_value);
-    let daily_balance = data.get("dailyBalance").and_then(as_f64_value);
-    // 剩余积分口径：优先取上游 total 字段 `currentBalance`（永久 + 每日），
-    // 兼容未返回该字段的旧响应回落 `balance` / `dailyBalance`。
-    // 之前只取 `dailyBalance`，有永久积分的账号签到后「剩余积分」会少算全部永久积分。
-    let balance = data
-        .get("currentBalance")
-        .and_then(as_f64_value)
-        .or_else(|| data.get("balance").and_then(as_f64_value))
-        .or(daily_balance);
-    if already.is_none() && quota.is_none() && consumed.is_none() && daily_balance.is_none() {
-        return ClaimOutcome::failed("Loomy 签到响应缺少每日额度字段");
-    }
-    // 明细后缀：明确区分「总可用剩余」与「每日免费额度剩余」，不再混为一谈。
-    let quota_detail = match (daily_balance, quota) {
-        (Some(daily), Some(quota)) => {
-            format!(
-                "，含每日额度剩余 {} / {} 积分",
-                format_points(daily),
-                format_points(quota)
-            )
-        }
-        (Some(daily), None) => format!("，含每日额度剩余 {} 积分", format_points(daily)),
-        _ => String::new(),
-    };
-    if already == Some(true) {
-        let message = match balance {
-            Some(balance) => {
-                format!(
-                    "今日已刷新，剩余 {} 积分{quota_detail}",
-                    format_points(balance)
-                )
-            }
-            None => format!("今日已刷新{quota_detail}"),
-        };
-        return ClaimOutcome {
-            status: STATUS_DONE,
-            message,
-            reward: None,
-        };
-    }
-    let gain = match (quota, consumed) {
-        (Some(quota), Some(consumed)) => Some((quota - consumed).max(0.0).round() as i64),
-        _ => None,
-    };
-    let reward = gain.filter(|points| *points > 0);
-    ClaimOutcome {
-        status: STATUS_CLAIMED,
-        message: match (reward, balance) {
-            (Some(points), Some(balance)) => format!(
-                "签到成功，获得 {points} 积分（剩余 {} 积分{quota_detail}）",
-                format_points(balance)
-            ),
-            (Some(points), None) => format!("签到成功，获得 {points} 积分"),
-            (None, Some(balance)) => {
-                format!(
-                    "签到成功（剩余 {} 积分{quota_detail}）",
-                    format_points(balance)
-                )
-            }
-            (None, None) => "签到成功".to_string(),
-        },
-        reward,
-    }
+/// 官方 `points-summary` 解析结果（Loomy 客户端左下角「永久 / 今日签到剩余」同源）。
+#[derive(Debug, Clone)]
+struct LoomySummary {
+    permanent: f64,
+    daily: f64,
+    checkin_status: String,
+    amount: i64,
+    business_date: String,
 }
 
-async fn loomy_checkin(
-    client: &Client,
-    account: &external_credits::GatewayAccount,
-) -> ClaimOutcome {
-    let credential = account.credential.trim();
-    if credential.is_empty() {
-        return ClaimOutcome::auth("Loomy 缺少登录凭据，请重新添加 session");
+fn parse_loomy_summary_body(
+    body: &Value,
+    http_status: StatusCode,
+) -> Result<LoomySummary, ClaimOutcome> {
+    if matches!(
+        http_status,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ) {
+        return Err(ClaimOutcome::auth("Loomy 登录态已失效，请重新添加 session"));
     }
-    let response = match client
-        .post(LOOMY_FIRST_LOGIN_URL)
-        .header(header::ACCEPT, "application/json")
-        .header("token", credential)
-        .header(header::AUTHORIZATION, format!("Bearer {credential}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body("{}")
+    if body.get("code").and_then(Value::as_str) == Some("020002")
+        || body.get("code").and_then(Value::as_str) == Some("100002")
+    {
+        return Err(ClaimOutcome::auth("Loomy 登录态已失效，请重新添加 session"));
+    }
+    if body.get("success").and_then(Value::as_bool) != Some(true) {
+        let msg = body
+            .get("error")
+            .or_else(|| body.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        return Err(ClaimOutcome::failed(if msg.is_empty() {
+            format!("查询 Loomy 签到状态失败（HTTP {}）", http_status.as_u16())
+        } else {
+            format!("查询 Loomy 签到状态失败：{msg}")
+        }));
+    }
+    let data = body.get("data").unwrap_or(&body);
+    let dc = data.get("dailyCheckIn").unwrap_or(&Value::Null);
+    let permanent = data.get("permanent").and_then(as_f64_value).unwrap_or(0.0);
+    let daily = data.get("daily").and_then(as_f64_value).unwrap_or(0.0);
+    let checkin_status = dc
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let amount = dc.get("amount").and_then(as_f64_value).unwrap_or(0.0) as i64;
+    let business_date = dc
+        .get("businessDate")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(LoomySummary {
+        permanent,
+        daily,
+        checkin_status,
+        amount,
+        business_date,
+    })
+}
+
+fn loomy_workspace_headers(token: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = HeaderValue::from_str(token) {
+        // 官方 GT 封装明确删除 Authorization，只保留 token 头。
+        headers.insert("token", value);
+    }
+    headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+    headers.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://loomy.xunfei.cn"),
+    );
+    headers
+}
+
+async fn fetch_loomy_summary(client: &Client, token: &str) -> Result<LoomySummary, ClaimOutcome> {
+    let response = client
+        .get(LOOMY_SUMMARY_URL)
+        .headers(loomy_workspace_headers(token))
         .send()
         .await
-    {
-        Ok(response) => response,
-        Err(error) => return ClaimOutcome::error(format!("Loomy 接口请求失败：{error}")),
+        .map_err(|error| ClaimOutcome::error(format!("Loomy 状态请求失败：{error}")))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|error| ClaimOutcome::error(format!("读取响应失败：{error}")))?;
+    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    parse_loomy_summary_body(&body, status)
+}
+
+/// 官方领取结果。
+enum LoomyClaimResult {
+    Claimed { amount: i64, business_date: String },
+    AlreadyClaimed { amount: i64 },
+    NeedVerification { message: String },
+    Auth(String),
+    Retryable(String),
+}
+
+async fn post_loomy_daily_checkin(
+    client: &Client,
+    token: &str,
+    business_date: &str,
+) -> LoomyClaimResult {
+    let mut headers = loomy_workspace_headers(token);
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let response = client
+        .post(LOOMY_DAILY_CHECKIN_URL)
+        .headers(headers)
+        .json(&json!({"businessDate": business_date}))
+        .send()
+        .await;
+    let response = match response {
+        Ok(r) => r,
+        Err(e) => return LoomyClaimResult::Retryable(format!("网络请求失败：{e}")),
     };
     let status = response.status();
-    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        return ClaimOutcome::auth("Loomy 登录态已失效，请重新添加 session");
-    }
     let text = match response.text().await {
-        Ok(text) => text,
-        Err(error) => return ClaimOutcome::error(format!("读取 Loomy 响应失败：{error}")),
+        Ok(t) => t,
+        Err(e) => return LoomyClaimResult::Retryable(format!("读取响应失败：{e}")),
     };
-    let body: Value = match serde_json::from_str(&text) {
-        Ok(body) => body,
-        Err(_) => {
-            return ClaimOutcome::failed(format!(
-                "Loomy 签到响应不是 JSON（HTTP {}）",
-                status.as_u16()
-            ))
+    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let code = body.get("code").and_then(Value::as_str).unwrap_or("");
+
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+        || matches!(code, "020002" | "100002")
+    {
+        return LoomyClaimResult::Auth("Loomy 登录态已失效，请重新添加 session".to_string());
+    }
+
+    // 409 安全验证（滑块验证码）或需要人机验证：如实标为需人工验证，绝不伪报成功。
+    if status == StatusCode::CONFLICT || code.contains("VERIFICATION") {
+        let msg = body
+            .get("error")
+            .or_else(|| body.get("message"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("请完成安全验证后领取奖励")
+            .to_string();
+        if code == "DAILY_CHECK_IN_DATE_CHANGED" {
+            return LoomyClaimResult::Retryable(msg);
+        }
+        return LoomyClaimResult::NeedVerification {
+            message: format!("{msg}（请到 Loomy 客户端点「立即领取」完成滑块验证）"),
+        };
+    }
+
+    if code == "DAILY_CHECK_IN_DATE_CHANGED" || code == "DAILY_CHECK_IN_INACTIVE" {
+        let msg = body
+            .get("error")
+            .or_else(|| body.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("签到日期已变更，请稍后重试")
+            .to_string();
+        return LoomyClaimResult::Retryable(msg);
+    }
+
+    if status.is_success() && body.get("success").and_then(Value::as_bool) == Some(true) {
+        let dc = body.pointer("/data/dailyCheckIn").unwrap_or(&Value::Null);
+        let dc_status = dc
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("claimed");
+        let amount = dc.get("amount").and_then(as_f64_value).unwrap_or(0.0) as i64;
+        let bd = dc
+            .get("businessDate")
+            .and_then(Value::as_str)
+            .unwrap_or(business_date)
+            .to_string();
+        if dc_status == "claimed" {
+            return LoomyClaimResult::Claimed {
+                amount,
+                business_date: bd,
+            };
+        }
+        return LoomyClaimResult::Retryable(format!("签到响应状态异常（{dc_status}）"));
+    }
+
+    let msg = body
+        .get("error")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("签到请求失败")
+        .to_string();
+    // 重复领取类冲突按幂等已领处理，再回查 summary 确认。
+    if status == StatusCode::CONFLICT && (code.contains("ALREADY") || msg.contains("已")) {
+        return LoomyClaimResult::AlreadyClaimed { amount: 0 };
+    }
+    LoomyClaimResult::Retryable(format!("{msg}（HTTP {}）", status.as_u16()))
+}
+
+/// Loomy 单账号签到入口（带 6 分钟错峰队列）。
+async fn loomy_checkin_scheduled(
+    account: &external_credits::GatewayAccount,
+    source: &str,
+) -> Result<Value, String> {
+    let now = now_ms();
+    let client = http_client()?;
+
+    // 先向官方核实真实签到状态（本地历史脏数据在此同步纠正）。
+    let summary = match fetch_loomy_summary(&client, &account.credential).await {
+        Ok(s) => s,
+        Err(outcome) => {
+            let attempt = update_attempt("loomy", &account.id, &account.name, |a| {
+                a.status = outcome.status.to_string();
+                a.at = now;
+                a.source = source.to_string();
+                a.claimed_today = false;
+                a.message = outcome.message.clone();
+                a.reward = None;
+            })?;
+            persist_loomy_like_attempt_status("loomy", &account.id, &attempt).await;
+            return Ok(attempt_json(&account.id, &account.name, &attempt));
         }
     };
-    if !status.is_success() {
-        let message = api_message(&body);
-        if !message.is_empty() {
-            return ClaimOutcome::failed(format!("Loomy 签到失败：{message}"));
+
+    if summary.checkin_status == "claimed" {
+        let amount = if summary.daily > 0.0 {
+            summary.daily as i64
+        } else {
+            summary.amount
+        };
+        let attempt = update_attempt("loomy", &account.id, &account.name, |a| {
+            a.status = STATUS_CLAIMED.to_string();
+            a.at = now;
+            a.source = source.to_string();
+            a.claimed_today = true;
+            a.rechecks = 0;
+            a.message = format!(
+                "今日已签到（官方已领 {} 积分；永久 {} 积分，今日签到剩余 {} 积分）",
+                format_points(amount as f64),
+                format_points(summary.permanent),
+                format_points(summary.daily)
+            );
+            a.reward = None;
+        })?;
+        persist_loomy_like_attempt_status("loomy", &account.id, &attempt).await;
+        return Ok(attempt_json(&account.id, &account.name, &attempt));
+    }
+
+    // 检查队列错峰：计算距离下一次可领取还需等待多久。
+    let wait_ms = {
+        let state = lock_loomy_queue();
+        if state.queue.iter().any(|item| item.account_id == account.id) {
+            // 已在队列中：保持原位，不重复入队
+            let due = state
+                .queue
+                .iter()
+                .find(|item| item.account_id == account.id)
+                .map(|i| i.due_at_ms)
+                .unwrap_or(now);
+            return Ok(attempt_json(
+                &account.id,
+                &account.name,
+                &update_attempt("loomy", &account.id, &account.name, |a| {
+                    a.status = STATUS_QUEUED.to_string();
+                    a.source = source.to_string();
+                    a.claimed_today = false;
+                    a.message = format!("已排队等待错峰领取（预计 {} 执行）", format_hm_ms(due));
+                })?,
+            ));
         }
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return ClaimOutcome::auth("Loomy 登录态已失效，请重新添加 session");
+        (state.last_claim_started_ms.saturating_add(loomy_gap_ms()) - now).max(0)
+    };
+
+    if wait_ms > 0 {
+        let due_at = enqueue_loomy_claim(&account.id, &account.name, source, now);
+        let attempt = update_attempt("loomy", &account.id, &account.name, |a| {
+            a.status = STATUS_QUEUED.to_string();
+            a.at = now;
+            a.source = source.to_string();
+            a.claimed_today = false;
+            a.message = format!(
+                "已加入错峰签到队列（间隔 6 分钟防风控），预计 {} 领取",
+                format_hm_ms(due_at)
+            );
+            a.reward = None;
+        })?;
+        return Ok(attempt_json(&account.id, &account.name, &attempt));
+    }
+
+    run_loomy_claim_direct(&account.id, &account.name, source).await
+}
+
+/// 立即向官方发起一次领取（内部调用前必须已完成错峰节流）。
+async fn run_loomy_claim_direct(
+    account_id: &str,
+    name: &str,
+    source: &str,
+) -> Result<Value, String> {
+    let account = external_credits::gateway_accounts("loomy")?
+        .into_iter()
+        .find(|a| a.id == account_id && a.enabled)
+        .ok_or_else(|| "Loomy 账号不存在或已停用".to_string())?;
+
+    let client = http_client()?;
+    let summary = match fetch_loomy_summary(&client, &account.credential).await {
+        Ok(s) => s,
+        Err(outcome) => {
+            let attempt = update_attempt("loomy", account_id, name, |a| {
+                a.status = outcome.status.to_string();
+                a.at = now_ms();
+                a.source = source.to_string();
+                a.claimed_today = false;
+                a.message = outcome.message.clone();
+                a.reward = None;
+            })?;
+            return Ok(attempt_json(account_id, name, &attempt));
+        }
+    };
+    if summary.checkin_status == "claimed" {
+        let attempt = update_attempt("loomy", account_id, name, |a| {
+            a.status = STATUS_CLAIMED.to_string();
+            a.at = now_ms();
+            a.source = source.to_string();
+            a.claimed_today = true;
+            a.message = format!(
+                "今日已签到（今日签到剩余 {} 积分）",
+                format_points(summary.daily)
+            );
+            a.reward = None;
+        })?;
+        persist_loomy_like_attempt_status("loomy", account_id, &attempt).await;
+        return Ok(attempt_json(account_id, name, &attempt));
+    }
+
+    let today = if summary.business_date.is_empty() {
+        cst::cst_date_str(now_ms())
+    } else {
+        summary.business_date.clone()
+    };
+    // 标记本次实际领取开始时间，作为后续 6 分钟间隔的起点。
+    {
+        let mut state = lock_loomy_queue();
+        state.last_claim_started_ms = now_ms();
+    }
+
+    let mut claim = post_loomy_daily_checkin(&client, &account.credential, &today).await;
+    if matches!(&claim, LoomyClaimResult::Retryable(msg) if msg.contains("DATE_CHANGED")) {
+        // 日期跨天变更：重查 summary 拿新业务日期再试一次。
+        if let Ok(s2) = fetch_loomy_summary(&client, &account.credential).await {
+            if s2.checkin_status != "claimed" && !s2.business_date.is_empty() {
+                claim =
+                    post_loomy_daily_checkin(&client, &account.credential, &s2.business_date).await;
+            }
         }
     }
-    parse_loomy_outcome(&body)
+
+    let now = now_ms();
+    let outcome = match claim {
+        LoomyClaimResult::Claimed {
+            amount,
+            business_date: _,
+        } => {
+            // 回查一次 summary 拿真实 daily，确保与客户端一致；失败也不把领取成功抹掉。
+            let after = fetch_loomy_summary(&client, &account.credential).await.ok();
+            let daily_now = after.as_ref().map(|s| s.daily).unwrap_or(amount as f64);
+            let perm_now = after
+                .as_ref()
+                .map(|s| s.permanent)
+                .unwrap_or(summary.permanent);
+            ClaimOutcome {
+                status: STATUS_CLAIMED,
+                message: format!(
+                    "签到成功，领取 {} 积分（永久 {} 积分，今日签到剩余 {} 积分）",
+                    amount,
+                    format_points(perm_now),
+                    format_points(daily_now)
+                ),
+                reward: Some(amount.max(0)),
+            }
+        }
+        LoomyClaimResult::AlreadyClaimed { .. } => {
+            if let Ok(s2) = fetch_loomy_summary(&client, &account.credential).await {
+                if s2.checkin_status == "claimed" {
+                    ClaimOutcome {
+                        status: STATUS_CLAIMED,
+                        message: format!(
+                            "今日已签到（今日签到剩余 {} 积分）",
+                            format_points(s2.daily)
+                        ),
+                        reward: None,
+                    }
+                } else {
+                    ClaimOutcome::failed("重复领取但官方状态仍未确认，请稍后重试".to_string())
+                }
+            } else {
+                ClaimOutcome::failed("重复领取状态核验失败".to_string())
+            }
+        }
+        LoomyClaimResult::NeedVerification { message } => ClaimOutcome {
+            // 用 failed 状态让前端明确显示未签到，并在账号库里写入 needs_verification 徽标提示人工处理。
+            status: STATUS_FAILED,
+            message,
+            reward: None,
+        },
+        LoomyClaimResult::Auth(msg) => ClaimOutcome::auth(msg),
+        LoomyClaimResult::Retryable(msg) => ClaimOutcome::failed(format!("签到未成功：{msg}")),
+    };
+
+    let attempt = update_attempt("loomy", account_id, name, |a| {
+        a.status = outcome.status.to_string();
+        a.at = now;
+        a.source = source.to_string();
+        a.claimed_today = outcome.checked_in();
+        a.rechecks = 0;
+        a.message = outcome.message.clone();
+        a.reward = outcome.reward;
+        a.continuous_days = None;
+    })?;
+    if outcome.status == STATUS_FAILED && outcome.message.contains("安全验证") {
+        let _ = external_credits::mark_account_failure(
+            "loomy",
+            account_id,
+            "needs_verification",
+            Some(409),
+            None,
+            &outcome.message,
+        );
+    }
+    persist_loomy_like_attempt_status("loomy", account_id, &attempt).await;
+    Ok(attempt_json(account_id, name, &attempt))
+}
+
+/// 定时对账：以官方 `points-summary` 的 `dailyCheckIn.status` 为准纠正本地签到标记。
+/// 本地标已签但官方未签 → 改为 `available`（未签到）；官方已签但本地未标 → 同步为已签。
+async fn reconcile_loomy_statuses(force: bool) {
+    {
+        let mut st = lock_loomy_queue();
+        if !force && now_ms() - st.last_reconcile_ms < LOOMY_RECONCILE_INTERVAL_MS {
+            return;
+        }
+        st.last_reconcile_ms = now_ms();
+    }
+    let accounts = match external_credits::gateway_accounts("loomy") {
+        Ok(list) => list,
+        Err(_) => return,
+    };
+    let today = cst::cst_date_str(now_ms());
+    let client = match http_client() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    for account in accounts.into_iter().filter(|a| a.enabled) {
+        // 已在排队中的账号，保持排队状态不被未签覆盖文案（除非官方已签）。
+        let local_attempt = load_store("loomy")
+            .ok()
+            .and_then(|st| st.attempts.get(&account.id).cloned())
+            .filter(|a| a.day == today);
+        let local_says_done = local_attempt.as_ref().is_some_and(Attempt::checked_in);
+
+        let Ok(summary) = fetch_loomy_summary(&client, &account.credential).await else {
+            continue;
+        };
+        if summary.checkin_status == "claimed" && !local_says_done {
+            let _ = update_attempt("loomy", &account.id, &account.name, |a| {
+                a.status = STATUS_CLAIMED.to_string();
+                a.at = now_ms();
+                a.claimed_today = true;
+                a.message = format!(
+                    "今日已签到（官方核对已领；今日签到剩余 {} 积分）",
+                    format_points(summary.daily)
+                );
+            });
+        } else if summary.checkin_status == "available" {
+            // 官方明确未签：清除本地误标「已签到」状态，避免假绿。
+            if local_says_done
+                || local_attempt
+                    .as_ref()
+                    .is_some_and(|a| a.status == STATUS_CLAIMED || a.status == STATUS_DONE)
+            {
+                let _ = update_attempt("loomy", &account.id, &account.name, |a| {
+                    a.status = STATUS_QUEUED.to_string();
+                    a.claimed_today = false;
+                    a.message = "官方核验今日尚未签到（已纠正本地误标状态），按错峰队列等待领取"
+                        .to_string();
+                    a.reward = None;
+                });
+            }
+        }
+    }
+    let _ = force;
 }
 
 #[cfg(test)]
@@ -1136,84 +1653,84 @@ mod tests {
         assert_ne!(first, raccoon_device_id("acc-2"));
     }
 
+    /// 官方 `points-summary` 真实返回结构（2026-12-29 实测）：未签到 daily=0、claimed daily=2000。
     #[test]
-    fn loomy_outcome_distinguishes_first_and_repeat_refresh() {
-        let claimed = parse_loomy_outcome(&json!({
-            "code": "000000",
-            "data": { "data": { "alreadyProcessed": false, "dailyQuota": 100, "dailyConsumed": 0, "dailyBalance": 100, "currentBalance": 100 } }
-        }));
-        assert_eq!(claimed.status, STATUS_CLAIMED);
-        assert_eq!(claimed.reward, Some(100));
-        assert!(claimed.message.contains("100"));
+    fn loomy_summary_parses_official_claim_status() {
+        let available = parse_loomy_summary_body(
+            &json!({
+                "success": true,
+                "data": {
+                    "permanent": 4598,
+                    "daily": 0,
+                    "dailyCheckIn": {
+                        "status": "available",
+                        "amount": 2000,
+                        "businessDate": "2026-12-29",
+                        "resetsAt": "2026-12-29T16:00:00.000Z"
+                    }
+                }
+            }),
+            StatusCode::OK,
+        )
+        .unwrap_or_else(|e| panic!("解析失败: {}", e.message));
+        assert_eq!(available.permanent, 4598.0);
+        assert_eq!(available.daily, 0.0);
+        assert_eq!(available.checkin_status, "available");
+        assert_eq!(available.amount, 2000);
+        assert_eq!(available.business_date, "2026-12-29");
 
-        let repeated = parse_loomy_outcome(&json!({
-            "code": "000000",
-            "data": { "alreadyProcessed": true, "dailyQuota": 100, "dailyConsumed": 40, "dailyBalance": 60, "currentBalance": 60 }
-        }));
-        assert_eq!(repeated.status, STATUS_DONE);
-        assert_eq!(repeated.reward, None);
-        assert!(repeated.message.contains("60"));
-    }
-
-    /// 回归：账号有永久积分时，「剩余积分」必须显示总余额 currentBalance（永久+每日），
-    /// 而不是只显示每日免费额度 dailyBalance，并单独标注每日额度明细。
-    #[test]
-    fn loomy_outcome_prefers_current_balance_over_daily_quota() {
-        // 取自 2026-12-28 实测上游真实返回结构
-        let body = json!({
-            "code": "000000",
-            "data": {
-                "alreadyProcessed": true,
-                "currentBalance": 10542,
-                "permanentBalance": 5542,
-                "dailyBalance": 5000,
-                "dailyQuota": 5000,
-                "dailyConsumed": 0
-            }
-        });
-        let outcome = parse_loomy_outcome(&body);
-        assert_eq!(outcome.status, STATUS_DONE);
-        assert!(
-            outcome.message.contains("剩余 10542 积分"),
-            "应显示总可用余额: {}",
-            outcome.message
-        );
-        assert!(
-            outcome.message.contains("每日额度剩余 5000 / 5000 积分"),
-            "应单独标注每日额度: {}",
-            outcome.message
-        );
-
-        // 首次领取：奖励仍是每日额度增量，但剩余显示总余额
-        let mut first_body = body.clone();
-        first_body["data"]["alreadyProcessed"] = json!(false);
-        first_body["data"]["dailyQuota"] = json!(2000);
-        first_body["data"]["dailyBalance"] = json!(2000);
-        first_body["data"]["currentBalance"] = json!(6621);
-        let first = parse_loomy_outcome(&first_body);
-        assert_eq!(first.reward, Some(2000));
-        assert!(
-            first.message.contains("剩余 6621 积分"),
-            "首次领取也要显示总余额: {}",
-            first.message
-        );
-
-        // 兼容旧响应（无 currentBalance）：回落 dailyBalance，不报错
-        let legacy = parse_loomy_outcome(&json!({
-            "code": "000000",
-            "data": { "alreadyProcessed": true, "dailyQuota": 5000, "dailyConsumed": 0, "dailyBalance": 5000 }
-        }));
-        assert!(legacy.message.contains("剩余 5000 积分"));
+        let claimed = parse_loomy_summary_body(
+            &json!({
+                "success": true,
+                "data": {
+                    "permanent": 4598,
+                    "daily": 2000,
+                    "dailyCheckIn": {
+                        "status": "claimed",
+                        "amount": 2000,
+                        "businessDate": "2026-12-29"
+                    }
+                }
+            }),
+            StatusCode::OK,
+        )
+        .unwrap_or_else(|e| panic!("解析失败: {}", e.message));
+        assert_eq!(claimed.checkin_status, "claimed");
+        assert_eq!(claimed.daily, 2000.0);
     }
 
     #[test]
-    fn loomy_outcome_marks_auth_codes() {
-        let auth = parse_loomy_outcome(&json!({ "code": "020002", "message": "token expired" }));
-        assert_eq!(auth.status, STATUS_AUTH);
+    fn loomy_summary_marks_auth_codes_and_http_401() {
+        let auth_code = parse_loomy_summary_body(&json!({"code": "020002"}), StatusCode::OK);
+        assert!(matches!(auth_code, Err(ClaimOutcome { status, .. }) if status == STATUS_AUTH));
+        let http_401 = parse_loomy_summary_body(&json!({}), StatusCode::UNAUTHORIZED);
+        assert!(matches!(http_401, Err(ClaimOutcome { status, .. }) if status == STATUS_AUTH));
+    }
 
-        let failed = parse_loomy_outcome(&json!({ "code": "999999", "message": "busy" }));
-        assert_eq!(failed.status, STATUS_FAILED);
-        assert!(failed.message.contains("busy"));
+    #[test]
+    fn loomy_next_due_enforces_six_minute_stagger() {
+        let gap = 6 * 60 * 1000;
+        let now = 10_000_000i64;
+        // 上次 0 点刚领过：下一次不能早于 00:06
+        let d1 = next_loomy_due_ms(now - gap, 0, now, gap);
+        assert_eq!(d1, now, "正好间隔满 6 分钟时可立即领取");
+        let d1_soon = next_loomy_due_ms(now - 1000, 0, now, gap);
+        assert_eq!(
+            d1_soon,
+            now + gap - 1000,
+            "距离上次不足 6 分钟须顺延剩余时间"
+        );
+
+        // 队列已排到 00:06，00:12，第三个账号须排在最晚时刻之后再隔 6 分钟
+        // 队尾已有排到 now + gap 的号 ⇒ 下一个排在 now + 2*gap
+        let d2 = next_loomy_due_ms(now - gap, now + gap, now, gap);
+        assert_eq!(d2, now + 2 * gap);
+        // 依次入队排成 [now+gap, now+2gap, now+3gap]，相邻间隔恰好为 gap
+        let q0 = now + gap;
+        let q1 = next_loomy_due_ms(0, q0, now, gap);
+        let q2 = next_loomy_due_ms(0, q1, now, gap);
+        assert_eq!(q1 - q0, gap);
+        assert_eq!(q2 - q1, gap);
     }
 
     #[test]
