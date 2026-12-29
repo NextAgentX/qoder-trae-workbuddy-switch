@@ -173,3 +173,7 @@ Responses 的 `input` / `instructions` 先转换为 chat `messages`，只规范�
   精度（同毫秒同长度写回不能漏检），见 `trae/mod.rs::config_content_hash`。
 - **v3 出站版本动态解析**：agent v3 通道的 `ide_version` / `ide_version_code` 口径为
   环境变量 > 本机客户端探测（≥ 默认值，防降级）> 回落常量，不再写死旧版本号。
+- **v3 `available_tool_list` 固定 16 项（#367 / #378）**：Trae CN 2026-12-26 起对该字段做数量
+  校验（0–9 项 → 403 `access_rejected [U002]`，10+ 项 → 200）。请求体发字符串列表：真实工具
+  写 `client_<name>`（与 `mcp_tool_list` 的 `full_label` 对应），不足 16 项用
+  `__trae_client_tool_slot_<index>` 占位补齐；响应侧过滤以该占位前缀命名的工具调用。
