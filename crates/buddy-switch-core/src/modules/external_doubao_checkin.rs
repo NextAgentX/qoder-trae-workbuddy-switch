@@ -483,10 +483,12 @@ pub async fn checkin(account_id: &str, source: &str) -> Result<Value, String> {
         return recheck(account_id, &account.name, existing).await;
     }
 
-    // 已 reserve 但还没确认（pending）时，用户再点「签到」按复查处理，不重复点击。
-    // 只有显式 `manualRetry` 才允许重新点一次（对应「点了没反应」的兜底）。
+    // 已 reserve 但还没确认（pending / submitting）时，用户再点「签到」按复查处理，不重复点击。
+    // 明确失败/无活动（inactive / failed / ineligible / unavailable）不应继续卡在复查：
+    // 保留 claimed_today=true 会让同一天的后续手动签到永远走只读 recheck，无法重新打开活动页。
     if let Some(attempt) = &existing {
-        if attempt.claimed_today && attempt.status != STATUS_FAILED && source != "manualRetry" {
+        let still_pending = matches!(attempt.status.as_str(), STATUS_SUBMITTING | STATUS_PENDING);
+        if attempt.claimed_today && still_pending && source != "manualRetry" {
             return recheck(account_id, &account.name, existing).await;
         }
     }
@@ -547,11 +549,10 @@ fn apply_outcome(
         attempt.status = outcome.status.clone();
         attempt.at = now_ms();
         attempt.source = source.into();
-        attempt.claimed_today = attempt.claimed_today
-            || matches!(
-                outcome.status.as_str(),
-                STATUS_CLAIMED | STATUS_DONE | STATUS_PENDING
-            );
+        attempt.claimed_today = matches!(
+            outcome.status.as_str(),
+            STATUS_CLAIMED | STATUS_DONE | STATUS_PENDING
+        );
         attempt.message = outcome.message.clone();
         if outcome.reward.is_some() {
             attempt.reward = outcome.reward;
