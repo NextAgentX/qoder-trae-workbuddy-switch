@@ -30,7 +30,12 @@ function statusTone(status: string | undefined): string {
 }
 
 function canRetry(attempt: api.ExternalCheckinAttempt | null): boolean {
-  return !!attempt && ["pending", "abnormal", "failed", "error"].includes(attempt.status);
+  return (
+    !!attempt &&
+    ["pending", "abnormal", "failed", "error", "inactive", "ineligible", "unavailable"].includes(
+      attempt.status,
+    )
+  );
 }
 
 function useExternalCheckin(provider: api.ExternalCreditProvider, enabled: boolean) {
