@@ -779,6 +779,33 @@ pub(crate) fn ps_output(script: &str, timeout_secs: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// Windows：命令行包含指定标记（大小写不敏感）的 `node.exe` 进程是否在运行。
+///
+/// 某些客户端（如 CodeBuddy CLI）在 Windows 上只是 `.cmd` 垫片，真实进程是
+/// `node.exe <包路径>`；仅按映像名查 `codebuddy.exe` 永远查不到。
+///
+/// 返回 `None` 表示查询失败；调用方必须按 fail-closed 视作「在运行」处理。
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_node_command_line_contains(
+    marker: &str,
+    timeout_secs: u64,
+) -> Option<bool> {
+    let marker = marker.trim();
+    if marker.is_empty() {
+        return None;
+    }
+    let escaped = marker.replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $hit = Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object {{ $_.CommandLine -and $_.CommandLine.IndexOf('{escaped}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }} | Select-Object -First 1; if ($hit) {{ '1' }} else {{ '0' }}"
+    );
+    let out = ps_output(&script, timeout_secs)?;
+    match out.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn windows_tasklist_image_rows(image: &str) -> Vec<WindowsProcessRow> {
     windows_image_live_rows(image).unwrap_or_default()

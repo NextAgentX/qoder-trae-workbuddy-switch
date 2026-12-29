@@ -950,6 +950,22 @@ fn switch_after_close_inner(
     config_dirs: Option<&[String]>,
 ) -> Result<Value, String> {
     let (acc, targets) = validate_switch_target(account_id, config_dirs)?;
+    // 方案 A：覆盖前回捕各目标当前登录态，并校准目标账号最新代次。
+    for target in &targets {
+        if let Some(existing) =
+            read_secret_for(&target.config_dir).map_err(describe_secret_error)?
+        {
+            let _ = crate::modules::credential_holders::capture_secret_into_store(
+                crate::modules::region::Region::Cn,
+                crate::modules::credential_holders::HolderKind::JetBrains,
+                &existing,
+            );
+        }
+    }
+    let acc = crate::modules::credential_holders::reconcile_and_persist_if_needed(
+        crate::modules::region::Region::Cn,
+        &acc,
+    )?;
 
     let mut written: Vec<String> = Vec::new();
     for target in &targets {
@@ -959,6 +975,10 @@ fn switch_after_close_inner(
         written.push(target.name.clone());
     }
 
+    let _ = crate::modules::credential_holders::broadcast_generation(
+        crate::modules::region::Region::Cn,
+        &acc,
+    );
     set_active_account_id(account_id)?;
 
     let mut restarted = false;
@@ -1108,6 +1128,82 @@ pub fn detect_current_account() -> Result<Value, String> {
         "found": false,
         "message": "本机 JetBrains IDE 未找到 CodeBuddy 插件登录 secret",
     }))
+}
+
+/// 从扩展 secret JSON 中解析当前登录 uid（只读）。
+fn session_uid_from_secret_for_holders(secret: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(secret).ok()?;
+    for pointer in ["/account/uid", "/account/id", "/uid"] {
+        if let Some(uid) = value
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|uid| !uid.is_empty())
+        {
+            return Some(uid.to_string());
+        }
+    }
+    let access = value
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)?;
+    let (prefix, suffix) = access.split_once('+')?;
+    let prefix = prefix.trim();
+    let suffix = suffix.trim();
+    (!prefix.is_empty() && !suffix.is_empty()).then(|| prefix.to_string())
+}
+
+/// 持有者层：读取所有已装插件目标里的当前会话 secret 原文。
+pub(crate) fn observe_session_secrets_for_holders() -> Vec<String> {
+    list_targets()
+        .into_iter()
+        .filter(|target| target.plugin_installed || target.secret_path().exists())
+        .filter_map(|target| read_secret_for(&target.config_dir).ok().flatten())
+        .collect()
+}
+
+/// 持有者层：是否有受支持 JetBrains IDE 在运行。
+pub(crate) fn any_running_for_holders() -> bool {
+    !running_ides().is_empty()
+}
+
+/// 持有者层：把账号最新一代写回所有当前登录同一 uid 的 JetBrains 目标。
+pub(crate) fn write_generation_for_holders(uid: &str, acc: &Value) -> Result<usize, String> {
+    let mut written = 0usize;
+    for target in list_targets()
+        .into_iter()
+        .filter(|target| target.plugin_installed)
+    {
+        let Some(existing) = read_secret_for(&target.config_dir)? else {
+            continue;
+        };
+        if session_uid_from_secret_for_holders(&existing).as_deref() != Some(uid) {
+            continue;
+        }
+        let payload = build_ext_session_json(acc, Some(&existing));
+        write_secret_for(&target.config_dir, &payload)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// 持有者层：写回失败时清掉所有当前登录同一 uid 的 JetBrains 会话。
+pub(crate) fn clear_session_for_holders(uid: &str) -> Result<usize, String> {
+    let mut cleared = 0usize;
+    for target in list_targets()
+        .into_iter()
+        .filter(|target| target.plugin_installed)
+    {
+        let Some(existing) = read_secret_for(&target.config_dir)? else {
+            continue;
+        };
+        if session_uid_from_secret_for_holders(&existing).as_deref() != Some(uid) {
+            continue;
+        }
+        write_secret_for(&target.config_dir, "{}")?;
+        cleared += 1;
+    }
+    Ok(cleared)
 }
 
 #[cfg(test)]

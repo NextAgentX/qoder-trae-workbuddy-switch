@@ -822,7 +822,7 @@ pub fn upsert_collected_account_for(
     accounts: &mut Vec<Value>,
     collected: Value,
 ) -> Result<Value, String> {
-    upsert_collected_account_inner(region, accounts, collected).map(|(saved, _)| saved)
+    upsert_collected_account_inner(region, accounts, collected, false).map(|(saved, _)| saved)
 }
 
 /// [`upsert_collected_account_for`] 的内部形态：除最终账号外，还带回
@@ -834,6 +834,7 @@ fn upsert_collected_account_inner(
     region: Region,
     accounts: &mut Vec<Value>,
     mut collected: Value,
+    client_capture: bool,
 ) -> Result<(Value, Option<String>), String> {
     let collected_uid = get_str(&collected, "uid");
     let collected_email = identity_email(&collected);
@@ -911,7 +912,11 @@ fn upsert_collected_account_inner(
         // 命中时**整体保留**已有记录、本次采集全部丢弃：本次采集只比它多了信封，
         // 而 id / createdAt / remark / 明文凭据都只在已有记录里。
         if is_envelope(&collected, "access_token") && has_unexpired_plain_token(existing) {
-            return Ok((existing.clone(), None));
+            let allow_client_upgrade =
+                client_capture && captured_client_generation_is_newer(existing, &collected);
+            if !allow_client_upgrade {
+                return Ok((existing.clone(), None));
+            }
         }
         // 展示字段兜底：新采集是信封时保留已有记录的明文展示值 ——
         // 昵称信封我方解不开，用信封覆盖明文等于把名字丢掉。
@@ -957,7 +962,24 @@ fn upsert_collected_account_inner(
 
         // ★ issue #336：凭据**换代**（不是同一枚被拒凭据的重复导入）才带回 uid，
         // 由落库路径清除请求风控留下的持久化暂停（见 `clear_risk_pause_after_fresh_credentials`）。
-        let fresh_uid = if credential_generation_changed(existing, &collected) {
+        let generation_changed = credential_generation_changed(existing, &collected);
+        if generation_changed {
+            if let Some(map) = collected.as_object_mut() {
+                map.insert(
+                    "credentialUpdatedAt".to_string(),
+                    json!(crate::modules::config::now_ms()),
+                );
+                map.entry("credentialSource".to_string())
+                    .or_insert_with(|| {
+                        json!(if client_capture {
+                            "client-capture"
+                        } else {
+                            "import"
+                        })
+                    });
+            }
+        }
+        let fresh_uid = if generation_changed {
             get_str(&collected, "uid")
         } else {
             None
@@ -969,6 +991,32 @@ fn upsert_collected_account_inner(
     } else {
         accounts.push(collected.clone());
         Ok((collected, None))
+    }
+}
+
+/// 同 uid 客户端回捕到加密信封时，判断它是否代表比库内明文更新的一代。
+///
+/// 回复信封无法直接比较 refresh_token 原文，只能比较客户端暴露的时间/到期字段；
+/// 判不出来时返回 false，保持旧的「信封不覆盖未过期明文」保护。
+fn captured_client_generation_is_newer(existing: &Value, collected: &Value) -> bool {
+    use crate::modules::credential_holders::epoch_ms;
+    let existing_exp = epoch_ms(existing.get("expiresAt"));
+    let collected_exp = epoch_ms(collected.get("expiresAt")).or_else(|| {
+        epoch_ms(collected.pointer("/auth_raw/auth/expiresAt"))
+            .or_else(|| epoch_ms(collected.pointer("/auth_raw/expiresAt")))
+    });
+    if let (Some(new_exp), Some(old_exp)) = (collected_exp, existing_exp) {
+        if new_exp > old_exp.saturating_add(1000) {
+            return true;
+        }
+    }
+    let existing_at = epoch_ms(existing.get("credentialUpdatedAt"))
+        .or_else(|| epoch_ms(existing.get("refreshedAt")));
+    let collected_at = epoch_ms(collected.pointer("/auth_raw/auth/lastRefreshTime"))
+        .or_else(|| epoch_ms(collected.pointer("/auth_raw/lastRefreshTime")));
+    match (collected_at, existing_at) {
+        (Some(new_at), Some(old_at)) => new_at > old_at.saturating_add(1000),
+        _ => false,
     }
 }
 
@@ -1025,13 +1073,31 @@ pub fn save_collected_account(collected: Value) -> std::io::Result<Value> {
 /// 「从客户端导入」/ 粘贴新凭据 / 回捕客户端新代），成功落库后自动清除该 uid 的
 /// 持久化请求风控暂停。
 pub fn save_collected_account_for(region: Region, collected: Value) -> std::io::Result<Value> {
+    save_collected_account_for_inner(region, collected, false)
+}
+
+/// 同 uid 客户端回捕专用入库：允许更新代加密信封替换旧的未过期明文记录。
+pub(crate) fn save_client_captured_account_for(
+    region: Region,
+    collected: Value,
+) -> std::io::Result<Value> {
+    save_collected_account_for_inner(region, collected, true)
+}
+
+fn save_collected_account_for_inner(
+    region: Region,
+    collected: Value,
+    client_capture: bool,
+) -> std::io::Result<Value> {
     let (saved, fresh_uid) =
         mutate_accounts_locked(region, &accounts_file_for(region), |accounts| {
-            upsert_collected_account_inner(region, accounts, collected)
+            upsert_collected_account_inner(region, accounts, collected, client_capture)
                 .map_err(|error| Error::new(ErrorKind::InvalidData, error))
         })?;
     if let Some(uid) = fresh_uid {
         clear_risk_pause_after_fresh_credentials(region, &uid);
+        // 换代后把新代广播给所有同 uid 持有者；写失败的旧会话由广播层清理。
+        let _ = crate::modules::credential_holders::broadcast_generation(region, &saved);
     }
     Ok(saved)
 }
@@ -3593,7 +3659,7 @@ pub fn restore_account_for(region: Region, key: &str) -> Result<(), String> {
 pub fn restore_and_overwrite_account_for(region: Region, staged: Value) -> Result<Value, String> {
     let live_path = accounts_file_for(region);
     let trash_path = accounts_trash_file_for(region);
-    let restored = with_account_file_locks(&[&live_path, &trash_path], || {
+    let mut restored = with_account_file_locks(&[&live_path, &trash_path], || {
         let mut accounts = load_accounts_checked_locked(region, &live_path)?;
         let mut trash = load_trash_for_mutation(&trash_path)?;
 
@@ -3681,6 +3747,14 @@ pub fn restore_and_overwrite_account_for(region: Region, staged: Value) -> Resul
     if let Some(uid) = get_str(&restored, "uid") {
         clear_risk_pause_after_fresh_credentials(region, &uid);
     }
+    if let Some(map) = restored.as_object_mut() {
+        map.insert(
+            "credentialUpdatedAt".to_string(),
+            json!(crate::modules::config::now_ms()),
+        );
+        map.insert("credentialSource".to_string(), json!("restore-overwrite"));
+    }
+    let _ = crate::modules::credential_holders::broadcast_generation(region, &restored);
     Ok(restored)
 }
 

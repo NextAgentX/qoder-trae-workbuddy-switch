@@ -121,6 +121,19 @@ impl IdeFlavor {
             return codebuddy_cn_ide::switch_account(account_id, restart);
         }
         let (acc, data_dir) = self.validate_switch_target(account_id)?;
+        if let Ok(Some(secret)) =
+            vscode_cn_inject::read_codebuddy_ide_secret(self.storage_flavor(), None)
+        {
+            let _ = crate::modules::credential_holders::capture_secret_into_store(
+                self.region(),
+                crate::modules::credential_holders::HolderKind::CodeBuddyIdeIntl,
+                &secret,
+            );
+        }
+        let acc = crate::modules::credential_holders::reconcile_and_persist_if_needed(
+            self.region(),
+            &acc,
+        )?;
         let launch_path = if restart {
             Some(intl_launch_path()?)
         } else {
@@ -181,6 +194,7 @@ impl IdeFlavor {
                 &session,
                 Some(data_dir),
             )?;
+            let _ = crate::modules::credential_holders::broadcast_generation(self.region(), acc);
             let path = self.state_path();
             let mut state = vscode_session::read_json(&path)
                 .filter(Value::is_object)
@@ -711,6 +725,32 @@ fn relaunch_if_closed(flavor: IdeFlavor, closed: bool, launch_path: Option<&Path
     if closed {
         let _ = flavor.launch(launch_path);
     }
+}
+
+/// 持有者层：CodeBuddy 国际版 IDE 是否在运行。
+pub(crate) fn intl_ide_running_for_holders() -> bool {
+    IdeFlavor::Intl.is_running()
+}
+
+/// 持有者层：把账号最新一代写回 CodeBuddy 国际版 IDE secret。
+/// 调用方必须先确认 IDE 进程已退出。
+pub(crate) fn write_intl_generation_for_holders(acc: &Value) -> Result<(), String> {
+    let data_dir = vscode_cn_inject::codebuddy_ide_data_dir(CodeBuddyIdeFlavor::Intl)
+        .ok_or_else(|| "无法定位 CodeBuddy 数据目录".to_string())?;
+    vscode_cn_inject::inject_codebuddy_ide_secret(
+        CodeBuddyIdeFlavor::Intl,
+        &intl_session_json(acc),
+        Some(&data_dir),
+    )
+    .map(|_| ())
+}
+
+/// 持有者层：写回失败时清掉国际版 IDE 的旧登录态。
+pub(crate) fn clear_intl_session_for_holders() -> Result<(), String> {
+    let data_dir = vscode_cn_inject::codebuddy_ide_data_dir(CodeBuddyIdeFlavor::Intl)
+        .ok_or_else(|| "无法定位 CodeBuddy 数据目录".to_string())?;
+    vscode_cn_inject::inject_codebuddy_ide_secret(CodeBuddyIdeFlavor::Intl, "{}", Some(&data_dir))
+        .map(|_| ())
 }
 
 #[cfg(test)]

@@ -744,6 +744,8 @@ fn imported_account_from_root(root: Value) -> Option<Value> {
         //   （keepalive_days 默认 0 = 无条件刷新）立刻把它再轮换一次、把同族客户端
         //   手里的旧代顶成「已作废」而触发整族吊销。
         "refreshedAt": now_ms(),
+        "credentialUpdatedAt": now_ms(),
+        "credentialSource": "client-import",
     }))
 }
 
@@ -755,6 +757,34 @@ fn parse_ts(v: Option<&Value>) -> Option<i64> {
         Some(Value::String(s)) => s.trim().parse::<f64>().ok().map(|f| f as i64),
         _ => None,
     }
+}
+
+/// 持有者层：写回失败时清掉当前认证文件并留下客户端登出标记。
+///
+/// 认证文件不存在时只补登出标记，保证客户端不会回退读取旧目录里的残留凭据。
+pub(crate) fn mark_logged_out_for_holders(region: Region) -> Result<(), String> {
+    let path = resolve_auth_file_path_for(region);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!("清理认证文件失败 {}: {error}", path.display()));
+        }
+    }
+    let marker = logout_marker_path(&path);
+    if let Some(parent) = marker.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    crate::modules::config::atomic_write(
+        &marker,
+        &format!(
+            "{}
+",
+            now_ms()
+        ),
+    )
+    .map(|_| ())
+    .map_err(|error| format!("写入登出标记失败 {}: {error}", marker.display()))
 }
 
 #[cfg(test)]

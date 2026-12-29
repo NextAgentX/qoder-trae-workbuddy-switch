@@ -19,6 +19,12 @@ use crate::modules::config::{
     store_dir, RunFlagGuard, WORKBUDDY_API_PREFIX,
 };
 use crate::modules::credential_health;
+use crate::modules::credential_holders::{self, CaptureOutcome};
+#[cfg(test)]
+use crate::modules::credential_holders::{
+    adopt_newer_client_credential, client_auth_needs_writeback, client_credential_from_secret,
+    shares_client_account, ClientCredential,
+};
 use crate::modules::region::{region_spec, Region};
 
 // 保活运行标志按 region 独立：CN / Global 都会真正执行保活，若共用一个全局标志，
@@ -33,9 +39,6 @@ static KEEPALIVE_RUNNING_GLOBAL: AtomicBool = AtomicBool::new(false);
 /// 扩展 / WorkBuddy 客户端里被独立轮换 ⇒ 服务端 reuse detection ⇒ `12153` 整会话吊销。
 /// 20h 间隔让「1 小时内连续重启 3 次」最多只刷新 1 次，同时仍能保证每天至少一次保活。
 const MIN_AUTO_REFRESH_INTERVAL_MS: i64 = 20 * 3600 * 1000;
-
-/// 毫秒级时间戳阈值：小于该值视为秒级，统一换算成毫秒。
-const EPOCH_MS_THRESHOLD: i64 = 10_000_000_000;
 
 /// 该账号是否在最小自动刷新间隔内刚刷新过（`refreshedAt` 由刷新成功/回捕客户端代次写入）。
 fn recently_refreshed(account: &Value, now: i64) -> bool {
@@ -56,261 +59,6 @@ fn recently_refreshed(account: &Value, now: i64) -> bool {
         .and_then(Value::as_i64)
         .map(|expires| expires > now + 60_000)
         .unwrap_or(true)
-}
-
-/// 把客户端 / 账号库里的时间字段归一成毫秒 epoch；缺失与脏值返回 `None`。
-fn epoch_ms(value: Option<&Value>) -> Option<i64> {
-    let value = value?;
-    let raw = value
-        .as_i64()
-        .or_else(|| value.as_f64().map(|number| number as i64))
-        .or_else(|| {
-            value
-                .as_str()
-                .and_then(|text| text.trim().parse::<i64>().ok())
-        })?;
-    if raw <= 0 {
-        return None;
-    }
-    Some(if raw < EPOCH_MS_THRESHOLD {
-        raw.saturating_mul(1000)
-    } else {
-        raw
-    })
-}
-
-/// 从 JWT 的 `exp`（秒）推一个毫秒级到期时间；不是 JWT / 解析失败返回 `None`。
-fn jwt_exp_ms(token: &str) -> Option<i64> {
-    let token = token.trim();
-    let token = token.strip_prefix("Cloud-IDE-JWT ").unwrap_or(token).trim();
-    let payload = token.split('.').nth(1)?;
-    let decoded = base64::Engine::decode(
-        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-        payload.trim_end_matches('='),
-    )
-    .ok()?;
-    let value: Value = serde_json::from_slice(&decoded).ok()?;
-    epoch_ms(value.get("exp"))
-}
-
-/// 本地客户端（WorkBuddy 客户端 / CodeBuddy IDE / VS Code 扩展）里观察到的一代凭据。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ClientCredential {
-    /// 来源标签（只用于日志 / 诊断）。
-    source: &'static str,
-    access_token: String,
-    refresh_token: String,
-    /// 该代 access_token 的到期时间（毫秒 epoch）。
-    expires_at: i64,
-}
-
-/// 从 WorkBuddy 客户端认证文件导入结果提取一代凭据。
-fn client_credential_from_account(
-    candidate: &Value,
-    source: &'static str,
-) -> Option<ClientCredential> {
-    let access_token = candidate
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())?
-        .to_string();
-    let refresh_token = candidate
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())?
-        .to_string();
-    let expires_at = epoch_ms(candidate.get("expiresAt")).or_else(|| jwt_exp_ms(&access_token))?;
-    Some(ClientCredential {
-        source,
-        access_token,
-        refresh_token,
-        expires_at,
-    })
-}
-
-/// 从 CodeBuddy IDE / VS Code 扩展的 secret JSON（明文）提取一代凭据。
-///
-/// 只接受 **uid 与目标账号一致** 的 secret；uid 不一致一律返回 `None`（绝不串号）。
-fn client_credential_from_secret(
-    secret: &str,
-    expected_uid: &str,
-    source: &'static str,
-) -> Option<ClientCredential> {
-    let value: Value = serde_json::from_str(secret.trim()).ok()?;
-    let raw_access = value
-        .get("token")
-        .or_else(|| value.get("access_token"))
-        .or_else(|| value.get("accessToken"))
-        .or_else(|| value.pointer("/auth/accessToken"))
-        .or_else(|| value.pointer("/account/accessToken"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())?;
-    let mut uid = value
-        .get("uid")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|uid| !uid.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            value
-                .pointer("/account/uid")
-                .or_else(|| value.pointer("/account/id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|uid| !uid.is_empty())
-                .map(str::to_string)
-        });
-    // `accessToken` 可能是 `uid+token`（扩展 / IDE 注入格式）。
-    let access_token = if let Some((prefix, suffix)) = raw_access.split_once('+') {
-        let suffix = suffix.trim();
-        if !suffix.is_empty() {
-            if uid.is_none() {
-                let prefix = prefix.trim();
-                if !prefix.is_empty() {
-                    uid = Some(prefix.to_string());
-                }
-            }
-            suffix.to_string()
-        } else {
-            raw_access.to_string()
-        }
-    } else {
-        raw_access.to_string()
-    };
-    if uid.as_deref() != Some(expected_uid.trim()) {
-        return None;
-    }
-    let refresh_token = value
-        .get("refreshToken")
-        .or_else(|| value.get("refresh_token"))
-        .or_else(|| value.pointer("/auth/refreshToken"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())?
-        .to_string();
-    let expires_at = epoch_ms(value.get("expiresAt"))
-        .or_else(|| epoch_ms(value.pointer("/auth/expiresAt")))
-        .or_else(|| jwt_exp_ms(&access_token))?;
-    Some(ClientCredential {
-        source,
-        access_token,
-        refresh_token,
-        expires_at,
-    })
-}
-
-/// 读取本机各客户端当前登录态里属于该账号的**最新一代**凭据。
-///
-/// 读取失败 / 客户端未安装 / 未登录一律静默跳过（凭据回捕是锦上添花，不能阻断刷新）。
-fn latest_client_credential_for(region: Region, account: &Value) -> Option<ClientCredential> {
-    let uid = account
-        .get("uid")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|uid| !uid.is_empty())?;
-    let mut best: Option<ClientCredential> = None;
-    let mut consider = |candidate: Option<ClientCredential>| {
-        if let Some(candidate) = candidate {
-            if best
-                .as_ref()
-                .map(|current| candidate.expires_at > current.expires_at)
-                .unwrap_or(true)
-            {
-                best = Some(candidate);
-            }
-        }
-    };
-
-    // 1) WorkBuddy 客户端认证文件。
-    if let Some(current) = crate::modules::auth_file::import_from_auth_file_for(region) {
-        let current_uid = current
-            .get("uid")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if current_uid == uid {
-            consider(client_credential_from_account(&current, "workbuddy-client"));
-        }
-    }
-
-    // 2) CodeBuddy IDE（CN / 国际版按 region 对应）。
-    let flavor = match region {
-        Region::Cn => crate::modules::vscode_cn_inject::CodeBuddyIdeFlavor::Cn,
-        Region::Global => crate::modules::vscode_cn_inject::CodeBuddyIdeFlavor::Intl,
-    };
-    if let Ok(Some(secret)) =
-        crate::modules::vscode_cn_inject::read_codebuddy_ide_secret(flavor, None)
-    {
-        consider(client_credential_from_secret(&secret, uid, "codebuddy-ide"));
-    }
-
-    // 3) VS Code CodeBuddy 扩展（仅 CN 账号令牌域）。
-    if region == Region::Cn {
-        if let Ok(Some(secret)) = crate::modules::vscode_ext::read_secret_for_reconcile() {
-            consider(client_credential_from_secret(&secret, uid, "vscode-ext"));
-        }
-    }
-
-    best
-}
-
-/// 若客户端持有**更新一代**凭据（到期更晚且令牌确实不同），把它合并进账号记录。
-///
-/// 返回 `None` 表示客户端没有更新代次（或 uid 不匹配 / 到期未更晚）—— 调用方按原逻辑刷新。
-/// 纯函数，不发网络、不落盘，便于单测钉住「不串号 / 不降级」。
-fn adopt_newer_client_credential(account: &Value, candidate: &ClientCredential) -> Option<Value> {
-    let current_exp = epoch_ms(account.get("expiresAt"))
-        .or_else(|| {
-            account
-                .get("access_token")
-                .and_then(Value::as_str)
-                .and_then(jwt_exp_ms)
-        })
-        .unwrap_or(0);
-    // 必须严格晚于当前代次（留 1 秒容差防亚秒抖动），否则视为客户端还没刷新，保持账号库不动。
-    if candidate.expires_at <= current_exp.saturating_add(1000) {
-        return None;
-    }
-    let same_access = account.get("access_token").and_then(Value::as_str)
-        == Some(candidate.access_token.as_str());
-    let same_refresh = account.get("refresh_token").and_then(Value::as_str)
-        == Some(candidate.refresh_token.as_str());
-    if same_access && same_refresh {
-        return None;
-    }
-    let mut updated = account.clone();
-    let map = updated.as_object_mut()?;
-    map.insert("access_token".to_string(), json!(candidate.access_token));
-    map.insert("refresh_token".to_string(), json!(candidate.refresh_token));
-    map.insert("expiresAt".to_string(), json!(candidate.expires_at));
-    // 回捕即视为一次「已取得最新代次」：刷新时间写现在，让最小间隔闸门生效。
-    map.insert("refreshedAt".to_string(), json!(now_ms()));
-    map.remove("needs_relogin");
-    map.remove("needs_relogin_reason");
-    map.remove("refresh_transient_error");
-    Some(updated)
-}
-
-/// 刷新前先回捕本机客户端（WorkBuddy / CodeBuddy IDE / VS Code 扩展）里同一 uid 的更新代次。
-///
-/// 返回 `Some(updated_account)` 时调用方应直接落盘并**跳过本次网络刷新**。
-fn reconcile_latest_client_credentials_for(region: Region, account: &Value) -> Option<Value> {
-    let candidate = latest_client_credential_for(region, account)?;
-    let updated = adopt_newer_client_credential(account, &candidate)?;
-    eprintln!(
-        "[refresh] 回捕本地客户端更新代次 region={} account={} source={} expiresAt={}",
-        region.as_str(),
-        account
-            .get("uid")
-            .and_then(Value::as_str)
-            .unwrap_or("<no-uid>"),
-        candidate.source,
-        candidate.expires_at
-    );
-    Some(updated)
 }
 
 // ---------------------------------------------------------------------------
@@ -406,131 +154,32 @@ fn clear_revocation_backoff(region: Region, account: &Value) {
 }
 
 // ---------------------------------------------------------------------------
-// 反方向凭据回写（issue #313 A84493）：轮换成功后同步给未运行的官方客户端
+// 方案 A：所有客户端的回捕/广播统一走 credential_holders
 // ---------------------------------------------------------------------------
 
-/// 客户端认证文件与目标账号是否同 uid 且仍是旧代（需要回写）。纯判定，便于单测。
-///
-/// ★ issue #335：除了「同 uid + 不同 rt」，还要求**我方这一代并不比客户端旧**。
-/// 只看 rt 是否相同是不够的 —— 若客户端文件里已经是**更新一代**（并发轮换 / 已回捕），
-/// 把手里这一代写回去等于让客户端回退到被轮换掉的旧代，它下一次续期就会触发
-/// reuse detection，把整族令牌吊销（「刚登录就 401，然后凭据被服务端拒绝」）。
-fn client_auth_needs_writeback(account: &Value, current: &Value) -> bool {
-    let current_uid = current
-        .get("uid")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let Some(uid) = account.get("uid").and_then(Value::as_str).map(str::trim) else {
-        return false;
-    };
-    if current_uid.is_empty() || current_uid != uid {
-        return false;
-    }
-    let current_rt = current
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let fresh_rt = account
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if fresh_rt.is_empty() || current_rt == fresh_rt {
-        return false;
-    }
-    // 客户端文件里的代次明显更新（access 到期更晚）⇒ 绝不回写覆盖，避免降级回退。
-    if let (Some(fresh_exp), Some(current_exp)) = (
-        epoch_ms(account.get("expiresAt")),
-        epoch_ms(current.get("expiresAt")),
-    ) {
-        if current_exp > fresh_exp {
-            return false;
-        }
-    }
-    true
-}
-
-/// 账号与「客户端当前登录态」是否指向**同一个 uid**（同一条令牌族的共同持有人）。
-fn shares_client_account(account: &Value, current: Option<&Value>) -> bool {
-    let Some(current) = current else {
-        return false;
-    };
-    let uid = account
-        .get("uid")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if uid.is_empty() {
-        return false;
-    }
-    current
-        .get("uid")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .map(|current_uid| current_uid == uid)
-        .unwrap_or(false)
-}
-
-/// 官方 WorkBuddy 客户端**正在运行**，且其认证文件里登录的是**同一个 uid**。
-///
-/// ★ issue #335（「刚登录的账号直接弹出 401 认证失败，然后账号就凭据被服务端拒绝」）：
-/// 上游 refresh token 一次性轮换 + reuse detection（整族吊销）。客户端运行期间只把
-/// 当前代次放在内存里，磁盘认证文件要等它自己刷新才更新；此时 BuddySwitch 再提交
-/// refresh token 完成一次轮换，客户端手里的旧代立刻变成「已被用过的旧代」——它下一次
-/// 请求 401 → 自己拿旧代续期 401 → 主动 logout，把**整族**吊销，BuddySwitch 刚拿到
-/// 的新代也一起被 12153。写回磁盘对它无效（内存态读不到）；唯一安全的做法是本轮
-/// **不轮换**：等客户端自己轮换（落盘后由 `reconcile_latest_client_credentials_for`
-/// 回捕），或客户端退出后再由 `sync_fresh_credentials_to_client` 反向回写。
-///
-/// 进程探测失败按「在跑」处理 —— 与写前守卫同一条保守纪律。
-fn client_owns_live_generation_for(region: Region, account: &Value) -> bool {
-    if account
-        .get("uid")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .is_empty()
-    {
-        return false;
-    }
-    if !crate::modules::process::is_workbuddy_running_for_session_write(region) {
-        return false;
-    }
-    let current = crate::modules::auth_file::import_from_auth_file_for(region);
-    shares_client_account(account, current.as_ref())
-}
-
-/// 刷新成功后，把新代凭据回写到**未运行**的 WorkBuddy 客户端认证文件。
-///
-/// 背景（#313 最后一条评论）：BuddySwitch 先轮换 RT，随后启动的 WorkBuddy 5.13.2
-/// 客户端仍加载旧代 RT；旧代刷新 401 后客户端主动调 logout 吊销整族，连 BuddySwitch
-/// 手里的新代一起被 12153。仅当以下条件全部满足才回写：
-/// ① 客户端进程未运行（运行中不覆盖其内存态 / 并发写文件）；
-/// ② 认证文件存在、同 uid；③ 文件里仍是旧代 rt。
-/// 任一步不满足或写失败都只告警，不阻断刷新主流程。
-fn sync_fresh_credentials_to_client(region: Region, account: &Value) {
-    // 写前进程守卫：探测失败按「仍在运行」处理，拒绝写入（与会话写同一条纪律）。
-    if crate::modules::process::is_workbuddy_running_for_session_write(region) {
-        return;
-    }
-    let Some(current) = crate::modules::auth_file::import_from_auth_file_for(region) else {
-        return;
-    };
-    if !client_auth_needs_writeback(account, &current) {
-        return;
-    }
-    if let Err(error) = crate::modules::auth_file::write_account_to_auth_file_for(region, account) {
-        eprintln!("[refresh] 回写客户端认证文件失败（不阻断续期）：{error}");
-    } else {
-        eprintln!(
-            "[refresh] 已把新代凭据回写客户端认证文件 region={} uid={}",
-            region.as_str(),
-            account
+fn persist_reconciled_outcome(
+    region: Region,
+    mut reconciled: Value,
+    expected: &Value,
+    holder: credential_holders::HolderKind,
+    log_prefix: &str,
+) -> Value {
+    let on_disk = reconciled.clone();
+    persist_refresh_result(region, &mut reconciled, expected, &on_disk);
+    let report = credential_holders::broadcast_generation(region, &reconciled);
+    crate::modules::runtime_log::info(
+        "credential",
+        format!(
+            "{log_prefix}：账号 {} 已回捕更新一代凭据（来源={}，同步持有者={:?}）",
+            reconciled
                 .get("uid")
                 .and_then(Value::as_str)
-                .unwrap_or("<no-uid>")
-        );
-    }
+                .unwrap_or("<no-uid>"),
+            holder.label(),
+            report.wrote
+        ),
+    );
+    reconciled
 }
 
 /// 取该 region 独立的保活运行标志。
@@ -727,6 +376,58 @@ fn refresh_gate(region: Region, identity: &str) -> std::sync::Arc<tokio::sync::M
         .clone()
 }
 
+/// 跨进程刷新文件锁（桌面端 / Web 服务端 / 多实例共用同一个 store_dir）。
+///
+/// 进程内 `ACCOUNT_REFRESH_GATES` 只覆盖同一进程；文件锁覆盖「重读→回捕→刷新→落盘→广播」
+/// 整个过程，避免多个进程同时提交同一枚 refresh_token。
+struct RefreshFileLock {
+    _file: std::fs::File,
+}
+
+fn refresh_lock_path(region: Region, identity: &str) -> PathBuf {
+    let sanitized: String = identity
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    store_dir()
+        .join("locks")
+        .join(format!("refresh-{}-{sanitized}.lock", region.as_str()))
+}
+
+async fn acquire_refresh_file_lock(
+    region: Region,
+    identity: &str,
+) -> Result<RefreshFileLock, String> {
+    let path = refresh_lock_path(region, identity);
+    tokio::task::spawn_blocking(move || -> Result<RefreshFileLock, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("创建刷新锁目录失败：{error}"))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(&path)
+            .map_err(|error| format!("打开刷新锁失败 {}: {error}", path.display()))?;
+        file.lock()
+            .map_err(|error| format!("获取刷新文件锁失败 {}: {error}", path.display()))?;
+        Ok(RefreshFileLock { _file: file })
+    })
+    .await
+    .map_err(|error| format!("获取刷新文件锁任务失败：{error}"))?
+}
+
 /// 令牌指纹：只用于**日志关联**，不可反推原文。
 ///
 /// 取 `sha256` 前 8 个十六进制字符 —— 同一枚令牌在两条日志里指纹相同，
@@ -797,7 +498,14 @@ pub async fn refresh_account_token_for(
     let identity = account_identity(&account);
     let gate = refresh_gate(region, &identity);
     let _serialized = gate.lock().await;
-
+    let _file_lock = match acquire_refresh_file_lock(region, &identity).await {
+        Ok(lock) => lock,
+        Err(error) => {
+            let mut snapshot = freshest_account(region, &account);
+            snapshot["refresh_transient_error"] = json!(format!("刷新锁获取失败：{error}"));
+            return snapshot;
+        }
+    };
     // ★ 拿到闸门后重读：等待期间别人可能已经轮换过令牌。
     let mut account = freshest_account(region, &account);
     // ★ issue #332：自动链路遇到暂停账号立即短路 —— 不提交 refresh token、
@@ -815,26 +523,50 @@ pub async fn refresh_account_token_for(
     //   下面每条返回路径都会尝试将刷新结果更新到现有账号记录，而 `account`
     //   此刻已经是解锁后的值 —— 所以网络刷新失败也不会把解出来的明文丢掉。
     account = try_unlock(region, account);
-    // ★ issue #313：刷新前先看本机客户端（WorkBuddy / CodeBuddy IDE / VS Code 扩展）
-    //   是否已为同一 uid 轮换出更新一代。有就直接回捕并落盘，不再拿旧代 refresh_token 打上游
-    //   （同机多端共用一条令牌族，任何一端多刷一次都可能触发 reuse detection → 12153）。
-    if let Some(reconciled) = reconcile_latest_client_credentials_for(region, &account) {
-        let mut reconciled = reconciled;
-        let on_disk = reconciled.clone();
-        persist_refresh_result(region, &mut reconciled, &refresh_snapshot, &on_disk);
-        // issue #353：本机客户端代次回捕此前静默返回，运行日志看不到这条成功路径。
-        let reconciled_uid = reconciled
-            .get("uid")
-            .and_then(Value::as_str)
-            .unwrap_or("<no-uid>");
+    // ★ 方案 A：刷新前统一观测所有本机持有者。
+    //   - 任一持有者有更新代次 ⇒ 回捕、落盘并广播其它持有者，跳过上游刷新；
+    //   - 任一持有者存在不可读的新代/存储损坏 ⇒ 保守冻结，不提交旧 refresh_token；
+    //   - 任一持有者正在运行且登录同一账号 ⇒ 本轮不轮换。
+    let observations = credential_holders::observe_for_account(region, &account);
+    if let Some(conflict) = credential_holders::cli_env_conflict(&observations) {
+        crate::modules::runtime_log::warn("credential", conflict);
+    }
+    match credential_holders::decide_capture(&account, &observations) {
+        CaptureOutcome::Updated {
+            account: reconciled,
+            holder,
+        } => {
+            return persist_reconciled_outcome(
+                region,
+                reconciled,
+                &refresh_snapshot,
+                holder,
+                "刷新前回捕",
+            );
+        }
+        CaptureOutcome::OpaqueNewer { holder, reason } => {
+            account["refresh_transient_error"] = json!(format!(
+                "{}：{}；本轮不提交 refresh_token",
+                holder.label(),
+                reason
+            ));
+            return account;
+        }
+        CaptureOutcome::None => {}
+    }
+    if let Some(holder) = credential_holders::running_holder(&observations) {
         crate::modules::runtime_log::info(
             "credential",
             format!(
-                "账号 {reconciled_uid} 已从本机客户端回捕到更新一代凭据（region={}）",
-                region.as_str()
+                "{}正在运行并登录同一账号，本轮跳过 refresh_token 轮换（避免运行中的客户端手里的旧 access token 立即失效）",
+                holder.label()
             ),
         );
-        return reconciled;
+        account["refresh_transient_error"] = json!(format!(
+            "{}正在运行并登录同一账号，本轮不轮换 refresh token（避免旧代失效导致整族被吊销）；客户端刷新后会自动回捕新代",
+            holder.label()
+        ));
+        return account;
     }
     // ★ issue #317：已被上游吊销、且仍持有同一枚作废 rt 的账号，在退避窗口内不再拿
     //   同一枚旧 rt 反复打上游（现场为每 30 分钟重试一次、单账号 59~64 条 revoked）。
@@ -870,17 +602,6 @@ pub async fn refresh_account_token_for(
             .unwrap_or_else(|| "缺少 refresh_token，无法换取新凭据，需重新登录".to_string()));
         let on_disk = account.clone();
         persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
-        return account;
-    }
-    // ★ issue #335：官方 WorkBuddy 客户端正在运行、且登录的就是同一个 uid ⇒ 本轮
-    //   不提交 refresh token。运行中的客户端只把当前代次放在内存里，BuddySwitch
-    //   一旦轮换，它手上的旧代在下一个请求/续期时就被判失效 → 客户端主动 logout
-    //   吊销整族（现象：刚登录的账号直接 401，随后「该账号的登录凭据被服务端拒绝」）。
-    //   不落 needs_relogin、不记吊销退避：等客户端自己轮换（回捕新代）或退出（反向回写）。
-    if client_owns_live_generation_for(region, &account) {
-        account["refresh_transient_error"] = json!(
-            "官方 WorkBuddy 客户端正在运行并登录同一账号，本轮不轮换 refresh token（避免旧代失效导致整族被吊销）；客户端刷新后会自动回捕新代"
-        );
         return account;
     }
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
@@ -935,6 +656,24 @@ pub async fn refresh_account_token_for(
         reason,
     );
     if code != 0 && code != 200 {
+        // 上游拒绝后可能正好是客户端在此窗口内刷新了同一账号：再观测一次，
+        // 若已出现更新代次则回捕成功，避免把整族吊销误记为 needs_relogin。
+        if !is_transient_refresh_failure(code) {
+            let observations = credential_holders::observe_for_account(region, &account);
+            if let CaptureOutcome::Updated {
+                account: reconciled,
+                holder,
+            } = credential_holders::decide_capture(&account, &observations)
+            {
+                return persist_reconciled_outcome(
+                    region,
+                    reconciled,
+                    &refresh_snapshot,
+                    holder,
+                    "上游拒绝后回捕",
+                );
+            }
+        }
         let message = resp
             .get("message")
             .or_else(|| resp.get("msg"))
@@ -987,13 +726,7 @@ pub async fn refresh_account_token_for(
                         region.as_str(),
                         uid_owned
                     );
-                    if cfg!(windows) && healed.get("refresh_store_error").is_none() {
-                        let _ = crate::modules::codebuddy_cli::sync_windows_env_for_account(
-                            &healed,
-                            previous_access_token.as_deref(),
-                        );
-                    }
-                    sync_fresh_credentials_to_client(region, &healed);
+                    let _ = credential_holders::broadcast_generation(region, &healed);
                     return healed;
                 }
                 Err(error) => {
@@ -1163,20 +896,13 @@ pub async fn refresh_account_token_for(
             ),
         );
     }
+    account["credentialUpdatedAt"] = json!(now_ms());
+    account["credentialSource"] = json!("refresh");
     let on_disk = account.clone();
     persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
-    // Windows 不执行 apiKeyHelper；当前 CLI 账号刷新后同步 settings env。
-    // 同步失败不阻断 WorkBuddy 保活；状态接口会根据 settings 与账号库是否
-    // 一致显示“待同步”，避免把认证配置错误混入账号数据。
-    if cfg!(windows) && account.get("refresh_store_error").is_none() {
-        let _ = crate::modules::codebuddy_cli::sync_windows_env_for_account(
-            &account,
-            previous_access_token.as_deref(),
-        );
-    }
-    // ★ issue #313：轮换成功后，把新代凭据回写给未运行的官方客户端，避免客户端拿
-    //   旧代刷新 401 后主动 logout 吊销整族。失败只告警，不阻断刷新。
-    sync_fresh_credentials_to_client(region, &account);
+    // 方案 A：轮换成功后把新代广播到所有同 uid 持有者（含 CLI 文件/IDE/VS Code/JetBrains/CLI env）；
+    // 写失败会清掉对应旧会话，避免旧 refresh_token 残留触发 reuse detection。
+    let _ = credential_holders::broadcast_generation(region, &account);
     account
 }
 
@@ -1203,12 +929,30 @@ pub async fn ensure_fresh_token_for(
     //   作废 refresh_token 去重试（那只会持续产生 12153 噪音）；只尝试从本机客户端
     //   回捕重新登录后的更新代次，没有就原样返回，等用户在界面上手动刷新 / 重新登录。
     if account.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
-        if let Some(reconciled) = reconcile_latest_client_credentials_for(region, &account) {
-            let expected = account.clone();
-            let mut reconciled = reconciled;
-            let on_disk = reconciled.clone();
-            persist_refresh_result(region, &mut reconciled, &expected, &on_disk);
-            return reconciled;
+        let observations = credential_holders::observe_for_account(region, &account);
+        match credential_holders::decide_capture(&account, &observations) {
+            CaptureOutcome::Updated {
+                account: reconciled,
+                holder,
+            } => {
+                let expected = account.clone();
+                return persist_reconciled_outcome(
+                    region,
+                    reconciled,
+                    &expected,
+                    holder,
+                    "吊销账号回捕",
+                );
+            }
+            CaptureOutcome::OpaqueNewer { holder, reason } => {
+                account["refresh_transient_error"] = json!(format!(
+                    "{}：{}；本轮不提交 refresh_token",
+                    holder.label(),
+                    reason
+                ));
+                return account;
+            }
+            CaptureOutcome::None => {}
         }
         return account;
     }
@@ -1289,20 +1033,39 @@ pub async fn run_keepalive_cycle_for_filtered(
         acc = try_unlock(region, acc);
         // ★ issue #313：账号库的代次可能落后于同机客户端（CodeBuddy IDE / VS Code 扩展 /
         //   WorkBuddy 客户端）。刷新前先回捕更新代次并落盘，跳过本次网络刷新。
-        if let Some(reconciled) = reconcile_latest_client_credentials_for(region, &acc) {
-            let mut reconciled = reconciled;
-            let on_disk = reconciled.clone();
-            persist_refresh_result(region, &mut reconciled, &stored_snapshot, &on_disk);
-            let store_error = reconciled
-                .get("refresh_store_error")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            results.push(json!({
-                "email": crate::modules::account::account_display_name(&reconciled),
-                "status": if store_error.is_some() { "storage_error" } else { "reconciled" },
-                "error": store_error,
-            }));
-            continue;
+        let observations = credential_holders::observe_for_account(region, &acc);
+        match credential_holders::decide_capture(&acc, &observations) {
+            CaptureOutcome::Updated {
+                account: reconciled,
+                holder,
+            } => {
+                let reconciled = persist_reconciled_outcome(
+                    region,
+                    reconciled,
+                    &stored_snapshot,
+                    holder,
+                    "保活回捕",
+                );
+                let store_error = reconciled
+                    .get("refresh_store_error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                results.push(json!({
+                    "email": crate::modules::account::account_display_name(&reconciled),
+                    "status": if store_error.is_some() { "storage_error" } else { "reconciled" },
+                    "error": store_error,
+                }));
+                continue;
+            }
+            CaptureOutcome::OpaqueNewer { holder, reason } => {
+                results.push(json!({
+                    "email": crate::modules::account::account_display_name(&acc),
+                    "status": "skipped",
+                    "error": format!("{}：{}；本轮不提交 refresh_token", holder.label(), reason),
+                }));
+                continue;
+            }
+            CaptureOutcome::None => {}
         }
         // ★ issue #317：已判定吊销（needs_relogin）的账号不再每天拿同一枚作废令牌重试；
         //   等用户手动刷新或本机客户端重新登录后由上面的回捕路径自动恢复。
@@ -2268,6 +2031,36 @@ mod tests {
             "Manual 触发必须不受 pause 约束，仍走正常刷新链路：{manual}"
         );
 
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn refresh_file_lock_blocks_concurrent_holder_and_releases() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-file-lock-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+        let first = acquire_refresh_file_lock(Region::Cn, "lock-test")
+            .await
+            .expect("first lock");
+        let blocked = tokio::time::timeout(
+            std::time::Duration::from_millis(150),
+            acquire_refresh_file_lock(Region::Cn, "lock-test"),
+        )
+        .await;
+        assert!(blocked.is_err(), "第二个持有者应阻塞等待文件锁");
+        drop(first);
+        let third = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            acquire_refresh_file_lock(Region::Cn, "lock-test"),
+        )
+        .await
+        .expect("释放后应能获取")
+        .expect("lock acquired");
+        drop(third);
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1047,6 +1047,22 @@ pub fn switch_account(account_id: &str, restart: bool) -> Result<Value, String> 
         ));
     }
 
+    // 方案 A：覆盖前先回捕当前 IDE secret 到账号库，再校准目标账号的最新代次。
+    if let Ok(Some(secret)) = crate::modules::vscode_cn_inject::read_codebuddy_ide_secret(
+        crate::modules::vscode_cn_inject::CodeBuddyIdeFlavor::Cn,
+        None,
+    ) {
+        let _ = crate::modules::credential_holders::capture_secret_into_store(
+            crate::modules::region::Region::Cn,
+            crate::modules::credential_holders::HolderKind::CodeBuddyIdeCn,
+            &secret,
+        );
+    }
+    let acc = crate::modules::credential_holders::reconcile_and_persist_if_needed(
+        crate::modules::region::Region::Cn,
+        &acc,
+    )?;
+
     if restart {
         eprintln!("[codebuddy-cn-ide] closing CodeBuddy CN…");
         close_codebuddy_cn(20)?;
@@ -1063,6 +1079,10 @@ pub fn switch_account(account_id: &str, restart: bool) -> Result<Value, String> 
             err
         }
     })?;
+    let _ = crate::modules::credential_holders::broadcast_generation(
+        crate::modules::region::Region::Cn,
+        &acc,
+    );
 
     set_active_account_id(account_id)?;
 

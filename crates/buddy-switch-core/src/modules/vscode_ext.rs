@@ -62,10 +62,16 @@ fn vscode_data_dir() -> Option<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
+        if let Some(home) = crate::modules::config::home_override_dir() {
+            return Some(home.join("AppData/Roaming/Code"));
+        }
         dirs::data_dir().map(|d| d.join("Code"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        if let Some(home) = crate::modules::config::home_override_dir() {
+            return Some(home.join(".config/Code"));
+        }
         dirs::config_dir().map(|d| d.join("Code"))
     }
 }
@@ -827,10 +833,25 @@ fn switch_account_after_close_inner(
     let existing_secret =
         read_secret_for(&VSCODE_TARGET, Some(&data_dir)).map_err(describe_secret_error)?;
     let existing_session = existing_secret.is_some();
+    if let Some(secret) = existing_secret.as_deref() {
+        let _ = crate::modules::credential_holders::capture_secret_into_store(
+            crate::modules::region::Region::Cn,
+            crate::modules::credential_holders::HolderKind::VscodeExt,
+            secret,
+        );
+    }
+    let acc = crate::modules::credential_holders::reconcile_and_persist_if_needed(
+        crate::modules::region::Region::Cn,
+        &acc,
+    )?;
     let session = build_ext_session_json(&acc, existing_secret.as_deref());
 
     let db_path = inject_secret_for(&VSCODE_TARGET, &session, Some(&data_dir))
         .map_err(describe_inject_error)?;
+    let _ = crate::modules::credential_holders::broadcast_generation(
+        crate::modules::region::Region::Cn,
+        &acc,
+    );
 
     set_active_account_id(account_id)?;
 
@@ -928,6 +949,33 @@ pub fn active_ext_uid() -> Option<String> {
     active_account_id_from_state()
         .and_then(|id| account::find_account(&id))
         .and_then(|acc| get_str(&acc, "uid"))
+}
+
+/// 持有者层：secret 行是否存在于 VS Code 扩展存储（只读判定，不解密）。
+pub(crate) fn secret_row_present_for_holders() -> bool {
+    has_secret_row_for(&VSCODE_TARGET, None).unwrap_or(true)
+}
+
+/// 持有者层：读取扩展当前 secret 原文（只读；未安装/未登录返回 Ok(None)）。
+pub(crate) fn observe_secret_for_holders() -> Result<Option<String>, String> {
+    read_secret_for_reconcile()
+}
+
+/// 持有者层：把账号最新一代写回 VS Code CodeBuddy 扩展 secret。
+/// 调用方必须先确认扩展进程已退出（本函数本身不关进程）。
+pub(crate) fn write_generation_for_holders(acc: &Value) -> Result<(), String> {
+    let data_dir = vscode_data_dir().ok_or_else(|| "无法定位 VS Code 数据目录".to_string())?;
+    let existing = read_secret_for(&VSCODE_TARGET, Some(&data_dir))?;
+    let session = build_ext_session_json(acc, existing.as_deref());
+    inject_secret_for(&VSCODE_TARGET, &session, Some(&data_dir))?;
+    Ok(())
+}
+
+/// 持有者层：写回失败时清掉扩展里的旧登录态（置为无会话 JSON）。
+pub(crate) fn clear_session_for_holders() -> Result<(), String> {
+    let data_dir = vscode_data_dir().ok_or_else(|| "无法定位 VS Code 数据目录".to_string())?;
+    inject_secret_for(&VSCODE_TARGET, "{}", Some(&data_dir))?;
+    Ok(())
 }
 
 #[cfg(test)]
