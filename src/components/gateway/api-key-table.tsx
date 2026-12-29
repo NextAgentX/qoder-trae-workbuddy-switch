@@ -99,6 +99,7 @@ export function ApiKeyTable({ className }: { className?: string }) {
   const [pending, setPending] = useState<{ id: string; value: string; name: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyRecord | null>(null);
+  const [lastKeyRevokeTarget, setLastKeyRevokeTarget] = useState<ApiKeyRecord | null>(null);
   /**
    * ★ 恢复目标：与 `revokeTarget` **互逆**。已吊销的行必须同时给出「恢复」与「删除」
    * 两条出口 —— 吊销是可逆动作（后端只置 `revoked_at`、明文未变），
@@ -265,11 +266,30 @@ export function ApiKeyTable({ className }: { className?: string }) {
 
   async function confirmRevoke() {
     if (!revokeTarget) return;
+    if (keys.filter((key) => !key.revoked).length === 1) {
+      setLastKeyRevokeTarget(revokeTarget);
+      setRevokeTarget(null);
+      return;
+    }
     setBusy(true);
     try {
       await revokeKey(revokeTarget.id);
       toast.success(t("wbStats.gateway.revokedToast"), { description: revokeTarget.name });
       setRevokeTarget(null);
+    } catch (e) {
+      toast.error(t("wbStats.gateway.revokeFail"), { description: api.asError(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmLastKeyRevoke() {
+    if (!lastKeyRevokeTarget) return;
+    setBusy(true);
+    try {
+      await revokeKey(lastKeyRevokeTarget.id, true);
+      toast.success(t("wbStats.gateway.revokedToast"), { description: lastKeyRevokeTarget.name });
+      setLastKeyRevokeTarget(null);
     } catch (e) {
       toast.error(t("wbStats.gateway.revokeFail"), { description: api.asError(e) });
     } finally {
@@ -575,6 +595,28 @@ export function ApiKeyTable({ className }: { className?: string }) {
             </Button>
             <Button variant="destructive" onClick={() => void confirmRevoke()} disabled={busy}>
               {t("wbStats.gateway.revoke")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={lastKeyRevokeTarget !== null}
+        onOpenChange={(open) => !open && setLastKeyRevokeTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("shared.gateway.keys.lastKeyRevokeTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("shared.gateway.keys.lastKeyRevokeDesc", { name: lastKeyRevokeTarget?.name ?? "" })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLastKeyRevokeTarget(null)} disabled={busy}>
+              {t("wbStats.gateway.cancel")}
+            </Button>
+            <Button variant="destructive" onClick={() => void confirmLastKeyRevoke()} disabled={busy}>
+              {t("shared.gateway.keys.lastKeyRevokeConfirm")}
             </Button>
           </DialogFooter>
         </DialogContent>

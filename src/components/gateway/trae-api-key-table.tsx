@@ -175,6 +175,7 @@ export function TraeApiKeyTable({
   const [pending, setPending] = useState<{ id: string; value: string; name: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<TraeApiKeyRecord | null>(null);
+  const [lastKeyRevokeTarget, setLastKeyRevokeTarget] = useState<TraeApiKeyRecord | null>(null);
   /**
    * ★ 恢复目标：与 `revokeTarget` **互逆**，与 WorkBuddy 侧 `api-key-table.tsx` **同一规则** ——
    * 已吊销的行必须同时给出「恢复」与「删除」两条出口（吊销只置 `revoked_at`，明文未变）。
@@ -369,11 +370,32 @@ export function TraeApiKeyTable({
 
   async function confirmRevoke() {
     if (!revokeTarget) return;
+    if (keys.filter((key) => !key.revoked).length === 1) {
+      setLastKeyRevokeTarget(revokeTarget);
+      setRevokeTarget(null);
+      return;
+    }
     setBusy(true);
     try {
       await api.revokeTraeApiKey(revokeTarget.id);
       toast.success(t("trae.gateway.key.revoked"), { description: revokeTarget.name });
       setRevokeTarget(null);
+      await load();
+      onChanged?.();
+    } catch (e) {
+      toast.error(t("trae.gateway.key.revokeFailed"), { description: api.asError(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmLastKeyRevoke() {
+    if (!lastKeyRevokeTarget) return;
+    setBusy(true);
+    try {
+      await api.revokeTraeApiKey(lastKeyRevokeTarget.id, true);
+      toast.success(t("trae.gateway.key.revoked"), { description: lastKeyRevokeTarget.name });
+      setLastKeyRevokeTarget(null);
       await load();
       onChanged?.();
     } catch (e) {
@@ -704,6 +726,28 @@ export function TraeApiKeyTable({
             </Button>
             <Button variant="destructive" onClick={() => void confirmRevoke()} disabled={busy}>
               {t("trae.gateway.key.revoke")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={lastKeyRevokeTarget !== null}
+        onOpenChange={(open) => !open && setLastKeyRevokeTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("shared.gateway.keys.lastKeyRevokeTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("shared.gateway.keys.lastKeyRevokeDesc", { name: lastKeyRevokeTarget?.name ?? "" })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLastKeyRevokeTarget(null)} disabled={busy}>
+              {t("trae.gateway.key.cancel")}
+            </Button>
+            <Button variant="destructive" onClick={() => void confirmLastKeyRevoke()} disabled={busy}>
+              {t("shared.gateway.keys.lastKeyRevokeConfirm")}
             </Button>
           </DialogFooter>
         </DialogContent>

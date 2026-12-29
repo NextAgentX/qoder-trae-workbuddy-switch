@@ -3230,8 +3230,8 @@ export function createApiKey(
   return call("create_api_key", { name, region, customKey: customKey ?? null });
 }
 
-export function revokeApiKey(id: string): Promise<{ ok: boolean }> {
-  return call("revoke_api_key", { id });
+export function revokeApiKey(id: string, confirmed = false): Promise<{ ok: boolean }> {
+  return call("revoke_api_key", { id, confirmed });
 }
 
 /**
@@ -3443,8 +3443,8 @@ export function createUnifiedApiKey(
   });
 }
 
-export function revokeUnifiedApiKey(id: string): Promise<{ ok: boolean }> {
-  return call("revoke_unified_api_key", { id });
+export function revokeUnifiedApiKey(id: string, confirmed = false): Promise<{ ok: boolean }> {
+  return call("revoke_unified_api_key", { id, confirmed });
 }
 
 /** ★ 2026-11-04：统一网关 —— 用户选「保存到本软件」后落盘明文。 */
@@ -4787,8 +4787,8 @@ export function createTraeApiKey(
 }
 
 /** 吊销 API Key（置 `revokedAt`，不物理删除）。 */
-export function revokeTraeApiKey(id: string): Promise<{ ok: boolean }> {
-  return call("revoke_trae_api_key", { id });
+export function revokeTraeApiKey(id: string, confirmed = false): Promise<{ ok: boolean }> {
+  return call("revoke_trae_api_key", { id, confirmed });
 }
 
 /** ★ 2026-11-04：Trae —— 用户选「保存到本软件」后落盘明文。 */
@@ -5552,8 +5552,8 @@ export function createQoderApiKey(
 }
 
 /** 吊销 Key（置 `revokedAt`；可逆）。 */
-export function revokeQoderApiKey(id: string): Promise<{ ok: boolean }> {
-  return call<{ ok: boolean }>("revoke_qoder_api_key", { id });
+export function revokeQoderApiKey(id: string, confirmed = false): Promise<{ ok: boolean }> {
+  return call<{ ok: boolean }>("revoke_qoder_api_key", { id, confirmed });
 }
 
 /** ★ 2026-11-04：Qoder —— 用户选「保存到本软件」后落盘明文。 */
