@@ -1,6 +1,6 @@
 {
   "name": "@nextagentx/buddy-switch-win32-x64",
-  "version": "2026.12.301556",
+  "version": "2026.12.301751",
   "description": "Buddy Switch platform binary (win32-x64)",
   "os": [
     "win32"

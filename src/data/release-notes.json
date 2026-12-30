@@ -1,46 +1,68 @@
 {
-  "version": "2026.12.301556",
-  "publishedAt": "2026-12-30T15:56:00+08:00",
+  "version": "2026.12.301751",
+  "publishedAt": "2026-12-30T17:51:00+08:00",
   "sections": [
-    {
-      "title": "新功能",
-      "items": [
-        "Codex 流式响应「进度消息提前结束」自动续接（#393）：Codex 客户端在流式对话里经常只输出一句「继续核对 / 稍后重跑」之类的进度说明就结束当前回合，实际工具调用没有发生。现在对符合条件的 Responses 流式请求（模型名含 kimi、带工具、tool_choice 为 auto/未指定、无自定义文本格式，且请求来自 Codex）：",
-        "在允许的模式下为请求补充一次「下一步直接给工具调用」的提示，并在流结束时校验完整性；",
-        "当流只输出进度文本、没有给出完整且未执行过的工具调用时，自动追加一次上游推理（至多一次），把真正的下一步工具调用接回同一回合；第二轮失败则回落原正文；",
-        "对截断/异常终止的流输出 response.incomplete 等明确终态，不再伪装正常完成；",
-        "默认开启，可用环境变量 BUDDY_SWITCH_CODEX_CONTINUATION=prompt|off 关闭自动追加或整体关闭。覆盖 WorkBuddy / 统一网关的 Responses 路由与小浣熊外部网关通道。"
-      ]
-    },
     {
       "title": "问题修复",
       "items": [
-        "多客户端凭据持有者统一（#313 等，#390）：把散落在 WorkBuddy 桌面端、CodeBuddy IDE（CN / 国际版）、VS Code CodeBuddy 扩展、JetBrains 插件、CodeBuddy CLI（文件认证与 settings.json env 桥接）的凭据回捕、写回与运行探测统一到「持有者层」：",
-        "刷新 / 切换 / 写入客户端前统一观测各持有者当前代次：同 uid 有更新代次则回捕并广播其它持有者，任一持有者在线且登录同一账号则本轮跳过 refresh_token 轮换；",
-        "写回失败时清理对应持有者旧会话，避免旧 refresh_token 残留再次触发 12153 整族吊销；",
-        "Windows 下通过 node.exe 命令行识别真实 CodeBuddy CLI 进程；授权登录窗 label 加入时间戳，重启后不再复用旧 WebView profile / Cookie；",
-        "同步修正 rustfmt 与 macOS / Linux 非测试构建的 dead_code 告警。",
-        "Loomy 每日签到对齐官方接口并加入反风控错峰（#389）：",
-        "签到改走官方客户端同源的 workspace 接口（points-summary 查状态、points/daily-check-in 领取），只有返回 claimed 才算成功；HTTP 409 滑块验证如实标记失败并把账号标为 needs_verification，不再把首登接口的 alreadyProcessed 误当签到成功；",
-        "定时签到到点后随机延迟开始、账号随机排序，并按 6~9 分钟随机间隔逐个错峰执行；每分钟按官方状态对账，纠正本地误标；手动签到/重试立即执行；",
-        "余额口径改为「永久积分 + 今日签到剩余」，签到成功后立即刷新账号余额。",
-        "Loomy / 小浣熊网关换号冷却与错误归因（#389）：",
-        "401/403 写入持久 needs_login 并跳过选号；402 额度不足冷却 2 小时、429 限流 15s 起指数退避（封顶 120s）、5xx / 连接失败冷却 10s（仅内存冷却，不污染持久状态）；",
-        "429 先在原账号退避 800ms 重试一次再换号；全部可路由账号都在冷却时兜底放行，不再返回 503；单请求换号设 25s 软预算；",
-        "全失败时按 429 > 5xx/网络失败 > 402 > 401/403 选择最终透传的错误，不再被无额度账号的 402 掩盖真实原因；",
-        "请求账本记录每次上游尝试 attempts，请求日志表格展示切号链（尝试 2 次：402→200），响应头附 x-buddy-attempts，运行日志记录每次换号（不输出 token）。",
-        "最后一把启用中的 API Key 吊销改为二次确认（#392）：WorkBuddy、Trae、Qoder 与统一网关在吊销「最后一把启用中的 Key」时弹出二次确认；确认状态 confirmed 前后端贯通（桌面命令与 Web API 同步），未确认时后端仍拒绝吊销，避免误操作把全部客户端一起锁死。"
+        "外部平台账号页刷新余额后停用账号开关被误显示为启用（#396）：在豆包 / Loomy / 小浣熊账号页把账号开关切为「停用」后，点击任意账号的「重新查询该账号余额」，其他已停用账号会暂时显示回开启状态（落库数据仍是停用）。",
+        "后端 refresh_provider 三个返回分支补齐 enabled 与 autoCheckin，并与账号列表行字段对齐：成功时显式返回 error: null，同时补充 upstreamCode / failureAt / lastRequestId / verificationRestored；",
+        "前端 onRefreshAccount 改为按 id 合并刷新结果（mergeRefreshedAccounts），保留本地已有治理字段，只覆盖刷新接口返回的字段；账号刷新成功恢复时还会正确清掉旧的错误文案与失败诊断，不再残留「需关注」标记；",
+        "新增前端合并单测（残缺响应不弹回启用、显式 enabled 可更新、成功刷新清掉旧错误与失败诊断），同步更新 minimax_refresh_is_skipped_without_setting_error 单测断言刷新行字段。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "4 个 PR 合并前各 head 的 CI 门禁均为绿（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows、PR summary）；合并后 main（acbcbf7a）push 的 pr-check 5 项全绿。",
-        "本地回归：cargo test -p buddy-switch-gateway --lib（#389 + #393 合并后，-D warnings）1139 passed / 0 failed / 2 ignored；#393 独立运行 codex_continuation 12 passed、gateway lib 1132 passed。"
+        "PR #396 补充提交后 5 项 CI 全绿（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows、PR summary）；",
+        "本地回归：cargo fmt --all -- --check 通过；buddy-switch-core 的 external_credits 单测 23 passed；vitest external-refresh-merge 3 passed；tsc --noEmit 通过。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.301556",
+      "publishedAt": "2026-12-30T15:56:00+08:00",
+      "sections": [
+        {
+          "title": "新功能",
+          "items": [
+            "Codex 流式响应「进度消息提前结束」自动续接（#393）：Codex 客户端在流式对话里经常只输出一句「继续核对 / 稍后重跑」之类的进度说明就结束当前回合，实际工具调用没有发生。现在对符合条件的 Responses 流式请求（模型名含 kimi、带工具、tool_choice 为 auto/未指定、无自定义文本格式，且请求来自 Codex）：",
+            "在允许的模式下为请求补充一次「下一步直接给工具调用」的提示，并在流结束时校验完整性；",
+            "当流只输出进度文本、没有给出完整且未执行过的工具调用时，自动追加一次上游推理（至多一次），把真正的下一步工具调用接回同一回合；第二轮失败则回落原正文；",
+            "对截断/异常终止的流输出 response.incomplete 等明确终态，不再伪装正常完成；",
+            "默认开启，可用环境变量 BUDDY_SWITCH_CODEX_CONTINUATION=prompt|off 关闭自动追加或整体关闭。覆盖 WorkBuddy / 统一网关的 Responses 路由与小浣熊外部网关通道。"
+          ]
+        },
+        {
+          "title": "问题修复",
+          "items": [
+            "多客户端凭据持有者统一（#313 等，#390）：把散落在 WorkBuddy 桌面端、CodeBuddy IDE（CN / 国际版）、VS Code CodeBuddy 扩展、JetBrains 插件、CodeBuddy CLI（文件认证与 settings.json env 桥接）的凭据回捕、写回与运行探测统一到「持有者层」：",
+            "刷新 / 切换 / 写入客户端前统一观测各持有者当前代次：同 uid 有更新代次则回捕并广播其它持有者，任一持有者在线且登录同一账号则本轮跳过 refresh_token 轮换；",
+            "写回失败时清理对应持有者旧会话，避免旧 refresh_token 残留再次触发 12153 整族吊销；",
+            "Windows 下通过 node.exe 命令行识别真实 CodeBuddy CLI 进程；授权登录窗 label 加入时间戳，重启后不再复用旧 WebView profile / Cookie；",
+            "同步修正 rustfmt 与 macOS / Linux 非测试构建的 dead_code 告警。",
+            "Loomy 每日签到对齐官方接口并加入反风控错峰（#389）：",
+            "签到改走官方客户端同源的 workspace 接口（points-summary 查状态、points/daily-check-in 领取），只有返回 claimed 才算成功；HTTP 409 滑块验证如实标记失败并把账号标为 needs_verification，不再把首登接口的 alreadyProcessed 误当签到成功；",
+            "定时签到到点后随机延迟开始、账号随机排序，并按 6~9 分钟随机间隔逐个错峰执行；每分钟按官方状态对账，纠正本地误标；手动签到/重试立即执行；",
+            "余额口径改为「永久积分 + 今日签到剩余」，签到成功后立即刷新账号余额。",
+            "Loomy / 小浣熊网关换号冷却与错误归因（#389）：",
+            "401/403 写入持久 needs_login 并跳过选号；402 额度不足冷却 2 小时、429 限流 15s 起指数退避（封顶 120s）、5xx / 连接失败冷却 10s（仅内存冷却，不污染持久状态）；",
+            "429 先在原账号退避 800ms 重试一次再换号；全部可路由账号都在冷却时兜底放行，不再返回 503；单请求换号设 25s 软预算；",
+            "全失败时按 429 > 5xx/网络失败 > 402 > 401/403 选择最终透传的错误，不再被无额度账号的 402 掩盖真实原因；",
+            "请求账本记录每次上游尝试 attempts，请求日志表格展示切号链（尝试 2 次：402→200），响应头附 x-buddy-attempts，运行日志记录每次换号（不输出 token）。",
+            "最后一把启用中的 API Key 吊销改为二次确认（#392）：WorkBuddy、Trae、Qoder 与统一网关在吊销「最后一把启用中的 Key」时弹出二次确认；确认状态 confirmed 前后端贯通（桌面命令与 Web API 同步），未确认时后端仍拒绝吊销，避免误操作把全部客户端一起锁死。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "4 个 PR 合并前各 head 的 CI 门禁均为绿（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows、PR summary）；合并后 main（acbcbf7a）push 的 pr-check 5 项全绿。",
+            "本地回归：cargo test -p buddy-switch-gateway --lib（#389 + #393 合并后，-D warnings）1139 passed / 0 failed / 2 ignored；#393 独立运行 codex_continuation 12 passed、gateway lib 1132 passed。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.291158",
       "publishedAt": "2026-12-29T11:58:00+08:00",

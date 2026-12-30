@@ -1,6 +1,6 @@
 {
   "name": "@nextagentx/buddy-switch-linux-arm64",
-  "version": "2026.12.301556",
+  "version": "2026.12.301751",
   "description": "Buddy Switch platform binary (linux-arm64)",
   "os": [
     "linux"
