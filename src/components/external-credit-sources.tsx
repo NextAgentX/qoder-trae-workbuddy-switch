@@ -34,6 +34,16 @@ import { Switch } from "@/components/ui/switch";
 import { externalAccountStateLabel } from "@/components/external-doubao-checkin";
 import type { AccountViewMode } from "@/lib/account-list-view";
 
+export function mergeRefreshedAccounts(
+  current: api.ExternalCreditAccount[],
+  refreshed: api.ExternalCreditAccount[],
+): api.ExternalCreditAccount[] {
+  return current.map((item) => {
+    const found = refreshed.find((row) => row.id === item.id);
+    return found ? { ...item, ...found } : item;
+  });
+}
+
 const PROVIDERS: api.ExternalCreditProvider[] = ["doubao", "loomy", "raccoon", "minimax"];
 const CHECKIN_PROVIDERS = new Set<api.ExternalCreditProvider>(["doubao", "loomy", "raccoon"]);
 function isCheckinProvider(provider: api.ExternalCreditProvider): boolean {
@@ -257,8 +267,11 @@ export function ExternalCreditSources({ lockedProvider, lowBalanceThreshold = 0,
     try {
       const result = await api.refreshExternalCreditProvider(account.provider);
       const next = result.accounts ?? [];
-      setAccounts(next);
-      onAccountsChange?.(next);
+      // 按 id 合并：保留本地已有的治理字段（enabled / autoCheckin 等），
+      // 只用刷新接口返回的字段覆盖，避免部分响应字段缺失时把停用开关弹回默认启用。
+      const merged = mergeRefreshedAccounts(accounts, next);
+      setAccounts(merged);
+      onAccountsChange?.(merged);
       toast.success(t("wbStats.externalCredit.refreshed"));
     } catch (cause) {
       toast.error(api.asError(cause));
