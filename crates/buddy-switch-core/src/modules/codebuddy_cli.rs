@@ -996,7 +996,11 @@ fn install_env_auth() -> Result<Value, String> {
         .and_then(|(index, _)| accounts.get(index))
         .or_else(|| accounts.first())
         .ok_or_else(|| auth_config_error("账号阶段", "当前没有可供 CodeBuddy CLI 使用的账号"))?;
-    let token = settings_account_token(active)?;
+    let active = crate::modules::credential_holders::reconcile_and_persist_if_needed(
+        crate::modules::region::Region::Cn,
+        active,
+    )?;
+    let token = settings_account_token(&active)?;
     let (previous_settings, settings_value) = prepare_settings_env_update(&settings, token)?;
     commit_settings_env_update(
         &settings,
@@ -1161,10 +1165,14 @@ pub fn set_active_account(account_id: &str) -> Result<Value, String> {
         );
     }
 
-    let accounts = account::load_accounts();
+    let mut accounts = account::load_accounts();
     let Some((index, canonical_id)) = account_index(&accounts, account_id) else {
         return Err("账号不存在".to_string());
     };
+    accounts[index] = crate::modules::credential_holders::reconcile_and_persist_if_needed(
+        crate::modules::region::Region::Cn,
+        &accounts[index],
+    )?;
 
     // Windows 先验证并生成完整 settings，再写独立账号状态，避免无效 JSON、
     // 缺失 token 等前置错误造成只有 state.json 被修改的半成功。
@@ -1217,6 +1225,10 @@ pub fn set_active_account(account_id: &str) -> Result<Value, String> {
         }
     }
 
+    let _ = crate::modules::credential_holders::broadcast_generation(
+        crate::modules::region::Region::Cn,
+        &accounts[index],
+    );
     Ok(json!({
         "ok": true,
         "configured": true,
@@ -1229,10 +1241,173 @@ pub fn set_active_account(account_id: &str) -> Result<Value, String> {
     }))
 }
 
+/// 供凭据持有者层读取的 CLI settings 环境桥接状态。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CliBridgeState {
+    pub env_token: Option<String>,
+    pub helper_configured: bool,
+    pub gateway_mode: bool,
+}
+
+pub(crate) fn bridge_state_for_holders() -> CliBridgeState {
+    let settings = read_json_file(&settings_path()).unwrap_or(Value::Null);
+    let env_token = settings
+        .get("env")
+        .and_then(Value::as_object)
+        .and_then(|env| env.get(CODEBUDDY_AUTH_TOKEN))
+        .and_then(Value::as_str)
+        .map(clean_bearer_token)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_string);
+    let helper_configured = settings
+        .get(API_KEY_HELPER)
+        .and_then(Value::as_str)
+        .map(|command| !command.trim().is_empty())
+        .unwrap_or(false);
+    CliBridgeState {
+        env_token,
+        helper_configured,
+        gateway_mode: local_gateway_endpoint().is_some(),
+    }
+}
+
+/// 当前 CLI 活跃账号 id（来自 state.json；无状态时回退 accounts[0]）。
+pub(crate) fn active_account_id_for_holders() -> Option<String> {
+    let accounts = account::load_accounts();
+    let state = load_state();
+    state_account_index(&state, &accounts).map(|(_, id)| id)
+}
+
+/// 由持有者层调用：强制把指定账号的最新 access token 写入 CLI settings env。
+///
+/// 与后台旁路不同，这里不要求 settings 里仍是刷新前的旧 token —— 回捕/OAuth
+/// 登录/切换都可能改变账号库，而 CLI env 必须跟着最新代次走。
+pub(crate) fn sync_env_token_for_account(account_value: &Value) -> Result<bool, String> {
+    if !cfg!(windows) {
+        return Ok(false);
+    }
+    if local_gateway_endpoint().is_some() {
+        return Ok(false);
+    }
+    if process_env_token_present() {
+        return Ok(false);
+    }
+    let settings = settings_path();
+    let Some(current_settings) = read_json_file(&settings) else {
+        return Ok(false);
+    };
+    let Some(current_token) = settings_env_token(&current_settings).map(str::to_string) else {
+        return Ok(false);
+    };
+    let accounts = account::load_accounts();
+    let state = load_state();
+    let Some((_, active_id)) = state_account_index(&state, &accounts) else {
+        return Ok(false);
+    };
+    let account_id = account_value.get("id").and_then(Value::as_str);
+    if account_id != Some(active_id.as_str()) {
+        return Ok(false);
+    }
+    let Some(updated_token) = account_value.get("access_token").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    let updated_clean = clean_bearer_token(updated_token);
+    if updated_clean.is_empty() || clean_bearer_token(&current_token) == updated_clean {
+        return Ok(false);
+    }
+    let (previous, value) = prepare_settings_env_update(&settings, updated_token)?;
+    commit_settings_env_update(&settings, previous.as_deref(), &value, updated_token)?;
+    Ok(true)
+}
+
+/// Windows 上 CLI 真实进程是 `node.exe`，命令行里带这个包路径片段。
+///
+/// 非 Windows 的生产构建只在单测（[`node_command_line_is_codebuddy_cli`]）里用到它，
+/// 故按「测试构建或 Windows」裁剪，避免 `-D warnings` 下在 Linux / macOS 报 dead_code。
+#[cfg(any(test, target_os = "windows"))]
+const CLI_COMMAND_MARKER: &str = "codebuddy-code";
+
+/// 判定一条 `node.exe` 命令行是否属于 CodeBuddy CLI（纯函数，供单测钉住）。
+#[cfg(test)]
+pub(crate) fn node_command_line_is_codebuddy_cli(command_line: &str) -> bool {
+    command_line
+        .to_ascii_lowercase()
+        .contains(CLI_COMMAND_MARKER)
+}
+
+/// 判定 CodeBuddy CLI 自身进程是否可能在运行。探测失败按在跑处理。
+///
+/// ★ Windows 上 `codebuddy` 只是 `.cmd`/`.ps1` 垫片，真实进程是
+/// `node.exe .../@tencent-ai/codebuddy-code/bin/codebuddy`：只按映像名查
+/// `codebuddy.exe` / `codebuddy` 永远查不到，会让「运行中持有者不轮换」
+/// 这条保护对 CLI 完全失效。
+/// 短缓存避免一次观测/连续积分查询反复起 PowerShell。
+pub(crate) fn cli_process_running() -> bool {
+    #[cfg(test)]
+    if crate::modules::config::home_override_dir().is_some() {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+        const CACHE_TTL: Duration = Duration::from_secs(3);
+        static CACHE: OnceLock<Mutex<(Option<Instant>, bool)>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new((None, false)));
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let (Some(at), running) = *guard {
+            if at.elapsed() < CACHE_TTL {
+                return running;
+            }
+        }
+        let running = cli_process_running_uncached();
+        *guard = (Some(Instant::now()), running);
+        return running;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        cli_process_running_uncached()
+    }
+}
+
+fn cli_process_running_uncached() -> bool {
+    for image in ["codebuddy.exe", "codebuddy"] {
+        if crate::modules::process::is_image_running(image) {
+            return true;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // 查询失败按运行中处理（fail-closed），避免误判「CLI 没跑」后轮换 token。
+        return crate::modules::process::windows_node_command_line_contains(CLI_COMMAND_MARKER, 3)
+            .unwrap_or(true);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn node_command_line_matches_codebuddy_cli() {
+        assert!(node_command_line_is_codebuddy_cli(
+            r#"\"E:\node\node.exe\" E:\node\node_modules/@tencent-ai/codebuddy-code/bin/codebuddy --resume=abc"#
+        ));
+        assert!(node_command_line_is_codebuddy_cli(
+            r#"node C:\Users\me\AppData\Roaming\npm\node_modules\@tencent-ai\codebuddy-code\dist\codebuddy.js"#
+        ));
+        assert!(!node_command_line_is_codebuddy_cli(
+            r#"\"E:\node\node.exe\" E:\work\server.js"#
+        ));
+    }
 
     fn helper_test_dir() -> PathBuf {
         std::env::temp_dir().join(format!(

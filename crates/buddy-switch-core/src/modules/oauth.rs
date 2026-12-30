@@ -211,6 +211,8 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
         //   立刻拿这枚全新的 refresh token 再轮换一次 —— 官方客户端手里的同族旧代
         //   随即失效并被整族吊销（刚登录就 401）。
         "refreshedAt": now_ms(),
+        "credentialUpdatedAt": now_ms(),
+        "credentialSource": "oauth",
     });
 
     let account = match account::save_collected_account_for(region, account.clone()) {

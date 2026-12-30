@@ -1840,6 +1840,8 @@ fn apply_tokens_to_account(existing: &Value, tokens: &RecoveryTokens, profile: &
     obj.insert("auth_raw".to_string(), tokens.data.clone());
     obj.insert("profile_raw".to_string(), profile.clone());
     obj.insert("refreshedAt".to_string(), json!(now_ms()));
+    obj.insert("credentialUpdatedAt".to_string(), json!(now_ms()));
+    obj.insert("credentialSource".to_string(), json!("web_session"));
     if let Some(uid) = profile.get("uid").and_then(Value::as_str) {
         obj.insert("uid".to_string(), json!(uid));
     }

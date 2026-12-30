@@ -186,10 +186,16 @@ pub fn codebuddy_ide_data_dir(flavor: CodeBuddyIdeFlavor) -> Option<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
+        if let Some(home) = crate::modules::config::home_override_dir() {
+            return Some(home.join("AppData/Roaming").join(name));
+        }
         dirs::data_dir().map(|d| d.join(name))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        if let Some(home) = crate::modules::config::home_override_dir() {
+            return Some(home.join(".config").join(name));
+        }
         dirs::config_dir().map(|d| d.join(name))
     }
 }

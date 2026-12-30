@@ -59,6 +59,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
 
+use buddy_switch_core::modules::config::now_ms;
 #[cfg(target_os = "windows")]
 use buddy_switch_core::modules::runtime_log;
 
@@ -100,13 +101,23 @@ fn slug_for(key: &str) -> String {
     slug
 }
 
-/// 本次登录要用的新 label —— **永不复用**（见文件头「一次登录 = 一个窗口」）。
-fn next_label(key: &str) -> String {
+/// 构造本次登录的 label —— 同一进程内序号递增，跨进程用毫秒时间戳隔离。
+///
+/// ★ 只靠 `SEQ` 不够：应用重启后序号从 1 重新开始，会再次命中
+/// `auth-web-wb-cn-1/2/3` 这些旧目录，导致 WebView2 复用旧 Cookie / 登录态
+/// （登录页仍显示上次甚至更早的账号，也违背「一次登录 = 一份独立 profile」）。
+fn label_for(key: &str, epoch_ms: i64, seq: u64) -> String {
     format!(
-        "{LABEL_PREFIX}-{}-{}",
+        "{LABEL_PREFIX}-{}-{}-{}",
         slug_for(key),
-        SEQ.fetch_add(1, Ordering::SeqCst)
+        epoch_ms.max(0),
+        seq
     )
+}
+
+/// 本次登录要用的新 label —— 同一进程内不复用，跨进程靠时间戳也不复用。
+fn next_label(key: &str) -> String {
+    label_for(key, now_ms(), SEQ.fetch_add(1, Ordering::SeqCst))
 }
 
 /// `close` 的安全边界：只接受本模块生成的 label（`auth-web-{slug}-{序号}`）。
@@ -294,6 +305,11 @@ mod tests {
         );
         // 空 key 有兜底（否则会建出一个名为 `auth-web--1` 的窗口）
         assert!(next_label("   ").starts_with("auth-web-default-"));
+        // ★ 跨进程重启（同一序号 1）也必须拿到不同 label/profile，不能复用旧 Cookie
+        let first_launch = label_for("wb-cn", 1_700_000_000_000, 1);
+        let second_launch = label_for("wb-cn", 1_700_000_000_001, 1);
+        assert_ne!(first_launch, second_launch, "重启后 profile 目录不得复用");
+        assert!(is_own_label(&first_launch) && is_own_label(&second_launch));
     }
 
     /// `close` 的安全边界：不能让渲染层用一个任意 label 销毁主窗口。
