@@ -3,6 +3,7 @@
 //! 每个 provider 使用自己的 listener、API key 与凭据池，不接入 WorkBuddy/Trae/Qoder
 //! 账号池。服务只监听本机回环地址；上游域名固定在代码中，避免凭据转发到用户指定地址。
 
+use crate::protocol::codex_continuation::{self, Mode, Retry};
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -1269,6 +1270,11 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         Protocol::Responses => crate::protocol::responses::to_upstream_request(&payload),
     };
     let mut upstream_payload = upstream_payload;
+    let codex = if state.provider == Provider::Raccoon && protocol == Protocol::Responses {
+        codex_continuation::prepare(&headers, &payload, &mut upstream_payload)
+    } else {
+        Mode::Off
+    };
     upstream_payload["stream"] = json!(true);
     upstream_payload["stream_options"] = json!({"include_usage": true});
     let model = payload
@@ -1472,6 +1478,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
             url: url.to_string(),
             retry_delay_ms: RATE_LIMIT_RETRY_DELAY_MS,
             rotation_budget: ROTATION_BUDGET,
+            codex,
         },
     )
     .await
@@ -1487,6 +1494,7 @@ struct RotationParams {
     url: String,
     retry_delay_ms: u64,
     rotation_budget: Duration,
+    codex: Mode,
 }
 
 async fn run_non_doubao_rotation(
@@ -1504,6 +1512,7 @@ async fn run_non_doubao_rotation(
         url,
         retry_delay_ms,
         rotation_budget,
+        codex,
     } = params;
     let model = model.as_str();
     let original_request = &original_request;
@@ -1529,9 +1538,12 @@ async fn run_non_doubao_rotation(
         loop {
             let attempt_no = attempts.len() + 1;
             let req_started = Instant::now();
-            let sent = build_upstream_chat_request(state, account, &url, &upstream_payload)
-                .send()
-                .await;
+            let builder = build_upstream_chat_request(state, account, &url, &upstream_payload);
+            // The exact same converted payload is retried on another account only
+            // before a successful upstream response starts streaming.
+            // 只保留实际命中账号的请求模板；补救不再推进轮询游标。
+            let template = codex.can_retry().then(|| builder.try_clone()).flatten();
+            let sent = builder.send().await;
             let latency_ms = req_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
             let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -1583,6 +1595,34 @@ async fn run_non_doubao_rotation(
                             latency_ms
                         ),
                     );
+                    let retry = template.map(|builder| {
+                        let client = state.client.clone();
+                        let name = model.to_owned();
+                        let retry_body = upstream_payload.clone();
+                        codex_continuation::retry(retry_body, move |body| async move {
+                            let mut req = builder.json(&body).build().ok()?;
+                            req.headers_mut().insert(
+                                "x-raccoon-turn-id",
+                                HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()).ok()?,
+                            );
+                            let res = client.execute(req).await.ok()?;
+                            let status = res.status();
+                            let stream = record_stream(
+                                res.bytes_stream(),
+                                Provider::Raccoon,
+                                Protocol::Responses,
+                                &name,
+                                status,
+                                Vec::new(),
+                            );
+                            let acc = codex_continuation::collect(stream).await;
+                            if status.is_success() {
+                                acc
+                            } else {
+                                None
+                            }
+                        })
+                    });
                     let mut resp = adapt_response(
                         response,
                         state.provider,
@@ -1591,6 +1631,7 @@ async fn run_non_doubao_rotation(
                         client_stream,
                         original_request,
                         all_attempts.clone(),
+                        (codex, retry),
                     )
                     .await;
                     attach_attempts_to_response(&mut resp, &all_attempts);
@@ -2154,6 +2195,7 @@ async fn adapt_response(
     client_stream: bool,
     original_request: &Value,
     attempts: Vec<Value>,
+    codex: (Mode, Option<Retry>),
 ) -> Response {
     let status =
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -2208,7 +2250,8 @@ async fn adapt_response(
                     Box::pin(stream),
                     model.to_string(),
                     custom,
-                );
+                )
+                .with_codex(codex.0, codex.1);
                 Response::new(Body::from_stream(mapped))
             }
         };
@@ -4479,6 +4522,7 @@ mod tests {
                 url: upstream.url(),
                 retry_delay_ms: 0,
                 rotation_budget: Duration::from_secs(10),
+                codex: Mode::Off,
             },
         )
         .await;
@@ -4544,6 +4588,7 @@ mod tests {
                 url: upstream.url(),
                 retry_delay_ms: 0,
                 rotation_budget: Duration::from_secs(10),
+                codex: Mode::Off,
             },
         )
         .await;
@@ -4585,6 +4630,7 @@ mod tests {
                 url: upstream.url(),
                 retry_delay_ms: 0,
                 rotation_budget: Duration::from_secs(10),
+                codex: Mode::Off,
             },
         )
         .await;

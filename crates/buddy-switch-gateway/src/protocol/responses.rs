@@ -37,6 +37,7 @@ use axum::body::Bytes;
 use futures_util::Stream;
 use serde_json::{json, Map, Value};
 
+use super::codex_continuation::{self, Mode, Retry};
 use crate::protocol::openai::{sse_event, CompletionAccumulator, ToolCallAccum};
 
 /// 单行缓冲区上限：畸形流（永不出现 `\n`）不得让内存无界增长。超限时原样冲刷保底。
@@ -1339,6 +1340,12 @@ pub struct ResponsesSseStream<S> {
     failed: bool,
     /// ★ issue #129：账号故障自动切换的失败信号（`None` = 开关关闭 / 未接入）。
     failover: Option<ResponsesFailover>,
+    codex: Mode,
+    retry: Option<Retry>,
+    retrying: bool,
+    finish_reason: Option<String>,
+    saw_done: bool,
+    invalid_frame: bool,
 }
 
 /// Responses 出口的失败信号 + 对外文案所需的上下文。
@@ -1375,7 +1382,156 @@ impl<S> ResponsesSseStream<S> {
             state_chain: None,
             failed: false,
             failover: None,
+            codex: Mode::Off,
+            retry: None,
+            retrying: false,
+            finish_reason: None,
+            saw_done: false,
+            invalid_frame: false,
         }
+    }
+
+    pub(crate) fn with_codex(mut self, mode: Mode, retry: Option<Retry>) -> Self {
+        self.codex = mode;
+        if mode.can_retry() {
+            self.retry = retry;
+        }
+        self
+    }
+
+    fn message_item(&self) -> Value {
+        let mut item = json!({
+            "id": self.message_id, "type":"message","status":"completed","role":"assistant",
+            "content":[{"type":"output_text","text":self.text,"annotations":[]}],
+        });
+        if self.codex != Mode::Off && !self.tool_calls.is_empty() {
+            item["phase"] = json!("commentary");
+        } else if self.codex != Mode::Off && self.finish_reason.as_deref() == Some("stop") {
+            item["phase"] = json!("final_answer");
+        }
+        item
+    }
+
+    fn close_upstream(&mut self) {
+        if self.codex != Mode::Off {
+            if self.fail_on_break() {
+                return;
+            }
+            let reason = self.finish_reason.as_deref();
+            if self.invalid_frame
+                || !self.buffer.iter().all(u8::is_ascii_whitespace)
+                || (!self.saw_done && reason.is_none())
+                || (reason == Some("tool_calls") && self.tool_calls.is_empty())
+            {
+                self.fail(
+                    &crate::pool::UpstreamEvent::Server,
+                    "incomplete upstream stream",
+                );
+                return;
+            }
+            if matches!(reason, Some("length" | "content_filter")) {
+                let limit = reason == Some("length");
+                self.ensure_started();
+                let mut response = self.response_skeleton("incomplete");
+                response["incomplete_details"] =
+                    json!({"reason":if limit{"max_output_tokens"}else{"content_filter"}});
+                response["output"] = if self.message_open {
+                    let mut partial = self.message_item();
+                    partial["status"] = json!("incomplete");
+                    json!([partial])
+                } else {
+                    json!([])
+                };
+                response["usage"] = build_responses_usage(
+                    self.usage.as_ref(),
+                    self.usage
+                        .as_ref()
+                        .and_then(|u| u["prompt_tokens"].as_u64())
+                        .unwrap_or(0),
+                    self.usage
+                        .as_ref()
+                        .and_then(|u| u["completion_tokens"].as_u64())
+                        .unwrap_or(0),
+                );
+                self.push_event(
+                    "response.incomplete",
+                    json!({"type":"response.incomplete","response":response}),
+                );
+                self.finished = true;
+                return;
+            }
+            if self.retry.is_some()
+                && self.saw_done
+                && reason == Some("stop")
+                && self.tool_calls.is_empty()
+                && codex_continuation::progress(&self.text, self.codex)
+            {
+                self.retrying = true;
+                return;
+            }
+        }
+        self.finish();
+        self.finished = true;
+    }
+
+    fn complete_retry(&mut self, result: Option<CompletionAccumulator>) {
+        let outcome = match result {
+            None => "failed",
+            Some(acc) => {
+                if let Some(extra) = acc.raw_usage.filter(Value::is_object) {
+                    let usage = self.usage.get_or_insert_with(|| json!({}));
+                    // 两次请求可能采用不同的缓存/推理用量字段，先按原有规则归一化。
+                    let first = build_responses_usage(Some(usage), 0, 0);
+                    let second = build_responses_usage(Some(&extra), 0, 0);
+                    for (raw, mapped, key) in [
+                        (
+                            "prompt_tokens_details",
+                            "input_tokens_details",
+                            "cached_tokens",
+                        ),
+                        (
+                            "completion_tokens_details",
+                            "output_tokens_details",
+                            "reasoning_tokens",
+                        ),
+                    ] {
+                        let total = first[mapped][key]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .saturating_add(second[mapped][key].as_u64().unwrap_or(0));
+                        if total > 0 {
+                            if !usage[raw].is_object() {
+                                usage[raw] = json!({});
+                            }
+                            usage[raw][key] = json!(total);
+                        }
+                    }
+                    for key in ["prompt_tokens", "completion_tokens"] {
+                        usage[key] = json!(usage[key]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .saturating_add(extra[key].as_u64().unwrap_or(0)));
+                    }
+                }
+                if acc.tool_calls.is_empty() {
+                    "no_valid_call"
+                } else {
+                    // 复用原来的增量转换，确保 namespace、custom、done 和续接状态完全一致。
+                    for (index, c) in acc.tool_calls.into_iter().enumerate() {
+                        self.handle_payload(&json!({"choices":[{"delta":{"tool_calls":[{
+                            "index":index,"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}
+                        }]}}]}).to_string());
+                    }
+                    "recovered"
+                }
+            }
+        };
+        buddy_switch_core::modules::runtime_log::info(
+            "codex-continuation",
+            format!("outcome={outcome} calls={}", self.tool_calls.len()),
+        );
+        self.finish();
+        self.finished = true;
     }
 
     pub fn with_state_chain(mut self, scope: String, transcript: Vec<Value>) -> Self {
@@ -1553,16 +1709,19 @@ impl<S> ResponsesSseStream<S> {
 
     /// 吞入一个上游 SSE `data:` 负载，产出 0..n 个 Responses 事件。
     fn handle_payload(&mut self, payload: &str) {
-        if payload == "[DONE]" || payload.is_empty() {
+        if payload == "[DONE]" {
+            self.saw_done = true;
+            return;
+        }
+        if payload.is_empty() {
             return;
         }
         let Ok(chunk) = serde_json::from_str::<Value>(payload) else {
+            self.invalid_frame = true;
             return;
         };
-        if let Some(usage) = chunk.get("usage") {
-            if !usage.is_null() {
-                self.usage = Some(usage.clone());
-            }
+        if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
+            self.usage = Some(usage.clone());
         }
         // 上游中途报错（Qoder 的 `event:error` 帧、WB 的 `{"error":{…}}` 分片）——
         // **必须转成 Responses 的 `error` 事件**：否则本层只看到「没有 choices」，
@@ -1594,6 +1753,9 @@ impl<S> ResponsesSseStream<S> {
         else {
             return;
         };
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+            self.finish_reason = Some(reason.to_owned());
+        }
         let Some(delta) = choice.get("delta") else {
             return;
         };
@@ -1795,19 +1957,12 @@ impl<S> ResponsesSseStream<S> {
                     "part": {"type": "output_text", "text": self.text, "annotations": []},
                 }),
             );
-            let id = self.message_id.clone();
             self.push_event(
                 "response.output_item.done",
                 json!({
                     "type": "response.output_item.done",
                     "output_index": 1,
-                    "item": {
-                        "id": id,
-                        "type": "message",
-                        "status": "completed",
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": self.text, "annotations": []}],
-                    },
+                    "item": self.message_item(),
                 }),
             );
         }
@@ -1901,13 +2056,7 @@ impl<S> ResponsesSseStream<S> {
             }));
         }
         if self.message_open {
-            output.push(json!({
-                "id": self.message_id,
-                "type": "message",
-                "status": "completed",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": self.text, "annotations": []}],
-            }));
+            output.push(self.message_item());
         }
         for index in 0..self.tool_calls.len() {
             if !self.tool_open.get(index).copied().unwrap_or(false) {
@@ -2004,6 +2153,7 @@ impl<S> ResponsesSseStream<S> {
             }
         }
         if self.buffer.len() > MAX_LINE_BUFFER_BYTES {
+            self.invalid_frame = true;
             self.buffer.clear();
         }
     }
@@ -2025,11 +2175,18 @@ where
             if this.finished {
                 return Poll::Ready(None);
             }
+            if this.retrying {
+                if let Some(retry) = this.retry.as_mut() {
+                    let result = std::task::ready!(retry.as_mut().poll(cx));
+                    this.retry = None;
+                    this.complete_retry(result);
+                    continue;
+                }
+            }
             match this.inner.as_mut().poll_next(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => {
-                    this.finish();
-                    this.finished = true;
+                    this.close_upstream();
                     // 回到循环顶部逐条发完 `pending`（`finish` 会一次产出多条事件，
                     // 只 pop 一条就把其余丢掉了）。
                     continue;
@@ -2041,7 +2198,11 @@ where
                     开关开启时发 `error` 事件（可重试）而不是 `finish()` 补
                     `response.completed`。 */
                     if !this.fail_on_break() {
-                        this.finish();
+                        if this.codex != Mode::Off {
+                            this.fail(&crate::pool::UpstreamEvent::Server, "upstream disconnected");
+                        } else {
+                            this.finish();
+                        }
                     }
                     this.finished = true;
                     continue;
