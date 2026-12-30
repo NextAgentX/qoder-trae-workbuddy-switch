@@ -18,6 +18,7 @@ use buddy_switch_core::modules::runtime_log;
 
 use crate::logging::RequestMeta;
 use crate::outbound::PromptMode;
+use crate::protocol::codex_continuation::{self, Mode};
 use crate::protocol::openai::CompletionAccumulator;
 use crate::protocol::responses::{to_response_object, to_upstream_request, ResponsesSseStream};
 use crate::routes::relay::{self, RelayKind, RelayOutcome, RelayRequest};
@@ -152,7 +153,8 @@ pub async fn responses_for_region(
         std::sync::Arc::new(crate::protocol::responses::custom_tool_names(&parsed));
 
     // Responses 请求 → 上游（chat.completions 形态）。
-    let upstream_body = to_upstream_request(&parsed);
+    let mut upstream_body = to_upstream_request(&parsed);
+    let mut codex = codex_continuation::prepare(&headers, &parsed, &mut upstream_body);
     let upstream_raw = serde_json::to_string(&upstream_body).unwrap_or_else(|_| "{}".to_string());
     let raw = if model == requested_model {
         upstream_raw
@@ -329,35 +331,127 @@ pub async fn responses_for_region(
             let mut resp = if wants_stream {
                 // ★ 流式请求的日志**推迟到流结束**才写（与 chat / messages 同源）：
                 //   写日志时用量还没到达，此前只能写死 0（实测本机 200/200 条全 0）。
+                let meta = RequestMeta {
+                    endpoint: "/v1/responses",
+                    key_id: key.as_deref().map(|actor| actor.key_id.clone()),
+                    key_scope: key.as_deref().map(|actor| actor.scope),
+                    method: "POST",
+                    region,
+                    // 留给 `with_failover` 的对外文案（下面还要读一次）。
+                    account: account.clone(),
+                    account_uid: uid.clone(),
+                    model: model.clone(),
+                    status: 200,
+                    // TTFB：现在就填实（sink **不会**覆盖它）。
+                    latency_ms: header_at_ms,
+                    // 占位：由 sink 在流结束时补齐。
+                    total_ms: 0,
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                    cached_tokens: None,
+                    credit: 0.0,
+                    stream: true,
+                    // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
+                    error: None,
+                    // ★ 换号链；成功请求也记。
+                    attempts: log_attempts.clone(),
+                    // ★ 选号原因（诊断开启时才会被填）。
+                    selection_reason: selection_reason.clone(),
+                };
+                if fallback.is_some()
+                    || (codex != Mode::Off
+                        && (state.degrade_active(timeutil::now_ms()).await
+                            || state.outbound_options().await.prompt.mode == PromptMode::Custom))
+                {
+                    codex = Mode::Off;
+                }
+                let retry = if codex.can_retry() {
+                    let state = state.clone();
+                    let model = model.clone();
+                    let key = key.clone();
+                    let mut meta = meta.clone();
+                    upstream_body["model"] = Value::String(model.clone());
+                    Some(codex_continuation::retry(
+                        upstream_body,
+                        move |body| async move {
+                            // 与初次请求共用路由、Key 配额、会话粘性及账本，使用独立的请求 ID。
+                            let started = Instant::now();
+                            let (id, trace) =
+                                session_headers::resolve_turn_ids_for_region(region, None, None);
+                            let raw = serde_json::to_string(&body).ok()?;
+                            let outcome = run(
+                                &state,
+                                region,
+                                &raw,
+                                &model,
+                                session_key.clone(),
+                                turn_key.as_deref(),
+                                id.as_deref(),
+                                trace,
+                                key.as_deref(),
+                            )
+                            .await
+                            .ok()?;
+                            let RelayOutcome::Ok {
+                                response,
+                                prefix,
+                                account,
+                                uid,
+                                fallback,
+                                attempts,
+                                selection_reason,
+                            } = outcome
+                            else {
+                                return None;
+                            };
+                            meta.account = account;
+                            meta.account_uid = uid.clone();
+                            meta.model = fallback.as_ref().map(|f| f.to.clone()).unwrap_or(model);
+                            meta.latency_ms = started.elapsed().as_millis() as i64;
+                            meta.attempts = attempts
+                                .iter()
+                                .map(crate::error::UpstreamAttempt::to_value)
+                                .collect();
+                            meta.selection_reason = selection_reason;
+                            let actual = meta.model.clone();
+                            let failure = crate::failover::StreamFailure::new(auto_failover);
+                            let sinks = relay::stream_sinks(
+                                &state,
+                                meta,
+                                started,
+                                &uid,
+                                &actual,
+                                key.as_deref(),
+                                Some(failure.clone()),
+                            );
+                            let sticky =
+                                relay::sticky_key_for(region, &actual, session_key.as_deref());
+                            let stream = crate::protocol::usage_tap::UsageTap::new(
+                                relay::prefix_stream(prefix, response),
+                                sinks,
+                            )
+                            .with_error_sink(relay::envelope_error_sink(
+                                &state,
+                                region,
+                                &uid,
+                                &actual,
+                                sticky.as_deref(),
+                            ))
+                            .with_failure(Some(failure));
+                            let acc = codex_continuation::collect(stream).await;
+                            if fallback.is_none() {
+                                acc
+                            } else {
+                                None
+                            }
+                        },
+                    ))
+                } else {
+                    None
+                };
                 let sinks = relay::stream_sinks(
                     &state,
-                    RequestMeta {
-                        endpoint: "/v1/responses",
-                        key_id: key.as_deref().map(|actor| actor.key_id.clone()),
-                        key_scope: key.as_deref().map(|actor| actor.scope),
-                        method: "POST",
-                        region,
-                        // 留给 `with_failover` 的对外文案（下面还要读一次）。
-                        account: account.clone(),
-                        account_uid: uid.clone(),
-                        model: model.clone(),
-                        status: 200,
-                        // TTFB：现在就填实（sink **不会**覆盖它）。
-                        latency_ms: header_at_ms,
-                        // 占位：由 sink 在流结束时补齐。
-                        total_ms: 0,
-                        prompt_tokens: 0,
-                        completion_tokens: 0,
-                        cached_tokens: None,
-                        credit: 0.0,
-                        stream: true,
-                        // ★ issue #129：流中途失败摘要（`None` = 正常结束 / 老条目）。
-                        error: None,
-                        // ★ 换号链；成功请求也记。
-                        attempts: log_attempts.clone(),
-                        // ★ 选号原因（诊断开启时才会被填）。
-                        selection_reason: selection_reason.clone(),
-                    },
+                    meta,
                     started,
                     &uid,
                     &model,
@@ -385,6 +479,7 @@ pub async fn responses_for_region(
                         model.clone(),
                         responses_custom,
                     )
+                    .with_codex(codex, retry)
                     .with_state_chain(response_scope, response_transcript.clone())
                     // ★ issue #129：开关开启时，收尾发 `error` 事件而不是 `response.completed`。
                     .with_failover(Some(failure), &account),

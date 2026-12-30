@@ -3,6 +3,7 @@
 //! 每个 provider 使用自己的 listener、API key 与凭据池，不接入 WorkBuddy/Trae/Qoder
 //! 账号池。服务只监听本机回环地址；上游域名固定在代码中，避免凭据转发到用户指定地址。
 
+use crate::protocol::codex_continuation::{self, Mode, Retry};
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -1182,6 +1183,11 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         Protocol::Responses => crate::protocol::responses::to_upstream_request(&payload),
     };
     let mut upstream_payload = upstream_payload;
+    let codex = if state.provider == Provider::Raccoon && protocol == Protocol::Responses {
+        codex_continuation::prepare(&headers, &payload, &mut upstream_payload)
+    } else {
+        Mode::Off
+    };
     upstream_payload["stream"] = json!(true);
     upstream_payload["stream_options"] = json!({"include_usage": true});
     let model = payload
@@ -1375,6 +1381,8 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         }
         // The exact same converted payload is retried on another account only
         // before a successful upstream response starts streaming.
+        // 只保留实际命中账号的请求模板；补救不再推进轮询游标。
+        let template = codex.can_retry().then(|| upstream.try_clone()).flatten();
         match upstream.json(&upstream_payload).send().await {
             Ok(response) if retryable_status(response.status()) => {
                 response_result = Ok(response);
@@ -1387,6 +1395,32 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
                         .unwrap()
                         .bind(key.to_string(), account.id.clone());
                 }
+                let retry = template.map(|builder| {
+                    let client = state.client.clone();
+                    let name = model.to_owned();
+                    codex_continuation::retry(upstream_payload, move |body| async move {
+                        let mut req = builder.json(&body).build().ok()?;
+                        req.headers_mut().insert(
+                            "x-raccoon-turn-id",
+                            HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()).ok()?,
+                        );
+                        let res = client.execute(req).await.ok()?;
+                        let status = res.status();
+                        let stream = record_stream(
+                            res.bytes_stream(),
+                            Provider::Raccoon,
+                            Protocol::Responses,
+                            &name,
+                            status,
+                        );
+                        let acc = codex_continuation::collect(stream).await;
+                        if status.is_success() {
+                            acc
+                        } else {
+                            None
+                        }
+                    })
+                });
                 return adapt_response(
                     response,
                     state.provider,
@@ -1394,6 +1428,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
                     &model,
                     client_stream,
                     &payload,
+                    (codex, retry),
                 )
                 .await;
             }
@@ -1422,6 +1457,7 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         &model,
         client_stream,
         &payload,
+        (Mode::Off, None),
     )
     .await
 }
@@ -1544,6 +1580,7 @@ async fn adapt_response(
     model: &str,
     client_stream: bool,
     original_request: &Value,
+    codex: (Mode, Option<Retry>),
 ) -> Response {
     let status =
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -1584,7 +1621,8 @@ async fn adapt_response(
                     Box::pin(stream),
                     model.to_string(),
                     custom,
-                );
+                )
+                .with_codex(codex.0, codex.1);
                 Response::new(Body::from_stream(mapped))
             }
         };
