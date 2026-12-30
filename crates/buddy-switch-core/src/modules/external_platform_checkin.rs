@@ -1363,15 +1363,32 @@ async fn post_loomy_daily_checkin(
         return LoomyClaimResult::Auth("Loomy 登录态已失效，请重新添加 session".to_string());
     }
 
+    let body_msg = body
+        .get("error")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+
+    // 重复领取类冲突按幂等已领处理，再回查 summary 确认。
+    // ★ 必须先于下面的 409 验证分支判断：否则任何 HTTP 409 都会先被当成滑块验证，
+    //   把其实已签到的账号误标成 needs_verification。
+    if status == StatusCode::CONFLICT
+        && !code.contains("VERIFICATION")
+        && (code.contains("ALREADY") || body_msg.contains("已"))
+    {
+        return LoomyClaimResult::AlreadyClaimed;
+    }
+
     // 409 安全验证（滑块验证码）或需要人机验证：如实标为需人工验证，绝不伪报成功。
     if status == StatusCode::CONFLICT || code.contains("VERIFICATION") {
-        let msg = body
-            .get("error")
-            .or_else(|| body.get("message"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("请完成安全验证后领取奖励")
-            .to_string();
+        let msg = if body_msg.is_empty() {
+            "请完成安全验证后领取奖励".to_string()
+        } else {
+            body_msg.clone()
+        };
         if code == "DAILY_CHECK_IN_DATE_CHANGED" {
             return LoomyClaimResult::Retryable(msg);
         }
@@ -1409,17 +1426,11 @@ async fn post_loomy_daily_checkin(
         return LoomyClaimResult::Retryable(format!("签到响应状态异常（{dc_status}）"));
     }
 
-    let msg = body
-        .get("error")
-        .or_else(|| body.get("message"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("签到请求失败")
-        .to_string();
-    // 重复领取类冲突按幂等已领处理，再回查 summary 确认。
-    if status == StatusCode::CONFLICT && (code.contains("ALREADY") || msg.contains("已")) {
-        return LoomyClaimResult::AlreadyClaimed;
-    }
+    let msg = if body_msg.is_empty() {
+        "签到请求失败".to_string()
+    } else {
+        body_msg
+    };
     LoomyClaimResult::Retryable(format!("{msg}（HTTP {}）", status.as_u16()))
 }
 

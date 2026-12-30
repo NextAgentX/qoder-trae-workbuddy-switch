@@ -12,8 +12,16 @@ import type { TranslationKey } from "@/locales/zh";
 
 const DONE_STATUSES = new Set(["claimed", "done"]);
 
-function statusLabelKey(status: string | undefined): TranslationKey {
+function statusLabelKey(
+  status: string | undefined,
+  provider?: api.ExternalCreditProvider,
+): TranslationKey {
   const known = status && status.length > 0 ? status : "idle";
+  // Loomy 的错峰队列复用 `pending` 值；豆包的 `pending` 仍是「等待上游回执 / 待确认」语义，
+  // 两者不能共用同一条文案。
+  if (provider === "loomy" && known === "pending") {
+    return "externalPlatforms.checkin.status.queued" as TranslationKey;
+  }
   return `externalPlatforms.checkin.status.${known}` as TranslationKey;
 }
 
@@ -272,7 +280,7 @@ export function ExternalCheckinCard({ provider, onAccountsChanged }: { provider:
                       <span className="rounded-md border px-1.5 py-0.5 text-[10px] text-muted-foreground">{t("externalPlatforms.checkin.accountDisabled")}</span>
                     ) : null}
                     <span className={`rounded-md border px-1.5 py-0.5 text-[10px] ${statusTone(status)}`}>
-                      {status ? t(statusLabelKey(status)) : t("externalPlatforms.checkin.status.idle")}
+                      {status ? t(statusLabelKey(status, provider)) : t("externalPlatforms.checkin.status.idle")}
                     </span>
                     {attempt?.reward != null ? (
                       <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 dark:text-emerald-300">
@@ -321,7 +329,7 @@ export function ExternalCheckinCard({ provider, onAccountsChanged }: { provider:
               <div key={`${record.accountId}-${record.at}-${index}`} className="flex flex-wrap gap-x-2">
                 <span className="tabular-nums">{new Date(record.at).toLocaleString()}</span>
                 <span className="truncate">{record.accountName}</span>
-                <span>{t(statusLabelKey(record.status))}</span>
+                <span>{t(statusLabelKey(record.status, provider))}</span>
                 <span className="min-w-0 flex-1 truncate">{record.message}</span>
               </div>
             ))}
