@@ -44,7 +44,6 @@ export function mergeRefreshedAccounts(
   });
 }
 
-
 const PROVIDERS: api.ExternalCreditProvider[] = ["doubao", "loomy", "raccoon", "minimax"];
 const CHECKIN_PROVIDERS = new Set<api.ExternalCreditProvider>(["doubao", "loomy", "raccoon"]);
 function isCheckinProvider(provider: api.ExternalCreditProvider): boolean {

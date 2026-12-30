@@ -31,4 +31,23 @@ describe("外部平台刷新余额后账号状态合并", () => {
     expect(merged[0].enabled).toBe(false);
     expect(merged[0].remaining).toBe(90);
   });
+
+  it("刷新成功返回显式 null 时会清掉旧错误与失败诊断，不残留需关注状态", () => {
+    const current = [{
+      id: "a", name: "A", provider: "loomy", enabled: true, autoCheckin: true,
+      remaining: 100, error: "Loomy 请求失败（HTTP 502）", state: "ready",
+      upstreamCode: 710012001, failureAt: 1700000000000, lastRequestId: "req-old",
+    }] as unknown as ExternalCreditAccount[];
+    const refreshed = [{
+      id: "a", provider: "loomy", enabled: true, autoCheckin: true,
+      remaining: 120, error: null, state: "ready",
+      upstreamCode: null, failureAt: null, lastRequestId: null, verificationRestored: false,
+    }] as unknown as ExternalCreditAccount[];
+    const merged = mergeRefreshedAccounts(current, refreshed);
+    expect(merged[0].error).toBeNull();
+    expect(merged[0].upstreamCode).toBeNull();
+    expect(merged[0].failureAt).toBeNull();
+    expect(merged[0].lastRequestId).toBeNull();
+    expect(merged[0].remaining).toBe(120);
+  });
 });

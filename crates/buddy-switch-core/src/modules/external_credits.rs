@@ -857,6 +857,11 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     "unit": match account.provider.as_str() { "doubao" => "额度", _ => "积分" },
                     "updatedAt": account.updated_at,
                     "state": account.normalized_state(),
+                    "error": account.last_error,
+                    "upstreamCode": account.upstream_code,
+                    "failureAt": account.failure_at,
+                    "lastRequestId": account.last_request_id,
+                    "verificationRestored": account.verification_restored,
                 }));
             }
             Ok(Some(balance)) => {
@@ -913,6 +918,11 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     "unit": balance.unit,
                     "updatedAt": account.updated_at,
                     "state": account.normalized_state(),
+                    "error": account.last_error,
+                    "upstreamCode": account.upstream_code,
+                    "failureAt": account.failure_at,
+                    "lastRequestId": account.last_request_id,
+                    "verificationRestored": account.verification_restored,
                 }));
             }
             Err(error) => {
@@ -942,6 +952,10 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                     "updatedAt": account.updated_at,
                     "error": error,
                     "state": account.normalized_state(),
+                    "upstreamCode": account.upstream_code,
+                    "failureAt": account.failure_at,
+                    "lastRequestId": account.last_request_id,
+                    "verificationRestored": account.verification_restored,
                 }));
             }
         }
@@ -2354,7 +2368,11 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["ok"], true);
         assert_eq!(rows[0]["skipped"], true);
-        assert!(rows[0].get("error").is_none());
+        // 刷新行与账号列表行字段对齐：成功时显式给出 error: null（前端合并时用它清掉旧错误），
+        // 并带上启停 / 自动签到与失败诊断字段。
+        assert!(rows[0]["error"].is_null());
+        assert_eq!(rows[0]["enabled"], true);
+        assert_eq!(rows[0]["autoCheckin"], false);
 
         let listed = list_accounts_for(Some("minimax")).expect("列出账号");
         assert!(
