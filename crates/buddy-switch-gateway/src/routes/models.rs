@@ -244,6 +244,7 @@ pub async fn handler(State(state): State<GatewayState>, headers: HeaderMap) -> R
         .filter(|model| !is_disabled(&disabled, scope, &model.id))
         .map(|model| model_entry(model, max_context, scope))
         .collect();
+    let data = crate::fusion_child_key_auth::filter_child_models(&record.id, data);
     drop(disabled);
 
     json_response(

@@ -1,0 +1,20 @@
+{
+  "upstreamSha": "1161d7fa77716470b9113980abd2404f0cfa0b2b",
+  "sourceLines": 2504,
+  "entryCount": 167,
+  "lineCoverage": {
+    "nonEmptyLines": 2356,
+    "coveredNonEmptyEntries": 160,
+    "ratio": 0.0679
+  },
+  "tiers": {
+    "explicit_file_match": 0,
+    "candidate_keyword_match": 160,
+    "unmapped": 7
+  },
+  "unmappedRate": 0.0419,
+  "notes": [
+    "semanticVerified=false：关键词/文件路径候选匹配，不等同人工语义等价验收。",
+    "显式文件命中优先于关键词候选；候选映射需人工复核后才能作为回归验收依据。"
+  ]
+}

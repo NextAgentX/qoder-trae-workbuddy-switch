@@ -61,6 +61,36 @@ pub(crate) use buddy_switch_core::modules::trae::region::TraeRegion;
 // handler 函数经 `pub use` 进入 `api` 作用域，路由表与 `crate::api::` 外部路径保持不变。
 #[path = "accounts.rs"]
 mod accounts_handlers;
+#[path = "fusion_wave4.rs"]
+mod fusion_wave4_handlers;
+pub use fusion_wave4_handlers::*;
+
+#[path = "fusion_wave56.rs"]
+mod fusion_wave56_handlers;
+pub use fusion_wave56_handlers::*;
+
+#[path = "../../../../src-tauri/src/commands/fusion_exec_logic.rs"]
+#[allow(dead_code)]
+mod fusion_exec_logic;
+
+#[path = "fusion_exec.rs"]
+#[allow(dead_code)]
+mod fusion_exec_handlers;
+pub use fusion_exec_handlers::*;
+
+#[path = "../../../../src-tauri/src/commands/fusion_nonfile_link_logic.rs"]
+#[allow(dead_code)]
+mod fusion_nonfile_link_logic;
+
+#[path = "fusion_nonfile_link.rs"]
+#[allow(dead_code)]
+mod fusion_nonfile_link_handlers;
+pub use fusion_nonfile_link_handlers::*;
+
+#[cfg(test)]
+#[path = "fusion_wave56_routes_smoke.rs"]
+mod fusion_wave56_routes_smoke;
+
 pub use accounts_handlers::*;
 #[path = "backup.rs"]
 mod backup_handlers;
@@ -151,6 +181,53 @@ pub fn router() -> Router {
 /// 管理面 API 路由（**不含 fallback**）。
 fn api_routes() -> Router {
     Router::new()
+        .route("/api/fusion-wave4/strategy-pick-preview", post(api_fusion_strategy_pick_preview))
+        .route("/api/fusion-wave4/netproxy-decide-preview", post(api_fusion_netproxy_decide_preview))
+        .route("/api/fusion-wave4/region-alias-resolve", post(api_fusion_region_alias_resolve))
+        .route("/api/fusion-wave4/config-apply-preview", post(api_fusion_config_apply_preview))
+        .route("/api/fusion-wave4/merge-aggregate-models", post(api_fusion_merge_aggregate_models))
+        .route("/api/fusion-wave4/provider-schema-describe", post(api_fusion_provider_schema_describe))
+        .route("/api/fusion-wave4/provider-schema-validate", post(api_fusion_provider_schema_validate))
+        .route("/api/fusion-wave4/deeplink-import-preview", post(api_fusion_deeplink_import_preview))
+        .route("/api/fusion-wave4/skill-security-scan", post(api_fusion_skill_security_scan))
+        .route("/api/fusion-wave4/compression-preview", post(api_fusion_compression_preview))
+        .route("/api/fusion-wave4/desktop-shell-audit", post(api_fusion_desktop_shell_audit))
+        .route("/api/fusion-wave4/brand-icons-report", post(api_fusion_brand_icons_report))
+        .route("/api/fusion-wave4/schema-safety-check", post(api_fusion_schema_safety_check))
+        .route("/api/fusion-wave4/yaml-merge-preview", post(api_fusion_yaml_merge_preview))
+        .route("/api/fusion-wave4/balance-dsl-eval", post(api_fusion_balance_dsl_eval))
+        .route("/api/fusion-wave4/vendor-balance-parse", post(api_fusion_vendor_balance_parse))
+        .route("/api/fusion-wave4/presets-search", post(api_fusion_presets_search))
+        .route("/api/fusion-wave4/search-standin-plan", post(api_fusion_search_standin_plan))
+        .route("/api/fusion-wave4/fork-audit-validate", post(api_fusion_fork_audit_validate))
+        .route("/api/fusion-delta/plan-upgrade", post(api_fusion_delta_plan_upgrade))
+        .route("/api/fusion-delta/verify-patch", post(api_fusion_delta_verify_patch))
+        .route("/api/fusion-wave56/wire-decode-preview", post(api_fusion_wire_decode_preview))
+        .route("/api/fusion-wave56/outbound-compression-preview", post(api_fusion_outbound_compression_preview))
+        .route("/api/fusion-wave56/aggregate-catalog-preview", post(api_fusion_aggregate_catalog_preview))
+        .route("/api/fusion-wave56/codex-catalog-preview", post(api_fusion_codex_catalog_preview))
+        .route("/api/fusion-wave56/skills-archive-preview", post(api_fusion_skills_archive_preview))
+        .route("/api/fusion-wave56/pull-sync-plan-preview", post(api_fusion_pull_sync_plan_preview))
+        .route("/api/fusion-wave56/restore-args-preview", post(api_fusion_restore_args_preview))
+        .route("/api/fusion-wave56/restore-plan-preview", post(api_fusion_restore_plan_preview))
+        .route("/api/fusion-wave56/route-activity-preview", post(api_fusion_route_activity_preview))
+        .route("/api/fusion-wave56/route-access-preview", post(api_fusion_route_access_preview))
+        .route("/api/fusion-wave56/route-replay-preview", post(api_fusion_route_replay_preview))
+        .route("/api/fusion-wave56/txn-journal-selftest", post(api_fusion_txn_journal_selftest))
+        .route("/api/fusion-wave56/data-move-precheck-preview", post(api_fusion_data_move_precheck_preview))
+        .route("/api/fusion-wave56/migration-stats-preview", post(api_fusion_migration_stats_preview))
+        .route("/api/fusion-wave56/session-rescan-selftest", post(api_fusion_session_rescan_selftest))
+        .route("/api/fusion-exec/config-apply", post(api_fusion_exec_config_apply))
+        .route("/api/fusion-exec/mode-switch", post(api_fusion_exec_mode_switch))
+        .route("/api/fusion-exec/migration-apply", post(api_fusion_exec_migration_apply))
+        .route("/api/fusion-exec/migration-undo", post(api_fusion_exec_migration_undo))
+        .route("/api/fusion-exec/delta-tree-apply", post(api_fusion_exec_delta_tree_apply))
+        .route("/api/fusion-exec/backup-seal", post(api_fusion_exec_backup_seal))
+        .route("/api/fusion-exec/backup-open", post(api_fusion_exec_backup_open))
+        .route("/api/fusion-exec/library-skill-approve", post(api_fusion_exec_library_skill_approve))
+        .route("/api/fusion-exec/models-fetch", post(api_fusion_exec_models_fetch))
+        .route("/api/fusion-exec/provider-import", post(api_fusion_exec_provider_import))
+        .route("/api/fusion-nonfile/link-verify-preview", post(api_fusion_nonfile_link_verify_preview))
         .route("/api/status", get(api_status))
         .route("/api/doctor", get(api_doctor))
         .route("/api/accounts", get(api_accounts))

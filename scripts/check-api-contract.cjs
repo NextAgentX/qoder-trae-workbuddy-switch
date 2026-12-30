@@ -704,11 +704,17 @@ function extractRustFnParamsMap(commandsRs) {
         const rest = p.slice(colon + 1).trim();
         return { name: paramName, type: rest.split("=")[0].trim(), hasDefault: /\s*=\s*/.test(rest) };
       })
-      .filter((p) => !/AppHandle|State<|Window|WebviewWindow|CommandItem|Manager/.test(p.type))
-      .filter((p) => !/^(app|window|state|_app|_window|_state)$/.test(p.name));
+      .filter((p) => !/AppHandle|State<|Window|WebviewWindow|CommandItem|Manager/.test(p.type));
+      // 注：Tauri 注入参数已由上方按类型（AppHandle/State/WebviewWindow 等）精确过滤；
+      // 不再按裸参数名过滤 `app`/`state`/`window`——业务字符串参数如 `app: Option<String>` 是真实入参，必须参与 shape 比对。
     map.set(name, userParams);
   }
   return map;
+}
+
+/** 去掉 Rust 行注释 / 块注释（handler 列表里只有命令路径，不会出现含 `//` 的字符串字面量）。 */
+function stripRustComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 }
 
 /** 从 src-tauri lib.rs 的 generate_handler![...] 提取登记的命令名（A3-10：平衡括号 + 放宽模块前缀）。 */
@@ -718,7 +724,9 @@ function extractInvokeCommands(libRs) {
   const anchorMatch = /generate_handler!\s*\[/.exec(libRs);
   if (!anchorMatch) throw new Error("lib.rs 中找不到 generate_handler![...]");
   const openBracket = anchorMatch.index + anchorMatch[0].length - 1;
-  const block = sliceBalanced(libRs, openBracket);
+  // ★ 必须先剥注释：注释里的 `usage_stats::models_dev_sync` / `providers::stream_probe`
+  //   会被 `::` 正则当成命令，导致 invoke 计数虚高 + 反向死命令检查假阳性。
+  const block = stripRustComments(sliceBalanced(libRs, openBracket));
   const cmds = new Set();
   // 兼容 commands::foo、trae_gateway::foo、crate::x::foo 等任意模块前缀；取末段命令名。
   const re = /([A-Za-z0-9_]+)::([A-Za-z0-9_]+)/g;

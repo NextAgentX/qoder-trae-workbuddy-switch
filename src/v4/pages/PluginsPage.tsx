@@ -12,6 +12,8 @@ import { PluginsAgentTab } from "../features/plugins/PluginsAgentTab";
 import { FunctionPluginsTab, FUNCTION_PLUGIN_COUNT } from "../features/plugins/FunctionPluginsTab";
 import { AGENT_PLUGINS } from "../features/plugins/agent-plugins";
 import { useAgentPluginStore } from "../features/plugins/useAgentPluginStore";
+import { FusionPluginsWorkbench } from "../features/fusion/plugins/FusionPluginsWorkbench";
+import { ImportLinkConfirmCard } from "../features/fusion/import-link/ImportLinkConfirmCard";
 import "./v4-owned-pages.css";
 
 type PluginPageTab = "platform" | "functions";
@@ -58,6 +60,8 @@ export function PluginsPage() {
         />
       </div>
       {tab === "platform" ? <PluginsAgentTab /> : <FunctionPluginsTab />}
+      <FusionPluginsWorkbench />
+      <ImportLinkConfirmCard />
     </div>
   );
 }

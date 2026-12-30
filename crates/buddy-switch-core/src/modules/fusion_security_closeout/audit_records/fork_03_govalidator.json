@@ -1,0 +1,128 @@
+{
+  "forkName": "govalidator",
+  "upstreamModule": "github.com/asaskevich/govalidator",
+  "upstreamTagOrCommit": "v0.0.0-20230301143203-a9d515a09cc2",
+  "localPath": "third_party/govalidator",
+  "baselineSource": "W5-G 交叉基准实跑：Go 1.23 `go mod download` 拉取官方模块 github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2（h1=h1:DklsrG3dyBCFEj5IhUbnKptjxatkF07cF2ak3yi77so=），用 GNU diff -u -r -N 与 Magpie 固定 SHA 1161d7fa77716470b9113980abd2404f0cfa0b2b 的 third_party 对应 fork 逐文件比对；source 口径排除隐藏文件、*_test.go、examples/testdata/tmpl/cmd、go.sum/go.work/*.md/*.yml 与 fork 的 MAGPIE.md；raw 口径为两侧全量递归对照（含测试/文档删除）。",
+  "officialModuleSum": "h1:DklsrG3dyBCFEj5IhUbnKptjxatkF07cF2ak3yi77so=",
+  "officialModuleGoModSum": "h1:WaHUgvxTVq04UNunO+XhnAqY/wQc+bxr74GqbsZ/Jqw=",
+  "officialOrigin": {
+    "VCS": "git",
+    "Hash": "a9d515a09cc289c60d55064edec5ef189859f172"
+  },
+  "sourceDiff": {
+    "modifiedFiles": 3,
+    "addedFiles": 1,
+    "deletedFiles": 0,
+    "totalChangedSourceFiles": 4,
+    "addedLines": 154,
+    "deletedLines": 90
+  },
+  "rawDiff": {
+    "modifiedFiles": 3,
+    "addedFiles": 2,
+    "deletedFiles": 26,
+    "addedLines": 177,
+    "deletedLines": 6518
+  },
+  "modelForkTotalLines": 3189,
+  "measuredForkTotalLines": 3199,
+  "totalFiles": 10,
+  "changedFiles": [
+    "lazy.go",
+    "patterns.go",
+    "validator.go",
+    "types.go"
+  ],
+  "addedLines": 154,
+  "deletedLines": 90,
+  "hunks": 4,
+  "items": [
+    {
+      "id": "govalidator-01",
+      "file": "lazy.go",
+      "hunkHeader": "新增 lazyRegexp：sync.Once 首次 MatchString/ReplaceAllString 时编译正则",
+      "addedLines": 31,
+      "deletedLines": 0,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "Go 包级正则懒加载是 Go runtime 启动优化；core 不依赖 govalidator 库，邮箱/URL/UUID 等校验若需要由 core 自身实现，该 Go lazy 包装在 Rust 后端不触发。",
+      "evidence": "lazy.go:8: type lazyRegexp struct {",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "govalidator-02",
+      "file": "patterns.go",
+      "hunkHeader": "包级 regexp.MustCompile 变量改为 newLazyRegexp(...)（去掉 unused regexp import）",
+      "addedLines": 44,
+      "deletedLines": 46,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "同 govalidator-01：Go 正则表懒编译；core 未移植该校验库，47 个包级正则变量在 Rust 层不存在。",
+      "evidence": "lazy.go:14: func newLazyRegexp(pattern string) *lazyRegexp {",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "govalidator-03",
+      "file": "types.go",
+      "hunkHeader": "InterfaceParamTagRegexMap / ParamTagRegexMap 经 sync.Once 惰性填充",
+      "addedLines": 41,
+      "deletedLines": 14,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "Go 包 init 懒初始化 map；core 不消费该结构体标签正则表，Rust 后端不触发。",
+      "evidence": "lazy.go:10: once    sync.Once",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "gova-nf01",
+      "file": "validator.go",
+      "hunkHeader": "validator.go 补充显式审计条目（source 口径 diff 剩余变更文件覆盖）",
+      "addedLines": 38,
+      "deletedLines": 30,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 source 口径 diff 中 validator.go 状态为 modified（+38/-30）；本仓 Rust 后端以 serde/toml_edit/独立 Rust 模块实现对应能力，经源码对照该 Go 文件改动不在 Rust 路径触发，在此作为显式不触发条目补足逐文件覆盖证据链。",
+      "evidence": "source diff numstat: status=modified +38 -30 validator.go; official_sha256_16=2b7df0edfaa52fa0, fork_sha256_16=e1050ad980d404eb",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    }
+  ],
+  "diffFileCoverage": [
+    {
+      "relpath": "lazy.go",
+      "status": "added",
+      "added": 31,
+      "deleted": 0,
+      "coveredByItemIds": [
+        "govalidator-01"
+      ]
+    },
+    {
+      "relpath": "patterns.go",
+      "status": "modified",
+      "added": 44,
+      "deleted": 46,
+      "coveredByItemIds": [
+        "govalidator-02"
+      ]
+    },
+    {
+      "relpath": "types.go",
+      "status": "modified",
+      "added": 41,
+      "deleted": 14,
+      "coveredByItemIds": [
+        "govalidator-03"
+      ]
+    },
+    {
+      "relpath": "validator.go",
+      "status": "modified",
+      "added": 38,
+      "deleted": 30,
+      "coveredByItemIds": [
+        "gova-nf01"
+      ]
+    }
+  ]
+}

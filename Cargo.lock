@@ -512,6 +512,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "buddy-switch-cli"
+version = "2026.12.272346"
+dependencies = [
+ "buddy-switch-core",
+ "serde_json",
+]
+
+[[package]]
 name = "buddy-switch-core"
 version = "2026.12.262129"
 dependencies = [
@@ -519,6 +527,7 @@ dependencies = [
  "aes-gcm",
  "axum",
  "base64 0.22.1",
+ "brotli",
  "buddy-switch-vault",
  "cbc",
  "chrono",
@@ -559,6 +568,7 @@ dependencies = [
  "async-stream",
  "axum",
  "base64 0.22.1",
+ "brotli",
  "buddy-switch-core",
  "chrono",
  "futures-util",
@@ -584,6 +594,7 @@ name = "buddy-switch-rust"
 version = "2026.12.262129"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "buddy-switch-core",
  "buddy-switch-gateway",
  "buddy-switch-vault",
@@ -603,6 +614,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "tokio",
  "uuid",
 ]
@@ -612,6 +624,7 @@ name = "buddy-switch-server"
 version = "2026.12.262129"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "buddy-switch-core",
  "buddy-switch-gateway",
  "buddy-switch-vault",
@@ -621,6 +634,7 @@ dependencies = [
  "rusqlite",
  "rust-embed",
  "serde_json",
+ "tempfile",
  "tokio",
  "tower",
 ]

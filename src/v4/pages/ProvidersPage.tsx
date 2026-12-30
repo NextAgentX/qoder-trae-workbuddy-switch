@@ -1,6 +1,7 @@
 import { PageHead } from "../ui";
 import { useV4Store } from "../store";
 import { ProvidersTab } from "../features/providers/ProvidersTab";
+import { FusionProvidersPanel } from "../features/fusion/providers/FusionProvidersPanel";
 
 /**
  * 供应商（v13）：从统一网关子导航迁入左侧「连接」分组的独立页面。
@@ -17,6 +18,7 @@ export function ProvidersPage() {
         subtitle="上游供给：API Key / OAuth / 本机模型"
       />
       <ProvidersTab />
+      <FusionProvidersPanel />
     </div>
   );
 }

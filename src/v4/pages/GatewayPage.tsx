@@ -26,6 +26,7 @@ import {
   useUnifiedGatewayRuntime,
 } from "../features/gateway/unified-runtime";
 import "../features/gateway/gateway.css";
+import { FusionGatewayWorkbench } from "../features/fusion/gateway/FusionGatewayWorkbench";
 
 /** v13：唯一网关（统一网关）的 6 项子视图。 */
 const UNIFIED_GW_SECS = [
@@ -268,6 +269,7 @@ export function GatewayPage() {
           {body}
         </div>
       </ErrorBoundary>
+      <FusionGatewayWorkbench />
       {traceLog ? <GatewayTraceDrawer log={traceLog} onClose={() => setTraceLogId(null)} /> : null}
     </div>
   );

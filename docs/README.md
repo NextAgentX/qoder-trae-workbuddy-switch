@@ -25,6 +25,13 @@
 | Linux 桌面「创建密钥」弹窗打不开 / 用浏览器管理 | [`guides/LINUX-WEBUI-FALLBACK.md`](guides/LINUX-WEBUI-FALLBACK.md) |
 | 本地跑起来 / 出安装包 / 发版 | [`guides/DEVELOPMENT.md`](guides/DEVELOPMENT.md) |
 | 用 Docker 部署服务端 | [`guides/DOCKER.md`](guides/DOCKER.md) |
+| 切换界面 8 种语言 / 阅读多语言用户手册 / 查看翻译覆盖率与回退口径 | [`guides/i18n/README.md`](guides/i18n/README.md) |
+| 双上游融合灰度发布晋级门槛与异常回滚 SOP（G7.6 定稿） | [`guides/CANARY-ROLLBACK-SOP.md`](guides/CANARY-ROLLBACK-SOP.md) |
+| 查看 Magpie `LESSONS.md` 2,504 行教训逐条回归矩阵（G7.2） | [`history/lessons-regression-matrix.md`](history/lessons-regression-matrix.md) |
+| 查看轻量 CLI `--help` 与 `gateway-key` 29 子组 `--json` 契约定稿（G7.5） | [`guides/CLI-HELP-REFERENCE.md`](guides/CLI-HELP-REFERENCE.md) |
+| 想把 cc-switch 与 Magpie **完全移植并真融合**进本项目（全量覆盖，不裁剪范围） | [`specs/DUAL-UPSTREAM-FUSION-ARCH.md`](specs/DUAL-UPSTREAM-FUSION-ARCH.md)（**实施中 · 2026-12-30 Wave 1–4 多 Agent 核心与首批 21 个跨层命令 + Wave 5/6 基础内核与跨语言基准 + Wave 7 基础接线与 15 个只读命令五层贯通（累计 36 个五层命令）已落地（见文内 T1–T7 滚动台账）**：锁定 cc-switch `c4c6674d` / Magpie `1161d7fa` 不可变基线；412 条 CC 主表 + 128 个 MG 条目 + 154 包 100% 映射到 FP-01～FP-28；五段管线挂载、`ledger.db` DDL、三层插件运行时、三级 Carry、五后端云同步、DP-1～DP-18 拍板与 v2 完整性复核补全后 3080.4 人日全量排期 Release Train（含 32 项 COMP 补差、109 Agent / 190 路由 / 99 环境变量全量清册与条目级步骤追踪）） |
+| 想看两上游固定基线的全量源码审计底稿（逐条功能 / 409 命令 / 154 包行数证据） | [`history/cc-switch-audit-c4c6674d-2026-12-29.md`](history/cc-switch-audit-c4c6674d-2026-12-29.md) + [`history/magpie-audit-1161d7fa-2026-12-29.md`](history/magpie-audit-1161d7fa-2026-12-29.md)（均只读历史基线快照） |
+| 想核查双上游“完全移植”方案的完整性（查漏项、去重拦截、v1→v2 补差与补漏证据） | [`history/fusion-completeness-audit-2026-12-29.md`](history/fusion-completeness-audit-2026-12-29.md)（只读历史：第二轮源码级完整性复核，结论已吸收进上方主方案 v2，总基准更新为 3080.4 人日） |
 | 服务器上没有客户端，怎么登录 / 能不能开网关 | [`specs/CLIENTLESS-AUTH-PLAN.md`](specs/CLIENTLESS-AUTH-PLAN.md) |
 | 把 Codex / Claude Code / 其它客户端接到网关 | [`guides/GATEWAY-CLIENT-INTEGRATION.md`](guides/GATEWAY-CLIENT-INTEGRATION.md) |
 | 改网关（路由 / 换号 / 错误信封 / 命名空间） | [`specs/UNIFIED-GATEWAY-ARCH.md`](specs/UNIFIED-GATEWAY-ARCH.md) + [`specs/P11-ARCH.md`](specs/P11-ARCH.md) + [`specs/P12-ARCH.md`](specs/P12-ARCH.md) |
@@ -91,6 +98,7 @@
 | 文档 | 内容 | 状态 |
 |:--|:--|:--|
 | [`NEXT-DIRECTIONS-2026-12.md`](specs/NEXT-DIRECTIONS-2026-12.md) | **NEXT-DIRECTIONS 总纲（2026-12-17 重排：原 958 行单文件 + 3 份独立稿合计 2,015 行 → 总纲 + 4 分册，5 份合计 1,958 行）**：定位与执行摘要、文档地图、分期总览、问题洞察、竞品结论、全局边界（§6）、决策索引、**附录 A GitHub 调研来源 G01–G16 台账**、附录 B 来源→方向追溯矩阵、附录 C 旧章节映射、附录 D 与既有 spec 映射 | 现行总纲 |
+| [`DUAL-UPSTREAM-FUSION-ARCH.md`](specs/DUAL-UPSTREAM-FUSION-ARCH.md) | 双上游（cc-switch `c4c6674d` + Magpie `1161d7fa`）**完全移植与真融合**总纲与可实施架构：全量能力映射（412 CC + 128 MG + 154 包）进 FP-01…FP-28；延续「五同」与五段管线挂载协议；三层存储（JSON 领域真源 + `ledger.db` SQLite WAL/FTS5 + `config_io` 无损外部写入）、`accounts.json` 静态加密迁移、Codex 4 刷新一致性、`ProviderRecord` 双轨所有权、Profile 三合一、内置特性/QuickJS/Bun 三层插件运行时安全边界、13 真实策略与异构路由组、状态信封、Carry 三级、云同步三方合并、Artifacts/Skydive/OTLP/CLI/TUI 全量设计；G0～G7 与 DP-1～DP-18（已拍板为 D64–D81）拍板清单、风险登记与许可合规矩阵 | 实施中 · 2026-12-30 |
 | [`NEXT-DIRECTIONS-PHASE1-2026-12.md`](specs/NEXT-DIRECTIONS-PHASE1-2026-12.md) | 第一期实施基线：21 条开放 issue 与五条洞察、竞品全景与 Qwitch 逐项对照、工作流切分、方向 A–G 详述（代码落点 / 步骤 / 验收）、I1–I3 周级排期、风险、度量与 8 项决策、附录 A 立项时现状快照（演进 / 工程护栏 / 既有欠账） | 现行基线 · 已落地 |
 | [`NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md`](specs/NEXT-DIRECTIONS-PHASE2-PLATFORM-2026-12.md) | 第二期·上：§1.4 三轴边界（内核不可插件 / 能力适配器可插件 / 作用域不是插件）、插件平台 v2（PluginHost / LoadGate / CapabilityBroker / manifest v2 / 七类插件）、Magpie 能力移植 WP-A～WP-I（8 条中间件 / 隐私遮罩 / 规则与路由组 / 协议 / 故障转移与 SSE / Wiring 2.0 / 可观测 / CLI / 插件治理）、数据契约、S0–S4 并行工作流与门禁、DP-1～DP-9 | 待拍板 |
 | [`NEXT-DIRECTIONS-PHASE2-EXPANSION-2026-12.md`](specs/NEXT-DIRECTIONS-PHASE2-EXPANSION-2026-12.md) | 第二期·下：赛道地图与 JTBD、品类痛点 Q1–Q12、magpie 之外差异化能力、拓展方向 X1–X10 详述（额度 Copilot / 会话连续性 / What-if / 质量账本 / 工作区配置 / 订阅台账 / 自动化 / 可信套件 / 同步 / 预设包）、Wave 1–3、合并路线图、统一指标、DP-1～DP-16 | 待拍板 |
@@ -123,6 +131,9 @@
 | [`2026-11-25-independent-external-platforms.md`](superpowers/plans/2026-11-25-independent-external-platforms.md) | 豆包、Loomy、商汤小浣熊独立平台实施计划 | 已完成 · 2026-11-26 |
 | [`2026-11-25-external-platforms-alignment.md`](superpowers/plans/2026-11-25-external-platforms-alignment.md) | 三个外部平台 × 五个入口的 15 页面逐入口核对矩阵 | 已完成 · 2026-11-26 |
 | [`2026-12-03-open-issue-bugfixes-design.md`](history/2026-12-03-open-issue-bugfixes-design.md) | issues #253 / #256 / #257 / #258、#249 设备绑定保护、#251 / #75 实施与其他 issue 复审方案 | 已实施部分修复；#197 根因、#249 续期阈值与平台验收待确认 · 2026-12-03 |
+| [`cc-switch-audit-c4c6674d-2026-12-29.md`](history/cc-switch-audit-c4c6674d-2026-12-29.md) | cc-switch v4.0.65（`c4c6674d`）固定基线全量源码审计快照：412 条主表（五态与人日）+ 17 条 NX 附表 + 409 条 Tauri 命令清单 + 14 轴 AppSpec 与本仓工作树对账；一次性基线证据已完结，终态融合结论由 [`specs/DUAL-UPSTREAM-FUSION-ARCH.md`](specs/DUAL-UPSTREAM-FUSION-ARCH.md) 吸收（只读历史） |
+| [`magpie-audit-1161d7fa-2026-12-29.md`](history/magpie-audit-1161d7fa-2026-12-29.md) | Magpie（`1161d7fa`）固定基线全量源码审计快照：MD01–MD28 共 128 个功能条目对账 + 15 业务特性插件（`plugins/` 16 子目录含 `all`）+ `MAGPIE_*` 环境变量表 + 154 个一级包 100% 映射与逐包行数；一次性基线证据已完结，结论由 [`specs/DUAL-UPSTREAM-FUSION-ARCH.md`](specs/DUAL-UPSTREAM-FUSION-ARCH.md) 吸收（只读历史） |
+| [`fusion-completeness-audit-2026-12-29.md`](history/fusion-completeness-audit-2026-12-29.md) | 主方案 v1 完整性二次复核与 v2 补差证据存档：证实 v1 归属层完备（412 CC / 128 MG / 154 包），找出 `mode` 与请求压缩漏认领、零人日尾款、C-MIG 存量迁移（60d）、190 监听路由、109 Agent 全集、99 环境变量、20 篇详规 0/20 引用等问题；去重后补差 +310.7d（总基准 3080.4 人日），已吸收进 [`specs/DUAL-UPSTREAM-FUSION-ARCH.md`](specs/DUAL-UPSTREAM-FUSION-ARCH.md) |
 
 ### 2026-12 迭代落地稿（NEXT-DIRECTIONS 方向 A–G）
 

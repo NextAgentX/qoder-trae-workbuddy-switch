@@ -1,0 +1,303 @@
+{
+  "forkName": "yaml.v3",
+  "upstreamModule": "gopkg.in/yaml.v3",
+  "upstreamTagOrCommit": "v3.0.1",
+  "localPath": "third_party/yaml.v3",
+  "baselineSource": "W5-G 交叉基准实跑：Go 1.23 `go mod download` 拉取官方模块 gopkg.in/yaml.v3 v3.0.1（h1=h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=），用 GNU diff -u -r -N 与 Magpie 固定 SHA 1161d7fa77716470b9113980abd2404f0cfa0b2b 的 third_party 对应 fork 逐文件比对；source 口径排除隐藏文件、*_test.go、examples/testdata/tmpl/cmd、go.sum/go.work/*.md/*.yml 与 fork 的 MAGPIE.md；raw 口径为两侧全量递归对照（含测试/文档删除）。",
+  "officialModuleSum": "h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=",
+  "officialModuleGoModSum": "h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=",
+  "officialOrigin": {},
+  "sourceDiff": {
+    "modifiedFiles": 12,
+    "addedFiles": 0,
+    "deletedFiles": 0,
+    "totalChangedSourceFiles": 12,
+    "addedLines": 203,
+    "deletedLines": 164
+  },
+  "rawDiff": {
+    "modifiedFiles": 12,
+    "addedFiles": 1,
+    "deletedFiles": 8,
+    "addedLines": 225,
+    "deletedLines": 5979
+  },
+  "modelForkTotalLines": 11328,
+  "measuredForkTotalLines": 11341,
+  "totalFiles": 13,
+  "changedFiles": [
+    "emitterc.go",
+    "encode.go",
+    "resolve.go"
+  ],
+  "addedLines": 203,
+  "deletedLines": 164,
+  "hunks": 13,
+  "items": [
+    {
+      "id": "yaml-01",
+      "file": "emitterc.go",
+      "hunkHeader": "yaml_emitter_emit: 事件队列在每个事件写出后重新清空（上游仅 append 到文档结束）",
+      "addedLines": 11,
+      "deletedLines": 5,
+      "category": "upstream_sync",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "Go  emitter 整文档事件队列是 Go 序列化期的内存保持策略；本仓 Rust core 解析用 serde_yaml、保真回写用 toml_edit/JSON Value，不移植该 Go emitter 队列，Rust 编码路径不持有整文档事件队列，故此补丁语义在 Rust 后端不触发。",
+      "evidence": "emitterc.go:146: func yaml_emitter_emit(emitter *yaml_emitter_t, event *yaml_event_t) bool {",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "yaml-02",
+      "file": "encode.go",
+      "hunkHeader": "base60float 正则改为首次使用时经 sync.Once 编译（非包 init  eager 编译）",
+      "addedLines": 13,
+      "deletedLines": 2,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "Go 包初始化期正则 eager 编译是 Go runtime/package init 细节；core 未引入 regex crate，不存在等价的包级正则编译时机，该懒加载优化在 Rust 执行模型不触发。",
+      "evidence": "encode.go:303: return base60float().MatchString(s)",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "yaml-03",
+      "file": "resolve.go",
+      "hunkHeader": "yamlStyleFloat 正则改为首次使用时经 sync.Once 编译",
+      "addedLines": 13,
+      "deletedLines": 2,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "同 yaml-02：Go 包 init 正则懒编译优化不进入 Rust 后端；core 浮点解析走自身数值解析。",
+      "evidence": "encode.go:309: base60floatOnce sync.Once",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "yaml-04",
+      "file": "yaml.v3 合并键 `<<` 与锚点/别名语义（YAML 1.1 合并规范）",
+      "hunkHeader": "显式键覆盖合并键；序列中靠前的 map 优先于靠后的 map；锚点继承与别名展开",
+      "addedLines": 0,
+      "deletedLines": 0,
+      "category": "yaml_merge_key",
+      "disposition": "rust_equivalent_tested",
+      "rustTestOrReason": "yaml_merge_expands_anchor_inheritance; yaml_merge_sequence_priority; yaml_merge_nested_merge_chain; yaml_merge_budget_rejects; yaml_merge_deep_alias_bomb_returns_err",
+      "evidence": "上游 yaml.v3 实现 YAML 1.1 merge key 语义；Rust 等价移植见本模块 yaml_merge.rs"
+    },
+    {
+      "id": "yaml-nf01",
+      "file": "apic.go",
+      "hunkHeader": "apic.go godoc 注释排版/换行风格重排（无逻辑分支变更）",
+      "addedLines": 4,
+      "deletedLines": 4,
+      "category": "comment_only",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 unified diff 该文件变更仅涉及 Go doc 注释行重排/缩进，Rust 后端既不编译也不读取Go 源码注释文本，serde_yaml/toml_edit 行为与该注释排版无关，故此差异在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=modified +4 -4 apic.go; official_sha256_16=53051cabd9cd9e98, fork_sha256_16=0ba66e8a481340e9",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "yaml-nf02",
+      "file": "go.mod",
+      "hunkHeader": "go.mod 模块声明精简/裁剪（移除间接依赖或版本声明以适配 fork 内置源码）",
+      "addedLines": 1,
+      "deletedLines": 5,
+      "category": "module_metadata",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "上游 fork 仅裁剪 Go 构建期 go.mod 模块依赖声明；本仓为 Rust Cargo 工作区，依赖声明由 Cargo.toml/Cargo.lock 独立维护，不读取或消费该 go.mod，故该差异在 Rust 运行时不触发。",
+      "evidence": "source diff numstat: status=modified +1 -5 go.mod; official_sha256_16=21579860a20306fc, fork_sha256_16=8ac300711cb5903b",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "yaml-nf03",
+      "file": "parserc.go",
+      "hunkHeader": "parserc.go godoc 注释排版/换行风格重排（无逻辑分支变更）",
+      "addedLines": 78,
+      "deletedLines": 62,
+      "category": "comment_only",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 unified diff 该文件变更仅涉及 Go doc 注释行重排/缩进，Rust 后端既不编译也不读取Go 源码注释文本，serde_yaml/toml_edit 行为与该注释排版无关，故此差异在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=modified +78 -62 parserc.go; official_sha256_16=4ca0ff93c79c3259, fork_sha256_16=917227ca67ac2cfe",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "yaml-nf04",
+      "file": "readerc.go",
+      "hunkHeader": "readerc.go godoc 注释排版/换行风格重排（无逻辑分支变更）",
+      "addedLines": 4,
+      "deletedLines": 4,
+      "category": "comment_only",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 unified diff 该文件变更仅涉及 Go doc 注释行重排/缩进，Rust 后端既不编译也不读取Go 源码注释文本，serde_yaml/toml_edit 行为与该注释排版无关，故此差异在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=modified +4 -4 readerc.go; official_sha256_16=7693311b8e90eebf, fork_sha256_16=ad43815c77785337",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "yaml-nf05",
+      "file": "scannerc.go",
+      "hunkHeader": "scannerc.go godoc 注释排版/换行风格重排（无逻辑分支变更）",
+      "addedLines": 22,
+      "deletedLines": 20,
+      "category": "comment_only",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 unified diff 该文件变更仅涉及 Go doc 注释行重排/缩进，Rust 后端既不编译也不读取Go 源码注释文本，serde_yaml/toml_edit 行为与该注释排版无关，故此差异在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=modified +22 -20 scannerc.go; official_sha256_16=730400aff4d8033e, fork_sha256_16=a850fdd79a89f147",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "yaml-nf06",
+      "file": "writerc.go",
+      "hunkHeader": "writerc.go godoc 注释排版/换行风格重排（无逻辑分支变更）",
+      "addedLines": 4,
+      "deletedLines": 4,
+      "category": "comment_only",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 unified diff 该文件变更仅涉及 Go doc 注释行重排/缩进，Rust 后端既不编译也不读取Go 源码注释文本，serde_yaml/toml_edit 行为与该注释排版无关，故此差异在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=modified +4 -4 writerc.go; official_sha256_16=ebf6b56361527f08, fork_sha256_16=60fd0364b5b62b66",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "yaml-nf07",
+      "file": "yaml.go",
+      "hunkHeader": "yaml.go godoc 注释排版/换行风格重排（无逻辑分支变更）",
+      "addedLines": 37,
+      "deletedLines": 42,
+      "category": "comment_only",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 unified diff 该文件变更仅涉及 Go doc 注释行重排/缩进，Rust 后端既不编译也不读取Go 源码注释文本，serde_yaml/toml_edit 行为与该注释排版无关，故此差异在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=modified +37 -42 yaml.go; official_sha256_16=447f1c34c1851298, fork_sha256_16=fea30b186699f31a",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "yaml-nf08",
+      "file": "yamlh.go",
+      "hunkHeader": "yamlh.go godoc 注释排版/换行风格重排（无逻辑分支变更）",
+      "addedLines": 6,
+      "deletedLines": 4,
+      "category": "comment_only",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 unified diff 该文件变更仅涉及 Go doc 注释行重排/缩进，Rust 后端既不编译也不读取Go 源码注释文本，serde_yaml/toml_edit 行为与该注释排版无关，故此差异在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=modified +6 -4 yamlh.go; official_sha256_16=013b8e96cde431fc, fork_sha256_16=4be39fe415619bb3",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "yaml-nf09",
+      "file": "yamlprivateh.go",
+      "hunkHeader": "yamlprivateh.go godoc 注释排版/换行风格重排（无逻辑分支变更）",
+      "addedLines": 10,
+      "deletedLines": 10,
+      "category": "comment_only",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 unified diff 该文件变更仅涉及 Go doc 注释行重排/缩进，Rust 后端既不编译也不读取Go 源码注释文本，serde_yaml/toml_edit 行为与该注释排版无关，故此差异在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=modified +10 -10 yamlprivateh.go; official_sha256_16=5e29848cb6ddbfe9, fork_sha256_16=4e2195c00895d149",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    }
+  ],
+  "diffFileCoverage": [
+    {
+      "relpath": "apic.go",
+      "status": "modified",
+      "added": 4,
+      "deleted": 4,
+      "coveredByItemIds": [
+        "yaml-nf01"
+      ]
+    },
+    {
+      "relpath": "emitterc.go",
+      "status": "modified",
+      "added": 11,
+      "deleted": 5,
+      "coveredByItemIds": [
+        "yaml-01"
+      ]
+    },
+    {
+      "relpath": "encode.go",
+      "status": "modified",
+      "added": 13,
+      "deleted": 2,
+      "coveredByItemIds": [
+        "yaml-02"
+      ]
+    },
+    {
+      "relpath": "go.mod",
+      "status": "modified",
+      "added": 1,
+      "deleted": 5,
+      "coveredByItemIds": [
+        "yaml-nf02"
+      ]
+    },
+    {
+      "relpath": "parserc.go",
+      "status": "modified",
+      "added": 78,
+      "deleted": 62,
+      "coveredByItemIds": [
+        "yaml-nf03"
+      ]
+    },
+    {
+      "relpath": "readerc.go",
+      "status": "modified",
+      "added": 4,
+      "deleted": 4,
+      "coveredByItemIds": [
+        "yaml-nf04"
+      ]
+    },
+    {
+      "relpath": "resolve.go",
+      "status": "modified",
+      "added": 13,
+      "deleted": 2,
+      "coveredByItemIds": [
+        "yaml-03"
+      ]
+    },
+    {
+      "relpath": "scannerc.go",
+      "status": "modified",
+      "added": 22,
+      "deleted": 20,
+      "coveredByItemIds": [
+        "yaml-nf05"
+      ]
+    },
+    {
+      "relpath": "writerc.go",
+      "status": "modified",
+      "added": 4,
+      "deleted": 4,
+      "coveredByItemIds": [
+        "yaml-nf06"
+      ]
+    },
+    {
+      "relpath": "yaml.go",
+      "status": "modified",
+      "added": 37,
+      "deleted": 42,
+      "coveredByItemIds": [
+        "yaml-nf07"
+      ]
+    },
+    {
+      "relpath": "yamlh.go",
+      "status": "modified",
+      "added": 6,
+      "deleted": 4,
+      "coveredByItemIds": [
+        "yaml-nf08"
+      ]
+    },
+    {
+      "relpath": "yamlprivateh.go",
+      "status": "modified",
+      "added": 10,
+      "deleted": 10,
+      "coveredByItemIds": [
+        "yaml-nf09"
+      ]
+    }
+  ]
+}

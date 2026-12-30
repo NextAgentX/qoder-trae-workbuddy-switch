@@ -1,0 +1,92 @@
+{
+ "source": "src-tauri/src/database/schema.rs",
+ "upstream_commit": "c4c6674d53fcbe511d9880bd089f2ee062ab169a",
+ "table_count": 17,
+ "tables": [
+  {
+   "name": "providers",
+   "source_line": 58,
+   "create_sql": "CREATE TABLE IF NOT EXISTS providers (\n                id TEXT NOT NULL,\n                app_type TEXT NOT NULL,\n                name TEXT NOT NULL,\n                settings_config TEXT NOT NULL,\n                website_url TEXT,\n                category TEXT,\n                created_at INTEGER,\n                sort_index INTEGER,\n                notes TEXT,\n                icon TEXT,\n                icon_color TEXT,\n                meta TEXT NOT NULL DEFAULT '{}',\n                is_current BOOLEAN NOT NULL DEFAULT 0,\n                in_failover_queue BOOLEAN NOT NULL DEFAULT 0,\n                PRIMARY KEY (id, app_type)\n            )"
+  },
+  {
+   "name": "provider_endpoints",
+   "source_line": 81,
+   "create_sql": "CREATE TABLE IF NOT EXISTS provider_endpoints (\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                provider_id TEXT NOT NULL,\n                app_type TEXT NOT NULL,\n                url TEXT NOT NULL,\n                added_at INTEGER,\n                FOREIGN KEY (provider_id, app_type) REFERENCES providers(id, app_type) ON DELETE CASCADE\n            )"
+  },
+  {
+   "name": "mcp_servers",
+   "source_line": 95,
+   "create_sql": "CREATE TABLE IF NOT EXISTS mcp_servers (\n            id TEXT PRIMARY KEY, name TEXT NOT NULL, server_config TEXT NOT NULL,\n            description TEXT, homepage TEXT, docs TEXT, tags TEXT NOT NULL DEFAULT '[]',\n            enabled_claude BOOLEAN NOT NULL DEFAULT 0, enabled_codex BOOLEAN NOT NULL DEFAULT 0,\n            enabled_gemini BOOLEAN NOT NULL DEFAULT 0, enabled_grokbuild BOOLEAN NOT NULL DEFAULT 0,\n            enabled_opencode BOOLEAN NOT NULL DEFAULT 0,\n            enabled_mcode BOOLEAN NOT NULL DEFAULT 0,\n            enabled_agy BOOLEAN NOT NULL DEFAULT 0,\n            enabled_kimi BOOLEAN NOT NULL DEFAULT 0,\n            enabled_dsh BOOLEAN NOT NULL DEFAULT 0,\n            enabled_copilot BOOLEAN NOT NULL DEFAULT 0,\n            enabled_workbuddy BOOLEAN NOT NULL DEFAULT 0,\n            enabled_codebuddy BOOLEAN NOT NULL DEFAULT 0,\n            enabled_hermes BOOLEAN NOT NULL DEFAULT 0,\n            enabled_pi BOOLEAN NOT NULL DEFAULT 0,\n            enabled_omp BOOLEAN NOT NULL DEFAULT 0,\n            enabled_zcode BOOLEAN NOT NULL DEFAULT 0,\n            enabled_qoder BOOLEAN NOT NULL DEFAULT 0,\n            enabled_stepcode BOOLEAN NOT NULL DEFAULT 0\n        )"
+  },
+  {
+   "name": "prompts",
+   "source_line": 120,
+   "create_sql": "CREATE TABLE IF NOT EXISTS prompts (\n            id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL,\n            description TEXT, enabled BOOLEAN NOT NULL DEFAULT 1, created_at INTEGER, updated_at INTEGER,\n            PRIMARY KEY (id, app_type)\n        )"
+  },
+  {
+   "name": "skills",
+   "source_line": 128,
+   "create_sql": "CREATE TABLE IF NOT EXISTS skills (\n            id TEXT PRIMARY KEY,\n            name TEXT NOT NULL,\n            description TEXT,\n            directory TEXT NOT NULL,\n            repo_owner TEXT,\n            repo_name TEXT,\n            repo_branch TEXT DEFAULT 'main',\n            readme_url TEXT,\n            enabled_claude BOOLEAN NOT NULL DEFAULT 0,\n            enabled_codex BOOLEAN NOT NULL DEFAULT 0,\n            enabled_gemini BOOLEAN NOT NULL DEFAULT 0,\n            enabled_grokbuild BOOLEAN NOT NULL DEFAULT 0,\n            enabled_opencode BOOLEAN NOT NULL DEFAULT 0,\n            enabled_mcode BOOLEAN NOT NULL DEFAULT 0,\n            enabled_agy BOOLEAN NOT NULL DEFAULT 0,\n            enabled_kimi BOOLEAN NOT NULL DEFAULT 0,\n            enabled_dsh BOOLEAN NOT NULL DEFAULT 0,\n            enabled_copilot BOOLEAN NOT NULL DEFAULT 0,\n            enabled_workbuddy BOOLEAN NOT NULL DEFAULT 0,\n            enabled_codebuddy BOOLEAN NOT NULL DEFAULT 0,\n            enabled_zcode BOOLEAN NOT NULL DEFAULT 0,\n            enabled_qoder BOOLEAN NOT NULL DEFAULT 0,\n            enabled_stepcode BOOLEAN NOT NULL DEFAULT 0,\n            enabled_hermes BOOLEAN NOT NULL DEFAULT 0,\n            installed_at INTEGER NOT NULL DEFAULT 0,\n            content_hash TEXT,\n            updated_at INTEGER NOT NULL DEFAULT 0,\n            repo_host TEXT\n        )"
+  },
+  {
+   "name": "skill_repos",
+   "source_line": 164,
+   "create_sql": "CREATE TABLE IF NOT EXISTS skill_repos (\n            owner TEXT NOT NULL, name TEXT NOT NULL, branch TEXT NOT NULL DEFAULT 'main',\n            enabled BOOLEAN NOT NULL DEFAULT 1, host TEXT NOT NULL DEFAULT 'github.com',\n            PRIMARY KEY (owner, name)\n        )"
+  },
+  {
+   "name": "settings",
+   "source_line": 175,
+   "create_sql": "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
+  },
+  {
+   "name": "proxy_config",
+   "source_line": 181,
+   "create_sql": "CREATE TABLE IF NOT EXISTS proxy_config (\n            app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild','agy')),\n            proxy_enabled INTEGER NOT NULL DEFAULT 0, listen_address TEXT NOT NULL DEFAULT '127.0.0.1',\n            listen_port INTEGER NOT NULL DEFAULT 15721, enable_logging INTEGER NOT NULL DEFAULT 1,\n            enabled INTEGER NOT NULL DEFAULT 0, auto_failover_enabled INTEGER NOT NULL DEFAULT 0,\n            max_retries INTEGER NOT NULL DEFAULT 3, streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 60,\n            streaming_idle_timeout INTEGER NOT NULL DEFAULT 120, non_streaming_timeout INTEGER NOT NULL DEFAULT 600,\n            circuit_failure_threshold INTEGER NOT NULL DEFAULT 4, circuit_success_threshold INTEGER NOT NULL DEFAULT 2,\n            circuit_timeout_seconds INTEGER NOT NULL DEFAULT 60, circuit_error_rate_threshold REAL NOT NULL DEFAULT 0.6,\n            circuit_min_requests INTEGER NOT NULL DEFAULT 10,\n            default_cost_multiplier TEXT NOT NULL DEFAULT '1',\n            pricing_model_source TEXT NOT NULL DEFAULT 'response',\n            created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now'))\n        )"
+  },
+  {
+   "name": "provider_health",
+   "source_line": 250,
+   "create_sql": "CREATE TABLE IF NOT EXISTS provider_health (\n            provider_id TEXT NOT NULL, app_type TEXT NOT NULL, is_healthy INTEGER NOT NULL DEFAULT 1,\n            consecutive_failures INTEGER NOT NULL DEFAULT 0, last_success_at TEXT, last_failure_at TEXT,\n            last_error TEXT, updated_at TEXT NOT NULL,\n            PRIMARY KEY (provider_id, app_type),\n            FOREIGN KEY (provider_id, app_type) REFERENCES providers(id, app_type) ON DELETE CASCADE\n        )"
+  },
+  {
+   "name": "proxy_request_logs",
+   "source_line": 261,
+   "create_sql": "CREATE TABLE IF NOT EXISTS proxy_request_logs (\n            request_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, app_type TEXT NOT NULL, model TEXT NOT NULL,\n            request_model TEXT,\n            pricing_model TEXT,\n            reasoning_effort TEXT,\n            pricing_tier TEXT,\n            input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,\n            cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0,\n            input_token_semantics INTEGER NOT NULL DEFAULT 0,\n            input_cost_usd TEXT NOT NULL DEFAULT '0', output_cost_usd TEXT NOT NULL DEFAULT '0',\n            cache_read_cost_usd TEXT NOT NULL DEFAULT '0', cache_creation_cost_usd TEXT NOT NULL DEFAULT '0',\n            total_cost_usd TEXT NOT NULL DEFAULT '0', latency_ms INTEGER NOT NULL, first_token_ms INTEGER,\n            duration_ms INTEGER, status_code INTEGER NOT NULL, error_message TEXT, session_id TEXT,\n            provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,\n            cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,\n            data_source TEXT NOT NULL DEFAULT 'proxy'\n        )"
+  },
+  {
+   "name": "model_pricing",
+   "source_line": 302,
+   "create_sql": "CREATE TABLE IF NOT EXISTS model_pricing (\n            model_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,\n            input_cost_per_million TEXT NOT NULL, output_cost_per_million TEXT NOT NULL,\n            cache_read_cost_per_million TEXT NOT NULL DEFAULT '0',\n            cache_creation_cost_per_million TEXT NOT NULL DEFAULT '0'\n        )"
+  },
+  {
+   "name": "stream_check_logs",
+   "source_line": 313,
+   "create_sql": "CREATE TABLE IF NOT EXISTS stream_check_logs (\n            id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL,\n            app_type TEXT NOT NULL, status TEXT NOT NULL, success INTEGER NOT NULL, message TEXT NOT NULL,\n            response_time_ms INTEGER, http_status INTEGER, model_used TEXT,\n            retry_count INTEGER DEFAULT 0, tested_at INTEGER NOT NULL\n        )"
+  },
+  {
+   "name": "proxy_live_backup",
+   "source_line": 331,
+   "create_sql": "CREATE TABLE IF NOT EXISTS proxy_live_backup (\n            app_type TEXT PRIMARY KEY, original_config TEXT NOT NULL, backed_up_at TEXT NOT NULL\n        )"
+  },
+  {
+   "name": "usage_daily_rollups",
+   "source_line": 343,
+   "create_sql": "CREATE TABLE IF NOT EXISTS usage_daily_rollups (\n                date TEXT NOT NULL,\n                app_type TEXT NOT NULL,\n                provider_id TEXT NOT NULL,\n                model TEXT NOT NULL,\n                request_model TEXT NOT NULL DEFAULT '',\n                pricing_model TEXT NOT NULL DEFAULT '',\n                request_count INTEGER NOT NULL DEFAULT 0,\n                success_count INTEGER NOT NULL DEFAULT 0,\n                input_tokens INTEGER NOT NULL DEFAULT 0,\n                output_tokens INTEGER NOT NULL DEFAULT 0,\n                cache_read_tokens INTEGER NOT NULL DEFAULT 0,\n                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,\n                input_token_semantics INTEGER NOT NULL DEFAULT 0,\n                total_cost_usd TEXT NOT NULL DEFAULT '0',\n                avg_latency_ms INTEGER NOT NULL DEFAULT 0,\n                PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)\n            )"
+  },
+  {
+   "name": "session_log_sync",
+   "source_line": 373,
+   "create_sql": "CREATE TABLE IF NOT EXISTS session_log_sync (\n                file_path TEXT PRIMARY KEY,\n                last_modified INTEGER NOT NULL,\n                last_line_offset INTEGER NOT NULL DEFAULT 0,\n                last_synced_at INTEGER NOT NULL,\n                last_byte_offset INTEGER,\n                last_tail_fingerprint INTEGER,\n                parser_state TEXT,\n                reasoning_effort_synced INTEGER NOT NULL DEFAULT 0\n            )"
+  },
+  {
+   "name": "session_usage_dedup",
+   "source_line": 405,
+   "create_sql": "CREATE TABLE IF NOT EXISTS session_usage_dedup (\n                data_source TEXT NOT NULL,\n                request_id TEXT NOT NULL,\n                semantic_id TEXT NOT NULL,\n                has_entry_id INTEGER NOT NULL DEFAULT 0,\n                PRIMARY KEY (data_source, request_id)\n            )"
+  },
+  {
+   "name": "profiles",
+   "source_line": 425,
+   "create_sql": "CREATE TABLE IF NOT EXISTS profiles (\n                id TEXT PRIMARY KEY,\n                name TEXT NOT NULL,\n                payload TEXT NOT NULL,\n                sort_order INTEGER,\n                created_at INTEGER,\n                updated_at INTEGER\n            )"
+  }
+ ]
+}

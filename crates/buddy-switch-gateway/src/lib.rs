@@ -29,6 +29,16 @@ pub mod credits_refresh;
 pub mod dedicated;
 /// 模型禁用偏好（P11）：两个出口（`/v1/models` + 调用）共用的唯一判断点。
 pub mod disabled_models;
+pub mod fusion_key_portal;
+pub mod fusion_gw_compat;
+pub mod fusion_child_key_auth;
+pub mod fusion_ledger_api;
+pub mod fusion_diag_api;
+pub mod fusion_native_api;
+pub mod fusion_local_surface;
+pub mod fusion_wave7_skills;
+pub mod fusion_wave7_proto;
+pub mod fusion_w8_online_bridge;
 pub mod error;
 /// 豆包、Loomy、小浣熊的独立消费账号代理监听器。
 pub mod external;
@@ -173,6 +183,12 @@ pub fn router(state: GatewayState) -> axum::Router {
     // 可读原因与下一步）。改由 `body_limit_envelope` 中间件受控有界读取，超限返回
     // 项目统一 JSON 信封（`payload_too_large` + 可读文案 + next step）。上限仍取自
     // `GatewayConfig::max_body_mb`（构造期固化，改配置需重启网关，见 state.rs）。
+    // COMP-17：生产网关注入真实 RAII 并发闸（默认每车道 256 许可），/v1/magpie/concurrency 返回真实 200 状态。
+    let shared_concurrency_gate = std::sync::Arc::new(
+        crate::fusion_gw_compat::concurrency_gate::ConcurrencyGate::new(256),
+    );
+    // COMP-17：unrest/told 接入真实 RiskStore 路由冷却账本（共享路径跨实例实时生效）。
+    let rest_ledger = crate::fusion_local_surface::rest_ledger::RestLedger::from_gateway_state(&state);
     axum::Router::new()
         .merge(health_routes(routes::health::handler))
         .route("/v1/models", get(routes::models::handler))
@@ -199,10 +215,69 @@ pub fn router(state: GatewayState) -> axum::Router {
         .layer(axum::middleware::from_fn(
             crate::privacy_mask::http_privacy_guard,
         ))
+        // 本地管理诊断工具：仍需 browser_guard 与 body_limit_envelope 保护，但不经过 LLM 入站提示词遮罩改写。
+        .merge(crate::fusion_child_key_auth::local_tools_router())
+        // 双上游融合 COMP-15/17 兼容层（/concurrency、/unrest、/told、/v1/codex/models、route-events）：
+        // 必须放在 http_privacy_guard 之外——实测 `/unrest` 请求体 `{"key":...}` 的 `key` 字段会被 LLM 提示词
+        // 隐私遮罩替换为 `{{API_KEY_*}}` 占位符导致冷却解除失效；同时放在 browser_guard 内侧，网页带 Origin
+        // 请求仍由 browser_guard 拒绝（403 browser_origin），并有独立浏览器头 403 双保险。
+        .merge(
+            crate::fusion_gw_compat::compat_router(std::sync::Arc::new(
+                crate::fusion_gw_compat::FusionCompatState {
+                    // 注入基于 `state.catalogs` 的真实模型目录 Provider：`/v1/codex/models` 返回真实目录而非 503。
+                    catalog: Some(std::sync::Arc::new(
+                        crate::fusion_child_key_auth::GatewayCatalogProvider::new(state.clone()),
+                    )),
+                    concurrency: Some(shared_concurrency_gate.clone()),
+                    unrest: Some(rest_ledger.clone()),
+                    told: Some(rest_ledger.clone()),
+                    ..Default::default()
+                },
+            ))
+            .with_state(()),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             body_limit_envelope,
         ))
+        // 双上游融合 FP-09（COMP-18/19 自助 Key 门户与 LAN join，轨道 A）：
+        // 按轨道 A 设计置于 browser_guard / privacy_guard / body_limit_envelope 三层之外，
+        // 由其自带同源 CSRF（非 GET 跨站 403）、Host 白名单/回退防注入、CSP 禁外链、8 KiB 请求体上限、口令 PBKDF2+限流独立防护，
+        // 避免浏览器携带 Sec-Fetch-Site 访问 `/me` / `/join` 时被 browser_guard 一刀切拒绝。
+        .merge(
+            crate::fusion_key_portal::routes::router(
+                crate::fusion_key_portal::routes::KeyPortalState::from_gateway_state(
+                    &state,
+                    crate::fusion_child_key_auth::portal_root_dir(),
+                ),
+            )
+            .with_state(()),
+        )
+        // 双上游融合 COMP-23（账本诚实性强化，主 Agent）：外部用量汇总/明细/游标/上报与配额历史端面。
+        // 与门户同级放在外层 browser_guard / body_limit_envelope 之外，自带同源 CSRF 校验、32 MiB 精确 413 与 Key 受限隔离。
+        .merge(
+            crate::fusion_ledger_api::usage_ledger_router(state.clone())
+                .with_state(()),
+        )
+        // 双上游融合 COMP-26（G3 fusion_diag_prof 接线）：本机 doctor / cpu / heap / goroutines / trace / restart。
+        // 置于外层 browser_guard / body_limit_envelope 之外，自带精确上游 profileRefused / restartRefused / local / refuseHeld
+        // 守卫与有界读体，且防止 http_privacy_guard 改写诊断输出。
+        .merge(crate::fusion_diag_api::diag_router(state.clone()).with_state(()))
+        // 双上游融合 COMP-15（G4 validate_native_request 接线）：/v1/magpie/native/:provider/*path 原生直通。
+        // 自带远端 401 / nativeHeld 403 / CSRF 403 / provider 404 / nativeKeyed 403 / SSRF 路径钉住 400 / 有界 413，
+        // 位于 http_privacy_guard 与外层 browser_guard 之外，保证供应商原始字段不被改写、鉴权与限权不被旁路。
+        .merge(crate::fusion_native_api::native_router(state.clone()).with_state(()))
+        // 双上游融合 COMP-15/17 与 MG-07 本机端面补齐：/v1/magpie/omarchy、/v1/magpie/claude-runs、
+        // /v1/magpie/claude/permission、/v1/live（自带精确上游 local/profileRefused/voiceRefused 守卫）。
+        .merge(crate::fusion_local_surface::local_surface_router().with_state(()))
+        // Wave 7 P4：技能包与 pull.sh 远程分发端面（自带 Key 鉴权与 Host/同源守卫）。
+        .merge(crate::fusion_wave7_skills::skills_router(state.clone()).with_state(()))
+        // Wave 7 P6：四协议转换内核 HTTP 端面（自带同源与有界读体守卫）。
+        .merge(crate::fusion_wave7_proto::proto_router(state.clone()).with_state(()))
+        // Wave 8 B3：在线转发 / MCP 直通 / 路由查询桥（自带 Bearer 鉴权、CSRF、SSRF、有界解压）。
+        .merge(crate::fusion_w8_online_bridge::online_bridge_router(state.clone()).with_state(()))
+        // Wave 8 B3：route-events v2 SSE 升级流 / 快照（独立 v2 路径，不替换 v1 compat 路由）。
+        .merge(crate::fusion_w8_online_bridge::route_events_v2_router(state.clone()).with_state(()))
         .with_state(state)
     // 注意：不设 fallback，避免与宿主 merge 时的 fallback 冲突
 }

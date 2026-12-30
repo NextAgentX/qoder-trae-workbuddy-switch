@@ -1,0 +1,13 @@
+{
+  "upstreamSha": "1161d7fa77716470b9113980abd2404f0cfa0b2b",
+  "totalFiles": 2672,
+  "mappedCount": 2227,
+  "unmappedCount": 445,
+  "verifiedLinkCount": 6056,
+  "byMechanism": {
+    "existing_rust_test": 2094,
+    "browser_replay_case": 38,
+    "existing_ts_test": 95
+  },
+  "note": "existing_rust_test / existing_ts_test 链接均经磁盘存在性 + 函数/标题字符串核验；playwright_case 链接来自本次双引擎实跑结果。"
+}

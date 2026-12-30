@@ -552,3 +552,47 @@ export function cleanProviderKeyRecord(key: ProviderKeyRecord): ProviderKeyRecor
   if (caps) out.caps = caps;
   return out;
 }
+
+// ── G0.1 真实展示元数据消费（修复 4 个 meta.* 字段只进表单而无人消费的问题）────────
+
+/** 供应商展示元数据解析后的结构化结果（纯只读，不回显任何密钥）。 */
+export interface ProviderDisplayMeta {
+  websiteUrl: string | null;
+  keysUrl: string | null;
+  iconFrom: string | null;
+  hidden: boolean;
+}
+
+/**
+ * 解析 `ProviderRecord.meta` 的展示与列表投影字段（对应 manifest `meta.website` / `meta.keysUrl` /
+ * `meta.iconFrom` / `meta.hidden` 四条 P3 元数据字段的真实消费入口）：
+ * - `websiteUrl` / `keysUrl`：仅接受 http(s) URL，非法或非 http(s) 链接返回 null 不渲染；
+ * - `iconFrom`：去空白后非空字符串返回，否则 null；
+ * - `hidden`：`meta.hidden === true` 时为 true（语义：在供应商列表隐藏但不删除记录）。
+ */
+export function resolveProviderMetaLinks(provider: {
+  meta?: { website?: string; keysUrl?: string; iconFrom?: string; hidden?: boolean } | null;
+} | null | undefined): ProviderDisplayMeta {
+  const meta = provider?.meta ?? undefined;
+  const websiteRaw = typeof meta?.website === "string" ? meta.website.trim() : "";
+  const keysRaw = typeof meta?.keysUrl === "string" ? meta.keysUrl.trim() : "";
+  const iconRaw = typeof meta?.iconFrom === "string" ? meta.iconFrom.trim() : "";
+  return {
+    websiteUrl: websiteRaw && isHttpUrl(websiteRaw) ? websiteRaw : null,
+    keysUrl: keysRaw && isHttpUrl(keysRaw) ? keysRaw : null,
+    iconFrom: iconRaw ? iconRaw : null,
+    hidden: meta?.hidden === true,
+  };
+}
+
+/**
+ * 供应商列表投影过滤：剔除 `meta.hidden === true` 的条目，但不修改或删除底层记录。
+ */
+export function filterHiddenProviders<T>(items: readonly T[]): T[] {
+  return items.filter(
+    (item) =>
+      !resolveProviderMetaLinks(
+        item as { meta?: { hidden?: boolean } | null } | null | undefined,
+      ).hidden,
+  );
+}

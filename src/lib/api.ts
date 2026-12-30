@@ -27,3 +27,7 @@ export { ALIASES, asError, ENCRYPTED_CREDENTIAL_REASON, isDemoMode, isDesktop, i
 export type { CheckinStatusEntry, GatewayPoolExclusionItem, KeyBudgetSnapshot, KeyPolicy, KeyUsageSnapshot, ProbeClass } from "./api/client";
 export type { QuotaMode, QuotaUnit, QuotaPeriod, ScopeMode };
 export type { TraeGatewayLogEntry, TraeGatewayStatus };
+export * from "./api/fusion-wave4";
+export * from "./api/fusion-wave56";
+export * from "./api/fusion-exec";
+export * from "./api/fusion-nonfile-link";

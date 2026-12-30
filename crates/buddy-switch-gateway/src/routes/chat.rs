@@ -47,6 +47,10 @@ pub async fn handler(
         Ok(record) => record,
         Err(error) => return openai_error(error),
     };
+    // 子 Key 推理守卫：read_only 禁推理、模型白名单校验（普通主 Key 零开销直通）。
+    if let Err(resp) = crate::fusion_child_key_auth::guard_child_inference(&record.id, &body) {
+        return resp;
+    }
     // ★ issue #76：把 Key 收敛成 `KeyActor`（id + 策略 + 账本）——
     //   中继层只认这个抽象，四条产品线共用同一份判定与记账。
     //   ★ 必须在 `state` 被 move 进 `*_for_region` **之前**构造。

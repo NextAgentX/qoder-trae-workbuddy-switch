@@ -47,6 +47,7 @@ futures-util = "0.3"
 chrono = "0.4"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2.7.2"
+base64 = "0.22"
 
 # 系统自启（开机静默启动）：仅桌面目标支持（macOS / Windows / Linux）。
 # 单实例锁同理：该 crate 对移动端整体 `cfg` 掉，且第二实例必须在其余 setup 之前被拦下。
@@ -58,3 +59,6 @@ tauri-plugin-single-instance = "2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString"] }
+
+[dev-dependencies]
+tempfile = "3"

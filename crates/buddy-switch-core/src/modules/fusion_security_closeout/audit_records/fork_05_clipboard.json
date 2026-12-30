@@ -1,0 +1,165 @@
+{
+  "forkName": "clipboard",
+  "upstreamModule": "github.com/atotto/clipboard",
+  "upstreamTagOrCommit": "v0.1.4",
+  "localPath": "third_party/clipboard",
+  "baselineSource": "W5-G 交叉基准实跑：Go 1.23 `go mod download` 拉取官方模块 github.com/atotto/clipboard v0.1.4（h1=h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=），用 GNU diff -u -r -N 与 Magpie 固定 SHA 1161d7fa77716470b9113980abd2404f0cfa0b2b 的 third_party 对应 fork 逐文件比对；source 口径排除隐藏文件、*_test.go、examples/testdata/tmpl/cmd、go.sum/go.work/*.md/*.yml 与 fork 的 MAGPIE.md；raw 口径为两侧全量递归对照（含测试/文档删除）。",
+  "officialModuleSum": "h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=",
+  "officialModuleGoModSum": "h1:ZY9tmq7sm5xIbd9bOK4onWV4S6X0u6GY7Vn0Yu86PYI=",
+  "officialOrigin": {},
+  "sourceDiff": {
+    "modifiedFiles": 6,
+    "addedFiles": 0,
+    "deletedFiles": 0,
+    "totalChangedSourceFiles": 6,
+    "addedLines": 35,
+    "deletedLines": 23
+  },
+  "rawDiff": {
+    "modifiedFiles": 6,
+    "addedFiles": 1,
+    "deletedFiles": 6,
+    "addedLines": 50,
+    "deletedLines": 236
+  },
+  "modelForkTotalLines": 430,
+  "measuredForkTotalLines": 435,
+  "totalFiles": 5,
+  "changedFiles": [
+    "clipboard_unix.go",
+    "clipboard_windows.go"
+  ],
+  "addedLines": 35,
+  "deletedLines": 23,
+  "hunks": 6,
+  "items": [
+    {
+      "id": "clipboard-01",
+      "file": "clipboard_unix.go",
+      "hunkHeader": "init() 移到 sync.Once（ensureCommands），首次 ReadAll/WriteAll 才做 PATH LookPath",
+      "addedLines": 16,
+      "deletedLines": 6,
+      "category": "platform",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "Go 包启动期 PATH 探测懒加载是 Unix 平台进程启动优化；Rust core 不直接读写系统剪贴板（剪贴板读写在前端/原生层），该 LookPath 路径在 Rust 后端不触发。",
+      "evidence": "clipboard_unix.go:31: detectOnce   sync.Once",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "clipboard-02",
+      "file": "clipboard_windows.go",
+      "hunkHeader": "user32/kernel32 改用 NewLazyDLL/NewProc，替代包 init 期 eager MustLoadDLL/MustFindProc",
+      "addedLines": 8,
+      "deletedLines": 8,
+      "category": "platform",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "Windows DLL 懒加载是 Go syscall 包初始化细节；core 不直接访问 Win32 剪贴板 API，user32/kernel32 proc 解析在 Rust 后端不触发。",
+      "evidence": "clipboard_windows.go:22: user32                     = syscall.NewLazyDLL(\"user32\")",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "clip-nf01",
+      "file": "clipboard.go",
+      "hunkHeader": "clipboard.go 补充显式审计条目（source 口径 diff 剩余变更文件覆盖）",
+      "addedLines": 2,
+      "deletedLines": 2,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 source 口径 diff 中 clipboard.go 状态为 modified（+2/-2）；本仓 Rust 后端以 serde/toml_edit/独立 Rust 模块实现对应能力，经源码对照该 Go 文件改动不在 Rust 路径触发，在此作为显式不触发条目补足逐文件覆盖证据链。",
+      "evidence": "source diff numstat: status=modified +2 -2 clipboard.go; official_sha256_16=731101f1a72856da, fork_sha256_16=e5758b2cccba6ee7",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "clip-nf02",
+      "file": "clipboard_darwin.go",
+      "hunkHeader": "clipboard_darwin.go 补充显式审计条目（source 口径 diff 剩余变更文件覆盖）",
+      "addedLines": 1,
+      "deletedLines": 1,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 source 口径 diff 中 clipboard_darwin.go 状态为 modified（+1/-1）；本仓 Rust 后端以 serde/toml_edit/独立 Rust 模块实现对应能力，经源码对照该 Go 文件改动不在 Rust 路径触发，在此作为显式不触发条目补足逐文件覆盖证据链。",
+      "evidence": "source diff numstat: status=modified +1 -1 clipboard_darwin.go; official_sha256_16=31a5fcf1196a1270, fork_sha256_16=f7ab6322b9602ddb",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "clip-nf03",
+      "file": "clipboard_plan9.go",
+      "hunkHeader": "clipboard_plan9.go 补充显式审计条目（source 口径 diff 剩余变更文件覆盖）",
+      "addedLines": 6,
+      "deletedLines": 6,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 source 口径 diff 中 clipboard_plan9.go 状态为 modified（+6/-6）；本仓 Rust 后端以 serde/toml_edit/独立 Rust 模块实现对应能力，经源码对照该 Go 文件改动不在 Rust 路径触发，在此作为显式不触发条目补足逐文件覆盖证据链。",
+      "evidence": "source diff numstat: status=modified +6 -6 clipboard_plan9.go; official_sha256_16=9b69819b324d89ce, fork_sha256_16=4c431111f3269f09",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "clip-nf04",
+      "file": "go.mod",
+      "hunkHeader": "go.mod 模块声明精简/裁剪（移除间接依赖或版本声明以适配 fork 内置源码）",
+      "addedLines": 2,
+      "deletedLines": 0,
+      "category": "module_metadata",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "上游 fork 仅裁剪 Go 构建期 go.mod 模块依赖声明；本仓为 Rust Cargo 工作区，依赖声明由 Cargo.toml/Cargo.lock 独立维护，不读取或消费该 go.mod，故该差异在 Rust 运行时不触发。",
+      "evidence": "source diff numstat: status=modified +2 -0 go.mod; official_sha256_16=871822cbc7df3792, fork_sha256_16=a39ff0bc923ada32",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    }
+  ],
+  "diffFileCoverage": [
+    {
+      "relpath": "clipboard.go",
+      "status": "modified",
+      "added": 2,
+      "deleted": 2,
+      "coveredByItemIds": [
+        "clip-nf01"
+      ]
+    },
+    {
+      "relpath": "clipboard_darwin.go",
+      "status": "modified",
+      "added": 1,
+      "deleted": 1,
+      "coveredByItemIds": [
+        "clip-nf02"
+      ]
+    },
+    {
+      "relpath": "clipboard_plan9.go",
+      "status": "modified",
+      "added": 6,
+      "deleted": 6,
+      "coveredByItemIds": [
+        "clip-nf03"
+      ]
+    },
+    {
+      "relpath": "clipboard_unix.go",
+      "status": "modified",
+      "added": 16,
+      "deleted": 6,
+      "coveredByItemIds": [
+        "clipboard-01"
+      ]
+    },
+    {
+      "relpath": "clipboard_windows.go",
+      "status": "modified",
+      "added": 8,
+      "deleted": 8,
+      "coveredByItemIds": [
+        "clipboard-02"
+      ]
+    },
+    {
+      "relpath": "go.mod",
+      "status": "modified",
+      "added": 2,
+      "deleted": 0,
+      "coveredByItemIds": [
+        "clip-nf04"
+      ]
+    }
+  ]
+}

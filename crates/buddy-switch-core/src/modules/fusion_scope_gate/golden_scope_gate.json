@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "upstream": {
+    "cc-switch": "c4c6674d53fcbe511d9880bd089f2ee062ab169a",
+    "features_source": "src-tauri/src/scope.rs:62-72",
+    "apps_source": "src-tauri/src/app_config.rs:599-620"
+  },
+  "features": [
+    "mcp",
+    "skills",
+    "prompts",
+    "plugins",
+    "sessions",
+    "auth",
+    "usage",
+    "routing",
+    "stack"
+  ],
+  "apps": [
+    "claude",
+    "claude-desktop",
+    "codex",
+    "gemini",
+    "grokbuild",
+    "opencode",
+    "openclaw",
+    "hermes",
+    "pi",
+    "mcode",
+    "kimi",
+    "dsh",
+    "agy",
+    "omp",
+    "copilot",
+    "workbuddy",
+    "codebuddy",
+    "zcode",
+    "qoder",
+    "stepcode"
+  ]
+}

@@ -70,10 +70,10 @@ macro_rules! cap {
 pub fn manifest() -> Vec<CapabilityField> {
     vec![
         // ── ① 基础与身份：meta.*（B1，P3 立即生效）────────────────────────────
-        cap!("meta.website", "identity", "meta", "官网", "url", "仅展示与元数据", Some("providers::resolve_catalog"), "P3", T_CATALOG),
-        cap!("meta.keysUrl", "identity", "meta", "获取密钥链接", "url", "仅展示与元数据", Some("providers::resolve"), "P3", T_ROUNDTRIP),
-        cap!("meta.iconFrom", "identity", "meta", "图标来源", "text", "仅展示与元数据", Some("providers::resolve"), "P3", T_ROUNDTRIP),
-        cap!("meta.hidden", "identity", "meta", "在供应商列表隐藏（不删除）", "switch", "仅列表投影", Some("providers::resolve"), "P3", T_ROUNDTRIP),
+        cap!("meta.website", "identity", "meta", "官网", "url", "仅展示与元数据", Some("src/v4/features/providers/provider-capabilities.ts::resolveProviderMetaLinks（官网链接解析与 http(s) 校验）"), "P3", T_CATALOG),
+        cap!("meta.keysUrl", "identity", "meta", "获取密钥链接", "url", "仅展示与元数据", Some("src/v4/features/providers/provider-capabilities.ts::resolveProviderMetaLinks（密钥页链接解析与 http(s) 校验）"), "P3", T_ROUNDTRIP),
+        cap!("meta.iconFrom", "identity", "meta", "图标来源", "text", "仅展示与元数据", Some("src/v4/features/providers/provider-capabilities.ts::resolveProviderMetaLinks（图标来源字符串归一）"), "P3", T_ROUNDTRIP),
+        cap!("meta.hidden", "identity", "meta", "在供应商列表隐藏（不删除）", "switch", "仅列表投影", Some("src/v4/features/providers/provider-capabilities.ts::filterHiddenProviders（供应商列表投影隐藏过滤）"), "P3", T_ROUNDTRIP),
         cap!("meta.gave", "identity", "meta", "改名去向", "tags", "与 was 合并为改名链", Some("provider_capabilities::resolve"), "P3", T_CATALOG),
         // ── ② 模型与目录：catalog.*（B8，P3 立即生效）──────────────────────────
         cap!("catalog.listOff", "catalog", "catalog", "关闭自动拉取模型", "switch", "目录解析", Some("provider_capabilities::resolve_catalog"), "P3", T_CATALOG),
@@ -120,11 +120,11 @@ pub fn manifest() -> Vec<CapabilityField> {
         cap!("pricing.keyRateFactors", "routing", "pricing", "Key 费率因子", "keyValue", "与 topUpRate 相乘（缺省 1）", Some("provider_policy::base_price_rate + sources/provider.rs::effective_price_rate（used_key_ref）"), "P6", T_P6_VALIDATE),
         cap!("pricing.endpointPriceRates", "routing", "pricing", "端点价格倍率", "keyValue", "按请求 API（chat/responses/anthropic/gemini）", Some("provider_policy::base_price_rate + sources/provider.rs::effective_price_rate（plan.upstream → upstream_wire_api）"), "P6", T_P6_VALIDATE),
         // ── ⑤ 路由：request.*（B10，P4 出站执行）───────────────────────────────
-        cap!("request.extraBody", "routing", "request", "附加请求体字段", "keyValue", "叠加在出站请求体", Some("outbound/mod.rs"), "P4", T_ROUNDTRIP),
+        cap!("request.extraBody", "routing", "request", "附加请求体字段", "keyValue", "叠加在出站请求体", Some("provider_policy::apply_extra_body + sources/provider.rs::relay_runtime"), "P4", T_ROUNDTRIP),
         cap!("request.replyHeaders", "routing", "request", "回写响应头", "keyValue", "出站响应", Some("sources/provider.rs::relay_runtime（response.headers_mut 追加）"), "P4", T_ROUNDTRIP),
-        cap!("request.passHeaders", "routing", "request", "透传请求头", "tags", "出站请求头", Some("outbound/sanitize.rs"), "P4", T_ROUNDTRIP),
+        cap!("request.passHeaders", "routing", "request", "透传请求头", "tags", "出站请求头", Some("sources/provider.rs::relay_runtime（pass_headers 白名单过滤透传）"), "P4", T_ROUNDTRIP),
         cap!("request.passErrors", "routing", "request", "透传上游错误", "switch", "出站错误", Some("error.rs::provider_passthrough_response + unified/routes.rs::primary_passthrough_errors"), "P4", T_ROUNDTRIP),
-        cap!("request.streamOff", "routing", "request", "强制非流式", "switch", "出站协议", Some("protocol/*"), "P4", T_ROUNDTRIP),
+        cap!("request.streamOff", "routing", "request", "强制非流式", "switch", "出站协议", Some("provider_policy::effective_stream + sources/provider.rs::relay_runtime"), "P4", T_ROUNDTRIP),
         cap!("request.searches", "routing", "request", "启用搜索工具", "switch", "出站协议", Some("provider_request.rs::apply_searches_tools + sources/provider.rs::relay_runtime"), "P4", T_ROUNDTRIP),
         cap!("request.codexAsSent", "routing", "request", "Codex 原样发送", "switch", "出站协议", Some("provider_request.rs::codex_as_sent_body + sources/provider.rs::relay_runtime"), "P4", T_ROUNDTRIP),
         cap!("request.flex", "routing", "request", "Flex 档", "switch", "出站协议", Some("provider_policy::apply_flex_tier + sources/provider.rs::apply_catalog_and_tool_overrides"), "P4", T_ROUNDTRIP),
@@ -136,7 +136,7 @@ pub fn manifest() -> Vec<CapabilityField> {
         cap!("request.unredacted", "routing", "request", "关闭脱敏", "switch", "出站协议", Some("provider_request.rs::model_provider_unredacted + privacy_mask/mod.rs"), "P4", T_ROUNDTRIP),
         // ── ③ 密钥与代理：transport.*（B11，P4 转发执行；proxy 立即生效于 resolve）─
         cap!("transport.proxy", "keys", "transport", "转发代理", "text", "未设时回落 proxyUrl", Some("sources/http_client.rs"), "P4", T_RESOLVE),
-        cap!("transport.insecureTls", "keys", "transport", "跳过 TLS 校验", "switch", "出站连接", Some("upstream_tls.rs"), "P4", T_ROUNDTRIP),
+        cap!("transport.insecureTls", "keys", "transport", "跳过 TLS 校验", "switch", "出站连接", Some("provider_policy::transport_flags + sources/http_client.rs::client_with_options"), "P4", T_ROUNDTRIP),
         cap!("transport.http1", "keys", "transport", "强制 HTTP/1.1", "switch", "出站连接", Some("sources/http_client.rs"), "P4", T_ROUNDTRIP),
         cap!("transport.clientCert", "keys", "transport", "客户端证书", "text", "出站连接", Some("sources/http_client.rs::client_with_options（与 clientKey 成对 PEM）"), "P4", T_ROUNDTRIP),
         cap!("transport.clientKey", "keys", "transport", "客户端私钥", "text", "secret（掩码下发）", Some("sources/http_client.rs::client_with_options（与 clientCert 成对 PEM）"), "P4", T_MASK),
@@ -152,7 +152,7 @@ pub fn manifest() -> Vec<CapabilityField> {
         cap!("accountPool.accountCaps", "accountPool", "accountPool", "账号并发封顶", "keyValue", "账号池限额", Some("account_strategy.rs::pool_account_concurrency + sources/upstream.rs::relay_provider_pool"), "P4", T_ROUNDTRIP),
         cap!("accountPool.windowCaps", "accountPool", "accountPool", "账号窗口封顶", "keyValue", "账号池限额", Some("key_budget.rs::account_pool_within_caps + sources/upstream.rs::relay_provider_pool"), "P4", T_ROUNDTRIP),
         cap!("accountPool.amounts", "accountPool", "accountPool", "账号金额封顶", "keyValue", "账号池限额", Some("key_budget.rs::account_pool_within_caps + record_account_pool_usage + sources/upstream.rs::relay_provider_pool"), "P4", T_ROUNDTRIP),
-        cap!("accountPool.accountModels", "accountPool", "accountPool", "账号模型限定", "keyValue", "账号池路由", Some("account_strategy.rs::pool_model_pattern_matches + pool_account_eligible"), "P4", T_ROUNDTRIP),
+        cap!("accountPool.accountModels", "accountPool", "accountPool", "账号模型限定", "keyValue", "账号池路由", Some("account_strategy.rs::pool_account_eligible + model_pattern_matches"), "P4", T_ROUNDTRIP),
         cap!("accountPool.accountProxies", "accountPool", "accountPool", "账号独立代理", "keyValue", "账号池转发", Some("account_strategy.rs::pool_account_proxy + sources/upstream.rs::pool_client_for"), "P4", T_ROUNDTRIP),
         cap!("accountPool.autoSwitch", "accountPool", "accountPool", "账号耗尽自动切换", "switch", "账号池切换", Some("account_strategy.rs::pool_auto_switch_off + sources/upstream.rs::relay_provider_pool"), "P4", T_ROUNDTRIP),
         cap!("accountPool.keepLogin", "accountPool", "accountPool", "保持登录态", "switch", "授权账号续期", Some("account_strategy.rs::pool_needs_refresh + sources/upstream.rs::relay_provider_pool（codex/xai 刷新）"), "P4", T_ROUNDTRIP),

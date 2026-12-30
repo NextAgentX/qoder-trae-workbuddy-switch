@@ -943,12 +943,75 @@ pub fn load_switch_config() -> Value {
     default_switch_config()
 }
 
-/// 保存账号切换配置（只保留已知字段）。
+/// Wave 8 生产接线：本函数经桌面 `save_switch_config` 命令与 Server `api_save_switch_config`
+/// 共同调用，统一走 `fusion_config_io::write_config_transactional_in_roots` 事务内核
+/// （跨进程文件锁 + 写前恢复 + begin/commit 原子事务 + 提交后哈希校验），并限制落点必须在
+/// 当前 `store_dir()` 根内（`WriteRootPolicy`）。事务 journal 与 `.config-io.lock` 独立存放于
+/// `store_dir()/.config-io-txn/` 子目录，不污染配置目录顶层文件列表；启动时由
+/// [`recover_config_io_on_startup`] 负责回滚/清理中断残留。
 pub fn save_switch_config(cfg: &Value) -> std::io::Result<()> {
     let merged = normalize_switch_config(cfg);
     ensure_private_dir(&store_dir())?;
     let content = serde_json::to_string_pretty(&merged).unwrap_or_default();
-    atomic_write(&switch_config_file(), &content)
+
+    let txn_root = store_dir().join(".config-io-txn");
+    ensure_private_dir(&txn_root)?;
+    let item = crate::modules::fusion_config_io::WriteItem::text(
+        switch_config_file(),
+        content,
+    );
+    let policy =
+        crate::modules::fusion_config_io::WriteRootPolicy::new(vec![store_dir()]);
+    crate::modules::fusion_config_io::write_config_transactional_in_roots(
+        &txn_root,
+        std::slice::from_ref(&item),
+        &crate::modules::fusion_config_io::ConfigIoOptions::default(),
+        &policy,
+    )
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    // 与 write_private_file 的 POSIX 0600 私密权限纪律保持一致（软链穿透到真实目标）。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(
+            switch_config_file(),
+            std::fs::Permissions::from_mode(0o600),
+        );
+    }
+    Ok(())
+}
+
+/// 启动恢复入口（Tauri `.setup` 与 Server `serve` 启动绑定端口前调用）：回滚/清理上次进程
+/// 异常退出在 `.config-io-txn` 留下的未完成事务、清理已提交事务、隔离损坏 manifest。
+///
+/// 纯恢复、零失败启动：journal 目录不存在时直接返回 `skipped: true`（不在磁盘新建任何文件/目录）；
+/// 恢复异常返回 `ok:false` 报告而不 panic，不阻断宿主启动。`ActiveTxn` 非 `Send`，
+/// 同步函数返回前已释放全部事务句柄与排他锁。
+pub fn recover_config_io_on_startup() -> Value {
+    let txn_root = store_dir().join(".config-io-txn");
+    if !txn_root.exists() {
+        return serde_json::json!({
+            "ok": true,
+            "skipped": true,
+            "rolledBack": 0,
+            "committedCleaned": 0,
+            "corruptQuarantined": 0,
+        });
+    }
+    match crate::modules::fusion_config_io::recover_on_startup(&txn_root) {
+        Ok(mut report) => {
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("ok".to_string(), Value::Bool(true));
+                obj.insert("skipped".to_string(), Value::Bool(false));
+            }
+            report
+        }
+        Err(e) => serde_json::json!({
+            "ok": false,
+            "error": e.to_string(),
+        }),
+    }
 }
 
 /// 读取自动轮换日志。
@@ -2045,4 +2108,87 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
+    /// Wave 8 生产接线回归：事务化 `save_switch_config` 落盘内容归一化、顶层无 `.tmp-` 残留、
+    /// `WriteRootPolicy` 根外落点被拒绝，以及启动恢复入口在无 journal / 有 journal 两种状态下幂等。
+    ///
+    /// 注意：`HomeOverrideGuard::set` 内部已持有 `env_lock()`，这里绝不再重复调用 `env_lock()`。
+    #[test]
+    fn switch_config_transactional_save_and_startup_recovery_smoke() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _guard = HomeOverrideGuard::set(tmp.path());
+        let store = store_dir();
+
+        // 无 journal 目录时启动恢复不创建任何文件。
+        let pre = recover_config_io_on_startup();
+        assert_eq!(pre.get("ok").and_then(Value::as_bool), Some(true));
+        assert_eq!(pre.get("skipped").and_then(Value::as_bool), Some(true));
+        assert!(!store.exists(), "恢复入口不得在磁盘预创建配置目录");
+
+        // 首次写入：走事务内核创建 switch_config.json，内容经过 normalize_switch_config。
+        save_switch_config(&serde_json::json!({
+            "copy_sessions_by_default": true,
+            "pin_current_account": false,
+            "unrecognized_field_xyz": 123,
+        }))
+        .expect("事务化保存 switch_config");
+        assert!(switch_config_file().is_file());
+        let loaded = load_switch_config();
+        assert_eq!(
+            loaded.get("copy_sessions_by_default").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            loaded.get("pin_current_account").and_then(Value::as_bool),
+            Some(false)
+        );
+        assert!(
+            loaded.get("unrecognized_field_xyz").is_none(),
+            "normalize_switch_config 必须过滤未知字段"
+        );
+
+        // 根目录顶层不得残留事务临时文件；事务根只在 .config-io-txn 子目录下。
+        let leftover_tmp = std::fs::read_dir(&store)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp-"));
+        assert!(!leftover_tmp, "事务提交后不得残留 .tmp- 文件");
+
+        // 再次启动恢复：journal 存在时幂等返回 ok:true 且不改变已提交配置。
+        let post = recover_config_io_on_startup();
+        assert_eq!(post.get("ok").and_then(Value::as_bool), Some(true));
+        let again = load_switch_config();
+        assert_eq!(
+            again.get("copy_sessions_by_default").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            again.get("pin_current_account").and_then(Value::as_bool),
+            Some(false)
+        );
+    }
+
+    /// 根包含预检：通过 `fusion_config_io` 直接请求写根外路径时 fail-closed 拒绝。
+    #[test]
+    fn write_config_transactional_rejects_outside_store_root() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _guard = HomeOverrideGuard::set(tmp.path());
+        let store = store_dir();
+        ensure_private_dir(&store).unwrap();
+        let outside = tmp.path().join("outside-root.json");
+        let item = crate::modules::fusion_config_io::WriteItem::text(
+            outside.clone(),
+            "{\"a\":1}".to_string(),
+        );
+        let policy =
+            crate::modules::fusion_config_io::WriteRootPolicy::new(vec![store.clone()]);
+        let err = crate::modules::fusion_config_io::write_config_transactional_in_roots(
+            &store.join(".config-io-txn"),
+            &[item],
+            &crate::modules::fusion_config_io::ConfigIoOptions::default(),
+            &policy,
+        );
+        assert!(err.is_err(), "根外目标必须被 WriteRootPolicy 拒绝");
+        assert!(!outside.exists(), "被拒绝后不得创建根外文件");
+    }
+
 }

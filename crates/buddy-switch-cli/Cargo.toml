@@ -1,0 +1,15 @@
+[package]
+name = "buddy-switch-cli"
+version = "2026.12.272346"
+edition = "2021"
+
+# 轻量独立 CLI 二进制（COMP-27）：只依赖 buddy-switch-core 与 serde_json，
+# 不链接 tauri / reqwest / webview，专门承担真实命令行 --help / --json 契约与安全预检。
+
+[[bin]]
+name = "buddy-switch-cli"
+path = "src/main.rs"
+
+[dependencies]
+buddy-switch-core = { path = "../buddy-switch-core" }
+serde_json = "1"

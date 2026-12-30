@@ -1,0 +1,2088 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "W5-G cross-baseline runner on Linux vm: Go 1.23.0 `go mod download` official module zips (verified h1 Sum) + GNU diff -u -r -N vs Magpie fixed SHA 1161d7fa77716470b9113980abd2404f0cfa0b2b third_party",
+  "upstreamSha": "1161d7fa77716470b9113980abd2404f0cfa0b2b",
+  "forks": [
+    {
+      "key": "yaml.v3",
+      "module": "gopkg.in/yaml.v3",
+      "officialVersion": "v3.0.1",
+      "Sum": "h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=",
+      "GoModSum": "h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=",
+      "Origin": {},
+      "source": {
+        "filesChanged": 12,
+        "modifiedFiles": 12,
+        "addedFiles": 0,
+        "deletedFiles": 0,
+        "addedLines": 203,
+        "deletedLines": 164
+      },
+      "raw": {
+        "filesChanged": 12,
+        "modifiedFiles": 12,
+        "addedFiles": 1,
+        "deletedFiles": 8,
+        "addedLines": 225,
+        "deletedLines": 5979
+      },
+      "perFile": [
+        {
+          "relpath": ".github/workflows/go.yaml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 61,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "c953708ac5922e10",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "LICENSE",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "d18f6323b71b0b76",
+          "fork_sha256_16": "d18f6323b71b0b76"
+        },
+        {
+          "relpath": "MAGPIE.md",
+          "status": "added",
+          "added": 22,
+          "deleted": 0,
+          "official_excluded_source": true,
+          "fork_excluded_source": true,
+          "official_sha256_16": null,
+          "fork_sha256_16": "6c2499b8e378be1d"
+        },
+        {
+          "relpath": "NOTICE",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "f6c2dd3a67b576ea",
+          "fork_sha256_16": "f6c2dd3a67b576ea"
+        },
+        {
+          "relpath": "README.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 150,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "f9e5f315e32751d2",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "apic.go",
+          "status": "modified",
+          "added": 4,
+          "deleted": 4,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "53051cabd9cd9e98",
+          "fork_sha256_16": "0ba66e8a481340e9"
+        },
+        {
+          "relpath": "decode.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "a66a783addb0f9cd",
+          "fork_sha256_16": "a66a783addb0f9cd"
+        },
+        {
+          "relpath": "decode_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 1771,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "4c16425ed10466d9",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "emitterc.go",
+          "status": "modified",
+          "added": 11,
+          "deleted": 5,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "5ce8fbd8a664831a",
+          "fork_sha256_16": "742b8098d7acaa6c"
+        },
+        {
+          "relpath": "encode.go",
+          "status": "modified",
+          "added": 13,
+          "deleted": 2,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "be13ba7293fb7a39",
+          "fork_sha256_16": "a42f1b764b09c353"
+        },
+        {
+          "relpath": "encode_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 736,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "340059e2f246bf43",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "example_embedded_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 56,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "565e62eb9e46dfaf",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "go.mod",
+          "status": "modified",
+          "added": 1,
+          "deleted": 5,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "21579860a20306fc",
+          "fork_sha256_16": "8ac300711cb5903b"
+        },
+        {
+          "relpath": "limit_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 128,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "4f4388d77767d7dd",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "node_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 2886,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "6005db31f1e8995b",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "parserc.go",
+          "status": "modified",
+          "added": 78,
+          "deleted": 62,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "4ca0ff93c79c3259",
+          "fork_sha256_16": "917227ca67ac2cfe"
+        },
+        {
+          "relpath": "readerc.go",
+          "status": "modified",
+          "added": 4,
+          "deleted": 4,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "7693311b8e90eebf",
+          "fork_sha256_16": "ad43815c77785337"
+        },
+        {
+          "relpath": "resolve.go",
+          "status": "modified",
+          "added": 13,
+          "deleted": 2,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "69b6069012fef0a5",
+          "fork_sha256_16": "0627c05131f5fa76"
+        },
+        {
+          "relpath": "scannerc.go",
+          "status": "modified",
+          "added": 22,
+          "deleted": 20,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "730400aff4d8033e",
+          "fork_sha256_16": "a850fdd79a89f147"
+        },
+        {
+          "relpath": "sorter.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "111f911a8095798f",
+          "fork_sha256_16": "111f911a8095798f"
+        },
+        {
+          "relpath": "suite_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 27,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3242626159adb7b9",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "writerc.go",
+          "status": "modified",
+          "added": 4,
+          "deleted": 4,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "ebf6b56361527f08",
+          "fork_sha256_16": "60fd0364b5b62b66"
+        },
+        {
+          "relpath": "yaml.go",
+          "status": "modified",
+          "added": 37,
+          "deleted": 42,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "447f1c34c1851298",
+          "fork_sha256_16": "fea30b186699f31a"
+        },
+        {
+          "relpath": "yamlh.go",
+          "status": "modified",
+          "added": 6,
+          "deleted": 4,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "013b8e96cde431fc",
+          "fork_sha256_16": "4be39fe415619bb3"
+        },
+        {
+          "relpath": "yamlprivateh.go",
+          "status": "modified",
+          "added": 10,
+          "deleted": 10,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "5e29848cb6ddbfe9",
+          "fork_sha256_16": "4e2195c00895d149"
+        }
+      ]
+    },
+    {
+      "key": "jsonschema",
+      "module": "github.com/santhosh-tekuri/jsonschema/v6",
+      "officialVersion": "v6.0.3",
+      "Sum": "h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=",
+      "GoModSum": "h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=",
+      "Origin": {
+        "VCS": "git",
+        "Hash": "b0fc661f4939578bc429f408c18202573dbafcc4",
+        "Ref": "refs/tags/v6.0.3"
+      },
+      "source": {
+        "filesChanged": 3,
+        "modifiedFiles": 3,
+        "addedFiles": 0,
+        "deletedFiles": 0,
+        "addedLines": 29,
+        "deletedLines": 7
+      },
+      "raw": {
+        "filesChanged": 3,
+        "modifiedFiles": 3,
+        "addedFiles": 1,
+        "deletedFiles": 52,
+        "addedLines": 44,
+        "deletedLines": 3593
+      },
+      "perFile": [
+        {
+          "relpath": ".github/workflows/go.yaml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 34,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b8fc3ae02ee76d0a",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".github/workflows/release.yaml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 32,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3d2baabd62a880d7",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".gitmodules",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 4,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b4a2963bc20a9f02",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".golangci.yml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 6,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "71f530b540913cd5",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".pre-commit-hooks.yaml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 7,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2813035df78f20cb",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "LICENSE",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "c8858a5a76440bbc",
+          "fork_sha256_16": "c8858a5a76440bbc"
+        },
+        {
+          "relpath": "MAGPIE.md",
+          "status": "added",
+          "added": 15,
+          "deleted": 0,
+          "official_excluded_source": true,
+          "fork_excluded_source": true,
+          "official_sha256_16": null,
+          "fork_sha256_16": "586ed9c670c616f1"
+        },
+        {
+          "relpath": "README.md",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e04f71e6bab7f544",
+          "fork_sha256_16": "e04f71e6bab7f544"
+        },
+        {
+          "relpath": "compiler.go",
+          "status": "modified",
+          "added": 15,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "70866caca3a79630",
+          "fork_sha256_16": "c03bcfb198172018"
+        },
+        {
+          "relpath": "compiler_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 243,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "5f837b25ae17a5b8",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "content.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "06ab11a570b08869",
+          "fork_sha256_16": "06ab11a570b08869"
+        },
+        {
+          "relpath": "debug_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 71,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "89ecab80be0a27ab",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "draft.go",
+          "status": "modified",
+          "added": 13,
+          "deleted": 3,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "bb436dc7f6070066",
+          "fork_sha256_16": "eb45cbe3044f24bd"
+        },
+        {
+          "relpath": "draft_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 164,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3a5b7b8f1816f85b",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "example_http_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 73,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "f1e5f11b7d6f74ea",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "example_regexp_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 61,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b4592ce8c3742077",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "example_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 182,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "603f0e3c93e48c1e",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "example_vocab_bytecount_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 149,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2ac77157d0446b44",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "example_vocab_discriminator_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 170,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "0f5d6c932e593e80",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "example_vocab_openpapi_discriminator_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 171,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "c9d8cf72b67a13be",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "example_vocab_uniquekeys_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 134,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "645485cbc0d41d6f",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "filepaths_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 69,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "8638e5d19bf72b15",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "format.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "87bd46648c3da990",
+          "fork_sha256_16": "87bd46648c3da990"
+        },
+        {
+          "relpath": "go.mod",
+          "status": "modified",
+          "added": 1,
+          "deleted": 4,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "48f5e138633d4d85",
+          "fork_sha256_16": "1a1896f1c66518a9"
+        },
+        {
+          "relpath": "go.sum",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 4,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "f33ac4c6181b8693",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "go.work",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 8,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "1d10f5de713051a5",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "go.work.sum",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 4,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "7d86ff007b9ee9c4",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "invalid_schemas_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 74,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "a0c5b16d03baa680",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "kind/kind.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "4141eba8d0aa7566",
+          "fork_sha256_16": "4141eba8d0aa7566"
+        },
+        {
+          "relpath": "loader.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e5c2fb9641a9170e",
+          "fork_sha256_16": "e5c2fb9641a9170e"
+        },
+        {
+          "relpath": "loader_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 28,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b5fd7fa88abe8f1c",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "metaschemas/draft-04/schema",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "5e4a46b433800681",
+          "fork_sha256_16": "5e4a46b433800681"
+        },
+        {
+          "relpath": "metaschemas/draft-06/schema",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "bf7460259b94e829",
+          "fork_sha256_16": "bf7460259b94e829"
+        },
+        {
+          "relpath": "metaschemas/draft-07/schema",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "943da3dc9a29dbfb",
+          "fork_sha256_16": "943da3dc9a29dbfb"
+        },
+        {
+          "relpath": "metaschemas/draft/2019-09/meta/applicator",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "c18c9d8880297184",
+          "fork_sha256_16": "c18c9d8880297184"
+        },
+        {
+          "relpath": "metaschemas/draft/2019-09/meta/content",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "03d8e25955252927",
+          "fork_sha256_16": "03d8e25955252927"
+        },
+        {
+          "relpath": "metaschemas/draft/2019-09/meta/core",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "a3dfd7891bc6ec4a",
+          "fork_sha256_16": "a3dfd7891bc6ec4a"
+        },
+        {
+          "relpath": "metaschemas/draft/2019-09/meta/format",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "708bad3c6cee27e8",
+          "fork_sha256_16": "708bad3c6cee27e8"
+        },
+        {
+          "relpath": "metaschemas/draft/2019-09/meta/meta-data",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "a72a0fbc2272d9ef",
+          "fork_sha256_16": "a72a0fbc2272d9ef"
+        },
+        {
+          "relpath": "metaschemas/draft/2019-09/meta/validation",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e1a3128accd99efc",
+          "fork_sha256_16": "e1a3128accd99efc"
+        },
+        {
+          "relpath": "metaschemas/draft/2019-09/schema",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9591bb2cf00ab321",
+          "fork_sha256_16": "9591bb2cf00ab321"
+        },
+        {
+          "relpath": "metaschemas/draft/2020-12/meta/applicator",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3b4baccc12137120",
+          "fork_sha256_16": "3b4baccc12137120"
+        },
+        {
+          "relpath": "metaschemas/draft/2020-12/meta/content",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3be161f2e963fbb8",
+          "fork_sha256_16": "3be161f2e963fbb8"
+        },
+        {
+          "relpath": "metaschemas/draft/2020-12/meta/core",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "ea945e11e766783c",
+          "fork_sha256_16": "ea945e11e766783c"
+        },
+        {
+          "relpath": "metaschemas/draft/2020-12/meta/format-annotation",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "59cb0d1d59c430d5",
+          "fork_sha256_16": "59cb0d1d59c430d5"
+        },
+        {
+          "relpath": "metaschemas/draft/2020-12/meta/format-assertion",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "4c45dfbf72b09ec8",
+          "fork_sha256_16": "4c45dfbf72b09ec8"
+        },
+        {
+          "relpath": "metaschemas/draft/2020-12/meta/meta-data",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e070588fd8fac3a0",
+          "fork_sha256_16": "e070588fd8fac3a0"
+        },
+        {
+          "relpath": "metaschemas/draft/2020-12/meta/unevaluated",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "cd2e94b6154c7ab9",
+          "fork_sha256_16": "cd2e94b6154c7ab9"
+        },
+        {
+          "relpath": "metaschemas/draft/2020-12/meta/validation",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "000831f2fffd6927",
+          "fork_sha256_16": "000831f2fffd6927"
+        },
+        {
+          "relpath": "metaschemas/draft/2020-12/schema",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "0080fa14a942b09f",
+          "fork_sha256_16": "0080fa14a942b09f"
+        },
+        {
+          "relpath": "objcompiler.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "d68bace1a42c152a",
+          "fork_sha256_16": "d68bace1a42c152a"
+        },
+        {
+          "relpath": "output.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "30e8122d7a3e60ac",
+          "fork_sha256_16": "30e8122d7a3e60ac"
+        },
+        {
+          "relpath": "output_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 145,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9b29b987c1b86970",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "position.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "c1feda050097cb60",
+          "fork_sha256_16": "c1feda050097cb60"
+        },
+        {
+          "relpath": "root.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "855a6f675eef7fa5",
+          "fork_sha256_16": "855a6f675eef7fa5"
+        },
+        {
+          "relpath": "roots.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "6e84cb61bbb143e3",
+          "fork_sha256_16": "6e84cb61bbb143e3"
+        },
+        {
+          "relpath": "schema.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "cce55c5e4bdcef1b",
+          "fork_sha256_16": "cce55c5e4bdcef1b"
+        },
+        {
+          "relpath": "suite_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 175,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "28327b02970e70a0",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/remotes/draft2020-12/no-applicator.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 13,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "6571537d303e331d",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2019-09/additionalItems.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 25,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9480a67c164770a7",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/const.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 21,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "8d535d3f5671721a",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/infinite-loop-detection.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 26,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e87576c392b704f9",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/items.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 25,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9a84d1c0d58a3ba2",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/mixed-dialects.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 67,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e584dbfb88debbe2",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/optional/contentSchema.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 143,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "ab455d5bae995385",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/optional/format/date.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 16,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "120c1299b0268c74",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/optional/format/duration.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 16,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3b3df38e74af4b95",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/optional/format/email.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 36,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "79a5cbd9e030de7a",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/optional/format/time.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 23,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2bcd14509cfb8eec",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/properties.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 26,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b8658a656eda22be",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/ref.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 74,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "0b035db94cc61a33",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/uniqueItems.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 21,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3c858edbb547f9a4",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft2020-12/vocabulary.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 22,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "06ce8311a7956472",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft4/dependencies.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 27,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "aa2cff246750e2e0",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft4/mixed-dialects.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 33,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "1e5ea4adf6e4e912",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft7/if-then-else.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 50,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "6b79c48c4f208077",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft7/optional/format/period.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 98,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "ca3712affb87ba31",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/Extra-Test-Suite/tests/draft7/optional/format/semver.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 150,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "f05e20a7e81dc023",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/debug.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 33,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2cf854cf8e964d74",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/examples/dog.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 11,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "36ceb43540a73948",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/examples/instance.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 4,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "edca8a808054ef78",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/examples/sample schema.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 15,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "f18c01082751ad88",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/examples/schema.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 15,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "f18c01082751ad88",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/invalid_schemas.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 273,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "44ec1f5536446515",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "testdata/marshal.json",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 172,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2e6375ff80bfb5b3",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "util.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "cd6768313dbb0850",
+          "fork_sha256_16": "cd6768313dbb0850"
+        },
+        {
+          "relpath": "util_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 111,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "fb3fecc6515cdb00",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "validator.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "6474becfb427adc7",
+          "fork_sha256_16": "6474becfb427adc7"
+        },
+        {
+          "relpath": "validator_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 32,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "6cc65f4a673274aa",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "vocab.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "1cc9406daefa2bf8",
+          "fork_sha256_16": "1cc9406daefa2bf8"
+        }
+      ]
+    },
+    {
+      "key": "govalidator",
+      "module": "github.com/asaskevich/govalidator",
+      "officialVersion": "v0.0.0-20230301143203-a9d515a09cc2",
+      "Sum": "h1:DklsrG3dyBCFEj5IhUbnKptjxatkF07cF2ak3yi77so=",
+      "GoModSum": "h1:WaHUgvxTVq04UNunO+XhnAqY/wQc+bxr74GqbsZ/Jqw=",
+      "Origin": {
+        "VCS": "git",
+        "Hash": "a9d515a09cc289c60d55064edec5ef189859f172"
+      },
+      "source": {
+        "filesChanged": 3,
+        "modifiedFiles": 3,
+        "addedFiles": 1,
+        "deletedFiles": 0,
+        "addedLines": 154,
+        "deletedLines": 90
+      },
+      "raw": {
+        "filesChanged": 3,
+        "modifiedFiles": 3,
+        "addedFiles": 2,
+        "deletedFiles": 26,
+        "addedLines": 177,
+        "deletedLines": 6518
+      },
+      "perFile": [
+        {
+          "relpath": ".circleci/config.yml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 11,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9d52470250b2fb5a",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".github/ISSUE_TEMPLATE/BC_Break.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 38,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "fa5d1a8b07f8d08b",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".github/ISSUE_TEMPLATE/Bug.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 33,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "49ba42da842c274b",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".github/ISSUE_TEMPLATE/Feature_Request.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 20,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "275700595b73ffc3",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".github/ISSUE_TEMPLATE/config.yml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 5,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "be8b12adcad572af",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".github/PULL_REQUEST_TEMPLATE.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 55,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9dc35cff1e266618",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".gitignore",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 15,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "4e9d936fff25067b",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": ".travis.yml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 12,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "a88496c3f870c989",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "CODE_OF_CONDUCT.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 43,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "73947c51c7a94262",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "CONTRIBUTING.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 63,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "8d6a8ec750228afa",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "LICENSE",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e1a36eac3f3109d0",
+          "fork_sha256_16": "e1a36eac3f3109d0"
+        },
+        {
+          "relpath": "MAGPIE.md",
+          "status": "added",
+          "added": 23,
+          "deleted": 0,
+          "official_excluded_source": true,
+          "fork_excluded_source": true,
+          "official_sha256_16": null,
+          "fork_sha256_16": "c65214ef65cb17ef"
+        },
+        {
+          "relpath": "README.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 622,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9d30a92e15aad3ae",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "arrays.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b7f94cc111411095",
+          "fork_sha256_16": "b7f94cc111411095"
+        },
+        {
+          "relpath": "arrays_benchmark_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 79,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3afc27346eb9478e",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "arrays_example_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 41,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b71b30576bce512e",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "arrays_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 84,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2bd549e12e8f87fe",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "converter.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "d1de53c4c397114c",
+          "fork_sha256_16": "d1de53c4c397114c"
+        },
+        {
+          "relpath": "converter_benchmark_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 45,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "cfa23a76a48d07d6",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "converter_example_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 35,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "98ea1d7ca2c2cee1",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "converter_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 78,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "29d17b4b354f572c",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "doc.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e4978373861f11b5",
+          "fork_sha256_16": "e4978373861f11b5"
+        },
+        {
+          "relpath": "error.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b81fa7330e68e3c0",
+          "fork_sha256_16": "b81fa7330e68e3c0"
+        },
+        {
+          "relpath": "error_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 29,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b59d5f0c08ee76d4",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "go.mod",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "0da541b84b29a098",
+          "fork_sha256_16": "0da541b84b29a098"
+        },
+        {
+          "relpath": "lazy.go",
+          "status": "added",
+          "added": 31,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": null,
+          "fork_sha256_16": "b4ffe1c6e6b8a713"
+        },
+        {
+          "relpath": "numerics.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "ec35f723e605efed",
+          "fork_sha256_16": "ec35f723e605efed"
+        },
+        {
+          "relpath": "numerics_benchmark_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 99,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "130a71299c44f791",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "numerics_example_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 73,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "c6fe6d531319e521",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "numerics_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 549,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "817c222f416d72e3",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "patterns.go",
+          "status": "modified",
+          "added": 44,
+          "deleted": 46,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "88fdf47c6138fef0",
+          "fork_sha256_16": "7b4a96090cceb17c"
+        },
+        {
+          "relpath": "types.go",
+          "status": "modified",
+          "added": 41,
+          "deleted": 14,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2d53389c537942b0",
+          "fork_sha256_16": "e2ac7fa472916477"
+        },
+        {
+          "relpath": "utils.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "a0803951d43ac0da",
+          "fork_sha256_16": "a0803951d43ac0da"
+        },
+        {
+          "relpath": "utils_benchmark_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 17,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3706aec03f2ba654",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "utils_example_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 23,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b270d0f3181ce36a",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "utils_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 477,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "ff3906db842bcede",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "validator.go",
+          "status": "modified",
+          "added": 38,
+          "deleted": 30,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2b7df0edfaa52fa0",
+          "fork_sha256_16": "e1050ad980d404eb"
+        },
+        {
+          "relpath": "validator_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 3867,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "7067b0277eaa31cb",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "wercker.yml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 15,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e797fc683746bb1c",
+          "fork_sha256_16": null
+        }
+      ]
+    },
+    {
+      "key": "go-toast",
+      "module": "git.sr.ht/~jackmordaunt/go-toast/v2",
+      "officialVersion": "v2.0.3",
+      "Sum": "h1:N3IGoHHp9pb6mj1cbXbuaSXV/UMKwmbKLf53nQmtqMA=",
+      "GoModSum": "h1:QtOLZGz8olr4qH2vWK0QH0w0O4T9fEIjMuWpKUsH7nc=",
+      "Origin": {
+        "VCS": "git",
+        "Hash": "d322c5ba9a4b08dfdeb56d666732788e6ccc288f",
+        "Ref": "refs/tags/v2.0.3"
+      },
+      "source": {
+        "filesChanged": 3,
+        "modifiedFiles": 3,
+        "addedFiles": 0,
+        "deletedFiles": 2,
+        "addedLines": 6,
+        "deletedLines": 349
+      },
+      "raw": {
+        "filesChanged": 3,
+        "modifiedFiles": 3,
+        "addedFiles": 1,
+        "deletedFiles": 11,
+        "addedLines": 24,
+        "deletedLines": 1012
+      },
+      "perFile": [
+        {
+          "relpath": ".gitignore",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 1,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "53e77a92a134f705",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "ARCHITECTURE.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 244,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3f21049bf33fd703",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "LICENSE",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "1b57eeb121b97d59",
+          "fork_sha256_16": "1b57eeb121b97d59"
+        },
+        {
+          "relpath": "MAGPIE.md",
+          "status": "added",
+          "added": 18,
+          "deleted": 0,
+          "official_excluded_source": true,
+          "fork_excluded_source": true,
+          "official_sha256_16": null,
+          "fork_sha256_16": "250e4807ade9ae00"
+        },
+        {
+          "relpath": "README.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 86,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2022c058d8fe1862",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "constants.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 65,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2c7f977967064109",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "examples/toast-cli/main.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 98,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "140c86c6866edda4",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "go.mod",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "23ca0d249b7ec999",
+          "fork_sha256_16": "23ca0d249b7ec999"
+        },
+        {
+          "relpath": "go.sum",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 5,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "a2985aeaa01e72d2",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "internal/kernel32/kernel32.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "361d26f4352e92fc",
+          "fork_sha256_16": "361d26f4352e92fc"
+        },
+        {
+          "relpath": "internal/winrt/data/xml/dom/xmldocument.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "c52db7741d528253",
+          "fork_sha256_16": "c52db7741d528253"
+        },
+        {
+          "relpath": "internal/winrt/ui/notifications/toastnotification.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "d09dbd8385cf75bf",
+          "fork_sha256_16": "d09dbd8385cf75bf"
+        },
+        {
+          "relpath": "internal/winrt/ui/notifications/toastnotificationmanager.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "534c1c24af56081a",
+          "fork_sha256_16": "534c1c24af56081a"
+        },
+        {
+          "relpath": "internal/winrt/ui/notifications/toastnotificationmanagerforuser.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "506d2bf5013dabe1",
+          "fork_sha256_16": "506d2bf5013dabe1"
+        },
+        {
+          "relpath": "internal/winrt/ui/notifications/toastnotifier.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "c64f6e6c784e0f56",
+          "fork_sha256_16": "c64f6e6c784e0f56"
+        },
+        {
+          "relpath": "tmpl/powershell.go.tmpl",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 14,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "b7fed2656f846bad",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "tmpl/tmpl.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 28,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "f343f378493a9237",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "tmpl/xml.go.tmpl",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 38,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e0df11b785c5ca1a",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "toast.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 233,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9da9d73f66a0d207",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "wintoast/bind.go",
+          "status": "modified",
+          "added": 6,
+          "deleted": 2,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "71e4c501f5418b0d",
+          "fork_sha256_16": "43ac4b59f1391d68"
+        },
+        {
+          "relpath": "wintoast/bind_noop.go",
+          "status": "modified",
+          "added": 0,
+          "deleted": 4,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "0607b858632c2b1a",
+          "fork_sha256_16": "1f5e0549ceb6f3de"
+        },
+        {
+          "relpath": "wintoast/bind_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 149,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3c08e60ae84c3dd8",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "wintoast/bind_windows.go",
+          "status": "modified",
+          "added": 0,
+          "deleted": 45,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "311af27ab77c109c",
+          "fork_sha256_16": "97a4b3ad046c851d"
+        },
+        {
+          "relpath": "wintoast/impl.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "4ba8588d9703f386",
+          "fork_sha256_16": "4ba8588d9703f386"
+        },
+        {
+          "relpath": "wintoast/procs.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "8ad2d17e86fd4d51",
+          "fork_sha256_16": "8ad2d17e86fd4d51"
+        },
+        {
+          "relpath": "wintoast/registry.go",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "e47864346b0abc2b",
+          "fork_sha256_16": "e47864346b0abc2b"
+        }
+      ]
+    },
+    {
+      "key": "clipboard",
+      "module": "github.com/atotto/clipboard",
+      "officialVersion": "v0.1.4",
+      "Sum": "h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=",
+      "GoModSum": "h1:ZY9tmq7sm5xIbd9bOK4onWV4S6X0u6GY7Vn0Yu86PYI=",
+      "Origin": {},
+      "source": {
+        "filesChanged": 6,
+        "modifiedFiles": 6,
+        "addedFiles": 0,
+        "deletedFiles": 0,
+        "addedLines": 35,
+        "deletedLines": 23
+      },
+      "raw": {
+        "filesChanged": 6,
+        "modifiedFiles": 6,
+        "addedFiles": 1,
+        "deletedFiles": 6,
+        "addedLines": 50,
+        "deletedLines": 236
+      },
+      "perFile": [
+        {
+          "relpath": ".travis.yml",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 22,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "bdcf1aedb92b5c5c",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "LICENSE",
+          "status": "identical",
+          "added": 0,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "2c4bac8e2a97180d",
+          "fork_sha256_16": "2c4bac8e2a97180d"
+        },
+        {
+          "relpath": "MAGPIE.md",
+          "status": "added",
+          "added": 15,
+          "deleted": 0,
+          "official_excluded_source": true,
+          "fork_excluded_source": true,
+          "official_sha256_16": null,
+          "fork_sha256_16": "2c259f591b14e978"
+        },
+        {
+          "relpath": "README.md",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 48,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "f590087e910f9cbe",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "clipboard.go",
+          "status": "modified",
+          "added": 2,
+          "deleted": 2,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "731101f1a72856da",
+          "fork_sha256_16": "e5758b2cccba6ee7"
+        },
+        {
+          "relpath": "clipboard_darwin.go",
+          "status": "modified",
+          "added": 1,
+          "deleted": 1,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "31a5fcf1196a1270",
+          "fork_sha256_16": "f7ab6322b9602ddb"
+        },
+        {
+          "relpath": "clipboard_plan9.go",
+          "status": "modified",
+          "added": 6,
+          "deleted": 6,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9b69819b324d89ce",
+          "fork_sha256_16": "4c431111f3269f09"
+        },
+        {
+          "relpath": "clipboard_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 73,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "3f34b7f54ced8279",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "clipboard_unix.go",
+          "status": "modified",
+          "added": 16,
+          "deleted": 6,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "c3c123edf5697462",
+          "fork_sha256_16": "a2f4656e53a9fe8d"
+        },
+        {
+          "relpath": "clipboard_windows.go",
+          "status": "modified",
+          "added": 8,
+          "deleted": 8,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "ac9a8e2358f0ec75",
+          "fork_sha256_16": "088092d756688c60"
+        },
+        {
+          "relpath": "cmd/gocopy/gocopy.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 38,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "398fb8583c6b8413",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "cmd/gopaste/gopaste.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 16,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "61759791388c2706",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "example_test.go",
+          "status": "deleted",
+          "added": 0,
+          "deleted": 16,
+          "official_excluded_source": true,
+          "fork_excluded_source": false,
+          "official_sha256_16": "9116f297741506d4",
+          "fork_sha256_16": null
+        },
+        {
+          "relpath": "go.mod",
+          "status": "modified",
+          "added": 2,
+          "deleted": 0,
+          "official_excluded_source": false,
+          "fork_excluded_source": false,
+          "official_sha256_16": "871822cbc7df3792",
+          "fork_sha256_16": "a39ff0bc923ada32"
+        }
+      ]
+    }
+  ]
+}

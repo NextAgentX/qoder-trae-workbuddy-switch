@@ -59,6 +59,28 @@ pub(crate) use crate::unified_gateway;
 // 命令函数经 `pub use` 进入 `commands` 作用域，`lib.rs::generate_handler![commands::foo]` 不变。
 #[path = "accounts.rs"]
 mod accounts_handlers;
+#[path = "fusion_wave4.rs"]
+mod fusion_wave4_handlers;
+pub use fusion_wave4_handlers::*;
+#[path = "fusion_wave56.rs"]
+mod fusion_wave56_handlers;
+pub use fusion_wave56_handlers::*;
+#[path = "fusion_wave56_logic.rs"]
+#[allow(dead_code)]
+mod fusion_wave56_logic;
+#[path = "fusion_exec.rs"]
+mod fusion_exec_handlers;
+pub use fusion_exec_handlers::*;
+#[path = "fusion_exec_logic.rs"]
+#[allow(dead_code)]
+mod fusion_exec_logic;
+#[path = "fusion_nonfile_link.rs"]
+mod fusion_nonfile_link_handlers;
+pub use fusion_nonfile_link_handlers::*;
+#[path = "fusion_nonfile_link_logic.rs"]
+#[allow(dead_code)]
+mod fusion_nonfile_link_logic;
+
 pub use accounts_handlers::*;
 #[path = "backup.rs"]
 mod backup_handlers;

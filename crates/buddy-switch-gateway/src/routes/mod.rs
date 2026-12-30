@@ -57,12 +57,18 @@ pub(crate) fn authenticate(
             "缺少凭据：请在 Authorization 头携带 `Bearer <API Key>`".to_string(),
         )
     })?;
-    let record = state
-        .keys
-        .verify(&presented)
-        .ok_or_else(|| GatewayError::Unauthorized("API Key 无效或已吊销".to_string()))?;
-    state.keys.touch(&record.id);
-    Ok(record)
+    if let Some(record) = state.keys.verify(&presented) {
+        state.keys.touch(&record.id);
+        return Ok(record);
+    }
+    // 双上游融合 FP-09（子 Key 主链互通）：主 Key 未命中且带 `sk-bs-` 前缀时查子 Key 哈希账本，
+    // 强制校验父 Key 未吊销并映射配额/预算/账号白名单；不污染主 Key 台账 touch 写路径。
+    if presented.starts_with(crate::fusion_child_key_auth::CHILD_KEY_SECRET_PREFIX) {
+        if let Some(child_record) = crate::fusion_child_key_auth::try_authenticate_child(state, &presented)? {
+            return Ok(child_record);
+        }
+    }
+    Err(GatewayError::Unauthorized("API Key 无效或已吊销".to_string()))
 }
 
 /// JSON 响应。

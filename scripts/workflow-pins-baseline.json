@@ -1,0 +1,13 @@
+{
+  "generatedAt": "2026-12-30T11:30:25.093Z",
+  "legacyFiles": {
+    ".github/workflows/build.yml": 15,
+    ".github/workflows/docker.yml": 11,
+    ".github/workflows/pages.yml": 5,
+    ".github/workflows/pr-check.yml": 22,
+    ".github/workflows/reopen-issue-command.yml": 3,
+    ".github/workflows/rust-unix-tests.yml": 3,
+    ".github/workflows/rust-windows-tests.yml": 3,
+    ".github/workflows/web-tooltip-e2e.yml": 2
+  }
+}

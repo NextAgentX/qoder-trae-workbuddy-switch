@@ -1,0 +1,117 @@
+{
+  "forkName": "jsonschema",
+  "upstreamModule": "github.com/santhosh-tekuri/jsonschema/v6",
+  "upstreamTagOrCommit": "v6.0.3",
+  "localPath": "third_party/jsonschema",
+  "baselineSource": "W5-G 交叉基准实跑：Go 1.23 `go mod download` 拉取官方模块 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3（h1=h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=），用 GNU diff -u -r -N 与 Magpie 固定 SHA 1161d7fa77716470b9113980abd2404f0cfa0b2b 的 third_party 对应 fork 逐文件比对；source 口径排除隐藏文件、*_test.go、examples/testdata/tmpl/cmd、go.sum/go.work/*.md/*.yml 与 fork 的 MAGPIE.md；raw 口径为两侧全量递归对照（含测试/文档删除）。",
+  "officialModuleSum": "h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=",
+  "officialModuleGoModSum": "h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=",
+  "officialOrigin": {
+    "VCS": "git",
+    "Hash": "b0fc661f4939578bc429f408c18202573dbafcc4",
+    "Ref": "refs/tags/v6.0.3"
+  },
+  "sourceDiff": {
+    "modifiedFiles": 3,
+    "addedFiles": 0,
+    "deletedFiles": 0,
+    "totalChangedSourceFiles": 3,
+    "addedLines": 29,
+    "deletedLines": 7
+  },
+  "rawDiff": {
+    "modifiedFiles": 3,
+    "addedFiles": 1,
+    "deletedFiles": 52,
+    "addedLines": 44,
+    "deletedLines": 3593
+  },
+  "modelForkTotalLines": 5632,
+  "measuredForkTotalLines": 5647,
+  "totalFiles": 15,
+  "changedFiles": [
+    "draft.go",
+    "compiler.go"
+  ],
+  "addedLines": 29,
+  "deletedLines": 7,
+  "hunks": 4,
+  "items": [
+    {
+      "id": "jsonschema-01",
+      "file": "draft.go",
+      "hunkHeader": "各 draft 元模式改为首次 Compile 时经 sync.Once 编译（ensureDrafts），非包 init",
+      "addedLines": 13,
+      "deletedLines": 3,
+      "category": "json_schema_dialect",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "Go 包 init 期元模式 eager 编译是 Go runtime 启动优化；core 不运行该 Go 编译器，元模式加载时机在 Rust 后端不存在等价物，故此补丁不触发。",
+      "evidence": "compiler.go:179: ensureDrafts()",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "jsonschema-02",
+      "file": "compiler.go",
+      "hunkHeader": "Compile 入口 ensureDrafts 兜底；loadDrafts 走非导出 compile 路径",
+      "addedLines": 15,
+      "deletedLines": 0,
+      "category": "json_schema_dialect",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "同 jsonschema-01：Go 编译器初始化链路；Rust 侧 schema 装配在 json_schema_safety.rs 内有界完成，不依赖 Go compiler 包。",
+      "evidence": "compiler.go:179: ensureDrafts()",
+      "lineCountBasis": "file-level unified diff (single functional item on this file)"
+    },
+    {
+      "id": "jsonschema-03",
+      "file": "jsonschema $ref 解析与循环引用防护",
+      "hunkHeader": "内部 RFC 6901 指针解析；循环 $ref / 递归 Schema 有界展开与实例校验；外部 URL 默认拒绝",
+      "addedLines": 0,
+      "deletedLines": 0,
+      "category": "json_schema_ref",
+      "disposition": "rust_equivalent_tested",
+      "rustTestOrReason": "schema_self_ref_cycle_detected; schema_mutual_ref_cycle_detected; schema_external_ref_refused; validator_recursive_link_schema_ok; validator_recursive_bad_leaf_reports_path; schema_dag_ref_budget_intercepted; schema_safety_memory_delta_under_limit",
+      "evidence": "Rust 等价见 json_schema_safety.rs（有界解析/校验器 + 内存与栈安全测试）"
+    },
+    {
+      "id": "json-nf01",
+      "file": "go.mod",
+      "hunkHeader": "go.mod 模块声明精简/裁剪（移除间接依赖或版本声明以适配 fork 内置源码）",
+      "addedLines": 1,
+      "deletedLines": 4,
+      "category": "module_metadata",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "上游 fork 仅裁剪 Go 构建期 go.mod 模块依赖声明；本仓为 Rust Cargo 工作区，依赖声明由 Cargo.toml/Cargo.lock 独立维护，不读取或消费该 go.mod，故该差异在 Rust 运行时不触发。",
+      "evidence": "source diff numstat: status=modified +1 -4 go.mod; official_sha256_16=48f5e138633d4d85, fork_sha256_16=1a1896f1c66518a9",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    }
+  ],
+  "diffFileCoverage": [
+    {
+      "relpath": "compiler.go",
+      "status": "modified",
+      "added": 15,
+      "deleted": 0,
+      "coveredByItemIds": [
+        "jsonschema-02"
+      ]
+    },
+    {
+      "relpath": "draft.go",
+      "status": "modified",
+      "added": 13,
+      "deleted": 3,
+      "coveredByItemIds": [
+        "jsonschema-01"
+      ]
+    },
+    {
+      "relpath": "go.mod",
+      "status": "modified",
+      "added": 1,
+      "deleted": 4,
+      "coveredByItemIds": [
+        "json-nf01"
+      ]
+    }
+  ]
+}

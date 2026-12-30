@@ -1,0 +1,113 @@
+{
+  "comp": "COMP-07",
+  "upstreamSha": "1161d7fa77716470b9113980abd2404f0cfa0b2b",
+  "forkCount": 5,
+  "baseline": "go mod download official module zip (verified h1) + GNU diff -u -r -N vs Magpie third_party; source and raw scopes",
+  "forks": [
+    {
+      "forkName": "yaml.v3",
+      "upstreamModule": "gopkg.in/yaml.v3",
+      "upstreamTagOrCommit": "v3.0.1",
+      "modelForkTotalLines": 11328,
+      "measuredForkTotalLines": 11341,
+      "totalFiles": 13,
+      "changedFiles": [
+        "emitterc.go",
+        "encode.go",
+        "resolve.go"
+      ],
+      "hunks": 13,
+      "sourceDiffTotalChangedFiles": 12,
+      "sourceDiffAddedLines": 203,
+      "sourceDiffDeletedLines": 164,
+      "rustEquivalentTested": 1,
+      "explicitlyNotTriggered": 12
+    },
+    {
+      "forkName": "jsonschema",
+      "upstreamModule": "github.com/santhosh-tekuri/jsonschema/v6",
+      "upstreamTagOrCommit": "v6.0.3",
+      "modelForkTotalLines": 5632,
+      "measuredForkTotalLines": 5647,
+      "totalFiles": 15,
+      "changedFiles": [
+        "draft.go",
+        "compiler.go"
+      ],
+      "hunks": 4,
+      "sourceDiffTotalChangedFiles": 3,
+      "sourceDiffAddedLines": 29,
+      "sourceDiffDeletedLines": 7,
+      "rustEquivalentTested": 1,
+      "explicitlyNotTriggered": 3
+    },
+    {
+      "forkName": "govalidator",
+      "upstreamModule": "github.com/asaskevich/govalidator",
+      "upstreamTagOrCommit": "v0.0.0-20230301143203-a9d515a09cc2",
+      "modelForkTotalLines": 3189,
+      "measuredForkTotalLines": 3199,
+      "totalFiles": 10,
+      "changedFiles": [
+        "lazy.go",
+        "patterns.go",
+        "validator.go",
+        "types.go"
+      ],
+      "hunks": 4,
+      "sourceDiffTotalChangedFiles": 4,
+      "sourceDiffAddedLines": 154,
+      "sourceDiffDeletedLines": 90,
+      "rustEquivalentTested": 0,
+      "explicitlyNotTriggered": 4
+    },
+    {
+      "forkName": "go-toast",
+      "upstreamModule": "git.sr.ht/~jackmordaunt/go-toast/v2",
+      "upstreamTagOrCommit": "v2.0.3",
+      "modelForkTotalLines": 1026,
+      "measuredForkTotalLines": 1038,
+      "totalFiles": 12,
+      "changedFiles": [
+        "wintoast/impl.go",
+        "wintoast/registry.go"
+      ],
+      "hunks": 7,
+      "sourceDiffTotalChangedFiles": 5,
+      "sourceDiffAddedLines": 6,
+      "sourceDiffDeletedLines": 349,
+      "rustEquivalentTested": 1,
+      "explicitlyNotTriggered": 6
+    },
+    {
+      "forkName": "clipboard",
+      "upstreamModule": "github.com/atotto/clipboard",
+      "upstreamTagOrCommit": "v0.1.4",
+      "modelForkTotalLines": 430,
+      "measuredForkTotalLines": 435,
+      "totalFiles": 5,
+      "changedFiles": [
+        "clipboard_unix.go",
+        "clipboard_windows.go"
+      ],
+      "hunks": 6,
+      "sourceDiffTotalChangedFiles": 6,
+      "sourceDiffAddedLines": 35,
+      "sourceDiffDeletedLines": 23,
+      "rustEquivalentTested": 0,
+      "explicitlyNotTriggered": 6
+    }
+  ],
+  "totals": {
+    "forkTotalLinesModel": 21605,
+    "forkTotalLinesMeasured": 21660,
+    "items": 34,
+    "rustEquivalentTested": 3,
+    "explicitlyNotTriggered": 31,
+    "sourceDiffTotalChangedFiles": 30,
+    "sourceDiffAddedLines": 427,
+    "sourceDiffDeletedLines": 633,
+    "rawDiffAddedLines": 520,
+    "rawDiffDeletedLines": 17338
+  }
+}

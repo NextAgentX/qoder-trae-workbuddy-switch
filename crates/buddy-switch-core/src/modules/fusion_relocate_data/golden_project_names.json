@@ -1,0 +1,80 @@
+[
+  {
+    "cwd": "/home/user/my_app",
+    "slug": "-home-user-my-app",
+    "slug_len": 17,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "/w/projB",
+    "slug": "-w-projB",
+    "slug_len": 8,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "D:\\_03_WorkBuddy\\workbuddy-switch",
+    "slug": "D---03-WorkBuddy-workbuddy-switch",
+    "slug_len": 33,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "D:\\my project\\a_b.c-d",
+    "slug": "D--my-project-a-b-c-d",
+    "slug_len": 21,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "/Users/alice/My Project (v2)",
+    "slug": "-Users-alice-My-Project--v2-",
+    "slug_len": 28,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "C:\\Users\\张三\\项目",
+    "slug": "C--Users------",
+    "slug_len": 14,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "/home/user/emoji-🚀-test",
+    "slug": "-home-user-emoji----test",
+    "slug_len": 24,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj_x",
+    "slug": "--wsl-localhost-Ubuntu-home-me-proj-x",
+    "slug_len": 37,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "\\\\server\\share\\Team.Work",
+    "slug": "--server-share-Team-Work",
+    "slug_len": 24,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "/tmp/trailing.dot/end_",
+    "slug": "-tmp-trailing-dot-end-",
+    "slug_len": 22,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "slug": "-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "slug_len": 200,
+    "accepted_by_project_name": true
+  },
+  {
+    "cwd": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "slug": "-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "slug_len": 201,
+    "accepted_by_project_name": false
+  },
+  {
+    "cwd": "D:\\CON\\COM1.txt\\LPT9.dir",
+    "slug": "D--CON-COM1-txt-LPT9-dir",
+    "slug_len": 24,
+    "accepted_by_project_name": true
+  }
+]

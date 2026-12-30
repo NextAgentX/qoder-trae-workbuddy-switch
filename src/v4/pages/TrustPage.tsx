@@ -8,6 +8,7 @@ import { PlatformDestinationTabs, type GenericSection } from "../PlatformDestina
 import { Icon } from "../ui";
 import { useV4Store } from "../store";
 import { DemoBadge } from "../features/shared/DemoBadge";
+import { FusionTrustWorkbench } from "../features/fusion/trust/FusionTrustWorkbench";
 import "./v4-owned-pages.css";
 
 const ORIGINAL = "请检查 Authorization: Bearer sk-live-7f3a9c2e 对应账号 jackey@example.com，证件 440305199001011234，结果发到 13800138000。";
@@ -266,5 +267,15 @@ function TrustDemoPage() {
 }
 
 export function TrustPage() {
-  return api.isDemoMode() ? <TrustDemoPage /> : <RealTrustPage />;
+  return api.isDemoMode() ? (
+    <>
+      <TrustDemoPage />
+      <FusionTrustWorkbench />
+    </>
+  ) : (
+    <>
+      <RealTrustPage />
+      <FusionTrustWorkbench />
+    </>
+  );
 }

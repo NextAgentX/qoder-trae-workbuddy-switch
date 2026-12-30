@@ -1,0 +1,2732 @@
+[
+  {
+    "a": "1.0.0-+1",
+    "b": "1.0.0-1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-+1",
+    "b": "1.0.0-0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-+2",
+    "b": "1.0.0-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "1.0.0-1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-_1",
+    "b": "1.0.0-a",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "1.2.3+build.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "V1.2.3",
+    "b": "  ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha.9",
+    "b": "1.0.0-alpha.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-rc.1",
+    "b": "v1.2.3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "0.1.3862-ALPHA",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-007",
+    "b": "  ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1.2.3.4",
+    "b": "1.2.3+build.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "",
+    "b": "1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-18446744073709551616",
+    "b": "  ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "1.+2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-007",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "-1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.beta",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "1.0.0-10",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "-1.0.0",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.0.0-007",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "1.0.0-rc.1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-10",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0+21AF26D3",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862",
+    "b": "0.1.3863",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-x.7.z.92",
+    "b": "1.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.+2.3",
+    "b": "0.0.1-sample",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3890",
+    "b": "0.1.3891",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.beta",
+    "b": "1.0.0-18446744073709551616",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3861",
+    "b": "1.1.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-alpha.1",
+    "b": "1.0.0-0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "+1.2.3",
+    "b": " v1.2.3 ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "-1.0.0",
+    "b": "1.0.0-10",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha.9",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "0.1.3862-alpha.9",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.1.0",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": " v1.2.3 ",
+    "b": "0.1.3891",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-10",
+    "b": "0.1.3861",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.1",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.+2.3",
+    "b": "0.1.3861",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-000",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2.3.4",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-x-y-z",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "1.0.0-18446744073709551615",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.-1",
+    "b": "1.0.0-18446744073709551616",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "999999999999999999999.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.-1",
+    "b": "1.0.0-18446744073709551616",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.+3",
+    "b": " v1.2.3 ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-000",
+    "b": "1.2.3+build.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-alpha.1",
+    "b": "1.+2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "1.0.0-000",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.1",
+    "b": "0.1.3862-ALPHA",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3891",
+    "b": "1.0.0-alpha",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "  ",
+    "b": "1.+2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3861",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "V1.2.3",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0-18446744073709551616",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.1.0",
+    "b": "",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.1",
+    "b": "1.0.0-2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-000",
+    "b": "1.0.0-alpha",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-rc.1",
+    "b": "0.1.3861",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-000",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-9223372036854775808",
+    "b": "1.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "0.1.3862-alpha.9",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.-1",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "0.0.1-sample",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.0.1-sample",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0+21AF26D3",
+    "b": "0.1.3862-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": " v1.2.3 ",
+    "b": "1.2.3+build.1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.2.3+build.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "v1.2.3",
+    "b": "1.0.0-01",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "v1.2.3",
+    "b": "0.1.3862-alpha.9",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3863",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2.3.4",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "1.0.0-01",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.0.1-sample",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "1.0.0-10",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "1.0.0-000",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "1.0.0-rc.1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0+21AF26D3",
+    "b": "1.0.0-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "+1.2.3",
+    "b": "0.0.1-sample",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3891",
+    "b": "0.1.3891",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.1.0",
+    "b": "0.1.3862-ALPHA",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-x.7.z.92",
+    "b": "2.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "  ",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551616",
+    "b": "1.0.-1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3863",
+    "b": " v1.2.3 ",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.0.0-beta",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "1.0.0-x.7.z.92",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-0",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0-x-y-z",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-x.7.z.92",
+    "b": "V1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "2.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-rc.1.2.3.4",
+    "b": "1.0.0-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1+build.123",
+    "b": "1.0.0-beta.2",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "2.0.0",
+    "b": "1.0.0-10",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3+build.2",
+    "b": "1.0.0-10",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "1.0.0-x.7.z.92",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-rc.1.2.3.4",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-10",
+    "b": "1.2.3+build.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-rc.1.2.3.4",
+    "b": "1.0.0-x-y-z",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3891",
+    "b": "0.1.3862-alpha.9",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-0",
+    "b": "1.1.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "0.1.3890",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1",
+    "b": "",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "  ",
+    "b": "1.0.0-18446744073709551615",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "0.1.3891",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "0.1.3890",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-007",
+    "b": "0.0.1-sample",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.1.0",
+    "b": "0.1.3891",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "0.1.3861",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-0",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-x.7.z.92",
+    "b": "1.0.0-10",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "1.0.0-beta",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862",
+    "b": "1.0.0-rc.1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "2.0.0",
+    "b": "1.2.3+build.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3890",
+    "b": "0.1.3862",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "  ",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862",
+    "b": "V1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "  ",
+    "b": "1.0.0-000",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.1",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2.+3",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "V1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.1.0",
+    "b": "1.0.0-rc.1.2.3.4",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.beta",
+    "b": "-1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "0.0.1-sample",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "1.0.0-0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": "1.0.0-007",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "2.0.0",
+    "b": "0.1.3861",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "0.1.3891",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.1",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3.4",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-10",
+    "b": "0.1.3862-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "+1.2.3",
+    "b": "1.0.0-0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "2.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "V1.2.3",
+    "b": "-1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.+2.3",
+    "b": "1.0.0-18446744073709551615",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "1.0.0-10",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "0.1.3862-rc.0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-10",
+    "b": "0.1.3862-alpha.9",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-0",
+    "b": "0.1.3862-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "-1.0.0",
+    "b": "0.1.3862-alpha.9",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "1.0.0-1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.1.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2.3.4",
+    "b": "1.0.0-0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": "1.0.0-9223372036854775807",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.0.0-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3863",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.1.0",
+    "b": "1.1.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.-1",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.1",
+    "b": "1.0.0-rc.1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-rc.1.2.3.4",
+    "b": "0.1.3890",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551616",
+    "b": "1.0.0-10",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "0.1.3862-rc.0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2.3+build.1",
+    "b": "1.0.0-beta.2",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-9223372036854775808",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3861",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.1",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-10",
+    "b": "2.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "2.0.0",
+    "b": "1.0.0-alpha.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha.9",
+    "b": "1.0.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-18446744073709551616",
+    "b": "0.1.3862-rc.0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "",
+    "b": "1.0.0-alpha.1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": " v1.2.3 ",
+    "b": "0.1.3862-ALPHA",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "2.0.0",
+    "b": "2.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "1.0.0-x-y-z",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3890",
+    "b": "v1.2.3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-18446744073709551616",
+    "b": "1.0.0-beta",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "V1.2.3",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "0.1.3862-alpha",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "+1.2.3",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-007",
+    "b": "1.+2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "1.0.-1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0-007",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "1.0.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "0.1.3862-alpha.9",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.0.1-sample",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "V1.2.3",
+    "b": "0.1.3862-alpha",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "1.+2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862",
+    "b": "1.0.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "999999999999999999999.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551616",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3861",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.1.0",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-10",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862",
+    "b": " v1.2.3 ",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-007",
+    "b": "1.2.3+build.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3861",
+    "b": "1.0.0-x.7.z.92",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-rc.1+build.123",
+    "b": "0.1.3891",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3+build.2",
+    "b": "0.1.3862-ALPHA",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.1.0",
+    "b": "",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-0",
+    "b": "-1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "0.1.3862",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-000",
+    "b": "1.0.0-x.7.z.92",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "2.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0+21AF26D3",
+    "b": "999999999999999999999.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "",
+    "b": "1.0.0-rc.1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.0.0-10",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-alpha.1",
+    "b": "0.1.3862",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "-1.0.0",
+    "b": " v1.2.3 ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.0.0-0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.0.1-sample",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "-1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3863",
+    "b": "1.0.0-x.7.z.92",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "0.1.3890",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "1.0.0-alpha.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "1.0.0-beta",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.1",
+    "b": " v1.2.3 ",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.-1",
+    "b": "1.0.0-10",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "2.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "0.0.1-sample",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.beta",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-x.7.z.92",
+    "b": "1.0.0-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "2.0.0",
+    "b": "  ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "-1.0.0",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3861",
+    "b": "0.1.3891",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2",
+    "b": "2.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3.4",
+    "b": "1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.+3",
+    "b": "1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "0.1.3862-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1+build.123",
+    "b": "1.0.0-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "v1.2.3",
+    "b": "1.0.0-beta.11",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.1",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-000",
+    "b": " v1.2.3 ",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "1.0.0-000",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3863",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "2.0.0",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3891",
+    "b": "1.0.0-alpha.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "  ",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "v1.2.3",
+    "b": "1.0.0-2",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2",
+    "b": "0.1.3862-rc.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "v1.2.3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.1.0",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0-000",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862",
+    "b": "0.1.3862-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3.4",
+    "b": "1.0.0-x-y-z",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.+2.3",
+    "b": "2.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.beta",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3863",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.0.1-sample",
+    "b": "0.1.3862-alpha",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "+1.2.3",
+    "b": "1.0.-1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "  ",
+    "b": "0.1.3862-alpha",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "0.1.3862-alpha",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3861",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-9223372036854775808",
+    "b": "0.1.3861",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "-1.0.0",
+    "b": "0.1.3890",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.1",
+    "b": "0.1.3891",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-0",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-x-y-z",
+    "b": "",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-10",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-alpha.beta",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-x-y-z",
+    "b": "0.1.3861",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3863",
+    "b": "1.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-alpha.9",
+    "b": "1.0.0-10",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "1.2.3+build.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": "0.0.1-sample",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "1.0.0-10",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "1.0.0-18446744073709551615",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "0.0.1-sample",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3890",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "1.0.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "1.0.0-1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.-1",
+    "b": "0.1.3890",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3890",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0+21AF26D3",
+    "b": "1.0.0-01",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "+1.2.3",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.0.1-sample",
+    "b": "0.1.3862",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "1.0.0-1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "0.1.3891",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "1.0.0-9223372036854775807",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "  ",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1",
+    "b": "-1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "V1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "",
+    "b": "v1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3863",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "v1.2.3",
+    "b": "1.0.0-beta",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.1",
+    "b": "0.1.3861",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "",
+    "b": "1.0.0-alpha",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.0.0-1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "1.0.-1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551616",
+    "b": "0.1.3862-rc.0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "0.0.1-sample",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862",
+    "b": "1.0.0-alpha.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3891",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2.3.4",
+    "b": "1.0.0-beta",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "1.0.0-beta.11",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.1",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-0",
+    "b": "1.0.0-alpha",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "+1.2.3",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3+build.1",
+    "b": "1.0.0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-0",
+    "b": "1.0.0-10",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2.+3",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "1.0.0-007",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-x.7.z.92",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-007",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3891",
+    "b": "1.2.3+build.2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.0.0-000",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "-1.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "-1.0.0",
+    "b": "1.+2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.beta",
+    "b": "0.0.1-sample",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": " v1.2.3 ",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": " v1.2.3 ",
+    "b": "v1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0-2",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "0.1.3862-rc.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3891",
+    "b": "1.0.0-rc.1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-x.7.z.92",
+    "b": "1.0.0-beta.11",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-ALPHA",
+    "b": "0.1.3862-rc.0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3861",
+    "b": "1.0.0-alpha.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3861",
+    "b": "1.0.0-x-y-z",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "0.1.3861",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-alpha.1",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.0.1-sample",
+    "b": "0.1.3891",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3861",
+    "b": "1.0.0-0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-x-y-z",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "0.1.3862-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "1.0.0-000",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": " v1.2.3 ",
+    "b": "1.0.0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0-18446744073709551616",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3+build.2",
+    "b": "1.0.0-007",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.1",
+    "b": "999999999999999999999.0.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "v1.2.3",
+    "b": "1.0.0-beta.2",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3+build.1",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "1.0.0-007",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3863",
+    "b": "0.1.3862-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "1.+2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha.9",
+    "b": "1.0.0-x-y-z",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0+21AF26D3",
+    "b": "  ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.0.0-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.1",
+    "b": "1.0.0-000",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551616",
+    "b": "1.0.0-alpha",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "0.1.3862-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3891",
+    "b": "0.1.3890",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha.9",
+    "b": "1.0.0-1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3891",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "1.0.0-18446744073709551616",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "1.0.0-1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.2.3+build.1",
+    "b": "  ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.+2.3",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3.4",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3891",
+    "b": "1.0.0-9223372036854775808",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-9223372036854775807",
+    "b": "1.0.0-0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3890",
+    "b": "1.0.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "  ",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-x-y-z",
+    "b": "+1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "  ",
+    "b": "1.2.3+build.1",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-x-y-z",
+    "b": " v1.2.3 ",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-beta",
+    "b": "V1.2.3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0+21AF26D3",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.+3",
+    "b": "1.0.0-2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-rc.1",
+    "b": "1.0.0-2",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-rc.1",
+    "b": "1.0.0-rc.1+build.123",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1.2.3.4",
+    "b": "  ",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "1.0.0-alpha.beta",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "1.0.0-10",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3891",
+    "b": "0.0.1-sample",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "v1.2.3",
+    "b": "1.0.0-1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha.1",
+    "b": "1.0.0-x.7.z.92",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "0.1.3891",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "1.0.0-0",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-18446744073709551615",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "0.1.3862-rc.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-1",
+    "b": "1.2.3.4",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3+build.2",
+    "b": "0.1.3862",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.0.1-sample",
+    "b": "1.0.0-01",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.+2.3",
+    "b": "1.0.0-beta",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-10",
+    "b": "0.1.3862-ALPHA",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.1.0",
+    "b": "0.1.3862",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.2.3.4",
+    "b": "1.1.0",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "1.0.0-x.7.z.92",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-007",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-2",
+    "b": "0.1.3863",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "0.1.3862-alpha",
+    "b": "1.0.0-000",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.1.0",
+    "b": "0.1.3863",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "1.0.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": " v1.2.3 ",
+    "b": "0.1.3863",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-rc.1",
+    "b": "1.0.0+21AF26D3",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.0.0-rc.1",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "999999999999999999999.0.0",
+    "b": "0.1.3890",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.1.0",
+    "b": "0.1.3890",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.11",
+    "b": "0.1.3862-alpha.9",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "V1.2.3",
+    "b": "0.1.3862-alpha",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": " v1.2.3 ",
+    "b": "1.0.0-alpha.1",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.-1",
+    "b": "1.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "v1.2.3",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.1",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.+2.3",
+    "b": "1.2.+3",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-alpha",
+    "b": "0.1.3862-alpha",
+    "aNewerB": true,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-beta.2",
+    "b": "1.0.0-beta.2",
+    "aNewerB": false,
+    "bNewerA": false
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "1.0.0-x.7.z.92",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-01",
+    "b": "1.0.0-x-y-z",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "0.1.3862-rc.0",
+    "b": "1.0.0-0",
+    "aNewerB": false,
+    "bNewerA": true
+  },
+  {
+    "a": "1.0.0-007",
+    "b": "",
+    "aNewerB": false,
+    "bNewerA": false
+  }
+]

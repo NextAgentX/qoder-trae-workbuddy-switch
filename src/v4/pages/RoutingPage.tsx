@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Icon, PageHead, SegTabs } from "../ui";
 import { AgentLogo } from "../features/plugins/AgentLogo";
 import { PLATFORM_FILTERS, useV4Store, type V4PlatformKey } from "../store";
+import { FusionRoutingLab } from "../features/fusion/routing/FusionRoutingLab";
 import "../features/routing/routing.css";
 
 const SAMPLE_COUNTS: Record<V4PlatformKey, [string, string]> = {
@@ -347,5 +348,15 @@ function RoutingDemoPage() {
 }
 
 export function RoutingPage() {
-  return api.isDemoMode() ? <RoutingDemoPage /> : <RealRoutingPage />;
+  return api.isDemoMode() ? (
+    <>
+      <RoutingDemoPage />
+      <FusionRoutingLab />
+    </>
+  ) : (
+    <>
+      <RealRoutingPage />
+      <FusionRoutingLab />
+    </>
+  );
 }

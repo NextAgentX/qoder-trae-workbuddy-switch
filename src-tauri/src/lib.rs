@@ -461,6 +461,19 @@ pub fn run() {
             //   放在最前面 —— 它要成为日志文件里的**第一条**记录，之后所有诊断都排在它后面；
             //   晚一步调用就会丢掉「tray 初始化阶段」可能出现的错误。
             runtime_log::init("Buddy Switch 桌面端");
+            // Wave 8 生产接线：启动阶段先恢复上次进程异常退出留下的未完成配置写事务
+            //（journal 目录不存在时零写盘跳过；恢复异常不阻断启动，仅记运行日志告警）。
+            {
+                let rec = modules::config::recover_config_io_on_startup();
+                if rec.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                    runtime_log::warn("startup", format!("配置事务启动恢复告警: {rec}"));
+                } else if rec.get("rolledBack").and_then(|v| v.as_u64()).unwrap_or(0) > 0
+                    || rec.get("committedCleaned").and_then(|v| v.as_u64()).unwrap_or(0) > 0
+                    || rec.get("corruptQuarantined").and_then(|v| v.as_u64()).unwrap_or(0) > 0
+                {
+                    runtime_log::info("startup", format!("已执行配置事务启动恢复: {rec}"));
+                }
+            }
             // v14 · 图1：Windows 去掉原生标题栏（左上角应用图标 + 「Buddy Switch」文字）。
             // 运行期强制无边框，不依赖 Tauri CLI 是否合并 `tauri.windows.conf.json`；
             // 拖动区 / 最小化 / 最大化 / 关闭由 v4 顶栏（data-tauri-drag-region + WindowControls）接管。
@@ -1281,6 +1294,53 @@ pub fn run() {
             commands::accounts_remove,
             commands::accounts_quota_refresh,
             commands::accounts_open_terminal,
+            commands::fusion_strategy_pick_preview,
+            commands::fusion_netproxy_decide_preview,
+            commands::fusion_region_alias_resolve,
+            commands::fusion_config_apply_preview,
+            commands::fusion_merge_aggregate_models,
+            commands::fusion_provider_schema_describe,
+            commands::fusion_provider_schema_validate,
+            commands::fusion_deeplink_import_preview,
+            commands::fusion_skill_security_scan,
+            commands::fusion_compression_preview,
+            commands::fusion_desktop_shell_audit,
+            commands::fusion_brand_icons_report,
+            commands::fusion_schema_safety_check,
+            commands::fusion_yaml_merge_preview,
+            commands::fusion_balance_dsl_eval,
+            commands::fusion_vendor_balance_parse,
+            commands::fusion_presets_search,
+            commands::fusion_search_standin_plan,
+            commands::fusion_fork_audit_validate,
+            commands::fusion_delta_plan_upgrade,
+            commands::fusion_delta_verify_patch,
+            commands::fusion_wire_decode_preview,
+            commands::fusion_outbound_compression_preview,
+            commands::fusion_aggregate_catalog_preview,
+            commands::fusion_codex_catalog_preview,
+            commands::fusion_skills_archive_preview,
+            commands::fusion_pull_sync_plan_preview,
+            commands::fusion_restore_args_preview,
+            commands::fusion_restore_plan_preview,
+            commands::fusion_route_activity_preview,
+            commands::fusion_route_access_preview,
+            commands::fusion_route_replay_preview,
+            commands::fusion_txn_journal_selftest,
+            commands::fusion_data_move_precheck_preview,
+            commands::fusion_migration_stats_preview,
+            commands::fusion_session_rescan_selftest,
+            commands::fusion_exec_config_apply,
+            commands::fusion_exec_mode_switch,
+            commands::fusion_exec_migration_apply,
+            commands::fusion_exec_migration_undo,
+            commands::fusion_exec_delta_tree_apply,
+            commands::fusion_exec_backup_seal,
+            commands::fusion_exec_backup_open,
+            commands::fusion_exec_library_skill_approve,
+            commands::fusion_exec_models_fetch,
+            commands::fusion_exec_provider_import,
+            commands::fusion_nonfile_link_verify_preview,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

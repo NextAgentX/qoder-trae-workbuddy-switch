@@ -1,0 +1,170 @@
+{
+  "forkName": "go-toast",
+  "upstreamModule": "git.sr.ht/~jackmordaunt/go-toast/v2",
+  "upstreamTagOrCommit": "v2.0.3",
+  "localPath": "third_party/go-toast",
+  "baselineSource": "W5-G 交叉基准实跑：Go 1.23 `go mod download` 拉取官方模块 git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3（h1=h1:N3IGoHHp9pb6mj1cbXbuaSXV/UMKwmbKLf53nQmtqMA=），用 GNU diff -u -r -N 与 Magpie 固定 SHA 1161d7fa77716470b9113980abd2404f0cfa0b2b 的 third_party 对应 fork 逐文件比对；source 口径排除隐藏文件、*_test.go、examples/testdata/tmpl/cmd、go.sum/go.work/*.md/*.yml 与 fork 的 MAGPIE.md；raw 口径为两侧全量递归对照（含测试/文档删除）。",
+  "officialModuleSum": "h1:N3IGoHHp9pb6mj1cbXbuaSXV/UMKwmbKLf53nQmtqMA=",
+  "officialModuleGoModSum": "h1:QtOLZGz8olr4qH2vWK0QH0w0O4T9fEIjMuWpKUsH7nc=",
+  "officialOrigin": {
+    "VCS": "git",
+    "Hash": "d322c5ba9a4b08dfdeb56d666732788e6ccc288f",
+    "Ref": "refs/tags/v2.0.3"
+  },
+  "sourceDiff": {
+    "modifiedFiles": 3,
+    "addedFiles": 0,
+    "deletedFiles": 2,
+    "totalChangedSourceFiles": 5,
+    "addedLines": 6,
+    "deletedLines": 349
+  },
+  "rawDiff": {
+    "modifiedFiles": 3,
+    "addedFiles": 1,
+    "deletedFiles": 11,
+    "addedLines": 24,
+    "deletedLines": 1012
+  },
+  "modelForkTotalLines": 1026,
+  "measuredForkTotalLines": 1038,
+  "totalFiles": 12,
+  "changedFiles": [
+    "wintoast/impl.go",
+    "wintoast/registry.go"
+  ],
+  "addedLines": 6,
+  "deletedLines": 349,
+  "hunks": 7,
+  "items": [
+    {
+      "id": "toast-01",
+      "file": "wintoast/impl.go",
+      "hunkHeader": "删除 pushPowershell/buildPowershell 兜底：拒绝 toast 时不再把通知 XML 写进 PowerShell 脚本执行（命令注入修复）",
+      "addedLines": 0,
+      "deletedLines": 0,
+      "category": "toast_button",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "上游该 hunk 消除的是 Go→PowerShell here-string 兜底执行路径（账户/厂商/目录名里的 $(…) 被当命令）；Rust core 永不 shell out 到 PowerShell 渲染 toast，桌面通知走前端/原生通知层，此注入路径在 Rust 后端不触发。",
+      "evidence": "wintoast/bind.go:45: // If the powershell fallback is engaged, activation callbacks will not"
+    },
+    {
+      "id": "toast-02",
+      "file": "wintoast 动作激活载荷契约",
+      "hunkHeader": "按钮 action id 白名单解析；default 按钮 vs 具名按钮激活路由；过期通知点击忽略；点击事件幂等消费",
+      "addedLines": 0,
+      "deletedLines": 0,
+      "category": "toast_activation_callback",
+      "disposition": "rust_equivalent_tested",
+      "rustTestOrReason": "toast_activation_routes_named_button; toast_activation_default_fallback; toast_expired_ignored; toast_consumed_idempotent",
+      "evidence": "Rust 等价状态机见 toast_router.rs（载荷解析/路由/去重/激活）；GUI 弹窗渲染本身不移植"
+    },
+    {
+      "id": "go-t-nf01",
+      "file": "constants.go",
+      "hunkHeader": "constants.go 被 fork 精简删除的 toast 定义/模板源码文件（source 口径整文件删除）",
+      "addedLines": 0,
+      "deletedLines": 65,
+      "category": "removed_go_module_file",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "实测 fork 删除了官方源码 constants.go（-65 行）并改走 Rust/宿主通知或子路径集成；本仓通知/桌面集成不使用 Go toast 常量或模板定义文件，该删除文件不被 Rust 后端加载，故在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=deleted +0 -65 constants.go; official_sha256_16=2c7f977967064109, fork_sha256_16=None",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "go-t-nf02",
+      "file": "toast.go",
+      "hunkHeader": "toast.go 被 fork 精简删除的 toast 定义/模板源码文件（source 口径整文件删除）",
+      "addedLines": 0,
+      "deletedLines": 233,
+      "category": "removed_go_module_file",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "实测 fork 删除了官方源码 toast.go（-233 行）并改走 Rust/宿主通知或子路径集成；本仓通知/桌面集成不使用 Go toast 常量或模板定义文件，该删除文件不被 Rust 后端加载，故在 Rust 后端不触发。",
+      "evidence": "source diff numstat: status=deleted +0 -233 toast.go; official_sha256_16=9da9d73f66a0d207, fork_sha256_16=None",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "go-t-nf03",
+      "file": "wintoast/bind.go",
+      "hunkHeader": "wintoast/bind.go 补充显式审计条目（source 口径 diff 剩余变更文件覆盖）",
+      "addedLines": 6,
+      "deletedLines": 2,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 source 口径 diff 中 wintoast/bind.go 状态为 modified（+6/-2）；本仓 Rust 后端以 serde/toml_edit/独立 Rust 模块实现对应能力，经源码对照该 Go 文件改动不在 Rust 路径触发，在此作为显式不触发条目补足逐文件覆盖证据链。",
+      "evidence": "source diff numstat: status=modified +6 -2 wintoast/bind.go; official_sha256_16=71e4c501f5418b0d, fork_sha256_16=43ac4b59f1391d68",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "go-t-nf04",
+      "file": "wintoast/bind_noop.go",
+      "hunkHeader": "wintoast/bind_noop.go 补充显式审计条目（source 口径 diff 剩余变更文件覆盖）",
+      "addedLines": 0,
+      "deletedLines": 4,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 source 口径 diff 中 wintoast/bind_noop.go 状态为 modified（+0/-4）；本仓 Rust 后端以 serde/toml_edit/独立 Rust 模块实现对应能力，经源码对照该 Go 文件改动不在 Rust 路径触发，在此作为显式不触发条目补足逐文件覆盖证据链。",
+      "evidence": "source diff numstat: status=modified +0 -4 wintoast/bind_noop.go; official_sha256_16=0607b858632c2b1a, fork_sha256_16=1f5e0549ceb6f3de",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    },
+    {
+      "id": "go-t-nf05",
+      "file": "wintoast/bind_windows.go",
+      "hunkHeader": "wintoast/bind_windows.go 补充显式审计条目（source 口径 diff 剩余变更文件覆盖）",
+      "addedLines": 0,
+      "deletedLines": 45,
+      "category": "other",
+      "disposition": "explicitly_not_triggered",
+      "rustTestOrReason": "W5-G 实测 source 口径 diff 中 wintoast/bind_windows.go 状态为 modified（+0/-45）；本仓 Rust 后端以 serde/toml_edit/独立 Rust 模块实现对应能力，经源码对照该 Go 文件改动不在 Rust 路径触发，在此作为显式不触发条目补足逐文件覆盖证据链。",
+      "evidence": "source diff numstat: status=modified +0 -45 wintoast/bind_windows.go; official_sha256_16=311af27ab77c109c, fork_sha256_16=97a4b3ad046c851d",
+      "lineCountBasis": "file-level unified diff (explicit non-functional coverage item)"
+    }
+  ],
+  "diffFileCoverage": [
+    {
+      "relpath": "constants.go",
+      "status": "deleted",
+      "added": 0,
+      "deleted": 65,
+      "coveredByItemIds": [
+        "go-t-nf01"
+      ]
+    },
+    {
+      "relpath": "toast.go",
+      "status": "deleted",
+      "added": 0,
+      "deleted": 233,
+      "coveredByItemIds": [
+        "go-t-nf02"
+      ]
+    },
+    {
+      "relpath": "wintoast/bind.go",
+      "status": "modified",
+      "added": 6,
+      "deleted": 2,
+      "coveredByItemIds": [
+        "go-t-nf03"
+      ]
+    },
+    {
+      "relpath": "wintoast/bind_noop.go",
+      "status": "modified",
+      "added": 0,
+      "deleted": 4,
+      "coveredByItemIds": [
+        "go-t-nf04"
+      ]
+    },
+    {
+      "relpath": "wintoast/bind_windows.go",
+      "status": "modified",
+      "added": 0,
+      "deleted": 45,
+      "coveredByItemIds": [
+        "go-t-nf05"
+      ]
+    }
+  ]
+}

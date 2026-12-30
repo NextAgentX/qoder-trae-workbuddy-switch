@@ -189,6 +189,8 @@
 | **B12 导入 / 发现 / 互操作** | 75+ 预设；从 cc-switch / Claude Code / Codex / Alma 导入；`add to magpie` 链接；剪贴板导入；本地 CLI 配置发现（`autoList`，opt-in）；图标目录 | 部分：现有预设表（`providers_presets.rs`，MIT 署名）+ 本机 CLI 配置 opt-in 只读导入（codebuddy / grokbuild / omp） | `providers/import/*`：cc-switch / Claude Code / Codex / Alma + 剪贴板 + 链接；预设缺项补齐；本地发现沿用现有 `local_import` 护栏 |
 | **B13 路由组 / 插件** | `Group`（路由组 / 虚拟来源）；插件账号 / 插件 provider | 部分：本仓 `group/<id>` 命名空间 + 显式降级链；插件平台 v2 另有 spec | 路由组已有不重做；插件 provider 只留 `source = "plugin"` 扩展点（**DP-10**） |
 
+> ⚠️ **2026-12-30 G0.3 代码复核勘误（上表 B11 行旧「转发未执行 / 模型代理存了未执行」缺口描述已被当前代码证伪）**：B11 行原写「`proxyUrl`（仅测试 / 拉取用，**转发未执行**）；模型代理（存了未执行）」。该描述为早期 P0 基线快照，当前代码已在转发链路真实执行代理优先级：`crates/buddy-switch-gateway/src/sources/http_client.rs:299-302` 将 `ProxyMode::Url` 装入 reqwest `builder.proxy(...)`；`crates/buddy-switch-gateway/src/provider_policy.rs:198`（执行逻辑 L708 起）实现 `model_proxies` 精确/最长通配命中 → `transport.proxy` → 旧 `proxyUrl` → 系统默认的选择链；`crates/buddy-switch-gateway/src/sources/provider.rs:1833` 在转发客户端构建（`build_client_with_proxy`）中执行该优先级。因此「转发未执行/模型代理存了未执行」不再成立；传输域真实剩余缺口为 `serverPin` 未接入（见 §15.14.1 `transport.serverCa` 段末尾「`serverPin` 仍未接入」）与 mTLS 跨端真实联调限制，而非 B11 行的「转发未执行」。最新融合全局范围仍以 `DUAL-UPSTREAM-FUSION-ARCH.md` 与 `DECISIONS.md` D64–D81 为准。
+
 ### 3.2 本仓已落地、**不要重做**（避免「重复移植」）
 
 - 预设表与 MIT 署名、自定义供应商、四协议槽位骨架（`slots`）、多 Key 池 + 权重 + 冷却、Key 池路由策略、`was` 改名史、`dedicatedPort`、`modelsUrl`、`logoDataUrl`、`userAgent` / `requestHeaders`、`includeNonChatModels`、模型 include / exclude / mapping、`proxyUrl`（探测用）。

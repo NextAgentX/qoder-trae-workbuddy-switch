@@ -1,0 +1,3175 @@
+{
+  "upstreamSha": "1161d7fa77716470b9113980abd2404f0cfa0b2b",
+  "sourceLines": 2504,
+  "entries": [
+    {
+      "id": "L0001",
+      "lineStart": 95,
+      "lineEnd": 110,
+      "title": "Reproduce the reporter's exact case, on the surface they use, before you call it fixed",
+      "section": "Reading the report",
+      "area": "ui",
+      "keywords": [
+        "agent",
+        "api",
+        "back",
+        "built",
+        "call",
+        "came",
+        "check",
+        "cli"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0002",
+      "lineStart": 111,
+      "lineEnd": 122,
+      "title": "Build fixtures from the reporter's literal bytes, not a similar sample you made up",
+      "section": "Reading the report",
+      "area": "provider",
+      "keywords": [
+        "back",
+        "bodies",
+        "build",
+        "bytes",
+        "call",
+        "came",
+        "check",
+        "collect"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0003",
+      "lineStart": 123,
+      "lineEnd": 132,
+      "title": "A fixture copied from someone else's repo brings its license with it",
+      "section": "Reading the report",
+      "area": "network",
+      "keywords": [
+        "added",
+        "again",
+        "apache",
+        "asks",
+        "brings",
+        "but",
+        "commit",
+        "copied"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0004",
+      "lineStart": 133,
+      "lineEnd": 140,
+      "title": "When the vendor refuses magpie but serves its own client on the same account, diff every header of the failing request against the official client's. Do that before adding retries or fallbacks",
+      "section": "Reading the report",
+      "area": "provider",
+      "keywords": [
+        "account",
+        "added",
+        "adding",
+        "against",
+        "api",
+        "auto",
+        "beside",
+        "but"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0005",
+      "lineStart": 141,
+      "lineEnd": 152,
+      "title": "Decide whether a refusal is about the account, the model or the request content before you rest an account",
+      "section": "Reading the report",
+      "area": "provider",
+      "keywords": [
+        "account",
+        "agent",
+        "apart",
+        "away",
+        "channel",
+        "config",
+        "content",
+        "counted"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0006",
+      "lineStart": 153,
+      "lineEnd": 165,
+      "title": "Fix what the error is about, not only how it is worded",
+      "section": "Reading the report",
+      "area": "network",
+      "keywords": [
+        "advice",
+        "answered",
+        "app",
+        "ask",
+        "belongs",
+        "codex",
+        "coding",
+        "commit"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0007",
+      "lineStart": 168,
+      "lineEnd": 186,
+      "title": "Scope a vendor rule to that vendor",
+      "section": "Fix the class, not the sample",
+      "area": "provider",
+      "keywords": [
+        "272k",
+        "add",
+        "against",
+        "ante",
+        "anthropic",
+        "antigravity",
+        "asked",
+        "behaviour"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0008",
+      "lineStart": 187,
+      "lineEnd": 205,
+      "title": "A restriction covers every route that reaches the thing it guards",
+      "section": "Fix the class, not the sample",
+      "area": "provider",
+      "keywords": [
+        "access",
+        "addr",
+        "advisor",
+        "agent",
+        "asked",
+        "behind",
+        "caller",
+        "check"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0009",
+      "lineStart": 206,
+      "lineEnd": 221,
+      "title": "What a key is let do runs as nobody, not with the user's own sign-ins",
+      "section": "Fix the class, not the sample",
+      "area": "security",
+      "keywords": [
+        "anonymous",
+        "api",
+        "ask",
+        "back",
+        "behind",
+        "besides",
+        "but",
+        "cached"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0010",
+      "lineStart": 222,
+      "lineEnd": 239,
+      "title": "Scope a privacy or security exemption by where the value sits in the protocol, never by a key's name",
+      "section": "Fix the class, not the sample",
+      "area": "security",
+      "keywords": [
+        "addresses",
+        "anything",
+        "arguments",
+        "article",
+        "blocks",
+        "call",
+        "capital",
+        "closest"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0011",
+      "lineStart": 240,
+      "lineEnd": 253,
+      "title": "When one access list must sit inside another, prove the containment for each pair of entry kinds; never try one entry on the other's text",
+      "section": "Fix the class, not the sample",
+      "area": "security",
+      "keywords": [
+        "access",
+        "account",
+        "against",
+        "child",
+        "containment",
+        "covered",
+        "derived",
+        "entry"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0012",
+      "lineStart": 254,
+      "lineEnd": 268,
+      "title": "A parser of text anyone can submit is timed on hostile shapes before it ships: long runs, deep nesting and openers never closed",
+      "section": "Fix the class, not the sample",
+      "area": "network",
+      "keywords": [
+        "100k",
+        "30k",
+        "50k",
+        "allows",
+        "anyone",
+        "app",
+        "backtrack",
+        "bar"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0013",
+      "lineStart": 269,
+      "lineEnd": 279,
+      "title": "A security gap a doc names is an open bug, not a description",
+      "section": "Fix the class, not the sample",
+      "area": "network",
+      "keywords": [
+        "bug",
+        "carries",
+        "chat",
+        "check",
+        "checked",
+        "commit",
+        "completions",
+        "counts"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0014",
+      "lineStart": 280,
+      "lineEnd": 296,
+      "title": "An origin exemption judges every Origin a browser can send, not only the http(s) names it expects",
+      "section": "Fix the class, not the sample",
+      "area": "security",
+      "keywords": [
+        "anywhere",
+        "arrive",
+        "asks",
+        "browser",
+        "browsers",
+        "chrome",
+        "computer",
+        "corsguard"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0015",
+      "lineStart": 297,
+      "lineEnd": 309,
+      "title": "A sign-in step answers alike for an address with an account and one without, until the code is right",
+      "section": "Fix the class, not the sample",
+      "area": "provider",
+      "keywords": [
+        "account",
+        "added",
+        "address",
+        "alike",
+        "answered",
+        "answers",
+        "anyone",
+        "ask"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0016",
+      "lineStart": 310,
+      "lineEnd": 323,
+      "title": "A value handed to another program as an argument can be read as its switch. No shell is not the same as safe",
+      "section": "Fix the class, not the sample",
+      "area": "platform",
+      "keywords": [
+        "argument",
+        "ask",
+        "browser",
+        "called",
+        "calling",
+        "came",
+        "chromium",
+        "come"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0017",
+      "lineStart": 324,
+      "lineEnd": 334,
+      "title": "A stand-in for a failed read never overwrites a newer value",
+      "section": "Fix the class, not the sample",
+      "area": "testing",
+      "keywords": [
+        "account",
+        "already",
+        "back",
+        "cap",
+        "check",
+        "disk",
+        "drop",
+        "failed"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0018",
+      "lineStart": 335,
+      "lineEnd": 349,
+      "title": "A file another process rewrites is read as possibly half-written",
+      "section": "Fix the class, not the sample",
+      "area": "network",
+      "keywords": [
+        "acts",
+        "auth",
+        "bak",
+        "catalog",
+        "codex",
+        "could",
+        "crash",
+        "deletes"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0019",
+      "lineStart": 350,
+      "lineEnd": 365,
+      "title": "A process is stopped once it has written what the next step reads, not when its reply ends",
+      "section": "Fix the class, not the sample",
+      "area": "testing",
+      "keywords": [
+        "answer",
+        "ask",
+        "claude",
+        "comes",
+        "ended",
+        "ends",
+        "fix",
+        "goes"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0020",
+      "lineStart": 366,
+      "lineEnd": 375,
+      "title": "A pinned hash or a new download source is checked against the vendor, and trusted only as far as who can write it",
+      "section": "Fix the class, not the sample",
+      "area": "security",
+      "keywords": [
+        "aarch64",
+        "against",
+        "bad",
+        "branch",
+        "bun",
+        "checked",
+        "comes",
+        "commit"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0021",
+      "lineStart": 376,
+      "lineEnd": 384,
+      "title": "Text magpie adds to a prompt that goes to a vendor names neither magpie nor the vendor's limits",
+      "section": "Fix the class, not the sample",
+      "area": "ui",
+      "keywords": [
+        "above",
+        "added",
+        "adds",
+        "agent",
+        "ban",
+        "care",
+        "change",
+        "codex"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0022",
+      "lineStart": 385,
+      "lineEnd": 404,
+      "title": "A new reader of a live object reads each field the way its writer writes it",
+      "section": "Fix the class, not the sample",
+      "area": "testing",
+      "keywords": [
+        "50ms",
+        "added",
+        "adding",
+        "appears",
+        "calls",
+        "cancelled",
+        "change",
+        "claude"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0023",
+      "lineStart": 405,
+      "lineEnd": 411,
+      "title": "A bit or enum value has one owner",
+      "section": "Fix the class, not the sample",
+      "area": "provider",
+      "keywords": [
+        "back",
+        "bit",
+        "claim",
+        "cost",
+        "enum",
+        "every",
+        "fails",
+        "flags"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0024",
+      "lineStart": 412,
+      "lineEnd": 425,
+      "title": "A cache entry is reused only when every field read back from it matches what the key rounded away",
+      "section": "Fix the class, not the sample",
+      "area": "security",
+      "keywords": [
+        "7ms",
+        "allof",
+        "away",
+        "back",
+        "cache",
+        "chosen",
+        "commit",
+        "counted"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0025",
+      "lineStart": 426,
+      "lineEnd": 434,
+      "title": "A command never takes a flag, or a value it doesn't know, as data to write",
+      "section": "Fix the class, not the sample",
+      "area": "provider",
+      "keywords": [
+        "bad",
+        "cli",
+        "command",
+        "data",
+        "deleted",
+        "doesn",
+        "every",
+        "flag"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0026",
+      "lineStart": 435,
+      "lineEnd": 447,
+      "title": "A workaround pasted into a second test goes into a helper instead",
+      "section": "Fix the class, not the sample",
+      "area": "testing",
+      "keywords": [
+        "access",
+        "added",
+        "already",
+        "cause",
+        "checks",
+        "collect",
+        "control",
+        "copy"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0027",
+      "lineStart": 448,
+      "lineEnd": 455,
+      "title": "A sibling the body names and leaves alone gets an issue in the same commit",
+      "section": "Fix the class, not the sample",
+      "area": "ops",
+      "keywords": [
+        "alone",
+        "block",
+        "changed",
+        "commit",
+        "ended",
+        "filed",
+        "fixed",
+        "half"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0028",
+      "lineStart": 456,
+      "lineEnd": 465,
+      "title": "A fix that holds only for new data says what happens to the old, for every user",
+      "section": "Fix the class, not the sample",
+      "area": "storage",
+      "keywords": [
+        "again",
+        "agents",
+        "already",
+        "app",
+        "background",
+        "data",
+        "edward4226",
+        "every"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0029",
+      "lineStart": 468,
+      "lineEnd": 471,
+      "title": "Never let magpie's default override a value the user set themselves",
+      "section": "The user's own files and settings",
+      "area": "other",
+      "keywords": [
+        "default",
+        "magpie",
+        "moved",
+        "never",
+        "override",
+        "see",
+        "since",
+        "standards"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0030",
+      "lineStart": 472,
+      "lineEnd": 485,
+      "title": "Nothing lands in an agent's config, or in its permissions, without the user asking for it",
+      "section": "The user's own files and settings",
+      "area": "security",
+      "keywords": [
+        "acceptable",
+        "add",
+        "added",
+        "adopted",
+        "agent",
+        "artifact",
+        "artifacts",
+        "asked"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0031",
+      "lineStart": 486,
+      "lineEnd": 503,
+      "title": "A read the system asks the user about (the keychain, the Secret Service, Credential Manager) happens on the user's own action, once",
+      "section": "The user's own files and settings",
+      "area": "security",
+      "keywords": [
+        "action",
+        "again",
+        "anywhere",
+        "ask",
+        "asks",
+        "back",
+        "bun",
+        "call"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0032",
+      "lineStart": 504,
+      "lineEnd": 510,
+      "title": "Before deleting or overwriting a live credential, find every record that could match the same key",
+      "section": "The user's own files and settings",
+      "area": "security",
+      "keywords": [
+        "accounts",
+        "again",
+        "auth",
+        "codex",
+        "could",
+        "credential",
+        "deleted",
+        "deleting"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0033",
+      "lineStart": 511,
+      "lineEnd": 526,
+      "title": "A change to what a saved hash or cache key is made of moves it for every user on upgrade",
+      "section": "The user's own files and settings",
+      "area": "security",
+      "keywords": [
+        "back",
+        "bin",
+        "byte",
+        "cache",
+        "call",
+        "change",
+        "changed",
+        "changing"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0034",
+      "lineStart": 527,
+      "lineEnd": 531,
+      "title": "When you hand users a writable copy, test \"user edits it, then sync\"",
+      "section": "The user's own files and settings",
+      "area": "storage",
+      "keywords": [
+        "copies",
+        "copy",
+        "edits",
+        "give",
+        "hand",
+        "seen",
+        "skills",
+        "start"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0035",
+      "lineStart": 534,
+      "lineEnd": 544,
+      "title": "A slow line in a test is slowed by its sender, not by a slow reader",
+      "section": "Verification",
+      "area": "platform",
+      "keywords": [
+        "again",
+        "binary",
+        "client",
+        "closed",
+        "connection",
+        "every",
+        "failed",
+        "gaps"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0036",
+      "lineStart": 545,
+      "lineEnd": 548,
+      "title": "A test that counts days holds every clock it reads",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "clock",
+        "counts",
+        "every",
+        "holds",
+        "moved",
+        "see",
+        "since",
+        "standards"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0037",
+      "lineStart": 549,
+      "lineEnd": 551,
+      "title": "A test never swaps time.Local",
+      "section": "Verification",
+      "area": "other",
+      "keywords": [
+        "local",
+        "moved",
+        "never",
+        "see",
+        "since",
+        "standards",
+        "swaps",
+        "time"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0038",
+      "lineStart": 552,
+      "lineEnd": 555,
+      "title": "Work added to a path every request or poll takes is costed at that rate and at its largest input",
+      "section": "Verification",
+      "area": "network",
+      "keywords": [
+        "added",
+        "costed",
+        "every",
+        "input",
+        "largest",
+        "moved",
+        "path",
+        "poll"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0039",
+      "lineStart": 556,
+      "lineEnd": 590,
+      "title": "A new route, setting or agent runs the packages whose guards list them",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "40s",
+        "acceptance",
+        "added",
+        "again",
+        "agent",
+        "agents",
+        "already",
+        "api"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0040",
+      "lineStart": 591,
+      "lineEnd": 603,
+      "title": "A byte-for-byte check of a stream allows what the protocol allows, and its failure message counts against what it compared",
+      "section": "Verification",
+      "area": "network",
+      "keywords": [
+        "1ms",
+        "2mb",
+        "83s",
+        "added",
+        "against",
+        "agent",
+        "alive",
+        "allows"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0041",
+      "lineStart": 604,
+      "lineEnd": 617,
+      "title": "A test that bounds a count of work is run at -cpu 1 too",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "again",
+        "archive",
+        "bound",
+        "bounded",
+        "bounds",
+        "box",
+        "bucket",
+        "but"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0042",
+      "lineStart": 618,
+      "lineEnd": 621,
+      "title": "An edit to a file a cache is keyed by costs every user a rebuild",
+      "section": "Verification",
+      "area": "storage",
+      "keywords": [
+        "cache",
+        "costs",
+        "edit",
+        "every",
+        "keyed",
+        "moved",
+        "rebuild",
+        "see"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0043",
+      "lineStart": 622,
+      "lineEnd": 636,
+      "title": "Bytes shared without a copy keep a check that runs in every test",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "0xa5",
+        "behind",
+        "bodies",
+        "break",
+        "buffer",
+        "buffers",
+        "bytes",
+        "calls"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0044",
+      "lineStart": 637,
+      "lineEnd": 644,
+      "title": "A full run gives the slow packages room",
+      "section": "Verification",
+      "area": "network",
+      "keywords": [
+        "10m",
+        "45m",
+        "agent",
+        "default",
+        "every",
+        "except",
+        "full",
+        "gateway"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0045",
+      "lineStart": 645,
+      "lineEnd": 658,
+      "title": "When go test's wall time is far past the time it reports, measure the test log before raising a cap or splitting the job",
+      "section": "Verification",
+      "area": "storage",
+      "keywords": [
+        "2008s",
+        "211s",
+        "267s",
+        "297s",
+        "45m",
+        "543s",
+        "75m",
+        "776s"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0046",
+      "lineStart": 659,
+      "lineEnd": 673,
+      "title": "A quiet `go test ./...` log is not a hang until a package's own time says so",
+      "section": "Verification",
+      "area": "ops",
+      "keywords": [
+        "264s",
+        "back",
+        "binary",
+        "burst",
+        "bursts",
+        "but",
+        "called",
+        "came"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0047",
+      "lineStart": 674,
+      "lineEnd": 685,
+      "title": "A new test, a ported one too, runs with -count on every OS it can fail on before it lands",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "args",
+        "author",
+        "background",
+        "caller",
+        "class",
+        "count",
+        "every",
+        "fail"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0048",
+      "lineStart": 686,
+      "lineEnd": 695,
+      "title": "An alloc budget's rounds each start from the state the bug needs",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "alike",
+        "alloc",
+        "ask",
+        "break",
+        "budget",
+        "bug",
+        "but",
+        "call"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0049",
+      "lineStart": 696,
+      "lineEnd": 711,
+      "title": "A bound that rests on a sync.Pool runs -count=20 before it lands",
+      "section": "Verification",
+      "area": "storage",
+      "keywords": [
+        "again",
+        "arrays",
+        "back",
+        "blamed",
+        "bound",
+        "bounded",
+        "bytes",
+        "come"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0050",
+      "lineStart": 712,
+      "lineEnd": 740,
+      "title": "A suite's log is kept whole until its reds are named",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "200px",
+        "2559s",
+        "322s",
+        "72s",
+        "adds",
+        "again",
+        "among",
+        "anything"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0051",
+      "lineStart": 741,
+      "lineEnd": 761,
+      "title": "A red only CI's OS shows is probed on CI's runners, with the suspect switched on and off, not rerun",
+      "section": "Verification",
+      "area": "platform",
+      "keywords": [
+        "came",
+        "changed",
+        "closes",
+        "cost",
+        "counted",
+        "counts",
+        "descriptors",
+        "dev"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0052",
+      "lineStart": 762,
+      "lineEnd": 775,
+      "title": "A CI cache change is judged on the second run after it, by its post step, not on the first run's save",
+      "section": "Verification",
+      "area": "storage",
+      "keywords": [
+        "10gb",
+        "actions",
+        "adding",
+        "anew",
+        "api",
+        "built",
+        "cache",
+        "caches"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0053",
+      "lineStart": 776,
+      "lineEnd": 782,
+      "title": "Windows CI only compiles the tests, so a Windows-only red shows nowhere",
+      "section": "Verification",
+      "area": "platform",
+      "keywords": [
+        "compiles",
+        "criterion",
+        "filed",
+        "fix",
+        "habit",
+        "issue",
+        "moved",
+        "naming"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0054",
+      "lineStart": 783,
+      "lineEnd": 793,
+      "title": "What telemetry sends is an allow-list, and a change to what is sent re-derives every place that discloses it",
+      "section": "Verification",
+      "area": "security",
+      "keywords": [
+        "allow",
+        "aren",
+        "catalog",
+        "change",
+        "commit",
+        "counts",
+        "daily",
+        "derives"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0055",
+      "lineStart": 794,
+      "lineEnd": 805,
+      "title": "A test waits for the state it checks, not for an earlier step of the same start",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "300ms",
+        "acks",
+        "assert",
+        "check",
+        "checked",
+        "checks",
+        "earlier",
+        "full"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0056",
+      "lineStart": 806,
+      "lineEnd": 816,
+      "title": "A body written \"to be rewritten at ship\" is rewritten before the push",
+      "section": "Verification",
+      "area": "ops",
+      "keywords": [
+        "account",
+        "again",
+        "checks",
+        "commit",
+        "export",
+        "full",
+        "git",
+        "happened"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0057",
+      "lineStart": 817,
+      "lineEnd": 826,
+      "title": "A new file's name is checked against the tree before it is written",
+      "section": "Verification",
+      "area": "other",
+      "keywords": [
+        "against",
+        "agent",
+        "already",
+        "back",
+        "checked",
+        "create",
+        "deletions",
+        "diff"
+      ],
+      "mentionedPaths": [
+        "internal/agent/dsh_idle_test.go"
+      ]
+    },
+    {
+      "id": "L0058",
+      "lineStart": 827,
+      "lineEnd": 842,
+      "title": "A test or build step that reads a dependency's source needs the dependency on disk",
+      "section": "Verification",
+      "area": "storage",
+      "keywords": [
+        "build",
+        "builds",
+        "bytes",
+        "cache",
+        "change",
+        "checks",
+        "copied",
+        "dependency"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0059",
+      "lineStart": 843,
+      "lineEnd": 854,
+      "title": "A test of a checked-in data file checks that every line reads, never a copy of its lines",
+      "section": "Verification",
+      "area": "platform",
+      "keywords": [
+        "added",
+        "alias",
+        "aliases",
+        "change",
+        "changed",
+        "checked",
+        "checks",
+        "cli"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0060",
+      "lineStart": 855,
+      "lineEnd": 858,
+      "title": "A check that a value is gone looks past text magpie generates",
+      "section": "Verification",
+      "area": "ui",
+      "keywords": [
+        "check",
+        "generates",
+        "gone",
+        "looks",
+        "magpie",
+        "moved",
+        "past",
+        "see"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0061",
+      "lineStart": 859,
+      "lineEnd": 870,
+      "title": "A script Settings loads runs in every mode the GUI has: the window, the panel and gateway mode",
+      "section": "Verification",
+      "area": "ui",
+      "keywords": [
+        "added",
+        "again",
+        "agent",
+        "calling",
+        "checking",
+        "comments",
+        "draw",
+        "duplicate"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0062",
+      "lineStart": 871,
+      "lineEnd": 889,
+      "title": "A form's name and its control are lined up by the row, never by a padding guessed for one kind of control",
+      "section": "Verification",
+      "area": "ui",
+      "keywords": [
+        "29px",
+        "520px",
+        "5px",
+        "6px",
+        "added",
+        "advanced",
+        "again",
+        "align"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0063",
+      "lineStart": 890,
+      "lineEnd": 902,
+      "title": "A guard test reads what it guards from the code, not from a list kept by hand",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "added",
+        "adds",
+        "agent",
+        "calls",
+        "change",
+        "check",
+        "cited",
+        "every"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0064",
+      "lineStart": 903,
+      "lineEnd": 914,
+      "title": "A guard that needs no browser runs on CI, or it guards nothing",
+      "section": "Verification",
+      "area": "testing",
+      "keywords": [
+        "again",
+        "browser",
+        "cited",
+        "cjk",
+        "cjs",
+        "class",
+        "copied",
+        "credit"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0065",
+      "lineStart": 915,
+      "lineEnd": 922,
+      "title": "Playwright's WebKit is not WebKitGTK",
+      "section": "Verification",
+      "area": "platform",
+      "keywords": [
+        "api",
+        "app",
+        "browser",
+        "but",
+        "change",
+        "compositing",
+        "crashed",
+        "froze"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0066",
+      "lineStart": 923,
+      "lineEnd": 932,
+      "title": "Two paths are compared with links followed on both sides",
+      "section": "Verification",
+      "area": "storage",
+      "keywords": [
+        "askwingetowns",
+        "compared",
+        "evalsymlinks",
+        "expected",
+        "folder",
+        "followed",
+        "goes",
+        "junctioned"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0067",
+      "lineStart": 933,
+      "lineEnd": 941,
+      "title": "A path check in a test expects what the code writes, in the file's own encoding",
+      "section": "Verification",
+      "area": "storage",
+      "keywords": [
+        "acme",
+        "backslash",
+        "check",
+        "claude",
+        "doubles",
+        "encoding",
+        "expects",
+        "filepath"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0068",
+      "lineStart": 942,
+      "lineEnd": 953,
+      "title": "A fix that keeps something past a collection keeps its siblings too",
+      "section": "Verification",
+      "area": "platform",
+      "keywords": [
+        "beside",
+        "buffer",
+        "buffers",
+        "collection",
+        "collections",
+        "dirent",
+        "dropped",
+        "emptied"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0069",
+      "lineStart": 954,
+      "lineEnd": 961,
+      "title": "A release step that waits on a vendor has its own timeout-minutes",
+      "section": "Verification",
+      "area": "network",
+      "keywords": [
+        "30m",
+        "answer",
+        "apple",
+        "bounds",
+        "github",
+        "gives",
+        "holding",
+        "hour"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0070",
+      "lineStart": 962,
+      "lineEnd": 967,
+      "title": "Reproduce on CI's Go version",
+      "section": "Verification",
+      "area": "platform",
+      "keywords": [
+        "cause",
+        "couldn",
+        "docker",
+        "go1",
+        "golang",
+        "gotoolchain",
+        "local",
+        "locally"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0071",
+      "lineStart": 970,
+      "lineEnd": 997,
+      "title": "A check that reads a value and then how much of the work that value holds reads both under the lock that moves them",
+      "section": "Concurrency and tests",
+      "area": "provider",
+      "keywords": [
+        "account",
+        "again",
+        "ask",
+        "caches",
+        "cap",
+        "caught",
+        "check",
+        "cleared"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0072",
+      "lineStart": 998,
+      "lineEnd": 1015,
+      "title": "Randomness added to a timing decision is a variable a test can set, and the tests run each order it can pick",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "60s",
+        "added",
+        "adds",
+        "again",
+        "agent",
+        "asked",
+        "asks",
+        "back"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0073",
+      "lineStart": 1016,
+      "lineEnd": 1029,
+      "title": "What a child process says is kept by the reader that reads it, not by a loop that may already have returned",
+      "section": "Concurrency and tests",
+      "area": "platform",
+      "keywords": [
+        "already",
+        "away",
+        "came",
+        "child",
+        "claude",
+        "delay",
+        "inject",
+        "instead"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0074",
+      "lineStart": 1030,
+      "lineEnd": 1051,
+      "title": "A test leaves process-wide state as it found it, and a red that comes only in a shuffled whole-package run is found by that run's seed",
+      "section": "Concurrency and tests",
+      "area": "storage",
+      "keywords": [
+        "allocation",
+        "alone",
+        "back",
+        "binary",
+        "bound",
+        "but",
+        "cache",
+        "comes"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0075",
+      "lineStart": 1052,
+      "lineEnd": 1071,
+      "title": "A wait for work a test leaves running reaches every package that starts that work",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "allowance",
+        "background",
+        "but",
+        "call",
+        "caller",
+        "callers",
+        "came",
+        "catches"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0076",
+      "lineStart": 1072,
+      "lineEnd": 1084,
+      "title": "A check and what it counts are one step, and a reading counts what it had when it was taken, not when it is looked at",
+      "section": "Concurrency and tests",
+      "area": "provider",
+      "keywords": [
+        "account",
+        "back",
+        "began",
+        "came",
+        "cap",
+        "check",
+        "checking",
+        "come"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0077",
+      "lineStart": 1085,
+      "lineEnd": 1098,
+      "title": "A change that starts goroutines runs its packages under -race before it lands",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "add",
+        "around",
+        "behind",
+        "call",
+        "change",
+        "channel",
+        "closed",
+        "could"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0078",
+      "lineStart": 1099,
+      "lineEnd": 1112,
+      "title": "A goroutine that outlives its request takes the swappable values it reads when it starts",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "awaitallowance",
+        "begun",
+        "codex",
+        "doesn",
+        "earlier",
+        "every",
+        "filed",
+        "fix"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0079",
+      "lineStart": 1113,
+      "lineEnd": 1137,
+      "title": "A test that passes alone and fails in the full run is reading state an earlier test left, and a user's long-running magpie holds that state too",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "5xx",
+        "account",
+        "again",
+        "against",
+        "allowances",
+        "alone",
+        "already",
+        "ask"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0080",
+      "lineStart": 1138,
+      "lineEnd": 1138,
+      "title": "A fake or child process a test starts ends when the test does",
+      "section": "Concurrency and tests",
+      "area": "other",
+      "keywords": [
+        "child",
+        "ends",
+        "fake",
+        "process",
+        "starts"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0081",
+      "lineStart": 1139,
+      "lineEnd": 1172,
+      "title": "a timing test leaves room on both sides",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "100ms",
+        "15s",
+        "50ms",
+        "accounts",
+        "answer",
+        "armed",
+        "arms",
+        "bar"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0082",
+      "lineStart": 1173,
+      "lineEnd": 1200,
+      "title": "What a started process's reader goes by is set before the process starts, not after the call that started it returns",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "50ms",
+        "added",
+        "already",
+        "answer",
+        "anyone",
+        "appofpid",
+        "ask",
+        "assignment"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0083",
+      "lineStart": 1201,
+      "lineEnd": 1237,
+      "title": "A helper that gives a test a new HOME also stops what an earlier test started under the old one",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "agent",
+        "alone",
+        "answer",
+        "asks",
+        "back",
+        "background",
+        "began",
+        "bisect"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0084",
+      "lineStart": 1238,
+      "lineEnd": 1251,
+      "title": "A test that gives itself new folders also drops what the process loaded from the old ones",
+      "section": "Concurrency and tests",
+      "area": "provider",
+      "keywords": [
+        "alone",
+        "asked",
+        "asserting",
+        "borrows",
+        "but",
+        "cache",
+        "catalog",
+        "cleared"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0085",
+      "lineStart": 1252,
+      "lineEnd": 1271,
+      "title": "A request the page sends on its own is looked for in every GUI test that counts the page's requests, before it lands",
+      "section": "Concurrency and tests",
+      "area": "ui",
+      "keywords": [
+        "account",
+        "agent",
+        "anything",
+        "api",
+        "ask",
+        "away",
+        "base",
+        "bulk"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0086",
+      "lineStart": 1272,
+      "lineEnd": 1283,
+      "title": "A new row in a list the page draws runs every GUI file that names the row it goes beside",
+      "section": "Concurrency and tests",
+      "area": "ui",
+      "keywords": [
+        "25px",
+        "align",
+        "beside",
+        "billion",
+        "context",
+        "ctxmode",
+        "draws",
+        "engines"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0087",
+      "lineStart": 1284,
+      "lineEnd": 1302,
+      "title": "A change to a script runs every test that loads that script by path, not only the ones that open its page",
+      "section": "Concurrency and tests",
+      "area": "ui",
+      "keywords": [
+        "away",
+        "beacon",
+        "browserless",
+        "cache",
+        "cause",
+        "change",
+        "cjs",
+        "client"
+      ],
+      "mentionedPaths": [
+        "plugins/routing/client.js"
+      ]
+    },
+    {
+      "id": "L0088",
+      "lineStart": 1303,
+      "lineEnd": 1325,
+      "title": "A row added to an editor runs every GUI file that opens that editor, not only the files named for the row",
+      "section": "Concurrency and tests",
+      "area": "ui",
+      "keywords": [
+        "1800px",
+        "1px",
+        "added",
+        "arrays",
+        "back",
+        "behaviour",
+        "change",
+        "chromium"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0089",
+      "lineStart": 1326,
+      "lineEnd": 1339,
+      "title": "A test that breaks a shared file puts its bytes back, and its cleanup checks the write",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "alone",
+        "back",
+        "breaks",
+        "broken",
+        "bytes",
+        "checks",
+        "cleanup",
+        "dropped"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0090",
+      "lineStart": 1340,
+      "lineEnd": 1354,
+      "title": "A change to which tests share a process runs a pairing check on the package-global state they leave",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "change",
+        "check",
+        "chunks",
+        "cleanup",
+        "clear",
+        "cleared",
+        "clears",
+        "codex"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0091",
+      "lineStart": 1355,
+      "lineEnd": 1368,
+      "title": "A value put in a request's context lives as long as anything that holds the context, a stopped timer included",
+      "section": "Concurrency and tests",
+      "area": "network",
+      "keywords": [
+        "300ms",
+        "adding",
+        "alone",
+        "anything",
+        "behind",
+        "bodies",
+        "cancelled",
+        "clears"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0092",
+      "lineStart": 1369,
+      "lineEnd": 1379,
+      "title": "An allocation bar is relative to the same call at the small size",
+      "section": "Concurrency and tests",
+      "area": "platform",
+      "keywords": [
+        "against",
+        "allocation",
+        "allocations",
+        "autovision",
+        "bar",
+        "broken",
+        "cache",
+        "call"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0093",
+      "lineStart": 1380,
+      "lineEnd": 1393,
+      "title": "A new route or setting field is run against the guard tests that list every route and field, not only its own tests",
+      "section": "Concurrency and tests",
+      "area": "network",
+      "keywords": [
+        "account",
+        "added",
+        "against",
+        "api",
+        "broke",
+        "cap",
+        "checks",
+        "cli"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0094",
+      "lineStart": 1394,
+      "lineEnd": 1423,
+      "title": "When the whole suite can't run, the run picked instead covers every test of the path the change reaches, not the change's own words",
+      "section": "Concurrency and tests",
+      "area": "ui",
+      "keywords": [
+        "206s",
+        "again",
+        "agent",
+        "asked",
+        "assets",
+        "bring",
+        "broke",
+        "budget"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0095",
+      "lineStart": 1424,
+      "lineEnd": 1436,
+      "title": "A fix that adds an exception to a rule tests the rule still holds where the exception doesn't apply, and updates the doc that states it",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "added",
+        "adds",
+        "again",
+        "always",
+        "answered",
+        "apply",
+        "asked",
+        "asks"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0096",
+      "lineStart": 1437,
+      "lineEnd": 1447,
+      "title": "What saves a file writes where it read it, not where a path names it at the end",
+      "section": "Concurrency and tests",
+      "area": "storage",
+      "keywords": [
+        "again",
+        "config",
+        "end",
+        "home",
+        "hub",
+        "json",
+        "keeps",
+        "library"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0097",
+      "lineStart": 1448,
+      "lineEnd": 1459,
+      "title": "A test that plays two processes runs the second as another process",
+      "section": "Concurrency and tests",
+      "area": "platform",
+      "keywords": [
+        "addr",
+        "again",
+        "ask",
+        "binary",
+        "cleared",
+        "every",
+        "failure",
+        "follow"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0098",
+      "lineStart": 1460,
+      "lineEnd": 1471,
+      "title": "A new lookup of what this computer has installed is stubbed in every test that reaches it, not only the new feature's own",
+      "section": "Concurrency and tests",
+      "area": "storage",
+      "keywords": [
+        "agent",
+        "air",
+        "binary",
+        "change",
+        "computer",
+        "didn",
+        "drift",
+        "every"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0099",
+      "lineStart": 1472,
+      "lineEnd": 1477,
+      "title": "An allocation budget runs once under -race before it lands",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "allocation",
+        "budget",
+        "ended",
+        "lands",
+        "moved",
+        "promised",
+        "push",
+        "race"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0100",
+      "lineStart": 1478,
+      "lineEnd": 1489,
+      "title": "A deferred write keeps the destination it was armed for",
+      "section": "Concurrency and tests",
+      "area": "testing",
+      "keywords": [
+        "armed",
+        "background",
+        "changes",
+        "cleanup",
+        "debounce",
+        "deferred",
+        "destination",
+        "dump"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0101",
+      "lineStart": 1492,
+      "lineEnd": 1511,
+      "title": "Code moved into a lazily loaded file runs later and throws somewhere else. Run every GUI file that reaches it, and fix a red your own move made before the next push",
+      "section": "Red tests and releases",
+      "area": "testing",
+      "keywords": [
+        "already",
+        "answers",
+        "api",
+        "app",
+        "behind",
+        "budget",
+        "builtin",
+        "changes"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0102",
+      "lineStart": 1512,
+      "lineEnd": 1525,
+      "title": "An injection that turns the old test red shows the cause could happen, not that it did. Check it against CI's own numbers first",
+      "section": "Red tests and releases",
+      "area": "testing",
+      "keywords": [
+        "5mb",
+        "across",
+        "against",
+        "blamed",
+        "burst",
+        "byte",
+        "bytes",
+        "call"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0103",
+      "lineStart": 1526,
+      "lineEnd": 1837,
+      "title": "Flaky tests: find the cause",
+      "section": "Red tests and releases",
+      "area": "testing",
+      "keywords": [
+        "03s",
+        "10s",
+        "60ms",
+        "60s",
+        "75m",
+        "across",
+        "added",
+        "adding"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0104",
+      "lineStart": 1838,
+      "lineEnd": 1855,
+      "title": "A GUI test left red is a test that can't see the next break",
+      "section": "Red tests and releases",
+      "area": "ui",
+      "keywords": [
+        "ahead",
+        "already",
+        "asserted",
+        "branch",
+        "branches",
+        "break",
+        "but",
+        "chain"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0105",
+      "lineStart": 1856,
+      "lineEnd": 1869,
+      "title": "An issue number or a URL a command prints is read back before anything cites it",
+      "section": "Red tests and releases",
+      "area": "ops",
+      "keywords": [
+        "anything",
+        "author",
+        "away",
+        "back",
+        "but",
+        "cites",
+        "close",
+        "closed"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0106",
+      "lineStart": 1870,
+      "lineEnd": 1876,
+      "title": "A run left for after the push is a run nobody reads",
+      "section": "Red tests and releases",
+      "area": "ui",
+      "keywords": [
+        "already",
+        "change",
+        "draw",
+        "ended",
+        "every",
+        "feature",
+        "gui",
+        "layout"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0107",
+      "lineStart": 1879,
+      "lineEnd": 1892,
+      "title": "A patch on any issue is a pull request in all but name, and is reviewed in turn",
+      "section": "Merging and closing",
+      "area": "testing",
+      "keywords": [
+        "answer",
+        "arrives",
+        "branch",
+        "bugs",
+        "but",
+        "carried",
+        "carry",
+        "collaborators"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0108",
+      "lineStart": 1893,
+      "lineEnd": 1906,
+      "title": "A change no user can undo gets a real run per vendor before its tag",
+      "section": "Merging and closing",
+      "area": "provider",
+      "keywords": [
+        "account",
+        "accounts",
+        "answer",
+        "answered",
+        "asked",
+        "away",
+        "back",
+        "bar"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0109",
+      "lineStart": 1907,
+      "lineEnd": 1910,
+      "title": "Never merge a PR whose own new test fails, or with known problems a review listed",
+      "section": "Merging and closing",
+      "area": "testing",
+      "keywords": [
+        "fails",
+        "known",
+        "listed",
+        "merge",
+        "moved",
+        "never",
+        "problems",
+        "see"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0110",
+      "lineStart": 1911,
+      "lineEnd": 1917,
+      "title": "An issue that names two problems is closed when both are fixed",
+      "section": "Merging and closing",
+      "area": "platform",
+      "keywords": [
+        "back",
+        "came",
+        "closed",
+        "fixed",
+        "home",
+        "hosts",
+        "issue",
+        "lost"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0111",
+      "lineStart": 1918,
+      "lineEnd": 1927,
+      "title": "A comment is about the code as it is; its history is git's",
+      "section": "Merging and closing",
+      "area": "platform",
+      "keywords": [
+        "agents",
+        "change",
+        "changed",
+        "changelog",
+        "changelogs",
+        "comment",
+        "commit",
+        "couldn"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0112",
+      "lineStart": 1928,
+      "lineEnd": 1949,
+      "title": "A size budget raised whenever a change reaches it bounds nothing",
+      "section": "Merging and closing",
+      "area": "testing",
+      "keywords": [
+        "53kb",
+        "afternoon",
+        "app",
+        "back",
+        "base",
+        "bounds",
+        "brought",
+        "budget"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0113",
+      "lineStart": 1950,
+      "lineEnd": 1964,
+      "title": "A byte budget is never paid for with behaviour the change isn't about",
+      "section": "Merging and closing",
+      "area": "provider",
+      "keywords": [
+        "account",
+        "aria",
+        "attribute",
+        "behaviour",
+        "budget",
+        "buttons",
+        "byte",
+        "cap"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0114",
+      "lineStart": 1965,
+      "lineEnd": 1977,
+      "title": "A release published after a newer one takes Latest, and with it the update feed and the tap, unless the publish step checks",
+      "section": "Merging and closing",
+      "area": "platform",
+      "keywords": [
+        "16s",
+        "again",
+        "api",
+        "back",
+        "became",
+        "checks",
+        "comes",
+        "feed"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0115",
+      "lineStart": 1978,
+      "lineEnd": 1999,
+      "title": "A publish run that stays red for one known package hides every new failure behind it",
+      "section": "Merging and closing",
+      "area": "testing",
+      "keywords": [
+        "against",
+        "behind",
+        "but",
+        "call",
+        "check",
+        "colour",
+        "com",
+        "config"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0116",
+      "lineStart": 2000,
+      "lineEnd": 2021,
+      "title": "A release is out when the package managers have it too, not when its assets and the Latest mark are",
+      "section": "Merging and closing",
+      "area": "testing",
+      "keywords": [
+        "account",
+        "already",
+        "apart",
+        "assets",
+        "back",
+        "born",
+        "called",
+        "check"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0117",
+      "lineStart": 2022,
+      "lineEnd": 2042,
+      "title": "A GUI suite with hundreds of known reds is not a baseline",
+      "section": "Merging and closing",
+      "area": "ui",
+      "keywords": [
+        "added",
+        "adds",
+        "alone",
+        "already",
+        "assigned",
+        "base",
+        "baseline",
+        "card"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0118",
+      "lineStart": 2043,
+      "lineEnd": 2057,
+      "title": "Keep the issue open until the reporter's case works. Reopen when they say it doesn't",
+      "section": "Merging and closing",
+      "area": "testing",
+      "keywords": [
+        "agreement",
+        "back",
+        "close",
+        "closed",
+        "coming",
+        "couldn",
+        "doesn",
+        "don"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0119",
+      "lineStart": 2058,
+      "lineEnd": 2060,
+      "title": "One commit, one goal",
+      "section": "Merging and closing",
+      "area": "ops",
+      "keywords": [
+        "commit",
+        "goal",
+        "moved",
+        "see",
+        "since",
+        "standards"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0120",
+      "lineStart": 2061,
+      "lineEnd": 2078,
+      "title": "A commit's file list is checked against its goal before pushing",
+      "section": "Merging and closing",
+      "area": "security",
+      "keywords": [
+        "against",
+        "app",
+        "back",
+        "bar",
+        "busy",
+        "byte",
+        "cache",
+        "change"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0121",
+      "lineStart": 2079,
+      "lineEnd": 2093,
+      "title": "State added for one provider or one feature is keyed by it, not held process-wide",
+      "section": "Merging and closing",
+      "area": "provider",
+      "keywords": [
+        "account",
+        "accounts",
+        "added",
+        "cache",
+        "cause",
+        "changes",
+        "claude",
+        "cleanup"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0122",
+      "lineStart": 2094,
+      "lineEnd": 2107,
+      "title": "A commit saved early stays local until it is finished; \"wip\" never reaches main",
+      "section": "Merging and closing",
+      "area": "ops",
+      "keywords": [
+        "came",
+        "cancelled",
+        "carries",
+        "change",
+        "cli",
+        "commit",
+        "committing",
+        "early"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0123",
+      "lineStart": 2108,
+      "lineEnd": 2120,
+      "title": "A squash merge's message is written, not GitHub's default",
+      "section": "Merging and closing",
+      "area": "ops",
+      "keywords": [
+        "520kb",
+        "branches",
+        "carry",
+        "change",
+        "check",
+        "commit",
+        "commits",
+        "default"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0124",
+      "lineStart": 2121,
+      "lineEnd": 2124,
+      "title": "A commit's message is written fresh and read back before the push",
+      "section": "Merging and closing",
+      "area": "ops",
+      "keywords": [
+        "back",
+        "commit",
+        "fresh",
+        "moved",
+        "push",
+        "see",
+        "since",
+        "standards"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0125",
+      "lineStart": 2125,
+      "lineEnd": 2128,
+      "title": "A commit's `--stat` names only the files its change touched",
+      "section": "Merging and closing",
+      "area": "ops",
+      "keywords": [
+        "change",
+        "commit",
+        "moved",
+        "names",
+        "see",
+        "since",
+        "standards",
+        "stat"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0126",
+      "lineStart": 2129,
+      "lineEnd": 2145,
+      "title": "A plugin from outside never goes into magpie-community/plugins: not into `registry.json`, not into `packages/`",
+      "section": "Merging and closing",
+      "area": "testing",
+      "keywords": [
+        "adding",
+        "anyone",
+        "aqiu817",
+        "asked",
+        "author",
+        "bohr",
+        "bohrium",
+        "but"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0127",
+      "lineStart": 2146,
+      "lineEnd": 2155,
+      "title": "A community PR that changes how a page looks is not merged on review alone",
+      "section": "Merging and closing",
+      "area": "ui",
+      "keywords": [
+        "alone",
+        "asking",
+        "author",
+        "change",
+        "changes",
+        "community",
+        "default",
+        "fault"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0128",
+      "lineStart": 2156,
+      "lineEnd": 2159,
+      "title": "Two sessions never commit from the same checkout",
+      "section": "Merging and closing",
+      "area": "ops",
+      "keywords": [
+        "checkout",
+        "commit",
+        "logs",
+        "moved",
+        "never",
+        "see",
+        "sessions",
+        "since"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0129",
+      "lineStart": 2162,
+      "lineEnd": 2169,
+      "title": "A byte or allocation count runs once under -race before it lands",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "added",
+        "allocation",
+        "budget",
+        "budgets",
+        "byte",
+        "count",
+        "every",
+        "evidence"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0130",
+      "lineStart": 2170,
+      "lineEnd": 2176,
+      "title": "A change runs every package built on what it changes",
+      "section": "Moved to the code standards",
+      "area": "provider",
+      "keywords": [
+        "backup",
+        "built",
+        "change",
+        "changes",
+        "compares",
+        "davsync",
+        "edited",
+        "every"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0131",
+      "lineStart": 2177,
+      "lineEnd": 2182,
+      "title": "Chosen tests inside a package miss that package's guards",
+      "section": "Moved to the code standards",
+      "area": "other",
+      "keywords": [
+        "added",
+        "again",
+        "agent",
+        "chosen",
+        "every",
+        "field",
+        "fixed",
+        "guards"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0132",
+      "lineStart": 2183,
+      "lineEnd": 2191,
+      "title": "A test that counts days holds every clock it reads",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "against",
+        "calls",
+        "clock",
+        "counts",
+        "every",
+        "fails",
+        "held",
+        "holds"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0133",
+      "lineStart": 2192,
+      "lineEnd": 2195,
+      "title": "Windows CI only compiles the tests, so a Windows change runs on the   Windows box",
+      "section": "Moved to the code standards",
+      "area": "platform",
+      "keywords": [
+        "agent",
+        "box",
+        "change",
+        "compiles",
+        "gui",
+        "internal",
+        "orca",
+        "ran"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0134",
+      "lineStart": 2196,
+      "lineEnd": 2210,
+      "title": "A new GUI test file runs the guards that read every GUI file",
+      "section": "Moved to the code standards",
+      "area": "ui",
+      "keywords": [
+        "added",
+        "beside",
+        "browser",
+        "but",
+        "change",
+        "cjs",
+        "cli",
+        "default"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0135",
+      "lineStart": 2211,
+      "lineEnd": 2229,
+      "title": "A test never swaps time.Local",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "30s",
+        "again",
+        "against",
+        "callers",
+        "calls",
+        "checked",
+        "class",
+        "clock"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0136",
+      "lineStart": 2230,
+      "lineEnd": 2238,
+      "title": "An edit to a file a cache is keyed by costs every user a rebuild",
+      "section": "Moved to the code standards",
+      "area": "security",
+      "keywords": [
+        "again",
+        "asks",
+        "back",
+        "benchmarks",
+        "but",
+        "cache",
+        "call",
+        "commit"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0137",
+      "lineStart": 2239,
+      "lineEnd": 2248,
+      "title": "A bound on process-wide bytes measures the call alone",
+      "section": "Moved to the code standards",
+      "area": "platform",
+      "keywords": [
+        "against",
+        "allocbytes",
+        "alone",
+        "back",
+        "beside",
+        "bound",
+        "bytes",
+        "call"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0138",
+      "lineStart": 2249,
+      "lineEnd": 2256,
+      "title": "A path or rule that differs by OS is tested on each OS",
+      "section": "Moved to the code standards",
+      "area": "platform",
+      "keywords": [
+        "check",
+        "cindy",
+        "cindydirs",
+        "config",
+        "differs",
+        "folder",
+        "follows",
+        "gone"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0139",
+      "lineStart": 2257,
+      "lineEnd": 2263,
+      "title": "Nothing a review found is merged as is",
+      "section": "Moved to the code standards",
+      "area": "network",
+      "keywords": [
+        "asked",
+        "comment",
+        "failing",
+        "fetch",
+        "fields",
+        "fixed",
+        "four",
+        "given"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0140",
+      "lineStart": 2264,
+      "lineEnd": 2270,
+      "title": "Work on a path every request or poll takes is costed at that rate   and its largest input",
+      "section": "Moved to the code standards",
+      "area": "network",
+      "keywords": [
+        "alone",
+        "api",
+        "ask",
+        "asks",
+        "balance",
+        "cards",
+        "caught",
+        "computer"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0141",
+      "lineStart": 2271,
+      "lineEnd": 2282,
+      "title": "A record is written once its run has ended",
+      "section": "Moved to the code standards",
+      "area": "ui",
+      "keywords": [
+        "against",
+        "alone",
+        "anywhere",
+        "came",
+        "checked",
+        "dirent",
+        "ended",
+        "entry"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0142",
+      "lineStart": 2283,
+      "lineEnd": 2293,
+      "title": "One full suite runs on a machine at a time",
+      "section": "Moved to the code standards",
+      "area": "network",
+      "keywords": [
+        "8h45m",
+        "anything",
+        "behind",
+        "beside",
+        "commits",
+        "end",
+        "every",
+        "everyone"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0143",
+      "lineStart": 2294,
+      "lineEnd": 2300,
+      "title": "A check that a value is gone looks past text magpie or the test   made up",
+      "section": "Moved to the code standards",
+      "area": "security",
+      "keywords": [
+        "check",
+        "checked",
+        "dopsubnz",
+        "eight",
+        "every",
+        "filed",
+        "gone",
+        "key"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0144",
+      "lineStart": 2301,
+      "lineEnd": 2306,
+      "title": "A commit's message is written fresh and read back against its diff   before the push",
+      "section": "Moved to the code standards",
+      "area": "ops",
+      "keywords": [
+        "against",
+        "back",
+        "change",
+        "commit",
+        "commits",
+        "correction",
+        "diff",
+        "email"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0145",
+      "lineStart": 2307,
+      "lineEnd": 2316,
+      "title": "A commit's `--stat` names only the files its change touched; any   other file is a stale tree",
+      "section": "Moved to the code standards",
+      "area": "ops",
+      "keywords": [
+        "again",
+        "back",
+        "base",
+        "byte",
+        "change",
+        "commit",
+        "commits",
+        "diff"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0146",
+      "lineStart": 2317,
+      "lineEnd": 2322,
+      "title": "A red's issue is read to its last comment, and a patch on it is   taken first",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "again",
+        "comment",
+        "engines",
+        "got",
+        "issue",
+        "joeywu",
+        "named",
+        "nobody"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0147",
+      "lineStart": 2323,
+      "lineEnd": 2334,
+      "title": "A mover's min is npm's version when the change lands",
+      "section": "Moved to the code standards",
+      "area": "platform",
+      "keywords": [
+        "asked",
+        "behind",
+        "change",
+        "checks",
+        "cursor",
+        "docs",
+        "evidence",
+        "factory"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0148",
+      "lineStart": 2335,
+      "lineEnd": 2338,
+      "title": "One commit, one goal",
+      "section": "Moved to the code standards",
+      "area": "provider",
+      "keywords": [
+        "answered",
+        "commit",
+        "context",
+        "conversation",
+        "every",
+        "goal",
+        "group",
+        "hint"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0149",
+      "lineStart": 2339,
+      "lineEnd": 2341,
+      "title": "A size budget is met, not raised",
+      "section": "Moved to the code standards",
+      "area": "other",
+      "keywords": [
+        "afternoon",
+        "budget",
+        "bytes",
+        "corescriptbudget",
+        "four",
+        "met",
+        "moved",
+        "nothing"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0150",
+      "lineStart": 2342,
+      "lineEnd": 2346,
+      "title": "Never let magpie's default override a value the user set themselves",
+      "section": "Moved to the code standards",
+      "area": "other",
+      "keywords": [
+        "brought",
+        "default",
+        "doesn",
+        "essentials",
+        "every",
+        "magpie",
+        "never",
+        "override"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0151",
+      "lineStart": 2347,
+      "lineEnd": 2351,
+      "title": "A checkout, worktree or log belongs to the session that made it",
+      "section": "Moved to the code standards",
+      "area": "ops",
+      "keywords": [
+        "belongs",
+        "checked",
+        "checkout",
+        "deleted",
+        "gui",
+        "log",
+        "main",
+        "mid"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0152",
+      "lineStart": 2352,
+      "lineEnd": 2359,
+      "title": "A fix reaches every sibling of the bug",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "200ms",
+        "balance",
+        "bound",
+        "bug",
+        "every",
+        "failed",
+        "fake",
+        "fix"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0153",
+      "lineStart": 2360,
+      "lineEnd": 2362,
+      "title": "A change re-derives everything built on what it changes",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "built",
+        "change",
+        "changes",
+        "click",
+        "derives",
+        "everything",
+        "four",
+        "gui"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0154",
+      "lineStart": 2363,
+      "lineEnd": 2371,
+      "title": "A test that fails on main is a bug to fix now",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "api",
+        "bug",
+        "bugs",
+        "count",
+        "dropped",
+        "every",
+        "fails",
+        "fallback"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0155",
+      "lineStart": 2372,
+      "lineEnd": 2373,
+      "title": "Merge only the reviewed head, and write what was run before the merge",
+      "section": "Moved to the code standards",
+      "area": "ops",
+      "keywords": [
+        "head",
+        "merge",
+        "merged",
+        "record",
+        "reviewed"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0156",
+      "lineStart": 2374,
+      "lineEnd": 2377,
+      "title": "Real use before building on it, or telling users it works",
+      "section": "Moved to the code standards",
+      "area": "platform",
+      "keywords": [
+        "acceptance",
+        "broke",
+        "building",
+        "criterion",
+        "distro",
+        "linux",
+        "macos",
+        "reviewed"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0157",
+      "lineStart": 2378,
+      "lineEnd": 2387,
+      "title": "GUI tests in both engines, at narrow widths, in every language",
+      "section": "Moved to the code standards",
+      "area": "ui",
+      "keywords": [
+        "acceptance",
+        "but",
+        "change",
+        "claude",
+        "criterion",
+        "editor",
+        "engines",
+        "every"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0158",
+      "lineStart": 2388,
+      "lineEnd": 2401,
+      "title": "Whatever a test starts ends when the test does",
+      "section": "Moved to the code standards",
+      "area": "storage",
+      "keywords": [
+        "ask",
+        "back",
+        "binary",
+        "but",
+        "came",
+        "cli",
+        "counted",
+        "doesn"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0159",
+      "lineStart": 2402,
+      "lineEnd": 2404,
+      "title": "A timing test leaves room on both sides",
+      "section": "Moved to the code standards",
+      "area": "network",
+      "keywords": [
+        "above",
+        "assumed",
+        "concurrent",
+        "handlers",
+        "leaves",
+        "order",
+        "queued",
+        "room"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0160",
+      "lineStart": 2405,
+      "lineEnd": 2423,
+      "title": "A failed read, parse or hash means \"unknown\"",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "account",
+        "acts",
+        "address",
+        "again",
+        "allow",
+        "answered",
+        "asks",
+        "auth"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0161",
+      "lineStart": 2424,
+      "lineEnd": 2426,
+      "title": "Nothing that can block runs under a lock its reader needs",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "appended",
+        "block",
+        "codex",
+        "fake",
+        "goroutines",
+        "lock",
+        "needs",
+        "nothing"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0162",
+      "lineStart": 2427,
+      "lineEnd": 2428,
+      "title": "Another app's values come from that app",
+      "section": "Moved to the code standards",
+      "area": "other",
+      "keywords": [
+        "app",
+        "claude",
+        "come",
+        "localhost",
+        "sends",
+        "sent",
+        "values",
+        "where"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0163",
+      "lineStart": 2429,
+      "lineEnd": 2431,
+      "title": "A test named for a guarantee fails when it breaks",
+      "section": "Moved to the code standards",
+      "area": "testing",
+      "keywords": [
+        "break",
+        "breaks",
+        "fails",
+        "ggbdpq",
+        "guarantee",
+        "hand",
+        "named",
+        "passed"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0164",
+      "lineStart": 2432,
+      "lineEnd": 2434,
+      "title": "A test never reaches the network",
+      "section": "Moved to the code standards",
+      "area": "other",
+      "keywords": [
+        "30s",
+        "dev",
+        "latest",
+        "models",
+        "network",
+        "never",
+        "npm",
+        "reaches"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0165",
+      "lineStart": 2435,
+      "lineEnd": 2438,
+      "title": "A tag waits for a green run, and a tag is not a release",
+      "section": "Moved to the code standards",
+      "area": "ops",
+      "keywords": [
+        "commit",
+        "green",
+        "naming",
+        "never",
+        "npm",
+        "online",
+        "plugin",
+        "prefer"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0166",
+      "lineStart": 2439,
+      "lineEnd": 2441,
+      "title": "A large commit has a body with what was run",
+      "section": "Moved to the code standards",
+      "area": "ui",
+      "keywords": [
+        "commit",
+        "community",
+        "gui",
+        "hid",
+        "large",
+        "notes",
+        "push",
+        "record"
+      ],
+      "mentionedPaths": []
+    },
+    {
+      "id": "L0167",
+      "lineStart": 2442,
+      "lineEnd": 2504,
+      "title": "What the daily logs taught, kept short",
+      "section": "Moved to the code standards",
+      "area": "ui",
+      "keywords": [
+        "above",
+        "access",
+        "again",
+        "agent",
+        "allows",
+        "already",
+        "answers",
+        "api"
+      ],
+      "mentionedPaths": []
+    }
+  ]
+}

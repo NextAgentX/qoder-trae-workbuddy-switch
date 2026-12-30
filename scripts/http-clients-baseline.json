@@ -1,0 +1,51 @@
+{
+  "generatedAt": "2026-12-30",
+  "policy": "ratchet-only-decrease: 非受控工厂外的 reqwest 裸 Client 构造计数只减不增；需要新增上游请求请优先复用 gateway sources/http_client.rs 或 upstream_redirect_policy",
+  "perCrateTotals": {
+    "buddy-switch-core": 19,
+    "buddy-switch-gateway": 38,
+    "buddy-switch-server": 1
+  },
+  "fileBreakdown": {
+    "buddy-switch-core": {
+      "crates/buddy-switch-core/src/modules/agent_plugin.rs": 2,
+      "crates/buddy-switch-core/src/modules/agent_skill.rs": 2,
+      "crates/buddy-switch-core/src/modules/agent_wiring.rs": 1,
+      "crates/buddy-switch-core/src/modules/auth_center/http.rs": 1,
+      "crates/buddy-switch-core/src/modules/config.rs": 1,
+      "crates/buddy-switch-core/src/modules/external_doubao_checkin.rs": 1,
+      "crates/buddy-switch-core/src/modules/external_loomy_login.rs": 1,
+      "crates/buddy-switch-core/src/modules/external_raccoon_login.rs": 1,
+      "crates/buddy-switch-core/src/modules/fusion_delta_patch/updater.rs": 1,
+      "crates/buddy-switch-core/src/modules/mcp_center.rs": 1,
+      "crates/buddy-switch-core/src/modules/notify.rs": 1,
+      "crates/buddy-switch-core/src/modules/providers_http.rs": 1,
+      "crates/buddy-switch-core/src/modules/providers_quota.rs": 1,
+      "crates/buddy-switch-core/src/modules/trae/credits.rs": 1,
+      "crates/buddy-switch-core/src/modules/upstream.rs": 3
+    },
+    "buddy-switch-gateway": {
+      "crates/buddy-switch-gateway/src/external.rs": 4,
+      "crates/buddy-switch-gateway/src/fusion_local_surface/integration_tests.rs": 1,
+      "crates/buddy-switch-gateway/src/fusion_native_api.rs": 1,
+      "crates/buddy-switch-gateway/src/fusion_w8_online_bridge/forward.rs": 1,
+      "crates/buddy-switch-gateway/src/fusion_w8_online_bridge/mcp_proxy.rs": 1,
+      "crates/buddy-switch-gateway/src/privacy_mask/local_model.rs": 1,
+      "crates/buddy-switch-gateway/src/qoder/mod.rs": 2,
+      "crates/buddy-switch-gateway/src/routes/relay.rs": 2,
+      "crates/buddy-switch-gateway/src/sources/http_client.rs": 1,
+      "crates/buddy-switch-gateway/src/sources/provider.rs": 3,
+      "crates/buddy-switch-gateway/src/sources/upstream.rs": 6,
+      "crates/buddy-switch-gateway/src/state.rs": 4,
+      "crates/buddy-switch-gateway/src/trae/catalog.rs": 1,
+      "crates/buddy-switch-gateway/src/trae/mod.rs": 2,
+      "crates/buddy-switch-gateway/src/unified/mod.rs": 4,
+      "crates/buddy-switch-gateway/src/unified/routes.rs": 1,
+      "crates/buddy-switch-gateway/src/upstream_http.rs": 2,
+      "crates/buddy-switch-gateway/src/upstream_tls.rs": 1
+    },
+    "buddy-switch-server": {
+      "crates/buddy-switch-server/src/api/policy.rs": 1
+    }
+  }
+}

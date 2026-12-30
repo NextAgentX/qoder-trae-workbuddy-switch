@@ -1,0 +1,25 @@
+{
+  "source": "internal/provider/presets.go",
+  "upstream_sha": "1161d7fa77716470b9113980abd2404f0cfa0b2b",
+  "region_alias_entries": 1,
+  "moved_endpoint_entries": 2,
+  "region_aliases": {
+    "tencent-cloud": {
+      "enterprise": "plan"
+    }
+  },
+  "moved_endpoints": [
+    {
+      "original": "https://api.lkeap.cloud.tencent.com/plan/v3",
+      "chat": "https://tokenhub.tencentmaas.com/plan/v3",
+      "responses": "https://tokenhub.tencentmaas.com/plan/v3",
+      "anthropic": ""
+    },
+    {
+      "original": "https://api.lkeap.cloud.tencent.com/plan/anthropic",
+      "chat": "",
+      "responses": "",
+      "anthropic": "https://tokenhub.tencentmaas.com/plan/anthropic"
+    }
+  ]
+}

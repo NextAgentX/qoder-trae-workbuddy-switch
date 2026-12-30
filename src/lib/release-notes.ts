@@ -181,14 +181,15 @@ export function notesStats(notes: ReleaseNotes | null | undefined): { groups: nu
  *
  * 只到分钟：版本说明不是排期表，秒级精度是噪声。
  */
-export function formatNotesDate(iso: string | undefined, locale: "zh" | "en"): string | null {
+export function formatNotesDate(iso: string | undefined, locale: string): string | null {
   if (!iso) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
   try {
-    return new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+    const tag = locale === "zh" ? "zh-CN" : locale === "en" ? "en-US" : locale || "zh-CN";
+    return new Intl.DateTimeFormat(tag, {
       year: "numeric",
-      month: locale === "zh" ? "numeric" : "short",
+      month: locale === "zh" || locale === "zh-TW" ? "numeric" : "short",
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",

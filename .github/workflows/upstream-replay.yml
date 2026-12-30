@@ -1,0 +1,36 @@
+name: upstream-replay
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/buddy-switch-core/testdata/upstream-corpus/**"
+      - "crates/buddy-switch-core/testdata/g7/**"
+      - "scripts/package-upstream-corpus.mjs"
+      - "scripts/g7-replay-harness.cjs"
+      - "scripts/g7-page-adapter.cjs"
+      - ".github/workflows/upstream-replay.yml"
+
+# 最小权限原则（§12.2 CI 最小权限治理）
+permissions:
+  contents: read
+
+jobs:
+  offline-equivalence-and-corpus-gates:
+    name: offline equivalence map & immutable upstream corpus gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      # 以下两条门禁仅使用 Node 内置模块与仓库内已提交 testdata/源码，
+      # 无需 npm ci、无需外部上游缓存、无需浏览器二进制。
+      - name: Verify immutable upstream test corpus (SHA-256 byte-identical)
+        run: node scripts/package-upstream-corpus.mjs --check
+
+      - name: Verify upstream-to-repo equivalence test links (existence + test symbol check)
+        run: node scripts/g7-replay-harness.cjs --verify-map-only

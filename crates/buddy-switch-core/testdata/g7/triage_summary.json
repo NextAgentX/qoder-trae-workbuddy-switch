@@ -1,0 +1,17 @@
+{
+  "upstreamSha": "1161d7fa77716470b9113980abd2404f0cfa0b2b",
+  "totalFiles": 2672,
+  "topLevelCount": 2672,
+  "recursiveCount": 2672,
+  "counts": {
+    "A": 2449,
+    "B": 180,
+    "C": 43
+  },
+  "unclassified": 0,
+  "goldenVectorCount": 2667,
+  "notes": [
+    "分类为基于源码信号的确定性启发式判定；B/A 混合用例按主要断言方式加权归类。",
+    "C 类为强耦合上游内部打包 JS / 非浏览器运行时，等价回归需在本仓以新测试重写。"
+  ]
+}

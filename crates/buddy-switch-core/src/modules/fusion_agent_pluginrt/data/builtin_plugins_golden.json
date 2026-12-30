@@ -1,0 +1,467 @@
+{
+  "manifest": {
+    "extra": [],
+    "generated_from": "plugins",
+    "manifest_sha256": "75297a4e3f1bde2ea980bbb089470fb8510d385a241840e544a1cd5f329543a6",
+    "missing": [],
+    "order": [
+      "budget",
+      "gateway",
+      "groups",
+      "library",
+      "middleware",
+      "otel",
+      "redact",
+      "rotation",
+      "routing",
+      "search",
+      "sessions",
+      "skydive",
+      "tools",
+      "usage",
+      "warmups"
+    ],
+    "plugin_count": 15,
+    "upstream_sha": "1161d7fa77716470b9113980abd2404f0cfa0b2b"
+  },
+  "plugins": [
+    {
+      "api": "^1",
+      "client": [],
+      "essential": true,
+      "has_apply": true,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "budget",
+      "many": "{n} keys with a limit",
+      "name": "Key limits",
+      "one": "1 key with a limit",
+      "opens": "gateway",
+      "optional": false,
+      "parts": [],
+      "provides": [],
+      "requires": [
+        "settings",
+        "gateway"
+      ],
+      "settings": [],
+      "sub": "Hold each gateway key to the tokens or estimated cost you set for it"
+    },
+    {
+      "api": "^1",
+      "client": [
+        "keys.js",
+        "client.js"
+      ],
+      "essential": true,
+      "has_apply": false,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "gateway",
+      "many": "{n} gateway keys",
+      "name": "Gateway page",
+      "one": "1 gateway key",
+      "optional": false,
+      "parts": [
+        {
+          "key": "gateway",
+          "slot": "nav.page"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "window",
+        "gateway"
+      ],
+      "setat": "network #portList",
+      "settings": [
+        {
+          "default": 20,
+          "description": "How many of the gateway's recent calls the page shows, and how many more each Show more adds",
+          "enum": [
+            "10",
+            "20",
+            "50",
+            "100"
+          ],
+          "key": "callsPage",
+          "title": "Recent calls at a time",
+          "type": "integer"
+        }
+      ],
+      "sub": "The gateway's state and keys, how to connect a client, its models and recent calls"
+    },
+    {
+      "api": "^1",
+      "client": [],
+      "essential": false,
+      "has_apply": true,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "groups",
+      "many": "{n} groups in use",
+      "name": "Routing groups",
+      "one": "1 group in use",
+      "opens": "groups",
+      "optional": false,
+      "parts": [
+        {
+          "key": "groups",
+          "slot": "part"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "window",
+        "providers"
+      ],
+      "settings": [],
+      "sub": "Several models agents pick as one: each request goes to the right one, and to the next when one fails"
+    },
+    {
+      "api": "^1",
+      "client": [
+        "i18n.js",
+        "shared.css",
+        "library.css",
+        "artifacts.js",
+        "client.js"
+      ],
+      "essential": false,
+      "has_apply": false,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "library",
+      "many": "{n} items given to agents",
+      "name": "Library",
+      "one": "1 item given to agents",
+      "optional": false,
+      "parts": [
+        {
+          "key": "library",
+          "slot": "nav.page"
+        },
+        {
+          "key": "artifacts",
+          "slot": "nav.page"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "window"
+      ],
+      "settings": [
+        {
+          "description": "The Library's tabs left out of its page; agents are given what they hold as before",
+          "enum": [],
+          "key": "hide",
+          "title": "Hidden sections",
+          "type": "string"
+        }
+      ],
+      "sub": "Instructions, MCP servers, skills and hooks, kept once and given to every agent"
+    },
+    {
+      "api": "^1",
+      "client": [],
+      "essential": true,
+      "has_apply": true,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "middleware",
+      "many": "{n} gateway plugins on",
+      "name": "JS gateway plugins",
+      "one": "1 gateway plugin on",
+      "opens": "plugins",
+      "optional": false,
+      "parts": [],
+      "provides": [],
+      "requires": [
+        "gateway"
+      ],
+      "settings": [],
+      "sub": "Run the JavaScript gateway plugins: middleware on agents' requests and replies, routings and usage observers"
+    },
+    {
+      "api": "^1",
+      "client": [
+        "i18n.js",
+        "page.js"
+      ],
+      "essential": false,
+      "has_apply": true,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "otel",
+      "many": "Sending to a collector",
+      "name": "Observability",
+      "one": "Sending to a collector",
+      "optional": false,
+      "parts": [
+        {
+          "key": "otel",
+          "slot": "settings.section"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "window",
+        "settings",
+        "gateway"
+      ],
+      "setat": "otel #otelList",
+      "settings": [],
+      "sub": "Send each request's traces and metrics to an OpenTelemetry collector, such as Langfuse"
+    },
+    {
+      "api": "^1",
+      "client": [
+        "i18n.js",
+        "settings.css",
+        "redact.css",
+        "client.js",
+        "page.js"
+      ],
+      "essential": true,
+      "has_apply": true,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "redact",
+      "many": "Masking is on",
+      "name": "Privacy masking",
+      "one": "Masking is on",
+      "optional": false,
+      "parts": [
+        {
+          "key": "masking",
+          "slot": "nav.page"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "settings",
+        "gateway"
+      ],
+      "setat": "privacy #maskMasterList",
+      "settings": [],
+      "sub": "Secrets, personal data and your own words go to vendors as placeholders, and come back as they were"
+    },
+    {
+      "api": "^1",
+      "client": [],
+      "essential": true,
+      "has_apply": true,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "rotation",
+      "many": "{n} providers and groups routed so",
+      "name": "Routing strategies",
+      "one": "1 provider or group routed so",
+      "opens": "providers",
+      "optional": false,
+      "parts": [
+        {
+          "key": "rotation",
+          "slot": "part"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "providers",
+        "gateway"
+      ],
+      "settings": [],
+      "sub": "The routings besides Quota first: In order, Until used up, In turn, Least used first, Use before expiry, By weight, Free first, Speed first and Cheapest first"
+    },
+    {
+      "api": "^1",
+      "client": [
+        "i18n.js",
+        "routing.css",
+        "shared.css",
+        "client.js"
+      ],
+      "essential": true,
+      "has_apply": false,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "routing",
+      "many": "{n} groups in use",
+      "name": "Routing",
+      "one": "1 group in use",
+      "optional": false,
+      "parts": [
+        {
+          "key": "routing",
+          "slot": "nav.page"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "window",
+        "gateway"
+      ],
+      "settings": [],
+      "sub": "Each request as the gateway routes it, the accounts it weighed and what each answered, and your routing groups"
+    },
+    {
+      "api": "^1",
+      "client": [],
+      "essential": true,
+      "has_apply": true,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "search",
+      "many": "{n} search sources set up",
+      "name": "Web search",
+      "one": "1 search source set up",
+      "optional": false,
+      "parts": [],
+      "provides": [],
+      "requires": [
+        "settings",
+        "gateway"
+      ],
+      "setat": "models #searchList",
+      "settings": [],
+      "sub": "Models that can't search the web search with a provider that can, or a search API"
+    },
+    {
+      "api": "^1",
+      "client": [
+        "i18n.js",
+        "sessions.css",
+        "client.js"
+      ],
+      "essential": false,
+      "has_apply": false,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "sessions",
+      "many": "Recording gateway conversations",
+      "name": "Sessions",
+      "one": "Recording gateway conversations",
+      "optional": false,
+      "parts": [
+        {
+          "key": "sessions",
+          "slot": "nav.page"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "window"
+      ],
+      "settings": [],
+      "sub": "Your agents' past conversations: read, search, resume and export them"
+    },
+    {
+      "about": "Installing it adds its page to the sidebar. Nothing sees your screen until you switch Skydive on there.",
+      "api": "^1",
+      "client": [
+        "i18n.js",
+        "page.css",
+        "client.js",
+        "page.js"
+      ],
+      "essential": false,
+      "has_apply": false,
+      "has_inuse": true,
+      "has_leave": true,
+      "id": "skydive",
+      "many": "Skydive is on",
+      "name": "Skydive",
+      "one": "Skydive is on",
+      "optional": true,
+      "parts": [
+        {
+          "key": "skydive",
+          "slot": "nav.page"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "window",
+        "settings",
+        "gateway"
+      ],
+      "settings": [],
+      "sub": "ChatGPT sees this Mac's screen, moves the mouse and types, as you ask it to"
+    },
+    {
+      "api": "^1",
+      "client": [],
+      "essential": true,
+      "has_apply": true,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "tools",
+      "many": "{n} plugins give tools",
+      "name": "Plugin tools",
+      "one": "1 plugin gives tools",
+      "opens": "plugins",
+      "optional": false,
+      "parts": [],
+      "provides": [],
+      "requires": [
+        "gateway"
+      ],
+      "settings": [],
+      "sub": "Offer the tools your plugins give to every agent, as an MCP server"
+    },
+    {
+      "api": "^1",
+      "client": [
+        "i18n.js",
+        "client.js",
+        "page.js"
+      ],
+      "essential": true,
+      "has_apply": false,
+      "has_inuse": false,
+      "has_leave": false,
+      "id": "usage",
+      "name": "Usage",
+      "optional": false,
+      "parts": [
+        {
+          "key": "usage",
+          "slot": "nav.page"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "window"
+      ],
+      "settings": [],
+      "sub": "Your allowances, what was spent and on what, each request, and what filled the context window"
+    },
+    {
+      "api": "^1",
+      "client": [],
+      "essential": false,
+      "has_apply": false,
+      "has_inuse": true,
+      "has_leave": false,
+      "id": "warmups",
+      "many": "{n} warm-ups and check-ins on",
+      "name": "Warm-up and check-in",
+      "one": "1 warm-up or check-in on",
+      "opens": "providers",
+      "optional": false,
+      "parts": [
+        {
+          "key": "warmups",
+          "slot": "part"
+        }
+      ],
+      "provides": [],
+      "requires": [
+        "window",
+        "settings"
+      ],
+      "settings": [],
+      "sub": "Start a subscription's usage window at a time you pick, and claim vendors' daily check-in credits"
+    }
+  ]
+}

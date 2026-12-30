@@ -1,0 +1,3270 @@
+{
+  "task": "COMP-05 dotenv 解析器交叉基准 (W5-交叉基准G)",
+  "parsers": {
+    "magpie_go": {
+      "sourceRepo": "fusion-w5-upstream/magpie-1161d7fa77716470b9113980abd2404f0cfa0b2b",
+      "sourceFiles": [
+        "internal/edit/env.go",
+        "internal/edit/text.go"
+      ],
+      "parserKind": "custom regex line parser (非 godotenv)",
+      "executed": true,
+      "runner": "tmp/dotenv-runner (go build; 解析逻辑逐字拷贝上游 GetEnvFile/unquote/splitLines)",
+      "semanticRules": [
+        "行正则: ^\\s*(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.*?)\\s*$",
+        "重复键取最后一条; 空行/注释行/不匹配行忽略, 不报错。",
+        "双引号值走 strconv.Unquote (解码 \\n \\t \\\" \\\\ 等); 单引号值按字面剥离, 反斜杠保持字面。",
+        "无引号值在第一个 '#' 处截断, 去首尾空白。",
+        "不做 $VAR / ${VAR} 展开, 不拼接跨行引号值。"
+      ]
+    },
+    "cc_switch_rust": {
+      "sourceRepo": "fusion-w5-upstream/cc-switch-c4c6674d53fcbe511d9880bd089f2ee062ab169a",
+      "sourceFiles": [
+        "src-tauri/src/gemini_config.rs (parse_env_file / env_value)",
+        "src-tauri/src/live/patch/dotenv.rs (entries / parse_key / unquote)"
+      ],
+      "parserKind": "Rust 行式解析器",
+      "executed": false,
+      "executedNote": "受本 Worker 铁律限制未运行 cargo/rustc; ccMirrorExpected 为 Python 按源码语义逐行镜像的结果, 非 Rust 实际执行输出。",
+      "semanticRules": [
+        "逐行 trim; 空行/# 注释跳过; 去掉 'export ' 前缀; 按第一个 '=' 切分。",
+        "键名须非空且仅含字母数字与下划线 (Rust is_alphanumeric, 含 Unicode 字母)。",
+        "无引号值在 '#' 处截断并 trim_end; 双/单/反引号包裹的值: 闭合且不需保留引号时返回内部, 否则保留原始文本。",
+        "需要保留引号的情形: 内部含 '#', 首尾空白, 内部以引号开头, 末尾反斜杠, 双引号内 \\n/\\r。",
+        "重复键取最后一条 (HashMap insert); 不做 $VAR 展开。"
+      ]
+    }
+  },
+  "coverage": {
+    "categories": [
+      "backtick",
+      "basic",
+      "double_quote",
+      "duplicate",
+      "empty_value",
+      "export",
+      "inline_comment",
+      "keep_quotes",
+      "malformed",
+      "multiline",
+      "quote_strip",
+      "single_quote",
+      "var_expansion"
+    ],
+    "upstreamTestVectors": 20,
+    "generatedVectors": 180
+  },
+  "summary": {
+    "total": 200,
+    "agree": 152,
+    "disagree": 48
+  },
+  "vectors": [
+    {
+      "id": "V001",
+      "category": "inline_comment",
+      "input": "GEMINI_API_KEY=abc123 # my key\n",
+      "source": "magpie internal/edit/env_comment_test.go",
+      "expected": {
+        "GEMINI_API_KEY": "abc123"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_API_KEY": "abc123"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V002",
+      "category": "inline_comment",
+      "input": "GEMINI_API_KEY=abc123#comment\n",
+      "source": "magpie internal/edit/env_comment_test.go",
+      "expected": {
+        "GEMINI_API_KEY": "abc123"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_API_KEY": "abc123"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V003",
+      "category": "inline_comment",
+      "input": "export GEMINI_API_KEY='abc#123' # my key\n",
+      "source": "magpie internal/edit/env_comment_test.go",
+      "expected": {
+        "GEMINI_API_KEY": "abc#123"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_API_KEY": "'abc#123' # my key"
+      },
+      "agree": false,
+      "diffs": {
+        "GEMINI_API_KEY": {
+          "magpie": "abc#123",
+          "ccMirror": "'abc#123' # my key"
+        }
+      }
+    },
+    {
+      "id": "V004",
+      "category": "inline_comment",
+      "input": "GEMINI_API_KEY=\"abc#123\" # my key\n",
+      "source": "magpie internal/edit/env_comment_test.go",
+      "expected": {
+        "GEMINI_API_KEY": "abc#123"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_API_KEY": "\"abc#123\" # my key"
+      },
+      "agree": false,
+      "diffs": {
+        "GEMINI_API_KEY": {
+          "magpie": "abc#123",
+          "ccMirror": "\"abc#123\" # my key"
+        }
+      }
+    },
+    {
+      "id": "V005",
+      "category": "empty_value",
+      "input": "GEMINI_API_KEY= # none\n",
+      "source": "magpie internal/edit/env_comment_test.go",
+      "expected": {
+        "GEMINI_API_KEY": ""
+      },
+      "ccMirrorExpected": {
+        "GEMINI_API_KEY": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V006",
+      "category": "duplicate",
+      "input": "A=1\nB=x\nA=2\n",
+      "source": "magpie internal/edit/env_duplicate_test.go",
+      "expected": {
+        "A": "2",
+        "B": "x"
+      },
+      "ccMirrorExpected": {
+        "A": "2",
+        "B": "x"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V007",
+      "category": "single_quote",
+      "input": "MODEL_DIR='C:\\new folder\\tmp'\n",
+      "source": "magpie internal/edit/env_backslash_test.go",
+      "notes": "单引号内反斜杠保持字面",
+      "expected": {
+        "MODEL_DIR": "C:\\new folder\\tmp"
+      },
+      "ccMirrorExpected": {
+        "MODEL_DIR": "C:\\new folder\\tmp"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V008",
+      "category": "basic",
+      "input": "# Comment line\nGOOGLE_GEMINI_BASE_URL=https://example.com\nGEMINI_API_KEY=sk-test123\nGEMINI_MODEL=gemini-3.5-flash\n\n# Another comment\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file",
+      "expected": {
+        "GEMINI_API_KEY": "sk-test123",
+        "GEMINI_MODEL": "gemini-3.5-flash",
+        "GOOGLE_GEMINI_BASE_URL": "https://example.com"
+      },
+      "ccMirrorExpected": {
+        "GOOGLE_GEMINI_BASE_URL": "https://example.com",
+        "GEMINI_API_KEY": "sk-test123",
+        "GEMINI_MODEL": "gemini-3.5-flash"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V009",
+      "category": "export",
+      "input": "# Gemini CLI\nexport GEMINI_API_KEY=AIza-user-key\nexport GEMINI_MODEL=gemini-2.5-pro\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_reads_export_lines",
+      "expected": {
+        "GEMINI_API_KEY": "AIza-user-key",
+        "GEMINI_MODEL": "gemini-2.5-pro"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_API_KEY": "AIza-user-key",
+        "GEMINI_MODEL": "gemini-2.5-pro"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V010",
+      "category": "quote_strip",
+      "input": "GOOGLE_CLOUD_PROJECT=\"your-project-id\"\nexport GEMINI_API_KEY='AIza-user-key'\nGOOGLE_GEMINI_BASE_URL=`https://relay.example`\nGEMINI_MODEL=gemini-2.5-pro # default model\nGOOGLE_CLOUD_LOCATION=\"us-central1\" # region\nGEMINI_SANDBOX=\"\"\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_strips_quotes_and_inline_comments",
+      "expected": {
+        "GEMINI_API_KEY": "AIza-user-key",
+        "GEMINI_MODEL": "gemini-2.5-pro",
+        "GEMINI_SANDBOX": "",
+        "GOOGLE_CLOUD_LOCATION": "us-central1",
+        "GOOGLE_CLOUD_PROJECT": "your-project-id",
+        "GOOGLE_GEMINI_BASE_URL": "`https://relay.example`"
+      },
+      "ccMirrorExpected": {
+        "GOOGLE_CLOUD_PROJECT": "your-project-id",
+        "GEMINI_API_KEY": "AIza-user-key",
+        "GOOGLE_GEMINI_BASE_URL": "https://relay.example",
+        "GEMINI_MODEL": "gemini-2.5-pro",
+        "GOOGLE_CLOUD_LOCATION": "us-central1",
+        "GEMINI_SANDBOX": ""
+      },
+      "agree": false,
+      "diffs": {
+        "GOOGLE_GEMINI_BASE_URL": {
+          "magpie": "`https://relay.example`",
+          "ccMirror": "https://relay.example"
+        }
+      }
+    },
+    {
+      "id": "V011",
+      "category": "keep_quotes",
+      "input": "GEMINI_CLI_CUSTOM_HEADERS=\"a#b\"\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_keeps_values_that_need_their_quotes",
+      "notes": "CC 解析器保留原始引号文本",
+      "expected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "a#b"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "\"a#b\""
+      },
+      "agree": false,
+      "diffs": {
+        "GEMINI_CLI_CUSTOM_HEADERS": {
+          "magpie": "a#b",
+          "ccMirror": "\"a#b\""
+        }
+      }
+    },
+    {
+      "id": "V012",
+      "category": "keep_quotes",
+      "input": "GEMINI_CLI_CUSTOM_HEADERS=\" padded \"\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_keeps_values_that_need_their_quotes",
+      "notes": "CC 解析器保留原始引号文本",
+      "expected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": " padded "
+      },
+      "ccMirrorExpected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "\" padded \""
+      },
+      "agree": false,
+      "diffs": {
+        "GEMINI_CLI_CUSTOM_HEADERS": {
+          "magpie": " padded ",
+          "ccMirror": "\" padded \""
+        }
+      }
+    },
+    {
+      "id": "V013",
+      "category": "keep_quotes",
+      "input": "GEMINI_CLI_CUSTOM_HEADERS=\"line\\nbreak\"\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_keeps_values_that_need_their_quotes",
+      "notes": "CC 解析器保留原始引号文本",
+      "expected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "line\nbreak"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "\"line\\nbreak\""
+      },
+      "agree": false,
+      "diffs": {
+        "GEMINI_CLI_CUSTOM_HEADERS": {
+          "magpie": "line\nbreak",
+          "ccMirror": "\"line\\nbreak\""
+        }
+      }
+    },
+    {
+      "id": "V014",
+      "category": "keep_quotes",
+      "input": "GEMINI_CLI_CUSTOM_HEADERS=\"'x'\"\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_keeps_values_that_need_their_quotes",
+      "notes": "CC 解析器保留原始引号文本",
+      "expected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "'x'"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "\"'x'\""
+      },
+      "agree": false,
+      "diffs": {
+        "GEMINI_CLI_CUSTOM_HEADERS": {
+          "magpie": "'x'",
+          "ccMirror": "\"'x'\""
+        }
+      }
+    },
+    {
+      "id": "V015",
+      "category": "keep_quotes",
+      "input": "GEMINI_CLI_CUSTOM_HEADERS=\"a\\\" # x\"\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_keeps_values_that_need_their_quotes",
+      "notes": "CC 解析器保留原始引号文本",
+      "expected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "a\" # x"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "\"a\\\" # x\""
+      },
+      "agree": false,
+      "diffs": {
+        "GEMINI_CLI_CUSTOM_HEADERS": {
+          "magpie": "a\" # x",
+          "ccMirror": "\"a\\\" # x\""
+        }
+      }
+    },
+    {
+      "id": "V016",
+      "category": "keep_quotes",
+      "input": "GEMINI_CLI_CUSTOM_HEADERS=\"a\" b\"\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_keeps_values_that_need_their_quotes",
+      "notes": "CC 解析器保留原始引号文本",
+      "expected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "a"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "\"a\" b\""
+      },
+      "agree": false,
+      "diffs": {
+        "GEMINI_CLI_CUSTOM_HEADERS": {
+          "magpie": "a",
+          "ccMirror": "\"a\" b\""
+        }
+      }
+    },
+    {
+      "id": "V017",
+      "category": "keep_quotes",
+      "input": "GEMINI_CLI_CUSTOM_HEADERS=\"unterminated\"\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_keeps_values_that_need_their_quotes",
+      "notes": "CC 解析器保留原始引号文本",
+      "expected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "unterminated"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "unterminated"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V018",
+      "category": "keep_quotes",
+      "input": "GEMINI_CLI_CUSTOM_HEADERS='it''s'\n",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_keeps_values_that_need_their_quotes",
+      "notes": "CC 解析器保留原始引号文本",
+      "expected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "it"
+      },
+      "ccMirrorExpected": {
+        "GEMINI_CLI_CUSTOM_HEADERS": "'it''s'"
+      },
+      "agree": false,
+      "diffs": {
+        "GEMINI_CLI_CUSTOM_HEADERS": {
+          "magpie": "it",
+          "ccMirror": "'it''s'"
+        }
+      }
+    },
+    {
+      "id": "V019",
+      "category": "malformed",
+      "input": "VALID_KEY=value\nINVALID LINE\nKEY_WITH-DASH=value",
+      "source": "cc-switch src-tauri/src/gemini_config.rs::test_parse_env_file_skips_invalid_lines",
+      "expected": {
+        "VALID_KEY": "value"
+      },
+      "ccMirrorExpected": {
+        "VALID_KEY": "value"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V020",
+      "category": "duplicate",
+      "input": "# c\nX=1\nY = 2\nexport X=\"3\"\n",
+      "source": "cc-switch src-tauri/src/live/patch/dotenv.rs::entries test",
+      "expected": {
+        "X": "3",
+        "Y": "2"
+      },
+      "ccMirrorExpected": {
+        "X": "3",
+        "Y": "2"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V021",
+      "category": "basic",
+      "input": "K=v\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V022",
+      "category": "basic",
+      "input": "A=1\nB=2\nC=3\n",
+      "source": "generated",
+      "expected": {
+        "A": "1",
+        "B": "2",
+        "C": "3"
+      },
+      "ccMirrorExpected": {
+        "A": "1",
+        "B": "2",
+        "C": "3"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V023",
+      "category": "basic",
+      "input": "K = v\n",
+      "source": "generated",
+      "notes": "等号两侧有空格",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V024",
+      "category": "basic",
+      "input": "  K=v\n",
+      "source": "generated",
+      "notes": "行首空白",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V025",
+      "category": "basic",
+      "input": "k=lowercase\n",
+      "source": "generated",
+      "expected": {
+        "k": "lowercase"
+      },
+      "ccMirrorExpected": {
+        "k": "lowercase"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V026",
+      "category": "basic",
+      "input": "KEY123=digits\n",
+      "source": "generated",
+      "expected": {
+        "KEY123": "digits"
+      },
+      "ccMirrorExpected": {
+        "KEY123": "digits"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V027",
+      "category": "basic",
+      "input": "KEY_UNDERSCORE=v\n",
+      "source": "generated",
+      "expected": {
+        "KEY_UNDERSCORE": "v"
+      },
+      "ccMirrorExpected": {
+        "KEY_UNDERSCORE": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V028",
+      "category": "basic",
+      "input": "K=v   \n",
+      "source": "generated",
+      "notes": "行尾空白",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V029",
+      "category": "basic",
+      "input": "EMPTY_LINE_BEFORE\n\nK=v\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V030",
+      "category": "basic",
+      "input": "K=v\n\n",
+      "source": "generated",
+      "notes": "末尾空行",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V031",
+      "category": "double_quote",
+      "input": "K=\"simple\"\n",
+      "source": "generated",
+      "expected": {
+        "K": "simple"
+      },
+      "ccMirrorExpected": {
+        "K": "simple"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V032",
+      "category": "double_quote",
+      "input": "K=\"with spaces\"\n",
+      "source": "generated",
+      "expected": {
+        "K": "with spaces"
+      },
+      "ccMirrorExpected": {
+        "K": "with spaces"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V033",
+      "category": "double_quote",
+      "input": "K=\"has # hash\"\n",
+      "source": "generated",
+      "expected": {
+        "K": "has # hash"
+      },
+      "ccMirrorExpected": {
+        "K": "\"has # hash\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "has # hash",
+          "ccMirror": "\"has # hash\""
+        }
+      }
+    },
+    {
+      "id": "V034",
+      "category": "double_quote",
+      "input": "K=\"escaped \\\"quote\\\"\"\n",
+      "source": "generated",
+      "expected": {
+        "K": "escaped \"quote\""
+      },
+      "ccMirrorExpected": {
+        "K": "\"escaped \\\"quote\\\"\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "escaped \"quote\"",
+          "ccMirror": "\"escaped \\\"quote\\\"\""
+        }
+      }
+    },
+    {
+      "id": "V035",
+      "category": "double_quote",
+      "input": "K=\"back\\\\slash\"\n",
+      "source": "generated",
+      "expected": {
+        "K": "back\\slash"
+      },
+      "ccMirrorExpected": {
+        "K": "back\\\\slash"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "back\\slash",
+          "ccMirror": "back\\\\slash"
+        }
+      }
+    },
+    {
+      "id": "V036",
+      "category": "double_quote",
+      "input": "K=\"tab\\there\"\n",
+      "source": "generated",
+      "expected": {
+        "K": "tab\there"
+      },
+      "ccMirrorExpected": {
+        "K": "tab\\there"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "tab\there",
+          "ccMirror": "tab\\there"
+        }
+      }
+    },
+    {
+      "id": "V037",
+      "category": "double_quote",
+      "input": "K=\"new\\nline\"\n",
+      "source": "generated",
+      "expected": {
+        "K": "new\nline"
+      },
+      "ccMirrorExpected": {
+        "K": "\"new\\nline\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "new\nline",
+          "ccMirror": "\"new\\nline\""
+        }
+      }
+    },
+    {
+      "id": "V038",
+      "category": "double_quote",
+      "input": "K=\"unterminated\n",
+      "source": "generated",
+      "notes": "双引号未闭合",
+      "expected": {
+        "K": "unterminated"
+      },
+      "ccMirrorExpected": {
+        "K": "\"unterminated"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "unterminated",
+          "ccMirror": "\"unterminated"
+        }
+      }
+    },
+    {
+      "id": "V039",
+      "category": "double_quote",
+      "input": "K=\"\"\n",
+      "source": "generated",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V040",
+      "category": "double_quote",
+      "input": "K=\"  padded  \"\n",
+      "source": "generated",
+      "expected": {
+        "K": "  padded  "
+      },
+      "ccMirrorExpected": {
+        "K": "\"  padded  \""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "  padded  ",
+          "ccMirror": "\"  padded  \""
+        }
+      }
+    },
+    {
+      "id": "V041",
+      "category": "single_quote",
+      "input": "K='simple'\n",
+      "source": "generated",
+      "expected": {
+        "K": "simple"
+      },
+      "ccMirrorExpected": {
+        "K": "simple"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V042",
+      "category": "single_quote",
+      "input": "K='it''s'\n",
+      "source": "generated",
+      "expected": {
+        "K": "it"
+      },
+      "ccMirrorExpected": {
+        "K": "'it''s'"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "it",
+          "ccMirror": "'it''s'"
+        }
+      }
+    },
+    {
+      "id": "V043",
+      "category": "single_quote",
+      "input": "K='C:\\path\\with\\backslash'\n",
+      "source": "generated",
+      "expected": {
+        "K": "C:\\path\\with\\backslash"
+      },
+      "ccMirrorExpected": {
+        "K": "C:\\path\\with\\backslash"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V044",
+      "category": "single_quote",
+      "input": "K='has # hash'\n",
+      "source": "generated",
+      "expected": {
+        "K": "has # hash"
+      },
+      "ccMirrorExpected": {
+        "K": "'has # hash'"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "has # hash",
+          "ccMirror": "'has # hash'"
+        }
+      }
+    },
+    {
+      "id": "V045",
+      "category": "single_quote",
+      "input": "K=''\n",
+      "source": "generated",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V046",
+      "category": "backtick",
+      "input": "K=`value`\n",
+      "source": "generated",
+      "notes": "MG 解析器只认单/双引号, 反引号按无引号处理",
+      "expected": {
+        "K": "`value`"
+      },
+      "ccMirrorExpected": {
+        "K": "value"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "`value`",
+          "ccMirror": "value"
+        }
+      }
+    },
+    {
+      "id": "V047",
+      "category": "backtick",
+      "input": "K=`has # hash`\n",
+      "source": "generated",
+      "expected": {
+        "K": "`has"
+      },
+      "ccMirrorExpected": {
+        "K": "`has # hash`"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "`has",
+          "ccMirror": "`has # hash`"
+        }
+      }
+    },
+    {
+      "id": "V048",
+      "category": "export",
+      "input": "export K=v\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V049",
+      "category": "export",
+      "input": "export  K=v\n",
+      "source": "generated",
+      "notes": "export 后两个空格",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V050",
+      "category": "export",
+      "input": "  export K=v\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V051",
+      "category": "export",
+      "input": "export K = v\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V052",
+      "category": "export",
+      "input": "export\n",
+      "source": "generated",
+      "notes": "裸 export, 无赋值",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V053",
+      "category": "export",
+      "input": "export =v\n",
+      "source": "generated",
+      "notes": "export 后无键名",
+      "expected": {
+        "export": "v"
+      },
+      "ccMirrorExpected": {},
+      "agree": false,
+      "diffs": {
+        "export": {
+          "magpie": "v",
+          "ccMirror": null
+        }
+      }
+    },
+    {
+      "id": "V054",
+      "category": "inline_comment",
+      "input": "K=v # c\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V055",
+      "category": "inline_comment",
+      "input": "K=v#c\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V056",
+      "category": "inline_comment",
+      "input": "K=\"v\" # c\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V057",
+      "category": "inline_comment",
+      "input": "K='v' # c\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V058",
+      "category": "inline_comment",
+      "input": "K=v #hash\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V059",
+      "category": "inline_comment",
+      "input": "K=# comment only after equals\n",
+      "source": "generated",
+      "notes": "等号后即注释",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V060",
+      "category": "empty_value",
+      "input": "K=\n",
+      "source": "generated",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V061",
+      "category": "empty_value",
+      "input": "K=''\n",
+      "source": "generated",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V062",
+      "category": "empty_value",
+      "input": "K=\"\"\n",
+      "source": "generated",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V063",
+      "category": "empty_value",
+      "input": "K=   \n",
+      "source": "generated",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V064",
+      "category": "empty_value",
+      "input": "K= ''\n",
+      "source": "generated",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V065",
+      "category": "var_expansion",
+      "input": "K=$HOME\n",
+      "source": "generated",
+      "expected": {
+        "K": "$HOME"
+      },
+      "ccMirrorExpected": {
+        "K": "$HOME"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V066",
+      "category": "var_expansion",
+      "input": "K=${HOME}\n",
+      "source": "generated",
+      "expected": {
+        "K": "${HOME}"
+      },
+      "ccMirrorExpected": {
+        "K": "${HOME}"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V067",
+      "category": "var_expansion",
+      "input": "K=prefix$HOME\n",
+      "source": "generated",
+      "expected": {
+        "K": "prefix$HOME"
+      },
+      "ccMirrorExpected": {
+        "K": "prefix$HOME"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V068",
+      "category": "var_expansion",
+      "input": "K=\"$HOME\"\n",
+      "source": "generated",
+      "expected": {
+        "K": "$HOME"
+      },
+      "ccMirrorExpected": {
+        "K": "$HOME"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V069",
+      "category": "var_expansion",
+      "input": "K='$HOME'\n",
+      "source": "generated",
+      "expected": {
+        "K": "$HOME"
+      },
+      "ccMirrorExpected": {
+        "K": "$HOME"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V070",
+      "category": "duplicate",
+      "input": "A=1\nA=2\n",
+      "source": "generated",
+      "expected": {
+        "A": "2"
+      },
+      "ccMirrorExpected": {
+        "A": "2"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V071",
+      "category": "duplicate",
+      "input": "A=1\nB=2\nA=3\nB=4\n",
+      "source": "generated",
+      "expected": {
+        "A": "3",
+        "B": "4"
+      },
+      "ccMirrorExpected": {
+        "A": "3",
+        "B": "4"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V072",
+      "category": "duplicate",
+      "input": "A=first\nA=second\nA=third\n",
+      "source": "generated",
+      "expected": {
+        "A": "third"
+      },
+      "ccMirrorExpected": {
+        "A": "third"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V073",
+      "category": "malformed",
+      "input": "",
+      "source": "generated",
+      "notes": "空文件",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V074",
+      "category": "malformed",
+      "input": "# comment\n",
+      "source": "generated",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V075",
+      "category": "malformed",
+      "input": "# comment\n\nK=v\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V076",
+      "category": "malformed",
+      "input": "INVALID LINE\n",
+      "source": "generated",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V077",
+      "category": "malformed",
+      "input": "KEY-WITH-DASH=v\n",
+      "source": "generated",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V078",
+      "category": "malformed",
+      "input": "KEY WITH SPACE=v\n",
+      "source": "generated",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V079",
+      "category": "malformed",
+      "input": "=v\n",
+      "source": "generated",
+      "notes": "空键名",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V080",
+      "category": "malformed",
+      "input": "K\n",
+      "source": "generated",
+      "notes": "无等号",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V081",
+      "category": "malformed",
+      "input": "K = \n",
+      "source": "generated",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V082",
+      "category": "malformed",
+      "input": "123=v\n",
+      "source": "generated",
+      "notes": "键名以数字开头; MG 正则拒收, CC 字母数字允许",
+      "expected": {},
+      "ccMirrorExpected": {
+        "123": "v"
+      },
+      "agree": false,
+      "diffs": {
+        "123": {
+          "magpie": null,
+          "ccMirror": "v"
+        }
+      }
+    },
+    {
+      "id": "V083",
+      "category": "malformed",
+      "input": "﻿K=v\n",
+      "source": "generated",
+      "notes": "BOM 前缀",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V084",
+      "category": "malformed",
+      "input": "K=v\r\n",
+      "source": "generated",
+      "notes": "CRLF 行尾",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V085",
+      "category": "malformed",
+      "input": "K=a\u0000b\n",
+      "source": "generated",
+      "notes": "值内含 NUL",
+      "expected": {
+        "K": "a\u0000b"
+      },
+      "ccMirrorExpected": {
+        "K": "a\u0000b"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V086",
+      "category": "malformed",
+      "input": "K=值\n",
+      "source": "generated",
+      "notes": "Unicode 值",
+      "expected": {
+        "K": "值"
+      },
+      "ccMirrorExpected": {
+        "K": "值"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V087",
+      "category": "malformed",
+      "input": "\n\nK=v\n\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V088",
+      "category": "malformed",
+      "input": "K=v\n# trailing comment\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V089",
+      "category": "malformed",
+      "input": "  # indented comment\nK=v\n",
+      "source": "generated",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V090",
+      "category": "multiline",
+      "input": "K=\"line1\\nline2\"\n",
+      "source": "generated",
+      "expected": {
+        "K": "line1\nline2"
+      },
+      "ccMirrorExpected": {
+        "K": "\"line1\\nline2\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "line1\nline2",
+          "ccMirror": "\"line1\\nline2\""
+        }
+      }
+    },
+    {
+      "id": "V091",
+      "category": "multiline",
+      "input": "K=\"line1\nline2\"\n",
+      "source": "generated",
+      "notes": "物理跨行的未闭合引号, 第二行不被识别",
+      "expected": {
+        "K": "line1"
+      },
+      "ccMirrorExpected": {
+        "K": "\"line1"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "line1",
+          "ccMirror": "\"line1"
+        }
+      }
+    },
+    {
+      "id": "V092",
+      "category": "multiline",
+      "input": "K='line1\nline2'\n",
+      "source": "generated",
+      "notes": "单引号物理跨行",
+      "expected": {
+        "K": "line1"
+      },
+      "ccMirrorExpected": {
+        "K": "'line1"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "line1",
+          "ccMirror": "'line1"
+        }
+      }
+    },
+    {
+      "id": "V093",
+      "category": "basic",
+      "input": "API_KEY=sk-abcdef0123456789\n",
+      "source": "generated",
+      "notes": "填充变体 1",
+      "expected": {
+        "API_KEY": "sk-abcdef0123456789"
+      },
+      "ccMirrorExpected": {
+        "API_KEY": "sk-abcdef0123456789"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V094",
+      "category": "basic",
+      "input": "BASE_URL=https://relay.example/v1\n",
+      "source": "generated",
+      "notes": "填充变体 2",
+      "expected": {
+        "BASE_URL": "https://relay.example/v1"
+      },
+      "ccMirrorExpected": {
+        "BASE_URL": "https://relay.example/v1"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V095",
+      "category": "basic",
+      "input": "MODEL=gemini-2.5-pro\n",
+      "source": "generated",
+      "notes": "填充变体 3",
+      "expected": {
+        "MODEL": "gemini-2.5-pro"
+      },
+      "ccMirrorExpected": {
+        "MODEL": "gemini-2.5-pro"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V096",
+      "category": "basic",
+      "input": "TIMEOUT=30\n",
+      "source": "generated",
+      "notes": "填充变体 4",
+      "expected": {
+        "TIMEOUT": "30"
+      },
+      "ccMirrorExpected": {
+        "TIMEOUT": "30"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V097",
+      "category": "basic",
+      "input": "DEBUG=true\n",
+      "source": "generated",
+      "notes": "填充变体 5",
+      "expected": {
+        "DEBUG": "true"
+      },
+      "ccMirrorExpected": {
+        "DEBUG": "true"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V098",
+      "category": "basic",
+      "input": "REGION=us-central1\n",
+      "source": "generated",
+      "notes": "填充变体 6",
+      "expected": {
+        "REGION": "us-central1"
+      },
+      "ccMirrorExpected": {
+        "REGION": "us-central1"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V099",
+      "category": "basic",
+      "input": "SANDBOX=docker\n",
+      "source": "generated",
+      "notes": "填充变体 7",
+      "expected": {
+        "SANDBOX": "docker"
+      },
+      "ccMirrorExpected": {
+        "SANDBOX": "docker"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V100",
+      "category": "basic",
+      "input": "PROXY=http://127.0.0.1:7890\n",
+      "source": "generated",
+      "notes": "填充变体 8",
+      "expected": {
+        "PROXY": "http://127.0.0.1:7890"
+      },
+      "ccMirrorExpected": {
+        "PROXY": "http://127.0.0.1:7890"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V101",
+      "category": "double_quote",
+      "input": "K=\"plain value\"\n",
+      "source": "generated",
+      "notes": "双引号填充变体 1",
+      "expected": {
+        "K": "plain value"
+      },
+      "ccMirrorExpected": {
+        "K": "plain value"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V102",
+      "category": "single_quote",
+      "input": "K='plain value'\n",
+      "source": "generated",
+      "notes": "单引号填充变体 1",
+      "expected": {
+        "K": "plain value"
+      },
+      "ccMirrorExpected": {
+        "K": "plain value"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V103",
+      "category": "double_quote",
+      "input": "K=\"value with #hash\"\n",
+      "source": "generated",
+      "notes": "双引号填充变体 2",
+      "expected": {
+        "K": "value with #hash"
+      },
+      "ccMirrorExpected": {
+        "K": "\"value with #hash\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "value with #hash",
+          "ccMirror": "\"value with #hash\""
+        }
+      }
+    },
+    {
+      "id": "V104",
+      "category": "single_quote",
+      "input": "K='value with #hash'\n",
+      "source": "generated",
+      "notes": "单引号填充变体 2",
+      "expected": {
+        "K": "value with #hash"
+      },
+      "ccMirrorExpected": {
+        "K": "'value with #hash'"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "value with #hash",
+          "ccMirror": "'value with #hash'"
+        }
+      }
+    },
+    {
+      "id": "V105",
+      "category": "double_quote",
+      "input": "K=\"  padded  \"\n",
+      "source": "generated",
+      "notes": "双引号填充变体 3",
+      "expected": {
+        "K": "  padded  "
+      },
+      "ccMirrorExpected": {
+        "K": "\"  padded  \""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "  padded  ",
+          "ccMirror": "\"  padded  \""
+        }
+      }
+    },
+    {
+      "id": "V106",
+      "category": "single_quote",
+      "input": "K='  padded  '\n",
+      "source": "generated",
+      "notes": "单引号填充变体 3",
+      "expected": {
+        "K": "  padded  "
+      },
+      "ccMirrorExpected": {
+        "K": "'  padded  '"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "  padded  ",
+          "ccMirror": "'  padded  '"
+        }
+      }
+    },
+    {
+      "id": "V107",
+      "category": "double_quote",
+      "input": "K=\"C:\\Users\\Name\"\n",
+      "source": "generated",
+      "notes": "双引号填充变体 4",
+      "expected": {
+        "K": "C:\\Users\\Name"
+      },
+      "ccMirrorExpected": {
+        "K": "C:\\Users\\Name"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V108",
+      "category": "single_quote",
+      "input": "K='C:\\Users\\Name'\n",
+      "source": "generated",
+      "notes": "单引号填充变体 4",
+      "expected": {
+        "K": "C:\\Users\\Name"
+      },
+      "ccMirrorExpected": {
+        "K": "C:\\Users\\Name"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V109",
+      "category": "double_quote",
+      "input": "K=\"https://a.example?x=1&y=2\"\n",
+      "source": "generated",
+      "notes": "双引号填充变体 5",
+      "expected": {
+        "K": "https://a.example?x=1&y=2"
+      },
+      "ccMirrorExpected": {
+        "K": "https://a.example?x=1&y=2"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V110",
+      "category": "single_quote",
+      "input": "K='https://a.example?x=1&y=2'\n",
+      "source": "generated",
+      "notes": "单引号填充变体 5",
+      "expected": {
+        "K": "https://a.example?x=1&y=2"
+      },
+      "ccMirrorExpected": {
+        "K": "https://a.example?x=1&y=2"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V111",
+      "category": "double_quote",
+      "input": "K=\"it's a string\"\n",
+      "source": "generated",
+      "notes": "双引号填充变体 6",
+      "expected": {
+        "K": "it's a string"
+      },
+      "ccMirrorExpected": {
+        "K": "it's a string"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V112",
+      "category": "single_quote",
+      "input": "K='it's a string'\n",
+      "source": "generated",
+      "notes": "单引号填充变体 6",
+      "expected": {
+        "K": "it"
+      },
+      "ccMirrorExpected": {
+        "K": "'it's a string'"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "it",
+          "ccMirror": "'it's a string'"
+        }
+      }
+    },
+    {
+      "id": "V113",
+      "category": "double_quote",
+      "input": "K=\"say \"hi\"\"\n",
+      "source": "generated",
+      "notes": "双引号填充变体 7",
+      "expected": {
+        "K": "say "
+      },
+      "ccMirrorExpected": {
+        "K": "\"say \"hi\"\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "say ",
+          "ccMirror": "\"say \"hi\"\""
+        }
+      }
+    },
+    {
+      "id": "V114",
+      "category": "single_quote",
+      "input": "K='say \"hi\"'\n",
+      "source": "generated",
+      "notes": "单引号填充变体 7",
+      "expected": {
+        "K": "say \"hi\""
+      },
+      "ccMirrorExpected": {
+        "K": "say \"hi\""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V115",
+      "category": "double_quote",
+      "input": "K=\"back\\slash\"\n",
+      "source": "generated",
+      "notes": "双引号填充变体 8",
+      "expected": {
+        "K": "back\\slash"
+      },
+      "ccMirrorExpected": {
+        "K": "back\\slash"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V116",
+      "category": "single_quote",
+      "input": "K='back\\slash'\n",
+      "source": "generated",
+      "notes": "单引号填充变体 8",
+      "expected": {
+        "K": "back\\slash"
+      },
+      "ccMirrorExpected": {
+        "K": "back\\slash"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V117",
+      "category": "basic",
+      "input": "API_KEY=plain\n",
+      "source": "generated",
+      "notes": "批量 basic 1",
+      "expected": {
+        "API_KEY": "plain"
+      },
+      "ccMirrorExpected": {
+        "API_KEY": "plain"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V118",
+      "category": "double_quote",
+      "input": "API_KEY=\"plain\"\n",
+      "source": "generated",
+      "notes": "批量双引号 1",
+      "expected": {
+        "API_KEY": "plain"
+      },
+      "ccMirrorExpected": {
+        "API_KEY": "plain"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V119",
+      "category": "single_quote",
+      "input": "API_KEY='plain'\n",
+      "source": "generated",
+      "notes": "批量单引号 1",
+      "expected": {
+        "API_KEY": "plain"
+      },
+      "ccMirrorExpected": {
+        "API_KEY": "plain"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V120",
+      "category": "inline_comment",
+      "input": "API_KEY=plain # note 1\n",
+      "source": "generated",
+      "notes": "批量注释 1",
+      "expected": {
+        "API_KEY": "plain"
+      },
+      "ccMirrorExpected": {
+        "API_KEY": "plain"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V121",
+      "category": "export",
+      "input": "export API_KEY=plain\n",
+      "source": "generated",
+      "notes": "批量 export 1",
+      "expected": {
+        "API_KEY": "plain"
+      },
+      "ccMirrorExpected": {
+        "API_KEY": "plain"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V122",
+      "category": "basic",
+      "input": "BASE_URL=with spaces\n",
+      "source": "generated",
+      "notes": "批量 basic 2",
+      "expected": {
+        "BASE_URL": "with spaces"
+      },
+      "ccMirrorExpected": {
+        "BASE_URL": "with spaces"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V123",
+      "category": "double_quote",
+      "input": "BASE_URL=\"with spaces\"\n",
+      "source": "generated",
+      "notes": "批量双引号 2",
+      "expected": {
+        "BASE_URL": "with spaces"
+      },
+      "ccMirrorExpected": {
+        "BASE_URL": "with spaces"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V124",
+      "category": "single_quote",
+      "input": "BASE_URL='with spaces'\n",
+      "source": "generated",
+      "notes": "批量单引号 2",
+      "expected": {
+        "BASE_URL": "with spaces"
+      },
+      "ccMirrorExpected": {
+        "BASE_URL": "with spaces"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V125",
+      "category": "inline_comment",
+      "input": "BASE_URL=with spaces # note 2\n",
+      "source": "generated",
+      "notes": "批量注释 2",
+      "expected": {
+        "BASE_URL": "with spaces"
+      },
+      "ccMirrorExpected": {
+        "BASE_URL": "with spaces"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V126",
+      "category": "export",
+      "input": "export BASE_URL=with spaces\n",
+      "source": "generated",
+      "notes": "批量 export 2",
+      "expected": {
+        "BASE_URL": "with spaces"
+      },
+      "ccMirrorExpected": {
+        "BASE_URL": "with spaces"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V127",
+      "category": "basic",
+      "input": "MODEL=has #hash\n",
+      "source": "generated",
+      "notes": "批量 basic 3",
+      "expected": {
+        "MODEL": "has"
+      },
+      "ccMirrorExpected": {
+        "MODEL": "has"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V128",
+      "category": "double_quote",
+      "input": "MODEL=\"has #hash\"\n",
+      "source": "generated",
+      "notes": "批量双引号 3",
+      "expected": {
+        "MODEL": "has #hash"
+      },
+      "ccMirrorExpected": {
+        "MODEL": "\"has #hash\""
+      },
+      "agree": false,
+      "diffs": {
+        "MODEL": {
+          "magpie": "has #hash",
+          "ccMirror": "\"has #hash\""
+        }
+      }
+    },
+    {
+      "id": "V129",
+      "category": "single_quote",
+      "input": "MODEL='has #hash'\n",
+      "source": "generated",
+      "notes": "批量单引号 3",
+      "expected": {
+        "MODEL": "has #hash"
+      },
+      "ccMirrorExpected": {
+        "MODEL": "'has #hash'"
+      },
+      "agree": false,
+      "diffs": {
+        "MODEL": {
+          "magpie": "has #hash",
+          "ccMirror": "'has #hash'"
+        }
+      }
+    },
+    {
+      "id": "V130",
+      "category": "inline_comment",
+      "input": "MODEL=has #hash # note 3\n",
+      "source": "generated",
+      "notes": "批量注释 3",
+      "expected": {
+        "MODEL": "has"
+      },
+      "ccMirrorExpected": {
+        "MODEL": "has"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V131",
+      "category": "export",
+      "input": "export MODEL=has #hash\n",
+      "source": "generated",
+      "notes": "批量 export 3",
+      "expected": {
+        "MODEL": "has"
+      },
+      "ccMirrorExpected": {
+        "MODEL": "has"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V132",
+      "category": "basic",
+      "input": "TIMEOUT=C:\\dir\n",
+      "source": "generated",
+      "notes": "批量 basic 4",
+      "expected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "ccMirrorExpected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V133",
+      "category": "double_quote",
+      "input": "TIMEOUT=\"C:\\dir\"\n",
+      "source": "generated",
+      "notes": "批量双引号 4",
+      "expected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "ccMirrorExpected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V134",
+      "category": "single_quote",
+      "input": "TIMEOUT='C:\\dir'\n",
+      "source": "generated",
+      "notes": "批量单引号 4",
+      "expected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "ccMirrorExpected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V135",
+      "category": "inline_comment",
+      "input": "TIMEOUT=C:\\dir # note 4\n",
+      "source": "generated",
+      "notes": "批量注释 4",
+      "expected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "ccMirrorExpected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V136",
+      "category": "export",
+      "input": "export TIMEOUT=C:\\dir\n",
+      "source": "generated",
+      "notes": "批量 export 4",
+      "expected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "ccMirrorExpected": {
+        "TIMEOUT": "C:\\dir"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V137",
+      "category": "basic",
+      "input": "DEBUG=https://a.example/x?y=1\n",
+      "source": "generated",
+      "notes": "批量 basic 5",
+      "expected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "ccMirrorExpected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V138",
+      "category": "double_quote",
+      "input": "DEBUG=\"https://a.example/x?y=1\"\n",
+      "source": "generated",
+      "notes": "批量双引号 5",
+      "expected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "ccMirrorExpected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V139",
+      "category": "single_quote",
+      "input": "DEBUG='https://a.example/x?y=1'\n",
+      "source": "generated",
+      "notes": "批量单引号 5",
+      "expected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "ccMirrorExpected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V140",
+      "category": "inline_comment",
+      "input": "DEBUG=https://a.example/x?y=1 # note 5\n",
+      "source": "generated",
+      "notes": "批量注释 5",
+      "expected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "ccMirrorExpected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V141",
+      "category": "export",
+      "input": "export DEBUG=https://a.example/x?y=1\n",
+      "source": "generated",
+      "notes": "批量 export 5",
+      "expected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "ccMirrorExpected": {
+        "DEBUG": "https://a.example/x?y=1"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V142",
+      "category": "basic",
+      "input": "REGION=it's\n",
+      "source": "generated",
+      "notes": "批量 basic 6",
+      "expected": {
+        "REGION": "it's"
+      },
+      "ccMirrorExpected": {
+        "REGION": "it's"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V143",
+      "category": "double_quote",
+      "input": "REGION=\"it's\"\n",
+      "source": "generated",
+      "notes": "批量双引号 6",
+      "expected": {
+        "REGION": "it's"
+      },
+      "ccMirrorExpected": {
+        "REGION": "it's"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V144",
+      "category": "single_quote",
+      "input": "REGION='it's'\n",
+      "source": "generated",
+      "notes": "批量单引号 6",
+      "expected": {
+        "REGION": "it"
+      },
+      "ccMirrorExpected": {
+        "REGION": "'it's'"
+      },
+      "agree": false,
+      "diffs": {
+        "REGION": {
+          "magpie": "it",
+          "ccMirror": "'it's'"
+        }
+      }
+    },
+    {
+      "id": "V145",
+      "category": "inline_comment",
+      "input": "REGION=it's # note 6\n",
+      "source": "generated",
+      "notes": "批量注释 6",
+      "expected": {
+        "REGION": "it's"
+      },
+      "ccMirrorExpected": {
+        "REGION": "it's"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V146",
+      "category": "export",
+      "input": "export REGION=it's\n",
+      "source": "generated",
+      "notes": "批量 export 6",
+      "expected": {
+        "REGION": "it's"
+      },
+      "ccMirrorExpected": {
+        "REGION": "it's"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V147",
+      "category": "basic",
+      "input": "SANDBOX=say \"hi\"\n",
+      "source": "generated",
+      "notes": "批量 basic 7",
+      "expected": {
+        "SANDBOX": "say \"hi\""
+      },
+      "ccMirrorExpected": {
+        "SANDBOX": "say \"hi\""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V148",
+      "category": "double_quote",
+      "input": "SANDBOX=\"say \"hi\"\"\n",
+      "source": "generated",
+      "notes": "批量双引号 7",
+      "expected": {
+        "SANDBOX": "say "
+      },
+      "ccMirrorExpected": {
+        "SANDBOX": "\"say \"hi\"\""
+      },
+      "agree": false,
+      "diffs": {
+        "SANDBOX": {
+          "magpie": "say ",
+          "ccMirror": "\"say \"hi\"\""
+        }
+      }
+    },
+    {
+      "id": "V149",
+      "category": "single_quote",
+      "input": "SANDBOX='say \"hi\"'\n",
+      "source": "generated",
+      "notes": "批量单引号 7",
+      "expected": {
+        "SANDBOX": "say \"hi\""
+      },
+      "ccMirrorExpected": {
+        "SANDBOX": "say \"hi\""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V150",
+      "category": "inline_comment",
+      "input": "SANDBOX=say \"hi\" # note 7\n",
+      "source": "generated",
+      "notes": "批量注释 7",
+      "expected": {
+        "SANDBOX": "say \"hi\""
+      },
+      "ccMirrorExpected": {
+        "SANDBOX": "say \"hi\""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V151",
+      "category": "export",
+      "input": "export SANDBOX=say \"hi\"\n",
+      "source": "generated",
+      "notes": "批量 export 7",
+      "expected": {
+        "SANDBOX": "say \"hi\""
+      },
+      "ccMirrorExpected": {
+        "SANDBOX": "say \"hi\""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V152",
+      "category": "basic",
+      "input": "PROXY=back\\slash\n",
+      "source": "generated",
+      "notes": "批量 basic 8",
+      "expected": {
+        "PROXY": "back\\slash"
+      },
+      "ccMirrorExpected": {
+        "PROXY": "back\\slash"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V153",
+      "category": "double_quote",
+      "input": "PROXY=\"back\\slash\"\n",
+      "source": "generated",
+      "notes": "批量双引号 8",
+      "expected": {
+        "PROXY": "back\\slash"
+      },
+      "ccMirrorExpected": {
+        "PROXY": "back\\slash"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V154",
+      "category": "single_quote",
+      "input": "PROXY='back\\slash'\n",
+      "source": "generated",
+      "notes": "批量单引号 8",
+      "expected": {
+        "PROXY": "back\\slash"
+      },
+      "ccMirrorExpected": {
+        "PROXY": "back\\slash"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V155",
+      "category": "inline_comment",
+      "input": "PROXY=back\\slash # note 8\n",
+      "source": "generated",
+      "notes": "批量注释 8",
+      "expected": {
+        "PROXY": "back\\slash"
+      },
+      "ccMirrorExpected": {
+        "PROXY": "back\\slash"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V156",
+      "category": "export",
+      "input": "export PROXY=back\\slash\n",
+      "source": "generated",
+      "notes": "批量 export 8",
+      "expected": {
+        "PROXY": "back\\slash"
+      },
+      "ccMirrorExpected": {
+        "PROXY": "back\\slash"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V157",
+      "category": "basic",
+      "input": "TOKEN=  pad  \n",
+      "source": "generated",
+      "notes": "批量 basic 9",
+      "expected": {
+        "TOKEN": "pad"
+      },
+      "ccMirrorExpected": {
+        "TOKEN": "pad"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V158",
+      "category": "double_quote",
+      "input": "TOKEN=\"  pad  \"\n",
+      "source": "generated",
+      "notes": "批量双引号 9",
+      "expected": {
+        "TOKEN": "  pad  "
+      },
+      "ccMirrorExpected": {
+        "TOKEN": "\"  pad  \""
+      },
+      "agree": false,
+      "diffs": {
+        "TOKEN": {
+          "magpie": "  pad  ",
+          "ccMirror": "\"  pad  \""
+        }
+      }
+    },
+    {
+      "id": "V159",
+      "category": "single_quote",
+      "input": "TOKEN='  pad  '\n",
+      "source": "generated",
+      "notes": "批量单引号 9",
+      "expected": {
+        "TOKEN": "  pad  "
+      },
+      "ccMirrorExpected": {
+        "TOKEN": "'  pad  '"
+      },
+      "agree": false,
+      "diffs": {
+        "TOKEN": {
+          "magpie": "  pad  ",
+          "ccMirror": "'  pad  '"
+        }
+      }
+    },
+    {
+      "id": "V160",
+      "category": "inline_comment",
+      "input": "TOKEN=  pad   # note 9\n",
+      "source": "generated",
+      "notes": "批量注释 9",
+      "expected": {
+        "TOKEN": "pad"
+      },
+      "ccMirrorExpected": {
+        "TOKEN": "pad"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V161",
+      "category": "export",
+      "input": "export TOKEN=  pad  \n",
+      "source": "generated",
+      "notes": "批量 export 9",
+      "expected": {
+        "TOKEN": "pad"
+      },
+      "ccMirrorExpected": {
+        "TOKEN": "pad"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V162",
+      "category": "basic",
+      "input": "ENDPOINT=value # with hash\n",
+      "source": "generated",
+      "notes": "批量 basic 10",
+      "expected": {
+        "ENDPOINT": "value"
+      },
+      "ccMirrorExpected": {
+        "ENDPOINT": "value"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V163",
+      "category": "double_quote",
+      "input": "ENDPOINT=\"value # with hash\"\n",
+      "source": "generated",
+      "notes": "批量双引号 10",
+      "expected": {
+        "ENDPOINT": "value # with hash"
+      },
+      "ccMirrorExpected": {
+        "ENDPOINT": "\"value # with hash\""
+      },
+      "agree": false,
+      "diffs": {
+        "ENDPOINT": {
+          "magpie": "value # with hash",
+          "ccMirror": "\"value # with hash\""
+        }
+      }
+    },
+    {
+      "id": "V164",
+      "category": "single_quote",
+      "input": "ENDPOINT='value # with hash'\n",
+      "source": "generated",
+      "notes": "批量单引号 10",
+      "expected": {
+        "ENDPOINT": "value # with hash"
+      },
+      "ccMirrorExpected": {
+        "ENDPOINT": "'value # with hash'"
+      },
+      "agree": false,
+      "diffs": {
+        "ENDPOINT": {
+          "magpie": "value # with hash",
+          "ccMirror": "'value # with hash'"
+        }
+      }
+    },
+    {
+      "id": "V165",
+      "category": "inline_comment",
+      "input": "ENDPOINT=value # with hash # note 10\n",
+      "source": "generated",
+      "notes": "批量注释 10",
+      "expected": {
+        "ENDPOINT": "value"
+      },
+      "ccMirrorExpected": {
+        "ENDPOINT": "value"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V166",
+      "category": "export",
+      "input": "export ENDPOINT=value # with hash\n",
+      "source": "generated",
+      "notes": "批量 export 10",
+      "expected": {
+        "ENDPOINT": "value"
+      },
+      "ccMirrorExpected": {
+        "ENDPOINT": "value"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V167",
+      "category": "basic",
+      "input": "API_KEY=plain\nBASE_URL=with spaces\nMODEL=has #hash\nTIMEOUT=C:\\dir\n",
+      "source": "generated",
+      "notes": "批量多键块 1",
+      "expected": {
+        "API_KEY": "plain",
+        "BASE_URL": "with spaces",
+        "MODEL": "has",
+        "TIMEOUT": "C:\\dir"
+      },
+      "ccMirrorExpected": {
+        "API_KEY": "plain",
+        "BASE_URL": "with spaces",
+        "MODEL": "has",
+        "TIMEOUT": "C:\\dir"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V168",
+      "category": "basic",
+      "input": "MODEL=C:\\dir\nTIMEOUT=https://a.example/x?y=1\nDEBUG=it's\nREGION=say \"hi\"\n",
+      "source": "generated",
+      "notes": "批量多键块 2",
+      "expected": {
+        "DEBUG": "it's",
+        "MODEL": "C:\\dir",
+        "REGION": "say \"hi\"",
+        "TIMEOUT": "https://a.example/x?y=1"
+      },
+      "ccMirrorExpected": {
+        "MODEL": "C:\\dir",
+        "TIMEOUT": "https://a.example/x?y=1",
+        "DEBUG": "it's",
+        "REGION": "say \"hi\""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V169",
+      "category": "basic",
+      "input": "DEBUG=say \"hi\"\nREGION=back\\slash\nSANDBOX=  pad  \nPROXY=value # with hash\n",
+      "source": "generated",
+      "notes": "批量多键块 3",
+      "expected": {
+        "DEBUG": "say \"hi\"",
+        "PROXY": "value",
+        "REGION": "back\\slash",
+        "SANDBOX": "pad"
+      },
+      "ccMirrorExpected": {
+        "DEBUG": "say \"hi\"",
+        "REGION": "back\\slash",
+        "SANDBOX": "pad",
+        "PROXY": "value"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V170",
+      "category": "basic",
+      "input": "SANDBOX=value # with hash\nPROXY=plain\nTOKEN=with spaces\nENDPOINT=has #hash\n",
+      "source": "generated",
+      "notes": "批量多键块 4",
+      "expected": {
+        "ENDPOINT": "has",
+        "PROXY": "plain",
+        "SANDBOX": "value",
+        "TOKEN": "with spaces"
+      },
+      "ccMirrorExpected": {
+        "SANDBOX": "value",
+        "PROXY": "plain",
+        "TOKEN": "with spaces",
+        "ENDPOINT": "has"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V171",
+      "category": "basic",
+      "input": "TOKEN=has #hash\nENDPOINT=C:\\dir\nAPI_KEY=https://a.example/x?y=1\nBASE_URL=it's\n",
+      "source": "generated",
+      "notes": "批量多键块 5",
+      "expected": {
+        "API_KEY": "https://a.example/x?y=1",
+        "BASE_URL": "it's",
+        "ENDPOINT": "C:\\dir",
+        "TOKEN": "has"
+      },
+      "ccMirrorExpected": {
+        "TOKEN": "has",
+        "ENDPOINT": "C:\\dir",
+        "API_KEY": "https://a.example/x?y=1",
+        "BASE_URL": "it's"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V172",
+      "category": "basic",
+      "input": "API_KEY=it's\nBASE_URL=say \"hi\"\nMODEL=back\\slash\nTIMEOUT=  pad  \n",
+      "source": "generated",
+      "notes": "批量多键块 6",
+      "expected": {
+        "API_KEY": "it's",
+        "BASE_URL": "say \"hi\"",
+        "MODEL": "back\\slash",
+        "TIMEOUT": "pad"
+      },
+      "ccMirrorExpected": {
+        "API_KEY": "it's",
+        "BASE_URL": "say \"hi\"",
+        "MODEL": "back\\slash",
+        "TIMEOUT": "pad"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V173",
+      "category": "double_quote",
+      "input": "K=\"\\\"\"\n",
+      "source": "generated",
+      "notes": "边界补充 1",
+      "expected": {
+        "K": "\""
+      },
+      "ccMirrorExpected": {
+        "K": "\"\\\"\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "\"",
+          "ccMirror": "\"\\\"\""
+        }
+      }
+    },
+    {
+      "id": "V174",
+      "category": "double_quote",
+      "input": "K=\"\\\\\"\n",
+      "source": "generated",
+      "notes": "边界补充 2",
+      "expected": {
+        "K": "\\"
+      },
+      "ccMirrorExpected": {
+        "K": "\"\\\\\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "\\",
+          "ccMirror": "\"\\\\\""
+        }
+      }
+    },
+    {
+      "id": "V175",
+      "category": "single_quote",
+      "input": "K=''\n",
+      "source": "generated",
+      "notes": "边界补充 3",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V176",
+      "category": "empty_value",
+      "input": "K= ''\n",
+      "source": "generated",
+      "notes": "边界补充 4",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V177",
+      "category": "empty_value",
+      "input": "K= \"\"\n",
+      "source": "generated",
+      "notes": "边界补充 5",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V178",
+      "category": "inline_comment",
+      "input": "K=v#\n",
+      "source": "generated",
+      "notes": "边界补充 6",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V179",
+      "category": "inline_comment",
+      "input": "K=\"v\"#c\n",
+      "source": "generated",
+      "notes": "边界补充 7",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V180",
+      "category": "export",
+      "input": "export\tK=v\n",
+      "source": "generated",
+      "notes": "边界补充 8",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {},
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "v",
+          "ccMirror": null
+        }
+      }
+    },
+    {
+      "id": "V181",
+      "category": "export",
+      "input": "export K=\n",
+      "source": "generated",
+      "notes": "边界补充 9",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V182",
+      "category": "var_expansion",
+      "input": "K=$1$2$3\n",
+      "source": "generated",
+      "notes": "边界补充 10",
+      "expected": {
+        "K": "$1$2$3"
+      },
+      "ccMirrorExpected": {
+        "K": "$1$2$3"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V183",
+      "category": "var_expansion",
+      "input": "K=${NOT_SET}\n",
+      "source": "generated",
+      "notes": "边界补充 11",
+      "expected": {
+        "K": "${NOT_SET}"
+      },
+      "ccMirrorExpected": {
+        "K": "${NOT_SET}"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V184",
+      "category": "malformed",
+      "input": "K=v\nK-WITH-DASH=2\n",
+      "source": "generated",
+      "notes": "边界补充 12",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V185",
+      "category": "malformed",
+      "input": "_UNDERSCORE=v\n",
+      "source": "generated",
+      "notes": "边界补充 13",
+      "expected": {
+        "_UNDERSCORE": "v"
+      },
+      "ccMirrorExpected": {
+        "_UNDERSCORE": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V186",
+      "category": "malformed",
+      "input": "UPPER=v\nlower=v\n",
+      "source": "generated",
+      "notes": "边界补充 14",
+      "expected": {
+        "UPPER": "v",
+        "lower": "v"
+      },
+      "ccMirrorExpected": {
+        "UPPER": "v",
+        "lower": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V187",
+      "category": "duplicate",
+      "input": "K=1\nK=2\nK=3\n",
+      "source": "generated",
+      "notes": "边界补充 15",
+      "expected": {
+        "K": "3"
+      },
+      "ccMirrorExpected": {
+        "K": "3"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V188",
+      "category": "double_quote",
+      "input": "K=\"\t\"\n",
+      "source": "generated",
+      "notes": "边界补充 16",
+      "expected": {
+        "K": "\t"
+      },
+      "ccMirrorExpected": {
+        "K": "\"\t\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "\t",
+          "ccMirror": "\"\t\""
+        }
+      }
+    },
+    {
+      "id": "V189",
+      "category": "single_quote",
+      "input": "K='\t'\n",
+      "source": "generated",
+      "notes": "边界补充 17",
+      "expected": {
+        "K": "\t"
+      },
+      "ccMirrorExpected": {
+        "K": "'\t'"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "\t",
+          "ccMirror": "'\t'"
+        }
+      }
+    },
+    {
+      "id": "V190",
+      "category": "basic",
+      "input": "A=1\nB=two\nC=three\nD=4\n",
+      "source": "generated",
+      "notes": "边界补充 18",
+      "expected": {
+        "A": "1",
+        "B": "two",
+        "C": "three",
+        "D": "4"
+      },
+      "ccMirrorExpected": {
+        "A": "1",
+        "B": "two",
+        "C": "three",
+        "D": "4"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V191",
+      "category": "multiline",
+      "input": "K=\"a\\nb\\nc\"\n",
+      "source": "generated",
+      "notes": "边界补充 19",
+      "expected": {
+        "K": "a\nb\nc"
+      },
+      "ccMirrorExpected": {
+        "K": "\"a\\nb\\nc\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "a\nb\nc",
+          "ccMirror": "\"a\\nb\\nc\""
+        }
+      }
+    },
+    {
+      "id": "V192",
+      "category": "inline_comment",
+      "input": "K=v #\n",
+      "source": "generated",
+      "notes": "边界补充 20",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V193",
+      "category": "double_quote",
+      "input": "K=\"\\\" \\\"\"\n",
+      "source": "generated",
+      "notes": "边界补充 21",
+      "expected": {
+        "K": "\" \""
+      },
+      "ccMirrorExpected": {
+        "K": "\"\\\" \\\"\""
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "\" \"",
+          "ccMirror": "\"\\\" \\\"\""
+        }
+      }
+    },
+    {
+      "id": "V194",
+      "category": "single_quote",
+      "input": "K='''\n",
+      "source": "generated",
+      "notes": "边界补充 22",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": "'''"
+      },
+      "agree": false,
+      "diffs": {
+        "K": {
+          "magpie": "",
+          "ccMirror": "'''"
+        }
+      }
+    },
+    {
+      "id": "V195",
+      "category": "malformed",
+      "input": "  \nK=v\n  \n",
+      "source": "generated",
+      "notes": "边界补充 23",
+      "expected": {
+        "K": "v"
+      },
+      "ccMirrorExpected": {
+        "K": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V196",
+      "category": "basic",
+      "input": "KEY_1=v\nKEY_2=v\n",
+      "source": "generated",
+      "notes": "边界补充 24",
+      "expected": {
+        "KEY_1": "v",
+        "KEY_2": "v"
+      },
+      "ccMirrorExpected": {
+        "KEY_1": "v",
+        "KEY_2": "v"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V197",
+      "category": "empty_value",
+      "input": "K= # nothing\n",
+      "source": "generated",
+      "notes": "边界补充 25",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V198",
+      "category": "double_quote",
+      "input": "K=\"\" # empty\n",
+      "source": "generated",
+      "notes": "边界补充 26",
+      "expected": {
+        "K": ""
+      },
+      "ccMirrorExpected": {
+        "K": ""
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V199",
+      "category": "export",
+      "input": "export A=1\nexport B=2\n",
+      "source": "generated",
+      "notes": "边界补充 27",
+      "expected": {
+        "A": "1",
+        "B": "2"
+      },
+      "ccMirrorExpected": {
+        "A": "1",
+        "B": "2"
+      },
+      "agree": true,
+      "diffs": {}
+    },
+    {
+      "id": "V200",
+      "category": "malformed",
+      "input": "= \n",
+      "source": "generated",
+      "notes": "边界补充 28",
+      "expected": {},
+      "ccMirrorExpected": {},
+      "agree": true,
+      "diffs": {}
+    }
+  ]
+}

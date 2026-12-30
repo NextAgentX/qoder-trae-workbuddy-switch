@@ -1,9 +1,9 @@
 # 词汇表（P0 冻结）
 
-> **状态**：已冻结（2026-10-03，P0 产出）；**2026-10-14 增补**「命名空间」一词（P16 统一网关引入）；**2026-10-30 增补**「网关流式失败」6 词（issue #129，见文末附节）；**2026-12-17 增补**「三轴与控制台词汇」6 词（IR-1 落地，见 §7）。
+> **状态**：已冻结（2026-10-03，P0 产出）；**2026-10-14 增补**「命名空间」一词（P16 统一网关引入）；**2026-10-30 增补**「网关流式失败」6 词（issue #129，见文末附节）；**2026-12-17 增补**「三轴与控制台词汇」6 词（IR-1 落地，见 §7）；**2026-12-30 增补**「双上游融合扩展词汇」12 词与融合运行补充词 12 词（G0.3 落地，见 §8，依据 `DUAL-UPSTREAM-FUSION-ARCH.md` §3.2 与 D64–D81）。
 > **约束**：新代码一律用「新词汇」；「旧词汇」只允许出现在兼容层，并按「删除时点」清退。
 > **配套代码**：`src/lib/scope.ts`（作用域）· `src/lib/platforms/registry.ts`（平台与能力）· `crates/buddy-switch-core/src/modules/gateway_namespace.rs`（命名空间）。
-> **门禁**：`npm run check:scope`（**291 条断言** @2026-10-14，含 fail-closed 与旧路由映射；初版为 9 条）。
+> **门禁**：`npm run check:scope`（`check-scope-registry.cjs` 当前注册 **340** 条主断言；另由 `npm run check:governance` 词法与治理门禁脚本串联执行，见 §8.2）。
 
 ## 1. 五个层级（别混）
 
@@ -152,7 +152,53 @@
 
 ⚠️ **判据**：换一个**账号空间** ⇒ 换一份账号 / 凭据 / 额度数据；换一个**工作区** ⇒ 只换配置覆写（默认模型 / MCP / 路由规则组 / 中间件开关 / wiring），**不动数据**；换一个**扩展** ⇒ 只换能力适配器，不持有账号库与凭据。三轴边界见 PLATFORM §1.4。
 
-## 8. 本表怎么用
+## 8. 双上游融合扩展词汇（2026-12-30 G0.3 增补）
+
+> 依据：[`DUAL-UPSTREAM-FUSION-ARCH.md`](DUAL-UPSTREAM-FUSION-ARCH.md) §3.2（12 个正式词条原样并入）与 D64–D81 拍板结论。**先加词再写码**：以下新术语的代码标识与含义以本表为准，禁止与平台层级 `平台`/`作用域`/`工作区` 或旧插件分类混用。
+
+### 8.1 §3.2 正式新词表（12 词，原样并入）
+
+| 词 | 定义 | 代码 / 存储字段 | 别混成 |
+|:---|:---|:---|:---|
+| **AI 客户端** | 运行在本机或远端的第三方 AI 编程助手产品（对应 cc-switch `AppType` 20 项与 Magpie `agent` 扩展项，如 `claude`、`codex`、`gemini`、`stepcode`、`opencode`、`openclaw`、`hermes` 等）。是配置写入与会话读取的目标。 | `AgentClient` / `agent_client_id` / `client_id` | 绝不叫 `平台` / `platform`（L1 产品线）；绝不叫 `程序位`（WB/IDE/CLI 程序形态槽位） |
+| **AI 客户端规格** | 某个 AI 客户端的配置文件格式、路径解析、可写键、`local_proxy` / `route_mode` / `stack` / `desktop_app` / `restart_to_apply` 等能力布尔轴集合（并入 `agent_wiring` 描述符与 `AppCaps`）。 | `AgentClientSpec` / `client_caps` | 不叫 `capabilities`（本仓 `能力 capabilities` 专指平台固有功能 `hasCapability()`） |
+| **路由组** | 对外暴露为虚拟模型 `group/<id>`（或兼容前缀别名）的一组跨供应商、跨模型、跨账号候选座位集合，自带策略、亲和、规则、分类器与终审配置。 | `RoutingGroup` / `routing_group` | 不与 `用途分组`（UI 展示归类）或 `Key Group`（密钥分组）混同 |
+| **座位（候选座位）** | 统一路由引擎中可被排序、挑选与跳过的最小执行单元：可能是某供应商的一把 API Key、一个订阅 OAuth 账号，或一个 Bun 外部插件账号绑定。`Seat` 实现与底层凭证解耦，携带窗口大小、实时价格、配额节奏、TTFT/TPS 指标与标签。 | `Seat` | 不叫 `账号`（无 Key 的纯 API Key 不是账号）；不直接替代五段管线内部跨层携带元数据的 `Candidate`（`Seat` 在 Planner 解析后映射为 `Candidate`） |
+| **首内容** | 上游流中**首个非空正文增量、思考增量或工具调用增量**到达的时刻与超时预算。区别于「首帧」（可能只是 SSE 心跳、role 空块或 usage 空壳）。超时上限 ≤ 600s。 | `first_content` / `first_content_ms` / `first_content_timeout` | 不修改冻结词「首帧」的字节边界定义 |
+| **特性插件（内置特性插件）** | 编译进主二进制、通过 `FeaturePluginRuntime`（DAG 依赖、Manifest、设置 Schema）启停的内置功能模块（对应 Magpie `pluginrt` 的 15 个业务特性插件）。在 UI 归入扩展页「**功能特性**」页签（吸收本仓原「功能插件卡」）。 | `FeaturePlugin` / `feature_plugin` | UI 文案不再笼统叫「插件」；不叫「Agent 插件」 |
+| **外部插件** | 运行在主进程之外或沙箱内的第三方代码插件包：① Bun 宿主运行的 OpenCode / Pi 兼容插件；② QuickJS 沙箱运行的中间件 / 自定义策略 / 用量观察器包。在 UI 归入扩展页「**外部插件**」页签。 | `ExternalPlugin` / `external_plugin` | 不与「Agent 插件」或「特性插件」混用同一个 `plugins` 开关 map |
+| **中间件** | 挂在网关五段管线指定钩子点（`onRequest` / `onProvider` / `onAccount` / `onEvent` / `onResponse`）对请求体、候选选择、账号挑选或流式事件做受限变换的逻辑单元（内置 Rust 中间件与外部 QuickJS 中间件走同一 trait）。 | `Middleware` / `middleware` | 不叫 `interceptor` 混用旧名；与出站修正器 `OutboundMutator`（对特定上游协议的字段改写规则）区分 |
+| **所有权轨道** | 一个订阅型供给来源（如 Antigravity / Copilot / Codex 插件）由谁提供执行实现：本仓原生 Rust 内置（`native_builtin`，默认）还是外部 Bun 社区插件（`bun_plugin`）。决定导入迁移与停用策略，防上游强制 `MoveRetiring`（见 D67）。 | `ownership`（取值 `native_builtin` \| `bun_plugin`） | 不叫 `来源类型`（来源类型仍是 API Key / 订阅 OAuth / 插件三类） |
+| **授权范围** | 外部插件、MCP 或子 Key 被授予的能力范围（如 `skills:read`、`keyMCPRoutes`）。OAuth 的 scope 译作「授权范围」，绝不译作「作用域」。 | `grant_scope`（复用既有中文词「授权范围」，代码沿用本仓已有字段） | 不译作 `作用域` / `Scope`（L3 `wb-cn` 专用） |
+| **个人覆写层** | 项目 `Profile` 在本机的私有覆写层（含本机密钥引用、本机路径差异），**不参与团队云同步共享层上传**（见 D64）。 | `personal_override`（沿用既有概念，文件名 `.buddy/profile.local.json`） | 不叫「个人配置库」另起名字 |
+| **记忆笔记** | 带 frontmatter 与类型的长期记忆条目，归属范围三选一：`global`、`project:<git-remote-key>`、`agent:<agent_client_id>`；生命周期 `candidate → active / archived / superseded`，用户手写或 `pinned` 笔记永不自动改写。 | `MemoryNote` / `memory_note` | 不与 Prompt 库 / Instructions 提示词资产混为一谈 |
+
+### 8.2 双上游运行与兼容词补充表（12 词）及词法门禁
+
+| 词 | 定义 | 代码 / 存储字段 | 别混成 |
+|:---|:---|:---|:---|
+| **Magpie（上游参考实现代号）** | 固定基线 `yetone/magpie` 上游产品的名称；在本仓文档、模块注释与兼容端点路径（`/v1/magpie/*`、`magpie://` 深链）中作为上游兼容命名空间标识出现。融合进本仓产品后界面统称「本仓网关 / 本仓供应商」，不把本仓产品改名为 Magpie。 | 兼容标识 `magpie`（仅限兼容路由前缀、scheme、上游出处注释） | 不把 L1 平台 `workbuddy` / `trae` 改名成 `magpie`；不在用户可见产品名里混称 |
+| **held Key（暂扣/受限 Key）** | 因预算耗尽、风控或状态暂扣而不能参与正常转发/部分受保护端点的访问 Key；held Key 访问受保护管理或路由事件端点按上游规则拒绝（403），不能被 `auto_failover` 绕过。 | Key 状态判定 / `fusion_route_events` access 检查 | 不等同于「禁用 Key」（`enabled=false`）；不等同于会话冷却 `gateway_rests` |
+| **Tree 差分（目录树差分）** | 以确定性目录树序列化流（含文件相对路径、权限与内容哈希）为基准的差分升级模式，补丁带 `tree: true` 与 `base`/`target` Tree 流 SHA-256，区别于单个可执行文件字节补丁。 | `tree_mode` / `patch.tree` / `tree_of_dir` | 不与普通单文件二进制 diff 混称；Tree 模式升级解包目标是目录而非单文件 |
+| **Carry（会话交接）** | 把一个 AI 客户端的会话上下文交接给另一个 AI 客户端继续：L1 摘要交接包、L2 原生转录写入、L3 官方 CLI 导入（D69）。 | `CarryPlan` / `carry` / `session_carry` | 不是「会话导出 Markdown」单向只读导出；也不是会话目录原位重命名（Relocate） |
+| **Skill Router（技能路由器）** | 根据任务意图在 Library 技能库中选择并组合技能条目、按环境版本白名单裁剪的检索与编排层。 | `SkillRouter` / `skill_router` | 不等同于 HTTP 网关请求路由，也不等同于技能包 tar.gz 分发 |
+| **一次性审批消费** | 技能安装/外部调用申请状态机 `Pending → Approved → Consumed`（或 `Pending → Denied`）中，`Approved` 只能被 `consume_once` 消费一次，重复消费必须拒绝并保留状态。 | `RequestRegistry::consume_once` / `RequestState::Consumed` | 不同于持久开关「记住允许」；已消费不可回退为 Approved 重放 |
+| **模式栈（Mode / ModeStack）** | 客户端接入网关的三种状态模式（直连/路由/栈式双指针）与 `live-state.json` 持久化状态机，保证崩溃后按指针恢复不撕裂。 | `Mode` / `LiveState` / `fusion_mode_stack` | 这里的「模式」指**接入状态模式**，不是 L1 平台区域模式或授权登录模式 |
+| **DotEnv 解析方言（DotEnvDialect）** | `.env` 文本解析语义基准枚举：默认 `MagpieGo`（Magpie `internal/edit/env.go` 语义，200 向量全一致），显式兼容选项 `CcGemini` / `CcLive`（COMP-01 拍板口径）。 | `DotEnvDialect::{MagpieGo, CcGemini, CcLive}` | 不是按扩展名 `.env` 推断文档类型的 `DocKind`（`infer_doc_kind` 只管预检格式选择） |
+| **路由事件游标（epoch:seq）** | `/v1/magpie/route-events` SSE 流中每条事件的全局逻辑序号，带 epoch 代次防止进程重启后序号回绕；客户端断连凭游标补拉，过期游标返回 `reset` 重置。 | `epoch:seq` / `after` / `Last-Event-ID` | 不是时间戳毫秒；不承诺跨 epoch 严格连续序号 |
+| **请求内故障转移（首帧前）** | 在响应头交付 axum 之前，请求生命周期内换候选重试的机制，默认开启且受尝试预算约束；与首帧后 `auto_failover`（默认关，D52/D74）严格分开。 | `CommitPoint` / `committed` / 首帧前重试预算 | 不等于首帧后「自动换号」（后者默认关且需客户端整步重跑） |
+| **13 非 Smart 策略** | 上游路由策略表中除 `Smart` 外的 13 种显式确定性选择策略（含 NGINX 平滑加权轮询 SWRR、fast TTFT+TPS、fit 窗口、最便宜/免费优先等），区别于本仓旧五段管线的部分同名近似实现。 | `Strategy` / `fusion_routing_netproxy` 策略枚举 | 不等于 `plugin_host` `builtin.rs` 旧的 5 个 `strategy-*` 字符串 ID |
+| **兼容深链 scheme** | 深链导入协议的 scheme 角色划分：`buddy-switch://` 为本仓默认自有主 scheme；`ccswitch://` 与 `magpie://` 仅在用户显式开启或选择转发时兼容处理（D76）。 | `buddy-switch://` / `ccswitch://` / `magpie://` | 不把 `ccswitch://` 在安装时强制默认抢占；不远程拉取 `configUrl` |
+
+### 8.3 词法门禁落点（2026-12-30）
+
+本节词目由 `scripts/check-fusion-governance.cjs`（`npm run check:governance`，已串联进 `npm run check:scope`）自动核验：
+1. §8.1 全部 12 个正式词条与 §8.2 全部 12 个补充词目（含 `Magpie` 词目）必须在表中存在且四列完整；
+2. Wave 8 新增核心/网关融合目录禁止声明名为 `AppType` 的新枚举/结构体（防与 L1 `平台` 混淆），禁止新增 `todo!(` / `unimplemented!(`；
+3. `src/v4/features/fusion/` 前端面板禁止绕过五层 API 直接 import `@tauri-apps` `invoke`（统一走 `src/lib/api` wrapper），禁止使用原生 `<details>` 或 `window.confirm(`；
+4. `DECISIONS.md` 标题范围必须为 `D1–D81` 且 `D64`～`D81` 各唯一出现一次。
+
+## 9. 本表怎么用
 
 1. **写新代码前**：查第 1、2 节确认层级，别把视图参数当作用域；
 2. **改平台差异时**：查第 3 节 —— 用 `hasCapability()`，**别写 `product === "trae"`**；
