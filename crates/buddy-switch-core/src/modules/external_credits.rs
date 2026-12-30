@@ -844,6 +844,8 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 rows.push(json!({
                     "id": account.id,
                     "provider": account.provider,
+                    "enabled": account.enabled,
+                    "autoCheckin": account.auto_checkin,
                     "name": account.name,
                     "ok": true,
                     "skipped": true,
@@ -899,6 +901,8 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 rows.push(json!({
                     "id": account.id,
                     "provider": account.provider,
+                    "enabled": account.enabled,
+                    "autoCheckin": account.auto_checkin,
                     "name": account.name,
                     "ok": true,
                     "remaining": balance.remaining,
@@ -926,6 +930,8 @@ pub async fn refresh_provider(provider: Option<&str>) -> Result<Value, String> {
                 rows.push(json!({
                     "id": account.id,
                     "provider": account.provider,
+                    "enabled": account.enabled,
+                    "autoCheckin": account.auto_checkin,
                     "name": account.name,
                     "ok": false,
                     "remaining": account.remaining,
