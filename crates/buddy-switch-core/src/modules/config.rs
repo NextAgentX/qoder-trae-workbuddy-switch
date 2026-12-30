@@ -183,6 +183,11 @@ fn home_dir_override() -> Option<PathBuf> {
 }
 
 /// 测试隔离用：当前是否设置了有效的 `BUDDY_SWITCH_HOME_ENV` 覆盖目录。
+///
+/// macOS 的生产路径统一走 [`home_dir`]（已内置覆盖逻辑），非测试构建下没有调用点；
+/// 这里按「测试构建或非 macOS」裁剪，避免 `cargo check --all-targets` 在 macOS 上
+/// 因 `-D warnings` 报 dead_code。
+#[cfg(any(test, not(target_os = "macos")))]
 pub(crate) fn home_override_dir() -> Option<PathBuf> {
     home_dir_override()
 }

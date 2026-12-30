@@ -786,10 +786,7 @@ pub(crate) fn ps_output(script: &str, timeout_secs: u64) -> Option<String> {
 ///
 /// 返回 `None` 表示查询失败；调用方必须按 fail-closed 视作「在运行」处理。
 #[cfg(target_os = "windows")]
-pub(crate) fn windows_node_command_line_contains(
-    marker: &str,
-    timeout_secs: u64,
-) -> Option<bool> {
+pub(crate) fn windows_node_command_line_contains(marker: &str, timeout_secs: u64) -> Option<bool> {
     let marker = marker.trim();
     if marker.is_empty() {
         return None;

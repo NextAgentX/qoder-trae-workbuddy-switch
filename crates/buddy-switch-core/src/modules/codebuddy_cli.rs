@@ -1322,6 +1322,10 @@ pub(crate) fn sync_env_token_for_account(account_value: &Value) -> Result<bool, 
 }
 
 /// Windows 上 CLI 真实进程是 `node.exe`，命令行里带这个包路径片段。
+///
+/// 非 Windows 的生产构建只在单测（[`node_command_line_is_codebuddy_cli`]）里用到它，
+/// 故按「测试构建或 Windows」裁剪，避免 `-D warnings` 下在 Linux / macOS 报 dead_code。
+#[cfg(any(test, target_os = "windows"))]
 const CLI_COMMAND_MARKER: &str = "codebuddy-code";
 
 /// 判定一条 `node.exe` 命令行是否属于 CodeBuddy CLI（纯函数，供单测钉住）。
@@ -1378,11 +1382,8 @@ fn cli_process_running_uncached() -> bool {
     #[cfg(target_os = "windows")]
     {
         // 查询失败按运行中处理（fail-closed），避免误判「CLI 没跑」后轮换 token。
-        return crate::modules::process::windows_node_command_line_contains(
-            CLI_COMMAND_MARKER,
-            3,
-        )
-        .unwrap_or(true);
+        return crate::modules::process::windows_node_command_line_contains(CLI_COMMAND_MARKER, 3)
+            .unwrap_or(true);
     }
     #[cfg(not(target_os = "windows"))]
     {
