@@ -187,7 +187,7 @@ interface GatewayState {
     region: Region,
     customKey?: string | null,
   ) => Promise<CreateApiKeyResult>;
-  revokeKey: (id: string) => Promise<void>;
+  revokeKey: (id: string, confirmed?: boolean) => Promise<void>;
   /** ★ issue #76：更新某把 Key 的策略（完整策略，非补丁）。 */
   setKeyPolicy: (id: string, policy: api.KeyPolicy) => Promise<void>;
   /** 撤销吊销：清 `revokedAt`，Key 重新可用（后端拒绝「未吊销」的恢复）。 */
@@ -334,8 +334,8 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
     return result;
   },
 
-  async revokeKey(id) {
-    await api.revokeApiKey(id);
+  async revokeKey(id, confirmed = false) {
+    await api.revokeApiKey(id, confirmed);
     await get().loadKeys();
   },
 

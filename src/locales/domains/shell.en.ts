@@ -414,6 +414,8 @@ export const en = {
   "unifiedGateway.restore": "Restore",
   "unifiedGateway.delete": "Delete",
   "unifiedGateway.revoke": "Revoke",
+  "unifiedGateway.revokeTitle": "Revoke unified key?",
+  "unifiedGateway.revokeDesc": "After revocation, \"{name}\" stops working immediately (reversible). It can be restored at any time.",
   "unifiedGateway.loadFailed": "Failed to load the unified gateway config",
   "unifiedGateway.saveFailed": "Save failed",
   "unifiedGateway.keyName": "Name",

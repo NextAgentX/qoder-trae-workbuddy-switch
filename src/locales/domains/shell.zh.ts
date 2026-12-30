@@ -425,6 +425,8 @@ export const zh = {
   "unifiedGateway.restore": "恢复",
   "unifiedGateway.delete": "删除",
   "unifiedGateway.revoke": "吊销",
+  "unifiedGateway.revokeTitle": "吊销统一密钥？",
+  "unifiedGateway.revokeDesc": "吊销后「{name}」立即无法调用（可逆）：已吊销的密钥可随时恢复。",
   "unifiedGateway.loadFailed": "读取统一网关配置失败",
   "unifiedGateway.saveFailed": "保存失败",
   "unifiedGateway.keyName": "名称",

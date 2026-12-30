@@ -223,6 +223,9 @@ export function UnifiedGatewayView({
     null,
   );
   const [keySaving, setKeySaving] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<api.UnifiedApiKeyView | null>(null);
+  const [lastKeyRevokeTarget, setLastKeyRevokeTarget] = useState<api.UnifiedApiKeyView | null>(null);
+  const [keyActionBusy, setKeyActionBusy] = useState(false);
 
   /* ── issue #76：用量 / 权限两列 + 行内展开 + 权限抽屉（与另三条产品线同形） ── */
   const [expandedKeyId, setExpandedKeyId] = useState<string | null>(null);
@@ -625,14 +628,38 @@ export function UnifiedGatewayView({
     setPendingKey(null);
   }
 
-  async function runKeyAction(action: "revoke" | "restore" | "delete", id: string) {
+  async function runKeyAction(action: "restore" | "delete", id: string) {
     try {
-      if (action === "revoke") await api.revokeUnifiedApiKey(id);
-      else if (action === "restore") await api.restoreUnifiedApiKey(id);
-      else await api.deleteUnifiedApiKey(id);
+      if (action === "restore") await api.restoreUnifiedApiKey(id);
+      else if (action === "delete") await api.deleteUnifiedApiKey(id);
       await load();
     } catch (error) {
       toast.error(t("unifiedGateway.saveFailed"), { description: String(error) });
+    }
+  }
+
+  function requestRevoke(key: api.UnifiedApiKeyView) {
+    setRevokeTarget(key);
+  }
+
+  async function confirmRevoke(confirmed = false) {
+    const target = confirmed ? lastKeyRevokeTarget : revokeTarget;
+    if (!target) return;
+    if (!confirmed && keys.filter((item) => !item.revoked).length === 1) {
+      setLastKeyRevokeTarget(target);
+      setRevokeTarget(null);
+      return;
+    }
+    setKeyActionBusy(true);
+    try {
+      await api.revokeUnifiedApiKey(target.id, confirmed);
+      await load();
+      setRevokeTarget(null);
+      setLastKeyRevokeTarget(null);
+    } catch (error) {
+      toast.error(t("unifiedGateway.saveFailed"), { description: String(error) });
+    } finally {
+      setKeyActionBusy(false);
     }
   }
 
@@ -1266,7 +1293,7 @@ export function UnifiedGatewayView({
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => void runKeyAction("revoke", key.id)}
+                              onClick={() => requestRevoke(key)}
                             >
                               {t("unifiedGateway.revoke")}
                             </Button>
@@ -1494,6 +1521,47 @@ export function UnifiedGatewayView({
           <DialogFooter>
             <Button variant="outline" onClick={() => setErrorsOpen(false)}>
               {t("unifiedGateway.confirm")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={revokeTarget !== null} onOpenChange={(open) => !open && setRevokeTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("unifiedGateway.revokeTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("unifiedGateway.revokeDesc", { name: revokeTarget?.name ?? "" })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRevokeTarget(null)} disabled={keyActionBusy}>
+              {t("unifiedGateway.cancel")}
+            </Button>
+            <Button variant="destructive" onClick={() => void confirmRevoke(false)} disabled={keyActionBusy}>
+              {t("unifiedGateway.revoke")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={lastKeyRevokeTarget !== null}
+        onOpenChange={(open) => !open && setLastKeyRevokeTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("shared.gateway.keys.lastKeyRevokeTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("shared.gateway.keys.lastKeyRevokeDesc", { name: lastKeyRevokeTarget?.name ?? "" })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLastKeyRevokeTarget(null)} disabled={keyActionBusy}>
+              {t("unifiedGateway.cancel")}
+            </Button>
+            <Button variant="destructive" onClick={() => void confirmRevoke(true)} disabled={keyActionBusy}>
+              {t("shared.gateway.keys.lastKeyRevokeConfirm")}
             </Button>
           </DialogFooter>
         </DialogContent>

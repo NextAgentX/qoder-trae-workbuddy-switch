@@ -3628,12 +3628,12 @@ pub async fn save_api_key_plaintext(id: String, plaintext: String) -> Result<Val
 /// `async` + `spawn_blocking`：台账读写是文件 IO，不能在 IPC 主线程上跑
 /// （同步命令默认 `Blocking`，见 [`list_api_keys`] 的说明 · issue #80）。
 #[tauri::command]
-pub async fn revoke_api_key(id: String) -> Result<Value, String> {
+pub async fn revoke_api_key(id: String, confirmed: Option<bool>) -> Result<Value, String> {
     let state = gateway::shared_state();
     tauri::async_runtime::spawn_blocking(move || {
-        if state.keys.would_lock_out(&id) {
+        if state.keys.would_lock_out(&id) && !confirmed.unwrap_or(false) {
             return Err(
-                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。"
                     .to_string(),
             );
         }
@@ -5241,16 +5241,16 @@ pub async fn save_trae_api_key_plaintext(id: String, plaintext: String) -> Resul
 
 /// POST /api/trae/gateway/keys/revoke —— 吊销 Key（`{id}`）。
 #[tauri::command]
-pub async fn revoke_trae_api_key(id: String) -> Result<Value, String> {
+pub async fn revoke_trae_api_key(id: String, confirmed: Option<bool>) -> Result<Value, String> {
     let id = id.trim().to_string();
     if id.is_empty() {
         return Err("缺少 id".to_string());
     }
     let state = trae_gateway::shared_state();
     tauri::async_runtime::spawn_blocking(move || {
-        if state.key_store.would_lock_out(&id) {
+        if state.key_store.would_lock_out(&id) && !confirmed.unwrap_or(false) {
             return Err(
-                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。"
                     .to_string(),
             );
         }
@@ -6121,12 +6121,12 @@ pub async fn save_unified_api_key_plaintext(
 
 /// POST /api/unified-gateway/keys/revoke —— 吊销（置标记，**可逆**）。
 #[tauri::command]
-pub async fn revoke_unified_api_key(id: String) -> Result<Value, String> {
+pub async fn revoke_unified_api_key(id: String, confirmed: Option<bool>) -> Result<Value, String> {
     let state = unified_gateway::shared_state();
     tauri::async_runtime::spawn_blocking(move || {
-        if state.keys.would_lock_out(&id) {
+        if state.keys.would_lock_out(&id) && !confirmed.unwrap_or(false) {
             return Err(
-                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。"
                     .to_string(),
             );
         }
@@ -6823,16 +6823,16 @@ pub async fn save_qoder_api_key_plaintext(id: String, plaintext: String) -> Resu
 
 /// POST /api/qoder/gateway/keys/revoke —— 吊销 Key（`{id}`）。
 #[tauri::command]
-pub async fn revoke_qoder_api_key(id: String) -> Result<Value, String> {
+pub async fn revoke_qoder_api_key(id: String, confirmed: Option<bool>) -> Result<Value, String> {
     let id = id.trim().to_string();
     if id.is_empty() {
         return Err("缺少 id".to_string());
     }
     let state = qoder_gateway::shared_state();
     tauri::async_runtime::spawn_blocking(move || {
-        if state.key_store.would_lock_out(&id) {
+        if state.key_store.would_lock_out(&id) && !confirmed.unwrap_or(false) {
             return Err(
-                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请先新建一把。"
+                "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。"
                     .to_string(),
             );
         }
