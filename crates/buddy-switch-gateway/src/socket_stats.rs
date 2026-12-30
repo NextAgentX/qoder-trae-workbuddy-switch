@@ -178,11 +178,19 @@ impl ConnectionByteStats {
 tokio::task_local! {
     /// 当前连接任务内可读到的连接统计句柄；accept loop 在每个连接 future 上 scope 绑定。
     static CURRENT_CONN: Arc<ConnectionByteStats>;
+    /// 当前连接对端地址（来自 accept 的真实 RemoteAddr，不读任何转发头）。
+    /// 来源 IP 白名单（移植 magpie allow.go）据此判定，避免信任可伪造的 X-Forwarded-For。
+    static CURRENT_PEER: std::net::SocketAddr;
 }
 
 /// 取当前连接任务内的 [`ConnectionByteStats`]；无连接上下文（oneshot 测试 / 直接调用）返回 `None`。
 pub(crate) fn current_connection() -> Option<Arc<ConnectionByteStats>> {
     CURRENT_CONN.try_with(|v| v.clone()).ok()
+}
+
+/// 当前连接的对端地址；oneshot 测试 / 进程内直连没有连接上下文时返回 `None`。
+pub(crate) fn current_peer_addr() -> Option<std::net::SocketAddr> {
+    CURRENT_PEER.try_with(|addr| *addr).ok()
 }
 
 /// 包装 `TcpStream` 的计数 IO：写成功后累计字节，读首包嗅探 HTTP/2 preface。
@@ -296,7 +304,7 @@ where
             biased;
             _ = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
-                Ok((stream, _addr)) => {
+                Ok((stream, peer_addr)) => {
                     let service = app.clone();
                     tokio::spawn(async move {
                         let stats = Arc::new(ConnectionByteStats::new());
@@ -307,7 +315,11 @@ where
                             hyper_util::rt::TokioExecutor::new(),
                         );
                         let conn = builder.serve_connection_with_upgrades(io, hyper_service);
-                        let _ = CURRENT_CONN.scope(stats.clone(), conn).await;
+                        let _ = CURRENT_PEER
+                            .scope(peer_addr, async {
+                                let _ = CURRENT_CONN.scope(stats.clone(), conn).await;
+                            })
+                            .await;
                         // 连接收尾：响应此刻已全部成功写入 socket，回填各待落条目的
                         // socket 字节后再落盘（不在 body Drop 的时刻抢跑快照）。
                         for pending in stats.drain_pending() {
