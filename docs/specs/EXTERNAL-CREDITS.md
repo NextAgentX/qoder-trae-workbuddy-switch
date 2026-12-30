@@ -36,7 +36,19 @@ Loomy 通过消费客户端使用的 OpenAI 兼容模型服务转发；小浣熊
 
 **小浣熊网关转发身份（风控 200109）**：小浣熊 token 由桌面端授权页签发（`login_source=desktop`、IAM 签发），聊天转发必须呈现官方桌面客户端身份；浏览器端逆向的那套（Chrome UA、`x-client-device-id`、`Origin`/`Referer`）配在桌面签发的会话上自相矛盾，会被上游按「非官方客户端」定性，触发 `200109 检测到异常调用行为`。网关发往 `/api/web/llm/v2/chat/completions` 的头对齐官方客户端逆向结果：UA `AsyncOpenAI/Python 2.8.0`、完整 `X-Stainless-*` SDK 指纹、`X-Client-Name: @raccoon/office-desktop`、`X-Client-Platform: desktop-<os>-<arch>`、`X-Client-Version: v1.2.9`、`X-Client-Channel: official`，并每轮携带 `X-RACCOON-Session-ID`（同一段对话稳定，按账号 + 首条用户消息哈希派生）与 `X-RACCOON-Turn-ID`（每轮新生成）；`/model_catalog` 只读目录只带 `Authorization` 与 `Accept`。签到 / 余额等 Web 会话接口仍走 Web 身份（见「每日签到与账号治理」），与聊天链路互不混用。
 
-请求仅在选中的账号返回错误状态或连接失败、且响应尚未开始时，按同一 provider 的账号池顺序重试；已开始发送的流绝不跨账号重放，以免重复消费。网关请求账本单独保存最近 500 条记录，记录 provider、协议、模型、HTTP 状态、完成时间及上游实际回报的 input/output tokens。上游未报告 token 用量时字段为空；该账本不代表平台扣点账单。它不接入现有 WorkBuddy / Trae / Qoder 网关账本。余额页仍另外呈现余额和本机采样差值，不把差值当作请求消费。
+请求仅在选中的账号返回可重试错误状态（401/403/402/429/5xx）或连接失败、且响应尚未开始时，按同一 provider 的账号池顺序重试；已开始发送的流绝不跨账号重放，以免重复消费。网关请求账本单独保存最近 500 条记录，记录 provider、协议、模型、最终 HTTP 状态、完成时间、上游实际回报的 input/output tokens，以及每次请求实际发生的每次上游尝试 `attempts`（`accountId / accountName / status / latencyMs / outcome / action`）。上游未报告 token 用量时字段为空；该账本不代表平台扣点账单。它不接入现有 WorkBuddy / Trae / Qoder 网关账本。余额页仍另外呈现余额和本机采样差值，不把差值当作请求消费。
+
+**Loomy / 小浣熊切号与错误选择策略**（豆包分支沿用已接入的持久状态机，保持原行为）：
+- **持久层拉黑**：收到 401/403 写 `mark_account_failure`（`state=needs_login`），后续选号由 `gateway_account_routable` 直接跳过，需重新登录或验证恢复；`ready` 恢复只在请求成功且该账号此前带非干净状态时调用 `mark_account_success`。
+- **内存冷却**（存在网关进程内 `StateData.cooldowns`，不写持久 `state` 字段，重启后清空）：
+  - 429 限流：15s 起步指数退避（15/30/60/120s 封顶，单次进程内连续失败次数计数），不用豆包的 5 分钟持久 `rate_limited`，避免把讯飞算力池秒级波动的繁忙误判成长期限流；
+  - 402 额度不足：冷却 2 小时（原地重试不会恢复），避免已耗尽额度的账号每次请求都被白试一遍；
+  - 5xx 与网络连接失败：内存冷却 10s。
+- **池空兜底**：若持久可路由账号全部处于内存冷却中，仍放行这批账号再试（只跳过持久拉黑/停用的账号），绝不因短冷却返回 503 `account_unavailable` 掐死请求。
+- **429 原号退避重试**：某账号返回 429 时，先在原账号上退避 800ms 原地重试 1 次（成功率可叠加）；仍 429 才进入内存冷却并切下一个账号。401/402/403 不做原号重试。
+- **换号软预算**：单请求换号循环总预算 25s，超时即停止继续换号并返回当前已收集的最佳错误。
+- **全失败最佳错误优先**：所有尝试均失败时，按 `429(优先) < 5xx/网络连接失败 < 402 < 401/403` 的优先级选择最终透传给客户端的错误，不再无条件返回最后一个账号的错误——避免 4 个繁忙账号之外偶发碰到一个没额度的 402 账号，就把真实原因「模型繁忙」掩盖成「额度不足」。选中的错误响应体与 `Content-Type` 原样透传，并附上 `x-buddy-attempts` 响应头（纯 ASCII 紧凑摘要：`status/outcome/latencyMs`）；账本 `error` 字段同时附脱敏后的尝试链摘要（如 `Loomy 166:429 → Loomy 186:402`）。前端「请求日志」表格在状态单元格下方显示紧凑尝试链（多次尝试时如 `尝试 2 次：402→200`，悬停显示逐账号明细），账本仍一次请求只记一条，不改变请求数与成功率统计口径。
+- **运行时日志**：每次换号/重试/成功/超时在 `~/.buddy-switch/logs/runtime-YYYY-MM-DD.log` 写 `[external-gateway]` 行，包含 `provider / attempt 序号 / account 短 id 与掩码名 / status / kind / latency_ms / action / 脱敏 msg`，绝不输出 token。
 
 ## 网关页面与统一入口
 
@@ -238,7 +250,15 @@ Loomy 有**两族**凭据，不能混：
 **Loomy / 小浣熊**无需浏览器，由 `external_platform_checkin` 纯 HTTP 领取：
 
 - **小浣熊（两步领取）**：先 `GET https://xiaohuanxiong.com/api/web/office/v3/setting_info` 激活当日 Web 会话并读取 `data.daily_point_claim`（`enabled` / `status` / `claimed`），今日已领或不启用时直接记 `done` / `ineligible`；否则尽力调用 `POST /api/web/auth/v1/devices_current_heartbeat` 延长额度有效期，再 `POST /api/web/desktop/v1/login/points/grant` 领取。`data.granted=true` 记 `claimed`，`false` 或字段缺失但无错误记 `done`（幂等已领）。请求同时携带 `Authorization: Bearer <token>` 与 `Cookie: xhx_token=<token>`，并带 `x-client-platform` / `x-client-version` / 稳定设备 ID 等客户端头（设备 ID 按账号 ID 派生，不落盘）。HTTP 401/403、业务码 `200001` / `200003` 或消息含 `authorization` 判为登录失效：若账号存有 `refresh_credential`，自动调用 `POST /api/web/auth/v1/refresh` 换取新 token，持久化后重试一次；仍失败则记 `auth` 并把账号标为 `needs_login`。
-- **Loomy**：签到即客户端登录时调用的 `POST https://loomyad.xunfei.cn/api/v1/points/first-login`，请求头同时带 `token` 与 `Authorization: Bearer <credential>`。业务码 `000000` / `0` 为成功，`020002` / `100002` 或 HTTP 401/403 为登录失效；按 `data.alreadyProcessed` 区分今日首次刷新（`claimed`，奖励取 `max(0, round(dailyQuota - dailyConsumed))`）与重复刷新（`done`）。登录失效记 `auth` 并把账号标为 `needs_login`。
+- **Loomy（官方每日积分签到）**：与客户端首页「每日积分签到 · 立即领取」同源，走 `https://loomy.xunfei.cn/api/workspace`（请求头只带 `token: <session>` 与 `Origin: https://loomy.xunfei.cn`，不带 `Authorization`）。**严禁**再用 `loomyad.xunfei.cn/api/v1/points/first-login`——那是首登/基础额度刷新接口，`alreadyProcessed` 只代表基础池刷新，不代表签到成功。
+  - **查状态**：`GET /api/workspace/auth/points-summary`，读 `data.dailyCheckIn.status`（`claimed` 已签 / `available` 可领未签）与 `data.permanent`（永久积分）、`data.daily`（今日签到剩余，当日有效）。
+  - **领取**：`POST /api/workspace/points/daily-check-in`，body `{"businessDate": <summary 的 businessDate>}`。返回 `dailyCheckIn.status == "claimed"` 才算成功，记 `claimed` 与奖励 `amount`；HTTP 409 / `code` 含 `VERIFICATION` 表示官方要求滑块人机验证，记 `failed`（文案提示去客户端完成滑块）并把账号标 `needs_verification`，绝不伪报已签到；`DAILY_CHECK_IN_DATE_CHANGED` 重查业务日期再试一次；登录失效（HTTP 401/403 或 `020002`/`100002`）记 `auth` 并标 `needs_login`。
+  - **定时随机起始 + 6~9 分钟抖动错峰**：定时签到在设定的固定时间 T（`scheduler.time`）首次到点时，从 `jitterMaxMinutes`（`scheduler.jitterMaxMinutes`，前端可设，默认 30、范围 0–240，0 表示到点立即执行）抽取随机偏移 `Δ ∈ [0, jitterMaxMinutes]` 分钟，推迟到 `T + Δ` 才开始签到。**每日触发时间计划只在内存中保存（`daily_trigger`），不落盘**：服务在 T 之后才启动/重启（超过 T+2 分钟）不重抽、不补跑，由用户手动点签到补领。
+  - **账号随机排序**：每次定时触发时，对当天启用且开 `autoCheckin` 的账号池做一次 Fisher-Yates 洗牌，按随机顺序依次错峰执行。
+  - **6~9 分钟抖动间隔队列**：定时/自动领取进入进程内串行队列（重启即清空），每个号分配的执行间隔为「6 分钟基础间隔 + 0~3 分钟随机抖动」（即 6~9 分钟随机、保底不低于 6 分钟），避免精确的等距节拍被识别为机器。排队中的账号 `status` 复用 `pending`（前端显示「错峰排队中」，`checkedInToday=false`），绝不打「已签到」。已在官方签到的账号直接同步为 `claimed` 立即返回，不进队列。
+  - **手动签到立即执行**：手动点击单个「签到」（`source=manual`）或重试（`manualRetry`）不走随机延迟与错峰队列，立即向官方发起领取（若该号已在队列中则先从队列移除），方便用户补签。
+  - **定时对账**：`tick("loomy")` 每轮按 60 秒节流调用 `reconcile_loomy_statuses` 核对官方 `points-summary`：官方已签但本地未标 → 同步 `claimed`；官方 `available` 未签但本地误标已签 → 清除 `claimed_today` 纠正假绿（覆盖历史脏数据与用户在客户端手动签/未签的双向同步）。
+  - **余额口径**：Loomy 余额刷新（`fetch_loomy` / `refresh_account_balance`）同样使用 `points-summary`：`remaining` = `permanent + daily`（客户端「可用积分」合计），`dailyRemaining` = `daily`（客户端「今日签到剩余」），不再用 `points/records` 的基础池 `dailyBalance`。签到成功后立即调 `refresh_account_balance` 把新余额落库。
 
 排程与记录：
 
@@ -261,7 +281,7 @@ Loomy 有**两族**凭据，不能混：
 | 服务 | 凭据 | 余额接口 / 字段 |
 |:--|:--|:--|
 | 豆包 | 网页 Cookie | `POST www.doubao.com/alice/ug/campaign/v3/detail/` 的 `data.progress.total_amount` |
-| Loomy | Web session token | `GET loomyad.xunfei.cn/api/v1/points/records` 的 `availableBalance`；缺失时按 `balance + dailyBalance` 计算 |
+| Loomy | Web session token | `GET loomy.xunfei.cn/api/workspace/auth/points-summary`：`permanent + daily` 为可用积分合计，`daily` 为「每日剩余」（与客户端「永久 / 今日签到剩余」一致） |
 | 商汤小浣熊 | `xhx_token`（或包含该 Cookie 的整段 Cookie） | 余额：`GET xiaohuanxiong.com/api/web/points/v1/balance` 的 `available_points`；当日积分消耗：`GET /api/web/points/v2/bills?type=expense&paging.limit=100` |
 
 小浣熊兼容旧版 `raccoon_refresh_token` Cookie：需要时调用同站 `/api/web/auth/v1/refresh`，并保存轮换后的 refresh token。新式 `xhx_token` 作为 Bearer 直接查询；不需要也不应强制用户提供 refresh token。
@@ -279,7 +299,7 @@ Loomy 有**两族**凭据，不能混：
 - 余额和模型上游仅访问代码中固定的 HTTPS 地址。为图片识别下载用户提交的 HTTPS URL 时，不发送账号凭据、不跟随重定向，只连接经校验并固定的公网 DNS 地址，限制图片类型和大小。
 - Cookie 与 token 不放入查询响应、错误文本或日志。请求设有 15 秒超时。
 - 401/403 和服务端业务错误显示重新登录或上游错误提示；余额字段缺失时不覆盖最近一次成功值。
-- 网关按账号治理状态选号；豆包 200 + JSON 错误体、429、`710022004`、`710012001` 都会写回账号状态并返回可读错误，不把错误响应当成 SSE 透传。
+- 网关按账号治理状态选号；豆包 200 + JSON 错误体、429、`710022004`、`710012001` 都会写回账号状态并返回可读错误，不把错误响应当成 SSE 透传。Loomy / 小浣熊的 401/403 同样写回 `needs_login` 并跳过；其 429 / 402 / 5xx 采用进程内内存冷却（见上节），不污染持久状态机。
 - 每次失败把「错误分类 + 上游业务 code + requestId + 脱敏后的上游消息」写入 `/v1/usage` 账本的 `error` 字段（经 `runtime_log::redact` 脱敏）；豆包 `POST /v1/probe/chat` 与桌面 / 服务端管理面的「测试对话连通」按钮打通，失败时直接展示上游 `code` 与 `requestId`，便于区分「本地网关 / Key 正常」与「上游对话链路被风控或登录失效」。
 - 查询余额不会调用每日签到；签到只在手动触发或启用排程后运行，且不会代替用户完成人工验证。
 

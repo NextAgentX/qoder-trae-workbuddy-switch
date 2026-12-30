@@ -17,13 +17,14 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{net::TcpListener, sync::oneshot};
 
@@ -149,6 +150,79 @@ impl RaccoonSessionBindings {
     }
 }
 
+/// 内存账号冷却参数（仅作用于进程内，不写 `state` 字段，避免污染持久状态机）。
+///
+/// - 429 限流：讯飞算力池繁忙在秒级波动，冷却 15s 起步指数退避、上限 120s，
+///   不用持久 `rate_limited` 的 5 分钟（5 分钟会把小池子全部冷死导致 503）。
+/// - 402 额度不足：与 429 不同，原地重试不会恢复；冷却 2 小时后再放回池子，
+///   避免像「已领完今日额度的号」每个请求都被白试一次。
+const RATE_LIMIT_COOLDOWN_BASE_MS: i64 = 15_000;
+const RATE_LIMIT_COOLDOWN_MAX_MS: i64 = 120_000;
+const QUOTA_EXHAUSTED_COOLDOWN_MS: i64 = 2 * 60 * 60 * 1000;
+const FIVE_XX_COOLDOWN_MS: i64 = 10_000;
+/// 换号循环整体软预算：超过后不再换号，把当前已有最佳错误返回给客户端。
+const ROTATION_BUDGET: Duration = Duration::from_secs(25);
+/// 单账号 429 后原地退避等待时间（测试可覆盖为 0）。
+const RATE_LIMIT_RETRY_DELAY_MS: u64 = 800;
+/// 429 时同账号原地重试次数（不含首次请求）。
+const RATE_LIMIT_RETRY_PER_ACCOUNT: usize = 1;
+/// 单次错误响应体最多缓冲多少字节用于选最佳错误（错误体通常只有几百字节）。
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+struct CooldownEntry {
+    until_ms: i64,
+    strikes: u32,
+}
+
+fn lock_cooldowns(
+    map: &Mutex<HashMap<String, CooldownEntry>>,
+) -> std::sync::MutexGuard<'_, HashMap<String, CooldownEntry>> {
+    map.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn compute_cooldown_until(now_ms: i64, kind: RotationCooldownKind, strikes: u32) -> i64 {
+    let duration_ms = match kind {
+        RotationCooldownKind::RateLimit => {
+            let shift = strikes.saturating_sub(1).min(4);
+            RATE_LIMIT_COOLDOWN_BASE_MS
+                .saturating_mul(1i64 << shift)
+                .min(RATE_LIMIT_COOLDOWN_MAX_MS)
+        }
+        RotationCooldownKind::QuotaExhausted => QUOTA_EXHAUSTED_COOLDOWN_MS,
+        RotationCooldownKind::ServerError => FIVE_XX_COOLDOWN_MS,
+    };
+    now_ms.saturating_add(duration_ms)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RotationCooldownKind {
+    RateLimit,
+    QuotaExhausted,
+    ServerError,
+}
+
+fn apply_memory_cooldown(
+    cooldowns: &Mutex<HashMap<String, CooldownEntry>>,
+    account_id: &str,
+    kind: RotationCooldownKind,
+    now_ms: i64,
+) -> i64 {
+    let mut map = lock_cooldowns(cooldowns);
+    let prev_strikes = map.get(account_id).map(|entry| entry.strikes).unwrap_or(0);
+    let strikes = match kind {
+        RotationCooldownKind::RateLimit => prev_strikes.saturating_add(1).max(1),
+        _ => 1,
+    };
+    let until_ms = compute_cooldown_until(now_ms, kind, strikes);
+    map.insert(account_id.to_string(), CooldownEntry { until_ms, strikes });
+    until_ms
+}
+
+fn clear_memory_cooldown(cooldowns: &Mutex<HashMap<String, CooldownEntry>>, account_id: &str) {
+    lock_cooldowns(cooldowns).remove(account_id);
+}
+
 #[derive(Clone)]
 struct StateData {
     provider: Provider,
@@ -157,6 +231,9 @@ struct StateData {
     cursor: Arc<AtomicUsize>,
     account_policy: Arc<std::sync::RwLock<AccountPolicy>>,
     session_bindings: Arc<Mutex<RaccoonSessionBindings>>,
+    cooldowns: Arc<Mutex<HashMap<String, CooldownEntry>>>,
+    /// 仅测试覆盖上游 chat URL；生产恒为 `None`（上游域名仍固定）。
+    chat_url_override: Option<String>,
 }
 
 fn account_policy_path() -> PathBuf {
@@ -375,6 +452,14 @@ pub async fn models_snapshot(provider: Provider) -> Result<Value, String> {
 }
 
 pub fn router(provider: Provider, key: String) -> Result<Router, String> {
+    router_with_chat_url(provider, key, None)
+}
+
+fn router_with_chat_url(
+    provider: Provider,
+    key: String,
+    chat_url_override: Option<String>,
+) -> Result<Router, String> {
     if provider == Provider::Minimax {
         // MiniMax 通道是独立最小实现（上游网页版协议），不进豆包家族的通用面。
         return Ok(crate::minimax::router(key));
@@ -392,6 +477,8 @@ pub fn router(provider: Provider, key: String) -> Result<Router, String> {
         cursor: Arc::new(AtomicUsize::new(0)),
         account_policy: Arc::new(std::sync::RwLock::new(AccountPolicy::RoundRobin)),
         session_bindings: Arc::new(Mutex::new(RaccoonSessionBindings::default())),
+        cooldowns: Arc::new(Mutex::new(HashMap::new())),
+        chat_url_override,
     };
     let initial_policy = account_policy(provider)
         .ok()
@@ -1247,16 +1334,14 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         )
             .into_response();
     }
-    // 账号治理：停用 / 登录失效 / 待人工验证 / 限流冷却中的账号不参与选号。
-    // 参考实现（magpie-doubao-egg）的教训：把坏账号留在池里，请求会反复撞同一堵墙，
-    // 而用户只看到「空回复」。这里显式跳过，并在全不可用时给出可操作的提示。
+    // 账号治理：停用 / 登录失效 / 待人工验证 / 持久限流冷却中的账号不参与选号。
     let now_ms = chrono::Utc::now().timestamp_millis();
     let total = accounts.len();
-    let accounts = accounts
+    let persistently_routable: Vec<_> = accounts
         .into_iter()
         .filter(|account| external_credits::gateway_account_routable(account, now_ms))
-        .collect::<Vec<_>>();
-    if accounts.is_empty() {
+        .collect();
+    if persistently_routable.is_empty() {
         let message = if state.provider == Provider::Doubao {
             "所有豆包账号当前都不可用（需重新登录或到官网完成人工验证）；\
              在「账号」里处理后可点「试跑验证」恢复"
@@ -1269,44 +1354,14 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         )
             .into_response();
     }
-    let session_key = if state.provider == Provider::Raccoon
-        && *state.account_policy.read().unwrap() == AccountPolicy::SessionSwitch
-    {
-        crate::session_headers::session_key_or_content_identity(
-            &payload,
-            &headers,
-            &upstream_payload,
-        )
-    } else {
-        None
-    };
-    let index = if let Some(key) = session_key.as_deref() {
-        // 同一把锁覆盖「查找 → 轮询分配 → 绑定」，避免并发首请求为同会话选到不同账号。
-        let mut bindings = state.session_bindings.lock().unwrap();
-        if let Some(bound) = bindings.get(key) {
-            // 绑定账号被删除、过滤或冷却时，不推进新会话游标，从其余可用账号重试。
-            accounts
-                .iter()
-                .position(|account| account.id == bound)
-                .unwrap_or_else(|| {
-                    bindings.bind(key.to_string(), accounts[0].id.clone());
-                    0
-                })
-        } else {
-            let index = state.cursor.fetch_add(1, Ordering::Relaxed) % accounts.len();
-            bindings.bind(key.to_string(), accounts[index].id.clone());
-            index
-        }
-    } else {
-        state.cursor.fetch_add(1, Ordering::Relaxed) % accounts.len()
-    };
-    let ordered_accounts = accounts
-        .iter()
-        .cycle()
-        .skip(index)
-        .take(accounts.len())
-        .collect::<Vec<_>>();
     if state.provider == Provider::Doubao {
+        let index = state.cursor.fetch_add(1, Ordering::Relaxed) % persistently_routable.len();
+        let ordered_accounts = persistently_routable
+            .iter()
+            .cycle()
+            .skip(index)
+            .take(persistently_routable.len())
+            .collect::<Vec<_>>();
         upstream_payload.as_object_mut().map(|object| {
             object.remove("stream_options");
         });
@@ -1333,97 +1388,649 @@ async fn chat(State(state): State<StateData>, headers: HeaderMap, request: Reque
         }
         return tap_axum_response(last, state.provider, protocol, &model);
     }
-    let url = match state.provider {
-        Provider::Loomy => LOOMY_CHAT,
-        Provider::Raccoon => RACCOON_CHAT,
-        // Doubao 与 Minimax 各有自己的专用 router 分支（见 [`router`] / [`spawn_listener`]）。
-        Provider::Doubao | Provider::Minimax => unreachable!(),
+
+    // ── Loomy / 小浣熊：内存冷却过滤 + 原号退避重试 + 最佳错误优先 ──────────────
+    // 池空兜底：内存冷却只代表「刚才不太好使」，一旦所有未持久拉黑账号都在冷却，
+    // 仍放回可路由池去试，绝不因短冷却把请求掐成 503。
+    let cooled: Vec<_> = persistently_routable
+        .iter()
+        .filter(|account| !is_in_memory_cooldown(&state.cooldowns, &account.id, now_ms))
+        .cloned()
+        .collect();
+    let accounts_to_use = if cooled.is_empty() {
+        runtime_log::info(
+            "external-gateway",
+            format!(
+                "provider={} 全部 {} 个可用账号均在内存冷却中，兜底放行",
+                state.provider.key(),
+                persistently_routable.len()
+            ),
+        );
+        persistently_routable
+    } else {
+        cooled
     };
-    let mut response_result = Err(());
-    for account in ordered_accounts {
-        let mut upstream = state
-            .client
-            .post(url)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "text/event-stream");
-        match state.provider {
-            Provider::Minimax => unreachable!(),
-            Provider::Loomy => {
-                upstream = upstream
-                    .header("token", &account.credential)
-                    .header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {}", account.credential),
-                    )
-                    .header("loomy-version", LOOMY_VERSION)
-                    .header("x-loomy-request-purpose", "chat.message")
-                    .header("traceparent", new_traceparent())
-            }
-            Provider::Raccoon => {
-                let token = account
-                    .credential
-                    .strip_prefix("Bearer ")
-                    .unwrap_or(&account.credential);
-                for (name, value) in raccoon_desktop_headers(token) {
-                    upstream = upstream.header(name, value);
-                }
-                for (name, value) in raccoon_conversation_headers(account, &upstream_payload) {
-                    upstream = upstream.header(name, value);
-                }
-            }
-            Provider::Doubao => unreachable!(),
-        }
-        // The exact same converted payload is retried on another account only
-        // before a successful upstream response starts streaming.
-        match upstream.json(&upstream_payload).send().await {
-            Ok(response) if retryable_status(response.status()) => {
-                response_result = Ok(response);
-            }
-            Ok(response) => {
-                if let Some(key) = session_key.as_deref() {
-                    state
-                        .session_bindings
-                        .lock()
-                        .unwrap()
-                        .bind(key.to_string(), account.id.clone());
-                }
-                return adapt_response(
-                    response,
-                    state.provider,
-                    protocol,
-                    &model,
-                    client_stream,
-                    &payload,
-                )
-                .await;
-            }
-            Err(_) => response_result = Err(()),
+    let session_key = if state.provider == Provider::Raccoon
+        && *state.account_policy.read().unwrap() == AccountPolicy::SessionSwitch
+    {
+        crate::session_headers::session_key_or_content_identity(
+            &payload,
+            &headers,
+            &upstream_payload,
+        )
+    } else {
+        None
+    };
+    // 会话粘滞：若该会话已绑定可用账号且账号未被冷却剔除，则优先从绑定账号开始。
+    let rotated_accounts: Vec<external_credits::GatewayAccount> = accounts_to_use.clone();
+    let mut pinned_index: Option<usize> = None;
+    if let Some(key) = session_key.as_deref() {
+        let mut bindings = state.session_bindings.lock().unwrap();
+        let bound = bindings
+            .get(key)
+            .and_then(|bound_id| rotated_accounts.iter().position(|a| a.id == bound_id));
+        if let Some(pos) = bound {
+            pinned_index = Some(pos);
         }
     }
-    let response = match response_result {
-        Ok(response) => response,
-        Err(_) => {
-            save_usage_record(
+    let ordered_vec: Vec<&external_credits::GatewayAccount> = if let Some(pin_pos) = pinned_index {
+        let pinned = &rotated_accounts[pin_pos];
+        let mut vec = vec![pinned];
+        for (i, acc) in rotated_accounts.iter().enumerate() {
+            if i != pin_pos {
+                vec.push(acc);
+            }
+        }
+        vec
+    } else {
+        let index = state.cursor.fetch_add(1, Ordering::Relaxed) % rotated_accounts.len();
+        rotated_accounts
+            .iter()
+            .cycle()
+            .skip(index)
+            .take(rotated_accounts.len())
+            .collect()
+    };
+    let url = match &state.chat_url_override {
+        Some(overridden) => overridden.as_str(),
+        None => match state.provider {
+            Provider::Loomy => LOOMY_CHAT,
+            Provider::Raccoon => RACCOON_CHAT,
+            Provider::Doubao | Provider::Minimax => unreachable!(),
+        },
+    };
+    run_non_doubao_rotation(
+        &state,
+        ordered_vec,
+        RotationParams {
+            session_key: session_key.clone(),
+            upstream_payload,
+            protocol,
+            model: model.to_string(),
+            client_stream,
+            original_request: payload,
+            url: url.to_string(),
+            retry_delay_ms: RATE_LIMIT_RETRY_DELAY_MS,
+            rotation_budget: ROTATION_BUDGET,
+        },
+    )
+    .await
+}
+
+struct RotationParams {
+    session_key: Option<String>,
+    upstream_payload: Value,
+    protocol: Protocol,
+    model: String,
+    client_stream: bool,
+    original_request: Value,
+    url: String,
+    retry_delay_ms: u64,
+    rotation_budget: Duration,
+}
+
+async fn run_non_doubao_rotation(
+    state: &StateData,
+    ordered_accounts: Vec<&external_credits::GatewayAccount>,
+    params: RotationParams,
+) -> Response {
+    let RotationParams {
+        session_key,
+        upstream_payload,
+        protocol,
+        model,
+        client_stream,
+        original_request,
+        url,
+        retry_delay_ms,
+        rotation_budget,
+    } = params;
+    let model = model.as_str();
+    let original_request = &original_request;
+    let started = Instant::now();
+    let total_accounts = ordered_accounts.len();
+    let mut attempts: Vec<Value> = Vec::new();
+    let mut best_failure: Option<BufferedFailure> = None;
+
+    for (pos, account) in ordered_accounts.iter().enumerate() {
+        if started.elapsed() >= rotation_budget {
+            runtime_log::warn(
+                "external-gateway",
+                format!(
+                    "provider={} 换号耗时超过预算 {}s，停止继续换号并返回当前最佳错误",
+                    state.provider.key(),
+                    rotation_budget.as_secs()
+                ),
+            );
+            break;
+        }
+
+        let mut in_place_retry_used = 0usize;
+        loop {
+            let attempt_no = attempts.len() + 1;
+            let req_started = Instant::now();
+            let sent = build_upstream_chat_request(state, account, &url, &upstream_payload)
+                .send()
+                .await;
+            let latency_ms = req_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+
+            match sent {
+                Ok(response) if !retryable_status(response.status()) => {
+                    let status = response.status();
+                    let mut all_attempts = attempts.clone();
+                    let is_ok = status.is_success();
+                    all_attempts.push(attempt_json_with_detail(
+                        account,
+                        status.as_u16(),
+                        latency_ms,
+                        attempt_no,
+                        if is_ok { "ok" } else { "non_retryable_http" },
+                        if is_ok {
+                            ""
+                        } else {
+                            "非换号状态码，原样透传"
+                        },
+                        "return",
+                    ));
+                    clear_memory_cooldown(&state.cooldowns, &account.id);
+                    if let Some(key) = session_key.as_deref() {
+                        state
+                            .session_bindings
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .bind(key.to_string(), account.id.clone());
+                    }
+                    // 只在账号之前不是完全干净的状态时去清持久状态，避免每次成功都加锁写盘。
+                    if account.state != "ready"
+                        || account.verification_restored
+                        || account.failure_at.is_some()
+                    {
+                        let _ = external_credits::mark_account_success(
+                            state.provider.key(),
+                            &account.id,
+                        );
+                    }
+                    runtime_log::info(
+                        "external-gateway",
+                        format!(
+                            "provider={} attempt={}/{} account={} status={} latency_ms={} action=return",
+                            state.provider.key(),
+                            pos + 1,
+                            total_accounts,
+                            account_label(account),
+                            status.as_u16(),
+                            latency_ms
+                        ),
+                    );
+                    let mut resp = adapt_response(
+                        response,
+                        state.provider,
+                        protocol,
+                        model,
+                        client_stream,
+                        original_request,
+                        all_attempts.clone(),
+                    )
+                    .await;
+                    attach_attempts_to_response(&mut resp, &all_attempts);
+                    return resp;
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    let code_u16 = status.as_u16();
+                    // 判定冷却类型（402 额度不足 vs 429 限流 vs 5xx 服务错误）
+                    let kind = classify_rotation_cooldown(status);
+                    let retryable_in_place = matches!(kind, RotationCooldownKind::RateLimit)
+                        && in_place_retry_used < RATE_LIMIT_RETRY_PER_ACCOUNT
+                        && started.elapsed() < rotation_budget;
+                    let action = if retryable_in_place {
+                        "retry_same_account"
+                    } else {
+                        "rotate"
+                    };
+
+                    let summary = read_failure_summary(response).await;
+
+                    if retryable_in_place {
+                        in_place_retry_used += 1;
+                    }
+                    apply_memory_cooldown(&state.cooldowns, &account.id, kind, now_ms);
+
+                    // 401/403（凭据失效）：写持久 needs_login，下一次选号直接跳过；
+                    // 402 / 429 只走内存冷却，不写 state，避免污染持久状态机。
+                    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+                        let _ = external_credits::mark_account_failure(
+                            state.provider.key(),
+                            &account.id,
+                            "needs_login",
+                            Some(status.as_u16() as i64),
+                            summary.request_id.as_deref(),
+                            &summary.error_summary,
+                        );
+                    }
+
+                    attempts.push(attempt_json_with_detail(
+                        account,
+                        code_u16,
+                        latency_ms,
+                        attempt_no,
+                        kind.as_str(),
+                        &summary.error_summary,
+                        action,
+                    ));
+                    runtime_log::warn(
+                        "external-gateway",
+                        format!(
+                            "provider={} attempt={}/{} account={} status={} kind={} latency_ms={} action={} msg={}",
+                            state.provider.key(),
+                            pos + 1,
+                            total_accounts,
+                            account_label(account),
+                            code_u16,
+                            kind.as_str(),
+                            latency_ms,
+                            action,
+                            runtime_log::redact(&summary.error_summary),
+                        ),
+                    );
+
+                    let candidate = BufferedFailure {
+                        status: summary.status,
+                        content_type: summary.content_type,
+                        body: summary.body,
+                        error_summary: summary.error_summary,
+                        priority: failure_priority(status),
+                        is_502_fallback: false,
+                    };
+                    let better = match &best_failure {
+                        Some(existing) => candidate.priority < existing.priority,
+                        None => true,
+                    };
+                    if better {
+                        best_failure = Some(candidate);
+                    }
+
+                    if retryable_in_place {
+                        if retry_delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(retry_delay_ms)).await;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                Err(err) => {
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    apply_memory_cooldown(
+                        &state.cooldowns,
+                        &account.id,
+                        RotationCooldownKind::ServerError,
+                        now_ms,
+                    );
+                    let error_summary = format!("连接上游失败：{}", err.without_url());
+                    attempts.push(attempt_json_with_detail(
+                        account,
+                        502,
+                        latency_ms,
+                        attempt_no,
+                        "connection_failed",
+                        &error_summary,
+                        "rotate",
+                    ));
+                    runtime_log::warn(
+                        "external-gateway",
+                        format!(
+                            "provider={} attempt={}/{} account={} status=connection_failed latency_ms={} action=rotate msg={}",
+                            state.provider.key(),
+                            pos + 1,
+                            total_accounts,
+                            account_label(account),
+                            latency_ms,
+                            runtime_log::redact(&error_summary),
+                        ),
+                    );
+                    let candidate = BufferedFailure {
+                        status: StatusCode::BAD_GATEWAY,
+                        content_type: HeaderValue::from_static("application/json"),
+                        body: serde_json::to_vec(&json!({
+                            "error": {
+                                "message": "连接上游失败",
+                                "type": "upstream_error",
+                                "code": "connection_failed",
+                            }
+                        }))
+                        .unwrap_or_default(),
+                        error_summary,
+                        priority: 2,
+                        is_502_fallback: true,
+                    };
+                    // 只有真实上游响应的优先级高于 502 时才替换；多个 502 则保留最早一次。
+                    let better = match &best_failure {
+                        Some(existing) => candidate.priority < existing.priority,
+                        None => true,
+                    };
+                    if better {
+                        best_failure = Some(candidate);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    match best_failure {
+        Some(best) => {
+            let summary_for_ledger = format!(
+                "{}（共尝试 {} 次：{}）",
+                best.error_summary,
+                attempts.len(),
+                attempts_summary_text(&attempts)
+            );
+            let mut resp =
+                if best.is_502_fallback && attempts.iter().all(|a| a["status"] == json!(502)) {
+                    save_usage_record_values(
+                        state.provider,
+                        &protocol_name(protocol),
+                        model,
+                        StatusCode::BAD_GATEWAY,
+                        None,
+                        None,
+                        Some(&summary_for_ledger),
+                        Some(attempts.clone()),
+                    );
+                    upstream_error()
+                } else {
+                    build_buffered_error_response(
+                        state.provider,
+                        protocol,
+                        model,
+                        client_stream,
+                        &best,
+                        &summary_for_ledger,
+                        attempts.clone(),
+                    )
+                };
+            attach_attempts_to_response(&mut resp, &attempts);
+            resp
+        }
+        None => {
+            let summary = "未尝试任何账号";
+            save_usage_record_values(
                 state.provider,
-                protocol,
-                &model,
+                &protocol_name(protocol),
+                model,
                 StatusCode::BAD_GATEWAY,
                 None,
                 None,
-                Some("connection_failed"),
+                Some(summary),
+                Some(attempts.clone()),
             );
-            return upstream_error();
+            upstream_error()
         }
+    }
+}
+
+struct BufferedFailure {
+    status: StatusCode,
+    content_type: HeaderValue,
+    body: Vec<u8>,
+    error_summary: String,
+    /// 数值越小越优先作为最终错误返回：429(0) < 5xx/网络(2) < 402(3) < 401/403(4)。
+    priority: u8,
+    is_502_fallback: bool,
+}
+
+struct FailureSummary {
+    status: StatusCode,
+    content_type: HeaderValue,
+    body: Vec<u8>,
+    error_summary: String,
+    request_id: Option<String>,
+}
+
+fn failure_priority(status: StatusCode) -> u8 {
+    match status {
+        StatusCode::TOO_MANY_REQUESTS => 0,
+        StatusCode::PAYMENT_REQUIRED => 3,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => 4,
+        _ => 2,
+    }
+}
+
+impl RotationCooldownKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            RotationCooldownKind::RateLimit => "rate_limit",
+            RotationCooldownKind::QuotaExhausted => "insufficient_quota",
+            RotationCooldownKind::ServerError => "server_error",
+        }
+    }
+}
+
+fn classify_rotation_cooldown(status: StatusCode) -> RotationCooldownKind {
+    match status {
+        StatusCode::TOO_MANY_REQUESTS => RotationCooldownKind::RateLimit,
+        StatusCode::PAYMENT_REQUIRED => RotationCooldownKind::QuotaExhausted,
+        _ => RotationCooldownKind::ServerError,
+    }
+}
+
+async fn read_failure_summary(response: reqwest::Response) -> FailureSummary {
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or(HeaderValue::from_static("application/json"));
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .or_else(|| response.headers().get("x-tt-logid"))
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let raw = response.bytes().await.unwrap_or_default();
+    let truncated = raw.len() > MAX_ERROR_BODY_BYTES;
+    let body: Vec<u8> = raw[..raw.len().min(MAX_ERROR_BODY_BYTES)].to_vec();
+    let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let error_obj = value.get("error").unwrap_or(&value);
+    let message = error_obj
+        .get("message")
+        .or_else(|| value.get("message"))
+        .or_else(|| value.get("msg"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut error_summary = if message.is_empty() {
+        format!("上游返回 HTTP {}", status.as_u16())
+    } else {
+        format!(
+            "HTTP {}: {}",
+            status.as_u16(),
+            message.chars().take(200).collect::<String>()
+        )
     };
-    adapt_response(
-        response,
-        state.provider,
-        protocol,
-        &model,
-        client_stream,
-        &payload,
-    )
-    .await
+    if truncated {
+        error_summary.push_str("（响应体已截断）");
+    }
+    FailureSummary {
+        status,
+        content_type,
+        body,
+        error_summary,
+        request_id,
+    }
+}
+
+fn build_buffered_error_response(
+    provider: Provider,
+    protocol: Protocol,
+    model: &str,
+    _client_stream: bool,
+    best: &BufferedFailure,
+    ledger_error: &str,
+    attempts: Vec<Value>,
+) -> Response {
+    let mut response = Response::new(Body::from(best.body.clone()));
+    *response.status_mut() = best.status;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, best.content_type.clone());
+    save_usage_record_values(
+        provider,
+        &protocol_name(protocol),
+        model,
+        best.status,
+        None,
+        None,
+        Some(ledger_error),
+        if attempts.is_empty() {
+            None
+        } else {
+            Some(attempts)
+        },
+    );
+    response
+}
+
+/// 在响应头附带本次请求每次尝试的紧凑摘要（纯 ASCII，避免中文错误文案导致 HeaderValue 编码失败）。
+/// 完整字段（含上游错误文案）保存在 `external_gateway_usage.json` 账本的 `attempts` 字段。
+fn attach_attempts_to_response(resp: &mut Response, attempts: &[Value]) {
+    let compact: Vec<Value> = attempts
+        .iter()
+        .map(|item| {
+            json!({
+                "status": item.get("status").and_then(Value::as_u64).unwrap_or(0),
+                "outcome": item.get("outcome").and_then(Value::as_str).unwrap_or(""),
+                "latencyMs": item.get("latencyMs").and_then(Value::as_i64).unwrap_or(0),
+            })
+        })
+        .collect();
+    if let Some(header_value) = serde_json::to_string(&compact)
+        .ok()
+        .and_then(|text| HeaderValue::from_str(&text).ok())
+    {
+        resp.headers_mut().insert("x-buddy-attempts", header_value);
+    }
+}
+
+fn is_in_memory_cooldown(
+    cooldowns: &Mutex<HashMap<String, CooldownEntry>>,
+    account_id: &str,
+    now_ms: i64,
+) -> bool {
+    lock_cooldowns(cooldowns)
+        .get(account_id)
+        .map(|entry| entry.until_ms > now_ms)
+        .unwrap_or(false)
+}
+
+fn account_label(account: &external_credits::GatewayAccount) -> String {
+    let short_id: String = account.id.chars().take(8).collect();
+    let masked_name = account.name.chars().take(32).collect::<String>();
+    format!("{short_id}({masked_name})")
+}
+
+fn attempt_json_with_detail(
+    account: &external_credits::GatewayAccount,
+    status: u16,
+    latency_ms: i64,
+    attempt_no: usize,
+    outcome: &str,
+    detail: &str,
+    action: &str,
+) -> Value {
+    json!({
+        "accountId": account.id,
+        "accountName": account.name,
+        "status": status,
+        "latencyMs": latency_ms,
+        "outcome": outcome,
+        "attempt": attempt_no,
+        "detail": detail,
+        "action": action,
+    })
+}
+
+fn attempts_summary_text(attempts: &[Value]) -> String {
+    let parts: Vec<String> = attempts
+        .iter()
+        .map(|item| {
+            let name = item
+                .get("accountName")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            // 只保留尾号或名字前 12 字，避免汇总串过长
+            let short: String = name.chars().take(16).collect();
+            format!(
+                "{}:{}",
+                short,
+                item.get("status").and_then(Value::as_u64).unwrap_or(0)
+            )
+        })
+        .collect();
+    parts.join(" → ")
+}
+
+fn build_upstream_chat_request(
+    state: &StateData,
+    account: &external_credits::GatewayAccount,
+    url: &str,
+    upstream_payload: &Value,
+) -> reqwest::RequestBuilder {
+    let mut upstream = state
+        .client
+        .post(url)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "text/event-stream");
+    match state.provider {
+        Provider::Minimax => unreachable!(),
+        Provider::Loomy => {
+            upstream = upstream
+                .header("token", &account.credential)
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", account.credential),
+                )
+                .header("loomy-version", LOOMY_VERSION)
+                .header("x-loomy-request-purpose", "chat.message")
+                .header("traceparent", new_traceparent())
+        }
+        Provider::Raccoon => {
+            let token = account
+                .credential
+                .strip_prefix("Bearer ")
+                .unwrap_or(&account.credential);
+            for (name, value) in raccoon_desktop_headers(token) {
+                upstream = upstream.header(name, value);
+            }
+            for (name, value) in raccoon_conversation_headers(account, upstream_payload) {
+                upstream = upstream.header(name, value);
+            }
+        }
+        Provider::Doubao => unreachable!(),
+    }
+    upstream.json(upstream_payload)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1455,6 +2062,7 @@ async fn adapt_doubao_response(
             protocol,
             model,
             status,
+            Vec::new(),
         );
         let output = match protocol {
             Protocol::Anthropic => {
@@ -1514,6 +2122,7 @@ async fn adapt_doubao_response(
             acc.prompt_tokens,
             acc.completion_tokens,
             None,
+            None,
         );
         let body = match protocol {
             Protocol::Anthropic => crate::protocol::anthropic::aggregate_message(&sse, model),
@@ -1544,6 +2153,7 @@ async fn adapt_response(
     model: &str,
     client_stream: bool,
     original_request: &Value,
+    attempts: Vec<Value>,
 ) -> Response {
     let status =
         StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -1557,7 +2167,14 @@ async fn adapt_response(
             .get(header::CONTENT_TYPE)
             .cloned()
             .unwrap_or(HeaderValue::from_static("application/json"));
-        let body_stream = record_stream(upstream.bytes_stream(), provider, protocol, model, status);
+        let body_stream = record_stream(
+            upstream.bytes_stream(),
+            provider,
+            protocol,
+            model,
+            status,
+            attempts,
+        );
         let mut response = Response::new(Body::from_stream(body_stream));
         *response.status_mut() = status;
         response
@@ -1566,7 +2183,14 @@ async fn adapt_response(
         return response;
     }
     if client_stream {
-        let stream = record_stream(upstream.bytes_stream(), provider, protocol, model, status);
+        let stream = record_stream(
+            upstream.bytes_stream(),
+            provider,
+            protocol,
+            model,
+            status,
+            attempts,
+        );
         let mut response = match protocol {
             Protocol::OpenAi => Response::new(Body::from_stream(stream)),
             Protocol::Anthropic => {
@@ -1602,14 +2226,19 @@ async fn adapt_response(
         Err(_) => return upstream_error(),
     };
     let accumulator = crate::protocol::openai::CompletionAccumulator::from_sse(&text);
-    save_usage_record(
+    save_usage_record_values(
         provider,
-        protocol,
+        &protocol_name(protocol),
         model,
         status,
         accumulator.prompt_tokens,
         accumulator.completion_tokens,
         None,
+        if attempts.is_empty() {
+            None
+        } else {
+            Some(attempts)
+        },
     );
     let body = match protocol {
         Protocol::Anthropic => crate::protocol::anthropic::aggregate_message(&text, model),
@@ -1629,6 +2258,7 @@ fn record_stream<S, E>(
     protocol: Protocol,
     model: &str,
     status: StatusCode,
+    attempts: Vec<Value>,
 ) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> + Send
 where
     S: futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Send + 'static,
@@ -1637,6 +2267,11 @@ where
     let provider = provider;
     let model = model.to_string();
     let protocol = protocol_name(protocol);
+    let attempts = if attempts.is_empty() {
+        None
+    } else {
+        Some(attempts)
+    };
     async_stream::stream! {
         let mut stream = Box::pin(stream);
         let mut captured = Vec::new();
@@ -1667,6 +2302,7 @@ where
                 acc.prompt_tokens,
                 None,
                 Some(&format!("stream_interrupted | {error}")),
+                attempts.clone(),
             ),
             None => save_usage_record_values(
                 provider,
@@ -1676,6 +2312,7 @@ where
                 acc.prompt_tokens,
                 acc.completion_tokens,
                 None,
+                attempts.clone(),
             ),
         }
     }
@@ -1715,6 +2352,7 @@ fn save_usage_record(
         input,
         output,
         error,
+        None,
     )
 }
 
@@ -1726,6 +2364,7 @@ fn save_usage_record_values(
     input: Option<u64>,
     output: Option<u64>,
     error: Option<&str>,
+    attempts: Option<Vec<Value>>,
 ) {
     let _guard = usage_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = usage_path();
@@ -1733,12 +2372,16 @@ fn save_usage_record_values(
         .ok()
         .and_then(|data| serde_json::from_slice::<Vec<Value>>(&data).ok())
         .unwrap_or_default();
-    records.push(json!({
+    let mut row = json!({
         "id": uuid::Uuid::new_v4().to_string(), "provider": provider.key(), "protocol": protocol,
         "model": model, "status": status.as_u16(), "inputTokens": input, "outputTokens": output,
         "totalTokens": input.zip(output).map(|(a,b)| a + b), "completedAt": chrono::Utc::now().timestamp_millis(),
         "error": error,
-    }));
+    });
+    if let Some(attempts) = attempts {
+        row["attempts"] = Value::Array(attempts);
+    }
+    records.push(row);
     if records.len() > 500 {
         records.drain(0..records.len() - 500);
     }
@@ -1909,7 +2552,14 @@ fn tap_axum_response(
 ) -> Response {
     let (parts, body) = response.into_parts();
     let status = parts.status;
-    let stream = record_stream(body.into_data_stream(), provider, protocol, model, status);
+    let stream = record_stream(
+        body.into_data_stream(),
+        provider,
+        protocol,
+        model,
+        status,
+        Vec::new(),
+    );
     Response::from_parts(parts, Body::from_stream(stream))
 }
 
@@ -2096,6 +2746,7 @@ async fn doubao_chat(
                 None,
                 None,
                 Some(&format!("connection_failed | {error}")),
+                None,
             );
             return upstream_error();
         }
@@ -2157,6 +2808,7 @@ async fn doubao_chat(
                 &message,
                 request_id.as_deref(),
             )),
+            None,
         );
         let status = record_status;
         return doubao_error(status, kind, &message, code, request_id.as_deref());
@@ -2218,6 +2870,7 @@ async fn doubao_chat(
                 &message,
                 request_id.as_deref(),
             )),
+            None,
         );
         return doubao_error(record_status, kind, &message, code, request_id.as_deref());
     }
@@ -3380,5 +4033,598 @@ mod tests {
         assert!(message_has_tool_call(&tool_result));
         let real_calls = json!({"role": "assistant", "tool_calls": [{"id": "call_1"}]});
         assert!(message_has_tool_call(&real_calls));
+    }
+
+    // -----------------------------------------------------------------------
+    // Loomy / 非豆包换号策略回归测试（冷却、原号重试、最佳错误优先、账本与日志）
+    // -----------------------------------------------------------------------
+
+    fn rotation_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    struct IsolatedHome {
+        dir: PathBuf,
+        prev: Option<std::ffi::OsString>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl IsolatedHome {
+        fn new(tag: &str) -> Self {
+            let guard = rotation_test_lock();
+            let dir = std::env::temp_dir().join(format!(
+                "buddy-switch-ext-rotation-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let prev = std::env::var_os(buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV);
+            std::env::set_var(
+                buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV,
+                &dir,
+            );
+            Self {
+                dir,
+                prev,
+                _guard: guard,
+            }
+        }
+    }
+
+    impl Drop for IsolatedHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(value) => std::env::set_var(
+                    buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV,
+                    value,
+                ),
+                None => {
+                    std::env::remove_var(buddy_switch_core::modules::config::BUDDY_SWITCH_HOME_ENV)
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn loomy_test_state() -> StateData {
+        StateData {
+            provider: Provider::Loomy,
+            api_key: Arc::new("sk-test-key".to_string()),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            cursor: Arc::new(AtomicUsize::new(0)),
+            account_policy: Arc::new(std::sync::RwLock::new(AccountPolicy::RoundRobin)),
+            session_bindings: Arc::new(Mutex::new(RaccoonSessionBindings::default())),
+            cooldowns: Arc::new(Mutex::new(HashMap::new())),
+            chat_url_override: None,
+        }
+    }
+
+    fn loomy_test_account(id: &str, phone: &str, token: &str) -> external_credits::GatewayAccount {
+        external_credits::GatewayAccount {
+            id: id.to_string(),
+            provider: "loomy".to_string(),
+            name: format!("Loomy {phone}"),
+            credential: token.to_string(),
+            refresh_credential: String::new(),
+            enabled: true,
+            state: "ready".to_string(),
+            failure_at: None,
+            verification_restored: false,
+            auto_checkin: false,
+        }
+    }
+
+    /// 极简 HTTP mock server：对每个请求用 `plan` 闭包根据 (credential, 第几次打到该 token)
+    /// 返回 (status, content_type, body)。返回服务地址和调用记录句柄。
+    struct MockUpstream {
+        addr: SocketAddr,
+        calls: Arc<Mutex<Vec<(String, String)>>>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    async fn spawn_mock_upstream<F>(plan: F) -> MockUpstream
+    where
+        F: Fn(&str, usize) -> (u16, String) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let calls_clone = calls.clone();
+        let plan = Arc::new(plan);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let calls = calls_clone.clone();
+                let plan = plan.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let header_end = loop {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                        if buf.len() > 64 * 1024 {
+                            return;
+                        }
+                    };
+                    let headers_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let content_length: usize = headers_str
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                v.trim().parse().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + content_length {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let token = headers_str
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("token") {
+                                Some(v.trim().to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or_default();
+                    let attempt_index = {
+                        let mut records = calls.lock().unwrap();
+                        records.push((token.clone(), headers_str.clone()));
+                        records.iter().filter(|(t, _)| t == &token).count()
+                    };
+                    let (status, body) = plan(&token, attempt_index);
+                    let reason = match status {
+                        200 => "OK",
+                        401 => "Unauthorized",
+                        402 => "Payment Required",
+                        429 => "Too Many Requests",
+                        _ => "Error",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        MockUpstream {
+            addr,
+            calls,
+            handle,
+        }
+    }
+
+    impl MockUpstream {
+        fn url(&self) -> String {
+            format!("http://{}/chat/completions", self.addr)
+        }
+        fn token_hits(&self) -> Vec<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(t, _)| t.clone())
+                .collect()
+        }
+        fn stop(self) {
+            self.handle.abort();
+        }
+    }
+
+    const OK_SSE: &str = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n";
+    const ERR_402: &str = "{\"error\":{\"message\":\"积分余额不足，请获取积分后再试\",\"type\":\"insufficient_quota\",\"code\":402}}";
+    const ERR_429: &str = "{\"error\":{\"message\":\"模型服务当前繁忙，请稍候\",\"type\":\"rate_limit_error\",\"code\":429}}";
+
+    #[test]
+    fn cooldown_durations_match_policy() {
+        let now = 1_000_000i64;
+        // 429：15s 起步，指数退避，上限 120s
+        assert_eq!(
+            compute_cooldown_until(now, RotationCooldownKind::RateLimit, 1) - now,
+            15_000
+        );
+        assert_eq!(
+            compute_cooldown_until(now, RotationCooldownKind::RateLimit, 2) - now,
+            30_000
+        );
+        assert_eq!(
+            compute_cooldown_until(now, RotationCooldownKind::RateLimit, 3) - now,
+            60_000
+        );
+        assert_eq!(
+            compute_cooldown_until(now, RotationCooldownKind::RateLimit, 99) - now,
+            RATE_LIMIT_COOLDOWN_MAX_MS
+        );
+        // 402：长冷却 2 小时
+        assert_eq!(
+            compute_cooldown_until(now, RotationCooldownKind::QuotaExhausted, 1) - now,
+            2 * 60 * 60 * 1000
+        );
+        // 失败优先级：429 最优先，401/403 最后
+        assert!(
+            failure_priority(StatusCode::TOO_MANY_REQUESTS)
+                < failure_priority(StatusCode::BAD_GATEWAY)
+        );
+        assert!(
+            failure_priority(StatusCode::BAD_GATEWAY)
+                < failure_priority(StatusCode::PAYMENT_REQUIRED)
+        );
+        assert!(
+            failure_priority(StatusCode::PAYMENT_REQUIRED)
+                < failure_priority(StatusCode::UNAUTHORIZED)
+        );
+        assert!(
+            failure_priority(StatusCode::FORBIDDEN)
+                > failure_priority(StatusCode::PAYMENT_REQUIRED)
+        );
+    }
+
+    async fn post_chat_via_router(
+        app: &Router,
+        payload: &Value,
+    ) -> (StatusCode, axum::http::HeaderMap, String) {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header("authorization", "Bearer sk-test-key")
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
+        (status, headers, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    /// 在隔离 HOME 的 `external_credit_accounts.json` 写入一组测试账号。
+    fn seed_external_accounts(home_dir: &PathBuf, specs: &[(&str, &str, &str)]) {
+        let rows: Vec<Value> = specs
+            .iter()
+            .map(|(id, name, token)| json!({
+                "id": id, "provider": "loomy", "name": name, "credential": token,
+                "refreshCredential": "", "remaining": 5000, "dailyRemaining": 5000, "updatedAt": 1,
+                "lastError": null, "enabled": true, "state": "ready", "upstreamCode": null,
+                "failureAt": null, "lastRequestId": null, "verificationRestored": false,
+                "autoCheckin": true, "deletedAt": null
+            }))
+            .collect();
+        let store_path = home_dir
+            .join(".buddy-switch")
+            .join("external_credit_accounts.json");
+        std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
+        std::fs::write(store_path, json!({ "accounts": rows }).to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn quota_exhausted_402_is_cooled_and_skipped_next_request() {
+        let home = IsolatedHome::new("402-cooldown-e2e");
+        let upstream = spawn_mock_upstream(|token, _| match token {
+            "tok-bad" => (402, ERR_402.to_string()),
+            _ => (200, OK_SSE.to_string()),
+        })
+        .await;
+
+        // 注意轮询 cursor 从 0 开始：账户列表 [good, bad] 时第一个请求起点 0 先打 good。
+        // 为了确定性地先撞到 bad，把 bad 放在列表首位，第二个请求 cursor=1 会按 (1)%filtered 重算。
+        seed_external_accounts(
+            &home.dir,
+            &[
+                ("id-bad", "Loomy 186****9033", "tok-bad"),
+                ("id-good", "Loomy 166****8046", "tok-good"),
+            ],
+        );
+        let app = router_with_chat_url(
+            Provider::Loomy,
+            "sk-test-key".to_string(),
+            Some(upstream.url()),
+        )
+        .unwrap();
+
+        let payload =
+            json!({"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]});
+        // 请求 1：起点 index=0 → [bad, good]，bad 返回 402 后被冷却，good 返回 200
+        let (s1, _, _) = post_chat_via_router(&app, &payload).await;
+        assert_eq!(s1, StatusCode::OK);
+        assert_eq!(
+            upstream.token_hits(),
+            vec!["tok-bad".to_string(), "tok-good".to_string()]
+        );
+
+        // 请求 2：cursor=1，但候选池已剔除冷却中的 bad（只剩 good，len=1，1%1=0 仍选 good）
+        // 连续发 3 次，确认 bad 再没被碰过。
+        for _ in 0..3 {
+            let (s, _, _) = post_chat_via_router(&app, &payload).await;
+            assert_eq!(s, StatusCode::OK);
+        }
+        let after_bad = upstream
+            .token_hits()
+            .iter()
+            .filter(|t| *t == "tok-bad")
+            .count();
+        assert_eq!(after_bad, 1, "402 冷却中的坏号不得被后续请求再次调用");
+
+        // 账本中成功的那条请求也带上了 attempts（含前面的 402 失败记录）
+        let usage_raw = std::fs::read_to_string(
+            home.dir
+                .join(".buddy-switch")
+                .join("external_gateway_usage.json"),
+        )
+        .unwrap();
+        let usage: Vec<Value> = serde_json::from_str(&usage_raw).unwrap();
+        let first_row = &usage[0];
+        let row_attempts = first_row
+            .get("attempts")
+            .and_then(Value::as_array)
+            .expect("attempts 字段存在");
+        assert_eq!(row_attempts.len(), 2);
+        assert_eq!(row_attempts[0]["status"], json!(402));
+        assert_eq!(row_attempts[1]["status"], json!(200));
+
+        upstream.stop();
+    }
+
+    #[tokio::test]
+    async fn all_accounts_in_cooldown_falls_back_instead_of_503() {
+        let home = IsolatedHome::new("pool-empty-fallback-e2e");
+        let upstream = spawn_mock_upstream(|_, _| (200, OK_SSE.to_string())).await;
+
+        seed_external_accounts(&home.dir, &[("id-1", "Loomy 166****8046", "tok-1")]);
+        // 第一次请求：首发 429 + 原号重试 429 = 2 次 429，唯一账号进入 15s 冷却；
+        // 第二次请求若没有池空兜底会直接返回 503 account_unavailable，这里期望兜底放行后拿到 200。
+        upstream.stop();
+        let always_429_then_ok = spawn_mock_upstream(|_, idx| {
+            // 第一次请求：首发 429 + 原号重试 429 = 2 次 429，账号进入冷却；
+            // 第二次请求（fallback 放行）：第 3 次返回 200
+            if idx <= 2 {
+                (429, ERR_429.to_string())
+            } else {
+                (200, OK_SSE.to_string())
+            }
+        })
+        .await;
+        let app = router_with_chat_url(
+            Provider::Loomy,
+            "sk-test-key".to_string(),
+            Some(always_429_then_ok.url()),
+        )
+        .unwrap();
+
+        let payload =
+            json!({"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]});
+        let (s1, _, _) = post_chat_via_router(&app, &payload).await;
+        assert_eq!(s1, StatusCode::TOO_MANY_REQUESTS, "只有 429 号时应返回 429");
+
+        let (s2, _, _) = post_chat_via_router(&app, &payload).await;
+        assert_eq!(
+            s2,
+            StatusCode::OK,
+            "账号已在冷却中时不得返回 503 掐死请求，必须兜底放行再试一次"
+        );
+
+        always_429_then_ok.stop();
+    }
+
+    #[tokio::test]
+    async fn unauthorized_401_persists_needs_login_state() {
+        let home = IsolatedHome::new("401-persist");
+        // 用 core 公开接口无法直接种入带 id 的记录（私有 store 字段），改为直接写 store 文件
+        // external_credit_accounts.json 的 schema（与 core 测试一致）。
+        let store_path = home
+            .dir
+            .join(".buddy-switch")
+            .join("external_credit_accounts.json");
+        std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
+        std::fs::write(&store_path, json!({
+            "accounts": [
+                {"id":"id-401","provider":"loomy","name":"Loomy 186****9033","credential":"tok-401",
+                 "refreshCredential":"","remaining":5000,"dailyRemaining":5000,"updatedAt":1,
+                 "lastError":null,"enabled":true,"state":"ready","upstreamCode":null,
+                 "failureAt":null,"lastRequestId":null,"verificationRestored":false,
+                 "autoCheckin":true,"deletedAt":null}
+            ]
+        }).to_string()).unwrap();
+
+        let upstream = spawn_mock_upstream(|_, _| {
+            (
+                401,
+                "{\"error\":{\"message\":\"token expired\",\"code\":401}}".to_string(),
+            )
+        })
+        .await;
+        let state = loomy_test_state();
+        let acc = loomy_test_account("id-401", "186****9033", "tok-401");
+        let payload = json!({"model":"m","messages":[{"role":"user","content":"hi"}]});
+        let resp = run_non_doubao_rotation(
+            &state,
+            vec![&acc],
+            RotationParams {
+                session_key: None,
+                upstream_payload: payload.clone().clone(),
+                protocol: Protocol::OpenAi,
+                model: "m".to_string(),
+                client_stream: true,
+                original_request: payload.clone(),
+                url: upstream.url(),
+                retry_delay_ms: 0,
+                rotation_budget: Duration::from_secs(10),
+            },
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 内存表+持久表都同步更新：gateway_accounts 重新读盘后 routable=false
+        let after = external_credits::gateway_accounts("loomy").unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(
+            after[0].state, "needs_login",
+            "401 必须持久化为 needs_login"
+        );
+        assert!(
+            !external_credits::gateway_account_routable(
+                &after[0],
+                chrono::Utc::now().timestamp_millis()
+            ),
+            "needs_login 账号不得再参与选号"
+        );
+
+        // 账本里记录了这次失败尝试
+        let usage = std::fs::read_to_string(
+            home.dir
+                .join(".buddy-switch")
+                .join("external_gateway_usage.json"),
+        )
+        .unwrap();
+        assert!(
+            usage.contains("\"attempts\""),
+            "账本必须含 attempts 字段: {usage}"
+        );
+        assert!(usage.contains("id-401"));
+
+        upstream.stop();
+    }
+
+    #[tokio::test]
+    async fn rate_limit_429_retries_same_account_once_before_rotating() {
+        let _home = IsolatedHome::new("429-in-place");
+        let upstream = spawn_mock_upstream(|_token, attempt_idx| {
+            if attempt_idx == 1 {
+                (429, ERR_429.to_string())
+            } else {
+                (200, OK_SSE.to_string())
+            }
+        })
+        .await;
+
+        let state = loomy_test_state();
+        let a1 = loomy_test_account("id-a", "166****8046", "tok-a");
+        let a2 = loomy_test_account("id-b", "150****4725", "tok-b");
+        let payload = json!({"model":"m","messages":[{"role":"user","content":"hi"}]});
+        let resp = run_non_doubao_rotation(
+            &state,
+            vec![&a1, &a2],
+            RotationParams {
+                session_key: None,
+                upstream_payload: payload.clone().clone(),
+                protocol: Protocol::OpenAi,
+                model: "m".to_string(),
+                client_stream: true,
+                original_request: payload.clone(),
+                url: upstream.url(),
+                retry_delay_ms: 0,
+                rotation_budget: Duration::from_secs(10),
+            },
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        // 第一个账号第 1 次 429，原地重试第 2 次 200 成功，不再碰第二个账号
+        assert_eq!(
+            upstream.token_hits(),
+            vec!["tok-a".to_string(), "tok-a".to_string()]
+        );
+        upstream.stop();
+    }
+
+    #[tokio::test]
+    async fn all_failed_prefers_429_over_402_regardless_of_order() {
+        let _home = IsolatedHome::new("best-err");
+        let upstream = spawn_mock_upstream(|token, _| match token {
+            "tok-quota" => (402, ERR_402.to_string()),
+            _ => (429, ERR_429.to_string()),
+        })
+        .await;
+
+        let state = loomy_test_state();
+        let quota = loomy_test_account("id-quota", "186****9033", "tok-quota");
+        let busy1 = loomy_test_account("id-busy1", "166****8046", "tok-busy1");
+        let busy2 = loomy_test_account("id-busy2", "150****4725", "tok-busy2");
+        let payload = json!({"model":"m","messages":[{"role":"user","content":"hi"}]});
+
+        // 场景 1：402 排在最后，最终也不能返回 402
+        let resp = run_non_doubao_rotation(
+            &state,
+            vec![&busy1, &busy2, &quota],
+            RotationParams {
+                session_key: None,
+                upstream_payload: payload.clone().clone(),
+                protocol: Protocol::OpenAi,
+                model: "m".to_string(),
+                client_stream: true,
+                original_request: payload.clone(),
+                url: upstream.url(),
+                retry_delay_ms: 0,
+                rotation_budget: Duration::from_secs(10),
+            },
+        )
+        .await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::TOO_MANY_REQUESTS,
+            "429 必须优先于 402 返回"
+        );
+        let hdr = resp
+            .headers()
+            .get("x-buddy-attempts")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(
+            hdr.contains("402") && hdr.contains("429"),
+            "响应头应含每次尝试: {hdr}"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("模型服务当前繁忙"),
+            "错误体也应是 429 的文案: {text}"
+        );
+
+        upstream.stop();
+    }
+
+    #[test]
+    fn pool_empty_fallback_keeps_persistently_routable_accounts() {
+        let cooldowns = Mutex::new(HashMap::new());
+        let now = chrono::Utc::now().timestamp_millis();
+        apply_memory_cooldown(&cooldowns, "acc-1", RotationCooldownKind::RateLimit, now);
+        assert!(is_in_memory_cooldown(&cooldowns, "acc-1", now));
+        assert!(!is_in_memory_cooldown(
+            &cooldowns,
+            "acc-1",
+            now + RATE_LIMIT_COOLDOWN_BASE_MS + 1
+        ));
+        clear_memory_cooldown(&cooldowns, "acc-1");
+        assert!(!is_in_memory_cooldown(&cooldowns, "acc-1", now));
     }
 }

@@ -224,6 +224,10 @@ export const zh = {
   "externalPlatforms.checkin.status.claimed": "已领取",
   "externalPlatforms.checkin.status.done": "已签到",
   "externalPlatforms.checkin.status.pending": "待确认",
+  "externalPlatforms.checkin.status.queued": "错峰排队中",
+  "externalPlatforms.checkin.jitterLabel": "随机延迟 0–",
+  "externalPlatforms.checkin.jitterUnit": "分钟",
+  "externalPlatforms.checkin.loomyJitterHint": "到设定时间后随机延迟开始；账号按 6~9 分钟随机间隔错峰执行（手动点签到立即领取）",
   "externalPlatforms.checkin.status.abnormal": "待人工确认",
   "externalPlatforms.checkin.status.inactive": "暂无活动",
   "externalPlatforms.checkin.status.ineligible": "无资格",
@@ -288,6 +292,7 @@ export const zh = {
   "externalPlatforms.usage.requestTable.protocol": "协议",
   "externalPlatforms.usage.requestTable.status": "状态",
   "externalPlatforms.usage.requestTable.tokens": "词元用量",
+  "externalPlatforms.usage.requestTable.attemptsChain": "尝试 {n} 次：{chain}",
   "externalPlatforms.accounts.tableCheckin": "签到",
   "externalPlatforms.accounts.trashed": "已移入回收站，可在回收站恢复",
 

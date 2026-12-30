@@ -224,6 +224,10 @@ export const en = {
   "externalPlatforms.checkin.status.claimed": "Claimed",
   "externalPlatforms.checkin.status.done": "Checked in",
   "externalPlatforms.checkin.status.pending": "Awaiting receipt",
+  "externalPlatforms.checkin.status.queued": "Queued (staggered)",
+  "externalPlatforms.checkin.jitterLabel": "Random delay 0–",
+  "externalPlatforms.checkin.jitterUnit": "min",
+  "externalPlatforms.checkin.loomyJitterHint": "Starts after a random delay; accounts run 6–9 min apart (manual click runs immediately)",
   "externalPlatforms.checkin.status.abnormal": "Needs manual confirmation",
   "externalPlatforms.checkin.status.inactive": "No activity",
   "externalPlatforms.checkin.status.ineligible": "Not eligible",
@@ -288,6 +292,7 @@ export const en = {
   "externalPlatforms.usage.requestTable.protocol": "Protocol",
   "externalPlatforms.usage.requestTable.status": "Status",
   "externalPlatforms.usage.requestTable.tokens": "Tokens",
+  "externalPlatforms.usage.requestTable.attemptsChain": "{n} attempts: {chain}",
   "externalPlatforms.accounts.tableCheckin": "Check-in",
   "externalPlatforms.accounts.trashed": "Moved to the recycle bin; you can restore it later",
 
