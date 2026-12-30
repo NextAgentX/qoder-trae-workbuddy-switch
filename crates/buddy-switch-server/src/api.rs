@@ -4867,11 +4867,13 @@ async fn api_gateway_save_key_plaintext(Json(body): Json<Value>) -> Response {
 async fn api_gateway_revoke_key(Json(body): Json<Value>) -> Response {
     let state = crate::gateway_host::shared_state();
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-    let confirmed = body.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+    let confirmed = body
+        .get("confirmed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if state.keys.would_lock_out(id) && !confirmed {
         return json_err(
-            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。"
-                .to_string(),
+            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。".to_string(),
             StatusCode::BAD_REQUEST,
         );
     }
@@ -6350,11 +6352,13 @@ async fn api_trae_revoke_api_key(Json(body): Json<Value>) -> Response {
         return json_err("缺少 id".to_string(), StatusCode::BAD_REQUEST);
     }
     let state = crate::trae_gateway_host::shared_state();
-    let confirmed = body.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+    let confirmed = body
+        .get("confirmed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if state.key_store.would_lock_out(id) && !confirmed {
         return json_err(
-            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。"
-                .to_string(),
+            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。".to_string(),
             StatusCode::BAD_REQUEST,
         );
     }
@@ -9341,11 +9345,13 @@ async fn api_unified_gateway_save_key_plaintext(Json(body): Json<Value>) -> Resp
 async fn api_unified_gateway_revoke_key(Json(body): Json<Value>) -> Response {
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let shared = crate::unified_gateway_host::shared_state();
-    let confirmed = body.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+    let confirmed = body
+        .get("confirmed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if shared.keys.would_lock_out(id) && !confirmed {
         return json_err(
-            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。"
-                .to_string(),
+            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。".to_string(),
             StatusCode::BAD_REQUEST,
         );
     }
@@ -10154,11 +10160,13 @@ async fn api_qoder_revoke_api_key(Json(body): Json<Value>) -> Response {
         return json_err("缺少 id".to_string(), StatusCode::BAD_REQUEST);
     }
     let state = crate::qoder_gateway_host::shared_state();
-    let confirmed = body.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+    let confirmed = body
+        .get("confirmed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if state.key_store.would_lock_out(id) && !confirmed {
         return json_err(
-            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。"
-                .to_string(),
+            "这是最后一把启用中的 API Key，吊销后所有客户端都会立即失效；请再次确认。".to_string(),
             StatusCode::BAD_REQUEST,
         );
     }
