@@ -23,10 +23,15 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   /** 目标版本；缺省为国内版。 */
   region?: Region;
+  /**
+   * 从「重新登录」入口进来时的目标账号名（issue #397）。非空 ⇒ 弹窗里提示
+   * 「扫码同一个账号，新凭据会覆盖现有记录」。普通「添加账号」不传。
+   */
+  reloginName?: string | null;
 }
 
 /** OAuth 扫码登录采集：发起 → 打开授权页（默认应用内）→ 轮询采集结果 → 入库。 */
-export function OAuthLoginDialog({ open, onOpenChange, region }: Props) {
+export function OAuthLoginDialog({ open, onOpenChange, region, reloginName }: Props) {
   const t = useT();
   const reconcileAccounts = useAccountsStore((s) => s.reconcileAccounts);
   /** 授权窗的命名键（仅用于 label / 诊断）：每次点「登录」都会开一个新窗口。 */
@@ -161,6 +166,15 @@ export function OAuthLoginDialog({ open, onOpenChange, region }: Props) {
             {t("wbAccounts.dialog.oauthDesc")}
           </DialogDescription>
         </DialogHeader>
+
+        {/* issue #397：从账号菜单「重新登录」进来 ⇒ 说明这次是覆盖凭据而不是新增账号 */}
+        {reloginName && !result && (
+          <Alert>
+            <AlertDescription>
+              {t("wbAccounts.dialog.oauthReloginHint", { name: reloginName })}
+            </AlertDescription>
+          </Alert>
+        )}
 
         {!loginId && !result && (
           <div className="space-y-3">

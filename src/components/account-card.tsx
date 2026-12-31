@@ -372,6 +372,8 @@ interface Props {
   account: AccountMeta;
   onDelete: (a: AccountMeta) => void;
   onCheckin?: (a: AccountMeta) => void;
+  /** 「重新登录」（issue #397）：页面侧打开 OAuth 扫码登录弹窗；不传 ⇒ 菜单不渲染该项。 */
+  onRelogin?: (a: AccountMeta) => void;
   onRefresh?: (a: AccountMeta) => void;
   /**
    * 单项刷新（积分 / 今日 Token / 签到状态 / 凭据状态）。
@@ -515,7 +517,7 @@ function ProductCurrentState({
   );
 }
 
-export function AccountCard({ account, limitBadge, onDelete, onCheckin, onRefresh, onRefreshPart, refreshingKinds, doneKinds, refreshKinds, onExport, onToggleAutomation, onSwitch, todayCheckedIn, travelStatus, credit, creditLoading, creditPriority, workbuddyActive, codebuddyCliConfigured, codebuddyCliGatewayMode, codebuddyCliActive, codebuddyCliBusy, onSwitchCodebuddyCli, codebuddyCliLoading, codebuddyCnIdeAvailable, codebuddyCnIdeActive, codebuddyCnIdeBusy, codebuddyCnIdeLoading, onSwitchCodebuddyCnIde, vscodePluginAvailable, vscodePluginActive, vscodePluginBusy, vscodePluginLoading, onSwitchVscodePlugin, jetbrainsPluginAvailable, jetbrainsPluginActive, jetbrainsPluginBusy, jetbrainsPluginLoading, onSwitchJetbrainsPlugin, onGuidePlugin, onAddPlaintextAccount, onImportLocal, onGuideToSetting, selected = false, onToggleSelect, onOpenDetail, todayTokens, todayTokensTruncated = false, featuresDisabled = true }: Props) {
+export function AccountCard({ account, limitBadge, onDelete, onCheckin, onRelogin, onRefresh, onRefreshPart, refreshingKinds, doneKinds, refreshKinds, onExport, onToggleAutomation, onSwitch, todayCheckedIn, travelStatus, credit, creditLoading, creditPriority, workbuddyActive, codebuddyCliConfigured, codebuddyCliGatewayMode, codebuddyCliActive, codebuddyCliBusy, onSwitchCodebuddyCli, codebuddyCliLoading, codebuddyCnIdeAvailable, codebuddyCnIdeActive, codebuddyCnIdeBusy, codebuddyCnIdeLoading, onSwitchCodebuddyCnIde, vscodePluginAvailable, vscodePluginActive, vscodePluginBusy, vscodePluginLoading, onSwitchVscodePlugin, jetbrainsPluginAvailable, jetbrainsPluginActive, jetbrainsPluginBusy, jetbrainsPluginLoading, onSwitchJetbrainsPlugin, onGuidePlugin, onAddPlaintextAccount, onImportLocal, onGuideToSetting, selected = false, onToggleSelect, onOpenDetail, todayTokens, todayTokensTruncated = false, featuresDisabled = true }: Props) {
   const t = useT();
   /**
    * 兜底归一（第三道闸）。
@@ -1176,6 +1178,7 @@ const workbuddyControl = workbuddyActive ? (
       refreshKinds={refreshKinds}
       onRefresh={onRefresh ? () => onRefresh(account) : undefined}
       todayCheckedIn={todayCheckedIn}
+      onRelogin={onRelogin ? () => onRelogin(account) : undefined}
       expired={expired}
       needsRelogin={account.needsRelogin}
       onCheckin={onCheckin ? () => onCheckin(account) : undefined}

@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CircleCheck, Download, Ellipsis, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { Check, CircleCheck, Download, Ellipsis, LogIn, Pause, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -46,6 +46,12 @@ export interface AccountMoreMenuProps {
   refreshLabel?: string;
   /** 今日签到状态：`true` 已签 / `false` 未签 / `undefined` 未知（未知 ⇒ 不显示签到行）。 */
   todayCheckedIn?: boolean;
+  /**
+   * 「重新登录」（issue #397）：打开 OAuth 扫码登录，用同一个账号扫码后覆盖现有凭据
+   * 并清掉 `needs_relogin`。凭据失效（`needsRelogin` / `expired`）时这是唯一出路 ——
+   * 此前菜单里没有入口，用户只能删号或去猜「添加账号 → 扫码登录」。
+   */
+  onRelogin?: () => void;
   /** 凭据已过期（与 `needsRelogin` 一起决定「需先登录」态）。 */
   expired?: boolean;
   needsRelogin?: boolean;
@@ -70,6 +76,7 @@ export function AccountMoreMenu({
   onRefresh,
   refreshLabel,
   todayCheckedIn,
+  onRelogin,
   expired,
   needsRelogin,
   onCheckin,
@@ -117,6 +124,14 @@ export function AccountMoreMenu({
         )}
         <DropdownMenuSeparator />
         <MenuGroupLabel>{t("shared.cardMenu.accountGroup")}</MenuGroupLabel>
+        {/* issue #397：重新登录入口 —— 凭据失效时「需先登录」状态行只是说明，
+            真正的出口就是这一项（扫码登录同一个账号，覆盖凭据并清掉 needs_relogin）。 */}
+        {onRelogin && (
+          <DropdownMenuItem disabled={featuresDisabled} onSelect={onRelogin}>
+            <LogIn />
+            {t("wbAccounts.card.relogin")}
+          </DropdownMenuItem>
+        )}
         {/* ★ 签到是**三态**：已签到 / 需先登录 / 可点。
             缺了前两态就是「卡片给入口、批量却算结构性失败」的自相矛盾（F5）。 */}
         {todayCheckedIn === true ? (

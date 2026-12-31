@@ -32,7 +32,7 @@ import { useNavigate } from "react-router-dom";
 import { AlertTriangle, ListTree, RotateCw, SearchX, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 
-import { AccountCard, type GuideTarget } from "@/components/account-card";
+import { AccountCard, accountDisplayName, type GuideTarget } from "@/components/account-card";
 import { TraeAccountCard } from "@/components/trae-account-card";
 import { QoderAccountCard } from "@/components/qoder/qoder-account-card";
 import { ExternalAccountCard } from "@/components/external-account-card";
@@ -195,6 +195,8 @@ export default function AggregateAccountsPage() {
    * 的扫码登录写进国际版账号库。
    */
   const [oauthRegion, setOauthRegion] = useState<Region | null>(null);
+  /** 「重新登录」目标账号名（issue #397）：非空 ⇒ OAuth 弹窗提示「覆盖现有凭据」。 */
+  const [oauthReloginName, setOauthReloginName] = useState<string | null>(null);
   /**
    * Qoder 逐资源包明细（issue #111）：与 Qoder 账号页**共用同一份控制器**
    * （`useQoderWebPacks`，issue #144 复核 §4.5）。
@@ -1093,7 +1095,15 @@ export default function AggregateAccountsPage() {
             onGuidePlugin={onGuidePlugin}
             /* ★ issue #89 · B9：不传 ⇒ 菜单「导出账号」恒灰（`disabled={!onExport}`）。 */
             onExport={() => setExportTarget(item)}
-            onAddPlaintextAccount={() => setOauthRegion(scopeParts(item.scope).region)}
+            onAddPlaintextAccount={() => {
+              setOauthReloginName(null);
+              setOauthRegion(scopeParts(item.scope).region);
+            }}
+            /* issue #397：凭据失效（需重新登录 / 已过期）时菜单给出「重新登录」入口 */
+            onRelogin={() => {
+              setOauthReloginName(accountDisplayName(item.data));
+              setOauthRegion(scopeParts(item.scope).region);
+            }}
             onSwitchCodebuddyCli={() => wbSwitch.request("cli", item)}
             onSwitchCodebuddyCnIde={() => wbSwitch.request("ide", item)}
             onSwitchVscodePlugin={() => wbSwitch.request("vscode", item)}
@@ -2232,9 +2242,13 @@ export default function AggregateAccountsPage() {
       <OAuthLoginDialog
         open={oauthRegion !== null}
         onOpenChange={(open) => {
-          if (!open) setOauthRegion(null);
+          if (!open) {
+            setOauthRegion(null);
+            setOauthReloginName(null);
+          }
         }}
         region={oauthRegion ?? "cn"}
+        reloginName={oauthReloginName}
       />
 
       {/* ══ 单账号导出（issue #89 · B9）══ 与工具栏共用同一个受控弹窗。 */}

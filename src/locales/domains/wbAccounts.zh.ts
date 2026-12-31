@@ -160,6 +160,8 @@ export const zh = {
   "wbAccounts.card.moreActions": "更多账号操作",
   "wbAccounts.card.refreshToken": "换取新凭据",
   "wbAccounts.card.manualCheckin": "手动签到",
+  // issue #397：账号卡「更多」菜单 / 详情抽屉的重新登录入口（扫码同一个账号 → 覆盖凭据并清 needs_relogin）。
+  "wbAccounts.card.relogin": "重新登录",
   // issue #259：账号级「暂停自动任务」——只停后台签到 / 保活 / 余额轮询。
   "wbAccounts.card.pauseAutomation": "暂停自动任务",
   "wbAccounts.card.resumeAutomation": "恢复自动任务",
@@ -351,6 +353,8 @@ export const zh = {
   // ---- OAuth 扫码登录弹窗 ----
   "wbAccounts.dialog.oauthTitle": "OAuth 扫码登录",
   "wbAccounts.dialog.oauthDesc": "在浏览器中打开验证链接，扫码授权后将自动采集账号并入库。",
+  // issue #397：从账号菜单「重新登录」进入时说明这次是覆盖现有凭据
+  "wbAccounts.dialog.oauthReloginHint": "正在为 {name} 重新登录：请用同一个账号完成扫码授权，新凭据会覆盖现有记录并清除「需重新登录」标记。",
   "wbAccounts.dialog.oauthStart": "开始扫码登录",
   "wbAccounts.dialog.oauthStarting": "正在发起登录…",
   "wbAccounts.dialog.oauthCollected": "已采集账号：{name}",
