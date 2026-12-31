@@ -22,6 +22,11 @@
  *   ⚠️ 2026-10-17 之前 Qoder 两条恒为 `UNKNOWN_STATUS`（当时确实没有数据源）——
  *   后果是顶栏写着「未检测到 · 0 个账号」，而账号页里明明躺着两条账号。
  *   「不知道」与「0」必须分开，所以要么取到真数，要么保持未知，不能编。
+ * - **外部积分平台**（`doubao-cn` / `loomy-cn` / `raccoon-cn` / `minimax-cn`）：一次
+ *   `get_external_credit_accounts` 得到账号数与展示名（见 [`aggregateExternalAccounts`]：
+ *   取启用的账号里第一个有名字的）。这些平台没有「当前登录账号」，展示名只是账号表里
+ *   排在前面的那一个；此前 `loggedInName` 恒为 null，顶栏永远只显示「未检测到 · N 个账号」
+ *   （issue #398）。
  *
  * ## 为什么 Trae 侧要在 WorkBuddy 作用域下也探测
  *
@@ -81,6 +86,64 @@ const UNKNOWN_STATUS: ScopeStatus = {
   accountCount: 0,
   attentionCount: null,
 };
+
+/** 外部积分平台的四个独立作用域（`doubao-cn` / `loomy-cn` / `raccoon-cn` / `minimax-cn`）。 */
+export type ExternalScopeProvider = api.ExternalCreditProvider;
+const EXTERNAL_SCOPE_PROVIDERS: readonly ExternalScopeProvider[] = ["doubao", "loomy", "raccoon", "minimax"];
+
+/** 一个外部平台作用域的聚合：账号数 + 顶栏展示名。 */
+export interface ExternalScopeAggregate {
+  count: number;
+  name: string | null;
+}
+
+export type ExternalScopeAggregateMap = Record<ExternalScopeProvider, ExternalScopeAggregate>;
+
+/** 空聚合（读不到账号列表时的诚实缺省，与 `UNKNOWN_STATUS` 同语义）。 */
+export function emptyExternalAggregates(): ExternalScopeAggregateMap {
+  return {
+    doubao: { count: 0, name: null },
+    loomy: { count: 0, name: null },
+    raccoon: { count: 0, name: null },
+    minimax: { count: 0, name: null },
+  };
+}
+
+/**
+ * 外部平台作用域的展示名：取**启用的账号里第一个有名字的**，全停用则取任意第一个有名字的。
+ *
+ * 外部平台没有 WorkBuddy / Trae 那种「当前登录账号」的概念（账号是并列的积分账号），
+ * 所以这里不去编一个「当前」，只是如实给出这张账号表里排在前面的展示名。
+ */
+export function externalScopeDisplayName(
+  accounts: readonly Pick<api.ExternalCreditAccount, "name" | "enabled">[],
+): string | null {
+  const named = accounts.filter((account) => (account.name ?? "").trim() !== "");
+  const preferred = named.find((account) => account.enabled !== false) ?? named[0];
+  return preferred ? preferred.name.trim() : null;
+}
+
+/**
+ * 把外部平台账号列表聚合成按 provider 分桶的 `{ count, name }`。
+ *
+ * ★ issue #398：此前只统计 `accountCount`，`loggedInName` 恒为 `null` ⇒ 顶栏作用域菜单
+ * 对豆包 / Loomy / 小浣熊 / MiniMax 永远只显示「未检测到 · N 个账号」，加了账号也看不到名字。
+ */
+export function aggregateExternalAccounts(
+  accounts: readonly Pick<api.ExternalCreditAccount, "provider" | "name" | "enabled">[],
+): ExternalScopeAggregateMap {
+  const out = emptyExternalAggregates();
+  for (const provider of EXTERNAL_SCOPE_PROVIDERS) {
+    const rows = accounts.filter((account) => account.provider === provider);
+    out[provider] = { count: rows.length, name: externalScopeDisplayName(rows) };
+  }
+  return out;
+}
+
+/** 外部平台作用域 → 顶栏状态（账号数 + 登录名；客户端安装 / 运行不适用于外部平台）。 */
+function externalScopeStatus(aggregate: ExternalScopeAggregate): ScopeStatus {
+  return { ...UNKNOWN_STATUS, accountCount: aggregate.count, loggedInName: aggregate.name };
+}
 
 /**
  * Trae 聚合快照的缓存键。
@@ -278,7 +341,7 @@ export function useScopeStatus(): {
    */
   refreshProduct: (product: "trae" | "qoder" | "doubao" | "loomy" | "raccoon" | "minimax") => Promise<string | null>;
 } {
-  const [externalCounts, setExternalCounts] = useState({ doubao: 0, loomy: 0, raccoon: 0, minimax: 0 });
+  const [externalAggregates, setExternalAggregates] = useState<ExternalScopeAggregateMap>(emptyExternalAggregates);
   useEffect(() => {
     let cancelled = false;
     /* 一次 `get_external_credit_accounts` 就够：三条 provider 命令各自都会读一次同一个
@@ -286,13 +349,9 @@ export function useScopeStatus(): {
     void api.getExternalCreditAccounts()
       .then((accounts) => {
         if (cancelled) return;
-        const counts = { doubao: 0, loomy: 0, raccoon: 0, minimax: 0 };
-        for (const account of accounts) {
-          if (account.provider in counts) counts[account.provider] += 1;
-        }
-        setExternalCounts(counts);
+        setExternalAggregates(aggregateExternalAccounts(accounts));
       })
-      .catch(() => { /* 读不到就保持 0：与 `UNKNOWN_STATUS` 的 accountCount 语义一致 */ });
+      .catch(() => { /* 读不到就保持空聚合：与 `UNKNOWN_STATUS` 的 accountCount 语义一致 */ });
     return () => { cancelled = true; };
   }, []);
   const cnStatus = useAccountsStore((s) => s.status);
@@ -335,12 +394,12 @@ export function useScopeStatus(): {
       "trae-global": trae.data?.global ?? UNKNOWN_STATUS,
       "qoder-cn": qoder.data?.cn ?? UNKNOWN_STATUS,
       "qoder-global": qoder.data?.global ?? UNKNOWN_STATUS,
-      "doubao-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.doubao },
-      "loomy-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.loomy },
-      "raccoon-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.raccoon },
-      "minimax-cn": { ...UNKNOWN_STATUS, accountCount: externalCounts.minimax },
+      "doubao-cn": externalScopeStatus(externalAggregates.doubao),
+      "loomy-cn": externalScopeStatus(externalAggregates.loomy),
+      "raccoon-cn": externalScopeStatus(externalAggregates.raccoon),
+      "minimax-cn": externalScopeStatus(externalAggregates.minimax),
     }),
-    [cnStatus, cnAccounts, globalStatus, globalAccounts, trae.data, qoder.data, externalCounts],
+    [cnStatus, cnAccounts, globalStatus, globalAccounts, trae.data, qoder.data, externalAggregates],
   );
 
   // 见返回类型处的说明：refresh 不抛错 ⇒ 刷新完成后从 store 读最新 entry 判成败。
@@ -350,7 +409,13 @@ export function useScopeStatus(): {
         try {
           const result = await api.refreshExternalCreditProvider(product);
           const accounts = result.accounts ?? [];
-          setExternalCounts((current) => ({ ...current, [product]: accounts.length }));
+          /* 刷新返回的是单个 provider 的账号行（不一定带 `provider` 字段），直接按
+             `product` 归档：账号数 + 顶栏展示名一起更新，顶栏名字才跟得上新增 / 改名。 */
+          const refreshedName = externalScopeDisplayName(accounts);
+          setExternalAggregates((current) => ({
+            ...current,
+            [product]: { count: accounts.length, name: refreshedName },
+          }));
           /* `refresh_provider` 永远返回 Ok，失败的账号在行内带 `ok: false` + `error`。
              只要有一个账号失败就必须把错误冒泡出去 —— 否则顶栏会弹「已刷新」，
              而页面自己的告警说「凭据已失效」，两个提示互相打架。 */
