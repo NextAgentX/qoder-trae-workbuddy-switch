@@ -1,25 +1,54 @@
 {
-  "version": "2026.12.301751",
-  "publishedAt": "2026-12-30T17:51:00+08:00",
+  "version": "2026.12.312143",
+  "publishedAt": "2026-12-31T21:43:00+08:00",
   "sections": [
+    {
+      "title": "新功能",
+      "items": [
+        "账号卡「更多」菜单与详情抽屉新增「重新登录」入口（#397）：凭据失效（需重新登录 / 已过期）后不必删号重加或翻找「添加账号 → 扫码登录」。菜单首项与详情抽屉的凭据操作区都能直接打开 OAuth 扫码登录弹窗，并提示用同一个账号扫码；新凭据会覆盖现有记录并清除「需重新登录」标记。账号页（卡片 / 表格 / 详情抽屉）与聚合账号页均已接入。"
+      ]
+    },
     {
       "title": "问题修复",
       "items": [
-        "外部平台账号页刷新余额后停用账号开关被误显示为启用（#396）：在豆包 / Loomy / 小浣熊账号页把账号开关切为「停用」后，点击任意账号的「重新查询该账号余额」，其他已停用账号会暂时显示回开启状态（落库数据仍是停用）。",
-        "后端 refresh_provider 三个返回分支补齐 enabled 与 autoCheckin，并与账号列表行字段对齐：成功时显式返回 error: null，同时补充 upstreamCode / failureAt / lastRequestId / verificationRestored；",
-        "前端 onRefreshAccount 改为按 id 合并刷新结果（mergeRefreshedAccounts），保留本地已有治理字段，只覆盖刷新接口返回的字段；账号刷新成功恢复时还会正确清掉旧的错误文案与失败诊断，不再残留「需关注」标记；",
-        "新增前端合并单测（残缺响应不弹回启用、显式 enabled 可更新、成功刷新清掉旧错误与失败诊断），同步更新 minimax_refresh_is_skipped_without_setting_error 单测断言刷新行字段。"
+        "「移出回收站并更新凭据」后仍显示「需重新登录」（#397）：回收站恢复覆盖凭据后清掉旧条目的 needs_relogin / needs_relogin_reason，并把本次扫码的 refreshedAt 一并带入，避免刚登录就被保活当成很久没刷新再轮换一次。",
+        "外部平台作用域不显示账号名（#398）：豆包 / Loomy / 小浣熊 / MiniMax 作用域在顶栏显示账号展示名（取启用账号里第一个有名字的），不再只显示「未检测到 · N 个账号」。",
+        "WorkBuddy 自动签到默认开启、与 Trae / Qoder 不一致（#398）：三平台签到默认值统一为关闭（opt-in），只影响新装或没有配置文件的情况，已有配置里的显式值保持不变；「设置 → 计划任务 → 签到」和账号页「自动签到」开关仍可手动打开。",
+        "识别 401 响应头里的会话吊销信号（#351）：网关 401 且响应头 www-authenticate 含 Session has been revoked 时，错误信息会带上该标记，事件与技术摘要里能直接看出是会话已吊销而不是裸 401；仍保持保守处置（不判死账号、短冷却）。",
+        "issue 模板里的诊断包路径修正（#397）：改为「设置 → 权限与诊断 → 危险操作 → 导出诊断包」。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "PR #396 补充提交后 5 项 CI 全绿（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows、PR summary）；",
-        "本地回归：cargo fmt --all -- --check 通过；buddy-switch-core 的 external_credits 单测 23 passed；vitest external-refresh-merge 3 passed；tsc --noEmit 通过。"
+        "PR #400、#401 除 macOS 任务为平台侧排队超时取消（0 步执行）外均通过，汇总门禁 PR summary 通过；",
+        "本地：cargo test -p buddy-switch-core --lib 2277 passed；npm run build（tsc + 契约检查 + 原型校验 + vitest 139 passed + vite build）通过；cargo fmt --all -- --check 通过。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.301751",
+      "publishedAt": "2026-12-30T17:51:00+08:00",
+      "sections": [
+        {
+          "title": "问题修复",
+          "items": [
+            "外部平台账号页刷新余额后停用账号开关被误显示为启用（#396）：在豆包 / Loomy / 小浣熊账号页把账号开关切为「停用」后，点击任意账号的「重新查询该账号余额」，其他已停用账号会暂时显示回开启状态（落库数据仍是停用）。",
+            "后端 refresh_provider 三个返回分支补齐 enabled 与 autoCheckin，并与账号列表行字段对齐：成功时显式返回 error: null，同时补充 upstreamCode / failureAt / lastRequestId / verificationRestored；",
+            "前端 onRefreshAccount 改为按 id 合并刷新结果（mergeRefreshedAccounts），保留本地已有治理字段，只覆盖刷新接口返回的字段；账号刷新成功恢复时还会正确清掉旧的错误文案与失败诊断，不再残留「需关注」标记；",
+            "新增前端合并单测（残缺响应不弹回启用、显式 enabled 可更新、成功刷新清掉旧错误与失败诊断），同步更新 minimax_refresh_is_skipped_without_setting_error 单测断言刷新行字段。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "PR #396 补充提交后 5 项 CI 全绿（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows、PR summary）；",
+            "本地回归：cargo fmt --all -- --check 通过；buddy-switch-core 的 external_credits 单测 23 passed；vitest external-refresh-merge 3 passed；tsc --noEmit 通过。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.301556",
       "publishedAt": "2026-12-30T15:56:00+08:00",
