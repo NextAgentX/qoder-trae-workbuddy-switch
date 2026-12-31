@@ -8900,7 +8900,8 @@ mod tests {
         assert_eq!(body["checkin_times"], json!(["09:00", "21:00"]));
         assert_eq!(body["activity_times"], json!(["10:00"]));
         assert_eq!(body["activity_report_count"], json!(5));
-        assert_eq!(body["checkin_enabled"], json!(true));
+        // issue #398：WorkBuddy 自动签到默认关闭（与 Trae / Qoder 签到统一为 opt-in）。
+        assert_eq!(body["checkin_enabled"], json!(false));
         assert!(
             // 用 `contains_key` 而不是 `body.get("…")`：`check:api` 的 [naming] 规则要求
             // 服务端任何 `.get("snake_key")` 都必须带 camelCase 双读（前端发 camelCase），

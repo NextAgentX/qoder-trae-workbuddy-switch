@@ -291,6 +291,7 @@ pub struct ScheduleConfig {
     pub trae_jwt_refresh_jitter_minutes: u32,
     pub qoder_checkin_jitter_minutes: u32,
     pub qoder_keepalive_jitter_minutes: u32,
+    /// WorkBuddy 自动签到开关。**默认关闭**（issue #398 起与 Trae / Qoder 签到统一：替用户去领东西要 opt-in）。
     pub checkin_enabled: bool,
     pub travel_enabled: bool,
     pub activity_enabled: bool,
@@ -307,19 +308,29 @@ pub struct ScheduleConfig {
     pub activity_report_count: u32,
 }
 
-/// 默认排程：WorkBuddy 六类与参考实现 `DefaultSchedule` 逐字一致。
+/// 默认排程：时点与参考实现 `DefaultSchedule` 逐字一致（整点 `09:00` / `21:00` 等）。
 ///
-/// 时点仍是整点（`09:00` / `21:00` 等）：分钟粒度是**新增能力**，不是**新默认值**——
+/// 时点仍是整点：分钟粒度是**新增能力**，不是**新默认值**——
 /// 改默认会让老用户（以及「参考实现逐字一致」这条约定）的触发时刻无故漂移。
 ///
-/// ## 唯一的偏离：Trae 自动签到**默认关闭**
+/// ## 三条签到任务统一**默认关闭**（issue #398）
 ///
-/// 其余六类默认启用是**历史既定事实**（参考实现如此，改了会让老用户的功能静默消失）。
-/// Trae 这条是本产品新增的能力，且它会**对外发请求**：默认打开等于「升级后凭空开始
-/// 拿用户的 Trae 凭据去签到」——那不是用户授权过的行为。时点仍预置 09:00/21:00，
-/// 用户打开开关即可用，不需要先配时间。
+/// `checkin_enabled` / `trae_checkin_enabled` / `qoder_checkin_enabled` 一律 `false`：
+/// 签到是**替用户去上游领东西**，且会**对外发请求**——默认打开等于「装完 / 升级后
+/// 凭空拿用户的凭据去签到」，那不是用户授权过的行为。
+/// （2026-12 之前 WorkBuddy 的 `checkin_enabled` 沿自参考实现的历史默认是 `true`，
+/// 于是「启动程序 WorkBuddy 自动签、Trae 手动签」，三处不统一；#398 起统一为 opt-in。
+/// 老用户已经落盘的 `schedule_config.json` 里有显式的 `checkin_enabled`，不受影响。）
 ///
-/// ## 第二处偏离：Trae JWT 自动续期**默认开启**
+/// 时点仍预置 09:00 / 21:00：用户打开开关即可用，不需要先配时间。
+///
+/// ## 其余默认值
+///
+/// travel / activity / keepalive / cat 默认启用是**历史既定事实**（参考实现如此，
+/// 改了会让老用户的功能静默消失）；Trae JWT 续期与 Qoder 保活默认启用，是因为它们
+/// 维持的是用户自己交出来的登录态（见下文）。
+///
+/// ## Trae JWT 自动续期**默认开启**
 ///
 /// 与上一条**方向相反**，但判据是同一个：这件事用户**已经授权过**。
 ///
@@ -373,7 +384,8 @@ pub fn default_schedule() -> ScheduleConfig {
         trae_jwt_refresh_jitter_minutes: 0,
         qoder_checkin_jitter_minutes: 0,
         qoder_keepalive_jitter_minutes: 0,
-        checkin_enabled: true,
+        // issue #398：WorkBuddy 签到与 Trae / Qoder 签到统一默认关闭（替用户去领东西要 opt-in）。
+        checkin_enabled: false,
         travel_enabled: true,
         activity_enabled: true,
         keepalive_enabled: true,
@@ -725,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_reference_and_enable_all_tasks() {
+    fn defaults_match_reference_and_checkin_defaults_off() {
         let cfg = default_schedule();
         // 默认仍是**整点**：分钟粒度是新增能力，不是新默认值（改默认会让老用户的
         // 触发时刻无故漂移，也破坏「与参考实现逐字一致」这条约定）。
@@ -741,12 +753,15 @@ mod tests {
         // 09:00 那一轮只能重复签昨天的实例（见 `default_schedule` 里的注释）。
         assert_eq!(cfg.qoder_checkin_times, vec![t(10, 5), t(21, 0)]);
         assert_eq!(cfg.qoder_keepalive_times, vec![t(22, 0)]);
-        // WorkBuddy 的五类默认全启用（与参考实现逐字一致，改了会让老用户的功能静默消失）。
-        // Trae / Qoder 各两条**方向相反**，判据相同（见 `default_schedule` 的文档）：
-        //   · `*_checkin` 默认**关**（替用户去领东西，他没要求过，故 opt-in）；
-        //   · `*_keepalive` / `trae_jwt_refresh` 默认**开**（维持用户自己交出来的登录态）。
+        // 三条**签到**任务默认全关（issue #398：替用户去领东西，他没要求过，故 opt-in）：
+        // `checkin` / `trae_checkin` / `qoder_checkin` 一律 `false`，三处口径统一。
+        // WorkBuddy 其余四类与 `trae_jwt_refresh` / `qoder_keepalive` 默认**开**
+        // （前者与参考实现逐字一致；后者是维持用户自己交出来的登录态）。
         for task in ScheduleTask::all() {
-            let expected = !matches!(task, ScheduleTask::TraeCheckin | ScheduleTask::QoderCheckin);
+            let expected = !matches!(
+                task,
+                ScheduleTask::Checkin | ScheduleTask::TraeCheckin | ScheduleTask::QoderCheckin
+            );
             assert_eq!(
                 task.enabled(&cfg),
                 expected,
@@ -754,6 +769,11 @@ mod tests {
                 task.as_str()
             );
         }
+        assert!(
+            !cfg.checkin_enabled,
+            "WorkBuddy 自动签到自 #398 起必须**默认关闭**：与 Trae / Qoder 签到统一为 opt-in，\
+             不再「启动程序就自动签」"
+        );
         assert!(
             !cfg.trae_checkin_enabled,
             "Trae 自动签到必须**默认关闭**：默认打开等于升级后凭空拿用户凭据去签到"
@@ -1045,8 +1065,10 @@ mod tests {
 
     #[test]
     fn next_wake_groups_multiple_tasks_on_same_hour() {
-        // 默认配置下 checkin / travel / trae_jwt_refresh 都在 9 点；08:00 唤醒时三者同槽。
-        let cfg = default_schedule();
+        // 默认配置下 travel / trae_jwt_refresh 都在 9 点；08:00 唤醒时两者同槽。
+        // 签到默认关（#398），这里显式打开 checkin 以验证三者在同一槽位里分组。
+        let mut cfg = default_schedule();
+        cfg.checkin_enabled = true;
         let (at, kinds) = next_wake(&cfg, cst_ms(2026, 9, 16, 8, 0));
         assert_eq!(at, Some(cst_ms(2026, 9, 16, 9, 0)));
         assert_eq!(
@@ -1058,8 +1080,9 @@ mod tests {
     #[test]
     fn next_wake_returns_earliest_across_task_families() {
         // 08:00：cat=1(次日) / activity=10 / checkin&travel&trae_jwt_refresh=9 /
-        // keepalive=22 → 9 点。
-        let cfg = default_schedule();
+        // keepalive=22 → 9 点。（签到默认关，显式打开。）
+        let mut cfg = default_schedule();
+        cfg.checkin_enabled = true;
         let (at, kinds) = next_wake(&cfg, cst_ms(2026, 9, 16, 8, 0));
         assert_eq!(at, Some(cst_ms(2026, 9, 16, 9, 0)));
         assert_eq!(
@@ -1072,14 +1095,13 @@ mod tests {
     #[test]
     fn next_wake_honours_minute_level_times() {
         let mut cfg = default_schedule();
-        // 把签到挪到 09:37，其余任务全部关掉 ⇒ 下一次唤醒必须是 09:37。
+        // 把签到挪到 09:37，仅保留 checkin（默认关 ⇒ 显式打开），其余任务全部关掉
+        // ⇒ 下一次唤醒必须是 09:37。
         cfg.checkin_times = vec![t(9, 37)];
         // 走 `set_enabled`（宏生成的按任务写开关）而不是手写 match：新增一类任务时
         // 这里**不会再漏**——旧写法是全穷举 match，加第十类就编译失败（真实踩过）。
         for task in ScheduleTask::all() {
-            if task != ScheduleTask::Checkin {
-                task.set_enabled(&mut cfg, false);
-            }
+            task.set_enabled(&mut cfg, task == ScheduleTask::Checkin);
         }
         let (at, kinds) = next_wake(&cfg, cst_ms(2026, 9, 16, 9, 0));
         assert_eq!(at, Some(cst_ms(2026, 9, 16, 9, 37)));
@@ -1708,10 +1730,9 @@ mod tests {
         let mut cfg = default_schedule();
         cfg.checkin_times = vec![t(9, 0)];
         cfg.checkin_jitter_minutes = 30;
+        // 签到默认关（#398）：只留 checkin 一个任务，且必须显式打开。
         for task in ScheduleTask::all() {
-            if task != ScheduleTask::Checkin {
-                task.set_enabled(&mut cfg, false);
-            }
+            task.set_enabled(&mut cfg, task == ScheduleTask::Checkin);
         }
         let now = cst_ms(2026, 10, 17, 8, 0);
         let (at, kinds) = next_wake(&cfg, now);

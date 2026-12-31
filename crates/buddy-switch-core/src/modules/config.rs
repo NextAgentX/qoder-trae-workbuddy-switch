@@ -591,9 +591,12 @@ pub fn clear_codebuddy_cn_app_cache() {
 /// 「是否启用 / 保活天数 / 懒刷新间隔」。**旧的时间窗口字段 `start_hour` / `end_hour` 已删除**：
 /// 它们没有任何读取方（纯死字段），留着会让「改它就能改签到时间」的错觉一直存在；老配置文件
 /// 里残留的这两个键会在下次保存时被自然丢弃（合并从默认值出发，只透传白名单内的键）。
+///
+/// `enabled` 自 issue #398 起默认 **`false`**（与 `schedule.rs::default_schedule()` 的
+/// `checkin_enabled` 同步）：签到会替用户向上游发请求，必须用户显式开启。
 pub fn default_checkin_config() -> Value {
     json!({
-        "enabled": true,
+        "enabled": false,
         "keepalive_days": 0,
         "lazy_refresh_hours": 24,
     })
@@ -1566,7 +1569,8 @@ mod tests {
     #[test]
     fn auto_checkin_config_carries_no_dead_time_window_fields() {
         let cfg = default_checkin_config();
-        assert_eq!(cfg.get("enabled").and_then(Value::as_bool), Some(true));
+        // issue #398：自动签到默认关闭（要用户显式开启）。
+        assert_eq!(cfg.get("enabled").and_then(Value::as_bool), Some(false));
         assert!(
             cfg.get("start_hour").is_none(),
             "start_hour 是死字段，不应再出现在默认签到配置里"
@@ -1582,7 +1586,7 @@ mod tests {
             "start_hour 不得再被透传"
         );
         assert!(merged.get("end_hour").is_none(), "end_hour 不得再被透传");
-        assert_eq!(merged.get("enabled").and_then(Value::as_bool), Some(true));
+        assert_eq!(merged.get("enabled").and_then(Value::as_bool), Some(false));
     }
 
     #[test]
@@ -1598,7 +1602,7 @@ mod tests {
         );
 
         let corrupt = merge_checkin_config(&json!({"enabled": "no", "lazy_refresh_hours": null}));
-        assert_eq!(corrupt.get("enabled").and_then(Value::as_bool), Some(true));
+        assert_eq!(corrupt.get("enabled").and_then(Value::as_bool), Some(false));
         assert_eq!(
             corrupt.get("lazy_refresh_hours").and_then(Value::as_i64),
             Some(24)
