@@ -1188,23 +1188,13 @@ async fn v2_stream_initial_frame_replayed() {
         resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
         Some("text/event-stream")
     );
-    // 逐段拉取直到拿到 route 事件帧，随后丢弃流（SSE 不主动关闭，避免悬挂死锁）。
     let mut body = resp.into_body().into_data_stream();
-    let mut collected = Vec::new();
-    for _ in 0..8 {
-        match body.next().await {
-            Some(Ok(bytes)) => {
-                collected.extend_from_slice(&bytes);
-                if collected.windows(7).any(|w| w == b"event:") {
-                    break;
-                }
-            }
-            Some(Err(_)) => break,
-            None => break,
-        }
-    }
-    drop(body);
-    let text = String::from_utf8_lossy(&collected);
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.next())
+        .await
+        .expect("等待初始事件超时")
+        .expect("未收到初始事件")
+        .expect("读取初始事件失败");
+    let text = String::from_utf8_lossy(&frame);
     assert!(text.contains("event: route"));
     assert!(text.contains("codex"));
 }

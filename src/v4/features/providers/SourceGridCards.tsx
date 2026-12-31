@@ -69,7 +69,7 @@ export function SubscriptionSourceCard({
       title={meta.name}
       subtitle={`授权订阅 · ${meta.modeLabel}`}
       tile={{ text: meta.name.slice(0, 2).toUpperCase() }}
-      corner={<span className="chip outline" data-role="source-kind-badge">授权订阅</span>}
+      corner={<span className="chip outline" data-role="source-kind-badge">配置只读</span>}
       chips={
         <>
           {meta.gateway ? (

@@ -7,7 +7,7 @@
 // 真实网络结果一律由 mock 提供，不伪造 200。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 
 import { WorkBuddyLogin } from "../WorkBuddyLogin";
@@ -17,6 +17,7 @@ import type { RealLoginProps } from "../shared";
 const apiMocks = vi.hoisted(() => ({
   oauthStart: vi.fn(),
   oauthStatus: vi.fn(),
+  oauthDecision: vi.fn(),
   accountsPasteCredential: vi.fn(),
   importLocal: vi.fn(),
   setAccountRemark: vi.fn(),
@@ -117,6 +118,7 @@ beforeEach(() => {
     expiresIn: 300,
   });
   apiMocks.oauthStatus.mockResolvedValue({ done: false });
+  apiMocks.oauthDecision.mockResolvedValue({ done: true, cancelled: true });
   apiMocks.accountsPasteCredential.mockResolvedValue({
     ok: true,
     account: { id: "p1", email: "paste@example.com", nickname: null },
@@ -231,6 +233,66 @@ describe("WorkBuddyLogin · 校验", () => {
 });
 
 describe("WorkBuddyLogin · OAuth 真实链路", () => {
+  it("回收站仅经独立按钮确认一次；保留旧备注，不应用表单备注", async () => {
+    apiMocks.oauthStatus.mockResolvedValueOnce({ done: true, restoreRequired: true });
+    apiMocks.oauthDecision.mockResolvedValueOnce({ done: true, result: { id: "stable" } });
+    const view = renderLogin({ initialScope: "wb-cn" });
+    fireEvent.change($("#acc-note")!, { target: { value: "新备注" } });
+    clickSave();
+    const confirm = await view.findByRole("button", { name: "恢复并使用本次登录结果" });
+    clickTest();
+    clickSave();
+    expect(apiMocks.oauthDecision).not.toHaveBeenCalled();
+    expect(storeMocks.reconcileAccounts).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(view.onChanged).toHaveBeenCalledTimes(1));
+    expect(apiMocks.oauthDecision).toHaveBeenCalledTimes(1);
+    expect(apiMocks.oauthDecision).toHaveBeenCalledWith("login-1", "cn", true);
+    expect(storeMocks.reconcileAccounts).toHaveBeenCalledWith("cn");
+    expect(apiMocks.setAccountRemark).not.toHaveBeenCalled();
+  });
+
+  it.each(["切区", "取消", "卸载"])("待恢复时%s 只丢弃本次结果", async (action) => {
+    apiMocks.oauthStatus.mockResolvedValueOnce({ done: true, restoreRequired: true });
+    const view = renderLogin({ initialScope: "wb-global" });
+    clickSave();
+    await view.findByText("恢复并使用本次登录结果");
+    if (action === "切区") setScope("wb-cn");
+    if (action === "取消") fireEvent.click(view.getByRole("button", { name: "取消" }));
+    view.unmount();
+    expect(apiMocks.oauthDecision).toHaveBeenCalledTimes(1);
+    expect(apiMocks.oauthDecision).toHaveBeenCalledWith("login-1", "global", false);
+    expect(view.onChanged).not.toHaveBeenCalled();
+    expect(apiMocks.setAccountRemark).not.toHaveBeenCalled();
+  });
+
+  it("过期确认不显示成功，允许重新登录", async () => {
+    apiMocks.oauthStatus.mockResolvedValueOnce({ done: true, restoreRequired: true });
+    apiMocks.oauthDecision.mockResolvedValueOnce({ done: true, error: "登录已过期" });
+    const view = renderLogin({ initialScope: "wb-cn" });
+    clickSave();
+    fireEvent.click(await view.findByText("恢复并使用本次登录结果"));
+    await view.findByText("重新发起 OAuth 登录");
+    expect(view.onChanged).not.toHaveBeenCalled();
+    expect(storeMocks.reconcileAccounts).not.toHaveBeenCalled();
+  });
+
+  it("切区后迟到的旧轮询结果不会弹出恢复操作", async () => {
+    let finish!: () => void;
+    apiMocks.oauthStatus.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ done: true, restoreRequired: true });
+    }));
+    const view = renderLogin({ initialScope: "wb-cn" });
+    clickSave();
+    await waitFor(() => expect(apiMocks.oauthStatus).toHaveBeenCalled());
+    setScope("wb-global");
+    await act(async () => finish());
+    expect(apiMocks.oauthDecision).toHaveBeenCalledWith("login-1", "cn", false);
+    expect(view.queryByText("恢复并使用本次登录结果")).toBeNull();
+    expect(view.onChanged).not.toHaveBeenCalled();
+  });
+
   it("成功：oauthStart→轮询 done→reconcile/备注/onChanged，再点添加关闭且不重复发起", async () => {
     apiMocks.oauthStatus
       .mockResolvedValueOnce({ done: false })

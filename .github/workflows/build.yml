@@ -17,15 +17,53 @@ on:
           - linux-x64
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-${{ github.event_name == 'push' && 'release' || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
+  quality:
+    uses: ./.github/workflows/pr-check.yml
+
   select-matrix:
     name: Select platforms
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
+      version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - id: version
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            node scripts/stamp-version.mjs --tag "$GITHUB_REF_NAME"
+          else
+            node scripts/stamp-version.mjs
+          fi
+          node scripts/stamp-version.mjs --check
+          VER=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then test "v$VER" = "$GITHUB_REF_NAME"; fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          if [[ "$VER" == *-* ]]; then echo channel=preview; else echo channel=stable; fi >> "$GITHUB_OUTPUT"
+          node scripts/prepare-release-notes.mjs --markdown
+          python3 -B scripts/test-release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: |
+            release-notes.md
+            src/data/release-notes.json
+          if-no-files-found: error
       - id: set
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -145,7 +183,7 @@ jobs:
 
   build:
     name: ${{ matrix.name }}
-    needs: select-matrix
+    needs: [select-matrix, quality]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select-matrix.outputs.matrix) }}
@@ -153,6 +191,8 @@ jobs:
     # linux-arm64 是**交叉编译**（runner 只有 x64）。两条变量都只对
     # `aarch64-unknown-linux-gnu` 这一个目标生效，不会干扰其它平台的原生构建。
     env:
+      VER: ${{ needs.select-matrix.outputs.version }}
+      BUDDY_SWITCH_UPDATE_CHANNEL: ${{ needs.select-matrix.outputs.channel }}
       # Rust 链接器
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
       # `rusqlite` 走 `bundled` feature ⇒ `libsqlite3-sys` 会用 `cc` **现场编译**
@@ -161,9 +201,9 @@ jobs:
       CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
       PKG_CONFIG_ALLOW_CROSS: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
 
@@ -222,10 +262,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf gcc-aarch64-linux-gnu
 
-      # dmgbuild writes Finder metadata without opening Finder, so DMGs keep
-      # their large icons and drag arrow in headless macOS runners.
-      - name: Set up Python for dmgbuild
-        if: runner.os == 'macOS'
+      # 每个平台都要生成收据（hashlib.file_digest 需要 Python 3.11+）。
+      - name: Set up Python for artifact receipts and dmgbuild
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -240,36 +278,16 @@ jobs:
             "dmgbuild==1.6.7"
           echo "$DMGBUILD_VENV/bin" >> "$GITHUB_PATH"
 
-      # 版本号唯一来源：tag 触发时 tag 是唯一真相；非 tag 触发按打包时刻生成
-      # <YYYY>.<MMDD>.<HHmm>[-rc.N]（前导不补零；与本地打包同一份规则，见 scripts/stamp-version.mjs）。
-      #
-      # ⚠️ 必须**不带 `--print`** 调用。`--print` 是 printOnly：只打印、不写入任何
-      # 版本载体。只取一个变量而不落盘时，Tauri 会继续用仓库里 committed 的旧版本
-      # 命名产物（`BuddySwitch_<旧版本>_x64-setup.exe`），而后续断言/清单用的是新算出的
-      # 值 → Windows 的 `Build desktop app` 里的陈旧包守卫必然触发 `exit 1`。
-      # 放在这里（而非打包那一步）是为了让「server 二进制 / 桌面 App / updater 清单」
-      # 三步拿到**同一个** VER —— VER 经 GITHUB_ENV 向后传递。
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
       - name: Stamp version
         shell: bash
         run: |
-          if [[ "${GITHUB_REF_NAME#v}" =~ ^[0-9] ]]; then
-            sh scripts/stamp-version.sh --tag "$GITHUB_REF_NAME"
-          else
-            sh scripts/stamp-version.sh
-          fi
-          VER=$(node -p "require('./package.json').version")
-          echo "VER=$VER" >> "$GITHUB_ENV"
-          echo "stamped version: $VER"
-          # 打包内置的「本版说明」（离线兜底，`src/data/release-notes.json`）必须跟着版本走：
-          # 它由 `docs/releases/<版本>.md` 或提交分组推导，**不重生成就是上一版的内容**
-          # （门禁 `check:scope` 会比对版本号，不重生成直接红）。
-          #
-          # ⚠️ 非 tag 触发（workflow_dispatch / 本地）时，版本号是刚按**时钟**生成的，
-          #   git 里没有同名 tag。脚本会自己退到 `HEAD` 当区间终点（`revExists()`），
-          #   千万**不要**在这里补 `--from` / `--tag` 去「修」它 —— 那只会把真实 tag
-          #   与时钟版本混在一起，产出一份版本号对不上的说明（2026-11-06 之前就是这样：
-          #   dispatch 构建一律红在 Build frontend 的版本说明断言上，一个安装包都产不出）。
-          node scripts/gen-release-notes.mjs --json src/data/release-notes.json
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/stamp-version.mjs --tag "v$VER"
+          node scripts/stamp-version.mjs --check
+          node scripts/prepare-release-notes.mjs --check
 
       # `tauri.conf.json` 的 `createUpdaterArtifacts: true` 使签名私钥成为**打包硬依赖**：
       # 少了它，`tauri build` 会先跑完 ~5 分钟的 Rust 编译，最后才抛一句难定位的错。
@@ -303,7 +321,7 @@ jobs:
         env:
           CHECK_PROTO_TIMEOUT_MS: ${{ matrix.name == 'mac-arm64' && '600000' || '180000' }}
         run: |
-          npm install
+          npm ci
           npm run build
 
       # CLI 二进制
@@ -326,7 +344,7 @@ jobs:
             echo "--- perl in use ---"
             perl -v | head -3
           fi
-          cargo build -p buddy-switch-server --release --target ${{ matrix.target }}
+          cargo build --locked -p buddy-switch-server --release --target ${{ matrix.target }}
           mkdir -p dist-bin
 
       # CLI 裸二进制：npm 平台包需要它（装进 `npm/platform/*/bin/<cli_bin>`）。
@@ -334,7 +352,7 @@ jobs:
       # job（与 Release 解耦，理由见该 job 的注释），所以这里把它**一并打进 artifact**，
       # 供那个 job 取用。
       # ⚠️ 文件名必须等于 matrix 的 `cli_bin`（那个 job 按这个名字取）；
-      #   `release` job 会把它从 Release 资产里剔除 —— Release 只留桌面 App。
+      #   `release` job 会加 -cli- 标记，避免与桌面安装包混淆。
       - name: Stage CLI binary for npm
         shell: bash
         run: |
@@ -356,17 +374,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          # 版本号由 scripts/stamp-version.sh 统一推导（本地与 CI 同一份规则）。
-          # tag 触发时 tag 是唯一真相；非 tag 触发按打包时刻生成 <YYYY>.<MMDD>.<HHmm>。
-          # 注意必须是 3 段：Cargo 拒绝 4 段 semver（`2026.9.18.1214` 会编译失败）。
-          # VER 由前面的 `Stamp version` 步骤写入 GITHUB_ENV，本步骤直接读 $VER。
-          # ⚠️ 不要在这里「重新推导」：`stamp-version.sh --print` **只打印不写入**，
-          # 而且分散在多步里独立调用可能跨分钟边界拿到不同的值 ——
-          # 那样产出的安装包名与后面的断言/清单就会互相对不上。
           BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
           # cargo cache 会保留旧 NSIS/DMG/AppImage；不清理就会把旧产物带进 Release。
           rm -rf "$BUNDLE_ROOT"
-          npm run tauri -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          extra=()
+          if [[ "$BUDDY_SWITCH_UPDATE_CHANNEL" == preview ]]; then
+            echo '{"plugins":{"updater":{"endpoints":["https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/download/preview/preview.json"]}}}' > preview.conf.json
+            extra=(--config "$PWD/preview.conf.json")
+          fi
+          npm run tauri -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${extra[@]}"
           echo "bundle after build:"
           find "$BUNDLE_ROOT" -type f | sort || true
           if [ "${{ matrix.bundles }}" = "nsis" ]; then
@@ -397,12 +413,6 @@ jobs:
           UPDATE_ARCHIVE_NAME: ${{ matrix.update_archive_name }}
           BUNDLE_DIR: target/${{ matrix.target }}/release/bundle/${{ matrix.update_bundle }}
         run: |
-          # 与 Build desktop app 同一份规则：必须用同一个 VER，
-          # 否则 updater 资产名会与上一步产出的安装包名对不上。
-          # VER 由前面的 `Stamp version` 步骤写入 GITHUB_ENV，本步骤直接读 $VER。
-          # ⚠️ 不要在这里「重新推导」：`stamp-version.sh --print` **只打印不写入**，
-          # 而且分散在多步里独立调用可能跨分钟边界拿到不同的值 ——
-          # 那样产出的安装包名与后面的断言/清单就会互相对不上。
           echo "updater bundle dir: $BUNDLE_DIR (version $VER)"
           ls -la "$BUNDLE_DIR" || true
           # createUpdaterArtifacts 产出的「可自更新归档」各平台不同：
@@ -439,15 +449,18 @@ jobs:
           TARGET_NAME="${UPDATE_ARCHIVE_NAME:-$(basename "$ARCHIVE")}"
           if [ "$TARGET_NAME" != "$(basename "$ARCHIVE")" ]; then
             cp "$ARCHIVE" "dist-bin/$TARGET_NAME"
-            cp "$ARCHIVE.sig" "dist-bin/$TARGET_NAME.sig"
           fi
+          cp "$ARCHIVE.sig" "dist-bin/$TARGET_NAME.sig"
           if [ "$UPDATE_OS" = "windows" ]; then
             cmp -s "dist-bin/$TARGET_NAME" "dist-bin/BuddySwitch_${VER}_x64-setup.exe"
           fi
-          UPDATE_VERSION="$VER" sh scripts/gen-update-json.sh
+          UPDATE_VERSION="$VER" sh scripts/gen-update-json.sh "${GITHUB_REPOSITORY%/*}" "${GITHUB_REPOSITORY#*/}"
           MANIFEST="$BUNDLE_DIR/latest-${UPDATE_OS}-${UPDATE_ARCH}.json"
           test -f "$MANIFEST"
           cp "$MANIFEST" dist-bin/
+
+      - name: Record build inputs and checksums
+        run: python scripts/verify-release.py "${{ matrix.name }}"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -455,20 +468,76 @@ jobs:
           path: dist-bin/
           if-no-files-found: error
 
-  # npm 平台包发布 —— **与 Release 解耦**。
-  #
-  # 原先这一步在 `build` job 内部、且排在 `Build desktop app` **之前**：只要 npm 发布失败
-  # （最典型是 `NPM_TOKEN` 未配置），桌面端产物就不会上传，`release` 又因 `needs: build`
-  # 被跳过 —— 二进制发布被 npm 发布拖累。两者本应互不依赖：
-  # CLI 二进制走 npm registry，Release 只留桌面 App（这正是原注释写明的前提）。
-  # 拆开后：npm 失败只影响本 job，Release 照常产出。
-  #
-  # `runs-on: ubuntu-latest` 是**刻意**的 —— npm publish 与系统无关；
-  # 复用 `select-matrix` 的 matrix 只为取 `platform_tag` / `cli_bin` 这两个唯一真源，
-  # 不另抄一份平台清单（抄了必然漂移）。
+  release:
+    name: Verify and publish complete release
+    needs: [quality, select-matrix, build]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_RELEASES == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      VER: ${{ needs.select-matrix.outputs.version }}
+      CHANNEL: ${{ needs.select-matrix.outputs.channel }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '@(mac|linux|win)-*'
+          path: artifacts
+          merge-multiple: true
+      - name: Verify required artifacts
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          test "v$VER" = "$GITHUB_REF_NAME"
+          if [[ "$VER" == *-* ]]; then test "$CHANNEL" = preview; else test "$CHANNEL" = stable; fi
+          cp src/data/release-notes.json artifacts/
+          python3 scripts/verify-release.py
+          rm artifacts/*.receipt
+          python3 scripts/merge-update-manifests.py artifacts
+          if [[ "$CHANNEL" == preview ]]; then
+            mv artifacts/latest.json artifacts/preview.json
+            rm artifacts/latest-*.json
+          fi
+          for f in artifacts/buddy-switch-*; do
+            mv "$f" "artifacts/buddy-switch-cli-${f#artifacts/buddy-switch-}"
+          done
+          echo "$GITHUB_SHA" > artifacts/commit.txt
+          (cd artifacts && sha256sum * > ../SHA256SUMS && sha256sum -c ../SHA256SUMS)
+          mv SHA256SUMS artifacts/
+      - name: Publish only after every asset is uploaded to a new draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--latest)
+          if [[ "$CHANNEL" == preview ]]; then flags=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-file release-notes.md artifacts/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false "${flags[@]}"
+          if [[ "$CHANNEL" == preview ]]; then
+            if ! gh release view preview --json isPrerelease --jq .isPrerelease > preview-status; then
+              gh release create preview --target "$GITHUB_SHA" --prerelease --latest=false --title Preview --notes 'Preview update channel'
+            else
+              test "$(cat preview-status)" = true
+            fi
+            gh release upload preview artifacts/preview.json --clobber
+          fi
+
+  docker:
+    needs: [release, select-matrix]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      channel: ${{ needs.select-matrix.outputs.channel }}
+      version: ${{ needs.select-matrix.outputs.version }}
+
   publish-platform:
     name: npm platform ${{ matrix.name }}
-    needs: [select-matrix, build]
+    needs: [select-matrix, release]
     # `vars.PUBLISH_NPM` 是 npm 发布通道的总开关（仓库 Settings → Variables）。
     # 未配置 / 不等于 'true' ⇒ 整个 npm 通道跳过（job 显示 skipped，不再是 failure）。
     # 为什么需要它：npmjs 账号注册/访问受限期间，没有 `NPM_TOKEN` 可配，
@@ -481,9 +550,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select-matrix.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
 
@@ -505,23 +574,21 @@ jobs:
           # 平台包自己的 version 也必须已同步（stamp 脚本负责），断言一下免得静默发错版本
           test "$(node -p "require('./${PKG_DIR}/package.json').version")" = "$VER"
           mkdir -p "$PKG_DIR/bin"
+          chmod +x "dist-bin/${{ matrix.cli_bin }}"
           cp "dist-bin/${{ matrix.cli_bin }}" "$PKG_DIR/bin/${{ matrix.cli_bin }}"
           cd "$PKG_DIR"
           printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > .npmrc
-          npm publish --access public --registry=https://registry.npmjs.org
+          npm publish --tag "${{ needs.select-matrix.outputs.channel == 'preview' && 'preview' || 'latest' }}" --access public --registry=https://registry.npmjs.org
 
   # 所有平台包发布成功后，发布主包（optionalDependencies 引用平台包）
-  # 刻意 `needs: [build, publish-platform]`：主包必须在平台包都上架后再发，
-  # 否则存在「装了主包却拉不到平台包」的窗口。这**不会**拖累 Release ——
-  # `release` 只 `needs: build`。
   publish-main:
     name: Publish npm main package
-    needs: [build, publish-platform]
+    needs: [select-matrix, publish-platform]
     if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_NPM == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
       - name: Publish main package
@@ -537,139 +604,4 @@ jobs:
           node -e 'const p=require("./npm/package.json");const bad=Object.entries(p.optionalDependencies||{}).filter(([k,v])=>v!==process.env.VER);if(bad.length){console.error("optionalDependencies 与主包版本不一致:",bad);process.exit(1)}'
           cd npm
           printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > .npmrc
-          npm publish --access public --registry=https://registry.npmjs.org
-
-  release:
-    name: Publish release assets
-    needs: build
-    # ★ `always()`：macOS runner 曾被平台侧取消（无 runner 分配、0 step、
-    #   conclusion=cancelled），而 `needs: build` 默认会让整个 Release 被跳过 ——
-    #   win/linux 都构建成功也发不出来（v2026.11.61209 / v2026.11.61417 连续两版实测）。
-    #   加 always() 后，只要还有平台产物就照常发布；「一个平台都没成功」由下面的
-    #   Verify step 拦住，不会上传空壳。2026-11-06 起 mac 的平台侧取消已定位为
-    #   `macos-14` 镜像退役（标签已换新），但这层兜底仍然保留：部分平台缺产物是降级，
-    #   整轮不发布才是事故。
-    if: always() && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      # ⚠️ `fetch-depth: 0` + `fetch-tags: true` 是**生成变更说明的硬前提**。
-      # checkout 默认只拉当前提交（`depth: 1`）且不带其他 tag，于是
-      # `git log <上个 tag>..<本次 tag>` 会因为缺对象直接 `exit 128`
-      # （tag 推送触发的 checkout **只**取被推的那一个 tag）。
-      # 缺了它，`Generate release notes` 会走兜底分支：不报错、但正文没有变更清单。
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-
-      # 变更说明用 Node 脚本生成（与 scripts/ 下其他 .mjs 同一套运行时）。
-      # 与 `build` / `publish-*` 各 job 显式声明版本号保持一致，不吃 runner 预装版本。
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-
-      # `always()` 的兜底：只要还有一个平台产出 updater 清单就允许发布。
-      # 缺 macOS 清单是**降级**（平台侧 runner 取消），不是事故；一个清单都没有
-      # 才是事故（build 全挂），必须响亮失败，不许上传空壳 Release。
-      - name: Verify required artifacts
-        run: |
-          shopt -s nullglob
-          manifests=(artifacts/latest-*.json)
-          if [ ${#manifests[@]} -eq 0 ]; then
-            echo "::error::没有任何平台产出 updater 清单，拒绝发布空壳 Release"
-            ls -la artifacts || true
-            exit 1
-          fi
-          echo "可用平台清单 ${#manifests[@]} 份："
-          printf '  %s\n' "${manifests[@]}"
-
-      # artifact 里含一份 CLI 裸二进制（build job 的 `Stage CLI binary for npm` 放的）。
-      # 它的归属取决于 npm 通道是否开启：
-      #   - 开（PUBLISH_NPM=true）：二进制已随平台包发到 npm registry，这里是**中转物**，
-      #     按小写前缀 `buddy-switch-` 精确剔除，Release 只留桌面 App + updater 清单
-      #     （桌面产物都是 `BuddySwitch…` 大写开头，不会误删）。
-      #   - 关（当前默认）：npm 发不出去，那这份二进制就是**唯一的 webui 分发渠道** ——
-      #     必须留在 Release 里让用户直接下载，否则 webui 形态等于没有发布途径。
-      # ⚠️ 别改成无条件保留：桌面端走 Tauri updater，与这些裸二进制无关，
-      #    而 `merge-update-manifests.py` 只 glob `latest-*.json`，留着也不会污染更新清单。
-      #
-      # ★ 保留时必须改名成 `buddy-switch-cli-<platform>`。原名（`buddy-switch-darwin-arm64`）
-      #   在资产列表里和 macOS 安装包**撞车**：没有扩展名、30MB 以上、名字里同时出现
-      #   `darwin` 与 `arm64`，用户会把它当成「mac 版安装包」直接下走，拿到手是一个**裸
-      #   Mach-O 可执行文件** —— 既不是 `.dmg` 也不是 `.app`，下载后还没有执行位，双击
-      #   只会报「无法打开」。加 `-cli-` 后名字自述用途，与安装包的 `BuddySwitch…`（大写开头、
-      #   带 `.dmg` / `-setup.exe` 扩展名）不再混淆。同名问题在 Windows 上一样存在
-      #   （`buddy-switch-win32-x64.exe` 看着像安装程序）。
-      #   ⚠️ 只在**发布前**改名，不动 build job 的 `cli_bin`：`publish-platform` job
-      #   按原名从 artifact 里取文件装进 npm 平台包。
-      - name: Rename or drop npm-only CLI payloads
-        run: |
-          ls -1 artifacts
-          if [ "${{ vars.PUBLISH_NPM }}" = "true" ]; then
-            rm -f artifacts/buddy-switch-*
-            echo "--- after drop（npm 通道已开，裸二进制已随平台包发布）---"
-          else
-            # `buddy-switch-<platform>` → `buddy-switch-cli-<platform>`
-            for f in artifacts/buddy-switch-*; do
-              [ -e "$f" ] || continue
-              base=$(basename "$f")
-              case "$base" in
-                buddy-switch-cli-*) continue ;;
-              esac
-              mv -f "$f" "artifacts/buddy-switch-cli-${base#buddy-switch-}"
-            done
-            echo "--- after rename（Release 里 CLI 裸二进制带 -cli- 标记）---"
-          fi
-          ls -1 artifacts
-
-      - name: Merge updater manifests
-        run: python3 scripts/merge-update-manifests.py artifacts
-
-      # Release 正文（「本次发布了什么」）—— 完全由提交本身推导：
-      # `<上一个 tag>..<本次 tag>` 之间的提交，按 Conventional Commits 前缀分组，
-      # 每组一行一项（只取提交首行，不搬提交正文 —— 正文是写给维护者的）。
-      #
-      # 为什么不用 `softprops/action-gh-release` 的 `generate_release_notes: true`：
-      # GitHub 那套生成的原料是 **Pull Request**（标题/标签/贡献者），而本仓是**直接
-      # 推 main**，实测那种情况下它只会给出一行 `**Full Changelog**: ...compare/...`
-      # —— 字面上「没有变化内容」。本仓提交恰好严格遵循 Conventional Commits
-      # （见 AGENTS.md → Git Commit Language），故自己分组更贴合。
-      # 细节与取舍 → `scripts/gen-release-notes.mjs` 头部注释。
-      #
-      # 脚本**不会**因为生成失败而让本步骤变红（失败退化为一段兜底说明 + `::warning::`
-      # 注解，退出码仍为 0）：说明缺失是**降级**，发布失败是**事故**，前者不该挡住后者。
-      # 需要人工措辞时，提交 `docs/releases/<tag>.md` —— 脚本会整篇采用、不做自动拼装。
-      - name: Generate release notes
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          node scripts/gen-release-notes.mjs --tag "$TAG" --out release-notes.md
-          # 同一份内容的**结构化**版本：作为 release 资产发布，应用内「升级前弹窗」读它
-          # （`update::update_check` 抓 `releases/latest/download/release-notes.json`）。
-          # 放进 artifacts/ 才能随 `files: artifacts/*` 一起上传 —— 落在仓库根目录的
-          # `release-notes.md` 是**正文**，不是资产。
-          node scripts/gen-release-notes.mjs --tag "$TAG" --json artifacts/release-notes.json
-
-      # 用 `body_path` 而不是 `body`：正文是多行 Markdown，且含 `-` 开头的行，
-      # 走文件传递可完全避开 YAML / 表达式对换行与特殊字符的处理。
-      # ⚠️ `release-notes.md` 落在仓库根目录，**不会**被 `files: artifacts/*` 带进资产。
-      #
-      # `prerelease: false` 是**硬约束**：带 `-rc.N` 生命周期后缀的 tag（如
-      # `v2026.1231.2346-rc.2`）也必须按普通 Release 发布，**不能勾 GitHub Pre-release**。
-      # 原因：客户端的更新检查（`update::update_check` 的主端点）与 tauri-plugin-updater
-      # 的 manifest 端点都读 `releases/latest/download/latest.json`，而 GitHub 的 latest
-      # 只指向非 Pre-release 的正式发布 —— 勾了它，rc 版本对所有客户端都不可见。
-      # 本项目的更新源就是「最新发布即推送」，`-rc.N` 只在版本排序上表达生命周期
-      # （`-rc.1 < -rc.2 < 同号正式版 < 更晚时间戳`），不是灰度通道。
-      # 详见 docs/specs/UPDATE-NOTES-ARCH.md §4.4。
-      - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*
-          body_path: release-notes.md
-          prerelease: false
+          npm publish --tag "${{ needs.select-matrix.outputs.channel == 'preview' && 'preview' || 'latest' }}" --access public --registry=https://registry.npmjs.org

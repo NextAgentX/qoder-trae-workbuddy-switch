@@ -36,7 +36,7 @@ export interface QuotaLedgerTabProps {
   kpiLoading?: boolean;
   /** 当前筛选下的账号（全部 / 账号型 Agent 都可用）。 */
   accounts: V4Account[];
-  loading: boolean;
+  accountsReady: boolean;
   /* 积分账本（仅 kind = credit / all 用） */
   creditStats: CreditStatistics | null;
   dailyPoints: { date: string; usage: number | null }[];
@@ -65,7 +65,6 @@ function PrescriptionCard({
   normalAccounts,
   coolingAccount,
   qPriority,
-  loading,
   onTogglePriority,
 }: {
   whoLabel: string;
@@ -73,7 +72,6 @@ function PrescriptionCard({
   normalAccounts: V4Account[];
   coolingAccount: V4Account | undefined;
   qPriority: boolean;
-  loading: boolean;
   onTogglePriority: (account: V4Account) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -145,7 +143,7 @@ function PrescriptionCard({
           </div>
         </div>
       ) : null}
-      {!loading && total === 0 ? (
+      {total === 0 ? (
         <div className="empty" style={{ padding: 18 }}><p>{whoLabel} 当前没有可用的积分处方。</p></div>
       ) : null}
       {total > 2 ? (
@@ -392,7 +390,7 @@ export function QuotaLedgerTab(props: QuotaLedgerTabProps) {
     kpis,
     kpiLoading,
     accounts,
-    loading,
+    accountsReady,
     creditStats,
     dailyPoints,
     statsError,
@@ -429,6 +427,20 @@ export function QuotaLedgerTab(props: QuotaLedgerTabProps) {
     );
   }
 
+  // 账号来源不完整时仍可展示独立读取的 WB 统计，不能据此推断临期、余额或空账号池。
+  const showCreditLedger = kind === "credit" || kind === "all";
+  if (!accountsReady) {
+    if (!showCreditLedger) return null;
+    const creditOnly = kpis.filter(({ key }) => key === "credit-remaining" || key === "credit-month");
+    return (
+      <div data-role="quota-ledger-tab" data-kind={kind}>
+        <QuotaTabKpis items={creditOnly} loading={kpiLoading} scope="quota" />
+        <CreditLedgerCard creditStats={creditStats} dailyPoints={dailyPoints} statsError={statsError} />
+        <ReconcileFold creditStats={creditStats} creditRefreshing={creditRefreshing} onRefreshReconcile={onRefreshReconcile} />
+      </div>
+    );
+  }
+
   /* 独立账本型（豆包 / Loomy / 小浣熊）：只有一本独立账 */
   if (kind === "independent") {
     return (
@@ -443,7 +455,6 @@ export function QuotaLedgerTab(props: QuotaLedgerTabProps) {
   }
 
   const whoLabel = agent ? agent.name : "全部 Agent";
-  const showCreditLedger = kind === "credit" || kind === "all";
 
   return (
     <div data-role="quota-ledger-tab" data-kind={kind}>
@@ -458,7 +469,6 @@ export function QuotaLedgerTab(props: QuotaLedgerTabProps) {
             normalAccounts={normalAccounts}
             coolingAccount={coolingAccount}
             qPriority={qPriority}
-            loading={loading}
             onTogglePriority={onTogglePriority}
           />
         </div>
@@ -472,7 +482,6 @@ export function QuotaLedgerTab(props: QuotaLedgerTabProps) {
               normalAccounts={normalAccounts}
               coolingAccount={coolingAccount}
               qPriority={qPriority}
-              loading={loading}
               onTogglePriority={onTogglePriority}
             />
           </div>

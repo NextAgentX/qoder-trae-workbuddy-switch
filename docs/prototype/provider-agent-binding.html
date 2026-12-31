@@ -416,7 +416,11 @@ function maskApiKey(k) {
 function rand4() { return Math.floor(1000 + Math.random() * 9000).toString(16).slice(-4); }
 function initialOf(name) { return (String(name || "?").trim()[0] || "?").toUpperCase(); }
 function hostOf(url) { try { return new URL(url).host; } catch (e) { return url || ""; } }
-function later(ms, fn) { return setTimeout(fn, ms); }
+function later(ms, fn) {
+  // 重置后 id 会复用；旧提示、拉取和授权的异步回调只属于发起时的界面。
+  const owner = ui;
+  return setTimeout(() => { if (ui === owner) fn(); }, ms);
+}
 
 /* ---------- 状态 ---------- */
 let state = null;

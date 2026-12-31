@@ -562,6 +562,7 @@ mod tests {
     /// 写回 → 收录后字段无损还原。
     #[cfg(windows)]
     #[test]
+    #[ignore = "真实 WinCred 往返，仅在一次性 Windows 测试用户中显式执行"]
     fn real_windows_keychain_roundtrip_redirected_to_unique_target() {
         use crate::modules::auth_center::native;
 

@@ -65,7 +65,10 @@ fn opt_str(payload: &Value, key: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 pub async fn api_mcp_center_list(Json(_body): Json<Value>) -> Response {
-    ok!(mcp_center::list_view())
+    match mcp_center::list_view() {
+        Ok(view) => ok!(view),
+        Err(error) => json_err_in("center", error, StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 pub async fn api_mcp_center_save(Json(body): Json<Value>) -> Response {
@@ -127,8 +130,10 @@ pub async fn api_mcp_center_resync(Json(body): Json<Value>) -> Response {
 pub async fn api_mcp_center_check(Json(body): Json<Value>) -> Response {
     let payload = payload_of(body);
     let ids = opt_str_list(&payload, "ids").unwrap_or_default();
-    let results = mcp_center::check_servers(&ids).await;
-    ok!(results)
+    match mcp_center::check_servers(&ids).await {
+        Ok(results) => ok!(results),
+        Err(error) => json_err_in("center", error, StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 pub async fn api_mcp_center_ignore(Json(body): Json<Value>) -> Response {

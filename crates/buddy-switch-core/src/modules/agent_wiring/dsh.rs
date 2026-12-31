@@ -47,6 +47,10 @@ pub(crate) fn dsh_home(base: Option<&Path>) -> PathBuf {
     if let Some(base) = base {
         return base.to_path_buf();
     }
+    #[cfg(test)]
+    if let Some(home) = crate::modules::config::fixture_home() {
+        return home.join(".dsh");
+    }
     if let Some(v) = std::env::var_os("DSH_HOME") {
         if !v.is_empty() {
             return PathBuf::from(v);
@@ -1449,6 +1453,7 @@ pub(crate) fn apply_dsh(
     spec: &AgentTargetSpec,
     desired: &WiringDesired,
     base: Option<&Path>,
+    binding: bool,
 ) -> Result<Value, String> {
     let home = dsh_home(base);
     reject_home_shadow(&home)?;
@@ -1523,31 +1528,38 @@ pub(crate) fn apply_dsh(
         .to_wire());
     }
 
-    // 备份（仅已存在文件；新文件失败时由回滚删除）。
-    let mut backup_ids: Vec<String> = Vec::new();
-    for (path, existing) in &touched {
-        if existing.existed {
-            backup_ids.push(dsh_backup(spec, base, path, &existing.text)?);
-        }
-    }
+    let (baseline, backup_ids) = baseline::prepare(
+        spec, base, binding,
+        touched.iter().zip(&rendered).map(|((path, old), (_, body))| (path.as_path(), old, body.as_str())),
+    )?;
 
     let rollback_all = |touched: &[(PathBuf, ExistingFile)]| {
-        for (path, existing) in touched {
-            super::rollback(path, existing);
+        for ((path, existing), (_, body)) in touched.iter().zip(&rendered) {
+            if std::fs::read_to_string(path).ok().as_ref() == Some(body) {
+                super::rollback(path, existing);
+            }
         }
     };
 
-    // 写入 + 回读校验；失败逐文件还原原字节。
+    // 所有文件先统一提交，再回读校验；避免失败时覆盖尚未写入的文件。
+    let mut files = Vec::new();
     for (path, text) in &rendered {
-        if let Err(e) = ensure_parent(path) {
+        ensure_parent(path)?;
+        files.push(crate::modules::txn_write::TxnFile {
+            path: path.clone(), content: text.as_bytes().to_vec(),
+        });
+    }
+    crate::modules::txn_write::commit(&files, &state_dir(spec, base).join("txn"))
+        .map_err(|e| write_failed(&home, &e))?;
+    for (path, text) in &rendered {
+        let read_back = std::fs::read_to_string(path).map_err(|e| {
             rollback_all(&touched);
-            return Err(e);
-        }
-        if let Err(e) = atomic_write(path, text) {
+            write_failed(path, &e.to_string())
+        })?;
+        if &read_back != text {
             rollback_all(&touched);
-            return Err(write_failed(path, &e.to_string()));
+            return Err(write_failed(path, "回读配置与写入内容不一致"));
         }
-        let read_back = std::fs::read_to_string(path).map_err(|e| write_failed(path, &e.to_string()))?;
         let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         let (ok, reason) = if file_name == ".credentials.yaml" {
             let ok = extract_ref(&read_back, DSH_REF_KEY).as_deref() == Some(desired.key.as_str());
@@ -1578,7 +1590,7 @@ pub(crate) fn apply_dsh(
 
     let managed = managed_map_dsh(&profiles, &provider, &desired.key);
     let fingerprint = fingerprint_of(&managed);
-    if let Err(reason) = save_state(spec, base, &fingerprint, &managed) {
+    if let Err(reason) = save_state(spec, base, &fingerprint, &managed, baseline, binding) {
         rollback_all(&touched);
         return Err(reason);
     }
@@ -1738,6 +1750,7 @@ pub(crate) fn verify_dsh(
 pub(crate) fn restore_dsh(
     spec: &AgentTargetSpec,
     base: Option<&Path>,
+    binding: bool,
 ) -> Result<Value, String> {
     let current = verify_dsh(spec, base)?;
     let status = current
@@ -1745,7 +1758,8 @@ pub(crate) fn restore_dsh(
         .and_then(Value::as_str)
         .unwrap_or("not-wired");
     match status {
-        "wired" | "drifted" => {}
+        "wired" => {}
+        "drifted" => return Err("配置已被手动修改或删除，请核对差异后再还原。".into()),
         "parse-failed" => {
             return Err(AppError::new(
                 ErrorCode::AgentWiringParseFailed,
@@ -1763,70 +1777,9 @@ pub(crate) fn restore_dsh(
     }
 
     let home = dsh_home(base);
-    let profiles = writable_profiles(&home);
-    let mut touched: Vec<(PathBuf, ExistingFile)> = Vec::new();
-    let mut rendered: Vec<(PathBuf, String)> = Vec::new();
-
-    // 仅重写确实含本工具路由的 profile；无路由文件保持原字节（避免注释/排版被规范化）。
-    for profile in &profiles {
-        let path = profile_patch(&home, profile);
-        let existing = read_existing(&path).map_err(|e| write_failed(&path, &e.to_string()))?;
-        if !existing.existed {
-            continue;
-        }
-        if extract_provider(&existing.text, MANAGED_ID).is_none() {
-            continue;
-        }
-        let body = remove_provider(&existing.text, MANAGED_ID)?;
-        if body == existing.text {
-            continue;
-        }
-        touched.push((path.clone(), existing));
-        rendered.push((path, body));
-    }
-
-    let cred = credentials_path(&home);
-    let cred_existing = read_existing(&cred).map_err(|e| write_failed(&cred, &e.to_string()))?;
-    if cred_existing.existed && extract_ref(&cred_existing.text, DSH_REF_KEY).is_some() {
-        let body = remove_ref(&cred_existing.text, DSH_REF_KEY);
-        if body != cred_existing.text {
-            touched.push((cred.clone(), cred_existing));
-            rendered.push((cred, body));
-        }
-    }
-
-    let env = env_path(&home);
-    let env_existing = read_existing(&env).map_err(|e| write_failed(&env, &e.to_string()))?;
-    if env_existing.existed && extract_env(&env_existing.text, DSH_REF_KEY).is_some() {
-        let body = remove_env(&env_existing.text, DSH_REF_KEY);
-        if body != env_existing.text {
-            touched.push((env.clone(), env_existing));
-            rendered.push((env, body));
-        }
-    }
-
-    // 还原前同样备份（与通用 restore 口径一致）。
-    for (path, existing) in &touched {
-        dsh_backup(spec, base, path, &existing.text)?;
-    }
-
-    for (path, text) in &rendered {
-        if let Err(e) = atomic_write(path, text) {
-            for (p, existing) in &touched {
-                super::rollback(p, existing);
-            }
-            return Err(write_failed(path, &e.to_string()));
-        }
-    }
-
-    clear_state(spec, base);
-
-    Ok(json!({
-        "target": spec.id,
-        "name": spec.name,
-        "restored": true,
-        "removed": rendered.len(),
-    }))
+    let mut paths: Vec<_> = writable_profiles(&home).iter().map(|p| profile_patch(&home, p)).collect();
+    paths.extend([credentials_path(&home), env_path(&home)]);
+    baseline::restore(spec, base, binding, paths)
 }
 
 /// 只读预检：按 profile / credentials / env 槽位计算改动条目，不写任何文件。

@@ -191,6 +191,7 @@ fn plan_one(item: &WriteItem, options: &ConfigIoOptions) -> Result<PlannedTarget
     let expected_cas = item.expected_before_sha256.is_some();
     if let Some(expected) = &item.expected_before_sha256 {
         match &before_sha256 {
+            None if expected == "missing" => {}
             None => {
                 return Err(ConfigIoError::new(
                     codes::CAS_MISMATCH,

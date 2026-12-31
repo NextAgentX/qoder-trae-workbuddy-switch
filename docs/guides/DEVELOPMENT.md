@@ -2,18 +2,31 @@
 
 ## 环境要求
 
-Node.js ≥ 20、Rust stable、macOS（或 Windows/Linux）。
+建议与 CI 一致使用 Node.js 22、Rust stable、macOS（或 Windows/Linux）。WSL 中运行 Rust 测试也需要 Linux 版 Node.js。
 
 ## 开发命令
 
 ```bash
-npm install
+npm ci
+npm run build            # 正式前端、契约与单测；server 编译前需要 dist/
+npm run test:rust        # 隔离入口，含工作区非忽略用例
 npm run tauri dev        # 开发模式
 npm run build:app        # 构建 debug .app（含前端资源补丁）
 npm run build:app:release  # 构建 release .app + 签名更新包
 ```
 
-## 本地核验的两个坑（都踩过，各浪费过一轮排查）
+## 本地核验注意事项
+
+Rust 测试统一走 `scripts/test-rust-isolated.cjs`，定向示例：
+
+```bash
+node --test scripts/test-rust-isolated.test.cjs
+node scripts/test-rust-isolated.cjs --locked -p buddy-switch-core --lib -- --test-threads=1
+```
+
+构建使用临时主目录和工具链环境白名单；每个测试二进制再用独立空目录，重定向应用、XDG、AppData 和临时路径，使用文件型测试存储。入口不接受 `--ignored`、`--include-ignored`、多测试线程或自定义 runner。仅改 `HOME` 并不足够：客户端可能优先使用专用环境变量，Windows 系统目录 API 也不一定采用它。核心单测写原生配置前需用 `HomeOverrideGuard` 和虚构数据，新增路径时补冲突目录哨兵。
+
+这不是操作系统沙箱，不能限制任意绝对路径、网络或系统服务。新增集成测试按生产库链接，必须显式注入临时根并验证实际落点；真机测试保持忽略，日常开发不要以普通桌面用户直接运行裸 `cargo test`。
 
 ### 1. 本机代理会接管 `127.0.0.1` 的请求 —— curl 必须显式绕开
 
@@ -57,7 +70,7 @@ mv dist dist.old.$$ && npm run build:fast
 **规避做法（二选一）**：
 
 1. **每个 worktree 独立 target**（推荐）：在该 worktree 里把 `CARGO_TARGET_DIR`
-   指向自己的目录（如 `.worktrees/<lane>/target`），再跑 `cargo test` / `cargo check`。
+   指向自己的目录（如 `.worktrees/<lane>/target`），再跑 `npm run test:rust` / `cargo check`。
    主树用自己的 target，worktree 之间、主树与 worktree 之间**都不共享可变产物**。
 2. **切分支 / 切 lane 后清陈旧产物**：先 `cargo clean -p <crate>`（只清出问题的 crate）；
    怪错反复出现时再整库 `cargo clean`。
@@ -69,15 +82,9 @@ mv dist dist.old.$$ && npm run build:fast
 
 ## 发布新版本
 
-签名密钥（自动更新用）存放于 `~/.buddy-switch/buddy-switch-updater.key`，构建脚本通过
-`TAURI_SIGNING_PRIVATE_KEY` 注入。发布新版本时：
+默认不发布。仅推送 `v*` 标签且仓库变量 `PUBLISH_RELEASES=true`、同一提交的质量检查及完整矩阵成功，才允许创建版本草稿。手动构建仅用于验收。签名材料由构建环境注入，不放入源码、日志或制品。详见[升级与说明规范](../specs/UPDATE-NOTES-ARCH.md)。
 
-0. ★ **打 tag 之前**先 `sh scripts/stamp-version.sh --tag v<版本>` **再** `npm run notes:json`，
-   把 `src/data/release-notes.json` 一起提交。
-   为什么顺序不能反：内置说明里的版本号是**离线时的兜底文案**（在线时读 Release 资产里的
-   `release-notes.json`），它比应用版本旧就会在断网时显示上一版内容 —— `pr-check` 有一条
-   门禁专门钉这件事（「打包内置的版本说明必须与当前版本一致」）。
-   本次 v2026.10.300953 就是先 tag 后补，导致该门禁在 main 的 push 上红了一次。
+0. 先在完整历史和标签上定版，核对 `node scripts/stamp-version.mjs --check`。流水线在定版后用 `node scripts/prepare-release-notes.mjs --markdown` 重新生成并校验说明，各平台下载同一份说明后执行 `--check`。仅运行 `npm run notes:json` 不等于完成校验。
 1. `npm run build:app:release` 生成 `.app.tar.gz` + `.sig`（Windows NSIS 构建会额外生成当前版本的 `*_x64-setup.exe` + `.exe.sig`）。CI 会先清掉 `target/**/release/bundle`，避免 cargo cache 把旧安装包带进 Release。
 2. macOS：`UPDATE_OS=macos UPDATE_ARCH=aarch64 sh scripts/gen-update-json.sh` 生成 `latest-macos-aarch64.json`；Intel 用 `UPDATE_ARCH=x86_64`
 3. Windows：`UPDATE_OS=windows UPDATE_ARCH=x86_64 sh scripts/gen-update-json.sh` 生成 `latest-windows-x86_64.json`
@@ -87,8 +94,8 @@ mv dist dist.old.$$ && npm run build:fast
    v2 自包含更新目标，updater 直接下载 AppImage 本体替换自身）；
    清单同时写 `linux-x86_64-appimage` 与 `linux-x86_64` 两个平台键（前者是新版客户端的首选候选，
    后者兜住回退路径）。
-5. `python3 scripts/merge-update-manifests.py <产物目录>` 合并为 `latest.json`，并把 Windows 平台项写入 `latest-macos-x86_64.json`（兼容已安装的 Windows 客户端）
-6. 将安装包、签名更新包、`latest*.json` 一并上传到 GitHub Release
+5. 流水线先用 `scripts/verify-release.py` 校验五个平台收据、四个桌面平台制品及其清单，随后合并清单、生成校验和，上传到**新草稿**，上传完整才转公开。每个版本都保留五份 CLI 二进制。
+6. 正式版发布为 Latest 并保留 `latest*.json`；带预发后缀的版本只发布为 Pre-release，清单改名为 `preview.json`，不发布 `latest*.json`。预览安装包同时切换检查与安装端点；手动安装预览版表示加入，返回稳定版需手动安装正式包。撤回固定 `preview` 清单可暂停后续预览更新，不会回滚已安装版本。
 
 ### npm 版（webui）发布
 
@@ -97,9 +104,7 @@ mv dist dist.old.$$ && npm run build:fast
 仍是 `npm/platform/buddy-switch-<tag>`，`build.yml` 的 `PKG_DIR` 与生成脚本都按目录名拼路径）。
 安装后的**命令名仍是 `buddy-switch`**（`bin` 字段决定，与包名无关）。
 
-1. 编译 server 二进制并上传 GitHub Release（`.github/workflows/build.yml` 自动执行）
-2. 先 `sh scripts/gen-platform-packages.sh <版本>` 生成 5 个平台包，把对应二进制放进各包 `bin/` 后逐个 `npm publish --access public`
-3. `cd npm && npm publish --access public`（主包，`postinstall` 从已安装的平台包复制二进制）
+`.github/workflows/build.yml` 的版本发布成功、且另开 npm 通道后，先发布 5 个同版本平台包，再发布主包。预发与正式分别使用 `preview`、`latest` dist-tag，禁止用默认 dist-tag 发布预发包。
 
 > ⚠️ **发布前提**：npm 账号必须拥有 **`nextagentx` 这个 scope**（用户名即为 `nextagentx`，
 > 或在该账号下创建同名 organization）。scope 不属于自己时 `npm publish` 会 403，
@@ -131,23 +136,9 @@ CI 矩阵里 `linux-arm64` 的 `bundles` 为空 ⇒ 跳过 `Build desktop app`�
 ⚠️ 若以后要给 linux-arm64 加桌面 App，改的不止是 matrix：`Build desktop app` 的
 `if: matrix.bundles != ''` 会放行，随后 webkit2gtk 的 arm64 依赖必须真的装上。
 
-#### npm 通道开关：`PUBLISH_NPM`（**当前关闭**）
+#### npm 通道开关：`PUBLISH_NPM`
 
-CI 的两个发布 job（`publish-platform` / `publish-main`）与「是否把 CLI 裸二进制留在 Release 里」
-都由**同一个仓库变量**控制：Settings → Secrets and variables → Actions → **Variables** → `PUBLISH_NPM`。
-
-| `PUBLISH_NPM` | npm job | Release 里的 `buddy-switch-*` 裸二进制 |
-| --- | --- | --- |
-| 未配置 / 非 `true`（**当前**） | skipped（不红，不再需要 `NPM_TOKEN`） | **保留** —— webui 形态唯一的下载渠道 |
-| `true` | 正常运行（需要 `NPM_TOKEN`） | 剔除（已随平台包发到 npm，Release 只留桌面 App） |
-
-**为什么要有这个开关**：npmjs 账号注册/访问受限期间拿不到 token，此前每次 tag 都会红 4 个
-`npm platform *` job、`publish-main` 被 skip，而 Release 与安装包本身一直是 success ——
-那是噪音不是事故，却会让人误判「这次发版挂了」。恢复发布时**只改变量**，不用改 workflow。
-
-**关闭期间的 webui 分发方式**：从 GitHub Releases 下载对应平台的裸二进制直接跑
-（`buddy-switch` / `buddy-switch serve --port 57890` / `status` / `version`）。
-macOS 未签名会触发 Gatekeeper，先 `xattr -d com.apple.quarantine <路径>`；Windows 会有 SmartScreen 提示，选「仍要运行」。
+仓库变量 `PUBLISH_NPM=true` 仅控制 `publish-platform` / `publish-main`，还需发布凭据和成功的版本发布。未设置或非 `true` 时跳过 npm，仍可从已发布版本下载 `buddy-switch-cli-*`，用 `SHA256SUMS` 核对后运行。公开命令 `buddy-switch` 无参打开浏览器，`buddy-switch serve --port 57890` 仅启动服务，`--help` / `--version` 不启动服务，未知启动参数退出码为 2。
 
 ### 在线演示（GitHub Pages）部署前提
 
@@ -254,9 +245,9 @@ npm run check:npm-platforms    # npm 平台包与 CI 矩阵一致
 npx tsc --noEmit               # 前端类型
 ```
 
-`npm run build` 会按顺序把前四个门禁串起来再 `vite build`。**改任何命令面（新增/改名）必须跑 `check:api`** —— 新增一条命令要同步四处：`src/lib/api.ts` 的 `ROUTES` + `call()`、`src-tauri/src/lib.rs` 的 `generate_handler!`、`src-tauri/src/commands.rs`、`crates/buddy-switch-server/src/api.rs` 的 `.route`。
+`npm run build` 包括这些门禁、原型行为、前端单测、正式打包以及演示隔离和首屏检查。改命令名或路由时同步 `src/lib/api/` 的 `ROUTES` 与 `call()`、桌面命令和 `src-tauri/src/lib.rs` 注册、`crates/buddy-switch-server/src/api/` 的处理器与路由，再跑 `npm run check:api`。
 
-> Rust 侧：`cargo check --workspace` 能跑且包含 `src-tauri`；但 `cargo test --workspace` **必失败**（`src-tauri` 在测试配置下编不过），测试一律用 `-p` 排除它。cargo 必须串行（`-j 1`）并建议 `CARGO_INCREMENTAL=0`，否则并发写同一 target 会坏增量缓存并触发 rustc ICE。
+> Rust 侧：`cargo fmt --all -- --check`、`node scripts/check-clippy-budget.cjs`、`cargo check --workspace --all-targets --locked` 和 `npm run test:rust` 分别核验格式、告警预算、编译与行为。工作区包含桌面宿主，需先准备平台依赖和正式前端。定向测试不能替代工作区门禁；构建并发与测试线程是不同开关。
 
 ## 前端测试约定
 

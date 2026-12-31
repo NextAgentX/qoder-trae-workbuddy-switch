@@ -58,6 +58,10 @@ npm/platform/*/bin/
 
 # 外部参考项目（只用于干活，不进仓库）
 reference/
+# 离线语料清单只包含这个 reference 样本，不放开其他参考文件。
+!/crates/buddy-switch-core/testdata/upstream-corpus/magpie-1161d7fa/skillscan/testdata/clean/reference/
+/crates/buddy-switch-core/testdata/upstream-corpus/magpie-1161d7fa/skillscan/testdata/clean/reference/*
+!/crates/buddy-switch-core/testdata/upstream-corpus/magpie-1161d7fa/skillscan/testdata/clean/reference/tables.md
 
 # 发布交付物（含 exe 安装包与设计文档草稿）
 deliverables/
@@ -67,6 +71,8 @@ deliverables/
 *.msi
 *.nsis.zip
 *.sig
+# 编译期 include_str! 所需的公开测试签名，不是发布密钥。
+!/crates/buddy-switch-core/src/modules/fusion_release_crypto/data/signed-sample.sig
 
 # 临时调试与 QA 产物
 .qa-logs/
@@ -89,6 +95,7 @@ _*.py
 _*.png
 _*.mjs
 _*.cjs
+!/scripts/scope-checks/_shared.cjs
 .verify-*.txt
 
 # Release 正文草稿（scripts/gen-release-notes.mjs 的默认输出；CI 里由 release job 现生成）

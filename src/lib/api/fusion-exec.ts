@@ -13,6 +13,7 @@ export interface FusionExecEnvelope {
 }
 
 export interface FusionExecConfigApplyArgs {
+  planId?: string;
   filesJson?: string;
   targetRoot?: string;
   confirm?: boolean;
@@ -20,6 +21,7 @@ export interface FusionExecConfigApplyArgs {
 export function fusionExecConfigApply(args?: FusionExecConfigApplyArgs) {
   return call<FusionExecEnvelope>("fusion_exec_config_apply", {
     filesJson: args?.filesJson,
+    planId: args?.planId,
     targetRoot: args?.targetRoot,
     confirm: args?.confirm,
   });

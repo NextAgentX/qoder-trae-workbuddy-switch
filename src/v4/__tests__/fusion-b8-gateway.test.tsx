@@ -17,6 +17,7 @@ vi.mock("@/lib/api/fusion-exec", () => ({}));
 import { FusionGatewayWorkbench } from "../features/fusion/gateway/FusionGatewayWorkbench";
 import {
   selfCheckSummary,
+  SAMPLE_PLAN, SAMPLE_PATCH, SAMPLE_BASE,
   summarizeCompression,
   summarizeDeltaPlan,
   summarizePatchVerify,
@@ -65,7 +66,7 @@ describe("B8 · FusionGatewayWorkbench 静态 markup", () => {
 
   it("差分升级与能力自检 Tab 触发器就位", () => {
     const html = renderMarkup();
-    expect(html).toContain("差分升级与验签");
+    expect(html).toContain("差分升级与试解码");
     expect(html).toContain("能力自检");
   });
 });
@@ -95,36 +96,40 @@ describe("B8 · utf8ToBase64 纯编码", () => {
 });
 
 describe("B8 · 预览结果摘要纯逻辑", () => {
-  it("summarizeCompression 抽取协商编码与字节数", () => {
-    const s = summarizeCompression({ ok: true, contentEncoding: "gzip", bodyLen: 1024 });
-    expect(s.negotiated).toBe("gzip");
-    expect(s.bodyLen).toBe(1024);
-    expect(s.ok).toBe(true);
+  it("读取真实压缩计划、字节数和原因", () => {
+    expect(summarizeCompression({ plan: "compress-zstd", bodyLen: 131072, reason: "eligible" })).toContain("zstd 压缩 · 131072 B · eligible");
+    expect(summarizeCompression({ plan: "send-plain", bodyLen: 128, reason: "body below minimum" })).toContain("不额外压缩 · 128 B · body below minimum");
   });
 
   it("summarizeWireDecode 抽取编码与解码字节数", () => {
-    const s = summarizeWireDecode({ ok: true, encoding: "gzip", decodedBytes: 2048 });
-    expect(s.encoding).toBe("gzip");
-    expect(s.decodedBytes).toBe(2048);
+    const s = summarizeWireDecode({ ok: true, encodingChain: ["gzip"], plainSize: 2048, jsonEquivalent: "private" });
+    expect(s).toBe("gzip · 解码后 2048 B");
+    expect(summarizeWireDecode({ ok: true, encodingChain: [], plainSize: 0 })).toContain("明文直通");
+    expect(() => summarizeWireDecode({ ok: false, error: "invalid gzip header" })).toThrow("invalid gzip header");
   });
 
-  it("summarizeDeltaPlan 抽取升级策略与补丁大小", () => {
-    const s = summarizeDeltaPlan({ strategy: "delta", sizeBytes: 512 });
-    expect(s.mode).toBe("delta");
-    expect(s.sizeBytes).toBe(512);
+  it("清单含可匹配的补丁条目，计划保留动作和原因", () => {
+    const manifest = JSON.parse(SAMPLE_PLAN.manifestJson);
+    expect(manifest.version).toBe(SAMPLE_PLAN.manifestVersion);
+    expect(manifest.patches[0]).toMatchObject({ asset: SAMPLE_PLAN.asset, base: SAMPLE_PLAN.currentSha256, size: SAMPLE_PATCH.length / 2 });
+    expect(Buffer.from(SAMPLE_BASE, "hex").toString()).toBe("hello");
+    expect(summarizeDeltaPlan({ action: "patch", found: true, file: "a.zst", reason: "patch candidate found" })).toContain("a.zst");
+    expect(summarizeDeltaPlan({ action: "whole", found: false, reason: "no patch" })).toBe("全量升级 · no patch");
   });
 
-  it("summarizePatchVerify 识别验签通过 / 失败", () => {
-    expect(summarizePatchVerify({ ok: true, detail: "match" }).valid).toBe(true);
-    expect(summarizePatchVerify({ valid: false, reason: "hash mismatch" }).valid).toBe(false);
+  it("试解码不是验签，错误信息直接显示", () => {
+    expect(summarizePatchVerify({ ok: true, decodedSize: 5, sha256: "a".repeat(64) })).toContain("未验证发布者");
+    expect(() => summarizePatchVerify({ ok: false, error: "invalid frame" })).toThrow("invalid frame");
   });
 
-  it("selfCheckSummary 合并压缩自检与成员数", () => {
-    const s = selfCheckSummary(
-      { ok: true },
-      { members: [{ id: "a" }, { id: "b" }, { id: "c" }] },
-    );
-    expect(s.compressionOk).toBe(true);
-    expect(s.members).toBe(3);
+  it("自检读取实际目录和冲突，不把占位响应作为成功", () => {
+    const plan = { plan: "compress-zstd", bodyLen: 131072 };
+    expect(selfCheckSummary(plan, { entries: [{}], conflicts: [] })).toContain("模型目录 1 项，冲突 0 项");
+    expect(() => selfCheckSummary(plan, {})).toThrow("缺少目录");
+    for (const summarize of [summarizeCompression, summarizeDeltaPlan, summarizeWireDecode, summarizePatchVerify]) {
+      expect(() => summarize({ ok: true, demo: true })).toThrow("演示模式");
+      expect(() => summarize({ ok: true })).toThrow("缺少");
+      expect(() => summarize(null)).toThrow("缺少");
+    }
   });
 });

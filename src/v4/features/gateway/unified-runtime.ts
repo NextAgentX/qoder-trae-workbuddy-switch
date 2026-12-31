@@ -16,6 +16,7 @@ interface UnifiedGatewayRuntimeState {
   snapshot: UnifiedGatewaySnapshot | null;
   error: string | null;
   loaded: boolean;
+  loadedAt: number;
   loading: boolean;
   refresh: () => Promise<void>;
 }
@@ -26,6 +27,7 @@ export const useUnifiedGatewayRuntime = create<UnifiedGatewayRuntimeState>((set)
   snapshot: null,
   error: null,
   loaded: false,
+  loadedAt: 0,
   loading: false,
 
   refresh() {
@@ -34,7 +36,7 @@ export const useUnifiedGatewayRuntime = create<UnifiedGatewayRuntimeState>((set)
     const task = (async () => {
       try {
         const snapshot = await api.getUnifiedGatewayConfig();
-        set({ snapshot, error: null, loaded: true, loading: false });
+        set({ snapshot, error: null, loaded: true, loadedAt: Date.now(), loading: false });
       } catch (e) {
         // 保留上次成功快照；新错误单独暴露给页面提示。
         // 不直接读 `api.asError`：单测常以窄对象 mock `@/lib/api`，读取缺失导出会抛代理错误。

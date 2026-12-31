@@ -30,18 +30,18 @@
 3. Run at least this much locally:
 
 ```bash
-npm install
+npm ci
 npm run build     # tsc type check + API contract check (check:api) + frontend build
-cargo test        # Rust unit tests
+npm run test:rust # temporary homes, allowlisted environment, single thread, no ignored tests
 ```
 
-`npm run build` already includes `npm run check:api`; if you only touched the Rust side or the route table, running `npm run check:api` on its own is enough.
+`npm run check:api` checks contracts, not behavior. For a focused run use `node scripts/test-rust-isolated.cjs --locked -p buddy-switch-core --lib -- --test-threads=1`. Avoid running plain `cargo test` in your regular desktop profile. The runner isolates paths and environment variables, not OS services or network access.
 
 4. If you changed the UI, attach screenshots (ideally one light, one dark)
 
 ### PR checklist
 
-- [ ] `npm run build` and `cargo test` both pass
+- [ ] `npm run build`, `npm run test:rust` and `cargo fmt --all -- --check` pass
 - [ ] If you touched an API command name or a route ⇒ `npm run check:api` passes
 - [ ] The diff contains no real credentials, local data files or logs
 - [ ] Any new UI element is readable in dark mode

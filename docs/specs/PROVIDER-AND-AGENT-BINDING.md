@@ -1,6 +1,7 @@
 # Provider（供应商）添加 + Agent 绑定 Provider —— 调研与完整可行方案
 
 > 状态：v1 已落地：providers.rs / agent_bindings.rs / agent_wiring.rs + 对应命令与 server 路由；§13 的 v2 项（76 预设/OAuth/独立端口等）待拍板。
+> 当前绑定与解绑以 §6 的「现行绑定约束」为准；后文的原设计、原型和验收设想不代表当前支持强制覆盖漂移或跨文件原子回滚。
 >
 > 状态：**待拍板 · v2**（2026-12-19）。本文只做调研与方案，**不改代码**。
 > **v5 原型整合（2026-12-18）**：已把「供应商 + Agent 绑定」按 UI/UX 设计整合进迭代主原型 —— 基于 `docs/prototype/iteration-2026-12-v4.html` 生成 `docs/prototype/iteration-2026-12-v5.html`（v4 原文件与其 16 项验收不动），统一网关子导航扩为 7 项；信息架构、布局、组件、状态机、交互流、可访问性与验收映射见 **§14**，配套 `docs/prototype/verify-iteration-2026-12-v5.cjs`（27 项全过）。
@@ -438,7 +439,14 @@ pub async fn fetch_provider_models(p: &Provider) -> Result<Vec<String>, String>;
 
 v2 对既有入参的扩展：`save_provider` 增 `authType?`（`api_key`/`oauth`）、`responsesBaseUrl?`、`dedicatedPort?: number | null`；`list_providers` 的 `ProviderView` 增 `kind`、`oauthAccount?`、`oauthExpiresAt?`、`dedicatedPort`、`dedicatedStatus`，并多返回 `platformProviders: [ProviderView]`（§13.2）；`list_agent_bindings` 的 `bindings[]` 增 `applied:{at, fields(脱敏)}` 与 `state` 增 `needs_reauth?` 外的 `drifted` 来源说明（§13.4）。
 
-`apply_agent_binding` 服务端流程（**事务式，失败回滚**）：
+**现行绑定约束**（`agent_bindings.rs`、[接入写操作纪律](AGENT-WIRING.md#写操作纪律红线)）：
+
+- `agent_bindings.json` 记录绑定意图，`state.json` 保存入口归属与首次基线。首次绑定前已存在的值要能恢复；换供应商、换模型或重新应用都不重置基线。客户端接入和 Agent 绑定不得互相接管，先由原入口还原或解绑。
+- 列表实时校验：归属绑定的 `wired` → `applied`，`drifted` → `drift`，`not-wired` → `missing`；解析失败、校验异常、未知状态或另一入口的 `wired` → `error`，不沿用上次成功。列表读取异常可能显示空台账，空列表不是无绑定的证明；写前检查区分台账不存在与不可读、损坏。旧记录的未知 `origin` 不按自动默认项清理。
+- 漂移后先核对配置与历史备份；「重新应用」不是强制覆盖。托管值被改、删除或首次基线不可靠时停止。`agent_bindings_unbind` 要求对应记录且还原明确返回 `restored: true` 才删记录；未接入或未确认还原不算幂等成功，保留已有记录与专用 Key。解绑核心只返回关联标识，不直接吊销。
+- 配置写入与台账保存有先后顺序，不是跨目录原子提交。台账保存失败时配置可能已改变，先核对两边状态；备份和恢复材料只在本机私下核对，不附在反馈中。
+
+`apply_agent_binding` 服务端流程（原规划，含下述 `clear_agent_binding`，非现行事务保证）：
 
 ```
 1 校验：target ∈ BINDING_CLIENT_IDS；provider 存在；provider.enabled；
@@ -521,7 +529,7 @@ v2 对既有入参的扩展：`save_provider` 增 `authType?`（`api_key`/`oauth
   - 「解绑」：确认弹窗（默认勾选「同时吊销专用密钥」）→ `clear_agent_binding`。
   - 已绑定的行：下拉框回填当前 binding 的 provider/model（可改后点「重新应用」= 同一 `apply`）。
 - 空状态：`providers` 为空 → 整区空状态卡「还没有供应商。添加供应商后即可把 Agent 绑定到它。」+ 按钮。
-- 漂移：`state=drifted` 的行高亮 + 副文案「配置文件被改过。点「重新应用」写回，或「解绑」还原。」（必要时列 `driftEntries` 的键名）。
+- 漂移：原设计为 `state=drifted` 的行高亮并提供重新应用或解绑；现行约束见 §6.6，应先提示核对差异和历史备份，不承诺覆盖漂移（必要时列 `driftEntries` 的键名）。
 
 ### 7.4 i18n
 
@@ -606,8 +614,8 @@ curl -s http://127.0.0.1:<port>/v1/models -H "Authorization: Bearer sk-uni-…"
 curl -s http://127.0.0.1:<port>/v1/chat/completions -H "Authorization: Bearer sk-uni-…" `
   -H "content-type: application/json" -d '{\"model\":\"deepseek/deepseek-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}'
 # 4 Claude Code 绑定后：~/.claude/settings.json 的 env.ANTHROPIC_MODEL == "deepseek/deepseek-chat"
-#   起一个 claude 会话能通；手改模型 → UI 显示「已漂移」→ 重新应用 → 「已生效」
-# 5 解绑 → settings.json 恢复接入前字节（比对备份）
+#   起一个 claude 会话能通；手改托管模型 → 显示漂移 → 重绑和解绑均停止，记录保留
+# 5 无冲突时解绑 → 比对首次绑定前的托管字段值及有无，保留兼容的其它字段，不比较排版
 ```
 
 ### 10.4 兼容回归

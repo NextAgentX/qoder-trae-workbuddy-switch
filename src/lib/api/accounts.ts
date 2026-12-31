@@ -74,6 +74,12 @@ export function oauthStatus(loginId: string, region?: Region): Promise<OAuthPoll
   );
 }
 
+export function oauthDecision(loginId: string, region: Region, restore: boolean): Promise<OAuthPollResult> {
+  return call<OAuthPollResult>("oauth_decision", { loginId, region, restore }).then((poll) =>
+    poll.result ? { ...poll, result: normalizeAccountMeta(poll.result) } : poll,
+  );
+}
+
 
 export function importLocal(region?: Region): Promise<{ ok: boolean; account: AccountMeta }> {
   // P5 T03：改调参数化命令 `accounts_import_local`（`scope` 决定平台与区域）。旧 `import_local`

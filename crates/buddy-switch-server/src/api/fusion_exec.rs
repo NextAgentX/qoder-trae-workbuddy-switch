@@ -73,9 +73,10 @@ fn respond(r: Result<Value, String>) -> Response {
 pub async fn api_fusion_exec_config_apply(Json(body): Json<Value>) -> Response {
     let files_json = opt_str(&body, "filesJson", "files_json");
     let target_root = opt_str(&body, "targetRoot", "target_root");
+    let plan_id = opt_str(&body, "planId", "plan_id");
     let confirm = opt_bool(&body, "confirm", "confirm");
     respond(
-        super::fusion_exec_logic::run_fusion_exec_config_apply(files_json, target_root, confirm)
+        super::fusion_exec_logic::run_fusion_exec_config_apply(files_json, target_root, confirm, plan_id)
             .await,
     )
 }
@@ -311,7 +312,7 @@ mod tests {
             &router,
             "/api/fusion-exec/config-apply",
             json!({
-                "targetRoot": "configs",
+                "targetRoot": "fusion-sandbox/configs",
                 "filesJson": "[{\"path\":\"a.json\",\"content\":\"{\\\"k\\\":1}\"}]",
                 "confirm": false
             }),
@@ -320,6 +321,7 @@ mod tests {
         assert!(resp.status().is_success());
         let v = body_value(resp).await;
         assert_eq!(v["confirmed"], json!(false));
+        assert!(!store_root().exists());
     }
 
     #[tokio::test]
@@ -327,19 +329,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _g = HomeGuard::new(dir.path());
         let router = fusion_exec_routes();
-        let resp = post_json(
-            &router,
-            "/api/fusion-exec/config-apply",
-            json!({
-                "targetRoot": "configs",
-                "filesJson": "[{\"path\":\"a.json\",\"content\":\"{\\\"k\\\":1}\"}]",
-                "confirm": true
-            }),
-        )
-        .await;
+        let route = "/api/fusion-exec/config-apply";
+        let mut body = json!({"targetRoot":"fusion-sandbox/configs",
+            "filesJson":r#"[{"path":"a.json","content":"{}"}]"#,"confirm":true});
+        assert_eq!(post_json(&router, route, body.clone()).await.status(), StatusCode::BAD_REQUEST);
+        body["confirm"] = json!(false);
+        let preview = body_value(post_json(&router, route, body.clone()).await).await;
+        body["planId"] = preview["preview"]["planId"].clone();
+        body["confirm"] = json!(true);
+        let resp = post_json(&router, route, body).await;
         assert!(resp.status().is_success(), "{:?}", resp.status());
         let v = body_value(resp).await;
         assert_eq!(v["writtenCount"], json!(1));
+        assert_eq!(v["files"][0]["readbackSha256"], preview["preview"]["files"][0]["afterSha256"]);
+        assert_eq!(std::fs::read(store_root().join("fusion-sandbox/configs/a.json")).unwrap(), b"{}");
     }
 
     #[tokio::test]
@@ -359,7 +362,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migration_apply_then_undo_roundtrip() {
+    async fn migration_apply_and_undo_are_disabled() {
         let dir = tempfile::tempdir().unwrap();
         let _g = HomeGuard::new(dir.path());
         let router = fusion_exec_routes();
@@ -372,20 +375,16 @@ mod tests {
             json!({"dbPath": "data/m.db", "sourceTablesJson": serde_json::to_string(&source).unwrap(), "confirm": true}),
         )
         .await;
-        assert!(apply.status().is_success());
-        let apply_v = body_value(apply).await;
-        assert_eq!(apply_v["applied"], json!(true));
-        let journal = apply_v["journalPath"].as_str().unwrap().to_string();
+        assert_eq!(apply.status(), StatusCode::BAD_REQUEST);
 
         let undo = post_json(
             &router,
             "/api/fusion-exec/migration-undo",
-            json!({"dbPath": "data/m.db", "journalPath": journal, "confirm": true}),
+            json!({"dbPath": "data/m.db", "journalPath": "data/m.journal.json", "confirm": true}),
         )
         .await;
-        assert!(undo.status().is_success());
-        let undo_v = body_value(undo).await;
-        assert_eq!(undo_v["undone"], json!(true));
+        assert_eq!(undo.status(), StatusCode::BAD_REQUEST);
+        assert!(!store_root().join("data").exists());
     }
 
     #[tokio::test]

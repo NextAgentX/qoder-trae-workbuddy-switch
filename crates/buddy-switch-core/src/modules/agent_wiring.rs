@@ -27,7 +27,7 @@
 //! 2. **先备份 → 再写入 → 回读校验 → 失败回滚**：备份落在本工具自己的状态目录
 //!    （`<base>/.buddy-switch/agent-wiring/<target>/backups/<iso>/`），不污染客户端目录；
 //!    写入后自读一遍校验托管块 == 期望值；任何一步失败都把原字节写回。
-//! 3. **只动自己的块 / 字段**：其余键值原样保留；还原（[`restore`]）只剔除本工具托管块。
+//! 3. **只动自己的块 / 字段**：还原（[`restore`]）核对最后写入版本并恢复首次备份；冲突则停止。
 //! 4. **指纹漂移检测**：[`apply`] 后把托管块的 SHA-256 指纹记进状态记录；[`verify`] 比对当前
 //!    文件里的托管块指纹，判 `wired` / `drifted` / `not-wired` / `parse-failed`。
 //! 5. **凭据红线**：本模块产出 / 写入的文本不得命中 [`super::backup::CREDENTIAL_KEYS`]
@@ -56,6 +56,9 @@ use super::process;
 use super::runtime_log;
 
 pub(crate) mod dsh;
+mod baseline;
+
+pub(super) static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // ---------------------------------------------------------------------------
 // 目标规格表
@@ -1182,21 +1185,6 @@ fn zcode_extract(doc: &Value) -> Value {
     json!({ "providerRule": provider_rule, "modelRule": model_rule })
 }
 
-fn zcode_remove(doc: &mut Value) {
-    if let Some(rules) = doc
-        .pointer_mut("/config/providerConfigRules/providerRules")
-        .and_then(Value::as_array_mut)
-    {
-        rules.retain(|r| r.get("providerId").and_then(Value::as_str) != Some(MANAGED_ID));
-    }
-    if let Some(rules) = doc
-        .pointer_mut("/config/modelConfigRules/providerModelRules")
-        .and_then(Value::as_array_mut)
-    {
-        rules.retain(|r| r.get("providerId").and_then(Value::as_str) != Some(MANAGED_ID));
-    }
-}
-
 // ---- Grok：[model."buddy-switch/<model>"] 引号表名 ----
 
 fn grok_table_header(model: &str) -> String {
@@ -1757,6 +1745,8 @@ fn save_state(
     base: Option<&Path>,
     fingerprint: &str,
     managed: &Value,
+    baseline: Value,
+    binding: bool,
 ) -> Result<(), String> {
     let dir = state_dir(spec, base);
     std::fs::create_dir_all(&dir).map_err(|e| {
@@ -1772,13 +1762,12 @@ fn save_state(
         "fingerprint": fingerprint,
         "appliedAt": utc_iso(),
         "managed": managed,
+        "baselineHash": fingerprint_of(&json!([spec.id, binding, fingerprint, baseline])),
+        "baseline": baseline,
+        "binding": binding,
     });
     atomic_write(&state_record_path(spec, base), &record.to_string())
         .map_err(|e| write_failed(&state_record_path(spec, base), &e.to_string()))
-}
-
-fn clear_state(spec: &AgentTargetSpec, base: Option<&Path>) {
-    let _ = std::fs::remove_file(state_record_path(spec, base));
 }
 
 fn write_failed(path: &Path, reason: &str) -> String {
@@ -1830,7 +1819,31 @@ impl EntryState {
     }
 }
 
+// plan 和 verify 直接返回给前端。先用原值判断变化，再仅展示明确可见的标量；
+// 复杂块可能带自定义请求头、用户原有字段或密钥，不能序列化整个对象供展示。
+fn diff_value(key: &str, value: Option<&Value>) -> Value {
+    match value {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(text))
+            if matches!(key, "model" | "ANTHROPIC_MODEL" | "wire_api" | "api_backend" | "type") =>
+        {
+            json!(text)
+        }
+        Some(_) => json!("••••"),
+    }
+}
+
 fn diff_entries(current: &Value, desired: &Value) -> Vec<Value> {
+    if let Some(items) = desired.as_array() {
+        // providers / models 仅比较对应托管项，不把用户自有数组条目传给界面。
+        return items.iter().filter_map(|item| {
+            let (field, id) = entry_key(item)?;
+            let actual = current.as_array().and_then(|rows| {
+                rows.iter().find(|row| row.get(&field).and_then(Value::as_str) == Some(id.as_str()))
+            });
+            Some(diff_entries(actual.unwrap_or(&Value::Null), item))
+        }).flatten().collect();
+    }
     let mut entries = Vec::new();
     let desired_map = desired.as_object();
     let current_map = current.as_object();
@@ -1842,15 +1855,15 @@ fn diff_entries(current: &Value, desired: &Value) -> Vec<Value> {
         let current_value = current_map.and_then(|m| m.get(&key));
         let state = match (current_value, desired_value) {
             (None, Some(_)) => EntryState::Added,
-            (Some(cur), Some(des)) if cur != des => EntryState::Changed,
+            (Some(cur), Some(des)) if !desired_subset_matches(cur, des) => EntryState::Changed,
             (Some(_), Some(_)) => EntryState::Same,
             (Some(_), None) => EntryState::Removed,
             (None, None) => continue,
         };
         entries.push(json!({
             "key": key,
-            "current": current_value.cloned().unwrap_or(Value::Null),
-            "desired": desired_value.cloned().unwrap_or(Value::Null),
+            "current": diff_value(&key, current_value),
+            "desired": diff_value(&key, desired_value),
             "state": state.as_str(),
         }));
     }
@@ -1957,6 +1970,16 @@ pub fn apply(
     desired: &WiringDesired,
     base: Option<&Path>,
 ) -> Result<Value, String> {
+    let _guard = WRITE_LOCK.lock().map_err(|_| "接入写锁不可用")?;
+    apply_locked(target_id, desired, base, false)
+}
+
+pub(super) fn apply_locked(
+    target_id: &str,
+    desired: &WiringDesired,
+    base: Option<&Path>,
+    binding: bool,
+) -> Result<Value, String> {
     let spec = spec_by_id(target_id)?;
     if let Some(reason) = fail_closed_reason(spec.id) {
         return Err(AppError::new(
@@ -1970,16 +1993,16 @@ pub fn apply(
     let files = target_files(spec, base);
     guard_client_not_running(spec)?;
 
-    if dedicated_kind(spec) == DedicatedKind::Dsh {
-        return dsh::apply_dsh(spec, desired, base);
-    }
-
     // 上次崩溃可能留下未完成事务：先前滚 / 回滚，再进入预检。
     for outcome in crate::modules::txn_write::recover(&state_dir(spec, base).join("txn")) {
         runtime_log::warn(
             "agent-wiring",
             format!("apply 前恢复未完成事务 target={} {:?}", spec.id, outcome),
         );
+    }
+
+    if dedicated_kind(spec) == DedicatedKind::Dsh {
+        return dsh::apply_dsh(spec, desired, base, binding);
     }
 
     let desired_map = managed_map(spec, desired);
@@ -2009,14 +2032,10 @@ pub fn apply(
         rendered_per_file.push((ctx.clone(), rendered, existing));
     }
 
-    // 备份（仅当原文件存在且本次确实要改写）。
-    let mut backup_ids: Vec<String> = Vec::new();
-    for (ctx, _, existing) in &rendered_per_file {
-        if existing.existed {
-            let backup_id = write_backup(spec, base, &ctx.path, &existing.text)?;
-            backup_ids.push(backup_id);
-        }
-    }
+    let (baseline, backup_ids) = baseline::prepare(
+        spec, base, binding,
+        rendered_per_file.iter().map(|(ctx, body, old)| (ctx.path.as_path(), old, body.as_str())),
+    )?;
 
     // 写入：多文件走跨文件事务（暂存 → 意图 → hash 复核 rename；失败自动回滚已提交文件）。
     let txn_files: Vec<crate::modules::txn_write::TxnFile> = rendered_per_file
@@ -2033,10 +2052,14 @@ pub fn apply(
     }
 
     // 回读校验；不过则按原字节回滚全部文件。
-    for (ctx, _, _) in &rendered_per_file {
+    for (ctx, rendered, _) in &rendered_per_file {
         let desired_block = desired_map.get(&ctx.slot).cloned().unwrap_or(Value::Null);
         match std::fs::read_to_string(&ctx.path) {
             Ok(read_back) => {
+                if &read_back != rendered {
+                    rollback_all(&rendered_per_file);
+                    return Err(write_failed(&ctx.path, "回读配置与写入内容不一致"));
+                }
                 if let Err(reason) = validate_file(ctx, &ctx.path, &read_back, &desired_block) {
                     rollback_all(&rendered_per_file);
                     return Err(reason);
@@ -2050,7 +2073,7 @@ pub fn apply(
     }
 
     let fingerprint = fingerprint_of(&desired_map);
-    if let Err(reason) = save_state(spec, base, &fingerprint, &desired_map) {
+    if let Err(reason) = save_state(spec, base, &fingerprint, &desired_map, baseline, binding) {
         // 状态记录写失败 ⇒ 回滚已写入的文件。
         rollback_all(&rendered_per_file);
         return Err(reason);
@@ -2080,8 +2103,10 @@ fn rollback(path: &Path, existing: &ExistingFile) {
 
 /// 回滚全部已渲染目标（逆序；用于回读校验 / 状态写失败）。
 fn rollback_all(rendered: &[(FileCtx, String, ExistingFile)]) {
-    for (ctx, _, existing) in rendered.iter().rev() {
-        rollback(&ctx.path, existing);
+    for (ctx, body, existing) in rendered.iter().rev() {
+        if std::fs::read_to_string(&ctx.path).ok().as_ref() == Some(body) {
+            rollback(&ctx.path, existing);
+        }
     }
 }
 
@@ -2091,7 +2116,7 @@ fn write_backup(
     path: &Path,
     original: &str,
 ) -> Result<String, String> {
-    let dir = backups_dir(spec, base).join(utc_iso());
+    let dir = backups_dir(spec, base).join(uuid::Uuid::new_v4().simple().to_string());
     std::fs::create_dir_all(&dir).map_err(|e| write_failed(&dir, &e.to_string()))?;
     let file_name = path
         .file_name()
@@ -2136,6 +2161,17 @@ impl VerifyStatus {
 pub fn verify(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
     let spec = spec_by_id(target_id)?;
     let mut value = verify_spec(spec, base)?;
+    if let Some(state) = load_state(spec, base) {
+        let valid = baseline::valid(spec, &state);
+        value["binding"] = json!(state["binding"] == true && valid);
+        if value["status"] == "wired" && !valid {
+            value["status"] = json!("drifted");
+            value["driftEntries"] = json!([{
+                "key": "缺少可靠的首次接入记录，请核对历史备份",
+                "state": "changed", "current": null, "desired": null
+            }]);
+        }
+    }
     if let Some(object) = value.as_object_mut() {
         object.insert("clientId".to_string(), json!(spec.client_id));
         object.insert("additive".to_string(), json!(spec.additive));
@@ -2281,6 +2317,7 @@ pub fn cleanup_legacy(
     base: Option<&Path>,
     scope: LegacyCleanupScope,
 ) -> Result<Value, String> {
+    let _guard = WRITE_LOCK.lock().map_err(|_| "接入写锁不可用")?;
     let spec = spec_by_id(target_id)?;
     if dedicated_kind(spec) != DedicatedKind::Dsh {
         return Err(AppError::new(
@@ -2293,8 +2330,13 @@ pub fn cleanup_legacy(
     dsh::cleanup_legacy_dsh(spec, base, scope)
 }
 
-/// 一键还原：剔除本工具托管块，回退到接入前状态；清理状态记录。
+/// 一键还原：核对首次备份及最后写入版本，回读通过后清理状态。
 pub fn restore(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
+    let _guard = WRITE_LOCK.lock().map_err(|_| "接入写锁不可用")?;
+    restore_locked(target_id, base, false)
+}
+
+pub(super) fn restore_locked(target_id: &str, base: Option<&Path>, binding: bool) -> Result<Value, String> {
     let spec = spec_by_id(target_id)?;
     if let Some(reason) = fail_closed_reason(spec.id) {
         return Err(AppError::new(
@@ -2307,7 +2349,7 @@ pub fn restore(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
     }
 
     if dedicated_kind(spec) == DedicatedKind::Dsh {
-        return dsh::restore_dsh(spec, base);
+        return dsh::restore_dsh(spec, base, binding);
     }
 
     let files = target_files(spec, base);
@@ -2325,14 +2367,15 @@ pub fn restore(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
         }
     }
 
-    // 还原前校验：仅受管态（wired / drifted）允许还原；未接入 / 解析失败明确拒绝。
+    // 任何托管字段出现漂移都停止整组还原，避免部分解绑。
     let current = verify(target_id, base)?;
     let status = current
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("not-wired");
     match status {
-        "wired" | "drifted" => {}
+        "wired" => {}
+        "drifted" => return Err("配置已被手动修改或删除，请核对差异后再还原。".into()),
         "parse-failed" => {
             return Err(AppError::new(
                 ErrorCode::AgentWiringParseFailed,
@@ -2351,94 +2394,7 @@ pub fn restore(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
         }
     }
 
-    let mut backup_ids: Vec<String> = Vec::new();
-    // 状态记录里各 slot 的托管块（根级合并目标按 slot 剔除本工具写入的顶层键）。
-    let managed_by_slot: Option<Map<String, Value>> = load_state(spec, base)
-        .and_then(|s| s.get("managed").cloned())
-        .and_then(|m| match m {
-            Value::Object(map) => Some(map),
-            _ => None,
-        });
-    for ctx in &files {
-        let existing = read_existing(&ctx.path).map_err(|e| write_failed(&ctx.path, &e.to_string()))?;
-        if !existing.existed {
-            continue;
-        }
-        let removed = match ctx.spec.format {
-            WiringFormat::Toml | WiringFormat::Env | WiringFormat::Yaml => {
-                match extract_marked_block(&existing.text) {
-                    Some(span) => existing.text.replace(span, ""),
-                    None => existing.text.clone(),
-                }
-            }
-            WiringFormat::Json | WiringFormat::Jsonc => {
-                let mut value = parse_json_text(&ctx.spec, &existing.text, &ctx.path)?;
-                match dedicated_kind(spec) {
-                    DedicatedKind::Zcode => zcode_remove(&mut value),
-                    _ => {
-                        if let Some(obj) = value.as_object_mut() {
-                            if ctx.spec.managed_block == ROOT_BLOCK {
-                                let slot_managed =
-                                    managed_by_slot.as_ref().and_then(|m| m.get(&ctx.slot));
-                                if let Some(desired_obj) = slot_managed.and_then(|v| v.as_object()) {
-                                    for key in desired_obj.keys() {
-                                        obj.remove(key);
-                                    }
-                                }
-                            } else if let Some(block) = obj
-                                .get_mut(ctx.spec.managed_block)
-                                .and_then(|v| v.as_object_mut())
-                            {
-                                // 对象块：只剔除本工具托管条目，保留用户自有条目。
-                                let slot_managed =
-                                    managed_by_slot.as_ref().and_then(|m| m.get(&ctx.slot));
-                                if let Some(desired_obj) =
-                                    slot_managed.and_then(|v| v.as_object())
-                                {
-                                    for key in desired_obj.keys() {
-                                        block.remove(key);
-                                    }
-                                }
-                            } else if let Some(block_arr) = obj
-                                .get_mut(ctx.spec.managed_block)
-                                .and_then(|v| v.as_array_mut())
-                            {
-                                // 数组块：按 name / id 识别并剔除托管条目，用户自有条目保留。
-                                block_arr.retain(|item| {
-                                    entry_key(item)
-                                        .map(|(_, v)| v != MANAGED_ID)
-                                        .unwrap_or(true)
-                                });
-                            }
-                        }
-                    }
-                }
-                let rendered = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into());
-                format!("{rendered}\n")
-            }
-        };
-
-        let backup_id = write_backup(spec, base, &ctx.path, &existing.text)?;
-        backup_ids.push(backup_id);
-        if let Err(error) = atomic_write(&ctx.path, &removed) {
-            rollback(&ctx.path, &existing);
-            return Err(write_failed(&ctx.path, &error.to_string()));
-        }
-    }
-    clear_state(spec, base);
-
-    runtime_log::info(
-        "agent-wiring",
-        format!("restore 还原完成 target={}", spec.id),
-    );
-
-    Ok(json!({
-        "target": spec.id,
-        "restored": true,
-        "hadFile": true,
-        "backupId": backup_ids.first().cloned(),
-        "path": files[0].path.to_string_lossy(),
-    }))
+    baseline::restore(spec, base, binding, files.into_iter().map(|ctx| ctx.path).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -2580,6 +2536,7 @@ pub fn list_targets(base: Option<&Path>) -> Result<Value, String> {
 
 /// 全部目标的未完成事务恢复（启动时 / 状态读取前调用）。返回恢复摘要。
 pub fn recover_pending(base: Option<&Path>) -> Vec<Value> {
+    let Ok(_guard) = WRITE_LOCK.lock() else { return Vec::new() };
     let mut out = Vec::new();
     for spec in TARGETS {
         for outcome in crate::modules::txn_write::recover(&state_dir(spec, base).join("txn")) {
@@ -2726,6 +2683,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn claude_rebind_restores_first_values_and_keeps_unmanaged_edits() {
+        set_client_running_override(Some(false));
+        let home = temp_home();
+        let base = Some(home.as_path());
+        let spec = spec_by_id("claude-code").unwrap();
+        let path = config_path(spec, base);
+        ensure_parent(&path).unwrap();
+        let original = json!({"env": {"ANTHROPIC_MODEL":"A", "ANTHROPIC_AUTH_TOKEN":"fixture-original", "OTHER":"first"}});
+        std::fs::write(&path, original.to_string()).unwrap();
+        let mut d = desired();
+        d.model = "B".into();
+        apply(spec.id, &d, base).unwrap();
+        let mut live: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        live["env"]["OTHER"] = json!("edited");
+        std::fs::write(&path, live.to_string()).unwrap();
+        d.model = "C".into();
+        apply(spec.id, &d, base).unwrap();
+        let state = load_state(spec, base).unwrap();
+        assert!(!state.to_string().contains("fixture-original"));
+        assert_eq!(state["managed"]["0"]["ANTHROPIC_MODEL"], "C");
+        restore(spec.id, base).unwrap();
+        let mut expected = original;
+        expected["env"]["OTHER"] = json!("edited");
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after, expected);
+        assert!(load_state(spec, base).is_none());
+        cleanup(&home);
+        set_client_running_override(None);
+    }
+
+    #[test]
+    fn claude_blocks_manual_change_deletion_legacy_and_cross_entry() {
+        set_client_running_override(Some(false));
+        let home = temp_home();
+        let base = Some(home.as_path());
+        let spec = spec_by_id("claude-code").unwrap();
+        let path = config_path(spec, base);
+        apply_locked(spec.id, &desired(), base, true).unwrap();
+        let wired = std::fs::read_to_string(&path).unwrap();
+        assert!(apply(spec.id, &desired(), base).is_err());
+        assert!(restore(spec.id, base).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), wired);
+        let mut live: Value = serde_json::from_str(&wired).unwrap();
+        live["env"]["ANTHROPIC_MODEL"] = json!("D");
+        let changed = live.to_string();
+        live["env"].as_object_mut().unwrap().remove("ANTHROPIC_MODEL");
+        for text in [changed, live.to_string(), "{".into()] {
+            std::fs::write(&path, &text).unwrap();
+            assert!(apply_locked(spec.id, &desired(), base, true).is_err());
+            assert!(restore_locked(spec.id, base, true).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            assert!(load_state(spec, base).is_some());
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(apply_locked(spec.id, &desired(), base, true).is_err());
+        assert!(restore_locked(spec.id, base, true).is_err());
+        assert!(!path.exists());
+        std::fs::write(&path, &wired).unwrap();
+        let mut state = load_state(spec, base).unwrap();
+        state.as_object_mut().unwrap().remove("baseline");
+        std::fs::write(state_record_path(spec, base), state.to_string()).unwrap();
+        assert!(restore_locked(spec.id, base, true).is_err());
+        assert!(apply_locked(spec.id, &desired(), base, true).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), wired);
+        cleanup(&home);
+        set_client_running_override(None);
+    }
+
+    #[test]
+    fn gemini_second_backup_failure_leaves_first_file_and_state_intact() {
+        set_client_running_override(Some(false));
+        let home = temp_home();
+        let base = Some(home.as_path());
+        let spec = spec_by_id("gemini").unwrap();
+        let files = target_files(spec, base);
+        ensure_parent(&files[1].path).unwrap();
+        std::fs::write(&files[1].path, "{}").unwrap();
+        apply(spec.id, &desired(), base).unwrap();
+        let first = read_ctx_text(&files[0]);
+        let state = load_state(spec, base).unwrap();
+        let backup = backups_dir(spec, base).join(state["baseline"][1]["backup"].as_str().unwrap())
+            .join(files[1].path.file_name().unwrap());
+        std::fs::write(backup, "corrupt").unwrap();
+        assert!(restore(spec.id, base).is_err());
+        assert_eq!(first, read_ctx_text(&files[0]));
+        assert_eq!(load_state(spec, base), Some(state));
+        cleanup(&home);
+        set_client_running_override(None);
+    }
+
     /// 全部目标各一条「写入 → 回读 → 还原」往返。
     #[test]
     fn round_trip_all_targets() {
@@ -2852,6 +2900,10 @@ mod tests {
 
         let report = verify(spec.id, base).unwrap();
         assert_eq!(report["status"], json!("drifted"));
+        for response in [&report, &plan(spec.id, &desired(), base).unwrap()] {
+            assert!(!response.to_string().contains("someone-else-key"));
+            assert!(!response.to_string().contains("sk-uni-test-key"));
+        }
         assert!(
             report["driftEntries"]
                 .as_array()
@@ -2862,6 +2914,20 @@ mod tests {
         );
         cleanup(&home);
         set_client_running_override(None);
+    }
+
+    #[test]
+    fn diffs_report_array_and_nested_changes_without_exposing_config() {
+        let current = json!([{"name":"foreign","apiKey":"private-other"},
+            {"name":"buddy-switch","apiKey":"private-old","model":"A"}]);
+        let desired = json!([{"name":"buddy-switch","apiKey":"private-new","model":"B"}]);
+        let entries = diff_entries(&current, &desired);
+        assert!(entries.iter().any(|e| e["key"] == "model" && e["current"] == "A" && e["desired"] == "B"));
+        assert!(entries.iter().any(|e| e["key"] == "apiKey" && e["state"] == "changed"));
+        assert!(!json!(entries).to_string().contains("private-"));
+        let nested = diff_entries(&json!({"options":current}), &json!({"options":desired}));
+        assert_eq!(nested[0]["state"], "changed");
+        assert!(!json!(nested).to_string().contains("private-"));
     }
 
     /// 测通分类：四类错误 + 成功。
@@ -3255,7 +3321,8 @@ mod tests {
 
     /// 回读解析：用户手改托管块内值后，回读能解析出改后的值（漂移条目据此定位）。
     #[test]
-    fn readback_parses_user_edited_managed_value() {        set_client_running_override(Some(false));
+    fn readback_parses_user_edited_managed_value() {
+        set_client_running_override(Some(false));
         let home = temp_home();
         let base = Some(home.as_path());
         apply("gemini", &desired(), base).unwrap();
@@ -3285,7 +3352,7 @@ mod tests {
     }
 
     /// 真实副本回放（需 `WB_REPLAY_REAL=1`）：把本机真实配置字节复制到临时 home，
-    /// 跑 bind → verify(wired) → 手改托管值(drifted) → restore(not-wired)；
+    /// 跑 bind → verify(wired) → 手改托管值(drifted) → 阻止还原 → 撤销手改 → restore(not-wired)；
     /// 全程不读值进断言、不写真实配置。未开环境变量时跳过，避免在他人机器上触碰真实目录。
     #[test]
     fn replay_on_real_config_copies() {
@@ -3390,6 +3457,8 @@ mod tests {
             let drifted = verify(spec.id, base).unwrap();
             assert_eq!(drifted["status"], json!("drifted"), "{} 副本手改后应判 drifted", spec.id);
 
+            assert!(restore(spec.id, base).is_err());
+            std::fs::write(&primary.path, &text).unwrap();
             restore(spec.id, base).unwrap();
             let after = verify(spec.id, base).unwrap();
             assert_eq!(after["status"], json!("not-wired"), "{} 还原后应为 not-wired", spec.id);
@@ -3499,6 +3568,8 @@ mod tests {
         let drifted = verify("zcode", base).unwrap();
         assert_eq!(drifted["status"], json!("drifted"));
 
+        assert!(restore("zcode", base).is_err());
+        std::fs::write(&path, &text).unwrap();
         restore("zcode", base).unwrap();
         let after = verify("zcode", base).unwrap();
         assert_eq!(after["status"], json!("not-wired"));
@@ -3536,6 +3607,8 @@ mod tests {
         std::fs::write(&ctx.path, mutated).unwrap();
         assert_eq!(verify("mcode", base).unwrap()["status"], json!("drifted"));
 
+        assert!(restore("mcode", base).is_err());
+        std::fs::write(&ctx.path, &text).unwrap();
         restore("mcode", base).unwrap();
         assert_eq!(verify("mcode", base).unwrap()["status"], json!("not-wired"));
         cleanup(&home);
@@ -3572,6 +3645,8 @@ mod tests {
         std::fs::write(&ctx.path, mutated).unwrap();
         assert_eq!(verify("omp", base).unwrap()["status"], json!("drifted"));
 
+        assert!(restore("omp", base).is_err());
+        std::fs::write(&ctx.path, &text).unwrap();
         restore("omp", base).unwrap();
         assert_eq!(verify("omp", base).unwrap()["status"], json!("not-wired"));
         cleanup(&home);
@@ -3605,6 +3680,8 @@ mod tests {
         std::fs::write(&ctx.path, serde_json::to_string_pretty(&doc2).unwrap()).unwrap();
         assert_eq!(verify("pi", base).unwrap()["status"], json!("drifted"));
 
+        assert!(restore("pi", base).is_err());
+        std::fs::write(&ctx.path, &text).unwrap();
         restore("pi", base).unwrap();
         assert_eq!(verify("pi", base).unwrap()["status"], json!("not-wired"));
         cleanup(&home);
@@ -3639,6 +3716,8 @@ mod tests {
         std::fs::write(&ctx.path, mutated).unwrap();
         assert_eq!(verify("grokbuild", base).unwrap()["status"], json!("drifted"));
 
+        assert!(restore("grokbuild", base).is_err());
+        std::fs::write(&ctx.path, &text).unwrap();
         restore("grokbuild", base).unwrap();
         assert_eq!(verify("grokbuild", base).unwrap()["status"], json!("not-wired"));
         cleanup(&home);
@@ -3851,7 +3930,8 @@ mod tests {
             "应报告 web profile baseURL 漂移"
         );
 
-        // restore（drifted 状态也允许）。
+        assert!(restore("dsh", base).is_err());
+        std::fs::write(&web_patch, &web_second).unwrap();
         let restored = restore("dsh", base).unwrap();
         assert_eq!(restored["restored"], json!(true));
         let after_restore = verify("dsh", base).unwrap();
@@ -4379,9 +4459,9 @@ mod tests {
         set_client_running_override(None);
     }
 
-    /// 标记损坏后再次 apply：清扫旧残块并重写完好块（grokbuild 旧表不残留）。
+    /// 标记损坏是外部修改。渲染可去重，自动重写与还原均须保留用户原文。
     #[test]
-    fn marker_corrupted_reapply_sweeps_orphan() {
+    fn marker_corrupted_reapply_stops_without_overwriting() {
         set_client_running_override(Some(false));
         let home = temp_home();
         let base = Some(home.as_path());
@@ -4396,13 +4476,13 @@ mod tests {
             .filter(|line| !line.contains(MARK_BEGIN) && !line.contains(MARK_END))
             .collect::<Vec<_>>()
             .join("\n");
-        std::fs::write(&ctx.path, corrupted).unwrap();
+        std::fs::write(&ctx.path, &corrupted).unwrap();
+        assert!(apply("grokbuild", &desired(), base).is_err());
+        assert!(restore("grokbuild", base).is_err());
+        assert_eq!(std::fs::read_to_string(&ctx.path).unwrap(), corrupted);
 
-        // 再次 apply：清扫旧表残块后重写。
-        apply("grokbuild", &desired(), base).unwrap();
-        let rewritten = std::fs::read_to_string(&ctx.path).unwrap();
-        let report = verify("grokbuild", base).unwrap();
-        assert_eq!(report["status"], json!("wired"));
+        let blocks = managed_map(spec, &desired());
+        let rewritten = render_file(&ctx, &corrupted, &blocks[&ctx.slot]).unwrap();
         assert_eq!(rewritten.matches("[model.\"buddy-switch/").count(), 1, "旧表不得残留多张");
         assert!(rewritten.contains("[model.\"buddy-switch/wb-test-model\"]"));
         cleanup(&home);

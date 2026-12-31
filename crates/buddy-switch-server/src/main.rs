@@ -520,13 +520,35 @@ fn home_override_problem(cmd: &str, value: Option<&str>) -> Option<String> {
     buddy_switch_core::modules::config::home_override_refusal(value)
 }
 
+const USAGE: &str = "Usage: buddy-switch [serve [--host ADDRESS] [--port PORT] [--no-open] | status | doctor [--json] | hook | version | --version | --help]";
+
+fn valid_server_args(args: &[String]) -> bool {
+    let mut args = args.iter().map(String::as_str).peekable();
+    let _ = args.next_if_eq(&"serve");
+    while let Some(arg) = args.next() {
+        match arg {
+            "--no-open" => (),
+            "--host"
+                if args
+                    .next()
+                    .is_some_and(|s| !s.trim().is_empty() && !s.starts_with('-')) => {}
+            "--port" if args.next().is_some_and(|s| s.parse::<u16>().is_ok()) => (),
+            _ => return false,
+        }
+    }
+    true
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("serve");
-    refuse_when_home_override_is_invalid(cmd);
     match cmd {
-        "status" => print_status(),
+        "help" | "--help" | "-h" => println!("{USAGE}"),
+        "status" => {
+            refuse_when_home_override_is_invalid(cmd);
+            print_status();
+        }
         "version" | "--version" | "-V" => {
             println!("Buddy Switch {}", env!("CARGO_PKG_VERSION"));
         }
@@ -536,8 +558,18 @@ async fn main() {
             buddy_switch_core::modules::agent_hook_rx::try_run_hook_cli(&args).unwrap_or(0),
         ),
         // A1 · 体检子命令：`buddy-switch doctor`（Markdown）/ `buddy-switch doctor --json`。
-        "doctor" => run_doctor(&args),
-        _ => serve(&args).await,
+        "doctor" => {
+            refuse_when_home_override_is_invalid(cmd);
+            run_doctor(&args);
+        }
+        _ if valid_server_args(&args[1..]) => {
+            refuse_when_home_override_is_invalid(cmd);
+            serve(&args).await;
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
     }
 }
 
@@ -669,7 +701,7 @@ async fn serve(args: &[String]) {
     runtime_log::init("Buddy Switch 服务端");
     runtime_log::info("startup", format!("webui 监听 {addr}"));
 
-    let no_open = args.iter().any(|a| a == "--no-open");
+    let no_open = args.get(1).is_some_and(|a| a == "serve") || args.iter().any(|a| a == "--no-open");
     if !no_open {
         // ★ 打开浏览器要用**回环**地址：`--host 0.0.0.0` 时 `http://0.0.0.0:57890`
         //   既不是有效访问方式，也会被管理面的 Host 校验拒掉（见 `api_guard`）。
@@ -834,6 +866,16 @@ mod tests {
     // -----------------------------------------------------------------------
     // 监听地址 / 端口（容器与反代场景，issue #12）
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn server_accepts_only_documented_startup_forms() {
+        assert!(valid_server_args(&[]));
+        assert!(valid_server_args(&args(&["serve", "--no-open"])));
+        assert!(valid_server_args(&args(&["--port", "57890"])));
+        assert!(!valid_server_args(&args(&["serrve"])));
+        assert!(!valid_server_args(&args(&["serve", "--unknown"])));
+        assert!(!valid_server_args(&args(&["serve", "--host", "--no-open"])));
+    }
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()

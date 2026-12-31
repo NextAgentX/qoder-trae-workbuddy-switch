@@ -17,6 +17,7 @@ import {
 export interface FusionLanguageSwitcherProps {
   /** 透传给触发器的类名（宽度、对齐等由挂载处控制）。 */
   className?: string;
+  disabled?: boolean;
   /** 切换完成后的回调（便于挂载处同步后端 `app_prefs.language`）。 */
   onLanguageChange?: (locale: Locale) => void;
 }
@@ -27,7 +28,7 @@ export interface FusionLanguageSwitcherProps {
  * 仅负责界面语言的本地切换（`setLocale` 写 localStorage + 应用 `<html lang>` + 触发重渲染）；
  * 后端偏好写回由挂载处（设置页）在 `onLanguageChange` 回调里完成。
  */
-export function FusionLanguageSwitcher({ className, onLanguageChange }: FusionLanguageSwitcherProps) {
+export function FusionLanguageSwitcher({ className, disabled, onLanguageChange }: FusionLanguageSwitcherProps) {
   const locale = useLocale();
 
   const onChange = (value: string) => {
@@ -38,7 +39,7 @@ export function FusionLanguageSwitcher({ className, onLanguageChange }: FusionLa
 
   return (
     <div className="flex flex-col gap-1.5">
-      <Select value={locale} onValueChange={onChange}>
+      <Select value={locale} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger
           size="sm"
           className={className}
@@ -59,7 +60,7 @@ export function FusionLanguageSwitcher({ className, onLanguageChange }: FusionLa
         data-testid="fusion-language-coverage-note"
         className="text-xs text-muted-foreground"
       >
-        核心界面文案 8 语言覆盖 100%，专业扩展词条逐步补齐（未译词条自动回退英文）
+        {locale === "zh" || locale === "zh-TW" ? "中英导航可用，其余六种语言仅部分翻译。" : "Navigation is available in Chinese and English. Six other languages are partially translated."}
       </p>
     </div>
   );

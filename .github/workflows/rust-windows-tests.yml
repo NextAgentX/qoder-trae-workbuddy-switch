@@ -58,10 +58,10 @@ jobs:
       # BUDDY_SWITCH_HOME / APPDATA 环境变量隔离，并行会随机红）。
       # 不加 `continue-on-error`：夜间红必须可见（失败会通知维护者），但它不挂 PR。
       - name: Test buddy-switch-core (lib)
-        run: cargo test -p buddy-switch-core --lib --no-fail-fast -- --test-threads=1
+        run: node scripts/test-rust-isolated.cjs -p buddy-switch-core --lib --locked --no-fail-fast -- --test-threads=1
 
       # `if: always()`：core 失败时仍跑完 gateway，夜间一次拿到两个 crate 的结果；
       # 它不是 continue-on-error —— 任一 step 失败 job 仍判红。
       - name: Test buddy-switch-gateway (lib)
         if: always()
-        run: cargo test -p buddy-switch-gateway --lib --no-fail-fast -- --test-threads=1
+        run: node scripts/test-rust-isolated.cjs -p buddy-switch-gateway --lib --locked --no-fail-fast -- --test-threads=1

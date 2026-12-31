@@ -12,8 +12,8 @@ export interface AgentChipBarProps<T extends { id: string; name: string }> {
   /** 当前选中："all" 或 Agent id。 */
   active: string;
   onSelect: (id: string) => void;
-  /** 「全部」徽标计数。 */
-  allCount: number;
+  /** 未读时省略；成功返回空集合才显示 0。 */
+  allCount?: number;
   /**
    * logo：仅 logo 芯片（额度页 / 账号页现行）；
    * name-count：logo + 名称 + 计数（保留兼容）。
@@ -64,7 +64,7 @@ export function AgentChipBar<T extends { id: string; name: string }>({
           onClick={() => onSelect(AGENT_FILTER_ALL_ID)}
         >
           <span>全部</span>
-          <i className="agp-chip-n">{allCount}</i>
+          {allCount != null && <i className="agp-chip-n">{allCount}</i>}
         </button>
 
         {agents.map((agent) => {

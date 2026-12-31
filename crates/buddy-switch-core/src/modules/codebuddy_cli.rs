@@ -1506,7 +1506,8 @@ mod tests {
         )
         .unwrap();
 
-        let output = Command::new("node")
+        let node = std::env::var_os("BUDDY_SWITCH_TEST_NODE").unwrap_or_else(|| "node".into());
+        let output = Command::new(&node)
             .arg("-e")
             .arg(STANDARD_HELPER)
             .env("CODEBUDDY_ROTATE_DIR", &rotate_dir)
@@ -1528,7 +1529,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let output = Command::new("node")
+        let output = Command::new(&node)
             .arg("-e")
             .arg(STANDARD_HELPER)
             .env("CODEBUDDY_ROTATE_DIR", &rotate_dir)

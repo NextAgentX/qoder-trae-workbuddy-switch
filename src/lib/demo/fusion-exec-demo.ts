@@ -1,7 +1,6 @@
 // Wave 8 · 执行型命令的 demo 会话内内存态承接（仅浏览器截图/演示模式，绝不触真实文件/进程）。
 // 对应 client.ts 的 DEMO_SIMULATED_WRITE_COMMANDS；真实模式在 client.ts 中走 invoke / httpCall。
 const demoStore: Record<string, unknown[]> = {
-  files: [],
   modeSwitches: [],
   migrations: [],
   deltas: [],
@@ -9,6 +8,10 @@ const demoStore: Record<string, unknown[]> = {
   approvals: [],
   providers: [],
 };
+
+const configFiles = new Map<string, { content: string; version: string }>();
+let pending: { planId: string; targetRoot: string; raw: string } | undefined;
+let revision = 0;
 
 function str(v: unknown, fallback = ""): string {
   return typeof v === "string" ? v : fallback;
@@ -24,13 +27,35 @@ export function demoFusionExec(cmd: string, args?: Record<string, unknown>): Rec
     return fn();
   };
   switch (cmd) {
-    case "fusion_exec_config_apply":
-      return requireConfirm(() => {
-        let files: unknown[] = [];
-        try { files = JSON.parse(str(a.filesJson, "[]")); } catch { files = []; }
-        demoStore.files.push(...(Array.isArray(files) ? files : []));
-        return { ok: true, demo: true, command: cmd, confirmed: true, writtenCount: Array.isArray(files) ? files.length : 0, applied: true };
+    case "fusion_exec_config_apply": {
+      const targetRoot = str(a.targetRoot);
+      const raw = str(a.filesJson);
+      const error = { ok: false, demo: true, confirmed: false, error: "演示计划无效，请重新预览" };
+      const previous = pending;
+      pending = undefined;
+      let input: { path: string; content: string }[];
+      try { input = JSON.parse(raw); } catch { return error; }
+      if (!targetRoot.startsWith("fusion-sandbox/") || !Array.isArray(input) || !input.length ||
+          input.some(f => typeof f?.path !== "string" || typeof f.content !== "string")) return error;
+      const planId = a.confirm === true ? str(a.planId) : `demo-${++revision}`;
+      const files = input.map(({ path, content }) => {
+        const old = configFiles.get(`${targetRoot}/${path}`);
+        const action = !old ? "create" : old.content === content ? "noop" : "overwrite";
+        return { path, action, bytes: new TextEncoder().encode(content).length,
+          beforeVersion: old?.version ?? null, afterVersion: action === "noop" ? old?.version : planId };
       });
+      if (a.confirm !== true) {
+        pending = { planId, targetRoot, raw };
+        return { ok: true, demo: true, confirmed: false, applied: false, preview: { planId, targetRoot, files } };
+      }
+      if (!previous || planId !== previous.planId || targetRoot !== previous.targetRoot || raw !== previous.raw) return error;
+      for (const [i, f] of files.entries()) {
+        if (f.action !== "noop") configFiles.set(`${targetRoot}/${f.path}`, { content: input[i].content, version: planId });
+      }
+      return { ok: true, demo: true, confirmed: true, applied: true, planId, targetRoot,
+        writtenCount: files.filter(f => f.action !== "noop").length,
+        files: files.map(f => ({ ...f, readbackVersion: configFiles.get(`${targetRoot}/${f.path}`)?.version })) };
+    }
     case "fusion_exec_mode_switch":
       return requireConfirm(() => {
         demoStore.modeSwitches.push({ app: str(a.app), mode: str(a.mode), proxyRoute: a.proxyRoute });

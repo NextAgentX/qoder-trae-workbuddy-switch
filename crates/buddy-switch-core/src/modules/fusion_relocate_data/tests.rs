@@ -724,23 +724,35 @@ fn refuses_symlink_source_store_and_symlink_inside_tree_when_os_allows() {
         ));
     }
 
-    // 2. 正常目录内部放符号链接文件 -> SymlinkOrSpecialFile
-    let f2 = make_fixture();
-    let link_file = f2.source.join("link.txt");
-    let made = {
+    // 2. 分别链接真实文件、目录；Windows 的 symlink_file 与 symlink_dir 不可混用。
+    for is_dir in [false, true] {
+        let f = make_fixture();
+        let target = f.base.join("target");
+        let link = f.source.join("link");
+        if is_dir {
+            fs::create_dir(&target).unwrap();
+        } else {
+            fs::write(&target, b"outside").unwrap();
+        }
         #[cfg(windows)]
-        {
-            std::os::windows::fs::symlink_file(&f2.to, &link_file).is_ok()
-        }
+        let result = if is_dir {
+            std::os::windows::fs::symlink_dir(&target, &link)
+        } else {
+            std::os::windows::fs::symlink_file(&target, &link)
+        };
         #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&f2.to, &link_file).is_ok()
+        let result = std::os::unix::fs::symlink(&target, &link);
+        #[cfg(windows)]
+        if matches!(&result, Err(err) if err.raw_os_error() == Some(1314)) {
+            eprintln!("skipping symlink fixture: Windows lacks SeCreateSymbolicLinkPrivilege");
+            continue;
         }
-    };
-    if made {
+        result.unwrap();
+        // 新增链接会刷新源根 mtime；否则先命中 ActiveProject，根本没有检查链接。
+        set_path_mtime(&f.source, f.opts.now.unwrap() - Duration::from_secs(3600)).unwrap();
         assert!(matches!(
-            preview_claude_relocation(&f2.in_req, &f2.opts),
-            Err(RelocateError::SymlinkOrSpecialFile(_))
+            preview_claude_relocation(&f.in_req, &f.opts),
+            Err(RelocateError::SymlinkOrSpecialFile(path)) if path == "link"
         ));
     }
 }

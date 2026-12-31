@@ -2,12 +2,7 @@ name: docker
 
 # 发布**预构建镜像**到 GHCR（issue #54）。
 #
-# ## 为什么单独一个工作流，而不是塞进 build.yml
-#
-# `build.yml` 的四个 job 是**桌面安装包 / CLI 裸二进制**，硬依赖 updater 签名密钥；
-# 镜像与它们没有任何共享产物。塞进去只会让「镜像推送失败」连带把 Release 拖红，
-# 而三者的失败原因、修复动作完全不同（密钥 vs registry 权限 vs 构建）。
-#
+# 标签发布只通过 build.yml 的同一 SHA、说明和完整性门禁。手动运行只更新 edge。
 # ## 镜像坐标
 #
 #   ghcr.io/nextagentx/buddy-switch
@@ -17,23 +12,6 @@ name: docker
 # 而是硬编码小写。`scripts/check-docker.cjs` 会校验这串名字与 `docker-compose.yml`、
 # `README.md`、`README.en.md`、`docs/guides/DOCKER.md` 完全一致 —— 四处漂移的症状是
 # 「compose 拉不到 → 静默回落成本地构建」，用户只会觉得慢，不会觉得错。
-#
-# ## 标签
-#
-#   tag 推送 v2026.10.191740   →  2026.10.191740 · 2026.10 · latest
-#   手动触发 workflow_dispatch →  edge
-#
-# ## 版本戳：**只在 tag 触发时**盖
-#
-# `stamp-version.sh` 会把版本写进 Cargo / package.json 等 14 个载体。盖完必须重生成
-# `src/data/release-notes.json`（`check:scope` 会比对两者版本），而
-# `gen-release-notes.mjs` 是**按 tag 取提交区间**的：手动触发时版本号是按打包时刻生成的
-# `2026.10.190950`，git 里**没有**这个 ref，脚本于是走「降级」分支（只打 warning、
-# 退出码 0、**不写文件**）—— 文件仍是上一个已提交的版本，`npm run build` 的门禁在
-# docker build 里红，而错误信息只说「内置说明是 vA 而应用版本是 vB」。2026-10-19 实测踩过。
-#
-# 所以：tag 触发盖戳（tag 存在，脚本能拿到区间）；手动触发**不盖**，直接用仓库里
-# 已提交且彼此一致的那一对版本 —— `edge` 镜像报的是「最后一次提交时的版本」，不是编造的时间戳。
 #
 # ## 架构
 #
@@ -46,8 +24,14 @@ name: docker
 # 同一个 tag（尤其 `latest`）不能由两个 job 分别推，否则后到的会覆盖先到的。
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      channel:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
   workflow_dispatch:
 
 permissions:
@@ -57,15 +41,14 @@ permissions:
   # 标签），不需要额外的 PAT。
   packages: write
 
-# 同一 tag 的重复推送（打错 tag、删了重打）取消旧 run；但**不**取消进行中的
-# tag 发布 —— 半途取消会留下「某个 arch 已经推了 digest、manifest 却没拼」的悬空层，
-# 虽不致命，但会让 registry 里多一份无主的 blob。tag 构建本来就慢，重复触发罕见。
 concurrency:
-  group: docker-${{ github.ref }}
+  group: docker-${{ inputs.channel || 'edge' }}
   cancel-in-progress: false
 
 env:
   IMAGE: ghcr.io/nextagentx/buddy-switch
+  CHANNEL: ${{ inputs.channel || 'edge' }}
+  VERSION: ${{ inputs.version || 'edge' }}
 
 jobs:
   # ===========================================================================
@@ -87,32 +70,28 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      # `fetch-depth: 0` + `fetch-tags: true`：`gen-release-notes.mjs` 要
-      # `git log <上一个 tag>..<本次 tag>`，浅克隆会缺对象（与 build.yml 的 release
-      # job 同因）。缺了不报错，只会退化成「没有变更清单」的说明。
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      # 版本号写进 Cargo / package.json 等载体，**必须在 docker build 之前** ——
-      # 二进制里的版本是编译期确定的，镜像跑起来再改已经晚了。
-      # 只在 tag 触发时盖：见文件头「版本戳」一节。
-      - name: Stamp version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: release-notes
+      - name: Verify release inputs
         shell: bash
-        run: sh scripts/stamp-version.sh --tag "$GITHUB_REF_NAME"
-
-      # `src/data/release-notes.json` 会被判进前端产物，且 `check:scope` 会比对
-      # 「内置说明的版本 == Cargo.toml 的版本」。改了 Cargo 版本就必须同步它，
-      # 否则 `npm run build`（Dockerfile 阶段 1 跑的就是它）会在门禁处失败。
-      - name: Regenerate bundled release notes
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: node scripts/gen-release-notes.mjs --tag "$GITHUB_REF_NAME" --json src/data/release-notes.json
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "v$VERSION" = "$GITHUB_REF_NAME"
+            if [[ "$VERSION" == *-* ]]; then test "$CHANNEL" = preview; else test "$CHANNEL" = stable; fi
+            node scripts/stamp-version.mjs --tag "$GITHUB_REF_NAME"
+          else
+            test "$CHANNEL" = edge
+          fi
+          node scripts/stamp-version.mjs --check
+          node scripts/prepare-release-notes.mjs --check
 
       - uses: docker/setup-buildx-action@v3
 
@@ -122,19 +101,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 标签与 OCI 元数据**只在 build 阶段**计算：labels 是烙进镜像 config 的，
-      # merge 阶段再算一次只会得到另一份标签，改不了已经推上去的那两个 digest。
-      # （merge 阶段也算一次，是为了拿 `tags` 输出拼 manifest list。）
       - id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
-          # `latest` 只在 semver tag 上打（`auto`），手动触发的 `edge` 不会污染它。
-          flavor: latest=auto
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
+          flavor: latest=false
+          tags: type=raw,value=${{ env.VERSION }}
           # 不覆盖会被仓库描述顶掉（那份描述讲的是**桌面 App**，与这个 headless 镜像不符），
           # 许可证也会落成 NOASSERTION。包页面上第一眼看到的就是这两项。
           labels: |
@@ -148,6 +120,7 @@ jobs:
           context: .
           file: Dockerfile
           platforms: linux/${{ matrix.arch }}
+          build-args: BUDDY_SWITCH_UPDATE_CHANNEL=${{ env.CHANNEL }}
           labels: ${{ steps.meta.outputs.labels }}
           # ★ 刻意**不**用普通 `push: true`：那会按 metadata 的 tag 直接推送，
           # 而两个架构共用同一批 tag ⇒ 后来的覆盖先到的，`latest` 最终只剩一个架构。
@@ -196,35 +169,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 与 build 阶段**逐字相同**的 tags 配置。两处必须同步改 ——
-      # 否则 manifest list 会挂到一个没人知道的 tag 上（构建全绿、用户拉不到）。
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.IMAGE }}
-          flavor: latest=auto
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
-
-      - name: Create manifest list
+      - name: Create staging manifest
         working-directory: ${{ runner.temp }}/digests
         shell: bash
         run: |
-          ls -l
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+          set -- *
+          test "$#" = 2
+          for digest in "$@"; do [[ "$digest" =~ ^[a-f0-9]{64}$ ]]; done
+          docker buildx imagetools create -t "$IMAGE:staging-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             $(printf '${{ env.IMAGE }}@sha256:%s ' *)
 
-      # 断言「打出来的 tag 真的指向两个架构」。不加这一步的话，push-by-digest
-      # 出错时（例如某个 arch 少推了一层）`imagetools create` 仍可能成功。
       - name: Verify manifest
         shell: bash
         run: |
-          IMAGE="${{ env.IMAGE }}:${{ steps.meta.outputs.version }}"
-          docker buildx imagetools inspect "$IMAGE"
-          ARCHS=$(docker buildx imagetools inspect "$IMAGE" \
+          STAGING="$IMAGE:staging-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          ARCHS=$(docker buildx imagetools inspect "$STAGING" \
             --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')
           echo "manifest 架构：$ARCHS"
           for want in linux/amd64 linux/arm64; do
@@ -233,4 +192,11 @@ jobs:
               *) echo "::error::manifest 里缺少 $want（实际：$ARCHS）"; exit 1 ;;
             esac
           done
-          echo "已发布 $IMAGE"
+          tags=(-t "$IMAGE:$VERSION")
+          case "$CHANNEL" in
+            stable) tags+=(-t "$IMAGE:latest") ;;
+            preview) tags+=(-t "$IMAGE:preview") ;;
+            edge) test "$VERSION" = edge ;;
+            *) exit 1 ;;
+          esac
+          docker buildx imagetools create "${tags[@]}" "$STAGING"

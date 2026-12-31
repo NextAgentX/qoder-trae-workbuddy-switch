@@ -135,6 +135,10 @@ pub fn home_dir() -> PathBuf {
 /// 先读环境变量再回落 `dirs::config_dir()`：前者让集成测试可以**重定向**到隔离目录
 /// （与 `auth_file.rs` 读 `LOCALAPPDATA` 的做法一致），后者保证真实运行可用。
 pub fn roaming_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(home) = crate::modules::config::fixture_home() {
+        return home.join("AppData/Roaming");
+    }
     if let Ok(raw) = std::env::var("APPDATA") {
         if !raw.trim().is_empty() {
             return PathBuf::from(raw);

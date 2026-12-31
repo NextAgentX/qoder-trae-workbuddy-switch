@@ -2905,6 +2905,7 @@ pub(crate) fn delete_many_with_home(payload: Value, home: &Path) -> Result<Value
             json!({
                 "providerId": provider_id,
                 "sessionId": session_id,
+                "sourcePath": source_path,
                 "success": false,
                 "error": error,
             })
@@ -2931,6 +2932,7 @@ pub(crate) fn delete_many_with_home(payload: Value, home: &Path) -> Result<Value
                 outcomes.push(json!({
                     "providerId": provider_id,
                     "sessionId": session_id,
+                    "sourcePath": source_path,
                     "success": success,
                     "error": error,
                 }));
@@ -4332,18 +4334,23 @@ mod tests {
         let result = delete_many_with_home(
             json!({ "items": [
                 {"providerId": "codex", "sessionId": "s1", "sourcePath": f1.to_str().unwrap()},
-                {"providerId": "codex", "sessionId": "s2", "sourcePath": f2.to_str().unwrap()},
+                {"providerId": "codex", "sessionId": "s1", "sourcePath": f2.to_str().unwrap()},
+                {"providerId": "codex", "sessionId": "s1", "sourcePath": f1.to_str().unwrap()},
                 {"providerId": "codex", "sessionId": "s3"}
             ]}),
             home,
         )
         .unwrap();
         let outcomes = result["outcomes"].as_array().unwrap();
-        assert_eq!(outcomes.len(), 3);
+        assert_eq!(outcomes.len(), 4);
+        assert_eq!(outcomes[0]["sourcePath"], f1.to_str().unwrap());
+        assert_eq!(outcomes[1]["sourcePath"], f2.to_str().unwrap());
+        assert_eq!(outcomes[2]["sourcePath"], f1.to_str().unwrap());
         assert_eq!(outcomes[0]["success"], true);
         assert_eq!(outcomes[1]["success"], true);
         assert_eq!(outcomes[2]["success"], false);
-        assert!(outcomes[2]["error"].as_str().unwrap().contains("sourcePath"));
+        assert_eq!(outcomes[3]["success"], false);
+        assert!(outcomes[3]["error"].as_str().unwrap().contains("sourcePath"));
         assert!(!f1.exists());
         assert!(!f2.exists());
     }

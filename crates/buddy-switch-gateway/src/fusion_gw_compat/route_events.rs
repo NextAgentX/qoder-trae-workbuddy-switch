@@ -413,24 +413,21 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let mut body = res.into_body().into_data_stream();
-        // 逐段拉取，直到拿到 route 事件帧（防止 SSE 流悬挂死锁）。
-        let mut collected = Vec::new();
-        for _ in 0..8 {
-            match body.next().await {
-                Some(Ok(bytes)) => {
-                    collected.extend_from_slice(&bytes);
-                    if collected.windows(7).any(|w| w == b"event:") {
-                        break;
-                    }
-                }
-                Some(Err(_)) => break,
-                None => break,
-            }
-        }
-        drop(body);
-        let text = String::from_utf8_lossy(&collected);
+        // 直接消费路由的内存流，一次 yield 就是一帧；首帧必须先于心跳。
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.next())
+            .await
+            .expect("等待初始事件超时")
+            .expect("未收到初始事件")
+            .expect("读取初始事件失败");
+        let text = String::from_utf8_lossy(&frame);
         assert!(text.contains("event: route"));
         assert!(text.contains("req-2"));
+        let beat = tokio::time::timeout(Duration::from_secs(BEAT_SECS + 5), body.next())
+            .await
+            .expect("等待心跳超时")
+            .expect("未收到心跳")
+            .expect("读取心跳失败");
+        assert_eq!(&beat[..], b": beat\n\n");
     }
 
     #[test]

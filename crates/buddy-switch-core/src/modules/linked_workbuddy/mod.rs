@@ -85,10 +85,7 @@ mod tests {
 
     impl Env {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "wb_switch_copy_test_{}_{name}",
-                uuid::Uuid::new_v4().simple()
-            ));
+            let root = temp_root(name);
             let paths = SessionPaths {
                 store_root: root.join("store"),
                 data_root: root.join("data"),
@@ -642,10 +639,14 @@ mod tests {
     }
 
     fn temp_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "wb_switch_session_root_{}_{name}",
-            uuid::Uuid::new_v4().simple()
-        ))
+        // 隔离运行时临时根已嵌套多层；给 Windows SQLite 快照及其 journal 留足路径长度。
+        let id = uuid::Uuid::new_v4().simple();
+        let dir = if cfg!(windows) {
+            format!("wb-{id}")
+        } else {
+            format!("wb_switch_session_root_{id}_{name}")
+        };
+        std::env::temp_dir().join(dir)
     }
 
     fn create_sessions_db(path: &Path) {
@@ -2014,10 +2015,7 @@ mod tests {
 
     impl CrossEnv {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "wb_switch_cross_test_{}_{name}",
-                uuid::Uuid::new_v4().simple()
-            ));
+            let root = temp_root(name);
             let store_root = root.join("store");
             let cn_data = root.join("cn-data");
             let ai_data = root.join("ai-data");

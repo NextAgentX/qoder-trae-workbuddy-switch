@@ -73,7 +73,8 @@ COPY --from=frontend /src/dist ./dist
 
 # 只编服务端：`src-tauri`（Tauri 桌面壳）在 Linux 上要 webkit2gtk 等系统库，
 # 编它既没必要也会让镜像构建失败。cargo 仍会解析整个工作区（能过），只是不编译它。
-RUN cargo build --release -p buddy-switch-server \
+ARG BUDDY_SWITCH_UPDATE_CHANNEL=stable
+RUN cargo build --locked --release -p buddy-switch-server \
     && strip target/release/buddy-switch
 
 # =============================================================================

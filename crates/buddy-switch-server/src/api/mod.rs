@@ -342,6 +342,7 @@ fn api_routes() -> Router {
         )
         .route("/api/oauth/start", post(api_oauth_start))
         .route("/api/oauth/status", post(api_oauth_status))
+        .route("/api/oauth/decision", post(api_oauth_decision))
         .route("/api/import-local", post(api_import_local))
         .route("/api/export-accounts", post(api_export_accounts))
         .route(

@@ -22,6 +22,21 @@ struct OAuthInfo {
     done: bool,
     result: Option<Value>,
     error: Option<String>,
+    pending: Option<account::PendingLogin>,
+}
+
+impl OAuthInfo {
+    fn status(&mut self) -> Value {
+        if now_secs() >= self.expires_at && self.result.is_none() {
+            self.pending = None;
+            self.done = true;
+            self.error = Some("登录超时".into());
+        }
+        if self.pending.is_some() {
+            return json!({"done": true, "restoreRequired": true});
+        }
+        json!({"done": self.done, "result": self.result, "error": self.error})
+    }
 }
 
 static OAUTH_STATES: OnceLock<Mutex<HashMap<String, OAuthInfo>>> = OnceLock::new();
@@ -50,12 +65,7 @@ pub async fn oauth_start_for(region: Region) -> Result<Value, String> {
         .unwrap_or("")
         .to_string();
     if state.is_empty() {
-        let snippet = serde_json::to_string(&resp)
-            .unwrap_or_default()
-            .chars()
-            .take(300)
-            .collect::<String>();
-        return Err(format!("auth/state 响应缺少 state: {snippet}"));
+        return Err("auth/state 响应缺少 state".into());
     }
     let auth_url = data
         .get("authUrl")
@@ -76,6 +86,13 @@ pub async fn oauth_start_for(region: Region) -> Result<Value, String> {
         },
     );
     drop(map);
+
+    // 即便浏览器直接关闭，也不让未确认的登录结果常驻内存。
+    let cleanup_id = login_id.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(OAUTH_TIMEOUT_SECONDS as u64)).await;
+        oauth_states().lock().unwrap().remove(&cleanup_id);
+    });
 
     Ok(json!({
         "loginId": login_id,
@@ -102,13 +119,8 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
         if info.region != region {
             return json!({"done": true, "error": "登录请求与目标版本不匹配"});
         }
-        if info.done {
-            return json!({"done": true, "result": info.result.clone(), "error": info.error.clone()});
-        }
-        if now_secs() > info.expires_at {
-            info.done = true;
-            info.error = Some("登录超时".to_string());
-            return json!({"done": true, "error": "登录超时"});
+        if info.done || now_secs() >= info.expires_at {
+            return info.status();
         }
         info.state.clone()
     };
@@ -197,28 +209,55 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
         "createdAt": now_ms(),
     });
 
-    let account = match account::save_collected_account_for(region, account) {
-        Ok(saved) => saved,
-        Err(error) => {
-            let error = format!("保存账号失败: {error}");
-            let mut map = oauth_states().lock().unwrap();
-            if let Some(info) = map.get_mut(login_id) {
-                info.done = true;
-                info.error = Some(error.clone());
-            }
-            return json!({"done": true, "error": error});
-        }
-    };
+    finish_login(region, login_id, account)
+}
 
-    let result = account::account_meta_for(region, &account);
+fn finish_login(region: Region, login_id: &str, collected: Value) -> Value {
+    // 网络等待期间可能已取消，或另一个轮询已完成。检查与写入必须串行。
     let mut map = oauth_states().lock().unwrap();
-    if let Some(info) = map.get_mut(login_id) {
+    let Some(info) = map.get_mut(login_id).filter(|info| info.region == region) else {
+        return json!({"done": true, "error": "登录请求已失效"});
+    };
+    if !info.done && now_secs() < info.expires_at {
         info.done = true;
-        info.result = Some(result.clone());
+        match account::save_login_for(region, collected, None, info.expires_at) {
+            Ok(account::LoginSave::Saved(saved)) => {
+                info.result = Some(account::account_meta_for(region, &saved));
+            }
+            Ok(account::LoginSave::Pending(pending)) => info.pending = Some(pending),
+            Err(_) => info.error = Some("保存失败，请检查账号库及回收站后重新登录".into()),
+        }
     }
-    drop(map);
+    info.status()
+}
 
-    json!({"done": true, "result": result})
+/// 取消也接受仍在轮询的会话。确认只消费一次，失败也不得重试旧结果。
+pub fn oauth_decision_for(region: Region, login_id: &str, restore: bool) -> Value {
+    let mut map = oauth_states().lock().unwrap();
+    let invalid = || json!({"done": true, "error": "登录请求已失效，请重新登录"});
+    let Some(info) = map.get(login_id).filter(|info| info.region == region) else {
+        return invalid();
+    };
+    if restore && info.pending.is_none() {
+        return invalid();
+    }
+    let info = map.remove(login_id).unwrap();
+    drop(map);
+    if !restore {
+        return json!({"done": true, "cancelled": true});
+    }
+    let Some(account::PendingLogin { collected, target }) = info.pending else {
+        return invalid();
+    };
+    if now_secs() >= info.expires_at {
+        return invalid();
+    }
+    match account::save_login_for(region, collected, Some(target), info.expires_at) {
+        Ok(account::LoginSave::Saved(saved)) => {
+            json!({"done": true, "result": account::account_meta_for(region, &saved)})
+        }
+        _ => json!({"done": true, "error": "恢复失败，请检查账号库及回收站后重新登录"}),
+    }
 }
 
 fn oauth_profile_email(profile: &Value) -> Option<String> {
@@ -233,6 +272,122 @@ fn oauth_profile_email(profile: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seed_login() -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        oauth_states().lock().unwrap().insert(
+            id.clone(),
+            OAuthInfo {
+                region: Region::Cn,
+                expires_at: now_secs() + 60,
+                ..Default::default()
+            },
+        );
+        id
+    }
+
+    fn fake_login() -> Value {
+        json!({"id":"new", "uid":"fixture", "nickname":"test", "access_token":"fake-new",
+            "auth_raw":{"marker":"not-public"}, "profile_raw":{"marker":"not-public"}})
+    }
+
+    fn seed_trash() {
+        let old = json!({"id":"stable", "uid":"fixture", "remark":"original", "access_token":"fake-old"});
+        account::save_accounts_for(Region::Cn, &[old]).unwrap();
+        account::trash_account_for(Region::Cn, "stable").unwrap();
+    }
+
+    #[test]
+    fn oauth_normal_login_keeps_local_id_and_rejects_missing_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = crate::modules::config::HomeOverrideGuard::set(dir.path());
+        let cn = Region::Cn;
+        let mut incoming = fake_login();
+        incoming["uid"] = Value::Null;
+        let login = |account: Value| {
+            let id = seed_login();
+            let result = finish_login(cn, &id, account);
+            oauth_states().lock().unwrap().remove(&id);
+            result
+        };
+        assert!(login(incoming.clone())["error"].is_string());
+        assert!(account::load_accounts_for(cn).is_empty());
+        incoming["email"] = json!("Fixture@example.invalid");
+        assert_eq!(login(incoming.clone())["result"]["id"], "new");
+        incoming["id"] = json!("another");
+        incoming["email"] = json!("fixture@example.invalid");
+        assert_eq!(login(incoming)["result"]["id"], "new");
+        assert_eq!(account::load_accounts_for(cn).len(), 1);
+        assert!(account::load_trash_for(cn).is_empty());
+    }
+
+    #[test]
+    fn oauth_restore_requires_explicit_same_region_decision_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = crate::modules::config::HomeOverrideGuard::set(dir.path());
+        let cn = Region::Cn;
+        seed_trash();
+        let id = seed_login();
+        let pending = json!({"done":true,"restoreRequired":true});
+        assert_eq!(finish_login(cn, &id, fake_login()), pending);
+        assert_eq!(finish_login(cn, &id, json!({})), pending);
+        assert!(oauth_decision_for(Region::Global, &id, true)["error"].is_string());
+        assert!(account::load_accounts_for(cn).is_empty());
+        assert_eq!(account::load_trash_for(cn)[0].account["access_token"], "fake-old");
+        let response = oauth_decision_for(cn, &id, true);
+        assert_eq!(response["result"]["id"], "stable");
+        assert!(!response.to_string().contains("fake-new"));
+        assert!(!response.to_string().contains("not-public"));
+        assert!(oauth_decision_for(cn, &id, true)["error"].is_string());
+        assert!(finish_login(cn, &id, fake_login())["error"].is_string());
+        let live = account::load_accounts_for(cn);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0]["remark"], "original");
+        assert_eq!(live[0]["access_token"], "fake-new");
+        assert!(account::load_trash_for(cn).is_empty());
+    }
+
+    #[test]
+    fn oauth_restore_rejects_cancel_expiry_conflict_and_cleared_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = crate::modules::config::HomeOverrideGuard::set(dir.path());
+        let cn = Region::Cn;
+        seed_trash();
+        let late = seed_login();
+        oauth_decision_for(cn, &late, false);
+        assert!(finish_login(cn, &late, fake_login())["error"].is_string());
+        for scenario in ["cancel", "expired", "conflict", "cleared"] {
+            let id = seed_login();
+            assert_eq!(finish_login(cn, &id, fake_login())["restoreRequired"], true);
+            match scenario {
+                "cancel" => assert_eq!(oauth_decision_for(cn, &id, false)["cancelled"], true),
+                "expired" => oauth_states().lock().unwrap().get_mut(&id).unwrap().expires_at = now_secs(),
+                "conflict" => account::save_accounts_for(cn, &[json!({"id":"other","uid":"fixture"})]).unwrap(),
+                _ => assert_eq!(account::clear_trash_for(cn), 1),
+            }
+            let before = account::load_accounts_for(cn);
+            assert!(oauth_decision_for(cn, &id, true)["error"].is_string());
+            assert_eq!(account::load_accounts_for(cn), before);
+            if scenario == "conflict" {
+                account::save_accounts_for(cn, &[]).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn oauth_restore_never_picks_between_duplicate_tombstones() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = crate::modules::config::HomeOverrideGuard::set(dir.path());
+        let cn = Region::Cn;
+        seed_trash();
+        account::save_accounts_for(cn, &[json!({"id":"second","uid":"fixture"})]).unwrap();
+        account::trash_account_for(cn, "second").unwrap();
+        let id = seed_login();
+        assert!(finish_login(cn, &id, fake_login())["error"].is_string());
+        oauth_decision_for(cn, &id, false);
+        assert_eq!(account::load_trash_for(cn).len(), 2);
+        assert!(account::load_accounts_for(cn).is_empty());
+    }
 
     #[test]
     fn oauth_profile_without_email_does_not_use_nickname_or_uid() {

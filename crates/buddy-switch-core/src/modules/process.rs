@@ -1952,9 +1952,9 @@ pub fn launch_workbuddy_for(region: Region, progress: Option<&dyn Fn(&str)>) -> 
             {
                 app.clone()
             } else {
-                // 目录形态兜底：用该 region 的首个**映像名**（CN `WorkBuddy.exe`、
+                // 目录形态兜底：用该 region 的首个启动器（CN `WorkBuddy.exe`、
                 // Global `WorkBuddyAI.exe`），与 `windows_workbuddy_exe_path_for` 一致。
-                let stem = region_image_stems(region)[0];
+                let stem = region_launch_stems(region)[0];
                 app.join(format!("{stem}.exe"))
             };
             if !exe.exists() {
@@ -2355,6 +2355,28 @@ mod tests {
             cands.iter().any(|p| p.to_string_lossy() == local_default),
             "missing {local_default} in {cands:?}"
         );
+    }
+
+    #[test]
+    fn windows_fallback_candidates_match_only_their_region_launchers() {
+        for (region, other, first) in [
+            (Region::Cn, Region::Global, "WorkBuddy.exe"),
+            (Region::Global, Region::Cn, "WorkBuddyAI.exe"),
+        ] {
+            let paths = windows_fallback_exe_candidates_for(
+                region,
+                Some(r"X:\fixture"),
+                None,
+                None,
+                None,
+                &[],
+            );
+            assert_eq!(image_name_from_path_str(&paths[0].to_string_lossy()), first);
+            for path in paths {
+                assert!(is_workbuddy_exe_file_name_for(region, &path), "{path:?}");
+                assert!(!is_workbuddy_exe_file_name_for(other, &path), "{path:?}");
+            }
+        }
     }
 
     #[test]

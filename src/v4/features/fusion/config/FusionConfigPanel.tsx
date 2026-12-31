@@ -1,7 +1,7 @@
 // W8-B7 · 融合配置面板：两段式事务下发（预览 → AlertDialog 二次确认 → 落盘）、
 // 合并安全预检、运行模式切换。交互流在 config-logic.ts 中以可注入 API 实现。
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogTitle,
@@ -30,6 +31,7 @@ import {
   runConfigPreviewFlow,
   runModeSwitchFlow,
   type ConfigMode,
+  type ConfigPreview,
   type ExecFlowResult,
 } from "./config-logic";
 import {
@@ -45,7 +47,12 @@ export function FusionConfigPanel() {
   const [targetRoot, setTargetRoot] = useState("fusion-sandbox/claude");
   const [filesJson, setFilesJson] = useState(DEFAULT_FILES_JSON);
   const [previewLoading, setPreviewLoading] = useState(false);
-  const [preview, setPreview] = useState<FlowOutcome>({ view: null, error: null });
+  const [preview, setPreview] = useState<ConfigPreview>({});
+  const generation = useRef(0);
+  const writing = useRef(false);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const switchButton = useRef<HTMLButtonElement>(null);
+  const { plan } = preview;
   const [applyDialogOpen, setApplyDialogOpen] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyResult, setApplyResult] = useState<ExecFlowResult | null>(null);
@@ -64,31 +71,34 @@ export function FusionConfigPanel() {
   const [switching, setSwitching] = useState(false);
   const [switchResult, setSwitchResult] = useState<ExecFlowResult | null>(null);
 
-  const onPreview = useCallback(async () => {
+  const invalidate = () => {
+    generation.current++;
+    setApplyDialogOpen(false);
+    setPreview({});
+    setPreviewLoading(false);
+    setApplyResult(null);
+  };
+
+  const onPreview = async () => {
+    invalidate();
+    const request = generation.current;
     setPreviewLoading(true);
-    setPreview({ view: null, error: null });
     const outcome = await runConfigPreviewFlow({ targetRoot, filesJson });
+    if (request !== generation.current) return;
     setPreview(outcome);
     setPreviewLoading(false);
-  }, [targetRoot, filesJson]);
+  };
 
-  const onRequestApply = useCallback(() => {
-    const summary = buildConfigPreviewSummary(filesJson, targetRoot);
-    if (!summary.ok) {
-      setApplyResult({ ok: false, confirmed: false, error: summary.error });
-      return;
-    }
-    setApplyResult(null);
-    setApplyDialogOpen(true);
-  }, [filesJson, targetRoot]);
-
-  const onConfirmApply = useCallback(async () => {
+  const onConfirmApply = async () => {
+    if (!plan || writing.current || !applyDialogOpen) return;
+    writing.current = true;
     setApplying(true);
-    const result = await runConfigApplyFlow(defaultConfigExecApi, { filesJson, targetRoot }, { confirmed: true });
+    const result = await runConfigApplyFlow(defaultConfigExecApi, { filesJson, targetRoot }, { confirmed: true, plan });
+    invalidate();
     setApplyResult(result);
-    if (result.ok) setApplyDialogOpen(false);
     setApplying(false);
-  }, [filesJson, targetRoot]);
+    writing.current = false;
+  };
 
   const onPrecheck = useCallback(
     async (kind: "yaml" | "schema") => {
@@ -149,9 +159,10 @@ export function FusionConfigPanel() {
               id="fusion-config-target-root"
               data-testid="fusion-config-target-root"
               value={targetRoot}
-              onChange={(e) => setTargetRoot(e.target.value)}
+              disabled={applying}
+              onChange={(e) => { invalidate(); setTargetRoot(e.target.value); }}
             />
-            <p className="text-xs text-muted-foreground">仅允许写入当前配置主目录下的沙箱目录；不得使用绝对路径或 .. 段。</p>
+            <p className="text-xs text-muted-foreground">仅限 fusion-sandbox/ 下的相对路径，使用 / 分隔。沙箱文件不会更新正式客户端配置。</p>
           </div>
           <div className="space-y-1">
             <Label htmlFor="fusion-config-files">文件列表 JSON</Label>
@@ -160,7 +171,8 @@ export function FusionConfigPanel() {
               data-testid="fusion-config-files"
               rows={3}
               value={filesJson}
-              onChange={(e) => setFilesJson(e.target.value)}
+              disabled={applying}
+              onChange={(e) => { invalidate(); setFilesJson(e.target.value); }}
             />
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -169,7 +181,8 @@ export function FusionConfigPanel() {
               size="sm"
               variant="outline"
               data-testid="fusion-config-preview-button"
-              disabled={previewLoading}
+              ref={previewButton}
+              disabled={previewLoading || applying}
               onClick={() => void onPreview()}
             >
               {previewLoading ? "预览中…" : "生成写入预览"}
@@ -178,8 +191,8 @@ export function FusionConfigPanel() {
               type="button"
               size="sm"
               data-testid="fusion-config-apply-button"
-              disabled={applying}
-              onClick={onRequestApply}
+              disabled={!plan || applying}
+              onClick={() => { if (plan) setApplyDialogOpen(true); }}
             >
               {applying ? "写入中…" : "确认执行事务写入"}
             </Button>
@@ -190,49 +203,52 @@ export function FusionConfigPanel() {
               <AlertTitle>预览失败</AlertTitle>
               <AlertDescription>{preview.error}</AlertDescription>
             </Alert>
-          ) : preview.view ? (
+          ) : plan ? (
             <pre
               data-testid="fusion-config-preview-result"
               className="max-h-60 overflow-auto rounded-md border border-border bg-card-2 p-2 text-xs whitespace-pre-wrap break-all"
             >
-              {preview.view.text}
+              {`${plan.demo ? "演示 · 仅内存" : "本地沙箱 · 计划有效期 5 分钟"}：${plan.targetRoot}\n`}
+              {plan.files.map(f => `${f.path} · ${f.action} · ${f.bytes} 字节\n${f.before ?? "不存在"} → ${f.after}${f.fields ? `\n${f.fields}` : ""}`).join("\n")}
             </pre>
           ) : null}
           {applyResult ? (
             applyResult.ok ? (
               <Alert data-testid="fusion-config-apply-success">
-                <AlertTitle>事务写入成功</AlertTitle>
-                <AlertDescription>已按确认事务写入 {summary.fileCount} 个文件。</AlertDescription>
+                <AlertTitle>{applyResult.envelope?.demo ? "演示完成（仅内存）" : "沙箱回读一致"}</AlertTitle>
+                <AlertDescription className="break-all">
+                  {targetRoot}：已核对 {summary.fileCount} 个文件，变更 {String(applyResult.envelope?.writtenCount)} 个。
+                  {Array.isArray(applyResult.envelope?.files) && applyResult.envelope.files.map(file => (
+                    <span className="block" key={file.path}>{file.path} · {file.readbackVersion ?? file.readbackSha256}</span>
+                  ))}
+                </AlertDescription>
               </Alert>
             ) : (
               <Alert variant="destructive" data-testid="fusion-config-apply-error">
-                <AlertTitle>写入未完成</AlertTitle>
+                <AlertTitle>未能确认写入结果，请重新预览</AlertTitle>
                 <AlertDescription>{applyResult.error ?? "未知错误"}</AlertDescription>
               </Alert>
             )
           ) : null}
 
-          <AlertDialog open={applyDialogOpen} onOpenChange={(open) => { if (!applying) setApplyDialogOpen(open); }}>
-            <AlertDialogContent>
+          <AlertDialog open={applyDialogOpen} onOpenChange={(open) => { if (!open && !writing.current) invalidate(); }}>
+            <AlertDialogContent onCloseAutoFocus={e => { e.preventDefault(); previewButton.current?.focus(); }}>
               <AlertDialogTitle>确认事务写入</AlertDialogTitle>
-              <AlertDialogDescription>
-                目标根：{targetRoot}；文件数：{summary.fileCount}。
-                确认后将以事务方式写入当前配置主目录下的沙箱目录；取消则不写入任何文件。
+              <AlertDialogDescription className="break-all">
+                目标根：{plan?.targetRoot}；文件数：{plan?.files.length}。
+                {plan?.demo ? "仅模拟写入内存，不落盘。" : "仅写入本地沙箱，不更新正式配置。"}取消后需重新预览。
               </AlertDialogDescription>
               <div className="mt-4 flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
+                <AlertDialogCancel
                   data-testid="fusion-config-apply-cancel"
                   disabled={applying}
-                  onClick={() => setApplyDialogOpen(false)}
                 >
                   取消
-                </Button>
+                </AlertDialogCancel>
                 <Button
                   type="button"
                   data-testid="fusion-config-apply-confirm"
-                  disabled={applying}
+                  disabled={applying || !plan}
                   onClick={() => void onConfirmApply()}
                 >
                   {applying ? "写入中…" : "确认写入"}
@@ -346,6 +362,7 @@ export function FusionConfigPanel() {
               type="button"
               size="sm"
               data-testid="fusion-config-switch-button"
+              ref={switchButton}
               disabled={switching}
               onClick={onRequestSwitch}
             >
@@ -355,7 +372,7 @@ export function FusionConfigPanel() {
           {switchResult ? (
             switchResult.ok ? (
               <Alert data-testid="fusion-config-switch-success">
-                <AlertTitle>模式切换成功</AlertTitle>
+                <AlertTitle>{switchResult.envelope?.demo ? "模式演示完成（仅内存）" : "模式状态已保存（未验证流量切换）"}</AlertTitle>
                 <AlertDescription>
                   {app} → {mode}
                   {switchResult.envelope && typeof switchResult.envelope.liveStatePath === "string"
@@ -372,23 +389,20 @@ export function FusionConfigPanel() {
           ) : null}
 
           <AlertDialog open={switchDialogOpen} onOpenChange={(open) => { if (!switching) setSwitchDialogOpen(open); }}>
-            <AlertDialogContent>
+            <AlertDialogContent onCloseAutoFocus={e => { e.preventDefault(); switchButton.current?.focus(); }}>
               <AlertDialogTitle>确认切换运行模式</AlertDialogTitle>
               <AlertDialogDescription>
                 应用 {app} 将切换为 {mode}
                 {proxyRoute.trim() !== "" ? `（代理路由：${proxyRoute}）` : ""}。
-                确认后写入客户端模式状态；取消则不切换。
+                仅保存模式状态，不代表流量已切换。演示模式只更新内存。
               </AlertDialogDescription>
               <div className="mt-4 flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
+                <AlertDialogCancel
                   data-testid="fusion-config-switch-cancel"
                   disabled={switching}
-                  onClick={() => setSwitchDialogOpen(false)}
                 >
                   取消
-                </Button>
+                </AlertDialogCancel>
                 <Button
                   type="button"
                   data-testid="fusion-config-switch-confirm"

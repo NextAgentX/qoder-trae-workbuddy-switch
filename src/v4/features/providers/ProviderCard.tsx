@@ -120,6 +120,7 @@ export function ProviderCard({
       </div>
 
       <div className="pv-badges">
+        <Chip outline>可编辑</Chip>
         <Chip outline>{providerProtocolLabel(provider)}</Chip>
         <span className="chip outline mono" title="命名空间即模型 id 前缀">
           {provider.id}/
@@ -394,7 +395,7 @@ export function PlatformProviderCard({
         <ProviderLogo name={platform.name} baseUrl={platform.baseUrl} />
         <div className="pv-title-wrap">
           <div className="pv-name">{platform.name}</div>
-          <div className="pv-sub mono">{platform.id}/ · Agent 插件投影</div>
+          <div className="pv-sub mono">{platform.id}/ · Agent 账号池</div>
         </div>
         <Chip tone="info" outline>只读</Chip>
       </div>

@@ -85,7 +85,7 @@ const BRAND_LOGOS: Record<string, ProviderLogoDef> = {
   together: { bg: "#0F766E", fg: "#FFFFFF", glyph: "To", label: "Together AI" },
   fireworks: { bg: "#F43F5E", fg: "#FFFFFF", glyph: "FW", label: "Fireworks" },
   "fireworks-nexus": { bg: "#F43F5E", fg: "#FFFFFF", glyph: "FW", label: "Fireworks Nexus" },
-  siliconflow: { bg: "#6366F1", fg: "#FFFFFF", glyph: "SF", label: "SiliconFlow" },
+  siliconflow: { bg: "#4F46E5", fg: "#FFFFFF", glyph: "SF", label: "SiliconFlow" },
   nvidia: { bg: "#76B900", fg: "#1A1A1A", glyph: "NV", label: "NVIDIA NIM" },
   modelscope: { bg: "#FF6A00", fg: "#FFFFFF", glyph: "MS", label: "ModelScope" },
   aihubmix: { bg: "#0EA5E9", fg: "#FFFFFF", glyph: "AH", label: "AiHubMix" },

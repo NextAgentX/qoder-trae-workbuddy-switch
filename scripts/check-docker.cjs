@@ -248,8 +248,9 @@ if (!fs.existsSync(WORKFLOWS_DIR)) {
         fail("`.github/workflows/docker.yml` 没有 `packages: write` —— 推 GHCR 会 403");
       }
       // tag 触发是唯一的正式发布通道；漏了它镜像永远只有 edge/不发布。
-      if (!/tags:\s*\[\s*["']v\*["']\s*\]/.test(workflow)) {
-        fail("`.github/workflows/docker.yml` 没有 `on.push.tags: [\"v*\"]` —— 打 tag 不会发布镜像");
+      const build = read(path.join(WORKFLOWS_DIR, "build.yml")) || "";
+      if (!/tags:\s*\[\s*["']v\*["']\s*\]/.test(build) || !/uses: \.\/.github\/workflows\/docker\.yml/.test(build) || !/^  workflow_call:/m.test(workflow)) {
+        fail("镜像必须由 build.yml 的版本标签流程调用 docker.yml");
       }
 
       // compose：`image:` 必须指向同一个名字（tag 随意），且**保留** `build:` 作为回落。

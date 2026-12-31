@@ -260,7 +260,7 @@ describe("LocalCliImportPanel", () => {
     await waitFor(() => expect(saveLocalCliAutoSync).toHaveBeenCalledWith(true, 5));
 
     await waitFor(() => expect(toggle.checked).toBe(true));
-    const interval = screen.getByTestId("local-cli-auto-sync-interval") as HTMLSelectElement;
+    const interval = screen.getByRole("combobox", { name: "同步间隔" }) as HTMLSelectElement;
     expect(interval.value).toBe("15");
   });
 

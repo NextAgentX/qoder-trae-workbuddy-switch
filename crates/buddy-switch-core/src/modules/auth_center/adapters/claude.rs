@@ -469,9 +469,7 @@ mod tests {
         let _g = lock();
         let dir = tempfile::tempdir().unwrap();
         let _home = HomeOverrideGuard::set(dir.path());
-        // 避免进程级环境变量影响禁用判定。
-        std::env::remove_var("WSL_DISTRO_NAME");
-        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        assert_eq!(config_dir(), dir.path().join(".claude"));
 
         let old_credentials = json!({
             "mcpOAuth": { "someServer": "keep-me" },

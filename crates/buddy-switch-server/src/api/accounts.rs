@@ -867,6 +867,20 @@ pub async fn api_oauth_start(Json(body): Json<Value>) -> Response {
     }
 }
 
+pub async fn api_oauth_decision(Json(body): Json<Value>) -> Response {
+    if let Err(error) = require_capability(Product::Workbuddy, capability::Capability::Oauth) {
+        return json_err_in("accounts", error, StatusCode::FORBIDDEN);
+    }
+    let (Some(region), Some(login_id), Some(restore)) = (
+        body["region"].as_str().and_then(Region::parse),
+        body["loginId"].as_str(),
+        body["restore"].as_bool(),
+    ) else {
+        return json_err_in("accounts", "无效的登录确认参数".to_string(), StatusCode::BAD_REQUEST);
+    };
+    json_ok(oauth::oauth_decision_for(region, login_id, restore))
+}
+
 // ---------------------------------------------------------------------------
 // 切换
 // ---------------------------------------------------------------------------

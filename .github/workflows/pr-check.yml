@@ -8,6 +8,7 @@ name: pr-check
 # 编完 ~5 分钟 Rust 之后才抛「找不到私钥」，把一次格式问题的评审拖成 5 分钟等待。
 
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main]
@@ -43,6 +44,12 @@ jobs:
       # 用 `npm ci` 不用 `npm install`：PR 校验的前提是**锁文件与本次变更一致**。
       # `npm install` 会在 lock 与 package.json 不一致时静默改写锁文件，
       # 于是本地能过、CI 才炸的「幽灵失败」和本地复现不了的通过都会出现。
+      - name: Check required clean-checkout inputs
+        run: |
+          git ls-files --error-unmatch -- scripts/scope-checks/_shared.cjs \
+            crates/buddy-switch-core/src/modules/fusion_release_crypto/data/signed-sample.sig \
+            crates/buddy-switch-core/testdata/upstream-corpus/magpie-1161d7fa/skillscan/testdata/clean/reference/tables.md
+          node --test scripts/test-rust-isolated.test.cjs
       - run: npm ci
 
       # `npm run build` 的完整链路（tsc、全部 `check:*` 契约检查、`test:unit`、
@@ -206,7 +213,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --workspace --no-fail-fast -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/test-output.log"
+          node scripts/test-rust-isolated.cjs --workspace --locked --no-fail-fast -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/test-output.log"
 
       # ★ 失败摘要抛成**注解**，而不是留在日志里。
       #
@@ -386,7 +393,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test -p buddy-switch-core --lib --no-fail-fast -- --test-threads=1 2>&1 \
+          node scripts/test-rust-isolated.cjs -p buddy-switch-core --lib --locked --no-fail-fast -- --test-threads=1 2>&1 \
             | tee "$RUNNER_TEMP/test-macos.log"
 
       - name: Test failure summary
@@ -497,7 +504,7 @@ jobs:
           echo "changed files:"
           echo "$CHANGED"
           # 非 PR 事件（push main / workflow_dispatch）用 __always_run__ 哨兵强制全量跑。
-          if [ "$CHANGED" = "__always_run__" ] || echo "$CHANGED" | grep -Eq '^(crates/|Cargo\.toml$|Cargo\.lock$)'; then
+          if [ "$CHANGED" = "__always_run__" ] || echo "$CHANGED" | grep -Eq '^(crates/|Cargo\.toml$|Cargo\.lock$|scripts/test-rust-isolated)'; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             echo "=> 命中 crates/**、Cargo.toml、Cargo.lock，执行 Windows core lib 测试。"
           else
@@ -531,7 +538,7 @@ jobs:
           set -o pipefail
           LOG="$(cygpath -u "$RUNNER_TEMP")/test-win-core.log"
           echo "=== [1/1] cargo test -p buddy-switch-core --lib (windows-latest, --test-threads=1) ==="
-          cargo test -p buddy-switch-core --lib --no-fail-fast -- --test-threads=1 2>&1 | tee "$LOG"
+          node scripts/test-rust-isolated.cjs -p buddy-switch-core --lib --locked --no-fail-fast -- --test-threads=1 2>&1 | tee "$LOG"
 
       - name: Test failure summary
         if: failure() && steps.gate.outputs.should_run == 'true'
@@ -583,6 +590,12 @@ jobs:
       #
       # ⚠️ 豁免**必须留 warning**：`0 step + 非 success` 就是「一条 mac 代码都没验」，
       #   不是通过。连续几轮看到这条 warning ⇒ 去查 runner 标签是否又被退役。
+      # 标签发布复用本工作流时，任一平台未实际通过都阻止出包，不能套用下方 PR 的豁免。
+      - name: Require every release check
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          CHECKS: ${{ toJSON(needs) }}
+        run: jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$CHECKS"
       - name: Verdict
         run: |
           FAIL=""

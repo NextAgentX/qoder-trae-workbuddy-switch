@@ -120,8 +120,8 @@ interface ReleaseNotes {
 
 | 方案 | 做法 | 结论 |
 |:--|:--|:--|
-| **A. 发布资产 `release-notes.json`**（主源） | 发布时 `gen-release-notes.mjs --json` 产出，随 Release 上传；`update_check` 顺带抓 `releases/latest/download/release-notes.json` | ✅ 采用。结构稳定、不吃 GitHub API 配额（60 次/小时），与 manifest 同源 |
-| **B. 打包内置 `src/data/release-notes.json`**（兜底） | 构建时 `npm run notes:json` 生成，随前端打包 | ✅ 采用，但**只在版本号对得上时**才用（等于 latest 或等于 current）。拿旧版说明冒充新版比不显示更坏 |
+| **A. 发布资产 `release-notes.json`**（主源） | 稳定版先取 `releases/latest/download/`，再尝试 `releases/download/v<版本>/`；预览版只取具体版本目录 | ✅ 随版本 Release 上传，不依赖 GitHub API 配额 |
+| **B. 打包内置 `src/data/release-notes.json`**（兜底） | CI 与发布资产复用同一份 JSON，随前端打包 | ✅ 只在版本号与所展示的版本一致时使用 |
 | C. updater manifest 的 `notes` | `gen-update-json.sh` 留空 | ❌ 只能是一整段纯文本，做不出分组 / 必读置顶 |
 | D. GitHub Releases API 的 `body` | 直接取 Markdown | ❌ 配额 + Markdown→HTML 的注入面 |
 
@@ -131,9 +131,9 @@ interface ReleaseNotes {
 
 ### 4.2 版本内容从哪来（发布侧）
 
-`docs/releases/<tag>.md` 是唯一人工入口，优先级：
+Release 正文优先采用 `docs/releases/v<版本>.md`，也接受去掉 `v` 的文件名。结构化说明优先级：
 
-1. `docs/releases/<tag>.json`（人工结构化，要精细控制时才写）；
+1. `docs/releases/<版本>.json`（不带 `v`，只覆盖结构化内容）；
 2. `docs/releases/<tag>.md` → 按 `## 标题` + `- 条目` 解析：标题含「必读 / 破坏性」的组进 `breaking`，
    **一组一条**（标题就是这一项的名字，组内 bullet 是它的说明）；其余组进 `sections`；
 3. 提交本身（Conventional Commits 前缀分组，与自动正文同一套口径）。
@@ -155,12 +155,14 @@ interface ReleaseNotes {
 - **排序**（SemVer 2.0.0）：`-rc.1 < -rc.2 < -rc.10 < 同号正式版 < 更晚时间戳的版本`；
   三处实现同一口径：`update.rs::compare_versions`（Rust）、`lib/release-notes.ts::compareVersions`（前端）、
   `scripts/gen-release-notes.mjs::compareVersionStrings`（发布侧）。
-- **发布规则**：rc 版**按普通 Release 发布，不勾 GitHub Pre-release**（`build.yml` 的
-  `Upload to GitHub Release` 显式 `prerelease: false`）。原因：`update_check` 的主端点
-  （`releases/latest/download/latest.json`）与 tauri-plugin-updater 的 manifest 端点都依赖
-  GitHub 的 latest，而 latest 只指向非 Pre-release 的发布——勾了它 rc 对所有客户端不可见。
-  本项目的更新源是「最新发布即推送」，`-rc.N` 只表达生命周期与排序，不做灰度通道。
-  `docs/releases/` 的文件名直接写 tag 去掉 `v`（如 `v2026.1231.2346-rc.2.md`）。
+- **稳定通道**：无预发后缀，发布为 GitHub Latest。`update_check` 首选 `releases/latest/download/latest.json`，只接受正式版。清单不可用时，Latest 重定向只能辅助取说明，不报可升级。
+- **预览通道**：带 `-rc.N` 等预发后缀的版本发布为 Pre-release，不更新 Latest。CI 编译时设 `BUDDY_SWITCH_UPDATE_CHANNEL=preview`，并覆盖桌面 updater 端点。版本发布后再更新 `releases/download/preview/preview.json`；预览检查只接受预发版本，失败不回落稳定通道。
+- **可升级判据**：`update_check` 要求清单版本符合通道、当前平台条目含非空签名、包地址指向本仓库对应 `v<版本>` 下的指定文件，且版本高于当前版本。检查签名字段不等于验证包签名。
+
+### 4.5 构建与发布门禁
+
+1. `build.yml` 在完整历史和标签上统一定版，运行 `scripts/prepare-release-notes.mjs --markdown`。脚本在空临时目录生成说明，要求 Markdown 非空、JSON 版本一致且至少有一条有效必读或分组内容。各平台复用产物并用 `--check` 校验内置 JSON；单独运行 `npm run notes:json` 不等同于通过门禁。
+2. 仅推送 `v*` 标签且 `PUBLISH_RELEASES=true` 才进入发布。质量检查、矩阵构建必须成功；核对提交、标签、版本、通道、各平台回执、资产校验和及更新清单后，才将完整资产上传到新草稿并转为公开发布。缺平台不做部分发布，手动构建不发布。
 
 ---
 
@@ -176,7 +178,7 @@ interface ReleaseNotes {
 | 前端 | `src/App.tsx` | 检查结果归一化 + 每版首次自动弹一次 |
 | 前端 | `src/components/app-settings.tsx` | 入口文案改「查看更新内容」（点开是说明，不是直接下载） |
 | 前端 | `src/components/ui/dialog.tsx` | 新增 `width="wide"`（620px）与 `flush`（三段式：页头 / 可滚正文 / 固定动作条） |
-| 后端 | `crates/buddy-switch-core/src/modules/update.rs` | `release_notes_urls` / `sanitize_release_notes` / `fetch_release_notes`；`update_check` 主/兜底两路都带 `notes`；新增 2 个单测 |
+| 后端 | `crates/buddy-switch-core/src/modules/update.rs` | 按通道检查清单，获取并清洗匹配版本的说明 |
 | 脚本 | `scripts/gen-release-notes.mjs` | `--json`：人工稿解析 / 提交分组 / 历史版本；tag 默认值回落 Cargo 版本 |
 | 脚本 | `scripts/gen-update-json.sh` | `notes` 保持空串并注明原因（结构化的走 `release-notes.json`） |
 | 脚本 | `package.json` | `npm run notes:json` |

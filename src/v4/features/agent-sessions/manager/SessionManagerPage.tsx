@@ -2,8 +2,7 @@
 // 能力：按 provider 扫描合并、应用筛选（含计数）、元数据多词搜索、正文全文搜索（竞态取消）、
 // 时间/项目分组、Codex/Grok 归档筛选、选择模式 + 批量删除、单条删除、删除确认对话框、
 // 来源路径对话框、虚拟列表、阅读器（见 SessionReader）、终端续跑/复制/导出。
-// 数据全部走本仓既有 5 个 agent_sessions_* 命令（批量删除=循环单删），不新增 call 命令，
-// 因此 check-api-contract 在共享文件整合前仍保持绿色；后端缺口见 shared-B.md / 报告。
+// 删除由 API 层按路径核对回执；同键冲突在发送前拆分，结果未知时刷新而不重复删除。
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import "./manager.css";
@@ -379,20 +378,24 @@ export function SessionManagerPage({
 
   /* ---------- 数据加载 ---------- */
 
+  const listVersion = useRef(0);
   const loadList = useCallback(async () => {
+    const version = ++listVersion.current;
     setError(null);
     // SWR 缓存命中时不切回全量 loading，避免切 tab 重新挂载闪骨架屏。
     const hadCache = getCachedAgentSessionsList() != null;
     if (!hadCache) setLoading(true);
     try {
       const result = await listAgentSessions();
+      if (version !== listVersion.current) return;
       setSessions(result.sessions ?? []);
+      setReaderKey((key) => key && result.sessions?.some((s) => getSessionKey(s) === key) ? key : null);
       setWarning(result.warning ?? null);
       onCountChange?.(result.sessions?.length ?? 0);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载会话列表失败");
+      if (version === listVersion.current) setError(err instanceof Error ? err.message : "加载会话列表失败");
     } finally {
-      setLoading(false);
+      if (version === listVersion.current) setLoading(false);
     }
   }, [onCountChange]);
 
@@ -511,18 +514,19 @@ export function SessionManagerPage({
   /* ---------- 删除 ---------- */
 
   const requestDelete = useCallback((targets: AgentSessionMeta[], source: "row" | "reader" | "bar") => {
-    if (targets.length === 0) return;
+    if (targets.length === 0 || loading || error || deleting) return;
     setDeleteTargets(targets);
     setDeleteSource(source);
     setDeleteError(null);
-  }, []);
+  }, [loading, error, deleting]);
 
   const confirmDelete = useCallback(async () => {
     const targets = deleteTargets ?? [];
-    if (targets.length === 0) return;
+    if (targets.length === 0 || deleting) return;
     setDeleting(true);
     setDeleteError(null);
-    const outcomes = await deleteAgentSessionsBatch({ sessions: targets });
+    const outcomes = await deleteAgentSessionsBatch({ sessions: targets }).catch(() => []);
+    const uncertain = outcomes.length !== targets.length || outcomes.some((outcome) => outcome.unknown);
     const byKey = new Map(targets.map((session) => [getSessionKey(session), session]));
     const removedKeys = new Set<string>();
     const failures: string[] = [];
@@ -543,20 +547,22 @@ export function SessionManagerPage({
         for (const key of removedKeys) next.delete(key);
         return next;
       });
-      if (readerKey && removedKeys.has(readerKey)) setReaderKey(null);
+      setReaderKey((key) => key && removedKeys.has(key) ? null : key);
       // 列表已变：作废模块级缓存，避免下次挂载展示已删除会话。
+      ++listVersion.current;
       invalidateAgentSessionsListCache();
       showToast(`已删除 ${removedKeys.size} 个会话`);
     }
-    setDeleting(false);
-    if (failures.length > 0) {
-      setDeleteError(failures.join("\n"));
-      // 有失败时保留对话框，便于查看原因；全部成功才关闭。
-      if (removedKeys.size === 0) return;
-    }
     setDeleteTargets(null);
-    if (deleteSource === "bar") exitSelection();
-  }, [deleteTargets, deleteSource, readerKey, showToast, exitSelection]);
+    if (uncertain) {
+      setDeleteError(failures.join("\n") || "删除结果未知，请核对刷新后的列表");
+      invalidateAgentSessionsListCache();
+      await loadList();
+    } else if (failures.length > 0) {
+      setDeleteError(failures.join("\n"));
+    } else if (deleteSource === "bar") exitSelection();
+    setDeleting(false);
+  }, [deleteTargets, deleteSource, deleting, loadList, showToast, exitSelection]);
 
   /* ---------- 阅读器 ---------- */
 
@@ -871,6 +877,8 @@ export function SessionManagerPage({
 
   const archiveVisible = appFilter === "codex" || appFilter === "grokbuild";
   const currentAppLabel = appFilter === "all" ? "全部应用" : appDisplayName(appFilter);
+  const countsKnown = !loading && !error;
+  const searchPendingOrFailed = contentEnabled && (contentSearch.loading || contentSearch.indexBuilding || contentSearch.error);
 
   const archiveSelectionInfo: ArchiveSelectionInfo | undefined = selectionMode
     ? {
@@ -897,7 +905,7 @@ export function SessionManagerPage({
               <AppGlyph app={appFilter} size={18} />
             )}
             <span>{currentAppLabel}</span>
-            <span className="sm-select-count">{appFilter === "all" ? sessions.length : providerCounts.get(appFilter) ?? 0}</span>
+            <span className="sm-select-count">{!countsKnown ? "—" : appFilter === "all" ? sessions.length : providerCounts.get(appFilter) ?? 0}</span>
             <Icon name="chevronDown" size={13} />
           </button>
           {appMenuOpen ? (
@@ -913,7 +921,7 @@ export function SessionManagerPage({
                   <Icon name="layers" size={11} />
                 </span>
                 全部应用
-                <span className="sm-option-count">{sessions.length}</span>
+                <span className="sm-option-count">{countsKnown ? sessions.length : "—"}</span>
               </button>
               {menuApps.map((app) => (
                 <button
@@ -926,7 +934,7 @@ export function SessionManagerPage({
                 >
                   <AppGlyph app={app} size={16} />
                   {APP_DISPLAY_NAME[app]}
-                  <span className="sm-option-count">{providerCounts.get(app) ?? 0}</span>
+                  <span className="sm-option-count">{countsKnown ? providerCounts.get(app) ?? 0 : "—"}</span>
                 </button>
               ))}
             </div>
@@ -1017,7 +1025,7 @@ export function SessionManagerPage({
           <span className="sm-index-btn-label">{indexStateLabel(sessionIndex.status)}</span>
         </button>
 
-        <span className="sm-result-count">{displaySessions.length} 条</span>
+        {countsKnown && !searchPendingOrFailed && <span className="sm-result-count">{displaySessions.length} 条</span>}
 
         <div className="sm-toolbar-actions">
           <button type="button" className="btn sm-btn" onClick={() => void loadList()} disabled={loading}>
@@ -1090,7 +1098,7 @@ export function SessionManagerPage({
           <button type="button" className="sm-link-btn" onClick={contentSearch.retry}>重试</button>
         </div>
       ) : null}
-      {contentEnabled && contentSearch.searchedQuery && !contentSearch.loading ? (
+      {contentEnabled && contentSearch.searchedQuery && !searchPendingOrFailed ? (
         <div className="sm-inline-hint">
           正文搜索「{contentSearch.searchedQuery}」命中 {contentSearch.hits.size} 个会话
           {contentSearch.truncated ? "（结果已截断）" : ""}
@@ -1180,7 +1188,7 @@ export function SessionManagerPage({
         onConfirm={() => void confirmDelete()}
         onCancel={() => { if (!deleting) { setDeleteTargets(null); setDeleteError(null); } }}
       />
-      {deleteError ? <div className="sm-delete-error">{deleteError}</div> : null}
+      {deleteError ? <div role="alert" className="sm-delete-error">{deleteError}</div> : null}
       <SessionSourcesDialog open={whereOpen} onClose={() => setWhereOpen(false)} />
       <SessionIndexDialog
         open={indexOpen}

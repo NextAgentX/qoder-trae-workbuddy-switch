@@ -451,7 +451,9 @@ export function LocalCliImportPanel({ onImported }: LocalCliImportPanelProps) {
             />
             开启
           </label>
+          <label htmlFor="local-cli-auto-sync-interval">同步间隔</label>
           <select
+            id="local-cli-auto-sync-interval"
             data-testid="local-cli-auto-sync-interval"
             value={interval}
             disabled={!enabled || syncBusy}

@@ -76,7 +76,7 @@ jobs:
       # workflow 同款理由（进程级 HOME / BUDDY_SWITCH_HOME 环境变量隔离，并行会随机红）。
       # 不加 continue-on-error：夜间红必须可见，但它不挂 PR。
       - name: Test state_store (lib, single-threaded)
-        run: cargo test -p buddy-switch-core --lib -- state_store -- --test-threads=1
+        run: node scripts/test-rust-isolated.cjs -p buddy-switch-core --lib --locked state_store -- --test-threads=1
 
       # 网关的 observer 子进程在 Unix 放进独立进程组（`process_group(0)`）并用
       # `killpg(SIGKILL)` 连子孙进程一起终止；这条路径在 Windows 本机无法编译/运行。

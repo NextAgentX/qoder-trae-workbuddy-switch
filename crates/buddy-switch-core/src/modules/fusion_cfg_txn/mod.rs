@@ -13,6 +13,7 @@
 //! 路由、前端 wrapper 与 demo 均由主 Agent 在 core API 交付后统一接线。
 
 pub mod apply_txn;
+pub mod file_plan;
 pub mod golden_13;
 pub mod http_pager;
 pub mod proxy_contracts;

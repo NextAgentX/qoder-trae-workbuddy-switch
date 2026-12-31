@@ -56,6 +56,8 @@ const gatewayStoreState = vi.hoisted(() => ({
   logs: [],
   // v4 网关页日志子视图的权威数据源（get_unified_gateway_logs 聚合投影）。
   unifiedLogs: [] as Array<Record<string, unknown>>,
+  unifiedLogsError: null as string | null,
+  unifiedLogsLoadedAt: 1,
   disabled: {},
   loading: false,
   loadAll: vi.fn(async () => {}),
@@ -107,10 +109,12 @@ function renderPage() {
 beforeEach(() => {
   vi.clearAllMocks();
   gatewayStoreState.unifiedLogs = [];
+  gatewayStoreState.unifiedLogsError = null;
+  gatewayStoreState.unifiedLogsLoadedAt = 1;
   apiMocks.getUnifiedGatewayConfig.mockResolvedValue(snapshot);
   apiMocks.listUnifiedApiKeys.mockResolvedValue({ keys: [unifiedKey] });
   apiMocks.getUnifiedGatewayPoolOverview.mockResolvedValue(unifiedPool);
-  useUnifiedGatewayRuntime.setState({ snapshot: null, error: null, loaded: false, loading: false });
+  useUnifiedGatewayRuntime.setState({ snapshot: null, error: null, loaded: false, loadedAt: 0, loading: false });
   useV4Store.setState({ gwSub: "u-ov", logPlatform: "all", logFilter: "all", logQuery: "" });
 });
 
@@ -119,6 +123,93 @@ afterEach(() => {
 });
 
 describe("GatewayPage · v13 单一统一网关", () => {
+  it("仅在概览展开时挂载诊断，切换分区后自动卸载", async () => {
+    renderPage();
+    expect(screen.queryByTestId("fusion-gateway-workbench")).toBeNull();
+    fireEvent.click(screen.getByText("高级诊断"));
+    expect(await screen.findByTestId("fusion-gateway-workbench")).toBeTruthy();
+    for (const sub of ["u-ns", "u-keys", "u-models", "u-pool", "logs", "u-ov"]) {
+      fireEvent.click(document.querySelector(`[data-act="gw-sub|${sub}"]`) as HTMLButtonElement);
+      expect(screen.queryByTestId("fusion-gateway-workbench")).toBeNull();
+    }
+  });
+
+  it("旧快照刷新失败时不显示运行中或启停操作，可重试", async () => {
+    await useUnifiedGatewayRuntime.getState().refresh();
+    apiMocks.getUnifiedGatewayConfig.mockRejectedValueOnce(new Error("offline"));
+    renderPage();
+    await screen.findByText(/统一网关配置读取失败/);
+    expect(screen.queryByText("运行中")).toBeNull();
+    expect(screen.queryByLabelText("启动或停止网关")).toBeNull();
+    fireEvent.click(screen.getByText("重试读取"));
+    expect(await screen.findByLabelText("启动或停止网关")).toBeTruthy();
+  });
+
+  it("密钥默认隐藏，显式显示后才读取明文", async () => {
+    apiMocks.listUnifiedApiKeys.mockResolvedValueOnce({ keys: [{ ...unifiedKey, plaintext: "example-only" }] });
+    useV4Store.setState({ gwSub: "u-keys" });
+    renderPage();
+    expect(await screen.findByText("bs-uk••••a1b2")).toBeTruthy();
+    expect(screen.queryByText("example-only")).toBeNull();
+    fireEvent.click(screen.getByText("显示"));
+    expect(screen.getByText("example-only")).toBeTruthy();
+  });
+
+  it("日志读取失败不冒充无匹配", async () => {
+    gatewayStoreState.unifiedLogsError = "offline";
+    gatewayStoreState.unifiedLogsLoadedAt = 0;
+    useV4Store.setState({ gwSub: "logs" });
+    renderPage();
+    await screen.findByText(/请求日志读取失败/);
+    expect(screen.queryByText("没有匹配的请求")).toBeNull();
+    fireEvent.click(screen.getByText("重试日志"));
+    expect(gatewayStoreState.loadUnifiedLogs).toHaveBeenCalledTimes(2);
+  });
+
+  it("概览区分日志未读取与零请求", async () => {
+    gatewayStoreState.unifiedLogsError = "offline";
+    gatewayStoreState.unifiedLogsLoadedAt = 0;
+    renderPage();
+    const label = await screen.findByText("今日请求（滚动窗口）");
+    expect(label.nextElementSibling?.textContent).toBe("未读取");
+  });
+
+  it("旧日志快照标明范围并可直接查看最近失败", async () => {
+    gatewayStoreState.unifiedLogsError = "offline";
+    gatewayStoreState.unifiedLogs = [{ ts: Date.now(), status: 503, model: "failed-model", endpoint: "/test", method: "POST" }];
+    renderPage();
+    expect(await screen.findByText(/上次快照 · 1/)).toBeTruthy();
+    fireEvent.click(screen.getByText(/最近失败.*503/));
+    expect(await screen.findByText(/请求决策时间线.*failed-model/)).toBeTruthy();
+  });
+
+  it("滚动窗口成功率和最近失败与非 2xx 筛选口径一致", async () => {
+    gatewayStoreState.unifiedLogsLoadedAt = Date.now();
+    gatewayStoreState.unifiedLogs = [200, 302, 429, 503].map((status) => ({
+      ts: Date.now(), endpoint: "/test", method: "POST", model: `model-${status}`, status,
+    }));
+    renderPage();
+    expect(await screen.findByText(/成功率 25\.0%/)).toBeTruthy();
+    expect(screen.getByText(/最近失败.*302/)).toBeTruthy();
+  });
+
+  it("状态组区分重定向、客户端错误和服务端错误，支持清空与解释", async () => {
+    gatewayStoreState.unifiedLogs = [200, 302, 429, 503].map((status) => ({
+      ts: Date.now(), endpoint: "/v1/chat/completions", method: "POST", model: `model-${status}`, status,
+    }));
+    useV4Store.setState({ gwSub: "logs" });
+    renderPage();
+    await screen.findByText("model-200");
+    for (const [group, expected] of [["非 2xx", [302, 429, 503]], ["4xx", [429]], ["5xx", [503]]] as const) {
+      fireEvent.click(screen.getByText(group));
+      expect(screen.getAllByText(/^model-/).map((v) => v.textContent)).toEqual(expected.map((v) => `model-${v}`));
+    }
+    fireEvent.click(screen.getByText("清空筛选"));
+    expect(screen.getAllByText(/^model-/)).toHaveLength(4);
+    fireEvent.click(screen.getAllByText("解释")[3]);
+    expect(await screen.findByText(/请求决策时间线.*model-503/)).toBeTruthy();
+  });
+
   it("固定 6 项子视图，无网关类型切换，页头状态与端口来自统一网关快照", async () => {
     renderPage();
     await waitFor(() => expect(apiMocks.getUnifiedGatewayConfig).toHaveBeenCalled());
@@ -195,6 +286,6 @@ describe("GatewayPage · v13 单一统一网关", () => {
     fireEvent.click(document.querySelector('[data-act="gw-sub|logs"]') as HTMLButtonElement);
 
     expect(await screen.findByText("unified-model-x")).toBeTruthy();
-    expect(document.querySelector(".tiny")?.textContent).toContain("get_unified_gateway_logs");
+    expect(screen.getByText(/WB \/ Trae \/ Qoder 滚动窗口/)).toBeTruthy();
   });
 });

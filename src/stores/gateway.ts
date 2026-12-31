@@ -129,7 +129,7 @@ interface GatewayState {
   /**
    * 统一网关请求日志（`get_unified_gateway_logs`）：WB / Trae / Qoder 三产品日志环的
    * 后端聚合投影（按 ts 倒序 + 决策台账归因）。v4 网关页「请求日志」子视图的权威数据源；
-   * `logs`（WB legacy 环）仍供旧总览页 / V4Companion 使用，二者不互相覆盖。
+   * `logs`（WB legacy 环）仍供旧总览页使用，二者不互相覆盖。
    */
   unifiedLogs: GatewayLogEntry[];
   /**
@@ -140,6 +140,7 @@ interface GatewayState {
    * 失败保留原值，下次重试成功后再更新。进程内状态，不持久化（与 `lastLoadedAt` 同生命周期）。
    */
   unifiedLogsLoadedAt: number;
+  unifiedLogsError: string | null;
   /**
    * 最近一次（或进行中）的**限流探测作业**（方案 §3.1）。
    *
@@ -285,6 +286,7 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
   logs: [],
   unifiedLogs: [],
   unifiedLogsLoadedAt: 0,
+  unifiedLogsError: null,
   // 探测未跑过（后端 `{ phase: "idle" }` 归一为 `null`）；被动底色懒加载，默认空表。
   probe: null,
   probeCells: {},
@@ -516,9 +518,10 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
           decision: decisionForEntry(entry, byTrace),
         }));
         // 成功才置位加载标记；catch 分支不改 unifiedLogsLoadedAt（保留原值）。
-        set({ unifiedLogs: [...decorated].sort((a, b) => b.ts - a.ts), unifiedLogsLoadedAt: Date.now() });
+        set({ unifiedLogs: [...decorated].sort((a, b) => b.ts - a.ts), unifiedLogsLoadedAt: Date.now(), unifiedLogsError: null });
       } catch (e) {
-        set({ error: api.asError(e) });
+        const error = api.asError(e);
+        set({ error, unifiedLogsError: error });
       } finally {
         loadUnifiedLogsInFlight = null;
       }

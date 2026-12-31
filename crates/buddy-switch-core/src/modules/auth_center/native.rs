@@ -8,11 +8,15 @@ use std::path::Path;
 
 /// 写文件（需要时创建父目录）。Unix 上尽力设为 `0600`（凭据快照最小权限）。
 pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("buddy-switch-tmp");
+    #[cfg(test)]
+    if !crate::modules::config::fixture_allows(path) || !crate::modules::config::fixture_allows(&tmp) {
+        return Err("测试写入路径超出夹具目录".into());
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
     }
     // 先写同目录临时文件再改名，避免半截文件落进原生槽。
-    let tmp = path.with_extension("buddy-switch-tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("写入失败 {}: {e}", tmp.display()))?;
     #[cfg(unix)]
     {
@@ -27,6 +31,10 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// 读 JSON 文件：不存在 → `Ok(None)`；存在但解析失败 → `Err`。
 pub fn read_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
+    #[cfg(test)]
+    if !crate::modules::config::fixture_allows(path) {
+        return Err("测试读取路径超出夹具目录".into());
+    }
     match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => Ok(None),
         Ok(text) => serde_json::from_str(&text)
@@ -39,6 +47,12 @@ pub fn read_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
 
 /// 环境变量（trim 后非空才认）。
 pub fn env_nonempty(key: &str) -> Option<String> {
+    // 原生适配器的专属目录优先于 HOME。注入夹具时不继承宿主的 DSH、
+    // Kimi、Claude、CodeBuddy 目录或 WSL 状态；生产路径选择保持原样。
+    #[cfg(test)]
+    if crate::modules::config::fixture_home().is_some() {
+        return None;
+    }
     std::env::var(key)
         .ok()
         .map(|value| value.trim().to_string())
@@ -95,6 +109,8 @@ const ERROR_NOT_FOUND: i32 = 1168;
 /// 其余失败（拒绝访问等）如实返回 `Err`。
 #[cfg(windows)]
 pub fn wincred_read(target: &str) -> Result<Option<Vec<u8>>, String> {
+    #[cfg(test)]
+    assert!(target.starts_with("buddy-switch:test:"), "单测只允许独立的测试槽位");
     let name: Vec<u16> = target.encode_utf16().chain([0u16]).collect();
     let mut cred: *mut CredentialW = core::ptr::null_mut();
     let ok = unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) };
@@ -124,6 +140,8 @@ pub fn wincred_read(target: &str) -> Result<Option<Vec<u8>>, String> {
 /// 删除通用凭据（幂等：条目不存在也算成功）。
 #[cfg(windows)]
 pub fn wincred_delete(target: &str) -> Result<(), String> {
+    #[cfg(test)]
+    assert!(target.starts_with("buddy-switch:test:"), "单测只允许独立的测试槽位");
     let name: Vec<u16> = target.encode_utf16().chain([0u16]).collect();
     let ok = unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) };
     if ok != 0 {
@@ -139,6 +157,8 @@ pub fn wincred_delete(target: &str) -> Result<(), String> {
 /// 写通用凭据（`CRED_PERSIST_LOCAL_MACHINE`）。`CredWriteW` 内部复制 blob。
 #[cfg(windows)]
 pub fn wincred_write(target: &str, secret: &[u8]) -> Result<(), String> {
+    #[cfg(test)]
+    assert!(target.starts_with("buddy-switch:test:"), "单测只允许独立的测试槽位");
     let mut name: Vec<u16> = target.encode_utf16().chain([0u16]).collect();
     let mut blob = secret.to_vec();
     let mut credential = CredentialW {
@@ -239,6 +259,7 @@ mod tests {
     /// 覆盖 → 删 → 读空 → 重复删除幂等。非 Windows 由 `#[cfg(windows)]` 排除。
     #[cfg(windows)]
     #[test]
+    #[ignore = "真实 WinCred 往返，仅在一次性 Windows 测试用户中显式执行"]
     fn wincred_roundtrip_with_unique_target() {
         let target = format!("buddy-switch:test:{}", uuid::Uuid::new_v4());
         struct Cleanup(String);

@@ -1,9 +1,12 @@
 import { useShallow } from "zustand/react/shallow";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import * as api from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { Scope } from "@/lib/scope";
 import { traeVariantOf } from "@/lib/trae-variant";
 import { Icon, PageHead, EmptyState, PlatformChip } from "../ui";
@@ -70,23 +73,27 @@ export function AccountsPage() {
     addAudit: s.addAudit, readonly: s.readonly, set: s.set, anno: s.anno,
   })));
   const enabled = useAgentPluginStore((s) => s.enabled);
-  const { accounts, loading, reload } = useV4Accounts();
+  const { accounts, loading, reload, failed, aggregateError, aggregatePending, aggregateAt } = useV4Accounts();
+  const readIssue = aggregateError || (failed?.size ? `${Array.from(failed, scopeLabelOf).join("、")} 读取失败` : null);
+  const countsUnknown = !accounts.length && (loading || readIssue);
   const demo = api.isDemoMode();
 
-  // 账号页三视图（服务视图 / 授权中心 / 表格）：三者是同一份账号投影的「看法」，不是三个页面。
+  // 账号列表与授权中心是两个任务；列表布局兼容旧深链。
   // 视图参数写 `?view=service|auth|table`（L5，不进路径）；深链 `#/v4/accounts?view=auth&agent=codex` 可用。
   const viewParams = new URLSearchParams(location.search);
   const urlView = viewParams.get("view");
   const urlAgent = viewParams.get("agent");
-  const activeView: "service" | "auth" | "table" =
-    urlView === "auth" ? "auth" : store.accountView === "table" || urlView === "table" ? "table" : "service";
+  const table = urlView === "table" || (urlView !== "service" && store.accountView === "table");
+  const activeView = urlView === "auth" ? "auth" : "service";
 
-  function setPageView(next: "service" | "auth" | "table") {
+  function setPageView(next: "service" | "auth" | "table", agentId?: string) {
     const params = new URLSearchParams(location.search);
     if (next === "auth") {
+      store.set({ accountView: table ? "table" : "cards" });
       params.set("view", "auth");
+      if (agentId) params.set("agent", agentId);
     } else {
-      params.delete("view");
+      params.set("view", next);
       params.delete("agent");
       store.set({ accountView: next === "table" ? "table" : "cards" });
     }
@@ -121,7 +128,6 @@ export function AccountsPage() {
   // 由 resolveQuotaAgent 在下方归一到 "all"，不回写 store，避免覆盖用户的原始选择。
   const [accountMulti, setAccountMulti] = useState(false);
   const [batchChecking, setBatchChecking] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
   const [drawer, setDrawer] = useState<AccountDrawerState>(null);
   // 上游账号权重批量选择（键 = upstreamId）；与既有删除多选 `selected` 相互独立。
   const [weightSelected, setWeightSelected] = useState<Set<string>>(() => new Set());
@@ -196,8 +202,55 @@ export function AccountsPage() {
     });
   }, [agentScoped, store.accountFilter, store.accountQuery]);
 
-  // 上游账号权重批量编辑：当前筛选可见的上游账号。
-  const shownUpstream = useMemo(() => shown.filter((a) => a.upstreamId), [shown]);
+  // 卡片先按原作用域顺序分组，再分页；组头保留完整筛选结果的总数和当前账号。
+  const groups = useMemo(() => {
+    const byScope = new Map<string, V4Account[]>();
+    for (const scope of enabledAccountScopes) byScope.set(scope, []);
+    for (const a of shown) {
+      if (!byScope.has(a.scope)) byScope.set(a.scope, []);
+      byScope.get(a.scope)!.push(a);
+    }
+    return Array.from(byScope, ([scope, list]) => ({ scope, list }));
+  }, [enabledAccountScopes, shown]);
+  const [page, setPage] = useState(1);
+  const pageSize = table ? 15 : 6;
+  const pageCount = Math.max(1, Math.ceil(shown.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const start = (currentPage - 1) * pageSize;
+  const ordered = useMemo(() => table ? shown : groups.flatMap((g) => g.list), [table, shown, groups]);
+  const pageAccounts = useMemo(() => ordered.slice(start, start + pageSize), [ordered, start, pageSize]);
+  const results = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { setPage((p) => Math.min(p, pageCount)); }, [pageCount]);
+  useEffect(() => {
+    setPage(1);
+    setWeightSelected(new Set());
+    if (useV4Store.getState().accountSelected.length) store.set({ accountSelected: [] });
+  }, [table, activeView, activeAgent, store.accountFilter, store.accountQuery, store.set]);
+
+  function changePage(next: number) {
+    setPage(next);
+    clearWeightSelection();
+    store.set({ accountSelected: [] });
+    results.current?.focus({ preventScroll: true });
+    results.current?.scrollIntoView?.({ block: "start" });
+  }
+  const pager = pageCount > 1 && (
+    <nav aria-label="账号分页" className="toolbar">
+      <Button type="button" variant="outline" size="sm" disabled={currentPage === 1} onClick={() => changePage(currentPage - 1)}>上一页</Button>
+      <span className="tiny">第 {currentPage} / {pageCount} 页</span>
+      <Button type="button" variant="outline" size="sm" disabled={currentPage === pageCount} onClick={() => changePage(currentPage + 1)}>下一页</Button>
+      {accountMulti || weightSelected.size > 0 ? <span className="tiny">翻页清空选择</span> : null}
+    </nav>
+  );
+
+  const shownUpstream = useMemo(() => pageAccounts.filter((a) => a.upstreamId), [pageAccounts]);
+  useEffect(() => {
+    const ids = new Set(shownUpstream.map((a) => a.upstreamId));
+    setWeightSelected((prev) => {
+      const kept = [...prev].filter((id) => ids.has(id));
+      return kept.length === prev.size ? prev : new Set(kept);
+    });
+  }, [shownUpstream]);
   const toggleWeightSelection = (id: string) =>
     setWeightSelected((prev) => {
       const next = new Set(prev);
@@ -224,7 +277,8 @@ export function AccountsPage() {
       return;
     }
     toast.success(weight == null ? `已清除 ${targets.length} 个上游账号权重` : `已设置 ${targets.length} 个上游账号权重`);
-    clearWeightSelection();
+    // 请求期间可能已翻页并重新勾选，只清除本次提交的选择。
+    setWeightSelected((current) => current === weightSelected ? new Set() : current);
     await reload();
   }
 
@@ -235,22 +289,7 @@ export function AccountsPage() {
     expiring: agentScoped.filter(accountSoon).length,
   }), [agentScoped]);
 
-  // 卡片分组顺序：可见可登录 Agent 的作用域顺序，追加未覆盖的异常作用域。
-  const scopeOrder = useMemo(() => {
-    const ordered: string[] = [];
-    for (const agent of loginable) {
-      for (const scope of agent.accountScopes) {
-        if (!ordered.includes(scope)) ordered.push(scope);
-      }
-    }
-    for (const a of shown) {
-      if (!ordered.includes(a.scope)) ordered.push(a.scope);
-    }
-    return ordered;
-  }, [loginable, shown]);
-  const visibleGroups = scopeOrder
-    .map((scope) => ({ scope, list: shown.filter((a) => a.scope === scope) }))
-    .filter((g) => g.list.length);
+  const visibleGroups = groups.filter((g) => pageAccounts.some((a) => a.scope === g.scope));
 
   const activeAgentName = activeAgent === AGENT_FILTER_ALL_ID
     ? "全部 Agent"
@@ -260,17 +299,15 @@ export function AccountsPage() {
   const selected = useMemo(() => new Set(accountMulti ? store.accountSelected : []), [accountMulti, store.accountSelected]);
 
   useEffect(() => {
-    if (!accountMulti) {
-      if (store.accountSelected.length > 0) store.set({ accountSelected: [] });
-      return;
-    }
-    // 切换筛选 / 搜索后清理已不在当前结果中的无效选中。
-    const refs = new Set(shown.map((a) => a.ref));
-    const pruned = store.accountSelected.filter((ref) => refs.has(ref));
-    if (pruned.length !== store.accountSelected.length) {
+    // 读取筛选重置后的选择，避免刷新列表时把旧页选中项写回。
+    const current = useV4Store.getState().accountSelected;
+    if (!current.length) return;
+    const refs = new Set(pageAccounts.map((a) => a.ref));
+    const pruned = accountMulti ? current.filter((ref) => refs.has(ref)) : [];
+    if (pruned.length !== current.length) {
       store.set({ accountSelected: pruned });
     }
-  }, [accountMulti, shown, store.accountSelected, store.set]);
+  }, [accountMulti, pageAccounts, store.accountSelected, store.set]);
 
   const [recentSwitch, setRecentSwitch] = useState<{ time: string; name: string; scope: string } | null>(null);
   const lastSwitched = recentSwitch ?? (demo ? (Object.values(store.accountOverrides ?? {}).flatMap((ov) => ov.switched ?? [])[0] ?? null) : null);
@@ -456,15 +493,9 @@ export function AccountsPage() {
     store.set({ accountSelected: [...next] });
   }
 
+  const allSelected = pageAccounts.length > 0 && pageAccounts.every((a) => selected.has(a.ref));
   function toggleSelectAllShown() {
-    const current = new Set(store.accountSelected);
-    const allSelected = shown.length > 0 && shown.every((a) => current.has(a.ref));
-    if (allSelected) {
-      shown.forEach((a) => current.delete(a.ref));
-    } else {
-      shown.forEach((a) => current.add(a.ref));
-    }
-    store.set({ accountSelected: [...current] });
+    store.set({ accountSelected: allSelected ? [] : pageAccounts.map((a) => a.ref) });
   }
 
   function exitMulti() {
@@ -474,7 +505,7 @@ export function AccountsPage() {
 
   async function batchCheckin() {
     if (store.readonly) { toast("只读模式下不可签到"); return; }
-    const targets = accounts.filter((a) => selected.has(a.ref)
+    const targets = pageAccounts.filter((a) => selected.has(a.ref)
       && !a.external
       && a.checkedIn !== true
       && !a.needsRelogin
@@ -505,7 +536,7 @@ export function AccountsPage() {
   }
 
   function openBatchDelete() {
-    const targets = accounts.filter((a) => selected.has(a.ref) && !a.external);
+    const targets = pageAccounts.filter((a) => selected.has(a.ref) && !a.external);
     if (targets.length === 0) {
       toast("所选账号没有可删除的对象（外部账本账号为只读聚合）");
       return;
@@ -538,7 +569,7 @@ export function AccountsPage() {
           type="button"
           className="btn sm ghost"
           data-act={`account-auth-center|${a.ref}`}
-          onClick={() => navigate(`/v4/accounts?view=auth&agent=${encodeURIComponent(a.unifiedAgentId!)}`)}
+          onClick={() => setPageView("auth", a.unifiedAgentId ?? undefined)}
         >
           授权中心
         </button>
@@ -549,10 +580,9 @@ export function AccountsPage() {
   return (
     <div data-role="accounts-page">
       <PageHead
-        eyebrow="工作台 · 全部 Agent 聚合"
-        anno={store.anno ? "WP-I 风险标签 · 页内 Agent 筛选" : undefined}
+        eyebrow="工作台"
+        anno={store.anno ? "按 Agent 独立切换" : undefined}
         title="账号"
-        subtitle="管理各 Agent 插件提供的账号：切换当前账号并处理异常。"
         actions={(
           <>
             <div className="seg" data-role="account-page-view-switch" role="tablist" aria-label="账号视图">
@@ -563,9 +593,9 @@ export function AccountsPage() {
                 className={activeView === "service" ? "on" : ""}
                 data-view="service"
                 data-act="account-page-view|service"
-                onClick={() => setPageView("service")}
+                onClick={() => setPageView(table ? "table" : "service")}
               >
-                服务视图
+                账号列表
               </button>
               <button
                 type="button"
@@ -578,17 +608,6 @@ export function AccountsPage() {
               >
                 授权中心
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeView === "table"}
-                className={activeView === "table" ? "on" : ""}
-                data-view="table"
-                data-act="account-page-view|table"
-                onClick={() => setPageView("table")}
-              >
-                表格
-              </button>
             </div>
             <button type="button" className="btn" data-write="" data-act="checkin-all" onClick={() => store.set({ drawer: { type: "batch-checkin" } })}><Icon name="check" size={14} /> 批量签到</button>
             <button type="button" className="btn primary" data-write="" data-act="open-add-account" onClick={() => store.set({ drawer: { type: "add-account" } })}><Icon name="user" size={14} /> 登录</button>
@@ -600,13 +619,18 @@ export function AccountsPage() {
         <AuthCenterView agentFilter={urlAgent} onAgentFilterChange={setAuthAgentFilter} />
       ) : (
         <>
-      <AccountAgentFilterBar active={activeAgent} onSelect={(id) => store.set({ accountAgent: id })} enabled={enabled} accounts={enabledAccounts} />
-
+      {readIssue && <div className="notice" role="alert" style={{ overflowWrap: "anywhere" }}>
+        账号数据不完整：{readIssue}
+        {aggregateError && aggregateAt ? ` · 上次读取于 ${new Date(aggregateAt).toLocaleString()}` : null}
+        <button type="button" className="btn sm" disabled={aggregatePending} onClick={() => void reload()}>{aggregatePending ? "读取中…" : "重试"}</button>
+      </div>}
+      <Collapsible>
       <div className="toolbar" data-role="account-toolbar">
         <label className="search-input">
           <Icon name="search" size={14} />
           <input
             id="account-search"
+            aria-label="搜索账号"
             type="text"
             placeholder="搜索邮箱 / 备注 / 状态 / Agent…"
             value={store.accountQuery}
@@ -614,16 +638,19 @@ export function AccountsPage() {
           />
         </label>
         <div className="seg" role="group" aria-label="按状态筛选">
-          <button type="button" className={store.accountFilter === "all" ? "on" : ""} data-act="account-filter|all" aria-pressed={store.accountFilter === "all"} onClick={() => store.set({ accountFilter: "all" })}>全部 {statusCounts.all}</button>
-          <button type="button" className={store.accountFilter === "ok" ? "on" : ""} data-act="account-filter|ok" aria-pressed={store.accountFilter === "ok"} onClick={() => store.set({ accountFilter: "ok" })}>正常 {statusCounts.ok}</button>
-          <button type="button" className={store.accountFilter === "bad" ? "on" : ""} data-act="account-filter|bad" aria-pressed={store.accountFilter === "bad"} onClick={() => store.set({ accountFilter: "bad" })}>异常 {statusCounts.bad}</button>
-          <button type="button" className={store.accountFilter === "expiring" ? "on" : ""} data-act="account-filter|expiring" aria-pressed={store.accountFilter === "expiring"} onClick={() => store.set({ accountFilter: "expiring" })}>临期 {statusCounts.expiring}</button>
+          {(["all", "ok", "bad", "expiring"] as const).map((key) => (
+            <button type="button" key={key} className={store.accountFilter === key ? "on" : ""}
+              data-act={`account-filter|${key}`} aria-pressed={store.accountFilter === key} onClick={() => store.set({ accountFilter: key })}>
+              {{ all: "全部", ok: "正常", bad: "异常", expiring: "临期" }[key]} {countsUnknown ? "—" : statusCounts[key]}
+            </button>
+          ))}
         </div>
-        <span className="grow" />
-        <span className="tiny" data-role="account-visible-count">可见：{activeAgentName} · 显示 {shown.length} / {agentScoped.length}</span>
+        <CollapsibleTrigger className="btn sm" aria-label={`按 Agent 筛选账号：${activeAgentName}`}>
+          {activeAgentName} <Icon name="chevronDown" size={13} />
+        </CollapsibleTrigger>
         <div className="seg" data-role="account-view-seg" role="group" aria-label="视图切换">
-          <button type="button" className={store.accountView === "cards" ? "on" : ""} data-act="account-view|cards" aria-pressed={store.accountView === "cards"} onClick={() => store.set({ accountView: "cards" })}>卡片</button>
-          <button type="button" className={store.accountView === "table" ? "on" : ""} data-act="account-view|table" aria-pressed={store.accountView === "table"} onClick={() => store.set({ accountView: "table" })}>表格</button>
+          <button type="button" className={!table ? "on" : ""} data-act="account-view|cards" aria-pressed={!table} onClick={() => setPageView("service")}>卡片</button>
+          <button type="button" className={table ? "on" : ""} data-act="account-view|table" aria-pressed={table} onClick={() => setPageView("table")}>表格</button>
         </div>
         <button
           type="button"
@@ -635,51 +662,42 @@ export function AccountsPage() {
         >
           {accountMulti ? "退出多选" : "多选"}
         </button>
-        <details
-          className="acct-more"
-          open={moreOpen}
-          onToggle={(e) => setMoreOpen((e.currentTarget as HTMLDetailsElement).open)}
-        >
-          <summary className="btn sm ghost" data-act="account-more" aria-haspopup="menu" aria-expanded={moreOpen}>
+        <DropdownMenu>
+          <DropdownMenuTrigger className="btn sm ghost" data-act="account-more">
             <Icon name="layers" size={13} /> 更多
-          </summary>
-          <div className="acct-more-menu" role="menu" data-role="account-more-menu">
-            <button type="button" role="menuitem" data-act="open-import" onClick={() => { setMoreOpen(false); setDrawer({ type: "import" }); }}>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" data-role="account-more-menu">
+            <DropdownMenuItem data-act="open-import" onSelect={() => setDrawer({ type: "import" })}>
               <Icon name="upload" size={13} /> 导入账号…
-            </button>
-            <button type="button" role="menuitem" data-act="open-export" onClick={() => { setMoreOpen(false); setDrawer({ type: "export" }); }}>
+            </DropdownMenuItem>
+            <DropdownMenuItem data-act="open-export" onSelect={() => setDrawer({ type: "export" })}>
               <Icon name="download" size={13} /> 导出账号备份…
-            </button>
-            <button type="button" role="menuitem" data-act="open-recycle" onClick={() => { setMoreOpen(false); setDrawer({ type: "recycle" }); }}>
-              <Icon name="trash" size={13} /> 回收站{recycleCount > 0 ? `（${recycleCount}）` : ""}
-            </button>
-          </div>
-        </details>
-        <span
-          className="chip outline"
-          data-role="account-recycle-hint"
-          title="删除账号先进回收站，保留 30 天可恢复；导入 / 导出 / 回收站在「更多」菜单。凭据只存本机 keychain，不进入导出与诊断包。"
-        >
-          删除进回收站 · 保留 30 天
-        </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem data-act="open-recycle" onSelect={() => setDrawer({ type: "recycle" })}>
+              <Icon name="trash" size={13} /> 回收站{recycleCount > 0 ? `（${recycleCount}）` : ""} · 保留 30 天
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         {(store.accountQuery || store.accountFilter !== "all" || activeAgent !== AGENT_FILTER_ALL_ID) ? (
           <button type="button" className="btn sm ghost" data-act="account-clear" onClick={clearFilter}>清空筛选</button>
         ) : null}
-        <span
-          className="chip outline"
-          data-role="account-current-hint"
-          title="当前账号按 Agent 独立维护：每个 Agent 各有一个当前账号；设为当前只更新该 Agent 所属的数据分区。"
-        >
-          当前账号按 Agent 独立维护
-        </span>
-        <span className={`chip ${lastSwitched ? "ok" : "outline"}`} data-role="switch-survival" title="切号先确认凭据刷新、上游 200 存活与登录态生效">{lastSwitched ? `最近切号：${lastSwitched.name.split("@")[0]} · 存活 / 登录态已确认` : "切号存活确认 · 开启"}</span>
       </div>
+      <CollapsibleContent>
+        <AccountAgentFilterBar active={activeAgent} onSelect={(id) => store.set({ accountAgent: id })} enabled={enabled} accounts={enabledAccounts} />
+      </CollapsibleContent>
+      </Collapsible>
+      <p ref={results} tabIndex={-1} role="status" className="tiny" data-role="account-visible-count">
+        {activeAgentName} · {countsUnknown ? (loading ? "正在读取" : "未读取") : `匹配 ${shown.length} / ${agentScoped.length}`}
+        {pageCount > 1 ? ` · 本页 ${start + 1}–${start + pageAccounts.length}` : null} · 异常含需重新登录的账号
+        {lastSwitched ? ` · 最近切换：${lastSwitched.name.split("@")[0]}` : null}
+      </p>
+      {pager}
 
       {accountMulti ? (
         <div className="toolbar" data-role="account-batch-bar" style={{ marginBottom: 10, padding: "8px 10px", border: "1px solid var(--border)", borderRadius: 10, background: "var(--card-2)" }}>
-          <b className="tiny">已选 {selected.size} 项</b>
-          <button type="button" className="btn sm" data-act="account-select-all" onClick={toggleSelectAllShown}>
-            {shown.length > 0 && shown.every((a) => selected.has(a.ref)) ? "取消全选" : "全选当前"}
+          <b className="tiny">本页已选 {selected.size} 项</b>
+          <button type="button" className="btn sm" data-act="account-select-all" disabled={!pageAccounts.length} onClick={toggleSelectAllShown}>
+            {allSelected ? "取消全选" : "全选本页"}
           </button>
           <button type="button" className={`btn sm ${batchChecking ? "is-busy" : ""}`} data-write="" data-act="account-batch-checkin" disabled={batchChecking || selected.size === 0} aria-busy={batchChecking || undefined} onClick={() => void batchCheckin()}>
             {batchChecking ? (<><span className="acct-spinner" aria-hidden="true" /> 签到中…</>) : "签到所选"}
@@ -705,12 +723,12 @@ export function AccountsPage() {
         </div>
       ) : null}
 
-      {!loading && loginable.length > 0 && shown.length === 0 ? (
+      {!loading && !readIssue && loginable.length > 0 && shown.length === 0 ? (
         <div className="card">
           <EmptyState
             icon="user"
             title="没有匹配的账号"
-            desc={`当前筛选：${activeAgentName} · ${store.accountFilter}${store.accountQuery ? ` · 搜索「${store.accountQuery}」` : ""}。清空筛选即可看到全部账号。`}
+            desc={`当前筛选：${activeAgentName}${store.accountQuery ? ` · 搜索「${store.accountQuery}」` : ""}。清空筛选即可看到全部账号。`}
             action={<button type="button" className="btn" data-act="account-clear" onClick={clearFilter}>清空筛选</button>}
           />
         </div>
@@ -727,7 +745,7 @@ export function AccountsPage() {
         />
       ) : null}
 
-      {shown.length > 0 && store.accountView === "table" ? (
+      {shown.length > 0 && table ? (
         <div className="card acct-view" data-role="accounts-table">
           <div className="card-head" style={{ marginBottom: 6 }}>
             <h3>账号表格</h3>
@@ -739,7 +757,7 @@ export function AccountsPage() {
                 <tr>
                   {accountMulti ? (
                     <th style={{ width: 34 }}>
-                      <input type="checkbox" aria-label="全选当前账号" checked={shown.length > 0 && shown.every((a) => selected.has(a.ref))} onChange={toggleSelectAllShown} />
+                      <input type="checkbox" aria-label="全选本页账号" checked={allSelected} onChange={toggleSelectAllShown} />
                     </th>
                   ) : null}
                   <th>账号</th>
@@ -753,7 +771,7 @@ export function AccountsPage() {
                 </tr>
               </thead>
               <tbody>
-                {shown.map((a) => {
+                {pageAccounts.map((a) => {
                   const isExternal = a.external || scopeMeta(a.scope).key === "external";
                   const checkinState = checkinStateOf(a, isExternal);
                   const checkinBlocked = Boolean(a.checkinDetail?.unsupported)
@@ -892,7 +910,7 @@ export function AccountsPage() {
         </div>
       ) : null}
 
-      {shown.length > 0 && store.accountView !== "table" && visibleGroups.map((g, groupIndex) => {
+      {shown.length > 0 && !table && visibleGroups.map((g, groupIndex) => {
         const s = scopeMeta(g.scope);
         const cur = g.list.find((a) => a.current);
         const groupAgentId = agentIdForAccountScope(g.scope) ?? g.list.find((a) => a.unifiedAgentId ?? a.upstreamAgentId)?.unifiedAgentId ?? g.list.find((a) => a.upstreamAgentId)?.upstreamAgentId ?? null;
@@ -907,7 +925,7 @@ export function AccountsPage() {
               <span className="card-sub">{g.list.length} 个账号{cur ? ` · 当前 ${cur.name}` : ""}</span>
             </div>
             <div className="grid cols-2">
-              {g.list.map((a) => {
+              {pageAccounts.filter((a) => a.scope === g.scope).map((a) => {
                 const isExternal = a.external || s.key === "external";
                 const relogin = a.needsRelogin;
                 const isBad = a.tone === "bad" || a.needsRelogin;
@@ -1093,6 +1111,7 @@ export function AccountsPage() {
           </div>
         );
       })}
+      {pager}
         </>
       )}
 

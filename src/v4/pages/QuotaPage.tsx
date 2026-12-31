@@ -42,6 +42,8 @@ export function QuotaPage() {
   const {
     store,
     accounts,
+    accountsReady,
+    reloadAccounts,
     loading,
     quotaAgent,
     agentEnabled,
@@ -109,7 +111,7 @@ export function QuotaPage() {
         kpis={ledgerKpis}
         kpiLoading={ledgerKpiLoading}
         accounts={quotaAccounts}
-        loading={loading}
+        accountsReady={accountsReady}
         creditStats={creditStats}
         dailyPoints={dailyPoints}
         statsError={creditError ? `积分统计：${creditError}` : null}
@@ -159,9 +161,17 @@ export function QuotaPage() {
         active={quotaAgent}
         onSelect={setQuotaAgent}
         enabled={agentEnabled}
-        accountCounts={accountCounts}
-        totalAccounts={accounts.length}
+        accountCounts={accountsReady ? accountCounts : undefined}
+        totalAccounts={accountsReady ? accounts.length : undefined}
       />
+      {!accountsReady && (
+        <div className="notice warn" role="status">
+          {loading ? "正在读取账号…" : <>
+            账号数据不完整，已隐藏依赖账号的统计。
+            <button type="button" className="btn sm" onClick={() => void reloadAccounts()}>重试</button>
+          </>}
+        </div>
+      )}
       <QuotaCoverageBar agentId={quotaAgent} asOf={coverageAsOf} />
       <SegTabs
         actPrefix="quota-tab"

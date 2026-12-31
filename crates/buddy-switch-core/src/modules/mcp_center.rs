@@ -16,15 +16,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use super::config::{atomic_write, store_dir};
+use super::config::store_dir;
 use super::mcp_center_apps::{self as apps, spec_transport_type, validate_server_spec};
+pub(super) mod transaction;
+use transaction::{project, Transaction};
 
 // ---------------------------------------------------------------------------
 // 客户端枚举
@@ -324,13 +325,28 @@ struct LibraryRaw {
     ignored: Vec<String>,
 }
 
-fn load_raw() -> LibraryRaw {
-    let path = library_path();
-    let doc = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .filter(|v| v.is_object())
-        .unwrap_or_else(|| json!({"version": 1, "servers": {}}));
+// 只有文件不存在才是首次使用。面板和写入计划必须对同一份库做相同校验。
+fn load_raw() -> Result<LibraryRaw, String> {
+    let doc = match transaction::read(&library_path())? {
+        Some(text) => serde_json::from_str::<Value>(&text).map_err(|_| "MCP 中心库解析失败")?,
+        None => json!({"version": 1, "servers": {}}),
+    };
+    if !doc.get("servers").is_some_and(Value::is_object)
+        || doc.get("ignored").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+        || doc.get("version").is_some_and(|v| v.as_u64() != Some(1))
+    {
+        return Err("MCP 中心库格式或版本异常，请先检查库文件".into());
+    }
+    Ok(decode_library(doc))
+}
+
+fn begin_edit() -> Result<(Transaction, LibraryRaw), String> {
+    let tx = Transaction::begin()?;
+    transaction::library();
+    Ok((tx, load_raw()?))
+}
+
+fn decode_library(doc: Value) -> LibraryRaw {
     let mut servers = BTreeMap::new();
     let mut unreadable_raw = BTreeMap::new();
     let mut unreadable = Vec::new();
@@ -344,10 +360,10 @@ fn load_raw() -> LibraryRaw {
                     }
                     servers.insert(id.clone(), server);
                 }
-                Err(err) => {
+                Err(_) => {
                     unreadable.push(McpUnreadable {
                         id: id.clone(),
-                        error: err.to_string(),
+                        error: "服务器条目格式异常".into(),
                     });
                     unreadable_raw.insert(id.clone(), raw.clone());
                 }
@@ -373,7 +389,7 @@ fn load_raw() -> LibraryRaw {
     }
 }
 
-fn save_raw(lib: &LibraryRaw) -> Result<(), String> {
+fn save_raw(tx: Transaction, lib: &LibraryRaw) -> Result<(), String> {
     let mut doc = lib.doc.clone();
     if !doc.is_object() {
         doc = json!({});
@@ -392,12 +408,10 @@ fn save_raw(lib: &LibraryRaw) -> Result<(), String> {
         "ignored".into(),
         Value::Array(lib.ignored.iter().map(|id| json!(id)).collect()),
     );
-    let path = library_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录 {} 失败：{e}", parent.display()))?;
-    }
+    transaction::library();
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    atomic_write(&path, &text).map_err(|e| format!("写入 {} 失败：{e}", path.display()))
+    transaction::write(&library_path(), &text)?;
+    tx.commit()
 }
 
 // ---------------------------------------------------------------------------
@@ -419,9 +433,9 @@ fn scan_unmanaged(servers: &BTreeMap<String, McpServer>, ignored: &[String]) -> 
                     found.entry(id.clone()).or_default().push(app.as_str().to_string());
                 }
             }
-            Err(error) => failed_apps.push(FailedApp {
+            Err(_) => failed_apps.push(FailedApp {
                 app: app.as_str().to_string(),
-                error,
+                error: "读取 MCP 配置失败，请检查文件格式及权限".into(),
             }),
         }
     }
@@ -457,24 +471,24 @@ fn sorted_servers(map: &BTreeMap<String, McpServer>) -> Vec<McpServer> {
 }
 
 /// 面板首屏 / 刷新：服务器列表 + 不可读条目 + 未管理发现 + 客户端配置位置。
-pub fn list_view() -> McpCenterView {
-    let lib = load_raw();
+pub fn list_view() -> Result<McpCenterView, String> {
+    let lib = load_raw()?;
     let discovery = scan_unmanaged(&lib.servers, &lib.ignored);
     let mut unreadable = lib.unreadable;
     unreadable.sort_by(|a, b| a.id.cmp(&b.id));
-    McpCenterView {
+    Ok(McpCenterView {
         servers: sorted_servers(&lib.servers),
         unreadable,
         discovery,
         ignored: lib.ignored,
         app_infos: app_infos(),
-    }
+    })
 }
 
 /// 单独重新扫描未管理服务器（发现横幅刷新 / 重试）。
-pub fn scan_unmanaged_servers() -> McpDiscovery {
-    let lib = load_raw();
-    scan_unmanaged(&lib.servers, &lib.ignored)
+pub fn scan_unmanaged_servers() -> Result<McpDiscovery, String> {
+    let lib = load_raw()?;
+    Ok(scan_unmanaged(&lib.servers, &lib.ignored))
 }
 
 // ---------------------------------------------------------------------------
@@ -509,8 +523,7 @@ fn normalize_optional(value: Option<&String>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// 新增或编辑服务器：先写各客户端原生配置，全部成功后才落库；任一客户端写失败则不改库。
-#[allow(clippy::if_same_then_else)]
+/// 新增或编辑服务器：各端与中心库预检后一起提交，失败按写入逆序补偿。
 pub fn save_server(draft: McpServerDraft) -> Result<McpServer, String> {
     let id = draft.id.trim().to_string();
     if id.is_empty() {
@@ -524,51 +537,31 @@ pub fn save_server(draft: McpServerDraft) -> Result<McpServer, String> {
         if n.is_empty() { id.clone() } else { n.to_string() }
     };
     validate_server_spec(&draft.server)?;
-    let mut lib = load_raw();
+    let (tx, mut lib) = begin_edit()?;
     let original_id = draft
         .original_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != id)
         .map(str::to_string);
-    if original_id.is_none() && lib.servers.contains_key(&id) {
-        // 同 id 覆盖，视为编辑
+    if lib.unreadable_raw.contains_key(&id) || (original_id.is_some() && lib.servers.contains_key(&id)) {
+        return Err("MCP 中心库已存在目标 ID，请先处理同名条目".into());
     }
-
-    // 1) 写入各客户端（按草稿里的 apps 开关）
-    let mut failures = Vec::new();
+    let old_id = original_id.as_deref().unwrap_or(&id);
+    let old = lib.servers.get(old_id);
+    if original_id.is_some() && old.is_none() {
+        return Err("原 MCP 服务器已不存在，请刷新后重试".into());
+    }
     for app in McpApp::SUPPORTED {
         let enabled = draft.apps.get(app);
         if enabled {
-            if let Err(err) = apps::write_app(app, &id, Some(&draft.server)) {
-                failures.push(format!("{}：{err}", app.label()));
-            }
-        } else {
-            // 取消勾选的历史启用客户端要移除；新增时也顺手清理同名残留
-            let had = lib.servers.get(&id).map(|s| s.apps.get(app)).unwrap_or(false);
-            if had {
-                if let Err(err) = apps::write_app(app, &id, None) {
-                    failures.push(format!("{}：{err}", app.label()));
-                }
-            }
+            project(app, &id, Some(&draft.server), original_id.is_some() || old.is_none())?;
+        }
+        if (!enabled || original_id.is_some()) && old.is_some_and(|s| s.apps.get(app)) {
+            project(app, old_id, None, false)?;
         }
     }
-    // 2) 编辑时改了 id：把旧 id 从原先启用的客户端移除，并从库里换键
-    if let Some(old_id) = &original_id {
-        if let Some(old) = lib.servers.get(old_id).cloned() {
-            for app in McpApp::SUPPORTED {
-                if old.apps.get(app) && draft.apps.get(app) && old_id != &id {
-                    let _ = apps::write_app(app, old_id, None);
-                } else if old.apps.get(app) {
-                    let _ = apps::write_app(app, old_id, None);
-                }
-            }
-            lib.servers.remove(old_id);
-        }
-    }
-    if !failures.is_empty() {
-        return Err(format!("同步到客户端失败：{}", failures.join("；")));
-    }
+    lib.servers.remove(old_id);
 
     let server = McpServer {
         id: id.clone(),
@@ -586,7 +579,7 @@ pub fn save_server(draft: McpServerDraft) -> Result<McpServer, String> {
             .collect(),
     };
     lib.servers.insert(id, server.clone());
-    save_raw(&lib)?;
+    save_raw(tx, &lib)?;
     Ok(server)
 }
 
@@ -596,83 +589,68 @@ pub fn toggle_app(server_id: &str, app_key: &str, enabled: bool) -> Result<McpSe
     if !McpApp::SUPPORTED.contains(&app) {
         return Err(format!("{} 暂不支持自动写入 MCP 配置", app.label()));
     }
-    let mut lib = load_raw();
+    let (tx, mut lib) = begin_edit()?;
     let server = lib
         .servers
         .get(server_id)
         .cloned()
         .ok_or_else(|| format!("未找到 MCP 服务器：{server_id}"))?;
     let spec = Some(&server.server);
-    apps::write_app(app, server_id, if enabled { spec } else { None })
-        .map_err(|err| format!("{}：{err}", app.label()))?;
+    project(app, server_id, if enabled { spec } else { None }, false)?;
     let mut updated = server;
     updated.apps.set(app, enabled);
     lib.servers.insert(server_id.to_string(), updated.clone());
-    save_raw(&lib)?;
+    save_raw(tx, &lib)?;
     Ok(updated)
 }
 
 /// 删除服务器：从所有已启用客户端移除，全部成功后再从库里删掉。
 pub fn delete_server(server_id: &str) -> Result<Vec<McpSyncOutcome>, String> {
-    let mut lib = load_raw();
+    let (tx, mut lib) = begin_edit()?;
     let server = lib
         .servers
         .get(server_id)
         .cloned()
         .ok_or_else(|| format!("未找到 MCP 服务器：{server_id}"))?;
     let mut outcomes = Vec::new();
-    let mut failed = false;
     for app in McpApp::SUPPORTED {
         if !server.apps.get(app) {
             continue;
         }
-        match apps::write_app(app, server_id, None) {
-            Ok(()) => outcomes.push(McpSyncOutcome {
-                app: app.as_str().into(),
-                label: app.label().into(),
-                ok: true,
-                error: None,
-            }),
-            Err(error) => {
-                failed = true;
-                outcomes.push(McpSyncOutcome {
-                    app: app.as_str().into(),
-                    label: app.label().into(),
-                    ok: false,
-                    error: Some(error),
-                });
-            }
-        }
-    }
-    if failed {
-        return Err("部分客户端移除失败，服务器仍保留在库中，可重试删除".into());
+        project(app, server_id, None, false)?;
+        outcomes.push(McpSyncOutcome {
+            app: app.as_str().into(),
+            label: app.label().into(),
+            ok: true,
+            error: None,
+        });
     }
     lib.servers.remove(server_id);
-    save_raw(&lib)?;
+    save_raw(tx, &lib)?;
     Ok(outcomes)
 }
 
 /// 删除不可读条目（只动原始条目，不影响其它服务器）。
 pub fn delete_unreadable(id: &str) -> Result<Vec<McpUnreadable>, String> {
-    let mut lib = load_raw();
+    let (tx, mut lib) = begin_edit()?;
     if !lib.unreadable_raw.contains_key(id) {
         return Err(format!("未找到不可读条目：{id}"));
     }
     lib.unreadable_raw.remove(id);
     lib.unreadable.retain(|u| u.id != id);
-    save_raw(&lib)?;
+    save_raw(tx, &lib)?;
     Ok(lib.unreadable)
 }
 
 /// 忽略若干「未管理服务器」发现（不再提示）。
 pub fn ignore_discoveries(ids: &[String]) -> Result<Vec<String>, String> {
-    let mut lib = load_raw();
+    let (tx, mut lib) = begin_edit()?;
     for id in ids {
         if !lib.ignored.contains(id) {
             lib.ignored.push(id.clone());
         }
     }
-    save_raw(&lib)?;
+    save_raw(tx, &lib)?;
     Ok(lib.ignored)
 }
 
@@ -686,15 +664,18 @@ pub fn ignore_discoveries(ids: &[String]) -> Result<Vec<String>, String> {
 /// * 已有服务器：传输定义一致则勾选该客户端；传输冲突记入 `failures`。
 /// * 新服务器：以原生启用态建条目（原生禁用则 `apps` 保持 false）。
 pub fn import_from_apps(ids: Option<Vec<String>>) -> McpImportResult {
-    let mut lib = load_raw();
+    let (tx, mut lib) = match begin_edit() {
+        Ok(pair) => pair,
+        Err(error) => return McpImportResult { imported: 0, failures: vec![error] },
+    };
     let filter: Option<BTreeSet<String>> = ids.map(|list| list.into_iter().collect());
     let mut imported = 0usize;
     let mut failures = Vec::new();
     for app in McpApp::SUPPORTED {
-        let entries = match apps::read_app(app) {
+        let entries = match transaction::read_app(app) {
             Ok(entries) => entries,
-            Err(error) => {
-                failures.push(format!("{}：{error}", app.label()));
+            Err(_) => {
+                failures.push(format!("{}：读取 MCP 配置失败", app.label()));
                 continue;
             }
         };
@@ -703,6 +684,10 @@ pub fn import_from_apps(ids: Option<Vec<String>>) -> McpImportResult {
                 if !filter.contains(&id) {
                     continue;
                 }
+            }
+            if lib.unreadable_raw.contains_key(&id) {
+                failures.push(format!("{}：中心库存在同名不可读条目", app.label()));
+                continue;
             }
             if let Some(existing) = lib.servers.get_mut(&id) {
                 if existing.apps.get(app) {
@@ -744,7 +729,8 @@ pub fn import_from_apps(ids: Option<Vec<String>>) -> McpImportResult {
         }
     }
     if imported > 0 {
-        if let Err(error) = save_raw(&lib) {
+        if let Err(error) = save_raw(tx, &lib) {
+            imported = 0;
             failures.push(error);
         }
     }
@@ -773,7 +759,6 @@ fn app_removes_disabled(app: McpApp) -> bool {
 
 /// 按「库 + 启用矩阵」重写客户端原生配置。`app_keys = None` 表示全部支持的客户端。
 pub fn resync(app_keys: Option<Vec<String>>) -> Vec<McpSyncOutcome> {
-    let lib = load_raw();
     let targets: Vec<McpApp> = match app_keys {
         Some(keys) => keys
             .iter()
@@ -782,29 +767,24 @@ pub fn resync(app_keys: Option<Vec<String>>) -> Vec<McpSyncOutcome> {
             .collect(),
         None => McpApp::SUPPORTED.to_vec(),
     };
-    let mut outcomes = Vec::new();
-    for app in targets {
-        let mut first_error: Option<String> = None;
-        for server in lib.servers.values() {
-            let enabled = server.apps.get(app);
-            if enabled {
-                if let Err(err) = apps::write_app(app, &server.id, Some(&server.server)) {
-                    first_error.get_or_insert(err);
-                }
-            } else if app_removes_disabled(app) {
-                if let Err(err) = apps::write_app(app, &server.id, None) {
-                    first_error.get_or_insert(err);
+    let error = (|| {
+        let (tx, lib) = begin_edit()?;
+        for &app in &targets {
+            for server in lib.servers.values() {
+                let enabled = server.apps.get(app);
+                if enabled || app_removes_disabled(app) {
+                    project(app, &server.id, enabled.then_some(&server.server), false)?;
                 }
             }
         }
-        outcomes.push(McpSyncOutcome {
-            app: app.as_str().into(),
-            label: app.label().into(),
-            ok: first_error.is_none(),
-            error: first_error,
-        });
-    }
-    outcomes
+        tx.commit()
+    })().err();
+    targets.into_iter().map(|app| McpSyncOutcome {
+        app: app.as_str().into(),
+        label: app.label().into(),
+        ok: error.is_none(),
+        error: error.clone(),
+    }).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -833,8 +813,8 @@ fn result(server_id: &str, status: &str, detail: Option<String>) -> McpConnectiv
 }
 
 /// 逐个（最多 3 并发）检测给定服务器的连通性。
-pub async fn check_servers(ids: &[String]) -> Vec<McpConnectivityResult> {
-    let lib = load_raw();
+pub async fn check_servers(ids: &[String]) -> Result<Vec<McpConnectivityResult>, String> {
+    let lib = load_raw()?;
     let mut targets: Vec<McpServer> = Vec::new();
     for id in ids {
         if let Some(server) = lib.servers.get(id) {
@@ -866,7 +846,7 @@ pub async fn check_servers(ids: &[String]) -> Vec<McpConnectivityResult> {
             }
         }
     }
-    results
+    Ok(results)
 }
 
 async fn check_one(server: &McpServer) -> McpConnectivityResult {

@@ -7,9 +7,7 @@
  * **本应用这一版**的说明。它的用途只有一个：**网络取不到新版本说明时，也能说清
  * 「你正在跑的这一版是什么」** —— 而不是假装它就是新版本的说明。
  *
- * 因此 `resolveNotesFor` 只在两种情况下采用它：
- *   ① 后端抓到的 `update.notes` 版本号与它一致（说明就是这一版）；
- *   ② 用户点升级时发现「已经是最新版」——这时「本版改了什么」正是用户要的答案。
+ * `resolveNotesFor` 只使用与弹窗目标版本一致的说明。
  *
  * 版本号不一致（应用落后、而网络又挂了）⇒ **返回 `null`**，由弹窗显示「这次发布没有
  * 附带说明」的真话。拿旧版本的说明冒充新版本，比什么都不显示更坏。
@@ -34,15 +32,12 @@ export function bundledReleaseNotes(): ReleaseNotes | null {
  * 弹窗最终要渲染的说明。
  *
  * 优先级：后端抓到的这份（版本对得上才用） → 内置的（版本对得上才用） → `null`。
- * 「版本对得上」的判据：等于 `update.latest`，或等于 `update.current`（本版说明）。
+ * 有升级时必须明确目标；只有非升级状态才可展示当前版本说明。
  */
 export function resolveNotesFor(update: UpdateInfo | null): ReleaseNotes | null {
-  const remote = update?.notes ?? null;
-  if (remote) return remote;
-
+  const target = update?.hasUpdate ? update.latest : update?.current;
+  if (!target) return null;
+  if (update?.notes?.version === target) return update.notes;
   const bundled = bundledReleaseNotes();
-  if (!bundled) return null;
-  if (bundled.version === update?.latest) return bundled;
-  if (bundled.version === update?.current) return bundled;
-  return null;
+  return bundled?.version === target ? bundled : null;
 }

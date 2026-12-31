@@ -43,6 +43,10 @@ export function knownScope(scope: string): boolean {
   return Boolean(PLATFORM_SCOPES.all?.includes(scope));
 }
 
+export function isGatewaySuccess(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
 export function fmtLatency(log: GatewayLogEntry): string {
   if (typeof log.totalMs === "number" && Number.isFinite(log.totalMs)) return `${(log.totalMs / 1000).toFixed(1)} s`;
   if (typeof log.latencyMs === "number" && Number.isFinite(log.latencyMs)) return `${Math.round(log.latencyMs)} ms`;

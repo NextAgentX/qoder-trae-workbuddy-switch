@@ -4,6 +4,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManagerPage } from "./SessionManagerPage";
 
+vi.mock("../cc-reader/CcSessionReader", () => ({
+  CcSessionReader: ({ onDelete }: { onDelete: () => void }) => (
+    <button type="button" onClick={onDelete}>阅读器删除</button>
+  ),
+}));
+
 const apiMocks = vi.hoisted(() => ({
   listAgentSessions: vi.fn(),
   getCachedAgentSessionsList: vi.fn(() => null),
@@ -68,7 +74,18 @@ describe("SessionManagerPage 挂载", () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
+  });
+
+  it("列表失败时应用筛选与结果数不显示假零，重试成功才显示零条", async () => {
+    apiMocks.listAgentSessions.mockRejectedValueOnce(new Error("会话列表离线"));
+    render(<SessionManagerPage />);
+    await screen.findByText("会话列表离线");
+    expect(document.querySelector(".sm-select-count")?.textContent).toBe("—");
+    expect(screen.queryByText("0 条")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("0 条")).toBeTruthy();
   });
 
   it("空列表渲染工具栏与诚实空态，不抛异常", async () => {
@@ -133,6 +150,76 @@ describe("SessionManagerPage 挂载", () => {
     expect(hermesOption).toBeTruthy();
     expect(hermesOption?.querySelector("img")).toBeNull();
     expect(hermesOption?.querySelector(".sm-app-glyph")?.textContent).toBe("H");
+  });
+
+  const sameId = ["active", "archive"].map((sourcePath) => ({
+    providerId: "codex", sessionId: "same", title: sourcePath, sourcePath, lastActiveAt: Date.now(),
+  }));
+
+  async function deleteBoth() {
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(640);
+    apiMocks.listAgentSessions.mockResolvedValueOnce({ sessions: sameId });
+    render(<SessionManagerPage />);
+    await screen.findByText("active");
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /选择多个会话/ }));
+    fireEvent.click(screen.getByText("全选当前结果"));
+    fireEvent.click(screen.getByText(/删除所选/));
+    fireEvent.click(screen.getByRole("button", { name: "删除 2 个会话" }));
+  }
+
+  it("同 ID 两项成功同时移除两行并退出选择", async () => {
+    apiMocks.deleteAgentSessionsBatch.mockResolvedValueOnce([
+      { key: "codex:same:archive", success: true },
+      { key: "codex:same:active", success: true },
+    ]);
+    await deleteBoth();
+    await screen.findByText(/尚未发现 Agent 会话/);
+    expect(screen.getByText("已删除 2 个会话")).toBeTruthy();
+    expect(screen.queryByText("退出选择")).toBeNull();
+    expect(apiMocks.listAgentSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("同 ID 部分成功只移除成功项，重试只提交仍选中的失败项", async () => {
+    apiMocks.deleteAgentSessionsBatch.mockResolvedValueOnce([
+      { key: "codex:same:archive", success: true },
+      { key: "codex:same:active", success: false, error: "文件被占用" },
+    ]).mockResolvedValueOnce([{ key: "codex:same:active", success: true }]);
+    await deleteBoth();
+    expect((await screen.findByRole("alert")).textContent).toContain("文件被占用");
+    expect(screen.queryByText("archive")).toBeNull();
+    expect(screen.getByText("active")).toBeTruthy();
+    fireEvent.click(screen.getByText(/删除所选（1）/));
+    fireEvent.click(screen.getByRole("button", { name: "删除会话" }));
+    await screen.findByText(/尚未发现 Agent 会话/);
+    expect(apiMocks.deleteAgentSessionsBatch).toHaveBeenLastCalledWith({ sessions: [sameId[0]] });
+  });
+
+  it("删除结果未知时先刷新，不重发删除", async () => {
+    apiMocks.deleteAgentSessionsBatch.mockResolvedValueOnce([
+      { key: "codex:same:active", success: false, unknown: true, error: "删除结果未知" },
+      { key: "codex:same:archive", success: true },
+    ]);
+    await deleteBoth();
+    await screen.findByText(/尚未发现 Agent 会话/);
+    expect(apiMocks.listAgentSessions).toHaveBeenCalledTimes(2);
+    expect(apiMocks.deleteAgentSessionsBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("阅读器删除失败保持打开，成功关闭且同 ID 另一行仍在", async () => {
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(640);
+    apiMocks.listAgentSessions.mockResolvedValueOnce({ sessions: sameId });
+    apiMocks.deleteAgentSessionsBatch.mockResolvedValueOnce([{ key: "codex:same:active", success: false }])
+      .mockResolvedValueOnce([{ key: "codex:same:active", success: true }]);
+    render(<SessionManagerPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "active" }));
+    for (const success of [false, true]) {
+      fireEvent.click(await screen.findByRole("button", { name: "阅读器删除" }));
+      fireEvent.click(screen.getByRole("button", { name: "删除会话" }));
+      if (!success) await screen.findByRole("alert");
+    }
+    await waitFor(() => expect(screen.queryByText("阅读器删除")).toBeNull());
+    expect(screen.getByText("archive")).toBeTruthy();
   });
 
   it("更多菜单打开首选终端对话框，选择 PowerShell 后保存调用 settings_save", async () => {

@@ -72,6 +72,11 @@ pub const BUDDY_SWITCH_HOME_ENV: &str = "BUDDY_SWITCH_HOME";
 /// 设置该变量的测试必须用互斥锁串行化，并在结束时恢复（见
 /// `tests/switch_region_binding.rs`）。
 pub fn home_dir() -> PathBuf {
+    // 测试目录即使被用例提前删除也不能回落到真实用户目录。
+    #[cfg(test)]
+    if let Some(home) = fixture_home() {
+        return home;
+    }
     if let Some(overridden) = home_dir_override() {
         return overridden;
     }
@@ -216,6 +221,86 @@ pub(crate) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+// 与进程级 env_lock 同生命周期，测试中派生的线程也必须看到相同的边界。
+#[cfg(test)]
+static FIXTURE_HOME: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// 显式注入的用例根。不能用进程环境推断：生产环境有意允许不同客户端指定各自的目录。
+#[cfg(test)]
+pub(crate) fn fixture_home() -> Option<PathBuf> {
+    FIXTURE_HOME.lock().unwrap().clone()
+}
+
+#[cfg(test)]
+pub(crate) mod fixture_dirs {
+    use super::{fixture_home, OnceLock, PathBuf};
+
+    pub(crate) fn home_dir() -> Option<PathBuf> {
+        static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
+        fixture_home().or_else(|| {
+            Some(DEFAULT.get_or_init(|| {
+                std::env::temp_dir().join(format!("bs-test-{}", uuid::Uuid::new_v4()))
+            }).clone())
+        })
+    }
+
+    pub(crate) fn config_dir() -> Option<PathBuf> {
+        home_dir().map(|home| home.join(if cfg!(windows) {
+            "AppData/Roaming"
+        } else if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else {
+            ".config"
+        }))
+    }
+
+    pub(crate) fn data_dir() -> Option<PathBuf> {
+        if cfg!(any(windows, target_os = "macos")) {
+            config_dir()
+        } else {
+            home_dir().map(|home| home.join(".local/share"))
+        }
+    }
+
+    pub(crate) fn data_local_dir() -> Option<PathBuf> {
+        if cfg!(windows) {
+            home_dir().map(|home| home.join("AppData/Local"))
+        } else {
+            data_dir()
+        }
+    }
+}
+
+/// 只有确实位于本用例下的目录覆盖才能生效。先进行词法检查，避免探测根外文件。
+#[cfg(test)]
+pub(crate) fn fixture_allows(path: &std::path::Path) -> bool {
+    let Some(mut current) = fixture_home() else {
+        return true;
+    };
+    let Ok(relative) = path.strip_prefix(&current) else {
+        return false;
+    };
+    // 连根目录一起检查。Windows junction 也是重解析点，但不一定是 symlink。
+    for component in std::iter::once(None).chain(relative.components().map(Some)) {
+        if let Some(part) = component {
+            let std::path::Component::Normal(name) = part else {
+                return false;
+            };
+            current.push(name);
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return false,
+            #[cfg(windows)]
+            Ok(meta) if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 => {
+                return false;
+            }
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// 把 home 覆盖指向某个目录，并在 drop 时**恢复原值**。
 ///
 /// 只改不还原是这里最容易犯的错：`set_var` 到临时目录、结束时只删目录不删变量，
@@ -233,8 +318,10 @@ impl HomeOverrideGuard {
     /// 取锁并把 [`BUDDY_SWITCH_HOME_ENV`] 指向 `dir`（调用方需保证 `dir` 已存在，
     /// 否则 [`validate_home_override`] 会忽略它）。
     pub(crate) fn set(dir: &std::path::Path) -> Self {
+        assert!(dir.is_absolute() && dir.is_dir(), "测试需要独立且已存在的绝对目录");
         let lock = env_lock();
         let previous_new = std::env::var_os(BUDDY_SWITCH_HOME_ENV);
+        *FIXTURE_HOME.lock().unwrap() = Some(dir.to_path_buf());
         std::env::set_var(BUDDY_SWITCH_HOME_ENV, dir);
         Self {
             _lock: lock,
@@ -250,6 +337,7 @@ impl Drop for HomeOverrideGuard {
             Some(value) => std::env::set_var(BUDDY_SWITCH_HOME_ENV, value),
             None => std::env::remove_var(BUDDY_SWITCH_HOME_ENV),
         }
+        *FIXTURE_HOME.lock().unwrap() = None;
     }
 }
 

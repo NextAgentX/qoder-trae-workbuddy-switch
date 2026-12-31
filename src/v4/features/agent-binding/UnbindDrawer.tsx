@@ -54,7 +54,7 @@ export function UnbindDrawer({
     >
       <div className="stack">
         <p className="v7-confirm-lead">
-          解绑后将还原 {target.label} 配置中由 Buddy Switch 写入的字段（其它用户配置原样保留），并删除当前绑定记录；下次新会话生效。
+          解绑会将 {target.label} 的托管字段还原到首次绑定前的值。确认还原成功后才删除绑定记录，下次新会话生效。
         </p>
         <div className="v7-confirm-impact" data-role="ag-unbind-impact">
           <h4>影响清单</h4>
@@ -92,8 +92,7 @@ export function UnbindDrawer({
           </ul>
         </div>
         <div className="notice warn" data-role="ag-unbind-warn" style={{ marginTop: 10 }}>
-          将还原 <span className="mono">{formatConfigPath(target.configPath, 80)}</span> 中由 Buddy Switch
-          写入的字段（其余用户配置原样保留）；下次新会话生效。
+          如果托管字段被修改、删除，或缺少可靠的首次备份，解绑会停止，保留绑定记录和专用 Key。请先核对配置与历史备份。
         </div>
         <div className="kv">
           <span className="k">配置文件</span>

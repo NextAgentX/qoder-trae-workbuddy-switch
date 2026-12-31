@@ -17,7 +17,7 @@ import { RiskControlCard } from "./RiskControlCard";
 import { GatewayRoutingPolicyCard } from "./GatewayRoutingPolicyCard";
 import { ExternalObserversCard } from "./ExternalObserversCard";
 import { GatewayRuntimeCard } from "./GatewayRuntimeCard";
-import { quickEntryStyle, type GatewaySlice, type GatewayStoreSlice, type KeyView } from "./gateway-page-helpers";
+import { isGatewaySuccess, quickEntryStyle, type GatewaySlice, type GatewayStoreSlice, type KeyView } from "./gateway-page-helpers";
 
 type UnifiedConfig = Awaited<ReturnType<typeof api.getUnifiedGatewayConfig>>;
 
@@ -26,7 +26,7 @@ export function GatewayOverviewSection({
   busy, keyViews, guardWrite, setBusy, copyText, navigate, loadUnified,
 }: {
   store: GatewayStoreSlice;
-  gateway: GatewaySlice;
+  gateway: GatewaySlice & { unifiedLogsLoadedAt: number; unifiedLogsError: string | null };
   running: boolean;
   addr: string;
   port: string;
@@ -66,8 +66,9 @@ export function GatewayOverviewSection({
     start.setHours(0, 0, 0, 0);
     const startMs = start.getTime();
     // 概览「今日请求」与日志子视图同源：统一聚合日志（WB/Trae/Qoder 三产品环）。
-    const todayLogs = gateway.unifiedLogs.filter((l) => l.ts >= startMs && l.ts < startMs + 86_400_000);
-    const ok = todayLogs.filter((l) => l.status >= 200 && l.status < 400).length;
+    const endMs = start.setDate(start.getDate() + 1);
+    const todayLogs = gateway.unifiedLogs.filter((l) => l.ts >= startMs && l.ts < endMs);
+    const ok = todayLogs.filter((l) => isGatewaySuccess(l.status)).length;
     const switched = todayLogs.filter((l) => (l.attempts?.length ?? 0) > 0).length;
     return {
       total: todayLogs.length,
@@ -167,7 +168,15 @@ export function GatewayOverviewSection({
               </span>
             </span>
           </div>
-          <div className="kv"><span className="k">今日请求</span><span className="v">{todayStats.total > 0 ? `${todayStats.total} · 成功率 ${todayStats.rate === null ? "—" : todayStats.rate.toFixed(1) + "%"} · 换号 ${todayStats.switched}` : "0"}</span></div>
+          <div className="kv">
+            <span className="k">今日请求（滚动窗口）</span>
+            <span className="v">
+              {gateway.unifiedLogsError != null ? (gateway.unifiedLogsLoadedAt ? "上次快照 · " : "未读取") : null}
+              {gateway.unifiedLogsLoadedAt ? (
+                todayStats.rate === null ? "0" : `${todayStats.total} · 成功率 ${todayStats.rate.toFixed(1)}% · 换号 ${todayStats.switched}`
+              ) : gateway.unifiedLogsError == null ? "读取中…" : null}
+            </span>
+          </div>
           {unifiedError ? <div className="notice" style={{ marginTop: 8 }}>统一网关配置读取失败：{unifiedError}</div> : null}
           <div className="toolbar" style={{ margin: "10px 0 0" }}>
             <button type="button" className="btn sm" data-act="gw-sub|logs" onClick={() => store.set({ gwSub: "logs" })}>查看请求日志与解释</button>

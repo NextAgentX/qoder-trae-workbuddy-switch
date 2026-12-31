@@ -25,13 +25,15 @@
 
 use std::collections::BTreeMap;
 use std::env;
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use super::config::{atomic_write, home_dir, now_ms, store_dir};
-use super::mcp_center::McpApp;
+use super::config::{home_dir, now_ms, store_dir};
+use super::mcp_center::{transaction, McpApp};
+use transaction::{read as read_text_opt, write as write_text};
 
 // ---------------------------------------------------------------------------
 // 规范校验（cc-switch `mcp/validation.rs`）
@@ -112,12 +114,21 @@ fn native_std(spec: &Value) -> Value {
 // 路径
 // ---------------------------------------------------------------------------
 
+fn env_dir(key: &str) -> Option<std::ffi::OsString> {
+    let value = env::var_os(key)?;
+    #[cfg(test)]
+    if !super::config::fixture_allows(Path::new(&value)) {
+        return None;
+    }
+    Some(value)
+}
+
 fn claude_dir() -> PathBuf {
     home_dir().join(".claude")
 }
 fn claude_mcp_path() -> PathBuf {
     // CLAUDE_CONFIG_DIR 覆盖时，Claude 把 .claude.json 放在该目录内（cc-switch 同口径）。
-    if let Some(dir) = env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = env_dir("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir).join(".claude.json");
     }
     home_dir().join(".claude.json")
@@ -129,7 +140,7 @@ fn gemini_settings_path() -> PathBuf {
     gemini_dir().join("settings.json")
 }
 fn codex_dir() -> PathBuf {
-    env::var_os("CODEX_HOME")
+    env_dir("CODEX_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".codex"))
@@ -138,7 +149,7 @@ fn codex_config_path() -> PathBuf {
     codex_dir().join("config.toml")
 }
 fn grok_dir() -> PathBuf {
-    env::var_os("GROK_HOME")
+    env_dir("GROK_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".grok"))
@@ -160,7 +171,7 @@ fn opencode_config_path() -> PathBuf {
     dir.join("opencode.json")
 }
 fn mcode_data_dir() -> PathBuf {
-    if let Some(v) = env::var_os("MINIMAX_DATA_DIR").filter(|v| !v.is_empty()) {
+    if let Some(v) = env_dir("MINIMAX_DATA_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(v);
     }
     home_dir().join(".minimax")
@@ -169,7 +180,7 @@ fn mcode_mcp_path() -> PathBuf {
     mcode_data_dir().join("mcp.json")
 }
 fn kimi_data_dir() -> PathBuf {
-    if let Some(v) = env::var_os("KIMI_CODE_HOME").filter(|v| !v.is_empty()) {
+    if let Some(v) = env_dir("KIMI_CODE_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(v);
     }
     home_dir().join(".kimi-code")
@@ -184,7 +195,7 @@ fn zcode_cli_config_path() -> PathBuf {
     zcode_dir().join("cli").join("config.json")
 }
 fn codebuddy_config_path() -> PathBuf {
-    let config_dir = env::var_os("CODEBUDDY_CONFIG_DIR")
+    let config_dir = env_dir("CODEBUDDY_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".codebuddy"));
@@ -201,7 +212,7 @@ fn codebuddy_config_path() -> PathBuf {
         .unwrap_or_else(|| candidates[0].clone())
 }
 fn copilot_dir() -> PathBuf {
-    env::var_os("COPILOT_HOME")
+    env_dir("COPILOT_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".copilot"))
@@ -219,7 +230,7 @@ fn agy_mcp_path() -> PathBuf {
     agy_custom_dir().join("mcp_config.json")
 }
 fn pi_agent_dir() -> PathBuf {
-    env::var_os("PI_CODING_AGENT_DIR")
+    env_dir("PI_CODING_AGENT_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".pi").join("agent"))
@@ -236,7 +247,7 @@ fn omp_mcp_path() -> PathBuf {
 
 /// Hermes 目录：`HERMES_HOME` → Windows `%LOCALAPPDATA%\hermes` / 其它平台 `~/.hermes`（对齐 cc-switch）。
 fn hermes_dir() -> PathBuf {
-    if let Some(raw) = env::var_os("HERMES_HOME") {
+    if let Some(raw) = env_dir("HERMES_HOME") {
         let text = raw.to_string_lossy().trim().to_string();
         if !text.is_empty() {
             return PathBuf::from(text);
@@ -244,7 +255,7 @@ fn hermes_dir() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        if let Some(local) = env_dir("LOCALAPPDATA").filter(|v| !v.is_empty()) {
             return PathBuf::from(local).join("hermes");
         }
         home_dir().join("AppData").join("Local").join("hermes")
@@ -260,7 +271,7 @@ fn hermes_config_path() -> PathBuf {
 
 /// WorkBuddy 配置根：`WORKBUDDY_CONFIG_DIR` → `~/.workbuddy`（国内版）/ `~/.workbuddy-ai`（国际版）。
 fn workbuddy_data_dir() -> PathBuf {
-    if let Some(raw) = env::var_os("WORKBUDDY_CONFIG_DIR") {
+    if let Some(raw) = env_dir("WORKBUDDY_CONFIG_DIR") {
         let text = raw.to_string_lossy().trim().to_string();
         if !text.is_empty() {
             return PathBuf::from(text);
@@ -282,7 +293,7 @@ fn workbuddy_mcp_path() -> PathBuf {
 
 /// Qoder CLI 配置根：`QODER_CONFIG_DIR` → `~/.qoder`（国际版）/ `~/.qoder-cn`（国内版）。
 fn qoder_data_dir() -> PathBuf {
-    if let Some(raw) = env::var_os("QODER_CONFIG_DIR") {
+    if let Some(raw) = env_dir("QODER_CONFIG_DIR") {
         let text = raw.to_string_lossy().trim().to_string();
         if !text.is_empty() {
             return PathBuf::from(text);
@@ -365,21 +376,6 @@ pub fn app_config_path(app: McpApp) -> String {
 // 文件读写辅助
 // ---------------------------------------------------------------------------
 
-fn write_text(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录 {} 失败：{e}", parent.display()))?;
-    }
-    atomic_write(path, text).map_err(|e| format!("写入 {} 失败：{e}", path.display()))
-}
-
-fn read_text_opt(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("读取 {} 失败：{e}", path.display())),
-    }
-}
-
 fn read_json_doc(path: &Path) -> Result<Value, String> {
     let Some(text) = read_text_opt(path)? else {
         return Ok(json!({}));
@@ -387,7 +383,15 @@ fn read_json_doc(path: &Path) -> Result<Value, String> {
     if text.trim().is_empty() {
         return Ok(json!({}));
     }
-    serde_json::from_str(&text).map_err(|e| format!("解析 {} 失败：{e}", path.display()))
+    let doc = serde_json::from_str(&text).map_err(|_| "解析 MCP JSON 失败")?;
+    check_doc(doc, "mcpServers")
+}
+
+fn check_doc(doc: Value, key: &str) -> Result<Value, String> {
+    if !doc.is_object() || doc.get(key).is_some_and(|v| !v.is_object()) {
+        return Err("MCP 配置必须为对象".into());
+    }
+    Ok(doc)
 }
 
 fn write_json_doc(path: &Path, doc: &Value) -> Result<(), String> {
@@ -866,11 +870,7 @@ fn write_toml_mcp_server(path: &Path, id: &str, spec: Option<&Value>, grok: bool
         text.parse::<toml_edit::DocumentMut>()
             .map_err(|e| format!("解析 {} 失败：{e}", path.display()))?
     };
-    let needs_reset = doc
-        .get("mcp_servers")
-        .map(|item| item.as_table_like().is_none())
-        .unwrap_or(true);
-    if needs_reset {
+    if doc.get("mcp_servers").is_none() {
         doc["mcp_servers"] = toml_edit::table();
     }
     let servers = doc
@@ -891,15 +891,9 @@ fn write_toml_mcp_server(path: &Path, id: &str, spec: Option<&Value>, grok: bool
 
 // ── Copilot ─────────────────────────────────────────────────────────────────
 
-fn read_copilot_options() -> Map<String, Value> {
-    let path = copilot_options_path();
-    match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default(),
-        Err(_) => Map::new(),
-    }
+fn read_copilot_options() -> Result<Map<String, Value>, String> {
+    let Some(text) = read_text_opt(&copilot_options_path())? else { return Ok(Map::new()) };
+    serde_json::from_str(&text).map_err(|_| "Copilot 选项格式异常".into())
 }
 
 fn write_copilot_options(options: &Map<String, Value>) -> Result<(), String> {
@@ -1246,6 +1240,9 @@ fn write_hermes_server(id: &str, spec: Option<&Value>) -> Result<(), String> {
     let path = hermes_config_path();
     let text = read_text_opt(&path)?.unwrap_or_default();
     let doc = read_hermes_doc(&path)?;
+    if doc.get("mcp_servers").is_some_and(|v| !v.is_mapping()) {
+        return Err("Hermes mcp_servers 必须为映射".into());
+    }
     let mut servers = hermes_servers_map(&doc);
     let key = serde_yaml::Value::String(id.to_string());
     match spec {
@@ -1420,7 +1417,7 @@ fn write_qoder_server(path: &Path, id: &str, spec: Option<&Value>) -> Result<(),
     if let Some(s) = spec {
         validate_server_spec(s)?;
     }
-    let mut doc = read_opencode_doc(path)?;
+    let mut doc = check_doc(read_opencode_doc(path)?, "mcpServers")?;
     if !doc.is_object() {
         doc = json!({});
     }
@@ -1733,7 +1730,7 @@ fn write_dsh_server(id: &str, spec: Option<&Value>) -> Result<(), String> {
         }
     }
     // 覆盖前保留原字节：同目录 `cordis.patch.yml.bak-<epoch_ms>`（与 dsh 自身的备份命名一致）。
-    for (path, text, _) in &outputs {
+    for (path, _, _) in &outputs {
         if !path.exists() {
             continue;
         }
@@ -1742,7 +1739,7 @@ fn write_dsh_server(id: &str, spec: Option<&Value>) -> Result<(), String> {
             .and_then(|n| n.to_str())
             .unwrap_or("cordis.patch.yml");
         let backup = path.with_file_name(format!("{file_name}.bak-{}", now_ms()));
-        fs::write(&backup, text).map_err(|e| format!("备份 {} 失败：{e}", backup.display()))?;
+        transaction::backup(path, &backup)?;
     }
     for (path, _, next) in outputs {
         write_text(&path, &next)?;
@@ -1873,7 +1870,14 @@ fn flagged_map(doc: &Value, transport_key: bool) -> BTreeMap<String, (Value, boo
 }
 
 /// 写入（`Some` 启用 / 更新）或停用 / 移除（`None`）一个条目。
+#[cfg(test)]
 pub fn write_app(app: McpApp, id: &str, spec: Option<&Value>) -> Result<(), String> {
+    let tx = transaction::Transaction::begin()?;
+    transaction::project(app, id, spec, false)?;
+    tx.commit()
+}
+
+pub(super) fn stage_app(app: McpApp, id: &str, spec: Option<&Value>) -> Result<(), String> {
     match app {
         McpApp::Claude => {
             if !app_available(app) {
@@ -1907,7 +1911,7 @@ pub fn write_app(app: McpApp, id: &str, spec: Option<&Value>) -> Result<(), Stri
                 return Ok(());
             }
             let path = opencode_config_path();
-            let mut doc = read_opencode_doc(&path)?;
+            let mut doc = check_doc(read_opencode_doc(&path)?, "mcp")?;
             if !doc.is_object() {
                 doc = json!({});
             }
@@ -1964,7 +1968,7 @@ pub fn write_app(app: McpApp, id: &str, spec: Option<&Value>) -> Result<(), Stri
         }
         McpApp::Copilot => {
             let path = copilot_mcp_path();
-            let mut options = read_copilot_options();
+            let mut options = read_copilot_options()?;
             let mut doc = read_json_doc(&path)?;
             if !doc.is_object() {
                 doc = json!({});
@@ -2023,11 +2027,11 @@ pub fn write_app(app: McpApp, id: &str, spec: Option<&Value>) -> Result<(), Stri
                 let root = doc.as_object_mut().unwrap();
                 let mcp = root.entry("mcp").or_insert_with(|| json!({}));
                 if !mcp.is_object() {
-                    *mcp = json!({});
+                    return Err("Zcode mcp 必须为对象".into());
                 }
                 let servers = mcp.as_object_mut().unwrap().entry("servers").or_insert_with(|| json!({}));
                 if !servers.is_object() {
-                    *servers = json!({});
+                    return Err("Zcode servers 必须为对象".into());
                 }
             }
             let servers = doc["mcp"]["servers"].as_object_mut().unwrap();
@@ -2163,22 +2167,9 @@ mod tests {
     /// dsh MCP 读写不再报「无法解析 YAML 键值行」；写回语义保留、写前留备份、文档未变不重写。
     #[test]
     fn dsh_write_survives_multiline_scalar_profile() {
-        struct EnvGuard {
-            _lock: std::sync::MutexGuard<'static, ()>,
-            prev: Option<std::ffi::OsString>,
-        }
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                match self.prev.take() {
-                    Some(value) => std::env::set_var("DSH_HOME", value),
-                    None => std::env::remove_var("DSH_HOME"),
-                }
-            }
-        }
-        let lock = super::super::config::env_lock();
-        let prev = std::env::var_os("DSH_HOME");
-        let home = std::env::temp_dir().join(format!("bs-dsh-mcp-test-{}", now_ms()));
-        let _ = fs::remove_dir_all(&home);
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = super::super::config::HomeOverrideGuard::set(tmp.path());
+        let home = tmp.path().join(".dsh");
         let web_dir = home.join("profiles").join("web");
         let desktop_dir = home.join("profiles").join("desktop");
         fs::create_dir_all(&web_dir).unwrap();
@@ -2213,8 +2204,6 @@ mod tests {
 ";
         fs::write(desktop_dir.join("cordis.patch.yml"), profile_text).unwrap();
         fs::write(web_dir.join("cordis.patch.yml"), profile_text).unwrap();
-        std::env::set_var("DSH_HOME", &home);
-        let _guard = EnvGuard { _lock: lock, prev };
 
         let servers = read_dsh_servers().expect("多行标量 profile 必须可读");
         assert!(servers.contains_key("codegraph"), "既有 MCP 条目应被识别");
@@ -2225,7 +2214,7 @@ mod tests {
             "args": ["-y", "artemis-mcp"],
             "env": {"TOKEN": "a b"}
         });
-        write_dsh_server("artemis", Some(&spec)).expect("写入 dsh MCP 不得失败");
+        write_app(McpApp::Dsh, "artemis", Some(&spec)).expect("写入 dsh MCP 不得失败");
 
         for dir in [&desktop_dir, &web_dir] {
             let path = dir.join("cordis.patch.yml");
@@ -2261,7 +2250,7 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with("cordis.patch.yml.bak-"))
             .count();
-        write_dsh_server("artemis", Some(&spec)).unwrap();
+        write_app(McpApp::Dsh, "artemis", Some(&spec)).unwrap();
         assert_eq!(fs::read_to_string(&desktop_path).unwrap(), text_before);
         let backups_after = fs::read_dir(&desktop_dir)
             .unwrap()
@@ -2270,7 +2259,5 @@ mod tests {
             .count();
         assert_eq!(backups_after, backups_before, "无变化不应重写或新增备份");
 
-        drop(_guard);
-        let _ = fs::remove_dir_all(&home);
     }
 }

@@ -14,6 +14,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import { useV4Store } from "../../store";
 import { useV4AccountsShared } from "../../useAccountsData";
+import { hasCompleteAccounts } from "../shell/read-state";
 import { AgentLogo } from "./AgentLogo";
 import {
   AGENT_PLUGINS,
@@ -78,7 +79,7 @@ function AgentStats({
   sectionN,
 }: {
   agent: AgentPlugin;
-  accN: number;
+  accN: number | "—";
   sectionN: number;
 }) {
   if (agent.gateway) {
@@ -136,7 +137,8 @@ function AgentStats({
 
 export function PluginsAgentTab() {
   const navigate = useNavigate();
-  const { accounts } = useV4AccountsShared();
+  const source = useV4AccountsShared();
+  const countsKnown = hasCompleteAccounts(source);
   const enabled = useAgentPluginStore(useShallow((s) => s.enabled));
   const setAgentEnabled = useAgentPluginStore(useShallow((s) => s.setAgentEnabled));
   const setV4 = useV4Store(useShallow((s) => s.set));
@@ -177,6 +179,11 @@ export function PluginsAgentTab() {
 
   return (
     <>
+      {!countsKnown && !source.loading && !source.aggregatePending && (
+        <div className="notice warn" role="status">
+          账号数据不完整，暂不显示数量。<button type="button" className="btn sm" onClick={() => void source.reload()}>重试</button>
+        </div>
+      )}
       {onN === 0 ? (
         <div className="notice warn agp-all-off" data-role="agent-all-off" style={{ marginBottom: 10 }}>
           <b>所有 Agent 插件都已关闭：</b>
@@ -196,7 +203,7 @@ export function PluginsAgentTab() {
       <div className="agp-big-grid" data-role="platform-plugin-group">
         {AGENT_PLUGINS.map((agent) => {
           const on = enabled[agent.id] !== false;
-          const accN = accountCountForAgent(accounts, agent.id);
+          const accN = countsKnown ? accountCountForAgent(source.accounts, agent.id) : "—";
           const sectionN = (["config", "automation", "privacy"] as const).filter((f) =>
             agent.features.includes(f),
           ).length;

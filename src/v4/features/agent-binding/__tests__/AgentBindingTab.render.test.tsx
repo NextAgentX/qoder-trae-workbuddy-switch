@@ -228,6 +228,20 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("AgentBindingTab · D5 默认空态", () => {
+  it("首次失败不显示零绑定或新增入口，重试可恢复，刷新失败保留并标注快照", async () => {
+    vi.mocked(listAgentBindings).mockRejectedValueOnce(new Error("离线"));
+    render(<AgentBindingTab />);
+    await screen.findByText("加载 Agent 绑定失败");
+    expect(document.querySelector('[data-role="ag-count"]')).toBeNull();
+    expect(document.querySelector('[data-role="ag-add-btn"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /重试/ }));
+    const refresh = await screen.findByRole("button", { name: "刷新" });
+    vi.mocked(listAgentBindings).mockRejectedValueOnce(new Error("离线"));
+    fireEvent.click(refresh);
+    await screen.findByText(/以下为上次结果/);
+    expect(document.querySelector('[data-role="ag-count"]')).toBeTruthy();
+  });
+
   it("bindings 为空时展示诚实空态引导与「添加绑定」CTA，且不渲染任何绑定卡片", async () => {
     vi.mocked(listAgentBindings).mockResolvedValue({ targets, bindings: [] });
     render(<AgentBindingTab />);

@@ -1,9 +1,10 @@
 /**
  * 网关「请求日志」子视图（R1 纯搬移自 pages/GatewayPage.tsx 的 logs 分支与 FragmentRow）。
- * 日志行派生 logRows 仍由容器持有（根级 trace 抽屉需按 id 查找）；
+ * 日志行派生 logRows 仍由容器持有（根级 trace 抽屉保留点击时快照）；
  * 来源筛选 / 平台筛选状态与计数在本 Section 内；「解释」回调上抛给容器以挂载 trace 抽屉。
  */
 import { useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
 
 import { Icon, PlatformFilterBar, PlatformChip } from "../../ui";
 import { PLATFORM_FILTERS, PLATFORM_SCOPES, scopeLabelOf, type V4PlatformKey } from "../../store";
@@ -30,7 +31,7 @@ export function GatewayLogsSection({
   store: GatewayStoreSlice;
   logRows: LogRowView[];
   navigate: (to: string) => void;
-  onExplainTrace: (id: string) => void;
+  onExplainTrace: (row: LogRowView) => void;
 }) {
   const platformCounts = useMemo(() => {
     const counts: Partial<Record<V4PlatformKey, number>> = { all: logRows.length };
@@ -43,6 +44,12 @@ export function GatewayLogsSection({
 
   /* §5.5：按来源类别（platform / external / upstream / provider）筛选；旧日志无 sourceKind 时归 platform。 */
   const [sourceKind, setSourceKind] = useState<string>("all");
+  const [statusGroup, setStatusGroup] = useState("全部状态");
+  const clearFilters = () => {
+    setSourceKind("all");
+    setStatusGroup("全部状态");
+    store.set({ logQuery: "", logFilter: "all", logPlatform: "all" });
+  };
   const sourceKindOf = (l: LogRowView): string => (typeof l.raw.sourceKind === "string" && l.raw.sourceKind ? l.raw.sourceKind : "platform");
   const sourceKindCounts = useMemo(() => {
     const counts: Record<string, number> = { all: logRows.length };
@@ -57,6 +64,10 @@ export function GatewayLogsSection({
     [logRows],
   );
   const filteredLogs = logRows.filter((l) => {
+    const status = l.raw.status;
+    if (statusGroup === "非 2xx" && l.ok) return false;
+    if (statusGroup === "4xx" && !(status >= 400 && status < 500)) return false;
+    if (statusGroup === "5xx" && !(status >= 500 && status < 600)) return false;
     if (sourceKind !== "all" && sourceKindOf(l) !== sourceKind) return false;
     if (store.logPlatform !== "all" && !scopeMatchesPlatform(l.scope, store.logPlatform)) return false;
     if (store.logFilter === "switched" && !l.tags.some((t) => t.includes("换号"))) return false;
@@ -70,6 +81,7 @@ export function GatewayLogsSection({
 
   const platformFilter: V4PlatformKey = store.logPlatform;
   const filterDesc = [
+    statusGroup !== "全部状态" ? statusGroup : null,
     sourceKind !== "all" ? (SOURCE_KIND_FILTERS.find(([k]) => k === sourceKind)?.[1] ?? sourceKind) : null,
     platformFilter !== "all" ? PLATFORM_FILTERS[platformFilter].label : null,
     store.logFilter === "switched" ? "换号" : store.logFilter === "masked" ? "遮罩命中" : store.logFilter === "error" ? "错误" : null,
@@ -97,9 +109,15 @@ export function GatewayLogsSection({
           <button type="button" className={store.logFilter === "masked" ? "on" : ""} data-act="log-filter|masked" onClick={() => store.set({ logFilter: "masked" })}>遮罩命中</button>
           <button type="button" className={store.logFilter === "error" ? "on" : ""} data-act="log-filter|error" onClick={() => store.set({ logFilter: "error" })}>错误</button>
         </div>
-        <label className="search-input"><Icon name="search" size={14} /><input id="log-search" type="text" placeholder="搜索模型 / 账号 / 请求 id…" value={store.logQuery} onChange={(e) => store.set({ logQuery: e.target.value })} /></label>
-        {(store.logQuery || store.logFilter !== "all" || platformFilter !== "all" || sourceKind !== "all") ? <button type="button" className="btn sm ghost" data-act="log-clear" onClick={() => { setSourceKind("all"); store.set({ logQuery: "", logFilter: "all", logPlatform: "all" }); }}>清空筛选</button> : null}
-        <span className="tiny">数据源：get_unified_gateway_logs（WB / Trae / Qoder 聚合）</span>
+        <div className="flex flex-wrap gap-1" role="group" aria-label="HTTP 状态码">
+          {["全部状态", "非 2xx", "4xx", "5xx"].map((group) => (
+            <Button key={group} size="sm" variant={statusGroup === group ? "default" : "outline"}
+              aria-pressed={statusGroup === group} onClick={() => setStatusGroup(group)}>{group}</Button>
+          ))}
+        </div>
+        <label className="search-input"><Icon name="search" size={14} /><input id="log-search" type="text" aria-label="搜索模型、账号或请求 id" placeholder="搜索模型 / 账号 / 请求 id…" value={store.logQuery} onChange={(e) => store.set({ logQuery: e.target.value })} /></label>
+        {(statusGroup !== "全部状态" || store.logQuery || store.logFilter !== "all" || platformFilter !== "all" || sourceKind !== "all") ? <button type="button" className="btn sm ghost" data-act="log-clear" onClick={clearFilters}>清空筛选</button> : null}
+        <span className="tiny">仅最近日志（WB / Trae / Qoder 滚动窗口，非完整历史）</span>
       </div>
       {filteredLogs.length ? (
         <div className="tbl-wrap">
@@ -107,7 +125,7 @@ export function GatewayLogsSection({
             <thead><tr><th>时间</th><th>来源 / 区域</th><th>模型</th><th>账号</th><th>结果</th><th className="r">耗时</th><th>标记</th><th /></tr></thead>
             <tbody>
               {filteredLogs.map((l) => (
-                <FragmentRow key={l.id} l={l} onExplain={() => onExplainTrace(l.id)} />
+                <FragmentRow key={l.id} l={l} onExplain={() => onExplainTrace(l)} />
               ))}
             </tbody>
           </table>
@@ -116,7 +134,6 @@ export function GatewayLogsSection({
         <div className="empty">
           <h3>没有匹配的请求</h3>
           <p>当前筛选：{filterDesc}</p>
-          <button type="button" className="btn" data-act="log-clear" onClick={() => { setSourceKind("all"); store.set({ logQuery: "", logFilter: "all", logPlatform: "all" }); }}>清空筛选</button>
         </div>
       )}
     </section>

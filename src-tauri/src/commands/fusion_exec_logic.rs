@@ -11,7 +11,7 @@
 
 use serde_json::{json, Value};
 use base64::Engine as _;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use buddy_switch_core::modules::config;
 use buddy_switch_core::modules::crypto_at_rest;
 use buddy_switch_core::modules::fusion_backup_sec;
+use buddy_switch_core::modules::fusion_cfg_txn::file_plan;
 use buddy_switch_core::modules::fusion_cfg_txn::http_pager::{
     fetch_models_paged, PageAuth, PageFetchPolicy,
 };
@@ -29,12 +30,7 @@ use buddy_switch_core::modules::fusion_config_io::{
 use buddy_switch_core::modules::fusion_deeplink;
 use buddy_switch_core::modules::fusion_delta_patch::{codec, tree};
 use buddy_switch_core::modules::fusion_library_sec::{RequestState, SkillRequest};
-use buddy_switch_core::modules::fusion_mig_undo::{
-    load_journal, parse_tables_json, run_migration, save_journal, undo_batch,
-    sqlite_store::SqliteMigrationStore, InMemoryStore, MigrationStore, TableRows,
-    UndoConflictMode,
-};
-use buddy_switch_core::modules::fusion_mig_undo::schema::spec_for;
+use buddy_switch_core::modules::fusion_mig_undo::parse_tables_json;
 use buddy_switch_core::modules::fusion_mode_stack::{LiveState, Mode};
 use buddy_switch_core::modules::fusion_proxy_hardening::ip::ParsedIp;
 use buddy_switch_core::modules::fusion_proxy_hardening::url_target::{DnsResolver, ResolveError};
@@ -201,10 +197,16 @@ pub async fn run_fusion_exec_config_apply(
     files_json: Option<String>,
     target_root: Option<String>,
     confirm: Option<bool>,
+    plan_id: Option<String>,
 ) -> Result<Value, String> {
     let files_json = files_json.ok_or_else(|| "filesJson is required".to_string())?;
     let target_root_raw = target_root.ok_or_else(|| "targetRoot is required".to_string())?;
-    let root = resolve_under_home(&target_root_raw)?;
+    file_plan::validate_relative(&target_root_raw)?;
+    if !target_root_raw.starts_with("fusion-sandbox/") {
+        return Err("目标相对路径必须位于 fusion-sandbox/ 下".into());
+    }
+    let home = home_root();
+    let root = home.join(&target_root_raw);
 
     let parsed: Value =
         serde_json::from_str(&files_json).map_err(|e| format!("filesJson must be JSON: {e}"))?;
@@ -219,7 +221,7 @@ pub async fn run_fusion_exec_config_apply(
     }
 
     let mut items: Vec<WriteItem> = Vec::with_capacity(arr.len());
-    let mut preview: Vec<Value> = Vec::with_capacity(arr.len());
+    let mut paths = BTreeSet::new();
     let mut total: usize = 0;
     for f in arr {
         let obj = f
@@ -229,7 +231,9 @@ pub async fn run_fusion_exec_config_apply(
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| "file.path is required".to_string())?;
-        let content = obj.get("content").and_then(Value::as_str).unwrap_or_default();
+        file_plan::validate_relative(rel)?;
+        if !paths.insert(rel.to_lowercase()) { return Err("重复的配置路径".into()); }
+        let content = obj.get("content").and_then(Value::as_str).ok_or("file.content is required")?;
         if content.len() > MAX_SINGLE_FILE {
             return Err(format!("file {rel} exceeds 4 MiB"));
         }
@@ -237,48 +241,13 @@ pub async fn run_fusion_exec_config_apply(
         if total > MAX_TOTAL_BYTES {
             return Err("total content exceeds 16 MiB".to_string());
         }
-        let target = resolve_under_home(&root.join(rel).to_string_lossy())?;
-        let mut item = WriteItem::text(target.clone(), content);
-        item.expected_before_sha256 = obj
-            .get("expectedBeforeSha256")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        preview.push(json!({"path": rel, "bytes": content.len()}));
+        let mut item = WriteItem::text(root.join(rel), content);
+        if let Some(hash) = obj.get("expectedBeforeSha256") {
+            item.expected_before_sha256 = Some(hash.as_str().ok_or("invalid expectedBeforeSha256")?.to_string());
+        }
         items.push(item);
     }
-
-    if !confirmed(confirm) {
-        return Ok(confirm_gate(json!({
-            "targetRoot": rel_of(&root),
-            "files": preview,
-        })));
-    }
-
-    let txn_root = home_root().join("txn-journal").join("fusion-exec-config");
-    std::fs::create_dir_all(&txn_root).map_err(|e| format!("txn dir: {e}"))?;
-    let outcome = write_config_transactional(&txn_root, &items, &ConfigIoOptions::default())
-        .map_err(|e| format!("config apply failed: {e}"))?;
-    let files: Vec<Value> = outcome
-        .targets
-        .iter()
-        .map(|t| {
-            json!({
-                "path": rel_of(Path::new(&t.requested_path)),
-                "bytes": t.bytes_len,
-                "action": t.action,
-            })
-        })
-        .collect();
-    Ok(json!({
-        "ok": true,
-        "confirmed": true,
-        "writtenCount": files.len(),
-        "files": files,
-        "txn": {
-            "committed": outcome.committed,
-            "recoveredRolledBack": outcome.recovered_rolled_back,
-        },
-    }))
+    file_plan::execute(&home, &target_root_raw, &files_json, items, confirmed(confirm), plan_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -347,47 +316,10 @@ pub async fn run_fusion_exec_mode_switch(
 }
 
 // ---------------------------------------------------------------------------
-// 3. fusion_exec_migration_apply —— SQLite 迁移落盘 + 台账
+// 3–4. 迁移与撤销只检查输入，不打开 SQLite 或台账。
 // ---------------------------------------------------------------------------
 
-fn db_journal_path(db_abs: &Path) -> PathBuf {
-    let stem = db_abs
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "migration".to_string());
-    db_abs.with_file_name(format!("{stem}.journal.json"))
-}
-
-/// 按迁移 schema 把稀疏行规范化为全列：缺失列补 `Null`，布尔归一为 0/1，
-/// 丢弃 schema 外的未知键。保证 journal 行哈希与 SQLite `SELECT *` 读回的列集一致，
-/// 否则 Undo 会把同一行误判为已修改而冲突跳过。
-fn normalize_source_tables(source: TableRows) -> TableRows {
-    let mut out: TableRows = BTreeMap::new();
-    for (table, rows) in source {
-        let spec = spec_for(&table);
-        let mut norm_rows: Vec<BTreeMap<String, Value>> = Vec::with_capacity(rows.len());
-        for row in rows {
-            let Some(spec) = spec else {
-                norm_rows.push(row);
-                continue;
-            };
-            let mut nr: BTreeMap<String, Value> = BTreeMap::new();
-            for col in spec.columns {
-                let v = row.get(*col).cloned().unwrap_or(Value::Null);
-                let v = match v {
-                    Value::Bool(b) => Value::Number(if b { 1 } else { 0 }.into()),
-                    other => other,
-                };
-                nr.insert((*col).to_string(), v);
-            }
-            norm_rows.push(nr);
-        }
-        out.insert(table, norm_rows);
-    }
-    out
-}
-
-/// 把源表集合迁移进真实 SQLite 库，并写事务台账。
+/// 真实库快照与台账尚无共同提交边界；仅保留只读输入检查。
 pub async fn run_fusion_exec_migration_apply(
     db_path: Option<String>,
     source_tables_json: Option<String>,
@@ -402,88 +334,16 @@ pub async fn run_fusion_exec_migration_apply(
     if ext != "db" {
         return Err("migration path must end with .db".to_string());
     }
-    let db_abs = resolve_under_home(&db_raw)?;
-    if let Some(parent) = db_abs.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("db parent: {e}"))?;
+    file_plan::validate_relative(&db_raw)?;
+    let source_json = source_tables_json.ok_or("sourceTablesJson is required")?;
+    let source = parse_tables_json(&source_json).map_err(|_| "invalid sourceTablesJson")?;
+    if confirmed(confirm) {
+        return Err("真实迁移尚未开放，仅支持只读输入检查".into());
     }
-
-    let source_json = source_tables_json
-        .ok_or_else(|| "sourceTablesJson is required".to_string())?;
-    let raw_source = parse_tables_json(&source_json).map_err(|e| format!("sourceTablesJson: {e}"))?;
-    let source = normalize_source_tables(raw_source);
-
-    let preview = json!({
-        "dbPath": rel_of(&db_abs),
-        "tables": source.len(),
-    });
-    if !confirmed(confirm) {
-        return Ok(confirm_gate(preview));
-    }
-
-    // 先在内存存储上跑编排，得到正向 writes 与台账（引擎不直接碰真实 SQLite）。
-    let mut mem = InMemoryStore::new();
-    let batch_id = format!("w8-b4-{}", now_ms());
-    let outcome = run_migration(&source, &mut mem, false, &batch_id, "wave8-b4")
-        .map_err(|e| format!("migration engine: {e}"))?;
-
-    let mut store = SqliteMigrationStore::open(&db_abs).map_err(|e| format!("open db: {e}"))?;
-    buddy_switch_core::modules::fusion_mig_undo::sqlite_store::create_schema(store.connection())
-        .map_err(|e| format!("schema: {e}"))?;
-    store
-        .apply_batch(&outcome.writes)
-        .map_err(|e| format!("apply batch: {e}"))?;
-
-    let journal_path = db_journal_path(&db_abs);
-    save_journal(&journal_path.to_string_lossy(), &outcome.journal)
-        .map_err(|e| format!("save journal: {e}"))?;
-
-    let tables: BTreeMap<String, Value> = outcome
-        .report
-        .tables
-        .iter()
-        .map(|(name, stat)| {
-            (
-                name.clone(),
-                json!({
-                    "inserted": stat.inserted,
-                    "updated": stat.updated,
-                    "unchanged": stat.unchanged,
-                }),
-            )
-        })
-        .collect();
-
-    let errors: Vec<Value> = outcome
-        .report
-        .errors
-        .iter()
-        .map(|e| {
-            json!({
-                "table": e.table,
-                "pk": e.pk_key,
-                "message": e.message,
-            })
-        })
-        .collect();
-
-    Ok(json!({
-        "ok": true,
-        "confirmed": true,
-        "applied": true,
-        "batchId": batch_id,
-        "journalPath": rel_of(&journal_path),
-        "tables": tables,
-        "inserted": outcome.report.total_inserted,
-        "updated": outcome.report.total_updated,
-        "errors": errors,
-    }))
+    Ok(json!({"ok":true,"confirmed":false,"applied":false,"writeEnabled":false,
+        "preview":{"dbPath":db_raw,"tables":source.len(),"inputOnly":true}}))
 }
 
-// ---------------------------------------------------------------------------
-// 4. fusion_exec_migration_undo —— 台账逆向 Undo（SkipChanged 冲突模式）
-// ---------------------------------------------------------------------------
-
-/// 按台账逆向回滚一批迁移。
 pub async fn run_fusion_exec_migration_undo(
     db_path: Option<String>,
     journal_path: Option<String>,
@@ -491,41 +351,13 @@ pub async fn run_fusion_exec_migration_undo(
 ) -> Result<Value, String> {
     let db_raw = db_path.ok_or_else(|| "dbPath is required".to_string())?;
     let journal_raw = journal_path.ok_or_else(|| "journalPath is required".to_string())?;
-    let db_abs = resolve_under_home(&db_raw)?;
-    let journal_abs = resolve_under_home(&journal_raw)?;
-
-    let preview = json!({
-        "dbPath": rel_of(&db_abs),
-        "journalPath": rel_of(&journal_abs),
-    });
-    if !confirmed(confirm) {
-        return Ok(confirm_gate(preview));
+    file_plan::validate_relative(&db_raw)?;
+    file_plan::validate_relative(&journal_raw)?;
+    if confirmed(confirm) {
+        return Err("真实迁移撤销尚未开放，仅支持只读输入检查".into());
     }
-
-    let journal = load_journal(&journal_abs.to_string_lossy())
-        .map_err(|e| format!("load journal: {e}"))?;
-    let batch_id = journal.batch_id.clone();
-
-    let mut store = SqliteMigrationStore::open(&db_abs).map_err(|e| format!("open db: {e}"))?;
-    let report = undo_batch(
-        &mut store,
-        &journal_abs.to_string_lossy(),
-        &batch_id,
-        UndoConflictMode::SkipChanged,
-    )
-    .map_err(|e| format!("undo batch: {e}"))?;
-
-    Ok(json!({
-        "ok": true,
-        "confirmed": true,
-        "undone": report.undone,
-        "alreadyUndone": report.already_undone,
-        "removedRows": report.deleted + report.restored,
-        "restored": report.restored,
-        "deleted": report.deleted,
-        "skippedModified": report.conflicts_skipped,
-        "alreadyGone": report.already_gone,
-    }))
+    Ok(json!({"ok":true,"confirmed":false,"undone":false,"writeEnabled":false,
+        "preview":{"dbPath":db_raw,"journalPath":journal_raw,"inputOnly":true}}))
 }
 
 // ---------------------------------------------------------------------------
@@ -1257,14 +1089,13 @@ mod tests {
         ]))
         .unwrap();
         let out = block_on(run_fusion_exec_config_apply(
-            Some(files),
-            Some("configs".to_string()),
-            Some(false),
-        ))
-        .unwrap();
+            Some(files), Some("fusion-sandbox/configs".into()), Some(false), None,
+        )).unwrap();
+        assert!(out["preview"]["planId"].is_string());
+        assert!(!home.join("txn-journal").exists());
         assert_eq!(out["confirmed"], json!(false));
         assert_eq!(out["applied"], json!(false));
-        assert!(!home.join("configs").exists());
+        assert!(!home.join("fusion-sandbox/configs").exists());
     }
 
     #[test]
@@ -1276,15 +1107,46 @@ mod tests {
             {"path": "sub/other.json", "content": "{\"n\":2}"}
         ]))
         .unwrap();
-        let out = block_on(run_fusion_exec_config_apply(
-            Some(files),
-            Some("configs".to_string()),
-            Some(true),
-        ))
-        .unwrap();
+        let apply = |confirm, id| block_on(run_fusion_exec_config_apply(
+            Some(files.clone()), Some("fusion-sandbox/configs".into()), Some(confirm), id,
+        ));
+        assert!(apply(true, None).is_err());
+        let preview = apply(false, None).unwrap();
+        let id = preview["preview"]["planId"].as_str().map(str::to_owned);
+        let out = apply(true, id.clone()).unwrap();
+        assert!(apply(true, id).is_err());
+        assert_eq!(out["files"][0]["readbackSha256"], preview["preview"]["files"][0]["afterSha256"]);
         assert_eq!(out["writtenCount"], json!(2));
-        assert!(home.join("configs/cfg.json").exists());
-        assert!(home.join("configs/sub/other.json").exists());
+        assert!(home.join("fusion-sandbox/configs/cfg.json").exists());
+        assert!(home.join("fusion-sandbox/configs/sub/other.json").exists());
+    }
+
+    #[test]
+    fn config_plan_binds_root_content_and_target_state() {
+        let (_d, home) = temp_home("cfg-stale");
+        let _g = HomeGuard::new(home.parent().unwrap());
+        let root = "fusion-sandbox/test";
+        let target = home.join(root).join("a.json");
+        let run = |dir: &str, text: &str, id: Option<String>| block_on(run_fusion_exec_config_apply(
+            Some(json!([{"path":"a.json","content":text}]).to_string()), Some(dir.into()), Some(id.is_some()), id,
+        ));
+        let preview = || {
+            let p = run(root, r#"{"key":"secret"}"#, None).unwrap();
+            assert!(!p.to_string().contains("secret"));
+            Some(p["preview"]["planId"].as_str().unwrap().to_string())
+        };
+        assert!(run("configs", "{}", None).is_err());
+        assert!(run(root, "invalid", None).is_err());
+        assert!(run("fusion-sandbox/other", r#"{"key":"secret"}"#, preview()).is_err());
+        assert!(run(root, "{}", preview()).is_err());
+        assert!(!target.exists());
+        for version in ["{}", "{\"external\":true}"] {
+            let id = preview();
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, version).unwrap();
+            assert!(run(root, r#"{"key":"secret"}"#, id).is_err());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), version);
+        }
     }
 
     #[test]
@@ -1297,8 +1159,9 @@ mod tests {
         .unwrap();
         let err = block_on(run_fusion_exec_config_apply(
             Some(files),
-            Some("configs".to_string()),
+            Some("fusion-sandbox/configs".to_string()),
             Some(true),
+            None,
         ))
         .unwrap_err();
         assert!(err.contains("escapes store dir"));
@@ -1350,37 +1213,23 @@ mod tests {
     }
 
     #[test]
-    fn migration_apply_and_undo_roundtrip() {
+    fn migration_apply_and_undo_do_not_open_database() {
         let (_d, home) = temp_home("mig");
         let _g = HomeGuard::new(home.parent().unwrap());
-        let source = json!({
-            "tables": {
-                "providers": [
-                    {"id":"p1","app_type":"claude","name":"Alpha","settings_config":"{\"apiKey\":\"sk-aaa\"}"},
-                    {"id":"p2","app_type":"claude","name":"Beta","settings_config":"{\"apiKey\":\"sk-bbb\"}"}
-                ]
+        let db = Some("data/mig.db".to_string());
+        for confirm in [false, true] {
+            let apply = block_on(run_fusion_exec_migration_apply(
+                db.clone(), Some(json!({"tables":{}}).to_string()), None, Some(confirm),
+            ));
+            let undo = block_on(run_fusion_exec_migration_undo(
+                db.clone(), Some("data/mig.journal.json".into()), Some(confirm),
+            ));
+            for result in [apply, undo] {
+                if confirm { assert!(result.unwrap_err().contains("尚未开放")); }
+                else { assert_eq!(result.unwrap()["writeEnabled"], false); }
             }
-        });
-        let apply = block_on(run_fusion_exec_migration_apply(
-            Some("data/mig.db".to_string()),
-            Some(serde_json::to_string(&source).unwrap()),
-            None,
-            Some(true),
-        ))
-        .unwrap();
-        assert_eq!(apply["applied"], json!(true));
-        assert!(apply["errors"].as_array().unwrap().is_empty(), "{:?}", apply["errors"]);
-        assert_eq!(apply["inserted"], json!(2), "tables={} errors={}", apply["tables"], apply["errors"]);
-        let journal = apply["journalPath"].as_str().unwrap().to_string();
-
-        let undo = block_on(run_fusion_exec_migration_undo(
-            Some("data/mig.db".to_string()),
-            Some(journal),
-            Some(true),
-        ))
-        .unwrap();
-        assert_eq!(undo["undone"], json!(true));
-        assert_eq!(undo["removedRows"], json!(2));
+        }
+        assert!(!home.join("data").exists());
     }
 
     #[test]
@@ -1398,36 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_undo_idempotent_on_already_undone() {
-        let (_d, home) = temp_home("mig-idem");
-        let _g = HomeGuard::new(home.parent().unwrap());
-        let source = json!({"tables": {"providers": [
-            {"id":"p9","app_type":"claude","name":"P","settings_config":"{\"apiKey\":\"sk-x\"}"}
-        ]}});
-        let apply = block_on(run_fusion_exec_migration_apply(
-            Some("data/mig.db".to_string()),
-            Some(serde_json::to_string(&source).unwrap()),
-            None,
-            Some(true),
-        ))
-        .unwrap();
-        let journal = apply["journalPath"].as_str().unwrap().to_string();
-        let _ = block_on(run_fusion_exec_migration_undo(
-            Some("data/mig.db".to_string()),
-            Some(journal.clone()),
-            Some(true),
-        ))
-        .unwrap();
-        let second = block_on(run_fusion_exec_migration_undo(
-            Some("data/mig.db".to_string()),
-            Some(journal),
-            Some(true),
-        ))
-        .unwrap();
-        assert_eq!(second["alreadyUndone"], json!(true));
-    }
 
-    #[test]
     fn delta_tree_apply_roundtrip_and_hash_pin() {
         let (_d, home) = temp_home("tree");
         let _g = HomeGuard::new(home.parent().unwrap());
@@ -1793,8 +1613,9 @@ mod tests {
         let _g = HomeGuard::new(home.parent().unwrap());
         let err = block_on(run_fusion_exec_config_apply(
             None,
-            Some("configs".to_string()),
+            Some("fusion-sandbox/configs".to_string()),
             Some(true),
+            None,
         ))
         .unwrap_err();
         assert!(err.contains("filesJson"), "{err}");
@@ -1806,8 +1627,9 @@ mod tests {
         let _g = HomeGuard::new(home.parent().unwrap());
         let err = block_on(run_fusion_exec_config_apply(
             Some("{not json}".to_string()),
-            Some("configs".to_string()),
+            Some("fusion-sandbox/configs".to_string()),
             Some(true),
+            None,
         ))
         .unwrap_err();
         assert!(err.contains("filesJson"), "{err}");
@@ -1819,8 +1641,9 @@ mod tests {
         let _g = HomeGuard::new(home.parent().unwrap());
         let err = block_on(run_fusion_exec_config_apply(
             Some("[]".to_string()),
-            Some("configs".to_string()),
+            Some("fusion-sandbox/configs".to_string()),
             Some(true),
+            None,
         ))
         .unwrap_err();
         assert!(err.contains("empty"), "{err}");
@@ -1864,22 +1687,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_unknown_table_reported_without_insert() {
-        let (_d, home) = temp_home("mig-unknown");
-        let _g = HomeGuard::new(home.parent().unwrap());
-        let source = json!({"tables": {"no_such_table": [{"id": "x"}]}});
-        let out = block_on(run_fusion_exec_migration_apply(
-            Some("data/m.db".to_string()),
-            Some(serde_json::to_string(&source).unwrap()),
-            None,
-            Some(true),
-        ))
-        .unwrap();
-        assert_eq!(out["inserted"], json!(0));
-        assert!(!out["errors"].as_array().unwrap().is_empty());
-    }
 
-    #[test]
     fn delta_missing_base_dir_rejected() {
         let (_d, home) = temp_home("delta-nobase");
         let _g = HomeGuard::new(home.parent().unwrap());

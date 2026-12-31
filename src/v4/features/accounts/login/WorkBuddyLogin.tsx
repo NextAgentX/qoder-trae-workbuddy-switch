@@ -20,6 +20,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { AuthLinkPanel } from "@/components/auth-link-panel";
+import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { closeAuthPage, openAuthPage } from "@/lib/auth-open";
 import type { Scope } from "@/lib/scope";
@@ -70,6 +71,8 @@ export function WorkBuddyLogin({
   const [testNotice, setTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loginId, setLoginId] = useState<string | null>(null);
+  const [restoreRequired, setRestoreRequired] = useState(false);
+  const activeRef = useRef<{ id: string; region: Region } | null>(null);
   const [uri, setUri] = useState("");
   const [expiresIn, setExpiresIn] = useState<number | null>(null);
   const [collected, setCollected] = useState<CollectedAccount | null>(null);
@@ -91,6 +94,9 @@ export function WorkBuddyLogin({
   /** 停止轮询并使旧轮询链失效（不碰授权窗）。 */
   const stopPolling = useCallback(() => {
     pollRunRef.current += 1;
+    const active = activeRef.current;
+    activeRef.current = null;
+    if (active) void api.oauthDecision(active.id, active.region, false).catch(() => {});
     if (pollTimerRef.current !== null) {
       window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -107,6 +113,8 @@ export function WorkBuddyLogin({
   const cancelAuth = useCallback(() => {
     stopPolling();
     disposeAuthWindow();
+    setRestoreRequired(false);
+    setBusy(false);
     setLoginId(null);
     setUri("");
     setExpiresIn(null);
@@ -118,28 +126,14 @@ export function WorkBuddyLogin({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      pollRunRef.current += 1;
-      if (pollTimerRef.current !== null) {
-        window.clearTimeout(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-      void closeAuthPage(authLabelRef.current);
-      authLabelRef.current = null;
+      stopPolling();
+      disposeAuthWindow();
     };
-  }, []);
+  }, [disposeAuthWindow, stopPolling]);
 
   /** OAuth 失败终态：停轮询、关授权窗、清掉等待会话，让主按钮可重新发起（不能卡在「等待授权」）。 */
   function failOAuth(msg: string): void {
-    pollRunRef.current += 1;
-    if (pollTimerRef.current !== null) {
-      window.clearTimeout(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-    disposeAuthWindow();
-    setLoginId(null);
-    setUri("");
-    setExpiresIn(null);
-    setCollected(null);
+    cancelAuth();
     setError(msg);
     toast.error(msg);
   }
@@ -167,6 +161,39 @@ export function WorkBuddyLogin({
     notifyChanged(onChangedRef.current);
   }
 
+  async function completeOAuth(account: AccountMeta, region: Region, restored: boolean) {
+    activeRef.current = null;
+    const runId = ++pollRunRef.current;
+    setLoginId(null);
+    setRestoreRequired(false);
+    setBusy(false);
+    setCollected({ name: account.email || account.nickname || account.id, id: account.id });
+    try {
+      await useAccountsStore.getState().reconcileAccounts(region);
+    } catch {
+      // 账号已保存，父级仍可刷新。
+    }
+    if (!mountedRef.current || runId !== pollRunRef.current) return;
+    if (restored) notifyChanged(onChangedRef.current);
+    else await persistAccountAfterSave(account, region);
+  }
+
+  async function confirmRestore() {
+    const active = activeRef.current;
+    if (!active || !restoreRequired) return;
+    activeRef.current = null;
+    const runId = pollRunRef.current;
+    setBusy(true);
+    try {
+      const res = await api.oauthDecision(active.id, active.region, true);
+      if (!mountedRef.current || runId !== pollRunRef.current) return;
+      if (res.result) await completeOAuth(res.result, active.region, true);
+      else failOAuth(res.error || "恢复失败，请重新登录");
+    } catch {
+      if (mountedRef.current && runId === pollRunRef.current) failOAuth("未能确认恢复结果，请检查账号库");
+    }
+  }
+
   /** OAuth 轮询链：done 后关窗、采集、reconcile、备注、通知；失败写 error。 */
   function pollOAuth(loginIdValue: string, region: Region, runId: number): void {
     const tick = async () => {
@@ -182,22 +209,15 @@ export function WorkBuddyLogin({
 
       if (res.done) {
         pollTimerRef.current = null;
-        void closeAuthPage(authLabelRef.current);
-        authLabelRef.current = null;
-
-        if (res.result) {
-          const account = res.result;
-          const name = account.email || account.nickname || account.id;
-          setLoginId(null);
-          setUri("");
-          setExpiresIn(null);
-          setCollected({ name, id: account.id });
-          try {
-            await useAccountsStore.getState().reconcileAccounts(region);
-          } catch {
-            // 账号列表刷新失败不影响登录成功事实；父级 onChanged 仍会触发页面刷新。
-          }
-          await persistAccountAfterSave(account, region);
+        disposeAuthWindow();
+        setUri("");
+        setExpiresIn(null);
+        setTestNotice(null);
+        if (res.restoreRequired) {
+          pollRunRef.current += 1;
+          setRestoreRequired(true);
+        } else if (res.result) {
+          await completeOAuth(res.result, region, false);
         } else {
           failOAuth(res.error || "授权失败，请重新发起登录");
         }
@@ -219,18 +239,22 @@ export function WorkBuddyLogin({
 
     const region = regionOfScope(scoped);
     startingRef.current = true;
+    const runId = ++pollRunRef.current;
     setBusy(true);
     setError("");
     setTestNotice(null);
     try {
       const res = await api.oauthStart(region);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || runId !== pollRunRef.current) {
+        void api.oauthDecision(res.loginId, region, false).catch(() => {});
+        return;
+      }
 
       // 每次发起都开新窗：先关掉上一轮残留窗口，避免两个授权页叠着。
       void closeAuthPage(authLabelRef.current);
       authLabelRef.current = null;
 
-      const runId = ++pollRunRef.current;
+      activeRef.current = { id: res.loginId, region };
       setLoginId(res.loginId);
       setUri(res.verificationUri);
       setExpiresIn(res.expiresIn ?? null);
@@ -240,7 +264,7 @@ export function WorkBuddyLogin({
         .then((label) => {
           if (mountedRef.current && runId === pollRunRef.current) {
             authLabelRef.current = label;
-          }
+          } else void closeAuthPage(label);
         })
         .catch(() => {
           // 开窗失败（宿主不支持 / 被拦截）不影响面板内链接与二维码这条完整路径。
@@ -248,7 +272,7 @@ export function WorkBuddyLogin({
 
       pollOAuth(res.loginId, region, runId);
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || runId !== pollRunRef.current) return;
       const msg = api.asError(e);
       setError(msg);
       toast.error(msg);
@@ -345,7 +369,7 @@ export function WorkBuddyLogin({
   function handleTest(): void {
     if (mode === MODE_OAUTH) {
       if (collected) {
-        setTestNotice({ ok: true, text: `已采集账号：${collected.name}，点击「完成添加」写入账号库。` });
+        setTestNotice({ ok: true, text: `账号已保存：${collected.name}。` });
         return;
       }
       if (loginId) {
@@ -384,7 +408,7 @@ export function WorkBuddyLogin({
     setError("");
     setTestNotice(null);
     // 旧区域的授权流程作废：关窗 + 停轮询 + 清等待态。
-    if (loginId || uri || collected) cancelAuth();
+    if (startingRef.current || loginId || uri || collected) cancelAuth();
   }
 
   function handleModeChange(next: string): void {
@@ -392,13 +416,12 @@ export function WorkBuddyLogin({
     setError("");
     setTestNotice(null);
     // 切换登录方式同样清理进行中的 OAuth 授权窗与轮询。
-    if (loginId || uri || collected) cancelAuth();
+    if (startingRef.current || loginId || uri || collected) cancelAuth();
   }
 
   /** 抽屉关闭（取消 / X / 遮罩 / Esc）：先收授权窗，再通知父级关闭。 */
   function handleClose(): void {
-    disposeAuthWindow();
-    stopPolling();
+    cancelAuth();
     onClose();
   }
 
@@ -424,12 +447,14 @@ export function WorkBuddyLogin({
       hint={hint}
       scope={scope}
       onScopeChange={handleScopeChange}
-      onBack={onBack}
+      onBack={() => { cancelAuth(); onBack(); }}
       onClose={handleClose}
       testNotice={testNotice}
       error={error}
       busy={busy}
-      primaryLabel={primaryLabel}
+      primaryLabel={restoreRequired ? "等待恢复确认" : primaryLabel}
+      primaryDisabled={restoreRequired}
+      testDisabled={restoreRequired}
       onPrimary={handlePrimary}
       onTest={handleTest}
     >
@@ -481,6 +506,7 @@ export function WorkBuddyLogin({
         <span>备注</span>
         <input
           id="acc-note"
+          disabled={restoreRequired}
           placeholder="例如：团队共享号 / 备用号"
           value={note}
           onChange={(e) => setNote(e.target.value)}
@@ -499,7 +525,16 @@ export function WorkBuddyLogin({
         </button>
       ) : null}
 
-      {mode === MODE_OAUTH && loginId && !collected ? (
+      {restoreRequired ? (
+        <div className="notice" role="status">
+          <p>本区域的回收站中有同一账号。恢复将保留原账号 ID 和原备注，并使用本次登录结果。取消则保持删除状态。</p>
+          <Button type="button" data-write="" disabled={busy} onClick={() => void confirmRestore()}>
+            {busy ? "正在恢复…" : "恢复并使用本次登录结果"}
+          </Button>
+        </div>
+      ) : null}
+
+      {mode === MODE_OAUTH && loginId && !collected && !restoreRequired ? (
         <div data-role="wb-oauth-waiting">
           <div data-role="auth-link-panel">
             <AuthLinkPanel
@@ -515,7 +550,7 @@ export function WorkBuddyLogin({
         <div className="notice ok" data-role="wb-login-success" data-act="wb-login-success">
           已采集账号：{collected.name}
           {collected.id ? `（${collected.id}）` : ""}
-          ，点击「完成添加」写入账号库。
+          ，已写入账号库。
         </div>
       ) : null}
     </AgentLoginFrame>

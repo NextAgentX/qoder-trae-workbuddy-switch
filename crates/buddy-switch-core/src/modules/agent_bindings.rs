@@ -93,6 +93,17 @@ fn ledger_path() -> PathBuf {
     config::store_dir().join(LEDGER_FILE)
 }
 
+// 写入口不能把损坏或不可读的台账当成「无绑定」。
+pub(super) fn has_binding(agent_id: &str) -> Result<bool, String> {
+    let text = match std::fs::read_to_string(ledger_path()) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("读取绑定台账失败：{error}")),
+    };
+    let ledger: Ledger = serde_json::from_str(&text).map_err(|_| "绑定台账损坏，请核对备份")?;
+    Ok(ledger.bindings.iter().any(|record| record.agent_id == agent_id))
+}
+
 /// 读取指定路径的台账。文件缺失 / 读取失败 / JSON 损坏都返回空台账，绝不 panic。
 fn load_ledger_at(path: &Path) -> Ledger {
     let text = match std::fs::read_to_string(path) {
@@ -222,6 +233,7 @@ fn cleanup_ledger_at(
 
 /// 公开迁移入口：读真实台账 → 幂等清理 → 落盘。`list` 每次加载时也会内联执行一次。
 pub fn cleanup_legacy_auto_bindings() -> Result<Vec<BindingRecord>, String> {
+    let _guard = agent_wiring::WRITE_LOCK.lock().map_err(|_| "接入写锁不可用")?;
     let path = ledger_path();
     let mut ledger = load_ledger_at(&path);
     cleanup_ledger_at(&path, &mut ledger)
@@ -482,14 +494,22 @@ fn map_verify_status(wiring_status: &str) -> &'static str {
     }
 }
 
-/// 实时校验单个绑定；verify 本身失败（IO / 未知目标等）时降级为台账已存状态。
-fn live_binding_status(agent_id: &str, stored_status: &str) -> String {
-    match agent_wiring::verify(agent_id, None) {
+/// 校验失败或另一入口写入时，不再沿用旧台账的成功状态。
+fn verify_binding(agent_id: &str) -> Result<Value, String> {
+    let report = agent_wiring::verify(agent_id, None)?;
+    if report["status"] == "wired" && report["binding"] != true {
+        return Err("缺少对应的绑定基线，请核对接入记录和备份".into());
+    }
+    Ok(report)
+}
+
+fn live_binding_status(agent_id: &str) -> String {
+    match verify_binding(agent_id) {
         Ok(report) => {
             let raw = report.get("status").and_then(Value::as_str).unwrap_or("error");
             map_verify_status(raw).to_string()
         }
-        Err(_) => stored_status.to_string(),
+        Err(_) => "error".into(),
     }
 }
 
@@ -567,6 +587,7 @@ fn drift_detail(report: &Value) -> Option<String> {
 /// 每次 list 先对台账执行一次幂等的旧自动默认清理（见 [`cleanup_ledger_at`]），
 /// 清理结果落盘；清理失败不阻塞列表展示（仅 eprintln，沿用损坏兜底口径）。
 pub fn list(_payload: Value) -> Result<Value, String> {
+    let _guard = agent_wiring::WRITE_LOCK.lock().map_err(|_| "接入写锁不可用")?;
     let path = ledger_path();
     let mut ledger = load_ledger_at(&path);
     if let Ok(removed) = cleanup_ledger_at(&path, &mut ledger) {
@@ -584,7 +605,7 @@ pub fn list(_payload: Value) -> Result<Value, String> {
     for record in &ledger.bindings {
         let provider_name =
             provider_display_name(&providers, &record.provider_id, &record.provider_name);
-        let status = live_binding_status(&record.agent_id, &record.status);
+        let status = live_binding_status(&record.agent_id);
         bindings.push(json!({
             "agentId": record.agent_id,
             "providerId": record.provider_id,
@@ -630,8 +651,8 @@ impl Default for BindingDeps {
             namespace_enabled: Box::new(unified_namespace_enabled),
             ensure_namespace_enabled: Box::new(ensure_unified_namespace_enabled),
             gateway_endpoint: Box::new(unified_gateway_endpoint),
-            wiring_apply: Box::new(|agent_id, desired| agent_wiring::apply(agent_id, desired, None)),
-            wiring_restore: Box::new(|agent_id| agent_wiring::restore(agent_id, None)),
+            wiring_apply: Box::new(|agent_id, desired| agent_wiring::apply_locked(agent_id, desired, None, true)),
+            wiring_restore: Box::new(|agent_id| agent_wiring::restore_locked(agent_id, None, true)),
             fetch_providers: Box::new(fetch_providers),
         }
     }
@@ -639,6 +660,7 @@ impl Default for BindingDeps {
 
 /// `agent_bindings_apply`：校验 → 构造 WiringDesired → agent_wiring::apply → 台账 upsert。
 pub fn apply(payload: Value) -> Result<Value, String> {
+    let _guard = agent_wiring::WRITE_LOCK.lock().map_err(|_| "接入写锁不可用")?;
     apply_inner(payload, &ledger_path(), &BindingDeps::default())
 }
 
@@ -1028,6 +1050,7 @@ fn ensure_unified_namespace_enabled(id: &str) -> Result<(), String> {
 
 /// `agent_bindings_unbind`：还原客户端配置 + 删台账记录（幂等）。
 pub fn unbind(payload: Value) -> Result<Value, String> {
+    let _guard = agent_wiring::WRITE_LOCK.lock().map_err(|_| "接入写锁不可用")?;
     unbind_inner(payload, &ledger_path(), &BindingDeps::default())
 }
 
@@ -1038,17 +1061,16 @@ fn unbind_inner(payload: Value, ledger_path: &Path, deps: &BindingDeps) -> Resul
         return Err(unsupported_agent_error(&agent_id));
     }
 
-    // 先还原客户端配置。restore 对「文件本来不存在」返回 Ok；
-    // 对「文件存在但没有受管块」返回 agent.wiring.not_wired，按幂等成功处理。
+    let ledger = load_ledger_at(ledger_path);
+    let record = ledger.bindings.iter().find(|record| record.agent_id == agent_id)
+        .ok_or("没有对应的 Agent 绑定记录，已保留客户端配置")?;
     let restore_message = match (deps.wiring_restore)(&agent_id) {
-        Ok(report) => report
+        Ok(report) if report["restored"] == true => report
             .get("message")
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| "已还原 Agent 配置".to_string()),
-        Err(error) if error.contains("agent.wiring.not_wired") => {
-            "Agent 配置中没有托管块，无需还原".to_string()
-        }
+        Ok(_) => return Err("未确认配置还原成功，已保留绑定记录".into()),
         Err(error) => {
             // 解析失败 / 写入失败等：保留台账，避免丢失漂移追踪，交给用户处理后重试。
             return Err(format!("解除绑定失败，Agent 配置未还原：{error}"));
@@ -1056,11 +1078,7 @@ fn unbind_inner(payload: Value, ledger_path: &Path, deps: &BindingDeps) -> Resul
     };
 
     // 解绑前取出 platform 专用 Key id，供前端决定是否吊销（core 不直接删 Key 台账）。
-    let key_id = load_ledger_at(ledger_path)
-        .bindings
-        .iter()
-        .find(|record| record.agent_id == agent_id)
-        .and_then(|record| record.key_id.clone());
+    let key_id = record.key_id.clone();
 
     let removed = remove_record_at(ledger_path, &agent_id)?;
     let message = if removed {
@@ -1102,7 +1120,7 @@ pub fn verify(payload: Value) -> Result<Value, String> {
     let mut results = Vec::with_capacity(targets.len());
     let mut all_applied = true;
     for agent_id in targets {
-        let (status, detail) = match agent_wiring::verify(&agent_id, None) {
+        let (status, detail) = match verify_binding(&agent_id) {
             Ok(report) => {
                 let raw = report
                     .get("status")
@@ -1200,7 +1218,7 @@ mod tests {
             ensure_namespace_enabled: Box::new(|_| Ok(())),
             gateway_endpoint: Box::new(|| ("http://127.0.0.1:57892/v1".to_string(), "http://127.0.0.1:57892".to_string())),
             wiring_apply: Box::new(|_, _| Ok(json!({ "ok": true }))),
-            wiring_restore: Box::new(|_| Ok(json!({ "message": "restored" }))),
+            wiring_restore: Box::new(|_| Ok(json!({ "restored": true, "message": "restored" }))),
             fetch_providers: Box::new(|| Ok(Vec::new())),
         }
     }
@@ -1814,6 +1832,20 @@ mod tests {
         .expect_err("缺少统一网关 Key 必须报错");
         let (code, _) = providers::split_coded_error(&error).expect("应带码");
         assert_eq!(code, "agent_binding_key_required");
+    }
+
+    #[test]
+    fn unbind_without_confirmed_restore_keeps_ledger_and_key() {
+        let path = temp_dir("unconfirmed").join(LEDGER_FILE);
+        let mut record = sample_record("claude-code", "m");
+        record.key_id = Some("synthetic-key-id".into());
+        upsert_record_at(&path, record).unwrap();
+        let mut deps = test_deps();
+        for response in [Err("agent.wiring.not_wired".to_string()), Ok(json!({"restored": false}))] {
+            deps.wiring_restore = Box::new(move |_| response.clone());
+            assert!(unbind_inner(json!({"agentId":"claude-code"}), &path, &deps).is_err());
+            assert_eq!(load_ledger_at(&path).bindings[0].key_id.as_deref(), Some("synthetic-key-id"));
+        }
     }
 
     #[test]

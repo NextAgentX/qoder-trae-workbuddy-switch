@@ -13,6 +13,7 @@
     "check:parity": "node scripts/check-main-parity.cjs",
     "check:freeze": "node scripts/check-legacy-freeze.cjs",
     "check:docs": "node scripts/check-docs.cjs",
+    "test:rust": "node scripts/test-rust-isolated.cjs --workspace --locked --no-fail-fast -- --test-threads=1",
     "check:dead-code": "node scripts/check-dead-code.cjs",
     "check:first-load": "node scripts/check-first-load.cjs",
     "check:capabilities": "node scripts/check-capabilities.cjs",

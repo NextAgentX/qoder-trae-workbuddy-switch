@@ -10,7 +10,10 @@ import { useShallow } from "zustand/react/shallow";
 import * as api from "@/lib/api";
 import type { AppPrefs } from "@/lib/types/system";
 import { IFDIAN_URL } from "@/lib/donate";
-import { setLocale, useLocale, type Locale } from "@/lib/i18n";
+import { useLocale, type Locale } from "@/lib/i18n";
+import { Button } from "@/components/ui/button";
+import { useNavLanguage, useSidebar } from "../features/shell/navigation";
+import { useShellCatalog, useShellManifests } from "../features/shell/read-state";
 import { useAccountsStore } from "@/stores/accounts";
 import { DonateDialog } from "@/components/donate-dialog";
 import { PageHead } from "../ui";
@@ -21,30 +24,23 @@ import { FusionLanguageSwitcher } from "../features/fusion/i18n/FusionLanguageSw
 import { AutoCheckUpdateRow, UpdateCheckRow } from "../features/updates/UpdateSettingsRows";
 import { LoadState, Switch } from "./real-shared";
 
-const LOCALE_TOAST_NAMES: Record<Locale, string> = {
-  zh: "简体中文",
-  "zh-TW": "繁體中文",
-  en: "English",
-  de: "Deutsch",
-  ja: "日本語",
-  ko: "한국어",
-  ru: "Русский",
-  tr: "Türkçe",
-};
-
 export function RealSettingsPage() {
   const store = useV4Store(
-    useShallow((s) => ({ theme: s.theme, sidebarCollapsed: s.sidebarCollapsed, companion: s.companion, set: s.set })),
+    useShallow((s) => ({ theme: s.theme, companion: s.companion, set: s.set })),
   );
   const version = useAccountsStore((s) => s.status?.version ?? s.global.status?.version ?? "");
   const prefs = useAsync(() => api.getAppPrefs());
   const launch = useAsync(() => api.getLaunchAtLoginEnabled());
-  const manifests = useAsync(() => api.listPlatformManifests());
-  const cat = useAsync(() => api.listPlugins());
+  const manifests = useShellManifests(api.listPlatformManifests);
+  const cat = useShellCatalog(api.listPlugins);
   const backup = useAsync(() => api.getAutoBackupConfig());
   const [busy, setBusy] = useState<string | null>(null);
   const [donateOpen, setDonateOpen] = useState(false);
   const locale = useLocale();
+  const { en } = useNavLanguage();
+  const { collapsed, toggle } = useSidebar();
+  const [languageFailed, setLanguageFailed] = useState(false);
+  const saved = !languageFailed && prefs.data?.language === locale;
 
   async function savePrefs(patch: Partial<AppPrefs>) {
     if (!prefs.data) return;
@@ -57,24 +53,20 @@ export function RealSettingsPage() {
      供下次启动二次校正与跨窗口 / WebUI 浏览器一致；后端写失败不撤销界面切换，
      只提示「本次生效，未能记住到后端」。 */
   async function persistLanguageToBackend(next: Locale) {
-    if (!prefs.data) return;
     setBusy("prefs");
     try {
-      const res = await api.setAppPrefs({ ...prefs.data, language: next });
+      const current = prefs.data ?? await prefs.reload();
+      if (!current) { setLanguageFailed(true); return; }
+      const res = await api.setAppPrefs({ ...current, language: next });
       prefs.setData(res);
-      toast(`界面语言已切换为 ${LOCALE_TOAST_NAMES[next]}`);
-    } catch (e) {
-      toast(`语言已切换，但保存到后端失败：${api.asError(e)}`);
+      setLanguageFailed(res.language !== next);
+    } catch {
+      setLanguageFailed(true);
     } finally {
       setBusy(null);
     }
   }
 
-  async function changeLanguage(next: Locale) {
-    if (next === locale) return;
-    setLocale(next);
-    await persistLanguageToBackend(next);
-  }
   async function toggleLaunch() {
     if (launch.data == null) return;
     setBusy("launch");
@@ -113,20 +105,19 @@ export function RealSettingsPage() {
 
   return (
     <div data-role="settings-page">
-      <PageHead eyebrow="系统" title="全局设置" subtitle="管理外观、启动等应用级偏好。" actions={<span className="chip outline">应用级 · 对全部 Agent 生效</span>} />
+      <PageHead eyebrow={en ? "System" : "系统"} title={en ? "Settings" : "全局设置"} subtitle={en ? "Appearance and startup" : "管理外观、启动等应用级偏好。"} actions={<span className="chip outline">{en ? "All agents" : "应用级 · 对全部 Agent 生效"}</span>} />
       <div className="grid cols-2">
         <section className="card">
-          <div className="card-head"><h3>外观</h3></div>
+          <div className="card-head"><h3>{en ? "Appearance" : "外观"}</h3></div>
           <div className="kv"><span className="k">主题</span><span className="v"><button type="button" className="btn sm" data-write="" data-act="toggle-theme" onClick={() => store.set({ theme: store.theme === "dark" ? "light" : "dark" })}>{store.theme === "dark" ? "深色" : "浅色"} · 点击切换</button></span></div>
           <div className="kv" data-role="settings-language-row">
-            <span className="k">界面语言<div className="tiny" style={{ fontWeight: 400 }}>首屏按本地偏好渲染，启动后按 app_prefs.language 校正</div></span>
-            <span className="v" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <button type="button" className={`btn sm ${locale === "zh" ? "primary" : ""}`} data-write="" data-act="language-zh" disabled={busy === "prefs"} aria-pressed={locale === "zh"} onClick={() => void changeLanguage("zh")}>简体中文</button>
-              <button type="button" className={`btn sm ${locale === "en" ? "primary" : ""}`} data-write="" data-act="language-en" disabled={busy === "prefs"} aria-pressed={locale === "en"} onClick={() => void changeLanguage("en")}>English</button>
-              <FusionLanguageSwitcher className="w-32" onLanguageChange={(next) => void persistLanguageToBackend(next)} />
-            </span>
+            <div className="k">{en ? "Interface language" : "界面语言"}
+              <div className="tiny" role="status">{prefs.loading ? (en ? "Loading…" : "读取中…") : busy === "prefs" ? (en ? "Saving…" : "保存中…") : saved ? (en ? "Saved" : "已保存") : languageFailed ? (en ? "Save failed · local only" : "保存失败 · 仅本地生效") : (en ? "Local only" : "仅本地生效")}</div>
+              {!saved && !prefs.loading && <Button variant="outline" size="sm" disabled={busy != null} onClick={() => void persistLanguageToBackend(locale)}>{en ? "Save language" : "保存语言"}</Button>}
+            </div>
+            <FusionLanguageSwitcher className="w-32" disabled={prefs.loading || busy != null} onLanguageChange={persistLanguageToBackend} />
           </div>
-          <div className="kv"><span className="k">左侧导航</span><span className="v"><button type="button" className="btn sm" data-write="" data-act="toggle-sidebar" onClick={() => store.set({ sidebarCollapsed: !store.sidebarCollapsed })}>{store.sidebarCollapsed ? "展开侧栏" : "折叠为图标栏"}</button></span></div>
+          <div className="kv"><span className="k">{en ? "Sidebar" : "左侧导航"}</span><span className="v"><button type="button" className="btn sm" data-write="" data-act="toggle-sidebar" onClick={toggle}>{collapsed ? (en ? "Expand" : "展开侧栏") : (en ? "Collapse" : "折叠为图标栏")}</button></span></div>
           <div className="kv"><span className="k">桌面悬浮窗<div className="tiny" style={{ fontWeight: 400 }}>显示网关状态 / 今日请求 / 临期积分的小卡片</div></span><span className="v"><Switch on={store.companion} label="桌面悬浮窗" onChange={() => store.set({ companion: !store.companion })} /></span></div>
           <div className="v4-note" style={{ padding: "8px 0 0" }}>Agent 插件与功能插件的开关统一在「扩展」页；这里只保留应用级外观偏好。</div>
         </section>
@@ -166,12 +157,12 @@ export function RealSettingsPage() {
         </section>
 
         <section className="card">
-          <div className="card-head"><h3>Agent 插件与功能插件</h3><span className="card-sub">真实 manifest 与插件状态 · 开关在「扩展」页</span><span className="grow" /><button type="button" className="btn sm" data-act="nav|plugins" onClick={() => navigate("/v4/plugins")}>前往扩展页</button><button type="button" className="btn sm ghost" data-act="open-design-notes" onClick={() => store.set({ drawer: { type: "design-notes" } })}>查看边界</button><button type="button" className="btn sm ghost" onClick={() => { void manifests.reload(); void cat.reload(); }}>刷新</button></div>
+          <div className="card-head"><h3>Agent 插件与功能插件</h3><span className="card-sub">真实 manifest 与插件状态 · 开关在「扩展」页</span><span className="grow" /><button type="button" className="btn sm" data-act="nav|plugins" onClick={() => navigate("/v4/plugins")}>前往扩展页</button><button type="button" className="btn sm ghost" data-act="open-design-notes" onClick={() => store.set({ drawer: { type: "design-notes" } })}>查看边界</button><button type="button" className="btn sm ghost" disabled={cat.pending || manifests.pending} onClick={() => { void manifests.refresh(); void cat.refresh(); }}>刷新</button></div>
           <LoadState loading={manifests.loading} error={manifests.error} />
           {manifestList.length ? manifestList.map((m) => (
             <div className="kv" key={m.id}><span className="k">{m.displayName}</span><span className="v"><span className="chip ok">已注册</span>{m.scopes.join(" / ")} · {m.capabilities.length} 项能力</span></div>
           )) : (manifests.data ? <div className="tiny">未返回 Agent 插件清单。</div> : null)}
-          <div className="kv"><span className="k">插件目录</span><span className="v">{cat.data ? `${plugins.length} 个（启用 ${plugins.filter((p) => p.enabled).length}）` : "读取中…"}</span></div>
+          <div className="kv"><span className="k">插件目录</span><span className="v">{cat.error || cat.data?.loadError ? (en ? "Read failed" : "读取失败") : cat.data ? `${plugins.length} 个（启用 ${plugins.filter((p) => p.enabled).length}）` : "读取中…"}</span></div>
           <div className="v4-note" style={{ padding: "8px 0 0" }}>Agent 插件不持有凭据、不直接操作账号库；插件启停与权限在「扩展」页管理，Agent 筛选只作用于所在功能页。</div>
         </section>
 

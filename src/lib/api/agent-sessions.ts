@@ -143,14 +143,14 @@ export function listAgentSessions(region?: string) {
   promise
     .then((payload) => {
       const entry = listCache.get(key);
-      if (entry) entry.payload = payload;
+      if (entry?.promise === promise) entry.payload = payload;
     })
     .catch(() => {
       // 失败不清除旧缓存：下次挂载仍可展示 stale 数据。
     })
     .finally(() => {
       const entry = listCache.get(key);
-      if (entry) entry.promise = null;
+      if (entry?.promise === promise) entry.promise = null;
     });
   return promise;
 }
@@ -183,70 +183,53 @@ export function deleteAgentSession(args: {
 /** 批量删除的单条结果；key 与前端 getSessionKey 口径一致（provider:sessionId:sourcePath）。 */
 export interface AgentSessionBatchDeleteOutcome {
   key: string;
+  sourcePath: string;
+  unknown?: boolean;
   success: boolean;
   error?: string;
 }
 
-/**
- * 批量删除会话（B2）：优先调用后端 `agent_sessions_delete_many` 一次完成；
- * 若后端尚未整合该命令（command not found / 路由缺失）或整体调用失败，
- * 自动回退到逐条 `agent_sessions_delete` 循环（复用同一安全口径）。
- * 单条失败不中断其余删除；返回结果统一带前端会话键 key。
- */
+/** 旧服务回执没有路径，冲突组必须在发送前拆开；已发送的请求绝不自动重放。 */
 export async function deleteAgentSessionsBatch(args: {
   sessions: Array<{ providerId: string; sessionId: string; sourcePath?: string }>;
   onProgress?: (done: number, total: number) => void;
 }): Promise<AgentSessionBatchDeleteOutcome[]> {
-  const keyOf = (s: { providerId: string; sessionId: string; sourcePath?: string }) =>
-    `${s.providerId}:${s.sessionId}:${s.sourcePath ?? ""}`;
-
-  // 1) 优先批量命令（后端已整合时）。
-  try {
-    const result = await deleteAgentSessionsMany(
-      args.sessions.map((s) => ({
-        providerId: s.providerId,
-        sessionId: s.sessionId,
-        ...(s.sourcePath ? { sourcePath: s.sourcePath } : {}),
-      })),
-    );
-    const byKey = new Map(args.sessions.map((s) => [keyOf(s), s]));
-    const outcomes: AgentSessionBatchDeleteOutcome[] = [];
-    for (const outcome of result.outcomes ?? []) {
-      const matched =
-        args.sessions.find(
-          (s) => s.providerId === outcome.providerId && s.sessionId === outcome.sessionId,
-        ) ?? byKey.get(`${outcome.providerId}:${outcome.sessionId}:`);
-      const key = matched ? keyOf(matched) : `${outcome.providerId}:${outcome.sessionId}:`;
-      outcomes.push({ key, success: outcome.success, error: outcome.error });
-    }
-    // 后端返回条数与请求不一致时（异常兜底），用循环补齐缺失项。
-    if (outcomes.length === args.sessions.length) {
-      args.onProgress?.(outcomes.length, args.sessions.length);
-      return outcomes;
-    }
-  } catch {
-    // 命令未整合 / 整体失败：落到循环单删。
-  }
-
-  // 2) 回退：逐条单删。
-  const outcomes: AgentSessionBatchDeleteOutcome[] = [];
-  for (const session of args.sessions) {
-    const key = keyOf(session);
+  const pair = (s: AgentSessionDeleteManyItem) => JSON.stringify([s.providerId, s.sessionId]);
+  const items = args.sessions.map(({ providerId, sessionId, sourcePath = "" }) => ({ providerId, sessionId, sourcePath }));
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(pair(item), (counts.get(pair(item)) ?? 0) + 1);
+  const batch = items.filter((item) => counts.get(pair(item)) === 1);
+  const receipts = new Map<string, AgentSessionDeleteManyOutcome | null>();
+  if (batch.length) {
     try {
-      const result = await deleteAgentSession({
-        providerId: session.providerId,
-        sessionId: session.sessionId,
-        sourcePath: session.sourcePath ?? "",
-      });
-      outcomes.push({ key, success: result.success, error: result.error });
-    } catch (err) {
-      outcomes.push({
-        key,
-        success: false,
-        error: err instanceof Error ? err.message : "删除失败",
-      });
+      const result = await deleteAgentSessionsMany(batch);
+      for (const receipt of result.outcomes) {
+        if (!receipt) continue;
+        const id = pair(receipt);
+        receipts.set(id, receipts.has(id) ? null : receipt);
+      }
+    } catch {
+      // 超时也可能已落盘，交给页面刷新核对。
     }
-    args.onProgress?.(outcomes.length, args.sessions.length);
+  }
+  const outcomes: AgentSessionBatchDeleteOutcome[] = [];
+  const singles = new Map<string, AgentSessionDeleteResult | undefined>();
+  for (const item of items) {
+    const { providerId, sessionId, sourcePath } = item;
+    const key = `${providerId}:${sessionId}:${sourcePath}`;
+    const id = pair(item);
+    let result: AgentSessionDeleteResult | undefined;
+    if (counts.get(id) === 1) {
+      const receipt = receipts.get(id);
+      if (receipt && (receipt.sourcePath === undefined || receipt.sourcePath === sourcePath)) result = receipt;
+    } else {
+      if (!singles.has(key)) singles.set(key, await deleteAgentSession(item).catch(() => undefined));
+      result = singles.get(key);
+    }
+    outcomes.push(typeof result?.success === "boolean"
+      ? { key, sourcePath, success: result.success, error: result.error }
+      : { key, sourcePath, success: false, unknown: true, error: "删除结果未知，请核对刷新后的列表" });
+    args.onProgress?.(outcomes.length, items.length);
   }
   return outcomes;
 }
@@ -526,6 +509,7 @@ export interface AgentSessionDeleteManyItem {
 export interface AgentSessionDeleteManyOutcome {
   providerId: string;
   sessionId: string;
+  sourcePath?: string;
   success: boolean;
   error?: string;
 }

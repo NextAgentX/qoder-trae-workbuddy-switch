@@ -36,6 +36,14 @@ vi.mock("@/lib/api/agent-bindings", () => ({
   listAgentBindings: vi.fn(),
 }));
 
+const accountsOverview = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/api/upstream-accounts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/api/upstream-accounts")>(),
+  accountsOverview,
+}));
+
+vi.mock("../LocalCliImportPanel", () => ({ LocalCliImportPanel: () => <div>模拟导入</div> }));
+
 vi.mock("@/lib/api/gateway", () => ({
   listApiKeys: vi.fn(),
   getUnifiedGatewayPoolOverview: vi.fn(),
@@ -128,6 +136,7 @@ function cardFor(providerId: string): HTMLElement {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(useNavigate).mockReturnValue(navigateMock);
+  accountsOverview.mockResolvedValue({ agents: [] });
   vi.mocked(listGatewayProviders).mockResolvedValue({ providers, presets });
   vi.mocked(listAgentBindings).mockResolvedValue({ targets: [], bindings: [] });
   vi.mocked(listApiKeys).mockResolvedValue({ keys: [] });
@@ -159,7 +168,7 @@ afterEach(() => {
 });
 
 describe("ProvidersTab · 卡片渲染与启用开关", () => {
-  it("渲染汇总 tile、供应商卡片与模型 chips；开关点击调用 saveGatewayProvider", async () => {
+  it("渲染紧凑汇总、供应商卡片与模型 chips；开关点击调用 saveGatewayProvider", async () => {
     render(<ProvidersTab />);
 
     await waitFor(() => expect(screen.getByText("DeepSeek 国内")).toBeTruthy());
@@ -169,7 +178,7 @@ describe("ProvidersTab · 卡片渲染与启用开关", () => {
     // 独立端口无真实字段来源：诚实显示「—」而非伪造 0。
     const dedicatedTile = document.querySelector('[data-role="pv-summary-dedicated"]');
     expect(dedicatedTile?.textContent).toContain("—");
-    expect(dedicatedTile?.textContent).toContain("暂无 dedicated_port 字段");
+    expect(dedicatedTile?.textContent).not.toContain("dedicated_port");
 
     const card = cardFor("p1");
     expect(within(card).getByText("deepseek-chat")).toBeTruthy();
@@ -188,15 +197,43 @@ describe("ProvidersTab · 卡片渲染与启用开关", () => {
     // P2：唯一来源卡网格（5 种 kind 同网格）；授权订阅 10 张 + 外部 3 张 + 可编辑供应商卡；无独立「订阅来源 / Agent 账号池」分区。
     const grid = document.querySelector('[data-role="pv-source-grid"]');
     expect(grid).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^展开其余/ }));
     expect(grid?.querySelectorAll('[data-source-kind="provider"]').length).toBe(3);
     expect(grid?.querySelectorAll('[data-source-kind="subscription"]').length).toBe(10);
     expect(grid?.querySelectorAll('[data-source-kind="external"]').length).toBe(3);
     expect(document.querySelector('[data-source-kind="subscription"][data-agent="codex"]')).toBeTruthy();
     // chips 过滤：切到「授权订阅」后只剩 10 张授权订阅卡（可编辑供应商卡隐藏）。
     fireEvent.click(screen.getByRole("button", { name: /^授权订阅/ }));
+    fireEvent.click(screen.getByRole("button", { name: "展开其余 4 个来源" }));
     expect(grid?.querySelectorAll('[data-source-kind="subscription"]').length).toBe(10);
     expect(grid?.querySelector('[data-source-kind="provider"]')).toBeNull();
     expect(grid?.querySelector('[data-source-kind="external"]')).toBeNull();
+  });
+
+  it("大列表共用六个预览位，展开、收起和筛选都按完整来源计数", async () => {
+    const many = Array.from({ length: 42 }, (_, i) => ({
+      ...providers[0], id: `large-${i}`, name: `样例-${i}`, enabled: i !== 41,
+    }));
+    vi.mocked(listGatewayProviders).mockResolvedValueOnce({ providers: many, presets });
+    render(<ProvidersTab />);
+    await screen.findByText("显示 6 / 55 · 可编辑 42 · 只读 13");
+    const cards = () => document.querySelectorAll('[data-role="pv-source-grid"] [data-source-kind]');
+    expect(cards()).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "展开其余 49 个来源" }));
+    expect(cards()).toHaveLength(55);
+    fireEvent.click(screen.getByRole("button", { name: "收起来源" }));
+    expect(cards()).toHaveLength(6);
+    const search = screen.getByLabelText("搜索供应商");
+    fireEvent.change(search, { target: { value: "样例-41" } });
+    expect(screen.getByText("样例-41")).toBeTruthy();
+    expect(cards()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "已启用" }));
+    expect(screen.getByText("没有匹配的供应商")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "外部 0" }));
+    expect(screen.getByText("没有匹配的来源")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getByText("显示 3 / 3 · 可编辑 0 · 只读 3")).toBeTruthy();
+    expect(cards()).toHaveLength(3);
   });
 
   it("卡片「连接测试」行展示后端 lastTestedAt；无值回退「未测试」（A2-11）", async () => {
@@ -262,6 +299,52 @@ describe("ProvidersTab · 卡片渲染与启用开关", () => {
 });
 
 describe("ProvidersTab · 空态与抽屉", () => {
+  it("全部读取失败不下健康或空列表结论，保持添加入口", async () => {
+    const failure = new Error("503");
+    accountsOverview.mockRejectedValueOnce(failure);
+    vi.mocked(listGatewayProviders).mockRejectedValueOnce(failure);
+    vi.mocked(listAgentBindings).mockRejectedValueOnce(failure);
+    vi.mocked(getUnifiedGatewayPoolOverview).mockRejectedValueOnce(failure);
+    render(<ProvidersTab />);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("已读 0/4"));
+    expect(screen.queryByText(/无配置漂移|还没有供应商|尚未登录/)).toBeNull();
+    expect(screen.getByRole("button", { name: "添加供应商" })).toBeTruthy();
+  });
+
+  it("绑定读取失败不显示无漂移；重试成功后清除错误", async () => {
+    vi.mocked(listAgentBindings).mockRejectedValueOnce(new Error("故障 503"));
+    render(<ProvidersTab />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Agent 绑定：故障 503");
+    expect(screen.queryByText(/无配置漂移/)).toBeNull();
+    expect(cardFor("p1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("静默刷新失败保留供应商并标出旧数据", async () => {
+    render(<ProvidersTab />);
+    await screen.findByText("DeepSeek 国内");
+    vi.mocked(listGatewayProviders).mockRejectedValueOnce(new Error("列表 503"));
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/列表 503.*上次成功于/);
+    expect(cardFor("p1")).toBeTruthy();
+    expect(screen.queryByText(/无配置漂移/)).toBeNull();
+  });
+
+  it("按状态筛选可编辑卡，并按需挂载导入与高级工具", async () => {
+    render(<ProvidersTab><div>模拟校验</div></ProvidersTab>);
+    await screen.findByText("DeepSeek 国内");
+    fireEvent.click(screen.getByRole("button", { name: "已停用" }));
+    expect(screen.queryByText("DeepSeek 国内")).toBeNull();
+    expect(cardFor("p2")).toBeTruthy();
+    expect(document.querySelector('[data-source-kind="subscription"]')).toBeNull();
+    expect(screen.queryByText("模拟导入")).toBeNull();
+    expect(screen.queryByText("模拟校验")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "导入与高级工具" }));
+    expect(screen.getByText("模拟导入")).toBeTruthy();
+    expect(screen.getByText("模拟校验")).toBeTruthy();
+  });
+
   it("无供应商时显示空态，预设数为 0 时使用不写死数字的文案", async () => {
     vi.mocked(listGatewayProviders).mockResolvedValueOnce({ providers: [], presets: [] });
     render(<ProvidersTab />);
@@ -359,7 +442,7 @@ describe("ProvidersTab · 平台账号池只读卡", () => {
       return node as HTMLElement;
     });
     expect(within(card).getByText("账号 3 个 · 可用 2")).toBeTruthy();
-    expect(within(card).getByText("wb-cn/ · Agent 插件投影")).toBeTruthy();
+    expect(within(card).getByText("wb-cn/ · Agent 账号池")).toBeTruthy();
     // 计数为 0 的状态 chip 不渲染，避免把「无冷却」误显示成警示。
     expect(within(card).queryByText(/冷却中/)).toBeNull();
     expect(within(card).queryByText(/停用账号/)).toBeNull();

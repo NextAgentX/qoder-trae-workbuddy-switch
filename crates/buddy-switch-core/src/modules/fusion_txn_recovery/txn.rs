@@ -207,7 +207,7 @@ pub fn begin_txn(
                 BeforeState::PresentWithSha(sha)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if op.expected_before_sha256.is_some() {
+                if op.expected_before_sha256.as_deref().is_some_and(|s| s != "missing") {
                     return Err(TxnError::new(
                         TxnErrorKind::CasMismatch,
                         format!("目标缺失但预期存在: {}", op.target.display()),
@@ -239,6 +239,9 @@ pub fn begin_txn(
                 let backup_name = format!("{}.bin", idx);
                 let backup_path = backup_dir.join(&backup_name);
                 let bytes = fs::read(&op.target)?;
+                if sha256_hex(&bytes) != *sha {
+                    return Err(TxnError::new(TxnErrorKind::CasMismatch, "备份前文件已变化"));
+                }
                 atomic_write_bytes(&backup_path, &bytes)?;
                 let readonly = is_readonly(&op.target);
                 (Some(backup_name), Some(sha.clone()), true, readonly)
@@ -338,7 +341,18 @@ pub fn commit_txn(txn: ActiveTxn, fault: Option<FaultInjection>) -> Result<(), T
         let rec = &txn.ops[i];
         let tmp = Path::new(&rec.new_tmp_path);
         let target = Path::new(&rec.target);
-        rename_target_with_retry(&txn, tmp, target, rec.before_existed)?;
+        let replace = current_hash(target).and_then(|current| {
+            if current != rec.before_sha256 {
+                return Err(TxnError::new(TxnErrorKind::CasMismatch, "提交前文件已变化"));
+            }
+            rename_target_with_retry(&txn, tmp, target, rec.before_existed)
+        });
+        if let Err(error) = replace {
+            rollback_prefix(&txn.ops[..renamed], &txn.txn_dir)?;
+            cleanup_leftover_tmp(&txn.ops)?;
+            fs::remove_dir_all(&txn.txn_dir).ok();
+            return Err(error);
+        }
         renamed += 1;
     }
 
@@ -378,10 +392,23 @@ fn rename_target_with_retry(
     Ok(())
 }
 
+fn current_hash(target: &Path) -> Result<Option<String>, TxnError> {
+    match fs::symlink_metadata(target) {
+        Ok(m) if m.is_file() => Ok(Some(sha256_file(target)?)),
+        Ok(_) => Err(TxnError::new(TxnErrorKind::CasMismatch, "目标类型变化")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// 逆序回滚已 rename 的前缀（`renamed` 个 op）。
 fn rollback_prefix(renamed: &[TxOpRecord], txn_dir: &Path) -> Result<(), TxnError> {
     for rec in renamed.iter().rev() {
         let target = Path::new(&rec.target);
+        // 临时文件仍在表示尚未替换；外部写者的新版本也不可覆盖。
+        if Path::new(&rec.new_tmp_path).exists() || current_hash(target)?.as_ref() != Some(&rec.after_sha256) {
+            continue;
+        }
         if rec.before_existed {
             let backup = match &rec.backup_file {
                 Some(b) => txn_dir.join(BACKUP_DIR).join(b),
@@ -393,6 +420,9 @@ fn rollback_prefix(renamed: &[TxOpRecord], txn_dir: &Path) -> Result<(), TxnErro
                 }
             };
             let bytes = fs::read(&backup)?;
+            if Some(sha256_hex(&bytes)) != rec.before_sha256 {
+                return Err(TxnError::new(TxnErrorKind::BadManifest, "回滚备份哈希不符"));
+            }
             let restore_tmp = tmp_sibling(target, "restore");
             atomic_write_bytes(&restore_tmp, &bytes)?;
             rename_atomic(&restore_tmp, target)?;
@@ -672,6 +702,29 @@ mod tests {
             assert_eq!(fs::read(p).unwrap(), format!("new v{}", i).as_bytes());
         }
         assert!(leftover_tmp_files(&root).is_empty());
+    }
+
+    #[test]
+    fn late_creation_and_rename_failure_roll_back_only_our_changes() {
+        let tmp = TempDir::new("late-change").unwrap();
+        for conflict in [true, false] {
+            let root = tmp.path().join(conflict.to_string());
+            fs::create_dir_all(&root).unwrap();
+            let a = root.join("a");
+            let b = root.join("b");
+            fs::write(&a, b"old").unwrap();
+            let ops = vec![
+                TxOp { target: a.clone(), content: b"new".to_vec(), expected_before_sha256: None },
+                TxOp { target: b.clone(), content: b"new".to_vec(), expected_before_sha256: Some("missing".into()) },
+            ];
+            let txn = begin_txn(&root, ops, "late").unwrap();
+            if conflict { fs::write(&b, b"external").unwrap(); }
+            else { fs::remove_file(&txn.ops[1].new_tmp_path).unwrap(); }
+            assert!(commit_txn(txn, None).is_err());
+            assert_eq!(fs::read(a).unwrap(), b"old");
+            if conflict { assert_eq!(fs::read(b).unwrap(), b"external"); }
+            else { assert!(!b.exists()); }
+        }
     }
 
     #[test]

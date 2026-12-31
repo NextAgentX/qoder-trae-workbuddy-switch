@@ -32,7 +32,7 @@ export function AgentFilterBar({
   totalAccounts,
 }: AgentFilterBarProps) {
   const agents = useMemo(() => visibleAgents(enabled), [enabled]);
-  const allCount = totalAccounts ?? accountCounts?.all ?? 0;
+  const allCount = totalAccounts ?? accountCounts?.all;
 
   return (
     <AgentChipBar

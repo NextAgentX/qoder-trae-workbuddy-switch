@@ -71,6 +71,10 @@ pub fn credentials_path() -> PathBuf {
 
 /// 读凭据 YAML；文件不存在 → 空文档（不创建文件）；解析失败 → Err。
 fn load_document(path: &Path) -> Result<Value, String> {
+    #[cfg(test)]
+    if !crate::modules::config::fixture_allows(path) {
+        return Err("测试读取路径超出夹具目录".into());
+    }
     let text = match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => return Ok(json!({ "version": 1, "refs": {}, "records": {} })),
         Ok(text) => text,
@@ -429,6 +433,7 @@ mod tests {
         let _lock = super::super::env_test_lock();
         let dir = tempfile::tempdir().expect("tmp");
         let _home = crate::modules::config::HomeOverrideGuard::set(dir.path());
+        assert_eq!(home_dir(), dir.path().join(".dsh"));
 
         let (request, meta) = auth_init_request().expect("auth init");
         assert_eq!(request.url, format!("{PLATFORM_ORIGIN}/auth-api/v0/dsh/auth_init"));
@@ -557,6 +562,7 @@ mod tests {
         let _lock = super::super::env_test_lock();
         let dir = tempfile::tempdir().expect("tmp");
         let _home = crate::modules::config::HomeOverrideGuard::set(dir.path());
+        assert_eq!(credentials_path(), dir.path().join(".dsh/.credentials.yaml"));
 
         // 无凭据文件 → Ok(None)，且不创建文件。
         assert!(collect_native().expect("collect").is_none());

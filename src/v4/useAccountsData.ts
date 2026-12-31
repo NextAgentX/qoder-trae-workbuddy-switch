@@ -11,7 +11,8 @@ import {
   type AggregateAccount,
 } from "@/lib/aggregate-accounts";
 import { isWorkbuddyCurrent } from "@/lib/account-current";
-import { useAggregateAccounts } from "@/lib/use-aggregate-accounts";
+import { AGGREGATE_RESOURCE_KEY, useAggregateAccounts } from "@/lib/use-aggregate-accounts";
+import { useResourceStore } from "@/stores/resources";
 import {
   checkinTodayOf,
   todayTokensOf,
@@ -258,6 +259,7 @@ function adaptAggregate(
 
 export function useV4Accounts() {
   const aggregate = useAggregateAccounts();
+  const aggregateAt = useResourceStore((s) => s.entries[AGGREGATE_RESOURCE_KEY]?.at ?? 0);
   // P2：账号页三视图共用统一账号投影（accounts_overview）——服务视图 / 表格视图的授权账号
   // 额度、待重登、默认与在用状态都以此为准；旧聚合数据源继续提供平台账号池与外部账号。
   const unified = useAgentAccounts();
@@ -543,7 +545,12 @@ export function useV4Accounts() {
     }));
   }, [accounts.accounts]);
 
-  return { ...accounts, groups, externalAccounts, reload, signalsLoading: signalsState.loading, version: cnStatus?.version ?? globalStatus?.version ?? "" };
+  return {
+    ...accounts, groups, externalAccounts, reload, signalsLoading: signalsState.loading,
+    aggregateAt, aggregatePending: aggregate.pending, aggregateError: aggregate.error,
+    accountSourceError: unified.error ?? externalResource.error ?? upstreamResource.error,
+    version: cnStatus?.version ?? globalStatus?.version ?? "",
+  };
 }
 
 /** V4App 只取一次重聚合数据（含签到 / Token / 积分等昂贵信号），页面与平台分区通过上下文共享。 */

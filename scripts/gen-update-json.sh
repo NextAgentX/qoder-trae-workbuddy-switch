@@ -91,7 +91,7 @@ else
   ARCHIVE_NAME=$(basename "$ARCHIVE_FILE")
 fi
 PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-URL="https://github.com/$OWNER/$REPO/releases/latest/download/$ARCHIVE_NAME"
+URL="https://github.com/$OWNER/$REPO/releases/download/v$VERSION/$ARCHIVE_NAME"
 
 PLATFORMS=""
 for key in $PLATFORM_KEYS; do

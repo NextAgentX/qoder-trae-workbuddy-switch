@@ -50,13 +50,13 @@ echo "[1/4] cargo check -p buddy-switch-gateway --all-targets --locked"
 cargo check -p buddy-switch-gateway --all-targets --locked
 
 echo
-echo "[2/4] cargo test -p buddy-switch-gateway --lib --locked kill_process_tree -- --test-threads=1 --nocapture"
-cargo test -p buddy-switch-gateway --lib --locked kill_process_tree -- --test-threads=1 --nocapture
+echo "[2/4] gateway: kill_process_tree (isolated)"
+node scripts/test-rust-isolated.cjs -p buddy-switch-gateway --lib --locked kill_process_tree -- --test-threads=1 --nocapture
 
 if [ "${WB_LINUX_SKIP_READY_TESTS:-0}" != "1" ]; then
   echo
-  echo "[3/4] cargo test -p buddy-switch-gateway --lib --locked attach_ready_log -- --test-threads=1 --nocapture"
-  cargo test -p buddy-switch-gateway --lib --locked attach_ready_log -- --test-threads=1 --nocapture
+  echo "[3/4] gateway: attach_ready_log (isolated)"
+  node scripts/test-rust-isolated.cjs -p buddy-switch-gateway --lib --locked attach_ready_log -- --test-threads=1 --nocapture
 else
   echo
   echo "[3/4] 已按 WB_LINUX_SKIP_READY_TESTS=1 跳过 attach_ready_log 单测"

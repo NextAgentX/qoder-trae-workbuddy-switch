@@ -79,7 +79,11 @@ pub const AUTH_RELOCATED_SINCE: (u32, u32, u32) = (5, 13, 0);
 pub fn config_root_for(region: Region) -> PathBuf {
     if let Ok(dir) = std::env::var("WORKBUDDY_CONFIG_DIR") {
         let dir = dir.trim();
-        if !dir.is_empty() {
+        #[cfg(test)]
+        let allowed = crate::modules::config::fixture_allows(std::path::Path::new(dir));
+        #[cfg(not(test))]
+        let allowed = true;
+        if allowed && !dir.is_empty() {
             return PathBuf::from(dir);
         }
     }

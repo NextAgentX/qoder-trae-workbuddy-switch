@@ -66,7 +66,7 @@ function dispatchBadgeRefresh(): void {
 }
 
 interface LoadOptions {
-  /** 静默刷新：不切全屏 loading，失败仅 toast 并保留旧数据。 */
+  /** 静默刷新：不切全屏 loading，保留上次读取的供应商。 */
   silent?: boolean;
 }
 
@@ -77,6 +77,9 @@ export function useProvidersTab() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [bindingError, setBindingError] = useState<string | null>(null);
+  const [poolError, setPoolError] = useState<string | null>(null);
+  const [providersAt, setProvidersAt] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [bindings, setBindings] = useState<AgentBinding[]>([]);
   const [agentTargets, setAgentTargets] = useState<AgentBindingTarget[]>([]);
@@ -128,32 +131,28 @@ export function useProvidersTab() {
     } else {
       setLoading(true);
     }
-    setError(null);
     const [providerResult, bindingResult, poolResult] = await Promise.allSettled([
       listGatewayProviders(),
       listAgentBindings(),
       getUnifiedGatewayPoolOverview(),
     ]);
     if (seq !== loadSeq.current) return;
+    setError(providerResult.status === "rejected" ? asError(providerResult.reason) || "读取失败" : null);
+    setBindingError(bindingResult.status === "rejected" ? asError(bindingResult.reason) || "读取失败" : null);
+    setPoolError(poolResult.status === "rejected" ? asError(poolResult.reason) || "读取失败" : null);
     if (providerResult.status === "fulfilled") {
       const result = providerResult.value;
+      setProvidersAt(Date.now());
       setProviders((result.providers ?? []) as ProviderExtendedRecord[]);
       setPresets(result.presets ?? []);
       setProviderPlatforms(extractPlatformProjections(result));
       setProviderProjectionKnown(true);
-    } else {
-      const message = asError(providerResult.reason);
-      if (options.silent) {
-        toast.error(`刷新供应商列表失败：${message}`);
-      } else {
-        setError(message);
-      }
     }
     if (bindingResult.status === "fulfilled") {
       setBindings(bindingResult.value.bindings ?? []);
       setAgentTargets(bindingResult.value.targets ?? []);
     }
-    // 账号池总览失败不阻塞供应商页：保留诚实空态，仅在静默刷新时提示。
+    // 账号池总览失败不阻塞供应商页。
     if (poolResult.status === "fulfilled") {
       setPoolPlatforms(extractPoolOverviewProjections(poolResult.value));
       setGatewayPools(Array.isArray(poolResult.value.pools) ? poolResult.value.pools : []);
@@ -162,9 +161,6 @@ export function useProvidersTab() {
       setPoolPlatforms([]);
       setGatewayPools([]);
       setPoolProjectionKnown(false);
-      if (options.silent) {
-        toast.error(`Agent 账号池总览加载失败：${asError(poolResult.reason)}`);
-      }
     }
     // A2：桌面端拉取独立端口运行状态（dedicated_port_status 仅桌面注册）；
     // webui / 移动端不调用，卡片回退 provider.dedicatedStatus 投影。
@@ -637,6 +633,9 @@ export function useProvidersTab() {
     loading,
     refreshing,
     error,
+    bindingError,
+    poolError,
+    providersAt,
     query,
     setQuery,
     filteredProviders,

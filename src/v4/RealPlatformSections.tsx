@@ -2,6 +2,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import * as api from "@/lib/api";
+import { saveSchedulePatch } from "@/lib/schedule-config";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import type { ScheduleConfig } from "@/lib/types/checkin";
 import { DoubaoAutomationSection } from "@/plugins/platforms/doubao/sections";
 import { ExitIpCard } from "@/components/settings/exit-ip-card";
@@ -339,20 +342,49 @@ function QoderNetworkSection() {
 
 /* ── Automation: schedule editor ─────────────────────────────────── */
 
-interface TaskDef { label: string; enabledKey: keyof ScheduleConfig; timesKey: keyof ScheduleConfig; jitterKey: keyof ScheduleConfig; task?: string; desc: string }
+type TimesKey = Extract<keyof ScheduleConfig, `${string}_times`>;
+interface TaskDef { label: string; enabledKey: keyof ScheduleConfig; timesKey: TimesKey; jitterKey: keyof ScheduleConfig; task?: string; desc: string }
+
+// 与核心 default_schedule 的时点保持一致；恢复时不切换开关。
+const defaultTimes: Record<TimesKey, string> = {
+  checkin_times: "09:00, 21:00", travel_times: "09:00, 21:00", activity_times: "10:00",
+  keepalive_times: "22:00", cat_times: "01:00", trae_checkin_times: "09:00, 21:00",
+  trae_jwt_refresh_times: "09:00, 21:00", qoder_checkin_times: "10:05, 21:00", qoder_keepalive_times: "22:00",
+};
 
 function ScheduleEditor({ title, tasks }: { title: string; tasks: TaskDef[] }) {
   const st = useAsync(() => api.getScheduleConfig());
-  const [cfg, setCfg] = useState<Record<string, unknown> | null>(null);
+  const [draft, setDraft] = useState<Partial<Record<TimesKey, string>>>({});
+  const [errors, setErrors] = useState<Partial<Record<TimesKey, string>>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  useEffect(() => { if (st.data) setCfg({ ...(st.data as unknown as Record<string, unknown>) }); }, [st.data]);
+  const cfg = st.data;
+  function edit(key: TimesKey, value: string) {
+    setDraft({ ...draft, [key]: value });
+    setErrors({ ...errors, [key]: undefined });
+  }
   if (!cfg) return <section className="card"><div className="card-head"><h3>{title}</h3></div><StateLine loading={st.loading} error={st.error} /></section>;
   async function save() {
-    if (!cfg) return;
+    if (!cfg || busy) return;
+    const patch: Partial<ScheduleConfig> = {};
+    const invalid: typeof errors = {};
+    for (const { timesKey, enabledKey } of tasks) {
+      const text = draft[timesKey] ?? cfg[timesKey]?.join(", ") ?? "";
+      const values = text.split(/[,，;；\s]+/).filter(Boolean);
+      if (!values.length && cfg[enabledKey]) invalid[timesKey] = "请填写执行时点，或停用任务。";
+      else if (values.some((v) => !/^(?:[01]?\d|2[0-3]):[0-5]?\d$/.test(v))) {
+        invalid[timesKey] = "请输入 00:00–23:59 之间的时点，多个时点用逗号分隔。";
+      } else {
+        const normalized = values.map((v) => v.split(":").map((n) => n.padStart(2, "0")).join(":"));
+        patch[timesKey] = [...new Set(normalized)].sort();
+      }
+    }
+    setErrors(invalid);
+    if (Object.keys(invalid).length) return;
     setBusy("save");
     try {
-      const next = await api.saveScheduleConfig(cfg as unknown as Awaited<ReturnType<typeof api.getScheduleConfig>>);
+      const next = await saveSchedulePatch(cfg, patch);
       st.setData(next);
+      setDraft({});
       toast("定时任务配置已保存");
     } catch (e) { toast(`保存失败：${api.asError(e)}`); } finally { setBusy(null); }
   }
@@ -368,26 +400,38 @@ function ScheduleEditor({ title, tasks }: { title: string; tasks: TaskDef[] }) {
       <div className="card-head"><h3>{title}</h3><span className="card-sub">真实读写 schedule_config.json</span><span className="grow" /><SaveBtn busy={busy === "save"} onClick={() => void save()} /></div>
       <StateLine loading={st.loading} error={st.error} />
       {tasks.map((t) => {
-        const enabled = Boolean(cfg[String(t.enabledKey)]);
-        const times = Array.isArray(cfg[String(t.timesKey)]) ? (cfg[String(t.timesKey)] as string[]).join(", ") : "";
-        const jitter = String(cfg[String(t.jitterKey)] ?? 0);
+        const enabled = Boolean(cfg[t.enabledKey]);
+        const times = draft[t.timesKey] ?? cfg[t.timesKey]?.join(", ") ?? "";
+        const jitter = String(cfg[t.jitterKey] ?? 0);
+        const error = errors[t.timesKey];
+        const toggle = () => {
+          st.setData({ ...cfg, [t.enabledKey]: !enabled });
+          setErrors({ ...errors, [t.timesKey]: undefined });
+        };
         return (
           <div className="v4-field" key={String(t.enabledKey)} data-setting={String(t.enabledKey)}>
             <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
               <div style={{ flex: 1, minWidth: 0 }}><div className="v4-label">{t.label}</div><div className="v4-help">{t.desc}</div></div>
-              <Switch on={enabled} label={t.label} onChange={() => setCfg({ ...cfg, [String(t.enabledKey)]: !enabled })} />
+              <Switch on={enabled} label={t.label} disabled={!!busy} onChange={toggle} />
             </div>
             <div className="v4-input-row" style={{ marginTop: 6 }}>
-              <label className="tiny" style={{ minWidth: 58 }}>执行时点</label>
-              <input value={times} placeholder="HH:MM, HH:MM" onChange={(e) => setCfg({ ...cfg, [String(t.timesKey)]: e.target.value.split(/[,，;；\s]+/).map((x) => x.trim()).filter(Boolean) })} />
-              <label className="tiny" style={{ minWidth: 58 }}>抖动分钟</label>
-              <input style={{ maxWidth: 90 }} value={jitter} inputMode="numeric" onChange={(e) => setCfg({ ...cfg, [String(t.jitterKey)]: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} />
-              {t.task ? <button type="button" className="btn sm" data-write="" disabled={busy === t.task} onClick={() => void run(t.task as string, t.label)}><Icon name="play" size={12} /> 立即运行</button> : null}
+              <label htmlFor={t.timesKey} className="tiny" style={{ minWidth: 58 }}>执行时点</label>
+              <Input id={t.timesKey} aria-label={`${t.label}执行时点`} disabled={!!busy} value={times} placeholder="HH:MM, HH:MM"
+                aria-invalid={!!error} aria-describedby={error ? `${t.timesKey}-error` : undefined}
+                onChange={(e) => edit(t.timesKey, e.target.value)} />
+              <Button type="button" size="sm" variant="ghost" disabled={!!busy} onClick={() => edit(t.timesKey, defaultTimes[t.timesKey])}>恢复默认</Button>
+              <label htmlFor={t.jitterKey} className="tiny" style={{ minWidth: 58 }}>抖动分钟</label>
+              <Input id={t.jitterKey} disabled={!!busy} style={{ maxWidth: 90 }} value={jitter} inputMode="numeric" onChange={(e) => st.setData({ ...cfg, [t.jitterKey]: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} />
+              {t.task ? <Button type="button" size="sm" data-write="" disabled={!!busy} onClick={() => void run(t.task as string, t.label)}><Icon name="play" size={12} /> 立即运行</Button> : null}
             </div>
+            {error && <div role="alert" id={`${t.timesKey}-error`} className="notice bad">
+              {error}
+              {enabled && !times.replace(/[,，;；\s]/g, "") && <Button type="button" size="sm" onClick={toggle}>停用任务</Button>}
+            </div>}
           </div>
         );
       })}
-      <div className="v4-note">时点为本地时间 HH:MM；抖动范围 0–60 分钟，0 表示关闭。保存调用 save_schedule_config。</div>
+      <div className="v4-note">北京时间（UTC+8）HH:MM，多个时点用逗号分隔，保存时排序去重。停用后可清空时点；抖动范围 0–60 分钟，0 表示关闭抖动。</div>
     </section>
   );
 }

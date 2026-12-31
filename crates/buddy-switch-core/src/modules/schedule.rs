@@ -430,7 +430,7 @@ fn jitter_from(
     }
 }
 
-/// 从已解析的 JSON 读时点表；`null` / 非数组 / 空数组一律视为「未配置」→ 保留默认。
+/// 新键显式空数组保留为空；旧整点键的空数组沿用历史默认值。
 ///
 /// ## 两个键名：新 `*_times` 优先，旧 `*_hours` 兼容
 ///
@@ -453,9 +453,6 @@ fn times_from(
 ) -> Result<Vec<TimeOfDay>, String> {
     // 新键优先。`Some(items)` 才继续；键缺席 / 为 `null` / 不是数组 → 尝试旧键。
     if let Some(items) = map.get(field).and_then(Value::as_array) {
-        if items.is_empty() {
-            return Ok(default.to_vec());
-        }
         let mut times = Vec::with_capacity(items.len());
         for item in items {
             // 只认字符串：数字（`9`）在新键里是**格式错误**而不是「09:00」，
@@ -501,9 +498,12 @@ fn time_error(field: &str, switch_key: &str, value: impl std::fmt::Display) -> S
 
 /// 把输入 JSON 归一化为 [`ScheduleConfig`]（默认值预置 → 逐类按宏声明读取时点/开关）。
 ///
-/// 失败仅有一种原因：某任务的时点非法（格式错 / 越界）。此时错误文案**指向该任务的
-/// `*_enabled` 开关**，引导用户改用开关而不是靠哨兵值猜。
+/// 新请求禁止启用无时点的任务；历史文件中启用的空表曾表示使用默认值。
 pub fn schedule_from_value(input: &Value) -> Result<ScheduleConfig, String> {
+    parse_schedule(input, false)
+}
+
+fn parse_schedule(input: &Value, loading_file: bool) -> Result<ScheduleConfig, String> {
     let defaults = default_schedule();
     let mut cfg = defaults.clone();
     if let Some(map) = input.as_object() {
@@ -511,14 +511,29 @@ pub fn schedule_from_value(input: &Value) -> Result<ScheduleConfig, String> {
         // `define_schedule_tasks!` 那一行，因此不存在「新增一类任务但漏了读写」的
         // 空档（此前这里是 8 段手写赋值 + 8 项手写开关表，正是漂移的来源）。
         for task in ScheduleTask::all() {
-            let times = times_from(
+            if let Some(enabled) = map.get(task.switch_field()).and_then(Value::as_bool) {
+                task.set_enabled(&mut cfg, enabled);
+            }
+            let mut times = times_from(
                 map,
                 task.times_field(),
                 task.legacy_times_field(),
                 task.switch_field(),
                 task.times_unchecked(&defaults),
             )?;
-            task.set_times(&mut cfg, times);
+            if times.is_empty() && task.enabled(&cfg) {
+                if !loading_file {
+                    return Err(format!(
+                        "{}: 请填写执行时点，或停用任务（{}=false）",
+                        task.times_field(),
+                        task.switch_field()
+                    ));
+                }
+            } else {
+                times.sort_unstable();
+                times.dedup();
+                task.set_times(&mut cfg, times);
+            }
 
             let jitter = jitter_from(
                 map,
@@ -527,10 +542,6 @@ pub fn schedule_from_value(input: &Value) -> Result<ScheduleConfig, String> {
                 task.jitter(&defaults),
             )?;
             task.set_jitter(&mut cfg, jitter);
-
-            if let Some(enabled) = map.get(task.switch_field()).and_then(Value::as_bool) {
-                task.set_enabled(&mut cfg, enabled);
-            }
         }
 
         // 0 / 负数 → 1（兼容旧行为：每号每天 1 条上报点亮连登）；缺省保留默认 5。
@@ -589,7 +600,7 @@ pub fn load_schedule_config() -> ScheduleConfig {
     if file.exists() {
         if let Ok(text) = std::fs::read_to_string(&file) {
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                if let Ok(cfg) = schedule_from_value(&value) {
+                if let Ok(cfg) = parse_schedule(&value, true) {
                     return cfg;
                 }
             }
@@ -806,17 +817,35 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_null_times_fall_back_to_defaults() {
-        let cfg = schedule_from_value(&json!({
+    fn historical_empty_and_null_times_fall_back_to_defaults() {
+        let old = json!({
             "checkin_times": [],
             "travel_times": null,
             // 旧键的空数组同理（老配置里出现过 `[]`，不能因此把任务静默关掉）。
             "cat_hours": [],
-        }))
-        .unwrap();
+        });
+        let cfg = parse_schedule(&old, true).unwrap();
         assert_eq!(cfg.checkin_times, vec![t(9, 0), t(21, 0)]);
         assert_eq!(cfg.travel_times, vec![t(9, 0), t(21, 0)]);
         assert_eq!(cfg.cat_times, vec![t(1, 0)]);
+    }
+
+    #[test]
+    fn explicit_empty_requires_disabled_and_roundtrips() {
+        let err = schedule_from_value(&json!({"checkin_times": []})).unwrap_err();
+        assert!(err.contains("checkin_enabled"));
+        let cfg = schedule_from_value(&json!({
+            "checkin_times": [], "checkin_enabled": false,
+            "travel_times": ["23:59", "00:05", "0:5"]
+        }))
+        .unwrap();
+        let saved = schedule_to_value(&cfg);
+        assert_eq!(saved["checkin_times"], json!([]));
+        assert_eq!(saved["travel_times"], json!(["00:05", "23:59"]));
+        assert_eq!(parse_schedule(&saved, true).unwrap(), cfg);
+        let now = cst_ms(2026, 9, 16, 23, 59);
+        assert_eq!(next_fire(&cfg.checkin_times, now), None);
+        assert_eq!(next_fire(&cfg.travel_times, now), Some(cst_ms(2026, 9, 17, 0, 5)));
     }
 
     #[test]

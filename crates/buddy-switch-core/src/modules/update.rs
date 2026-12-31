@@ -5,7 +5,7 @@
 //!
 //! 版本检查不走 GitHub API（避免 60 次/小时/IP 限流）：
 //! 1. 主端点：release 资产的 updater manifest（下载不计 API 配额）；
-//! 2. 兜底端点：`/releases/latest` 的 302 `Location` 头解析 tag；
+//! 2. 稳定版可从 302 获取说明，但只有清单能证明本平台具备升级包；
 //! 3. 成功结果进程级缓存 5 分钟（**必须短于前端 30 分钟轮询间隔**，见 [`CACHE_TTL_SECS`]）。
 
 use serde_json::{json, Value};
@@ -21,6 +21,11 @@ use crate::modules::config::{
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_OWNER: &str = "NextAgentX";
 pub const GITHUB_REPO: &str = "qoder-trae-workbuddy-switch";
+
+// 仅明确安装预览构建才加入预览通道；旧版 rc 和本地构建默认留在 stable。
+fn preview_build() -> bool {
+    option_env!("BUDDY_SWITCH_UPDATE_CHANNEL") == Some("preview")
+}
 
 /// 自动轮询间隔，与前端 `src/lib/update-preference.ts` 的
 /// `AUTO_CHECK_UPDATE_INTERVAL_MS`（30 分钟）保持一致。
@@ -272,6 +277,51 @@ pub fn updater_manifest_urls(owner: &str, repo: &str, os: &str, arch: &str) -> V
     urls
 }
 
+fn accepts_version(version: &str, preview: bool) -> bool {
+    if version.starts_with('v') || version.contains('+') || version.trim() != version {
+        return false;
+    }
+    parse_version(version).is_some_and(|v| {
+        v.pre.is_empty() != preview
+            && v.pre.iter().all(|id| {
+                !id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !(id.len() > 1 && id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()))
+            })
+    })
+}
+
+fn usable_manifest(
+    data: &Value,
+    repo_url: &str,
+    os: &str,
+    arch: &str,
+    preview: bool,
+) -> bool {
+    let version = data["version"].as_str().unwrap_or_default();
+    if !accepts_version(version, preview) {
+        return false;
+    }
+    let (platform, file) = match (os, arch) {
+        ("macos", "aarch64" | "x86_64") => (
+            format!("darwin-{arch}"),
+            format!("BuddySwitch-macos-{arch}.app.tar.gz"),
+        ),
+        ("windows", "x86_64") => (
+            "windows-x86_64-nsis".to_string(),
+            "BuddySwitch-windows-x86_64-setup.exe".to_string(),
+        ),
+        ("linux", "x86_64") => (
+            "linux-x86_64-appimage".to_string(),
+            format!("BuddySwitch_{version}_amd64.AppImage"),
+        ),
+        _ => return false,
+    };
+    let asset = &data["platforms"][platform.as_str()];
+    asset["signature"].as_str().is_some_and(|s| !s.trim().is_empty())
+        && asset["url"] == format!("{repo_url}/releases/download/v{version}/{file}")
+}
+
 /// 主端点：拉取 updater manifest。成功返回解析后的 JSON（含 version / pub_date），
 /// 失败返回可读错误信息。
 async fn fetch_manifest_version(
@@ -283,11 +333,20 @@ async fn fetch_manifest_version(
     headers.insert("Accept".to_string(), "application/json".to_string());
     headers.insert("User-Agent".to_string(), "buddy-switch".to_string());
     let mut last_err = "更新清单解析失败".to_string();
-    for url in updater_manifest_urls(owner, repo, std::env::consts::OS, std::env::consts::ARCH) {
+    let repo_url = format!("https://github.com/{owner}/{repo}");
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let urls = if preview_build() {
+        vec![format!("{repo_url}/releases/download/preview/preview.json")]
+    } else {
+        updater_manifest_urls(owner, repo, os, arch)
+    };
+    for url in urls {
         let resp = http_request_with_proxy(&url, "GET", None, Some(&headers), proxy).await;
-        let version = resp.get("version").and_then(|v| v.as_str()).unwrap_or("");
-        if !version.trim().is_empty() {
-            return Ok(resp);
+        if resp.get("version").is_some() {
+            // 有效响应即权威，不让旧兼容清单复活已撤回的平台。
+            return usable_manifest(&resp, &repo_url, os, arch, preview_build())
+                .then_some(resp)
+                .ok_or_else(|| "该通道暂无适用于当前平台的更新包".to_string());
         }
         last_err = resp
             .get("message")
@@ -303,6 +362,11 @@ async fn fetch_manifest_version(
 /// 与 updater manifest 同源：走 **release 资产下载**，不计 GitHub API 配额
 /// （本模块整体就是为绕开 60 次/小时限流才不用 API 的，别在这里破例）。
 pub fn release_notes_urls(owner: &str, repo: &str, tag: &str) -> Vec<String> {
+    if preview_build() {
+        return vec![format!(
+            "https://github.com/{owner}/{repo}/releases/download/{tag}/release-notes.json"
+        )];
+    }
     let mut urls = vec![format!(
         "https://github.com/{owner}/{repo}/releases/latest/download/release-notes.json"
     )];
@@ -543,7 +607,11 @@ pub async fn update_check(proxy: Option<&str>, force: bool) -> Value {
         .map(str::trim)
         .filter(|v| !v.is_empty());
     let proxy = proxy.or(configured_proxy);
-    let release_url = format!("https://github.com/{owner}/{repo}/releases/latest");
+    let release_url = if preview_build() {
+        format!("https://github.com/{owner}/{repo}/releases/tag/preview")
+    } else {
+        format!("https://github.com/{owner}/{repo}/releases/latest")
+    };
     let current = APP_VERSION.to_string();
 
     // 主端点：updater manifest（release 资产下载，不计 GitHub API 配额）。
@@ -574,7 +642,7 @@ pub async fn update_check(proxy: Option<&str>, force: bool) -> Value {
             "latestTag": tag,
             "hasUpdate": compare_versions(&latest, &current) > 0,
             "releaseName": release_name,
-            "releaseUrl": release_url,
+            "releaseUrl": format!("https://github.com/{owner}/{repo}/releases/tag/{tag}"),
             "publishedAt": published_at,
             "notes": notes,
             "checkedAt": now_secs(),
@@ -586,28 +654,26 @@ pub async fn update_check(proxy: Option<&str>, force: bool) -> Value {
         return value;
     }
 
-    // 兜底端点：`/releases/latest` 的 302 Location 头解析 tag（仅 manifest 失败时）。
+    if preview_build() {
+        return json!({"ok": false, "error": "预览通道暂无可用更新包", "releaseUrl": release_url});
+    }
+    // 302 只能定位版本说明，不能证明存在适用于当前平台的安装包。
     match fetch_latest_tag(&owner, &repo, proxy).await {
         Ok(tag) => {
             let latest = tag.strip_prefix('v').unwrap_or(&tag).to_string();
-            /* 兜底分支也顺手取说明：能拿到说明是加分项，拿不到不影响「有新版本」这个结论。 */
+            if !accepts_version(&latest, false) {
+                return json!({"ok": false, "error": "稳定通道暂无可用版本", "releaseUrl": release_url});
+            }
             let notes = fetch_release_notes(&owner, &repo, &tag, proxy, &latest).await;
-            let value = json!({
-                "ok": true,
+            json!({
+                "ok": false,
+                "error": "未找到当前平台的有效更新清单",
                 "current": current,
-                "latest": latest,
-                "latestTag": tag,
-                "hasUpdate": compare_versions(&latest, &current) > 0,
-                "releaseName": tag.clone(),
+                "hasUpdate": false,
                 "releaseUrl": release_url,
                 "notes": notes,
                 "checkedAt": now_secs(),
-            });
-            *CACHE.lock().unwrap() = Some(CachedCheck {
-                checked_at: now_secs(),
-                value: value.clone(),
-            });
-            value
+            })
         }
         Err((msg, code)) => json!({
             "ok": false,
@@ -621,6 +687,26 @@ pub async fn update_check(proxy: Option<&str>, force: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channels_require_matching_version_platform_and_signed_asset() {
+        let valid = |v: &Value, preview| usable_manifest(v, "https://example.org", "windows", "x86_64", preview);
+        for (version, preview) in [("1.0.0", false), ("9.0.0-rc.1", true)] {
+            let mut data = json!({"version": version, "platforms": {"windows-x86_64-nsis": {
+                "url": format!("https://example.org/releases/download/v{version}/BuddySwitch-windows-x86_64-setup.exe"),
+                "signature": "fixture"
+            }}});
+            assert!(valid(&data, preview));
+            assert!(!valid(&data, !preview));
+            assert!(!usable_manifest(&data, "https://example.org", "macos", "aarch64", preview));
+            data["platforms"]["windows-x86_64-nsis"]["signature"] = json!("");
+            assert!(!valid(&data, preview));
+            data["platforms"] = Value::Null;
+            assert!(!valid(&data, preview));
+        }
+        assert!(!accepts_version("9.0.0-rc.01", true));
+        assert!(compare_versions("1.0.0", "9.0.0-rc.1") < 0);
+    }
 
     /* ── 版本说明（升级前弹窗的数据源）：白名单重建 + 版本对齐 ──────────────────
      *

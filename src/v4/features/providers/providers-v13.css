@@ -230,6 +230,15 @@
   border-top: 1px solid var(--border);
 }
 
+#v4-app [data-role="providers-tab"] .pv-foot > .btn.danger {
+  color: color-mix(in oklch, var(--destructive) 80%, var(--foreground));
+  background: color-mix(in oklch, var(--destructive) 8%, transparent);
+}
+
+#v4-app [data-role="providers-tab"] .pv-foot > .btn.danger:hover {
+  background: color-mix(in oklch, var(--destructive) 14%, transparent);
+}
+
 #v4-app [data-role="providers-tab"] .pv-foot .grow {
   flex: 1 1 auto;
 }

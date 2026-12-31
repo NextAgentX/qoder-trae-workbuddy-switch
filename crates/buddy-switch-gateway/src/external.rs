@@ -433,7 +433,18 @@ pub fn router(provider: Provider, key: String) -> Result<Router, String> {
         cursor: Arc::new(AtomicUsize::new(0)),
     };
     Ok(Router::new()
-        .route("/health", get(|| async { Json(json!({"ok": true})) }))
+        .route(
+            "/health",
+            get(move || async move {
+                if provider == Provider::Doubao {
+                    return Json(json!({
+                        "ok": true,
+                        "note": "仅确认本地服务存活，未验证豆包对话是否成功"
+                    }));
+                }
+                Json(json!({"ok": true}))
+            }),
+        )
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat))
         .route("/v1/messages", post(chat))
@@ -1790,13 +1801,13 @@ async fn doubao_chat(
     payload: Value,
 ) -> Response {
     let cookie = account.credential.as_str();
-    let model = payload
+    let raw_model = payload
         .get("model")
         .and_then(Value::as_str)
-        .unwrap_or("doubao")
-        .to_string();
+        .unwrap_or("doubao");
+    let model = normalize_doubao_model(raw_model);
     let Some((model_key, think_level, agent_mode)) = doubao_model_config(&model) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error":{"message":format!("不支持的豆包模型：{model}",),"type":"invalid_request_error"}}))).into_response();
+        return (StatusCode::BAD_REQUEST, Json(json!({"error":{"message":format!("不支持的豆包模型：{raw_model}"),"type":"invalid_request_error"}}))).into_response();
     };
     let messages = match payload.get("messages").and_then(Value::as_array) {
         Some(messages) if !messages.is_empty() => messages,
@@ -2075,6 +2086,14 @@ async fn doubao_chat(
     if account.state != "ready" || account.verification_restored {
         let _ = external_credits::mark_account_success("doubao", &account.id);
     }
+    doubao_chat_response(upstream, model, wants_stream).await
+}
+
+async fn doubao_chat_response(
+    upstream: reqwest::Response,
+    model: String,
+    wants_stream: bool,
+) -> Response {
     let stream = upstream.bytes_stream();
     if wants_stream {
         let mapped = async_stream::stream! {
@@ -2393,11 +2412,12 @@ async fn upload_doubao_image(
     Ok(json!({"uri":file_uri,"cdnUrl":cdn_url,"name":filename,"format":extension}))
 }
 
-/// 豆包网关可以对外声明的**规范模型 id**（不含别名）。
+/// 豆包网关对外声明的聊天模型 id（含客户端常用别名）。
 ///
 /// 统一网关的 `/v1/models` 与管理面清单都读这一份，避免两处各写一张表。
 pub const DOUBAO_CHAT_MODELS: &[&str] = &[
     "doubao",
+    "auto",
     "doubao-think",
     "doubao-expert",
     "doubao-auto",
@@ -2419,6 +2439,14 @@ pub fn chat_model_ids(provider: Provider) -> &'static [&'static str] {
         Provider::Doubao => DOUBAO_CHAT_MODELS,
         Provider::Loomy | Provider::Raccoon => &[],
     }
+}
+
+fn normalize_doubao_model(raw: &str) -> String {
+    let lowered = raw.trim().to_ascii_lowercase();
+    lowered
+        .strip_prefix("doubao/")
+        .map(str::to_owned)
+        .unwrap_or(lowered)
 }
 
 fn doubao_model_config(model: &str) -> Option<(Option<&'static str>, i32, i32)> {
@@ -2702,6 +2730,65 @@ mod tests {
             ),
             vec![("answer".into(), false)]
         );
+    }
+
+    #[test]
+    fn doubao_catalog_and_namespaced_aliases_resolve() {
+        assert!(DOUBAO_CHAT_MODELS.contains(&"auto"));
+        for model in DOUBAO_CHAT_MODELS {
+            assert!(doubao_model_config(model).is_some(), "{model}");
+        }
+        for (raw, canonical) in [
+            (" Doubao/DOUBAO-Pro ", "doubao-2.1-pro"),
+            ("DOUBAO-THINK", "doubao-think"),
+            ("DOUBAO/Auto", "doubao-auto"),
+        ] {
+            assert_eq!(
+                doubao_model_config(&normalize_doubao_model(raw)),
+                doubao_model_config(canonical)
+            );
+        }
+        for raw in ["other/auto", "doubao/doubao/auto", "doubao/unknown"] {
+            assert_eq!(doubao_model_config(&normalize_doubao_model(raw)), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn doubao_health_only_reports_liveness() {
+        let response = router(Provider::Doubao, String::new())
+            .unwrap()
+            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["note"], "仅确认本地服务存活，未验证豆包对话是否成功");
+    }
+
+    #[tokio::test]
+    async fn doubao_sse_yields_streamed_and_buffered_answers() {
+        let sse = "data: {\"text\":\"hello\"}\n\nevent: SSE_REPLY_END\ndata: {}\n\n";
+        for stream in [false, true] {
+            let upstream = reqwest::Response::from(axum::http::Response::new(sse));
+            let response = doubao_chat_response(upstream, "auto".into(), stream).await;
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            if stream {
+                let text = std::str::from_utf8(&bytes).unwrap();
+                let first = text.lines().next().unwrap().strip_prefix("data: ").unwrap();
+                let chunk: Value = serde_json::from_str(first).unwrap();
+                assert_eq!(chunk["choices"][0]["delta"]["content"], "hello");
+                assert!(text.ends_with("data: [DONE]\n\n"));
+            } else {
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["choices"][0]["message"]["content"], "hello");
+            }
+        }
     }
 
     #[test]

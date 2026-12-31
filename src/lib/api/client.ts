@@ -527,6 +527,7 @@ const ROUTES: Record<string, Route> = {
   get_usage_reconcile: { method: "GET", path: "/api/account/usage-reconcile" },
   oauth_start: { method: "POST", path: "/api/oauth/start" },
   oauth_status: { method: "POST", path: "/api/oauth/status" },
+  oauth_decision: { method: "POST", path: "/api/oauth/decision" },
   import_local: { method: "POST", path: "/api/import-local" },
   export_accounts: { method: "POST", path: "/api/export-accounts" },
   export_accounts_to_path: { method: "POST", path: "/api/export-accounts-to-path" },

@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { PageHead } from "../ui";
 import { useV4Store } from "../store";
 import { useAccountsStore } from "@/stores/accounts";
-import { setLocale, useLocale } from "@/lib/i18n";
+import { useNavLanguage, useSidebar } from "../features/shell/navigation";
 import { DonateDialog } from "@/components/donate-dialog";
 import { FusionLanguageSwitcher } from "../features/fusion/i18n/FusionLanguageSwitcher";
 import { AutoCheckUpdateRow, UpdateCheckRow } from "../features/updates/UpdateSettingsRows";
@@ -20,14 +20,15 @@ import "./v4-owned-pages.css";
 function SettingsDemoPage() {
   const navigate = useNavigate();
   const store = useV4Store(useShallow((s) => ({
-    theme: s.theme, sidebarCollapsed: s.sidebarCollapsed, companion: s.companion,
+    theme: s.theme, companion: s.companion,
     readonly: s.readonly, addAudit: s.addAudit, set: s.set,
   })));
   const appVersion = useAccountsStore((s) => s.status?.version ?? s.global.status?.version ?? "");
   const [prefs, setPrefs] = useState({ compact: false, autoStart: true, tray: true });
   const [backupExported, setBackupExported] = useState(false);
   const [donateOpen, setDonateOpen] = useState(false);
-  const locale = useLocale();
+  const { en } = useNavLanguage();
+  const { collapsed, toggle } = useSidebar();
 
   const guard = () => {
     if (store.readonly) { toast("只读模式下不可执行写操作"); return false; }
@@ -53,18 +54,18 @@ function SettingsDemoPage() {
   return (
     <div data-role="settings-page">
       <PageHead
-        eyebrow="系统"
-        title="全局设置"
-        subtitle="管理外观、启动等应用级偏好。"
-        actions={<span className="chip outline">应用级 · 对全部 Agent 生效</span>}
+        eyebrow={en ? "System" : "系统"}
+        title={en ? "Settings" : "全局设置"}
+        subtitle={en ? "Appearance and startup" : "管理外观、启动等应用级偏好。"}
+        actions={<span className="chip outline">{en ? "All agents" : "应用级 · 对全部 Agent 生效"}</span>}
       />
       <div className="grid cols-2">
         <section className="card">
-          <div className="card-head"><h3>外观</h3></div>
+          <div className="card-head"><h3>{en ? "Appearance" : "外观"}</h3></div>
           <div className="kv"><span className="k">主题</span><span className="v"><button type="button" className="btn sm" data-act="toggle-theme" onClick={() => store.set({ theme: store.theme === "dark" ? "light" : "dark" })}>{store.theme === "dark" ? "深色" : "浅色"} · 点击切换</button></span></div>
-          <div className="kv"><span className="k">界面语言</span><span className="v" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><button type="button" className={`btn sm ${locale === "zh" ? "primary" : ""}`} data-act="language-zh" aria-pressed={locale === "zh"} onClick={() => setLocale("zh")}>简体中文</button><button type="button" className={`btn sm ${locale === "en" ? "primary" : ""}`} data-act="language-en" aria-pressed={locale === "en"} onClick={() => setLocale("en")}>English</button><FusionLanguageSwitcher /></span></div>
+          <div className="kv"><span className="k">{en ? "Language · local only" : "界面语言 · 仅本地生效"}</span><FusionLanguageSwitcher /></div>
           {prefRow("compact", "紧凑模式", "缩小间距与行高，一屏显示更多信息")}
-          <div className="kv"><span className="k">左侧导航</span><span className="v"><button type="button" className="btn sm" data-write="" data-act="toggle-sidebar" onClick={() => { if (guard()) store.set({ sidebarCollapsed: !store.sidebarCollapsed }); }}>{store.sidebarCollapsed ? "展开侧栏" : "折叠为图标栏"}</button></span></div>
+          <div className="kv"><span className="k">{en ? "Sidebar" : "左侧导航"}</span><span className="v"><button type="button" className="btn sm" data-write="" data-act="toggle-sidebar" onClick={() => { if (guard()) toggle(); }}>{collapsed ? (en ? "Expand" : "展开侧栏") : (en ? "Collapse" : "折叠为图标栏")}</button></span></div>
           {prefRow("companion", "桌面悬浮窗", "显示网关状态 / 今日请求 / 临期积分的小卡片")}
           <div className="v4-note" style={{ padding: "8px 0 0" }}>Agent 插件与功能插件的开关统一在「扩展」页，这里只保留应用级外观偏好。</div>
         </section>

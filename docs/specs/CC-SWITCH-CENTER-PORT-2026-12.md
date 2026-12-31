@@ -8,7 +8,7 @@
 
 | 层 | 文件 | 说明 |
 |:--|:--|:--|
-| core · MCP | `crates/buddy-switch-core/src/modules/mcp_center.rs`、`mcp_center_apps.rs` | 统一 MCP 服务器库（`store_dir/mcp_center.json`）+ **17 客户端**原生配置读写（Claude / Codex / Gemini / Grok Build / OpenCode / Agy / Copilot / Kimi / CodeBuddy / MiniMax Code / Hermes / DSH / WorkBuddy / Pi / Oh My Pi / ZCode / Qoder CLI）+ 未管理条目发现 + 写失败台账 + JSONC / TOML / YAML 原位编辑 + 连通性测试 |
+| core · MCP | `crates/buddy-switch-core/src/modules/mcp_center.rs`、`mcp_center/transaction.rs`、`mcp_center_apps.rs` | 统一 MCP 服务器库（`store_dir/mcp-center/servers.json`）+ **17 客户端**原生配置读写（Claude / Codex / Gemini / Grok Build / OpenCode / Agy / Copilot / Kimi / CodeBuddy / MiniMax Code / Hermes / DSH / WorkBuddy / Pi / Oh My Pi / ZCode / Qoder CLI）+ 未管理条目发现 + 同步预检与失败恢复 + JSONC / TOML / YAML 原位编辑 + 连通性测试 |
 | core · Skills | `crates/buddy-switch-core/src/modules/agent_skill.rs` | 主副本（默认 `store_dir/agent-skills/store`，可迁移到 `~/.agents/skills`）+ copy / symlink 两种方式投影到 17 客户端 + 未管理 Skill 导入 + 仓库发现（GitHub / **GitLab 实例**（`host` 非 github.com，`group/subgroup`、API v4 树分页 + files raw、内容 sha256 指纹判定更新）/ **Gitea / Forgejo**（`/api/v1/version` 自动探测，git/trees 分页 + raw，blob sha 判定更新）/ skills.sh 搜索）+ 单仓库发现（`discover_single_repo`）+ 更新检查 + ZIP 安装 + 卸载备份（自动备份 / 列表 / 删除 / 恢复，保留最近 20 份）+ 仓库访问令牌（按主机，清单 `repo-tokens.json`，令牌存系统钥匙串，支持 github.com 与 GitLab / Gitea / Forgejo 实例域名）+ 缺失记录清理 + 本地元数据刷新 + 存储位置迁移 + 打开存储目录（`open_dir`） |
 | core · 插件 | `crates/buddy-switch-core/src/modules/agent_plugin.rs` | 通过各客户端 CLI 管理插件：**7 客户端** `claude` / `codex` / `grokbuild` / `mcode` / `openclaw` / `pi` / `agy`；已安装列表、可安装目录（目录条目回填 `installed` / `installedId`，已安装项支持 `catalogId`）、启停、安装（`needsConfiguration`）、卸载、更新（Codex 更新保持原停用状态）、市场增删刷新（市场管理仅 claude / codex / grokbuild）、`PLUGIN_*` 错误码（CLI 缺失 / 终端确认 / 占用 / 更新需重装 / 来源不支持 / 需登录） |
 | Tauri | `src-tauri/src/commands/center_handlers.rs`、`lib.rs` | 46 个命令：`mcp_center_*`（9）/ `skill_center_*`（28）/ `agent_plugins_*`（9）；全部为单 `Value` 参数 `{ payload }` |
@@ -31,6 +31,17 @@
   - OpenClaw：`openclaw plugins list --json` / `plugins install clawhub:<id> --accept-capabilities` / `plugins uninstall|enable|disable|update`；目录来自 `plugins marketplace entries --json`。
   - Pi：`pi list` 文本解析 + 安装目录 `package.json` 补元数据；启停改 `~/.pi/agent/settings.json` 的 `packages`（四类资源全空视为停用，原过滤存 `ccSwitchFilters`）；安装/卸载/更新走 `pi install|remove|update`（本地来源不可交 CLI 时直接改 settings）；目录来自 npm registry `keywords:pi-package`。
   - Antigravity：`agy plugin list --json` / `plugin install|uninstall|enable|disable`；目录来自两份 gstatic marketplace.json（官方 + 合作伙伴）；更新比对远端版本后重新 install。
+
+### MCP 中心：重命名与失败恢复
+
+**读取语义**：仅中心库文件缺失时按初次使用返回空库；读取失败、JSON 损坏、结构或版本异常时，列表、发现、检测和编辑都报告错误。列表与检测在 Web 返回 500，桌面命令返回错误，不回显库原文。库结构有效但有单条服务器记录解析失败时仍保留该条目，单列供核对。
+
+1. **一次保存一个计划**：改服务器 ID 时用 `originalId` 定位旧记录。原记录消失、中心库目标 ID 被占用（含不可读条目），或拟启用客户端已有同名目标时停止。对新勾选集合写新 ID，对原启用集合按适配器规则清理旧 ID；同一文件先在内存合并，再写一次。仅改显示名称不是改 ID。
+2. **预检与提交**：中心写入使用 `sync.lock`。先检查涉及的配置格式、传输类型、路径冲突和可写性，复核源内容及链接目标。预检可建目录或探测文件；通过后先保存恢复文件，再依次写 DSH 备份（如有）、客户端配置、中心库，逐个复核并回读。**不是跨目录原子提交**，其它进程仍可能改文件。
+3. **失败处理**：提交失败时逆序尝试撤回已写文件；仅当目标与本次写入仍匹配才恢复原文或移除本次新建文件，不覆盖检测到的外部修改。回滚冲突、中断或清理失败可能留下 `store_dir/mcp-center/sync-recovery.json`，阻断下一次中心写入，不自动重放。清理失败也可能发生在已提交或已回滚之后。
+4. **人工核对**：暂停同步，按提示路径在本机核对恢复文件的 `path`、`target`、`before`（`null` 表示原先不存在）、当前配置与中心库，保留外部改动。确认结果一致或完成必要恢复后再移走恢复文件、刷新核对；不要直接删除后重试。恢复文件和备份含私密原文，不上传、不粘贴到日志或工单。
+
+**矩阵交互**：窗口宽度 ≤1024 px 且未选客户端时默认显示首列，可切换单个或「全部客户端」。筛选只改变显示，行级全部启停仍针对全部可用客户端；行、列批量开关逐项调用，可能部分成功。一次重新同步共用一个计划，失败横幅按原因合并客户端，同一原因可能涉及整批目标；重试针对失败客户端。读取失败时不展示旧数据供写入，先重试读取。
 
 ## 3. 与旧实现的关系
 

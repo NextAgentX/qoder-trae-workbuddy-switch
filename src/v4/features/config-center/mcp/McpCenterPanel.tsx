@@ -5,9 +5,10 @@
  * 写入失败重试横幅 + 不可读条目清理 + 行操作（测试 / 复制 JSON / 编辑 / 删除）+ 新增 / 编辑抽屉。
  * 数据与写操作全部走 `mcp_center_*` 真实命令；样式沿用本仓 v4 Rhea 体系。
  */
-import { useCallback, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
 
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { asError } from "@/lib/api/client";
 import { openReleaseUrl } from "@/lib/update";
 import {
@@ -40,17 +41,29 @@ function failedOnly(outcomes: McpSyncOutcome[]): McpSyncOutcome[] {
   return outcomes.filter((item) => !item.ok);
 }
 
-function describeFailures(outcomes: McpSyncOutcome[]): string {
-  return outcomes
-    .filter((item) => !item.ok)
-    .map((item) => `${item.label}${item.error ? `：${item.error}` : ""}`)
-    .join("；");
+function groupFailures(outcomes: McpSyncOutcome[]) {
+  const groups = new Map<string, Set<string>>();
+  for (const item of outcomes) {
+    const reason = item.error || "未返回错误详情";
+    const labels = groups.get(reason) ?? new Set<string>();
+    labels.add(item.label);
+    groups.set(reason, labels);
+  }
+  return Array.from(groups);
 }
 
 export function McpCenterPanel() {
   const view = useAsyncData(mcpCenterList);
-  const data = view.data;
+  // 刷新失败时 useAsyncData 保留上次结果，不能再从旧发现项发起写入。
+  const data = view.error ? null : view.data;
   const [query, setQuery] = useState("");
+  const [client, setClient] = useState<string>();
+  const [compact, setCompact] = useState(() => window.innerWidth <= 1024);
+  useEffect(() => {
+    const resize = () => setCompact(window.innerWidth <= 1024);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
   const [editor, setEditor] = useState<{ open: boolean; initial: McpCenterServer | null }>({
     open: false,
     initial: null,
@@ -59,6 +72,7 @@ export function McpCenterPanel() {
   const [busyCell, setBusyCell] = useState<string | null>(null);
   const [resyncing, setResyncing] = useState(false);
   const [failures, setFailures] = useState<McpSyncOutcome[]>([]);
+  const [writeError, setWriteError] = useState("");
   const [connectivity, setConnectivity] = useState<Record<string, McpConnectivityResult>>({});
   const [checking, setChecking] = useState<Record<string, boolean>>({});
   const [checkingAll, setCheckingAll] = useState(false);
@@ -68,6 +82,8 @@ export function McpCenterPanel() {
 
   const servers = data?.servers ?? [];
   const appInfos = data?.appInfos ?? [];
+  const selected = appInfos.find((info) => info.app === client) ?? (compact && client !== "all" ? appInfos[0] : undefined);
+  const columns = selected ? [selected] : appInfos;
   const discovered = data?.discovery.servers ?? [];
   const failedApps = data?.discovery.failedApps ?? [];
   const unreadable = data?.unreadable ?? [];
@@ -93,12 +109,13 @@ export function McpCenterPanel() {
 
   async function handleToggle(server: McpCenterServer, app: McpAppKey, enabled: boolean) {
     const cellKey = `${server.id}:${app}`;
+    setWriteError("");
     setBusyCell(cellKey);
     try {
       await mcpCenterToggleApp(server.id, app, enabled);
       await reload();
     } catch (e) {
-      toast(`切换失败：${asError(e)}`);
+      setWriteError(`${server.name} · ${labelOf(app)} 切换失败：${asError(e)}`);
     } finally {
       setBusyCell(null);
     }
@@ -108,19 +125,19 @@ export function McpCenterPanel() {
     const targets = servers.filter((server) => Boolean(server.apps[app]) !== enable);
     if (targets.length === 0) return;
     setBusyCell(`column:${app}`);
-    const failed: McpSyncOutcome[] = [];
+    setWriteError("");
+    const failed: string[] = [];
     for (const server of targets) {
       try {
         await mcpCenterToggleApp(server.id, app, enable);
       } catch (e) {
-        failed.push({ app, label: server.name, ok: false, error: asError(e) });
+        failed.push(`${server.name}：${asError(e)}`);
       }
     }
     await reload();
     setBusyCell(null);
     if (failed.length > 0) {
-      setFailures((prev) => [...failedOnly(prev), ...failed]);
-      toast(`${label}：${failed.length} 个服务器切换失败`);
+      setWriteError(`${label}：${failed.length} 个服务器切换失败\n${failed.join("\n")}`);
     } else {
       toast(enable ? `已在 ${label} 启用 ${targets.length} 个服务器` : `已在 ${label} 停用 ${targets.length} 个服务器`);
     }
@@ -229,6 +246,7 @@ export function McpCenterPanel() {
     const targets = appInfos.filter((info) => info.available).map((info) => info.app as McpAppKey);
     if (targets.length === 0) return;
     setBusy(`row:${server.id}`);
+    setWriteError("");
     const failures: string[] = [];
     for (const app of targets) {
       if (Boolean(server.apps[app]) === enabled) continue;
@@ -240,12 +258,13 @@ export function McpCenterPanel() {
     }
     await reload();
     setBusy(null);
-    if (failures.length > 0) toast(`${enabled ? "启用" : "停用"}「${server.name}」部分失败：${failures.join("；")}`);
+    if (failures.length > 0) setWriteError(`${enabled ? "启用" : "停用"}「${server.name}」部分失败：\n${failures.join("\n")}`);
     else toast(`${enabled ? "已启用" : "已停用"}「${server.name}」的全部可用客户端`);
   }
 
   async function handleResync(apps?: string[]) {
     setResyncing(true);
+    setWriteError("");
     try {
       const outcomes = await mcpCenterResync(apps);
       const failed = failedOnly(outcomes);
@@ -257,7 +276,7 @@ export function McpCenterPanel() {
         toast(`已重新同步到 ${outcomes.length} 个客户端`);
       }
     } catch (e) {
-      toast(`重新同步失败：${asError(e)}`);
+      setWriteError(`重新同步失败：${asError(e)}`);
     } finally {
       setResyncing(false);
     }
@@ -320,10 +339,10 @@ export function McpCenterPanel() {
         subtitle="一份中心库，按客户端矩阵写入各自的原生配置"
         actions={
           <>
-            <button type="button" className="btn sm" disabled={resyncing || view.loading} data-write="" onClick={() => void handleResync()}>
+            <button type="button" className="btn sm" disabled={resyncing || view.loading || !!view.error} data-write="" onClick={() => void handleResync()}>
               <Icon name="refresh" size={13} /> {resyncing ? "同步中…" : "重新同步"}
             </button>
-            <button type="button" className="btn sm" data-write="" onClick={() => handleOpenEditor(null)}>
+            <button type="button" className="btn sm" disabled={!data} data-write="" onClick={() => handleOpenEditor(null)}>
               <Icon name="plus" size={13} /> 添加服务器
             </button>
           </>
@@ -340,9 +359,22 @@ export function McpCenterPanel() {
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
-          <span className="tiny">
-            共 {servers.length} 个服务器 · {appInfos.length} 个客户端
-          </span>
+          {appInfos.length > 0 && (
+            <Select value={selected?.app ?? "all"} onValueChange={setClient}>
+              <SelectTrigger size="sm" aria-label="筛选矩阵客户端"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部客户端</SelectItem>
+                {appInfos.map((info) => (
+                  <SelectItem key={info.app} value={info.app}>{info.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          {data && (
+            <span className="tiny">
+              共 {servers.length} 个服务器 · {appInfos.length} 个客户端
+            </span>
+          )}
           <span className="grow" />
           <button
             type="button"
@@ -409,17 +441,21 @@ export function McpCenterPanel() {
           </div>
         ) : null}
 
+        {writeError && (
+          <div className="notice bad" role="alert" style={{ marginBottom: 10, overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+            {writeError}
+          </div>
+        )}
         {failures.length > 0 ? (
-          <div className="notice bad" data-role="mcp-failure-banner" style={{ marginBottom: 10 }}>
+          <div className="notice bad" role="alert" data-role="mcp-failure-banner" style={{ marginBottom: 10, overflowWrap: "anywhere" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <b>有 {failures.length} 个客户端写入失败</b>
-              <span className="tiny">{describeFailures(failures)}</span>
               <span className="grow" />
               <button
                 type="button"
                 className="btn sm"
                 data-write=""
-                disabled={resyncing}
+                disabled={resyncing || view.loading || !!view.error}
                 onClick={() => void handleResync(Array.from(new Set(failures.map((item) => item.app))))}
               >
                 <Icon name="refresh" size={12} /> 重试
@@ -428,6 +464,9 @@ export function McpCenterPanel() {
                 关闭
               </button>
             </div>
+            {groupFailures(failures).map(([reason, labels]) => (
+              <div key={reason} style={{ whiteSpace: "pre-wrap" }}>{Array.from(labels).join("、")}：{reason}</div>
+            ))}
           </div>
         ) : null}
 
@@ -456,7 +495,7 @@ export function McpCenterPanel() {
         ) : null}
 
         {view.error ? (
-          <div className="notice bad" data-role="mcp-load-error">
+          <div className="notice bad" role="alert" data-role="mcp-load-error" style={{ overflowWrap: "anywhere" }}>
             <b>读取 MCP 中心失败</b>
             <div className="tiny" style={{ marginTop: 4 }}>{view.error}</div>
             <button type="button" className="btn sm" style={{ marginTop: 8 }} onClick={() => void reload()}>
@@ -483,12 +522,12 @@ export function McpCenterPanel() {
             <table
               className="tbl mx-table"
               data-role="mcp-matrix-table"
-              style={{ "--mx-cols": appInfos.length } as CSSProperties}
+              style={{ "--mx-cols": columns.length } as CSSProperties}
             >
               <thead>
                 <tr>
                   <th className="mx-server">服务器</th>
-                  {appInfos.map((info) => {
+                  {columns.map((info) => {
                     const app = info.app as McpAppKey;
                     const enabledCount = servers.filter((server) => server.apps[app]).length;
                     return (
@@ -534,7 +573,7 @@ export function McpCenterPanel() {
                         </div>
                         {conn?.detail ? <div className="tiny" style={{ marginTop: 2 }}>{conn.detail}</div> : null}
                       </td>
-                      {appInfos.map((info) => {
+                      {columns.map((info) => {
                         const app = info.app as McpAppKey;
                         const cellKey = `${server.id}:${app}`;
                         return (

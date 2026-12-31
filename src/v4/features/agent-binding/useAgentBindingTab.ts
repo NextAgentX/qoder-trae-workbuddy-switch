@@ -132,10 +132,9 @@ export function useAgentBindingTab(onBindingsLoaded?: (payload: AgentBindingsPay
         onBindingsLoaded?.(value);
       } else {
         const message = asError(bindingsResult.reason);
+        setError(message);
         if (options.silent) {
           toast.error(`刷新绑定列表失败：${message}`);
-        } else {
-          setError(message);
         }
       }
 

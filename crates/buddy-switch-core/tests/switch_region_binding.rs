@@ -11,7 +11,7 @@
 //!
 //! 全部 fixture 写入一个临时目录，并把进程级环境变量 `BUDDY_SWITCH_HOME` 指向它
 //! （`config::home_dir()` 的覆盖缝）。测试结束时：
-//! - 断言**真实**用户目录 `~/.buddy-switch/` 与真实认证文件仍与开始时完全一致；
+//! - 写入前后都断言账号库与两区认证候选均位于夹具内，不读取真实用户目录的文件；
 //! - 恢复 `BUDDY_SWITCH_HOME` 并清理临时目录。
 //!
 //! ## 可证伪性
@@ -95,7 +95,8 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 /// 变量期间仍持锁。
 struct IsolatedHome {
     _lock: MutexGuard<'static, ()>,
-    previous: Option<String>,
+    previous: Option<std::ffi::OsString>,
+    previous_config: Option<std::ffi::OsString>,
     dir: PathBuf,
 }
 
@@ -104,13 +105,16 @@ impl IsolatedHome {
         let lock = ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let previous = std::env::var(BUDDY_SWITCH_HOME_ENV).ok();
+        let previous = std::env::var_os(BUDDY_SWITCH_HOME_ENV);
+        let previous_config = std::env::var_os("WORKBUDDY_CONFIG_DIR");
         let dir = unique_temp_dir(label);
         fs::create_dir_all(&dir).expect("create isolated home");
         std::env::set_var(BUDDY_SWITCH_HOME_ENV, &dir);
+        std::env::remove_var("WORKBUDDY_CONFIG_DIR");
         Self {
             _lock: lock,
             previous,
+            previous_config,
             dir,
         }
     }
@@ -122,6 +126,11 @@ impl IsolatedHome {
 
 impl Drop for IsolatedHome {
     fn drop(&mut self) {
+        if let Some(value) = &self.previous_config {
+            std::env::set_var("WORKBUDDY_CONFIG_DIR", value);
+        } else {
+            std::env::remove_var("WORKBUDDY_CONFIG_DIR");
+        }
         match &self.previous {
             Some(value) => std::env::set_var(BUDDY_SWITCH_HOME_ENV, value),
             None => std::env::remove_var(BUDDY_SWITCH_HOME_ENV),
@@ -147,33 +156,13 @@ fn write_fixtures(home: &Path) {
     }
 }
 
-/// 真实用户目录关键路径的快照，用于证明隔离测试未触碰真实数据。
-#[derive(Debug, PartialEq, Eq)]
-struct RealHomeSnapshot {
-    store_dir_exists: bool,
-    accounts: Option<Vec<u8>>,
-    accounts_global: Option<Vec<u8>>,
-    cn_auth: Option<Vec<u8>>,
-    global_auth: Option<Vec<u8>>,
-}
-
-fn file_bytes(path: &Path) -> Option<Vec<u8>> {
-    if path.is_file() {
-        fs::read(path).ok()
-    } else {
-        None
-    }
-}
-
-fn real_home_snapshot() -> RealHomeSnapshot {
-    let home = dirs::home_dir().expect("real home dir");
-    let store = home.join(".buddy-switch");
-    RealHomeSnapshot {
-        store_dir_exists: store.is_dir(),
-        accounts: file_bytes(&store.join("accounts.json")),
-        accounts_global: file_bytes(&store.join("accounts.global.json")),
-        cn_auth: file_bytes(&home.join(auth_rel("workbuddy-desktop.info"))),
-        global_auth: file_bytes(&home.join(auth_rel("workbuddy-desktop-ai.info"))),
+fn assert_fixture_paths(home: &Path) {
+    assert_eq!(config::store_dir(), home.join(".buddy-switch"));
+    for region in [Region::Cn, Region::Global] {
+        assert!(auth_file::relocated_auth_file_path_for(region).starts_with(home));
+        for path in auth_file::legacy_auth_candidates_for(region) {
+            assert!(path.starts_with(home));
+        }
     }
 }
 
@@ -461,7 +450,7 @@ fn futures_block_on<F: std::future::Future>(future: F) -> F::Output {
 #[test]
 fn cn_wrapper_binds_cn_region_and_leaves_global_untouched() {
     let home = IsolatedHome::new("switch-cn-binding");
-    let real_before = real_home_snapshot();
+    assert_fixture_paths(home.path());
 
     // 隔离缝必须生效：否则下面的 fixture 会写进真实 home。
     assert_eq!(config::home_dir(), home.path().to_path_buf());
@@ -512,17 +501,13 @@ fn cn_wrapper_binds_cn_region_and_leaves_global_untouched() {
         "a failed CN switch must not touch the Global auth file"
     );
 
-    assert_eq!(
-        real_home_snapshot(),
-        real_before,
-        "the real user home must be untouched by the isolated test"
-    );
+    assert_fixture_paths(home.path());
 }
 
 #[test]
 fn switch_account_for_global_binds_global_region_and_leaves_cn_untouched() {
     let home = IsolatedHome::new("switch-global-binding");
-    let real_before = real_home_snapshot();
+    assert_fixture_paths(home.path());
 
     assert_eq!(config::home_dir(), home.path().to_path_buf());
     write_fixtures(home.path());
@@ -570,11 +555,7 @@ fn switch_account_for_global_binds_global_region_and_leaves_cn_untouched() {
         "a failed Global switch must not touch the CN auth file"
     );
 
-    assert_eq!(
-        real_home_snapshot(),
-        real_before,
-        "the real user home must be untouched by the isolated test"
-    );
+    assert_fixture_paths(home.path());
 }
 
 #[test]

@@ -833,19 +833,32 @@ pub fn upsert_collected_account(
 pub fn upsert_collected_account_for(
     region: Region,
     accounts: &mut Vec<Value>,
-    mut collected: Value,
+    collected: Value,
 ) -> Result<Value, String> {
-    let collected_uid = get_str(&collected, "uid");
-    let collected_email = identity_email(&collected);
-    let matches_identity = |existing: &Value| {
+    merge_collected(accounts, collected, |matches| {
+        load_trash_for(region).iter().any(|entry| matches(&entry.account))
+    })
+}
+
+fn identity_matcher(collected: &Value) -> impl Fn(&Value) -> bool {
+    let collected_uid = get_str(collected, "uid");
+    let collected_email = identity_email(collected);
+    move |existing: &Value| {
         if let Some(uid) = collected_uid.as_deref() {
             return get_str(existing, "uid").as_deref() == Some(uid);
         }
         collected_email
             .as_deref()
             .is_some_and(|email| identity_email(existing).as_deref() == Some(email))
-    };
+    }
+}
 
+fn merge_collected(
+    accounts: &mut Vec<Value>,
+    mut collected: Value,
+    in_trash: impl FnOnce(&dyn Fn(&Value) -> bool) -> bool,
+) -> Result<Value, String> {
+    let matches_identity = identity_matcher(&collected);
     let matching_indexes: Vec<usize> = accounts
         .iter()
         .enumerate()
@@ -855,18 +868,8 @@ pub fn upsert_collected_account_for(
     // Auto-import must not silently defeat a successful soft delete while the
     // official client still holds that account's login session. An account in
     // the trash is only reintroduced by the explicit restore path.
-    if matching_indexes.is_empty() && collected_has_identity(&collected) {
-        let trash = load_trash_for(region);
-        let matching_trash: Vec<usize> = trash
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| matches_identity(&entry.account).then_some(index))
-            .collect();
-        if !matching_trash.is_empty() {
-            // KeepTrash as the source of truth; refreshing a tombstone must not
-            // rewrite the trash entry or create a duplicate live account.
-            return Err("账号已在回收站中；如要重新启用，请从回收站恢复或显式重新添加".to_string());
-        }
+    if matching_indexes.is_empty() && collected_has_identity(&collected) && in_trash(&matches_identity) {
+        return Err("账号已在回收站中；如要重新启用，请从回收站恢复或显式重新添加".to_string());
     }
 
     let matching_index = match matching_indexes.as_slice() {
@@ -962,6 +965,82 @@ pub fn upsert_collected_account_for(
     }
 
     Ok(collected)
+}
+
+pub(super) struct PendingLogin {
+    pub collected: Value,
+    pub target: (String, i64),
+}
+
+pub(super) enum LoginSave {
+    Saved(Value),
+    Pending(PendingLogin),
+}
+
+/// 仅交互登录可请求恢复；确认时在双锁内重查原 id 和删除批次，绝不回退为新增。
+pub(super) fn save_login_for(
+    region: Region,
+    collected: Value,
+    expected: Option<(String, i64)>,
+    deadline: i64,
+) -> std::io::Result<LoginSave> {
+    let live_path = accounts_file_for(region);
+    let trash_path = accounts_trash_file_for(region);
+    with_account_file_locks(&[&live_path, &trash_path], || {
+        let conflict = || Error::other("账号或回收站状态已变化，请重新登录");
+        // 检查阶段不触发 CN 旧数据迁移或损坏文件隔离。
+        let (mut accounts, raw) = read_accounts_strict(&live_path)?;
+        let mut trash = load_trash_checked_locked(&trash_path)?;
+        let matches = identity_matcher(&collected);
+        let mut candidates = trash.iter().enumerate().filter(|(_, e)| matches(&e.account));
+        if crate::modules::config::now_secs() >= deadline
+            || !has_unexpired_plain_token(&collected)
+            || !collected_has_identity(&collected)
+        {
+            return Err(conflict());
+        }
+        let restoring = expected.is_some();
+        if let Some((index, entry)) = candidates.next() {
+            let id = nonempty_field(&entry.account, "id").ok_or_else(conflict)?;
+            let uid = nonempty_field(&entry.account, "uid");
+            let clashes = |a: &Value| {
+                matches(a) || resolve_account_key(a, id) || uid.is_some_and(|u| resolve_account_key(a, u))
+            };
+            if candidates.next().is_some()
+                || entry.origin_scope != scope_of_wb_region(region)
+                || entry.expires_at <= now_ms()
+                || accounts.iter().any(clashes)
+                || trash.iter().enumerate().any(|(i, e)| i != index && clashes(&e.account))
+            {
+                return Err(conflict());
+            }
+            let target = (id.to_owned(), entry.deleted_at);
+            match expected {
+                None => return Ok(LoginSave::Pending(PendingLogin { collected, target })),
+                Some(old) if old != target => return Err(conflict()),
+                Some(_) => accounts.push(trash.remove(index).account),
+            }
+        } else if restoring || accounts.iter().filter(|a| matches(a)).count() > 1 {
+            return Err(conflict());
+        }
+        if region == Region::Cn {
+            let normalized = normalize_workbuddy_accounts(&accounts);
+            if normalized != accounts {
+                backup_accounts_before_migration(&live_path, raw.as_deref().ok_or_else(conflict)?)?;
+                accounts = normalized;
+            }
+        }
+        // 已持有回收站锁，复用同一快照，避免嵌套加锁。
+        let saved = merge_collected(&mut accounts, collected, |matches| {
+            trash.iter().any(|entry| matches(&entry.account))
+        })
+        .map_err(Error::other)?;
+        write_accounts_unlocked(&live_path, &accounts)?;
+        if restoring {
+            save_trash_to_path(&trash_path, &trash)?;
+        }
+        Ok(LoginSave::Saved(saved))
+    })
 }
 
 /// 使用统一身份规则保存采集到的账号（CN）。

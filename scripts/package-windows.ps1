@@ -198,10 +198,12 @@ if ($SkipStamp) {
 } else {
   & $nodeExe $stampScript
   if ($LASTEXITCODE -ne 0) { Fail "版本戳写入失败 (exit $LASTEXITCODE)。" }
-  # 校验所有载体一致 —— 漏改一处就是「安装包叫 A、界面显示 B」那类难查的问题。
-  & $nodeExe $stampScript --check
-  if ($LASTEXITCODE -ne 0) { Fail "版本载体校验不通过（存在漏改的版本号）。" }
 }
+& $nodeExe $stampScript --check
+if ($LASTEXITCODE -ne 0) { Fail "版本载体校验不通过（存在漏改的版本号）。" }
+$notesScript = Join-Path $PSScriptRoot "prepare-release-notes.mjs"
+if ($SkipStamp) { & $nodeExe $notesScript --check } else { & $nodeExe $notesScript }
+if ($LASTEXITCODE -ne 0) { Fail "内置版本说明生成或校验失败。" }
 $stampedVer = [string]((Get-Content -LiteralPath (Join-Path $Root "package.json") -Raw | ConvertFrom-Json).version)
 Write-Host ("      本次打包版本：{0}" -f $stampedVer) -ForegroundColor Green
 

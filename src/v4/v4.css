@@ -69,8 +69,12 @@
 #v4-app [hidden]{display:none!important}
 #v4-app, #v4-app{height:100%;margin:0;overflow:hidden}
 #v4-app{background:var(--background);color:var(--foreground);font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","Microsoft YaHei",sans-serif;font-size:13.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
-#v4-app button:where(:not(.cc-reader-root *, .cc-reader-portal *)), #v4-app input:where(:not(.cc-reader-root *, .cc-reader-portal *)), #v4-app select:where(:not(.cc-reader-root *, .cc-reader-portal *)){font:inherit;color:inherit}
-#v4-app button:where(:not(.cc-reader-root *, .cc-reader-portal *)){background:none;border:0;cursor:pointer;padding:0}
+/* 只重置旧壳按钮。带样式的 shadcn 控件需要保留边框、内边距与选中态；
+   无样式的 dropdown / popover 触发器仍沿用旧壳。 */
+#v4-app input:where(:not(.cc-reader-root *, .cc-reader-portal *)), #v4-app select:where(:not(.cc-reader-root *, .cc-reader-portal *)){font:inherit;color:inherit}
+#v4-app button:where(:not(.cc-reader-root *, .cc-reader-portal *, [data-slot="button"], [data-slot="tabs-trigger"], [data-slot="select-trigger"], [data-slot="switch"], [data-slot="checkbox"])){
+  font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0
+}
 #v4-app svg:where(:not(.cc-reader-root *, .cc-reader-portal *)){width:16px;height:16px;display:block;flex-shrink:0}
 #v4-app kbd{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:10.5px;padding:2px 5px;border-radius:5px;background:var(--muted);border:1px solid var(--border);color:var(--muted-fg)}
 #v4-app ::-webkit-scrollbar{width:9px;height:9px}
@@ -758,4 +762,3 @@
 #v4-app [data-prototype-version="v4"] .v4-plugin-hero .v4-hero-meta{margin-left:0}
 
 }
-

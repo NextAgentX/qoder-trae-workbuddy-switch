@@ -549,6 +549,12 @@ pub async fn oauth_status(login_id: String, region: Option<String>) -> Value {
     oauth::oauth_poll_for(region, &login_id).await
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub async fn oauth_decision(login_id: String, region: Region, restore: bool) -> Result<Value, String> {
+    require_capability(Product::Workbuddy, capability::Capability::Oauth)?;
+    Ok(oauth::oauth_decision_for(region, &login_id, restore))
+}
+
 /// POST /api/import-local —— 导入本机当前账号（按 region）。
 ///
 /// ⚠️ **别名**：P5 T03 起前端改调参数化命令 [`accounts_import_local`]（带 `scope`）。

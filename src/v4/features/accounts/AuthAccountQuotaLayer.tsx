@@ -53,7 +53,7 @@ export function AuthAccountQuotaLayer({ agentFilter = "all" }: AuthAccountQuotaL
         <h3>授权账号额度</h3>
         <span className="card-sub">来自统一账号投影 accounts_overview · 与账号页 / 网关 / 供应商订阅卡同一数据源</span>
         <span className="grow" />
-        <span className="chip outline">{agents.reduce((n, a) => n + a.accounts.length, 0)} 个账号</span>
+        {overview && !error && <span className="chip outline">{agents.reduce((n, a) => n + a.accounts.length, 0)} 个账号</span>}
         <button
           type="button"
           className="btn sm ghost"

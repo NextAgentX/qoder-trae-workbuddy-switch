@@ -228,7 +228,7 @@ export function ConfigWiringPanel() {
 
   async function runRestore(t: WiringTargetStatus) {
     // restore 写命令在 demo 下由 B4 内存 mock 承接，走同一套成功/失败路径。
-    const ok = window.confirm(`确认恢复「${t.name}」到接入前状态？\n\n将剔除本工具写入的托管块（可从备份恢复）。`);
+    const ok = window.confirm(`确认恢复「${t.name}」到首次接入前的状态？\n\n托管字段被修改、删除或缺少可靠备份时会停止。通过 Agent 绑定接入的客户端，请回绑定页解绑。`);
     if (!ok) return;
     setBusyKey(`restore:${t.target}`);
     try {

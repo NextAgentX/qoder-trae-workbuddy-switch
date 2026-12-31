@@ -177,6 +177,13 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
         return;
       }
 
+      // 通道可能已撤回或切换目标，不能安装与用户读到的说明不同的版本。
+      if (!update?.hasUpdate || candidate.version !== latest) {
+        await candidate.close();
+        setError(t("wbSettings.update.noSignaturePackage"));
+        setStage("error");
+        return;
+      }
       setTargetVersion(candidate.version);
       setDownloadUrl(getDownloadUrl(candidate.rawJson));
       setStage("downloading");

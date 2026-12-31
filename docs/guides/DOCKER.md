@@ -56,16 +56,15 @@ docker compose down                   # 停止（命名卷里的数据保留）
 
 | 标签 | 含义 |
 |:---|:---|
-| `latest` | 最近一次 **tag 发布**（不等于 `main` 最新代码） |
-| `2026.10.191740` | 与 Releases 的 tag 一一对应（去掉 `v` 前缀），镜像内 `buddy-switch version` 报告的就是它 |
-| `2026.10` | 该月的最后一次发布 |
+| `latest` | 最近成功推送的稳定版镜像，不跟随 `main` 或预发版 |
+| `preview` | 最近成功推送的预览版镜像，不覆盖 `latest` |
+| 完整版本号 | 对应 Release 标签去掉 `v`，保留 `-rc.N` 等后缀；不再生成月份标签 |
 | `edge` | **手动触发**工作流构建的当前分支，只用于验证，不保证可用 |
 
 架构：`linux/amd64` + `linux/arm64`，同一个 tag 下是一条多架构 manifest list，
 `docker pull` 会按当前机器自动选。**没有** `arm/v7`（32 位 ARM 请自行改 Dockerfile 构建）。
 
-标签由 `.github/workflows/docker.yml` 在推 `v*` tag 时自动发布（两个架构各跑一台**原生**
-runner，再由 merge job 拼 manifest）。手动触发该工作流只产出 `edge`。
+容器默认执行 `serve --no-open`，请手动打开浏览器。需要固定版本时请选择完整版本号。
 
 ### 镜像可见性
 
@@ -264,7 +263,7 @@ docker run --rm -v buddy-switch-data:/data -v "$PWD:/backup" alpine \
 
 ```
 frontend (node:22)  →  npm ci && npm run build  →  dist/
-builder  (rust:1.98) →  cargo build --release -p buddy-switch-server  →  二进制
+builder  (rust:1.98) →  cargo build --locked --release -p buddy-switch-server  →  二进制
 runtime  (debian:12) →  二进制 + ca-certificates + curl
 ```
 
@@ -285,16 +284,13 @@ runtime  (debian:12) →  二进制 + ca-certificates + curl
 
 ### 发布路径（CI）
 
-`.github/workflows/docker.yml` 在推 `v*` tag 时自动发布 `ghcr.io/nextagentx/buddy-switch`：
+推送 `v*` 标签且 `PUBLISH_RELEASES=true` 时，`build.yml` 要等质量检查、完整构建和 GitHub Release 发布成功，才调用 `docker.yml` 推送 `ghcr.io/nextagentx/buddy-switch`。因此 Release 可用不代表对应镜像已就绪。
 
-1. **版本戳只在 tag 触发时盖**（`stamp-version.sh --tag "$GITHUB_REF_NAME"`）：两个架构各跑一次，
-   但取值来自同一个 tag，结果一致。手动触发**不盖** —— `gen-release-notes.mjs` 是按 tag 取提交
-   区间的，时间戳版本在 git 里没有对应 ref，它只会打一条 warning 并**跳过写文件**，随后
-   `check:scope` 在 docker build 里红（错误信息只说「内置说明是 vA，应用版本是 vB」）。
+1. 两个架构核对同一提交、版本和通道，按标签盖戳，复用发布流程生成的说明。手动运行 `docker.yml` 只更新 `edge`，沿用所选提交的版本和说明。两条路径都校验版本戳与内置说明。
 2. `build` 在两个**原生** runner 上构建（`ubuntu-latest` = amd64、`ubuntu-24.04-arm` = arm64），
    各自 `push-by-digest` 推一个无名 digest。**不用 QEMU**：Rust release 编译在模拟下慢一个
    数量级，而本项目 `rusqlite` 走 `bundled`，等于用模拟器再编一份 SQLite 的 C 源码。
-3. `merge` 用 `docker buildx imagetools create` 把两个 digest 拼成 manifest list，再打 tag。
+3. `merge` 先把两个 digest 合成临时 `staging-*` 清单，确认包含 amd64 和 arm64 后再更新相应标签。
    ⚠️ 同一个 tag 不能由两个 job 各推一次，否则后到的会覆盖先到的、`latest` 只剩一个架构。
 
 镜像名是**字符串契约**，同时出现在本文件、`README*.md`、`docker-compose.yml` 与 workflow 里；

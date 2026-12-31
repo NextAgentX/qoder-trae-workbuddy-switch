@@ -44,16 +44,25 @@ function expect(cond, message) {
 async function boot() {
   const html = fs.readFileSync(path.join(__dirname, FILE), "utf8");
   const errors = [];
+  const toastTimers = [];
   const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(String((e && e.message) || e)));
   const dom = new JSDOM(html, {
     runScripts: "dangerously",
     url: "https://proto.local/" + FILE,
     pretendToBeVisual: true,
-    virtualConsole: vc
+    virtualConsole: vc,
+    beforeParse(window) {
+      const schedule = window.setTimeout.bind(window);
+      window.setTimeout = (fn, ms, ...args) => {
+        if (ms === 3600) return toastTimers.push(() => fn(...args));
+        return schedule(fn, ms, ...args);
+      };
+    }
   });
   await sleep(80);
   dom.__errors = errors;
+  dom.toastTimers = toastTimers;
   return dom;
 }
 
@@ -608,11 +617,17 @@ async function boot() {
   /* ---------- V. 重置演示数据 ---------- */
   await step("V1 重置演示数据：恢复 6 供应商 / 2 绑定 / 3 Key / 网关启用", async () => {
     clickT("reset-demo");
-    await sleep(15);
+    const oldTimer = dom.toastTimers.at(-1);
+    clickT("reset-demo");
+    const currentTimer = dom.toastTimers.at(-1);
+    expect(oldTimer && oldTimer !== currentTimer, "两次重置必须各自安排提示关闭");
+    oldTimer();
     const st = S();
     expect(st.providers.length === 6 && st.bindings && Object.keys(st.bindings).length === 2 && st.keys.length === 3, "重置后状态未还原");
     expect(st.gateway.enabled === true, "重置后网关应启用");
-    expect(text(doc.getElementById("toasts")).indexOf("演示数据已重置") >= 0, "重置应有 toast");
+    expect(text(doc.getElementById("toasts")).includes("演示数据已重置"), "旧回调不能清除新提示");
+    currentTimer();
+    expect(!text(doc.getElementById("toasts")), "本轮提示应按时消失");
     return "reset ok";
   });
 

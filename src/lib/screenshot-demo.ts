@@ -124,7 +124,7 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
       const scope = String(args?.scope ?? DEMO_ACCOUNT_SCOPE);
       const mem = demoAccountStore(scope);
       const key = String(args?.key ?? "");
-      const index = mem.trash.findIndex((entry) => entry.key === key);
+      const index = mem.trash.findIndex((entry) => entry.originScope === scope && entry.key === key);
       if (index < 0) throw new Error("回收站中没有该账号");
       const [entry] = mem.trash.splice(index, 1);
       mem.live.push({
@@ -148,7 +148,7 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
       const scope = String(args?.scope ?? DEMO_ACCOUNT_SCOPE);
       const mem = demoAccountStore(scope);
       const key = String(args?.key ?? "");
-      const index = mem.trash.findIndex((entry) => entry.key === key);
+      const index = mem.trash.findIndex((entry) => entry.originScope === scope && entry.key === key);
       if (index < 0) throw new Error("回收站中没有该账号");
       mem.trash.splice(index, 1);
       return { ok: true };
@@ -1021,4 +1021,3 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     default: throw new Error(t("shared.demo.error.missingReadOnly", { command }));
   }
 }
-

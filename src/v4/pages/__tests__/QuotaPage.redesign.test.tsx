@@ -212,7 +212,7 @@ function gatewayDimDay(key: string, total: number, patch: Record<string, unknown
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
-  accountsMocks.useV4AccountsShared.mockReturnValue({ accounts: ACCOUNTS, loading: false, reload: vi.fn() });
+  accountsMocks.useV4AccountsShared.mockReturnValue({ accounts: ACCOUNTS, loading: false, failed: new Set(), reload: vi.fn() });
   apiMocks.getCreditStatistics.mockResolvedValue(CREDIT_STATS);
   apiMocks.getQuotaForecast.mockResolvedValue(FORECAST);
   apiMocks.getV4Policies.mockResolvedValue({ policies: POLICIES });
@@ -296,6 +296,19 @@ describe("QuotaPage 重设计 · 账本覆盖条", () => {
 });
 
 describe("QuotaPage 重设计 · 额度 tab", () => {
+  it("账号分区失败时保留独立读取的积分，隐藏未证实的账号数、临期及余额，支持重试", async () => {
+    const reload = vi.fn();
+    accountsMocks.useV4AccountsShared.mockReturnValue({ accounts: [], loading: false, failed: new Set(["wb-cn"]), reload });
+    renderPage();
+    await waitFor(() => expect(q('[data-role="quota-tab-kpi"]')?.textContent).toContain("12,480"));
+    expect(qa('[data-role="quota-tab-kpi"]')).toHaveLength(2);
+    expect(q('.agp-chip-all .agp-chip-n')).toBeNull();
+    expect(q('[data-role="independent-ledger-card"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("7 天内无到期积分包");
+    fireEvent.click(q('[data-role="quota-page"] > [role="status"] button')!);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it("4 张 tab 头 KPI：每张带账本小签「WB 积分」+ 单位「积分」+ 截至时间；本月已用/临期值来自真实统计", async () => {
     renderPage();
     await waitFor(() => expect(qa('[data-role="quota-tab-kpi"]').length).toBe(4));
@@ -548,6 +561,7 @@ describe("QuotaPage 重设计 · P2 增强", () => {
           : a,
       ),
       loading: false,
+      failed: new Set(),
       reload: vi.fn(),
     });
     apiMocks.getExternalGatewayUsage.mockResolvedValue({

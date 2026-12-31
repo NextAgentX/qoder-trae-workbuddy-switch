@@ -1,22 +1,21 @@
 # Buddy Switch
 
-**WorkBuddy / TraeWork 多账号管理工具**（webui 形态）：启动本地服务后用浏览器操作，能力与桌面 App 一致。
+**WorkBuddy / TraeWork 多账号管理工具**（WebUI 形态）：启动本地服务后用浏览器操作，桌面端的整包更新不适用于 CLI。
 
 > 桌面 App（Tauri）请从 [GitHub Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) 下载安装包。
 > 在线只读演示：<https://nextagentx.github.io/qoder-trae-workbuddy-switch/>
 
-> **本包（`@nextagentx/buddy-switch`）暂未发布到 npm**（npmjs 账号侧受限，通道已就绪但未开启）。
-> 在开启之前，请用下面的「从 GitHub Releases 直接下载」方式获取 webui 形态；通道开启后以 npm 命令为准。
+> npm 是可选分发渠道。请以对应版本的 Release 资产和 npm 实际可用的标签为准。
 
 ## 安装与运行
 
-### 当前可用：从 GitHub Releases 下载裸二进制
+### 从 GitHub Releases 下载裸二进制
 
-在 [Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) 资产里取对应平台的
+在[稳定版](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest)或[发布列表](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases)中标为 Pre-release 的具体版本下，选择对应平台的
 `buddy-switch-cli-<platform>-<arch>`（Windows 带 `.exe`），直接运行即可：
 
 ```bash
-# macOS / Linux
+# 以 macOS Apple Silicon 为例
 chmod +x ./buddy-switch-cli-darwin-arm64
 ./buddy-switch-cli-darwin-arm64          # 启动本地服务 + 自动打开浏览器
 ./buddy-switch-cli-darwin-arm64 serve    # 只起服务，不开浏览器（--port 指定端口）
@@ -27,10 +26,13 @@ chmod +x ./buddy-switch-cli-darwin-arm64
 > macOS 未签名会触发 Gatekeeper：先执行 `xattr -d com.apple.quarantine <二进制路径>`。
 > Windows 会弹 SmartScreen，选「仍要运行」。
 
-### npm 安装（通道开启后可用）
+无参数启动会尝试打开浏览器；显式 `serve` 或 `--no-open` 只启动服务。`--help`、`--version` 不启动服务；未知子命令或无效的服务启动参数会打印用法并以退出码 2 结束。
+
+### npm 安装（对应标签可用时）
 
 ```bash
-npm i -g @nextagentx/buddy-switch
+npm i -g @nextagentx/buddy-switch@latest   # 稳定版
+# npm i -g @nextagentx/buddy-switch@preview  # 预览版，二选一
 
 buddy-switch              # 启动本地服务 + 自动打开浏览器
 buddy-switch serve        # 只起服务，不开浏览器（--port 指定端口）
@@ -38,9 +40,9 @@ buddy-switch status       # 终端查看当前账号
 buddy-switch version      # 版本号
 ```
 
-默认监听 `127.0.0.1:57890`。二进制以「平台分包」形式发布（`@nextagentx/buddy-switch-<platform>-<arch>`），
-主包把它声明为 `optionalDependencies`，安装时 npm 自动装好，`postinstall` 只负责把二进制复制到 `bin/`——
-因此**不依赖 GitHub，国内镜像（npmmirror）也能稳定安装**。
+默认监听 `127.0.0.1:57890`。安装时需保留 `optionalDependencies`，让 npm 拉取匹配的平台分包，再由 `postinstall` 复制二进制到 `bin/`。
+
+发布流程要求 `PUBLISH_RELEASES=true` 且 GitHub Release 成功；另开 `PUBLISH_NPM=true` 才会先发平台分包、再发主包。预发版使用 `preview`，不覆盖 `latest`。是否开启 npm 都保留 Release 中的 CLI 二进制。
 
 ## 两个产品分区
 

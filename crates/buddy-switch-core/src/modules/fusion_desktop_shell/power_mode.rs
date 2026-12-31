@@ -158,11 +158,11 @@ extern "system" {
         hProcess: *mut c_void,
         processInformationClass: u32,
         processInformation: *mut c_void,
-        processInformationSize: usize,
+        processInformationSize: u32,
     ) -> i32;
 }
 
-/// 受控 FFI 封装：对给定进程句柄开启 / 解除 Power Throttling。
+/// 受控 FFI 封装：Windows 调用方借出有效进程句柄，本函数不接管句柄所有权。
 ///
 /// - `enable = true`：`control_mask = state_mask = EXECUTION_SPEED`；
 /// - `enable = false`：两个 mask 均为 0（解除节流）。
@@ -170,11 +170,14 @@ extern "system" {
 /// 不在单测里直接改测试进程自身的电源节流状态；生产装配层调用，平台不支持时返回
 /// [`Err`]。绝不触碰子进程优先级。
 pub fn apply_power_throttling_to_process(
-    process_handle: *mut c_void,
+    #[cfg(windows)] process_handle: std::os::windows::io::BorrowedHandle<'_>,
+    #[cfg(not(windows))] process_handle: *mut c_void,
     enable: bool,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
+        use std::os::windows::io::AsRawHandle;
+        let process_handle = process_handle.as_raw_handle();
         if process_handle.is_null() {
             return Err("process handle is null".to_string());
         }
@@ -183,18 +186,18 @@ pub fn apply_power_throttling_to_process(
         } else {
             0
         };
-        let state = ProcessPowerThrottlingState {
+        let mut state = ProcessPowerThrottlingState {
             version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
             control_mask: mask,
             state_mask: mask,
         };
-        // SAFETY: `state` 为栈上有效 `repr(C)` 结构，句柄由调用方保证有效。
+        // SAFETY: 句柄的借用覆盖本次调用；state 是有效的 repr(C) 缓冲区，长度参数为 DWORD。
         let ok = unsafe {
             SetProcessInformation(
                 process_handle,
                 PROCESS_POWER_THROTTLING,
-                &state as *const _ as *mut c_void,
-                core::mem::size_of::<ProcessPowerThrottlingState>(),
+                (&mut state as *mut ProcessPowerThrottlingState).cast(),
+                core::mem::size_of::<ProcessPowerThrottlingState>() as u32,
             )
         };
         if ok == 0 {

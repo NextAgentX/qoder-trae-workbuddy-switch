@@ -1097,6 +1097,7 @@
                 "bind_addr",
                 "port",
                 "allow_non_loopback",
+                "allow_ips",
                 "version",
                 // 账号池视图 + 最近失败原因（与 Trae 侧 `trae_gateway_status` 对位）。
                 "pools",
@@ -1112,6 +1113,7 @@
             "base_url must be present for the frontend"
         );
         assert!(!body.as_object().unwrap().contains_key("baseUrl"));
+        assert_eq!(body["allow_ips"], json!([]));
         // `pools` 的两个版本键**恒定存在**：空池不是「未知」，前端据此直接渲染两张卡。
         assert_eq!(
             exact_keys(&body["pools"]),
@@ -1131,6 +1133,7 @@
                 "bind_addr",
                 "port",
                 "allow_non_loopback",
+                "allow_ips",
                 "log_keep",
                 "log_bodies",
                 "per_key_rate_limit",
@@ -1154,6 +1157,7 @@
                 "route_log_keep",
             ])
         );
+        assert_eq!(body["allow_ips"], json!([]));
 
         // keys：仅 keys 键。
         //
@@ -1629,6 +1633,32 @@
             resolved, home,
             "BUDDY_SWITCH_HOME override must resolve home_dir() to the isolated temp dir"
         );
+    }
+
+    #[tokio::test]
+    async fn corrupt_mcp_library_is_not_an_empty_success() {
+        use std::io::Write;
+        let _guard = test_guard();
+        let home = isolated_home();
+        let dir = buddy_switch_core::modules::config::store_dir().join("mcp-center");
+        assert!(dir.starts_with(home));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut fixture = tempfile::Builder::new()
+            .prefix("servers.json")
+            .rand_bytes(0)
+            .tempfile_in(&dir)
+            .unwrap();
+        assert_eq!(fixture.path(), dir.join("servers.json"));
+        fixture.write_all(b"{fixture-secret").unwrap();
+        let _cleanup = fixture.into_temp_path();
+        for uri in ["/api/center/mcp/list", "/api/center/mcp/check"] {
+            let (status, body) = call_api(Method::POST, uri, Some(json!({"payload": {}}))).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(body["ok"], false);
+            assert_eq!(body["code"], "center.internal_error");
+            assert_eq!(body["error"], "MCP 中心库解析失败");
+            assert!(!body.to_string().contains("fixture-secret"));
+        }
     }
 
     // -----------------------------------------------------------------------

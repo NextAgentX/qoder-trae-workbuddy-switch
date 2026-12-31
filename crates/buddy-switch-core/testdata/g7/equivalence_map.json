@@ -43704,7 +43704,7 @@
         {
           "kind": "existing_ts_test",
           "path": "src/v4/__tests__/settings-language-row.test.tsx",
-          "testName": "点击 简体中文：界面切回中文并写入 language=zh；当前语言按钮带 aria-pressed"
+          "testName": "点击 简体中文：界面切回中文并写入 language=zh"
         }
       ],
       "matchKeywords": [
@@ -55458,7 +55458,7 @@
         {
           "kind": "existing_ts_test",
           "path": "src/v4/__tests__/settings-language-row.test.tsx",
-          "testName": "点击 简体中文：界面切回中文并写入 language=zh；当前语言按钮带 aria-pressed"
+          "testName": "点击 简体中文：界面切回中文并写入 language=zh"
         }
       ],
       "matchKeywords": [

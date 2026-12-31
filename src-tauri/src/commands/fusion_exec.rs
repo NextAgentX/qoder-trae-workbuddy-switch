@@ -12,8 +12,9 @@ pub async fn fusion_exec_config_apply(
     files_json: Option<String>,
     target_root: Option<String>,
     confirm: Option<bool>,
+    plan_id: Option<String>,
 ) -> Result<Value, String> {
-    super::fusion_exec_logic::run_fusion_exec_config_apply(files_json, target_root, confirm)
+    super::fusion_exec_logic::run_fusion_exec_config_apply(files_json, target_root, confirm, plan_id)
         .await
 }
 

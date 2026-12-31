@@ -90,7 +90,7 @@ export function AgentBindingTab({ onBindingsLoaded }: AgentBindingTabProps) {
       <SectionCard
         title="Agent 绑定"
         subtitle="消费端：把 Agent 的 Base URL / Key / 模型指向统一网关的某个供应商命名空间；状态来自配置文件（wired / drifted / not-wired）"
-        actions={
+        actions={payload && (
           <AgentBindingActions
             boundCount={boundCount}
             driftCount={driftCount}
@@ -101,8 +101,11 @@ export function AgentBindingTab({ onBindingsLoaded }: AgentBindingTabProps) {
             onVerifyAll={() => void verifyAll()}
             onRefresh={() => void load({ silent: true })}
           />
-        }
+        )}
       >
+        {error && payload ? (
+          <div role="alert" className="notice warn">刷新绑定列表失败，以下为上次结果：{error}</div>
+        ) : null}
         {gwRunning === false ? (
           <GatewayStoppedBanner gwStarting={gwStarting} onStart={() => void startGateway()} />
         ) : null}
@@ -258,7 +261,7 @@ export function AgentBindingTab({ onBindingsLoaded }: AgentBindingTabProps) {
           <span className="mono"> openai-responses</span> → responses，其余 → chat；
           ③ 各客户端按其官方配置入口写入 baseUrl / Key / 模型（托管块格式见后端 agent_wiring 目标规格）；
           其余用户配置原样保留；
-          ④ 写入后下次新会话生效，漂移可「编辑重新保存」或「校验」。
+          ④ 写入后下次新会话生效。出现漂移时先核对配置与首次备份，「校验」不会覆盖手工修改。
         </div>
       </SectionCard>
 

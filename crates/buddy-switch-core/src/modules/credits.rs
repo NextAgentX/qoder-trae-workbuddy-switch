@@ -888,22 +888,26 @@ fn should_probe_enterprise_quota(resources: &[Value], account: &Value) -> bool {
     resources.is_empty() && enterprise_id(account).is_some()
 }
 
-fn merge_resources(summary_resources: Vec<Value>, detail_resources: Vec<Value>) -> Vec<Value> {
-    let detail_codes: HashSet<String> = detail_resources
-        .iter()
-        .filter_map(|resource| {
-            first_value(resource, &["packageCode", "PackageCode"])
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect();
-    let mut resources = detail_resources;
-    resources.extend(summary_resources.into_iter().filter(|resource| {
-        first_value(resource, &["packageCode", "PackageCode"])
-            .and_then(Value::as_str)
-            .map(|code| !detail_codes.contains(code))
-            .unwrap_or(true)
-    }));
+fn resource_code(resource: &Value) -> Option<&str> {
+    first_value(resource, &["packageCode", "PackageCode"])
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+}
+
+fn merge_resources(summary_resources: Vec<Value>, mut resources: Vec<Value>) -> Vec<Value> {
+    // 明细可能仍列有已不适用的体验包。只有成功的汇总才会传入 Packages；
+    // 没有可比包码时保留明细，缺码项不猜归属，同一包的多个明细批次也不折叠。
+    let active: HashSet<_> = summary_resources.iter().filter_map(resource_code).collect();
+    if !active.is_empty() {
+        resources.retain(|item| resource_code(item).is_none_or(|code| active.contains(code)));
+    }
+    let detail_codes: HashSet<_> = resources.iter().filter_map(resource_code).collect();
+    let missing = summary_resources
+        .into_iter()
+        .filter(|item| resource_code(item).is_none_or(|code| !detail_codes.contains(code)))
+        .collect::<Vec<_>>();
+    resources.extend(missing);
     resources
 }
 
@@ -1946,6 +1950,63 @@ mod tests {
         assert_eq!(merged[1]["remaining"], 40.0);
         assert_eq!(merged[2]["packageCode"], "free");
         assert_eq!(merged[2]["remaining"], 300.0);
+    }
+
+    #[test]
+    fn summary_excludes_obsolete_trial_from_batches_total_and_snapshot() {
+        const NOW: i64 = 1_797_505_000_000;
+        let home = tempfile::tempdir().unwrap();
+        let _guard = crate::modules::config::HomeOverrideGuard::set(home.path());
+        let summary = json!({"code": 0, "data": {"Packages": [
+            {"PackageCode":"base", "CycleRemainCapacity":0},
+            {"PackageCode":"paid", "CycleRemainCapacity":"116.53242287"},
+            {"PackageCode":"gift", "CycleRemainCapacity":"715.89023709"}
+        ]}});
+        let paid = json!({"code": 0, "data": {"Accounts": [
+            {"PackageCode":"paid", "CycleRemainCapacity":"116.53242287"}
+        ]}});
+        let free = json!({"code": 0, "data": {"Accounts": [
+            {"packageCode":"gift", "CycleRemainCapacity":100},
+            {"packageCode":"gift", "CycleRemainCapacity":200},
+            {"packageCode":"gift", "CycleRemainCapacity":300},
+            {"packageCode":"gift", "CycleRemainCapacity":100},
+            {"packageCode":"gift", "CycleRemainCapacity":"15.89023709"},
+            {"packageCode":"trial", "CycleRemainCapacity":500}
+        ]}});
+        let rows = normalized_new_resources(&summary, &paid, &free, NOW).unwrap();
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows.iter().filter(|r| r["packageCode"] == "gift").count(), 5);
+        assert!(!rows.iter().any(|r| r["packageCode"] == "trial"));
+        let result = credit_result(&json!({"id":"fixture"}), rows, NOW);
+        assert!((result["totalRemaining"].as_f64().unwrap() - 832.42265996).abs() < 1e-8);
+        let saved = credit_usage::load_snapshots();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0]["remaining"], result["totalRemaining"]);
+
+        for fallback in [
+            json!({"code":500, "data":{"Packages":[{"PackageCode":"gift"}]}}),
+            json!({"code":0, "data":{"Packages":[]}}),
+            json!({"code":0, "data":{}}),
+        ] {
+            let rows = normalized_new_resources(&fallback, &paid, &free, NOW).unwrap();
+            assert_eq!(rows.len(), 7);
+            let result = credit_result(&json!({}), rows, NOW);
+            assert!((result["totalRemaining"].as_f64().unwrap() - 1332.42265996).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn blank_codes_neither_filter_other_packages_nor_match_each_other() {
+        let rows = merge_resources(
+            vec![json!({"packageCode":" "})],
+            vec![json!({"packageCode":"other"}), json!({"packageCode":" "})],
+        );
+        assert_eq!(rows.len(), 3);
+        let rows = merge_resources(
+            vec![json!({"packageCode":" paid "})],
+            vec![json!({"packageCode":"paid"}), json!({}), json!({"packageCode":"old"})],
+        );
+        assert_eq!(rows, vec![json!({"packageCode":"paid"}), json!({})]);
     }
 
     #[test]

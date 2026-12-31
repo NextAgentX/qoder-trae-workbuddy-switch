@@ -5,7 +5,6 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("@/lib/api/fusion-wave4", () => ({
-  fusionConfigApplyPreview: vi.fn(),
   fusionYamlMergePreview: vi.fn(),
   fusionSchemaSafetyCheck: vi.fn(),
 }));
@@ -20,6 +19,7 @@ import {
   buildConfigPreviewSummary,
   isValidTargetRelativePath,
   runConfigApplyFlow,
+  runConfigPreviewFlow,
   runModeSwitchFlow,
   type ConfigExecApi,
   type FusionExecEnvelope,
@@ -131,6 +131,31 @@ describe("config-logic · 两段式事务下发流", () => {
   beforeEach(() => vi.clearAllMocks());
 
   const validFiles = '[{"path":"settings.json","content":"{}"}]';
+  const input = { filesJson: validFiles, targetRoot: "fusion-sandbox/claude" };
+  const file = { path: "settings.json", bytes: 2, action: "create", beforeSha256: null, afterSha256: "a".repeat(64) };
+  const plan = { ...input, planId: "ticket", demo: false, files: [{ ...file, before: null, after: file.afterSha256 }] };
+  const receipt = { ...okEnvelope, applied: true, planId: "ticket", targetRoot: input.targetRoot,
+    writtenCount: 1, files: [{ ...file, readbackSha256: file.afterSha256 }] };
+
+  it("预览和执行使用同一个接口；无计划或目标、内容过期一律拦截", async () => {
+    const api = execApi({ applyConfigApply: vi.fn(async () => ({ ok: true, confirmed: false, applied: false,
+      preview: { targetRoot: input.targetRoot, planId: "ticket", files: [file] } })) });
+    const preview = await runConfigPreviewFlow(input, api);
+    expect(api.applyConfigApply).toHaveBeenCalledWith({ ...input, confirm: false });
+    expect(preview.plan?.planId).toBe("ticket");
+    expect((await runConfigApplyFlow(api, input, { confirmed: true })).ok).toBe(false);
+    for (const changed of [{ ...input, targetRoot: "fusion-sandbox/other" }, { ...input, filesJson: validFiles + " " }]) {
+      expect((await runConfigApplyFlow(api, changed, { confirmed: true, plan: preview.plan })).ok).toBe(false);
+    }
+    expect(api.applyConfigApply).toHaveBeenCalledTimes(1);
+  });
+
+  it("缺失回读或回读与计划不符不得报成功", async () => {
+    for (const response of [okEnvelope, { ...receipt, files: [{ ...file, readbackSha256: "wrong" }] }]) {
+      const api = execApi({ applyConfigApply: vi.fn(async () => response) });
+      expect((await runConfigApplyFlow(api, input, { confirmed: true, plan })).ok).toBe(false);
+    }
+  });
 
   it("预检失败：不调用执行接口，返回错误", async () => {
     const api = execApi();
@@ -150,12 +175,13 @@ describe("config-logic · 两段式事务下发流", () => {
   });
 
   it("确认后调用执行接口，参数严格带 confirm: true", async () => {
-    const api = execApi({ applyConfigApply: vi.fn(async () => okEnvelope) });
-    const result = await runConfigApplyFlow(api, { filesJson: validFiles, targetRoot: "fusion-sandbox/claude" }, { confirmed: true });
+    const api = execApi({ applyConfigApply: vi.fn(async () => receipt) });
+    const result = await runConfigApplyFlow(api, input, { confirmed: true, plan });
     expect(api.applyConfigApply).toHaveBeenCalledTimes(1);
     expect(api.applyConfigApply).toHaveBeenCalledWith({
       filesJson: validFiles,
       targetRoot: "fusion-sandbox/claude",
+      planId: "ticket",
       confirm: true,
     });
     expect(result.ok).toBe(true);
@@ -166,7 +192,7 @@ describe("config-logic · 两段式事务下发流", () => {
     const api = execApi({
       applyConfigApply: vi.fn(async () => ({ ok: false, error: "落盘被拒" })),
     });
-    const result = await runConfigApplyFlow(api, { filesJson: validFiles, targetRoot: "fusion-sandbox/claude" }, { confirmed: true });
+    const result = await runConfigApplyFlow(api, input, { confirmed: true, plan });
     expect(result.ok).toBe(false);
     expect(result.error).toBe("落盘被拒");
   });
@@ -175,7 +201,7 @@ describe("config-logic · 两段式事务下发流", () => {
     const api = execApi({
       applyConfigApply: vi.fn(async () => ({ ok: true, confirmed: false })),
     });
-    const result = await runConfigApplyFlow(api, { filesJson: validFiles, targetRoot: "fusion-sandbox/claude" }, { confirmed: true });
+    const result = await runConfigApplyFlow(api, input, { confirmed: true, plan });
     expect(result.ok).toBe(false);
     expect(result.error).toBe("未确认，未写入");
   });
@@ -184,7 +210,7 @@ describe("config-logic · 两段式事务下发流", () => {
     const api = execApi({
       applyConfigApply: vi.fn(async () => { throw new Error("磁盘已满"); }),
     });
-    const result = await runConfigApplyFlow(api, { filesJson: validFiles, targetRoot: "fusion-sandbox/claude" }, { confirmed: true });
+    const result = await runConfigApplyFlow(api, input, { confirmed: true, plan });
     expect(result.ok).toBe(false);
     expect(result.error).toBe("磁盘已满");
   });

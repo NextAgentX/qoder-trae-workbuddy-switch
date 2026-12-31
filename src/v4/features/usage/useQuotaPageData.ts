@@ -15,6 +15,7 @@ import type { ExternalCreditAccount } from "@/lib/api";
 import { recordExternalBalanceSamples } from "@/lib/external-platforms";
 import { useV4Store } from "../../store";
 import { useV4AccountsShared as useV4Accounts, type V4Account } from "../../useAccountsData";
+import { hasCompleteAccounts } from "../shell/read-state";
 import { useV4Policies } from "../policies/useV4Policies";
 import { useAgentPluginStore } from "../plugins/useAgentPluginStore";
 import { useAgentPluginPersistence } from "../plugins/useAgentPluginPersistence";
@@ -58,7 +59,10 @@ export function useQuotaPageData() {
     quotaTab: s.quotaTab, set: s.set, qPriority: s.qPriority,
     addAudit: s.addAudit, readonly: s.readonly, anno: s.anno,
   })));
-  const { accounts, loading } = useV4Accounts();
+  const source = useV4Accounts();
+  const { accounts } = source;
+  const loading = source.loading || source.aggregatePending;
+  const accountsReady = hasCompleteAccounts(source);
 
   // —— v13 Agent 筛选条（logo-only，状态在 features/plugins 的 zustand store） ——
   const quotaAgentRaw = useAgentPluginStore(useShallow((s) => s.quotaAgent));
@@ -168,7 +172,7 @@ export function useQuotaPageData() {
         const meta = getAgentPlugin(id)!;
         const list = accounts.filter((a) => meta.accountScopes.includes(a.scope));
         const provider = independentProviderOf(id);
-        if (provider && list.length > 0) {
+        if (accountsReady && provider && list.length > 0) {
           recordExternalBalanceSamples(
             provider,
             list.map((a): ExternalCreditAccount => {
@@ -195,7 +199,7 @@ export function useQuotaPageData() {
         const balance = numbers.length ? numbers.reduce((s, v) => s + v, 0) : null;
         return { id, name: meta.name, port: meta.port ?? 0, count: list.length, balance, unit };
       }),
-    [accounts],
+    [accounts, accountsReady],
   );
 
   const dailyPoints = useMemo(() => {
@@ -297,6 +301,8 @@ export function useQuotaPageData() {
   return {
     store,
     accounts,
+    accountsReady,
+    reloadAccounts: source.reload,
     loading,
     quotaAgent,
     agentEnabled,

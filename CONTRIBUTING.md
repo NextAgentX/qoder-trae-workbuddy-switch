@@ -32,18 +32,18 @@
 3. 本地至少跑一遍：
 
 ```bash
-npm install
+npm ci
 npm run build     # tsc 类型检查 + API 契约校验（check:api）+ 前端构建
-cargo test        # Rust 单元测试
+npm run test:rust # 临时目录、环境白名单、单线程，默认不跑真机用例
 ```
 
-`npm run build` 已经包含 `npm run check:api`；只改了 Rust 侧或路由表时，单独跑 `npm run check:api` 就够。
+`npm run check:api` 可快速核对接口，但不能替代测试。Rust 定向测试使用 `node scripts/test-rust-isolated.cjs --locked -p buddy-switch-core --lib -- --test-threads=1`。避免在日常用户环境直接运行 `cargo test`；目录隔离的范围见[开发指南](docs/guides/DEVELOPMENT.md)。
 
 4. 改了界面就附截图（浅色 / 深色各一张更好）
 
 ### PR 自检清单
 
-- [ ] `npm run build` 与 `cargo test` 都通过
+- [ ] `npm run build`、`npm run test:rust` 与 `cargo fmt --all -- --check` 都通过
 - [ ] 动过 API 命令名或路由 ⇒ `npm run check:api` 通过
 - [ ] diff 里没有真实凭据、本地数据文件或日志
 - [ ] 新增的界面元素在深色模式下可读

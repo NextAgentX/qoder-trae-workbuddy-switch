@@ -129,6 +129,8 @@ export interface OAuthStartResult {
 
 export interface OAuthPollResult {
   done: boolean;
+  restoreRequired?: boolean;
+  cancelled?: boolean;
   result?: AccountMeta;
   error?: string;
 }

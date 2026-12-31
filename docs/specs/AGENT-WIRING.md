@@ -3,7 +3,7 @@
 > 状态：已落地（2026-12-17）· 接入目标（v15 扩到 14 个）的 plan / apply / verify / restore + 漂移检测 + 测通分类、
 > 写入前运行中守卫、D3 Key 绑定字段（client / model_plan / models）已落地；向导已挂到统一网关概览页。
 > **v15 增量（2026-12-22）**：接入目标扩到 **14 个**；zcode / mcode / omp / pi / grokbuild 按参考实现落真实结构，
-> 漂移判定改为**条目感知的托管字段子集匹配**；备份 / 还原口径收紧（只剔除本工具托管条目，保留用户自有条目）。
+> 漂移判定改为**条目感知的托管字段子集匹配**；当前还原以首次接入基线为准，写前检查比状态展示更严格（见「写操作纪律」）。
 > **v16 收尾（2026-12-22）**：dsh 由 fail-closed 收口为**三件联动已落地**（多 profile 补丁序列 +
 > `.credentials.yaml` 顶层 refs + `.env` 同名引用，独立子模块 `agent_wiring/dsh.rs`），前端解除禁用；
 > 详见 `.tmp/v16-handoff/V4-DSH-FOLLOWUP.md`。
@@ -27,7 +27,7 @@
 - 预检（dry-run 差异预览，不写文件）；
 - 一键接入（先备份 → 写入 → 回读校验 → 失败回滚）；
 - 漂移检测（写入指纹 vs 当前托管块比对）；
-- 一键还原（只剔除本工具托管块）；
+- 一键还原（核对首次基线，恢复被覆盖的原值）；
 - 一键测通（一次极小补全，归类鉴权 / 配额 / 模型不存在 / 网关不可达）。
 
 ## 14 个接入目标矩阵（v15；id 发布后不得改名）
@@ -53,10 +53,10 @@
 
 ### dsh 三件联动落地口径（v16 收尾，`agent_wiring/dsh.rs`）
 
-- **多 profile 补丁序列**：写 `~/.dsh/profiles/{web,desktop}/cordis.patch.yml`（首次创建），`headless` / `acp` 仅在目录已存在时写；补丁为顶层 YAML 序列，路由挂在 `llm-pi-ai` 条目 `config.providers.buddy-switch` 下，字段 `displayName/apiKeyEnv/api/baseURL/models`（`api` 由 `wire_api` 映射：`responses → openai-responses`，其余 `openai-completions`）。子集解析器支持嵌套 map / 块序列 / flow 标量；dsh 自身写出的多行 plain / 引号标量按 YAML 折叠规则并为单行，另支持行内 `#` 注释、浮点数与引号键（如 `"off": none`）。upsert 保留其它条目与外路由，restore 移除本工具路由并剪枝空 `providers/config/条目`。
+- **多 profile 补丁序列**：写 `~/.dsh/profiles/{web,desktop}/cordis.patch.yml`（首次创建），`headless` / `acp` 仅在目录已存在时写；补丁为顶层 YAML 序列，路由挂在 `llm-pi-ai` 条目 `config.providers.buddy-switch` 下，字段 `displayName/apiKeyEnv/api/baseURL/models`（`api` 由 `wire_api` 映射：`responses → openai-responses`，其余 `openai-completions`）。子集解析器支持嵌套 map / 块序列 / flow 标量；dsh 自身写出的多行 plain / 引号标量按 YAML 折叠规则并为单行，另支持行内 `#` 注释、浮点数与引号键（如 `"off": none`）。upsert 保留其它条目与外路由。
 - **凭据双写**：`.credentials.yaml` 仅做顶层 `refs` 文本增删改（`BUDDY_SWITCH_DSH_KEY → sk-…`），`records`（dsh 自有 OAuth grant store，含 access/refresh）逐行原样保留；`.env` 写同名 `BUDDY_SWITCH_DSH_KEY=…`（兼容 `export ` 前缀）。三处引用同名，verify 逐槽位子集比对。
 - **遮蔽拒绝**：home 级 `~/.dsh/cordis.patch.yml` 若存在非 null `llm-pi-ai` `config`（cc-switch `dsh_config.rs:688-691` 口径），apply 以 `agent.wiring.parse_failed` 拒绝且 0 写入；只读 verify 仍返回 `not-wired`。
-- **备份 / 回滚 / 回读**：多文件同名 `cordis.patch.yml` 按相对 home 路径拼名备份到状态目录，避免同时间戳覆盖；apply 写后逐文件回读（profile 路由子集 + refs/env 值相等），失败回滚原字节；restore 先备份、仅重写含本工具路由 / refs / env 的文件，失败回滚。
+- **备份 / 回读 / 还原**：各 profile 的同名补丁分别备份。apply 回读路由与 refs/env；restore 按首次基线核对整组补丁、凭据文件和环境文件。profile 集合变化或任一文件内容变化时停止，不单独清理某一路由。
 - **前端**：`src/lib/agent-wiring.ts` 的 dsh 条目已移除 `disabled` / `disabledReason`；`AgentBindingRow.tsx` 恢复可写，未选供应商时由通用表单校验（`validateBindingForm`）禁用应用按钮。
 - **仍开放**：补丁采用「子集解析 → 结构重排」，注释与原始缩进会规范化（写入前整文件备份），未达 cc-switch 的字节级 splice 档。
 
@@ -98,14 +98,16 @@
 ## 写操作纪律（红线）
 
 1. **预检失败 0 写入**：JSON / JSONC 目标先解析现有文件；解析失败即中止，原文件字节不变。
-2. **先备份 → 再写入 → 回读校验 → 失败回滚**：备份落在本工具自己的状态目录
-   `~/.buddy-switch/agent-wiring/<target>/backups/<iso>/`，不污染客户端目录；
-   写入后自读一遍核对托管块 == 期望值；任一步失败把原字节写回。
-3. **只动自己的块 / 字段**：其余键值保留；还原只剔除本工具托管条目——标记块剔除整段 span；JSON 根级按 `managed` 快照剔除本工具写入的顶层键；数组块按条目识别键（`name` 优先，其次 `id`）剔除托管条目，用户自有条目保留。
+2. **首次基线与本次备份分开**：已有文件按文件备份至 `~/.buddy-switch/agent-wiring/<target>/backups/<uuid>/`。`state.json` 记录入口归属、托管快照、路径摘要、首次备份定位与原文摘要、最后写入摘要。重新应用或换绑仍做写前备份，但沿用首次原值；还原成功清除状态后才开始新一轮。状态和备份都按私密数据保管。
+3. **整组检查后还原**（`agent_wiring/baseline.rs`）：先核对归属、基线完整性、文件集合、路径及首次备份摘要。旧记录缺基线、备份丢失或损坏、托管字段被改或删除时停止，不从最近备份猜原值。通常要求现文与最后写入一致，按首次原文恢复；首次不存在的文件可留下空配置（JSON/JSONC 为 `{}`、DSH 的 `.yml` 为 `[]`、其余为空文本），不保证删文件或逐字节复原。
+   - **有限合并**：Claude Code 重写或还原时，三项托管 `env` 值仍匹配才允许保留可兼容的其它 JSON 改动；还原按原先有无分别恢复或移除，可能重新排版。Copilot 仅还原时允许托管 `providers` 条目完全一致的合并，保留其它条目。其余目标即使仅格式或非托管字段变化，也可能阻止重写或还原。
+   - **失败边界**：写前复核，写后回读，失败尝试回滚；还原回读或状态清理失败时只尝试撤回仍与本次写入一致的文件。客户端文件、接入状态和绑定台账不是跨目录原子提交，报错后应核对现场与备份。
 4. **条目感知的子集漂移**：apply 后把托管字段快照记进 `state.json`；verify 按状态记录里的 `managed` 快照逐 slot 做**托管字段子集匹配**（不再整块指纹全等）——托管块内用户自有的其它键值保留且不计为漂移；块内托管字段被改 / 缺失 / 标记损坏仍判 `drifted`。`fingerprint` 字段仍按原契约回传。数组目标同样按条目定位托管条目后做字段子集比对，混入的自有阵列条目不计漂移。
 5. **凭据红线**：产出 / 写入文本不得命中 `backup::CREDENTIAL_KEYS`
    （`access_token` / `refresh_token` / `accessToken` / `refreshToken` / `$wbEncrypted` / `jwt` 等键名）。
    接入写入的是本网关自己的 `sk-uni-…` Key；core 侧写入前过一遍 `contains_credential_key`。
+
+6. **双入口互斥**：客户端接入与 Agent 绑定的应用、还原共用进程内写锁。已有归属时须从原入口还原或解绑，再换入口；已有绑定记录但缺接入状态时停止写入。绑定台账不可读或解析失败时，写前归属检查报错。`plan` 或 `verify` 通过不代表写前检查通过；已读状态缺可靠基线时，原本的 `wired` 降为 `drifted`。
 
 ## 状态与分类线串（前端 / 后端 / 原型逐字一致）
 

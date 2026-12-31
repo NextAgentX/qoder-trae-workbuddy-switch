@@ -59,7 +59,7 @@ fn to_value<T: Serialize>(value: T) -> Result<Value, String> {
 #[tauri::command]
 pub async fn mcp_center_list(payload: Value) -> Result<Value, String> {
     let _ = payload;
-    tauri::async_runtime::spawn_blocking(|| to_value(mcp_center::list_view()))
+    tauri::async_runtime::spawn_blocking(|| mcp_center::list_view().and_then(to_value))
         .await
         .map_err(|e| format!("读取 MCP 中心失败：{e}"))?
 }
@@ -116,7 +116,7 @@ pub async fn mcp_center_resync(payload: Value) -> Result<Value, String> {
 #[tauri::command]
 pub async fn mcp_center_check(payload: Value) -> Result<Value, String> {
     let ids = opt_str_list(&payload, "ids").unwrap_or_default();
-    let results = mcp_center::check_servers(&ids).await;
+    let results = mcp_center::check_servers(&ids).await?;
     to_value(results)
 }
 

@@ -5,14 +5,14 @@
  * 调用，断言不抛且返回非 undefined —— 防止新增 case 漏写返回、或参数敏感分支在空参下崩溃
  * （demo 构建 build:demo 与截图流程都依赖这些 mock）。
  *
- * 个别 case 必须带最小合法参数（探测后登记到 MIN_ARGS）；确实需要特殊夹具 / 真实定时器的
- * case 才允许进 SKIP，并必须写明原因（不得静默跳过）。
+ * 个别 case 需要最小合法参数（MIN_ARGS）；回收站的动态 key 从真实的演示删除流程获取。
  */
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 
 import { screenshotDemoResponse } from "@/lib/screenshot-demo";
+import type { TrashList } from "@/lib/types/accounts";
 
 const demoSource = fs.readFileSync(
   path.resolve(process.cwd(), "src/lib/screenshot-demo.ts"),
@@ -43,14 +43,6 @@ const MIN_ARGS: Record<string, Record<string, unknown>> = {
   },
 };
 
-/** 确需特殊夹具 / 非同步路径的 case；跳过必须写明原因（不得静默跳过）。 */
-const SKIP: Record<string, string> = {
-  // restore/purge 的 key 由 account_delete → demoTrashEntryOf 动态生成，静态最小参无法独立
-  // 构造（需「删除 → trash_list 取 key → 恢复/清除」的夹具序列）；由 demo 截图 / 手工流程覆盖。
-  account_restore: "依赖回收站动态 key，需前置 account_delete + account_trash_list 夹具序列",
-  account_purge: "依赖回收站动态 key，需前置 account_delete + account_trash_list 夹具序列",
-};
-
 describe("screenshot-demo 全 case 冒烟", () => {
   it("case 名非空且无重复（与门禁 demoCase 同源）", () => {
     expect(CASE_NAMES.length).toBeGreaterThan(100);
@@ -58,8 +50,26 @@ describe("screenshot-demo 全 case 冒烟", () => {
   });
 
   for (const name of CASE_NAMES) {
-    if (SKIP[name]) {
-      it.skip(`case ${name}（跳过：${SKIP[name]}）`, () => {});
+    if (name === "account_restore" || name === "account_purge") {
+      it(`case ${name} 仅消费同区的回收站条目一次`, () => {
+        const scope = "wb-cn";
+        const accountId = name === "account_restore" ? "demo-account-f" : "demo-account-g";
+        const trash = () => (screenshotDemoResponse("account_trash_list", { scope }) as TrashList).entries;
+        const live = () => {
+          const data = screenshotDemoResponse("accounts_list", { scope }) as { accounts: { id: string }[] };
+          return data.accounts.filter((a) => a.id === accountId);
+        };
+        expect(live()).toHaveLength(1);
+        expect(screenshotDemoResponse("account_delete", { accountId, scope })).toMatchObject({ removed: 1 });
+        expect(live()).toHaveLength(0);
+        const key = trash().find((entry) => entry.id === accountId)?.key;
+        expect(key).toBeTruthy();
+        expect(() => screenshotDemoResponse(name, { scope: "wb-global", key })).toThrow(/回收站/);
+        expect(screenshotDemoResponse(name, { scope, key })).toEqual({ ok: true });
+        expect(trash().some((entry) => entry.key === key)).toBe(false);
+        expect(live()).toHaveLength(name === "account_restore" ? 1 : 0);
+        expect(() => screenshotDemoResponse(name, { scope, key })).toThrow(/回收站/);
+      });
       continue;
     }
     it(`case ${name} 空/最小参数不抛且返回非 undefined`, () => {

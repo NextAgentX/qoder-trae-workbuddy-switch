@@ -1631,6 +1631,80 @@ mod tests {
         crate::modules::auth_center::adapters::env_test_lock()
     }
 
+    // 在单独的测试进程中故意提供互相冲突的假宿主目录，避免给其他用例改环境。
+    #[test]
+    fn fixture_home_beats_inherited_client_directories() {
+        const CHILD: &str = "BS_FIXTURE_DIR_PROBE";
+        if std::env::var_os(CHILD).is_some() {
+            let root = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let home = root.path();
+            let guard = HomeOverrideGuard::set(home);
+            assert_eq!(dirs::home_dir().as_deref(), Some(home));
+            assert!(dirs::config_dir().unwrap().starts_with(home));
+            assert!(dirs::data_dir().unwrap().starts_with(home));
+            assert!(dirs::data_local_dir().unwrap().starts_with(home));
+            assert_eq!(dsh::credentials_path(), home.join(".dsh/.credentials.yaml"));
+            assert_eq!(kimi::home_dir(), home.join(".kimi-code"));
+            assert_eq!(claude::config_dir(), home.join(".claude"));
+            assert!(codebuddy::auth_dir().starts_with(home));
+            assert!(crate::modules::qoder::paths::roaming_dir().starts_with(home));
+            assert_eq!(
+                crate::modules::auth_file::config_root_for(crate::modules::region::Region::Cn),
+                home.join(".workbuddy")
+            );
+            assert_eq!(std::thread::spawn(dsh::home_dir).join().unwrap(), home.join(".dsh"));
+            let denied = outside.path().join("example.json");
+            assert!(native::read_json(&denied).is_err());
+            assert!(native::write_file(&denied, b"{}").is_err());
+            assert!(!config::fixture_allows(&home.join("../other.json")));
+            let link = home.join("linked");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+            #[cfg(windows)]
+            if let Err(err) = std::os::windows::fs::symlink_dir(outside.path(), &link) {
+                assert_eq!(err.raw_os_error(), Some(1314), "{err}");
+            }
+            if link.is_symlink() {
+                assert!(native::write_file(&link.join("example.json"), b"{}").is_err());
+            }
+            assert!(!denied.exists());
+            assert!(dsh::collect_native().unwrap().is_none());
+            dsh::store_account_grant("fixture", "https://example.invalid").unwrap();
+            assert!(home.join(".dsh/.credentials.yaml").is_file());
+            drop(guard);
+            assert!(config::fixture_home().is_none());
+            println!("fixture-paths-verified");
+            return;
+        }
+
+        let host = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let sentinel = host.path().join(".credentials.yaml");
+        std::fs::write(&sentinel, b"synthetic-host").unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.env_clear();
+        for key in ["SystemRoot", "WINDIR", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"] {
+            if let Some(value) = std::env::var_os(key) {
+                child.env(key, value);
+            }
+        }
+        for key in ["TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "BUDDY_SWITCH_HOME"] {
+            child.env(key, scratch.path());
+        }
+        for key in ["DSH_HOME", "KIMI_CODE_HOME", "CLAUDE_CONFIG_DIR", "CC_SWITCH_CODEBUDDY_AUTH_DIR", "WORKBUDDY_CONFIG_DIR", "APPDATA", "LOCALAPPDATA"] {
+            child.env(key, host.path());
+        }
+        let result = child
+            .env(CHILD, "1")
+            .args(["--exact", "modules::auth_center::tests::fixture_home_beats_inherited_client_directories", "--nocapture"])
+            .output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("fixture-paths-verified"));
+        assert_eq!(std::fs::read(sentinel).unwrap(), b"synthetic-host");
+        assert_eq!(std::fs::read_dir(host.path()).unwrap().count(), 1);
+    }
+
     fn ok(body: Value) -> Result<HttpResponse, String> {
         Ok(HttpResponse::ok(body))
     }
@@ -2465,6 +2539,8 @@ mod tests {
         let _home = home_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let _guard = HomeOverrideGuard::set(dir.path());
+        let path = dir.path().join(".dsh/.credentials.yaml");
+        assert_eq!(dsh::credentials_path(), path);
 
         let start_fake = FakeTransport::new(vec![ok(json!({
             "code": 0,
@@ -2506,7 +2582,7 @@ mod tests {
         assert!(urls[1].ends_with("/auth-api/v0/users/current"));
 
         // 本机 .credentials.yaml 已写入 grant（DSH 重载即登录）且保留设备 id 记录。
-        let yaml_text = std::fs::read_to_string(dir.path().join(".dsh").join(".credentials.yaml")).unwrap();
+        let yaml_text = std::fs::read_to_string(path).unwrap();
         assert!(yaml_text.contains("dsh-token-1"), "yaml={yaml_text}");
         assert!(yaml_text.contains("deepseek-account-platform/device"), "yaml={yaml_text}");
 
@@ -2630,10 +2706,9 @@ mod tests {
         let _home = home_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let _guard = HomeOverrideGuard::set(dir.path());
-        let previous_dir = std::env::var_os("CC_SWITCH_CODEBUDDY_AUTH_DIR");
-        let auth_dir = dir.path().join("cb-auth");
+        let auth_dir = codebuddy::auth_dir_for(dir.path(), None, None);
+        assert_eq!(codebuddy::auth_dir(), auth_dir);
         std::fs::create_dir_all(&auth_dir).unwrap();
-        std::env::set_var("CC_SWITCH_CODEBUDDY_AUTH_DIR", &auth_dir);
         std::fs::write(
             auth_dir.join("Tencent-Cloud.coding-copilot.info"),
             json!({
@@ -2703,10 +2778,6 @@ mod tests {
             assert!(requests[0].headers.iter().any(|(key, value)| key == "X-User-Id" && value == "u-cb-1"));
             Ok(())
         })();
-        match previous_dir {
-            Some(value) => std::env::set_var("CC_SWITCH_CODEBUDDY_AUTH_DIR", value),
-            None => std::env::remove_var("CC_SWITCH_CODEBUDDY_AUTH_DIR"),
-        }
         result.unwrap();
     }
 

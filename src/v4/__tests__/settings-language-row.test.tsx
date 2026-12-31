@@ -43,6 +43,7 @@ vi.mock("@/lib/api", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  HTMLElement.prototype.scrollIntoView ??= vi.fn();
   setLocale("zh");
 });
 
@@ -50,6 +51,12 @@ afterEach(() => {
   cleanup();
   setLocale("zh");
 });
+
+async function choose(name: string) {
+  const select = screen.getByRole("combobox", { name: "Interface language" });
+  fireEvent.keyDown(select, { key: "Enter" });
+  fireEvent.keyDown(await screen.findByRole("option", { name }), { key: "Enter" });
+}
 
 describe("RealSettingsPage 界面语言行（P6 · B4）", () => {
   it("点击 English：界面立即切英文并把 language=en 写入 app_prefs", async () => {
@@ -61,8 +68,7 @@ describe("RealSettingsPage 界面语言行（P6 · B4）", () => {
 
     // 等偏好读回（语言行之外，「启动与更新」卡片此时才渲染开关）
     await screen.findByText(/关闭窗口时最小化到托盘/);
-    const enButton = screen.getByRole("button", { name: "English" });
-    fireEvent.click(enButton);
+    await choose("English");
 
     await waitFor(() => expect(currentLocale()).toBe("en"));
     await waitFor(() =>
@@ -74,7 +80,7 @@ describe("RealSettingsPage 界面语言行（P6 · B4）", () => {
     );
   });
 
-  it("点击 简体中文：界面切回中文并写入 language=zh；当前语言按钮带 aria-pressed", async () => {
+  it("点击 简体中文：界面切回中文并写入 language=zh", async () => {
     setLocale("en");
     render(
       <MemoryRouter>
@@ -83,16 +89,36 @@ describe("RealSettingsPage 界面语言行（P6 · B4）", () => {
     );
 
     await screen.findByText(/关闭窗口时最小化到托盘/);
-    const zhButton = screen.getByRole("button", { name: "简体中文" });
-    fireEvent.click(zhButton);
+    await choose("简体中文");
 
     await waitFor(() => expect(currentLocale()).toBe("zh"));
     await waitFor(() =>
       expect(apiMocks.setAppPrefs).toHaveBeenCalledWith(expect.objectContaining({ language: "zh" })),
     );
-    expect(zhButton.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: "English" }).getAttribute("aria-pressed")).toBe(
-      "false",
-    );
+    expect(await screen.findByText("已保存")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Interface language" }).textContent).toContain("简体中文");
+  });
+
+  it("保存失败明确仅本地生效，可重试", async () => {
+    apiMocks.setAppPrefs.mockRejectedValueOnce(new Error("503"));
+    render(<MemoryRouter><RealSettingsPage /></MemoryRouter>);
+    await screen.findByText(/关闭窗口时最小化到托盘/);
+    await choose("English");
+    expect(await screen.findByText("Save failed · local only")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save language" }));
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    expect(apiMocks.setAppPrefs).toHaveBeenCalledTimes(2);
+  });
+
+  it("初读失败后重新读取，未取得完整偏好时不写默认值", async () => {
+    apiMocks.getAppPrefs.mockRejectedValueOnce(new Error("503")).mockRejectedValueOnce(new Error("503"));
+    render(<MemoryRouter><RealSettingsPage /></MemoryRouter>);
+    await screen.findByText("仅本地生效");
+    await choose("English");
+    expect(await screen.findByText("Save failed · local only")).toBeTruthy();
+    expect(apiMocks.setAppPrefs).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Save language" }));
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    expect(apiMocks.setAppPrefs).toHaveBeenCalledWith({ ...basePrefs, language: "en" });
   });
 });

@@ -718,6 +718,12 @@ T5 收口时在 `§7. 下一步建议顺序` 明确列出了下一波纯仓内�
 
 #### 6. Wave 8 B1–B9 交付与主 Agent 正式 crate 复跑证据总表
 
+> **2026-12-31 现行边界（优先于下方历史验收描述）**：Web 与桌面共用 `fusion_exec_logic`。配置下发预览只读，目标限应用存储内的 `fusion-sandbox/<子目录>`，单次最多 64 份、单份 4 MiB、合计 16 MiB。清单返回操作、相对路径、摘要及可解析 JSON 的顶层变动数，不回显配置内容。确认需同一进程签发的一次性 `planId`（5 分钟，最多 128 份）；原请求、根路径或文件状态改变均需重新预览。成功以事务提交和内容回读为准，回读异常先核对文件，勿盲目重放。运行模式切换是单独的确认操作，不是这份文件计划。
+>
+> 真实库迁移、撤销未开放；仅做输入检查，不打开数据库，不生成可执行计划。网关高级诊断按需加载，压缩、解码、差分及目录检查仅验证样本，不等于实际请求、升级或发布者验证。演示环境不得把未执行的诊断显示成成功。表中组件级测试并非正式平台端到端结论。
+>
+> Windows 电源节流封装使用 `BorrowedHandle` 借用进程句柄，长度参数与系统接口的 `DWORD` 对齐。测试只检查状态机和编译契约，不在开发机上切换进程电源模式。
+
 所有 HANDOFF 均位于 `D:\_03_WorkBuddy\workbuddy-switch\target\agent-coord\wave8\` 下（下表简写文件名，完整前缀即该绝对目录）。Worker 自测与**主 Agent 统一正式 crate 复跑**分开列示，主 Agent 不信口头自报、只认磁盘 `.out.log` 原文：
 
 | 轨道 | HANDOFF 大小 / mtime | 轨道交付核心范围与公开 API | Worker 自测结果与日志（`target/agent-coord/logs/` 下文件名） | 主 Agent 正式 crate 统一复跑证据与生产接线状态 | 诚实边界摘要 |
@@ -8956,4 +8962,3 @@ v1 的 154 包映射精确覆盖了 `internal/` 下全部非测试 Go（已实�
 | Magpie 浏览器端到端/页面行为测试（`internal/gui/tests/**/*.test.cjs`） | **`*.test.cjs` 精确 2,672 文件 / 438,955 行**（另有 fixture JS/CJS 24 文件 / 2,112 行）；Makefile 用 Playwright **Chromium 与 WebKit** 双引擎执行真实页面 | COMP-32（G7.7～G7.9，36d）三层保障：A 类纯 DOM 交互测试用 selector 适配桥直接回放；B 类经 HTTP/JSON API 与临时 HOME 的黑盒测试通过本仓上游兼容 API 桥回放；C 类强耦合上游 vanilla JS 私有函数/全局变量的测试逐条登记本仓等价组件测试链接。首批 ≥600 条高价值核心域用例双引擎全绿（COMP-32），后续每个 FP 在各自 Phase 内持续扩库 |
 | Magpie 内嵌 JS 词典与翻译验收测试 | `i18n-keys.test.cjs`、`i18n-en-no-cjk.test.cjs`、`nav-timeout.test.cjs` 及 `gui-zh-tw`/`gui-ja`/`gui-de`/`gui-ko` Playwright 套件 | COMP-29 离线词典编译管线 + 本仓 CI `check-i18n-parity` 脚本（8 语言 parity、`{name}`/`%s`/`{{}}` 占位一致、内联标签合法）与多语言 Playwright 页面检查 |
 | cc-switch Rust 测试（内联 `#[cfg(test)]` 与集成测试）与前端测试 | 生产 Rust 精确 **495 文件 / 281,742 行**；总 Rust 含测试规模约 43.5 万行（内联测试代码约 15.3 万行）+ 前端 Vitest/测试文件 + `mode/controller/mode_tests.rs` **7,964 行**专项模式测试 | 直接参考上游 Rust 测试用例输入输出表重写 Rust `#[test]`/`#[tokio::test]`（同语言，移植成本低、保真度最高），COMP-02 专项提取 `mode_tests.rs` 7,964 行模式状态机用例 golden |
-
