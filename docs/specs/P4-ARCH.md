@@ -201,6 +201,7 @@ export interface DetailPack {
 > WB 统计页 / Qoder 积分页 / Qoder 账号页 + `useCreditAutoRefresh` 的余额轮询。
 > 只读本地快照的视图（Trae 积分 / 账号）**不接**这个开关 —— 它们零上游成本。
 > 判据与 `trae_checkin_enabled` / `qoder_checkin_enabled` 同源：**替用户花上游成本要 opt-in**。
+> （issue #398 起 WorkBuddy 签到 `checkin_enabled` 也默认 `false`，三平台签到统一 opt-in。）
 > 受影响的视图必须有手动入口，且顶部文案在关闭时要如实说「已关闭」（`shared.credit.autoOff`）。
 
 ```ts

@@ -112,6 +112,44 @@ const HARD_CREDIT_MARKERS: &[&str] = &[
 /// 必须先能识别作废，才有资格把裸 401 降级为可自愈的浅冷却。
 pub const SESSION_DEAD_MARKERS: &[&str] = &["Offline user session not found", "12153"];
 
+/// WorkBuddy 边缘网关（APISIX）在 401 响应头 `www-authenticate` 里给出的「会话已吊销」信号。
+///
+/// issue #351：`www-authenticate: Bearer realm="copilot", error="invalid_token",
+/// error_description="Session has been revoked, please login"` —— 上游明确说这个会话已被吊销；
+/// 而 401 的响应体只是 `401 Authorization Required` 的 HTML（不含 `12153` /
+/// `Offline user session not found`），所以只按 body 分类的 `classify_event` 看不见它，
+/// 一直当成「裸 401」。
+///
+/// 这里只把它折进错误 `message`（见 [`annotate_session_revoked_signal`]）用于**归因、台账与
+/// 日志**；**刻意不**并进 [`SESSION_DEAD_MARKERS`]、也不升级成 `SessionDead`（三振禁用）——
+/// 实测同账号其它请求仍可能 200（边缘执行不一致），不能凭一条边缘 401 就把号判死。
+pub const SESSION_REVOKED_HEADER_MARKER: &str = "Session has been revoked";
+
+/// 401 响应的 `www-authenticate` 头是否给出「会话已吊销」信号（头名与值大小写不敏感）。
+pub fn headers_signal_session_revoked(headers: &HashMap<String, String>) -> bool {
+    let marker = SESSION_REVOKED_HEADER_MARKER.to_ascii_lowercase();
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("www-authenticate")
+            && value.to_ascii_lowercase().contains(&marker)
+    })
+}
+
+/// 把响应头里的「会话已吊销」信号折进错误 `message` 的开头，供台账 / 日志归因。
+///
+/// 只在 `status == 401` 且响应头明确带该信号时加前缀；其它情况原样返回。
+/// 注意：**不改** `kind` / 分类 —— 网关仍按 `AuthRejected`（短冷却）处置。
+pub fn annotate_session_revoked_signal(
+    status: u16,
+    headers: &HashMap<String, String>,
+    message: String,
+) -> String {
+    if status == 401 && headers_signal_session_revoked(headers) {
+        format!("{SESSION_REVOKED_HEADER_MARKER}\n{message}")
+    } else {
+        message
+    }
+}
+
 /// 上游失败分类（严格按参考实现的判定顺序）。
 pub fn classify_upstream_error(status: u16, body: &str) -> UpstreamErrorKind {
     if status == 402 {
@@ -541,15 +579,20 @@ impl UpstreamClient {
                         dump_request,
                         super::net_dump::DumpResponse {
                             status,
-                            headers: resp_headers,
+                            // 响应头还要给 `annotate_session_revoked_signal` 读（#351）。
+                            headers: resp_headers.clone(),
                             body: Some(text),
                         },
                     );
                     let kind = classify_upstream_error(status, &trimmed);
+                    // issue #351：边缘 401 的「会话已吊销」信号只在响应头 `www-authenticate`
+                    // 里（body 是 openresty/APISIX 的 HTML）。先分类、再往 message 折进前缀 ——
+                    // 只影响归因 / 台账 / 日志，分类仍是 `Client`（网关侧 `AuthRejected`）。
+                    let message = annotate_session_revoked_signal(status, &resp_headers, trimmed);
                     UpstreamChatResult::Err {
                         status,
                         kind,
-                        message: trimmed,
+                        message,
                     }
                 }
             }
@@ -1420,6 +1463,69 @@ mod tests {
         assert_eq!(
             classify_upstream_error(402, "Offline user session not found"),
             UpstreamErrorKind::HardCredit
+        );
+    }
+
+    /// issue #351：边缘 401 的「会话已吊销」只在 `www-authenticate` 响应头里（body 是
+    /// openresty/APISIX 的 HTML）。折进 message 供台账 / 日志归因，但**不得**把分类
+    /// 升级成 `SessionDead`（三振会禁用账号；同账号其它请求仍可能 200）。
+    #[test]
+    fn session_revoked_header_is_annotated_without_escalating_classification() {
+        let mut headers = HashMap::new();
+        headers.insert(
+            "www-authenticate".to_string(),
+            r#"Bearer realm="copilot", error="invalid_token", error_description="Session has been revoked, please login""#
+                .to_string(),
+        );
+        let body = "<html><head><title>401 Authorization Required</title></head><body>openresty</body></html>";
+        // 分类只看 body：仍是 Client（网关侧据此归 AuthRejected，短冷却），不是 SessionDead。
+        assert_eq!(
+            classify_upstream_error(401, body),
+            UpstreamErrorKind::Client
+        );
+        let message = annotate_session_revoked_signal(401, &headers, body.to_string());
+        assert!(
+            message.starts_with(SESSION_REVOKED_HEADER_MARKER),
+            "响应头信号必须折进 message 开头: {message}"
+        );
+        assert!(message.contains(body), "原 body 必须保留: {message}");
+        // 折进后仍不得命中「会话作废」标记（不升级为 SessionDead）。
+        assert!(!SESSION_DEAD_MARKERS
+            .iter()
+            .any(|marker| message.contains(marker)));
+    }
+
+    #[test]
+    fn session_revoked_annotation_requires_401_and_matching_header() {
+        let body = "401 Authorization Required".to_string();
+        let mut revoked = HashMap::new();
+        revoked.insert(
+            "www-authenticate".to_string(),
+            "Bearer error=\"invalid_token\", error_description=\"Session has been revoked\""
+                .to_string(),
+        );
+        // 非 401 不加前缀。
+        assert_eq!(
+            annotate_session_revoked_signal(403, &revoked, body.clone()),
+            body
+        );
+        // 头名大小写不敏感。
+        let mut shout = HashMap::new();
+        shout.insert(
+            "WWW-Authenticate".to_string(),
+            "Bearer error_description=\"SESSION HAS BEEN REVOKED\"".to_string(),
+        );
+        assert!(headers_signal_session_revoked(&shout));
+        // 普通 invalid_token（没有 revoked 字样）不算「会话已吊销」。
+        let mut plain = HashMap::new();
+        plain.insert(
+            "www-authenticate".to_string(),
+            "Bearer realm=\"copilot\", error=\"invalid_token\"".to_string(),
+        );
+        assert!(!headers_signal_session_revoked(&plain));
+        assert_eq!(
+            annotate_session_revoked_signal(401, &plain, body.clone()),
+            body
         );
     }
 

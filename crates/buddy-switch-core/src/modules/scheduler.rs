@@ -455,13 +455,28 @@ mod tests {
     #[test]
     fn startup_tasks_are_gated_per_task_by_its_own_switch() {
         let cfg = schedule::default_schedule();
-        // ⚠️ Trae 签到**默认关闭**（它会对用户没授权过的外部服务发请求），
-        // 因此默认状态下它不在补跑清单里。这条同时钉住了「默认不替用户做他没授权的事」。
-        // ⚠️ 反之 Trae JWT 续期**默认开启**（`refresh_token` 的唯一用途就是续期，
-        // 是用户走网页登录时明确交出来的）⇒ 它必须在默认清单里，否则「自动续期」
+        // ⚠️ 三条签到（WorkBuddy / Trae / Qoder）**默认全部关闭**（issue #398 统一为
+        // opt-in：它们会对用户没授权过的外部服务发请求），因此默认状态下都不在补跑清单里。
+        // 这条同时钉住了「默认不替用户做他没授权的事」。
+        // ⚠️ 反之 Trae JWT 续期与 Qoder 保活**默认开启**（`refresh_token` 的唯一用途就是
+        // 续期，是用户走网页登录时明确交出来的）⇒ 它们必须在默认清单里，否则「自动续期」
         // 又只剩小时表那两次机会（应用没开就整天不续）。
         assert_eq!(
             startup_tasks(&cfg),
+            vec![
+                ScheduleTask::TraeJwtRefresh,
+                ScheduleTask::Travel,
+                ScheduleTask::Keepalive,
+                ScheduleTask::QoderKeepalive,
+            ],
+            "默认状态下（三条签到默认关闭、两条保活/续期默认开启）启动补跑应恰好是这四类"
+        );
+
+        // 打开 WorkBuddy 签到后它必须进入补跑清单（#398 起 WorkBuddy 签到也默认关）。
+        let mut with_checkin = cfg.clone();
+        with_checkin.checkin_enabled = true;
+        assert_eq!(
+            startup_tasks(&with_checkin),
             vec![
                 ScheduleTask::Checkin,
                 ScheduleTask::TraeJwtRefresh,
@@ -469,7 +484,7 @@ mod tests {
                 ScheduleTask::Keepalive,
                 ScheduleTask::QoderKeepalive,
             ],
-            "默认状态下（两条签到默认关闭、两条保活默认开启）启动补跑应恰好是这五类"
+            "WorkBuddy 签到开启后必须进入启动补跑"
         );
 
         // 打开 Trae 签到后它**必须**进入补跑清单，否则「排程定在 9 点、10 点才开应用」
@@ -479,7 +494,6 @@ mod tests {
         assert_eq!(
             startup_tasks(&with_trae),
             vec![
-                ScheduleTask::Checkin,
                 ScheduleTask::TraeCheckin,
                 ScheduleTask::TraeJwtRefresh,
                 ScheduleTask::Travel,
@@ -495,7 +509,6 @@ mod tests {
         assert_eq!(
             startup_tasks(&with_qoder),
             vec![
-                ScheduleTask::Checkin,
                 ScheduleTask::TraeJwtRefresh,
                 ScheduleTask::Travel,
                 ScheduleTask::Keepalive,
@@ -511,7 +524,6 @@ mod tests {
         assert_eq!(
             startup_tasks(&no_jwt),
             vec![
-                ScheduleTask::Checkin,
                 ScheduleTask::Travel,
                 ScheduleTask::Keepalive,
                 ScheduleTask::QoderKeepalive,
@@ -535,7 +547,6 @@ mod tests {
         assert_eq!(
             startup_tasks(&travel_off),
             vec![
-                ScheduleTask::Checkin,
                 ScheduleTask::TraeJwtRefresh,
                 ScheduleTask::Keepalive,
                 ScheduleTask::QoderKeepalive,
@@ -550,7 +561,6 @@ mod tests {
         assert_eq!(
             startup_tasks(&trae_on_keepalive_off),
             vec![
-                ScheduleTask::Checkin,
                 ScheduleTask::TraeCheckin,
                 ScheduleTask::TraeJwtRefresh,
                 ScheduleTask::Travel,

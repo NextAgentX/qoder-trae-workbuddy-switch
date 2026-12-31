@@ -503,7 +503,8 @@ function buildStatistics(): CreditStatistics {
 }
 
 function checkinConfig(): CheckinConfig {
-  return { enabled: true, keepalive_days: 7, lazy_refresh_hours: 12 };
+  // 与后端默认值一致（issue #398 起自动签到默认关闭）。
+  return { enabled: false, keepalive_days: 7, lazy_refresh_hours: 12 };
 }
 
 function travelConfig(): TravelConfig {
@@ -3582,7 +3583,9 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
       trae_jwt_refresh_jitter_minutes: 0,
       qoder_checkin_jitter_minutes: 0,
       qoder_keepalive_jitter_minutes: 0,
-      checkin_enabled: true,
+      // 与后端默认值一致（issue #398 起 WorkBuddy 自动签到也**默认关闭**，
+      // 三条签到统一 opt-in）——演示数据也必须如实，否则截图会误导成「装上就是开着的」。
+      checkin_enabled: false,
       travel_enabled: true,
       activity_enabled: true,
       keepalive_enabled: true,
