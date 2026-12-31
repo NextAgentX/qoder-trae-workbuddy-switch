@@ -3192,6 +3192,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// ★ issue #397：回收站里的账号删除前带着「需重新登录」标记，重新扫码后走
+    /// 「移出回收站并更新凭据」—— 新凭据入库后旧标记必须清掉（否则卡片仍显示需重新登录），
+    /// 并沿用本次扫码的 refreshedAt（避免保活把刚登录的号立刻再轮换一次）。
+    #[test]
+    fn restore_overwrite_clears_stale_needs_relogin_and_carries_refreshed_at() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-restore-relogin-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        let old = json!({
+            "id": "trash-id",
+            "uid": "u1",
+            "nickname": "旧昵称",
+            "access_token": "old-at",
+            "refresh_token": "old-rt",
+            "needs_relogin": true,
+            "needs_relogin_reason": "12153: refresh token failed",
+            "refreshedAt": 100,
+            "createdAt": 5,
+        });
+        save_accounts_for(Region::Cn, &[old]).expect("seed");
+        delete_account_for(Region::Cn, "u1").expect("软删除进回收站");
+        assert_eq!(load_trash_for(Region::Cn).len(), 1);
+
+        let staged = json!({
+            "uid": "u1",
+            "nickname": "新昵称",
+            "access_token": "new-at",
+            "refresh_token": "new-rt",
+            "expiresAt": 999,
+            "refreshedAt": 999_000,
+        });
+        restore_and_overwrite_account_for(Region::Cn, staged).expect("显式恢复");
+
+        let live = load_accounts_for(Region::Cn);
+        assert_eq!(live.len(), 1);
+        let live = &live[0];
+        assert_eq!(live["access_token"], "new-at");
+        assert!(
+            live.get("needs_relogin").is_none(),
+            "旧 needs_relogin 必须清掉: {live}"
+        );
+        assert!(
+            live.get("needs_relogin_reason").is_none(),
+            "旧 needs_relogin_reason 必须清掉: {live}"
+        );
+        assert_eq!(live["refreshedAt"], 999_000, "应沿用本次扫码的 refreshedAt");
+        assert_eq!(
+            account_meta_for(Region::Cn, live)["needsRelogin"],
+            false,
+            "恢复后账号元信息不得再显示需重新登录"
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// ★ issue #271 兜底：回收站条目已被过期 / 上限 sweep 清掉时，退化为普通新增写入 live，
     /// 不能因为找不到旧条目就报错。
     #[test]
@@ -3705,6 +3765,23 @@ pub fn restore_and_overwrite_account_for(region: Region, staged: Value) -> Resul
             "enterpriseId",
         ] {
             overwrite_if_present(&mut base, &staged, key);
+        }
+
+        // issue #397：这次覆盖带来的是**刚登录拿到的全新凭据** ⇒ 旧条目上残留的
+        // `needs_relogin` / `needs_relogin_reason` 必须清掉，否则「移出回收站并更新凭据」
+        // 成功后卡片仍显示「需重新登录」（只有刷新成功才会 remove 这两个键）。
+        // 同时沿用本次扫码的 `refreshedAt`：缺它的话保活会把这个号当成「很久没刷新」，
+        // 刚登录就立刻再轮换一次 refresh_token（#335 的老问题）。
+        if let Some(map) = base.as_object_mut() {
+            map.remove("needs_relogin");
+            map.remove("needs_relogin_reason");
+        }
+        if let Some(refreshed_at) = staged
+            .get("refreshedAt")
+            .filter(|value| !value.is_null())
+            .cloned()
+        {
+            base["refreshedAt"] = refreshed_at;
         }
 
         // live 已有同身份记录：覆盖其凭据字段，保留其 id / createdAt / 本地标注。
