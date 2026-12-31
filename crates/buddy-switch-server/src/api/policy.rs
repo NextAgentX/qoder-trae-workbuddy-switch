@@ -496,7 +496,10 @@ pub async fn api_save_v4_policies(Json(body): Json<Value>) -> Response {
         Ok(saved) => {
             // 隐私遮罩开关 / 模式 / 自定义规则保存后立即热同步中间件链（无需重启网关）。
             buddy_switch_gateway::privacy_mask::ensure_installed();
-            json_ok(json!({ "ok": true, "policies": saved }))
+            // 提示词 / 规则库中带 targets 的已启用项投影到 Agent 指令文件（托管块，保留用户内容）。
+            let projection =
+                buddy_switch_core::modules::prompt_files::project_policies(&saved);
+            json_ok(json!({ "ok": true, "policies": saved, "projection": projection }))
         }
         Err(error) => json_err_in("policy", error, StatusCode::BAD_REQUEST),
     }

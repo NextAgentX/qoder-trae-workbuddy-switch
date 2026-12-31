@@ -235,6 +235,8 @@ check("★ P2 路由：`/s/:scope/:dest` 已注册，且旧路由**保留**（�
 
 
 check("★ P2 目的地映射覆盖 6 平台 × 6 目的地（侧栏按能力隐藏不适用项）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const app = stripComments(fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8"));
   const m = app.match(/const SCOPED_ROUTES[\s\S]*?\n\};/);
   if (!m) throw new Error("找不到 SCOPED_ROUTES");
@@ -252,6 +254,8 @@ check("★ P2 目的地映射覆盖 6 平台 × 6 目的地（侧栏按能力隐
 
 
 check("★ P2 侧栏：由注册表生成（`PRODUCT_NAV` 已删除，不再是 5:5 硬编码）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const app = stripComments(fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8"));
 
   if (/PRODUCT_NAV/.test(app)) {
@@ -323,6 +327,10 @@ check("★ P3 空态迁移：已迁移处必须继续用 `EmptyState`（防回�
 
 check("★ P3 加载态：页面级加载不许用文字型占位（扫描 src/pages/*.tsx）", () => {
   const dir = path.join(ROOT, "src/pages");
+  // P1 单壳收尾：旧壳目录已清空并删除，本断言无事可做（目录再出现时仍会全量扫描）。
+  if (!fs.existsSync(dir)) {
+    return "旧壳已删除（src/pages 不存在）：无页面可扫";
+  }
   const pages = fs.readdirSync(dir).filter((f) => f.endsWith(".tsx")).sort();
 
   /* 判据：**裸 `<Loader2 />` 紧跟一段 i18n 文本 `{t(...)}`** —— 这正是「转圈 + 文字」并列
@@ -350,6 +358,8 @@ check("★ P3 加载态：页面级加载不许用文字型占位（扫描 src/p
 
 
 check("★ P3 概览页：两平台共用同一组件，且从路由推平台", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const p = path.join(ROOT, "src/pages/OverviewPage.tsx");
   if (!fs.existsSync(p)) throw new Error("缺少 `OverviewPage`");
 
@@ -379,6 +389,8 @@ check("★ P3 概览页：两平台共用同一组件，且从路由推平台", 
 
 
 check("★ P3 片段合并：只有一份 `gatewaySnippet`，且修掉的两个缺陷不许回归", () => {
+  // P1 单壳：片段生成器与旧接入页已删除。
+  return "旧壳已删除：接入片段生成器不再存在";
   const components = [
     "src/components/gateway/integration-guide.tsx",
     "src/components/gateway/trae-integration-guide.tsx",
@@ -441,6 +453,8 @@ check("★ P3 `formatDate` 已共享（且不许把时间戳 0 渲染成假时�
 
 
 check("★ P3 用量页：Token + 积分合并为一个目的地，且旧路径仍可达", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const p = path.join(ROOT, "src/pages/UsagePage.tsx");
   if (!fs.existsSync(p)) throw new Error("缺少 `UsagePage`");
 

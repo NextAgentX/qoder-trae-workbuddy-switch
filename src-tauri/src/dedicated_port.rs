@@ -847,7 +847,9 @@ async fn upstream_chat(
         Err(error) => {
             // 兼容旧独立端口信封：上游 401/403 → 401 `auth`；4xx 客户端错误保留原状态码；
             // 其余（5xx / 网络 / 候选耗尽）沿用 `upstream_error`。
-            if error.code == "upstream_account_unauthorized" {
+            if error.code == "upstream_account_unauthorized"
+                || error.code == "upstream_account_suspended"
+            {
                 return error_response(StatusCode::UNAUTHORIZED, "auth", &error.message);
             }
             let code =

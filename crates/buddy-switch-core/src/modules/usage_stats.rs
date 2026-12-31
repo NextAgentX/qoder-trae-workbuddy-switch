@@ -32,6 +32,10 @@ mod usage_stats_model;
 mod usage_stats_pricing;
 #[path = "usage_stats_scan.rs"]
 mod usage_stats_scan;
+#[path = "usage_stats_scan_extra.rs"]
+mod usage_stats_scan_extra;
+#[path = "usage_stats_peak.rs"]
+mod usage_stats_peak;
 #[path = "usage_stats_aggregate.rs"]
 mod usage_stats_aggregate;
 #[path = "usage_stats_forecast.rs"]

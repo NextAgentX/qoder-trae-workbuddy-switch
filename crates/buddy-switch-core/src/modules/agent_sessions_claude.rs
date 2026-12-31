@@ -64,6 +64,18 @@ struct ClaudeMeta {
     model: Option<String>,
     /// 成功解析的 JSON 行数；为 0 说明文件全是坏行 / 空文件，不应产出 meta。
     parsed_records: u64,
+    /// Wave C · C1：列表级 token 汇总（`message.usage` 各字段累计；无 usage 时为 false）。
+    usage_input: u64,
+    usage_output: u64,
+    usage_cache_read: u64,
+    usage_cache_write: u64,
+    usage_seen: bool,
+}
+
+/// 从 usage 对象读一个整数字段（兼容 snake_case / camelCase / OpenAI 命名）。
+fn usage_field(usage: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| usage.get(*key).and_then(Value::as_u64))
 }
 
 /// 从一条 Claude Code 记录提取真实模型名（2026-12 真机核实）：
@@ -102,8 +114,41 @@ fn extract_model(value: &Value) -> Option<String> {
 }
 
 impl ClaudeMeta {
+    /// Wave C · C1：累计消息自带 usage（列表级 token 汇总）。
+    ///
+    /// 只认 `message.usage` / 顶层 `usage` 里真实存在的字段；一个都没有 ⇒ 不标记
+    /// `usage_seen`（列表不输出 usage 键，前端显示 `—` 而不是 0）。
+    fn ingest_usage(&mut self, value: &Value) {
+        let Some(usage) = value
+            .get("message")
+            .and_then(|message| message.get("usage"))
+            .or_else(|| value.get("usage"))
+        else {
+            return;
+        };
+        let input = usage_field(usage, &["input_tokens", "inputTokens", "prompt_tokens"]);
+        let output = usage_field(usage, &["output_tokens", "outputTokens", "completion_tokens"]);
+        let cache_read = usage_field(
+            usage,
+            &["cache_read_input_tokens", "cacheReadTokens", "cached_tokens"],
+        );
+        let cache_write = usage_field(
+            usage,
+            &["cache_creation_input_tokens", "cacheWriteTokens"],
+        );
+        if input.is_none() && output.is_none() && cache_read.is_none() && cache_write.is_none() {
+            return;
+        }
+        self.usage_seen = true;
+        self.usage_input += input.unwrap_or(0);
+        self.usage_output += output.unwrap_or(0);
+        self.usage_cache_read += cache_read.unwrap_or(0);
+        self.usage_cache_write += cache_write.unwrap_or(0);
+    }
+
     fn ingest(&mut self, value: &Value) {
         self.parsed_records += 1;
+        self.ingest_usage(value);
         // A1：最后一个有效值胜出（<synthetic> 占位不会覆盖已捕获的真实模型）。
         if let Some(model) = extract_model(value) {
             self.model = Some(model);
@@ -215,6 +260,21 @@ impl ClaudeMeta {
             json!(format!("claude --resume {session_id}")),
         );
         meta.insert("messageCount".into(), json!(self.message_count));
+        if self.usage_seen {
+            meta.insert(
+                "usage".into(),
+                json!({
+                    "inputTokens": self.usage_input,
+                    "outputTokens": self.usage_output,
+                    "cacheReadTokens": self.usage_cache_read,
+                    "cacheWriteTokens": self.usage_cache_write,
+                    "totalTokens": self.usage_input
+                        + self.usage_output
+                        + self.usage_cache_read
+                        + self.usage_cache_write,
+                }),
+            );
+        }
         // A1：始终输出 model 键（无真实模型时为 null），前端按 `model ?? null` 消费。
         meta.insert("model".into(), json!(self.model));
         Some(Value::Object(meta))
@@ -469,6 +529,33 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, content).unwrap();
         path
+    }
+
+    #[test]
+    fn scan_aggregates_message_usage_for_list() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("projects");
+        let jsonl = [
+            r#"{"type":"assistant","sessionId":"u1","timestamp":"2026-03-06T10:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"a"}],"usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":30,"cache_creation_input_tokens":5}}}"#,
+            r#"{"type":"assistant","sessionId":"u1","timestamp":"2026-03-06T10:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"b"}],"usage":{"input_tokens":10,"output_tokens":2}}}"#,
+        ]
+        .join("\n");
+        let path = write_session(&root, "u/u1.jsonl", &jsonl);
+        let meta = scan_file(&path).expect("应解析出会话");
+        assert_eq!(meta["usage"]["inputTokens"], 110);
+        assert_eq!(meta["usage"]["outputTokens"], 22);
+        assert_eq!(meta["usage"]["cacheReadTokens"], 30);
+        assert_eq!(meta["usage"]["cacheWriteTokens"], 5);
+        assert_eq!(meta["usage"]["totalTokens"], 167);
+
+        // 没有任何 usage 的会话不输出该键（前端显示 `—`，不造 0）。
+        let no_usage = write_session(
+            &root,
+            "v/v1.jsonl",
+            r#"{"type":"user","sessionId":"v1","timestamp":"2026-03-06T10:00:00Z","message":{"role":"user","content":"hi"}}"#,
+        );
+        let plain = scan_file(&no_usage).unwrap();
+        assert!(plain.get("usage").is_none());
     }
 
     #[test]

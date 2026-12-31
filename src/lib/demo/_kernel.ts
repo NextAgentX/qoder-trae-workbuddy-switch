@@ -106,7 +106,13 @@ export let demoActiveCliAccountId = accountSeeds[5].id;
  * 若 `get` 恒返回常量，演示站里把开关关掉、重开抽屉又变回开 —— 看起来像开关坏了。
  * 后端那一侧的真值是文件，这里就对应「进程内的一份」。
  */
-const DEFAULT_DEMO_APP_PREFS = { close_to_tray: true, legal_consent_at: 0, auth_in_app: true };
+const DEFAULT_DEMO_APP_PREFS = {
+  close_to_tray: true,
+  legal_consent_at: 0,
+  auth_in_app: true,
+  watch_agent_sessions: false,
+  language: "" as "" | "zh" | "zh-TW" | "en" | "de" | "ja" | "ko" | "ru" | "tr",
+};
 // 第六轮：demo 写状态可经 _persist 持久化（真实模式 no-op）；模块初始化从存储 hydrate。
 export let demoAppPrefs = demoPersistGet(DEMO_PERSIST_KEYS.appPrefs, DEFAULT_DEMO_APP_PREFS);
 

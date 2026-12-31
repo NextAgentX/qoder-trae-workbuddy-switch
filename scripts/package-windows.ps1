@@ -185,7 +185,7 @@ if ([System.IO.Directory]::Exists($distDir)) {
 Write-Host "      已核对：spike 工具未进入打包产物。" -ForegroundColor DarkGray
 
 # ---------------------------------------------------------------- 2. 版本戳
-# 版本号在**打包时从系统时间推导**（`<YYYY>.<M>.<DHHMM>`），不手工 bump，详见
+# 版本号在**打包时从系统时间推导**（`<YYYY>.<MMDD>.<HHmm>`，前导不补零），不手工 bump，详见
 # scripts/stamp-version.mjs。必须早于 tauri build：tauri 从 package.json /
 # tauri.conf.json 取版本，而 4 个 crate 的 `env!("CARGO_PKG_VERSION")` 在编译期嵌入，
 # 漏掉任何一处都会出现「安装包版本 ≠ API 服务页显示版本」。

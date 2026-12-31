@@ -156,6 +156,10 @@ pub struct ProviderMeta {
     /// 改名去向（与既有 `was` 合并解析为改名链）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gave: Vec<String>,
+    /// 峰谷计价显式开关（对齐 cc-switch `ProviderMeta::peak_pricing` / `meta.peakPricing`）：
+    /// `None` = 按地址是否命中已知分峰谷供应商默认名单，`Some(true/false)` 强制开 / 关。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_pricing: Option<bool>,
 }
 
 /// P3 B8 模型目录（`catalog.*`，全部可选；与旧 `models / modelsUrl / modelFilters` 合并解析）。
@@ -639,6 +643,14 @@ pub struct ProviderRecord {
     /// P4 B4 账号池关联（camelCase `accountPool`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_pool: Option<ProviderAccountPool>,
+    /// Q10 墓碑（camelCase `tombstonedAt`）：删除时先清空全部密钥并标记时间，
+    /// `purgeAfter` 之前对运行时 / 列表完全不可见，到期后由下一次读取物理删除。
+    /// 存进记录本身而不是独立日志 ⇒ 崩溃后重新读台账即可续删（无需额外恢复步骤）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tombstoned_at: Option<i64>,
+    /// 墓碑到期时间（epoch 毫秒）；`tombstoned_at + TTL`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_after: Option<i64>,
 }
 
 impl Default for ProviderRecord {
@@ -679,6 +691,8 @@ impl Default for ProviderRecord {
             request: None,
             transport: None,
             account_pool: None,
+            tombstoned_at: None,
+            purge_after: None,
         }
     }
 }
@@ -920,6 +934,7 @@ fn masked_record_value(record: &ProviderRecord) -> Value {
 
 /// 列出全部供应商（**密钥已脱敏**）+ 内置预设；前端 / HTTP / Tauri 的默认入口。
 pub fn list(_payload: Value) -> Result<Value, String> {
+    purge_tombstones_at(&providers_file_path(), tombstone_now_ms());
     let records = load_records_at(&providers_file_path());
     let preset_values: Vec<Value> = presets::all()
         .iter()
@@ -951,6 +966,7 @@ fn attach_resolved(mut value: Value, record: &ProviderRecord, global: &GlobalDef
 /// 进程内显式明文通道：供 §D Agent 绑定写配置、独立端口对账等可信消费方使用。
 /// **不得**直接暴露为 HTTP / Tauri 列表接口。
 pub fn list_with_secrets(_payload: Value) -> Result<Value, String> {
+    purge_tombstones_at(&providers_file_path(), tombstone_now_ms());
     let records = load_records_at(&providers_file_path());
     let providers: Vec<Value> = records
         .iter()
@@ -1673,10 +1689,90 @@ fn providers_file_path() -> PathBuf {
     config::store_dir().join("providers.json")
 }
 
+/// Q10：墓碑 TTL —— 删除后 24 小时内密钥已清空但记录保留，到期物理删除。
+const TOMBSTONE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// 读**对外可见**的记录（墓碑隐藏；`purge_after` 到期的由 [`purge_tombstones_at`] 清理）。
 fn load_records_at(path: &Path) -> Vec<ProviderRecord> {
+    load_all_records_at(path)
+        .into_iter()
+        .filter(|record| record.tombstoned_at.is_none())
+        .collect()
+}
+
+/// 读**全部**记录（含墓碑；仅删除 / 复活 / 清理使用）。
+fn load_all_records_at(path: &Path) -> Vec<ProviderRecord> {
     // 文件缺失 → Default（空）；损坏 → eprintln 后返回 Default（空），不 panic。
     let file: ProvidersFile = state_store::load_json_or_default(path);
     file.providers
+}
+
+/// Q10：到期的墓碑物理删除；未到期的保留（崩溃后重新读台账即可续删）。
+/// 返回实际删除的条数；无变化不写盘。
+fn purge_tombstones_at(path: &Path, now_ms: i64) -> usize {
+    let _lock = match STORE_LOCK.lock() {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("[providers] 清理墓碑拿不到台账锁（下次读取重试）：{error}");
+            return 0;
+        }
+    };
+    let records = load_all_records_at(path);
+    let before = records.len();
+    let kept: Vec<ProviderRecord> = records
+        .into_iter()
+        .filter(|record| match (record.tombstoned_at, record.purge_after) {
+            (Some(_), Some(purge_after)) => purge_after > now_ms,
+            (Some(_), None) => true, // 缺到期时间的旧墓碑按「未到期」保留，下一次删除会补齐
+            (None, _) => true,
+        })
+        .collect();
+    let purged = before - kept.len();
+    if purged > 0 {
+        if let Err(error) = save_records_at(path, &kept) {
+            eprintln!("[providers] 清理墓碑失败（下次读取重试）：{error}");
+            return 0;
+        }
+    }
+    purged
+}
+
+/// 当前时间（epoch 毫秒）；测试用 `*_at` 变体注入。
+fn tombstone_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Q10：把记录变成墓碑 —— **先清空全部密钥**（含多 Key 池 / 协议槽 / 客户端私钥 /
+/// 自定义头 / 全部代理 URL），再标记 `tombstonedAt` 与 `purgeAfter`；记录本体不动其它字段。
+fn tombstone_record(record: &mut ProviderRecord, now: i64) {
+    record.api_key.clear();
+    for key in &mut record.keys {
+        key.api_key.clear();
+        // Key 级代理 URL 也可能带 user:pass。
+        key.proxy = None;
+    }
+    if let Some(slots) = record.slots.as_mut() {
+        for slot in slots.values_mut() {
+            slot.api_key = None;
+        }
+    }
+    if let Some(transport) = record.transport.as_mut() {
+        transport.client_key = None;
+        transport.proxy = None;
+    }
+    if let Some(pool) = record.account_pool.as_mut() {
+        pool.account_proxies.clear();
+    }
+    // 自定义头 / 代理 URL 也可能携带凭据：一并清空。
+    record.request_headers = None;
+    record.proxy_url = None;
+    record.model_proxies = None;
+    record.enabled = false;
+    record.tombstoned_at = Some(now);
+    record.purge_after = Some(now + TOMBSTONE_TTL_MS);
 }
 
 fn save_records_at(path: &Path, records: &[ProviderRecord]) -> Result<(), String> {
@@ -1687,16 +1783,26 @@ fn save_records_at(path: &Path, records: &[ProviderRecord]) -> Result<(), String
 }
 
 /// 删除指定 id；返回是否真的删除了记录。
+///
+/// Q10：不是立刻抹掉，而是先写「墓碑」—— 清空密钥 + 标记到期时间，记录在到期前
+/// 对列表 / 运行时不可见，到期后由下一次读取物理删除（崩溃续删靠记录本身）。
 fn delete_record_at(path: &Path, id: &str) -> Result<bool, String> {
+    delete_record_at_with_now(path, id, tombstone_now_ms())
+}
+
+fn delete_record_at_with_now(path: &Path, id: &str, now: i64) -> Result<bool, String> {
     let _lock = STORE_LOCK.lock().map_err(|e| format!("台账锁中毒：{e}"))?;
-    let mut records = load_records_at(path);
-    let before = records.len();
-    records.retain(|r| r.id != id);
-    let removed = records.len() < before;
-    if removed {
-        save_records_at(path, &records)?;
+    let mut records = load_all_records_at(path);
+    let Some(index) = records.iter().position(|r| r.id == id) else {
+        return Ok(false);
+    };
+    // 幂等：已是墓碑（重复删除 / 崩溃后重试）不再重复写盘。
+    if records[index].tombstoned_at.is_some() {
+        return Ok(false);
     }
-    Ok(removed)
+    tombstone_record(&mut records[index], now);
+    save_records_at(path, &records)?;
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -1857,6 +1963,11 @@ fn record_has_api_key(record: &ProviderRecord) -> bool {
                     .any(|slot| slot.api_key.as_deref().is_some_and(|k| !k.is_empty()))
             })
             .unwrap_or(false)
+}
+
+/// 全部可见供应商记录快照（不含墓碑；供本机消费方如用量峰谷计价读取完整字段）。
+pub(crate) fn records_snapshot() -> Vec<ProviderRecord> {
+    cached_records()
 }
 
 /// 全部供应商摘要（含未启用；保持文件顺序）。
@@ -2123,7 +2234,7 @@ fn resolve_probe_target(payload: &Value) -> Result<ProbeTarget, String> {
 /// 按 id upsert（`incoming` 为 provider 对象，而非 `{ provider }` 包装）。
 fn upsert_record(path: &Path, incoming: &Value) -> Result<ProviderRecord, String> {
     let _lock = STORE_LOCK.lock().map_err(|e| format!("台账锁中毒：{e}"))?;
-    let mut records = load_records_at(path);
+    let mut records = load_all_records_at(path);
 
     let provided_id = field_str(incoming, "id").unwrap_or_default();
     let id = if provided_id.is_empty() {
@@ -2151,6 +2262,9 @@ fn upsert_record(path: &Path, incoming: &Value) -> Result<ProviderRecord, String
         Some(idx) => records[idx].clone(),
         None => ProviderRecord { id: id.clone(), ..ProviderRecord::default() },
     };
+    // Q10：同 id 重新保存 = 复活墓碑（清掉标记；密钥由本次入参重新提供 / 留空）。
+    merged.tombstoned_at = None;
+    merged.purge_after = None;
     merged.id = id.clone();
     // 改名史：保留已有 was，并入显式 was 与 previousId；去掉当前 id 与重复项。
     let mut was: Vec<String> = merged.was.clone();
@@ -3825,5 +3939,118 @@ mod tests {
         assert!(value["message"].as_str().unwrap_or("").contains("Base URL"));
         // platform 只读投影禁止流检查。
         assert!(stream_probe(json!({"id": "wb-cn"})).is_err());
+    }
+
+    /// Q10 墓碑：删除先把全部密钥清空，记录在 TTL 内对外不可见、到期后物理删除。
+    #[test]
+    fn delete_writes_tombstone_with_blank_secrets_then_purges_after_ttl() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let saved = upsert_record(
+            &path,
+            &json!({
+                "id": "prov-tomb", "name": "Tomb", "baseUrl": "https://api.x.com/v1",
+                "apiKey": "sk-secret",
+                "keys": [{ "apiKey": "sk-pool", "proxy": "http://proxy-key:pw@127.0.0.1:8080" }],
+                "slots": { "anthropic": { "baseUrl": "https://api.anthropic.com", "apiKey": "sk-slot" } },
+                "transport": {
+                    "proxy": "http://proxy-transport:pw@127.0.0.1:8081",
+                    "clientCert": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+                    "clientKey": "-----BEGIN PRIVATE KEY-----\nPEM-SECRET\n-----END PRIVATE KEY-----"
+                },
+                "accountPool": { "accountProxies": { "acct-1": "http://proxy-pool:pw@127.0.0.1:8082" } },
+                "requestHeaders": { "Authorization": "Bearer x" }
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved.api_key, "sk-secret");
+        assert_eq!(
+            saved.transport.as_ref().and_then(|transport| transport.proxy.as_deref()),
+            Some("http://proxy-transport:pw@127.0.0.1:8081")
+        );
+
+        let now = 1_700_000_000_000;
+        assert!(delete_record_at_with_now(&path, "prov-tomb", now).unwrap());
+
+        // 对外不可见（列表 / 运行时都走 load_records_at）。
+        assert!(load_records_at(&path).is_empty());
+
+        // 盘上仍有墓碑，但全部密钥字段已清空。
+        let raw = load_all_records_at(&path);
+        assert_eq!(raw.len(), 1);
+        let record = &raw[0];
+        assert!(record.api_key.is_empty(), "主 Key 必须清空");
+        assert!(record.keys.iter().all(|key| key.api_key.is_empty()), "Key 池必须清空");
+        assert!(
+            record
+                .slots
+                .as_ref()
+                .and_then(|slots| slots.get("anthropic"))
+                .and_then(|slot| slot.api_key.as_deref())
+                .is_none(),
+            "协议槽 Key 必须清空"
+        );
+        assert!(
+            record
+                .transport
+                .as_ref()
+                .and_then(|transport| transport.client_key.as_deref())
+                .is_none(),
+            "客户端私钥必须清空"
+        );
+        assert!(record.request_headers.is_none(), "自定义头可能携带凭据，必须清空");
+        assert!(record.keys.iter().all(|key| key.proxy.is_none()), "Key 级代理 URL 必须清空");
+        assert!(
+            record.transport.as_ref().and_then(|transport| transport.proxy.as_deref()).is_none(),
+            "传输层代理 URL 必须清空"
+        );
+        assert!(
+            record
+                .account_pool
+                .as_ref()
+                .map(|pool| pool.account_proxies.is_empty())
+                .unwrap_or(true),
+            "账号池代理 URL 必须清空"
+        );
+        assert!(!record.enabled);
+        assert_eq!(record.tombstoned_at, Some(now));
+        assert_eq!(record.purge_after, Some(now + TOMBSTONE_TTL_MS));
+
+        // 未到期不物理删除（崩溃后重新读盘即续删）。
+        assert_eq!(purge_tombstones_at(&path, now + 1), 0);
+        assert_eq!(load_all_records_at(&path).len(), 1);
+        // 到期清理。
+        assert_eq!(purge_tombstones_at(&path, now + TOMBSTONE_TTL_MS + 1), 1);
+        assert!(load_all_records_at(&path).is_empty());
+    }
+
+    /// Q10：同 id 重新保存 = 复活墓碑（清标记、写回新密钥），不产生重复记录。
+    #[test]
+    fn saving_same_id_revives_tombstone() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        upsert_record(
+            &path,
+            &json!({"id": "prov-tomb", "name": "Tomb", "baseUrl": "https://api.x.com/v1", "apiKey": "sk-old"}),
+        )
+        .unwrap();
+        let now = 1_700_000_000_000;
+        assert!(delete_record_at_with_now(&path, "prov-tomb", now).unwrap());
+        assert!(load_records_at(&path).is_empty());
+
+        let revived = upsert_record(
+            &path,
+            &json!({"id": "prov-tomb", "name": "Back", "baseUrl": "https://api.y.com/v1", "apiKey": "sk-new"}),
+        )
+        .unwrap();
+        assert_eq!(revived.api_key, "sk-new");
+        assert!(revived.tombstoned_at.is_none());
+        assert!(revived.purge_after.is_none());
+        assert_eq!(revived.name, "Back");
+
+        let raw = load_all_records_at(&path);
+        assert_eq!(raw.len(), 1, "复活必须复用原记录，不产生墓碑 + 新记录两份");
+        assert_eq!(raw[0].id, "prov-tomb");
+        assert_eq!(load_records_at(&path).len(), 1);
     }
 }

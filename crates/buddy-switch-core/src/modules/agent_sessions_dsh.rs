@@ -37,52 +37,14 @@ fn is_session_transcript(path: &Path) -> bool {
     stripped.ends_with(".jsonl") || stripped.ends_with(".jsonl.zstd") || stripped.ends_with(".jsonl.zst")
 }
 
-/// 是否为压缩转录（`.zstd` / `.zst` 后缀）。
-fn is_compressed(path: &Path) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name.ends_with(".zstd") || name.ends_with(".zst")
-}
-
-/// 单份转录解压上限（参考 cc-switch 128MB；防止损坏 / 拼接帧把内存打爆）。
-const MAX_DECOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
-
-/// zstd 解码为明文（纯 Rust，无 C 依赖）。
-///
-/// 真机转录是**多帧拼接**（每条 JSONL 记录一帧；106 份为 2~5075 帧），
-/// ruzstd 的 StreamingDecoder 只解单帧，这里用 FrameDecoder 的多帧循环；
-/// 输出容量不足时按 2 倍重试，超过 128MB 上限直接拒绝。
-fn decompress_zstd(bytes: &[u8]) -> Result<String, String> {
-    use ruzstd::decoding::FrameDecoder;
-    use ruzstd::decoding::errors::FrameDecoderError;
-    let mut out: Vec<u8> = Vec::new();
-    let mut capacity = bytes.len().max(4096);
-    loop {
-        out.clear();
-        out.reserve(capacity.min(MAX_DECOMPRESSED_BYTES));
-        let mut decoder = FrameDecoder::new();
-        match decoder.decode_all_to_vec(bytes, &mut out) {
-            Ok(()) => break,
-            Err(FrameDecoderError::TargetTooSmall) => {
-                capacity *= 2;
-                if capacity > MAX_DECOMPRESSED_BYTES {
-                    return Err("zstd 解压超过 128MB 上限".into());
-                }
-                continue;
-            }
-            Err(e) => return Err(format!("zstd 解码失败: {e}")),
-        }
-    }
-    String::from_utf8(out).map_err(|e| format!("转录不是有效 UTF-8: {e}"))
-}
-
 /// 读取转录明文：压缩份先整块解码，再交现存 JSONL 行解析；明文直接读。
 ///
 /// 106 份压缩转录走列表索引缓存（mtime+size 指纹）；只有缓存未命中才解压，
 /// 解码结果在详情缓存内复用，不重复解码同一份转录。
 fn read_transcript_text(path: &Path) -> Result<String, String> {
-    if is_compressed(path) {
+    if super::is_compressed_transcript(path) {
         let bytes = fs::read(path).map_err(|e| format!("读取转录失败: {e}"))?;
-        decompress_zstd(&bytes)
+        super::decompress_zstd_text(&bytes)
     } else {
         fs::read_to_string(path).map_err(|e| format!("读取转录失败: {e}"))
     }

@@ -116,6 +116,23 @@ export function gatewayStatus(): Promise<GatewayStatus> {
   return call("gateway_status");
 }
 
+/** 单个网关宿主的运行快照（P3 单网关内核）。 */
+export interface GatewayRuntimeHost {
+  /** wb / trae / qoder / unified */
+  namespace: string;
+  running: boolean;
+  addr: string | null;
+}
+
+export interface GatewayRuntimeStatus {
+  hosts: GatewayRuntimeHost[];
+}
+
+/** 四网关宿主运行状态（桌面命令与 webui `/api/gateway/runtime-status` 同形）。 */
+export function gatewayRuntimeStatus(): Promise<GatewayRuntimeStatus> {
+  return call("gateway_runtime_status");
+}
+
 
 /**
  * P12 · C 路（base URL 重定向）的**只读状态**（含引导信息）。
@@ -187,11 +204,20 @@ export interface UnifiedGatewayConfigView {
   bind_addr: string;
   port: number;
   allow_non_loopback: boolean;
+  /** 来源 IP 白名单（单 IP / CIDR；空 = 不限制）。非回环来源必须命中。 */
+  allow_ips?: string[];
   log_keep: number;
   log_bodies: boolean;
+  /**
+   * C4：是否在日志里记录会话标识（默认关）。
+   * 开启后统一网关的 External / Upstream / Provider 日志带 `sessionId`（只用于按 session 聚合，不记正文）。
+   */
+  log_session_id?: boolean;
   per_key_rate_limit: number | null;
   max_rotate: number;
   sanitize_fingerprints: boolean;
+  /** P3 · Prompt cache 断点注入（默认关；仅 Anthropic 出站协议，最多补 4 个断点）。 */
+  cache_injection?: boolean;
   prompt_mode: string;
   prompt_file: string | null;
   sticky_ttl_ms: number;
@@ -282,6 +308,14 @@ export interface UnifiedApiKeyView {
   aliases?: Record<string, string>;
   /** P5：多窗口 / 账号窗口预算。 */
   budgetWindows?: BudgetWindowLimit[];
+  /** P3 · 过期时间（Unix 毫秒）；`null` = 永不过期。 */
+  expiresAt?: number | null;
+  /** P3 · 只读 Key（仅可读状态 / 模型清单，禁止模型调用与业务转发）。 */
+  readOnly?: boolean;
+  /** P3 · 后端计算的「已过期」标记（`expiresAt <= now`）。 */
+  expired?: boolean;
+  /** 按 Key 路由（覆盖来源级 `upstream_routing` 的选号策略名）；`null` ⇒ 跟随来源策略。 */
+  routing?: string | null;
 }
 
 
@@ -460,6 +494,8 @@ export function createUnifiedApiKey(
   modelPatterns?: string[],
   aliases?: UnifiedApiKeyAliases,
   budgetWindows?: BudgetWindowLimit[],
+  expiresAt?: number | null,
+  readOnly?: boolean,
 ): Promise<CreateApiKeyResult> {
   return call("create_unified_api_key", {
     name,
@@ -472,11 +508,40 @@ export function createUnifiedApiKey(
     modelPatterns: modelPatterns ?? [],
     aliases: aliases ?? {},
     budgetWindows: budgetWindows ?? [],
+    expiresAt: expiresAt ?? null,
+    readOnly: readOnly ?? false,
   });
 }
 
 
-/** 改绑某把 Key 的接入客户端 / 模型方案 / 模型清单（不动命名空间授权与策略）。 */
+/**
+ * P3 · 更新某把统一 Key 的访问约束（过期时间 / 只读标记）与按 Key 路由策略。
+ *
+ * 与配额策略、命名空间授权正交：只动 `expiresAt` / `readOnly` / `routing`，不会覆盖其它字段。
+ * `routing` 传空串 / `follow` 表示跟随来源策略；省略则保持不变。
+ */
+export function updateUnifiedApiKeyAccess(
+  id: string,
+  expiresAt: number | null,
+  readOnly: boolean,
+  routing?: string,
+): Promise<{ ok: boolean }> {
+  const payload: Record<string, unknown> = {
+    id,
+    expiresAt: expiresAt ?? null,
+    readOnly,
+  };
+  if (routing !== undefined) payload.routing = routing;
+  return call("update_unified_api_key_access", payload);
+}
+
+
+/**
+ * 改绑某把 Key 的接入客户端 / 模型方案 / 模型清单；可选一并替换窗口预算。
+ *
+ * `budgetWindows` 省略 ⇒ 保持原窗口不动（避免「只改模型」清空限额）；
+ * 传数组（含空数组）⇒ 整体替换，后端校验 ≤3 条与周期自洽。
+ */
 export function updateUnifiedApiKeyClient(
   id: string,
   client: string | null,
@@ -484,15 +549,18 @@ export function updateUnifiedApiKeyClient(
   models: string[],
   modelPatterns?: string[],
   aliases?: UnifiedApiKeyAliases,
+  budgetWindows?: BudgetWindowLimit[],
 ): Promise<{ ok: boolean }> {
-  return call("update_unified_api_key_client", {
+  const payload: Record<string, unknown> = {
     id,
     client,
     modelPlan,
     models,
     modelPatterns: modelPatterns ?? [],
     aliases: aliases ?? {},
-  });
+  };
+  if (budgetWindows !== undefined) payload.budgetWindows = budgetWindows;
+  return call("update_unified_api_key_client", payload);
 }
 
 

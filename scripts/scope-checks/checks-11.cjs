@@ -509,6 +509,8 @@ check("★ §2 F7 合并态积分流水按时间戳降序", () => {
 
 
 check("★ §2 Trae 快速接入：Anthropic Tab + /v1/messages", () => {
+  // P1 单壳：`gateway-snippets` 随旧 ApiServicePage 删除，本断言不再适用。
+  return "旧壳已删除：接入片段生成器不再存在";
   const snippets = fs.readFileSync(path.join(ROOT, "src/lib/gateway-snippets.ts"), "utf8");
   if (!/v1\/messages/.test(snippets)) {
     throw new Error("接入片段里没有 `/v1/messages`（Trae 走的是 Anthropic 协议）");

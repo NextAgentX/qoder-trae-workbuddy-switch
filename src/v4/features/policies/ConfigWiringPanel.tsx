@@ -25,6 +25,7 @@ import {
   gatewayOpenAiBaseUrlFrom,
   gatewayRootUrl,
 } from "@/lib/gateway-url";
+import { wiringTargetMeta } from "@/lib/agent-wiring";
 import { Icon } from "../../ui";
 import { LoadState, wireStatusLabel } from "../../real/real-shared";
 
@@ -283,9 +284,27 @@ export function ConfigWiringPanel() {
           <table className="tbl" data-role="config-wiring-table" style={{ minWidth: 780 }}>
             <thead><tr><th>客户端</th><th>状态</th><th>指纹</th><th>配置文件</th><th>漂移项</th><th>操作</th></tr></thead>
             <tbody>
-              {targets.map((t) => (
+              {targets.map((t) => {
+                const meta = wiringTargetMeta(t.target);
+                return (
                   <tr key={t.target} data-wiring-target={t.target}>
-                    <td><b>{t.name}</b><div className="tiny mono">{t.target} · {t.format}</div></td>
+                    <td>
+                      <b>{t.name}</b>
+                      <div className="tiny mono">{t.target} · {t.format}</div>
+                      {meta ? (
+                        <div
+                          className="tiny"
+                          data-role="wiring-target-caps"
+                          style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}
+                        >
+                          <span className="chip" title="只写托管块，保留客户端既有配置">
+                            {meta.additive ? "合并式写入" : "独占写入"}
+                          </span>
+                          {meta.caps.sessions ? <span className="chip">会话</span> : null}
+                          {meta.caps.mcp ? <span className="chip">MCP</span> : null}
+                        </div>
+                      ) : null}
+                    </td>
                     <td><span className={`chip ${t.status === "wired" ? "ok" : t.status === "drifted" || t.status === "parse-failed" ? "warn" : ""}`}>{wireStatusLabel(t.status)}</span></td>
                     <td className="mono tiny">{t.fingerprint ?? "—"}</td>
                     <td className="mono tiny" style={{ wordBreak: "break-all", maxWidth: 240 }}>{t.path}</td>
@@ -307,7 +326,8 @@ export function ConfigWiringPanel() {
                       </div>
                     </td>
                   </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

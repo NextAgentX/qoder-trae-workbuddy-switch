@@ -27,6 +27,8 @@ pub fn hook_label(hook: Hook) -> &'static str {
         Hook::OnRequest => "on_request",
         Hook::OnEvent => "on_event",
         Hook::OnResponse => "on_response",
+        Hook::OnProvider => "on_provider",
+        Hook::OnAccount => "on_account",
     }
 }
 

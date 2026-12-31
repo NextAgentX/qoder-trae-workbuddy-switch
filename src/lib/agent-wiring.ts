@@ -11,10 +11,24 @@
 
 import type { ProbeClass, WiringPlanEntry, WiringVerifyStatus } from "./types";
 
+/** 客户端跨子系统能力（与 core `ClientCaps` 逐字对齐；后端由会话 / MCP 注册表现算）。 */
+export interface WiringTargetCaps {
+  /** 有本地会话扫描器（会话浏览 / 用量回算）。 */
+  sessions: boolean;
+  /** 在 MCP 支持矩阵内（可下发 MCP 服务器）。 */
+  mcp: boolean;
+}
+
 /** 接入目标的静态元数据（展示用；文件路径以 Rust 侧规格为准）。 */
 export interface WiringTargetMeta {
   /** 稳定目标 id（命令参数 / 状态目录名）。 */
   id: string;
+  /** 跨子系统统一客户端键（sessions / mcp 用同一套 id；`claude-code` → `claude`）。 */
+  clientId: string;
+  /** 写入语义：`true` = 合并式（只写托管块，保留客户端既有配置）。 */
+  additive: boolean;
+  /** 跨子系统能力（与后端 `caps` 现算结果对拍）。 */
+  caps: WiringTargetCaps;
   /** 品牌展示名。 */
   name: string;
   /** 配置格式档位。 */
@@ -33,6 +47,9 @@ export interface WiringTargetMeta {
 export const WIRING_TARGETS: WiringTargetMeta[] = [
   {
     id: "claude-code",
+    clientId: "claude",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "Claude Code",
     format: "json",
     managedBlock: "env",
@@ -40,6 +57,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "codex",
+    clientId: "codex",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "Codex",
     format: "toml",
     managedBlock: "model_providers.buddy-switch",
@@ -47,6 +67,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "opencode",
+    clientId: "opencode",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "opencode",
     format: "jsonc",
     managedBlock: "provider",
@@ -57,6 +80,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
     // cordis.patch.yml）+ .credentials.yaml 顶层 refs + .env 三件联动，后端见
     // crates/buddy-switch-core/src/modules/agent_wiring/dsh.rs。
     id: "dsh",
+    clientId: "dsh",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "DeepSeek Harness",
     format: "yaml",
     managedBlock: "providers",
@@ -64,6 +90,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "kimi",
+    clientId: "kimi",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "Kimi Code",
     format: "toml",
     managedBlock: "providers.buddy-switch",
@@ -71,6 +100,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "zcode",
+    clientId: "zcode",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "ZCode",
     format: "json",
     managedBlock: "provider",
@@ -78,6 +110,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "codebuddy",
+    clientId: "codebuddy",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "CodeBuddy",
     format: "json",
     managedBlock: "models",
@@ -85,6 +120,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "gemini",
+    clientId: "gemini",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "Gemini CLI",
     format: "env",
     managedBlock: "buddy-switch",
@@ -92,6 +130,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "copilot",
+    clientId: "copilot",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "GitHub Copilot",
     format: "json",
     managedBlock: "providers",
@@ -99,6 +140,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "pi",
+    clientId: "pi",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "Pi",
     format: "json",
     managedBlock: "providers",
@@ -106,6 +150,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "grokbuild",
+    clientId: "grokbuild",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "Grok Build",
     format: "toml",
     managedBlock: "models.buddy-switch",
@@ -113,6 +160,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "mcode",
+    clientId: "mcode",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "MiniMax Code",
     format: "yaml",
     managedBlock: "custom_provider",
@@ -120,6 +170,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "agy",
+    clientId: "agy",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "Antigravity",
     format: "json",
     managedBlock: "__root__",
@@ -127,6 +180,9 @@ export const WIRING_TARGETS: WiringTargetMeta[] = [
   },
   {
     id: "omp",
+    clientId: "omp",
+    additive: true,
+    caps: { sessions: true, mcp: true },
     name: "Oh My Pi",
     format: "yaml",
     managedBlock: "providers",

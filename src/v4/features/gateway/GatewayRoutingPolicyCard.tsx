@@ -83,6 +83,71 @@ function parseStringMap(text: string, label: string): Record<string, string> {
   return out;
 }
 
+/** 条件路由规则子集（与后端 `routing_rules::validate_rule` 同口径）：来源 id → 规则数组。 */
+function parseRoutingRules(text: string): Record<string, unknown[]> {
+  const trimmed = text.trim();
+  if (!trimmed) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error("routing_rules 不是合法 JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("routing_rules 必须是对象（来源 id → 规则数组）");
+  }
+  const out: Record<string, unknown[]> = {};
+  for (const [source, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!Array.isArray(value)) {
+      throw new Error(`routing_rules.${source} 必须是规则数组`);
+    }
+    value.forEach((raw, index) => {
+      const label = `routing_rules.${source}[${index + 1}]`;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error(`${label} 必须是对象`);
+      }
+      const rule = raw as Record<string, unknown>;
+      const allowedKinds = new Set(["use", "more", "pause", "tokens", "images", "effort", "time"]);
+      for (const key of Object.keys(rule)) {
+        if (!allowedKinds.has(key)) {
+          throw new Error(`${label} 含未知字段 ${key}（可用：use / more / pause / tokens / images / effort / time）`);
+        }
+      }
+      const use = typeof rule.use === "string" ? rule.use.trim() : "";
+      const more = Array.isArray(rule.more) ? rule.more : [];
+      if (more.some((item) => typeof item !== "string" || !item.trim())) {
+        throw new Error(`${label}.more 必须是非空字符串数组`);
+      }
+      if (rule.pause === true) {
+        if (!use) throw new Error(`${label} pause 规则必须给出 use`);
+        if (more.length > 0) throw new Error(`${label} pause 规则不支持 more`);
+      } else if (!use && more.length === 0) {
+        throw new Error(`${label} 必须给出 use 或 more`);
+      }
+      if (rule.tokens !== undefined && (typeof rule.tokens !== "number" || rule.tokens < 0)) {
+        throw new Error(`${label}.tokens 必须是非负数字`);
+      }
+      if (rule.effort !== undefined) {
+        const effort = typeof rule.effort === "string" ? rule.effort.trim().toLowerCase() : "";
+        if (!["off", "low", "medium", "high", "xhigh", "on"].includes(effort)) {
+          throw new Error(`${label}.effort 不受支持：可选 off / low / medium / high / xhigh / on`);
+        }
+      }
+      if (rule.time !== undefined) {
+        const time = rule.time as Record<string, unknown> | null;
+        if (!time || typeof time !== "object" || typeof time.startHour !== "number" || typeof time.endHour !== "number") {
+          throw new Error(`${label}.time 必须是 { startHour, endHour }`);
+        }
+        if (time.startHour < 0 || time.startHour >= 24 || time.endHour < 0 || time.endHour > 24) {
+          throw new Error(`${label}.time startHour 必须 < 24，endHour 必须 <= 24`);
+        }
+      }
+    });
+    out[source] = value;
+  }
+  return out;
+}
+
 function parseStringArrayMap(text: string, label: string): Record<string, string[]> {
   const trimmed = text.trim();
   if (!trimmed) return {};
@@ -118,12 +183,14 @@ export function GatewayRoutingPolicyCard({
   const [chains, setChains] = useState("{}");
   const [routing, setRouting] = useState("{}");
   const [customRoutings, setCustomRoutings] = useState("{}");
+  const [routingRules, setRoutingRules] = useState("{}");
   const [proxy, setProxy] = useState("");
   const [sourceConc, setSourceConc] = useState("8");
   const [sourceRpm, setSourceRpm] = useState("0");
   const [accountConc, setAccountConc] = useState("2");
   const [accountRpm, setAccountRpm] = useState("0");
   const [queueWait, setQueueWait] = useState("30000");
+  const [cacheInjection, setCacheInjection] = useState(false);
   const [error, setError] = useState("");
   const [registeredStrategies, setRegisteredStrategies] = useState<RoutingStrategyEntry[]>([]);
 
@@ -149,23 +216,27 @@ export function GatewayRoutingPolicyCard({
       fallback_chains?: Record<string, string[]>;
       upstream_routing?: Record<string, string>;
       custom_routings?: Record<string, string>;
+      routing_rules?: Record<string, unknown[]>;
       upstream_proxy?: string | null;
       source_max_concurrency?: number;
       source_max_rpm?: number;
       account_max_concurrency?: number;
       account_max_rpm?: number;
       queue_max_wait_ms?: number;
+      cache_injection?: boolean;
     };
     setGroups(JSON.stringify(config.groups ?? {}, null, 2));
     setChains(JSON.stringify(config.fallback_chains ?? {}, null, 2));
     setRouting(JSON.stringify(config.upstream_routing ?? {}, null, 2));
     setCustomRoutings(JSON.stringify(config.custom_routings ?? {}, null, 2));
+    setRoutingRules(JSON.stringify(config.routing_rules ?? {}, null, 2));
     setProxy(config.upstream_proxy ?? "");
     setSourceConc(String(config.source_max_concurrency ?? 8));
     setSourceRpm(String(config.source_max_rpm ?? 0));
     setAccountConc(String(config.account_max_concurrency ?? 2));
     setAccountRpm(String(config.account_max_rpm ?? 0));
     setQueueWait(String(config.queue_max_wait_ms ?? 30000));
+    setCacheInjection(Boolean(config.cache_injection));
   }, [unified]);
 
   const parseNumber = (raw: string, label: string, min = 0): number => {
@@ -187,12 +258,14 @@ export function GatewayRoutingPolicyCard({
         fallback_chains: parseStringArrayMap(chains, "fallback_chains"),
         upstream_routing: parseStringMap(routing, "upstream_routing"),
         custom_routings: parseCustomRoutingMap(customRoutings),
+        routing_rules: parseRoutingRules(routingRules),
         upstream_proxy: proxy.trim() || null,
         source_max_concurrency: parseNumber(sourceConc, "来源最大并发", 1),
         source_max_rpm: parseNumber(sourceRpm, "来源 RPM", 0),
         account_max_concurrency: parseNumber(accountConc, "账号最大并发", 1),
         account_max_rpm: parseNumber(accountRpm, "账号 RPM", 0),
         queue_max_wait_ms: parseNumber(queueWait, "排队等待（ms）", 0),
+        cache_injection: cacheInjection,
       };
     } catch (e) {
       const message = api.asError(e);
@@ -276,6 +349,19 @@ export function GatewayRoutingPolicyCard({
             onChange={(e) => setCustomRoutings(e.target.value)}
           />
         </label>
+        <label className="field">
+          <span>条件路由规则 routing_rules（JSON：来源 id → 规则数组；条件 tokens / images / effort / time，动作 use / more / pause）</span>
+          <textarea
+            data-role="routing-rules"
+            rows={4}
+            className="mono"
+            value={routingRules}
+            placeholder={
+              '{ "agent-codex": [{ "use": "acct-a", "more": ["acct-b"], "tokens": 4000 }, { "use": "acct-c", "pause": true, "time": { "startHour": 9, "endHour": 18 } }] }'
+            }
+            onChange={(e) => setRoutingRules(e.target.value)}
+          />
+        </label>
         <div className="field" data-role="routing-strategy-list" style={{ gridColumn: "1 / -1" }}>
           <span>已注册自定义策略（name → 基础策略；修改请编辑上方 JSON 后保存配置）</span>
           {registeredStrategies.length === 0 ? (
@@ -320,6 +406,17 @@ export function GatewayRoutingPolicyCard({
         <label className="field">
           <span>排队等待上限（ms）</span>
           <input data-role="routing-queue-wait" inputMode="numeric" value={queueWait} onChange={(e) => setQueueWait(e.target.value)} />
+        </label>
+        <label className="field" style={{ gridColumn: "1 / -1" }}>
+          <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input
+              type="checkbox"
+              data-role="routing-cache-injection"
+              checked={cacheInjection}
+              onChange={(e) => setCacheInjection(e.target.checked)}
+            />
+            Prompt cache 断点注入 cache_injection（默认关；仅 Anthropic 出站协议，最多补 4 个 cache_control，已有标记原样保留）
+          </span>
         </label>
       </div>
       {error ? <div className="notice bad" role="alert">{error}</div> : null}

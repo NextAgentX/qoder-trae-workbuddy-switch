@@ -78,6 +78,50 @@ pub(crate) struct ModelsDevEntry {
     pub output: f64,
     pub cache_read: f64,
     pub cache_write: f64,
+    // ── 模型事实（移植 magpie catalog/model_facts）：上限 / 能力 / 输入模态 ──
+    pub limit_context: Option<u64>,
+    pub limit_output: Option<u64>,
+    pub tool_call: Option<bool>,
+    pub reasoning: Option<bool>,
+    pub attachment: Option<bool>,
+    pub input_modalities: Vec<String>,
+    pub output_modalities: Vec<String>,
+    pub knowledge: Option<String>,
+    pub open_weights: Option<bool>,
+    pub temperature: Option<bool>,
+}
+
+/// 正整数（过滤 0 / 非数 / 负数）。
+fn positive_u64(value: Option<&Value>) -> Option<u64> {
+    value
+        .and_then(Value::as_u64)
+        .filter(|number| *number > 0)
+}
+
+fn optional_bool(value: Option<&Value>) -> Option<bool> {
+    value.and_then(Value::as_bool)
+}
+
+fn optional_trimmed(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+fn lowercase_string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|item| item.trim().to_lowercase())
+                .filter(|item| !item.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 模型是否应进入计价表（对齐 cc-switch `isTextPricingModel`）：
@@ -174,6 +218,20 @@ pub fn flatten_models_dev(body: &Value) -> Vec<ModelsDevEntry> {
                 output: output.unwrap_or(0.0),
                 cache_read: cost_opt(cost, "cache_read").unwrap_or(0.0),
                 cache_write: cost_opt(cost, "cache_write").unwrap_or(0.0),
+                limit_context: positive_u64(model.get("limit").and_then(|l| l.get("context"))),
+                limit_output: positive_u64(model.get("limit").and_then(|l| l.get("output"))),
+                tool_call: optional_bool(model.get("tool_call")),
+                reasoning: optional_bool(model.get("reasoning")),
+                attachment: optional_bool(model.get("attachment")),
+                input_modalities: lowercase_string_list(
+                    model.get("modalities").and_then(|m| m.get("input")),
+                ),
+                output_modalities: lowercase_string_list(
+                    model.get("modalities").and_then(|m| m.get("output")),
+                ),
+                knowledge: optional_trimmed(model.get("knowledge")),
+                open_weights: optional_bool(model.get("open_weights")),
+                temperature: optional_bool(model.get("temperature")),
             });
         }
     }
@@ -332,6 +390,19 @@ pub fn catalog_models_dev(body: &Value) -> Value {
                 "output": entry.output,
                 "cacheRead": entry.cache_read,
                 "cacheWrite": entry.cache_write,
+                // 模型事实（移植 magpie model_facts）：未收录的字段为 null，不填假值。
+                "facts": {
+                    "contextWindow": entry.limit_context,
+                    "maxOutput": entry.limit_output,
+                    "toolCall": entry.tool_call,
+                    "reasoning": entry.reasoning,
+                    "attachment": entry.attachment,
+                    "inputModalities": entry.input_modalities,
+                    "outputModalities": entry.output_modalities,
+                    "knowledge": entry.knowledge,
+                    "openWeights": entry.open_weights,
+                    "temperature": entry.temperature,
+                },
             }));
         }
     }
@@ -1302,5 +1373,52 @@ mod tests {
             }}
         });
         assert!(flatten_models_dev(&body).is_empty());
+    }
+
+    #[test]
+    fn model_facts_capture_limits_capabilities_and_modalities() {
+        let body = json!({
+            "anthropic": { "name": "Anthropic", "models": {
+                "claude-opus-4": {
+                    "name": "Claude Opus 4",
+                    "release_date": "2026-01-01",
+                    "cost": { "input": 15.0, "output": 75.0 },
+                    "limit": { "context": 200000, "output": 32000 },
+                    "tool_call": true,
+                    "reasoning": true,
+                    "attachment": true,
+                    "modalities": { "input": ["Text", "image"], "output": ["text"] },
+                    "knowledge": "2025-03",
+                    "open_weights": false,
+                    "temperature": true
+                }
+            }}
+        });
+        let catalog = catalog_models_dev(&body);
+        let facts = &catalog["providers"][0]["models"][0]["facts"];
+        assert_eq!(facts["contextWindow"], 200000);
+        assert_eq!(facts["maxOutput"], 32000);
+        assert_eq!(facts["toolCall"], true);
+        assert_eq!(facts["reasoning"], true);
+        assert_eq!(facts["attachment"], true);
+        assert_eq!(facts["inputModalities"], json!(["text", "image"]));
+        assert_eq!(facts["outputModalities"], json!(["text"]));
+        assert_eq!(facts["knowledge"], "2025-03");
+        assert_eq!(facts["openWeights"], false);
+        assert_eq!(facts["temperature"], true);
+    }
+
+    #[test]
+    fn model_facts_are_null_when_models_dev_does_not_say() {
+        let body = json!({
+            "openai": { "models": {
+                "gpt-x": { "name": "GPT X", "cost": { "input": 1.0, "output": 2.0 }, "limit": { "context": 0 } }
+            }}
+        });
+        let catalog = catalog_models_dev(&body);
+        let facts = &catalog["providers"][0]["models"][0]["facts"];
+        assert!(facts["contextWindow"].is_null(), "0 上限不得当成已知事实");
+        assert!(facts["reasoning"].is_null());
+        assert_eq!(facts["inputModalities"], json!([]));
     }
 }

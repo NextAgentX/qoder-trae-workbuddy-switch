@@ -255,6 +255,26 @@ pub async fn api_proxy_disable() -> Response {
     }
 }
 
+/// 四网关宿主运行状态（P3 单网关内核的管理面聚合）。
+///
+/// 与桌面端 `gateway_runtime_status` 同形：`{ hosts: [{ namespace, running, addr }] }`，
+/// 顺序固定 wb → trae → qoder → unified。单宿主失败不会影响其他行。
+pub async fn api_gateway_runtime_status() -> Response {
+    let hosts = [
+        ("wb", crate::gateway_host::status().await),
+        ("trae", crate::trae_gateway_host::status().await),
+        ("qoder", crate::qoder_gateway_host::status().await),
+        ("unified", crate::unified_gateway_host::status().await),
+    ];
+    let hosts: Vec<serde_json::Value> = hosts
+        .into_iter()
+        .map(|(namespace, (running, addr))| {
+            serde_json::json!({ "namespace": namespace, "running": running, "addr": addr })
+        })
+        .collect();
+    json_ok(serde_json::json!({ "hosts": hosts }))
+}
+
 pub async fn api_gateway_status() -> Response {
     let config = GatewayConfig::load();
     let (running, addr) = crate::gateway_host::status().await;
@@ -1239,9 +1259,29 @@ pub async fn api_unified_gateway_create_key(Json(body): Json<Value>) -> Response
         },
         _ => Vec::new(),
     };
+    // 访问约束（移植 magpie Key expires / readOnly）：`expiresAt` 毫秒时间戳或 null；`readOnly` bool。
+    let expires_at = match body.get("expiresAt").or_else(|| body.get("expires_at")) {
+        Some(value) if value.is_null() => None,
+        Some(value) => match value.as_i64() {
+            Some(ms) => Some(ms),
+            None => {
+                return json_err_in(
+                    "gateway",
+                    "expiresAt 必须是毫秒时间戳或 null".to_string(),
+                    StatusCode::BAD_REQUEST,
+                )
+            }
+        },
+        None => None,
+    };
+    let read_only = body
+        .get("readOnly")
+        .or_else(|| body.get("read_only"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     match crate::unified_gateway_host::shared_state()
         .keys
-        .create_with_binding_ext(
+        .create_with_binding_ext_limits(
             name,
             namespaces,
             biz_namespace,
@@ -1252,6 +1292,10 @@ pub async fn api_unified_gateway_create_key(Json(body): Json<Value>) -> Response
             model_patterns,
             model_aliases,
             budget_windows,
+            buddy_switch_gateway::unified::apikey::KeyAccessLimits {
+                expires_at,
+                read_only,
+            },
         ) {
         Ok((record, plaintext)) => {
             json_ok(json!({ "ok": true, "key": plaintext, "record": record.masked() }))
@@ -1368,6 +1412,23 @@ pub async fn api_unified_gateway_update_key_client(Json(body): Json<Value>) -> R
                 .collect()
         })
         .unwrap_or_default();
+    // B1：窗口预算可选替换；缺省 / null ⇒ 保持原窗口不动。
+    let budget_windows = match body.get("budgetWindows").filter(|value| !value.is_null()) {
+        Some(value) => match serde_json::from_value::<
+            Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>,
+        >(value.clone())
+        {
+            Ok(windows) => Some(windows),
+            Err(error) => {
+                return json_err_in(
+                    "gateway",
+                    format!("窗口预算不合法: {error}"),
+                    StatusCode::BAD_REQUEST,
+                )
+            }
+        },
+        None => None,
+    };
     match crate::unified_gateway_host::shared_state()
         .keys
         .update_client_binding_ext(
@@ -1377,10 +1438,66 @@ pub async fn api_unified_gateway_update_key_client(Json(body): Json<Value>) -> R
             models,
             model_patterns,
             model_aliases,
+            budget_windows,
         ) {
         Ok(()) => json_ok(json!({ "ok": true })),
         Err(error) => json_err_in("gateway", error, StatusCode::BAD_REQUEST),
     }
+}
+
+/// POST /api/unified-gateway/keys/access —— 更新某把统一 Key 的访问约束（过期时间 / 只读）。
+///
+/// 与配额策略、命名空间授权正交：只动 `expiresAt` / `readOnly`。
+pub async fn api_unified_gateway_update_key_access(Json(body): Json<Value>) -> Response {
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    let expires_at = match body.get("expiresAt").or_else(|| body.get("expires_at")) {
+        Some(value) if value.is_null() => None,
+        Some(value) => match value.as_i64() {
+            Some(ms) => Some(ms),
+            None => {
+                return json_err_in(
+                    "gateway",
+                    "expiresAt 必须是毫秒时间戳或 null".to_string(),
+                    StatusCode::BAD_REQUEST,
+                )
+            }
+        },
+        None => None,
+    };
+    let read_only = body
+        .get("readOnly")
+        .or_else(|| body.get("read_only"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    // 按 Key 路由（可选）：缺键 = 保持不变；null / 空串 / follow = 清空；字符串 = 校验后写入。
+    let routing_update: Option<Option<String>> = match body.get("routing") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(value)) => Some(Some(value.clone())),
+        Some(_) => {
+            return json_err_in(
+                "gateway",
+                "routing 必须是策略名字符串或 null".to_string(),
+                StatusCode::BAD_REQUEST,
+            )
+        }
+    };
+    let store = &crate::unified_gateway_host::shared_state().keys;
+    if let Err(error) = store.update_access(
+        id,
+        buddy_switch_gateway::unified::apikey::KeyAccessLimits {
+            expires_at,
+            read_only,
+        },
+    ) {
+        return json_err_in("gateway", error, StatusCode::BAD_REQUEST);
+    }
+    if let Some(routing) = routing_update {
+        if let Err(error) = store.update_routing(id, routing) {
+            return json_err_in("gateway", error, StatusCode::BAD_REQUEST);
+        }
+    }
+    json_ok(json!({ "ok": true }))
 }
 
 /// POST /api/unified-gateway/keys/policy —— 更新某把统一 Key 的策略（issue #76）。

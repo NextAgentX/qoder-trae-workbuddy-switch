@@ -3,6 +3,23 @@
 
 use super::*;
 
+/// 四网关宿主运行状态（P3 单网关内核的管理面聚合）。
+///
+/// 返回 `{ hosts: [{ namespace, running, addr }] }`，顺序固定 wb → trae → qoder → unified。
+/// 桌面端读进程内四个 Runtime；webui 的等价路由见 server 的 `/api/gateway/runtime-status`。
+#[tauri::command]
+pub fn gateway_runtime_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let hosts = crate::gateway_registry::snapshots(&app)
+        .into_iter()
+        .map(|host| serde_json::json!({
+            "namespace": host.namespace,
+            "running": host.running,
+            "addr": host.addr,
+        }))
+        .collect::<Vec<_>>();
+    Ok(serde_json::json!({ "hosts": hosts }))
+}
+
 #[tauri::command]
 pub async fn get_token_statistics(
     days: Option<i64>,
@@ -778,6 +795,10 @@ pub async fn create_unified_api_key(
     model_patterns: Option<Vec<String>>,
     aliases: Option<UnifiedApiKeyAliases>,
     budget_windows: Option<UnifiedApiKeyBudgetLimits>,
+    // 过期时间（Unix 毫秒）；`None` = 永不过期（移植 magpie Key expires）。
+    expires_at: Option<i64>,
+    // 只读 Key（移植 magpie `gateway/readonly.go`）：只可读状态 / 模型清单。
+    read_only: Option<bool>,
 ) -> Result<Value, String> {
     let name = name
         .map(|value| value.trim().to_string())
@@ -788,7 +809,7 @@ pub async fn create_unified_api_key(
     let budget_windows = budget_windows.unwrap_or_default();
     let state = unified_gateway::shared_state();
     tauri::async_runtime::spawn_blocking(move || {
-        let (record, plaintext) = state.keys.create_with_binding_ext(
+        let (record, plaintext) = state.keys.create_with_binding_ext_limits(
             name,
             namespaces,
             biz_namespace,
@@ -799,6 +820,10 @@ pub async fn create_unified_api_key(
             model_patterns,
             model_aliases,
             budget_windows,
+            buddy_switch_gateway::unified::apikey::KeyAccessLimits {
+                expires_at,
+                read_only: read_only.unwrap_or(false),
+            },
         )?;
         Ok(json!({ "ok": true, "key": plaintext, "record": record.masked() }))
     })
@@ -817,6 +842,7 @@ pub async fn update_unified_api_key_client(
     models: Vec<String>,
     model_patterns: Option<Vec<String>>,
     aliases: Option<UnifiedApiKeyAliases>,
+    budget_windows: Option<Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>>,
 ) -> Result<Value, String> {
     let model_patterns = model_patterns.unwrap_or_default();
     let model_aliases = aliases.unwrap_or_default();
@@ -829,6 +855,7 @@ pub async fn update_unified_api_key_client(
             models,
             model_patterns,
             model_aliases,
+            budget_windows,
         )
     })
     .await
@@ -886,6 +913,36 @@ pub async fn update_unified_api_key_authorization(
     })
     .await
     .map_err(|error| format!("更新统一密钥命名空间授权失败: {error}"))?
+    .map(|()| json!({ "ok": true }))
+}
+
+/// POST /api/unified-gateway/keys/access —— 更新某把统一 Key 的访问约束（过期时间 / 只读）
+/// 以及可选的按 Key 路由策略（`routing`：空串 / follow = 跟随来源；缺省 = 不改）。
+///
+/// 与配额策略、命名空间授权正交：只动这三个字段，不会覆盖其它字段。
+#[tauri::command]
+pub async fn update_unified_api_key_access(
+    id: String,
+    expires_at: Option<i64>,
+    read_only: bool,
+    routing: Option<String>,
+) -> Result<Value, String> {
+    let state = unified_gateway::shared_state();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.keys.update_access(
+            &id,
+            buddy_switch_gateway::unified::apikey::KeyAccessLimits {
+                expires_at,
+                read_only,
+            },
+        )?;
+        if let Some(routing) = routing {
+            state.keys.update_routing(&id, Some(routing))?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|error| format!("更新统一密钥访问限制失败: {error}"))?
     .map(|()| json!({ "ok": true }))
 }
 

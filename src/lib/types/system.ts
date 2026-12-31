@@ -199,6 +199,13 @@ export interface GithubConfig {
  * 字段名与后端**逐字一致**（snake_case，同 `ScheduleConfig` 等）：本仓对后端配置对象
  * 不做 camelCase 适配，类型即线上形状。
  */
+/**
+ * 界面语言的后端取值（P6 · B4「后端设置校正语言」）。
+ * `""` = 未设置（老用户 / 从未切换过语言），前端完全沿用 `localStorage`；
+ * 只有显式切换过才会写成对应的 8 语言代码，所有窗口与 WebUI 浏览器以它为准。
+ */
+export type AppLanguage = "" | "zh" | "zh-TW" | "en" | "de" | "ja" | "ko" | "ru" | "tr";
+
 export interface AppPrefs {
   /** 关闭窗口时隐藏到托盘并保持后台运行；false = 关闭即退出。 */
   close_to_tray: boolean;
@@ -226,6 +233,11 @@ export interface AppPrefs {
    * 也不能凭空认定用户已同意。
    */
   legal_consent_at: number;
+  /**
+   * 界面语言（`""` 或 8 语言代码）。默认 `""` = 未设置，前端沿用 `localStorage`；
+   * 用户在设置页显式切换后写入，启动时读回做**二次校正**（首屏仍先按 localStorage 渲染）。
+   */
+  language: AppLanguage;
 }
 
 

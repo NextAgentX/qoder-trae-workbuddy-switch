@@ -4,7 +4,7 @@ import { toast } from "sonner";
 
 import * as api from "@/lib/api";
 import { useT } from "@/lib/i18n";
-import { traeVariantOf } from "@/pages/aggregate-accounts-page-helpers";
+import { traeVariantOf } from "@/lib/trae-variant";
 import {
   SOURCE_GROUP_ORDER, sourceGroupLabelKey, sourceKindOf, sourceLabel, type SourceKind,
 } from "./features/gateway/gateway-source-model";
@@ -74,7 +74,7 @@ function BatchCheckinDrawer({ accounts, onClose, reload }: { accounts: V4Account
             } catch (e) { errors.push(`${scope}: ${api.asError(e)}`); }
           }
         } else if (scope.startsWith("trae-")) {
-          const variant = traeVariantOf(scope as never);
+          const variant = traeVariantOf(scope);
           // A1-10：按 traeCheckin 返回的 failed / totalOk 标记，不无条件把整组标记为成功。
           const report = await api.traeCheckin({ scope: "all", variant });
           await api.traeRefreshCredits(undefined, variant).catch(() => {});
@@ -504,28 +504,6 @@ export function V4Drawers({ accounts, navigate, reload }: { accounts: V4Account[
     case "mw-config": return <MwConfigDrawer id={drawer.payload} onClose={close} />;
     case "group-new": return <GroupNewDrawer onClose={close} />;
     case "profile-local": return <ProfileLocalDrawer onClose={close} />;
-    case "impact": {
-      const parts = String(drawer.payload ?? "").split("|");
-      const [sessionId, scope, title] = parts;
-      const scopeAccounts = accounts.filter((a) => a.scope === scope);
-      const current = scopeAccounts.find((a) => a.current) ?? scopeAccounts[0];
-      return (
-        <V4Drawer title="会话关联" onClose={close} data-role="impact-drawer">
-          {sessionId ? (
-            <>
-              <KV k="会话">{title || "未命名会话"}</KV>
-              <KV k="会话 ID" mono>{sessionId}</KV>
-              <KV k="Agent · 区域">{scope ? scopeLabelOf(scope) : "—"}</KV>
-              <KV k="该作用域当前账号">{current ? current.name : "未返回当前账号"}</KV>
-              <KV k="作用域账号数">{scopeAccounts.length}</KV>
-              <div className="drawer-note">这里只展示会话在当前作用域内的账号归属与索引信息；会话索引不含缓存命中 / 轮次字段，因此不预测换号对缓存的影响，也不会修改账号凭据。</div>
-            </>
-          ) : (
-            <div className="notice">未找到会话信息。</div>
-          )}
-        </V4Drawer>
-      );
-    }
     case "tls": {
       const tls = store.tls;
       // A1-02：真实模式没有企业 CA 写入后端命令，不得写 store.tls / 提示「已保存」；仅演示模式保留假保存交互。

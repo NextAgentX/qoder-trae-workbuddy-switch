@@ -5,7 +5,7 @@ import { toast } from "sonner";
 
 import * as api from "@/lib/api";
 import type { Scope } from "@/lib/scope";
-import { traeVariantOf } from "@/pages/aggregate-accounts-page-helpers";
+import { traeVariantOf } from "@/lib/trae-variant";
 import { Icon, PageHead, EmptyState, PlatformChip } from "../ui";
 import { platformKeyOfScope, scopeLabelOf, useV4Store, type V4AccountOverrides } from "../store";
 import { useV4AccountsShared as useV4Accounts, type V4Account } from "../useAccountsData";
@@ -303,7 +303,7 @@ export function AccountsPage() {
         if (account.platform === "workbuddy") {
           await switchWbMainAccount(account);
         } else if (account.platform === "trae") {
-          const variant = traeVariantOf(account.scope as never);
+          const variant = traeVariantOf(account.scope);
           await api.traeSwitchAccount({ userId: id, variant });
         } else if (account.platform === "qoder") {
           if (!account.programId) throw new Error("未检测到可用的 Qoder 客户端（桌面版 / CLI），请先安装或打开客户端");
@@ -382,7 +382,7 @@ export function AccountsPage() {
           if (result?.unsupported) throw new Error(result.error ?? "该 Agent / 区域未开放签到");
           if (result?.error) throw new Error(result.error);
         } else if (account.platform === "trae") {
-          const variant = traeVariantOf(account.scope as never);
+          const variant = traeVariantOf(account.scope);
           await api.traeCheckin({ scope: "selected", userIds: [id], variant });
           await api.traeRefreshCredits(undefined, variant).catch(() => {});
         } else if (account.platform === "qoder") {

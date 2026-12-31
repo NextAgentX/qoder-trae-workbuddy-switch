@@ -141,7 +141,10 @@ function textPreview(source: string, text: string): ProvidersImportSourcePreview
     };
   }
   const lower = trimmed.toLowerCase();
-  const looksLikeLink = lower.startsWith("buddy-switch://") || lower.startsWith("magpie://");
+  const looksLikeLink =
+    lower.startsWith("buddy-switch://") ||
+    lower.startsWith("magpie://") ||
+    lower.startsWith("ccswitch://");
   const looksLikeCurl = lower.startsWith("curl ");
   const looksLikeEnv = /(?:^|\n)\s*(?:export\s+)?[A-Z_]+=/.test(trimmed);
   const looksLikeJson = trimmed.startsWith("{");
@@ -155,7 +158,7 @@ function textPreview(source: string, text: string): ProvidersImportSourcePreview
       skipped: [],
       error:
         source === "link"
-          ? "不是导入链接：需要 buddy-switch://import?… 或 magpie://import?…"
+          ? "不是导入链接：需要 buddy-switch://import?… / magpie://import?… / ccswitch://v1/import?…"
           : "无法识别剪贴板内容：支持导入链接、curl 命令、KEY=VALUE 环境变量行或供应商 JSON",
     };
   }

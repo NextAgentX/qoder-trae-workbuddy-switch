@@ -9,8 +9,9 @@
 //!
 //! 取舍：参考 cc-switch 的 `providers/codex.rs`。标题按 `~/.codex/session_index.jsonl`
 //! 的 `thread_name` 补全（[`load_thread_titles`]，缺失 / 为空时回退首条用户消息 → 项目目录名）；
-//! 不读 `state_*.db` 的线程标题，不做压缩 rollout 解压，
-//! 不维护工具调用状态机（blocks 直接按记录类型简化输出）。
+//! 不读 `state_*.db` 的线程标题；支持 Codex 压缩 rollout（`rollout-*.jsonl.zst` /
+//! `.jsonl.zstd`，经 [`for_each_jsonl`] 透明解压，列表 / 详情 / 搜索同一口径，压缩份不走
+//! 尾部增量寻址）；不维护工具调用状态机（blocks 直接按记录类型简化输出）。
 
 use std::collections::HashMap;
 use std::fs;
@@ -47,9 +48,20 @@ fn is_injected_text(text: &str) -> bool {
         || trimmed.starts_with("<turn_aborted>")
 }
 
-/// 从文件名提取 UUID（`rollout-2026-03-06T10-00-00-<uuid>.jsonl` 的最后 5 个 `-` 段）。
+/// 去掉压缩后缀后的逻辑文件名（`.jsonl.zst` / `.jsonl.zstd` → `.jsonl`）。
+fn logical_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let stripped = name
+        .strip_suffix(".zstd")
+        .or_else(|| name.strip_suffix(".zst"))
+        .unwrap_or(name);
+    Some(stripped.to_string())
+}
+
+/// 从文件名提取 UUID（`rollout-2026-03-06T10-00-00-<uuid>.jsonl[.zst]` 的最后 5 个 `-` 段）。
 fn uuid_from_filename(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
+    let name = logical_name(path)?;
+    let stem = name.strip_suffix(".jsonl").unwrap_or(&name);
     let parts: Vec<&str> = stem.split('-').collect();
     if parts.len() < 5 {
         return None;
@@ -347,7 +359,12 @@ fn scan_full(path: &Path) -> Option<(Value, Value)> {
         return None;
     }
     // 已消费偏移停在最后完整行结束处；末尾半截行不被计入，留给下次增量重读补全。
-    state.consumed_len = last_line_end_offset(path)?;
+    // 压缩 rollout 无法按明文偏移寻址（增量入口对它恒返回 None 回退全量），偏移记 0。
+    state.consumed_len = if super::is_compressed_transcript(path) {
+        0
+    } else {
+        last_line_end_offset(path)?
+    };
     let state_value = serde_json::to_value(&state).ok()?;
     let meta = state.into_meta(path)?;
     Some((apply_thread_title(meta, path), state_value))
@@ -373,6 +390,10 @@ pub(crate) fn scan_incremental(
     old_state: &Value,
     _old_len: u64,
 ) -> Option<(Value, Value)> {
+    // 压缩 rollout 是整帧 zstd，不能按明文字节偏移做尾部增量：回退全量扫描。
+    if super::is_compressed_transcript(path) {
+        return None;
+    }
     let mut state: CodexMeta = serde_json::from_value(old_state.clone()).ok()?;
     // 旧状态没有解析过记录：头部内容无法从尾部补回，回退全量。
     if state.parsed_records == 0 {
@@ -1491,5 +1512,39 @@ mod tests {
         assert!(messages[1]["blocks"][0].get("redacted").is_none());
 
         assert_eq!(messages[3]["blocks"][0]["redacted"], true);
+    }
+
+    #[test]
+    fn scan_and_messages_read_compressed_zst_rollout() {
+        use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("sessions");
+        let jsonl = [
+            r#"{"type":"session_meta","timestamp":"2026-03-06T10:00:00Z","payload":{"id":"codex-zst-1","cwd":"/proj/zst"}}"#,
+            r#"{"type":"response_item","timestamp":"2026-03-06T10:00:01Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"压缩会话标题"}]}}"#,
+            r#"{"type":"response_item","timestamp":"2026-03-06T10:00:02Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"收到"}]}}"#,
+        ]
+        .join("\n");
+        let compressed = compress_to_vec(jsonl.as_bytes(), CompressionLevel::Fastest);
+        let rel = "2026/03/06/rollout-2026-03-06T10-00-00-11111111-2222-3333-4444-555555555555.jsonl.zst";
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &compressed).unwrap();
+
+        let meta = scan_file(&path).expect("压缩 rollout 应可解析");
+        assert_eq!(meta["sessionId"], "codex-zst-1");
+        assert_eq!(meta["title"], "压缩会话标题");
+        assert_eq!(meta["projectDir"], "/proj/zst");
+        assert_eq!(
+            uuid_from_filename(&path).as_deref(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+
+        let (messages, _) = parse_messages(&path).expect("压缩 rollout 详情应可读");
+        assert_eq!(messages.len(), 2);
+
+        // 压缩份不支持明文偏移增量：必须返回 None 让调用方回退全量。
+        let (_, state) = scan_with_state(&path).unwrap();
+        assert!(scan_incremental(&path, &state, compressed.len() as u64).is_none());
     }
 }

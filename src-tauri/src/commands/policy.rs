@@ -430,7 +430,9 @@ pub fn save_v4_policies(policies: Value) -> Result<Value, String> {
         .map_err(|error| crate::error_envelope::legacy_err("policy.save_failed", error))?;
     // 隐私遮罩开关 / 模式 / 自定义规则保存后立即热同步网关中间件链。
     buddy_switch_gateway::privacy_mask::ensure_installed();
-    Ok(json!({ "ok": true, "policies": saved }))
+    // 提示词 / 规则库中带 targets 的已启用项投影到 Agent 指令文件（托管块，保留用户内容）。
+    let projection = buddy_switch_core::modules::prompt_files::project_policies(&saved);
+    Ok(json!({ "ok": true, "policies": saved, "projection": projection }))
 }
 
 /// GET /api/config/local-profile —— 读取本机个人覆写层 `profile.local.json`（第五轮任务⑥）。

@@ -40,9 +40,14 @@ const EXPIRY_MARGIN_MS: i64 = 60_000;
 
 // ─────────────────────────── 收录（钥匙串 → NativeAccount） ───────────────────────────
 
+/// 钥匙串读取注入点类型（抽别名只为降低签名复杂度，语义与内联写法一致）。
+type KeychainRead<'a> = &'a dyn Fn(&str) -> Result<Option<Vec<u8>>, String>;
+/// 钥匙串写入注入点类型。
+type KeychainWrite<'a> = &'a dyn Fn(&str, &[u8]) -> Result<(), String>;
+
 /// 钥匙串读取注入点：`read(target)` 返回条目字节，`Ok(None)` 表示无条目。
 pub fn collect_native_with(
-    read: &dyn Fn(&str) -> Result<Option<Vec<u8>>, String>,
+    read: KeychainRead<'_>,
 ) -> Result<Option<super::NativeAccount>, String> {
     let Some(bytes) = read(KEYCHAIN_TARGET)? else {
         return Ok(None);
@@ -132,7 +137,7 @@ fn parse_expiry(token: &Value) -> Option<i64> {
 pub fn switch_native_with(
     _account_id: &str,
     envelope: &Value,
-    write: &dyn Fn(&str, &[u8]) -> Result<(), String>,
+    write: KeychainWrite<'_>,
 ) -> Result<super::SwitchOutcome, String> {
     let credential = envelope
         .get("credential")
@@ -302,7 +307,7 @@ fn parse_buckets(buckets: Option<&Value>) -> Vec<AccountQuotaWindow> {
     };
     array
         .iter()
-        .filter_map(|bucket| {
+        .map(|bucket| {
             let model_id = bucket
                 .get("modelId")
                 .and_then(Value::as_str)
@@ -320,13 +325,13 @@ fn parse_buckets(buckets: Option<&Value>) -> Vec<AccountQuotaWindow> {
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok())
                 .map(|dt| dt.timestamp_millis());
             let category = classify_model(&model_id);
-            Some(AccountQuotaWindow {
+            AccountQuotaWindow {
                 id: category.to_string(),
                 used: Some(used),
                 limit: Some(100.0),
                 reset_at,
                 label: Some(model_id),
-            })
+            }
         })
         .collect()
 }

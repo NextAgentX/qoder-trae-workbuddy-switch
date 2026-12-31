@@ -14,7 +14,7 @@ import { toast } from "sonner";
 
 import * as api from "@/lib/api";
 import type { Scope } from "@/lib/scope";
-import { traeVariantOf } from "@/pages/aggregate-accounts-page-helpers";
+import { traeVariantOf } from "@/lib/trae-variant";
 import { V4Drawer } from "../../ui";
 import { scopeLabelOf } from "../../store";
 import type { V4Account } from "../../useAccountsData";
@@ -34,7 +34,7 @@ async function deleteAccountViaApi(account: V4Account): Promise<void> {
   if (account.platform === "workbuddy") {
     await api.deleteAccount(id, account.scope.endsWith("global") ? "global" : "cn");
   } else if (account.platform === "trae") {
-    const variant = traeVariantOf(account.scope as never);
+    const variant = traeVariantOf(account.scope);
     await api.traeDeleteAccount(id, false, variant);
   } else if (account.platform === "qoder") {
     await api.qoderDeleteAccount(account.scope as Scope, id);

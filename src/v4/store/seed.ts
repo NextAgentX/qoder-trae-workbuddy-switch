@@ -1,8 +1,8 @@
 /**
- * v4 控制面演示种子数据（store.ts 的初始状态与 persist 迁移共用）。
- * 仅放纯数据；类型仍从 ../store 导出，避免运行时循环依赖。
+ * v4 控制面演示种子数据（slice 初始值与 persist 迁移共用）。
+ * 仅放纯数据；类型从 ./types 导入，避免运行时循环依赖。
  */
-import type { V4AutoRule, V4Middleware, V4Rule } from "../store";
+import type { V4AutoRule, V4Middleware, V4Rule } from "./types";
 
 export const INITIAL_RULES: V4Rule[] = [
   { id: "hard-filters", order: 0, name: "硬约束（内置）", locked: true, enabled: true, draft: false, when: ["disabled", "冷却中", "needs_relogin", "model_allowed"], then: ["skip 候选"], match: "内置 · 先于一切规则" },

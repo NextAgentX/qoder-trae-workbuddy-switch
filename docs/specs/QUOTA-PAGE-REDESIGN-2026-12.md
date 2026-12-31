@@ -68,7 +68,7 @@ QuotaPage (src/v4/pages/QuotaPage.tsx)
 |:--|:--|:--|:--|:--|:--|
 | L1 | **WB 积分账本**（本地观察 + 官方用量） | `get_credit_statistics(region="all")` → 仅 WB 国内 + 海外合并 | WorkBuddy 账号池 | 积分 | 页级「今日已用」（全部 / 网关型）、calendar 全部、今日处方、临期积分、对账面板 |
 | L2 | **统一 Token 账本** | `get_token_statistics(7, "all")`（WB / codebuddy-cli / codebuddy-ide / workbuddy-ai / trae-gateway / trae-client） | WB + Trae（+ CodeBuddy） | tokens（+credit） | 页级「缓存命中率」（全部 / 网关型） |
-| L3 | **会话用量账本 usage-stats** | `usage_stats_*`：扫 `.claude/projects`、`.codex/sessions`、`.gemini/tmp`、`opencode.db` | **仅 4 个本机 CLI** | USD（按定价折算） | cc 仪表盘、旧仪表盘、client 型的「今日已用 / 缓存命中率」、forecast「本月预估」（全量 L3）、订阅 ROI 月成本 |
+| L3 | **会话用量账本 usage-stats** | `usage_stats_*`：扫 `.claude/projects`、`.codex/sessions`、`.gemini/tmp`、`opencode.db`、`.dsh/sessions`、`.gemini/antigravity`（2026-12-27 补 dsh / agy，口径对齐 cc-switch `fresh_input_sql` + Codex 速率档 / 长上下文 / 模型归一化） | 本机 CLI（claude-code / codex / gemini / opencode / dsh / agy） | USD（按定价折算） | cc 仪表盘、旧仪表盘、client 型的「今日已用 / 缓存命中率」、forecast「本月预估」（全量 L3）、订阅 ROI 月成本 |
 | L4 | **网关流水 gateway_usage** | `gateway_usage/<YYYY-MM-DD>.jsonl` | WB / Trae / Qoder 网关请求 | tokens / credit | **只有质量账本** |
 | L5 | **独立账本** | 账号 `raw.remaining` 最新采样 | 豆包 / Loomy / 小浣熊 | 额度 / 积分 | 页底余额卡 |
 

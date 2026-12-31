@@ -26,6 +26,7 @@ use futures_util::{stream, Stream, StreamExt};
 use serde_json::{json, Value};
 
 use crate::apikey::KeyActor;
+use crate::key_budget::ProviderKeyReservation;
 use crate::protocol::anthropic as anthropic_proto;
 use crate::protocol::openai::CompletionAccumulator;
 use crate::protocol::responses as responses_proto;
@@ -253,6 +254,15 @@ pub async fn relay_runtime(
         crate::provider_request::apply_prompt_sanitize(&mut upstream_body, request_cfg);
     }
 
+    // Prompt cache 断点注入（移植 cc-switch `cache_injector.rs`）：仅 Anthropic 出站协议，
+    // 且需用户显式开启 `cache_injection`；放在所有出站整形之后，避免被后续改写覆盖。
+    if plan.upstream == UpstreamWire::Anthropic
+        && !codex_as_sent
+        && state.config_snapshot().await.cache_injection
+    {
+        crate::cache_inject::inject(&mut upstream_body);
+    }
+
     // 单模型代理按**用户请求的模型名（别名）**查表：`model_proxies` 的键是用户在供应商
     // 页面对模型清单看到的名字，不是映射后的上游 id。
     let client = match build_client(rt, &model_label) {
@@ -273,6 +283,7 @@ pub async fn relay_runtime(
     // P4 `limits.queueLimit`：排队等待者上限（超限立刻拒绝，不再等满 queueWaitMs）。
     let queue_limit = limits.queue_limit.map(|n| n as usize);
     let wait = Duration::from_millis(limits.queue_wait_ms.max(1));
+    let throttle_started = std::time::Instant::now();
     let throttle_outcome: Result<(super::throttle::ThrottlePermit, super::throttle::ThrottlePermit), String> = async {
         let source_permit = super::throttle::acquire_bounded(
             &format!(
@@ -299,10 +310,11 @@ pub async fn relay_runtime(
         Ok((source_permit, account_permit))
     }
     .await;
+    let queue_ms = crate::timing::round_tenth(throttle_started.elapsed().as_secs_f64() * 1000.0);
     let _throttle_permits = match throttle_outcome {
         Ok(permits) => permits,
         Err(reason) => {
-            record_failure(&model_label);
+            // C8：并发 / RPM 闸排队超时是**我们自己的闸**，不是上游失败 —— 不计失败、不冷却。
             return Err(SourceError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limit_error",
@@ -353,7 +365,8 @@ pub async fn relay_runtime(
                     .map(|(_, cap)| *cap)
             });
             if let Some(cap) = quota_cap.filter(|cap| cap.is_finite() && *cap > 0.0) {
-                let (_, month_spent, _) = state.budget.provider_key_spent(&rt.id, &key_ref);
+                let (_, month_spent, _) =
+                    state.budget.provider_key_spent_with_reserved(&rt.id, &key_ref);
                 if month_spent >= cap {
                     return false;
                 }
@@ -437,8 +450,27 @@ pub async fn relay_runtime(
     let mut round = 0usize;
     let mut retryable_failures = 0usize;
     let mut last_error: Option<SourceError> = None;
+    // 出站耗时拆解：最后一次成功尝试的上游耗时（ms）与总尝试次数。
+    let mut last_upstream_ms = 0.0f64;
+    let mut attempts_count = 0u32;
     // 记录最终成功的 Key（供 keys.id / keys.plan 计费归因）。
     let mut used_key: Option<String> = None;
+    // P4 B8 在途金额预留：成功后移交给中继层，记账完成 / 失败 / 流中断时释放。
+    let mut active_reservation: Option<ProviderKeyReservation> = None;
+    // B3 拒绝学习：本次请求是否已经用过「去字段重试」机会（每请求最多一次）。
+    let mut reject_retry_used = false;
+    // B3 拒绝学习：上游 host（记忆键 = host + 模型族）+ 出站前按记忆剥离。
+    let reject_host = reqwest::Url::parse(&url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+        .unwrap_or_default();
+    if !reject_host.is_empty() {
+        crate::outbound::reject_learning::strip_learned_fields(
+            &mut upstream_body,
+            &reject_host,
+            &model_label,
+        );
+    }
     'candidates: loop {
         if key_candidates.is_empty() {
             break;
@@ -499,8 +531,8 @@ pub async fn relay_runtime(
                 Ok(permit) => Some(permit),
                 Err(reason) => {
                     super::routing::forget_drain(&key_namespace, candidate_key);
+                    // C8：Key 级并发 / RPM 排队超时同样是本地闸，不计为 Key 失败（不冷却）。
                     if has_more_keys || patience_left {
-                        note_key_failure(candidate_key, now, false);
                         retryable_failures += 1;
                         last_error = Some(SourceError::new(
                             StatusCode::TOO_MANY_REQUESTS,
@@ -523,7 +555,68 @@ pub async fn relay_runtime(
             None
         };
         super::routing::record_use(&key_namespace, candidate_key);
+        // P4 B8 在途预留（最小版）：发上游前按估算成本给该候选 Key 占一笔金额，
+        // 同 Key 并发请求的封顶前检会看到 `spent + reserved`，避免同时通过后一起超卖。
+        // 未知 / 免费模型估算为 0 ⇒ 不预留；失败 / 换 Key 时随 `Drop` 自动释放。
+        let candidate_key_ref =
+            super::key_pool::key_attribution_id(&rt.id, &rt.keys, candidate_key);
+        let has_amount_cap = {
+            let caps = super::key_pool::key_spend_caps(&rt.keys, candidate_key);
+            caps.daily_amount.is_some()
+                || caps.monthly_amount.is_some()
+                || caps.spend_cap.is_some()
+        } || quota_key_caps
+            .map(|caps_map| {
+                caps_map
+                    .get(&candidate_key_ref)
+                    .copied()
+                    .or_else(|| {
+                        caps_map
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(&candidate_key_ref))
+                            .map(|(_, cap)| *cap)
+                    })
+                    .filter(|cap| cap.is_finite() && *cap > 0.0)
+                    .is_some()
+            })
+            .unwrap_or(false);
+        let reservation = if has_amount_cap {
+            let reservation_rate = effective_price_rate(
+                rt,
+                &model_label,
+                &upstream_model,
+                Some(&candidate_key_ref),
+                Some(upstream_wire_api(plan.upstream)),
+                now,
+            );
+            let estimate = super::estimate_provider_request_cost_usd(
+                state,
+                &model_label,
+                &body_json,
+                reservation_rate,
+            );
+            state
+                .budget
+                .reserve_provider_key_cost(&rt.id, &candidate_key_ref, estimate)
+        } else {
+            None
+        };
+        // B2 onProvider / onAccount：每次上游尝试各一次；空链零成本，Reject 按 onError 中断请求。
+        if let Err(error) = super::run_attempt_hooks(
+            &rt.id,
+            &model_label,
+            next_index.saturating_sub(1) as u32,
+            &candidate_key_ref,
+            inbound.path(),
+        )
+        .await
+        {
+            super::routing::forget_drain(&key_namespace, candidate_key);
+            record_failure(&model_label);
+            return Err(error);
+        }
         let send_started = std::time::Instant::now();
+        attempts_count = attempts_count.saturating_add(1);
         // P6 `transport.addresses`：主 base 请求连接失败时按序尝试备用根 URL（替换原 base 前缀）；
         // HTTP 错误状态属于 Ok(resp)，不切换。
         let mut attempt_urls: Vec<String> = vec![url.clone()];
@@ -618,6 +711,10 @@ pub async fn relay_runtime(
                         send_started.elapsed().as_millis() as i64,
                     );
                     used_key = Some(candidate_key.clone());
+                    active_reservation = reservation;
+                    last_upstream_ms = crate::timing::round_tenth(
+                        send_started.elapsed().as_secs_f64() * 1000.0,
+                    );
                     upstream = Some(resp);
                     break;
                 }
@@ -635,6 +732,32 @@ pub async fn relay_runtime(
                     ));
                 }
                 let text = String::from_utf8_lossy(&bytes).to_string();
+                // B3 拒绝学习：400 指出不支持字段 ⇒ 剥离该字段 → 同 Key 重试一次 → 进程内记忆。
+                // passErrors 是「错误原样透传」语义，不做重试。
+                if !pass_errors
+                    && status == StatusCode::BAD_REQUEST
+                    && !reject_retry_used
+                    && !reject_host.is_empty()
+                {
+                    if let Some(fields) = crate::outbound::reject_learning::learn_from_rejection(
+                        &reject_host,
+                        &model_label,
+                        &upstream_body,
+                        &text,
+                    ) {
+                        if crate::outbound::reject_learning::strip_fields(
+                            &mut upstream_body,
+                            &fields,
+                        ) > 0
+                        {
+                            reject_retry_used = true;
+                            super::routing::forget_drain(&key_namespace, candidate_key);
+                            // 同一把 Key 再试一次（不消耗候选轮换次数）。
+                            next_index = next_index.saturating_sub(1);
+                            continue;
+                        }
+                    }
+                }
                 let (error_status, kind, code) = classify_upstream_status(status.as_u16());
                 let snippet = crate::error::truncate_with_marker(text.trim(), 512);
                 let message = format!("供应商上游返回 {status}：{snippet}");
@@ -763,6 +886,7 @@ pub async fn relay_runtime(
             Some(&rt.id),
             price_rate,
             &billing,
+            active_reservation,
         )
         .await
     } else {
@@ -777,6 +901,7 @@ pub async fn relay_runtime(
             Some(&rt.id),
             price_rate,
             &billing,
+            active_reservation,
         )
         .await
     };
@@ -798,6 +923,15 @@ pub async fn relay_runtime(
                 }
             }
             super::attach_decision_headers(&mut response, &attempts, Some(&rt.id));
+            // 出站耗时拆解：排队（等槽位）+ 上游（发出 → 响应头），其余归网关自有。
+            crate::timing::attach(
+                &mut response,
+                crate::timing::UpstreamTiming {
+                    queue_ms,
+                    upstream_ms: last_upstream_ms,
+                    asks: attempts_count.max(1),
+                },
+            );
             record_source_decision(
                 &decision_spec(rt),
                 &model_label,
@@ -1758,6 +1892,7 @@ async fn relay_non_stream(
     account: Option<&str>,
     price_rate: f64,
     billing: &ProviderBilling<'_>,
+    reservation: Option<ProviderKeyReservation>,
 ) -> SourceResult {
     let upstream_status = upstream.status();
     let upstream_headers = upstream.headers().clone();
@@ -1819,6 +1954,10 @@ async fn relay_non_stream(
         price_rate,
         billing,
     );
+    // P4 B8：实际金额已记账，释放在途预留（未走到这里就返回时由 `Drop` 释放）。
+    if let Some(reservation) = reservation {
+        reservation.settle();
+    }
 
     let body = match raw_passthrough {
         Some(raw) => raw,
@@ -1909,6 +2048,7 @@ async fn relay_stream(
     account: Option<&str>,
     price_rate: f64,
     billing: &ProviderBilling<'_>,
+    reservation: Option<ProviderKeyReservation>,
 ) -> SourceResult {
     let _ = rt;
     let tap_billing_provider = billing.provider_id.to_string();
@@ -1960,6 +2100,8 @@ async fn relay_stream(
     let tap_rate = price_rate;
     let tap_billing_key_plan = billing.key_plan.map(str::to_string);
     let tap_billing_mode = billing.billing_mode.map(str::to_string);
+    // P4 B8：预留随流一起持有 —— 流正常结束在记账后释放；客户端中断时随流 `Drop` 释放。
+    let tap_reservation = reservation;
     let now = config::now_ms();
     let tapped = async_stream::stream! {
         let mut tail = String::new();
@@ -2003,6 +2145,8 @@ async fn relay_stream(
                 &billing,
             );
         }
+        // P4 B8：流结束（无论是否解析到 usage）都释放在途预留；实际金额已由记账入口写入。
+        drop(tap_reservation);
     };
 
     let mut response = Response::new(Body::from_stream(tapped));
@@ -3343,6 +3487,75 @@ mod tests {
         assert_eq!(&bytes[..], br#"{"error":"overloaded"}"#);
         let requests = handle.await.unwrap();
         assert_eq!(requests.len(), 1, "passErrors 不得换 Key 重试");
+    }
+
+    #[tokio::test]
+    async fn b3_reject_learning_strips_unsupported_field_and_retries_same_key() {
+        use buddy_switch_core::modules::providers::ProviderKey;
+        crate::outbound::reject_learning::clear_learned();
+        let (addr, handle) = p4_spawn_upstream(vec![
+            (400, r#"{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}"#),
+            (200, P4_CHAT_OK),
+        ])
+        .await;
+        let (state, dir) = p4_test_state("reject-learning");
+        let actor = p4_test_actor(&dir);
+        let mut rt = runtime("openai-chat", BTreeMap::new());
+        rt.id = "prov-b3".into();
+        rt.base_url = format!("http://{addr}/v1");
+        rt.api_key = "kb".into();
+        rt.keys = vec![ProviderKey {
+            api_key: "k-b3".into(),
+            weight: 1,
+            enabled: true,
+            id: Some("k-b3".into()),
+            ..Default::default()
+        }];
+        let response = relay_runtime(
+            &state,
+            &rt,
+            InboundProtocol::Chat,
+            &HeaderMap::new(),
+            p4_chat_body(json!({"reasoning_effort": "high"})),
+            "gpt-5",
+            &actor,
+        )
+        .await
+        .expect("去字段重试后应成功");
+        assert_eq!(response.status(), StatusCode::OK);
+        let requests = handle.await.unwrap();
+        assert_eq!(requests.len(), 2, "400 后应同 Key 重试一次");
+        assert!(
+            requests[0].contains("reasoning_effort"),
+            "首次请求应带着该字段"
+        );
+        assert!(
+            !requests[1].contains("reasoning_effort"),
+            "重试请求应已剥离该字段"
+        );
+
+        // 同 host + 同模型族的下一次请求：出站前直接不带该字段（进程内记忆，不落盘）。
+        let (addr2, handle2) = p4_spawn_upstream(vec![(200, P4_CHAT_OK)]).await;
+        rt.base_url = format!("http://{addr2}/v1");
+        let response = relay_runtime(
+            &state,
+            &rt,
+            InboundProtocol::Chat,
+            &HeaderMap::new(),
+            p4_chat_body(json!({"reasoning_effort": "low"})),
+            "gpt-5",
+            &actor,
+        )
+        .await
+        .expect("记忆后请求应成功");
+        assert_eq!(response.status(), StatusCode::OK);
+        let requests = handle2.await.unwrap();
+        assert_eq!(requests.len(), 1, "已学到的字段不应再触发 400 重试");
+        assert!(
+            !requests[0].contains("reasoning_effort"),
+            "出站前应直接剥离已学字段"
+        );
+        crate::outbound::reject_learning::clear_learned();
     }
 
     #[tokio::test]

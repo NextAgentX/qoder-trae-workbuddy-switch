@@ -216,6 +216,9 @@ async fn relay_llm(
         Ok(record) => record,
         Err(error) => return error,
     };
+    if let Some(error) = reject_read_only(&record) {
+        return error;
+    }
     let config = state.config_snapshot().await;
 
     // ① 取模型名（解析失败 / 缺字段 ⇒ 与两条既有网关同款的 400，别让它走进中继）
@@ -356,6 +359,7 @@ async fn relay_llm(
         )
         .with_client(record.client.clone())
         .with_budget_windows(record.budget_windows.clone())
+        .with_routing(record.routing.clone())
         .with_source(
             Some(effective_spec.id.clone()),
             Some(crate::sources::source_kind_str(effective_spec.kind)),
@@ -456,6 +460,46 @@ fn retryable_status(status: StatusCode) -> bool {
     matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
 }
 
+/// B5：候选链去重（来源 + 模型）并按熔断器过滤 Open 来源；全部 Open 时 fail-open 返回原链。
+fn effective_targets(
+    targets: Vec<(SourceSpec, String)>,
+    breaker: &crate::circuit_breaker::CircuitBreakerConfig,
+) -> Vec<(SourceSpec, String)> {
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let deduped: Vec<(SourceSpec, String)> = targets
+        .into_iter()
+        .filter(|(spec, bare)| seen.insert((spec.id.clone(), bare.clone())))
+        .collect();
+    let now = crate::circuit_breaker::now_ms();
+    let allowed: Vec<(SourceSpec, String)> = deduped
+        .iter()
+        .filter(|(spec, _)| crate::circuit_breaker::allow(&spec.id, now, breaker))
+        .cloned()
+        .collect();
+    if allowed.is_empty() {
+        deduped
+    } else {
+        allowed
+    }
+}
+
+/// B5：把一次出站结果喂给熔断器（2xx = 成功；可重试状态 = 失败；其余忽略）。
+fn record_breaker_outcome(
+    source_id: &str,
+    status: StatusCode,
+    config: &crate::circuit_breaker::CircuitBreakerConfig,
+) {
+    if status.is_success() {
+        crate::circuit_breaker::record_success(source_id, config);
+    } else if retryable_status(status) {
+        crate::circuit_breaker::record_failure(
+            source_id,
+            crate::circuit_breaker::now_ms(),
+            config,
+        );
+    }
+}
+
 /// 回落原因标签：HTTP 状态 ⇒ `status_<code>`。
 fn fallback_reason(status: StatusCode) -> String {
     format!("status_{}", status.as_u16())
@@ -532,10 +576,10 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
     actor: &std::sync::Arc<crate::apikey::KeyActor>,
     send: &S,
 ) -> Response {
-    let first_bare = plan.primary.as_deref().unwrap_or(primary_bare);
+    let planned_first = plan.primary.as_deref().unwrap_or(primary_bare);
     // 候选链：主目标 → 模型主备（仅一次）→ 显式跨来源 / group / auto 备用链（按顺序，首字节前换）。
     let mut targets: Vec<(SourceSpec, String)> =
-        vec![(primary_spec.clone(), first_bare.to_string())];
+        vec![(primary_spec.clone(), planned_first.to_string())];
     if let Some(backup_model) = plan.backup.as_ref() {
         if let Ok((backup_spec, backup_bare)) =
             guard_namespace(config, record, backup_model.as_str())
@@ -544,6 +588,9 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
         }
     }
     targets.extend(extra_fallbacks.iter().cloned());
+
+    // B5：候选链去重 + 熔断过滤（全部熔断时 fail-open 保留原链）。
+    let targets = effective_targets(targets, &config.circuit_breaker);
 
     // 统一并发 / 预算闸只在这里执行一次（不再在每个 driver 分支重复执行）：
     // 只要链上有一跳是 Driver 源（External / Upstream / Provider），整条请求就占一次槽、记一次请求数；
@@ -568,32 +615,42 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
         None
     };
 
+    // B5：熔断过滤已由 `effective_targets` 完成；全部熔断时 fail-open 仍按原链尝试，
+    // 避免一个陈旧的熔断状态让网关整体不可用。
+    let breaker = &config.circuit_breaker;
+    let effective = targets;
+    let first_spec = &effective[0].0;
+    let first_bare = effective[0].1.clone();
+
     // 中间件改写过 body：保留改写后的模型 / 字段，不再强制回写到 plan 主模型；
     // 未触达（含空链）维持旧行为：按 plan 主模型规范 body。
     let first_body = if body_touched {
         Bytes::from(raw.to_string())
     } else {
-        Bytes::from(crate::model_route::rewrite_body_model(raw, first_bare))
+        Bytes::from(crate::model_route::rewrite_body_model(raw, &first_bare))
     };
     // request.pass_errors：主来源 Provider 要求错误透传时，其错误响应（非 2xx）
     // 不再尝试降级链 / 组内下一个成员，直接把该响应返回调用方。
-    let primary_passthrough_errors = primary_passthrough_errors(primary_spec);
+    // 熔断跳过主来源时，透传语义只属于主来源，不得套到备用来源上。
+    let primary_passthrough_errors =
+        first_spec.id == primary_spec.id && primary_passthrough_errors(primary_spec);
     let mut response = send
         .send(
             state,
             config,
-            primary_spec,
+            first_spec,
             first_body,
             headers,
             endpoint,
-            first_bare,
+            &first_bare,
             needs_gate,
             actor,
         )
         .await;
+    record_breaker_outcome(&first_spec.id, response.status(), breaker);
     let mut fallback: Option<ModelFallback> = None;
 
-    for (backup_spec, backup_bare) in targets.iter().skip(1) {
+    for (backup_spec, backup_bare) in effective.iter().skip(1) {
         // pass_errors：主来源错误响应直接透传，不进入降级链。
         if primary_passthrough_errors && !response.status().is_success() {
             break;
@@ -603,8 +660,8 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
         }
         // 回落可能跨命名空间（A 源主模型 → B 源备用模型）：日志 / 配额归因要换成备用来源，
         // 不能继续沿用主来源的 namespace / sourceKind。
-        let backup_actor = if backup_spec.id != primary_spec.id
-            || backup_spec.kind != primary_spec.kind
+        let backup_actor = if backup_spec.id != first_spec.id
+            || backup_spec.kind != first_spec.kind
         {
             std::sync::Arc::new((**actor).clone().with_source(
                 Some(backup_spec.id.clone()),
@@ -619,7 +676,7 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
             Bytes::from(crate::model_route::rewrite_body_model(raw, backup_bare))
         };
         fallback = Some(ModelFallback {
-            from: Some(first_bare.to_string()),
+            from: Some(first_bare.clone()),
             to: backup_bare.clone(),
             reason: fallback_reason(response.status()),
         });
@@ -636,6 +693,7 @@ async fn dispatch_with_fallback<S: UpstreamSender>(
                 &backup_actor,
             )
             .await;
+        record_breaker_outcome(&backup_spec.id, response.status(), breaker);
     }
 
     if let Some(fb) = fallback.clone() {
@@ -791,6 +849,12 @@ struct SourceLogContext {
     sse_events: u64,
     /// 流式分块数（收到的 chunk 条数；非流式记 0）。
     stream_chunks: u64,
+    /// C4：会话标识（仅 `log_session_id` 开启且请求带会话头 / body 字段时）。
+    session_id: Option<String>,
+    /// 出站阶段耗时（driver 挂在响应扩展上；缺失 = 未采集，不写 0 冒充）。
+    timing: Option<crate::timing::UpstreamTiming>,
+    /// 请求进入统一入口 → 收到上游响应头的耗时（毫秒）。
+    head_ms: Option<f64>,
 }
 
 impl SourceLogContext {
@@ -802,8 +866,11 @@ impl SourceLogContext {
         stream: bool,
         started: std::time::Instant,
         actor: &crate::apikey::KeyActor,
+        session_id: Option<String>,
     ) -> Self {
         Self {
+            timing: None,
+            head_ms: None,
             spec_id: spec.id.clone(),
             source_kind: crate::sources::source_kind_str(spec.kind),
             endpoint: endpoint.path(),
@@ -823,6 +890,7 @@ impl SourceLogContext {
             response_bytes: 0,
             sse_events: 0,
             stream_chunks: 0,
+            session_id,
         }
     }
 
@@ -887,12 +955,23 @@ impl SourceLogContext {
     fn record_now(&self, usage: crate::sources::UsageTokens) {
         let elapsed = self.started.elapsed().as_millis() as i64;
         let wb = <crate::WbGateway as crate::GatewayProduct>::shared_state();
-        wb.log.record(self.to_meta(usage, elapsed).to_value());
+        let mut entry = self.to_meta(usage, elapsed).to_value();
+        // C4：会话标识只在隐私开关开启时由 `dispatch_one` 传入；不记正文。
+        crate::logging::attach_session_id(&mut entry, self.session_id.as_deref());
+        // 出站耗时拆解（仅上游账本 / API Key 供应商两条来源会挂扩展；其余不写键）。
+        if let (Some(timing), Some(head_ms)) = (self.timing.as_ref(), self.head_ms) {
+            entry["timing"] =
+                crate::timing::log_value(timing, head_ms, self.started.elapsed().as_secs_f64() * 1000.0);
+        }
+        wb.log.record(entry);
     }
 
 
     /// 观测一次 driver 响应：非流式读完整包解析 usage；流式包装 body 在结束时解析。
-    async fn observe(mut self, response: Response) -> Response {
+    async fn observe(mut self, mut response: Response) -> Response {
+        // 收到响应头的时刻 = TTFB 口径；阶段耗时扩展由 driver 挂上，取出后不再透传。
+        self.head_ms = Some(self.started.elapsed().as_secs_f64() * 1000.0);
+        self.timing = crate::timing::take(&mut response);
         let status = response.status();
         self.status = status.as_u16();
         if !status.is_success() && self.error.is_none() {
@@ -1000,6 +1079,14 @@ async fn dispatch_one(
     let stream = request_is_stream(&rewritten);
     // 请求体字节数（`rewritten` 随后被 move 进中继，先在此留快照）。
     let request_bytes = rewritten.len() as u64;
+    // C4：会话标识只在隐私开关开启时解析（默认关；不记正文，仅用于按 session 聚合）。
+    let log_session_id = if config.log_session_id {
+        serde_json::from_slice::<Value>(&rewritten)
+            .ok()
+            .and_then(|body| crate::session_headers::session_key_of(&body, headers))
+    } else {
+        None
+    };
     match spec.relay_target() {
         RelayTarget::Wb(region) => {
             use crate::routes::chat::PrefixPolicy::AlreadyResolved;
@@ -1193,7 +1280,16 @@ async fn dispatch_one(
                 &[(account.clone(), "external")],
                 (status < 400).then_some(account.as_str()),
             );
-            SourceLogContext::new(spec, endpoint, "外部平台", bare, stream, started, actor)
+            SourceLogContext::new(
+                spec,
+                endpoint,
+                "外部平台",
+                bare,
+                stream,
+                started,
+                actor,
+                log_session_id.clone(),
+            )
                 .with_request_bytes(request_bytes)
                 .with_outcome(account, status, None)
                 .with_decision(attempts, Some("external".to_string()), trace_id)
@@ -1250,7 +1346,16 @@ async fn dispatch_one(
                         &account,
                         "upstream",
                     );
-                    SourceLogContext::new(spec, endpoint, "上游", bare, stream, started, actor)
+                    SourceLogContext::new(
+                        spec,
+                        endpoint,
+                        "上游",
+                        bare,
+                        stream,
+                        started,
+                        actor,
+                        log_session_id.clone(),
+                    )
                         .with_request_bytes(request_bytes)
                         .with_outcome(account, status, None)
                         .with_decision(attempts, selection_reason, trace_id_from_headers(headers))
@@ -1267,7 +1372,16 @@ async fn dispatch_one(
                     let http = source_error_to_http(error);
                     let status = http.status.as_u16();
                     let message = http.message.clone();
-                    SourceLogContext::new(spec, endpoint, "上游", bare, stream, started, actor)
+                    SourceLogContext::new(
+                        spec,
+                        endpoint,
+                        "上游",
+                        bare,
+                        stream,
+                        started,
+                        actor,
+                        log_session_id.clone(),
+                    )
                         .with_request_bytes(request_bytes)
                         .with_outcome(account, status, Some(message))
                         .with_decision(
@@ -1318,7 +1432,16 @@ async fn dispatch_one(
                         &spec.id,
                         "single",
                     );
-                    SourceLogContext::new(spec, endpoint, "供应商", bare, stream, started, actor)
+                    SourceLogContext::new(
+                        spec,
+                        endpoint,
+                        "供应商",
+                        bare,
+                        stream,
+                        started,
+                        actor,
+                        log_session_id.clone(),
+                    )
                         .with_request_bytes(request_bytes)
                         .with_outcome(spec.id.clone(), status, None)
                         .with_decision(attempts, selection_reason, trace_id_from_headers(headers))
@@ -1338,7 +1461,16 @@ async fn dispatch_one(
                     let http = source_error_to_http(error);
                     let status = http.status.as_u16();
                     let message = http.message.clone();
-                    SourceLogContext::new(spec, endpoint, "供应商", bare, stream, started, actor)
+                    SourceLogContext::new(
+                        spec,
+                        endpoint,
+                        "供应商",
+                        bare,
+                        stream,
+                        started,
+                        actor,
+                        log_session_id.clone(),
+                    )
                         .with_request_bytes(request_bytes)
                         .with_outcome(account, status, Some(message))
                         .with_decision(
@@ -2237,6 +2369,9 @@ pub async fn biz(
         Ok(record) => record,
         Err(error) => return error,
     };
+    if let Some(error) = reject_read_only(&record) {
+        return error;
+    }
     // ★ issue #76：收敛成 `KeyActor`（业务转发同样要判请求数配额）。
     let actor = std::sync::Arc::new(
         crate::apikey::KeyActor::new(
@@ -2818,6 +2953,17 @@ async fn authenticate(
     };
     match state.keys.verify(presented) {
         Some(record) => {
+            if record.is_expired(buddy_switch_core::modules::config::now_ms()) {
+                return Err(error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_request_error",
+                    "key_expired",
+                    format!(
+                        "该 API Key（「{}」）已过期，请联系管理员延长有效期或创建新密钥。",
+                        record.name
+                    ),
+                ));
+            }
             state.keys.touch(&record.id);
             Ok(record)
         }
@@ -2830,6 +2976,20 @@ async fn authenticate(
              两个既有网关的 `sk-wb-` / `sk-trae-` 密钥不能在这里使用。",
         )),
     }
+}
+
+/// 只读 Key 守卫（移植 magpie `gateway/readonly.go`）：`read_only` 只能读元数据端点
+/// （`/status`、`/v1/models`），模型调用与业务转发一律 403 `gateway_key_read_only`。
+fn reject_read_only(record: &UnifiedApiKeyRecord) -> Option<Response> {
+    if !record.read_only {
+        return None;
+    }
+    Some(error_response(
+        StatusCode::FORBIDDEN,
+        "permission_error",
+        "gateway_key_read_only",
+        "该 API Key 是只读密钥（read_only）：仅可读取网关状态与模型清单，不能调用模型或转发业务请求。",
+    ))
 }
 
 /// OpenAI 形状的错误体（与两条既有网关**同形**，让同一个客户端三处都能读懂）。
@@ -2883,7 +3043,44 @@ mod tests {
             model_patterns: Vec::new(),
             model_aliases: std::collections::BTreeMap::new(),
             budget_windows: Vec::new(),
+            expires_at: None,
+            read_only: false,
+            routing: None,
         }
+    }
+
+    /// 只读 Key：中继 / 业务转发一律 403 `gateway_key_read_only`；非只读不受影响。
+    #[tokio::test]
+    async fn read_only_key_is_rejected_with_read_only_code() {
+        let mut record = record_authorized(&["wb-cn"]);
+        record.read_only = true;
+        let response = reject_read_only(&record).expect("只读 Key 必须被守卫拦下");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "gateway_key_read_only");
+        assert_eq!(body["error"]["type"], "permission_error");
+
+        record.read_only = false;
+        assert!(reject_read_only(&record).is_none());
+    }
+
+    /// 过期判定（`expires_at <= now`）与 masked 的 `expired` 字段一致。
+    #[test]
+    fn expired_record_is_reported_in_masked_view() {
+        let mut record = record_authorized(&["wb-cn"]);
+        let now = buddy_switch_core::modules::config::now_ms();
+        record.expires_at = Some(now + 60_000);
+        assert!(!record.is_expired(now));
+        assert_eq!(record.masked()["expired"], false);
+        record.expires_at = Some(now - 1);
+        assert!(record.is_expired(now));
+        assert_eq!(record.masked()["expired"], true);
+        record.expires_at = None;
+        assert!(!record.is_expired(now));
+        assert_eq!(record.masked()["expired"], false);
     }
 
     /// `guard_namespace` 的错误没有 `Debug`（它是 HTTP 错误体）⇒ 断言用这个取出来。
@@ -3642,6 +3839,60 @@ mod tests {
         }
     }
 
+    /// B5：候选链去重（来源 + 模型）；熔断开启时跳过 Open 来源；全部 Open 时 fail-open。
+    #[test]
+    fn breaker_dedupes_chain_and_filters_open_sources() {
+        use buddy_switch_core::modules::gateway_sources::{SourceKind, SourceRef, SourceSpec};
+        let spec = |id: &str| SourceSpec {
+            id: id.to_string(),
+            kind: SourceKind::Provider,
+            source: SourceRef::Provider {
+                provider_id: id.to_string(),
+            },
+            label_key: std::borrow::Cow::Borrowed("test"),
+            protocols: Vec::new(),
+            default_on: false,
+            order: 0,
+            conflict: false,
+        };
+        crate::circuit_breaker::reset_for_tests();
+        let a = spec("cb-test-a");
+        let b = spec("cb-test-b");
+        let chain = vec![
+            (a.clone(), "m".to_string()),
+            (a.clone(), "m".to_string()), // 重复：必须去重
+            (b.clone(), "m".to_string()),
+        ];
+
+        // 关闭态（默认）：只去重，不筛来源。
+        let off = crate::circuit_breaker::CircuitBreakerConfig::default();
+        let effective = effective_targets(chain.clone(), &off);
+        assert_eq!(effective.len(), 2, "同来源同模型必须去重");
+        assert_eq!(effective[0].0.id, "cb-test-a");
+        assert_eq!(effective[1].0.id, "cb-test-b");
+
+        // 打开 cb-test-a：只剩 cb-test-b。
+        let on = crate::circuit_breaker::CircuitBreakerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let now = crate::circuit_breaker::now_ms();
+        for index in 0..4 {
+            crate::circuit_breaker::record_failure("cb-test-a", now + index, &on);
+        }
+        let effective = effective_targets(chain.clone(), &on);
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0].0.id, "cb-test-b", "Open 来源必须跳过");
+
+        // 全部打开：fail-open 保留（去重后的）原链，避免网关整体不可用。
+        for index in 0..4 {
+            crate::circuit_breaker::record_failure("cb-test-b", now + index, &on);
+        }
+        let effective = effective_targets(chain, &on);
+        assert_eq!(effective.len(), 2, "全部熔断时必须 fail-open");
+        crate::circuit_breaker::reset_for_tests();
+    }
+
     /// D3：回落判定 —— 无备份不回落；503 有备份回落；401 不回落；backup 方案不二次回落。
     /// 回落只走一次分支（外层无循环），故总尝试 ≤ 2，backup 再失败也不会第 3 次出站。
     #[test]
@@ -4332,6 +4583,9 @@ mod tests {
             response_bytes: 0,
             sse_events: 0,
             stream_chunks: 0,
+            session_id: None,
+            timing: None,
+            head_ms: None,
         };
         let value = ctx
             .to_meta(

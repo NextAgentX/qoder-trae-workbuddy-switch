@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import * as api from "@/lib/api";
 import type { ScheduleConfig } from "@/lib/types/checkin";
 import { DoubaoAutomationSection } from "@/plugins/platforms/doubao/sections";
+import { ExitIpCard } from "@/components/settings/exit-ip-card";
 import { Icon } from "./ui";
 import { useAsync } from "./useAsyncData";
 import { useV4AccountsShared as useV4Accounts } from "./useAccountsData";
@@ -567,7 +568,9 @@ function WbDiagnosticsSection() {
   });
   const d = st.data;
   return (
-    <div className="v4-grid-2">
+    <div className="stack">
+      <ExitIpCard />
+      <div className="v4-grid-2">
       <section className="card">
         <div className="card-head"><h3>系统体检</h3><span className={`chip ${d?.doctor?.summary?.healthy ? "ok" : "warn"}`}>{d?.doctor?.summary ? (d.doctor.summary.healthy ? "健康" : `${d.doctor.summary.warn} 警告 · ${d.doctor.summary.fail} 失败`) : "读取中"}</span><span className="grow" /><button type="button" className="btn sm ghost" onClick={() => void st.reload()}>重新体检</button></div>
         <StateLine loading={st.loading} error={st.error} />
@@ -605,6 +608,7 @@ function WbDiagnosticsSection() {
           </>
         ) : null}
       </section>
+      </div>
     </div>
   );
 }

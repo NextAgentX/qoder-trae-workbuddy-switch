@@ -410,6 +410,8 @@ check("★ P5 回收站-⑥ 四条回收站命令 **fail-closed**：非法 scope
 
 
 check("★ P5 回收站-⑦ UI：共用壳 + 两页入口 + purge/清空二次确认 + 显示到期时间", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 变异（落点 = recycle-bin-sheet.tsx / 两页）：删掉入口、删掉二次确认、删掉到期时间
      ⇒ 本条变红（「有数据没入口」中间态 / 假承诺 / 「以为还在」的假期待）。 */
   if (!fs.existsSync(path.join(ROOT, RECYCLE_SHEET))) {
@@ -494,6 +496,8 @@ check("★ P8 第 6 目的地「会话」存在且**受能力门控**（`session
 
 
 check("★ P8 侧栏 `scopedNav` 按能力门控过滤（改成不过滤即变红）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 变异①（落点 = App.tsx）：把 `scopedNav` 改回 `DESTINATIONS.map(...)`（不按能力过滤）
      ⇒ Trae 会渲染「会话」入口 ⇒ 本条变红。⚠️ 只锚在**代码**上（先剥注释）。
      IR-1 m-8：侧栏与命令面板统一走 `destinationAvailable(product, dest)` helper，
@@ -511,6 +515,8 @@ check("★ P8 侧栏 `scopedNav` 按能力门控过滤（改成不过滤即变�
 
 
 check("★ P8 Trae 直达会话页 = **结构化空态**（四要素含出口；删出口即变红）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 变异②（落点 = TraeSessionsPage.tsx）：删掉空态出口（`action={…}`）⇒ 本条变红
      （空态把用户丢在原地，§3.6 四要素缺一不可）。 */
   if (!fs.existsSync(path.join(ROOT, TRAE_SESSIONS_PAGE))) {
@@ -555,6 +561,8 @@ check("★ P8 Trae 会话页**不列 WorkBuddy 会话组**（列出即变红）"
 
 
 check("★ P8 会话页骨架：空态含出口，且无客户端 Tab / 状态筛选（决策 #7 / §1.9）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 决策 #7：会话复制只有 WorkBuddy 桌面 ⇒ 1 项 ⇒ **不渲染 Tab，也不保留结构**
      （为 1 项写映射表 = 死代码）；§1.9：无组状态 ⇒ 状态筛选整条不渲染。
      即「不出现第二个看起来能切的控件」。 */
@@ -576,6 +584,8 @@ check("★ P8 会话页骨架：空态含出口，且无客户端 Tab / 状态�
 
 
 check("★ P8 词条 zh + en 同步（sessions 域逐键对齐，且已组合进词表）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const zh = fs.readFileSync(path.join(ROOT, SESSIONS_LOCALE_ZH), "utf8");
   const en = fs.readFileSync(path.join(ROOT, SESSIONS_LOCALE_EN), "utf8");
   const keys = (src) => [...src.matchAll(/"(sessions\.[^"]+|nav\.sessions)"\s*:/g)].map((m) => m[1]);

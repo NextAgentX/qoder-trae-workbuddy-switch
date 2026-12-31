@@ -1,7 +1,7 @@
 // WS-5：本文件由 src/lib/api.ts 按域机械拆分（accounts）。函数体/签名/运行行为保持不变；
 // 共享基础设施见 ./client.ts，对外统一由 src/lib/api.ts barrel 重导出。
 
-import type { AccountMeta, AccountRecord, AccountTokenTodayResponse, AppStatus, CacheCategoryId, CacheClearResult, CacheScanReport, CredentialHealthSummary, CredentialHealthAlerts, CredentialHealthTimeline, DoctorReport, MigrateResult, ImportPreviewAccount, ImportResult, OAuthPollResult, OAuthStartResult, Region, SwitchResult, TrashList } from "../types";
+import type { AccountMeta, AccountRecord, AccountTokenTodayResponse, AppStatus, CacheCategoryId, CacheClearResult, CacheScanReport, CredentialHealthSummary, CredentialHealthAlerts, CredentialHealthTimeline, DoctorReport, ExitIpReport, MigrateResult, ImportPreviewAccount, ImportResult, OAuthPollResult, OAuthStartResult, Region, SwitchResult, TrashList } from "../types";
 import { scopeOf, type Scope } from "../scope";
 import { call, normalizeAccountMeta, normalizeAppStatus, regionArg } from "./client";
 
@@ -274,6 +274,18 @@ export function credentialHealth(
  */
 export function doctorReport(): Promise<DoctorReport> {
   return call<DoctorReport>("doctor_report", {});
+}
+
+
+/**
+ * P2 · 出口 IP 诊断（**仅显式点击时调用**；默认 0 出站）。
+ *
+ * `proxyUrl` 留空 = 跟随系统代理；非空必须是合法的 http(s)/socks5 代理（非法只回
+ * `invalidProxy`，错误文案不回显代理地址）。两个样本一致只说明这两条请求走了同一出口，
+ * 不能证明流量隔离。
+ */
+export function diagnoseExitIp(proxyUrl = "", allowedWays: string[] = []): Promise<ExitIpReport> {
+  return call<ExitIpReport>("diagnose_exit_ip", { proxyUrl, allowedWays });
 }
 
 

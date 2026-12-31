@@ -135,6 +135,9 @@ pub fn build_doctor_report() -> DoctorReport {
         check_gateway_ports(),
         check_recent_revocations(),
         check_external_connectivity(),
+        check_lastgood_recoveries(),
+        check_env_conflicts(),
+        check_cli_tools(),
     ];
 
     let mut summary = DoctorSummary::default();
@@ -412,6 +415,108 @@ fn check_external_connectivity() -> CheckItem {
         CheckStatus::Skip,
         "体检不发起外部请求，连通性以实际网关请求结果为准",
         "若请求超时 / 401，按网关错误提示检查网络与代理。",
+    )
+}
+
+/// 本进程启动以来是否有状态文件从 `.bak` 上次好副本恢复过（移植 magpie lastgood）。
+fn check_lastgood_recoveries() -> CheckItem {
+    let notes = crate::modules::lastgood::recovered_notes();
+    if notes.is_empty() {
+        return CheckItem::new(
+            "lastgood-recovery",
+            "data",
+            "状态文件完整性",
+            CheckStatus::Ok,
+            "未发生从 .bak 上次好副本恢复",
+            "",
+        );
+    }
+    let detail = notes
+        .iter()
+        .map(|note| format!("{}（{}）", note.file, note.why))
+        .collect::<Vec<_>>()
+        .join("；");
+    CheckItem::new(
+        "lastgood-recovery",
+        "data",
+        "状态文件完整性",
+        CheckStatus::Warn,
+        format!("检测到 {} 个状态文件损坏并已从 .bak 恢复：{detail}", notes.len()),
+        "原损坏文件已另存为 .bad-*，请确认最近数据是否完整；必要时用备份恢复。",
+    )
+}
+
+/// 系统环境变量冲突（只读检测）：残留的 ANTHROPIC_* / OPENAI_* 等会盖过本工具写入的配置。
+fn check_env_conflicts() -> CheckItem {
+    let conflicts = crate::modules::env_check::scan_all();
+    if conflicts.is_empty() {
+        return CheckItem::new(
+            "env-conflicts",
+            "environment",
+            "系统环境变量冲突",
+            CheckStatus::Ok,
+            "未发现会覆盖客户端配置的残留环境变量",
+            "",
+        );
+    }
+    let mut names: Vec<String> = conflicts
+        .iter()
+        .map(|conflict| {
+            if crate::modules::backup::contains_credential_key(&conflict.var_name).is_some() {
+                // 变量名本身含凭据关键字（如 JWT）：报告文本过凭据红线时折叠名字。
+                "<含凭据关键字的变量>".to_string()
+            } else {
+                conflict.var_name.clone()
+            }
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    CheckItem::new(
+        "env-conflicts",
+        "environment",
+        "系统环境变量冲突",
+        CheckStatus::Warn,
+        format!(
+            "发现 {} 个可能覆盖本工具配置的系统环境变量：{}（只读检测，未修改）",
+            names.len(),
+            names.join("、")
+        ),
+        "到系统环境变量 / shell 配置里移除或改名这些变量，然后重启客户端；本工具不会自动改系统 env。",
+    )
+}
+
+/// 本机 Agent CLI 版本探测（只探测、不安装、不联网）。
+fn check_cli_tools() -> CheckItem {
+    let probes = crate::modules::tool_version::probe_known_tools();
+    let installed: Vec<String> = probes
+        .iter()
+        .filter(|probe| probe.installed)
+        .map(|probe| {
+            format!(
+                "{} {}",
+                probe.id,
+                probe.version.as_deref().unwrap_or("(版本未知)")
+            )
+        })
+        .collect();
+    if installed.is_empty() {
+        return CheckItem::new(
+            "cli-tools",
+            "environment",
+            "Agent CLI 版本",
+            CheckStatus::Skip,
+            "本机未在 PATH 中检测到受支持的 Agent CLI 命令",
+            "如需在终端使用 CLI，请按设置页「工具版本」里的命令自行安装。",
+        );
+    }
+    CheckItem::new(
+        "cli-tools",
+        "environment",
+        "Agent CLI 版本",
+        CheckStatus::Ok,
+        format!("已检测到 {} 个 CLI：{}", installed.len(), installed.join("、")),
+        "",
     )
 }
 

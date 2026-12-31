@@ -241,7 +241,7 @@ jobs:
           echo "$DMGBUILD_VENV/bin" >> "$GITHUB_PATH"
 
       # 版本号唯一来源：tag 触发时 tag 是唯一真相；非 tag 触发按打包时刻生成
-      # <YYYY>.<M>.<DHHMM>（与本地打包同一份规则，见 scripts/stamp-version.mjs）。
+      # <YYYY>.<MMDD>.<HHmm>[-rc.N]（前导不补零；与本地打包同一份规则，见 scripts/stamp-version.mjs）。
       #
       # ⚠️ 必须**不带 `--print`** 调用。`--print` 是 printOnly：只打印、不写入任何
       # 版本载体。只取一个变量而不落盘时，Tauri 会继续用仓库里 committed 的旧版本
@@ -357,7 +357,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # 版本号由 scripts/stamp-version.sh 统一推导（本地与 CI 同一份规则）。
-          # tag 触发时 tag 是唯一真相；非 tag 触发按打包时刻生成 <YYYY>.<M>.<DHHMM>。
+          # tag 触发时 tag 是唯一真相；非 tag 触发按打包时刻生成 <YYYY>.<MMDD>.<HHmm>。
           # 注意必须是 3 段：Cargo 拒绝 4 段 semver（`2026.9.18.1214` 会编译失败）。
           # VER 由前面的 `Stamp version` 步骤写入 GITHUB_ENV，本步骤直接读 $VER。
           # ⚠️ 不要在这里「重新推导」：`stamp-version.sh --print` **只打印不写入**，
@@ -658,8 +658,18 @@ jobs:
       # 用 `body_path` 而不是 `body`：正文是多行 Markdown，且含 `-` 开头的行，
       # 走文件传递可完全避开 YAML / 表达式对换行与特殊字符的处理。
       # ⚠️ `release-notes.md` 落在仓库根目录，**不会**被 `files: artifacts/*` 带进资产。
+      #
+      # `prerelease: false` 是**硬约束**：带 `-rc.N` 生命周期后缀的 tag（如
+      # `v2026.1231.2346-rc.2`）也必须按普通 Release 发布，**不能勾 GitHub Pre-release**。
+      # 原因：客户端的更新检查（`update::update_check` 的主端点）与 tauri-plugin-updater
+      # 的 manifest 端点都读 `releases/latest/download/latest.json`，而 GitHub 的 latest
+      # 只指向非 Pre-release 的正式发布 —— 勾了它，rc 版本对所有客户端都不可见。
+      # 本项目的更新源就是「最新发布即推送」，`-rc.N` 只在版本排序上表达生命周期
+      # （`-rc.1 < -rc.2 < 同号正式版 < 更晚时间戳`），不是灰度通道。
+      # 详见 docs/specs/UPDATE-NOTES-ARCH.md §4.4。
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
           body_path: release-notes.md
+          prerelease: false

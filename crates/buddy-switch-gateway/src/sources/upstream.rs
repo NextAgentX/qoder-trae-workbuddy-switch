@@ -71,8 +71,11 @@ pub struct RelayOptions {
 /// 首字节前的失败分类（决定是否换号 / 写哪一类冷却 / 报错映射）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FailureClass {
-    /// 401 / 403：凭据失效，写账号 `last_error`，不冷却。
+    /// 401 / 一般 403：凭据失效，写账号 `last_error`，不冷却。
     Unauthorized,
+    /// 403 账号停用 / 封禁（`account_inactive` 等）：按 [`RestReason::Suspended`] 长冷却，
+    /// **不写凭据吊销**（账号没被吊销，只是被上游停用），换下一个账号。
+    AccountInactive,
     /// 429 普通限流：按退避阶梯冷却。
     RateLimit,
     /// 429 / 402 配额耗尽：固定窗口冷却。
@@ -314,6 +317,13 @@ async fn relay_inner(
                 .with_account(Some(account.id.clone())));
             }
         };
+        // B2 onProvider / onAccount：每次账号尝试各一次（HMAC 假名，不含正文）。
+        if let Err(error) =
+            super::run_attempt_hooks(&spec.id, bare, 0, &account.id, inbound.path()).await
+        {
+            record_source_decision(spec, bare, &attempts, None, Some(actor));
+            return Err(error.with_account(Some(account.id.clone())));
+        }
         let result = try_account(
             state,
             &adapter,
@@ -386,7 +396,11 @@ async fn relay_inner(
     let mut budget_policy = actor.policy.budget_policy();
     budget_policy.windows = actor.budget_windows.clone();
     let has_account_windows = budget_policy.windows.iter().any(|limit| limit.account.is_some());
-    let routing_raw = client_cfg.upstream_routing.get(&spec.id).map(String::as_str);
+    // 按 Key 路由优先于来源级 `upstream_routing`（移植 magpie `access.Key.Routing`）。
+    let routing_raw = actor
+        .routing
+        .as_deref()
+        .or_else(|| client_cfg.upstream_routing.get(&spec.id).map(String::as_str));
     let route_namespace = format!("up|{}", spec.id);
     let all_candidates = pick_candidates_with_strategy(
         &spec.id,
@@ -431,6 +445,24 @@ async fn relay_inner(
             "没有可用上游账号：请在「上游账本」页添加或启用账号（或检查该 API Key 的账号白名单）。",
         ));
     }
+
+    // 条件路由规则子集（移植 magpie `grouprule.go`）：来源 id 命中规则时提前 `use` / `more`
+    // 账号、移出被 `pause` 的账号（全部暂停时回落原候选）。固定账号路径不受规则影响。
+    let candidates = match client_cfg.routing_rules.get(&spec.id) {
+        Some(rules) if !rules.is_empty() => {
+            use chrono::Timelike;
+            let hour = chrono::Local::now().hour() as u8;
+            let (ordered, _decision) = crate::routing_rules::apply_routing_rules(
+                rules,
+                &body_json,
+                hour,
+                candidates,
+                |candidate| candidate.account_id.as_str(),
+            );
+            ordered
+        }
+        _ => candidates,
+    };
 
     let max_rotate = match pool {
         Some(pool) if account_strategy::pool_auto_switch_off(&pool.pool) => 1,
@@ -523,7 +555,24 @@ async fn relay_inner(
                 .with_account(Some(account.id.clone())));
             }
         };
+        // 排队阶段：从本轮尝试开始到拿到并发/RPM 槽位（含凭据续期与槽位等待）。
+        let queue_ms = crate::timing::round_tenth(send_started.elapsed().as_secs_f64() * 1000.0);
 
+        // B2 onProvider / onAccount：每次账号尝试各一次（attempt = 已尝试次数）。
+        if let Err(error) = super::run_attempt_hooks(
+            &spec.id,
+            bare,
+            attempts.len() as u32,
+            &account.id,
+            inbound.path(),
+        )
+        .await
+        {
+            record_source_decision(spec, bare, &attempts, None, Some(actor));
+            return Err(error.with_account(Some(account.id.clone())));
+        }
+
+        let upstream_started = std::time::Instant::now();
         match try_account(
             state,
             &adapter,
@@ -544,6 +593,17 @@ async fn relay_inner(
                     response.headers_mut().insert(ACCOUNT_HEADER, value);
                 }
                 super::attach_decision_headers(&mut response, &attempts, Some(&account.id));
+                // 出站耗时拆解：排队（等槽位）+ 上游（发出 → 响应头），其余归网关自有。
+                crate::timing::attach(
+                    &mut response,
+                    crate::timing::UpstreamTiming {
+                        queue_ms,
+                        upstream_ms: crate::timing::round_tenth(
+                            upstream_started.elapsed().as_secs_f64() * 1000.0,
+                        ),
+                        asks: attempts.len() as u32,
+                    },
+                );
                 gateway_rests::note_success(&spec.id, &account.id);
                 super::routing::record_latency(
                     &route_namespace,
@@ -589,8 +649,18 @@ async fn relay_inner(
         }
     }
 
-    let all_auth = failures.iter().all(|fail| fail.class == FailureClass::Unauthorized);
-    let (status, code) = if all_auth {
+    let all_auth = failures.iter().all(|fail| {
+        matches!(
+            fail.class,
+            FailureClass::Unauthorized | FailureClass::AccountInactive
+        )
+    });
+    let any_inactive = failures
+        .iter()
+        .any(|fail| fail.class == FailureClass::AccountInactive);
+    let (status, code) = if all_auth && any_inactive {
+        (StatusCode::BAD_GATEWAY, "upstream_account_suspended")
+    } else if all_auth {
         (StatusCode::BAD_GATEWAY, "upstream_account_unauthorized")
     } else {
         (StatusCode::BAD_GATEWAY, "upstream_all_accounts_failed")
@@ -1010,6 +1080,12 @@ pub async fn relay_fixed(
             .with_account(Some(account.id.clone())));
         }
     };
+    // B2 onProvider / onAccount：单账号尝试各一次（HMAC 假名，不含正文）。
+    if let Err(error) =
+        super::run_attempt_hooks(_source_id, bare, 0, &account.id, inbound.path()).await
+    {
+        return Err(error.with_account(Some(account.id.clone())));
+    }
     match try_account(
         state,
         adapter,
@@ -1064,6 +1140,8 @@ async fn try_account(
     let account_id = account.id.clone();
     let codex = is_codex_account(account);
     let copilot = is_copilot_account(account);
+    // Prompt cache 断点注入开关（默认关，热读配置；只在出站协议为 Anthropic 时生效）。
+    let cache_injection = state.config_snapshot().await.cache_injection;
     let mut planned = if codex {
         // Codex OAuth：ChatGPT Codex 后端只提供 Responses API（`{base}/responses`）。
         plan_codex_responses(adapter, inbound, bare, body, stream).map_err(TryError::Source)?
@@ -1087,6 +1165,12 @@ async fn try_account(
         apply_copilot_request_headers(&mut planned.headers);
     } else {
         apply_credential(adapter, &mut planned.headers, &account.credential);
+    }
+
+    // Prompt cache 断点注入（移植 cc-switch `cache_injector.rs`）：仅 Anthropic 出站协议，
+    // 且需用户显式开启 `cache_injection`；已有断点原样保留、最多补到 4 个。
+    if cache_injection && planned.protocol == RelayProtocol::Anthropic {
+        crate::cache_inject::inject(&mut planned.body);
     }
 
     let mut request = client.post(&planned.url).json(&planned.body);
@@ -1393,6 +1477,8 @@ fn codex_chatgpt_account_id(access_token: &str) -> Option<String> {
         .and_then(|auth| auth.get("chatgpt_account_id"))
         .and_then(Value::as_str);
     let top_level = claims.get("chatgpt_account_id").and_then(Value::as_str);
+    // 尾部直接返回该表达式会因临时借用 `claims` 触发 E0597，保留 let 绑定。
+    #[allow(clippy::let_and_return)]
     let account_id = [nested, top_level]
         .into_iter()
         .flatten()
@@ -2423,6 +2509,62 @@ fn is_quota_text(lower_text: &str) -> bool {
         .any(|marker| lower_text.contains(marker))
 }
 
+/// 403 是否是「账号本身被停用 / 封禁」而不是凭据失效或额度耗尽（移植 magpie
+/// `gateway/account_inactive.go` 与 `provider/account_suspended.go` 的核心判定）。
+///
+/// 只认 403：其它状态码的同款字样可能是请求参数 / 模型 / 计费问题。命中任一即算：
+/// - `error.code` 或顶层 `code` 等于 `account_inactive`（忽略大小写）；
+/// - 上游原话只有一句 `account is not active`（允许前导 vendor 名称与句号）；
+/// - 已知封禁措辞：`TEMPORARILY_SUSPENDED`（Kiro）、`account has been banned` /
+///   code `410004`（AutoClaw）、`*-blocked:suspended`（xAI）。
+fn is_account_inactive(body: &Value, text_lower: &str) -> bool {
+    let code_text = body
+        .pointer("/error/code")
+        .and_then(Value::as_str)
+        .or_else(|| body.get("code").and_then(Value::as_str));
+    if code_text
+        .map(|code| code.trim().eq_ignore_ascii_case("account_inactive"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let reason = body
+        .pointer("/error/reason")
+        .and_then(Value::as_str)
+        .or_else(|| body.get("reason").and_then(Value::as_str))
+        .unwrap_or_default()
+        .trim();
+    if reason
+        .to_ascii_lowercase()
+        .contains("temporarily_suspended")
+    {
+        return true;
+    }
+    // 只有「account is not active」这一句才算：带 billing 等附加说明的属于额度问题。
+    let first_line = text_lower.lines().next().unwrap_or("").trim();
+    let sentence = first_line
+        .rsplit_once(": ")
+        .map(|(_, rest)| rest)
+        .unwrap_or(first_line)
+        .trim_end_matches('.')
+        .trim();
+    if sentence == "account is not active" {
+        return true;
+    }
+    // 已知封禁措辞（见函数文档）。xAI 的 `blocked:suspended` 用子串匹配兜住族名。
+    text_lower.contains("temporarily_suspended")
+        || text_lower.contains("account has been banned")
+        || text_lower.contains("blocked:suspended")
+        || body
+            .pointer("/error/code")
+            .map(|code| code.as_i64() == Some(410004) || code.as_str() == Some("410004"))
+            .unwrap_or(false)
+        || body
+            .get("code")
+            .map(|code| code.as_i64() == Some(410004) || code.as_str() == Some("410004"))
+            .unwrap_or(false)
+}
+
 /// 按 HTTP 状态 + 响应片段分类失败（首字节前判定，§5.3）。
 fn classify_failure(status: u16, _headers: &HeaderMap, body: &Value) -> FailureClass {
     let text = upstream_message(status, body).to_ascii_lowercase();
@@ -2431,6 +2573,8 @@ fn classify_failure(status: u16, _headers: &HeaderMap, body: &Value) -> FailureC
         403 => {
             if is_quota_text(&text) {
                 FailureClass::Quota
+            } else if is_account_inactive(body, &text) {
+                FailureClass::AccountInactive
             } else {
                 FailureClass::Unauthorized
             }
@@ -2670,11 +2814,41 @@ fn apply_failure(source_id: &str, account: &AccountRuntime, fail: &AttemptFailur
                 &fail.message,
             );
         }
+        FailureClass::AccountInactive => {
+            // 403 停用 / 封禁：写 last_error（便于账号行展示），按 Suspended 长冷却，
+            // **不写 credential_health 吊销**（凭据未被吊销），并记下独立限流提示。
+            gateway_sources::note_upstream_account_error(&account.id, &fail.message);
+            gateway_rests::note_failure(
+                source_id,
+                &account.id,
+                RestReason::Suspended,
+                fail.retry_after,
+                now,
+            );
+            gateway_rests::note_limit_notice(
+                source_id,
+                &account.id,
+                RestReason::Suspended,
+                fail.status,
+                &fail.message,
+                fail.retry_after,
+                now,
+            );
+        }
         FailureClass::RateLimit => {
             gateway_rests::note_failure(
                 source_id,
                 &account.id,
                 RestReason::RateLimit,
+                fail.retry_after,
+                now,
+            );
+            gateway_rests::note_limit_notice(
+                source_id,
+                &account.id,
+                RestReason::RateLimit,
+                fail.status,
+                &fail.message,
                 fail.retry_after,
                 now,
             );
@@ -2684,6 +2858,15 @@ fn apply_failure(source_id: &str, account: &AccountRuntime, fail: &AttemptFailur
                 source_id,
                 &account.id,
                 RestReason::Quota,
+                fail.retry_after,
+                now,
+            );
+            gateway_rests::note_limit_notice(
+                source_id,
+                &account.id,
+                RestReason::Quota,
+                fail.status,
+                &fail.message,
                 fail.retry_after,
                 now,
             );
@@ -2705,6 +2888,12 @@ fn fail_to_source_error(fail: &AttemptFailure, _fixed: bool) -> SourceError {
             StatusCode::BAD_GATEWAY,
             "api_error",
             "upstream_account_unauthorized",
+            fail.message.clone(),
+        ),
+        FailureClass::AccountInactive => SourceError::new(
+            StatusCode::BAD_GATEWAY,
+            "api_error",
+            "upstream_account_suspended",
             fail.message.clone(),
         ),
         _ => {
@@ -3198,6 +3387,83 @@ mod tests {
             classify_failure(400, &HeaderMap::new(), &perms),
             FailureClass::FatalRequest
         );
+    }
+
+    #[test]
+    fn classify_403_account_inactive_and_suspended() {
+        // `error.code == account_inactive`（OpenAI 形状）。
+        let inactive = json!({
+            "error": {
+                "code": "account_inactive",
+                "message": "account is not active",
+                "param": null,
+                "type": "permission_error"
+            }
+        });
+        assert_eq!(
+            classify_failure(403, &HeaderMap::new(), &inactive),
+            FailureClass::AccountInactive
+        );
+        // 上游原话只剩一句 `account is not active`（允许 vendor 前缀与句号）。
+        let said = json!({ "error": { "message": "Anthropic: account is not active." } });
+        assert_eq!(
+            classify_failure(403, &HeaderMap::new(), &said),
+            FailureClass::AccountInactive
+        );
+        // 顶层 `code` 也认；大小写不敏感。
+        let top = json!({ "code": "ACCOUNT_INACTIVE", "message": "blocked" });
+        assert_eq!(
+            classify_failure(403, &HeaderMap::new(), &top),
+            FailureClass::AccountInactive
+        );
+        // 已知封禁措辞：Kiro / AutoClaw / xAI。
+        let kiro = json!({
+            "message": "Your User ID (abc) temporarily is suspended. We detected unusual user activity",
+            "reason": "TEMPORARILY_SUSPENDED"
+        });
+        assert_eq!(
+            classify_failure(403, &HeaderMap::new(), &kiro),
+            FailureClass::AccountInactive
+        );
+        let autoclaw = json!({ "code": 410004, "message": "The account has been banned" });
+        assert_eq!(
+            classify_failure(403, &HeaderMap::new(), &autoclaw),
+            FailureClass::AccountInactive
+        );
+        let xai = json!({ "error": { "message": "team-blocked:suspended" } });
+        assert_eq!(
+            classify_failure(403, &HeaderMap::new(), &xai),
+            FailureClass::AccountInactive
+        );
+        // 只认 403：其它状态码不能误归为账号停用。
+        assert_eq!(
+            classify_failure(400, &HeaderMap::new(), &inactive),
+            FailureClass::FatalRequest
+        );
+        assert_eq!(
+            classify_failure(401, &HeaderMap::new(), &inactive),
+            FailureClass::Unauthorized
+        );
+        // 带 billing 说明的 not active 属额度口径，不是账号停用。
+        let billing =
+            json!({ "error": { "message": "Your account is not active, please check your billing details" } });
+        assert_eq!(
+            classify_failure(403, &HeaderMap::new(), &billing),
+            FailureClass::Quota
+        );
+    }
+
+    #[test]
+    fn inactive_failure_maps_to_suspended_code() {
+        let fail = AttemptFailure {
+            class: FailureClass::AccountInactive,
+            status: 403,
+            message: "account is not active".into(),
+            retry_after: None,
+        };
+        let error = fail_to_source_error(&fail, false);
+        assert_eq!(error.code, "upstream_account_suspended");
+        assert_eq!(error.status, StatusCode::BAD_GATEWAY);
     }
 
     #[test]

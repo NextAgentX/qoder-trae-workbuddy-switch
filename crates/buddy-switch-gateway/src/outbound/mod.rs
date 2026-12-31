@@ -17,6 +17,7 @@
 
 pub mod effort;
 pub mod prompt;
+pub mod reject_learning;
 pub mod sanitize;
 pub mod thinking;
 

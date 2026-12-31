@@ -1,10 +1,10 @@
 [workspace]
 members = [
-  "crates/buddy-switch-cli",
   "crates/buddy-switch-core",
   "crates/buddy-switch-gateway",
   "crates/buddy-switch-server",
   "crates/buddy-switch-vault",
+  "crates/buddy-switch-cli",
   "src-tauri",
 ]
 resolver = "2"

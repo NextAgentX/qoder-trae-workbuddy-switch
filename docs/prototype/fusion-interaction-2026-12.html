@@ -1,0 +1,1262 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Buddy Switch · 融合交互原型（2026-12 评审稿）</title>
+<style>
+  :root{
+    --bg:#0e0f11; --card:#16171a; --card2:#1c1e22; --card3:#22252a;
+    --border:#2a2c31; --border-strong:#3b3e45;
+    --text:#e9e9ec; --muted:#9b9ca4; --faint:#6f7179;
+    --primary:#e6e6e9; --primary-text:#141518;
+    --success:#4ade80; --warning:#fbbf24; --danger:#f87171; --info:#93c5fd;
+    --violet:#c4b5fd;
+    --radius:12px; --radius-sm:8px; --radius-pill:999px;
+    --shadow:0 12px 40px rgba(0,0,0,.45);
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  }
+  html[data-theme="light"]{
+    --bg:#f4f5f7; --card:#ffffff; --card2:#f7f8fa; --card3:#eef0f4;
+    --border:#e3e5ea; --border-strong:#cbd0d8;
+    --text:#16181d; --muted:#5f6470; --faint:#8b909b;
+    --primary:#1c1e23; --primary-text:#ffffff;
+    --success:#15803d; --warning:#a16207; --danger:#b91c1c; --info:#1d4ed8;
+    --violet:#6d28d9; --shadow:0 12px 30px rgba(16,24,40,.12);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 var(--font);-webkit-font-smoothing:antialiased}
+  button,input,select,textarea{font:inherit;color:inherit}
+  button{cursor:pointer}
+  a{color:var(--info);text-decoration:none}
+  ::selection{background:rgba(147,197,253,.25)}
+  .shell{display:flex;height:100vh;overflow:hidden}
+  .sidebar{width:236px;flex:0 0 236px;background:var(--card);border-right:1px solid var(--border);display:flex;flex-direction:column;transition:width .16s ease,flex-basis .16s ease}
+  .sidebar.collapsed{width:64px;flex-basis:64px}
+  .brand{height:52px;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid var(--border)}
+  .brand-mark{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--card3),var(--card2));border:1px solid var(--border-strong);display:grid;place-items:center;font-weight:700;font-size:13px;flex:0 0 auto}
+  .brand-text{min-width:0}
+  .brand-title{font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .brand-sub{font-size:11px;color:var(--muted);white-space:nowrap}
+  .sidebar.collapsed .brand-text,.sidebar.collapsed .nav-label,.sidebar.collapsed .nav-badge,.sidebar.collapsed .side-foot-text{display:none}
+  .nav{flex:1;overflow:auto;padding:10px 8px}
+  .nav-group{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);padding:10px 10px 6px}
+  .sidebar.collapsed .nav-group{text-align:center;font-size:0;padding:8px 0}
+  .nav-item{display:flex;align-items:center;gap:10px;width:100%;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:var(--muted);text-align:left;margin-bottom:2px}
+  .nav-item:hover{background:var(--card2);color:var(--text)}
+  .nav-item.active{background:var(--card3);color:var(--text);box-shadow:inset 0 0 0 1px var(--border-strong)}
+  .nav-ico{width:22px;height:22px;border-radius:6px;background:var(--card2);border:1px solid var(--border);display:grid;place-items:center;font-size:11px;flex:0 0 auto}
+  .nav-item.active .nav-ico{background:var(--primary);color:var(--primary-text);border-color:transparent}
+  .nav-label{flex:1;font-size:13px;white-space:nowrap}
+  .nav-badge{font-size:10px;padding:1px 6px;border-radius:var(--radius-pill);background:rgba(251,191,36,.14);color:var(--warning);border:1px solid rgba(251,191,36,.25)}
+  .side-foot{border-top:1px solid var(--border);padding:8px}
+  .side-row{display:flex;align-items:center;gap:10px;width:100%;padding:7px 10px;border:0;background:transparent;border-radius:8px;color:var(--muted);text-align:left}
+  .side-row:hover{background:var(--card2);color:var(--text)}
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .topbar{height:52px;flex:0 0 52px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--card)}
+  .search{flex:1;max-width:520px;display:flex;align-items:center;gap:8px;padding:7px 12px;border:1px solid var(--border);border-radius:9px;background:var(--card2);color:var(--muted);text-align:left}
+  .search:hover{border-color:var(--border-strong)}
+  .kbd{font:11px var(--mono);padding:1px 5px;border:1px solid var(--border-strong);border-radius:5px;color:var(--muted)}
+  .top-actions{margin-left:auto;display:flex;align-items:center;gap:6px}
+  .icon-btn{width:30px;height:30px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--muted);display:grid;place-items:center}
+  .icon-btn:hover{background:var(--card2);border-color:var(--border);color:var(--text)}
+  .top-chip{font-size:11px;padding:4px 8px;border-radius:var(--radius-pill);border:1px solid var(--border);background:var(--card2);color:var(--muted)}
+  .banner{display:flex;align-items:center;gap:8px;padding:6px 14px;background:rgba(147,197,253,.08);border-bottom:1px solid rgba(147,197,253,.18);color:var(--info);font-size:12px}
+  .readonly-bar{display:none;align-items:center;gap:8px;padding:6px 14px;background:rgba(251,191,36,.08);border-bottom:1px solid rgba(251,191,36,.2);color:var(--warning);font-size:12px}
+  body.readonly .readonly-bar{display:flex}
+  .content{flex:1;overflow:auto;padding:20px 24px 80px}
+  .wrap{max-width:1280px;margin:0 auto}
+  .page-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:16px}
+  .eyebrow{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);margin-bottom:4px}
+  .title{font-size:22px;font-weight:680;letter-spacing:-.01em;margin:0}
+  .sub{font-size:12.5px;color:var(--muted);margin-top:4px;max-width:760px}
+  .head-actions{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+  .btn{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;border:1px solid var(--border-strong);background:var(--card2);color:var(--text);font-size:12.5px;white-space:nowrap}
+  .btn:hover{border-color:var(--faint)}
+  .btn.primary{background:var(--primary);color:var(--primary-text);border-color:transparent;font-weight:600}
+  .btn.primary:hover{opacity:.9}
+  .btn.ghost{background:transparent;border-color:var(--border)}
+  .btn.danger{color:var(--danger);border-color:rgba(248,113,113,.35);background:rgba(248,113,113,.08)}
+  .btn.sm{padding:3px 8px;font-size:11.5px;border-radius:6px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:var(--radius-pill);border:1px solid var(--border);background:var(--card2);color:var(--muted);font-size:11.5px}
+  .chip.on{border-color:var(--border-strong);background:var(--card3);color:var(--text)}
+  .badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:var(--radius-pill);font-size:11px;border:1px solid var(--border);color:var(--muted);background:var(--card2)}
+  .badge.ok{color:var(--success);border-color:rgba(74,222,128,.3);background:rgba(74,222,128,.08)}
+  .badge.warn{color:var(--warning);border-color:rgba(251,191,36,.3);background:rgba(251,191,36,.08)}
+  .badge.bad{color:var(--danger);border-color:rgba(248,113,113,.3);background:rgba(248,113,113,.08)}
+  .badge.info{color:var(--info);border-color:rgba(147,197,253,.3);background:rgba(147,197,253,.08)}
+  .badge.violet{color:var(--violet);border-color:rgba(196,181,253,.3);background:rgba(196,181,253,.08)}
+  .grid{display:grid;gap:12px}
+  .cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  @media(max-width:1100px){.cols-3,.cols-4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(max-width:760px){.cols-2,.cols-3,.cols-4{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+  .card-hd{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--border)}
+  .card-title{font-size:13px;font-weight:650}
+  .card-sub{font-size:11.5px;color:var(--muted)}
+  .card-bd{padding:14px}
+  .card-ft{padding:10px 14px;border-top:1px solid var(--border);display:flex;gap:8px;align-items:center}
+  .kpi{padding:12px 14px;border:1px solid var(--border);border-radius:var(--radius);background:var(--card)}
+  .kpi-label{font-size:11.5px;color:var(--muted)}
+  .kpi-value{font-size:22px;font-weight:680;letter-spacing:-.02em;margin-top:3px}
+  .kpi-foot{font-size:11px;color:var(--faint);margin-top:2px}
+  .tabs{display:flex;gap:4px;padding:4px;border:1px solid var(--border);border-radius:9px;background:var(--card2);flex-wrap:wrap}
+  .tab{border:0;background:transparent;color:var(--muted);padding:5px 11px;border-radius:6px;font-size:12.5px}
+  .tab:hover{color:var(--text)}
+  .tab.on{background:var(--card3);color:var(--text);box-shadow:inset 0 0 0 1px var(--border-strong)}
+  .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0}
+  .input{width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card2);color:var(--text);outline:none}
+  .input:focus{border-color:var(--border-strong);box-shadow:0 0 0 2px rgba(147,197,253,.12)}
+  .input.sm{padding:5px 8px;font-size:12px}
+  .select{padding:6px 9px;border:1px solid var(--border);border-radius:8px;background:var(--card2);color:var(--text)}
+  .table-wrap{overflow-x:auto}
+  .table{width:100%;border-collapse:collapse;font-size:12.5px}
+  .table th{text-align:left;font-weight:550;color:var(--muted);font-size:11.5px;padding:8px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+  .table td{padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:middle}
+  .table tr:last-child td{border-bottom:0}
+  .table tr:hover td{background:var(--card2)}
+  .row{display:flex;align-items:center;gap:10px}
+  .row.between{justify-content:space-between}
+  .grow{flex:1;min-width:0}
+  .muted{color:var(--muted)}
+  .faint{color:var(--faint)}
+  .mono{font-family:var(--mono);font-size:11.5px}
+  .divider{height:1px;background:var(--border);margin:12px 0}
+  .switch{position:relative;width:36px;height:20px;padding:0;border-radius:999px;background:var(--card3);border:1px solid var(--border-strong);flex:0 0 auto;cursor:pointer}
+  .switch:after{content:"";position:absolute;width:14px;height:14px;border-radius:50%;background:var(--muted);top:2px;left:2px;transition:.15s}
+  .switch.on{background:rgba(74,222,128,.18);border-color:rgba(74,222,128,.4)}
+  .switch.on:after{left:18px;background:var(--success)}
+  .progress{height:6px;border-radius:999px;background:var(--card3);overflow:hidden}
+  .progress > i{display:block;height:100%;background:var(--success);border-radius:999px}
+  .progress.warn > i{background:var(--warning)}
+  .progress.bad > i{background:var(--danger)}
+  .bar-row{display:grid;grid-template-columns:120px 1fr 60px;gap:10px;align-items:center;margin-bottom:8px;font-size:12px}
+  .bar{height:8px;border-radius:999px;background:var(--card3);overflow:hidden}
+  .bar > i{display:block;height:100%;background:var(--info);border-radius:999px}
+  .empty{padding:28px 14px;text-align:center;color:var(--muted);font-size:12.5px}
+  .empty .big{font-size:15px;color:var(--text);margin-bottom:4px}
+  .notice{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--card2);font-size:12px;color:var(--muted)}
+  .notice.warn{border-color:rgba(251,191,36,.25);background:rgba(251,191,36,.06);color:var(--warning)}
+  .notice.info{border-color:rgba(147,197,253,.22);background:rgba(147,197,253,.06);color:var(--info)}
+  .notice.ok{border-color:rgba(74,222,128,.22);background:rgba(74,222,128,.06);color:var(--success)}
+  .split{display:grid;grid-template-columns:1.4fr 1fr;gap:12px}
+  @media(max-width:980px){.split{grid-template-columns:1fr}}
+  .list-item{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)}
+  .list-item:last-child{border-bottom:0}
+  .tile{width:32px;height:32px;border-radius:9px;background:var(--card2);border:1px solid var(--border);display:grid;place-items:center;font-size:12px;flex:0 0 auto}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:0 0 auto}
+  .dot.ok{background:var(--success)}
+  .dot.warn{background:var(--warning)}
+  .dot.bad{background:var(--danger)}
+  .dot.info{background:var(--info)}
+  .overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;z-index:40}
+  .overlay.show{display:block}
+  .drawer{position:fixed;top:0;right:0;height:100vh;width:min(560px,92vw);background:var(--card);border-left:1px solid var(--border-strong);z-index:41;display:none;flex-direction:column;box-shadow:var(--shadow)}
+  .drawer.show{display:flex}
+  .drawer-hd{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--border)}
+  .drawer-title{font-size:14px;font-weight:650}
+  .drawer-bd{flex:1;overflow:auto;padding:16px}
+  .drawer-ft{padding:12px 16px;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end}
+  .field{margin-bottom:12px}
+  .field label{display:block;font-size:11.5px;color:var(--muted);margin-bottom:4px}
+  .toasts{position:fixed;bottom:18px;right:18px;display:flex;flex-direction:column;gap:8px;z-index:60}
+  .toast{padding:9px 12px;border-radius:9px;border:1px solid var(--border-strong);background:var(--card3);box-shadow:var(--shadow);font-size:12.5px;max-width:360px;transition:opacity .2s ease,transform .2s ease}
+  .toast.ok{border-color:rgba(74,222,128,.35);color:var(--success)}
+  .toast.err{border-color:rgba(248,113,113,.35);color:var(--danger)}
+  .palette{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;z-index:50;align-items:flex-start;justify-content:center;padding-top:12vh}
+  .palette.show{display:flex}
+  .palette-box{width:min(640px,92vw);background:var(--card);border:1px solid var(--border-strong);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
+  .palette-input{width:100%;padding:14px 16px;border:0;border-bottom:1px solid var(--border);background:transparent;outline:none;font-size:14px}
+  .palette-list{max-height:52vh;overflow:auto;padding:6px}
+  .palette-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;font-size:13px;color:var(--muted);cursor:pointer}
+  .palette-item.on,.palette-item:hover{background:var(--card3);color:var(--text)}
+  .palette-group{font-size:10.5px;color:var(--faint);padding:9px 10px 3px;letter-spacing:.06em;text-transform:uppercase}
+  .proto-banner{display:flex;align-items:center;gap:8px;padding:6px 12px;border:1px dashed var(--border-strong);border-radius:8px;color:var(--muted);font-size:11.5px;margin-bottom:14px}
+  .proto-banner b{color:var(--text);font-weight:600}
+  .detail-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--border);font-size:12.5px}
+  .detail-row:last-child{border-bottom:0}
+  .detail-row .k{color:var(--muted)}
+  .usage-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+  .usage-cell{padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--card2)}
+  .usage-cell .n{font-size:15px;font-weight:650}
+  .usage-cell .l{font-size:10.5px;color:var(--muted)}
+  .seg{display:inline-flex;padding:3px;border:1px solid var(--border);border-radius:8px;background:var(--card2)}
+  .seg button{border:0;background:transparent;color:var(--muted);padding:4px 9px;border-radius:6px;font-size:12px}
+  .seg button.on{background:var(--card3);color:var(--text)}
+  .agent-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;border:1px solid var(--border);background:var(--card2);color:var(--muted);font-size:12px}
+  .agent-chip.on{border-color:var(--border-strong);background:var(--card3);color:var(--text)}
+  .agent-logo{width:18px;height:18px;border-radius:5px;background:var(--card3);border:1px solid var(--border);display:grid;place-items:center;font-size:9px}
+  .trace{font-family:var(--mono);font-size:11.5px;line-height:1.7}
+  .trace .t{color:var(--faint)}
+  .code{font-family:var(--mono);font-size:11.5px;background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;overflow:auto;white-space:pre-wrap}
+  .timeline{display:flex;flex-direction:column;gap:0}
+  .tl-item{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
+  .tl-item:last-child{border-bottom:0}
+  .tl-dot{width:8px;height:8px;border-radius:50%;background:var(--info);margin-top:6px;flex:0 0 auto}
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark">BS</div>
+      <div class="brand-text">
+        <div class="brand-title">Buddy Switch</div>
+        <div class="brand-sub">融合交互原型 · 评审稿</div>
+      </div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot">
+      <button class="side-row" data-act="nav" data-route="settings"><span class="nav-ico">设</span><span class="side-foot-text">设置</span></button>
+      <button class="side-row" data-act="toggle-collapse"><span class="nav-ico">⇤</span><span class="side-foot-text">折叠侧栏</span></button>
+    </div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <button class="icon-btn" data-act="toggle-collapse" title="折叠侧栏 (Ctrl+B)">☰</button>
+      <button class="search" data-act="palette">
+        <span>搜索页面、动作、账号</span>
+        <span class="grow"></span>
+        <span class="kbd">Ctrl K</span>
+      </button>
+      <div class="top-actions">
+        <span class="top-chip" id="deep-chip" title="当前深链">#/v4/overview</span>
+        <button class="icon-btn" data-act="copy-link" title="复制当前深链">⧉</button>
+        <button class="icon-btn" data-act="design-notes" title="设计说明">?</button>
+        <button class="icon-btn" data-act="toggle-theme" title="切换主题">◐</button>
+        <button class="icon-btn" data-act="toggle-readonly" title="只读预览">🔒</button>
+      </div>
+    </header>
+    <div class="banner">交互评审稿 · 演示数据 · 写操作不落盘 · <b>非最终 GUI</b> · 完整当前 GUI 见同目录 <a href="gui-prototype-2026-12.html">gui-prototype-2026-12.html</a> · 深链格式 <span class="mono">#/v4/&lt;dest&gt;?platform=&amp;agent=&amp;tab=</span></div>
+    <div class="readonly-bar">只读预览中：所有写操作已禁用（用于检查信息架构与状态）。<button class="btn sm" data-act="toggle-readonly">退出只读</button></div>
+    <main class="content"><div class="wrap" id="view"></div></main>
+  </div>
+</div>
+<div class="overlay" id="overlay" data-act="close-layer"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-hd">
+    <div class="drawer-title" id="drawer-title">详情</div>
+    <div class="grow"></div>
+    <button class="icon-btn" data-act="close-layer" title="关闭">✕</button>
+  </div>
+  <div class="drawer-bd" id="drawer-body"></div>
+  <div class="drawer-ft" id="drawer-foot"></div>
+</aside>
+<div class="palette" id="palette">
+  <div class="palette-box">
+    <input class="palette-input" id="palette-input" placeholder="输入页面名、动作或账号…" autocomplete="off" />
+    <div class="palette-list" id="palette-list"></div>
+  </div>
+</div>
+<div class="toasts" id="toasts"></div>
+<script>
+/* ============================================================
+   融合交互原型 · 单文件演示
+   数据全部为夹具；路由为 HashRouter 风格；无外部依赖。
+   ============================================================ */
+
+const ROUTES = [
+  { id:"overview", label:"概览", ico:"概", group:"工作台" },
+  { id:"accounts", label:"账号", ico:"账", group:"工作台" },
+  { id:"quota", label:"额度", ico:"额", group:"工作台" },
+  { id:"sessions", label:"会话", ico:"会", group:"工作台" },
+  { id:"gateway", label:"网关", ico:"网", group:"连接" },
+  { id:"providers", label:"供应商", ico:"供", group:"连接" },
+  { id:"agent-binding", label:"Agent", ico:"A", group:"连接" },
+  { id:"routing", label:"路由", ico:"路", group:"连接" },
+  { id:"config", label:"配置与接入", ico:"配", group:"配置" },
+  { id:"automation", label:"自动化", ico:"自", group:"配置" },
+  { id:"plugins", label:"扩展", ico:"扩", group:"安全与扩展" },
+  { id:"trust", label:"隐私与安全", ico:"隐", group:"安全与扩展" },
+  { id:"settings", label:"设置", ico:"设", group:"底部" },
+];
+const NAV_GROUPS = ["工作台","连接","配置","安全与扩展"];
+
+const AGENTS = [
+  { id:"workbuddy", name:"WorkBuddy", ico:"WB", platform:"workbuddy" },
+  { id:"trae", name:"Trae", ico:"TR", platform:"trae" },
+  { id:"qoder", name:"Qoder", ico:"QD", platform:"qoder" },
+  { id:"doubao", name:"豆包", ico:"DB", platform:"external" },
+  { id:"claude-code", name:"Claude Code", ico:"CC", platform:"external" },
+  { id:"codex", name:"Codex", ico:"CX", platform:"external" },
+];
+const PLATFORMS = [
+  { id:"all", label:"全部 Agent" }, { id:"workbuddy", label:"WorkBuddy" },
+  { id:"trae", label:"Trae" }, { id:"qoder", label:"Qoder" }, { id:"external", label:"外部 Agent" },
+];
+
+const DATA = {
+  hosts: [
+    { ns:"wb", label:"WorkBuddy", port:57891, enabled:true, running:true, addr:"127.0.0.1:57891", breaker:"closed", reqs:1284 },
+    { ns:"trae", label:"Trae", port:57894, enabled:true, running:true, addr:"127.0.0.1:57894", breaker:"half-open", reqs:642 },
+    { ns:"qoder", label:"Qoder", port:57895, enabled:true, running:false, addr:"—", breaker:"closed", reqs:0 },
+    { ns:"unified", label:"统一网关", port:57892, enabled:true, running:true, addr:"127.0.0.1:57892", breaker:"open", reqs:318 },
+  ],
+  accounts: [
+    { id:"a1", name:"工作主号", agent:"workbuddy", platform:"workbuddy", scope:"wb-cn", status:"ok", credits:"12,480", expiry:"3 天后", current:true, additive:false, mode:"切换式", needsRelogin:false },
+    { id:"a2", name:"备用号", agent:"workbuddy", platform:"workbuddy", scope:"wb-cn", status:"warn", credits:"2,140", expiry:"18 小时后", current:false, additive:false, mode:"切换式", needsRelogin:false },
+    { id:"a3", name:"国际号", agent:"workbuddy", platform:"workbuddy", scope:"wb-global", status:"ok", credits:"8,020", expiry:"6 天后", current:true, additive:false, mode:"切换式", needsRelogin:false },
+    { id:"a4", name:"Trae 主号", agent:"trae", platform:"trae", scope:"trae-cn", status:"ok", credits:"4,600", expiry:"2 天后", current:true, additive:false, mode:"切换式", needsRelogin:false },
+    { id:"a5", name:"Trae 备号", agent:"trae", platform:"trae", scope:"trae-global", status:"bad", credits:"—", expiry:"已失效", current:false, additive:false, mode:"切换式", needsRelogin:true },
+    { id:"a6", name:"Qoder 主号", agent:"qoder", platform:"qoder", scope:"qoder-cn", status:"ok", credits:"6,800", expiry:"4 天后", current:true, additive:true, mode:"累加式", needsRelogin:false },
+    { id:"a7", name:"豆包号", agent:"doubao", platform:"external", scope:"doubao-cn", status:"ok", credits:"1,920", expiry:"11 小时后", current:true, additive:true, mode:"累加式", needsRelogin:false },
+    { id:"a8", name:"Claude Code", agent:"claude-code", platform:"external", scope:"external", status:"ok", credits:"订阅", expiry:"—", current:true, additive:true, mode:"累加式", needsRelogin:false },
+    { id:"a9", name:"Codex", agent:"codex", platform:"external", scope:"external", status:"warn", credits:"按量", expiry:"—", current:true, additive:true, mode:"累加式", needsRelogin:false },
+  ],
+  sessions: [
+    { id:"s1", title:"重构网关调度器", agent:"claude-code", project:"buddy-switch", time:"10:24", turns:18, tokens:"128k", cost:"$1.82", cache:"62%", requests:14, code:"claude --resume 7f3a" },
+    { id:"s2", title:"修复账号回收站竞态", agent:"codex", project:"buddy-switch", time:"09:51", turns:9, tokens:"54k", cost:"$0.61", cache:"41%", requests:6, code:"codex resume 2c91" },
+    { id:"s3", title:"配额页信息架构评审", agent:"workbuddy", project:"workbuddy-switch", time:"昨天", turns:22, tokens:"86k", cost:"$1.20", cache:"55%", requests:11, code:"workbuddy resume 9ab2" },
+    { id:"s4", title:"MCP 17 客户端矩阵", agent:"claude-code", project:"buddy-switch", time:"昨天", turns:31, tokens:"204k", cost:"$2.94", cache:"71%", requests:23, code:"claude --resume a11c" },
+    { id:"s5", title:"会话阅读器虚拟列表", agent:"trae", project:"workbuddy-switch", time:"12-25", turns:12, tokens:"—", cost:"—", cache:"—", requests:0, code:"trae resume 4d02" },
+    { id:"s6", title:"路由策略注册表", agent:"qoder", project:"buddy-switch", time:"12-24", turns:7, tokens:"31k", cost:"$0.44", cache:"28%", requests:4, code:"qoder resume 8e77" },
+  ],
+  keys: [
+    { id:"k1", name:"CI 流水线", masked:"sk-bs-••••K2", used:"840,000", quota:"1,200,000", unit:"tokens", limits:[
+      { period:"month", metric:"tokens", value:"1200000", models:"全部" },
+      { period:"day", metric:"cost", value:"$8", models:"全部" },
+    ]},
+    { id:"k2", name:"本地调试", masked:"sk-bs-••••M9", used:"12,400", quota:"50,000", unit:"tokens", limits:[] },
+    { id:"k3", name:"给 Trae 的只读 Key", masked:"sk-bs-••••R4", used:"220", quota:"500", unit:"requests", limits:[
+      { period:"hours", metric:"requests", value:"100", models:"trae/*" },
+    ]},
+  ],
+  providers: [
+    { id:"p1", name:"DeepSeek", type:"可编辑", enabled:true, models:12, additive:true, peak:"谷时 $0.14 / 峰时 $0.28", key:"sk-••••A1" },
+    { id:"p2", name:"OpenAI 兼容中转", type:"可编辑", enabled:true, models:8, additive:true, peak:"统一 $0.60", key:"sk-••••B2" },
+    { id:"p3", name:"Claude 订阅", type:"授权订阅", enabled:true, models:5, additive:false, peak:"订阅额度", key:"OAuth" },
+    { id:"p4", name:"WorkBuddy 平台", type:"平台", enabled:true, models:9, additive:false, peak:"平台积分", key:"登录态" },
+    { id:"p5", name:"豆包", type:"外部", enabled:true, models:3, additive:true, peak:"外部额度", key:"登录态" },
+    { id:"p6", name:"本地 Ollama", type:"可编辑", enabled:false, models:4, additive:true, peak:"本机", key:"无需" },
+  ],
+  bindings: [
+    { id:"b1", agent:"Claude Code", target:"DeepSeek · deepseek-chat", status:"wired", drift:false, additive:true, mode:"合并式" },
+    { id:"b2", agent:"Codex", target:"OpenAI 兼容中转 · gpt-5-codex", status:"wired", drift:false, additive:true, mode:"合并式" },
+    { id:"b3", agent:"OpenCode", target:"DeepSeek · deepseek-chat", status:"drift", drift:true, additive:true, mode:"合并式" },
+    { id:"b4", agent:"ZCode", target:"Qoder · qwen3-coder", status:"not-wired", drift:false, additive:true, mode:"合并式" },
+    { id:"b5", agent:"Kimi Code", target:"—", status:"not-wired", drift:false, additive:true, mode:"合并式" },
+  ],
+  strategies: [
+    { name:"smart", kind:"内置", cost:["余额","窗口","续期"], desc:"容量充足者中优先最快续期 / 最不浪费" },
+    { name:"order", kind:"内置", cost:["顺序"], desc:"按配置顺序，限流才换" },
+    { name:"cheapest", kind:"内置", cost:["价格"], desc:"优先成本最低的可用账号" },
+    { name:"my-cheap-first", kind:"自定义", base:"cheapest", cost:["价格"], desc:"CI 专用：成本优先，余额不足回落 smart" },
+    { name:"reserved-names", kind:"保留", cost:["—"], desc:"系统保留名，不可注册" },
+  ],
+  rules: [
+    { id:"r1", name:"高峰省额度", locked:false, enabled:true, when:"工作日 09:00–18:00", then:"strategy=smart, max_cost=$0.8/M", draft:true },
+    { id:"r2", name:"CI 走便宜线", locked:false, enabled:false, when:"key=CI 流水线", then:"strategy=my-cheap-first", draft:true },
+    { id:"r3", name:"默认顺序", locked:true, enabled:true, when:"全部", then:"strategy=order", draft:false },
+  ],
+  mcp: [
+    { name:"context7", clients:17, enabled:12, transport:"stdio" },
+    { name:"sequential-thinking", clients:17, enabled:9, transport:"stdio" },
+    { name:"fetch", clients:17, enabled:6, transport:"stdio" },
+    { name:"company-wiki", clients:9, enabled:4, transport:"http" },
+  ],
+  skills: [
+    { name:"code-review", clients:17, version:"2.4.0", source:"github.com/acme/skills" },
+    { name:"doc-writer", clients:12, version:"1.9.2", source:"gitlab.example.com/team/skills" },
+    { name:"release-notes", clients:8, version:"0.6.0", source:"skills.sh" },
+  ],
+  plugins: [
+    { id:"pl1", name:"会话", purpose:"页面", on:true, desc:"会话列表与阅读器" },
+    { id:"pl2", name:"Agent 绑定", purpose:"页面", on:true, desc:"一键接入 20 个 Agent" },
+    { id:"pl3", name:"路由观测", purpose:"路由与隐私", on:true, desc:"决策台账与 explain" },
+    { id:"pl4", name:"隐私遮罩", purpose:"路由与隐私", on:true, desc:"正则与本地模型遮罩" },
+    { id:"pl5", name:"诊断包", purpose:"工具与导出", on:true, desc:"脱敏诊断与下载" },
+    { id:"pl6", name:"配置同步", purpose:"工具与导出", on:false, desc:"E2EE 同步到另一台设备" },
+  ],
+  rulesAuto: [
+    { id:"ar1", name:"每周一备份", when:"每周一 09:00", action:"导出加密备份", on:true },
+    { id:"ar2", name:"额度低于 10% 提醒", when:"额度事件", action:"发送通知", on:true },
+    { id:"ar3", name:"夜间清理日志", when:"每天 03:00", action:"保留 14 天", on:false },
+  ],
+  audit: [
+    { time:"10:42", kind:"遮罩命中", detail:"request · 2 处 API Key 已替换", tone:"warn" },
+    { time:"10:31", kind:"路由决策", detail:"wb · a1 → a3（粘性打破）", tone:"info" },
+    { time:"10:18", kind:"危险操作", detail:"删除账号 a5（进回收站）", tone:"bad" },
+    { time:"09:55", kind:"登录", detail:"Trae 主号 OAuth 成功", tone:"ok" },
+  ],
+  logs: [
+    { time:"10:42:18", platform:"workbuddy", model:"deepseek-chat", account:"a1", status:"200", ms:820, note:"换号 → a3" },
+    { time:"10:42:02", platform:"trae", model:"qwen3-coder", account:"a4", status:"429", ms:120, note:"限流，冷却 60s" },
+    { time:"10:41:37", platform:"qoder", model:"qwen3-coder", account:"a6", status:"200", ms:640, note:"—" },
+    { time:"10:40:59", platform:"external", model:"doubao-pro", account:"a7", status:"200", ms:410, note:"遮罩命中 1" },
+    { time:"10:40:12", platform:"workbuddy", model:"deepseek-reasoner", account:"a2", status:"500", ms:1600, note:"上游错误，熔断计数 3/4" },
+  ],
+};
+
+const state = {
+  route: "overview",
+  platform: "all",
+  theme: "dark",
+  readonly: false,
+  collapsed: false,
+  accountQuery: "",
+  accountFilter: "all",
+  accountAgent: "all",
+  accountView: "cards",
+  selectMode: false,
+  selected: new Set(),
+  limitKeyId: null,
+  limitDraft: null,
+  quotaTab: "quota",
+  quotaAgent: "all",
+  sessionQuery: "",
+  sessionAgent: "all",
+  openSession: null,
+  sessionTab: "list",
+  gwSub: "u-ov",
+  logFilter: "all",
+  routeTab: "rules",
+  configTab: "mcp",
+  configSub: "project",
+  trustTab: "gen:mask",
+  maskMode: "warn",
+  trustRecording: false,
+  trustOtlp: false,
+  providerFilter: "all",
+  paletteOpen: false,
+  paletteIndex: 0,
+  paletteQuery: "",
+  drawer: null,
+};
+
+/* ---------------- helpers ---------------- */
+const $ = (s, el=document) => el.querySelector(s);
+const $$ = (s, el=document) => Array.from(el.querySelectorAll(s));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const agent = (id) => AGENTS.find((a) => a.id === id) || AGENTS[0];
+const routeMeta = (id) => ROUTES.find((r) => r.id === id) || ROUTES[0];
+const cls = (...xs) => xs.filter(Boolean).join(" ");
+function toast(msg, tone="ok"){
+  const el = document.createElement("div");
+  el.className = "toast " + tone;
+  el.textContent = msg;
+  $("#toasts").appendChild(el);
+  setTimeout(() => { el.style.opacity = "0"; el.style.transform = "translateY(4px)"; }, 2200);
+  setTimeout(() => el.remove(), 2600);
+}
+function set(patch, opts={}){
+  Object.assign(state, patch);
+  if(!opts.silent) render();
+}
+function copy(text, label="已复制"){
+  const done = () => toast(label + "：" + (text.length > 48 ? text.slice(0,48) + "…" : text));
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(() => { legacyCopy(text); done(); });
+  } else { legacyCopy(text); done(); }
+}
+function legacyCopy(text){
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  try{ document.execCommand("copy"); }catch(e){}
+  ta.remove();
+}
+function hashFor(route = state.route, extra = {}){
+  const params = new URLSearchParams();
+  const platform = extra.platform ?? state.platform;
+  const agentId = extra.agent ?? (state.route === "accounts" ? state.accountAgent : state.quotaAgent);
+  const tab = extra.tab ?? (route === "quota" ? state.quotaTab : route === "gateway" ? state.gwSub : route === "routing" ? state.routeTab : route === "config" ? state.configTab : "");
+  if(platform && platform !== "all") params.set("platform", platform);
+  if(agentId && agentId !== "all") params.set("agent", agentId);
+  if(route === "sessions" && state.sessionAgent !== "all") params.set("agent", state.sessionAgent);
+  if(tab) params.set("tab", tab);
+  if(route === "trust" && state.trustTab) params.set("tab", state.trustTab);
+  if(route === "accounts" && state.accountView !== "cards") params.set("view", state.accountView);
+  const qs = params.toString();
+  return "#/v4/" + route + (qs ? "?" + qs : "");
+}
+function parseHash(){
+  const raw = location.hash || "#/v4/overview";
+  const m = raw.match(/^#\/v4\/([a-z-]+)(?:\?(.*))?$/);
+  const route = m && ROUTES.some((r) => r.id === m[1]) ? m[1] : "overview";
+  const params = new URLSearchParams(m?.[2] || "");
+  return { route, params };
+}
+function applyHash(){
+  const { route, params } = parseHash();
+  state.route = route;
+  const platform = params.get("platform");
+  if(platform && PLATFORMS.some((p) => p.id === platform)) state.platform = platform;
+  const agentId = params.get("agent");
+  if(agentId && agentId !== "all"){
+    if(route === "accounts") state.accountAgent = agentId;
+    if(route === "quota") state.quotaAgent = agentId;
+    if(route === "sessions") state.sessionAgent = agentId;
+  }
+  const tab = params.get("tab");
+  if(tab){
+    if(route === "quota" && ["quota","usage","cost"].includes(tab)) state.quotaTab = tab;
+    if(route === "gateway" && ["u-ov","u-ns","u-keys","u-models","u-pool","logs"].includes(tab)) state.gwSub = tab;
+    if(route === "routing" && ["rules","mw","groups","sim"].includes(tab)) state.routeTab = tab;
+    if(route === "config" && ["mcp","skills","plugins","general"].includes(tab)) state.configTab = tab;
+    if(route === "trust" && tab.startsWith("gen:")) state.trustTab = tab;
+  }
+  const view = params.get("view");
+  if(route === "accounts" && ["cards","table","auth"].includes(view)) state.accountView = view;
+}
+function navigate(route, extra={}){
+  if(!ROUTES.some((r) => r.id === route)) route = "overview";
+  state.route = route;
+  if(extra.platform) state.platform = extra.platform;
+  if(extra.agent) { if(route === "quota") state.quotaAgent = extra.agent; else if(route === "sessions") state.sessionAgent = extra.agent; else state.accountAgent = extra.agent; }
+  if(extra.tab){
+    if(route === "quota") state.quotaTab = extra.tab;
+    if(route === "gateway") state.gwSub = extra.tab;
+    if(route === "routing") state.routeTab = extra.tab;
+    if(route === "config") state.configTab = extra.tab;
+    if(route === "trust") state.trustTab = extra.tab;
+  }
+  if(extra.view) state.accountView = extra.view;
+  closeLayer();
+  location.hash = hashFor(route, extra);
+  render();
+}
+function openDrawer(title, body, foot=""){
+  state.drawer = { title, body, foot };
+  $("#drawer-title").textContent = title;
+  $("#drawer-body").innerHTML = body;
+  $("#drawer-foot").innerHTML = foot;
+  $("#drawer").classList.add("show");
+  $("#drawer").setAttribute("aria-hidden", "false");
+  $("#overlay").classList.add("show");
+}
+function closeLayer(){
+  state.drawer = null;
+  $("#drawer").classList.remove("show");
+  $("#drawer").setAttribute("aria-hidden", "true");
+  $("#overlay").classList.remove("show");
+  $("#palette").classList.remove("show");
+  state.paletteOpen = false;
+}
+function confirmDrawer(title, message, onOk, okLabel="确认"){
+  openDrawer(title, `<div class="notice warn">${esc(message)}</div>`, `<button class="btn ghost" data-act="close-layer">取消</button><button class="btn danger" data-act="confirm-ok">${esc(okLabel)}</button>`);
+  state.confirmAction = onOk;
+}
+
+/* ---------------- shell ---------------- */
+function navBadge(id){
+  if(id === "accounts") return "2 异常";
+  if(id === "routing") return "2 草稿";
+  if(id === "plugins") return "1 待授权";
+  return "";
+}
+function renderSidebar(){
+  const html = NAV_GROUPS.map((group) => {
+    const items = ROUTES.filter((r) => r.group === group).map((r) => {
+      const badge = navBadge(r.id);
+      return `<button class="nav-item ${state.route === r.id ? "active" : ""}" data-act="nav" data-route="${r.id}">
+        <span class="nav-ico">${r.ico}</span><span class="nav-label">${r.label}</span>${badge ? `<span class="nav-badge">${badge}</span>` : ""}
+      </button>`;
+    }).join("");
+    return `<div class="nav-group">${group}</div>${items}`;
+  }).join("");
+  $("#nav").innerHTML = html;
+  $("#sidebar").classList.toggle("collapsed", state.collapsed);
+}
+function renderTopbar(){
+  $("#deep-chip").textContent = location.hash || hashFor();
+}
+function pageHead(title, sub, actions="", eyebrow="Buddy Switch · 融合原型"){
+  return `<div class="page-head">
+    <div><div class="eyebrow">${esc(eyebrow)}</div><h1 class="title">${esc(title)}</h1><div class="sub">${sub}</div></div>
+    <div class="head-actions">${actions}</div>
+  </div>`;
+}
+function card(title, body, extra="", sub=""){
+  return `<section class="card"><div class="card-hd"><div><div class="card-title">${title}</div>${sub ? `<div class="card-sub">${sub}</div>` : ""}</div><div class="grow"></div>${extra}</div><div class="card-bd">${body}</div></section>`;
+}
+function badge(text, tone=""){ return `<span class="badge ${tone}">${esc(text)}</span>`; }
+function chip(text, on=false, act="", data=""){
+  return `<button class="chip ${on ? "on" : ""}" ${act ? `data-act="${act}" ${data}` : ""}>${text}</button>`;
+}
+function switchEl(on, act, data=""){
+  return `<button class="switch ${on ? "on" : ""}" data-act="${act}" ${data} aria-pressed="${on}"></button>`;
+}
+function empty(title, hint, action=""){
+  return `<div class="empty"><div class="big">${esc(title)}</div><div>${esc(hint)}</div>${action ? `<div style="margin-top:10px">${action}</div>` : ""}</div>`;
+}
+function agentChip(id, label, on, act="set-account-agent"){
+  return `<button class="agent-chip ${on ? "on" : ""}" data-act="${act}" data-agent="${id}"><span class="agent-logo">${esc(agent(id).ico)}</span>${esc(label)}</button>`;
+}
+
+/* ---------------- pages ---------------- */
+function pageOverview(){
+  const hosts = DATA.hosts;
+  const inbox = [
+    { tone:"bad", title:"Trae 备号登录态失效", hint:"a5 · 重新登录后恢复", action:"去账号页", route:"accounts" },
+    { tone:"warn", title:"2 个账号 24 小时内临期", hint:"共 2,140 积分将作废", action:"去额度页", route:"quota" },
+    { tone:"info", title:"OpenCode 配置漂移", hint:"绑定 b3 与 live 文件不一致", action:"去 Agent 绑定", route:"agent-binding" },
+    { tone:"ok", title:"夜间省额度规则草稿", hint:"仿真命中 62% 请求", action:"去路由", route:"routing" },
+  ];
+  return pageHead("概览", "今天的账号、额度、会话与网关状态都在这一页；四宿主健康度与行动收件箱优先。",
+    `<button class="btn" data-act="palette">命令面板</button><button class="btn primary" data-act="toast" data-msg="已打开路由仿真">运行路由仿真</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S5 四宿主 Registry 卡、熔断状态、行动收件箱跨页深链</div>`
+  + `<div class="grid cols-4" style="margin-bottom:12px">
+      <div class="kpi"><div class="kpi-label">今日网关请求</div><div class="kpi-value">2,244</div><div class="kpi-foot">wb 1,284 · trae 642 · unified 318</div></div>
+      <div class="kpi"><div class="kpi-label">临期额度</div><div class="kpi-value">2,140</div><div class="kpi-foot">2 个账号 · 18 小时内</div></div>
+      <div class="kpi"><div class="kpi-label">行动收件箱</div><div class="kpi-value">4</div><div class="kpi-foot">1 严重 · 1 警告 · 2 提示</div></div>
+      <div class="kpi"><div class="kpi-label">扩展与安全</div><div class="kpi-value">5/6</div><div class="kpi-foot">1 个功能插件未开启</div></div>
+    </div>`
+  + `<div class="split">
+      <div class="grid">
+        ${card("行动收件箱", inbox.map((x) => `<div class="list-item"><span class="dot ${x.tone}"></span><div class="grow"><div style="font-size:12.5px">${esc(x.title)}</div><div class="faint" style="font-size:11.5px">${esc(x.hint)}</div></div><button class="btn sm" data-act="nav" data-route="${x.route}">${esc(x.action)}</button></div>`).join(""))}
+        ${card("最近请求", `<div class="table-wrap"><table class="table"><thead><tr><th>时间</th><th>平台</th><th>模型</th><th>状态</th><th>耗时</th><th>说明</th></tr></thead><tbody>${DATA.logs.slice(0,4).map((l) => `<tr><td class="mono">${l.time}</td><td>${esc(l.platform)}</td><td>${esc(l.model)}</td><td>${l.status === "200" ? badge("200","ok") : badge(l.status,"bad")}</td><td>${l.ms}ms</td><td class="muted">${esc(l.note)}</td></tr>`).join("")}</tbody></table></div>`, `<button class="btn sm" data-act="nav" data-route="gateway" data-tab="logs">全部日志</button>`)}
+      </div>
+      <div class="grid">
+        ${card("四宿主 Registry", hosts.map((h) => `<div class="list-item"><span class="dot ${h.running ? (h.breaker === "closed" ? "ok" : "warn") : "bad"}"></span><div class="grow"><div style="font-size:12.5px">${esc(h.label)} · <span class="mono">${esc(h.addr)}</span></div><div class="faint" style="font-size:11.5px">breaker ${esc(h.breaker)} · ${h.reqs} 请求</div></div>${badge(h.running ? "运行中" : "未运行", h.running ? "ok" : "bad")}</div>`).join(""), `<button class="btn sm" data-act="nav" data-route="gateway">管理</button>`, "四端口独立，单宿主失败不阻断其他")}
+        ${card("运行状态", `<div class="detail-row"><span class="k">统一网关</span><span>${badge("127.0.0.1:57892","ok")}</span></div><div class="detail-row"><span class="k">WorkBuddy</span><span>${badge("运行中","ok")}</span></div><div class="detail-row"><span class="k">Trae</span><span>${badge("半开 · 冷却 30s","warn")}</span></div><div class="detail-row"><span class="k">Qoder</span><span>${badge("未运行","bad")}</span></div>`, `<button class="btn sm" data-act="start-host" data-ns="qoder">启动 Qoder</button>`)}
+      </div>
+    </div>`;
+}
+
+function pageAccounts(){
+  const filtered = DATA.accounts.filter((a) => {
+    if(state.accountAgent !== "all" && a.agent !== state.accountAgent) return false;
+    if(state.accountFilter === "ok" && a.status !== "ok") return false;
+    if(state.accountFilter === "warn" && a.status !== "warn") return false;
+    if(state.accountFilter === "bad" && a.status !== "bad") return false;
+    if(state.accountQuery && !(a.name + a.scope + a.agent).toLowerCase().includes(state.accountQuery.toLowerCase())) return false;
+    return true;
+  });
+  const counts = { all: DATA.accounts.length, ok: DATA.accounts.filter((a) => a.status === "ok").length, warn: DATA.accounts.filter((a) => a.status === "warn").length, bad: DATA.accounts.filter((a) => a.status === "bad").length };
+  const toolbar = `<div class="toolbar">
+    <input class="input sm" style="max-width:240px" data-focus="acct-q" placeholder="搜索账号 / 区域 / Agent" value="${esc(state.accountQuery)}" data-act="account-query" />
+    <div class="seg">${[["all","全部"],["ok","正常"],["warn","临期"],["bad","异常"]].map(([k,l]) => `<button class="${state.accountFilter === k ? "on" : ""}" data-act="account-filter" data-filter="${k}">${l} ${counts[k]}</button>`).join("")}</div>
+    <div class="seg">${[["cards","卡片"],["table","表格"],["auth","授权中心"]].map(([k,l]) => `<button class="${state.accountView === k ? "on" : ""}" data-act="account-view" data-view="${k}">${l}</button>`).join("")}</div>
+    <span class="grow"></span>
+    <button class="btn sm" data-act="toggle-select">${state.selectMode ? "退出多选" : "多选"}</button>
+    <button class="btn sm" data-act="toast" data-msg="已开始批量签到（演示）">批量签到</button>
+    <button class="btn primary sm" data-act="open-add-account">登录 / 添加账号</button>
+    <button class="btn sm" data-act="open-recycle">回收站 1</button>
+  </div>`;
+  const agentFilter = `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:4px">
+    ${agentChip("all", "全部", state.accountAgent === "all")}
+    ${AGENTS.filter((a) => DATA.accounts.some((x) => x.agent === a.id)).map((a) => agentChip(a.id, a.name + " " + DATA.accounts.filter((x) => x.agent === a.id).length, state.accountAgent === a.id)).join("")}
+  </div>`;
+  const cards = filtered.length === 0 ? empty("没有匹配的账号", "清空筛选或换一个 Agent 试试", `<button class="btn sm" data-act="clear-account-filter">清空筛选</button>`)
+    : filtered.map((a) => `<div class="card" style="padding:12px">
+        <div class="row">
+          ${state.selectMode ? `<input type="checkbox" ${state.selected.has(a.id) ? "checked" : ""} data-act="select-account" data-id="${a.id}" />` : ""}
+          <div class="tile">${esc(agent(a.agent).ico)}</div>
+          <div class="grow"><div style="font-weight:600">${esc(a.name)} ${a.current ? badge("当前","info") : ""}</div><div class="faint" style="font-size:11.5px">${esc(agent(a.agent).name)} · ${esc(a.scope)} · ${esc(a.mode)}</div></div>
+          <span class="dot ${a.status === "ok" ? "ok" : a.status === "warn" ? "warn" : "bad"}"></span>
+        </div>
+        <div class="divider"></div>
+        <div class="row between"><span class="muted" style="font-size:11.5px">积分</span><span style="font-size:13px">${esc(a.credits)}</span></div>
+        <div class="row between" style="margin-top:4px"><span class="muted" style="font-size:11.5px">到期</span><span style="font-size:12px">${esc(a.expiry)}</span></div>
+        <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
+          <button class="btn sm" data-act="open-account" data-id="${a.id}">详情</button>
+          <button class="btn sm" data-act="set-current" data-id="${a.id}" ${a.current ? "disabled" : ""}>${a.current ? "当前" : "设为当前"}</button>
+          ${a.needsRelogin ? `<button class="btn sm danger" data-act="open-add-account" data-agent="${a.agent}">重新登录</button>` : `<button class="btn sm" data-act="toast" data-msg="签到已提交（演示）">签到</button>`}
+        </div>
+      </div>`).join("");
+  const batch = state.selected.size ? `<div class="notice info" style="margin-bottom:10px"><span>已选 ${state.selected.size} 个账号</span><span class="grow"></span><button class="btn sm" data-act="batch-delete">删除所选</button><button class="btn sm" data-act="clear-selection">退出多选</button></div>` : "";
+  return pageHead("账号", "服务视图按 Agent 聚合；卡片/表格/授权中心三视图共享同一份数据与筛选。",
+    `<button class="btn sm" data-act="open-recycle">回收站</button><button class="btn primary" data-act="open-add-account">登录 / 添加账号</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S2 ClientSpec「切换式 / 累加式」徽标、写入事务回执、墓碑提示</div>`
+  + agentFilter + toolbar + batch
+  + (state.accountView === "table" ? `<div class="card"><table class="table"><thead><tr><th>账号</th><th>Agent · 区域</th><th>状态</th><th>积分</th><th>到期</th><th>模式</th><th>操作</th></tr></thead><tbody>${filtered.map((a) => `<tr><td>${esc(a.name)} ${a.current ? badge("当前","info") : ""}</td><td>${esc(agent(a.agent).name)} · ${esc(a.scope)}</td><td>${badge(a.status === "ok" ? "正常" : a.status === "warn" ? "临期" : "异常", a.status === "ok" ? "ok" : a.status === "warn" ? "warn" : "bad")}</td><td>${esc(a.credits)}</td><td>${esc(a.expiry)}</td><td>${badge(a.mode, a.additive ? "violet" : "")}</td><td><button class="btn sm" data-act="open-account" data-id="${a.id}">详情</button></td></tr>`).join("")}</tbody></table></div>`
+    : state.accountView === "auth" ? `<div class="card"><div class="card-hd"><div class="card-title">授权中心</div><div class="grow"></div><button class="btn sm" data-act="open-add-account">登录</button></div><div class="card-bd"><div class="grid cols-2">${filtered.map((a) => `<div class="list-item"><span class="dot ${a.status === "ok" ? "ok" : a.status === "warn" ? "warn" : "bad"}"></span><div class="grow"><div>${esc(a.name)}</div><div class="faint" style="font-size:11.5px">${esc(a.scope)} · 额度 ${esc(a.credits)}</div></div>${a.needsRelogin ? `<button class="btn sm danger" data-act="open-add-account" data-agent="${a.agent}">重新登录</button>` : badge("已授权","ok")}</div>`).join("")}</div></div></div>`
+    : `<div class="grid cols-2">${cards || empty("没有匹配的账号","清空筛选或换一个 Agent 试试", `<button class="btn sm" data-act="clear-account-filter">清空筛选</button>`)}</div>`);
+}
+
+function pageQuota(){
+  const tabs = [["quota","额度"],["usage","用量"],["cost","成本"]];
+  const kpis = state.quotaTab === "quota" ? [["可用积分","28,060"],["24h 内临期","2,140"],["订阅额度","3 个可用"],["账本覆盖","92%"]] : state.quotaTab === "usage" ? [["今日请求","2,244"],["今日 tokens","4.2M"],["缓存命中","62%"],["首 token p50","820ms"]] : [["今日成本","$4.82"],["本月成本","$86.40"],["峰谷差","$1.20"],["预算余量","73%"]];
+  const body = state.quotaTab === "quota" ? quotaTab() : state.quotaTab === "usage" ? usageTab() : costTab();
+  return pageHead("额度", "额度 / 用量 / 成本三 tab；账本覆盖条说明数据口径；每 Key 最多 3 条多窗口限额。",
+    `<button class="btn sm" data-act="toast" data-msg="已刷新对账（演示）">刷新对账</button><button class="btn sm" data-act="open-key-limits" data-key="k1">编辑 Key 限额</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S3 多窗口限额编辑器、订阅额度四态、pace 预测</div>`
+  + `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:10px">${agentChip("all","全部",state.quotaAgent === "all","set-quota-agent")}${AGENTS.map((a) => agentChip(a.id,a.name,state.quotaAgent === a.id,"set-quota-agent")).join("")}</div>`
+  + `<div class="notice info" style="margin-bottom:10px"><span>账本覆盖：网关请求 1,284 + 客户端会话回算 892 + 订阅额度 3 个来源</span><span class="grow"></span><button class="btn sm" data-act="toast" data-msg="已展开口径说明（演示）">口径说明</button></div>`
+  + `<div class="tabs" style="margin-bottom:12px">${tabs.map(([k,l]) => `<button class="tab ${state.quotaTab === k ? "on" : ""}" data-act="quota-tab" data-tab="${k}">${l}</button>`).join("")}</div>`
+  + `<div class="grid cols-4" style="margin-bottom:12px">${kpis.map(([l,v]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-value">${v}</div></div>`).join("")}</div>`
+  + body;
+}
+function quotaTab(){
+  const subs = [
+    { name:"Claude 订阅", state:"Valid", tone:"ok", detail:"5h 窗口 · 已用 42%" },
+    { name:"ChatGPT Plus", state:"RefreshPending", tone:"warn", detail:"令牌 12 分钟后刷新" },
+    { name:"Copilot", state:"Expired", tone:"bad", detail:"需要重新登录" },
+    { name:"自定义中转", state:"NotFound", tone:"", detail:"未提供额度接口，显示 —" },
+  ];
+  return `<div class="split">
+    <div class="grid">
+      ${card("额度处方", `<div class="list-item"><span class="dot warn"></span><div class="grow"><div>2 个账号 24 小时内临期</div><div class="faint" style="font-size:11.5px">a2 2,140 · a7 1,920；建议设为今日优先</div></div><button class="btn sm" data-act="toast" data-msg="已设为今日优先（演示）">设为今日优先</button></div><div class="list-item"><span class="dot info"></span><div class="grow"><div>Trae 备号已失效</div><div class="faint" style="font-size:11.5px">a5 · 重新登录后恢复额度统计</div></div><button class="btn sm" data-act="nav" data-route="accounts">去处理</button></div>`)}
+      ${card("每 Key 限额（多窗口）", `<div class="table-wrap"><table class="table"><thead><tr><th>Key</th><th>已用 / 配额</th><th>窗口数</th><th>操作</th></tr></thead><tbody>${DATA.keys.map((k) => `<tr><td>${esc(k.name)}<div class="faint mono">${esc(k.masked)}</div></td><td>${esc(k.used)} / ${esc(k.quota)} ${esc(k.unit)}<div class="progress" style="margin-top:5px"><i style="width:${Math.min(100, parseInt(k.used.replace(/,/g,""),10) / parseInt(k.quota.replace(/,/g,""),10) * 100)}%"></i></div></td><td>${k.limits.length} / 3</td><td><button class="btn sm" data-act="open-key-limits" data-key="${k.id}">编辑</button></td></tr>`).join("")}</tbody></table></div>`, `<button class="btn sm" data-act="toast" data-msg="新建 Key 抽屉（演示）">新建 Key</button>`)}
+    </div>
+    <div class="grid">
+      ${card("订阅额度四态", subs.map((s) => `<div class="list-item"><div class="grow"><div>${esc(s.name)}</div><div class="faint" style="font-size:11.5px">${esc(s.detail)}</div></div>${badge(s.state, s.tone)}</div>`).join(""), "", "Valid / RefreshPending / Expired / NotFound")}
+      ${card("pace 预测", `<div class="notice ${state.quotaAgent === "all" ? "" : "info"}">按当前速度，预计 <b>6.4 小时</b>后触达 24h 额度；无样本时显示 <b>—</b>，不猜 0。</div><div class="bar-row" style="margin-top:10px"><span class="muted">今日已用</span><div class="bar"><i style="width:64%"></i></div><span>64%</span></div><div class="bar-row"><span class="muted">剩余时间</span><div class="bar"><i style="width:36%;background:var(--warning)"></i></div><span>36%</span></div>`)}
+    </div>
+  </div>`;
+}
+function usageTab(){
+  return `<div class="split">
+    <div class="grid">
+      ${card("用量趋势（近 24h）", `<div style="display:flex;align-items:flex-end;gap:4px;height:120px">${[38,52,44,68,84,62,90,72,58,76,94,66,48,72,88,60,42,56,74,80,66,52,70,86].map((v) => `<div style="flex:1;background:var(--info);opacity:.75;height:${v}%;border-radius:3px 3px 0 0"></div>`).join("")}</div><div class="faint" style="font-size:11.5px;margin-top:6px">00:00 → 24:00 · 峰值 94（10:00）</div>`)}
+      ${card("按模型", `<div class="bar-row"><span>deepseek-chat</span><div class="bar"><i style="width:78%"></i></div><span>78%</span></div><div class="bar-row"><span>qwen3-coder</span><div class="bar"><i style="width:46%"></i></div><span>46%</span></div><div class="bar-row"><span>doubao-pro</span><div class="bar"><i style="width:22%"></i></div><span>22%</span></div>`)}
+    </div>
+    <div class="grid">
+      ${card("质量与缓存", `<div class="detail-row"><span class="k">缓存命中</span><span>62%</span></div><div class="detail-row"><span class="k">首 token p50</span><span>820ms</span></div><div class="detail-row"><span class="k">换号率</span><span>4.8%</span></div><div class="detail-row"><span class="k">错误率</span><span>0.6%</span></div>`)}
+      ${card("口径", `<div class="notice">只统计本地账本；不调用任何大模型。网关请求、会话回算、订阅额度三源去重后合并。</div>`)}
+    </div>
+  </div>`;
+}
+function costTab(){
+  return `<div class="split">
+    <div class="grid">
+      ${card("成本构成", `<div class="bar-row"><span>DeepSeek</span><div class="bar"><i style="width:52%"></i></div><span>$2.51</span></div><div class="bar-row"><span>OpenAI 兼容</span><div class="bar"><i style="width:31%"></i></div><span>$1.49</span></div><div class="bar-row"><span>其他</span><div class="bar"><i style="width:17%"></i></div><span>$0.82</span></div><div class="divider"></div><div class="detail-row"><span class="k">今日合计</span><span>$4.82</span></div>`)}
+      ${card("峰谷价", `<div class="detail-row"><span class="k">DeepSeek 谷时</span><span>$0.14 / M</span></div><div class="detail-row"><span class="k">DeepSeek 峰时</span><span>$0.28 / M</span></div><div class="detail-row"><span class="k">当前档</span><span>${badge("谷时","ok")}</span></div><div class="notice" style="margin-top:8px">峰谷价与计费倍数在供应商编辑抽屉里配置；reservation 只做在途预留，不超卖。</div>`)}
+    </div>
+    <div class="grid">
+      ${card("模型定价", `<div class="table-wrap"><table class="table"><thead><tr><th>模型</th><th>输入</th><th>输出</th><th>缓存</th></tr></thead><tbody><tr><td>deepseek-chat</td><td>$0.14</td><td>$0.28</td><td>$0.014</td></tr><tr><td>qwen3-coder</td><td>$0.30</td><td>$1.20</td><td>$0.03</td></tr><tr><td>doubao-pro</td><td>$0.11</td><td>$0.22</td><td>—</td></tr></tbody></table></div>`, `<button class="btn sm" data-act="toast" data-msg="已打开模型定价（演示）">编辑定价</button>`)}
+    </div>
+  </div>`;
+}
+
+function pageSessions(){
+  if(state.openSession){
+    const s = DATA.sessions.find((x) => x.id === state.openSession) || DATA.sessions[0];
+    return pageHead(s.title, `${esc(agent(s.agent).name)} · ${esc(s.project)} · ${s.turns} turns · ${esc(s.time)}`,
+      `<button class="btn sm" data-act="close-session">← 返回列表</button><button class="btn sm" data-act="toast" data-msg="已复制恢复命令">复制恢复命令</button><button class="btn primary sm" data-act="resume-session" data-id="${s.id}">继续会话</button>`)
+    + `<div class="proto-banner"><b>评审重点</b> · S4 每会话用量、继续会话、网关对话 tab、换 Agent 占位</div>`
+    + `<div class="tabs" style="margin-bottom:12px"><button class="tab ${state.sessionTab === "reader" ? "on" : ""}" data-act="session-tab" data-tab="reader">阅读器</button><button class="tab ${state.sessionTab === "gateway" ? "on" : ""}" data-act="session-tab" data-tab="gateway">网关对话 ${state.trustRecording ? "" : "· 未开启"}</button></div>`
+    + (state.sessionTab === "gateway" ? card("网关对话（默认关）", state.trustRecording ? `<div class="table-wrap"><table class="table"><thead><tr><th>时间</th><th>模型</th><th>账号</th><th>状态</th><th>耗时</th></tr></thead><tbody><tr><td class="mono">10:42:18</td><td>deepseek-chat</td><td>a1</td><td>${badge("200","ok")}</td><td>820ms</td></tr><tr><td class="mono">10:40:02</td><td>deepseek-reasoner</td><td>a2</td><td>${badge("500","bad")}</td><td>1,600ms</td></tr></tbody></table></div>` : `<div class="notice warn">网关对话记录默认关闭。开启路径：隐私与安全 › 同步与远程 › 网关对话记录。开启后只记录元数据，不存正文。</div><button class="btn sm" style="margin-top:10px" data-act="nav" data-route="trust" data-tab="gen:sync">去开启</button>`, "", "仅元数据 · 不存正文")
+    : `<div class="split">
+        <div class="card" style="padding:14px">
+          <div class="usage-grid" style="margin-bottom:12px">
+            <div class="usage-cell"><div class="n">${esc(s.tokens)}</div><div class="l">总 tokens</div></div>
+            <div class="usage-cell"><div class="n">${esc(s.cost)}</div><div class="l">成本</div></div>
+            <div class="usage-cell"><div class="n">${esc(s.cache)}</div><div class="l">缓存命中</div></div>
+            <div class="usage-cell"><div class="n">${s.requests}</div><div class="l">网关请求</div></div>
+          </div>
+          <div class="timeline">
+            <div class="tl-item"><span class="tl-dot"></span><div><div style="font-size:12.5px"><b>你</b> · 重构网关调度器，先梳理四宿主生命周期</div><div class="faint" style="font-size:11.5px">10:24:03</div></div></div>
+            <div class="tl-item"><span class="tl-dot" style="background:var(--success)"></span><div><div style="font-size:12.5px"><b>Claude Code</b> · 先看 GatewayProduct trait…</div><div class="faint" style="font-size:11.5px">10:24:18 · 读取 3 个文件</div></div></div>
+            <div class="tl-item"><span class="tl-dot" style="background:var(--warning)"></span><div><div style="font-size:12.5px"><b>工具</b> · rg "GatewayHost" crates/</div><div class="faint" style="font-size:11.5px">10:24:25 · 42 处命中</div></div></div>
+            <div class="tl-item"><span class="tl-dot" style="background:var(--success)"></span><div><div style="font-size:12.5px"><b>Claude Code</b> · 建议先加 Registry，不动 router…</div><div class="faint" style="font-size:11.5px">10:25:02</div></div></div>
+          </div>
+        </div>
+        <div class="grid">
+          ${card("操作", `<button class="btn primary" style="width:100%" data-act="resume-session" data-id="${s.id}">继续会话（同 Agent）</button><button class="btn" style="width:100%;margin-top:8px" disabled title="Q6：换 Agent 继续仍在设计评审">换 Agent 继续 · 设计评审中</button><button class="btn" style="width:100%;margin-top:8px" data-act="toast" data-msg="已导出 Markdown（演示）">导出 Markdown</button>`)}
+          ${card("会话信息", `<div class="detail-row"><span class="k">Agent</span><span>${esc(agent(s.agent).name)}</span></div><div class="detail-row"><span class="k">项目</span><span>${esc(s.project)}</span></div><div class="detail-row"><span class="k">恢复命令</span><span class="mono">${esc(s.code)}</span></div><div class="detail-row"><span class="k">删除</span><span class="faint">在所属工具里删除</span></div>`)}
+        </div>
+      </div>`);
+  }
+  const list = DATA.sessions.filter((s) => (state.sessionAgent === "all" || s.agent === state.sessionAgent) && (!state.sessionQuery || (s.title + s.project).toLowerCase().includes(state.sessionQuery.toLowerCase())));
+  return pageHead("会话", "列表带每会话用量；打开进入阅读器；继续会话复用终端命令；网关对话默认关。",
+    `<button class="btn sm" data-act="toast" data-msg="已刷新会话索引（演示）">刷新</button><button class="btn sm" data-act="toast" data-msg="已打开选择模式（演示）">多选</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S4 每会话用量、继续、网关对话 tab、换 Agent 占位</div>`
+  + `<div class="toolbar">
+      <select class="select" data-act="session-agent"><option value="all">全部应用</option>${AGENTS.map((a) => `<option value="${a.id}" ${state.sessionAgent === a.id ? "selected" : ""}>${a.name}</option>`).join("")}</select>
+      <input class="input sm" style="max-width:280px" data-focus="sess-q" placeholder="搜索标题 / 项目 / 正文" value="${esc(state.sessionQuery)}" data-act="session-query" />
+      <span class="grow"></span><span class="faint">${list.length} 个会话</span>
+    </div>`
+  + (list.length ? `<div class="card"><table class="table"><thead><tr><th>会话</th><th>Agent</th><th>项目</th><th>tokens</th><th>成本</th><th>缓存</th><th>时间</th><th></th></tr></thead><tbody>${list.map((s) => `<tr><td><div style="font-weight:550">${esc(s.title)}</div><div class="faint" style="font-size:11px">${s.turns} turns</div></td><td>${esc(agent(s.agent).name)}</td><td>${esc(s.project)}</td><td>${esc(s.tokens)}</td><td>${esc(s.cost)}</td><td>${esc(s.cache)}</td><td class="muted">${esc(s.time)}</td><td><button class="btn sm" data-act="open-session" data-id="${s.id}">打开</button></td></tr>`).join("")}</tbody></table></div>` : empty("没有匹配的会话", "换一个关键词或清空应用筛选"));
+}
+
+function pageGateway(){
+  const subs = [["u-ov","概览"],["u-ns","命名空间"],["u-keys","密钥"],["u-models","模型目录"],["u-pool","账号池"],["logs","请求日志"]];
+  const body = state.gwSub === "u-ov" ? gatewayOverview()
+    : state.gwSub === "u-ns" ? card("命名空间", `<div class="table-wrap"><table class="table"><thead><tr><th>命名空间</th><th>来源</th><th>Key</th><th>模型</th><th>状态</th></tr></thead><tbody><tr><td>wb</td><td>WorkBuddy</td><td>3</td><td>9</td><td>${badge("运行中","ok")}</td></tr><tr><td>trae</td><td>Trae</td><td>2</td><td>6</td><td>${badge("运行中","ok")}</td></tr><tr><td>qoder</td><td>Qoder</td><td>1</td><td>4</td><td>${badge("未运行","bad")}</td></tr><tr><td>unified</td><td>统一</td><td>2</td><td>全部</td><td>${badge("运行中","ok")}</td></tr></tbody></table></div>`)
+    : state.gwSub === "u-keys" ? card("密钥", `<div class="table-wrap"><table class="table"><thead><tr><th>名称</th><th>Key</th><th>已用 / 配额</th><th>窗口</th><th>操作</th></tr></thead><tbody>${DATA.keys.map((k) => `<tr><td>${esc(k.name)}</td><td class="mono">${esc(k.masked)}</td><td>${esc(k.used)} / ${esc(k.quota)}</td><td>${k.limits.length} / 3</td><td><button class="btn sm" data-act="open-key-limits" data-key="${k.id}">限额</button></td></tr>`).join("")}</tbody></table></div>`, `<button class="btn sm" data-act="toast" data-msg="新建 Key：token 仅显示一次（演示）">新建 Key</button>`)
+    : state.gwSub === "u-models" ? card("模型目录", `<div class="table-wrap"><table class="table"><thead><tr><th>模型</th><th>Agent</th><th>状态</th><th>降级链</th><th>学习</th></tr></thead><tbody><tr><td>deepseek-chat</td><td>WorkBuddy</td><td>${badge("启用","ok")}</td><td>→ deepseek-reasoner</td><td>${badge("已学习 2 字段","violet")}</td></tr><tr><td>qwen3-coder</td><td>Qoder</td><td>${badge("启用","ok")}</td><td>→ qwen3-max</td><td>—</td></tr><tr><td>doubao-pro</td><td>外部</td><td>${badge("启用","ok")}</td><td>—</td><td>—</td></tr></tbody></table></div>`, `<button class="btn sm" data-act="toast" data-msg="已刷新模型目录（演示）">刷新</button>`)
+    : state.gwSub === "u-pool" ? card("账号池", `<div class="table-wrap"><table class="table"><thead><tr><th>账号</th><th>状态</th><th>权重</th><th>冷却</th><th>熔断</th><th>操作</th></tr></thead><tbody>${DATA.accounts.slice(0,6).map((a,i) => `<tr><td>${esc(a.name)}</td><td>${badge(a.status === "ok" ? "可用" : a.status === "warn" ? "临期" : "失效", a.status === "ok" ? "ok" : a.status === "warn" ? "warn" : "bad")}</td><td>${[100,80,60,90,40,70][i]}</td><td>${i === 4 ? "60s" : "—"}</td><td>${i === 1 ? badge("half-open","warn") : badge("closed","ok")}</td><td><button class="btn sm" data-act="toast" data-msg="已排除账号（演示）">排除</button></td></tr>`).join("")}</tbody></table></div>`)
+    : gatewayLogs();
+  return pageHead("网关", "六个 sub tab；四宿主 Registry 是融合后的统一入口，单宿主失败不阻断其他。",
+    `<button class="btn sm" data-act="toast" data-msg="已复制 OpenAI 地址">复制地址</button><button class="btn primary sm" data-act="start-host" data-ns="qoder">启动 Qoder</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S5 四宿主 Registry、熔断状态、钩子审计、拒绝学习、trace 抽屉</div>`
+  + `<div class="tabs" style="margin-bottom:12px">${subs.map(([k,l]) => `<button class="tab ${state.gwSub === k ? "on" : ""}" data-act="gw-sub" data-tab="${k}">${l}</button>`).join("")}</div>`
+  + body;
+}
+function gatewayOverview(){
+  return `<div class="grid">
+    ${card("四宿主 Registry", `<div class="table-wrap"><table class="table"><thead><tr><th>宿主</th><th>端口</th><th>状态</th><th>熔断</th><th>今日请求</th><th>操作</th></tr></thead><tbody>${DATA.hosts.map((h) => `<tr><td><b>${esc(h.label)}</b><div class="faint mono">${esc(h.ns)}</div></td><td class="mono">${h.port}</td><td>${h.running ? badge("运行中","ok") : badge("未运行","bad")}<div class="faint mono" style="font-size:10.5px">${esc(h.addr)}</div></td><td>${badge(h.breaker, h.breaker === "closed" ? "ok" : h.breaker === "half-open" ? "warn" : "bad")}</td><td>${h.reqs}</td><td><button class="btn sm" data-act="toggle-host" data-ns="${h.ns}">${h.running ? "停止" : "启动"}</button></td></tr>`).join("")}</tbody></table></div>`, `<button class="btn sm" data-act="toast" data-msg="已全部重启（演示）">全部重启</button>`, "独立端口 / 独立 Key 库 / 共享账本与观测")}
+    <div class="split">
+      ${card("钩子审计（最近）", `<div class="table-wrap"><table class="table"><thead><tr><th>钩子</th><th>次数</th><th>p95</th><th>fail-open</th></tr></thead><tbody><tr><td>onRequest</td><td>2,244</td><td>12ms</td><td>0</td></tr><tr><td>onProvider</td><td>2,410</td><td>18ms</td><td>3</td></tr><tr><td>onAccount</td><td>2,398</td><td>9ms</td><td>1</td></tr><tr><td>onEvent</td><td>18.2k</td><td>1ms</td><td>0</td></tr><tr><td>onResponse</td><td>2,240</td><td>6ms</td><td>0</td></tr></tbody></table></div>`, "", "只记路径 / 耗时 / 状态，不记正文")}
+      ${card("风控与观测", `<div class="detail-row"><span class="k">隐私遮罩</span><span>${badge("warn 模式","warn")}</span></div><div class="detail-row"><span class="k">遮罩命中</span><span>1,204 次</span></div><div class="detail-row"><span class="k">拒绝学习</span><span>${badge("2 个字段","violet")}</span></div><div class="detail-row"><span class="k">OTLP 导出</span><span>${state.trustOtlp ? badge("已开启","ok") : badge("默认关","")}</span></div><div class="detail-row"><span class="k">路由决策</span><span><button class="btn sm" data-act="open-trace">查看 explain</button></span></div>`)}
+    </div>
+  </div>`;
+}
+function gatewayLogs(){
+  const rows = DATA.logs.filter((l) => state.logFilter === "all" || (state.logFilter === "switch" && l.note.includes("换号")) || (state.logFilter === "mask" && l.note.includes("遮罩")) || (state.logFilter === "error" && l.status !== "200"));
+  return `<div class="card"><div class="card-hd"><div class="card-title">请求日志</div><div class="grow"></div><div class="seg">${[["all","全部"],["switch","换号"],["mask","遮罩"],["error","错误"]].map(([k,l]) => `<button class="${state.logFilter === k ? "on" : ""}" data-act="log-filter" data-filter="${k}">${l}</button>`).join("")}</div></div><div class="card-bd"><table class="table"><thead><tr><th>时间</th><th>平台</th><th>模型</th><th>账号</th><th>状态</th><th>耗时</th><th>说明</th><th></th></tr></thead><tbody>${rows.map((l) => `<tr><td class="mono">${l.time}</td><td>${esc(l.platform)}</td><td>${esc(l.model)}</td><td>${esc(l.account)}</td><td>${l.status === "200" ? badge("200","ok") : badge(l.status,"bad")}</td><td>${l.ms}ms</td><td class="muted">${esc(l.note)}</td><td><button class="btn sm" data-act="open-trace">解释</button></td></tr>`).join("")}</tbody></table></div></div>`;
+}
+
+function pageProviders(){
+  const rows = DATA.providers.filter((p) => state.providerFilter === "all" || p.type === state.providerFilter);
+  const types = ["all","可编辑","平台","授权订阅","外部"];
+  return pageHead("供应商", "四类供给来源：可编辑 / 平台 / 授权订阅 / 外部额度；峰谷价与计费倍数在编辑抽屉。",
+    `<button class="btn sm" data-act="toast" data-msg="已刷新供应商（演示）">刷新</button><button class="btn primary sm" data-act="open-provider">添加供应商</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S6 峰谷价 / 计费倍数 / reservation、价格目录同步状态</div>`
+  + `<div class="grid cols-4" style="margin-bottom:12px"><div class="kpi"><div class="kpi-label">已启用供应商</div><div class="kpi-value">${DATA.providers.filter((p) => p.enabled).length}</div></div><div class="kpi"><div class="kpi-label">Agent 账号池</div><div class="kpi-value">只读</div></div><div class="kpi"><div class="kpi-label">Agent 绑定</div><div class="kpi-value">3 个</div></div><div class="kpi"><div class="kpi-label">models.dev 同步</div><div class="kpi-value">2h 前</div><div class="kpi-foot">差异 3 个模型</div></div></div>`
+  + `<div class="toolbar"><div class="seg">${types.map((t) => `<button class="${state.providerFilter === t ? "on" : ""}" data-act="provider-filter" data-filter="${t}">${t === "all" ? "全部" : t}</button>`).join("")}</div><span class="grow"></span><span class="faint">${rows.length} 个来源</span></div>`
+  + `<div class="grid cols-2">${rows.map((p) => `<div class="card" style="padding:12px"><div class="row"><div class="tile">${esc(p.name.slice(0,2))}</div><div class="grow"><div style="font-weight:600">${esc(p.name)} ${badge(p.type)} ${p.additive ? badge("累加式","violet") : badge("切换式","")}</div><div class="faint" style="font-size:11.5px">${p.models} 个模型 · ${esc(p.peak)}</div></div>${switchEl(p.enabled, "toggle-provider", `data-id="${p.id}"`)}</div><div class="divider"></div><div class="row between"><span class="mono faint">${esc(p.key)}</span><span class="row" style="gap:6px"><button class="btn sm" data-act="open-provider" data-id="${p.id}">编辑</button><button class="btn sm" data-act="toast" data-msg="连通性测试通过（演示）">测试</button></span></div></div>`).join("")}</div>`;
+}
+
+function pageAgentBinding(){
+  return pageHead("Agent 绑定", "把网关供应商写进 20 个 Agent 的 live 配置；写入前预览，写入后校验。",
+    `<button class="btn sm" data-act="toast" data-msg="已校验全部绑定（演示）">校验全部</button><button class="btn primary sm" data-act="open-binding">添加绑定</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S2 ClientSpec 切换/累加、写入事务回执、校验状态</div>`
+  + (DATA.hosts.some((h) => !h.running) ? `<div class="notice warn" style="margin-bottom:10px">有宿主未运行，绑定仍可写入但校验会提示「网关未启动」。<button class="btn sm" data-act="start-host" data-ns="qoder">启动 Qoder</button></div>` : "")
+  + `<div class="card"><table class="table"><thead><tr><th>Agent</th><th>当前绑定</th><th>状态</th><th>写入模式</th><th>操作</th></tr></thead><tbody>${DATA.bindings.map((b) => `<tr><td><b>${esc(b.agent)}</b></td><td>${esc(b.target)}</td><td>${b.status === "wired" ? badge("已接入","ok") : b.status === "drift" ? badge("漂移","warn") : badge("未接入","")}</td><td>${badge(b.mode, b.additive ? "violet" : "")}</td><td><button class="btn sm" data-act="verify-binding" data-id="${b.id}">校验</button> <button class="btn sm" data-act="open-binding" data-id="${b.id}">编辑</button></td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function pageRouting(){
+  const tabs = [["rules","策略规则"],["mw","中间件管线"],["groups","路由组"],["sim","What-if 与观测"]];
+  const body = state.routeTab === "rules" ? `<div class="grid">${DATA.rules.map((r) => `<div class="card" style="padding:12px"><div class="row"><div class="grow"><div style="font-weight:600">${esc(r.name)} ${r.locked ? badge("内置","") : r.draft ? badge("草稿","info") : ""}</div><div class="faint" style="font-size:11.5px">${esc(r.when)} → ${esc(r.then)}</div></div>${switchEl(r.enabled, "toggle-rule", `data-id="${r.id}"`)}</div><div class="row" style="margin-top:10px;gap:6px"><button class="btn sm" data-act="toast" data-msg="已打开规则编辑（演示）" ${r.locked ? "disabled" : ""}>编辑</button><button class="btn sm" data-act="toast" data-msg="已加入仿真候选（演示）">仿真</button><button class="btn sm danger" data-act="toast" data-msg="草稿已删除（演示）" ${r.locked ? "disabled" : ""}>删除</button></div></div>`).join("")}</div>`
+    : state.routeTab === "mw" ? card("中间件管线", `<div class="timeline"><div class="tl-item"><span class="tl-dot"></span><div class="grow"><b>请求改写</b><div class="faint">timeout 50ms · onError keep</div></div><button class="btn sm" data-act="toast" data-msg="上移（演示）">↑</button><button class="btn sm" data-act="toast" data-msg="下移（演示）">↓</button></div><div class="tl-item"><span class="tl-dot"></span><div class="grow"><b>遮罩</b><div class="faint">timeout 30ms · onError keep</div></div><button class="btn sm" data-act="toast" data-msg="上移（演示）">↑</button><button class="btn sm" data-act="toast" data-msg="下移（演示）">↓</button></div><div class="tl-item"><span class="tl-dot"></span><div class="grow"><b>审计</b><div class="faint">timeout 20ms · onError keep</div></div><button class="btn sm" data-act="toast" data-msg="上移（演示）">↑</button><button class="btn sm" data-act="toast" data-msg="下移（演示）">↓</button></div></div>`, `<button class="btn sm" data-act="toast" data-msg="已恢复默认顺序（演示）">恢复默认</button>`)
+    : state.routeTab === "groups" ? card("路由组", `<div class="table-wrap"><table class="table"><thead><tr><th>组</th><th>成员</th><th>策略</th><th>状态</th></tr></thead><tbody><tr><td>默认</td><td>wb-cn · trae-cn · qoder-cn</td><td>smart</td><td>${badge("启用","ok")}</td></tr><tr><td>夜间省额</td><td>全部</td><td>cheapest</td><td>${badge("启用","ok")}</td></tr></tbody></table></div>`, `<button class="btn sm" data-act="toast" data-msg="新建路由组（演示）">新建组</button>`)
+    : `<div class="split"><div class="card" style="padding:14px"><div class="row between"><b>What-if 仿真</b><span class="badge info">近 7 天 · 2,244 请求</span></div><div class="divider"></div><div class="detail-row"><span class="k">候选规则</span><span>高峰省额度</span></div><div class="detail-row"><span class="k">预计命中</span><span>62%</span></div><div class="detail-row"><span class="k">预计省额</span><span>$1.20 / 天</span></div><div class="detail-row"><span class="k">影响账号</span><span>a1 → a3（粘性打破）</span></div><button class="btn primary" style="width:100%;margin-top:12px" data-act="toast" data-msg="已应用到规则（演示）">应用到规则</button></div><div class="card" style="padding:14px"><b>策略注册表</b><div class="divider"></div>${DATA.strategies.map((s) => `<div class="list-item"><div class="grow"><div>${esc(s.name)} ${badge(s.kind, s.kind === "自定义" ? "violet" : "")}</div><div class="faint" style="font-size:11.5px">${esc(s.desc)} · 代价：${s.cost.join(" / ")}</div></div></div>`).join("")}</div></div>`;
+  return pageHead("路由", "策略只输出顺序，不碰 IO；非法顺序 fail-open 回落到默认顺序。",
+    `<button class="btn primary sm" data-act="toast" data-msg="新建规则（演示）">新建规则</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S6 策略注册表 + 代价标签 + fail-open 说明</div>`
+  + `<div class="tabs" style="margin-bottom:12px">${tabs.map(([k,l]) => `<button class="tab ${state.routeTab === k ? "on" : ""}" data-act="route-tab" data-tab="${k}">${l}</button>`).join("")}</div>`
+  + body;
+}
+
+function pageConfig(){
+  const mains = [["mcp","MCP 服务器"],["skills","Skills"],["plugins","插件"],["general","通用能力"]];
+  const subs = [["project","项目配置"],["wiring","客户端接入"],["library","内容库"],["presets","预设包"]];
+  const body = state.configTab === "mcp" ? card("MCP 服务器", `<div class="table-wrap"><table class="table"><thead><tr><th>服务器</th><th>客户端</th><th>传输</th><th>启用</th><th>操作</th></tr></thead><tbody>${DATA.mcp.map((m) => `<tr><td>${esc(m.name)}</td><td>${m.enabled} / ${m.clients}</td><td>${esc(m.transport)}</td><td><div class="progress" style="width:100px"><i style="width:${m.enabled / m.clients * 100}%"></i></div></td><td><button class="btn sm" data-act="toast" data-msg="连通性测试通过（演示）">测试</button></td></tr>`).join("")}</tbody></table></div>`, `<button class="btn sm" data-act="toast" data-msg="已打开导入（演示）">导入</button>`)
+    : state.configTab === "skills" ? card("Skills", `<div class="table-wrap"><table class="table"><thead><tr><th>Skill</th><th>客户端</th><th>版本</th><th>来源</th><th>操作</th></tr></thead><tbody>${DATA.skills.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.clients}</td><td>${esc(s.version)}</td><td class="faint">${esc(s.source)}</td><td><button class="btn sm" data-act="toast" data-msg="已检查更新（演示）">更新</button></td></tr>`).join("")}</tbody></table></div>`)
+    : state.configTab === "plugins" ? card("插件", `<div class="notice info">插件管理全部经 CLI 执行；CLI 不在 PATH 时显示原因，不做降级读写。</div><div class="table-wrap" style="margin-top:10px"><table class="table"><thead><tr><th>客户端</th><th>已安装</th><th>可更新</th><th>操作</th></tr></thead><tbody><tr><td>Claude Code</td><td>6</td><td>2</td><td><button class="btn sm" data-act="toast" data-msg="已更新（演示）">更新</button></td></tr><tr><td>Codex</td><td>4</td><td>0</td><td><button class="btn sm" data-act="toast" data-msg="已检查（演示）">检查</button></td></tr></tbody></table></div>`)
+    : `<div class="tabs" style="margin-bottom:10px">${subs.map(([k,l]) => `<button class="tab ${state.configSub === k ? "on" : ""}" data-act="config-sub" data-tab="${k}">${l}</button>`).join("")}</div>`
+      + (state.configSub === "wiring" ? wiringPanel() : state.configSub === "project" ? card("项目配置", `<div class="code">{
+  "name": "buddy-switch",
+  "agents": ["claude-code", "codex", "opencode"],
+  "gateway": { "strategy": "smart", "fallback": ["deepseek-chat", "qwen3-coder"] }
+}</div>`, `<button class="btn sm" data-act="toast" data-msg="已保存项目配置（演示）">保存</button>`) : card(state.configSub === "library" ? "内容库" : "预设包", `<div class="empty"><div class="big">${state.configSub === "library" ? "内容库为空" : "还没有预设包"}</div><div>从仓库或本地导入后出现在这里</div><button class="btn sm" data-act="toast" data-msg="已打开导入（演示）">导入</button></div>`));
+  return pageHead("配置与接入", "MCP / Skills / 插件 / 通用能力四区；客户端接入支持 plan → apply → verify。",
+    `<button class="btn sm" data-act="toast" data-msg="已刷新（演示）">刷新</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S1 ConfigCenter 深链、S2 事务回执 / 补丁预览 / 墓碑提示</div>`
+  + `<div class="tabs" style="margin-bottom:12px">${mains.map(([k,l]) => `<button class="tab ${state.configTab === k ? "on" : ""}" data-act="config-tab" data-tab="${k}">${l}</button>`).join("")}</div>`
+  + body;
+}
+function wiringPanel(){
+  return `<div class="grid">
+    ${card("写入事务", `<div class="notice ok">最近一次 apply：已提交 3 个文件 · 备份 <span class="mono">2026-12-27T10:41:03Z</span></div><div class="divider"></div><div class="detail-row"><span class="k">将修改的键</span><span>3 个文件 / 6 个键</span></div><div class="code">claude ~/.claude/settings.json
+  env.ANTHROPIC_BASE_URL  (改写)
+  env.ANTHROPIC_AUTH_TOKEN (改写 · 值已隐藏)
+codex ~/.codex/config.toml
+  model_providers.buddy-switch.base_url (改写)</div><div class="notice warn" style="margin-top:10px">移除托管键时写入墓碑（空值），TTL 后真正删除；崩溃后下次启动继续删。</div>`, `<button class="btn sm" data-act="toast" data-msg="已 plan：6 个键将变更（演示）">Plan</button><button class="btn primary sm" data-act="toast" data-msg="已 apply：提交 3 个文件（演示）">Apply</button><button class="btn sm" data-act="toast" data-msg="verify：0 漂移（演示）">Verify</button>`)}
+    ${card("漂移", `<div class="table-wrap"><table class="table"><thead><tr><th>Agent</th><th>文件</th><th>状态</th></tr></thead><tbody><tr><td>Claude Code</td><td class="mono">~/.claude/settings.json</td><td>${badge("一致","ok")}</td></tr><tr><td>Codex</td><td class="mono">~/.codex/config.toml</td><td>${badge("一致","ok")}</td></tr><tr><td>OpenCode</td><td class="mono">~/.config/opencode/opencode.jsonc</td><td>${badge("漂移","warn")}</td></tr></tbody></table></div>`)}
+  </div>`;
+}
+
+function pageAutomation(){
+  return pageHead("自动化", "规则 / 通知渠道 / 运行历史；规则默认关闭，保存后可立即运行。",
+    `<button class="btn primary sm" data-act="toast" data-msg="新建规则（演示）">新建规则</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · 页面分区深链、规则默认关闭、运行历史</div>`
+  + `<div class="tabs" style="margin-bottom:12px"><button class="tab on">自动化规则</button><button class="tab">通知渠道</button><button class="tab">运行历史</button></div>`
+  + `<div class="grid">${DATA.rulesAuto.map((r) => `<div class="card" style="padding:12px"><div class="row"><div class="grow"><div style="font-weight:600">${esc(r.name)}</div><div class="faint" style="font-size:11.5px">${esc(r.when)} → ${esc(r.action)}</div></div>${switchEl(r.on, "toggle-auto", `data-id="${r.id}"`)}</div><div class="row" style="margin-top:10px;gap:6px"><button class="btn sm" data-act="toast" data-msg="已打开编辑（演示）">编辑</button><button class="btn sm" data-act="toast" data-msg="已立即运行（演示）">立即运行</button></div></div>`).join("")}</div>`;
+}
+
+function pageTrust(){
+  const tabs = [["gen:mask","隐私遮罩"],["gen:audit","审计"],["gen:diag","诊断包"],["gen:egress","出站监视"],["gen:sync","同步与远程"],["gen:danger","危险操作"]];
+  const body = state.trustTab === "gen:mask" ? `<div class="split"><div class="card" style="padding:14px"><div class="row between"><b>遮罩总开关</b>${switchEl(true, "toast-switch")}</div><div class="divider"></div><div class="seg" style="width:100%">${[["mask","仅遮罩"],["warn","遮罩并告警"],["block","阻断"]].map(([k,l]) => `<button class="${state.maskMode === k ? "on" : ""}" style="flex:1" data-act="mask-mode" data-mode="${k}">${l}</button>`).join("")}</div><div class="notice ${state.maskMode === "block" ? "warn" : "info"}" style="margin-top:12px">原始请求 2 处 API Key → 上游实收 <span class="mono">sk-••••</span>；当前模式：${state.maskMode === "block" ? "命中即阻断（演示：已阻断 422）" : "替换后放行"}。</div></div><div class="card" style="padding:14px"><b>自定义规则</b><div class="divider"></div><div class="list-item"><div class="grow">公司内部 token 前缀</div><span class="mono faint">corp_[A-Za-z0-9]{24}</span><button class="btn sm" data-act="toast" data-msg="规则已启用（演示）">启用</button></div><div class="list-item"><div class="grow">邮箱</div><span class="mono faint">[\w.]+@[\w.]+</span><button class="btn sm" data-act="toast" data-msg="规则已启用（演示）">启用</button></div></div></div>`
+    : state.trustTab === "gen:audit" ? card("审计", `<div class="table-wrap"><table class="table"><thead><tr><th>时间</th><th>类型</th><th>详情</th></tr></thead><tbody>${DATA.audit.map((a) => `<tr><td class="mono">${a.time}</td><td>${badge(a.kind, a.tone)}</td><td>${esc(a.detail)}</td></tr>`).join("")}</tbody></table></div>`, `<button class="btn sm" data-act="toast" data-msg="审计已导出（演示）">导出</button>`)
+    : state.trustTab === "gen:diag" ? card("诊断包", `<div class="notice info">生成脱敏诊断包：只含版本、门禁状态、最近错误；不含 token / prompt / 正文。</div><div style="margin-top:10px"><label class="row"><input type="checkbox" checked /> 包含最近 50 条错误摘要</label><label class="row" style="margin-top:6px"><input type="checkbox" /> 包含网关日志（脱敏）</label><label class="row" style="margin-top:6px"><input type="checkbox" /> 包含构建 SHA</label></div>`, `<button class="btn primary sm" data-act="toast" data-msg="诊断包已生成（演示）">生成</button>`)
+    : state.trustTab === "gen:egress" ? card("出站监视", `<div class="table-wrap"><table class="table"><thead><tr><th>目标</th><th>次数</th><th>允许</th></tr></thead><tbody><tr><td>api.deepseek.com</td><td>1,204</td><td>${switchEl(true, "toast-switch")}</td></tr><tr><td>ark.cn-beijing.volces.com</td><td>318</td><td>${switchEl(true, "toast-switch")}</td></tr><tr><td>unknown.example</td><td>2</td><td>${switchEl(false, "toast-switch")}</td></tr></tbody></table></div>`)
+    : state.trustTab === "gen:sync" ? `<div class="grid">${card("同步与远程", `<div class="detail-row"><span class="k">配置同步</span><span>${switchEl(false, "toast-switch")}</span></div><div class="detail-row"><span class="k">远程只读</span><span>${switchEl(false, "toast-switch")}</span></div><div class="detail-row"><span class="k">网关对话记录</span><span>${switchEl(state.trustRecording, "trust-recording")}</span></div><div class="detail-row"><span class="k">OTLP 导出</span><span>${switchEl(state.trustOtlp, "trust-otlp")}</span></div><div class="notice warn" style="margin-top:10px">网关对话记录默认关：开启后只记录元数据（时间/模型/状态/耗时/会话 id），不存正文。OTLP 默认关：只导出计数与时延，不导出 prompt。</div>`)}</div>`
+    : card("危险操作", `<div class="notice warn">高风险操作需要二次确认并自动备份。</div><div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="btn danger" data-act="danger">清空正文索引</button><button class="btn danger" data-act="danger">重置所有插件授权</button><button class="btn danger" data-act="danger">导入备份并覆盖</button></div>`);
+  return pageHead("隐私与安全", "遮罩 / 审计 / 诊断 / 出站 / 同步 / 危险操作六分区；新开关默认关。",
+    `<button class="btn sm" data-act="toast" data-msg="已刷新审计（演示）">刷新</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S6 网关对话记录 / OTLP 默认关、HMAC 假名说明</div>`
+  + `<div class="tabs" style="margin-bottom:12px">${tabs.map(([k,l]) => `<button class="tab ${state.trustTab === k ? "on" : ""}" data-act="trust-tab" data-tab="${k}">${l}</button>`).join("")}</div>`
+  + body;
+}
+
+function pagePlugins(){
+  return pageHead("扩展", "Agent 插件 6/6 已打开；功能插件按用途筛选；关闭页面插件会联动侧栏与命令面板。",
+    `<button class="btn sm" data-act="toast" data-msg="已刷新目录（演示）">刷新目录</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · 页面插件关闭联动、Agent 插件开关、权限审阅</div>`
+  + `<div class="tabs" style="margin-bottom:12px"><button class="tab on">Agent 插件 6/6</button><button class="tab">功能插件 ${DATA.plugins.filter((p) => p.on).length}</button></div>`
+  + `<div class="grid cols-3">${DATA.plugins.map((p) => `<div class="card" style="padding:12px"><div class="row"><div class="tile">${esc(p.name.slice(0,1))}</div><div class="grow"><div style="font-weight:600">${esc(p.name)}</div><div class="faint" style="font-size:11.5px">${esc(p.desc)}</div></div>${switchEl(p.on, "toggle-plugin", `data-id="${p.id}"`)}</div><div class="row" style="margin-top:10px"><span class="badge">${esc(p.purpose)}</span><span class="grow"></span><button class="btn sm" data-act="toast" data-msg="权限审阅抽屉（演示）">权限</button></div></div>`).join("")}</div>`;
+}
+
+function pageSettings(){
+  return pageHead("设置", "外观 / 启动与更新 / 备份与关于；诊断摘要只读，用于支持排障。",
+    `<button class="btn sm" data-act="toast" data-msg="已检查更新（演示）">检查更新</button>`)
+  + `<div class="proto-banner"><b>评审重点</b> · S6 诊断摘要卡（parity / freeze / 构建 SHA）</div>`
+  + `<div class="grid cols-2">
+      ${card("外观", `<div class="detail-row"><span class="k">主题</span><span class="seg"><button class="${state.theme === "dark" ? "on" : ""}" data-act="set-theme" data-theme="dark">深色</button><button class="${state.theme === "light" ? "on" : ""}" data-act="set-theme" data-theme="light">浅色</button></span></div><div class="detail-row"><span class="k">语言</span><span>简体中文（只读）</span></div><div class="detail-row"><span class="k">侧栏折叠</span><span>${switchEl(state.collapsed, "toggle-collapse")}</span></div><div class="detail-row"><span class="k">桌面悬浮窗</span><span>${switchEl(false, "toast-switch")}</span></div>`)}
+      ${card("启动与更新", `<div class="detail-row"><span class="k">开机自启</span><span>${switchEl(true, "toast-switch")}</span></div><div class="detail-row"><span class="k">最小化到托盘</span><span>${switchEl(true, "toast-switch")}</span></div><div class="detail-row"><span class="k">自动检查更新</span><span>${switchEl(true, "toast-switch")}</span></div><div class="detail-row"><span class="k">当前版本</span><span>v2026.12.27 · 评审稿</span></div>`)}
+      ${card("备份与关于", `<div class="detail-row"><span class="k">自动备份</span><span>${switchEl(true, "toast-switch")}</span></div><div class="detail-row"><span class="k">导出备份</span><span><button class="btn sm" data-act="toast" data-msg="已导出（不含 token）">导出</button></span></div><div class="detail-row"><span class="k">打开账号库目录</span><span><button class="btn sm" data-act="toast" data-msg="已在文件管理器中打开（演示）">打开</button></span></div>`)}
+      ${card("诊断摘要（只读）", `<div class="detail-row"><span class="k">parity</span><span>${badge("30 / 30 通过","ok")}</span></div><div class="detail-row"><span class="k">freeze</span><span>${badge("44 文件 · 0 新增","ok")}</span></div><div class="detail-row"><span class="k">构建 SHA</span><span class="mono">PROTO-2026-12-27</span></div><div class="detail-row"><span class="k">数据口径</span><span>演示夹具</span></div>`)}
+    </div>`;
+}
+
+/* ---------------- drawer contents ---------------- */
+function openAccountDrawer(id){
+  const a = DATA.accounts.find((x) => x.id === id);
+  if(!a) return;
+  openDrawer("账号详情 · " + a.name, `
+    <div class="detail-row"><span class="k">Agent</span><span>${esc(agent(a.agent).name)}</span></div>
+    <div class="detail-row"><span class="k">区域</span><span>${esc(a.scope)}</span></div>
+    <div class="detail-row"><span class="k">状态</span><span>${badge(a.status === "ok" ? "正常" : a.status === "warn" ? "临期" : "异常", a.status === "ok" ? "ok" : a.status === "warn" ? "warn" : "bad")}</span></div>
+    <div class="detail-row"><span class="k">积分</span><span>${esc(a.credits)}</span></div>
+    <div class="detail-row"><span class="k">到期</span><span>${esc(a.expiry)}</span></div>
+    <div class="detail-row"><span class="k">写入模式</span><span>${badge(a.mode, a.additive ? "violet" : "")}</span></div>
+    <div class="divider"></div>
+    <div class="notice ok">最近一次写入：已提交 2 个文件 · 备份 <span class="mono">2026-12-27T10:41:03Z</span></div>
+    <div class="notice warn" style="margin-top:8px">墓碑：移除的托管键先写空值，TTL 后真正删除；崩溃后下次启动继续删。</div>
+  `, `<button class="btn ghost" data-act="close-layer">关闭</button><button class="btn" data-act="set-current" data-id="${a.id}">设为当前</button><button class="btn primary" data-act="toast" data-msg="已刷新积分（演示）">刷新积分</button>`);
+}
+function openAddAccountDrawer(presetAgent = "workbuddy"){
+  openDrawer("登录 / 添加账号", `
+    <div class="field"><label>Agent</label><select class="select" style="width:100%">${AGENTS.map((a) => `<option ${a.id === presetAgent ? "selected" : ""}>${a.name}</option>`).join("")}</select></div>
+    <div class="field"><label>区域</label><select class="select" style="width:100%"><option>中国区</option><option>国际区</option></select></div>
+    <div class="field"><label>方式</label><div class="seg" style="width:100%"><button class="on" style="flex:1">浏览器登录</button><button style="flex:1">导入登录态</button><button style="flex:1">手动 Token</button></div></div>
+    <div class="notice info">登录完成后会写认证文件；若账号已存在，失效登录态不会覆盖账号库。</div>
+    <div class="notice ok" style="margin-top:8px">事务写入：认证文件 + 当前账号指针同一次提交；失败自动回滚。</div>
+  `, `<button class="btn ghost" data-act="close-layer">取消</button><button class="btn primary" data-act="login-submit">开始登录</button>`);
+}
+function openRecycleDrawer(){
+  openDrawer("回收站", `
+    <div class="notice warn">删除账号进回收站，保留 30 天；恢复后回到原 Agent/区域。</div>
+    <div class="list-item"><div class="tile">旧</div><div class="grow"><div>Trae 旧号</div><div class="faint" style="font-size:11.5px">trae-cn · 删除于 2 天前</div></div><button class="btn sm" data-act="toast" data-msg="已恢复账号（演示）">恢复</button></div>
+    <div class="list-item"><div class="tile">旧</div><div class="grow"><div>Qoder 测试号</div><div class="faint" style="font-size:11.5px">qoder-cn · 删除于 5 天前</div></div><button class="btn sm" data-act="toast" data-msg="已恢复账号（演示）">恢复</button></div>
+  `, `<button class="btn ghost" data-act="close-layer">关闭</button><button class="btn danger" data-act="confirm-clear-recycle">清空回收站</button>`);
+}
+function openKeyLimitsDrawer(keyId = "k1"){
+  const k = DATA.keys.find((x) => x.id === keyId) || DATA.keys[0];
+  if(state.limitKeyId !== k.id || !state.limitDraft){
+    state.limitKeyId = k.id;
+    state.limitDraft = JSON.parse(JSON.stringify(k.limits));
+  }
+  const limits = state.limitDraft;
+  const rows = (limits.length ? limits : [{ period:"month", metric:"tokens", value:"", models:"全部" }]).map((l, i) => `
+    <div class="card" style="padding:10px;margin-bottom:8px" data-limit-row="${i}">
+      <div class="row between"><b>限额 ${i+1}</b>${limits.length ? `<button class="btn sm danger" data-act="remove-limit" data-index="${i}">移除</button>` : ""}</div>
+      <div class="grid cols-2" style="margin-top:8px">
+        <div class="field"><label>周期</label><select class="select" style="width:100%">${["day","week","month","days","hours","account","total"].map((p) => `<option ${l.period === p ? "selected" : ""}>${p}</option>`).join("")}</select></div>
+        <div class="field"><label>计量</label><select class="select" style="width:100%">${["tokens","cost","cacheReads","requests"].map((m) => `<option ${l.metric === m ? "selected" : ""}>${m}</option>`).join("")}</select></div>
+        <div class="field"><label>阈值</label><input class="input sm" value="${esc(l.value)}" placeholder="例如 1200000 或 $8" /></div>
+        <div class="field"><label>模型范围</label><input class="input sm" value="${esc(l.models)}" placeholder="全部 / deepseek/*" /></div>
+      </div>
+    </div>`).join("");
+  openDrawer("Key 限额 · " + k.name, `
+    <div class="notice info">每 Key 最多 3 条限额；多窗口重叠时以最先触发者为准；老字段只读保留。</div>
+    <div style="margin-top:12px">${rows}</div>
+    <button class="btn sm" data-act="add-limit" ${limits.length >= 3 ? "disabled" : ""}>+ 添加限额（${limits.length}/3）</button>
+    <div class="divider"></div>
+    <div class="detail-row"><span class="k">已用 / 配额</span><span>${esc(k.used)} / ${esc(k.quota)} ${esc(k.unit)}</span></div>
+    <div class="detail-row"><span class="k">旧字段</span><span class="faint">Daily / Weekly / Monthly（只读）</span></div>
+  `, `<button class="btn ghost" data-act="close-layer">取消</button><button class="btn primary" data-act="save-limits">保存限额</button>`);
+}
+function openProviderDrawer(id){
+  const p = DATA.providers.find((x) => x.id === id);
+  openDrawer(p ? "编辑供应商 · " + p.name : "添加供应商", `
+    <div class="field"><label>名称</label><input class="input" value="${esc(p?.name || "")}" placeholder="例如 DeepSeek" /></div>
+    <div class="field"><label>类型</label><select class="select" style="width:100%">${["可编辑","平台","授权订阅","外部"].map((t) => `<option ${p?.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+    <div class="field"><label>Base URL</label><input class="input" value="https://api.deepseek.com" /></div>
+    <div class="field"><label>API Key</label><input class="input" value="${esc(p?.key || "")}" /></div>
+    <div class="divider"></div>
+    <b style="font-size:12.5px">计价档</b>
+    <div class="grid cols-2" style="margin-top:8px">
+      <div class="field"><label>谷时单价</label><input class="input sm" value="$0.14 / M" /></div>
+      <div class="field"><label>峰时单价</label><input class="input sm" value="$0.28 / M" /></div>
+      <div class="field"><label>计费倍数</label><input class="input sm" value="1.0" /></div>
+      <div class="field"><label>在途预留</label><input class="input sm" value="20%" /></div>
+    </div>
+    <div class="notice info">峰谷价与倍数保存后立即用于新请求；reservation 只做在途预留，不超卖。</div>
+  `, `<button class="btn ghost" data-act="close-layer">取消</button><button class="btn" data-act="toast" data-msg="连通性测试通过（演示）">测试</button><button class="btn primary" data-act="save-provider">保存</button>`);
+}
+function openBindingDrawer(id){
+  const b = DATA.bindings.find((x) => x.id === id);
+  openDrawer(b ? "编辑绑定 · " + b.agent : "添加绑定", `
+    <div class="field"><label>目标 Agent</label><select class="select" style="width:100%">${["Claude Code","Codex","OpenCode","ZCode","Kimi Code","Claude Code","Codex"].filter((v,i,a) => a.indexOf(v) === i).map((a) => `<option ${b?.agent === a ? "selected" : ""}>${a}</option>`).join("")}</select></div>
+    <div class="field"><label>供应商 / 平台</label><select class="select" style="width:100%">${DATA.providers.map((p) => `<option>${p.name}</option>`).join("")}</select></div>
+    <div class="field"><label>模型</label><select class="select" style="width:100%"><option>deepseek-chat</option><option>qwen3-coder</option><option>gpt-5-codex</option></select></div>
+    <div class="field"><label>思考档</label><div class="seg" style="width:100%"><button style="flex:1">低</button><button class="on" style="flex:1">中</button><button style="flex:1">高</button></div></div>
+    <div class="notice ok">保存后 apply：写入 live 配置 + 指针同一次提交；失败回滚并保留备份。</div>
+  `, `<button class="btn ghost" data-act="close-layer">取消</button><button class="btn" data-act="toast" data-msg="已 plan（演示）">仅预览</button><button class="btn primary" data-act="save-binding">保存并 apply</button>`);
+}
+function openTraceDrawer(){
+  openDrawer("路由决策 explain", `
+    <div class="trace">
+      <div><span class="t">10:42:18.120</span> request wb · deepseek-chat · a1</div>
+      <div><span class="t">10:42:18.121</span> account a1 · weight 100 · rest no</div>
+      <div><span class="t">10:42:18.122</span> try a1 → 429 rate_limit</div>
+      <div><span class="t">10:42:18.123</span> rest a1 60s · reason rate_limit</div>
+      <div><span class="t">10:42:18.124</span> try a3 · sticky break: a2 expiring sooner</div>
+      <div><span class="t">10:42:18.945</span> 200 · 820ms · switch 1</div>
+    </div>
+    <div class="divider"></div>
+    <div class="notice info">选号认「凭据已失效」；粘性可被更显著临期打破；本地失败不进账号治理。</div>
+  `, `<button class="btn ghost" data-act="close-layer">关闭</button><button class="btn" data-act="toast" data-msg="已复制 explain">复制</button>`);
+}
+function openDesignNotes(){
+  openDrawer("设计说明 · 融合交互评审稿", `
+    <div class="notice info">这是 2026-12-27 的交互评审稿：数据为演示夹具，写操作不落盘；不是最终 GUI。</div>
+    <div class="divider"></div>
+    <div class="detail-row"><span class="k">S1</span><span>深链协议 + platform/agent 语义 + ConfigCenter 读 v4Tabs</span></div>
+    <div class="detail-row"><span class="k">S2</span><span>ClientSpec 切换/累加、事务回执、补丁预览、墓碑</span></div>
+    <div class="detail-row"><span class="k">S3</span><span>每 Key 3 条多窗口限额、订阅四态、pace</span></div>
+    <div class="detail-row"><span class="k">S4</span><span>每会话用量、继续、网关对话、换 Agent 占位</span></div>
+    <div class="detail-row"><span class="k">S5</span><span>四宿主 Registry、熔断、钩子审计、拒绝学习</span></div>
+    <div class="detail-row"><span class="k">S6</span><span>峰谷价、reservation、策略注册表、隐私开关、诊断卡</span></div>
+    <div class="divider"></div>
+    <div class="detail-row"><span class="k">键盘</span><span>Ctrl+K 命令面板 · Ctrl+B 折叠 · Esc 关栈顶</span></div>
+    <div class="detail-row"><span class="k">深链</span><span class="mono">#/v4/accounts?platform=trae&amp;agent=trae</span></div>
+  `, `<button class="btn ghost" data-act="close-layer">关闭</button><button class="btn" data-act="copy-link">复制当前深链</button>`);
+}
+
+/* ---------------- render ---------------- */
+function render(){
+  renderSidebar();
+  renderTopbar();
+  const pages = {
+    overview: pageOverview, accounts: pageAccounts, quota: pageQuota, sessions: pageSessions,
+    gateway: pageGateway, providers: pageProviders, "agent-binding": pageAgentBinding,
+    routing: pageRouting, config: pageConfig, automation: pageAutomation,
+    plugins: pagePlugins, trust: pageTrust, settings: pageSettings,
+  };
+  $("#view").innerHTML = (pages[state.route] || pageOverview)();
+  document.documentElement.setAttribute("data-theme", state.theme);
+  document.body.classList.toggle("readonly", state.readonly);
+  if(state.paletteOpen) renderPalette();
+  const active = document.activeElement;
+  const focusId = active?.getAttribute?.("data-focus");
+  if(focusId){
+    const el = document.querySelector(`[data-focus="${focusId}"]`);
+    if(el){ el.focus(); try{ el.setSelectionRange(el.value.length, el.value.length); }catch(e){} }
+  }
+}
+
+/* ---------------- palette ---------------- */
+function paletteItems(){
+  const pages = ROUTES.map((r) => ({ group:"页面", label:r.label, hint:r.group, run:() => navigate(r.id) }));
+  const actions = [
+    { group:"动作", label:"复制当前深链", hint:"S1", run:() => copy(location.hash || hashFor(), "深链已复制") },
+    { group:"动作", label:"打开设计说明", hint:"S1–S6", run:() => openDesignNotes() },
+    { group:"动作", label:"新建 Key 限额", hint:"S3", run:() => openKeyLimitsDrawer("k1") },
+    { group:"动作", label:"添加供应商", hint:"S6", run:() => openProviderDrawer() },
+    { group:"动作", label:"添加 Agent 绑定", hint:"S2", run:() => openBindingDrawer() },
+    { group:"动作", label:"切换主题", hint:"外观", run:() => set({ theme: state.theme === "dark" ? "light" : "dark" }) },
+    { group:"动作", label:"只读预览", hint:"检查状态", run:() => set({ readonly: !state.readonly }) },
+  ];
+  const accounts = DATA.accounts.map((a) => ({ group:"账号", label:a.name, hint:agent(a.agent).name + " · " + a.scope, run:() => { navigate("accounts"); openAccountDrawer(a.id); } }));
+  return [...pages, ...actions, ...accounts];
+}
+function renderPalette(){
+  const q = state.paletteQuery.trim().toLowerCase();
+  const items = paletteItems().filter((x) => !q || (x.label + x.hint + x.group).toLowerCase().includes(q));
+  const groups = {};
+  items.forEach((x) => { (groups[x.group] = groups[x.group] || []).push(x); });
+  let idx = 0;
+  $("#palette-list").innerHTML = Object.keys(groups).map((g) => `<div class="palette-group">${g}</div>` + groups[g].map((x) => {
+    const i = idx++;
+    return `<div class="palette-item ${i === state.paletteIndex ? "on" : ""}" data-act="palette-run" data-index="${i}"><span>${esc(x.label)}</span><span class="grow"></span><span class="faint" style="font-size:11px">${esc(x.hint)}</span></div>`;
+  }).join("")).join("");
+  state.paletteFlat = items;
+  $("#palette").classList.add("show");
+  state.paletteOpen = true;
+}
+function openPalette(){
+  state.paletteQuery = "";
+  state.paletteIndex = 0;
+  $("#palette-input").value = "";
+  renderPalette();
+  setTimeout(() => $("#palette-input").focus(), 0);
+}
+function runPaletteItem(i){
+  const item = (state.paletteFlat || [])[i];
+  if(!item) return;
+  closeLayer();
+  item.run();
+}
+
+/* ---------------- actions ---------------- */
+const WRITE_ACTS = new Set([
+  "login-submit","set-current","batch-delete","confirm-ok","add-limit","remove-limit","save-limits",
+  "resume-session","start-host","toggle-host","toggle-provider","save-provider","save-binding",
+  "toggle-plugin","toggle-rule","toggle-auto","mask-mode","trust-recording","trust-otlp","danger",
+]);
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-act]");
+  if(!el) return;
+  const act = el.getAttribute("data-act");
+  const ds = el.dataset;
+  if(state.readonly && WRITE_ACTS.has(act)){ toast("只读预览中：写操作已禁用", "err"); return; }
+  switch(act){
+    case "nav": navigate(ds.route, { tab: ds.tab }); break;
+    case "toggle-collapse": set({ collapsed: !state.collapsed }); break;
+    case "toggle-theme": set({ theme: state.theme === "dark" ? "light" : "dark" }); break;
+    case "set-theme": set({ theme: ds.theme }); break;
+    case "toggle-readonly": set({ readonly: !state.readonly }); toast(state.readonly ? "已退出只读" : "已进入只读预览", state.readonly ? "ok" : "err"); break;
+    case "copy-link": copy(location.hash || hashFor(), "深链已复制"); break;
+    case "palette": openPalette(); break;
+    case "design-notes": openDesignNotes(); break;
+    case "palette-run": runPaletteItem(Number(ds.index)); break;
+    case "close-layer": closeLayer(); break;
+    case "toast": toast(ds.msg || "已完成（演示）"); break;
+    case "toast-switch": toast("已切换（演示）"); break;
+    case "account-query": break;
+    case "account-filter": set({ accountFilter: ds.filter }); break;
+    case "account-view": set({ accountView: ds.view }); break;
+    case "set-account-agent": set({ accountAgent: ds.agent }); break;
+    case "set-quota-agent": set({ quotaAgent: ds.agent }); break;
+    case "clear-account-filter": set({ accountQuery: "", accountFilter: "all", accountAgent: "all" }); break;
+    case "open-account": openAccountDrawer(ds.id); break;
+    case "open-add-account": openAddAccountDrawer(ds.agent || "workbuddy"); break;
+    case "open-recycle": openRecycleDrawer(); break;
+    case "login-submit": toast("登录已开始（演示）"); closeLayer(); break;
+    case "set-current": toast("已设为当前账号（演示）"); closeLayer(); break;
+    case "toggle-select": set({ selectMode: !state.selectMode, selected: new Set() }); toast(state.selectMode ? "已退出多选" : "多选模式：勾选账号后可批量操作"); break;
+    case "select-account": {
+      const s = new Set(state.selected);
+      s.has(ds.id) ? s.delete(ds.id) : s.add(ds.id);
+      set({ selected: s });
+      break;
+    }
+    case "clear-selection": set({ selectMode: false, selected: new Set() }); break;
+    case "batch-delete": confirmDrawer("删除所选账号", `将把 ${state.selected.size} 个账号移入回收站，保留 30 天。`, () => { toast(`已移入回收站：${state.selected.size} 个`, "ok"); set({ selected: new Set() }); }); break;
+    case "confirm-ok": { const fn = state.confirmAction; closeLayer(); if(fn) fn(); break; }
+    case "confirm-clear-recycle": confirmDrawer("清空回收站", "将永久删除回收站内 2 个账号，无法恢复。", () => { toast("回收站已清空（演示）", "ok"); closeLayer(); }); break;
+    case "quota-tab": set({ quotaTab: ds.tab }); break;
+    case "open-key-limits": openKeyLimitsDrawer(ds.key || "k1"); break;
+    case "add-limit":
+      if(state.limitDraft && state.limitDraft.length < 3){
+        state.limitDraft.push({ period:"day", metric:"tokens", value:"", models:"全部" });
+        openKeyLimitsDrawer(state.limitKeyId);
+        toast("已添加一条限额，记得填写阈值");
+      }
+      break;
+    case "remove-limit":
+      if(state.limitDraft){
+        state.limitDraft.splice(Number(ds.index), 1);
+        openKeyLimitsDrawer(state.limitKeyId);
+      }
+      break;
+    case "save-limits": {
+      const k = DATA.keys.find((x) => x.id === state.limitKeyId);
+      if(k && state.limitDraft){ k.limits = state.limitDraft; }
+      closeLayer(); render();
+      toast("限额已保存：" + (k ? k.limits.length : 0) + " 条窗口");
+      break;
+    }
+    case "session-query": break;
+    case "open-session": set({ openSession: ds.id, sessionTab: "reader" }); break;
+    case "close-session": set({ openSession: null, sessionTab: "list" }); break;
+    case "session-tab": set({ sessionTab: ds.tab }); break;
+    case "resume-session": toast("已复制恢复命令并在终端打开（演示）"); break;
+    case "gw-sub": set({ gwSub: ds.tab }); break;
+    case "log-filter": set({ logFilter: ds.filter }); break;
+    case "open-trace": openTraceDrawer(); break;
+    case "start-host": {
+      const h = DATA.hosts.find((x) => x.ns === ds.ns);
+      if(h){ h.running = true; if(!h.addr || h.addr === "—") h.addr = "127.0.0.1:" + h.port; }
+      render(); toast("已启动 " + ds.ns);
+      break;
+    }
+    case "toggle-host": {
+      const h = DATA.hosts.find((x) => x.ns === ds.ns);
+      if(h){ h.running = !h.running; if(h.running && (!h.addr || h.addr === "—")) h.addr = "127.0.0.1:" + h.port; }
+      render(); toast(h ? (h.running ? "已启动 " : "已停止 ") + h.ns : "已切换宿主");
+      break;
+    }
+    case "provider-filter": set({ providerFilter: ds.filter }); break;
+    case "open-provider": openProviderDrawer(ds.id); break;
+    case "save-provider": toast("供应商已保存（演示）"); closeLayer(); break;
+    case "toggle-provider": {
+      const p = DATA.providers.find((x) => x.id === ds.id);
+      if(p) p.enabled = !p.enabled;
+      render(); toast(p ? (p.enabled ? "已启用 " : "已停用 ") + p.name : "已切换供应商");
+      break;
+    }
+    case "open-binding": openBindingDrawer(ds.id); break;
+    case "save-binding": toast("绑定已保存并 apply（演示）"); closeLayer(); break;
+    case "verify-binding": toast("校验通过：0 漂移（演示）"); break;
+    case "route-tab": set({ routeTab: ds.tab }); break;
+    case "toggle-rule": {
+      const r = DATA.rules.find((x) => x.id === ds.id);
+      if(r && !r.locked) r.enabled = !r.enabled;
+      render(); toast(r && !r.locked ? (r.enabled ? "已启用规则 " : "已停用规则 ") + r.name : "内置规则不可停用");
+      break;
+    }
+    case "toggle-auto": {
+      const r = DATA.rulesAuto.find((x) => x.id === ds.id);
+      if(r) r.on = !r.on;
+      render(); toast(r ? (r.on ? "已启用 " : "已停用 ") + r.name : "已切换规则");
+      break;
+    }
+    case "config-tab": set({ configTab: ds.tab }); break;
+    case "config-sub": set({ configSub: ds.tab }); break;
+    case "trust-tab": set({ trustTab: ds.tab }); break;
+    case "mask-mode": set({ maskMode: ds.mode }); break;
+    case "trust-recording": {
+      const next = !state.trustRecording;
+      set({ trustRecording: next });
+      toast(next ? "网关对话记录已开启（只存元数据）" : "网关对话记录已关闭", next ? "ok" : "err");
+      break;
+    }
+    case "trust-otlp": {
+      const next = !state.trustOtlp;
+      set({ trustOtlp: next });
+      toast(next ? "OTLP 导出已开启（不含 prompt）" : "OTLP 导出已关闭", next ? "ok" : "err");
+      break;
+    }
+    case "toggle-plugin": {
+      const p = DATA.plugins.find((x) => x.id === ds.id);
+      if(p) p.on = !p.on;
+      render(); toast(p ? (p.on ? "已打开 " : "已关闭 ") + p.name + (p.purpose === "页面" ? "（侧栏与命令面板联动）" : "") : "已切换插件");
+      break;
+    }
+    case "danger": confirmDrawer("危险操作", "该操作不可撤销；已自动备份。", () => { toast("已执行（演示）", "ok"); closeLayer(); }); break;
+    default: break;
+  }
+});
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  const act = el.getAttribute("data-act");
+  if(act === "account-query"){ state.accountQuery = el.value; render(); }
+  if(act === "session-query"){ state.sessionQuery = el.value; render(); }
+});
+$("#palette-input").addEventListener("input", (e) => {
+  state.paletteQuery = e.target.value;
+  state.paletteIndex = 0;
+  renderPalette();
+});
+document.addEventListener("change", (e) => {
+  const el = e.target.closest("[data-act]");
+  if(el?.dataset.act === "session-agent") set({ sessionAgent: el.value });
+});
+$("#palette").addEventListener("click", (e) => { if(e.target.id === "palette") closeLayer(); });
+document.addEventListener("keydown", (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  if(mod && e.key.toLowerCase() === "k"){ e.preventDefault(); state.paletteOpen ? closeLayer() : openPalette(); return; }
+  if(mod && e.key.toLowerCase() === "b"){ e.preventDefault(); set({ collapsed: !state.collapsed }); return; }
+  if(e.key === "Escape"){
+    if(state.paletteOpen){ closeLayer(); return; }
+    if(state.drawer){ closeLayer(); return; }
+  }
+  if(state.paletteOpen && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter")){
+    e.preventDefault();
+    const items = state.paletteFlat || [];
+    if(e.key === "ArrowDown") state.paletteIndex = Math.min(items.length - 1, state.paletteIndex + 1);
+    if(e.key === "ArrowUp") state.paletteIndex = Math.max(0, state.paletteIndex - 1);
+    if(e.key === "Enter"){ runPaletteItem(state.paletteIndex); return; }
+    renderPalette();
+  }
+});
+window.addEventListener("hashchange", () => { applyHash(); render(); });
+
+/* ---------------- init ---------------- */
+applyHash();
+if(!location.hash) location.hash = hashFor("overview");
+render();
+</script>
+</body>
+</html>

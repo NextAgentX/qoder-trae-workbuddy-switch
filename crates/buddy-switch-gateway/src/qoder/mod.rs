@@ -123,6 +123,9 @@ pub struct QoderGatewayConfig {
     /// 是否允许非回环监听（默认 false）。
     #[serde(alias = "allowNonLoopback")]
     pub allow_non_loopback: bool,
+    /// 来源 IP 白名单（单 IP / CIDR；空 = 不限制）。非回环来源必须命中。
+    #[serde(default, alias = "allowIps")]
+    pub allow_ips: Vec<String>,
     /// 请求日志保留条数。
     #[serde(alias = "logKeep")]
     pub log_keep: usize,
@@ -205,6 +208,7 @@ impl Default for QoderGatewayConfig {
             bind_addr: "127.0.0.1".to_string(),
             port: QODER_DEFAULT_API_PORT,
             allow_non_loopback: false,
+            allow_ips: Vec::new(),
             // 与另两条产品线同值（同一管理面不该有两种节奏）。
             log_keep: 200,
             log_bodies: false,
@@ -355,7 +359,17 @@ impl QoderGatewayState {
             ),
             pools: Arc::new(Mutex::new(HashMap::new())),
             disabled: crate::disabled_models::shared(),
-            sticky: Arc::new(Mutex::new(crate::StickyTable::new(config.sticky_ttl_ms))),
+            sticky: Arc::new(Mutex::new(if cfg!(test) {
+                // 单测不落盘：避免多个用例共享真实用户目录里的 affinity.json。
+                crate::StickyTable::new(config.sticky_ttl_ms)
+            } else {
+                crate::StickyTable::with_store(
+                    config.sticky_ttl_ms,
+                    buddy_switch_core::modules::config::store_dir().join("affinity.json"),
+                    "qoder",
+                    buddy_switch_core::modules::config::now_ms(),
+                )
+            })),
             business: Arc::new(std::sync::Mutex::new(business::BusinessTable::new(
                 config.sticky_ttl_ms,
             ))),
@@ -717,6 +731,7 @@ pub fn status_view_value(
         "bind_addr": config.bind_addr,
         "port": config.port,
         "allow_non_loopback": config.allow_non_loopback,
+        "allow_ips": config.allow_ips,
         "version": parts.version,
         "total_requests": parts.total_requests,
         "last_error": parts.last_error,
@@ -808,6 +823,11 @@ pub fn router(state: QoderGatewayState) -> axum::Router {
             state.clone(),
             routes::bearer_auth,
         ))
+        // P4 B7：浏览器来源守卫（拒绝网页调用 / DNS rebinding）。
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::browser_guard::guard::<QoderGatewayState>,
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(body_limit))
         .with_state(state)
 }
@@ -837,11 +857,10 @@ pub async fn spawn_listener(state: QoderGatewayState) -> anyhow::Result<crate::G
     let app = router(state);
     let (tx, rx) = oneshot::channel::<()>();
     let join = tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-            })
-            .await;
+        crate::socket_stats::serve_router(listener, app, async move {
+            let _ = rx.await;
+        })
+        .await;
     });
     Ok(crate::GatewayHandle::new(local, tx, join))
 }
@@ -964,6 +983,7 @@ mod tests {
             "bind_addr",
             "port",
             "allow_non_loopback",
+            "allow_ips",
             "version",
             "total_requests",
             "last_error",

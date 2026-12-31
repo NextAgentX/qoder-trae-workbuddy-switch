@@ -1,0 +1,268 @@
+[
+  {
+    "id": "claude-code",
+    "clientId": "claude",
+    "additive": true,
+    "name": "Claude Code",
+    "format": "json",
+    "pathRel": [
+      ".claude",
+      "settings.json"
+    ],
+    "managedBlock": "env",
+    "processImage": "claude.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "codex",
+    "clientId": "codex",
+    "additive": true,
+    "name": "Codex",
+    "format": "toml",
+    "pathRel": [
+      ".codex",
+      "config.toml"
+    ],
+    "managedBlock": "model_providers.buddy-switch",
+    "processImage": "codex.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "opencode",
+    "clientId": "opencode",
+    "additive": true,
+    "name": "opencode",
+    "format": "jsonc",
+    "pathRel": [
+      ".config",
+      "opencode",
+      "opencode.jsonc"
+    ],
+    "managedBlock": "provider",
+    "processImage": "opencode.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "dsh",
+    "clientId": "dsh",
+    "additive": true,
+    "name": "DeepSeek Harness",
+    "format": "yaml",
+    "pathRel": [
+      ".dsh",
+      "cordis.patch.yml"
+    ],
+    "managedBlock": "providers",
+    "processImage": "dsh.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "kimi",
+    "clientId": "kimi",
+    "additive": true,
+    "name": "Kimi Code",
+    "format": "toml",
+    "pathRel": [
+      ".kimi-code",
+      "config.toml"
+    ],
+    "managedBlock": "providers.buddy-switch",
+    "processImage": "kimi.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "zcode",
+    "clientId": "zcode",
+    "additive": true,
+    "name": "ZCode",
+    "format": "json",
+    "pathRel": [
+      ".zcode",
+      "v2",
+      "provider_config.json"
+    ],
+    "managedBlock": "provider",
+    "processImage": "zcode.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "codebuddy",
+    "clientId": "codebuddy",
+    "additive": true,
+    "name": "CodeBuddy",
+    "format": "json",
+    "pathRel": [
+      ".codebuddy",
+      "models.json"
+    ],
+    "managedBlock": "models",
+    "processImage": "codebuddy.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "gemini",
+    "clientId": "gemini",
+    "additive": true,
+    "name": "Gemini CLI",
+    "format": "env",
+    "pathRel": [
+      ".gemini",
+      ".env"
+    ],
+    "managedBlock": "buddy-switch",
+    "processImage": "gemini.exe",
+    "extraFiles": [
+      {
+        "format": "json",
+        "pathRel": [
+          ".gemini",
+          "settings.json"
+        ],
+        "managedBlock": "__root__"
+      }
+    ],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "copilot",
+    "clientId": "copilot",
+    "additive": true,
+    "name": "GitHub Copilot",
+    "format": "json",
+    "pathRel": [
+      ".copilot",
+      "providers.json"
+    ],
+    "managedBlock": "providers",
+    "processImage": "github.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "pi",
+    "clientId": "pi",
+    "additive": true,
+    "name": "Pi",
+    "format": "json",
+    "pathRel": [
+      ".pi",
+      "agent",
+      "models.json"
+    ],
+    "managedBlock": "providers",
+    "processImage": "pi.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "grokbuild",
+    "clientId": "grokbuild",
+    "additive": true,
+    "name": "Grok Build",
+    "format": "toml",
+    "pathRel": [
+      ".grok",
+      "config.toml"
+    ],
+    "managedBlock": "models.buddy-switch",
+    "processImage": "grok.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "mcode",
+    "clientId": "mcode",
+    "additive": true,
+    "name": "MiniMax Code",
+    "format": "yaml",
+    "pathRel": [
+      ".minimax",
+      "config.yaml"
+    ],
+    "managedBlock": "custom_provider",
+    "processImage": "mcode.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "agy",
+    "clientId": "agy",
+    "additive": true,
+    "name": "Antigravity",
+    "format": "json",
+    "pathRel": [
+      ".gemini",
+      "config",
+      "config.json"
+    ],
+    "managedBlock": "__root__",
+    "processImage": "agy.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  },
+  {
+    "id": "omp",
+    "clientId": "omp",
+    "additive": true,
+    "name": "Oh My Pi",
+    "format": "yaml",
+    "pathRel": [
+      ".omp",
+      "agent",
+      "models.yml"
+    ],
+    "managedBlock": "providers",
+    "processImage": "omp.exe",
+    "extraFiles": [],
+    "caps": {
+      "sessions": true,
+      "mcp": true
+    }
+  }
+]

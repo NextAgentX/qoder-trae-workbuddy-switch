@@ -132,6 +132,17 @@ export function providerLabel(
   return PROVIDER_LABELS[providerId] ?? agentSessionProviderLabel(providerId) ?? providerId;
 }
 
+/**
+ * Wave C · C1：token 数格式化（列表级汇总展示用）。
+ * < 1000 原样、K / M 保留一位小数；缺失 / 非法返回 `—`（不把「没采集到」显示成 0）。
+ */
+export function formatTokenCount(value?: number | null): string {
+  if (value == null || !Number.isFinite(value) || value < 0) return "—";
+  if (value < 1_000) return String(Math.round(value));
+  if (value < 1_000_000) return `${(value / 1_000).toFixed(1)}K`;
+  return `${(value / 1_000_000).toFixed(1)}M`;
+}
+
 /** 消息时间（与列表时间同一口径，单独命名便于阅读）。 */
 export function formatMessageTime(ms?: number | null): string {
   return formatDateTime(ms);

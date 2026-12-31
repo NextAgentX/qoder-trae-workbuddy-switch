@@ -8,16 +8,32 @@
 //! 换号——粘性是优化而非约束，绝不能因为粘性而拒绝服务。
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 /// 一条粘性绑定。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StickyBinding {
     /// 绑定的账号 uid。
     pub uid: String,
     /// 绑定时刻（毫秒）。
     pub bound_at_ms: i64,
     /// 本条绑定独立 TTL（毫秒）；`None` ⇒ 跟随表 TTL。
+    #[serde(default)]
     pub ttl_ms: Option<i64>,
+}
+
+/// 落盘节流间隔：每次 `bind` 都是一次成功请求，逐请求写盘太重。
+const PERSIST_INTERVAL_MS: i64 = 30_000;
+
+/// 缓存命中时把绑定 TTL 延长为表 TTL 的倍数（移植 magpie `affinity.go` 的缓存感知亲和）。
+const CACHE_HIT_TTL_MULTIPLIER: i64 = 2;
+
+#[derive(Debug, Clone)]
+struct PersistTarget {
+    path: PathBuf,
+    namespace: String,
+    last_saved_ms: i64,
 }
 
 impl StickyBinding {
@@ -50,6 +66,8 @@ pub struct StickyTable {
     /// 若只是「`len >= 阈值` 就 GC」，在「条目大多未过期」时每次 `bind` 都会全表扫描 ——
     /// 那才是真正的性能问题。上抬阈值把它摊掉。
     gc_at: usize,
+    /// 落盘目标（`~/.buddy-switch/affinity.json` 的 `namespaces.<ns>` 段）；`None` = 纯内存。
+    persist: Option<PersistTarget>,
 }
 
 /// 首次触发 GC 的条目数。取 64：正常使用（TTL 内几十个会话）下**永远不会触发**，
@@ -69,7 +87,128 @@ impl StickyTable {
             bindings: HashMap::new(),
             ttl_ms: if ttl_ms > 0 { ttl_ms } else { 30 * 60 * 1000 },
             gc_at: INITIAL_GC_THRESHOLD,
+            persist: None,
         }
+    }
+
+    /// 带落盘的新建：启动时读回 `affinity.json` 里本命名空间仍有效的绑定，
+    /// 之后在绑定 / 缓存命中时按 [`PERSIST_INTERVAL_MS`] 节流写回。
+    ///
+    /// 文件损坏 / 缺键 / 单条绑定字段缺失都不会让启动失败：坏文件交给
+    /// `state_store::load_json_or_default`（自带 `.bak` 上次好副本回退）兜底为空表。
+    pub fn with_store(ttl_ms: i64, path: PathBuf, namespace: &str, now_ms: i64) -> Self {
+        let mut table = Self::new(ttl_ms);
+        if let Some(stored) = read_namespace(&path, namespace) {
+            let table_ttl = table.ttl_ms;
+            for (key, mut binding) in stored {
+                // 兜底归一：读到非法 TTL / 未来时间戳的条目直接丢弃，不让陈旧数据接管路由。
+                if binding.uid.is_empty() || binding.bound_at_ms > now_ms + 60_000 {
+                    continue;
+                }
+                if let Some(ttl) = binding.ttl_ms {
+                    if ttl <= 0 {
+                        continue;
+                    }
+                }
+                if !binding.alive(now_ms, table_ttl) {
+                    continue;
+                }
+                if binding.ttl_ms.is_none() {
+                    binding.ttl_ms = None;
+                }
+                table.bindings.insert(key, binding);
+            }
+            table.gc_at = table
+                .bindings
+                .len()
+                .saturating_mul(2)
+                .max(INITIAL_GC_THRESHOLD);
+        }
+        table.persist = Some(PersistTarget {
+            path,
+            namespace: namespace.to_string(),
+            // 刚加载就写回没有意义：等首次变更后再落盘。
+            last_saved_ms: now_ms,
+        });
+        table
+    }
+
+    /// 强制把当前活跃绑定写回 `affinity.json`（停止网关 / 显式持久化入口用）。
+    pub fn flush_persist(&mut self, now_ms: i64) {
+        self.write_persist(now_ms);
+    }
+
+    fn maybe_persist(&mut self, now_ms: i64) {
+        let Some(target) = self.persist.as_ref() else {
+            return;
+        };
+        if now_ms.saturating_sub(target.last_saved_ms) < PERSIST_INTERVAL_MS {
+            return;
+        }
+        self.write_persist(now_ms);
+    }
+
+    fn write_persist(&mut self, now_ms: i64) {
+        let Some(target) = self.persist.clone() else {
+            return;
+        };
+        let alive: serde_json::Map<String, serde_json::Value> = self
+            .bindings
+            .iter()
+            .filter(|(_, binding)| binding.alive(now_ms, self.ttl_ms))
+            .filter_map(|(key, binding)| {
+                serde_json::to_value(binding)
+                    .ok()
+                    .map(|value| (key.clone(), value))
+            })
+            .collect();
+        let mut root = std::fs::read(&target.path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .unwrap_or_else(|| serde_json::json!({ "version": 1, "namespaces": {} }));
+        let Some(root_object) = root.as_object_mut() else {
+            return;
+        };
+        root_object.insert("version".to_string(), serde_json::json!(1));
+        let namespaces = root_object
+            .entry("namespaces".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if !namespaces.is_object() {
+            *namespaces = serde_json::json!({});
+        }
+        if let Some(namespaces_object) = namespaces.as_object_mut() {
+            namespaces_object.insert(target.namespace.clone(), serde_json::Value::Object(alive));
+        }
+        if buddy_switch_core::modules::state_store::write_json_atomic(&target.path, &root).is_ok() {
+            if let Some(target) = self.persist.as_mut() {
+                target.last_saved_ms = now_ms;
+            }
+        }
+    }
+
+    /// 缓存感知亲和（移植 magpie `affinity.go`）：本次响应带缓存命中时，
+    /// 把该会话的绑定续期并把 TTL 拉长到表 TTL 的 2 倍——命中前缀缓存说明
+    /// 这个账号手里还握着可复用的 KV 前缀，值得多粘一会儿。
+    ///
+    /// 只在 `key` 当前仍有活跃绑定且绑定 uid 就是本次成功账号时生效；
+    /// 返回是否真的延长了绑定。
+    pub fn note_cache_hit(&mut self, key: &str, uid: &str, now_ms: i64) -> bool {
+        if key.is_empty() || uid.is_empty() {
+            return false;
+        }
+        let ttl_ms = self.ttl_ms;
+        let Some(binding) = self.bindings.get_mut(key) else {
+            return false;
+        };
+        if binding.uid != uid || !binding.alive(now_ms, ttl_ms) {
+            return false;
+        }
+        let boosted = ttl_ms.saturating_mul(CACHE_HIT_TTL_MULTIPLIER);
+        let current = binding.effective_ttl(ttl_ms);
+        binding.ttl_ms = Some(boosted.max(current));
+        binding.bound_at_ms = now_ms;
+        self.maybe_persist(now_ms);
+        true
     }
 
     /// 当前 TTL。
@@ -156,6 +295,7 @@ impl StickyTable {
                 ttl_ms,
             },
         );
+        self.maybe_persist(now_ms);
     }
 
     /// 带会话上限的绑定：已绑定的会话续期放行；新会话到达上限则拒绝。
@@ -243,6 +383,13 @@ impl StickyTable {
     pub(crate) fn gc_threshold(&self) -> usize {
         self.gc_at
     }
+}
+
+fn read_namespace(path: &PathBuf, namespace: &str) -> Option<HashMap<String, StickyBinding>> {
+    let root: serde_json::Value =
+        buddy_switch_core::modules::state_store::load_json(path).ok()?;
+    let section = root.get("namespaces")?.get(namespace)?.clone();
+    serde_json::from_value(section).ok()
 }
 
 /// 派生粘性键：`region|model|会话键`。
@@ -524,5 +671,75 @@ mod tests {
         assert_eq!(table.len_active(later), 0);
         assert!(table.bind_with_limit("new", "u3", later, None, Some(2)));
         assert_eq!(table.len_active(later), 1);
+    }
+
+    #[test]
+    fn note_cache_hit_extends_ttl_and_refreshes_for_matching_account() {
+        let mut table = StickyTable::new(10_000);
+        table.bind("k", "u1", NOW);
+        // 账号不匹配 / 没有绑定 ⇒ 不延长。
+        assert!(!table.note_cache_hit("k", "other", NOW + 1_000));
+        assert!(!table.note_cache_hit("missing", "u1", NOW + 1_000));
+        assert_eq!(table.get("k", NOW + 9_999), Some("u1"), "未命中时仍按原 TTL 过期");
+
+        // 命中缓存：TTL 拉长到 2 倍并从命中时刻续期。
+        assert!(table.note_cache_hit("k", "u1", NOW + 6_000));
+        assert_eq!(
+            table.get("k", NOW + 6_000 + 19_999),
+            Some("u1"),
+            "命中后应覆盖超过原 10s TTL 的新窗口"
+        );
+        assert_eq!(
+            table.get("k", NOW + 6_000 + 20_000),
+            None,
+            "2 倍 TTL 边界仍会过期"
+        );
+    }
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-sticky-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn store_roundtrip_survives_restart_and_filters_expired() {
+        let dir = test_dir("roundtrip");
+        let path = dir.join("affinity.json");
+        {
+            let mut table = StickyTable::with_store(1_000, path.clone(), "workbuddy", NOW);
+            table.bind("alive", "u1", NOW);
+            table.bind("old", "u2", NOW);
+            table.flush_persist(NOW + 500);
+        }
+        // 「重启」：alive 仍在 TTL 内，old 已过期（用更晚的 now 加载会同时滤掉）。
+        let restored = StickyTable::with_store(1_000, path.clone(), "workbuddy", NOW + 600);
+        assert_eq!(restored.get("alive", NOW + 600), Some("u1"));
+        let _ = restored;
+
+        let expired = StickyTable::with_store(1_000, path.clone(), "workbuddy", NOW + 5_000);
+        assert!(expired.is_empty(), "重启后过期的绑定不应复活");
+
+        // 另一命名空间互不干扰（文件里并存）。
+        let other = StickyTable::with_store(1_000, path.clone(), "trae", NOW + 600);
+        assert!(other.is_empty());
+        let mut table = StickyTable::with_store(1_000, path.clone(), "workbuddy", NOW + 600);
+        table.bind("new", "u3", NOW + 600);
+        table.flush_persist(NOW + 600);
+        let restored_other = StickyTable::with_store(1_000, path.clone(), "trae", NOW + 600);
+        assert!(restored_other.is_empty());
+    }
+
+    #[test]
+    fn corrupt_store_file_falls_back_to_empty_without_panicking() {
+        let dir = test_dir("corrupt");
+        let path = dir.join("affinity.json");
+        std::fs::write(&path, b"{not-json").unwrap();
+        let table = StickyTable::with_store(1_000, path, "workbuddy", NOW);
+        assert!(table.is_empty());
     }
 }

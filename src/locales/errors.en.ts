@@ -46,8 +46,22 @@ export type ErrorCodeId =
   | "provider_upstream_error"
   | "upstream_no_account"
   | "upstream_account_unauthorized"
+  | "upstream_account_suspended"
   | "upstream_all_accounts_failed"
-  | "source_protocol_unsupported";
+  | "source_protocol_unsupported"
+  // A3：Tauri `legacy_err("[code] msg")` 的精确码（与结构化尾同一套呈现出口）。
+  | "export.path_outside_roots"
+  | "export.bad_target"
+  | "backup.crypto_failed"
+  | "backup.export_failed"
+  | "backup.preview_failed"
+  | "backup.import_failed"
+  | "provider.not_found"
+  | "provider.test_failed"
+  | "policy.get_failed"
+  | "policy.save_failed"
+  | "risk.get_failed"
+  | "risk.save_failed";
 
 export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "net.transport.timeout": "Connection timed out: {chain}",
@@ -90,8 +104,22 @@ export const EN_ERROR_TEMPLATES: Partial<Record<ErrorCodeId, string>> = {
   "provider_upstream_error": "Provider `{id}` returned an upstream error.",
   "upstream_no_account": "Upstream `{namespace}` has no account.",
   "upstream_account_unauthorized": "The upstream account for `{namespace}` is unauthorized; re-authorize.",
+  "upstream_account_suspended": "The upstream account for `{namespace}` was suspended or deactivated by the vendor; check the account instead of re-authorizing.",
   "upstream_all_accounts_failed": "All accounts behind `{namespace}` failed.",
   "source_protocol_unsupported": "Protocol `{protocol}` is not supported by source `{namespace}`.",
+  /* A3：Tauri `legacy_err` 精确码的英文模板（无参数；文案由后端补足细节）。 */
+  "export.path_outside_roots": "The export folder is outside the allowed roots.",
+  "export.bad_target": "The export path is invalid.",
+  "backup.crypto_failed": "Backup encryption or decryption failed.",
+  "backup.export_failed": "Backup export failed.",
+  "backup.preview_failed": "Backup preview failed.",
+  "backup.import_failed": "Backup import failed.",
+  "provider.not_found": "The provider was not found.",
+  "provider.test_failed": "Provider connectivity test failed.",
+  "policy.get_failed": "Failed to load the policy.",
+  "policy.save_failed": "Failed to save the policy.",
+  "risk.get_failed": "Failed to load risk control settings.",
+  "risk.save_failed": "Failed to save risk control settings.",
 };
 
 /** 运行期校验：把后端下发的任意字符串收紧为本版本认识的码。 */

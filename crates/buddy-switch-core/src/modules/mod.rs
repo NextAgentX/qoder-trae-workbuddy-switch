@@ -7,6 +7,9 @@ pub mod agent_watch;
 // 方向 D · 客户端接入闭环：Claude Code / Codex / OpenCode / DSH 的
 // plan / apply / verify / restore + 漂移检测 + 测通分类（只写本工具托管块）。
 pub mod agent_wiring;
+pub mod live_patch;
+// P4 A3 · 跨文件事务：暂存 → 意图 → 逐文件 rename（hash 复核）→ 失败回滚 / 启动前滚。
+pub mod txn_write;
 // P15 · hook 的本地接收端（只绑 127.0.0.1）+ 客户端 hook 调用的 `hook` 子命令。
 pub mod agent_hook_rx;
 // P15 · 往客户端 `settings.json` 装 / 卸本工具的 hook（复用 `client_settings` 的
@@ -129,6 +132,16 @@ pub mod skill;
 // 状态写入基座：自有 JSON 状态的原子写（fsync + rename）/ 显式损坏策略 /
 // 可选跨进程文件锁 / 读-改-写入口（架构审计主题 3，WS-8 最小切片）。
 pub mod state_store;
+// 上次好副本（移植 magpie lastgood）：写前 `.bak` / 坏文件旁证 / 读坏回退 `.bak`。
+pub mod lastgood;
+// 系统环境变量冲突只读检测（移植 cc-switch env_checker）：只报名字与来源，不改系统 env。
+pub mod env_check;
+// 本机 CLI 工具版本探测 + 安装指引（移植 cc-switch tool_version）：只探测，不代跑安装。
+pub mod tool_version;
+// 提示词 / 规则库 → Agent 指令文件托管块投影（移植 cc-switch prompt_files，保留用户内容）。
+pub mod prompt_files;
+// 出口 IP 诊断（移植 cc-switch ip_diagnostics）：仅显式点击触发，默认 0 出站、不跟随重定向。
+pub mod exit_ip;
 pub mod switch;
 // 每日 Token 记录（账号 × 来源 × 本地日）—— 持久化「今日 Token」，供 UI 展示。
 pub mod token_daily;
@@ -192,7 +205,12 @@ pub mod local_cli_import;
 pub mod providers_import;
 // 第八轮 R8 · 本机 CLI 配置开启后后台自动同步（默认关闭 / 指纹触发 / 只读授权来源 / 脱敏 / 不删台账）。
 pub mod local_cli_sync;
-// 双上游移植与真融合模块（docs/specs/DUAL-UPSTREAM-FUSION-ARCH.md）
+// 授权中心 P0 执行层（spec docs/specs/AUTH-CENTER-MAGPIE-PROVIDER-PORT-2026-12.md §6.1）：
+// 登录 flow 状态机 + adapter（copilot / codex / xai）+ 统一账号投影 accounts_overview。
+pub mod auth_center;
+
+// ── 双上游移植融合 · 并行实施隔离模块（docs/specs/DUAL-UPSTREAM-FUSION-ARCH.md）──
+// 并行纪律：各子目录/文件由对应实施轨道独占，跨模块接线由主集成线程统一收口。
 pub mod fusion_cfg_env;
 pub mod fusion_supply_auth;
 pub mod fusion_cli_help;
@@ -200,25 +218,32 @@ pub mod fusion_deeplink;
 pub mod fusion_backup_sec;
 pub mod fusion_library_sec;
 pub mod fusion_compression;
+
+// ── 主 Agent 主线直接实施轨道（COMP-04 / COMP-12 / COMP-24 / COMP-29）──
 pub mod fusion_redaction;
 pub mod fusion_i18n_convert;
 pub mod fusion_nonfile;
 pub mod fusion_auth_diag;
+// Wave 2 多 Agent 并行新增模块（主 Agent 预注册，轨道仅写各自独占文件，不改本文件）：
 pub mod fusion_scope_gate;
 pub mod fusion_profiles;
 pub mod fusion_memory;
 pub mod fusion_observability;
 pub mod fusion_relocate;
+// 主 Agent Wave 2 直接实施：COMP-23 账本诚实性强化（kept-calls / 配额与余额缺口历史 / 告警持久化去重 / 外部用量 API / CC-PRX-43）
 pub mod fusion_ledger_honesty;
+// Wave 3 多 Agent 并行新增模块（主 Agent 预注册，G1–G4 轨道仅写各自独占目录，不改本文件）：
 pub mod fusion_cli_dialects;
 pub mod fusion_provider_schema;
 pub mod fusion_diag_prof;
 pub mod fusion_proxy_hardening;
+// Wave 4 多 Agent 并行收口模块（主 Agent 预注册，H1–H5 轨道仅写各自独占目录，不改本文件）：
 pub mod fusion_delta_patch;
 pub mod fusion_desktop_shell;
 pub mod fusion_routing_netproxy;
 pub mod fusion_cfg_txn;
 pub mod fusion_security_closeout;
+// Wave 5 + Wave 6 基础内核并行实施模块（云主机并行开发/独立 harness 测绿 + 主 Agent 本机核验合入）：
 pub mod fusion_release_crypto;
 pub mod fusion_cloud_sync;
 pub mod fusion_agent_pluginrt;
@@ -233,8 +258,7 @@ pub mod fusion_route_events;
 pub mod fusion_txn_recovery;
 pub mod fusion_mig_undo;
 pub mod fusion_config_io;
+
 pub mod fusion_w8_exec_core;
+
 pub mod fusion_w8_gap_b;
-// 授权中心 P0 执行层（spec docs/specs/AUTH-CENTER-MAGPIE-PROVIDER-PORT-2026-12.md §6.1）：
-// 登录 flow 状态机 + adapter（copilot / codex / xai）+ 统一账号投影 accounts_overview。
-pub mod auth_center;

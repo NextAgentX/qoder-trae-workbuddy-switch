@@ -27,7 +27,10 @@ import { extractErrorMessage } from "./shims/error-utils";
 import { getBaseName } from "./session-utils";
 import { getAgentReaderStyle } from "./agentStyles";
 import { ReaderContext, type ReaderContextValue } from "./context";
+import { GatewayConversationSection } from "./GatewayConversationSection";
+import { summarizeSessionUsage } from "./usage-summary";
 import { transcriptToMarkdown, turnToMarkdown } from "./exportMarkdown";
+import { AgentSwitchDialog } from "./AgentSwitchDialog";
 import { useReaderT } from "./i18n";
 import { SessionEventRow, SessionInjectedRow } from "./SessionEventRow";
 import {
@@ -196,6 +199,7 @@ export function SessionReader({
   const [expandAll, setExpandAll] = useState(readExpandAll);
   const [showInjected, setShowInjected] = useState(false);
   const [includeThinking, setIncludeThinking] = useState(false);
+  const [switchOpen, setSwitchOpen] = useState(false);
   const [turnOverrides, setTurnOverrides] = useState(EMPTY_OVERRIDES);
   const [stepOverrides, setStepOverrides] = useState(EMPTY_OVERRIDES);
   const [findOpen, setFindOpen] = useState(Boolean(initialFind));
@@ -239,6 +243,7 @@ export function SessionReader({
   const turnIndex =
     headerTurns && headerTurns.length > 0 ? headerTurns : localIndex;
   const model = useMemo(() => latestModel(messages), [messages]);
+  const usageSummary = useMemo(() => summarizeSessionUsage(messages), [messages]);
   const title = readerTitle(session, turnIndex);
 
   const deferredFind = useDeferredValue(findOpen ? findQuery.trim() : "");
@@ -485,6 +490,32 @@ export function SessionReader({
       toast.error(rt("exportFailed", { error: extractErrorMessage(error) }));
     }
   }, [exportOptions, rt, session.sessionId, title, turns]);
+
+  /* C3 · S1：换 Agent 继续 —— 复制引导 prompt / 保存 .md。
+     两者都只消费已解析的 turns，不写回源会话、不发网络请求。 */
+  const copySwitchPrompt = useCallback(
+    (prompt: string) => {
+      onCopy(
+        prompt,
+        t("sessionManager.agentSwitchCopied", {
+          defaultValue: "已复制引导 prompt，粘贴到目标 Agent 即可继续",
+        }),
+      );
+    },
+    [onCopy, t],
+  );
+  const saveSwitchPrompt = useCallback(
+    async (prompt: string) => {
+      const name = `${toFileName(title) || session.sessionId}-switch.md`;
+      try {
+        const path = await sessionsApi.exportMarkdown(name, prompt);
+        if (path) toast.success(rt("exported", { path }));
+      } catch (error) {
+        toast.error(rt("exportFailed", { error: extractErrorMessage(error) }));
+      }
+    },
+    [rt, session.sessionId, title],
+  );
 
   const openFind = () => {
     setFindOpen(true);
@@ -809,6 +840,7 @@ export function SessionReader({
           onCopy={onCopy}
           onCopyMarkdown={copyMarkdown}
           onExportMarkdown={exportMarkdownFile}
+          onSwitchAgent={() => setSwitchOpen(true)}
           onOpenTerminalSettings={onOpenTerminalSettings}
           onReload={onReload}
           onDelete={onDelete}
@@ -819,6 +851,7 @@ export function SessionReader({
           turnIndex={turnIndex}
           messageCount={messages.length}
           model={model}
+          usage={usageSummary}
           progress={progress}
           noResumeReason={noResumeReason}
           filter={filter}
@@ -847,6 +880,7 @@ export function SessionReader({
           canExportMarkdown={canCopyMarkdown}
           onExportMarkdown={exportMarkdownFile}
         />
+        <GatewayConversationSection sessionId={session.sessionId} />
         <div className="flex min-h-0 flex-1">
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
             {body}
@@ -876,6 +910,18 @@ export function SessionReader({
           )}
         </div>
       </div>
+      <AgentSwitchDialog
+        open={switchOpen}
+        onOpenChange={setSwitchOpen}
+        title={title}
+        turns={turns}
+        options={exportOptions}
+        sourceLabel={appName}
+        sourceProviderId={session.providerId}
+        sourceSessionId={session.sessionId}
+        onCopyPrompt={copySwitchPrompt}
+        onSaveMarkdown={(prompt) => void saveSwitchPrompt(prompt)}
+      />
     </ReaderContext.Provider>
   );
 }

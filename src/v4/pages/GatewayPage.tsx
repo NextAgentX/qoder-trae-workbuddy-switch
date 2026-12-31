@@ -161,6 +161,7 @@ export function GatewayPage() {
     models: k.models ?? [],
     modelPatterns: k.modelPatterns ?? [],
     aliases: k.aliases ?? {},
+    budgetWindows: k.budgetWindows ?? [],
   })), [unifiedKeys]);
 
   const traceLog = traceLogId ? logRows.find((l) => l.id === traceLogId) ?? null : null;

@@ -71,12 +71,19 @@ export interface KeyPolicy {
 
 
 /** P5 多窗口 / 账号窗口预算（对齐后端口径；account 非空 = 只统计该账号）。
- * 窗口：day / week / month / total；指标：usd / tokens / requests / cacheReads。 */
+ * 窗口：day / week / month / days / hours / total；指标：usd / tokens / requests / cacheReads。
+ * `days` / `hours` 是「每 N 天 / 每 N 小时」的定长周期（周期锚定 UTC），N 由 days / hours 给出。 */
 export interface BudgetWindowLimit {
-  window: "day" | "week" | "month" | "total";
+  window: "day" | "week" | "month" | "days" | "hours" | "total";
   metric: "usd" | "tokens" | "requests" | "cacheReads";
   amount: number;
   account?: string | null;
+  /** `window === "days"` 时的周期天数（1–3650）。 */
+  days?: number | null;
+  /** `window === "hours"` 时的周期小时数（1–8760）。 */
+  hours?: number | null;
+  /** 模型限定（空 = 全部模型；元素支持尾部 `*` 通配，如 `wb-cn/*`）。 */
+  models?: string[] | null;
 }
 
 /** 预算窗口水位（snapshot.windows）。 */
@@ -88,6 +95,9 @@ export interface BudgetWindowUsage {
   used: number;
   remaining: number;
   usedPct: number;
+  /** 定长周期窗口回显的周期（与 BudgetWindowLimit 同口径）。 */
+  days?: number | null;
+  hours?: number | null;
 }
 
 /** C4 · 按 Key 的预算水位（日 / 月花费、剩余、上限、在途）。 */

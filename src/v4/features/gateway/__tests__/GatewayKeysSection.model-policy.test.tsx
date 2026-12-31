@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 
 import { GatewayKeysSection } from "../GatewayKeysSection";
 import type { KeyView } from "../gateway-page-helpers";
+import { toast } from "sonner";
 
 const apiMock = vi.hoisted(() => ({
   updateUnifiedApiKeyClient: vi.fn(async () => ({ ok: true })),
@@ -48,7 +49,40 @@ describe("GatewayKeysSection · 模型权限编辑", () => {
       "k1", "codex", "primary", ["float/gpt-4o"],
       ["float/*", "other/re:^claude-.*"],
       { fast: "float/gpt-4o", slow: "other/claude" },
+      [],
     );
     await waitFor(() => expect(loadUnified).toHaveBeenCalled());
+  });
+
+  it("回显并保存窗口预算（hours 定长周期）", async () => {
+    const withWindow: KeyView[] = [{
+      ...KEYS[0],
+      budgetWindows: [{ window: "hours", metric: "tokens", amount: 10000, hours: 5, account: null }],
+    }];
+    render(<GatewayKeysSection store={store} busy={false} keyViews={withWindow} copyText={vi.fn()} guardWrite={() => true} setBusy={vi.fn()} loadUnified={async () => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: "模型权限" }));
+    await waitFor(() => expect(document.querySelector('[data-role="key-budget-window"]')).toBeTruthy());
+    expect(document.body.textContent).toContain("窗口预算");
+    fireEvent.click(screen.getByRole("button", { name: "保存模型授权" }));
+    await waitFor(() => expect(apiMock.updateUnifiedApiKeyClient).toHaveBeenCalledTimes(1));
+    expect(apiMock.updateUnifiedApiKeyClient).toHaveBeenCalledWith(
+      "k1", "codex", "primary", ["float/gpt-4o"],
+      ["float/gpt-4o"],
+      { fast: "float/gpt-4o" },
+      [{ window: "hours", metric: "tokens", amount: 10000, hours: 5, account: null }],
+    );
+  });
+
+  it("窗口限额为 0 时前端拦住，不发保存请求", async () => {
+    render(<GatewayKeysSection store={store} busy={false} keyViews={KEYS} copyText={vi.fn()} guardWrite={() => true} setBusy={vi.fn()} loadUnified={async () => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: "模型权限" }));
+    await waitFor(() => expect(document.querySelector('[data-role="key-model-policy-editor"]')).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "+ 添加窗口" }));
+    await waitFor(() => expect(document.querySelectorAll('[data-role="key-budget-window"]').length).toBe(1));
+    const row = document.querySelectorAll('[data-role="key-budget-window"]')[0];
+    fireEvent.change(row.querySelector('[data-field="amount"]')!, { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存模型授权" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("限额必须大于 0")));
+    expect(apiMock.updateUnifiedApiKeyClient).not.toHaveBeenCalled();
   });
 });

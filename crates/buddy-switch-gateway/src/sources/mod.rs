@@ -311,7 +311,9 @@ pub fn bill_after_response_with_rate(
     };
     let usd = base * rate;
     if usd > 0.0 || total > 0 || account.is_some() {
-        state.budget.record_usage_scoped(
+        // B1：带上策略窗口，`days` / `hours` 定长周期才能按配置的 N 落桶；
+        // 模型名供「模型限定窗口」筛选。
+        state.budget.record_usage_scoped_with_windows(
             "unified",
             &actor.key_id,
             account,
@@ -319,6 +321,8 @@ pub fn bill_after_response_with_rate(
             total,
             1,
             usage.cached,
+            &actor.budget_windows,
+            Some(model),
         );
     }
 }
@@ -389,6 +393,116 @@ pub fn bill_after_provider_response(
             );
         }
     }
+}
+
+/// P4 B8 在途金额预留：估算一次供应商请求的成本（只用于预留，**不参与最终记账**）。
+///
+/// - prompt token ≈ 请求体字符数 ÷ 4（JSON 原文含协议开销，宁可偏保守）；
+/// - output token = `max_tokens` / `max_completion_tokens` / `max_output_tokens` /
+///   `generationConfig.maxOutputTokens` 的最大值（缺省 0）；
+/// - 未知模型 / 免费模型返回 0（没有金额可预留，不臆造价格）；
+/// - `price_rate` 非有限 / 负数按 1.0。
+pub fn estimate_provider_request_cost_usd(
+    state: &UnifiedGatewayState,
+    model: &str,
+    body: &Value,
+    price_rate: f64,
+) -> f64 {
+    let (prompt_tokens, output_tokens) = estimate_request_tokens(body);
+    let base = state.prices.cost_usd(model, prompt_tokens, output_tokens, 0);
+    let rate = if price_rate.is_finite() && price_rate >= 0.0 {
+        price_rate
+    } else {
+        1.0
+    };
+    base * rate
+}
+
+/// 纯函数：预留口径的 token 估算（不读价格表，便于离线断言）。
+///
+/// prompt ≈ 请求体字符数 ÷ 4（至少 1）；output = 请求体声明的最大输出 token（缺省 0）。
+pub fn estimate_request_tokens(body: &Value) -> (u64, u64) {
+    let chars = serde_json::to_string(body)
+        .map(|text| text.chars().count())
+        .unwrap_or(0);
+    let prompt_tokens = (chars / 4).max(1) as u64;
+    (prompt_tokens, max_output_tokens_of(body))
+}
+
+/// 请求体里的输出 token 上限（四种协议同义字段取最大；缺省 0）。
+fn max_output_tokens_of(body: &Value) -> u64 {
+    let mut max = 0u64;
+    for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+        if let Some(value) = body.get(key).and_then(Value::as_u64) {
+            max = max.max(value);
+        }
+    }
+    if let Some(value) = body
+        .get("generationConfig")
+        .and_then(|config| config.get("maxOutputTokens"))
+        .and_then(Value::as_u64)
+    {
+        max = max.max(value);
+    }
+    max
+}
+
+/// B2：每次上游尝试 / 每次账号尝试的钩子（`onProvider` + `onAccount`）。
+///
+/// - 只调用声明了对应钩子的中间件；空链零成本；
+/// - 超时 / panic 的 fail-open 语义由链执行器按 `onError` 处理（默认 `keep`）；
+/// - `account_ref` 是 HMAC 假名；上下文只带来源 / 模型 / 尝试序号 / 入站路径，**不含正文**；
+/// - 返回 `Reject` 时调用方按 [`crate::middleware::reject_status`] 中断请求。
+pub async fn run_attempt_hooks(
+    provider_id: &str,
+    model: &str,
+    attempt: u32,
+    account_uid: &str,
+    path: &str,
+) -> Result<(), SourceError> {
+    let chain = crate::middleware::current_chain();
+    run_attempt_hooks_with(&chain, provider_id, model, attempt, account_uid, path).await
+}
+
+/// 同 [`run_attempt_hooks`]，但显式传入链（离线测试用，避免改进程级链快照）。
+pub async fn run_attempt_hooks_with(
+    chain: &crate::middleware::MiddlewareChain,
+    provider_id: &str,
+    model: &str,
+    attempt: u32,
+    account_uid: &str,
+    path: &str,
+) -> Result<(), SourceError> {
+    use crate::middleware::{account_ref, AccountCtx, Hook, MiddlewareOutcome, ProviderCtx};
+    if !chain.declares(Hook::OnProvider) && !chain.declares(Hook::OnAccount) {
+        return Ok(());
+    }
+    let mut provider_ctx = ProviderCtx {
+        provider_id: provider_id.to_string(),
+        model: model.to_string(),
+        attempt,
+        path: path.to_string(),
+    };
+    if let MiddlewareOutcome::Reject { code, message } =
+        chain.run_provider(&mut provider_ctx).await.outcome
+    {
+        let (status, kind) = crate::middleware::reject_status(&code);
+        return Err(SourceError::new(status, kind, code, message));
+    }
+    let mut account_ctx = AccountCtx {
+        provider_id: provider_id.to_string(),
+        model: model.to_string(),
+        attempt,
+        account_ref: account_ref(account_uid),
+        path: path.to_string(),
+    };
+    if let MiddlewareOutcome::Reject { code, message } =
+        chain.run_account(&mut account_ctx).await.outcome
+    {
+        let (status, kind) = crate::middleware::reject_status(&code);
+        return Err(SourceError::new(status, kind, code, message));
+    }
+    Ok(())
 }
 
 /// 低 8：driver → 统一入口日志上下文的内部摘要头（返回客户端前会被移除）。
@@ -588,6 +702,29 @@ mod tests {
     }
 
     #[test]
+    fn estimate_request_tokens_uses_body_chars_and_declared_max_output() {        let body = serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 256
+        });
+        let (prompt, output) = estimate_request_tokens(&body);
+        assert!(prompt >= 1);
+        assert_eq!(output, 256);
+        // 四种协议同义字段取最大；Gemini 走 generationConfig。
+        let body = serde_json::json!({
+            "max_completion_tokens": 100,
+            "max_output_tokens": 300,
+            "generationConfig": {"maxOutputTokens": 200}
+        });
+        assert_eq!(estimate_request_tokens(&body).1, 300);
+        let body = serde_json::json!({"generationConfig": {"maxOutputTokens": 64}});
+        assert_eq!(estimate_request_tokens(&body).1, 64);
+        // 没声明输出上限 ⇒ 0（只预留 prompt 部分）；空体也至少估 1 个 prompt token。
+        assert_eq!(estimate_request_tokens(&serde_json::json!({"messages": []})).1, 0);
+        assert_eq!(estimate_request_tokens(&serde_json::json!({})).0, 1);
+    }
+
+    #[test]
     fn context_length_errors_normalize_to_unified_code() {
         let openai = r#"{"error":{"message":"This model's maximum context length is 8192 tokens.","type":"invalid_request_error","code":"context_length_exceeded"}}"#;
         let anthropic = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#;
@@ -607,5 +744,141 @@ mod tests {
         let (status, _, code, _) = normalize_source_error(StatusCode::BAD_GATEWAY, "api_error", "upstream_all_accounts_failed", "upstream timeout");
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(code, "dynamic");
+    }
+
+    // ── B2 onProvider / onAccount 钩子 ──
+
+    struct HookRecorder {
+        meta: crate::middleware::MiddlewareMeta,
+        provider_calls: std::sync::atomic::AtomicUsize,
+        account_calls: std::sync::atomic::AtomicUsize,
+        reject_provider: bool,
+    }
+
+    impl crate::middleware::Middleware for HookRecorder {
+        fn meta(&self) -> &crate::middleware::MiddlewareMeta {
+            &self.meta
+        }
+
+        fn on_provider(
+            &self,
+            ctx: &mut crate::middleware::ProviderCtx,
+        ) -> crate::middleware::MiddlewareInvoke {
+            assert_eq!(ctx.provider_id, "prov-b2");
+            assert_eq!(ctx.model, "m");
+            assert_eq!(ctx.path, "/v1/chat/completions");
+            self.provider_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.reject_provider {
+                return crate::middleware::MiddlewareInvoke {
+                    outcome: crate::middleware::MiddlewareOutcome::Reject {
+                        code: "err.privacy.blocked".into(),
+                        message: "blocked".into(),
+                    },
+                    fields: Vec::new(),
+                };
+            }
+            crate::middleware::MiddlewareInvoke::default()
+        }
+
+        fn on_account(
+            &self,
+            ctx: &mut crate::middleware::AccountCtx,
+        ) -> crate::middleware::MiddlewareInvoke {
+            assert_eq!(ctx.provider_id, "prov-b2");
+            assert!(ctx.account_ref.starts_with("acct_"), "{}", ctx.account_ref);
+            assert!(!ctx.account_ref.contains("uid-1"), "{}", ctx.account_ref);
+            self.account_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::middleware::MiddlewareInvoke::default()
+        }
+    }
+
+    fn hook_chain(
+        reject_provider: bool,
+    ) -> (
+        std::sync::Arc<crate::middleware::MiddlewareChain>,
+        std::sync::Arc<HookRecorder>,
+    ) {
+        let recorder = std::sync::Arc::new(HookRecorder {
+            meta: crate::middleware::MiddlewareMeta {
+                id: "mw-b2".into(),
+                order: 10,
+                hooks: vec![
+                    crate::middleware::Hook::OnProvider,
+                    crate::middleware::Hook::OnAccount,
+                ],
+                on_error: crate::middleware::OnError::Keep,
+                timeout_ms: 50,
+            },
+            provider_calls: std::sync::atomic::AtomicUsize::new(0),
+            account_calls: std::sync::atomic::AtomicUsize::new(0),
+            reject_provider,
+        });
+        let chain = crate::middleware::MiddlewareChain::from_items(vec![
+            recorder.clone() as std::sync::Arc<dyn crate::middleware::Middleware>,
+        ]);
+        (std::sync::Arc::new(chain), recorder)
+    }
+
+    #[tokio::test]
+    async fn attempt_hooks_fire_once_per_attempt_with_hmac_account_ref() {
+        let (chain, recorder) = hook_chain(false);
+        run_attempt_hooks_with(
+            &chain,
+            "prov-b2",
+            "m",
+            0,
+            "uid-1",
+            "/v1/chat/completions",
+        )
+        .await
+        .expect("默认放行");
+        assert_eq!(
+            recorder.provider_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "onProvider 每次尝试一次"
+        );
+        assert_eq!(
+            recorder.account_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "onAccount 每次账号尝试一次"
+        );
+
+        // 空链零调用、零报错。
+        let empty = crate::middleware::MiddlewareChain::empty();
+        run_attempt_hooks_with(&empty, "prov-b2", "m", 0, "uid-1", "/x")
+            .await
+            .expect("空链放行");
+        assert_eq!(
+            recorder.provider_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn attempt_hooks_reject_stops_before_account_hook() {
+        let (chain, recorder) = hook_chain(true);
+        let error = run_attempt_hooks_with(
+            &chain,
+            "prov-b2",
+            "m",
+            2,
+            "uid-1",
+            "/v1/chat/completions",
+        )
+        .await
+        .expect_err("onProvider Reject 必须中断");
+        assert_eq!(error.code, "err.privacy.blocked");
+        assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            recorder.provider_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            recorder.account_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "onProvider 拒绝后不得再调 onAccount"
+        );
     }
 }

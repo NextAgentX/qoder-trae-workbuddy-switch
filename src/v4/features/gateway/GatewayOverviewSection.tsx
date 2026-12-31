@@ -16,6 +16,7 @@ import { PolicyGatewayDiffCard } from "./PolicyGatewayDiffCard";
 import { RiskControlCard } from "./RiskControlCard";
 import { GatewayRoutingPolicyCard } from "./GatewayRoutingPolicyCard";
 import { ExternalObserversCard } from "./ExternalObserversCard";
+import { GatewayRuntimeCard } from "./GatewayRuntimeCard";
 import { quickEntryStyle, type GatewaySlice, type GatewayStoreSlice, type KeyView } from "./gateway-page-helpers";
 
 type UnifiedConfig = Awaited<ReturnType<typeof api.getUnifiedGatewayConfig>>;
@@ -92,6 +93,25 @@ export function GatewayOverviewSection({
     }
   }
 
+  /* C4：会话标识日志开关（UnifiedGatewayConfig.log_session_id，默认关）。
+     开启后统一网关日志只多记 sessionId（用于会话阅读页「网关对话」聚合），不记正文。 */
+  async function toggleLogSessionId() {
+    if (!guardWrite() || busy) return;
+    if (!unified) return;
+    const next = !unified.config.log_session_id;
+    setBusy(true);
+    try {
+      await api.saveUnifiedGatewayConfig({ ...unified.config, log_session_id: next });
+      await loadUnified();
+      store.addAudit("网关", next ? "开启会话标识日志" : "关闭会话标识日志", "成功");
+      toast(next ? "已开启：请求日志将带会话标识（不记正文）" : "已关闭：请求日志不再带会话标识");
+    } catch (e) {
+      toast(`操作失败：${api.asError(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const rootUrl = gatewayRootUrl(addr, port);
   const openAiUrl = gatewayOpenAiBaseUrl(addr, port);
   /* 接入向导示例模型：取 WorkBuddy 两区域快照模型 id（缺失时向导退化为手填） */
@@ -126,6 +146,27 @@ export function GatewayOverviewSection({
           <div className="kv"><span className="k">鉴权</span><span className="v">Key 必填 · 本机回环{unified ? ` · 活跃 Key ${unified.keys.active}/${unified.keys.total}` : ""}</span></div>
           <div className="kv"><span className="k">协议入口</span><span className="v">OpenAI Chat / Responses · Anthropic Messages · Gemini（S3 规划）</span></div>
           <div className="kv"><span className="k">SSE 健壮性</span><span className="v">首帧前换号 · 流结束保护 · 失败分类</span></div>
+          <div className="kv" data-role="gw-log-session-row">
+            <span className="k">会话标识日志 · log_session_id</span>
+            <span className="v" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <button
+                type="button"
+                className={`switch ${unified?.config.log_session_id ? "on" : ""}`}
+                data-write=""
+                data-act="gw-log-session-toggle"
+                role="switch"
+                aria-label="记录会话标识"
+                aria-checked={Boolean(unified?.config.log_session_id)}
+                disabled={busy || !unified}
+                onClick={() => void toggleLogSessionId()}
+              />
+              <span className="tiny">
+                {unified?.config.log_session_id
+                  ? "开：请求日志带 sessionId，供会话阅读页「网关对话」聚合；不记正文"
+                  : "关：请求日志不写 sessionId（默认）"}
+              </span>
+            </span>
+          </div>
           <div className="kv"><span className="k">今日请求</span><span className="v">{todayStats.total > 0 ? `${todayStats.total} · 成功率 ${todayStats.rate === null ? "—" : todayStats.rate.toFixed(1) + "%"} · 换号 ${todayStats.switched}` : "0"}</span></div>
           {unifiedError ? <div className="notice" style={{ marginTop: 8 }}>统一网关配置读取失败：{unifiedError}</div> : null}
           <div className="toolbar" style={{ margin: "10px 0 0" }}>
@@ -173,6 +214,8 @@ export function GatewayOverviewSection({
           </section>
         </div>
       </div>
+      {/* P3：四网关宿主 Registry（只读聚合；数据来自 gateway_runtime_status） */}
+      <GatewayRuntimeCard />
       {/* 上游 TLS 与企业 CA（原型 v7UnifiedOverviewBody：grid 之后先 TLS；写操作走共享「配置企业 CA」抽屉） */}
       <section className="card tls-panel" data-role="tls-card" style={{ marginTop: 12 }}>
         <div className="card-head">

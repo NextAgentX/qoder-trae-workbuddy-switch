@@ -31,8 +31,8 @@ import {
 import { buildSavePayload, emptyForm, formFromProvider, validateProviderForm } from "./providers-form";
 
 describe("P3 capability manifest", () => {
-  it("列出 99 字段 / 10 个能力域 / key 唯一，且 5 个段分组都有可渲染字段", () => {
-    expect(PROVIDER_CAPABILITY_MANIFEST).toHaveLength(99);
+  it("列出 100 字段（含 peakPricing）/ 10 个能力域 / key 唯一，且 5 个段分组都有可渲染字段", () => {
+    expect(PROVIDER_CAPABILITY_MANIFEST).toHaveLength(100);
     const keys = PROVIDER_CAPABILITY_MANIFEST.map((f) => f.key);
     expect(new Set(keys).size).toBe(keys.length);
     const domains = new Set(PROVIDER_CAPABILITY_MANIFEST.map((f) => f.domain));

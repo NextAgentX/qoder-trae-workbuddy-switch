@@ -473,6 +473,9 @@ export const zh = {
   "unifiedGateway.title": "统一网关",
   "unifiedGateway.crossScope": "本网关跨全部作用域；上方的作用域选择器对它不生效。",
   "unifiedGateway.enable": "启用统一网关",
+  "unifiedGateway.allowIps": "来源 IP 白名单",
+  "unifiedGateway.allowIpsHint": "单 IP 或 CIDR（如 192.168.1.10、10.0.0.0/8、fd00::/8），逗号分隔；留空 = 不限制。回环地址始终放行；仅以真实连接来源判定，不信任转发头。",
+  "unifiedGateway.allowIpsPlaceholder": "留空不限制，如 192.168.1.0/24",
   "unifiedGateway.enableHint": "带命名空间前缀的单一入口 —— 一个 provider 用遍全部平台与版本",
   "unifiedGateway.bindAddr": "监听地址",
   "unifiedGateway.port": "端口",
@@ -517,6 +520,21 @@ export const zh = {
   "unifiedGateway.neverUsed": "从未使用",
   "unifiedGateway.revoked": "已吊销",
   "unifiedGateway.active": "启用",
+  // P3 · Key expires / readOnly（移植 magpie access/issue.go、gateway/readonly.go）。
+  "unifiedGateway.readOnly": "只读",
+  "unifiedGateway.expired": "已过期",
+  "unifiedGateway.expiresOn": "至 {time}",
+  "unifiedGateway.expiryLabel": "过期时间（留空 = 永不过期）",
+  "unifiedGateway.readOnlyLabel": "只读 Key（仅可读网关状态 / 模型清单，禁止模型调用与业务转发）",
+  "unifiedGateway.editAccess": "访问限制",
+  "unifiedGateway.accessTitle": "访问限制",
+  "unifiedGateway.accessDesc":
+    "设置「{name}」的有效期与只读标记。过期后鉴权返回 401 key_expired；只读 Key 只能读 /status 与 /v1/models；两项均可随时修改。",
+  "unifiedGateway.accessSaved": "访问限制已保存",
+  "unifiedGateway.accessInvalidExpiry": "过期时间必须晚于当前时间",
+  "unifiedGateway.routingLabel": "按 Key 路由策略（留空 = 跟随来源策略）",
+  "unifiedGateway.routingHint":
+    "覆盖来源级 upstream_routing：可选 order / rotate / usage / pace / weight / fast / drain / pace-drain / cheap 或已注册自定义策略名；仅对上游账本来源的选号生效。",
   "unifiedGateway.restore": "恢复",
   "unifiedGateway.delete": "删除",
   "unifiedGateway.revoke": "吊销",
@@ -642,6 +660,7 @@ export const zh = {
   "settings.doctor.statusSkip": "未运行",
   "settings.doctor.nextAction": "下一步：{action}",
 
+  // ---- 设置页「诊断」分区 · 出口 IP 诊断卡片（exit-ip-card.tsx，移植 cc-switch IpDiagnostics）----
   "settings.exitIp.groupTitle": "出口 IP 诊断",
   "settings.exitIp.intro":
     "点一次「开始检测」，向两个公共回显地址（icanhazip.com、ipify.org）询问来源 IP，再按观测到的 IP 反查归属地 / ISP / ASN。仅在点击时联网，平时 0 出站。",
@@ -685,6 +704,7 @@ export const zh = {
   "settings.exitIp.unknown": "未知",
   "settings.exitIp.invalidProxy": "代理地址无效（仅支持 http / https / socks5 / socks5h）。",
   "settings.exitIp.failed": "检测失败，请稍后重试。",
+
   // ---- 设置页「日志」分区 · 运行日志卡片（runtime-log-card.tsx）----
   // ⚠️ 这份是**本工具自己**的日志（网关起不来 / 切号失败 / panic）。
   //    与「网关请求日志」（JSON、面向统计）和「客户端日志」是三件不同的事 —— 文案里必须分清。

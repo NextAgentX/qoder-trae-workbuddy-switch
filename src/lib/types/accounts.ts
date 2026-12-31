@@ -359,6 +359,69 @@ export interface DoctorReport {
 }
 
 
+/** P2 · 出口 IP 诊断失败分类（与 core `exit_ip::DiagnosticError` 同源）。 */
+export type ExitIpError = "network" | "http" | "invalidResponse" | "unavailable";
+
+
+/** P2 · 单个回显源的采样结果。 */
+export interface ExitIpSample {
+  source: string;
+  ip: string | null;
+  latencyMs: number;
+  error: ExitIpError | null;
+}
+
+
+/** P2 · 出口侧 ASN / ISP / 组织。 */
+export interface ExitIpConnection {
+  asn: number | null;
+  isp: string | null;
+  org: string | null;
+}
+
+
+/** P2 · 出口侧时区。 */
+export interface ExitIpTimezone {
+  id: string | null;
+  utc: string | null;
+}
+
+
+/** P2 · 观测 IP 的归属地信息（字段缺失为 null，不臆造）。 */
+export interface ExitIpLocation {
+  ip: string;
+  country: string | null;
+  region: string | null;
+  city: string | null;
+  connection: ExitIpConnection | null;
+  timezone: ExitIpTimezone | null;
+}
+
+
+/** 出口区域自检状态（移植 magpie `egress`）。 */
+export type ExitIpEgressState = "ok" | "unsupported" | "unknown";
+
+/** 出口区域自检结果（与 core `exit_ip::EgressReport` 同源）。 */
+export interface ExitIpEgress {
+  state: ExitIpEgressState;
+  loc: string | null;
+  ip: string | null;
+  /** 判定来自用户允许出口清单（而不是 Anthropic 受支持区域列表）。 */
+  mine: boolean;
+  error: ExitIpError | null;
+  reason?: string | null;
+}
+
+/** P2 · 出口 IP 诊断报告（与 core `exit_ip::IpReport` 同源）。 */
+export interface ExitIpReport {
+  samples: ExitIpSample[];
+  location: ExitIpLocation | null;
+  locationError: ExitIpError | null;
+  /** 出口区域自检；旧后端 / 夹具缺省时按未采集处理。 */
+  egress?: ExitIpEgress | null;
+}
+
+
 /** B5 · 近 N 分钟内又被吊销 / 吊销前预警的单条账号。 */
 export interface CredentialHealthAlert {
   product: string;

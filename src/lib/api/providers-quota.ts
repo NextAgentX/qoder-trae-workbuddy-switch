@@ -44,6 +44,52 @@ export interface ProviderQuotaAlertEvaluation {
   message: string | null;
 }
 
+/**
+ * 订阅额度四态（core `derive_quota_state`）：
+ * `valid` / `expired` / `refresh_pending` / `not_found`。
+ * 本仓供应商是 API Key 模型（无 OAuth 刷新令牌）：四态由「凭据存在性 + 最近一次真实探测结果与
+ * 24h 新鲜度」推导 —— `expired` = 上游 401/403 拒绝凭据；`refresh_pending` = 未探测 / 观测过期 /
+ * 可重试失败；`not_found` = 无可用凭据。
+ */
+export interface ProviderQuotaState {
+  state: "valid" | "expired" | "refresh_pending" | "not_found" | string;
+  label: string;
+  reason: string;
+  message: string;
+  credentialFound: boolean;
+  lastProbeAt: number | null;
+  lastProbeKind: "balance" | "usage" | null;
+  lastStatus: number | null;
+  lastError: string | null;
+  staleAfterSec: number;
+  basis: string;
+}
+
+/**
+ * pace（core `compute_pace`）：按本地自然月的线性外推判断「按当前速度会不会在月底前撞线」。
+ * 与 `get_quota_forecast` 同口径（已用 ÷ 已过天数 × 剩余天数），只基于网关账本 + `quota.budget`；
+ * `available=false` 时数值字段为 `null`，UI 应显示 `—`（不估算）。
+ */
+export interface ProviderPace {
+  available: boolean;
+  reason: string | null;
+  used: number;
+  budget: number | null;
+  cycleStart: string;
+  cycleEnd: string;
+  totalDays: number;
+  elapsedDays: number;
+  remainingDays: number;
+  dailyAvgUsd: number | null;
+  projectedUsd: number | null;
+  remainingUsd: number | null;
+  daysToLimit: number | null;
+  projectedExceedDate: string | null;
+  willExceed: boolean;
+  message: string | null;
+  basis: string;
+}
+
 /** 余额探测单条（逐 Key 或单一目标）。`key` 永远是 `mask_secret` 后的掩码。 */
 export interface ProviderBalanceProbeItem {
   keyId: string;
@@ -94,6 +140,8 @@ export interface ProviderUsageProbeResult {
   alerts?: ProviderQuotaAlertEvaluation[];
   triggered?: boolean;
   alertNotifications?: ProviderQuotaAlertNotifications;
+  quotaState?: ProviderQuotaState;
+  pace?: ProviderPace;
   note?: string;
   at?: number;
   state?: Record<string, unknown>;
@@ -132,6 +180,8 @@ export interface ProviderBudgetStatusResult {
   alertsBasis?: number | null;
   triggered: boolean;
   alertNotifications?: ProviderQuotaAlertNotifications;
+  quotaState?: ProviderQuotaState;
+  pace?: ProviderPace;
   note?: string;
   state?: Record<string, unknown> | null;
   at?: number;

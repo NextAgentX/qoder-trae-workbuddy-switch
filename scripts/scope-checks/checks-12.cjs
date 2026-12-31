@@ -77,6 +77,8 @@ check("★ 聚合不是作用域：SCOPES 含 9 个平台作用域、不含 aggr
 
 
 check("★ 聚合走独立路由 /aggregate，且**不在** SCOPED_ROUTES 里", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const app = readCode("src/App.tsx");
   if (!/path="\/aggregate"/.test(app)) throw new Error("App.tsx 里没有 /aggregate 路由");
   const block = app.match(/const SCOPED_ROUTES[\s\S]*?\n\};/);
@@ -90,6 +92,8 @@ check("★ 聚合走独立路由 /aggregate，且**不在** SCOPED_ROUTES 里", 
 
 
 check("★ 聚合页没有左侧导航栏：Layout 在裸壳路由下**不渲染** aside", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const app = readCode("src/App.tsx");
   if (!/useMatch\("\/aggregate"\)/.test(app)) throw new Error("Layout 没有识别裸壳路由");
   if (!/\{bareShell \? null : \(\s*<aside/.test(app)) {

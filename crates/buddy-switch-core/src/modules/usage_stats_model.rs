@@ -31,7 +31,14 @@ use crate::modules::state_store;
 /// `output_tokens` 不再叠加 reasoning、`requestId` 改为 `线程:ordinal`（跨 rollout 文件
 /// 去重）、记录 `cost_multiplier`（优先档 2 倍费率）。低于当前版本的快照整体作废，
 /// 由下一次 sync 全量重扫重建（旧快照里双计 / 口径错误的记录不再保留）。
-pub(crate) const RECORDS_VERSION: u32 = 2;
+/// v3：输入 token 语义（`input_token_semantics`，对齐 cc-switch：0 旧口径 / 1 缓存包含 /
+/// 2 新鲜输入）、Codex 模型名去网关前缀、Codex 速率档重置与长上下文/极速档计费。
+/// 聚合层按语义还原「新鲜输入」后再算真实 Tokens 与缓存命中率（旧口径把 Codex 的
+/// 缓存包含输入直接相加，真实 Tokens 虚高、命中率被压半）。
+/// v4：DeepSeek 峰谷计价（`pricing_tier` + 供应商台账峰谷时段，对齐 cc-switch
+/// `peak_pricing.rs`），并改用流式 zstd 读取超大 Codex 压缩 rollout（补回 7 个被 128MB
+/// 解压上限拒收的文件）。
+pub(crate) const RECORDS_VERSION: u32 = 4;
 
 fn default_cost_multiplier() -> f64 {
     1.0
@@ -59,6 +66,11 @@ pub(crate) struct UsageRecord {
     pub input_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh_input_tokens: Option<u64>,
+    /// 输入 token 语义（对齐 cc-switch `input_token_semantics`）：
+    /// `None`/`Some(0)` 旧口径（缓存包含型 app 的 input 含缓存读）、`Some(1)` 含缓存读+写、
+    /// `Some(2)` 已是新鲜输入。聚合层据此还原新鲜输入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_token_semantics: Option<u8>,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
@@ -74,6 +86,10 @@ pub(crate) struct UsageRecord {
     /// `pricing_tier=fast` 的 `cost_multiplier=2`；普通档与其它 Agent 为 1.0。
     #[serde(default = "default_cost_multiplier", skip_serializing_if = "is_unit_multiplier")]
     pub cost_multiplier: f64,
+    /// 峰谷档位（对齐 cc-switch `proxy_request_logs.pricing_tier`）：`"peak"` / `"off_peak"`；
+    /// 不分峰谷的模型或未配置分峰谷供应商时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing_tier: Option<String>,
     pub total_cost_usd: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_ms: Option<u64>,
@@ -641,6 +657,7 @@ mod tests {
                 pricing_model: None,
                 input_tokens: 1,
                 fresh_input_tokens: None,
+                input_token_semantics: None,
                 output_tokens: 2,
                 cache_read_tokens: 0,
                 cache_creation_tokens: 0,
@@ -649,6 +666,7 @@ mod tests {
                 cache_read_cost_usd: 0.0,
                 cache_creation_cost_usd: 0.0,
                 cost_multiplier: 1.0,
+                pricing_tier: None,
                 total_cost_usd: 0.0,
                 latency_ms: None,
                 status_code: 200,
@@ -685,6 +703,7 @@ mod tests {
             pricing_model: None,
             input_tokens: 1,
             fresh_input_tokens: None,
+            input_token_semantics: None,
             output_tokens: 2,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
@@ -693,6 +712,7 @@ mod tests {
             cache_read_cost_usd: 0.0,
             cache_creation_cost_usd: 0.0,
             cost_multiplier: 1.0,
+            pricing_tier: None,
             total_cost_usd: 0.0,
             latency_ms: None,
             status_code: 200,

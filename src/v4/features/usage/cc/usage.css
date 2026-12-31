@@ -361,6 +361,8 @@
 #v4-app .cc-checklist-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #v4-app .cc-checklist-chevron { opacity: .5; flex-shrink: 0; }
 #v4-app .cc-checklist-panel { position: absolute; top: calc(100% + 4px); left: 0; z-index: 40; min-width: 200px; max-width: 320px; padding: 4px; border: 1px solid var(--border-strong, rgba(128,128,128,.25)); border-radius: 10px; background: var(--popover, var(--card, #fff)); box-shadow: 0 8px 24px rgba(0,0,0,.14); }
+/* 表头右侧的列设置菜单：弹层右对齐到按钮，避免被面板 overflow:hidden 裁掉右侧内容。 */
+#v4-app .cc-table-toolbar .cc-checklist-panel { left: auto; right: 0; }
 #v4-app .cc-checklist-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--foreground); font-size: 12.5px; text-align: left; cursor: pointer; }
 #v4-app .cc-checklist-item:hover:not(:disabled) { background: color-mix(in oklch, var(--primary) 10%, var(--card)); }
 #v4-app .cc-checklist-item:disabled { opacity: .45; cursor: not-allowed; }

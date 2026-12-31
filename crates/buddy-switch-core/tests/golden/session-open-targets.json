@@ -1,0 +1,57 @@
+[
+  {
+    "command": "claude",
+    "importable": false,
+    "providerId": "claude"
+  },
+  {
+    "command": "codex",
+    "importable": false,
+    "providerId": "codex"
+  },
+  {
+    "command": "gemini",
+    "importable": false,
+    "providerId": "gemini"
+  },
+  {
+    "command": "opencode",
+    "importable": false,
+    "providerId": "opencode"
+  },
+  {
+    "command": "kimi",
+    "importable": false,
+    "providerId": "kimi"
+  },
+  {
+    "command": "codebuddy",
+    "importable": false,
+    "providerId": "codebuddy"
+  },
+  {
+    "command": "copilot",
+    "importable": false,
+    "providerId": "copilot"
+  },
+  {
+    "command": "pi",
+    "importable": false,
+    "providerId": "pi"
+  },
+  {
+    "command": "omp",
+    "importable": false,
+    "providerId": "omp"
+  },
+  {
+    "command": "grok",
+    "importable": false,
+    "providerId": "grokbuild"
+  },
+  {
+    "command": "mcode",
+    "importable": false,
+    "providerId": "mcode"
+  }
+]

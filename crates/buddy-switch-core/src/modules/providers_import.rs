@@ -336,7 +336,7 @@ fn host_of(url: &str) -> String {
 
 fn valid_http_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
-    (lower.starts_with("http://") || lower.starts_with("https://")) && host_of(url).len() > 0
+    (lower.starts_with("http://") || lower.starts_with("https://")) && !host_of(url).is_empty()
 }
 
 fn clean_models(raw: Vec<String>) -> Vec<String> {
@@ -1290,6 +1290,7 @@ fn is_link_text(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     lower.starts_with("buddy-switch://")
         || lower.starts_with("magpie://")
+        || lower.starts_with("ccswitch://")
         || lower.starts_with("https://usemagpie.ai/import?")
         || lower.starts_with("http://usemagpie.ai/import?")
 }
@@ -1316,6 +1317,9 @@ fn slugify(raw: &str) -> String {
 fn parse_link(text: &str) -> Result<ParseOutcome, String> {
     let trimmed = text.trim();
     let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("ccswitch://") {
+        return parse_ccswitch_link(trimmed);
+    }
     let rest = if lower.starts_with("buddy-switch://") {
         &trimmed["buddy-switch://".len()..]
     } else if lower.starts_with("magpie://") {
@@ -1422,6 +1426,164 @@ fn parse_link(text: &str) -> Result<ParseOutcome, String> {
         key,
         models,
         from: "导入链接".to_string(),
+    });
+    Ok(outcome)
+}
+
+/// 解析 cc-switch 的深链文本（移植 cc-switch `deeplink/parser.rs` 的 provider 子集）：
+/// `ccswitch://v1/import?resource=provider&app=claude&name=…&endpoint=…&apiKey=…`
+///
+/// 不做的部分（明确拒绝 / 跳过，不静默丢字段）：
+/// - 系统级 `ccswitch://` 协议注册 / 监听（只在用户显式粘贴链接文本时解析）；
+/// - `resource=prompt|mcp|skill`（本仓导入台只导入供应商）；
+/// - `config` / `configUrl` 内联或远程配置、`usageScript` 等用量脚本字段（JS 用量脚本未移植）。
+fn parse_ccswitch_link(text: &str) -> Result<ParseOutcome, String> {
+    let rest = &text["ccswitch://".len()..];
+    let (path, query_part) = rest
+        .split_once('?')
+        .ok_or_else(|| "ccswitch 链接缺少查询参数（ccswitch://v1/import?resource=provider&…）".to_string())?;
+    let path = path.trim_matches('/');
+    if !path.eq_ignore_ascii_case("v1/import") {
+        return Err(format!(
+            "不支持的 ccswitch 链接路径：{path}（目前只支持 v1/import）"
+        ));
+    }
+    let query = query_part.split('#').next().unwrap_or(query_part);
+    let mut params: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        params.insert(percent_decode(key).to_ascii_lowercase(), percent_decode(value));
+    }
+    let get = |key: &str| -> String {
+        params
+            .get(key)
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default()
+    };
+    let resource = get("resource");
+    if resource != "provider" {
+        return Err(format!(
+            "ccswitch 链接只支持 resource=provider（收到：{resource}）"
+        ));
+    }
+    if params.contains_key("configurl") {
+        return Err("ccswitch 链接的 configUrl（远程配置）不拉取；请改用含 endpoint 的链接".to_string());
+    }
+    let app = get("app");
+    if !matches!(
+        app.as_str(),
+        "agy"
+            | "copilot"
+            | "claude"
+            | "claude-desktop"
+            | "codex"
+            | "gemini"
+            | "grokbuild"
+            | "opencode"
+            | "openclaw"
+            | "hermes"
+            | "pi"
+            | "mcode"
+            | "kimi"
+            | "dsh"
+            | "omp"
+            | "workbuddy"
+            | "zcode"
+    ) {
+        return Err(format!("ccswitch 链接的 app 不受支持：{app}"));
+    }
+    let name = get("name");
+    if name.is_empty() {
+        return Err("ccswitch 链接缺少 name 参数".to_string());
+    }
+    let mut outcome = ParseOutcome::default();
+    if !get("config").is_empty() {
+        outcome.push_skipped(&name, "ccswitch 链接的内联 config 暂不支持，请改用 endpoint 参数");
+        return Ok(outcome);
+    }
+    if !get("usagescript").is_empty()
+        || !get("usagebaseurl").is_empty()
+        || !get("usageapikey").is_empty()
+    {
+        outcome.push_skipped(&name, "ccswitch 链接携带用量查询脚本字段，本仓暂未移植 JS 用量脚本");
+        return Ok(outcome);
+    }
+    let endpoint = get("endpoint")
+        .split(',')
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_string();
+    if endpoint.is_empty() {
+        return Err("ccswitch 链接缺少 endpoint 参数".to_string());
+    }
+    let api_format = match get("apiformat").as_str() {
+        "" => match app.as_str() {
+            "claude" | "claude-desktop" => "anthropic",
+            "gemini" => "gemini",
+            "codex" => "openai-responses",
+            _ => "openai-chat",
+        }
+        .to_string(),
+        raw => match raw.to_ascii_lowercase().as_str() {
+            "anthropic" => "anthropic".to_string(),
+            "openai_chat" => "openai-chat".to_string(),
+            "openai_responses" => "openai-responses".to_string(),
+            "gemini_native" => "gemini".to_string(),
+            other => {
+                return Err(format!(
+                    "ccswitch 链接的 apiFormat 不受支持：{other}（可选 anthropic / openai_chat / openai_responses / gemini_native）"
+                ))
+            }
+        },
+    };
+    let base = match api_format.as_str() {
+        "anthropic" => anthropic_base(&endpoint),
+        "gemini" => endpoint.trim_end_matches('/').to_string(),
+        _ => strip_endpoint_suffix(&endpoint),
+    };
+    if !valid_http_url(&base) {
+        return Err("ccswitch 链接的 endpoint 不是合法的 http(s) URL".to_string());
+    }
+    let raw_models = [
+        get("model"),
+        get("haikumodel"),
+        get("sonnetmodel"),
+        get("opusmodel"),
+        get("fablemodel"),
+    ];
+    let models = clean_models(raw_models.into_iter().filter(|m| !m.is_empty()).collect());
+    // 这几家 cc-switch 要求链接至少带一个模型（同 parser.rs）。
+    if matches!(
+        app.as_str(),
+        "pi" | "mcode" | "kimi" | "dsh" | "omp" | "workbuddy" | "zcode"
+    ) && models.is_empty()
+    {
+        return Err(format!("{app} 供应商需要 model 参数，请在链接里补上 model"));
+    }
+    let key = get("apikey");
+    if key.is_empty() {
+        outcome.push_skipped(&name, "ccswitch 链接未带 apiKey 参数");
+        return Ok(outcome);
+    }
+    if key.len() > 4096 || key.chars().any(|ch| ch.is_control()) {
+        outcome.push_skipped(&name, "ccswitch 链接的 apiKey 非法");
+        return Ok(outcome);
+    }
+    let explicit_id = Some(slugify(&name)).filter(|slug| !slug.is_empty());
+    outcome.candidates.push(ParsedCandidate {
+        source: SOURCE_LINK.to_string(),
+        ref_id: explicit_id.clone().unwrap_or_else(|| stable_id("link", &name, &base)),
+        explicit_id,
+        name,
+        base_url: base,
+        api_format,
+        key,
+        models,
+        from: format!("CC Switch 深链 · {app}"),
     });
     Ok(outcome)
 }
@@ -2553,6 +2715,62 @@ model = "gpt-5-codex-fast"
         let preview = preview_with_env(&bad, SOURCE_LINK);
         assert_eq!(preview["status"], "parse_error");
         assert!(preview["error"].as_str().unwrap().contains("未知预设"));
+    }
+
+    #[test]
+    fn link_source_parses_ccswitch_provider_deeplink() {
+        let preview = {
+            let env = ProvidersEnvFixture::new(fixture_home().path()).0.with_link(
+                "ccswitch://v1/import?resource=provider&app=claude&name=CC%20Relay&endpoint=https%3A%2F%2Frelay.example.com%2Fv1&apiKey=ccswitch-secret-key-123456&model=claude-sonnet-4-5&haikuModel=claude-haiku-4-5",
+            );
+            preview_with_env(&env, SOURCE_LINK)
+        };
+        assert_eq!(preview["status"], "ok", "{preview}");
+        let candidate = &preview["candidates"][0];
+        assert_eq!(candidate["name"], "CC Relay");
+        // anthropic 格式的台账地址不带结尾 `/v1`（relay 自己拼 `/v1/messages`）。
+        assert_eq!(candidate["baseUrl"], "https://relay.example.com");
+        assert_eq!(candidate["apiFormat"], "anthropic");
+        assert_eq!(
+            candidate["models"],
+            json!(["claude-sonnet-4-5", "claude-haiku-4-5"])
+        );
+        assert!(!preview.to_string().contains("ccswitch-secret-key-123456"));
+
+        // 显式 apiFormat 折算；codex 默认 responses。
+        let codex = ProvidersEnvFixture::new(fixture_home().path())
+            .0
+            .with_link("ccswitch://v1/import?resource=provider&app=codex&name=CodexLink&endpoint=https://codex.example/v1&apiKey=sk-codex-123456&apiFormat=gemini_native");
+        let preview = preview_with_env(&codex, SOURCE_LINK);
+        assert_eq!(preview["status"], "ok", "{preview}");
+        assert_eq!(preview["candidates"][0]["apiFormat"], "gemini");
+        assert_eq!(preview["candidates"][0]["baseUrl"], "https://codex.example/v1");
+
+        // configUrl（远程配置）明确拒绝；非 provider 资源拒绝。
+        let remote = ProvidersEnvFixture::new(fixture_home().path())
+            .0
+            .with_link("ccswitch://v1/import?resource=provider&app=codex&name=Remote&configUrl=https://x.example/cfg&apiKey=sk-123");
+        let preview = preview_with_env(&remote, SOURCE_LINK);
+        assert_eq!(preview["status"], "parse_error");
+        assert!(preview["error"].as_str().unwrap().contains("configUrl"));
+        let prompt = ProvidersEnvFixture::new(fixture_home().path())
+            .0
+            .with_link("ccswitch://v1/import?resource=prompt&app=claude&name=P&content=aGk=");
+        assert_eq!(preview_with_env(&prompt, SOURCE_LINK)["status"], "parse_error");
+
+        // 内联 config / 用量脚本字段：跳过并写明原因（不静默丢字段）。
+        let inline = ProvidersEnvFixture::new(fixture_home().path())
+            .0
+            .with_link("ccswitch://v1/import?resource=provider&app=codex&name=Inline&config=e30%3D&apiKey=sk-123");
+        let preview = preview_with_env(&inline, SOURCE_LINK);
+        assert_eq!(preview["status"], "empty");
+        assert!(preview["skipped"][0]["reason"].as_str().unwrap().contains("config"));
+        let usage = ProvidersEnvFixture::new(fixture_home().path())
+            .0
+            .with_link("ccswitch://v1/import?resource=provider&app=codex&name=Usage&endpoint=https://u.example/v1&apiKey=sk-123&usageScript=ZmV0Y2goJ3gnKQ%3D%3D");
+        let preview = preview_with_env(&usage, SOURCE_LINK);
+        assert_eq!(preview["status"], "empty");
+        assert!(preview["skipped"][0]["reason"].as_str().unwrap().contains("用量"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "buddy-switch-server"
-version = "2026.12.262129"
+version = "2026.1231.1203-alpha.1"
 edition = "2021"
 description = "buddy-switch HTTP server + CLI（npm 安装形态：buddy-switch 命令启动本地 webui）"
 
@@ -16,6 +16,7 @@ buddy-switch-vault = { path = "../buddy-switch-vault" }
 axum = "0.7"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 serde_json = "1"
+base64 = "0.22"
 rust-embed = "8"
 # A2 §13.5 供应商独立端口：转发到供应商上游（rustls，与 buddy-switch-gateway 对齐，不引入 openssl-sys）。
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
@@ -23,12 +24,11 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 futures-util = "0.3"
 # 第五轮任务⑤：FX fetchedAt 严格 UTC RFC3339 秒精度（core 已以同版本使用，离线可编译）。
 chrono = "0.4"
-base64 = "0.22"
 
 [dev-dependencies]
+tempfile = "3"
 # `tower` 已在 Cargo.lock（axum 0.7 的传递依赖），仅用于路由级测试的 `oneshot` 驱动。
 tower = { version = "0.5", features = ["util"] }
 # `rusqlite` 已在依赖树中（buddy-switch-core 以同版本同 feature 使用），零网络。
 # 仅用于路由级测试构造 `workbuddy.db` 夹具。
 rusqlite = { version = "0.32", features = ["bundled"] }
-tempfile = "3"

@@ -2780,6 +2780,29 @@ pub fn realm_of(region: Region) -> RealmTag {
 /// 账本是「免费/便宜的账号优先」的依据，只在拿到真实 token 数时才写入——
 /// 宁可不写，也不要写 0 成本样本把好账号误标成免费。
 #[allow(clippy::too_many_arguments)]
+/// 缓存感知会话亲和（移植 magpie `affinity.go`）：响应带缓存命中时延长该会话的粘性绑定。
+///
+/// 没有缓存命中 / 没有会话键 / 绑定 uid 不匹配时不动；调用点在拿到 usage 的结束回调里，
+/// 失败忽略（粘性是优化，绝不能影响响应返回）。
+pub async fn note_sticky_cache_hit(
+    state: &crate::state::GatewayState,
+    sticky_key: Option<&str>,
+    uid: &str,
+    cached_tokens: Option<u64>,
+) {
+    if cached_tokens.unwrap_or(0) == 0 {
+        return;
+    }
+    let Some(key) = sticky_key else {
+        return;
+    };
+    state
+        .sticky
+        .write()
+        .await
+        .note_cache_hit(key, uid, buddy_switch_core::modules::config::now_ms());
+}
+
 pub async fn record_ledger(
     state: &GatewayState,
     uid: &str,

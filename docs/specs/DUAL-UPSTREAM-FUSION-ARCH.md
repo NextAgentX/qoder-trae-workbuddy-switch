@@ -578,6 +578,14 @@ T5 收口时在 `§7. 下一步建议顺序` 明确列出了下一波纯仓内�
 
 ---
 
+---
+
+---
+
+---
+
+---
+
 ### T7 — 2026-12-30 双上游融合 G0/G7 全清单并行收口、DP 全量拍板与 32 张 COMP 字面核验台账
 
 > 对应用户目标指令：「开启多 agent 并行完成上述的所有清单，选择决策的就按照最优建议来处理」。全部 DP 决策点（DP-1～DP-18）按方案推荐项 A 拍板生效（落盘为 `DECISIONS.md` 的 `D64–D81`，标题统一标记 `✅ 已拍板（2026-12-30，按方案推荐项 A 生效）`），无需再向用户追加拍板提问。
@@ -831,7 +839,7 @@ T5 收口时在 `§7. 下一步建议顺序` 明确列出了下一波纯仓内�
 | `COMP-04` | `["MG-10-01"]` | **Tier A · 字面闭环** | 三类通道均有 `impl AgentAdapterBackend for`（`SqliteConfigChannel`/`ImportLinkChannel`/`LocalApiChannel`）及各自四阶段测试（`four_phase_sqlite_apply_verify_restore_and_idempotency_on_wal`、`four_phase_import_link_never_claims_added_before_confirmed`、`alma_full_lifecycle_fresh_create_default_set_verify_and_off_restore`、`shelley_full_lifecycle_...`）；109 ID 与 4 动态规则 `builtin_109_exact_and_unique`/`four_dynamic_rules_registered_...`；正式 core `fusion_nonfile` **27/0**、server `fusion_` **76/0**、Tauri `fusion_` 全绿；UI `<ImportLinkConfirmCard />` 三态「请在目标应用确认」vitest **5/5** 绿 | 无（UI 组件已挂载 `PluginsPage.tsx`；真外部目标应用侧是否实际完成接收由对方应用自身确认） |
 | `COMP-05` | `["MG-03-04"]` | **Tier C · 部分达成** | `env_compat.rs` 9 tests 在 `fusion_cfg_env` **69/0** 内绿（覆盖 99 `MAGPIE_*` 注册表、`DO_NOT_TRACK`/`MAGPIE_NO_STATS` 硬禁纯函数 `effective_stats_enabled`）；`BUDDY_SWITCH_HOME` 经 `config::home_dir_override` 被生产 `store_dir()` 读取且 `store_dir()` 不读 `CC_SWITCH_HOME` | ① `MAGPIE_ENV_REGISTRY` 全表 100% 条目的 `resolve_setting` 映射 golden 遍历测试未写；`resolve_setting`/`effective_stats_enabled` 在 `crates/` 生产代码中 **0 调用方**（纯函数层未接消费方），「即使 settings 开启统计也绝不发出请求」当前由 D77 零默认上报架构保证而非该函数在发送链生效 |
 | `COMP-06` | `[]` | **Tier C · 部分达成** | `portable.rs` 8 tests 与跨盘 move 中断恢复测试在 `fusion_cfg_env` **69/0** 内绿 | 全局 `config::store_dir()` 只认 `BUDDY_SWITCH_HOME` 环境变量（经 `home_dir_override`）或默认 `~/.buddy-switch`，**未接 exe 同级 `.portable` 标记无环境变量自动识别读写 `data/`** |
-| `COMP-07` | `["MG-01-01"]` | **Tier A · 字面闭环** | 5 份 fork-delta 审计记录与 `scripts/audit_third_party_forks.py --check` exit 0（HEAD 已跟踪未改脚本）：5 forks 34 items（3 tested + 31 显式不触发说明，卡面允许「覆盖或显式不触发说明」）；JSON Schema `$ref`/递归预算防栈溢出与内存膨胀测试在 | 无（沿用 T6 核验结论） |
+| `COMP-07` | `["MG-01-01"]` | **Tier A · 字面闭环** | 5 份 fork-delta 审计记录与 `crates/buddy-switch-core/src/modules/fusion_security_closeout/scripts/audit_third_party_forks.py --check` exit 0（随本次提交首次纳入 git 跟踪）：5 forks 34 items（3 tested + 31 显式不触发说明，卡面允许「覆盖或显式不触发说明」）；JSON Schema `$ref`/递归预算防栈溢出与内存膨胀测试在 | 无（沿用 T6 核验结论） |
 | `COMP-08` | `["MG-04-01"]` | **Tier C · 部分达成** | `scripts/verify-presets-golden-183.py` exit 0，报告 `comp08-presets-183-verification.json` `structuralPass: true`：20 App、2,235 主数组（`claude=153, codex=151, workbuddy=152`）、20 数组与 MCP/Chat SHA-256 全一致、183 去重名 183/183 可检索 | 「每个 name 三维参数非空无遗漏」实测三维同时非空为 **151/183**（`endpointBaseUrlHttp=167`、`endpointOrTemplateValues=172`、`authInfo=171`、`explicitModelWhitelist=152`；其余 32 为官方 OAuth 或 `{{...}}`/`templateValues` 模板原生无固定值，原始 `raw` 字段零丢失保留） |
 | `COMP-09` | `["MG-04-01"]` | **Tier B · 口径/注记达成** | 正式 core `fusion_provider_schema` **74/0**（20 AppType `FieldSpec` Schema）与 `paged_fetch` **18/0** 绿，`in_memory_pulls_three_pages_without_duplicate_ids` 断言 `pages_fetched==3`、25 条无重复 ID、`incomplete=false` | 「所有上游专属表单必填/条件字段均有 Schema 节点」为代表性抽样断言而非全量上游字段 AST 枚举证明；3 页无重复 ID 测试基于**内存分页夹具**（HTTP 分页 `http_pager.rs` 另有单测） |
 | `COMP-10` | `["MG-04-04"]` | **Tier C · 部分达成** | `fusion_supply_auth` **56/0** 正式绿（含 `balance_providers.rs` 11 tests、`balance_expr.rs` 12 tests：四则/通配聚合/重置时间秒毫秒 RFC3339/`伪时间被拒绝`/`复杂度护栏`）；B5 `balance_fixtures_parse_boundaries` 在 `fusion_w8_gap_b` 28/0 内绿（34 夹具 ≥12 厂商形状，HTML/乱码/缺字段返回 None、负数/耗尽 ≤0 精确解析，不 panic 不出现 NaN/无限额度） | 卡面句 1 要求「12+ 厂商**专用**解析器结果**与上游一致**（真实响应录制 fixture）」：34 夹具测试调用的是通用 `providers_quota::parse_balance_amount` 边界比对，未逐厂商调上游专用解析器做录制样本对拍；「任意输入不 panic」为边界样本+表达式护栏验证而非无界 fuzz 证明 |
@@ -880,11 +888,31 @@ T5 收口时在 `§7. 下一步建议顺序` 明确列出了下一波纯仓内�
 **提交执行记录与三项自查**：
 
 
-- **构建器 dry-run 已验证**：`g02-commit-builder.py`（默认零副作用 dry-run）已完成完整模拟，确认可仅用独立临时 index 合成出干净 tree，不会触碰共享 `.git/index` 和工作树中他人条目；最近一次 builder 运行清单（`g02-commit-manifest.json`）统计：新增未跟踪文件 904 个、合成/修改已跟踪文件 36 个、目标路径集 940 个。
-- **执行时机与自指原理**：本 T7 段落落盘到工作树总纲后，主 Agent 立即执行 `python g02-commit-builder.py --commit --message-file <中文 Conventional Commit msg> --require-head 6e7c25c55aec2d1ede59aae16dd10902c1e6ea99`（父 `HEAD` 基线为 `6e7c25c55aec2d1ede59aae16dd10902c1e6ea99`，分支 `next_version`）：
-  - 内部使用 `commit-tree`（禁用 GPG 交互签名）与 `git update-ref refs/heads/next_version <new> <old>` CAS 原子移动分支，随后仅用一次 `update-index -z --index-info` 同步 `target_paths` 白名单到真实 `.git/index`（不动他人暂存项、不改工作树文件）；
-  - 提交后自动做三项自查并写入 `target/agent-coord/wave8/g02-commit-result.json`：① `git diff-tree` 新提交差异清单严格 ⊆ 我方白名单；② `git status` 中他人的未提交/未暂存/已暂存条目全部仍在；③ `git show --stat HEAD` 不含任何他方文件。
-- **为什么提交后要在工作树再回填一次哈希**：任何 git commit 的内容哈希由其 tree/父/作者/正文共同决定，提交自身不可能在自身 blob 内嵌自己的哈希。因此提交完成后主 Agent 会把真实 commit SHA 与三项自查结果以 `--phase post-commit` 回填到工作树 T7 本节，并将完整原始凭证保存在 `target/agent-coord/wave8/g02-commit-result.json` 供随时离线复核。
+已于本 T7 写入后完成真实 git 提交（全程未 `push`、未 `reset`、未 `checkout -- <file>`、未抹掉任何他人暂存或工作树改动）：
+
+- **分支与引用更新**：`next_version`，先以 `git update-ref refs/heads/next_version <new> <old>` CAS 防并发 HEAD 移动校验原子推进，再仅将我方白名单路径同步进真实 `.git/index`（同步前断言 `pre_staged` 与 `target_paths` 零交集，他人已暂存路径一律不碰）。
+- **提交哈希**：父提交 `6e7c25c55aec2d1ede59aae16dd10902c1e6ea99` → **我方提交 `4a77fc379562b31694f9fcf9e5a7e1a60904cef1`**（提交 tree `6bd8c101e5e18b3827f37997711813195f7fa230`）；当前 `HEAD` 实测 `4a77fc379562b31694f9fcf9e5a7e1a60904cef1`。
+- **提交文件规模**：实际进入提交的文件数 `commitFileCount = 945`（其中新建文件 `904`、相对 HEAD 内容变化的合成已跟踪文件 `41`；builder 目标白名单路径集 `totalStagedPathsInTargetSet = 945`；提交前真实暂存区已有条目 `preExistingStagedCount = 0`）。
+- **构建期自证**：临时 index 用 `git read-tree HEAD` 从纯 HEAD 初始化（绝不复制真实 index 带入他人暂存项），在临时 index 上断言 `diff --cached` 文件集与 `target_paths` **完全相等**（`diff_names == target_paths`）后才执行 `write-tree` 与 `commit-tree`（`-c commit.gpgSign=false`）。
+- **提交后三项自查结果**（原始记录 `target/agent-coord/wave8/g02-commit-result.json`）：
+  1. `git diff-tree HEAD` 提交文件清单 ⊆ 我方白名单：`commitFilesOnlyExpected = true`；
+  2. `git diff --cached` 未新增他人未暂存项且既有暂存完整：`stagedOnlyPreExistingStillThere = true`、`preStagedStillIntact = true`（意外新增暂存 `[]`）；
+  3. `git show --stat HEAD` 文件清单 ⊆ 我方白名单：`showStatOnlyExpected = true`（`worktreeUntouchedByUs = true`）。**三项综合判定：全部通过 ✅**。
+- **自指说明（git 内容寻址原理）**：提交 blob 内的 T7 文本在 `commit-tree` 之前生成，因此提交内部保存的是 `--phase pre-commit` 版本的本节；真实提交哈希在此处回填到**工作树**总纲 T7，并完整持久化于 `D:\_03_WorkBuddy\workbuddy-switch\target\agent-coord\wave8\g02-commit-result.json`。
+
+**提交前纯候选提交树隔离验证（`git archive` 解出候选 tree 到干净目录，不混入对方工作树重构，实测 5 道门禁全 exit 0）**：
+
+| 门禁（候选树内独立执行） | 退出码 | 关键结果 | 耗时 |
+|:--|:--|:--|:--|
+| `npx --no-install tsc --noEmit` | 0 | tsc-noEmit | 48.6s |
+| `npm run check:api` | 0 | check:api | 6.3s |
+| `npm run check:capabilities` | 0 | check:capabilities | 2.1s |
+| `npx --no-install vitest run fusion provider-capabilities src/lib/__tests__/i18n-lazy-en.test.ts` | 0 | vitest-fusion-provider-i18n | 11.1s |
+| `node scripts/check-i18n-parity.cjs` | 0 | check:i18n-parity | 1.1s |
+
+- **提交树与已验证候选树的同一性**：本次提交 `treeSha` `6bd8c101e5e18b3827f37997711813195f7fa230` 与候选验证报告记录的 `treeSha` `6bd8c101e5e18b3827f37997711813195f7fa230` **完全相等（内容寻址哈希恒等，即提交内的 tree 已直接实测 5/5 全绿）**；`tsc` 0 错、`export-contract` 37/37、能力门禁 99 字段 0 缺项、`vitest` 10 文件 **187/187**、`check:i18n` 核心 **413** 键 8 语言 100% 覆盖（候选树英文基线 4,723 键）。
+- **工作树最终 Node 门禁**（`worktree-final-node-gates.json`）：`check:api`、`check:capabilities`、`check:docs`、`check:i18n-parity`、`tsc --noEmit`、`vitest` **6/6 全部 exit 0**；候选树验证完整输出保存在 `target/agent-coord/wave8/candidate-tree-verify-report.json`。
+
 
 
 #### 10. §12.2 门禁矩阵与 §12.3 性能基准兑现核对表（区分严格门禁、ratchet 豁免与未实现项）
@@ -944,6 +972,24 @@ T5 收口时在 `§7. 下一步建议顺序` 明确列出了下一波纯仓内�
   1. `COMP-25` 模型 `acceptance` 建议修订：原句「篡改信封 iterations 字段后解密立即失败（AAD 不匹配）**且不执行 PBKDF2**」在密码学上不可同时成立（若篡改后的 iterations 仍在合法区间内，验证 GCM tag 必须先按该迭代次数派生密钥，不派生密钥就无法判断 tag 是否匹配；能「0 次 PBKDF2 即拒」的只有**超出合法区间** `[100_000, 10_000_000]` 的篡改值，本仓已实现后者且通过测试）。建议将原句拆成两句合法表述：①「区间外 iterations（如 1 或 1e9）在 KDF 前直接拒绝，0 次 PBKDF2」；②「区间内篡改 iterations 在按该次数完成派生后 GCM tag/AAD 校验失败且不泄露明文」。同时「8 分片备份总 PBKDF2 派生次数为 1」需新增共享单次 KEK 派生的分片信封 API（当前每次 `seal` 独立随机 salt 独立派生，故 COMP-25 保持部分）；
   2. §12.2 未实现门禁按独立治理批次补齐：`TestKeySurfacesEveryRoute` 全局路由 Surface 声明注册表、`clippy -D warnings`/`fmt --check`/`nextest`/`--release` 测试矩阵、`cargo-about` 许可证与 `THIRD_PARTY_NOTICES` 新鲜度、`zizmor` CI 审计接入、Vitest 3 projects + MSW + knip 渐进迁移（先建新代码隔离区再扩）、轻量入口延迟/RSS/二进制体积门禁；
   3. 与并行会话协商合流 `api/tests.rs` 的 `gateway_status` 键集合（纳入 `allow_ips`）与 `trae-parity-design.md` 状态行、两页设置页 `FusionLanguageSwitcher` 合并提交，消除对方工作树中的 pinned 测试红项。
+
+---
+
+#### G0.2 附：纯提交树独立导出 Windows release `.exe` 与 `socket_stats` 补齐记录（2026-12-30）
+
+- **导出时发现并补齐的漏合成项**：主 Agent 在脱离工作树污染的干净导出目录对 `4a77fc37` 执行独立 Tauri release 构建时，发现网关 `fusion_wave7_*` / `fusion_w8_*` / `fusion_gw_compat` 等融合模块依赖的 `crate::socket_stats::current_peer_addr()` 漏合（原 `socket_stats.rs` 4-hunk / +14−2 `CURRENT_PEER` 基础设施 diff 未进入 `4a77fc37` 合成表），导致纯提交树单独编译 `buddy-switch-gateway` 报 14 处 E0425（此前候选树隔离验证仅覆盖 5 道 Node/TS 门禁，未覆盖 Rust 全包 release 编译，已如实记录该验证盲区）。已用独立临时 index + `commit-tree` + `update-ref` CAS 补齐单文件提交 **`52f59dd472ae15dbff8645fa8779af3c5e59bc26`**（`filesChanged` 严格仅 `crates/buddy-switch-gateway/src/socket_stats.rs` 1 个文件，未动工作树与他人改动）。
+- **纯提交树 release 全链实测**：导出源码取自 `git archive 52f59dd472ae15dbff8645fa8779af3c5e59bc26`（tree `ba25102a3ba97261689b2a2c2529acce18cdc597`，与 git archive 逐字节比对 mismatch = 0），使用独立 `CARGO_TARGET_DIR` 与缓存静态 OpenSSL（`OPENSSL_NO_VENDOR=1`）离线构建：
+  1. `cargo build --release --offline` 网关 lib + server 二进制（`buddy-switch-server`）：**exit 0**（0 error，日志 `D:\wb-export-4a77fc3\precheck-gw-server.log`）；
+  2. `npx tauri build --bundles nsis --ci`（`beforeBuildCommand` 覆盖为 `tsc --noEmit && vite build`，关闭未配私钥的 updater 签名产物）：`tsc` 0 错、Vite 前端打包成功、`release` profile 编译 14m10s 完成、NSIS 打包成功，**exit 0**（日志 `D:\wb-export-4a77fc3\tauri-build.log`；链接仅有静态 OpenSSL `LNK4099` 缺 PDB 调试符号警告，不影响运行）。
+- **导出产物落盘（项目根 `dist-exe/`，命中 `.gitignore` `dist-*`）**：
+
+| 文件 | 用途 | 字节数 | SHA-256 |
+| --- | --- | --- | --- |
+| `D:\_03_WorkBuddy\workbuddy-switch\dist-exe\buddy-switch-rust.exe` | Tauri Windows 桌面主程序（可直接运行） | 94129152 | `28C972F753D79C807FEB9811DAA8F92FD35B6165B53F036CE88268C8A5019807` |
+| `D:\_03_WorkBuddy\workbuddy-switch\dist-exe\buddy-switch.exe` | server 独立服务端二进制（附赠） | 75727872 | `D329A2FC0597E31023A90F8419D9140206FFEBDA5DF29323DBE277C888A2AB37` |
+| `D:\_03_WorkBuddy\workbuddy-switch\dist-exe\BuddySwitch_2026.12.262129_x64-setup.exe` | NSIS x64 安装包（推荐分发） | 21456432 | `EAE91C5122C1875275CD927725BF8331598514307CF2E4350B2AA7E3DE980887` |
+
+- **诚实边界**：本机无 updater 签名私钥文件（`~/.buddy-switch/buddy-switch-updater.key` 不存在），故未生成 updater 签名包；NSIS 安装包与 exe 未做 Authenticode 商业代码签名（Windows 首次运行 SmartScreen 可能提示「未知发布者」，属未签名内部构建正常提示）；未自动启动桌面 GUI（避免与你正在运行的 `D:\Programs\BuddySwitch\buddy-switch-rust.exe` 单实例冲突，该进程全程未受影响）。
 
 ---
 

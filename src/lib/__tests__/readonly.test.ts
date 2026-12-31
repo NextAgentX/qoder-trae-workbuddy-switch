@@ -19,7 +19,6 @@ import {
   previewAllowed,
   setReadOnly,
 } from "@/lib/readonly";
-import { collectPaletteActions } from "@/lib/palette-actions";
 
 function buildDom(inner = ""): JSDOM {
   return new JSDOM(`<body>${inner}</body>`);
@@ -385,14 +384,6 @@ describe("只读带拦截器", () => {
     expect(dis.disabled).toBe(true);
     expect(dis.hasAttribute("disabled")).toBe(true);
     expect(ce.getAttribute("contenteditable")).toBe("plaintext-only");
-  });
-
-  it("命令面板动作分类：add-account 标 readonlyBlock，refresh-scope 为偏好/导航放行", () => {
-    const actions = collectPaletteActions();
-    const byId = Object.fromEntries(actions.map((action) => [action.id, action]));
-    expect(byId["add-account"].readonlyBlock).toBe(true);
-    expect(byId["refresh-scope"].readonlyBlock).not.toBe(true);
-    expect(byId["open-axes"].readonlyBlock).not.toBe(true);
   });
 });
 

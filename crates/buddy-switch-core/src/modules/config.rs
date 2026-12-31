@@ -943,6 +943,8 @@ pub fn load_switch_config() -> Value {
     default_switch_config()
 }
 
+/// 保存账号切换配置（只保留已知字段）。
+///
 /// Wave 8 生产接线：本函数经桌面 `save_switch_config` 命令与 Server `api_save_switch_config`
 /// 共同调用，统一走 `fusion_config_io::write_config_transactional_in_roots` 事务内核
 /// （跨进程文件锁 + 写前恢复 + begin/commit 原子事务 + 提交后哈希校验），并限制落点必须在
@@ -1124,7 +1126,7 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
 ///    —— 后者在「写入 → chmod」之间留了一个真实可读窗口；
 /// 2. 仍然显式 `set_permissions` 一次：目标文件若**已存在且是 0644**（升级前的历史文件），
 ///    仅靠创建参数改不了它的模式（`create` 不会重置已有文件的权限）。
-fn write_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+fn write_private_file(path: &Path, content: &[u8], fsync: bool) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write as _;
@@ -1137,6 +1139,9 @@ fn write_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
             .open(path)?;
         file.write_all(content)?;
         file.flush()?;
+        if fsync {
+            file.sync_all()?;
+        }
         drop(file);
         // 历史文件（升级前按 umask 建的 0644）必须在这里被纠正。
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -1144,7 +1149,12 @@ fn write_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        std::fs::write(path, content)
+        std::fs::write(path, content)?;
+        if fsync {
+            // Windows：FlushFileBuffers 需要写句柄，不能只读打开。
+            std::fs::OpenOptions::new().write(true).open(path)?.sync_all()?;
+        }
+        Ok(())
     }
 }
 
@@ -1166,17 +1176,33 @@ pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
 }
 
 pub fn atomic_write_bytes(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    atomic_write_bytes_with_fsync(path, content, false)
+}
+
+/// 与 [`atomic_write_bytes`] 相同，但可选择在 rename 前 `fsync` 文件、rename 后 `fsync` 父目录。
+///
+/// `fsync = true` 用于「断电 / 崩溃后必须保住」的写（账号库、密钥库、事务 pending 文件）；
+/// 普通缓存 / 日志继续用 `false`，避免每次写都等磁盘。
+pub fn atomic_write_bytes_with_fsync(
+    path: &Path,
+    content: &[u8],
+    fsync: bool,
+) -> std::io::Result<()> {
+    // dotfiles 场景：目标可能是符号链接，必须写穿到最终文件；否则 rename 会把链接
+    // 本身替换成普通文件（链接目标永远不更新）。
+    let resolved = resolve_symlink_target(path);
+    let path = resolved.as_path();
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let tmp = path.with_file_name(format!("{file_name}.tmp-{}", uuid::Uuid::new_v4().simple()));
-    if let Err(e) = write_private_file(&tmp, content) {
+    if let Err(e) = write_private_file(&tmp, content, fsync) {
         eprintln!("[atomic] write tmp FAILED: {e}");
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    if let Err(e) = rename_with_retry(&tmp, path) {
         // ★ rename 失败时**必须清掉临时文件** —— 否则目标目录里会留下一个
         //   `xxx.tmp-<uuid>` 垃圾（实测：目标被一个**目录**占住时就会这样）。
         //   在**用户客户端的数据目录**里留垃圾比写失败更坏：客户端可能把它当数据扫。
@@ -1184,7 +1210,90 @@ pub fn atomic_write_bytes(path: &Path, content: &[u8]) -> std::io::Result<()> {
         eprintln!("[atomic] rename FAILED: {e}");
         return Err(e);
     }
+    // ★ rename 只保证「目录项指向新 inode」，不保证目录项本身落盘；要保住 rename
+    //   本身，还得 fsync 父目录（POSIX）。Windows 不支持对目录 sync，跳过。
+    #[cfg(unix)]
+    if fsync {
+        if let Some(parent) = path.parent() {
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+    }
     Ok(())
+}
+
+/// 文本版的 [`atomic_write_bytes_with_fsync`]。
+pub fn atomic_write_with_fsync(
+    path: &Path,
+    content: &str,
+    fsync: bool,
+) -> std::io::Result<()> {
+    atomic_write_bytes_with_fsync(path, content.as_bytes(), fsync)
+}
+
+/// 文件替换（rename）带 Windows 瞬时占用重试。
+///
+/// Windows 上杀软 / 索引器 / 客户端进程短暂打开目标文件时，`MoveFileExW` 会返回
+/// `ERROR_ACCESS_DENIED(5)` / `ERROR_SHARING_VIOLATION(32)` / `ERROR_LOCK_VIOLATION(33)`；
+/// 单次 rename 直接失败会把一次可恢复的瞬时冲突变成写失败（参考 magpie 的 Windows
+/// 文件重试策略）。最多重试 20 次（退避 25/50/75/100ms 封顶，总等待约 1.7s）；
+/// 非瞬时错误（如目标被目录占住）立刻失败，不拖慢调用方。
+pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const MAX_ATTEMPTS: u32 = 20;
+        for attempt in 1..=MAX_ATTEMPTS {
+            match std::fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if is_transient_windows_rename_error(&error) && attempt < MAX_ATTEMPTS =>
+                {
+                    let backoff_ms = 25 * u64::from(attempt.min(4));
+                    std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!("MAX_ATTEMPTS >= 1 保证循环要么返回要么重试")
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
+}
+
+#[cfg(windows)]
+fn is_transient_windows_rename_error(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5) | Some(32) | Some(33))
+}
+
+/// 跟随符号链接到最终写入目标（最多 8 跳防环）。
+///
+/// - 不存在 / 不是链接：原样返回；
+/// - 相对链接：相对**链接所在目录**解析；
+/// - 解析失败：返回当前路径（由后续写入报真实错误，不静默改道）。
+pub(crate) fn resolve_symlink_target(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for _ in 0..8 {
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let Ok(target) = std::fs::read_link(&current) else {
+                    return current;
+                };
+                current = if target.is_absolute() {
+                    target
+                } else {
+                    current
+                        .parent()
+                        .map(|parent| parent.join(&target))
+                        .unwrap_or(target)
+                };
+            }
+            _ => return current,
+        }
+    }
+    current
 }
 
 // ---------------------------------------------------------------------------
@@ -1479,6 +1588,29 @@ pub async fn authed_json_request_for(
 mod tests {
     use super::*;
     use crate::modules::region::Region;
+
+    /// A5：目标是符号链接时写入必须落到最终文件（dotfiles 场景），链接本身保留。
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_follows_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-symlink-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.json");
+        let link = dir.join("link.json");
+        std::fs::write(&real, b"old").unwrap();
+        symlink(&real, &link).unwrap();
+
+        atomic_write_bytes(&link, b"new").expect("写穿链接");
+        assert_eq!(std::fs::read(&real).unwrap(), b"new", "必须写到链接目标");
+        let meta = std::fs::symlink_metadata(&link).unwrap();
+        assert!(meta.file_type().is_symlink(), "链接本身必须保留");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 回归上游 issue #94：网关 401 返回的**整页 HTML** 要归一化为可读信息，
     /// 不能把 `<html>…` 原样塞进通知与界面卡片。
@@ -2108,6 +2240,32 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
+
+    /// A4：可选 fsync 写入不得改变内容语义，且 rename 后不留临时文件。
+    #[test]
+    fn atomic_write_with_fsync_writes_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-fsync-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        ensure_private_dir(&dir).expect("建目录");
+        let path = dir.join("durable.json");
+
+        atomic_write_bytes_with_fsync(&path, b"{\"ok\":true}", true).expect("fsync 写");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"ok\":true}",
+            "fsync 只影响落盘时机，不得改变内容"
+        );
+        let leftover = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().contains(".tmp-"));
+        assert!(!leftover, "rename 后不得留下临时文件");
+
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
     /// Wave 8 生产接线回归：事务化 `save_switch_config` 落盘内容归一化、顶层无 `.tmp-` 残留、
     /// `WriteRootPolicy` 根外落点被拒绝，以及启动恢复入口在无 journal / 有 journal 两种状态下幂等。
     ///
@@ -2190,5 +2348,4 @@ mod tests {
         assert!(err.is_err(), "根外目标必须被 WriteRootPolicy 拒绝");
         assert!(!outside.exists(), "被拒绝后不得创建根外文件");
     }
-
 }

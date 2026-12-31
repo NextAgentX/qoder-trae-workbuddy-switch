@@ -14,7 +14,9 @@ import type {
   ProviderBudgetStatusResult,
   ProviderCheckinResult,
   ProviderModelsRefreshResult,
+  ProviderPace,
   ProviderQuotaAlertEvaluation,
+  ProviderQuotaState,
   ProviderUsageProbeResult,
   ProviderWarmupResult,
 } from "../api/providers-quota";
@@ -24,6 +26,41 @@ const DEMO_PLAN_USD = 100;
 const DEMO_USED_MONTH = 62.4;
 const DEMO_USED_TODAY = 3.6;
 const DEMO_BALANCE = 37.6;
+
+// P4 B4 · 四态 + pace 演示夹具（固定值，与 DEMO_AT 的自然月窗口近似；不代表真实推导结果）。
+const DEMO_QUOTA_STATE: ProviderQuotaState = {
+  state: "valid",
+  label: "有效",
+  reason: "fresh_observation",
+  message: "最近一次真实探测成功且未超过 24 小时。",
+  credentialFound: true,
+  lastProbeAt: DEMO_AT,
+  lastProbeKind: "balance",
+  lastStatus: 200,
+  lastError: null,
+  staleAfterSec: 86_400,
+  basis: "演示数据：四态由凭据存在性 + 最近一次真实探测结果与新鲜度推导。",
+};
+
+const DEMO_PACE: ProviderPace = {
+  available: true,
+  reason: null,
+  used: DEMO_USED_MONTH,
+  budget: DEMO_PLAN_USD,
+  cycleStart: "2026-09-01",
+  cycleEnd: "2026-09-30",
+  totalDays: 30,
+  elapsedDays: 20,
+  remainingDays: 10,
+  dailyAvgUsd: 3.12,
+  projectedUsd: 93.6,
+  remainingUsd: DEMO_BALANCE,
+  daysToLimit: 13,
+  projectedExceedDate: null,
+  willExceed: false,
+  message: "按当前速度（$3.12/天）月底约 $93.60，未超预算 $100.00。",
+  basis: "演示数据：pace = 本月已用 ÷ 已过天数 × 剩余天数（固定夹具）。",
+};
 
 function payloadOf(args?: Record<string, unknown>): Record<string, unknown> {
   const raw = args?.payload ?? args;
@@ -114,6 +151,8 @@ function demoUsage(providerId: string): ProviderUsageProbeResult {
     balance,
     alerts,
     triggered: false,
+    quotaState: DEMO_QUOTA_STATE,
+    pace: DEMO_PACE,
     note: "演示数据：已用与余额均为固定夹具值，不代表真实用量。",
     at: DEMO_AT,
     state: {
@@ -160,6 +199,8 @@ function demoBudgetStatus(providerId: string): ProviderBudgetStatusResult {
     alerts,
     alertsBasis: DEMO_USED_MONTH,
     triggered: false,
+    quotaState: DEMO_QUOTA_STATE,
+    pace: DEMO_PACE,
     note: "演示数据：已用 / 封顶水位均为固定夹具值。",
     state: null,
     at: DEMO_AT,

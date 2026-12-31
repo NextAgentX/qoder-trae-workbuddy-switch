@@ -23,7 +23,7 @@ pub(crate) use serde_json::{json, Value};
 pub(crate) use buddy_switch_core::modules::{
     account, agent_wiring, auth_file, backup, checkin, client_limits, client_settings,
     codebuddy_cli, codebuddy_memory, config, credit_usage, credits, diagnostics, export_import,
-    gateway_ledger, migrate, oauth, platform_manifest, plugins, process, programs, qoder, refresh,
+    exit_ip, gateway_ledger, migrate, oauth, platform_manifest, plugins, process, programs, qoder, refresh,
     region::Region, region::RegionFilter, rotate, schedule, scheduler, session, session_bundle,
     skill, switch, token_daily, token_stats, trae, travel, update, vscode_session,
 };
@@ -61,6 +61,7 @@ pub(crate) use buddy_switch_core::modules::trae::region::TraeRegion;
 // handler 函数经 `pub use` 进入 `api` 作用域，路由表与 `crate::api::` 外部路径保持不变。
 #[path = "accounts.rs"]
 mod accounts_handlers;
+pub use accounts_handlers::*;
 #[path = "fusion_wave4.rs"]
 mod fusion_wave4_handlers;
 pub use fusion_wave4_handlers::*;
@@ -90,8 +91,6 @@ pub use fusion_nonfile_link_handlers::*;
 #[cfg(test)]
 #[path = "fusion_wave56_routes_smoke.rs"]
 mod fusion_wave56_routes_smoke;
-
-pub use accounts_handlers::*;
 #[path = "backup.rs"]
 mod backup_handlers;
 pub use backup_handlers::*;
@@ -181,6 +180,7 @@ pub fn router() -> Router {
 /// 管理面 API 路由（**不含 fallback**）。
 fn api_routes() -> Router {
     Router::new()
+        .route("/api/status", get(api_status))
         .route("/api/fusion-wave4/strategy-pick-preview", post(api_fusion_strategy_pick_preview))
         .route("/api/fusion-wave4/netproxy-decide-preview", post(api_fusion_netproxy_decide_preview))
         .route("/api/fusion-wave4/region-alias-resolve", post(api_fusion_region_alias_resolve))
@@ -228,8 +228,9 @@ fn api_routes() -> Router {
         .route("/api/fusion-exec/models-fetch", post(api_fusion_exec_models_fetch))
         .route("/api/fusion-exec/provider-import", post(api_fusion_exec_provider_import))
         .route("/api/fusion-nonfile/link-verify-preview", post(api_fusion_nonfile_link_verify_preview))
-        .route("/api/status", get(api_status))
         .route("/api/doctor", get(api_doctor))
+        // P2 · 出口 IP 诊断（显式触发；默认 0 出站；POST 因为带可选代理地址，且不落访问日志）。
+        .route("/api/exit-ip/diagnose", post(api_diagnose_exit_ip))
         .route("/api/accounts", get(api_accounts))
         // P5 T03 · 参数化命令（`scope` 决定平台与区域）。旧路由（/api/accounts、/api/account/remark、
         // /api/delete）保留为别名，故这里用**新路径**，避免与旧路由同路径冲突。
@@ -681,6 +682,8 @@ fn api_routes() -> Router {
         .route("/api/proxy/enable", post(api_proxy_enable))
         .route("/api/proxy/disable", post(api_proxy_disable))
         .route("/api/gateway/status", get(api_gateway_status))
+        // P3：四网关宿主运行状态（管理面聚合；桌面端同名命令同形）。
+        .route("/api/gateway/runtime-status", get(api_gateway_runtime_status))
         // 账号池：人工解除某账号的禁用（禁用是终态且落盘，此前**没有任何出口**）。
         .route("/api/gateway/pool/revive", post(api_gateway_revive_account))
         .route("/api/gateway/risk/recover", post(api_gateway_risk_recover))
@@ -956,6 +959,11 @@ fn api_routes() -> Router {
         .route(
             "/api/unified-gateway/keys/client",
             post(api_unified_gateway_update_key_client),
+        )
+        // ★ 访问约束（过期时间 / 只读标记；与配额策略、命名空间授权正交）。
+        .route(
+            "/api/unified-gateway/keys/access",
+            post(api_unified_gateway_update_key_access),
         )
         .route(
             "/api/unified-gateway/keys/usage",

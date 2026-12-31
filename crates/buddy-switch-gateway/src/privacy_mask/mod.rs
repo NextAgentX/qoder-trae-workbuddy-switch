@@ -1350,6 +1350,72 @@ mod tests {
         assert_eq!(out, original);
     }
 
+    /// 移植 magpie `redact/putback.go` 的评估结论（不是遗漏）：
+    /// 本仓脱敏是**确定性**的（同值同占位 / 同伪形），且请求侧会对回传的 assistant /
+    /// thinking 文本重新脱敏、`signature` 字段两侧都跳过 ⇒ 响应回填后的真实值在下一轮
+    /// 会被换回**同一个**占位符，签名所覆盖的文本逐字一致，无需额外的「还原映射表」。
+    #[test]
+    fn masked_signed_turn_roundtrips_without_putback_map() {
+        clear_values();
+        let mut opts = MaskOptions::mask_mode(Action::Mask);
+        opts.shape = true;
+        let original = json!({
+            "messages": [
+                {"role": "user", "content": "我的邮箱是 alice@acme.io"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "用户邮箱 alice@acme.io", "signature": "SIG-UNCHANGED"},
+                        {"type": "text", "text": "已记录 alice@acme.io"}
+                    ]
+                }
+            ]
+        });
+        // 第一轮：发给上游的请求（脱敏后）。
+        let mut first = original.clone();
+        mask_json_value_in_place(&mut first, &opts);
+        let assistant = &first["messages"][1]["content"];
+        let masked_thinking = assistant[0]["thinking"].as_str().unwrap().to_string();
+        let masked_text = assistant[1]["text"].as_str().unwrap().to_string();
+        let signature = assistant[0]["signature"].as_str().unwrap().to_string();
+        assert!(!masked_thinking.contains("alice@acme.io"));
+        assert!(!masked_text.contains("alice@acme.io"));
+        assert_eq!(signature, "SIG-UNCHANGED", "签名在请求侧跳过脱敏");
+
+        // 厂商响应带占位符 → 回填给客户端（真实值回来，签名原样）。
+        let mut response = json!({
+            "content": [
+                {"type": "thinking", "thinking": masked_thinking, "signature": signature},
+                {"type": "text", "text": masked_text}
+            ]
+        });
+        restore_json_value_in_place(&mut response);
+        let restored_thinking = response["content"][0]["thinking"].as_str().unwrap();
+        let restored_text = response["content"][1]["text"].as_str().unwrap();
+        assert!(restored_thinking.contains("alice@acme.io"));
+        assert!(restored_text.contains("alice@acme.io"));
+        assert_eq!(response["content"][0]["signature"], "SIG-UNCHANGED");
+
+        // 第二轮：客户端把带真实值的 assistant 轮回传 → 再次脱敏必须逐字回到第一轮。
+        let mut second = json!({
+            "messages": [
+                {"role": "user", "content": "我的邮箱是 alice@acme.io"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": restored_thinking, "signature": signature},
+                        {"type": "text", "text": restored_text}
+                    ]
+                }
+            ]
+        });
+        mask_json_value_in_place(&mut second, &opts);
+        assert_eq!(
+            second["messages"][1]["content"], first["messages"][1]["content"],
+            "确定性重脱敏保证签名覆盖的文本与第一轮逐字一致"
+        );
+    }
+
     #[test]
     fn username_and_ip_use_standin_even_without_shape() {
         clear_values();
@@ -1448,6 +1514,47 @@ mod tests {
             );
             assert_ne!(out.text, *input, "命中必须被替换：{input:?}");
             assert_eq!(restore(&out.text), *input, "回填必须还原：{input:?}");
+        }
+    }
+
+    #[test]
+    fn gitleaks_aligned_rules_cover_cloud_tools_and_webhooks() {
+        clear_values();
+        let opts = MaskOptions::mask_mode(Action::Mask);
+        let discord_bot = format!("M{}.BBBBBB.{}", "A".repeat(23), "C".repeat(27));
+        // 仅用固定的虚构填充生成样本，保留每个规则族的格式和长度。
+        let cases: Vec<(String, &str)> = vec![
+            (format!("LTAI{}", "TEST00".repeat(3)), "API_KEY"),
+            (format!("AKID{}", "TEST".repeat(8)), "API_KEY"),
+            (format!("glrt-{}00", "TEST_0".repeat(4)), "API_KEY"),
+            (format!("shpat_{}", "face".repeat(8)), "API_KEY"),
+            (format!("GOCSPX-{}", "FIXTURE".repeat(4)), "API_KEY"),
+            (format!("lin_api_{}", "TEST".repeat(10)), "API_KEY"),
+            (format!("figd_{}", "TEST".repeat(10)), "API_KEY"),
+            (format!("SK{}", "dead".repeat(8)), "TOKEN"),
+            (format!("000000000:AA{}", "TST".repeat(11)), "TOKEN"),
+            (discord_bot, "TOKEN"),
+            (
+                format!(
+                    "https://hooks.slack.com/services/TTEST0000/BTEST0000/{}",
+                    "TEST".repeat(6)
+                ),
+                "TOKEN",
+            ),
+            (
+                format!("aws_secret_access_key = {}", "TEST+/00".repeat(5)),
+                "SECRET",
+            ),
+        ];
+        for (input, kind) in cases {
+            let out = mask(&input, &opts);
+            assert!(
+                out.hits.iter().any(|hit| hit.kind == *kind),
+                "expected {kind} in {input:?}, got {:?}",
+                out.hits.iter().map(|hit| &hit.kind).collect::<Vec<_>>()
+            );
+            assert_ne!(out.text, input, "命中必须被替换：{input:?}");
+            assert_eq!(restore(&out.text), input, "回填必须还原：{input:?}");
         }
     }
 

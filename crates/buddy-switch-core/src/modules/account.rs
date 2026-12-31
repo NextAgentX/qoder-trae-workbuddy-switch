@@ -253,16 +253,8 @@ fn normalize_workbuddy_accounts(accounts: &[Value]) -> Vec<Value> {
     normalized
 }
 
-fn read_accounts_strict(path: &Path) -> std::io::Result<(Vec<Value>, Option<Vec<u8>>)> {
-    let _raw = match std::fs::read(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
-        Err(error) => return Err(error),
-    };
-    // 本机密封信封先解密；旧明文 JSON 原样读入（向后兼容迁移）。
-    let plaintext = crate::modules::crypto_at_rest::open_file(path)
-        .map_err(|error| Error::new(ErrorKind::InvalidData, error.to_string()))?;
-    let text = std::str::from_utf8(&plaintext)
+fn parse_accounts_plaintext(plaintext: &[u8]) -> std::io::Result<Vec<Value>> {
+    let text = std::str::from_utf8(plaintext)
         .map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
     let value: Value =
         serde_json::from_str(text).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
@@ -272,7 +264,37 @@ fn read_accounts_strict(path: &Path) -> std::io::Result<(Vec<Value>, Option<Vec<
             "账号库顶层必须是 JSON 数组",
         ));
     };
-    Ok((accounts, Some(plaintext)))
+    Ok(accounts)
+}
+
+fn read_accounts_strict(path: &Path) -> std::io::Result<(Vec<Value>, Option<Vec<u8>>)> {
+    let _raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
+        Err(error) => return Err(error),
+    };
+    // 本机密封信封先解密；旧明文 JSON 原样读入（向后兼容迁移）。
+    // 解密封装失败由 `open_file` 内部回退 `.bak`；明文截断 / 解析失败在下面再回退一次。
+    let plaintext = crate::modules::crypto_at_rest::open_file(path)
+        .map_err(|error| Error::new(ErrorKind::InvalidData, error.to_string()))?;
+    match parse_accounts_plaintext(&plaintext) {
+        Ok(accounts) => Ok((accounts, Some(plaintext))),
+        Err(error) => {
+            let bak = crate::modules::lastgood::bak_path(path);
+            if let Ok(backup_raw) = std::fs::read(&bak) {
+                if let Ok(backup_plain) = crate::modules::crypto_at_rest::open_local(&backup_raw) {
+                    if let Ok(accounts) = parse_accounts_plaintext(&backup_plain) {
+                        crate::modules::lastgood::note_recovery(
+                            path,
+                            &crate::modules::lastgood::describe_bad(&plaintext),
+                        );
+                        return Ok((accounts, Some(backup_plain)));
+                    }
+                }
+            }
+            Err(error)
+        }
+    }
 }
 
 fn backup_accounts_before_migration(path: &Path, raw: &[u8]) -> std::io::Result<()> {

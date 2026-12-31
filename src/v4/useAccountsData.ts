@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo } from "react";
 
-import * as api from "@/lib/api";
-import type { CheckinStatusEntry, QoderCreditsRow } from "@/lib/api";
+import type { CheckinStatusEntry } from "@/lib/api";
+import { isDemoMode } from "@/lib/api/client";
 import type { AccountTokenTodayEntry } from "@/lib/types";
 import {
   aggregateDisplayName,
@@ -20,9 +20,9 @@ import {
   type ScopeSignals,
 } from "@/lib/use-aggregate-signals";
 import { useCachedResource } from "@/lib/use-cached-resource";
+import { useAccountSourcesStore, type QoderCreditsMap } from "@/stores/account-sources";
 import { useAccountsStore } from "@/stores/accounts";
 import { getAgentPlugin } from "@/v4/features/plugins/agent-plugins";
-import { getUpstreamGatewayStatus, listUpstreamAccounts } from "@/lib/api/upstream-accounts";
 import {
   creditsOf,
   creditErrorOf,
@@ -172,7 +172,7 @@ function adapterCurrent(
 function adaptAggregate(
   account: AggregateAccount,
   credits: { cn: Record<string, unknown>; global: Record<string, unknown> },
-  qoderCredits: Record<string, Record<string, QoderCreditsRow>>,
+  qoderCredits: QoderCreditsMap,
   signals: ScopeSignals | undefined,
   wbStatus: { cn?: AppStatus; global?: AppStatus },
   demo: boolean,
@@ -261,7 +261,7 @@ export function useV4Accounts() {
   // P2：账号页三视图共用统一账号投影（accounts_overview）——服务视图 / 表格视图的授权账号
   // 额度、待重登、默认与在用状态都以此为准；旧聚合数据源继续提供平台账号池与外部账号。
   const unified = useAgentAccounts();
-  const demo = api.isDemoMode();
+  const demo = isDemoMode();
   const overrides = useV4Store((s) => s.accountOverrides);
   const cnCredits = useAccountsStore((s) => s.creditMap);
   const globalCredits = useAccountsStore((s) => s.global.creditMap);
@@ -309,48 +309,31 @@ export function useV4Accounts() {
 
   /* Trae 的可用积分自带在账号对象里（remainingCredits）；
      Qoder 账号对象不带余额，必须按作用域读 qoder_credits（一次一批，不逐账号打上游）。
-     进共享资源缓存：v4 壳层与页面会同时调用本 hook，同一键只发一轮请求。 */
-  const qoderLoader = useCallback(async (): Promise<Record<string, Record<string, QoderCreditsRow>>> => {
-    const scopes = qoderScopesKey ? qoderScopesKey.split("|") : [];
-    const entries = await Promise.all(
-      scopes.map(async (scope) => {
-        try {
-          const view = await api.qoderCredits(scope as never);
-          return [scope, Object.fromEntries(view.accounts.map((row) => [row.uid, row]))] as const;
-        } catch {
-          /* 取数失败给空表 ⇒ 显示「—」，不编 0。 */
-          return [scope, {}] as const;
-        }
-      }),
-    );
-    return Object.fromEntries(entries);
-  }, [qoderScopesKey]);
-  const qoderResource = useCachedResource<Record<string, Record<string, QoderCreditsRow>>>(
+     取数口径在 `stores/account-sources`（P2：hook 不再直接调 api）；进共享资源缓存：
+     v4 壳层与页面会同时调用本 hook，同一键只发一轮请求。 */
+  const loadQoderCredits = useAccountSourcesStore((s) => s.loadQoderCredits);
+  const qoderScopes = useMemo(
+    () => (qoderScopesKey ? qoderScopesKey.split("|") : []),
+    [qoderScopesKey],
+  );
+  const qoderLoader = useCallback(
+    () => loadQoderCredits(qoderScopes),
+    [loadQoderCredits, qoderScopes],
+  );
+  const qoderResource = useCachedResource<QoderCreditsMap>(
     qoderScopesKey ? `v4:qoder-credits:${qoderScopesKey}` : null,
     qoderLoader,
     { freshMs: 60_000 },
   );
   const qoderCredits = qoderResource.data ?? {};
 
-  /* 外部平台账号与余额：只读聚合平台实际返回的账号；没有就如实为空，不造演示账号。 */
+  /* 外部平台账号与余额：只读聚合平台实际返回的账号；没有就如实为空，不造演示账号。
+     取数在 `stores/account-sources`，本 hook 只把原始响应投影为 V4Account。 */
+  const loadExternalAccounts = useAccountSourcesStore((s) => s.loadExternalAccounts);
   const externalLoader = useCallback(async (): Promise<Record<string, V4Account[]>> => {
-    const providers: { id: "doubao" | "loomy" | "raccoon"; scope: string }[] = [
-      { id: "doubao", scope: "doubao-cn" },
-      { id: "loomy", scope: "loomy-cn" },
-      { id: "raccoon", scope: "raccoon-cn" },
-    ];
-    const results = await Promise.all(
-      providers.map(async ({ id, scope }) => {
-        try {
-          const list = await api.getExternalCreditProviderAccounts(id);
-          return [scope, list] as const;
-        } catch {
-          return [scope, [] as Awaited<ReturnType<typeof api.getExternalCreditProviderAccounts>>] as const;
-        }
-      }),
-    );
+    const byScope = await loadExternalAccounts();
     const next: Record<string, V4Account[]> = {};
-    for (const [scope, list] of results) {
+    for (const [scope, list] of Object.entries(byScope)) {
       next[scope] = list.map((item, index) => {
         const raw = item as unknown as Record<string, unknown>;
         const amount = formatExternalAmount(raw);
@@ -381,7 +364,7 @@ export function useV4Accounts() {
       });
     }
     return next;
-  }, []);
+  }, [loadExternalAccounts]);
   const externalResource = useCachedResource<Record<string, V4Account[]>>(
     "v4:external-credit-accounts",
     externalLoader,
@@ -392,29 +375,15 @@ export function useV4Accounts() {
 
   /* v14 W9：图2 客户端手动导入账号（本机上游账本）。脱敏列表并入账号页；
      凭据不下发，删除 / 停用 / 签到走账本与 core 编排。
-     v15 R3：按 Agent 拉取 2API 监听实况（端口 / 模型数 / 就绪原因）。 */
+     v15 R3：按 Agent 拉取 2API 监听实况（端口 / 模型数 / 就绪原因）。
+     P2：取数在 `stores/account-sources`，本 hook 只做投影。 */
+  const loadUpstreamLedger = useAccountSourcesStore((s) => s.loadUpstreamLedger);
   const upstreamLoader = useCallback(async (): Promise<V4Account[]> => {
-    let list: Awaited<ReturnType<typeof listUpstreamAccounts>>;
-    try {
-      list = await listUpstreamAccounts();
-    } catch {
-      return [];
-    }
-    const agentIds = [...new Set(list.map((item) => item.agentId))];
-    const statuses = new Map<string, Awaited<ReturnType<typeof getUpstreamGatewayStatus>>>();
-    await Promise.all(
-      agentIds.map(async (agentId) => {
-        try {
-          statuses.set(agentId, await getUpstreamGatewayStatus(agentId));
-        } catch {
-          /* 取数失败给空状态，不阻断账号列表。 */
-        }
-      }),
-    );
-    return list.map((item) => {
+    const snapshot = await loadUpstreamLedger();
+    return snapshot.accounts.map((item) => {
       const agent = getAgentPlugin(item.agentId);
       const disabled = !item.enabled;
-      const status = statuses.get(item.agentId);
+      const status = snapshot.statuses[item.agentId];
       const planned = status?.api2Status === "planned" || status?.status === "planned";
       const config = status?.api2Status === "config" || status?.status === "config";
       const port = status?.port ?? null;
@@ -460,7 +429,7 @@ export function useV4Accounts() {
         upstreamWeight: item.weight ?? null,
       };
     });
-  }, []);
+  }, [loadUpstreamLedger]);
   const upstreamResource = useCachedResource<V4Account[]>(
     "v4:upstream-ledger-accounts",
     upstreamLoader,
@@ -574,7 +543,7 @@ export function useV4Accounts() {
     }));
   }, [accounts.accounts]);
 
-  return { ...accounts, groups, externalAccounts, reload, signalsLoading: signalsState.loading };
+  return { ...accounts, groups, externalAccounts, reload, signalsLoading: signalsState.loading, version: cnStatus?.version ?? globalStatus?.version ?? "" };
 }
 
 /** V4App 只取一次重聚合数据（含签到 / Token / 积分等昂贵信号），页面与平台分区通过上下文共享。 */

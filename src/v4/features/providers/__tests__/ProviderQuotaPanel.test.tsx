@@ -69,6 +69,39 @@ const BUDGET: ProviderBudgetStatusResult = {
   ],
   alertsBasis: 62.4,
   triggered: true,
+  quotaState: {
+    state: "valid",
+    label: "有效",
+    reason: "fresh_observation",
+    message: "最近一次真实探测成功且未超过 24 小时。",
+    credentialFound: true,
+    lastProbeAt: 1_790_000_000_000,
+    lastProbeKind: "balance",
+    lastStatus: 200,
+    lastError: null,
+    staleAfterSec: 86_400,
+    basis: "四态由凭据存在性 + 最近一次真实探测结果与新鲜度推导。",
+  },
+  pace: {
+    available: true,
+    reason: null,
+    used: 62.4,
+    budget: 100,
+    cycleStart: "2026-12-01",
+    cycleEnd: "2026-12-31",
+    totalDays: 31,
+    elapsedDays: 10,
+    remainingDays: 21,
+    dailyAvgUsd: 6.24,
+    projectedUsd: 193.44,
+    remainingUsd: 37.6,
+    daysToLimit: 7,
+    projectedExceedDate: "2026-12-17",
+    willExceed: true,
+    message:
+      "按当前速度（$6.24/天）将在 2026-12-17 提前撞线：预计月底 $193.44，超预算 $100.00。",
+    basis: "pace = 本月已用 ÷ 已过天数 × 剩余天数",
+  },
   alertNotifications: {
     triggered: 1,
     pending: 1,
@@ -238,6 +271,51 @@ describe("ProviderQuotaPanel", () => {
     expect(notify).toContain("本地日 20261226");
     expect(result.textContent).toContain("已用 = 网关共享账本");
     expect(screen.queryByTestId("quota-budget-exceeded")).toBeNull();
+  });
+
+  it("shows the four-state quota badge and early-exhaustion pace", async () => {
+    mockBudget.mockResolvedValueOnce(BUDGET);
+    render(<ProviderQuotaPanel providerId="p_quota" />);
+    fireEvent.click(screen.getByTestId("quota-action-budget"));
+    await screen.findByTestId("quota-result-budget");
+    const state = screen.getByTestId("quota-state");
+    expect(state.getAttribute("data-state")).toBe("valid");
+    expect(state.textContent).toContain("额度状态：有效（valid）");
+    expect(state.textContent).toContain("最近一次真实探测成功");
+    expect(state.textContent).toContain("HTTP 200");
+    const pace = screen.getByTestId("quota-pace");
+    expect(pace.getAttribute("data-available")).toBe("true");
+    expect(pace.getAttribute("data-will-exceed")).toBe("true");
+    expect(pace.textContent).toContain("提前撞线");
+    expect(pace.textContent).toContain("日速度 $6.24");
+    expect(pace.textContent).toContain("预计月底 $193.44");
+    expect(pace.textContent).toContain("撞线日 2026-12-17");
+    expect(pace.textContent).toContain("周期 2026-12-01 ~ 2026-12-31");
+  });
+
+  it("renders — for pace when the backend reports no budget or no ledger data", async () => {
+    mockBudget.mockResolvedValueOnce({
+      ...BUDGET,
+      budget: null,
+      pace: {
+        ...BUDGET.pace!,
+        available: false,
+        reason: "no_budget",
+        dailyAvgUsd: null,
+        projectedUsd: null,
+        daysToLimit: null,
+        projectedExceedDate: null,
+        willExceed: false,
+        message: "未配置预算（quota.budget），无法预测是否提前撞线。",
+      },
+    });
+    render(<ProviderQuotaPanel providerId="p_quota" />);
+    fireEvent.click(screen.getByTestId("quota-action-budget"));
+    const pace = await screen.findByTestId("quota-pace");
+    expect(pace.getAttribute("data-available")).toBe("false");
+    expect(pace.textContent).toContain("提前撞线预测：—");
+    expect(pace.textContent).toContain("未配置预算");
+    expect(pace.textContent).not.toContain("日速度");
   });
 
   it("marks an exceeded budget", async () => {

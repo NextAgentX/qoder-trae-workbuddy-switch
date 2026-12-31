@@ -58,6 +58,10 @@ pub struct GatewayConfig {
     /// 是否允许非回环监听（默认 false）。
     #[serde(alias = "allowNonLoopback")]
     pub allow_non_loopback: bool,
+    /// 来源 IP 白名单（单 IP 或 CIDR；空 = 不限制）。移植 magpie `allow.go`：
+    /// 名单非空时，除回环外的连接必须命中名单，否则在鉴权前返回 403。
+    #[serde(default, alias = "allowIps")]
+    pub allow_ips: Vec<String>,
     /// 请求日志保留条数，默认 200。
     #[serde(alias = "logKeep")]
     pub log_keep: usize,
@@ -169,6 +173,7 @@ impl Default for GatewayConfig {
             bind_addr: "127.0.0.1".to_string(),
             port: 57891,
             allow_non_loopback: false,
+            allow_ips: Vec::new(),
             log_keep: 200,
             log_bodies: false,
             per_key_rate_limit: None,
@@ -259,6 +264,9 @@ pub struct GatewayStatusView {
     pub port: u16,
     /// 是否允许非回环（局域网）监听。
     pub allow_non_loopback: bool,
+    /// 来源 IP 白名单（单 IP / CIDR；空 = 不限制）。
+    #[serde(default)]
+    pub allow_ips: Vec<String>,
     /// 应用版本号。
     pub version: String,
     /// 账号池五态计数，**按域分家**（键恒为 `cn` / `global`）。
@@ -285,6 +293,7 @@ impl Default for GatewayStatusView {
             bind_addr: String::new(),
             port: 0,
             allow_non_loopback: false,
+            allow_ips: Vec::new(),
             version: String::new(),
             pools: default_pool_summaries(),
             accounts: Vec::new(),
@@ -315,6 +324,7 @@ impl From<&GatewayConfig> for GatewayStatusView {
             bind_addr: config.bind_addr.clone(),
             port: config.port,
             allow_non_loopback: config.allow_non_loopback,
+            allow_ips: config.allow_ips.clone(),
             version: String::new(),
             pools: default_pool_summaries(),
             accounts: Vec::new(),
@@ -1034,7 +1044,17 @@ impl GatewayState {
             pool: Arc::new(RwLock::new(pool)),
             prompt: Arc::new(RwLock::new(prompt)),
             degrade: Arc::new(RwLock::new(DegradeGate::new())),
-            sticky: Arc::new(RwLock::new(StickyTable::new(config.sticky_ttl_ms))),
+            sticky: Arc::new(RwLock::new(if cfg!(test) {
+                // 单测不落盘：避免多个用例共享真实用户目录里的 affinity.json。
+                StickyTable::new(config.sticky_ttl_ms)
+            } else {
+                StickyTable::with_store(
+                    config.sticky_ttl_ms,
+                    buddy_switch_core::modules::config::store_dir().join("affinity.json"),
+                    "workbuddy",
+                    buddy_switch_core::modules::config::now_ms(),
+                )
+            })),
             prompt_error,
             // WS-28：企业 CA 加载失败的启动期错误在这里对管理面可见（成功时为 None）。
             last_error: Arc::new(RwLock::new(ca_error)),
@@ -1215,6 +1235,7 @@ mod tests {
             "bind_addr",
             "port",
             "allow_non_loopback",
+            "allow_ips",
             "version",
             // 账号池视图（与 Trae 侧 `trae_gateway_status` 的 pool/accounts/diagnose 对位）。
             "pools",
@@ -1317,6 +1338,7 @@ mod tests {
             "bind_addr",
             "port",
             "allow_non_loopback",
+            "allow_ips",
             "log_keep",
             "log_bodies",
             "per_key_rate_limit",

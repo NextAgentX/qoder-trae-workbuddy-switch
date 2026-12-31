@@ -5,6 +5,8 @@ function register() {
 
 
 check("★ P3 用量页三平台共用同一组件（同概览页的模式；Qoder 于 2026-10-18 接回）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const app = stripComments(fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8"));
   const block = app.match(/const SCOPED_ROUTES[\s\S]*?\n\};/);
   if (!block) throw new Error("找不到 SCOPED_ROUTES");
@@ -398,6 +400,8 @@ check("★ Trae 区域名在前端词条 / 后端 display_name / 兜底表三处
  */
 
 check("★ 积分包名回落链必须过 `displayText`（对象当 React 子节点 ⇒ 白屏）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 复发点：`const name = res.packageName || res.packageCode || t("…")`。
      判据：**同一行同时出现 `packageName` 与 `packageCode` 两个字段、且用 `||` 拼成
      回落链** = 展示值 ⇒ 必须出现 `displayText(`。这两个字段在本仓只用于「积分包名」
@@ -807,6 +811,8 @@ check("★ Qoder 签到结果**三档**：「通道未开放」既不算成功�
 
 
 check("★ 签到结果条：不传 `skippedNames` ⇒ 渲染与加这个 prop 之前**逐字一致**（WB / Trae 复用方零影响）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const React = require("react");
   const { renderToStaticMarkup } = require("react-dom/server");
   /* `useT` 直接回 key（不查词表）⇒ 断言只认「走了哪一档」，不依赖任何文案。 */

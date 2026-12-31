@@ -89,7 +89,7 @@ function gitOrEmpty(args) {
  * `ref` 是否真的存在（tag 或提交）。
  *
  * 用在 range 的**终点**上：非 tag 触发的构建（`workflow_dispatch` / 本地）里，
- * 版本号是 `stamp-version` 按时钟生成的（`2026.11.60720`），仓库里**根本没有**
+ * 版本号是 `stamp-version` 按时钟生成的（`2026.1231.2346`），仓库里**根本没有**
  * 同名 tag。把它拼进 `git log <prev>..v<时钟版本>` 会 exit 128，被 main 的 catch
  * 吞掉后连 `--json` 都不写 ⇒ 打包内置说明停在上一版 ⇒ `check:scope` 的
  * 「内置说明必须与当前版本一致」必然红 —— build.yml 的 workflow_dispatch 路径
@@ -322,30 +322,47 @@ function fallbackBody({ tag, prev, repo, reason }) {
 /**
  * 版本号 → 构建时间分量（`{ year, month, day, hour, minute }`）；不是版本形则 `null`。
  *
- * 形态是 `<YYYY>.<M>.<D><HH><MM>`（由 `scripts/stamp-version.mjs` 生成）：
- * **「日」不补零**（补零会让 patch 段以 `0` 开头，semver 直接拒收），
- * 「时 / 分」补零。于是 patch 段长度是 **5 或 6 位**，取决于当天是几号：
+ * 认两种形态（都可能带 `-rc.N` 这类生命周期后缀与 `+` 构建元数据，解析时间时忽略）：
  *
- * ```text
- * 2026.12.11643    day=1  → patch="1"+"1643"
- * 2026.12.101643   day=10 → patch="10"+"1643"
- * ```
+ * ① 现役形态 `<YYYY>.<M×100+D>.<H×100+m>`（由 `scripts/stamp-version.mjs` 生成，
+ *    **前导不补零**）：`2026-12-31 23:46 → 2026.1231.2346`；`2027-01-01 01:01 → 2027.101.101`
+ *    （1 月 1 日 = `101`、10 月 1 日 = `1001`；1 点 1 分 = `101`、10 点 1 分 = `1001`）。
+ *    月日段固定 3–4 位（101..1231），据此与旧形态区分。
+ * ② 旧形态 `<YYYY>.<M>.<D><HH><MM>`（`2026.12.272346`，历史 `docs/releases/` 全是它）：
+ *    「日」不补零，「时 / 分」补零，patch 段长度 5 或 6 位。
  *
- * ⚠️ 不能只认 6 位（历史实现正是 `\d{2}\d{4}`）：**每月 1–9 日构建的版本全部**
+ * ⚠️ 不能只认 6 位 patch（历史实现正是 `\d{2}\d{4}`）：**每月 1–9 日构建的旧版本全部**
  * 会被静默拒收 —— `docs/releases/` 里这类说明因此进不了应用内「更早的版本」，
  * 发布时间也一并变成空（issue #284 第八节当时实测 18 篇，本仓现有二十余篇）。
  * 这类失败没有日志，只能靠这里收口。
- *
- * 若将来换成定长排布（issue #284 的方案 K / L），**只改这一个函数**即可。
  */
 function parseVersionStamp(version) {
-  const match = String(version ?? "")
+  /* 去掉 `v` 前缀、构建元数据（+…）与预发布后缀（-rc.N）。 */
+  const core = String(version ?? "")
     .trim()
     .replace(/^v/, "")
-    .match(/^(\d{4})\.(\d{1,2})\.(\d{5,6})$/);
-  if (!match) return null;
-  const [, year, monthText, patch] = match;
-  /* patch 的长度唯一决定「日」的位数：5 位 ⇒ 1 位日，6 位 ⇒ 2 位日。 */
+    .split("+")[0]
+    .split("-")[0];
+
+  /* ① 现役形态：<YYYY>.<MMDD>.<HHmm>（前导不补零的整数值）。 */
+  const current = core.match(/^(\d{4})\.(\d{3,4})\.(\d{1,4})$/);
+  if (current) {
+    const [, year, mmddText, hhmmText] = current;
+    const mmdd = Number.parseInt(mmddText, 10);
+    const hhmm = Number.parseInt(hhmmText, 10);
+    const month = Math.floor(mmdd / 100);
+    const day = mmdd % 100;
+    const hour = Math.floor(hhmm / 100);
+    const minute = hhmm % 100;
+    const inRange =
+      month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59;
+    return inRange ? { year, month, day, hour, minute } : null;
+  }
+
+  /* ② 旧形态：<YYYY>.<M>.<D><HH><MM>（patch 5–6 位，日的位数由 patch 长度决定）。 */
+  const legacy = core.match(/^(\d{4})\.(\d{1,2})\.(\d{5,6})$/);
+  if (!legacy) return null;
+  const [, year, monthText, patch] = legacy;
   const dayDigits = patch.length - 4;
   const month = Number.parseInt(monthText, 10);
   const day = Number.parseInt(patch.slice(0, dayDigits), 10);
@@ -603,18 +620,89 @@ function historyFromDocs(currentTag) {
   return entries.sort((a, b) => compareVersionStrings(b.version, a.version));
 }
 
-/** 版本号逐段数值比较（与前端 `lib/release-notes.ts::compareVersions` 同一口径）。 */
+/**
+ * 版本号比较（SemVer 2.0.0 优先级，与前端 `lib/release-notes.ts::compareVersions`、
+ * 后端 `update.rs::compare_versions` 同一口径）。
+ *
+ * 核心 3 段按数值比（段内前导不补零：`2027.101.101` < `2027.1001.1001`）；核心相同时
+ * 带预发布后缀的低（`-rc.2 < 同号正式版`），后缀之间 `-rc.1 < -rc.2 < -rc.10`。
+ * 解析不成 SemVer 的历史脏串退回旧口径（逐段 parseInt，非数字记 0）。
+ */
+const SEMVER_SHAPE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+const STRICT_DIGITS = /^(?:0|[1-9]\d*)$/;
+
+function parseSemverForCompare(value) {
+  const head = String(value ?? "")
+    .trim()
+    .replace(/^v/, "")
+    .split("+")[0];
+  const match = head.match(SEMVER_SHAPE);
+  if (!match) return null;
+  const [, major, minor, patch, pre] = match;
+  if (![major, minor, patch].every((part) => STRICT_DIGITS.test(part))) return null;
+  return {
+    core: [Number(major), Number(minor), Number(patch)],
+    pre: pre ? pre.split(".") : [],
+  };
+}
+
+/** 纯数字标识按数值比（去零后先比长度再字典序，等价于大整数比较）。 */
+function compareNumericIdent(x, y) {
+  const a = String(x).replace(/^0+/, "");
+  const b = String(y).replace(/^0+/, "");
+  if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/** 预发布标识比较：数字按数值、字母按 ASCII；数字 < 字母；前缀相同时项少者优先级低。 */
+function comparePrerelease(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    const order =
+      xNumeric && yNumeric
+        ? compareNumericIdent(x, y)
+        : xNumeric
+          ? -1
+          : yNumeric
+            ? 1
+            : x === y
+              ? 0
+              : x < y
+                ? -1
+                : 1;
+    if (order !== 0) return order;
+  }
+  return 0;
+}
+
 function compareVersionStrings(a, b) {
+  const left = parseSemverForCompare(a);
+  const right = parseSemverForCompare(b);
+  if (left && right) {
+    for (let i = 0; i < 3; i += 1) {
+      if (left.core[i] !== right.core[i]) return left.core[i] > right.core[i] ? 1 : -1;
+    }
+    if (!left.pre.length && !right.pre.length) return 0;
+    if (!left.pre.length) return 1;
+    if (!right.pre.length) return -1;
+    return comparePrerelease(left.pre, right.pre);
+  }
   const parse = (value) =>
     String(value ?? "")
       .replace(/^v/, "")
       .split(".")
       .map((part) => Number.parseInt(part, 10) || 0);
-  const left = parse(a);
-  const right = parse(b);
-  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
-    const x = left[i] ?? 0;
-    const y = right[i] ?? 0;
+  const leftCore = parse(a);
+  const rightCore = parse(b);
+  for (let i = 0; i < Math.max(leftCore.length, rightCore.length); i += 1) {
+    const x = leftCore[i] ?? 0;
+    const y = rightCore[i] ?? 0;
     if (x !== y) return x > y ? 1 : -1;
   }
   return 0;

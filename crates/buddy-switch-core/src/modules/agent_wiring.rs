@@ -39,8 +39,9 @@
 //!   （Key 由命令面从既有网关 Key 体系带入，见 D3 后续迭代）。
 //! - TOML / Env / Yaml 目标用 **标记块**（`# >>> buddy-switch` / `# <<< buddy-switch`）圈定托管段，
 //!   不做整文件解析；块外文本逐字不动。
-//! - JSON / JSONC 合并后以 2 空格缩进重排本文件；块外**键值**保留，既有排版缩进属于已知限制
-//!   （与 `client_settings` 的字节级扫描器相比，这里是第二档：值级保留）。
+//! - JSON / JSONC 的顶层对象块走 `live_patch` 保序补丁：只替换该块的值，块外**键顺序 /
+//!   空白 / 注释逐字保留**；托管块内部以 2 空格缩进重排。根级合并、数组块与专用结构
+//!   （zcode / grokbuild / mcode / omp / dsh）仍走整文件重渲染。
 //! - 进程守卫（客户端运行中拒写）：CLI 类目标按映像名判定；IDE 类目标的进程名判定列入后续迭代。
 
 use std::path::{Path, PathBuf};
@@ -61,7 +62,8 @@ pub(crate) mod dsh;
 // ---------------------------------------------------------------------------
 
 /// 配置文件格式档位。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum WiringFormat {
     /// 纯 JSON（`settings.json` / `profiles.json`）。
     Json,
@@ -89,7 +91,8 @@ impl WiringFormat {
 }
 
 /// 单个被托管的配置文件规格（多文件客户端可在 [`AgentTargetSpec::extra_files`] 追加）。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentFileSpec {
     pub format: WiringFormat,
     /// 相对用户主目录的路径段。
@@ -99,9 +102,17 @@ pub struct AgentFileSpec {
 }
 
 /// 一个「可被本工具一键接入」的 Agent 客户端目标。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentTargetSpec {
     /// 稳定标识（命令参数 / 状态目录名 / 错误参数）。**发布后不得改名**。
     pub id: &'static str,
+    /// 跨子系统统一客户端键（`agent_sessions` / `mcp_center` 的表用同一套 id；
+    /// 接入 id 与它们不一致时由本字段归一，如 `claude-code` → `claude`）。
+    pub client_id: &'static str,
+    /// 写入语义：`true` = 合并式（只写托管块，与客户端既有配置共存）；
+    /// `false` = 独占覆盖（整文件即本工具的配置）。当前 14 个目标全部为合并式。
+    pub additive: bool,
     /// 品牌展示名（英文品牌名，不翻译；前端可再叠 i18n 标签）。
     pub name: &'static str,
     pub format: WiringFormat,
@@ -122,6 +133,8 @@ const ROOT_BLOCK: &str = "__root__";
 pub const TARGETS: &[AgentTargetSpec] = &[
     AgentTargetSpec {
         id: "claude-code",
+        client_id: "claude",
+        additive: true,
         name: "Claude Code",
         format: WiringFormat::Json,
         path_rel: &[".claude", "settings.json"],
@@ -131,6 +144,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "codex",
+        client_id: "codex",
+        additive: true,
         name: "Codex",
         format: WiringFormat::Toml,
         path_rel: &[".codex", "config.toml"],
@@ -140,6 +155,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "opencode",
+        client_id: "opencode",
+        additive: true,
         name: "opencode",
         format: WiringFormat::Jsonc,
         path_rel: &[".config", "opencode", "opencode.jsonc"],
@@ -149,6 +166,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "dsh",
+        client_id: "dsh",
+        additive: true,
         name: "DeepSeek Harness",
         format: WiringFormat::Yaml,
         path_rel: &[".dsh", "cordis.patch.yml"],
@@ -158,6 +177,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "kimi",
+        client_id: "kimi",
+        additive: true,
         name: "Kimi Code",
         format: WiringFormat::Toml,
         path_rel: &[".kimi-code", "config.toml"],
@@ -167,6 +188,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "zcode",
+        client_id: "zcode",
+        additive: true,
         name: "ZCode",
         format: WiringFormat::Json,
         path_rel: &[".zcode", "v2", "provider_config.json"],
@@ -176,6 +199,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "codebuddy",
+        client_id: "codebuddy",
+        additive: true,
         name: "CodeBuddy",
         format: WiringFormat::Json,
         path_rel: &[".codebuddy", "models.json"],
@@ -185,6 +210,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "gemini",
+        client_id: "gemini",
+        additive: true,
         name: "Gemini CLI",
         format: WiringFormat::Env,
         path_rel: &[".gemini", ".env"],
@@ -198,6 +225,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "copilot",
+        client_id: "copilot",
+        additive: true,
         name: "GitHub Copilot",
         format: WiringFormat::Json,
         path_rel: &[".copilot", "providers.json"],
@@ -207,6 +236,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "pi",
+        client_id: "pi",
+        additive: true,
         name: "Pi",
         format: WiringFormat::Json,
         path_rel: &[".pi", "agent", "models.json"],
@@ -216,6 +247,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "grokbuild",
+        client_id: "grokbuild",
+        additive: true,
         name: "Grok Build",
         format: WiringFormat::Toml,
         path_rel: &[".grok", "config.toml"],
@@ -225,6 +258,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "mcode",
+        client_id: "mcode",
+        additive: true,
         name: "MiniMax Code",
         format: WiringFormat::Yaml,
         path_rel: &[".minimax", "config.yaml"],
@@ -234,6 +269,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "agy",
+        client_id: "agy",
+        additive: true,
         name: "Antigravity",
         format: WiringFormat::Json,
         path_rel: &[".gemini", "config", "config.json"],
@@ -243,6 +280,8 @@ pub const TARGETS: &[AgentTargetSpec] = &[
     },
     AgentTargetSpec {
         id: "omp",
+        client_id: "omp",
+        additive: true,
         name: "Oh My Pi",
         format: WiringFormat::Yaml,
         path_rel: &[".omp", "agent", "models.yml"],
@@ -262,6 +301,31 @@ pub fn spec_by_id(id: &str) -> Result<&'static AgentTargetSpec, String> {
         .with("target", id)
         .to_wire()
     })
+}
+
+/// 客户端跨子系统能力（A1 能力表）：由**各子系统的注册表现算**，不在本表重复手写。
+///
+/// 接入能力即本表自身（能进来就说明可接入）；会话 / MCP 是否支持取决于
+/// `agent_sessions::providers()` 与 `mcp_center::McpApp::SUPPORTED`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientCaps {
+    /// 有本地会话扫描器（会话浏览 / 用量回算）。
+    pub sessions: bool,
+    /// 在 MCP 支持矩阵内（可下发 MCP 服务器）。
+    pub mcp: bool,
+}
+
+/// 现算一个目标的跨子系统能力（`client_id` 为统一客户端键）。
+pub fn caps_for(spec: &AgentTargetSpec) -> ClientCaps {
+    ClientCaps {
+        sessions: crate::modules::agent_sessions::provider_ids()
+            .iter()
+            .any(|id| *id == spec.client_id),
+        mcp: crate::modules::mcp_center::McpApp::SUPPORTED
+            .iter()
+            .any(|app| app.as_str() == spec.client_id),
+    }
 }
 
 /// fail-closed 不可写目标：真实配置结构在当前框架内无法安全落盘，
@@ -1576,6 +1640,10 @@ fn render_json_file(
         parse_json_text(&ctx.spec, existing_text, render_path)?
     };
 
+    // B1：纯 JSON 的顶层对象块走保序补丁（只替换该块的值，保留其余键顺序 / 空白）。
+    // JSONC（注释）、根级合并、数组托管块仍走整文件重渲染。
+    let mut ordered_block: Option<Value> = None;
+
     if desired_block.is_array() {
         // 数组托管块（copilot providers）：定位既有数组，替换我们的条目。
         let existing = value
@@ -1601,7 +1669,35 @@ fn render_json_file(
             .cloned()
             .unwrap_or(Value::Object(Map::new()));
         deep_merge(&mut block, desired_block);
-        value[ctx.spec.managed_block] = block;
+        value[ctx.spec.managed_block] = block.clone();
+        ordered_block = Some(block);
+    }
+
+    if let Some(block) = ordered_block {
+        if !existing_text.trim().is_empty() {
+            match ctx.spec.format {
+                WiringFormat::Json => {
+                    return crate::modules::live_patch::patch_json_object_block(
+                        existing_text,
+                        ctx.spec.managed_block,
+                        &block,
+                    );
+                }
+                WiringFormat::Jsonc => {
+                    return crate::modules::live_patch::patch_jsonc_object_block(
+                        existing_text,
+                        ctx.spec.managed_block,
+                        &block,
+                        |patched| {
+                            serde_json::from_str::<Value>(&strip_jsonc_comments(patched))
+                                .map(|_| ())
+                                .map_err(|error| format!("补丁后 JSONC 非法（未写入）: {error}"))
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
     }
 
     let rendered = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into());
@@ -1878,6 +1974,14 @@ pub fn apply(
         return dsh::apply_dsh(spec, desired, base);
     }
 
+    // 上次崩溃可能留下未完成事务：先前滚 / 回滚，再进入预检。
+    for outcome in crate::modules::txn_write::recover(&state_dir(spec, base).join("txn")) {
+        runtime_log::warn(
+            "agent-wiring",
+            format!("apply 前恢复未完成事务 target={} {:?}", spec.id, outcome),
+        );
+    }
+
     let desired_map = managed_map(spec, desired);
 
     // 预检：JSON / JSONC 现有文件解析失败 ⇒ 0 写入。
@@ -1914,23 +2018,32 @@ pub fn apply(
         }
     }
 
-    // 写入；失败回滚到原字节。
-    for (ctx, rendered, existing) in &rendered_per_file {
-        if let Err(error) = atomic_write(&ctx.path, rendered) {
-            rollback(&ctx.path, existing);
-            return Err(write_failed(&ctx.path, &error.to_string()));
-        }
-        // 再次自读校验；不过则回滚。
+    // 写入：多文件走跨文件事务（暂存 → 意图 → hash 复核 rename；失败自动回滚已提交文件）。
+    let txn_files: Vec<crate::modules::txn_write::TxnFile> = rendered_per_file
+        .iter()
+        .map(|(ctx, rendered, _)| crate::modules::txn_write::TxnFile {
+            path: ctx.path.clone(),
+            content: rendered.clone().into_bytes(),
+        })
+        .collect();
+    if let Err(reason) =
+        crate::modules::txn_write::commit(&txn_files, &state_dir(spec, base).join("txn"))
+    {
+        return Err(write_failed(&files[0].path, &reason));
+    }
+
+    // 回读校验；不过则按原字节回滚全部文件。
+    for (ctx, _, _) in &rendered_per_file {
+        let desired_block = desired_map.get(&ctx.slot).cloned().unwrap_or(Value::Null);
         match std::fs::read_to_string(&ctx.path) {
             Ok(read_back) => {
-                let desired_block = desired_map.get(&ctx.slot).cloned().unwrap_or(Value::Null);
                 if let Err(reason) = validate_file(ctx, &ctx.path, &read_back, &desired_block) {
-                    rollback(&ctx.path, existing);
+                    rollback_all(&rendered_per_file);
                     return Err(reason);
                 }
             }
             Err(error) => {
-                rollback(&ctx.path, existing);
+                rollback_all(&rendered_per_file);
                 return Err(write_failed(&ctx.path, &error.to_string()));
             }
         }
@@ -1939,9 +2052,7 @@ pub fn apply(
     let fingerprint = fingerprint_of(&desired_map);
     if let Err(reason) = save_state(spec, base, &fingerprint, &desired_map) {
         // 状态记录写失败 ⇒ 回滚已写入的文件。
-        for (ctx, _, existing) in &rendered_per_file {
-            rollback(&ctx.path, existing);
-        }
+        rollback_all(&rendered_per_file);
         return Err(reason);
     }
 
@@ -1964,6 +2075,13 @@ fn rollback(path: &Path, existing: &ExistingFile) {
         let _ = atomic_write(path, &existing.text);
     } else {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+/// 回滚全部已渲染目标（逆序；用于回读校验 / 状态写失败）。
+fn rollback_all(rendered: &[(FileCtx, String, ExistingFile)]) {
+    for (ctx, _, existing) in rendered.iter().rev() {
+        rollback(&ctx.path, existing);
     }
 }
 
@@ -2012,9 +2130,24 @@ impl VerifyStatus {
 }
 
 /// 只读比对：当前文件托管块指纹 vs 状态记录里的写入指纹。
+///
+/// 输出在 `verify_spec` 的比对结果之上统一补全能力表字段（`clientId` / `additive` / `caps`），
+/// 因此 fail-closed 与 dsh 专用分支同样带全量能力信息。
 pub fn verify(target_id: &str, base: Option<&Path>) -> Result<Value, String> {
     let spec = spec_by_id(target_id)?;
+    let mut value = verify_spec(spec, base)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("clientId".to_string(), json!(spec.client_id));
+        object.insert("additive".to_string(), json!(spec.additive));
+        object.insert(
+            "caps".to_string(),
+            serde_json::to_value(caps_for(spec)).unwrap_or(Value::Null),
+        );
+    }
+    Ok(value)
+}
 
+fn verify_spec(spec: &'static AgentTargetSpec, base: Option<&Path>) -> Result<Value, String> {
     // fail-closed 目标：永远 not-wired，不做漂移比对；前端据此禁用写入并展示原因。
     if let Some(reason) = fail_closed_reason(spec.id) {
         return Ok(json!({
@@ -2435,12 +2568,29 @@ fn truncate_for_message(text: &str) -> String {
 
 /// 列出全部目标及其当前状态（UI 接入面板的数据源）。
 pub fn list_targets(base: Option<&Path>) -> Result<Value, String> {
+    // 上次崩溃可能留下未完成事务：先按意图前滚 / 回滚，再出状态。
+    let recovered = recover_pending(base);
     let mut targets = Vec::with_capacity(TARGETS.len());
     for spec in TARGETS {
         let report = verify(spec.id, base)?;
         targets.push(report);
     }
-    Ok(json!({ "targets": targets }))
+    Ok(json!({ "targets": targets, "recovered": recovered }))
+}
+
+/// 全部目标的未完成事务恢复（启动时 / 状态读取前调用）。返回恢复摘要。
+pub fn recover_pending(base: Option<&Path>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for spec in TARGETS {
+        for outcome in crate::modules::txn_write::recover(&state_dir(spec, base).join("txn")) {
+            runtime_log::warn(
+                "agent-wiring",
+                format!("恢复未完成事务 target={} {:?}", spec.id, outcome),
+            );
+            out.push(json!({ "target": spec.id, "recovery": outcome.as_json() }));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -2450,6 +2600,106 @@ pub fn list_targets(base: Option<&Path>) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 黄金文件的一行：目标规格 + 现算能力（能力来自其它注册表，不写死在 TARGETS）。
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ClientSpecGolden<'a> {
+        #[serde(flatten)]
+        target: &'a AgentTargetSpec,
+        caps: ClientCaps,
+    }
+
+    fn golden_specs() -> Vec<ClientSpecGolden<'static>> {
+        TARGETS
+            .iter()
+            .map(|spec| ClientSpecGolden {
+                target: spec,
+                caps: caps_for(spec),
+            })
+            .collect()
+    }
+
+    /// P4 A1：ClientSpec 黄金对拍。
+    ///
+    /// 首次生成 / 有意变更后重生成：
+    /// `UPDATE_GOLDEN=1 cargo test -p buddy-switch-core client_spec_golden_is_stable`
+    #[test]
+    fn client_spec_golden_is_stable() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/agent_targets.json");
+        let actual = serde_json::to_string_pretty(&golden_specs()).expect("序列化 TARGETS");
+        if std::env::var("UPDATE_GOLDEN").ok().as_deref() == Some("1") {
+            let file = std::path::Path::new(path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).expect("创建 golden 目录");
+            }
+            std::fs::write(file, format!("{actual}\n")).expect("写 golden");
+            return;
+        }
+        let expected = std::fs::read_to_string(path).unwrap_or_else(|error| {
+            panic!(
+                "读不到 {path}: {error}；首次生成用 \
+                 `UPDATE_GOLDEN=1 cargo test -p buddy-switch-core client_spec_golden_is_stable`"
+            )
+        });
+        assert_eq!(
+            actual.trim(),
+            expected.trim(),
+            "ClientSpec 表变了：确认是有意变更后 UPDATE_GOLDEN=1 重生成"
+        );
+    }
+
+    /// 能力字段必须来自会话 / MCP 注册表现算，且 `client_id` 在两张表里都找得到。
+    #[test]
+    fn caps_come_from_other_registries() {
+        let mut seen = std::collections::HashSet::new();
+        for spec in TARGETS {
+            assert!(seen.insert(spec.client_id), "client_id 重复：{}", spec.client_id);
+            let caps = caps_for(spec);
+            assert!(
+                caps.sessions,
+                "{} 缺会话扫描器（client_id={}）",
+                spec.id, spec.client_id
+            );
+            assert!(
+                caps.mcp,
+                "{} 不在 MCP 支持矩阵（client_id={}）",
+                spec.id, spec.client_id
+            );
+        }
+
+        // 未知 client_id 不得凭空得到能力。
+        let unknown = AgentTargetSpec {
+            id: "x",
+            client_id: "no-such-client",
+            additive: false,
+            name: "X",
+            format: WiringFormat::Json,
+            path_rel: &[],
+            managed_block: "x",
+            process_image: "",
+            extra_files: &[],
+        };
+        assert_eq!(
+            caps_for(&unknown),
+            ClientCaps {
+                sessions: false,
+                mcp: false
+            }
+        );
+    }
+
+    /// `verify` 输出必须带全量能力字段（各分支统一由包装层补齐）。
+    #[test]
+    fn verify_reports_client_spec_fields() {
+        let home = temp_home();
+        let report = verify("claude-code", Some(&home)).expect("verify");
+        assert_eq!(report["clientId"], json!("claude"));
+        assert_eq!(report["additive"], json!(true));
+        assert_eq!(report["caps"]["sessions"], json!(true));
+        assert_eq!(report["caps"]["mcp"], json!(true));
+        cleanup(&home);
+    }
 
     fn desired() -> WiringDesired {
         WiringDesired {
@@ -2872,6 +3122,33 @@ mod tests {
             assert_eq!(count_span(&after2), 1, "{id} 幂等重写后标记块不得重复");
             cleanup(&home);
         }
+        set_client_running_override(None);
+    }
+
+    /// JSONC 目标（opencode）：接入后块外注释 / 其它 provider 逐字保留（保序补丁不整文件重排）。
+    #[test]
+    fn jsonc_target_preserves_comments_and_other_providers() {
+        set_client_running_override(Some(false));
+        let home = temp_home();
+        let base = Some(home.as_path());
+        let spec = spec_by_id("opencode").unwrap();
+        let ctx = primary_ctx(spec, base);
+        std::fs::create_dir_all(ctx.path.parent().unwrap()).unwrap();
+        let original = "{\n  // 我的注释\n  \"theme\": \"dark\",\n  \"provider\": {\n    \"other\": { \"name\": \"other\" }\n  }\n}\n";
+        std::fs::write(&ctx.path, original).unwrap();
+
+        apply("opencode", &desired(), base).unwrap();
+        let after = read_ctx_text(&ctx);
+        assert!(after.contains("// 我的注释"), "块外注释必须保留：{after}");
+        assert!(after.contains("\"theme\": \"dark\""), "块外键必须保留：{after}");
+        assert!(after.contains("\"other\""), "其它 provider 必须保留：{after}");
+        assert!(after.contains("buddy-switch"), "托管 provider 必须写入：{after}");
+
+        // 幂等重写后注释仍在。
+        apply("opencode", &desired(), base).unwrap();
+        let after2 = read_ctx_text(&ctx);
+        assert!(after2.contains("// 我的注释"), "幂等重写后注释必须仍在：{after2}");
+        cleanup(&home);
         set_client_running_override(None);
     }
 

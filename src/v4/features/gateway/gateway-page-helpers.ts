@@ -5,6 +5,7 @@
 import type { CSSProperties } from "react";
 
 import type { ApiKeyRecord, GatewayLogEntry } from "@/lib/types";
+import type { BudgetWindowLimit } from "@/lib/api/client/types";
 import { PLATFORM_SCOPES, useV4Store } from "../../store";
 import { useGatewayStore } from "@/stores/gateway";
 
@@ -86,6 +87,8 @@ export interface KeyView {
   modelPatterns?: string[];
   /** P5：模型别名表（别名 → `{sourceId}/{model}`）。 */
   aliases?: Record<string, string>;
+  /** B1：多窗口预算（每 key ≤3 条；`days` / `hours` 为定长周期）。 */
+  budgetWindows?: BudgetWindowLimit[];
 }
 
 export function mapKey(k: ApiKeyRecord): KeyView {

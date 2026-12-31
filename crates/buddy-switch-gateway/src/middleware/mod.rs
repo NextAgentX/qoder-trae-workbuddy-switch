@@ -26,7 +26,7 @@ pub mod audit;
 pub mod chain;
 pub mod sse;
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,10 @@ pub enum Hook {
     OnEvent,
     /// 响应收尾（非流式整体 / 流式结束之后）。
     OnResponse,
+    /// 每次上游尝试（来源 + 模型 + 第几次尝试）。
+    OnProvider,
+    /// 每次账号尝试（`account_ref` 为 HMAC 假名，不含明文 uid）。
+    OnAccount,
 }
 
 /// 失败语义：`keep` = fail-open，`reject` = fail-closed。
@@ -214,6 +218,8 @@ impl MiddlewareAuditRecord {
                 Hook::OnRequest => "on_request",
                 Hook::OnEvent => "on_event",
                 Hook::OnResponse => "on_response",
+                Hook::OnProvider => "on_provider",
+                Hook::OnAccount => "on_account",
             }
             .to_string(),
             ms: self.ms,
@@ -222,10 +228,95 @@ impl MiddlewareAuditRecord {
     }
 }
 
+/// 响应收尾钩子上下文：默认沿用 [`ResponseCtx`]（S0 无独立字段）。
+pub type ResponseHookCtx = ResponseCtx;
+
+/// `onProvider` 上下文：每次上游尝试（来源 + 模型 + 第几次尝试 + 入站路径，**不含正文**）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProviderCtx {
+    /// 来源 / 供应商 id。
+    pub provider_id: String,
+    /// 请求模型（用户侧模型名）。
+    pub model: String,
+    /// 本次尝试序号（从 0 开始）。
+    pub attempt: u32,
+    /// 入站端点路径（审计只记路径，不记正文）。
+    pub path: String,
+}
+
+/// `onAccount` 上下文：每次账号尝试；`account_ref` 是 HMAC 假名（不出现明文 uid）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountCtx {
+    /// 来源 / 供应商 id。
+    pub provider_id: String,
+    /// 请求模型（用户侧模型名）。
+    pub model: String,
+    /// 本次尝试序号（从 0 开始）。
+    pub attempt: u32,
+    /// 账号假名（[`account_ref`]）。
+    pub account_ref: String,
+    /// 入站端点路径（审计只记路径，不记正文）。
+    pub path: String,
+}
+
+/// 账号 uid / key_ref → HMAC-SHA256 假名（`acct_<hex 前 32 位>`）。
+///
+/// 用途：`onAccount` 与审计只出假名，避免把明文 uid / Key 标识交给插件。
+/// 密钥是**进程级随机值**（不落盘）：同一进程内稳定、可关联；重启后不可反推，
+/// 换来的是假名不会成为可跨安装追踪的稳定标识。需要跨重启稳定假名时再接主密钥。
+pub fn account_ref(uid: &str) -> String {
+    let digest = hmac_sha256(pseudonym_secret(), uid.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("acct_{}", &hex[..32])
+}
+
+/// 进程级 HMAC 密钥（随机；`OnceLock` 首次使用时生成）。
+fn pseudonym_secret() -> &'static [u8; 32] {
+    static SECRET: OnceLock<[u8; 32]> = OnceLock::new();
+    SECRET.get_or_init(|| {
+        let first = uuid::Uuid::new_v4().into_bytes();
+        let second = uuid::Uuid::new_v4().into_bytes();
+        let mut secret = [0u8; 32];
+        secret[..16].copy_from_slice(&first);
+        secret[16..].copy_from_slice(&second);
+        secret
+    })
+}
+
+/// 标准 HMAC-SHA256（`sha2` 已在依赖内，不新引 `hmac` crate）。
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    const BLOCK: usize = 64;
+    let mut normalized = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        let digest = Sha256::digest(key);
+        normalized[..32].copy_from_slice(&digest);
+    } else {
+        normalized[..key.len()].copy_from_slice(key);
+    }
+    let mut inner_pad = [0x36u8; BLOCK];
+    let mut outer_pad = [0x5cu8; BLOCK];
+    for index in 0..BLOCK {
+        inner_pad[index] ^= normalized[index];
+        outer_pad[index] ^= normalized[index];
+    }
+    let mut inner = Sha256::new();
+    inner.update(inner_pad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(outer_pad);
+    outer.update(inner_digest);
+    let digest = outer.finalize();
+    let mut output = [0u8; 32];
+    output.copy_from_slice(&digest);
+    output
+}
+
 /// 中间件 trait（WP-A 扩展点契约）。
 ///
 /// S0 内置 8 条中间件尚未落地；本 trait 先冻结：
-/// - 三个钩子按 [`Hook`] 声明；链执行器只调用声明过的钩子。
+/// - 五个钩子按 [`Hook`] 声明；链执行器只调用声明过的钩子。
 /// - 钩子为同步签名：S0 不存在跨 `.await` 的内部状态；real 改写（S1）如需异步 IO，
 ///   再扩 trait 形状（当前 crate 不引 `async-trait`，保持零新增依赖）。
 pub trait Middleware: Send + Sync + 'static {
@@ -244,6 +335,16 @@ pub trait Middleware: Send + Sync + 'static {
 
     /// 响应收尾钩子：默认放行、不触达字段。
     fn on_response(&self, _ctx: &mut ResponseCtx) -> MiddlewareInvoke {
+        MiddlewareInvoke::default()
+    }
+
+    /// 每次上游尝试前的钩子：默认放行。
+    fn on_provider(&self, _ctx: &mut ProviderCtx) -> MiddlewareInvoke {
+        MiddlewareInvoke::default()
+    }
+
+    /// 每次账号尝试前的钩子：默认放行。
+    fn on_account(&self, _ctx: &mut AccountCtx) -> MiddlewareInvoke {
         MiddlewareInvoke::default()
     }
 
@@ -315,6 +416,17 @@ mod tests {
             reject_status("err.other.unknown"),
             (StatusCode::BAD_REQUEST, "invalid_request_error")
         );
+    }
+
+    #[test]
+    fn account_ref_is_stable_hmac_pseudonym() {
+        let first = account_ref("uid-123");
+        let second = account_ref("uid-123");
+        assert_eq!(first, second, "同一进程内同一输入必须稳定");
+        assert!(first.starts_with("acct_"));
+        assert_eq!(first.len(), "acct_".len() + 32);
+        assert_ne!(first, account_ref("uid-456"));
+        assert!(!first.contains("uid-123"), "假名不得包含明文: {first}");
     }
 
     #[test]

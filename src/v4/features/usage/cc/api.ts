@@ -36,6 +36,7 @@ import type {
   UsageOverview,
   UsageScopeFilters,
 } from "./types";
+import { rangeSecondsToMs } from "./logic";
 
 export {
   getUsageStatsLogs,
@@ -61,7 +62,8 @@ export type {
 /* ── 总览（summary + daily + providers + models + appTypes + firstDate + lastSync） ── */
 
 export function fetchOverview(query: UsageScopeFilters & { startDate?: number; endDate?: number }) {
-  return getUsageStatsOverview(query) as Promise<UsageOverview>;
+  // UI 范围是秒级，后端聚合按毫秒闭区间过滤 → 这一层统一换算（否则范围筛选全空）。
+  return getUsageStatsOverview(rangeSecondsToMs(query)) as Promise<UsageOverview>;
 }
 
 /* ── 请求日志分页 ── */
@@ -71,7 +73,9 @@ export function fetchRequestLogs(args: {
   page?: number;
   pageSize?: number;
 }) {
-  return getUsageStatsLogs(args) as Promise<PaginatedLogs>;
+  // 与 overview 同源：filters 里的 startDate/endDate 是秒级，换毫秒后再下发。
+  const filters = args.filters ? rangeSecondsToMs(args.filters) : args.filters;
+  return getUsageStatsLogs({ ...args, filters }) as Promise<PaginatedLogs>;
 }
 
 /* ── 单条请求明细 ── */

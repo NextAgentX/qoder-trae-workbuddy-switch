@@ -4,8 +4,7 @@
 import type { AccountMeta, AccountRecord, AccountStrategyMap, ApiKeyRecord, AutoBackupConfig, CatalogSnapshot, ImportPreviewAccount, ImportResult, MigrationFrozenStatus, RiskControlSettings, TrashList, CodeBuddyCliStatus, CodeBuddyCliSwitchResult, CodeBuddyCnIdeStatus, JetbrainsCodebuddyPluginStatus, VscodeCodebuddyPluginStatus, CreditStatistics, GatewayConfig, GatewayLogEntry, GatewayStatus, GithubConfig, RotateStatus, ScheduleConfig, TokenStatistics } from "./types";
 import { normalizeRiskControlSettings } from "./risk-controls";
 import { TRAE_EXPIRING_SOON_MS } from "./credit-expiry";
-import { t } from "./i18n";
-import { demoFusionExec } from "./demo/fusion-exec-demo";
+import { isLocale, t } from "./i18n";
 import type { CompanionSnapshot } from "./companion";
 import type { AgentHookStatus, QoderWebProxyConfig, QoderWebWindowCookies } from "./api";
 import type { PaginatedLogs, UsageStatsOverview } from "./api/usage-stats";
@@ -33,6 +32,7 @@ import { demoCenter } from "./demo/center";
 import { demoRefreshFxRates } from "./demo/policies-store";
 import { demoGetLocalProfile, demoSaveLocalProfile, demoGetProjectLocalProfile, demoSaveProjectLocalProfile } from "./demo/config-store";
 import { demoAccountsAuth } from "./demo/accounts-auth";
+import { demoFusionExec } from "./demo/fusion-exec-demo";
 
 export { screenshotDemoEnabled } from "./demo/shared";
 
@@ -56,61 +56,24 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "fusion_exec_library_skill_approve": return demoFusionExec("fusion_exec_library_skill_approve", args);
     case "fusion_exec_models_fetch": return demoFusionExec("fusion_exec_models_fetch", args);
     case "fusion_exec_provider_import": return demoFusionExec("fusion_exec_provider_import", args);
-    case "fusion_strategy_pick_preview": return { ok: true, demo: true, previewOf: "fusion_strategy_pick_preview" };
-    case "fusion_netproxy_decide_preview": return { ok: true, demo: true, previewOf: "fusion_netproxy_decide_preview" };
-    case "fusion_region_alias_resolve": return { ok: true, demo: true, previewOf: "fusion_region_alias_resolve" };
-    case "fusion_config_apply_preview": return { ok: true, demo: true, previewOf: "fusion_config_apply_preview" };
-    case "fusion_merge_aggregate_models": return { ok: true, demo: true, previewOf: "fusion_merge_aggregate_models" };
-    case "fusion_provider_schema_describe": return { ok: true, demo: true, previewOf: "fusion_provider_schema_describe" };
-    case "fusion_provider_schema_validate": return { ok: true, demo: true, previewOf: "fusion_provider_schema_validate" };
-    case "fusion_deeplink_import_preview": return { ok: true, demo: true, previewOf: "fusion_deeplink_import_preview" };
-    case "fusion_skill_security_scan": return { ok: true, demo: true, previewOf: "fusion_skill_security_scan" };
-    case "fusion_desktop_shell_audit": return { ok: true, demo: true, previewOf: "fusion_desktop_shell_audit" };
-    case "fusion_brand_icons_report": return { ok: true, demo: true, previewOf: "fusion_brand_icons_report" };
-    case "fusion_schema_safety_check": return { ok: true, demo: true, previewOf: "fusion_schema_safety_check" };
-    case "fusion_yaml_merge_preview": return { ok: true, demo: true, previewOf: "fusion_yaml_merge_preview" };
-    case "fusion_balance_dsl_eval": return { ok: true, demo: true, previewOf: "fusion_balance_dsl_eval" };
-    case "fusion_vendor_balance_parse": return { ok: true, demo: true, previewOf: "fusion_vendor_balance_parse" };
-    case "fusion_presets_search": return { ok: true, demo: true, previewOf: "fusion_presets_search" };
-    case "fusion_search_standin_plan": return { ok: true, demo: true, previewOf: "fusion_search_standin_plan" };
-    case "fusion_delta_plan_upgrade": return { ok: true, demo: true, previewOf: "fusion_delta_plan_upgrade" };
-    case "fusion_delta_verify_patch": return { ok: true, demo: true, previewOf: "fusion_delta_verify_patch" };
-    case "fusion_wire_decode_preview": return { ok: true, demo: true, previewOf: "fusion_wire_decode_preview" };
-    case "fusion_outbound_compression_preview": return { ok: true, demo: true, previewOf: "fusion_outbound_compression_preview" };
-    case "fusion_aggregate_catalog_preview": return { ok: true, demo: true, previewOf: "fusion_aggregate_catalog_preview" };
-    case "fusion_codex_catalog_preview": return { ok: true, demo: true, previewOf: "fusion_codex_catalog_preview" };
-    case "fusion_skills_archive_preview": return { ok: true, demo: true, previewOf: "fusion_skills_archive_preview" };
-    case "fusion_pull_sync_plan_preview": return { ok: true, demo: true, previewOf: "fusion_pull_sync_plan_preview" };
-    case "fusion_restore_args_preview": return { ok: true, demo: true, previewOf: "fusion_restore_args_preview" };
-    case "fusion_restore_plan_preview": return { ok: true, demo: true, previewOf: "fusion_restore_plan_preview" };
-    case "fusion_route_activity_preview": return { ok: true, demo: true, previewOf: "fusion_route_activity_preview" };
-    case "fusion_route_access_preview": return { ok: true, demo: true, previewOf: "fusion_route_access_preview" };
-    case "fusion_route_replay_preview": return { ok: true, demo: true, previewOf: "fusion_route_replay_preview" };
-    case "fusion_txn_journal_selftest": return { ok: true, demo: true, previewOf: "fusion_txn_journal_selftest" };
-    case "fusion_data_move_precheck_preview": return { ok: true, demo: true, previewOf: "fusion_data_move_precheck_preview" };
-    case "fusion_migration_stats_preview": return { ok: true, demo: true, previewOf: "fusion_migration_stats_preview" };
-    case "fusion_session_rescan_selftest": return { ok: true, demo: true, previewOf: "fusion_session_rescan_selftest" };
-    case "fusion_nonfile_link_verify_preview": {
-      const pm = String((args as Record<string, unknown> | undefined)?.probeMode ?? "none");
-      const statusKind = pm === "added" ? "added" : pm === "not_added" ? "not_added" : "unknown";
-      const label = statusKind === "added" ? "已接入" : statusKind === "not_added" ? "未接入" : "请在目标应用确认";
-      return {
-        ok: true,
-        demo: true,
-        channelKind: "import_link",
-        statusKind,
-        unknownReason: statusKind === "unknown" ? (pm === "read_failed" ? "probe_read_failed" : "no_probe_exposed") : null,
-        userFacingLabel: label,
-        isConfirmedAdded: statusKind === "added",
-        checksPassed: [],
-        checksFailed: [],
-        linkPreview: { scheme: "cindy://provider/import?", maskedPayload: {}, endpointsCount: 3 },
-        readOnly: true,
-      };
-    }
-    case "fusion_fork_audit_validate": return { ok: true, demo: true, previewOf: "fusion_fork_audit_validate" };
-    case "fusion_compression_preview": return { ok: true, demo: true, previewOf: "fusion_compression_preview" };
     case "get_status": return demoRegionStatus(args?.region === "global" ? "global" : "cn");
+    // P2 · 出口 IP 诊断：演示返回固定夹具（TEST-NET-3 地址），**不触网络**。
+    case "diagnose_exit_ip": return {
+      samples: [
+        { source: "icanhazip.com", ip: "203.0.113.10", latencyMs: 128, error: null },
+        { source: "ipify.org", ip: "203.0.113.10", latencyMs: 156, error: null },
+      ],
+      location: {
+        ip: "203.0.113.10",
+        country: "Example",
+        region: "Region",
+        city: "City",
+        connection: { asn: 64500, isp: "Example ISP", org: "Example Org" },
+        timezone: { id: "Etc/UTC", utc: "+00:00" },
+      },
+      locationError: null,
+      egress: { state: "ok", loc: "US", ip: "203.0.113.10", mine: false, error: null },
+    };
     case "get_accounts": return { accounts: demoAccounts };
     case "get_external_credit_accounts": return { accounts: [] };
     case "get_external_credit_accounts_for_provider": return { accounts: [] };
@@ -409,15 +372,27 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
       const next = (args?.prefs ?? {}) as {
         close_to_tray?: unknown;
         auth_in_app?: unknown;
+        watch_agent_sessions?: unknown;
+        language?: unknown;
       };
-      /* 只改**传进来的**已知布尔键，其余键保持原值 —— 与后端「部分字段写入不会
-         抹掉其它已知键」的语义一致（同意时间戳不能被一次开关切换清掉）。 */
+      /* 只改**传进来的**已知键，其余键保持原值 —— 与后端「部分字段写入不会
+         抹掉其它已知键」的语义一致（同意时间戳不能被一次开关切换清掉）。
+         `language` 与后端白名单一致：只认 "" 或 8 语言代码，其余保持原值。 */
+      const nextLanguage =
+        next.language === "" || isLocale(next.language)
+          ? next.language
+          : (demoAppPrefs.language ?? "");
       setDemoAppPrefs({
         close_to_tray:
           typeof next.close_to_tray === "boolean" ? next.close_to_tray : demoAppPrefs.close_to_tray,
         legal_consent_at: demoAppPrefs.legal_consent_at,
         auth_in_app:
           typeof next.auth_in_app === "boolean" ? next.auth_in_app : demoAppPrefs.auth_in_app,
+        watch_agent_sessions:
+          typeof next.watch_agent_sessions === "boolean"
+            ? next.watch_agent_sessions
+            : (demoAppPrefs.watch_agent_sessions ?? false),
+        language: nextLanguage,
       });
       return { ...demoAppPrefs };
     }
@@ -558,6 +533,14 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
       return { ...demoRiskControlSettings };
     }
     case "gateway_status": return demoGatewayStatus() satisfies GatewayStatus;
+    case "gateway_runtime_status": return {
+      hosts: [
+        { namespace: "wb", running: true, addr: "127.0.0.1:57891" },
+        { namespace: "trae", running: true, addr: "127.0.0.1:57894" },
+        { namespace: "qoder", running: false, addr: null },
+        { namespace: "unified", running: true, addr: "127.0.0.1:57892" },
+      ],
+    };
     case "list_api_keys": return { keys: demoApiKeys() satisfies ApiKeyRecord[] };
     case "get_gateway_models": return demoCatalog(args?.region === "global" ? "global" : "cn") satisfies CatalogSnapshot;
     case "get_account_strategy": return demoStrategyMap() satisfies AccountStrategyMap;
@@ -981,6 +964,60 @@ export function screenshotDemoResponse(command: string, args?: Record<string, un
     case "providers_checkin":
     case "providers_warmup_now":
       return demoProviderQuota(command, args);
+    case "fusion_strategy_pick_preview": return { ok: true, demo: true, previewOf: "fusion_strategy_pick_preview" };
+    case "fusion_netproxy_decide_preview": return { ok: true, demo: true, previewOf: "fusion_netproxy_decide_preview" };
+    case "fusion_region_alias_resolve": return { ok: true, demo: true, previewOf: "fusion_region_alias_resolve" };
+    case "fusion_config_apply_preview": return { ok: true, demo: true, previewOf: "fusion_config_apply_preview" };
+    case "fusion_merge_aggregate_models": return { ok: true, demo: true, previewOf: "fusion_merge_aggregate_models" };
+    case "fusion_provider_schema_describe": return { ok: true, demo: true, previewOf: "fusion_provider_schema_describe" };
+    case "fusion_provider_schema_validate": return { ok: true, demo: true, previewOf: "fusion_provider_schema_validate" };
+    case "fusion_deeplink_import_preview": return { ok: true, demo: true, previewOf: "fusion_deeplink_import_preview" };
+    case "fusion_skill_security_scan": return { ok: true, demo: true, previewOf: "fusion_skill_security_scan" };
+    case "fusion_desktop_shell_audit": return { ok: true, demo: true, previewOf: "fusion_desktop_shell_audit" };
+    case "fusion_brand_icons_report": return { ok: true, demo: true, previewOf: "fusion_brand_icons_report" };
+    case "fusion_schema_safety_check": return { ok: true, demo: true, previewOf: "fusion_schema_safety_check" };
+    case "fusion_yaml_merge_preview": return { ok: true, demo: true, previewOf: "fusion_yaml_merge_preview" };
+    case "fusion_balance_dsl_eval": return { ok: true, demo: true, previewOf: "fusion_balance_dsl_eval" };
+    case "fusion_vendor_balance_parse": return { ok: true, demo: true, previewOf: "fusion_vendor_balance_parse" };
+    case "fusion_presets_search": return { ok: true, demo: true, previewOf: "fusion_presets_search" };
+    case "fusion_search_standin_plan": return { ok: true, demo: true, previewOf: "fusion_search_standin_plan" };
+    case "fusion_delta_plan_upgrade": return { ok: true, demo: true, previewOf: "fusion_delta_plan_upgrade" };
+    case "fusion_delta_verify_patch": return { ok: true, demo: true, previewOf: "fusion_delta_verify_patch" };
+    case "fusion_wire_decode_preview": return { ok: true, demo: true, previewOf: "fusion_wire_decode_preview" };
+    case "fusion_outbound_compression_preview": return { ok: true, demo: true, previewOf: "fusion_outbound_compression_preview" };
+    case "fusion_aggregate_catalog_preview": return { ok: true, demo: true, previewOf: "fusion_aggregate_catalog_preview" };
+    case "fusion_codex_catalog_preview": return { ok: true, demo: true, previewOf: "fusion_codex_catalog_preview" };
+    case "fusion_skills_archive_preview": return { ok: true, demo: true, previewOf: "fusion_skills_archive_preview" };
+    case "fusion_pull_sync_plan_preview": return { ok: true, demo: true, previewOf: "fusion_pull_sync_plan_preview" };
+    case "fusion_restore_args_preview": return { ok: true, demo: true, previewOf: "fusion_restore_args_preview" };
+    case "fusion_restore_plan_preview": return { ok: true, demo: true, previewOf: "fusion_restore_plan_preview" };
+    case "fusion_route_activity_preview": return { ok: true, demo: true, previewOf: "fusion_route_activity_preview" };
+    case "fusion_route_access_preview": return { ok: true, demo: true, previewOf: "fusion_route_access_preview" };
+    case "fusion_route_replay_preview": return { ok: true, demo: true, previewOf: "fusion_route_replay_preview" };
+    case "fusion_txn_journal_selftest": return { ok: true, demo: true, previewOf: "fusion_txn_journal_selftest" };
+    case "fusion_data_move_precheck_preview": return { ok: true, demo: true, previewOf: "fusion_data_move_precheck_preview" };
+    case "fusion_migration_stats_preview": return { ok: true, demo: true, previewOf: "fusion_migration_stats_preview" };
+    case "fusion_session_rescan_selftest": return { ok: true, demo: true, previewOf: "fusion_session_rescan_selftest" };
+    case "fusion_nonfile_link_verify_preview": {
+      const pm = String((args as Record<string, unknown> | undefined)?.probeMode ?? "none");
+      const statusKind = pm === "added" ? "added" : pm === "not_added" ? "not_added" : "unknown";
+      const label = statusKind === "added" ? "已接入" : statusKind === "not_added" ? "未接入" : "请在目标应用确认";
+      return {
+        ok: true,
+        demo: true,
+        channelKind: "import_link",
+        statusKind,
+        unknownReason: statusKind === "unknown" ? (pm === "read_failed" ? "probe_read_failed" : "no_probe_exposed") : null,
+        userFacingLabel: label,
+        isConfirmedAdded: statusKind === "added",
+        checksPassed: [],
+        checksFailed: [],
+        linkPreview: { scheme: "cindy://provider/import?", maskedPayload: {}, endpointsCount: 3 },
+        readOnly: true,
+      };
+    }
+    case "fusion_fork_audit_validate": return { ok: true, demo: true, previewOf: "fusion_fork_audit_validate" };
+    case "fusion_compression_preview": return { ok: true, demo: true, previewOf: "fusion_compression_preview" };
     default: throw new Error(t("shared.demo.error.missingReadOnly", { command }));
   }
 }

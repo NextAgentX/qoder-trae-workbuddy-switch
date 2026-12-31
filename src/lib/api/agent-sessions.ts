@@ -5,6 +5,15 @@
 import { call } from "./client";
 import { isDesktop } from "./client/env";
 
+/** Wave C · C1：会话级 token 汇总；后端只有真实采集到 usage 时才输出该对象。 */
+export interface AgentSessionUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+}
+
 export interface AgentSessionMeta {
   providerId: string;
   sessionId: string;
@@ -20,6 +29,8 @@ export interface AgentSessionMeta {
   resumeCommand?: string;
   /** 会话消息条数（如后端可算出） */
   messageCount?: number;
+  /** Wave C · C1：列表级 token 汇总；未采集到 usage 的 provider / 会话缺省（前端显示 `—`，不造 0）。 */
+  usage?: AgentSessionUsage;
   /** 主会话文件字节数（后端 u64；读不到为 0，旧响应可能缺省） */
   sizeBytes?: number;
   /** 平台（WorkBuddy）会话行标记：是否存在正文历史；Agent 行缺省。 */
@@ -308,6 +319,9 @@ export interface AgentSessionResumeTerminalResult {
   /** 实际选用的终端：Windows Terminal / PowerShell / cmd。 */
   terminal?: string;
   cwd?: string | null;
+  /** C3 S2：`resume` 续跑源会话 / `new` 打开目标 Agent 新会话。 */
+  mode?: "resume" | "new";
+  targetProviderId?: string;
 }
 
 /**
@@ -332,6 +346,37 @@ export async function resumeAgentSessionInTerminal(args: {
       providerId: args.providerId,
       sessionId: args.sessionId,
       // 仅在调用方显式给出时透传（含 "" 自动），旧调用方载荷保持不变。
+      ...(args.preferredTerminal !== undefined ? { preferredTerminal: args.preferredTerminal } : {}),
+    },
+  });
+}
+
+/**
+ * C3 S2：桌面「在目标 Agent 的新会话中打开」。
+ *
+ * 复用桌面专属宿主命令 `agent_sessions_resume_terminal`（不新增后端命令，仍豁免 server 路由）；
+ * payload 只带目标 providerId 与可选源会话坐标（core 用源会话扫描到的 projectDir 作新会话
+ * 工作目录，绝不 `--resume` 源会话）。命令串由 core 现算，前端不传命令。
+ * webui/demo 无本机终端：直接抛可读错误，不发起 call。
+ */
+export async function openAgentSessionTarget(args: {
+  targetProviderId: string;
+  sourceProviderId?: string;
+  sourceSessionId?: string;
+  preferredTerminal?: string;
+}): Promise<AgentSessionResumeTerminalResult> {
+  if (!isDesktop()) {
+    throw new Error(
+      "当前为 Web/演示环境，无法在本机打开目标 Agent；请复制引导 prompt 后在目标 Agent 中新建会话粘贴继续。",
+    );
+  }
+  return call<AgentSessionResumeTerminalResult>("agent_sessions_resume_terminal", {
+    payload: {
+      targetProviderId: args.targetProviderId,
+      // 源会话只用于推导新会话 cwd；缺任一项则不传，core 仍可独立打开目标新会话。
+      ...(args.sourceProviderId && args.sourceSessionId
+        ? { providerId: args.sourceProviderId, sessionId: args.sourceSessionId }
+        : {}),
       ...(args.preferredTerminal !== undefined ? { preferredTerminal: args.preferredTerminal } : {}),
     },
   });

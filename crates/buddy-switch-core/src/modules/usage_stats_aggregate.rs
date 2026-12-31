@@ -12,6 +12,7 @@ use super::usage_stats_model::{
     canonical_cache_key, derived_cache_get, derived_cache_put, money6, ms_to_date_string,
     opt_i64_any, opt_str_any, DerivedKind, UsageRecord, UsageStore,
 };
+use super::usage_stats_pricing::cache_inclusive_app;
 
 /// 按查询条件过滤记录（overview 与 logs 共用）。
 ///
@@ -137,7 +138,7 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
     let mut success_count = 0u64;
     for r in &filtered {
         total_cost += r.total_cost_usd;
-        total_input += r.input_tokens;
+        total_input += fresh_input_tokens(r);
         total_output += r.output_tokens;
         total_cache_creation += r.cache_creation_tokens;
         total_cache_read += r.cache_read_tokens;
@@ -162,12 +163,12 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
         });
         acc.request_count += 1;
         acc.total_cost += r.total_cost_usd;
-        acc.input += r.input_tokens;
+        let fresh = fresh_input_tokens(r);
+        acc.input += fresh;
         acc.output += r.output_tokens;
         acc.cache_creation += r.cache_creation_tokens;
         acc.cache_read += r.cache_read_tokens;
-        acc.total_tokens +=
-            r.input_tokens + r.output_tokens + r.cache_creation_tokens + r.cache_read_tokens;
+        acc.total_tokens += fresh + r.output_tokens + r.cache_creation_tokens + r.cache_read_tokens;
     }
     let daily: Vec<Value> = daily_map
         .into_values()
@@ -196,10 +197,10 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
         });
         acc.request_count += 1;
         acc.total_cost += r.total_cost_usd;
-        acc.total_tokens +=
-            r.input_tokens + r.output_tokens + r.cache_creation_tokens + r.cache_read_tokens;
+        let fresh = fresh_input_tokens(r);
+        acc.total_tokens += fresh + r.output_tokens + r.cache_creation_tokens + r.cache_read_tokens;
         acc.cache_read += r.cache_read_tokens;
-        acc.cacheable_input += r.input_tokens + r.cache_creation_tokens + r.cache_read_tokens;
+        acc.cacheable_input += fresh + r.cache_creation_tokens + r.cache_read_tokens;
         if r.status_code < 400 {
             acc.success_count += 1;
         }
@@ -254,10 +255,10 @@ pub(crate) fn build_overview(store: &UsageStore, payload: Value) -> Result<Value
         });
         acc.request_count += 1;
         acc.total_cost += r.total_cost_usd;
-        acc.total_tokens +=
-            r.input_tokens + r.output_tokens + r.cache_creation_tokens + r.cache_read_tokens;
+        let fresh = fresh_input_tokens(r);
+        acc.total_tokens += fresh + r.output_tokens + r.cache_creation_tokens + r.cache_read_tokens;
         acc.cache_read += r.cache_read_tokens;
-        acc.cacheable_input += r.input_tokens + r.cache_creation_tokens + r.cache_read_tokens;
+        acc.cacheable_input += fresh + r.cache_creation_tokens + r.cache_read_tokens;
         if r.status_code < 400 {
             acc.success_count += 1;
         }
@@ -444,7 +445,7 @@ fn record_to_json(r: &UsageRecord) -> Value {
         "requestModel": r.request_model,
         "pricingModel": r.pricing_model,
         "inputTokens": r.input_tokens,
-        "freshInputTokens": r.fresh_input_tokens,
+        "freshInputTokens": fresh_input_tokens(r),
         "outputTokens": r.output_tokens,
         "cacheReadTokens": r.cache_read_tokens,
         "cacheCreationTokens": r.cache_creation_tokens,
@@ -459,6 +460,30 @@ fn record_to_json(r: &UsageRecord) -> Value {
         "createdAt": r.created_at,
         "dataSource": r.data_source,
     })
+}
+
+/// 还原「新鲜输入」tokens（对齐 cc-switch `fresh_input_sql`）。
+///
+/// - `input_token_semantics = 2`（fresh，如 dsh / agy 会话导入行）→ 原样；
+/// - 缓存包含型 app（codex/gemini/grokbuild/agy 的旧口径行）：语义 1 扣缓存读+写，
+///   语义 0 只扣缓存读；input 小于缓存桶时退回原值（不出现下溢）；
+/// - 其它 app（claude-code / opencode 等 anthropic 口径）→ 原样。
+pub(crate) fn fresh_input_tokens(r: &UsageRecord) -> u64 {
+    let semantics = r.input_token_semantics.unwrap_or(0);
+    if semantics == 2 || !cache_inclusive_app(&r.app_type) {
+        return r.input_tokens;
+    }
+    if semantics == 1 {
+        let cached = r
+            .cache_read_tokens
+            .saturating_add(r.cache_creation_tokens);
+        if r.input_tokens >= cached {
+            return r.input_tokens - cached;
+        }
+    } else if r.input_tokens >= r.cache_read_tokens {
+        return r.input_tokens - r.cache_read_tokens;
+    }
+    r.input_tokens
 }
 
 /// 0–1 比率，保留 4 位小数避免浮点噪音；分母为 0 时返回 0。
@@ -528,6 +553,7 @@ mod tests {
             pricing_model: None,
             input_tokens: 100,
             fresh_input_tokens: Some(100),
+            input_token_semantics: None,
             output_tokens: 50,
             cache_read_tokens: 20,
             cache_creation_tokens: 10,
@@ -536,6 +562,7 @@ mod tests {
             cache_read_cost_usd: 0.0,
             cache_creation_cost_usd: 0.0,
             cost_multiplier: 1.0,
+            pricing_tier: None,
             total_cost_usd: cost,
             latency_ms: Some(120),
             status_code: status,
@@ -798,6 +825,7 @@ mod tests {
             pricing_model: None,
             input_tokens: 100,
             fresh_input_tokens: Some(100),
+            input_token_semantics: None,
             output_tokens: output,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
@@ -806,6 +834,7 @@ mod tests {
             cache_read_cost_usd: 0.0,
             cache_creation_cost_usd: 0.0,
             cost_multiplier: 1.0,
+            pricing_tier: None,
             total_cost_usd: 0.0,
             latency_ms: Some(latency),
             status_code: status,
@@ -849,5 +878,34 @@ mod tests {
         assert_eq!(aggregate_tokens_per_second(3000, 6000), Some(500.0));
         assert_eq!(aggregate_tokens_per_second(0, 1000), None);
         assert_eq!(aggregate_tokens_per_second(1000, 0), None);
+    }
+
+    #[test]
+    fn fresh_input_tokens_matches_cc_switch_semantics() {
+        // codex 语义 1（含缓存读+写）：扣两者。
+        let mut r = rec("c1", "codex", "gpt-6-luna", 0, 0.0, 200);
+        r.input_tokens = 1000;
+        r.cache_read_tokens = 800;
+        r.cache_creation_tokens = 50;
+        r.input_token_semantics = Some(1);
+        assert_eq!(fresh_input_tokens(&r), 150);
+
+        // codex 旧口径（None=0）：只扣缓存读，不扣缓存写。
+        r.input_token_semantics = None;
+        assert_eq!(fresh_input_tokens(&r), 200);
+
+        // 语义 2（fresh，dsh / agy 会话行）：原样返回，不重复扣减。
+        r.input_token_semantics = Some(2);
+        assert_eq!(fresh_input_tokens(&r), 1000);
+
+        // claude-code 非缓存包含型：input 本就是新鲜输入，原样返回。
+        let c = rec("cc1", "claude-code", "claude-sonnet-5", 0, 0.0, 200);
+        assert_eq!(fresh_input_tokens(&c), 100);
+        // 输入小于缓存桶时不下溢。
+        let mut tiny = rec("c2", "codex", "gpt-6-luna", 0, 0.0, 200);
+        tiny.input_tokens = 10;
+        tiny.cache_read_tokens = 800;
+        tiny.input_token_semantics = Some(1);
+        assert_eq!(fresh_input_tokens(&tiny), 10);
     }
 }

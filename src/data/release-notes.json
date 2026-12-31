@@ -1,10 +1,49 @@
 {
-  "version": "2026.12.262129",
-  "publishedAt": "2026-12-26T21:29:00+08:00",
+  "version": "2026.1231.1203-alpha.1",
+  "publishedAt": "2026-12-31T12:03:00+08:00",
   "sections": [
+    {
+      "title": "问题修复",
+      "items": [
+        "fusion：补入网关 socket_stats 的 current_peer_addr 归属合成",
+        "v4：修正账号积分与外部余额的数据口径",
+        "web：消除筛选面板嵌套 button 并补齐聚合页遗留测试",
+        "core：加固 Unix 锁文件防 symlink 与权限 fail-closed",
+        "core：Unix 锁文件收敛为 0600 权限",
+        "core,web：收口旧插件信任来源并补齐 v2 选项与决策台账契约",
+        "core：收口旧闸门来源裁决并对齐清单规则",
+        "shell：补齐只读放行标记（应用设置抽屉入口与 Sheet 关闭钮）",
+        "shell：IR-1 只读守卫加固、设置页精简与旧深链重定向修复",
+        "gateway：打通中间件挂点语义与审计落盘",
+        "plugin-host：补全 manifest v2 校验与插件闸门修复",
+        "shell：M-2 加固只读拦截覆盖并补 Trae 旧深链重定向",
+        "plugin-host：隐私中间件 Rust 侧强制 fail-closed 并交叉校验内置 id 镜像",
+        "gateway：中间件挂点未触达 body 时逐字节透传原始请求体",
+        "修复开发模式 Vite 扫描大目录导致窗口空白",
+        "收口 R5 次要项（C4 标题层级 / Qoder 探测与审计措辞对齐 / Linux 钥匙串退出码区分与子进程回收）",
+        "gateway：R2-13 区分请求体超限与流读取失败，R2-15 收口 HOME 测试隔离",
+        "overview：版本待办只认客户端版本，非 WB 探测缺失回落 null",
+        "core：合并 R3 后补齐 AuthFileManifest 的 Serialize 派生（manifest 回写兼容）",
+        "crypto：修复 Windows 主密钥 DACL 收紧的 icacls 参数错误",
+        "health：修复 F2 令牌类型不匹配并收紧体检/CLI 次要项",
+        "wiring：修正回读校验口径与 TOML 漂移比对"
+      ]
+    },
     {
       "title": "新功能",
       "items": [
+        "fusion：落地双上游融合内核、五层 47 命令与 Wave 7/8 多 Agent 并行成果（DP-1～18 按推荐 A 拍板）",
+        "v4：页面外壳、命令面板与共享数据层适配新能力",
+        "v4：网关页新增外部观测、认证池与路由策略卡",
+        "v4：用量看板 cc 化、插件页级开关与更新设置行",
+        "v4：会话中心接入全文检索与 cc 阅读器/管理器双视图",
+        "v4：认证中心账号页、上游权重编辑与供应商/路由改造",
+        "app：Tauri 命令层接入认证、导入、路由与观测能力",
+        "server：补齐本地导入、供应商、路由与观测端侧 API",
+        "gateway：多来源转发、隐私脱敏引擎与只读观测",
+        "core：网关多来源、路由注册表与用量统计口径完善",
+        "core：会话全文检索与设置持久化，插件宿主隐私闸门加固",
+        "core：新增认证中心与供应商能力/额度/导入，补齐本地 CLI 同步",
         "v4：R2 优化——今日请求口径统一、网关左卡留白与版本文案修正",
         "v4：R1 优化——同名跨 scope 账号短标与积分柱图 X 轴标签",
         "prototype：当前 GUI 1:1 单文件交互原型（构建 src/v4 真实前端）",
@@ -104,45 +143,9 @@
       ]
     },
     {
-      "title": "问题修复",
-      "items": [
-        "v4：修正账号积分与外部余额的数据口径",
-        "web：消除筛选面板嵌套 button 并补齐聚合页遗留测试",
-        "core：加固 Unix 锁文件防 symlink 与权限 fail-closed",
-        "core：Unix 锁文件收敛为 0600 权限",
-        "core,web：收口旧插件信任来源并补齐 v2 选项与决策台账契约",
-        "core：收口旧闸门来源裁决并对齐清单规则",
-        "shell：补齐只读放行标记（应用设置抽屉入口与 Sheet 关闭钮）",
-        "shell：IR-1 只读守卫加固、设置页精简与旧深链重定向修复",
-        "gateway：打通中间件挂点语义与审计落盘",
-        "plugin-host：补全 manifest v2 校验与插件闸门修复",
-        "shell：M-2 加固只读拦截覆盖并补 Trae 旧深链重定向",
-        "plugin-host：隐私中间件 Rust 侧强制 fail-closed 并交叉校验内置 id 镜像",
-        "gateway：中间件挂点未触达 body 时逐字节透传原始请求体",
-        "修复开发模式 Vite 扫描大目录导致窗口空白",
-        "收口 R5 次要项（C4 标题层级 / Qoder 探测与审计措辞对齐 / Linux 钥匙串退出码区分与子进程回收）",
-        "gateway：R2-13 区分请求体超限与流读取失败，R2-15 收口 HOME 测试隔离",
-        "overview：版本待办只认客户端版本，非 WB 探测缺失回落 null",
-        "core：合并 R3 后补齐 AuthFileManifest 的 Serialize 派生（manifest 回写兼容）",
-        "crypto：修复 Windows 主密钥 DACL 收紧的 icacls 参数错误",
-        "health：修复 F2 令牌类型不匹配并收紧体检/CLI 次要项",
-        "wiring：修正回读校验口径与 TOML 漂移比对"
-      ]
-    },
-    {
-      "title": "重构与内部调整",
-      "items": [
-        "prototype：移除顶栏账号空间切换并改为页内聚合分类",
-        "prototype：收敛 v4 顶栏工作区控件",
-        "web：新增 useAccounts 取数基座并接入 Qoder 账号页",
-        "web：按域拆分 api/types/trae-types 并保留 barrel",
-        "web：check:api 支持聚合 src/lib/api 分目录源",
-        "gateway：R4-3a 收口本地环境守卫到共享 HomeEnvGuard"
-      ]
-    },
-    {
       "title": "文档",
       "items": [
+        "同步认证中心/多来源网关/会话规格，补齐 README 截图",
         "梳理 2026-12 迭代功能逻辑并新增 v4 原型",
         "specs：清理过期架构计数与模块行号",
         "回填 Wave 9 E2E CI 与 useAccounts 进度",
@@ -174,18 +177,9 @@
       ]
     },
     {
-      "title": "构建与 CI",
-      "items": [
-        "rust：clippy 增量预算门禁与 Windows lib PR 校验",
-        "web：Tooltip 真实浏览器 E2E 进 CI 并补桌面手工验收清单",
-        "core：夜间 Unix workflow 钉住 macos-15 runner",
-        "core：增加 Linux/macOS 夜间测试与锁权限错误映射单测",
-        "新增 Windows 定向测试 workflow 并修正过期门禁说明"
-      ]
-    },
-    {
       "title": "其他维护",
       "items": [
+        "release：版本号升到 2026.12.262129，补齐能力校验与 Unix 夜间检查",
         "web：Qoder 菜单与页面测试迁移共享 Radix helper",
         "web：收敛 Radix 菜单测试辅助并补充测试约定",
         "web：补聚合页桌面导出、筛选面板与撤销 toast 测试",
@@ -205,6 +199,27 @@
         "server：同步网关只读契约与 Key 列表白名单新增键",
         "core：按 rustfmt 规整上游两段超时分支格式",
         "gateway：R2 C1 补 #286 长序列 429 回落单测"
+      ]
+    },
+    {
+      "title": "重构与内部调整",
+      "items": [
+        "prototype：移除顶栏账号空间切换并改为页内聚合分类",
+        "prototype：收敛 v4 顶栏工作区控件",
+        "web：新增 useAccounts 取数基座并接入 Qoder 账号页",
+        "web：按域拆分 api/types/trae-types 并保留 barrel",
+        "web：check:api 支持聚合 src/lib/api 分目录源",
+        "gateway：R4-3a 收口本地环境守卫到共享 HomeEnvGuard"
+      ]
+    },
+    {
+      "title": "构建与 CI",
+      "items": [
+        "rust：clippy 增量预算门禁与 Windows lib PR 校验",
+        "web：Tooltip 真实浏览器 E2E 进 CI 并补桌面手工验收清单",
+        "core：夜间 Unix workflow 钉住 macos-15 runner",
+        "core：增加 Linux/macOS 夜间测试与锁权限错误映射单测",
+        "新增 Windows 定向测试 workflow 并修正过期门禁说明"
       ]
     }
   ],

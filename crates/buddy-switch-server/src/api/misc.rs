@@ -17,6 +17,44 @@ pub async fn api_codebuddy_cn_ide_detect() -> Response {
     }
 }
 
+/// POST /api/exit-ip/diagnose —— 出口 IP 诊断（与桌面端 `commands::diagnose_exit_ip` 同契约）。
+///
+/// **仅显式触发**：默认 0 出站；`proxyUrl` 留空走系统代理，非法代理只回 `invalidProxy`
+/// （错误文案不回显代理地址，避免泄露内嵌凭据）。
+pub async fn api_diagnose_exit_ip(Json(body): Json<Value>) -> Response {
+    let proxy_url = body
+        .get("proxyUrl")
+        .or_else(|| body.get("proxy_url"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    // 可选的允许出口清单（地区码 / 单个 IP / CIDR）；缺省按 Anthropic 受支持区域列表判定。
+    let allowed_ways: Vec<String> = body
+        .get("allowedWays")
+        .or_else(|| body.get("allowed_ways"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    match exit_ip::diagnose_with_ways(proxy_url.trim(), &allowed_ways).await {
+        Ok(report) => match serde_json::to_value(&report) {
+            Ok(value) => json_ok(value),
+            Err(error) => json_err_in(
+                "misc",
+                format!("出口 IP 诊断结果序列化失败：{error}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        },
+        // 只有 invalidProxy 会走到这里（网络 / 上游失败都记在报告的 samples / locationError 里）。
+        Err(error) => json_err_in("misc", error, StatusCode::BAD_REQUEST),
+    }
+}
+
 /// POST /api/logs/runtime/slow-call —— 前端上报「慢 IPC 命令」（issue #80 诊断通道）。
 ///
 /// 与桌面端 `commands::report_slow_call` 同形：webui 走 HTTP，慢的是整条请求链路

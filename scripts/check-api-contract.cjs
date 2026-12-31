@@ -1034,6 +1034,19 @@ function main() {
     }
   }
 
+  // 4b) A2：注册命令不得是死命令（没有任何前端 call/httpCall/invoke 引用）。
+  //     别名键（ALIASES 的键）是显式保留的旧命令，不算死命令。
+  //     目前零豁免；出现「确实是内部 / CLI 专用」的命令时再登记理由，不要用通配豁免。
+  const DEAD_COMMAND_ALLOW = new Set();
+  const deadCmds = [...invokeCmds]
+    .filter((cmd) => !callCmds.has(cmd) && !aliasKeys.has(cmd) && !DEAD_COMMAND_ALLOW.has(cmd))
+    .sort();
+  for (const cmd of deadCmds) {
+    errors.push(
+      `[dead] 注册命令 "${cmd}" 没有任何前端 call/httpCall/invoke 引用 → 死命令（要么接 wrapper，要么删注册）`,
+    );
+  }
+
   // 5) 每个 ROUTES 的 path + method 必须与服务端路由表一致。
   for (const { cmd, method, path: routePath } of routes) {
     const methods = serverRoutes.get(routePath);

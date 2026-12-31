@@ -1,0 +1,6 @@
+{
+  "version": 2,
+  "note": "P0/P1 旧壳冻结基线（已清空）：旧壳 src/pages 三批删除完成（44 → 0），src/pages 与 @/pages/ 外部引用均为 0。保留本门禁与空基线，防止后续再向 src/pages 或 @/pages 引入旧壳代码。",
+  "allowedExternalImporters": [],
+  "files": []
+}

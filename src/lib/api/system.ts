@@ -170,6 +170,7 @@ export function getAppPrefs(): Promise<AppPrefs> {
       legal_consent_at: 0,
       auth_in_app: false,
       watch_agent_sessions: false,
+      language: "" as const,
     });
   return call("get_app_prefs");
 }

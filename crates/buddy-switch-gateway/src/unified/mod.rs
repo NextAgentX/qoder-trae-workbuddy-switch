@@ -723,6 +723,11 @@ pub fn router(state: UnifiedGatewayState) -> axum::Router {
         //   **同时接 GET 与 POST** —— 白名单里两种方法混在一起，只挂 POST 会让
         //   GET-only 的路径（`/activity/growth/streak`）经网关不可达（真实环境实测）。
         .route("/biz/*path", get(routes::biz).post(routes::biz))
+        // P4 B7：浏览器来源守卫（拒绝网页调用 / DNS rebinding）。
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::browser_guard::guard::<UnifiedGatewayState>,
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(body_limit))
         .with_state(state)
     // 不设 fallback：宿主可能把它 merge 进更大的 Router。

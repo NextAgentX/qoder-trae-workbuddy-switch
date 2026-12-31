@@ -219,6 +219,7 @@ pub fn parse(id: &str) -> Option<NamespaceTarget> {
   "per_key_rate_limit": null,
   "max_rotate": 3,
   "sanitize_fingerprints": true,
+  "cache_injection": false,
   "prompt_mode": "passthrough",
   "prompt_file": null,
   "sticky_ttl_ms": 1800000,
@@ -386,6 +387,22 @@ curl -s $BASE/v1/messages -H "Authorization: Bearer $KEY" \
 `validate_authorization`：空集 / 不在册 / 业务转发非 WB 或不在授权集内 一律拒绝，不落半改状态），
 key id / hash / 明文 / 吊销态 / 策略不动，客户端无需改 Key 配置。
 管理面：`POST /api/unified-gateway/keys/namespaces`（Tauri：`update_unified_api_key_authorization`）。
+
+**②d Key 的访问限制（过期时间 / 只读标记）**
+
+`UnifiedApiKeyRecord` 新增 `expires_at`（Unix 毫秒，`None` = 永不过期）与 `read_only`（默认 `false`），
+移植 magpie `access/issue.go` + `gateway/readonly.go`：
+
+- **过期**：鉴权时若 `expires_at <= now` 返回 `401 invalid_request_error` / `key_expired`
+  （记录**保留**、不删账，便于续期）；`GET /api/unified-gateway/keys` 的 masked 视图附带
+  `expiresAt` / `readOnly` / `expired`。
+- **只读**：`read_only = true` 的 Key 只能读元数据端点（`GET /status`、`GET /v1/models`），
+  所有模型调用（`/v1/chat/completions`、`/v1/messages`、`/v1/responses`）与 `/biz/*` 业务转发
+  一律返回 `403 permission_error` / `gateway_key_read_only`。守卫在鉴权之后、取模型名 / 扣配额之前。
+- **管理面**：创建时可带 `expiresAt` / `readOnly`；之后用
+  `POST /api/unified-gateway/keys/access`（Tauri：`update_unified_api_key_access`，body `{ id, expiresAt, readOnly }`）
+  单独修改这两项 —— 与配额策略、命名空间授权正交，不覆盖其它字段。非法过期时间（`<= now`）在创建 / 更新时均拒绝且不落盘。
+- **UI**：新建密钥对话框可设有效期 / 只读；密钥行显示「只读」「至 … / 已过期」徽标，行内「访问限制」可随时改。
 
 **③ ~~Trae 命名空间 + `/v1/responses`（501）~~ —— 2026-10-22 起不再成立**
 

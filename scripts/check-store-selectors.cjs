@@ -107,10 +107,23 @@ function main() {
   }
 
   const violations = [];
+  const dualSources = [];
   for (const file of walk(SRC, [])) {
     const source = fs.readFileSync(file, "utf8");
     const masked = maskNonCode(source);
     const rawLines = source.split("\n");
+    const relative = path.relative(ROOT, file).replace(/\\/g, "/");
+
+    /* P2：页面不得同时直读账号 store 与 v4 账号投影。
+       `useAccountsData.ts` 是唯一的投影层，允许它内部订阅 store。 */
+    if (relative !== "src/v4/useAccountsData.ts") {
+      const importsAccountsStore = /import\s*\{[^}]*\buseAccountsStore\b[^}]*\}\s*from\s*["']@\/stores\/accounts["']/.test(source);
+      const importsV4Accounts = /import\s*\{[^}]*\buseV4Accounts(?:Shared)?\b[^}]*\}\s*from\s*["']@\/v4\/useAccountsData["']/.test(source);
+      if (importsAccountsStore && importsV4Accounts) {
+        dualSources.push({ file: relative, line: 1 });
+      }
+    }
+
     // A3-11：必须在**整文件**上跑多行正则。旧实现逐行 exec，跨行空参调用
     // （`useXxxStore(\n)`，`(` 与 `)` 不在同一行）会漏检；`\s*` 本身可匹配换行。
     EMPTY_STORE_HOOK.lastIndex = 0;
@@ -118,12 +131,26 @@ function main() {
     while ((match = EMPTY_STORE_HOOK.exec(masked)) !== null) {
       const line = masked.slice(0, match.index).split("\n").length;
       violations.push({
-        file: path.relative(ROOT, file).replace(/\\/g, "/"),
+        file: relative,
         line,
         snippet: (rawLines[line - 1] || "").trim(),
         call: match[0].replace(/\s+/g, " "),
       });
     }
+  }
+
+  if (dualSources.length > 0) {
+    console.error("[check-store-selectors] 以下文件同时直接 import 了 useAccountsStore 与 useV4Accounts：\n");
+    for (const item of dualSources) console.error(`  ${item.file}`);
+    console.error(
+      [
+        "",
+        "修法：页面只读 `useV4Accounts()` / `useV4AccountsShared()` 投影；",
+        "需要 store 字段时在 `src/v4/useAccountsData.ts` 里补投影，不要在页面里双读。",
+        "",
+      ].join("\n"),
+    );
+    process.exit(1);
   }
 
   if (violations.length > 0) {
@@ -149,7 +176,7 @@ function main() {
     process.exit(1);
   }
 
-  console.log("[check-store-selectors] 通过：未发现空参数的 store hook 订阅。");
+  console.log("[check-store-selectors] 通过：未发现空参数 store 订阅，也没有页面同时直读 useAccountsStore 与 useV4Accounts。");
 }
 
 main();

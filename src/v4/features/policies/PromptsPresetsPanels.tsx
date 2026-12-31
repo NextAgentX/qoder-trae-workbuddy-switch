@@ -9,6 +9,28 @@ import { Icon } from "../../ui";
 import { PolicyState } from "./shared";
 import { uid, useV4Policies, type V4PoliciesApi } from "./useV4Policies";
 
+/** 可投影的 Agent 指令文件目标（与 Rust `prompt_files::PROJECTION_TARGETS` 对齐）。 */
+const PROJECTION_TARGETS: { id: string; label: string; file: string }[] = [
+  { id: "claude-code", label: "Claude Code", file: "~/.claude/CLAUDE.md" },
+  { id: "codex", label: "Codex", file: "~/.codex/AGENTS.md" },
+  { id: "opencode", label: "opencode", file: "~/.config/opencode/AGENTS.md" },
+  { id: "dsh", label: "DeepSeek Harness", file: "~/.dsh/AGENTS.md" },
+  { id: "kimi", label: "Kimi Code", file: "~/.kimi-code/AGENTS.md" },
+  { id: "zcode", label: "ZCode", file: "~/.zcode/AGENTS.md" },
+  { id: "codebuddy", label: "CodeBuddy", file: "~/.codebuddy/CODEBUDDY.md" },
+  { id: "gemini", label: "Gemini CLI", file: "~/.gemini/GEMINI.md" },
+  { id: "copilot", label: "GitHub Copilot", file: "~/.copilot/copilot-instructions.md" },
+  { id: "pi", label: "Pi", file: "~/.pi/agent/AGENTS.md" },
+  { id: "grokbuild", label: "Grok Build", file: "~/.grok/AGENTS.md" },
+  { id: "mcode", label: "MiniMax Code", file: "~/.minimax/AGENTS.md" },
+  { id: "agy", label: "Antigravity", file: "~/.gemini/AGENTS.md" },
+  { id: "omp", label: "Oh My Pi", file: "~/.omp/agent/AGENTS.md" },
+];
+
+function targetLabel(id: string): string {
+  return PROJECTION_TARGETS.find((t) => t.id === id)?.label ?? id;
+}
+
 function useSegmentSave(api: V4PoliciesApi) {
   const [busy, setBusy] = useState(false);
   async function save(key: "prompts" | "presets", value: unknown, okMessage: string): Promise<boolean> {
@@ -36,24 +58,31 @@ export function PromptsPolicyPanel() {
   const [name, setName] = useState("");
   const [content, setContent] = useState("");
   const [enabled, setEnabled] = useState(true);
+  const [targets, setTargets] = useState<string[]>([]);
 
   function startAdd() {
     setEditingId("new");
     setName("");
     setContent("");
     setEnabled(true);
+    setTargets([]);
   }
   function startEdit(p: V4PromptItem) {
     setEditingId(p.id);
     setName(p.name);
     setContent(p.content);
     setEnabled(p.enabled);
+    setTargets(p.targets ?? []);
   }
   function cancel() {
     setEditingId(null);
     setName("");
     setContent("");
     setEnabled(true);
+    setTargets([]);
+  }
+  function toggleTarget(id: string) {
+    setTargets((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
   async function submit() {
@@ -63,8 +92,8 @@ export function PromptsPolicyPanel() {
       return;
     }
     const next: V4PromptItem[] = editingId === "new"
-      ? [...items, { id: uid("prompt"), name: trimmed, content, enabled }]
-      : items.map((p) => (p.id === editingId ? { ...p, name: trimmed, content, enabled } : p));
+      ? [...items, { id: uid("prompt"), name: trimmed, content, enabled, targets }]
+      : items.map((p) => (p.id === editingId ? { ...p, name: trimmed, content, enabled, targets } : p));
     const ok = await save("prompts", { items: next }, "提示词已保存到 v4-policies.json");
     if (ok) cancel();
   }
@@ -102,6 +131,11 @@ export function PromptsPolicyPanel() {
                     {p.name}
                     <span className={`chip ${p.enabled ? "ok" : ""}`} style={{ marginLeft: 6 }}>{p.enabled ? "已启用" : "已停用"}</span>
                     {p.content ? <div className="tiny" style={{ fontWeight: 400, whiteSpace: "pre-wrap" }}>{p.content}</div> : null}
+                    {p.targets?.length ? (
+                      <div className="tiny" style={{ fontWeight: 400, marginTop: 2 }}>
+                        投影到：{p.targets.map(targetLabel).join("、")}
+                      </div>
+                    ) : null}
                   </span>
                   <span className="v" style={{ flexWrap: "wrap", justifyContent: "flex-end" }}>
                     <button type="button" className={`switch ${p.enabled ? "on" : ""}`} role="switch" aria-checked={p.enabled}
@@ -134,6 +168,21 @@ export function PromptsPolicyPanel() {
                 <textarea rows={5} value={content} onChange={(e) => setContent(e.target.value)}
                   style={{ width: "100%", fontFamily: "ui-monospace, monospace", fontSize: 12 }} placeholder="提示词正文" />
               </label>
+              <div className="field" style={{ marginTop: 8 }}>
+                <span>投影到 Agent 指令文件（启用后保存即写入托管块，保留你原有内容，改前备份 .bak）</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                  {PROJECTION_TARGETS.map((t) => {
+                    const active = targets.includes(t.id);
+                    return (
+                      <button key={t.id} type="button" className={`chip ${active ? "ok" : "outline"}`}
+                        title={t.file} data-write="" aria-pressed={active}
+                        onClick={() => toggleTarget(t.id)}>
+                        {t.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <div className="plugin-foot">
                 <button type="button" className="btn sm primary" data-write="" disabled={busy} onClick={() => void submit()}>
                   <Icon name="check" size={12} /> {busy ? "保存中…" : "保存"}

@@ -13,6 +13,7 @@ mod auth_webview;
 //    **能力层**（headless 宿主走 server 路由，返回结构化拒绝）。
 mod external_login_webview;
 mod gateway;
+mod gateway_registry;
 // Qoder 网关（第三个平台，默认 57895）：独立端口，不与另三个 merge（axum 同路径 merge 会 panic）。
 mod qoder_gateway;
 mod trae_gateway;
@@ -603,82 +604,51 @@ pub fn run() {
                         host_log(runtime_log::Level::Error, "agent-hook", &error);
                     }
                 });
-                // 按配置启动 API 网关独立监听（默认关闭；默认 127.0.0.1:57891）。
+                // P4 A3：上次崩溃可能留下未完成的跨文件事务 —— 启动时按意图前滚 / 回滚。
+                // 恢复失败只记日志，不阻断启动（状态面板下次读取还会再试一次）。
+                for recovered in buddy_switch_core::modules::agent_wiring::recover_pending(None) {
+                    host_log(
+                        runtime_log::Level::Warn,
+                        "agent-wiring",
+                        format!("启动恢复未完成事务: {recovered}"),
+                    );
+                }
+                // 按配置启动四个网关独立监听（wb 57891 / trae 57894 / qoder 57895 / unified 57892）。
+                // P3：注册表统一 apply；单个宿主失败只记该宿主，不阻断其他。
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let runtime = handle.state::<gateway::GatewayRuntime>();
-                    match runtime.apply().await {
-                        Ok(Some(addr)) => host_log(
-                            runtime_log::Level::Info,
-                            "gateway",
-                            format!("已启动: http://{addr}"),
-                        ),
-                        Ok(None) => {}
-                        Err(error) => host_log(
-                            runtime_log::Level::Error,
-                            "gateway",
-                            format!("启动失败: {error}"),
-                        ),
+                    for outcome in gateway_registry::apply_all(&handle).await {
+                        match outcome.result {
+                            Ok(Some(addr)) => host_log(
+                                runtime_log::Level::Info,
+                                outcome.log_tag,
+                                format!("已启动: http://{addr}"),
+                            ),
+                            Ok(None) => {}
+                            Err(error) => host_log(
+                                runtime_log::Level::Error,
+                                outcome.log_tag,
+                                format!("启动失败: {error}"),
+                            ),
+                        }
                     }
-                });
-                // 按配置启动 Trae 网关独立监听（默认关闭；默认 127.0.0.1:57894）。
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let runtime = handle.state::<trae_gateway::TraeGatewayRuntime>();
-                    match runtime.apply().await {
-                        Ok(Some(addr)) => host_log(
-                            runtime_log::Level::Info,
-                            "trae-gateway",
-                            format!("已启动: http://{addr}"),
-                        ),
-                        Ok(None) => {}
-                        Err(error) => host_log(
-                            runtime_log::Level::Error,
-                            "trae-gateway",
-                            format!("启动失败: {error}"),
-                        ),
-                    }
-                });
-                // 按配置启动 Qoder 网关独立监听（默认关闭；默认 127.0.0.1:57895）。
-                // ⚠️ 一个监听、两个区域（区域由请求所用 API Key 的归属决定）。
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let runtime = handle.state::<qoder_gateway::QoderGatewayRuntime>();
-                    match runtime.apply().await {
-                        Ok(Some(addr)) => host_log(
-                            runtime_log::Level::Info,
-                            "qoder-gateway",
-                            format!("已启动: http://{addr}"),
-                        ),
-                        Ok(None) => {}
-                        Err(error) => host_log(
-                            runtime_log::Level::Error,
-                            "qoder-gateway",
-                            format!("启动失败: {error}"),
-                        ),
-                    }
-                });
-                // 按配置启动**统一网关**独立监听（默认关闭；默认 127.0.0.1:57892）。
-                // ⚠️ 跨产品线单一入口：第四个监听，不与另三个 merge（同路径 merge 会 panic）。
-                // ★ 少了这一段，`gateway_unified.json` 里的 `enabled: true` 只在
-                //   `save_unified_gateway_config` 那一刻被应用 —— 重启后端口上没有监听，
-                //   客户端只会「一直生成中」，网关侧一条日志都没有（issue #52）。
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let runtime = handle.state::<unified_gateway::UnifiedGatewayRuntime>();
-                    match runtime.apply().await {
-                        Ok(Some(addr)) => host_log(
-                            runtime_log::Level::Info,
-                            "unified-gateway",
-                            format!("已启动: http://{addr}"),
-                        ),
-                        Ok(None) => {}
-                        Err(error) => host_log(
-                            runtime_log::Level::Error,
-                            "unified-gateway",
-                            format!("启动失败: {error}"),
-                        ),
-                    }
+                    let summary = gateway_registry::snapshots(&handle)
+                        .into_iter()
+                        .map(|host| {
+                            let state = if host.running {
+                                host.addr.unwrap_or_else(|| "running".to_string())
+                            } else {
+                                "off".to_string()
+                            };
+                            format!("{}={state}", host.namespace)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    host_log(
+                        runtime_log::Level::Info,
+                        "gateway-registry",
+                        format!("宿主状态: {summary}"),
+                    );
                 });
                 // A2 §13.5：按台账为 enabled + dedicatedPort 的供应商起回环独立监听（失败隔离，不阻断启动）。
                 dedicated_port::spawn_startup();
@@ -777,6 +747,8 @@ pub fn run() {
             // Q1 · 诊断包导出（只读；凭据闸门在 core 内，命中即拒绝发出）。
             commands::export_diagnostic,
             commands::doctor_report,
+            // P2 · 出口 IP 诊断（仅显式点击触发，默认 0 出站 / 不跟随重定向 / 不回显代理凭据）。
+            commands::diagnose_exit_ip,
             commands::switch_account,
             commands::switch_progress,
             commands::list_sessions,
@@ -937,6 +909,7 @@ pub fn run() {
             commands::proxy_enable,
             commands::proxy_disable,
             commands::gateway_status,
+            commands::gateway_runtime_status,
             commands::open_workbuddy_data_dir,
             commands::list_api_keys,
             commands::create_api_key,
@@ -963,6 +936,7 @@ pub fn run() {
             commands::save_unified_api_key_plaintext,
             commands::revoke_unified_api_key,
             commands::update_unified_api_key_authorization,
+            commands::update_unified_api_key_access,
             commands::update_unified_api_key_client,
             // ★ issue #76：统一网关密钥策略与按密钥用量。
             commands::set_unified_key_policy,
@@ -1445,10 +1419,10 @@ mod tests {
     /// 上没有监听，客户端表现为「一直生成中」，网关侧连一条日志都没有。
     ///
     /// 为什么是**源码级**断言而不是起一个 app：`setup` 里需要 `tauri::Builder` +
-    /// 事件循环，单测起不来。四个运行时的 `state::<...>()` 取用 + `.apply()` 只在这里
-    /// 出现一次，标记足够精确（`commands.rs` 里是 `app.state::<...>()`，不会被误命中）。
+    /// 事件循环，单测起不来。四个运行时的取用与 `.apply()` 已在
+    /// `gateway_registry.rs` 收敛，本用例断言 `setup` 调用注册表、且注册表覆盖四宿主。
     ///
-    /// 可证伪：删掉任一段 `spawn + apply`（或只留 `manage`）⇒ 本用例立刻变红。
+    /// 可证伪：删掉 `apply_all` 调用（或只留 `manage`）、或注册表少一个宿主 ⇒ 本用例立刻变红。
     #[test]
     fn every_gateway_is_started_from_setup() {
         // ★ 读**运行期**源码并截掉测试段：`include_str!` 会把本用例自己也算进去，
@@ -1459,25 +1433,42 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .expect("文件必有一段非测试部分");
-        for (label, runtime) in [
-            ("WorkBuddy 57891", "gateway::GatewayRuntime"),
-            ("Trae 57894", "trae_gateway::TraeGatewayRuntime"),
-            ("Qoder 57895", "qoder_gateway::QoderGatewayRuntime"),
-            ("统一网关 57892", "unified_gateway::UnifiedGatewayRuntime"),
+        assert!(
+            setup.contains("gateway_registry::apply_all(&handle)"),
+            "setup 没有调用 gateway_registry::apply_all —— 四个网关不会随应用启动监听"
+        );
+
+        let registry_path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/gateway_registry.rs");
+        let registry = std::fs::read_to_string(registry_path)
+            .unwrap_or_else(|e| panic!("读不到 {registry_path}: {e}"));
+        for (label, marker) in [
+            ("WorkBuddy 57891", "state::<HostRuntime<WbGateway>>()"),
+            ("Trae 57894", "state::<HostRuntime<TraeGateway>>()"),
+            ("Qoder 57895", "state::<HostRuntime<QoderGateway>>()"),
+            ("统一网关 57892", "state::<HostRuntime<UnifiedGateway>>()"),
         ] {
-            let marker = format!("handle.state::<{runtime}>()");
-            let at = setup.find(&marker).unwrap_or_else(|| {
-                panic!("setup 里没有取用 {label} 的运行时 —— 该网关不会随应用启动监听")
-            });
-            // `apply` 必须紧跟在取用之后（几行内），确保它真的被用于启动而不是弃之不用。
             assert!(
-                setup[at..]
-                    .lines()
-                    .take(4)
-                    .any(|line| line.contains(".apply()")),
-                "{label} 取到运行时后没有调用 `.apply()` —— 开关打开也不会起监听"
+                registry.contains(marker),
+                "gateway_registry 没有取用 {label} 的运行时 —— 该网关不会随应用启动监听"
             );
         }
+        // 四个宿主必须全部进入 apply_all 的宿主数组，且每个都真的走一次 apply。
+        for entry in [
+            "(\"gateway\", \"wb\", &*wb)",
+            "(\"trae-gateway\", \"trae\", &*trae)",
+            "(\"qoder-gateway\", \"qoder\", &*qoder)",
+            "(\"unified-gateway\", \"unified\", &*unified)",
+        ] {
+            assert!(
+                registry.contains(entry),
+                "gateway_registry 的 apply_all 宿主数组缺少 {entry}"
+            );
+        }
+        assert_eq!(
+            registry.matches("ops.apply_boxed().await").count(),
+            1,
+            "gateway_registry 必须在宿主循环里对每个宿主调用一次 apply"
+        );
 
         // 另一侧宿主（`buddy-switch-server`）同样必须启动四个 —— 它与桌面端**各持一份**
         // 启动序列（刻意不去重），任何一侧漏一段都是同一个缺陷。

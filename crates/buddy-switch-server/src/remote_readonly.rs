@@ -63,6 +63,8 @@ const READONLY_POST_PATHS: &[&str] = &[
     // agent_wiring 只读预检 / 探测（apply/restore 是写，不在此列）
     "/api/agent-wiring/plan",
     "/api/agent-wiring/test",
+    // 出口 IP 诊断（只发一次只读探测，不写任何业务数据）
+    "/api/exit-ip/diagnose",
     // 其它明确只读的查询 / 状态轮询 / diff / 导入预览
     "/api/credits/query",
     "/api/checkin/status/query",

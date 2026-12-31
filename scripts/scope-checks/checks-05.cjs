@@ -330,6 +330,8 @@ check("★ P6 T04 独立⑧（运行时）：连点「撤销」两次 ⇒ 恢复
 
 
 check("★ P6 动作扩展点：collectPaletteActions 含基础动作；重复注册按 id 去重（★ P7 接口）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const ids = paletteActionsLib.collectPaletteActions().map((a) => a.id);
   for (const want of ["refresh-scope", "add-account", "open-data-dir"]) {
     if (!ids.includes(want)) throw new Error(`基础动作缺 ${want}`);
@@ -556,6 +558,8 @@ check("★ P6 首次引导：默认显示、关闭后持久化不再显示", () 
 
 
 check("★ P6 引导内容由真实绑定派生（降级项不写进引导，防「引导里有、按了没反应」）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const code = readCode(FIRST_RUN_COMPONENT);
   if (!/planScopeShortcuts\(/.test(code)) throw new Error("引导没有用 `planScopeShortcuts` 派生内容");
   if (!/bindings\.size\s*>\s*0/.test(code)) {
@@ -592,6 +596,8 @@ check("★ P6 `?q=` 一次性种子：两账号页读一次并 replace 清参（
 
 
 check("★ P6 面板接线：App 挂载面板 + 首次引导条 + 侧栏入口按钮 + ⌘K/⌘1..N（入口是按钮不是切换器）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const app = readCode(APP_TSX);
   if (!/<CommandPalette\b/.test(app)) throw new Error("没有挂载 <CommandPalette>");
   if (!/<FirstRunHint\b/.test(app)) throw new Error("没有挂载 <FirstRunHint>");
@@ -613,6 +619,8 @@ check("★ P6 面板接线：App 挂载面板 + 首次引导条 + 侧栏入口�
  */
 
 check("★ P6 降级接线：App 的 ⌘1..N 在未绑定（降级）时**不导航**（wiring，非仅纯函数）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 变异：删掉 `if (!target) return;`（降级仍 navigate）⇒ 本条变红。
      现有断言只测纯函数「>5 ⇒ 空绑定」，但**接线**若不检查 target 仍会导航 = 假控件。 */
   const app = readCode(APP_TSX);
@@ -628,6 +636,8 @@ check("★ P6 降级接线：App 的 ⌘1..N 在未绑定（降级）时**不导
 
 
 check("★ P6 输入框豁免：每个全局键（⌘B / ⌘K / ⌘1..N / Ctrl+`）在输入态都不触发（§1.10）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 变异：任一全局键漏掉 `isTypingTarget` 豁免 ⇒ 打字时被劫持（如按数字跳走）⇒ 变红。
      ★ 不写死数量：断言「keydown 监听数 == 豁免数」，将来加键自动纳入。 */
   const app = readCode(APP_TSX);
@@ -648,6 +658,8 @@ check("★ P6 输入框豁免：每个全局键（⌘B / ⌘K / ⌘1..N / Ctrl+`
 
 
 check("★ 聚合页签快捷键：提示与实现同源（App.tsx 读常量，不硬编码物理键）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 可证伪点：
      ① 物理键在 lib 里钉死为 `Backquote`（数字 1 左边那枚）；
      ② 提示文案钉死为 `Ctrl+`` —— macOS 的 `Cmd+`` 会被系统截获，写 `⌘` 是假提示；

@@ -223,11 +223,26 @@ pub fn scope_allows(
     if scope_mode != ScopeMode::Selected {
         return true;
     }
-    if scope_accounts.iter().any(|uid| uid == account_uid) {
+    // C5 `!account`：排除项优先 —— 显式 uid / `@group` 展开都不能把它加回来。
+    if scope_accounts
+        .iter()
+        .any(|entry| entry.trim().strip_prefix('!').map(str::trim) == Some(account_uid))
+    {
+        return false;
+    }
+    // 与 `allowed_uids_for_policy` 的展开口径一致：文本条目首尾空白先裁掉，
+    // 否则 `" u1 "` 在集合展开里能命中、在直判里却拒绝。
+    if scope_accounts.iter().any(|entry| entry.trim() == account_uid) {
         return true;
     }
     match account_group {
-        Some(group) if !group.is_empty() => scope_groups.iter().any(|g| g == group),
+        Some(group) if !group.is_empty() => {
+            // 结构化 `scope_groups` 与 `@group` 文本条目同义（精确匹配，不做模糊）。
+            scope_groups.iter().any(|g| g == group)
+                || scope_accounts
+                    .iter()
+                    .any(|entry| entry.trim().strip_prefix('@').map(str::trim) == Some(group))
+        }
         _ => false,
     }
 }
@@ -263,8 +278,14 @@ pub fn policy_allows(policy: &KeyPolicy, account_uid: &str, account_group: Optio
 /// `accounts` 由调用方从各自的产品线账号库取 `(uid, 分组)`；分组字段三处不同是
 /// **刻意的**（见 [`scope_allows`] 的说明），判定不因此分家。
 ///
+/// 文本条目语义（C5）：
+/// - `@group`：展开成该分组的成员；分组不存在 / 无成员时**不贡献任何 uid**
+///   （缺失组 fail-closed，绝不回落到「全部账号」）；
+/// - `!account`：排除该 uid（优先于显式 uid 与分组展开）；
+/// - 其余按显式 uid 处理。
+///
 /// ★ 展开**只增不删**：`scope_accounts` 里显式写进去的 uid 即使账号库里已经没有，
-/// 也要保留 —— 用户改完策略发现「少了一个号」是无从解释的。
+/// 也要保留 —— 用户改完策略发现「少了一个号」是无从解释的（`!account` 显式排除除外）。
 pub fn allowed_uids_for_policy<I>(policy: &KeyPolicy, accounts: I) -> Option<HashSet<String>>
 where
     I: IntoIterator<Item = (String, Option<String>)>,
@@ -272,7 +293,15 @@ where
     if policy.scope_mode != ScopeMode::Selected {
         return None;
     }
-    let mut allowed: HashSet<String> = policy.scope_accounts.iter().cloned().collect();
+    let mut allowed: HashSet<String> = policy
+        .scope_accounts
+        .iter()
+        .map(|entry| entry.trim())
+        .filter(|entry| {
+            !entry.is_empty() && !entry.starts_with('@') && !entry.starts_with('!')
+        })
+        .map(str::to_string)
+        .collect();
     for (uid, group) in accounts {
         if scope_allows(
             policy.scope_mode,
@@ -282,6 +311,11 @@ where
             group.as_deref(),
         ) {
             allowed.insert(uid);
+        }
+    }
+    for entry in &policy.scope_accounts {
+        if let Some(excluded) = entry.trim().strip_prefix('!').map(str::trim) {
+            allowed.remove(excluded);
         }
     }
     Some(allowed)
@@ -531,6 +565,8 @@ pub struct KeyActor {
     pub middleware: Vec<buddy_switch_core::modules::route_decision::MiddlewareRecord>,
     /// 低 8：主备回落结果（dispatch 层共享写入，决策台账在完成点回填）。
     pub model_fallback: std::sync::Arc<std::sync::Mutex<Option<buddy_switch_core::modules::route_decision::ModelFallback>>>,
+    /// 按 Key 路由（统一 Key 的 `routing` 覆盖来源级选号策略）；`None` = 跟随来源策略。
+    pub routing: Option<String>,
 }
 
 impl KeyActor {
@@ -552,7 +588,14 @@ impl KeyActor {
             trace_id: None,
             middleware: Vec::new(),
             model_fallback: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            routing: None,
         }
+    }
+
+    /// 带上按 Key 路由（移植 magpie `access.Key.Routing`）。
+    pub fn with_routing(mut self, routing: Option<String>) -> Self {
+        self.routing = routing;
+        self
     }
 
     /// 带上本次请求的 trace id 与中间件审计（低 8）。
@@ -1875,5 +1918,52 @@ mod tests {
         // 判定侧同口径：`All` 对任何号都放行，哪怕名单里写着别人。
         assert!(policy_allows(&policy, "u2", None));
         assert!(scope_allows(ScopeMode::All, &[], &[], "anything", None));
+    }
+
+    /// C5：`@group` 展开 / `!account` 排除 / 缺失组 fail-closed。
+    #[test]
+    fn scope_supports_group_expansion_and_account_exclusion() {
+        let accounts = vec![
+            ("u1".to_string(), Some("工作".to_string())),
+            ("u2".to_string(), Some("工作".to_string())),
+            ("u3".to_string(), Some("私人".to_string())),
+            ("u4".to_string(), None),
+        ];
+        let policy = scope_policy(&["@工作", "!u2", "u9"], &[]);
+        let allowed = allowed_uids_for_policy(&policy, accounts.clone())
+            .expect("Selected 必须给出集合");
+        assert!(allowed.contains("u1"), "{allowed:?}");
+        assert!(!allowed.contains("u2"), "!account 必须优先于分组展开: {allowed:?}");
+        assert!(!allowed.contains("u3"), "{allowed:?}");
+        assert!(allowed.contains("u9"), "显式 uid 仍然只增不删: {allowed:?}");
+        assert!(!allowed.contains("@工作"), "@group 不得被当成字面 uid: {allowed:?}");
+        assert!(!allowed.contains("!u2"), "排除项不得被当成字面 uid: {allowed:?}");
+
+        // 缺失组：fail-closed（空集合），绝不回落为「全部账号」。
+        let missing = scope_policy(&["@不存在"], &[]);
+        let allowed = allowed_uids_for_policy(&missing, accounts.clone())
+            .expect("Selected 必须给出集合");
+        assert!(allowed.is_empty(), "缺失组必须 fail-closed: {allowed:?}");
+        assert!(!policy_allows(&missing, "u1", Some("工作")));
+        assert!(!policy_allows(&missing, "u4", None));
+
+        // 结构化 `scopeGroups` 与 `@group` 等价；分组名精确匹配。
+        let structured = scope_policy(&[], &["工作"]);
+        assert!(policy_allows(&structured, "u1", Some("工作")));
+        assert!(!policy_allows(&structured, "u3", Some("私人")));
+        assert!(!policy_allows(&structured, "u4", None));
+
+        // 判定侧同样认 `!account`（不限展开路径）。
+        assert!(!policy_allows(&policy, "u2", Some("工作")));
+        assert!(policy_allows(&policy, "u1", Some("工作")));
+
+        // All 模式忽略 `@` / `!`（既有语义不变）。
+        assert!(scope_allows(
+            ScopeMode::All,
+            &["!u1".to_string()],
+            &[],
+            "u1",
+            Some("工作")
+        ));
     }
 }

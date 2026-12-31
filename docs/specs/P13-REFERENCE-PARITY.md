@@ -104,8 +104,8 @@
 | P12 请求代理 | ✅ 已落地（**本地路由**，非 TLS 中间人） | `crates/buddy-switch-core/src/modules/proxy.rs`、`biz_allowlist.rs` |
 | 5 个 WB 程序位（含 VS Code 插件 / JetBrains 插件） | ✅ **两条「待新增」已于 2026-10-09 落地为 `available`** | `src/lib/platforms/registry.ts:109-116`；`crates/.../modules/jetbrains.rs`、`vscode_ext.rs` |
 | Skill 管理 / 客户端设置托管 / 客户端限流台账 | ✅ 三条新能力已落地 | `crates/.../modules/skill.rs`、`client_settings.rs`、`client_limits.rs` |
-| **CI 测试门禁** | ❌ **完全没有** | `.github/workflows/` 仅 `build.yml` + `pages.yml` |
-| **用户偏好层（`preferences.*`）** | ❌ 只有一条注释 | `src/lib/platforms/registry.ts:36`；全仓 grep `preferences.*` **0 命中** |
+| **CI 测试门禁** | ✅ 已落地（2026-12-27 校正：8 个 workflow） | `.github/workflows/`：`build` / `pages` / `docker` / `pr-check` / `reopen-issue-command` / `rust-windows-tests` / `rust-unix-tests` / `web-tooltip-e2e` |
+| **用户偏好层（`preferences.*`）** | ✅ 已落地（2026-12-27 校正） | `crates/buddy-switch-core/src/modules/app_prefs.rs` + 设置页偏好；旧「0 命中」结论已过期 |
 | **CodeBuddy IDE 国际版程序位** | ⚠️ 能力在、**未接线** | `vscode_cn_inject.rs` 有 `CodeBuddyIdeFlavor::{Cn,Intl}`；`programs.rs` 的 `PROGRAMS` **无 Intl 槽** |
 
 > ⚠️ **文档债（本方案 §9 会要求回写）**：`VOCABULARY.md:33` 仍写「VS Code CodeBuddy 插件、JetBrains IDE 插件

@@ -288,6 +288,11 @@ fn providers() -> Vec<ProviderSpec> {
     ]
 }
 
+/// 已登记 provider 的 id 清单（A1 客户端能力表派生用；顺序即前端 chip 顺序）。
+pub fn provider_ids() -> Vec<&'static str> {
+    providers().into_iter().map(|spec| spec.id).collect()
+}
+
 fn provider_by_id(id: &str) -> Option<ProviderSpec> {
     providers().into_iter().find(|p| p.id == id)
 }
@@ -463,9 +468,9 @@ fn omp_session_roots_for(session_dir: Option<&Path>, agent_dir: &Path) -> Vec<Pa
     vec![agent_dir.join("sessions")]
 }
 
-/// OMP 续跑命令前缀：按参考 `omp_config` 派生 profile / agent 目录，并清掉继承来的
-/// GUI 配置 / 会话 / XDG 目录（透传当前环境值，缺省即空）。只做命令计划，不 spawn。
-fn omp_resume_command(source: &str, home: &Path) -> Option<String> {
+/// OMP 启动环境变量前缀（不含子命令）：按参考 `omp_config` 派生 profile / agent 目录，
+/// 并清掉继承来的 GUI 配置 / 会话 / XDG 目录（透传当前环境值，缺省即空）。只做命令计划，不 spawn。
+fn omp_env_prefix(home: &Path) -> String {
     let profile = omp_active_profile();
     let agent_dir = omp_agent_dir(home);
     // 对齐参考 omp.rs:64-68：显式自定义 agent 目录与 native profile 目录不一致时，
@@ -494,11 +499,27 @@ fn omp_resume_command(source: &str, home: &Path) -> Option<String> {
     }
     #[cfg(windows)]
     {
-        let prefix = assigns
+        assigns
             .iter()
             .map(|(k, v)| format!("$env:{k} = '{}'", v.replace('\'', "''")))
             .collect::<Vec<_>>()
-            .join("; ");
+            .join("; ")
+    }
+    #[cfg(not(windows))]
+    {
+        assigns
+            .iter()
+            .map(|(k, v)| format!("{k}={}", sh_quote(v)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// OMP 续跑命令（带环境变量前缀）。只做命令计划，不 spawn。
+fn omp_resume_command(source: &str, home: &Path) -> Option<String> {
+    let prefix = omp_env_prefix(home);
+    #[cfg(windows)]
+    {
         Some(format!(
             "{prefix}; omp --resume '{}'",
             source.replace('\'', "''")
@@ -506,12 +527,80 @@ fn omp_resume_command(source: &str, home: &Path) -> Option<String> {
     }
     #[cfg(not(windows))]
     {
-        let prefix = assigns
-            .iter()
-            .map(|(k, v)| format!("{k}={}", sh_quote(v)))
-            .collect::<Vec<_>>()
-            .join(" ");
         Some(format!("{prefix} omp --resume {}", sh_quote(source)))
+    }
+}
+
+/// C3 S2：可「在新会话中打开」的目标 Agent 注册表（`providerId`, 展示用启动命令名）。
+///
+/// 收录口径：有公开、稳定的 CLI 新会话入口（不带 `--resume`，不碰其会话库）。
+/// - `grokbuild` 的 CLI 叫 `grok`；`kimi` / `mcode` 启动时附带数据目录环境变量；
+/// - `agy` 明确不做程序化启动（合规阻断，见 `docs/specs/AGENT-SWITCH-DESIGN-2026-12.md`）；
+/// - `zcode` / `dsh` 无稳定公开 CLI 契约，亦不收录。
+///
+/// 前端 `agent-switch-targets.ts` 与本表通过黄金文件
+/// `tests/golden/session-open-targets.json` 对拍；新增目标必须同步更新两边。
+pub const SESSION_OPEN_TARGETS: &[(&str, &str)] = &[
+    ("claude", "claude"),
+    ("codex", "codex"),
+    ("gemini", "gemini"),
+    ("opencode", "opencode"),
+    ("kimi", "kimi"),
+    ("codebuddy", "codebuddy"),
+    ("copilot", "copilot"),
+    ("pi", "pi"),
+    ("omp", "omp"),
+    ("grokbuild", "grok"),
+    ("mcode", "mcode"),
+];
+
+/// C3 S3：逐 Agent 核对后，**公开接口允许「导入为新会话」**的目标。
+///
+/// 2026-12-27 核对结论：Claude Code / Codex / Gemini CLI / OpenCode / Kimi CLI /
+/// CodeBuddy / Copilot / Pi / OMP / Grok Build / MCode 均未提供把任意转录导入为
+/// 原生会话的公开 API；唯一“导入”路径是写入各 Agent 私有会话目录，明确禁止。
+/// 因此本表为空：UI 不提供导入控件，只保留引导 prompt 方式；未来某 Agent 公开
+/// 导入接口后再在这里登记（同时更新黄金文件与前端能力判断）。
+pub const SESSION_IMPORT_TARGETS: &[&str] = &[];
+
+/// C3 S2：按目标 provider 现算**新会话**启动命令（绝不带 `--resume`，不碰源会话）。
+///
+/// 无公开 CLI 新会话入口的 provider（agy / zcode / dsh / 未知 id）返回 `None`，
+/// 前端据此只对可启动 Agent 显示「打开」按钮，不臆造命令。
+pub fn open_target_command(provider_id: &str, home: &Path) -> Option<String> {
+    match provider_id.trim() {
+        "claude" => Some("claude".to_string()),
+        "codex" => Some("codex".to_string()),
+        "gemini" => Some("gemini".to_string()),
+        "opencode" => Some("opencode".to_string()),
+        "kimi" => {
+            let dir = ps_quote_dir(&home.join(".kimi-code"));
+            #[cfg(windows)]
+            {
+                Some(format!("$env:KIMI_CODE_HOME = '{dir}'; kimi"))
+            }
+            #[cfg(not(windows))]
+            {
+                Some(format!("env KIMI_CODE_HOME={dir} kimi"))
+            }
+        }
+        "codebuddy" => Some("codebuddy".to_string()),
+        "copilot" => Some("copilot".to_string()),
+        "pi" => Some("pi".to_string()),
+        "omp" => Some(format!("{} omp", omp_env_prefix(home))),
+        "grokbuild" => Some("grok".to_string()),
+        "mcode" => {
+            let dir = ps_quote_dir(&home.join(".minimax"));
+            #[cfg(windows)]
+            {
+                Some(format!("$env:MINIMAX_DATA_DIR = '{dir}'; mcode"))
+            }
+            #[cfg(not(windows))]
+            {
+                Some(format!("env MINIMAX_DATA_DIR={dir} mcode"))
+            }
+        }
+        _ => None,
     }
 }
 
@@ -1625,8 +1714,55 @@ fn parse_jsonl_bytes<F: FnMut(&Value)>(data: &[u8], parallel: bool, mut f: F) {
     }
 }
 
+/// 是否为 zstd 压缩的会话转录（dsh `session.vN.jsonl.zst` / Codex 压缩 rollout `.jsonl.zst`）。
+pub(crate) fn is_compressed_transcript(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name.ends_with(".zstd") || name.ends_with(".zst")
+}
+
+/// 单份转录解压上限（参考 cc-switch 128MB；防止损坏 / 拼接帧把内存打爆）。
+const MAX_DECOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
+
+/// zstd 解码为明文（纯 Rust，无 C 依赖）。
+///
+/// 真机转录可能是**多帧拼接**（每条 JSONL 记录一帧），ruzstd 的 StreamingDecoder
+/// 只解单帧，这里用 FrameDecoder 的多帧循环；输出容量不足时按 2 倍重试，
+/// 超过 128MB 上限直接拒绝。
+pub(crate) fn decompress_zstd_text(bytes: &[u8]) -> Result<String, String> {
+    use ruzstd::decoding::errors::FrameDecoderError;
+    use ruzstd::decoding::FrameDecoder;
+    let mut out: Vec<u8> = Vec::new();
+    let mut capacity = bytes.len().max(4096);
+    loop {
+        out.clear();
+        out.reserve(capacity.min(MAX_DECOMPRESSED_BYTES));
+        let mut decoder = FrameDecoder::new();
+        match decoder.decode_all_to_vec(bytes, &mut out) {
+            Ok(()) => break,
+            Err(FrameDecoderError::TargetTooSmall) => {
+                capacity *= 2;
+                if capacity > MAX_DECOMPRESSED_BYTES {
+                    return Err("zstd 解压超过 128MB 上限".into());
+                }
+                continue;
+            }
+            Err(e) => return Err(format!("zstd 解码失败: {e}")),
+        }
+    }
+    String::from_utf8(out).map_err(|e| format!("转录不是有效 UTF-8: {e}"))
+}
+
 pub(crate) fn for_each_jsonl<F: FnMut(&Value)>(path: &Path, mut f: F) -> std::io::Result<()> {
-    let bytes = fs::read(path)?;
+    let raw = fs::read(path)?;
+    // 压缩转录（dsh / Codex `.jsonl.zst` / `.jsonl.zstd`）整块解压后再走同一行解析；
+    // 解压失败按读取错误返回（调用方按「本文件不可读」处理，不会当空内容固化）。
+    let bytes: std::borrow::Cow<'_, [u8]> = if is_compressed_transcript(path) {
+        let text = decompress_zstd_text(&raw)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        std::borrow::Cow::Owned(text.into_bytes())
+    } else {
+        std::borrow::Cow::Borrowed(&raw)
+    };
     // 小文件保持串行；大文件按换行边界分段并行解析，结果按段顺序拼回，保序等价。
     let parallel = (bytes.len() as u64) >= PARSE_PARALLEL_MIN_BYTES;
     parse_jsonl_bytes(&bytes, parallel, |value| f(value));
@@ -2011,15 +2147,92 @@ fn list_with_home(home: &Path, region: Region) -> Result<Value, String> {
     Ok(response)
 }
 
-/// 桌面「在终端中续跑」的命令现算入口（Tauri 命令 `agent_sessions_resume_terminal` 调用）。
+/// 从会话列表响应里取指定会话的 `projectDir`（core 扫描结果，作为 cwd 唯一来源）。
+fn session_project_dir(list: &Value, provider_id: &str, session_id: &str) -> Option<String> {
+    list.get("sessions")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|item| {
+            item.get("providerId").and_then(Value::as_str) == Some(provider_id)
+                && item.get("sessionId").and_then(Value::as_str) == Some(session_id)
+        })
+        .and_then(|meta| meta.get("projectDir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(str::to_string)
+}
+
+/// 桌面「在终端中续跑 / 在新会话中打开目标 Agent」的命令现算入口
+/// （Tauri 命令 `agent_sessions_resume_terminal` 调用）。
 ///
-/// 安全口径：**只收 `providerId` / `sessionId`（可选 `region`）**，不接受前端传入的
-/// 命令字符串。core 重新走列表扫描（带 mtime/size 缓存）定位该会话，再用内部
-/// [`resume_command`] / agy CLI 槽位 resolver **现算不含 cwd 前缀的基础命令**，
-/// 并回传 core 扫描到的 `projectDir` 作为唯一 cwd 来源（宿主侧再做 `is_dir` 校验）。
+/// 安全口径：**只收 `providerId` / `sessionId`（可选 `region`）或 `targetProviderId`**，
+/// 不接受前端传入的命令字符串。core 重新走列表扫描（带 mtime/size 缓存）定位源会话，
+/// 再用内部 [`resume_command`] / [`open_target_command`] **现算基础命令**，并回传 core
+/// 扫描到的 `projectDir` 作为唯一 cwd 来源（宿主侧再做 `is_dir` 校验）。
 ///
-/// 返回 `{ providerId, sessionId, command, cwd }`；会话不存在 / 无稳定 CLI 契约时返回 `Err`。
+/// 两种模式：
+/// - **续跑**（`providerId` + `sessionId`）：返回 `{ providerId, sessionId, command, cwd }`；
+/// - **新会话打开目标 Agent**（`targetProviderId`，C3 S2）：返回
+///   `{ mode: "new", targetProviderId, command, cwd }`，命令绝不带 `--resume`，
+///   可选把源会话（`providerId` + `sessionId`）的 `projectDir` 作为新会话工作目录。
+///
+/// 会话不存在 / 无稳定 CLI 契约 / 目标不可启动时返回带原因的 `Err`。
 pub fn resume_terminal_plan(payload: Value) -> Result<Value, String> {
+    resume_terminal_plan_with_home(payload, &home_dir())
+}
+
+fn resume_terminal_plan_with_home(payload: Value, home: &Path) -> Result<Value, String> {
+    let region = payload
+        .get("region")
+        .and_then(Value::as_str)
+        .and_then(Region::parse)
+        .unwrap_or(Region::Cn);
+    // B3：payload 可选 preferredTerminal（"" / wt / powershell / cmd）；缺省回退已保存设置 / 自动。
+    let preferred_terminal = settings::resolve_preferred_terminal(&payload, home);
+
+    // C3 S2：新会话模式优先分流；目标不在可启动注册表时给出可读原因，不臆造命令。
+    let target_provider_id = payload
+        .get("targetProviderId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !target_provider_id.is_empty() {
+        let command = open_target_command(&target_provider_id, home).ok_or_else(|| {
+            format!(
+                "目标 Agent `{target_provider_id}` 没有公开的新会话启动命令，无法直接打开；请复制引导 prompt 后在目标 Agent 中新建会话粘贴"
+            )
+        })?;
+        let source_provider = payload
+            .get("providerId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let source_session = payload
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        // 源会话 cwd 只是锦上添花：源会话缺失/扫描失败不阻断打开新会话。
+        let cwd = if source_provider.is_empty() || source_session.is_empty() {
+            None
+        } else {
+            list_with_home(home, region)
+                .ok()
+                .and_then(|list| session_project_dir(&list, &source_provider, &source_session))
+        };
+        return Ok(json!({
+            "mode": "new",
+            "targetProviderId": target_provider_id,
+            "command": command,
+            "cwd": cwd,
+            "preferredTerminal": preferred_terminal,
+        }));
+    }
+
     let provider_id = payload
         .get("providerId")
         .and_then(Value::as_str)
@@ -2035,14 +2248,8 @@ pub fn resume_terminal_plan(payload: Value) -> Result<Value, String> {
     if provider_id.is_empty() || session_id.is_empty() {
         return Err("缺少 providerId / sessionId".to_string());
     }
-    let region = payload
-        .get("region")
-        .and_then(Value::as_str)
-        .and_then(Region::parse)
-        .unwrap_or(Region::Cn);
-    let home = home_dir();
     // 复用带缓存的列表扫描定位会话；平台台账合并结果在此被丢弃（续跑只关心 agent 会话 meta）。
-    let list = list_with_home(&home, region)?;
+    let list = list_with_home(home, region)?;
     let sessions = list
         .get("sessions")
         .and_then(Value::as_array)
@@ -2057,7 +2264,7 @@ pub fn resume_terminal_plan(payload: Value) -> Result<Value, String> {
             format!("未找到会话 {provider_id}/{session_id}（可能已删除或扫描根已变化）")
         })?;
 
-    let command = recompute_base_resume_command(meta, &home).ok_or_else(|| {
+    let command = recompute_base_resume_command(meta, home).ok_or_else(|| {
         "该会话没有稳定的 CLI 续跑命令（可能由对应客户端自管）".to_string()
     })?;
     let cwd = meta
@@ -2066,8 +2273,6 @@ pub fn resume_terminal_plan(payload: Value) -> Result<Value, String> {
         .map(str::trim)
         .filter(|dir| !dir.is_empty())
         .map(str::to_string);
-    // B3：payload 可选 preferredTerminal（"" / wt / powershell / cmd）；缺省回退已保存设置 / 自动。
-    let preferred_terminal = settings::resolve_preferred_terminal(&payload, &home);
     Ok(json!({
         "providerId": provider_id,
         "sessionId": session_id,
@@ -4243,5 +4448,117 @@ mod tests {
         assert!(resp.get("indexBuilding").and_then(Value::as_bool).is_some());
         assert!(resp.get("indexState").and_then(Value::as_str).is_some());
         assert_eq!(resp["hits"].as_array().unwrap().len(), 1);
+    }
+
+    /// C3 S2：可启动目标注册表与前端 `agent-switch-targets.ts` 的黄金对拍。
+    ///
+    /// 首次生成 / 有意变更后重生成：
+    /// `UPDATE_GOLDEN=1 cargo test -p buddy-switch-core session_open_targets_golden_is_stable`
+    #[test]
+    fn session_open_targets_golden_is_stable() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/golden/session-open-targets.json"
+        );
+        let entries: Vec<Value> = SESSION_OPEN_TARGETS
+            .iter()
+            .map(|(provider_id, command)| {
+                json!({
+                    "providerId": provider_id,
+                    "command": command,
+                    "importable": SESSION_IMPORT_TARGETS.contains(provider_id),
+                })
+            })
+            .collect();
+        let actual = serde_json::to_string_pretty(&entries).expect("序列化 SESSION_OPEN_TARGETS");
+        if std::env::var("UPDATE_GOLDEN").ok().as_deref() == Some("1") {
+            let file = std::path::Path::new(path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).expect("创建 golden 目录");
+            }
+            std::fs::write(file, format!("{actual}\n")).expect("写 golden");
+            return;
+        }
+        let expected = std::fs::read_to_string(path).unwrap_or_else(|error| {
+            panic!(
+                "读不到 {path}: {error}；首次生成用 \
+                 `UPDATE_GOLDEN=1 cargo test -p buddy-switch-core session_open_targets_golden_is_stable`"
+            )
+        });
+        assert_eq!(
+            actual.trim(),
+            expected.trim(),
+            "SESSION_OPEN_TARGETS 表变了：确认是有意变更后 UPDATE_GOLDEN=1 重生成，并同步前端 agent-switch-targets.ts"
+        );
+    }
+
+    #[test]
+    fn open_target_command_matches_registry_and_has_no_resume() {
+        let home = Path::new("C:/fake-home");
+        for (provider_id, command) in SESSION_OPEN_TARGETS {
+            let planned = open_target_command(provider_id, home)
+                .unwrap_or_else(|| panic!("注册表目标 {provider_id} 应能现算命令"));
+            assert!(
+                planned.contains(command),
+                "{provider_id} 命令应包含展示命令 {command}: {planned}"
+            );
+            assert!(
+                !planned.contains("--resume"),
+                "新会话打开绝不带 --resume: {planned}"
+            );
+        }
+        // 不可程序化启动 / 无公开 CLI 契约的目标必须拒绝，并给可读原因。
+        for provider_id in ["agy", "zcode", "dsh", "unknown", ""] {
+            assert!(
+                open_target_command(provider_id, home).is_none(),
+                "{provider_id} 不应提供打开命令"
+            );
+        }
+    }
+
+    #[test]
+    fn resume_terminal_plan_opens_new_target_session() {
+        let home = tempdir().unwrap();
+        let plan = resume_terminal_plan_with_home(
+            json!({ "targetProviderId": "claude", "providerId": "codex", "sessionId": "missing" }),
+            home.path(),
+        )
+        .expect("claude 可打开；源会话缺失不应阻断");
+        assert_eq!(plan["mode"], json!("new"));
+        assert_eq!(plan["targetProviderId"], json!("claude"));
+        assert_eq!(plan["command"], json!("claude"));
+        assert!(plan["cwd"].is_null(), "源会话未命中时 cwd 应为空");
+        assert!(plan.get("providerId").is_none(), "新会话模式不回传源会话字段");
+
+        let kimi = resume_terminal_plan_with_home(json!({ "targetProviderId": "kimi" }), home.path())
+            .expect("kimi 可打开");
+        assert!(kimi["command"].as_str().unwrap().contains(".kimi-code"));
+        assert!(!kimi["command"].as_str().unwrap().contains("--session"));
+
+        let blocked = resume_terminal_plan_with_home(json!({ "targetProviderId": "agy" }), home.path())
+            .expect_err("agy 不得提供打开");
+        assert!(blocked.contains("没有公开的新会话启动命令"), "{blocked}");
+
+        let missing = resume_terminal_plan_with_home(json!({ "region": "cn" }), home.path())
+            .expect_err("既无源会话也无目标时应报错");
+        assert!(missing.contains("缺少 providerId / sessionId"), "{missing}");
+    }
+
+    #[test]
+    fn session_project_dir_reads_scanned_meta_only() {
+        let list = json!({
+            "sessions": [
+                { "providerId": "codex", "sessionId": "s1", "projectDir": "  D:/work/proj  " },
+                { "providerId": "claude", "sessionId": "s2", "projectDir": "   " },
+                { "providerId": "claude", "sessionId": "s3" }
+            ]
+        });
+        assert_eq!(
+            session_project_dir(&list, "codex", "s1").as_deref(),
+            Some("D:/work/proj")
+        );
+        assert!(session_project_dir(&list, "claude", "s2").is_none());
+        assert!(session_project_dir(&list, "claude", "s3").is_none());
+        assert!(session_project_dir(&list, "claude", "absent").is_none());
     }
 }

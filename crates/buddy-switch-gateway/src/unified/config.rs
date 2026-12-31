@@ -61,16 +61,26 @@ pub struct UnifiedGatewayConfig {
     pub port: u16,
     /// 是否允许非回环监听（要经过危险确认才置真）。
     pub allow_non_loopback: bool,
+    /// 来源 IP 白名单（单 IP / CIDR；空 = 不限制）。非回环来源必须命中。
+    #[serde(default)]
+    pub allow_ips: Vec<String>,
     /// 请求日志保留条数。
     pub log_keep: usize,
     /// 是否记录请求体（默认关）。
     pub log_bodies: bool,
+    /// C4：是否在请求日志里记录**会话标识**（默认关；开启后可按 session 聚合，不记正文）。
+    #[serde(default, alias = "logSessionId")]
+    pub log_session_id: bool,
     /// 每把 Key 的限流（每分钟；`None` = 不限）。
     pub per_key_rate_limit: Option<u32>,
     /// 单轮最大换号次数。
     pub max_rotate: usize,
     /// 是否做出站指纹脱敏。
     pub sanitize_fingerprints: bool,
+    /// Prompt cache 断点注入（默认**关**；移植 cc-switch `cache_injector.rs`）：开启后对
+    /// Anthropic 格式的出站请求最多补 4 个 `cache_control` 断点，已有标记原样保留。
+    #[serde(default, alias = "cacheInjection")]
+    pub cache_injection: bool,
     /// 系统提示词模式：`passthrough` / `custom`。
     pub prompt_mode: String,
     /// `custom` 模式下的提示词文件路径。
@@ -121,6 +131,13 @@ pub struct UnifiedGatewayConfig {
     /// 不得占用内置 / 保留名）；加载 / 保存后同步到 gateway 路由注册表。
     #[serde(default)]
     pub custom_routings: std::collections::BTreeMap<String, String>,
+    /// 条件路由规则（移植 magpie `grouprule.go` 的可观测子集）：上游来源 id → 规则数组。
+    /// 规则按顺序评估，命中的 `use` / `more` 账号提前、`pause` 账号移出本次候选。
+    #[serde(default)]
+    pub routing_rules: std::collections::BTreeMap<String, Vec<crate::routing_rules::RoutingRule>>,
+    /// P4 B5 熔断器（默认关闭；默认 4 次失败打开 / 半开 2 次成功关闭 / 60s 冷却）。
+    #[serde(default)]
+    pub circuit_breaker: crate::circuit_breaker::CircuitBreakerConfig,
 }
 
 impl Default for UnifiedGatewayConfig {
@@ -130,11 +147,14 @@ impl Default for UnifiedGatewayConfig {
             bind_addr: "127.0.0.1".to_string(),
             port: DEFAULT_UNIFIED_PORT,
             allow_non_loopback: false,
+            allow_ips: Vec::new(),
             log_keep: 200,
             log_bodies: false,
+            log_session_id: false,
             per_key_rate_limit: None,
             max_rotate: 3,
             sanitize_fingerprints: true,
+            cache_injection: false,
             prompt_mode: "passthrough".to_string(),
             prompt_file: None,
             sticky_ttl_ms: DEFAULT_STICKY_TTL_MS,
@@ -157,6 +177,8 @@ impl Default for UnifiedGatewayConfig {
             fallback_chains: std::collections::BTreeMap::new(),
             upstream_routing: std::collections::BTreeMap::new(),
             custom_routings: std::collections::BTreeMap::new(),
+            routing_rules: std::collections::BTreeMap::new(),
+            circuit_breaker: crate::circuit_breaker::CircuitBreakerConfig::default(),
         }
     }
 }
@@ -219,6 +241,15 @@ impl UnifiedGatewayConfig {
             routing_registry::validate_custom_name(name)?;
             routing_registry::validate_base_strategy(base)?;
         }
+        for entry in &self.allow_ips {
+            if !entry.trim().is_empty()
+                && crate::browser_guard::parse_allow_entry(entry).is_none()
+            {
+                return Err(format!(
+                    "allow_ips 条目「{entry}」不是合法的 IP 或 CIDR（示例：192.168.1.10、10.0.0.0/8、fd00::/8）"
+                ));
+            }
+        }
         // `upstream_routing` 引用校验：空 / 内置 / 别名 / 保留默认值照旧放行；格式合法的
         // 自定义名必须在 `custom_routings` 中存在，否则保存时明确报错（不再静默回落默认）。
         for (source, value) in &self.upstream_routing {
@@ -234,6 +265,13 @@ impl UnifiedGatewayConfig {
                 "routing_strategy_unregistered",
                 format!("upstream_routing.{source} 引用未注册策略 `{value}`：需为内置策略或已注册的自定义策略名"),
             ));
+        }
+        for (source, rules) in &self.routing_rules {
+            for (index, rule) in rules.iter().enumerate() {
+                crate::routing_rules::validate_rule(rule).map_err(|error| {
+                    format!("routing_rules.{source}[{}]：{error}", index + 1)
+                })?;
+            }
         }
         Ok(())
     }
@@ -456,11 +494,13 @@ mod tests {
         keys.sort_unstable();
         let mut expected = vec![
             "allow_non_loopback",
+            "allow_ips",
             "bind_addr",
             "default_namespace",
             "enabled",
             "log_bodies",
             "log_keep",
+            "log_session_id",
             "max_body_mb",
             "max_rotate",
             "namespaces",
@@ -469,6 +509,8 @@ mod tests {
             "prompt_mode",
             "port",
             "sanitize_fingerprints",
+            // Prompt cache 断点注入（默认关，仅 Anthropic 出站协议）。
+            "cache_injection",
             "sticky_ttl_ms",
             // 本轮新增：来源 / 账号并发与 RPM 队列、上游出站代理与超时、group / 跨来源回落链。
             "account_max_concurrency",
@@ -483,6 +525,10 @@ mod tests {
             "fallback_chains",
             "upstream_routing",
             "custom_routings",
+            // 条件路由规则子集（默认空表；上游来源 id → 规则数组）。
+            "routing_rules",
+            // P4 B5：熔断器（默认关闭，开启后才生效）。
+            "circuit_breaker",
         ];
         expected.sort_unstable();
         assert_eq!(keys, expected);

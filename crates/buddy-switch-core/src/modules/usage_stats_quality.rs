@@ -74,7 +74,7 @@ impl QRow {
             status_code: record.status_code,
             judged: true,
             latency_ms: record.latency_ms,
-            tokens: record.input_tokens
+            tokens: super::usage_stats_aggregate::fresh_input_tokens(record)
                 + record.output_tokens
                 + record.cache_read_tokens
                 + record.cache_creation_tokens,
@@ -416,6 +416,7 @@ mod tests {
             pricing_model: None,
             input_tokens: tokens,
             fresh_input_tokens: None,
+            input_token_semantics: None,
             output_tokens: 0,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
@@ -424,6 +425,7 @@ mod tests {
             cache_read_cost_usd: 0.0,
             cache_creation_cost_usd: 0.0,
             cost_multiplier: 1.0,
+            pricing_tier: None,
             total_cost_usd: cost,
             latency_ms: latency,
             status_code: status,

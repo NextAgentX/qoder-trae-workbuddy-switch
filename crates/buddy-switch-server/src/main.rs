@@ -595,7 +595,6 @@ fn format_models_dev_startup_log(value: &serde_json::Value) -> ModelsDevStartupL
 }
 
 async fn serve(args: &[String]) {
-
     // Wave 8 生产接线：绑定监听端口、对外提供服务之前先恢复上次中断的配置写事务
     //（journal 目录不存在时零写盘跳过；恢复异常只告警不阻断启动）。
     {

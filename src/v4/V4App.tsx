@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { ArrowUp, Coffee } from "lucide-react";
 import { toast } from "sonner";
@@ -22,10 +22,10 @@ import {
   type PagePluginDef,
 } from "./features/plugins/page-plugins";
 import { usePagePluginStore } from "./features/plugins/usePagePluginStore";
-import { useAccountsStore } from "@/stores/accounts";
 import { hasOpenModal, Icon, V4DestContext } from "./ui";
 import { useV4Store } from "./store";
-import { ALL_DESTS, NAV, PAGES, type V4Dest } from "./route-registry";
+import { buildV4DeepLinkPatch, parseV4DeepLink } from "./deep-link";
+import { ALL_DESTS, NAV, PAGES, preloadRoute, type V4Dest } from "./route-registry";
 import { useV4Accounts, V4AccountsContext } from "./useAccountsData";
 import { useGatewayStore } from "@/stores/gateway";
 import {
@@ -68,6 +68,30 @@ function V4Shell() {
   const navigate = useNavigate();
   const dest = destFromPath(location.pathname);
   const store = useV4Store(useShallow((s) => ({ anno: s.anno, companion: s.companion, pluginConsent: s.pluginConsent, readonly: s.readonly, rules: s.rules, set: s.set, sidebarCollapsed: s.sidebarCollapsed, theme: s.theme, tls: s.tls })));
+  const setV4State = useV4Store((s) => s.set);
+  const deepLinkApplied = useRef("");
+
+  /* P1 / S1：URL 深链一次性落位。
+     只认 pathname + search 的变化；同一 URL 只应用一次，避免用户改筛选后被再次覆盖。
+     非法参数由 parseV4DeepLink 丢弃；没有可应用字段时不动 store。 */
+  useEffect(() => {
+    const key = location.pathname + location.search;
+    if (deepLinkApplied.current === key) return;
+    deepLinkApplied.current = key;
+    const link = parseV4DeepLink(location.search);
+    if (Object.keys(link).length === 0) return;
+    // 额度页的 Agent 筛选存在 useAgentPluginStore（非 v4 store），单独落位。
+    if (dest === "quota" && link.platform) {
+      useAgentPluginStore.getState().setQuotaAgent(link.platform);
+    }
+    const patch = buildV4DeepLinkPatch(dest, link);
+    if (!patch.state && !patch.tabs) return;
+    const currentTabs = useV4Store.getState().v4Tabs;
+    setV4State({
+      ...(patch.state ?? {}),
+      ...(patch.tabs ? { v4Tabs: { ...currentTabs, ...patch.tabs } } : {}),
+    } as Parameters<typeof setV4State>[0]);
+  }, [location.pathname, location.search, dest, setV4State]);
   const accounts = useV4Accounts();
   const agentEnabled = useAgentPluginStore((s) => s.enabled);
   const pagePluginEnabled = usePagePluginStore((s) => s.enabled);
@@ -83,7 +107,7 @@ function V4Shell() {
   const unifiedGw = useUnifiedGatewayRuntime((s) => s.snapshot);
   const refreshUnifiedGw = useUnifiedGatewayRuntime((s) => s.refresh);
   const loadGateway = useGatewayStore((s) => s.loadAll);
-  const appVersion = useAccountsStore((s) => s.status?.version ?? s.global.status?.version ?? "");
+  const appVersion = accounts.version;
   const gwRunning = unifiedGw?.running ?? false;
   const gwAddr = unifiedGatewayAddress(unifiedGw);
   const demo = api.isDemoMode();
@@ -136,7 +160,9 @@ function V4Shell() {
     };
   }, [dest]);
 
-  useEffect(() => {
+  /* P6：令牌已收敛到 `:root` / `.dark`，这里必须在**浏览器绘制前**同步 html 类，
+     否则首帧可能按 main.tsx 的 system 主题闪一下再切到用户选择（useLayoutEffect）。 */
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", store.theme === "dark");
     document.body.classList.toggle("anno-on", store.anno);
     document.body.classList.toggle("readonly", store.readonly);
@@ -532,6 +558,25 @@ function PagePluginOffNotice({
 }
 
 export default function V4App() {
+  // P6 `preloadOnIdle`：首屏渲染后的空闲时段预取两个最常去的页面 chunk（失败静默）。
+  // 页面 chunk 已按路由拆分，预取只影响导航速度，不改变首屏必须加载的内容。
+  useEffect(() => {
+    const prefetch = () => {
+      preloadRoute("accounts");
+      preloadRoute("gateway");
+    };
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    if (typeof idleWindow.requestIdleCallback === "function") {
+      const handle = idleWindow.requestIdleCallback(prefetch, { timeout: 3000 });
+      return () => idleWindow.cancelIdleCallback?.(handle);
+    }
+    const timer = window.setTimeout(prefetch, 1500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   return (
     <Routes>
       <Route index element={<Navigate to="/v4/overview" replace />} />

@@ -53,7 +53,11 @@ use super::usage_stats_model::{
     now_ms, parse_iso_to_ms, PricingEntry, ScanCacheEntry, ScanCacheFile, UsageRecord, UsageStore,
     RECORDS_VERSION,
 };
-use super::usage_stats_pricing::{cost_breakdown_with_v4_overrides, effective_pricing_entries};
+use super::usage_stats_pricing::{
+    cost_breakdown_with_v4_overrides, cost_breakdown_with_v4_overrides_tiered,
+    effective_pricing_entries,
+};
+use super::usage_stats_peak::{PeakSchedule, PeakTier};
 #[cfg(test)]
 use super::usage_stats_pricing::merge_pricing;
 
@@ -76,7 +80,8 @@ pub(crate) struct SyncOutcome {
 ///
 /// v2：Codex `token_usage_record` / `token_count` 配对去重、`output_tokens` 不再叠加
 /// reasoning、`service_tier=priority` 记 2 倍费率、`requestId` 改为 `线程:ordinal`。
-const SCAN_CACHE_VERSION: u32 = 2;
+/// v4：深寻峰谷档位（pricing_tier）+ 流式 zstd 读取超大 rollout。
+const SCAN_CACHE_VERSION: u32 = 4;
 
 /// 文件指纹（`mtime_ms:size`）；读不到元数据返回空串（空指纹永不命中缓存）。
 fn file_stamp(path: &Path) -> String {
@@ -103,7 +108,7 @@ fn opencode_stamp(db_path: &Path) -> String {
 }
 
 /// 待解析的会话日志文件：
-/// `app_type` 同时决定解析器（claude-code / codex / gemini / opencode）。
+/// `app_type` 同时决定解析器（claude-code / codex / gemini / opencode / dsh / agy）。
 struct ScanFile {
     app_type: &'static str,
     path: PathBuf,
@@ -124,6 +129,16 @@ struct ScanFile {
 /// `records.json`（73 MB 级快照），只刷新 scan_cache 的 `lastSync` 标记，避免每分钟
 /// 一次的全量重扫 + 全量写盘把界面拖卡。
 pub(crate) fn scan_and_merge(store: &UsageStore, home: &Path) -> Result<SyncOutcome, String> {
+    let peak_schedule = super::usage_stats_peak::resolve_session_schedule();
+    scan_and_merge_with_schedule(store, home, peak_schedule)
+}
+
+/// 同 [`scan_and_merge`]，显式指定峰谷时段（`None` = 不分峰谷；单测注入用）。
+pub(crate) fn scan_and_merge_with_schedule(
+    store: &UsageStore,
+    home: &Path,
+    peak_schedule: Option<super::usage_stats_peak::PeakSchedule>,
+) -> Result<SyncOutcome, String> {
     let mut outcome = SyncOutcome::default();
 
     // 1) 载入扫描缓存；解析规则版本变化时整体作废，强制全量重扫一轮。
@@ -186,6 +201,14 @@ pub(crate) fn scan_and_merge(store: &UsageStore, home: &Path) -> Result<SyncOutc
         let stamp = file_stamp(&file);
         collect("gemini", file, stamp, &mut seen_keys, &mut pending, &mut outcome);
     }
+    for file in super::usage_stats_scan_extra::collect_dsh_files(home) {
+        let stamp = file_stamp(&file);
+        collect("dsh", file, stamp, &mut seen_keys, &mut pending, &mut outcome);
+    }
+    for file in super::usage_stats_scan_extra::collect_agy_files(home) {
+        let stamp = file_stamp(&file);
+        collect("agy", file, stamp, &mut seen_keys, &mut pending, &mut outcome);
+    }
     let db_path = opencode_db_path(home);
     if db_path.is_file() {
         let stamp = opencode_stamp(&db_path);
@@ -227,10 +250,18 @@ pub(crate) fn scan_and_merge(store: &UsageStore, home: &Path) -> Result<SyncOutc
                 "claude-code" => parse_claude_file(&file.path, &entries, &policies),
                 "codex" => parse_codex_file(&file.path, &entries, &policies),
                 "gemini" => parse_gemini_file(&file.path, &entries, &policies),
+                "dsh" => super::usage_stats_scan_extra::parse_dsh_file(&file.path, &entries, &policies),
+                "agy" => super::usage_stats_scan_extra::parse_agy_file(&file.path, &entries, &policies),
                 _ => parse_opencode_db(&file.path, &entries, &policies),
             };
             match parsed {
-                Ok(records) => {
+                Ok(mut records) => {
+                    apply_session_peak_pricing(
+                        &mut records,
+                        &entries,
+                        &policies,
+                        peak_schedule,
+                    );
                     let count = records.len() as u64;
                     merge_into(
                         &records,
@@ -302,6 +333,72 @@ pub(crate) fn scan_and_merge(store: &UsageStore, home: &Path) -> Result<SyncOutc
     Ok(outcome)
 }
 
+/// 峰谷档位带来的统一成本倍率（对齐 cc-switch `peak_pricing::adjust`）。
+///
+/// 表价等于官方高峰价时空闲档 ×0.5，否则高峰档 ×2；无档位 / 不分峰谷 / 表价全 0 时 ×1。
+fn peak_multiplier(
+    policies: &serde_json::Value,
+    entries: &[PricingEntry],
+    record: &UsageRecord,
+    tier: Option<PeakTier>,
+) -> f64 {
+    let Some(tier) = tier else {
+        return 1.0;
+    };
+    let base = cost_breakdown_with_v4_overrides(
+        policies,
+        entries,
+        &record.model,
+        &record.app_type,
+        record.input_tokens,
+        record.output_tokens,
+        record.cache_read_tokens,
+        record.cache_creation_tokens,
+    );
+    if base.total_cost <= 0.0 {
+        return 1.0;
+    }
+    let tiered = cost_breakdown_with_v4_overrides_tiered(
+        policies,
+        entries,
+        &record.model,
+        &record.app_type,
+        record.input_tokens,
+        record.output_tokens,
+        record.cache_read_tokens,
+        record.cache_creation_tokens,
+        Some(tier),
+    );
+    tiered.total_cost / base.total_cost
+}
+
+/// 给一批刚解析出的会话记录补上 DeepSeek 峰谷档位并换算成本。
+///
+/// 会话日志本身不记请求地址，时段由供应商台账解析（见 [`super::usage_stats_peak`]）；
+/// 档位写进 `pricing_tier`，后续按价表重算（[`recompute_record_cost`]）会保留同一档。
+fn apply_session_peak_pricing(
+    records: &mut [UsageRecord],
+    entries: &[PricingEntry],
+    policies: &serde_json::Value,
+    schedule: Option<PeakSchedule>,
+) {
+    for record in records.iter_mut() {
+        let model = record.pricing_model.as_deref().unwrap_or(&record.model);
+        let Some(tier) = super::usage_stats_peak::tier(schedule, model, record.created_at) else {
+            continue;
+        };
+        let factor = peak_multiplier(policies, entries, record, Some(tier));
+        if (factor - 1.0).abs() > 1e-12 {
+            record.input_cost_usd *= factor;
+            record.output_cost_usd *= factor;
+            record.cache_read_cost_usd *= factor;
+            record.cache_creation_cost_usd *= factor;
+            record.total_cost_usd *= factor;
+        }
+        record.pricing_tier = Some(tier.as_str().to_string());
+    }
+}
+
 /// 按当前有效价表 / v4 覆盖重算单条记录的四项成本与总成本。
 ///
 /// 仅对「有 token 且模型可识别」的记录计价；未知模型保持 0（不臆造成本）。
@@ -331,17 +428,24 @@ pub(crate) fn recompute_record_cost(
         record.cache_read_tokens,
         record.cache_creation_tokens,
     );
+    // 峰谷档位（DeepSeek）：保留记录已判定的档位，按同一档位换算本次重算的单价。
+    let peak_factor = peak_multiplier(
+        policies,
+        entries,
+        record,
+        PeakTier::parse(record.pricing_tier.as_deref()),
+    );
     // 优先档倍率（Codex service_tier=priority → 2.0）；缺失 / 非法值按 1.0 处理。
     let multiplier = if record.cost_multiplier.is_finite() && record.cost_multiplier > 0.0 {
         record.cost_multiplier
     } else {
         1.0
     };
-    let input_cost = cost.input_cost * multiplier;
-    let output_cost = cost.output_cost * multiplier;
-    let cache_read_cost = cost.cache_read_cost * multiplier;
-    let cache_creation_cost = cost.cache_creation_cost * multiplier;
-    let total_cost = cost.total_cost * multiplier;
+    let input_cost = cost.input_cost * multiplier * peak_factor;
+    let output_cost = cost.output_cost * multiplier * peak_factor;
+    let cache_read_cost = cost.cache_read_cost * multiplier * peak_factor;
+    let cache_creation_cost = cost.cache_creation_cost * multiplier * peak_factor;
+    let total_cost = cost.total_cost * multiplier * peak_factor;
     let changed = (record.total_cost_usd - total_cost).abs() > f64::EPSILON
         || record.pricing_model != cost.pricing_model;
     record.pricing_model = cost.pricing_model;
@@ -449,7 +553,8 @@ fn push_scan_error(outcome: &mut SyncOutcome, file: &Path, error: &str) {
     outcome.errors.push(message);
 }
 
-/// 递归收集目录下全部 `.jsonl` 文件（深度上限 12，防符号链接环 / 异常深目录）。
+/// 递归收集目录下全部会话转录：明文 `.jsonl` 与压缩 `.jsonl.zst` / `.jsonl.zstd`
+/// （Codex 压缩 rollout 开关打开后落盘为压缩份）。深度上限 12，防符号链接环 / 异常深目录。
 fn walk_jsonl(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
     if depth > 12 {
         return;
@@ -461,13 +566,42 @@ fn walk_jsonl(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
         let path = entry.path();
         if path.is_dir() {
             walk_jsonl(&path, out, depth + 1);
-        } else if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
-        {
-            out.push(path);
+        } else {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".jsonl")
+                || lower.ends_with(".jsonl.zst")
+                || lower.ends_with(".jsonl.zstd")
+            {
+                out.push(path);
+            }
         }
+    }
+}
+
+/// 读取会话转录明文（压缩份整块 zstd 解码，明文直接读），供按行解析器统一使用。
+pub(crate) fn read_transcript_text(path: &Path) -> Result<String, String> {
+    if crate::modules::agent_sessions::is_compressed_transcript(path) {
+        let bytes = fs::read(path).map_err(|e| format!("读取失败：{e}"))?;
+        crate::modules::agent_sessions::decompress_zstd_text(&bytes)
+    } else {
+        fs::read_to_string(path).map_err(|e| format!("读取失败：{e}"))
+    }
+}
+
+/// 流式按行打开转录（压缩份透明流式解压，不把整份明文读进内存）。
+///
+/// Codex 压缩 rollout 可到数百 MB（解开后更大），`read_transcript_text` 的 128MB
+/// 整份解压上限会把它们判为「打开失败」而漏账；对齐 cc-switch `codex_rollout_file::open_reader`
+/// 的流式读法，逐行解码即可覆盖任意大小文件。
+fn open_transcript_lines(path: &Path) -> Result<Box<dyn BufRead>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("打开失败：{e}"))?;
+    if crate::modules::agent_sessions::is_compressed_transcript(path) {
+        let decoder = ruzstd::decoding::StreamingDecoder::new(file)
+            .map_err(|e| format!("打开失败：zstd 初始化失败：{e}"))?;
+        Ok(Box::new(BufReader::with_capacity(64 * 1024, decoder)))
+    } else {
+        Ok(Box::new(BufReader::new(file)))
     }
 }
 
@@ -681,13 +815,20 @@ fn parse_codex_file(
     entries: &[PricingEntry],
     policies: &serde_json::Value,
 ) -> Result<Vec<UsageRecord>, String> {
-    let file = fs::File::open(path).map_err(|e| format!("打开失败：{e}"))?;
-    let reader = BufReader::new(file);
+    let reader = open_transcript_lines(path)?;
     let fallback_ts = file_mtime_ms(path).unwrap_or_else(now_ms);
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "unknown".to_string());
+    let file_name = {
+        // 逻辑文件名：压缩份去掉 `.zst` / `.zstd` 后缀，使 requestId 与明文口径一致
+        // （同一文件压缩前后不会产生重复用量记录）。
+        let raw = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        raw.strip_suffix(".zstd")
+            .or_else(|| raw.strip_suffix(".zst"))
+            .unwrap_or(&raw)
+            .to_string()
+    };
 
     let mut records = Vec::new();
     let mut prev_total: Option<CodexCounters> = None;
@@ -697,19 +838,20 @@ fn parse_codex_file(
     // 会话线程 id（session_meta.id / payload.thread_id）：与 ordinal 一起构成跨 rollout
     // 文件稳定的 requestId（续写 / 恢复的会话会生成新文件，但线程 id 与 ordinal 连续）。
     let mut current_thread: Option<String> = None;
-    // 当前 `service_tier`（thread_settings_applied.thread_settings.service_tier）：
-    // priority / fast 档按 2 倍费率计费（对齐 cc-switch pricing_tier=fast）。
-    let mut current_tier: Option<String> = None;
+    // 当前 Codex 速率档位（对齐 cc-switch `SpeedTier`）：
+    // `thread_settings_applied` 是完整快照（缺 service_tier = Standard），
+    // `turn_context` 是局部补丁（缺 service_tier = 沿用上一档）。
+    let mut current_speed = CodexSpeedTier::Standard;
     // 已产出的 `token_usage_record` 用量签名：配对的 `token_count` 直接跳过。
     let mut pending_direct: Vec<(u64, u64, u64, u64, u64)> = Vec::new();
     let mut line_no: u64 = 0;
 
     for line in reader.lines() {
-        line_no += 1;
         let line = match line {
             Ok(l) => l,
-            Err(_) => continue,
+            Err(_) => continue, // 坏行 / 截断行跳过，不整体失败
         };
+        line_no += 1;
         if line.trim().is_empty() {
             continue;
         }
@@ -720,14 +862,12 @@ fn parse_codex_file(
 
         // 任何携带 model / 线程 / service_tier 的事件都更新会话状态（在 token 事件早退之前）。
         if let Some(model) = codex_model_from_value(&value) {
-            current_model = Some(model);
+            current_model = Some(normalize_codex_model(&model));
         }
         if let Some(thread) = codex_thread_from_value(&value) {
             current_thread = Some(thread);
         }
-        if let Some(tier) = codex_service_tier_from_value(&value) {
-            current_tier = Some(tier);
-        }
+        codex_apply_speed_event(&value, &mut current_speed);
 
         let created_at = value
             .get("timestamp")
@@ -817,9 +957,9 @@ fn parse_codex_file(
             continue;
         }
 
-        // 本行显式 model 优先，否则回退到跨事件维护的 current_model；都没有才 unknown。
-        let model = codex_model_from_value(&value)
-            .or_else(|| current_model.clone())
+        // 本行同事件已先写过 current_model（归一化后的），这里直接取；都没有才 unknown。
+        let model = current_model
+            .clone()
             .unwrap_or_else(|| "unknown".to_string());
         // 线程 id + ordinal 作为 requestId：续写 / 恢复会话的新 rollout 文件会重复
         // 携带同一线程的历史事件（ordinal 连续），按此去重；缺字段时退回文件名 + 行号。
@@ -834,7 +974,7 @@ fn parse_codex_file(
             "codex-sessions",
             "Codex 会话日志",
             "codex",
-            model,
+            model.clone(),
             delta.input,
             delta.output,
             delta.cached,
@@ -847,10 +987,27 @@ fn parse_codex_file(
             entries,
             policies,
         );
-        // 优先档（service_tier=priority / fast）按 2 倍费率计费。
-        if codex_is_fast_tier(current_tier.as_deref()) {
-            record.cost_multiplier = 2.0;
-            recompute_record_cost(&mut record, entries, policies);
+        // Codex 输入是缓存包含口径（input 含 cache read/write）：语义 1，聚合时扣桶还原新鲜输入。
+        record.input_token_semantics = Some(1);
+        // Codex 加价（对齐 cc-switch codex_pricing）：
+        // 1) 速率档：Fast ×2（仅 supports_tiers 模型）；Ultrafast 按模型/促销期 ×3 或 ×6；
+        // 2) 长上下文：input > 272000 时整单 input/cache 读写信 ×2、output ×1.5；
+        //    两者可叠加，且长上下文判定用的是原始 input（含缓存桶）。
+        let speed_rate = codex_speed_rate(&model, current_speed, created_at);
+        let long_context = codex_supports_tiers(&model) && delta.input > 272_000;
+        if speed_rate != 1 || long_context {
+            let in_factor = speed_rate as f64 * if long_context { 2.0 } else { 1.0 };
+            let out_factor = speed_rate as f64 * if long_context { 1.5 } else { 1.0 };
+            record.input_cost_usd *= in_factor;
+            record.cache_read_cost_usd *= in_factor;
+            record.cache_creation_cost_usd *= in_factor;
+            record.output_cost_usd *= out_factor;
+            record.total_cost_usd = record.input_cost_usd
+                + record.output_cost_usd
+                + record.cache_read_cost_usd
+                + record.cache_creation_cost_usd;
+            // 化简为单一倍率，供后续重算沿用（长上下文时输出项实际为 1.5×，仅影响二次重算的细差）。
+            record.cost_multiplier = in_factor;
         }
         records.push(record);
     }
@@ -858,33 +1015,115 @@ fn parse_codex_file(
     Ok(records)
 }
 
-/// Codex 是否处于双倍计费的优先档（`service_tier` 为 `priority` / `fast`）。
-fn codex_is_fast_tier(tier: Option<&str>) -> bool {
-    matches!(tier, Some(t) if t.eq_ignore_ascii_case("priority") || t.eq_ignore_ascii_case("fast"))
+/// Codex 速率档（对齐 cc-switch `codex_pricing::SpeedTier`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum CodexSpeedTier {
+    #[default]
+    Standard,
+    Fast,
+    Ultrafast,
 }
 
-/// 从任意 codex rollout 事件中尽力提取 `service_tier`。
-fn codex_service_tier_from_value(value: &serde_json::Value) -> Option<String> {
-    let payload = value.get("payload");
-    if let Some(settings) = payload.and_then(|p| p.get("thread_settings")) {
-        if let Some(tier) = nonempty_str(settings.get("service_tier")) {
-            return Some(tier.to_string());
+impl CodexSpeedTier {
+    fn parse(tier: Option<&str>) -> Self {
+        match tier {
+            Some("priority" | "fast") => Self::Fast,
+            Some("ultrafast") => Self::Ultrafast,
+            _ => Self::Standard,
         }
     }
-    if let Some(settings) = payload.and_then(|p| p.get("thread_settings_applied")) {
-        if let Some(tier) = nonempty_str(settings.get("service_tier")) {
-            return Some(tier.to_string());
+}
+
+/// 按事件更新会话速率档：`thread_settings_applied`（完整快照，缺失=Standard）与
+/// `turn_context`（局部补丁，缺失=沿用）。参考 cc-switch 同源逻辑。
+fn codex_apply_speed_event(value: &serde_json::Value, current: &mut CodexSpeedTier) {
+    let Some(payload) = value.get("payload") else {
+        return;
+    };
+    let event_payload_type = payload.get("type").and_then(|v| v.as_str());
+    let event_type = value.get("type").and_then(|v| v.as_str());
+    let snapshot = if event_payload_type == Some("thread_settings_applied") {
+        payload.get("thread_settings")
+    } else if event_type == Some("thread_settings_applied") {
+        Some(payload)
+    } else {
+        None
+    };
+    if let Some(settings) = snapshot {
+        *current = settings
+            .get("service_tier")
+            .map(|v| CodexSpeedTier::parse(v.as_str()))
+            .unwrap_or_default();
+        return;
+    }
+    if event_type == Some("turn_context") {
+        if payload.get("service_tier").is_some() {
+            *current = CodexSpeedTier::parse(payload.get("service_tier").and_then(|v| v.as_str()));
         }
     }
-    if let Some(tier) = nonempty_str(payload.and_then(|p| p.get("service_tier"))) {
-        return Some(tier.to_string());
+}
+
+/// 支持速率档 / 长上下文加价的模型（对齐 cc-switch `codex_pricing::supports_tiers`）。
+fn codex_supports_tiers(model: &str) -> bool {
+    matches!(
+        model,
+        "gpt-6.3-astra"
+            | "gpt-6.2-astra"
+            | "gpt-6.2-sol"
+            | "gpt-6.1-sol"
+            | "gpt-6.1-terra"
+            | "gpt-6-astra"
+            | "gpt-6-sol"
+            | "gpt-6-luna"
+    )
+}
+
+/// Ultrafast 加价：GPT-6.2 在 2027-03-01 前 ×3，之后与其它支持机型一致 ×6。
+fn codex_ultrafast_rate(model: &str, created_at_ms: i64) -> Option<u32> {
+    const PROMO_ENDS_AT_MS: i64 = 1_803_888_000_000;
+    match model {
+        "gpt-6.2-astra" | "gpt-6.2-sol" if created_at_ms < PROMO_ENDS_AT_MS => Some(3),
+        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6-astra" => Some(6),
+        _ => None,
     }
-    if let Some(turn_context) = payload.and_then(|p| p.get("turn_context")) {
-        if let Some(tier) = nonempty_str(turn_context.get("service_tier")) {
-            return Some(tier.to_string());
+}
+
+fn codex_speed_rate(model: &str, speed: CodexSpeedTier, created_at_ms: i64) -> u32 {
+    match speed {
+        CodexSpeedTier::Fast if codex_supports_tiers(model) => 2,
+        CodexSpeedTier::Ultrafast => codex_ultrafast_rate(model, created_at_ms).unwrap_or(1),
+        _ => 1,
+    }
+}
+
+/// 归一化 Codex 模型名（对齐 cc-switch `normalize_codex_model`）：
+/// 小写 → 去 `provider/` 前缀 → 去 ISO 日期 `-YYYY-MM-DD` → 去紧凑日期 `-YYYYMMDD`。
+fn normalize_codex_model(raw: &str) -> String {
+    let mut name = raw.trim().to_lowercase();
+    if let Some(pos) = name.rfind('/') {
+        name = name[pos + 1..].to_string();
+    }
+    if name.len() > 11 && name.is_char_boundary(name.len() - 11) {
+        let suffix = &name[name.len() - 11..];
+        if suffix.is_ascii()
+            && suffix.as_bytes()[0] == b'-'
+            && suffix[1..5].chars().all(|c| c.is_ascii_digit())
+            && suffix.as_bytes()[5] == b'-'
+            && suffix[6..8].chars().all(|c| c.is_ascii_digit())
+            && suffix.as_bytes()[8] == b'-'
+            && suffix[9..11].chars().all(|c| c.is_ascii_digit())
+        {
+            name.truncate(name.len() - 11);
         }
     }
-    None
+    if name.len() > 9 {
+        if let Some((prefix, suffix)) = name.rsplit_once('-') {
+            if suffix.len() == 8 && suffix.chars().all(|c| c.is_ascii_digit()) {
+                name = prefix.to_string();
+            }
+        }
+    }
+    name
 }
 
 /// 从 codex rollout 事件中提取所在线程 id：`payload.thread_id` 或 `session_meta.id/session_id`。
@@ -1406,7 +1645,7 @@ fn parse_opencode_db(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-fn build_record(
+pub(crate) fn build_record(
     request_id: String,
     provider_id: &str,
     provider_name: &str,
@@ -1444,6 +1683,7 @@ fn build_record(
         pricing_model: cost.pricing_model,
         input_tokens,
         fresh_input_tokens,
+        input_token_semantics: None,
         output_tokens,
         cache_read_tokens,
         cache_creation_tokens,
@@ -1452,6 +1692,7 @@ fn build_record(
         cache_read_cost_usd: cost.cache_read_cost,
         cache_creation_cost_usd: cost.cache_creation_cost,
         cost_multiplier: 1.0,
+        pricing_tier: None,
         total_cost_usd: cost.total_cost,
         latency_ms: None,
         status_code,
@@ -1534,6 +1775,31 @@ mod tests {
         assert_eq!(r.cache_read_tokens, 50);
         assert_eq!(r.output_tokens, 30); // output 原值（reasoning 已含在 output_tokens 内）
         assert_eq!(r.status_code, 200);
+    }
+
+    #[test]
+    fn codex_compressed_rollout_is_scanned_with_logical_name() {
+        use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rollout-zst.jsonl.zst");
+        let line = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-4o","last_token_usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":12}}},"timestamp":"2026-12-18T12:00:00Z"}"#;
+        let compressed = compress_to_vec(format!("{line}\n").as_bytes(), CompressionLevel::Fastest);
+        fs::write(&file, &compressed).unwrap();
+        let entries = merge_pricing(&[]);
+        let records = parse_codex_file(&file, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].input_tokens, 120);
+        assert_eq!(records[0].cache_read_tokens, 20);
+        assert!(
+            records[0].request_id.starts_with("codex-session:rollout-zst.jsonl:"),
+            "压缩份 requestId 用去后缀逻辑名: {}",
+            records[0].request_id
+        );
+
+        // walk_jsonl 也要收集压缩转录。
+        let mut found = Vec::new();
+        walk_jsonl(dir.path(), &mut found, 0);
+        assert_eq!(found, vec![file]);
     }
 
     #[test]
@@ -1848,6 +2114,7 @@ mod tests {
             pricing_model: None,
             input_tokens: input,
             fresh_input_tokens: None,
+            input_token_semantics: None,
             output_tokens: output,
             cache_read_tokens: cache_read,
             cache_creation_tokens: 0,
@@ -1856,6 +2123,7 @@ mod tests {
             cache_read_cost_usd: 0.0,
             cache_creation_cost_usd: 0.0,
             cost_multiplier: 1.0,
+            pricing_tier: None,
             total_cost_usd: 0.0,
             latency_ms: None,
             status_code: 200,
@@ -1924,7 +2192,7 @@ mod tests {
         };
         store.save_records(&snapshot).unwrap();
 
-        let outcome = scan_and_merge(&store, home.path()).unwrap();
+        let outcome = scan_and_merge_with_schedule(&store, home.path(), None).unwrap();
         assert_eq!(outcome.imported, 0);
         assert_eq!(outcome.reconciled, 1);
 
@@ -2135,14 +2403,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("rollout-tier.jsonl");
         let tier = r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6-luna","service_tier":"priority"}},"timestamp":"2026-12-24T07:00:00.000Z"}"#;
-        let tc = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000000,"cached_input_tokens":0,"output_tokens":1000000}}},"timestamp":"2026-12-24T07:00:05.000Z"}"#;
+        let tc = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100000,"cached_input_tokens":0,"output_tokens":100000}}},"timestamp":"2026-12-24T07:00:05.000Z"}"#;
         write_file(&file, &format!("{tier}\n{tc}\n"));
         let entries = merge_pricing(&[]);
         let records = parse_codex_file(&file, &entries, &serde_json::Value::Null).unwrap();
         assert_eq!(records.len(), 1);
-        // gpt-6-luna 基准价 input 0.10 + output 0.50 = 0.60；priority 档 ×2 = 1.20。
+        // gpt-6-luna 基准价 input 0.10 + output 0.50 = 0.06；priority 档 ×2 = 0.12。
         assert_eq!(records[0].cost_multiplier, 2.0);
-        assert!((records[0].total_cost_usd - 1.20).abs() < 1e-9, "got {}", records[0].total_cost_usd);
+        assert!((records[0].total_cost_usd - 0.12).abs() < 1e-9, "got {}", records[0].total_cost_usd);
 
         // default 档不加价。
         let file2 = dir.path().join("rollout-default.jsonl");
@@ -2151,7 +2419,17 @@ mod tests {
         let records2 = parse_codex_file(&file2, &entries, &serde_json::Value::Null).unwrap();
         assert_eq!(records2.len(), 1);
         assert_eq!(records2[0].cost_multiplier, 1.0);
-        assert!((records2[0].total_cost_usd - 0.60).abs() < 1e-9, "got {}", records2[0].total_cost_usd);
+        assert!((records2[0].total_cost_usd - 0.06).abs() < 1e-9, "got {}", records2[0].total_cost_usd);
+
+        // 长上下文（input > 272,000）：input/cache ×2、output ×1.5；priority 档叠加。
+        let long_tc = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":300000,"cached_input_tokens":0,"output_tokens":300000}}},"timestamp":"2026-12-24T07:00:06.000Z"}"#;
+        let file3 = dir.path().join("rollout-long.jsonl");
+        let tier_long = r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-6-luna","service_tier":"priority"}},"timestamp":"2026-12-24T07:00:00.000Z"}"#;
+        write_file(&file3, &format!("{tier_long}\n{long_tc}\n"));
+        let records3 = parse_codex_file(&file3, &entries, &serde_json::Value::Null).unwrap();
+        assert_eq!(records3.len(), 1);
+        // input 0.3M*0.1*2(长上下文)*2(priority)=0.12；output 0.3M*0.5*1.5*2=0.45。
+        assert!((records3[0].total_cost_usd - 0.57).abs() < 1e-9, "got {}", records3[0].total_cost_usd);
     }
 
     #[test]
@@ -2197,5 +2475,60 @@ mod tests {
         assert_eq!(loaded.version, RECORDS_VERSION);
         assert_eq!(loaded.records.len(), 1);
         assert_eq!(loaded.records[0].request_id, "claude-session:m1");
+    }
+
+    #[test]
+    fn deepseek_peak_pricing_applies_tier_and_factor() {
+        let home = tempfile::tempdir().unwrap();
+        let store_base = tempfile::tempdir().unwrap();
+        // 2026-12-21T02:00:00Z = 北京时间周一 10:00（高峰，DeepSeek 官方时段 09:00–12:00）。
+        let peak_file = home.path().join(".claude/projects/proj/session-peak.jsonl");
+        write_file(
+            &peak_file,
+            r#"{"type":"assistant","message":{"id":"msg_peak","model":"deepseek-flash","usage":{"input_tokens":1000000,"output_tokens":1000000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"timestamp":"2026-12-21T02:00:00Z"}"#,
+        );
+        // 2026-12-21T12:00:00Z = 北京时间周一 20:00（空闲）。
+        let off_file = home.path().join(".claude/projects/proj/session-off.jsonl");
+        write_file(
+            &off_file,
+            r#"{"type":"assistant","message":{"id":"msg_off","model":"deepseek-flash","usage":{"input_tokens":1000000,"output_tokens":1000000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"timestamp":"2026-12-21T12:00:00Z"}"#,
+        );
+
+        let store = UsageStore::new(store_base.path());
+        scan_and_merge_with_schedule(&store, home.path(), Some(PeakSchedule::DeepSeek)).unwrap();
+        let loaded = store.load_records();
+        let peak = loaded
+            .records
+            .iter()
+            .find(|r| r.request_id == "claude-session:msg_peak")
+            .unwrap();
+        let off = loaded
+            .records
+            .iter()
+            .find(|r| r.request_id == "claude-session:msg_off")
+            .unwrap();
+        // deepseek-flash 表价 0.15/0.6 为空闲价：高峰翻倍 0.3/1.2 → 1.5 USD；空闲 0.75 USD。
+        assert_eq!(peak.pricing_tier.as_deref(), Some("peak"));
+        assert_eq!(off.pricing_tier.as_deref(), Some("off_peak"));
+        assert!((peak.total_cost_usd - 1.5).abs() < 1e-9, "{}", peak.total_cost_usd);
+        assert!((off.total_cost_usd - 0.75).abs() < 1e-9, "{}", off.total_cost_usd);
+
+        // 按价表重算时保留已记录的峰谷档位。
+        let entries = merge_pricing(&[]);
+        let mut copy = peak.clone();
+        copy.total_cost_usd = 0.0;
+        recompute_record_cost(&mut copy, &entries, &serde_json::Value::Null);
+        assert!((copy.total_cost_usd - 1.5).abs() < 1e-9, "{}", copy.total_cost_usd);
+    }
+
+    #[test]
+    fn normalize_codex_model_strips_namespace_and_dates() {
+        assert_eq!(normalize_codex_model("openai/gpt-6.3-astra"), "gpt-6.3-astra");
+        assert_eq!(
+            normalize_codex_model("ccs-buddy/wb-cn/DeepSeek-V4.1-Flash"),
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(normalize_codex_model("gpt-6.2-sol-2026-03-05"), "gpt-6.2-sol");
+        assert_eq!(normalize_codex_model("gpt-6.2-sol-20260305"), "gpt-6.2-sol");
     }
 }

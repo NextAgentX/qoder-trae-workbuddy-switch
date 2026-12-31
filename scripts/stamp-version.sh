@@ -13,7 +13,7 @@
 #         sh scripts/stamp-version.sh --tag v1.2.3 # 显式指定（CI tag 构建用）
 #         sh scripts/stamp-version.sh --check      # 校验所有载体是否一致（不一致退出码 1）
 #
-# 版本形态与推导规则见 `scripts/stamp-version.mjs` 头部注释（`<YYYY>.<M>.<DHHMM>`，必须 3 段）。
+# 版本形态与推导规则见 `scripts/stamp-version.mjs` 头部注释（`<YYYY>.<MMDD>.<HHmm>[-rc.N]`，前导不补零，可以带生命周期后缀）。
 set -e
 cd "$(dirname "$0")/.."
 

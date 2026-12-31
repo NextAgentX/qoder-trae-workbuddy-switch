@@ -45,14 +45,37 @@ const base =
   (process.env.VITE_PAGES_DEMO === "1" ? `/${pagesRepoSlug}/` : "/");
 
 // https://vite.dev/config/
-export default defineConfig(async () => ({
-  base,
-  plugins: [react(), tailwindcss()],
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
+export default defineConfig(async ({ mode }) => {
+  // P2 · demo 构建期隔离：非 demo / 非测试构建把 demo 入口替换成同形替身，
+  // `src/lib/demo/**` 与 `src/lib/screenshot-demo.ts` 不进入生产包。
+  // demo 站点（`build:demo` / `dev:demo` / 截图构建）通过 env 开关保留真实实现。
+  const demoBuild =
+    mode === "test" ||
+    // @ts-expect-error process is a nodejs global
+    process.env.VITE_DEMO_MODE === "1" ||
+    // @ts-expect-error process is a nodejs global
+    process.env.VITE_SCREENSHOT_DEMO === "1";
+  return {
+    base,
+    plugins: [react(), tailwindcss()],
+    resolve: {
+      // 数组形式：具体 alias 必须排在 `@` 之前（别名按顺序命中，`@` 前缀会先吃掉具体路径）。
+      alias: [
+        ...(demoBuild
+          ? []
+          : [
+              {
+                find: /^@\/lib\/screenshot-demo$/,
+                replacement: path.resolve(__dirname, "./src/lib/screenshot-demo.prod.ts"),
+              },
+              {
+                find: /^@\/lib\/demo\/accounts-auth$/,
+                replacement: path.resolve(__dirname, "./src/lib/demo/accounts-auth.prod.ts"),
+              },
+            ]),
+        { find: "@", replacement: path.resolve(__dirname, "./src") },
+      ],
     },
-  },
   // 仓库根目录还躺着 target/、dist-*、docs/、reference/、.worktrees/ 等大量 HTML；
   // Vite 7 默认把根目录下所有 HTML 当作依赖预构建入口，扫描它们会把开发服务器拖到
   // 事件循环卡死（页面表现为一片空白）。这个前端只有 index.html 一个入口。
@@ -117,4 +140,5 @@ export default defineConfig(async () => ({
       ],
     },
   },
-}));
+  };
+});

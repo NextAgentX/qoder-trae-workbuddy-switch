@@ -11,22 +11,78 @@
 // 注意：本文件引用页面组件（值），页面又从 store 取 hook；store 仅 re-export 本表绑定、不在模块求值期
 // 读取这些常量，因此不存在 TDZ 循环依赖。
 
-import type { ComponentType } from "react";
+import { lazy, type ComponentType } from "react";
 import { PAGE_HELP, type PageHelpKey } from "./page-help";
 
-import { OverviewPage } from "./pages/OverviewPage";
-import { AccountsPage } from "./pages/AccountsPage";
-import { QuotaPage } from "./pages/QuotaPage";
-import { SessionsPage } from "./pages/SessionsPage";
-import { GatewayPage } from "./pages/GatewayPage";
-import { ProvidersPage } from "./pages/ProvidersPage";
-import { AgentBindingPage } from "./pages/AgentBindingPage";
-import { RoutingPage } from "./pages/RoutingPage";
-import { ConfigPage } from "./pages/ConfigPage";
-import { AutomationPage } from "./pages/AutomationPage";
-import { TrustPage } from "./pages/TrustPage";
-import { PluginsPage } from "./pages/PluginsPage";
-import { SettingsPage } from "./pages/SettingsPage";
+/**
+ * P6 · 页面分包：每个顶层页面用 React.lazy 单独成 chunk，V4App 首包只留壳层。
+ *
+ * 返回值是**普通函数组件**（`typeof === "function"`）：既有 `PAGES[dest]` 的类型与
+ * 单测断言（`toBeTypeOf("function")`）保持不变，内部分包由 V4App 既有的 Suspense 承接。
+ */
+function lazyPage<M extends Record<string, unknown>>(
+  load: () => Promise<M>,
+  exportName: keyof M & string,
+): ComponentType {
+  const Lazy = lazy(async () => {
+    const module = await load();
+    return { default: module[exportName] as ComponentType };
+  });
+  function LazyRoutePage() {
+    return <Lazy />;
+  }
+  return LazyRoutePage;
+}
+
+const loadOverview = () => import("./pages/OverviewPage");
+const loadAccounts = () => import("./pages/AccountsPage");
+const loadQuota = () => import("./pages/QuotaPage");
+const loadSessions = () => import("./pages/SessionsPage");
+const loadGateway = () => import("./pages/GatewayPage");
+const loadProviders = () => import("./pages/ProvidersPage");
+const loadAgentBinding = () => import("./pages/AgentBindingPage");
+const loadRouting = () => import("./pages/RoutingPage");
+const loadConfig = () => import("./pages/ConfigPage");
+const loadAutomation = () => import("./pages/AutomationPage");
+const loadTrust = () => import("./pages/TrustPage");
+const loadPlugins = () => import("./pages/PluginsPage");
+const loadSettings = () => import("./pages/SettingsPage");
+
+const OverviewPage = lazyPage(loadOverview, "OverviewPage");
+const AccountsPage = lazyPage(loadAccounts, "AccountsPage");
+const QuotaPage = lazyPage(loadQuota, "QuotaPage");
+const SessionsPage = lazyPage(loadSessions, "SessionsPage");
+const GatewayPage = lazyPage(loadGateway, "GatewayPage");
+const ProvidersPage = lazyPage(loadProviders, "ProvidersPage");
+const AgentBindingPage = lazyPage(loadAgentBinding, "AgentBindingPage");
+const RoutingPage = lazyPage(loadRouting, "RoutingPage");
+const ConfigPage = lazyPage(loadConfig, "ConfigPage");
+const AutomationPage = lazyPage(loadAutomation, "AutomationPage");
+const TrustPage = lazyPage(loadTrust, "TrustPage");
+const PluginsPage = lazyPage(loadPlugins, "PluginsPage");
+const SettingsPage = lazyPage(loadSettings, "SettingsPage");
+
+/** 每个 dest 的页面 chunk 加载器（`preloadOnIdle` 预取与单测共用）。 */
+export const PAGE_LOADERS: Record<V4Dest, () => Promise<unknown>> = {
+  overview: loadOverview,
+  accounts: loadAccounts,
+  quota: loadQuota,
+  sessions: loadSessions,
+  gateway: loadGateway,
+  providers: loadProviders,
+  "agent-binding": loadAgentBinding,
+  routing: loadRouting,
+  config: loadConfig,
+  automation: loadAutomation,
+  trust: loadTrust,
+  plugins: loadPlugins,
+  settings: loadSettings,
+};
+
+/** 空闲预取一个目标页的 chunk（失败静默：预取只是加速，不影响按需加载）。 */
+export function preloadRoute(dest: V4Dest): void {
+  void PAGE_LOADERS[dest]?.().catch(() => {});
+}
 
 /** 13 个顶层目的地（settings 不在侧栏 NAV 分组内，但属于合法路由）。 */
 export type V4Dest =

@@ -476,6 +476,9 @@ pub async fn messages_for_region(
                     .get("usage")
                     .and_then(|usage| usage.get("cache_read_input_tokens"))
                     .and_then(serde_json::Value::as_u64);
+                // 缓存感知亲和：命中前缀缓存 ⇒ 该会话粘性绑定续期并拉长 TTL。
+                relay::note_sticky_cache_hit(&state, sticky_key.as_deref(), &uid, cached_tokens)
+                    .await;
                 state.log.record(
                     RequestMeta {
                         endpoint: "/v1/messages",

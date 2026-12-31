@@ -104,7 +104,7 @@ available ──「立即升级」──▶ downloading ──进度 100%──�
 
 ```ts
 interface ReleaseNotes {
-  version: string;          // 2026.10.171833（与 APP_VERSION 同格式）
+  version: string;          // 如 2026.1231.2346 或 2026.1231.2346-rc.2（与 APP_VERSION 同格式）
   publishedAt?: string;     // ISO；前端按当前语言 + 本地时区显示
   size?: number;            // 字节；缺失就不显示体积，不猜
   releaseUrl?: string;
@@ -145,6 +145,22 @@ interface ReleaseNotes {
 `history` 是全量数据，**切片在前端**（`lib/release-notes.ts::olderNotes`）：
 保留 `current < v < latest` 的版本，最多 5 个。判据是「只有客户端知道自己装的是哪一版」——
 落后 1 版不需要归档，落后 8 版需要知道漏了什么。
+
+### 4.4 版本号与 `-rc.N` 生命周期后缀（2026-12-31 定）
+
+- **形态**：`<YYYY>.<月×100+日>.<时×100+分>[-生命周期.N]`，**段内前导不补零**（semver 禁止）：
+  2027-01-01 01:01 → `2027.101.101`；2027-10-01 10:01 → `2027.1001.1001`；
+  2026-12-31 23:46 → `2026.1231.2346-rc.2`。唯一生成器是 `scripts/stamp-version.mjs`；
+  后缀只随 `--tag` 显式带入，按时钟的本地打包永远是纯日期号。
+- **排序**（SemVer 2.0.0）：`-rc.1 < -rc.2 < -rc.10 < 同号正式版 < 更晚时间戳的版本`；
+  三处实现同一口径：`update.rs::compare_versions`（Rust）、`lib/release-notes.ts::compareVersions`（前端）、
+  `scripts/gen-release-notes.mjs::compareVersionStrings`（发布侧）。
+- **发布规则**：rc 版**按普通 Release 发布，不勾 GitHub Pre-release**（`build.yml` 的
+  `Upload to GitHub Release` 显式 `prerelease: false`）。原因：`update_check` 的主端点
+  （`releases/latest/download/latest.json`）与 tauri-plugin-updater 的 manifest 端点都依赖
+  GitHub 的 latest，而 latest 只指向非 Pre-release 的发布——勾了它 rc 对所有客户端不可见。
+  本项目的更新源是「最新发布即推送」，`-rc.N` 只表达生命周期与排序，不做灰度通道。
+  `docs/releases/` 的文件名直接写 tag 去掉 `v`（如 `v2026.1231.2346-rc.2.md`）。
 
 ---
 

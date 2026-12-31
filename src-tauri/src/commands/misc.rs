@@ -48,6 +48,24 @@ pub fn doctor_report() -> Result<Value, String> {
     serde_json::to_value(&report).map_err(|error| format!("体检报告序列化失败：{error}"))
 }
 
+/// POST /api/exit-ip/diagnose —— 出口 IP 诊断（移植 cc-switch ip_diagnostics）。
+///
+/// **仅显式触发**：本命令只在前端点击「开始检测」时被调用，无后台轮询 / 定时器（默认 0 出站）。
+/// `proxy_url` 留空 = 跟随系统代理；非空必须是合法的 http(s)/socks5 代理，非法只报 `invalidProxy`
+/// 且不回显代理地址（可能含凭据）。
+#[tauri::command]
+pub async fn diagnose_exit_ip(
+    proxy_url: Option<String>,
+    allowed_ways: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let report = exit_ip::diagnose_with_ways(
+        proxy_url.as_deref().unwrap_or_default(),
+        allowed_ways.as_deref().unwrap_or(&[]),
+    )
+    .await?;
+    serde_json::to_value(&report).map_err(|error| format!("出口 IP 诊断结果序列化失败：{error}"))
+}
+
 /// 打开系统设置授权面板。默认「完全磁盘访问」（该 anchor 各版本均有效）；
 /// 传 `target="app_management"` 尝试「App 管理」（macOS 15+，部分版本不支持深链）。
 ///

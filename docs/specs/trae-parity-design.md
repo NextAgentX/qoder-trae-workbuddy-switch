@@ -1,5 +1,7 @@
 # Trae 对齐 WorkBuddy · 增量架构设计与任务分解
 
+> 状态：已实施（历史设计，2026-10）· 只读参考；当前实现以 `src/v4` 与 `docs/specs/P5-ARCH.md` 为准。
+
 > 输入：`docs/specs/trae-parity-matrix.md`（76 条差距，带 `文件:行号` 证据）+ `.workbuddy-ai/memory/archive/legacy-workbuddy/MEMORY*.md`（硬约定）。
 > 目标：把 Trae 五页的**交互与功能骨架**补齐到与 WorkBuddy 一致，只统一骨架不搬文案。
 > 本文只做设计，**不改任何源码**。所有判定与矩阵编号（G-xxx）或 `文件:行号` 对齐。

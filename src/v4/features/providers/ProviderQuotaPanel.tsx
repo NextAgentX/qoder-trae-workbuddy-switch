@@ -17,6 +17,8 @@
 // 告警触发状态都原样渲染；本组件不伪造成功，也不做任何本地估算。
 // 阈值触发的告警经通知中心（`notify::EVENT_QUOTA_ALERT`）异步派发，响应的 `alertNotifications`
 // 摘要（已派发 / 跳过原因 / 当日去重）也原样展示。
+// P4 B4：`quotaState`（valid / expired / refresh_pending / not_found 四态）与 `pace`
+// （按当前速度是否提前撞线）由后端推导，面板只展示；`pace.available=false` 时显示 `—`，不估算。
 import { useState } from "react";
 
 import {
@@ -30,7 +32,9 @@ import {
   type ProviderBudgetStatusResult,
   type ProviderCheckinResult,
   type ProviderModelsRefreshResult,
+  type ProviderPace,
   type ProviderQuotaAlertNotifications,
+  type ProviderQuotaState,
   type ProviderUsageProbeResult,
   type ProviderWarmupResult,
 } from "@/lib/api/providers-quota";
@@ -99,6 +103,59 @@ function fmtUsd(value: number | null | undefined): string {
 function fmtPct(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   return `${value.toFixed(1)}%`;
+}
+
+function fmtUsdOrDash(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  return `$${value.toFixed(2)}`;
+}
+
+/** 订阅额度四态一行（后端 `derive_quota_state`；expired 用危险色，其余中性）。 */
+function QuotaStateLine({ quotaState }: { quotaState?: ProviderQuotaState }) {
+  if (!quotaState) return null;
+  return (
+    <span
+      className="tiny"
+      data-testid="quota-state"
+      data-state={quotaState.state}
+      style={quotaState.state === "expired" ? { color: "var(--danger, #d33)" } : undefined}
+    >
+      额度状态：{quotaState.label}（{quotaState.state}）· {quotaState.message}
+      {quotaState.lastStatus ? ` · HTTP ${quotaState.lastStatus}` : ""}
+    </span>
+  );
+}
+
+/** pace 一行：`available=false`（无预算 / 账本无数据）显示 `—`，不做本地估算。 */
+function PaceLine({ pace }: { pace?: ProviderPace }) {
+  if (!pace) return null;
+  if (!pace.available) {
+    return (
+      <span className="tiny" data-testid="quota-pace" data-available="false" data-will-exceed="false">
+        提前撞线预测：—（{pace.message ?? "无数据"}）
+      </span>
+    );
+  }
+  const detail = [
+    `周期 ${pace.cycleStart} ~ ${pace.cycleEnd}`,
+    `已过 ${pace.elapsedDays}/${pace.totalDays} 天`,
+    `日速度 ${fmtUsdOrDash(pace.dailyAvgUsd)}`,
+    `预计月底 ${fmtUsdOrDash(pace.projectedUsd)}`,
+    pace.projectedExceedDate ? `撞线日 ${pace.projectedExceedDate}` : null,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(" · ");
+  return (
+    <span
+      className="tiny"
+      data-testid="quota-pace"
+      data-available="true"
+      data-will-exceed={pace.willExceed ? "true" : "false"}
+      style={pace.willExceed ? { color: "var(--danger, #d33)" } : undefined}
+    >
+      提前撞线预测：{pace.message ?? "—"} · {detail}
+    </span>
+  );
 }
 
 export interface ProviderQuotaPanelProps {
@@ -192,6 +249,8 @@ export function ProviderQuotaPanel({ providerId }: ProviderQuotaPanelProps) {
               </span>
             ) : null}
           </div>
+          <QuotaStateLine quotaState={budget.quotaState} />
+          <PaceLine pace={budget.pace} />
           <span className="tiny">
             今日 {fmtUsd(budget.usedToday)} · 账本 {budget.ledgerFound ? "命中" : "未命中（按 0 报告，不估算）"}
             {budget.ledgerScope ? ` · 作用域 ${budget.ledgerScope}` : ""}
@@ -236,6 +295,8 @@ export function ProviderQuotaPanel({ providerId }: ProviderQuotaPanelProps) {
             {usage.budget !== null ? ` · 上限 ${fmtUsd(usage.budget)} · 已用 ${fmtPct(usage.usedPct)}` : ""}
             {usage.exceeded ? " · 已超限" : ""}
           </div>
+          <QuotaStateLine quotaState={usage.quotaState} />
+          <PaceLine pace={usage.pace} />
           <span className="tiny">
             账本 {usage.ledgerFound ? "命中" : "未命中（按 0 报告，不估算）"} · 余额探测 {usage.balanceProbed ? "已执行" : "未配置"}
             {usage.balance && "amount" in usage.balance && typeof usage.balance.amount === "number"

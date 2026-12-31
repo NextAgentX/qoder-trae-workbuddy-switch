@@ -64,7 +64,7 @@ pub fn atomic_write_text(path: &Path, text: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    if let Err(e) = crate::modules::config::rename_with_retry(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("替换文件失败: {e}"));
     }

@@ -11,6 +11,7 @@ import {
   requestLogHitRate,
   resolveRequestLogColumns,
   resolveUsageRange,
+  rangeSecondsToMs,
   setRequestLogColumn,
   toDateInputValue,
   fromDateInputValue,
@@ -69,6 +70,38 @@ describe("resolveUsageRange", () => {
     const r = resolveUsageRange({ preset: "custom", customStartDate: 1000, liveEndTime: true }, now);
     expect(r.startDate).toBe(1000);
     expect(r.endDate).toBe(Math.floor(now / 1000));
+  });
+});
+
+describe("rangeSecondsToMs（UI 秒 → 后端毫秒闭区间）", () => {
+  it("把 30 天范围的秒级起止换成毫秒，避免被后端当 1970 年过滤", () => {
+    const now = new Date("2026-12-23T12:00:00+08:00").getTime();
+    const range = resolveUsageRange({ preset: "30d" }, now);
+    const ms = rangeSecondsToMs(range);
+    expect(ms.startDate).toBe(range.startDate * 1000);
+    expect(ms.endDate).toBe(range.endDate * 1000);
+    expect(ms.startDate).toBeGreaterThan(1_000_000_000_000);
+    expect(ms.endDate - ms.startDate).toBe((range.endDate - range.startDate) * 1000);
+  });
+
+  it("保留 0（全部）与已有的毫秒值，以及筛选器其它字段", () => {
+    expect(rangeSecondsToMs({ startDate: 0, endDate: 1_798_379_385_685 })).toEqual({
+      startDate: 0,
+      endDate: 1_798_379_385_685,
+    });
+    expect(
+      rangeSecondsToMs({
+        startDate: 1_700_000_000,
+        endDate: 1_800_000_000,
+        appType: "codex",
+        statusCode: -1,
+      }),
+    ).toEqual({
+      startDate: 1_700_000_000_000,
+      endDate: 1_800_000_000_000,
+      appType: "codex",
+      statusCode: -1,
+    });
   });
 });
 

@@ -301,7 +301,7 @@ pub fn quota_request(access_token: &str) -> HttpRequest {
 
 /// 解析 RFC3339 / 秒或毫秒时间戳为毫秒；无法解析返回 None。
 fn parse_reset_at(value: Option<&Value>) -> Option<i64> {
-    let Some(value) = value else { return None };
+    let value = value?;
     if let Some(text) = value.as_str() {
         return chrono::DateTime::parse_from_rfc3339(text)
             .ok()

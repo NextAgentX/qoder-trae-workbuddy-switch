@@ -1053,16 +1053,14 @@ fn submit_codex(
         .and_then(Value::as_str)
         .unwrap_or(codex::BROWSER_REDIRECT_URI);
     let verifier = flow.code_verifier.clone().unwrap_or_default();
-    let exchange = match transport.send(&codex::token_exchange_request(
+    let response = transport.send(&codex::token_exchange_request(
         &parsed.code,
         verifier.as_str(),
         redirect_uri,
-    )) {
-        Ok(response) => match ensure_ok("Codex token 交换", response) {
-            Ok(body) => body,
-            Err(message) => return Ok(mark_error_view(flow_id, &message, now)),
-        },
-        Err(message) => return Err(message),
+    ))?;
+    let exchange = match ensure_ok("Codex token 交换", response) {
+        Ok(body) => body,
+        Err(message) => return Ok(mark_error_view(flow_id, &message, now)),
     };
     let tokens = match codex::parse_token_response(&exchange) {
         Ok(tokens) => tokens,
@@ -1557,6 +1555,14 @@ pub(crate) fn quota_refresh_with(
         };
         match result {
             Ok(Some(quota)) => {
+                // 重置前浪费提醒（移植 magpie #720）：窗口即将重置且大部分额度未用时经
+                // `quota_alert` 事件提醒一次；通知被 0 出站跳过时不记已提醒。
+                let _ = super::providers_quota::check_reset_reminders(
+                    &record.id,
+                    &record.name,
+                    &quota.windows,
+                    super::config::now_ms(),
+                );
                 if upstream_accounts::update_quota_cache(&record.id, quota).is_ok() {
                     refreshed += 1;
                 }

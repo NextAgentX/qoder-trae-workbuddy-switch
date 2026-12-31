@@ -8,7 +8,7 @@ import { useRef, useState } from "react";
 import { Chip, EmptyState, Icon } from "../../ui";
 import { cn } from "@/lib/utils";
 import { ALL_PROVIDERS, type ProviderCount, type SessionGroup } from "./filter";
-import { basenameOfPath, formatRelativeTime, providerLabel, resumeCommandFor } from "./format";
+import { basenameOfPath, formatRelativeTime, formatTokenCount, providerLabel, resumeCommandFor } from "./format";
 import { ContentSearchSection, ContentSearchToggle, type ContentSearchState } from "./ContentSearchSection";
 import type {
   AgentProjectGroup,
@@ -116,6 +116,15 @@ function AgentSessionRow({
         ) : null}
         {typeof session.messageCount === "number" ? (
           <span className="tiny v20-num">{session.messageCount} 条消息</span>
+        ) : null}
+        {session.usage ? (
+          <span
+            className="tiny v20-num"
+            data-role="agent-session-tokens"
+            title={`Token 汇总：输入 ${session.usage.inputTokens} / 输出 ${session.usage.outputTokens} / 缓存读 ${session.usage.cacheReadTokens} / 缓存写 ${session.usage.cacheWriteTokens}`}
+          >
+            {formatTokenCount(session.usage.totalTokens)} tok
+          </span>
         ) : null}
       </div>
     </button>

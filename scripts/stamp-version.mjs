@@ -11,33 +11,39 @@
  *   - `scripts/package-windows.ps1` → 直接 `node scripts/stamp-version.mjs`（Windows 一键打包）
  * 逻辑只有一份，不会出现「bash 侧改了、PS 侧没改」的漂移。
  *
- * ## 版本形态 `<YYYY>.<M>.<DHHMM>`
+ * ## 版本形态 `<YYYY>.<MMDD>.<HHmm>`（**前导不补零**，可带 `-rc.N` 生命周期后缀）
  *
- * 例：2026-09-20 18:45 → `2026.9.201845`；2026-10-01 10:19 → `2026.10.11019`
+ * 例：2026-12-31 23:46 → `2026.1231.2346`；2027-01-01 01:01 → `2027.101.101`。
+ * 三段分别是「年」「月×100+日」「时×100+分」的**整数值**：
+ *   - 1 月 1 日 = `101`，10 月 1 日 = `1001`；1 点 1 分 = `101`，10 点 1 分 = `1001`。
+ *   - **必须 3 段数字**：Cargo 严格 semver，4 段（`2026.1231.2346.1`）会被直接拒绝。
  *
- *   - **必须 3 段数字**：Cargo 严格 semver，`2026.9.20.1845` 会被直接拒绝
- *     （`error: unexpected character '.' after patch version number`）。
- *     本脚本**前置拦下**，免得编了十几分钟才在 cargo 那里报一句难读的错。
- *   - 第三段 `DHHMM` 让**同一天多次打包版本号不同**。只写日期（`2026.9.20`）时，
- *     自动更新会把当天的新包误判成「已是最新」→ 修复推不出去，NSIS 产物还会同名覆盖。
- *   - **★ 年 / 月 / 日一律不补零，时 / 分必须补零**（两个方向都不能反）：
- *     第三段是 semver 的 **patch**，而 patch **禁止前导零** —— 日补零会让每月 1–9 号
- *     生成 `2026.10.011019`，cargo / npm / tauri 三家全部拒收。2026-10-01 真踩到：
- *     四个平台的 CI 全在 `Build server binary` 挂掉，只报一句
- *     `error: invalid leading zero in patch version number`。
- *     反过来 **HH/MM 必须补零**，第三段的数值才等于 `日 × 10000 + 时 × 100 + 分`，
- *     跨日比较才单调（不补零时 `1`+`0`+`19` = `1019` < 前一天的 `11019`）。
- *   - 与 `update::version_tuple()` 严格单调递增语义兼容：同日内第三段递增，
- *     跨日/跨月因前两段递增而递增。
+ *   - **任何一段都不能有前导零**：Cargo / npm / tauri 都严格按 semver 校验，
+ *     `2027.0101.0101` 这种补零写法非法（2026-10-01 真踩过：`2026.10.011019` 的
+ *     patch `011019` 前导零让四平台 CI 全在 `Build server binary` 挂掉，只报一句
+ *     `error: invalid leading zero in patch version number`）。所以月/日/时/分一律
+ *     按整数拼，不补零。
+ *   - 不补零仍然**严格单调**：一年内 `101`（1/1）< `131`（1/31）< `201`（2/1）<
+ *     … < `930`（9/30）< `1001`（10/1）< `1231`（12/31）；一天内 `0`（0:00）<
+ *     `101`（1:01）< `959`（9:59）< `1000`（10:00）< `2359`（23:59）。跨年由年份段递增。
+ *     同一分钟内重复打包版本号相同（分钟级粒度，与旧格式一致）。
+ *   - 可带一个 **SemVer 预发布后缀**（生命周期，如 `-rc.1` / `-rc.2`），**只在 `--tag`
+ *     显式指定时生效**；按时钟打包的本地/普通构建永远产出纯日期号，不带后缀。
+ *     后缀按 semver prerelease 规则排序：
+ *     `2026.1231.2346-rc.1 < 2026.1231.2346-rc.2 < 2026.1231.2346`（同号正式版）< 更晚时间戳。
+ *     后缀只允许 `[0-9A-Za-z-]` 以 `.` 分隔的标识，纯数字标识同样不得有前导零（`-rc.02` 非法）。
+ *   - 与 `update::compare_versions` / `lib/release-notes.ts::compareVersions` 的 SemVer
+ *     比较口径一致（预发布 < 同号正式版）。
  *
  * ## 用法
  *
- *   node scripts/stamp-version.mjs                # 用系统时间生成并写入
- *   node scripts/stamp-version.mjs --print         # 只打印，不写入
- *   node scripts/stamp-version.mjs --tag v1.2.3    # 显式指定（CI tag 构建；tag 是唯一真相）
- *   node scripts/stamp-version.mjs 2026.9.201845   # 位置参数等价于 --tag
- *   node scripts/stamp-version.mjs --check         # 只校验：所有载体是否都等于 package.json 的版本
- *                                                 #   不一致 → 退出码 1（用来兜住「漏改一处」）
+ *   node scripts/stamp-version.mjs                  # 用系统时间生成并写入
+ *   node scripts/stamp-version.mjs --print          # 只打印，不写入
+ *   node scripts/stamp-version.mjs --tag v1.2.3     # 显式指定（CI tag 构建；tag 是唯一真相）
+ *   node scripts/stamp-version.mjs --tag v2026.1231.2346-rc.2  # 带生命周期后缀的候选版
+ *   node scripts/stamp-version.mjs 2026.1231.2346   # 位置参数等价于 --tag
+ *   node scripts/stamp-version.mjs --check          # 只校验：所有载体是否都等于 package.json 的版本
+ *                                                   #   不一致 → 退出码 1（用来兜住「漏改一处」）
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -68,39 +74,42 @@ for (let i = 2; i < process.argv.length; i++) {
 }
 
 /**
- * 从系统时间推导 `<YYYY>.<M>.<DHHMM>`。
+ * 从系统时间推导 `<YYYY>.<MMDD>.<HHmm>`（前导不补零）。
  *
- * ⚠️ **日不补零**（补了会让每月 1–9 号生成 `…011019`，patch 段前导零 ⇒ semver 拒收，
- * 见文件头「版本形态」一节）；**时 / 分必须补零**（否则第三段的数值语义垮掉、跨日不单调）。
+ * 例：2026-12-31 23:46 → `2026.1231.2346`；2027-01-01 01:01 → `2027.101.101`。
+ * ⚠️ 一律按整数拼：任何一段以 0 开头都会被 semver 拒收（见文件头「版本形态」一节）。
  */
 function versionFromClock(now = new Date()) {
   const y = now.getFullYear();
-  const m = now.getMonth() + 1; // 不补零
-  const dd = String(now.getDate()); // ★ 不补零（patch 段最高位）
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mi = String(now.getMinutes()).padStart(2, '0');
-  return `${y}.${m}.${dd}${hh}${mi}`;
+  const mmdd = (now.getMonth() + 1) * 100 + now.getDate();
+  const hhmm = now.getHours() * 100 + now.getMinutes();
+  return `${y}.${mmdd}.${hhmm}`;
 }
 
 const version = explicit ? explicit.replace(/^v/, '') : versionFromClock();
 
-if (!/^\d+\.\d+\.\d+$/.test(version)) {
+// SemVer 2.0.0 形状：3 段数字 + 可选预发布后缀（生命周期，如 -rc.2）。
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+const semantic = version.match(SEMVER_RE);
+if (!semantic) {
   console.error(
-    `[stamp-version] 版本号必须是 3 段数字 <YYYY>.<M>.<DHHMM>（Cargo 拒绝 4 段 semver），收到: ${version}`,
+    `[stamp-version] 版本号必须是 <YYYY>.<MMDD>.<HHmm>[-rc.N]（前导不补零的 3 段数字，可带 SemVer 预发布后缀），收到: ${version}`,
   );
   process.exit(2);
 }
 
-// ★ 段内不得有前导零。与上一条是**两类**不同的错：段数错是本脚本自己拼错，
-//   前导零是**日期取值**触发的（每月 1–9 号必踩，2026-10-01 CI 四平台全红就是它）。
-//   放在这里而不是只在 `versionFromClock` 里改，是因为 `--tag` 是**外部输入**
-//   （CI 传 `GITHUB_REF_NAME`）—— 打错 tag 也要在本地就被拦下。
-const leadingZero = version
-  .split('.')
-  .find((segment) => segment.length > 1 && segment.startsWith('0'));
+// ★ 数字段内不得有前导零（semver 禁止，Cargo / npm / tauri 都会拒收）。
+//   核心三段 + 后缀里的纯数字标识（如 rc.02 的 02）都要查；`--tag` 是外部输入
+//   （CI 传 GITHUB_REF_NAME）—— 打错 tag 也要在本地就被拦下。
+const numericParts = [semantic[1], semantic[2], semantic[3]];
+if (semantic[4]) {
+  numericParts.push(...semantic[4].split('.').filter((part) => /^\d+$/.test(part)));
+}
+const leadingZero = numericParts.find((segment) => segment.length > 1 && segment.startsWith('0'));
 if (leadingZero !== undefined) {
   console.error(
-    `[stamp-version] 版本号不允许前导零段（semver 禁止）：段 "${leadingZero}" 以 0 开头，收到: ${version}`,
+    `[stamp-version] 版本号不允许前导零段（semver 禁止）：段 "${leadingZero}" 以 0 开头，` +
+      `日期/时间请按前导不补零的整数值写（如 1 月 1 日 = 101、10 月 1 日 = 1001），收到: ${version}`,
   );
   process.exit(2);
 }
@@ -304,7 +313,7 @@ for (const rel of [
  * ## 为什么逐行处理而不是正则
  * lock 的条目形如 `name = "x"` 紧跟 `version = "y"`，但**换行符可能是 CRLF**
  * （Windows 上 checkout 出来的就是），正则里 `
-` 与 `
+` 与 `
 ` 的差异会让匹配静默失败 ——
  * 而「静默没改」正是这里最坏的失败方式（看起来成功了，lock 其实还是旧的）。
  * 逐行匹配对行尾不敏感。

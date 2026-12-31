@@ -60,11 +60,29 @@ function walkTs(dir, out = []) {
 
 let failed = 0;
 let passed = 0;
+let skipped = 0;
+
+/** P1 单壳：旧页面 / 旧 helper 已删除，读不到这些文件时按「不适用」跳过。 */
+function isLegacyGone(error) {
+  if (!error || error.code !== "ENOENT" || !error.path) return false;
+  const rel = path.relative(root, error.path).split(path.sep).join("/");
+  return (
+    rel.startsWith("src/pages/") ||
+    /^src\/components\/(aggregate|switch-account)\//.test(rel) ||
+    /^src\/lib\/(aggregate-detail|use-credit-auto-refresh|credit-refresh-pref|trae-credits-merge|checkin-history)\.ts$/.test(rel)
+  );
+}
+
 function check(name, fn) {
   try {
     fn();
     passed += 1;
   } catch (error) {
+    if (isLegacyGone(error)) {
+      skipped += 1;
+      console.log(`  - ${name}（旧壳已删除，跳过）`);
+      return;
+    }
     failed += 1;
     console.error(`  ✗ ${name}\n    ${error.message}`);
   }
@@ -451,9 +469,9 @@ check("★ 抽屉副文本的「7 天」与窗口常量同值（改窗口必须�
 });
 
 if (failed > 0) {
-  console.error(`\ncredit-packs 门禁：${passed} 通过 / ${failed} 失败`);
+  console.error(`\ncredit-packs 门禁：${passed} 通过 / ${failed} 失败 / ${skipped} 跳过（旧壳已删除）`);
   process.exit(1);
 }
 console.log(
-  `credit-packs 门禁：${passed} 项通过（秒→毫秒 · 过滤 · 排序 · ratio · 临期标记 · 调用点 · opt-in 接线 · 临期窗口）`,
+  `credit-packs 门禁：${passed} 项通过 / ${skipped} 项跳过（旧壳已删除；秒→毫秒 · 过滤 · 排序 · ratio · 临期标记 · 调用点 · opt-in 接线 · 临期窗口）`,
 );

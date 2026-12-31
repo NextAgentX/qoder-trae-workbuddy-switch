@@ -75,6 +75,7 @@ pub fn manifest() -> Vec<CapabilityField> {
         cap!("meta.iconFrom", "identity", "meta", "图标来源", "text", "仅展示与元数据", Some("src/v4/features/providers/provider-capabilities.ts::resolveProviderMetaLinks（图标来源字符串归一）"), "P3", T_ROUNDTRIP),
         cap!("meta.hidden", "identity", "meta", "在供应商列表隐藏（不删除）", "switch", "仅列表投影", Some("src/v4/features/providers/provider-capabilities.ts::filterHiddenProviders（供应商列表投影隐藏过滤）"), "P3", T_ROUNDTRIP),
         cap!("meta.gave", "identity", "meta", "改名去向", "tags", "与 was 合并为改名链", Some("provider_capabilities::resolve"), "P3", T_CATALOG),
+        cap!("meta.peakPricing", "identity", "meta", "峰谷计价开关", "switch", "None=按供应商默认，true/false 强制开关", Some("usage_stats_peak::schedule_of_record（core 会话峰谷计价判定）"), "P3", "provider_record_schedule_uses_address_and_explicit_switch"),
         // ── ② 模型与目录：catalog.*（B8，P3 立即生效）──────────────────────────
         cap!("catalog.listOff", "catalog", "catalog", "关闭自动拉取模型", "switch", "目录解析", Some("provider_capabilities::resolve_catalog"), "P3", T_CATALOG),
         cap!("catalog.unlisted", "catalog", "catalog", "隐藏的模型", "tags", "目录解析", Some("provider_capabilities::resolve_catalog"), "P3", T_CATALOG),

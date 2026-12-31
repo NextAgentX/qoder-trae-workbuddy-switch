@@ -244,8 +244,9 @@ dispatch_one(spec, inbound, body, actor)
 | 上游结果 | 分类 | 动作 | 备注 |
 |:--|:--|:--|:--|
 | 401 / 403（auth 信封） | `Unauthorized` | 换下一个；写账号 `last_error` + `credential_health` | 不冷却 |
-| 429 | `RateLimit` | 换下一个；`gateway_rests::note_failure(RateLimit, retry_after)` | 冷却阶梯递增 |
-| 402，或 403/400 信封判为额度耗尽（`error_sniffer`） | `Quota` | 换下一个；rest 30min | 与 429 分开记 |
+| 403 账号停用 / 封禁（`error.code=account_inactive`、原话仅 `account is not active`、`TEMPORARILY_SUSPENDED` / `account has been banned` / `410004` / `*-blocked:suspended`） | `AccountInactive` | 换下一个；写 `last_error`（**不写** `credential_health` 吊销）；rest `reason=suspended` 6h + 限流提示 | 只认 403；带 billing 说明的仍走 `Quota` |
+| 429 | `RateLimit` | 换下一个；`gateway_rests::note_failure(RateLimit, retry_after)` + 限流提示 | 冷却阶梯递增 |
+| 402，或 403/400 信封判为额度耗尽（`error_sniffer`） | `Quota` | 换下一个；rest 30min + 限流提示 | 与 429 分开记 |
 | 5xx / 连接失败 / 首字节前读超时 | `Transient` | 换下一个；不冷却 | |
 | 400 / 404 / 413 / 422 等请求错 | `FatalRequest` | **不换**，按统一错误信封透传上游状态与信息 | 换号也无用 |
 | 已向客户端发出首字节后的任何错误 | `AfterFirstByte` | 不重试，结束响应并记失败 | N6 |
@@ -253,6 +254,7 @@ dispatch_one(spec, inbound, body, actor)
 候选耗尽：
 
 - 一个候选都没试 → `503 upstream_no_account`
+- ≥1 个候选且**全部**是 `Unauthorized` / `AccountInactive` 且至少一个 `AccountInactive` → `502 upstream_account_suspended`
 - ≥1 个候选且**全部**是 `Unauthorized` → `502 upstream_account_unauthorized`
 - 其余 → `502 upstream_all_accounts_failed`（message 汇总各 attempt 原因）
 
@@ -260,8 +262,9 @@ dispatch_one(spec, inbound, body, actor)
 
 ### 5.4 Rest 冷却（`gateway_rests.json`，DP-S7 / DP-S8）
 
-- 位置：`store_dir()/gateway_rests.json`（**不写**密封的 `upstream_accounts.json`）。形状 `{ "version": 1, "rests": { "<sourceId>": { "<member>": { "until": 1790000000, "level": 2, "reason": "rate_limit" } } } }`；原子写；不含密钥。
-- 阶梯：`level 1 → 60s`；`ladder = min(60 × 2^(level−1), 1800)`；有 `Retry-After` 时 `wait = clamp(max(retry_after, ladder), 5, 1800)`；`level` 递增、上限 6；`reason=quota` 固定 1800s（不递增）。
+- 位置：`store_dir()/gateway_rests.json`（**不写**密封的 `upstream_accounts.json`）。形状 `{ "version": 1, "rests": { "<sourceId>": { "<member>": { "until": 1790000000, "level": 2, "reason": "rate_limit" } } }, "notices": { "<sourceId>": { "<member>": { "reason": "rate_limit", "status": 429, "message": "…", "at": 1790000000, "until": 1790003600 } } } }`；原子写；不含密钥，`notices.message` 只存上游错误摘要（≤500 字符，不存请求凭据）。
+- 阶梯：`level 1 → 60s`；`ladder = min(60 × 2^(level−1), 1800)`；有 `Retry-After` 时 `wait = clamp(max(retry_after, ladder), 5, 1800)`；`level` 递增、上限 6；`reason=quota` 固定 1800s（不递增）；`reason=suspended` 固定 21600s（6h，不递增）。
+- **限流提示（`notices`，移植 magpie `gateway/limit_notice.go`）**：冷却有 30min / 6h 上限、重启也会丢，可能远早于供应商声明的限制解除时间；因此每次 `RateLimit` / `Quota` / `AccountInactive` 失败在记冷却的同时单独落盘一条提示。`until` 取 `retry_after_secs` 加当前时间（上限 30 天）；本次未给时间而旧提示的 `until` 仍有效时沿用旧值。提示在 `until` 前有效，无 `until` 时保留 30 天；`note_success` / `clear_member` / `clear_source` / `clear_all` 同时清掉提示。**提示不参与选号**，仅经 `gateway_rests::snapshot()` 暴露解释用。
 - 读：进程内快照（`RwLock<HashMap>`），写时同步落盘；启动 / 写时清理过期条目。
 - 成功一次 → `note_success`：删条目（level 清零）。
 - 手动清除：
@@ -297,7 +300,8 @@ dispatch_one(spec, inbound, body, actor)
 | `invalid_body` | 400 | 请求体为空或不是合法 JSON 对象（provider driver） |
 | `invalid_json` | 400 | 统一入口解析请求体失败 |
 | `upstream_no_account` | 503 | 无可用账号（含被 `scope_accounts` 滤空） |
-| `upstream_account_unauthorized` | 502 | 所试候选全部 401/403 |
+| `upstream_account_unauthorized` | 502 | 所试候选全部 401/一般 403 |
+| `upstream_account_suspended` | 502 | 所试候选全部鉴权失败且至少一个是 403 账号停用 / 封禁 |
 | `upstream_all_accounts_failed` | 502 | 候选耗尽（非全 auth） |
 | `upstream_source_invalid` | 500 | `RelayTarget::Upstream` 指向的来源不在册或类型不符 |
 | `upstream_adapter_missing` | 502 | 上游 agent 没有对应 adapter |
@@ -477,7 +481,7 @@ dispatch_one(spec, inbound, body, actor)
 - 存量 provider id 冲突（§4.3 让路规则），不得静默改路由。
 - `model_filters.mappings` 的值域校验：别名不得含 `/` 或 `:`（否则与命名空间分隔符冲突）。
 - Provider 无 OAuth：不要为供应商写刷新流程；`slots.*.apiKey` 是覆盖值不是可刷新凭据。
-- `gateway_rests.json` 只含账号 id / provider id 与时间，不含密钥；写失败只告警不阻断请求。
+- `gateway_rests.json` 只含账号 id / provider id、时间与上游错误摘要，不含密钥；写失败只告警不阻断请求。
 - 会话键提取失败时退化为 LRU（不固定），可接受。
 
 **验收（汇总）**

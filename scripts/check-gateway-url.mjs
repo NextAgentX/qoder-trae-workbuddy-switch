@@ -47,12 +47,26 @@ const {
 
 let failed = 0;
 let passed = 0;
+let skipped = 0;
+
+/** P1 单壳：旧渠道页 / 旧组件已删除，读不到时按「不适用」跳过。 */
+function isLegacyGone(error) {
+  if (!error || error.code !== "ENOENT" || !error.path) return false;
+  const rel = path.relative(root, error.path).split(path.sep).join("/");
+  return rel.startsWith("src/pages/") || /^src\/components\/(gateway|shell)\//.test(rel);
+}
+
 function check(name, fn) {
   try {
     const detail = fn();
     passed += 1;
     console.log(`  ✓ ${name}${detail ? ` — ${detail}` : ""}`);
   } catch (error) {
+    if (isLegacyGone(error)) {
+      skipped += 1;
+      console.log(`  - ${name}（旧壳已删除，跳过）`);
+      return;
+    }
     failed += 1;
     console.error(`  ✗ ${name}\n      ${error instanceof Error ? error.message : String(error)}`);
   }

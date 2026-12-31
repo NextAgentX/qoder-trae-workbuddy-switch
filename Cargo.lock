@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-cli"
-version = "2026.12.272346"
+version = "2026.1231.1203-alpha.1"
 dependencies = [
  "buddy-switch-core",
  "serde_json",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-core"
-version = "2026.12.262129"
+version = "2026.1231.1203-alpha.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-gateway"
-version = "2026.12.262129"
+version = "2026.1231.1203-alpha.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-rust"
-version = "2026.12.262129"
+version = "2026.1231.1203-alpha.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-server"
-version = "2026.12.262129"
+version = "2026.1231.1203-alpha.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "buddy-switch-vault"
-version = "2026.12.262129"
+version = "2026.1231.1203-alpha.1"
 dependencies = [
  "rusqlite",
 ]

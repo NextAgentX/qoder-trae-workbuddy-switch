@@ -3,7 +3,7 @@
 
 import type { CodeBuddyCliInstallResult, CodeBuddyCliStatus, CodeBuddyCliSwitchResult, CodeBuddyCnIdeStatus, CodeBuddyCnIdeSwitchResult, CodebuddyPluginDetectResult, CodebuddyPluginSwitchResult, JetbrainsCodebuddyPluginStatus, MemeryMergeReport, VscodeCodebuddyPluginStatus } from "../types";
 import { demoModeEnabled } from "../demo-mode";
-import { screenshotDemoResponse } from "../screenshot-demo";
+import { screenshotDemoResponse } from "@/lib/screenshot-demo";
 import { call, sessionGroupsAction } from "./client";
 
 

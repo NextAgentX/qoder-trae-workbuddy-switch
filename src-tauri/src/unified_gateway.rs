@@ -21,10 +21,8 @@
 //! 账号池与模型目录属于两个既有产品线的进程内单例，它只是**借用**。
 //! ⇒ 因此本模块不需要任何「池同步 / 目录刷新」的托管逻辑，比另两个宿主更薄。
 
-use std::sync::Mutex;
-
 use buddy_switch_gateway::unified::{UnifiedGateway, UnifiedGatewayState};
-use buddy_switch_gateway::{GatewayHost, GatewayProduct};
+use buddy_switch_gateway::GatewayProduct;
 
 /// 进程内共享的统一网关状态（惰性初始化，读一次配置）。
 ///
@@ -35,57 +33,6 @@ pub fn shared_state() -> UnifiedGatewayState {
 
 /// 独立监听生命周期（Tauri managed state）。
 ///
-/// ## 为什么用 `std::sync::Mutex`（而非 `tokio::sync::Mutex`）
-///
-/// 与 [`crate::gateway::GatewayRuntime`] 同款：状态查询命令是**同步**的，需要同步读
-/// `is_running` / `addr`。为**不跨 `await` 持有 std 锁**，`apply` 先把 [`GatewayHost`]
-/// **整体取出**（`mem::take`），在锁外 `await` 之后再放回。
-pub struct UnifiedGatewayRuntime {
-    host: Mutex<GatewayHost<UnifiedGateway>>,
-}
-
-impl Default for UnifiedGatewayRuntime {
-    fn default() -> Self {
-        Self {
-            host: Mutex::new(GatewayHost::new()),
-        }
-    }
-}
-
-impl UnifiedGatewayRuntime {
-    /// 新建（未启动）。
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 按当前配置启动 / 重启独立监听。返回实际监听地址；未启用时返回 `None`。
-    ///
-    /// 用 [`shared_state`] 起监听，使独立监听与管理面共享同一份配置与密钥库。
-    /// ★ 起不来**不阻断**另两个入口（三个入口互不牵连）。
-    pub async fn apply(&self) -> Result<Option<String>, String> {
-        let mut host = self.take_host();
-        let result = host.start().await;
-        self.put_host(host);
-        result
-    }
-
-    /// 是否运行中。
-    pub fn is_running(&self) -> bool {
-        self.host.lock().unwrap().is_running()
-    }
-
-    /// 运行中的监听地址。
-    pub fn addr(&self) -> Option<String> {
-        self.host.lock().unwrap().addr()
-    }
-
-    /// 取出宿主（在**锁外** `await` 用；[`GatewayHost`] 实现了 `Default`）。
-    fn take_host(&self) -> GatewayHost<UnifiedGateway> {
-        std::mem::take(&mut *self.host.lock().unwrap())
-    }
-
-    /// 放回宿主（与 [`UnifiedGatewayRuntime::take_host`] 配对）。
-    fn put_host(&self, host: GatewayHost<UnifiedGateway>) {
-        *self.host.lock().unwrap() = host;
-    }
-}
+/// 泛型句柄 [`HostRuntime<UnifiedGateway>`](crate::gateway_registry::HostRuntime) 统一提供
+/// 锁策略与锁外 `await`；单个入口起不来不阻断其它入口。
+pub type UnifiedGatewayRuntime = crate::gateway_registry::HostRuntime<UnifiedGateway>;

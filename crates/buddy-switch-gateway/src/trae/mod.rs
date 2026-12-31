@@ -231,6 +231,9 @@ pub struct TraeGatewayConfig {
     /// 是否允许非回环监听（默认 false）。
     #[serde(alias = "allowNonLoopback")]
     pub allow_non_loopback: bool,
+    /// 来源 IP 白名单（单 IP / CIDR；空 = 不限制）。非回环来源必须命中。
+    #[serde(default, alias = "allowIps")]
+    pub allow_ips: Vec<String>,
     /// 请求日志保留条数。
     #[serde(alias = "logKeep")]
     pub log_keep: usize,
@@ -393,6 +396,7 @@ impl Default for TraeGatewayConfig {
             bind_addr: "127.0.0.1".to_string(),
             port: TRAE_DEFAULT_API_PORT,
             allow_non_loopback: false,
+            allow_ips: Vec::new(),
             log_keep: 200,
             log_bodies: false,
             max_body_mb: DEFAULT_MAX_BODY_MB,
@@ -607,7 +611,17 @@ impl TraeGatewayState {
             ),
             pools: Arc::new(Mutex::new(HashMap::new())),
             disabled: crate::disabled_models::shared(),
-            sticky: Arc::new(Mutex::new(StickyTable::new(config.sticky_ttl_ms))),
+            sticky: Arc::new(Mutex::new(if cfg!(test) {
+                // 单测不落盘：避免多个用例共享真实用户目录里的 affinity.json。
+                StickyTable::new(config.sticky_ttl_ms)
+            } else {
+                StickyTable::with_store(
+                    config.sticky_ttl_ms,
+                    buddy_switch_core::modules::config::store_dir().join("affinity.json"),
+                    "trae",
+                    buddy_switch_core::modules::config::now_ms(),
+                )
+            })),
             log,
             key_store: Arc::new(apikey::TraeApiKeyStore::new(paths::api_gateway_keys_file())),
             key_usage: Arc::new(crate::key_usage::KeyUsageStore::new(
@@ -914,6 +928,7 @@ pub struct TraeGatewayStatusView {
     pub bind_addr: String,
     pub port: u16,
     pub allow_non_loopback: bool,
+    pub allow_ips: Vec<String>,
     pub version: String,
     /// 累计请求数。
     pub total_requests: u64,
@@ -942,6 +957,7 @@ impl TraeGatewayStatusView {
             bind_addr: config.bind_addr.clone(),
             port: config.port,
             allow_non_loopback: config.allow_non_loopback,
+            allow_ips: config.allow_ips.clone(),
             version: String::new(),
             total_requests: 0,
             last_error: None,
@@ -1139,6 +1155,11 @@ pub fn router(state: TraeGatewayState) -> axum::Router {
             state.clone(),
             routes::bearer_auth,
         ))
+        // P4 B7：浏览器来源守卫（拒绝网页调用 / DNS rebinding）。
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::browser_guard::guard::<TraeGatewayState>,
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(body_limit))
         .with_state(state)
     // 不设 fallback：宿主可能把它 merge 进更大的 Router。
@@ -1184,11 +1205,10 @@ pub async fn spawn_listener(state: TraeGatewayState) -> anyhow::Result<GatewayHa
     let app = router(state);
     let (tx, rx) = oneshot::channel::<()>();
     let join = tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-            })
-            .await;
+        crate::socket_stats::serve_router(listener, app, async move {
+            let _ = rx.await;
+        })
+        .await;
     });
 
     Ok(GatewayHandle::new(local, tx, join))
@@ -1314,6 +1334,7 @@ mod tests {
             "bind_addr",
             "port",
             "allow_non_loopback",
+            "allow_ips",
             "log_keep",
             "log_bodies",
             "max_body_mb",
@@ -1466,6 +1487,7 @@ mod tests {
             "bind_addr",
             "port",
             "allow_non_loopback",
+            "allow_ips",
             "version",
             "total_requests",
             "last_error",

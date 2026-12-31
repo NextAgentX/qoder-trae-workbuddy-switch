@@ -10,14 +10,27 @@ import { useShallow } from "zustand/react/shallow";
 import * as api from "@/lib/api";
 import type { AppPrefs } from "@/lib/types/system";
 import { IFDIAN_URL } from "@/lib/donate";
+import { setLocale, useLocale, type Locale } from "@/lib/i18n";
 import { useAccountsStore } from "@/stores/accounts";
 import { DonateDialog } from "@/components/donate-dialog";
 import { PageHead } from "../ui";
 import { useV4Store } from "../store";
 import { useAsync } from "../useAsyncData";
 import { CompactModePanel } from "../features/policies/SettingsCompactPanel";
+import { FusionLanguageSwitcher } from "../features/fusion/i18n/FusionLanguageSwitcher";
 import { AutoCheckUpdateRow, UpdateCheckRow } from "../features/updates/UpdateSettingsRows";
 import { LoadState, Switch } from "./real-shared";
+
+const LOCALE_TOAST_NAMES: Record<Locale, string> = {
+  zh: "简体中文",
+  "zh-TW": "繁體中文",
+  en: "English",
+  de: "Deutsch",
+  ja: "日本語",
+  ko: "한국어",
+  ru: "Русский",
+  tr: "Türkçe",
+};
 
 export function RealSettingsPage() {
   const store = useV4Store(
@@ -31,12 +44,36 @@ export function RealSettingsPage() {
   const backup = useAsync(() => api.getAutoBackupConfig());
   const [busy, setBusy] = useState<string | null>(null);
   const [donateOpen, setDonateOpen] = useState(false);
+  const locale = useLocale();
 
   async function savePrefs(patch: Partial<AppPrefs>) {
     if (!prefs.data) return;
     setBusy("prefs");
     try { const res = await api.setAppPrefs({ ...prefs.data, ...patch }); prefs.setData(res); toast("应用偏好已保存"); }
     catch (e) { toast(`保存失败：${api.asError(e)}`); } finally { setBusy(null); }
+  }
+
+  /* P6 · B4：语言切换立即生效（localStorage + 界面），并写后端 `app_prefs.language`
+     供下次启动二次校正与跨窗口 / WebUI 浏览器一致；后端写失败不撤销界面切换，
+     只提示「本次生效，未能记住到后端」。 */
+  async function persistLanguageToBackend(next: Locale) {
+    if (!prefs.data) return;
+    setBusy("prefs");
+    try {
+      const res = await api.setAppPrefs({ ...prefs.data, language: next });
+      prefs.setData(res);
+      toast(`界面语言已切换为 ${LOCALE_TOAST_NAMES[next]}`);
+    } catch (e) {
+      toast(`语言已切换，但保存到后端失败：${api.asError(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function changeLanguage(next: Locale) {
+    if (next === locale) return;
+    setLocale(next);
+    await persistLanguageToBackend(next);
   }
   async function toggleLaunch() {
     if (launch.data == null) return;
@@ -81,7 +118,14 @@ export function RealSettingsPage() {
         <section className="card">
           <div className="card-head"><h3>外观</h3></div>
           <div className="kv"><span className="k">主题</span><span className="v"><button type="button" className="btn sm" data-write="" data-act="toggle-theme" onClick={() => store.set({ theme: store.theme === "dark" ? "light" : "dark" })}>{store.theme === "dark" ? "深色" : "浅色"} · 点击切换</button></span></div>
-          <div className="kv"><span className="k">界面语言</span><span className="v">简体中文</span></div>
+          <div className="kv" data-role="settings-language-row">
+            <span className="k">界面语言<div className="tiny" style={{ fontWeight: 400 }}>首屏按本地偏好渲染，启动后按 app_prefs.language 校正</div></span>
+            <span className="v" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <button type="button" className={`btn sm ${locale === "zh" ? "primary" : ""}`} data-write="" data-act="language-zh" disabled={busy === "prefs"} aria-pressed={locale === "zh"} onClick={() => void changeLanguage("zh")}>简体中文</button>
+              <button type="button" className={`btn sm ${locale === "en" ? "primary" : ""}`} data-write="" data-act="language-en" disabled={busy === "prefs"} aria-pressed={locale === "en"} onClick={() => void changeLanguage("en")}>English</button>
+              <FusionLanguageSwitcher className="w-32" onLanguageChange={(next) => void persistLanguageToBackend(next)} />
+            </span>
+          </div>
           <div className="kv"><span className="k">左侧导航</span><span className="v"><button type="button" className="btn sm" data-write="" data-act="toggle-sidebar" onClick={() => store.set({ sidebarCollapsed: !store.sidebarCollapsed })}>{store.sidebarCollapsed ? "展开侧栏" : "折叠为图标栏"}</button></span></div>
           <div className="kv"><span className="k">桌面悬浮窗<div className="tiny" style={{ fontWeight: 400 }}>显示网关状态 / 今日请求 / 临期积分的小卡片</div></span><span className="v"><Switch on={store.companion} label="桌面悬浮窗" onChange={() => store.set({ companion: !store.companion })} /></span></div>
           <div className="v4-note" style={{ padding: "8px 0 0" }}>Agent 插件与功能插件的开关统一在「扩展」页；这里只保留应用级外观偏好。</div>

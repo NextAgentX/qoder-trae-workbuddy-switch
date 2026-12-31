@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { demoModeEnabled, demoUnavailableMessage } from "../demo-mode";
 import { localizeCodedStrings } from "../error-code";
 import { t } from "../i18n";
-import { screenshotDemoResponse } from "../screenshot-demo";
+import { screenshotDemoResponse } from "@/lib/screenshot-demo";
 import { type Scope } from "../scope";
 import { isDemoMode, isWebui, isDesktop } from "./client/env";
 import { asError } from "./client/errors";
@@ -154,7 +154,7 @@ const DEMO_READ_COMMANDS = new Set([
   // `list_sessions` 是**既有**命令，这里补进演示面 —— 会话页要用它 join 标题 / updatedAt。
   "list_sessions", "list_session_replicas",
   // API 网关只读命令（演示站需返回虚构数据，否则 build:demo 报错）
-  "get_gateway_config", "get_risk_control_settings", "gateway_status", "list_api_keys", "get_gateway_models",
+  "get_gateway_config", "get_risk_control_settings", "gateway_status", "gateway_runtime_status", "list_api_keys", "get_gateway_models",
   // ⚠️ 图片能力**读取**只读，进演示面；`set_model_image_cap` 是写操作，**不进**（与禁用同款）。
   "get_account_strategy", "get_disabled_models", "get_model_image_caps",
   "get_gateway_logs",
@@ -299,6 +299,8 @@ const DEMO_READ_COMMANDS = new Set([
   "skill_center_list", "skill_center_discover", "skill_center_discover_repo", "skill_center_check_updates", "skill_center_search_sh",
   "skill_center_backups", "skill_center_missing", "skill_center_repo_tokens",
   "agent_plugins_list", "agent_plugins_catalog",
+  // P2 · 出口 IP 诊断：只读探测（不写任何本地状态）。演示模式返回固定夹具，不触网络。
+  "diagnose_exit_ip",
 ]);
 
 /**
@@ -545,6 +547,8 @@ const ROUTES: Record<string, Route> = {
   credential_health_summary: { method: "GET", path: "/api/credential-health" },
   // A1 · doctor 体检报告（只读；产出已过凭据红线）。
   doctor_report: { method: "GET", path: "/api/doctor" },
+  // P2 · 出口 IP 诊断（**仅显式点击**触发；POST 因为带可选代理地址，默认 0 出站）。
+  diagnose_exit_ip: { method: "POST", path: "/api/exit-ip/diagnose" },
   // B1 · 单账号健康时间线；B5 · 吊销 / 预警清单。
   credential_health_timeline: { method: "GET", path: "/api/credential-health/timeline" },
   credential_health_alerts: { method: "GET", path: "/api/credential-health/alerts" },
@@ -695,6 +699,7 @@ const ROUTES: Record<string, Route> = {
   get_risk_control_settings: { method: "GET", path: "/api/settings/risk-controls" },
   save_risk_control_settings: { method: "POST", path: "/api/settings/risk-controls" },
   gateway_status: { method: "GET", path: "/api/gateway/status" },
+  gateway_runtime_status: { method: "GET", path: "/api/gateway/runtime-status" },
   // P12 · C 路（base URL 重定向）—— **默认关**，应用只记"用户已按引导设置"的本地标记。
   proxy_status: { method: "GET", path: "/api/proxy/status" },
   proxy_enable: { method: "POST", path: "/api/proxy/enable" },
@@ -744,6 +749,8 @@ const ROUTES: Record<string, Route> = {
   list_unified_api_keys: { method: "GET", path: "/api/unified-gateway/keys" },
   create_unified_api_key: { method: "POST", path: "/api/unified-gateway/keys" },
   update_unified_api_key_client: { method: "POST", path: "/api/unified-gateway/keys/client" },
+  // P3 · 访问约束（过期时间 / 只读标记；移植 magpie Key expires + readOnly）。
+  update_unified_api_key_access: { method: "POST", path: "/api/unified-gateway/keys/access" },
   revoke_unified_api_key: { method: "POST", path: "/api/unified-gateway/keys/revoke" },
   save_unified_api_key_plaintext: { method: "POST", path: "/api/unified-gateway/keys/plaintext" },
   // ★ issue #76：统一网关密钥策略（配额 + 账号范围）与按密钥用量。

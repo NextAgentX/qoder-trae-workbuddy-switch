@@ -9,10 +9,15 @@
 //! # 落盘口径
 //!
 //! - 文件：`config::store_dir()/gateway_rests.json`，形状
-//!   `{ "version": 1, "rests": { "<sourceId>": { "<member>": { until, level, reason } } } }`；
-//! - **不含密钥**（只记来源 id / 成员 id / 恢复时刻 / 等级 / 原因）；
+//!   `{ "version": 1, "rests": { "<sourceId>": { "<member>": { until, level, reason } } },
+//!      "notices": { "<sourceId>": { "<member>": LimitNotice } } }`；
+//! - **不含密钥**（只记来源 id / 成员 id / 恢复时刻 / 等级 / 原因 / 提示文本）；
 //! - 原子写（[`config::atomic_write`]）；读写失败只 `eprintln`，不 panic；
-//! - 进程内快照 + 首次懒加载；写时同步落盘并清理已过期条目（`until*1000 <= now_ms`）。
+//! - 进程内快照 + 首次懒加载；写时同步落盘并清理已过期条目（`until*1000 <= now_ms`）；
+//! - **限流提示（`notices`）独立于冷却**（移植 magpie `gateway/limit_notice.go`）：冷却窗口
+//!   有 30 分钟上限、重启也会丢失，可能远早于供应商声明的限额解除时间；因此把「为何被拒 /
+//!   供应商说何时解除」单独落盘，直到供应商说的时间过去（没说时间则保留 30 天，或该成员
+//!   再次成功 / 冷却被清除时一并清除）。提示**不参与选号**，只用于解释与展示。
 //!
 //! # 测试隔离
 //!
@@ -36,6 +41,8 @@ pub enum RestReason {
     RateLimit,
     /// 配额耗尽：固定冷却窗口，不递增等级。
     Quota,
+    /// 账号被上游停用 / 封禁（403 account_inactive / suspended）：固定长冷却，不写凭据吊销。
+    Suspended,
 }
 
 impl RestReason {
@@ -44,6 +51,7 @@ impl RestReason {
         match self {
             Self::RateLimit => "rate_limit",
             Self::Quota => "quota",
+            Self::Suspended => "suspended",
         }
     }
 }
@@ -60,8 +68,41 @@ pub struct RestEntry {
     pub reason: String,
 }
 
+/// 限流 / 配额提示（独立于冷却；不参与选号，只用于解释「为什么它还在休息」）。
+///
+/// 移植 magpie `gateway/limit_notice.go` 的核心语义：供应商声明的限制解除时间可能远晚于
+/// 本地冷却窗口（冷却封顶 30 分钟），所以提示单独保存到供应商说的时间（上限 30 天）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitNotice {
+    /// 原因字面量（[`RestReason::as_str`]）。
+    pub reason: String,
+    /// 上游返回的 HTTP 状态码。
+    pub status: u16,
+    /// 上游错误摘要（脱敏由上游消息提取负责；不保存凭据）。
+    pub message: String,
+    /// 被拒时刻（Unix 秒）。
+    pub at: i64,
+    /// 供应商声明的限制解除时刻（Unix 秒）；它没说时为 `None`（保留 30 天或再次成功即清）。
+    pub until: Option<i64>,
+}
+
+impl LimitNotice {
+    /// 提示在 `now_secs` 时是否仍然有效。
+    pub fn is_live(&self, now_secs: i64) -> bool {
+        match self.until {
+            Some(until) => until > now_secs,
+            None => self.at.saturating_add(NOTICE_KEEP_SECS) > now_secs,
+        }
+    }
+}
+
 /// 配额冷却窗口（秒）：固定 1800，不递增。
 const QUOTA_WINDOW_SECS: i64 = 1800;
+/// 账号停用 / 封禁的固定冷却窗口（秒）：6 小时（避免持续打一个被封账号，仍会过期复查）。
+const SUSPENDED_WINDOW_SECS: i64 = 6 * 3600;
+/// 限流提示的最长保留时间（秒）：30 天（供应商未说明时间时的上限，也是 `until` 的钳位上限）。
+const NOTICE_KEEP_SECS: i64 = 30 * 24 * 3600;
 /// 速率限流退避阶梯基数（秒）：`60 * 2^(level-1)`，封顶 [`MAX_WINDOW_SECS`]。
 const RATE_BASE_SECS: i64 = 60;
 /// 单次冷却窗口上限（秒）。
@@ -89,6 +130,11 @@ pub fn compute_rest(
             until: now_secs + QUOTA_WINDOW_SECS,
             level: 1,
             reason: RestReason::Quota.as_str().to_string(),
+        },
+        RestReason::Suspended => RestEntry {
+            until: now_secs + SUSPENDED_WINDOW_SECS,
+            level: 1,
+            reason: RestReason::Suspended.as_str().to_string(),
         },
         RestReason::RateLimit => {
             let prev_level = match prev {
@@ -129,6 +175,9 @@ pub fn compute_rest(
 struct RestFile {
     version: u32,
     rests: HashMap<String, HashMap<String, RestEntry>>,
+    /// 限流 / 配额提示（旧文件无此字段 ⇒ 空表；与 `rests` 分开保存）。
+    #[serde(default)]
+    notices: HashMap<String, HashMap<String, LimitNotice>>,
 }
 
 /// 持有自己路径的冷却台账（进程内快照 + 落盘）。
@@ -138,6 +187,7 @@ struct RestFile {
 pub(crate) struct RestStore {
     path: PathBuf,
     rests: HashMap<String, HashMap<String, RestEntry>>,
+    notices: HashMap<String, HashMap<String, LimitNotice>>,
     loaded: bool,
 }
 
@@ -147,6 +197,7 @@ impl RestStore {
         Self {
             path,
             rests: HashMap::new(),
+            notices: HashMap::new(),
             loaded: false,
         }
     }
@@ -158,7 +209,10 @@ impl RestStore {
         self.loaded = true;
         match std::fs::read(&self.path) {
             Ok(bytes) => match serde_json::from_slice::<RestFile>(&bytes) {
-                Ok(file) => self.rests = file.rests,
+                Ok(file) => {
+                    self.rests = file.rests;
+                    self.notices = file.notices;
+                }
                 Err(error) => eprintln!("[gateway_rests] 解析台账失败：{error}"),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -166,11 +220,19 @@ impl RestStore {
         }
     }
 
-    /// 清理已过期条目（`until*1000 <= now_ms`）。返回是否有条目被清掉。
+    /// 清理已过期条目（`until*1000 <= now_ms` 与已失效提示）。返回是否有条目被清掉。
     fn prune_expired(&mut self, now_ms: i64) -> bool {
         let mut removed = false;
         self.rests.retain(|_, members| {
             members.retain(|_, entry| entry.until.saturating_mul(1000) > now_ms);
+            if members.is_empty() {
+                removed = true;
+            }
+            !members.is_empty()
+        });
+        let now_secs = now_ms / 1000;
+        self.notices.retain(|_, members| {
+            members.retain(|_, notice| notice.is_live(now_secs));
             if members.is_empty() {
                 removed = true;
             }
@@ -185,18 +247,12 @@ impl RestStore {
         let file = RestFile {
             version: 1,
             rests: self.rests.clone(),
-        };
-        let content = match serde_json::to_string_pretty(&file) {
-            Ok(content) => content,
-            Err(error) => {
-                eprintln!("[gateway_rests] 序列化台账失败：{error}");
-                return;
-            }
+            notices: self.notices.clone(),
         };
         if let Err(error) = config::ensure_private_dir(&self.path.parent().map(Path::to_path_buf).unwrap_or_default()) {
             eprintln!("[gateway_rests] 创建台账目录失败：{error}");
         }
-        if let Err(error) = config::atomic_write(&self.path, &content) {
+        if let Err(error) = super::state_store::write_json_atomic(&self.path, &file) {
             eprintln!("[gateway_rests] 写入台账失败：{error}");
         }
     }
@@ -228,22 +284,81 @@ impl RestStore {
         entry.until
     }
 
-    /// 删除成员条目；返回是否原本存在（存在才需要落盘）。
+    /// 记录一条限流 / 配额 / 停用提示（紧跟在 [`Self::note_failure`] 之后调用）。
+    ///
+    /// - `until` 取供应商给的 `retry_after_secs`（钳到 30 天上限）；
+    /// - 本次没给时间、而上一条提示的 `until` 仍有效时沿用上一条（移植 magpie
+    ///   `noteLimit`：后续没名没姓的拒绝不能把已知的解除时间抹掉）；
+    /// - 提示被拒绝前的旧提示覆盖（同一成员只留最新一条）。
+    fn note_limit_notice(
+        &mut self,
+        source_id: &str,
+        member: &str,
+        reason: RestReason,
+        status: u16,
+        message: &str,
+        retry_after_secs: Option<u64>,
+        now_ms: i64,
+    ) {
+        self.ensure_loaded();
+        let now_secs = now_ms / 1000;
+        let prev_until = self
+            .notices
+            .get(source_id)
+            .and_then(|members| members.get(member))
+            .and_then(|notice| notice.until);
+        let mut until = retry_after_secs.map(|secs| {
+            let secs = i64::try_from(secs).unwrap_or(NOTICE_KEEP_SECS).min(NOTICE_KEEP_SECS);
+            now_secs.saturating_add(secs)
+        });
+        if until.is_none() {
+            if let Some(prev) = prev_until.filter(|until| *until > now_secs) {
+                until = Some(prev);
+            }
+        }
+        let notice = LimitNotice {
+            reason: reason.as_str().to_string(),
+            status,
+            message: message.chars().take(500).collect(),
+            at: now_secs,
+            until,
+        };
+        self.notices
+            .entry(source_id.to_string())
+            .or_default()
+            .insert(member.to_string(), notice);
+        self.save(now_ms);
+    }
+
+    /// 删除成员条目；返回是否原本存在（存在才需要落盘）。同时清掉该成员的限流提示。
     fn note_success(&mut self, source_id: &str, member: &str, now_ms: i64) -> bool {
         self.ensure_loaded();
-        let existed = match self.rests.entry(source_id.to_string()) {
+        let removed_rest = match self.rests.entry(source_id.to_string()) {
             Entry::Occupied(mut members) => members.get_mut().remove(member).is_some(),
             Entry::Vacant(_) => false,
         };
-        if existed {
+        if removed_rest {
             if let Some(members) = self.rests.get(source_id) {
                 if members.is_empty() {
                     self.rests.remove(source_id);
                 }
             }
+        }
+        let removed_notice = match self.notices.entry(source_id.to_string()) {
+            Entry::Occupied(mut members) => members.get_mut().remove(member).is_some(),
+            Entry::Vacant(_) => false,
+        };
+        if removed_notice {
+            if let Some(members) = self.notices.get(source_id) {
+                if members.is_empty() {
+                    self.notices.remove(source_id);
+                }
+            }
+        }
+        if removed_rest || removed_notice {
             self.save(now_ms);
         }
-        existed
+        removed_rest
     }
 
     fn rest_until_ms(&mut self, source_id: &str, member: &str, now_ms: i64) -> Option<i64> {
@@ -274,31 +389,47 @@ impl RestStore {
 
     fn clear_member(&mut self, source_id: &str, member: &str, now_ms: i64) {
         self.ensure_loaded();
-        let existed = match self.rests.entry(source_id.to_string()) {
+        let removed_rest = match self.rests.entry(source_id.to_string()) {
             Entry::Occupied(mut members) => members.get_mut().remove(member).is_some(),
             Entry::Vacant(_) => false,
         };
-        if existed {
+        if removed_rest {
             if let Some(members) = self.rests.get(source_id) {
                 if members.is_empty() {
                     self.rests.remove(source_id);
                 }
             }
+        }
+        let removed_notice = match self.notices.entry(source_id.to_string()) {
+            Entry::Occupied(mut members) => members.get_mut().remove(member).is_some(),
+            Entry::Vacant(_) => false,
+        };
+        if removed_notice {
+            if let Some(members) = self.notices.get(source_id) {
+                if members.is_empty() {
+                    self.notices.remove(source_id);
+                }
+            }
+        }
+        if removed_rest || removed_notice {
             self.save(now_ms);
         }
     }
 
     fn clear_source(&mut self, source_id: &str, now_ms: i64) {
         self.ensure_loaded();
-        if self.rests.remove(source_id).is_some() {
+        let removed_rest = self.rests.remove(source_id).is_some();
+        let removed_notice = self.notices.remove(source_id).is_some();
+        if removed_rest || removed_notice {
             self.save(now_ms);
         }
     }
 
     fn clear_all(&mut self, now_ms: i64) {
         self.ensure_loaded();
-        if !self.rests.is_empty() {
+        if !self.rests.is_empty() || !self.notices.is_empty() {
             self.rests.clear();
+            self.notices.clear();
             self.save(now_ms);
         }
     }
@@ -323,7 +454,21 @@ impl RestStore {
             })
             .filter(|(_, members)| !members.is_empty())
             .collect();
-        json!({ "version": 1, "rests": rests })
+        let now_secs = now_ms / 1000;
+        let notices: HashMap<String, HashMap<String, LimitNotice>> = self
+            .notices
+            .iter()
+            .map(|(source_id, members)| {
+                let kept: HashMap<String, LimitNotice> = members
+                    .iter()
+                    .filter(|(_, notice)| notice.is_live(now_secs))
+                    .map(|(member, notice)| (member.clone(), notice.clone()))
+                    .collect();
+                (source_id.clone(), kept)
+            })
+            .filter(|(_, members)| !members.is_empty())
+            .collect();
+        json!({ "version": 1, "rests": rests, "notices": notices })
     }
 }
 
@@ -388,9 +533,33 @@ pub fn note_failure(
     })
 }
 
-/// 记录一次成功：删除该成员的冷却条目（存在才落盘）。
+/// 记录一次成功：删除该成员的冷却条目与限流提示（存在才落盘）。
 pub fn note_success(source_id: &str, member: &str) {
     with_global_store(|store| store.note_success(source_id, member, chrono_now_ms()));
+}
+
+/// 记录一条限流 / 配额 / 停用提示（独立于冷却；不参与选号）。
+#[allow(clippy::too_many_arguments)]
+pub fn note_limit_notice(
+    source_id: &str,
+    member: &str,
+    reason: RestReason,
+    status: u16,
+    message: &str,
+    retry_after_secs: Option<u64>,
+    now_ms: i64,
+) {
+    with_global_store(|store| {
+        store.note_limit_notice(
+            source_id,
+            member,
+            reason,
+            status,
+            message,
+            retry_after_secs,
+            now_ms,
+        )
+    });
 }
 
 /// 未过期的恢复时刻（毫秒）；已过期 / 无记录返回 `None`。
@@ -423,7 +592,7 @@ pub fn clear_all() {
     with_global_store(|store| store.clear_all(chrono_now_ms()));
 }
 
-/// 台账快照（`{ version, rests }` 形状；已过期条目不出现）。
+/// 台账快照（`{ version, rests, notices }` 形状；已过期条目 / 已失效提示不出现）。
 pub fn snapshot() -> Value {
     with_global_store(|store| store.snapshot(chrono_now_ms()))
 }
@@ -578,5 +747,121 @@ mod tests {
         assert_eq!(after.0, "slow");
         store.clear_source("src-c", now_ms);
         assert!(store.earliest_resting_ms("src-c", now_ms).is_none());
+    }
+
+    #[test]
+    fn suspended_rest_is_fixed_long_window() {
+        let now = 1_000_000;
+        let entry = compute_rest(None, RestReason::Suspended, Some(30), now);
+        assert_eq!(entry.reason, "suspended");
+        assert_eq!(entry.level, 1);
+        assert_eq!(entry.until, now + SUSPENDED_WINDOW_SECS);
+    }
+
+    #[test]
+    fn limit_notice_outlives_rest_and_is_kept_in_snapshot() {
+        let mut store = temp_store();
+        let now_secs = 1_000_000;
+        let now_ms = now_secs * 1000;
+        store.note_failure("src-n", "m1", RestReason::RateLimit, Some(21600), now_ms);
+        store.note_limit_notice(
+            "src-n",
+            "m1",
+            RestReason::RateLimit,
+            429,
+            "slow down",
+            Some(21600),
+            now_ms,
+        );
+        // 冷却仍按 30 分钟封顶，但提示记住供应商说的 6 小时。
+        assert_eq!(
+            store.rest_until_ms("src-n", "m1", now_ms),
+            Some((now_secs + 1800) * 1000)
+        );
+        let one_hour_later = (now_secs + 3600) * 1000;
+        let snap = store.snapshot(one_hour_later);
+        assert!(
+            snap["rests"]
+                .get("src-n")
+                .and_then(|members| members.get("m1"))
+                .is_none(),
+            "冷却 30 分钟后已过期：{snap}"
+        );
+        let notice = &snap["notices"]["src-n"]["m1"];
+        assert_eq!(notice["reason"], "rate_limit");
+        assert_eq!(notice["status"], 429);
+        assert_eq!(notice["message"], "slow down");
+        assert_eq!(notice["until"], now_secs + 21600);
+        // 供应商说的时间过后提示消失。
+        let expired = store.snapshot((now_secs + 21601) * 1000);
+        assert!(expired["notices"].get("src-n").is_none());
+    }
+
+    #[test]
+    fn limit_notice_survives_reload_and_keeps_previous_until() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gateway_rests.json");
+        let now_secs = 1_000_000;
+        let now_ms = now_secs * 1000;
+        {
+            let mut store = RestStore::load(path.clone());
+            store.note_failure("src-p", "m", RestReason::Quota, Some(86400), now_ms);
+            store.note_limit_notice(
+                "src-p",
+                "m",
+                RestReason::Quota,
+                403,
+                "quota exhausted",
+                Some(86400),
+                now_ms,
+            );
+            // 本次没给时间 ⇒ 沿用上一条 still-live 的 until，不把已知解除时间抹掉。
+            store.note_limit_notice(
+                "src-p",
+                "m",
+                RestReason::RateLimit,
+                429,
+                "second",
+                None,
+                now_ms + 1000,
+            );
+        }
+        let mut reopened = RestStore::load(path);
+        let snap = reopened.snapshot(now_ms);
+        let notice = &snap["notices"]["src-p"]["m"];
+        assert_eq!(notice["status"], 429);
+        assert_eq!(notice["message"], "second");
+        assert_eq!(notice["until"], now_secs + 86400);
+    }
+
+    #[test]
+    fn notice_clears_on_success_clear_and_legacy_file_loads() {
+        let mut store = temp_store();
+        let now_ms = 10_000_000;
+        store.note_failure("src-k", "m", RestReason::RateLimit, None, now_ms);
+        store.note_limit_notice("src-k", "m", RestReason::RateLimit, 429, "x", None, now_ms);
+        assert!(store.note_success("src-k", "m", now_ms));
+        assert!(store.notices.is_empty(), "成功应连提示一起清掉");
+
+        store.note_limit_notice("src-k", "m", RestReason::Suspended, 403, "account is not active", None, now_ms);
+        store.clear_member("src-k", "m", now_ms);
+        assert!(store.notices.is_empty(), "clear_member 应清提示");
+
+        store.note_limit_notice("src-k", "m", RestReason::Suspended, 403, "account is not active", None, now_ms);
+        store.clear_all(now_ms);
+        assert!(store.notices.is_empty(), "clear_all 应清提示");
+
+        // 旧版文件没有 `notices` 字段：按空表加载，不报错。
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gateway_rests.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"rests":{"s":{"m":{"until":9999999999,"level":1,"reason":"quota"}}}}"#,
+        )
+        .unwrap();
+        let mut legacy = RestStore::load(path);
+        let snap = legacy.snapshot(1_000_000);
+        assert!(snap["notices"].as_object().expect("notices 对象").is_empty());
+        assert!(snap["rests"]["s"]["m"].is_object());
     }
 }

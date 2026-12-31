@@ -410,12 +410,18 @@ impl BudgetReason {
 }
 
 /// P5 多窗口预算：窗口 / 指标 / 可选账号维度（magpie Limit/More 对齐）。
+///
+/// `Days` / `Hours` 是「每 N 天 / 每 N 小时」的定长周期，周期锚定 Unix epoch
+/// （UTC 对齐，不需要额外存 `since`）；具体 N 在 [`BudgetWindowLimit::days`] /
+/// [`BudgetWindowLimit::hours`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BudgetWindowKind {
     Day,
     Week,
     Month,
+    Days,
+    Hours,
     Total,
 }
 
@@ -425,7 +431,22 @@ impl BudgetWindowKind {
             Self::Day => "day",
             Self::Week => "week",
             Self::Month => "month",
+            Self::Days => "days",
+            Self::Hours => "hours",
             Self::Total => "total",
+        }
+    }
+
+    /// 从协议标识还原；未知返回 `None`。
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "day" => Some(Self::Day),
+            "week" => Some(Self::Week),
+            "month" => Some(Self::Month),
+            "days" => Some(Self::Days),
+            "hours" => Some(Self::Hours),
+            "total" => Some(Self::Total),
+            _ => None,
         }
     }
 }
@@ -461,6 +482,137 @@ pub struct BudgetWindowLimit {
     /// 可选账号维度（上游账号 / 供应商 Key id）；`None` = 全局窗口。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// `window == Days` 时的周期天数（1–[`MAX_CYCLE_DAYS`]）；其它窗口必须缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+    /// `window == Hours` 时的周期小时数（1–[`MAX_CYCLE_HOURS`]）；其它窗口必须缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours: Option<u32>,
+    /// 模型限定（空 = 全部模型；元素支持尾部 `*` 通配，如 `wb-cn/*`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+}
+
+/// 每把 Key 最多几条窗口预算（产品上限，前后端共用口径）。
+pub const MAX_BUDGET_WINDOWS: usize = 3;
+/// 「每 N 天」周期上限（十年）。
+pub const MAX_CYCLE_DAYS: u32 = 3650;
+/// 「每 N 小时」周期上限（一年；更长的用 N 天）。
+pub const MAX_CYCLE_HOURS: u32 = 8760;
+
+impl BudgetWindowLimit {
+    /// 窗口自身是否自洽：限额 > 0、周期字段与窗口类型匹配且在范围内。
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.amount.is_finite() || self.amount <= 0.0 {
+            return Err(format!(
+                "预算窗口 `{}`/`{}` 的限额必须大于 0",
+                self.window.as_str(),
+                self.metric.as_str()
+            ));
+        }
+        if let Some(account) = &self.account {
+            if account.trim().is_empty() {
+                return Err("账号窗口预算的账号标识不能为空".to_string());
+            }
+        }
+        for model in &self.models {
+            if model.trim().is_empty() {
+                return Err("窗口预算的模型限定不能是空字符串".to_string());
+            }
+        }
+        match self.window {
+            BudgetWindowKind::Days => {
+                let days = self.days.ok_or_else(|| {
+                    "`days` 窗口必须给出 1–3650 的天数（days 字段）".to_string()
+                })?;
+                if !(1..=MAX_CYCLE_DAYS).contains(&days) {
+                    return Err(format!(
+                        "`days` 窗口的天数必须在 1–{MAX_CYCLE_DAYS}，收到 {days}"
+                    ));
+                }
+                if self.hours.is_some() {
+                    return Err("`days` 窗口不能同时设置 hours".to_string());
+                }
+            }
+            BudgetWindowKind::Hours => {
+                let hours = self.hours.ok_or_else(|| {
+                    "`hours` 窗口必须给出 1–8760 的小时数（hours 字段）".to_string()
+                })?;
+                if !(1..=MAX_CYCLE_HOURS).contains(&hours) {
+                    return Err(format!(
+                        "`hours` 窗口的小时数必须在 1–{MAX_CYCLE_HOURS}，收到 {hours}"
+                    ));
+                }
+                if self.days.is_some() {
+                    return Err("`hours` 窗口不能同时设置 days".to_string());
+                }
+            }
+            _ => {
+                if self.days.is_some() || self.hours.is_some() {
+                    return Err(format!(
+                        "`{}` 窗口不接受 days/hours 周期字段",
+                        self.window.as_str()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 定长周期毫秒数（仅 `Days` / `Hours`；其它窗口返回 `None`）。
+    pub fn cycle_ms(&self) -> Option<i64> {
+        match self.window {
+            BudgetWindowKind::Days => self
+                .days
+                .filter(|days| *days >= 1)
+                .map(|days| days as i64 * 86_400_000),
+            BudgetWindowKind::Hours => self
+                .hours
+                .filter(|hours| *hours >= 1)
+                .map(|hours| hours as i64 * 3_600_000),
+            _ => None,
+        }
+    }
+
+    /// 窗口 + 指标 + 账号 + 周期 + 模型限定是否完全相同（创建 / 更新时查重）。
+    pub fn same_window(&self, other: &Self) -> bool {
+        self.window == other.window
+            && self.metric == other.metric
+            && self.account == other.account
+            && self.days == other.days
+            && self.hours == other.hours
+            && self.model_scope() == other.model_scope()
+    }
+
+    /// 这笔模型用量是否计入本窗口（空 `models` = 全部模型；元素支持尾部 `*` 通配）。
+    pub fn model_matches(&self, model: &str) -> bool {
+        if self.models.is_empty() {
+            return true;
+        }
+        self.models.iter().any(|pattern| {
+            let pattern = pattern.trim();
+            match pattern.strip_suffix('*') {
+                Some(prefix) => model.starts_with(prefix),
+                None => model == pattern,
+            }
+        })
+    }
+
+    /// 模型限定的稳定作用域串：空 = `*`；非空按去重排序后 `|` 连接（与书写顺序无关）。
+    pub fn model_scope(&self) -> String {
+        if self.models.is_empty() {
+            return "*".to_string();
+        }
+        let mut models: Vec<&str> = self
+            .models
+            .iter()
+            .map(|model| model.trim())
+            .filter(|model| !model.is_empty())
+            .collect();
+        models.sort_unstable();
+        models.dedup();
+        models.join("|")
+    }
 }
 
 /// 单条窗口预算的实时水位与已用百分比。
@@ -586,6 +738,79 @@ impl BudgetTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// B1：`days` / `hours` 窗口的 serde 形状、周期毫秒与自洽校验。
+    #[test]
+    fn budget_window_cycle_serde_and_validation() {
+        let days: BudgetWindowLimit = serde_json::from_str(
+            r#"{"window":"days","metric":"usd","amount":5,"days":10,"account":"acc-a"}"#,
+        )
+        .expect("days 窗口");
+        assert_eq!(days.cycle_ms(), Some(10 * 86_400_000));
+        assert!(days.validate().is_ok());
+        let wire = serde_json::to_value(&days).expect("serialize");
+        assert_eq!(wire["window"], json!("days"));
+        assert_eq!(wire["days"], json!(10));
+
+        let hours: BudgetWindowLimit = serde_json::from_str(
+            r#"{"window":"hours","metric":"tokens","amount":1000,"hours":5}"#,
+        )
+        .expect("hours 窗口");
+        assert_eq!(hours.cycle_ms(), Some(5 * 3_600_000));
+        assert!(hours.validate().is_ok());
+
+        // 周期字段缺失 / 越界 / 与窗口类型不匹配 ⇒ 拒绝。
+        let missing: BudgetWindowLimit =
+            serde_json::from_str(r#"{"window":"days","metric":"usd","amount":5}"#).unwrap();
+        assert!(missing.validate().is_err());
+        let overflow: BudgetWindowLimit =
+            serde_json::from_str(r#"{"window":"hours","metric":"usd","amount":5,"hours":9000}"#)
+                .unwrap();
+        assert!(overflow.validate().is_err());
+        let mixed: BudgetWindowLimit = serde_json::from_str(
+            r#"{"window":"days","metric":"usd","amount":5,"days":2,"hours":3}"#,
+        )
+        .unwrap();
+        assert!(mixed.validate().is_err());
+        let calendar_with_cycle: BudgetWindowLimit =
+            serde_json::from_str(r#"{"window":"day","metric":"usd","amount":5,"days":2}"#).unwrap();
+        assert!(calendar_with_cycle.validate().is_err());
+
+        // 旧记录（无 days/hours 字段）照样反序列化。
+        let legacy: BudgetWindowLimit =
+            serde_json::from_str(r#"{"window":"day","metric":"usd","amount":2}"#).unwrap();
+        assert!(legacy.validate().is_ok());
+        assert_eq!(legacy.cycle_ms(), None);
+
+        // 协议标识双向稳定。
+        assert_eq!(BudgetWindowKind::parse("days"), Some(BudgetWindowKind::Days));
+        assert_eq!(BudgetWindowKind::parse("hours"), Some(BudgetWindowKind::Hours));
+        assert_eq!(BudgetWindowKind::Days.as_str(), "days");
+        assert_eq!(BudgetWindowKind::Hours.as_str(), "hours");
+
+        // 查重口径：窗口 + 指标 + 账号 + 周期 + 模型限定完全相同。
+        let twin = days.clone();
+        assert!(days.same_window(&twin));
+        let mut different = days.clone();
+        different.days = Some(20);
+        assert!(!days.same_window(&different));
+
+        // 模型限定：精确 / 尾部通配 / scope 与书写顺序无关 / 空串拒绝。
+        let mut scoped = days.clone();
+        scoped.models = vec!["wb-cn/deepseek-chat".into(), "trae-*".into()];
+        assert!(scoped.validate().is_ok());
+        assert!(scoped.model_matches("wb-cn/deepseek-chat"));
+        assert!(scoped.model_matches("trae-cn/gpt-5"));
+        assert!(!scoped.model_matches("qoder/other"));
+        assert_eq!(scoped.model_scope(), "trae-*|wb-cn/deepseek-chat");
+        let mut reordered = scoped.clone();
+        reordered.models.reverse();
+        assert!(scoped.same_window(&reordered), "模型限定的书写顺序不影响查重");
+        let mut empty_model = days.clone();
+        empty_model.models = vec!["   ".into()];
+        assert!(empty_model.validate().is_err());
+    }
 
     #[test]
     fn cost_uses_input_output_cached_prices() {

@@ -21,13 +21,13 @@ const CHECK_MODULES = [
 ];
 for (const mod of CHECK_MODULES) mod.register();
 
-const { passed, failures, registeredCount } = shared.getSummary();
+const { passed, skipped, failures, registeredCount } = shared.getSummary();
 if (registeredCount !== 340) {
   console.error(`[B6] 注册 check 总数自检失败：${registeredCount} !== 340`);
   process.exit(1);
 }
 console.log(`[B6] 注册 check 总数自检：${registeredCount}`);
-console.log(`\n${passed} passed / ${failures.length} failed\n`);
+console.log(`\n${passed} passed / ${skipped || 0} skipped（旧壳已删除） / ${failures.length} failed\n`);
 if (failures.length) {
   for (const f of failures) console.error(" - " + f);
   process.exit(1);

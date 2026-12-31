@@ -29,6 +29,7 @@ pub mod credits_refresh;
 pub mod dedicated;
 /// 模型禁用偏好（P11）：两个出口（`/v1/models` + 调用）共用的唯一判断点。
 pub mod disabled_models;
+pub mod error;
 pub mod fusion_key_portal;
 pub mod fusion_gw_compat;
 pub mod fusion_child_key_auth;
@@ -36,14 +37,18 @@ pub mod fusion_ledger_api;
 pub mod fusion_diag_api;
 pub mod fusion_native_api;
 pub mod fusion_local_surface;
+// Wave 7 parallel gateway integration modules:
 pub mod fusion_wave7_skills;
 pub mod fusion_wave7_proto;
 pub mod fusion_w8_online_bridge;
-pub mod error;
 /// 豆包、Loomy、小浣熊的独立消费账号代理监听器。
 pub mod external;
 /// 账号故障自动切换（issue #129）：流中途失败 → 客户端可重试错误的**唯一**形状出口。
 pub mod failover;
+// P4 B5 · 上游熔断器（进程内状态机；默认关闭，全部来源熔断时调用方 fail-open）。
+pub mod circuit_breaker;
+// P4 B7 · 浏览器来源守卫（拒绝网页来源 + DNS rebinding；四个网关共用）。
+pub mod browser_guard;
 pub mod key_budget;
 pub mod key_usage;
 /// A4-04 · 纯 std 跨进程文件锁（apikey 写路径互斥；桌面 Tauri 与 `buddy-switch serve` 双宿主）。
@@ -62,6 +67,7 @@ pub mod model_probe;
 pub mod model_route;
 pub mod outbound;
 pub mod pool;
+pub mod cache_inject;
 pub mod protocol;
 // E1 · 代理 KPI 的真实计数（今日代理请求 / 今日换号；落盘，跨重启不丢）。
 pub mod proxy_kpi;
@@ -96,6 +102,10 @@ pub mod sticky;
 #[cfg(test)]
 mod test_env;
 pub mod timeutil;
+/// 出站耗时拆解（移植 magpie `gateway/nettrace.go` 的可观测子集）。
+pub mod timing;
+/// 条件路由规则子集（移植 magpie `grouprule.go` + `gateway/rules.go`）。
+pub mod routing_rules;
 /// Trae 的 OpenAI 兼容网关（**平行第二套实现**，与上面的 WorkBuddy 网关互不复用）。
 ///
 /// 独立模块而非 `GatewayState` 的一个分支：两者归属域、凭据形态、上游协议、
@@ -212,6 +222,9 @@ pub fn router(state: GatewayState) -> axum::Router {
             get(routes::biz::handler).post(routes::biz::handler),
         )
         // 隐私遮罩兜底层：只对开启 maskOn 的 JSON 请求 / 非流式响应生效，未命中字节不变。
+        // 本地管理诊断/兼容端面（local_tools_router 与 compat_router）放在它之外：
+        // 它们接收的是待扫描原文或含 `key` 字段的 REST 参数，不能被面向 LLM 提示词的入站遮罩改写；
+        // 但仍保留在 browser_guard 与 body_limit_envelope 内侧（防网页 Origin / DNS rebinding 与 413 JSON 信封）。
         .layer(axum::middleware::from_fn(
             crate::privacy_mask::http_privacy_guard,
         ))
@@ -236,6 +249,11 @@ pub fn router(state: GatewayState) -> axum::Router {
             ))
             .with_state(()),
         )
+        // P4 B7：浏览器来源守卫（最外层，先于读体拒绝网页调用 / DNS rebinding）。
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::browser_guard::guard::<GatewayState>,
+        ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             body_limit_envelope,
@@ -1007,3 +1025,9 @@ mod tests {
         assert!(!message.trim().is_empty(), "错误文案不得为空");
     }
 }
+
+#[cfg(test)]
+mod fusion_mount_integration_tests;
+
+#[cfg(test)]
+mod fusion_host_integration_tests;

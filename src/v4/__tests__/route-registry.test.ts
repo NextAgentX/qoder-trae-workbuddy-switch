@@ -14,6 +14,8 @@ import {
   ROUTES,
   ROUTE_MAP,
   PAGES,
+  PAGE_LOADERS,
+  preloadRoute,
   NAV,
   ALL_DESTS,
   DEST_LABEL,
@@ -106,4 +108,21 @@ describe("route registry 单表（A2-24 / A1-16）", () => {
     expect(PAGES.settings).toBeTypeOf("function");
     expect(DEST_LABEL.settings).toBe("设置");
   });
+
+  it(
+    "PAGE_LOADERS 覆盖全部 dest，preloadRoute 可安全预取（含未知 dest 不抛）",
+    async () => {
+      for (const dest of ALL_DESTS) {
+        expect(PAGE_LOADERS[dest]).toBeTypeOf("function");
+      }
+      // 预取是「加速」不是「必须」：加载成功后返回页面组件命名空间。
+      const module = await PAGE_LOADERS.overview();
+      expect(module).toBeTruthy();
+      // 未知 dest（运行期由入口兜底）不应抛错。
+      expect(() => preloadRoute("__missing__" as never)).not.toThrow();
+    },
+    // 动态 import 页面 chunk 在 250 个测试文件并行时 transform 可能超过默认 5s 超时
+    //（测试环境 CPU 争抢，不是功能回归）；给足超时避免整仓门禁偶发变红。
+    30_000,
+  );
 });

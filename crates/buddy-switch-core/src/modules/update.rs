@@ -128,6 +128,54 @@ pub fn save_github_config(cfg: &Value) -> std::io::Result<()> {
     )
 }
 
+/// 解析成 SemVer 2.0.0 形状的版本号：`<major>.<minor>.<patch>[-<pre>]`。
+///
+/// 本仓打包版本形如 `<YYYY>.<MMDD>.<HHmm>[-<生命周期>]`，如 `2026.1231.2346-rc.2`
+/// （月日 / 时分按整数值写、**前导不补零**：1 月 1 日 = `101`，10 月 1 日 = `1001`）。
+/// 数字段有前导零（如 `2026.10.010000`）或段数不是 3 段 ⇒ `None`，由旧口径兜底。
+struct ParsedVersion {
+    core: [u64; 3],
+    pre: Vec<String>,
+}
+
+fn parse_num_segment(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if s.len() > 1 && s.starts_with('0') {
+        return None; // semver 禁止前导零
+    }
+    s.parse::<u64>().ok()
+}
+
+fn parse_version(raw: &str) -> Option<ParsedVersion> {
+    let s = raw.trim().trim_start_matches('v');
+    // 构建元数据（`+...`）不参与优先级比较。
+    let s = s.split('+').next().unwrap_or(s);
+    let (core, pre) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
+    let mut segs = core.split('.');
+    let major = parse_num_segment(segs.next()?)?;
+    let minor = parse_num_segment(segs.next()?)?;
+    let patch = parse_num_segment(segs.next()?)?;
+    if segs.next().is_some() {
+        return None;
+    }
+    let pre: Vec<String> = match pre {
+        None => Vec::new(),
+        Some(p) if !p.is_empty() => p.split('.').map(str::to_string).collect(),
+        Some(_) => return None, // 孤零零一个 `-`
+    };
+    Some(ParsedVersion {
+        core: [major, minor, patch],
+        pre,
+    })
+}
+
+/// 旧口径（每段 `parse::<i64>`，非数字段直接丢弃）—— 仅给解析不成 SemVer 的
+/// 历史脏串兜底，保持原有宽松行为。
 fn version_tuple(v: &str) -> Vec<i64> {
     v.trim_start_matches('v')
         .split('.')
@@ -135,8 +183,58 @@ fn version_tuple(v: &str) -> Vec<i64> {
         .collect()
 }
 
+fn cmp_numeric_ident(x: &str, y: &str) -> std::cmp::Ordering {
+    // 纯数字标识按数值比：去掉前导零后「先比长度、再字典序」等价于大整数比较，不会溢出。
+    let x = x.trim_start_matches('0');
+    let y = y.trim_start_matches('0');
+    x.len().cmp(&y.len()).then_with(|| x.cmp(y))
+}
+
+/// 预发布标识比较（SemVer 2.0.0 §11.4）：逐项比；数字按数值、字母按 ASCII；
+/// 数字标识 < 字母标识；前缀相同时项少者优先级低。
+fn compare_prerelease(a: &[String], b: &[String]) -> i64 {
+    for i in 0..a.len().max(b.len()) {
+        let (Some(x), Some(y)) = (a.get(i), b.get(i)) else {
+            return if a.len() < b.len() { -1 } else { 1 };
+        };
+        let x_num = x.bytes().all(|c| c.is_ascii_digit());
+        let y_num = y.bytes().all(|c| c.is_ascii_digit());
+        let ord = match (x_num, y_num) {
+            (true, true) => cmp_numeric_ident(x, y),
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => x.as_str().cmp(y.as_str()),
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return if ord == std::cmp::Ordering::Greater {
+                1
+            } else {
+                -1
+            };
+        }
+    }
+    0
+}
+
 /// 版本比较：a > b 返回 1，a < b 返回 -1，相等返回 0。
+///
+/// 按 SemVer 2.0.0 优先级比较：先比 3 段核心数字；核心相同时，带预发布后缀的
+/// 低于同号正式版（`2026.1231.2346-rc.2 < 2026.1231.2346`），后缀之间按
+/// `rc.1 < rc.2 < rc.10` 的标识规则排序。
 pub fn compare_versions(a: &str, b: &str) -> i64 {
+    if let (Some(x), Some(y)) = (parse_version(a), parse_version(b)) {
+        for i in 0..3 {
+            if x.core[i] != y.core[i] {
+                return if x.core[i] > y.core[i] { 1 } else { -1 };
+            }
+        }
+        return match (x.pre.is_empty(), y.pre.is_empty()) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, true) => -1,
+            (false, false) => compare_prerelease(&x.pre, &y.pre),
+        };
+    }
     let ta = version_tuple(a);
     let tb = version_tuple(b);
     for i in 0..ta.len().max(tb.len()) {
@@ -745,5 +843,37 @@ mod tests {
         // 一旦开始用新格式，人就不会再产出旧格式；而历史上旧格式的月份必然 ≤ 当前月。
         // 反过来「旧格式的过去月份 vs 新格式的当前月」方向是对的：
         assert_eq!(compare_versions("2026.9.181216", "2026.8.20"), 1);
+    }
+
+    /// 现役版本形态 `<YYYY>.<MMDD>.<HHmm>[-<生命周期>.N]`（前导不补零）的排序。
+    ///
+    /// - 核心三段：年 / 月×100+日 / 时×100+分——1 月 1 日 = `101`，10 月 1 日 = `1001`；
+    ///   1 点 1 分 = `101`，10 点 1 分 = `1001`；跨日 / 跨月 / 跨年严格单调。
+    /// - 后缀按 SemVer 预发布排序：`-rc.1 < -rc.2 < -rc.10 < 同号正式版`，
+    ///   否则装上 rc 后收不到正式版、或正式版用户被反向提示「升级」到 rc。
+    #[test]
+    fn compare_versions_orders_date_stamped_versions_with_lifecycle_suffix() {
+        // 年 / 月日 / 时分 的整数编码严格单调（不补零写法）。
+        assert_eq!(compare_versions("2027.101.101", "2026.1231.2359"), 1);
+        assert_eq!(compare_versions("2027.930.2359", "2027.1001.1001"), -1);
+        assert_eq!(compare_versions("2027.1001.1001", "2027.930.2359"), 1);
+        assert_eq!(compare_versions("2027.101.101", "2027.101.100"), 1); // 1:01 > 1:00
+        assert_eq!(compare_versions("2026.1231.2359", "2026.1231.1001"), 1); // 23:59 > 10:01
+        assert_eq!(compare_versions("2026.1231.0", "2025.1231.2359"), 1); // 0:00 也是合法 patch
+
+        // 生命周期后缀：同号 rc 之间按数值，rc < 正式版。
+        assert_eq!(compare_versions("2026.1231.2346-rc.1", "2026.1231.2346-rc.2"), -1);
+        assert_eq!(compare_versions("2026.1231.2346-rc.2", "2026.1231.2346-rc.10"), -1);
+        assert_eq!(compare_versions("2026.1231.2346-rc.2", "2026.1231.2346"), -1);
+        assert_eq!(compare_versions("2026.1231.2346", "2026.1231.2346-rc.2"), 1);
+        assert_eq!(compare_versions("v2026.1231.2346-rc.2", "2026.1231.2346-rc.2"), 0);
+        // 下一分钟的新 rc 依然大于上一分钟的正式版（时间戳优先于后缀）。
+        assert_eq!(compare_versions("2026.1231.2347-rc.1", "2026.1231.2346"), 1);
+        assert_eq!(compare_versions("2026.1231.2346-rc.2", "2026.1231.2347-rc.1"), -1);
+        // 不同生命周期标识：数字标识 < 字母标识，字母按 ASCII。
+        assert_eq!(compare_versions("2026.1231.2346-alpha.1", "2026.1231.2346-beta.1"), -1);
+        assert_eq!(compare_versions("2026.1231.2346-beta.1", "2026.1231.2346-rc.1"), -1);
+        // 构建元数据不参与比较。
+        assert_eq!(compare_versions("2026.1231.2346+abc", "2026.1231.2346"), 0);
     }
 }

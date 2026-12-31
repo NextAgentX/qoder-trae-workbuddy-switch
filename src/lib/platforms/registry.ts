@@ -258,7 +258,13 @@ export interface NavGroup {
   readonly dests: readonly Destination[];
 }
 
-/** 全部目的地，**顺序即侧栏展示顺序**（IR-1：4 组 10 目的地 + 底部设置）。 */
+/**
+ * 全部目的地，**顺序即旧壳侧栏展示顺序**。
+ *
+ * @deprecated P1 单壳后旧壳已删除，产品导航与页面的唯一真源是
+ * `src/v4/route-registry.tsx`（`ROUTES` / `ALL_DESTS`）。本表只服务尚未删除的
+ * 旧 helper（`lib/scope-shortcuts`）与兼容测试，**不要在新代码里引用**。
+ */
 export const DESTINATIONS: readonly Destination[] = [
   "overview",
   "accounts",
@@ -274,8 +280,9 @@ export const DESTINATIONS: readonly Destination[] = [
 ];
 
 /**
- * 侧栏分组表（§3.4）。侧栏按 `NAV_GROUPS` 渲染组标题与条目；
- * `settings` 不进分组，落在侧栏底部（与版本行 / 打赏入口同区）。
+ * 旧壳侧栏分组表（§3.4）。
+ *
+ * @deprecated P1 单壳后旧壳已删除；v4 分组见 `src/v4/route-registry.tsx` 的 `NAV`。
  */
 export const NAV_GROUPS: readonly NavGroup[] = [
   {
@@ -300,7 +307,11 @@ export const NAV_GROUPS: readonly NavGroup[] = [
   },
 ];
 
-/** 底部独立目的地（不归属 `NAV_GROUPS`）。 */
+/**
+ * 底部独立目的地（不归属 `NAV_GROUPS`）。
+ *
+ * @deprecated 同 `DESTINATIONS`：旧壳已删除，v4 的 settings 在 `ROUTES` 末尾。
+ */
 export const BOTTOM_DESTINATIONS: readonly Destination[] = ["settings"];
 
 /**

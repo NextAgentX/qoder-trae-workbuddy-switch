@@ -5,7 +5,7 @@
 //! - **原子写**：先写临时文件再 rename，损坏 / 缺失回落全 0（不臆造历史花费）。
 //! - **跨周期自动重置**：读 / 记一笔时按本地日期比对周期起点，跨日重置日账、跨月
 //!   重置月账（懒判定，不用定时器）。
-//! - 在途并发数不持久化：进程重启后在途请求本就随进程结束，无需跨重启保留。
+//! - 在途并发数 / 在途金额预留不持久化：进程重启后在途请求本就随进程结束，无需跨重启保留。
 //!
 //! 红线：本模块只记美元水位，不读凭据、不写诊断文本。
 
@@ -47,6 +47,10 @@ struct PersistedBudget {
     /// 当前在途请求数（**只在内存**，不跨重启持久化，见模块文档）。
     #[serde(skip)]
     in_flight: u32,
+    /// 在途金额预留（**只在内存**）：P4 B8 在发上游前按估算成本预留，
+    /// 参与金额封顶判定（`spent + reserved`），记账后 / 失败即释放，不落盘。
+    #[serde(skip)]
+    reserved_usd: f64,
     /// 日账周期起点（`%Y%m%d`）。
     #[serde(default)]
     day_key: String,
@@ -130,9 +134,15 @@ fn used_pct(used: f64, limit: f64) -> f64 {
     }
 }
 
-/// 窗口周期键：日 `%Y%m%d` / 周 `%G%V` / 月 `%Y%m` / 总账 `total`。
-fn window_period(kind: BudgetWindowKind, now_ms: i64, day_key: &str, month_key: &str) -> String {
-    match kind {
+/// 窗口周期键：日 `%Y%m%d` / 周 `%G%V` / 月 `%Y%m` / 总账 `total`；
+/// 定长周期 `d{N}:{bucket}` / `h{N}:{bucket}`（bucket 以 Unix epoch 为锚，UTC 对齐）。
+fn window_period(
+    limit: &BudgetWindowLimit,
+    now_ms: i64,
+    day_key: &str,
+    month_key: &str,
+) -> String {
+    match limit.window {
         BudgetWindowKind::Day => day_key.to_string(),
         BudgetWindowKind::Month => month_key.to_string(),
         BudgetWindowKind::Total => "total".to_string(),
@@ -141,6 +151,18 @@ fn window_period(kind: BudgetWindowKind, now_ms: i64, day_key: &str, month_key: 
                 chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_else(chrono::Utc::now);
             naive.with_timezone(&chrono::Local).format("%G%V").to_string()
         }
+        BudgetWindowKind::Days | BudgetWindowKind::Hours => match limit.cycle_ms() {
+            Some(cycle) if cycle > 0 => {
+                let prefix = if limit.window == BudgetWindowKind::Days {
+                    format!("d{}", limit.days.unwrap_or(1))
+                } else {
+                    format!("h{}", limit.hours.unwrap_or(1))
+                };
+                format!("{prefix}:{}", now_ms.div_euclid(cycle))
+            }
+            // 非法周期（未经校验就进来）：退化为日账键，避免 panic / 除零。
+            _ => day_key.to_string(),
+        },
     }
 }
 
@@ -150,16 +172,26 @@ fn window_storage_key(
     day_key: &str,
     month_key: &str,
 ) -> String {
-    format!(
+    let base = format!(
         "{}:{}:{}:{}",
         limit.window.as_str(),
         limit.metric.as_str(),
         limit.account.as_deref().unwrap_or("*"),
-        window_period(limit.window, now_ms, day_key, month_key)
-    )
+        window_period(limit, now_ms, day_key, month_key)
+    );
+    // 模型限定窗口单独成桶（旧的无模型限定键保持原 4 段格式，存量水位不迁移）。
+    if limit.models.is_empty() {
+        base
+    } else {
+        format!("{base}:m={}", limit.model_scope())
+    }
 }
 
 /// 把一笔用量累加到所有窗口（全局 `*` + 具体账号），供多窗口 / 账号窗口判定与快照。
+///
+/// 固定日历窗口（day/week/month/total）恒累加；`days` / `hours` 定长周期**只为当前策略
+/// 配置了的周期累加**（避免无上限的桶增长）。模型限定窗口单独成桶（键带 `:m=`），
+/// 因此固定窗口的**模型限定**预算也要在这里补累计，否则快照读不到用量、限额永不触发。
 #[allow(clippy::too_many_arguments)]
 fn accumulate_windows(
     entry: &mut PersistedBudget,
@@ -167,10 +199,12 @@ fn accumulate_windows(
     day_key: &str,
     month_key: &str,
     account: Option<&str>,
+    model: Option<&str>,
     usd: f64,
     tokens: u64,
     requests: u64,
     cache_reads: u64,
+    configured: &[BudgetWindowLimit],
 ) {
     let account_key = account.unwrap_or("*");
     for window in [
@@ -179,10 +213,61 @@ fn accumulate_windows(
         BudgetWindowKind::Month,
         BudgetWindowKind::Total,
     ] {
-        let period = window_period(window, now_ms, day_key, month_key);
+        let period = window_period(
+            &BudgetWindowLimit {
+                window,
+                metric: BudgetMetric::Usd,
+                amount: 0.0,
+                account: None,
+                days: None,
+                hours: None,
+                models: Vec::new(),
+            },
+            now_ms,
+            day_key,
+            month_key,
+        );
         let mut add = |metric: BudgetMetric, value: f64| {
             if value > 0.0 {
                 let key = format!("{}:{}:{}:{}", window.as_str(), metric.as_str(), account_key, period);
+                *entry.window_usage.entry(key).or_insert(0.0) += value;
+            }
+        };
+        add(BudgetMetric::Usd, usd);
+        add(BudgetMetric::Tokens, tokens as f64);
+        add(BudgetMetric::Requests, requests as f64);
+        add(BudgetMetric::CacheReads, cache_reads as f64);
+    }
+
+    // 定长周期：按策略里实际配置的 N 累加；固定窗口里的**模型限定**窗口（键带 `:m=`）
+    // 不在上面的固定循环里，也要在这里补累计；无模型限定的固定窗口已被上面覆盖，跳过。
+    // 模型限定窗口只吃匹配模型的用量（没有模型上下文时不累计，避免把其它模型的量算进专项限额）。
+    for limit in configured {
+        if limit.cycle_ms().is_none() && limit.models.is_empty() {
+            continue;
+        }
+        if !limit.models.is_empty() {
+            match model {
+                Some(model) if limit.model_matches(model) => {}
+                _ => continue,
+            }
+        }
+        let period = window_period(limit, now_ms, day_key, month_key);
+        let model_suffix = if limit.models.is_empty() {
+            String::new()
+        } else {
+            format!(":m={}", limit.model_scope())
+        };
+        let mut add = |metric: BudgetMetric, value: f64| {
+            if value > 0.0 {
+                let key = format!(
+                    "{}:{}:{}:{}{}",
+                    limit.window.as_str(),
+                    metric.as_str(),
+                    account_key,
+                    period,
+                    model_suffix
+                );
                 *entry.window_usage.entry(key).or_insert(0.0) += value;
             }
         };
@@ -241,6 +326,49 @@ pub struct BudgetPermit {
 impl Drop for BudgetPermit {
     fn drop(&mut self) {
         self.budget.release_scoped(&self.scope, &self.key_id);
+    }
+}
+
+/// 在途金额预留（P4 B8 最小版）：通过 [`BudgetStore::reserve_provider_key_cost`] 占用，
+/// 实际记账完成后调 [`ProviderKeyReservation::settle`]；任何提前返回 / 流被客户端中断都会随 `Drop` 释放。
+///
+/// 预留只影响 [`BudgetStore::provider_key_within_caps`] 与
+/// [`BudgetStore::provider_key_spent_with_reserved`] 的判定（`spent + reserved`），
+/// **不落盘、不参与最终记账**（实际金额仍由 `record_provider_key_usage` 记）。
+pub struct ProviderKeyReservation {
+    store: Arc<BudgetStore>,
+    scope: String,
+    key: String,
+    usd: f64,
+    active: bool,
+}
+
+impl ProviderKeyReservation {
+    /// 预留金额（美元）。
+    pub fn usd(&self) -> f64 {
+        self.usd
+    }
+
+    /// 记账完成后释放预留（实际金额已由记账入口写入，不再重复扣）。
+    pub fn settle(mut self) {
+        self.release();
+    }
+
+    fn release(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let mut guard = self.store.inner.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(entry) = guard.get_mut(&scoped_key(&self.scope, &self.key)) {
+            entry.reserved_usd = (entry.reserved_usd - self.usd).max(0.0);
+        }
+    }
+}
+
+impl Drop for ProviderKeyReservation {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -359,6 +487,25 @@ impl BudgetStore {
         requests: u64,
         cache_reads: u64,
     ) {
+        self.record_usage_with_windows(
+            key_id, account, usd, tokens, requests, cache_reads, &[], None,
+        );
+    }
+
+    /// 带策略窗口的用量记账：`days` / `hours` 定长周期需要知道策略里配置的 N 才能落桶；
+    /// `model` 用于模型限定窗口（`None` = 不累计到模型专项窗口）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_usage_with_windows(
+        &self,
+        key_id: &str,
+        account: Option<&str>,
+        usd: f64,
+        tokens: u64,
+        requests: u64,
+        cache_reads: u64,
+        windows: &[BudgetWindowLimit],
+        model: Option<&str>,
+    ) {
         let usd = usd.max(0.0);
         let mut guard = self.inner.lock().unwrap_or_else(|err| err.into_inner());
         let now = now_ms();
@@ -368,9 +515,15 @@ impl BudgetStore {
         entry.spent_daily_usd += usd;
         entry.spent_monthly_usd += usd;
         entry.spent_total_usd += usd;
-        accumulate_windows(entry, now, &day_key, &month_key, None, usd, tokens, requests, cache_reads);
+        accumulate_windows(
+            entry, now, &day_key, &month_key, None, model, usd, tokens, requests, cache_reads,
+            windows,
+        );
         if let Some(account) = account.map(str::trim).filter(|s| !s.is_empty()) {
-            accumulate_windows(entry, now, &day_key, &month_key, Some(account), usd, tokens, requests, cache_reads);
+            accumulate_windows(
+                entry, now, &day_key, &month_key, Some(account), model, usd, tokens, requests,
+                cache_reads, windows,
+            );
         }
         self.save(&guard);
     }
@@ -501,6 +654,32 @@ impl BudgetStore {
         );
     }
 
+    /// P5：带策略窗口的作用域记账（`days` / `hours` 定长周期落桶用；`model` 供模型限定窗口）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_usage_scoped_with_windows(
+        &self,
+        scope: &str,
+        key_id: &str,
+        account: Option<&str>,
+        usd: f64,
+        tokens: u64,
+        requests: u64,
+        cache_reads: u64,
+        windows: &[BudgetWindowLimit],
+        model: Option<&str>,
+    ) {
+        self.record_usage_with_windows(
+            &scoped_key(scope, key_id),
+            account,
+            usd,
+            tokens,
+            requests,
+            cache_reads,
+            windows,
+            model,
+        );
+    }
+
     /// P5：账号窗口是否仍在预算内（全局窗口由 `try_acquire_scoped` 判）。
     pub fn account_within_budget_scoped(
         &self,
@@ -535,6 +714,7 @@ impl BudgetStore {
     /// 作用域 `provider:{provider_id}`，`key_id = key_ref`（落盘键 `provider:{provider_id}:{key_ref}`，
     /// 与 `providers_quota.rs` 读取的 Key 级账本键一致）：
     /// - `daily_amount` 看日账；`monthly_amount` 看月账；`spend_cap` 看累计；
+    /// - **在途预留计入**（`spent + reserved`），避免同 Key 并发请求同时通过前检后一起超卖；
     /// - `Some(cap)` 且 `cap <= 0.0` ⇒ 视为封顶（false）；未超（严格 `<`）⇒ true。
     pub fn provider_key_within_caps(
         &self,
@@ -548,22 +728,73 @@ impl BudgetStore {
             .entry(scoped_key(&format!("provider:{provider_id}"), key_ref))
             .or_default();
         entry.roll_period(&day_key, &month_key);
+        let reserved = entry.reserved_usd;
         if let Some(limit) = caps.daily_amount {
-            if limit <= 0.0 || entry.spent_daily_usd >= limit {
+            if limit <= 0.0 || entry.spent_daily_usd + reserved >= limit {
                 return false;
             }
         }
         if let Some(limit) = caps.monthly_amount {
-            if limit <= 0.0 || entry.spent_monthly_usd >= limit {
+            if limit <= 0.0 || entry.spent_monthly_usd + reserved >= limit {
                 return false;
             }
         }
         if let Some(limit) = caps.spend_cap {
-            if limit <= 0.0 || entry.spent_total_usd >= limit {
+            if limit <= 0.0 || entry.spent_total_usd + reserved >= limit {
                 return false;
             }
         }
         true
+    }
+
+    /// P4 B8：为一次在途供应商请求预留估算成本（作用域 `provider:{provider_id}` + `key_ref`）。
+    ///
+    /// 返回 `None` 表示没有金额可预留（`usd` 非有限或 `<= 0`，例如未知模型 / 免费模型）；
+    /// 预留会进入同 Key 的金额封顶判定，`settle` 或 `Drop` 时释放。
+    pub fn reserve_provider_key_cost(
+        self: &Arc<Self>,
+        provider_id: &str,
+        key_ref: &str,
+        usd: f64,
+    ) -> Option<ProviderKeyReservation> {
+        if !usd.is_finite() || usd <= 0.0 {
+            return None;
+        }
+        let scope = format!("provider:{provider_id}");
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+            let (day_key, month_key) = period_keys(now_ms());
+            let entry = guard.entry(scoped_key(&scope, key_ref)).or_default();
+            entry.roll_period(&day_key, &month_key);
+            entry.reserved_usd += usd;
+        }
+        Some(ProviderKeyReservation {
+            store: Arc::clone(self),
+            scope,
+            key: key_ref.to_string(),
+            usd,
+            active: true,
+        })
+    }
+
+    /// 同 [`Self::provider_key_spent`]，但把在途预留并进三个窗口（请求前检用，避免并发超卖）。
+    pub fn provider_key_spent_with_reserved(
+        &self,
+        provider_id: &str,
+        key_ref: &str,
+    ) -> (f64, f64, f64) {
+        let mut guard = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        let (day_key, month_key) = period_keys(now_ms());
+        let entry = guard
+            .entry(scoped_key(&format!("provider:{provider_id}"), key_ref))
+            .or_default();
+        entry.roll_period(&day_key, &month_key);
+        let reserved = entry.reserved_usd;
+        (
+            entry.spent_daily_usd + reserved,
+            entry.spent_monthly_usd + reserved,
+            entry.spent_total_usd + reserved,
+        )
     }
 
     /// P4 记一笔供应商 Key 用量，同时落两处账本键（同一份 `key_budgets.json`）：
@@ -857,8 +1088,8 @@ mod tests {
         policy.daily_usd = Some(10.0);
         policy.monthly_usd = Some(100.0);
         policy.windows = vec![
-            BudgetWindowLimit { window: BudgetWindowKind::Day, metric: BudgetMetric::Usd, amount: 2.0, account: None },
-            BudgetWindowLimit { window: BudgetWindowKind::Day, metric: BudgetMetric::Requests, amount: 1.0, account: Some("acc-a".to_string()) },
+            BudgetWindowLimit { window: BudgetWindowKind::Day, metric: BudgetMetric::Usd, amount: 2.0, account: None, days: None, hours: None, models: Vec::new() },
+            BudgetWindowLimit { window: BudgetWindowKind::Day, metric: BudgetMetric::Requests, amount: 1.0, account: Some("acc-a".to_string()), days: None, hours: None, models: Vec::new() },
         ];
         store.record_usage_scoped("unified", "k-win", Some("acc-a"), 1.5, 1000, 1, 0);
         let snap = store.snapshot_scoped("unified", "k-win", &policy);
@@ -883,6 +1114,199 @@ mod tests {
             store.try_acquire_scoped("unified", "k-win", &policy),
             BudgetVerdict::Exceeded(BudgetReason::WindowBudget)
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B1：`days` / `hours` 定长周期窗口按配置的 N 落桶，未配置的周期不累计。
+    #[test]
+    fn cycle_windows_accumulate_only_when_configured() {
+        use buddy_switch_core::modules::pricing::{BudgetMetric, BudgetWindowKind, BudgetWindowLimit};
+        let dir = std::env::temp_dir().join(format!("key-budget-cycle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let store = BudgetStore::new(dir.join("key_budgets.json"));
+
+        let ten_days = BudgetWindowLimit {
+            window: BudgetWindowKind::Days,
+            metric: BudgetMetric::Usd,
+            amount: 1.0,
+            account: None,
+            days: Some(10),
+            hours: None,
+            models: Vec::new(),
+        };
+        let five_hours = BudgetWindowLimit {
+            window: BudgetWindowKind::Hours,
+            metric: BudgetMetric::Tokens,
+            amount: 10_000.0,
+            account: None,
+            days: None,
+            hours: Some(5),
+            models: Vec::new(),
+        };
+        let configured = vec![ten_days.clone(), five_hours.clone()];
+        store.record_usage_scoped_with_windows(
+            "unified",
+            "k-cycle",
+            None,
+            0.25,
+            1_000,
+            1,
+            0,
+            &configured,
+            None,
+        );
+
+        let mut configured_policy = policy();
+        configured_policy.windows = configured;
+        let snap = store.snapshot_scoped("unified", "k-cycle", &configured_policy);
+        let days = snap
+            .windows
+            .iter()
+            .find(|w| w.window == BudgetWindowKind::Days)
+            .expect("10 天窗口");
+        assert_eq!(days.used, 0.25);
+        assert_eq!(days.remaining, 0.75);
+        assert_eq!(days.used_pct, 25.0);
+        let hours = snap
+            .windows
+            .iter()
+            .find(|w| w.window == BudgetWindowKind::Hours)
+            .expect("5 小时窗口");
+        assert_eq!(hours.used, 1_000.0);
+        assert_eq!(hours.used_pct, 10.0);
+
+        // 未配置的周期（20 天）不得凭空有水位。
+        let mut other_policy = policy();
+        other_policy.windows = vec![BudgetWindowLimit {
+            window: BudgetWindowKind::Days,
+            metric: BudgetMetric::Usd,
+            amount: 1.0,
+            account: None,
+            days: Some(20),
+            hours: None,
+            models: Vec::new(),
+        }];
+        let other_snap = store.snapshot_scoped("unified", "k-cycle", &other_policy);
+        assert_eq!(other_snap.windows[0].used, 0.0);
+
+        // 周期桶边界：epoch 锚定，10 天周期在 +10 天进入下一个桶。
+        let day = 86_400_000i64;
+        let key0 = window_storage_key(&ten_days, 0, "d", "m");
+        let key1 = window_storage_key(&ten_days, 10 * day, "d", "m");
+        assert!(key0.contains("d10:0"), "{key0}");
+        assert!(key1.contains("d10:1"), "{key1}");
+        let hour_key0 = window_storage_key(&five_hours, 0, "d", "m");
+        let hour_key5 = window_storage_key(&five_hours, 5 * 3_600_000, "d", "m");
+        assert!(hour_key0.contains("h5:0"), "{hour_key0}");
+        assert!(hour_key5.contains("h5:1"), "{hour_key5}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B1：模型限定窗口只累计匹配模型的用量；未限定窗口照常累计全部模型。
+    #[test]
+    fn model_scoped_windows_only_count_matching_models() {
+        use buddy_switch_core::modules::pricing::{BudgetMetric, BudgetWindowKind, BudgetWindowLimit};
+        let dir = std::env::temp_dir().join(format!("key-budget-model-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let store = BudgetStore::new(dir.join("key_budgets.json"));
+
+        let scoped = BudgetWindowLimit {
+            window: BudgetWindowKind::Days,
+            metric: BudgetMetric::Usd,
+            amount: 1.0,
+            account: None,
+            days: Some(7),
+            hours: None,
+            models: vec!["wb/*".to_string()],
+        };
+        let windows = vec![scoped.clone()];
+        store.record_usage_scoped_with_windows(
+            "unified", "k-model", None, 0.4, 0, 1, 0, &windows, Some("wb/deepseek-chat"),
+        );
+        // 不匹配的模型不计入专项窗口。
+        store.record_usage_scoped_with_windows(
+            "unified", "k-model", None, 0.9, 0, 1, 0, &windows, Some("trae/gpt-5"),
+        );
+        // 没有模型上下文（如纯成本记账）也不计入专项窗口。
+        store.record_usage_scoped_with_windows(
+            "unified", "k-model", None, 0.2, 0, 1, 0, &windows, None,
+        );
+
+        let mut policy = policy();
+        policy.windows = windows;
+        let snap = store.snapshot_scoped("unified", "k-model", &policy);
+        let scoped_row = snap
+            .windows
+            .iter()
+            .find(|w| w.window == BudgetWindowKind::Days)
+            .expect("7 天模型窗口");
+        assert_eq!(scoped_row.used, 0.4, "专项窗口只吃匹配模型");
+        // 日账（固定窗口）仍然累计全部模型。
+        assert!((snap.spent_today - 1.5).abs() < 1e-9, "固定窗口不受模型限定影响");
+
+        // 存储键带模型作用域，且不同模型集合互不串桶。
+        let key = window_storage_key(&scoped, 0, "d", "m");
+        assert!(key.contains(":m=wb/*"), "{key}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归：固定日历窗口 + 模型限定同样要落桶（此前只在 days/hours 周期落桶，
+    /// `day` + `models` 的快照恒为 0 ⇒ 限额永不触发）。
+    #[test]
+    fn model_scoped_fixed_window_accumulates_and_enforces() {
+        use buddy_switch_core::modules::pricing::{BudgetMetric, BudgetWindowKind, BudgetWindowLimit};
+        let dir =
+            std::env::temp_dir().join(format!("key-budget-model-fixed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let store = BudgetStore::new(dir.join("key_budgets.json"));
+
+        let scoped = BudgetWindowLimit {
+            window: BudgetWindowKind::Day,
+            metric: BudgetMetric::Usd,
+            amount: 1.0,
+            account: None,
+            days: None,
+            hours: None,
+            models: vec!["wb/*".to_string()],
+        };
+        let windows = vec![scoped];
+
+        store.record_usage_scoped_with_windows(
+            "unified",
+            "k-fixed-model",
+            None,
+            0.6,
+            0,
+            1,
+            0,
+            &windows,
+            Some("wb/deepseek-chat"),
+        );
+        store.record_usage_scoped_with_windows(
+            "unified",
+            "k-fixed-model",
+            None,
+            5.0,
+            0,
+            1,
+            0,
+            &windows,
+            Some("trae/gpt-5"),
+        );
+
+        let mut policy = policy();
+        policy.windows = windows;
+        let snap = store.snapshot_scoped("unified", "k-fixed-model", &policy);
+        let row = snap
+            .windows
+            .iter()
+            .find(|w| w.window == BudgetWindowKind::Day)
+            .expect("day 模型窗口");
+        assert!((row.used - 0.6).abs() < 1e-9, "模型限定日窗口只吃匹配模型：{}", row.used);
+        assert!(row.used < row.limit, "只累计匹配模型，不应被其它模型打满");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -935,6 +1359,7 @@ mod tests {
             spent_monthly_usd: 90.0,
             spent_total_usd: 94.0,
             in_flight: 1,
+            reserved_usd: 0.0,
             window_usage: HashMap::new(),
             day_key: "20000101".to_string(),
             month_key: "200001".to_string(),
@@ -955,6 +1380,7 @@ mod tests {
             spent_monthly_usd: 30.0,
             spent_total_usd: 32.0,
             in_flight: 0,
+            reserved_usd: 0.0,
             window_usage: HashMap::new(),
             day_key: day.clone(),
             month_key: month.clone(),
@@ -1044,6 +1470,54 @@ mod tests {
         assert!(!store.provider_key_within_caps("prov-a", "k1", &zero_daily));
         // 不存在的 key 空账不限。
         assert!(store.provider_key_within_caps("prov-b", "nope", &caps));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_key_reservation_blocks_concurrent_oversell_and_releases() {
+        let dir = std::env::temp_dir().join(format!("key-budget-reserve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let store = Arc::new(BudgetStore::new(dir.join("key_budgets.json")));
+
+        let caps = KeySpendCaps {
+            daily_amount: None,
+            monthly_amount: Some(10.0),
+            spend_cap: None,
+        };
+        store.record_provider_key_usage("prov-r", "k1", 6.0, 100, 0);
+        assert!(store.provider_key_within_caps("prov-r", "k1", &caps));
+
+        // 预留 4：6 + 4 >= 10 ⇒ 并发请求被拒绝（不超卖）。
+        let reservation = store
+            .reserve_provider_key_cost("prov-r", "k1", 4.0)
+            .expect("应预留");
+        assert!((reservation.usd() - 4.0).abs() < 1e-9);
+        assert!(!store.provider_key_within_caps("prov-r", "k1", &caps));
+        let (_, month, _) = store.provider_key_spent_with_reserved("prov-r", "k1");
+        assert!((month - 10.0).abs() < 1e-9, "预检口径含预留：{month}");
+        // 旧口径（不含预留）仍是 6，供展示 / 状态读取。
+        let (_, spent_month, _) = store.provider_key_spent("prov-r", "k1");
+        assert!((spent_month - 6.0).abs() < 1e-9);
+
+        // 释放在途预留（模拟请求失败 / 中断）⇒ 重新可放行。
+        drop(reservation);
+        assert!(store.provider_key_within_caps("prov-r", "k1", &caps));
+        let (_, month, _) = store.provider_key_spent_with_reserved("prov-r", "k1");
+        assert!((month - 6.0).abs() < 1e-9);
+
+        // settle 也是释放（实际金额已由记账入口写入）。
+        let settled = store
+            .reserve_provider_key_cost("prov-r", "k1", 1.0)
+            .expect("应预留");
+        settled.settle();
+        assert!(store.provider_key_within_caps("prov-r", "k1", &caps));
+
+        // 非有限 / 非正金额不预留。
+        assert!(store.reserve_provider_key_cost("prov-r", "k1", 0.0).is_none());
+        assert!(store
+            .reserve_provider_key_cost("prov-r", "k1", f64::NAN)
+            .is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

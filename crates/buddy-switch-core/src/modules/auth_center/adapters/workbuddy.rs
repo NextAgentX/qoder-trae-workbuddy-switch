@@ -48,7 +48,7 @@ fn build_native(region: Region, raw: Value, imported: Value) -> super::NativeAcc
         .or_else(|| email.clone())
         .or_else(|| uid.clone())
         .unwrap_or_else(|| "WorkBuddy 当前登录".to_string());
-    let login = nickname.or_else(|| email).or_else(|| uid);
+    let login = nickname.or(email).or(uid);
 
     // 信封凭据（`$wbEncrypted` 对象）不取明文：主凭据允许空串，切号仍可写回。
     let credential = str_field(&imported, "access_token").unwrap_or_default();
@@ -145,10 +145,7 @@ pub fn quota_refresh(
     );
 
     let mut req = HttpRequest::post_json(url, serde_json::json!({}));
-    req.headers = headers
-        .into_iter()
-        .map(|(k, v)| (k, v))
-        .collect();
+    req.headers = headers.into_iter().collect();
     let _ = access_token; // Authorization 已由 build_auth_headers 带上
 
     let resp = transport

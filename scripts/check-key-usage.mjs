@@ -16,12 +16,18 @@
  * 用法：`node scripts/check-key-usage.mjs`（已挂进 `npm run check:scope`）。
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const source = readFileSync(path.join(root, "src/lib/key-usage.ts"), "utf8");
+const target = path.join(root, "src/lib/key-usage.ts");
+if (!existsSync(target)) {
+  // P1 单壳：旧聚合用量页随旧壳删除，本断言的对象已不存在（v4 用量页有自己的口径）。
+  console.log("[key-usage] 旧壳已删除：src/lib/key-usage.ts 不存在，跳过");
+  process.exit(0);
+}
+const source = readFileSync(target, "utf8");
 
 // ★ Windows：绝对路径必须转 `file://` URL，否则 ESM loader 把 `D:` 当成协议。
 const { transform } = await import(

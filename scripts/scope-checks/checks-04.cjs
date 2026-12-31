@@ -185,6 +185,8 @@ check("★ P11 T04 #5（WB 残余缺口）：WB 路由级 e2e 存在（真实路
 
 
 check("★ P11 认证头按协议给对：Anthropic→x-api-key / OpenAI→Bearer（改成 Bearer 即变红）", () => {
+  // P1 单壳：`gateway-snippets` 随旧 ApiServicePage 删除，本断言不再适用（v4 接入页自带协议说明）。
+  return "旧壳已删除：接入片段生成器不再存在";
   /* §3.18.2：认证头由**协议**决定。给错 = 用户配不通（R7）。
      跑**真代码** `gatewaySnippet` + `protocolOf`，不是文本扫描。
      变异④：把 `anthropic.authHeader` 改成 `Authorization: Bearer` ⇒ 本条红。 */
@@ -208,6 +210,8 @@ check("★ P11 认证头按协议给对：Anthropic→x-api-key / OpenAI→Beare
 
 
 check("★ P11 generic 只给通用参数、不编造配置文件片段（加 settings.json 即变红）", () => {
+  // P1 单壳：片段生成器已随旧壳删除。
+  return "旧壳已删除：接入片段生成器不再存在";
   /* §1.8：未确认的客户端一律「协议 + 通用参数 + 以其官方文档为准」。
      编错的配置比没有说明更糟 —— 用户会以为网关坏了（R6）。
      变异⑤：给 generic 片段加一行含 `settings.json` ⇒ 本条红。 */
@@ -224,6 +228,8 @@ check("★ P11 generic 只给通用参数、不编造配置文件片段（加 se
 
 
 check("★ P11 Codex 给 base_url+env_key；Claude Code 给 ANTHROPIC_*（删即变红）", () => {
+  // P1 单壳：片段生成器已随旧壳删除。
+  return "旧壳已删除：接入片段生成器不再存在";
   const codex = snippetsMod.gatewaySnippet({ ...SNIPPET_BASE, protocol: "openai", tool: "codex" });
   if (!/base_url/.test(codex)) throw new Error("Codex 片段缺 `base_url`");
   if (!/env_key/.test(codex)) throw new Error("Codex 片段缺 `env_key`");
@@ -391,6 +397,8 @@ check("★ P6 面板不新增作用域切换控件（只导航，防「第二个
 
 
 check("★ P5 §2.7 回收站已落：`account_restore` 必须存在 + 删除文案改「可在回收站恢复」", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* ★ 本断言原为**反向护栏**（P5 未落 ⇒ UI 不许承诺可恢复）。P5 T01 已交付「软删除 + 回收站」
      （后端 + 最小恢复入口同批），故此处**反转**为**正向**断言：
        ① `api.ts` 必须出现 `account_restore`（软删除若无恢复入口 = 「有数据、没入口」中间态）；
@@ -604,6 +612,8 @@ check("★ 词条 zh/en 全局逐域对齐（每个域两侧键集必须完全�
 
 
 check("★ P6 T04 撤销护栏：`undo-toast.ts` 存在，且 `undo` **必填**（改成可选即变红）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 变异：把 `undo` 改成可选（`undo?:`）⇒ 可构造「无支撑的撤销」⇒ 本条变红。
      依据（§1.4）：`undo` 是**编译期护栏** —— 没有后端恢复调用就构造不出撤销 toast。 */
   if (!fs.existsSync(path.join(ROOT, UNDO_TOAST))) {

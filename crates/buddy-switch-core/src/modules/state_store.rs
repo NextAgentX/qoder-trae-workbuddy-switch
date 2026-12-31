@@ -139,10 +139,29 @@ impl From<StateError> for io::Error {
 pub fn load_json<T: DeserializeOwned>(path: impl AsRef<Path>) -> Result<T, StateError> {
     let path = path.as_ref();
     let bytes = std::fs::read(path).map_err(StateError::Io)?;
-    serde_json::from_slice::<T>(&bytes).map_err(|source| StateError::Corrupt {
-        path: path.to_path_buf(),
-        source,
-    })
+    match serde_json::from_slice::<T>(&bytes) {
+        Ok(value) => Ok(value),
+        Err(source) => {
+            // 上次好副本回退（移植 magpie lastgood）：主文件损坏 / 全 0 / 空时尝试 `.bak`，
+            // `.bak` 能解析就返回并登记恢复提示；否则保持 fail-closed 的 Corrupt 错误。
+            let bak = super::lastgood::bak_path(path);
+            if let Ok(backup) = std::fs::read(&bak) {
+                let parses = super::lastgood::is_valid_nonempty(&backup, |candidate| {
+                    serde_json::from_slice::<T>(candidate).is_ok()
+                });
+                if parses {
+                    if let Ok(value) = serde_json::from_slice::<T>(&backup) {
+                        super::lastgood::note_recovery(path, &super::lastgood::describe_bad(&bytes));
+                        return Ok(value);
+                    }
+                }
+            }
+            Err(StateError::Corrupt {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+    }
 }
 
 /// 读取 JSON 状态文件；缺失或损坏时回落 [`Default`]（**兼容历史 fail-open 模块**）。
@@ -211,7 +230,7 @@ pub fn write_bytes_atomic(path: impl AsRef<Path>, content: &[u8]) -> Result<(), 
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
-    if let Err(error) = std::fs::rename(&tmp, path) {
+    if let Err(error) = super::config::rename_with_retry(&tmp, path) {
         // rename 失败必须清掉临时文件，避免目标目录残留 `*.tmp-<uuid>` 垃圾
         // （目标被一个目录占住等场景；与 config.rs 既有纪律一致）。
         let _ = std::fs::remove_file(&tmp);
@@ -234,6 +253,12 @@ pub fn write_json_atomic<T: Serialize>(
         path: path.to_path_buf(),
         source,
     })?;
+    // 写前保留上一份有效副本到 `.bak`（损坏文件另存 `.bad-*`，不动既有 `.bak`）。
+    // 旧文件存在但读不出来时停止写入，避免在没留下副本前覆盖用户数据。
+    super::lastgood::keep_before_write(path, |candidate| {
+        serde_json::from_slice::<serde_json::Value>(candidate).is_ok()
+    })
+    .map_err(StateError::Io)?;
     write_bytes_atomic(path, &bytes)
 }
 

@@ -44,6 +44,11 @@
 //!   `providers_quota_state.json` 的 `providers.{id}.alertNotified = { day, at, keys[] }`
 //!   （同日后续评估 / 周期循环 / `usage_probe` 内嵌的 `balance_probe` 重复评估均不再刷屏；跨日自动重新可通知）。
 //!   响应带 `alertNotifications` 摘要（`triggered / pending / dispatched / skipped / day / results[]`）。
+//! - **订阅额度四态 + pace（P4 B4）**：`providers_budget_status` / `providers_usage_probe` 响应追加
+//!   `quotaState`（`valid / expired / refresh_pending / not_found`，由「凭据存在性 + 最近一次真实探测结果
+//!   与 24h 新鲜度」推导；本仓供应商是 API Key 模型，没有 OAuth 刷新令牌，故 `expired` = 上游 401/403
+//!   拒绝凭据、`refresh_pending` = 未探测 / 观测过期 / 可重试失败）与 `pace`（本地自然月线性外推，
+//!   只基于网关账本 + `quota.budget`；`available=false` 时数值为 `null`，UI 显示 `—`，不估算）。
 //! - **每日执行**：模块提供 [`run_daily_due`]（按本地日幂等：同日已成功则跳过）。两宿主的
 //!   `GatewayUsageRecord`（WorkBuddy）周期循环每 2 分钟在 `spawn_blocking` 中调用一次（桌面端
 //!   `src-tauri/src/lib.rs` + 常驻服务 `crates/buddy-switch-server/src/main.rs`），因此开启
@@ -58,10 +63,13 @@
 //!   其余非 `mcode` 的未知计划 id 仍返回 `checkin_protocol_unsupported`（当前注册表无此类 id，属防御分支）。
 //! - **屏蔽**：所有响应里的 Key / token 只出 `mask_secret` 结果；错误 body 先做 `redact_known_secrets`。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use chrono::Datelike;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config;
@@ -378,6 +386,288 @@ fn record_state(id: &str, key: &str, value: Value) {
 }
 
 // ---------------------------------------------------------------------------
+// 订阅额度四态（valid / expired / refresh_pending / not_found）+ pace（提前撞线）
+// ---------------------------------------------------------------------------
+
+/// 观测新鲜度阈值：最近一次真实探测超过 24 小时即视为「待刷新」（数据过期）。
+pub const QUOTA_STATE_STALE_AFTER_SECS: u64 = 86_400;
+
+/// 供应商是否持有可用凭据（主 `apiKey` / 启用 Key 池 / 余额探测 token 任一非空）。
+pub fn provider_credential_found(record: &ProviderRecord) -> bool {
+    let main = !record.api_key.trim().is_empty();
+    let pool = record
+        .keys
+        .iter()
+        .any(|key| key.enabled && !key.api_key.trim().is_empty());
+    let probe_token = record
+        .quota
+        .as_ref()
+        .and_then(|quota| quota.balance_probe.as_ref())
+        .and_then(|probe| probe.token.as_deref())
+        .map(|token| !token.trim().is_empty())
+        .unwrap_or(false);
+    main || pool || probe_token
+}
+
+/// 由「凭据是否存在 + 最近一次真实探测结果与新鲜度」推导订阅额度四态。
+///
+/// 本仓供应商是 API Key 模型（没有 OAuth 刷新令牌），四态口径：
+/// - `not_found`：没有任何可用凭据，无法查询额度；
+/// - `expired`：最近一次余额探测被上游以 401/403 拒绝（需要更新 Key）；
+/// - `refresh_pending`：凭据存在但尚未探测 / 观测已超 [`QUOTA_STATE_STALE_AFTER_SECS`] / 最近一次探测失败（可重试）；
+/// - `valid`：最近一次真实探测成功且未过期。
+pub fn derive_quota_state(credential_found: bool, state: &Value, now_ms: i64) -> Value {
+    let balance = state.get("balance").filter(|value| value.is_object());
+    let usage = state.get("usage").filter(|value| value.is_object());
+    let balance_at = balance
+        .and_then(|value| value.get("at"))
+        .and_then(Value::as_i64);
+    let usage_at = usage
+        .and_then(|value| value.get("at"))
+        .and_then(Value::as_i64);
+    let (last_at, last_kind) = match (balance_at, usage_at) {
+        (Some(balance_at), Some(usage_at)) if usage_at > balance_at => {
+            (Some(usage_at), Some("usage"))
+        }
+        (Some(balance_at), _) => (Some(balance_at), Some("balance")),
+        (None, Some(usage_at)) => (Some(usage_at), Some("usage")),
+        (None, None) => (None, None),
+    };
+    let items = balance
+        .and_then(|value| value.get("items"))
+        .and_then(Value::as_array);
+    // 只有「最近一次观测就是余额探测，且整体失败」时，401/403 才代表凭据被拒：
+    // - 多 Key 供应商部分 Key 401、整体 ok=true ⇒ 仍有可用凭据，不应判 expired；
+    // - 更晚的一次成功 usage 探测之后的旧余额 401 也不应继续判 expired。
+    let rejected_status = if matches!(last_kind, Some("balance"))
+        && balance.and_then(|value| value.get("ok")).and_then(Value::as_bool) == Some(false)
+    {
+        items.and_then(|items| {
+            items.iter().find_map(|item| {
+                item.get("status")
+                    .and_then(Value::as_u64)
+                    .filter(|status| *status == 401 || *status == 403)
+            })
+        })
+    } else {
+        None
+    };
+    let last_status = rejected_status.or_else(|| {
+        items.and_then(|items| {
+            items
+                .iter()
+                .find_map(|item| item.get("status").and_then(Value::as_u64))
+        })
+    });
+    let last_error = items
+        .and_then(|items| {
+            items.iter().find_map(|item| {
+                item.get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        })
+        .or_else(|| {
+            balance
+                .and_then(|value| value.get("error"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    let stale_ms = (QUOTA_STATE_STALE_AFTER_SECS as i64).saturating_mul(1000);
+    let fresh = last_at
+        .map(|at| now_ms.saturating_sub(at) <= stale_ms)
+        .unwrap_or(false);
+    let last_ok = match last_kind {
+        Some("balance") => balance
+            .and_then(|value| value.get("ok"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        Some("usage") => usage
+            .and_then(|value| value.get("ok"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        _ => false,
+    };
+    let (state, reason, message) = if !credential_found {
+        (
+            "not_found",
+            "no_credential",
+            "未找到可用凭据（主 apiKey、启用 Key、余额探测 token 均为空），无法查询额度。",
+        )
+    } else if rejected_status.is_some() {
+        (
+            "expired",
+            "credential_rejected",
+            "上游以 HTTP 401/403 拒绝凭据，请在供应商设置里更新 Key。",
+        )
+    } else if last_at.is_none() {
+        (
+            "refresh_pending",
+            "never_probed",
+            "尚未执行过真实探测；点「探测余额 / 探测用量」获取额度快照。",
+        )
+    } else if !last_ok {
+        (
+            "refresh_pending",
+            "probe_failed",
+            "最近一次探测失败（可重试）；可再次探测或检查 quota.balanceProbe 配置。",
+        )
+    } else if !fresh {
+        (
+            "refresh_pending",
+            "stale_observation",
+            "最近一次探测已超过 24 小时，建议重新探测。",
+        )
+    } else {
+        (
+            "valid",
+            "fresh_observation",
+            "最近一次真实探测成功且未超过 24 小时。",
+        )
+    };
+    let label = match state {
+        "valid" => "有效",
+        "expired" => "已过期",
+        "refresh_pending" => "待刷新",
+        _ => "未找到",
+    };
+    json!({
+        "state": state,
+        "label": label,
+        "reason": reason,
+        "message": message,
+        "credentialFound": credential_found,
+        "lastProbeAt": last_at,
+        "lastProbeKind": last_kind,
+        "lastStatus": last_status,
+        "lastError": last_error,
+        "staleAfterSec": QUOTA_STATE_STALE_AFTER_SECS,
+        "basis": "本仓无 OAuth 刷新令牌：四态由「凭据是否存在 + 最近一次真实探测结果与新鲜度」推导；expired = 上游 401/403 拒绝凭据，refresh_pending = 未探测 / 观测超 24h / 可重试失败，not_found = 无可用凭据。",
+    })
+}
+
+/// 本地自然月窗口：`(start, end, total_days, elapsed_days, remaining_days, today)`。
+fn local_month_window(
+    now_ms: i64,
+) -> (
+    chrono::NaiveDate,
+    chrono::NaiveDate,
+    i64,
+    i64,
+    i64,
+    chrono::NaiveDate,
+) {
+    let now = chrono::DateTime::from_timestamp_millis(now_ms)
+        .unwrap_or_else(chrono::Utc::now)
+        .with_timezone(&chrono::Local);
+    let today = now.date_naive();
+    let start =
+        chrono::NaiveDate::from_ymd_opt(now.year(), now.month(), 1).unwrap_or(today);
+    let (next_year, next_month) = if now.month() == 12 {
+        (now.year() + 1, 1)
+    } else {
+        (now.year(), now.month() + 1)
+    };
+    let next_start =
+        chrono::NaiveDate::from_ymd_opt(next_year, next_month, 1).unwrap_or(start);
+    let end = next_start.pred_opt().unwrap_or(start);
+    let total_days = (end - start).num_days() + 1;
+    let elapsed_days = (today - start).num_days() + 1;
+    let remaining_days = total_days - elapsed_days;
+    (start, end, total_days, elapsed_days, remaining_days, today)
+}
+
+/// pace：按本地自然月的线性外推判断「按当前速度会不会在月底前撞线」。
+///
+/// - 只基于网关共享账本的**本月已用**与供应商预算（`quota.budget`），无数据时不估算；
+/// - `available=false` 时数值字段为 `null`（UI 显示 `—`），`reason` 说明原因；
+/// - 与 `usage_stats::forecast` 同口径：已用 ÷ 已过天数，再按剩余天数外推。
+pub fn compute_pace(used: f64, budget: Option<f64>, ledger_found: bool, now_ms: i64) -> Value {
+    let (start, end, total_days, elapsed_days, remaining_days, today) =
+        local_month_window(now_ms);
+    let mut value = json!({
+        "available": false,
+        "reason": Value::Null,
+        "used": used,
+        "budget": budget,
+        "cycleStart": start.format("%Y-%m-%d").to_string(),
+        "cycleEnd": end.format("%Y-%m-%d").to_string(),
+        "totalDays": total_days,
+        "elapsedDays": elapsed_days,
+        "remainingDays": remaining_days,
+        "dailyAvgUsd": Value::Null,
+        "projectedUsd": Value::Null,
+        "remainingUsd": budget.map(|b| (b - used).max(0.0)),
+        "daysToLimit": Value::Null,
+        "projectedExceedDate": Value::Null,
+        "willExceed": false,
+        "message": Value::Null,
+        "basis": "pace = 本月已用 ÷ 已过天数 × 剩余天数（本地自然月，与 get_quota_forecast 同口径；只基于网关共享账本，无数据不估算）。",
+    });
+    let Some(budget) = budget.filter(|value| value.is_finite() && *value > 0.0) else {
+        value["reason"] = json!("no_budget");
+        value["message"] = json!("未配置预算（quota.budget），无法预测是否提前撞线。");
+        return value;
+    };
+    if !ledger_found {
+        value["reason"] = json!("no_data");
+        value["message"] =
+            json!("无数据：网关账本没有该供应商本月用量（ledgerFound=false），不估算。");
+        return value;
+    }
+    let daily_avg = used.max(0.0) / elapsed_days.max(1) as f64;
+    let projected = used + daily_avg * remaining_days.max(0) as f64;
+    let will_exceed = used >= budget || projected > budget + 1e-9;
+    let mut days_to_limit: Option<i64> = None;
+    let mut exceed_date: Option<String> = None;
+    if used >= budget {
+        days_to_limit = Some(0);
+        exceed_date = Some(today.format("%Y-%m-%d").to_string());
+    } else if daily_avg > 0.0 {
+        let days = ((budget - used) / daily_avg).ceil();
+        if days.is_finite() && days >= 0.0 {
+            let days = days as i64;
+            days_to_limit = Some(days);
+            // `days == remaining_days` 也可能 `will_exceed`（投影略超预算，ceil 后仍
+            // 等于剩余天数）：此时撞线日就是周期末日，不能留空导致文案出现空日期。
+            if days <= remaining_days && will_exceed {
+                exceed_date = Some(
+                    (today + chrono::Duration::days(days))
+                        .format("%Y-%m-%d")
+                        .to_string(),
+                );
+            }
+        }
+    }
+    let message = if used >= budget {
+        format!("预算已用尽：已用 ${used:.2} / 预算 ${budget:.2}。")
+    } else if will_exceed {
+        format!(
+            "按当前速度（${daily_avg:.2}/天）将在 {} 提前撞线：预计月底 ${projected:.2}，超预算 ${budget:.2}。",
+            exceed_date.clone().unwrap_or_default()
+        )
+    } else if daily_avg <= 0.0 {
+        format!("本月暂无支出（已用 ${used:.2} / 预算 ${budget:.2}），按当前速度不会撞线。")
+    } else {
+        format!("按当前速度（${daily_avg:.2}/天）月底约 ${projected:.2}，未超预算 ${budget:.2}。")
+    };
+    value["available"] = json!(true);
+    value["dailyAvgUsd"] = json!(daily_avg);
+    value["projectedUsd"] = json!(projected);
+    value["daysToLimit"] = match days_to_limit {
+        Some(days) => json!(days),
+        None => Value::Null,
+    };
+    value["projectedExceedDate"] = match exceed_date {
+        Some(date) => json!(date),
+        None => Value::Null,
+    };
+    value["willExceed"] = json!(will_exceed);
+    value["message"] = json!(message);
+    value
+}
+
+// ---------------------------------------------------------------------------
 // 告警阈值评估（`quota.alerts[]`）
 // ---------------------------------------------------------------------------
 
@@ -689,6 +979,182 @@ fn dispatch_quota_alert_notifications(
         "day": day,
         "results": results,
     })
+}
+
+// ---------------------------------------------------------------------------
+// 重置前浪费提醒（移植 magpie `provider/quota_alert.go` #720 的 renews 语义）
+// ---------------------------------------------------------------------------
+
+/// 窗口重置前多久开始提醒（毫秒）：24 小时。
+const RESET_REMINDER_LEAD_MS: i64 = 24 * 3600 * 1000;
+/// 已用百分比低于此值才提醒（再高说明没浪费多少）。
+const RESET_REMINDER_UNDER_PCT: f64 = 85.0;
+/// 同一窗口「同一次重置」的判定容差（毫秒）：两次读数的重置时间差在 10 分钟内视为同一次。
+const RESET_REMINDER_SAME_RUN_MS: i64 = 10 * 60 * 1000;
+/// 提醒标记保留时长（毫秒）：40 天没再更新的标记清理。
+const RESET_REMINDER_KEEP_MS: i64 = 40 * 24 * 3600 * 1000;
+/// 提醒标记文件名（`store_dir()/quota_reset_reminders.json`）。
+pub const RESET_REMINDER_FILE_NAME: &str = "quota_reset_reminders.json";
+
+/// 一条待派发的重置前提醒。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResetReminder {
+    pub account_id: String,
+    pub window_id: String,
+    pub used_pct: f64,
+    pub resets_at: i64,
+    pub title: String,
+    pub body: String,
+}
+
+/// 每个窗口上次成功提醒的记录（`{ at, until }`；`until` = 当时看到的 `reset_at`）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResetReminderMark {
+    pub at: i64,
+    pub until: i64,
+}
+
+fn reset_reminder_file() -> PathBuf {
+    config::store_dir().join(RESET_REMINDER_FILE_NAME)
+}
+
+fn reset_reminder_mark_key(account_id: &str, window_id: &str) -> String {
+    format!("{account_id}|{window_id}")
+}
+
+/// 小时级短窗口（如 `5h` / `1h` / `hourly`）不提醒：重置太频繁，提醒只会变成噪音
+/// （对齐 magpie「短于 24 小时的窗口不提醒」的口径；本仓窗口不带 span，按 id 判）。
+fn is_short_window(window_id: &str) -> bool {
+    let id = window_id.trim().to_ascii_lowercase();
+    if id == "hourly" {
+        return true;
+    }
+    if let Some(num) = id.strip_suffix('h') {
+        if let Ok(hours) = num.parse::<i64>() {
+            return hours < 24;
+        }
+    }
+    false
+}
+
+/// **纯函数**：从账号的额度窗口里挑出「即将重置且大部分额度还没用」的提醒。
+///
+/// 命中条件（对齐 magpie `dueReminders` 的 renews 分支）：
+/// - 窗口不是小时级短窗口，且 `used` / `limit` 都有值、`limit > 0`；
+/// - 已用比例 `< 85%`（用得多就不算浪费）；
+/// - `reset_at` 在未来 24 小时内（`now_ms < reset_at <= now_ms + 24h`）；
+/// - 上次成功提醒记录的重置时间与本次相差 > 10 分钟（同一次重置只提醒一次）。
+///
+/// 本函数**不读写磁盘、不发通知**，供单测直接验证。
+pub fn plan_reset_reminders(
+    account_id: &str,
+    account_label: &str,
+    windows: &[super::upstream_accounts::AccountQuotaWindow],
+    marks: &HashMap<String, ResetReminderMark>,
+    now_ms: i64,
+) -> Vec<ResetReminder> {
+    let label = account_label.trim();
+    let label = if label.is_empty() { account_id } else { label };
+    let mut out = Vec::new();
+    for window in windows {
+        if is_short_window(&window.id) {
+            continue;
+        }
+        let (Some(used), Some(limit)) = (window.used, window.limit) else {
+            continue;
+        };
+        if !limit.is_finite() || limit <= 0.0 {
+            continue;
+        }
+        let used_pct = (used / limit * 100.0).clamp(0.0, 100.0);
+        if used_pct >= RESET_REMINDER_UNDER_PCT {
+            continue;
+        }
+        let Some(reset_at) = window.reset_at else {
+            continue;
+        };
+        if reset_at <= now_ms || reset_at - now_ms > RESET_REMINDER_LEAD_MS {
+            continue;
+        }
+        let key = reset_reminder_mark_key(account_id, &window.id);
+        if let Some(prev) = marks.get(&key) {
+            if (prev.until - reset_at).abs() <= RESET_REMINDER_SAME_RUN_MS {
+                continue;
+            }
+        }
+        let hours = ((reset_at - now_ms) as f64 / 3_600_000.0).max(0.1);
+        let window_name = window
+            .label
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| window.id.clone());
+        out.push(ResetReminder {
+            account_id: account_id.to_string(),
+            window_id: window.id.clone(),
+            used_pct,
+            resets_at: reset_at,
+            title: format!("额度重置提醒：{label} 的「{window_name}」窗口将在 {hours:.1} 小时后重置"),
+            body: format!(
+                "账号「{label}」({account_id}) 的「{window_name}」窗口只用了 {used_pct:.1}%（低于 {RESET_REMINDER_UNDER_PCT:.0}%），{hours:.1} 小时后重置，剩余额度将作废；请尽快使用或安排任务。"
+            ),
+        });
+    }
+    out
+}
+
+/// 检查并派发一个账号的重置前提醒；返回本轮**真正送达**（交给通知中心）的条数。
+///
+/// - 复用 [`notify::EVENT_QUOTA_ALERT`] 事件开关与通知渠道（无新增配置项）；
+/// - 只有真正交给通知中心的才记入标记（0 出站跳过不算已提醒，下次刷新可重试）；
+/// - 标记落盘到 `store_dir()/quota_reset_reminders.json`（原子写；损坏按空表处理）。
+pub fn check_reset_reminders(
+    account_id: &str,
+    account_label: &str,
+    windows: &[super::upstream_accounts::AccountQuotaWindow],
+    now_ms: i64,
+) -> usize {
+    static RESET_REMINDER_LOCK: Mutex<()> = Mutex::new(());
+    let path = reset_reminder_file();
+    let _guard = RESET_REMINDER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut marks: HashMap<String, ResetReminderMark> = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let before = marks.clone();
+    let plans = plan_reset_reminders(account_id, account_label, windows, &marks, now_ms);
+    marks.retain(|_, mark| now_ms.saturating_sub(mark.at) <= RESET_REMINDER_KEEP_MS);
+    let mut dispatched = 0usize;
+    for plan in &plans {
+        let fields = json!({
+            "kind": "resetReminder",
+            "accountId": plan.account_id,
+            "window": plan.window_id,
+            "usedPct": plan.used_pct,
+            "resetsAt": plan.resets_at,
+            "leadHours": RESET_REMINDER_LEAD_MS / 3_600_000,
+        });
+        if default_alert_notify_sink(&plan.title, &plan.body, None, fields).is_none() {
+            dispatched += 1;
+            marks.insert(
+                reset_reminder_mark_key(&plan.account_id, &plan.window_id),
+                ResetReminderMark {
+                    at: now_ms,
+                    until: plan.resets_at,
+                },
+            );
+        }
+    }
+    if marks != before {
+        if let Some(parent) = path.parent() {
+            let _ = config::ensure_private_dir(parent);
+        }
+        if let Err(error) = super::state_store::write_json_atomic(&path, &marks) {
+            eprintln!("[providers_quota] 写入重置提醒标记失败：{error}");
+        }
+    }
+    dispatched
 }
 
 // ---------------------------------------------------------------------------
@@ -1277,6 +1743,13 @@ where
         "alertNotifications": alert_notifications,
     });
     record_state(&id, "usage", state.clone());
+    let provider_state = load_state_provider(&id);
+    let quota_state = derive_quota_state(
+        provider_credential_found(&record),
+        &provider_state,
+        now_ms,
+    );
+    let pace = compute_pace(used, budget, spend.found, now_ms);
     let note = LEDGER_NOTE.replace("{id}", &id);
     Ok(json!({
         "ok": true,
@@ -1295,6 +1768,8 @@ where
         "alerts": alerts,
         "triggered": triggered,
         "alertNotifications": alert_notifications,
+        "quotaState": quota_state,
+        "pace": pace,
         "note": note,
         "at": now_ms,
         "state": state,
@@ -1430,6 +1905,9 @@ where
         notify_sink,
     );
     let note = LEDGER_NOTE.replace("{id}", &id);
+    let state = load_state_provider(&id);
+    let quota_state = derive_quota_state(provider_credential_found(&record), &state, now_ms);
+    let pace = compute_pace(used, budget, provider_spend.found, now_ms);
     Ok(json!({
         "ok": true,
         "providerId": id,
@@ -1448,8 +1926,10 @@ where
         "alertsBasis": alert_basis,
         "triggered": triggered,
         "alertNotifications": alert_notifications,
+        "quotaState": quota_state,
+        "pace": pace,
         "note": note,
-        "state": load_state_provider(&id),
+        "state": state,
         "at": now_ms,
     }))
 }
@@ -3478,7 +3958,8 @@ mod tests {
             }
         }));
         let transport = FnTransport(|_: &QuotaHttpRequest| Ok(ok_response(200, r#"{"balance": 30.0}"#)));
-        let sent: std::cell::RefCell<Vec<(Option<String>, String, String, Value)>> =
+        type SentFields = Vec<(Option<String>, String, String, Value)>;
+        let sent: std::cell::RefCell<SentFields> =
             std::cell::RefCell::new(Vec::new());
         let sink = |title: &str, body: &str, target: Option<&str>, fields: Value| -> Option<&'static str> {
             sent.borrow_mut()
@@ -3652,5 +4133,263 @@ mod tests {
         assert_eq!(out["alertNotifications"]["dispatched"], json!(0));
         assert_eq!(out["alertNotifications"]["deduped"], json!(1));
         assert_eq!(*sent.borrow(), 1, "同日重复评估不得再派发");
+    }
+
+    // ── ③ 订阅额度四态 + pace（P4 B4） ──
+
+    fn local_ms(year: i32, month: u32, day: u32) -> i64 {
+        use chrono::TimeZone;
+        chrono::Local
+            .with_ymd_and_hms(year, month, day, 12, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn quota_state_derives_four_states_from_credential_and_observations() {
+        let now = local_ms(2026, 12, 20);
+        // 无凭据 ⇒ not_found（即使有旧观测）。
+        let state = json!({"balance": {"at": now, "ok": true, "items": []}});
+        let out = derive_quota_state(false, &state, now);
+        assert_eq!(out["state"], json!("not_found"));
+        assert_eq!(out["reason"], json!("no_credential"));
+        assert_eq!(out["credentialFound"], json!(false));
+
+        // 401 ⇒ expired（优先于「观测成功」判定）。
+        let rejected = json!({"balance": {"at": now, "ok": false, "items": [
+            {"keyId": "k1", "ok": false, "status": 401, "error": "余额探测失败: HTTP 401"}
+        ]}});
+        let out = derive_quota_state(true, &rejected, now);
+        assert_eq!(out["state"], json!("expired"));
+        assert_eq!(out["reason"], json!("credential_rejected"));
+        assert_eq!(out["lastStatus"], json!(401));
+        assert!(out["lastError"].as_str().unwrap().contains("401"));
+
+        // 新鲜成功 ⇒ valid。
+        let fresh = json!({"usage": {"at": now - 3_600_000, "ok": true}});
+        let out = derive_quota_state(true, &fresh, now);
+        assert_eq!(out["state"], json!("valid"));
+        assert_eq!(out["lastProbeKind"], json!("usage"));
+
+        // 超过 24h ⇒ refresh_pending（stale_observation）。
+        let stale = json!({"balance": {"at": now - 25 * 3600 * 1000, "ok": true, "items": []}});
+        let out = derive_quota_state(true, &stale, now);
+        assert_eq!(out["state"], json!("refresh_pending"));
+        assert_eq!(out["reason"], json!("stale_observation"));
+
+        // 从未探测 ⇒ refresh_pending（never_probed）。
+        let out = derive_quota_state(true, &json!({}), now);
+        assert_eq!(out["state"], json!("refresh_pending"));
+        assert_eq!(out["reason"], json!("never_probed"));
+
+        // 可重试失败 ⇒ refresh_pending（probe_failed）。
+        let failed = json!({"balance": {"at": now, "ok": false, "items": [
+            {"keyId": "k1", "ok": false, "status": 500, "error": "余额探测失败: HTTP 500"}
+        ]}});
+        let out = derive_quota_state(true, &failed, now);
+        assert_eq!(out["state"], json!("refresh_pending"));
+        assert_eq!(out["reason"], json!("probe_failed"));
+        assert_eq!(out["lastStatus"], json!(500));
+    }
+
+    #[test]
+    fn pace_projects_early_exhaustion_and_reports_no_data_as_dash() {
+        // 2026-12-10（12 月 31 天，已过 10 天，剩余 21 天）：已用 50 / 预算 100 ⇒ 日速度 5，10 天后撞线。
+        let now = local_ms(2026, 12, 10);
+        let out = compute_pace(50.0, Some(100.0), true, now);
+        assert_eq!(out["available"], json!(true));
+        assert_eq!(out["cycleStart"], json!("2026-12-01"));
+        assert_eq!(out["cycleEnd"], json!("2026-12-31"));
+        assert_eq!(out["totalDays"], json!(31));
+        assert_eq!(out["elapsedDays"], json!(10));
+        assert_eq!(out["remainingDays"], json!(21));
+        assert_eq!(out["dailyAvgUsd"], json!(5.0));
+        assert_eq!(out["projectedUsd"], json!(155.0));
+        assert_eq!(out["daysToLimit"], json!(10));
+        assert_eq!(out["projectedExceedDate"], json!("2026-12-20"));
+        assert_eq!(out["willExceed"], json!(true));
+        assert!(out["message"].as_str().unwrap().contains("提前撞线"));
+
+        // 无账本数据 ⇒ available=false / no_data，数值为 null（UI 显示 —）。
+        let out = compute_pace(0.0, Some(100.0), false, now);
+        assert_eq!(out["available"], json!(false));
+        assert_eq!(out["reason"], json!("no_data"));
+        assert!(out["dailyAvgUsd"].is_null());
+        assert!(out["projectedUsd"].is_null());
+        assert!(out["projectedExceedDate"].is_null());
+        assert_eq!(out["willExceed"], json!(false));
+
+        // 未配置预算 ⇒ no_budget。
+        let out = compute_pace(10.0, None, true, now);
+        assert_eq!(out["available"], json!(false));
+        assert_eq!(out["reason"], json!("no_budget"));
+
+        // 速度低 ⇒ 不撞线，无撞线日期。
+        let out = compute_pace(1.0, Some(100.0), true, local_ms(2026, 12, 30));
+        assert_eq!(out["available"], json!(true));
+        assert_eq!(out["willExceed"], json!(false));
+        assert!(out["projectedExceedDate"].is_null());
+
+        // ceil 后撞线天数 == 剩余天数（投影略超预算）：不能留下空日期。
+        // 12-20：已过 20 天、剩 11 天；已用 10、预算 15.4 ⇒ 日速 0.5、预计 15.5。
+        let out = compute_pace(10.0, Some(15.4), true, local_ms(2026, 12, 20));
+        assert_eq!(out["willExceed"], json!(true));
+        assert_eq!(out["daysToLimit"], json!(11));
+        assert_eq!(out["projectedExceedDate"], json!("2026-12-31"));
+        let message = out["message"].as_str().unwrap();
+        assert!(message.contains("2026-12-31"), "{message}");
+        assert!(!message.contains("将在  提前撞线"), "{message}");
+    }
+
+    #[test]
+    fn quota_state_ignores_stale_or_partial_rejections() {
+        let now = local_ms(2026, 12, 20);
+        // 多 Key：一把 401 但整体 ok=true（仍有可用 Key）⇒ valid，不是 expired。
+        let partial = json!({"balance": {"at": now, "ok": true, "items": [
+            {"keyId": "k1", "ok": true, "status": 200, "amount": 10.0},
+            {"keyId": "k2", "ok": false, "status": 401, "error": "余额探测失败: HTTP 401"}
+        ]}});
+        let out = derive_quota_state(true, &partial, now);
+        assert_eq!(out["state"], json!("valid"));
+        assert_eq!(out["reason"], json!("fresh_observation"));
+
+        // 更晚的一次成功 usage 探测之后，更早余额的 401 不应继续判 expired。
+        let superseded = json!({
+            "balance": {"at": now - 60_000, "ok": false, "items": [
+                {"keyId": "k1", "ok": false, "status": 401, "error": "余额探测失败: HTTP 401"}
+            ]},
+            "usage": {"at": now, "ok": true}
+        });
+        let out = derive_quota_state(true, &superseded, now);
+        assert_eq!(out["state"], json!("valid"));
+        assert_eq!(out["reason"], json!("fresh_observation"));
+
+        // 最近一次余额探测整体失败且 401 ⇒ expired 仍然成立。
+        let rejected = json!({"balance": {"at": now, "ok": false, "items": [
+            {"keyId": "k1", "ok": false, "status": 401}
+        ]}});
+        assert_eq!(derive_quota_state(true, &rejected, now)["state"], json!("expired"));
+    }
+
+    #[test]
+    fn budget_status_includes_quota_state_and_pace_from_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = config::HomeOverrideGuard::set(dir.path());
+        std::fs::create_dir_all(dir.path().join(".buddy-switch")).unwrap();
+        let now = local_ms(2026, 12, 10);
+        save_provider(json!({
+            "id": "p-pace",
+            "name": "四态",
+            "baseUrl": "https://api.example.com/v1",
+            "apiKey": "sk-pace-key-1234",
+            "quota": {"budget": 100.0}
+        }));
+        write_ledger(dir.path(), json!({
+            "provider:p-pace": {"spentDailyUsd": 5.0, "spentMonthlyUsd": 50.0, "dayKey": local_day_key(now), "monthKey": local_month_key(now)}
+        }));
+        let out = budget_status_with(&json!({"id": "p-pace"}), now).unwrap();
+        assert_eq!(out["quotaState"]["state"], json!("refresh_pending"));
+        assert_eq!(out["quotaState"]["reason"], json!("never_probed"));
+        assert_eq!(out["quotaState"]["credentialFound"], json!(true));
+        assert_eq!(out["pace"]["available"], json!(true));
+        assert_eq!(out["pace"]["willExceed"], json!(true));
+        assert_eq!(out["pace"]["projectedExceedDate"], json!("2026-12-20"));
+        assert!(out["pace"]["message"].as_str().unwrap().contains("提前撞线"));
+
+        // 无凭据的供应商 ⇒ not_found（pace 仍按账本/预算给出，但 state 如实为未找到）。
+        save_provider(json!({
+            "id": "p-nocred",
+            "name": "无凭据",
+            "baseUrl": "https://api.example.com/v1",
+            "quota": {"budget": 10.0}
+        }));
+        let out = budget_status_with(&json!({"id": "p-nocred"}), now).unwrap();
+        assert_eq!(out["quotaState"]["state"], json!("not_found"));
+        assert_eq!(out["quotaState"]["credentialFound"], json!(false));
+        assert_eq!(out["pace"]["available"], json!(false));
+        assert_eq!(out["pace"]["reason"], json!("no_data"));
+    }
+
+    #[test]
+    fn reset_reminder_flags_soon_reset_with_unused_quota_once_per_run() {
+        use crate::modules::upstream_accounts::AccountQuotaWindow;
+        let now = 1_000_000_000_000i64;
+        let hour = 3_600_000i64;
+        let window = |id: &str, used: Option<f64>, limit: Option<f64>, reset_in_ms: Option<i64>| {
+            AccountQuotaWindow {
+                id: id.to_string(),
+                used,
+                limit,
+                reset_at: reset_in_ms.map(|ms| now + ms),
+                label: None,
+            }
+        };
+        let marks: HashMap<String, ResetReminderMark> = HashMap::new();
+
+        // 7d 窗口 3 小时后重置且只用了 20% ⇒ 提醒。
+        let plans = plan_reset_reminders(
+            "acc-1",
+            "我的账号",
+            &[window("7d", Some(20.0), Some(100.0), Some(3 * hour))],
+            &marks,
+            now,
+        );
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].window_id, "7d");
+        assert!((plans[0].used_pct - 20.0).abs() < 1e-9);
+        assert!(plans[0].title.contains("额度重置提醒"));
+        assert!(plans[0].body.contains("我的账号"));
+
+        // 同一次重置（reset_at 相差 10 分钟内）已提醒过 ⇒ 不重复。
+        let mut same_run = HashMap::new();
+        same_run.insert(
+            "acc-1|7d".to_string(),
+            ResetReminderMark { at: now - hour, until: now + 3 * hour + 2 * 60 * 1000 },
+        );
+        assert!(plan_reset_reminders(
+            "acc-1",
+            "我的账号",
+            &[window("7d", Some(20.0), Some(100.0), Some(3 * hour))],
+            &same_run,
+            now,
+        )
+        .is_empty());
+
+        // 新的窗口周期（reset_at 差 > 10 分钟）⇒ 再次提醒。
+        let mut new_run = HashMap::new();
+        new_run.insert(
+            "acc-1|7d".to_string(),
+            ResetReminderMark { at: now - 6 * hour, until: now + 3 * hour },
+        );
+        assert_eq!(
+            plan_reset_reminders(
+                "acc-1",
+                "我的账号",
+                &[window("7d", Some(20.0), Some(100.0), Some(10 * hour))],
+                &new_run,
+                now,
+            )
+            .len(),
+            1
+        );
+
+        // 已用 >= 85% / 超出 24h 提醒窗 / 已过期 / 小时级短窗口 / 字段缺失 ⇒ 都不提醒。
+        for w in [
+            window("7d", Some(85.0), Some(100.0), Some(3 * hour)),
+            window("7d", Some(20.0), Some(100.0), Some(25 * hour)),
+            window("7d", Some(20.0), Some(100.0), Some(-hour)),
+            window("5h", Some(10.0), Some(100.0), Some(2 * hour)),
+            window("hourly", Some(10.0), Some(100.0), Some(2 * hour)),
+            window("7d", None, Some(100.0), Some(3 * hour)),
+            window("7d", Some(20.0), None, Some(3 * hour)),
+            window("7d", Some(20.0), Some(0.0), Some(3 * hour)),
+            window("7d", Some(20.0), Some(100.0), None),
+        ] {
+            assert!(
+                plan_reset_reminders("acc-1", "", &[w.clone()], &marks, now).is_empty(),
+                "不应提醒：{w:?}"
+            );
+        }
     }
 }

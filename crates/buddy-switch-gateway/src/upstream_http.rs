@@ -10,6 +10,8 @@
 //!
 //! 本模块给 WB 主 upstream、Trae、Qoder 三处客户端统一挂上自定义策略：
 //! 1. **同主机才跟随**：仅当目标 URL 的 host 与上一跳 URL 的 host 相同才允许继续；
+//! 1b. **禁止 HTTPS 降级明文跳转**：`https` 跳 `http` 一律停止（防 `x-api-key` 等 reqwest 默认剥离名单之外的
+//!     自定义鉴权头在明文链路上外泄）；`http` → `https` 同主机安全升级允许；
 //! 2. **跳数上限 3**：超过 3 次重定向即停止；
 //! 3. 命中拒绝时调用 [`reqwest::redirect::Attempt::stop`]：reqwest 语义下 `stop()`
 //!    会**停止跟踪并把最后一个 3xx 响应作为 `Ok` 返回**给调用方（不向目标 URL 发请求，
@@ -45,11 +47,23 @@ fn same_host_as_previous(previous: &[reqwest::Url], next: &reqwest::Url) -> bool
     }
 }
 
-/// 纯谓词：综合「跳数上限」与「同主机」两道闸门，决定是否允许跟随本次重定向。
+/// HTTPS 降级闸门：上一跳是 `https` 而目标是任何非 `https` scheme（典型为 `http`）时拒绝。
+/// 背景：reqwest 的重定向敏感头剥离名单只含 Authorization/Cookie 等，不含 `x-api-key` / `x-goog-api-key`；
+/// 若允许同主机 `https://...` 302 跳 `http://...`，这些头会随明文 HTTP 请求一起发出。
+fn is_https_downgrade(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
+    match previous.last() {
+        Some(previous_url) => previous_url.scheme() == "https" && next.scheme() != "https",
+        None => false,
+    }
+}
+
+/// 纯谓词：综合「跳数上限」「同主机」「非 HTTPS 明文降级」三道闸门，决定是否允许跟随本次重定向。
 ///
 /// 抽成不依赖 `reqwest::redirect::Attempt`（其字段不公开）的纯函数，便于单测直接覆盖。
 pub(crate) fn redirect_allowed(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
-    within_hop_limit(previous.len()) && same_host_as_previous(previous, next)
+    within_hop_limit(previous.len())
+        && same_host_as_previous(previous, next)
+        && !is_https_downgrade(previous, next)
 }
 
 /// 构造三处上游客户端共用的重定向安全策略。
@@ -105,6 +119,43 @@ mod tests {
         let previous = vec![url("https://API.Example.COM:8443/v1/chat")];
         let next = url("https://api.example.com:9443/v1/models");
         assert!(redirect_allowed(&previous, &next));
+    }
+
+    #[test]
+    fn https_to_http_downgrade_is_denied_even_on_same_host() {
+        let previous = vec![url("https://api.example.com/v1/chat")];
+        assert!(!redirect_allowed(&previous, &url("http://api.example.com/v1/chat")));
+        assert!(!redirect_allowed(&previous, &url("http://api.example.com:80/v1/chat")));
+    }
+
+    #[test]
+    fn http_to_https_upgrade_on_same_host_is_allowed() {
+        let previous = vec![url("http://api.example.com/v1/chat")];
+        assert!(redirect_allowed(&previous, &url("https://api.example.com/v1/chat")));
+    }
+
+    #[tokio::test]
+    async fn cross_host_redirect_never_delivers_x_api_key() {
+        // 真实回环 socket 验证：携带 `x-api-key` 的请求遇到跨主机 302 时，
+        // 策略必须在发起第二次 TCP 连接前停止，陷阱目标路径一次都不会被访问。
+        let (base, seen) = spawn_redirect_server(vec![
+            (
+                "/start".to_string(),
+                302,
+                Some("http://localhost:{port}/elsewhere".to_string()),
+            ),
+            ("/elsewhere".to_string(), 200, None),
+        ]);
+        let response = test_client()
+            .get(format!("{base}/start"))
+            .header("x-api-key", "sk-g71-redteam-secret-x-key")
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(response.status(), 302);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let paths = seen.lock().unwrap().clone();
+        assert_eq!(paths, vec!["/start".to_string()], "携带 x-api-key 的请求绝不能被重定向送到跨主机目标");
     }
 
     #[test]

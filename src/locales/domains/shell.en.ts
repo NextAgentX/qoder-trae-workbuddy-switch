@@ -465,6 +465,9 @@ export const en = {
   "unifiedGateway.title": "Unified gateway",
   "unifiedGateway.crossScope": "This gateway spans all scopes; the scope selector above does not affect it.",
   "unifiedGateway.enable": "Enable the unified gateway",
+  "unifiedGateway.allowIps": "Source IP allowlist",
+  "unifiedGateway.allowIpsHint": "Single IPs or CIDRs (e.g. 192.168.1.10, 10.0.0.0/8, fd00::/8), comma separated; empty = unrestricted. Loopback is always allowed; judged by the real socket peer, never by forwarding headers.",
+  "unifiedGateway.allowIpsPlaceholder": "Empty = unrestricted, e.g. 192.168.1.0/24",
   "unifiedGateway.enableHint": "One namespaced entry — every platform and version through a single provider",
   "unifiedGateway.bindAddr": "Bind address",
   "unifiedGateway.port": "Port",
@@ -506,6 +509,21 @@ export const en = {
   "unifiedGateway.neverUsed": "Never used",
   "unifiedGateway.revoked": "Revoked",
   "unifiedGateway.active": "Active",
+  // P3 · Key expires / readOnly (ported from magpie access/issue.go, gateway/readonly.go).
+  "unifiedGateway.readOnly": "Read-only",
+  "unifiedGateway.expired": "Expired",
+  "unifiedGateway.expiresOn": "Until {time}",
+  "unifiedGateway.expiryLabel": "Expires at (empty = never)",
+  "unifiedGateway.readOnlyLabel": "Read-only key (can only read gateway status / model list; no model calls or biz forwarding)",
+  "unifiedGateway.editAccess": "Access limits",
+  "unifiedGateway.accessTitle": "Access limits",
+  "unifiedGateway.accessDesc":
+    "Set expiry and read-only flag for \"{name}\". After expiry, auth returns 401 key_expired; a read-only key can only read /status and /v1/models; both can be changed anytime.",
+  "unifiedGateway.accessSaved": "Access limits saved",
+  "unifiedGateway.accessInvalidExpiry": "Expiry must be in the future",
+  "unifiedGateway.routingLabel": "Per-key routing strategy (empty = follow source)",
+  "unifiedGateway.routingHint":
+    "Overrides the source-level upstream_routing: order / rotate / usage / pace / weight / fast / drain / pace-drain / cheap or a registered custom strategy; applies to upstream-ledger sources only.",
   "unifiedGateway.restore": "Restore",
   "unifiedGateway.delete": "Delete",
   "unifiedGateway.revoke": "Revoke",
@@ -630,6 +648,7 @@ export const en = {
   "settings.doctor.statusSkip": "Skipped",
   "settings.doctor.nextAction": "Next: {action}",
 
+  // ---- Settings → Diagnostics · exit IP diagnostics card (exit-ip-card.tsx) ----
   "settings.exitIp.groupTitle": "Exit IP diagnostics",
   "settings.exitIp.intro":
     "Click Start once to ask two public echo endpoints (icanhazip.com, ipify.org) which source IP they see, then look up country / ISP / ASN for the observed IP. Network requests happen only on click; zero outbound otherwise.",
@@ -673,6 +692,7 @@ export const en = {
   "settings.exitIp.unknown": "Unknown",
   "settings.exitIp.invalidProxy": "Invalid proxy URL (only http / https / socks5 / socks5h are supported).",
   "settings.exitIp.failed": "Check failed, please try again later.",
+
   // ⚠️ This is THIS TOOL's own log (gateway startup, account switch, background tasks, panics).
   //    It is a different thing from the gateway request log (JSON, for statistics) and from the
   //    upstream client's log — the copy must keep them apart.

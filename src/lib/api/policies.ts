@@ -175,6 +175,27 @@ export interface V4PromptItem {
   name: string;
   content: string;
   enabled: boolean;
+  /** 投影到哪些 Agent 指令文件（如 ["claude-code","codex"]）；缺省 / 空 = 仅保存在本机策略文件，不写文件。 */
+  targets?: string[];
+}
+
+/** 一次提示词文件投影的目标文件结果（与 Rust `prompt_files::ProjectedFile` 对齐）。 */
+export interface V4PromptProjectedFile {
+  targetId: string;
+  path: string;
+  action: "created" | "updated" | "unchanged" | "cleared";
+  promptIds: string[];
+  driftBackup: string | null;
+}
+
+export interface V4PromptProjectionIssue {
+  targetId: string;
+  message: string;
+}
+
+export interface V4PromptProjectionReport {
+  applied: V4PromptProjectedFile[];
+  issues: V4PromptProjectionIssue[];
 }
 
 export interface V4PromptsPolicies {
@@ -295,6 +316,8 @@ export interface GetV4PoliciesResult {
 export interface SaveV4PoliciesResult {
   ok: boolean;
   policies: V4Policies;
+  /** 本次保存触发的提示词文件投影结果（仅真实后端返回；demo 缺省）。 */
+  projection?: V4PromptProjectionReport;
   /** 仅 demo 固定 fixture 响应带 `demoFixture: true` 标注；真实后端不返回。 */
   demoFixture?: boolean;
 }

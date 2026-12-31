@@ -7,6 +7,11 @@
 //!   Google / Slack / Stripe / Cloudflare 等 token、URL 密码、secret 赋值、Authorization /
 //!   Cookie 头、邮箱、手机号、身份证（校验位）、银行卡（Luhn）、SSN、护照、IBAN、MAC、
 //!   生日、序列号、统一社会信用代码、公网 IP、钱包 / 助记词前缀等）；
+//!   并已对齐 gitleaks 高频规则族（阿里云 `LTAI` / 腾讯云 `AKID` / GitLab runner / Shopify /
+//!   Google OAuth `GOCSPX-` / Linear / Postman / Figma / Notion / Replicate / Perplexity /
+//!   Mailgun / Twilio `SK…` / Telegram Bot / Discord Bot / Slack 与 Discord Webhook /
+//!   AWS Secret Access Key 上下文形态）；gitleaks 的熵检测类通用规则**不引入**
+//!   （只按显式前缀与上下文匹配，避免把随机串误判为凭据）；
 //! - 支持 用户自定义规则（正则 / 字面量）、自定义词、allow 通配白名单、warn / block / mask 动作；
 //! - `Preview` 不写入反向映射；`Scrub` 把秘密永久替换为 `[REDACTED:KIND]`，不生成占位符；
 //! - `Restore` / `RestoreWriter` 支持跨 chunk（流式 / 工具参数）回填。
@@ -1188,6 +1193,151 @@ fn builtin_rules() -> &'static [BuiltinRule] {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
                 None,
                 &["cfut_", "cfat_", "cfk_", "cfoat_"],
+            ),
+            // B10 · gitleaks 高频规则族对齐：国内云 AccessKey / 研发与协作工具 / IM 机器人 / Webhook。
+            rule(
+                "API_KEY",
+                r"LTAI[A-Za-z0-9]{12,20}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["LTAI"],
+            ),
+            rule(
+                "API_KEY",
+                r"AKID[A-Za-z0-9]{13,40}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["AKID"],
+            ),
+            rule(
+                "API_KEY",
+                r"gl(?:rt|dt|ptt)-[A-Za-z0-9_-]{20,}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["glrt-", "gldt-", "glptt-"],
+            ),
+            rule(
+                "API_KEY",
+                r"shp(?:at|ca|pa|ss)_[A-Fa-f0-9]{32}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["shpat_", "shpca_", "shppa_", "shpss_"],
+            ),
+            rule(
+                "API_KEY",
+                r"GOCSPX-[A-Za-z0-9_-]{28}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["GOCSPX-"],
+            ),
+            rule(
+                "API_KEY",
+                r"lin_api_[A-Za-z0-9]{40}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["lin_api_"],
+            ),
+            rule(
+                "API_KEY",
+                r"PMAK-[A-Fa-f0-9]{24}-[A-Fa-f0-9]{34}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["PMAK-"],
+            ),
+            rule(
+                "API_KEY",
+                r"figd_[A-Za-z0-9_-]{40,}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["figd_"],
+            ),
+            rule(
+                "API_KEY",
+                r"ntn_[0-9]{11}[A-Za-z0-9]{32}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["ntn_"],
+            ),
+            rule(
+                "API_KEY",
+                r"r8_[A-Za-z0-9]{37}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["r8_"],
+            ),
+            rule(
+                "API_KEY",
+                r"pplx-[A-Za-z0-9]{40,}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["pplx-"],
+            ),
+            rule(
+                "API_KEY",
+                r"key-[a-f0-9]{32}",
+                Category::Secret,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                None,
+                &["key-"],
+            ),
+            rule(
+                "TOKEN",
+                r"SK[0-9a-f]{32}",
+                Category::Secret,
+                "0123456789abcdefABCDEF",
+                None,
+                &["SK"],
+            ),
+            rule(
+                "TOKEN",
+                r"\d{8,10}:AA[A-Za-z0-9_-]{33}",
+                Category::Secret,
+                "0123456789",
+                None,
+                &[":AA"],
+            ),
+            rule(
+                "TOKEN",
+                r"[MNO][A-Za-z0-9]{23}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}",
+                Category::Secret,
+                "",
+                None,
+                &["."],
+            ),
+            rule(
+                "TOKEN",
+                r"https://hooks\.slack\.com/services/T[A-Z0-9]{8,12}/B[A-Z0-9]{8,12}/[A-Za-z0-9]{20,}",
+                Category::Secret,
+                "",
+                None,
+                &["hooks.slack.com"],
+            ),
+            rule(
+                "TOKEN",
+                r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d{17,20}/[A-Za-z0-9_-]{60,}",
+                Category::Secret,
+                "",
+                None,
+                &["discord.com/api/webhooks", "discordapp.com/api/webhooks"],
+            ),
+            rule(
+                "SECRET",
+                r#"(?i)aws(?:[ \t_-]*(?:secret|private))?[ \t_-]*access[ \t_-]*key[ \t]*["']?[ \t]*[:=][ \t]*["']?([0-9A-Za-z/+]{40})"#,
+                Category::Secret,
+                "",
+                None,
+                &["aws", "AWS"],
             ),
             rule(
                 "API_KEY",

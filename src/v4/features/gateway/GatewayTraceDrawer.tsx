@@ -29,6 +29,14 @@ export function GatewayTraceDrawer({ log, onClose }: { log: LogRowView; onClose:
           <div className="kv"><span className="k">Key</span><span className="v">{keyScopeLabel(raw.keyScope)} · {raw.keyId ?? "无 Key"}</span></div>
           <div className="kv"><span className="k">Tokens</span><span className="v">输入 {raw.promptTokens ?? "—"} · 缓存 {raw.cachedTokens ?? "—"} · 输出 {raw.completionTokens ?? "—"}</span></div>
           <div className="kv"><span className="k">积分 / trace</span><span className="v">{raw.credit != null ? raw.credit : "—"} · <span className="mono">{raw.traceId ?? "—"}</span></span></div>
+          {raw.timing ? (
+            <div className="kv" style={{ gridColumn: "1 / -1" }}>
+              <span className="k">耗时拆解</span>
+              <span className="v tiny">
+                网关自有 {raw.timing.ownMs}ms · 排队 {raw.timing.queueMs}ms · 上游 {raw.timing.upstreamMs}ms · 首字 {raw.timing.headMs}ms · 总 {raw.timing.totalMs}ms · 尝试 {raw.timing.asks} 次
+              </span>
+            </div>
+          ) : null}
         </div>
       ))}
       {section("规则命中", d?.rules?.length ? (

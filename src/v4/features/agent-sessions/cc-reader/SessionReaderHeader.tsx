@@ -33,7 +33,7 @@ import {
 import { HoverTip } from "./ui/hover-tip";
 import { SegmentedControl } from "./ui/segmented-control";
 import { fieldClass } from "./ui/input";
-import { useSessionUsageSummary } from "./shims/usage-query";
+import type { SessionUsageSummaryData } from "./usage-summary";
 import { DRAG_REGION_ATTR } from "./shims/platform";
 import { cn } from "./cc-cn";
 import type { SessionMeta, TurnIndex } from "./types";
@@ -81,6 +81,8 @@ export interface SessionReaderHeaderProps {
   onCopy: (text: string, message: string) => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
+  /** C3 · S1：换 Agent 继续（预览 + 复制 / 保存，纯前端）。 */
+  onSwitchAgent: () => void;
   onOpenTerminalSettings: () => void;
   onReload: () => void;
   onDelete: () => void;
@@ -103,6 +105,7 @@ export const SessionReaderHeader = memo(function SessionReaderHeader({
   onCopy,
   onCopyMarkdown,
   onExportMarkdown,
+  onSwitchAgent,
   onOpenTerminalSettings,
   onReload,
   onDelete,
@@ -300,6 +303,13 @@ export const SessionReaderHeader = memo(function SessionReaderHeader({
         >
           {rt("exportMarkdown")}
         </DropdownMenuItem>
+        <DropdownMenuItem
+          className={sessionMenuItemClass}
+          disabled={!canCopyMarkdown}
+          onSelect={onSwitchAgent}
+        >
+          换 Agent 继续…
+        </DropdownMenuItem>
         <DropdownMenuCheckboxItem
           // 左边留出勾选标记的位置，避免和文字重叠
           className={cn(sessionMenuItemClass, "ps-8")}
@@ -477,6 +487,8 @@ export interface SessionReaderToolbarProps {
   turnIndex: TurnIndex[];
   messageCount: number;
   model?: string;
+  /** 会话用量汇总（前端从已解析消息聚合；`null` = 没有 usage 数据）。 */
+  usage: SessionUsageSummaryData | null;
   progress: { loaded: number; total: number | null } | null;
   noResumeReason: string | null;
   filter: ReaderFilter;
@@ -501,17 +513,15 @@ export interface SessionReaderToolbarProps {
 }
 
 /**
- * 这个会话的总 Token 和 API 价花费，口径同用量统计（会话日志导入的用量）。
- * 没导入过（扫描关着、超过 30 天被汇总、应用没有用量来源）时不显示。
+ * 这个会话的 Token / 缓存 /（可选）费用汇总。
+ *
+ * 数据来自读者已解析消息的 `meta`（纯前端聚合，见 `usage-summary.ts`）：
+ * 没有任何 usage 时整块隐藏；费用只有消息自带 `costUsd` 时才显示（不按价表估算）。
  */
-function SessionUsageSummary({ session }: { session: SessionMeta }) {
+function SessionUsageSummary({ data }: { data: SessionUsageSummaryData | null }) {
   const { i18n } = useTranslation();
   const { money } = useMoneyFormat();
   const rt = useReaderT();
-  const { data } = useSessionUsageSummary(
-    session.providerId,
-    session.sessionId,
-  );
   if (!data || data.totalRequests === 0) return null;
 
   const locale = getLocaleFromLanguage(getResolvedLang(i18n));
@@ -544,6 +554,7 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
   turnIndex,
   messageCount,
   model,
+  usage,
   progress,
   noResumeReason,
   filter,
@@ -813,7 +824,7 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
         {model && (
           <span className="min-w-0 [overflow-wrap:anywhere]">{model}</span>
         )}
-        <SessionUsageSummary session={session} />
+        <SessionUsageSummary data={usage} />
       </div>
 
       {noResumeReason && (

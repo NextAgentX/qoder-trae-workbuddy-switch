@@ -665,10 +665,11 @@ pub async fn agent_sessions_settings_save(payload: Value) -> Result<Value, Strin
 // 已在 isDesktop() 守卫内不发起 call；本命令在非 Windows 平台也显式 Err（本轮仅实现
 // Windows），不静默成功。
 //
-// 安全口径：命令串一律由 core `agent_sessions::resume_terminal_plan` 按 providerId +
-// sessionId 现算（只收这两个 ID，不接受前端传入的命令字符串）；cwd 取 core 回传的
-// projectDir，宿主侧再做 is_dir 校验。拼进 PowerShell 的 cwd 用单引号包裹并双写内嵌
-// 单引号，`$()` / 反引号 / `$env:` / `;` / `&` / `|` 等均不会逃逸引号被 shell 解释。
+// 安全口径：命令串一律由 core `agent_sessions::resume_terminal_plan` 现算
+// （续跑只收 providerId + sessionId；C3 S2 新会话打开收 targetProviderId + 可选源会话 ID，
+// 不接受前端传入的命令字符串）；cwd 取 core 回传的 projectDir，宿主侧再做 is_dir 校验。
+// 拼进 PowerShell 的 cwd 用单引号包裹并双写内嵌单引号，`$()` / 反引号 / `$env:` / `;` /
+// `&` / `|` 等均不会逃逸引号被 shell 解释。
 
 #[tauri::command]
 pub async fn agent_sessions_resume_terminal(payload: Value) -> Result<Value, String> {
@@ -682,7 +683,7 @@ pub async fn agent_sessions_resume_terminal(payload: Value) -> Result<Value, Str
             .trim()
             .to_string();
         if command.is_empty() {
-            return Err("core 未给出续跑命令".to_string());
+            return Err("core 未给出可执行的启动命令".to_string());
         }
         let cwd = plan
             .get("cwd")
@@ -697,10 +698,25 @@ pub async fn agent_sessions_resume_terminal(payload: Value) -> Result<Value, Str
             .unwrap_or("")
             .to_string();
         // 2) 启动本机终端（Windows 实现；其它平台显式 Err）。
-        launch_resume_terminal(&command, cwd.as_deref(), &preferred)
+        let mut result = launch_resume_terminal(&command, cwd.as_deref(), &preferred)?;
+        // 回传实际 cwd 与模式（resume / new），前端据此展示「已在新终端打开」的可读提示。
+        if let Some(object) = result.as_object_mut() {
+            object.insert(
+                "mode".to_string(),
+                plan.get("mode").cloned().unwrap_or_else(|| json!("resume")),
+            );
+            object.insert(
+                "cwd".to_string(),
+                json!(cwd.as_ref().map(|path| path.to_string_lossy().to_string())),
+            );
+            if let Some(target) = plan.get("targetProviderId") {
+                object.insert("targetProviderId".to_string(), target.clone());
+            }
+        }
+        Ok(result)
     })
     .await
-    .map_err(|error| format!("启动终端续跑失败: {error}"))?
+    .map_err(|error| format!("启动终端失败: {error}"))?
 }
 
 /// 工作流 B：在系统文件管理器中显示会话源文件（对齐 cc-switch reveal_session_path）。

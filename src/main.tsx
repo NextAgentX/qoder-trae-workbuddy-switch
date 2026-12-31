@@ -4,7 +4,7 @@ import App from "./App";
 import "./index.css";
 import { CompanionApp } from "./components/companion/companion-app";
 import { ErrorBoundary } from "./components/error-boundary";
-import { initLocale } from "./lib/i18n";
+import { initLocale, preloadLocale } from "./lib/i18n";
 import { applyTheme, getThemePreference, watchSystemTheme } from "./lib/theme";
 
 applyTheme(getThemePreference());
@@ -50,12 +50,21 @@ const isCompanionWindow =
   typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).get("window") === "companion";
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-        {/* 错误边界必须包住两者：React 在未捕获的渲染错误上会卸载整棵树，
-            而桌面端没有控制台可看 —— 没有它，任何一处渲染异常都表现为「一片白」。 */}
-    <ErrorBoundary>
-      {isCompanionWindow ? <CompanionApp /> : <App />}
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
+/**
+ * P6 · i18n 按需语言包：英文词典 **首次 render 前**加载完成，英文用户不会先看到中文再闪成英文。
+ * 中文是静态默认包，`preloadLocale()` 立即 resolve（零等待、零额外请求）。
+ */
+async function bootstrap() {
+  await preloadLocale();
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      {/* 错误边界必须包住两者：React 在未捕获的渲染错误上会卸载整棵树，
+          而桌面端没有控制台可看 —— 没有它，任何一处渲染异常都表现为「一片白」。 */}
+      <ErrorBoundary>
+        {isCompanionWindow ? <CompanionApp /> : <App />}
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+}
+
+void bootstrap();

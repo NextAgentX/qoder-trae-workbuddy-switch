@@ -91,12 +91,81 @@ function olderOf(value: unknown): ReleaseNoteOlder[] {
 }
 
 /**
- * 版本号比较（`2026.10.171833` 这种「日期 + 时分」口径，逐段按数值比）。
+ * 版本号比较（SemVer 2.0.0 优先级），与后端 `update.rs::compare_versions` 同一口径。
  *
- * 为什么不用字符串比较：段长不固定（`2026.9.221126` vs `2026.10.171833`），
- * 字典序会把 9 月排到 10 月之后。与后端 `update.rs::compare_versions` 同一口径。
+ * 本仓版本形态 `<YYYY>.<MMDD>.<HHmm>[-<生命周期>.N]`，段内**前导不补零**：
+ * 2026-12-31 23:46 → `2026.1231.2346`；2027-01-01 01:01 → `2027.101.101`
+ * （1 月 1 日 = 101、10 月 1 日 = 1001；1 点 1 分 = 101、10 点 1 分 = 1001）。
+ * 先逐段比 3 个核心数字；核心相同时带预发布后缀的低（`-rc.2 < 同号正式版`），
+ * 后缀之间 `-rc.1 < -rc.2 < -rc.10`。
+ *
+ * 为什么不用字符串比较：段长不固定（`2027.101.101` vs `2027.1001.1001`），字典序会把
+ * 10 月排到 1 月之前。解析不成 SemVer 的历史脏串退回旧口径（逐段 parseInt，非数字记 0）。
  */
+const SEMVER_SHAPE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+const STRICT_DIGITS = /^(?:0|[1-9]\d*)$/;
+
+type ParsedVersion = { core: [number, number, number]; pre: string[] };
+
+function parseSemver(value: string): ParsedVersion | null {
+  const head = value.trim().replace(/^v/, "").split("+")[0];
+  const match = SEMVER_SHAPE.exec(head);
+  if (!match) return null;
+  const [, major, minor, patch, pre] = match;
+  if (![major, minor, patch].every((part) => STRICT_DIGITS.test(part))) return null;
+  return {
+    core: [Number(major), Number(minor), Number(patch)],
+    pre: pre ? pre.split(".") : [],
+  };
+}
+
+/** 纯数字标识按数值比（先比去零后的长度再字典序，等价于大整数比较）。 */
+function compareNumericIdent(x: string, y: string): number {
+  const a = x.replace(/^0+/, "");
+  const b = y.replace(/^0+/, "");
+  if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/** 预发布标识比较：数字按数值、字母按 ASCII；数字 < 字母；前缀相同时项少者优先级低。 */
+function comparePrerelease(a: string[], b: string[]): number {
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const x = a[index];
+    const y = b[index];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    const order =
+      xNumeric && yNumeric
+        ? compareNumericIdent(x, y)
+        : xNumeric
+          ? -1
+          : yNumeric
+            ? 1
+            : x === y
+              ? 0
+              : x < y
+                ? -1
+                : 1;
+    if (order !== 0) return order;
+  }
+  return 0;
+}
+
 export function compareVersions(a: string, b: string): number {
+  const left = parseSemver(a);
+  const right = parseSemver(b);
+  if (left && right) {
+    for (let index = 0; index < 3; index += 1) {
+      if (left.core[index] !== right.core[index]) return left.core[index] > right.core[index] ? 1 : -1;
+    }
+    if (!left.pre.length && !right.pre.length) return 0;
+    if (!left.pre.length) return 1;
+    if (!right.pre.length) return -1;
+    return comparePrerelease(left.pre, right.pre);
+  }
   const parse = (value: string) =>
     value
       .trim()
@@ -104,12 +173,12 @@ export function compareVersions(a: string, b: string): number {
       .split(".")
       .map((part) => Number.parseInt(part, 10))
       .map((part) => (Number.isFinite(part) ? part : 0));
-  const left = parse(a);
-  const right = parse(b);
-  const length = Math.max(left.length, right.length);
+  const leftCore = parse(a);
+  const rightCore = parse(b);
+  const length = Math.max(leftCore.length, rightCore.length);
   for (let index = 0; index < length; index += 1) {
-    const x = left[index] ?? 0;
-    const y = right[index] ?? 0;
+    const x = leftCore[index] ?? 0;
+    const y = rightCore[index] ?? 0;
     if (x !== y) return x > y ? 1 : -1;
   }
   return 0;

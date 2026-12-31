@@ -447,6 +447,19 @@ impl UsageSink for StreamingLogSink {
     }
 }
 
+/// C4：给一条日志条目附加**会话标识**（`sessionId`）。
+///
+/// 只在隐私开关（`log_session_id`）开启时由调用方传入；空值 / 非对象条目不写键
+/// （老条目形状不变）。不记录正文 —— 会话标识只用于「按 session 聚合」。
+pub fn attach_session_id(entry: &mut Value, session_id: Option<&str>) {
+    let Some(id) = session_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return;
+    };
+    if let Some(object) = entry.as_object_mut() {
+        object.insert("sessionId".to_string(), json!(id));
+    }
+}
+
 /// 请求日志：内存 + 落盘，保留最近 N 条。
 pub struct RequestLog {
     path: PathBuf,
@@ -636,6 +649,24 @@ impl RequestLog {
 mod tests {
     use super::*;
 
+    /// 四宿主共享观测的护栏：`RequestLog::record` 必须把每条日志广播给全局 Observer。
+    ///
+    /// 可证伪：删掉 `record` 里的 `emit_from_log_entry` 调用 ⇒ 本用例立刻变红。
+    /// 用运行期源码 + 截掉测试段，避免 `include_str!` 把本用例自己算进去。
+    #[test]
+    fn request_log_record_emits_to_shared_observability() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/logging.rs");
+        let source = std::fs::read_to_string(path).expect("读 logging.rs");
+        let runtime = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("文件必有一段非测试部分");
+        assert!(
+            runtime.contains("crate::observability::emit_from_log_entry(&entry)"),
+            "RequestLog::record 必须广播到共享观测；否则四宿主的延迟 / 字节账本会缺数据"
+        );
+    }
+
     #[test]
     fn request_failure_detail_bounds_unicode_and_local_errors_to_4096_chars() {
         let error = crate::error::GatewayError::Internal("local fallback".into());
@@ -769,6 +800,24 @@ mod tests {
         assert_eq!(value["responseBytes"], 2048);
         assert_eq!(value["sseEvents"], 6);
         assert_eq!(value["streamChunks"], 11);
+    }
+
+    /// C4：会话标识由调用方在隐私开关开启时附加；空值不写键（老条目形状不变）。
+    #[test]
+    fn attach_session_id_writes_trimmed_value_and_skips_blanks() {
+        let mut entry = serde_json::json!({"endpoint": "/v1/chat/completions"});
+        attach_session_id(&mut entry, Some("  sess-123  "));
+        assert_eq!(entry["sessionId"], "sess-123");
+
+        let mut untouched = serde_json::json!({"endpoint": "/v1/chat/completions"});
+        attach_session_id(&mut untouched, None);
+        attach_session_id(&mut untouched, Some("   "));
+        assert!(untouched.get("sessionId").is_none());
+
+        // 非对象条目同样不 panic、不写键。
+        let mut array = serde_json::json!([]);
+        attach_session_id(&mut array, Some("sess-1"));
+        assert_eq!(array, serde_json::json!([]));
     }
 
     #[test]

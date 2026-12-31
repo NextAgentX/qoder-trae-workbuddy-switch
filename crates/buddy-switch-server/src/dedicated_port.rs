@@ -882,7 +882,9 @@ async fn upstream_chat(
         Err(error) => {
             // 旧独立端口对外沿用既有的错误信封：上游 401/403 → 401 `auth`；
             // 4xx 客户端错误保留原状态码；其余（5xx / 网络 / 候选耗尽）沿用 `upstream_error`。
-            if error.code == "upstream_account_unauthorized" {
+            if error.code == "upstream_account_unauthorized"
+                || error.code == "upstream_account_suspended"
+            {
                 return error_response(StatusCode::UNAUTHORIZED, "auth", &error.message);
             }
             let code = if error.status.is_client_error() && error.status != StatusCode::TOO_MANY_REQUESTS

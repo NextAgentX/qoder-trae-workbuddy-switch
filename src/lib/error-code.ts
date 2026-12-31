@@ -55,7 +55,20 @@ export function decodeError(raw: string): DecodedError {
   });
 
   const segments = raw.split(WIRE_SEP);
-  if (segments.length < 3) return plain(raw);
+  if (segments.length < 3) {
+    // A3：Tauri 命令仍大量返回 `Result<_, String>`，`legacy_err` 的载体是
+    // `[code] message`（见 src-tauri/src/error_envelope.rs）。它与结构化尾语义等价：
+    // code 相同、text 去掉机器前缀、无参数。不认这个形式，英文界面会把 `[code]` 原样露出。
+    const legacy = /^\[([A-Za-z0-9_.-]+)\]\s*([\s\S]*)$/.exec(raw.trimStart());
+    if (!legacy) return plain(raw);
+    const code = asErrorCodeId(legacy[1]);
+    const text = legacy[2];
+    return code
+      ? { text, code, params: {}, unrecognizedCode: null }
+      : // 不认识的码原样保留 `[code] message`（旧行为；E_B2 这类系统码不在本应用词表里，
+        //   不能把前缀吞掉 —— 排障时要能看到它）。
+        { text: raw, code: null, params: {}, unrecognizedCode: legacy[1] };
+  }
 
   const paramsJson = segments[segments.length - 1];
   const codeText = segments[segments.length - 2];

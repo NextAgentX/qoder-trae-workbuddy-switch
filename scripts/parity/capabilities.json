@@ -1,0 +1,242 @@
+{
+  "version": 1,
+  "note": "main 主干能力回归锚点：每条能力至少一个可在代码中指到的锚点。由 scripts/check-main-parity.cjs 校验；新增能力时只增不改（id 发布后不得改名）。",
+  "capabilities": [
+    {
+      "id": "import-client-account",
+      "label": "从客户端导入账号",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/account.rs" },
+        { "type": "command", "name": "import_local" }
+      ]
+    },
+    {
+      "id": "webui-import-balance-check",
+      "label": "WebUI 导入走余额校验",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-server/src/api/accounts.rs" },
+        { "type": "rust", "text": "import_local" }
+      ]
+    },
+    {
+      "id": "doubao-macos-login",
+      "label": "macOS 豆包登录态识别",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/external_doubao_import.rs" },
+        { "type": "rust", "text": "external_doubao_import" }
+      ]
+    },
+    {
+      "id": "account-trash",
+      "label": "账号回收站",
+      "checks": [
+        { "type": "command", "name": "get_external_credit_trash" },
+        { "type": "command", "name": "clear_external_credit_trash" }
+      ]
+    },
+    {
+      "id": "batch-refresh",
+      "label": "批量刷新账号",
+      "checks": [
+        { "type": "command", "name": "refresh_account_token" },
+        { "type": "command", "name": "refresh_external_credits" }
+      ]
+    },
+    {
+      "id": "invalid-login-no-overwrite",
+      "label": "失效登录态不覆盖账号库",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/account.rs" },
+        { "type": "rust", "text": "upsert_collected_account" }
+      ]
+    },
+    {
+      "id": "external-credits",
+      "label": "外部额度（EXTERNAL-CREDITS）",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/external_credits.rs" },
+        { "type": "command", "name": "get_external_credit_accounts" }
+      ]
+    },
+    {
+      "id": "credit-badge-20h",
+      "label": "徽章「此后 20 小时内」口径",
+      "checks": [
+        { "type": "file", "path": "src/lib/credit-expiry.ts" },
+        { "type": "file", "path": "src/lib/__tests__/credit-expiry.test.ts" }
+      ]
+    },
+    {
+      "id": "doubao-upstream-username",
+      "label": "豆包账号显示上游用户名",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/external_credits.rs" },
+        { "type": "rust", "text": "fetch_doubao_username" }
+      ]
+    },
+    {
+      "id": "qoder-unbilled-hint",
+      "label": "Qoder 未计费回答提示",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-gateway/src/qoder/mod.rs" },
+        { "type": "rust", "text": "未计费" }
+      ]
+    },
+    {
+      "id": "pool-default-order",
+      "label": "账号池默认顺序（限流才换）",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-gateway/src/pool/pick.rs" },
+        { "type": "rust", "text": "PickPolicy" }
+      ]
+    },
+    {
+      "id": "pick-credential-invalid",
+      "label": "选号认「凭据已失效」",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-gateway/src/provider_policy.rs" },
+        { "type": "rust", "text": "failure_rest_until_ms" }
+      ]
+    },
+    {
+      "id": "sticky-expiry-break",
+      "label": "粘性可被更显著临期打破",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-gateway/src/sticky.rs" }
+      ]
+    },
+    {
+      "id": "unified-namespace-projection",
+      "label": "统一网关命名空间可见性",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-gateway/src/unified/platform_projection.rs" }
+      ]
+    },
+    {
+      "id": "unified-key-edit",
+      "label": "密钥授权原地修改",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-gateway/src/unified/apikey.rs" },
+        { "type": "command", "name": "list_unified_api_keys" }
+      ]
+    },
+    {
+      "id": "update-support-card",
+      "label": "升级说明态支持卡",
+      "checks": [
+        { "type": "file", "path": "src/v4/features/updates/v4-updater.tsx" },
+        { "type": "file", "path": "src/v4/features/updates/UpdateSettingsRows.tsx" }
+      ]
+    },
+    {
+      "id": "donate-qr-card",
+      "label": "收款码支持卡",
+      "checks": [
+        { "type": "file", "path": "src/components/donate-dialog.tsx" },
+        { "type": "src", "text": "DonateQrGrid" }
+      ]
+    },
+    {
+      "id": "tray-window-state",
+      "label": "托盘 / 窗口状态",
+      "checks": [
+        { "type": "file", "path": "src-tauri/src/tray.rs" },
+        { "type": "file", "path": "src-tauri/src/window_state.rs" }
+      ]
+    },
+    {
+      "id": "npm-platform-packaging",
+      "label": "npm/platform 打包",
+      "checks": [
+        { "type": "dir", "path": "npm/platform" }
+      ]
+    },
+    {
+      "id": "linux-webui-fallback",
+      "label": "Linux WebUI 兜底文档",
+      "checks": [
+        { "type": "file", "path": "docs/guides/LINUX-WEBUI-FALLBACK.md" }
+      ]
+    },
+    {
+      "id": "session-fulltext-search",
+      "label": "会话全文检索",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/agent_sessions_search_index.rs" },
+        { "type": "command", "name": "agent_sessions_search_content" }
+      ]
+    },
+    {
+      "id": "session-delete-boundary",
+      "label": "会话删除安全边界",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/agent_sessions.rs" },
+        { "type": "rust", "text": "resolve_within_roots" },
+        { "type": "command", "name": "agent_sessions_delete" }
+      ]
+    },
+    {
+      "id": "mcp-skill-plugin-center",
+      "label": "MCP / Skills / 插件中心",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/mcp_center.rs" },
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/agent_skill.rs" },
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/agent_plugin.rs" }
+      ]
+    },
+    {
+      "id": "preferences-layer",
+      "label": "用户偏好层",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/app_prefs.rs" },
+        { "type": "rust", "text": "app_prefs" }
+      ]
+    },
+    {
+      "id": "routing-strategy-registry",
+      "label": "路由策略注册表（内置/保留/自定义）",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-core/src/modules/routing_registry.rs" },
+        { "type": "command", "name": "list_routing_strategies" }
+      ]
+    },
+    {
+      "id": "quota-forecast",
+      "label": "额度预测 / pace",
+      "checks": [
+        { "type": "command", "name": "get_quota_forecast" }
+      ]
+    },
+    {
+      "id": "price-catalog-sync",
+      "label": "价格目录同步（models.dev）",
+      "checks": [
+        { "type": "command", "name": "sync_price_catalog" },
+        { "type": "command", "name": "usage_stats_sync_models_dev" }
+      ]
+    },
+    {
+      "id": "pool-exclusions",
+      "label": "账号显式排除",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-gateway/src/pool/exclusions.rs" },
+        { "type": "command", "name": "gateway_pool_exclusions" }
+      ]
+    },
+    {
+      "id": "route-decision-ledger",
+      "label": "路由决策台账",
+      "checks": [
+        { "type": "file", "path": "crates/buddy-switch-gateway/src/route_recording.rs" },
+        { "type": "command", "name": "route_decisions_recent" }
+      ]
+    },
+    {
+      "id": "session-resume",
+      "label": "会话续跑（同 Agent）",
+      "checks": [
+        { "type": "command", "name": "agent_sessions_resume_terminal" }
+      ]
+    }
+  ]
+}

@@ -225,6 +225,7 @@ export function UnifiedGatewayView({
   const [showMore, setShowMore] = useState(false);
   /** 端口输入框的**本地草稿**（提交前不写库；回车 / 失焦提交）。 */
   const [portDraft, setPortDraft] = useState("");
+  const [allowIpsDraft, setAllowIpsDraft] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   /**
    * 创建成功后的**二选一面板**（2026-11-04）：
@@ -247,6 +248,8 @@ export function UnifiedGatewayView({
   const [authTarget, setAuthTarget] = useState<api.UnifiedApiKeyView | null>(null);
   /** 正在改绑接入客户端 / 模型方案 / 模型清单的 Key（`null` = 对话框关闭）。 */
   const [bindingTarget, setBindingTarget] = useState<api.UnifiedApiKeyView | null>(null);
+  /** 正在编辑访问限制（过期时间 / 只读标记）的 Key（`null` = 对话框关闭）。 */
+  const [accessTarget, setAccessTarget] = useState<api.UnifiedApiKeyView | null>(null);
   /** 价格表编辑对话框（C4）。 */
   const [priceOpen, setPriceOpen] = useState(false);
   const [usageMap, setUsageMap] = useState<Record<string, KeyUsageSnapshot>>({});
@@ -348,6 +351,23 @@ export function UnifiedGatewayView({
       toast.error(t("unifiedGateway.bindingSaveFail"), { description: String(error) });
     }
   }
+
+  /** 保存某把 Key 的访问限制（过期时间 / 只读标记 / 按 Key 路由；不动策略与授权）。 */
+  async function onSaveAccess(
+    target: api.UnifiedApiKeyView,
+    expiresAt: number | null,
+    readOnly: boolean,
+    routing: string,
+  ) {
+    try {
+      await api.updateUnifiedApiKeyAccess(target.id, expiresAt, readOnly, routing);
+      setAccessTarget(null);
+      await load();
+      toast.success(t("unifiedGateway.accessSaved"), { description: target.name });
+    } catch (error) {
+      toast.error(t("unifiedGateway.saveFailed"), { description: String(error) });
+    }
+  }
   const [models, setModels] = useState<api.UnifiedModelsPreview | null>(null);
   /** 展开查看清单的命名空间（受控展开；不用 details/summary —— 本仓 AGENTS.md 禁止）。 */
   const [expandedNs, setExpandedNs] = useState<string[]>([]);
@@ -381,6 +401,7 @@ export function UnifiedGatewayView({
       setKeys(keysOf(list));
       setModels(preview);
       setPortDraft(String(next.config.port));
+      setAllowIpsDraft((next.config.allow_ips ?? []).join(", "));
     } catch (error) {
       toast.error(t("unifiedGateway.loadFailed"), { description: String(error) });
     } finally {
@@ -504,6 +525,7 @@ export function UnifiedGatewayView({
           addr: result.addr,
         });
         setPortDraft(String(result.config.port));
+        setAllowIpsDraft((result.config.allow_ips ?? []).join(", "));
         if (namespacesChanged) {
           try {
             setModels(await api.getUnifiedGatewayModels());
@@ -515,6 +537,7 @@ export function UnifiedGatewayView({
         toast.error(t("unifiedGateway.saveFailed"), { description: String(error) });
         // 失败 ⇒ 回滚显示值（不留下「看起来改了」的假象）
         setPortDraft(String(snapshot.config.port));
+        setAllowIpsDraft((snapshot.config.allow_ips ?? []).join(", "));
       } finally {
         setSaving(false);
       }
@@ -609,6 +632,18 @@ export function UnifiedGatewayView({
     void save({ port: parsed });
   }
 
+  /** 来源 IP 白名单（单 IP / CIDR，逗号或空白分隔；留空 = 不限制）。 */
+  function commitAllowIps() {
+    if (!snapshot) return;
+    const parsed = allowIpsDraft
+      .split(/[\s,;，；]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const current = snapshot.config.allow_ips ?? [];
+    if (JSON.stringify(parsed) === JSON.stringify(current)) return;
+    void save({ allow_ips: parsed });
+  }
+
   async function onCreateKey(
     name: string,
     namespaces: string[],
@@ -617,6 +652,8 @@ export function UnifiedGatewayView({
     client: string | null,
     modelPlan: string | null,
     models: string[],
+    expiresAt: number | null,
+    readOnly: boolean,
   ) {
     try {
       const result = await api.createUnifiedApiKey(
@@ -627,6 +664,11 @@ export function UnifiedGatewayView({
         client,
         modelPlan,
         models,
+        undefined,
+        undefined,
+        undefined,
+        expiresAt,
+        readOnly,
       );
       if (result.ok === false) {
         // 失败时**不关对话框**：用户填的名称 / 授权集 / 自定义密钥都还在，改完可直接重试。
@@ -833,6 +875,27 @@ export function UnifiedGatewayView({
               <SelectItem value={LAN}>{t("unifiedGateway.lan")}</SelectItem>
             </SelectContent>
           </Select>
+        </div>
+
+        <div className="flex items-center gap-3 border-b border-border/60 px-5 py-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium">{t("unifiedGateway.allowIps")}</div>
+            <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+              {t("unifiedGateway.allowIpsHint")}
+            </div>
+          </div>
+          <Input
+            className="w-64 font-mono text-xs"
+            value={allowIpsDraft}
+            disabled={saving}
+            placeholder={t("unifiedGateway.allowIpsPlaceholder")}
+            onChange={(event) => setAllowIpsDraft(event.target.value)}
+            onBlur={commitAllowIps}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") commitAllowIps();
+            }}
+            aria-label={t("unifiedGateway.allowIps")}
+          />
         </div>
 
         <div className="flex items-center gap-3 border-b border-border/60 px-5 py-3">
@@ -1225,7 +1288,29 @@ export function UnifiedGatewayView({
                       )}
                       onClick={() => setExpandedKeyId(expanded ? null : key.id)}
                     >
-                      <td className="py-2 pr-4 font-medium">{key.name}</td>
+                      <td className="py-2 pr-4 font-medium">
+                        <span className="flex flex-wrap items-center gap-1">
+                          {key.name}
+                          {key.readOnly && (
+                            <Badge variant="outline" className="rounded-md text-[10px]">
+                              {t("unifiedGateway.readOnly")}
+                            </Badge>
+                          )}
+                          {key.expiresAt ? (
+                            <Badge
+                              variant={key.expired ? "destructive" : "secondary"}
+                              className="rounded-md text-[10px]"
+                              title={formatDate(key.expiresAt)}
+                            >
+                              {key.expired
+                                ? t("unifiedGateway.expired")
+                                : t("unifiedGateway.expiresOn", {
+                                    time: formatDate(key.expiresAt),
+                                  })}
+                            </Badge>
+                          ) : null}
+                        </span>
+                      </td>
                       <td className="py-2 pr-4">
                         {/* 授权集里的命名空间**逐条标状态**：已停用的标红并说明（跨卡联动的落点） */}
                         <span className="flex flex-wrap gap-1">
@@ -1326,6 +1411,14 @@ export function UnifiedGatewayView({
                               onClick={() => setBindingTarget(key)}
                             >
                               {t("unifiedGateway.editBinding")}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              data-act="gw-key-edit-access"
+                              onClick={() => setAccessTarget(key)}
+                            >
+                              {t("unifiedGateway.editAccess")}
                             </Button>
                             <Button
                               variant="ghost"
@@ -1598,6 +1691,18 @@ export function UnifiedGatewayView({
         }}
       />
 
+      <KeyAccessDialog
+        open={accessTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setAccessTarget(null);
+        }}
+        target={accessTarget}
+        onConfirm={(expiresAt, readOnly, routing) => {
+          if (!accessTarget) return Promise.resolve();
+          return onSaveAccess(accessTarget, expiresAt, readOnly, routing);
+        }}
+      />
+
       <PriceTableDialog open={priceOpen} onOpenChange={setPriceOpen} />
 
       {/* 创建后的二选一面板（2026-11-04）——与另三条产品线同一形态：
@@ -1699,6 +1804,8 @@ function CreateKeyDialog({
     client: string | null,
     modelPlan: string | null,
     models: string[],
+    expiresAt: number | null,
+    readOnly: boolean,
   ) => Promise<void>;
 }) {
   const t = useT();
@@ -1711,6 +1818,10 @@ function CreateKeyDialog({
   const [client, setClient] = useState<string | null>(null);
   const [plan, setPlan] = useState<string | null>(null);
   const [modelsText, setModelsText] = useState("");
+  /* P3 访问约束：过期时间（datetime-local，空 = 永不过期）与只读标记。 */
+  const [expiresInput, setExpiresInput] = useState("");
+  const [readOnly, setReadOnly] = useState(false);
+  const [accessError, setAccessError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   // 每次打开都重置：上一次的残留选择会让「新建」意外继承旧授权
@@ -1723,6 +1834,9 @@ function CreateKeyDialog({
     setClient(null);
     setPlan(null);
     setModelsText("");
+    setExpiresInput("");
+    setReadOnly(false);
+    setAccessError(null);
   }, [open]);
 
   /** 业务转发候选 = **已勾选里属于 WorkBuddy 的那些**（Trae 业务域不可配）。 */
@@ -1740,6 +1854,12 @@ function CreateKeyDialog({
     // 绑定口径与后端一致：客户端 / 方案在册；模型清单去空去重。非法则不提交（前端先拦一道）。
     if (!isValidBindingClient(client) || !isValidModelPlan(plan)) return;
     const models = parseModelList(modelsText);
+    const expiresAt = expiresInput ? new Date(expiresInput).getTime() : null;
+    if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) {
+      setAccessError(t("unifiedGateway.accessInvalidExpiry"));
+      return;
+    }
+    setAccessError(null);
     setBusy(true);
     try {
       await onConfirm(
@@ -1750,6 +1870,8 @@ function CreateKeyDialog({
         client,
         plan,
         models,
+        expiresAt,
+        readOnly,
       );
     } finally {
       setBusy(false);
@@ -1931,6 +2053,33 @@ function CreateKeyDialog({
               {t("shared.gateway.keys.customHint")}
             </p>
           </div>
+
+          {/* P3 访问约束（移植 magpie Key expires / readOnly）：留空 = 永不过期；只读 Key
+              只能读 `/status` 与 `/v1/models`，模型调用与 `/biz/*` 一律 403。 */}
+          <div className="space-y-2 rounded-lg border border-border/60 p-3">
+            <Label htmlFor="unified-key-expires">{t("unifiedGateway.expiryLabel")}</Label>
+            <Input
+              id="unified-key-expires"
+              type="datetime-local"
+              value={expiresInput}
+              onChange={(event) => {
+                setExpiresInput(event.target.value);
+                setAccessError(null);
+              }}
+            />
+            <label className="flex items-center gap-2 text-xs">
+              <Checkbox
+                checked={readOnly}
+                onCheckedChange={(next) => setReadOnly(next === true)}
+              />
+              {t("unifiedGateway.readOnlyLabel")}
+            </label>
+            {accessError && (
+              <p className="text-[11.5px] text-destructive" role="alert">
+                {accessError}
+              </p>
+            )}
+          </div>
         </div>
 
         <DialogFooter>
@@ -1940,6 +2089,126 @@ function CreateKeyDialog({
           <Button onClick={() => void submit()} disabled={busy || selected.length === 0}>
             {busy && <Loader2 className="animate-spin" />}
             {t("unifiedGateway.create")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** 把毫秒时间戳转成 `<input type="datetime-local">` 需要的本地时间串（无值 ⇒ 空串）。 */
+function toLocalDateTimeInput(ms: number | null | undefined): string {
+  if (!ms) return "";
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * 编辑某把统一 Key 的访问限制（移植 magpie Key expires / readOnly）。
+ * 与配额策略、命名空间授权正交：只动 `expiresAt` / `readOnly`。
+ */
+function KeyAccessDialog({
+  open,
+  onOpenChange,
+  target,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  target: api.UnifiedApiKeyView | null;
+  onConfirm: (expiresAt: number | null, readOnly: boolean, routing: string) => Promise<void>;
+}) {
+  const t = useT();
+  const [expiresInput, setExpiresInput] = useState("");
+  const [readOnly, setReadOnly] = useState(false);
+  const [routingInput, setRoutingInput] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setExpiresInput(toLocalDateTimeInput(target?.expiresAt ?? null));
+    setReadOnly(Boolean(target?.readOnly));
+    setRoutingInput(target?.routing ?? "");
+    setError(null);
+  }, [open, target]);
+
+  async function submit() {
+    const expiresAt = expiresInput ? new Date(expiresInput).getTime() : null;
+    if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) {
+      setError(t("unifiedGateway.accessInvalidExpiry"));
+      return;
+    }
+    setBusy(true);
+    try {
+      await onConfirm(expiresAt, readOnly, routingInput.trim());
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("unifiedGateway.accessTitle")}</DialogTitle>
+          <DialogDescription>
+            {t("unifiedGateway.accessDesc", { name: target?.name ?? "" })}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3">
+          <div className="space-y-2">
+            <Label htmlFor="unified-key-access-expires">{t("unifiedGateway.expiryLabel")}</Label>
+            <Input
+              id="unified-key-access-expires"
+              type="datetime-local"
+              value={expiresInput}
+              onChange={(event) => {
+                setExpiresInput(event.target.value);
+                setError(null);
+              }}
+            />
+          </div>
+          <label className="flex items-center gap-2 text-xs">
+            <Checkbox
+              checked={readOnly}
+              onCheckedChange={(next) => setReadOnly(next === true)}
+            />
+            {t("unifiedGateway.readOnlyLabel")}
+          </label>
+          <div className="space-y-2">
+            <Label htmlFor="unified-key-access-routing">{t("unifiedGateway.routingLabel")}</Label>
+            <Input
+              id="unified-key-access-routing"
+              data-role="unified-key-access-routing"
+              placeholder="order / rotate / fast / pace / cheap…"
+              value={routingInput}
+              onChange={(event) => {
+                setRoutingInput(event.target.value);
+                setError(null);
+              }}
+            />
+            <p className="text-[11.5px] leading-5 text-muted-foreground">
+              {t("unifiedGateway.routingHint")}
+            </p>
+          </div>
+          {error && (
+            <p className="text-[11.5px] text-destructive" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            {t("unifiedGateway.cancel")}
+          </Button>
+          <Button data-act="gw-key-access-save" onClick={() => void submit()} disabled={busy}>
+            {busy && <Loader2 className="animate-spin" />}
+            {t("unifiedGateway.save")}
           </Button>
         </DialogFooter>
       </DialogContent>

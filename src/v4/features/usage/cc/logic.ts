@@ -98,6 +98,21 @@ export function fromDateInputValue(value: string, endOfDay = false): number {
   return Math.floor(date.getTime() / 1000);
 }
 
+/**
+ * 把 UI 的**秒级**范围（`resolveUsageRange` / `fromDateInputValue` 的产物，沿用 cc-switch 前端口径）
+ * 换算成 `usage_stats_overview` / `usage_stats_logs` 后端约定的**毫秒闭区间**。
+ *
+ * 后端 `filter_records` 拿毫秒直接与 `createdAt` 比；不换算时「近 30 天」会被当成 1970 年，
+ * 于是 KPI 全 0、趋势空、请求日志 0 条。已是毫秒（≥1e12）的值原样保留；`0`（全部）不变。
+ */
+export function rangeSecondsToMs<T extends { startDate?: number; endDate?: number }>(
+  query: T,
+): T {
+  const fix = (value: number | undefined) =>
+    value != null && value > 0 && value < 1e12 ? value * 1000 : value;
+  return { ...query, startDate: fix(query.startDate), endDate: fix(query.endDate) };
+}
+
 /* ───────────────────────── 数字 / 时间格式化 ───────────────────────── */
 
 export function parseFiniteNumber(value: unknown): number | null {

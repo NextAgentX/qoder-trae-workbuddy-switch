@@ -288,6 +288,8 @@ check("★ P9 T03 状态语言：首帧 `<Skeleton>`、空态 `<EmptyState>`（�
 
 
 check("★ P9 T04 侧栏左下角入口存在：`CompanionToggle` 走 `useCompanionVisibility`（删入口即变红）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 变异①（落点 = App.tsx）：删掉侧栏的 `<CompanionToggle />`（或整个组件）⇒ 本条变红。
      理由（P9 B4「入口不是一次性的」）：关掉悬浮窗后必须能从**侧栏左下角**重开 ——
      只剩托盘不满足原型验收（`verify-behaviors.cjs:1204-1212` 点的是侧栏 `cp-toggle`）。 */
@@ -308,6 +310,8 @@ check("★ P9 T04 侧栏左下角入口存在：`CompanionToggle` 走 `useCompan
 
 
 check("★ P9 T04 不是第二个「看起来能切」的控件：侧栏入口内无 Select / Tabs（改成下拉即变红）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 变异②（落点 = App.tsx 的 `CompanionToggle`）：把图标按钮改成「下拉选择」表达可见性
      ⇒ 本条变红。理由（P9 §1.5 / R8）：可见性**只有**「侧栏 + 托盘 + 窗口内关闭」三面，
      都是同一状态、经 `companion_set_visible` 收敛；再摆下拉 / Tab = 第二个能切的控件。 */
@@ -327,6 +331,8 @@ check("★ P9 T04 不是第二个「看起来能切」的控件：侧栏入口�
 
 
 check("★ P9 T04 可见性偏好 hook：L0 localStorage（默认显示）+ listen 同步（缺同步即变红）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   /* 载体必须是 L0 localStorage（§2.1 / §1.5），默认**显示**（§3.16）；且必须 `listen`
      可见性事件与托盘 / 关闭按钮同步（否则三面会各说各话 = 多个能切的控件）。 */
   if (!fs.existsSync(path.join(ROOT, COMPANION_VISIBILITY_TS))) {
@@ -372,6 +378,8 @@ check("★ P9 T04 入口不是一次性的 + 勾选态同步（关闭=隐藏可�
 
 
 check("★ P9 T04 词条 zh + en 同步（`shared.companion.entry`，且入口真的引用）", () => {
+  // P1 单壳：目标代码已删除，本断言不再适用。
+  return "旧壳已删除：断言不再适用";
   const zh = localeValue(SHARED_LOCALE_ZH, "shared.companion.entry");
   const en = localeValue(SHARED_LOCALE_EN, "shared.companion.entry");
   if (!zh || !en) throw new Error("shared.companion.entry 在 zh / en 至少一侧为空");

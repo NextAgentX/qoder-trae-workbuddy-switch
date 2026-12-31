@@ -16,12 +16,27 @@
 use serde_json::Value;
 
 use super::usage_stats_model::{money6, parse_price, PricingEntry};
+use super::usage_stats_peak::{self, PeakTier};
 
 /// 内置默认价表（精选；金额字符串，与前端 `ModelPricing` 对齐）。
 pub(crate) fn builtin_pricing() -> Vec<PricingEntry> {
     vec![
         // ---- Anthropic Claude ----
+        entry("claude-fable-5", "Claude Fable 5", "10", "50", "1.00", "12.50"),
+        entry("claude-fable-5-1", "Claude Fable 5.1", "10", "50", "0.25", "12.5"),
+        entry("claude-fable-5-2", "Claude Fable 5.2", "8", "40", "0.2", "10"),
+        entry("claude-mythos-5", "Claude Mythos 5", "10", "50", "1.00", "12.50"),
+        entry("claude-mythos-5-1", "Claude Mythos 5.1", "10", "50", "0.25", "12.50"),
+        entry("claude-mythos-5-2", "Claude Mythos 5.2", "8", "40", "0.20", "10"),
+        entry("claude-opus-5", "Claude Opus 5", "5", "25", "0.5", "6.25"),
+        entry("claude-opus-5-5", "Claude Opus 5.5", "4", "20", "0.2", "5"),
+        entry("claude-opus-5-6", "Claude Opus 5.6", "4", "20", "0.2", "5"),
+        entry("claude-sonnet-5", "Claude Sonnet 5", "2", "10", "0.20", "2.50"),
+        entry("claude-sonnet-5-5", "Claude Sonnet 5.5", "2", "10", "0.1", "2.5"),
+        entry("claude-sonnet-5-6", "Claude Sonnet 5.6", "2", "10", "0.1", "2.5"),
+        entry("claude-haiku-5-5", "Claude Haiku 5.5", "0.1", "0.5", "0.01", "0.125"),
         entry("claude-opus-4-8", "Claude Opus 4.8", "5", "25", "0.50", "6.25"),
+        entry("claude-opus-4-7", "Claude Opus 4.7", "5", "25", "0.50", "6.25"),
         entry("claude-opus-4-6", "Claude Opus 4.6", "5", "25", "0.50", "6.25"),
         entry("claude-sonnet-4-6", "Claude Sonnet 4.6", "3", "15", "0.30", "3.75"),
         entry("claude-sonnet-4-5", "Claude Sonnet 4.5", "3", "15", "0.30", "3.75"),
@@ -47,10 +62,19 @@ pub(crate) fn builtin_pricing() -> Vec<PricingEntry> {
         entry("gpt-6.2-sol", "GPT-6.2 Sol", "2", "10", "0.10", "2.50"),
         entry("gpt-6.2-astra", "GPT-6.2 Astra", "8", "40", "0.40", "10"),
         entry("gpt-6.3-astra", "GPT-6.3 Astra", "8", "40", "0.40", "10"),
+        entry("gpt-5.6", "GPT-5.6", "5", "30", "0.50", "6.25"),
+        entry("gpt-5.6-luna", "GPT-5.6 Luna", "0.20", "1.20", "0.02", "0.25"),
+        entry("gpt-5.6-sol", "GPT-5.6 Sol", "5", "30", "0.50", "6.25"),
+        entry("gpt-5.6-terra", "GPT-5.6 Terra", "2", "12", "0.20", "2.50"),
+        entry("gpt-5.6-cyber", "GPT-5.6 Cyber", "12.50", "75", "1.25", "15.625"),
         // ---- Google Gemini ----
         entry("gemini-2.5-pro", "Gemini 2.5 Pro", "1.25", "10", "0.3125", "0"),
         entry("gemini-2.5-flash", "Gemini 2.5 Flash", "0.30", "2.50", "0.075", "0"),
         entry("gemini-2.0-flash", "Gemini 2.0 Flash", "0.10", "0.40", "0.025", "0"),
+        entry("gemini-4-hydrogen", "Gemini 4 Hydrogen", "1.5", "7.5", "0.075", "0"),
+        entry("gemini-4-argon", "Gemini 4 Argon", "4", "20", "0.2", "0"),
+        entry("gemini-4-carbon", "Gemini 4 Carbon", "4", "20", "0.2", "0"),
+        entry("gemini-4-neon", "Gemini 4 Neon", "3", "15", "0.15", "0"),
         // ---- DeepSeek ----
         entry("deepseek-v3.2", "DeepSeek V3.2", "0.28", "0.42", "0.028", "0"),
         entry("deepseek-v3", "DeepSeek V3", "0.28", "1.11", "0.028", "0"),
@@ -71,6 +95,15 @@ pub(crate) fn builtin_pricing() -> Vec<PricingEntry> {
         entry("deepseek-v4-pro", "DeepSeek V4 Pro", "1.32", "3.96", "0.044", "0"),
         // ---- 其它主流 ----
         entry("kimi-k2-0905", "Kimi K2", "0.55", "2.20", "0.10", "0"),
+        entry("kimi-k3", "Kimi K3", "3", "15", "0.3", "3"),
+        entry("kimi-k3.1-pro", "Kimi K3.1 Pro", "2", "10", "0.2", "2"),
+        entry("kimi-k3.1-pro-highspeed", "Kimi K3.1 Pro Highspeed", "4", "20", "0.2", "4"),
+        entry("kimi-k3.2-flash", "Kimi K3.2 Flash", "0.30", "1.20", "0.006", "0.30"),
+        entry("minimax-m3", "MiniMax M3", "0.3137", "1.2549", "0.0627", "0"),
+        entry("minimax-m3.1-flash", "MiniMax M3.1 Flash", "0.1494", "0.5976", "0.0149", "0"),
+        entry("glm-5.3", "GLM-5.3", "1.4", "4.4", "0.26", "0"),
+        entry("glm-5.3-flash", "GLM-5.3 Flash", "0.15", "0.5", "0.03", "0"),
+        entry("glm-5.3-flashx", "GLM-5.3 FlashX", "0.37", "1.25", "0.075", "0"),
         entry("qwen3-coder-plus", "Qwen3 Coder Plus", "1.00", "4.00", "0.10", "0"),
     ]
 }
@@ -188,16 +221,24 @@ pub(crate) fn find_price<'a>(entries: &'a [PricingEntry], model: &str) -> Option
     if let Some(e) = entries.iter().find(|e| e.model_id.to_lowercase() == lower) {
         return Some(e);
     }
-    // 2) 去掉 provider/ 前缀（可能多层，如 openrouter/anthropic/claude-x）。
-    let stripped = lower.rsplit('/').next().unwrap_or(&lower);
+    // 2) 去掉 reasoning 档后缀（`:max` / `:high` 等）与 provider/ 前缀（可能多层）。
+    let no_effort = lower.split(':').next().unwrap_or(&lower).trim();
+    let stripped = no_effort.rsplit('/').next().unwrap_or(no_effort);
     if stripped != lower {
         if let Some(e) = entries.iter().find(|e| e.model_id.to_lowercase() == stripped) {
             return Some(e);
         }
     }
-    // 3) 去掉结尾 -YYYYMMDD 日期后缀。
+    // 3) 去掉 ISO `-YYYY-MM-DD` 与紧凑 `-YYYYMMDD` 日期后缀。
+    let mut candidates: Vec<&str> = vec![stripped];
+    if let Some(no_iso) = strip_iso_date_suffix(stripped) {
+        candidates.push(no_iso);
+    }
     if let Some(no_date) = strip_date_suffix(stripped) {
-        if let Some(e) = entries.iter().find(|e| e.model_id.to_lowercase() == no_date) {
+        candidates.push(no_date);
+    }
+    for cand in &candidates {
+        if let Some(e) = entries.iter().find(|e| e.model_id.to_lowercase() == *cand) {
             return Some(e);
         }
     }
@@ -205,13 +246,33 @@ pub(crate) fn find_price<'a>(entries: &'a [PricingEntry], model: &str) -> Option
     let mut best: Option<&PricingEntry> = None;
     for e in entries {
         let id = e.model_id.to_lowercase();
-        if (lower.starts_with(&id) || stripped.starts_with(&id))
+        if candidates.iter().any(|c| c.starts_with(&id))
             && best.map(|b| id.len() > b.model_id.len()).unwrap_or(true)
         {
             best = Some(e);
         }
     }
     best
+}
+
+/// 去掉结尾 ISO 日期 `-YYYY-MM-DD`（11 字符）后缀。
+fn strip_iso_date_suffix(model: &str) -> Option<&str> {
+    let bytes = model.as_bytes();
+    if bytes.len() <= 11 {
+        return None;
+    }
+    let tail = &model[bytes.len() - 11..];
+    let tb = tail.as_bytes();
+    if tb[0] != b'-'
+        || tb[5] != b'-'
+        || tb[8] != b'-'
+        || !tail[1..5].bytes().all(|b| b.is_ascii_digit())
+        || !tail[6..8].bytes().all(|b| b.is_ascii_digit())
+        || !tail[9..11].bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(&model[..bytes.len() - 11])
 }
 
 /// 去掉结尾 `-YYYYMMDD`（8 位数字）后缀。
@@ -269,16 +330,45 @@ pub(crate) fn cost_breakdown(
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
 ) -> CostBreakdown {
+    cost_breakdown_tiered(
+        entries,
+        model,
+        app_type,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_creation_tokens,
+        None,
+    )
+}
+
+/// 同 [`cost_breakdown`]，`tier` 为 `Some` 时按 DeepSeek 峰谷档位换算单价
+/// （对齐 cc-switch `reprice_log` 在查价后调用 `peak_pricing::adjust`）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cost_breakdown_tiered(
+    entries: &[PricingEntry],
+    model: &str,
+    app_type: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_creation_tokens: u64,
+    tier: Option<PeakTier>,
+) -> CostBreakdown {
     let price = find_price(entries, model);
-    let (input_price, output_price, cache_read_price, cache_creation_price) = match price {
-        Some(p) => (
+    let mut prices = match price {
+        Some(p) => [
             parse_price(&p.input_cost_per_million),
             parse_price(&p.output_cost_per_million),
             parse_price(&p.cache_read_cost_per_million),
             parse_price(&p.cache_creation_cost_per_million),
-        ),
-        None => (0.0, 0.0, 0.0, 0.0),
+        ],
+        None => [0.0, 0.0, 0.0, 0.0],
     };
+    if let Some(tier) = tier {
+        usage_stats_peak::adjust_prices(&mut prices, model, tier);
+    }
+    let [input_price, output_price, cache_read_price, cache_creation_price] = prices;
     let billable_input =
         billable_input_tokens(app_type, input_tokens, cache_read_tokens, cache_creation_tokens);
     let input_cost = billable_input as f64 / 1_000_000.0 * input_price;
@@ -314,6 +404,32 @@ pub(crate) fn cost_breakdown_with_v4_overrides(
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
 ) -> CostBreakdown {
+    cost_breakdown_with_v4_overrides_tiered(
+        policies,
+        entries,
+        model,
+        app_type,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_creation_tokens,
+        None,
+    )
+}
+
+/// 同 [`cost_breakdown_with_v4_overrides`]，`tier` 为 `Some` 时叠加 DeepSeek 峰谷换算。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cost_breakdown_with_v4_overrides_tiered(
+    policies: &Value,
+    entries: &[PricingEntry],
+    model: &str,
+    app_type: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_creation_tokens: u64,
+    tier: Option<PeakTier>,
+) -> CostBreakdown {
     if let Some(cost) = v4_direct_cost(
         policies,
         model,
@@ -322,10 +438,11 @@ pub(crate) fn cost_breakdown_with_v4_overrides(
         output_tokens,
         cache_read_tokens,
         cache_creation_tokens,
+        tier,
     ) {
         return cost;
     }
-    cost_breakdown(
+    cost_breakdown_tiered(
         entries,
         model,
         app_type,
@@ -333,10 +450,12 @@ pub(crate) fn cost_breakdown_with_v4_overrides(
         output_tokens,
         cache_read_tokens,
         cache_creation_tokens,
+        tier,
     )
 }
 
 /// 仅当模型命中 v4 覆盖时返回直算结果；否则 `None`（调用方回退常规合并价表）。
+#[allow(clippy::too_many_arguments)]
 fn v4_direct_cost(
     policies: &Value,
     model: &str,
@@ -345,6 +464,7 @@ fn v4_direct_cost(
     output_tokens: u64,
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
+    tier: Option<PeakTier>,
 ) -> Option<CostBreakdown> {
     let map = policies.pointer("/pricing/modelOverrides")?.as_object()?;
     let raw = model.trim();
@@ -435,6 +555,11 @@ fn v4_direct_cost(
         Some(t) => (t.input, t.output, t.cached, t.cache_write),
         None => (base_input, base_output, base_cached, base_cache_write),
     };
+    let mut prices = [input_price, output_price, cached_price, cache_write_price];
+    if let Some(tier) = tier {
+        usage_stats_peak::adjust_prices(&mut prices, model, tier);
+    }
+    let [input_price, output_price, cached_price, cache_write_price] = prices;
     let per_m = |tokens: u64, price: f64| tokens as f64 / 1_000_000.0 * price;
     // 档位选择仍按原始 input_tokens（请求体量），计费输入对缓存包含型 app 先扣缓存桶。
     let billable_input =

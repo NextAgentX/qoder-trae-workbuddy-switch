@@ -131,12 +131,48 @@ pub struct UnifiedApiKeyRecord {
     /// P5 多窗口 / 账号窗口预算（magpie Limit/More 对齐）；旧记录缺省为空。
     #[serde(default)]
     pub budget_windows: Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>,
+    /// 过期时间（Unix 毫秒）；`None` = 永不过期。过期后鉴权返回 401 `key_expired`（移植 magpie
+    /// `access/issue.go` 的 Key 过期语义，但不像 magpie 那样后台清理：记录保留，便于续期）。
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// 只读 Key（移植 magpie `gateway/readonly.go`）：只允许读元数据端点（`/status`、`/v1/models`），
+    /// 拒绝一切模型调用与业务转发。
+    #[serde(default)]
+    pub read_only: bool,
+    /// 按 Key 路由（移植 magpie `access.Key.Routing`）：覆盖来源级 `upstream_routing` 的选号策略名
+    /// （内置策略或已注册自定义策略）。`None` = 跟随来源 / 分组策略。
+    #[serde(default)]
+    pub routing: Option<String>,
+}
+
+/// Key 的访问约束（创建 / 更新共用）：过期时间与只读标记。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeyAccessLimits {
+    pub expires_at: Option<i64>,
+    pub read_only: bool,
+}
+
+impl KeyAccessLimits {
+    /// 校验过期时间：若设置，必须晚于当前时刻（不拒绝创建一把出生即过期的 Key）。
+    pub fn validate(&self, now_ms: i64) -> Result<(), String> {
+        if let Some(at) = self.expires_at {
+            if at <= now_ms {
+                return Err("过期时间必须晚于当前时间".to_string());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl UnifiedApiKeyRecord {
     /// 是否处于启用态。
     pub fn is_active(&self) -> bool {
         self.revoked_at.is_none()
+    }
+
+    /// 是否已过有效期（`expires_at <= now_ms`）。
+    pub fn is_expired(&self, now_ms: i64) -> bool {
+        self.expires_at.map(|at| at <= now_ms).unwrap_or(false)
     }
 
     /// 该 Key 是否被授权使用某个命名空间（精确匹配；`namespaces` 含 `*` = 全部命名空间）。
@@ -175,6 +211,10 @@ impl UnifiedApiKeyRecord {
             "modelPatterns": self.model_patterns,
             "aliases": self.model_aliases,
             "budgetWindows": self.budget_windows,
+            "expiresAt": self.expires_at,
+            "readOnly": self.read_only,
+            "expired": self.is_expired(core_config::now_ms()),
+            "routing": self.routing,
         })
     }
 
@@ -340,22 +380,26 @@ impl UnifiedApiKeyStore {
         Ok(())
     }
 
-    /// P5：校验多窗口预算（金额必须有限且 > 0；账号维度非空）。
+    /// P5：校验多窗口预算（金额必须有限且 > 0；账号维度非空；定长周期自洽；每 Key ≤3 条且不重复）。
     pub fn validate_budget_windows(
         windows: &[buddy_switch_core::modules::pricing::BudgetWindowLimit],
     ) -> Result<(), String> {
-        for limit in windows {
-            if !limit.amount.is_finite() || limit.amount <= 0.0 {
+        if windows.len() > buddy_switch_core::modules::pricing::MAX_BUDGET_WINDOWS {
+            return Err(format!(
+                "每把 Key 最多 {} 条窗口预算，收到 {} 条",
+                buddy_switch_core::modules::pricing::MAX_BUDGET_WINDOWS,
+                windows.len()
+            ));
+        }
+        for (index, limit) in windows.iter().enumerate() {
+            limit.validate()?;
+            if windows[..index].iter().any(|prev| prev.same_window(limit)) {
                 return Err(format!(
-                    "预算窗口 `{}`/`{}` 的限额必须大于 0",
+                    "窗口预算重复：`{}`/`{}`（账号 {}）",
                     limit.window.as_str(),
-                    limit.metric.as_str()
+                    limit.metric.as_str(),
+                    limit.account.as_deref().unwrap_or("*")
                 ));
-            }
-            if let Some(account) = &limit.account {
-                if account.trim().is_empty() {
-                    return Err("账号窗口预算的账号标识不能为空".to_string());
-                }
             }
         }
         Ok(())
@@ -480,6 +524,8 @@ impl UnifiedApiKeyStore {
     }
 
     /// P5：创建 Key 并附带模式化授权（`model_patterns`）与模型别名（`aliases`）。
+    ///
+    /// 保留十参签名 ⇒ 存量调用点零改动（等价于「永不过期 + 非只读」）。
     #[allow(clippy::too_many_arguments)]
     pub fn create_with_binding_ext(
         &self,
@@ -494,12 +540,44 @@ impl UnifiedApiKeyStore {
         model_aliases: std::collections::BTreeMap<String, String>,
         budget_windows: Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>,
     ) -> Result<(UnifiedApiKeyRecord, String), String> {
+        self.create_with_binding_ext_limits(
+            name,
+            namespaces,
+            biz_namespace,
+            custom_key,
+            client,
+            model_plan,
+            models,
+            model_patterns,
+            model_aliases,
+            budget_windows,
+            KeyAccessLimits::default(),
+        )
+    }
+
+    /// 创建 Key 并附带访问约束（过期时间 / 只读标记；`expires_at` 需晚于当前时间）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with_binding_ext_limits(
+        &self,
+        name: String,
+        namespaces: Vec<String>,
+        biz_namespace: Option<String>,
+        custom_key: Option<String>,
+        client: Option<String>,
+        model_plan: Option<String>,
+        models: Vec<String>,
+        model_patterns: Vec<String>,
+        model_aliases: std::collections::BTreeMap<String, String>,
+        budget_windows: Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>,
+        limits: KeyAccessLimits,
+    ) -> Result<(UnifiedApiKeyRecord, String), String> {
         self.ensure_custom_key_available(custom_key.as_deref())?;
         Self::validate_authorization(&namespaces, biz_namespace.as_deref())?;
         Self::validate_client_binding(client.as_deref(), model_plan.as_deref(), &models)?;
         Self::validate_model_patterns(&model_patterns)?;
         Self::validate_model_aliases(&model_aliases)?;
         Self::validate_budget_windows(&budget_windows)?;
+        limits.validate(core_config::now_ms())?;
         let (plaintext, prefix, suffix) = resolve_key_plaintext(
             custom_key,
             || format!("{UNIFIED_KEY_PREFIX}{}", uuid::Uuid::new_v4().simple()),
@@ -534,6 +612,9 @@ impl UnifiedApiKeyStore {
             model_patterns,
             model_aliases,
             budget_windows,
+            expires_at: limits.expires_at,
+            read_only: limits.read_only,
+            routing: None,
         };
         let mut records = self.load();
         records.push(record.clone());
@@ -587,10 +668,12 @@ impl UnifiedApiKeyStore {
             models,
             Vec::new(),
             std::collections::BTreeMap::new(),
+            None,
         )
     }
 
-    /// P5：改绑模型清单，并同步模式化授权与别名。
+    /// P5：改绑模型清单，并同步模式化授权与别名；`budget_windows: Some` 时一并替换窗口预算
+    /// （`None` = 保持原窗口不动，避免「只改模型」意外清空限额）。
     pub fn update_client_binding_ext(
         &self,
         id: &str,
@@ -599,10 +682,14 @@ impl UnifiedApiKeyStore {
         models: Vec<String>,
         model_patterns: Vec<String>,
         model_aliases: std::collections::BTreeMap<String, String>,
+        budget_windows: Option<Vec<buddy_switch_core::modules::pricing::BudgetWindowLimit>>,
     ) -> Result<(), String> {
         Self::validate_client_binding(client.as_deref(), model_plan.as_deref(), &models)?;
         Self::validate_model_patterns(&model_patterns)?;
         Self::validate_model_aliases(&model_aliases)?;
+        if let Some(windows) = &budget_windows {
+            Self::validate_budget_windows(windows)?;
+        }
         let mut records = self.load();
         let mut found = false;
         for record in records.iter_mut() {
@@ -615,6 +702,9 @@ impl UnifiedApiKeyStore {
             record.models = models;
             record.model_patterns = model_patterns;
             record.model_aliases = model_aliases;
+            if let Some(windows) = budget_windows.clone() {
+                record.budget_windows = windows;
+            }
             break;
         }
         if !found {
@@ -745,6 +835,72 @@ impl UnifiedApiKeyStore {
         self.save(&records)
     }
 
+    /// 校验并归一「按 Key 路由」策略名（移植 magpie `CleanRouting`）。
+    ///
+    /// - 空 / `follow` / `group` / `default` ⇒ `None`（跟随来源策略）；
+    /// - 内置策略（含别名）或已注册自定义策略 ⇒ 归一成小写名字；
+    /// - 其余（含 `smart` —— 本仓没有 magpie 的组内 smart 语义）明确拒绝，不静默回落。
+    pub fn validate_routing(raw: Option<&str>) -> Result<Option<String>, String> {
+        let value = raw.unwrap_or("").trim().to_ascii_lowercase();
+        if matches!(value.as_str(), "" | "follow" | "group" | "default") {
+            return Ok(None);
+        }
+        // `RoutingStrategy::parse` 覆盖内置规范名 / 别名与已注册自定义策略；未注册回落 None。
+        if crate::sources::routing::RoutingStrategy::parse(Some(&value)).is_some() {
+            return Ok(Some(value));
+        }
+        Err(format!(
+            "routing 策略名不受支持：{raw:?}（留空跟随来源；可选内置 {} 或已注册自定义策略名）",
+            crate::sources::routing::SUPPORTED_ROUTINGS.join(" / ")
+        ))
+    }
+
+    /// 更新某把 Key 的**按 Key 路由**（覆盖来源级选号策略）。不动其它任何字段。
+    pub fn update_routing(&self, id: &str, routing: Option<String>) -> Result<(), String> {
+        let normalized = Self::validate_routing(routing.as_deref())?;
+        let mut records = self.load();
+        let mut found = false;
+        for record in records.iter_mut() {
+            if record.id == id {
+                record.routing = normalized;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err("API Key 不存在".to_string());
+        }
+        self.save(&records)
+    }
+
+    /// 更新某把 Key 的访问约束（过期时间 / 只读标记；移植 magpie `Key expires` + `readOnly`）。
+    ///
+    /// 独立入口（不并进 `update_policy` / `update_authorization`）：这两个维度分别是
+    /// 「这把 Key 何时失效、是否只读」，与配额策略、命名空间授权正交，混在一起会导致
+    /// 「只续期」意外覆盖策略 / 授权。
+    /// 校验：`expires_at` 若设置必须晚于当前时间；不改 id / hash / 明文 / 吊销态 / 其它字段。
+    pub fn update_access(
+        &self,
+        id: &str,
+        limits: KeyAccessLimits,
+    ) -> Result<(), String> {
+        limits.validate(core_config::now_ms())?;
+        let mut records = self.load();
+        let mut found = false;
+        for record in records.iter_mut() {
+            if record.id == id {
+                record.expires_at = limits.expires_at;
+                record.read_only = limits.read_only;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err("API Key 不存在".to_string());
+        }
+        self.save(&records)
+    }
+
     pub fn revoke(&self, id: &str) -> Result<(), String> {
         let mut records = self.load();
         if !records.iter().any(|record| record.id == id) {
@@ -842,6 +998,108 @@ mod tests {
             "trae-cn".into(),
             "trae-global".into(),
         ]
+    }
+
+    /// Key expires / readOnly：创建落盘、masked 暴露、过期校验、update_access 可改且不碰其它字段。
+    #[test]
+    fn access_limits_validate_and_update_without_touching_other_fields() {
+        let (store, _dir) = temp_store();
+        let now = buddy_switch_core::modules::config::now_ms();
+        let (record, _) = store
+            .create_with_binding_ext_limits(
+                "只读".into(),
+                all_four(),
+                None,
+                Some("uni-access-key-0001".into()),
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+                std::collections::BTreeMap::new(),
+                Vec::new(),
+                KeyAccessLimits {
+                    expires_at: Some(now + 60_000),
+                    read_only: true,
+                },
+            )
+            .expect("创建带访问限制的 Key");
+        assert!(record.read_only);
+        assert_eq!(record.expires_at, Some(now + 60_000));
+        let masked = record.masked();
+        assert_eq!(masked["readOnly"], true);
+        assert_eq!(masked["expired"], false);
+        assert_eq!(masked["expiresAt"], now + 60_000);
+
+        // 出生即过期 ⇒ 拒绝且不落盘。
+        let count_before = store.list().len();
+        let error = store
+            .create_with_binding_ext_limits(
+                "过期".into(),
+                all_four(),
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+                std::collections::BTreeMap::new(),
+                Vec::new(),
+                KeyAccessLimits {
+                    expires_at: Some(now - 1),
+                    read_only: false,
+                },
+            )
+            .expect_err("过期时间必须晚于当前时间");
+        assert!(error.contains("晚于当前时间"), "{error}");
+        assert_eq!(store.list().len(), count_before, "被拒时不得落盘");
+
+        // update_access：清过期 + 取消只读，不动命名空间 / hash / 明文。
+        store
+            .update_access(
+                &record.id,
+                KeyAccessLimits {
+                    expires_at: None,
+                    read_only: false,
+                },
+            )
+            .expect("更新访问限制");
+        let listed = store
+            .list()
+            .into_iter()
+            .find(|item| item.id == record.id)
+            .expect("记录仍在");
+        assert!(!listed.read_only);
+        assert_eq!(listed.expires_at, None);
+        assert_eq!(listed.hash, record.hash);
+        assert_eq!(listed.namespaces, record.namespaces);
+        // 明文仍可通过原明文校验（verify 仍认这把 Key）。
+        assert!(store.verify("uni-access-key-0001").is_some());
+
+        // 非法过期时间 / 不存在的 id 一律拒绝。
+        assert!(store
+            .update_access(
+                &record.id,
+                KeyAccessLimits {
+                    expires_at: Some(now - 1),
+                    read_only: true,
+                },
+            )
+            .is_err());
+        assert!(store
+            .update_access(
+                "no-such-id",
+                KeyAccessLimits {
+                    expires_at: None,
+                    read_only: true,
+                },
+            )
+            .is_err());
+
+        // 过期判定 + masked 的 expired 字段。
+        let mut expired = listed;
+        expired.expires_at = Some(now - 1);
+        assert!(expired.is_expired(now));
+        assert_eq!(expired.masked()["expired"], true);
     }
 
     /// 自定义密钥查重：同 `hash` 只能有一条记录，被拒时不落盘。
@@ -1363,6 +1621,80 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// B1：改绑时可替换窗口预算；`None` 保持原窗口；非法周期拒绝且不改动已存窗口。
+    #[test]
+    fn update_binding_can_replace_budget_windows() {
+        use buddy_switch_core::modules::pricing::{BudgetMetric, BudgetWindowKind, BudgetWindowLimit};
+        let (store, dir) = temp_store();
+        let (record, _) = store
+            .create("k".into(), vec!["wb-cn".into()], None)
+            .unwrap();
+
+        let window = BudgetWindowLimit {
+            window: BudgetWindowKind::Days,
+            metric: BudgetMetric::Usd,
+            amount: 3.0,
+            account: None,
+            days: Some(7),
+            hours: None,
+            models: Vec::new(),
+        };
+        store
+            .update_client_binding_ext(
+                &record.id,
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+                Default::default(),
+                Some(vec![window.clone()]),
+            )
+            .unwrap();
+        let stored = store.list().into_iter().find(|r| r.id == record.id).unwrap();
+        assert_eq!(stored.budget_windows, vec![window.clone()]);
+
+        // None ⇒ 保持原窗口不动（只改客户端绑定）。
+        store
+            .update_client_binding_ext(
+                &record.id,
+                Some("codex".into()),
+                None,
+                Vec::new(),
+                Vec::new(),
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        let stored = store.list().into_iter().find(|r| r.id == record.id).unwrap();
+        assert_eq!(stored.budget_windows, vec![window]);
+
+        // 非法周期（days 缺失）⇒ 拒绝；已存窗口不变。
+        let bad = BudgetWindowLimit {
+            window: BudgetWindowKind::Days,
+            metric: BudgetMetric::Usd,
+            amount: 1.0,
+            account: None,
+            days: None,
+            hours: None,
+            models: Vec::new(),
+        };
+        let error = store
+            .update_client_binding_ext(
+                &record.id,
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+                Default::default(),
+                Some(vec![bad]),
+            )
+            .unwrap_err();
+        assert!(error.contains("days"), "{error}");
+        let stored = store.list().into_iter().find(|r| r.id == record.id).unwrap();
+        assert_eq!(stored.budget_windows.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// D3：按客户端过滤 Key。
     #[test]
     fn list_for_client_filters_bindings() {
@@ -1415,5 +1747,29 @@ mod tests {
         assert!(records[0].client.is_none());
         assert!(records[0].model_plan.is_none());
         assert!(records[0].models.is_empty());
+        assert!(records[0].routing.is_none());
+    }
+
+    /// 按 Key 路由（移植 magpie `access.Key.Routing`）：校验、落盘、清空都不动其它字段。
+    #[test]
+    fn key_routing_validates_and_updates_without_touching_other_fields() {
+        let (store, dir) = temp_store();
+        let (record, _) = store.create("r".into(), vec!["wb-cn".into()], None).unwrap();
+        // 非法 / 本仓不支持的策略名明确拒绝，不静默回落。
+        let err = store.update_routing(&record.id, Some("bogus".into())).unwrap_err();
+        assert!(err.contains("routing"), "{err}");
+        assert!(store.update_routing(&record.id, Some("smart".into())).is_err());
+        // 内置规范名 / 别名归一为小写。
+        store.update_routing(&record.id, Some(" FAST ".into())).unwrap();
+        let stored = store.list().into_iter().find(|r| r.id == record.id).unwrap();
+        assert_eq!(stored.routing.as_deref(), Some("fast"));
+        assert_eq!(stored.masked()["routing"], json!("fast"));
+        // 授权 / 策略未被动。
+        assert_eq!(stored.namespaces, vec!["wb-cn".to_string()]);
+        assert_eq!(stored.quota_mode, QuotaMode::Unlimited);
+        // follow / 空 / null ⇒ 清空为 None。
+        store.update_routing(&record.id, Some("follow".into())).unwrap();
+        assert!(store.list().into_iter().all(|r| r.routing.is_none()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

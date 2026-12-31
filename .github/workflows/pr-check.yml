@@ -56,6 +56,21 @@ jobs:
       - name: Build (tsc + contract checks + vite)
         run: npm run build
 
+  # ★ P5：文档事实源门禁（独立 job，秒级）。
+  # - `docs/README.md` 的相对 `.md` 链接必须存在；
+  # - `docs/specs/` 被索引文档开头必须有「状态」行（`DECISIONS` / `VOCABULARY` 豁免）。
+  # 不跑 `npm ci`：check-docs 只读仓库文件，零依赖。
+  docs:
+    name: Docs links + status lines
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Docs gate
+        run: node scripts/check-docs.cjs
+
   rust:
     name: Rust fmt / clippy / test
     runs-on: ubuntu-latest
@@ -544,7 +559,8 @@ jobs:
     # 是为了让两个 job 并行跑完、失败信息一次性看全。
     if: always()
     # WS-27：追加 clippy-budget（增量冻结）与 rust-windows-lib（Windows core lib 测试）。
-    needs: [frontend, rust, rust-macos, rust-windows, clippy-budget, rust-windows-lib]
+    # P5：追加 docs（README 链接 + specs 状态行）。
+    needs: [frontend, rust, rust-macos, rust-windows, clippy-budget, rust-windows-lib, docs]
     steps:
       # `skipped` 视为通过：某个 job 因条件未触发而跳过时，不该把整轮门禁判成红。
       # `failure` 一律算不通过；`cancelled` / `abandoned` 也一律算不通过
@@ -575,7 +591,7 @@ jobs:
           # 会**静默通过**（那是比 macOS 更危险的一处漏判）。
           # WS-27 起追加 clippy-budget 与 rust-windows-lib：二者在 paths 不匹配时
           # 以 skipped 收尾（job 内 gate early-exit），skipped 视为通过。
-          for r in "${{ needs.frontend.result }}" "${{ needs.rust.result }}" "${{ needs.rust-windows.result }}" "${{ needs.clippy-budget.result }}" "${{ needs.rust-windows-lib.result }}"; do
+          for r in "${{ needs.frontend.result }}" "${{ needs.rust.result }}" "${{ needs.rust-windows.result }}" "${{ needs.clippy-budget.result }}" "${{ needs.rust-windows-lib.result }}" "${{ needs.docs.result }}"; do
             case "$r" in
               success|skipped) ;;
               *) FAIL=1 ;;
@@ -589,7 +605,7 @@ jobs:
             echo "::warning title=macOS 校验本轮未执行::rust-macos=$MACOS_RESULT —— 本轮没有验证任何 macOS 代码（平台侧取消/放弃/跳过，与本次改动无关）。其余平台结果仍严格判定。连续多轮出现请检查 macos-15 runner 是否又被退役。"
           fi
           if [ -n "$FAIL" ]; then
-            echo "::error::PR 校验未通过（frontend=${{ needs.frontend.result }}, rust=${{ needs.rust.result }}, rust-macos=${{ needs.rust-macos.result }}, rust-windows=${{ needs.rust-windows.result }}, clippy-budget=${{ needs.clippy-budget.result }}, rust-windows-lib=${{ needs.rust-windows-lib.result }}）"
+            echo "::error::PR 校验未通过（frontend=${{ needs.frontend.result }}, rust=${{ needs.rust.result }}, rust-macos=${{ needs.rust-macos.result }}, rust-windows=${{ needs.rust-windows.result }}, clippy-budget=${{ needs.clippy-budget.result }}, rust-windows-lib=${{ needs.rust-windows-lib.result }}, docs=${{ needs.docs.result }}）"
             exit 1
           fi
           echo "PR 校验通过"

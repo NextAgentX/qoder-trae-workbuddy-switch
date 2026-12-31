@@ -819,11 +819,30 @@ mod wincred {
 }
 
 /// 读取既有主密钥文件；字节长度不对判为 [`CryptoAtRestError::MasterKeyCorrupt`]。
+///
+/// 主密钥被全 0 / 截断时优先回退同目录 `master.key.bak`（写前由
+/// [`write_master_key_file`] 保留）；`.bak` 也不可用才保持原错误（拒绝静默重建新钥）。
 fn read_master_key_file() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
     let path = master_key_path();
     let mut bytes =
         std::fs::read(&path).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
-    if bytes.len() != MASTER_KEY_LEN {
+    if bytes.len() != MASTER_KEY_LEN || bytes.iter().all(|byte| *byte == 0) {
+        let reason = if bytes.len() != MASTER_KEY_LEN {
+            "主密钥长度不对"
+        } else {
+            "主密钥全为 0"
+        };
+        if let Ok(mut backup) = std::fs::read(super::lastgood::bak_path(&path)) {
+            if backup.len() == MASTER_KEY_LEN && backup.iter().any(|byte| *byte != 0) {
+                let mut key = [0u8; MASTER_KEY_LEN];
+                key.copy_from_slice(&backup);
+                zeroize(&mut backup);
+                zeroize(&mut bytes);
+                super::lastgood::note_recovery(&path, reason);
+                return Ok(key);
+            }
+            zeroize(&mut backup);
+        }
         zeroize(&mut bytes);
         return Err(CryptoAtRestError::MasterKeyCorrupt);
     }
@@ -834,11 +853,17 @@ fn read_master_key_file() -> Result<[u8; MASTER_KEY_LEN], CryptoAtRestError> {
 }
 
 /// 把主密钥写入文件兜底（0600 / Windows DACL）。
+///
+/// 覆盖前把现有仍是 32B 的有效主密钥保留为 `master.key.bak`。
 fn write_master_key_file(key: &[u8; MASTER_KEY_LEN]) -> Result<(), CryptoAtRestError> {
     let path = master_key_path();
     config::ensure_private_dir(&config::store_dir())
         .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
-    config::atomic_write_bytes(&path, key)
+    super::lastgood::keep_before_write(&path, |candidate| {
+        candidate.len() == MASTER_KEY_LEN && candidate.iter().any(|byte| *byte != 0)
+    })
+    .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
+    config::atomic_write_bytes_with_fsync(&path, key, true)
         .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     tighten_windows_dacl(&path)
 }
@@ -1152,8 +1177,11 @@ pub fn seal_file(path: &Path, plaintext: &[u8]) -> Result<(), CryptoAtRestError>
         config::ensure_private_dir(parent)
             .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     }
+    // 写前保留上一份可解密副本到 `.bak`（损坏的旧文件旁存 `.bad-*`，不动既有 `.bak`）。
+    super::lastgood::keep_before_write(path, |candidate| open_local(candidate).is_ok())
+        .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     let sealed = seal_local(plaintext)?;
-    config::atomic_write_bytes(path, &sealed)
+    config::atomic_write_bytes_with_fsync(path, &sealed, true)
         .map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
     tighten_windows_dacl(path)?;
     Ok(())
@@ -1161,15 +1189,34 @@ pub fn seal_file(path: &Path, plaintext: &[u8]) -> Result<(), CryptoAtRestError>
 
 /// 读取落盘文件：`BSWL` 信封解密；旧明文文件原样返回（向后兼容读入）。
 ///
-/// 密封信封解密失败（篡改 / 主密钥不符）显式报错，不回退成明文猜测。
+/// 密封信封解密失败（篡改 / 主密钥不符）时先尝试 `last-good` 的 `.bak` 副本；
+/// 两者都不可用才显式报错，不回退成明文猜测。
 pub fn open_file(path: &Path) -> Result<Vec<u8>, CryptoAtRestError> {
     let raw = std::fs::read(path).map_err(|error| CryptoAtRestError::Io(error.to_string()))?;
-    open_local(&raw)
+    match open_local(&raw) {
+        Ok(plaintext) => Ok(plaintext),
+        Err(error) => match recover_bak_plaintext(path, &raw) {
+            Some(plaintext) => Ok(plaintext),
+            None => Err(error),
+        },
+    }
+}
+
+/// 尝试从同目录 `.bak` 读回可解密的上一版；成功时登记恢复提示。
+fn recover_bak_plaintext(path: &Path, bad: &[u8]) -> Option<Vec<u8>> {
+    let backup = std::fs::read(super::lastgood::bak_path(path)).ok()?;
+    if !super::lastgood::is_valid_nonempty(&backup, |candidate| open_local(candidate).is_ok()) {
+        return None;
+    }
+    let plaintext = open_local(&backup).ok()?;
+    super::lastgood::note_recovery(path, &super::lastgood::describe_bad(bad));
+    Some(plaintext)
 }
 
 /// 受控读取落盘文件：区分「缺失」与「损坏」。
 ///
-/// - `Ok(None)`：文件缺失 / 空文件（等价于空库，不是损坏）；
+/// - `Ok(None)`：文件缺失 / 空文件（等价于空库，不是损坏）；但若存在有效 `.bak`，
+///   空文件（崩溃残留）会从 `.bak` 恢复；
 /// - `Ok(Some(bytes))`：明文字节（旧明文原样放行，或解密封装后的明文）；
 /// - `Err`：信封损坏 / 篡改 / 主密钥不符（不回落明文猜测），调用方不得在损坏库上直接覆盖写。
 pub fn open_file_checked(path: &Path) -> Result<Option<Vec<u8>>, CryptoAtRestError> {
@@ -1178,11 +1225,23 @@ pub fn open_file_checked(path: &Path) -> Result<Option<Vec<u8>>, CryptoAtRestErr
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(CryptoAtRestError::Io(error.to_string())),
     };
-    if raw.is_empty() {
-        return Ok(None);
+    if raw.is_empty() || raw.iter().all(|byte| *byte == 0) {
+        if let Some(plaintext) = recover_bak_plaintext(path, &raw) {
+            return Ok(Some(plaintext));
+        }
+        // 空文件与历史一致视为「无内容」；全 0 文件交给 open_local 按明文透传，
+        // 由调用方 JSON 解析层发现损坏（不会静默当成已加密的空库）。
+        if raw.is_empty() {
+            return Ok(None);
+        }
     }
-    let plaintext = open_local(&raw)?;
-    Ok(Some(plaintext))
+    match open_local(&raw) {
+        Ok(plaintext) => Ok(Some(plaintext)),
+        Err(error) => match recover_bak_plaintext(path, &raw) {
+            Some(plaintext) => Ok(Some(plaintext)),
+            None => Err(error),
+        },
+    }
 }
 
 /// 待迁移明文库在首次密封落盘前备份到 `backup_dir/`（迁移幂等：已密封 / 缺失不重复备份）。

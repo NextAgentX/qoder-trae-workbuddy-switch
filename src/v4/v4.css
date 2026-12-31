@@ -1,7 +1,39 @@
 /* 配色（2026-12-24 用户指示）：整体中性灰黑，不用墨绿/藏蓝。
    主色是「近白」（深色）/「近黑」（浅色）的单色强调 —— 开关、主按钮、当前页签、进度条都用它；
-   绿色只保留给 --success 等语义状态，不再作为主题色。 */
-#v4-app{
+   绿色只保留给 --success 等语义状态，不再作为主题色。
+
+   P6 · 令牌收敛（旧壳删除后）：令牌定义在文档根 `:root` / `.dark`，不再挂在 `#v4-app`。
+   理由：Radix 弹层 Portal 到 `document.body`，旧的作用域块让弹层拿不到 v4 令牌；
+   旧壳删除后也不存在「第二套主题」，`:root` 是唯一来源（`index.css` 的 shadcn 同名
+   令牌被本文件覆盖，取值与 v4 一致）。 */
+:root{
+  color-scheme:light;
+  --background:oklch(1 0 0);
+  --foreground:oklch(0.2 0.003 270);
+  --card:oklch(1 0 0);
+  --card-2:oklch(0.975 0.002 270);
+  --popover:oklch(1 0 0);
+  --primary:oklch(0.215 0.003 270);
+  /* 主色换成近黑后，主按钮/开关用近白前景（对比度 > 14）。 */
+  --primary-fg:oklch(0.985 0.001 270);
+  --muted:oklch(0.955 0.002 270);
+  --muted-fg:oklch(0.5 0.004 270);
+  --accent:oklch(0.95 0.002 270);
+  --border:oklch(0.905 0.003 270);
+  --border-strong:oklch(0.84 0.004 270);
+  --ring:oklch(0.74 0.002 270);
+  /* v21 对比度：浅色语义色文字压暗到 L≈0.48-0.5，使 .chip.* / .nav-badge / .btn.danger 达到 WCAG AA（≥4.5）。 */
+  --destructive:oklch(0.5 0.2 27.325);
+  --warning:oklch(0.5 0.13 65);
+  --info:oklch(0.48 0.15 245);
+  --success:oklch(0.48 0.13 155);
+  --sidebar:oklch(0.972 0.002 270);
+  --radius:0.75rem;
+  --shadow-sm:0 1px 2px oklch(0 0 0 / .06);
+  --shadow-md:0 4px 16px oklch(0 0 0 / .08);
+  --shadow-lg:0 24px 60px oklch(0 0 0 / .16);
+}
+.dark{
   color-scheme:dark;
   --background:oklch(0.148 0.002 270);
   --foreground:oklch(0.955 0.002 270);
@@ -25,31 +57,6 @@
   --shadow-sm:0 1px 2px oklch(0 0 0 / .3);
   --shadow-md:0 4px 16px oklch(0 0 0 / .36);
   --shadow-lg:0 24px 60px oklch(0 0 0 / .5);
-}
-#v4-app:not(.dark){
-  color-scheme:light;
-  --background:oklch(1 0 0);
-  --foreground:oklch(0.2 0.003 270);
-  --card:oklch(1 0 0);
-  --card-2:oklch(0.975 0.002 270);
-  --popover:oklch(1 0 0);
-  --primary:oklch(0.215 0.003 270);
-  /* 主色换成近黑后，主按钮/开关用近白前景（对比度 > 14）。 */
-  --primary-fg:oklch(0.985 0.001 270);
-  --muted:oklch(0.955 0.002 270);
-  --muted-fg:oklch(0.5 0.004 270);
-  --accent:oklch(0.95 0.002 270);
-  --border:oklch(0.905 0.003 270);
-  --border-strong:oklch(0.84 0.004 270);
-  /* v21 对比度：浅色语义色文字压暗到 L≈0.48-0.5，使 .chip.* / .nav-badge / .btn.danger 达到 WCAG AA（≥4.5）。 */
-  --destructive:oklch(0.5 0.2 27.325);
-  --warning:oklch(0.5 0.13 65);
-  --info:oklch(0.48 0.15 245);
-  --success:oklch(0.48 0.13 155);
-  --sidebar:oklch(0.972 0.002 270);
-  --shadow-sm:0 1px 2px oklch(0 0 0 / .06);
-  --shadow-md:0 4px 16px oklch(0 0 0 / .08);
-  --shadow-lg:0 24px 60px oklch(0 0 0 / .16);
 }
 #v4-app *{box-sizing:border-box}
 /* 会话阅读器（.cc-reader-root / .cc-reader-portal）是从 cc-switch 原样移植的 Tailwind 组件，

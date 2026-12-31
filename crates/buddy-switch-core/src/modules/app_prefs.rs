@@ -4,7 +4,8 @@
 //!
 //! | 偏好 | 读者 | 载体 |
 //! |:---|:---|:---|
-//! | 主题 / 语言 / 作用域快捷键 / 自动检查更新 | 只有渲染层 | `localStorage`（见 `lib/theme.ts` 等） |
+//! | 主题 / 作用域快捷键 / 自动检查更新 | 只有渲染层 | `localStorage`（见 `lib/theme.ts` 等） |
+//! | **界面语言** | **渲染层（首屏 localStorage + 后端二次校正）** | 本模块的 `app_prefs.json`（**刻意的例外**，见下） |
 //! | **关闭窗口时是否隐藏到托盘** | **宿主（Rust）** | 本模块的 `app_prefs.json` |
 //! | **账号授权是否在应用内完成** | **宿主（建授权窗）+ 渲染层（兜底按钮）** | 本模块的 `app_prefs.json` |
 //! | **首次启动的风险确认时间** | 只有渲染层 | 本模块的 `app_prefs.json`（**刻意的例外**，见下） |
@@ -14,6 +15,12 @@
 //! 的证据，产品会重新弹窗、作者手里什么都不剩。所以它跟 `close_to_tray` 一起进
 //! `app_prefs.json`（store 根下、可审计、跨版本与清缓存存续），代价只是随
 //! `get_app_prefs` / `set_app_prefs` 多走一遍命令。
+//!
+//! `language`（P6 · B4「后端设置校正语言」）是第二处例外：首屏仍按 `localStorage`
+//! 同步渲染（无等待），随后用后端值二次校正。理由是两个真实场景 ——
+//! WebUI 在不同浏览器 / 设备打开时 `localStorage` 各自独立，主窗与悬浮窗也可能拿到
+//! 不同快照；语言存后端才能「改一次，处处一致」。**默认空串 = 未设置**，此时前端完全
+//! 沿用 `localStorage`，保证老用户升级后界面语言零变化（不做隐式迁移）。
 //!
 //! 「关闭窗口」这件事发生在 `WindowEvent::CloseRequested` 里，那一刻**没有渲染层参与**
 //! —— `prevent_close()` 必须在 Rust 侧当场决定，晚了窗口已经没了。所以这一项不能像
@@ -58,17 +65,22 @@ pub fn app_prefs_file() -> PathBuf {
 /// 少一次应用切换、且授权窗口的登录态留在本进程里，后续查账号数据不必反复登录。
 /// ★ 它只是**默认路径**，不是硬约束：任何一步失败（窗口建不起来 / 用户点「用浏览器打开」）
 /// 都必须能退回系统浏览器，否则一次建窗失败就等于「登不了账号」。
+///
+/// `language = ""`：空串表示**未设置**，前端沿用 `localStorage`（老用户零变化）。
+/// 只有用户显式切换过语言才会写成 `"zh"` / `"en"`，此时所有窗口 / WebUI 浏览器以它为准。
 pub fn default_app_prefs() -> Value {
     json!({
         "close_to_tray": true,
         "watch_agent_sessions": false,
         "legal_consent_at": 0,
-        "auth_in_app": true
+        "auth_in_app": true,
+        "language": ""
     })
 }
 
 /// 归一化：只认已知键；**按默认值的类型**决定受理哪种输入（布尔键只认布尔、
-/// 时间戳键只认非负整数），否则回落默认值；未知键丢弃。
+/// 时间戳键只认非负整数、语言键只认白名单 `""` 或 8 语言代码），否则回落默认值；
+/// 未知键丢弃。
 ///
 /// 归一化而不是原样透传，理由与 `normalize_switch_config` 相同：配置文件是用户
 /// 可手改的，一个 `"false"`（字符串）如果被当成真值传给 `if`，就会出现
@@ -83,6 +95,16 @@ fn normalize_app_prefs(input: &Value) -> Value {
             let accepted = match default {
                 Value::Bool(_) => obj.get(key).and_then(Value::as_bool).map(Value::Bool),
                 Value::Number(_) => obj.get(key).and_then(Value::as_u64).map(|n| json!(n)),
+                Value::String(_) => obj
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|value| {
+                        matches!(
+                            *value,
+                            "" | "zh" | "zh-TW" | "en" | "de" | "ja" | "ko" | "ru" | "tr"
+                        )
+                    })
+                    .map(|value| json!(value)),
                 _ => None,
             };
             if let Some(value) = accepted {
@@ -121,8 +143,7 @@ fn save_app_prefs_at(path: &Path, prefs: &Value) -> std::io::Result<Value> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let text = serde_json::to_string_pretty(&merged).unwrap_or_default();
-    state_store::write_bytes_atomic(path, text.as_bytes())?;
+    state_store::write_json_atomic(path, &merged)?;
     Ok(merged)
 }
 
@@ -188,8 +209,13 @@ mod tests {
             "账号授权默认在应用内完成；失败路径由调用方退回系统浏览器"
         );
         assert_eq!(
+            d["language"],
+            json!(""),
+            "空串 = 未设置，前端沿用 localStorage（老用户升级后语言零变化）"
+        );
+        assert_eq!(
             d.as_object().unwrap().len(),
-            4,
+            5,
             "每加一个键都要同步这条断言"
         );
     }
@@ -226,7 +252,7 @@ mod tests {
         assert_eq!(stringy["close_to_tray"], json!(true));
         // 未知键丢弃（防止把别的模块的配置误存进来）
         let extra = normalize_app_prefs(&json!({ "close_to_tray": false, "theme": "dark" }));
-        assert_eq!(extra.as_object().unwrap().len(), 4, "只认已知的四个键");
+        assert_eq!(extra.as_object().unwrap().len(), 5, "只认已知的五个键");
         assert!(extra.get("theme").is_none());
         // 非对象输入 ⇒ 全默认
         assert_eq!(normalize_app_prefs(&json!("nope")), default_app_prefs());
@@ -302,6 +328,40 @@ mod tests {
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
             assert_eq!(got, want, "输入 {input} 应得 {want}");
+        }
+    }
+
+    /// `language` 真值表：只认 `""` 与 8 语言 `Locale`（`zh`/`zh-TW`/`en`/`de`/`ja`/`ko`/`ru`/`tr`），其余一律回落空串（= 未设置）。
+    ///
+    /// 空串是刻意的默认：老用户 `app_prefs.json` 里没有这个键，若默认成 `"zh"`，
+    /// 之前在 `localStorage` 选了英文的人升级后会被**静默改回中文**。
+    /// 可证伪性：把白名单放宽成任意字符串 ⇒ `"fr"` 一格变红。
+    #[test]
+    fn language_真值表() {
+        let cases: [(Value, &str); 11] = [
+            (json!({ "language": "zh" }), "zh"),
+            (json!({ "language": "zh-TW" }), "zh-TW"),
+            (json!({ "language": "en" }), "en"),
+            (json!({ "language": "de" }), "de"),
+            (json!({ "language": "ja" }), "ja"),
+            (json!({ "language": "ko" }), "ko"),
+            (json!({ "language": "ru" }), "ru"),
+            (json!({ "language": "tr" }), "tr"),
+            (json!({ "language": "" }), ""),
+            (json!({ "language": "fr" }), ""), // 白名单外 ⇒ 未设置
+            (json!({ "language": 1 }), ""),    // 非字符串 ⇒ 未设置
+        ];
+        // 缺字段与非对象同样回落 ""（单独补断言，避免 `[(Value, &str); N]` 计数漂移）。
+        for extra in [json!({}), json!([])] {
+            assert_eq!(normalize_app_prefs(&extra)["language"], json!(""));
+        }
+        for (input, want) in cases {
+            let got = normalize_app_prefs(&input)
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_string();
+            assert_eq!(got, want, "输入 {input} 应得 {want:?}");
         }
     }
 

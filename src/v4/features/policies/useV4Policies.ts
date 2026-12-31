@@ -103,7 +103,7 @@ export function useV4Policies(): V4PoliciesApi {
     setSaving(true);
     try {
       /* A2-21：串行队列 + save 前重读 + 段级合并，避免多实例陈旧快照整体覆盖。 */
-      const saved = await enqueuePolicySave(async () => {
+      const outcome = await enqueuePolicySave(async () => {
         let fresh: V4Policies | null = null;
         try {
           const freshRes = await api.getV4Policies();
@@ -114,13 +114,22 @@ export function useV4Policies(): V4PoliciesApi {
         }
         const merged = fresh ? mergePoliciesForSave(fresh, policiesRef.current, next) : next;
         const res = await api.saveV4Policies(merged);
-        return res.policies ?? merged;
+        return { policies: res.policies ?? merged, projection: res.projection };
       });
-      policiesRef.current = saved;
-      setPoliciesState(saved);
+      policiesRef.current = outcome.policies;
+      setPoliciesState(outcome.policies);
       /* 侧栏「N 草稿」徽标（真实模式）读的是 get_v4_policies → 保存后通知壳层立即刷新。 */
       try { window.dispatchEvent(new Event("v4:refresh-badges")); } catch { /* 非浏览器环境忽略 */ }
-      toast(okMessage ?? "已保存到本机 v4-policies.json");
+      const projection = outcome.projection;
+      const baseMessage = okMessage ?? "已保存到本机 v4-policies.json";
+      if (projection && (projection.applied.length > 0 || projection.issues.length > 0)) {
+        const parts = [baseMessage];
+        if (projection.applied.length > 0) parts.push(`已投影 ${projection.applied.length} 个指令文件`);
+        if (projection.issues.length > 0) parts.push(`投影提示：${projection.issues[0].message}`);
+        toast(parts.join("；"));
+      } else {
+        toast(baseMessage);
+      }
       return true;
     } catch (e) {
       toast(`保存失败：${api.asError(e)}`);

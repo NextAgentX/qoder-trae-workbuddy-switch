@@ -472,6 +472,17 @@ pub async fn responses_for_region(
                     return resp;
                 }
                 let accumulator = CompletionAccumulator::from_sse(&text);
+                // 缓存感知亲和：命中前缀缓存 ⇒ 该会话粘性绑定续期并拉长 TTL。
+                relay::note_sticky_cache_hit(
+                    &state,
+                    sticky_key.as_deref(),
+                    &uid,
+                    accumulator
+                        .raw_usage
+                        .as_ref()
+                        .and_then(crate::protocol::usage_tap::cached_tokens_from_usage),
+                )
+                .await;
                 // 只在拿到真实 credit 时写账本——否则会把账号误标为「免费」。
                 if let Some(credit) = accumulator.credit {
                     let (prompt, completion, cached) =

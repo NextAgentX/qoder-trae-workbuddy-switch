@@ -943,6 +943,13 @@ export interface GatewayLogEntry {
   namespace?: string | null;
   /** §5.5 观测字段：来源类别（"platform" | "external" | "upstream" | "provider"）；旧日志缺键。 */
   sourceKind?: string | null;
+  /**
+   * C4 会话标识（统一网关 `log_session_id` 开启时写入；默认关）。
+   *
+   * - `undefined` = 开关未开启 / 老条目 / 请求未带会话头或 body 字段；
+   * - 只用于「按 session 聚合」，**不记录正文**。
+   */
+  sessionId?: string | null;
   account: string | null;
   model: string | null;
   status: number;
@@ -1016,6 +1023,29 @@ export interface GatewayLogEntry {
    * 用于请求详情回答「为什么是这个号 / 排除了谁」。
    */
   decision?: RouteDecisionRecord | null;
+  /**
+   * ★ 出站耗时拆解（移植 magpie `gateway/nettrace.go` 的可观测子集）。
+   *
+   * 仅上游账本 / API Key 供应商两条来源采集并写入；老条目 / 其它来源没有这个键
+   * （缺字段 = 未采集，不写 0 冒充）。
+   */
+  timing?: GatewayLogTiming | null;
+}
+
+/** 一次请求的阶段耗时（毫秒；与后端 `timing::log_value` 同源）。 */
+export interface GatewayLogTiming {
+  /** 网关自有耗时（headMs - queueMs - upstreamMs，下限 0）。 */
+  ownMs: number;
+  /** 等待来源 / 账号并发与 RPM 闸的耗时。 */
+  queueMs: number;
+  /** 发出请求 → 收到上游响应头（含网络与厂商处理）。 */
+  upstreamMs: number;
+  /** 请求进入统一入口 → 收到上游响应头（TTFB）。 */
+  headMs: number;
+  /** 整次请求总耗时（流式到流结束）。 */
+  totalMs: number;
+  /** 尝试的候选次数（含失败换号；至少 1）。 */
+  asks: number;
 }
 
 

@@ -9,6 +9,7 @@ import {
   formatBytes,
   formatDateTime,
   formatRelativeTime,
+  formatTokenCount,
   isDeleteRestricted,
   isResumeable,
   providerLabel,
@@ -160,6 +161,17 @@ describe("agent-sessions format", () => {
     expect(formatBytes(null)).toBe("");
     expect(formatBytes(-1)).toBe("");
     expect(formatBytes(Number.NaN)).toBe("");
+  });
+
+  it("formatTokenCount：小数值原样、K/M 一位小数、缺失/非法返回 —（不造 0）", () => {
+    expect(formatTokenCount(0)).toBe("0");
+    expect(formatTokenCount(999)).toBe("999");
+    expect(formatTokenCount(1_500)).toBe("1.5K");
+    expect(formatTokenCount(2_000_000)).toBe("2.0M");
+    expect(formatTokenCount(undefined)).toBe("—");
+    expect(formatTokenCount(null)).toBe("—");
+    expect(formatTokenCount(-1)).toBe("—");
+    expect(formatTokenCount(Number.NaN)).toBe("—");
   });
 
   it("deleteConfirmationCopy：claude 说明同名附属目录，codex 说明客户端残留，默认通用", () => {

@@ -6,9 +6,28 @@ import { Fragment, useState } from "react";
 import { toast } from "sonner";
 
 import * as api from "@/lib/api";
+import type { BudgetWindowLimit } from "@/lib/api/client/types";
 import { Icon } from "../../ui";
 import { scopeLabelOf } from "../../store";
 import { knownScope, type GatewayStoreSlice, type KeyView } from "./gateway-page-helpers";
+
+/** B1：窗口预算上限（与后端 `MAX_BUDGET_WINDOWS` 同口径）。 */
+const MAX_BUDGET_WINDOWS = 3;
+
+const BUDGET_WINDOW_KINDS: BudgetWindowLimit["window"][] = [
+  "day",
+  "week",
+  "month",
+  "days",
+  "hours",
+  "total",
+];
+const BUDGET_METRICS: BudgetWindowLimit["metric"][] = [
+  "usd",
+  "tokens",
+  "requests",
+  "cacheReads",
+];
 
 export function GatewayKeysSection({
   store, busy, keyViews, copyText, guardWrite, setBusy, loadUnified,
@@ -26,6 +45,7 @@ export function GatewayKeysSection({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [patternsText, setPatternsText] = useState("");
   const [aliasesText, setAliasesText] = useState("");
+  const [budgetWindows, setBudgetWindows] = useState<BudgetWindowLimit[]>([]);
 
   function startEdit(view: KeyView) {
     setEditingId(view.id);
@@ -35,6 +55,69 @@ export function GatewayKeysSection({
         .map(([alias, target]) => `${alias}=${target}`)
         .join("\n"),
     );
+    setBudgetWindows((view.budgetWindows ?? []).map((window) => ({ ...window })));
+  }
+
+  function patchBudgetWindow(index: number, patch: Partial<BudgetWindowLimit>) {
+    setBudgetWindows((prev) =>
+      prev.map((window, current) => (current === index ? { ...window, ...patch } : window)),
+    );
+  }
+
+  function addBudgetWindow() {
+    setBudgetWindows((prev) => {
+      if (prev.length >= MAX_BUDGET_WINDOWS) return prev;
+      return [...prev, { window: "day", metric: "usd", amount: 1, account: null }];
+    });
+  }
+
+  function removeBudgetWindow(index: number) {
+    setBudgetWindows((prev) => prev.filter((_, current) => current !== index));
+  }
+
+  function changeBudgetWindowKind(index: number, kind: BudgetWindowLimit["window"]) {
+    setBudgetWindows((prev) =>
+      prev.map((window, current) => {
+        if (current !== index) return window;
+        const next = { ...window, window: kind };
+        if (kind === "days") {
+          next.days = window.days ?? 1;
+          next.hours = null;
+        } else if (kind === "hours") {
+          next.hours = window.hours ?? 1;
+          next.days = null;
+        } else {
+          next.days = null;
+          next.hours = null;
+        }
+        return next;
+      }),
+    );
+  }
+
+  /** 前端先做与后端同口径的校验，避免无意义往返（后端仍会再校验一次）。 */
+  function validateBudgetWindows(windows: BudgetWindowLimit[]): string | null {
+    if (windows.length > MAX_BUDGET_WINDOWS) {
+      return `每把 Key 最多 ${MAX_BUDGET_WINDOWS} 条窗口预算`;
+    }
+    for (const window of windows) {
+      if (!Number.isFinite(window.amount) || window.amount <= 0) {
+        return "窗口预算的限额必须大于 0";
+      }
+      if (window.window === "days") {
+        const days = window.days ?? 0;
+        if (!Number.isInteger(days) || days < 1 || days > 3650) {
+          return "days 窗口的天数必须是 1–3650 的整数";
+        }
+      }
+      if (window.window === "hours") {
+        const hours = window.hours ?? 0;
+        if (!Number.isInteger(hours) || hours < 1 || hours > 8760) {
+          return "hours 窗口的小时数必须是 1–8760 的整数";
+        }
+      }
+    }
+    return null;
   }
 
   function parseAliases(text: string): Record<string, string> {
@@ -59,6 +142,11 @@ export function GatewayKeysSection({
       return;
     }
     const patterns = patternsText.split("\n").map((line) => line.trim()).filter(Boolean);
+    const windowError = validateBudgetWindows(budgetWindows);
+    if (windowError) {
+      toast(`保存失败：${windowError}`);
+      return;
+    }
     setBusy(true);
     try {
       await api.updateUnifiedApiKeyClient(
@@ -68,6 +156,7 @@ export function GatewayKeysSection({
         view.models ?? [],
         patterns,
         aliases,
+        budgetWindows,
       );
       await loadUnified();
       setEditingId(null);
@@ -160,6 +249,101 @@ export function GatewayKeysSection({
                               onChange={(e) => setAliasesText(e.target.value)}
                             />
                           </label>
+                        </div>
+                        <div style={{ marginTop: 8 }} data-role="key-budget-windows">
+                          <div className="tiny" style={{ marginBottom: 4 }}>
+                            窗口预算（最多 {MAX_BUDGET_WINDOWS} 条；days / hours 为「每 N 天 / 每 N 小时」定长周期，周期锚定 UTC）
+                          </div>
+                          {budgetWindows.map((window, index) => (
+                            <div
+                              key={index}
+                              data-role="key-budget-window"
+                              style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 4 }}
+                            >
+                              <select
+                                data-field="window"
+                                value={window.window}
+                                onChange={(e) => changeBudgetWindowKind(index, e.target.value as BudgetWindowLimit["window"])}
+                              >
+                                {BUDGET_WINDOW_KINDS.map((kind) => (
+                                  <option key={kind} value={kind}>{kind}</option>
+                                ))}
+                              </select>
+                              {window.window === "days" ? (
+                                <input
+                                  type="number"
+                                  data-field="days"
+                                  min={1}
+                                  max={3650}
+                                  style={{ width: 84 }}
+                                  value={window.days ?? 1}
+                                  onChange={(e) => patchBudgetWindow(index, { days: Number(e.target.value) })}
+                                  placeholder="天数"
+                                />
+                              ) : null}
+                              {window.window === "hours" ? (
+                                <input
+                                  type="number"
+                                  data-field="hours"
+                                  min={1}
+                                  max={8760}
+                                  style={{ width: 84 }}
+                                  value={window.hours ?? 1}
+                                  onChange={(e) => patchBudgetWindow(index, { hours: Number(e.target.value) })}
+                                  placeholder="小时"
+                                />
+                              ) : null}
+                              <select
+                                data-field="metric"
+                                value={window.metric}
+                                onChange={(e) => patchBudgetWindow(index, { metric: e.target.value as BudgetWindowLimit["metric"] })}
+                              >
+                                {BUDGET_METRICS.map((metric) => (
+                                  <option key={metric} value={metric}>{metric}</option>
+                                ))}
+                              </select>
+                              <input
+                                type="number"
+                                data-field="amount"
+                                min={0}
+                                step="0.01"
+                                style={{ width: 110 }}
+                                value={window.amount}
+                                onChange={(e) => patchBudgetWindow(index, { amount: Number(e.target.value) })}
+                                placeholder="限额"
+                              />
+                              <input
+                                data-field="account"
+                                style={{ width: 150 }}
+                                value={window.account ?? ""}
+                                onChange={(e) => patchBudgetWindow(index, { account: e.target.value || null })}
+                                placeholder="账号（可选）"
+                              />
+                              <input
+                                data-field="models"
+                                style={{ width: 190 }}
+                                value={(window.models ?? []).join(",")}
+                                onChange={(e) =>
+                                  patchBudgetWindow(index, {
+                                    models: e.target.value
+                                      .split(/[\s,;]+/)
+                                      .map((model) => model.trim())
+                                      .filter(Boolean),
+                                  })
+                                }
+                                placeholder="模型限定（逗号分隔，可选）"
+                              />
+                              <button type="button" className="btn sm ghost" onClick={() => removeBudgetWindow(index)}>移除</button>
+                            </div>
+                          ))}
+                          <button
+                            type="button"
+                            className="btn sm ghost"
+                            disabled={budgetWindows.length >= MAX_BUDGET_WINDOWS}
+                            onClick={addBudgetWindow}
+                          >
+                            + 添加窗口
+                          </button>
                         </div>
                         <button type="button" className="btn sm primary" data-write="" data-act={`key-model-save|${k.id}`} disabled={busy} onClick={() => void saveKeyModelPolicy(k)}>保存模型授权</button>
                       </td>

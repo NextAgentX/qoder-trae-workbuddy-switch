@@ -65,10 +65,10 @@ export const PROVIDERS_IMPORT_SOURCES: ProvidersImportSourceOption[] = [
   {
     source: "link",
     label: "导入链接",
-    hint: "粘贴 buddy-switch://import?…（兼容 magpie://import?…）链接文本；不做系统协议注册或网页外链",
+    hint: "粘贴 buddy-switch://import?…（兼容 magpie://import?… 与 ccswitch://v1/import?resource=provider&…）链接文本；不做系统协议注册或网页外链",
     needsText: true,
     placeholder:
-      "buddy-switch://import?preset=deepseek&key=sk-… 或 buddy-switch://import?name=Relay&chat=https://relay.example/v1&key=sk-…",
+      "buddy-switch://import?preset=deepseek&key=sk-… 或 ccswitch://v1/import?resource=provider&app=claude&name=Relay&endpoint=https://relay.example/v1&apiKey=sk-…",
   },
 ];
 

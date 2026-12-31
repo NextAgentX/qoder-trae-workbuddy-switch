@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Hook, Middleware, MiddlewareAuditRecord, MiddlewareAuditStatus, OnError,
-    RequestCtx, EventCtx, ResponseCtx, CHAIN_TIMEOUT_MS,
+    RequestCtx, EventCtx, ResponseCtx, ProviderCtx, AccountCtx, CHAIN_TIMEOUT_MS,
 };
 
 /// 钩子返回值：最终放行 / 拒绝（带机器码 + 可读文案）。
@@ -74,6 +74,20 @@ impl BodyWatch for EventCtx {
 }
 
 impl BodyWatch for ResponseCtx {
+    fn mark_touched(&mut self) {}
+    fn body_changed(&self, _before: &Self) -> bool {
+        false
+    }
+}
+
+impl BodyWatch for ProviderCtx {
+    fn mark_touched(&mut self) {}
+    fn body_changed(&self, _before: &Self) -> bool {
+        false
+    }
+}
+
+impl BodyWatch for AccountCtx {
     fn mark_touched(&mut self) {}
     fn body_changed(&self, _before: &Self) -> bool {
         false
@@ -161,6 +175,18 @@ impl MiddlewareChain {
     /// 响应收尾钩子链执行。
     pub async fn run_response(&self, ctx: &mut ResponseCtx) -> ChainResult {
         self.run_hook(Hook::OnResponse, ctx, |mw, ctx| mw.on_response(ctx))
+            .await
+    }
+
+    /// `onProvider`：每次上游尝试前的钩子链执行。
+    pub async fn run_provider(&self, ctx: &mut ProviderCtx) -> ChainResult {
+        self.run_hook(Hook::OnProvider, ctx, |mw, ctx| mw.on_provider(ctx))
+            .await
+    }
+
+    /// `onAccount`：每次账号尝试前的钩子链执行（`account_ref` 已由调用方 HMAC 假名化）。
+    pub async fn run_account(&self, ctx: &mut AccountCtx) -> ChainResult {
+        self.run_hook(Hook::OnAccount, ctx, |mw, ctx| mw.on_account(ctx))
             .await
     }
 

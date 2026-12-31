@@ -1,6 +1,6 @@
 [package]
 name = "buddy-switch-cli"
-version = "2026.12.272346"
+version = "2026.1231.1203-alpha.1"
 edition = "2021"
 
 # 轻量独立 CLI 二进制（COMP-27）：只依赖 buddy-switch-core 与 serde_json，

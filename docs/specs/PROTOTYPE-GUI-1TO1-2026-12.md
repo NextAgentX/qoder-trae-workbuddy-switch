@@ -1,6 +1,6 @@
 # 当前 GUI 1:1 交互原型（2026-12）· 真实前端单文件构建
 
-> 状态：已实施 · 2026-12-25 · 现行（取代手写模板原型 v4 → v17；`PROTOTYPE-V17-2026-12.md` 标记为已废止）
+> 状态：已实施 · **2026-12-27 重建** · 现行（取代手写模板原型 v4 → v17；`PROTOTYPE-V17-2026-12.md` 标记为已废止）
 > 范围：`src/`（真实前端：`src/v4` 整个 shell + 页面）→ `docs/prototype/gui-prototype-2026-12.html`
 
 ## 1. 结论
@@ -26,7 +26,9 @@ v4 → v17 的迭代原型都是「看着界面，用独立 HTML/CSS/JS 再写�
 | 后处理 | `<script type="module" src>` → 内联 `<script type="module">`；`<link rel=stylesheet>` → 内联 `<style>`；favicon → data URI | 单文件自包含 |
 | 自检 | 内联后 HTML 骨架里不得再有 `src=` / `href=` 外链（data:/# 除外）；必须有 `#root` 与内联 module script | 不通过直接 `exit 1` |
 
-产物：`docs/prototype/gui-prototype-2026-12.html` —— **5,939,607 B（约 5.7 MB）/ 390 行**（JS 5,203,172 B + CSS 377,640 B 全内联 + favicon 1 个），SHA-256 `7F94F92A00F7D2A92D2749D0F767EEAE9F6A4518312C56FDA875FB09F651CD07`（2026-12-25 R2 优化轮重建后的现行版本；R1 为 5,931,337 B / `3D54A057…CB33`，首版为 5,930,668 B / `4EA4818E…8036`）；发布打包后 zip 约 1.98 MB。源码改动后重跑构建即可刷新原型，GUI 与原型持续迭代记录见 [`GUI-PROTOTYPE-OPTIMIZATION-2026-12.md`](GUI-PROTOTYPE-OPTIMIZATION-2026-12.md)。
+产物：`docs/prototype/gui-prototype-2026-12.html` —— **6,113,396 B（约 5.83 MB）/ 395 行**（JS 5,358,583 B + CSS 382,662 B 全内联 + favicon 1 个），SHA-256 `ED84FBC772ED5C9943AAB1380F66E71F31362D3FBA4633278AE72F07C795314C`（**2026-12-27 从当前 `src/` 重建**；上一版 2026-12-25 R2 为 5,939,607 B / `7F94…CD07`，R1 为 5,931,337 B / `3D54…CB33`，首版为 5,930,668 B / `4EA4…8036`）；发布打包后 zip 约 2.0 MB。
+
+> 2026-12-27 重建说明：本产物直接由当前 `src/` 的 demo 构建生成，已同步截至该日的 GUI 实现；§3 的 12-25 文本/像素对照是最近一次完整 1:1 证据，若需最新对照按 §3 方法重跑。源码改动后重跑构建即可刷新原型，GUI 与原型持续迭代记录见 [`GUI-PROTOTYPE-OPTIMIZATION-2026-12.md`](GUI-PROTOTYPE-OPTIMIZATION-2026-12.md)。
 
 ## 3. 1:1 证据（2026-12-25，Chrome 无头 1440×1000）
 

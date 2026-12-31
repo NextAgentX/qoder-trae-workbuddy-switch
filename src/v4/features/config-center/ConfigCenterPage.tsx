@@ -4,7 +4,7 @@
  * 主分区：MCP 服务器 / Skills / 插件 三个真实管理功能（移植自 cc-switch）；
  * 旧有通用能力（项目配置、客户端接入、内容库、预设包）收进「通用能力」子分区，不丢失。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useV4Store } from "../../store";
 import { PageHead } from "../../ui";
@@ -39,6 +39,8 @@ export function ConfigCenterPage() {
   const [mainTab, setMainTab] = useState<MainTab>("mcp");
   const [generalTab, setGeneralTab] = useState<GeneralTab>("project");
   const configHighlight = useV4Store((s) => s.configHighlight);
+  const configTab = useV4Store((s) => s.v4Tabs.config);
+  const appliedConfigTab = useRef<string | null>(null);
 
   // 概览 open-diff 跳入：切到「通用能力 → 客户端接入」，滚动并高亮接线面板，再清掉信号。
   useEffect(() => {
@@ -80,6 +82,25 @@ export function ConfigCenterPage() {
       if (clearTimer) clearTimeout(clearTimer);
     };
   }, [configHighlight]);
+
+  /* 深链 / 命令面板：v4Tabs.config 一次性落位（mcp|skills|plugins|general，或 gen:<sub>）。
+     与 configHighlight 共存：wiring 高亮优先，避免旧的 gen:project 把高亮目标覆盖掉。 */
+  useEffect(() => {
+    if (!configTab || appliedConfigTab.current === configTab) return;
+    appliedConfigTab.current = configTab;
+    if (configHighlight === "wiring" && configTab !== "gen:wiring") return;
+    if (configTab === "mcp" || configTab === "skills" || configTab === "plugins") {
+      setMainTab(configTab);
+      return;
+    }
+    if (configTab.startsWith("gen:")) {
+      const sub = configTab.slice(4);
+      setMainTab("general");
+      if (GENERAL_TABS.some((tab) => tab.id === sub)) setGeneralTab(sub as GeneralTab);
+      return;
+    }
+    if (configTab.startsWith("p:")) setMainTab("general");
+  }, [configTab, configHighlight]);
 
   return (
     <div className="stack" data-role="config-center-page">
