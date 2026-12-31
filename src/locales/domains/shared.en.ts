@@ -776,6 +776,7 @@ export const en = {
   "shared.drawer.switch.available": "Switchable",
   "shared.drawer.currentLogin": "Signed in",
   "shared.drawer.actions.refresh": "Refresh token",
+  "shared.drawer.actions.relogin": "Re-login",
   "shared.drawer.actions.export": "Export",
   "shared.drawer.actions.permission": "Switch permission diagnostics",
   "shared.drawer.actions.credentialNote": "Credentials are expired or need re-login; no check-in entry until that is resolved.",

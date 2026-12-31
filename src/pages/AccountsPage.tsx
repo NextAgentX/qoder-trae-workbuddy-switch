@@ -300,6 +300,19 @@ function RegionPanel({ region }: { region: Region }) {
   const { busy: recheckDrawerBusy, run: runRecheckDrawer } = useRefreshAction();
 
   const [oauthOpen, setOauthOpen] = useState(false);
+  /**
+   * 「重新登录」目标账号名（issue #397）：非空 ⇒ OAuth 弹窗提示「扫码同一个账号、覆盖现有凭据」。
+   * 普通「添加账号 → 扫码登录」走 `openOauth()`，会把这里清成 `null`。
+   */
+  const [reloginTarget, setReloginTarget] = useState<string | null>(null);
+  const openOauth = () => {
+    setReloginTarget(null);
+    setOauthOpen(true);
+  };
+  const openRelogin = (name: string) => {
+    setReloginTarget(name);
+    setOauthOpen(true);
+  };
   /** 粘贴授权凭据（issue #62）：无客户端部署的第二条入库路径。 */
   const [pasteCredentialOpen, setPasteCredentialOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -2353,6 +2366,7 @@ function RegionPanel({ region }: { region: Region }) {
   const detailActions: DetailActions | null = detail
     ? {
         onRefresh: () => onRefresh(detail),
+        onRelogin: () => openRelogin(accountDisplayName(detail)),
         onCheckin: () => onCheckin(detail),
         showCheckin: checkinMap[detail.id] === false && !detailExpired && !detail.needsRelogin,
         onExport: () => {
@@ -2456,6 +2470,7 @@ function RegionPanel({ region }: { region: Region }) {
             todayCheckedIn={checkinMap[row.id]}
             expired={typeof row.expiresAt === "number" && row.expiresAt < Date.now()}
             needsRelogin={row.needsRelogin}
+            onRelogin={() => openRelogin(accountDisplayName(row))}
             onCheckin={() => void onCheckin(row)}
             onExport={() => {
               setExportTargets([row]);
@@ -2506,7 +2521,7 @@ function RegionPanel({ region }: { region: Region }) {
                 scopeLabel={scopeLabel(t, scopeOf("workbuddy", region))}
                 platformLabel={descriptor.versionLabel}
                 expectedAuthFile={expectedAuthFile}
-                onOauth={() => setOauthOpen(true)}
+                onOauth={() => openOauth()}
                 onBackup={() => setImportOpen(true)}
                 onPaste={() => setPasteCredentialOpen(true)}
                 onRecheck={onRecheck}
@@ -2659,7 +2674,7 @@ function RegionPanel({ region }: { region: Region }) {
           title: t("shared.list.empty.none"),
           description: t("shared.list.empty.noneDesc"),
           action: (
-            <Button onClick={() => setOauthOpen(true)}>
+            <Button onClick={() => openOauth()}>
               <QrCode />
               {t("wbAccounts.page.oauthAdd")}
             </Button>
@@ -2734,7 +2749,9 @@ function RegionPanel({ region }: { region: Region }) {
                               jetbrainsPluginLoading={jetbrainsPluginSwitchingId === a.id}
                               onSwitchJetbrainsPlugin={onSwitchJetbrainsPlugin}
                               onGuidePlugin={onGuidePlugin}
-                              onAddPlaintextAccount={() => setOauthOpen(true)}
+                              onAddPlaintextAccount={() => openOauth()}
+                              /* issue #397：凭据失效（需重新登录 / 已过期）时卡片菜单给出「重新登录」入口 */
+                              onRelogin={(a) => openRelogin(accountDisplayName(a))}
                               /* ★ issue #246：会话被吊销时，客户端里那份往往还是活的 ——
                                  就地「从本机导入」覆盖是最省事的出路，不必重新扫码。 */
                               onImportLocal={onImport}
@@ -2789,7 +2806,7 @@ function RegionPanel({ region }: { region: Region }) {
             });
             return;
           }
-          if (way === "oauth") setOauthOpen(true);
+          if (way === "oauth") openOauth();
           else if (way === "backup") setImportOpen(true);
           else void onImport();
         }}
@@ -2879,7 +2896,16 @@ function RegionPanel({ region }: { region: Region }) {
         }}
       />
 
-      <OAuthLoginDialog open={oauthOpen} onOpenChange={setOauthOpen} region={region} />
+      <OAuthLoginDialog
+        open={oauthOpen}
+        onOpenChange={(open) => {
+          setOauthOpen(open);
+          // 关闭即清掉「重新登录」目标：下次从「添加账号」进来仍是普通扫码登录。
+          if (!open) setReloginTarget(null);
+        }}
+        region={region}
+        reloginName={reloginTarget}
+      />
       <PasteCredentialDialog
         open={pasteCredentialOpen}
         onOpenChange={setPasteCredentialOpen}

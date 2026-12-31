@@ -126,6 +126,7 @@ export const en = {
   "wbAccounts.card.moreActions": "More account actions",
   "wbAccounts.card.refreshToken": "Refresh token",
   "wbAccounts.card.manualCheckin": "Manual check-in",
+  "wbAccounts.card.relogin": "Re-login",
   "wbAccounts.card.pauseAutomation": "Pause automation",
   "wbAccounts.card.resumeAutomation": "Resume automation",
   "wbAccounts.card.automationPaused": "Automation paused",
@@ -310,6 +311,7 @@ export const en = {
   // ---- OAuth scan sign-in dialog ----
   "wbAccounts.dialog.oauthTitle": "OAuth scan sign-in",
   "wbAccounts.dialog.oauthDesc": "Open the verification link in a browser; after scanning to authorize, the account is collected and stored automatically.",
+  "wbAccounts.dialog.oauthReloginHint": "Re-signing in {name}: scan and authorize with the same account; the new credential replaces the existing record and clears the sign-in-required mark.",
   "wbAccounts.dialog.oauthStart": "Start scan sign-in",
   "wbAccounts.dialog.oauthStarting": "Starting sign-in…",
   "wbAccounts.dialog.oauthCollected": "Account collected: {name}",

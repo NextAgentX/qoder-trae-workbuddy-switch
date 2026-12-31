@@ -856,6 +856,8 @@ export const zh = {
   "shared.drawer.currentLogin": "当前登录",
   // 操作区（原型 drawerAccount :3518-3527）：刷新 / 手动签到 / 编辑备注 / 导出 / 权限诊断 / 删除。
   "shared.drawer.actions.refresh": "换取新凭据",
+  // issue #397：凭据失效时抽屉里的「重新登录」出口（扫码同一个账号 → 覆盖凭据并清 needs_relogin）。
+  "shared.drawer.actions.relogin": "重新登录",
   "shared.drawer.actions.export": "导出",
   "shared.drawer.actions.permission": "切换权限诊断",
   // 凭据不可用时的说明（原型 `.proto-note` :3526）—— 过期 / 需重登不给签到入口。

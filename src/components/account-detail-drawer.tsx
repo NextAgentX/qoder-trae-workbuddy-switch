@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, Check, Download, Info, Loader2, MessageSquare, Pencil, RefreshCw, ShieldCheck, StickyNote, XIcon } from "lucide-react";
+import { ArrowRight, Check, Download, Info, Loader2, LogIn, MessageSquare, Pencil, RefreshCw, ShieldCheck, StickyNote, XIcon } from "lucide-react";
 
 import { avatarTone, formatCredits } from "@/components/account-card";
 import { AccountGroupPicker } from "@/components/account-group-picker";
@@ -174,6 +174,8 @@ export interface DetailSwitchTarget {
  */
 export interface DetailActions {
   onRefresh?: () => void;
+  /** 「重新登录」（issue #397）：页面侧打开 OAuth 扫码登录弹窗；不传 ⇒ 不渲染该按钮。 */
+  onRelogin?: () => void;
   onCheckin?: () => void;
   /** 是否展示「手动签到」（凭据可用且今日未签到）。 */
   showCheckin?: boolean;
@@ -490,7 +492,7 @@ export function AccountDetailDrawer({
    */
   const hasActions = Boolean(
     actions &&
-      (actions.onRefresh || actions.onExport || actions.onPermission || actions.onWebSession),
+      (actions.onRefresh || actions.onRelogin || actions.onExport || actions.onPermission || actions.onWebSession),
   );
   const isEmpty =
     packs.length === 0 &&
@@ -1095,6 +1097,18 @@ export function AccountDetailDrawer({
                           <RefreshCw className="size-4" />
                         )}
                         {t("shared.drawer.actions.refresh")}
+                      </Button>
+                    )}
+                    {/* issue #397：凭据失效（需重新登录 / 已过期）时抽屉里也给出「重新登录」出口 */}
+                    {actions?.onRelogin && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={actions.onRelogin}
+                      >
+                        <LogIn className="size-4" />
+                        {t("shared.drawer.actions.relogin")}
                       </Button>
                     )}
                     {actions?.onWebSession && (
